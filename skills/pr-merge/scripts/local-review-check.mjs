@@ -227,7 +227,7 @@ const REVIEW_LADDERS = [
   ['praise-review-light', 'praise-review', 'praise-review-deep'],
   ['praise-review-light-agy', 'praise-review-agy', 'praise-review-deep-agy'],
 ]
-const MISSING_ROUTE_LINE_RE = /^跨机缺路由：([^\s]+)\s+无\s+((?:praise|video)-[a-z0-9-]+)$/
+const MISSING_ROUTE_LINE_RE = /^跨机缺路由：([A-Za-z0-9\u4e00-\u9fa5._-]+(?: [A-Za-z0-9\u4e00-\u9fa5._-]+)*)\s+无\s+((?:praise|video)-[a-z0-9-]+)$/
 const HEX64_RE = /^[a-f0-9]{64}$/i
 
 function allowedReviewRoutes(expectedRoute) {
@@ -285,7 +285,7 @@ function extractWorkerDispatches(rawContent) {
     model_group: String(w?.model_group ?? '').trim(),
     model: String(w?.model ?? '').trim(),
     target_device: String(w?.execution_device_id ?? '').trim(),
-    message: String(w?.initial_task ?? ''),
+    message: String(w?.initial_task ?? w?.task ?? w?.message ?? ''),
   })
   if (tool === 'create_worker') return [toItem(input)]
   if (tool === 'create_workers' && Array.isArray(input?.workers)) return input.workers.map(toItem)
@@ -299,6 +299,50 @@ function readToolResultText(db, sessionId, toolUseId, msgCols) {
   return row ? String(row.content ?? '') : null
 }
 
+function parseToolResultPayload(resText) {
+  if (!resText) return null
+  const trimmed = String(resText).trim()
+  if (!trimmed || trimmed.startsWith('<tool_use_error>')) return { failed: true }
+  let obj
+  try { obj = JSON.parse(trimmed) } catch { return null }
+  if (Array.isArray(obj)) {
+    const textPart = obj.find((p) => p && typeof p.text === 'string')
+    return textPart ? parseToolResultPayload(textPart.text) : null
+  }
+  if (!obj || typeof obj !== 'object') return null
+  if (obj.type === 'tool_result_compacted') return { compacted: true }
+  if (typeof obj.content === 'string' && !('results' in obj) && !('worker_id' in obj)) {
+    return parseToolResultPayload(obj.content)
+  }
+  if (obj.ok === false || obj.is_error === true) return { failed: true }
+  return obj
+}
+
+function entryMatchesWorker(entry, worker) {
+  if (!entry || typeof entry !== 'object') return false
+  const ids = [entry.worker_id, entry.workerId, entry.id].filter(Boolean).map(String)
+  if (worker.id && ids.includes(String(worker.id))) return true
+  const sids = [entry.worker_session_id, entry.session_id, entry.sessionId, entry.remote_session_id].filter(Boolean).map(String)
+  if (worker.session_id && sids.includes(String(worker.session_id))) return true
+  if (worker.remote_session_id && sids.includes(String(worker.remote_session_id))) return true
+  return false
+}
+
+function pickBatchItem(items, resultEntry, resultIndex, resultCount, workerLabel) {
+  const byLabel = (lbl) => {
+    const clean = String(lbl ?? '').trim().toLowerCase()
+    if (!clean) return null
+    const hits = items.filter((it) => it.label && it.label.toLowerCase() === clean)
+    return hits.length === 1 ? hits[0] : null
+  }
+  if (resultCount === items.length && resultIndex >= 0 && resultIndex < items.length) {
+    const item = items[resultIndex]
+    const resLabel = String(resultEntry?.label ?? '').trim().toLowerCase()
+    if (!resLabel || !item.label || resLabel === item.label.toLowerCase()) return item
+  }
+  return byLabel(resultEntry?.label) ?? byLabel(workerLabel)
+}
+
 function findWorkerDispatch(db, worker, role) {
   const msgCols = new Set(db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name))
   if (!msgCols.has('session_id') || !msgCols.has('role') || !msgCols.has('content')) return null
@@ -308,28 +352,52 @@ function findWorkerDispatch(db, worker, role) {
     WHERE session_id=? AND role='tool_use' AND content LIKE '%create_worker%'
     ORDER BY created_at DESC, rowid DESC`).all(worker.lead_session_id)
 
-  const candidates = []
+  const fallbacks = []
   for (const row of rows) {
     const items = extractWorkerDispatches(row.content)
     if (!items.length) continue
     const resText = readToolResultText(db, worker.lead_session_id, row.tool_use_id, msgCols)
-    const idHit = Boolean(resText && (resText.includes(worker.id) || (worker.session_id && resText.includes(worker.session_id))))
-    if (resText && !idHit && (/"ok"\s*:\s*false/.test(resText) || /"is_error"\s*:\s*true/.test(resText))) continue
-    for (const item of items) {
-      if (item.role && item.role !== role) continue
-      const labelHit = Boolean(worker.label && item.label && item.label === worker.label)
-      if (!idHit && !labelHit && items.length > 1) continue
-      let score = 0
-      if (idHit) score += 100
-      if (labelHit) score += 40
-      if (item.role === role) score += 10
-      const delta = (worker.created_at && row.created_at) ? Math.abs(Number(worker.created_at) - Number(row.created_at)) : Infinity
-      candidates.push({ item, score, delta, created_at: Number(row.created_at) || 0 })
+    const payload = parseToolResultPayload(resText)
+    if (payload?.failed) continue
+
+    // 1) 优先按回执里的 worker 编号或会话编号精确定位，不再要求角色名与宿主归一化后的 role 一致
+    if (Array.isArray(payload?.results)) {
+      const idx = payload.results.findIndex((r) => entryMatchesWorker(r, worker))
+      if (idx !== -1) {
+        // 编号命中该批但无法精确对到具体某一项时直接拒绝，绝不拿同批另一项顶替
+        return pickBatchItem(items, payload.results[idx], idx, payload.results.length, worker.label)
+      }
+      continue
+    }
+    if (payload && !payload.compacted) {
+      if (entryMatchesWorker(payload, worker)) {
+        return items.length === 1 ? items[0] : pickBatchItem(items, payload, -1, 0, worker.label)
+      }
+      if (payload.worker_id || payload.workerId || payload.worker_session_id || payload.session_id) continue
+    }
+    const rawIdHit = Boolean(resText && !payload?.compacted && (
+      (worker.id && resText.includes(String(worker.id)))
+      || (worker.session_id && resText.includes(String(worker.session_id)))
+    ))
+    if (rawIdHit) {
+      if (items.length === 1) return items[0]
+      return pickBatchItem(items, null, -1, 0, worker.label)
+    }
+
+    // 2) 回执被压缩或缺失时的降级：多成员批次仅认大小写不敏感的唯一标签命中，不猜测
+    const wLabel = String(worker.label ?? '').trim().toLowerCase()
+    const labelHits = wLabel ? items.filter((it) => it.label && it.label.toLowerCase() === wLabel) : []
+    const delta = (worker.created_at && row.created_at) ? Math.abs(Number(worker.created_at) - Number(row.created_at)) : Infinity
+    if (labelHits.length === 1) {
+      fallbacks.push({ item: labelHits[0], score: 40, delta, created_at: Number(row.created_at) || 0 })
+    } else if (items.length === 1 && (!wLabel || !items[0].label)) {
+      const score = items[0].role === role ? 10 : 5
+      fallbacks.push({ item: items[0], score, delta, created_at: Number(row.created_at) || 0 })
     }
   }
-  if (!candidates.length) return null
-  candidates.sort((a, b) => (b.score - a.score) || (a.delta - b.delta) || (b.created_at - a.created_at))
-  return candidates[0].item
+  if (!fallbacks.length) return null
+  fallbacks.sort((a, b) => (b.score - a.score) || (a.delta - b.delta) || (b.created_at - a.created_at))
+  return fallbacks[0].item
 }
 
 function findMissingRouteException(message, expectedRoutes) {
@@ -342,7 +410,7 @@ function findMissingRouteException(message, expectedRoutes) {
   return null
 }
 
-function verifyWorkerRoute({ db, worker, role, expectedRoutes, userOverride }) {
+export function verifyWorkerRoute({ db, worker, role, expectedRoutes, exactRoutes = expectedRoutes, userOverride }) {
   const roleLabel = role === 'reviewer' ? '审查员' : '测试员'
   const expectedText = expectedRoutes.join(' 或 ')
   const item = findWorkerDispatch(db, worker, role)
@@ -360,12 +428,12 @@ function verifyWorkerRoute({ db, worker, role, expectedRoutes, userOverride }) {
   }
   const target = String(item.target_device || worker.execution_device_id || '').trim()
   const isRemote = (Boolean(target) && target.toLowerCase() !== 'local') || Boolean(worker.remote_session_id)
-  const fallback = findMissingRouteException(item.message, expectedRoutes)
+  const fallback = findMissingRouteException(item.message, exactRoutes)
   if (isRemote && fallback) {
     return { mode: 'remote_missing_route', route: fallback.routeId, targetDevice: fallback.device }
   }
   const actualDesc = item.model ? `直接指定型号 ${item.model}` : '未传 model_group'
-  const copyHint = expectedRoutes.map((r) => `跨机缺路由：<目标机> 无 ${r}`).join(' 或 ')
+  const copyHint = exactRoutes.map((r) => `跨机缺路由：<目标机> 无 ${r}`).join(' 或 ')
   if (isRemote) {
     throw new Error(`${roleLabel}未走智能路由（${actualDesc}），必须传 model_group: ${expectedText}；若目标电脑无该路由，须在派工消息单独一行写明「${copyHint}」`)
   }
@@ -421,11 +489,13 @@ function workerReport(db, id, role, head, receipts, routeContext) {
   const expectedRoutes = role === 'reviewer'
     ? allowedReviewRoutes(routeContext.expectedReviewRoute)
     : TEST_ROUTES
+  const exactRoutes = role === 'reviewer' ? [routeContext.expectedReviewRoute] : TEST_ROUTES
   const route = verifyWorkerRoute({
     db,
     worker,
     role,
     expectedRoutes,
+    exactRoutes,
     userOverride: routeContext.userOverride,
   })
   return { sessions: [local, remote].filter(Boolean), route }

@@ -222,10 +222,13 @@ function fixture(t, {
   exit = 0, grayExit = 0, remote = false, mutate = '', report = 'single', verifyCounterexample = 'red_then_green',
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
+  batchDispatch = null,
   reviewerPmr = null,
   testerPmr = null,
   reviewerExecDevice = null,
   testerExecDevice = null,
+  reviewerLabel = 'rev-42',
+  testerLabel = 'e2e-42',
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'check-write-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
@@ -259,24 +262,45 @@ function fixture(t, {
   db.exec(`CREATE TABLE orca_workers(id,team_id,role,label,status,session_id,remote_session_id,execution_device_id,created_at);
     CREATE TABLE orca_teams(id,lead_session_id);
     CREATE TABLE sessions(id);
-    CREATE TABLE messages(session_id,role,content,agent_meta,created_at,rewind_at);
+    CREATE TABLE messages(session_id,role,content,agent_meta,created_at,rewind_at${batchDispatch ? ',tool_use_id' : ''});
     INSERT INTO sessions VALUES ('lead'),('review'),('test');
     INSERT INTO orca_teams VALUES (1,'lead');`)
-  db.prepare("INSERT INTO orca_workers VALUES ('r',1,'reviewer','rev-42','done','review',NULL,?,1)").run(reviewerExecDevice)
-  db.prepare("INSERT INTO orca_workers VALUES ('t',1,'tester','e2e-42','done','test',NULL,?,1)").run(testerExecDevice)
-  if (reviewerDispatch) {
-    db.prepare("INSERT INTO messages VALUES ('lead','tool_use',?,NULL,1,NULL)").run(JSON.stringify({
-      toolName: 'mcp__cindy_orca__create_worker',
-      input: reviewerDispatch,
+  db.prepare("INSERT INTO orca_workers VALUES ('r',1,'reviewer',?,'done','review',NULL,?,1)").run(reviewerLabel, reviewerExecDevice)
+  db.prepare("INSERT INTO orca_workers VALUES ('t',1,'tester',?,'done','test',NULL,?,1)").run(testerLabel, testerExecDevice)
+  if (batchDispatch) {
+    db.prepare("INSERT INTO messages VALUES ('lead','tool_use',?,NULL,1,NULL,'tu-batch')").run(JSON.stringify({
+      toolName: 'mcp__cindy_orca__create_workers',
+      input: { workers: batchDispatch.workers },
     }))
+    if (batchDispatch.result !== undefined) {
+      db.prepare("INSERT INTO messages VALUES ('lead','tool_result',?,NULL,2,NULL,'tu-batch')").run(
+        typeof batchDispatch.result === 'string' ? batchDispatch.result : JSON.stringify(batchDispatch.result),
+      )
+    }
+  } else {
+    if (reviewerDispatch) {
+      db.prepare("INSERT INTO messages VALUES ('lead','tool_use',?,NULL,1,NULL)").run(JSON.stringify({
+        toolName: 'mcp__cindy_orca__create_worker',
+        input: reviewerDispatch,
+      }))
+    }
+    if (testerDispatch) {
+      db.prepare("INSERT INTO messages VALUES ('lead','tool_use',?,NULL,1,NULL)").run(JSON.stringify({
+        toolName: 'mcp__cindy_orca__create_worker',
+        input: testerDispatch,
+      }))
+    }
   }
-  if (testerDispatch) {
-    db.prepare("INSERT INTO messages VALUES ('lead','tool_use',?,NULL,1,NULL)").run(JSON.stringify({
-      toolName: 'mcp__cindy_orca__create_worker',
-      input: testerDispatch,
-    }))
+  const insertMsg = (sid, role, content, meta) => {
+    if (batchDispatch) {
+      db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL,NULL)').run(sid, role, content, meta)
+    } else {
+      db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL)').run(sid, role, content, meta)
+    }
   }
-  db.prepare("INSERT INTO messages VALUES ('test','assistant',?,?,1,NULL)").run(
+  insertMsg(
+    'test',
+    'assistant',
     `local-review tester ${head} success P0=0 P1=0 P2=0`,
     testerPmr ? JSON.stringify({ pluginModelRoute: testerPmr }) : null,
   )
@@ -285,11 +309,13 @@ function fixture(t, {
   const bridgeHeader = report === 'abnormal' ? '[review: worker 异常终止]\n\n' : '[review: worker 已完成，系统自动回传结果]\n\n'
   if (remote) {
     db.exec("UPDATE orca_workers SET remote_session_id='remote' WHERE id='r'; DELETE FROM sessions WHERE id='review'")
-    db.prepare("INSERT INTO messages VALUES ('lead','user','',?,1,NULL)").run(JSON.stringify({
+    insertMsg('lead', 'user', '', JSON.stringify({
       origin: { kind: 'orca', autoBridge: true, senderSessionId: 'review', displayText: bridgeHeader + reviewReport },
     }))
   } else {
-    db.prepare("INSERT INTO messages VALUES ('review','assistant',?,?,1,NULL)").run(
+    insertMsg(
+      'review',
+      'assistant',
       reviewReport,
       reviewerPmr ? JSON.stringify({ pluginModelRoute: reviewerPmr }) : null,
     )
@@ -726,6 +752,37 @@ test('#523 SC8：跨电脑派工带固定一行且路由 id 正确时能登记�
   assert.equal((await allowed.invoke()).conclusion, 'success')
   assert.match(allowed.writes[0].body.output.summary, /测试路由：跨机缺路由（PC 无 praise-handtest）/)
 
+  // 真实宿主字段别名（task / message）与含空格的目标机显示名（如 M2 AIR）同样通过；审查员跨机固定行须精确匹配本次 review_route（不接受升档路由 id）
+  const viaTaskField = writer(t, {
+    tier: 'single',
+    reviewerExecDevice: PC_DEVICE_ID,
+    reviewerDispatch: {
+      role: 'reviewer',
+      label: 'rev-42',
+      execution_device_id: PC_DEVICE_ID,
+      agent: 'acp',
+      model: 'gemini-4-neon',
+      task: '跨机缺路由：M2 AIR 无 praise-review-agy\n审 PR',
+    },
+  })
+  assert.equal((await viaTaskField.invoke()).conclusion, 'success')
+  assert.match(viaTaskField.writes[0].body.output.summary, /审查路由：跨机缺路由（M2 AIR 无 praise-review-agy）/)
+
+  const revWrongUpgrade = writer(t, {
+    tier: 'single',
+    reviewerExecDevice: PC_DEVICE_ID,
+    reviewerDispatch: {
+      role: 'reviewer',
+      label: 'rev-42',
+      execution_device_id: PC_DEVICE_ID,
+      agent: 'acp',
+      model: 'gemini-4-neon',
+      message: '跨机缺路由：PC 无 praise-review-deep-agy\n审 PR',
+    },
+  })
+  await assert.rejects(revWrongUpgrade.invoke(), /跨机缺路由：<目标机> 无 praise-review-agy/)
+  assert.equal(revWrongUpgrade.writes.length, 0)
+
   // 缺固定行、写错路由 id、非单独成行、64 位设备号、自然语言绕法、或本机派工 → 一律拒绝
   for (const [desc, testerDispatch, testerExecDevice, expectMsg] of [
     ['派发说明没写固定行', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接跑 Windows 测试' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-e2e 或 跨机缺路由：<目标机> 无 praise-handtest/],
@@ -742,4 +799,79 @@ test('#523 SC8：跨电脑派工带固定一行且路由 id 正确时能登记�
     await assert.rejects(bad.invoke(), expectMsg, desc)
     assert.equal(bad.writes.length, 0, desc)
   }
+})
+
+test('#523 实测回归：角色写成中文或英文全称、标签大小写或改名不同时，按回执编号精确定位仍能登记', async t => {
+  if (process.platform === 'darwin') {
+    const bin = mkdtempSync(join(tmpdir(), 'graybox-role-'))
+    const prev = process.env.PATH
+    t.after(() => { process.env.PATH = prev; rmSync(bin, { recursive: true, force: true }) })
+    writeFileSync(join(bin, 'security'), '#!/bin/sh\nexit 9\n', { mode: 0o700 })
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho \'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "70726f6265"\' | security -i\n', { mode: 0o700 })
+    process.env.PATH = `${bin}:${prev}`
+  }
+
+  for (const [revRole, testRole] of [
+    ['独立审查员', '端到端测试员'],
+    ['PR Reviewer', 'E2E Tester'],
+  ]) {
+    const ok = writer(t, {
+      tier: 'full',
+      reviewerLabel: '511-neon-review',
+      testerLabel: '511-e2e-renamed',
+      batchDispatch: {
+        workers: [
+          { role: revRole, label: '511-Neon-review', model_group: 'praise-review-agy', initial_task: '审查' },
+          { role: testRole, label: '511-e2e-orig', model_group: 'praise-e2e', initial_task: '测试' },
+        ],
+        result: {
+          ok: true,
+          results: [
+            { worker_id: 'r', worker_session_id: 'review', label: '511-Neon-review', role: 'reviewer' },
+            { worker_id: 't', worker_session_id: 'test', label: '511-e2e-orig', role: 'tester' },
+          ],
+        },
+      },
+    })
+    assert.equal((await ok.invoke()).conclusion, 'success', `${revRole} / ${testRole}`)
+    assert.match(ok.writes[0].body.output.summary, /审查路由：praise-review-agy/)
+    assert.match(ok.writes[0].body.output.summary, /测试路由：praise-e2e/)
+  }
+})
+
+test('#523 实测回归：同批 create_workers 一个走路由、一个写死型号时，写死的仍被拒绝且不拿同批另一项顶替', async t => {
+  // 1) 同批回执按顺序定位到第 2 项（写死型号）→ 拒绝，不能拿第 1 项的路由顶替
+  const mixed = writer(t, {
+    tier: 'full',
+    batchDispatch: {
+      workers: [
+        { role: 'PR Reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
+        { role: 'E2E Tester', label: 'e2e-42', agent: 'pi', model: 'deepseek/deepseek-flash:discount', initial_task: '写死型号' },
+      ],
+      result: {
+        ok: true,
+        results: [
+          { worker_id: 'r', worker_session_id: 'review', label: 'rev-42', role: 'reviewer' },
+          { worker_id: 't', worker_session_id: 'test', label: 'e2e-42', role: 'tester' },
+        ],
+      },
+    },
+  })
+  await assert.rejects(mixed.invoke(), /测试员未走智能路由.*praise-e2e 或 praise-handtest/)
+  assert.equal(mixed.writes.length, 0)
+
+  // 2) 回执缺失/被压缩且同批成员标签对不上时 → 拒绝（绝不拿同批另一项的路由顶替）
+  const ambiguous = writer(t, {
+    tier: 'full',
+    testerLabel: 'renamed-after-compaction',
+    batchDispatch: {
+      workers: [
+        { role: 'PR Reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
+        { role: 'E2E Tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
+      ],
+      result: { type: 'tool_result_compacted', version: 1 },
+    },
+  })
+  await assert.rejects(ambiguous.invoke(), /未找到测试员的宿主派工记录/)
+  assert.equal(ambiguous.writes.length, 0)
 })
