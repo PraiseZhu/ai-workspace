@@ -527,15 +527,26 @@ def run_once(
 
         # 同一根任务只投递一次。调用前记录，进程中断或超时后只允许对账。
         pending_file = sdir / "dispatch-pending.json"
-        pending = json.loads(pending_file.read_text()) if pending_file.exists() else {}
-        if isinstance(pending, list):
-            pending = dict.fromkeys(pending, 0)
+        try:
+            pending = json.loads(pending_file.read_text()) if pending_file.exists() else {}
+        except (OSError, ValueError) as exc:
+            raise DispatchRunError("接管状态不可读，停止派发") from exc
+        if not isinstance(pending, dict) or any(
+            not isinstance(k, str) or not k or type(v) not in (int, float)
+            or not math.isfinite(v) or v < 0 for k, v in pending.items()
+        ):
+            raise DispatchRunError("接管状态异常，停止派发")
+        for ref in report.get("activeRoots") or []:
+            pending.pop(ref.lower(), None)
+
         def save_pending():
             sdir.mkdir(parents=True, exist_ok=True)
-            tmp = pending_file.with_suffix(".tmp")
+            tmp = pending_file.with_suffix(f".{os.getpid()}.tmp")
             tmp.write_text(json.dumps(pending, sort_keys=True))
             os.replace(tmp, pending_file)
 
+        if pending_file.exists():
+            save_pending()
         seen = set()
         for item in [*(report.get("takeovers") or []), *to_dispatch]:
             if not isinstance(item, dict):
@@ -552,7 +563,7 @@ def run_once(
                 if time.time() - pending[key] < DEDUPE_WINDOW_SEC:
                     continue
                 message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
-            pending[key] = time.time() if key in pending or item in (report.get("takeovers") or []) else 0
+            pending[key] = 0
             save_pending()
             try:
                 rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
@@ -562,6 +573,9 @@ def run_once(
             if not isinstance(rc, dict) or not (rc.get("ok") is True or (
                     "ok" not in rc and rc.get("target_session_id") == target
                     and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
+                if message.startswith("请接管") and rc == {}:
+                    pending[key] = time.time()
+                    save_pending()
                 failed.append({"ref": ref, "error": "投递未确认，待对账"})
                 continue
             dispatched.append(ref)

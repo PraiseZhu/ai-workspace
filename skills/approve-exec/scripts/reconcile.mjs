@@ -251,11 +251,15 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     const stage = selectStage(child, facts.root, facts.charter);
     const direct = facts.charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
     if (!direct && !child.closed && !child.pr?.merged && child.events?.some(e => e.type === 'dispatch' && e.note === '预开工')) {
-      const task = readIssue(memoGh, repo, issueNumber);
-      const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), repo, child.ref);
-      if (deps.hard.every(d => selectDepStatus(memoGh, d, r => selectOpenTaskPrs(memoGh, r), deps.completed).ok)) {
-        const review = upstreamReview(memoGh, deps.hard, child.events);
-        if (review?.head && !review.ok) child.deps = { review: review.head };
+      try {
+        const task = readIssue(memoGh, repo, issueNumber);
+        const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), repo, child.ref);
+        if (deps.hard.every(d => selectDepStatus(memoGh, d, r => selectOpenTaskPrs(memoGh, r), deps.completed).ok)) {
+          const review = upstreamReview(memoGh, deps.hard, child.events);
+          if (review?.head && !review.decided) child.deps = { review: review.head };
+        }
+      } catch {
+        child.deps = { ready: false, blockers: ['暂时无法核实上游合入记录'] };
       }
     }
     if (stage.stage === 'not_started' && !direct) {

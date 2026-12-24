@@ -498,6 +498,13 @@ test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与�
   record.user = { login: 'praisebuild[bot]' };
   assert.equal(owned(api, ROOT, REPO), true);
   const original = record.body;
+  const notes = fixture[commentsKey(10)];
+  notes.push({id:999, user:record.user, body:'讨论 approve-exec:charter 排版'});
+  assert.equal(owned(api, ROOT, REPO), true);
+  notes.pop();
+  record.body = original.replace('"schema":', '"authorization":{"entries":[],"revoked":true},"schema":');
+  assert.equal(owned(api, ROOT, REPO), false);
+  record.body = original;
   record.body = original.replace(LEAD, 'local@other/repo#123');
   assert.equal(owned(api, ROOT, REPO), false, '不接受另一根任务的执行地址');
   record.body = original;

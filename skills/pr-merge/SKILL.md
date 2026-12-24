@@ -5,7 +5,7 @@ description: 触发词「合并」：消息就是「合并」本身，或「合�
 
 # pr-merge：Mivo PR 交合并伙伴，其他仓 PR 由本会话自己合
 
-Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。继续前用 `check-pr-issue.sh <任务引用> --build-owner <目标仓>` 核对归属。普通新任务只由 BUILD 已派的执行链继续。生效前已开的 PR 和配置列出的例外仍按原合并授权与专仓渠道处理。
 
 先读 `~/.claude/rules-lib/pr-discipline.md` 的合并规则。
 

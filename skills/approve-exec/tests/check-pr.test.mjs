@@ -1183,6 +1183,10 @@ test('#566 SC11 预开工缺复判阻止送验，补合新 PR 后原复判失效
   const head = gate().detail.match(/[a-f0-9]{40}/)[0];
   record({type:'upstream_review',head,note:'不用改'});
   assert.equal(gate().ok,true);
+  record({type:'upstream_review',head,note:'要改：同步接口',downstream:HEAD});
+  assert.equal(gate().ok,false);
   merge(8);
   assert.equal(gate().ok,false);
+  const mergeCheck = checkPr({gh,ref,pr:5,stage:'merge',checks:()=>({status:0,stdout:'[]'})});
+  assert.ok(failed(mergeCheck).includes('upstream_review'));
 });

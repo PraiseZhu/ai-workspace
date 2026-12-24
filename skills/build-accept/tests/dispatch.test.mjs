@@ -2750,3 +2750,16 @@ test('#566 已有 PR 或执行方时同根只接管一次，不进派发队列',
     assert.equal(result.takeovers.length, 1);
   }
 });
+
+test('#566 组织仓网页 PR 分开扫描，单项失败不漏扫，跨仓暂停不接管', async () => {
+  const { scanOwnerPrs } = await import('../scripts/dispatch.mjs');
+  const queue = new Map();
+  const pr = (number, body='') => ({number,body,user:{login:'PraiseZhu'},repository_url:'https://api.github.com/repos/xindong/example'});
+  const readers = owner => ([, path]) => {
+    if (path.startsWith('search/')) return {items:owner==='xindong'?[pr(1,'任务 issue：PraiseZhu/app#1'),pr(2),pr(3,'任务 issue：PraiseZhu/app#3')]:[]};
+    if (owner==='PraiseZhu' && path.endsWith('issues/3')) return {labels:[{name:'hold'}],user:{login:'PraiseZhu'}};
+    throw Error('暂时读不到');
+  };
+  scanOwnerPrs(readers,'PraiseZhu',{},Date.now(),queue);
+  assert.deepEqual([...queue.keys()],['xindong/example#2']);
+});

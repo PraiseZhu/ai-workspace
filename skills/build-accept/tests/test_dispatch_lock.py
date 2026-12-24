@@ -175,6 +175,28 @@ class QuietWindowTest(unittest.TestCase):
 
 
 class TakeoverTest(unittest.TestCase):
+    def test_failed_takeover_retry(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        item = {"ref": "example/project#1", "message": "请接管"}
+        mod.run_dispatch_script = lambda **kw: {"takeovers": [item]}
+        calls = []
+
+        class Client:
+            def call(self, name, payload):
+                calls.append(payload["message"])
+                if len(calls) == 1:
+                    raise TimeoutError()
+                return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(2):
+                mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+            self.assertEqual(len(calls), 2)
+            (Path(tmp) / "dispatch-pending.json").write_text("{")
+            with self.assertRaises(mod.DispatchRunError):
+                mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+
     def test_unknown_receipt_only_reconciles_once(self):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]

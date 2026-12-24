@@ -339,21 +339,24 @@ export function confirmedMerged(gh, depRef) {
 }
 
 // 复判按实际合入的 PR 集合去重。补合另一张 PR 时旧记录不再适用。
-export function upstreamReview(gh, hard, events) {
-  const dispatch = events.filter(e => ['dispatch','withdraw'].includes(e.type)).at(-1);
+export function upstreamReview(gh, hard, events, currentHead = null) {
+  const dispatch = events.filter(e => e.type === 'dispatch' && e.note === '预开工').at(-1);
   if (dispatch?.type !== 'dispatch' || dispatch.note !== '预开工' || !hard.length) return null;
   const merged = new Set();
   for (const dep of hard) {
     const { repo, number } = parseIssueRef(dep);
     const before = merged.size;
+    const issue = readIssue(gh, repo, number);
+    const declared = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(String(issue.body ?? '').trim().split(/\r?\n/)[0]);
+    const allowed = [repo, declared?.[1]].filter(Boolean).map(name => name.toLowerCase());
     for (let page = 1; page <= OPEN_PR_PAGES; page++) {
       const rows = gh(['api', `repos/${repo}/issues/${number}/timeline?per_page=100&page=${page}`]);
       for (const row of rows) {
         const pr = row.source?.issue;
         if (row.event !== 'cross-referenced' || !pr?.pull_request?.merged_at ||
-            !pr.repository_url?.toLowerCase().endsWith('/' + repo.toLowerCase()) ||
+            !allowed.includes(pr.repository_url?.split('/').slice(-2).join('/').toLowerCase()) ||
             !taskRefs(pr.body).some(r => r.toLowerCase() === dep.toLowerCase())) continue;
-        merged.add(`${dep}:${pr.number}:${pr.pull_request.merged_at}`);
+        merged.add(`${dep}:${pr.repository_url}:${pr.number}:${pr.pull_request.merged_at}`);
       }
       if (rows.length < 100) break;
       if (page === OPEN_PR_PAGES) reject('无法完整核实上游合入记录');
@@ -361,9 +364,11 @@ export function upstreamReview(gh, hard, events) {
     if (before === merged.size) return { ok: false, head: null };
   }
   const head = createHash('sha256').update([...merged].sort().join('|')).digest('hex').slice(0,40);
-  const ok = events.slice(events.indexOf(dispatch)+1).some(e =>
-    e.type === 'upstream_review' && e.head === head && /^(不用改|要改：\S.*)$/.test(e.note));
-  return { ok, head };
+  const latest = events.slice(events.indexOf(dispatch)+1).filter(e =>
+    e.type === 'upstream_review' && e.head === head).at(-1);
+  const needsChange = latest?.note?.startsWith('要改：');
+  const ok = latest?.note === '不用改' || Boolean(needsChange && latest.downstream && currentHead && latest.downstream !== currentHead);
+  return { ok, head, decided: Boolean(latest), needsChange };
 }
 
 export function selectDepStatus(gh, depRef, openPrsFor, completed) {
@@ -775,7 +780,7 @@ export function sessionRequest({
 
 // claim / release
 
-export function claim({ gh, itemRef, session, title, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
+export function claim({ gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
   if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
@@ -797,11 +802,11 @@ export function claim({ gh, itemRef, session, title, route = null, expectedProje
   if (current) reject(`${ref} 已派给会话 ${current.session}（${current.url ?? '子 issue 评论'}）：同一子 issue 只能有一个会话。确认那个会话已不在后，先 release 再派`);
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
   const target = parseIssueRef(ref);
-  let early = false;
+  let early = earlyStart || selectChildEvents(comments, ref, login).some(e => e.type === 'dispatch' && e.note === '预开工');
   const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
-    early = status.early_dispatchable.includes(ref);
+    early ||= status.early_dispatchable.includes(ref);
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }
   const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now, note: early ? '预开工' : null });
@@ -1119,6 +1124,7 @@ export function main(argv = process.argv.slice(2)) {
       });
     }
     else if (cmd === 'claim') out = claim({
+      earlyStart: args.early === true,
       gh,
       itemRef: args.item,
       session: args.session,

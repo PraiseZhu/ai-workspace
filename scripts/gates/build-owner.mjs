@@ -17,19 +17,25 @@ export function exception({ repo, user, head }, rules) {
   return null;
 }
 
-export function owned(gh, ref, target) {
+export function targetAllowed(repo, body, target) {
+  const header = String(body ?? '').trim().split(/\r?\n/)[0];
+  const declared = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(header);
+  return [repo, declared?.[1]].some(r => r?.toLowerCase() === target.toLowerCase());
+}
+
+export function owned(gh, ref, target, readerFor = () => gh) {
   const { root } = readRoot(gh, ref);
-  if (root.repo.toLowerCase() !== target.toLowerCase() || root.issue.state !== 'open' || root.issue.pull_request) return false;
+  if (!targetAllowed(root.repo, root.issue.body, target) || root.issue.state !== 'open' || root.issue.pull_request) return false;
   const parent = declaredParent(root.issue.body, root.repo);
   if (parent) {
-    const tree = readRoot(gh, parent);
+    const tree = readRoot(readerFor(parseIssueRef(parent).repo), parent);
     if (tree.root.issue.state !== 'open' || !tree.children.some(c =>
       c.repo.toLowerCase() === root.repo.toLowerCase() && c.issue.number === root.number)) return false;
   }
   const item = parseIssueRef(parent || ref);
   const trusted = new Set(['praisebuild[bot]', 'praisezhu']);
-  const latest = readIssueComments(gh, item.repo, item.number)
-    .filter(c => trusted.has(c.user?.login?.toLowerCase()) && /approve-exec:charter|^收回授权$/m.test(c.body))
+  const latest = readIssueComments(readerFor(item.repo), item.repo, item.number)
+    .filter(c => trusted.has(c.user?.login?.toLowerCase()) && (CHARTER_MARK_RE.test(c.body) || /^收回授权$/m.test(c.body)))
     .sort((a,b) => a.id - b.id).at(-1);
   if (!latest || /^收回授权$/m.test(latest.body)) return false;
   const mark = CHARTER_MARK_RE.exec(latest.body);
@@ -39,7 +45,7 @@ export function owned(gh, ref, target) {
   const binding = parseLeadSessionRef(raw.lead_session);
   if (binding && binding.ref.toLowerCase() !== item.ref.toLowerCase()) return false;
   const charter = selectCharter([latest], trusted);
-  return Boolean(charter?.acceptor_session && charter.lead_session && (!parent || charter.mode !== 'direct'));
+  return Boolean(!charter?.authorization?.revoked && charter?.acceptor_session && charter.lead_session && (!parent || charter.mode !== 'direct'));
 }
 
 export function policy() {
@@ -54,7 +60,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try { config = policy(); } catch { console.error('BUILD 归属配置不可读，只提示'); }
   if (config && !exception({ repo }, config.exceptions)) {
     let ok = false;
-    try { ok = owned(ghRunner(null, { owner: repo.split('/')[0] }), ref, repo); }
+    try {
+      const reader = name => ghRunner(null, { owner: name.split('/')[0] });
+      ok = owned(reader(parseIssueRef(ref).repo), ref, repo, reader);
+    }
     catch { console.error('无法核实任务归属'); }
     const block = !ok && Date.now() >= Date.parse(config.enforceAt);
     console.error(`BUILD 归属 ${ref} ${ok ? '已核实' : block ? '拦截，请接管' : '观察，请接管'}`);

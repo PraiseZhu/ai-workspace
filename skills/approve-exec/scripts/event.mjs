@@ -69,7 +69,7 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
 
 /** 同一事件的去重键：类型、子 issue、代码版本、会话；要改和卡住再带上说明（同一版本可以有不同的要改内容）。 */
 export function toEventId({ type, ref, head, session, note, resolves }) {
-  const extra = ['verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
+  const extra = ['upstream_review', 'verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
   const key = [type, ref, head ?? '', session ?? '', extra];
   if (type === 'ask_lead') key.push(String(resolves ?? ''), String(note ?? ''));
   return sha256(key.join('|')).slice(0, 16);
@@ -157,6 +157,13 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   if (type === 'upstream_review' && (!SHA_RE.test(head ?? '') || !/^(不用改|要改：\S.*)$/.test(text ?? ''))) {
     reject('上游复判须带 --head 合入记录指纹，--note 填「不用改」或「要改：具体内容」');
   }
+  let downstream;
+  if (type === 'upstream_review' && text.startsWith('要改：')) {
+    if (!Number.isInteger(pr) || pr < 1) reject('要求修改须带 --pr 下游 PR 号');
+    const target = gh(['api', `repos/${repo}/pulls/${pr}`]);
+    downstream = target?.head?.sha;
+    if (!SHA_RE.test(downstream ?? '') || !target.body?.split(/\r?\n/).some(line => line.trim() === '任务 issue：' + ref)) reject('无法绑定下游提交');
+  }
   if (type === 'ask_lead' && !text) reject('ask_lead 事件要用 --note 写问题或结论');
   if (resolves !== null && (type !== 'ask_lead' || !/^[a-f0-9]{16}$/.test(resolves))) reject('--resolves 必须是 ask_lead 的事件 id');
   if (text && text.includes('-->')) reject('--note 里不能有「-->」');
@@ -196,7 +203,7 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   if (dup && !(type === 'dispatch' && events.some((e) => e.type === 'withdraw' && (e.comment_id ?? 0) > (dup.comment_id ?? 0)))) {
     return { ok: true, duplicate: true, ref, type, id, comment_url: dup.url ?? null };
   }
-  const payload = { type, ref, pr, head, session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
+  const payload = { type, ref, pr, head, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
   const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now });
   const middle = text && !['withdraw'].includes(type) ? `\n\n${text}` : '';
   const body = `${headline}${middle}\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
