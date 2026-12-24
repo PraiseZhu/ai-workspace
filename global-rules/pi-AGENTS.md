@@ -4,6 +4,8 @@
 
 共享 skill 唯一真源在 `~/AI-Agent/Claude/projects/Project ClaudeHome/skills/`（`review-pr` 在 `PraiseZhu/Review-PR`），经 `~/.agents/skills` 与 `~/.claude/skills` 挂载；Pi 无内置 Skill 工具或 Stop hook，命中触发词必须立刻 Read 对应 `SKILL.md` 执行，不凭记忆复述，也不往 `~/.pi/agent/skills` 拷文件。
 
+网页交互默认 Ego Lite。读 `~/.claude/CLAUDE.md` 链接目标旁的 `ego.md` 或 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/ego.md`，运行 `ego-browser skill`。不可用就报告，不换浏览器。专用 API、指定浏览器、跨浏览器测试除外。
+
 ## 共用工作规则（必读真源）
 
 入口与按需索引：`~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。处理下列事项前完整读真源（路径相对 `~/AI-Agent/Claude/capabilities/source/`）：

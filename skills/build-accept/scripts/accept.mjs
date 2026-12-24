@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
 import { judge } from './visual-judge.mjs';
-import { decideAuthorization, baseAllowed, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { directHistoryEnd, decideAuthorization, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken, MISSING_PERMISSION } from '../../approve-exec/scripts/lib/app-token.mjs';
@@ -350,7 +350,9 @@ function buildState(gh, root, children, comments, standalone = false) {
     const child = { repo, issue, number: issue.number, ref: `${repo}#${issue.number}` };
     return { ref: child.ref, state: issue.state, reason: issue.state_reason, prs: linkedPulls(gh, child) };
   }).sort((a, b) => a.ref.localeCompare(b.ref));
-  const rootPrs = standalone ? linkedPulls(gh, root) : null;
+  // 原直派单拆分后，保留根单的交付历史和版本指纹。
+  const upgraded = !standalone && comments.some(c => selectCharter([c], TRUSTED_AUTHORS)?.mode === 'direct');
+  const rootPrs = standalone || upgraded ? linkedPulls(gh, root) : null;
   const { scope, revision } = computeRevision(root.ref, root.issue.body, subIssues, handoffs, rootPrs);
   return { scope, verdicts, handoffs, subIssues, rootPrs, revision };
 }
@@ -402,6 +404,7 @@ export function readRootRevisionGraphql(gh, ref, comments) {
   }
   const issue = gql.data?.repository?.issue;
   if (!issue) throw new Error(`${parsed.ref} GraphQL 未返回 issue`);
+  if (comments.some(c => selectCharter([c], TRUSTED_AUTHORS)?.mode === 'direct')) return { fallback: true };
   const subConn = issue.subIssues;
   if (!subConn || !Array.isArray(subConn.nodes)) {
     throw new Error(`${parsed.ref} GraphQL 未返回 subIssues`);
@@ -476,7 +479,7 @@ function snapshot(gh, ref) {
   const { scope, verdicts, handoffs, subIssues, rootPrs, revision } = buildState(gh, root, children, comments, buildRoot);
   const linkedRefs = new Set(subIssues.map(({ ref: childRef }) => childRef.toLowerCase()));
   const unlinkedChildren = findUnlinkedChildren(gh, root, linkedRefs);
-  const rootPrsClosed = !buildRoot || rootPrs.every((pr) => pr.state === 'closed');
+  const rootPrsClosed = !rootPrs || rootPrs.every((pr) => pr.state === 'closed');
   const ready = unlinkedChildren.length === 0
     && rootPrsClosed
     && (standalone
@@ -548,7 +551,7 @@ export function inspect(gh, ref) {
   const standaloneUiMockup = report.standalone
     ? readUiMockupSummary(gh, report.root.repo, report.root.issue, report.comments)
     : null;
-  const merged = (report.standalone ? [{ ref: report.root.ref, prs: report.rootPrs ?? [] }] : report.subIssues)
+  const merged = deliveryTasks(report)
     .flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })));
   const eventsFor = childEventsReader(gh, report);
   return {
@@ -558,7 +561,7 @@ export function inspect(gh, ref) {
     state: report.root.issue.state,
     ready: report.ready && isOpenForAccept(report),
     revision: report.revision,
-    ...(report.buildRoot ? { prs: report.rootPrs } : {}),
+    ...(report.rootPrs ? { prs: report.rootPrs } : {}),
     children,
     unlinked_children: report.unlinkedChildren,
     sc: report.scope.items,
@@ -758,10 +761,14 @@ const AUDIT_ID = '子 PR 核查';
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 
 /** 已合并的子 PR：总 issue 取子 issue 的关联 PR，独立 issue 取它自己的关联 PR。 */
+function deliveryTasks(report) {
+  const tasks = report.standalone ? [] : [...report.subIssues];
+  if (report.rootPrs?.length) tasks.push({ ref: report.root.ref, prs: report.rootPrs });
+  return tasks;
+}
+
 function mergedTaskPrs(report) {
-  const tasks = report.standalone
-    ? [{ ref: report.root.ref, prs: report.rootPrs ?? [] }]
-    : report.subIssues;
+  const tasks = deliveryTasks(report);
   return tasks.flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })));
 }
 
@@ -777,7 +784,17 @@ function runWhitelist(report, merged, eventsFor) {
 /** 已合并子 PR 事后核查：合并 head 等于 lead 最新判定（direct 为 prereview）的 head，且该 head 有审查与 e2e 通过的记录。 */
 export function auditMergedPrs(report, merged, eventsFor, gh = null) {
   const direct = selectCharter(report.comments, TRUSTED_AUTHORS)?.mode === 'direct';
-  return auditMergedPrEntries({ merged, direct, eventsFor, gh });
+  const end = directHistoryEnd(report.comments, TRUSTED_AUTHORS);
+  return merged.flatMap(entry => {
+    const rootEntry = report.root?.ref?.toLowerCase() === entry.item.toLowerCase();
+    let pull = entry.pull;
+    if (rootEntry && end && !pull && gh) {
+      const { repo, number } = parseIssueRef(entry.ref);
+      pull = gh(['api', `repos/${repo}/pulls/${number}`]);
+    }
+    const historical = Boolean(rootEntry && end && Date.parse(pull?.merged_at) < end);
+    return auditMergedPrEntries({ merged: [{...entry, pull}], direct: direct || historical, eventsFor, gh });
+  });
 }
 
 function auditOverrides(input, audit) {
@@ -1297,8 +1314,8 @@ function preMergeScope(repo, number, pr, charter = null) {
   const name = String(repo ?? '').toLowerCase();
   const fromBuild = Boolean(charter?.acceptor_session);
   const direct = charter?.mode === 'direct';
-  if (direct && fromBuild) {
-    return { eligible: true, kind: 'build_premerge', reason: null };
+  if (fromBuild) {
+    return { eligible: false, kind: direct ? 'direct_self_check' : 'lead_review', reason: 'BUILD 只验最终交付' };
   }
   if (MIVO_REPOS.has(name)) {
     if (isMivoAutoQueued({ repo, number, base: pr.base?.ref, body: pr.body, author: pr.user?.login })) {
@@ -1310,13 +1327,7 @@ function preMergeScope(repo, number, pr, charter = null) {
     return { eligible: true, kind: 'xindong_non_mivo', reason: null };
   }
   if (mergeRoute(name) === 'self') {
-    if (fromBuild && (direct || !charter.merge?.auto_request || !baseAllowed(charter, pr.base?.ref ?? null))) {
-      return { eligible: true, kind: 'build_premerge', reason: null };
-    }
     return { eligible: false, kind: 'praisezhu_charter', reason: 'PraiseZhu 仓 PR 走运行章程自动合并，不走 BUILD 合并前验收' };
-  }
-  if (fromBuild) {
-    return { eligible: true, kind: 'build_premerge', reason: null };
   }
   if (BUILD_PREMERGE_EXCLUDED_REPOS.has(name)) {
     return { eligible: false, kind: 'excluded', reason: '仓在排除名单里，须等用户说「合并」' };

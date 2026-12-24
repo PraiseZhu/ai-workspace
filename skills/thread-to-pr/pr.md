@@ -1,8 +1,10 @@
 # 提交段：本机模式与执行会话提交、开 PR 与跟进
 
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
+
 ## 本机模式（本机对话里用户说「提交 pr」或「开 pr」）
 
-用户在本机对话里直接下这个口令，就是授权提交，不再停下来等第二句。
+本机请求先交 BUILD 查根任务归属。以下步骤仅供已派出的执行会话使用。
 1. 仓库：按 `SKILL.md` 第 1 步的远端映射找仓库文件（`repos/cindy.md`、`repos/mivo-plugin.md` 或 `repos/cindy-mivo-plugin.md`）；不在表内，就按该仓自己的 AGENTS.md / PR 模板和用户全局的任务 issue 范式做，没有仓库文件里的专属步骤。
 2. 改动必须在非 main 分支上；在 main 上就先 `git switch -c <slug>` 再继续。
 3. 当前 worktree 没有完整 `.pr-prep/` 时，按 `SKILL.md` 准备段第 2、4、5、6 步补齐（需求来自本对话），任何一步不过就停下说明，不提交。

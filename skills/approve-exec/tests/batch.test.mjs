@@ -1,4 +1,5 @@
 // batch.mjs：批准执行 2026-11-07 改版——按依赖一次列出能并行开工的子 issue、派发防重、开工消息。
+import { AGY_RULE_HINT } from '../scripts/lib/build-dispatch-footer.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -408,6 +409,20 @@ test('brief --root：只派入口 issue 范围内的子 issue；别的 issue、�
   assert.equal(brief({ gh, itemRef: ref(20), root: ref(20), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW }).ref, ref(20), '入口就是这个独立 issue 时照常派');
 });
 
+test('派工提示仅针对 Antigravity，保留开工头并指向已跟踪的规则', () => {
+  const url = 'https://example.org/issue';
+  const lines = toOwnerMessage({ ref: ref(11), title: 't', url, lead: 'L' }).split('\n');
+  assert.deepEqual(lines.slice(0, 3), [`批准执行开工：${ref(11)}「t」`, url, '']);
+  assert.equal(lines[3], AGY_RULE_HINT);
+  assert.equal(lines.filter(line => line === AGY_RULE_HINT).length, 1);
+  assert.match(AGY_RULE_HINT, /^仅限 Antigravity：.*已经有.*不用再读/);
+  const path = AGY_RULE_HINT.match(/global-rules\/antigravity-AGENTS\.md/)?.[0];
+  assert.ok(path);
+  assert.ok(readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8').length);
+  const template = readFileSync(new URL('../../orca-fanout/SKILL.md', import.meta.url), 'utf8');
+  assert.match(template, /build-dispatch-footer\.mjs.*AGY_RULE_HINT/);
+});
+
 test('toOwnerMessage 不带 url 也能生成', () => {
   assert.match(toOwnerMessage({ ref: ref(11), title: 't', url: null, lead: 'L' }), /^批准执行开工：acme\/app#11「t」\n\n/);
 });
@@ -483,7 +498,7 @@ const CHARTER_COMMENT = (over = {}) => ({ id: 500, user: { login: LOGIN }, body:
 })} -->` });
 const passEvent = (n) => ({ id: 600 + n, user: { login: LOGIN }, created_at: '2026-11-14T02:00:00Z', body: `批准执行通过 ${ref(n)} PR #7（head ${'a'.repeat(40)}）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'verdict_pass', ref: ref(n), pr: 7, head: 'a'.repeat(40), at: '2026-11-14T02:00:00Z', id: 'p' })} -->` });
 const reviseEvent = (n) => ({ id: 700 + n, user: { login: LOGIN }, created_at: '2026-11-14T03:00:00Z', body: `批准执行要改 ${ref(n)} PR #7（head ${'a'.repeat(40)}）\n\n<!-- approve-exec:event v1 ${JSON.stringify({ type: 'verdict_revise', ref: ref(n), pr: 7, head: 'a'.repeat(40), at: '2026-11-14T03:00:00Z', id: 'r' })} -->` });
-const upstreamPr = { number: 7, draft: true, body: `任务 issue：${ref(11)}` };
+const upstreamPr = { user: {login: LOGIN}, head: {repo:{full_name:REPO}}, number: 7, draft: true, body: `任务 issue：${ref(11)}` };
 
 function earlyFixture({ charter = CHARTER_COMMENT(), aComments = [passEvent(11)], prs = [upstreamPr] } = {}) {
   return parentFixture({ extra: {
@@ -501,13 +516,16 @@ test('预开工：章程允许、上游有唯一开着的 PR 且最新裁决是�
   assert.equal(res.dispatchable.includes(ref(13)), false);
 });
 
-test('预开工不成立的四种情况：章程不允许、没有章程、上游最新裁决是要改、上游有两个开着的 PR', () => {
+test('预开工不成立的四种情况：章程不允许、没有章程、没有上游 PR、上游有两个开着的 PR', () => {
   const none = (fixture) => assert.deepEqual(batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) }).early_dispatchable, []);
   none(earlyFixture({ charter: CHARTER_COMMENT({ early_start: false }) }));
   none(earlyFixture({ charter: null }));
-  none(earlyFixture({ aComments: [passEvent(11), reviseEvent(11)] }));
+  none(earlyFixture({ prs: [] }));
   none(earlyFixture({ prs: [upstreamPr, { number: 8, draft: true, body: `任务 issue：${ref(11)}` }] }));
-  none(earlyFixture({ aComments: [] }));
+  for (const aComments of [[], [passEvent(11), reviseEvent(11)]]) {
+    const gh = ghFrom(earlyFixture({ aComments, prs: [{ ...upstreamPr, draft: true }] }));
+    assert.deepEqual(batchStatus({ gh, issueRef: ref(10) }).early_dispatchable, [ref(13)]);
+  }
 });
 
 test('brief --early：开工消息写明上游 PR 号、分支名、PR 保持 Draft；不在 early_dispatchable 里的拒绝', () => {
@@ -515,7 +533,7 @@ test('brief --early：开工消息写明上游 PR 号、分支名、PR 保持 Dr
   const args = { root: ref(10), lead: 'lead-1', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
   const out = brief({ gh: ghFrom(earlyFixture()), itemRef: ref(13), early: true, ...args });
   assert.deepEqual(out.early_upstreams, [{ ref: ref(11), pr: 7, branch: 'feat/status-read' }]);
-  for (const must of ['预开工：', 'PR #7', 'feat/status-read', 'PR 保持 Draft', '上游全部合入前不发「待验收」']) assert.ok(out.request.message.includes(must), must);
+  for (const must of ['预开工：', '基于上游草稿', '上游变更后同步', 'PR #7', 'feat/status-read', 'PR 保持 Draft', '上游全部合入前不发「待验收」']) assert.ok(out.request.message.includes(must), must);
   assert.throws(() => brief({ gh: ghFrom(earlyFixture()), itemRef: ref(12), early: true, ...args }), /不在 early_dispatchable 里/);
   assert.throws(() => brief({ gh: ghFrom(earlyFixture({ charter: null })), itemRef: ref(13), early: true, ...args }), /不在 early_dispatchable 里/);
 });
@@ -2037,7 +2055,7 @@ function backport({ deps = marked, buckets = ['pass'], comments = [], enabled = 
   const sha = 'b'.repeat(40);
   const fixture = earlyFixture({
     aComments: comments, charter: CHARTER_COMMENT({ early_start: enabled }),
-    prs: Array.from({ length: count }, (_, i) => ({ ...upstreamPr, number: 7 + i, head: { sha } })),
+    prs: Array.from({ length: count }, (_, i) => ({ ...upstreamPr, number: 7 + i, head: { sha, repo: {full_name:REPO} } })),
   });
   fixture[`api repos/${REPO}/issues/13`].body = childBody({ deps, target: 'release/test' });
   fixture[`api repos/${REPO}/pulls/7`] = { state: 'open', head: { sha: changed ? 'c'.repeat(40) : sha } };
@@ -2053,14 +2071,16 @@ test('#461 SC1 回补检查全绿，无裁决或要求返工均可先开草稿',
   }
 });
 
-test('#461 SC2 检查不可用、提交变化、PR 不唯一、禁用或无标记均不放行', () => {
-  for (const args of [{ buckets: ['fail'] }, { buckets: ['pending'] }, { buckets: [] }, { buckets: null },
-    { count: 0 }, { count: 2 }, { enabled: false }, { changed: true }]) {
+test('#461 SC2 仅草稿不等检查，但提交变化、PR 不唯一或禁用仍阻止', () => {
+  for (const args of [{ buckets: ['fail'] }, { buckets: ['pending'] }, { buckets: [] }, { buckets: null }]) {
+    assert.deepEqual(batchStatus({ gh: backport(args), issueRef: ref(10) }).early_dispatchable, [ref(13)]);
+  }
+  for (const args of [{ count: 0 }, { count: 2 }, { enabled: false }, { changed: true }]) {
     const gh = backport({ comments: [passEvent(11)], ...args });
     assert.deepEqual(batchStatus({ gh, issueRef: ref(10) }).early_dispatchable, [], JSON.stringify(args));
   }
   const gh = backport({ deps: '等 #11 合进 main 再开工（要用新接口）' });
-  assert.deepEqual(batchStatus({ gh, issueRef: ref(10) }).early_dispatchable, []);
+  assert.deepEqual(batchStatus({ gh, issueRef: ref(10) }).early_dispatchable, [ref(13)]);
 });
 
 test('#461 SC3 回补开工消息只取差异', () => {
@@ -2233,5 +2253,18 @@ test('#521 界面和逻辑按主控真实来源分派，只有 Opus 5.6 能改�
       assert.throws(() => briefOf(fixtureWithKind(kind), { leadDigest, logicFailed: true }), /禁止回退 Neon/);
     }
     assert.equal(routeOf(briefOf(fixtureWithKind(kind), { logicFailed: true })), 'praise-write-ui');
+  }
+});
+
+test('#566 SC12 草稿依赖与旧写法等价', async () => {
+  const { parseDeps } = await import('../scripts/lib/issue.mjs');
+  const parse = text => parseDeps(text, REPO, ref(13));
+  assert.deepEqual(parse('基于 #11 的草稿开工，等 #11 合入后再验收'), parse('等 #11 合进 main 再开工'));
+});
+
+test('#566 不从外部派生仓或未授权作者提前开工', () => {
+  for (const [login, full_name] of [['outsider', REPO], [LOGIN, 'fork/app']]) {
+    const prs = [{ ...upstreamPr, user: { login }, head: { repo: { full_name } } }];
+    assert.deepEqual(batchStatus({gh:ghFrom(earlyFixture({prs})),issueRef:ref(10)}).early_dispatchable, []);
   }
 });

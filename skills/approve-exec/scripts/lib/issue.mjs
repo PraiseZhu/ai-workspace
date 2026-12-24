@@ -292,6 +292,7 @@ export function parseDeps(text, selfRepo, selfRef, { legacyRoot = false } = {}) 
       bucket = hard;
       for (const ref of refs) completed.add(ref.toLowerCase());
     }
+    else if (/基于.+的草稿开工/.test(clause)) bucket = hard;
     else if (/等/.test(clause) && /(合进|合入)/.test(clause)) bucket = hard;
     else if (/先(合|进)/.test(clause)) bucket = after;
     else if (/并行/.test(clause) || aside) bucket = null;

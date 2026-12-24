@@ -80,7 +80,7 @@ node scripts/charter.mjs read  --root <总 issue>
 | `merge.bases` | 自动交合并请求对哪些目标分支生效，只能含 `main`、`integration/*` 或单层 `integration/<分支名>` |
 | `conflict.same_file` | 两个 PR 改同一个文件：`serial` 按住后一个，`parallel` 各自转正式、按 PR 正文「合并顺序」排先后 |
 | `prereview` | `feature`（改了非测试、非文档源码的 PR 要预审）、`all`、`off` |
-| `early_start` | 真：每个未合入上游须有唯一开放 PR。普通依赖等裁决通过，标记「回补：」的依赖等当前提交检查全绿即可预开工 |
+| `early_start` | 真：每个未合入上游须有唯一开放 PR。草稿即可预开工，不等裁决或检查全绿，合入后同步再正式验收 |
 | `max_parallel` | 同时在跑的执行会话上限，1–12 |
 | `manual_test` | 谁做实机手测 |
 | `user_words` | 用户授权的原话，原样保存 |
@@ -146,3 +146,5 @@ BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization �
 - change-ci 还须 changeCI 开启，personal、requiredPreserved 全真，测试数 after 不小于 before，target 为获批的改动范围。
 
 输出「照单做」时把依据记入任务记录，不向 BUILD 发消息。未覆盖时加 --answers，JSON 三个布尔字段 approved、skipped、userOnly 分别回答用户是否已批、是否真跳过测试审查检查、是否只能用户本人办。缺证据不放行。
+
+直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。

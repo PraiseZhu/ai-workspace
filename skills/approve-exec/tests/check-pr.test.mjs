@@ -1165,3 +1165,28 @@ test('#476 已有通过记录仍要在合并时拦下失败的 CI', () => {
   fixture[`pr checks 5 --repo ${REPO} --json name,bucket`] = [{ name: 'unit', bucket: 'fail' }];
   assert.deepEqual(failed(runCheckPrCli(fixture).json), ['ci']);
 });
+
+test('#566 SC11 预开工缺复判阻止送验，补合新 PR 后原复判失效', () => {
+  const ref = REPO + '#13';
+  const fixture = parentFixture({ aState: 'closed', aReason: 'completed' });
+  fixture[`api repos/${REPO}/pulls/5`] = {head:{sha:HEAD},state:'open',draft:true,body:GOOD_BODY.replaceAll(A,ref)};
+  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [{filename:'src/sync/offline.ts'}];
+  const timeline = fixture[`api repos/${REPO}/issues/11/timeline?per_page=100&page=1`] = [];
+  const merge = number => timeline.push({event:'cross-referenced',source:{issue:{number,repository_url:'https://api.github.com/repos/'+REPO,body:'任务 issue：'+A,pull_request:{merged_at:'2026-12-01T00:00:00Z'}}}});
+  const record = data => fixture[commentsKey(13)].push({id:fixture[commentsKey(13)].length+2,user:{login:LOGIN},body:`<!-- approve-exec:event v1 ${JSON.stringify({ref,...data})} -->`});
+  merge(7);
+  record({type:'dispatch',session:'s13',note:'预开工'});
+  const gh = checkedGh(fixture,13);
+  const run = () => checkPr({gh,ref,pr:5,checks:()=>({status:0,stdout:'[{"name":"ci","bucket":"pass"}]'}),bodyCheck:()=>({ok:true})});
+  const gate = () => run().checks.find(c=>c.name==='upstream_review');
+  assert.equal(gate().ok,false);
+  const head = gate().detail.match(/[a-f0-9]{40}/)[0];
+  record({type:'upstream_review',head,note:'不用改'});
+  assert.equal(gate().ok,true);
+  record({type:'upstream_review',head,note:'要改：同步接口',downstream:HEAD});
+  assert.equal(gate().ok,false);
+  merge(8);
+  assert.equal(gate().ok,false);
+  const mergeCheck = checkPr({gh,ref,pr:5,stage:'merge',checks:()=>({status:0,stdout:'[]'})});
+  assert.ok(failed(mergeCheck).includes('upstream_review'));
+});

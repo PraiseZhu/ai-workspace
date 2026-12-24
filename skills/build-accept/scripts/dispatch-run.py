@@ -525,23 +525,63 @@ def run_once(
                 tmp.write_text(json.dumps(plan["failures"]), encoding="utf-8")
                 os.replace(tmp, path)
 
-        for item in to_dispatch:
+        # 同一根任务只投递一次。调用前记录，进程中断或超时后只允许对账。
+        pending_file = sdir / "dispatch-pending.json"
+        try:
+            pending = json.loads(pending_file.read_text()) if pending_file.exists() else {}
+        except (OSError, ValueError) as exc:
+            raise DispatchRunError("接管状态不可读，停止派发") from exc
+        if not isinstance(pending, dict) or any(
+            not isinstance(k, str) or not k or type(v) not in (int, float)
+            or not math.isfinite(v) or v < 0 for k, v in pending.items()
+        ):
+            raise DispatchRunError("接管状态异常，停止派发")
+        for ref in report.get("activeRoots") or []:
+            pending.pop(ref.lower(), None)
+
+        def save_pending():
+            sdir.mkdir(parents=True, exist_ok=True)
+            tmp = pending_file.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(pending, sort_keys=True))
+            os.replace(tmp, pending_file)
+
+        if pending_file.exists():
+            save_pending()
+        seen = set()
+        for item in [*(report.get("takeovers") or []), *to_dispatch]:
             if not isinstance(item, dict):
                 continue
             ref = item.get("ref")
             message = item.get("message")
             if not ref or not message:
                 continue
+            key = ref.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if key in pending:
+                if time.time() - pending[key] < DEDUPE_WINDOW_SEC:
+                    continue
+                message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
+            pending[key] = 0
+            save_pending()
             try:
                 rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
                 continue
-            if not isinstance(rc, dict) or rc.get("ok") is False:
-                failed.append({"ref": ref, "error": json.dumps(rc, ensure_ascii=False) if rc is not None else "empty_receipt"})
+            if not isinstance(rc, dict) or not (rc.get("ok") is True or (
+                    "ok" not in rc and rc.get("target_session_id") == target
+                    and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
+                if message.startswith("请接管") and rc == {}:
+                    pending[key] = time.time()
+                    save_pending()
+                failed.append({"ref": ref, "error": "投递未确认，待对账"})
                 continue
             dispatched.append(ref)
             mark_dispatched_refs([ref], state_dir_path=sdir)
+            del pending[key]
+            save_pending()
 
         for item in needs_format_items:
             ref, message = format_needs_format_message(item)
@@ -585,6 +625,7 @@ def run_once(
         "dryRun": dry_run,
         "candidates": len(report.get("candidates") or []),
         "dispatched": dispatched,
+        "scan_errors": report.get("scanErrors") or [],
         "read_alerts": alerts_sent,
         "needs_format": needs_format_sent,
         "needs_ui_mockup": needs_ui_mockup_sent,

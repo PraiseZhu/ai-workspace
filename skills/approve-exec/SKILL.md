@@ -6,6 +6,10 @@ trigger: 批准执行
 
 # approve-exec — 批准执行
 
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
+
+BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，验收人填 BUILD，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交 BUILD 验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
+
 独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程。没有 lead，执行会话自行判定并推进到合并，最后由 BUILD 验收，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
 
 总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
@@ -66,7 +70,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 **定章程**。来自 BUILD 的开工消息按「批准执行」「章程：」「用户原话：」三行处理，保留末尾附带的修复要求。用 `node scripts/charter.mjs parse-start --message <消息文件> --lead-session <本会话跨电脑地址>` 校验。直接把输出的 `charter` 对象交给 `charter.mjs write --root <输出的 root> --json <章程文件>`，采用消息里的章程和用户原话，无需再次询问用户。解析报错按行核对原消息，记录为事故或卡住。输出含 `repair` 时，先用新会话的 `lead_session` 写章程，再按「收到修复要求」接续。
 
-（v3，#105）用户直接对 lead 发起、消息未带章程时，入口是总 issue 就在第 1 步之前把下面几项一次问清（入口消息里已经说了的不再问），写成章程文件后 `node scripts/charter.mjs write --root <总 issue> --json <文件>`：审查放行后是否由 lead 自动交合并请求、对哪些目标分支生效（`main`、`integration/*`）；两个 PR 改同一个文件时串行还是并行；预审开在哪一档（`feature` / `all` / `off`）；是否允许预开工；同时在跑的执行会话上限；谁做实机手测；用户授权的原话；lead 会话的跨电脑地址（上一段备好的）。字段说明见 README「运行章程」。没有章程也能派，但对账任务不管这个 run，合并照旧等用户说「合并」。章程没写的事一律不自动做。lead 换人时发一条新章程。
+没有有效章程时转 BUILD 核对归属，不自行派工。
 
 **阶段同步。** 阶段同步只逐个授权，先检查目标分支和冲突处理规则。执行前必读并遵循 [专项操作](references/operations.md#阶段同步)。
 
@@ -93,9 +97,9 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
    - 用 `get_task_digest` 查主控会话，将 `ok`、`session_id` 和 `current_route`（仅 `harness`、`model`、`provider_id`）组成 JSON 字符串 `LEAD_DIGEST`。Neon 和谷歌订阅 Opus 5.5 主控只派 `praise-write-logic`，失败等 Opus 5.6。Opus 5.6 按类型派，逻辑单确实派不出去才用 `--logic-failed yes` 改派 `praise-write-ui`。判定子单前重新回读主控和作者，同模型或同运行框架时等主控回到 Opus 5.6。运行 `node scripts/batch.mjs brief --item <子 issue> --root <入口 issue> --lead <lead 会话 id> --lead-device <本机 deviceId> --lead-digest "$LEAD_DIGEST" [--logic-failed yes] --repo-dir <目标仓主目录> --project <项目路径> [--name "<人话任务名>"] [--urgent] [--kind <界面|逻辑|混合>]`，拿到 `request`。会话标题是 `#<PR号>-<人话任务名>丨<MMDD>`（还没有 PR 时不带 `#<PR号>-`，执行会话开出 PR 后自己补）。人话任务名从子 issue 标题提，提不出不超过 14 个字的中文短名时退出码 2，用 --name 给一个。已有开着的 PR 时，开工消息写明接着那个 PR 做。未配 `executionDevice` 时，`brief` 先按机器余量选 M3 MAX 或 M4 PRO（采集失败时退回 lead 所在电脑并在输出里写 `machine_check_unknown`）；`brief` 返回等待（`wait: true`）时不派，在子 issue 评论写原因，等对账叫醒。
    - **lead 新建任何会话都必须经脚本带 `project_path`（2026-12-08 用户定）**：包括执行、接手、修复、同步解冲突、重派。有子 issue 时走上面的 `batch.mjs brief`；`brief` 不适用的场景（如临时同步主干解冲突、辅助修复等）用 `node scripts/batch.mjs session-request --title "<标题>" (--message "<首条消息>" | --message-file <文件>) --lead-device <本机 deviceId> --repo-dir <目标仓主目录> --project <项目路径> [--kind <界面|逻辑|混合>] [--no-worktree] [--base-ref <源分支>]` 生成带 `project_path` 的 `request`，不手工直调无 `project_path` 的 `send_to_session`（会话建好后改不了所属项目，只能在新建时带上）。用户自己建的会话不动。
    - 用 cindy_helper 的 `send_to_session` 原样提交 `request`，项目和工作树路径取执行电脑上的实际路径。新建后同时核对回执的 `model_group` 与 `project_path` 均与请求一致才登记（`project_path` 缺失、为 `null` 或与请求不符均按派发失败处理：先 `archive_sessions` 归档刚建的会话，再重派）。`session-request` 新建的非子 issue 会话同样核对回执 `project_path` 一致，不符即先归档再重派。
-   - 成功后用 `node scripts/batch.mjs claim --item <子 issue> --session <返回的 target_session_id> --title <标题> --expected-project <请求的 project_path> --actual-project <回执的 project_path>` 登记，防止重复派发并由脚本复核 `project_path` 一致性（不一致或缺失时脚本退出码 2 并拒绝登记）。回执包含 `agent_kind` 和 `model` 时，用 `--route-json` 传 `{agent, model, kind, route_index: 0}`，`agent`、`model` 取成功回执，`kind` 取 `brief.exec_kind`。`route_index: 0` 保留事件格式兼容，缺实测模型时省略该参数，报告显示「未记录」。
+   - 预开工派发时 claim 也加 `--early`，避免上游恰好合入导致漏记。成功后用 `node scripts/batch.mjs claim --item <子 issue> --session <返回的 target_session_id> --title <标题> --expected-project <请求的 project_path> --actual-project <回执的 project_path>` 登记，防止重复派发并由脚本复核 `project_path` 一致性（不一致或缺失时脚本退出码 2 并拒绝登记）。回执包含 `agent_kind` 和 `model` 时，用 `--route-json` 传 `{agent, model, kind, route_index: 0}`，`agent`、`model` 取成功回执，`kind` 取 `brief.exec_kind`。`route_index: 0` 保留事件格式兼容，缺实测模型时省略该参数，报告显示「未记录」。
    - **带上用户的话**（v3，#106）：用户在入口或中途说的、和这个子 issue 有关的话，派发时加 `--user-words "<原话>"` 原样带进开工消息；派出去之后用户又说的，用 `send_to_session` 原样转给执行会话，不转述。开工消息还会自动带上章程摘要、仓库卡（`repo-cards/` 下这个仓的必改路径、热点文件和常见坑）和运行笔记的读法。
-   - **预开工**（v3，#107，章程允许时）：对 `early_dispatchable` 里的子 issue 用 `brief … --early` 生成开工消息，其余步骤照常。有名额时对账按子 issue 和上游提交组合叫醒 lead 一次，派前复查 status。回补只取改动，普通任务基于上游已判通过的代码先开发，PR 保持 Draft，上游全部合入前不发「待验收」；同时在跑的会话数不超过章程的上限。
+   - **预开工**（v3，#107，章程允许时）：对 `early_dispatchable` 里的子 issue 用 `brief … --early` 生成开工消息，其余步骤照常。有名额时对账按子 issue 和上游提交组合叫醒 lead 一次，派前复查 status。回补只取改动，普通任务基于唯一上游草稿开发，变更后同步，合入后再正式验收，PR 保持 Draft，上游全部合入前不发「待验收」；同时在跑的会话数不超过章程的上限。
    - **视频派单**。新片由 `video-lead`（GPT-6.3 Astra xhigh，备用 Opus 5.6 high）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。新片走 film-roll，视频总单由 video-lead 按子单首行「执行类型 视频」派 video-make。每段一个会话，等待确认不占制作名额。只按原会话恢复，分段验收归主控。普通代码单禁止覆盖为视频。旧片沿用原流程，不迁移。
    - **派发失败的会话马上归档**（用户 2026-11-07 定）：`send_to_session` 报错但回执里有 `target_session_id`、`claim` 被拒、或新会话一开工就报错（用量上限、Agent 起不来），先 `archive_sessions` 归档那个会话；已经 claim 过的再 `batch.mjs release --reason "<原因>"`，修复配置或设备问题后再派，模型备选由 Cindy 处理。
 3. **停下。** 派完就结束本轮，不轮询。等待由对账任务看着（见「对账任务」）：lead 和执行会话不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责。需要到点再做的事用 `node scripts/note.mjs remind --root <总 issue> --from <子 issue 或总 issue> --at <ISO 时间> --text "<一句话>"` 登记，不建定时任务。
@@ -139,6 +143,10 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 **会话失联。** 消息发出 30 分钟未处理，按所在电脑查证。查询失败报告卡住，不接手。执行前必读并遵循 [专项操作](references/operations.md#会话失联)。
 
 边界：lead 负责验收与推进，合并按「合并红线」执行。
+
+## 提前开工后的复判
+
+当对账以 `review:` 提醒上游已合入时，Lead 对照上游实际合入的改动和下游草稿，运行 `node scripts/event.mjs emit --type upstream_review --item <下游引用> --head <提醒中的合入记录指纹> --note "不用改"`。需要修正时加 `--pr <下游 PR 号>` 绑定修改前提交，把说明改为「要改：具体内容」。登记后用 `send_to_session` 通知原执行会话，核实送达。执行会话按结论同步、修正、复测，随后送验。补合新 PR 后重新复判，Lead 失联仍走原对账流程。
 
 ## 对账任务
 
@@ -191,3 +199,5 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 ## 自进化
 
 每个 run 收尾、给用户总结之前，把拆错、依赖写错、验收标准写不清、补救不对这类问题记进自进化台账（唯一写通道 `scripts/evolution-note.mjs`）。三档 `by-design` / `proposal` / `auto`；扩权与拿不准永不自动落地。新记录只写本机 `~/.claude/state/approve-exec/evolution/`，不改技能仓（否则仓脏了，全设备同步会跳过这台）；仓里的 `evolution/ledger.json` 是已入库的历史基线，读取时与本机记录合并。本机新记的条目如果基线里也有同名的（另一台电脑先收进了仓库），两条不自动合并：`list` 的 `conflicts` 里列出，`export` 整次拒绝，先用 `resolve --fingerprint <fp> --keep base|local` 选定保留哪条。要把本机记录收进仓库，跑 `export` 写回基线，补齐 open 记录的归属说明后走 PR；不直接推 main。登记进 Cindy「每周自进化 Skills」（`ledger-triage.mjs` `SOURCES`）。
+
+直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。

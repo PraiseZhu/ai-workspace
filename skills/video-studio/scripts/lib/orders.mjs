@@ -1,6 +1,6 @@
 import { probeMedia as inspectClip } from './frames.mjs';
-import { mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { appendFileSync, realpathSync, statSync, mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   VALID_LINEAGE_SOURCES,
@@ -9,7 +9,7 @@ import {
   readOrders,
   traceLineage,
 } from './audit.mjs';
-import { hasProduction, assertScopeCovered, SUPPORTED_APPROVAL_VIDEO_MODELS } from './approvals.mjs';
+import { verifyGate, hasProduction, assertScopeCovered, SUPPORTED_APPROVAL_VIDEO_MODELS } from './approvals.mjs';
 import { assertOrderBudgetAndModel, computeBudgetBalance } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
@@ -740,7 +740,14 @@ export function collectOrder(filmDir, params) {
     const video = inspectClip(path).video;
     requireOrder(matchesResolutionTier(video, orig.resolution), '实际分辨率不符');
     if (orig.phase === 'upgrade') {
-      const source = orders.find(r => r.type === 'collect' && r.order_id === orig.draft_id);
+      let source = orders.find(r => r.type === 'collect' && r.order_id === orig.draft_id);
+      if (orig.legacy && source && !(source.actual_duration_sec > 0 && source.actual_frames > 0 && source.actual_files?.[0]?.fps > 0)) {
+        const file = source.files?.[0];
+        requireOrder(source.files?.length === 1 && sha256File(legacyFile(dir, file.path, '草稿回执文件')) === file.sha256,
+          '缺少唯一的草稿回执文件或指纹不符');
+        const measured = measureVideoFiles(dir, source.files);
+        source = {...source, actual_frames:measured.frames, actual_duration_sec:measured.duration_sec, actual_files:measured.files};
+      }
       const fps = actual?.files?.[0]?.fps;
       requireOrder(source && Number.isFinite(fps) && fps > 0, '缺少草稿回执或升档实测帧率');
       const sameRate = source.actual_files?.[0]?.fps === fps && Number.isSafeInteger(source.actual_frames);
@@ -1151,6 +1158,112 @@ function timestamp(value) {
   return time;
 }
 
+function legacyFile(dir, path, label) {
+  requireOrder(typeof path === 'string' && path.trim(), '缺少' + label);
+  const file = resolve(dir, path);
+  requireOrder(existsSync(file) && isInsideDir(realpathSync(dir), realpathSync(file)) &&
+    statSync(file).isFile(), label + '不存在或超出片子目录');
+  return file;
+}
+
+function requireLegacy(dir, rows) {
+  const film = readFilm(dir);
+  requireOrder(!film.board && !film.board_dir && !film.board_path &&
+    !rows.some(r => r.type === 'preview' && !r.legacy), '已有定稿分镜，请用 assemble --board');
+  const pending = [dir];
+  while (pending.length) {
+    const base = pending.pop();
+    for (const entry of readdirSync(base, {withFileTypes:true})) {
+      requireOrder(entry.name !== 'approved.json', '已有定稿分镜，请用 assemble --board');
+      if (entry.isDirectory() && entry.name !== '.git') pending.push(join(base, entry.name));
+    }
+  }
+}
+
+function legacyDraft(rows, platform, shot, now) {
+  requireOrder(typeof platform === 'string' && platform.trim() === platform && platform, '缺少平台草稿号');
+  // 早期直接用平台号作账本单号，已有显式映射时不得用本地号冒充平台号。
+  const matches = rows.filter(r => r.type === 'collect' && (r.platform_order_id ?? r.order_id) === platform);
+  requireOrder(matches.length === 1, '平台草稿号必须唯一对应一笔收取');
+  const receipt = matches[0];
+  const orders = rows.filter(r => r.type === 'order' && r.order_id === receipt.order_id);
+  const source = orders[0];
+  requireOrder(orders.length === 1 && source.order_id && source.step === 'video' && source.shot === shot &&
+    (!receipt.shot || receipt.shot === shot) && (!source.phase || source.phase === 'draft') &&
+    (!source.resolution || source.resolution === '480p') &&
+    rows.filter(r => r.type === 'collect' && r.order_id === source.order_id).length === 1,
+    '草稿单不唯一或不是该镜视频草稿');
+  const age = now - timestamp(source.created_at);
+  requireOrder(age >= 0 && age < 14 * 86400000, '草稿过期或时间异常，请重出');
+  return source;
+}
+
+function registerLegacy(dir, rows, manifest, sha, now) {
+  requireLegacy(dir, rows);
+  requireOrder(typeof manifest === 'string' && existsSync(manifest), '需要 --manifest 清单');
+  const bytes = readFileSync(manifest);
+  requireOrder(createHash('sha256').update(bytes).digest('hex') === sha, '清单指纹不符');
+  let data;
+  try { data = JSON.parse(bytes); } catch { requireOrder(false, '清单不是合法 JSON'); }
+  requireOrder(Array.isArray(data?.cards) && data.cards.length, '缺少预览卡');
+  const seen = new Set();
+  const segments = new Set();
+  const cards = new Set(rows.filter(r => r.type === 'preview').map(r => r.card));
+  const previews = data.cards.map(({segment, shots, items, video, sha256, created_at}) => {
+    requireOrder(typeof segment === 'string' && segment.trim() && !segments.has(segment), '段号缺失或重复');
+    segments.add(segment);
+    requireOrder(sha256File(legacyFile(dir, video, '预览视频')) === sha256, '视频指纹不符');
+    const card = sha256.slice(0, 12);
+    requireOrder(!cards.has(card), '卡号重复');
+    cards.add(card);
+    if (created_at !== undefined) timestamp(created_at);
+    requireOrder(Array.isArray(items) && items.length && Array.isArray(shots) && shots.length === items.length,
+      '镜头清单不完整');
+    const bindings = items.flatMap(({shot, mivo_drafts}, i) => {
+      requireOrder(typeof shot === 'string' && shot.trim() && shot === shots[i] && Array.isArray(mivo_drafts),
+        '镜头与草稿清单不符');
+      return mivo_drafts.map(({message_id, source_draft, expires_utc}) => {
+        const source = legacyDraft(rows, message_id, shot, now);
+        requireOrder(!seen.has(source.order_id), '草稿重复');
+        seen.add(source.order_id);
+        legacyFile(dir, source_draft, '草稿文件');
+        if (expires_utc != null) requireOrder(timestamp(expires_utc) > now, '草稿过期');
+        return {shot, draft:source.order_id, platform:message_id, source_draft, expires_utc};
+      });
+    });
+    return {type:'preview', legacy:true, card, segment, shots, video, sha256, created_at,
+      manifest_sha256:sha, drafts:bindings.map(b => b.draft), bindings};
+  });
+  // 全部核对完再在同一把订单锁下追加，保留旧账本的每一个字节。
+  const ledger = join(dir, 'orders.jsonl');
+  const separator = existsSync(ledger) && !readFileSync(ledger, 'utf8').endsWith('\n') ? '\n' : '';
+  appendFileSync(ledger, separator + previews.map(p => JSON.stringify(p) + '\n').join(''));
+  return {cards:previews};
+}
+
+function checkLegacySlots(dir, upgrades, source, platform, opts) {
+  const prior = upgrades.filter(r => r.shot === source.shot);
+  if (!prior.length) return;
+  requireOrder(prior.length === 1, '本镜升档次数已用完');
+  const {payload} = verifyGate(dir, 'scope', opts);
+  requireOrder(payload.decision === 'pass', '改范围未通过');
+  const slots = [];
+  for (const entry of payload.files) {
+    if (basename(entry.path) !== 'scope.json') continue;
+    const file = legacyFile(dir, entry.path, '改范围文件');
+    const bytes = readFileSync(file);
+    requireOrder(createHash('sha256').update(bytes).digest('hex') === entry.sha256, '改范围文件指纹不符');
+    const doc = JSON.parse(bytes);
+    if (doc.version !== payload.version) continue;
+    const changes = doc.upgrade_slot_adjustments?.adjustments ?? [];
+    slots.push(...changes.filter(s => s.shot === source.shot));
+  }
+  const ids = slots[0]?.drafts?.map(d => d.message_id);
+  requireOrder(slots.length === 1 && slots[0].upgrades_after === 2 && ids?.length === 2 &&
+    new Set(ids).size === 2 && ids.includes(platform) && ids.includes(prior[0].platform_draft_id),
+    '第二次升档须签批本镜次数和两条平台草稿号');
+}
+
 function checkReply(rows, card, reply) {
   const replies = rows.filter(r => r.type === 'reply');
   const sameMessage = replies.filter(r => r.message_id === reply.message_id);
@@ -1164,13 +1277,14 @@ function checkReply(rows, card, reply) {
     requireOrder(prior.sent_at === undefined || timestamp(prior.sent_at) === sent, '同一消息发送时间不一致');
     const priorCard = rows.findLast(r => r.type === 'preview' && r.card === prior.card);
     requireOrder(priorCard && priorCard.segment === prior.segment, '历史回复缺少对应确认卡');
-    requireOrder(sent >= timestamp(priorCard.created_at), '消息早于历史确认卡');
+    if (!priorCard.legacy || priorCard.created_at !== undefined)
+      requireOrder(sent >= timestamp(priorCard.created_at), '消息早于历史确认卡');
   }
-  if (sameMessage.length || card.created_at !== undefined)
+  if ((!card.legacy && sameMessage.length) || card.created_at !== undefined)
     requireOrder(sent >= timestamp(card.created_at), '消息早于确认卡');
 }
 
-export function draftAction(dir, action, { draft, order, reply }, now = Date.now(), opts = {}) {
+export function draftAction(dir, action, { draft, order, reply, manifest, 'manifest-sha':sha }, now = Date.now(), opts = {}) {
   return withOrderLock(dir, () => {
     const rows = readOrders(dir);
     const save = row => {
@@ -1178,36 +1292,52 @@ export function draftAction(dir, action, { draft, order, reply }, now = Date.now
       appendOrderRecord(dir, saved);
       return saved;
     };
+    if (action === 'legacy-preview') return registerLegacy(dir, rows, manifest, sha, now);
     if (action === 'reply') {
       const card = rows.findLast(r => r.type === 'preview' && r.segment === reply?.segment);
       requireOrder(card && reply?.role === 'user' && [reply.message_id, reply.card, reply.segment].every(
         value => typeof value === 'string' && value.trim()) && reply.card === card.card, '无对应确认卡');
       checkReply(rows, card, reply);
-      const shots = card.drafts.map(id => latestDraft(rows,id).shot);
+      if (card.legacy) {
+        requireLegacy(dir, rows);
+        requireOrder(typeof reply.text === 'string' && reply.text.includes(card.card), '本人回复原文缺少卡号');
+      }
+      const shots = card.legacy ? card.shots : card.drafts.map(id => latestDraft(rows,id).shot);
       const redo = reply.redo ?? [];
       requireOrder(Array.isArray(redo) && (reply.decision === '通过' ? !redo.length :
         reply.decision === '要改' && redo.length && redo.every(id => shots.includes(id))), '需明确通过或点名本段镜头');
       return save({type:'reply', card:card.card, segment:card.segment, drafts:card.drafts,
-        decision:reply.decision, message_id:reply.message_id, redo,
+        ...(card.legacy ? {text:reply.text} : {}), decision:reply.decision, message_id:reply.message_id, redo,
         ...(reply.sent_at !== undefined ? {sent_at:reply.sent_at} : {})});
     }
-    const source = latestDraft(rows, draft);
+    const preview = rows.findLast(r => r.type === 'preview' && r.legacy && r.drafts.includes(draft));
+    const binding = preview?.bindings.find(b => b.draft === draft);
+    if (preview) {
+      requireLegacy(dir, rows);
+      requireOrder(binding && (!binding.expires_utc || timestamp(binding.expires_utc) > now), '草稿过期或缺少映射');
+    }
+    const source = binding ? legacyDraft(rows, binding.platform, binding.shot, now) : latestDraft(rows, draft);
+    requireOrder(source.order_id === draft, '草稿映射已变化');
     const age = (now - Date.parse(source.created_at)) / 86400000;
     requireOrder(age >= 0 && age < 14, '草稿过期或时间异常，请重出');
     const failed = new Set(rows.filter(r => r.type === 'fail').map(r => r.order_id));
     // 超时记失败后仍可能收到迟到回执，已收取的升档不能重复付费。
     const collected = new Set(rows.filter(r => r.type === 'collect' || r.source === 'collect').map(r => r.order_id));
-    requireOrder(!rows.some(r => r.type === 'order' && r.draft_id === draft &&
-      r.phase === 'upgrade' && (!failed.has(r.order_id) || collected.has(r.order_id))), '已升档，勿重复提交');
+    const upgrades = rows.filter(r => r.type === 'order' && r.phase === 'upgrade' &&
+      (binding || !failed.has(r.order_id) || collected.has(r.order_id)));
+    requireOrder(!upgrades.some(r => r.draft_id === draft || (binding && r.platform_draft_id === binding.platform)), '已升档，勿重复提交');
     if (action === 'remind') {
       if (age < 10 || rows.some(r => r.type === 'reminder' && r.draft_id === draft)) return null;
       return save({type:'reminder',draft_id:draft, message:'草稿即将过期，请在第 14 天前确认'});
     }
     requireOrder(action === 'upgrade' && typeof order === 'string' && order.trim() && !rows.some(r => r.order_id === order.trim()), '升档单号缺失或重复');
-    const card = rows.findLast(r => r.type === 'preview' && r.segment === source.segment);
+    const segment = preview?.segment ?? source.segment;
+    const card = rows.findLast(r => r.type === 'preview' && r.segment === segment);
+    requireOrder(!preview || preview === card, '旧片确认卡已替换');
     requireOrder(card?.drafts.includes(draft) && rows.some(r => r.type === 'reply' && r.card === card.card &&
-      r.segment === source.segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
-    for (const id of card.drafts) latestDraft(rows,id);
+      r.segment === segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
+    if (binding) checkLegacySlots(dir, upgrades, source, binding.platform, opts);
+    else for (const id of card.drafts) latestDraft(rows,id);
     assertScopeCovered(dir, opts);
     assertOrderBudgetAndModel(dir, {
       step:'video', shot:source.shot, service:source.service, capability:source.capability,
@@ -1217,8 +1347,9 @@ export function draftAction(dir, action, { draft, order, reply }, now = Date.now
       'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
     const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
     const record = save({type:'order', ...inherited, order_id:order.trim(), phase:'upgrade', resolution:'1080p',
+      ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
       draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
-    const platformDraftId = rows.find(r => r.type === 'collect' && r.order_id === draft)?.platform_order_id;
+    const platformDraftId = binding?.platform ?? rows.find(r => r.type === 'collect' && r.order_id === draft)?.platform_order_id;
     return {
       order: record,
       payload: {

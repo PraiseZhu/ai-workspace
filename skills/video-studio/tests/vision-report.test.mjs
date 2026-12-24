@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveTrustForCheck } from '../scripts/lib/exam.mjs';
-import { validateVisionReport } from '../scripts/lib/qc-vision.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { recordVision, synthesizeReport, validateVisionReport } from '../scripts/lib/qc-vision.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 import { MAKER_MODEL, keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
 
@@ -457,3 +458,61 @@ test('#530 旧片带 --digests 登记 video-qc-b 验片报告时校验独立性�
     e.cleanup();
   }
 });
+
+for (const [target, remainingDefect] of [[0], [1], [2], [1, true]]) {
+  test(`SC1/3/4 作废第 ${target + 1} 份后${remainingDefect ? '剩余卷报缺陷仍失败' : '保留两份通过卷'}，原登记不变`, t => {
+    const { e, key } = setup();
+    t.after(() => e.cleanup());
+    const model = 'meta/muse-ember-1.1';
+    const trusted = { kind: 'vision', status: 'trusted', by_route: { 'video-qc-b': { status: 'trusted', model_readback: model } } };
+    writeTrust(e, { hands: trusted, 'likeness-synth-series': trusted, grain: TRUSTED_GRAIN, motion: TRUSTED_GRAIN });
+    writeProgram(e);
+    const receipt = (session_id, harness, model) => ({ ok: true, session_id, current_route: { harness, model } });
+    const make = receipt('maker', 'acp', 'gemini-4-neon');
+    const lead = receipt('leader', 'cc', 'claude-opus-5-6');
+    const seats = [0, 1, 2].map(i => receipt('reader-' + i, 'pi', model));
+    const common = { filmDir: e.filmDir, env: e.env, shotId: 'S06', attempt: 1 };
+    const dir = join(e.filmDir, 'qc/S06/v1');
+    const visionPath = join(e.root, 'input.json');
+    for (const [i, qc_b] of seats.entries()) {
+      const v = perfectVision(key);
+      if (i === target || (remainingDefect && i === 0)) {
+        const item = v.items.find(x => x.id !== key.canary.item_id);
+        item.pass = false;
+        item.defects = [{ type: 'grain', where: item.id, note: '颗粒' + i }];
+      }
+      writeFileSync(visionPath, JSON.stringify(v));
+      const { record } = recordVision({ ...common, visionPath, verifierModel: model, route: 'video-qc-b', digests: { make, qc_b } });
+      assert.equal(record.valid, true);
+    }
+    const hashes = () => ['vision-1.json', 'vision-2.json', 'vision-3.json', 'vision-records.jsonl'].map(f => sha256File(join(dir, f)));
+    const before = hashes();
+    const save = (file, data) => {
+      const path = join(e.filmDir, file);
+      writeFileSync(path, JSON.stringify(data));
+      return sha256File(path);
+    };
+    const base = { schema: 1, shot: 'S06', attempt: 1, pack_id: key.pack_id };
+    const args = {
+      ...common,
+      policy: { dual_qc_shots: ['S06'], same_model_arbiter_shots: ['S06'], hand_correction_shots: [] },
+      digests: { make, lead, qc_b: seats.filter((_, i) => i !== target) },
+      arbiterPath: 'arb.json', arbiterSha256: save('arb.json', { ...base, verdict: 'pass' }),
+    };
+    if (target === 1) assert.equal(synthesizeReport(args).report.result, 'fail');
+    const doc = {
+      ...base, reason: '复核未见颗粒', session_id: seats[target].session_id, lead_session_id: lead.session_id,
+      vision_sha256: before[target], evidence_file: 'check.json', evidence_sha256: save('check.json', { checked: true }),
+    };
+    const voidRuling = { file: 'void.json', sha256: save('void.json', doc) };
+    const { report } = synthesizeReport({ ...args, voidRuling });
+    assert.equal(report.result, remainingDefect ? 'fail' : 'pass', JSON.stringify(report.needs_human_detail));
+    if (remainingDefect) assert.equal(report.defects[0].note, '颗粒0');
+    assert.deepEqual(report.vision.map(v => v.selected), seats.map((_, i) => i !== target));
+    assert.equal(report.voided.original_result, 'fail');
+    assert.equal(report.voided.original_defects[0].note, '颗粒' + target);
+    assert.equal(report.voided.ruling_sha256, voidRuling.sha256);
+    for (const field of ['session_id', 'vision_sha256', 'reason', 'evidence_sha256']) assert.equal(report.voided[field], doc[field]);
+    assert.deepEqual(hashes(), before);
+  });
+}

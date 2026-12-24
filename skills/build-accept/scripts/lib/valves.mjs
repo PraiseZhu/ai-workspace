@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { matchGlob } from '../../../approve-exec/scripts/lib/pr-checks.mjs';
 import { parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { authorAllowed, ghAuthors, readComments, readRoot } from '../../../approve-exec/scripts/lib/github.mjs';
-import { baseAllowed } from '../../../approve-exec/scripts/charter.mjs';
 import { isBuildPreMergeNonMivoRepo, isMivoAutoQueued, MIVO_REPOS, mergeRoute } from '../../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { parseEvents } from '../../../approve-exec/scripts/event.mjs';
 import { history } from '../accept.mjs';
@@ -39,11 +38,10 @@ export const GOOGLE_CLOUD_DEVICE_ID = resolveDeviceId('BUILD_ACCEPT_GOOGLE_CLOUD
 export function isPreMergeEligible(repo, number, pr = {}, charter = null) {
   const name = String(repo ?? '').toLowerCase();
   const fromBuild = Boolean(charter?.acceptor_session);
-  if (fromBuild && charter?.mode === 'direct') return true;
+  if (fromBuild) return false;
   if (MIVO_REPOS.has(name)) return !isMivoAutoQueued({ repo, number, base: pr.base?.ref, body: pr.body, author: pr.user?.login });
   if (isBuildPreMergeNonMivoRepo(name)) return true;
-  if (mergeRoute(name) === 'self') return fromBuild && (!charter.merge?.auto_request || !baseAllowed(charter, pr.base?.ref ?? null));
-  return fromBuild;
+  return false;
 }
 
 /** 全部阀门起步阈值（集中配置，跑满一周后按实测调整）。 */

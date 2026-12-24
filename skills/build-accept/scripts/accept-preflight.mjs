@@ -250,10 +250,12 @@ export function runAcceptPreflight({
   const standalone = inspectData.standalone === true;
   const tasks = standalone
     ? [{ ref: inspectData.root, state: inspectData.state, reason: null, prs: inspectData.prs ?? [] }]
-    : (inspectData.children ?? []);
+    : [...(inspectData.children ?? []), ...(inspectData.prs?.length
+      ? [{ ref: inspectData.root, state: 'closed', reason: null, prs: inspectData.prs }] : [])];
 
   const reposSet = new Set([parsedRoot.repo]);
   const mergedPrs = [];
+  const details = new Map();
   const openChildren = [];
   const openPrs = [];
 
@@ -272,6 +274,7 @@ export function runAcceptPreflight({
         try {
           prDetail = roGh(['api', `repos/${parsedPr.repo}/pulls/${parsedPr.number}`]);
         } catch { /* ignore if unavailable in synthetic minimal fixture */ }
+        if (prDetail) details.set(pr.ref, prDetail);
         mergedPrs.push({
           item: task.ref,
           repo: parsedPr.repo,
@@ -354,8 +357,8 @@ export function runAcceptPreflight({
   }
 
   const auditProblems = auditMergedPrs(
-    { comments: rootComments },
-    mergedPrs,
+    { comments: rootComments, root: parsedRoot, standalone },
+    mergedPrs.map(pr => ({ ...pr, pull: details.get(pr.ref) })),
     eventsFor,
     roGh,
   );

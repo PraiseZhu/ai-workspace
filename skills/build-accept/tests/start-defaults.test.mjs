@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { baseAllowed, parseBuildStart } from '../../approve-exec/scripts/charter.mjs';
-import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
+import { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { formatRepoCardForDispatch, readRepoCard, toRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { toOwnerMessage } from '../../approve-exec/scripts/batch.mjs';
 import { STANDING_AUTHORIZATION_TEXT, formatNeedsUiMockupMessage } from '../scripts/dispatch.mjs';
@@ -393,6 +393,14 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
     now: NOW,
   });
   assert.equal(parseCharterFromMessage(directReq.message).mode, 'direct');
+  for (const req of [leadReq, directReq]) {
+    const lines = req.message.split('\n');
+    assert.equal(lines[2], `用户原话：${STANDING_AUTH_VERBATIM}`);
+    assert.equal(lines[3], AGY_RULE_HINT);
+    assert.equal(lines.filter(line => line === AGY_RULE_HINT).length, 1);
+    const previous = lines.filter(line => line !== AGY_RULE_HINT).join('\n');
+    assert.deepEqual(parseBuildStart(req.message, LEAD), parseBuildStart(previous, LEAD));
+  }
   assert.ok(directReq.message.includes(BUILD_DISPATCH_FOOTER), 'start.mjs direct 模式消息必须含统一尾注');
   assert.equal(parseBuildStart(directReq.message, LEAD).repair, null);
 
@@ -428,8 +436,8 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   assert.ok(readme.includes(BUILD_DISPATCH_FOOTER), 'build-accept README.md 必须同步列出统一尾注原文');
 });
 
-test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 batch.mjs 逐字一致）且首条 message 仍 4 行；无卡或总 issue 不输出该字段；SKILL.md 写明作为第二条发送', () => {
-  // 1) 独立 issue + 有仓库卡 → 输出 followup_message，与 batch.mjs 仓库卡段落逐字一致，第一条 message 仍是 4 行
+test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 batch.mjs 逐字一致）且首条 message 保留前三行和两条固定提示；无卡或总 issue 不输出该字段；SKILL.md 写明作为第二条发送', () => {
+  // 1) 独立 issue + 有仓库卡 → 输出 followup_message，与 batch.mjs 仓库卡段落逐字一致，第一条 message 不夹带仓库卡
   const withCardGh = mockGhFor('PraiseZhu/ai-workspace', 396, { title: '批准执行提效', subIssues: [] });
   const withCardReq = startRequest({
     root: 'PraiseZhu/ai-workspace#396',
@@ -440,7 +448,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
     gh: withCardGh.gh,
     now: NOW,
   });
-  assert.equal(withCardReq.message.split('\n').length, 4, '第一条开工消息绝不能多出第 4 行以后的内容');
+  assert.deepEqual(withCardReq.message.split('\n').slice(3), [AGY_RULE_HINT, BUILD_DISPATCH_FOOTER]);
   assert.equal(parseBuildStart(withCardReq.message, LEAD).repair, null);
   const realCard = readRepoCard('PraiseZhu/ai-workspace');
   const expectedFollowup = formatRepoCardForDispatch(realCard);
@@ -467,7 +475,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
     gh: noCardGh.gh,
     now: NOW,
   });
-  assert.equal(noCardReq.message.split('\n').length, 4);
+  assert.deepEqual(noCardReq.message.split('\n').slice(3), [AGY_RULE_HINT, BUILD_DISPATCH_FOOTER]);
   assert.equal(Object.hasOwn(noCardReq, 'followup_message'), false, '无仓库卡不应输出 followup_message');
 
   // 3) 总 issue（即使目标仓有仓库卡）→ 不输出 followup_message
@@ -480,7 +488,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
     gh: parentGh.gh,
     now: NOW,
   });
-  assert.equal(parentReq.message.split('\n').length, 4);
+  assert.deepEqual(parentReq.message.split('\n').slice(3), [AGY_RULE_HINT, BUILD_DISPATCH_FOOTER]);
   assert.equal(Object.hasOwn(parentReq, 'followup_message'), false, '总 issue 模式不应输出 followup_message');
 
   // 4) SC6：build-accept/SKILL.md「开 lead」一节写明有 followup_message 时作为第二条消息发给同一会话
@@ -555,7 +563,17 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
   const codeDepRow = rows.find((r) => r.includes('要用上游新写的代码'));
   const sameFilesRow = rows.find((r) => r.includes('只是改到同一批文件'));
   assert.ok(codeDepRow, '第 2 节依赖表缺少「要用上游新写的代码」行');
-  assert.ok(codeDepRow.includes('等 #X 合进 main 再开工'), '「要用上游新写的代码」行应写明「等 #X 合进 main 再开工」');
+  assert.match(BUILD_DISPATCH_FOOTER, /事故或卡住.*需要拆分/);
+  const draftRule = '基于 #X 的草稿开工，等 #X 合入后再验收';
+  assert.ok(codeDepRow.includes(draftRule), '代码依赖先开草稿，等上游合入后再验收');
+  assert.doesNotMatch(codeDepRow, /合进 main 再开工/);
+  assert.match(codeDepRow, /Lead 复判/);
+  for (const file of ['templates/task/task-issue-child.md', 'templates/task/task-issue-parent.md', 'claude/rules-lib/pr-discipline.md']) {
+    const doc = readFileSync(new URL('../../../' + file, import.meta.url), 'utf8');
+    assert.ok(doc.includes(draftRule), file);
+    assert.doesNotMatch(doc, /就等它合进 .main. 再开工/);
+  }
+  assert.match(sec2, /等 #X 合进 main 再开工（回补：/);
   assert.ok(sameFilesRow, '第 2 节依赖表缺少「只是改到同一批文件」行');
   assert.ok(sameFilesRow.includes('基于上游 PR 分支开工，上游先合'), '「只是改到同一批文件」行应写明「基于上游 PR 分支开工，上游先合」');
   assert.notEqual(codeDepRow, sameFilesRow, '「只是改到同一批文件」与「要用上游新写的代码」必须是两行');
