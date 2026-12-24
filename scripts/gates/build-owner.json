@@ -1,0 +1,10 @@
+{
+  "enforceAt": "2026-12-27T12:00:00Z",
+  "exceptions": {
+    "dependabot[bot]": "依赖升级机器人",
+    "renovate[bot]": "依赖升级机器人",
+    "makecindy/cindy": "第三方上游",
+    "daily": "仅自动化每日资料同步",
+    "demo": "仅自动化演示站登记"
+  }
+}

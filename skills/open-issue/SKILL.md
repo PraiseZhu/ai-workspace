@@ -5,6 +5,8 @@ description: 触发词“开 issue”。把聊清楚的需求（通常来自 spe
 
 # open-issue：开总 issue 和子 issue
 
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
+
 先读 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md` 的任务 issue 范式，按 §6 派会话前再读 `~/.claude/rules-lib/sessions.md`。正文模板：
 
 - 总 issue：`~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md`
@@ -61,7 +63,7 @@ description: 触发词“开 issue”。把聊清楚的需求（通常来自 spe
 |---|---|
 | 改版本号、写更新说明 | 与 #X 并行开发，#X 先合（只是上线有先后）。先开 Draft，上游合入后同步目标分支、更新来源信息，再做预检、审查和实测 |
 | 原样回补到发布分支 | 等 #X 合进 main 再开工（回补：#X 检查通过即可先开 Draft）。标记紧跟依赖句，放在同一句的括号内。不要另起一句写带 issue 编号的回补说明，依赖解析会拒收。首行写明 PR 指向的发布分支。只取上游 PR 的改动，禁止合入整个 main |
-| 要用上游新写的代码（或接口） | 其余硬依赖必须在括号里写明不能提前开工的原因，如「等 #X 合进 main 再开工（要用它新增的接口）」（上游 PR 已有且判通过时，默认章程允许预开工） |
+| 要用上游新写的代码（或接口） | 基于 #X 的草稿开工，等 #X 合入后再验收。上游只有一个开放 PR 时即可提前开工，合入后由 Lead 复判。 |
 | 只是改到同一批文件，上游 PR 已开着 | 基于上游 PR 分支开工，上游先合（做法同 `approve-exec` 预开工：从 `main` 开分支后合入上游 PR 分支，PR 目标分支仍指向 `main`、不指向上游 PR 分支）：区别于上一行「要用上游新写的代码」，不需要等上游新代码定型，只是避免同文件冲突；依赖段写「#X 先合（基于上游 PR 分支开工）」，无需等上游合进 main 再开工 |
 | 跨仓接口（一边提供，一边使用） | 提供方先合进 main，且保持向后兼容。使用方不需要提供方的代码就能编译，可以按接口约定并行开发，等提供方合入（需要时等上线）后再合。替换旧接口时，删旧接口另开收尾子 issue |
 | 只是上线有先后，代码互不依赖 | 并行开发，按顺序合；排在后面的先同步 main 再转 Ready |
@@ -107,11 +109,11 @@ description: 触发词“开 issue”。把聊清楚的需求（通常来自 spe
 - 总 issue 链接；子 issue 列表（编号、并行组、依赖）。
 - 现在就能开工的子 issue；其余每个要等谁合进 main。
 - 拆的时候发现、用户没提过的别的活，列一行，不开单。
-- 一句推进指令：`批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号）。用户发这句后由 `approve-exec` 按并行/串行原则给每个子 issue 开会话，见第 6 节。
+- 一句推进指令：`批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号）。用户发这句后由 BUILD 核对归属并通过 `approve-exec` 按并行/串行原则给每个子 issue 开会话，见第 6 节。
 
 本 skill 不写代码、不开 PR。
 
 ## 6. 推进（用户让我推进已建好的 issue 时）
 
-用户说“推进 / 开始并行 / 执行这些 issue / 发 session”时，调用 `approve-exec` skill，等同用户说「批准执行 <o>/<r>#<总号>」（2026-10-29 起，PraiseZhu/approve-exec#67 定）。按它的「⓪ issue 入口」执行：按总 issue 的并行/串行原则给每个子 issue 开一个独立会话（1 子 issue = 1 PR = 1 会话），依赖已合入的子 issue 一次全派出去；执行会话自己推到 Draft PR CI 全绿后叫醒主控验收，主控判通过后执行会话转正式 PR 并跟进到合并或关闭；PR 合并前不归档会话，合入后主控开下一批：Mivo PR 由合并伙伴通知主控；PraiseZhu 名下非 Mivo 仓，主控可在运行章程授权、当前 head 判通过、依赖已合入且按 `pr-merge` 补齐所需审查和 e2e 后合并；BUILD 开出的 lead（章程含 `acceptor_session`）推进的 xindong 组织非排除仓与正文未写合并顺序的 Mivo 子 PR，由 lead 验收授权后按 `pr-merge` 推进；PraiseZhu、xindong 名下的其他非 Mivo 仓，检查全绿、审查和 e2e 通过就由主控按 `pr-merge` 合并，不等用户说「合并」；Mivo 旧仓、`makecindy/cindy` 和别人的仓仍等用户说「合并」。主控确认 PR 已合入后关闭对应子 issue，再派下一批。本 skill 不再自带推进协议。用户点名“派 worker / 派 sub”时才用对应通道；已经在跑的 Worker 不中途换通道。
+用户请求推进时将根 issue 和已有授权回传 BUILD，复用已有派发，禁止另起主控。
 

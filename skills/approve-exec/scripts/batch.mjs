@@ -19,6 +19,7 @@
 //   brief 另有：[--user-words <用户原话>] [--early（预开工，只对 status 列在 early_dispatchable 里的子 issue）] [--headroom-fixture <余量夹具.json>（测试用）]
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>（测试用，代替 gh）]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
+import { createHash } from 'node:crypto';
 import { digestRoute } from './lib/seat-check.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -35,7 +36,7 @@ import { EVENT_MARK_RE, emit } from './event.mjs';
 import { baseAllowed, selectCharter } from './charter.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
-import { checkPr, ciAllVerdict } from './check-pr.mjs';
+import { checkPr } from './check-pr.mjs';
 import { videoBatch, videoType, videoHeader, EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
 import { isChildSessionRef, resolveChildSession, sameChildSessionValue } from './lib/session-ref.mjs';
 
@@ -276,7 +277,11 @@ export function selectOpenTaskPrs(gh, repo) {
     for (const pr of batch) {
       for (const line of String(pr.body ?? '').split('\n')) {
         const m = /^任务 issue：(\S+#\d+)$/.exec(line.trim());
-        if (m) (byRef[m[1]] ??= []).push({ number: pr.number, ...(pr.head?.sha ? { head: pr.head.sha } : {}), draft: pr.draft === true, ...(pr.user ? { author: pr.user.login } : {}) });
+        if (m) {
+          const taskPr = { number: pr.number, ...(pr.head?.sha ? { head: pr.head.sha } : {}), draft: pr.draft === true, ...(pr.user ? { author: pr.user.login } : {}) };
+          Object.defineProperty(taskPr, 'sourceRepo', { value: pr.head?.repo?.full_name });
+          (byRef[m[1]] ??= []).push(taskPr);
+        }
       }
     }
     if (batch.length < 100) return byRef;
@@ -287,7 +292,7 @@ export function selectOpenTaskPrs(gh, repo) {
 // early start
 
 /**
- * 预开工的上游：item 每个还没合入的硬依赖都要有且只有一个开着的 PR，回补看当前提交的检查，普通依赖看裁决。
+ * 预开工的上游：item 每个还没合入的硬依赖都要有且只有一个开着的 PR，草稿即可，正式验收仍检查依赖合入。
  * 满足返回 [{ref, pr}]，任一不满足返回 null。
  */
 export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
@@ -297,12 +302,11 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
     const { repo } = parseIssueRef(dep);
     const prs = openPrsFor(repo)[dep] ?? [];
     if (prs.length !== 1) return null;
-    const { number: pr, head } = prs[0];
+    const { number: pr, head, author, sourceRepo } = prs[0];
+    if (!author || !authorAllowed(author, login) || sourceRepo?.toLowerCase() !== repo.toLowerCase()) return null;
     if (item.backports?.includes(dep)) {
       if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return null;
       try {
-        // gh pr checks 按 PR 号查询。检查期间有新推送时不能沿用旧结果。
-        if (!ciAllVerdict(gh, repo, pr).ok) return null;
         const current = gh(['api', `repos/${repo}/pulls/${pr}`]);
         if (current.state !== 'open' || current.head?.sha !== head) return null;
       } catch {
@@ -311,8 +315,6 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
       ups.push({ ref: dep, pr, head, backport: true });
       continue;
     }
-    const verdict = selectChildEvents(readComments(gh, commentsPath(dep)), dep, login).filter((e) => e.type === 'verdict_pass' || e.type === 'verdict_revise').at(-1);
-    if (verdict?.type !== 'verdict_pass') return null;
     ups.push({ ref: dep, pr, head });
   }
   return ups.length ? ups : null;
@@ -335,6 +337,39 @@ export function confirmedMerged(gh, depRef) {
   } catch {
     return false;
   }
+}
+
+// 复判按实际合入的 PR 集合去重。补合另一张 PR 时旧记录不再适用。
+export function upstreamReview(gh, hard, events, currentHead = null) {
+  const dispatch = events.filter(e => e.type === 'dispatch' && e.note === '预开工').at(-1);
+  if (dispatch?.type !== 'dispatch' || dispatch.note !== '预开工' || !hard.length) return null;
+  const merged = new Set();
+  for (const dep of hard) {
+    const { repo, number } = parseIssueRef(dep);
+    const before = merged.size;
+    const issue = readIssue(gh, repo, number);
+    const declared = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(String(issue.body ?? '').trim().split(/\r?\n/)[0]);
+    const allowed = [repo, declared?.[1]].filter(Boolean).map(name => name.toLowerCase());
+    for (let page = 1; page <= OPEN_PR_PAGES; page++) {
+      const rows = gh(['api', `repos/${repo}/issues/${number}/timeline?per_page=100&page=${page}`]);
+      for (const row of rows) {
+        const pr = row.source?.issue;
+        if (row.event !== 'cross-referenced' || !pr?.pull_request?.merged_at ||
+            !allowed.includes(pr.repository_url?.split('/').slice(-2).join('/').toLowerCase()) ||
+            !taskRefs(pr.body).some(r => r.toLowerCase() === dep.toLowerCase())) continue;
+        merged.add(`${dep}:${pr.repository_url}:${pr.number}:${pr.pull_request.merged_at}`);
+      }
+      if (rows.length < 100) break;
+      if (page === OPEN_PR_PAGES) reject('无法完整核实上游合入记录');
+    }
+    if (before === merged.size) return { ok: false, head: null };
+  }
+  const head = createHash('sha256').update([...merged].sort().join('|')).digest('hex').slice(0,40);
+  const latest = events.slice(events.indexOf(dispatch)+1).filter(e =>
+    e.type === 'upstream_review' && e.head === head).at(-1);
+  const needsChange = latest?.note?.startsWith('要改：');
+  const ok = latest?.note === '不用改' || Boolean(needsChange && latest.downstream && currentHead && latest.downstream !== currentHead);
+  return { ok, head, decided: Boolean(latest), needsChange };
 }
 
 export function selectDepStatus(gh, depRef, openPrsFor, completed) {
@@ -530,8 +565,8 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(card ? ['', formatRepoCardForDispatch(card)] : []),
     ...(summary ? ['', summary] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
-    ...(early?.some(u => u.backport) ? ['', `预开工：从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
-      early ? ['', `预开工：上游还没合入，你先基于它们已判通过的代码开发。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后把目标分支的最新内容合进来、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
+    ...(early?.some(u => u.backport) ? ['', `预开工：基于上游草稿，从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
+      early ? ['', `预开工：上游还没合入，先基于上游草稿开发，上游变更后同步。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后等 Lead 复判通知，按结论修正并同步目标分支、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
     '',
     '用 git + gh。完整步骤读 `~/.claude/skills/approve-exec/references/owner-protocol.md`，要点：',
     '1. 先读子 issue 全文、「参考」里的文件、目标仓的 AGENTS.md / CLAUDE.md 和 PR 模板，以及它们指向的 PR 门禁规则（如 docs/dev-rules/ 下的文件）；PR 正文要逐项满足这些门禁。只改「范围」里的文件，不做「不做」里的事。',
@@ -747,7 +782,7 @@ export function sessionRequest({
 
 // claim / release
 
-export function claim({ gh, itemRef, session, title, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
+export function claim({ gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
   if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
@@ -769,12 +804,14 @@ export function claim({ gh, itemRef, session, title, route = null, expectedProje
   if (current) reject(`${ref} 已派给会话 ${current.session}（${current.url ?? '子 issue 评论'}）：同一子 issue 只能有一个会话。确认那个会话已不在后，先 release 再派`);
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
   const target = parseIssueRef(ref);
+  let early = earlyStart || selectChildEvents(comments, ref, login).some(e => e.type === 'dispatch' && e.note === '预开工');
   const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
+    early ||= status.early_dispatchable.includes(ref);
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }
-  const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now });
+  const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now, note: early ? '预开工' : null });
   return { ok: true, ref, session, comment_url: posted.comment_url };
 }
 
@@ -1089,6 +1126,7 @@ export function main(argv = process.argv.slice(2)) {
       });
     }
     else if (cmd === 'claim') out = claim({
+      earlyStart: args.early === true,
       gh,
       itemRef: args.item,
       session: args.session,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 开 PR 前检查关联 issue（任务 issue 范式第 1、3 条，2026-10-26）。
-# 用法：bash check-pr-issue.sh <owner/repo#号> [--file <issue 正文文件>]
+# 用法：bash check-pr-issue.sh <owner/repo#号> [--file <issue 正文文件>] [--build-owner <目标仓>]
 # --file：issue 正文从本地文件读，不调 gh，也不查开关状态（离线检查、模板示例和测试用，2026-11-29）。
 # 通过：退出码 0，打印 ok。不通过：退出码 1，打印原因。create-pr 开 PR 前要跑。
 # 检查：格式 owner/repo#号；issue 存在且开着；正文有子 issue 模板的五个标题；验收标准有 SC<n> 编号项；
@@ -22,12 +22,19 @@ _CHECK_PR_ISSUE_DIR="$(CDPATH='' cd -- "$(dirname "$_CHECK_PR_ISSUE_PATH")" && p
 
 ISSUE="${1:-}"
 ISSUE_FILE=""
-if [ "${2:-}" = "--file" ]; then
-  ISSUE_FILE="${3:-}"
-  [ -n "$ISSUE_FILE" ] && [ -r "$ISSUE_FILE" ] || { echo "❌ --file 后面要跟读得到的 issue 正文文件（当前：'$ISSUE_FILE'）" >&2; exit 1; }
-elif [ -n "${2:-}" ]; then
-  echo "❌ 不认识的参数：${2}（用法：check-pr-issue.sh <owner/repo#号> [--file <issue 正文文件>]）" >&2; exit 1
-fi
+OWNER_REPO=""
+if [ "$#" -gt 0 ]; then shift; fi
+while [ "$#" -gt 0 ]; do
+  [ -n "${2:-}" ] || { echo "缺少参数值：$1" >&2; exit 1; }
+  case "$1" in
+    --file) [ -z "$ISSUE_FILE" ] && [ -r "$2" ] || { echo "--file 后面要跟读得到的 issue 正文文件" >&2; exit 1; }
+            ISSUE_FILE="$2" ;;
+    --build-owner) [ -z "$OWNER_REPO" ] && [[ "$2" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || exit 1
+                   OWNER_REPO="$2" ;;
+    *) echo "不认识的参数：$1" >&2; exit 1 ;;
+  esac
+  shift 2
+done
 [[ "$ISSUE" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)$ ]] || { echo "❌ 必须给出本 PR 对应的 issue，格式 owner/repo#号（当前：'$ISSUE'）。还没有就先按 task-issue-child.md 建 issue" >&2; exit 1; }
 ISSUE_REPO="${BASH_REMATCH[1]}"; ISSUE_NUM="${BASH_REMATCH[2]}"
 
@@ -78,4 +85,7 @@ if [ -n "$RISKY_HIT" ]; then
   fi
 fi
 
+if [ -n "$OWNER_REPO" ]; then
+  node "$_CHECK_PR_ISSUE_DIR/build-owner.mjs" "$ISSUE" "$OWNER_REPO" || exit 1
+fi
 echo "ok: $ISSUE${ISSUE_FILE:+（本地文件，未查开关状态）}"

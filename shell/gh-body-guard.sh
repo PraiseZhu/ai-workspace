@@ -506,7 +506,7 @@ _gh_flow_guard_check() {
         _GH_FLOW_NEXT="gh issue list${repo_arg}"
         return 1
       fi
-      if ! _gh_flow_gate "$gates/check-pr-issue.sh" "$ref"; then
+      if ! _gh_flow_gate "$gates/check-pr-issue.sh" "$ref" --build-owner "$repo"; then
         _GH_BODY_GUARD_WHY="关联 issue $ref 没过 check-pr-issue.sh（原因见上）。"
         _GH_FLOW_NEXT="gh issue list${repo_arg}"
         return 1

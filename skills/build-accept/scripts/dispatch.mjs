@@ -6,6 +6,8 @@
 // 用法：
 //   node skills/build-accept/scripts/dispatch.mjs [--dry-run]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
+import { owned, exception, policy } from '../../../scripts/gates/build-owner.mjs';
 import { isKnownPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { videoBatch } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -380,6 +382,7 @@ export function selectCandidates(
   const list = boardItems instanceof Map ? [...boardItems.values()] : (Array.isArray(boardItems) ? boardItems : []);
   const ownerLower = String(owner).toLowerCase();
   const candidates = [];
+  const takeovers = [];
   const excluded = [];
   const activeRoots = [];
   const needsFormat = [];
@@ -496,14 +499,15 @@ export function selectCandidates(
       continue;
     }
     const issue = { ref, repo, title, priority, createdAt: item?.createdAt ?? null };
-    if (!priority || !ALLOWED_PRIORITIES.has(priority)) {
+    const existing = statusItems.some(it => ['needs_owner', 'in_progress'].includes(it?.state));
+    if (!existing && (!priority || !ALLOWED_PRIORITIES.has(priority))) {
       const detail = '优先级缺失或无效，请按范式补齐 P0–P3';
       requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, issue, [{ ref, reason: detail }]);
       excluded.push({ ref, title, reason: 'priority_excluded', detail });
       continue;
     }
     const invalidItems = statusItems.filter((it) => it?.state === 'invalid');
-    if (invalidItems.length > 0) {
+    if (!existing && invalidItems.length > 0) {
       const detail = invalidItems.map((it) => `${it.ref}: ${it.reason ?? 'invalid'}`).join('；');
       const lastFormatTs = requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, issue,
         invalidItems.map(it => ({ ref: it.ref ?? ref, reason: String(it.reason ?? 'invalid') })));
@@ -518,7 +522,7 @@ export function selectCandidates(
       continue;
     }
     const uiConfirmItems = statusItems.filter((it) => it?.state === 'needs_ui_confirm');
-    if (uiConfirmItems.length > 0) {
+    if (!existing && uiConfirmItems.length > 0) {
       const missingItems = uiConfirmItems.filter((it) => String(it?.reason ?? '').trim() === '缺界面稿');
       const detail = uiConfirmItems.map((it) => `${it.ref ?? ref}: ${it.reason ?? 'needs_ui_confirm'}`).join('；');
       let notifiedSuffix = '';
@@ -560,7 +564,8 @@ export function selectCandidates(
       continue;
     }
 
-    candidates.push({
+    const queue = existing ? takeovers : candidates;
+    queue.push({
       ref,
       repo,
       number,
@@ -576,7 +581,7 @@ export function selectCandidates(
     });
   }
 
-  return { candidates, excluded, activeRoots, needs_format: needsFormat, needs_ui_mockup: needsUiMockup };
+  return { candidates, takeovers, excluded, activeRoots, needs_format: needsFormat, needs_ui_mockup: needsUiMockup };
 }
 
 /**
@@ -1097,6 +1102,7 @@ export function planDispatch({
 export function formatDispatchSummary(report) {
   const parts = [
     `候选 ${report.candidates.length} 条`,
+    `请接管 ${report.takeovers?.length ?? 0} 条`,
     `本轮派发 ${report.toDispatch.length} 条${report.toDispatch.length ? `（${report.toDispatch.map((d) => d.ref).join('、')}）` : ''}`,
     `排队等待 ${report.queued.length} 条`,
   ];
@@ -1141,6 +1147,55 @@ export function defaultGhFactory(authorOwner = DEFAULT_OWNER) {
 }
 
 /** 端到端执行一轮看板派单计算（默认只输出不发消息，发消息由 dispatch-run.py 经 sessions.dispatch 完成）。 */
+// 网页或插件开出的 PR 可能没有任务行，只发接管提醒，不创建任务。
+export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
+  const rules = policy().exceptions;
+  const reader = repo => ghByOwner(repo.split('/')[0]);
+  const blocked = issue => issue.user?.login?.toLowerCase() !== owner.toLowerCase() ||
+    issue.labels?.some(x => x.name?.toLowerCase() === 'hold') ||
+    isAssignedToOthers(issue.assignees?.map(a => a.login) ?? [], owner);
+  function inspect(pr) {
+    const repo = pr.repository_url.split('/').slice(-2).join('/');
+    if (!isAllowedRepo(repo) || blocked(pr) || exception({repo, user:pr.user}, rules)) return;
+    const task = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+#\d+)\s*$/m.exec(pr.body ?? '')?.[1];
+    let ref = repo + '#' + pr.number;
+    if (task) {
+      const item = parseIssueRef(task);
+      if (!isAllowedRepo(item.repo)) return;
+      const gh = reader(item.repo);
+      const issue = readIssue(gh, item.repo, item.number);
+      if (blocked(issue)) return;
+      ref = declaredParent(issue.body, item.repo) ?? task;
+      if (ref !== task) {
+        const root = parseIssueRef(ref);
+        if (!isAllowedRepo(root.repo) || blocked(readIssue(reader(root.repo), root.repo, root.number))) return;
+      }
+      if (owned(gh, task, repo, reader)) return;
+    }
+    const last = lookupStateTs(dispatched, ref);
+    if (last != null && now - last < DEDUPE_WINDOW_MS) return;
+    takeovers.set(ref.toLowerCase(), {ref, message:`请接管 ${ref}，核对 ${repo}#${pr.number} 的根任务、授权和原会话。只核对归属，不重新派单。`});
+  }
+  const errors = [];
+  for (const installation of INSTALLATION_OWNERS) {
+    try {
+      const gh = ghByOwner(installation);
+      const scope = installation.toLowerCase() === owner.toLowerCase() ? 'user' : 'org';
+      const q = encodeURIComponent(`is:pr is:open author:${owner} ${scope}:${installation}`);
+      for (let page = 1; page <= 10; page++) {
+        const result = gh(['api', `search/issues?q=${q}&per_page=100&page=${page}`]);
+        if (result.incomplete_results || result.total_count > 1000) errors.push(installation);
+        for (const pr of result.items) {
+          try { inspect(pr); } catch { errors.push(installation + '#' + pr.number); }
+        }
+        if (result.items.length < 100) break;
+      }
+    } catch { errors.push(installation); }
+  }
+  if (errors.length) console.error('开放 PR 归属扫描不完整，需复核 ' + errors.length + ' 项');
+  return errors;
+}
+
 export function runDispatch({
   dryRun = false,
   owner = DEFAULT_OWNER,
@@ -1270,13 +1325,21 @@ export function runDispatch({
     return isOpen;
   };
 
-  const enrichedCandidates = selection.candidates.map((cand) => {
+  const takeovers = new Map();
+  let scanErrors;
+  try {
+    scanErrors = scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
+  } catch {
+    scanErrors = ['开放 PR 归属扫描未完成'];
+  }
+  const enrichedCandidates = [...selection.takeovers, ...selection.candidates].map((cand) => {
     let extracted, root, children;
     try {
       ({ root, children } = readRoot(ghByOwner(cand.repo.split('/')[0]), cand.ref));
       extracted = extractScopesAndDepsFromRoot(root, children);
     } catch (error) {
       depLookupFailedByRef[cand.ref] = `读取候选范围/依赖失败：${error?.message ?? String(error)}`;
+      if (selection.takeovers.includes(cand) || takeovers.has(cand.ref.toLowerCase())) return null;
       return cand;
     }
     const { ref, repo, title, priority, createdAt } = cand;
@@ -1313,6 +1376,11 @@ export function runDispatch({
         { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
       return null;
     }
+    if (selection.takeovers.includes(cand)) {
+      takeovers.set(ref.toLowerCase(), { ref, message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
+      return null;
+    }
+    if (takeovers.has(ref.toLowerCase())) return null;
     const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];
     const candidateOpen = new Set();
     for (const depRef of mergedDeps) {
@@ -1465,6 +1533,8 @@ export function runDispatch({
     needs_format: selection.needs_format,
     needs_ui_mockup: selection.needs_ui_mockup,
     ...plan,
+    scanErrors,
+    takeovers: [...takeovers.values()],
   };
   report.summaryText = formatDispatchSummary(report);
   return report;

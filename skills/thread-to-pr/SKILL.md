@@ -5,6 +5,8 @@ description: 两种场景：(1) Slack 线程 @Cindy 提改动需求（仓库/规
 
 # thread-to-pr：从需求到 PR
 
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。继续前用 `check-pr-issue.sh <任务引用> --build-owner <目标仓>` 核对归属。普通新任务只由 BUILD 已派的执行链继续。生效前已开的 PR 和配置列出的例外仍按原合并授权与专仓渠道处理。
+
 先读 `~/.claude/rules-lib/pr-discipline.md` 的界面证据和 PR 门禁。
 
 本 skill 覆盖三条路径：

@@ -5,7 +5,7 @@
 //   node scripts/render-acceptance-handoff.mjs cleanup-remote-branches --root <总 issue> [--json <交接证据文件>] [--gh-fixture <夹具>] [--owner <login>]
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { selectCharter } from './charter.mjs';
+import { selectCharter, directHistoryEnd } from './charter.mjs';
 import {
   CLOSEOUT_STEPS,
   auditMergedPrEntries,
@@ -279,7 +279,11 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
   }
 
   const direct = charter?.mode === 'direct';
-  const auditIssues = auditMergedPrEntries({ merged, direct, eventsFor, gh });
+  const end = directHistoryEnd(comments, authors);
+  const auditIssues = merged.flatMap(entry => auditMergedPrEntries({
+    merged: [entry], eventsFor, gh,
+    direct: direct || Boolean(end && entry.item.toLowerCase() === root.ref.toLowerCase() && Date.parse(entry.pull.merged_at) < end),
+  }));
   for (const entry of auditIssues) {
     problems.push(`子 PR 审测记录缺失：${entry.pr}：${entry.problem}（${entry.evidence}）`);
   }
@@ -714,7 +718,7 @@ export function applyRemoteBranchFactsToCloseout(result, remoteBranchResults) {
 }
 
 /** 核对所有待清理的已合并子 PR 均归属目标根 issue，避免 post / 独立清理越过任务边界删他单分支。 */
-export function assertMergedEntriesBelongToRoot({ gh, root, charter, merged }) {
+export function assertMergedEntriesBelongToRoot({ gh, root, charter, merged, end = null }) {
   const entries = Array.isArray(merged) ? merged : [];
   if (entries.length === 0) return;
   if (charter?.mode === 'direct') {
@@ -740,6 +744,8 @@ export function assertMergedEntriesBelongToRoot({ gh, root, charter, merged }) {
     }
   }
   for (const entry of entries) {
+    if (end && entry.item.toLowerCase() === root.ref.toLowerCase() && Date.parse(entry.pull?.merged_at) < end &&
+        entry.pull.body?.split(/\r?\n/).some(line => line.trim().toLowerCase() === '任务 issue：' + root.ref.toLowerCase())) continue;
     if (!allowedItems.has(String(entry.item ?? '').toLowerCase())) {
       throw new Error(`交接证据里的 ${entry.item} / PR ${entry.ref} 不属于 ${root.ref} 的子 issue，已拒绝清理远端分支与发交接`);
     }
@@ -767,7 +773,7 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
 
   const hasRemoteBranchRefs = preflight.merged.some((m) => typeof m.pull?.head?.ref === 'string' && m.pull.head.ref.trim() !== '');
   if (hasRemoteBranchRefs) {
-    assertMergedEntriesBelongToRoot({ gh, root, charter, merged: preflight.merged });
+    assertMergedEntriesBelongToRoot({ gh, root, charter, merged: preflight.merged, end: directHistoryEnd(comments, authors) });
   }
   const remoteBranches = cleanupMergedRemoteBranches({ gh, merged: preflight.merged, deleteRef });
   const failedDeletes = remoteBranches.filter((b) => b.status === 'delete_failed');

@@ -25,6 +25,7 @@ function eventFixture() {
   return fixture;
 }
 const ARGS = {
+  upstream_review: { head: HEAD, note: '不用改' },
   self_check: { pr: 5, head: HEAD, note: note476 },
   ask_lead: { note: '选哪个方案？' },
   dispatch: { session: 's11', title: '同步状态丨1114' },
@@ -313,4 +314,13 @@ test('视频派发回读，检查退出码 1 和 8 保留失败与等待详情',
     const checks = () => ({ status, stdout: JSON.stringify([{ name: 'unit', bucket }]) });
     assert.throws(() => emit({ gh, checks, type: 'verdict_pass', itemRef: A, pr: 5, head: HEAD, now: NOW }), error);
   }
+});
+
+test('#566 要改记录按任务首行定位跨仓下游 PR', () => {
+  const fixture = eventFixture();
+  fixture[`api repos/${REPO}/issues/11`]={body:'> 子 issue · PR 在 acme/other'};
+  fixture['api repos/acme/other/pulls/9']={head:{sha:HEAD},body:'任务 issue：'+A};
+  const gh=ghFrom(fixture);
+  emit({gh,type:'upstream_review',itemRef:A,head:'f'.repeat(40),pr:9,note:'要改：同步接口',now:NOW});
+  assert.equal(list({gh,itemRef:A}).events.at(-1).downstream,HEAD);
 });

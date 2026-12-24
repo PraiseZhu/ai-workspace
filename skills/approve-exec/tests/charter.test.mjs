@@ -484,3 +484,33 @@ test('开工消息携带正文授权，视频说明不被当作修复要求', ()
     assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, authorization);
   }
 });
+
+test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与撤回', async () => {
+  const { owned, exception, policy } = await import('../../../scripts/gates/build-owner.mjs');
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  write({ gh, rootRef: ROOT, raw: { ...CHARTER, acceptor_session: BUILD } });
+  const [record] = fixture[commentsKey(10)];
+  const api = ([, path]) => path.includes('/comments') ? fixture[commentsKey(10)]
+    : path.includes('/sub_issues') ? [] : { state: 'open', body: '独立 issue' };
+  record.user = { login: 'untrusted' };
+  assert.equal(owned(api, ROOT, REPO), false);
+  record.user = { login: 'praisebuild[bot]' };
+  assert.equal(owned(api, ROOT, REPO), true);
+  const original = record.body;
+  const notes = fixture[commentsKey(10)];
+  notes.push({id:999, user:record.user, body:'讨论 approve-exec:charter 排版'});
+  assert.equal(owned(api, ROOT, REPO), true);
+  notes.pop();
+  record.body = original.replace('"schema":', '"authorization":{"entries":[],"revoked":true},"schema":');
+  assert.equal(owned(api, ROOT, REPO), false);
+  record.body = original;
+  record.body = original.replace(LEAD, 'local@other/repo#123');
+  assert.equal(owned(api, ROOT, REPO), false, '不接受另一根任务的执行地址');
+  record.body = original;
+  assert.equal(owned(api, ROOT, 'other/app'), false);
+  fixture[commentsKey(10)].push({ id: record.id + 1, user: record.user, body: '收回授权' });
+  assert.equal(owned(api, ROOT, REPO), false);
+  assert.ok(exception({ repo: 'makecindy/cindy' }, policy().exceptions));
+  assert.equal(exception({ repo: REPO, user: { type: 'User', login: 'dependabot[bot]' } }, policy().exceptions), null);
+});

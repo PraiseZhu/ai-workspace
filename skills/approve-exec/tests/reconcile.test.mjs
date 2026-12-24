@@ -3419,10 +3419,12 @@ test('#461 SC5 有名额才提醒预开工，按提交去重，已派不叫', ()
   assert.deepEqual(run([{ ...pending, events: active.events }]), []);
 });
 
-test('#461 对账现读回补检查并生成当前提交的派发提醒', async () => {
+test('#566 对账在回补检查尚未完成时也生成绑定当前提交的草稿提醒', async () => {
   const { childBody } = await import('./fixtures/issues/build.mjs');
   const fixture = searchFixture();
   const upstream = fixture[`api repos/${R}/pulls/5`];
+  upstream.user = {login:'lead-account'};
+  upstream.head.repo = {full_name:R};
   fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`].push(listedIssue(R, 12, {
     body: childBody({ target: 'release/test', deps: '等 #11 合进 main 再开工（回补：#11 检查通过即可先开 Draft）' }),
   }));
@@ -3443,10 +3445,10 @@ test('#461 对账现读回补检查并生成当前提交的派发提醒', async 
     const searched = JSON.parse(result.stdout);
     assert.deepEqual(searched.skipped, []);
     assert.deepEqual(searched.runs.flatMap(run => run.due).filter(a => a.ref === ref(12)).map(a => a.key),
-      bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
+      [ref(12) + '|wake_lead|early:' + H1]);
     const actions = reconcile(readFacts({ gh, rootRef: ref(10), now: T('02:00') })).due;
     assert.deepEqual(actions.filter(a => a.ref === ref(12)).map(a => a.key),
-      bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
+      [ref(12) + '|wake_lead|early:' + H1]);
   }
 });
 
@@ -3752,4 +3754,15 @@ test('#441 交接后旧阻塞不再叫醒，打回、重新派单和新提交恢
   c.events.pop();
   c.pr = { commits: [{ at: T('03:00') }] };
   assert.deepEqual(check(), [false, true]);
+});
+
+test('#566 SC11 上游合入提醒 Lead，补合后提醒键改变', () => {
+  const c = child({ pr: pr(), events: [ev('dispatch', T('01:00'), { note: '预开工' })], deps: { review: H1 } });
+  const due = () => reconcile(facts([c], { charter: CHARTER })).due;
+  const [first] = due();
+  assert.equal(first.target, 'lead');
+  assert.match(first.reason, /复判/);
+  assert.equal(due()[0].key, first.key);
+  c.deps.review = H2;
+  assert.notEqual(due()[0].key, first.key);
 });
