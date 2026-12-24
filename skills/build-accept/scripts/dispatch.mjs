@@ -380,6 +380,7 @@ export function selectCandidates(
   const list = boardItems instanceof Map ? [...boardItems.values()] : (Array.isArray(boardItems) ? boardItems : []);
   const ownerLower = String(owner).toLowerCase();
   const candidates = [];
+  const takeovers = [];
   const excluded = [];
   const activeRoots = [];
   const needsFormat = [];
@@ -560,7 +561,9 @@ export function selectCandidates(
       continue;
     }
 
-    candidates.push({
+    const existing = statusItems.some(it => ['needs_owner', 'in_progress'].includes(it?.state));
+    const queue = existing ? takeovers : candidates;
+    queue.push({
       ref,
       repo,
       number,
@@ -576,7 +579,7 @@ export function selectCandidates(
     });
   }
 
-  return { candidates, excluded, activeRoots, needs_format: needsFormat, needs_ui_mockup: needsUiMockup };
+  return { candidates, takeovers, excluded, activeRoots, needs_format: needsFormat, needs_ui_mockup: needsUiMockup };
 }
 
 /**
@@ -1270,7 +1273,8 @@ export function runDispatch({
     return isOpen;
   };
 
-  const enrichedCandidates = selection.candidates.map((cand) => {
+  const takeovers = new Map();
+  const enrichedCandidates = [...selection.takeovers, ...selection.candidates].map((cand) => {
     let extracted, root, children;
     try {
       ({ root, children } = readRoot(ghByOwner(cand.repo.split('/')[0]), cand.ref));
@@ -1313,6 +1317,11 @@ export function runDispatch({
         { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
       return null;
     }
+    if (selection.takeovers.includes(cand)) {
+      takeovers.set(ref.toLowerCase(), { ref, message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
+      return null;
+    }
+    if (takeovers.has(ref.toLowerCase())) return null;
     const mergedDeps = [...new Set([...(cand.dependencies ?? []), ...extracted.dependencies])];
     const candidateOpen = new Set();
     for (const depRef of mergedDeps) {
@@ -1465,6 +1474,7 @@ export function runDispatch({
     needs_format: selection.needs_format,
     needs_ui_mockup: selection.needs_ui_mockup,
     ...plan,
+    takeovers: [...takeovers.values()],
   };
   report.summaryText = formatDispatchSummary(report);
   return report;

@@ -5,6 +5,8 @@ description: 触发词「合并」：消息就是「合并」本身，或「合�
 
 # pr-merge：Mivo PR 交合并伙伴，其他仓 PR 由本会话自己合
 
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
+
 先读 `~/.claude/rules-lib/pr-discipline.md` 的合并规则。
 
 用户在本 session 说「合并」，或说「收尾」「全部收尾」「收尾都收掉」且本 session 负责 PR，就是**授权**本 session 负责的全部 PR 按各仓的合并标准被安全合并；收尾触发同时授权合并后的部署。授权 7 天有效，只覆盖当前任务和 session。说过「合并」或收尾后 PR 又改了，授权仍有效，但单审和 e2e 要按新 head 重做。

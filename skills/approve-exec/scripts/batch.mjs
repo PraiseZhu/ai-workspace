@@ -34,7 +34,7 @@ import { EVENT_MARK_RE, emit } from './event.mjs';
 import { baseAllowed, selectCharter } from './charter.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
-import { checkPr, ciAllVerdict } from './check-pr.mjs';
+import { checkPr } from './check-pr.mjs';
 import { videoBatch, videoType, videoHeader, EXEC_KINDS, normalizeExecKind, classifyExecKind, checkDeclaredKind } from './lib/exec-kind.mjs';
 import { isChildSessionRef, resolveChildSession, sameChildSessionValue } from './lib/session-ref.mjs';
 
@@ -286,7 +286,7 @@ export function selectOpenTaskPrs(gh, repo) {
 // early start
 
 /**
- * 预开工的上游：item 每个还没合入的硬依赖都要有且只有一个开着的 PR，回补看当前提交的检查，普通依赖看裁决。
+ * 预开工的上游：item 每个还没合入的硬依赖都要有且只有一个开着的 PR，草稿即可，正式验收仍检查依赖合入。
  * 满足返回 [{ref, pr}]，任一不满足返回 null。
  */
 export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
@@ -300,8 +300,6 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
     if (item.backports?.includes(dep)) {
       if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return null;
       try {
-        // gh pr checks 按 PR 号查询。检查期间有新推送时不能沿用旧结果。
-        if (!ciAllVerdict(gh, repo, pr).ok) return null;
         const current = gh(['api', `repos/${repo}/pulls/${pr}`]);
         if (current.state !== 'open' || current.head?.sha !== head) return null;
       } catch {
@@ -310,8 +308,6 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
       ups.push({ ref: dep, pr, head, backport: true });
       continue;
     }
-    const verdict = selectChildEvents(readComments(gh, commentsPath(dep)), dep, login).filter((e) => e.type === 'verdict_pass' || e.type === 'verdict_revise').at(-1);
-    if (verdict?.type !== 'verdict_pass') return null;
     ups.push({ ref: dep, pr, head });
   }
   return ups.length ? ups : null;
@@ -528,8 +524,8 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(card ? ['', formatRepoCardForDispatch(card)] : []),
     ...(summary ? ['', summary] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
-    ...(early?.some(u => u.backport) ? ['', `预开工：从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
-      early ? ['', `预开工：上游还没合入，你先基于它们已判通过的代码开发。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后把目标分支的最新内容合进来、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
+    ...(early?.some(u => u.backport) ? ['', `预开工：基于上游草稿，从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
+      early ? ['', `预开工：上游还没合入，先基于上游草稿开发，上游变更后同步。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后把目标分支的最新内容合进来、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
     '',
     '用 git + gh。完整步骤读 `~/.claude/skills/approve-exec/references/owner-protocol.md`，要点：',
     '1. 先读子 issue 全文、「参考」里的文件、目标仓的 AGENTS.md / CLAUDE.md 和 PR 模板，以及它们指向的 PR 门禁规则（如 docs/dev-rules/ 下的文件）；PR 正文要逐项满足这些门禁。只改「范围」里的文件，不做「不做」里的事。',

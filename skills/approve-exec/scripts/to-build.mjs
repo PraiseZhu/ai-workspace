@@ -69,7 +69,7 @@ export function toBuild({
       topic = batch;
     }
   } else if (!Object.hasOwn(kinds, kind) || !['lead', 'direct'].includes(mode)) throw new Error('消息类型或模式无效');
-  if (mode === 'direct' && kind === 'scope-change') throw new Error('direct 禁发改总 issue 范围');
+  if (mode === 'direct' && kind === 'scope-change' && topic !== '需要拆分') throw new Error('direct 禁发改总 issue 范围');
   if (kind === 'need-user' && !reasons.includes(reason)) throw new Error('--reason 必须为 ' + reasons.join('、'));
   const target = ref ?? session;
   if (!target || /\s/.test(target) || (ref != null && session != null)) throw new Error('必须指定单个 --ref 或 --session');

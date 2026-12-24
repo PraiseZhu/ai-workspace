@@ -12,6 +12,8 @@ project: global
 
 # create-pr 新功能预创建流程（持久 worktree 版）
 
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
+
 先读 `~/.claude/rules-lib/pr-discipline.md` 的开 PR 和界面证据规则。
 
 > 配套 skill：`commit-github`（开发中批量 commit）、`cleanup-branch`（merge 后收尾，guard 裁决 + 回收 worktree）

@@ -525,23 +525,45 @@ def run_once(
                 tmp.write_text(json.dumps(plan["failures"]), encoding="utf-8")
                 os.replace(tmp, path)
 
-        for item in to_dispatch:
+        # 同一根任务只投递一次。调用前记录，进程中断或超时后只允许对账。
+        pending_file = sdir / "dispatch-pending.json"
+        pending = set(json.loads(pending_file.read_text()) if pending_file.exists() else [])
+        def save_pending():
+            sdir.mkdir(parents=True, exist_ok=True)
+            tmp = pending_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(sorted(pending)))
+            os.replace(tmp, pending_file)
+
+        seen = set()
+        for item in [*(report.get("takeovers") or []), *to_dispatch]:
             if not isinstance(item, dict):
                 continue
             ref = item.get("ref")
             message = item.get("message")
             if not ref or not message:
                 continue
+            key = ref.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if key in pending:
+                message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
+            pending.add(key)
+            save_pending()
+            mark_dispatched_refs([ref], state_dir_path=sdir)
             try:
                 rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
                 continue
-            if not isinstance(rc, dict) or rc.get("ok") is False:
-                failed.append({"ref": ref, "error": json.dumps(rc, ensure_ascii=False) if rc is not None else "empty_receipt"})
+            if not isinstance(rc, dict) or not (rc.get("ok") is True or (
+                    "ok" not in rc and rc.get("target_session_id") == target
+                    and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
+                failed.append({"ref": ref, "error": "投递未确认，待对账"})
                 continue
             dispatched.append(ref)
-            mark_dispatched_refs([ref], state_dir_path=sdir)
+            pending.discard(key)
+            save_pending()
 
         for item in needs_format_items:
             ref, message = format_needs_format_message(item)

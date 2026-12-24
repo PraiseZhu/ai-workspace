@@ -350,7 +350,9 @@ function buildState(gh, root, children, comments, standalone = false) {
     const child = { repo, issue, number: issue.number, ref: `${repo}#${issue.number}` };
     return { ref: child.ref, state: issue.state, reason: issue.state_reason, prs: linkedPulls(gh, child) };
   }).sort((a, b) => a.ref.localeCompare(b.ref));
-  const rootPrs = standalone ? linkedPulls(gh, root) : null;
+  // 原直派单拆分后，保留根单的交付历史和版本指纹。
+  const upgraded = !standalone && comments.some(c => selectCharter([c], TRUSTED_AUTHORS)?.mode === 'direct');
+  const rootPrs = standalone || upgraded ? linkedPulls(gh, root) : null;
   const { scope, revision } = computeRevision(root.ref, root.issue.body, subIssues, handoffs, rootPrs);
   return { scope, verdicts, handoffs, subIssues, rootPrs, revision };
 }
@@ -476,7 +478,7 @@ function snapshot(gh, ref) {
   const { scope, verdicts, handoffs, subIssues, rootPrs, revision } = buildState(gh, root, children, comments, buildRoot);
   const linkedRefs = new Set(subIssues.map(({ ref: childRef }) => childRef.toLowerCase()));
   const unlinkedChildren = findUnlinkedChildren(gh, root, linkedRefs);
-  const rootPrsClosed = !buildRoot || rootPrs.every((pr) => pr.state === 'closed');
+  const rootPrsClosed = !rootPrs || rootPrs.every((pr) => pr.state === 'closed');
   const ready = unlinkedChildren.length === 0
     && rootPrsClosed
     && (standalone
@@ -548,7 +550,7 @@ export function inspect(gh, ref) {
   const standaloneUiMockup = report.standalone
     ? readUiMockupSummary(gh, report.root.repo, report.root.issue, report.comments)
     : null;
-  const merged = (report.standalone ? [{ ref: report.root.ref, prs: report.rootPrs ?? [] }] : report.subIssues)
+  const merged = deliveryTasks(report)
     .flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })));
   const eventsFor = childEventsReader(gh, report);
   return {
@@ -758,10 +760,14 @@ const AUDIT_ID = '子 PR 核查';
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 
 /** 已合并的子 PR：总 issue 取子 issue 的关联 PR，独立 issue 取它自己的关联 PR。 */
+function deliveryTasks(report) {
+  const tasks = report.standalone ? [] : [...report.subIssues];
+  if (report.rootPrs?.length) tasks.push({ ref: report.root.ref, prs: report.rootPrs });
+  return tasks;
+}
+
 function mergedTaskPrs(report) {
-  const tasks = report.standalone
-    ? [{ ref: report.root.ref, prs: report.rootPrs ?? [] }]
-    : report.subIssues;
+  const tasks = deliveryTasks(report);
   return tasks.flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })));
 }
 
@@ -777,7 +783,9 @@ function runWhitelist(report, merged, eventsFor) {
 /** 已合并子 PR 事后核查：合并 head 等于 lead 最新判定（direct 为 prereview）的 head，且该 head 有审查与 e2e 通过的记录。 */
 export function auditMergedPrs(report, merged, eventsFor, gh = null) {
   const direct = selectCharter(report.comments, TRUSTED_AUTHORS)?.mode === 'direct';
-  return auditMergedPrEntries({ merged, direct, eventsFor, gh });
+  return merged.flatMap(entry => auditMergedPrEntries({
+    merged: [entry], direct: direct || (report.rootPrs && entry.item === report.root?.ref), eventsFor, gh,
+  }));
 }
 
 function auditOverrides(input, audit) {
