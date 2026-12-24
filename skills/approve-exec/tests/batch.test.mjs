@@ -2240,3 +2240,9 @@ test('#521 界面和逻辑按主控真实来源分派，只有 Opus 5.6 能改�
     assert.equal(routeOf(briefOf(fixtureWithKind(kind), { logicFailed: true })), 'praise-write-ui');
   }
 });
+
+test('#566 SC12 草稿依赖与旧写法等价', async () => {
+  const { parseDeps } = await import('../scripts/lib/issue.mjs');
+  const parse = text => parseDeps(text, REPO, ref(13));
+  assert.deepEqual(parse('基于 #11 的草稿开工，等 #11 合入后再验收'), parse('等 #11 合进 main 再开工'));
+});

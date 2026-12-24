@@ -144,6 +144,10 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 边界：lead 负责验收与推进，合并按「合并红线」执行。
 
+## 提前开工后的复判
+
+当对账以 `review:` 提醒上游已合入时，Lead 对照上游实际合入的改动和下游草稿，运行 `node scripts/event.mjs emit --type upstream_review --item <下游引用> --head <提醒中的合入记录指纹> --note "不用改"`。需要修正时把说明改为「要改：具体内容」。登记后用 `send_to_session` 通知原执行会话，核实送达。执行会话按结论同步、修正、复测，随后送验。补合新 PR 后重新复判，Lead 失联仍走原对账流程。
+
 ## 对账任务
 
 对账脚本的 GitHub 读取和写入都由 `scripts/lib/github.mjs` 注入 PraiseBuild GitHub App 安装令牌。脚本按仓库 owner 选择安装，`PraiseZhu` 与 `xindong` 的搜索分别使用各自安装额度后合并结果。令牌从 M4 PRO 的 `agent-secret` 读取并按 owner 缓存在 `~/.claude/state/approve-exec/`，缓存文件权限为 600，M3 MAX 没有本地凭证时经 `ssh m4-pro` 请求签发。取不到安装、凭证或缓存锁时会直接失败并写明 owner，不使用个人 `gh` 登录。手动指定搜索作者可传 `--owner <GitHub 登录名>`，定时入口通过 `APPROVE_EXEC_OWNER` 传递同一值。

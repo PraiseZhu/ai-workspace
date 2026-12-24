@@ -654,6 +654,11 @@ export function reconcile(facts) {
         }
       }
     }
+    if (child.deps?.review && !direct) {
+      add(child.ref, 'wake_lead', 'lead', 'review:' + child.deps.review,
+        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + '，通知执行会话');
+      continue;
+    }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {
       add(child.ref, 'wake_lead', 'lead', 'early:' + child.deps.early_heads.join(','),

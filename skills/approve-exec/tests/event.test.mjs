@@ -25,6 +25,7 @@ function eventFixture() {
   return fixture;
 }
 const ARGS = {
+  upstream_review: { head: HEAD, note: '要改：同步接口' },
   self_check: { pr: 5, head: HEAD, note: note476 },
   ask_lead: { note: '选哪个方案？' },
   dispatch: { session: 's11', title: '同步状态丨1114' },

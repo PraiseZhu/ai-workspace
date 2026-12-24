@@ -26,7 +26,7 @@ import { isRegressionIssue, parseDeps, parseHeader, parseIssueRef, pendingQuesti
 import { ghAppEnv, ghAuthors, ghRunner, readIssue, readComments, readOpenTaskPrFiles, readPrFileEntries, readSiblingIssues } from './lib/github.mjs';
 export { ciAllVerdict } from './event.mjs';
 import { ciAllVerdict, parseEvents, validSelfCheck } from './event.mjs';
-import { selectDepStatus, selectOpenTaskPrs } from './batch.mjs';
+import { upstreamReview, selectDepStatus, selectOpenTaskPrs } from './batch.mjs';
 import { selectCharter } from './charter.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolveRepoDirs } from './closeout-preflight.mjs';
@@ -428,6 +428,12 @@ export function checkPr({
   const upstream = required.filter((d) => !selectDepStatus(gh, d, openPrsFor, deps.completed).ok);
   const passed = required.length ? '验收前必须合入的上游均已合入' : '没有验收前必须合入的上游';
   add('upstream_merged', upstream.length === 0, upstream.length ? `上游还没合入或被关成不做：${upstream.join('、')}（预开工的 PR 等上游合入、同步目标分支后再发待验收；上游不做了就发「卡住」）` : passed);
+
+  if (!upstream.length && deps.hard.length) {
+    const review = upstreamReview(gh, deps.hard, selectChildEvents(readComments(gh, commentsPath(ref)), ref, login));
+    if (review) add('upstream_review', review.ok, review.ok ? 'Lead 已复判' :
+      review.head ? '待 Lead 复判 ' + review.head : '缺少实际合入记录');
+  }
 
   // 完成证明与反证（#114 SC8）：有仓库卡时调用 verify-pr.mjs；无仓库卡写「无仓库卡，未检查」并通过。
   // 只读 issue，排除说明文字中引用的标记（如「（回归）」）。

@@ -3753,3 +3753,14 @@ test('#441 交接后旧阻塞不再叫醒，打回、重新派单和新提交恢
   c.pr = { commits: [{ at: T('03:00') }] };
   assert.deepEqual(check(), [false, true]);
 });
+
+test('#566 SC11 上游合入提醒 Lead，补合后提醒键改变', () => {
+  const c = child({ pr: pr(), events: [ev('dispatch', T('01:00'), { note: '预开工' })], deps: { review: H1 } });
+  const due = () => reconcile(facts([c], { charter: CHARTER })).due;
+  const [first] = due();
+  assert.equal(first.target, 'lead');
+  assert.match(first.reason, /复判/);
+  assert.equal(due()[0].key, first.key);
+  c.deps.review = H2;
+  assert.notEqual(due()[0].key, first.key);
+});
