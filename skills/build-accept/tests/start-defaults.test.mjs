@@ -859,3 +859,8 @@ test('#521 独立逻辑单改派前核实 BUILD 回执', () => {
   assert.equal(retry('cc', 'claude-opus-5-6').model_group, 'praise-write-ui');
   assert.throws(() => retry('acp', 'gemini-4-carbon'), /等待 BUILD/);
 });
+
+test('新章程随子单数调整并行上限', () => {
+  for (const [childCount, expected] of [[2,4],[5,5],[9,6]])
+    assert.equal(defaultCharter({ childCount }).max_parallel, expected);
+});
