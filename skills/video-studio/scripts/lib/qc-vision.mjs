@@ -2168,6 +2168,7 @@ export function synthesizeReport({
     const spec = r.hand_correction || handCorrection || null;
     if (!modern && !registering && routeDefects.length > 0 && spec && policy?.hand_correction_shots.includes(shotId)) {
       const hc = evaluateHandCorrection({
+        key: k,
         filmDir: dir,
         modern,
         policy,
