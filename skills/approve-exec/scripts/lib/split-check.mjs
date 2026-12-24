@@ -15,7 +15,12 @@ export function splitRow(ref, repo, body) {
     if (!/`[^`]*[^\s`][^`]*`/.test(reason) || !/(输入|接收|传入|收|入参)\s*[:：]?[^，、\s]+.*(输出|返回|给|出参)\s*[:：]?[^，、\s]+/.test(reason))
       problems.push('请写「基于 ' + m[1].trim() + ' 的草稿开工（`接口名` 接收参数，返回结果）」');
   }
-  return { ref, repo, base: parseHeader(sections, repo).base_ref ?? 'main',
+  // 与 build-accept 的 pullRepos 一致，只认首行引用块。依赖仍按 issue 仓解析。
+  const header = String(body ?? '').split(/\r?\n/, 1)[0];
+  const target = /^\s*>\s*.*?\bPR\s+在\s+(`?)([\w.-]+\/[\w.-]+)\1(?=$|[\s，,。；;）)·])/i.exec(header);
+  const branch = target && /^\s*[,，]?\s*指向\s*(`?)([^\s`，,。；;）)·]+)\1/.exec(header.slice(target[0].length));
+  const fallback = parseHeader(sections, repo).base_ref ?? 'main';
+  return { ref, repo: target?.[2] ?? repo, base: branch?.[2] ?? fallback,
     files: toScope(sectionText(sections, '范围'), ref), problems, ...deps };
 }
 
