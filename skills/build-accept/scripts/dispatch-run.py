@@ -569,7 +569,7 @@ def run_once(
             payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
             rc = client.call("sessions.dispatch", payload)
             if payload.get("silent"):
-                if not isinstance(rc, dict) or rc.get("ok") is False or not (rc.get("ok") or rc.get("target_session_id")):
+                if not isinstance(rc, dict) or rc.get("ok") is False or not (rc.get("ok") or rc.get("target_session_id") or rc.get("session_id")):
                     raise DispatchRunError("跨机转发未确认")
                 return {"ok": True}, None
             return rc, payload["target_session_id"]

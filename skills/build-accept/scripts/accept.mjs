@@ -882,7 +882,9 @@ export function acceptanceGate(report, actor) {
   const last = report.verdicts.at(-1);
   const handoff = report.handoffs?.at(-1)?.comment;
   const decided = last && last.revision === report.revision && (!handoff || last.comment.id > handoff.id);
-  if (report.root.issue.state_reason === 'not_planned' || decided)
+  if (report.root.issue.state_reason === 'not_planned' || (decided && (
+      (last.result === '不通过' && report.root.issue.state === 'open') ||
+      (last.result === '通过' && report.root.issue.state === 'closed' && allScsChecked(report)))))
     return { root: report.root.ref, skipped: true, comment_url: last?.comment.html_url };
 }
 
@@ -938,6 +940,8 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = { root: report.root.ref, number, result, comment_url: retry ? latest.comment.html_url : null };
+  if (input.actor === 'independent_lead' && retry && report.root.issue.state === 'open'
+      && ['待上线后核', '待人工手测'].includes(result)) return { ...reply, skipped: true };
   if (report.standalone && failed.length && report.verdicts.filter(v => v.result === '不通过').length === 2 && !retry)
     reply.escalation = 'third-rejection';
   if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;

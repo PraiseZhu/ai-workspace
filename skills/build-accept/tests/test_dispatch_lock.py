@@ -187,14 +187,15 @@ class TakeoverTest(unittest.TestCase):
         class Client:
             def call(self, name, payload):
                 calls.append(payload)
-                return {"ok": True}
+                return {"session_id": "relay"} if payload.get("silent") else {"ok": True}
 
         for lead, expected in [("lead", None), ("b"*64+"::lead", "lead"), ("", "build")]:
             mod._LOCAL_VALUES = {"device_ids": {"m3max": "a"*64, "m4-pro": "b"*64},
                                  "session_ids": {"independent_lead": lead}}
             calls.clear()
             with tempfile.TemporaryDirectory() as tmp:
-                mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                self.assertEqual(len(result["dispatched"]), 2)
             self.assertEqual(len(calls), 4)
             for call in calls:
                 self.assertEqual(call.get("target_session_id"), expected)

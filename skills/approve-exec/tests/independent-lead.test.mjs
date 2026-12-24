@@ -44,9 +44,10 @@ test('主控拒绝总单，自动关闭仍验收，同一交接已有结论才�
   const report = { standalone: true, root: { issue: { state: 'closed', state_reason: 'completed' } },
     handoffs: [{comment:{id:1}}], revision: 'v1', verdicts: [] };
   assert.equal(acceptanceGate(report, 'independent_lead'), undefined);
-  for (const result of ['通过', '不通过', '待人工手测', '待上线后核']) {
+  report.root.issue.state = 'open';
+  for (const result of ['不通过', '待人工手测', '待上线后核']) {
     report.verdicts = [{revision: 'v1', result, comment:{id:2}}];
-    assert.equal(acceptanceGate(report, 'independent_lead').skipped, true);
+    assert.equal(Boolean(acceptanceGate(report, 'independent_lead')?.skipped), result === '不通过');
   }
 });
 
