@@ -648,3 +648,10 @@ test('真机代看与自看例外在模板、交接和验收中一致', () => {
     if (!file.endsWith('real-device-check.md')) assert.match(source, /演练步骤.*后台观察/, file);
   }
 });
+
+test('总单主控禁用 GPT，独立逻辑单可用 GPT', () => {
+  for (const file of ['claude/rules/orca-model-routing.md', 'global-rules/fleet-topology.md']) {
+    const rules = readFileSync(new URL(file, repo), 'utf8');
+    assert.match(rules, /GPT 禁当 `praise-decide` 的 PR 总单主控。独立逻辑单走 `praise-write-logic`，可用 GPT/, file);
+  }
+});
