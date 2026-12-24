@@ -1242,12 +1242,15 @@ export function runDispatch({
     return batchStatus({ gh: ghByOwner(repoOwner), issueRef: ref });
   };
 
+  const explicitlyApproved = new Set();
   const selection = selectCandidates(handoffItem ? [handoffItem] : board.items, {
     verifySource: verifySource ?? ((item, ref) => {
       const {repo, number} = parseIssueRef(ref);
       if (!isAllowedRepo(repo) || item.state !== 'OPEN' || isChildBoardItem(item)) return false;
       const gh = ghByOwner(repo.split('/')[0]);
-      return approvedSource(item, ref, readIssueComments(gh,repo,number), owner);
+      if (!approvedSource(item, ref, readIssueComments(gh,repo,number), owner)) return false;
+      explicitlyApproved.add(ref.toLowerCase());
+      return true;
     }),
     owner,
     readCharter,
@@ -1556,7 +1559,12 @@ export function runDispatch({
     scanErrors,
     takeovers: [...takeovers.values()],
   };
-  for (const item of report.toDispatch) item.boardHandoff = true;
+  for (const item of report.toDispatch) {
+    item.boardHandoff = true;
+    if (explicitlyApproved.has(item.ref.toLowerCase())) {
+      item.message = `批准执行 ${item.ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+    }
+  }
   report.summaryText = formatDispatchSummary(report);
   return report;
 }

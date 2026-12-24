@@ -304,7 +304,8 @@ class TakeoverTest(unittest.TestCase):
                              "session_ids": {"independent_lead": "lead"}}
         ref = "example/project#1"
         item = dict(ref=ref, target="independent_lead", message="首次开工", boardHandoff=True)
-        mod.run_dispatch_script = lambda **kw: {"toDispatch": [item, item]}
+        report = {"toDispatch": [item, item]}
+        mod.run_dispatch_script = lambda **kw: report
         commands, calls = [], []
 
         def runner(cmd, **kwargs):
@@ -329,6 +330,10 @@ class TakeoverTest(unittest.TestCase):
             def finish(status):
                 marker, = folder.iterdir()
                 (folder / json.loads(marker.read_text())["nonce"]).write_text(status)
+                report.update(toDispatch=[], queued=[{"ref":ref}])
+                self.assertFalse(run()["dispatched"])
+                self.assertTrue(marker.exists())
+                report.update(toDispatch=[item], queued=[])
                 return run()
 
             self.assertEqual(run()["waiting"], [ref])

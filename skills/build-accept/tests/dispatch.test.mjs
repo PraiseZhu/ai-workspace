@@ -603,7 +603,7 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     assert.equal(dispatch().toDispatch.length, 0);
     comments.push({id:17, user:{login:'PraiseZhu'}, created_at:'2026-12-12T01:00:00Z',
       body:'批准执行 PraiseZhu/ai-workspace#601'});
-    assert.equal(dispatch().toDispatch.length, 1);
+    assert.match(dispatch().toDispatch[0].message, /仅按本人在根单的明确授权/);
     comments.pop();
     boardAuthor = 'PraiseZhu';
     const clean = root.body;
