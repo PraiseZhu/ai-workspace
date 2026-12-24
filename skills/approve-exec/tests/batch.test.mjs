@@ -2374,3 +2374,19 @@ test('#583 仅先合并行开发和接手原草稿均明确告知并保留复判
   take('new');
   assert.match(f[commentsKey(14)].at(-1).body, /预开工/);
 });
+
+test('#583 brief 后上游刚合入，claim --early 仍记录复判，普通登记不误标', () => {
+  const { repoDir } = writeFixture({});
+  for (const earlyStart of [true, false]) {
+    const f = earlyFixture();
+    const gh = ghFrom(f);
+    const itemRef = ref(13);
+    if (earlyStart) brief({ gh, itemRef, root: ref(10), lead: 'lead-1', leadDevice: M3_MAX,
+      repoDir, project: repoDir, early: true, now: NOW });
+    f[openPullsKey()] = [];
+    Object.assign(f[`api repos/${REPO}/issues/11`], { state: 'closed', state_reason: 'completed' });
+    assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 13).state, 'dispatchable');
+    claim({ gh, itemRef, earlyStart, session: 's13', title: '草稿丨1114', now: NOW });
+    assert.equal(f[commentsKey(13)].at(-1).body.includes('预开工'), earlyStart);
+  }
+});

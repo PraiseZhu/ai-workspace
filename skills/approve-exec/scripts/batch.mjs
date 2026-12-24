@@ -877,7 +877,8 @@ export function claim({ gh, itemRef, session, title, earlyStart = false, route =
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
   const target = parseIssueRef(ref);
   let early = false;
-  const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
+  const task = readIssue(gh, target.repo, target.number);
+  const parent = declaredParent(task.body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
     assertValidForDispatch(status, ref);
@@ -885,6 +886,11 @@ export function claim({ gh, itemRef, session, title, earlyStart = false, route =
     if (item?.state === 'waiting' && !status.early_dispatchable.includes(ref)) reject(item.reason);
     if (earlyStart && !status.early_allowed) reject('章程未允许预开工');
     early = status.early_dispatchable.includes(ref) || item?.review_required === true;
+    // brief 与 claim 之间上游可能刚合入。显式 --early 仍需保留后续复判。
+    if (earlyStart && !early && item?.state === 'dispatchable') {
+      const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), target.repo, ref);
+      early = deps.hard.length + deps.after.length > 0;
+    }
     if (earlyStart && !early) reject('不满足预开工条件，请重新核对上游');
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }
