@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { selectCandidates } from '../scripts/dispatch.mjs';
+
+const ref = 'PraiseZhu/example#7';
+const item = {ref, title:'[总] 样本', state:'OPEN', author:'other', priority:'P1'};
+const options = {readCharter:()=>({charter:null}), readBatchStatus:()=>({items:[{state:'ready'}]})};
+
+test('非本人开单仅在核实来源及当次授权后入队', () => {
+  const select = (overrides, verifySource) =>
+    selectCandidates([{...item,...overrides}], {...options,verifySource}).candidates.length;
+  assert.equal(select({},()=>true),1);
+  assert.equal(select({},()=>false),0);
+  assert.equal(select({labels:['hold']},()=>true),0);
+  assert.equal(select({assignees:['other']},()=>true),0);
+  assert.equal(select({parent:'parent'},()=>true),0);
+});
+
+import {handoff} from '../scripts/lib/board-handoff.mjs';
+import {syncBoardIssue} from '../scripts/board-sync.mjs';
+
+function fixture(overrides = {}) {
+  const comments = [];
+  const row = {...item, labels:[], assignees:[], body:'', author:'PraiseZhu',
+    createdAt:'2026-01-01T00:00:00Z', ...overrides};
+  const gh = args => {
+    if (args[1] !== '-X') return [...comments];
+    const comment = {id:comments.length+1, user:{login:'PraiseBuild[bot]'},
+      body:args.at(-1).slice(5),created_at:new Date().toISOString()};
+    comments.push(comment);
+    return comment;
+  };
+  gh.__login = 'PraiseZhu';
+  const deps = {ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
+    plan:()=>({toDispatch:[{ref,message:'批准执行 '+ref}]})};
+  return {row,comments,run:(opts={})=>handoff(ref,{...deps,...opts})};
+}
+
+test('夜间立即交接，未知后只对账，定时扫描共享记录，章程才代表接手', () => {
+  const {run}=fixture();
+  assert.equal(run({now:Date.parse('2026-02-01T01:00:00+08:00')}).message,'批准执行 '+ref);
+  assert.equal(run({scheduled:true}).status,'pending');
+  assert.equal(run({receipt:'unknown'}).status,'unknown');
+  assert.match(run().message,/仅核实/);
+  run({receipt:"unknown"});
+  assert.equal(run().message,undefined);
+  assert.equal(run({receipt:'delivered'}).status,'delivered');
+  assert.equal(run().status,'delivered');
+  assert.match(run({now:Date.now()+90000000}).message,/禁止重复派单/);
+  assert.equal(run({charter:()=>({ok:true,charter:{}})}).status,'accepted');
+});
+
+test('并发写入均回读，后写者不投递',()=>{
+  const {run,comments}=fixture();
+  const push=comments.push.bind(comments);
+  comments.push = entry => push({...entry,id:77},entry);
+  assert.equal(run().status,'pending');
+});
+
+test('非本人来源只认本人最新明确授权，正文再改即失效',()=>{
+  const {run,comments,row}=fixture({author:'bot'});
+  const approval={user:{login:'wrong'},body:'批准执行 '+ref,created_at:'2026-01-02T00:00:00Z'};
+  comments.push(approval);
+  assert.equal(run().status,'registered');
+  approval.user.login='PraiseZhu';
+  row.lastEditedAt='2026-01-03T00:00:00Z';
+  assert.equal(run().status,'registered');
+  approval.created_at='2026-01-04T00:00:00Z';
+  assert.equal(run().status,'send');
+});
+
+test('子单、关闭、挂起和他人指派只登记，看板回读失败不触发投递',()=>{
+  for(const data of [{parent:'parent'},{state:'CLOSED'},{labels:['hold']},{assignees:['other']}]) {
+    const {run,comments}=fixture(data);
+    assert.equal(run().status,'registered');
+    assert.equal(comments.length,0);
+    assert.throws(()=>run({sync(){throw Error('回读失败')}}),/回读失败/);
+  }
+});
+
+test('单项写入后回读层级及优先级，父单未关保留，关闭后回读归档',()=>{
+  const fields=['Kind','优先级'].map((name,i)=>({name,id:name,options:[{id:'value',name:i?'P2':'子issue'}]}));
+  const issue={url:'https://github.com/PraiseZhu/example/issues/7',id:'i',state:'OPEN',body:'',
+    parent:{url:'parent',state:'OPEN'},labels:{totalCount:0,nodes:[]},assignees:{totalCount:0,nodes:[]},
+    projectItems:{pageInfo:{hasNextPage:false},nodes:[]}};
+  const row={id:'row',project:{id:'board'},isArchived:false};
+  const client={
+    graphql(q){return q.includes('projectV2(')?{user:{projectV2:{id:'board',fields:{nodes:fields}}}}:{repository:{issue}}},
+    graphqlInput(q,v){
+      if(q.includes('addProject'))issue.projectItems.nodes.push(row);
+      else if(v.f==='Kind')row.kind={name:'子issue'};
+      else row.priority={name:'P2'};
+    },
+    gh(){row.isArchived=true}
+  };
+  const sync=()=>syncBoardIssue({repo:'PraiseZhu/example',number:7},client);
+  assert.equal(sync().kind,'子issue');
+  issue.state='CLOSED';
+  assert.equal(sync().archived,false);
+  issue.parent.state='CLOSED';
+  assert.equal(sync().archived,true);
+  assert.equal(sync().archived,true);
+});
+
+test('即时与恢复沿用独立单主控，迟到的重复登记不掩盖未知回执',()=>{
+  const {run,comments}=fixture({title:'独立任务'});
+  const plan=()=>({toDispatch:[{ref,target:'independent_lead',message:'开工'}]});
+  const first=run({plan});
+  run({receipt:'unknown'});
+  comments.push({...comments[0],id:3});
+  const retry=run({plan});
+  assert.deepEqual([first.target,retry.status,retry.target],
+    ['independent_lead','reconcile','independent_lead']);
+  assert.equal(run({plan}).message,undefined);
+});
+
+test('来源读取故障只拦当前单，挂起或已指派的条目不查询来源', () => {
+  const calls = [];
+  const rows = [item, {...item,ref:'PraiseZhu/example#8',labels:['hold']},
+    {...item,ref:'PraiseZhu/example#9',assignees:['other']},
+    {...item,ref:'PraiseZhu/example#10',author:'PraiseZhu'}];
+  const result = selectCandidates(rows, {...options,verifySource: row => {
+    calls.push(row.ref);
+    throw new Error('读取评论失败');
+  }});
+  assert.deepEqual(calls,[ref]);
+  assert.deepEqual(result.excluded.map(x => x.reason),['source_check_failed','hold_label','assigned_to_others']);
+  assert.deepEqual(result.candidates.map(x => x.ref),['PraiseZhu/example#10']);
+});
+
+test('本人撤回带尾换行或仓名大小写变化均使旧授权失效',()=>{
+  for (const suffix of [ref+'\n',ref.toUpperCase()]) {
+    const {run,comments} = fixture({author:'bot'});
+    const decision={user:{login:'PraiseZhu'},created_at:'2026-02-01T00:00:00Z'};
+    comments.push({...decision,body:'批准执行 '+ref},{...decision,body:'撤回批准执行 '+suffix});
+    assert.equal(run().status,'registered');
+  }
+});
+
+test('前次已投递不能代替新一轮对账的未知结果',()=>{
+  const {run}=fixture();
+  run();
+  run({receipt:'delivered'});
+  assert.equal(run({now:Date.now()+25*3600000}).status,'reconcile');
+  assert.equal(run({receipt:'unknown'}).status,'unknown');
+  assert.equal(run().status,'pending');
+  assert.equal(run({receipt:'delivered'}).status,'delivered');
+});

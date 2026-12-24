@@ -25,6 +25,8 @@ import json
 import math
 import os
 import re
+import hashlib
+import uuid
 import subprocess
 import sys
 import time
@@ -489,6 +491,20 @@ def dispatch_payload(item, message, target, values):
     return dict(target_session_id=session, message=message)
 
 
+def board_handoff(ref, receipt=None, runner=subprocess.run):
+    cmd = ["node", str(SCRIPTS_DIR / "lib" / "board-handoff.mjs"), ref]
+    cmd += ["--receipt", receipt] if receipt else ["--scheduled"]
+    result = runner(cmd, capture_output=True, text=True, timeout=120, env=build_env())
+    if result.returncode != 0:
+        raise DispatchRunError("根单交接核实失败")
+    record = json.loads(result.stdout)
+    if record.get("ref") != ref or not record.get("status"):
+        raise DispatchRunError("根单交接回执无效")
+    if receipt and record["status"] not in (receipt, "delivered"):
+        raise DispatchRunError("根单交接状态写回不符")
+    return record
+
+
 def run_once(
     *,
     client: Any,
@@ -515,6 +531,7 @@ def run_once(
     dispatched: list[str] = []
     needs_format_sent: list[str] = []
     needs_ui_mockup_sent: list[str] = []
+    waiting = []
     failed: list[dict[str, Any]] = []
 
     if not dry_run:
@@ -565,14 +582,93 @@ def run_once(
 
         if pending_file.exists():
             save_pending()
-        def send(item, message):
+
+        def relay_key(kind, ref):
+            return hashlib.sha256((kind + ":" + ref.lower()).encode()).hexdigest()
+
+        folder = sdir / "relay"
+        active = {ref.lower() for ref in report.get("activeRoots") or []}
+        live = {relay_key(kind, row["ref"])
+                for kind, rows in (("start", [*(report.get("takeovers") or []), *to_dispatch]),
+                                   ("format", needs_format_items), ("mockup", needs_ui_mockup_items))
+                for row in rows if isinstance(row, dict) and row.get("ref")
+                and row["ref"].lower() not in active}
+        # 排队和临时读取失败不代表任务消失，保留原待办及尚未消费的最终回执。
+        for row in [*(report.get("queued") or []), *(report.get("excluded") or [])]:
+            ref = row.get("ref")
+            if ref and ref.lower() not in active and row.get("reason") != "not_open":
+                live.add(relay_key("start", ref))
+        if folder.exists():
+            for old in folder.iterdir():
+                if re.fullmatch("[a-f0-9]{64}", old.name) and old.name not in live:
+                    nonce = json.loads(old.read_text())["nonce"]
+                    if re.fullmatch("[a-f0-9]{32}", nonce):
+                        old.unlink()
+                        (folder / nonce).unlink(missing_ok=True)
+
+        class Waiting(Exception):
+            pass
+
+        def relay_uncertain(marker):
+            """跨机转发已结束且结果不明时返回 True，仍在等待或有明确结果时返回 False。"""
+            nonce = json.loads(marker.read_text())["nonce"]
+            if not re.fullmatch("[a-f0-9]{32}", nonce):
+                raise DispatchRunError("跨机转发记录异常")
+            receipt = folder / nonce
+            status = receipt.read_text().strip() if receipt.exists() else ""
+            if not status and time.time() - marker.stat().st_mtime < 600:
+                return False
+            return status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
+
+        def send(item, message, kind, reconcile=False):
             payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
-            rc = client.call("sessions.dispatch", payload)
-            if payload.get("silent"):
-                if not isinstance(rc, dict) or rc.get("ok") is False or not (rc.get("ok") or rc.get("target_session_id") or rc.get("session_id")):
-                    raise DispatchRunError("跨机转发未确认")
-                return {"ok": True}, None
-            return rc, payload["target_session_id"]
+            key = relay_key(kind, item["ref"])
+            marker = folder / key
+            fingerprint = hashlib.sha256(message.encode()).hexdigest()
+            if marker.exists():
+                record = json.loads(marker.read_text())
+                nonce = record["nonce"]
+                if not re.fullmatch("[a-f0-9]{32}", nonce):
+                    raise DispatchRunError("跨机转发记录异常")
+                receipt = folder / nonce
+                status = receipt.read_text().strip() if receipt.exists() else ""
+                if not status and time.time() - marker.stat().st_mtime < 600:
+                    raise Waiting()
+                uncertain = status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
+                marker.unlink()
+                receipt.unlink(missing_ok=True)
+                if status == "delivered" and (kind == "start" or record["message"] == fingerprint):
+                    return {"ok": True}, None
+                if status != "delivered":
+                    print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
+                reconcile = kind == "start" and (uncertain or record.get("reconcile", False))
+            if reconcile and not message.startswith("请接管"):
+                payload = dispatch_payload(item, f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。", target, _LOCAL_VALUES)
+            if not payload.get("silent"):
+                return client.call("sessions.dispatch", payload), payload["target_session_id"]
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            nonce = uuid.uuid4().hex
+            receipt = (folder / nonce).resolve()
+            tmp = folder / (nonce + ".tmp")
+            tmp.write_text(json.dumps(dict(nonce=nonce, message=fingerprint, reconcile=reconcile)))
+            os.replace(tmp, marker)
+            payload["message"] = (
+                f"转送后必须将最终回执写入本机文件 {json.dumps(str(receipt))}。"
+                "仅目标实际接收成功写 delivered，明确失败写 ARCHIVED、DELETED 或 NOT_FOUND，"
+                "其余写 unknown。不要写正文。\n" + payload["message"])
+            try:
+                rc = client.call("sessions.dispatch", payload)
+            except Exception:
+                marker.unlink()
+                raise
+            if (not isinstance(rc, dict) or rc.get("ok") is False
+                    or not (rc.get("session_id") or rc.get("target_session_id"))):
+                marker.unlink()
+                if kind == "start" and isinstance(rc, dict) and rc.get("ok") is False:
+                    pending.pop(item["ref"].lower(), None)
+                    save_pending()
+                raise DispatchRunError("转发创建失败，下轮重试")
+            raise Waiting()
 
         seen = set()
         for item in [*(report.get("takeovers") or []), *to_dispatch]:
@@ -583,39 +679,87 @@ def run_once(
             if not ref or not message:
                 continue
             key = ref.lower()
-            if key in seen:
+            if key in seen or key in active:
                 continue
             seen.add(key)
-            if key in pending:
-                if time.time() - pending[key] < DEDUPE_WINDOW_SEC:
+            # GitHub 决定首次开工归属。已有转发时只消费原 relay 的最终回执，
+            # 不再申请开工，也不在 dispatch-pending 中另建一份待办。
+            marker = folder / relay_key("start", ref)
+            shared = item.get("boardHandoff")
+            reconcile = key in pending
+            if shared and marker.exists():
+                # 跨机结果不明时先记入共享交接记录，再按同一套冷却只发一次对账。
+                try:
+                    if relay_uncertain(marker):
+                        board_handoff(ref, "unknown", runner)
+                        claim = board_handoff(ref, runner=runner)
+                        if claim["status"] != "reconcile":
+                            record = json.loads(marker.read_text())
+                            marker.unlink()
+                            (folder / record["nonce"]).unlink(missing_ok=True)
+                            continue
+                        reconcile = True
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
                     continue
-                message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
-            pending[key] = 0
-            save_pending()
+            if shared and not marker.exists():
+                try:
+                    claim = board_handoff(ref, runner=runner)
+                    if claim["status"] == "reconcile":
+                        reconcile = True
+                    elif claim["status"] != "send":
+                        continue
+                    if claim.get("message"):
+                        message = claim["message"]
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
+                    continue
+            if not shared:
+                if reconcile and time.time() - pending[key] < DEDUPE_WINDOW_SEC:
+                    continue
+                pending[key] = 0
+                save_pending()
             try:
-                rc, destination = send(item, message)
+                rc, destination = send(item, message, "start", reconcile)
+                if not isinstance(rc, dict) or not (rc.get("ok") is True or (
+                        "ok" not in rc and rc.get("target_session_id") == destination
+                        and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
+                    if not shared and (reconcile or message.startswith("请接管")) and rc == {}:
+                        pending[key] = time.time()
+                        save_pending()
+                    raise DispatchRunError("投递未确认，待对账")
+            except Waiting:
+                waiting.append(ref)
+                continue
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
+                if shared and not marker.exists():
+                    try:
+                        board_handoff(ref, "unknown", runner)
+                    except Exception as write_error:
+                        failed.append({"ref": ref, "error": str(write_error)})
                 continue
-            if not isinstance(rc, dict) or not (rc.get("ok") is True or (
-                    "ok" not in rc and rc.get("target_session_id") == destination
-                    and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
-                if message.startswith("请接管") and rc == {}:
-                    pending[key] = time.time()
-                    save_pending()
-                failed.append({"ref": ref, "error": "投递未确认，待对账"})
-                continue
+            if shared:
+                try:
+                    board_handoff(ref, "delivered", runner)
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
+                    continue
             dispatched.append(ref)
             mark_dispatched_refs([ref], state_dir_path=sdir)
-            del pending[key]
-            save_pending()
+            if key in pending:
+                del pending[key]
+                save_pending()
 
         for item in needs_format_items:
             ref, message = format_needs_format_message(item)
             if not ref or not message:
                 continue
             try:
-                rc, destination = send(item, message)
+                rc, destination = send(item, message, "format")
+            except Waiting:
+                waiting.append(ref)
+                continue
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_format", "error": str(exc)})
                 continue
@@ -634,7 +778,10 @@ def run_once(
             if not ref or not message:
                 continue
             try:
-                rc, destination = send(item, message)
+                rc, destination = send(item, message, "mockup")
+            except Waiting:
+                waiting.append(ref)
+                continue
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_ui_mockup", "error": str(exc)})
                 continue
@@ -659,6 +806,7 @@ def run_once(
         "queued": [q.get("ref") for q in (report.get("queued") or []) if isinstance(q, dict) and q.get("ref")],
         "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
+        "waiting": waiting,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}
             for v in (report.get("valves", {}).get("closed") or [])

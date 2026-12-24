@@ -24,7 +24,7 @@ import { createInterface } from 'node:readline';
 import { selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { AppTokenError, INSTALLATION_OWNERS, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghAppEnv, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs';
+import { ghAppEnv, personalGhEnv, readIssueComments } from '../../approve-exec/scripts/lib/github.mjs';
 import { DEFAULT_BUILD_SESSION_ID, dispatchViaProtocol } from './deploy-drift.mjs';
 import {
   ACCEPTANCE_BY_VERDICT,
@@ -224,6 +224,16 @@ export function createTriageClient({
 }
 
 import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+// 不接受调用方传入的作者、标签、正文或授权。非本人开单须由本人在最后编辑后明确点名。
+export function approvedSource(item, ref, comments, owner = OWNER) {
+  const edited = Date.parse(item.lastEditedAt ?? item.createdAt);
+  const approval = '批准执行 ' + ref.toLowerCase();
+  const normalized = c => String(c?.body ?? '').trim().toLowerCase();
+  const decision = comments.filter(c => c.user?.login?.toLowerCase() === owner.toLowerCase()
+    && [approval, '撤回' + approval].includes(normalized(c))).at(-1);
+  return normalized(decision) === approval && Date.parse(decision.created_at) > edited;
+}
+
 export function mapProjectItemNode(n) {
   const issue = n.content;
   if (!issue?.url) return null;
@@ -235,6 +245,8 @@ export function mapProjectItemNode(n) {
     state: issue.state ?? null,
     createdAt: issue.createdAt ?? null,
     updatedAt: issue.updatedAt ?? null,
+    lastEditedAt: issue.lastEditedAt ?? null,
+    parent: issue.parent?.url ?? null,
     author: issue.author?.login ?? null,
     assignees: (issue.assignees?.nodes ?? []).map((u) => u?.login).filter(Boolean),
     labels: (issue.labels?.nodes ?? []).map((l) => l?.name).filter(Boolean),
@@ -276,7 +288,7 @@ function readBoardItems(boardClient, projectId) {
   do {
     const page = boardClient.graphql(
       `query($id:ID!,$after:String){node(id:$id){... on ProjectV2{items(first:100,after:$after){pageInfo{hasNextPage endCursor}
-        nodes{id content{... on Issue{url title body state createdAt updatedAt author{login} assignees(first:20){nodes{login}} labels(first:30){nodes{name}}}} ${ITEM_FIELDS_FRAGMENT}}}}}}`,
+        nodes{id content{... on Issue{url title body state createdAt updatedAt lastEditedAt parent{url} author{login} assignees(first:20){nodes{login}} labels(first:30){nodes{name}}}} ${ITEM_FIELDS_FRAGMENT}}}}}}`,
       { id: projectId, ...(cursor ? { after: cursor } : {}) },
     ).node.items;
     for (const n of page.nodes) {
@@ -1491,6 +1503,20 @@ export function syncBoard({
   const archivedUrls = new Set();
   for (const [url, it] of items) {
     if (keep.has(url) || preserveOnBoard.has(url)) continue;
+    // 按看板上的真实作者和最后编辑时间复核本人点名，查询失败保留原条目。
+    if (it.state === 'OPEN' && it.author && it.author.toLowerCase() !== owner.toLowerCase()) {
+      const {owner: org, repo, num} = parseIssueUrl(url);
+      if (isInstalledOwner(org)) {
+        try {
+          const read = args => resolvedTriageClient.ghJson(args, {owner:org});
+          const comments = readIssueComments(read, org + '/' + repo, num);
+          if (approvedSource(it, org + '/' + repo + '#' + num, comments, owner)) continue;
+        } catch (error) {
+          log.errors.push(shortIssueUrl(url) + ' 交接来源核实失败：' + error.message);
+          continue;
+        }
+      }
+    }
     try {
       if (!dryRun) resolvedBoardClient.gh(['project', 'item-archive', String(projectNumber), '--owner', owner, '--id', it.itemId]);
       log.archived.push(shortIssueUrl(url));
@@ -1715,4 +1741,58 @@ if (isMain(import.meta.url)) {
     console.error(error?.stack || error?.message || String(error));
     process.exitCode = 1;
   }
+}
+
+// 建单回调只处理传入的一项，不运行全板清理，也不写定时同步的快照。
+export function syncBoardIssue({ repo, number }, client = createPersonalBoardClient()) {
+  const { project, fields } = readBoardMeta(client);
+  const [o, r] = repo.split('/');
+  function read() {
+    const issue = client.graphql(`query($o:String!,$r:String!,$n:Int!){
+      repository(owner:$o,name:$r){issue(number:$n){
+        id url title body state createdAt lastEditedAt author{login} parent{url state}
+        assignees(first:100){totalCount nodes{login}} labels(first:100){totalCount nodes{name}}
+        projectItems(first:100,includeArchived:true){pageInfo{hasNextPage}
+          nodes{id isArchived project{id} ${ITEM_FIELDS_FRAGMENT}}}
+      }}}`, {o,r,n:number}).repository.issue;
+    if (issue.url.toLowerCase() !== `https://github.com/${repo}/issues/${number}`.toLowerCase()
+        || !['OPEN','CLOSED'].includes(issue.state) || issue.projectItems.pageInfo.hasNextPage
+        || [issue.assignees, issue.labels].some(c => c.totalCount !== c.nodes.length)) {
+      throw new Error('看板条目不完整或任务已转移');
+    }
+    const row = issue.projectItems.nodes.find(x => x.project?.id === project.id);
+    return {issue, row};
+  }
+  let {issue, row} = read();
+  const archive = issue.state === 'CLOSED' && issue.parent?.state !== 'OPEN';
+  if (!row && !archive) {
+    client.graphqlInput(`mutation($p:ID!,$i:ID!){
+      addProjectV2ItemById(input:{projectId:$p,contentId:$i}){item{id}}}`, {p:project.id,i:issue.id});
+    ({issue,row} = read());
+  }
+  if (row && row.isArchived !== archive) {
+    client.gh(['project','item-archive',String(PROJECT_NUMBER),'--owner',OWNER,'--id',row.id,
+      ...(archive ? [] : ['--undo'])]);
+    ({issue,row} = read());
+  }
+  if (archive && !row) return {state:'CLOSED', archived:false};
+  if (!row || row.isArchived !== archive) throw new Error('入板或归档未确认');
+  const kind = issue.parent ? '子issue' : /^\s*\[总\]/.test(issue.title) ? '总issue' : null;
+  const priority = row.priority?.name ?? decidePriority({body:issue.body}).desired;
+  if (!archive) {
+    for (const [name, value, current] of [['Kind', kind, row.kind], ['优先级',priority,row.priority]]) {
+      if (!value || current?.name === value) continue;
+      const field = requireField(fields, name);
+      client.graphqlInput(`mutation($p:ID!,$i:ID!,$f:ID!,$v:String!){
+        updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$v}}){projectV2Item{id}}}`,
+      {p:project.id,i:row.id,f:field.id,v:optionIdOf(field,value)});
+    }
+    const after = read();
+    if (!after.row || after.row.isArchived || after.row.id !== row.id || after.issue.state !== issue.state
+        || after.issue.parent?.url !== issue.parent?.url || after.row.priority?.name !== priority
+        || (kind && after.row.kind?.name !== kind)) throw new Error('看板字段回读不符');
+    ({issue,row} = after);
+  }
+  return {...mapProjectItemNode({...row,content:issue}), parent:issue.parent?.url, body:issue.body,
+    lastEditedAt:issue.lastEditedAt, archived:row.isArchived};
 }

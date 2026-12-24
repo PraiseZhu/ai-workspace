@@ -15,13 +15,13 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghRunner, readIssue, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import { ghRunner, readIssue, readIssueComments, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { authorizationFromBody, read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
-import { createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
+import { approvedSource, createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
 import { isAssignedToOthers, normalizePriority } from './lib/board-fields.mjs';
 import {
   VALVE_THRESHOLDS,
@@ -292,7 +292,7 @@ function lookupStateTs(stateMap, ref) {
   return null;
 }
 
-function isAllowedRepo(repo) {
+export function isAllowedRepo(repo) {
   const lower = String(repo ?? '').toLowerCase();
   const [repoOwner] = lower.split('/');
   if (!ALLOWED_REPO_OWNERS.has(repoOwner)) return false;
@@ -300,7 +300,7 @@ function isAllowedRepo(repo) {
   return true;
 }
 
-function isChildBoardItem(item) {
+export function isChildBoardItem(item) {
   const title = String(item?.title ?? '');
   const isRootTitle = ROOT_TITLE_RE.test(title);
   if (item?.kind === '子issue') return true;
@@ -324,7 +324,7 @@ export const EXCLUSION_POLICY = Object.freeze({
   repo_excluded: 'skip', hold_label: 'skip', assigned_to_others: 'skip', has_charter: 'skip',
   recently_dispatched: 'skip', needs_ui_confirm: 'skip', all_done: 'skip', invalid_video: 'notify', public_video: 'notify',
   priority_excluded: 'notify', batch_status_invalid: 'notify', invalid_authorization: 'notify',
-  charter_check_failed: 'retry', batch_status_failed: 'retry', visibility_failed: 'retry', dependency_failed: 'retry',
+  source_check_failed: 'retry', charter_check_failed: 'retry', batch_status_failed: 'retry', visibility_failed: 'retry', dependency_failed: 'retry',
 });
 
 function requestFormat(list, cache, now, windowMs, issue, reasons) {
@@ -336,6 +336,7 @@ function requestFormat(list, cache, now, windowMs, issue, reasons) {
 }
 
 const READ_FAILURES = {
+  source_check_failed: '来源授权',
   charter_check_failed: '章程',
   batch_status_failed: '状态',
   visibility_failed: '仓库可见性',
@@ -372,6 +373,7 @@ export function selectCandidates(
     owner = DEFAULT_OWNER,
     readCharter,
     readBatchStatus,
+    verifySource = () => false,
     dispatchedCache = {},
     needsFormatCache = {},
     needsUiMockupCache = {},
@@ -405,10 +407,6 @@ export function selectCandidates(
     const title = String(item?.title ?? '');
     const isRoot = ROOT_TITLE_RE.test(title);
 
-    if (String(item?.author ?? '').toLowerCase() !== ownerLower) {
-      excluded.push({ ref, title, reason: 'not_owner_author', detail: `创建人不是 ${owner}（实际：${item?.author ?? '空'}）` });
-      continue;
-    }
     if (String(item?.state ?? '').toUpperCase() !== 'OPEN') {
       excluded.push({ ref, title, reason: 'not_open', detail: `状态不是 OPEN（实际：${item?.state ?? '空'}）` });
       continue;
@@ -430,6 +428,18 @@ export function selectCandidates(
     if (isAssignedToOthers(item?.assignees ?? [], owner)) {
       excluded.push({ ref, title, reason: 'assigned_to_others', detail: `已指派给他人（${(item?.assignees ?? []).join(', ')}）` });
       continue;
+    }
+
+    if (String(item?.author ?? '').toLowerCase() !== ownerLower) {
+      try {
+        if (verifySource(item, ref) !== true) {
+          excluded.push({ ref, title, reason: 'not_owner_author', detail: '非本人创建，未核实本人授权' });
+          continue;
+        }
+      } catch {
+        excluded.push({ ref, title, reason: 'source_check_failed', detail: '无法读取来源授权，稍后重试' });
+        continue;
+      }
     }
 
     const priority = normalizePriority(item?.priority);
@@ -1205,6 +1215,8 @@ export function runDispatch({
   stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
   now = Date.now(),
   boardClient = null,
+  handoffItem = null,
+  verifySource = undefined,
   ghForOwner = null,
   collectors = {},
   thresholds = VALVE_THRESHOLDS,
@@ -1230,7 +1242,16 @@ export function runDispatch({
     return batchStatus({ gh: ghByOwner(repoOwner), issueRef: ref });
   };
 
-  const selection = selectCandidates(board.items, {
+  const explicitlyApproved = new Set();
+  const selection = selectCandidates(handoffItem ? [handoffItem] : board.items, {
+    verifySource: verifySource ?? ((item, ref) => {
+      const {repo, number} = parseIssueRef(ref);
+      if (!isAllowedRepo(repo) || item.state !== 'OPEN' || isChildBoardItem(item)) return false;
+      const gh = ghByOwner(repo.split('/')[0]);
+      if (!approvedSource(item, ref, readIssueComments(gh,repo,number), owner)) return false;
+      explicitlyApproved.add(ref.toLowerCase());
+      return true;
+    }),
     owner,
     readCharter,
     readBatchStatus: readBatchStatusFn,
@@ -1330,7 +1351,7 @@ export function runDispatch({
   const takeovers = new Map();
   let scanErrors;
   try {
-    scanErrors = scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
+    scanErrors = handoffItem ? [] : scanOwnerPrs(ghByOwner, owner, stateRead.dispatched, now, takeovers);
   } catch {
     scanErrors = ['开放 PR 归属扫描未完成'];
   }
@@ -1538,6 +1559,12 @@ export function runDispatch({
     scanErrors,
     takeovers: [...takeovers.values()],
   };
+  for (const item of report.toDispatch) {
+    item.boardHandoff = true;
+    if (explicitlyApproved.has(item.ref.toLowerCase())) {
+      item.message = `批准执行 ${item.ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+    }
+  }
   report.summaryText = formatDispatchSummary(report);
   return report;
 }
