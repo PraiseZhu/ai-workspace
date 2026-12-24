@@ -1,6 +1,6 @@
 import { checkCrew } from './dispatch.mjs';
 import { hasProduction } from './approvals.mjs';
-import { evaluateHandCorrection, evaluateSameModelArbiter, loadQcPolicy } from './qc-policy.mjs';
+import { validateVoidRuling, evaluateHandCorrection, evaluateSameModelArbiter, loadQcPolicy } from './qc-policy.mjs';
 // 看图验片包与验片报告：
 // - 出包：白边印 4 位编号、整图加 2×2 放大、视频抽帧拼页、混入 1 张对照图、questions.json
 // - 收报告：BAD_SCHEMA / CODE_MISMATCH / CANARY_MISSED / NOT_INDEPENDENT 一律判无效
@@ -1913,6 +1913,7 @@ export function synthesizeReport({
   arbiterPath,
   arbiterSha256,
   handCorrection,
+  voidRuling,
 } = {}) {
   const dir = resolve(filmDir);
   const att = Number(attempt);
@@ -1924,6 +1925,13 @@ export function synthesizeReport({
   const shot = findShot(readShots(dir), shotId);
   // 重出包（--force）后旧包的报告作废，只认当前包号的记录
   const records = readRecords(dir, shotId, att).filter((r) => r.pack_id === k.pack_id);
+  let voided;
+  if (voidRuling) {
+    if (modern || registering || !policy?.same_model_arbiter_shots.includes(shotId) || !records.at(-1)?.valid) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '当前题包不允许作废');
+    }
+    voided = validateVoidRuling({ dir, spec: voidRuling, shotId, attempt: att, packId: k.pack_id, records, digests });
+  }
   const recordedAt = new Date().toISOString();
   const orders = readOrders(dir);
   const inputs = k.inputs.map((i) => {
@@ -1978,6 +1986,7 @@ export function synthesizeReport({
         }
       : {}),
     vision: records.map((r) => ({
+      ...(voided ? { selected: voided.kept.includes(r), session_id: r.crew?.qc_b?.session_id || r.crew?.qc?.session_id, sha256: r.sha256 } : {}),
       route: r.route,
       model_readback: r.model_readback,
       independence: r.independence,
@@ -1993,7 +2002,29 @@ export function synthesizeReport({
   const latest = records[records.length - 1];
   const reportPath = join(attemptDir(dir, shotId, att), 'report.json');
   const write = (data) => {
-    writeFileSync(reportPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    const json = JSON.stringify(data, null, 2) + '\n';
+    if (!voided) {
+      writeFileSync(reportPath, json, 'utf8');
+      return { path: reportPath, report: data };
+    }
+    // 独占本包，避免重复作废覆盖报告。待人工确认或报告写入失败时释放名额。
+    const marker = join(attemptDir(dir, shotId, att), 'void-' + Buffer.from(k.pack_id).toString('hex') + '.json');
+    try {
+      writeFileSync(marker, JSON.stringify(data.voided), { flag: 'wx' });
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '本包已作废过一份答卷或正在处理裁定');
+    }
+    const tmp = reportPath + '.' + randomBytes(8).toString('hex');
+    let finalized = false;
+    try {
+      writeFileSync(tmp, json, { flag: 'wx' });
+      renameSync(tmp, reportPath);
+      finalized = data.result === 'pass' || data.result === 'fail';
+    } finally {
+      if (!finalized) rmSync(marker, { force: true });
+      rmSync(tmp, { force: true });
+    }
     return { path: reportPath, report: data };
   };
 
@@ -2035,7 +2066,7 @@ export function synthesizeReport({
   let missing = required.filter((r) => !validByRoute.has(r));
 
   if (allowSameModel && !validByRoute.has('video-qc') && validByRoute.has('video-qc-b')) {
-    const qcbValid = records.filter((r) => r.valid && r.route === 'video-qc-b');
+    const qcbValid = voided?.kept ?? records.filter((r) => r.valid && r.route === 'video-qc-b');
     const recSid = (r) => r.crew?.qc_b?.session_id || r.crew?.qc?.session_id || null;
     const bySession = new Map();
     for (const r of qcbValid) {
@@ -2058,6 +2089,7 @@ export function synthesizeReport({
     }
   }
 
+  if (voided && !dualSameRouteQcB) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '保留卷必须为同型号双验');
   const activeRecords = dualSameRouteQcB
     ? [recA, recB]
     : [...validByRoute.values()];
@@ -2127,7 +2159,7 @@ export function synthesizeReport({
   const originalDefects = [];
   const correctedFiles = new Set();
 
-  for (const r of activeRecords) {
+  function collectDefects(r) {
     const visionAbs = join(attemptDir(dir, shotId, att), r.file);
     const vision = readJsonFile(visionAbs, '验片报告');
     const routeDefects = [];
@@ -2164,6 +2196,16 @@ export function synthesizeReport({
       });
     }
 
+    return { visionAbs, routeDefects };
+  }
+
+  if (voided) {
+    const { routeDefects } = collectDefects(voided.target);
+    if (!routeDefects.length) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '不能作废通过卷');
+    base.voided = { ...voided.audit, original_result: 'fail', original_defects: routeDefects };
+  }
+  for (const r of activeRecords) {
+    const { visionAbs, routeDefects } = collectDefects(r);
     // 规则 4 & 5：旧片手部更正（仅手部缺陷、满足全部条件时按通过计，原卷不改、报告保留原判与依据）
     const spec = r.hand_correction || handCorrection || null;
     if (!modern && !registering && routeDefects.length > 0 && spec && policy?.hand_correction_shots.includes(shotId)) {

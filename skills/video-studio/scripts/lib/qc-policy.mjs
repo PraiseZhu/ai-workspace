@@ -390,6 +390,36 @@ export function evaluateSameModelArbiter({
   if (!recA?.valid || !recB?.valid) {
     return { ok: false, reason: '两份验片报告必须均有效' };
   }
+  const checked = checkSameModelCrew(recA, recB, digests);
+  if (!checked.ok) return checked;
+
+  const arbiter = readAndVerifyArbiterFile(filmDir, {
+    arbiterPath,
+    arbiterSha256,
+    shotId,
+    attempt,
+    packId,
+  });
+  if (!arbiter.ok) {
+    return { ok: false, reason: arbiter.reason };
+  }
+
+  return {
+    ok: true,
+    record: {
+      policy_file: policy.relPath,
+      policy_sha256: policy.sha256,
+      approval_file: policy.approval_file,
+      arbiter_file: arbiter.file,
+      arbiter_sha256: arbiter.sha256,
+      pack_id: packId,
+      verdict: arbiter.verdict,
+      crew: checked.crew,
+    },
+  };
+}
+
+function checkSameModelCrew(recA, recB, digests) {
   if (!digests || typeof digests !== 'object') {
     return { ok: false, reason: '缺少制作、两位验片员和主控的真实会话回执' };
   }
@@ -497,33 +527,13 @@ export function evaluateSameModelArbiter({
     return { ok: false, reason: `独立性检查未通过：${err.message}` };
   }
 
-  const arbiter = readAndVerifyArbiterFile(filmDir, {
-    arbiterPath,
-    arbiterSha256,
-    shotId,
-    attempt,
-    packId,
-  });
-  if (!arbiter.ok) {
-    return { ok: false, reason: arbiter.reason };
-  }
-
   return {
     ok: true,
-    record: {
-      policy_file: policy.relPath,
-      policy_sha256: policy.sha256,
-      approval_file: policy.approval_file,
-      arbiter_file: arbiter.file,
-      arbiter_sha256: arbiter.sha256,
-      pack_id: packId,
-      verdict: arbiter.verdict,
-      crew: {
-        make: { ...makeRoute, session_id: makeSid },
-        qc: { ...qcRoute, session_id: qcSid },
-        qc_b: { ...qcBRoute, session_id: qcBSid },
-        lead: { ...leadRoute, session_id: leadSid },
-      },
+    crew: {
+      make: { ...makeRoute, session_id: makeSid },
+      qc: { ...qcRoute, session_id: qcSid },
+      qc_b: { ...qcBRoute, session_id: qcBSid },
+      lead: { ...leadRoute, session_id: leadSid },
     },
   };
 }
@@ -996,4 +1006,54 @@ export function evaluateHandCorrection({
       hand_record_session_id: handRecord.session_id,
     },
   };
+}
+
+// 仅选择答卷，保留原有同型号裁定与考试门禁。
+export function validateVoidRuling({ dir, spec, shotId, attempt, packId, records, digests }) {
+  function reject(reason) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', reason);
+  }
+  function verify(file, hash, label) {
+    const path = resolveSafeFilmFile(dir, file, label);
+    if (!path.ok) reject(path.reason);
+    if (sha256File(path.abs) !== hash) reject(label + '指纹不符');
+    return path;
+  }
+  const ruling = verify(spec.file, spec.sha256, '作废裁定');
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(ruling.abs, 'utf8'));
+  } catch {
+    reject('作废裁定不是合法 JSON');
+  }
+  if (doc?.schema !== 1 || doc.shot !== shotId || doc.attempt !== attempt || doc.pack_id !== packId ||
+      typeof doc.reason !== 'string' || !doc.reason.trim()) reject('作废裁定与当前镜头、轮次或题包不符，或缺少原因');
+  const evidence = verify(doc.evidence_file, doc.evidence_sha256, '作废依据');
+  const valid = records.filter(r => r.valid);
+  const sessions = valid.map(recordSessionId);
+  const make = digests?.make?.session_id;
+  const lead = digests?.lead?.session_id;
+  if (valid.length !== 3 || valid.some(r => r.route !== 'video-qc-b')) reject('需要恰好三份有效的第二路答卷');
+  if (
+      [make, lead, ...sessions].some(id => typeof id !== 'string' || !id.trim() || id !== id.trim()) ||
+      new Set([make, lead, ...sessions]).size !== 5 || doc.lead_session_id !== lead) reject('需要独立的制作、主控和三个验片会话');
+  for (const r of valid) {
+    if (r.crew?.make?.session_id !== make || (r.crew.lead && r.crew.lead.session_id !== lead)) reject('制作或主控与登记不符');
+    verify(`qc/${shotId}/v${attempt}/${r.file}`, r.sha256, '登记答卷');
+  }
+  const target = valid.find(r => recordSessionId(r) === doc.session_id && r.sha256 === doc.vision_sha256);
+  if (!target) reject('作废答卷与登记不符');
+  const kept = valid.filter(r => r !== target);
+  const checked = checkSameModelCrew(kept[0], kept[1], digests);
+  if (!checked.ok) reject(checked.reason);
+  try {
+    seatChecks().assertIndependent(recordCrewSeat(target), checked.crew.lead);
+  } catch {
+    reject('主控与作废卷验片员不独立');
+  }
+  return { target, kept, audit: {
+    file: target.file, session_id: doc.session_id, vision_sha256: target.sha256, reason: doc.reason,
+    lead_session_id: lead, ruling_file: ruling.rel, ruling_sha256: spec.sha256,
+    evidence_file: evidence.rel, evidence_sha256: doc.evidence_sha256,
+  } };
 }

@@ -1695,3 +1695,112 @@ test('#534 SC3：程序检查仅报 event 且已校准时手部更正成立但�
   assert.equal(missingRep.result, 'fail', '缺失 program.json 必须拒收手部更正');
   assert.equal(missingRep.hand_corrections, undefined);
 });
+
+function voidFixture(t, {target = 1, other, duplicate = false} = {}) {
+  const ctx = makeSandbox();
+  t.after(ctx.cleanup);
+  ctx.writeTrust(TRUST_MUSE);
+  ctx.writeProgram('S07');
+  ctx.writePolicy({ schema: 1, dual_qc_shots: ['S07'], same_model_arbiter_shots: ['S07'], hand_correction_shots: [] });
+  ctx.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe');
+  const key = readJson(keyPath(ctx.e.libDir, 'synth-film', 'S07', 1));
+  const make = receipt('maker', 'acp', 'gemini-4-neon');
+  const lead = receipt('leader', 'cc', 'claude-opus-5-6');
+  const seats = [1, 2, 3, 4].map(i => receipt('reader-' + i, 'pi', MUSE));
+  const dir = join(ctx.e.filmDir, 'qc/S07/v1');
+  function add(i) {
+    const v = perfectVision(key);
+    if (i === target || i === other) {
+      const item = v.items.find(x => x.id !== key.canary.item_id);
+      item.pass = false;
+      item.defects = [{ type: 'grain', where: item.id, note: '颗粒' }];
+    }
+    const r = ctx.recordVisionCli('S07', 1, v, { model: MUSE, route: 'video-qc-b', digestsFile: ctx.writeDigests({ make, qc_b: seats[i] }) });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+  }
+  add(0);
+  add(1);
+  if (duplicate) seats[2] = seats[0];
+  const evidence = ctx.writeFilmJsonFile('qc/check.json', { checked: true });
+  const doc = { schema: 1, shot: 'S07', attempt: 1, pack_id: key.pack_id, session_id: seats[target].session_id,
+    vision_sha256: sha256File(join(dir, `vision-${target + 1}.json`)), reason: '复核未见颗粒', lead_session_id: lead.session_id,
+    evidence_file: evidence.rel, evidence_sha256: evidence.sha256 };
+  const arb = ctx.writeArbiter('S07', 1, { schema: 1, shot: 'S07', attempt: 1, pack_id: key.pack_id, verdict: 'pass', reason: '复核通过' });
+  const digests = { make, lead, qc_b: seats.slice(0, 3).filter((_, i) => i !== target) };
+  function args(overrides = {}, withArbiter = true) {
+    return ['qc', 'report', '--shot', 'S07', '--attempt', '1',
+      ...(withArbiter ? ['--arbiter', arb.rel, '--arbiter-sha256', arb.sha256] : []),
+      '--digests', ctx.writeDigests({ ...digests, ...overrides })];
+  }
+  function flags(change = {}) {
+    const f = ctx.writeFilmJsonFile('qc/void.json', { ...doc, ...change });
+    return ['--void-ruling', f.rel, '--void-ruling-sha256', f.sha256];
+  }
+  function reject(options, overrides, reason) {
+    const report = join(dir, 'report.json');
+    const before = sha256File(report);
+    const r = ctx.run(...args(overrides), ...options);
+    assert.equal(r.status, 2, r.stdout);
+    const err = JSON.parse(r.stdout);
+    assert.equal(err.code, 'VOID_RULING_INVALID');
+    if (reason) assert.match(err.message, reason);
+    assert.equal(sha256File(report), before);
+  }
+  return { add, flags, reject, args, ctx, doc, evidence, digests };
+}
+
+test('SC2 作废裁定缺参、指纹和登记不符时拒收，不覆盖报告', t => {
+  const { add, flags, reject, doc, evidence, ctx } = voidFixture(t);
+  reject(flags(), {}, /三份/);
+  add(2);
+  reject(flags().slice(0, 2));
+  reject(flags().slice(2));
+  reject([...flags().slice(0, 3), '0'.repeat(64)]);
+  for (const change of [{ shot: 'S06' }, { attempt: 2 }, { pack_id: 'other' }, { session_id: 'unregistered' },
+    { vision_sha256: evidence.sha256 }, { lead_session_id: 'other' }, { reason: ' ' },
+    { evidence_file: 'missing' }, { evidence_sha256: doc.vision_sha256 }]) reject(flags(change));
+  const broken = join(ctx.e.filmDir, 'qc/void.json');
+  writeFileSync(broken, '{');
+  reject(['--void-ruling', 'qc/void.json', '--void-ruling-sha256', sha256File(broken)], {}, /JSON/);
+});
+
+test('SC2 作废前已有四份有效卷，拒收超额登记', t => {
+  const { add, flags, reject } = voidFixture(t);
+  add(2);
+  add(3);
+  reject(flags(), {}, /三份/);
+});
+
+test('SC2 作废后两份来自同一会话，不能充数', t => {
+  const { add, flags, reject } = voidFixture(t, { duplicate: true });
+  add(2);
+  reject(flags(), {}, /独立/);
+});
+
+test('SC2 作废裁定不可选通过卷', t => {
+  const { add, flags, reject, digests, ctx } = voidFixture(t);
+  add(2);
+  const file = join(ctx.e.filmDir, 'qc/S07/v1/vision-1.json');
+  const [a, c] = digests.qc_b;
+  reject(flags({ session_id: a.session_id, vision_sha256: sha256File(file) }),
+    { qc_b: [{ ...a, session_id: 'reader-2' }, c] }, /通过卷/);
+});
+
+test('SC2 剩余卷报缺陷也要核验回执和独立性', t => {
+  const { add, flags, reject, digests } = voidFixture(t, { other: 0 });
+  add(2);
+  for (const session_id of ['maker', 'reader-2', 'reader-1']) {
+    reject(flags({ lead_session_id: session_id }), { lead: { ...digests.lead, session_id } }, /独立/);
+  }
+  reject(flags(), { lead: { session_id: digests.lead.session_id } });
+  reject(flags(), { lead: { ...digests.make, session_id: digests.lead.session_id } });
+  reject(flags(), { qc_b: digests.qc_b.map(({ session_id }) => ({ session_id })) });
+});
+
+test('SC2 作废待主控裁定时允许重试，结论落盘后才拒收第二次作废', t => {
+  const { add, flags, reject, ctx, args } = voidFixture(t);
+  add(2);
+  assert.equal(ctx.runOk(...args({}, false), ...flags()).result, 'needs_human');
+  assert.equal(ctx.runOk(...args(), ...flags()).result, 'pass');
+  reject(flags(), {}, /已作废/);
+});
