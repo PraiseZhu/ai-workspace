@@ -371,8 +371,8 @@ test('#161 SC3 scan：BUILD 开出的独立 issue（含开着与 Closes 自动�
   const result = scan(clientFor, { now: Date.parse(NOW), owners: ['PraiseZhu'] });
   assert.deepEqual(result, [
     { root: `${repo}#209`, message: `[BUILD] 存量扫描待验收 ${repo}#209` },
-    { root: `${repo}#201`, message: `[BUILD] 存量扫描待验收 ${repo}#201` },
-    { root: `${repo}#202`, message: `[BUILD] 存量扫描待验收 ${repo}#202` },
+    { root: `${repo}#201`, target_session_id: BUILD_ADDR, message: `[BUILD] 存量扫描待验收 ${repo}#201` },
+    { root: `${repo}#202`, target_session_id: BUILD_ADDR, message: `[BUILD] 存量扫描待验收 ${repo}#202` },
   ]);
   // P2-2 回归：独立 issue 搜索带 -label:总issue 与 in:comments，且已通过的闭单 #207/#208 不发起多余 readRoot / sub_issues
   assert.ok(searchQueries.some((q) => q.includes('-label:总issue') && q.includes('in:comments "[批准执行] 交接验收"')));

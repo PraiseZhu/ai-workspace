@@ -150,3 +150,9 @@ BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization �
 直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
 
 新总单默认并行数等于子单数，最少 4、最多 6。status 对同仓同分支的具体文件检查直接和间接顺序，忽略仓库卡允许项，通配重叠只提示。混合依赖成环、草稿缺接口或硬依赖无原因也判 invalid。启用前创建、已派、已有 PR 和关闭的子单仅在 wait_hints 提示。
+
+## 独立单的收件人
+
+独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
+
+独立单按本机 `session_ids.independent_lead` 解析收件人，未配置时提示并回退到 BUILD。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。

@@ -175,6 +175,36 @@ class QuietWindowTest(unittest.TestCase):
 
 
 class TakeoverTest(unittest.TestCase):
+    def test_direct_delivery(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        names = ["toDispatch", "takeovers", "needs_format", "needs_ui_mockup"]
+        report = {key: [dict(ref=f"org/repo#{i}", target="independent_lead", reason="缺项", message=key)]
+                  for i, key in enumerate(names, 1)}
+        mod.run_dispatch_script = lambda **kw: report
+        calls = []
+
+        class Client:
+            def call(self, name, payload):
+                calls.append(payload)
+                return {"session_id": "relay"} if payload.get("silent") else {"ok": True}
+
+        for lead, expected in [("lead", None), ("b"*64+"::lead", "lead"), ("", "build")]:
+            mod._LOCAL_VALUES = {"device_ids": {"m3max": "a"*64, "m4-pro": "b"*64},
+                                 "session_ids": {"independent_lead": lead}}
+            calls.clear()
+            with tempfile.TemporaryDirectory() as tmp:
+                result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                self.assertEqual(len(result["dispatched"]), 2)
+            self.assertEqual(len(calls), 4)
+            for call in calls:
+                self.assertEqual(call.get("target_session_id"), expected)
+                if expected is None:
+                    self.assertTrue(call["silent"])
+                    self.assertIn("a"*64+"::lead", call["message"])
+            self.assertEqual(mod.dispatch_payload({}, "总单", "build", mod._LOCAL_VALUES)["target_session_id"], "build")
+
+
     def test_failed_takeover_retry(self):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]

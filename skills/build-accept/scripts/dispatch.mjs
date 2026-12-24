@@ -331,7 +331,7 @@ function requestFormat(list, cache, now, windowMs, issue, reasons) {
   const last = lookupStateTs(cache, issue.ref);
   if (typeof last === 'number' && now - last < windowMs) return last;
   const reason = formatNeedsFormatReason(reasons);
-  list.push({ ...issue, target: 'BUILD', reasons, reason, message: formatNeedsFormatMessage(issue.ref, reason) });
+  list.push({ ...issue, target: ROOT_TITLE_RE.test(issue.title) ? 'BUILD' : 'independent_lead', reasons, reason, message: formatNeedsFormatMessage(issue.ref, reason) });
   return null;
 }
 
@@ -539,7 +539,7 @@ export function selectCandidates(
             title,
             priority,
             createdAt: item?.createdAt ?? null,
-            target: 'BUILD',
+            target: isRoot ? 'BUILD' : 'independent_lead',
             reasons: missingItems.map((it) => ({
               ref: it.ref ?? ref,
               reason: String(it.reason ?? '缺界面稿'),
@@ -1064,7 +1064,7 @@ export function planDispatch({
           title: c.title,
           priority: c.priority,
           createdAt: c.createdAt,
-          target: 'BUILD',
+          target: c.kind === 'single' ? 'independent_lead' : 'BUILD',
           message: formatDispatchMessage(c.ref, dedupedSameFiles),
           sameFileConflicts: dedupedSameFiles,
         });
@@ -1158,6 +1158,7 @@ export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
     const repo = pr.repository_url.split('/').slice(-2).join('/');
     if (!isAllowedRepo(repo) || blocked(pr) || exception({repo, user:pr.user}, rules)) return;
     const task = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+#\d+)\s*$/m.exec(pr.body ?? '')?.[1];
+    let target = 'BUILD';
     let ref = repo + '#' + pr.number;
     if (task) {
       const item = parseIssueRef(task);
@@ -1166,6 +1167,7 @@ export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
       const issue = readIssue(gh, item.repo, item.number);
       if (blocked(issue)) return;
       ref = declaredParent(issue.body, item.repo) ?? task;
+      if (ref === task && !ROOT_TITLE_RE.test(issue.title)) target = 'independent_lead';
       if (ref !== task) {
         const root = parseIssueRef(ref);
         if (!isAllowedRepo(root.repo) || blocked(readIssue(reader(root.repo), root.repo, root.number))) return;
@@ -1174,7 +1176,7 @@ export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
     }
     const last = lookupStateTs(dispatched, ref);
     if (last != null && now - last < DEDUPE_WINDOW_MS) return;
-    takeovers.set(ref.toLowerCase(), {ref, message:`请接管 ${ref}，核对 ${repo}#${pr.number} 的根任务、授权和原会话。只核对归属，不重新派单。`});
+    takeovers.set(ref.toLowerCase(), {ref, target, message:`请接管 ${ref}，核对 ${repo}#${pr.number} 的根任务、授权和原会话。只核对归属，不重新派单。`});
   }
   const errors = [];
   for (const installation of INSTALLATION_OWNERS) {
@@ -1377,7 +1379,7 @@ export function runDispatch({
       return null;
     }
     if (selection.takeovers.includes(cand)) {
-      takeovers.set(ref.toLowerCase(), { ref, message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
+      takeovers.set(ref.toLowerCase(), { ref, target: cand.kind === 'single' ? 'independent_lead' : 'BUILD', message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
       return null;
     }
     if (takeovers.has(ref.toLowerCase())) return null;

@@ -18,7 +18,7 @@ description: BUILD：处理「请接管」「需要拆分」，收「批准执�
 
 1. 开 lead 前先跑 `node skills/approve-exec/scripts/batch.mjs status --issue <总 issue>`，逐条看 `wait_hints`。原样回补补上「回补：」标记，改版本号或更新说明改为并行开发、上游先合。必须等的在依赖括号里写明原因，记变更后复查。提示本身不改变派发状态。将用户给的号解析成 `owner/repo#号`，在 GitHub 确认为总 issue。开 lead 或直派独立执行会话前，先核对入口 issue（总 issue 含其样式/交互档子 issue）是否已有 PraiseZhu 的首行「确认 v<N>」评论而决策表（总 issue「决策」表）或「待定问题」的「已定」（子 issue / 独立 issue）还没记；有就先补一行「确认界面稿 v<N>（评论链接）」再派。
 2. 用 `list_machines` 按名字找 M3 MAX，取其 `deviceId`。用同一列表取 BUILD 的设备 ID，拼接当前会话 ID，得到 `deviceId::会话 id`。再在目标电脑用 `list_projects` 查目标仓已登记且未隐藏的项目路径（没有或 `hidden: true` 先 `create_project` 登记或恢复）。
-3. 向 `scripts/start.mjs` 提供总 issue、用户原话、`--device <M3 MAX 的 deviceId>`、BUILD 会话地址和 `--project <目标仓项目路径>`（换 lead 时另传 `--replace-lead <旧 lead 的 deviceId::sessionId>`）。总 issue 脚本自动读标题并生成 `lead-<总 issue 功能名>丨<MMDD>`。独立 issue 直接传 `--kind <界面|逻辑|混合>`，脚本按 GitHub 子 issue 数选择 direct 模式和执行路由，必要时用 `--name "<不超过 14 个字的中文短名>"` 重跑。所有 PR 总单走 `praise-decide`，依次用 Opus 5.6 high、Neon xhigh、谷歌订阅 Opus 5.5 high。直接使用输出的 `model_group`。派单前用 get_task_digest 取主控真实回执，传给 brief --lead-digest。Neon 和谷歌订阅 Opus 5.5 主控只派 `praise-write-logic`，失败等 Opus 5.6。Opus 5.6 按类型派，逻辑单确实派不出去才用 `--logic-failed yes` 改派 `praise-write-ui`。独立逻辑单失败时先确认会话未创建，传 `--logic-failed --build-digest <BUILD 真实回执 JSON>`，BUILD 在谷歌订阅上就等待。M3 MAX 离线或路由失败时按现有规则用 `--device local` 回退本机创建。按对应模式把 `title`、`device`、`project_path`、`message` 原样传入 `send_to_session`，不额外添加来源字段，并按 `pin_action` 处理置顶。投递结果不明时先查会话是否已创建。独立 issue 输出带 `followup_message`（目标仓仓库卡）时，在第一条开工消息送达、拿到新建会话地址后，把 `followup_message` 原样作为第二条消息发给同一会话（不拼进第一条 4 行开工消息）。
+3. 向 `scripts/start.mjs` 提供总 issue、用户原话、`--device <M3 MAX 的 deviceId>`、验收人地址（总单填 BUILD，独立单填常驻主控）和 `--project <目标仓项目路径>`（换 lead 时另传 `--replace-lead <旧 lead 的 deviceId::sessionId>`）。总 issue 脚本自动读标题并生成 `lead-<总 issue 功能名>丨<MMDD>`。独立 issue 直接传 `--kind <界面|逻辑|混合>`，脚本按 GitHub 子 issue 数选择 direct 模式和执行路由，必要时用 `--name "<不超过 14 个字的中文短名>"` 重跑。所有 PR 总单走 `praise-decide`，依次用 Opus 5.6 high、Neon xhigh、谷歌订阅 Opus 5.5 high。直接使用输出的 `model_group`。派单前用 get_task_digest 取主控真实回执，传给 brief --lead-digest。Neon 和谷歌订阅 Opus 5.5 主控只派 `praise-write-logic`，失败等 Opus 5.6。Opus 5.6 按类型派，逻辑单确实派不出去才用 `--logic-failed yes` 改派 `praise-write-ui`。独立逻辑单失败时先确认会话未创建，传 `--logic-failed --build-digest <BUILD 真实回执 JSON>`，BUILD 在谷歌订阅上就等待。M3 MAX 离线或路由失败时按现有规则用 `--device local` 回退本机创建。按对应模式把 `title`、`device`、`project_path`、`message` 原样传入 `send_to_session`，不额外添加来源字段，并按 `pin_action` 处理置顶。投递结果不明时先查会话是否已创建。独立 issue 输出带 `followup_message`（目标仓仓库卡）时，在第一条开工消息送达、拿到新建会话地址后，把 `followup_message` 原样作为第二条消息发给同一会话（不拼进第一条 4 行开工消息）。
 4. 核对新建回执里的会话 ID 与 `project_path`（与请求的 `project_path` 不一致时按派发失败处理，先归档再重派）。随后按 `start.mjs` 输出的 `pin_action` 执行置顶（2026-12-08 用户定）：
    - 换 lead（`pin_action.unpin_previous_lead` 非空）时，先调 `cindy_helper` 的 `unpin_sessions` 取消旧 lead 置顶（若 `<deviceId>` 是 BUILD 本机 `deviceId`，去掉 `<deviceId>::` 前缀传裸 `<sessionId>`；跨电脑传 `<deviceId>::<sessionId>`）；
    - `pin_action.pin_new_lead` 为 `true` 时再对新 lead 调 `cindy_helper` 的 `pin_sessions` 置顶，并用 `get_task_digest` 回读确认 `pinned === true`（跨电脑新建传 `<deviceId>::<sessionId>`；`--device local` 本机新建直接传裸 `target_session_id`，不拼本机 `deviceId::`）；`pin_action.pin_new_lead` 为 `false` 时（独立 issue 执行会话）不置顶；
@@ -58,7 +58,7 @@ BUILD 开主控或接手旧片必须按 video-studio/docs/reconcile.md 的登记
 
 BUILD 直派的任何会话（`start.mjs` 开的 lead / direct 会话、`main-red.mjs` 修复派单、`dispatch.mjs` 补界面稿出稿，以及 BUILD 手写派单的不走批准执行的合并、出稿、代测、试跑），派单末尾一律带上同一段话（唯一真源：`skills/approve-exec/scripts/lib/build-dispatch-footer.mjs`；手写派单时逐字照抄）：
 
-> 发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
+> 发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。
 
 ## 看板派单来的补格式
 
@@ -110,7 +110,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 
 ## 扫描存量
 
-运行 `scan.mjs`，把返回的每条消息交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 在三种情况下提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）；③ 总 issue 或独立 issue 为待上线后核且有到期行。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑。需要重跑时首轮返回空列表，仅最终轮发送提醒并记录去重。最终轮状态未知时不发失联提醒。
+运行 `scan.mjs`，按每条消息的 target_session_id 投递，未指定时交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 在三种情况下提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）；③ 总 issue 或独立 issue 为待上线后核且有到期行。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑。需要重跑时首轮返回空列表，仅最终轮发送提醒并记录去重。最终轮状态未知时不发失联提醒。
 
 ## 手测每日汇总
 
@@ -148,7 +148,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 3. **上报：原样转发**：把消息第 2 行起的正文原样用 `send_to_session` 发给首行点名的上一层地址，不改字、不加话，不读目标状态。
 4. **疏通不了只往上报一层**：疏通时读状态失败、动作回执失败或拿不到派工路由，就发给消息里的 `上一层`；`上一层` 为 `无` 时只记录。首行按上一层是谁来定：
    - **上一层是 lead**（`角色：owner`，且对 `上一层` 地址（按「地址换算」换算后）用 `get_task_digest` 读到的 `title` 以 `lead-` 开头；lead 标题统一为 `lead-<总 issue 功能名>丨<MMDD>`）：首行 `批准执行对账：<ref> wake_lead`，第二行写 `修复员疏通失败：<目标地址>`、依据和失败原因。
-   - **上一层是 BUILD**（`角色：lead`；或 direct 模式的 `角色：owner`，这时 `上一层` 是 BUILD 的地址，读到的 `title` 不以 `lead-` 开头）：首行 `[批准执行] 事故或卡住`，第二行写 `ref`、目标地址、依据和失败原因。
+   - **上一层是 BUILD**（`角色：lead`，direct 模式的 `角色：owner` 改按独立单主控地址投递）：首行 `[批准执行] 事故或卡住`，第二行写 `ref`、目标地址、依据和失败原因。
    - `角色：owner` 时对 `上一层` 只读这一次 `get_task_digest`、只看 `title`，不对它做别的动作；读不到时只记录「上一层读不到」，不发消息，之后仍到期的升级由对账脚本自己做。
    「无可疏通」不上报，之后仍到期的升级由对账脚本自己做。
 5. **幂等与记录**：每条消息处理完，在修复员会话自己的回复里记一行：`key`、地址、设备（地址带 `deviceId::` 时取前半段，裸 id 记本机）、原路由、依据（digest 里触发处理的字段和值）、做了什么和回执，不写 Cindy 记忆、不写 GitHub。疏通的 `key` 取 `疏通|<目标地址>|<ref>|<动作>|<首次叫醒>`，上报的 `key` 取 `上报|<上一层地址>|<正文>`。同一 `key` 已经处理过就不再处理；同一条失败只上报一次。能力缺失、跨设备不可控、会话已归档或路由不可用时，只记录失败并按第 4 步上报，不猜模型，不换路由。
@@ -171,7 +171,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
    - 本机复现不了先按偶发处理（不硬改代码，回报 BUILD 按偶发重跑一次）；
    - 30 分钟修不好但能确定是哪个 PR 引起的，先开回退 PR（同样本机先跑绿）让 `main` 恢复，再另开根治 PR；
    - PR 正文必写三段：**根因**（哪个提交、为何坏、为何当时检查没拦住）、**涉及面**（用 `git grep` 列出同样写法的其他位置、调用方、受影响的其他工作流如 nightly 及开着的 PR）、**防再犯**（撤掉修复就失败的测试或补检查规则）；
-   - 派单末尾必带「BUILD 直派会话统一尾注」：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。`
+   - 派单末尾必带「BUILD 直派会话统一尾注」：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。`
 
 ## 主会话瘦身
 
@@ -286,7 +286,7 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 
 Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
 
-BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，验收人填 BUILD，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交 BUILD 验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
+BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，独立单验收人填常驻主控，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交独立单主控验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
 
 
 收到「请接管」时，先检查根单授权、暂停、指派及原会话回执。原会话可用才用 charter.mjs write 把执行方和 BUILD 验收人写回原单，复用已有分支。找不到执行方先查派发记录，离线或结果未知先对账，不重复派发。
@@ -294,3 +294,9 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 直派遇到新增独立交付时用「事故或卡住」报告「需要拆分」。BUILD 仅在确认独立目标后把原单转为总单，保留已合记录和原执行会话，核实无现任 Lead 后只派一位。返工不拆单。
 
 新总单的默认并行数按子单数量取值，最少 4、最多 6。已有章程沿用原值。
+
+## 独立单的收件人
+
+独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
+
+独立单按本机 `session_ids.independent_lead` 解析收件人，未配置时提示并回退到 BUILD。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。
