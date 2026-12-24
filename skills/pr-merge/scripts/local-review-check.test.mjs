@@ -801,7 +801,9 @@ test('#523 SC8：跨电脑派工带固定一行且路由 id 正确时能登记�
   }
 })
 
-test('#523 实测回归：角色写成中文或英文全称、标签大小写或改名不同时，按回执编号精确定位仍能登记', async t => {
+// 真实场景（如 PR #535/#536）：宿主 orca_workers.role 已是 reviewer/tester（保留既有 worker.role !== role 校验），
+// 但原始 tool_use 派工参数里的 role 写成中文或英文全称、标签大小写不同或后续改名，按回执编号仍能定位并登记。
+test('#523 实测回归：宿主 worker.role 为 reviewer/tester、原始派工参数 role 为中文或英文全称且标签大小写或改名不同时，按回执编号精确定位仍能登记', async t => {
   if (process.platform === 'darwin') {
     const bin = mkdtempSync(join(tmpdir(), 'graybox-role-'))
     const prev = process.env.PATH
