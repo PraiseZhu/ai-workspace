@@ -2044,6 +2044,7 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
   assert.equal(facts.lead?.lead_session, leadAddr);
 
   const applied = apply(openCase.gh, ref, withCloseout({
+    actor: 'independent_lead',
     revision: facts.revision,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'unit pass' },
@@ -2080,6 +2081,7 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
   const autoFacts = inspect(autoClosed.gh, ref);
   assert.equal(autoFacts.ready, true);
   const autoApplied = apply(autoClosed.gh, ref, withCloseout({
+    actor: 'independent_lead',
     revision: autoFacts.revision,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'unit pass' },
@@ -2094,6 +2096,7 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
   const autoFailed = standaloneAcceptFixture({ issueState: 'closed', issueReason: 'completed' });
   const failFacts = inspect(autoFailed.gh, ref);
   const failApplied = apply(autoFailed.gh, ref, withCloseout({
+    actor: 'independent_lead',
     revision: failFacts.revision,
     sc: [
       { id: 'SC1', result: '不通过', problem: '缺反证', evidence: '日志显示未跑' },

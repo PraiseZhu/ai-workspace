@@ -39,7 +39,26 @@ test('执行人不能绕过主控，第三次退回和用户点名可转达', t 
     answers: { approved: false, skipped: false, userOnly: true } }).target_session_id, central);
 });
 
-test('主控拒绝总单，跳过已关独立单', () => {
+test('主控拒绝总单，自动关闭仍验收，同一交接已有结论才跳过', () => {
   assert.throws(() => acceptanceGate({ standalone: false }, 'independent_lead'), /总单/);
-  assert.ok(acceptanceGate({ standalone: true, root: { issue: { state: 'closed' } }, verdicts: [] }, 'independent_lead').skipped);
+  const report = { standalone: true, root: { issue: { state: 'closed', state_reason: 'completed' } },
+    handoffs: [{comment:{id:1}}], revision: 'v1', verdicts: [] };
+  assert.equal(acceptanceGate(report, 'independent_lead'), undefined);
+  for (const result of ['通过', '不通过', '待人工手测', '待上线后核']) {
+    report.verdicts = [{revision: 'v1', result, comment:{id:2}}];
+    assert.equal(acceptanceGate(report, 'independent_lead').skipped, true);
+  }
+});
+
+import { driftTarget, driftPayload } from '../../build-accept/scripts/deploy-drift.mjs';
+
+test('漂移提醒跨机转发，同机去前缀，查询失败保留 BUILD 提醒', () => {
+  const alert = { repo: 'org/repo', prs: [1] };
+  const values = { ...localValues, device_ids: { ...localValues.device_ids, m3max: 'c'.repeat(64) } };
+  const remote = driftTarget(alert, 'central', {standalone: () => true}, values);
+  const frame = driftPayload(remote, '提醒', values);
+  assert.equal(frame.silent, true);
+  assert.ok(frame.message.includes('c'.repeat(64) + '::lead'));
+  assert.equal(driftPayload(lead, '提醒', values).target_session_id, 'lead');
+  assert.equal(driftTarget(alert, 'central', {standalone() { throw Error('离线'); }}, values), 'central');
 });

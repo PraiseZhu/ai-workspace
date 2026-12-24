@@ -880,8 +880,9 @@ export function acceptanceGate(report, actor) {
   if (actor === 'independent_lead' && !report.standalone) throw new Error('独立单主控不能验收总单');
   if (!report.standalone || actor !== 'independent_lead') return;
   const last = report.verdicts.at(-1);
-  if (report.root.issue.state === 'closed' || (last?.revision === report.revision &&
-      last.comment.id > report.handoffs.at(-1)?.comment.id && last.result === '不通过'))
+  const handoff = report.handoffs?.at(-1)?.comment;
+  const decided = last && last.revision === report.revision && (!handoff || last.comment.id > handoff.id);
+  if (report.root.issue.state_reason === 'not_planned' || decided)
     return { root: report.root.ref, skipped: true, comment_url: last?.comment.html_url };
 }
 

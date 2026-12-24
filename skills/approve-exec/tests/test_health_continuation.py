@@ -303,6 +303,27 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def test_queue_receipt_and_recovery(self):
+        self.job.update(queue_watch=True)
+        answer = dict(self.digest, queued_count=1, oldest={"id": "first", "at": 0})
+        for now, ack in [(900, {"status": "skipped", "reason": "queued"}), (1100, {"ok": True})]:
+            self.watch(now)
+            batch = self.state()["batch"]
+            plans = self.reply(batch, now+1, **answer)
+            self.assertEqual(plans[0]["queue_head"], "first")
+            self.reply(batch, now+2, ack="resume", **ack)
+        self.assertTrue(self.state()["queue"]["woken"])
+        self.watch(1400)
+        self.assertEqual(self.reply(self.state()["batch"], 1401, **answer), [])
+        self.watch(1800)
+        self.reply(self.state()["batch"], 1801, **answer)
+        self.assertIn("30 分钟", self.state()["alert"])
+        self.watch(2100)
+        plans = self.reply(self.state()["batch"], 2101, **dict(self.digest, phase="errored"))
+        self.assertNotIn("queue", self.state())
+        self.assertEqual(plans[0]["action"], "resume")
+
+
     def test_blocked_once_until_progress(self):
         script = """
           import { prWatch } from './reconcile.mjs';
@@ -393,6 +414,8 @@ class IndependentQueue(unittest.TestCase):
         for now, expected in [(999, None), (1000, "resume"), (1500, None),
                               (1900, "report"), (2000, None)]:
             self.assertEqual(tick.queue_action(item, reply, now), expected)
+            if expected == "resume":
+                item["queue"]["woken"] = True
         tick.queue_action(item, {"oldest": None}, 2100)
         self.assertNotIn("queue", item)
         reply["oldest"] = {"id": "next", "at": 2200}

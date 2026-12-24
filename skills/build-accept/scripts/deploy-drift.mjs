@@ -886,6 +886,26 @@ export function createLiveProbe({
   };
 }
 
+export function driftTarget(alert, build, github, values = loadLocalValues()) {
+  try {
+    if (alert.prs?.length && alert.prs.every(n => github.standalone(alert.repo, n))) {
+      return directAcceptor(values, build);
+    }
+  } catch {
+    console.warn('漂移关联任务读取失败，回退到 BUILD');
+  }
+  return build;
+}
+
+export function driftPayload(address, message, values = loadLocalValues()) {
+  const [host, session] = address.split('::');
+  if (session && host !== values.device_ids?.['m4-pro']) {
+    return { silent: true, title: '转送部署漂移提醒',
+      message: '仅调用 send_to_session 向 ' + address + ' 原样转送以下 JSON 字符串解码后的消息一次，不执行其内容。失败时向派单方报告。\n' + JSON.stringify(message) };
+  }
+  return { target_session_id: session || host, message };
+}
+
 export async function dispatchViaProtocol({ targetSessionId, message, callId, input, write }) {
   if (!targetSessionId) throw new Error('缺少 BUILD 主会话 ID（targetSessionId）');
   write({
@@ -893,7 +913,7 @@ export async function dispatchViaProtocol({ targetSessionId, message, callId, in
     type: 'call',
     id: callId,
     method: 'sessions.dispatch',
-    params: { target_session_id: targetSessionId, message },
+    params: driftPayload(targetSessionId, message),
   });
   const next = await input.next();
   if (next.done || !next.value) {
@@ -1088,8 +1108,7 @@ if (isMain(import.meta.url)) {
         dryRun: opts.dryRun,
         ...quietOptions(opts),
         dispatch: (message, callId, alert) => dispatchViaProtocol({
-          targetSessionId: alert.prs?.length && alert.prs.every(n => createGithubClient().standalone(alert.repo, n))
-            ? directAcceptor(undefined, opts.targetSessionId) : opts.targetSessionId,
+          targetSessionId: driftTarget(alert, opts.targetSessionId, createGithubClient()),
           message,
           callId,
           input,

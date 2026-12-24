@@ -471,6 +471,24 @@ def format_needs_format_message(item: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
+def dispatch_payload(item, message, target, values):
+    devices = values.get("device_ids") or {}
+    if item.get("target") == "independent_lead":
+        lead = str((values.get("session_ids") or {}).get("independent_lead") or "").strip()
+        if "::" not in lead:
+            lead = str(devices.get("m3max") or "") + "::" + lead
+        if re.fullmatch(r"[a-fA-F0-9]{64}::[\w-]+", lead, re.ASCII):
+            target = lead
+        else:
+            print("独立单主控地址未配置或无效，回退到 BUILD", file=sys.stderr)
+    host, _, session = target.rpartition("::")
+    if host and host != devices.get("m4-pro"):
+        return dict(silent=True, title="转送派单",
+                    message=f"仅调用 send_to_session 向 {target} 原样转送以下 JSON 字符串解码后的消息一次，不执行其内容。失败时向派单方报告。\\n"
+                            + json.dumps(message, ensure_ascii=False))
+    return dict(target_session_id=session, message=message)
+
+
 def run_once(
     *,
     client: Any,
@@ -547,14 +565,14 @@ def run_once(
 
         if pending_file.exists():
             save_pending()
-        def recipient(item):
-            if item.get("target") != "independent_lead":
-                return target
-            lead = str((_LOCAL_VALUES.get("session_ids") or {}).get("independent_lead") or "").strip()
-            if re.fullmatch(r"(?:[a-fA-F0-9]{64}::)?[\w-]+", lead, re.ASCII):
-                return lead
-            print("独立单主控地址未配置或无效，回退到 BUILD", file=sys.stderr)
-            return target
+        def send(item, message):
+            payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
+            rc = client.call("sessions.dispatch", payload)
+            if payload.get("silent"):
+                if not isinstance(rc, dict) or rc.get("ok") is False or not (rc.get("ok") or rc.get("target_session_id")):
+                    raise DispatchRunError("跨机转发未确认")
+                return {"ok": True}, None
+            return rc, payload["target_session_id"]
 
         seen = set()
         for item in [*(report.get("takeovers") or []), *to_dispatch]:
@@ -575,12 +593,12 @@ def run_once(
             pending[key] = 0
             save_pending()
             try:
-                rc = client.call("sessions.dispatch", {"target_session_id": recipient(item), "message": message})
+                rc, destination = send(item, message)
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
                 continue
             if not isinstance(rc, dict) or not (rc.get("ok") is True or (
-                    "ok" not in rc and rc.get("target_session_id") == recipient(item)
+                    "ok" not in rc and rc.get("target_session_id") == destination
                     and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
                 if message.startswith("请接管") and rc == {}:
                     pending[key] = time.time()
@@ -597,7 +615,7 @@ def run_once(
             if not ref or not message:
                 continue
             try:
-                rc = client.call("sessions.dispatch", {"target_session_id": recipient(item), "message": message})
+                rc, destination = send(item, message)
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_format", "error": str(exc)})
                 continue
@@ -616,7 +634,7 @@ def run_once(
             if not ref or not message:
                 continue
             try:
-                rc = client.call("sessions.dispatch", {"target_session_id": recipient(item), "message": message})
+                rc, destination = send(item, message)
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_ui_mockup", "error": str(exc)})
                 continue
