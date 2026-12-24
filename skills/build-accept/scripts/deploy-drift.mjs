@@ -16,6 +16,8 @@
 //   node skills/build-accept/scripts/deploy-drift.mjs --cindy-script [--targets <文件>] [--state-dir <目录>] [--target-session <id>]
 //   以上两种都可加 [--ignore-quiet-window] [--now <ISO 时间>]
 
+import { directAcceptor } from '../../approve-exec/scripts/lib/session-ref.mjs';
+import { declaredParent } from '../../approve-exec/scripts/lib/issue.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   closeSync,
@@ -467,6 +469,13 @@ export function createGithubClient({
   }
 
   return {
+    standalone(repo, number) {
+      const pr = ghApi(repo, 'pulls/' + number);
+      const task = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+)#(\d+)\s*$/m.exec(pr.body ?? '');
+      if (!task || task[1].toLowerCase() !== repo.toLowerCase()) return false;
+      const issue = ghApi(repo, 'issues/' + task[2]);
+      return !/^\[总\]/.test(issue.title) && !declaredParent(issue.body, repo) && !issue.parent_issue_url;
+    },
     getBranchHead(repo, branch = 'main') {
       const data = ghApi(repo, `git/ref/heads/${encodeURIComponent(branch)}`);
       const sha = String(data?.object?.sha || '').trim().toLowerCase();
@@ -810,6 +819,7 @@ export async function evaluateTargets({
       repo,
       target: key,
       kind: 'drift',
+      prs,
       mainSha,
       latestRuntimeSha,
       message,
@@ -876,14 +886,34 @@ export function createLiveProbe({
   };
 }
 
-export async function dispatchViaProtocol({ targetSessionId, message, callId, input, write }) {
+export function driftTarget(alert, build, github, values = loadLocalValues()) {
+  try {
+    if (alert.prs?.length && alert.prs.every(n => github.standalone(alert.repo, n))) {
+      return directAcceptor(values, build);
+    }
+  } catch {
+    console.warn('漂移关联任务读取失败，回退到 BUILD');
+  }
+  return build;
+}
+
+export function driftPayload(address, message, values = loadLocalValues()) {
+  const [host, session] = address.split('::');
+  if (session && host !== values.device_ids?.['m4-pro']) {
+    return { silent: true, title: '转送部署漂移提醒',
+      message: '仅调用 send_to_session 向 ' + address + ' 原样转送以下 JSON 字符串解码后的消息一次，不执行其内容。失败时向派单方报告。\n' + JSON.stringify(message) };
+  }
+  return { target_session_id: session || host, message };
+}
+
+export async function dispatchViaProtocol({ targetSessionId, message, callId, input, write, routeDrift = false }) {
   if (!targetSessionId) throw new Error('缺少 BUILD 主会话 ID（targetSessionId）');
   write({
     protocol: 'cindy-script/1',
     type: 'call',
     id: callId,
     method: 'sessions.dispatch',
-    params: { target_session_id: targetSessionId, message },
+    params: routeDrift ? driftPayload(targetSessionId, message) : { target_session_id: targetSessionId, message },
   });
   const next = await input.next();
   if (next.done || !next.value) {
@@ -1077,8 +1107,9 @@ if (isMain(import.meta.url)) {
         stateDir: opts.stateDir,
         dryRun: opts.dryRun,
         ...quietOptions(opts),
-        dispatch: (message, callId) => dispatchViaProtocol({
-          targetSessionId: opts.targetSessionId,
+        dispatch: (message, callId, alert) => dispatchViaProtocol({
+          routeDrift: true,
+          targetSessionId: driftTarget(alert, opts.targetSessionId, createGithubClient()),
           message,
           callId,
           input,
