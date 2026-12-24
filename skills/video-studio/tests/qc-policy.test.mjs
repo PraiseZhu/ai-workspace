@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -491,6 +492,21 @@ test('SC3 规则 1：qc/policy.json 存在但未签或签后改动 → 登记与
   assert.equal(JSON.parse(r4.stdout).code, 'POLICY_NOT_COVERED');
 });
 
+function signProduction(ctx) {
+  // 签 g0 开拍定稿成为新片
+  const ordersNewPath = join(ctx.e.filmDir, 'orders.jsonl');
+  const savedOrders = readFileSync(ordersNewPath);
+  writeFileSync(ordersNewPath, '');
+  const boardDir = join(ctx.e.filmDir, 'review', 'pack');
+  writeSyntheticPng(join(boardDir, 'board.png'), 1920, 1080, 'board');
+  const g0Req = ctx.runOk('gate', 'request', '--gate', 'g0', '--pack', boardDir, '--video-model', 'minimax-h3');
+  assert.equal(
+    ctx.signing.runVs(['gate', 'sign', '--request', g0Req.request_path, '--decision', 'pass', '--words', '同意开拍', '--json'], ctx.signing.envSign).status,
+    0,
+  );
+  writeFileSync(ordersNewPath, savedOrders);
+}
+
 test('SC8 规则 4 & 5（静帧 + 同型号叠加）：手部更正齐全得出 pass 且保留原判；逐项去条件与新片都得不出 pass', (t) => {
   const ctx = makeSandbox();
   t.after(ctx.cleanup);
@@ -704,18 +720,7 @@ test('SC8 规则 4 & 5（静帧 + 同型号叠加）：手部更正齐全得出 
   ctxNew.runOk('qc', 'pack', '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe');
   const keyNew = readJson(keyPath(ctxNew.e.libDir, 'synth-film', 'S06', 1));
   const inputNew = keyNew.items.find((it) => it.source === 'input').id;
-  // 签 g0 开拍定稿成为新片
-  const ordersNewPath = join(ctxNew.e.filmDir, 'orders.jsonl');
-  const savedOrders = readFileSync(ordersNewPath);
-  writeFileSync(ordersNewPath, '');
-  const boardDir = join(ctxNew.e.filmDir, 'review', 'pack');
-  writeSyntheticPng(join(boardDir, 'board.png'), 1920, 1080, 'board');
-  const g0Req = ctxNew.runOk('gate', 'request', '--gate', 'g0', '--pack', boardDir, '--video-model', 'minimax-h3');
-  assert.equal(
-    ctxNew.signing.runVs(['gate', 'sign', '--request', g0Req.request_path, '--decision', 'pass', '--words', '同意开拍', '--json'], ctxNew.signing.envSign).status,
-    0,
-  );
-  writeFileSync(ordersNewPath, savedOrders);
+  signProduction(ctxNew);
 
   const newDigests = {
     make: receipt('n-make', 'acp', 'gemini-4-neon'),
@@ -1319,7 +1324,7 @@ function correctionFixture(t) {
   };
   const digestsFile = ctx.writeDigests(digests);
 
-  function runCase(attempt, { items, answers, corrItems, corrQuestions, hrItems, kind = 'video', rule, tamper = false }) {
+  function runCase(attempt, { items, answers, corrItems, corrQuestions, hrItems, kind = 'video', rule, tamper = false, inProcess = false, modern = false }) {
     const packId = `S07-v${attempt}-sc2`;
     const key = {
       schema: 1, type: 'qc', pack_id: packId, film: 'synth-film', shot: 'S07', attempt,
@@ -1369,8 +1374,10 @@ function correctionFixture(t) {
       ],
       answers: defaultAnswers,
     };
+    if (modern) signProduction(ctx);
+    const route = modern ? 'video-qc-b' : 'video-qc';
     const rec = JSON.parse(
-      ctx.recordVisionCli('S07', attempt, vision, { model: MUSE, route: 'video-qc', digestsFile }).stdout,
+      ctx.recordVisionCli('S07', attempt, vision, { model: MUSE, route, digestsFile }).stdout,
     ).record;
     const visionSha = sha256File(join(ctx.e.filmDir, 'qc', 'S07', `v${attempt}`, rec.file));
     const hr = ctx.writeFilmJsonFile(`qc/S07/v${attempt}/hr.json`, {
@@ -1385,6 +1392,17 @@ function correctionFixture(t) {
       questions: corrQuestions,
       hand_record_file: hr.rel, hand_record_sha256: hr.sha256,
     });
+    if (inProcess) {
+      const { synthesizeReport } = createRequire(import.meta.url)(join(ctx.signing.sandboxRoot, 'scripts/lib/qc-vision.mjs'));
+      return synthesizeReport({
+        filmDir: ctx.e.filmDir, shotId: 'S07', attempt, env: ctx.signing.envVerify,
+        libDir: ctx.e.libDir, key, digests,
+        handCorrection: {
+          correctionFile: hc.rel, correctionSha256: hc.sha256,
+          handRecordFile: hr.rel, handRecordSha256: hr.sha256,
+        },
+      }).report;
+    }
     return ctx.runOk(
       'qc', 'report', '--shot', 'S07', '--attempt', String(attempt),
       '--digests', digestsFile,
@@ -1413,6 +1431,7 @@ test('#556 SC1/SC2：左右与远近误判的独立记录及原题核对', (t) =
   let n = 0;
   const run = changes => runCase(++n, { ...base, ...changes });
   const only = (...defects) => [{ ...f1Hand, defects }, f2Clean];
+  assert.equal(run({ inProcess: true }).result, 'pass', '进程内重算使用本次传入的题包');
   for (const kind of ['keyframe', 'video']) {
     for (const items of [base.items, only(prop), only({ ...prop, type: 'spatial' })]) {
       const report = run({ kind, items });
@@ -1436,6 +1455,10 @@ test('#556 SC1/SC2：左右与远近误判的独立记录及原题核对', (t) =
     { answers: [{ ...base.answers[2], items: ['F02'] }] },
     ...['style_drift', 'character_drift', 'motion_distortion'].map(type => ({ items: only(prop, { ...prop, type }) })),
   ]) assert.equal(run(changes).result, 'fail', JSON.stringify(changes));
+  const modernReport = run({ modern: true });
+  assert.equal(modernReport.result, 'fail');
+  assert.equal(modernReport.hand_corrections, undefined);
+  assert.ok(modernReport.defects.some(d => d.question === 'Q_RULE'));
 });
 
 test('#534 SC2：契约题涉及非手部条目、条目含其他缺陷、契约题漏写、画风/脸/道具题答不过、无条目报手部缺陷均拒收', (t) => {

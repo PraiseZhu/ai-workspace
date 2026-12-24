@@ -10,7 +10,7 @@ import {
 } from './approvals.mjs';
 import { routeCandidates } from './dispatch.mjs';
 import { readFilm, sha256File, toPosixRel } from './film.mjs';
-import { EXIT_CODES, VsError, resolveVideoApprovalsDir, resolveVideoLibraryDir } from './paths.mjs';
+import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
 
 const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
 
@@ -561,10 +561,8 @@ function parseReasonedList(raw, label) {
 }
 
 // film.* 通常归入画风类，不能从归类或答卷备注猜测铁律原文。
-function propRuleIds(filmDir, shotId, attempt, packId) {
+function propRuleIds(filmDir, key, packId) {
   try {
-    const { readQcKey } = createRequire(import.meta.url)('./qc-vision.mjs');
-    const key = readQcKey(resolveVideoLibraryDir(), filmDir, shotId, attempt);
     const file = resolveSafeFilmFile(filmDir, join(key.pack_dir, 'questions.json'), '原题包');
     if (!file.ok || key.pack_id !== packId || sha256File(file.abs) !== key.questions_sha256) return new Set();
     const pack = JSON.parse(readFileSync(file.abs, 'utf8'));
@@ -649,6 +647,7 @@ function readAndVerifyHandRecord(filmDir, { handRecordPath, handRecordSha256, sh
 
 // 规则 4 & 5：旧片手部更正（静帧与视频都可用，新片不可用；不能更正对照格、非手部缺陷或程序缺陷）。
 export function evaluateHandCorrection({
+  key,
   filmDir,
   modern,
   policy,
@@ -752,7 +751,7 @@ export function evaluateHandCorrection({
     } else if (d.question && !d.item) {
       if (d.type !== 'hands_count' && d.type !== 'shot_contract') {
         if (d.type !== 'props_continuity') {
-          propRules ??= propRuleIds(filmDir, shotId, attempt, packId);
+          propRules ??= propRuleIds(filmDir, key, packId);
           if (!propRules.has(d.question)) return { ok: false, reason: '原卷包含非手部缺陷题目' };
         }
         sideQuestions.add(d.question);
