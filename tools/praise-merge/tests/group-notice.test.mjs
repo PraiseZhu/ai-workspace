@@ -1,4 +1,4 @@
-// 2026-12-10：所有人都要看的通知（main 变红、暂停超时、main 恢复）改发 Cindy 群「Mivo插件开发」，集成分支变红照旧飞书私聊。
+// 2026-12-10：所有人都要看的通知（main 变红和变红后的恢复）改发 Cindy 群「Mivo插件开发」，集成分支变红照旧飞书私聊。
 // 脚本只生成「群播报」写进给伙伴的消息，由伙伴调 send_group_message 发；没配 cindy_group 时和以前完全一样。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -95,13 +95,27 @@ test('红灯送达判定按事件逐条回调：两个仓的 main 一成一败�
 
 // 正文、@、幂等键
 
-test('群播报：main 变红正文首行请大家先别手动合并 PR 并接飞书原因、末尾换群通报；@ 弄红它的 PR 作者，对不上的账号记进 missed，机器人账号跳过；幂等键合规且稳定', () => {
+test('群播报按归因说明风险和检查链接，保留作者提醒与幂等键', () => {
   const b = toGroupBroadcast(MAIN_RED, cfg)
+  const link = `https://github.com/${MIVO}/pull/77`
+  for (const [cause, line] of [
+    [MAIN_RED.cause, `是 #77 合进去之后红的，麻烦 alice 看一下：${link}`],
+    [{ ...MAIN_RED.cause, author: 'ci[bot]' }, `是 #77 合进去之后红的：${link}`],
+    [{ ...MAIN_RED.cause, certain: false }, `最早是在 #77 合进去之后发现的，不一定是它引起的，麻烦 alice 先看一眼：${link}`],
+    [{ ...MAIN_RED.cause, pr: null }, '是 alice 直接推送的一次提交之后红的，麻烦看一下。'],
+    [{ pr: null, certain: true }, '是一次直接推送之后红的。'],
+    [null, '是哪个 PR 引起的还没查到。'],
+  ]) {
+    const text = toGroupBroadcast({ ...MAIN_RED, cause }, cfg).text
+    assert.equal(text, `🔴 Mivo 插件（cindy-mivo-plugin）的 main 红了，先别往里合 PR。
+${line}
+这会儿从 main 拉代码，也可能碰到同样的问题。
+哪里没过：https://github.com/${MIVO}/actions?query=branch%3Amain
+原因查清后会在这条下面补充，恢复了再说一声。`)
+  }
+  const runUrl = `https://github.com/${MIVO}/actions/runs/123`
+  assert.ok(toGroupBroadcast({ ...MAIN_RED, runUrl }, cfg).text.includes(`哪里没过：${runUrl}`))
   const feishuLines = toCiRedText(MAIN_RED).split('\n')
-  const groupLines = b.text.split('\n')
-  assert.equal(groupLines[0], 'main 的检查红了，合并伙伴已暂停自动合并。请大家先别手动合并 PR，原因稍后在这条下面补上，转绿后会再通知。')
-  assert.deepEqual(groupLines.slice(1, -1), feishuLines.slice(0, -1))
-  assert.equal(groupLines.at(-1), '（合并伙伴自动通报）')
   assert.equal(feishuLines.at(-1), '（合并伙伴自动通知，在这里回复没人收得到）', '飞书那条保持原样')
   assert.equal(b.groupId, GROUP)
   assert.deepEqual(b.mentionActorIds, [ALICE_ID])
@@ -117,16 +131,11 @@ test('群播报：main 变红正文首行请大家先别手动合并 PR 并接�
   assert.deepEqual(toGroupBroadcast({ ...MAIN_RED, cause: null }, cfg).mentionActorIds, [])
 })
 
-test('群播报：暂停超时只换末尾说明（保留只提醒一次的意思），不 @ 人；恢复一句话带 actions 链接，不 @ 人；键按暂停开始时间区分', () => {
-  const p = toGroupBroadcast(PAUSE, cfg)
-  assert.deepEqual(p.text.split('\n').slice(0, -1), toPauseReminderText(PAUSE).split('\n').slice(0, -1))
-  assert.equal(p.text.split('\n').at(-1), '（同一提交暂停超过 30 分钟仅提醒一次；合并伙伴自动通报）')
-  assert.deepEqual(p.mentionActorIds, [])
-  assert.equal(p.idempotencyKey, `pm.pause.${MIVO.replace('/', '.')}.2026-12-10T01:02:03.000Z`)
-  assert.match(p.idempotencyKey, KEY_RE)
+test('暂停只发飞书，恢复不提醒个人，按开始时间去重', () => {
+  assert.equal(toGroupBroadcast(PAUSE, cfg), null)
   const r = toGroupBroadcast(RESUMED, cfg)
-  assert.equal(r.text.split('\n')[0], `Mivo main 已转全绿，合并通道恢复：${MIVO}`)
-  assert.ok(r.text.includes(`https://github.com/${MIVO}/actions?query=branch%3Amain`))
+  assert.equal(r.text, '🟢 Mivo 插件（cindy-mivo-plugin）的 main 恢复了，可以照常合 PR。')
+  assert.equal(r.idempotencyKey, `pm.resumed.${MIVO.replace('/', '.')}.${RESUMED.since}`)
   assert.deepEqual(r.mentionActorIds, [])
   assert.match(r.idempotencyKey, KEY_RE)
   assert.equal(r.idempotencyKey, toGroupBroadcast(RESUMED, cfg).idempotencyKey)
@@ -240,19 +249,19 @@ async function runAsHost({ events = null, stateDir = makeTempDir(), dispatchMode
   return { code, stderr, stateDir, message: call?.params.message ?? null, summary: complete ? JSON.parse(complete.resultText) : null }
 }
 
-test('脚本入口：配了群时 main 变红、暂停超时、恢复都只进群播报，不调飞书；集成分支变红照旧走飞书', async () => {
+test('脚本入口：配了群时 变红和恢复发群，暂停发飞书；集成分支变红照旧走飞书', async () => {
   await withFeishuServer(async ({ api, calls }) => {
     const { message, summary } = await runAsHost({
-      events: [MAIN_RED, PAUSE, RESUMED],
+      events: [MAIN_RED, { ...PAUSE, notifySessions: [{ session: 'lead', prs: [7] }] }, RESUMED],
       extraEnv: { PRAISE_MERGE_CONFIG: writeConfig({ cindy_group: GROUP_CFG }), PRAISE_MERGE_FEISHU_API: api },
     })
-    assert.equal(calls.length, 0, '一个飞书请求都没有')
-    assert.equal(summary.feishu, undefined)
-    assert.equal(summary.group, 3)
-    assert.equal((message.match(/【群播报】/g) ?? []).length, 3)
-    assert.ok(!message.includes('飞书（Mivo 机器人）'))
+    assert.deepEqual(sendsOf(calls), [toPauseReminderText(PAUSE)])
+    assert.equal(summary.group, 2)
+    assert.equal((message.match(/【群播报】/g) ?? []).length, 2)
+    assert.ok(message.includes('"notifySessions":[{"session":"lead","prs":[7]}]'))
+    assert.ok(message.includes(toGroupBroadcast(MAIN_RED, cfg).text))
+    assert.ok(message.includes(toGroupBroadcast(RESUMED, cfg).text))
     assert.ok(message.includes(`mention_actor_ids: ["${ALICE_ID}"]`))
-    assert.ok(message.includes('（合并伙伴自动通报）'))
     assert.ok(!message.includes('在这里回复没人收得到'))
   })
   await withFeishuServer(async ({ api, calls }) => {
@@ -276,7 +285,7 @@ test('脚本入口：没配 cindy_group 时和以前完全一样（飞书发 mai
     })
     const texts = sendsOf(calls)
     assert.ok(texts.some((t) => t.includes('Mivo CI 变红：main')))
-    assert.ok(texts.some((t) => t.includes('合并车道暂停超时')))
+    assert.ok(texts.some((t) => t.includes('自动合并停了 30 多分钟')))
     assert.ok(texts.every((t) => !t.includes('合并伙伴自动通报')))
     assert.equal(summary.group, undefined)
     assert.ok(!message.includes('【群播报】'))
@@ -298,7 +307,7 @@ test('脚本入口：恢复的原因不是 main 检查没全绿时不发群；�
     })
     const texts = sendsOf(calls)
     assert.ok(texts.some((t) => t.includes('Mivo CI 变红：main')), '变红照发飞书')
-    assert.ok(texts.some((t) => t.includes('合并车道暂停超时')), '暂停超时照发飞书')
+    assert.ok(texts.some((t) => t.includes('自动合并停了 30 多分钟')), '暂停超时照发飞书')
     assert.equal(bad.summary.group, undefined)
     assert.match(bad.message, /Cindy 群播报没配好（app\.json\.cindy_group\.group_id 应为 UUID/)
     assert.ok(!bad.message.includes('【群播报】'))
@@ -378,7 +387,7 @@ test('脚本入口：真实 bin/praise-merge tick 在 cindy_group 写错时不�
       assert.equal(summary.ok, true)
       assert.equal(summary.group, 1)
       assert.equal(calls.length, 0)
-      assert.match(message, /【群播报】[\s\S]*Mivo CI 变红：main/)
+      assert.match(message, /【群播报】[\s\S]*🔴 Mivo 插件/)
       assert.ok(!message.includes('Cindy 群播报没配好'))
     })
   } finally {
@@ -393,13 +402,13 @@ test('脚本入口：真实 bin/praise-merge tick 在 cindy_group 写错时不�
     })
     assert.equal(code, 0)
     assert.equal(calls.length, 0)
-    assert.equal(summary.group, 3)
+    assert.equal(summary.group, 2)
     assert.ok(!message.includes('Cindy 群播报没配好'), 'feishu 写坏不连累合法 cindy_group')
     assert.match(message, /integration\/x CI 变红，原因码 config-unreadable/)
   })
 })
 
-test('脚本入口：sessions.dispatch 失败时 main_ci_red 与暂停超时立即退回飞书，未发事件保留到下一轮重派，心跳记错，stdin 不挂死', async () => {
+test('脚本入口：sessions.dispatch 失败时 main_ci_red 退回飞书，暂停不重复发，未发事件保留到下一轮重派，心跳记错，stdin 不挂死', async () => {
   await withFeishuServer(async ({ api, calls }) => {
     const stateDir = makeTempDir()
     const cfgDir = writeConfig({ cindy_group: GROUP_CFG })
@@ -414,7 +423,7 @@ test('脚本入口：sessions.dispatch 失败时 main_ci_red 与暂停超时立�
     assert.equal(r1.summary, null)
     const texts = sendsOf(calls)
     assert.ok(texts.some((t) => t.includes('Mivo CI 变红：main') && t.includes('Cindy 群播报派发失败，改走飞书兜底')))
-    assert.ok(texts.some((t) => t.includes('合并车道暂停超时') && t.includes('同一提交暂停超过 30 分钟仅提醒一次；Cindy 群播报派发失败，改走飞书兜底')))
+    assert.ok(texts.some((t) => t.includes('自动合并停了 30 多分钟') && !t.includes('兜底')))
     assert.ok(texts.some((t) => t.includes('Mivo CI 变红：integration/x')))
     const hb1 = JSON.parse(readFileSync(join(stateDir, 'heartbeat.json'), 'utf8'))
     assert.equal(hb1.lastResult, 'error')
@@ -433,7 +442,7 @@ test('脚本入口：sessions.dispatch 失败时 main_ci_red 与暂停超时立�
     assert.equal(r2.code, 0)
     assert.equal(r2.summary.group, 1)
     assert.equal(r2.summary.dispatched, true)
-    assert.match(r2.message, /Mivo main 已转全绿，合并通道恢复/)
+    assert.match(r2.message, /的 main 恢复了，可以照常合 PR/)
     assert.equal(existsSync(join(stateDir, 'pending-dispatch.json')), false)
   })
 
@@ -457,13 +466,13 @@ test('脚本入口：sessions.dispatch 失败时 main_ci_red 与暂停超时立�
   })
   assert.equal(recovered.code, 0)
   assert.equal(recovered.summary.group, 1)
-  assert.match(recovered.message, /Mivo CI 变红：main/)
+  assert.match(recovered.message, /🔴 Mivo 插件/)
   assert.equal(existsSync(join(stateDir, 'pending-dispatch.json')), false)
 })
 
 test('脚本入口：带 notifySessions 的暂停超时在叫醒失败时只发一次飞书；之后每轮重派只为通知 lead，不再发飞书也不进群播报', async () => {
   const PAUSE_LEAD = { ...PAUSE, notifySessions: [{ session: 'lead-1', prs: [7] }] }
-  const pauseSends = (calls) => sendsOf(calls).filter((t) => t.includes('合并车道暂停超时')).length
+  const pauseSends = (calls) => sendsOf(calls).filter((t) => t.includes('自动合并停了 30 多分钟')).length
   // 配了群：连续两轮叫醒失败，第三轮恢复
   await withFeishuServer(async ({ api, calls }) => {
     const stateDir = makeTempDir()
@@ -511,17 +520,38 @@ test('脚本入口：两个仓的 main 同轮变红、叫醒失败，飞书兜�
   }, { failWhen: (text) => text.includes(OTHER) })
 })
 
-test('文档：伙伴说明书和 README 写明群播报的发法、失败处理，事件表三行都指向它', () => {
+test('文档：伙伴说明书和 README 写明群播报的发法、失败处理，暂停只发飞书', () => {
   const ops = readFileSync(join(root, 'docs', 'operations.md'), 'utf8')
   const section = ops.slice(ops.indexOf('### Cindy 群播报（2026-12-10 起）'), ops.indexOf('### CI 变红飞书通知'))
   for (const phrase of ['所有人都要看的信息发 Cindy 群', '`send_group_message`', '`as_teammate: true`', '`idempotency_key`', '`mention_actor_ids`', '不改用用户身份发、不改发飞书', '`integration_ci_red`', '`cindy_group.group_id`', '没 @ 到']) {
     assert.ok(section.includes(phrase), phrase)
   }
-  for (const type of ['`lane_paused` / `lane_resumed`', '`lane_pause_reminder`', '`main_ci_red` / `integration_ci_red`']) {
+  for (const type of ['`lane_paused` / `lane_resumed`', '`main_ci_red` / `integration_ci_red`']) {
     const row = ops.split('\n').find((l) => l.startsWith(`| ${type} |`))
     assert.ok(row?.includes('【群播报】') && row.includes('send_group_message') && row.includes('同一个 `idempotency_key` 重试一次'), type)
   }
+  const pauseRow = ops.split('\n').find((line) => line.startsWith('| `lane_pause_reminder`'))
+  assert.ok(!pauseRow.includes('send_group_message'))
+  for (const doc of [pauseRow, section, readFileSync(join(root, 'README.md'), 'utf8')]) assert.ok(doc.includes('暂停提醒只发用户飞书'))
   assert.ok(ops.includes('main 变红改发 Cindy 群，不再发飞书'))
   assert.ok(readFileSync(join(root, 'README.md'), 'utf8').includes('`cindy_group`'))
   assert.ok(readFileSync(join(root, 'config', 'app.example.json'), 'utf8').includes('"cindy_group"'))
+})
+
+test('脚本入口：main 已判红时，暂停私聊优先说明失败，即使工作流还在跑', async () => {
+  for (const detail of ['in_progress/null', 'completed/cancelled', 'completed/error']) {
+    await withFeishuServer(async ({ api, calls }) => {
+      const { code, message } = await runAsHost({
+        events: [{ ...PAUSE, reason: 'main_ci_not_success: aaaaaaaa ' + detail, mainRed: true }],
+        extraEnv: { PRAISE_MERGE_CONFIG: writeConfig({ cindy_group: GROUP_CFG }), PRAISE_MERGE_FEISHU_API: api },
+      })
+      assert.equal(code, 0)
+      assert.ok(!message.includes('【群播报】'))
+      const texts = sendsOf(calls)
+      assert.equal(texts.length, 1)
+      assert.match(texts[0], /main 的检查没通过。/)
+      assert.match(texts[0], /修好并全过后会自动继续。/)
+      assert.doesNotMatch(texts[0], /不用你操作/)
+    })
+  }
 })

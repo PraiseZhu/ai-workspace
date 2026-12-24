@@ -190,8 +190,8 @@ Mivo（`xindong/mivo-canvas-plugin`）的 PR 只收两种目标分支：`main` �
 | `merge_retryable` | PR 号和原因（必需检查未提供 / 排队 / 进行中等可恢复拒合），说明条目留在队列里、下一轮自动重判（同 head 同原因后续不再重复叫醒） |
 | `expired` / `blocked_by_dependency` / `rejected` / `closed` | PR 号和原因：这个 PR 已退回给用户，需要的话重新说「合并」 |
 | `lane_frozen` | **醒目提示**：哪个仓的车道冻结了、原因是什么。原因是 `merged_on_moved_main` / `merged_on_moved_base` / `merge_parent_unverified` / `merge_result_unknown` 时，附上 PR 链接和目标分支（main 或原因里写的集成分支）最新一次 `ci.yml` 的结论；用户确认没问题后，执行 `praise-merge unfreeze <owner/repo>` |
-| `lane_paused` / `lane_resumed` | 一句话说明原因。原因是 `main_checks_not_green` 时列出原因里的检查名，说明 main 转全绿后约 1 分钟内自动恢复、不用用户操作；同一项检查一直红着时，提醒用户去重跑或修。消息里有「【群播报】」段（只有之前因 main 检查没全绿暂停且暂停期间发过红灯或超时告警的恢复才有）时，用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群：`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群。发失败在会话里写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次。没有「【群播报】」段时按原来的说明 |
-| `lane_pause_reminder` | **醒目提示**：同一提交暂停超过 30 分钟，写明哪个仓（`repo`）、暂停原因（`reason`）、从几点开始（`since`）、哪些 PR 在等（`prs`），以及消息末尾的飞书发送结果（巡检脚本已复用飞书「Mivo」机器人发给用户，伙伴不自己发飞书）。**配了 `cindy_group` 时消息里改带「【群播报】」段、没有飞书结果**：用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群，`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群；发失败写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次。若事件带有 `notifySessions`，对其中每个 `session` 用 Cindy 的 `send_to_session` 发一条提醒（写清仓库、暂停原因、开始时间、该 lead 对应的等待 PR）；`notifySessions` 已按本机设备号规范化（**本机目标必须用裸 `sessionId`**、异机目标才带 `<deviceId>::<sessionId>`），若人工核对或补发时也遵守此口径，避免同机跨设备回环；离线或投递未知回执按「合入后通知发起合并的会话」第 4 步处理 |
+| `lane_paused` / `lane_resumed` | 一句话说明原因。原因是 `main_checks_not_green` 时列出原因里的检查名，说明 main 转全绿后约 1 分钟内自动恢复、不用用户操作；同一项检查一直红着时，提醒用户去重跑或修。消息里有「【群播报】」段（只有之前因 main 检查没全绿暂停且暂停期间发过main 变红通知的恢复才有）时，用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群：`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群。发失败在会话里写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次。没有「【群播报】」段时按原来的说明 |
+| `lane_pause_reminder` | **醒目提示**：同一提交暂停超过 30 分钟，写明哪个仓（`repo`）、暂停原因（`reason`）、从几点开始（`since`）、哪些 PR 在等（`prs`），以及消息末尾的飞书发送结果（巡检脚本已复用飞书「Mivo」机器人发给用户，伙伴不自己发飞书）。暂停提醒只发用户飞书，不发群。若事件带有 `notifySessions`，对其中每个 `session` 用 Cindy 的 `send_to_session` 发一条提醒（写清仓库、暂停原因、开始时间、该 lead 对应的等待 PR）；`notifySessions` 已按本机设备号规范化（**本机目标必须用裸 `sessionId`**、异机目标才带 `<deviceId>::<sessionId>`），若人工核对或补发时也遵守此口径，避免同机跨设备回环；离线或投递未知回执按「合入后通知发起合并的会话」第 4 步处理 |
 | `main_ci_red` / `integration_ci_red` | **醒目提示**：哪个分支变红、失败了什么、弄红它的 PR 是哪个（事件里的 `cause`；`null` 就说没查到）。飞书由巡检脚本发给弄红它的 PR 作者和集成分支负责人，消息末尾逐条写了发给了谁、发没发出去、没通知到谁：照着说一遍；没发出去或转给了用户的，写明原因和处理办法（见下一节）。伙伴自己不发飞书。**配了 `cindy_group` 时 `main_ci_red` 不发飞书，消息里带「【群播报】」段**：用 `cindy_helper` 的 `call_tool` 调 `send_group_message` 发到群，`group_id`、`idempotency_key`、`mention_actor_ids` 照段里的值，`text` 照正文原样（不改写、不加字），`as_teammate: true`；发成功后在会话里一句话告诉用户发到了群；发失败写明错误码，**不改用用户身份发、不改发飞书**；超时或结果不明时用同一个 `idempotency_key` 重试一次；段里有「没 @ 到」时一并告诉用户。`integration_ci_red` 照旧只走飞书。没有「【群播报】」段时按上面说明 |
 | `integration_ci_recovered` | 一句话：哪个集成分支转绿了，在等它的 PR 会照常往下合。不发飞书 |
 | `health_alert` | **醒目提示**：心跳中断或连续失败。附上 `doctor` 的输出 |
@@ -204,7 +204,7 @@ Mivo（`xindong/mivo-canvas-plugin`）的 PR 只收两种目标分支：`main` �
 
 脚本模式的 Cindy 任务自己发不了群消息，所以由巡检脚本把群消息原文、目标群、幂等键、要 @ 的人写进给伙伴的消息，伙伴调 Cindy 工具发。
 
-- **发群的事件**：`main_ci_red`（main 变红）；`lane_pause_reminder`（同一提交暂停超过 30 分钟，仅一次）；`lane_resumed`（只有之前的暂停原因是 `main_ci_not_success` 或 `main_checks_not_green`，**且这次暂停期间确实发过红灯或暂停超时告警**，才发一句「main 已转全绿，合并通道恢复」；正常合入跑完绿色 CI 的恢复不刷屏）。
+- **发群的事件**：只有 `main_ci_red` 和本次暂停期间报过 main 变红后的 `lane_resumed`。暂停提醒只发用户飞书。仅等待检查结束时，恢复不发群、不叫醒 BUILD。
 - **照旧发飞书私聊**：`integration_ci_red`（分支负责人加弄红它的人，兜底转给用户），完全不变。`lane_pause_reminder` 里的 `notifySessions` 照旧由伙伴用 `send_to_session` 通知 lead。
 - **配置**：`config/app.json` 加可选段（写法见 `config/app.example.json`）：`cindy_group.group_id`（必填，群的 UUID）、`name`（可选，群名）、`mentions`（可选，键是 GitHub 账号，不分大小写，值是群成员的 `actor_id` UUID）。格式不对加载时报错并写明是哪个键。不写这一段就是原来的行为：`main_ci_red` 和暂停超时发飞书，恢复不通报。
 - **群播报段**（每条一段，在给伙伴的消息末尾）：
@@ -222,9 +222,9 @@ mention_actor_ids: ["<actor_id>"]
 ```
 
 - **怎么发**：`cindy_helper` 的 `call_tool`，name 为 `send_group_message`，args：`group_id`、`text`（正文原样，不改写、不加字）、`as_teammate: true`、`idempotency_key`、`mention_actor_ids`（段里是 `[]` 就传空数组或不传）。发成功后在会话里一句话告诉用户发到了群。
-- **幂等键**：只含 `[a-zA-Z0-9_.:-]`，`/` 等换成 `.`，最长 160。main 变红 `pm.main-red.<仓>.<head 前 12 位>`，暂停超时 `pm.pause.<仓>.<since>`，恢复 `pm.resumed.<仓>.<这次暂停的 since>`。同一事件每次生成的键相同。
-- **@ 谁**：只有 main 变红 @ 弄红它的 PR 作者（`cause.author`；机器人账号跳过），按 `mentions` 对到 `actor_id`；对不上的账号写在「没 @ 到」一行。暂停超时和恢复不 @ 人。
-- **发送失败怎么办**：在会话里写明错误码告诉用户，**不改用用户身份发、不改发飞书**。超时或结果不明时，用同一个 `idempotency_key` 重试一次（键相同，不会发重）。如果是脚本叫醒伙伴（`sessions.dispatch`）本身失败，巡检脚本会把未发送的 `main_ci_red` 和 `lane_pause_reminder` 立即改走飞书兜底，并把心跳记为失败。飞书送达按事件逐条判断（兜底收件人那条发出去、或不用兜底时通知对象全发出去才算）：没送达的事件保留在状态目录 `pending-dispatch.json` 下一轮重派；送达了但带 `notifySessions` 的暂停超时也保留，只为让伙伴通知 lead，文件里记为飞书已送达，之后每轮不再发飞书、也不再进群播报，伙伴消息里会写一行「飞书上一轮已发给用户」。
+- **幂等键**：只含 `[a-zA-Z0-9_.:-]`，`/` 等换成 `.`，最长 160。main 变红 `pm.main-red.<仓>.<head 前 12 位>`，恢复 `pm.resumed.<仓>.<这次暂停的 since>`。同一事件每次生成的键相同。
+- **@ 谁**：只有 main 变红 @ 弄红它的 PR 作者（`cause.author`；机器人账号跳过），按 `mentions` 对到 `actor_id`；对不上的账号写在「没 @ 到」一行。恢复不 @ 人。
+- **发送失败怎么办**：在会话里写明错误码告诉用户，**不改用用户身份发、不改发飞书**。超时或结果不明时，用同一个 `idempotency_key` 重试一次（键相同，不会发重）。如果是脚本叫醒伙伴（`sessions.dispatch`）本身失败，巡检脚本会把未发送的 `main_ci_red` 立即改走飞书兜底，并把心跳记为失败。飞书送达按事件逐条判断（兜底收件人那条发出去、或不用兜底时通知对象全发出去才算）：没送达的事件保留在状态目录 `pending-dispatch.json` 下一轮重派；送达了但带 `notifySessions` 的暂停超时也保留，只为让伙伴通知 lead，文件里记为飞书已送达，之后每轮不再发飞书、也不再进群播报，伙伴消息里会写一行「飞书上一轮已发给用户」。
 - **通知配置写坏或读不到**：`cindy_group` 或 `feishu` 写坏时，主引擎（`bin/praise-merge tick`）、`close-linked-issues`、`daily-check`、`shadow-report` 都照常运行不中断（它们不用这两段；`doctor` 仍会报配置错）。巡检脚本也不吞通知：群配置坏时 `main_ci_red` 和暂停超时仍按飞书发，给伙伴的消息里写一行「Cindy 群播报没配好（原因）」，这一轮的恢复没有群播报；`feishu` 坏时合法的 `cindy_group` 群播报照发，只有要走飞书的那几条记 `config-unreadable`。
 
 ### CI 变红飞书通知（2026-11-12 起，PraiseZhu/praise-merge#48）
@@ -301,7 +301,7 @@ Mivo CI 变红：integration/generation-recovery
 ### main 提前判红、叫醒 BUILD、nightly 只通知与 main-fix 放行（2026-12-13 起，PraiseZhu/praise-merge#80）
 
 - **提前判红**：main 上主检查工作流还在跑（`status !== 'completed'`）时，引擎按运行号和尝试号读取该次尝试的作业列表（`GET /repos/{repo}/actions/runs/{id}/attempts/{n}/jobs`）；任一作业结论为 `failure`、`timed_out` 或 `startup_failure` 时，本轮立即产出 `main_ci_red`（附带运行号、尝试号、运行链接、工作流名、失败作业名）并暂停车道，不等整轮运行结束。没有失败作业时仍只暂停、不产出 `main_ci_red`。同一提交同一尝试只报一次；重跑新尝试若再次失败会再报。
-- **群播报软封提示**：配了 `cindy_group` 时，`main_ci_red` 群播报首行固定为「main 的检查红了，合并伙伴已暂停自动合并。请大家先别手动合并 PR，原因稍后在这条下面补上，转绿后会再通知。」，其后接原因、弄红它的 PR 与链接，照常 `@` 弄红它的作者。
+- **群播报软封提示**：🔴 Mivo 插件（cindy-mivo-plugin）的 main 红了，先别往里合 PR。随后说明可能相关的提交、拉代码的风险和检查链接。原因查清后会在这条下面补充，恢复了再说一声。恢复时只发「🟢 Mivo 插件（cindy-mivo-plugin）的 main 恢复了，可以照常合 PR。」
 - **叫醒 BUILD**：在运行机 `config/app.json` 增加可选段 `build_notify`（写法见 `config/app.example.json`；不写则保持原行为，仓库里不写私有仓名、会话 ID 或本机路径）：
   - `session`：BUILD 会话地址。`main_ci_red`、`main_nightly_red` 和带 `alerted` 的 main `lane_resumed` 出现时，巡检脚本直接调 `sessions.dispatch` 叫醒 BUILD，与叫醒合并伙伴是两次独立调用，一边失败不影响另一边。同一「运行号 + 尝试号」在状态目录 `build-notify-sent.json` 去重，只发一次。没配 `build_notify.session` 时不发、不报错。
   - 变红消息首行为 `[事故] Mivo main 变红 <8 位提交号>`（nightly 为 `[事故] Mivo nightly 变红 <8 位提交号>`），包含运行链接、工作流名、失败作业名、运行号与尝试号、最后一次绿的提交号、之间合入的 PR 号与 `来源：合并伙伴`；转绿首行为 `[事故] Mivo main 已转绿 <8 位提交号>`，第二行为 `运行号：<运行号> 尝试：<尝试号>`。

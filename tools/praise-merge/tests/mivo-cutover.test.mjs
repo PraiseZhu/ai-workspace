@@ -484,7 +484,7 @@ test('#60 #64 新仓正常进队，暂停超 30 分钟触发 lane_pause_reminder
   const lines = toEventLines(r31.events)
   assert.equal(lines.length, 1)
   assert.equal(JSON.parse(lines[0]).repo, NEW_REPO)
-  assert.match(toPauseReminderText(r31Wake[0]), new RegExp(`合并车道暂停超时：${NEW_REPO}`))
+  assert.match(toPauseReminderText(r31Wake[0]), new RegExp(`自动合并停了 30 多分钟`))
 
   // 脏 check run（status=in_progress 但有 conclusion=success 与有效 completed_at）对新仓 main 与 PR 必需检查均生效
   env.next.branchChecks[MIVO_MAIN] = [

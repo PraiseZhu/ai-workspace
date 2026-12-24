@@ -2,6 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { runTick } from '../src/tick.mjs'
+import { isBuildNotifyEvent } from '../scripts/cindy-tick.mjs'
+import { isMainResume } from '../src/group-notice.mjs'
 import { makeMivoEnv, makeMivoWorld, makeIntegrationWorld, seedMivoItem, greenBranchChecks, MIVO, MIVO_MAIN, MIVO_HEAD, MIVO_INT, MIVO_INT_SHA } from './helpers/fake-mivo.mjs'
 
 const tick = (env) => runTick({ ...env, now: Date.now() })
@@ -157,7 +159,7 @@ test('#32 SC4 连续多轮：暂停只叫醒一次；原因变了再发一次；
   assert.equal(item(env).status, 'merged')
 })
 
-test('正常合入跑完绿色 CI（从未变红也未暂停超时）产生的 lane_resumed 不带 alerted；暂停超时后换原因再恢复仍带 alerted', async () => {
+test('正常合入跑完绿色 CI（从未变红也未暂停超时）产生的 lane_resumed 不带 alerted；暂停超时后换原因再恢复不带 alerted', async () => {
   const world = noQueue()
   world.mainRuns[MIVO_MAIN] = { status: 'in_progress', conclusion: null }
   const env = await makeMivoEnv({ world })
@@ -170,7 +172,7 @@ test('正常合入跑完绿色 CI（从未变红也未暂停超时）产生的 l
   assert.ok(normalResumed)
   assert.equal(normalResumed.alerted, undefined)
 
-  // 暂停超过 30 分钟触发 lane_pause_reminder，即使期间原因变化、且从未 main_ci_red，恢复仍带 alerted
+  // 暂停超过 30 分钟触发 lane_pause_reminder，即使期间原因变化、且从未 main_ci_red，恢复不带 alerted
   world.mainRuns[MIVO_MAIN] = { status: 'in_progress', conclusion: null }
   await runTick({ ...env, now: t0 + 10 * 60_000 })
   const reminded = await runTick({ ...env, now: t0 + 41 * 60_000 })
@@ -188,22 +190,24 @@ test('正常合入跑完绿色 CI（从未变红也未暂停超时）产生的 l
   world.mainRuns[MIVO_MAIN] = { status: 'completed', conclusion: 'success' }
   const alerted = await runTick({ ...env, now: t0 + 75 * 60_000 })
   const alertedResumed = alerted.events.find((e) => e.type === 'lane_resumed')
-  assert.equal(alertedResumed?.alerted, true)
+  assert.equal(alertedResumed.alerted, undefined)
+  assert.equal(isBuildNotifyEvent(alertedResumed), false)
+  assert.equal(isMainResume(alertedResumed), false)
 })
 
-test('升级前的车道状态只有 pauseReminded（发过暂停超时提醒），恢复前换了提交，恢复时仍带 alerted', async () => {
+test('升级前的车道状态只有 pauseReminded（发过暂停超时提醒），恢复前换了提交，恢复时不带 alerted', async () => {
   const world = noQueue()
   world.mainRuns[MIVO_MAIN] = { status: 'in_progress', conclusion: null }
   const env = await makeMivoEnv({ world })
   seedMivoItem(env.store)
   const t0 = Date.parse('2026-12-10T10:00:00.000Z')
-  env.store.saveLanes({ [MIVO]: { paused: 'main_ci_not_success: bbbbbbbb queued/null', pausedSince: new Date(t0 - 50 * 60_000).toISOString(), pauseReminded: true } })
+  env.store.saveLanes({ [MIVO]: { paused: 'main_ci_not_success: bbbbbbbb queued/null', pausedSince: new Date(t0 - 50 * 60_000).toISOString(), pauseReminded: true, pauseAlerted: true } })
   const changed = await runTick({ ...env, now: t0 })
   assert.deepEqual(types(changed.events), ['lane_paused'], '提交变了')
   assert.equal(lane(env).pauseReminded, undefined)
   world.mainRuns[MIVO_MAIN] = { status: 'completed', conclusion: 'success' }
   const resumed = (await runTick({ ...env, now: t0 + 60_000 })).events.find((e) => e.type === 'lane_resumed')
-  assert.equal(resumed?.alerted, true)
+  assert.equal(resumed.alerted, undefined)
 })
 
 test('#32 SC4 ci.yml 还在跑时原因保持 main_ci_not_success；ci.yml 成功后才看全部检查', async () => {
@@ -290,3 +294,22 @@ for (const [name, patch, reason] of [
     assert.ok(item(env).reason.startsWith(`base_checks_not_green: ${MIVO_INT} 99999999 ${reason}`), item(env).reason)
   })
 }
+
+test('main 报红后换提交再等超过 30 分钟，恢复只报群和 BUILD 各一次', async () => {
+  const world = withMainChecks(noQueue(), run(910, CODEQL, 'completed', 'failure'))
+  const env = await makeMivoEnv({ world })
+  seedMivoItem(env.store)
+  const t = Date.parse('2026-12-10T10:00:00Z')
+  const eventsAt = async (minute) => (await runTick({ ...env, now: t + minute * 60_000 })).events
+  assert.ok((await eventsAt(0)).some((e) => e.type === 'main_ci_red'))
+  world.mainSha = 'b'.repeat(40)
+  world.mainRuns[world.mainSha] = { status: 'queued', conclusion: null }
+  await eventsAt(1)
+  assert.ok((await eventsAt(32)).some((e) => e.type === 'lane_pause_reminder'))
+  world.mainRuns[world.mainSha] = { status: 'completed', conclusion: 'success' }
+  world.workflowRuns[world.mainSha] = world.workflowRuns[MIVO_MAIN]
+  world.branchChecks[world.mainSha] = greenBranchChecks()
+  const events = [...await eventsAt(33), ...await eventsAt(34)]
+  assert.equal(events.filter(isMainResume).length, 1)
+  assert.equal(events.filter(isBuildNotifyEvent).length, 1)
+})

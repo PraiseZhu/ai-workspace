@@ -150,7 +150,7 @@ function readFeishuConfig(env) {
 //（单轮共用同一份 FEISHU_TOTAL_TIMEOUT_MS 预算，token 只换一次、邮箱一次查完去重），避免同轮并存两类事件时预算翻倍。
 // 测试用环境变量：PRAISE_MERGE_FEISHU_SECRET_CMD（JSON 数组形式的读密钥命令）、PRAISE_MERGE_FEISHU_API（飞书接口地址）
 // onDelivered(ev)（可选）：某条事件的飞书算送达时按事件对象回调，判定见 sendRedNotices / sendPauseReminders
-export async function notifyFeishu({ env, red = [], reminders = [], fetchFn = fetch, totalTimeoutMs, redFooter, pauseFooter, onDelivered } = {}) {
+export async function notifyFeishu({ env, red = [], reminders = [], fetchFn = fetch, totalTimeoutMs, redFooter, onDelivered } = {}) {
   if (red.length === 0 && reminders.length === 0) return null
   const failAll = (code) => [...toRoundFailure(red, code), ...toPauseRoundFailure(reminders, code)]
   const { feishu, error } = readFeishuConfig(env)
@@ -167,7 +167,7 @@ export async function notifyFeishu({ env, red = [], reminders = [], fetchFn = fe
   if (sender.error) return failAll(sender.error)
   return [
     ...(red.length ? await sendRedNotices({ red, plans, sender, fallbackEmail: feishu.toEmail, footer: redFooter, onDelivered }) : []),
-    ...(reminders.length ? await sendPauseReminders({ reminders, sender, toEmail: feishu.toEmail, footer: pauseFooter, onDelivered }) : []),
+    ...(reminders.length ? await sendPauseReminders({ reminders, sender, toEmail: feishu.toEmail, onDelivered }) : []),
   ]
 }
 
@@ -695,7 +695,7 @@ async function main() {
     const parsed = items.filter((it) => !it.feishuSent).map((it) => it.ev)
     const red = parsed.filter((ev) => RED_EVENT_TYPES.has(ev.type))
     const pauseReminders = parsed.filter((ev) => ev.type === PAUSE_REMINDER_TYPE)
-    // 2026-12-10 起：配了 cindy_group 时，main 变红、暂停超时、发过告警的 main 恢复发 Cindy 群（由伙伴发，这里只生成群播报）；集成分支变红照旧发飞书。
+    // 2026-12-10 起：配了 cindy_group 时，main 变红和变红后的恢复发 Cindy 群（由伙伴发，这里只生成群播报）；集成分支变红照旧发飞书。
     // 群配置读不到或格式错时，变红和暂停超时仍按飞书处理，并在给伙伴的消息里写一行原因，不静默吞掉通知
     const resumed = parsed.filter(isMainResume)
     const pendingBuild = readBuildPending(stateDir)
@@ -722,14 +722,13 @@ async function main() {
     if (mergeResult.errors.length) summary.mergeNotifyErrors = mergeResult.errors
 
     const groupCfg = app?.group ?? null
-    const groupNote = app?.groupError ? `Cindy 群播报没配好（${app.groupError}）：main 变红和暂停超时已改按飞书处理，main 恢复这一轮没有群播报。` : null
+    const groupNote = app?.groupError ? `Cindy 群播报没配好（${app.groupError}）：main 变红改发飞书，暂停提醒照常发飞书，main 恢复这一轮没有群播报。` : null
     const group = groupCfg ? parsed.filter(isGroupEvent).map((ev) => toGroupBroadcast(ev, groupCfg)) : []
     const feishuRed = groupCfg ? red.filter((ev) => ev.type !== MAIN_RED_TYPE) : red
-    const feishuReminders = groupCfg ? [] : pauseReminders
     // 按事件对象记哪些飞书送达了：叫醒伙伴失败时据此决定哪些事件留到下一轮
     const delivered = new Set()
     const onDelivered = (ev) => delivered.add(ev)
-    const feishu = feishuRed.length || feishuReminders.length ? await notifyFeishu({ env, red: feishuRed, reminders: feishuReminders, onDelivered }) : null
+    const feishu = feishuRed.length || pauseReminders.length ? await notifyFeishu({ env, red: feishuRed, reminders: pauseReminders, onDelivered }) : null
     if (feishu) summary.feishu = feishu
     if (group.length) summary.group = group.length
 
@@ -742,17 +741,15 @@ async function main() {
         writePending(stateDir, { lines: [], feishuSent: [] })
         summary.dispatched = true
       } catch (dispatchErr) {
-        // 叫醒伙伴失败：本该发群的 main 变红和暂停超时立即改走飞书兜底（上一轮已送达过的不在 parsed 里，不会重发）
+        // 叫醒伙伴失败：本该发群的 main 变红立即改走飞书兜底（上一轮已送达过的不在 parsed 里，不会重发）
         const missedRed = groupCfg ? red.filter((ev) => ev.type === MAIN_RED_TYPE) : []
-        const missedReminders = groupCfg ? pauseReminders : []
-        if (missedRed.length || missedReminders.length) {
+        if (missedRed.length) {
           try {
             await notifyFeishu({
               env,
               red: missedRed,
-              reminders: missedReminders,
+              reminders: [],
               redFooter: '（Cindy 群播报派发失败，改走飞书兜底；合并伙伴自动通知，在这里回复没人收得到）',
-              pauseFooter: '（同一提交暂停超过 30 分钟仅提醒一次；Cindy 群播报派发失败，改走飞书兜底）',
               onDelivered,
             })
           } catch {
