@@ -1,3 +1,4 @@
+import { directAcceptor } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs';
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -92,7 +93,10 @@ export function startRequest({ root, device, buildDigest, logicFailed = false, a
   if (!authorization && splitSections(issue?.body ?? '').some(section => section.heading === '授权单'))
     throw new Error('授权单格式无效或重复');
   if (authorization) charter.authorization = authorization;
-  if (standalone) charter.mode = 'direct';
+  if (standalone) {
+    charter.mode = 'direct';
+    if (charter.acceptor_session !== BUILD_ACCEPTOR_REF) charter.acceptor_session = directAcceptor(undefined, acceptor);
+  }
   if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
   }

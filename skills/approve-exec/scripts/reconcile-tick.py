@@ -412,6 +412,28 @@ def closed_resume(answer):
         r"|not found|does not exist)", reason.rstrip("。.！!"), re.I))
 
 
+def queue_action(item, answer, now):
+    if not isinstance(answer, dict) or "oldest" not in answer:
+        return
+    head = answer["oldest"]
+    if head is None:
+        item.pop("queue", None)
+        return
+    if not isinstance(head, dict) or not head.get("id") or type(head.get("at")) not in (int, float):
+        return
+    if item.get("queue", {}).get("id") != head["id"]:
+        item["queue"] = {"id": head["id"]}
+    state = item["queue"]
+    age = now - head["at"]
+    if age >= 1800 and not state.get("reported"):
+        state["reported"] = True
+        return "report"
+    if (900 <= age < 1800 and not state.get("woken") and answer.get("phase") in IDLE_PHASES
+            and not any(answer.get(k) for k in ("archived", "closed", "waiting_user", "queue_paused", "running"))):
+        state["woken"] = True
+        return "resume"
+
+
 def health_reply(directory, batch, answers, now):
     def apply(states):
         plans = []
@@ -469,6 +491,17 @@ def health_reply(directory, batch, answers, now):
                 continue
             if now - item["at"] >= 300 or not item.pop("awaiting", False):
                 continue
+            if job.get("queue_watch"):
+                queued = queue_action(item, answer, now)
+                if queued == "report":
+                    set_alert(item, "队首消息等待已满 30 分钟，请检查主控排队")
+                    continue
+                if queued == "resume":
+                    item["pending"] = "resume"
+                    plans.append({**job, "action": "resume", "context": "请先处理已排队消息，避免重复派单"})
+                    continue
+                if job.get("queue_only") or item.get("queue"):
+                    continue
             try:
                 result = subprocess.run(
                     ["node", "--input-type=module", "-e",
@@ -668,6 +701,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--health", str(directory.resolve()), batch])
     message = f"""一次性会话状态检查，仅处理以下本机会话，限本轮 4 分钟。地址列表 {json.dumps(targets)}
 发 resume 前先只读核查：首次回传 --health 前调用 cindy_helper.list_sessions（device=local，include_deleted=true，按 nextCursor 翻页），按 id 精确匹配本批会话。status 为 archived 或 deleted 时传 archived:true，禁止发送；未查到不能推断为归档。
+对 {json.dumps([sid for sid in targets if local[sid].get("queue_watch")])} 另调用 cindy_helper.list_session_queue，最早待处理消息只回传 oldest={{"id":"消息编号","at":入队时间的Unix秒数}}，空队列传 null，读取失败省略，不传正文。
 并行调用 cindy_helper.get_task_digest，向命令 {command} 的标准输入传 JSON 对象，键为各裸会话号，
 值仅取 ok/session_id/phase/queued_count/queue_paused/queue_block/tool_in_flight/pinned/archived/closed/waiting_user/running，
 queue_paused 缺失传 null 或省略。另传 concluded 布尔值，仅当 last_assistant_line 去除尾部空白与反引号后以【已收尾】结尾时为 true，绝不向 --health 传对话正文。
@@ -1181,6 +1215,16 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         try:
             jobs = [j for run in result.get("runs", []) for j in run.get("watch", [])
                     if attempted.get((self_device, split_address(j.get("address"))[1]), "unsent") is not None]
+            values = _load_local_values()
+            sessions = values.get("session_ids") or {}
+            devices = values.get("device_ids") or {}
+            lead = str(sessions.get("independent_lead") or "").strip()
+            if lead and "::" not in lead and devices.get("m3max"):
+                lead = devices["m3max"] + "::" + lead
+            if lead and "::" in lead and sessions.get("build") and devices.get("m4-pro"):
+                jobs.append(dict(role="lead", address=lead, ref="独立单主控", queue_watch=True,
+                                 queue_only=True, expected=False, progress="queue",
+                                 build=devices["m4-pro"] + "::" + sessions["build"]))
             summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer_session)
         except Exception as exc:
             summary["watch_error"] = type(exc).__name__

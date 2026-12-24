@@ -8,9 +8,9 @@ trigger: 批准执行
 
 Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
 
-BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，验收人填 BUILD，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交 BUILD 验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
+BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，独立单验收人填常驻主控，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交独立单主控验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
 
-独立 issue 采用 `mode: "direct"` 时不创建 lead。BUILD 先直接派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程。没有 lead，执行会话自行判定并推进到合并，最后由 BUILD 验收，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
+独立 issue 共用常驻主控，由主控派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程。没有 lead，执行会话自行判定并推进到合并，最后由独立单主控验收，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
 
 总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
 
@@ -201,3 +201,9 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 每个 run 收尾、给用户总结之前，把拆错、依赖写错、验收标准写不清、补救不对这类问题记进自进化台账（唯一写通道 `scripts/evolution-note.mjs`）。三档 `by-design` / `proposal` / `auto`；扩权与拿不准永不自动落地。新记录只写本机 `~/.claude/state/approve-exec/evolution/`，不改技能仓（否则仓脏了，全设备同步会跳过这台）；仓里的 `evolution/ledger.json` 是已入库的历史基线，读取时与本机记录合并。本机新记的条目如果基线里也有同名的（另一台电脑先收进了仓库），两条不自动合并：`list` 的 `conflicts` 里列出，`export` 整次拒绝，先用 `resolve --fingerprint <fp> --keep base|local` 选定保留哪条。要把本机记录收进仓库，跑 `export` 写回基线，补齐 open 记录的归属说明后走 PR；不直接推 main。登记进 Cindy「每周自进化 Skills」（`ledger-triage.mjs` `SOURCES`）。
 
 直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
+
+## 独立单的收件人
+
+独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
+
+独立单按本机 `session_ids.independent_lead` 解析收件人，未配置时提示并回退到 BUILD。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。

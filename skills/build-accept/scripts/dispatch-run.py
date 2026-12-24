@@ -547,6 +547,15 @@ def run_once(
 
         if pending_file.exists():
             save_pending()
+        def recipient(item):
+            if item.get("target") != "independent_lead":
+                return target
+            lead = str((_LOCAL_VALUES.get("session_ids") or {}).get("independent_lead") or "").strip()
+            if re.fullmatch(r"(?:[a-fA-F0-9]{64}::)?[\w-]+", lead, re.ASCII):
+                return lead
+            print("独立单主控地址未配置或无效，回退到 BUILD", file=sys.stderr)
+            return target
+
         seen = set()
         for item in [*(report.get("takeovers") or []), *to_dispatch]:
             if not isinstance(item, dict):
@@ -566,12 +575,12 @@ def run_once(
             pending[key] = 0
             save_pending()
             try:
-                rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+                rc = client.call("sessions.dispatch", {"target_session_id": recipient(item), "message": message})
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
                 continue
             if not isinstance(rc, dict) or not (rc.get("ok") is True or (
-                    "ok" not in rc and rc.get("target_session_id") == target
+                    "ok" not in rc and rc.get("target_session_id") == recipient(item)
                     and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
                 if message.startswith("请接管") and rc == {}:
                     pending[key] = time.time()
@@ -588,7 +597,7 @@ def run_once(
             if not ref or not message:
                 continue
             try:
-                rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+                rc = client.call("sessions.dispatch", {"target_session_id": recipient(item), "message": message})
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_format", "error": str(exc)})
                 continue
@@ -607,7 +616,7 @@ def run_once(
             if not ref or not message:
                 continue
             try:
-                rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+                rc = client.call("sessions.dispatch", {"target_session_id": recipient(item), "message": message})
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_ui_mockup", "error": str(exc)})
                 continue

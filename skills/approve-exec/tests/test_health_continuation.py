@@ -383,3 +383,17 @@ class VideoHealth(HealthMatrix, unittest.TestCase):
             self.assertEqual(self.reply(batch, now + 1), [])
             self.assertEqual(self.state(), fresh)
         self.assert_new(self.client.call.call_args_list[-2].args[1], self.title)
+
+
+class IndependentQueue(unittest.TestCase):
+    def test_oldest(self):
+        tick = load_tick("approve-exec", "reconcile-tick.py")
+        item = {}
+        reply = {"phase": "idle", "oldest": {"id": "first", "at": 100}}
+        for now, expected in [(999, None), (1000, "resume"), (1500, None),
+                              (1900, "report"), (2000, None)]:
+            self.assertEqual(tick.queue_action(item, reply, now), expected)
+        tick.queue_action(item, {"oldest": None}, 2100)
+        self.assertNotIn("queue", item)
+        reply["oldest"] = {"id": "next", "at": 2200}
+        self.assertEqual(tick.queue_action(item, reply, 3100), "resume")

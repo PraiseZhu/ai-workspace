@@ -67,11 +67,11 @@ export function scan(clientFor, {
     return candidates;
   }
   const candidates = [];
-  function remind(ref, comment, rows) {
+  function remind(ref, comment, rows, target_session_id) {
     if (!rows.length) return;
     const key = hashObject({ ref, verdict: comment.id, rows });
     if (reminders.get(key) > now - REMINDER_MS) return;
-    candidates.push({ root: ref, message: [`[BUILD] 存量扫描上线后核到期 ${ref}`, ...rows].join('\n') });
+    candidates.push({ root: ref, ...(target_session_id ? { target_session_id } : {}), message: [`[BUILD] 存量扫描上线后核到期 ${ref}`, ...rows].join('\n') });
     pending.set(key, now);
   }
   const seen = new Set();
@@ -228,7 +228,7 @@ export function scan(clientFor, {
             }
 
             if (due) {
-              if (!isClosed) remind(ref, verdict, due);
+              if (!isClosed) remind(ref, verdict, due, charter.acceptor_session);
               if (candidates.length === 3) return finish();
               continue;
             }
@@ -242,7 +242,7 @@ export function scan(clientFor, {
               if (sameRevision) continue;
             }
 
-            candidates.push({ root: ref, message: `[BUILD] 存量扫描待验收 ${ref}` });
+            candidates.push({ root: ref, target_session_id: charter.acceptor_session, message: `[BUILD] 存量扫描待验收 ${ref}` });
             if (candidates.length === 3) return finish();
           } catch (error) {
             if (!counted) attemptedRoots += 1;

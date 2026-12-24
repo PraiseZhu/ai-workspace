@@ -1190,7 +1190,7 @@ test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进
   // 独立 issue：原 reason 已含 ref 时不重复拼接前缀
   const nf1 = needs_format[0];
   assert.equal(nf1.ref, 'xindong/cindy-mivo-plugin#134');
-  assert.equal(nf1.target, 'BUILD');
+  assert.equal(nf1.target, 'independent_lead');
   assert.equal(nf1.reason, standaloneReason);
   assert.equal(nf1.message, `补格式 xindong/cindy-mivo-plugin#134\n${standaloneReason}`);
   assert.equal(formatNeedsFormatReason([{ ref: nf1.ref, reason: standaloneReason }]), standaloneReason);
@@ -2300,7 +2300,7 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
     ]);
     // 只有缺界面稿的 2 条进 needs_ui_mockup，等确认 v2 不发消息
     assert.deepEqual(first.needs_ui_mockup.map((n) => n.ref), [missingRef, parentRef]);
-    assert.equal(first.needs_ui_mockup[0].target, 'BUILD');
+    assert.equal(first.needs_ui_mockup[0].target, 'independent_lead');
     assert.equal(first.needs_ui_mockup[0].message, `补界面稿 ${missingRef}\n${missingRef}: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
     assert.equal(first.needs_ui_mockup[1].message, `补界面稿 ${parentRef}\nPraiseZhu/ai-workspace#311: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
     assert.equal(formatNeedsUiMockupReason([{ ref: missingRef, reason: '缺界面稿' }]), `${missingRef}: 缺界面稿`);

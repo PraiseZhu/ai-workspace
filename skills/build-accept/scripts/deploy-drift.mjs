@@ -16,6 +16,8 @@
 //   node skills/build-accept/scripts/deploy-drift.mjs --cindy-script [--targets <文件>] [--state-dir <目录>] [--target-session <id>]
 //   以上两种都可加 [--ignore-quiet-window] [--now <ISO 时间>]
 
+import { directAcceptor } from '../../approve-exec/scripts/lib/session-ref.mjs';
+import { declaredParent } from '../../approve-exec/scripts/lib/issue.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   closeSync,
@@ -467,6 +469,13 @@ export function createGithubClient({
   }
 
   return {
+    standalone(repo, number) {
+      const pr = ghApi(repo, 'pulls/' + number);
+      const task = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+)#(\d+)\s*$/m.exec(pr.body ?? '');
+      if (!task || task[1].toLowerCase() !== repo.toLowerCase()) return false;
+      const issue = ghApi(repo, 'issues/' + task[2]);
+      return !/^\[总\]/.test(issue.title) && !declaredParent(issue.body, repo) && !issue.parent_issue_url;
+    },
     getBranchHead(repo, branch = 'main') {
       const data = ghApi(repo, `git/ref/heads/${encodeURIComponent(branch)}`);
       const sha = String(data?.object?.sha || '').trim().toLowerCase();
@@ -810,6 +819,7 @@ export async function evaluateTargets({
       repo,
       target: key,
       kind: 'drift',
+      prs,
       mainSha,
       latestRuntimeSha,
       message,
@@ -1077,8 +1087,9 @@ if (isMain(import.meta.url)) {
         stateDir: opts.stateDir,
         dryRun: opts.dryRun,
         ...quietOptions(opts),
-        dispatch: (message, callId) => dispatchViaProtocol({
-          targetSessionId: opts.targetSessionId,
+        dispatch: (message, callId, alert) => dispatchViaProtocol({
+          targetSessionId: alert.prs?.length && alert.prs.every(n => createGithubClient().standalone(alert.repo, n))
+            ? directAcceptor(undefined, opts.targetSessionId) : opts.targetSessionId,
           message,
           callId,
           input,

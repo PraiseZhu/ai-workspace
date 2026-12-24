@@ -11,10 +11,12 @@ export const BUILD_DISPATCH_FOOTER_PREFIX = '发给 BUILD 的消息约束：';
 const legacyFooter = `${BUILD_DISPATCH_FOOTER_PREFIX}只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`;
 
 const previousFooter = legacyFooter + '发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。';
-export const BUILD_DISPATCH_FOOTER = previousFooter + '直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。';
+const splitFooter = previousFooter + '直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。';
 
 /** 从消息尾部行数组中剥离统一尾注行（用于 charter.mjs parseBuildStart 解析附带修复要求时不误拒尾注）。 */
 export function stripBuildDispatchFooterLines(lines) {
-  const hints = [AGY_RULE_HINT, BUILD_DISPATCH_FOOTER, previousFooter, legacyFooter];
+  const hints = [AGY_RULE_HINT, BUILD_DISPATCH_FOOTER, splitFooter, previousFooter, legacyFooter];
   return (Array.isArray(lines) ? lines : []).filter(line => !hints.includes(String(line ?? '').trim()));
 }
+
+export const BUILD_DISPATCH_FOOTER = splitFooter + '独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。';

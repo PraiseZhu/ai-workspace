@@ -21,7 +21,7 @@ node skills/build-accept/scripts/start.mjs 'owner/repo#123' \
   [--replace-lead '<旧 lead 的 deviceId::sessionId>'] [--name '<不超过 14 个字的中文短名>']
 ```
 
-脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，`pin_new_lead` 为 `true` 时对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`；独立 issue 输出 `pin_new_lead: false` 不置顶）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
+脚本自动读取总 issue 标题并输出 `send_to_session` 的参数：`device`（`--device local` 时省略）、`project_path`（传 `--project` 时输出）、`title`（`lead-<总 issue 功能名>丨<MMDD>`，日期按 `Asia/Shanghai`，提不出不超过 14 个字的中文短名时退出码 2 并提示 `--name`）、`model_group`、`message`（末尾已附 BUILD 直派会话统一尾注：`发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。`；BUILD 手写派单不走批准执行的合并、出稿、代测、试跑时照抄这段原文），以及建后置顶动作 `pin_action`（不传给 `send_to_session`；新建 lead 后按 `pin_action` 先在换 lead 时 `unpin_sessions` 旧 lead，`pin_new_lead` 为 `true` 时对新 lead 调 `pin_sessions` 并用 `get_task_digest` 回读 `pinned=true`——跨电脑传 `deviceId::sessionId`，本机直接传裸 `sessionId`、不拼本机 `deviceId::`；独立 issue 输出 `pin_new_lead: false` 不置顶）。由 BUILD 选择项目和设备并核对新建回执里的 `project_path`。
 
 ## 子 PR 事实（只读）
 
@@ -212,3 +212,9 @@ node skills/build-accept/scripts/main-red.mjs draft <运行号> --kind dispatch 
 先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。 收到点名先按 approve-exec/README.md 复查最新章程。
 
 派单按任务创建时间划分，授权单规则的生效时间由 dispatch.mjs 中的 AUTHORIZATION_EFFECTIVE 固定（2026-12-23 00:00 UTC）。生效前的任务不追补，生效后的任务在 excluded 中列出缺失项。所有安装副本使用同一个分界，不依赖 Git 历史。
+
+## 独立单的收件人
+
+独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
+
+独立单按本机 `session_ids.independent_lead` 解析收件人，未配置时提示并回退到 BUILD。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。
