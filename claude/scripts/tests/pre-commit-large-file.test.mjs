@@ -110,13 +110,24 @@ test('SC1 规则 1 + 首次提交：新增或复制超过 1 MB 的文件一律�
   execFileSync('git', ['-C', repo, 'reset', '--quiet']);
   unlinkSync(join(repo, 'copied-large.txt'));
 
-  // 改名后再放大（<=1 MB 改名并放大到 >1 MB）：拦
+  // 改名后再放大（<=1 MB 改名并放大到 >1 MB，含低相似度拆成 A 与高相似度 R* 两种情况）：均拦
   execFileSync('git', ['-C', repo, 'mv', 'seed-small.txt', 'renamed-enlarged.txt']);
   writeFileSync(join(repo, 'renamed-enlarged.txt'), sizedText(ONE_MB + 128, 'r'));
   execFileSync('git', ['-C', repo, 'add', 'renamed-enlarged.txt']);
   const renameEnlarge = commitRepo(repo, 'rename and enlarge');
   assert.equal(renameEnlarge.status, 1, renameEnlarge.stdout + renameEnlarge.stderr);
   assert.match(renameEnlarge.stdout + renameEnlarge.stderr, /大文件.*renamed-enlarged\.txt/);
+  execFileSync('git', ['-C', repo, 'reset', '--hard', 'HEAD', '--quiet']);
+
+  // 高相似度改名后放大（HEAD 正好 1 MB，改名后在末尾追加 1 字节 -> git 识别为 R99，旧大小 <=1 MB 仍须拦）
+  execFileSync('git', ['-C', repo, 'mv', 'added-exact.txt', 'renamed-similar-enlarged.txt']);
+  writeFileSync(join(repo, 'renamed-similar-enlarged.txt'), sizedText(ONE_MB + 1, 'b'));
+  execFileSync('git', ['-C', repo, 'add', 'renamed-similar-enlarged.txt']);
+  const statusRaw = execFileSync('git', ['-C', repo, '-c', 'diff.renames=true', 'diff', '--cached', '--raw', '-M'], { encoding: 'utf8' });
+  assert.match(statusRaw, / R\d+\tadded-exact\.txt\trenamed-similar-enlarged\.txt/);
+  const renameSimilarEnlarge = commitRepo(repo, 'rename similar and enlarge');
+  assert.equal(renameSimilarEnlarge.status, 1, renameSimilarEnlarge.stdout + renameSimilarEnlarge.stderr);
+  assert.match(renameSimilarEnlarge.stdout + renameSimilarEnlarge.stderr, /大文件.*renamed-similar-enlarged\.txt/);
   execFileSync('git', ['-C', repo, 'reset', '--hard', 'HEAD', '--quiet']);
 
   // 符号链接替换为 >1 MB 普通文件（typechange T）：拦
@@ -179,6 +190,22 @@ test('SC1 规则 3：修改上一次提交里就已超过 1 MB 的文件放行�
   const out = mixed.stdout + mixed.stderr;
   assert.match(out, /大文件.*brand-new-big\.txt/);
   assert.doesNotMatch(out, /legacy \[1\] script\.txt/);
+  execFileSync('git', ['-C', repo, 'reset', '--hard', 'HEAD', '--quiet']);
+
+  // 回归 P2：纯改名（git mv）原本就超过 1 MB 的文件放行；改名并小幅修改既有 >1 MB 文件同样放行
+  const renamedPath = 'renamed [2] script.txt';
+  execFileSync('git', ['-C', repo, '--literal-pathspecs', 'mv', '--', existingPath, renamedPath]);
+  const pureRename = commitRepo(repo, 'pure rename existing large file');
+  assert.equal(pureRename.status, 0, pureRename.stdout + pureRename.stderr);
+  assert.doesNotMatch(pureRename.stdout + pureRename.stderr, /大文件/);
+
+  const renamedAgainPath = 'renamed-edited.txt';
+  execFileSync('git', ['-C', repo, '--literal-pathspecs', 'mv', '--', renamedPath, renamedAgainPath]);
+  writeFileSync(join(repo, renamedAgainPath), `${readFileSync(join(repo, renamedAgainPath), 'utf8')}extra\n`);
+  execFileSync('git', ['-C', repo, 'add', renamedAgainPath]);
+  const renameAndEdit = commitRepo(repo, 'rename and edit existing large file');
+  assert.equal(renameAndEdit.status, 0, renameAndEdit.stdout + renameAndEdit.stderr);
+  assert.doesNotMatch(renameAndEdit.stdout + renameAndEdit.stderr, /大文件/);
 });
 
 test('SC1 规则 4：读不到上一次提交里的大小时按新文件处理（>1 MB 拦截，<=1 MB 放行）', (t) => {

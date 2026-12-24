@@ -61,16 +61,21 @@ LARGE_OLD_MODES=()
 LARGE_OLD_BLOBS=()
 LARGE_NEW_BLOBS=()
 while IFS= read -r -d '' RAW_META && IFS= read -r -d '' f; do
-  [[ -n "$f" ]] || continue
   OLD_MODE_RAW="" INDEX_MODE="" OLD_BLOB="" INDEX_BLOB="" STATUS=""
   IFS=' ' read -r OLD_MODE_RAW INDEX_MODE OLD_BLOB INDEX_BLOB STATUS <<< "$RAW_META"
+  case "$STATUS" in
+    R*|C*)
+      IFS= read -r -d '' f || break
+      ;;
+  esac
+  [[ -n "$f" ]] || continue
   [[ "$INDEX_MODE" == "100644" || "$INDEX_MODE" == "100755" ]] || continue
   LARGE_RELS+=("$f")
   LARGE_STATUSES+=("$STATUS")
   LARGE_OLD_MODES+=("${OLD_MODE_RAW#:}")
   LARGE_OLD_BLOBS+=("$OLD_BLOB")
   LARGE_NEW_BLOBS+=("$INDEX_BLOB")
-done < <(git -c diff.renames=false diff --cached --raw --no-renames --no-abbrev -z --diff-filter=ACMT 2>/dev/null || true)
+done < <(git -c diff.renames=true diff --cached --raw -M --no-abbrev -z --diff-filter=ACMTR 2>/dev/null || true)
 
 if [[ ${#LARGE_RELS[@]} -gt 0 ]]; then
   NEW_BLOB_INFO=()
@@ -102,7 +107,7 @@ if [[ ${#LARGE_RELS[@]} -gt 0 ]]; then
     fi
     if [[ "$SZ" =~ ^[0-9]+$ && $SZ -gt $LARGE_LIMIT ]]; then
       ALLOW_EXISTING_LARGE=0
-      if [[ $HAS_HEAD -eq 1 && "$STATUS" == "M" && ( "$OLD_MODE" == "100644" || "$OLD_MODE" == "100755" ) ]]; then
+      if [[ $HAS_HEAD -eq 1 && ( "$STATUS" == "M" || "$STATUS" == R* ) && ( "$OLD_MODE" == "100644" || "$OLD_MODE" == "100755" ) ]]; then
         PREV_SZ=$(read_blob_size "$OLD_BLOB" || true)
         if [[ "$PREV_SZ" =~ ^[0-9]+$ && $PREV_SZ -gt $LARGE_LIMIT ]]; then
           ALLOW_EXISTING_LARGE=1
