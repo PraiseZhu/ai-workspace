@@ -39,6 +39,8 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
   if (receipt) {
     if (!claim || !['unknown','delivered'].includes(receipt)) throw new Error('交接回执无效');
     if (delivered) return 'delivered';
+    // 对账本身也未确认时沿用原对账时间，不能每轮重置为立即重试。
+    if (receipt === 'unknown' && history.at(-1)?.body.startsWith(prefix + '仅对账 ')) return 'unknown';
     const state = receipt === 'delivered' ? '已投递' : '送达待核';
     if (history.at(-1)?.body !== prefix + state) post(state);
     return receipt;

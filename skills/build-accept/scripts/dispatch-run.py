@@ -593,6 +593,11 @@ def run_once(
                                    ("format", needs_format_items), ("mockup", needs_ui_mockup_items))
                 for row in rows if isinstance(row, dict) and row.get("ref")
                 and row["ref"].lower() not in active}
+        # 排队和临时读取失败不代表任务消失，保留原待办及尚未消费的最终回执。
+        for row in [*(report.get("queued") or []), *(report.get("excluded") or [])]:
+            ref = row.get("ref")
+            if ref and ref.lower() not in active and row.get("reason") != "not_open":
+                live.add(relay_key("start", ref))
         if folder.exists():
             for old in folder.iterdir():
                 if re.fullmatch("[a-f0-9]{64}", old.name) and old.name not in live:

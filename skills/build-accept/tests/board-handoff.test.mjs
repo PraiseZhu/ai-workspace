@@ -42,6 +42,7 @@ test('夜间立即交接，未知后只对账，定时扫描共享记录，章�
   assert.equal(run({scheduled:true}).status,'pending');
   assert.equal(run({receipt:'unknown'}).status,'unknown');
   assert.match(run().message,/仅核实/);
+  run({receipt:"unknown"});
   assert.equal(run().message,undefined);
   assert.equal(run({receipt:'delivered'}).status,'delivered');
   assert.equal(run().status,'delivered');
