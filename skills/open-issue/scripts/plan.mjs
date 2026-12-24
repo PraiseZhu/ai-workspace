@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { handoff } from '../../build-accept/scripts/lib/board-handoff.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +9,9 @@ import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { assertRealEnv, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
 const valid = value => typeof value === 'string' && !!value.trim();
+const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
 const list = value => Array.isArray(value) ? value : [];
+const held = issue => list(issue?.labels).some(label => String(label?.name ?? label).toLowerCase() === 'hold');
 const scope = row => Object.entries(row.files ?? {}).map(([path,why]) => '- `'+path+'`：'+why).join('\n');
 const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).join('\n');
 const edges = (row, hardOnly=false) => [...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
@@ -18,15 +22,30 @@ export function check(plan) {
   if (!/^[\w-]+$/.test(plan.key ?? '')) errors.push('key 只用字母数字和短横线');
   if (!/^P[0-3]\b/.test(plan.priority ?? '')) errors.push('请填写 P0 到 P3 优先级及依据');
   if (!tasks.length) errors.push('请填写 tasks 子单');
+  if (plan.recordOnly) errors.push('非执行记录不走任务建单和派发');
+  if (tasks.length > 1 && valid(plan.title) && !parentTitle(plan.title)) errors.push('总单标题须填写实际内容');
+  if (tasks.length === 1) {
+    const task = tasks[0];
+    if (String(task.repo).toLowerCase() !== String(plan.repo).toLowerCase()) errors.push('独立单须在目标仓建单');
+    if (/^\s*\[(?:总\]|子)/.test(plan.title)) errors.push('独立单不能使用总单或子单标题');
+    if (plan.authorization && task.authorization && !isDeepStrictEqual(task.authorization,plan.authorization))
+      errors.push('独立单授权不一致，请核对');
+  }
   const rows = [];
   const ids = new Set();
   for (const [i,row] of [plan,...tasks].entries()) {
-    const id = i ? row.id : '总单';
+    const id = i ? row.id : (tasks.length===1 ? '独立单' : '总单');
     const fail = msg => errors.push(id+' '+msg);
-    for (const key of ['repo','title','goal','reason','exclude',...i ? ['id','base','env','danger'] : ['key','priority']])
+    const required = i ? ['id','repo','base','env','danger'] : ['key','priority','repo','title'];
+    if (i && tasks.length>1) required.push('title');
+    if (i || tasks.length!==1) required.push('goal','reason','exclude');
+    for (const key of required)
       if (!valid(row[key])) fail('请补 '+key);
     if (!/^[\w.-]+\/[\w.-]+$/.test(row.repo)) fail('仓名用 owner/repo');
-    if (!list(row.sc).length || !row.sc.every(valid)) fail('请补 sc 验收内容和验证层');
+    if (!i && tasks.length===1) continue;
+    if (row.sc !== undefined && (!Array.isArray(row.sc) || !row.sc.every(item=>typeof item === 'string')))
+      fail('sc 须为字符串数组，不要写成单个字符串或对象；每项写「<可验证结果>。验证：<层>（测试点：<接口>）」');
+    else if (!list(row.sc).length || !row.sc.every(valid)) fail('请补 sc 验收内容和验证层，例："sc":["金额按分四舍五入。验证：unit（测试点：price）"]');
     else try {
       const {manual} = toScList(criteria(row), id);
       if (i) assertRealEnv({sections:splitSections('## 真实环境\n'+(row.env??'')),manual,createdAt:'2030-01-01T00:00:00Z',ref:id});
@@ -52,7 +71,7 @@ export function check(plan) {
     const refs = new Map(tasks.map((t,i)=>[t.id,t.repo+'#'+(i+2)]));
     for (const t of tasks) {
       try {
-        const result = splitRow(refs.get(t.id),t.repo,childBody(t,plan.repo+'#1','G1',dependencies(t,refs)));
+        const result = splitRow(refs.get(t.id),t.repo,tasks.length===1 ? independentBody(plan) : childBody(t,plan.repo+'#1','G1',dependencies(t,refs)));
         for (const message of result.problems) errors.push(t.id+' '+message);
       } catch (error) {
         errors.push(t.id+' '+error.message);
@@ -86,7 +105,9 @@ function dependencies(row, refs) {
 }
 
 function childBody(t,parent,group,deps) {
-  return '> 子 issue · 总 issue '+parent+' · 并行组 '+group+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+  const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
+  return header+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+      + (parent ? '' : '\n\n优先级：'+t.priority)
       + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
       + section('不做',t.exclude)+section('依赖',deps)
       + section('界面与交互预期',t.ui || '不涉及：逻辑改动，无可见变化')+section('界面稿',t.mockup || '不涉及')
@@ -94,9 +115,18 @@ function childBody(t,parent,group,deps) {
       + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
 }
 
+function independentBody(plan) {
+  const [task] = plan.tasks;
+  const single = {...task,priority:plan.priority,authorization:task.authorization ?? plan.authorization};
+  return childBody(single,null,null,'无，随时可开工');
+}
+
 export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]))) {
   const { errors } = check(plan);
   if (errors.length) throw Error(errors.join('\n'));
+  if (plan.tasks.length === 1) {
+    return {title:plan.title.trim(),body:independentBody(plan),children:[]};
+  }
   const groups = schedule(plan.tasks,true);
   const order = schedule(plan.tasks,false);
   const children = [...order.keys()].map((id,i)=>{
@@ -113,7 +143,7 @@ export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.
     +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
     +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
     +section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
-  return {title:'[总] '+plan.title,body,children};
+  return {title:'[总] '+parentTitle(plan.title),body,children};
 }
 
 function api(path, data, method='POST') {
@@ -129,7 +159,7 @@ function verify(ref) {
   return JSON.parse(execFileSync(process.execPath,[batch,'status','--issue',ref],{encoding:'utf8'}));
 }
 
-export function create(plan,{apply=false,request=api,status=verify}={}) {
+export function create(plan,{apply=false,request=api,status=verify,register=handoff}={}) {
   const preview = render(plan);
   if (!apply) return preview;
   if (plan.tasks.some(t=>t.repo.split('/')[0].toLowerCase()!==plan.repo.split('/')[0].toLowerCase()))
@@ -146,22 +176,33 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
       const found = matches[0];
       if (matches.length!==1 || !found.body?.includes(mark) || found.title!==title || found.state==='closed')
         throw Error('请核对已有同名或同标记 issue '+title);
-      if (id !== 'root' && found.body !== body+'\n\n'+mark)
+      if ((id !== 'root' || !preview.children.length) && found.body !== body+'\n\n'+mark)
         throw Error('子单有变动，请核对后继续 '+title);
       return found;
     }
-    const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,...plan.hold?['hold']:[]]});
+    const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,plan.hold && 'hold'].filter(Boolean)});
     issues.push(made);
     return made;
+  }
+  if (!preview.children.length) {
+    const issue = ensure(plan.repo,'root',preview.title,preview.body);
+    const ref = plan.repo+'#'+issue.number;
+    if (plan.hold && !held(issue)) throw Error('hold 标签缺失，停止交接 '+ref);
+    const result = status(ref);
+    if (!result.ok || result.items.length!==1 || result.items[0].ref.toLowerCase()!==ref.toLowerCase() || result.items[0].state==='invalid')
+      throw Error('独立单格式核对失败 '+ref);
+    return {...result,handoff:register(ref)};
   }
   const root = ensure(plan.repo,'root',preview.title,pending,'总issue');
   const parent = plan.repo+'#'+root.number;
   const path = 'repos/'+plan.repo+'/issues/'+root.number;
   const linked = new Set(request(path+'/sub_issues?per_page=100').map(x=>x.id));
+  if (plan.hold && !held(root)) throw Error('hold 标签缺失，停止交接 '+parent);
   const refs = new Map(preview.children.map(c=>[c.id,c.ref]));
   for (const {id,repo,title} of preview.children) {
     const {body} = render(plan,parent,refs).children.find(c=>c.id===id);
     const issue = ensure(repo,'child-'+id,title,body,'子issue');
+    if (plan.hold && !held(issue)) throw Error('hold 标签缺失，停止交接 '+repo+'#'+issue.number);
     refs.set(id,repo+'#'+issue.number);
     if (!linked.has(issue.id)) request(path+'/sub_issues',{sub_issue_id:issue.id});
   }
@@ -174,7 +215,8 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
   const result = status(parent);
   if (!result.ok || result.items.length!==refs.size || [...refs.values()].some(ref=>!result.items.some(x=>x.ref.toLowerCase()===ref.toLowerCase() && x.state!=='invalid')))
     throw Error('挂接或格式核对失败 '+parent);
-  return result;
+  const children = [...refs.values()].map(ref=>register(ref));
+  return {...result,children,handoff:register(parent)};
 }
 
 if (isMain(import.meta.url)) {

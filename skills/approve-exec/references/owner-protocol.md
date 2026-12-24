@@ -1,5 +1,7 @@
 # 批准执行：执行会话的做法（2026-11-07 起）
 
+预开工只推进草稿。所有前置合入后，lead 对照每个实际合入版本复判，通知原执行会话。缺结论、版本变化、要求修改却未更新或未复测时都不得合并。
+
 ## 发给 BUILD 之前
 
 交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
@@ -81,8 +83,10 @@ PR 必须推到正式（Ready for review）才算做完。还是 Draft、CI 还�
 1. 从目标分支开分支后，把开工消息列出的每个上游 PR 的分支合进来（`git fetch origin <上游分支>` 后 `git merge`，不 rebase）。
 2. PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 一直保持 Draft。
 3. 上游 PR 每有新提交就再合一次。
-4. 上游全部合入之前不发「待验收」（lead 的验收检查会因上游没合入而不过）。全部合入后，等 Lead 登记复判并通知，按结论修正并同步目标分支，等 CI 全绿，过预审（如要求），再发「待验收」。
+4. 上游全部合入之前不发「待验收」（lead 的验收检查会因上游没合入而不过）。全部合入后，等 Lead 登记复判。对账自动通知原执行会话，按下文签收、同步目标分支并复测，等 CI 全绿，过预审（如要求），再发「待验收」。
 5. 上游 PR 被关掉没合：发「卡住」。
+
+收到复判的 `wake_owner` 时，先运行 `node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item <子单> --head <合入指纹> --note <当前通知事件id>`。指纹和事件 id 原样取自本次通知，重试后引用最新重试事件。普通笔记提醒不用签收。结论为「要改」时须提交修改并复测，绑定新提交记录 `prereview`。普通预审备注写「N 轮，修了 M 条」，不追加无关后缀。需要 e2e 时须实测通过才可追加「，e2e 通过」。缺测或失败时保留草稿，在 PR 正文说明缺口，不得用普通预审替代。
 
 ## 写「合并顺序」行
 

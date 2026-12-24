@@ -33,9 +33,11 @@ test('建单中断，重跑挂接且不重复，检查实际正文和开工状�
   };
   assert.deepEqual(create(plan,{request}),render(plan));
   assert.equal(issues.length,0);
-  const run=()=>create(plan,{apply:true,request,status});
+  const registered=[];
+  const run=()=>create(plan,{apply:true,request,status,register:ref=>registered.push(ref)});
   assert.throws(run,/中断/);
   assert.deepEqual(run().dispatchable,[REPO+'#11',REPO+'#12']);
+  assert.deepEqual(registered,[11,12,13,10].map(n=>REPO+'#'+n));
   assert.equal(run().items[2].state,'waiting');
   assert.equal(issues.length,4);
   assert.equal(linked.length,3);
@@ -83,4 +85,106 @@ test('建单前核对类型和含括号的接口',()=>{
   assert.deepEqual(check(p).errors,[]);
   p.tasks[1].kind='未知';
   assert.throws(()=>create(p,{apply:true,request:()=>assert.fail('不该发请求')}),/执行类型/);
+});
+
+test('单 PR 只建独立单，重跑复用原单，保留优先级与 hold',()=>{
+  const single={...plan,tasks:[plan.tasks[0]]};
+  const issues=[];
+  const request=(path,data)=>{
+    if(!data) return [...issues];
+    const issue={...data,number:10,state:'open',created_at:'2030-01-01T00:00:00Z'};
+    issues.push(issue);
+    return issue;
+  };
+  const status=issueRef=>{
+    const f=parentFixture();
+    f['api repos/'+REPO+'/issues/10/sub_issues?per_page=100']=[];
+    f['api repos/'+REPO+'/issues/10']=issues[0];
+    return batchStatus({gh:ghFrom(f),issueRef});
+  };
+  assert.match(render(single).body,/^> 独立 issue/);
+  const register=ref=>({ref,status:'registered'});
+  for(let i=0;i<2;i++) assert.deepEqual(create(single,{apply:true,request,status,register}).handoff,
+    {ref:REPO+'#10',status:'registered'});
+  assert.equal(issues.length,1);
+  assert.deepEqual(issues[0].labels,['hold']);
+  assert.ok(issues[0].body.includes(plan.priority));
+  assert.throws(()=>create({...single,recordOnly:true},{apply:true,request,status}),/非执行/);
+  assert.equal(issues.length,1);
+});
+
+test('原表挂 hold 而远端标签已丢时，重跑在交接前停止',()=>{
+  for (const tasks of [[plan.tasks[0]],plan.tasks.slice(0,2)]) {
+    const p={...plan,tasks,hold:true};
+    const issues=[], linked=[], registered=[];
+    const request=(path,data,method)=>{
+      if(!data) return path.includes('sub_issues') ? [...linked] : [...issues];
+      if(method==='PATCH') return Object.assign(issues[0],data);
+      if(data.sub_issue_id) return linked.push(issues.find(i=>i.id===data.sub_issue_id));
+      const issue={...data,labels:data.labels.map(name=>({name})),number:10+issues.length,id:100+issues.length,state:'open'};
+      issues.push(issue); return issue;
+    };
+    const status=()=>({ok:true,items:(tasks.length===1?issues:linked).map(i=>({ref:REPO+'#'+i.number,state:'ready'}))});
+    const register=ref=>(registered.push(ref),{ref,status:'registered'});
+    create(p,{apply:true,request,status,register});
+    assert.equal(registered.length,tasks.length===1?1:3);
+    issues.at(-1).labels=issues.at(-1).labels.filter(l=>l.name!=='hold');
+    registered.length=0;
+    assert.throws(()=>create(p,{apply:true,request,status,register}),/hold 标签缺失/);
+    assert.deepEqual(registered,[]);
+    assert.equal(issues.length,tasks.length===1?1:3);
+  }
+});
+
+test('独立单只需一份目标与验收，不因仓名大小写或授权键顺序拒收',()=>{
+  const {title,...task}=plan.tasks[0];
+  const minimal={key:'one',repo:REPO,title,priority:plan.priority,tasks:[task]};
+  assert.deepEqual(check(minimal).errors,[]);
+  assert.ok(render(minimal).body.includes(task.goal));
+  const authorization={entries:[],admin:false,changeCI:false};
+  const row={...task,repo:REPO.toUpperCase(),authorization:{changeCI:false,...authorization}};
+  assert.deepEqual(check({...minimal,authorization,tasks:[row]}).errors,[]);
+  assert.throws(()=>render({...minimal,authorization:{...authorization,admin:true},tasks:[row]}),/授权不一致/);
+  assert.throws(()=>render({...minimal,tasks:[{...task,sc:[]}]}),/验收/);
+});
+
+test('独立单带空白的保留标题也在写入前拒收，多单只加一个总单标记',()=>{
+  for(const title of [' [总] 价格','\t[子1/1] 价格']){
+    assert.throws(()=>create({...plan,title,tasks:[plan.tasks[0]]},
+      {apply:true,request:()=>assert.fail('不能请求 GitHub')}),/标题/);
+  }
+  assert.equal(render({...plan,title:'[总] 价格'}).title,'[总] 价格');
+});
+
+test('总单去掉标记后须有实际标题，写入前拒绝空标题',()=>{
+  for (const title of ['[总]', '  [总]  ', '[总] [总] ']) {
+    assert.throws(()=>create({...plan,title},{apply:true,request:()=>assert.fail('不能请求 GitHub')}),/总单标题/);
+  }
+  assert.equal(render({...plan,title:'  [总] [总] 价格 '}).title,'[总] 价格');
+});
+
+test('入口说明里的 live 模板路径都由同步脚本装配', async ()=>{
+  const {readFileSync}=await import('node:fs');
+  const {TASK_WORKFLOW_LINKS}=await import('../../../sync/apply-harness-live.mjs');
+  const root=new URL('../../../',import.meta.url);
+  const docs=['skills/open-issue/SKILL.md','global-rules/task-issue-detail.md','skills/build-accept/SKILL.md'];
+  let seen=0;
+  for (const doc of docs) {
+    const text=readFileSync(new URL(doc,root),'utf8');
+    for (const [,rel] of text.matchAll(/~\/AI-Agent\/Claude\/capabilities\/source\/(templates\/[\w./-]+\.md)/g)) {
+      seen++;
+      assert.ok(Object.hasOwn(TASK_WORKFLOW_LINKS,rel),`${doc} 引用的 ${rel} 不是同步装配的 live 路径`);
+    }
+  }
+  assert.ok(seen>=4,'应覆盖总单与子单模板引用');
+});
+
+test('sc 写成字符串或对象时报错写明正确格式',()=>{
+  const single={...plan,tasks:[plan.tasks[0]]};
+  for (const sc of ['读取价格正确。验证：unit',[{text:'读取价格正确',layer:'unit'}]]) {
+    const {errors}=check({...single,tasks:[{...plan.tasks[0],sc}]});
+    assert.ok(errors.some(e=>e.includes('字符串数组') && e.includes('验证：<层>')),JSON.stringify(errors));
+  }
+  const {errors}=check({...single,tasks:[{...plan.tasks[0],sc:[]}]});
+  assert.ok(errors.some(e=>e.includes('"sc":["')),JSON.stringify(errors));
 });
