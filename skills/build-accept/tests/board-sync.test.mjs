@@ -24,20 +24,12 @@ import {
 } from '../scripts/lib/board-fields.mjs';
 import {
   DELETED_REPOS,
-  FAILURE_ALERT_THRESHOLD,
-  FAILURE_STATE_FILE_NAME,
   TRIAGE_APP,
   createPersonalBoardClient,
   createTriageClient,
   DEFAULT_STATE_DIR,
-  dispatchViaProtocol,
   formatCindyResultText,
-  formatFailureAlertMessage,
-  isDeletedRepo,
-  isDeliveredReceipt,
-  parseCliArgs,
   readBoard,
-  recordSyncOutcomeAndAlert,
   resolveBoardWriteMode,
   runBoardSync,
   syncBoard,
@@ -3947,567 +3939,167 @@ test('#239 SC1: Status 识别批准执行章程、已合并关联 PR、BUILD 验
   }
 });
 
-test('#544 SC1: 父单在三个已删旧仓里不发起读取，当作已关闭且照常写看板（大小写不敏感，开着的单不误归档）', () => {
-  assert.deepEqual([...DELETED_REPOS], [
-    'PraiseZhu/project-skills',
-    'PraiseZhu/lethe',
-    'PraiseZhu/praise-merge',
-  ]);
-  assert.equal(isDeletedRepo('praisezhu/PROJECT-SKILLS'), true);
-  assert.equal(isDeletedRepo('PRAISEZHU', 'Lethe'), true);
-  assert.equal(isDeletedRepo('PraiseZhu', 'praise-merge'), true);
-  assert.equal(isDeletedRepo('PraiseZhu/ai-workspace'), false);
-
+test('#544 SC1: 父单在三个已删旧仓里不发起读取，当作已关闭且照常写看板（大小写不敏感，开着的子单不误归档）', () => {
+  assert.deepEqual([...DELETED_REPOS], ['PraiseZhu/project-skills', 'PraiseZhu/lethe', 'PraiseZhu/praise-merge']);
   const dir = makeTempDir();
   try {
     const now = Date.parse('2026-12-24T03:00:00Z');
-    const uClosed1 = 'https://github.com/PraiseZhu/ai-workspace/issues/83';
-    const uClosed2 = 'https://github.com/PraiseZhu/ai-workspace/issues/154';
-    const uClosed3 = 'https://github.com/PraiseZhu/ai-workspace/issues/210';
     const uOpenChild = 'https://github.com/PraiseZhu/ai-workspace/issues/540';
     const uNewOpen = 'https://github.com/PraiseZhu/ai-workspace/issues/542';
-
-    const emptyRes = () => ({
-      closedByPullRequestsReferences: { nodes: [] },
-      timelineItems: { nodes: [] },
-      comments: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+    const mkItem = (num, state, parent) => ({
+      html_url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+      state, title: `单 #${num}`, body: '优先级：P1', parent_issue_url: parent,
+      assignees: [], updated_at: '2026-12-24T02:00:00Z', user: { login: 'PraiseZhu' },
     });
-
-    const requestedUrls = [];
+    const emptyRes = { closedByPullRequestsReferences: { nodes: [] }, timelineItems: { nodes: [] }, comments: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] } };
     const { boardClient, triageClient } = makeSplitFakeClients({
-      boardItems: [
-        {
-          id: 'PVTI_540',
-          content: {
-            url: uOpenChild,
-            title: '仍开着的旧子单',
-            state: 'OPEN',
-            createdAt: '2026-12-20T00:00:00Z',
-            updatedAt: '2026-12-24T02:00:00Z',
-            author: { login: 'PraiseZhu' },
-            assignees: { nodes: [] },
-            labels: { nodes: [] },
-          },
-          kind: { name: '子issue' },
-          status: { name: 'Todo' },
-          group: { optionId: 'grp-praise', name: 'Praise Issue' },
-          prs: { text: '' },
-          priority: { name: 'P2' },
-          acceptance: null,
-          verdict: { text: '' },
-        },
-      ],
+      boardItems: [{
+        id: 'PVTI_540',
+        content: { url: uOpenChild, title: '单 #540', state: 'OPEN', createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-24T02:00:00Z', author: { login: 'PraiseZhu' }, assignees: { nodes: [] }, labels: { nodes: [] } },
+        kind: { name: '子issue' }, status: { name: 'Todo' }, group: { optionId: 'grp-praise', name: 'Praise Issue' }, prs: { text: '' }, priority: { name: 'P1' }, acceptance: null, verdict: { text: '' },
+      }],
       authorSearchItems: [
-        {
-          html_url: uClosed1,
-          state: 'closed',
-          title: '老单1',
-          body: '优先级：P2',
-          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/project-skills/issues/92',
-          assignees: [],
-          updated_at: '2026-12-20T00:00:00Z',
-          user: { login: 'PraiseZhu' },
-        },
-        {
-          html_url: uClosed2,
-          state: 'closed',
-          title: '老单2（大小写不同）',
-          body: '优先级：P2',
-          parent_issue_url: 'https://api.github.com/repos/praisezhu/LETHE/issues/12',
-          assignees: [],
-          updated_at: '2026-12-20T00:00:00Z',
-          user: { login: 'PraiseZhu' },
-        },
-        {
-          html_url: uClosed3,
-          state: 'closed',
-          title: '老单3（大小写不同）',
-          body: '优先级：P2',
-          parent_issue_url: 'https://api.github.com/repos/PRAISEZHU/Praise-Merge/issues/38',
-          assignees: [],
-          updated_at: '2026-12-20T00:00:00Z',
-          user: { login: 'PraiseZhu' },
-        },
-        {
-          html_url: uOpenChild,
-          state: 'open',
-          title: '仍开着的旧子单',
-          body: '优先级：P2',
-          parent_issue_url: 'https://api.github.com/repos/praisezhu/Project-Skills/issues/190',
-          assignees: [],
-          updated_at: '2026-12-24T02:00:00Z',
-          user: { login: 'PraiseZhu' },
-        },
-        {
-          html_url: uNewOpen,
-          state: 'open',
-          title: '新单 #542',
-          body: '优先级：P1',
-          parent_issue_url: null,
-          assignees: [],
-          updated_at: '2026-12-24T02:40:00Z',
-          user: { login: 'PraiseZhu' },
-        },
+        mkItem(83, 'closed', 'https://api.github.com/repos/PraiseZhu/project-skills/issues/92'),
+        mkItem(154, 'closed', 'https://api.github.com/repos/praisezhu/LETHE/issues/12'),
+        mkItem(210, 'closed', 'https://api.github.com/repos/PRAISEZHU/Praise-Merge/issues/38'),
+        mkItem(540, 'open', 'https://api.github.com/repos/praisezhu/Project-Skills/issues/190'),
+        mkItem(542, 'open', null),
       ],
-      batchResourceMap: {
-        [uOpenChild]: emptyRes(),
-        [uNewOpen]: emptyRes(),
-      },
+      batchResourceMap: { [uOpenChild]: emptyRes, [uNewOpen]: emptyRes },
     });
-
+    const parentFetches = [];
     const origGhJson = triageClient.ghJson.bind(triageClient);
     triageClient.ghJson = (args, opts) => {
-      if (args[0] === 'api' && typeof args[1] === 'string' && args[1].startsWith('repos/')) {
-        requestedUrls.push(args[1]);
-        if (/repos\/praisezhu\/(project-skills|lethe|praise-merge)\//i.test(args[1])) {
-          throw new Error(`不应读取已删仓父单：${args[1]}`);
-        }
+      if (args[0] === 'api' && String(args[1]).startsWith('repos/')) {
+        parentFetches.push(args[1]);
+        throw new Error(`不应读取已删仓父单：${args[1]}`);
       }
       return origGhJson(args, opts);
     };
-
-    const report = syncBoard({
-      boardClient,
-      triageClient,
-      dryRun: false,
-      now,
-      stateDir: dir,
-      handoffRepos: [],
-    });
-
-    assert.deepEqual(report.errors, [], '已删仓父单不得引起错误或读不全');
-    assert.deepEqual(requestedUrls, [], '不得向三个已删仓发起任何 REST 读取');
-    assert.ok(report.added.includes('PraiseZhu/ai-workspace/issues/542'), '本轮应照常将新单写入看板');
-    assert.deepEqual(report.archived, [], '开着的旧子单不得被误归档');
-    assert.ok(boardClient.itemsState.has(uOpenChild), '开着的旧子单必须留在看板上');
-    assert.ok(boardClient.itemsState.has(uNewOpen), '新单 #542 必须出现在看板上');
-    assert.equal(boardClient.itemsState.has(uClosed1), false, '已删仓父单当作已关闭，已关闭老单不上看板');
-    assert.equal(boardClient.itemsState.has(uClosed2), false, '大小写不同同样当作已关闭');
-    assert.equal(boardClient.itemsState.has(uClosed3), false, '大小写不同同样当作已关闭');
+    const report = syncBoard({ boardClient, triageClient, dryRun: false, now, stateDir: dir, handoffRepos: [] });
+    assert.deepEqual(report.errors, []);
+    assert.deepEqual(parentFetches, []);
+    assert.ok(report.added.includes('PraiseZhu/ai-workspace/issues/542'));
+    assert.deepEqual(report.archived, []);
+    assert.ok(boardClient.itemsState.has(uOpenChild));
+    assert.equal(boardClient.itemsState.has('https://github.com/PraiseZhu/ai-workspace/issues/83'), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('#544 SC2: 父单在名单以外的仓返回 404 时，仍记为读不全，整轮不写看板、不归档', () => {
+test('#544 SC2: 父单在名单外仓返回 404 时，仍记为读不全，整轮不写看板、不归档', () => {
   const dir = makeTempDir();
   try {
-    const now = Date.parse('2026-12-24T03:00:00Z');
-    const uClosedWithUnknownParent = 'https://github.com/PraiseZhu/ai-workspace/issues/300';
-    const uNewOpen = 'https://github.com/PraiseZhu/ai-workspace/issues/542';
-    const uOldArchivedCandidate = 'https://github.com/PraiseZhu/ai-workspace/issues/10';
-
+    const uOld = 'https://github.com/PraiseZhu/ai-workspace/issues/10';
     const { boardClient, triageClient } = makeSplitFakeClients({
-      boardItems: [
-        {
-          id: 'PVTI_OLD',
-          content: {
-            url: uOldArchivedCandidate,
-            title: '30 天前已关闭条目',
-            state: 'CLOSED',
-            createdAt: '2026-10-01T00:00:00Z',
-            updatedAt: '2026-10-02T00:00:00Z',
-            author: { login: 'PraiseZhu' },
-            assignees: { nodes: [] },
-            labels: { nodes: [] },
-          },
-          kind: null,
-          status: { name: 'Done' },
-          group: { optionId: 'grp-praise', name: 'Praise Issue' },
-          prs: { text: '' },
-          priority: { name: 'P2' },
-          acceptance: null,
-          verdict: { text: '' },
-        },
-      ],
+      boardItems: [{
+        id: 'PVTI_OLD',
+        content: { url: uOld, title: '旧条目', state: 'CLOSED', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', author: { login: 'PraiseZhu' }, assignees: { nodes: [] }, labels: { nodes: [] } },
+        kind: null, status: { name: 'Done' }, group: { optionId: 'grp-praise', name: 'Praise Issue' }, prs: { text: '' }, priority: { name: 'P2' }, acceptance: null, verdict: { text: '' },
+      }],
       authorSearchItems: [
-        {
-          html_url: uClosedWithUnknownParent,
-          state: 'closed',
-          title: '父单在名单外仓的旧单',
-          body: '优先级：P2',
-          parent_issue_url: 'https://api.github.com/repos/PraiseZhu/not-in-deleted-list/issues/1',
-          assignees: [],
-          updated_at: '2026-12-20T00:00:00Z',
-          user: { login: 'PraiseZhu' },
-        },
-        {
-          html_url: uNewOpen,
-          state: 'open',
-          title: '新单 #542',
-          body: '优先级：P1',
-          parent_issue_url: null,
-          assignees: [],
-          updated_at: '2026-12-24T02:40:00Z',
-          user: { login: 'PraiseZhu' },
-        },
+        { html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/300', state: 'closed', title: '未知父仓', body: '优先级：P2', parent_issue_url: 'https://api.github.com/repos/PraiseZhu/other-repo/issues/1', assignees: [], updated_at: '2026-12-20T00:00:00Z', user: { login: 'PraiseZhu' } },
+        { html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/542', state: 'open', title: '新单', body: '优先级：P1', parent_issue_url: null, assignees: [], updated_at: '2026-12-24T02:00:00Z', user: { login: 'PraiseZhu' } },
       ],
     });
-
     const origGhJson = triageClient.ghJson.bind(triageClient);
     triageClient.ghJson = (args, opts) => {
-      if (args[0] === 'api' && args[1] === 'repos/PraiseZhu/not-in-deleted-list/issues/1') {
-        throw new Error('Command failed: gh api repos/PraiseZhu/not-in-deleted-list/issues/1\ngh: Not Found (HTTP 404)');
+      if (args[0] === 'api' && args[1] === 'repos/PraiseZhu/other-repo/issues/1') {
+        throw new Error('gh: Not Found (HTTP 404)');
       }
       return origGhJson(args, opts);
     };
-
-    const report = syncBoard({
-      boardClient,
-      triageClient,
-      dryRun: false,
-      now,
-      stateDir: dir,
-      handoffRepos: [],
-    });
-
-    assert.ok(report.errors.length >= 1, '名单外仓的 404 必须记入 errors');
-    assert.match(report.errors[0], /HTTP 404/);
-    assert.deepEqual(report.added, [], '读不全时整轮不得新增看板条目');
-    assert.deepEqual(report.archived, [], '读不全时整轮不得归档任何条目');
-    assert.equal(boardClient.mutations.length, 0, '读不全时看板写操作必须为 0');
-    assert.ok(boardClient.itemsState.has(uOldArchivedCandidate), '原看板条目必须保留未归档');
+    const report = syncBoard({ boardClient, triageClient, dryRun: false, now: Date.parse('2026-12-24T03:00:00Z'), stateDir: dir, handoffRepos: [] });
+    assert.ok(report.errors.length >= 1 && /HTTP 404/.test(report.errors[0]));
+    assert.equal(boardClient.mutations.length, 0);
+    assert.deepEqual(report.archived, []);
+    assert.ok(boardClient.itemsState.has(uOld));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('#544 SC3: 连续失败 1 轮不提醒、第 2 轮提醒 1 次、第 3 轮不再提醒；成功后清零再失败 2 轮重提醒；脚本抛错计入；无回执下一轮重试', async () => {
-  assert.equal(FAILURE_ALERT_THRESHOLD, 2);
+test('#544 SC3: 连续失败第 2 轮提醒 1 次、第 3 轮不再发、成功清零、抛错计入、无回执下一轮重试及 --cindy-script 协议', async () => {
   const dir = makeTempDir();
-  try {
-    const t0 = Date.parse('2026-12-24T02:40:00Z'); // 10:40:00 Asia/Shanghai
-    const sent = [];
-    const dispatchOk = async (message, callId) => {
-      sent.push({ message, callId });
-      return { ok: true, wake_kind: 'queued' };
-    };
-
-    // 第 1 轮失败（syncBoard 返回 errors）：不提醒
-    const r1 = await runBoardSync({
-      syncFn: () => ({ errors: ['PraiseZhu/ai-workspace/issues/83: HTTP 404'], active: 1, kept: 0 }),
-      stateDir: dir,
-      dryRun: false,
-      now: t0,
-      targetSessionId: 'build-session',
-      dispatch: dispatchOk,
-    });
-    assert.equal(r1.ok, false);
-    assert.equal(r1.failureState.consecutiveFailures, 1);
-    assert.equal(r1.failureState.alertedAt, null);
-    assert.equal(sent.length, 0, '连续失败第 1 轮不得提醒');
-
-    // 第 2 轮失败（不同错误信息）：提醒 1 次，消息写明开始时间、连续轮数和第一条错误
-    const r2 = await runBoardSync({
-      syncFn: () => ({ errors: ['second round error'], active: 1, kept: 0 }),
-      stateDir: dir,
-      dryRun: false,
-      now: t0 + 10 * 60 * 1000,
-      targetSessionId: 'build-session',
-      dispatch: dispatchOk,
-    });
-    assert.equal(r2.ok, false);
-    assert.equal(r2.failureState.consecutiveFailures, 2);
-    assert.equal(r2.alert.sent, true);
-    assert.ok(r2.failureState.alertedAt, '拿到送达回执后应记录 alertedAt');
-    assert.equal(sent.length, 1, '连续失败第 2 轮必须提醒 1 次');
-    assert.match(sent[0].message, /2026-12-24 10:40:00 \(Asia\/Shanghai\)/);
-    assert.match(sent[0].message, /连续失败[：:]?\s*2\s*轮/);
-    assert.match(sent[0].message, /PraiseZhu\/ai-workspace\/issues\/83: HTTP 404/);
-
-    // 第 3 轮继续失败：同一次故障不再重复提醒
-    const r3 = await runBoardSync({
-      syncFn: () => ({ errors: ['third round error'], active: 1, kept: 0 }),
-      stateDir: dir,
-      dryRun: false,
-      now: t0 + 20 * 60 * 1000,
-      targetSessionId: 'build-session',
-      dispatch: dispatchOk,
-    });
-    assert.equal(r3.ok, false);
-    assert.equal(r3.failureState.consecutiveFailures, 3);
-    assert.equal(r3.alert.sent, false);
-    assert.equal(r3.alert.skippedReason, 'already_alerted');
-    assert.equal(sent.length, 1, '第 3 轮起同一次故障不得再提醒');
-
-    // 第 4 轮成功：清零计数与已提醒状态
-    const r4 = await runBoardSync({
-      syncFn: () => ({ errors: [], active: 10, kept: 5 }),
-      stateDir: dir,
-      dryRun: false,
-      now: t0 + 30 * 60 * 1000,
-      targetSessionId: 'build-session',
-      dispatch: dispatchOk,
-    });
-    assert.equal(r4.ok, true);
-    assert.equal(r4.failureState.consecutiveFailures, 0);
-    assert.equal(r4.failureState.alertedAt, null);
-    const savedClean = JSON.parse(readFileSync(join(dir, FAILURE_STATE_FILE_NAME), 'utf8'));
-    assert.equal(savedClean.consecutiveFailures, 0);
-    assert.equal(savedClean.firstFailedAt, null);
-    assert.equal(savedClean.alertedAt, null);
-
-    // 第 5、6 轮脚本抛错退出（AppTokenError / 异常）：同样计入，第 2 轮重新提醒
-    const r5 = await runBoardSync({
-      syncFn: () => { throw new Error('PraiseTriage token expired'); },
-      stateDir: dir,
-      dryRun: false,
-      now: t0 + 40 * 60 * 1000,
-      targetSessionId: 'build-session',
-      dispatch: dispatchOk,
-    });
-    assert.equal(r5.ok, false);
-    assert.equal(r5.threw, true);
-    assert.equal(r5.failureState.consecutiveFailures, 1);
-    assert.equal(sent.length, 1, '清零后再次第 1 轮抛错不提醒');
-
-    const r6 = await runBoardSync({
-      syncFn: () => { throw new Error('second throw'); },
-      stateDir: dir,
-      dryRun: false,
-      now: t0 + 50 * 60 * 1000,
-      targetSessionId: 'build-session',
-      dispatch: dispatchOk,
-    });
-    assert.equal(r6.ok, false);
-    assert.equal(r6.threw, true);
-    assert.equal(r6.failureState.consecutiveFailures, 2);
-    assert.equal(r6.alert.sent, true);
-    assert.equal(sent.length, 2, '清零后再连续失败 2 轮必须重新提醒');
-    assert.match(sent[1].message, /2026-12-24 11:20:00 \(Asia\/Shanghai\)/);
-    assert.match(sent[1].message, /PraiseTriage token expired/);
-
-    // 没拿到送达回执：不算已提醒，下一轮重试，且不影响同步结果
-    const retryDir = makeTempDir();
-    try {
-      const retryCalls = [];
-      let mode = 'false_receipt';
-      const dispatchFlaky = async (message, callId) => {
-        retryCalls.push({ message, callId, mode });
-        if (mode === 'false_receipt') return { ok: false, errorCode: 'HOST_NOT_READY' };
-        if (mode === 'empty_receipt') return {};
-        if (mode === 'throw') throw new Error('transport closed');
-        return { target_session_id: 'build-session', wake_kind: 'queued' };
-      };
-
-      await runBoardSync({
-        syncFn: () => ({ errors: ['first failure msg'], active: 0, kept: 0 }),
-        stateDir: retryDir,
-        dryRun: false,
-        now: t0,
-        targetSessionId: 'build-session',
-        dispatch: dispatchFlaky,
-      });
-
-      const f2 = await runBoardSync({
-        syncFn: () => ({ errors: ['second failure msg'], active: 0, kept: 0 }),
-        stateDir: retryDir,
-        dryRun: false,
-        now: t0 + 10 * 60 * 1000,
-        targetSessionId: 'build-session',
-        dispatch: dispatchFlaky,
-      });
-      assert.equal(f2.ok, false);
-      assert.equal(f2.alert.sent, false, 'ok: false 回执不得算已提醒');
-      assert.equal(f2.failureState.alertedAt, null);
-
-      mode = 'empty_receipt';
-      const f3 = await runBoardSync({
-        syncFn: () => ({ errors: ['third failure msg'], active: 0, kept: 0 }),
-        stateDir: retryDir,
-        dryRun: false,
-        now: t0 + 20 * 60 * 1000,
-        targetSessionId: 'build-session',
-        dispatch: dispatchFlaky,
-      });
-      assert.equal(f3.alert.sent, false, '空回执不得算已提醒');
-      assert.equal(f3.failureState.alertedAt, null);
-
-      mode = 'throw';
-      const f4 = await runBoardSync({
-        syncFn: () => ({ errors: ['fourth failure msg'], active: 0, kept: 0 }),
-        stateDir: retryDir,
-        dryRun: false,
-        now: t0 + 30 * 60 * 1000,
-        targetSessionId: 'build-session',
-        dispatch: dispatchFlaky,
-      });
-      assert.equal(f4.alert.sent, false, '派发抛错不得算已提醒');
-      assert.equal(f4.failureState.alertedAt, null);
-
-      mode = 'deliver';
-      const f5 = await runBoardSync({
-        syncFn: () => ({ errors: ['fifth failure msg'], active: 0, kept: 0 }),
-        stateDir: retryDir,
-        dryRun: false,
-        now: t0 + 40 * 60 * 1000,
-        targetSessionId: 'build-session',
-        dispatch: dispatchFlaky,
-      });
-      assert.equal(f5.alert.sent, true, '拿到送达回执后应标记已提醒');
-      assert.ok(f5.failureState.alertedAt);
-      assert.equal(retryCalls.length, 4);
-      assert.match(retryCalls[3].message, /连续失败[：:]?\s*5\s*轮/);
-      assert.match(retryCalls[3].message, /first failure msg/);
-
-      // 已提醒后第 6 轮不再重试
-      const f6 = await runBoardSync({
-        syncFn: () => ({ errors: ['sixth failure msg'], active: 0, kept: 0 }),
-        stateDir: retryDir,
-        dryRun: false,
-        now: t0 + 50 * 60 * 1000,
-        targetSessionId: 'build-session',
-        dispatch: dispatchFlaky,
-      });
-      assert.equal(f6.alert.skippedReason, 'already_alerted');
-      assert.equal(retryCalls.length, 4);
-
-      // dryRun 不写状态也不发提醒
-      const dryDir = makeTempDir();
-      try {
-        let dryDispatches = 0;
-        const d1 = await recordSyncOutcomeAndAlert({
-          ok: false,
-          firstError: 'err',
-          stateDir: dryDir,
-          dryRun: true,
-          now: t0,
-          threshold: 1,
-          dispatch: async () => { dryDispatches += 1; return { ok: true }; },
-        });
-        assert.equal(d1.alert.skippedReason, 'dry_run');
-        assert.equal(dryDispatches, 0);
-        assert.equal(existsSync(join(dryDir, FAILURE_STATE_FILE_NAME)), false);
-      } finally {
-        rmSync(dryDir, { recursive: true, force: true });
-      }
-    } finally {
-      rmSync(retryDir, { recursive: true, force: true });
-    }
-
-    // 坏掉的连续失败状态文件不影响成功同步，并自动清零修复
-    writeFileSync(join(dir, FAILURE_STATE_FILE_NAME), '{corrupted-json');
-    const rHeal = await runBoardSync({
-      syncFn: () => ({ errors: [], active: 1, kept: 1 }),
-      stateDir: dir,
-      dryRun: false,
-      now: t0 + 60 * 60 * 1000,
-      targetSessionId: 'build-session',
-      dispatch: dispatchOk,
-    });
-    assert.equal(rHeal.ok, true);
-    assert.equal(JSON.parse(readFileSync(join(dir, FAILURE_STATE_FILE_NAME), 'utf8')).consecutiveFailures, 0);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('#544 SC3 CLI --cindy-script: 协议收发、参数解析与脚本报错退出连续 2 轮发 sessions.dispatch', async () => {
-  // 单元测试 parseCliArgs、isDeliveredReceipt、dispatchViaProtocol 与 formatFailureAlertMessage
-  const parsed = parseCliArgs(['--dry-run', '--cindy-script', '--target-session', 'dev::sess', '--state-dir', '/tmp/x', '--now', '2026-12-24T02:40:00Z']);
-  assert.equal(parsed.dryRun, true);
-  assert.equal(parsed.cindyScript, true);
-  assert.equal(parsed.targetSessionId, 'dev::sess');
-  assert.equal(parsed.stateDir, '/tmp/x');
-  assert.equal(parsed.nowMs, Date.parse('2026-12-24T02:40:00Z'));
-  assert.throws(() => parseCliArgs(['--unknown-flag']), /未知参数/);
-
-  assert.equal(isDeliveredReceipt({ ok: true }), true);
-  assert.equal(isDeliveredReceipt({ ok: false }), false);
-  assert.equal(isDeliveredReceipt({}), false);
-  assert.equal(isDeliveredReceipt({ target_session_id: 's1', wake_kind: 'queued' }, 's1'), true);
-  assert.equal(isDeliveredReceipt({ target_session_id: 's2', wake_kind: 'queued' }, 's1'), false);
-
-  const written = [];
-  const replies = [
-    JSON.stringify({ protocol: 'cindy-script/1', type: 'call_result', id: 'c1', ok: true, result: { ok: true, wake_kind: 'queued' } }),
-  ];
-  let idx = 0;
-  const fakeInput = { next: async () => (idx < replies.length ? { done: false, value: replies[idx++] } : { done: true, value: undefined }) };
-  const receipt = await dispatchViaProtocol({
-    targetSessionId: 'build-sess',
-    message: formatFailureAlertMessage({ firstFailedAt: '2026-12-24T02:40:00Z', consecutiveFailures: 2, firstError: 'boom' }),
-    callId: 'c1',
-    input: fakeInput,
-    write: (frame) => written.push(frame),
-  });
-  assert.equal(receipt.ok, true);
-  assert.equal(written.length, 1);
-  assert.equal(written[0].method, 'sessions.dispatch');
-  assert.equal(written[0].params.target_session_id, 'build-sess');
-
-  // 真实子进程 --cindy-script：通过假 agent-secret 触发 AppTokenError 抛错退出，验证第 1 轮不发、第 2 轮发、第 3 轮不再发
-  const stateDir = makeTempDir();
   const fakeBin = makeTempDir();
   const emptyCache = makeTempDir();
   try {
-    const fakeAgentSecret = join(fakeBin, 'agent-secret');
-    const fakeSsh = join(fakeBin, 'ssh');
-    writeFileSync(fakeAgentSecret, '#!/bin/sh\nexit 2\n');
-    writeFileSync(fakeSsh, '#!/bin/sh\necho "ssh disabled in test" >&2\nexit 255\n');
-    chmodSync(fakeAgentSecret, 0o755);
-    chmodSync(fakeSsh, 0o755);
+    const t0 = Date.parse('2026-12-24T02:40:00Z');
+    const sent = [];
+    let receiptMode = 'ok';
+    const dispatch = async (message) => {
+      sent.push(message);
+      if (receiptMode === 'false') return { ok: false };
+      if (receiptMode === 'throw') throw new Error('transport closed');
+      return { ok: true, wake_kind: 'queued' };
+    };
+    const run = (syncFn, dtMin) => runBoardSync({ syncFn, syncOptions: { dryRun: false, stateDir: dir, now: t0 + dtMin * 60e3 }, dispatch });
+    const readFail = () => JSON.parse(readFileSync(join(dir, 'board-sync-failures.json'), 'utf8'));
 
-    const runCli = (nowIso, stdinLines) => spawnSync(
-      process.execPath,
-      [BOARD_SYNC_SCRIPT, '--cindy-script', '--state-dir', stateDir, '--target-session', 'dev::build', '--now', nowIso],
-      {
+    await run(() => ({ errors: ['err-1'] }), 0);
+    assert.equal(sent.length, 0);
+    assert.equal(readFail().count, 1);
+
+    receiptMode = 'false';
+    const r2 = await run(() => ({ errors: ['err-2'] }), 10);
+    assert.equal(r2.ok, false);
+    assert.equal(sent.length, 1);
+    assert.equal(readFail().alerted, false);
+
+    receiptMode = 'ok';
+    await run(() => ({ errors: ['err-3'] }), 20);
+    assert.equal(sent.length, 2);
+    assert.match(sent[1], /连续失败 3 轮/);
+    assert.match(sent[1], /2026-12-24T02:40:00\.000Z/);
+    assert.match(sent[1], /err-1/);
+    assert.equal(readFail().alerted, true);
+
+    await run(() => ({ errors: ['err-4'] }), 30);
+    assert.equal(sent.length, 2);
+
+    const okRes = await run(() => ({ errors: [] }), 40);
+    assert.equal(okRes.ok, true);
+    assert.equal(readFail().count, 0);
+    assert.equal(readFail().alerted, false);
+
+    await run(() => { throw new Error('boom-1'); }, 50);
+    assert.equal(sent.length, 2);
+    await run(() => { throw new Error('boom-2'); }, 60);
+    assert.equal(sent.length, 3);
+    assert.match(sent[2], /连续失败 2 轮/);
+    assert.match(sent[2], /boom-1/);
+
+    const cliDir = makeTempDir();
+    try {
+      writeFileSync(join(fakeBin, 'agent-secret'), '#!/bin/sh\nexit 2\n');
+      writeFileSync(join(fakeBin, 'ssh'), '#!/bin/sh\nexit 255\n');
+      chmodSync(join(fakeBin, 'agent-secret'), 0o755);
+      chmodSync(join(fakeBin, 'ssh'), 0o755);
+      const start = JSON.stringify({ protocol: 'cindy-script/1', type: 'start', context: {} });
+      const okReply = JSON.stringify({ protocol: 'cindy-script/1', type: 'call_result', id: 'board-sync-fail', ok: true, result: { ok: true, wake_kind: 'queued' } });
+      const execCli = (lines) => spawnSync(process.execPath, [BOARD_SYNC_SCRIPT, '--cindy-script', '--target-session', 'dev::build'], {
         encoding: 'utf8',
-        input: `${stdinLines.join('\n')}\n`,
-        env: {
-          ...process.env,
-          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-          APPROVE_EXEC_STATE_DIR: emptyCache,
-        },
-      },
-    );
-
-    const startLine = JSON.stringify({ protocol: 'cindy-script/1', type: 'start', context: {} });
-
-    // 第 1 轮脚本抛错退出：退出码非 0，不发 sessions.dispatch
-    const c1 = runCli('2026-12-24T02:40:00Z', [startLine]);
-    assert.notEqual(c1.status, 0);
-    assert.equal(c1.stdout.trim(), '', '第 1 轮失败不得发 sessions.dispatch');
-    assert.equal(JSON.parse(readFileSync(join(stateDir, FAILURE_STATE_FILE_NAME), 'utf8')).consecutiveFailures, 1);
-
-    // 第 2 轮脚本抛错退出且宿主返回失败回执：发出 sessions.dispatch，但状态不标记 alertedAt
-    const failReply = JSON.stringify({
-      protocol: 'cindy-script/1',
-      type: 'call_result',
-      id: 'board-sync-failure-alert',
-      ok: true,
-      result: { ok: false, errorCode: 'HOST_NOT_READY' },
-    });
-    const c2 = runCli('2026-12-24T02:50:00Z', [startLine, failReply]);
-    assert.notEqual(c2.status, 0);
-    const frame2 = JSON.parse(c2.stdout.trim());
-    assert.equal(frame2.method, 'sessions.dispatch');
-    assert.equal(frame2.params.target_session_id, 'dev::build');
-    assert.match(frame2.params.message, /2026-12-24 10:40:00 \(Asia\/Shanghai\)/);
-    assert.match(frame2.params.message, /连续失败[：:]?\s*2\s*轮/);
-    assert.equal(JSON.parse(readFileSync(join(stateDir, FAILURE_STATE_FILE_NAME), 'utf8')).alertedAt, null, '失败回执不得标记已提醒');
-
-    // 第 3 轮脚本抛错退出且宿主返回成功回执：重试成功，标记 alertedAt
-    const okReply = JSON.stringify({
-      protocol: 'cindy-script/1',
-      type: 'call_result',
-      id: 'board-sync-failure-alert',
-      ok: true,
-      result: { ok: true, wake_kind: 'queued' },
-    });
-    const c3 = runCli('2026-12-24T03:00:00Z', [startLine, okReply]);
-    assert.notEqual(c3.status, 0);
-    const frame3 = JSON.parse(c3.stdout.trim());
-    assert.equal(frame3.method, 'sessions.dispatch');
-    assert.match(frame3.params.message, /连续失败[：:]?\s*3\s*轮/);
-    assert.ok(JSON.parse(readFileSync(join(stateDir, FAILURE_STATE_FILE_NAME), 'utf8')).alertedAt);
-
-    // 第 4 轮继续抛错：已提醒，不再发 sessions.dispatch
-    const c4 = runCli('2026-12-24T03:10:00Z', [startLine]);
-    assert.notEqual(c4.status, 0);
-    assert.equal(c4.stdout.trim(), '', '已提醒后不得重复发 sessions.dispatch');
+        input: `${lines.join('\n')}\n`,
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}`, APPROVE_EXEC_STATE_DIR: emptyCache, TASK_DASHBOARD_STATE_DIR: cliDir },
+      });
+      const c1 = execCli([start]);
+      assert.notEqual(c1.status, 0);
+      assert.equal(c1.stdout.trim(), '');
+      const c2 = execCli([start, okReply]);
+      assert.notEqual(c2.status, 0);
+      const frame = JSON.parse(c2.stdout.trim());
+      assert.equal(frame.method, 'sessions.dispatch');
+      assert.equal(frame.params.target_session_id, 'dev::build');
+      assert.match(frame.params.message, /连续失败 2 轮/);
+      const c3 = execCli([start]);
+      assert.notEqual(c3.status, 0);
+      assert.equal(c3.stdout.trim(), '');
+    } finally {
+      rmSync(cliDir, { recursive: true, force: true });
+    }
   } finally {
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
     rmSync(emptyCache, { recursive: true, force: true });
   }

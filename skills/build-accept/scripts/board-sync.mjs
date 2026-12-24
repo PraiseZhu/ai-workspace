@@ -14,7 +14,7 @@
 // Status：只往前推（有开着/已合并关联 PR、有批准执行章程、「验收」有 BUILD 结论、子 issue 推进中，或手动设的 In Progress），不降回 Todo。
 // 60 天没动静清单：每周一第一轮（Asia/Shanghai）列出 60 天没动静的总 issue 和独立 issue，同一条 60 天内只列一次。
 // PR 关了没合：写入状态目录 pending.json，交给兜底任务处理。
-// 用法：node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script] [--target-session <id>] [--state-dir <目录>]
+// 用法：node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script] [--target-session <id>]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -25,6 +25,7 @@ import { selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { AppTokenError, INSTALLATION_OWNERS, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghAppEnv, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs';
+import { DEFAULT_BUILD_SESSION_ID, dispatchViaProtocol } from './deploy-drift.mjs';
 import {
   ACCEPTANCE_BY_VERDICT,
   DEFAULT_OWNER,
@@ -51,35 +52,14 @@ export const STALE60_DAYS = 60;
 export const TRIAGE_APP = 'praisetriage';
 
 // 已永久删除的旧仓名单（以后再删仓时手动追加）。
-// 父单落在名单仓里时不再发起读取，直接当作已关闭处理；名单以外的 404 仍按读不全处理，绝不放宽。
+// 父单落在名单仓里时不再发起读取，直接当作已关闭；名单以外的 404 仍按读不全处理。
 export const DELETED_REPOS = Object.freeze([
   'PraiseZhu/project-skills',
   'PraiseZhu/lethe',
   'PraiseZhu/praise-merge',
 ]);
 
-export const FAILURE_STATE_FILE_NAME = 'board-sync-failures.json';
-export const FAILURE_ALERT_THRESHOLD = 2;
-
-function loadLocalValues() {
-  const p = process.env.AI_WORKSPACE_LOCAL_VALUES || join(homedir(), '.config', 'ai-workspace', 'local-values.json');
-  try {
-    const parsed = JSON.parse(readFileSync(p, 'utf8'));
-    if (parsed && typeof parsed === 'object') return parsed;
-  } catch {}
-  return {};
-}
-export const DEFAULT_BUILD_SESSION_ID = String(loadLocalValues().session_ids?.build ?? '').trim();
-
-export function isDeletedRepo(repoOrOwner, repoName = null, deletedRepos = DELETED_REPOS) {
-  const full = repoName == null ? String(repoOrOwner ?? '') : `${repoOrOwner}/${repoName}`;
-  const normalized = full.trim().toLowerCase();
-  if (!normalized) return false;
-  for (const r of deletedRepos) {
-    if (String(r).trim().toLowerCase() === normalized) return true;
-  }
-  return false;
-}
+const FAILURE_FILE = 'board-sync-failures.json';
 
 export const DEFAULT_STATE_DIR = join(
   homedir(),
@@ -1616,423 +1596,120 @@ export function formatCindyResultText(report) {
   }
   return parts.join('；');
 }
-
-export function emptyFailureState() {
-  return {
-    schemaVersion: 1,
-    consecutiveFailures: 0,
-    firstFailedAt: null,
-    lastFailedAt: null,
-    firstError: null,
-    lastError: null,
-    alertedAt: null,
-  };
-}
-
-function isValidFailureState(data) {
-  if (!isPlainObject(data)) return false;
-  if (!Number.isInteger(data.consecutiveFailures) || data.consecutiveFailures < 0) return false;
-  if (data.firstFailedAt !== null && data.firstFailedAt !== undefined && typeof data.firstFailedAt !== 'string') return false;
-  if (data.lastFailedAt !== null && data.lastFailedAt !== undefined && typeof data.lastFailedAt !== 'string') return false;
-  if (data.firstError !== null && data.firstError !== undefined && typeof data.firstError !== 'string') return false;
-  if (data.lastError !== null && data.lastError !== undefined && typeof data.lastError !== 'string') return false;
-  if (data.alertedAt !== null && data.alertedAt !== undefined && typeof data.alertedAt !== 'string') return false;
-  return true;
-}
-
-export function readFailureState(file) {
-  if (!existsSync(file)) return { ok: true, existed: false, data: emptyFailureState() };
+function readFailureState(file) {
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    if (!isValidFailureState(parsed)) {
-      return { ok: false, existed: true, data: emptyFailureState(), error: `连续失败状态文件结构无效 ${file}` };
+    const d = JSON.parse(readFileSync(file, 'utf8'));
+    if (d && typeof d === 'object' && Number.isInteger(d.count) && d.count > 0) {
+      return {
+        count: d.count,
+        startedAt: typeof d.startedAt === 'string' ? d.startedAt : null,
+        firstError: typeof d.firstError === 'string' ? d.firstError : null,
+        alerted: d.alerted === true,
+      };
     }
-    return {
-      ok: true,
-      existed: true,
-      data: {
-        schemaVersion: 1,
-        consecutiveFailures: parsed.consecutiveFailures,
-        firstFailedAt: parsed.firstFailedAt ?? null,
-        lastFailedAt: parsed.lastFailedAt ?? null,
-        firstError: parsed.firstError ?? null,
-        lastError: parsed.lastError ?? null,
-        alertedAt: parsed.alertedAt ?? null,
-      },
-    };
-  } catch (error) {
-    return { ok: false, existed: true, data: emptyFailureState(), error: `读取连续失败状态文件失败 ${file}: ${error.message}` };
-  }
+  } catch {}
+  return { count: 0, startedAt: null, firstError: null, alerted: false };
 }
 
-export function formatLocalTimestamp(isoOrMs, timeZone = DEFAULT_TIME_ZONE) {
-  const date = new Date(isoOrMs);
-  if (!Number.isFinite(date.getTime())) return String(isoOrMs ?? '');
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
-  const get = (type) => parts.find((p) => p.type === type)?.value ?? '00';
-  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')} (${timeZone})`;
-}
+export async function runBoardSync({ syncOptions = {}, syncFn = syncBoard, dispatch = null } = {}) {
+  const dryRun = Boolean(syncOptions.dryRun);
+  const stateDir = syncOptions.stateDir || process.env.TASK_DASHBOARD_STATE_DIR || DEFAULT_STATE_DIR;
+  const nowIso = new Date(syncOptions.now ?? Date.now()).toISOString();
+  const failureFile = join(stateDir, FAILURE_FILE);
 
-export function formatFailureAlertMessage({
-  firstFailedAt,
-  consecutiveFailures,
-  firstError,
-  timeZone = DEFAULT_TIME_ZONE,
-}) {
-  const startedAt = formatLocalTimestamp(firstFailedAt, timeZone);
-  const errLine = String(firstError || '未知错误').replace(/\s+/g, ' ').trim().slice(0, 300);
-  return [
-    `[看板同步失败] 连续失败 ${consecutiveFailures} 轮`,
-    `开始时间：${startedAt}`,
-    `连续失败：${consecutiveFailures} 轮`,
-    `首条错误：${errLine}`,
-  ].join('\n');
-}
-
-export function isDeliveredReceipt(receipt, targetSessionId = '') {
-  if (!isPlainObject(receipt)) return false;
-  if (Object.hasOwn(receipt, 'ok')) return receipt.ok === true;
-  if (targetSessionId && receipt.target_session_id !== targetSessionId) return false;
-  return receipt.wake_kind === 'queued'
-    || receipt.wake_kind === 'resumed'
-    || receipt.wake_kind === 'already-active';
-}
-
-export async function dispatchViaProtocol({ targetSessionId, message, callId, input, write }) {
-  if (!targetSessionId) throw new Error('缺少 BUILD 主会话 ID（targetSessionId）');
-  write({
-    protocol: 'cindy-script/1',
-    type: 'call',
-    id: callId,
-    method: 'sessions.dispatch',
-    params: { target_session_id: targetSessionId, message },
-  });
-  const next = await input.next();
-  if (next.done || !next.value) {
-    throw new Error(`sessions.dispatch(${callId}) 未收到宿主回执`);
-  }
-  let response;
-  try {
-    response = JSON.parse(next.value);
-  } catch (error) {
-    throw new Error(`sessions.dispatch(${callId}) 回执 JSON 解析失败：${error.message}`);
-  }
-  const receipt = response?.result;
-  if (
-    response?.type !== 'call_result'
-    || response?.id !== callId
-    || response?.ok !== true
-    || !isDeliveredReceipt(receipt, targetSessionId)
-  ) {
-    throw new Error(`sessions.dispatch(${callId}) 失败：${JSON.stringify(response)}`);
-  }
-  return receipt;
-}
-
-/**
- * 记录本轮同步成败并在达到连续失败阈值时向 BUILD 发送一次提醒。
- * - 成功一轮后清零计数与已提醒标记；
- * - 连续失败达到阈值且尚未成功提醒时发送一条消息，未拿到送达回执不标记已提醒、下一轮重试；
- * - 提醒或状态文件读写失败绝不影响同步本身的结果。
- */
-export async function recordSyncOutcomeAndAlert({
-  ok,
-  firstError = null,
-  stateDir = process.env.TASK_DASHBOARD_STATE_DIR || DEFAULT_STATE_DIR,
-  dryRun = false,
-  now = Date.now(),
-  timeZone = DEFAULT_TIME_ZONE,
-  threshold = FAILURE_ALERT_THRESHOLD,
-  targetSessionId = '',
-  dispatch = null,
-} = {}) {
-  const failureFile = join(stateDir, FAILURE_STATE_FILE_NAME);
-  if (dryRun) {
-    return {
-      state: null,
-      alert: { attempted: false, sent: false, skippedReason: 'dry_run', error: null, message: null },
-    };
-  }
-
-  const read = readFailureState(failureFile);
-  const prev = read.data;
-  const nowIso = new Date(now).toISOString();
-
-  if (ok) {
-    const clean = emptyFailureState();
-    const needsResetWrite = read.existed && (
-      !read.ok
-      || prev.consecutiveFailures !== 0
-      || prev.firstFailedAt !== null
-      || prev.lastFailedAt !== null
-      || prev.firstError !== null
-      || prev.lastError !== null
-      || prev.alertedAt !== null
-    );
-    let writeError = null;
-    if (needsResetWrite) {
-      try {
-        writeJsonAtomic(failureFile, clean);
-      } catch (error) {
-        writeError = error?.message || String(error);
-      }
-    }
-    return {
-      state: clean,
-      alert: { attempted: false, sent: false, skippedReason: 'ok', error: writeError, message: null },
-    };
-  }
-
-  const normalizedError = String(firstError || '看板同步失败').replace(/\s+/g, ' ').trim().slice(0, 300);
-  const prevCount = prev.consecutiveFailures > 0 ? prev.consecutiveFailures : 0;
-  const nextState = {
-    schemaVersion: 1,
-    consecutiveFailures: prevCount + 1,
-    firstFailedAt: prevCount > 0 && prev.firstFailedAt ? prev.firstFailedAt : nowIso,
-    lastFailedAt: nowIso,
-    firstError: prevCount > 0 && prev.firstError ? prev.firstError : normalizedError,
-    lastError: normalizedError,
-    alertedAt: prevCount > 0 ? (prev.alertedAt ?? null) : null,
-  };
-
-  let stateWriteError = null;
-  try {
-    writeJsonAtomic(failureFile, nextState);
-  } catch (error) {
-    stateWriteError = error?.message || String(error);
-  }
-
-  if (nextState.consecutiveFailures < threshold) {
-    return {
-      state: nextState,
-      alert: { attempted: false, sent: false, skippedReason: 'below_threshold', error: stateWriteError, message: null },
-    };
-  }
-  if (nextState.alertedAt) {
-    return {
-      state: nextState,
-      alert: { attempted: false, sent: false, skippedReason: 'already_alerted', error: stateWriteError, message: null },
-    };
-  }
-
-  const message = formatFailureAlertMessage({
-    firstFailedAt: nextState.firstFailedAt,
-    consecutiveFailures: nextState.consecutiveFailures,
-    firstError: nextState.firstError,
-    timeZone,
-  });
-
-  if (typeof dispatch !== 'function') {
-    return {
-      state: nextState,
-      alert: {
-        attempted: false,
-        sent: false,
-        skippedReason: 'no_dispatch',
-        error: stateWriteError || '未提供 dispatch 通道',
-        message,
-      },
-    };
-  }
-
-  try {
-    const receipt = await dispatch(message, 'board-sync-failure-alert');
-    if (!isDeliveredReceipt(receipt, targetSessionId)) {
-      throw new Error(`未拿到有效送达回执：${JSON.stringify(receipt)}`);
-    }
-    nextState.alertedAt = nowIso;
-    try {
-      writeJsonAtomic(failureFile, nextState);
-    } catch (error) {
-      stateWriteError = error?.message || String(error);
-    }
-    return {
-      state: nextState,
-      alert: { attempted: true, sent: true, skippedReason: null, error: stateWriteError, message },
-    };
-  } catch (error) {
-    return {
-      state: nextState,
-      alert: {
-        attempted: true,
-        sent: false,
-        skippedReason: null,
-        error: error?.message || String(error),
-        message,
-      },
-    };
-  }
-}
-
-export async function runBoardSync({
-  syncOptions = {},
-  syncFn = syncBoard,
-  stateDir = syncOptions.stateDir || process.env.TASK_DASHBOARD_STATE_DIR || DEFAULT_STATE_DIR,
-  dryRun = Boolean(syncOptions.dryRun),
-  now = syncOptions.now ?? Date.now(),
-  timeZone = syncOptions.timeZone || DEFAULT_TIME_ZONE,
-  failureThreshold = FAILURE_ALERT_THRESHOLD,
-  targetSessionId = process.env.BUILD_ACCEPT_TARGET_SESSION_ID || DEFAULT_BUILD_SESSION_ID,
-  dispatch = null,
-} = {}) {
   let report = null;
-  let thrownError = null;
+  let error = null;
   try {
-    report = await syncFn({ ...syncOptions, dryRun, stateDir, now, timeZone });
-  } catch (error) {
-    thrownError = error;
+    report = await syncFn({ ...syncOptions, dryRun, stateDir });
+  } catch (e) {
+    error = e;
   }
 
-  const ok = !thrownError && Array.isArray(report?.errors) && report.errors.length === 0;
-  const firstError = thrownError
-    ? (thrownError?.message || String(thrownError))
-    : (report?.errors?.[0] ?? null);
-
-  const outcome = await recordSyncOutcomeAndAlert({
-    ok,
-    firstError,
-    stateDir,
-    dryRun,
-    now,
-    timeZone,
-    threshold: failureThreshold,
-    targetSessionId,
-    dispatch,
-  });
-
-  return {
-    ok,
-    threw: Boolean(thrownError),
-    error: thrownError,
-    report,
-    failureState: outcome.state,
-    alert: outcome.alert,
-  };
-}
-
-export function parseCliArgs(argv) {
-  const opts = {
-    dryRun: false,
-    cindyScript: false,
-    stateDir: process.env.TASK_DASHBOARD_STATE_DIR || DEFAULT_STATE_DIR,
-    targetSessionId: String(process.env.BUILD_ACCEPT_TARGET_SESSION_ID ?? '').trim(),
-    nowMs: undefined,
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    const nextVal = () => {
-      if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) {
-        throw new Error(`参数 ${arg} 缺少取值`);
+  const ok = !error && Array.isArray(report?.errors) && report.errors.length === 0;
+  if (!dryRun) {
+    try {
+      if (ok) {
+        if (existsSync(failureFile)) {
+          writeJsonAtomic(failureFile, { count: 0, startedAt: null, firstError: null, alerted: false });
+        }
+      } else {
+        const prev = readFailureState(failureFile);
+        const errText = String(error?.message || report?.errors?.[0] || '看板同步失败').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const next = {
+          count: prev.count + 1,
+          startedAt: prev.count > 0 && prev.startedAt ? prev.startedAt : nowIso,
+          firstError: prev.count > 0 && prev.firstError ? prev.firstError : errText,
+          alerted: prev.count > 0 ? prev.alerted : false,
+        };
+        writeJsonAtomic(failureFile, next);
+        if (next.count >= 2 && !next.alerted && typeof dispatch === 'function') {
+          const msg = `看板同步连续失败 ${next.count} 轮\n开始时间：${next.startedAt}\n首条错误：${next.firstError}`;
+          try {
+            const receipt = await dispatch(msg, 'board-sync-fail');
+            if (receipt && typeof receipt === 'object' && receipt.ok !== false && (receipt.ok === true || receipt.wake_kind)) {
+              next.alerted = true;
+              writeJsonAtomic(failureFile, next);
+            }
+          } catch (e) {
+            console.error(`连续失败提醒未送达：${e?.message || e}`);
+          }
+        }
       }
-      return argv[++i];
-    };
-    if (arg === '--dry-run') {
-      opts.dryRun = true;
-    } else if (arg === '--cindy-script') {
-      opts.cindyScript = true;
-    } else if (arg === '--state-dir') {
-      opts.stateDir = nextVal();
-    } else if (arg === '--target-session') {
-      opts.targetSessionId = nextVal().trim();
-    } else if (arg === '--now') {
-      const raw = nextVal();
-      const ms = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
-      if (!Number.isFinite(ms)) throw new Error(`--now 不是合法时间：${raw}`);
-      opts.nowMs = ms;
-    } else {
-      throw new Error(`未知参数：${arg}`);
+    } catch (e) {
+      console.error(`记录失败状态出错：${e?.message || e}`);
     }
   }
-  return opts;
+  return { ok, report, error };
 }
 
 if (isMain(import.meta.url)) {
   try {
-    const opts = parseCliArgs(process.argv.slice(2));
-    const mode = resolveBoardWriteMode({ dryRun: opts.dryRun, stateDir: opts.stateDir });
+    const mode = resolveBoardWriteMode({ dryRun: process.argv.includes('--dry-run') });
+    const cindyScript = process.argv.includes('--cindy-script');
+    const targetIdx = process.argv.indexOf('--target-session');
+    const cliTarget = targetIdx !== -1 ? String(process.argv[targetIdx + 1] ?? '').trim() : '';
     // Say it up front, so the note is visible even if the run fails later (e.g. an expired gh login).
     if (mode.readOnlyReason) console.error(mode.readOnlyReason);
-    if (opts.cindyScript) {
+    if (cindyScript) {
       const lines = createInterface({ input: process.stdin });
       const input = lines[Symbol.asyncIterator]();
       const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
       try {
         const first = await input.next();
         const start = JSON.parse(first.value || '{}');
-        if (start?.type !== 'start') {
-          throw new Error('缺少 cindy-script/1 start 帧');
-        }
-        const targetSessionId = opts.targetSessionId
+        if (start?.type !== 'start') throw new Error('缺少 cindy-script/1 start 帧');
+        const targetSessionId = cliTarget
+          || String(process.env.BUILD_ACCEPT_TARGET_SESSION_ID ?? '').trim()
           || String(start?.context?.targetSessionId ?? '').trim()
           || DEFAULT_BUILD_SESSION_ID;
-        const result = await runBoardSync({
-          syncOptions: {
-            dryRun: mode.dryRun,
-            stateDir: opts.stateDir,
-            ...(opts.nowMs !== undefined ? { now: opts.nowMs } : {}),
-          },
-          stateDir: opts.stateDir,
-          dryRun: mode.dryRun,
-          now: opts.nowMs ?? Date.now(),
-          targetSessionId,
-          dispatch: (message, callId) => dispatchViaProtocol({
-            targetSessionId,
-            message,
-            callId,
-            input,
-            write,
-          }),
+        const { ok, report, error } = await runBoardSync({
+          syncOptions: { dryRun: mode.dryRun },
+          dispatch: (message, callId) => dispatchViaProtocol({ targetSessionId, message, callId, input, write }),
         });
-        if (result.report) {
-          if (mode.readOnlyReason) result.report.readOnlyReason = mode.readOnlyReason;
-          console.error(JSON.stringify(result.report, null, 2));
-        } else if (result.error) {
-          console.error(result.error?.stack || result.error?.message || String(result.error));
+        if (report) {
+          if (mode.readOnlyReason) report.readOnlyReason = mode.readOnlyReason;
+          console.error(JSON.stringify(report, null, 2));
+        } else if (error) {
+          console.error(error?.stack || error?.message || String(error));
         }
-        if (result.alert?.sent) {
-          console.error(`已向 BUILD 发送连续失败提醒（第 ${result.failureState?.consecutiveFailures ?? '?'} 轮）`);
-        } else if (result.alert?.error) {
-          console.error(`连续失败提醒未送达：${result.alert.error}`);
-        }
-        if (!result.ok) {
+        if (!ok) {
           process.exitCode = 1;
         } else {
-          const resultText = (mode.readOnlyReason ? `${mode.readOnlyReason}；` : '') + formatCindyResultText(result.report);
+          const resultText = (mode.readOnlyReason ? `${mode.readOnlyReason}；` : '') + formatCindyResultText(report);
           write({ protocol: 'cindy-script/1', type: 'complete', resultText });
         }
       } finally {
         lines.close();
       }
     } else {
-      const targetSessionId = opts.targetSessionId || DEFAULT_BUILD_SESSION_ID;
-      const result = await runBoardSync({
-        syncOptions: {
-          dryRun: mode.dryRun,
-          stateDir: opts.stateDir,
-          ...(opts.nowMs !== undefined ? { now: opts.nowMs } : {}),
-        },
-        stateDir: opts.stateDir,
-        dryRun: mode.dryRun,
-        now: opts.nowMs ?? Date.now(),
-        targetSessionId,
-        dispatch: null,
-      });
-      if (result.report) {
-        if (mode.readOnlyReason) result.report.readOnlyReason = mode.readOnlyReason;
-        console.log(JSON.stringify(result.report, null, 2));
-      } else if (result.error) {
-        console.error(result.error?.stack || result.error?.message || String(result.error));
+      const { ok, report, error } = await runBoardSync({ syncOptions: { dryRun: mode.dryRun } });
+      if (report) {
+        if (mode.readOnlyReason) report.readOnlyReason = mode.readOnlyReason;
+        console.log(JSON.stringify(report, null, 2));
+      } else if (error) {
+        console.error(error?.stack || error?.message || String(error));
       }
-      if (!result.ok) process.exitCode = 1;
+      if (!ok) process.exitCode = 1;
     }
   } catch (error) {
     console.error(error?.stack || error?.message || String(error));
