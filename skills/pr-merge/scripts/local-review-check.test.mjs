@@ -1124,6 +1124,8 @@ test('#523 复审回归：点名例外按角色隔离、旧异步批次不抢占
       },
     },
     mutate: `UPDATE orca_workers SET created_at=100 WHERE id='r';
+      UPDATE messages SET created_at=90 WHERE tool_use_id='tu-batch' AND role='tool_use';
+      UPDATE messages SET created_at=91 WHERE tool_use_id='tu-batch' AND role='tool_result';
       INSERT INTO messages VALUES ('lead','tool_use','${JSON.stringify({ toolName: 'mcp__cindy_orca__create_worker', input: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '当前批合规' } })}',NULL,50,NULL,'tu-cur');
       INSERT INTO messages VALUES ('lead','tool_result','{"type":"tool_result_compacted","version":1}',NULL,51,NULL,'tu-cur');
       INSERT INTO messages VALUES ('lead','tool_result','${JSON.stringify({ ok: true, creation_batches: [{ batch_id: 'other-done', status: 'completed', results: [{ worker_id: 'someone-else', worker_session_id: 'se', label: 'rev-42', status: 'created' }] }] })}',NULL,101,NULL,'tu-lw2');`,
