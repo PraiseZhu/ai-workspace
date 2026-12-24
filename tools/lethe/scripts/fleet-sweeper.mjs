@@ -29,6 +29,7 @@ import { DEFAULT_RECOVERY_MAX_BYTES } from './cleanup-recovery.mjs';
 import { runCloudTmpReclaim } from './cloud-tmp-reclaim.mjs';
 import { canArchiveWorktreeSessions, evaluateSafetyGates, resolveMergedPrByHead } from './lib/branch-equivalence.mjs';
 import { collectInventory, executePlan } from './lethe-agent.mjs';
+import { runLocalSnapshotTrim } from './lib/local-snapshots.mjs';
 import { toSweeperPath } from './lib/sweeper-path.mjs';
 import { companyGitHost, resolveDeviceIds } from './lib/local-values.mjs';
 import { describeFinding, runScheduleHealthGuard } from './schedule-health-guard.mjs';
@@ -1189,7 +1190,9 @@ export function renderPendingBriefingMd(briefing = {}, report = {}) {
 
   const actionItems = [];
   if (errors.length || failed > 0) actionItems.push('排查巡检或清理失败项');
-  if (alerts.length) actionItems.push('关注磁盘余量或恢复区超限');
+  const isBackupAlert = (alert) => alert.includes('Time Machine');
+  if (alerts.some((alert) => !isBackupAlert(alert))) actionItems.push('关注磁盘余量或恢复区超限');
+  if (alerts.some(isBackupAlert)) actionItems.push('检查 Time Machine 备份与本机快照');
   if (p0GuardAlerts.length) actionItems.push('检查连续失败定时或失控会话');
   if (digestAlerts.length) actionItems.push('按需优化 P1/P2 定时配置');
   if (staleCloudTotal > 0) actionItems.push('按需手动清理云端空闲 ≥7 天用户会话');
@@ -1304,6 +1307,14 @@ export async function runFleetSweeper({
       const key = String(reason || '其他');
       bag[key] = (bag[key] || 0) + 1;
     };
+
+    // Phase 0: 中枢本机 Time Machine 快照瘦身。放在采集前，后面的剩余空间和低磁盘告警按清理后的数算。
+    const selfDev = targets.find((dev) => dev.id === selfId);
+    const trimFn = adapters.trimLocalSnapshots || (process.platform === 'darwin' ? runLocalSnapshotTrim : null);
+    const localSnapshots = selfDev?.localSnapshots?.enabled && trimFn
+      ? await trimFn({ deviceId: selfDev.id, config: selfDev.localSnapshots, write: mode === 'tick', run: runAsync, nowMs })
+      : null;
+    if (localSnapshots) alerts.push(...localSnapshots.alerts);
 
     // Phase 1: 并发采集全设备只读快照
     const collected = await Promise.all(
@@ -1682,6 +1693,7 @@ export async function runFleetSweeper({
       cloud: cloudReport,
       staleCloudUserSessions,
       cindyWatch,
+      ...(localSnapshots ? { localSnapshots } : {}),
       // 只因会话没归档才删不掉的工作树对应的会话名单；供巡检诊断。每小时的 archive-list 自行发现归档候选。
       sessionsToArchive,
       observedSessionArchives,
@@ -1720,6 +1732,7 @@ export async function runFleetSweeper({
         archivedSessionReclaimed: totalArchivedSession.reclaimed,
         archivedSessionRecoverySaved: totalArchivedSession.recoverySaved,
         failed: totalFailed,
+        ...(localSnapshots ? { localSnapshotsDeleted: localSnapshots.deleted } : {}),
         alerts: alerts.length,
         online: onlineDevices,
         offline: offlineDevices.map((o) => o.id),

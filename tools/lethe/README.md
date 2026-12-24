@@ -259,6 +259,16 @@ npm install && npm test
      - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`）；2) 经 `cindy_helper`（`list_tools`/`call_tool`）或直接工具逐批调 `archive_sessions`，严格使用参数名 `session_ids`（严禁 `targets`），本机批次传 `{ session_ids, only_if_safe: true }`、远端批次仅传 `{ session_ids }`（严禁传 `only_if_safe`），忽略 `NOT_FOUND`/已归档/`skipped`，整批失败时在同设备内对半拆一次重试（仅本机批次保留 `only_if_safe: true`）；3) 经 `cindy_scheduler`（或直接工具）在全成功时调 `schedule_silence_current_run`，重试后仍失败则仅汇报失败设备（1–2 句超简中文、总计 ≤ 180 字，写明失败设备名/失败数量/报错前 120 字，不提已成功设备或 `NOT_FOUND`/`skipped` 条目），并以空对象 `{}` 或 ≤ 80 字单句摘要调 `schedule_notify_current_run`（不重复长正文）。
    - 契约回归与真机实测评测见 `test/deepseek-contract.eval.mjs`（离线 `--mock` 跑 6 题机械校验，实测 `--live` 通过 `LETHE_EVAL_API_URL` / `LETHE_EVAL_API_KEY` 验证 DeepSeek 6/6 全过）。
 
+### 本机 Time Machine 快照瘦身（2026-12-24）
+
+macOS 每次自动备份前都会在本机留一份快照，默认保留约 24 小时。机器上每天大量写入又删除时，被删的文件会一直占着空间。`scripts/lib/local-snapshots.mjs` 在每轮 `tick` 采集剩余空间之前先瘦身，只在配置了 `localSnapshots.enabled` 的中枢本机上跑（目前只有 `m4-pro`）。
+
+- **留什么：** 基准快照（最近一次成功备份所用的那份，Time Machine 靠它算增量）和比它更新的。平时是 1 份，备份进行中是 2 份。有多块备份盘时，以最早的基准为界。
+- **什么时候一份都不删：** 备份盘没挂载、任一备份盘读不到基准、基准之后没有完成的备份、系统命令没有正常返回。
+- **不碰备份盘：** 只调 `tmutil deletelocalsnapshots <时间>`，备份盘上的历史备份由 Time Machine 自己管理。
+- **备份链路告警：** 超过 `backupStaleHours`（默认 4 小时）没有完成备份，或系统磁盘服务 `storagekitd` 的线程用到上限的 80% 时告警。线程用满后备份会一直停在准备阶段，`diskutil` 也不返回；执行 `sudo killall -9 storagekitd` 后系统会自动拉起它。这一步要管理员密码，脚本只提醒不代做。
+- **关掉：** 把 `config/fleet-sweeper.config.json` 里 `m4-pro` 的 `localSnapshots.enabled` 改成 `false`。
+
 ### 深度版（2026-11-29，#17）
 
 判断更准，删除范围不变（8 道硬门和保留红线照旧）：
