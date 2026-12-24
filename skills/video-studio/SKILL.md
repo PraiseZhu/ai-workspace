@@ -99,7 +99,7 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 ## 主控给 BUILD 发消息
 
-执行层的逐镜判读、验片争议、答卷有效性、分段验收直接找独立验收主控。主控不得下单、出图或收片。发 BUILD 只用以下入口，在工作台仓根运行。仅限改范围签字（video-scope，同批合成一份）、成片终验（video-final）和事故（video-incident）。改范围正文附 approvals/requests/ 下的 JSON 路径和 64 位十六进制指纹，终验附 acceptance/requests/ 下的 JSON 路径。仅发送成功返回的 message，退出码 2 不发。演练不用判读，不改登记。
+执行层的逐镜判读、验片争议、答卷有效性、分段验收直接找独立验收主控。主控不得下单、出图或收片。单个镜头、单只手这类画面判断由主控自己收口，不报 BUILD：与旁读不一致时先放大重核一次；仍不一致就走 `video-qc-b` 路由另请一位没看过该图的独立验片员复看（与制作错开型号与运行框架，仅单型号可用时用全新会话并在裁定里写明；制作会话不参与、复看者不得看到前两份结论），只问看得见的事实（如哪件东西在前、边缘是否断开），不问结论；事实支持旁读的不能推翻，不用「三份取两份一致」；仍说不清的按正常大小看，看不出问题记观察、看得出改图，结论写进裁定文件（详见 [docs/reconcile.md](docs/reconcile.md#主控单镜画面收口办法与退回主控)）。仅明确写明「复看后仍说不清，且影响范围或名额」时留给 BUILD，其余单镜画面判断发到 BUILD 会自动退回主控。发 BUILD 只用以下入口，在工作台仓根运行。仅限改范围签字（video-scope，同批合成一份）、成片终验（video-final）和事故（video-incident）。改范围正文附 approvals/requests/ 下的 JSON 路径和 64 位十六进制指纹，终验附 acceptance/requests/ 下的 JSON 路径。仅发送成功返回的 message，退出码 2 不发。演练不用判读，不改登记。
 
 ```sh
 node skills/approve-exec/scripts/to-build.mjs --mode video --kind video-scope --ref "$FILM_CODE" --lead "$LEAD" --batch "$BATCH" --topic "$TOPIC" --body "$BODY"

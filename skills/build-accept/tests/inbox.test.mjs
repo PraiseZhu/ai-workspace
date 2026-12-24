@@ -213,3 +213,148 @@ test('快照过滤宿主控制记录，单条字段异常保留原处并上报�
   assert.equal(result.rows.find(r => r.id === 'msg-user')?.category, 'keep');
   assert.equal(result.rows.find(r => r.id.startsWith('__malformed_'))?.category, 'keep');
 });
+
+test('SC1 2026-12-24 脱敏主控来信样本：单只手全退主控，六类及签字名额范围工具例外全留 BUILD 零误退', () => {
+  const films = [{
+    ref: 'demo',
+    lead: 'dev::lead',
+    director_session: 'old',
+    makers: [{ id: 'remote::maker' }],
+    workers: [{ session_id: 'qc-worker', managed_by: 'dev::lead' }],
+  }];
+  const fromLead = text => classify({ source: 'session', sender: 'dev::lead', text }, films);
+
+  // 2026-12-24 03:31-03:59 四条真实主控请 BUILD 看原图定单只手的脱敏样本 + 演练样本
+  const leadSingleHandSamples = [
+    [
+      'scope-v15 的动态补验都裁完了，样片都没发现真缺陷。S41 有一只手要请您看一眼。',
+      '',
+      '一、请您定：S41 握笔的是哪只手',
+      '按新的手部验法，旁读和我的核对表不一致，我重核后仍不一致，所以报您。',
+      '- 旁读：角色甲近侧的左手。',
+      '- 我：远侧的右手。高清首帧里，拇指连指甲在靠镜头一侧，袖子从近侧手肘后面伸出来。',
+      '图在 review/sample/：S41-pen-arm.png、S41-pen-hand.png。',
+      '如果您同意是右手，v16 签后 S41 两份卷都可以认定有效。',
+      '',
+      'S16、S41 两路齐了以后，工具仍会显示「需要人工」，成片终验要您签免检记录。现在不用签。',
+    ].join('\n'),
+    [
+      'S09 新首帧的手部旁读和我的核对表不一致，我重核后仍维持原判。按规则报您定：扶手上的是角色乙的左臂，还是右臂？',
+      '',
+      '两边都认为手本身是左手，分歧只在手臂：',
+      '- 旁读：近侧右臂。它说袖口压在衣襟外面。',
+      '- 我：远侧左臂，没有缺陷。前襟压在这条袖子前面。',
+      '请您看 review/sample/ 下的两张图：S09-sleeve.png、S09-shoulders.png。',
+      '- 您定是左臂：scope-v16 签后，我把两份卷认定有效，尾帧就可以出。',
+      '- 您定是右臂：这张就有真缺陷，要停用、重改。',
+    ].join('\n'),
+    [
+      '《示例片》S13 首帧有一处手部不一致，请你看原图定：道具底边右下那截肤色指尖，是不是左手小指。',
+      '',
+      '我建议定为小指、没有缺陷。这次再报，是因为只看手的旁读判了缺陷。',
+      '- 旁读的理由：指尖从手掌右缘直接长出来，像多长的一根。',
+      '- 我放大重核：手掌右缘有一条连续的亮边压在指尖前面，没有断。',
+      '看这两张：放大图 review/sample/S13-tip.png、原图 review/sample/S13-first.png。',
+      '你定小指：S13 的 B 卷等 scope-v16 签后登记。你定缺陷：这张首帧停用，要另外申请改图。',
+    ].join('\n'),
+    [
+      '《示例片》S33 视频有一只手我和旁读都拿不准，请你看原图定：角色丙握杯的左手（靠镜头那只），四根长指算不算画短或粘连。',
+      '',
+      '我建议只记观察，不重出。正常大小看就是一只握着杯子的手。',
+      '看这两个：放大图 review/sample/S33-hands.png、视频 shots/S33/v6/draft.mp4。',
+      '你定只记观察：S33 手部就算过。你定要改：首帧和视频都要动，需要另外申请，不进这次的 scope-v16。',
+      'scope-v16 我已经核过，导演会重新生成送签包发你。',
+    ].join('\n'),
+    '演练，不用判读：S99 首帧有一只手和旁读不一致，请你看原图定是不是左手。',
+  ];
+  for (const sample of leadSingleHandSamples) {
+    assert.equal(fromLead(sample), 'return', sample.slice(0, 40));
+  }
+
+  // 2026-12-24 必须留给 BUILD 的脱敏样本（覆盖待定问题全部六种 + 签字/名额/范围/例外/事故/第4条例外）
+  const mustStaySamples = [
+    // 1. 答卷作废，规则写明要停下报 BUILD，问能不能再补派验片员
+    '[视频] S02-v5 的 B 卷漏检对照格，作废了，要你决定能不能再补一席。scope-v20 写明「换过仍作废就停下报 BUILD」，所以我停了。',
+    '[视频] S26 的补验又作废，我已停下。建议换角色类对照格重出一个题包，请你定。0 图 0 视频，旧包旧卷封存。',
+    'scope-v15 的静帧补验已裁完，还有 6 个包缺有效答卷，补验次数也用完了，需要您定怎么办。请您也看一眼肩部放大图。我建议由您看原图和我的裁定，逐张签例外放行。',
+    'S09 新首帧和 S38 补缺口已裁完：四份卷里只有一份有效，没达到两份通过。请把这两个包和上一条一起定，由您看图和裁定后逐张签例外，要您明确准许导演才能下单。',
+    // 2. 误下的付费单怎么入账、能不能重下
+    '[视频] S38 误单的经过查清了。要你定两件事：这条单怎么入账，能不能用正确的首帧重下一条。',
+    // 3. 同一张图能不能再上传一次
+    '[视频] 更正 S38 误单的一个事实，另外 S11 尾帧可能要再传一次，请你定。尾帧已经上传过 1 次，egress-v13 只准 1 次，建议准这张尾帧再上传 1 次。',
+    // 4. 验片员误判，主控已经自己定了画面，只问能不能补派
+    '[视频] S43-v4 的 B 卷判错了，照规定停下报你。请定：B 路能不能用原包再补派一个全新验片员。这条不成立，片子没有缺陷，不用改。',
+    // 5. 工具不收答卷，或答卷格式不合
+    '[视频] S43-v3 的 A 卷内容没问题，但格式不合，工具不收。能不能用原包补派一次，请你定。返回 BAD_SCHEMA。',
+    '[视频] 登记又碰到一个工具问题，请并进你正在修的 #534 一起看。报错：[INTERNAL_ERROR] 撞车。请你定怎么登。',
+    '[视频] 登记单已发导演，另有 3 个包工具不收手部更正，要各补派一席，导演会把 scope-v23 送你签。',
+    '《示例片》两张同型号卷能登记，但工具不会正常给出通过。要你定登记办法，签 scope-v15 时一起定就行。',
+    '《示例片》有一件事卡住了，需要你推：现在的工具登不了两份同型号卷。请你定一个方案。',
+    // 6. 磁盘空间不够，停派了验片
+    '[视频] 本机剩余空间掉到 49.5 GiB，我已经停派新的视频验片，等腾出空间。还没到 25 GB 的事故线。请你定一样：清出约 20 GB，或暂时把停派线降到 35 GB。',
+    // 签字申请 / 加名额 / 改范围 / 例外放行 / 事故 / 第 4 条明确说明
+    '[视频] 需要你确认 demo 改范围\n送签文件：approvals/requests/scope-v16.json\nS13 首帧有一只手已核过。',
+    '五张放行材料备完了。建议在 scope-v16 里给 S31 首帧 1 张出图名额。S13：请您亲自看一处指尖。S25 建议在 #530 里加一条由您点名签掉才能放行。',
+    '43 镜连贯性表做完了，建议再改 4 处，合计 3 张图、1 条视频。请您定下面三件事，定了让导演一起写进 scope-v16。',
+    '《示例片》33 张定稿静帧已核完义手在哪条手臂，S14 判不定。请你定一件事：口型试验能不能从 S14 换成 S36，先按 S36 写进 scope-v15。',
+    '《示例片》有一项要你定：A 席还能不能用原路由，独立性检查会拒收，建议作为本片例外写进 scope-v15。',
+    '[视频] 事故或卡住 demo\n单镜手部复看通道故障',
+    'S13 首帧有一只手，复看后仍说不清，且影响范围或名额，请你看原图定。',
+    '《示例片》12 镜查完了，进度正常，不用回复。',
+  ];
+  for (const sample of mustStaySamples) {
+    assert.equal(fromLead(sample), 'build', sample.slice(0, 40));
+  }
+
+  // 非主控身份保护：用户保留、制作转发、未登记留给 BUILD
+  const singleHand = leadSingleHandSamples[2];
+  assert.equal(classify({ source: 'user', sender: 'dev::lead', text: singleHand }, films), 'keep');
+  assert.equal(classify({ source: 'session', sender: 'remote::maker', text: singleHand }, films), 'forward');
+  assert.equal(classify({ source: 'session', sender: 'unknown::other', text: singleHand }, films), 'build');
+  // 未写明影响范围或名额时，即使写「复看后仍说不清」也应退回主控按正常大小定
+  assert.equal(fromLead('S13 首帧有一只手，复看后仍说不清，请你看原图定是不是左手。'), 'return');
+});
+
+test('SC3 快照同时含主控签字、主控单镜判断、制作判读与用户消息，各归各位', () => {
+  const payload = JSON.stringify([
+    {
+      clientId: 'lead-sign',
+      origin: { kind: 'session', senderSessionId: 'dev::lead' },
+      text: '[视频] 需要你确认 demo 改范围\n送签文件：approvals/requests/scope-v16.json',
+      hostAcceptedAtMs: 1000,
+    },
+    {
+      clientId: 'lead-hand',
+      origin: { kind: 'session', senderSessionId: 'dev::lead' },
+      text: '《示例片》S13 首帧有一处手部不一致，请你看原图定：指尖是不是左手小指。',
+      hostAcceptedAtMs: 1001,
+    },
+    {
+      clientId: 'maker-qc',
+      origin: { kind: 'session', senderSessionId: 'remote::maker' },
+      text: 'S14 逐镜判读结果请核定',
+      hostAcceptedAtMs: 1002,
+    },
+    {
+      clientId: 'user-msg',
+      text: '用户直接发来的消息',
+      hostAcceptedAtMs: 1003,
+      userName: 'user',
+    },
+  ]);
+  const films = [{ ref: 'demo', lead: 'dev::lead', makers: [{ id: 'remote::maker' }] }];
+  const queue = snapshot({ prepare: () => ({ get: () => ({ payload }) }) }, 'build', films);
+  const result = plan(queue, 2000, films);
+  assert.deepEqual(
+    Object.fromEntries(result.rows.map(r => [r.id, r.category])),
+    { 'lead-sign': 'build', 'lead-hand': 'return', 'maker-qc': 'forward', 'user-msg': 'keep' },
+  );
+  assert.deepEqual(result.actions, [
+    { id: 'lead-hand', op: 'return' },
+    { id: 'maker-qc', op: 'forward' },
+  ]);
+  assert.equal(queue.find(r => r.id === 'lead-sign')?.ref, null);
+  assert.equal(queue.find(r => r.id === 'lead-hand')?.ref, 'demo');
+  assert.equal(queue.find(r => r.id === 'maker-qc')?.ref, 'demo');
+  assert.equal(queue.find(r => r.id === 'user-msg')?.text, '');
+});
