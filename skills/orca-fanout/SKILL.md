@@ -198,6 +198,8 @@ worktree 的分配与回收不再靠自觉，走本目录两个脚本：
 
 **前提**：codex worker **不保证**注入 `~/.claude/rules/` 的全局规则。凡硬约束必须**内联展开**，不能只写规则文件名。
 
+在开工消息前三行之后，把 `~/AI-Agent/Claude/capabilities/source/skills/claude-active/approve-exec/scripts/lib/build-dispatch-footer.mjs` 导出的 `AGY_RULE_HINT` 原文放入 `initial_task`（已有则不重复）。派工时展开，勿只发变量名。
+
 | 必含项 | 说明 |
 |---|---|
 | 本组任务子集 | 只给这一组的，不给全量 |

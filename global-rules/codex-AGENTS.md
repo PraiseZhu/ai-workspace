@@ -60,7 +60,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 # Global Rules（Claude、Codex、Pi、Antigravity 共用）
 
-所有 agent 共用入口。Claude 自动加载本文件与 `claude/rules/*.md`；Codex 经 `sync/build-codex-agents.mjs` 生成 `global-rules/codex-AGENTS.md`；Pi/Antigravity 只写差异。专题走指针；Claude 工具名在其他宿主按同名能力执行。
+网页交互默认 Ego Lite。读 `~/.claude/CLAUDE.md` 链接目标旁的 `ego.md` 或 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/ego.md`，运行 `ego-browser skill`。不可用就报告，不换浏览器。专用 API、指定浏览器、跨浏览器测试除外。
 
 ## 做这些事之前先读
 
