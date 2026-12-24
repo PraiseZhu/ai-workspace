@@ -190,7 +190,7 @@ export function scan(clientFor, {
           let counted = false;
           try {
             const comments = readComments(gh, `repos/${repo}/issues/${issue.number}/comments`);
-            const charter = selectCharter(comments, TRUSTED_AUTHORS);
+            const charter = selectCharter(comments, TRUSTED_AUTHORS, { warnFallback: true });
             if (!charter?.acceptor_session) continue;
             const { verdicts, handoffs } = history(comments);
             if (handoffs.length === 0) continue;

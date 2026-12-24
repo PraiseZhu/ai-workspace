@@ -95,7 +95,8 @@ export function startRequest({ root, device, buildDigest, logicFailed = false, a
   if (authorization) charter.authorization = authorization;
   if (standalone) {
     charter.mode = 'direct';
-    if (charter.acceptor_session !== BUILD_ACCEPTOR_REF) charter.acceptor_session = directAcceptor(undefined, acceptor);
+    const recipient = directAcceptor(undefined, acceptor);
+    if (charter.acceptor_session !== BUILD_ACCEPTOR_REF) charter.acceptor_session = recipient;
   }
   if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });

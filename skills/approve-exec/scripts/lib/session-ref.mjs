@@ -648,15 +648,15 @@ export function encodeCharterForPublic(charter, rootRef, { storePath = defaultSt
 }
 
 /** 将公开仓章程里的符号引用（local:...）还原为真实会话地址；旧格式原样返回。 */
-/** @typedef {{storePath?: string, dbPaths?: string[], localValues?: object, resolveRemote?: boolean, remoteRunner?: Function}} SessionLookup */
+/** @typedef {{storePath?: string, dbPaths?: string[], localValues?: object, resolveRemote?: boolean, remoteRunner?: Function, warnFallback?: boolean}} SessionLookup */
 /**
  * @param {object} charter
  * @param {SessionLookup} [options]
  */
-export function resolveCharterSessions(charter, { storePath = defaultStorePath(), dbPaths, localValues = loadLocalValues(), resolveRemote = false, remoteRunner } = {}) {
+export function resolveCharterSessions(charter, { storePath = defaultStorePath(), dbPaths, localValues = loadLocalValues(), resolveRemote = false, remoteRunner, warnFallback = false } = {}) {
   if (!charter || typeof charter !== 'object') return charter;
   if (charter.mode === 'direct' && charter.acceptor_session) {
-    const address = directAcceptor(localValues, null, () => {});
+    const address = directAcceptor(localValues, null, warnFallback ? console.warn : () => {});
     if (address) charter = { ...charter, acceptor_session: address };
   }
   const leadIsRef = isLeadSessionRef(charter.lead_session);

@@ -535,7 +535,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         continue;
       }
       const comments = readComments(gh, `repos/${repo}/issues/${number}/comments`);
-      const charter = selectCharter(comments, authors);
+      const charter = selectCharter(comments, authors, { warnFallback: true });
       if (!charter) {
         skip('missing');
         continue;
