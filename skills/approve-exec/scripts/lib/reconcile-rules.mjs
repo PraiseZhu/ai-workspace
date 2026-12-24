@@ -660,12 +660,12 @@ export function reconcile(facts) {
         (child.deps.versions ?? []).join('、'));
       continue;
     }
-    if (child.deps?.decision && !direct && s.session) {
-      const { head, note, id, comment_id } = child.deps.decision;
-      // 复用运行笔记的单次投递，补合后的新指纹会生成新的通知。
-      due.push({ key: `${child.ref}|note|review:${head}:${child.deps.retry ?? comment_id ?? id}`, ref: child.ref,
-        action: 'wake_owner', target: 'owner',
-        reason: `上游复判（${head}）${note}。同步目标分支，按结论修改并复测，登记当前提交的预审及 e2e 结果。` });
+    if (child.deps?.decision && !direct) {
+      const { head, note, id } = child.deps.decision;
+      const delivery = child.deps.deliveryId ?? id;
+      // 使用普通执行会话提醒，送不到时由对账程序回报主控。
+      add(child.ref, 'wake_owner', 'owner', `review:${head}:${delivery}`,
+        `上游复判（${head}）${note}。原执行会话收到后先运行 node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item ${child.ref} --head ${head} --note ${delivery}，再同步目标分支，按结论修改并复测。主控仅在确认未送达时将 upstream_ack 换成 upstream_retry。`);
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {

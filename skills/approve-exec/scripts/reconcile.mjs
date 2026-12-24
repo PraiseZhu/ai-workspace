@@ -246,7 +246,6 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
 
   let earlyStatus;
   for (const child of facts.children) {
-    if (online?.ownerOnly) continue;
     const { repo, number: issueNumber } = parseIssueRef(child.ref);
     const stage = selectStage(child, facts.root, facts.charter);
     const direct = facts.charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
@@ -257,13 +256,16 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         const required = [...deps.hard, ...deps.after];
         if (required.every(d => selectDepStatus(memoGh, d, r => selectOpenTaskPrs(memoGh, r), deps.completed).ok)) {
           const review = upstreamReview(memoGh, required, child.events, child.pr?.head, child.pr?.number);
-          if (review?.decision) child.deps = { decision: review.decision, retry: review.retry };
+          if (review?.decision) {
+            if (!review.delivery.received) child.deps = { decision: review.decision, deliveryId: review.delivery.id };
+          }
           else if (review?.head) child.deps = { review: review.head, versions: review.versions };
         }
       } catch {
         child.deps = { ready: false, blockers: ['暂时无法核实上游合入记录'] };
       }
     }
+    if (online?.ownerOnly) continue;
     if (stage.stage === 'not_started' && !direct) {
       try {
         const rawChild = data.children.find((entry) => entry.ref === child.ref);
@@ -306,9 +308,11 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
             if (confirm?.created_at) child.ui_confirmed_at = confirm.created_at;
           }
         }
-        const { hard, completed } = parseDeps(sectionText(sections, '依赖'), repo, child.ref);
+        const { hard, after, completed } = parseDeps(sectionText(sections, '依赖'), repo, child.ref);
+        const includeAfter = Boolean(facts.charter?.early_start && facts.charter.conflict.same_file === 'serial');
+        const required = includeAfter ? [...hard, ...after] : hard;
         const blockers = mergeDependencyBlockers({
-          gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter: facts.charter?.early_start && facts.charter.conflict.same_file === 'serial',
+          gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter,
         });
         if (blockers.length > 0) {
           child.deps = { ready: false, blockers, last_merged_at: null };
@@ -321,10 +325,10 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
               child.deps.early_heads = heads.sort();
             }
           }
-        } else if (hard.length === 0) {
+        } else if (required.length === 0) {
           child.deps = { ready: true, last_merged_at: null };
         } else {
-          const mergedTimes = hard
+          const mergedTimes = required
             .map((dep) => {
               if (completed.has(dep.toLowerCase())) {
                 const { repo, number } = parseIssueRef(dep);

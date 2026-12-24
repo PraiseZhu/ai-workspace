@@ -1201,6 +1201,11 @@ test('#566 SC11 预开工缺复判阻止送验，补合新 PR 后原复判失效
   assert.equal(gate().ok,true);
   record({type:'prereview',head:next,pr:5,note:'e2e 失败'});
   assert.equal(gate().ok,false);
+  for (const [note, expected] of [['审查没通过，e2e 通过', false], ['e2e：success', true], ['e2e：passed', true],
+    ['审查：通过；e2e：通过（反证：撤掉修复后失败）', true]]) {
+    record({type:'prereview',head:next,pr:5,note});
+    assert.equal(gate().ok, expected, note);
+  }
   record({type:'prereview',head:next,pr:5,note:'审查通过，e2e 通过'});
   assert.equal(gate().ok,true);
   merge(8);

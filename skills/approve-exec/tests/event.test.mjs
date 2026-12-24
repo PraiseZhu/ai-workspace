@@ -27,6 +27,8 @@ function eventFixture() {
 const ARGS = {
   upstream_review: { head: HEAD, note: '不用改' },
   upstream_retry: { head: HEAD, note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) },
+  upstream_ack: { head: HEAD, note: toEventId({ type: 'upstream_retry', ref: A, head: HEAD,
+    note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) }) },
   self_check: { pr: 5, head: HEAD, note: note476 },
   ask_lead: { note: '选哪个方案？' },
   dispatch: { session: 's11', title: '同步状态丨1114' },
@@ -338,5 +340,10 @@ test('#583 复判通知仅重试当前裁决，重复请求只生成一条记录
   const again = emit(retry);
   assert.equal(again.duplicate, true);
   assert.equal(again.id, first.id);
-  assert.deepEqual(list({ gh, itemRef: A }).events.map(e => e.type), ['upstream_review', 'upstream_retry']);
+  const second = emit({ ...retry, note: first.id });
+  assert.notEqual(second.id, first.id);
+  assert.equal(emit({ ...retry, note: first.id }).duplicate, true);
+  emit({ ...retry, type: 'upstream_ack', note: second.id });
+  assert.throws(() => emit({ ...retry, note: second.id }), /已收到/);
+  assert.deepEqual(list({ gh, itemRef: A }).events.map(e => e.type), ['upstream_review', 'upstream_retry', 'upstream_retry', 'upstream_ack']);
 });

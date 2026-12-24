@@ -20,6 +20,8 @@
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>（测试用，代替 gh）]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
 import { createHash } from 'node:crypto';
+import { evaluatePassNote } from './lib/pass-record.mjs';
+import { reviewDelivery } from './event.mjs';
 import { digestRoute } from './lib/seat-check.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -384,13 +386,14 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
     e.type === 'prereview' && e.pr === prNumber && e.head === currentHead);
   // prereview 写入时已校验当前提交和全量 CI。普通预审使用轮数记录，独立验收使用 e2e 结论。
   const note = evidence?.note?.trim() ?? '';
+  const verdict = evaluatePassNote(note);
   const passed = /^[1-9]\d*\s*轮[，,]\s*修了\s*\d+\s*条(?:[，,]\s*留\s*\d+\s*条待核实)?[。.]?$/.test(note)
-    || (/e2e\s*[:：]?\s*(通过|pass\b)/i.test(note) && !/(未通过|不通过|失败|fail)/i.test(note));
+    || (verdict.e2e && !verdict.failed);
   const retested = needsChange && latest.pr === prNumber && /^[a-f0-9]{40}$/i.test(latest.downstream) &&
     currentHead && latest.downstream !== currentHead && passed;
   const ok = latest?.note === '不用改' || Boolean(retested);
-  const retry = events.slice(events.indexOf(latest) + 1).findLast(e => e.type === 'upstream_retry' && e.head === head && e.note === latest?.id);
-  return { ok, head, retry: retry?.id, decision: needsChange || ok ? latest : null, needsChange, versions: [...merged].sort() };
+  const delivery = reviewDelivery(events, latest);
+  return { ok, head, delivery, decision: needsChange || ok ? latest : null, needsChange, versions: [...merged].sort() };
 }
 
 export function selectDepStatus(gh, depRef, openPrsFor, completed) {
