@@ -3419,7 +3419,7 @@ test('#461 SC5 有名额才提醒预开工，按提交去重，已派不叫', ()
   assert.deepEqual(run([{ ...pending, events: active.events }]), []);
 });
 
-test('#461 对账现读回补检查并生成当前提交的派发提醒', async () => {
+test('#566 对账在回补检查尚未完成时也生成绑定当前提交的草稿提醒', async () => {
   const { childBody } = await import('./fixtures/issues/build.mjs');
   const fixture = searchFixture();
   const upstream = fixture[`api repos/${R}/pulls/5`];
@@ -3443,10 +3443,10 @@ test('#461 对账现读回补检查并生成当前提交的派发提醒', async 
     const searched = JSON.parse(result.stdout);
     assert.deepEqual(searched.skipped, []);
     assert.deepEqual(searched.runs.flatMap(run => run.due).filter(a => a.ref === ref(12)).map(a => a.key),
-      bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
+      [ref(12) + '|wake_lead|early:' + H1]);
     const actions = reconcile(readFacts({ gh, rootRef: ref(10), now: T('02:00') })).due;
     assert.deepEqual(actions.filter(a => a.ref === ref(12)).map(a => a.key),
-      bucket === 'pass' ? [ref(12) + '|wake_lead|early:' + H1] : []);
+      [ref(12) + '|wake_lead|early:' + H1]);
   }
 });
 

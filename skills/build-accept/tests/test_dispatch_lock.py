@@ -174,5 +174,26 @@ class QuietWindowTest(unittest.TestCase):
             mod.quiet_window_status(None, "00:00-08:30", "Not/AZone")
 
 
+class TakeoverTest(unittest.TestCase):
+    def test_unknown_receipt_only_reconciles_once(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        item = {"ref": "example/project#1", "message": "派发"}
+        mod.run_dispatch_script = lambda **kw: {"toDispatch": [item, item]}
+        calls = []
+
+        class Client:
+            def call(self, name, payload):
+                calls.append(payload["message"])
+                return {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(3):
+                mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], "派发")
+        self.assertTrue(calls[1].startswith("请接管"))
+
+
 if __name__ == "__main__":
     unittest.main()

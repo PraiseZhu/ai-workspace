@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ghRunner, readIssueComments, readRoot } from '../../skills/approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../skills/approve-exec/scripts/lib/issue.mjs';
-import { selectCharter } from '../../skills/approve-exec/scripts/charter.mjs';
+import { parseLeadSessionRef } from '../../skills/approve-exec/scripts/lib/session-ref.mjs';
+import { CHARTER_MARK_RE, selectCharter } from '../../skills/approve-exec/scripts/charter.mjs';
 
 export function exception({ repo, user, head }, rules) {
   const name = repo.toLowerCase();
@@ -31,6 +32,12 @@ export function owned(gh, ref, target) {
     .filter(c => trusted.has(c.user?.login?.toLowerCase()) && /approve-exec:charter|^收回授权$/m.test(c.body))
     .sort((a,b) => a.id - b.id).at(-1);
   if (!latest || /^收回授权$/m.test(latest.body)) return false;
+  const mark = CHARTER_MARK_RE.exec(latest.body);
+  if (!mark) return false;
+  let raw;
+  try { raw = JSON.parse(mark[1]); } catch { return false; }
+  const binding = parseLeadSessionRef(raw.lead_session);
+  if (binding && binding.ref.toLowerCase() !== item.ref.toLowerCase()) return false;
   const charter = selectCharter([latest], trusted);
   return Boolean(charter?.acceptor_session && charter.lead_session && (!parent || charter.mode !== 'direct'));
 }

@@ -527,11 +527,13 @@ def run_once(
 
         # 同一根任务只投递一次。调用前记录，进程中断或超时后只允许对账。
         pending_file = sdir / "dispatch-pending.json"
-        pending = set(json.loads(pending_file.read_text()) if pending_file.exists() else [])
+        pending = json.loads(pending_file.read_text()) if pending_file.exists() else {}
+        if isinstance(pending, list):
+            pending = dict.fromkeys(pending, 0)
         def save_pending():
             sdir.mkdir(parents=True, exist_ok=True)
             tmp = pending_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(sorted(pending)))
+            tmp.write_text(json.dumps(pending, sort_keys=True))
             os.replace(tmp, pending_file)
 
         seen = set()
@@ -547,8 +549,10 @@ def run_once(
                 continue
             seen.add(key)
             if key in pending:
+                if time.time() - pending[key] < DEDUPE_WINDOW_SEC:
+                    continue
                 message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
-            pending.add(key)
+            pending[key] = time.time() if key in pending or item in (report.get("takeovers") or []) else 0
             save_pending()
             try:
                 rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
@@ -562,7 +566,7 @@ def run_once(
                 continue
             dispatched.append(ref)
             mark_dispatched_refs([ref], state_dir_path=sdir)
-            pending.discard(key)
+            del pending[key]
             save_pending()
 
         for item in needs_format_items:
