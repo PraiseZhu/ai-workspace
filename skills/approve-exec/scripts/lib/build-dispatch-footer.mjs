@@ -3,6 +3,9 @@
 // start.mjs（总 issue lead / direct）、main-red.mjs（修复派单模板）、dispatch.mjs（补界面稿出稿要求）
 // 与 charter.mjs（parseBuildStart 剥离尾注）共用此处定义。
 
+// 跨机 Antigravity 可能只收到项目规则。由执行端判断当前引擎，兼容派发后的路由切换。
+export const AGY_RULE_HINT = '仅限 Antigravity：开工前先读这台电脑上的 ~/AI-Agent/Claude/capabilities/source/global-rules/antigravity-AGENTS.md，照里面的规则做；上下文里已经有这份规则就不用再读。';
+
 export const BUILD_DISPATCH_FOOTER_PREFIX = '发给 BUILD 的消息约束：';
 
 const legacyFooter = `${BUILD_DISPATCH_FOOTER_PREFIX}只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`;
@@ -11,5 +14,5 @@ export const BUILD_DISPATCH_FOOTER = legacyFooter + '发送前过 to-build.mjs �
 
 /** 从消息尾部行数组中剥离统一尾注行（用于 charter.mjs parseBuildStart 解析附带修复要求时不误拒尾注）。 */
 export function stripBuildDispatchFooterLines(lines) {
-  return (Array.isArray(lines) ? lines : []).filter((line) => String(line ?? '').trim() !== BUILD_DISPATCH_FOOTER && String(line ?? '').trim() !== legacyFooter);
+  return (Array.isArray(lines) ? lines : []).filter((line) => ![AGY_RULE_HINT, BUILD_DISPATCH_FOOTER, legacyFooter].includes(String(line ?? '').trim()));
 }
