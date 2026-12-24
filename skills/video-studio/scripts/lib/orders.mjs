@@ -72,6 +72,7 @@ export function checkBudgetLedger(
     videos: parseEstimate(estVideos, '--est-videos'),
     video_sec: parseEstimate(estVideoSec, '--est-sec'),
   };
+  if (Object.values(estimate).some(value => value > 0)) requireRunning(filmDir);
   const balance = computeBudgetBalance(filmDir, { env, configPath });
   const summary = {
     ledger: name,

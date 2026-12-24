@@ -784,19 +784,32 @@ def _make_alert_delivery(build_addr: str, msg: str, key: str, fixer: str | None)
     return payload, fallback
 
 
-def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None, paused=()):
+def local_session(job, device):
+    host, sid = split_address(job.get("address"))
+    if (not sid or not device or (host or job.get("device")) != device
+            or sid.startswith("local:") or sid in ("skip-peer-reconcile", split_address(job.get("build"))[1])):
+        return None
+    return sid
+
+
+def watch_local_sessions(client, jobs, directory, now, device, fixer=None, *, env, paused=()):
+    """线上入口必须先读库。任何读库失败都不得进入派发阶段。"""
+    jobs = [job for job in jobs if job.get("ref") not in paused and local_session(job, device)]
+    statuses = read_local_session_statuses((local_session(job, device) for job in jobs), env=env)
+    return watch_sessions(client, jobs, directory, now, device, fixer, statuses=statuses, paused=paused)
+
+
+def watch_sessions(client, jobs, directory, now, device, fixer=None, *, statuses=None, paused=()):
+    """处理给定的巡检名单与状态，和共用的巡检回执测试一样不自行访问本机库。"""
     import shlex
     import uuid
     batch = uuid.uuid4().hex
+    statuses = {} if statuses is None else statuses
     groups = {}
     for job in jobs:
-        if job.get("ref") in paused:
-            continue
-        host, sid = split_address(job.get("address"))
-        if (not sid or not device or (host or job.get("device")) != device
-                or sid.startswith("local:") or sid in ("skip-peer-reconcile", split_address(job.get("build"))[1])):
-            continue
-        groups.setdefault(sid, []).append(job)
+        sid = local_session(job, device)
+        if sid and job.get("ref") not in paused:
+            groups.setdefault(sid, []).append(job)
     local = {}
     for sid, rows in groups.items():
         rows.sort(key=lambda j: (not j.get("expected"), j["ref"]))
@@ -811,7 +824,6 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None, p
             "progress": [[j["ref"], bool(j.get("expected")), j.get("progress", j.get("context"))]
                          for j in rows],
         }
-    statuses = read_local_session_statuses(local.keys(), env=env)
     archived_sids = {sid for sid in local if statuses.get(sid) in CLOSED_SESSION_STATUSES}
     active_local = {sid: job for sid, job in local.items() if sid not in archived_sids}
 
@@ -1652,7 +1664,7 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
     if mode == "ring":
         try:
             jobs = [j for j in result.get("watch", []) if j["address"].split("::")[-1] not in notified]
-            summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer, env=env, paused=result.get("paused", []))
+            summary["watch"] = watch_local_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer, env=env, paused=result.get("paused", []))
         except Exception as exc:
             summary["watch_error"] = type(exc).__name__
             failure = failure or _error_detail(exc)
