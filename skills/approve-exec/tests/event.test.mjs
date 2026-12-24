@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EVENT_TYPES, emit, list, parseEvents } from '../scripts/event.mjs';
+import { EVENT_TYPES, toEventId, emit, list, parseEvents, reviewDelivery } from '../scripts/event.mjs';
+import { selectChildEvents } from '../scripts/lib/reconcile-rules.mjs';
+import { ghAuthors } from '../scripts/lib/github.mjs';
 import { activeDispatch, batchStatus, claim, release, unarchivedSessions } from '../scripts/batch.mjs';
 import { REPO, LOGIN, commentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
 
@@ -26,6 +28,9 @@ function eventFixture() {
 }
 const ARGS = {
   upstream_review: { head: HEAD, note: '不用改' },
+  upstream_retry: { head: HEAD, note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) },
+  upstream_ack: { head: HEAD, note: toEventId({ type: 'upstream_retry', ref: A, head: HEAD,
+    note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) }) },
   self_check: { pr: 5, head: HEAD, note: note476 },
   ask_lead: { note: '选哪个方案？' },
   dispatch: { session: 's11', title: '同步状态丨1114' },
@@ -323,4 +328,57 @@ test('#566 要改记录按任务首行定位跨仓下游 PR', () => {
   const gh=ghFrom(fixture);
   emit({gh,type:'upstream_review',itemRef:A,head:'f'.repeat(40),pr:9,note:'要改：同步接口',now:NOW});
   assert.equal(list({gh,itemRef:A}).events.at(-1).downstream,HEAD);
+});
+
+test('#583 复判通知仅重试当前裁决，重复请求只生成一条记录', () => {
+  const gh = ghFrom(eventFixture());
+  const args = { gh, itemRef: A, now: NOW, head: HEAD };
+  const decision = emit({ ...args, type: 'upstream_review', note: '不用改' });
+  const retry = { ...args, type: 'upstream_retry', note: decision.id };
+  assert.throws(() => emit({ ...retry, head: 'b'.repeat(40) }), /最新复判/);
+  assert.throws(() => emit({ ...retry, note: '0'.repeat(16) }), /最新复判/);
+  const first = emit(retry);
+  assert.equal(first.duplicate, false);
+  const again = emit(retry);
+  assert.equal(again.duplicate, true);
+  assert.equal(again.id, first.id);
+  const second = emit({ ...retry, note: first.id });
+  assert.notEqual(second.id, first.id);
+  assert.equal(emit({ ...retry, note: first.id }).duplicate, true);
+  emit({ ...retry, type: 'upstream_ack', note: second.id });
+  assert.throws(() => emit({ ...retry, note: second.id }), /已收到/);
+  assert.deepEqual(list({ gh, itemRef: A }).events.map(e => e.type), ['upstream_review', 'upstream_retry', 'upstream_retry', 'upstream_ack']);
+});
+
+test('#583 复判签收不区分仓名大小写，重试后只接受最新通知 id', () => {
+  // GitHub API 路径不区分仓名大小写，夹具按小写键模拟。
+  const raw = ghFrom(eventFixture());
+  const gh = (args, ...rest) => raw(args.map(arg => typeof arg === 'string'
+    ? arg.replace(/(^|\/)repos\/[^/]+\/[^/?#]+/i, m => m.toLowerCase()) : arg), ...rest);
+  Object.assign(gh, raw);
+  const args = { gh, now: NOW, head: HEAD };
+  const decision = emit({ ...args, itemRef: A, type: 'upstream_review', note: '不用改' });
+  const upper = A.toUpperCase();
+  assert.notEqual(upper, A);
+  const first = emit({ ...args, itemRef: upper, type: 'upstream_retry', note: decision.id });
+  assert.equal(first.duplicate, false);
+  assert.throws(() => emit({ ...args, itemRef: A, type: 'upstream_ack', note: decision.id }), /最近一次通知/);
+  // 换大小写重放同一重试只认作重复，不报错也不生成新投递。
+  const replay = emit({ ...args, itemRef: A, type: 'upstream_retry', note: decision.id });
+  assert.equal(replay.duplicate, true);
+  assert.equal(replay.id, first.id);
+  const ack = emit({ ...args, itemRef: A.replace(/^./, ch => ch.toUpperCase()), type: 'upstream_ack', note: first.id });
+  assert.equal(ack.duplicate, false);
+  const ackAgain = emit({ ...args, itemRef: upper, type: 'upstream_ack', note: first.id });
+  assert.equal(ackAgain.duplicate, true);
+  assert.equal(ackAgain.id, ack.id);
+  assert.throws(() => emit({ ...args, itemRef: A, type: 'upstream_retry', note: first.id }), /已收到/);
+  // 对账和合并检查的读端同样看得到签收，并认定已收到。
+  const comments = () => gh(['api', `repos/${REPO}/issues/11/comments?per_page=100&page=1`]);
+  const events = selectChildEvents(comments(), A, ghAuthors(gh));
+  assert.deepEqual(events.map(e => e.type), ['upstream_review', 'upstream_retry', 'upstream_ack']);
+  assert.equal(reviewDelivery(events, events[0]).received, true);
+  // 主控用另一种大小写登记的新复判，读端也不丢。
+  emit({ ...args, itemRef: upper, head: 'c'.repeat(40), type: 'upstream_review', note: '不用改' });
+  assert.equal(selectChildEvents(comments(), A, ghAuthors(gh)).at(-1)?.head, 'c'.repeat(40));
 });

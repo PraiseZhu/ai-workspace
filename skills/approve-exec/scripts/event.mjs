@@ -26,7 +26,7 @@ import {
 export class EventError extends Error {}
 const reject = (msg) => { throw new EventError(msg); };
 
-export const EVENT_TYPES = ['dispatch', 'upstream_review', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'self_check', 'ask_lead', 'merge_requested'];
+export const EVENT_TYPES = ['dispatch', 'upstream_review', 'upstream_retry', 'upstream_ack', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'self_check', 'ask_lead', 'merge_requested'];
 const NEEDS_PR_HEAD = ['ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'prereview', 'self_check', 'merge_requested'];
 const NEEDS_SESSION = ['dispatch', 'archived'];
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -44,6 +44,8 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
   const parsed = parseChildSessionRef(session);
   const slot = parsed?.slot ?? null;
   const aliasPrefix = parsed?.deviceAlias ? `local:${parsed.deviceAlias}@` : '';
+  if (type === 'upstream_ack') return `批准执行收到复判 ${ref}（${head}）${note}`;
+  if (type === 'upstream_retry') return `批准执行重试复判通知 ${ref}（${head}）${note}`;
   if (type === 'upstream_review') return `批准执行上游复判 ${ref}（${head}）${note}`;
   if (type === 'dispatch') {
     return slot !== null
@@ -69,7 +71,7 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
 
 /** 同一事件的去重键：类型、子 issue、代码版本、会话；要改和卡住再带上说明（同一版本可以有不同的要改内容）。 */
 export function toEventId({ type, ref, head, session, note, resolves }) {
-  const extra = ['upstream_review', 'verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
+  const extra = ['upstream_ack', 'upstream_retry', 'upstream_review', 'verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
   const key = [type, ref, head ?? '', session ?? '', extra];
   if (type === 'ask_lead') key.push(String(resolves ?? ''), String(note ?? ''));
   return sha256(key.join('|')).slice(0, 16);
@@ -143,9 +145,25 @@ export function validSelfCheck(note) {
 
 // emit
 
+const sameRef = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+
+// 每次重试引用前一次投递。重放同一请求不会创建新投递，签收后停止提醒。
+// GitHub 仓名不区分大小写，ref 按小写比较。
+export function reviewDelivery(events, decision) {
+  let id = decision?.id;
+  if (!id) return { id, received: false };
+  for (const event of events.slice(events.indexOf(decision) + 1)) {
+    if (!sameRef(event.ref, decision.ref) || event.head !== decision.head || event.note !== id) continue;
+    if (event.type === 'upstream_ack') return { id, received: true };
+    if (event.type === 'upstream_retry' && event.id) id = event.id;
+  }
+  return { id, received: false };
+}
+
 export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, resolves = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
-  const { repo, ref } = parseIssueRef(itemRef);
+  const { repo, ref: inputRef } = parseIssueRef(itemRef);
+  let ref = inputRef;
   if (NEEDS_PR_HEAD.includes(type)) {
     if (!Number.isInteger(pr) || pr < 1) reject(`${type} 事件要带 --pr <PR 号>（当前：${pr}）`);
     if (!SHA_RE.test(String(head ?? ''))) reject(`${type} 事件要带 --head <40 位 sha>（当前：${head}）`);
@@ -200,7 +218,19 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   const wireSession = session && ['dispatch', 'archived', 'withdraw'].includes(type)
     ? encodeChildSession({ ref, session, publicRepo, existingEvents: events, eventType: type })
     : session;
+  const decision = ['upstream_retry', 'upstream_ack'].includes(type)
+    ? events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review') : null;
+  // 签收和重试沿用复判记录里的仓名写法，换大小写重放得到同一 id，读端也按同一 ref 归档。
+  if (decision) ref = decision.ref;
   const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
+  if (type === 'upstream_retry' || type === 'upstream_ack') {
+    const delivery = reviewDelivery(events, decision);
+    if (!decision || !SHA_RE.test(head ?? '') || decision.head !== head ||
+        !/^[a-f0-9]{16}$/.test(text ?? '') || (delivery.id !== text && !events.some(e => e.id === id))) {
+      reject('请用 --head 最新复判指纹 --note 最近一次通知事件 id');
+    }
+    if (type === 'upstream_retry' && delivery.received && delivery.id === text) reject('执行会话已收到复判');
+  }
   if (resolves && !events.some((event) => event.type === 'ask_lead' && event.ref === ref && event.id === resolves && !event.resolves)) {
     reject(`${ref} 没有可答复的请示 ${resolves}`);
   }

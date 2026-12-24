@@ -337,9 +337,10 @@ export function checkPr({
     if (records.some(e => e.type === 'dispatch' && e.note === '预开工')) {
       const task = readIssue(gh, repo, number);
       const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), repo, ref);
-      const ready = deps.hard.every(d => selectDepStatus(gh, d, r => selectOpenTaskPrs(gh, r), deps.completed).ok);
-      const review = ready && upstreamReview(gh, deps.hard, records, actualHead);
-      add('upstream_review', Boolean(review?.ok), review?.ok ? '已复判' : '上游未合入、缺复判或要求修改后未更新提交');
+      const required = [...deps.hard, ...deps.after];
+      const ready = required.every(d => selectDepStatus(gh, d, r => selectOpenTaskPrs(gh, r), deps.completed).ok);
+      const review = ready && upstreamReview(gh, required, records, actualHead, pr);
+      if (review !== null) add('upstream_review', Boolean(review?.ok), review?.ok ? '已复判' : '上游未合入、缺复判或要求修改后未更新提交并复测');
     }
   }
   if (stage === 'recheck') {
@@ -435,13 +436,16 @@ export function checkPr({
   const deps = parseDeps(sectionText(sections, '依赖'), repo, ref);
   // 发布分支要等上游内容同步后才能验收；普通并行任务的先后顺序仅在合并时检查。
   const release = (p?.base?.ref ?? declaredBase ?? '').startsWith('release/');
-  const required = release ? [...deps.hard, ...deps.after] : deps.hard;
+  const records = selectChildEvents(readComments(gh, commentsPath(ref)), ref, login);
+  // 撤回不解除预开工 PR 的上游合入与复判要求。
+  const dispatch = records.findLast(e => e.type === 'dispatch');
+  const required = release || dispatch?.note === '预开工' ? [...deps.hard, ...deps.after] : deps.hard;
   const upstream = required.filter((d) => !selectDepStatus(gh, d, openPrsFor, deps.completed).ok);
   const passed = required.length ? '验收前必须合入的上游均已合入' : '没有验收前必须合入的上游';
   add('upstream_merged', upstream.length === 0, upstream.length ? `上游还没合入或被关成不做：${upstream.join('、')}（预开工的 PR 等上游合入、同步目标分支后再发待验收；上游不做了就发「卡住」）` : passed);
 
-  if (!upstream.length && deps.hard.length) {
-    const review = upstreamReview(gh, deps.hard, selectChildEvents(readComments(gh, commentsPath(ref)), ref, login), actualHead);
+  if (!upstream.length && required.length) {
+    const review = upstreamReview(gh, required, records, actualHead, pr);
     if (review) add('upstream_review', review.ok, review.ok ? 'Lead 已复判' :
       review.head ? '待 Lead 复判 ' + review.head : '缺少实际合入记录');
   }

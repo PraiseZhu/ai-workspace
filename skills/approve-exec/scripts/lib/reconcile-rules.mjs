@@ -200,7 +200,9 @@ export function toLegacyEvent(comment, ref, options = {}) {
 /** 子 issue 的评论 → 按时间排好的事件（v3 标记优先，认不到再认旧手写首行）。只认 login 本人发的。 */
 export function selectChildEvents(comments, ref, login, options = {}) {
   const own = (Array.isArray(comments) ? comments : []).filter((c) => authorAllowed(c.user, login));
-  const marked = parseEvents(own, login, options).events.filter((e) => e.ref === ref);
+  // 评论都来自同一 issue；GitHub 仓名不区分大小写，ref 按小写比较。
+  const key = String(ref ?? '').toLowerCase();
+  const marked = parseEvents(own, login, options).events.filter((e) => String(e.ref ?? '').toLowerCase() === key);
   const legacy = own.map((c) => toLegacyEvent(c, ref, options)).filter(Boolean);
   return [...marked, ...legacy].sort((a, b) => (ms(a.at) - ms(b.at)) || ((a.comment_id ?? 0) - (b.comment_id ?? 0)));
 }
@@ -656,7 +658,16 @@ export function reconcile(facts) {
     }
     if (child.deps?.review && !direct) {
       add(child.ref, 'wake_lead', 'lead', 'review:' + child.deps.review,
-        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + '，通知执行会话');
+        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + ' --note 不用改 或 --pr 下游号 --note 要改：具体内容。实际合入 ' +
+        (child.deps.versions ?? []).join('、'));
+      continue;
+    }
+    if (child.deps?.decision && !direct) {
+      const { head, note, id } = child.deps.decision;
+      const delivery = child.deps.deliveryId ?? id;
+      // 使用普通执行会话提醒，送不到时由对账程序回报主控。
+      add(child.ref, 'wake_owner', 'owner', `review:${head}:${delivery}`,
+        `上游复判（${head}）${note}。原执行会话收到后先运行 node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item ${child.ref} --head ${head} --note ${delivery}，再同步目标分支，按结论修改并复测。主控仅在确认未送达时将 upstream_ack 换成 upstream_retry。`);
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {
