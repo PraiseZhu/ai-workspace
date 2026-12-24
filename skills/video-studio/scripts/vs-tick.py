@@ -521,6 +521,19 @@ def closed_resume(answer):
         r"|not found|does not exist)", reason.rstrip("。.！!"), re.I))
 
 
+def paused_since_dispatch(job):
+    # 回执可能晚于用户叫停。重新读同一份记录，旧批次不能恢复制作。
+    for root in job.get("directories", []):
+        try:
+            rows = (Path(root) / "pauses.jsonl").read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            continue
+        events = [json.loads(row) for row in rows if row.strip()]
+        if events and events[-1]["action"] != "resume":
+            return True
+    return False
+
+
 def health_reply(directory, batch, answers, now):
     def apply(states):
         plans = []
@@ -535,6 +548,8 @@ def health_reply(directory, batch, answers, now):
             if isinstance(answer, dict) and answer.get("session_id", sid) != sid:
                 continue
             job = item["job"]
+            if not item.get("pending") and paused_since_dispatch(job):
+                continue
             if item.get("pending"):
                 if not isinstance(answer, dict) or answer.get("ack") != item["pending"]:
                     continue
@@ -691,7 +706,8 @@ def discover_cindy_db(env: dict[str, str] | None = None) -> Path | None:
             names = os.listdir(candidate_dir)
         except OSError:
             continue
-        found = [candidate_dir / name for name in names if CINDY_DB_NAME_RE.fullmatch(name)]
+        found = [candidate_dir / name for name in names if CINDY_DB_NAME_RE.fullmatch(name)
+                 and (_db_aux_size(candidate_dir / name, "") or 0) > 0]
         if len(found) == 1:
             return found[0]
         if len(found) > 1:
@@ -710,28 +726,28 @@ def _db_aux_size(db_path: Path, suffix: str) -> int | None:
 
 
 def read_local_session_statuses(session_ids: Any, env: dict[str, str] | None = None) -> dict[str, str]:
-    """只读查本机会话库里指定会话的 status；库不存在、打不开或表结构异常时返回空字典（不当成已归档）。"""
+    """只读查本机会话库里指定会话的 status；库不存在、打不开或表结构异常时终止本轮巡检。"""
     ids = list(dict.fromkeys(sid for sid in session_ids if isinstance(sid, str) and sid))
     if not ids:
         return {}
     db_path = discover_cindy_db(env)
     if db_path is None:
-        return {}
+        raise TickError("Cindy 会话库缺失、存在多个候选或无法只读查询")
     try:
         st = os.lstat(db_path)
         if not stat.S_ISREG(st.st_mode):
-            return {}
+            raise TickError("Cindy 会话库缺失、存在多个候选或无法只读查询")
         journal = _db_aux_size(db_path, "-journal")
         if journal:
-            return {}
+            raise TickError("Cindy 会话库缺失、存在多个候选或无法只读查询")
         wal = _db_aux_size(db_path, "-wal")
         if wal == -1:
-            return {}
+            raise TickError("Cindy 会话库缺失、存在多个候选或无法只读查询")
         immutable = not wal
         if not immutable:
             shm = _db_aux_size(db_path, "-shm")
             if shm is None or shm < 0:
-                return {}
+                raise TickError("Cindy 会话库缺失、存在多个候选或无法只读查询")
         uri = Path(os.path.abspath(db_path)).as_uri() + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
         conn = sqlite3.connect(uri, uri=True, timeout=3.0)
         try:
@@ -751,7 +767,7 @@ def read_local_session_statuses(session_ids: Any, env: dict[str, str] | None = N
         finally:
             conn.close()
     except (OSError, sqlite3.Error, ValueError):
-        return {}
+        raise TickError("Cindy 会话库缺失、存在多个候选或无法只读查询")
 
 
 def _make_alert_delivery(build_addr: str, msg: str, key: str, fixer: str | None):
@@ -768,23 +784,39 @@ def _make_alert_delivery(build_addr: str, msg: str, key: str, fixer: str | None)
     return payload, fallback
 
 
-def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
+def local_session(job, device):
+    host, sid = split_address(job.get("address"))
+    if (not sid or not device or (host or job.get("device")) != device
+            or sid.startswith("local:") or sid in ("skip-peer-reconcile", split_address(job.get("build"))[1])):
+        return None
+    return sid
+
+
+def watch_local_sessions(client, jobs, directory, now, device, fixer=None, *, env, paused=()):
+    """线上入口必须先读库。任何读库失败都不得进入派发阶段。"""
+    jobs = [job for job in jobs if job.get("ref") not in paused and local_session(job, device)]
+    statuses = read_local_session_statuses((local_session(job, device) for job in jobs), env=env)
+    return watch_sessions(client, jobs, directory, now, device, fixer, statuses=statuses, paused=paused)
+
+
+def watch_sessions(client, jobs, directory, now, device, fixer=None, *, statuses=None, paused=()):
+    """处理给定的巡检名单与状态，和共用的巡检回执测试一样不自行访问本机库。"""
     import shlex
     import uuid
     batch = uuid.uuid4().hex
+    statuses = {} if statuses is None else statuses
     groups = {}
     for job in jobs:
-        host, sid = split_address(job.get("address"))
-        if (not sid or not device or (host or job.get("device")) != device
-                or sid.startswith("local:") or sid in ("skip-peer-reconcile", split_address(job.get("build"))[1])):
-            continue
-        groups.setdefault(sid, []).append(job)
+        sid = local_session(job, device)
+        if sid and job.get("ref") not in paused:
+            groups.setdefault(sid, []).append(job)
     local = {}
     for sid, rows in groups.items():
         rows.sort(key=lambda j: (not j.get("expected"), j["ref"]))
         primary = rows[0]
         local[sid] = {
             **primary, "session": sid,
+            "directories": [j["directory"] for j in rows if j.get("directory")],
             "dispatched": all(j.get("dispatched") is True for j in rows),
             "ref": "、".join(dict.fromkeys(j["ref"] for j in rows)),
             "context": "；".join(dict.fromkeys(j.get("context") or j["ref"] for j in rows)),
@@ -792,9 +824,11 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
             "progress": [[j["ref"], bool(j.get("expected")), j.get("progress", j.get("context"))]
                          for j in rows],
         }
-    statuses = read_local_session_statuses(local.keys(), env=env)
     archived_sids = {sid for sid in local if statuses.get(sid) in CLOSED_SESSION_STATUSES}
     active_local = {sid: job for sid, job in local.items() if sid not in archived_sids}
+
+    def visible_refs(ref):
+        return "、".join(name for name in ref.split("、") if name not in paused)
 
     def begin(states):
         targets = []
@@ -917,7 +951,9 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
         meta = states.get(HEALTH_META_KEY)
         if isinstance(meta, dict) and isinstance(meta.get("alerts"), dict):
             for build_addr, b_alert in meta["alerts"].items():
-                msg = f"[视频] 事故或卡住 {b_alert['ref']}\n{b_alert['text']}"
+                if not visible_refs(b_alert["ref"]):
+                    continue
+                msg = f"[视频] 事故或卡住 {visible_refs(b_alert['ref'])}\n{b_alert['text']}"
                 key = b_alert["key"]
                 payload, fallback = _make_alert_delivery(build_addr, msg, key, fixer)
                 reports.append(("batch", build_addr, key, payload, fallback))
@@ -926,6 +962,8 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
             if sid == HEALTH_META_KEY or "alert" not in item:
                 continue
             job = item["job"]
+            if not visible_refs(job["ref"]):
+                continue
             _, build = split_address(job.get("build"))
             if not build or build.startswith("local:"):
                 if not item.get("missingBuild"):
@@ -958,13 +996,13 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
             if len(members) == 1:
                 sid, item = members[0]
                 job = item["job"]
-                msg = f"[视频] 事故或卡住 {job['ref']}\n{job['role']} {sid}：{item['alert']}"
+                msg = f"[视频] 事故或卡住 {visible_refs(job['ref'])}\n{job['role']} {sid}：{item['alert']}"
             else:
-                refs = "、".join(dict.fromkeys(item["job"]["ref"] for _, item in members))
+                refs = "、".join(dict.fromkeys(visible_refs(item["job"]["ref"]) for _, item in members))
                 reason = members[0][1]["alert"]
                 lines = [f"[视频] 事故或卡住 {refs}", f"{reason}（共 {len(members)} 个会话）："]
                 for sid, item in members:
-                    lines.append(f"- {item['job']['role']} {sid}（{item['job']['ref']}）")
+                    lines.append(f"- {item['job']['role']} {sid}（{visible_refs(item['job']['ref'])}）")
                 msg = "\n".join(lines)
             payload, fallback = _make_alert_delivery(build_addr, msg, group_key, fixer)
             reports.append(("session", member_keys, group_key, payload, fallback))
@@ -1007,6 +1045,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None, env=None):
         return 0
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--health", str(directory.resolve()), batch])
     message = f"""一次性会话状态检查，仅处理以下本机会话，限本轮 4 分钟。地址列表 {json.dumps(targets)}
+禁止直接打开 Cindy 数据库，会话状态只能用下列给定工具查询。
 发 resume 前先只读核查：首次回传 --health 前调用 cindy_helper.list_sessions（device=local，include_deleted=true，按 nextCursor 翻页），按 id 精确匹配本批会话。status 为 archived 或 deleted 时传 archived:true，禁止发送；未查到不能推断为归档。
 并行调用 cindy_helper.get_task_digest，向命令 {command} 的标准输入传 JSON 对象，键为各裸会话号，
 值仅取 ok/session_id/phase/queued_count/queue_paused/queue_block/tool_in_flight/pinned/archived/closed/waiting_user/running，
@@ -1139,6 +1178,7 @@ import {readFileSync} from 'node:fs';
 const {queue, films, at, computed} = JSON.parse(readFileSync(0, 'utf8'));
 console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: films.map(checkLead)}));"""
         queue, films = data["queue"], data["films"]
+        paused = set(data.get("paused", [])) | {f["ref"] for f in films if f.get("paused")}
         result = subprocess.run(["node", "--input-type=module", "-e", command],
                                 cwd=SKILL_ROOT / "scripts", timeout=15, check=True,
                                 input=json.dumps({"queue": queue, "films": films, "at": now * 1000, "computed": data.get("plan")}),
@@ -1199,6 +1239,8 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
             actions.append({**entry, "key": key})
 
         for key, item in list(claims.items()):
+            if item.get("ref") in paused or by_id.get(item.get("id"), {}).get("ref") in paused:
+                continue
             if item["status"] == "confirmed":
                 continue
             op = item["op"]
@@ -1220,6 +1262,8 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
 
         for film, verdict in zip(films, plan["leads"]):
             ref = film["ref"]
+            if ref in paused:
+                continue
             key = "lead:" + ref
             if verdict["action"] == "use":
                 leads[ref] = verdict["id"]
@@ -1234,6 +1278,8 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                             "senders": senders})
         for action in plan["actions"]:
             row = by_id[action["id"]]
+            if row.get("ref") in paused:
+                continue
             key = action["op"] + ":" + row["id"]
             if action["op"] == "forward":
                 target = leads.get(row.get("ref"))
@@ -1483,13 +1529,14 @@ def inspect_inbox(client, directory, build, env, now):
     snapshot = subprocess.run(["node", str(RECONCILE), "--dump-snapshot"], env=env, timeout=90,
                               check=True, capture_output=True, text=True)
     data = {"build": build, "films": json.loads(snapshot.stdout)["films"], "directory": str(directory.resolve()), "at": now * 1000}
+    paused = [f["codename"] for f in data["films"] if f.get("paused")]
     script = SKILL_ROOT.parent / "build-accept" / "scripts" / "inbox.mjs"
     result = subprocess.run(["node", str(script), "--inspect"], env=env, timeout=30, check=True,
                             input=json.dumps(data), capture_output=True, text=True)
     data = json.loads(result.stdout)
     warnings = data.get("warnings") or []
     bodies = {row["id"]: row.pop("text") for row in data["queue"] if "text" in row}
-    plan = inbox_step(directory, {**data, "build": build}, now)
+    plan = inbox_step(directory, {**data, "build": build, "paused": paused}, now)
     for item in warnings:
         append_log(directory / "due-log.jsonl", {"at": now, "outcome": "收件条字段异常", "detail": item})
         print(f"收件检查告警：{item}", file=sys.stderr)
@@ -1539,17 +1586,13 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
     summary = tick.summary
     summary["films"] = result.get("films", [])
     build = env.get("VIDEO_STUDIO_BUILD_SESSION", "").strip()
+    failure = None
     if mode == "ring" and build:
         try:
             summary["inbox"] = inspect_inbox(client, directory, build, env, now)
-            inbox_step(directory, {"inbox_error_clear": True}, now)
         except Exception as exc:
-            reason = _error_detail(exc)
-            summary["inbox_error"] = "队列或主控检查失败：" + reason
-            try:
-                record_inbox_error(client, directory, build, env, reason, now)
-            except Exception as alert_exc:
-                print(f"收件检查故障提醒失败：{type(alert_exc).__name__}", file=sys.stderr)
+            failure = _error_detail(exc)
+            summary["inbox_error"] = "队列或主控检查失败：" + failure
     if result.get("warnings"):
         summary["warnings"] = result["warnings"]
 
@@ -1624,14 +1667,25 @@ def run_once(*, client: Any, reconcile: Callable[[str, dict[str, str]], dict[str
     if mode == "ring":
         try:
             jobs = [j for j in result.get("watch", []) if j["address"].split("::")[-1] not in notified]
-            summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer, env=env)
+            summary["watch"] = watch_local_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer, env=env, paused=result.get("paused", []))
         except Exception as exc:
             summary["watch_error"] = type(exc).__name__
+            failure = failure or _error_detail(exc)
             try:
                 append_log(directory / "due-log.jsonl", {"at": now, "outcome": "会话巡检失败", "error": type(exc).__name__})
             except OSError:
                 pass
 
+        # 收件与巡检可能因同一库故障同时失败，每轮只记一次。
+        if not split_address(build)[1]:
+            return summary
+        if failure:
+            try:
+                record_inbox_error(client, directory, build, env, failure, now)
+            except Exception as alert_exc:
+                print(f"收件检查故障提醒失败：{type(alert_exc).__name__}", file=sys.stderr)
+        else:
+            inbox_step(directory, {"inbox_error_clear": True}, now)
     return summary
 
 

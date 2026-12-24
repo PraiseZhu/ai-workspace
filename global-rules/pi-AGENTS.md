@@ -40,3 +40,5 @@ Pi 读 `~/.agents/skills`、`~/.pi/agent/skills` 与 `~/.claude/skills`。只从
 - `issue 评估`（`issue-assess`）> 通用「评估/评审」（`deep-research`）；开头 `nlm`（`nlm`）> `deep-research`。
 - 用户明确选择的流程 > 更具体/带 `github` 后缀的流程；「提交 PR / 开 pr」与 Slack `@Cindy` 改动走 `thread-to-pr`，仅明确「批准执行」走 `approve-exec`。
 - 「合并」+ PR 号/链接走 `pr-merge`（文件/分支合并除外）；「清理 claude」走 `claude-cleanup`，「清理分支/工作树」走 `cleanup-branch`；裸「qa/测试」不触发 `qa-hifi-demo`；单字「收」在 Pi 无 live skill，不发明替代流程。
+
+- 长期偏好读写先在执行机可信工作台源跑 `node scripts/habit-entry.mjs`，仅成功时按输出操作。

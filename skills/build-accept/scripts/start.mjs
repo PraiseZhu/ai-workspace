@@ -14,7 +14,7 @@ import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/s
 import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 
 const SESSION_ADDRESS_RE = /^[a-f0-9]{64}::[\w-]+$/;
-export function defaultCharter({ acceptor, repo, isPublic } = {}) {
+export function defaultCharter({ acceptor, repo, isPublic, childCount = 0 } = {}) {
   const isNewMivo = String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
   const redactAcceptor = isPublic === true || isKnownPublicRepo(repo);
   return {
@@ -22,7 +22,7 @@ export function defaultCharter({ acceptor, repo, isPublic } = {}) {
     conflict: { same_file: 'serial' },
     prereview: isNewMivo ? 'off' : 'feature',
     early_start: true,
-    max_parallel: 4,
+    max_parallel: Math.min(6, Math.max(4, childCount)),
     manual_test: '用户',
     acceptor_session: redactAcceptor ? BUILD_ACCEPTOR_REF : acceptor,
   };
@@ -88,7 +88,7 @@ export function startRequest({ root, device, buildDigest, logicFailed = false, a
     catch (error) { throw new Error(`--kind ${error.message.replace(/^执行类型 /, '')}`); }
   }
   const repoPublic = typeof isPublic === 'boolean' ? isPublic : isKnownPublicRepo(repo);
-  const charter = defaultCharter({ acceptor, repo, isPublic: repoPublic });
+  const charter = defaultCharter({ acceptor, repo, childCount: resolvedChildCount, isPublic: repoPublic });
   const authorization = authorizationFromBody(issue?.body ?? '');
   if (!authorization && splitSections(issue?.body ?? '').some(section => section.heading === '授权单'))
     throw new Error('授权单格式无效或重复');

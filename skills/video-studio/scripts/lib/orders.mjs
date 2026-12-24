@@ -16,6 +16,7 @@ import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mj
 import {
   parseAspectRatio,
   readFilm,
+  readPauses,
   readImageDimensions,
   readJsonFile,
   readShots,
@@ -71,6 +72,7 @@ export function checkBudgetLedger(
     videos: parseEstimate(estVideos, '--est-videos'),
     video_sec: parseEstimate(estVideoSec, '--est-sec'),
   };
+  if (Object.values(estimate).some(value => value > 0)) requireRunning(filmDir);
   const balance = computeBudgetBalance(filmDir, { env, configPath });
   const summary = {
     ledger: name,
@@ -237,12 +239,19 @@ function checkModelLimits(videoModel, { withAudio, durationSec, editVideo, lipSy
   }
 }
 
+function requireRunning(dir) {
+  const { current } = readPauses(dir);
+  if (current) throw new VsError(EXIT_CODES.RULE_REJECTED, 'FILM_PAUSED',
+    '用户已叫停，记录人 ' + current.by + '，时间 ' + current.at + '，恢复前不能下单或升档');
+}
+
 export function validateOrderGate(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   const orders = readOrders(dir);
 
   const step = String(params.step || '').trim();
+  if (step !== 'render') requireRunning(dir);
   const modern = hasProduction(dir, opts);
   if (step === 'video' && (modern || params.segment || params.resolution)) {
     if (String(params.resolution ?? '480p').toLowerCase() !== '480p')
@@ -1324,6 +1333,7 @@ function checkReply(rows, card, reply) {
 
 export function draftAction(dir, action, { draft, order, reply, manifest, 'manifest-sha':sha }, now = Date.now(), opts = {}) {
   return withOrderLock(dir, () => {
+    if (action === 'upgrade') requireRunning(dir);
     const rows = readOrders(dir);
     const save = row => {
       const saved = {...row, created_at:new Date(now).toISOString()};

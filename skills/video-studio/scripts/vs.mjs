@@ -2,7 +2,8 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { EXIT_CODES, VsError } from './lib/paths.mjs';
+import { recordPause } from './lib/film.mjs';
+import { EXIT_CODES, VsError, parseCliArgs } from './lib/paths.mjs';
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const COMMANDS_DIR = join(SCRIPTS_DIR, 'commands');
@@ -26,7 +27,9 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
   const wantJson = argv.includes('--json');
 
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
-    const list = [];
+    const list = ['pause', 'resume'].map(name => ({
+      name, summary: (name === 'pause' ? '暂停' : '恢复') + ' --film 片子目录 --by 记录人 --quote 用户原话',
+    }));
     for (const [name, filePath] of commands.entries()) {
       let summary = '';
       try {
@@ -52,7 +55,8 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
 
   const [cmdName, ...rest] = argv;
   const cmdFile = commands.get(cmdName);
-  if (!cmdFile) {
+  const control = ['pause', 'resume'].includes(cmdName);
+  if (!cmdFile && !control) {
     const msg = `未知子命令：${cmdName}（可用：${Array.from(commands.keys()).join(', ')}）`;
     if (wantJson) {
       process.stdout.write(`${JSON.stringify({ ok: false, code: 'UNKNOWN_COMMAND', message: msg })}\n`);
@@ -63,6 +67,12 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
   }
 
   try {
+    if (control) {
+      const { flags } = parseCliArgs(rest, { booleanFlags: ['json'] });
+      const result = recordPause(flags.film, cmdName, flags);
+      console.log(JSON.stringify(result));
+      return EXIT_CODES.OK;
+    }
     const mod = await import(pathToFileURL(cmdFile).href);
     if (typeof mod.run !== 'function') {
       throw new VsError(EXIT_CODES.ERROR, 'BAD_COMMAND_MODULE', `子命令模块缺少 run 导出：${cmdName}`);

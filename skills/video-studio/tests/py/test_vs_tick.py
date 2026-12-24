@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
@@ -402,6 +403,51 @@ class ProtocolTests(unittest.TestCase):
 
 
 class WatchTest(TickTestBase):
+    def setUp(self):
+        super().setUp()
+        db = self.tmp / "watch.db"
+        self._make_sessions_db(db, [])
+        self.env["CINDY_DB_PATH"] = str(db)
+
+    def test_mixed_alert_excludes_only_paused_ref(self):
+        path = self.tmp / "session-health.json"
+        alert = dict(ref="stopped、running", key="k", text="missed")
+        path.write_text(json.dumps({vs_tick.HEALTH_META_KEY: {"alerts": {"build": alert}}}))
+        client = FakeClient()
+        vs_tick.watch_sessions(client, [], self.tmp, T0, "here", paused=["stopped"])
+        message = client.calls[0][1]["message"]
+        self.assertIn("running", message)
+        self.assertNotIn("stopped", message)
+
+    def test_no_build_does_not_dispatch_errors_to_empty_target(self):
+        client = FakeClient()
+        job = dict(address="maker", device="dev-local", role="make", ref="demo")
+        for n in range(2):
+            result = vs_tick.run_once(client=client, reconcile=lambda *_: dict(due=[], watch=[job]),
+                mode="ring", directory=self.tmp, now=T0 + n * 300,
+                env=dict(self.env, CINDY_DB_PATH=str(self.tmp / "missing.db")))
+            self.assertEqual(result["watch_error"], "TickError")
+        self.assertEqual(client.calls, [])
+        self.assertFalse((self.tmp / "inbox.json").exists())
+
+    def test_watch_db_failure_once_per_round_and_recovery(self):
+        client = FakeClient()
+        job = dict(address="maker", device="dev-local", role="make", build="build", ref="demo")
+        result = dict(due=[], watch=[job])
+        def run(n, env):
+            return vs_tick.run_once(client=client, reconcile=lambda *_: result, mode="ring",
+                                    directory=self.tmp, env=env, now=T0 + n * 300)
+        with patch.object(vs_tick, "inspect_inbox", return_value="idle"), patch.object(
+                vs_tick.subprocess, "run", return_value=type("Response", (), {"stdout": '{"message":"error"}'})):
+            env = dict(self.env, VIDEO_STUDIO_BUILD_SESSION="build")
+            for n in range(2):
+                failed = run(n, dict(env, CINDY_DB_PATH=str(self.tmp / "absent.db")))
+                self.assertEqual(failed["watch_error"], "TickError")
+                self.assertEqual(json.loads((self.tmp / "inbox.json").read_text())["inboxError"]["count"], n + 1)
+            self.assertEqual([p.get("target_session_id") for _, p in client.calls], ["build"])
+            self.assertEqual(run(2, env)["watch"], 1)
+            self.assertNotIn("inboxError", json.loads((self.tmp / "inbox.json").read_text()))
+
     def test_no_callback_is_missing_and_reports_once(self):
         client = FakeClient()
         self.env["VIDEO_STUDIO_FIXER_SESSION"] = "fixer"
@@ -458,6 +504,27 @@ class WatchTest(TickTestBase):
         self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
         self.assertNotIn("alert", json.loads(path.read_text())["s"])
         self.assertIn("next", second["message"])
+
+    def test_pause_blocks_pending_probe_and_old_alerts_until_resume(self):
+        client = FakeClient()
+        job = dict(address="s", device="here", role="make", build="build", ref="demo",
+                   expected=True, directory=str(self.tmp))
+        self.assertEqual(vs_tick.watch_sessions(client, [job], self.tmp, T0, "here"), 1)
+        path = self.tmp / "session-health.json"
+        states = json.loads(path.read_text())
+        states["s"]["alert"] = "older"
+        path.write_text(json.dumps(states))
+        (self.tmp / "pauses.jsonl").write_text('{"action":"pause"}\n')
+        digest = dict(session_id="s", ok=True, phase="errored", queued_count=0, queue_paused=False)
+        self.assertEqual(vs_tick.health_reply(self.tmp, states["s"]["batch"], {"s": digest}, T0+1), [])
+        client.calls.clear()
+        self.assertEqual(vs_tick.watch_sessions(client, [], self.tmp, T0+300, "here", paused=["demo"]), 0)
+        self.assertEqual(client.calls, [])
+        with (self.tmp / "pauses.jsonl").open("a") as out:
+            out.write('{"action":"resume"}\n')
+        self.assertEqual(vs_tick.watch_sessions(client, [job], self.tmp, T0+7200, "here"), 1)
+        batch = json.loads(path.read_text())["s"]["batch"]
+        self.assertEqual(vs_tick.health_reply(self.tmp, batch, {"s": digest}, T0+7201)[0]["action"], "resume")
 
     def test_archived_digest_prevents_resume(self):
         from unittest.mock import Mock
@@ -571,7 +638,7 @@ class WatchTest(TickTestBase):
         try:
             client = FakeClient()
             env = {**self.env, "CINDY_DB_PATH": str(ro_db)}
-            count = vs_tick.watch_sessions(client, jobs, self.tmp, T0, "dev-local", "fixer", env=env)
+            count = vs_tick.watch_local_sessions(client, jobs, self.tmp, T0, "dev-local", "fixer", env=env)
             self.assertEqual(count, 10)
             self.assertEqual(set(self._checker_targets(client)), {sid for sid, _ in active})
             self.assertEqual([p.name for p in ro_dir.iterdir()], ["cindy-ro.db"])
@@ -600,7 +667,7 @@ class WatchTest(TickTestBase):
             sid: {"ok": True, "session_id": sid, "phase": "running", "queued_count": 0}
             for sid, _ in active
         }, T0 + 10)
-        count2 = vs_tick.watch_sessions(client2, jobs, self.tmp, T0 + 300, "dev-local", "fixer", env=env2)
+        count2 = vs_tick.watch_local_sessions(client2, jobs, self.tmp, T0 + 300, "dev-local", "fixer", env=env2)
         self.assertEqual(count2, 11)
         self.assertEqual(set(self._checker_targets(client2)), {sid for sid, _ in active} | {"arch-0"})
 
@@ -618,39 +685,33 @@ class WatchTest(TickTestBase):
         finally:
             writer.close()
 
-    def test_sc2_missing_or_unreadable_db_or_unknown_session_stays_in_list(self):
+    def test_db_failure_stops_watch_but_unknown_session_stays_in_list(self):
         jobs = [
             {"address": "s-open", "device": "dev-local", "role": "make", "build": "build", "ref": "film-a"},
             {"address": "s-arch", "device": "dev-local", "role": "make", "build": "build", "ref": "film-a"},
             {"address": "s-unknown", "device": "dev-local", "role": "qc", "build": "build", "ref": "film-a"},
         ]
-        # 1) 库不存在：全部保留在名单，且绝不新建库文件。
         missing_db = self.tmp / "does-not-exist.db"
-        client = FakeClient()
-        count = vs_tick.watch_sessions(client, jobs, self.tmp / "d1", T0, "dev-local", "fixer",
-                                       env={**self.env, "CINDY_DB_PATH": str(missing_db)})
-        self.assertEqual(count, 3)
-        self.assertEqual(set(self._checker_targets(client)), {"s-open", "s-arch", "s-unknown"})
-        self.assertFalse(missing_db.exists())
-
-        # 2) 库损坏 / 缺表：全部保留在名单。
         bad_db = self.tmp / "corrupt.db"
         bad_db.write_text("not a sqlite database", encoding="utf-8")
-        client2 = FakeClient()
-        count2 = vs_tick.watch_sessions(client2, jobs, self.tmp / "d2", T0, "dev-local", "fixer",
-                                        env={**self.env, "CINDY_DB_PATH": str(bad_db)})
-        self.assertEqual(count2, 3)
+        for path in (missing_db, bad_db):
+            client = FakeClient()
+            with self.assertRaises(vs_tick.TickError):
+                vs_tick.watch_local_sessions(client, jobs, self.tmp, T0, "dev-local", "fixer",
+                                       env={**self.env, "CINDY_DB_PATH": str(path)})
+            self.assertEqual(client.calls, [])
+        self.assertFalse(missing_db.exists())
 
         # 3) 库里只有 s-open 和 s-arch，没有 s-unknown：仅过滤 s-arch，s-unknown 仍在名单里。
         partial_db = self.tmp / "partial.db"
         self._make_sessions_db(partial_db, [("s-open", "active"), ("s-arch", "archived")])
         client3 = FakeClient()
-        count3 = vs_tick.watch_sessions(client3, jobs, self.tmp / "d3", T0, "dev-local", "fixer",
+        count3 = vs_tick.watch_local_sessions(client3, jobs, self.tmp / "d3", T0, "dev-local", "fixer",
                                         env={**self.env, "CINDY_DB_PATH": str(partial_db)})
         self.assertEqual(count3, 2)
         self.assertEqual(set(self._checker_targets(client3)), {"s-open", "s-unknown"})
 
-        # 4) 同目录多个 cindy-*.db（歧义）时回退不过滤。
+        # 4) 同目录多个 cindy-*.db只认非空的唯一候选。
         fake_home = self.tmp / "fake-home"
         if sys.platform == "darwin":
             cg = fake_home / "Library" / "Application Support" / "CindyGlobal"
@@ -660,12 +721,16 @@ class WatchTest(TickTestBase):
             cg = fake_home / ".config" / "CindyGlobal"
         cg.mkdir(parents=True)
         self._make_sessions_db(cg / "cindy-a.db", [("s-arch", "archived")])
+        (cg / "cindy-b.db").touch()
+        env = {"HOME": str(fake_home), "XDG_CONFIG_HOME": str(fake_home / ".config"),
+               "APPDATA": str(fake_home / "AppData" / "Roaming")}
+        self.assertEqual(vs_tick.discover_cindy_db(env), cg / "cindy-a.db")
         self._make_sessions_db(cg / "cindy-b.db", [("s-arch", "archived")])
         self.assertIsNone(vs_tick.discover_cindy_db({"HOME": str(fake_home), "XDG_CONFIG_HOME": str(fake_home / ".config"),
                                                      "APPDATA": str(fake_home / "AppData" / "Roaming")}))
 
     def test_sc3_whole_batch_no_reply_separate_counter_reset_and_partial_per_session(self):
-        env = {**self.env, "CINDY_DB_PATH": str(self.tmp / "none.db")}
+        env = self.env
         jobs = [
             {"address": f"s{i}", "device": "dev-local", "role": "make", "build": "away::build", "ref": "film-a"}
             for i in (1, 2, 3)
@@ -673,7 +738,7 @@ class WatchTest(TickTestBase):
         client = FakeClient()
         # 连续 4 轮整批无回报（第 0 轮派发，第 1/2/3/4 轮分别结算第 1/2/3/4 次整批没跑完）。
         for r in range(5):
-            self.assertEqual(vs_tick.watch_sessions(client, jobs, self.tmp, T0 + r * 300, "dev-local", "fixer", env=env), 3)
+            self.assertEqual(vs_tick.watch_local_sessions(client, jobs, self.tmp, T0 + r * 300, "dev-local", "fixer", env=env), 3)
         alerts = [p["message"] for m, p in client.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
         self.assertEqual(len(alerts), 1, "连续三轮整批没回报只报一条")
         self.assertIn("检查没跑完", alerts[0])
@@ -694,7 +759,7 @@ class WatchTest(TickTestBase):
         self.assertEqual(meta["missedBatches"], 0)
         self.assertFalse(meta["alerted"])
         for r in range(5, 9):
-            vs_tick.watch_sessions(client, jobs, self.tmp, T0 + r * 300, "dev-local", "fixer", env=env)
+            vs_tick.watch_local_sessions(client, jobs, self.tmp, T0 + r * 300, "dev-local", "fixer", env=env)
         alerts_after = [p["message"] for m, p in client.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
         self.assertEqual(len(alerts_after), 2)
 
@@ -703,7 +768,7 @@ class WatchTest(TickTestBase):
         p_client = FakeClient()
         for r in range(4):
             t = T0 + r * 300
-            vs_tick.watch_sessions(p_client, jobs, partial_dir, t, "dev-local", "fixer", env=env)
+            vs_tick.watch_local_sessions(p_client, jobs, partial_dir, t, "dev-local", "fixer", env=env)
             if r < 3:
                 cur_batch = json.loads((partial_dir / "session-health.json").read_text(encoding="utf-8"))["s1"]["batch"]
                 # 只回报 s1，s2 和 s3 不回报。
@@ -723,7 +788,7 @@ class WatchTest(TickTestBase):
 
     def test_sc4_same_round_same_cause_merged_retry_and_other_alerts_intact(self):
         from unittest.mock import Mock
-        env = {**self.env, "CINDY_DB_PATH": str(self.tmp / "none.db")}
+        env = self.env
         # 1) 同轮 3 个会话真查不到：合成 1 条列全，投递失败重试复用同一幂等键，不漏不重。
         d1 = self.tmp / "merge-retry"
         jobs3 = [
@@ -733,7 +798,7 @@ class WatchTest(TickTestBase):
         probe_client = FakeClient()
         for r in range(3):
             t = T0 + r * 300
-            vs_tick.watch_sessions(probe_client, jobs3, d1, t, "dev-local", "fixer", env=env)
+            vs_tick.watch_local_sessions(probe_client, jobs3, d1, t, "dev-local", "fixer", env=env)
             batch = json.loads((d1 / "session-health.json").read_text(encoding="utf-8"))["m1"]["batch"]
             vs_tick.health_reply(d1, batch, {
                 f"m{i}": {"ok": False, "session_id": f"m{i}"} for i in (1, 2, 3)
@@ -743,7 +808,7 @@ class WatchTest(TickTestBase):
         retry_client.call.side_effect = [OSError("net"), {"ok": False, "target_session_id": "fixer"},
                                          {"ok": True, "target_session_id": "fixer"}]
         for step in range(3):
-            vs_tick.watch_sessions(retry_client, [], d1, T0 + 1000 + step, "dev-local", "fixer", env=env)
+            vs_tick.watch_local_sessions(retry_client, [], d1, T0 + 1000 + step, "dev-local", "fixer", env=env)
         self.assertEqual(retry_client.call.call_count, 3)
         sent = [c.args[1] for c in retry_client.call.call_args_list]
         self.assertEqual(len({p["idempotency_key"] for p in sent}), 1, "重试必须复用同一个幂等键")
@@ -757,7 +822,7 @@ class WatchTest(TickTestBase):
         # 确认后再跑一轮不会重复发。
         retry_client.call.side_effect = None
         retry_client.call.reset_mock()
-        vs_tick.watch_sessions(retry_client, [], d1, T0 + 2000, "dev-local", "fixer", env=env)
+        vs_tick.watch_local_sessions(retry_client, [], d1, T0 + 2000, "dev-local", "fixer", env=env)
         retry_client.call.assert_not_called()
 
         # 2) 重试途中同因新会话加入：旧组按原幂等键重试不重复，新会话另发不漏掉。
@@ -771,7 +836,7 @@ class WatchTest(TickTestBase):
         (d2 / "session-health.json").write_text(json.dumps(seed), encoding="utf-8")
         c2 = Mock()
         c2.call.side_effect = [OSError("timeout")]
-        vs_tick.watch_sessions(c2, [], d2, T0 + 1, "dev-local", "fixer", env=env)
+        vs_tick.watch_local_sessions(c2, [], d2, T0 + 1, "dev-local", "fixer", env=env)
         first_key = c2.call.call_args.args[1]["idempotency_key"]
         st2 = json.loads((d2 / "session-health.json").read_text(encoding="utf-8"))
         st2["a3"] = {"job": {"role": "qc", "build": "away::build", "ref": "film-x", "session": "a3"},
@@ -779,7 +844,7 @@ class WatchTest(TickTestBase):
         (d2 / "session-health.json").write_text(json.dumps(st2), encoding="utf-8")
         c2.call.reset_mock()
         c2.call.side_effect = [{"ok": True, "target_session_id": "fixer"}, {"ok": True, "target_session_id": "fixer"}]
-        vs_tick.watch_sessions(c2, [], d2, T0 + 3, "dev-local", "fixer", env=env)
+        vs_tick.watch_local_sessions(c2, [], d2, T0 + 3, "dev-local", "fixer", env=env)
         payloads = [c.args[1] for c in c2.call.call_args_list]
         self.assertEqual(len(payloads), 2)
         keys = {p["idempotency_key"] for p in payloads}
@@ -796,7 +861,7 @@ class WatchTest(TickTestBase):
             for sid in ("q1", "q2", "auth1", "err1", "miss1", "miss2")
         ]
         c3 = FakeClient()
-        vs_tick.watch_sessions(c3, mixed_jobs, d3, T0, "dev-local", "fixer", env=env)
+        vs_tick.watch_local_sessions(c3, mixed_jobs, d3, T0, "dev-local", "fixer", env=env)
         st3 = json.loads((d3 / "session-health.json").read_text(encoding="utf-8"))
         batch3 = st3["q1"]["batch"]
         st3["err1"]["attempts"] = 2
@@ -812,7 +877,7 @@ class WatchTest(TickTestBase):
             "miss2": {"ok": False, "session_id": "miss2"},
         }, T0 + 10)
         c3_deliver = FakeClient()
-        vs_tick.watch_sessions(c3_deliver, [], d3, T0 + 20, "dev-local", "fixer", env=env)
+        vs_tick.watch_local_sessions(c3_deliver, [], d3, T0 + 20, "dev-local", "fixer", env=env)
         sent3 = [p["message"] for m, p in c3_deliver.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
         self.assertEqual(len(sent3), 4, "4 类原因应各报 1 条（额度、鉴权、置顶出错、没查到）")
         joined = "\n---\n".join(sent3)
@@ -834,7 +899,7 @@ class WatchTest(TickTestBase):
 
         # 300s：s-res 超时上报并 blocked，s-rep 尚未到 600s；两者均不派新检查。
         c1 = FakeClient()
-        self.assertEqual(vs_tick.watch_sessions(c1, jobs, self.tmp, T0 + 300, "dev-local", "fixer", env=env), 0)
+        self.assertEqual(vs_tick.watch_local_sessions(c1, jobs, self.tmp, T0 + 300, "dev-local", "fixer", env=env), 0)
         msgs1 = [p["message"] for m, p in c1.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
         self.assertEqual(len(msgs1), 1)
         self.assertIn("s-res", msgs1[0])
@@ -842,7 +907,7 @@ class WatchTest(TickTestBase):
 
         # 600s：已归档的 s-rep 仍触发 replace 回执超时上报，不漏报。
         c2 = FakeClient()
-        self.assertEqual(vs_tick.watch_sessions(c2, jobs, self.tmp, T0 + 600, "dev-local", "fixer", env=env), 0)
+        self.assertEqual(vs_tick.watch_local_sessions(c2, jobs, self.tmp, T0 + 600, "dev-local", "fixer", env=env), 0)
         msgs2 = [p["message"] for m, p in c2.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
         self.assertEqual(len(msgs2), 1)
         self.assertIn("s-rep", msgs2[0])
@@ -850,38 +915,38 @@ class WatchTest(TickTestBase):
 
         # 超过 24 小时仍保留 pending=replace 的记录，不误删。
         c3 = FakeClient()
-        vs_tick.watch_sessions(c3, jobs, self.tmp, T0 + 90000, "dev-local", "fixer", env=env)
+        vs_tick.watch_local_sessions(c3, jobs, self.tmp, T0 + 90000, "dev-local", "fixer", env=env)
         st = json.loads((self.tmp / "session-health.json").read_text(encoding="utf-8"))
         self.assertIn("s-rep", st)
         self.assertEqual(st["s-rep"].get("pending"), "replace")
 
     def test_p2_overlapping_batch_expired_after_newer_recovery_not_counted(self):
-        env = {**self.env, "CINDY_DB_PATH": str(self.tmp / "none.db")}
+        env = self.env
         job_a = {"address": "sA", "device": "dev-local", "role": "make", "build": "away::build", "ref": "film-a"}
         job_b = {"address": "sB", "device": "dev-local", "role": "make", "build": "away::build", "ref": "film-b"}
         client = FakeClient()
 
         # t=0 派发批次 A（仅 sA）；t=180 新增 sB 派发批次 B；t=185 批次 B 正常回报恢复。
-        self.assertEqual(vs_tick.watch_sessions(client, [job_a], self.tmp, T0, "dev-local", "fixer", env=env), 1)
-        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 180, "dev-local", "fixer", env=env), 1)
+        self.assertEqual(vs_tick.watch_local_sessions(client, [job_a], self.tmp, T0, "dev-local", "fixer", env=env), 1)
+        self.assertEqual(vs_tick.watch_local_sessions(client, [job_a, job_b], self.tmp, T0 + 180, "dev-local", "fixer", env=env), 1)
         st = json.loads((self.tmp / "session-health.json").read_text(encoding="utf-8"))
         vs_tick.health_reply(self.tmp, st["sB"]["batch"], {
             "sB": {"ok": True, "session_id": "sB", "phase": "running", "queued_count": 0},
         }, T0 + 185)
 
         # t=360 结算更早的批次 A：因已有更晚派发的批次 B 在 t=185 恢复，不计入恢复后的连续失败。
-        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 360, "dev-local", "fixer", env=env), 2)
+        self.assertEqual(vs_tick.watch_local_sessions(client, [job_a, job_b], self.tmp, T0 + 360, "dev-local", "fixer", env=env), 2)
         meta = json.loads((self.tmp / "session-health.json").read_text(encoding="utf-8"))[vs_tick.HEALTH_META_KEY]
         self.assertEqual(meta["missedBatches"], 0)
 
         # 随后恢复后仅连续 2 轮无回报（t=720、t=1080）：不提前报「连续 3 轮」。
-        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 720, "dev-local", "fixer", env=env), 2)
-        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 1080, "dev-local", "fixer", env=env), 2)
+        self.assertEqual(vs_tick.watch_local_sessions(client, [job_a, job_b], self.tmp, T0 + 720, "dev-local", "fixer", env=env), 2)
+        self.assertEqual(vs_tick.watch_local_sessions(client, [job_a, job_b], self.tmp, T0 + 1080, "dev-local", "fixer", env=env), 2)
         alerts_2 = [p["message"] for m, p in client.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
         self.assertEqual(len(alerts_2), 0, "恢复后仅 2 轮无回报不应误报")
 
         # 第 3 轮恢复后连续无回报（t=1440）：才报 1 条。
-        self.assertEqual(vs_tick.watch_sessions(client, [job_a, job_b], self.tmp, T0 + 1440, "dev-local", "fixer", env=env), 2)
+        self.assertEqual(vs_tick.watch_local_sessions(client, [job_a, job_b], self.tmp, T0 + 1440, "dev-local", "fixer", env=env), 2)
         alerts_3 = [p["message"] for m, p in client.calls if m == "sessions.dispatch" and p.get("target_session_id") == "fixer"]
         self.assertEqual(len(alerts_3), 1)
         self.assertIn("检查没跑完", alerts_3[0])
@@ -1126,6 +1191,7 @@ class InboxTests(unittest.TestCase):
             self.assertEqual(json.loads((directory / "inbox.json").read_text())["claims"]["move:three"]["status"], "confirmed")
             film["candidates"].append(dict(id="director", online=True, producing=False,
                                            current_route=dict(model="a", harness="cc")))
+            self.assertEqual(step(dict(data, paused=["demo"]))["actions"], [])
             action, = step(data)["actions"]
             self.assertEqual(action["target"], "director")
             self.assertTrue(step({"begin": action}))

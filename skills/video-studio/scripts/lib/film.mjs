@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -77,6 +78,49 @@ export function writeJsonFile(filePath, data) {
 export function readFilm(filmDir) {
   const dir = resolve(filmDir);
   return readJsonFile(join(dir, 'film.json'), 'film.json');
+}
+
+// 暂停独立于签批材料。快照只带时间区间，不泄露用户原话。
+export function readPauses(dir) {
+  let text;
+  try {
+    text = readFileSync(join(dir, 'pauses.jsonl'), 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    text = '';
+  }
+  let current = null;
+  const intervals = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    const time = Date.parse(row.at);
+    if (!Number.isFinite(time) || !['pause', 'resume'].includes(row.action) ||
+        ![row.by, row.quote].every(v => typeof v === 'string' && v.trim())) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PAUSE', '暂停记录损坏，请核对后再继续');
+    }
+    if (row.action === 'pause') current ??= row;
+    else if (current) {
+      intervals.push([Date.parse(current.at), time]);
+      current = null;
+    }
+  }
+  return { current, intervals };
+}
+
+export function recordPause(dir, action, { by, quote }, now = Date.now()) {
+  if (!['pause', 'resume'].includes(action) ||
+      ![dir, by, quote].every(v => typeof v === 'string' && v.trim())) {
+    throw new VsError(EXIT_CODES.ERROR, 'BAD_PAUSE', '需要 --film 片子目录 --by 记录人 --quote 用户原话');
+  }
+  readFilm(dir);
+  const { current } = readPauses(dir);
+  if (Boolean(current) === (action === 'pause')) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'PAUSE_STATE', current ? '已经暂停' : '当前未暂停');
+  }
+  const at = new Date(now).toISOString();
+  appendFileSync(join(dir, 'pauses.jsonl'), JSON.stringify({ action, at, by, quote }) + '\n', { mode: 0o600 });
+  return { ok: true, action, at, by };
 }
 
 export function readShots(filmDir) {
