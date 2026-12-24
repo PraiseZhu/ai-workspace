@@ -2390,3 +2390,40 @@ test('#583 brief 后上游刚合入，claim --early 仍记录复判，普通登�
     assert.equal(f[commentsKey(13)].at(-1).body.includes('预开工'), earlyStart);
   }
 });
+
+function siblingTargets(a, b, { otherRepo, file = 'README.md' } = {}) {
+  const fixture = parentFixture();
+  const children = fixture[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
+  children.length = 2;
+  for (const [i, issue] of children.entries()) {
+    issue.body = childBody({scope: ['- `'+file+'`：改动']})
+      .replace('PR 指向 main', i ? b : a) + '\n## 真实环境\n不涉及：本地\n';
+    issue.created_at = '2030-01-01';
+    if (i && otherRepo) {
+      issue.repository_url = 'https://api.github.com/repos/'+otherRepo;
+      for (const key of [openPullsKey(), commentsKey(issue.number)])
+        fixture[key.replace(REPO, otherRepo)] = [];
+    }
+  }
+  return batchStatus({gh:ghFrom(fixture), issueRef:ref(10)}).items.map(item=>item.state);
+}
+
+test('SC2 同一跟踪仓不同 PR 仓，同名文件不拦', () => {
+  assert.deepEqual(siblingTargets('PR 在 o/a，指向 main','PR 在 `o/b`，指向 main'), ['dispatchable','dispatchable']);
+});
+test('SC2 同一 PR 仓不同目标分支不拦', () => {
+  assert.deepEqual(siblingTargets('PR 在 o/a，指向 main','PR 在 `O/A`, 指向 `release/v2`'), ['dispatchable','dispatchable']);
+});
+test('SC2 同一 PR 仓同分支照拦，仓名忽略大小写', () => {
+  assert.deepEqual(siblingTargets('PR 在 o/a，指向 main','PR 在 `O/A`，指向 main'), ['invalid','invalid']);
+});
+test('SC2 不同跟踪仓指向同一 PR 仓照拦', () => {
+  assert.deepEqual(siblingTargets('PR 在 o/a，指向 main','PR 在 `O/A`，指向 main',{otherRepo:'team/tasks'}), ['invalid','invalid']);
+});
+test('SC2 只按首行引用指定的 PR 仓读取允许清单', () => {
+  const target='PR 在 PraiseZhu/panoptes，指向 main';
+  const options={file:'docs/pr/123/test.md'};
+  assert.deepEqual(siblingTargets(target,target,options), ['dispatchable','dispatchable']);
+  const later='PR 指向 main）\n> '+target;
+  assert.deepEqual(siblingTargets(later,later,options), ['invalid','invalid']);
+});

@@ -525,12 +525,14 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     for (const [i, { repo, issue }] of sources.entries()) {
       const item = items[i];
       if (item.state === 'invalid') continue;
-      const allowed = readRepoCard(repo)?.always_allowed ?? [];
+      let row;
       try {
-        rows.push({ ...splitRow(item.ref, repo, issue.body), allowed });
+        row = splitRow(item.ref, repo, issue.body);
       } catch (error) {
         formatErrors.push({ refs: [item.ref], reason: error.message });
+        continue;
       }
+      rows.push({ ...row, allowed: readRepoCard(row.repo)?.always_allowed ?? [] });
     }
     for (const { refs, reason, hint } of [...formatErrors, ...checkSplit(rows)]) {
       for (const ref of refs) {
