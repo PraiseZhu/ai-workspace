@@ -178,3 +178,13 @@ test('入口说明里的 live 模板路径都由同步脚本装配', async ()=>{
   }
   assert.ok(seen>=4,'应覆盖总单与子单模板引用');
 });
+
+test('sc 写成字符串或对象时报错写明正确格式',()=>{
+  const single={...plan,tasks:[plan.tasks[0]]};
+  for (const sc of ['读取价格正确。验证：unit',[{text:'读取价格正确',layer:'unit'}]]) {
+    const {errors}=check({...single,tasks:[{...plan.tasks[0],sc}]});
+    assert.ok(errors.some(e=>e.includes('字符串数组') && e.includes('验证：<层>')),JSON.stringify(errors));
+  }
+  const {errors}=check({...single,tasks:[{...plan.tasks[0],sc:[]}]});
+  assert.ok(errors.some(e=>e.includes('"sc":["')),JSON.stringify(errors));
+});

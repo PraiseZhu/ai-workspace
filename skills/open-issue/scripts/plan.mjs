@@ -43,7 +43,9 @@ export function check(plan) {
       if (!valid(row[key])) fail('请补 '+key);
     if (!/^[\w.-]+\/[\w.-]+$/.test(row.repo)) fail('仓名用 owner/repo');
     if (!i && tasks.length===1) continue;
-    if (!list(row.sc).length || !row.sc.every(valid)) fail('请补 sc 验收内容和验证层');
+    if (row.sc !== undefined && (!Array.isArray(row.sc) || !row.sc.every(item=>typeof item === 'string')))
+      fail('sc 须为字符串数组，不要写成单个字符串或对象；每项写「<可验证结果>。验证：<层>（测试点：<接口>）」');
+    else if (!list(row.sc).length || !row.sc.every(valid)) fail('请补 sc 验收内容和验证层，例："sc":["金额按分四舍五入。验证：unit（测试点：price）"]');
     else try {
       const {manual} = toScList(criteria(row), id);
       if (i) assertRealEnv({sections:splitSections('## 真实环境\n'+(row.env??'')),manual,createdAt:'2030-01-01T00:00:00Z',ref:id});
