@@ -5,7 +5,7 @@ description: 触发词“开 issue”。把聊清楚的需求（通常来自 spe
 
 # open-issue：开总 issue 和子 issue
 
-Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。只有 BUILD 已派的执行链可继续。
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的章程和派发记录。普通会话按开单入口返回的 target 交接根单，已有归属沿用原主控。开单不授予开工权限，只有按章程已派的执行链可继续。
 
 先读 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md` 的任务 issue 范式，按 §6 派会话前再读 `~/.claude/rules-lib/sessions.md`。正文模板：
 
@@ -93,7 +93,8 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
    `gh label create 总issue --repo <o>/<r> --color 5319e7 --description "任务总 issue（范式）" --force`
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
 3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。单项只建独立单并核对 status。
-4. 四端和 BUILD 都用同一入口。脚本先核实各子单入板，再交接根单。只在返回的 handoff.status 为 send 或 reconcile 时向 BUILD 投递原 message，用 `node ../build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered` 记录送达，送达未知填 unknown，禁止重派。其他状态不发消息。关闭后再用同一脚本查询原单并核对归档。
+4. 四端和 BUILD 都用同一入口。脚本先核实各子单入板，再交接根单。其他建单入口从仓库根目录逐个运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <owner/repo#N>`，挂好层级后最后处理根单。下文读取 plan 返回的 handoff 对象或上述命令返回的 JSON，不重复调用。
+5. 仅有 message 时，按 target 解析收件人（总单 BUILD，独立单 independent_lead），立即用 `send_to_session` 原样发送 message。夜间不另通知用户。按回执运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered`，送达未知填 unknown，保留给对账核实，禁止重派。只有 accepted 表示已查到接手章程。关闭后用同一脚本不带回执查询原单并核对归档。
 
 ## 5. 交付
 
@@ -102,11 +103,11 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - 总 issue 链接；子 issue 列表（编号、并行组、依赖）。
 - 现在就能开工的子 issue；其余每个要等谁合进 main。
 - 拆的时候发现、用户没提过的别的活，列一行，不开单。
-- 一句推进指令：`批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号）。用户发这句后由 BUILD 核对归属并通过 `approve-exec` 按并行/串行原则给每个子 issue 开会话，见第 6 节。
+- 一句推进指令：`批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号）。用户发这句后由对应主控核对归属并通过 `approve-exec` 按章程推进，见第 6 节。
 
 本 skill 不写代码、不开 PR。
 
 ## 6. 推进（用户让我推进已建好的 issue 时）
 
-用户请求推进时将根 issue 和已有授权回传 BUILD，复用已有派发，禁止另起主控。
+用户请求推进时按第 4 节交接根单，复用已有派发，禁止另起主控。
 
