@@ -132,3 +132,17 @@ vs.mjs qc-program --film <片> --shot S02 --video shots/S02/v1/clip.trim-f0-f49.
 | 方舟直通 `cindy.video.seedance-2.5` | `draft: false`、`resolution: "1080p"`，在 `content` 中放入 `{ type: "draft_task", draft_task: { id } }`，其中 `id` 为平台草稿号，并补齐网关计费必填字段。 |
 
 两条通道都不重传提示词、时长或参考素材。升档按草稿原始未裁的 `type: "collect"` 回执核对，允许 ±1 帧。比如 24 fps 草稿实出 241 帧，经 `order trim` 裁至契约 240 帧后，同帧率升档仍以 241 帧为准，241、242 帧通过，243 帧拒收。
+
+### 没有定稿分镜的旧片
+
+只在没有定稿分镜、也没有普通预览记录的旧片上执行。核对已发给本人的预览卡清单和独立保存的 SHA-256。清单和回复文件路径相对当前目录，清单里的视频和草稿文件路径相对片子目录。
+
+```sh
+node scripts/vs.mjs order legacy-preview --film "$film" --manifest "$cards" --manifest-sha "$sha" --json
+node scripts/vs.mjs order reply --film "$film" --reply "$reply" --json
+node scripts/vs.mjs order upgrade --film "$film" --draft "$draft" --order "$new_order" --json
+```
+
+清单的 `cards[]` 每段提供字符串 `segment`、按顺序排列的 `shots`、`video`、`sha256` 和对应的 `items[]`。每项写 `shot` 与 `mivo_drafts[]`，纯本地镜头可留空数组。每条草稿写平台号 `message_id` 和文件 `source_draft`，已有 `expires_utc` 时同时核对。整份校验成功才追加。没有单独平台号的早期回执按账本单号匹配。返回的 `drafts` 是升档用的账本单号。
+
+每段按上文格式登记本人回复，另用 `text` 原样保存消息，必须包含视频指纹前 12 位的卡号。旧卡缺少 `created_at` 时只免去该卡的时间先后比较。只有当前卡通过后才能升档，允许选用非最新草稿。每镜默认一次。第二次需要当前签批覆盖同版本的 `scope.json`，其中 `upgrade_slot_adjustments.adjustments[]` 对应的 `shot` 必须写明 `upgrades_after: 2` 和两个准确的 `drafts[].message_id`。同一草稿不可再升。收取缺实测数据时，保留原回执和原片段供重新解码核对。

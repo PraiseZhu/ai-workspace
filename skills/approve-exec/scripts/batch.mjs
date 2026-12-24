@@ -27,6 +27,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AGY_RULE_HINT } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
@@ -555,6 +556,7 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     `批准执行开工：${ref}「${title}」`,
     ...(url ? [url] : []),
     '',
+    AGY_RULE_HINT,
     '你负责把这个子 issue 做成一个 PR，并推到正式 PR（Ready for review）。这是红线：PR 还是 Draft 就不算做完；CI 红了就修到绿。一个子 issue 只对应这一个 PR、这一个会话：不另开第二个 PR。',
     ...(parent ? ['', `总 issue：${parent}。开工前先读它的目标与背景、已定决策、并行/串行原则和相邻子 issue，弄清这个子 issue 在整体里要达成什么；总 issue 和子 issue 说法冲突时按子 issue 做，并发「卡住」说明。`] : []),
     ...(openPr ? ['', `接手：这个子 issue 已经有开着的 PR #${openPr}（上一个会话没做完）。接着这个 PR 做，不开新 PR。`] : []),
@@ -712,7 +714,7 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
     request: {
       title,
       message: execKind === '视频'
-        ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。`
+        ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。\n${AGY_RULE_HINT}`
         : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
         summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
       }),

@@ -1,4 +1,5 @@
 // batch.mjs：批准执行 2026-11-07 改版——按依赖一次列出能并行开工的子 issue、派发防重、开工消息。
+import { AGY_RULE_HINT } from '../scripts/lib/build-dispatch-footer.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -406,6 +407,20 @@ test('brief --root：只派入口 issue 范围内的子 issue；别的 issue、�
   assert.throws(() => brief({ gh, itemRef: ref(20), root: ref(10), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW }), /acme\/app#20 不是 acme\/app#10 的子 issue/);
   assert.throws(() => brief({ gh, itemRef: ref(11), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW }), /--root/);
   assert.equal(brief({ gh, itemRef: ref(20), root: ref(20), lead: 'L', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW }).ref, ref(20), '入口就是这个独立 issue 时照常派');
+});
+
+test('派工提示仅针对 Antigravity，保留开工头并指向已跟踪的规则', () => {
+  const url = 'https://example.org/issue';
+  const lines = toOwnerMessage({ ref: ref(11), title: 't', url, lead: 'L' }).split('\n');
+  assert.deepEqual(lines.slice(0, 3), [`批准执行开工：${ref(11)}「t」`, url, '']);
+  assert.equal(lines[3], AGY_RULE_HINT);
+  assert.equal(lines.filter(line => line === AGY_RULE_HINT).length, 1);
+  assert.match(AGY_RULE_HINT, /^仅限 Antigravity：.*已经有.*不用再读/);
+  const path = AGY_RULE_HINT.match(/global-rules\/antigravity-AGENTS\.md/)?.[0];
+  assert.ok(path);
+  assert.ok(readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8').length);
+  const template = readFileSync(new URL('../../orca-fanout/SKILL.md', import.meta.url), 'utf8');
+  assert.match(template, /build-dispatch-footer\.mjs.*AGY_RULE_HINT/);
 });
 
 test('toOwnerMessage 不带 url 也能生成', () => {
