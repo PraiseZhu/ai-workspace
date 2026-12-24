@@ -11,7 +11,7 @@
 //                                  [--kind <界面|逻辑|混合>] [--no-worktree] [--base-ref <源分支或提交>]
 //   node scripts/batch.mjs classify --repo <owner/repo> --repo-dir <目标仓主目录> (--item <子 issue> | --body-file <正文.md>)
 //   node scripts/batch.mjs archived --item <子 issue> --session <已归档的执行会话 id>
-//   node scripts/batch.mjs claim   --item <子 issue> --session <派出的会话 id> --title <会话标题> [--expected-project <请求的 project_path> --actual-project <回执的 project_path>] [--route-json <派发回执中的实际模型>] [--expected-route <brief 路由>] [--logic-failed yes] [--user-override-quote <原话> --user-override-at <时间>]
+//   node scripts/batch.mjs claim   --item <子 issue> --session <派出的会话 id> --title <会话标题> [--expected-project <请求的 project_path> --actual-project <回执的 project_path>] [--route-json <派发回执中的实际模型>]
 //   node scripts/batch.mjs release --item <子 issue> --reason <原因>
 //   node scripts/batch.mjs notify  --pr <Mivo PR> --lead-address <deviceId>::<lead 会话 id> [--partner <partner.json>]
 //   node scripts/batch.mjs merge-request --pr <owner/repo#号> --root <总 issue> --lead <lead 会话 id> [--title <lead 会话标题>]
@@ -43,11 +43,6 @@ let cachedValves = null;
 function loadValves() {
   if (!cachedValves) cachedValves = requireFromHere('../../build-accept/scripts/lib/valves.mjs');
   return cachedValves;
-}
-let cachedRouteAudit = null;
-function loadRouteAudit() {
-  if (!cachedRouteAudit) cachedRouteAudit = requireFromHere('../../orca-fanout/scripts/route-audit.mjs');
-  return cachedRouteAudit;
 }
 
 export class BatchError extends Error {}
@@ -674,14 +669,6 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       ...(devicePick.metrics ? { machine_metrics: devicePick.metrics } : {}),
     };
   }
-  const baseRouteForHeader = selectDispatchRoute(header.exec_kind, resolvedConfig, leadDevice).model_group;
-  const routeOverrideNote = execKind !== '视频' && route.model_group !== baseRouteForHeader
-    ? (opus && logicFailed && execKind === '逻辑'
-      ? `\n派工路由：按 brief --logic-failed 回退改走 ${route.model_group}`
-      : (kind !== undefined && declared !== header.exec_kind
-        ? `\n派工路由：按 brief --kind ${execKind} 走 ${route.model_group}`
-        : ''))
-    : '';
   return {
     ...baseOut,
     ...(devicePick.machine ? { machine: devicePick.machine } : {}),
@@ -693,7 +680,7 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
         ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。`
         : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
         summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
-      }) + routeOverrideNote,
+      }),
       working_dir: repoDir,
       project_path: cleanProject,
       use_worktree: true,
@@ -758,85 +745,11 @@ export function sessionRequest({
 
 // claim / release
 
-function isGoogleLeadSession(leadSession) {
-  if (!leadSession || leadSession.harness !== 'acp') return false;
-  if (leadSession.model === 'gemini-4-neon') return true;
-  return leadSession.model === 'claude-opus-5-5'
-    && leadSession.provider_id === 'acp-plugin:_root__cindy-antigravity-acp:agy';
-}
-
-function expectedRoutesForClaim(issue, repo, { config, expectedRoute, logicFailed = false, dispatchInfo = null } = {}) {
-  const resolvedConfig = loadDispatchConfig(config);
-  const groups = resolvedConfig.modelGroups;
-  let declaredKind = null;
-  try {
-    declaredKind = parseHeader(splitSections(issue?.body ?? ''), repo).exec_kind;
-  } catch {
-    declaredKind = null;
-  }
-  const normalized = declaredKind == null ? '混合' : normalizeExecKind(declaredKind);
-  const dispatchMsg = String(dispatchInfo?.toolItem?.message ?? '');
-  const googleLead = isGoogleLeadSession(dispatchInfo?.leadSession);
-  const briefLogicFallback = new RegExp(`按 (?:brief|start) --logic-failed 回退改走\\s+${groups.ui}\\b`).test(dispatchMsg);
-  const briefKindLogic = new RegExp(`按 brief --kind 逻辑 走\\s+${groups.logic}\\b`).test(dispatchMsg);
-  const briefKindUi = new RegExp(`按 brief --kind (?:界面|混合) 走\\s+${groups.ui}\\b`).test(dispatchMsg);
-
-  let defaultRoutes;
-  let allowedOverrides;
-  if (normalized === '视频') {
-    defaultRoutes = [groups.video || 'video-make'];
-    allowedOverrides = new Set(defaultRoutes);
-  } else if (googleLead) {
-    // 与 brief 一致：Neon / 谷歌订阅 Opus 5.5 主控对全部非视频单固定派 praise-write-logic，禁止回退 Neon
-    defaultRoutes = [groups.logic];
-    allowedOverrides = new Set([groups.logic]);
-  } else if (normalized === '逻辑') {
-    const allowUiFallback = logicFailed || briefLogicFallback || briefKindUi;
-    defaultRoutes = allowUiFallback ? [groups.ui, groups.logic] : [groups.logic];
-    allowedOverrides = new Set(defaultRoutes);
-  } else {
-    defaultRoutes = briefKindLogic ? [groups.logic] : [groups.ui];
-    allowedOverrides = new Set([groups.ui, groups.logic]);
-  }
-  if (expectedRoute !== undefined) {
-    const clean = typeof expectedRoute === 'string' ? expectedRoute.trim() : '';
-    if (!clean || !allowedOverrides.has(clean)) {
-      reject(`--expected-route ${expectedRoute} 与执行类型「${normalized}」的 brief 规定路由不符，应为 ${defaultRoutes.join(' 或 ')}`);
-    }
-    return [clean];
-  }
-  return defaultRoutes;
-}
-
-export function claim({
-  gh,
-  itemRef,
-  session,
-  title,
-  route = null,
-  expectedProject = undefined,
-  actualProject = undefined,
-  expectedRoute = undefined,
-  logicFailed = false,
-  userOverride = undefined,
-  dbDirs = undefined,
-  routesFile = undefined,
-  localValuesPath = undefined,
-  config = undefined,
-  now = nowIso(),
-}) {
+export function claim({ gh, itemRef, session, title, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
   if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
   if (!title) reject('--title 要填派出会话的标题');
-  let parsedOverride = null;
-  if (userOverride !== undefined) {
-    try {
-      parsedOverride = loadRouteAudit().parseUserOverride(userOverride);
-    } catch (err) {
-      reject(err.message);
-    }
-  }
   if (expectedProject !== undefined || actualProject !== undefined) {
     const expected = typeof expectedProject === 'string' ? expectedProject.trim() : '';
     if (!isAbsolute(expected)) {
@@ -854,67 +767,13 @@ export function claim({
   if (current) reject(`${ref} 已派给会话 ${current.session}（${current.url ?? '子 issue 评论'}）：同一子 issue 只能有一个会话。确认那个会话已不在后，先 release 再派`);
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
   const target = parseIssueRef(ref);
-  const targetIssue = readIssue(gh, target.repo, target.number);
-  const parent = declaredParent(targetIssue.body, target.repo);
+  const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }
-  const shouldCheckRoute = dbDirs !== undefined || expectedRoute !== undefined || logicFailed === true || parsedOverride !== null;
-  let routeCheck = null;
-  let note = null;
-  if (shouldCheckRoute) {
-    const { cindyDirs, loadRouteCatalog, resolveSessionDispatch, verifySessionRoute } = loadRouteAudit();
-    let catalog;
-    let dispatchInfo = null;
-    try {
-      catalog = loadRouteCatalog({
-        ...(routesFile ? { routesFile } : {}),
-        ...(localValuesPath ? { localValuesPath } : {}),
-      });
-      dispatchInfo = resolveSessionDispatch({
-        dbDirs: dbDirs ?? cindyDirs(),
-        session: sessionStr,
-        title,
-        itemRef: ref,
-        catalog,
-      });
-    } catch (err) {
-      reject(`${err.message}；请归档刚建的会话 ${session}，再按 brief 给出的 model_group 重派`);
-    }
-    const expectedRoutes = expectedRoutesForClaim(targetIssue, target.repo, { config, expectedRoute, logicFailed, dispatchInfo });
-    try {
-      routeCheck = verifySessionRoute({
-        dbDirs: dbDirs ?? cindyDirs(),
-        session: sessionStr,
-        title,
-        itemRef: ref,
-        expectedRoutes,
-        userOverride: parsedOverride,
-        catalog,
-        dispatchInfo,
-      });
-    } catch (err) {
-      const actualRoute = dispatchInfo?.toolItem?.model_group || dispatchInfo?.pmr?.routeId || '';
-      const groups = loadDispatchConfig(config).modelGroups;
-      const isLogicToUi = !logicFailed
-        && !isGoogleLeadSession(dispatchInfo?.leadSession)
-        && expectedRoutes.length === 1
-        && expectedRoutes[0] === groups.logic
-        && actualRoute === groups.ui;
-      if (isLogicToUi) {
-        reject(`${err.message}；如果是逻辑单派不出去才改派的，请带 --logic-failed yes 重新认领，不要归档会话 ${session}；否则请归档刚建的会话 ${session}，再按 brief/start 给出的 model_group 重派`);
-      }
-      reject(`${err.message}；请归档刚建的会话 ${session}，再按 brief 给出的 model_group 重派`);
-    }
-    if (routeCheck.mode === 'user_override') {
-      note = `路由例外（用户点名）：时间 ${routeCheck.override.at}｜原话：${routeCheck.override.quote}`;
-    } else if (routeCheck.mode === 'remote_missing_route') {
-      note = `跨机路由回退：目标机无 ${routeCheck.route} 路由，按规则第 6 条显式传候选型号`;
-    }
-  }
-  const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, ...(note ? { note } : {}), now });
-  return { ok: true, ref, session, comment_url: posted.comment_url, ...(routeCheck ? { dispatch_route: routeCheck } : {}) };
+  const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now });
+  return { ok: true, ref, session, comment_url: posted.comment_url };
 }
 
 export function release({ gh, itemRef, reason, now = nowIso() }) {
@@ -1227,30 +1086,16 @@ export function main(argv = process.argv.slice(2)) {
         ...(args['base-ref'] !== undefined ? { baseRef: typeof args['base-ref'] === 'string' ? args['base-ref'] : '' } : {}),
       });
     }
-    else if (cmd === 'claim') {
-      const hasOverrideFlag = args['user-override-quote'] !== undefined || args['user-override-at'] !== undefined;
-      out = claim({
-        gh,
-        itemRef: args.item,
-        session: args.session,
-        title: args.title,
-        route: args['route-json'] === undefined ? null : JSON.parse(args['route-json']),
-        ...(args['expected-project'] !== undefined ? { expectedProject: typeof args['expected-project'] === 'string' ? args['expected-project'] : '' } : {}),
-        ...(args['actual-project'] !== undefined ? { actualProject: typeof args['actual-project'] === 'string' ? args['actual-project'] : '' } : {}),
-        ...(args['expected-route'] !== undefined ? { expectedRoute: typeof args['expected-route'] === 'string' ? args['expected-route'] : '' } : {}),
-        logicFailed: args['logic-failed'] === 'yes' || args['logic-failed'] === true,
-        ...(hasOverrideFlag ? {
-          userOverride: {
-            quote: typeof args['user-override-quote'] === 'string' ? args['user-override-quote'] : '',
-            at: typeof args['user-override-at'] === 'string' ? args['user-override-at'] : '',
-          },
-        } : {}),
-        dbDirs: typeof args['db-dir'] === 'string' ? [args['db-dir']] : loadRouteAudit().cindyDirs(),
-        ...(typeof args['routes-file'] === 'string' ? { routesFile: args['routes-file'] } : {}),
-        ...(typeof args['local-values'] === 'string' ? { localValuesPath: args['local-values'] } : {}),
-        now,
-      });
-    }
+    else if (cmd === 'claim') out = claim({
+      gh,
+      itemRef: args.item,
+      session: args.session,
+      title: args.title,
+      route: args['route-json'] === undefined ? null : JSON.parse(args['route-json']),
+      ...(args['expected-project'] !== undefined ? { expectedProject: typeof args['expected-project'] === 'string' ? args['expected-project'] : '' } : {}),
+      ...(args['actual-project'] !== undefined ? { actualProject: typeof args['actual-project'] === 'string' ? args['actual-project'] : '' } : {}),
+      now,
+    });
     else if (cmd === 'release') out = release({ gh, itemRef: args.item, reason: args.reason, now });
     else if (cmd === 'archived') out = archived({ gh, itemRef: args.item, session: args.session, now });
     else if (cmd === 'notify') out = notify({ gh, prRef: args.pr, leadAddress: args['lead-address'], ...(typeof args.partner === 'string' ? { partnerPath: args.partner } : {}), now });

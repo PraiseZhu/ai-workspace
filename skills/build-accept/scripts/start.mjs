@@ -141,7 +141,6 @@ export function startRequest({ root, device, buildDigest, logicFailed = false, a
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
       ...(video ? [VIDEO_START_NOTE] : []),
-      ...(directLogic && logicFailed ? [`派工路由：按 start --logic-failed 回退改走 ${selection.model_group}`] : []),
       BUILD_DISPATCH_FOOTER,
     ].join('\n'),
     ...(followupMessage ? { followup_message: followupMessage } : {}),

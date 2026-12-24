@@ -6,10 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim, markSc, mergeDependencyBlockers, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
-import { parseBuildStart } from '../scripts/charter.mjs';
-import { startRequest } from '../../build-accept/scripts/start.mjs';
 import { assertRealEnv, evaluateUiConfirm, findUiConfirmComment, isRealEnvRequired, parseRealEnv, parseUiMockup, parseUiTier, REAL_ENV_CUTOFF } from '../scripts/lib/issue.mjs';
 import { leadSessionTitle, sessionTitle } from '../scripts/lib/session-title.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, openPullsKey, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
@@ -669,68 +666,10 @@ test('#112 claim route 写入事件，status 仍识别旧派发', () => {
   assert.equal(stateOf(batchStatus({ gh: ghFrom(legacy), issueRef: ref(10) }), 11).state, 'in_progress');
 });
 
-function makeClaimDb(dir, {
-  session = 'cli-route',
-  title = '路线丨1115',
-  modelGroup = 'praise-write-ui',
-  model = undefined,
-  agentKind = undefined,
-  device = undefined,
-  message = '批准执行开工：acme/app#11',
-  pluginName = null,
-  skipToolUse = false,
-  leadRoute = null,
-} = {}) {
-  const dbDir = join(dir, 'cindy-db');
-  mkdirSync(dbDir, { recursive: true });
-  const db = new DatabaseSync(join(dbDir, 'cindy-test.db'));
-  db.exec(`
-    CREATE TABLE sessions(id TEXT PRIMARY KEY, agent_kind TEXT, model TEXT, provider_id TEXT);
-    CREATE TABLE messages(session_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
-  `);
-  db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').run(
-    'lead-1',
-    leadRoute?.harness ?? 'cc',
-    leadRoute?.model ?? 'claude-opus-5-6',
-    leadRoute?.provider_id ?? 'anthropic',
-  );
-  const bare = session.includes('::') ? session.split('::')[1] : session;
-  db.prepare('INSERT OR IGNORE INTO sessions VALUES (?,NULL,NULL,NULL)').run(bare);
-  if (!skipToolUse) {
-    const args = {
-      title,
-      message,
-      ...(modelGroup ? { model_group: modelGroup } : {}),
-      ...(model ? { model } : {}),
-      ...(agentKind ? { agent_kind: agentKind } : {}),
-      ...(device ? { device } : {}),
-    };
-    db.prepare('INSERT INTO messages VALUES (?,?,?,?,NULL,100,NULL)').run(
-      'lead-1', 'tool_use',
-      JSON.stringify({ toolName: 'mcp__cindy_helper__call_tool', input: { name: 'send_to_session', args } }),
-      'call-claim-1',
-    );
-    db.prepare('INSERT INTO messages VALUES (?,?,?,?,NULL,101,NULL)').run(
-      'lead-1', 'tool_result',
-      JSON.stringify({ ok: true, target_session_id: session }),
-      'call-claim-1',
-    );
-  }
-  if (pluginName) {
-    db.prepare('INSERT INTO messages VALUES (?,?,?,NULL,?,102,NULL)').run(
-      bare, 'assistant', 'ok',
-      JSON.stringify({ pluginModelRoute: { pluginName, outcome: 'routed', source: 'model-group' } }),
-    );
-  }
-  db.close();
-  return dbDir;
-}
-
 test('#112 claim CLI --route-json 持久化成功路线，不合法 JSON 拒绝', () => {
-  const { dir, ghPath } = writeFixture(parentFixture());
-  const dbDir = makeClaimDb(dir, { session: 'cli-route', title: '路线丨1115', modelGroup: 'praise-write-ui' });
+  const { ghPath } = writeFixture(parentFixture());
   const route = { agent: 'codex', model: 'gpt-6.1-sol', kind: '逻辑', route_index: 1 };
-  const args = [CLI, 'claim', '--item', ref(11), '--session', 'cli-route', '--title', '路线丨1115', '--db-dir', dbDir, '--gh-fixture', ghPath];
+  const args = [CLI, 'claim', '--item', ref(11), '--session', 'cli-route', '--title', '路线丨1115', '--gh-fixture', ghPath];
   const bad = spawnSync(process.execPath, [...args, '--route-json', '{'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
   const ok = spawnSync(process.execPath, [...args, '--route-json', JSON.stringify(route)], { encoding: 'utf8' });
@@ -743,10 +682,9 @@ test('#112 claim CLI --route-json 持久化成功路线，不合法 JSON 拒绝'
 });
 
 test('claim CLI 记录 ACP 回执的实际模型并拒绝未知引擎', () => {
-  const { dir, ghPath } = writeFixture(parentFixture());
-  const dbDir = makeClaimDb(dir, { session: 'acp-route', title: 'ACP 路线丨1115', modelGroup: 'praise-write-ui' });
+  const { ghPath } = writeFixture(parentFixture());
   const route = { agent: 'acp', model: 'antigravity-fixture-model', kind: '逻辑', route_index: 0 };
-  const args = [CLI, 'claim', '--item', ref(11), '--session', 'acp-route', '--title', 'ACP 路线丨1115', '--db-dir', dbDir, '--gh-fixture', ghPath];
+  const args = [CLI, 'claim', '--item', ref(11), '--session', 'acp-route', '--title', 'ACP 路线丨1115', '--gh-fixture', ghPath];
   const unknown = spawnSync(process.execPath, [...args, '--route-json', JSON.stringify({ ...route, agent: 'unknown' })], { encoding: 'utf8' });
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /dispatch route/);
@@ -1060,9 +998,8 @@ test('#126 SC2 session-request 为非 brief 场景生成带 project_path 的请�
 });
 
 test('#126 SC2 claim 核对回执 project_path 与请求一致，缺失/null/不符拒绝并不写派发评论', () => {
-  const { dir, ghPath } = writeFixture(parentFixture());
-  const dbDir = makeClaimDb(dir, { session: 'proj-sess', title: '项目校验丨1208', modelGroup: 'praise-write-ui' });
-  const baseArgs = [CLI, 'claim', '--item', ref(11), '--session', 'proj-sess', '--title', '项目校验丨1208', '--db-dir', dbDir, '--gh-fixture', ghPath];
+  const { ghPath } = writeFixture(parentFixture());
+  const baseArgs = [CLI, 'claim', '--item', ref(11), '--session', 'proj-sess', '--title', '项目校验丨1208', '--gh-fixture', ghPath];
 
   // 回执 project_path 为 null、空串、省略或不同项目 → 均退出 2，提示先归档再重派，且不写评论
   for (const extra of [
@@ -2297,199 +2234,4 @@ test('#521 界面和逻辑按主控真实来源分派，只有 Opus 5.6 能改�
     }
     assert.equal(routeOf(briefOf(fixtureWithKind(kind), { logicFailed: true })), 'praise-write-ui');
   }
-});
-
-test('#523 SC3/SC8：claim 核对执行会话按 brief 规定路由派出，支持第 1 种逻辑回退与用户点名例外，未走路由或传错路由拒绝', () => {
-  const logicFixture = () => fixtureWithKind('逻辑');
-  // 1) 逻辑单直接写死型号（没走 model_group）→ 拒绝
-  {
-    const { dir, ghPath } = writeFixture(logicFixture());
-    const dbDir = makeClaimDb(dir, { session: 'direct-1', title: '逻辑单丨1224', modelGroup: '', model: 'gpt-6.3-astra', agentKind: 'codex' });
-    const res = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'direct-1', '--title', '逻辑单丨1224', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(res.status, 2);
-    assert.match(res.stderr, /执行会话未走智能路由.*praise-write-logic/);
-  }
-  // 2) 查不到宿主记录 → 按没走路由处理，拒绝
-  {
-    const { dir, ghPath } = writeFixture(logicFixture());
-    const dbDir = makeClaimDb(dir, { session: 'ghost-1', title: '逻辑单丨1224', skipToolUse: true });
-    const res = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'ghost-1', '--title', '逻辑单丨1224', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(res.status, 2);
-    assert.match(res.stderr, /未找到执行会话 ghost-1 的宿主派工记录.*praise-write-logic/);
-  }
-  // 3) 逻辑单走了错路由 praise-review → 拒绝
-  {
-    const { dir, ghPath } = writeFixture(logicFixture());
-    const dbDir = makeClaimDb(dir, { session: 'wrong-r', title: '逻辑单丨1224', modelGroup: 'praise-review' });
-    const res = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'wrong-r', '--title', '逻辑单丨1224', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(res.status, 2);
-    assert.match(res.stderr, /走了错误路由 praise-review.*praise-write-logic/);
-  }
-  // 4) 逻辑单正常走 praise-write-logic → 认领成功
-  {
-    const { dir, ghPath } = writeFixture(logicFixture());
-    const dbDir = makeClaimDb(dir, { session: 'ok-logic', title: '逻辑单丨1224', modelGroup: 'praise-write-logic' });
-    const res = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'ok-logic', '--title', '逻辑单丨1224', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(res.status, 0, res.stderr);
-    assert.equal(JSON.parse(res.stdout).dispatch_route.route, 'praise-write-logic');
-  }
-  // 5) 允许派法第 1 种：逻辑单不带 --logic-failed 走 praise-write-ui 拒绝；带 --logic-failed yes 走 praise-write-ui 允许
-  {
-    const { dir, ghPath } = writeFixture(logicFixture());
-    const dbDir = makeClaimDb(dir, { session: 'fb-ui', title: '逻辑回退丨1224', modelGroup: 'praise-write-ui' });
-    const denied = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'fb-ui', '--title', '逻辑回退丨1224', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(denied.status, 2);
-    assert.match(denied.stderr, /走了错误路由 praise-write-ui.*praise-write-logic/);
-    const ok = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'fb-ui', '--title', '逻辑回退丨1224', '--logic-failed', 'yes', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(JSON.parse(ok.stdout).dispatch_route.route, 'praise-write-ui');
-  }
-  // 6) 用户点名型号例外：缺原话或时间拒绝，两者齐全认领成功并把原话与时间写进事件 note
-  {
-    const { dir, ghPath } = writeFixture(logicFixture());
-    const dbDir = makeClaimDb(dir, { session: 'user-ov', title: '点名丨1224', modelGroup: '', model: 'gemini-4-carbon', agentKind: 'acp' });
-    const noAt = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'user-ov', '--title', '点名丨1224', '--user-override-quote', '用 Carbon 写', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(noAt.status, 2);
-    assert.match(noAt.stderr, /缺一不可/);
-    const ok = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'user-ov', '--title', '点名丨1224', '--user-override-quote', '用 Carbon 写', '--user-override-at', '2026-12-23T11:00:00+08:00', '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(ok.status, 0, ok.stderr);
-    const comments = JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)];
-    const payload = JSON.parse(/<!-- approve-exec:event v1 (.*) -->/.exec(comments[0].body)[1]);
-    assert.match(payload.note, /路由例外（用户点名）：时间 2026-12-23T11:00:00\+08:00｜原话：用 Carbon 写/);
-  }
-});
-
-test('#523 回归 P1：Neon/谷歌 Opus 5.5 主控派界面/混合单、Opus 5.6 brief --logic-failed 回退单按文档不加额外参数均可 claim', () => {
-  // 1) Neon 主控派界面单：brief 输出 praise-write-logic，直接 claim（不传 --expected-route）成功；若误派 praise-write-ui 拒绝
-  for (const leadRoute of [
-    { harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
-    { harness: 'acp', model: 'claude-opus-5-5', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
-  ]) {
-    const f = fixtureWithKind('界面');
-    const b = briefOf(f, {
-      leadDigest: JSON.stringify({
-        ok: true,
-        session_id: 'lead-1',
-        current_route: { harness: leadRoute.harness, model: leadRoute.model, provider_id: leadRoute.provider_id },
-      }),
-      lead: 'lead-1',
-    });
-    assert.equal(b.request.model_group, 'praise-write-logic');
-    const { dir, ghPath } = writeFixture(f);
-    const dbOk = makeClaimDb(dir, {
-      session: 'gl-ok',
-      title: b.request.title,
-      modelGroup: b.request.model_group,
-      message: b.request.message,
-      leadRoute,
-    });
-    const ok = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'gl-ok', '--title', b.request.title, '--db-dir', dbOk, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(JSON.parse(ok.stdout).dispatch_route.route, 'praise-write-logic');
-
-    const { dir: dir2, ghPath: ghPath2 } = writeFixture(fixtureWithKind('界面'));
-    const dbBad = makeClaimDb(dir2, {
-      session: 'gl-bad',
-      title: b.request.title,
-      modelGroup: 'praise-write-ui',
-      message: b.request.message,
-      leadRoute,
-    });
-    const bad = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'gl-bad', '--title', b.request.title, '--db-dir', dbBad, '--gh-fixture', ghPath2], { encoding: 'utf8' });
-    assert.equal(bad.status, 2);
-    assert.match(bad.stderr, /走了错误路由 praise-write-ui.*praise-write-logic/);
-  }
-
-  // 2) Opus 5.6 逻辑单按 brief --logic-failed yes 回退到 praise-write-ui：用 brief 生成的开工消息直接 claim（无需额外传 --logic-failed）成功
-  {
-    const f = fixtureWithKind('逻辑');
-    const b = briefOf(f, { logicFailed: true });
-    assert.equal(b.request.model_group, 'praise-write-ui');
-    assert.match(b.request.message, /按 brief --logic-failed 回退改走 praise-write-ui/);
-    const { dir, ghPath } = writeFixture(f);
-    const dbDir = makeClaimDb(dir, {
-      session: 'opus-fb',
-      title: b.request.title,
-      modelGroup: b.request.model_group,
-      message: b.request.message,
-    });
-    const ok = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(11), '--session', 'opus-fb', '--title', b.request.title, '--db-dir', dbDir, '--gh-fixture', ghPath], { encoding: 'utf8' });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(JSON.parse(ok.stdout).dispatch_route.route, 'praise-write-ui');
-  }
-});
-
-test('#523 实测回归：BUILD 直派 start.mjs --logic-failed 开工消息可被 parseBuildStart 解析且认领无需额外参数；无改派依据直派 UI 仍拒绝并提示 --logic-failed yes 不要归档', () => {
-  const buildOpus56 = JSON.stringify({
-    ok: true,
-    session_id: 'build-session',
-    current_route: { harness: 'cc', model: 'claude-opus-5-6' },
-  });
-  const standaloneLogic = () => standaloneFixture(
-    `> 独立 issue · 执行类型 逻辑 · 对应 1 个 PR（PR 指向 main）\n\n${childBody().replace(/^>.*\n+/, '')}`,
-  );
-
-  // 1) start.mjs --logic-failed 真实输出 → parseBuildStart 正常解析（含附带修复要求）→ claim 不传 --logic-failed 直接通过
-  const startFb = startRequest({
-    root: ref(20),
-    device: 'local',
-    acceptor: 'local:build',
-    rootTitle: '修复同步按钮',
-    userWords: '用户原话',
-    execKind: '逻辑',
-    childCount: 0,
-    logicFailed: true,
-    buildDigest: buildOpus56,
-  });
-  assert.equal(startFb.model_group, 'praise-write-ui');
-  assert.match(startFb.message, /派工路由：按 start --logic-failed 回退改走 praise-write-ui/);
-
-  const parsedPlain = parseBuildStart(startFb.message, `${M3_MAX}::direct-fb`);
-  assert.equal(parsedPlain.root, ref(20));
-  assert.equal(parsedPlain.charter.mode, 'direct');
-  assert.equal(parsedPlain.repair, null);
-  const parsedRepair = parseBuildStart(
-    `${startFb.message}\n总 issue 修复要求 ${ref(20)} · 第 2 次\n- SC1：漏测；证据：日志`,
-    `${M3_MAX}::direct-fb`,
-  );
-  assert.equal(parsedRepair.repair?.round, 2);
-
-  const { dir, ghPath } = writeFixture(standaloneLogic());
-  const dbFb = makeClaimDb(dir, {
-    session: 'direct-fb',
-    title: startFb.title,
-    modelGroup: startFb.model_group,
-    message: startFb.message,
-  });
-  const okFb = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(20), '--session', 'direct-fb', '--title', startFb.title, '--db-dir', dbFb, '--gh-fixture', ghPath], { encoding: 'utf8' });
-  assert.equal(okFb.status, 0, okFb.stderr);
-  assert.equal(JSON.parse(okFb.stdout).dispatch_route.route, 'praise-write-ui');
-
-  // 2) 没有改派依据、直接派到 praise-write-ui 的逻辑单仍被拒绝，且提示带 --logic-failed yes 重新认领、不要归档会话
-  const startNoFb = startRequest({
-    root: ref(20),
-    device: 'local',
-    acceptor: 'local:build',
-    rootTitle: '修复同步按钮',
-    userWords: '用户原话',
-    execKind: '逻辑',
-    childCount: 0,
-  });
-  assert.doesNotMatch(startNoFb.message, /--logic-failed/);
-  const { dir: dir2, ghPath: ghPath2 } = writeFixture(standaloneLogic());
-  const dbBad = makeClaimDb(dir2, {
-    session: 'direct-no-fb',
-    title: startNoFb.title,
-    modelGroup: 'praise-write-ui',
-    message: startNoFb.message,
-  });
-  const bad = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(20), '--session', 'direct-no-fb', '--title', startNoFb.title, '--db-dir', dbBad, '--gh-fixture', ghPath2], { encoding: 'utf8' });
-  assert.equal(bad.status, 2);
-  assert.match(bad.stderr, /--logic-failed yes/);
-  assert.match(bad.stderr, /不要归档/);
-
-  // 3) 同一个无说明行的会话，人工明确带 --logic-failed yes 重新认领则通过
-  const retry = spawnSync(process.execPath, [CLI, 'claim', '--item', ref(20), '--session', 'direct-no-fb', '--title', startNoFb.title, '--logic-failed', 'yes', '--db-dir', dbBad, '--gh-fixture', ghPath2], { encoding: 'utf8' });
-  assert.equal(retry.status, 0, retry.stderr);
-  assert.equal(JSON.parse(retry.stdout).dispatch_route.route, 'praise-write-ui');
 });

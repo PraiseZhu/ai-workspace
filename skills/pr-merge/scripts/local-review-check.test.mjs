@@ -154,10 +154,8 @@ test('read fails closed if timestamps cannot establish the order of a tier label
 const testLvDir = mkdtempSync(join(tmpdir(), 'local-review-check-lv-'))
 const testLvPath = join(testLvDir, 'local-values.json')
 const PC_DEVICE_ID = 'd'.repeat(64)
-const M3_DEVICE_ID = 'e'.repeat(64)
 writeFileSync(testLvPath, JSON.stringify({
   secret_names: { github_app_prefix_praisewatch: 'TEST_WATCH' },
-  device_ids: { 'praise-playstation': PC_DEVICE_ID, m3max: M3_DEVICE_ID },
 }))
 process.env.AI_WORKSPACE_LOCAL_VALUES = testLvPath
 
@@ -703,8 +701,8 @@ test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要
   assert.match(ok.writes[0].body.output.summary, /用户点名例外（时间 2026-12-23T10:30:00\+08:00｜原话：这次直接用 Carbon 审一下）/)
 })
 
-test('#523 SC8：第 2 种允许派法（目标机无该路由+候选型号+固定说明行）能登记，三样缺任一样或自然语言绕法全部拒绝', async t => {
-  // Windows 测试机（PC_DEVICE_ID）没有 praise-handtest，传该路由候选里的 cc/deepseek-flash:discount 并写固定说明行 → 成功
+test('#523 SC8：跨电脑派工带固定一行且路由 id 正确时能登记；缺行、写错路由、本机派工或自然语言绕法均拒绝并给出应写原文', async t => {
+  // 跨电脑派工且单独成行写明「跨机缺路由：PC 无 praise-handtest」（路由在规定路由内）→ 成功
   const allowed = writer(t, {
     tier: 'full',
     testerExecDevice: PC_DEVICE_ID,
@@ -717,7 +715,6 @@ test('#523 SC8：第 2 种允许派法（目标机无该路由+候选型号+固�
       initial_task: '跨机缺路由：PC 无 praise-handtest\n执行 Windows 真机手测。',
     },
   })
-  // 避免 macOS 上 graybox 额外依赖，这里只测 single 档或同仓 full 档（若 macOS 需 fake claude 则借用已有逻辑）
   if (process.platform === 'darwin') {
     const bin = mkdtempSync(join(tmpdir(), 'graybox-sc8-'))
     const prev = process.env.PATH
@@ -727,19 +724,19 @@ test('#523 SC8：第 2 种允许派法（目标机无该路由+候选型号+固�
     process.env.PATH = `${bin}:${prev}`
   }
   assert.equal((await allowed.invoke()).conclusion, 'success')
-  assert.match(allowed.writes[0].body.output.summary, /目标机无 praise-handtest 路由/)
+  assert.match(allowed.writes[0].body.output.summary, /测试路由：跨机缺路由（PC 无 praise-handtest）/)
 
-  // 缺任一样、写错路由/目标机或三轮出现过的自然语言绕法 → 一律拒绝，且错误提示给出可照抄的固定行原文
+  // 缺固定行、写错路由 id、非单独成行、64 位设备号、自然语言绕法、或本机派工 → 一律拒绝
   for (const [desc, testerDispatch, testerExecDevice, expectMsg] of [
-    ['型号不在候选里', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'acp', model: 'gemini-4-carbon', initial_task: '跨机缺路由：PC 无 praise-handtest' }, PC_DEVICE_ID, /测试员未走智能路由/],
-    ['目标机已有该路由（M3 MAX）', { role: 'tester', label: 'e2e-42', execution_device_id: M3_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '跨机缺路由：m3max 无 praise-handtest' }, M3_DEVICE_ID, /测试员未走智能路由/],
-    ['派发说明没写固定行', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接跑 Windows 测试' }, PC_DEVICE_ID, /跨机缺路由：PC 无 praise-handtest/],
-    ['第 1 轮绕法：只写做法词', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '按 praise-handtest 路由显式传候选型号。' }, PC_DEVICE_ID, /跨机缺路由：PC 无 praise-handtest/],
-    ['第 2 轮绕法：无需 model_group', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接传 deepseek-flash，无需 model_group' }, PC_DEVICE_ID, /跨机缺路由：PC 无 praise-handtest/],
-    ['第 3 轮绕法：没有 model_group', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接传 deepseek-flash，没有 model_group' }, PC_DEVICE_ID, /跨机缺路由：PC 无 praise-handtest/],
-    ['第 3 轮绕法：没有走 praise-handtest', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '没有走 praise-handtest，直接传候选' }, PC_DEVICE_ID, /跨机缺路由：PC 无 praise-handtest/],
-    ['固定行写错目标机', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '跨机缺路由：m4-pro 无 praise-handtest' }, PC_DEVICE_ID, /跨机缺路由：PC 无 praise-handtest/],
-    ['固定行写错路由', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '跨机缺路由：PC 无 praise-e2e' }, PC_DEVICE_ID, /跨机缺路由：PC 无 praise-handtest/],
+    ['派发说明没写固定行', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接跑 Windows 测试' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-e2e 或 跨机缺路由：<目标机> 无 praise-handtest/],
+    ['固定行路由 id 不在本次规定路由内', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '跨机缺路由：PC 无 praise-review' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-e2e 或 跨机缺路由：<目标机> 无 praise-handtest/],
+    ['本机派工即使写了固定行也拒绝', { role: 'tester', label: 'e2e-42', agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '跨机缺路由：PC 无 praise-handtest' }, null, /本机派工不适用跨机缺路由例外/],
+    ['非单独成行', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '说明：跨机缺路由：PC 无 praise-handtest' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-handtest/],
+    ['禁止写 64 位设备号', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: `跨机缺路由：${PC_DEVICE_ID} 无 praise-handtest` }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-handtest/],
+    ['自然语言绕法：只写做法词', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '按 praise-handtest 路由显式传候选型号。' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-handtest/],
+    ['自然语言绕法：无需 model_group', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接传 deepseek-flash，无需 model_group' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-handtest/],
+    ['自然语言绕法：没有 model_group', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '直接传 deepseek-flash，没有 model_group' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-handtest/],
+    ['自然语言绕法：无路由问题', { role: 'tester', label: 'e2e-42', execution_device_id: PC_DEVICE_ID, agent: 'claude-code', model: 'deepseek/deepseek-flash:discount', initial_task: '无路由问题，按 praise-handtest 传候选' }, PC_DEVICE_ID, /跨机缺路由：<目标机> 无 praise-handtest/],
   ]) {
     const bad = writer(t, { tier: 'full', testerDispatch, testerExecDevice })
     await assert.rejects(bad.invoke(), expectMsg, desc)
