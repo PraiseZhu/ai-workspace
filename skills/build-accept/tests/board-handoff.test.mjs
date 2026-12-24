@@ -112,3 +112,17 @@ test('即时与恢复沿用独立单主控，迟到的重复登记不掩盖未�
     ['independent_lead','reconcile','independent_lead']);
   assert.equal(run({plan}).message,undefined);
 });
+
+test('来源读取故障只拦当前单，挂起或已指派的条目不查询来源', () => {
+  const calls = [];
+  const rows = [item, {...item,ref:'PraiseZhu/example#8',labels:['hold']},
+    {...item,ref:'PraiseZhu/example#9',assignees:['other']},
+    {...item,ref:'PraiseZhu/example#10',author:'PraiseZhu'}];
+  const result = selectCandidates(rows, {...options,verifySource: row => {
+    calls.push(row.ref);
+    throw new Error('读取评论失败');
+  }});
+  assert.deepEqual(calls,[ref]);
+  assert.deepEqual(result.excluded.map(x => x.reason),['source_check_failed','hold_label','assigned_to_others']);
+  assert.deepEqual(result.candidates.map(x => x.ref),['PraiseZhu/example#10']);
+});
