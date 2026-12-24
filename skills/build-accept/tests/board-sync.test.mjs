@@ -4104,3 +4104,19 @@ test('#544 SC3: 连续失败第 2 轮提醒 1 次、第 3 轮不再发、成功�
     rmSync(emptyCache, { recursive: true, force: true });
   }
 });
+
+test('定时同步只保留本人在最后编辑后明确批准的外部开单', t => {
+  const stateDir = makeTempDir();
+  t.after(() => rmSync(stateDir, {recursive:true, force:true}));
+  const content = {url:'https://github.com/PraiseZhu/ai-workspace/issues/601', state:'OPEN',
+    author:{login:'other'}, createdAt:'2026-01-01T00:00:00Z'};
+  const client = makeFakeBoardClient({boardItems:[{id:'entry',content}]});
+  const read = client.ghJson.bind(client);
+  const comments = [{user:{login:'PraiseZhu'},body:'批准执行 PraiseZhu/ai-workspace#601',
+    created_at:'2026-02-01T00:00:00Z'}];
+  client.ghJson = args => args[1]?.includes('/601/comments?') ? comments : read(args);
+  const scan = () => syncBoard({client,dryRun:true,stateDir});
+  assert.deepEqual(scan().archived, []);
+  comments.pop();
+  assert.equal(scan().archived.length, 1);
+});
