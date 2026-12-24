@@ -437,7 +437,8 @@ export function checkPr({
   // 发布分支要等上游内容同步后才能验收；普通并行任务的先后顺序仅在合并时检查。
   const release = (p?.base?.ref ?? declaredBase ?? '').startsWith('release/');
   const records = selectChildEvents(readComments(gh, commentsPath(ref)), ref, login);
-  const dispatch = records.findLast(e => e.type === 'dispatch' || e.type === 'withdraw');
+  // 撤回不解除预开工 PR 的上游合入与复判要求。
+  const dispatch = records.findLast(e => e.type === 'dispatch');
   const required = release || dispatch?.note === '预开工' ? [...deps.hard, ...deps.after] : deps.hard;
   const upstream = required.filter((d) => !selectDepStatus(gh, d, openPrsFor, deps.completed).ok);
   const passed = required.length ? '验收前必须合入的上游均已合入' : '没有验收前必须合入的上游';

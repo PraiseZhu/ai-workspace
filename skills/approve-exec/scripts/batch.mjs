@@ -352,8 +352,9 @@ export function confirmedMerged(gh, depRef) {
 
 // 复判按实际合入的 PR 集合去重。补合另一张 PR 时旧记录不再适用。
 export function upstreamReview(gh, dependencies, events, currentHead = null, prNumber = null) {
-  const dispatch = events.findLast(e => e.type === 'dispatch' || e.type === 'withdraw');
-  if (dispatch?.type !== 'dispatch' || dispatch.note !== '预开工' || !dependencies.length) return null;
+  // 撤回只解除会话归属，原 PR 仍按最后一次派发保留复判义务。
+  const dispatch = events.findLast(e => e.type === 'dispatch');
+  if (dispatch?.note !== '预开工' || !dependencies.length) return null;
   const merged = new Set();
   for (const dep of new Set(dependencies)) {
     const { repo, number } = parseIssueRef(dep);

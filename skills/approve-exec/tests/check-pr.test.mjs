@@ -1213,3 +1213,28 @@ test('#566 SC11 预开工缺复判阻止送验，补合新 PR 后原复判失效
   const mergeCheck = checkPr({gh,ref,pr:5,stage:'merge',checks:()=>({status:0,stdout:'[]'})});
   assert.ok(failed(mergeCheck).includes('upstream_review'));
 });
+
+test('#583 撤回执行会话只解除归属，预开工 PR 仍要复判才能验收和合并', () => {
+  const ref = REPO + '#13';
+  const fixture = parentFixture({ aState: 'closed', aReason: 'completed' });
+  fixture[`api repos/${REPO}/pulls/5`] = {head:{sha:HEAD},state:'open',draft:false,body:GOOD_BODY.replaceAll(A,ref)};
+  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [{filename:'src/sync/offline.ts'}];
+  const timeline = fixture[`api repos/${REPO}/issues/11/timeline?per_page=100&page=1`] = [];
+  timeline.push({event:'cross-referenced',source:{issue:{number:7,repository_url:'https://api.github.com/repos/'+REPO,body:'任务 issue：'+A,pull_request:{merged_at:'2026-12-01T00:00:00Z'}}}});
+  fixture[`api repos/${REPO}/pulls/7`] = { merged: true, merge_commit_sha: '1'.repeat(40) };
+  const record = data => fixture[commentsKey(13)].push({id:fixture[commentsKey(13)].length+2,user:{login:LOGIN},body:`<!-- approve-exec:event v1 ${JSON.stringify({ref,...data})} -->`});
+  record({type:'dispatch',session:'s13',note:'预开工'});
+  record({type:'verdict_pass',pr:5,head:HEAD,note:'审查通过，e2e 通过'});
+  const gh = checkedGh(fixture,13);
+  const merge = () => checkPr({gh,ref,pr:5,stage:'merge',checks:()=>({status:0,stdout:'[{"name":"ci","bucket":"pass"}]'}),bodyCheck:()=>({ok:true})});
+  const acceptance = () => checkPr({gh,ref,pr:5,checks:()=>({status:0,stdout:'[{"name":"ci","bucket":"pass"}]'}),bodyCheck:()=>({ok:true})});
+  assert.deepEqual(failed(merge()), ['upstream_review']);
+  assert.ok(failed(acceptance()).includes('upstream_review'));
+  record({type:'withdraw',session:'s13',note:'原会话已删除'});
+  assert.deepEqual(failed(merge()), ['upstream_review']);
+  assert.ok(failed(acceptance()).includes('upstream_review'));
+  const head = merge().checks.find(c => c.name === 'upstream_review').detail.match(/[a-f0-9]{40}/)?.[0]
+    ?? acceptance().checks.find(c => c.name === 'upstream_review').detail.match(/[a-f0-9]{40}/)[0];
+  record({type:'upstream_review',head,note:'不用改'});
+  assert.deepEqual(failed(merge()), []);
+});

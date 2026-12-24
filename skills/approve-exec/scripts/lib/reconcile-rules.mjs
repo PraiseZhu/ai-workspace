@@ -200,7 +200,9 @@ export function toLegacyEvent(comment, ref, options = {}) {
 /** 子 issue 的评论 → 按时间排好的事件（v3 标记优先，认不到再认旧手写首行）。只认 login 本人发的。 */
 export function selectChildEvents(comments, ref, login, options = {}) {
   const own = (Array.isArray(comments) ? comments : []).filter((c) => authorAllowed(c.user, login));
-  const marked = parseEvents(own, login, options).events.filter((e) => e.ref === ref);
+  // 评论都来自同一 issue；GitHub 仓名不区分大小写，ref 按小写比较。
+  const key = String(ref ?? '').toLowerCase();
+  const marked = parseEvents(own, login, options).events.filter((e) => String(e.ref ?? '').toLowerCase() === key);
   const legacy = own.map((c) => toLegacyEvent(c, ref, options)).filter(Boolean);
   return [...marked, ...legacy].sort((a, b) => (ms(a.at) - ms(b.at)) || ((a.comment_id ?? 0) - (b.comment_id ?? 0)));
 }
