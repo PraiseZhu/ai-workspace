@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cpSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {appendOrderRecord, draftAction} from '../scripts/lib/orders.mjs';
+import {appendOrderRecord, draftAction, failOrder} from '../scripts/lib/orders.mjs';
 import {sha256File} from '../scripts/lib/film.mjs';
 import {createTempEnv, FIXTURES_DIR} from './fixtures/helpers.mjs';
 import {createTestSigningEnv, grantSignedBudget} from './fixtures/approvals/signing-helpers.mjs';
@@ -46,7 +46,7 @@ function fixture(t, split = false) {
   };
   const upgrade = (draft,order='up-'+draft) => act('upgrade',{draft,order});
   const budget = () => grantSignedBudget(dir,signing,{videoModel:'minimax-h3',videos:30,videoSec:100});
-  return {dir,signing,ledger,manifest,cards,register,reply,upgrade,budget};
+  return {dir,signing,now,opts,ledger,manifest,cards,register,reply,upgrade,budget};
 }
 
 test('SC1 五段从命令行登记，原消息逐段绑定，升档保留输入和平台号',t => {
@@ -124,7 +124,50 @@ for(const [name,count,second] of [['未签',0],['不足',1,'p6'],['错号',2,'ot
     f.reply(0);
     assert.equal(f.upgrade('p1').payload.platform_draft_id,'p1');
     assert.throws(()=>f.upgrade('p1','again'),/重复/);
-    if(name==='通过') assert.equal(f.upgrade('d6').payload.platform_draft_id,'p6');
+    if(name==='通过') {
+      assert.equal(f.upgrade('d6').payload.platform_draft_id,'p6');
+      failOrder(f.dir, {orderId:'up-d6'});
+      assert.equal(f.upgrade('d6','retry').payload.platform_draft_id,'p6');
+      rejectUnchanged(f, () => f.upgrade('d6','third'), /已升档/);
+      rejectUnchanged(f, () => f.upgrade('p1','fourth'), /已升档/);
+    }
     else assert.throws(()=>f.upgrade('d6'),count?/签批/:/批准/);
   });
 }
+
+function rejectUnchanged(f, action, reason) {
+  const before = readFileSync(f.ledger);
+  assert.throws(action, reason);
+  assert.deepEqual(readFileSync(f.ledger), before);
+}
+
+test('旧片失败未收取可重试，不多占一次，过期后仍拒绝', t => {
+  const f = fixture(t);
+  f.budget();
+  f.register();
+  f.reply(0);
+  f.upgrade('p1', 'first');
+  failOrder(f.dir, {orderId:'first'});
+  rejectUnchanged(f, () => draftAction(f.dir, 'upgrade', {draft:'p1', order:'late'},
+    f.now + 15 * 86400000, f.opts), /过期/);
+  assert.deepEqual(f.upgrade('p1', 'retry').payload,
+    {draft_id:'p1', platform_draft_id:'p1', resolution:'1080p', draft:false});
+  rejectUnchanged(f, () => f.upgrade('p1', 'third'), /已升档/);
+});
+
+test('旧片在途、已收取或失败后迟到的回执都阻止重投', t => {
+  const f = fixture(t);
+  f.budget();
+  f.register();
+  f.reply(1);
+  f.upgrade('d2', 'paid');
+  const retry = () => f.upgrade('d2', 'retry');
+  rejectUnchanged(f, retry, /已升档/);
+  appendOrderRecord(f.dir, {type:'collect', order_id:'paid'});
+  rejectUnchanged(f, retry, /已升档/);
+  f.reply(2);
+  f.upgrade('d3', 'delayed');
+  failOrder(f.dir, {orderId:'delayed'});
+  appendOrderRecord(f.dir, {type:'collect', order_id:'delayed'});
+  rejectUnchanged(f, () => f.upgrade('d3', 'retry'), /已升档/);
+});
