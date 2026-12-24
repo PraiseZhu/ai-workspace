@@ -168,13 +168,14 @@ const env = {
 const PASS = { review: { model: 'reviewer-model', conclusion: 'success' }, findings: { P0: 0, P1: 0, P2: 0 } }
 const E2E = { conclusion: 'success', commands: [{ command: 'node --test', exitCode: 0 }] }
 
-function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [], files = [{ filename: 'src/app.mjs', additions: 5, deletions: 1, changes: 6 }] } = {}) {
+function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [], files = [{ filename: 'src/app.mjs', additions: 5, deletions: 1, changes: 6 }], changedFiles = undefined, filesHandler = null } = {}) {
   let headReads = 0
   const writes = []
   return {
     writes,
     fetcher(url, options) {
-      const { pathname, origin } = new URL(url)
+      const parsedUrl = new URL(url)
+      const { pathname, origin } = parsedUrl
       assert.equal(origin, 'https://api.github.com')
       assert.equal(options.redirect, 'error')
       const auth = options.headers.Authorization
@@ -195,11 +196,17 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
       assert.equal(auth, 'Bearer fixture-installation-token')
       if (pathname === PULL_PATH) {
         assert.equal(method, 'GET')
-        return Response.json({ head: { sha: heads[headReads++] }, base: { sha: OTHER_HEAD }, body: pullBody })
+        return Response.json({
+          head: { sha: heads[headReads++] },
+          base: { sha: OTHER_HEAD },
+          body: pullBody,
+          ...(changedFiles !== undefined ? { changed_files: changedFiles } : {}),
+        })
       }
       if (pathname === `${PULL_PATH}/files`) {
         assert.equal(method, 'GET')
-        return Response.json(files)
+        const page = Number(parsedUrl.searchParams.get('page') || 1)
+        return Response.json(filesHandler ? filesHandler(page) : files)
       }
       if (pathname === `${REPO_PATH}/issues/393`) {
         assert.equal(method, 'GET')
@@ -346,16 +353,19 @@ function writer(t, settings = {}) {
     issue: settings.issue,
     comments: ackComments,
     ...(settings.files ? { files: settings.files } : {}),
+    ...(settings.changedFiles !== undefined ? { changedFiles: settings.changedFiles } : {}),
+    ...(settings.filesHandler ? { filesHandler: settings.filesHandler } : {}),
   })
   const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
   args.push('--author-digest', JSON.stringify({ ok: true, session_id: 'author',
     current_route: settings.authorRoute ?? { harness: 'codex', model: 'gpt-6.3-astra' } }),
   '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? 'remote' : 'review',
     current_route: settings.route ?? { harness: 'acp', model: 'gemini-4-neon' } }))
-  if (tier === 'full') args.push('--tester', 't')
+  if (tier === 'full' && settings.omitTester !== true) args.push('--tester', 't')
   if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
   if (settings.overrideQuote !== undefined) args.push('--user-override-quote', settings.overrideQuote)
   if (settings.overrideAt !== undefined) args.push('--user-override-at', settings.overrideAt)
+  if (settings.overrideRole !== undefined) args.push('--user-override-role', settings.overrideRole)
   return { ...api, head, invoke: (fetcher = api.fetcher) => main(args, { ...options, fetcher, readEvidence: () => JSON.stringify({ ...PASS, e2e: E2E }) }) }
 }
 
@@ -925,4 +935,115 @@ test('#523 实测回归：同批 create_workers 一个走路由、一个写死�
   })
   await assert.rejects(asyncBad.invoke(), /测试员未走智能路由.*praise-e2e 或 praise-handtest/)
   assert.equal(asyncBad.writes.length, 0)
+})
+
+test('#523 复审回归：点名例外按角色隔离、旧异步批次不抢占同名复用标签、30 页截断文件列表拒绝免测', async t => {
+  if (process.platform === 'darwin') {
+    const bin = mkdtempSync(join(tmpdir(), 'graybox-r538g-'))
+    const prev = process.env.PATH
+    t.after(() => { process.env.PATH = prev; rmSync(bin, { recursive: true, force: true }) })
+    writeFileSync(join(bin, 'security'), '#!/bin/sh\nexit 9\n', { mode: 0o700 })
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho \'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "70726f6265"\' | security -i\n', { mode: 0o700 })
+    process.env.PATH = `${bin}:${prev}`
+  }
+
+  // 1) P1：full 同时有审查员和测试员时，用户只点名审查员不能顺带豁免直派测试员；缺 --user-override-role 也拒绝
+  const directRev = { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '用户只点名审查' }
+  const directTest = { role: 'tester', label: 'e2e-42', agent: 'pi', model: 'deepseek/deepseek-flash:discount', initial_task: '未获点名直派' }
+  const missingRole = writer(t, {
+    tier: 'full',
+    reviewerDispatch: directRev,
+    testerDispatch: directTest,
+    overrideQuote: '本次只点名 Neon 审查，测试必须走规定路由',
+    overrideAt: '2026-12-23T10:30:00+08:00',
+  })
+  await assert.rejects(missingRole.invoke(), /--user-override-role/)
+  assert.equal(missingRole.writes.length, 0)
+
+  const reviewerOnlyOverride = writer(t, {
+    tier: 'full',
+    reviewerDispatch: directRev,
+    testerDispatch: directTest,
+    overrideQuote: '本次只点名 Neon 审查，测试必须走规定路由',
+    overrideAt: '2026-12-23T10:30:00+08:00',
+    overrideRole: 'reviewer',
+  })
+  await assert.rejects(reviewerOnlyOverride.invoke(), /测试员未走智能路由.*praise-e2e 或 praise-handtest/)
+  assert.equal(reviewerOnlyOverride.writes.length, 0)
+
+  const reviewerOverrideRoutedTester = writer(t, {
+    tier: 'full',
+    reviewerDispatch: directRev,
+    overrideQuote: '本次只点名 Neon 审查，测试必须走规定路由',
+    overrideAt: '2026-12-23T10:30:00+08:00',
+    overrideRole: 'reviewer',
+  })
+  assert.equal((await reviewerOverrideRoutedTester.invoke()).conclusion, 'success')
+  assert.match(reviewerOverrideRoutedTester.writes[0].body.output.summary, /审查路由：用户点名例外/)
+  assert.match(reviewerOverrideRoutedTester.writes[0].body.output.summary, /测试路由：praise-e2e/)
+
+  // 2) P2-1：旧异步 creating 批次不能覆盖后续同名复用的压缩派工（正向不误拒、反向不误放行）
+  const reuseLegit = writer(t, {
+    tier: 'single',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '旧批直派' },
+        { role: 'tester', label: 'other', model_group: 'praise-e2e', initial_task: '旧批测试' },
+      ],
+      result: {
+        ok: true,
+        batch_id: 'old-batch',
+        status: 'in_progress',
+        results: [
+          { label: 'rev-42', role: 'reviewer', status: 'creating' },
+          { worker_id: 'old-t', worker_session_id: 'old-ts', label: 'other', status: 'created' },
+        ],
+      },
+    },
+    mutate: `UPDATE orca_workers SET created_at=100 WHERE id='r';
+      INSERT INTO messages VALUES ('lead','tool_use','${JSON.stringify({ toolName: 'mcp__cindy_orca__create_worker', input: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '新批走路由' } })}',NULL,100,NULL,'tu-new');
+      INSERT INTO messages VALUES ('lead','tool_result','{"type":"tool_result_compacted","version":1}',NULL,101,NULL,'tu-new');`,
+  })
+  assert.equal((await reuseLegit.invoke()).conclusion, 'success')
+  assert.match(reuseLegit.writes[0].body.output.summary, /审查路由：praise-review-agy/)
+
+  const reuseSpoof = writer(t, {
+    tier: 'single',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '旧批走路由' },
+        { role: 'tester', label: 'other', model_group: 'praise-e2e', initial_task: '旧批测试' },
+      ],
+      result: {
+        ok: true,
+        batch_id: 'old-batch',
+        status: 'in_progress',
+        results: [
+          { label: 'rev-42', role: 'reviewer', status: 'creating' },
+          { worker_id: 'old-t', worker_session_id: 'old-ts', label: 'other', status: 'created' },
+        ],
+      },
+    },
+    mutate: `UPDATE orca_workers SET created_at=100 WHERE id='r';
+      INSERT INTO messages VALUES ('lead','tool_use','${JSON.stringify({ toolName: 'mcp__cindy_orca__create_worker', input: { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '新批写死型号' } })}',NULL,100,NULL,'tu-new');
+      INSERT INTO messages VALUES ('lead','tool_result','{"type":"tool_result_compacted","version":1}',NULL,101,NULL,'tu-new');`,
+  })
+  await assert.rejects(reuseSpoof.invoke(), /审查员未走智能路由/)
+  assert.equal(reuseSpoof.writes.length, 0)
+
+  // 3) P2-2：超过 30 页（3000 文件）被截断的 PR 文件列表必须拒绝，不能按轻审免测试写成功
+  const truncated = writer(t, {
+    tier: 'full',
+    omitTester: true,
+    changedFiles: 3001,
+    checks: [
+      run({ external_id: 'tier=full' }),
+      { id: 91, name: 'personal-ci', head_sha: HEAD, app: { id: 1 }, status: 'completed', conclusion: 'success' },
+    ],
+    filesHandler: (page) => Array.from({ length: 100 }, (_, i) => ({
+      filename: `docs/page-${page}-${i}.md`, additions: 1, deletions: 0, changes: 1,
+    })),
+  })
+  await assert.rejects(truncated.invoke(), /超过 3000 个|文件列表不完整/)
+  assert.equal(truncated.writes.length, 0)
 })

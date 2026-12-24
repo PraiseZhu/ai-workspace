@@ -27,7 +27,7 @@ const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2
 function parseArgs([action, ...args]) {
   const allowed = action === 'read'
     ? ['repo', 'pr']
-    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest', 'user-override-quote', 'user-override-at']
+    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest', 'user-override-quote', 'user-override-at', 'user-override-role']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
@@ -46,7 +46,13 @@ function parseArgs([action, ...args]) {
     throw new Error('write 要 --head <40 位 sha> 和 --tier <single|full>')
   }
   const userOverride = action === 'write'
-    ? parseUserOverride({ quote: options['user-override-quote'], at: options['user-override-at'] })
+    ? parseUserOverride({
+      quote: options['user-override-quote'],
+      at: options['user-override-at'],
+      role: options['user-override-role'],
+      tier: options.tier,
+      hasTester: Boolean(options.tester),
+    })
     : null
   return { action, ...options, userOverride }
 }
@@ -238,11 +244,14 @@ function allowedReviewRoutes(expectedRoute) {
   return expectedRoute ? [expectedRoute] : []
 }
 
-function parseUserOverride({ quote, at } = {}) {
+const OVERRIDE_ROLES = new Set(['reviewer', 'tester', 'both'])
+
+function parseUserOverride({ quote, at, role, tier, hasTester = false } = {}) {
   const q = String(quote ?? '').trim()
   const t = String(at ?? '').trim()
+  const r = role === undefined ? '' : String(role).trim()
   if (!q && !t) {
-    if (quote !== undefined || at !== undefined) {
+    if (quote !== undefined || at !== undefined || role !== undefined) {
       throw new Error('用户点名型号例外必须同时提供非空的用户原话（--user-override-quote）和时间（--user-override-at），缺一不可')
     }
     return null
@@ -253,7 +262,19 @@ function parseUserOverride({ quote, at } = {}) {
   if (!/\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(t) || Number.isNaN(Date.parse(t))) {
     throw new Error(`用户点名型号例外的时间格式无效（需合法的日期时间，如 2026-12-23T10:30:00+08:00），当前：${t}`)
   }
-  return { quote: q, at: t }
+  if (r && !OVERRIDE_ROLES.has(r)) {
+    throw new Error(`--user-override-role 只能是 reviewer / tester / both，当前：${r}`)
+  }
+  if (tier === 'full' && hasTester) {
+    if (!r) {
+      throw new Error('full 档同时有审查员与测试员时，用户点名例外必须传 --user-override-role <reviewer|tester|both> 明确豁免哪一侧')
+    }
+    return { quote: q, at: t, role: r }
+  }
+  if (r === 'tester') {
+    throw new Error('当前无测试员，--user-override-role 不能为 tester')
+  }
+  return { quote: q, at: t, role: r || 'reviewer' }
 }
 
 function cindyDirs() {
@@ -343,11 +364,37 @@ function pickBatchItem(items, resultEntry, resultIndex, resultCount, workerLabel
   return byLabel(resultEntry?.label) ?? byLabel(workerLabel)
 }
 
+function findWorkerBatchState(db, worker) {
+  let binding = null
+  const closedOtherBatches = new Set()
+  const rows = db.prepare(`SELECT content FROM messages
+    WHERE session_id=? AND role='tool_result' AND content LIKE '%creation_batches%'
+    ORDER BY created_at DESC, rowid DESC`).all(worker.lead_session_id)
+  for (const row of rows) {
+    const payload = parseToolResultPayload(row.content)
+    const batches = Array.isArray(payload?.creation_batches) ? payload.creation_batches : []
+    for (const batch of batches) {
+      const batchId = typeof batch?.batch_id === 'string' ? batch.batch_id.trim() : ''
+      if (!batchId || !Array.isArray(batch.results)) continue
+      const idx = batch.results.findIndex((r) => entryMatchesWorker(r, worker))
+      if (idx !== -1) {
+        if (!binding) {
+          binding = { batchId, resultEntry: batch.results[idx], resultIndex: idx, resultCount: batch.results.length }
+        }
+      } else if (batch.status === 'completed') {
+        closedOtherBatches.add(batchId)
+      }
+    }
+  }
+  return { binding, closedOtherBatches }
+}
+
 function findWorkerDispatch(db, worker, role) {
   const msgCols = new Set(db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name))
   if (!msgCols.has('session_id') || !msgCols.has('role') || !msgCols.has('content')) return null
   const toolUseIdExpr = msgCols.has('tool_use_id') ? 'tool_use_id' : 'NULL AS tool_use_id'
   const createdExpr = msgCols.has('created_at') ? 'created_at' : '0 AS created_at'
+  const { binding: batchBinding, closedOtherBatches } = findWorkerBatchState(db, worker)
   const rows = db.prepare(`SELECT content, ${toolUseIdExpr}, ${createdExpr} FROM messages
     WHERE session_id=? AND role='tool_use' AND content LIKE '%create_worker%'
     ORDER BY created_at DESC, rowid DESC`).all(worker.lead_session_id)
@@ -360,14 +407,19 @@ function findWorkerDispatch(db, worker, role) {
     const payload = parseToolResultPayload(resText)
     if (payload?.failed) continue
 
-    // 1) 优先按回执里的 worker 编号或会话编号精确定位，不再要求角色名与宿主归一化后的 role 一致
+    // 1) 优先按回执里的 worker 编号、会话编号或 list_workers 终态 batch_id 精确定位，不再要求角色名与宿主归一化后的 role 一致
     if (Array.isArray(payload?.results)) {
       const idx = payload.results.findIndex((r) => entryMatchesWorker(r, worker))
       if (idx !== -1) {
         // 编号命中该批但无法精确对到具体某一项时直接拒绝，绝不拿同批另一项顶替
         return pickBatchItem(items, payload.results[idx], idx, payload.results.length, worker.label)
       }
-      // 异步分批创建时（status=in_progress / creating），尚未返回的项不含 worker_id，允许按未完成项的唯一标签精确匹配
+      const batchId = typeof payload.batch_id === 'string' ? payload.batch_id.trim() : ''
+      if (batchId && batchBinding && batchId === batchBinding.batchId) {
+        return pickBatchItem(items, batchBinding.resultEntry, batchBinding.resultIndex, batchBinding.resultCount, worker.label)
+      }
+      if (batchId && closedOtherBatches.has(batchId)) continue
+      // 异步分批创建且无 list_workers 终态记录时，与压缩回执同分（40），按时间邻近度优先当前派工，防止旧批抢占复用标签
       const wLabel = String(worker.label ?? '').trim().toLowerCase()
       const pendingIdxs = payload.results
         .map((r, i) => ({ r, i }))
@@ -379,7 +431,7 @@ function findWorkerDispatch(db, worker, role) {
           const picked = pickBatchItem(items, r, i, payload.results.length, worker.label)
           if (picked) {
             const delta = (worker.created_at && row.created_at) ? Math.abs(Number(worker.created_at) - Number(row.created_at)) : Infinity
-            fallbacks.push({ item: picked, score: 80, delta, created_at: Number(row.created_at) || 0 })
+            fallbacks.push({ item: picked, score: 40, delta, created_at: Number(row.created_at) || 0 })
           }
         }
       }
@@ -506,13 +558,17 @@ function workerReport(db, id, role, head, receipts, routeContext) {
     ? allowedReviewRoutes(routeContext.expectedReviewRoute)
     : TEST_ROUTES
   const exactRoutes = role === 'reviewer' ? [routeContext.expectedReviewRoute] : TEST_ROUTES
+  const overrideForRole = routeContext.userOverride
+    && (routeContext.userOverride.role === 'both' || routeContext.userOverride.role === role)
+    ? routeContext.userOverride
+    : null
   const route = verifyWorkerRoute({
     db,
     worker,
     role,
     expectedRoutes,
     exactRoutes,
-    userOverride: routeContext.userOverride,
+    userOverride: overrideForRole,
   })
   return { sessions: [local, remote].filter(Boolean), route }
 }
@@ -670,20 +726,27 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
   }
 }
 
-async function readPrFilesWithApp(get, pullPath) {
+async function readPrFilesWithApp(get, pullPath, expectedCount = null) {
   const entries = []
+  let rawCount = 0
   for (let page = 1; page <= 30; page += 1) {
     const list = await get(`${pullPath}/files?per_page=${PAGE_SIZE}&page=${page}`)
     if (!Array.isArray(list)) throw new Error('GitHub API 未返回有效的 PR 文件列表')
+    rawCount += list.length
     for (const entry of list) {
       if (!entry?.filename) continue
       const record = { filename: entry.filename, additions: entry.additions, deletions: entry.deletions, changes: entry.changes }
       entries.push(record)
       if (entry.previous_filename) entries.push({ ...record, filename: entry.previous_filename })
     }
-    if (list.length < PAGE_SIZE) break
+    if (list.length < PAGE_SIZE) {
+      if (typeof expectedCount === 'number' && rawCount < expectedCount) {
+        throw new Error(`PR 文件列表不完整（已读 ${rawCount}/${expectedCount}），无法完整核对审查风险与路由`)
+      }
+      return entries
+    }
   }
-  return entries
+  throw new Error('PR 改动文件超过 3000 个（分页未读完），无法完整核对审查风险与路由')
 }
 
 async function hasGreenCiWithApp(get, repoPath, head) {
@@ -750,7 +813,7 @@ export async function main(argv = process.argv.slice(2), {
   if (latest?.tier !== tier) throw new Error(`拒绝写入：审查档位 ${tier}，当前检查档位 ${latest?.tier ?? '无'}`)
   if (!reviewer || (tier === 'single' && tester)) throw new Error('需指定 --reviewer，只有 full 可传 --tester')
   const author = digestRoute(args['author-digest'], '作者')
-  const files = await readPrFilesWithApp(getWithApp, pullPath)
+  const files = await readPrFilesWithApp(getWithApp, pullPath, pull.changed_files)
   const routeInfo = computeReviewRoute({ author, files, lightRouteConfigured })
   if (tier === 'full' && !tester) {
     const greenCi = routeInfo.review_tier === 'light' && await hasGreenCiWithApp(getWithApp, repoPath, head)

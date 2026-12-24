@@ -43,7 +43,7 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 
 ### 路由核对与两类例外
 
-派审查员和测试员时只传规定的 `model_group`（审查走 `review-packets.mjs` 给出的 `review_route`，测试走 `praise-e2e` 或 `praise-handtest`），禁止写死 `model` / `agent` / `provider_id` / `effort`。`skills/pr-merge/scripts/local-review-check.mjs` 登记时会核对宿主派工记录，查不到记录或没走规定路由一律拒绝；中途由路由自动换来源的正常放行。例外只有两种：（1）用户当次点名型号，登记时必须同传 `--user-override-quote <用户原话>` 与 `--user-override-at <时间>`（缺任一项拒绝）；（2）派到另一台确实没有该路由的电脑，派工消息里单独成行写明 `跨机缺路由：<目标机> 无 <路由 id>`（`<路由 id>` 须属于本次规定路由，禁止写 64 位设备号，本机派工不适用）。
+派审查员和测试员时只传规定的 `model_group`（审查走 `review-packets.mjs` 给出的 `review_route`，测试走 `praise-e2e` 或 `praise-handtest`），禁止写死 `model` / `agent` / `provider_id` / `effort`。`skills/pr-merge/scripts/local-review-check.mjs` 登记时会核对宿主派工记录，查不到记录或没走规定路由一律拒绝；中途由路由自动换来源的正常放行。例外只有两种：（1）用户当次点名型号，登记时必须同传 `--user-override-quote <用户原话>` 与 `--user-override-at <时间>`（`full` 档带测试员时另须传 `--user-override-role <reviewer|tester|both>`，缺任一项拒绝）；（2）派到另一台确实没有该路由的电脑，派工消息里单独成行写明 `跨机缺路由：<目标机> 无 <路由 id>`（`<路由 id>` 须属于本次规定路由，禁止写 64 位设备号，本机派工不适用）。
 
 遇到能力缺口、指定路由失败或用户点名模型时，读 `references/routing-detail.md`。需要按 issue 分类或推进独立执行会话时，读 `references/task-kinds.md`。路由定义见 `PraiseZhu/ai-workspace` 的 `sync/model-groups.routes.json`，调度流程遵循 `~/.claude/rules/orca-model-routing.md`。
 
