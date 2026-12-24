@@ -489,6 +489,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
   if (children.length) {
     const rows = [];
     const protectedStates = new Set(['in_progress', 'needs_owner', 'done']);
+    const formatErrors = [];
     for (const [i, { repo, issue }] of sources.entries()) {
       const item = items[i];
       if (item.state === 'invalid') continue;
@@ -496,11 +497,10 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
       try {
         rows.push({ ...splitRow(item.ref, repo, issue.body), allowed });
       } catch (error) {
-        if (issue.state !== 'closed') throw error;
-        (item.wait_hints ??= []).push(error.message);
+        formatErrors.push({ refs: [item.ref], reason: error.message });
       }
     }
-    for (const { refs, reason, hint } of checkSplit(rows)) {
+    for (const { refs, reason, hint } of [...formatErrors, ...checkSplit(rows)]) {
       for (const ref of refs) {
         const i = items.findIndex(item => item.ref === ref);
         const item = items[i];
@@ -700,8 +700,8 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
   const charter = rootRef.toLowerCase() === ref.toLowerCase() ? undefined : selectCharter(readComments(gh, commentsPath(rootRef)), login);
   const card = readRepoCard(repo, cardsDir);
   let upstreams = null;
-  const checkRoot = parent && rootRef === ref ? parent : rootRef;
-  const status = charter || early || (checkRoot !== ref && Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)
+  const checkRoot = parent && rootRef.toLowerCase() === ref.toLowerCase() ? parent : rootRef;
+  const status = charter || early || (checkRoot.toLowerCase() !== ref.toLowerCase() && Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)
     ? batchStatus({ gh, issueRef: checkRoot }) : null;
   assertValidForDispatch(status, ref);
   if (execKind === '视频' && (!status || !status.items.some(item => item.ref.toLowerCase() === ref.toLowerCase() &&

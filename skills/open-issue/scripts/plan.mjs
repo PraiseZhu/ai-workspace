@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { checkSplit } from '../../approve-exec/scripts/lib/split-check.mjs';
+import { checkSplit, splitRow } from '../../approve-exec/scripts/lib/split-check.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { assertRealEnv, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
@@ -48,6 +48,17 @@ export function check(plan) {
       allowed:/^[\w.-]+\/[\w.-]+$/.test(row.repo) ? readRepoCard(row.repo)?.always_allowed ?? [] : [],
       hard:edges(row,true).filter(valid), after:edges(row).filter(valid) });
   }
+  if (!errors.length) {
+    const refs = new Map(tasks.map((t,i)=>[t.id,t.repo+'#'+(i+2)]));
+    for (const t of tasks) {
+      try {
+        const result = splitRow(refs.get(t.id),t.repo,childBody(t,plan.repo+'#1','G1',dependencies(t,refs)));
+        for (const message of result.problems) errors.push(t.id+' '+message);
+      } catch (error) {
+        errors.push(t.id+' '+error.message);
+      }
+    }
+  }
   const findings = checkSplit(rows);
   return { errors: errors.concat(findings.filter(f=>!f.hint).map(f=>f.reason+'（表内用 after 指定先合项）')),
     hints: findings.filter(f=>f.hint).map(f=>f.reason) };
@@ -74,6 +85,15 @@ function dependencies(row, refs) {
   ].join('\n') || '无，随时可开工';
 }
 
+function childBody(t,parent,group,deps) {
+  return '> 子 issue · 总 issue '+parent+' · 并行组 '+group+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+      + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
+      + section('不做',t.exclude)+section('依赖',deps)
+      + section('界面与交互预期',t.ui || '不涉及：逻辑改动，无可见变化')+section('界面稿',t.mockup || '不涉及')
+      + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
+      + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
+}
+
 export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]))) {
   const { errors } = check(plan);
   if (errors.length) throw Error(errors.join('\n'));
@@ -83,12 +103,7 @@ export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.
     const t = plan.tasks.find(t=>t.id===id);
     const group = 'G'+(groups.get(id)+1);
     const deps = dependencies(t,refs);
-    const body = '> 子 issue · 总 issue '+parent+' · 并行组 '+group+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
-      + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
-      + section('不做',t.exclude)+section('依赖',deps)
-      + section('界面与交互预期',t.ui || '不涉及：逻辑改动，无可见变化')+section('界面稿',t.mockup || '不涉及')
-      + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
-      + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
+    const body = childBody(t,parent,group,deps);
     return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
   });
   const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
@@ -157,7 +172,7 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
     request(path,{body},'PATCH');
   }
   const result = status(parent);
-  if (!result.ok || result.items.length!==refs.size || [...refs.values()].some(ref=>!result.items.some(x=>x.ref===ref && x.state!=='invalid')))
+  if (!result.ok || result.items.length!==refs.size || [...refs.values()].some(ref=>!result.items.some(x=>x.ref.toLowerCase()===ref.toLowerCase() && x.state!=='invalid')))
     throw Error('挂接或格式核对失败 '+parent);
   return result;
 }

@@ -39,3 +39,16 @@ test('真实仓库卡中的 {pr} 仅允许正整数编号目录，不吞掉其�
   }
   assert.ok(paths.size > 0);
 });
+
+test('同句验收说明、嵌套括号及已完成上游不会误拦',()=>{
+  for (const dep of [
+    '基于 #1 的草稿开工，等 #1 合入后再验收（`quote(sku)` 接收编号(string)，返回金额）',
+    '基于 #1 的草稿开工（`POST /api/price` 接收商品编号，返回金额）',
+    '#1 已合入',
+  ]) assert.deepEqual(row(2,dep).problems,[]);
+  assert.ok(row(2,'基于 #1 的草稿开工。说明（`x` 接收编号，返回金额）').problems.length);
+});
+test('尾斜杠目录重叠只提示',()=>{
+  for (const path of ['tests/','tests/a.js'])
+    assert.equal(checkSplit([row(1,'无','tests/'),row(2,'无',path)])[0].hint,true);
+});

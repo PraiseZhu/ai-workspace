@@ -2306,3 +2306,26 @@ test('撞文件不允许直接 claim，已有 PR、已派和已关闭的兄弟�
   for (const item of res.items.slice(1)) assert.ok(item.wait_hints.some(h=>h.includes('pair.js')));
   assert.throws(()=>claim({gh:ghFrom(f),itemRef:ref(11),session:'sess-a',title:'任务丨1107',now:NOW}),/pair.js/);
 });
+
+test('手写类型错误只影响当前新单，旧单只提示',()=>{
+  const f=parentFixture();
+  const rows=f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
+  for (const [i,r] of rows.slice(0,2).entries()) {
+    r.created_at=i?'2030-01-01':'2026-01-01';
+    r.body=r.body.replace('· 对应','· 执行类型 未知 · 对应')+'\n## 真实环境\n不涉及：本地\n';
+  }
+  const result=batchStatus({gh:ghFrom(f),issueRef:ref(10)});
+  assert.equal(stateOf(result,11).state,'dispatchable');
+  assert.ok(stateOf(result,11).wait_hints.some(h=>h.includes('执行类型')));
+  assert.equal(stateOf(result,12).state,'invalid');
+});
+test('直接从子单开工，仓名大小写不同仍要检查兄弟单',()=>{
+  const f=parentFixture();
+  const rows=f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
+  for (const r of rows.slice(0,2)) {
+    r.body=childBody({scope:['- `same.js`：共享']})+'\n## 真实环境\n不涉及：本地\n';
+    r.created_at='2030-01-01';
+    f['api repos/'+ref(r.number).replace('#','/issues/')]=r;
+  }
+  assert.throws(()=>brief({gh:ghFrom(f),itemRef:ref(11),root:ref(11).toUpperCase(),lead:'lead-sess-1',leadDevice:M3_MAX,repoDir:'/repos/app',project:'/repos/app',now:NOW}),/same.js/);
+});

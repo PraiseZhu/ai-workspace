@@ -27,7 +27,9 @@ test('建单中断，重跑挂接且不重复，检查实际正文和开工状�
     const f=parentFixture();
     for(const issue of issues) f['api repos/'+REPO+'/issues/'+issue.number]=issue;
     f['api repos/'+REPO+'/issues/10/sub_issues?per_page=100']=linked;
-    return batchStatus({gh:ghFrom(f),issueRef});
+    const result=batchStatus({gh:ghFrom(f),issueRef});
+    for (const item of result.items) item.ref=item.ref.toUpperCase();
+    return result;
   };
   assert.deepEqual(create(plan,{request}),render(plan));
   assert.equal(issues.length,0);
@@ -72,4 +74,13 @@ test('跨仓协议并行开发，发布分支回补等待主线，错误输入�
   assert.match(c.deps,/回补：acme\/app#2/);
   p.tasks[2].env='涉及：外部服务';
   assert.throws(()=>create(p,{apply:true,request:()=>assert.fail('不该发请求')}),/真实环境/);
+});
+
+test('建单前核对类型和含括号的接口',()=>{
+  const p=structuredClone(plan);
+  p.tasks[1].uses[0].name='quote(sku)';
+  p.tasks[1].uses[0].input='编号(string)';
+  assert.deepEqual(check(p).errors,[]);
+  p.tasks[1].kind='未知';
+  assert.throws(()=>create(p,{apply:true,request:()=>assert.fail('不该发请求')}),/执行类型/);
 });

@@ -9,10 +9,10 @@ export function splitRow(ref, repo, body) {
   const text = sectionText(sections, '依赖');
   const deps = parseDeps(text, repo, ref);
   const notes = dependencyNotes(text, repo, deps.hard);
-  const problems = notes.unexplained.map(up => '请写「等 ' + up + ' 合入（说明等待原因）」');
-  for (const m of text.matchAll(/基于\s*([^。；\n（）()]+?)的草稿开工[ \t]*(?:[（(]([^）)\n]*)[）)])?/g)) {
-    const reason = m[2] ?? '';
-    if (!/`[^`\s]+`/.test(reason) || !/(输入|接收|传入|收|入参)\s*[:：]?[^，、\s]+.*(输出|返回|给|出参)\s*[:：]?[^，、\s]+/.test(reason))
+  const problems = notes.unexplained.filter(up => !deps.completed.has(up.toLowerCase())).map(up => '请写「等 ' + up + ' 合入（说明等待原因）」');
+  for (const m of text.matchAll(/基于\s*([^。；\n（）()]+?)的草稿开工([^。；;\n]*?)(?=基于|[。；;\n]|$)/g)) {
+    const reason = m[2].match(/^[^（(]*[（(](.*)[）)]/)?.[1] ?? '';
+    if (!/`[^`]*[^\s`][^`]*`/.test(reason) || !/(输入|接收|传入|收|入参)\s*[:：]?[^，、\s]+.*(输出|返回|给|出参)\s*[:：]?[^，、\s]+/.test(reason))
       problems.push('请写「基于 ' + m[1].trim() + ' 的草稿开工（`接口名` 接收参数，返回结果）」');
   }
   return { ref, repo, base: parseHeader(sections, repo).base_ref ?? 'main',
@@ -47,7 +47,7 @@ export function checkSplit(rows) {
   const findings = [];
   const reach = ancestors(rows);
   const before = (a,b) => reach.get(b.ref).has(a.ref);
-  const glob = path => /[*?[]/.test(path);
+  const glob = path => path.endsWith('/') || /[*?[]/.test(path);
   for (const [i,a] of rows.entries()) {
     for (const reason of a.problems ?? []) findings.push({ refs: [a.ref], reason: a.ref + ' ' + reason });
     if (before(a,a)) {

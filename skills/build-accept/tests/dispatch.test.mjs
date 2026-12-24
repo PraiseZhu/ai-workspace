@@ -1149,7 +1149,7 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
 test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进入 needs_format，dispatch-run.py 拼装并发送补格式消息', () => {
   const standaloneReason = 'xindong/cindy-mivo-plugin#134 没按 task-issue-child.md 写：缺「## 目标」段。先补齐 issue（「开 issue」）再批准执行';
   const childReason1 = 'PraiseZhu/ai-workspace#161 「范围」这一行没有反引号包住的文件路径或 glob';
-  const childReason2 = '与 #161 范围重叠 shared.js，请合成一张或写明 #161 先合';
+  const childReason2 = '缺少验收标准';
   const items = [
     makeBoardItem({
       url: 'https://github.com/xindong/cindy-mivo-plugin/issues/134',
@@ -2762,4 +2762,33 @@ test('#566 组织仓网页 PR 分开扫描，单项失败不漏扫，跨仓暂�
   };
   scanOwnerPrs(readers,'PraiseZhu',{},Date.now(),queue);
   assert.deepEqual([...queue.keys()],['xindong/example#2']);
+});
+
+test('兄弟单实际撞文件时不派单，24 小时内只发一次补格式',async()=>{
+  const {batchStatus}=await import('../../approve-exec/scripts/batch.mjs');
+  const {parentFixture,ghFrom,REPO,childBody}=await import('../../approve-exec/tests/fixtures/issues/build.mjs');
+  const f=parentFixture();
+  const rows=f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
+  rows.length=2;
+  for (const row of rows) {
+    row.body=childBody({scope:['- `shared.js`：入口']})+'\n## 真实环境\n不涉及：本地\n';
+    row.created_at='2030-01-01';
+  }
+  const repo='PraiseZhu/ai-workspace';
+  const fixture=JSON.parse(JSON.stringify(f).replaceAll(REPO,repo));
+  const ref=repo+'#10';
+  const item=makeBoardItem({url:'https://github.com/'+repo+'/issues/10',title:'[总] 共享文件',priority:'P2'});
+  const start=Date.parse('2030-01-02');
+  const run=(now,needsFormatCache={})=>selectCandidates([item],{
+    now,needsFormatCache,readCharter:()=>({ok:true,root:ref,charter:null}),
+    readBatchStatus:issueRef=>batchStatus({gh:ghFrom(fixture),issueRef}),
+  });
+  const first=run(start);
+  assert.equal(first.candidates.length,0);
+  assert.equal(first.excluded[0].reason,'batch_status_invalid');
+  assert.equal(first.needs_format.length,1);
+  assert.match(first.needs_format[0].message,/^补格式 .*#10[\s\S]*shared\.js/);
+  const sent={[ref]:start};
+  assert.equal(run(start+86400000-1,sent).needs_format.length,0);
+  assert.equal(run(start+86400000+1,sent).needs_format.length,1);
 });
