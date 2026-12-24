@@ -876,4 +876,53 @@ test('#523 实测回归：同批 create_workers 一个走路由、一个写死�
   })
   await assert.rejects(ambiguous.invoke(), /未找到测试员的宿主派工记录/)
   assert.equal(ambiguous.writes.length, 0)
+
+  // 3) 异步分批创建（create_workers 返回 status=in_progress，第 2 项仍在 creating、尚无 worker_id）时，按 creating 项的唯一标签精确定位：走路由的通过、写死型号的仍拒绝
+  if (process.platform === 'darwin') {
+    const bin = mkdtempSync(join(tmpdir(), 'graybox-async-'))
+    const prev = process.env.PATH
+    t.after(() => { process.env.PATH = prev; rmSync(bin, { recursive: true, force: true }) })
+    writeFileSync(join(bin, 'security'), '#!/bin/sh\nexit 9\n', { mode: 0o700 })
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho \'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "70726f6265"\' | security -i\n', { mode: 0o700 })
+    process.env.PATH = `${bin}:${prev}`
+  }
+  const asyncOk = writer(t, {
+    tier: 'full',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
+        { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
+      ],
+      result: {
+        ok: true,
+        status: 'in_progress',
+        results: [
+          { worker_id: 'r', worker_session_id: 'review', label: 'rev-42', status: 'created' },
+          { label: 'e2e-42', role: 'tester', status: 'creating', initial_task_state: 'pending' },
+        ],
+      },
+    },
+  })
+  assert.equal((await asyncOk.invoke()).conclusion, 'success')
+  assert.match(asyncOk.writes[0].body.output.summary, /测试路由：praise-e2e/)
+
+  const asyncBad = writer(t, {
+    tier: 'full',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
+        { role: 'tester', label: 'e2e-42', agent: 'pi', model: 'deepseek/deepseek-flash:discount', initial_task: '写死型号' },
+      ],
+      result: {
+        ok: true,
+        status: 'in_progress',
+        results: [
+          { worker_id: 'r', worker_session_id: 'review', label: 'rev-42', status: 'created' },
+          { label: 'e2e-42', role: 'tester', status: 'creating', initial_task_state: 'pending' },
+        ],
+      },
+    },
+  })
+  await assert.rejects(asyncBad.invoke(), /测试员未走智能路由.*praise-e2e 或 praise-handtest/)
+  assert.equal(asyncBad.writes.length, 0)
 })

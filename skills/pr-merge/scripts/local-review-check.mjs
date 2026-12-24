@@ -367,6 +367,22 @@ function findWorkerDispatch(db, worker, role) {
         // 编号命中该批但无法精确对到具体某一项时直接拒绝，绝不拿同批另一项顶替
         return pickBatchItem(items, payload.results[idx], idx, payload.results.length, worker.label)
       }
+      // 异步分批创建时（status=in_progress / creating），尚未返回的项不含 worker_id，允许按未完成项的唯一标签精确匹配
+      const wLabel = String(worker.label ?? '').trim().toLowerCase()
+      const pendingIdxs = payload.results
+        .map((r, i) => ({ r, i }))
+        .filter(({ r }) => ['creating', 'pending'].includes(String(r?.status ?? '').toLowerCase()))
+      if (wLabel && pendingIdxs.length > 0) {
+        const labelMatches = pendingIdxs.filter(({ r }) => String(r?.label ?? '').trim().toLowerCase() === wLabel)
+        if (labelMatches.length === 1) {
+          const { r, i } = labelMatches[0]
+          const picked = pickBatchItem(items, r, i, payload.results.length, worker.label)
+          if (picked) {
+            const delta = (worker.created_at && row.created_at) ? Math.abs(Number(worker.created_at) - Number(row.created_at)) : Infinity
+            fallbacks.push({ item: picked, score: 80, delta, created_at: Number(row.created_at) || 0 })
+          }
+        }
+      }
       continue
     }
     if (payload && !payload.compacted) {
