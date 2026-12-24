@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EVENT_TYPES, emit, list, parseEvents } from '../scripts/event.mjs';
+import { EVENT_TYPES, toEventId, emit, list, parseEvents } from '../scripts/event.mjs';
 import { activeDispatch, batchStatus, claim, release, unarchivedSessions } from '../scripts/batch.mjs';
 import { REPO, LOGIN, commentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
 
@@ -26,6 +26,7 @@ function eventFixture() {
 }
 const ARGS = {
   upstream_review: { head: HEAD, note: '不用改' },
+  upstream_retry: { head: HEAD, note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) },
   self_check: { pr: 5, head: HEAD, note: note476 },
   ask_lead: { note: '选哪个方案？' },
   dispatch: { session: 's11', title: '同步状态丨1114' },

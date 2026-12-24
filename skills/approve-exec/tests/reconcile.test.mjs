@@ -3766,3 +3766,16 @@ test('#566 SC11 上游合入提醒 Lead，补合后提醒键改变', () => {
   c.deps.review = H2;
   assert.notEqual(due()[0].key, first.key);
 });
+
+test('#583 复判结论投给原执行会话，重试键稳定，补合换键', () => {
+  const c = child({ pr: pr(), events: [ev('dispatch', T('01:00'), { session: 'owner', note: '预开工' })],
+    deps: { decision: { head: H1, note: '要改：接口', id: 'first' } } });
+  const due = () => reconcile(facts([c], { charter: CHARTER })).due[0];
+  const first = due();
+  assert.equal(first.target, 'owner');
+  assert.match(first.reason, /要改：接口/);
+  assert.match(first.key, /\|note\|/);
+  assert.equal(due().key, first.key);
+  c.deps.decision.head = H2;
+  assert.notEqual(due().key, first.key);
+});

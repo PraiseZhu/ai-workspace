@@ -2329,3 +2329,19 @@ test('直接从子单开工，仓名大小写不同仍要检查兄弟单',()=>{
   }
   assert.throws(()=>brief({gh:ghFrom(f),itemRef:ref(11),root:ref(11).toUpperCase(),lead:'lead-sess-1',leadDevice:M3_MAX,repoDir:'/repos/app',project:'/repos/app',now:NOW}),/same.js/);
 });
+
+test('#583 串行先合也按唯一可信草稿派发，拒绝原因可定位', () => {
+  const run = prs => batchStatus({ gh: ghFrom(earlyFixture({
+    charter: CHARTER_COMMENT({ conflict: { same_file: 'serial' } }), prs, aComments: [],
+  })), issueRef: ref(10) });
+  for (const [prs, why] of [[[], /没有/], [[upstreamPr, { ...upstreamPr, number: 9 }], /2 个/],
+    [[{ ...upstreamPr, head: {} }], /来源/], [[{ ...upstreamPr, user: null }], /作者/]]) {
+    const status = run(prs);
+    for (const n of [13, 14]) {
+      assert.equal(status.dispatchable.includes(ref(n)), false);
+      assert.equal(status.early_dispatchable.includes(ref(n)), false);
+      assert.match(stateOf(status, n).reason, why);
+    }
+  }
+  assert.deepEqual(run([upstreamPr]).early_dispatchable, [ref(13), ref(14)]);
+});

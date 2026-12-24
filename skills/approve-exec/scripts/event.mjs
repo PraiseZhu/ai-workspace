@@ -26,7 +26,7 @@ import {
 export class EventError extends Error {}
 const reject = (msg) => { throw new EventError(msg); };
 
-export const EVENT_TYPES = ['dispatch', 'upstream_review', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'self_check', 'ask_lead', 'merge_requested'];
+export const EVENT_TYPES = ['dispatch', 'upstream_review', 'upstream_retry', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'self_check', 'ask_lead', 'merge_requested'];
 const NEEDS_PR_HEAD = ['ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'prereview', 'self_check', 'merge_requested'];
 const NEEDS_SESSION = ['dispatch', 'archived'];
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -44,6 +44,7 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
   const parsed = parseChildSessionRef(session);
   const slot = parsed?.slot ?? null;
   const aliasPrefix = parsed?.deviceAlias ? `local:${parsed.deviceAlias}@` : '';
+  if (type === 'upstream_retry') return `批准执行重试复判通知 ${ref}（${head}）${note}`;
   if (type === 'upstream_review') return `批准执行上游复判 ${ref}（${head}）${note}`;
   if (type === 'dispatch') {
     return slot !== null
@@ -69,7 +70,7 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
 
 /** 同一事件的去重键：类型、子 issue、代码版本、会话；要改和卡住再带上说明（同一版本可以有不同的要改内容）。 */
 export function toEventId({ type, ref, head, session, note, resolves }) {
-  const extra = ['upstream_review', 'verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
+  const extra = ['upstream_retry', 'upstream_review', 'verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
   const key = [type, ref, head ?? '', session ?? '', extra];
   if (type === 'ask_lead') key.push(String(resolves ?? ''), String(note ?? ''));
   return sha256(key.join('|')).slice(0, 16);
@@ -200,6 +201,12 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   const wireSession = session && ['dispatch', 'archived', 'withdraw'].includes(type)
     ? encodeChildSession({ ref, session, publicRepo, existingEvents: events, eventType: type })
     : session;
+  if (type === 'upstream_retry') {
+    const decision = events.findLast(e => e.ref === ref && e.type === 'upstream_review');
+    if (!decision || !SHA_RE.test(head ?? '') || decision.head !== head || decision.id !== text) {
+      reject('确认未送达后，用 --head 最新复判指纹 --note 最新复判事件 id 重试');
+    }
+  }
   const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
   if (resolves && !events.some((event) => event.type === 'ask_lead' && event.ref === ref && event.id === resolves && !event.resolves)) {
     reject(`${ref} 没有可答复的请示 ${resolves}`);

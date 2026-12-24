@@ -656,7 +656,16 @@ export function reconcile(facts) {
     }
     if (child.deps?.review && !direct) {
       add(child.ref, 'wake_lead', 'lead', 'review:' + child.deps.review,
-        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + '，通知执行会话');
+        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + ' --note 不用改 或 --pr 下游号 --note 要改：具体内容。实际合入 ' +
+        (child.deps.versions ?? []).join('、'));
+      continue;
+    }
+    if (child.deps?.decision && !direct && s.session) {
+      const { head, note, id, comment_id } = child.deps.decision;
+      // 复用运行笔记的单次投递，补合后的新指纹会生成新的通知。
+      due.push({ key: `${child.ref}|note|review:${head}:${child.deps.retry ?? comment_id ?? id}`, ref: child.ref,
+        action: 'wake_owner', target: 'owner',
+        reason: `上游复判（${head}）${note}。同步目标分支，按结论修改并复测，登记当前提交的预审及 e2e 结果。` });
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {

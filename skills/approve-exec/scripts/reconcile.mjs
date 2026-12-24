@@ -254,9 +254,11 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
       try {
         const task = readIssue(memoGh, repo, issueNumber);
         const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), repo, child.ref);
-        if (deps.hard.every(d => selectDepStatus(memoGh, d, r => selectOpenTaskPrs(memoGh, r), deps.completed).ok)) {
-          const review = upstreamReview(memoGh, deps.hard, child.events);
-          if (review?.head && !review.decided) child.deps = { review: review.head };
+        const required = [...deps.hard, ...deps.after];
+        if (required.every(d => selectDepStatus(memoGh, d, r => selectOpenTaskPrs(memoGh, r), deps.completed).ok)) {
+          const review = upstreamReview(memoGh, required, child.events, child.pr?.head, child.pr?.number);
+          if (review?.decision) child.deps = { decision: review.decision, retry: review.retry };
+          else if (review?.head) child.deps = { review: review.head, versions: review.versions };
         }
       } catch {
         child.deps = { ready: false, blockers: ['暂时无法核实上游合入记录'] };
@@ -306,7 +308,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         }
         const { hard, completed } = parseDeps(sectionText(sections, '依赖'), repo, child.ref);
         const blockers = mergeDependencyBlockers({
-          gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter: false,
+          gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter: facts.charter?.early_start && facts.charter.conflict.same_file === 'serial',
         });
         if (blockers.length > 0) {
           child.deps = { ready: false, blockers, last_merged_at: null };
