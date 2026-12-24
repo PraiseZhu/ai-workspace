@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256File } from '../scripts/lib/film.mjs';
@@ -913,4 +914,33 @@ test('旧片升档收取从原草稿实测时长，文件变化或偏差超过�
   writeFileSync(draft,'changed');
   assert.match(collect('b',valid).stdout,/指纹不符/);
   assert.deepEqual(ledger(),after);
+});
+
+test('订单锁拒绝并发写入，持有者被强杀后可继续且保留原账本', {timeout:15000}, async t => {
+  const tmp = createTempEnv('order-lock-');
+  t.after(() => tmp.cleanup());
+  const dir = tmp.root;
+  const ledger = join(dir, 'orders.jsonl');
+  appendOrderRecord(dir, {type:'preview', segment:'1', card:'card', drafts:[]});
+  const before = readFileSync(ledger);
+  const moduleUrl = new URL('../scripts/lib/orders.mjs', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import {draftAction} from ${JSON.stringify(moduleUrl)};
+    draftAction(process.argv[1], 'reply', {reply:{get segment() {
+      process.send('locked');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12000);
+    }}});
+  `, dir], {stdio:['ignore','ignore','inherit','ipc']});
+  t.after(() => { if (!child.killed) child.kill('SIGKILL'); });
+  await once(child, 'message');
+  const reply = () => draftAction(dir, 'reply', {reply:{
+    segment:'1', card:'card', message_id:'msg', role:'user', decision:'通过',
+  }});
+  assert.throws(reply, new RegExp('另一条下单命令正在运行.*' + child.pid + '.*[0-9]+ 秒'));
+  assert.deepEqual(readFileSync(ledger), before);
+  const exited = once(child, 'exit');
+  child.kill('SIGKILL');
+  await exited;
+  assert.equal(reply().type, 'reply');
+  assert.deepEqual(readFileSync(ledger).subarray(0, before.length), before);
 });

@@ -1,6 +1,7 @@
 import { probeMedia as inspectClip } from './frames.mjs';
 import { appendFileSync, realpathSync, statSync, mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import { hostname } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   VALID_LINEAGE_SOURCES,
@@ -569,8 +570,37 @@ export function validateOrderGate(filmDir, params, opts = {}) {
 
 function withOrderLock(dir, fn) {
   const lock = join(dir, '.video-order-lock');
-  mkdirSync(lock);
-  try { return fn(); } finally { rmdirSync(lock); }
+  const host = createHash('sha256').update(hostname()).digest('hex').slice(0, 16);
+  const unknown = '无法确认订单锁的持有者，请稍后重试。若仍被锁定，请核对所有下单进程和在途订单后人工解除锁';
+  const changed = '订单锁已变化，请核对订单后重试';
+  try {
+    mkdirSync(lock);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    let entries;
+    try { entries = readdirSync(lock); } catch { requireOrder(false, changed); }
+    const owner = entries.length === 1 && /^([a-f0-9]{16})-([1-9]\d*)-(\d{13})-[a-f0-9]{24}$/.exec(entries[0]);
+    requireOrder(owner && owner[1] === host, unknown);
+    const pid = Number(owner[2]);
+    let dead = false;
+    try { process.kill(pid, 0); } catch (e) {
+      requireOrder(e.code === 'ESRCH', unknown);
+      dead = true;
+    }
+    const seconds = Math.max(0, Math.floor((Date.now() - Number(owner[3])) / 1000));
+    requireOrder(dead, `另一条下单命令正在运行（进程号 ${pid}，已持锁 ${seconds} 秒），请稍后重试`);
+    // 只有成功移除本次观察到的唯一标记者才能回收外层目录，避免删掉接班者的锁。
+    try {
+      rmdirSync(join(lock, entries[0]));
+      rmdirSync(lock);
+      mkdirSync(lock);
+    } catch { requireOrder(false, changed); }
+  }
+  const marker = join(lock, `${host}-${process.pid}-${Date.now()}-${randomBytes(12).toString('hex')}`);
+  try {
+    mkdirSync(marker);
+    try { return fn(); } finally { rmdirSync(marker); }
+  } finally { rmdirSync(lock); }
 }
 
 export function addOrder(filmDir, params, opts = {}) {
@@ -630,6 +660,10 @@ export function matchesResolutionTier(video, resolution) {
 }
 
 export function collectOrder(filmDir, params) {
+  return withOrderLock(filmDir, () => collectOrderLocked(filmDir, params));
+}
+
+function collectOrderLocked(filmDir, params) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
   if (!orderId) {
@@ -769,7 +803,11 @@ export function collectOrder(filmDir, params) {
   return { ok: true, already_collected: false, record };
 }
 
-export function failOrder(filmDir, { orderId, reason }) {
+export function failOrder(filmDir, params) {
+  return withOrderLock(filmDir, () => failOrderLocked(filmDir, params));
+}
+
+function failOrderLocked(filmDir, { orderId, reason }) {
   const dir = resolve(filmDir);
   const id = String(orderId ?? '').trim();
   if (!id) {
@@ -1324,7 +1362,7 @@ export function draftAction(dir, action, { draft, order, reply, manifest, 'manif
     // 超时记失败后仍可能收到迟到回执，已收取的升档不能重复付费。
     const collected = new Set(rows.filter(r => r.type === 'collect' || r.source === 'collect').map(r => r.order_id));
     const upgrades = rows.filter(r => r.type === 'order' && r.phase === 'upgrade' &&
-      (binding || !failed.has(r.order_id) || collected.has(r.order_id)));
+      (!failed.has(r.order_id) || collected.has(r.order_id)));
     requireOrder(!upgrades.some(r => r.draft_id === draft || (binding && r.platform_draft_id === binding.platform)), '已升档，勿重复提交');
     if (action === 'remind') {
       if (age < 10 || rows.some(r => r.type === 'reminder' && r.draft_id === draft)) return null;
