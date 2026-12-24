@@ -145,12 +145,15 @@ export function validSelfCheck(note) {
 
 // emit
 
+const sameRef = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+
 // 每次重试引用前一次投递。重放同一请求不会创建新投递，签收后停止提醒。
+// GitHub 仓名不区分大小写，ref 按小写比较。
 export function reviewDelivery(events, decision) {
   let id = decision?.id;
   if (!id) return { id, received: false };
   for (const event of events.slice(events.indexOf(decision) + 1)) {
-    if (event.ref !== decision.ref || event.head !== decision.head || event.note !== id) continue;
+    if (!sameRef(event.ref, decision.ref) || event.head !== decision.head || event.note !== id) continue;
     if (event.type === 'upstream_ack') return { id, received: true };
     if (event.type === 'upstream_retry' && event.id) id = event.id;
   }
@@ -216,7 +219,7 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
     : session;
   const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
   if (type === 'upstream_retry' || type === 'upstream_ack') {
-    const decision = events.findLast(e => e.ref === ref && e.type === 'upstream_review');
+    const decision = events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review');
     const delivery = reviewDelivery(events, decision);
     if (!decision || !SHA_RE.test(head ?? '') || decision.head !== head ||
         !/^[a-f0-9]{16}$/.test(text ?? '') || (delivery.id !== text && !events.some(e => e.id === id))) {

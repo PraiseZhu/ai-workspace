@@ -347,3 +347,21 @@ test('#583 复判通知仅重试当前裁决，重复请求只生成一条记录
   assert.throws(() => emit({ ...retry, note: second.id }), /已收到/);
   assert.deepEqual(list({ gh, itemRef: A }).events.map(e => e.type), ['upstream_review', 'upstream_retry', 'upstream_retry', 'upstream_ack']);
 });
+
+test('#583 复判签收不区分仓名大小写，重试后只接受最新通知 id', () => {
+  // GitHub API 路径不区分仓名大小写，夹具按小写键模拟。
+  const raw = ghFrom(eventFixture());
+  const gh = (args, ...rest) => raw(args.map(arg => typeof arg === 'string'
+    ? arg.replace(/(^|\/)repos\/[^/]+\/[^/?#]+/i, m => m.toLowerCase()) : arg), ...rest);
+  Object.assign(gh, raw);
+  const args = { gh, now: NOW, head: HEAD };
+  const decision = emit({ ...args, itemRef: A, type: 'upstream_review', note: '不用改' });
+  const upper = A.toUpperCase();
+  assert.notEqual(upper, A);
+  const first = emit({ ...args, itemRef: upper, type: 'upstream_retry', note: decision.id });
+  assert.equal(first.duplicate, false);
+  assert.throws(() => emit({ ...args, itemRef: A, type: 'upstream_ack', note: decision.id }), /最近一次通知/);
+  const ack = emit({ ...args, itemRef: A.replace(/^./, ch => ch.toUpperCase()), type: 'upstream_ack', note: first.id });
+  assert.equal(ack.duplicate, false);
+  assert.throws(() => emit({ ...args, itemRef: A, type: 'upstream_retry', note: first.id }), /已收到/);
+});
