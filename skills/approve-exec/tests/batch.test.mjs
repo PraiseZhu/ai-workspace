@@ -2355,3 +2355,22 @@ test('#583 未允许预开工的仅先合任务保持普通派发，显式 --ear
     assert.throws(() => claim({ ...args, gh: ghFrom(earlyFixture({ charter })), earlyStart: true }), /预开工/);
   }
 });
+
+test('#583 仅先合并行开发和接手原草稿均明确告知并保留复判要求', () => {
+  const { repoDir } = writeFixture({});
+  const f = earlyFixture();
+  const gh = ghFrom(f);
+  const itemRef = ref(14);
+  const message = () => brief({ gh, itemRef, root: ref(10), lead: 'lead-1', leadDevice: M3_MAX,
+    repoDir, project: repoDir, now: NOW }).request.message;
+  const take = session => claim({ gh, itemRef, session, title: '文案丨1114', now: NOW });
+  assert.match(message(), /预开工：.*保持 Draft.*复判/);
+  take('old');
+  f[openPullsKey()].push({ number: 5, draft: true, body: '任务 issue：' + itemRef });
+  release({ gh, itemRef, reason: '原会话已删除', now: NOW });
+  f[commentsKey(10)] = [CHARTER_COMMENT({ early_start: false })];
+  assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 14).state, 'needs_owner');
+  assert.match(message(), /预开工：.*保持 Draft.*复判/);
+  take('new');
+  assert.match(f[commentsKey(14)].at(-1).body, /预开工/);
+});

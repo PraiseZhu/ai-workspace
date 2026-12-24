@@ -411,7 +411,7 @@ export function selectDepStatus(gh, depRef, openPrsFor, completed) {
 export const STATES = ['done', 'in_progress', 'needs_owner', 'dispatchable', 'needs_ui_confirm', 'needs_decision', 'waiting', 'invalid'];
 
 /** 单个子 issue 的现状。state 只有八种，见 STATES。openPrsFor(repo) 返回那个仓「任务 issue」→ 开着的 PR。 */
-export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false }) {
+export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false, earlyAllowed = false }) {
   const base = { ref, title: issue.title, url: issue.html_url ?? null };
   const { repo, number } = parseIssueRef(ref);
   const prs = openPrsFor(repo)[ref] ?? [];
@@ -467,7 +467,9 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false 
   }
   // 只剩 PR、没有有效的派发记录（会话失联后撤回过，或别处开的 PR）：要人接手，不能当成有人在做。
   if (prs.length) {
+    const prior = selectChildEvents(comments, ref, login).findLast(e => e.type === 'dispatch');
     return {
+      ...(prior?.note === '预开工' ? { review_required: true } : {}),
       ...base, state: 'needs_owner', prs, session: null,
       reason: prs.length > 1 ? `有 ${prs.length} 个开着的 PR、没有执行会话：先关掉多余的 PR` : `PR #${prs[0].number} 开着，但没有在做的执行会话：核实实际负责人，确认没人就用 brief 接手这个 PR`,
     };
@@ -494,6 +496,9 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false 
     };
   }
   if (questions.length) return { ...base, state: 'needs_decision', questions, reason: '待定问题还没写「已定」，派出去会卡住' };
+  if (earlyAllowed && !serial && deps.after.some(d => !selectDepStatus(gh, d, openPrsFor, deps.completed).ok)) {
+    return { ...base, state: 'dispatchable', review_required: true, reason: '可并行开发，保持草稿等上游合入后复判' };
+  }
   return { ...base, state: 'dispatchable', reason: '依赖都已合入，可以开工' };
 }
 
@@ -512,7 +517,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
   };
   const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
   const serial = charter?.early_start && charter.conflict.same_file === 'serial';
-  const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor, serial }));
+  const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor, serial, earlyAllowed: charter?.early_start }));
   if (children.length) {
     const rows = [];
     const protectedStates = new Set(['in_progress', 'needs_owner', 'done']);
@@ -607,7 +612,7 @@ export function classify({ gh, repo, repoDir, itemRef, bodyFile, ...options }) {
 // brief
 
 /** 开工消息正文：执行会话只靠这条消息开工，要写全边界、做法和给 lead 发消息的格式。 */
-export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null }) {
+export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null, reviewRequired = false }) {
   return [
     `批准执行开工：${ref}「${title}」`,
     ...(url ? [url] : []),
@@ -621,6 +626,7 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(card ? ['', formatRepoCardForDispatch(card)] : []),
     ...(summary ? ['', summary] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
+    ...(reviewRequired ? ['', '预开工：可并行开发，PR 保持 Draft；上游全部合入前不发「待验收」。等主控复判通知，按结论同步目标分支、修改并复测。'] : []),
     ...(early?.some(u => u.backport || u.waitOnly) ? ['', `预开工：基于上游草稿，从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。全部合入后等主控复判，按结论修改并复测再发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
       early ? ['', `预开工：上游还没合入，先基于上游草稿开发，上游变更后同步。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后等 Lead 复判通知，按结论修正并同步目标分支、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
     '',
@@ -781,7 +787,7 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       title,
       message: execKind === '视频'
         ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。\n${AGY_RULE_HINT}`
-        : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
+        : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams, reviewRequired: candidate?.review_required,
         summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
       }),
       working_dir: repoDir,
@@ -878,12 +884,7 @@ export function claim({ gh, itemRef, session, title, earlyStart = false, route =
     const item = status.items.find(i => i.ref === ref);
     if (item?.state === 'waiting' && !status.early_dispatchable.includes(ref)) reject(item.reason);
     if (earlyStart && !status.early_allowed) reject('章程未允许预开工');
-    early = status.early_dispatchable.includes(ref);
-    if (status.early_allowed && !early && item?.state === 'dispatchable') {
-      const task = readIssue(gh, target.repo, target.number);
-      const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), target.repo, ref);
-      early = deps.after.some(d => !selectDepStatus(gh, d, r => selectOpenTaskPrs(gh, r), deps.completed).ok);
-    }
+    early = status.early_dispatchable.includes(ref) || item?.review_required === true;
     if (earlyStart && !early) reject('不满足预开工条件，请重新核对上游');
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }
