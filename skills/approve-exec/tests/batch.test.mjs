@@ -2366,3 +2366,64 @@ test('SC2 只按首行引用指定的 PR 仓读取允许清单', () => {
   const later='PR 指向 main）\n> '+target;
   assert.deepEqual(siblingTargets(later,later,options), ['invalid','invalid']);
 });
+
+test('#583 串行先合也按唯一可信草稿派发，拒绝原因可定位', () => {
+  const run = prs => batchStatus({ gh: ghFrom(earlyFixture({
+    charter: CHARTER_COMMENT({ conflict: { same_file: 'serial' } }), prs, aComments: [],
+  })), issueRef: ref(10) });
+  for (const [prs, why] of [[[], /没有/], [[upstreamPr, { ...upstreamPr, number: 9 }], /2 个/],
+    [[{ ...upstreamPr, head: {} }], /来源/], [[{ ...upstreamPr, user: null }], /作者/]]) {
+    const status = run(prs);
+    for (const n of [13, 14]) {
+      assert.equal(status.dispatchable.includes(ref(n)), false);
+      assert.equal(status.early_dispatchable.includes(ref(n)), false);
+      assert.match(stateOf(status, n).reason, why);
+    }
+  }
+  assert.deepEqual(run([upstreamPr]).early_dispatchable, [ref(13), ref(14)]);
+});
+
+test('#583 未允许预开工的仅先合任务保持普通派发，显式 --early 也不能绕过章程', () => {
+  for (const charter of [null, CHARTER_COMMENT({ early_start: false })]) {
+    const fixture = earlyFixture({ charter });
+    const args = { gh: ghFrom(fixture), itemRef: ref(14), session: 's14', title: '文案丨1114', now: NOW };
+    claim(args);
+    assert.doesNotMatch(fixture[commentsKey(14)].at(-1).body, /预开工/);
+    assert.throws(() => claim({ ...args, gh: ghFrom(earlyFixture({ charter })), earlyStart: true }), /预开工/);
+  }
+});
+
+test('#583 仅先合并行开发和接手原草稿均明确告知并保留复判要求', () => {
+  const { repoDir } = writeFixture({});
+  const f = earlyFixture();
+  const gh = ghFrom(f);
+  const itemRef = ref(14);
+  const message = () => brief({ gh, itemRef, root: ref(10), lead: 'lead-1', leadDevice: M3_MAX,
+    repoDir, project: repoDir, now: NOW }).request.message;
+  const take = session => claim({ gh, itemRef, session, title: '文案丨1114', now: NOW });
+  assert.match(message(), /预开工：.*保持 Draft.*复判/);
+  take('old');
+  f[openPullsKey()].push({ number: 5, draft: true, body: '任务 issue：' + itemRef });
+  release({ gh, itemRef, reason: '原会话已删除', now: NOW });
+  f[commentsKey(10)] = [CHARTER_COMMENT({ early_start: false })];
+  assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 14).state, 'needs_owner');
+  assert.match(message(), /预开工：.*保持 Draft.*复判/);
+  take('new');
+  assert.match(f[commentsKey(14)].at(-1).body, /预开工/);
+});
+
+test('#583 brief 后上游刚合入，claim --early 仍记录复判，普通登记不误标', () => {
+  const { repoDir } = writeFixture({});
+  for (const earlyStart of [true, false]) {
+    const f = earlyFixture();
+    const gh = ghFrom(f);
+    const itemRef = ref(13);
+    if (earlyStart) brief({ gh, itemRef, root: ref(10), lead: 'lead-1', leadDevice: M3_MAX,
+      repoDir, project: repoDir, early: true, now: NOW });
+    f[openPullsKey()] = [];
+    Object.assign(f[`api repos/${REPO}/issues/11`], { state: 'closed', state_reason: 'completed' });
+    assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 13).state, 'dispatchable');
+    claim({ gh, itemRef, earlyStart, session: 's13', title: '草稿丨1114', now: NOW });
+    assert.equal(f[commentsKey(13)].at(-1).body.includes('预开工'), earlyStart);
+  }
+});

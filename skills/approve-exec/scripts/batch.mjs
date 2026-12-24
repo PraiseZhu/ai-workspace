@@ -20,6 +20,8 @@
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>（测试用，代替 gh）]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
 import { createHash } from 'node:crypto';
+import { evaluatePassNote } from './lib/pass-record.mjs';
+import { reviewDelivery } from './event.mjs';
 import { digestRoute } from './lib/seat-check.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -297,26 +299,34 @@ export function selectOpenTaskPrs(gh, repo) {
  * 满足返回 [{ref, pr}]，任一不满足返回 null。
  */
 export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
-  if (item.unverified_merge) return null;
+  const block = reason => {
+    item.reason = reason;
+    return null;
+  };
+  if (item.unverified_merge) return block('无法核实已声明合入的依赖');
   const ups = [];
   for (const dep of item.waiting_on ?? []) {
     const { repo } = parseIssueRef(dep);
     const prs = openPrsFor(repo)[dep] ?? [];
-    if (prs.length !== 1) return null;
+    if (!prs.length) return block(dep + ' 没有开放 PR');
+    if (prs.length !== 1) return block(dep + ' 有 ' + prs.length + ' 个开放 PR，无法唯一定位');
     const { number: pr, head, author, sourceRepo } = prs[0];
-    if (!author || !authorAllowed(author, login) || sourceRepo?.toLowerCase() !== repo.toLowerCase()) return null;
+    if (!author || !authorAllowed(author, login)) return block(dep + ' PR 作者不明或不可信');
+    if (sourceRepo?.toLowerCase() !== repo.toLowerCase() || repo.toLowerCase() !== parseIssueRef(item.ref).repo.toLowerCase()) {
+      return block(dep + ' PR 来源不明或不同仓');
+    }
     if (item.backports?.includes(dep)) {
-      if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return null;
+      if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return block(dep + ' 缺回补提交');
       try {
         const current = gh(['api', `repos/${repo}/pulls/${pr}`]);
-        if (current.state !== 'open' || current.head?.sha !== head) return null;
+        if (current.state !== 'open' || current.head?.sha !== head) return block(dep + ' 回补提交已变化');
       } catch {
-        return null;
+        return block(dep + ' 无法核实回补提交');
       }
       ups.push({ ref: dep, pr, head, backport: true });
       continue;
     }
-    ups.push({ ref: dep, pr, head });
+    ups.push({ ref: dep, pr, head, ...(item.release ? { waitOnly: true } : {}) });
   }
   return ups.length ? ups : null;
 }
@@ -341,11 +351,11 @@ export function confirmedMerged(gh, depRef) {
 }
 
 // 复判按实际合入的 PR 集合去重。补合另一张 PR 时旧记录不再适用。
-export function upstreamReview(gh, hard, events, currentHead = null) {
-  const dispatch = events.filter(e => e.type === 'dispatch' && e.note === '预开工').at(-1);
-  if (dispatch?.type !== 'dispatch' || dispatch.note !== '预开工' || !hard.length) return null;
+export function upstreamReview(gh, dependencies, events, currentHead = null, prNumber = null) {
+  const dispatch = events.findLast(e => e.type === 'dispatch' || e.type === 'withdraw');
+  if (dispatch?.type !== 'dispatch' || dispatch.note !== '预开工' || !dependencies.length) return null;
   const merged = new Set();
-  for (const dep of hard) {
+  for (const dep of new Set(dependencies)) {
     const { repo, number } = parseIssueRef(dep);
     const before = merged.size;
     const issue = readIssue(gh, repo, number);
@@ -358,7 +368,10 @@ export function upstreamReview(gh, hard, events, currentHead = null) {
         if (row.event !== 'cross-referenced' || !pr?.pull_request?.merged_at ||
             !allowed.includes(pr.repository_url?.split('/').slice(-2).join('/').toLowerCase()) ||
             !taskRefs(pr.body).some(r => r.toLowerCase() === dep.toLowerCase())) continue;
-        merged.add(`${dep}:${pr.repository_url}:${pr.number}:${pr.pull_request.merged_at}`);
+        const source = pr.repository_url.split('/').slice(-2).join('/');
+        const detail = gh(['api', `repos/${source}/pulls/${pr.number}`]);
+        if (!detail?.merged || !/^[a-f0-9]{40}$/i.test(detail.merge_commit_sha)) return { ok: false, head: null };
+        merged.add(`${dep}:${source}#${pr.number}:${detail.merge_commit_sha}`);
       }
       if (rows.length < 100) break;
       if (page === OPEN_PR_PAGES) reject('无法完整核实上游合入记录');
@@ -366,11 +379,21 @@ export function upstreamReview(gh, hard, events, currentHead = null) {
     if (before === merged.size) return { ok: false, head: null };
   }
   const head = createHash('sha256').update([...merged].sort().join('|')).digest('hex').slice(0,40);
-  const latest = events.slice(events.indexOf(dispatch)+1).filter(e =>
-    e.type === 'upstream_review' && e.head === head).at(-1);
-  const needsChange = latest?.note?.startsWith('要改：');
-  const ok = latest?.note === '不用改' || Boolean(needsChange && latest.downstream && currentHead && latest.downstream !== currentHead);
-  return { ok, head, decided: Boolean(latest), needsChange };
+  const latest = events.slice(events.indexOf(dispatch) + 1).findLast(e =>
+    e.type === 'upstream_review' && e.head === head);
+  const needsChange = /^要改：\S/.test(latest?.note ?? '');
+  const evidence = events.slice(events.indexOf(latest) + 1).findLast(e =>
+    e.type === 'prereview' && e.pr === prNumber && e.head === currentHead);
+  // prereview 写入时已校验当前提交和全量 CI。普通预审使用轮数记录，独立验收使用 e2e 结论。
+  const note = evidence?.note?.trim() ?? '';
+  const verdict = evaluatePassNote(note);
+  const passed = /^[1-9]\d*\s*轮[，,]\s*修了\s*\d+\s*条(?:[，,]\s*留\s*\d+\s*条待核实)?[。.]?$/.test(note)
+    || (verdict.e2e && !verdict.failed);
+  const retested = needsChange && latest.pr === prNumber && /^[a-f0-9]{40}$/i.test(latest.downstream) &&
+    currentHead && latest.downstream !== currentHead && passed;
+  const ok = latest?.note === '不用改' || Boolean(retested);
+  const delivery = reviewDelivery(events, latest);
+  return { ok, head, delivery, decision: needsChange || ok ? latest : null, needsChange, versions: [...merged].sort() };
 }
 
 export function selectDepStatus(gh, depRef, openPrsFor, completed) {
@@ -388,7 +411,7 @@ export function selectDepStatus(gh, depRef, openPrsFor, completed) {
 export const STATES = ['done', 'in_progress', 'needs_owner', 'dispatchable', 'needs_ui_confirm', 'needs_decision', 'waiting', 'invalid'];
 
 /** 单个子 issue 的现状。state 只有八种，见 STATES。openPrsFor(repo) 返回那个仓「任务 issue」→ 开着的 PR。 */
-export function childStatus({ gh, ref, issue, login, openPrsFor }) {
+export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false, earlyAllowed = false }) {
   const base = { ref, title: issue.title, url: issue.html_url ?? null };
   const { repo, number } = parseIssueRef(ref);
   const prs = openPrsFor(repo)[ref] ?? [];
@@ -411,7 +434,8 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
     const notes = dependencyNotes(sectionText(sections, '依赖'), repo, deps.hard);
     if (notes.backports.length) base.backports = notes.backports;
     const hints = [];
-    if (deps.hard.length && !notes.backports.length && parseHeader(sections, repo).base_ref?.startsWith('release/')) {
+    if ((deps.hard.length || deps.after.length) && parseHeader(sections, repo).base_ref?.startsWith('release/')) base.release = true;
+    if (deps.hard.length && !notes.backports.length && base.release) {
       hints.push('发布分支有硬依赖，核对是否应加「回补：」标记或改为并行开发、上游先合');
     }
     if (notes.unexplained.length) hints.push(`${notes.unexplained.join('、')} 未在括号中说明等待原因`);
@@ -443,7 +467,9 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
   }
   // 只剩 PR、没有有效的派发记录（会话失联后撤回过，或别处开的 PR）：要人接手，不能当成有人在做。
   if (prs.length) {
+    const prior = selectChildEvents(comments, ref, login).findLast(e => e.type === 'dispatch');
     return {
+      ...(prior?.note === '预开工' ? { review_required: true } : {}),
       ...base, state: 'needs_owner', prs, session: null,
       reason: prs.length > 1 ? `有 ${prs.length} 个开着的 PR、没有执行会话：先关掉多余的 PR` : `PR #${prs[0].number} 开着，但没有在做的执行会话：核实实际负责人，确认没人就用 brief 接手这个 PR`,
     };
@@ -459,7 +485,8 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
       reason: uiConfirm.reason,
     };
   }
-  const blockers = deps.hard.map((d) => selectDepStatus(gh, d, openPrsFor, deps.completed)).filter((d) => !d.ok);
+  const required = serial ? [...deps.hard, ...deps.after] : deps.hard;
+  const blockers = required.map((d) => selectDepStatus(gh, d, openPrsFor, deps.completed)).filter((d) => !d.ok);
   if (blockers.length) {
     const dropped = blockers.filter((b) => b.reason === 'not_planned').map((b) => b.ref);
     return {
@@ -469,6 +496,9 @@ export function childStatus({ gh, ref, issue, login, openPrsFor }) {
     };
   }
   if (questions.length) return { ...base, state: 'needs_decision', questions, reason: '待定问题还没写「已定」，派出去会卡住' };
+  if (earlyAllowed && !serial && deps.after.some(d => !selectDepStatus(gh, d, openPrsFor, deps.completed).ok)) {
+    return { ...base, state: 'dispatchable', review_required: true, reason: '可并行开发，保持草稿等上游合入后复判' };
+  }
   return { ...base, state: 'dispatchable', reason: '依赖都已合入，可以开工' };
 }
 
@@ -485,7 +515,9 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     if (!openByRepo.has(key)) openByRepo.set(key, selectOpenTaskPrs(gh, repo));
     return openByRepo.get(key);
   };
-  const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor }));
+  const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
+  const serial = charter?.early_start && charter.conflict.same_file === 'serial';
+  const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor, serial, earlyAllowed: charter?.early_start }));
   if (children.length) {
     const rows = [];
     const protectedStates = new Set(['in_progress', 'needs_owner', 'done']);
@@ -516,7 +548,6 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
       }
     }
   }
-  const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
   const early = [];
   for (const item of items) {
     if (!charter?.early_start || item.state !== 'waiting' || /不做/.test(item.reason) || item.questions.length) continue;
@@ -534,6 +565,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     items,
     dispatchable: items.filter((i) => i.state === 'dispatchable').map((i) => i.ref),
     early_dispatchable: early,
+    early_allowed: charter?.early_start === true,
     wait_hints: items.flatMap(i => (i.wait_hints ?? []).map(reason => ({ ref: i.ref, reason }))),
     // 章程的并行上限：还能再派几个会话。没有章程是 null（不限）。brief 在名额用完时拒绝。
     max_parallel: charter?.max_parallel ?? null,
@@ -582,7 +614,7 @@ export function classify({ gh, repo, repoDir, itemRef, bodyFile, ...options }) {
 // brief
 
 /** 开工消息正文：执行会话只靠这条消息开工，要写全边界、做法和给 lead 发消息的格式。 */
-export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null }) {
+export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null, reviewRequired = false }) {
   return [
     `批准执行开工：${ref}「${title}」`,
     ...(url ? [url] : []),
@@ -596,7 +628,8 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(card ? ['', formatRepoCardForDispatch(card)] : []),
     ...(summary ? ['', summary] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
-    ...(early?.some(u => u.backport) ? ['', `预开工：基于上游草稿，从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
+    ...(reviewRequired ? ['', '预开工：可并行开发，PR 保持 Draft；上游全部合入前不发「待验收」。等主控复判通知，按结论同步目标分支、修改并复测。'] : []),
+    ...(early?.some(u => u.backport || u.waitOnly) ? ['', `预开工：基于上游草稿，从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。全部合入后等主控复判，按结论修改并复测再发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
       early ? ['', `预开工：上游还没合入，先基于上游草稿开发，上游变更后同步。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后等 Lead 复判通知，按结论修正并同步目标分支、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
     '',
     '用 git + gh。完整步骤读 `~/.claude/skills/approve-exec/references/owner-protocol.md`，要点：',
@@ -710,11 +743,13 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       (item.state === 'dispatchable' || (item.state === 'needs_owner' && item.prs.length === 1))) ||
       parent?.toLowerCase() !== rootRef.toLowerCase())) reject('视频段必须属于当前已登记总单且尚未派出');
   if (status && status.dispatch_budget === 0) reject(`${rootRef} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，现在已经有 ${status.max_parallel} 个在跑：等有会话收工再派 ${ref}`);
+  const candidate = status?.items.find(i => i.ref === ref);
+  if (!early && candidate?.state === 'waiting') reject(candidate.reason + '，预开工须用 --early');
   if (early) {
     if (!status.early_dispatchable.includes(ref)) reject(`${ref} 不在 early_dispatchable 里：--early 只用于章程允许预开工、且每个上游都符合预开工条件的子 issue`);
     const item = status.items.find((i) => i.ref === ref);
     upstreams = item.early_upstreams.map((up) => {
-      if (up.backport) return up;
+      if (up.backport || up.waitOnly) return up;
       const { ref: dep, pr } = up;
       const d = parseIssueRef(dep);
       let branch = null;
@@ -754,7 +789,7 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       title,
       message: execKind === '视频'
         ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。\n${AGY_RULE_HINT}`
-        : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams,
+        : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams, reviewRequired: candidate?.review_required,
         summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
       }),
       working_dir: repoDir,
@@ -843,12 +878,22 @@ export function claim({ gh, itemRef, session, title, earlyStart = false, route =
   if (current) reject(`${ref} 已派给会话 ${current.session}（${current.url ?? '子 issue 评论'}）：同一子 issue 只能有一个会话。确认那个会话已不在后，先 release 再派`);
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
   const target = parseIssueRef(ref);
-  let early = earlyStart || selectChildEvents(comments, ref, login).some(e => e.type === 'dispatch' && e.note === '预开工');
-  const parent = declaredParent(readIssue(gh, target.repo, target.number).body, target.repo);
+  let early = false;
+  const task = readIssue(gh, target.repo, target.number);
+  const parent = declaredParent(task.body, target.repo);
   if (parent) {
     const status = batchStatus({ gh, issueRef: parent });
     assertValidForDispatch(status, ref);
-    early ||= status.early_dispatchable.includes(ref);
+    const item = status.items.find(i => i.ref === ref);
+    if (item?.state === 'waiting' && !status.early_dispatchable.includes(ref)) reject(item.reason);
+    if (earlyStart && !status.early_allowed) reject('章程未允许预开工');
+    early = status.early_dispatchable.includes(ref) || item?.review_required === true;
+    // brief 与 claim 之间上游可能刚合入。显式 --early 仍需保留后续复判。
+    if (earlyStart && !early && item?.state === 'dispatchable') {
+      const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), target.repo, ref);
+      early = deps.hard.length + deps.after.length > 0;
+    }
+    if (earlyStart && !early) reject('不满足预开工条件，请重新核对上游');
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
   }
   const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now, note: early ? '预开工' : null });

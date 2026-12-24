@@ -656,7 +656,16 @@ export function reconcile(facts) {
     }
     if (child.deps?.review && !direct) {
       add(child.ref, 'wake_lead', 'lead', 'review:' + child.deps.review,
-        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + '，通知执行会话');
+        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + ' --note 不用改 或 --pr 下游号 --note 要改：具体内容。实际合入 ' +
+        (child.deps.versions ?? []).join('、'));
+      continue;
+    }
+    if (child.deps?.decision && !direct) {
+      const { head, note, id } = child.deps.decision;
+      const delivery = child.deps.deliveryId ?? id;
+      // 使用普通执行会话提醒，送不到时由对账程序回报主控。
+      add(child.ref, 'wake_owner', 'owner', `review:${head}:${delivery}`,
+        `上游复判（${head}）${note}。原执行会话收到后先运行 node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item ${child.ref} --head ${head} --note ${delivery}，再同步目标分支，按结论修改并复测。主控仅在确认未送达时将 upstream_ack 换成 upstream_retry。`);
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {

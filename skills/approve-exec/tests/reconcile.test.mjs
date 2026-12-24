@@ -1296,6 +1296,30 @@ test('#188 SC1：可派未派在最后一个依赖合入（无依赖取章程时
   assert.deepEqual(liveDue.map((d) => [d.ref, d.action, d.target]), [[ref(12), 'wake_lead', 'lead']]);
   assert.ok(liveDue[0].key.includes(mergedAt));
 
+  const serial = { ...CHARTER, conflict: { same_file: 'serial' } };
+  const rows = fixture[`api repos/${R}/issues/10/sub_issues?per_page=100`];
+  rows[1].body = '## 依赖\n#11 先合';
+  const serialFacts = readFacts({ gh, rootRef: ref(10), now: T('01:01'), online: { charter: serial } });
+  assert.equal(serialFacts.children.find(c => c.ref === ref(12)).deps.last_merged_at, mergedAt);
+  assert.deepEqual(reconcile(serialFacts).due, []);
+  for (const row of rows) fixture[`api repos/${R}/issues/${row.number}`] = row;
+  Object.assign(fixture[`api repos/${R}/pulls/5`], { merged: true, merge_commit_sha: H1 });
+  const events = fixture[commentsKey(R, 12)];
+  const record = e => events.push({ id: events.length + 2, user: { login: 'lead-account' }, created_at: T('01:00'),
+    body: `<!-- approve-exec:event v1 ${JSON.stringify({ ref: ref(12), ...e })} -->` });
+  record({ type: 'dispatch', session: 'owner', note: '预开工' });
+  const ownerFacts = () => readFacts({ gh, rootRef: ref(10), now: T('01:01'), online: { ownerOnly: true, charter: serial } });
+  const head = ownerFacts().children.find(c => c.ref === ref(12)).deps?.review;
+  assert.match(head, /^[a-f0-9]{40}$/);
+  record({ type: 'upstream_review', head, note: '不用改', id: 'decision' });
+  const notices = () => reconcile(ownerFacts()).due.filter(d => d.action === 'wake_owner');
+  assert.equal(notices().length, 1);
+  record({ type: 'upstream_retry', head, note: 'decision', id: 'retry' });
+  assert.match(notices()[0].key, /retry/);
+  record({ type: 'upstream_ack', head, note: 'retry' });
+  assert.deepEqual(notices(), []);
+  events.length = 0;
+
   fixture['api repos/' + R + '/issues/10/sub_issues?per_page=100'][1].body = '## 依赖\nPR #7 已合入';
   fixture['api repos/' + R + '/issues/7'] = { state: 'closed', pull_request: {} };
   fixture['api repos/' + R + '/pulls/7'] = { merged_at: mergedAt };
@@ -3768,4 +3792,24 @@ test('#566 SC11 上游合入提醒 Lead，补合后提醒键改变', () => {
   assert.equal(due()[0].key, first.key);
   c.deps.review = H2;
   assert.notEqual(due()[0].key, first.key);
+});
+
+test('#583 复判结论投给原执行会话，重试键稳定，补合换键', () => {
+  const c = child({ pr: pr(), events: [ev('dispatch', T('01:00'), { session: 'owner', note: '预开工' })],
+    deps: { decision: { head: H1, note: '要改：接口', id: 'first' } } });
+  const due = () => reconcile(facts([c], { charter: CHARTER })).due[0];
+  const first = due();
+  assert.equal(first.target, 'owner');
+  assert.match(first.reason, /要改：接口/);
+  assert.doesNotMatch(first.key, /\|note\|/);
+  assert.match(first.reason, /upstream_ack/);
+  assert.equal(due().key, first.key);
+  c.deps.deliveryId = 'retry1';
+  const retried = due();
+  assert.notEqual(retried.key, first.key);
+  assert.equal(retried.target, first.target);
+  assert.match(retried.reason, /retry1/);
+  assert.equal(due().key, retried.key);
+  c.deps.decision.head = H2;
+  assert.notEqual(due().key, first.key);
 });
