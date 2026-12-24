@@ -273,17 +273,19 @@ function makeFixture252(opts = {}) {
   return { fixture, payload, root, prRef };
 }
 
-function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', stateDir, extraArgs = [] } = {}) {
+function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', stateDir, localValues, extraArgs = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'handoff-252-'));
   try {
     const fixturePath = join(dir, 'gh.json');
+    const config = join(dir, 'routing.json');
+    writeFileSync(config, JSON.stringify(localValues ?? {}));
     const jsonPath = join(dir, 'handoff.json');
     writeFileSync(fixturePath, JSON.stringify(fixture));
     writeFileSync(jsonPath, JSON.stringify(payload));
     const res = spawnSync(
       process.execPath,
       [SCRIPT_PATH, 'post', '--root', root, '--round', String(round), '--json', jsonPath, '--gh-fixture', fixturePath, ...extraArgs],
-      { encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_STATE_DIR: stateDir ?? dir } },
+      { encoding: 'utf8', env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: config, APPROVE_EXEC_STATE_DIR: stateDir ?? dir } },
     );
     return { ...res, fixtureAfter: JSON.parse(readFileSync(fixturePath, 'utf8')) };
   } finally {
@@ -292,13 +294,17 @@ function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', state
 }
 
 test('#252 SC2：render-acceptance-handoff.mjs post 只读自检拦下各类缺项，全齐时照常发布', () => {
+  const leadAddress = 'c'.repeat(64) + '::independent';
+  const localValues = { session_ids: { independent_lead: leadAddress } };
   // 0) 全齐（lead 与 direct 两种模式）照常发布
   for (const mode of ['lead', 'direct']) {
     const { fixture, payload, root } = makeFixture252({ mode });
-    const res = runPostCli(fixture, payload, { root, round: 1 });
+    const res = runPostCli(fixture, payload, { root, round: 1, localValues });
     assert.equal(res.status, 0, `${mode}: ${res.stderr}`);
     const out = JSON.parse(res.stdout);
     assert.equal(out.ok, true);
+    assert.equal(out.target_session_id, mode === 'direct' ? leadAddress : BUILD_252);
+    assert.ok(!JSON.stringify(res.fixtureAfter).includes(leadAddress));
     assert.match(out.message, /^\[批准执行\] 交接验收 · 第 1 次 acme\/app#10\nhttps:\/\/github\.com\/acme\/app\/issues\/10(?:\/comments)?#issuecomment-\d+\n自动化删除清单：/);
   }
 

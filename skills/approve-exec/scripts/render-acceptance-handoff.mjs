@@ -795,7 +795,7 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   const topic = JSON.stringify([verifiedSupplementUrl, evidence]);
   let targetUrl;
   const { message } = toBuild({
-    kind: 'handoff', ref: root.ref, round, topic, stateDir, now: Date.parse(now),
+    mode: charter.mode ?? 'lead', kind: 'handoff', ref: root.ref, round, topic, stateDir, now: Date.parse(now),
     body() {
       let commentUrl = existing?.html_url;
       if (!existing) {

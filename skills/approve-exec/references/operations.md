@@ -80,3 +80,9 @@ lead 判通过时，把当前 head 有证据的子 issue SC 编号交给 `node s
 M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会话。任务名分别为「PR 推进 · 批准执行对账 · M3 MAX」和「PR 推进 · 批准执行对账 · M4 PRO」。定时任务配 轻量国产模型 `pi / deepseek/deepseek-flash:discount`（`providerId: "xd"`、`effort: "medium"`，不设 `modelGroup`），供 `sessions.dispatch` 继承、`workingDir` 为技能仓项目目录，供按需新建的修复员会话继承；命令用 `APPROVE_EXEC_SELF_DEVICE` 传入本机设备号，`APPROVE_EXEC_RECONCILE_DEVICES` 传入逗号分隔的对账设备号集合（不再设 `APPROVE_EXEC_FIXER_SESSION`，仅部署过渡期可选）；敲门模式只叫醒本机会话。批准执行的入口是 M4 PRO 上的 BUILD 伙伴；主控和执行会话只开在这两台（新建时显式传 `device`），两条任务合起来全覆盖。会话开在其他电脑上时提醒送不到，原因是 Cindy 定时脚本的 `sessions.dispatch` 只查本机数据库、不能跨机叫醒（见 Cindy 源码 `apps/desktop/src/main/scheduler-host/script-capability-broker.ts:499-572` 与 `apps/desktop/src/main/maker-ipc/register.ts:14517-14529`）。
 
 第 0 分钟叫醒目标在另一台电脑上时，未设 `APPROVE_EXEC_FIXER_SESSION` 时目标在对账集合的另一台电脑上记为 `OTHER_DEVICE`，不在 `APPROVE_EXEC_RECONCILE_DEVICES` 集合中时由集合里排序第一的设备记 `device_unreachable`（错误码 `UNRECONCILED_DEVICE`，同时计入本轮摘要计数与 `unreachable_targets`），其余对账设备仍记 `OTHER_DEVICE`；未设 `APPROVE_EXEC_RECONCILE_DEVICES` 时所有异机目标均记 `OTHER_DEVICE`。第 40 分钟上一层在另一台电脑上时，未设 `APPROVE_EXEC_FIXER_SESSION` 同样按需新建一次性静默修复员发送 `批准执行对账：上报 <上一层地址>` 转发（过渡期设了 `APPROVE_EXEC_FIXER_SESSION` 时，异机目标与异机上一层照旧交给该会话转发）。日志用 `deliver_to` 保留完整会话地址，用 `deliver_message` 保留原样正文。默认只记录到期动作，核对无误后切到敲门模式。建任务、切模式和停止的步骤见 README「对账任务」。没有章程的 run 不归它管。
+
+## 独立单的收件人
+
+独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
+
+批准执行对账检查主控和各总单 lead。队首等待满 15 分钟只唤醒一次静默会话，满 30 分钟上报 BUILD 一次。换队首后重新计时，不依赖视频对账。

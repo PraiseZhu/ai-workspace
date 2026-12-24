@@ -511,6 +511,7 @@ function checkStandalone(repo) {
   assert.deepEqual(report.prs.map(pr => pr.ref), [pr51Ref]);
   const rev = report.revision;
   const input = {
+    actor: 'independent_lead',
     revision: rev,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'ok' },
@@ -550,6 +551,9 @@ function checkStandalone(repo) {
   const due = { ...opts, now: Date.parse('2026-12-20') };
   assert.match(scan(scanClient, due)[0].message, /SC2.*用测试单重放一次交接/);
   assert.deepEqual(scan(scanClient, due), []);
+  assert.equal(apply(gh, standaloneRef, input, writer).skipped, true);
+  input.sc[1] = { id: 'SC2', result: '通过', evidence: '已核实首轮收件' };
+  assert.equal(apply(gh, standaloneRef, input, writer).state, 'closed');
 }
 
 test('#218 文档同步：build-accept 与 approve-exec 说明均覆盖「上线后核」「待上线后核」与当场归档 lead', () => {
