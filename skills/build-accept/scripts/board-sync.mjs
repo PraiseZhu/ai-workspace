@@ -24,7 +24,7 @@ import { createInterface } from 'node:readline';
 import { selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { AppTokenError, INSTALLATION_OWNERS, getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghAppEnv, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs';
+import { ghAppEnv, personalGhEnv, readIssueComments } from '../../approve-exec/scripts/lib/github.mjs';
 import { DEFAULT_BUILD_SESSION_ID, dispatchViaProtocol } from './deploy-drift.mjs';
 import {
   ACCEPTANCE_BY_VERDICT,
@@ -224,6 +224,14 @@ export function createTriageClient({
 }
 
 import { videoHeader } from '../../approve-exec/scripts/lib/exec-kind.mjs';
+// 不接受调用方传入的作者、标签、正文或授权。非本人开单须由本人在最后编辑后明确点名。
+export function approvedSource(item, ref, comments, owner = OWNER) {
+  const edited = Date.parse(item.lastEditedAt ?? item.createdAt);
+  const decision = comments.filter(c => c.user?.login?.toLowerCase() === owner.toLowerCase()
+    && [`批准执行 ${ref}`, `撤回批准执行 ${ref}`].includes(c.body)).at(-1);
+  return decision?.body === `批准执行 ${ref}` && Date.parse(decision.created_at) > edited;
+}
+
 export function mapProjectItemNode(n) {
   const issue = n.content;
   if (!issue?.url) return null;
@@ -235,6 +243,8 @@ export function mapProjectItemNode(n) {
     state: issue.state ?? null,
     createdAt: issue.createdAt ?? null,
     updatedAt: issue.updatedAt ?? null,
+    lastEditedAt: issue.lastEditedAt ?? null,
+    parent: issue.parent?.url ?? null,
     author: issue.author?.login ?? null,
     assignees: (issue.assignees?.nodes ?? []).map((u) => u?.login).filter(Boolean),
     labels: (issue.labels?.nodes ?? []).map((l) => l?.name).filter(Boolean),
@@ -276,7 +286,7 @@ function readBoardItems(boardClient, projectId) {
   do {
     const page = boardClient.graphql(
       `query($id:ID!,$after:String){node(id:$id){... on ProjectV2{items(first:100,after:$after){pageInfo{hasNextPage endCursor}
-        nodes{id content{... on Issue{url title body state createdAt updatedAt author{login} assignees(first:20){nodes{login}} labels(first:30){nodes{name}}}} ${ITEM_FIELDS_FRAGMENT}}}}}}`,
+        nodes{id content{... on Issue{url title body state createdAt updatedAt lastEditedAt parent{url} author{login} assignees(first:20){nodes{login}} labels(first:30){nodes{name}}}} ${ITEM_FIELDS_FRAGMENT}}}}}}`,
       { id: projectId, ...(cursor ? { after: cursor } : {}) },
     ).node.items;
     for (const n of page.nodes) {
@@ -1491,6 +1501,20 @@ export function syncBoard({
   const archivedUrls = new Set();
   for (const [url, it] of items) {
     if (keep.has(url) || preserveOnBoard.has(url)) continue;
+    // 按看板上的真实作者和最后编辑时间复核本人点名，查询失败保留原条目。
+    if (it.state === 'OPEN' && it.author && it.author.toLowerCase() !== owner.toLowerCase()) {
+      const {owner: org, repo, num} = parseIssueUrl(url);
+      if (isInstalledOwner(org)) {
+        try {
+          const read = args => resolvedTriageClient.ghJson(args, {owner:org});
+          const comments = readIssueComments(read, org + '/' + repo, num);
+          if (approvedSource(it, org + '/' + repo + '#' + num, comments, owner)) continue;
+        } catch (error) {
+          log.errors.push(shortIssueUrl(url) + ' 交接来源核实失败：' + error.message);
+          continue;
+        }
+      }
+    }
     try {
       if (!dryRun) resolvedBoardClient.gh(['project', 'item-archive', String(projectNumber), '--owner', owner, '--id', it.itemId]);
       log.archived.push(shortIssueUrl(url));

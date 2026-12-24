@@ -493,6 +493,7 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
   try {
     let repoName = 'ai-workspace';
     let visibility;
+    let boardAuthor = "PraiseZhu";
     const fakeBoardClient = {
       graphql: (query) => {
         if (query.includes('projectV2')) {
@@ -518,7 +519,7 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
                     state: 'OPEN',
                     createdAt: '2026-12-10T01:00:00Z',
                     updatedAt: '2026-12-11T01:00:00Z',
-                    author: { login: 'PraiseZhu' },
+                    author: { login: boardAuthor },
                     assignees: { nodes: [] },
                     labels: { nodes: [] },
                   },
@@ -597,6 +598,14 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     root.created_at = '2030-01-01T00:00:00Z';
     root.body += '\n## 真实环境\n不涉及：仅离线测试';
     assert.equal(dispatch().toDispatch.length, 1);
+    boardAuthor = 'other';
+    const comments = ghFixtures['api repos/PraiseZhu/ai-workspace/issues/601/comments?per_page=100&page=1'];
+    assert.equal(dispatch().toDispatch.length, 0);
+    comments.push({id:17, user:{login:'PraiseZhu'}, created_at:'2026-12-12T01:00:00Z',
+      body:'批准执行 PraiseZhu/ai-workspace#601'});
+    assert.equal(dispatch().toDispatch.length, 1);
+    comments.pop();
+    boardAuthor = 'PraiseZhu';
     const clean = root.body;
     const valid = '\n## 授权单\n{"entries":[]}';
     for (const bad of ['\n## 授权单\n{', valid + valid, '\n## 授权单\n{"entries":[],"admin":"yes"}']) {

@@ -498,6 +498,8 @@ def board_handoff(ref, receipt=None, runner=subprocess.run):
     record = json.loads(result.stdout)
     if record.get("ref") != ref or not record.get("status"):
         raise DispatchRunError("根单交接回执无效")
+    if receipt and record["status"] not in (receipt, "delivered"):
+        raise DispatchRunError("根单交接状态写回不符")
     return record
 
 
@@ -610,6 +612,8 @@ def run_once(
                         message = claim["message"]
                     elif claim["status"] != "send":
                         continue
+                    elif claim.get("message") and key not in pending:
+                        message = claim["message"]
                 except Exception as exc:
                     failed.append({"ref": ref, "error": str(exc)})
                     continue
@@ -617,16 +621,20 @@ def run_once(
             save_pending()
             try:
                 rc, destination = send(item, message)
+                if not isinstance(rc, dict) or not (rc.get("ok") is True or (
+                        "ok" not in rc and rc.get("target_session_id") == destination
+                        and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
+                    if message.startswith("请接管") and rc == {}:
+                        pending[key] = time.time()
+                        save_pending()
+                    raise DispatchRunError("投递未确认，待对账")
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
-                continue
-            if not isinstance(rc, dict) or not (rc.get("ok") is True or (
-                    "ok" not in rc and rc.get("target_session_id") == destination
-                    and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
-                if message.startswith("请接管") and rc == {}:
-                    pending[key] = time.time()
-                    save_pending()
-                failed.append({"ref": ref, "error": "投递未确认，待对账"})
+                if shared:
+                    try:
+                        board_handoff(ref, "unknown", runner)
+                    except Exception as write_error:
+                        failed.append({"ref": ref, "error": str(write_error)})
                 continue
             if shared:
                 try:

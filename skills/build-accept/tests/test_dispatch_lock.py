@@ -234,10 +234,12 @@ class TakeoverTest(unittest.TestCase):
         item = {"ref": ref, "message": "首次派发", "boardHandoff": True}
         mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
         calls = []
+        commands = []
         replies = iter([{"status": "pending"}, {"status": "reconcile", "message": "仅对账"},
                         {"status": "delivered"}])
 
         def runner(cmd, **kwargs):
+            commands.append(cmd[2:])
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": ref, **next(replies)}))
 
         class Client:
@@ -249,6 +251,34 @@ class TakeoverTest(unittest.TestCase):
             for _ in range(2):
                 mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp), runner=runner)
         self.assertEqual(calls, ["仅对账"])
+        self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--scheduled"],
+                                    [ref, "--receipt", "delivered"]])
+
+    def test_unknown_after_scheduled_send_is_shared(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        ref = "example/project#1"
+        item = {"ref": ref, "message": "首次派发", "boardHandoff": True}
+        mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
+
+        class Client:
+            def call(self, name, payload):
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+        for outcome in [TimeoutError(), {}, {"ok": False}]:
+            commands = []
+
+            def runner(cmd, **kwargs):
+                commands.append(cmd[2:])
+                status = "send" if cmd[-1] == "--scheduled" else "unknown"
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": ref, "status": status}))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                result = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp), runner=runner)
+            self.assertEqual(result["dispatched"], [])
+            self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--receipt", "unknown"]])
 
     def test_unknown_receipt_only_reconciles_once(self):
         mod = load_module()
