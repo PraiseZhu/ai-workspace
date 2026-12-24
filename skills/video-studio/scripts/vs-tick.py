@@ -853,7 +853,7 @@ def inbox_step(directory, data, now):
             if item["status"] != "pending":
                 raise TickError("动作已处理")
             receipt = data.get("receipt", {})
-            if item["op"] == "forward":
+            if item["op"] in ("forward", "return"):
                 target = split_address(item["target"])[1]
                 # DuplexClient 已核对外层成功标记，内层可以只有目标地址。
                 ok = valid_delivery(receipt, target)
@@ -898,7 +898,13 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     and now - item.get("alertAt", -300) >= 300):
                 item["alertAt"] = now
                 item["alertRound"] = item.get("alertRound", 0) + 1
-                actions.append({"op": "incident", "key": key, "kind": "undelivered" if item["status"] == "failed" and item["op"] == "forward" else item["op"],
+                if item["status"] == "failed" and item["op"] == "forward":
+                    kind = "undelivered"
+                elif item["status"] == "failed" and item["op"] == "return":
+                    kind = "return_failed"
+                else:
+                    kind = item["op"]
+                actions.append({"op": "incident", "key": key, "kind": kind,
                                 "ref": item.get("ref", "inbox"), "round": item["alertRound"],
                                 "message": item.get("alertMessage")})
 
@@ -918,6 +924,11 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     if status != "failed" and not (status == "prepared" and expired):
                         blocked.append(key)
                         return
+                elif previous["op"] == "return":
+                    # 同一条退回消息只退一次：未确认、失败或处理中均不重退，原消息留原处。
+                    if not (status == "prepared" and expired):
+                        blocked.append(key)
+                        return
                 elif not expired or previous.get("alerted"):
                     blocked.append(key)
                     return
@@ -927,7 +938,7 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     return
                 attempt = previous.get("attempt", 1) + 1
             entry = {**action, "attempt": attempt}
-            status = "prepared" if action["op"] == "forward" else "pending"
+            status = "prepared" if action["op"] in ("forward", "return") else "pending"
             claims[key] = {**entry, "status": status, "start": now}
             actions.append({**entry, "key": key})
 
@@ -937,6 +948,10 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
             op = item["op"]
             if op == "forward":
                 if item["status"] == "unknown" or (item["status"] == "pending" and now - item["start"] >= 300):
+                    alert(key, item)
+                continue
+            if op == "return":
+                if item["status"] in ("unknown", "failed") or (item["status"] == "pending" and now - item["start"] >= 300):
                     alert(key, item)
                 continue
             if op not in ("notify", "move"):
@@ -970,6 +985,23 @@ console.log(JSON.stringify({...(computed ?? plan(queue, at, films)), leads: film
                     blocked.append(key)
                     continue
                 action.update(target=target, sender=row["sender"], at=row["at"], ref=row["ref"])
+            if action["op"] == "return":
+                ref = row.get("ref")
+                sender = row.get("sender")
+                sender_bare = split_address(sender)[1] if sender else None
+                target = leads.get(ref) if ref else None
+                if target and sender_bare and split_address(target)[1] != sender_bare:
+                    target = None
+                if not target and sender_bare:
+                    matched = [(r, lid) for r, lid in leads.items() if split_address(lid)[1] == sender_bare]
+                    if len(matched) == 1:
+                        ref, target = matched[0]
+                if (not target or not sender_bare
+                        or split_address(target)[1] != sender_bare
+                        or split_address(target)[1] == split_address(data["build"])[1]):
+                    blocked.append(key)
+                    continue
+                action.update(target=target, sender=sender, at=row["at"], ref=ref)
             if action["op"] == "move":
                 if not row.get("sender"):
                     blocked.append(key)
@@ -1022,9 +1054,51 @@ def forward_inbox(client, action, text, directory, device, build):
     return result
 
 
+RETURN_LEAD_GUIDE = """请按主控收口办法自己定，并仅撤回你发给 BUILD 的这条排队副本：
+1. 主控与旁读不一致时，先放大重核一次；
+2. 仍不一致，另请一位没看过该图的验片员（走 video-qc-b 路由；复看者须与制作不同型号且不同运行框架，只有一个可用型号时用全新会话并在裁定里写明；禁止制作会话参与或让复看者看到前两份结论），只问看得见的事实（如哪件东西在前、边缘是否断开），不问结论；
+3. 按事实定：事实支持旁读的，主控不能推翻；不用「三份取两份一致」；
+4. 仍说不清的按正常大小看，看不出问题的记观察，看得出的改图；结论写进裁定文件，不报 BUILD；
+5. 仅当明确写明「复看后仍说不清，且影响范围或名额」时再报 BUILD。"""
+
+
+def return_inbox(client, action, text, directory, device, build):
+    """主控发给 BUILD 的单镜画面判断直接退回主控，附收口办法，原文不写盘。"""
+    host, target = split_address(action["target"])
+    _, sender = split_address(action.get("sender") or "")
+    local = {None, "local", device}
+    receipt = {}
+    undelivered = False
+    if (not device or host not in local or not target
+            or (sender and target != sender)
+            or target == split_address(build)[1]):
+        undelivered = True
+    else:
+        first_line = text.split("\n", 1)[0] if isinstance(text, str) else ""
+        if "演练，不用判读" in first_line:
+            header = f"演练，不用判读，原消息 {action['id']} 已退回主控（单镜画面判断不由 BUILD 看图或判读，演练禁止操作片子）"
+        else:
+            header = f"退回主控，原消息 {action['id']}（单镜画面判断不由 BUILD 看图或判读）"
+        message = f"{header}\n{RETURN_LEAD_GUIDE}"
+        try:
+            receipt = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+            if not isinstance(receipt, dict):
+                receipt = {}
+        except RpcError as error:
+            undelivered = error.code in UNDELIVERABLE
+    return inbox_step(directory, {"ack": action["key"], "receipt": receipt,
+                                  "attempt": action.get("attempt", 1),
+                                  "undelivered": undelivered}, time.time())
+
+
 def send_inbox_incident(client, action, build, env, directory):
     generator = SKILL_ROOT.parent / "approve-exec" / "scripts" / "to-build.mjs"
-    reason = "转发结果未知，已保留原消息，请核实收件，不重发" if action["kind"] == "forward" else "连续三次未完成，请核实"
+    reasons = {
+        "forward": "转发结果未知，已保留原消息，请核实收件，不重发",
+        "return": "退回主控结果未知，已保留原消息，请核实收件，不重退",
+        "return_failed": "退回主控投递失败，已保留原消息，请核实主控状态，不重退",
+    }
+    reason = reasons.get(action["kind"], "连续三次未完成，请核实")
     message = action.get("message")
     if not message:
         result = subprocess.run(["node", str(generator), "--mode", "video", "--kind", "video-incident",
@@ -1053,30 +1127,38 @@ def send_inbox_incident(client, action, build, env, directory):
 
 def dispatch_inbox_actions(client, plan, bodies, directory, env, build):
     forwarded = False
+    returned = False
     remaining = []
     for action in sorted(plan["actions"], key=lambda a: a["op"] == "incident"):
         try:
             if action["op"] == "incident":
                 send_inbox_incident(client, action, build, env, directory)
                 continue
-            if action["op"] != "forward":
+            if action["op"] not in ("forward", "return"):
                 remaining.append(action)
                 continue
             if not inbox_step(directory, {"begin": action}, time.time()):
                 continue
-            outcome = forward_inbox(client, action, bodies.get(action["id"]), directory,
-                                    env.get("VIDEO_STUDIO_SELF_DEVICE"), build)
+            if action["op"] == "forward":
+                outcome = forward_inbox(client, action, bodies.get(action["id"]), directory,
+                                        env.get("VIDEO_STUDIO_SELF_DEVICE"), build)
+            else:
+                outcome = return_inbox(client, action, bodies.get(action["id"]), directory,
+                                       env.get("VIDEO_STUDIO_SELF_DEVICE"), build)
             if not outcome["confirmed"]:
                 plan["blocked"].append(action["key"])
                 continue
-            forwarded = True
+            if action["op"] == "forward":
+                forwarded = True
+            else:
+                returned = True
             if outcome.get("notify"):
                 remaining.append(outcome["notify"])
         except Exception as error:
             plan["blocked"].append(action["key"])
             print(f"收件动作 {action['op']} 失败：{type(error).__name__}", file=sys.stderr)
     plan["actions"] = remaining
-    return forwarded
+    return "forwarded" if forwarded else ("returned" if returned else None)
 
 
 def _error_detail(exc):
@@ -1154,9 +1236,9 @@ def inspect_inbox(client, directory, build, env, now):
     for item in warnings:
         append_log(directory / "due-log.jsonl", {"at": now, "outcome": "收件条字段异常", "detail": item})
         print(f"收件检查告警：{item}", file=sys.stderr)
-    forwarded = dispatch_inbox_actions(client, plan, bodies, directory, env, build)
+    outcome = dispatch_inbox_actions(client, plan, bodies, directory, env, build)
     if not plan["actions"]:
-        return "blocked" if plan["blocked"] else ("forwarded" if forwarded else "idle")
+        return "blocked" if plan["blocked"] else (outcome or "idle")
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--inbox", str(directory.resolve())])
     generator = shlex.quote(str(SKILL_ROOT.parent / "approve-exec" / "scripts" / "to-build.mjs"))
     register = shlex.join(["env", "VIDEO_STUDIO_STATE_DIR=" + str(directory.resolve()), "node", str(script), "--register"])

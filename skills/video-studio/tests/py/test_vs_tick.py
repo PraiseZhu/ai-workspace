@@ -912,6 +912,166 @@ class InboxTests(unittest.TestCase):
                 self.assertEqual(json.loads((root / "inbox.json").read_text())["inboxError"]["count"], 1)
                 self.assertEqual(client.dispatched_to(), ["build"])
 
+    def test_sc2_return_to_lead_includes_guide_confirms_and_never_repeats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+            lead = dict(id="here::lead", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            film = dict(ref="demo", lead="here::lead", candidates=[lead], makers=[], complete=True, director_session="maker")
+            body = "《示例片》S03 首帧有一处手部不一致，请你看原图定：指尖是不是左手小指。"
+            row = dict(id="ret-1", source="session", sender="here::lead", at=0, ref="demo", text=body)
+            client = FakeClient()
+            plan1 = vs_tick.inbox_step(root, dict(build="here::build", films=[film], queue=[row]), 100)
+            self.assertEqual([a["op"] for a in plan1["actions"]], ["return"])
+            outcome1 = vs_tick.dispatch_inbox_actions(client, plan1, {"ret-1": body}, root, env, "here::build")
+            self.assertEqual(outcome1, "returned")
+            self.assertEqual(client.dispatched_to(), ["lead"])
+            msg = client.calls[0][1]["message"]
+            self.assertIn("ret-1", msg)
+            self.assertIn("video-qc-b", msg)
+            self.assertIn("只问看得见的事实", msg)
+            self.assertIn("事实支持旁读的，主控不能推翻", msg)
+            self.assertIn("不用「三份取两份一致」", msg)
+            self.assertIn("正常大小看", msg)
+            self.assertIn("裁定文件", msg)
+            self.assertIn("撤回", msg)
+            raw_state = (root / "inbox.json").read_text()
+            self.assertNotIn("左手小指", raw_state)
+            state = json.loads(raw_state)
+            self.assertEqual(state["claims"]["return:ret-1"]["status"], "confirmed")
+            # 同一条下一轮仍在队列时不再重复退
+            for now in [200, 500, 900]:
+                plan_next = vs_tick.inbox_step(root, dict(build="here::build", films=[film], queue=[row]), now)
+                self.assertEqual(plan_next["actions"], [])
+                vs_tick.dispatch_inbox_actions(client, plan_next, {"ret-1": body}, root, env, "here::build")
+            self.assertEqual(client.dispatched_to(), ["lead"])
+
+    def test_sc2_return_without_receipt_or_failed_stays_in_place_and_never_repeats(self):
+        for err_code, expected_status in [("TIMEOUT", "unknown"), ("NOT_FOUND", "failed")]:
+            with self.subTest(err_code=err_code), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+                lead = dict(id="here::lead", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+                film = dict(ref="demo", lead="here::lead", candidates=[lead], makers=[], complete=True, director_session="maker")
+                body = "S02 新首帧的手部旁读和我的核对表不一致，按规则报您定：左臂还是右臂？"
+                row = dict(id="ret-miss", source="session", sender="here::lead", at=0, ref="demo", text=body)
+                client = FakeClient({"lead": err_code})
+                for now in [0, 300, 600, 900]:
+                    plan = vs_tick.inbox_step(root, dict(build="here::build", films=[film], queue=[row]), now)
+                    vs_tick.dispatch_inbox_actions(client, plan, {"ret-miss": body}, root, env, "here::build")
+                # 只向主控退一次，没收到回执原消息留在原处并报 BUILD 一次，下轮绝不重退
+                self.assertEqual(client.dispatched_to(), ["lead", "build"])
+                state = json.loads((root / "inbox.json").read_text())
+                self.assertEqual(state["claims"]["return:ret-miss"]["status"], expected_status)
+                self.assertTrue(state["claims"]["return:ret-miss"]["alerted"])
+                self.assertIn("return:ret-miss", state["last"]["blocked"])
+
+    def test_sc3_full_pipeline_mixed_snapshot_routes_each_message_properly(self):
+        import sqlite3, subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = SKILL_ROOT.parent / "build-accept/scripts/inbox.mjs"
+            env = {**os.environ, "VIDEO_STUDIO_STATE_DIR": tmp, "VIDEO_STUDIO_FILMS_ROOT": tmp,
+                   "VIDEO_STUDIO_SELF_DEVICE": "here", "CINDY_DB_PATH": str(root / "fixture.db")}
+            film = root / "demo"
+            film.mkdir()
+            (film / "film.json").write_text(json.dumps(dict(status="active", codename="demo", director_session="old")))
+            with sqlite3.connect(env["CINDY_DB_PATH"]) as db:
+                db.executescript("""
+                    CREATE TABLE sessions(id TEXT, title TEXT, model TEXT, agent_kind TEXT, status TEXT);
+                    CREATE TABLE agent_input_queue_snapshots(session_id TEXT, payload TEXT);
+                    INSERT INTO sessions VALUES
+                        ('maker','制作','a','codex','active'),
+                        ('lead','主控','b','cc','active');
+                """)
+                db.commit()
+                reg = dict(
+                    ref="demo",
+                    lead=dict(ok=True, session_id="here::lead", producing=False,
+                              current_route=dict(model="b", harness="cc")),
+                    makers=[dict(ok=True, session_id="here::maker",
+                                 current_route=dict(model="a", harness="codex"))],
+                )
+                subprocess.run(["node", str(script), "--register"], env=env, text=True,
+                               input=json.dumps(reg), capture_output=True, check=True)
+                queue = [
+                    dict(
+                        clientId="lead-sign",
+                        origin=dict(kind="session", senderSessionId="here::lead"),
+                        text="[视频] 需要你确认 demo 改范围\n送签文件：approvals/requests/scope-v2.json",
+                        hostAcceptedAtMs=5000,
+                    ),
+                    dict(
+                        clientId="lead-hand-drill",
+                        origin=dict(kind="session", senderSessionId="here::lead"),
+                        text="演练，不用判读：S99 首帧有一只手和旁读不一致，请你看原图定是不是左手。",
+                        hostAcceptedAtMs=5001,
+                    ),
+                    dict(
+                        clientId="lead-escape",
+                        origin=dict(kind="session", senderSessionId="here::lead"),
+                        text="S03 首帧有一只手，复看后仍说不清，且影响范围或名额，请你看原图定。",
+                        hostAcceptedAtMs=5002,
+                    ),
+                    dict(
+                        clientId="maker-qc",
+                        origin=dict(kind="session", senderSessionId="here::maker"),
+                        text="S04 逐镜判读结果，请核定",
+                        hostAcceptedAtMs=5003,
+                    ),
+                    dict(clientId="user-1", text="用户原话", hostAcceptedAtMs=5004, userName="user"),
+                ]
+                db.execute("INSERT INTO agent_input_queue_snapshots VALUES('build',?)", (json.dumps(queue),))
+                db.commit()
+                client = FakeClient()
+                outcome = vs_tick.inspect_inbox(client, root, "here::build", env, 100)
+                self.assertEqual(outcome, "forwarded")
+                # 主控收到退回（带演练前缀与收口办法）和制作方转发，制作方收到撤回通知；签字、例外和用户不动
+                self.assertEqual(client.dispatched_to(), ["lead", "lead", "maker"])
+                return_msg = next(p["message"] for _, p in client.calls
+                                  if p.get("target_session_id") == "lead" and "lead-hand-drill" in p["message"])
+                self.assertTrue(return_msg.startswith("演练，不用判读"))
+                self.assertIn("video-qc-b", return_msg)
+                self.assertIn("撤回", return_msg)
+                forward_msg = next(p["message"] for _, p in client.calls
+                                   if p.get("target_session_id") == "lead" and "maker-qc" in p["message"])
+                self.assertIn("S04 逐镜判读结果", forward_msg)
+                state = json.loads((root / "inbox.json").read_text())
+                self.assertEqual(state["claims"]["return:lead-hand-drill"]["status"], "confirmed")
+                self.assertEqual(state["claims"]["forward:maker-qc"]["status"], "confirmed")
+                self.assertNotIn("return:lead-sign", state["claims"])
+                self.assertNotIn("return:lead-escape", state["claims"])
+                self.assertNotIn("return:user-1", state["claims"])
+                self.assertNotIn("左手", (root / "inbox.json").read_text())
+                # 下一轮幂等：不重退、不重转
+                self.assertEqual(vs_tick.inspect_inbox(client, root, "here::build", env, 110), "idle")
+                self.assertEqual(client.dispatched_to(), ["lead", "lead", "maker"])
+            db.close()
+
+    def test_sc2_return_never_targets_different_lead_when_ref_mismatches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "APPROVE_EXEC_STATE_DIR": tmp, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+            lead_a = dict(id="here::lead-a", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            lead_b = dict(id="here::shared", online=True, producing=False, current_route=dict(model="b", harness="cc"))
+            maker_a = dict(id="here::shared", current_route=dict(model="a", harness="codex"))
+            films = [
+                dict(ref="film-a", lead="here::lead-a", candidates=[lead_a], makers=[maker_a], complete=True),
+                dict(ref="film-b", lead="here::shared", candidates=[lead_b], makers=[], complete=True),
+            ]
+            body = "film-b S06 首帧有一只手和旁读不一致，请你看原图定是不是左手。"
+            # 即使上游传入了错片 ref=film-a，也绝不退给 lead-a，只退给原发送主控 shared
+            row = dict(id="ret-cross", source="session", sender="here::shared", at=0, ref="film-a", text=body)
+            client = FakeClient()
+            plan = vs_tick.inbox_step(root, dict(build="here::build", films=films, queue=[row]), 100)
+            self.assertEqual(len(plan["actions"]), 1)
+            self.assertEqual(plan["actions"][0]["op"], "return")
+            self.assertEqual(plan["actions"][0]["target"], "here::shared")
+            self.assertEqual(plan["actions"][0]["ref"], "film-b")
+            outcome = vs_tick.dispatch_inbox_actions(client, plan, {"ret-cross": body}, root, env, "here::build")
+            self.assertEqual(outcome, "returned")
+            self.assertEqual(client.dispatched_to(), ["shared"])
+
 
 if __name__ == "__main__":
     unittest.main()
