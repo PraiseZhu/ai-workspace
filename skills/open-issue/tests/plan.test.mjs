@@ -1,0 +1,59 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {writeFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {create,render,check} from '../scripts/plan.mjs';
+import {batchStatus} from '../../approve-exec/scripts/batch.mjs';
+import {REPO,ghFrom,parentFixture} from '../../approve-exec/tests/fixtures/issues/build.mjs';
+
+const common={repo:REPO,goal:'读取价格',reason:'展示金额',exclude:'不改库存',sc:['读取价格正确。验证：unit（测试点：price）']};
+const plan={...common,key:'demo',title:'价格',priority:'P2（依据：改进）',hold:true,
+  tasks:['a','b','c'].map(id=>({...common,id,title:id,base:'main',files:{[id+'.js']:'计算'},danger:'不能丢失精度',env:'不涉及：本地计算'}))};
+plan.tasks[1].uses=[{from:'a',name:'price',input:'编号',output:'金额'}];
+
+test('建单中断，重跑挂接且不重复，检查实际正文和开工状态',()=>{
+  const issues=[],linked=[];
+  const request=(path,data,method)=>{
+    if (!data) return path.includes('sub_issues') ? linked : [...issues];
+    if (method==='PATCH') return Object.assign(issues[0],data);
+    if (data.sub_issue_id) return linked.push(issues.find(x=>x.id===data.sub_issue_id));
+    const item={repository_url:'https://api.github.com/repos/'+REPO,...data,number:10+issues.length,id:100+issues.length,state:'open',created_at:'2030-01-01T00:00:00Z'};
+    issues.push(item);
+    if(issues.length===2) throw Error('中断');
+    return item;
+  };
+  const status=issueRef=>{
+    const f=parentFixture();
+    for(const issue of issues) f['api repos/'+REPO+'/issues/'+issue.number]=issue;
+    f['api repos/'+REPO+'/issues/10/sub_issues?per_page=100']=linked;
+    return batchStatus({gh:ghFrom(f),issueRef});
+  };
+  assert.deepEqual(create(plan,{request}),render(plan));
+  assert.equal(issues.length,0);
+  const run=()=>create(plan,{apply:true,request,status});
+  assert.throws(run,/中断/);
+  assert.deepEqual(run().dispatchable,[REPO+'#11',REPO+'#12']);
+  assert.equal(run().items[2].state,'waiting');
+  assert.equal(issues.length,4);
+  assert.equal(linked.length,3);
+  assert.match(issues[3].body,/#11 的草稿开工/);
+  const root=fileURLToPath(new URL('../../../',import.meta.url));
+  mkdirSync(root+'_tmp',{recursive:true});
+  const dir=mkdtempSync(root+'_tmp/plan-');
+  try {
+    for(const issue of linked) {
+      writeFileSync(dir+'/body',issue.body);
+      execFileSync('bash',[root+'scripts/gates/check-pr-issue.sh',REPO+'#'+issue.number,'--file',dir+'/body']);
+    }
+  } finally {rmSync(dir,{recursive:true});}
+});
+test('一次列出缺项、接口、环和撞车',()=>{
+  const p=structuredClone(plan);
+  p.tasks[0].after=['b'];
+  p.tasks[1].uses[0].name='';
+  p.tasks[2].files=p.tasks[0].files;
+  p.title='';
+  const msg=check(p).errors.join('\n');
+  for(const re of [/title/,/接口/,/成环/,/a.js/]) assert.match(msg,re);
+});

@@ -1,0 +1,62 @@
+import { dependencyNotes, parseDeps, parseHeader, sectionText, splitSections, toScope } from './issue.mjs';
+import { matchScopeGlob } from './pr-checks.mjs';
+
+export const SPLIT_FROM = Date.parse('2026-12-26T00:00:00+08:00');
+
+export function splitRow(ref, repo, body) {
+  const sections = splitSections(body);
+  const text = sectionText(sections, '依赖');
+  const deps = parseDeps(text, repo, ref);
+  const notes = dependencyNotes(text, repo, deps.hard);
+  const problems = notes.unexplained.map(up => '请写「等 ' + up + ' 合入（说明等待原因）」');
+  for (const m of text.matchAll(/基于\s*([^。；\n（）()]+?)的草稿开工[ \t]*(?:[（(]([^）)\n]*)[）)])?/g)) {
+    const reason = m[2] ?? '';
+    if (!/`[^`\s]+`/.test(reason) || !/(输入|接收|传入|收|入参)\s*[:：]?[^，、\s]+.*(输出|返回|给|出参)\s*[:：]?[^，、\s]+/.test(reason))
+      problems.push('请写「基于 ' + m[1].trim() + ' 的草稿开工（`接口名` 接收参数，返回结果）」');
+  }
+  return { ref, repo, base: parseHeader(sections, repo).base_ref ?? 'main',
+    files: toScope(sectionText(sections, '范围'), ref), problems, ...deps };
+}
+
+export function ancestors(rows, hardOnly = false) {
+  const index = new Map(rows.map(row => [row.ref.toLowerCase(), row]));
+  return new Map(rows.map(row => {
+    const seen = new Set();
+    function visit(node) {
+      for (const dep of hardOnly ? node.hard : [...node.hard, ...node.after]) {
+        const up = index.get(dep.toLowerCase());
+        if (!up || seen.has(up.ref)) continue;
+        seen.add(up.ref);
+        visit(up);
+      }
+    }
+    visit(row);
+    return [row.ref, seen];
+  }));
+}
+
+export function checkSplit(rows) {
+  const findings = [];
+  const reach = ancestors(rows);
+  const before = (a,b) => reach.get(b.ref).has(a.ref);
+  const glob = path => /[*?[]/.test(path);
+  for (const [i,a] of rows.entries()) {
+    for (const reason of a.problems ?? []) findings.push({ refs: [a.ref], reason: a.ref + ' ' + reason });
+    if (before(a,a)) {
+      const loop = rows.filter(b => before(a,b) && before(b,a));
+      findings.push({ refs: [a.ref], reason: loop.map(x => x.ref).join('、') + ' 依赖成环，请删除反向依赖或合成一张' });
+    }
+    for (const b of rows.slice(i+1)) {
+      if (a.repo.toLowerCase() !== b.repo.toLowerCase() || a.base !== b.base || before(a,b) || before(b,a)) continue;
+      for (const x of a.files) for (const y of b.files) {
+        const hint = glob(x) || glob(y);
+        if (x !== y && !(hint && (matchScopeGlob(x,y) || matchScopeGlob(y,x)))) continue;
+        if ((a.allowed ?? []).some(p => matchScopeGlob(x,p) && matchScopeGlob(y,p))) continue;
+        const reason = a.ref + ' 和 ' + b.ref + ' 范围重叠 ' + (x === y ? x : x+' / '+y)
+          + (hint ? '，请核对实际文件' : '，合成一张，或在 ' + b.ref + ' 依赖写「' + a.ref + ' 先合」');
+        findings.push({ refs: [a.ref,b.ref], reason, hint });
+      }
+    }
+  }
+  return findings;
+}

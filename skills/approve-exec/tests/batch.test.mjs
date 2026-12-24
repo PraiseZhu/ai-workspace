@@ -2268,3 +2268,19 @@ test('#566 不从外部派生仓或未授权作者提前开工', () => {
     assert.deepEqual(batchStatus({gh:ghFrom(earlyFixture({prs})),issueRef:ref(10)}).early_dispatchable, []);
   }
 });
+
+test('兄弟单范围冲突只拦启用后新单，读取失败不放行', () => {
+  const f = parentFixture();
+  const rows = f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
+  const run = () => batchStatus({gh:ghFrom(f),issueRef:ref(10)});
+  const pair = rows.filter(r=>[11,14].includes(r.number));
+  for (const row of pair) {
+    row.body = childBody({scope:['- `shared.js`：共享入口']});
+    row.created_at = '2026-01-01T00:00:00Z';
+  }
+  assert.equal(stateOf(run(),11).state,'dispatchable');
+  assert.ok(run().wait_hints.some(x=>x.reason.includes('shared.js')));
+  for (const row of pair) row.created_at = '2030-01-01T00:00:00Z';
+  for (const row of pair) assert.equal(stateOf(run(),row.number).state,'invalid');
+  assert.throws(()=>batchStatus({gh:()=>{throw Error('读取失败')},issueRef:ref(10)}),/读取失败/);
+});

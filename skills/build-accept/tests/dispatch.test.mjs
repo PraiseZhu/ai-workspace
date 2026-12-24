@@ -1149,7 +1149,7 @@ test('正式档审查回归(P2-4): 候选范围与外部依赖提取排除已关
 test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进入 needs_format，dispatch-run.py 拼装并发送补格式消息', () => {
   const standaloneReason = 'xindong/cindy-mivo-plugin#134 没按 task-issue-child.md 写：缺「## 目标」段。先补齐 issue（「开 issue」）再批准执行';
   const childReason1 = 'PraiseZhu/ai-workspace#161 「范围」这一行没有反引号包住的文件路径或 glob';
-  const childReason2 = '缺少验收标准';
+  const childReason2 = '与 #161 范围重叠 shared.js，请合成一张或写明 #161 先合';
   const items = [
     makeBoardItem({
       url: 'https://github.com/xindong/cindy-mivo-plugin/issues/134',

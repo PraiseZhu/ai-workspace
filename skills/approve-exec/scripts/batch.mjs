@@ -29,6 +29,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGY_RULE_HINT } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
+import { checkSplit, splitRow, SPLIT_FROM } from './lib/split-check.mjs';
 import { dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
@@ -485,6 +486,34 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     return openByRepo.get(key);
   };
   const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor }));
+  if (children.length) {
+    const rows = [];
+    const protectedStates = new Set(['in_progress', 'needs_owner', 'needs_decision', 'done']);
+    for (const [i, { repo, issue }] of sources.entries()) {
+      const item = items[i];
+      if (item.state === 'invalid') continue;
+      const allowed = readRepoCard(repo)?.always_allowed ?? [];
+      try {
+        rows.push({ ...splitRow(item.ref, repo, issue.body), allowed });
+      } catch (error) {
+        if (issue.state !== 'closed') throw error;
+        (item.wait_hints ??= []).push(error.message);
+      }
+    }
+    for (const { refs, reason, hint } of checkSplit(rows)) {
+      for (const ref of refs) {
+        const i = items.findIndex(item => item.ref === ref);
+        const item = items[i];
+        const { issue } = sources[i];
+        if (hint || protectedStates.has(item.state) || !(Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)) {
+          (item.wait_hints ??= []).push(reason);
+        } else {
+          item.reason = item.state === 'invalid' ? item.reason + '。' + reason : reason;
+          item.state = 'invalid';
+        }
+      }
+    }
+  }
   const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
   const early = [];
   for (const item of items) {

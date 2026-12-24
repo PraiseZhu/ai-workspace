@@ -1,0 +1,155 @@
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checkSplit } from '../../approve-exec/scripts/lib/split-check.mjs';
+import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
+import { toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
+
+const valid = value => typeof value === 'string' && !!value.trim();
+const list = value => Array.isArray(value) ? value : [];
+const scope = row => Object.entries(row.files ?? {}).map(([path,why]) => '- `'+path+'`：'+why).join('\n');
+const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).join('\n');
+const edges = (row, hardOnly=false) => [...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
+
+export function check(plan) {
+  const errors = [];
+  const tasks = list(plan.tasks);
+  if (!tasks.length) errors.push('请填写 tasks 子单');
+  const rows = [];
+  const ids = new Set();
+  for (const [i,row] of [plan,...tasks].entries()) {
+    const id = i ? row.id : '总单';
+    const fail = msg => errors.push(id+' '+msg);
+    for (const key of ['repo','title','goal','reason','exclude',...i ? ['id','base','env','danger'] : ['key','priority']])
+      if (!valid(row[key])) fail('请补 '+key);
+    if (!/^[\w.-]+\/[\w.-]+$/.test(row.repo)) fail('仓名用 owner/repo');
+    if (!list(row.sc).length || !row.sc.every(valid)) fail('请补 sc 验收内容和验证层');
+    else try { toScList(criteria(row), id); } catch(e) { fail(e.message); }
+    if (!i) continue;
+    if (!/^[\w-]+$/.test(id) || ids.has(id)) fail('请换唯一的字母数字编号');
+    ids.add(id);
+    for (const key of ['uses','after']) if (row[key] !== undefined && !Array.isArray(row[key])) fail(key+' 请填数组');
+    for (const use of list(row.uses))
+      if (![use?.name,use?.input,use?.output].every(valid)) fail('请补接口 name、input 和 output');
+    for (const up of edges(row)) if (!tasks.some(t=>t.id===up)) fail('请修正上游编号 '+up);
+    let files = [];
+    try { files = toScope(scope(row),id); } catch(e) { fail(e.message); }
+    if (!Object.values(row.files ?? {}).every(valid)) fail('请写明文件改动');
+    rows.push({ ref:String(id), repo:String(row.repo), base:row.base, files,
+      allowed:readRepoCard(String(row.repo))?.always_allowed ?? [],
+      hard:edges(row,true).filter(valid), after:edges(row).filter(valid) });
+  }
+  const findings = checkSplit(rows);
+  return { errors: errors.concat(findings.filter(f=>!f.hint).map(f=>f.reason+'（表内用 after 指定先合项）')),
+    hints: findings.filter(f=>f.hint).map(f=>f.reason) };
+}
+
+function schedule(tasks, hardOnly) {
+  const levels = new Map();
+  while (levels.size < tasks.length) {
+    const ready = tasks.filter(t=>!levels.has(t.id) && edges(t,hardOnly).every(k=>levels.has(k)));
+    if (!ready.length) throw Error('依赖无法排序');
+    const level = levels.size ? Math.max(...levels.values())+1 : 0;
+    for (const t of ready) levels.set(t.id,level);
+  }
+  return levels;
+}
+
+const section = (title,text) => '\n\n## '+title+'\n\n'+(text || '无');
+const auth = row => section('授权单', JSON.stringify(row.authorization ?? {entries:[],admin:false,changeCI:false}));
+function dependencies(row, refs) {
+  return [
+    ...list(row.uses).map(u=>(u.parallel ? refs.get(u.from)+' 先合（`' : '基于 '+refs.get(u.from)+' 的草稿开工（`')+u.name+'` 接收'+u.input+'，返回'+u.output+'）'),
+    ...list(row.after).map(id=>refs.get(id)+' 先合'),
+    ...row.backport ? ['等 '+refs.get(row.backport)+' 合入（回补：'+refs.get(row.backport)+'）'] : []
+  ].join('\n') || '无，随时可开工';
+}
+
+export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]))) {
+  const { errors } = check(plan);
+  if (errors.length) throw Error(errors.join('\n'));
+  const groups = schedule(plan.tasks,true);
+  const order = schedule(plan.tasks,false);
+  const children = [...order.keys()].map((id,i)=>{
+    const t = plan.tasks.find(t=>t.id===id);
+    const group = 'G'+(groups.get(id)+1);
+    const deps = dependencies(t,refs);
+    const body = '> 子 issue · 总 issue '+parent+' · 并行组 '+group+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+      + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
+      + section('不做',t.exclude)+section('依赖',deps)
+      + section('界面与交互预期',t.ui || '不涉及：逻辑改动，无可见变化')+section('界面稿',t.mockup || '不涉及')
+      + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
+      + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
+    return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
+  });
+  const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
+    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps.replaceAll('\n','、')].join(' | '))];
+  const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
+    +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
+    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
+    +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
+    +section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
+  return {title:'[总] '+plan.title,body,children};
+}
+
+function api(path, data, method='POST') {
+  const args = data ? ['-X',method,'--input','-'] : ['--paginate','--slurp'];
+  const result = JSON.parse(execFileSync('gh',['api',path,...args],{
+    input:JSON.stringify(data),encoding:'utf8',maxBuffer:64*1024*1024
+  }));
+  return data ? result : result.flat();
+}
+
+function verify(ref) {
+  const batch = fileURLToPath(new URL('../../approve-exec/scripts/batch.mjs',import.meta.url));
+  return JSON.parse(execFileSync(process.execPath,[batch,'status','--issue',ref],{encoding:'utf8'}));
+}
+
+export function create(plan,{apply=false,request=api,status=verify}={}) {
+  const preview = render(plan);
+  if (!apply) return preview;
+  if (!/^[\w-]+$/.test(plan.key)) throw Error('key 只用字母数字和短横线');
+  const repos = new Map();
+  function ensure(repo,id,title,body,label) {
+    const path = 'repos/'+repo+'/issues';
+    const mark = '<!-- split:'+plan.key+':'+id+' -->';
+    if (!repos.has(repo)) repos.set(repo,request(path+'?state=all&per_page=100').filter(x=>!x.pull_request));
+    const issues = repos.get(repo);
+    const matches = issues.filter(x=>x.body?.includes(mark) || x.title===title);
+    if (matches.length) {
+      const found = matches[0];
+      if (matches.length!==1 || !found.body?.includes(mark) || found.title!==title || found.state==='closed')
+        throw Error('请核对已有同名或同标记 issue '+title);
+      return found;
+    }
+    const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,...plan.hold?['hold']:[]]});
+    issues.push(made);
+    return made;
+  }
+  const root = ensure(plan.repo,'root',preview.title,'建单中，待挂接完成。','总issue');
+  const parent = plan.repo+'#'+root.number;
+  const path = 'repos/'+plan.repo+'/issues/'+root.number;
+  const linked = new Set(request(path+'/sub_issues?per_page=100').map(x=>x.id));
+  const refs = new Map(preview.children.map(c=>[c.id,c.ref]));
+  for (const {id,repo,title} of preview.children) {
+    const {body} = render(plan,parent,refs).children.find(c=>c.id===id);
+    const issue = ensure(repo,'child-'+id,title,body,'子issue');
+    refs.set(id,repo+'#'+issue.number);
+    if (!linked.has(issue.id)) request(path+'/sub_issues',{sub_issue_id:issue.id});
+  }
+  const body = render(plan,parent,refs).body+'\n\n<!-- split:'+plan.key+':root -->';
+  if (root.body !== body) request(path,{body},'PATCH');
+  const result = status(parent);
+  if (!result.ok || result.items.length!==refs.size || [...refs.values()].some(ref=>!result.items.some(x=>x.ref===ref && x.state!=='invalid')))
+    throw Error('挂接或格式核对失败 '+parent);
+  return result;
+}
+
+if (process.argv[1]===fileURLToPath(import.meta.url)) {
+  const [, ,cmd,file,...options] = process.argv;
+  const plan = JSON.parse(readFileSync(file,'utf8'));
+  if (!['check','render','create'].includes(cmd)) throw Error('请用 check、render 或 create');
+  const result = cmd==='check' ? check(plan) : create(plan,{apply:cmd==='create' && options.includes('--apply')});
+  console.log(JSON.stringify(result,null,2));
+  if (result.errors?.length) process.exitCode=1;
+}
