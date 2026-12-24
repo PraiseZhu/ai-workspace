@@ -406,6 +406,8 @@ function findWorkerDispatch(db, worker, role) {
     const resText = readToolResultText(db, worker.lead_session_id, row.tool_use_id, msgCols)
     const payload = parseToolResultPayload(resText)
     if (payload?.failed) continue
+    const delta = (worker.created_at && row.created_at) ? Number(worker.created_at) - Number(row.created_at) : Infinity
+    const isAfter = delta < 0
 
     // 1) 优先按回执里的 worker 编号、会话编号或 list_workers 终态 batch_id 精确定位，不再要求角色名与宿主归一化后的 role 一致
     if (Array.isArray(payload?.results)) {
@@ -419,18 +421,17 @@ function findWorkerDispatch(db, worker, role) {
         return pickBatchItem(items, batchBinding.resultEntry, batchBinding.resultIndex, batchBinding.resultCount, worker.label)
       }
       if (batchId && closedOtherBatches.has(batchId)) continue
-      // 异步分批创建且无 list_workers 终态记录时，与压缩回执同分（40），按时间邻近度优先当前派工，防止旧批抢占复用标签
+      // 异步分批创建且无 list_workers 终态记录时，与压缩回执同分（40），排除晚于创建的派工并按时间邻近度优先当前派工
       const wLabel = String(worker.label ?? '').trim().toLowerCase()
       const pendingIdxs = payload.results
         .map((r, i) => ({ r, i }))
         .filter(({ r }) => ['creating', 'pending'].includes(String(r?.status ?? '').toLowerCase()))
-      if (wLabel && pendingIdxs.length > 0) {
+      if (!isAfter && wLabel && pendingIdxs.length > 0) {
         const labelMatches = pendingIdxs.filter(({ r }) => String(r?.label ?? '').trim().toLowerCase() === wLabel)
         if (labelMatches.length === 1) {
           const { r, i } = labelMatches[0]
           const picked = pickBatchItem(items, r, i, payload.results.length, worker.label)
           if (picked) {
-            const delta = (worker.created_at && row.created_at) ? Math.abs(Number(worker.created_at) - Number(row.created_at)) : Infinity
             fallbacks.push({ item: picked, score: 40, delta, created_at: Number(row.created_at) || 0 })
           }
         }
@@ -452,10 +453,10 @@ function findWorkerDispatch(db, worker, role) {
       return pickBatchItem(items, null, -1, 0, worker.label)
     }
 
-    // 2) 回执被压缩或缺失时的降级：多成员批次仅认大小写不敏感的唯一标签命中，不猜测
+    // 2) 回执被压缩或缺失时的降级：排除明确晚于 Worker 创建的派工，多成员批次仅认大小写不敏感的唯一标签命中，不猜测
+    if (isAfter) continue
     const wLabel = String(worker.label ?? '').trim().toLowerCase()
     const labelHits = wLabel ? items.filter((it) => it.label && it.label.toLowerCase() === wLabel) : []
-    const delta = (worker.created_at && row.created_at) ? Math.abs(Number(worker.created_at) - Number(row.created_at)) : Infinity
     if (labelHits.length === 1) {
       fallbacks.push({ item: labelHits[0], score: 40, delta, created_at: Number(row.created_at) || 0 })
     } else if (items.length === 1 && (!wLabel || !items[0].label)) {

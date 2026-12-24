@@ -1031,6 +1031,106 @@ test('#523 复审回归：点名例外按角色隔离、旧异步批次不抢占
   await assert.rejects(reuseSpoof.invoke(), /审查员未走智能路由/)
   assert.equal(reuseSpoof.writes.length, 0)
 
+  // 2b) 反向时序：明确晚于 Worker 创建（t=101 > created_at=100）的同名派工不得抢占已创建的 Worker（双向：既不误拒合规，也不误放行直派）
+  const futureNoReject = writer(t, {
+    tier: 'single',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '先发合规' },
+        { role: 'tester', label: 'other', model_group: 'praise-e2e', initial_task: '先发测试' },
+      ],
+      result: {
+        ok: true,
+        batch_id: 'early-batch',
+        status: 'in_progress',
+        results: [
+          { label: 'rev-42', role: 'reviewer', status: 'creating' },
+          { worker_id: 'early-t', worker_session_id: 'early-ts', label: 'other', status: 'created' },
+        ],
+      },
+    },
+    mutate: `UPDATE orca_workers SET created_at=100 WHERE id='r';
+      INSERT INTO messages VALUES ('lead','tool_use','${JSON.stringify({ toolName: 'mcp__cindy_orca__create_worker', input: { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '后发直派' } })}',NULL,101,NULL,'tu-late');
+      INSERT INTO messages VALUES ('lead','tool_result','{"type":"tool_result_compacted","version":1}',NULL,102,NULL,'tu-late');`,
+  })
+  assert.equal((await futureNoReject.invoke()).conclusion, 'success')
+  assert.match(futureNoReject.writes[0].body.output.summary, /审查路由：praise-review-agy/)
+
+  const futureNoBypass = writer(t, {
+    tier: 'single',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '先发直派' },
+        { role: 'tester', label: 'other', model_group: 'praise-e2e', initial_task: '先发测试' },
+      ],
+      result: {
+        ok: true,
+        batch_id: 'early-bad',
+        status: 'in_progress',
+        results: [
+          { label: 'rev-42', role: 'reviewer', status: 'creating' },
+          { worker_id: 'early-t', worker_session_id: 'early-ts', label: 'other', status: 'created' },
+        ],
+      },
+    },
+    mutate: `UPDATE orca_workers SET created_at=100 WHERE id='r';
+      INSERT INTO messages VALUES ('lead','tool_use','${JSON.stringify({ toolName: 'mcp__cindy_orca__create_worker', input: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '后发合规' } })}',NULL,101,NULL,'tu-late');
+      INSERT INTO messages VALUES ('lead','tool_result','{"type":"tool_result_compacted","version":1}',NULL,102,NULL,'tu-late');`,
+  })
+  await assert.rejects(futureNoBypass.invoke(), /审查员未走智能路由/)
+  assert.equal(futureNoBypass.writes.length, 0)
+
+  // 2c) list_workers 终态 creation_batches 绑定：命中本 worker 的 batch_id 优先于更近新批；不含本 worker 的 completed 旧批被跳过
+  const batchBoundBad = writer(t, {
+    tier: 'single',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '旧批直派' },
+        { role: 'tester', label: 'other', model_group: 'praise-e2e', initial_task: '旧批测试' },
+      ],
+      result: {
+        ok: true,
+        batch_id: 'bound-bad',
+        status: 'in_progress',
+        results: [
+          { label: 'rev-42', role: 'reviewer', status: 'creating' },
+          { worker_id: 'old-t', worker_session_id: 'old-ts', label: 'other', status: 'created' },
+        ],
+      },
+    },
+    mutate: `UPDATE orca_workers SET created_at=100 WHERE id='r';
+      INSERT INTO messages VALUES ('lead','tool_use','${JSON.stringify({ toolName: 'mcp__cindy_orca__create_worker', input: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '新批合规' } })}',NULL,99,NULL,'tu-near');
+      INSERT INTO messages VALUES ('lead','tool_result','{"type":"tool_result_compacted","version":1}',NULL,100,NULL,'tu-near');
+      INSERT INTO messages VALUES ('lead','tool_result','${JSON.stringify({ ok: true, creation_batches: [{ batch_id: 'bound-bad', status: 'completed', results: [{ worker_id: 'r', worker_session_id: 'rs', label: 'rev-42', status: 'created' }, { worker_id: 'old-t', worker_session_id: 'old-ts', label: 'other', status: 'created' }] }] })}',NULL,101,NULL,'tu-lw');`,
+  })
+  await assert.rejects(batchBoundBad.invoke(), /审查员未走智能路由/)
+  assert.equal(batchBoundBad.writes.length, 0)
+
+  const batchClosedSkipped = writer(t, {
+    tier: 'single',
+    batchDispatch: {
+      workers: [
+        { role: 'reviewer', label: 'rev-42', agent: 'acp', model: 'gemini-4-neon', initial_task: '已完成旧批直派' },
+        { role: 'tester', label: 'other', model_group: 'praise-e2e', initial_task: '已完成旧批测试' },
+      ],
+      result: {
+        ok: true,
+        batch_id: 'other-done',
+        status: 'in_progress',
+        results: [
+          { label: 'rev-42', role: 'reviewer', status: 'creating' },
+          { worker_id: 'old-t', worker_session_id: 'old-ts', label: 'other', status: 'created' },
+        ],
+      },
+    },
+    mutate: `UPDATE orca_workers SET created_at=100 WHERE id='r';
+      INSERT INTO messages VALUES ('lead','tool_use','${JSON.stringify({ toolName: 'mcp__cindy_orca__create_worker', input: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '当前批合规' } })}',NULL,50,NULL,'tu-cur');
+      INSERT INTO messages VALUES ('lead','tool_result','{"type":"tool_result_compacted","version":1}',NULL,51,NULL,'tu-cur');
+      INSERT INTO messages VALUES ('lead','tool_result','${JSON.stringify({ ok: true, creation_batches: [{ batch_id: 'other-done', status: 'completed', results: [{ worker_id: 'someone-else', worker_session_id: 'se', label: 'rev-42', status: 'created' }] }] })}',NULL,101,NULL,'tu-lw2');`,
+  })
+  assert.equal((await batchClosedSkipped.invoke()).conclusion, 'success')
+  assert.match(batchClosedSkipped.writes[0].body.output.summary, /审查路由：praise-review-agy/)
+
   // 3) P2-2：超过 30 页（3000 文件）被截断的 PR 文件列表必须拒绝，不能按轻审免测试写成功
   const truncated = writer(t, {
     tier: 'full',
