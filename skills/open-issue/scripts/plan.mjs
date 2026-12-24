@@ -1,3 +1,4 @@
+import { handoff } from '../../build-accept/scripts/lib/board-handoff.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -144,7 +145,7 @@ function verify(ref) {
   return JSON.parse(execFileSync(process.execPath,[batch,'status','--issue',ref],{encoding:'utf8'}));
 }
 
-export function create(plan,{apply=false,request=api,status=verify}={}) {
+export function create(plan,{apply=false,request=api,status=verify,register=handoff}={}) {
   const preview = render(plan);
   if (!apply) return preview;
   if (plan.tasks.some(t=>t.repo.split('/')[0].toLowerCase()!==plan.repo.split('/')[0].toLowerCase()))
@@ -175,7 +176,7 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
     const result = status(ref);
     if (!result.ok || result.items.length!==1 || result.items[0].ref.toLowerCase()!==ref.toLowerCase() || result.items[0].state==='invalid')
       throw Error('独立单格式核对失败 '+ref);
-    return result;
+    return {...result,handoff:register(ref)};
   }
   const root = ensure(plan.repo,'root',preview.title,pending,'总issue');
   const parent = plan.repo+'#'+root.number;
@@ -197,7 +198,8 @@ export function create(plan,{apply=false,request=api,status=verify}={}) {
   const result = status(parent);
   if (!result.ok || result.items.length!==refs.size || [...refs.values()].some(ref=>!result.items.some(x=>x.ref.toLowerCase()===ref.toLowerCase() && x.state!=='invalid')))
     throw Error('挂接或格式核对失败 '+parent);
-  return result;
+  const children = [...refs.values()].map(ref=>register(ref));
+  return {...result,children,handoff:register(parent)};
 }
 
 if (isMain(import.meta.url)) {

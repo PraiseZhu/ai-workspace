@@ -33,9 +33,11 @@ test('建单中断，重跑挂接且不重复，检查实际正文和开工状�
   };
   assert.deepEqual(create(plan,{request}),render(plan));
   assert.equal(issues.length,0);
-  const run=()=>create(plan,{apply:true,request,status});
+  const registered=[];
+  const run=()=>create(plan,{apply:true,request,status,register:ref=>registered.push(ref)});
   assert.throws(run,/中断/);
   assert.deepEqual(run().dispatchable,[REPO+'#11',REPO+'#12']);
+  assert.deepEqual(registered,[11,12,13,10].map(n=>REPO+'#'+n));
   assert.equal(run().items[2].state,'waiting');
   assert.equal(issues.length,4);
   assert.equal(linked.length,3);
@@ -101,7 +103,9 @@ test('单 PR 只建独立单，重跑复用原单，保留优先级与 hold',()=
     return batchStatus({gh:ghFrom(f),issueRef});
   };
   assert.match(render(single).body,/^> 独立 issue/);
-  for(let i=0;i<2;i++) create(single,{apply:true,request,status});
+  const register=ref=>({ref,status:'registered'});
+  for(let i=0;i<2;i++) assert.deepEqual(create(single,{apply:true,request,status,register}).handoff,
+    {ref:REPO+'#10',status:'registered'});
   assert.equal(issues.length,1);
   assert.deepEqual(issues[0].labels,['hold']);
   assert.ok(issues[0].body.includes(plan.priority));

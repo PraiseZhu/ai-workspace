@@ -93,6 +93,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
    `gh label create 总issue --repo <o>/<r> --color 5319e7 --description "任务总 issue（范式）" --force`
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
 3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。单项只建独立单并核对 status。
+4. 四端和 BUILD 都用同一入口。脚本先核实各子单入板，再交接根单。只在返回的 handoff.status 为 send 或 reconcile 时向 BUILD 投递原 message，用 `node ../build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered` 记录送达，送达未知填 unknown，禁止重派。其他状态不发消息。关闭后再用同一脚本查询原单并核对归档。
 
 ## 5. 交付
 
