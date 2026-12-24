@@ -195,7 +195,7 @@ test('#523 SC8：第 2 种允许派法（目标机缺路由+候选内型号+写�
             title: 'SC5 Windows 真机手测',
             agent_kind: 'claude-code',
             model: 'deepseek/deepseek-flash:discount',
-            message: 'Playstation 本机无 praise-handtest 路由，按 orca-model-routing-detail.md 第 6 条显式选用候选型号。',
+            message: '跨机缺路由：PC 无 praise-handtest\n执行 Windows 真机手测。',
           },
         },
       },
@@ -219,7 +219,7 @@ test('#523 SC8：第 2 种允许派法（目标机缺路由+候选内型号+写�
         title: 'bad-model',
         agent_kind: 'acp',
         model: 'gemini-4-carbon',
-        message: 'Playstation 本机无 praise-handtest 路由，按第 6 条显式传型号。',
+        message: '跨机缺路由：PC 无 praise-handtest',
       },
       expect: /不在路由/,
     },
@@ -230,12 +230,12 @@ test('#523 SC8：第 2 种允许派法（目标机缺路由+候选内型号+写�
         title: 'has-route',
         agent_kind: 'claude-code',
         model: 'deepseek/deepseek-flash:discount',
-        message: '无 praise-handtest 路由，按第 6 条显式传候选型号。',
+        message: '跨机缺路由：sg-cindy 无 praise-handtest',
       },
       expect: /已有路由/,
     },
     {
-      name: '派发说明没写原因',
+      name: '派发说明缺少固定说明行（且提示直接给出应写原文）',
       args: {
         device: PC_DEVICE_ID,
         title: 'no-reason',
@@ -243,7 +243,7 @@ test('#523 SC8：第 2 种允许派法（目标机缺路由+候选内型号+写�
         model: 'deepseek/deepseek-flash:discount',
         message: '帮我跑一下 Windows 导出测试。',
       },
-      expect: /派发说明未写明/,
+      expect: /派发说明缺少固定行「跨机缺路由：PC 无 praise-handtest」/,
     },
   ];
   for (const c of cases) {
@@ -360,13 +360,24 @@ test('#523 回归：未定义 praise-*/video-* 路由记为漏网、deviceHasRou
   assert.equal(deviceHasRoute(catalog, 'm4-pro', 'video-make'), true);
   assert.equal(deviceHasRoute(catalog, 'praise-playstation', 'praise-handtest'), false);
 
-  // 3) 纯做法词（显式/候选/回退）没有写明目标机缺路由/不支持的原因 → 拒绝
+  // 3) 仅认单独成行的「跨机缺路由：<目标机别名> 无 <路由 id>」；三轮出现过的自然语言绕法全部拒绝
   for (const badMsg of [
     '按 praise-handtest 路由显式传候选型号。',
     '按 praise-handtest 路由回退。',
     '跨机使用 praise-handtest 候选型号。',
+    '直接传 deepseek-flash，无需 model_group',
+    '无问题，按 praise-handtest 传候选',
+    '直接传 deepseek-flash，没有 model_group',
+    '没有走 praise-handtest，直接传候选',
+    '没有写 praise-handtest 说明，直接传候选',
+    '无路由问题，按 praise-handtest 传候选',
+    'Playstation 本机无 praise-handtest 路由，按第 6 条显式传候选型号。',
+    '说明：跨机缺路由：PC 无 praise-handtest',
+    `跨机缺路由：${PC_DEVICE_ID} 无 praise-handtest`,
+    '跨机缺路由：m4-pro 无 praise-handtest',
+    '跨机缺路由：PC 无 praise-e2e',
   ]) {
-    assert.equal(hasMissingRouteReason(badMsg, 'praise-handtest'), false, badMsg);
+    assert.equal(hasMissingRouteReason(badMsg, 'praise-handtest', { catalog, targetDevice: PC_DEVICE_ID }), false, badMsg);
     const fb = checkMissingRouteFallback({
       targetDevice: PC_DEVICE_ID,
       model: 'deepseek/deepseek-flash:discount',
@@ -374,7 +385,7 @@ test('#523 回归：未定义 praise-*/video-* 路由记为漏网、deviceHasRou
       message: badMsg,
     }, ['praise-handtest'], catalog);
     assert.equal(fb.ok, false, badMsg);
-    assert.match(fb.missing.join('；'), /派发说明未写明/);
+    assert.match(fb.missing.join('；'), /派发说明缺少固定行「跨机缺路由：PC 无 praise-handtest」/, badMsg);
   }
 });
 
@@ -486,9 +497,29 @@ test('#523 回归：远端巡检失败当天可重试且不每半小时重复提
   assert.equal(calls, 3);
 });
 
-test('#523 复审回归：跨机回退原因拒绝「无需 model_group」「无问题」等无关含「无」措辞', () => {
-  assert.equal(hasMissingRouteReason('直接传 deepseek-flash，无需 model_group', 'praise-handtest'), false);
-  assert.equal(hasMissingRouteReason('无问题，按 praise-handtest 传候选', 'praise-handtest'), false);
-  assert.equal(hasMissingRouteReason('Windows 本机无 praise-handtest 路由，按规则传候选', 'praise-handtest'), true);
-  assert.equal(hasMissingRouteReason('目标机无该路由，按 praise-handtest 候选传参', 'praise-handtest'), true);
+test('#523 复审回归：跨机缺路由固定说明行精确匹配目标机别名与路由 id，三轮绕法全部拒绝', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'route-line-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const catalog = loadRouteCatalog({ localValuesPath: makeLocalValues(dir) });
+
+  // 合法固定行（主别名 PC 或对应设备键 praise-playstation，单独成行）→ 通过
+  assert.equal(hasMissingRouteReason('跨机缺路由：PC 无 praise-handtest', 'praise-handtest', { catalog, targetDevice: PC_DEVICE_ID }), true);
+  assert.equal(hasMissingRouteReason('任务说明\n跨机缺路由：praise-playstation 无 praise-handtest\n执行测试', 'praise-handtest', { catalog, targetDevice: PC_DEVICE_ID }), true);
+
+  // 三轮出现过的自然语言绕法、写错目标机、写错路由、未单独成行 → 全部拒绝
+  for (const bad of [
+    '按 praise-handtest 路由显式传候选型号。',
+    '直接传 deepseek-flash，无需 model_group',
+    '无问题，按 praise-handtest 传候选',
+    '直接传 deepseek-flash，没有 model_group',
+    '没有走 praise-handtest，直接传候选',
+    '没有写 praise-handtest 说明，直接传候选',
+    '无路由问题，按 praise-handtest 传候选',
+    'Windows 本机无 praise-handtest 路由，按规则传候选',
+    '跨机缺路由：m4-pro 无 praise-handtest',
+    '跨机缺路由：PC 无 praise-e2e',
+    '附注 跨机缺路由：PC 无 praise-handtest',
+  ]) {
+    assert.equal(hasMissingRouteReason(bad, 'praise-handtest', { catalog, targetDevice: PC_DEVICE_ID }), false, bad);
+  }
 });

@@ -46,7 +46,7 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 - **只认智能路由**：写代码、审查、测试、主控、视频制作与验片都只传规定的 `model_group`，禁止写死 `model` / `agent` / `provider_id` / `effort`。审查与测试登记（`skills/pr-merge/scripts/local-review-check.mjs`）和执行会话认领（`skills/approve-exec/scripts/batch.mjs claim`）均以宿主派工记录为准，查不到记录按没走路由处理；中途由路由自动换来源的正常放行。
 - **两种允许的派法（算走了路由，不算例外）**：
   1. 逻辑单派不出去，按 `skills/build-accept/scripts/start.mjs` 或 `batch.mjs brief --logic-failed yes` 的回退输出改走 `praise-write-ui`（认领时带 `--logic-failed yes`）。
-  2. 目标电脑没有这条路由（例如 Windows 测试机没有 `praise-handtest`），按 `claude/rules-lib/orca-model-routing-detail.md` 第 6 条显式传该路由候选里的型号。登记与自查都会核对三样：型号在该路由候选里、目标电脑确实没有这条路由、派发说明写了原因；缺任一样直接拒绝。自查时单独列出，不算漏网。
+  2. 目标电脑没有这条路由（例如 Windows 测试机没有 `praise-handtest`），按 `claude/rules-lib/orca-model-routing-detail.md` 第 6 条显式传该路由候选里的型号。登记与自查都会核对三样：型号在该路由候选里、目标电脑确实没有这条路由、派发说明单独成行写明 `跨机缺路由：<目标机别名> 无 <路由 id>`（目标机与路由须与本次派工一致）；缺任一样直接拒绝。自查时单独列出，不算漏网。
 - **唯一例外**：用户当次点名了型号。登记与认领时必须同时传 `--user-override-quote <用户原话>` 和 `--user-override-at <时间>`（缺任一项拒绝），脚本会把原话与时间写入登记证据。
 - **只读自查命令**（近 24 小时没走路由的派工；无漏网时输出为空；跨机回退单列不计入漏网）：
   ```sh

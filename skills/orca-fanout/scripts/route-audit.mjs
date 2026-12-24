@@ -196,29 +196,52 @@ export function modelInRouteCandidates(catalog, routeId, { model, harness = '' }
   });
 }
 
-const ROUTE_CONTEXT_RE = /(?:路由|model_group|第\s*6\s*条|orca-model-routing-detail|praise-[a-z0-9-]+|video-[a-z0-9-]+)/i;
-// 只认明确表达「目标机缺该路由/未配置/不支持/不可用」的原因词；
-// 禁止裸单字「无」（会被「无需 model_group」「无问题」绕过），也不认「显式/候选/回退」等做法词。
-const ROUTE_MISSING_CAUSE_RE = /(?:没有|暂无|缺(?:少|乏|失)?|未配置|未安装|未同步|未提供|不支持|不可用|无法使用|不存在|无\s*(?:此|该|对应|可用|智能)?\s*(?:路由|model_group|praise-|video-)|remote_unsupported)/i;
-const EXPLICIT_ROUTE_ID_RE = /\b(?:praise|video)-[a-z0-9-]+\b/gi;
+// 跨机缺路由回退的唯一固定格式（单独成行，不猜自然语言）：
+// 跨机缺路由：<目标机别名> 无 <路由 id>
+export const MISSING_ROUTE_LINE_RE = /^跨机缺路由：([A-Za-z0-9._-]+)\s+无\s+((?:praise|video)-[a-z0-9-]+)$/;
 
-export function hasMissingRouteReason(text, routeId = null) {
-  const str = String(text ?? '').trim();
-  if (!str) return false;
-  const mentionedRoutes = [...new Set((str.match(EXPLICIT_ROUTE_ID_RE) ?? []).map((r) => r.toLowerCase()))];
-  if (routeId && mentionedRoutes.length > 0 && !mentionedRoutes.includes(String(routeId).toLowerCase())) {
-    return false;
+export function parseMissingRouteLines(text) {
+  const out = [];
+  for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const m = MISSING_ROUTE_LINE_RE.exec(line);
+    if (m) out.push({ device: m[1], routeId: m[2].toLowerCase() });
   }
-  const hasContext = ROUTE_CONTEXT_RE.test(str) || (routeId ? str.toLowerCase().includes(String(routeId).toLowerCase()) : false);
-  return hasContext && ROUTE_MISSING_CAUSE_RE.test(str);
+  return out;
+}
+
+export function formatMissingRouteLine(catalog, targetDevice, routeId) {
+  return `跨机缺路由：${deviceAlias(catalog, targetDevice)} 无 ${routeId}`;
+}
+
+function sameTargetDevice(catalog, declaredDevice, targetDevice) {
+  const a = String(declaredDevice ?? '').trim();
+  const b = String(targetDevice ?? '').trim();
+  if (!a || !b || HEX64_RE.test(a)) return false;
+  const aliasA = catalog?.deviceAliases?.get(a.toLowerCase());
+  const aliasB = catalog?.deviceAliases?.get(b.toLowerCase());
+  if (aliasA && aliasB) return aliasA.toLowerCase() === aliasB.toLowerCase();
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+export function hasMissingRouteReason(text, routeId = null, { catalog = null, targetDevice = '' } = {}) {
+  const lines = parseMissingRouteLines(text);
+  if (!lines.length) return false;
+  const wantRoute = routeId ? String(routeId).trim().toLowerCase() : '';
+  return lines.some((entry) => {
+    if (wantRoute && entry.routeId !== wantRoute) return false;
+    if (targetDevice) return sameTargetDevice(catalog, entry.device, targetDevice);
+    return !HEX64_RE.test(entry.device);
+  });
 }
 
 /**
  * 核对「核对规则」第 2 种允许派法（目标电脑没有这条路由，按规则第 6 条显式传该路由候选里的型号）。
- * 三样缺一不可：型号在该路由候选里、目标电脑确实没有这条路由、派发说明写了原因。
+ * 三样缺一不可：型号在该路由候选里、目标电脑确实没有这条路由、派发说明含固定说明行「跨机缺路由：<目标机别名> 无 <路由 id>」。
  */
 export function checkMissingRouteFallback({ targetDevice, model, harness = '', message = '' }, candidateRoutes, catalog) {
-  const mentionedInMsg = [...new Set((String(message ?? '').match(EXPLICIT_ROUTE_ID_RE) ?? []).map((r) => r.toLowerCase()))]
+  const parsedLines = parseMissingRouteLines(message);
+  const mentionedInMsg = [...new Set(parsedLines.map((x) => x.routeId))]
     .filter((id) => catalog?.routesById?.has(id));
   const routesToTry = Array.isArray(candidateRoutes) && candidateRoutes.length
     ? candidateRoutes
@@ -232,19 +255,27 @@ export function checkMissingRouteFallback({ targetDevice, model, harness = '', m
   }
 
   let bestMissing = null;
+  let bestScore = Infinity;
   for (const routeId of routesToTry) {
     const hasRoute = deviceHasRoute(catalog, cleanDevice, routeId);
     const inCandidates = Boolean(cleanModel) && modelInRouteCandidates(catalog, routeId, { model: cleanModel, harness });
-    const hasReason = hasMissingRouteReason(message, routeId);
+    const hasReason = hasMissingRouteReason(message, routeId, { catalog, targetDevice: cleanDevice });
     const missing = [];
     if (hasRoute === true) missing.push(`目标电脑（${deviceAlias(catalog, cleanDevice)}）已有路由 ${routeId}，不得绕开`);
     else if (hasRoute === null) missing.push(`无法确认目标电脑（${deviceAlias(catalog, cleanDevice)}）是否缺少路由 ${routeId}`);
     if (!inCandidates) missing.push(`型号 ${model || '空'}${harness ? `（${normalizeHarness(harness)}）` : ''} 不在路由 ${routeId} 的候选中`);
-    if (!hasReason) missing.push('派发说明未写明因目标电脑缺路由而显式传候选型号的原因');
+    if (!hasReason) {
+      missing.push(`派发说明缺少固定行「${formatMissingRouteLine(catalog, cleanDevice, routeId)}」`);
+    }
     if (missing.length === 0) {
       return { ok: true, routeId, reason: 'remote_missing_route', targetDevice: cleanDevice };
     }
-    if (!bestMissing || missing.length < bestMissing.length) bestMissing = missing;
+    // 优先展示「目标机确缺该路由且型号在候选中、仅缺固定说明行」的路由，方便派单方直接照抄提示行
+    const score = missing.length * 10 + (hasRoute === false ? 0 : 4) + (inCandidates ? 0 : 2);
+    if (score < bestScore) {
+      bestScore = score;
+      bestMissing = missing;
+    }
   }
   return { ok: false, missing: bestMissing ?? ['不满足目标电脑缺路由的显式传型号条件'] };
 }
