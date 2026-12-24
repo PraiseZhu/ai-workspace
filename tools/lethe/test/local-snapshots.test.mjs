@@ -22,7 +22,7 @@ const plist = (...dicts) => `<plist version="1.0">\n<dict><key>Destinations</key
 <key>LastDestinationID</key>\n<string>A</string></dict>\n</plist>\n`;
 
 /** 假系统命令：只在内存里删，记录每一次调用。 */
-function fakeMac({ times, xml = plist(destination()), disks = ['A'], mounted = true, threads = 40, limit = 12288, undeletable = [], broken = [], relist }) {
+function fakeMac({ times, xml = plist(destination()), disks = ['A'], offline = [], mountPoint = '/Volumes/Backup', threads = 40, limit = 12288, undeletable = [], broken = [], relist, tail = '' }) {
   const ids = new Set(times.map(idOf));
   const deleted = [];
   let lists = 0;
@@ -35,8 +35,8 @@ function fakeMac({ times, xml = plist(destination()), disks = ['A'], mounted = t
       ps: () => ['HEADER', ...Array.from({ length: threads }, () => 'thread')].join('\n'),
       sysctl: () => `${limit}\n`,
       defaults: () => xml,
-      destinationinfo: () => disks.map((id) => `Name          : Backup\nKind          : Local\n${mounted ? 'Mount Point   : /Volumes/Backup\n' : ''}ID            : ${id}\n`).join('====\n'),
-      listlocalsnapshots: () => (relist !== undefined && lists++ > 0 ? relist : listText([...ids])),
+      destinationinfo: () => disks.map((id) => `${'='.repeat(52)}\nName          : Backup\nKind          : Local\n${offline.includes(id) ? '' : `Mount Point   : ${mountPoint}\n`}ID            : ${id}\n`).join(''),
+      listlocalsnapshots: () => (relist !== undefined && lists++ > 0 ? relist : listText([...ids]) + tail),
       deletelocalsnapshots: () => {
         deleted.push(args[1]);
         if (!undeletable.includes(args[1])) ids.delete(args[1]);
@@ -50,7 +50,7 @@ function fakeMac({ times, xml = plist(destination()), disks = ['A'], mounted = t
 }
 
 const trim = (mac, extra = {}) => runLocalSnapshotTrim({
-  deviceId: 'm4-pro', config: { backupStaleHours: 4 }, write: true, run: mac.run, nowMs: NOW, freeBytes: () => 0, ...extra,
+  deviceId: 'm4-pro', config: { backupStaleHours: 4 }, write: true, run: mac.run, nowMs: NOW, clock: () => NOW, freeBytes: () => 0, ...extra,
 });
 
 describe('本机 Time Machine 快照瘦身', () => {
@@ -70,7 +70,9 @@ describe('本机 Time Machine 快照瘦身', () => {
   });
 
   it.each([
-    ['备份盘没挂载', { mounted: false }, '备份盘没有挂载'],
+    ['备份盘没挂载', { offline: ['A'] }, '备份盘没有挂载'],
+    ['挂载位置是空的', { mountPoint: '' }, '备份盘没有挂载'],
+    ['两块备份盘只挂了一块', { disks: ['A', 'B'], offline: ['B'], xml: plist(destination(), destination({ id: 'B' })) }, '备份盘没有挂载'],
     ['备份盘没有基准', { xml: plist(destination({ ref: null })) }, '读不到备份基准'],
     ['两块备份盘里有一块没有基准', { disks: ['A', 'B'], xml: plist(destination(), destination({ id: 'B', ref: null })) }, '读不到备份基准'],
     ['记录里少了一块备份盘', { disks: ['A', 'B'] }, '备份盘清单对不上'],
@@ -96,7 +98,7 @@ describe('本机 Time Machine 快照瘦身', () => {
       const at = (h, m) => Date.UTC(2026, 10, 1, h, m);
       const plan = (times, ref, nowMs) => planLocalSnapshots({
         snapshots: parseLocalSnapshots(times.map((ms) => 'com.apple.TimeMachine.' + toSnapshotId(ms) + '.local').join('\\n')),
-        destinations: [{ id: 'A', referenceMs: ref, lastBackupMs: ref + 1 }], info: { ids: ['A'], mounted: true }, nowMs,
+        destinations: [{ id: 'A', referenceMs: ref, lastBackupMs: ref + 1 }], disks: [{ id: 'A', mounted: true }], nowMs,
       });
       const during = plan([at(7, 30), at(9, 30), at(9, 45), at(10, 0)], at(9, 30), at(10, 5));
       const later = plan([at(34, 0), at(35, 0)], at(35, 0), at(36, 0));
@@ -104,6 +106,25 @@ describe('本机 Time Machine 快照瘦身', () => {
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: { ...process.env, TZ: 'America/Los_Angeles' } });
     expect(r.stderr).toBe('');
     expect(JSON.parse(r.stdout)).toEqual([0, '本机时钟刚切换过夏令时', 1, null]);
+  });
+
+  it('巡检途中刚好拨钟：按读完列表后的时刻判断，不删', async () => {
+    const mac = fakeMac({ times: [REF - HOUR, REF] });
+    const original = Date.prototype.getTimezoneOffset;
+    // 只有「现在」落在拨钟之后；巡检开始时刻 NOW 仍在拨钟之前。
+    Date.prototype.getTimezoneOffset = function offset() { return this.getTime() > NOW ? 480 : 420; };
+    try {
+      expect(await trim(mac, { clock: () => NOW + 7_000 })).toMatchObject({ skipped: '本机时钟刚切换过夏令时', deleted: 0 });
+    } finally { Date.prototype.getTimezoneOffset = original; }
+    expect(mac.deleted).toEqual([]);
+  });
+
+  it('快照列表末行残缺：不删，并告警；系统更新快照不算残缺', async () => {
+    const torn = fakeMac({ times: [REF - HOUR, REF], tail: '\ncom.apple.TimeMachine.2026-12-24-13' });
+    expect((await trim(torn)).alerts).toEqual(['m4-pro Time Machine 本机快照清理出错：快照列表不完整']);
+    expect(torn.deleted).toEqual([]);
+    const update = fakeMac({ times: [REF - HOUR, REF], tail: '\ncom.apple.os.update-ABC123' });
+    expect(await trim(update)).toMatchObject({ deleted: 1, alerts: [] });
   });
 
   it('备份记录只返回了前半截：不删，并告警', async () => {
@@ -151,7 +172,7 @@ describe('本机 Time Machine 快照瘦身', () => {
 
     const slow = fakeMac({ times: [REF - 3 * HOUR, REF - 2 * HOUR, REF - HOUR, REF] });
     let tick = 0;
-    expect(await trim(slow, { clock: () => (tick++) * 50_000 })).toMatchObject({ planned: 3, deleted: 1, failed: 0 });
+    expect(await trim(slow, { clock: () => NOW + (tick++) * 45_000 })).toMatchObject({ planned: 3, deleted: 1, failed: 0 });
   });
 
   it('太久没完成备份、storagekitd 线程快用满时告警，且同一问题下一轮文字不变', async () => {

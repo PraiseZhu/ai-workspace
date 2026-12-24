@@ -8,7 +8,9 @@ import { statfsSync } from 'node:fs';
 
 const VOLUME = '/System/Volumes/Data';
 const TMUTIL = '/usr/bin/tmutil';
-const NAME_RE = /com\.apple\.TimeMachine\.(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})\.local/g;
+const NAME_RE = /^com\.apple\.TimeMachine\.(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})\.local$/;
+// 列表里除了快照，只认标题行和系统更新留下的快照；其他行一律当成输出残缺。
+const OTHER_LINE_RE = /^(Snapshots for .*|com\.apple\.os\.update-\S+)$/;
 const THREAD_ALERT_RATIO = 0.8;
 const HOUR_MS = 3_600_000;
 
@@ -20,9 +22,16 @@ export function toSnapshotId(ms) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-/** `tmutil listlocalsnapshots` 输出 → 按时间升序的 [{ id, ms }]。快照名用本机时区。 */
+/** 去掉空行和首尾空白。 */
+const toLines = (text) => String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+
+/** `tmutil listlocalsnapshots` 输出 → 按时间升序的 [{ id, ms }]，有认不出的行就抛错。快照名用本机时区。 */
 export function parseLocalSnapshots(text) {
-  return [...String(text ?? '').matchAll(NAME_RE)]
+  const lines = toLines(text);
+  if (lines.some((line) => !NAME_RE.test(line) && !OTHER_LINE_RE.test(line))) throw new Error('快照列表不完整');
+  return lines
+    .map((line) => NAME_RE.exec(line))
+    .filter(Boolean)
     .map(([, y, mo, d, h, mi, s]) => ({
       id: `${y}-${mo}-${d}-${h}${mi}${s}`,
       ms: new Date(+y, +mo - 1, +d, +h, +mi, +s).getTime(),
@@ -49,21 +58,20 @@ export function parseBackupDestinations(xml) {
   });
 }
 
-/** `tmutil destinationinfo` → 系统认得的备份盘编号，以及有没有挂载着的。 */
+/** `tmutil destinationinfo` → 每块备份盘的 { id, mounted }；各盘之间用一行 = 或 > 开头的分隔线隔开。 */
 export function parseDestinationInfo(text) {
-  return {
-    ids: [...String(text ?? '').matchAll(/^ID\s*:\s*(\S+)/gm)].map((m) => m[1]),
-    mounted: /^Mount Point\s*:\s*\S/m.test(String(text ?? '')),
-  };
+  const field = (block, name) => new RegExp(`^${name}[ \\t]*:[ \\t]*(\\S.*)$`, 'm').exec(block)?.[1] ?? null;
+  return String(text ?? '').split(/^[>=]+[ \t=]*$/m).filter((block) => block.trim())
+    .map((block) => ({ id: field(block, 'ID'), mounted: field(block, 'Mount Point') !== null }));
 }
 
 /** 纯判定：哪些留、哪些删；任何一项对不上都返回 skipped 原因，一份不删。 */
-export function planLocalSnapshots({ snapshots, destinations, info, nowMs }) {
+export function planLocalSnapshots({ snapshots, destinations, disks, nowMs }) {
   const keepAll = (skipped) => ({ keep: snapshots, remove: [], skipped });
   if (!snapshots.length) return keepAll(null);
-  if (!info.mounted) return keepAll('备份盘没有挂载');
-  const known = destinations.map((d) => d.id).sort().join();
-  if (!info.ids.length || known !== [...info.ids].sort().join()) return keepAll('备份盘清单对不上');
+  const idList = (items) => items.map((d) => d.id).sort().join();
+  if (!disks.length || idList(destinations) !== idList(disks)) return keepAll('备份盘清单对不上');
+  if (disks.some((d) => !d.mounted)) return keepAll('备份盘没有挂载');
   if (destinations.some((d) => !Number.isFinite(d.referenceMs))) return keepAll('读不到备份基准');
   if (destinations.some((d) => !(d.lastBackupMs >= d.referenceMs))) return keepAll('基准之后没有完成的备份');
   // 快照名只有本机时间、没有时区：这段时间里时钟拨过（夏令时），同一个名字可能对应两个时刻，等旧快照过期再清。
@@ -118,8 +126,9 @@ export async function runLocalSnapshotTrim({ deviceId, config, write, run, nowMs
     }
     const list = async () => parseLocalSnapshots(await read(TMUTIL, ['listlocalsnapshots', VOLUME]));
     const snapshots = await list();
-    const info = parseDestinationInfo(await read(TMUTIL, ['destinationinfo']));
-    const plan = planLocalSnapshots({ snapshots, destinations, info, nowMs });
+    const disks = parseDestinationInfo(await read(TMUTIL, ['destinationinfo']));
+    // 夏令时按读完列表后的时刻判断：用巡检开始的时刻，会漏掉途中刚好拨钟的那几秒。
+    const plan = planLocalSnapshots({ snapshots, destinations, disks, nowMs: clock() });
     Object.assign(result, { total: snapshots.length, kept: plan.keep.map((s) => s.id), planned: plan.remove.length, skipped: plan.skipped });
     if (!write || !plan.remove.length) return result;
 
