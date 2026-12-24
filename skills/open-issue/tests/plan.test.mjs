@@ -139,3 +139,19 @@ test('总单去掉标记后须有实际标题，写入前拒绝空标题',()=>{
   }
   assert.equal(render({...plan,title:'  [总] [总] 价格 '}).title,'[总] 价格');
 });
+
+test('入口说明里的 live 模板路径都由同步脚本装配', async ()=>{
+  const {readFileSync}=await import('node:fs');
+  const {TASK_WORKFLOW_LINKS}=await import('../../../sync/apply-harness-live.mjs');
+  const root=new URL('../../../',import.meta.url);
+  const docs=['skills/open-issue/SKILL.md','global-rules/task-issue-detail.md','skills/build-accept/SKILL.md'];
+  let seen=0;
+  for (const doc of docs) {
+    const text=readFileSync(new URL(doc,root),'utf8');
+    for (const [,rel] of text.matchAll(/~\/AI-Agent\/Claude\/capabilities\/source\/(templates\/[\w./-]+\.md)/g)) {
+      seen++;
+      assert.ok(Object.hasOwn(TASK_WORKFLOW_LINKS,rel),`${doc} 引用的 ${rel} 不是同步装配的 live 路径`);
+    }
+  }
+  assert.ok(seen>=4,'应覆盖总单与子单模板引用');
+});

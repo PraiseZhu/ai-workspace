@@ -9,8 +9,8 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 先读 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md` 的任务 issue 范式，按 §6 派会话前再读 `~/.claude/rules-lib/sessions.md`。正文模板：
 
-- 总 issue：`~/AI-Agent/Claude/capabilities/source/templates/task/task-issue-parent.md`
-- 子 issue：`~/AI-Agent/Claude/capabilities/source/templates/task/task-issue-child.md`
+- 总 issue：`~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md`
+- 子 issue：`~/AI-Agent/Claude/capabilities/source/templates/task-issue-child.md`
 
 ## 0. 看要开什么
 
@@ -103,7 +103,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - 总 issue 链接；子 issue 列表（编号、并行组、依赖）。
 - 现在就能开工的子 issue；其余每个要等谁合进 main。
 - 拆的时候发现、用户没提过的别的活，列一行，不开单。
-- 一句推进指令：`批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号）。用户发这句后由对应主控核对归属并通过 `approve-exec` 按章程推进，见第 6 节。
+- 交接结果：handoff 已按 target 发出时写「已交 BUILD」或「已交独立单主控」及回执，不再让用户发推进指令。只有 handoff 没有 message（如 registered、queued）且需要用户授权开工时，才给一句 `批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号），由对应主控核对归属后按第 6 节推进。
 
 本 skill 不写代码、不开 PR。
 

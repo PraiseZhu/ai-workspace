@@ -66,7 +66,7 @@ BUILD 直派的任何会话（`start.mjs` 开的 lead / direct 会话、`main-re
 
 1. **先存档原文**：先读取目标 issue 完整正文并存档原文（避免改写丢失用户原话、复现步骤与现场数据）。
 2. **核对目标仓当前 `main`，已修好则直接关闭**：按目标仓当前 `main` 核对 issue 描述的问题与代码位置。如果发现问题在目标仓已经修好，直接附证据（commit、代码位置或验证结果）关闭 issue，不再补格式。
-3. **按 `templates/task/task-issue-child.md` 改写正文（旧说明中的 `templates/task-issue-child.md` 已迁入 task 子目录）**：对照 `~/AI-Agent/Claude/capabilities/source/templates/task/task-issue-child.md` 补齐缺失段与格式（目标、原因、范围、不做、依赖、界面与交互预期、验收标准、待定问题等；独立 issue 保留首行引用块与「优先级」行），**只补格式，不改问题本身**；代码文件路径与行号按目标仓当前 `main` 核对；总 issue 下有子 issue 报 invalid 时，针对对应的 invalid 子 issue 补齐。
+3. **按 `templates/task-issue-child.md` 改写正文**：对照 `~/AI-Agent/Claude/capabilities/source/templates/task-issue-child.md` 补齐缺失段与格式（目标、原因、范围、不做、依赖、界面与交互预期、验收标准、待定问题等；独立 issue 保留首行引用块与「优先级」行），**只补格式，不改问题本身**；代码文件路径与行号按目标仓当前 `main` 核对；总 issue 下有子 issue 报 invalid 时，针对对应的 invalid 子 issue 补齐。
 4. **缺只有用户知道的信息时写进「待定问题」，不自己编**：遇到缺少必须由用户确认的信息（如未定产品方案、外部账号或环境条件）时，如实写进「待定问题」段，不自己编造结论。
 5. **在「变更记录」写明改了什么**：在正文末尾的「变更记录」表写明补格式日期、具体改了什么以及原因。
 6. **用 `batch.mjs status --issue <号>` 确认不再是 invalid**：更新正文后运行 `node ~/.claude/skills/approve-exec/scripts/batch.mjs status --issue <owner/repo#号>`（总 issue 或独立 issue 均适用），确认输出不再存在 `invalid` 项；补齐后等待下一轮看板派单将其列为候选并派出。
