@@ -288,8 +288,7 @@ export function describeScanFailure(result = {}) {
   return `exit-${result.status ?? 'unknown'}`;
 }
 
-// 把 Git 段的失败结果映射成 alert：整台机器的扫描失败算一条，Windows 的逐仓失败各算一条；
-// macOS 逐仓的 fetch-failed 只记在报告 errors 里，不刷告警。
+// macOS 还会扫描日常开发仓，只有工作台仓跳过更新需要提醒。Windows 只提醒分发清单中的仓。
 export function collectGitScanAlerts(gitSummary = {}) {
   const alerts = [];
   for (const [devId, result] of Object.entries(gitSummary)) {
@@ -298,9 +297,22 @@ export function collectGitScanAlerts(gitSummary = {}) {
       alerts.push(`设备 ${devId} 的 Git 扫描失败：${result.error}`);
       continue;
     }
+    const workspace = 'Project ClaudeHome';
+    const skipped = Array.isArray(result.branchSkipped)
+      ? result.branchSkipped.find((entry) => entry?.name === workspace)
+      : undefined;
+    if (skipped) {
+      alerts.push(`设备 ${devId} 的 ${workspace} 当前分支为 ${skipped.branch}，本轮没有更新`);
+    } else if (Array.isArray(result.dirtySkipped) && result.dirtySkipped.includes(workspace)) {
+      alerts.push(`设备 ${devId} 的 ${workspace} 有未提交改动，本轮没有更新`);
+    }
     for (const [repoKey, repoResult] of Object.entries(result)) {
       if (!repoResult || typeof repoResult !== 'object') continue;
       const action = String(repoResult.action || '');
+      if (action === 'dirty-skipped' && WINDOWS_BUNDLE_REPOS.some((repo) => repo.key === repoKey)) {
+        alerts.push(`设备 ${devId} 的 ${repoKey} 有未提交改动，本轮没有更新`);
+        continue;
+      }
       if (action !== 'failed' && !action.endsWith('-failed')) continue;
       const reason = String(repoResult.error || repoResult.reason || action).trim().slice(0, 200);
       alerts.push(`设备 ${devId} 的 ${repoKey} Git 同步失败：${reason}`);
