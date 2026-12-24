@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { main as reviewPackets } from './review-packets.mjs'
+import { computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
 import { sign } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -25,7 +25,9 @@ const REVIEWED_TIERS = new Set(['single', 'full'])
 const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2e'])
 
 function parseArgs([action, ...args]) {
-  const allowed = action === 'read' ? ['repo', 'pr'] : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest']
+  const allowed = action === 'read'
+    ? ['repo', 'pr']
+    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest', 'user-override-quote', 'user-override-at', 'user-override-role']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
@@ -43,7 +45,16 @@ function parseArgs([action, ...args]) {
   if (action === 'write' && (!SHA.test(options.head ?? '') || !REVIEWED_TIERS.has(options.tier))) {
     throw new Error('write 要 --head <40 位 sha> 和 --tier <single|full>')
   }
-  return { action, ...options }
+  const userOverride = action === 'write'
+    ? parseUserOverride({
+      quote: options['user-override-quote'],
+      at: options['user-override-at'],
+      role: options['user-override-role'],
+      tier: options.tier,
+      hasTester: Boolean(options.tester),
+    })
+    : null
+  return { action, ...options, userOverride }
 }
 
 const hasInstalledOwner = (owner) => INSTALLATION_OWNERS.some((item) => item.toLowerCase() === String(owner ?? '').toLowerCase())
@@ -217,14 +228,297 @@ async function staleReason(get, issuePath, check) {
   return uncertainTime ? '无法核对档位标签与检查的先后顺序' : null
 }
 
+const TEST_ROUTES = [TEST_ROUTE, HANDTEST_ROUTE]
+const REVIEW_LADDERS = [
+  ['praise-review-light', 'praise-review', 'praise-review-deep'],
+  ['praise-review-light-agy', 'praise-review-agy', 'praise-review-deep-agy'],
+]
+const MISSING_ROUTE_LINE_RE = /^跨机缺路由：([A-Za-z0-9\u4e00-\u9fa5._-]+(?: [A-Za-z0-9\u4e00-\u9fa5._-]+)*)\s+无\s+((?:praise|video)-[a-z0-9-]+)$/
+const HEX64_RE = /^[a-f0-9]{64}$/i
+
+function allowedReviewRoutes(expectedRoute) {
+  for (const ladder of REVIEW_LADDERS) {
+    const idx = ladder.indexOf(expectedRoute)
+    if (idx !== -1) return ladder.slice(idx)
+  }
+  return expectedRoute ? [expectedRoute] : []
+}
+
+const OVERRIDE_ROLES = new Set(['reviewer', 'tester', 'both'])
+
+function parseUserOverride({ quote, at, role, tier, hasTester = false } = {}) {
+  const q = String(quote ?? '').trim()
+  const t = String(at ?? '').trim()
+  const r = role === undefined ? '' : String(role).trim()
+  if (!q && !t) {
+    if (quote !== undefined || at !== undefined || role !== undefined) {
+      throw new Error('用户点名型号例外必须同时提供非空的用户原话（--user-override-quote）和时间（--user-override-at），缺一不可')
+    }
+    return null
+  }
+  if (!q || !t) {
+    throw new Error('用户点名型号例外必须同时提供用户原话（--user-override-quote）和时间（--user-override-at），缺一不可')
+  }
+  if (!/\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(t) || Number.isNaN(Date.parse(t))) {
+    throw new Error(`用户点名型号例外的时间格式无效（需合法的日期时间，如 2026-12-23T10:30:00+08:00），当前：${t}`)
+  }
+  if (r && !OVERRIDE_ROLES.has(r)) {
+    throw new Error(`--user-override-role 只能是 reviewer / tester / both，当前：${r}`)
+  }
+  if (tier === 'full' && hasTester) {
+    if (!r) {
+      throw new Error('full 档同时有审查员与测试员时，用户点名例外必须传 --user-override-role <reviewer|tester|both> 明确豁免哪一侧')
+    }
+    return { quote: q, at: t, role: r }
+  }
+  if (r === 'tester') {
+    throw new Error('当前无测试员，--user-override-role 不能为 tester')
+  }
+  return { quote: q, at: t, role: r || 'reviewer' }
+}
+
 function cindyDirs() {
   const root = process.platform === 'darwin' ? join(homedir(), 'Library/Application Support')
     : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
   return ['CindyGlobal', 'Cindy'].map(name => join(root, name)).filter(existsSync)
 }
 
-function workerReport(db, id, role, head, receipts) {
-  const worker = db.prepare(`SELECT w.role, w.status, w.session_id, w.remote_session_id, t.lead_session_id
+function extractWorkerDispatches(rawContent) {
+  let obj
+  try { obj = JSON.parse(String(rawContent ?? '')) } catch { return [] }
+  if (!obj || typeof obj !== 'object') return []
+  const rawName = String(obj.mcpToolName || obj.toolName || obj.name || '')
+  let input = obj.input ?? obj.arguments ?? {}
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input) } catch { input = {} }
+  }
+  let tool = rawName.split(/(?:__|:)/).at(-1) ?? ''
+  if (tool === 'run_tool' && typeof input?.name === 'string') {
+    tool = input.name
+    input = input.arguments ?? {}
+    if (typeof input === 'string') {
+      try { input = JSON.parse(input) } catch { input = {} }
+    }
+  }
+  const toItem = (w) => ({
+    role: String(w?.role ?? '').trim(),
+    label: String(w?.label ?? '').trim(),
+    model_group: String(w?.model_group ?? '').trim(),
+    model: String(w?.model ?? '').trim(),
+    target_device: String(w?.execution_device_id ?? '').trim(),
+    message: String(w?.initial_task ?? w?.task ?? w?.message ?? ''),
+  })
+  if (tool === 'create_worker') return [toItem(input)]
+  if (tool === 'create_workers' && Array.isArray(input?.workers)) return input.workers.map(toItem)
+  return []
+}
+
+function readToolResultText(db, sessionId, toolUseId, msgCols) {
+  if (!toolUseId || !msgCols.has('tool_use_id')) return null
+  const row = db.prepare(`SELECT content FROM messages
+    WHERE session_id=? AND role='tool_result' AND tool_use_id=? LIMIT 1`).get(sessionId, toolUseId)
+  return row ? String(row.content ?? '') : null
+}
+
+function parseToolResultPayload(resText) {
+  if (!resText) return null
+  const trimmed = String(resText).trim()
+  if (!trimmed || trimmed.startsWith('<tool_use_error>')) return { failed: true }
+  let obj
+  try { obj = JSON.parse(trimmed) } catch { return null }
+  if (Array.isArray(obj)) {
+    const textPart = obj.find((p) => p && typeof p.text === 'string')
+    return textPart ? parseToolResultPayload(textPart.text) : null
+  }
+  if (!obj || typeof obj !== 'object') return null
+  if (obj.type === 'tool_result_compacted') return { compacted: true }
+  if (typeof obj.content === 'string' && !('results' in obj) && !('worker_id' in obj)) {
+    return parseToolResultPayload(obj.content)
+  }
+  if (obj.ok === false || obj.is_error === true) return { failed: true }
+  return obj
+}
+
+function entryMatchesWorker(entry, worker) {
+  if (!entry || typeof entry !== 'object') return false
+  const ids = [entry.worker_id, entry.workerId, entry.id].filter(Boolean).map(String)
+  if (worker.id && ids.includes(String(worker.id))) return true
+  const sids = [entry.worker_session_id, entry.session_id, entry.sessionId, entry.remote_session_id].filter(Boolean).map(String)
+  if (worker.session_id && sids.includes(String(worker.session_id))) return true
+  if (worker.remote_session_id && sids.includes(String(worker.remote_session_id))) return true
+  return false
+}
+
+function pickBatchItem(items, resultEntry, resultIndex, resultCount, workerLabel) {
+  const byLabel = (lbl) => {
+    const clean = String(lbl ?? '').trim().toLowerCase()
+    if (!clean) return null
+    const hits = items.filter((it) => it.label && it.label.toLowerCase() === clean)
+    return hits.length === 1 ? hits[0] : null
+  }
+  if (resultCount === items.length && resultIndex >= 0 && resultIndex < items.length) {
+    const item = items[resultIndex]
+    const resLabel = String(resultEntry?.label ?? '').trim().toLowerCase()
+    if (!resLabel || !item.label || resLabel === item.label.toLowerCase()) return item
+  }
+  return byLabel(resultEntry?.label) ?? byLabel(workerLabel)
+}
+
+function findWorkerBatchState(db, worker) {
+  let binding = null
+  const closedOtherBatches = new Set()
+  const rows = db.prepare(`SELECT content FROM messages
+    WHERE session_id=? AND role='tool_result' AND content LIKE '%creation_batches%'
+    ORDER BY created_at DESC, rowid DESC`).all(worker.lead_session_id)
+  for (const row of rows) {
+    const payload = parseToolResultPayload(row.content)
+    const batches = Array.isArray(payload?.creation_batches) ? payload.creation_batches : []
+    for (const batch of batches) {
+      const batchId = typeof batch?.batch_id === 'string' ? batch.batch_id.trim() : ''
+      if (!batchId || !Array.isArray(batch.results)) continue
+      const idx = batch.results.findIndex((r) => entryMatchesWorker(r, worker))
+      if (idx !== -1) {
+        if (!binding) {
+          binding = { batchId, resultEntry: batch.results[idx], resultIndex: idx, resultCount: batch.results.length }
+        }
+      } else if (batch.status === 'completed') {
+        closedOtherBatches.add(batchId)
+      }
+    }
+  }
+  return { binding, closedOtherBatches }
+}
+
+function findWorkerDispatch(db, worker, role) {
+  const msgCols = new Set(db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name))
+  if (!msgCols.has('session_id') || !msgCols.has('role') || !msgCols.has('content')) return null
+  const toolUseIdExpr = msgCols.has('tool_use_id') ? 'tool_use_id' : 'NULL AS tool_use_id'
+  const createdExpr = msgCols.has('created_at') ? 'created_at' : '0 AS created_at'
+  const { binding: batchBinding, closedOtherBatches } = findWorkerBatchState(db, worker)
+  const rows = db.prepare(`SELECT content, ${toolUseIdExpr}, ${createdExpr} FROM messages
+    WHERE session_id=? AND role='tool_use' AND content LIKE '%create_worker%'
+    ORDER BY created_at DESC, rowid DESC`).all(worker.lead_session_id)
+
+  const fallbacks = []
+  for (const row of rows) {
+    const items = extractWorkerDispatches(row.content)
+    if (!items.length) continue
+    const resText = readToolResultText(db, worker.lead_session_id, row.tool_use_id, msgCols)
+    const payload = parseToolResultPayload(resText)
+    if (payload?.failed) continue
+    const delta = (worker.created_at && row.created_at) ? Number(worker.created_at) - Number(row.created_at) : Infinity
+    const isAfter = delta < 0
+
+    // 1) 优先按回执里的 worker 编号、会话编号或 list_workers 终态 batch_id 精确定位，不再要求角色名与宿主归一化后的 role 一致
+    if (Array.isArray(payload?.results)) {
+      const idx = payload.results.findIndex((r) => entryMatchesWorker(r, worker))
+      if (idx !== -1) {
+        // 编号命中该批但无法精确对到具体某一项时直接拒绝，绝不拿同批另一项顶替
+        return pickBatchItem(items, payload.results[idx], idx, payload.results.length, worker.label)
+      }
+      const batchId = typeof payload.batch_id === 'string' ? payload.batch_id.trim() : ''
+      if (batchId && batchBinding && batchId === batchBinding.batchId) {
+        return pickBatchItem(items, batchBinding.resultEntry, batchBinding.resultIndex, batchBinding.resultCount, worker.label)
+      }
+      if (batchId && closedOtherBatches.has(batchId)) continue
+      // 异步分批创建且无 list_workers 终态记录时，与压缩回执同分（40），排除晚于创建的派工并按时间邻近度优先当前派工
+      const wLabel = String(worker.label ?? '').trim().toLowerCase()
+      const pendingIdxs = payload.results
+        .map((r, i) => ({ r, i }))
+        .filter(({ r }) => ['creating', 'pending'].includes(String(r?.status ?? '').toLowerCase()))
+      if (!isAfter && wLabel && pendingIdxs.length > 0) {
+        const labelMatches = pendingIdxs.filter(({ r }) => String(r?.label ?? '').trim().toLowerCase() === wLabel)
+        if (labelMatches.length === 1) {
+          const { r, i } = labelMatches[0]
+          const picked = pickBatchItem(items, r, i, payload.results.length, worker.label)
+          if (picked) {
+            fallbacks.push({ item: picked, score: 40, delta, created_at: Number(row.created_at) || 0 })
+          }
+        }
+      }
+      continue
+    }
+    if (payload && !payload.compacted) {
+      if (entryMatchesWorker(payload, worker)) {
+        return items.length === 1 ? items[0] : pickBatchItem(items, payload, -1, 0, worker.label)
+      }
+      if (payload.worker_id || payload.workerId || payload.worker_session_id || payload.session_id) continue
+    }
+    const rawIdHit = Boolean(resText && !payload?.compacted && (
+      (worker.id && resText.includes(String(worker.id)))
+      || (worker.session_id && resText.includes(String(worker.session_id)))
+    ))
+    if (rawIdHit) {
+      if (items.length === 1) return items[0]
+      return pickBatchItem(items, null, -1, 0, worker.label)
+    }
+
+    // 2) 回执被压缩或缺失时的降级：排除明确晚于 Worker 创建的派工，多成员批次仅认大小写不敏感的唯一标签命中，不猜测
+    if (isAfter) continue
+    const wLabel = String(worker.label ?? '').trim().toLowerCase()
+    const labelHits = wLabel ? items.filter((it) => it.label && it.label.toLowerCase() === wLabel) : []
+    if (labelHits.length === 1) {
+      fallbacks.push({ item: labelHits[0], score: 40, delta, created_at: Number(row.created_at) || 0 })
+    } else if (items.length === 1 && (!wLabel || !items[0].label)) {
+      const score = items[0].role === role ? 10 : 5
+      fallbacks.push({ item: items[0], score, delta, created_at: Number(row.created_at) || 0 })
+    }
+  }
+  if (!fallbacks.length) return null
+  fallbacks.sort((a, b) => (b.score - a.score) || (a.delta - b.delta) || (b.created_at - a.created_at))
+  return fallbacks[0].item
+}
+
+function findMissingRouteException(message, expectedRoutes) {
+  for (const rawLine of String(message ?? '').split(/\r?\n/)) {
+    const m = MISSING_ROUTE_LINE_RE.exec(rawLine.trim())
+    if (!m || HEX64_RE.test(m[1])) continue
+    const routeId = m[2].toLowerCase()
+    if (expectedRoutes.includes(routeId)) return { device: m[1], routeId }
+  }
+  return null
+}
+
+export function verifyWorkerRoute({ db, worker, role, expectedRoutes, exactRoutes = expectedRoutes, userOverride }) {
+  const roleLabel = role === 'reviewer' ? '审查员' : '测试员'
+  const expectedText = expectedRoutes.join(' 或 ')
+  const item = findWorkerDispatch(db, worker, role)
+  if (!item) {
+    throw new Error(`未找到${roleLabel}的宿主派工记录，必须传 model_group: ${expectedText}`)
+  }
+  if (item.model_group) {
+    if (!expectedRoutes.includes(item.model_group)) {
+      throw new Error(`${roleLabel}走了错误路由 ${item.model_group}，应传 model_group: ${expectedText}`)
+    }
+    return { mode: 'model_group', route: item.model_group }
+  }
+  if (userOverride) {
+    return { mode: 'user_override', override: userOverride }
+  }
+  const target = String(item.target_device || worker.execution_device_id || '').trim()
+  const isRemote = (Boolean(target) && target.toLowerCase() !== 'local') || Boolean(worker.remote_session_id)
+  const fallback = findMissingRouteException(item.message, exactRoutes)
+  if (isRemote && fallback) {
+    return { mode: 'remote_missing_route', route: fallback.routeId, targetDevice: fallback.device }
+  }
+  const actualDesc = item.model ? `直接指定型号 ${item.model}` : '未传 model_group'
+  const copyHint = exactRoutes.map((r) => `跨机缺路由：<目标机> 无 ${r}`).join(' 或 ')
+  if (isRemote) {
+    throw new Error(`${roleLabel}未走智能路由（${actualDesc}），必须传 model_group: ${expectedText}；若目标电脑无该路由，须在派工消息单独一行写明「${copyHint}」`)
+  }
+  const hasLine = String(item.message ?? '').split(/\r?\n/).some((line) => MISSING_ROUTE_LINE_RE.test(line.trim()))
+  const localNote = hasLine ? '（本机派工不适用跨机缺路由例外）' : ''
+  throw new Error(`${roleLabel}未走智能路由（${actualDesc}）${localNote}，必须传 model_group: ${expectedText}`)
+}
+
+function workerReport(db, id, role, head, receipts, routeContext) {
+  const workerCols = new Set(db.prepare('PRAGMA table_info(orca_workers)').all().map((c) => c.name))
+  const extraSelect = [
+    workerCols.has('label') ? 'w.label' : 'NULL AS label',
+    workerCols.has('execution_device_id') ? 'w.execution_device_id' : 'NULL AS execution_device_id',
+    workerCols.has('created_at') ? 'w.created_at' : 'NULL AS created_at',
+  ].join(', ')
+  const worker = db.prepare(`SELECT w.id, w.role, w.status, w.session_id, w.remote_session_id, ${extraSelect}, t.lead_session_id
     FROM orca_workers w JOIN orca_teams t ON t.id=w.team_id
     JOIN sessions lead ON lead.id=t.lead_session_id WHERE w.id=?`).get(id)
   if (!worker) return null
@@ -261,13 +555,30 @@ function workerReport(db, id, role, head, receipts) {
     const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', remote || local)
     assertIndependent(author, reviewer)
   }
-  return [local, remote].filter(Boolean)
+  const expectedRoutes = role === 'reviewer'
+    ? allowedReviewRoutes(routeContext.expectedReviewRoute)
+    : TEST_ROUTES
+  const exactRoutes = role === 'reviewer' ? [routeContext.expectedReviewRoute] : TEST_ROUTES
+  const overrideForRole = routeContext.userOverride
+    && (routeContext.userOverride.role === 'both' || routeContext.userOverride.role === role)
+    ? routeContext.userOverride
+    : null
+  const route = verifyWorkerRoute({
+    db,
+    worker,
+    role,
+    expectedRoutes,
+    exactRoutes,
+    userOverride: overrideForRole,
+  })
+  return { sessions: [local, remote].filter(Boolean), route }
 }
 
-function checkWorkers(receipts, dirs) {
+function checkWorkers(receipts, dirs, routeContext) {
   const { reviewer, tester, head } = receipts
   const required = tester ? { reviewer, tester } : { reviewer }
   const seen = new Map()
+  const routes = new Map()
   for (const dir of dirs) {
     for (const file of readdirSync(dir, { withFileTypes: true })) {
       if (!file.isFile() || !/^cindy-.+\.db$/.test(file.name)) continue
@@ -277,8 +588,9 @@ function checkWorkers(receipts, dirs) {
         // 未初始化的同名空库没有记录。非空库缺表或读取失败仍报错。
         if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get()) continue
         for (const [role, id] of Object.entries(required)) {
-          const sessions = workerReport(db, id, role, head, receipts)
-          if (!sessions) continue
+          const found = workerReport(db, id, role, head, receipts, routeContext)
+          if (!found) continue
+          const { sessions, route } = found
           // 升级迁移后两库可保留同一条记录，每份都要通过核验。
           for (const [other, ids] of seen) {
             if (role === other ? ids.join(':') !== sessions.join(':') : sessions.some(s => ids.includes(s))) {
@@ -286,6 +598,7 @@ function checkWorkers(receipts, dirs) {
             }
           }
           seen.set(role, sessions)
+          routes.set(role, route)
         }
       } finally {
         db.close()
@@ -295,6 +608,7 @@ function checkWorkers(receipts, dirs) {
   for (const role of Object.keys(required)) {
     if (!seen.has(role)) throw new Error(`未找到 ${role} 的独立完成记录`)
   }
+  return Object.fromEntries(routes)
 }
 
 const verifier = fileURLToPath(new URL('../../approve-exec/scripts/verify-pr.mjs', import.meta.url))
@@ -413,11 +727,60 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
   }
 }
 
+async function readPrFilesWithApp(get, pullPath, expectedCount = null) {
+  const entries = []
+  let rawCount = 0
+  for (let page = 1; page <= 30; page += 1) {
+    const list = await get(`${pullPath}/files?per_page=${PAGE_SIZE}&page=${page}`)
+    if (!Array.isArray(list)) throw new Error('GitHub API 未返回有效的 PR 文件列表')
+    rawCount += list.length
+    for (const entry of list) {
+      if (!entry?.filename) continue
+      const record = { filename: entry.filename, additions: entry.additions, deletions: entry.deletions, changes: entry.changes }
+      entries.push(record)
+      if (entry.previous_filename) entries.push({ ...record, filename: entry.previous_filename })
+    }
+    if (list.length < PAGE_SIZE) {
+      if (typeof expectedCount === 'number' && rawCount < expectedCount) {
+        throw new Error(`PR 文件列表不完整（已读 ${rawCount}/${expectedCount}），无法完整核对审查风险与路由`)
+      }
+      return entries
+    }
+  }
+  throw new Error('PR 改动文件超过 3000 个（分页未读完），无法完整核对审查风险与路由')
+}
+
+async function hasGreenCiWithApp(get, repoPath, head) {
+  const runs = []
+  for (let page = 1; page <= 30; page += 1) {
+    const raw = await get(`${repoPath}/commits/${head}/check-runs?per_page=${PAGE_SIZE}&page=${page}`)
+    if (!Array.isArray(raw?.check_runs)) return false
+    runs.push(...raw.check_runs)
+    if (raw.check_runs.length < PAGE_SIZE) break
+  }
+  const ciRuns = runs.filter((run) => run?.app?.id !== APP_ID && String(run?.name ?? '').toLowerCase() !== CHECK_NAME)
+  return ciRuns.length > 0
+    && ciRuns.some((run) => run?.status === 'completed' && run.conclusion === 'success')
+    && ciRuns.every((run) => run?.status === 'completed' && ['success', 'skipped', 'neutral'].includes(run.conclusion))
+}
+
+function formatRouteLine(label, route) {
+  if (!route) return null
+  if (route.mode === 'remote_missing_route') {
+    return `${label}：跨机缺路由（${route.targetDevice} 无 ${route.route}）`
+  }
+  if (route.mode === 'user_override') {
+    return `${label}：用户点名例外（时间 ${route.override.at}｜原话：${route.override.quote}）`
+  }
+  return `${label}：${route.route}`
+}
+
 export async function main(argv = process.argv.slice(2), {
   get, fetcher = globalThis.fetch, env = process.env, dbDirs = cindyDirs(), repoDir = process.cwd(), verifyScript = verifier,
+  lightRouteConfigured,
 } = {}) {
   const args = parseArgs(argv)
-  const { action, repo, pr, head, tier, reviewer, tester } = args
+  const { action, repo, pr, head, tier, reviewer, tester, userOverride } = args
   const ceAck = args['ce-ack']
   const repoPath = `/repos/${repo}`
   const pullPath = `${repoPath}/pulls/${pr}`
@@ -450,24 +813,32 @@ export async function main(argv = process.argv.slice(2), {
   const latest = await latestCheck(getWithApp, repoPath, head)
   if (latest?.tier !== tier) throw new Error(`拒绝写入：审查档位 ${tier}，当前检查档位 ${latest?.tier ?? '无'}`)
   if (!reviewer || (tier === 'single' && tester)) throw new Error('需指定 --reviewer，只有 full 可传 --tester')
+  const author = digestRoute(args['author-digest'], '作者')
+  const files = await readPrFilesWithApp(getWithApp, pullPath, pull.changed_files)
+  const routeInfo = computeReviewRoute({ author, files, lightRouteConfigured })
   if (tier === 'full' && !tester) {
-    const packet = reviewPackets(['--repo', repo, '--pr', pr, '--author-digest', args['author-digest']])
-    if (packet.head !== head || packet.review_tier !== 'light' || packet.e2e_mode !== 'ci-sufficient') {
+    const greenCi = routeInfo.review_tier === 'light' && await hasGreenCiWithApp(getWithApp, repoPath, head)
+    if (!greenCi) {
       throw new Error('full 缺独立 --tester')
     }
   }
-  checkWorkers(args, dbDirs)
+  const routeContext = { expectedReviewRoute: routeInfo.review_route, userOverride }
+  checkWorkers(args, dbDirs, routeContext)
   const commands = runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
-  checkWorkers(args, dbDirs)
+  const workerRoutes = checkWorkers(args, dbDirs, routeContext)
   const final = await latestCheck(getWithApp, repoPath, head)
   if (final?.check.id !== latest.check.id || final.tier !== tier || (await assertHead()).base !== base) {
     throw new Error('检查、档位或基线已变化')
   }
+  const routeLines = [
+    formatRouteLine('审查路由', workerRoutes.reviewer),
+    formatRouteLine('测试路由', workerRoutes.tester),
+  ].filter(Boolean)
   const body = {
     status: 'completed', conclusion: 'success', external_id: 'tier=' + tier,
     output: { title: '本地审查通过：' + tier, summary: [
       'head: ' + head, '单审: success', tester ? 'e2e: success' : 'e2e: 无需独立测试',
-      ...commands, 'P0: 0 / P1: 0 / P2: 0',
+      ...routeLines, ...commands, 'P0: 0 / P1: 0 / P2: 0',
     ].join('\n') },
   }
   await github(fetcher, 'PATCH', `${repoPath}/check-runs/${latest.check.id}`, token, body)

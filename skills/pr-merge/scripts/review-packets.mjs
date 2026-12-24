@@ -2,7 +2,7 @@
 // 生成合并前单审和 e2e 两份 Orca 派工包正文（pr-merge 第 4 步）。只读 GitHub（本机 gh），不写任何东西。
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
-// 输出 { head, issue, review, e2e, review_tier, review_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
+// 输出 { head, issue, review, e2e, review_tier, review_route, test_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
 import { reviewSuffix, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
@@ -177,8 +177,35 @@ function hasGreenCi(gh, repo, head) {
 
 const section = (title, text) => (text && text.trim() ? `\n${title}：\n${text.trim()}\n` : '')
 
+export const TEST_ROUTE = 'praise-e2e'
+export const HANDTEST_ROUTE = 'praise-handtest'
+
+export function computeReviewRoute({ author, files = [], lightRouteConfigured } = {}) {
+  const risk = classifyReviewRisk(files)
+  const suffix = reviewSuffix(author)
+  const configuredLight = typeof lightRouteConfigured === 'boolean'
+    ? lightRouteConfigured
+    : hasConfiguredLightRoute('praise-review-light' + suffix)
+  const reviewRoute = risk.tier === 'light' && !configuredLight ? 'praise-review' + suffix : risk.route + suffix
+  const reviewRouteNote = risk.tier === 'light' && !configuredLight
+    ? `${risk.route}${suffix} 未配置，已显式回退到 ${reviewRoute}`
+    : undefined
+  return {
+    risk,
+    review_tier: risk.tier,
+    review_route: reviewRoute,
+    ...(reviewRouteNote ? { review_route_note: reviewRouteNote } : {}),
+    test_route: TEST_ROUTE,
+  }
+}
+
 export function buildPackets(opts, pr) {
   const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [], hasCi = false } = opts
+  const { risk, review_route: reviewRoute, review_route_note: reviewRouteNote, test_route: testRoute } = computeReviewRoute({
+    author: opts.author,
+    files,
+    lightRouteConfigured: opts.lightRouteConfigured,
+  })
   const id = `PR #${number}（${repo}）`
   const where = repoDir ? `当前工作目录就是 ${repo} 主检出（${repoDir}）。` : `当前工作目录就是 ${repo} 主检出。`
   const round = prevHead ? `复审：本轮取代你针对 ${prevHead.slice(0, 8)} 的结论，${prevHead.slice(0, 8)}..${pr.head.slice(0, 8)} 之间的改动是本轮重点。` : `首轮：完整审查 origin/${pr.base}...${pr.head}。`
@@ -189,12 +216,15 @@ export function buildPackets(opts, pr) {
     section('lead 已裁定不修、本轮不要再报', settled),
     section('已知环境失败（main 上同样存在，不算本 PR 问题）', knownEnv),
   ].join('')
+  const reviewRouteLine = `\n派工路由：派单时只传 model_group="${reviewRoute}"，禁止写死 model / agent / provider_id / effort。`
+  const e2eRouteLine = `\n派工路由：派单时只传 model_group="${testRoute}"（真机手测传 "${HANDTEST_ROUTE}"），禁止写死 model / agent / provider_id / effort。`
   const review = [
     `单审 ${id}，${head}。${round}`,
     common,
     `\nDecisions：${SKILL_RULE}${SCOPE_RULE}`,
     `\nTask：git fetch origin pull/${number}/head，确认 head 匹配；在 .worktrees/review-pr/pr-${number} 建 detached 审查树，审完移除。${where}读 diff，对照任务 issue 和 PR 正文的验收对照，必要时跑定向测试或写最小复现；新测试撤掉修复是否会失败。交付：结论（通过 / 要改）、P0–P2、既有问题、待核实。${RUN_RULE}日志放仓内 _tmp/review-${number}/。`,
     `\nBoundaries：${DONT_RULE}`,
+    reviewRouteLine,
   ].join('')
   const graybox = workbenchGrayboxStep(repo, number, pr.base)
   const e2e = graybox
@@ -204,6 +234,7 @@ export function buildPackets(opts, pr) {
         `\nDecisions：先跑工作台灰盒确定性脚本（原样贴 JSON 和退出码，不做判断）；其余 SC 演示若需对照，在 PR head 和 origin/${pr.base} 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。`,
         `\nTask：git fetch origin pull/${number}/head；${where}在 .worktrees/test/e2e-${number}（PR head）和 .worktrees/test/e2e-${number}-main（origin/${pr.base}）各建 detached 树，测完都移除。${graybox.note}：\`${graybox.cmd}\`，原样贴 JSON 和退出码，不做判断；并在真实入口上演示每条 SC 和上轮修复的场景。交付：灰盒脚本原样 JSON 输出与退出码、每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。${RUN_RULE}日志放仓内 _tmp/e2e-${number}/。`,
         `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
+        e2eRouteLine,
       ].join('')
     : [
         `e2e ${id}，${head}。${round}`,
@@ -211,14 +242,8 @@ export function buildPackets(opts, pr) {
         `\nDecisions：同一套测试在 PR head 和 origin/${pr.base} 上各跑一次，只有 PR 上失败、main 上通过的才算 PR 问题。只报本 PR 引入的 P0–P2（P2 含误导性测试、SC 没达成、声称的验证实际没做）。`,
         `\nTask：git fetch origin pull/${number}/head；${where}在 .worktrees/test/e2e-${number}（PR head）和 .worktrees/test/e2e-${number}-main（origin/${pr.base}）各建 detached 树，测完都移除。跑受影响的测试，并在真实入口上演示每条 SC 和上轮修复的场景。交付：每条 SC 的实测结论、演示结果、PR 独有失败清单、P0–P2。${RUN_RULE}日志放仓内 _tmp/e2e-${number}/。`,
         `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
+        e2eRouteLine,
       ].join('')
-  const risk = classifyReviewRisk(files)
-  const suffix = reviewSuffix(opts.author)
-  const configuredLight = typeof opts.lightRouteConfigured === 'boolean' ? opts.lightRouteConfigured : hasConfiguredLightRoute('praise-review-light' + suffix)
-  const reviewRoute = risk.tier === 'light' && !configuredLight ? 'praise-review' + suffix : risk.route + suffix
-  const reviewRouteNote = risk.tier === 'light' && !configuredLight
-    ? `${risk.route}${suffix} 未配置，已显式回退到 ${reviewRoute}`
-    : undefined
   const e2eMode = risk.tier === 'light' && hasCi ? 'ci-sufficient' : 'required'
   return {
     head: pr.head,
@@ -228,6 +253,7 @@ export function buildPackets(opts, pr) {
     review_tier: risk.tier,
     review_route: reviewRoute,
     ...(reviewRouteNote ? { review_route_note: reviewRouteNote } : {}),
+    test_route: testRoute,
     e2e_mode: e2eMode,
     review_risk: { classes: risk.classes, files: risk.files },
   }
