@@ -567,44 +567,57 @@ def run_once(
 
         if pending_file.exists():
             save_pending()
-        def send(item, message):
+        waiting = []
+
+        class Waiting(Exception):
+            pass
+
+        def send(item, message, kind, reconcile=False):
             payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
-            if not payload.get("silent"):
-                return client.call("sessions.dispatch", payload), payload["target_session_id"]
-            # 转发会话创建不代表最终送达。只有下一轮读到该次最终回执才推进去重。
             folder = sdir / "relay"
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            kind = "format" if item in needs_format_items else "mockup" if item in needs_ui_mockup_items else "start"
             key = hashlib.sha256((kind + ":" + item["ref"].lower()).encode()).hexdigest()
             marker = folder / key
+            fingerprint = hashlib.sha256(message.encode()).hexdigest()
             if marker.exists():
-                nonce = marker.read_text().strip()
+                record = json.loads(marker.read_text())
+                nonce = record["nonce"]
                 if not re.fullmatch("[a-f0-9]{32}", nonce):
                     raise DispatchRunError("跨机转发记录异常")
                 receipt = folder / nonce
                 status = receipt.read_text().strip() if receipt.exists() else ""
-                if status == "delivered":
-                    marker.unlink()
-                    receipt.unlink()
-                    return {"ok": True}, None
                 if not status and time.time() - marker.stat().st_mtime < 600:
-                    raise DispatchRunError("跨机转发等待最终回执")
-                if status not in ("ARCHIVED", "DELETED", "NOT_FOUND"):
+                    raise Waiting()
+                if status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered"):
                     raise DispatchRunError("跨机转发结果未知，保留待办，请核对后再派")
-                print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
+                marker.unlink()
+                receipt.unlink()
+                if status == "delivered" and record["message"] == fingerprint:
+                    return {"ok": True}, None
+                if status != "delivered":
+                    print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
+                reconcile = False
+            if reconcile:
+                payload = dispatch_payload(item, f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。", target, _LOCAL_VALUES)
+            if not payload.get("silent"):
+                return client.call("sessions.dispatch", payload), payload["target_session_id"]
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             nonce = uuid.uuid4().hex
             receipt = (folder / nonce).resolve()
             tmp = folder / (nonce + ".tmp")
-            tmp.write_text(nonce)
+            tmp.write_text(json.dumps(dict(nonce=nonce, message=fingerprint)))
             os.replace(tmp, marker)
             payload["message"] = (
                 f"转送后必须将最终回执写入本机文件 {json.dumps(str(receipt))}。"
                 "仅目标实际接收成功写 delivered，明确失败写 ARCHIVED、DELETED 或 NOT_FOUND，"
                 "其余写 unknown。不要写正文。\n" + payload["message"])
             rc = client.call("sessions.dispatch", payload)
-            if not isinstance(rc, dict) or rc.get("ok") is False:
-                raise DispatchRunError("转发创建未确认，请对账")
-            raise DispatchRunError("跨机转发等待最终回执")
+            if isinstance(rc, dict) and rc.get("ok") is False:
+                marker.unlink()
+                if kind == "start":
+                    pending.pop(item["ref"].lower(), None)
+                    save_pending()
+                raise DispatchRunError("转发创建失败，下轮重试")
+            raise Waiting()
 
         seen = set()
         for item in [*(report.get("takeovers") or []), *to_dispatch]:
@@ -618,21 +631,23 @@ def run_once(
             if key in seen:
                 continue
             seen.add(key)
-            if key in pending:
-                if time.time() - pending[key] < DEDUPE_WINDOW_SEC:
-                    continue
-                message = f"请接管 {ref}。上次投递结果未知，先对账，禁止重复派单。"
+            reconcile = key in pending
+            if reconcile and time.time() - pending[key] < DEDUPE_WINDOW_SEC:
+                continue
             pending[key] = 0
             save_pending()
             try:
-                rc, destination = send(item, message)
+                rc, destination = send(item, message, "start", reconcile)
+            except Waiting:
+                waiting.append(ref)
+                continue
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
                 continue
             if not isinstance(rc, dict) or not (rc.get("ok") is True or (
                     "ok" not in rc and rc.get("target_session_id") == destination
                     and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
-                if message.startswith("请接管") and rc == {}:
+                if (reconcile or message.startswith("请接管")) and rc == {}:
                     pending[key] = time.time()
                     save_pending()
                 failed.append({"ref": ref, "error": "投递未确认，待对账"})
@@ -647,7 +662,10 @@ def run_once(
             if not ref or not message:
                 continue
             try:
-                rc, destination = send(item, message)
+                rc, destination = send(item, message, "format")
+            except Waiting:
+                waiting.append(ref)
+                continue
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_format", "error": str(exc)})
                 continue
@@ -666,7 +684,10 @@ def run_once(
             if not ref or not message:
                 continue
             try:
-                rc, destination = send(item, message)
+                rc, destination = send(item, message, "mockup")
+            except Waiting:
+                waiting.append(ref)
+                continue
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_ui_mockup", "error": str(exc)})
                 continue
@@ -691,6 +712,7 @@ def run_once(
         "queued": [q.get("ref") for q in (report.get("queued") or []) if isinstance(q, dict) and q.get("ref")],
         "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
+        "waiting": waiting,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}
             for v in (report.get("valves", {}).get("closed") or [])
