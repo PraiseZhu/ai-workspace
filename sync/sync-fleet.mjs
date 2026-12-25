@@ -56,10 +56,10 @@ import { fileURLToPath } from 'node:url';
 import {
   loadRoutesSpec,
   renderModelGroupsText,
-  selectAutoStrategyForDevice,
   selectRoutesForDevice,
   validateRoutesSpec,
 } from './apply-model-groups.mjs';
+import { assertRouteSource, fingerprint, receiptFor } from './route-guard.mjs';
 import { CAPABILITIES_SOURCE, TASK_WORKFLOW_LINKS } from './apply-harness-live.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2220,20 +2220,20 @@ export async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun, skillsSo
   const flag = `${dryRun ? ' --dry-run' : ''} --device ${dev.id}${sourceArgs.length ? ` ${sourceArgs.join(' ')}` : ''}`;
   if (dev.id === selfId) {
     const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
-    const r = await execFile(process.execPath, [script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id, ...sourceArgs], {
+    const r = await execFile(process.execPath, ['--import', join(dirname(script), 'route-guard.mjs'), script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id, ...sourceArgs], {
       timeout: 60_000,
     });
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
   }
   if (dev.os === 'win32') {
     const r = await dev.ssh(
-      `node "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
+      `node --import "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/route-guard.mjs" "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
       { timeout: 60_000 },
     );
     return r.ok ? JSON.parse(r.stdout) : { error: describeScanFailure(r) };
   }
   const r = await dev.ssh(
-    `node "${dev.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
+    `node --import "${dev.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/route-guard.mjs" "${dev.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
     { timeout: 60_000 },
   );
   return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
@@ -2521,7 +2521,7 @@ export function buildGatewayFinalizeScript(
   const sourceFlag = skillsSource ? ` --skills-source ${shQuote(skillsSource)}` : '';
   const lines = [
     'set -e',
-    `sudo -n -u ${shQuote(serviceUser)} -H node ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)} --skip-claude-md${sourceFlag}`,
+    `sudo -n -u ${shQuote(serviceUser)} -H node --import ${shQuote(`${repoRoot}/sync/route-guard.mjs`)} ${shQuote(`${repoRoot}/sync/apply-harness-live.mjs`)} --json --device ${shQuote(id)} --skip-claude-md${sourceFlag}`,
   ];
   if (testRunner && runnerStagePath) {
     const src = shQuote(runnerStagePath);
@@ -2774,17 +2774,35 @@ export function parseModelGroupsReadOutput(stdout) {
   }
   const cut = files.find((f) => !f.complete);
   if (cut) throw new Error(`读取不完整，不写入：${cut.path}`);
-  return files.map((f) => ({ path: f.path, text: f.exists ? f.lines.join('\n').replace(/\n+$/, '\n') : null }));
+  return files.map((f) => ({ path: f.path, text: f.exists ? f.lines.join('\n') : null }));
 }
 
 /** Remote write: back up an existing file, then replace it atomically with stdin. */
-export function buildModelGroupsWriteScript(filePath, backupPath) {
-  const tmp = `${filePath}.tmp-fleet`;
+export function buildModelGroupsWriteScript(filePath, backupPath, before, after) {
+  const file = shQuote(filePath);
+  const digest = (path) => `actual=$(hash_file < ${path} || exit 1)`;
   return [
-    'set -e',
-    ...(backupPath ? [`cp -p ${shQuote(filePath)} ${shQuote(backupPath)}`] : []),
-    `cat > ${shQuote(tmp)}`,
-    `mv ${shQuote(tmp)} ${shQuote(filePath)}`,
+    'set -eu',
+    'umask 077',
+    'hash_file() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }',
+    `tmp=$(mktemp ${shQuote(filePath + '.tmp-fleet.XXXXXX')})`,
+    `trap 'rm -f "$tmp"' EXIT`,
+    'cat > "$tmp"',
+    digest('"$tmp"'),
+    `[ "\${actual%% *}" = ${fingerprint(after)} ] || exit 4`,
+    `[ ! -L ${file} ] || exit 5`,
+    ...(backupPath ? [
+      digest(file),
+      `[ "\${actual%% *}" = ${fingerprint(before)} ] || exit 5`,
+      `(set -C; cat ${file} > ${shQuote(backupPath)})`,
+      `cmp -s ${file} ${shQuote(backupPath)} || exit 5`,
+      digest(file),
+      `[ "\${actual%% *}" = ${fingerprint(before)} ] || exit 5`,
+      `mv "$tmp" ${file}`,
+    ] : [`ln "$tmp" ${file}`]),
+    digest(file),
+    `[ "\${actual%% *}" = ${fingerprint(after)} ] || exit 6`,
+    'echo verified',
   ].join('\n');
 }
 
@@ -2832,11 +2850,16 @@ export async function syncModelGroupsOnlyDeviceAsync(
   const spec = loadRoutesSpec(DEFAULT_REPO_ROOT);
   validateRoutesSpec(spec);
   const routes = selectRoutesForDevice(spec, dev.id);
-  const autoStrategy = selectAutoStrategyForDevice(spec, dev.id);
+
   // Both the read and the independent deny sync must fail to connect.
   let connectionFailureOnly = true;
   const ssh = async (script, opts) => {
-    const result = await runRemote(script, opts);
+    let result;
+    try {
+      result = await runRemote(script, opts);
+    } catch {
+      result = { ok: false, status: -1, stderr: '远端连接中断', stdout: '' };
+    }
     connectionFailureOnly &&= !result.ok && result.status === 255 &&
       /^ssh: connect to host \S+ port \d+: (?:Operation timed out|Connection timed out|Connection refused|No route to host|Network is unreachable)$/i.test(result.stderr.trim());
     return result;
@@ -2856,6 +2879,8 @@ export async function syncModelGroupsOnlyDeviceAsync(
   if (!mgResult) {
     try {
       files = parseModelGroupsReadOutput(read.stdout);
+      const allowed = new Set(dev.configDirs.map(dir => dir + '/owners/' + spec.ownerId + '/model-groups.json'));
+      if (files.some(f => !allowed.delete(f.path))) throw new Error('远端路由路径重复或不属于当前设备');
     } catch (err) {
       mgResult = { online: true, error: String(err.message || err).slice(0, 200) };
     }
@@ -2870,28 +2895,30 @@ export async function syncModelGroupsOnlyDeviceAsync(
       for (const f of files) {
         let rendered;
         try {
-          rendered = renderModelGroupsText(f.text, routes, spec.routeIdPrefix, autoStrategy);
+          assertRouteSource(DEFAULT_REPO_ROOT);
+          rendered = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
         } catch (err) {
           const safeErr = err instanceof SyntaxError ? 'invalid-json' : String(err.message || 'render-error').slice(0, 120);
           writeErr = `解析失败，不写入：${safeErr}`;
-          break;
+          continue;
         }
-        const { changed, text } = rendered;
+        const { changed, text, drift, blocked, added } = rendered;
+        const info = { path: f.path, drift, blocked, added };
         if (!changed) {
-          results.push({ path: f.path, action: 'unchanged' });
+          results.push({ ...info, action: 'unchanged' });
           continue;
         }
         if (dryRun) {
-          results.push({ path: f.path, action: f.text == null ? 'would-create' : 'would-update' });
+          results.push({ ...info, action: f.text == null ? 'would-create' : 'would-update' });
           continue;
         }
         const backup = f.text == null ? null : `${f.path}.bak-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
-        const w = await ssh(buildModelGroupsWriteScript(f.path, backup), { timeout: 20_000, input: text });
-        if (!w.ok) {
-          writeErr = `写入失败：${w.stderr.trim().slice(0, 160)}`;
-          break;
+        const w = await ssh(buildModelGroupsWriteScript(f.path, backup, f.text, text), { timeout: 20_000, input: text });
+        if (!w.ok || w.stdout?.trim() !== 'verified') {
+          writeErr = `写入失败：${(w.stderr || '未收到回读确认').trim().slice(0, 160)}`;
+          continue;
         }
-        results.push({ path: f.path, action: f.text == null ? 'created' : 'updated', ...(backup ? { backup } : {}) });
+        results.push({ ...info, action: f.text == null ? 'created' : 'updated', backup, receipt: receiptFor(JSON.parse(text), added) });
       }
       mgResult = writeErr
         ? { online: true, results, error: writeErr }

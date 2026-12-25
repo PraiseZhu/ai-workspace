@@ -6,26 +6,18 @@
  * Definition: sync/model-groups.routes.json (single source). Cindy keeps smart routes per device in
  * `<Cindy data dir>/owners/<owner>/model-groups.json` and re-reads the file when it changes, so writing it is enough.
  *
- * Merge rules (per target file):
- *   - this device's definition routes go first, in definition order (the Cindy model picker lists routes in file
- *     order, so `praise-decide` sits at the top; 2026-12-05 user request); same id = overwrite;
- *   - other `praise-` routes (dropped from the definition or not meant for this device) are removed;
- *   - every other route follows in its original order, and every other top-level field (Lead Agent, sourceRoutes,
- *     hiddenAuto, ...) stays as is.
- * Nothing is written when the routes are already equal, so a second run leaves the file byte-for-byte unchanged.
- * Before overwriting an existing file a copy is kept next to it as `model-groups.json.bak-<time>`.
- *
- * Video studio routes (`video-*`, 2026-12-14 user rule: never mixed with the PR routes) come from a second
- * definition, sync/video-routes.json. They are written before `praise-im` on the devices it lists.
- * A broken video definition never blocks the PR routes: they are still written, existing `video-*` routes stay as
- * they are, and the result carries `videoError` (CLI exit code 1).
- *
- * CLI: node sync/apply-model-groups.mjs [--device <name>] [--dry-run] [--json] [--file <model-groups.json>]
+ * Add missing workspace routes only. Existing routes (including manual overrides),
+ * video, auto strategies and shared sources belong to the user.
+ * CLI: node sync/apply-model-groups.mjs [--device <name>] [--dry-run] [--json] [--file <path>]
+ * Use --expect <revision> with --file to bind a write to its preview.
+ * Use --rollback <receipt.json> with --file to undo that file's additions.
  * Device: --device > FLEET_SELF_ID > hostname (see `devices[].hostnames` in the definition). Unknown device = skip.
  */
 
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync, linkSync, lstatSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
+import { assertRouteSource, fingerprint, planRoutes, receiptFor, undoRoutes } from './route-guard.mjs';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -64,7 +56,6 @@ function checkGptSource(c, label) {
 }
 
 const VIDEO_ROUTE_PREFIX = 'video-';
-const ROUTE_LIMIT_ERROR = 'ROUTE_LIMIT';
 const CINDY_AI_PROVIDER = 'xd';
 const ANTHROPIC_PROVIDER = 'anthropic';
 const ANTHROPIC_MERGED_ID = 'auto:anthropic';
@@ -77,17 +68,6 @@ const APP_DIR_NAMES = {
 };
 
 // helpers
-
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 export function localValuesPath({ env = process.env, homeDir = homedir() } = {}) {
   return env?.[LOCAL_VALUES_ENV] || join(homeDir, '.config', 'ai-workspace', 'local-values.json');
@@ -558,54 +538,22 @@ export function selectAutoStrategyForDevice(spec, deviceName) {
   return { ...spec.autoStrategy };
 }
 
-/**
- * Pure merge of one parsed model-groups.json with this device's routes. `prefix` is one managed id prefix or a list
- * of them: existing routes whose id starts with any of them are replaced by `routes` (in the given order, first in
- * the file). `autoStrategy` (optional) sets those `auto:*` keys in the file's `autoStrategy`; keys it does not name
- * stay as they are.
- */
+// Keep the old signature for callers. Prefixes and auto strategies no longer grant write access.
 export function mergeModelGroups(existing, routes, prefix, autoStrategy = null) {
-  const prefixes = Array.isArray(prefix) ? prefix : [prefix];
-  const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
-  const before = Array.isArray(base.routes) ? base.routes : [];
-  const next = [...routes];
-  for (const route of before) {
-    const id = route && typeof route === 'object' ? route.id : undefined;
-    if (typeof id === 'string' && prefixes.some((p) => id.startsWith(p))) continue;
-    next.push(route);
-  }
-  const userRoutes = next.filter((r) => !(r && typeof r === 'object' && r.parent));
-  if (userRoutes.length > LIMITS.routes) {
-    /** @type {NodeJS.ErrnoException} */
-    const err = new Error(`合并后路由 ${userRoutes.length} 条，超过 Cindy 上限 ${LIMITS.routes}`);
-    err.code = ROUTE_LIMIT_ERROR;
-    throw err;
-  }
-  const autoBefore = base.autoStrategy && typeof base.autoStrategy === 'object' ? base.autoStrategy : {};
-  const autoNext = autoStrategy ? { ...autoBefore, ...autoStrategy } : autoBefore;
-  const routesChanged = canonicalJson(before) !== canonicalJson(next);
-  const autoChanged = Boolean(autoStrategy) && canonicalJson(autoBefore) !== canonicalJson(autoNext);
-  const changed = routesChanged || autoChanged;
-  if (!changed) return { config: base, changed };
-  return { config: { ...base, routes: next, ...(autoChanged ? { autoStrategy: autoNext } : {}) }, changed };
+  return planRoutes(existing, routes);
 }
 
-/**
- * Text in, text out (used for remote targets such as CindyCloud, read and written over SSH).
- * `existingText` null = file missing. Unparseable JSON is an error: never overwrite a file we cannot read.
- */
 export function renderModelGroupsText(existingText, routes, prefix, autoStrategy = null) {
   let existing = {};
-  if (existingText != null && existingText.trim() !== '') {
+  if (existingText !== null) {
     try {
       existing = JSON.parse(existingText);
-    } catch (err) {
-      throw new Error(`model-groups.json 不是合法 JSON，不覆盖：${String(err.message).slice(0, 120)}`);
+    } catch {
+      throw new Error('model-groups.json 不是合法 JSON，不覆盖');
     }
   }
-  const { config, changed } = mergeModelGroups(existing, routes, prefix, autoStrategy);
-  const created = existingText == null;
-  return { changed: changed || created, text: changed || created ? `${JSON.stringify(config, null, 2)}\n` : existingText };
+  const { config, ...plan } = mergeModelGroups(existing, routes, prefix, autoStrategy);
+  return { ...plan, text: plan.changed ? JSON.stringify(config, null, 2) + '\n' : existingText };
 }
 
 /** Existing Cindy owner dirs on this device (only dirs that already exist: never invent a Cindy install). */
@@ -645,105 +593,116 @@ export function backupPathFor(filePath, now = new Date()) {
   return candidate;
 }
 
-/** Merge into one file on disk. Returns { path, action, backup? }. */
-export function applyToFile(filePath, routes, prefix, { dryRun = false, now = new Date(), autoStrategy = null } = {}) {
-  const exists = existsSync(filePath);
-  const current = exists ? readFileSync(filePath, 'utf8') : null;
-  const { changed, text } = renderModelGroupsText(current, routes, prefix, autoStrategy);
-  if (!changed) return { path: filePath, action: 'unchanged' };
-  if (dryRun) return { path: filePath, action: exists ? 'would-update' : 'would-create' };
-  let backup;
-  if (exists) {
-    backup = backupPathFor(filePath, now);
-    copyFileSync(filePath, backup);
-  }
-  const tmp = join(dirname(filePath), `.${basename(filePath)}.tmp-${process.pid}-${now.getTime()}`);
-  writeFileSync(tmp, text);
-  renameSync(tmp, filePath);
-  return { path: filePath, action: exists ? 'updated' : 'created', ...(backup ? { backup } : {}) };
+function snapshot(file) {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error('目标不是普通文件');
+  return readFileSync(file, 'utf8');
 }
 
-/** @typedef {{device: string|null, host?: string, action?: string, routes?: string[]|number, results?: ReturnType<typeof applyToFile>[], videoError?: string, video?: string[]|string, error?: string}} ApplyResult */
-/** @param {{repoRoot?: string, spec?: ReturnType<typeof loadRoutesSpec>, device?: string, platform?: NodeJS.Platform, homeDir?: string, env?: NodeJS.ProcessEnv, host?: string, files?: string[], dryRun?: boolean, now?: Date, localValues?: object, videoSpec?: object}} [options]
- * @returns {ApplyResult} */
+function commitRoutes(file, current, text, now) {
+  const tmp = file + '.tmp-' + randomUUID();
+  const backup = current === null ? undefined : backupPathFor(file, now);
+  const options = { flag: 'wx', mode: 0o600 };
+  try {
+    writeFileSync(tmp, text, options);
+    if (snapshot(tmp) !== text) throw new Error('路由临时文件不完整');
+    if (backup) writeFileSync(backup, current, options);
+    if (snapshot(file) !== current) throw new Error('写入前路由发生变化，已保留现场');
+    if (current === null) linkSync(tmp, file);
+    else renameSync(tmp, file);
+    if (snapshot(file) !== text) throw new Error('路由写入后回读不一致');
+    return backup;
+  } finally {
+    if (existsSync(tmp)) unlinkSync(tmp);
+  }
+}
+
+/** @typedef {{path:string,action:string,backup?:string,receipt?:string,revision?:string,added?:string[],drift?:string[],blocked?:string[]}} FileResult */
+/** @returns {FileResult} */
+export function applyToFile(filePath, routes, prefix, {
+  dryRun = false, now = new Date(), expected = undefined, rollback = undefined,
+} = {}) {
+  const current = snapshot(filePath);
+  const revision = fingerprint(JSON.stringify([resolve(filePath), current, rollback ? [] : routes]));
+  if (expected !== undefined && expected !== revision) throw new Error('预览后路由发生变化，请重新预览');
+  const plan = renderModelGroupsText(current, rollback ? [] : routes, prefix);
+  const { added, drift, blocked } = plan;
+  const info = { path: filePath, revision, added, drift, blocked };
+  let text = plan.text;
+  if (rollback) {
+    const saved = JSON.parse(readFileSync(rollback, 'utf8'));
+    if (saved.target !== fingerprint(resolve(filePath))) throw new Error('回滚凭据与目标不符');
+    const config = JSON.parse(current);
+    const next = undoRoutes(config, saved.receipt);
+    if (next.routes.length !== config.routes.length) text = JSON.stringify(next, null, 2) + '\n';
+  }
+  if (text === current) return { ...info, action: 'unchanged' };
+  const action = current === null ? 'create' : 'update';
+  if (dryRun) return { ...info, action: 'would-' + action };
+  let receipt;
+  if (!rollback) {
+    receipt = filePath + '.receipt-' + randomUUID() + '.json';
+    writeFileSync(receipt, JSON.stringify({
+      target: fingerprint(resolve(filePath)), receipt: receiptFor(JSON.parse(text), added),
+    }), { flag: 'wx', mode: 0o600 });
+  }
+  let backup;
+  try {
+    backup = commitRoutes(filePath, current, text, now);
+  } catch (err) {
+    // A conflict must never leave an actionable undo for someone else's write.
+    if (receipt && snapshot(filePath) !== text) unlinkSync(receipt);
+    throw err;
+  }
+  return { ...info, action: action + 'd', backup, receipt };
+}
+
+/** @typedef {{device?:string,host?:string,action?:string,routes?:string[]|number,results?:FileResult[],error?:string}} ApplyResult */
+/** @returns {ApplyResult} */
 export function applyModelGroups({
-  repoRoot = DEFAULT_REPO_ROOT,
-  spec,
-  device,
-  platform = process.platform,
-  homeDir = homedir(),
-  env = process.env,
-  host = hostname(),
-  files,
-  dryRun = false,
-  now = new Date(),
-  localValues = null,
-  videoSpec,
+  repoRoot = DEFAULT_REPO_ROOT, spec = undefined, device = undefined, platform = process.platform, homeDir = homedir(),
+  env = process.env, host = hostname(), files = undefined, dryRun = false, now = new Date(),
+  localValues = null, expected = undefined,
 } = {}) {
   const resolvedSpec = spec ?? loadRoutesSpec(repoRoot, { env, homeDir, localValues });
   validateRoutesSpec(resolvedSpec);
   const name = detectDeviceName(resolvedSpec, { device, env, host });
   if (!name) return { device: null, action: 'skipped-unknown-device', host: String(host) };
   if (!resolvedSpec.devices[name]) return { device: name, action: 'skipped-unknown-device' };
-  const prRoutes = selectRoutesForDevice(resolvedSpec, name);
-  const video = selectVideoPart(videoSpec, { repoRoot, pr: resolvedSpec, deviceName: name });
-  const routes = [...prRoutes];
-  const imIndex = routes.findIndex((route) => route.id === 'praise-im');
-  routes.splice(imIndex < 0 ? routes.length : imIndex, 0, ...video.routes);
-  const prefixes = [resolvedSpec.routeIdPrefix, ...video.prefixes];
+  const routes = selectRoutesForDevice(resolvedSpec, name);
   const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: resolvedSpec.ownerId });
-  if (targets.length === 0) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length, ...video.field };
-  const autoStrategy = selectAutoStrategyForDevice(resolvedSpec, name);
-  const opts = { dryRun, now, autoStrategy };
-  // When the video routes would push a file over Cindy's route limit, that file still gets the PR routes alone
-  // (existing video-* stay as they are) and the run reports videoError: video routes never block praise-*.
-  let limitError = null;
-  let fellBack = 0;
-  const results = targets.map((f) => {
-    if (video.routes.length === 0) return applyToFile(f, routes, prefixes, opts);
+  if (!targets.length) return { device: name, action: 'skipped-no-cindy-data', routes: routes.length };
+  assertRouteSource(repoRoot);
+  const errors = [];
+  const results = targets.map(file => {
     try {
-      return applyToFile(f, routes, prefixes, opts);
+      return applyToFile(file, routes, resolvedSpec.routeIdPrefix, { dryRun, now, expected });
     } catch (err) {
-      if (err.code !== ROUTE_LIMIT_ERROR) throw err;
-      limitError = `加上视频路由后${err.message}，这台只更新了 ${resolvedSpec.routeIdPrefix}* 路由`;
-      fellBack += 1;
-      return applyToFile(f, prRoutes, [resolvedSpec.routeIdPrefix], opts);
+      errors.push(err.message);
+      return { path: file, action: 'error' };
     }
   });
-  if (limitError) {
-    const written = fellBack === targets.length ? prRoutes : routes;
-    return { device: name, routes: written.map((r) => r.id), results, videoError: limitError };
-  }
-  return { device: name, routes: routes.map((r) => r.id), results, ...video.field };
-}
-
-/**
- * The video half of one apply: `videoSpec` undefined = read sync/video-routes.json, null = no definition.
- *   no definition -> no video routes, only the PR prefix is managed, `{ video: "absent" }`;
- *   invalid       -> no video routes, only the PR prefix is managed (existing video-* stay), `{ videoError }`;
- *   valid         -> this device's video routes, both prefixes managed, `{ video: [ids] }`.
- */
-function selectVideoPart(videoSpec, { repoRoot, pr, deviceName }) {
-  try {
-    const video = videoSpec === undefined ? loadVideoRoutesSpec(repoRoot) : videoSpec;
-    if (video == null) return { routes: [], prefixes: [], field: { video: 'absent' } };
-    validateVideoRoutesSpec(video, pr);
-    const routes = selectVideoRoutesForDevice(video, pr, deviceName);
-    return { routes, prefixes: [video.routeIdPrefix], field: { video: routes.map((r) => r.id) } };
-  } catch (err) {
-    return { routes: [], prefixes: [], field: { videoError: String(err.message || err) } };
-  }
+  return { device: name, routes: routes.map(r => r.id), results, ...(errors.length ? { error: errors.join(' / ') } : {}) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   const valueOf = (flag) => {
     const i = args.indexOf(flag);
-    return i >= 0 ? args[i + 1] : undefined;
+    return i >= 0 && !args[i + 1]?.startsWith('--') ? args[i + 1] : undefined;
   };
   const file = valueOf('--file');
   try {
-    const res = applyModelGroups({
+    const expected = valueOf('--expect');
+    const rollback = valueOf('--rollback');
+    if ((args.includes('--file') && !file) || (args.includes('--expect') && (!file || !expected)) ||
+        (args.includes('--rollback') && (!file || !rollback))) throw new Error('请指定 --file 和有效的预览版本或回滚凭据');
+    /** @type {ApplyResult} */
+    const res = rollback ? { results: [applyToFile(resolve(file), [], '', {
+      dryRun: args.includes('--dry-run'), rollback, expected,
+    })] } : applyModelGroups({
+      expected,
       device: valueOf('--device'),
       dryRun: args.includes('--dry-run'),
       ...(file ? { files: [resolve(file)] } : {}),
@@ -751,14 +710,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (args.includes('--json')) {
       console.log(JSON.stringify(res));
     } else {
-      const detail = (res.results || []).map((r) => `${r.action} ${r.path}${r.backup ? ` (备份 ${r.backup})` : ''}`);
-      console.log(`[apply-model-groups] device=${res.device} ${res.action || ''}`.trim());
-      for (const line of detail) console.log(`  ${line}`);
+      console.log(`[apply-model-groups] ${res.device ?? ''} ${res.action ?? ''}`.trim());
+      for (const result of res.results ?? []) console.log('  ' + JSON.stringify(result));
     }
-    if (res.videoError) {
-      console.error(`[apply-model-groups] 视频路由定义有误，视频路由未更新：${res.videoError}`);
-      process.exitCode = 1;
-    }
+    if (res.error) throw new Error(res.error);
   } catch (err) {
     console.error(`[apply-model-groups] 错误：${err.message || err}`);
     process.exit(1);

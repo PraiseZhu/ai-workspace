@@ -1,5 +1,9 @@
+// @ts-check
 // A matching prefix is not evidence of ownership. Without a trusted baseline
 // even a known id may have been edited in the picker.
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 
@@ -42,4 +46,35 @@ export function planRoutes(config, desired) {
     changed: additions.length > 0, drift, blocked,
     added: additions.map(r => r.id),
   };
+}
+
+// A bundle checkout may not have a tracking branch. Compare against the known
+// main snapshot when available, without fetching or changing the checkout.
+export function assertRouteSource(repoRoot) {
+  if (!existsSync(join(repoRoot, '.git'))) return;
+  const git = (...args) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).status;
+  for (const ref of ['refs/remotes/origin/main', 'refs/heads/main']) {
+    const status = git('show-ref', '--verify', '--quiet', ref);
+    if (status === 1) continue;
+    if (status !== 0 || git('diff', '--quiet', 'HEAD...' + ref, '--', 'sync/model-groups.routes.json',
+      'sync/route-guard.mjs', 'sync/apply-model-groups.mjs') !== 0) {
+      throw new Error('路由工作副本落后或无法核对，停止本次路由写入');
+    }
+  }
+}
+
+export function receiptFor(config, added) {
+  return Object.fromEntries(config.routes.filter(r => added.includes(r?.id))
+    .map(r => [r.id, fingerprint(JSON.stringify(r))]));
+}
+
+// Never restore a whole backup over later edits. Only remove unique, unchanged
+// entries added by this operation, leaving everything else in its current order.
+export function undoRoutes(config, receipt) {
+  const routes = config.routes.filter(route => {
+    if (!route?.id?.startsWith('praise-') || !Object.hasOwn(receipt, route.id)) return true;
+    return config.routes.filter(r => r?.id === route.id).length !== 1 ||
+      fingerprint(JSON.stringify(route)) !== receipt[route.id];
+  });
+  return { ...config, routes };
 }
