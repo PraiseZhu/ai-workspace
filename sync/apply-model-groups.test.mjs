@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   applyModelGroups,
+  candidateEfforts,
   applyToFile,
   detectDeviceName,
   findModelGroupsFiles,
@@ -169,14 +170,14 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
         providerId: 'anthropic',
         model: 'claude-opus-5-5', agentDeviceId: DEV['US-Google'], effort: 'high',
       },
+      { agentKind: 'acp', tier: 'secondary', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
+      { agentKind: 'acp', tier: 'secondary', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
       {
         agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5',
         agentDeviceId: DEV['US-Linux'],
-        tier: 'secondary',
+        tier: 'fallback',
         effort: 'high',
       },
-      { agentKind: 'acp', tier: 'fallback', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
-      { agentKind: 'acp', tier: 'fallback', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
     ],
     effort: 'xhigh',
     reservePercent: 0,
@@ -311,7 +312,7 @@ test('#380/#429 security invariants: Claude pinned on BUILD and explicit on lead
       if (id === 'video-lead' || SPEC.claudeAllowedRoutes.includes(id)) {
         if (c.agentKind === 'acp' && c.model === 'claude-opus-5-5') {
           assert.equal(id, 'praise-decide');
-          assert.deepEqual(c, { tier: 'fallback', agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC', effort: 'high' });
+          assert.deepEqual(c, { tier: 'secondary', agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC', effort: 'high' });
         } else if (isClaude) {
           assert.equal(c.providerId, 'anthropic');
           assert.equal(c.merged, id === 'video-lead' ? 'auto:anthropic' : undefined);
@@ -1357,7 +1358,7 @@ test('#469 两台目标设备其余六条路由还原隐式强度后与集成基
 });
 
 test('#516 the Antigravity Opus candidate remains restricted to the direct lead', () => {
-  const opus = SPEC.routes.find(r => r.id === 'praise-decide').candidates[3];
+  const opus = SPEC.routes.find(r => r.id === 'praise-decide').candidates[2];
   for (const { id } of SPEC.routes) {
     if (id === 'praise-decide') continue;
     const copy = structuredClone(SPEC);
@@ -1367,7 +1368,7 @@ test('#516 the Antigravity Opus candidate remains restricted to the direct lead'
   for (const patch of [{ effort: 'medium' }, { at: 'M4 PRO' }, { agentKind: 'cc' }, { providerId: 'other' }]) {
     const copy = structuredClone(SPEC);
     Object.assign(copy.routes.find(r => r.id === 'praise-decide').candidates[2], patch);
-    assert.throws(() => validateRoutesSpec(copy), /Opus 5.5/);
+    assert.throws(() => validateRoutesSpec(copy), /Opus 5.5|不支持强度/);
   }
 });
 
@@ -1461,4 +1462,22 @@ test('rollback leaves removed files and empty configurations alone', t => {
   rmSync(file);
   assert.equal(undo().action, 'unchanged');
   assert.equal(existsSync(file), false);
+});
+
+test('主控按来源限制推理档位，拒绝隐式降档、重复候选和备用抢先', () => {
+  const [first, , plugin, last] = SPEC.routes.find(r => r.id === 'praise-decide').candidates;
+  for (const source of [first, last])
+    assert.deepEqual(candidateEfforts(SPEC, source), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(candidateEfforts(SPEC, plugin), ['low', 'medium', 'high']);
+  assert.deepEqual(candidateEfforts(SPEC, { ...plugin, at: undefined }), []);
+  for (const edit of [
+    list => list.unshift(list.pop()),
+    list => list.push(list[2]),
+    list => { list[2].effort = 'xhigh'; },
+    list => { list[0].model = 'claude-opus-5-6'; },
+  ]) {
+    const spec = structuredClone(SPEC);
+    edit(spec.routes.find(r => r.id === 'praise-decide').candidates);
+    assert.throws(() => validateRoutesSpec(spec), /不支持强度|核准来源/);
+  }
 });

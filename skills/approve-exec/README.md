@@ -155,4 +155,4 @@ BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization �
 
 独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
 
-独立单按本机 `session_ids.independent_lead` 解析收件人，普通独立单只交独立单主控，直接交接、旧章程与看板一律不回退到 BUILD。地址缺失、目标异常或与最新认领不符时只停该条，留痕且不记成功。先核实归属和送达状态，再去重补投。总单和有据可核的既定升级照旧。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。
+独立单按本机 `session_ids.independent_lead` 解析收件人，普通独立单只交独立单主控，直接交接、旧章程与看板一律不回退到 BUILD。地址缺失、无效、指向 BUILD、目标异常或与最新认领不符时只停该条，留痕且不记成功。先核实归属和送达状态，再去重补投。总单和有据可核的既定升级照旧。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。

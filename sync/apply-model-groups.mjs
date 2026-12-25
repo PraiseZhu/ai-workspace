@@ -155,10 +155,23 @@ function validateCandidateTier(tier, label) {
   }
 }
 
-function checkModelEffort(spec, route, candidate, label) {
+// The same model has different limits on native and plugin providers.
+export function candidateEfforts(spec, candidate) {
   const allowed = spec.modelEfforts?.[candidate.model];
+  if (!Array.isArray(allowed)) return [];
+  if (candidate.model !== 'claude-opus-5-5') return allowed;
+  const native = candidate.agentKind === 'cc' && candidate.providerId === ANTHROPIC_PROVIDER &&
+    ['US-Google', 'US-Linux'].includes(candidate.at);
+  const plugin = candidate.agentKind === 'acp' && candidate.at === 'PC' &&
+    candidate.providerId === 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const supported = native ? ROUTE_EFFORTS : plugin ? ['low', 'medium', 'high'] : [];
+  return allowed.filter(level => supported.includes(level));
+}
+
+function checkModelEffort(spec, route, candidate, label) {
+  const allowed = candidateEfforts(spec, candidate);
   const effort = candidate.effort ?? route.effort;
-  if (!Array.isArray(allowed) || !allowed.includes(effort)) {
+  if (!allowed.includes(effort)) {
     throw new Error(`${label} 不支持强度 ${effort}，请核对型号档位`);
   }
   if (!candidate.effort && route.id !== 'video-qc-b') {
@@ -230,13 +243,13 @@ function checkManagedRoute(route, candidates) {
   const neon = 'gemini-4-neon';
   const build = route.id === 'praise-build';
   if (build || route.id === 'praise-decide') {
-    const fallback = ['acp', agy, neon, 'PC', 'xhigh', 'fallback'];
+    const backup = ['acp', agy, neon, 'PC', 'xhigh', build ? 'fallback' : 'secondary'];
     const expected = [
       ['cc', 'anthropic', opus, 'US-Google', build ? 'xhigh' : 'high', 'primary'],
-      ...(build ? [fallback] : [
-        ['cc', 'anthropic', opus, 'US-Linux', 'high', 'secondary'],
-        fallback,
-        ['acp', agy, opus, 'PC', 'high', 'fallback'],
+      backup,
+      ...(build ? [] : [
+        ['acp', agy, opus, 'PC', 'high', 'secondary'],
+        ['cc', 'anthropic', opus, 'US-Linux', 'high', 'fallback'],
       ]),
     ];
     const actual = candidates.map(c => [c.agentKind, c.providerId, c.model, c.at, c.effort, c.tier ?? 'primary']);

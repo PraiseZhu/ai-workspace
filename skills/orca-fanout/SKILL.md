@@ -5,7 +5,7 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 
 # Orca 派工约定
 
-所有 PR 总单走 `praise-decide`，依次用 原生 Opus 5.5 high（US-Google 优先，US-Linux 仅作显式备用）、PC Neon xhigh、谷歌订阅 Opus 5.5 high。Neon 和谷歌订阅 Opus 5.5 主控只派 `praise-write-logic`，失败等 原生 Opus 5.5。原生 Opus 5.5 按类型派，逻辑单明确失败且未创建会话才用 `--logic-failed yes --logic-failure <失败回执>` 改派 `praise-write-ui`。
+所有 PR 总单走 `praise-decide`，依次用 US-Google 原生 Opus 5.5 high、PC Neon xhigh、谷歌订阅 Opus 5.5 high，最后才用 US-Linux 原生备用。Neon 和谷歌订阅 Opus 5.5 主控只派 `praise-write-logic`，失败等原生 Opus 5.5。原生 Opus 5.5 按类型派，逻辑单明确失败且未创建会话才用 `--logic-failed yes --logic-failure <失败回执>` 改派 `praise-write-ui`。
 
 ## 能力边界（先读这条）
 
