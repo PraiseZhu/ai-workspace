@@ -48,11 +48,42 @@ function matchesAllowed(file, pattern) {
     /^[1-9]\d*$/.test(part) && matchScopeGlob(file, pattern.replaceAll('{pr}', part)));
 }
 
+// 同时推进两条模式。星号可跳过或消耗对方一个字符（** 消耗一个目录段）。
+// 每对位置只访问一次，不需要枚举仓库中尚未创建的文件。
+function intersects(a, b, star, compatible) {
+  const pending = [[0,0]];
+  const seen = new Set();
+  while (pending.length) {
+    const [i,j] = pending.pop();
+    const key = i*(b.length+1)+j;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (i === a.length && j === b.length) return true;
+    const x = a[i], y = b[j];
+    if (x === star) pending.push([i+1,j]);
+    if (y === star) pending.push([i,j+1]);
+    if (x === undefined || y === undefined) continue;
+    if (x === star) pending.push([i,j+1]);
+    else if (y === star) pending.push([i+1,j]);
+    else if (compatible(x,y)) pending.push([i+1,j+1]);
+  }
+  return false;
+}
+
+const isPattern = path => path.endsWith('/') || /[*?[]/.test(path);
+const segments = p => p.replace(/\\/g,'/').replace(/\/$/,'/**').split('/');
+function overlap(a,b) {
+  if (a === b) return true;
+  if (!isPattern(a) && !isPattern(b)) return false;
+  return intersects(segments(a),segments(b),'**',(x,y) =>
+    x === y || intersects(x.replace(/\[[^\]]+\]/g,'?'),y.replace(/\[[^\]]+\]/g,'?'),'*',
+      (c,d)=>c===d || c==='?' || d==='?'));
+}
+
 export function checkSplit(rows) {
   const findings = [];
   const reach = ancestors(rows);
   const before = (a,b) => reach.get(b.ref).has(a.ref);
-  const glob = path => path.endsWith('/') || /[*?[]/.test(path);
   for (const [i,a] of rows.entries()) {
     for (const reason of a.problems ?? []) findings.push({ refs: [a.ref], reason: a.ref + ' ' + reason });
     if (before(a,a)) {
@@ -62,11 +93,11 @@ export function checkSplit(rows) {
     for (const b of rows.slice(i+1)) {
       if (a.repo.toLowerCase() !== b.repo.toLowerCase() || a.base !== b.base || before(a,b) || before(b,a)) continue;
       for (const x of a.files) for (const y of b.files) {
-        const hint = glob(x) || glob(y);
-        if (x !== y && !(hint && (matchScopeGlob(x,y) || matchScopeGlob(y,x)))) continue;
+        const hint = isPattern(x) || isPattern(y);
+        if (!overlap(x,y)) continue;
         if ((a.allowed ?? []).some(p => matchesAllowed(x,p) && matchesAllowed(y,p))) continue;
         const reason = a.ref + ' 和 ' + b.ref + ' 范围重叠 ' + (x === y ? x : x+' / '+y)
-          + (hint ? '，请核对实际文件' : '，合成一张，或在 ' + b.ref + ' 依赖写「' + a.ref + ' 先合」');
+          + (hint ? '，请缩小写入范围、合成一张或明确先合项' : '，合成一张，或在 ' + b.ref + ' 依赖写「' + a.ref + ' 先合」');
         findings.push({ refs: [a.ref,b.ref], reason, hint });
       }
     }

@@ -62,7 +62,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - files 只填可写路径，只读资料另填 readOnly 路径数组。写入通配范围相交时缩小范围、合单或写明先后。普通依赖填 `"wait":[{"from":"供方id","reason":"需要已上线的服务"}]`，等上游合入再开工。同一上游只选一种关系。
 - 需要上游代码时填 `"uses":[{"from":"供方id","name":"quote","input":"商品号","output":"金额"}]`，脚本写出基于草稿开工的接口约定。跨仓也写清接口。只按协议开发时加 `"parallel":true` 到该接口，供方先合。
 - 仅上线先后填 `"after":["先合项id"]`，两边可并行开工。回补填 `"backport":"来源id"` 和发布分支 base。无关的项不填依赖。撞文件可合成一项，或明确先合项。
-- 在技能目录运行 `node scripts/plan.mjs check 表.json`，逐条修完后用 `render` 预览。分别核对开草稿、开发、最终验收和合入条件。上游合入后由主控复判，原会话同步复测。总单 decisions 写决策，live 写上线后验证。
+- 在技能目录运行 `node scripts/plan.mjs check 表.json`，逐条修完后用 `render` 预览。分别核对开草稿、开发、最终验收和合入条件。上游合入后由主控复判，原会话同步复测。总单 decisions 写决策，涉及 github-live 时外层 live 须写明谁在何时怎样验。旧表缺 kind 时按文件和验收层推断，无法展开的写入范围保守按混合处理，核对后再补 kind。未知字段按报错位置改名，布尔只填 true 或 false，重试沿用原 key。
 - 修改拆单规则后重考 tests/exam 三题。每题每引擎开全新会话，只给题目和本技能，Claude Code 用非 Claude 模型。允许据 check 错误改两次。用 `node tests/exam/grade.mjs 题号 答卷.json` 判最终卷，记录引擎、模型和改表次数。未通过先改说明再重考该引擎，最多两轮。
 
 | 依赖类型 | 处理 |
@@ -93,7 +93,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 2. 每个目标仓先确保有两个标签（已存在时 `--force` 只更新，不报错）：
    `gh label create 总issue --repo <o>/<r> --color 5319e7 --description "任务总 issue（范式）" --force`
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
-3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。单项只建独立单并核对 status。
+3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 的任务在对方仓单独建单并反链，移出 tasks，把编号填入外层 `"related":["owner/repo#123"]`，不要当作已挂接的子单。单项只建独立单并核对 status。
 4. 四端和 BUILD 都用同一入口。脚本先核实各子单入板，再交接根单。其他建单入口从仓库根目录逐个运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <owner/repo#N>`，挂好层级后最后处理根单。下文读取 plan 返回的 handoff 对象或上述命令返回的 JSON，不重复调用。
 5. 仅有 message 时，按 target 解析收件人（总单 BUILD，独立单 independent_lead），立即用 `send_to_session` 原样发送 message。夜间不另通知用户。按回执运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered`，送达未知填 unknown，保留给对账核实，禁止重派。只有 accepted 表示已查到接手章程。existing_work 交由定时流程核对已有工作，不再手动派单。关闭后用同一脚本不带回执查询原单并核对归档。
 
@@ -102,7 +102,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 10 行以内告诉用户：
 
 - 总 issue 链接；子 issue 列表（编号、并行组、依赖）。
-- 现在就能开工的子 issue；其余每个要等谁合进 main。
+- 逐单说明何时能开草稿、开发、最终验收和合入。
 - 拆的时候发现、用户没提过的别的活，列一行，不开单。
 - 交接结果：handoff 已按 target 发出时写「已交 BUILD」或「已交独立单主控」及回执，不再让用户发推进指令。只有 handoff 没有 message（如 registered、queued）且需要用户授权开工时，才给一句 `批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号），由对应主控核对归属后按第 6 节推进。
 
