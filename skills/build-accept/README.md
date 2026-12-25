@@ -122,7 +122,7 @@ python3 skills/build-accept/scripts/dispatch-run.py [--dry-run]
 | ① 同仓合并口 | `repo_merge_queue` | 单仓 | `gh api repos/<r>/pulls?state=open&base=main` 只统计常设授权本人作者的非草稿 PR | ≤ 5 开，≥ 6 关（只挡该仓） | `repo_merge_queue_unknown`（关） |
 | ② Claude 托管云主机 | `praise_cloud_sessions` | 全局 | SSH `praise-cloud` 跑 `ps -eo pid,user,args`，统计 `cindy` 的 Claude 引擎进程并按 `--resume`/`--session-id` 去重 | ≤ 35 开，≥ 36 关 | `praise_cloud_sessions_unknown`（关） |
 | ④ 执行机内存与负载 | `machine_headroom` | 全局 | 本机 + SSH 跑 `memory_pressure` 与 `sysctl -n vm.loadavg`（导出 `selectExecutionMachine` 供 `#148` 复用） | M3 MAX 可用内存 ≥ 15% 且 1 分钟负载 ≤ 12 开；否则 M4 PRO 可用内存 ≥ 30% 开；两台都不满足才关 | `machine_headroom_unknown`（关） |
-| ⑤ 同一块代码与依赖 | `code_overlap` / `dependency` | 单候选 | 对比候选与同仓在推进总 issue 的「范围」、仓库卡 `hot_files` 及外部依赖 issue 开关状态。通配符或目录范围只有在对方开着的关联 PR 实际改动了匹配的具体文件时才算范围重叠。两边写同一个具体文件时放行，并在派单消息中提醒后合的一方先同步 main。热点文件规则保持 (a) 开着的子 issue 范围重叠、(b) 同属技能目录、(c) 开着的关联 PR 改到热点文件；只剩验收或统计的总 issue 跳过代码重叠与热点文件判断。 | 无重叠且外部依赖已关闭开；依赖未关闭时由 `dependency` 单独阻断 | `code_overlap_unknown`（关；含在推进总 issue 关联 PR 改动文件读取失败） |
+| ⑤ 同一块代码与依赖 | `code_overlap` / `dependency` | 单候选 | 同文件、范围重叠和热点文件均放行，在派单消息和摘要中提醒后合的一方先同步 main 再推。通配或目录范围以关联 PR 实际改动的文件为准。热点文件附仓库卡说明，命中条件为 (a) 在推范围覆盖热点文件、(b) 同属 `skills/<技能目录>`、(c) 开着的关联 PR 改到热点文件。跳过只剩验收或统计的任务。 | 只有依赖阀门 `dependency` 因硬依赖未关闭而排队 | 关联 PR 改动文件读取失败时放行并提醒开工前自查。依赖状态、仓库卡或在推范围采集失败仍按未知处理并排队。 |
 | ⑥ BUILD 验收排队 | `build_pending_accept` | 全局 | 按 GitHub 推算已贴交接评论尚未有更新验收评论的开着总 issue 数 | ≤ 5 开，≥ 6 关 | `build_pending_accept_unknown`（关） |
 | GitHub API 额度 | `github_rate_limit` | 全局 | `gh api rate_limit`（取 `core` 与 `graphql` 较低剩余占比） | ≥ 20% 开，< 20% 关 | `github_rate_limit_unknown`（关） |
 

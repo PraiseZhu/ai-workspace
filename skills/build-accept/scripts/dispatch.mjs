@@ -54,8 +54,16 @@ export const STATE_FILE_NAME = 'dispatch-state.json';
 const ROOT_TITLE_RE = /^\s*\[总\]/;
 const CHILD_TITLE_RE = /^\s*\[子[^\]]*\]/;
 
-export function formatDispatchMessage(ref, sameFileConflicts = []) {
-  const lines = [`批准执行 ${ref}`, STANDING_AUTHORIZATION_TEXT];
+export function formatDispatchMessage(ref, sameFileConflicts = [], warnings = []) {
+  return [`批准执行 ${ref}`, STANDING_AUTHORIZATION_TEXT, ...dispatchReminders(sameFileConflicts, warnings)].join('\n');
+}
+
+export function restrictedDispatchMessage(ref, reminders = []) {
+  return [`批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`, ...reminders].join('\n');
+}
+
+function dispatchReminders(sameFileConflicts, warnings) {
+  const lines = [];
   for (const conflict of sameFileConflicts) {
     const issue = String(conflict?.withIssue ?? conflict?.withRoot ?? '').trim();
     const file = String(conflict?.file ?? '').trim();
@@ -63,7 +71,7 @@ export function formatDispatchMessage(ref, sameFileConflicts = []) {
       lines.push(`与 ${issue} 同改 ${file}：后合的一方先同步 main 再推`);
     }
   }
-  return lines.join('\n');
+  return [...lines, ...warnings];
 }
 
 function concreteScope(value) {
@@ -1068,6 +1076,7 @@ export function planDispatch({
         for (const pair of dedupedSameFiles) {
           sameFileConflicts.push({ candidate: c.ref, withIssue: pair.withIssue, file: pair.file });
         }
+        const warnings = overlapVerdict.metrics?.warnings ?? [];
         toDispatch.push({
           ref: c.ref,
           repo: c.repo,
@@ -1075,7 +1084,9 @@ export function planDispatch({
           priority: c.priority,
           createdAt: c.createdAt,
           target: c.kind === 'single' ? 'independent_lead' : 'BUILD',
-          message: formatDispatchMessage(c.ref, dedupedSameFiles),
+          message: formatDispatchMessage(c.ref, dedupedSameFiles, warnings),
+          reminders: dispatchReminders(dedupedSameFiles, warnings),
+          warnings,
           sameFileConflicts: dedupedSameFiles,
         });
         effectiveActiveRoots.push({
@@ -1130,6 +1141,9 @@ export function formatDispatchSummary(report) {
   const sameFileConflicts = Array.isArray(report.sameFileConflicts) ? report.sameFileConflicts : [];
   if (sameFileConflicts.length > 0) {
     parts.push(`同文件并行提醒 ${sameFileConflicts.length} 条（${sameFileConflicts.map((p) => `${p.candidate}↔${p.withIssue}:${p.file}`).join('、')}）`);
+  }
+  for (const item of report.toDispatch) {
+    for (const warning of item.warnings ?? []) parts.push(`${item.ref} 提醒：${warning}`);
   }
   const closed = report.valves?.closed ?? [];
   if (closed.length > 0) {
@@ -1562,7 +1576,7 @@ export function runDispatch({
   for (const item of report.toDispatch) {
     item.boardHandoff = true;
     if (explicitlyApproved.has(item.ref.toLowerCase())) {
-      item.message = `批准执行 ${item.ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+      item.message = restrictedDispatchMessage(item.ref, item.reminders);
     }
   }
   report.summaryText = formatDispatchSummary(report);

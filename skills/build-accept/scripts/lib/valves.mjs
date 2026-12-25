@@ -551,16 +551,13 @@ function normalizeOpenPrFilesByRepo(entity) {
   return repo && files.length > 0 ? { [repo]: files } : {};
 }
 
-/** 热点文件用于 (b) 同目录判定的目录：skills/<第一层> 归到技能目录，其余归到顶层目录，根目录文件无目录（返回 null）。 */
+/** 热点文件用于 (b) 同目录判定的目录：skills/<第一层> 归到技能目录，其余路径不做同目录判断。 */
 function hotFileDirectory(rawPath) {
   const normalized = normalizeScopePattern(rawPath);
   if (!normalized) return null;
   const segs = normalized.split('/').filter(Boolean);
   if (segs.length >= 3 && segs[0] === 'skills') {
     return `${segs[0]}/${segs[1]}`;
-  }
-  if (segs.length >= 2) {
-    return segs[0];
   }
   return null;
 }
@@ -597,14 +594,6 @@ function matchActiveHotFile(active, repo, hotPath) {
         };
       }
     }
-  }
-
-  if (active?.openPrFilesLookupFailed === true || active?.workStatus?.lookupFailed === true) {
-    return {
-      matched: false,
-      unknown: true,
-      error: active?.openPrFilesLookupError ?? active?.workStatus?.lookupError ?? '关联 PR 改动文件读取失败',
-    };
   }
 
   const aPrFiles = normalizeOpenPrFilesByRepo(active)[repo] ?? [];
@@ -736,7 +725,7 @@ export function checkCodeOverlapValve({
   const cards = normalizeRepoKeyMap(repoCardsByRepo);
   const overlaps = [];
   const sameFiles = [];
-  const unknownHotFileLookups = [];
+  const warnings = new Set();
   const skippedAcceptOnly = [];
   const seenSkipped = new Set();
 
@@ -790,13 +779,8 @@ export function checkCodeOverlapValve({
           const wildcard = /[?*]/.test(csNorm) || /[?*]/.test(asNorm) || csNorm.endsWith('/') || asNorm.endsWith('/');
           if (wildcard) {
             if (active?.openPrFilesLookupFailed === true || active?.workStatus?.lookupFailed === true) {
-              return unknownResult(
-                id,
-                name,
-                'candidate',
-                `在推进总 issue（${active.ref ?? 'active-root'}）的关联 PR 改动文件读取失败，无法核对通配范围（${active.openPrFilesLookupError ?? active.workStatus?.lookupError ?? '未知错误'}）`,
-                { metrics: { overlaps: [], sameFiles, skippedAcceptOnly } },
-              );
+              warnings.add(`${active.ref ?? 'active-root'} 的关联 PR 改动文件读取失败，开工前自查通配范围 ${cs} ↔ ${as}`);
+              continue;
             }
             const prFiles = normalizeOpenPrFilesByRepo(active)[repo] ?? [];
             const concreteHit = prFiles.find((file) => {
@@ -833,6 +817,10 @@ export function checkCodeOverlapValve({
       for (const hot of hotFiles) {
         if (!hot?.path || !scopesOverlap(cs, hot.path)) continue;
         for (const active of repoActives) {
+          const why = hot.why ? `（${hot.why}）` : '';
+          if (active.openPrFilesLookupFailed || active.workStatus?.lookupFailed) {
+            warnings.add(`${active.ref ?? 'active-root'} 的关联 PR 改动文件读取失败，开工前自查热点文件 ${hot.path}${why}`);
+          }
           const hit = matchActiveHotFile(active, repo, hot.path);
           if (hit.matched) {
             overlaps.push({
@@ -841,16 +829,10 @@ export function checkCodeOverlapValve({
               withRoot: active.ref ?? 'active-root',
               candidatePattern: cs,
               hotFile: hot.path,
+              why: hot.why,
               matchRule: hit.rule,
               matchDetail: hit.detail,
               matchLabel: hit.label,
-            });
-          } else if (hit.unknown) {
-            unknownHotFileLookups.push({
-              repo,
-              ref: active.ref ?? 'active-root',
-              hotFile: hot.path,
-              error: hit.error,
             });
           }
         }
@@ -858,34 +840,12 @@ export function checkCodeOverlapValve({
     }
   }
 
-  if (overlaps.length > 0) {
-    const first = overlaps[0];
-    const reason = first.kind === 'hot_file'
-      ? `与在推进的总 issue（${first.withRoot}）触碰仓库卡热点文件 ${first.hotFile}（命中 ${first.matchLabel}）`
-      : `与在推进的总 issue（${first.withRoot}）范围重叠（${first.candidatePattern} ↔ ${first.activePattern}）`;
-    return {
-      id,
-      name,
-      scope: 'candidate',
-      enabled: true,
-      open: false,
-      unknown: false,
-      reason,
-      metrics: { overlaps, sameFiles, skippedAcceptOnly },
-    };
+  for (const hit of overlaps) {
+    const detail = hit.kind === 'hot_file'
+      ? `热点文件 ${hit.hotFile}（${hit.matchLabel}）${hit.why ?? ''}`
+      : `范围重叠 ${hit.candidatePattern} ↔ ${hit.activePattern}${hit.changedFile ? `（${hit.changedFile}）` : ''}`;
+    warnings.add(`与 ${hit.withRoot} ${detail}，后合的一方先同步 main 再推`);
   }
-
-  if (unknownHotFileLookups.length > 0) {
-    const first = unknownHotFileLookups[0];
-    return unknownResult(
-      id,
-      name,
-      'candidate',
-      `在推进总 issue（${first.ref}）的关联 PR 改动文件读取失败，无法核对热点文件 ${first.hotFile}（${first.error}）`,
-      { metrics: { overlaps: [], skippedAcceptOnly, unknownHotFileLookups } },
-    );
-  }
-
   return {
     id,
     name,
@@ -893,8 +853,8 @@ export function checkCodeOverlapValve({
     enabled: true,
     open: true,
     unknown: false,
-    reason: '无范围/热点文件重叠且外部依赖已关闭',
-    metrics: { overlaps: [], sameFiles, skippedAcceptOnly },
+    reason: [...warnings].join('；') || '外部依赖已关闭，允许并行',
+    metrics: { overlaps, sameFiles, skippedAcceptOnly, warnings: [...warnings] },
   };
 }
 

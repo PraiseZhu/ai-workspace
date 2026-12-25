@@ -9,7 +9,7 @@ import { directAcceptor } from '../../../approve-exec/scripts/lib/session-ref.mj
 import { activeDispatch } from '../../../approve-exec/scripts/batch.mjs';
 import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
-import { checkDispatchAuthorization, defaultGhFactory, isAllowedRepo, isChildBoardItem, runDispatch } from '../dispatch.mjs';
+import { checkDispatchAuthorization, defaultGhFactory, isAllowedRepo, isChildBoardItem, restrictedDispatchMessage, runDispatch } from '../dispatch.mjs';
 
 const prefix = '看板交接 · ';
 const cooldown = 24 * 3600_000;
@@ -99,9 +99,9 @@ export function handoff(raw, {
     if (!next) return {...result, reason:report.excluded.find(match)?.reason ??
       (report.takeovers.some(match) ? 'existing_work' : 'queued')};
     if (next.target !== target) throw new Error('根单收件人与派单计划不一致');
-    message = owner ? next.message : `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+    message = owner ? next.message : restrictedDispatchMessage(ref, next.reminders);
   }
-  if (scheduled && !owner) message = `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+  if (scheduled && !owner) message = restrictedDispatchMessage(ref);
   if (recheck) {
     if (!scheduled) throw new Error('仅定时恢复可复查原认领');
     return {...result,status:reserve({...parsed,gh,now,recheck}),target};
