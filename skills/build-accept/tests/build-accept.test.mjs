@@ -2984,6 +2984,6 @@ test('视频终验缺收尾或验收失败时不访问发布附件', () => {
 test('#521 总单统一走主控路由', () => {
   const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
   const step = skill.match(/^3\. 向 `scripts\/start\.mjs`[^]*?(?=^4\. )/m)?.[0] ?? '';
-  assert.match(step, /praise-decide.*Opus 5.6 high.*Neon xhigh.*Opus 5.5 high/);
+  assert.match(step, /praise-decide.*Opus 5\.5 high（合并池）→ PC Neon xhigh → 谷歌订阅 Opus 5\.5 high/);
   assert.doesNotMatch(step, /get_subscription_usage|30%|--opus-|--gpt-/);
 });

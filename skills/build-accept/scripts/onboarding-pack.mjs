@@ -45,7 +45,7 @@ export function buildPack(devices, grant, tasks, output, guide = new URL('../ref
     section('设备红线', source('设备红线', devices)),
     section('授权原话', source('授权原话', grant)),
     section('先例表', extract('先例表')),
-    section('专属规矩', extract('Opus 5.6 专属规矩')),
+    section('专属规矩', extract('Opus 5.5 专属规矩')),
     section('当前任务总表', source('当前任务总表', tasks)),
   ].join('\n\n') + '\n';
   if (Buffer.byteLength(body) > 12_000) throw new Error('上岗包超过 12 KB，请精简来源');

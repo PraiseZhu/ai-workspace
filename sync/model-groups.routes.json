@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "_comment": "Cindy 智能路由（praise-*）唯一定义。apply-model-groups.mjs 按 id 写进各设备的 model-groups.json：同 id 覆盖，本定义的路由按这里的顺序排在最前（Cindy 模型选择器按文件顺序列出，BUILD 在最上面，视频路由排在 IM 前面），其他路由按原顺序排在后面、内容不动。来源的 at 填 cindyDevices 里的名字；不写 at = 目标电脑本机。来源所在电脑就是目标电脑时也不写 agentDeviceId。只有主控所在的 M3 MAX、M4 PRO 写全部路由（Orca 派 Worker 的 model_group 只认本机路由）；其他个人电脑及美国网关 routes 为 []，本机的 praise-* 会被删掉，要用时在 Cindy 模型选择器「其他电脑」一栏选这两台的（同账号可远程用，每台一份会重复，2026-12-03 用户定，PraiseZhu/ai-workspace#61）。",
+  "_comment": "工作台只补缺失路由，已有路由不改不删。手删、手调、共享策略与视频保持原样。at 为来源设备，省略表示目标机本地。",
   "ownerId": "<owner-id:cindy>",
   "routeIdPrefix": "praise-",
   "claudeAllowedRoutes": ["praise-decide", "praise-build"],
-  "_autoStrategyComment": "Cindy 自动合成的合并供应商路由（auto: 开头，如 auto:anthropic）的选法。只写给 routes 为 all 的电脑（M3 MAX、M4 PRO），写进 model-groups.json 的 autoStrategy；没列的 auto: 路由保持各电脑原样（2026-12-12 用户要求 M3 MAX 100% 复刻 M4 PRO）。",
+  "_autoStrategy": "保留共享策略定义，工作台同步不写入。",
   "autoStrategy": { "auto:anthropic": "cheapest" },
   "cindyDevices": {
     "US-Google": "<device-id:google-cloud>",
@@ -38,7 +38,7 @@
     "claude-opus-5-6": ["low", "medium", "high", "xhigh", "max"],
     "gemini-4-carbon": ["low", "medium", "high"],
     "gemini-4-neon": ["low", "medium", "high", "xhigh"],
-    "claude-opus-5-5": ["low", "medium", "high"],
+    "claude-opus-5-5": ["low", "medium", "high", "xhigh", "max"],
     "gpt-6.3-astra": ["low", "medium", "high", "xhigh", "max"],
     "deepseek/deepseek-v4.1-flash": ["medium", "high", "max"],
     "minimax/minimax-m4-highspeed": ["low", "medium", "high", "xhigh", "max"],
@@ -57,8 +57,8 @@
       "effort": "xhigh",
       "reservePercent": 0,
       "candidates": [
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-6", "at": "US-Google", "effort": "xhigh" },
-        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-carbon", "at": "PC", "effort": "high" }
+        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "US-Google", "effort": "xhigh" },
+        { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC", "effort": "xhigh" }
       ]
     },
     {
@@ -68,7 +68,7 @@
       "effort": "xhigh",
       "reservePercent": 0,
       "candidates": [
-        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-6", "at": "US-Linux", "merged": "auto:anthropic", "effort": "high" },
+        { "agentKind": "cc", "providerId": "anthropic", "model": "claude-opus-5-5", "at": "US-Linux", "merged": "auto:anthropic", "effort": "high" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC", "effort": "xhigh" },
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "claude-opus-5-5", "at": "PC", "effort": "high" }
       ]

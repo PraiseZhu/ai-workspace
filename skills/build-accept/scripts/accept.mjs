@@ -699,7 +699,7 @@ const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 function formatResultLine(row) {
   if (row.drill || row.images) {
     const parts = [row.evidence];
-    if (row.images) parts.push('Opus 5.6 与 Muse 逐图通过，图组 ' + hashObject(row.images));
+    if (row.images) parts.push('画面已核验，图组 ' + hashObject(row.images));
     if (row.drill) {
       const d = row.drill;
       parts.push(d.date + ' 演练 ' + d.steps, d.record, d.basis, '后台观察（仅异常通知）' + d.observe);

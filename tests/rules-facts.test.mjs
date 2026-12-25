@@ -548,8 +548,8 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   for (const gateway of ['praise-cloud', 'bwh-la', 'praise-playstation']) {
     const row = fleet.split('\n').find((line) => line.startsWith('| **`' + gateway + '`'));
     assert.match(row, gateway === 'praise-playstation'
-      ? /所有 PR 总单走 `praise-decide`.*Opus 5.6 high.*Neon xhigh.*谷歌订阅 Opus 5.5 high/
-      : /仅供 BUILD 主会话与 `praise-decide` lead/);
+      ? /所有 PR 总单走 `praise-decide`.*Opus 5\.5 high（合并池）→ PC Neon xhigh → 谷歌订阅 Opus 5\.5 high/
+      : gateway === 'bwh-la' ? /不接 BUILD、测试与 xd/ : /仅供 BUILD 主会话与 `praise-decide` lead/);
   }
 });
 
@@ -644,7 +644,7 @@ test('真机代看与自看例外在模板、交接和验收中一致', () => {
     'skills/build-accept/SKILL.md', 'skills/approve-exec/references/operations.md',
   ]) {
     const source = readFileSync(new URL(file, repo), 'utf8');
-    for (const word of ['Opus 5.6', 'Muse', '我自己看', '请人看']) assert.ok(source.includes(word), file + ' 缺 ' + word);
+    for (const word of ['Opus 5.5', '校准', '人工确认', 'Muse', '我自己看', '请人看']) assert.ok(source.includes(word), file + ' 缺 ' + word);
     if (!file.endsWith('real-device-check.md')) assert.match(source, /演练步骤.*后台观察/, file);
   }
 });

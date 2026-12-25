@@ -13,15 +13,15 @@ test('代看接入预检和验收，自己看、三层失败、失效答卷都�
   const image = 'https://example.org/screen';
   const visual = {
     author: digest('writer', 'codex', 'gpt-test'), images: [image], points: ['角标'],
-    judges: [digest('first', 'cc', 'claude-opus-5-6'), digest('second', 'pi', 'meta/muse-ember-1.1')],
+    judges: [digest('first', 'cc', 'claude-opus-5-5'), digest('second', 'pi', 'meta/muse-ember-1.1')],
   };
   const [paper] = papers({ ...visual, id: item.id, revision });
   for (const d of visual.judges) d.answer = { ticket: paper.ticket, checks: [{ image, readable: true, match: true }] };
   const row = { id: item.id, result: '通过', evidence: '逐项一致', compare: 'review', evidence_kind: 'visual', visual };
   const check = text => validateResultPrecheck({ revision, sc: [row], closeout_schema: 1,
     closeout: { residual_schedules: 0, prs: {} } }, { inspectData: { revision, sc: [{ ...item, text }] }, merged: [], whitelist: [] });
-  assert.deepEqual(acceptanceEvidence(item, row, revision, now).images, [image]);
-  assert.deepEqual(check('看画面').problems, []);
+  assert.throws(() => acceptanceEvidence(item, row, revision, now), /待人工确认/);
+  assert.match(check('看画面').problems.join(), /待人工确认/);
   assert.match(check('我自己看').problems.join(), /我自己看/);
   assert.throws(() => acceptanceEvidence(item, { ...row, compare: 'fail' }, revision, now), /三层/);
   assert.throws(() => acceptanceEvidence(item, row, 'changed', now), /没验/);

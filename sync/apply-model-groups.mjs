@@ -6,7 +6,7 @@
  * Definition: sync/model-groups.routes.json (single source). Cindy keeps smart routes per device in
  * `<Cindy data dir>/owners/<owner>/model-groups.json` and re-reads the file when it changes, so writing it is enough.
  *
- * Update only fields matching a previous workspace write. Unclaimed routes,
+ * Append missing routes only. Existing routes,
  * video, auto strategies and shared sources belong to the user.
  * CLI: node sync/apply-model-groups.mjs [--device <name>] [--dry-run] [--json] [--file <path>]
  * Use --expect <revision> with --file to bind a write to its preview.
@@ -155,10 +155,23 @@ function validateCandidateTier(tier, label) {
   }
 }
 
-function checkModelEffort(spec, route, candidate, label) {
+// The same model has different limits on native and plugin providers.
+export function candidateEfforts(spec, candidate) {
   const allowed = spec.modelEfforts?.[candidate.model];
+  if (!Array.isArray(allowed)) return [];
+  if (candidate.model !== 'claude-opus-5-5') return allowed;
+  const native = candidate.agentKind === 'cc' && candidate.providerId === ANTHROPIC_PROVIDER &&
+    ['US-Google', 'US-Linux'].includes(candidate.at);
+  const plugin = candidate.agentKind === 'acp' && candidate.at === 'PC' &&
+    candidate.providerId === 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const supported = native ? ROUTE_EFFORTS : plugin ? ['low', 'medium', 'high'] : [];
+  return allowed.filter(level => supported.includes(level));
+}
+
+function checkModelEffort(spec, route, candidate, label) {
+  const allowed = candidateEfforts(spec, candidate);
   const effort = candidate.effort ?? route.effort;
-  if (!Array.isArray(allowed) || !allowed.includes(effort)) {
+  if (!allowed.includes(effort)) {
     throw new Error(`${label} 不支持强度 ${effort}，请核对型号档位`);
   }
   if (!candidate.effort && route.id !== 'video-qc-b') {
@@ -223,6 +236,43 @@ function assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude = f
   }
 }
 
+// A pool can silently introduce another device. Pin the role, order and source together.
+function checkManagedRoute(route, candidates) {
+  const agy = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const opus = 'claude-opus-5-5';
+  const neon = 'gemini-4-neon';
+  const build = route.id === 'praise-build';
+  if (build || route.id === 'praise-decide') {
+    const expected = [
+      ['cc', 'anthropic', opus, build ? 'US-Google' : 'US-Linux', build ? 'xhigh' : 'high',
+        build ? undefined : ANTHROPIC_MERGED_ID],
+      ['acp', agy, neon, 'PC', 'xhigh', undefined],
+    ];
+    if (!build) expected.push(['acp', agy, opus, 'PC', 'high', undefined]);
+    const actual = candidates.map(c => [c.agentKind, c.providerId, c.model, c.at, c.effort, c.merged]);
+    if (route.strategy !== 'order' || route.effort !== 'xhigh' || route.reservePercent !== 0 ||
+        candidates.some(c => c.tier !== undefined) || JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(route.id + ' 必须按 Opus 5.5 核准来源、顺序和档位派工（BUILD 固定 US-Google，主控保留合并池）');
+  }
+  if (/^praise-review(-deep)?(-agy)?$/.test(route.id) || route.id === 'praise-im') {
+    const acp = route.id.endsWith('-agy') || route.id === 'praise-im';
+    const effort = route.id.includes('-deep') ? 'xhigh' : 'high';
+    const [c] = candidates;
+    // Preserve the configured fallback. Actual review evidence must still meet the review tier.
+    const backup = candidates[1];
+    const valid = route.id === 'praise-im' ? candidates.length === 1 :
+      candidates.length === 2 && backup.agentKind === 'pi' && backup.providerId === 'xd' &&
+      backup.model === 'deepseek/deepseek-v4.1-flash' && backup.effort === 'max' &&
+      backup.tier === 'fallback' && backup.at === undefined;
+    if (!valid || c.at !== 'PC' || c.effort !== effort || route.effort !== effort ||
+        (c.tier && c.tier !== 'primary') || (acp
+          ? c.agentKind !== 'acp' || c.providerId !== agy || c.model !== neon
+          : c.model !== 'gpt-6.3-astra'))
+      throw new Error(route.id + ' 来源或强度不符，禁止降档');
+  }
+}
+
+
 /** Structural checks on the definition; throws with the offending route / source named. */
 export function validateRoutesSpec(spec) {
   const prefix = spec.routeIdPrefix;
@@ -284,31 +334,16 @@ export function validateRoutesSpec(spec) {
         if (!claudeAllowed.has(route.id)) {
           throw new Error(`路由 ${route.id} 不在 claudeAllowedRoutes 里，禁止使用 Claude 来源：${label}`);
         }
-        if (/claude-opus-5-5/i.test(c.model)) {
-          const native = c.agentKind === 'cc' && c.providerId === ANTHROPIC_PROVIDER &&
-            c.model === 'claude-opus-5-5' && c.effort === 'high' &&
-            ((route.id === 'praise-build' && c.at === 'US-Google' && c.merged === undefined) ||
-              (route.id === 'praise-decide' && c.at === 'US-Linux' && c.merged === ANTHROPIC_MERGED_ID));
-          if (!native && (route.id !== 'praise-decide' || c.model !== 'claude-opus-5-5' || c.agentKind !== 'acp' ||
-              c.providerId !== 'acp-plugin:_root__cindy-antigravity-acp:agy' || c.at !== 'PC' ||
-              c.effort !== 'high' || c.merged !== undefined)) {
-            throw new Error(`Opus 5.5 仅限已核准的主控来源和强度：${label}`);
-          }
-        } else if (route.id === 'praise-build') {
-          // A merged source expands to all pool members, even with an explicit device.
-          if (c.agentKind !== 'cc' || c.providerId !== ANTHROPIC_PROVIDER || c.model !== 'claude-opus-5-6' ||
-              c.at !== 'US-Google' || c.merged !== undefined) {
-            throw new Error(`路由 praise-build 的 Claude 来源必须固定为 US-Google 的 Opus 5.6，禁止合并池：${label}`);
-          }
-        } else if (c.providerId !== ANTHROPIC_PROVIDER || c.merged !== ANTHROPIC_MERGED_ID) {
-          throw new Error(
-            `路由 ${route.id} 的 Claude 来源必须走 merged: "${ANTHROPIC_MERGED_ID}" 且 providerId 为 ${ANTHROPIC_PROVIDER}：${label}`,
-          );
-        }
       }
       assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude });
+      if (c.merged && !(route.id === 'praise-decide' && c === candidates[0] && c.merged === ANTHROPIC_MERGED_ID))
+        throw new Error(route.id + ' 禁止隐式合并来源');
       checkModelEffort(spec, route, c, label);
+      if (['US-Google', 'US-Linux'].includes(c.at) && !isClaude)
+        throw new Error(route.id + ' 不能使用美国 Claude 网关');
     }
+    checkManagedRoute(route, candidates);
+
   }
   for (const [id, strategy] of Object.entries(spec.autoStrategy || {})) {
     if (!id.startsWith('auto:')) throw new Error(`autoStrategy 只管 auto: 开头的合并供应商路由：${id}`);
@@ -544,7 +579,15 @@ export function selectAutoStrategyForDevice(spec, deviceName) {
 
 // Keep the old signature for callers. Prefixes and auto strategies no longer grant write access.
 export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, stateText = null) {
-  return planRoutes(existing, routes, stateText);
+  // A prior write proves ownership for rollback, never permission to refresh an existing route.
+  const state = readRouteState(stateText);
+  const managed = { ...state.managed };
+  if (Array.isArray(existing?.routes)) {
+    for (const route of existing.routes) delete managed[route?.id];
+  }
+  const plan = planRoutes(existing, routes, JSON.stringify({ ...state, managed }));
+  plan.managed = { ...state.managed, ...plan.managed };
+  return plan;
 }
 
 export function renderModelGroupsText(existingText, routes, prefix, autoStrategy = null, stateText = null) {
