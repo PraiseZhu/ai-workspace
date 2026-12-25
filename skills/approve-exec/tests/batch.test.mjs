@@ -1,4 +1,4 @@
-import { bindings, source } from './lead-fixture.mjs';
+import { assertReceiptHelp, bindings, installBindings, source } from './lead-fixture.mjs';
 // batch.mjs：批准执行 2026-11-07 改版——按依赖一次列出能并行开工的子 issue、派发防重、开工消息。
 import { AGY_RULE_HINT } from '../scripts/lib/build-dispatch-footer.mjs';
 import { test, after } from 'node:test';
@@ -13,6 +13,7 @@ import { assertRealEnv, evaluateUiConfirm, findUiConfirmComment, isRealEnvRequir
 import { leadSessionTitle, sessionTitle } from '../scripts/lib/session-title.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, openPullsKey, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
 
+installBindings();
 const CLI = fileURLToPath(new URL('../scripts/batch.mjs', import.meta.url));
 const M3_MAX = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const M4_PRO = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -2472,11 +2473,16 @@ test('旧命令缺回执时提示获取方式和各入口所需参数，不登�
     ['session-request', [...base, '--title', '恢复任务', '--message', '继续'], ['--lead-device']],
     ['claim', ['--item', ref(11), '--session', 'writer', '--title', '测试丨1225'], ['--author-digest', '--kind']],
   ]) {
-    const result = spawnSync(process.execPath, [CLI, cmd, '--gh-fixture', ghPath, ...args], { encoding: 'utf8' });
-    assert.equal(result.status, 2);
-    assert.equal(result.stdout, '');
-    for (const field of ['--lead', '--lead-digest', 'get_task_digest', 'provider_device_id', 'effort', ...flags])
-      assert.ok(result.stderr.includes(field), result.stderr);
+    const malformed = cmd === 'claim'
+      ? ['--lead', 'L', '--lead-digest', leadReceipt('L'), '--author-digest', '{']
+      : ['--lead', 'L', '--lead-digest', '{'];
+    for (const extra of [[], malformed]) {
+      const result = spawnSync(process.execPath, [CLI, cmd, '--gh-fixture', ghPath, ...args, ...extra], { encoding: 'utf8' });
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, '');
+      assertReceiptHelp(result.stderr);
+      for (const flag of flags) assert.ok(result.stderr.includes(flag), result.stderr);
+    }
   }
   assert.deepEqual(JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)], []);
 });
