@@ -88,6 +88,8 @@ def _parse_cache_entry(value: Any) -> dict[str, Any] | None:
             and isinstance(first_at, (int, float)) and not isinstance(first_at, bool)
         ):
             entry: dict[str, Any] = {"level": level, "first_at": float(first_at)}
+            if value.get("waiting_fixer") is True:
+                entry["waiting_fixer"] = True
             if value.get("fallback_to_lead") is True:
                 entry["fallback_to_lead"] = True
                 fallback_error = value.get("fallback_error")
@@ -317,10 +319,63 @@ def dispatch(client: Any, session: str, message: str) -> str | None:
     return None
 
 
-def dispatch_new_fixer(client: Any, message: str, *, title: str) -> tuple[str | None, str | None]:
+class CreationWindow:
+    """同一轮的检查、疏通和转报共用新建额度。定向投递不消耗它。"""
+
+    def __init__(self, directory, now):
+        self.directory = directory
+        self.fixed_now = now
+        self.path = directory / "create-window.json"
+        self.logged = False
+        try:
+            self.retry_at = json.loads(self.path.read_text())["retry_at"]
+            if type(self.retry_at) not in (int, float) or not math.isfinite(self.retry_at):
+                raise ValueError("新建恢复时间无效")
+        except FileNotFoundError:
+            self.retry_at = 0
+        except (ValueError, TypeError, KeyError, OverflowError):
+            # 损坏的额度记录不能中断定向投递，也不把损坏数据写入日志。
+            now = time.time() if self.fixed_now is None else self.fixed_now
+            append_log(directory / "due-log.jsonl", {"at": now, "outcome": "新建额度记录损坏"})
+            self.path.rename(self.path.with_suffix(f".json.corrupt-{time.time_ns()}"))
+            self.retry_at = now + 150
+            write_atomic(self.path, {"retry_at": self.retry_at})
+
+    def create(self, client, payload):
+        now = time.time() if self.fixed_now is None else self.fixed_now
+        if now >= self.retry_at and not self.logged:
+            try:
+                result = client.call("sessions.dispatch", payload)
+            except Exception as exc:
+                if probe_code(exc) != "RATE_LIMITED":
+                    raise
+                result = {**vars(exc), "code": "RATE_LIMITED"}
+            if probe_code(result) != "RATE_LIMITED":
+                return result
+            data = result.get("data")
+            breaker = result.get("breakerRejection")
+            seconds = result.get("retryAfterSeconds")
+            if seconds is None and isinstance(breaker, dict):
+                seconds = breaker.get("retryAfterSeconds")
+            if seconds is None and isinstance(data, dict):
+                seconds = data.get("retry_after_seconds")
+            # 只有错误码时等下一轮，禁止在当前轮反复探测。
+            if type(seconds) not in (int, float) or not 0 <= seconds < 1e12:
+                seconds = 150
+            now = time.time() if self.fixed_now is None else self.fixed_now
+            self.retry_at = now + seconds
+            write_atomic(self.path, {"retry_at": self.retry_at})
+        if not self.logged:
+            append_log(self.directory / "due-log.jsonl", {"at": now, "outcome": "等待额度",
+                       "error": "RATE_LIMITED", "retry_at": self.retry_at})
+            self.logged = True
+        return {"errorCode": "RATE_LIMITED"}
+
+
+def dispatch_new_fixer(client: Any, window: CreationWindow, message: str, *, title: str) -> tuple[str | None, str | None]:
     """按需新建一个一次性静默修复员会话并投递消息。返回 (新会话 id, 错误码)。"""
     try:
-        receipt = client.call("sessions.dispatch", {"message": message, "title": title, "silent": True})
+        receipt = window.create(client, {"message": message, "title": title, "silent": True})
     except Exception as exc:  # noqa: BLE001 — 按错误码分类
         return None, probe_code(exc)
     if not valid_delivery(receipt):
@@ -383,7 +438,7 @@ UNCERTAIN = {"DELIVERY_UNKNOWN", "SUBMIT_UNCERTAIN", "TIMEOUT", "DEADLINE_EXCEED
 PROBE_CODES = DENIED | MISSING | UNCERTAIN | PERMANENT_CREATE_ERRORS | {
     "HOST_NOT_READY", "AGENT_NOT_READY", "INVALID_PARAMS", "CREATE_FAILED", "RPC_ERROR",
     "MODEL_NOT_FOUND", "UNSUPPORTED_MODEL", "UNSUPPORTED_EFFORT", "INVALID_EFFORT",
-    "NO_REPLY", "INVALID_DIGEST", "CHECK_FAILED",
+    "NO_REPLY", "INVALID_DIGEST", "CHECK_FAILED", "RATE_LIMITED",
 }
 
 
@@ -397,6 +452,10 @@ def probe_code(value):
     else:
         raw = getattr(value, "code", None)
     code = str(raw or "").strip().upper()
+    if code == "RATE_LIMITED" and isinstance(value, dict) and (
+            value.get("session_id") or value.get("target_session_id") or value.get("ok") is True
+            or not (value.get("code") or value.get("errorCode"))):
+        return "BAD_RECEIPT"
     if code in PROBE_CODES:
         return code
     if re.search(r"(?:^|[^A-Z0-9])(PERMISSION|DENIED|FORBIDDEN|401|403)(?:$|[^A-Z0-9])", code):
@@ -726,9 +785,10 @@ def valid_delivery(receipt, target=None):
             and (sid is None or sid == actual))
 
 
-def deliver_alert(client, payload, fallback):
+def deliver_alert(client, payload, fallback, window):
     try:
-        receipt = client.call("sessions.dispatch", payload)
+        receipt = (client.call("sessions.dispatch", payload) if payload.get("target_session_id")
+                   else window.create(client, payload))
         code = receipt.get("code") if isinstance(receipt, dict) else None
     except Exception as exc:
         if not fallback or getattr(exc, "code", None) not in UNDELIVERABLE:
@@ -736,14 +796,18 @@ def deliver_alert(client, payload, fallback):
         code = exc.code
     if fallback and code in UNDELIVERABLE:
         payload = fallback
-        receipt = client.call("sessions.dispatch", payload)
+        receipt = window.create(client, payload)
+    if not payload.get("target_session_id") and probe_code(receipt) == "RATE_LIMITED":
+        return False
     if not valid_delivery(receipt, payload.get("target_session_id")):
         raise TickError("BUILD 上报未确认")
+    return True
 
 
-def watch_sessions(client, jobs, directory, now, device, fixer=None):
+def watch_sessions(client, jobs, directory, now, device, fixer=None, window=None):
     import shlex
     import uuid
+    window = window or CreationWindow(directory, now)
     batch = uuid.uuid4().hex
     groups = {}
     for job in jobs:
@@ -782,7 +846,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
             if job.get("build") and item.get("job"):
                 item["job"]["build"] = job["build"]
             # 允许三分钟一轮，避免调度抖动把第三次探测推到十分钟以后。
-            if now - item.get("at", -300) < 150:
+            if not item.pop("waiting_quota", False) and now - item.get("at", -300) < 150:
                 continue
             if item.get("awaiting") and now - item["at"] < 240:
                 continue
@@ -855,7 +919,8 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
     targets = health_step(directory, begin)
     for sid, key, payload, fallback in reports:
         try:
-            deliver_alert(client, payload, fallback)
+            if not deliver_alert(client, payload, fallback, window):
+                continue
         except Exception as exc:
             append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
                        "outcome": "BUILD 上报未确认", "error": type(exc).__name__})
@@ -888,7 +953,7 @@ switch 只用 set_session_runtime 按 expected_generation 切到已授权且可�
 replace 先核实原派工、工作目录、路由、PR 分支和未提交改动可保留，查重。用 archive_sessions 只归档该旧会话，确认成功才在原目录按原角色路由创建一个接手会话，沿用原分支及 PR 或原片目录和订单，携带上述续跑消息。按原派工协议更新登记并通知上级，不另报 BUILD。置顶、归档失败、已有接手或结果未知禁止创建和重试。
 每个动作完成立即用同一命令从标准输入回报 {{"会话号":{{"ack":"动作名","ok":true,"successor":"接手会话号（仅 replace）"}}}}，未确认用 false。最后回复【已收尾】。"""
     try:
-        receipt = client.call("sessions.dispatch", {"silent": True, "title": "对账会话状态检查",
+        receipt = window.create(client, {"silent": True, "title": "对账会话状态检查",
                               "message": message})
     except Exception as exc:
         receipt = exc
@@ -904,6 +969,9 @@ replace 先核实原派工、工作目录、路由、PR 分支和未提交改动
                 continue
             if delivered:
                 item.update(awaiting=True, probe_confirmed=True)
+            elif code == "RATE_LIMITED":
+                # 此批未创建，不让常规巡检间隔推迟到期后的首轮。
+                item["waiting_quota"] = True
             else:
                 kind = "权限拒绝" if code in DENIED else "巡检未发出" if rejected else "结果不明"
                 probe_failure(directory, item, now, kind, code)
@@ -931,7 +999,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     cache = {
         key: entry
         for key, entry in read_cache(cache_path).items()
-        if entry["first_at"] == PERMANENT or now - entry["first_at"] < DEDUPE_SEC
+        if entry.get("waiting_fixer") or entry["first_at"] == PERMANENT or now - entry["first_at"] < DEDUPE_SEC
     }
     result = reconcile()
     summary: dict[str, Any] = {
@@ -965,6 +1033,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     level1_escalations: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], float]] = []
     level2_escalations: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], float]] = []
     attempted: dict[Any, str | None] = {}
+    window = CreationWindow(directory, None if live_clock else now)
     fixer_unarchive_attempted = False
     fixer_unarchive_error: str | None = None
     active_keys_by_root: dict[str, set[str]] = {}
@@ -1024,7 +1093,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         owner_note = action["action"] == "wake_owner" and "|note|" in row["key"]
         if not fixer_session:
             title = format_fixer_title("疏通", str(action["ref"]), now)
-            created_id, error = dispatch_new_fixer(client, message, title=title)
+            created_id, error = dispatch_new_fixer(client, window, message, title=title)
             if error is None:
                 deliver_to = format_created_fixer(created_id, self_device)
                 append_log(log_path, {
@@ -1034,6 +1103,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 summary["logged"] += 1
                 summary["escalated_fixer"] += 1
                 cache[key] = {"level": 0, "first_at": float(PERMANENT)} if owner_note else _make_cache_entry(done_level, first_at, meta)
+                return
+            if error == "RATE_LIMITED":
+                cache[key]["waiting_fixer"] = True
                 return
             outcome = "fixer_unreachable" if error in PERMANENT_CREATE_ERRORS else "retry_next_round"
             append_log(log_path, {
@@ -1140,8 +1212,10 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 permanent_errors = UNDELIVERABLE
             else:
                 title = format_fixer_title("上报", str(action["ref"]), now)
-                created_id, error = dispatch_new_fixer(client, forward_msg, title=title)
+                created_id, error = dispatch_new_fixer(client, window, forward_msg, title=title)
                 deliver_to = format_created_fixer(created_id, self_device) if error is None else "NEW_FIXER_SESSION"
+                if error == "RATE_LIMITED":
+                    return
                 permanent_errors = PERMANENT_CREATE_ERRORS
             if error is None:
                 append_log(log_path, {
@@ -1203,8 +1277,10 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                         compose_group([action for _, _, action, _, _ in fallback_items]),
                     )
                     title = format_fixer_title("上报", str(fallback_items[0][2]["ref"]), now)
-                    created_id, err = dispatch_new_fixer(client, fallback_msg, title=title)
-                    if err is None:
+                    created_id, err = dispatch_new_fixer(client, window, fallback_msg, title=title)
+                    if err == "RATE_LIMITED":
+                        pass  # 保留待转报项，不影响同组其他定向投递。
+                    elif err is None:
                         finish(
                             fallback_items,
                             format_created_fixer(created_id, self_device),
@@ -1357,7 +1433,10 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 else:
                     escalate_action = action
                     escalate_meta = meta
-                if cached["level"] < 2 and elapsed >= ESCALATE_UPPER_SEC:
+                if cached.pop("waiting_fixer", False):
+                    # 额度等待不占用修复员处置时间，成功派出后再给足升级窗口。
+                    level1_escalations.append((key, row, escalate_action, escalate_meta, now - ESCALATE_FIXER_SEC))
+                elif cached["level"] < 2 and elapsed >= ESCALATE_UPPER_SEC:
                     level2_escalations.append((key, row, escalate_action, escalate_meta, cached["first_at"]))
                 elif cached["level"] < 1 and elapsed >= ESCALATE_FIXER_SEC:
                     level1_escalations.append((key, row, escalate_action, escalate_meta, cached["first_at"]))
@@ -1415,7 +1494,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 jobs.append(dict(role="lead", address=lead, ref="独立单主控", queue_watch=True,
                                  queue_only=True, expected=False, progress="queue",
                                  build=devices["m4-pro"] + "::" + sessions["build"]))
-            summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer_session)
+            summary["watch"] = watch_sessions(client, jobs, directory, time.time() if live_clock else now, self_device, fixer_session, window)
         except Exception as exc:
             summary["watch_error"] = type(exc).__name__
             try:
@@ -1423,6 +1502,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             except OSError:
                 pass
 
+    if window.logged:
+        summary["logged"] += 1
     return summary
 
 
