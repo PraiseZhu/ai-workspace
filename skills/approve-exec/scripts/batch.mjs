@@ -1164,7 +1164,7 @@ export function mergeRequest({ gh, prRef, rootRef, lead, title = null }) {
   const login = ghAuthors(gh);
   const charter = selectCharter(readComments(gh, commentsPath(root)), login);
   if (!charter) reject(`${root} 没有运行章程：没有章程授权就不自动交合并请求，等用户说「合并」`);
-  const buildPreMerge = Boolean(charter.acceptor_session);
+  const buildPreMerge = Boolean(charter.acceptor_session || charter.mode === 'direct');
   const fallbackAction = '等用户说「合并」';
   if (!charter.merge.auto_request) reject(`${root} 的章程没有授权自动交合并请求（merge.auto_request 为 false）：${fallbackAction}`);
   const pr = gh(['api', `repos/${repo}/pulls/${number}`]);
