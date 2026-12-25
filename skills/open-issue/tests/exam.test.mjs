@@ -18,3 +18,15 @@ test('判分器拒绝漏先后、额外等待、冲突和缺接口',()=>{
     assert.match(grade(2,plan).join('\n'),expected);
   }
 });
+
+test('同名接口方向反了，或额外等待合入，均不算正确',()=>{
+  for (const mutate of [
+    t=>Object.assign(t[1].uses[0],{input:'票价',output:'区段'}),
+    t=>{delete t[2].after; t[2].wait=[{from:'ticket',reason:'等待上线'}];},
+    t=>t.push({...t[0],id:'extra',files:{'extra.js':'新增'}}),
+  ]) {
+    const plan=structuredClone(fixture);
+    mutate(plan.tasks);
+    assert.notDeepEqual(grade(2,plan),[]);
+  }
+});
