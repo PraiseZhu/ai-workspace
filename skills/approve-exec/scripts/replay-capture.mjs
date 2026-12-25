@@ -112,7 +112,8 @@ const closedBy = (item, now) => Boolean(item.closed_at) && Date.parse(item.close
 function toPr(gh, repo, source, taskRef, { light, online, child, now }) {
   const { number } = source;
   // 外仓可能没有安装权限。已关闭的交叉引用只取本单时间线，离线录制也不回查外仓。
-  const externalClosed = source.state === 'closed' && repo !== parseIssueRef(taskRef).repo;
+  const external = repo !== parseIssueRef(taskRef).repo;
+  const externalClosed = external && source.state === 'closed';
   if (externalClosed && !Object.hasOwn(source.pull_request, 'merged_at')) {
     reject('时间线缺少合并状态');
   }
@@ -122,6 +123,8 @@ function toPr(gh, repo, source, taskRef, { light, online, child, now }) {
   const pr = closedSource ? { ...source, merged_at: source.pull_request.merged_at }
     : (online && source.state === 'open' && online.openPull(repo, number)) || gh(['api', `repos/${repo}/pulls/${number}`]);
   if (!taskMatches(pr, taskRef)) return null;
+  // 跟进和合并检查仍按任务仓查同号 PR，等本单时间线确认关闭后再交给对账。
+  if (external && !externalClosed) reject('时间线中的跨仓 PR 尚未关闭，本轮跳过');
   const facts = {
     repo,
     number,

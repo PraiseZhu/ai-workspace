@@ -69,7 +69,7 @@ test('同号跨仓 PR 互不覆盖，同仓输出保持原样', () => {
   assert.deepEqual(record({ sources: [local, source] }).prs, [expected, { ...expected, repo: 'upstream/code' }]);
 });
 
-test('外仓开着的 PR 读取失败只跳过该单，下一单照常叫醒', () => {
+function searchWithOpenPr(readOpen) {
   const gh = ([method, path]) => {
     assert.equal(method, 'api');
     if (path.startsWith('search/issues?')) return { items: decodeURIComponent(path).includes('-label:总issue') ? [issue, { ...issue, number: 2 }] : [] };
@@ -78,11 +78,26 @@ test('外仓开着的 PR 读取失败只跳过该单，下一单照常叫醒', (
     if (path.includes('/sub_issues')) return [];
     if (path.includes('/1/timeline')) return [crossRef({ ...source, state: 'open', closed_at: null, pull_request: { merged_at: null } })];
     if (path.includes('/2/timeline')) return [crossRef({ ...source, number: 43, body: '任务 issue：team/tasks#2' })];
-    if (path.startsWith('repos/upstream/code/pulls?')) throw new Error('无法读取');
+    if (path.startsWith('repos/upstream/code/pulls?')) return readOpen();
+    if (/^repos\/upstream\/code\/(issues\/42\/timeline|pulls\/42\/(reviews|commits))\?/.test(path)) return [];
     assert.fail('意外请求 ' + path);
   };
-  const { runs, skipped } = reconcileSearch({ gh, login: 'tester', installationOwner: null, now });
+  return reconcileSearch({ gh, login: 'tester', installationOwner: null, now, watch: true });
+}
+
+test('外仓开着的 PR 读取失败只跳过该单，下一单照常叫醒', () => {
+  const { runs, skipped } = searchWithOpenPr(() => { throw new Error('无法读取'); });
   assert.deepEqual(skipped.map(s => s.root), [rootRef]);
   assert.match(skipped[0].reason, /upstream\/code.*无法读取/);
+  assert.deepEqual(runs.flatMap(r => r.due.map(d => [d.ref, d.action])), [['team/tasks#2', 'wake_owner']]);
+});
+
+test('外仓 PR 可读但仍开着时，不让跟进任务查询本仓同号 PR', () => {
+  const { runs, skipped } = searchWithOpenPr(() => [{
+    number: 42, state: 'open', body: source.body, created_at: source.created_at, draft: true,
+  }]);
+  assert.deepEqual(runs.flatMap(r => r.watch.flatMap(job => job.pulls)), []);
+  assert.deepEqual(skipped.map(s => s.root), [rootRef]);
+  assert.match(skipped[0].reason, /upstream\/code#42.*尚未关闭/);
   assert.deepEqual(runs.flatMap(r => r.due.map(d => [d.ref, d.action])), [['team/tasks#2', 'wake_owner']]);
 });
