@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { installBindings, source, startReceiptArgs } from './lead-fixture.mjs';
+import { REPO, parentFixture, commentsKey } from './fixtures/issues/build.mjs';
+
 import { readRepoCard } from '../scripts/lib/repo-card.mjs';
 import { RESUBMIT_INSTRUCTION } from '../scripts/lib/closeout.mjs';
 import { execFileSync } from 'node:child_process';
@@ -370,4 +374,74 @@ test('#476 推送后并行，失败作废，转正式前单独登记四类自查
   assert.match(owner, /转正式前按 .*self-check.md.*emit --type self_check.*--stage acceptance/);
   assert.match(read('../../pr-merge/SKILL.md'), /非 Mivo 仓立即.*独立审查和 e2e，不等 CI/);
   assert.match(read('../../../claude/rules-lib/mivo.md'), /self_check.*不增设本地审查席位/);
+});
+
+function exampleDir(t) {
+  installBindings(t);
+  const dir = mkdtempSync(join(root, '_tmp', 'doc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('#660 点名示例生成消息，漏填三问时给出可复制的参数', t => {
+  const dir = exampleDir(t);
+  const doc = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
+  const command = doc.match(/`node (skills\/approve-exec\/scripts\/to-build\.mjs [^`]*--kind need-user[^`]*)`/)?.[1];
+  assert.ok(command);
+  const args = command.split(' ').map(part => part.replace(/^'(.*)'$/, '$1'));
+  const index = args.indexOf('--answers');
+  assert.ok(index > 0);
+  const run = argv => spawnSync(process.execPath, argv, {
+    cwd: resolve(root, '../..'), encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_STATE_DIR: dir },
+  });
+  const missing = run(args.filter((_, i) => i !== index && i !== index + 1));
+  assert.equal(missing.status, 2);
+  assert.ok(missing.stderr.includes(`--answers '${args[index + 1]}'`), missing.stderr);
+  const result = run(args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(JSON.parse(result.stdout).message, /已批、真跳过、仅本人：否、否、是/);
+});
+
+test('#660 按文档回执参数写入章程并登记子任务', t => {
+  const dir = exampleDir(t);
+  const fixture = join(dir, 'issues.json');
+  writeFileSync(fixture, JSON.stringify(parentFixture()));
+  const [ , BUILD_SESSION, , BUILD_DIGEST] = startReceiptArgs();
+  const lead = 'a'.repeat(64) + '::lead-1';
+  const logic = JSON.parse(readFileSync(join(root, '../../sync/model-groups.routes.json')))
+    .routes.find(route => route.id === 'praise-write-logic').candidates[0];
+  const vars = {
+    ROOT: REPO + '#10', CHARTER_FILE: join(dir, 'charter.json'), BUILD_SESSION, BUILD_DIGEST,
+    LEAD: 'lead-1', LEAD_DIGEST: JSON.stringify({ ok: true, session_id: 'lead-1', current_route: {
+      ...source('cc'), harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-5', effort: 'high',
+    } }),
+    ITEM: REPO + '#11', TITLE: '文档示例丨1225', SESSION: 'author', KIND: '混合',
+    EXPECTED_PROJECT: dir, ACTUAL_PROJECT: dir,
+    AUTHOR_DIGEST: JSON.stringify({ ok: true, session_id: 'author', current_route: {
+      ...source('codex'), harness: 'codex', provider_id: logic.providerId, model: logic.model, effort: logic.effort,
+    } }),
+  };
+  writeFileSync(vars.CHARTER_FILE, JSON.stringify({
+    merge: { auto_request: true, bases: ['main'] }, conflict: { same_file: 'parallel' },
+    prereview: 'feature', early_start: true, max_parallel: 6, manual_test: '按需手测',
+    user_words: '批准执行', lead_session: lead,
+  }));
+  for (const [prefix, number] of [['node scripts/charter.mjs write ', 10], ['node scripts/batch.mjs claim ', 11]]) {
+    const command = skillDoc.split('`').find(text => text.startsWith(prefix));
+    assert.ok(command, prefix);
+    const args = command.split(' ').slice(1).map(word => word.replace(/^"\$(\w+)"$/, (_, key) => {
+      assert.ok(Object.hasOwn(vars, key), key);
+      return vars[key];
+    }));
+    const result = spawnSync(process.execPath, [...args, '--gh-fixture', fixture], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(readFileSync(fixture))[commentsKey(number)].length, 1);
+  }
+});
+
+test('#660 审查回报只接受完整提交号', () => {
+  const doc = readFileSync(join(root, '../pr-merge/SKILL.md'), 'utf8');
+  const line = doc.split('\n').find(row => row.includes('local-review reviewer <head> success'));
+  assert.match(line, /head 只写当前 40 位完整提交号/);
+  assert.doesNotMatch(line, /7\s*位|前缀/);
 });
