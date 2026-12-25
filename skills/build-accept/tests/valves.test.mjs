@@ -163,7 +163,7 @@ test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧�
     if (prevM4 === undefined) delete process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID; else process.env.BUILD_ACCEPT_M4_PRO_DEVICE_ID = prevM4;
   }
 
-  // 两台都不满足 → 关，reason 含两台实测值
+  // 两台都不满足 → 放行，reason 含两台实测值
   const bothTight = selectExecutionMachine({
     ok: true,
     m3max: { ok: true, freeMemPercent: 14, load1m: 13 },
@@ -205,7 +205,7 @@ test('SC3: 阀门④ 双机内存与负载边界、分流 M4 PRO、两台都紧�
   assert.deepEqual(calls, [['ssh', '-o'], ['sh', '-c']]);
 });
 
-test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖均阻断', () => {
+test('SC3: 阀门⑤ 重叠放行加提醒，未关闭依赖阻断', () => {
   assert.equal(scopesOverlap('skills/build-accept/scripts/dispatch.mjs', 'skills/build-accept/scripts/*.mjs'), true);
   assert.equal(scopesOverlap('skills/build-accept/**', 'skills/build-accept/tests/valves.test.mjs'), true);
   assert.equal(scopesOverlap('skills/build-accept/scripts/dispatch.mjs', 'skills/approve-exec/scripts/batch.mjs'), false);
@@ -236,7 +236,7 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   assert.equal(overlapScope.open, true);
   assert.deepEqual(overlapScope.metrics.sameFiles[0].file, 'skills/build-accept/README.md');
 
-  // 2) 触碰仓库卡 hot_files 时：同仓在推进总 issue 处于不同技能目录且无改到该热点文件的开着 PR → 开；同技能目录 → 等（#326）
+  // 2) 触碰仓库卡 hot_files 时：同仓在推进总 issue 处于不同技能目录且无改到该热点文件的开着 PR → 开；同技能目录 → 提醒（#326）
   const hotDifferentDir = checkCodeOverlapValve({
     candidate: {
       ref: 'PraiseZhu/ai-workspace#201',
@@ -255,6 +255,7 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(hotDifferentDir.open, true);
+  assert.deepEqual(hotDifferentDir.metrics.overlaps, []);
 
   const overlapHot = checkCodeOverlapValve({
     candidate: {
@@ -272,7 +273,7 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(overlapHot.open, false);
+  assert.equal(overlapHot.open, true);
   assert.match(overlapHot.reason, /热点文件/);
   assert.match(overlapHot.reason, /\(b\)/);
 
@@ -317,18 +318,19 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
   });
   assert.equal(clean.open, true);
 
-  // issue #344：通配范围只有在关联 PR 改动到具体命中文件时才阻断
+  // issue #344：通配范围只有在关联 PR 改动到具体命中文件时才提醒
   const wildcardOpen = checkCodeOverlapValve({
     candidate: { ref: 'PraiseZhu/ai-workspace#203', repo: 'PraiseZhu/ai-workspace', scopes: ['a/**/*.test.mjs'], dependencies: [] },
     activeRoots: [{ ref: 'PraiseZhu/ai-workspace#204', repo: 'PraiseZhu/ai-workspace', scopes: ['a/x.test.mjs'], openPrFiles: ['a/y.test.mjs'] }],
   });
   assert.equal(wildcardOpen.open, true);
-  const wildcardBlocked = checkCodeOverlapValve({
+  assert.deepEqual(wildcardOpen.metrics.overlaps, []);
+  const wildcardHit = checkCodeOverlapValve({
     candidate: { ref: 'PraiseZhu/ai-workspace#203', repo: 'PraiseZhu/ai-workspace', scopes: ['a/**/*.test.mjs'], dependencies: [] },
     activeRoots: [{ ref: 'PraiseZhu/ai-workspace#204', repo: 'PraiseZhu/ai-workspace', scopes: ['a/x.test.mjs'], openPrFiles: ['a/x.test.mjs'] }],
   });
-  assert.equal(wildcardBlocked.open, false);
-  assert.equal(wildcardBlocked.metrics.overlaps[0].changedFile, 'a/x.test.mjs');
+  assert.equal(wildcardHit.open, true);
+  assert.equal(wildcardHit.metrics.overlaps[0].changedFile, 'a/x.test.mjs');
 
   const wildcardLookupFailed = checkCodeOverlapValve({
     candidate: { ref: 'PraiseZhu/ai-workspace#205', repo: 'PraiseZhu/ai-workspace', scopes: ['a/**/*.test.mjs'], dependencies: [] },
@@ -340,8 +342,8 @@ test('SC3: 阀门⑤ 范围重叠、仓库卡 hot_files 重叠与未关闭依赖
       openPrFilesLookupError: 'simulated 502',
     }],
   });
-  assert.equal(wildcardLookupFailed.open, false);
-  assert.equal(wildcardLookupFailed.unknown, true);
+  assert.equal(wildcardLookupFailed.open, true);
+  assert.equal(wildcardLookupFailed.unknown, false);
   assert.match(wildcardLookupFailed.reason, /改动文件读取失败/);
 });
 
@@ -661,7 +663,7 @@ test('正式档审查回归(P2-3): 阀门⑥不再计入旧合并前验收评论
   assert.equal(snap.count, 0);
 });
 
-test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue 跳过代码重叠与热点文件，其余照旧阻断', () => {
+test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue 跳过代码重叠与热点文件，其余照旧提醒', () => {
   const repoCard = {
     hot_files: [{ path: 'skills/approve-exec/SKILL.md', why: '热点文件' }],
   };
@@ -700,7 +702,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     assert.ok(typeof skipped.reason === 'string' && skipped.reason.length > 0, '被跳过的总 issue 须带依据');
   }
 
-  // SC2a: 还有 1 个开着的子 issue 且范围在热点文件同技能目录 → 不跳过、照旧关，原因含热点文件与命中规则
+  // SC2a: 还有 1 个开着的子 issue 且范围在热点文件同技能目录 → 不跳过、提示，原因含热点文件与命中规则
   const sc2OpenChild = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
@@ -713,13 +715,13 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc2OpenChild.open, false);
+  assert.equal(sc2OpenChild.open, true);
   assert.equal(sc2OpenChild.unknown, false);
   assert.match(sc2OpenChild.reason, /PraiseZhu\/ai-workspace#174/);
   assert.match(sc2OpenChild.reason, /热点文件/);
   assert.match(sc2OpenChild.reason, /\(b\)/);
 
-  // SC2b: 子 issue 全关但还有 1 个开着的关联 PR 改到热点文件 → 不跳过、照旧关，原因含热点文件与命中规则
+  // SC2b: 子 issue 全关但还有 1 个开着的关联 PR 改到热点文件 → 不跳过、提示，原因含热点文件与命中规则
   const sc2OpenPr = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
@@ -733,7 +735,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc2OpenPr.open, false);
+  assert.equal(sc2OpenPr.open, true);
   assert.equal(sc2OpenPr.unknown, false);
   assert.match(sc2OpenPr.reason, /PraiseZhu\/ai-workspace#190/);
   assert.match(sc2OpenPr.reason, /热点文件/);
@@ -770,7 +772,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc3NoPr.open, false);
+  assert.equal(sc3NoPr.open, true);
   assert.match(sc3NoPr.reason, /热点文件/);
 
   // SC3c: 独立 issue 有开着的 PR 改到热点文件（即使此前已有已合并 PR）→ 照旧算占用
@@ -787,10 +789,10 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc3OpenPr.open, false);
+  assert.equal(sc3OpenPr.open, true);
   assert.match(sc3OpenPr.reason, /热点文件/);
 
-  // SC5: 范围重叠那一支同样适用 — 只剩验收的独立 issue 正文范围与候选重叠时不挡；还在推进的照旧挡
+  // SC5: 范围重叠那一支同样适用 — 只剩验收的独立 issue 正文范围与候选重叠时不挡；还在推进的照旧提醒
   const scopeCandidate = {
     ref: 'PraiseZhu/ai-workspace#210',
     repo: 'PraiseZhu/ai-workspace',
@@ -826,7 +828,7 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
   });
   assert.equal(sc5Active.open, true);
 
-  // lookupFailed=true 时绝不能跳过，fail-closed 记 unknown 且关
+  // lookupFailed=true 时绝不能跳过，放行并提醒自查
   const failedLookup = checkCodeOverlapValve({
     candidate: hotCandidate,
     activeRoots: [
@@ -839,13 +841,13 @@ test('#209 SC1/SC2/SC3/SC5: 只剩验收或统计的总 issue 与独立 issue �
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(failedLookup.open, false);
-  assert.equal(failedLookup.unknown, true);
-  assert.match(failedLookup.reason, /^code_overlap_unknown/);
+  assert.equal(failedLookup.open, true);
+  assert.equal(failedLookup.unknown, false);
+  assert.match(failedLookup.reason, /读取失败，开工前自查/);
   assert.match(failedLookup.reason, /热点文件/);
 });
 
-test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条时挡，读取 PR 文件失败 fail-closed 记 unknown', () => {
+test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条时提醒，读取 PR 文件失败提醒自查', () => {
   const repoCard = {
     hot_files: [
       { path: 'skills/approve-exec/SKILL.md', why: '热点文件' },
@@ -877,7 +879,7 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
   assert.equal(sc1.open, true);
   assert.equal(sc1.unknown, false);
 
-  // SC2: 开着的子 issue 范围同属 skills/approve-exec → 关，原因含热点文件与 (b)
+  // SC2: 开着的子 issue 范围同属 skills/approve-exec → 放行，原因含热点文件与 (b)
   const sc2 = checkCodeOverlapValve({
     candidate,
     activeRoots: [
@@ -890,7 +892,7 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc2.open, false);
+  assert.equal(sc2.open, true);
   assert.equal(sc2.unknown, false);
   assert.match(sc2.reason, /热点文件/);
   assert.match(sc2.reason, /\(b\)/);
@@ -909,8 +911,9 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(prefixDiff.open, true);
+  assert.deepEqual(prefixDiff.metrics.overlaps, []);
 
-  // (b) 非 skills 热点文件按顶层目录判定：sync/ 同目录挡，scripts/ 不挡
+  // (b) 非 skills 热点文件不做同目录判断
   const syncCand = {
     ref: 'PraiseZhu/ai-workspace#315',
     repo: 'PraiseZhu/ai-workspace',
@@ -922,9 +925,14 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     activeRoots: [{ ref: 'PraiseZhu/ai-workspace#257', repo: 'PraiseZhu/ai-workspace', scopes: ['sync/sync-fleet.mjs'] }],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(syncSameTop.open, false);
-  assert.match(syncSameTop.reason, /\(b\)/);
-  assert.match(syncSameTop.reason, /sync/);
+  assert.equal(syncSameTop.open, true);
+  assert.deepEqual(syncSameTop.metrics.overlaps, []);
+  const globalRules = checkCodeOverlapValve({
+    candidate: { ...syncCand, scopes: ['global-rules/codex-AGENTS.md'] },
+    activeRoots: [{ repo: syncCand.repo, scopes: ['global-rules/fleet-topology.md'] }],
+    repoCardsByRepo: { [syncCand.repo]: { hot_files: [{ path: 'global-rules/codex-AGENTS.md' }] } },
+  });
+  assert.deepEqual(globalRules.metrics.overlaps, []);
 
   const syncDiffTop = checkCodeOverlapValve({
     candidate: syncCand,
@@ -932,6 +940,7 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(syncDiffTop.open, true);
+  assert.deepEqual(syncDiffTop.metrics.overlaps, []);
 
   // 根目录热点文件（无父目录）不会因 (b) 误挡子目录改动
   const rootHotDiff = checkCodeOverlapValve({
@@ -940,6 +949,7 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(rootHotDiff.open, true);
+  assert.deepEqual(rootHotDiff.metrics.overlaps, []);
 
   // (a) glob 热点文件：候选与在推范围各自不重叠，但都与热点文件 glob 重叠 → 命中 (a)
   const globRuleA = checkCodeOverlapValve({
@@ -947,11 +957,11 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     activeRoots: [{ ref: 'PraiseZhu/ai-workspace#259', repo: 'PraiseZhu/ai-workspace', scopes: ['skills/glob-demo/B.md'] }],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(globRuleA.open, false);
+  assert.equal(globRuleA.open, true);
   assert.match(globRuleA.reason, /热点文件/);
   assert.match(globRuleA.reason, /\(a\)/);
 
-  // SC3: 范围不相干，但开着的 PR 改动文件含热点文件 → 关，命中 (c)
+  // SC3: 范围不相干，但开着的 PR 改动文件含热点文件 → 放行，命中 (c)
   const sc3 = checkCodeOverlapValve({
     candidate,
     activeRoots: [
@@ -964,12 +974,12 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc3.open, false);
+  assert.equal(sc3.open, true);
   assert.equal(sc3.unknown, false);
   assert.match(sc3.reason, /热点文件/);
   assert.match(sc3.reason, /\(c\)/);
 
-  // (c) 跨仓总 issue 已无同仓开着子 issue 范围，但仍有同仓开着 PR 改到热点文件 → 关，命中 (c)
+  // (c) 跨仓总 issue 已无同仓开着子 issue 范围，但仍有同仓开着 PR 改到热点文件 → 放行，命中 (c)
   const sc3CrossRepoPrOnly = checkCodeOverlapValve({
     candidate,
     activeRoots: [
@@ -982,10 +992,10 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc3CrossRepoPrOnly.open, false);
+  assert.equal(sc3CrossRepoPrOnly.open, true);
   assert.match(sc3CrossRepoPrOnly.reason, /\(c\)/);
 
-  // SC4: 在推总 issue 关联 PR 改动文件读取失败 → 记 unknown 并关，绝不放行
+  // SC4: 在推总 issue 关联 PR 改动文件读取失败 → 提醒自查
   const sc4 = checkCodeOverlapValve({
     candidate,
     activeRoots: [
@@ -999,12 +1009,12 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc4.open, false);
-  assert.equal(sc4.unknown, true);
-  assert.match(sc4.reason, /^code_overlap_unknown/);
+  assert.equal(sc4.open, true);
+  assert.equal(sc4.unknown, false);
+  assert.match(sc4.reason, /读取失败，开工前自查/);
   assert.match(sc4.reason, /热点文件/);
 
-  // SC4 跨仓回归：子 issue 已关或无范围（scopesByRepo 为空），但 childRepos 含目标仓且 PR 文件读取失败 → 仍须记 unknown 并关
+  // SC4 跨仓回归：子 issue 已关或无范围（scopesByRepo 为空），但 childRepos 含目标仓且 PR 文件读取失败 → 仍须提醒自查
   const sc4CrossRepoEmptyScope = checkCodeOverlapValve({
     candidate,
     activeRoots: [
@@ -1019,9 +1029,9 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     ],
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
-  assert.equal(sc4CrossRepoEmptyScope.open, false);
-  assert.equal(sc4CrossRepoEmptyScope.unknown, true);
-  assert.match(sc4CrossRepoEmptyScope.reason, /^code_overlap_unknown/);
+  assert.equal(sc4CrossRepoEmptyScope.open, true);
+  assert.equal(sc4CrossRepoEmptyScope.unknown, false);
+  assert.match(sc4CrossRepoEmptyScope.reason, /读取失败，开工前自查/);
   assert.match(sc4CrossRepoEmptyScope.reason, /热点文件/);
 
   // 同上场景若读取成功且未改热点文件 → 正常放行
@@ -1039,6 +1049,7 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
     repoCardsByRepo: { 'PraiseZhu/ai-workspace': repoCard },
   });
   assert.equal(sc4CrossRepoEmptyScopeOk.open, true);
+  assert.deepEqual(sc4CrossRepoEmptyScopeOk.metrics.overlaps, []);
 });
 
 test('D11 缺少投递地址不把独立单送入 BUILD 合并前验收', async () => {
