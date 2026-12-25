@@ -166,9 +166,9 @@ def resolve_upstream(ref):
     return active[0] if active else None
 
 
-def order_block(ref, issue, offline, stage="open"):
+def order_block(ref, issue, offline, stage="open", inputs=None):
     repo, _ = parse_ref(ref, "任务")
-    upstream = order_inputs(issue, ref)["upstream"]
+    upstream = (inputs or order_inputs(issue, ref))["upstream"]
     if not upstream:
         return []
     records, waiting = [], []
@@ -190,7 +190,13 @@ def order_block(ref, issue, offline, stage="open"):
 
 def check_order(body, issue, ref, offline, stage, current):
     repo, _ = parse_ref(ref, "任务")
-    expected = order_block(ref, issue, offline, stage)
+    inputs = order_inputs(issue, ref)
+    if inputs.get("video"):
+        problem = select_order_problem(body) if needs_order(repo) else None
+        if problem:
+            fail(problem)
+        return
+    expected = order_block(ref, issue, offline, stage, inputs)
     lines = strip_comments(body).splitlines()
     actual = [line.strip() for line in lines if re.match(r"^\s*上游版本[：:]", line)]
     orders = [m.group(1) for m in map(ORDER_LINE_RE.match, lines) if m]

@@ -1,5 +1,5 @@
 // @ts-check
-import { normalizeExecKind } from './exec-kind.mjs';
+import { normalizeExecKind, videoType } from './exec-kind.mjs';
 
 export const CHILD_ANCHORS = ['## 目标', '## 范围', '## 不做', '## 依赖', '## 验收标准'];
 export const LAYER_LEVEL = Object.freeze({
@@ -595,6 +595,7 @@ export function assertRealEnv({ sections, manual, createdAt, ref, cutoff = REAL_
 export function orderInputs(body, ref) {
   const {repo} = parseIssueRef(ref);
   const sections = splitSections(body);
+  if (videoType(body,repo)) return {video:true, upstream:[], base:parseHeader(sections,repo).base_ref ?? 'main'};
   const deps = sections.filter(s=>s.heading.startsWith('依赖'));
   const text = sectionText(sections,'依赖') || '';
   if (deps.length > 1) reject('重复的依赖段');
