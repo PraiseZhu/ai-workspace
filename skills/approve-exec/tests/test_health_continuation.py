@@ -841,7 +841,7 @@ class ApproveHealth(unittest.TestCase):
         def fail_build(m, p):
             if p.get("target_session_id") == "build-1":
                 raise RpcError("HOST_NOT_READY", "offline")
-            if m == "sessions.create":
+            if "target_session_id" not in p:
                 return {"session_id": "fixer-x", "wake_kind": "created"}
             return {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"}
 
@@ -851,18 +851,55 @@ class ApproveHealth(unittest.TestCase):
             tick_at(t, fail_build)
         self.assertEqual(len(list((self.directory / "to-build").glob("pending-*.json"))), 1)
 
-        # 24 小时后门铃过期，重新走到 40 分钟升级节点。
-        tick_at(1440 * 60, fail_build)
-        tick_at(1460 * 60, fail_build)
-        # 第 1480 分钟 BUILD 恢复：同轮仅向 build-1 发送 1 次，且待送达文件被删。
-        s_recover, calls = tick_at(
+        # 24 小时后门铃过期，BUILD 在第 1440 分钟当轮即恢复：
+        # 补发成功送达 1 次，原有唤醒（1440m）和修复员（1460m）节奏保持不变，第 1480 分钟不得再向 BUILD 重复上报。
+        s_1440, calls_1440 = tick_at(
+            1440 * 60,
+            lambda m, p: {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+        )
+        self.assertEqual(s_1440["build_pending_flushed"], 1)
+        self.assertEqual(len([p for _, p in calls_1440 if p.get("target_session_id") == "build-1"]), 1)
+        self.assertEqual(len([p for _, p in calls_1440 if p.get("target_session_id") == "lead-1"]), 1)
+        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+
+        s_1460, calls_1460 = tick_at(
+            1460 * 60,
+            lambda m, p: {"session_id": "fixer-1460", "wake_kind": "created"}
+            if "target_session_id" not in p
+            else {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+        )
+        self.assertEqual(s_1460["escalated_fixer"], 1)
+        self.assertEqual([p for _, p in calls_1460 if p.get("target_session_id") == "build-1"], [])
+
+        s_1480, calls_1480 = tick_at(
             1480 * 60,
             lambda m, p: {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
         )
-        build_calls = [p for _, p in calls if p.get("target_session_id") == "build-1"]
-        self.assertEqual(len(build_calls), 1)
-        self.assertEqual(s_recover["build_pending_flushed"], 1)
-        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+        self.assertEqual([p for _, p in calls_1480 if p.get("target_session_id") == "build-1"], [])
+        self.assertEqual(s_1480["escalated_upper"], 0)
+
+        # 再造一轮持续不可达直到第 24h+40m 才恢复，验证同轮补发与正常升级亦不重发两次。
+        sub_dir = self.directory / "same-round-1480"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        orig_dir = self.directory
+        self.directory = sub_dir
+        try:
+            tick_at(0, fail_build)
+            tick_at(20 * 60, fail_build)
+            for t in (40 * 60, 45 * 60, 50 * 60):
+                tick_at(t, fail_build)
+            tick_at(1440 * 60, fail_build)
+            tick_at(1460 * 60, fail_build)
+            s_recover, calls = tick_at(
+                1480 * 60,
+                lambda m, p: {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+            )
+            build_calls = [p for _, p in calls if p.get("target_session_id") == "build-1"]
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(s_recover["build_pending_flushed"], 1)
+            self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+        finally:
+            self.directory = orig_dir
 
         # 再构造一条待送达记录，reconcile() 抛错时仍应先补发并删掉记录。
         to_build_dir = self.directory / "to-build"
@@ -1032,6 +1069,51 @@ class ApproveHealth(unittest.TestCase):
                 self.assertEqual(s5["build_pending_flushed"], 1)
                 self.assertEqual(list((sub_dir / "to-build").glob("pending-*.json")), [])
                 self.assertNotIn(f"secret-{err_code}-body", (sub_dir / "due-log.jsonl").read_text(encoding="utf-8"))
+
+        # 跨机默认按需新建转发路径遇永久类错误（INVALID_ARGS）同样走满 3 轮留痕并恢复补发，不第 1 轮吞告警。
+        remote_dir = self.directory / "remote-invalid-args"
+        remote_dir.mkdir(parents=True, exist_ok=True)
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        remote_run = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="away::build-remote",
+                children=[],
+                due=[action],
+            )],
+        )
+
+        def remote_tick(now, side_effect):
+            self.client.call.reset_mock()
+            self.client.call.side_effect = side_effect
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                return self.tick.run_once(
+                    client=self.client, reconcile=lambda: remote_run,
+                    mode="ring", now=now, directory=remote_dir,
+                )
+
+        def fail_invalid_args(m, p):
+            raise RpcError("INVALID_ARGS", "secret-invalid-args-body")
+
+        remote_tick(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        remote_tick(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+        self.assertEqual(remote_tick(40 * 60, fail_invalid_args)["build_alert_failed"], [])
+        self.assertEqual(remote_tick(45 * 60, fail_invalid_args)["build_alert_failed"], [])
+        rs3 = remote_tick(50 * 60, fail_invalid_args)
+        self.assertEqual(len(rs3["build_alert_failed"]), 1)
+        self.assertEqual(rs3["build_alert_failed"][0]["error"], "INVALID_ARGS")
+        self.assertEqual(len(list((remote_dir / "to-build").glob("pending-*.json"))), 1)
+        self.assertEqual(remote_tick(55 * 60, fail_invalid_args)["build_alert_failed"], [])
+        rs5 = remote_tick(60 * 60, lambda m, p: {"session_id": "fixer-flush", "wake_kind": "created"})
+        self.assertEqual(rs5["build_pending_flushed"], 1)
+        self.assertEqual(list((remote_dir / "to-build").glob("pending-*.json")), [])
+        self.assertNotIn("secret-invalid-args-body", (remote_dir / "due-log.jsonl").read_text(encoding="utf-8"))
 
 class VideoHealth(HealthMatrix, unittest.TestCase):
     tick = load_tick("video-studio", "vs-tick.py")

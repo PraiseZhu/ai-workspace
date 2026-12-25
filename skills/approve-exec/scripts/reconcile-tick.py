@@ -581,16 +581,40 @@ def record_build_alert_failure(
     return count, should_trigger, pending_path.exists()
 
 
-def clear_build_alert_failure(directory: Path, alert_key: str) -> None:
-    def remove(states: dict[str, Any]) -> None:
-        states.pop(alert_key, None)
+def clear_build_alert_failure(directory: Path, alert_key: str, *, flushed_at: float | None = None) -> None:
+    def update(states: dict[str, Any]) -> None:
+        if flushed_at is not None:
+            states[alert_key] = {"flushed_at": flushed_at}
+        else:
+            states.pop(alert_key, None)
 
-    if (directory / BUILD_ALERT_STATE_FILE).exists():
-        _build_alert_step(directory, remove)
+    if flushed_at is not None or (directory / BUILD_ALERT_STATE_FILE).exists():
+        _build_alert_step(directory, update)
     try:
         _pending_alert_path(directory, alert_key).unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def was_recently_flushed_to_build(directory: Path, alert_key: str, now: float) -> bool:
+    """同一 alertKey 在 24 小时内已由待送达补发成功送达 BUILD 时返回 True。"""
+    if not (directory / BUILD_ALERT_STATE_FILE).exists():
+        return False
+
+    def check(states: dict[str, Any]) -> bool:
+        entry = states.get(alert_key)
+        if not isinstance(entry, dict):
+            return False
+        flushed_at = entry.get("flushed_at")
+        if type(flushed_at) not in (int, float) or not math.isfinite(flushed_at):
+            return False
+        if 0 <= now - flushed_at < DEDUPE_SEC:
+            return True
+        if now - flushed_at >= DEDUPE_SEC and "count" not in entry and not entry.get("notified"):
+            states.pop(alert_key, None)
+        return False
+
+    return bool(_build_alert_step(directory, check))
 
 
 def prune_inactive_build_alert_failures(
@@ -685,7 +709,7 @@ def flush_pending_build_reports(
                 pending_path.unlink(missing_ok=True)
             except OSError:
                 pass
-            clear_build_alert_failure(directory, alert_key)
+            clear_build_alert_failure(directory, alert_key, flushed_at=now)
             flushed_keys.add(alert_key)
             if cache is not None and alert_key in cache and cache[alert_key].get("first_at") != PERMANENT:
                 if cache[alert_key].get("level", 0) < 2:
@@ -939,7 +963,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             cache[key] = _make_cache_entry(done_level, first_at, meta)
 
     def send_upper(key: str, row: dict[str, Any], action: dict[str, Any], meta: dict[str, Any], first_at: float) -> None:
-        if meta["to_build"] and key in build_attempted_keys:
+        if meta["to_build"] and (key in build_attempted_keys or was_recently_flushed_to_build(directory, key, now)):
             cache[key] = _make_cache_entry(2, first_at, meta)
             return
         target_addr = format_target(meta["target"])
@@ -1013,7 +1037,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 "error": error, **extra_log,
             })
             summary["logged"] += 1
-            if outcome != "retry_next_round" or triggered or has_pending:
+            # 固定 APPROVE_EXEC_FIXER_SESSION 遇 UNDELIVERABLE 须保持 level 2 不重试（受 test_tick_continuation.py 基线约束）；
+            # 默认按需新建跨机上报路径（无固定 fixer_session）遇永久类错误仍走满 3 轮留痕补发，不吞 BUILD 告警。
+            if (not (meta["to_build"] and not fixer_session) and outcome != "retry_next_round") or triggered or has_pending:
                 cache[key] = _make_cache_entry(2, first_at, meta)
             return
         error = dispatch(client, upper_session, body)
