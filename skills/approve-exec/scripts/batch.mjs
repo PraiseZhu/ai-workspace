@@ -406,7 +406,13 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
       if (rows.length < 100) break;
       if (page === OPEN_PR_PAGES) reject('无法完整核实上游合入记录');
     }
-    if (!merged.size) return { ok: false, head: null };
+    if (!merged.size) {
+      if (issue.pull_request || issue.state !== 'closed' || issue.state_reason !== 'completed' ||
+          typeof issue.closed_at !== 'string' || !Number.isFinite(Date.parse(issue.closed_at))) {
+        return { ok: false, head: null };
+      }
+      merged.add([dep, issue.state_reason, issue.closed_at].join(':'));
+    }
     for (const version of merged) reviews.push(reviewVersion(gh, version, dispatch, events, currentHead, prNumber));
   }
   const next = reviews.find(r => !r.ok) ?? reviews[0];
@@ -927,7 +933,7 @@ export function sessionRequest({
 
 // claim / release
 
-export function claim({ remoteRunner, lead, leadDigest, authorDigest, logicFailed, failure, kind, gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
+export function claim({ remoteRunner, requireReceipts = false, takeover = false, lead, leadDigest, authorDigest, logicFailed, failure, kind, gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
   if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
@@ -980,13 +986,13 @@ export function claim({ remoteRunner, lead, leadDigest, authorDigest, logicFaile
   if (declared !== '视频') {
     const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { resolveRemote: true, remoteRunner });
     // 兼容无章程且未标类型的旧事件导入。命令行登记始终传入 lead。
-    if (charter || declared || lead !== undefined || leadDigest || authorDigest || route || logicFailed) {
+    if (charter || declared || requireReceipts || takeover || lead != null || leadDigest || authorDigest || route || logicFailed) {
       const expected = charter?.lead_session ?? lead;
       if (lead && expected.split('::').at(-1) !== lead) reject('主控与章程不符');
       const actual = controller(leadDigest, expected, '主控');
       const execKind = kind ? normalizeExecKind(kind) : declared ?? '混合';
       if (declared === '逻辑' && execKind !== '逻辑') reject('逻辑单不能覆盖类型改派');
-      const verified = verifyAuthor(actual, execKind, authorDigest, session, { logicFailed, failure, item: ref });
+      const verified = verifyAuthor(actual, execKind, authorDigest, session, { takeover, logicFailed, failure, item: ref });
       if (route && (route.agent !== verified.agent || route.model !== verified.model || route.kind !== execKind))
         reject('dispatch route 与作者回执不符');
       route ??= verified;
@@ -1308,6 +1314,7 @@ export function main(argv = process.argv.slice(2)) {
       });
     }
     else if (cmd === 'claim') out = claim({
+      requireReceipts: true, takeover: args.takeover === 'yes',
       lead: args.lead ?? null, leadDigest: args['lead-digest'], authorDigest: args['author-digest'],
       kind: args.kind, logicFailed: args['logic-failed'] === 'yes', failure: args['logic-failure'],
       earlyStart: args.early === true,
