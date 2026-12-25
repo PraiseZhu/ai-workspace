@@ -52,14 +52,14 @@ import { dirname, join, posix, relative, resolve } from 'node:path';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   loadRoutesSpec,
   renderModelGroupsText,
   selectRoutesForDevice,
   validateRoutesSpec,
 } from './apply-model-groups.mjs';
-import { assertRouteSource, fingerprint, receiptFor } from './route-guard.mjs';
+import { assertRouteSource, fingerprint, receiptFor, STATE_SUFFIX } from './route-guard.mjs';
 import { CAPABILITIES_SOURCE, TASK_WORKFLOW_LINKS } from './apply-harness-live.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2220,14 +2220,14 @@ export async function runHarnessApplyOnDeviceAsync(dev, selfId, dryRun, skillsSo
   const flag = `${dryRun ? ' --dry-run' : ''} --device ${dev.id}${sourceArgs.length ? ` ${sourceArgs.join(' ')}` : ''}`;
   if (dev.id === selfId) {
     const script = join(dev.aiAgentDir, 'Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs');
-    const r = await execFile(process.execPath, ['--import', join(dirname(script), 'route-guard.mjs'), script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id, ...sourceArgs], {
+    const r = await execFile(process.execPath, ['--import', pathToFileURL(join(dirname(script), 'route-guard.mjs')).href, script, '--json', ...(dryRun ? ['--dry-run'] : []), '--device', dev.id, ...sourceArgs], {
       timeout: 60_000,
     });
     return r.ok ? JSON.parse(r.stdout) : { error: r.stderr.trim().slice(0, 200) };
   }
   if (dev.os === 'win32') {
     const r = await dev.ssh(
-      `node --import "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/route-guard.mjs" "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
+      `test -f "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/route-guard.mjs" && node "${dev.bashAiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs" --json${flag}`,
       { timeout: 60_000 },
     );
     return r.ok ? JSON.parse(r.stdout) : { error: describeScanFailure(r) };
@@ -2749,10 +2749,13 @@ export function buildModelGroupsReadScript(dev, ownerId) {
   for (const dir of dev.configDirs) {
     const ownerDir = `${dir}/owners/${ownerId}`;
     const file = `${ownerDir}/model-groups.json`;
+    const state = file + STATE_SUFFIX;
     lines.push(
       `if [ -d ${shQuote(ownerDir)} ]; then if [ -f ${shQuote(file)} ]; then echo ${shQuote(`@@FILE ${file} EXISTS`)}; ` +
         `cat ${shQuote(file)} || exit 3; echo; echo ${shQuote(`@@END ${file}`)}; ` +
-        `else echo ${shQuote(`@@FILE ${file} MISSING`)}; fi; fi`,
+        `else echo ${shQuote(`@@FILE ${file} MISSING`)}; fi; ` +
+        `if [ -f ${shQuote(state)} ]; then echo ${shQuote(`@@FILE ${state} EXISTS`)}; ` +
+        `cat ${shQuote(state)} || exit 3; echo; echo ${shQuote(`@@END ${state}`)}; fi; fi`,
     );
   }
   return lines.join('\n');
@@ -2774,23 +2777,48 @@ export function parseModelGroupsReadOutput(stdout) {
   }
   const cut = files.find((f) => !f.complete);
   if (cut) throw new Error(`读取不完整，不写入：${cut.path}`);
-  return files.map((f) => ({ path: f.path, text: f.exists ? f.lines.join('\n') : null }));
+  /** @type {{path:string,text:string|null,stateText?:string}[]} */
+  const targets = [];
+  for (const f of files) {
+    const text = f.exists ? f.lines.join('\n') : null;
+    if (f.path.endsWith(STATE_SUFFIX)) {
+      const target = targets.at(-1);
+      if (!target || f.path !== target.path + STATE_SUFFIX || target.stateText !== undefined || !text) {
+        throw new Error('远端快照与目标不匹配');
+      }
+      target.stateText = text;
+    } else targets.push({ path: f.path, text });
+  }
+  return targets;
 }
 
 /** Remote write: back up an existing file, then replace it atomically with stdin. */
-export function buildModelGroupsWriteScript(filePath, backupPath, before, after) {
+export function buildModelGroupsWriteScript(filePath, backupPath, before, after, journal = null) {
+  const state = shQuote(filePath + STATE_SUFFIX);
+  const lock = shQuote(filePath + '.workspace-lock');
   const file = shQuote(filePath);
   const digest = (path) => `actual=$(hash_file < ${path} || exit 1)`;
   return [
     'set -eu',
     'umask 077',
     'hash_file() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }',
+    `mkdir ${lock} || exit 5`,
+    `lock=${lock}`,
+    `trap 'rmdir "$lock"' EXIT`,
     `tmp=$(mktemp ${shQuote(filePath + '.tmp-fleet.XXXXXX')})`,
-    `trap 'rm -f "$tmp"' EXIT`,
+    `trap 'rm -f "$tmp" "$tmp.state"; rmdir "$lock"' EXIT`,
     'cat > "$tmp"',
     digest('"$tmp"'),
     `[ "\${actual%% *}" = ${fingerprint(after)} ] || exit 4`,
-    `[ ! -L ${file} ] || exit 5`,
+    `[ ! -L ${file} ] && [ ! -L ${state} ] || exit 5`,
+    ...(journal ? [
+      ...(journal.previous === null ? [`[ ! -e ${state} ] || exit 5`] :
+        [digest(state), `[ "\${actual%% *}" = ${fingerprint(journal.previous)} ] || exit 5`]),
+      `printf %s ${shQuote(journal.next)} > "$tmp.state"`,
+      digest('"$tmp.state"'),
+      `[ "\${actual%% *}" = ${fingerprint(journal.next)} ] || exit 4`,
+      `(set -C; printf %s ${shQuote(journal.body)} > ${shQuote(journal.receipt)})`,
+    ] : []),
     ...(backupPath ? [
       digest(file),
       `[ "\${actual%% *}" = ${fingerprint(before)} ] || exit 5`,
@@ -2802,6 +2830,10 @@ export function buildModelGroupsWriteScript(filePath, backupPath, before, after)
     ] : [`ln "$tmp" ${file}`]),
     digest(file),
     `[ "\${actual%% *}" = ${fingerprint(after)} ] || exit 6`,
+    ...(journal ? [
+      `mv "$tmp.state" ${state}`, digest(state),
+      `[ "\${actual%% *}" = ${fingerprint(journal.next)} ] || exit 6`,
+    ] : []),
     'echo verified',
   ].join('\n');
 }
@@ -2896,14 +2928,14 @@ export async function syncModelGroupsOnlyDeviceAsync(
         let rendered;
         try {
           assertRouteSource(DEFAULT_REPO_ROOT);
-          rendered = renderModelGroupsText(f.text, routes, spec.routeIdPrefix);
+          rendered = renderModelGroupsText(f.text, routes, spec.routeIdPrefix, null, f.stateText ?? null);
         } catch (err) {
           const safeErr = err instanceof SyntaxError ? 'invalid-json' : String(err.message || 'render-error').slice(0, 120);
           writeErr = `解析失败，不写入：${safeErr}`;
           continue;
         }
         const { changed, text, drift, blocked, added } = rendered;
-        const info = { path: f.path, drift, blocked, added };
+        const info = { path: f.path, drift, blocked, added, updated: Object.keys(rendered.updates) };
         if (!changed) {
           results.push({ ...info, action: 'unchanged' });
           continue;
@@ -2913,12 +2945,21 @@ export async function syncModelGroupsOnlyDeviceAsync(
           continue;
         }
         const backup = f.text == null ? null : `${f.path}.bak-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
-        const w = await ssh(buildModelGroupsWriteScript(f.path, backup, f.text, text), { timeout: 20_000, input: text });
+        const run = randomUUID();
+        const body = JSON.stringify({
+          run, target: fingerprint(f.path), updates: rendered.updates, receipt: receiptFor(JSON.parse(text), added),
+          backup, original: fingerprint(f.text),
+        });
+        const journal = {
+          body, receipt: f.path + '.receipt-' + run + '.json', previous: f.stateText ?? null,
+          next: JSON.stringify({ version: 1, managed: rendered.managed, run, proof: fingerprint(body) }),
+        };
+        const w = await ssh(buildModelGroupsWriteScript(f.path, backup, f.text, text, journal), { timeout: 20_000, input: text });
         if (!w.ok || w.stdout?.trim() !== 'verified') {
           writeErr = `写入失败：${(w.stderr || '未收到回读确认').trim().slice(0, 160)}`;
           continue;
         }
-        results.push({ ...info, action: f.text == null ? 'created' : 'updated', backup, receipt: receiptFor(JSON.parse(text), added) });
+        results.push({ ...info, action: f.text == null ? 'created' : 'updated', backup, receipt: journal.receipt });
       }
       mgResult = writeErr
         ? { online: true, results, error: writeErr }
