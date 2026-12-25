@@ -372,6 +372,42 @@ def select_evidence(lines):
     return out
 
 
+# 只识别生成器实际写入的行，保留同名段下的人工补充和仓库模板。
+HANDOFF_ROWS = {
+    "只读参考": re.compile(r"无|- `[^`]+`"),
+    "四个时点": re.compile(r"(?:开草稿|开发|最终验收|合入)：.*"),
+    "分工与交接": re.compile(r"(?:分工|上游输入输出|下游接收|验收映射|风险|回滚)：.*"),
+}
+
+
+def handoff_sections(secs):
+    for name, pattern in HANDOFF_ROWS.items():
+        value = (section_by_prefix(secs, name) or "").strip()
+        if value:
+            yield "### " + name, pattern, value.splitlines()
+
+
+def refresh_handoff(lines, secs):
+    changed = False
+    insert = 2 if len(lines) > 1 and lines[1].startswith("Closes ") else 1
+    for title, pattern, rows in handoff_sections(secs):
+        if title not in lines:
+            lines[insert:insert] = ["", title, "", *rows]
+            insert += 3 + len(rows)
+            changed = True
+            continue
+        start = lines.index(title) + 1
+        while start < len(lines) and not lines[start].strip():
+            start += 1
+        end = start
+        while end < len(lines) and pattern.fullmatch(lines[end]):
+            end += 1
+        if lines[start:start + len(rows)] != rows:
+            lines[start:end] = rows
+            changed = True
+    return changed
+
+
 def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
     with open(body_path, encoding="utf-8") as f:
         lines = f.read().splitlines()
@@ -389,11 +425,19 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
     issue = issue_body_of(ref, issue_file)
     scs = select_issue_sc_tokens(issue)
     previous = {cells[0].replace("**", "") for cells in map(to_row_cells, lines[start+2:end]) if cells}
-    block = order_block(ref, issue, issue_file)
+    inputs = order_inputs(issue, ref)
+    block = order_block(ref, issue, issue_file, inputs=inputs)
     before = lines[:start]
     after = lines[end:]
     versions = [line.strip() for line in lines if line.strip().startswith("上游版本：")]
     changed = versions != block[1:]
+    required = needs_order(ref.split("#")[0])
+    reset_order = False
+    if not inputs.get("video"):
+        changed |= refresh_handoff(before, sections(strip_comments(issue)))
+        if not block and (required or any(map(ORDER_LINE_RE.match, lines))):
+            reset_order = select_order_problem("\n".join(lines), []) is not None
+            changed |= reset_order
     if pr_ref:
         repo, number = parse_ref(pr_ref, "当前 PR")
         if issue_file or repo.lower() != ref.split("#")[0].lower():
@@ -408,13 +452,13 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
         before = [line for line in before if not line.startswith("验收版本：")]
         after = [line for line in after if not line.startswith("验收版本：")]
         before.insert(2 if len(before) > 1 and before[1].startswith("Closes ") else 1, stamp)
-    if block or versions:
+    if block or versions or reset_order:
         def manual(line):
             return not ORDER_LINE_RE.match(line) and not line.strip().startswith("上游版本：")
         before = list(filter(manual, before))
         after = list(filter(manual, after))
         pos = 2 if len(before) > 1 and before[1].startswith("Closes ") else 1
-        before[pos:pos] = block or (["合并顺序：无"] if needs_order(ref.split("#")[0]) else [])
+        before[pos:pos] = block or (["合并顺序：无"] if required else [])
     if not scs:
         fail(f"issue {ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
     ids = [n for n, _ in scs]
@@ -554,10 +598,8 @@ def make(args):
         print("⚠️  填好「合并顺序：」：没有依赖写「无」；要等别的 PR 先合就写「等 #PR号 合入后」（写 PR 号，不是 issue 号）。合并伙伴按它排队自动合。", file=sys.stderr)
     table = ["| 验收项 | 状态 | 证据 |", "|---|---|---|"] + [f"| {to_cell(t)} | 待验证 | — |" for _, t in scs]
 
-    for name in ("只读参考", "四个时点", "分工与交接"):
-        value = section_by_prefix(secs, name)
-        if value:
-            head.extend(["", "### " + name, "", value.strip()])
+    for title, _, rows in handoff_sections(secs):
+        head.extend(["", title, "", *rows])
 
     if block or "分工与交接" in secs:
         head.extend(["", "### 预跑记录", "", "无。最终复测结果填入验收对照。"])
@@ -735,10 +777,9 @@ def check(args):
 
     problems = []
     check_order(body, issue, issue_ref, issue_file, stage, pr_info)
-    for name in ("只读参考", "四个时点", "分工与交接"):
-        value = section_by_prefix(sections(strip_comments(issue)), name)
-        if value and "## 分工与交接" in issue and "### " + name + "\n\n" + value.strip() not in strip_comments(body):
-            problems.append(f"{name} 须保留 issue 原文")
+    for title, _, rows in handoff_sections(sections(strip_comments(issue))):
+        if "## 分工与交接" in issue and "\n".join([title, "", *rows]) not in strip_comments(body):
+            problems.append(f"{title[4:]} 须保留 issue 原文")
     if task_refs(body) != [issue_ref.lower()]:
         problems.append("任务 issue 归属必须唯一")
     text = strip_comments(body)
