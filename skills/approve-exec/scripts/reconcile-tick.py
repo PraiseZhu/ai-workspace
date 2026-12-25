@@ -322,8 +322,7 @@ def dispatch_new_fixer(client: Any, message: str, *, title: str) -> tuple[str | 
     try:
         receipt = client.call("sessions.dispatch", {"message": message, "title": title, "silent": True})
     except Exception as exc:  # noqa: BLE001 — 按错误码分类
-        code = getattr(exc, "code", "") or "UNKNOWN"
-        return None, code
+        return None, probe_code(exc)
     if not valid_delivery(receipt):
         return None, probe_code(receipt)
     raw_id = receipt.get("target_session_id") or receipt.get("session_id")
@@ -374,24 +373,35 @@ def set_alert(item, message):
     item["alert"] = message
 
 
-PROBE_CODES = {
-    "PERMISSION_DENIED", "FORBIDDEN", "ACCESS_DENIED", "UNAUTHORIZED", "AUTH_REQUIRED",
-    "NOT_FOUND", "SESSION_NOT_FOUND", "SESSION_DELETED", "DELETED",
-    "DELIVERY_UNKNOWN", "TIMEOUT", "HOST_NOT_READY", "AGENT_NOT_READY",
-    "INVALID_PARAMS", "INVALID_ARGS", "CREATE_FAILED", "RPC_ERROR", "BAD_RECEIPT",
-    "PRECONDITION_FAILED", "UNSUPPORTED_CAPABILITY", "ARCHIVED",
-    "NO_REPLY", "INVALID_DIGEST", "CHECK_FAILED", "INTERRUPTED",
+DENIED = {"PERMISSION", "DENIED", "PERMISSION_DENIED", "FORBIDDEN", "ACCESS_DENIED",
+          "UNAUTHORIZED", "AUTH_REQUIRED", "401", "403"}
+MISSING = {"NOT_FOUND", "SESSION_NOT_FOUND", "SESSION_DELETED", "DELETED", "ARCHIVED",
+           "SESSION_ARCHIVED", "TARGET_SESSION_NOT_FOUND", "TARGET_SESSION_DELETED", "TARGET_SESSION_ARCHIVED"}
+UNCERTAIN = {"DELIVERY_UNKNOWN", "SUBMIT_UNCERTAIN", "TIMEOUT", "DEADLINE_EXCEEDED", "BAD_RECEIPT",
+             "NETWORK_ERROR", "UNKNOWN", "INTERRUPTED"}
+PROBE_CODES = DENIED | MISSING | UNCERTAIN | PERMANENT_CREATE_ERRORS | {
+    "HOST_NOT_READY", "AGENT_NOT_READY", "INVALID_PARAMS", "CREATE_FAILED", "RPC_ERROR",
+    "MODEL_NOT_FOUND", "UNSUPPORTED_MODEL", "UNSUPPORTED_EFFORT", "INVALID_EFFORT",
+    "NO_REPLY", "INVALID_DIGEST", "CHECK_FAILED",
 }
-DENIED = {"PERMISSION_DENIED", "FORBIDDEN", "ACCESS_DENIED", "UNAUTHORIZED", "AUTH_REQUIRED"}
-MISSING = {"NOT_FOUND", "SESSION_NOT_FOUND", "SESSION_DELETED", "DELETED"}
 
 
 def probe_code(value):
-    raw = (value.get("code") or value.get("errorCode") or value.get("error")) if isinstance(value, dict) else getattr(value, "code", None)
     if isinstance(value, TimeoutError):
         return "TIMEOUT"
+    if isinstance(value, dict):
+        raw = value.get("code") or value.get("errorCode") or value.get("error") or value.get("status")
+        if isinstance(raw, dict):
+            raw = raw.get("code") or raw.get("status")
+    else:
+        raw = getattr(value, "code", None)
     code = str(raw or "").strip().upper()
-    return code if code in PROBE_CODES else "RPC_ERROR" if isinstance(value, Exception) else "BAD_RECEIPT"
+    if code in PROBE_CODES:
+        return code
+    if re.search(r"(?:^|[^A-Z0-9])(PERMISSION|DENIED|FORBIDDEN|401|403)(?:$|[^A-Z0-9])", code):
+        return "PERMISSION_DENIED"
+    # 只记录可识别的结构化类别，绝不将宿主报错正文写进巡检日志。
+    return "RPC_ERROR" if isinstance(value, Exception) and raw else "BAD_RECEIPT"
 
 
 def probe_failure(directory, item, now, kind, code):
@@ -403,7 +413,7 @@ def probe_failure(directory, item, now, kind, code):
         item["misses"] = item.get("misses", 0) + 1
     append_log(directory / "due-log.jsonl", {"at": now, "outcome": kind, "error": code, "count": count})
     if count == (3 if kind in ("已派未回", "目标缺失") else 1):
-        reason = f"巡检故障：{kind}（{code}），请核实检查通道，勿重派" if kind != "目标缺失" else "连续三次明确返回目标缺失，请核实原会话"
+        reason = f"巡检故障：{kind}（{code}），请核实检查通道，勿重派" if kind != "目标缺失" else TARGET_MISSING_ALERT
         if reason in item.get("alert", ""):
             return
         if item.get("alert"):
@@ -411,6 +421,7 @@ def probe_failure(directory, item, now, kind, code):
         set_alert(item, reason)
 
 
+TARGET_MISSING_ALERT = "连续三次明确返回目标缺失，请核实原会话"
 LEGACY_MISSING_ALERT = "连续三轮没查到会话状态，请检查宿主和查询权限"
 
 
@@ -421,14 +432,16 @@ def probe_success(directory, item, now):
                                                 "previous": fault["kind"] if fault else "历史未查到"})
     item["misses"] = 0
     # 仅撤销已被本次可靠回执证伪的旧失联告警，其他处置告警继续按原键重试。
-    if item.get("alert") == LEGACY_MISSING_ALERT:
+    if item.get("alert") in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT):
         item.pop("alert", None)
         item.pop("alertKey", None)
 
 
 def reliable_queue(answer, now):
     count = answer.get("queued_count")
-    if ("oldest" not in answer or type(count) is not int or count < 0 or answer.get("queue_error")
+    if (answer.get("phase") not in (*IDLE_PHASES, "running", "provisioning", "waiting-permission",
+                                    "waiting-answer", "errored", "usage-limit")
+            or "oldest" not in answer or type(count) is not int or count < 0 or answer.get("queue_error")
             or answer.get("error") or answer.get("queue_ok") is False):
         return False
     first = answer["oldest"]
@@ -560,11 +573,16 @@ def health_reply(directory, batch, answers, now):
                 continue
             if not 0 <= now - item["at"] < 300 or not item.pop("awaiting", False):
                 continue
-            if (not isinstance(answer, dict) or answer.get("ok") is not True or answer.get("session_id") != sid
-                    or answer.get("code") or answer.get("errorCode")):
-                code = probe_code(answer)
-                kind = "权限拒绝" if code in DENIED else "目标缺失" if code in MISSING else "结果不明"
+            identified = isinstance(answer, dict) and answer.get("session_id") == sid
+            code = probe_code(answer)
+            if (not identified or answer.get("ok") is not True or answer.get("code") or answer.get("errorCode")
+                    or code in DENIED or code in MISSING):
+                kind = "权限拒绝" if code in DENIED else "目标缺失" if identified and code in MISSING else "结果不明"
                 probe_failure(directory, item, now, kind, code)
+                continue
+            if answer.get("archived") is True or answer.get("deleted") is True or answer.get("phase") in ("archived", "deleted"):
+                deleted = answer.get("deleted") is True or answer.get("phase") == "deleted"
+                probe_failure(directory, item, now, "目标缺失", "DELETED" if deleted else "ARCHIVED")
                 continue
             if job.get("queue_watch"):
                 if not reliable_queue(answer, now):
@@ -596,7 +614,7 @@ def health_reply(directory, batch, answers, now):
                 probe_failure(directory, item, now, "结果不明", "CHECK_FAILED")
                 continue
             action, _, reason = result.stdout.strip().partition(" ")
-            if action == "missing":
+            if action not in {"rest", "busy", "hold", "resume", "switch", "replace", "report"}:
                 probe_failure(directory, item, now, "结果不明", "INVALID_DIGEST")
                 continue
             probe_success(directory, item, now)
@@ -695,7 +713,15 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
     def begin(states):
         targets = []
         for sid, item in list(states.items()):
-            if sid not in local and not item.get("alert") and now - item.get("at", 0) >= 86400:
+            if sid in local:
+                continue
+            # 本轮不再监控的目标不接收迟到查询，也不再转发陈旧的失联提醒。
+            for field in ("awaiting", "creating", "probe_confirmed"):
+                item.pop(field, None)
+            if item.get("alert") in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT):
+                item.pop("alert", None)
+                item.pop("alertKey", None)
+            if not item.get("alert") and now - item.get("at", 0) >= 86400:
                 del states[sid]
         for sid, job in local.items():
             item = states.setdefault(sid, {})
@@ -737,7 +763,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
         for sid, item in states.items():
             if "alert" not in item:
                 continue
-            if item["alert"] == LEGACY_MISSING_ALERT and sid in targets:
+            if item["alert"] == LEGACY_MISSING_ALERT and (sid in targets or item.get("awaiting") or item.get("creating")):
                 # 旧版没有区分检查员故障；先等本轮核实，不能在创建检查员之前转发旧误报。
                 continue
             job = item["job"]
@@ -809,8 +835,8 @@ replace 先核实原派工、工作目录、路由、PR 分支和未提交改动
         receipt = exc
     delivered = valid_delivery(receipt)
     code = probe_code(receipt)
-    rejected = code in {"HOST_NOT_READY", "AGENT_NOT_READY", "INVALID_PARAMS", "INVALID_ARGS", "CREATE_FAILED"} or (
-        isinstance(receipt, dict) and receipt.get("ok") is False and code not in {"DELIVERY_UNKNOWN", "TIMEOUT"})
+    rejected = code not in UNCERTAIN and (isinstance(receipt, Exception) or
+        (isinstance(receipt, dict) and (receipt.get("ok") is False or receipt.get("code") or receipt.get("errorCode"))))
 
     def settle(states):
         for sid in targets:

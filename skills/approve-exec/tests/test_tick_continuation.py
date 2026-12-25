@@ -1634,6 +1634,38 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(len({a["idempotency_key"] for a in alerts}),1)
         self.assertTrue(all(a["target_session_id"]=="build" for a in alerts))
 
+    def test_rpc_probe_only_recovers_after_valid_query(self):
+        from unittest.mock import Mock
+        job=dict(address="s",device="here",role="lead",ref="a",expected=True)
+        path=self.dir/"session-health.json"
+        def state():
+            return json.loads(path.read_text())["s"]
+        client=Mock()
+        for n,(failure,kind) in enumerate([
+            ("AGENT_NOT_READY","巡检未发出"),("INVALID_PARAMS","巡检未发出"),
+            ("DELIVERY_UNKNOWN","结果不明"),("FORBIDDEN","权限拒绝"),
+        ]):
+            client.call.side_effect=RpcError(failure,"hidden-detail")
+            self.assertEqual(tick.watch_sessions(client,[job],self.dir,n*300,"here"),0)
+            self.assertEqual(state()["probe_fault"]["code"],failure)
+            self.assertEqual(state()["probe_fault"]["kind"],kind)
+            self.assertFalse(state().get("awaiting"))
+            self.assertEqual(state().get("misses",0),0)
+        client.call.side_effect=None
+        client.call.return_value={}
+        self.assertEqual(tick.watch_sessions(client,[job],self.dir,1200,"here"),0)
+        self.assertEqual(state()["probe_fault"]["kind"],"结果不明")
+        client.call.return_value={"session_id":"probe"}
+        self.assertEqual(tick.watch_sessions(client,[job],self.dir,1500,"here"),1)
+        self.assertIn("probe_fault",state())
+        digest={"s":dict(ok=True,session_id="s",queued_count=0,phase="running")}
+        self.assertEqual(tick.health_reply(self.dir,state()["batch"],digest,1501),[])
+        self.assertNotIn("probe_fault",state())
+        log=(self.dir/"due-log.jsonl").read_text()
+        self.assertIn("巡检恢复",log)
+        self.assertIn("AGENT_NOT_READY",log)
+        self.assertNotIn("hidden-detail",log)
+
     def test_health_callbacks(self):
         from unittest.mock import Mock, patch
         client = Mock()
