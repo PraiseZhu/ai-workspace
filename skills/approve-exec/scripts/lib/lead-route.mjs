@@ -1,3 +1,4 @@
+// @ts-check
 // 普通任务只采信 get_task_digest 的实际来源。路由名用于核对角色，不代替回执。
 import { readFileSync } from 'node:fs';
 import { seat } from './seat-check.mjs';
@@ -15,7 +16,8 @@ function parse(value) {
 function receipt(raw, expected, role, group) {
   const digest = parse(raw);
   const route = digest?.current_route;
-  const session = expected?.split('::').at(-1);
+  const session = typeof expected === 'string' && /^(?:[a-f0-9]{64}::)?[\w-]+$/.test(expected)
+    ? expected.split('::').at(-1) : null;
   if (!session || digest?.ok !== true || !route ||
       (digest.session_id !== session && digest.session_id !== expected) ||
       (route.source_kind != null && route.source_kind !== 'device')) {
@@ -25,7 +27,7 @@ function receipt(raw, expected, role, group) {
   if (actualGroup != null && actualGroup !== group)
     throw new Error(role + '回执路由与角色不符');
   const { harness, model } = seat(route, role);
-  if (model !== route.model || !route.provider_id || !route.effort)
+  if (model !== route.model || typeof route.provider_id !== 'string' || !route.provider_id || !route.effort)
     throw new Error('请用 get_task_digest 核实' + role + '的型号、provider_id 和 effort');
   return { harness, model, provider: route.provider_id, effort: route.effort, session };
 }
@@ -42,7 +44,9 @@ export function controller(raw, expected, role) {
   return actual;
 }
 
-export function dispatchGroup(actual, kind, { logicFailed, failure, item } = {}) {
+/** @param {{logicFailed?: boolean, failure?: string, item?: string}} [options] */
+export function dispatchGroup(actual, kind, options = {}) {
+  const { logicFailed, failure, item } = options;
   if (!['逻辑', '界面', '混合'].includes(kind)) throw new Error('普通派单类型无效');
   if (logicFailed) {
     if (kind !== '逻辑' || actual.harness !== 'cc')
