@@ -61,7 +61,7 @@ test('主控拒绝总单，自动关闭仍验收，同一交接已有结论才�
 
 import { driftTarget, driftPayload } from '../../build-accept/scripts/deploy-drift.mjs';
 
-test('漂移提醒跨机转发，同机去前缀，查询失败或混合归属停发', () => {
+test('漂移提醒跨机转发，同机去前缀，混合归属发给 BUILD，查询失败停发', () => {
   const alert = { repo: 'org/repo', prs: [1] };
   const values = { ...localValues, device_ids: { ...localValues.device_ids, m3max: 'c'.repeat(64) } };
   const remote = driftTarget(alert, 'central', {standalone: () => true}, values);
@@ -70,6 +70,6 @@ test('漂移提醒跨机转发，同机去前缀，查询失败或混合归属�
   assert.ok(frame.message.includes('c'.repeat(64) + '::lead'));
   assert.equal(driftPayload(lead, '提醒', values).target_session_id, 'lead');
   assert.throws(()=>driftTarget(alert, 'central', {standalone() { throw Error('离线'); }}, values), /离线/);
-  assert.throws(()=>driftTarget({...alert,prs:[1,2]},'central',{standalone:(_,n)=>n===1},values), /归属/);
+  assert.equal(driftTarget({...alert,prs:[1,2]},'central',{standalone:(_,n)=>n===1},values), 'central');
   assert.equal(driftTarget(alert, 'central', {standalone:()=>false}, values), 'central');
 });

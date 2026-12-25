@@ -893,7 +893,7 @@ export function driftTarget(alert, build, github, values = loadLocalValues()) {
     const roles = alert.prs.map(n => github.standalone(alert.repo, n));
     if (roles.some(v => typeof v !== 'boolean')) throw new Error('无法核实漂移关联任务');
     if (roles.every(v => v === true)) {
-      const lead = directAcceptor(values, build);
+      const lead = directAcceptor(values, build, () => {});
       if (!lead) throw new Error('独立单主控不可用，暂停该条漂移提醒');
       return lead;
     }

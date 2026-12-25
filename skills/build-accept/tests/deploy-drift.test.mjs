@@ -1136,6 +1136,24 @@ test('#659 SC4：脚本任一异常退出（参数错误、清单缺失、协议
     const frame = JSON.parse(scriptFail.stdout.trim());
     assert.equal(frame.type, 'complete');
     assert.equal(JSON.parse(frame.resultText).ok, false);
+
+    // 5. 独立单缺少主控地址时 driftTarget 不额外向 stderr 打印第二行 warn（避免与主入口原因行叠成两行）
+    const noWarn = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { driftTarget, formatFailureReason } from ${JSON.stringify(new URL('../scripts/deploy-drift.mjs', import.meta.url).href)};
+try {
+  driftTarget({ repo: 'org/runtime', prs: [10] }, 'central', { standalone: () => true }, {});
+} catch (err) {
+  process.stderr.write(formatFailureReason({ dispatchErrors: [{ target: 'org/runtime', error: err.message }] }) + '\\n');
+  process.exitCode = 1;
+}`,
+      ],
+      { encoding: 'utf8', timeout: 15_000, env: baseEnv },
+    );
+    assertOneReasonLine(noWarn, /dispatch\(org\/runtime\): 独立单主控不可用/, '独立单缺少主控地址单行 stderr');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
