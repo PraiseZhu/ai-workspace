@@ -59,7 +59,7 @@ import {
   selectRoutesForDevice,
   validateRoutesSpec,
 } from './apply-model-groups.mjs';
-import { assertRouteSource, fingerprint, receiptFor, STATE_SUFFIX } from './route-guard.mjs';
+import { assertRouteSource, fingerprint, readRouteState, receiptFor, STATE_SUFFIX } from './route-guard.mjs';
 import { CAPABILITIES_SOURCE, TASK_WORKFLOW_LINKS } from './apply-harness-live.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -368,6 +368,31 @@ export function skillsAlerts(devId, skills) {
     alerts.push(`${devId} 读不到 Review-PR 克隆，review-pr 保留该机现有安装`);
   } else if (skills.reviewPr?.action === 'missing') {
     alerts.push(`${devId} 读不到 Review-PR 克隆，该机也没有现成的 review-pr`);
+  }
+  return alerts;
+}
+
+/**
+ * Alerts for a device's smart routes (`modelGroups`) sync: write error, plus any drifted or blocked route ids
+ * aggregated across all target files on that device.
+ * @param {string} devId
+ * @param {{error?: string, results?: {drift?: string[], blocked?: string[]}[]} | null | undefined} modelGroups
+ * @param {{includeError?: boolean}} [options]
+ */
+export function modelGroupsAlerts(devId, modelGroups, { includeError = true } = {}) {
+  if (!modelGroups) return [];
+  const alerts = [];
+  if (includeError && modelGroups.error) {
+    alerts.push(`${devId} 智能路由写入失败：${modelGroups.error}`);
+  }
+  const results = Array.isArray(modelGroups.results) ? modelGroups.results : [];
+  const driftIds = [...new Set(results.flatMap((r) => (Array.isArray(r?.drift) ? r.drift : [])))];
+  const blockedIds = [...new Set(results.flatMap((r) => (Array.isArray(r?.blocked) ? r.blocked : [])))];
+  if (driftIds.length > 0) {
+    alerts.push(`${devId} 智能路由存在漂移（已保留未覆盖）：${driftIds.join(', ')}`);
+  }
+  if (blockedIds.length > 0) {
+    alerts.push(`${devId} 智能路由被拦截：${blockedIds.join(', ')}`);
   }
   return alerts;
 }
@@ -2734,6 +2759,7 @@ async function syncAllGatewaysAsync(selfDev, scratchDir, { dryRun = false, nowMs
       summary[gw.id] = { online: false, error: String(err.message || err).slice(0, 200) };
     }
     if (summary[gw.id].error) alerts.push(`网关 ${gw.id} 规则同步未完成：${summary[gw.id].error}`);
+    alerts.push(...modelGroupsAlerts(`网关 ${gw.id}`, summary[gw.id]?.harness?.modelGroups, { includeError: false }));
   }
   return { summary, alerts };
 }
@@ -2838,6 +2864,34 @@ export function buildModelGroupsWriteScript(filePath, backupPath, before, after,
   ].join('\n');
 }
 
+/** Remote baseline-only write: updates `.workspace-routes` atomically without touching `model-groups.json`. */
+export function buildModelGroupsStateWriteScript(filePath, before, previousState, nextState) {
+  const state = shQuote(filePath + STATE_SUFFIX);
+  const lock = shQuote(filePath + '.workspace-lock');
+  const file = shQuote(filePath);
+  const digest = (path) => `actual=$(hash_file < ${path} || exit 1)`;
+  return [
+    'set -eu',
+    'umask 077',
+    'hash_file() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }',
+    `mkdir ${lock} || exit 5`,
+    `lock=${lock}`,
+    `trap 'rmdir "$lock"' EXIT`,
+    `tmp=$(mktemp ${shQuote(filePath + '.tmp-state.XXXXXX')})`,
+    `trap 'rm -f "$tmp"; rmdir "$lock"' EXIT`,
+    `[ ! -L ${file} ] && [ ! -L ${state} ] || exit 5`,
+    ...(before === null ? [`[ ! -e ${file} ] || exit 5`] : [digest(file), `[ "\${actual%% *}" = ${fingerprint(before)} ] || exit 5`]),
+    ...(previousState === null ? [`[ ! -e ${state} ] || exit 5`] : [digest(state), `[ "\${actual%% *}" = ${fingerprint(previousState)} ] || exit 5`]),
+    `printf %s ${shQuote(nextState)} > "$tmp"`,
+    digest('"$tmp"'),
+    `[ "\${actual%% *}" = ${fingerprint(nextState)} ] || exit 4`,
+    `mv "$tmp" ${state}`,
+    digest(state),
+    `[ "\${actual%% *}" = ${fingerprint(nextState)} ] || exit 6`,
+    'echo verified',
+  ].join('\n');
+}
+
 /**
  * `runRemote(script, { timeout, input })` runs a shell script on the device and resolves `{ ok, stdout, stderr }`;
  * it defaults to SSH and is injectable for tests. Any read failure returns an error and writes nothing.
@@ -2934,9 +2988,21 @@ export async function syncModelGroupsOnlyDeviceAsync(
           writeErr = `解析失败，不写入：${safeErr}`;
           continue;
         }
-        const { changed, text, drift, blocked, added } = rendered;
-        const info = { path: f.path, drift, blocked, added, updated: Object.keys(rendered.updates) };
+        const { changed, stateChanged, text, drift, blocked, added, removed } = rendered;
+        const info = { path: f.path, drift, blocked, added, updated: Object.keys(rendered.updates), removed };
         if (!changed) {
+          if (stateChanged && !dryRun) {
+            const prevState = readRouteState(f.stateText ?? null);
+            const nextState = JSON.stringify({ ...prevState, version: 1, managed: rendered.managed });
+            const w = await ssh(buildModelGroupsStateWriteScript(f.path, f.text, f.stateText ?? null, nextState), {
+              timeout: 20_000,
+            });
+            if (!w.ok || w.stdout?.trim() !== 'verified') {
+              writeErr = `写入快照失败：${(w.stderr || '未收到回读确认').trim().slice(0, 160)}`;
+              results.push({ ...info, action: 'error' });
+              continue;
+            }
+          }
           results.push({ ...info, action: 'unchanged' });
           continue;
         }
@@ -2946,8 +3012,12 @@ export async function syncModelGroupsOnlyDeviceAsync(
         }
         const backup = f.text == null ? null : `${f.path}.bak-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
         const run = randomUUID();
+        const beforeRoutes = f.text == null ? [] : JSON.parse(f.text).routes ?? [];
+        const removedRoutes = Object.fromEntries(removed.map((id) => [id, beforeRoutes.find((r) => r?.id === id)]));
         const body = JSON.stringify({
-          run, target: fingerprint(f.path), updates: rendered.updates, receipt: receiptFor(JSON.parse(text), added),
+          run, target: fingerprint(f.path), updates: rendered.updates,
+          ...(removed.length ? { removed: removedRoutes } : {}),
+          receipt: receiptFor(JSON.parse(text), added),
           backup, original: fingerprint(f.text),
         });
         const journal = {
@@ -2957,6 +3027,7 @@ export async function syncModelGroupsOnlyDeviceAsync(
         const w = await ssh(buildModelGroupsWriteScript(f.path, backup, f.text, text, journal), { timeout: 20_000, input: text });
         if (!w.ok || w.stdout?.trim() !== 'verified') {
           writeErr = `写入失败：${(w.stderr || '未收到回读确认').trim().slice(0, 160)}`;
+          results.push({ ...info, action: 'error' });
           continue;
         }
         results.push({ ...info, action: f.text == null ? 'created' : 'updated', backup, receipt: journal.receipt });
@@ -3082,6 +3153,7 @@ export async function syncAllModelGroupsOnlyAsync({
     const bucket = classifyModelGroupsOnlyFailure(dev.id, summary[dev.id]);
     if (bucket.alert) alerts.push(bucket.alert);
     if (bucket.notice) notices.push(bucket.notice);
+    alerts.push(...modelGroupsAlerts(dev.id, summary[dev.id], { includeError: false }));
   }
   return { summary, alerts, notices };
 }
@@ -3301,9 +3373,7 @@ export async function runFleetSync({
           if (harnessSummary[dev.id]?.error) {
             alerts.push(`${dev.id} 装配隐藏目录配置报错：${harnessSummary[dev.id].error}`);
           }
-          if (harnessSummary[dev.id]?.modelGroups?.error) {
-            alerts.push(`${dev.id} 智能路由写入失败：${harnessSummary[dev.id].modelGroups.error}`);
-          }
+          alerts.push(...modelGroupsAlerts(dev.id, harnessSummary[dev.id]?.modelGroups));
           if (harnessSummary[dev.id]?.antigravitySettingsError) {
             alerts.push(`${dev.id} Antigravity 配置读取失败（已保留原文件）：${harnessSummary[dev.id].antigravitySettingsError}`);
           }
