@@ -230,6 +230,7 @@ function fakeGithub({ repo = REPO, head, checks = [run()], heads = [HEAD, HEAD],
 }
 
 function fixture(t, {
+  completions = [], actorPhase,
   digestTool = { toolName: 'mcp__cindy_helper__call_tool' },
   repo = REPO, authorId = 'author', remoteId = 'remote', packetReports,
   exit = 0, grayExit = 0, remote = false, mutate = '', legacyCopy = false, report = 'single', verifyCounterexample = 'red_then_green',
@@ -306,7 +307,7 @@ function fixture(t, {
     }
   }
   const insertMsg = (sid, role, content, meta) => {
-    if (batchDispatch) {
+    if (batchDispatch || completions.length) {
       db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL,NULL)').run(sid, role, content, meta)
     } else {
       db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL)').run(sid, role, content, meta)
@@ -317,6 +318,16 @@ function fixture(t, {
   })
   const reports = packetReports?.(head, authorDigest)
   const binding = 'review-binding ' + reviewBinding(repo, 42, head, authorDigest)
+  if (completions.length) {
+    if (!batchDispatch) db.exec('ALTER TABLE messages ADD COLUMN tool_use_id')
+    const add = db.prepare('INSERT INTO messages VALUES (?,?,?,NULL,1,?,?)')
+    for (const [index, { toolName = 'mcp:orca_worker_bridge:send_to_lead', outcome = 'done',
+      result = { ok: true }, session = 'review', rewind = null }] of completions.entries()) {
+      const id = 'completion-' + index
+      add.run(session, 'tool_use', JSON.stringify({ toolName, input: { outcome } }), null, id)
+      if (result !== null) add.run(session, 'tool_result', JSON.stringify(result), rewind, id)
+    }
+  }
   insertMsg(
     'test',
     'assistant',
@@ -340,7 +351,7 @@ function fixture(t, {
     )
   }
   if (mutate) db.exec(mutate)
-  if (!batchDispatch) db.exec('ALTER TABLE messages ADD COLUMN tool_use_id')
+  if (!batchDispatch && !completions.length) db.exec('ALTER TABLE messages ADD COLUMN tool_use_id')
   db.exec("ALTER TABLE sessions ADD COLUMN agent_kind DEFAULT 'cc'; ALTER TABLE sessions ADD COLUMN model DEFAULT 'claude-opus-5-5'")
   db.exec("INSERT INTO sessions(id) VALUES ('author')")
   const routes = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url))).routes
@@ -352,7 +363,7 @@ function fixture(t, {
     const add = db.prepare("INSERT INTO messages VALUES ('lead',?,?,NULL,200,NULL,?)")
     add.run('tool_use', JSON.stringify({ ...digestTool,
       input: { name: 'get_task_digest', args: { session_id } } }), session_id)
-    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), session_id)
+    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, phase: session_id === authorId ? 'running' : actorPhase, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), session_id)
   }
   digest(authorId, 'praise-write-logic', actualAuthor)
   digest(remote ? remoteId : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
@@ -540,6 +551,9 @@ echo 'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "707
 `, { mode: 0o700 })
     process.env.PATH = `${bin}:${previous}`
   }
+  const tester = writer(t, { tier: 'full', mutate: "UPDATE orca_workers SET status='idle' WHERE id='t'",
+    completions: [{ session: 'test' }], actorPhase: 'finished' })
+  assert.equal((await tester.invoke()).conclusion, 'success')
   const good = writer(t, { tier: 'full' })
   assert.equal((await good.invoke()).conclusion, 'success')
   assert.match(good.writes[0].body.output.summary, /workbench-graybox.mjs → exit 0/)
@@ -1373,4 +1387,53 @@ test('#604 点名来源按框架和提供方核对，Carbon 离开默认候选�
   assert.throws(() => verify({}, 'praise-review-deep-agy'), /强审来源/)
   assert.throws(() => verify({ effort: 'xhigh' }, 'praise-review-deep-agy'), /不支持所报强度/)
   assert.throws(() => verify({}, 'praise-review-agy', 'model_group'), /强审来源/)
+})
+
+const idleReview = "UPDATE orca_workers SET status='idle' WHERE id='r'"
+
+test('#604 idle 仅凭最新成功交卷或远端完成桥接恢复登记，仍核对报告和阶段', async t => {
+  for (const toolName of ['mcp__orca_worker_bridge__send_to_lead', 'mcp:orca_worker_bridge:send_to_lead']) {
+    const api = writer(t, { mutate: idleReview, completions: [{ outcome: 'failed' }, { toolName }], actorPhase: 'finished' })
+    assert.equal((await api.invoke()).conclusion, 'success')
+  }
+  for (const actorPhase of ['idle', 'completed']) {
+    const api = writer(t, { mutate: idleReview, remote: true, actorPhase })
+    assert.equal((await api.invoke()).conclusion, 'success')
+  }
+
+})
+
+test('#604 idle 无完成凭据、伪工具、最新结论失败或调用失败均不得登记', async t => {
+  for (const completions of [
+    [], [{ session: 'test' }], [{ toolName: 'other:send_to_lead' }],
+    [{}, { outcome: 'failed' }], [{}, { outcome: 'blocked' }], [{}, { result: null }],
+    [{ result: { ok: true, isError: true } }], [{ result: { ok: false } }], [{ result: { ok: true, is_error: true } }],
+    [{ result: { ok: false, content: '{"ok":true}' } }], [{ rewind: 1 }],
+  ]) {
+    const api = writer(t, { mutate: idleReview, completions, actorPhase: 'finished' })
+    await assert.rejects(api.invoke(), /尚未完成|交卷/)
+    assert.deepEqual(api.writes, [])
+  }
+  for (const report of ['abnormal', 'summary']) {
+    const api = writer(t, { mutate: idleReview, remote: true, report, actorPhase: 'finished' })
+    await assert.rejects(api.invoke(), /异常终止|当前 head/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 回执阶段不合格或宿主未完成时，交卷成功也不能写回', async t => {
+  for (const status of ['running', 'working', 'starting', 'error', 'failed', 'blocked']) {
+    const api = writer(t, { mutate: `UPDATE orca_workers SET status='${status}' WHERE id='r'`,
+      completions: [{}], actorPhase: 'finished' })
+    await assert.rejects(api.invoke(), /尚未完成/)
+    assert.deepEqual(api.writes, [])
+  }
+  for (const actorPhase of ['running', 'provisioning', 'waiting-permission', 'waiting-answer', 'errored', null]) {
+    const api = writer(t, { mutate: idleReview, completions: [{}], actorPhase })
+    await assert.rejects(api.invoke(), /回执阶段/)
+    assert.deepEqual(api.writes, [])
+  }
+  const stale = writer(t, { actorPhase: 'running' })
+  await assert.rejects(stale.invoke(), /回执阶段/)
+  assert.deepEqual(stale.writes, [])
 })

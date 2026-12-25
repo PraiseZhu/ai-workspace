@@ -1,4 +1,4 @@
-import { verifySource, workerAddress } from './local-review-check-source.mjs'
+import { hasCompletedReport, verifySource, workerAddress } from './local-review-check-source.mjs'
 import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -334,11 +334,11 @@ function parseToolResultPayload(resText) {
     return textPart ? parseToolResultPayload(textPart.text) : null
   }
   if (!obj || typeof obj !== 'object') return null
+  if (obj.ok === false || obj.is_error === true || obj.isError === true) return { failed: true }
   if (obj.type === 'tool_result_compacted') return { compacted: true }
   if (typeof obj.content === 'string' && !('results' in obj) && !('worker_id' in obj)) {
     return parseToolResultPayload(obj.content)
   }
-  if (obj.ok === false || obj.is_error === true) return { failed: true }
   return obj
 }
 
@@ -527,7 +527,7 @@ function workerReport(db, id, role, head, receipts, routeContext) {
     JOIN sessions lead ON lead.id=t.lead_session_id WHERE w.id=?`).get(id)
   if (!worker) return null
   const { session_id: local, remote_session_id: remote, lead_session_id: lead } = worker
-  if (worker.role !== role || worker.status !== 'done' || !local || !lead || local === lead || remote === lead) {
+  if (worker.role !== role || !['done', 'idle'].includes(worker.status) || !local || !lead || local === lead || remote === lead) {
     throw new Error(`${role} 身份不独立、角色错误或尚未完成`)
   }
   const latest = db.prepare(`SELECT rowid AS position, content FROM messages WHERE session_id=? AND role='assistant'
@@ -536,6 +536,9 @@ function workerReport(db, id, role, head, receipts, routeContext) {
   let position = latest?.position
   if (latest) {
     if (!db.prepare('SELECT 1 FROM sessions WHERE id=?').get(local)) throw new Error('缺本机子会话')
+    if (worker.status === 'idle' && !hasCompletedReport(db, local, parseToolResultPayload)) {
+      throw new Error(role + ' 缺少可核实的交卷成功回执')
+    }
     report = latest.content
   } else if (remote) {
     // 只信宿主标记的自动桥接，不采信主会话手写的 worker 编号。
