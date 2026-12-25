@@ -31,8 +31,8 @@ function fixture(overrides = {}) {
     return comment;
   };
   gh.__login = 'PraiseZhu';
-  const deps = {ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
-    plan:()=>({toDispatch:[{ref,message:'批准执行 '+ref}]})};
+  const deps = {recipient:()=> 'independent',ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
+    plan:()=>({toDispatch:[{ref,target:row.title.startsWith('[总]')?'BUILD':'independent_lead',message:'批准执行 '+ref}]})};
   return {row,comments,run:(opts={})=>handoff(ref,{...deps,...opts})};
 }
 
@@ -164,4 +164,17 @@ test('独立单拒绝过期的总单投递计划，不抢占',()=>{
   const {run,comments}=fixture({title:'独立任务'});
   assert.throws(()=>run({plan:()=>({toDispatch:[{ref,target:'BUILD',message:'开工'}]})}),/收件人/);
   assert.equal(comments.length,0);
+});
+
+test('即时派单遇到地址缺失、计划缺目标不占位，修复后重新核实 hold 和授权',()=>{
+  const {run,comments,row}=fixture({title:'独立任务'});
+  const plan=()=>({toDispatch:[{ref,target:'independent_lead',message:'开工'}]});
+  assert.throws(()=>run({plan,recipient:()=>null}),/主控地址/);
+  assert.throws(()=>run({plan:()=>({toDispatch:[{ref,message:'开工'}]})}),/收件人/);
+  row.labels=['hold'];
+  assert.equal(run({plan}).message,undefined);
+  assert.equal(comments.length,0);
+  row.labels=[];
+  assert.equal(run({plan}).status,'send');
+  assert.equal(run({plan,scheduled:true}).status,'pending');
 });

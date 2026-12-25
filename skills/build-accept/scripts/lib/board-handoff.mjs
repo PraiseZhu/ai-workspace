@@ -5,6 +5,7 @@ import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs'
 import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
+import { directAcceptor } from '../../../approve-exec/scripts/lib/session-ref.mjs';
 import { activeDispatch } from '../../../approve-exec/scripts/batch.mjs';
 import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
@@ -59,7 +60,7 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
 
 export function handoff(raw, {
   receipt = undefined, scheduled = false, sync = syncBoardIssue, plan = runDispatch,
-  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(),
+  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(), recipient = directAcceptor,
 } = {}) {
   const parsed = parseIssueRef(raw);
   const {repo,ref,number} = parsed;
@@ -82,13 +83,17 @@ export function handoff(raw, {
   if (accepted()) return {...result,status:'accepted'};
   let message;
   const target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
+  if (target === 'independent_lead' && !recipient()) throw new Error('独立单主控地址不可用，暂停交接');
+  if (scheduled && process.env.BOARD_EXPECTED_TARGET && process.env.BOARD_EXPECTED_TARGET !== target) {
+    throw new Error('根单收件人已变化，请刷新计划');
+  }
   if (!scheduled) {
     const report = plan({handoffItem:item,ghForOwner,verifySource: candidate => candidate === item});
     const match = x => x.ref.toLowerCase() === ref.toLowerCase();
     const next = report.toDispatch.find(match);
     if (!next) return {...result, reason:report.excluded.find(match)?.reason ??
       (report.takeovers.some(match) ? 'existing_work' : 'queued')};
-    if (next.target && next.target !== target) throw new Error('根单收件人与派单计划不一致');
+    if (next.target !== target) throw new Error('根单收件人与派单计划不一致');
     message = owner ? next.message : `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
   }
   if (scheduled && !owner) message = `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
