@@ -96,7 +96,7 @@ export function toBuild({
       && checkCurrent(ref, request, gh);
     if (basis) return { basis };
     if (!answers || !['approved', 'skipped', 'userOnly'].every(k => typeof answers[k] === 'boolean')) {
-      throw new Error('请回答三问：用户是否已经批过、是否真的跳过测试或审查或检查、是否只能由用户本人做');
+      throw new Error(`请回答三问：用户是否已经批过、是否真的跳过测试或审查或检查、是否只能由用户本人做。按实际情况填写，例如 --answers '{"approved":false,"skipped":false,"userOnly":true}'`);
     }
   }
   const prefix = video ? '[视频] ' + videoKinds.get(kind) : '[批准执行] ' + kinds[kind] + (round ? ' · 第 ' + round + ' 次' : '');
