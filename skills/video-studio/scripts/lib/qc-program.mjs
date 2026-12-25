@@ -1170,7 +1170,7 @@ export function runProgramQc({
       threshold: thresholds.hold,
     });
 
-    // Audio/video sync check
+    // 起音偏移只描述音轨。没有连续画面与逐句听辨，不能判读口型。
     const avFindings = [];
     const expectedOnset =
       Number.isFinite(Number(expectedAudioOnsetSec)) && expectedAudioOnsetSec !== null
@@ -1206,6 +1206,7 @@ export function runProgramQc({
         });
       }
       checks.av = markCalibration('av', {
+        measure: 'audio_onset',
         pass: avPass,
         audio_tracks: decoded.probe.audio_tracks,
         audio_onset_sec: onsetInfo.onset_sec !== null ? roundTo(onsetInfo.onset_sec, 4) : null,
@@ -1218,7 +1219,11 @@ export function runProgramQc({
       });
     } else {
       checks.av = markCalibration('av', {
-        pass: true,
+        measure: 'audio_onset',
+        pass: null,
+        applicable: false,
+        status: 'not_run',
+        reason: 'NO_AUDIO_TRACK',
         skipped: true,
         audio_tracks: 0,
         audio_onset_sec: null,
@@ -1347,6 +1352,15 @@ export function runProgramQc({
     };
   }
 
+  if (videoPath && shot?.lines?.length) {
+    checks.dialogue = {
+      status: 'pending',
+      reason: 'CONTINUOUS_AV_REVIEW_REQUIRED',
+      pass: null,
+      auto_pass: false,
+    };
+  }
+
   const executedChecks = Object.values(checks).filter(
     (c) => c && c.applicable !== false && c.status !== 'not_run',
   );
@@ -1357,7 +1371,7 @@ export function runProgramQc({
   const allExecutedPassed =
     executedChecks.length > 0 &&
     executedChecks.every((c) => c.pass === true && c.uncalibrated === false && c.auto_pass === true);
-  const checksPass = defects.length === 0 && executedChecks.every((c) => c.pass !== false);
+  const checksPass = !checks.dialogue && defects.length === 0 && executedChecks.every((c) => c.pass !== false);
   const autoPass = checksPass && allExecutedPassed && !anyUncalibrated && visionQuestions.length === 0;
 
   const resolvedAttempt =

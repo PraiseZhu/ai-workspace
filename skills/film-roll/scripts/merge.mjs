@@ -17,3 +17,12 @@ export function mergeVideo({head, segment, card, local, qc, reply, maker}) {
   return true;
 }
 if (isMain(import.meta.url)) console.log(mergeVideo(readJson(process.argv[2])));
+
+// 仅在新版流程中要求每段本机检查、独立验片和本人确认指向同一份入剪内容。
+export function checkSegmentApproval(input, { segment, sha256, version, card }) {
+  requireMerge(input?.segment === segment && input.card === card &&
+    [input.local, input.qc, input.reply].every(row =>
+      row?.version === version && row.sha256 === sha256 && row.segment === segment &&
+      row.card === card), '分段检查与批准不属于同一版本');
+  return mergeVideo(input);
+}

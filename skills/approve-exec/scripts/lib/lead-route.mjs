@@ -114,7 +114,8 @@ export function verifyAuthor(actual, kind, raw, session, options) {
   // 订阅来源随配置变更，不复制账号绑定。即使配置错误也不能引入低档或非订阅作者。
   const gpt = author.harness === 'codex' && author.model === 'gpt-6.3-astra' && author.provider.startsWith('openai-sub-');
   const gemini = group === ui && author.harness === 'acp' && author.model === neon && author.provider === agy;
-  if (!(gpt || gemini) || !['high', 'xhigh'].includes(author.effort))
+  const allowedEfforts = gpt ? ['medium', 'high', 'xhigh'] : ['high', 'xhigh'];
+  if (!(gpt || gemini) || !allowedEfforts.includes(author.effort))
     throw new Error('作者实际来源、型号或强度不符合派单路线');
   return { agent: author.harness, model: author.model, kind, route_index: 0 };
 }

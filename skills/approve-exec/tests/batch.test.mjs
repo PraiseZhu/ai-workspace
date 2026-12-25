@@ -25,15 +25,18 @@ const HEALTHY_HEADROOM = {
   m4pro: { ok: true, freeMemPercent: 60 },
 };
 const google = 'acp-plugin:_root__cindy-antigravity-acp:agy';
-const subscription = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url)))
-  .routes.find(route => route.id === 'praise-write-logic').candidates[0].providerId;
+const logicCandidate = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url)))
+  .routes.find(route => route.id === 'praise-write-logic').candidates[0];
+const subscription = logicCandidate.providerId;
 const leadReceipt = (session_id, harness = 'cc', model = 'claude-opus-5-5', extra = {}) =>
   JSON.stringify({ ok: true, session_id, current_route: {
     ...source(harness), harness, model, provider_id: harness === 'cc' ? 'anthropic' : google,
     effort: model === 'gemini-4-neon' ? 'xhigh' : 'high', ...extra,
   } });
 const googleLead = id => leadReceipt(id, 'acp', 'claude-opus-5-5');
-const authorReceipt = id => leadReceipt(id.split('::').at(-1), 'codex', 'gpt-6.3-astra', { provider_id: subscription });
+const authorReceipt = id => leadReceipt(id.split('::').at(-1), 'codex', 'gpt-6.3-astra', {
+  provider_id: subscription, effort: logicCandidate.effort,
+});
 const claim = args => realClaim({ lead: 'lead-1', leadDigest: leadReceipt('lead-1'), authorDigest: authorReceipt(args.session), ...args });
 const claimArgs = (id, author = authorReceipt(id)) => ['--lead', 'L', '--lead-digest', leadReceipt('L'), '--author-digest', author];
 const failure = JSON.stringify({ item: REPO + '#11', model_group: 'praise-write-logic', ok: false, created: false, code: 'PROVIDER_ROUTE_UNAVAILABLE' });

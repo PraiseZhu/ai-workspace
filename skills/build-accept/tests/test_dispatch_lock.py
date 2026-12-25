@@ -311,6 +311,29 @@ class TakeoverTest(unittest.TestCase):
             with self.assertRaises(mod.DispatchRunError):
                 mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
 
+    def test_restricted_handoff_preserves_only_reminders(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        ref = "example/project#1"
+        item = dict(ref=ref, message="旧授权", boardHandoff=True, target="BUILD",
+                    reminders=["同文件提醒", "读取失败，开工前自查"])
+        mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
+        calls = []
+
+        class Client:
+            def call(self, name, payload):
+                calls.append(payload["message"])
+                return {"ok": True}
+
+        def runner(cmd, **kwargs):
+            status = "send" if cmd[-1] == "--scheduled" else "delivered"
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(
+                ref=ref, target="BUILD", status=status, message="仅按本人明确授权")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp), runner=runner)
+        self.assertEqual(calls, ["仅按本人明确授权\n同文件提醒\n读取失败，开工前自查"])
+
     def test_scheduled_scan_respects_immediate_claim(self):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
@@ -319,6 +342,7 @@ class TakeoverTest(unittest.TestCase):
         mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
         calls = []
         commands = []
+        item["reminders"] = ["不得附在对账消息上"]
         replies = iter([{"status": "pending"}, {"status": "reconcile", "message": "请接管 example/project#1。仅对账"},
                         {"status": "delivered"}])
 

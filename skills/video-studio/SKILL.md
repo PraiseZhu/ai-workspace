@@ -100,6 +100,10 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
   - `paths.video_approvals`（环境变量 `VIDEO_STUDIO_APPROVALS_DIR` 优先）
   - `device_ids["m4-pro"]`（导演会话所在设备）
 
+## 带声试片与私有候选复验
+
+用 `node scripts/vs.mjs studio --input <隔离证据.json> --json` 核对试片、分段和成片三阶段。按[离线复验说明](docs/studio.md)处理缺件和超时。先核带声难镜与本人回复，再按依赖滚动合剪，未获段批准的候选仅供私审。内容终检通过后才核送达、本人确认、正式批准和归档回读。此命令不下单、不写账、不代签，模拟通过不能启动生产。
+
 ## 开拍分段
 
 新片从 film-roll 交接。按 [下单](docs/orders.md#分段草稿与升档) 登记 480P 草稿，主控按 [送达](docs/accept.md#从本人当前对话送达) 发卡。点头后按草稿号升档。分段由主控验收，成片由 BUILD 终验。

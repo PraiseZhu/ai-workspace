@@ -1,3 +1,4 @@
+import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
 import { probeMedia as inspectClip } from './frames.mjs';
 import { appendFileSync, realpathSync, statSync, mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -251,7 +252,8 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const orders = readOrders(dir);
 
   const step = String(params.step || '').trim();
-  if (step !== 'render') requireRunning(dir);
+  requireRunning(dir);
+  requireLocalLedger(film, orders);
   const modern = hasProduction(dir, opts);
   if (step === 'video' && (modern || params.segment || params.resolution)) {
     if (String(params.resolution ?? '480p').toLowerCase() !== '480p')
@@ -612,7 +614,18 @@ function withOrderLock(dir, fn) {
   } finally { rmdirSync(lock); }
 }
 
+function remoteLocked(dir, action, params, now = Date.now()) {
+  if (!['collect','reply'].includes(action)) requireRunning(dir);
+  if (Object.keys(params).some(key => !['orderId','remote'].includes(key)))
+    throw new VsError(2, 'INVALID_ORDER', '云端订单禁止本地文件和参数覆盖');
+  const film = readFilm(dir);
+  return remoteAction(film.remote, readOrders(dir), action, params.orderId, params.remote, now,
+    row => appendOrderRecord(dir, row));
+}
+
 export function addOrder(filmDir, params, opts = {}) {
+  if (Object.hasOwn(params, 'remote'))
+    return withOrderLock(filmDir, () => remoteLocked(filmDir, 'add', params, opts.now));
   return withOrderLock(filmDir, () => addLocked(filmDir, params, opts));
 }
 
@@ -668,7 +681,9 @@ export function matchesResolutionTier(video, resolution) {
     Math.abs(width * height - stdPixels) / stdPixels <= 0.05;
 }
 
-export function collectOrder(filmDir, params) {
+export function collectOrder(filmDir, params, opts = {}) {
+  if (Object.hasOwn(params, 'remote'))
+    return withOrderLock(filmDir, () => remoteLocked(filmDir, 'collect', params, opts.now));
   return withOrderLock(filmDir, () => collectOrderLocked(filmDir, params));
 }
 
@@ -680,6 +695,7 @@ function collectOrderLocked(filmDir, params) {
   }
 
   const orders = readOrders(dir);
+  requireLocalLedger(existsSync(join(dir, 'film.json')) ? readFilm(dir) : {}, orders);
   const orig = orders.find((o) => o.type === 'order' && o.order_id === orderId);
   if (!orig) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
@@ -823,6 +839,7 @@ function failOrderLocked(filmDir, { orderId, reason }) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ORDER_ID', 'order fail 需要提供 --order');
   }
   const orders = readOrders(dir);
+  requireLocalLedger(existsSync(join(dir, 'film.json')) ? readFilm(dir) : {}, orders);
   const orig = orders.find((o) => o.type === 'order' && o.order_id === id);
   if (!orig) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${id}`);
@@ -944,6 +961,7 @@ export function trimOrderClip(filmDir, params = {}) {
   }
   const film = readFilm(dir);
   const orders = readOrders(dir);
+  requireLocalLedger(film, orders);
   const orig = orders.find((o) => o.type === 'order' && o.order_id === orderId);
   if (!orig) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
@@ -1331,10 +1349,14 @@ function checkReply(rows, card, reply) {
     requireOrder(sent >= timestamp(card.created_at), '消息早于确认卡');
 }
 
-export function draftAction(dir, action, { draft, order, reply, manifest, 'manifest-sha':sha }, now = Date.now(), opts = {}) {
+export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
+  const { draft, order, reply, manifest, 'manifest-sha':sha } = params;
+  if (['upgrade','reply'].includes(action) && Object.hasOwn(params, 'remote'))
+    return withOrderLock(dir, () => remoteLocked(dir, action, {orderId:order, remote:params.remote}, now));
   return withOrderLock(dir, () => {
     if (action === 'upgrade') requireRunning(dir);
     const rows = readOrders(dir);
+    requireLocalLedger(existsSync(join(dir, 'film.json')) ? readFilm(dir) : {}, rows);
     const save = row => {
       const saved = {...row, created_at:new Date(now).toISOString()};
       appendOrderRecord(dir, saved);

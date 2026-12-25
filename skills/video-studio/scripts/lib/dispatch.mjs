@@ -221,6 +221,8 @@ export function shanghaiMmdd(date = new Date()) {
 export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, prompt, message, digests, unavailable = [] } = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
+  if (Object.hasOwn(film, 'remote'))
+    throw new VsError(2, 'WAIT_FOR_CREW', '云端模式只按整组实际回执核验，不通过旧片入口另派');
   assertRole(role);
   const modern = hasProduction(dir, { env, configPath });
   const actual = role === 'qc' || digests ? checkCrew(digests, {}, modern) : null;
@@ -575,6 +577,8 @@ export function recordDispatchReceipt(
 ) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
+  if (Object.hasOwn(film, 'remote'))
+    throw new VsError(2, 'WAIT_FOR_CREW', '云端模式只按整组实际回执核验，不通过旧片入口另派');
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
   const spec = assertRole(role, hasProduction(dir, { env, configPath }), { allowLegacyQcB: true });
   const doc = parseReceipt(receipt);
@@ -647,4 +651,49 @@ export function recordDispatchReceipt(
   };
   appendFileSync(join(dir, WORKERS_FILE), `${JSON.stringify(line)}\n`, 'utf8');
   return { ok: true, file: WORKERS_FILE, record: line };
+}
+
+// 旧名只用于读历史，不能拿合并前的角色名派新任务。
+export function historicalRole(group) {
+  const roles = { 'video-director':'lead', 'video-story':'make', 'video-art':'make', 'video-tweak':'make',
+    'video-lead':'lead', 'video-make':'make', 'video-qc':'qc', 'video-qc-b':'qc-b' };
+  return Object.hasOwn(roles, group) ? roles[group] : null;
+}
+
+// roster 是订单钉住的席位，digests 是本次逐席回读。换席后须另行核准，禁止自动选备用。
+export function checkRemoteCrew(roster, digests) {
+  const wait = () => { throw new VsError(2, 'WAIT_FOR_CREW', '等待完整且独立的实际派工与能力回执'); };
+  if (!Array.isArray(roster) || !Array.isArray(digests) || digests.length !== roster.length ||
+      roster.length > 4 || roster.filter(r => r?.role === 'lead').length !== 1 ||
+      !roster.some(r => r?.role === 'make') || roster.filter(r => r?.role === 'qc').length !== 1) wait();
+  const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
+  const { digestRoute, assertIndependent } = seatChecks();
+  const seen = new Set();
+  const actual = roster.map(slot => {
+    if (!['lead','make','qc'].includes(slot?.role) || !nonEmptyString(slot.session_id) ||
+        seen.has(slot.session_id)) wait();
+    seen.add(slot.session_id);
+    const doc = digests.find(d => d?.session_id === slot.session_id);
+    const route = doc?.current_route;
+    const group = assertRole(slot.role, true).model_group;
+    if (doc?.managed_by !== ROUTE_MANAGED_BY || doc.model_group !== group ||
+        !Array.isArray(doc.capabilities) || !doc.capabilities.includes(
+          { lead:'dispatch', make:'make', qc:'av' }[slot.role]) ||
+        !route || !['provider_id','model','harness','at'].every(key => route[key] === slot[key])) wait();
+    let observed;
+    try { observed = digestRoute(JSON.stringify(doc), slot.role, slot.session_id); }
+    catch { wait(); }
+    const match = routes.routes.find(r => r.id === group)?.candidates.some(c =>
+      c.agentKind === observed.harness && c.providerId === route.provider_id &&
+      c.model === route.model && c.at === route.at);
+    if (!match || (slot.role !== 'lead' && !routes.visionVerified.includes(route.model + '@' + route.at))) wait();
+    return { role:slot.role, session_id:slot.session_id, model_group:group, ...observed,
+      provider_id:route.provider_id, at:route.at };
+  });
+  for (const maker of actual.filter(s => s.role === 'make')) {
+    for (const other of actual.filter(s => s.role !== 'make')) {
+      try { assertIndependent(maker, other); } catch { wait(); }
+    }
+  }
+  return actual;
 }

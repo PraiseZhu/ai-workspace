@@ -19,7 +19,25 @@
     "m2-air": { "hostnames": ["Mac", "M2-AIR"], "routes": [] },
     "m3max": { "hostnames": ["M3MAX"], "routes": "all" },
     "m4-pro": { "hostnames": ["M4-PRO"], "cindyDevice": "M4 PRO", "routes": "all" },
-    "praise-playstation": { "hostnames": ["Praise-Playstation"], "cindyDevice": "PC", "routes": [] },
+    "praise-playstation": {
+      "hostnames": ["Praise-Playstation"],
+      "cindyDevice": "PC",
+      "routes": [
+        "praise-write-logic",
+        "praise-write-ui",
+        "praise-small-logic",
+        "praise-small-ui",
+        "praise-review",
+        "praise-review-agy",
+        "praise-review-deep",
+        "praise-review-deep-agy",
+        "praise-review-light",
+        "praise-review-light-agy",
+        "praise-e2e",
+        "praise-handtest",
+        "praise-im"
+      ]
+    },
     "praise-cloud": { "cindyDevice": "US-Google", "routes": [] },
     "bwh-la": { "cindyDevice": "US-Linux", "routes": [] },
     "praise-cloud-sg": {
@@ -77,9 +95,9 @@
       "id": "praise-write-logic",
       "name": "Build Logic",
       "strategy": "order",
-      "effort": "high",
+      "effort": "medium",
       "candidates": [
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC", "effort": "high" }
+        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC", "effort": "medium" }
       ]
     },
     {
@@ -89,7 +107,7 @@
       "effort": "high",
       "candidates": [
         { "agentKind": "acp", "providerId": "acp-plugin:_root__cindy-antigravity-acp:agy", "model": "gemini-4-neon", "at": "PC", "effort": "high" },
-        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC", "effort": "high" }
+        { "agentKind": "codex", "providerId": "openai-sub-0615a691", "model": "gpt-6.3-astra", "at": "PC", "effort": "medium" }
       ]
     },
     {

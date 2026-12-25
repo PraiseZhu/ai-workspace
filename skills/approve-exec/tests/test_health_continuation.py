@@ -303,6 +303,108 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def test_unknown_requires_three_rounds(self):
+        for code in ("BAD_RECEIPT", "DELIVERY_UNKNOWN", "TIMEOUT", "INTERRUPTED",
+                     "INVALID_DIGEST", "CHECK_FAILED"):
+            with self.subTest(code=code):
+                self.path.write_text("{}")
+                self.client.call.reset_mock()
+                self.job.update(queue_watch=True)
+                query = code in ("INVALID_DIGEST", "CHECK_FAILED")
+                self.client.call.return_value = dict(session_id="probe") if query else dict(code=code)
+                for n in range(1, 4):
+                    now = n * 300
+                    self.assertEqual(self.watch(now), int(query))
+                    if code == "INVALID_DIGEST":
+                        self.assertEqual(self.reply(self.state()["batch"], now+1), [])
+                    if code == "CHECK_FAILED":
+                        with unittest.mock.patch.object(subprocess, "run", side_effect=OSError):
+                            self.assertEqual(self.reply(self.state()["batch"], now+1, **self.digest, oldest=None), [])
+                    state = self.state()
+                    self.assertEqual(state["probe_fault"], dict(kind="结果不明", code=code, count=n))
+                    self.assertEqual(state.get("misses", 0), 0)
+                    self.assertNotIn("pending", state)
+                    self.assertEqual("alert" in state, n == 3)
+                self.assertIn(f"巡检故障：结果不明（{code}）", state["alert"])
+                self.assertEqual(self.client.call.call_count, 3)
+                self.watch(1200)
+                self.assert_new(self.client.call.call_args_list[-2].args[1], self.title)
+
+    def test_uncertain_recovers_once_without_queue_or_session_actions(self):
+        for queue, phase, age in [(True, "idle", 950), (True, "idle", 1900),
+                                  (False, "idle", 0), (False, "usage-limit", 0), (False, "errored", 0)]:
+            with self.subTest(queue=queue, phase=phase, age=age):
+                self.job.update(queue_watch=queue, dispatched=True)
+                self.path.write_text(json.dumps({"s": {"misses": 2}}))
+                self.client.call.return_value = {}
+                self.assertEqual(self.watch(2000), 0)
+                state = self.state()
+                self.assertTrue(state["awaiting_uncertain"])
+                self.assertNotIn("awaiting", state)
+                self.assertNotIn("probe_confirmed", state)
+                state["attempts"] = 2
+                self.path.write_text(json.dumps({"s": state}))
+                answer = dict(self.digest, phase=phase, suggested_route=True, queued_count=int(bool(age)),
+                              oldest={"id": "head", "at": 2298-age} if age else None)
+                self.assertEqual(self.reply(state["batch"], 2298, **answer), [])
+                recovered = self.state()
+                self.assertEqual(recovered["misses"], 0)
+                for key in ("probe_fault", "awaiting_uncertain", "alert", "pending", "queue"):
+                    self.assertNotIn(key, recovered)
+                self.assertEqual(self.reply(state["batch"], 2299, **answer), [])
+                self.assertEqual(self.state(), recovered)
+                self.assertIn("巡检恢复", (self.directory/"due-log.jsonl").read_text())
+
+    def test_uncertain_rejects_invalid_expired_and_superseded_results(self):
+        self.job.update(queue_watch=True)
+        self.client.call.return_value = {"code": "DELIVERY_UNKNOWN"}
+        self.watch(0)
+        initial = self.state()
+        valid = dict(self.digest, oldest=None)
+        for batch, now in [("other", 1), (initial["batch"], 300)]:
+            self.assertEqual(self.reply(batch, now, **valid), [])
+            self.assertEqual(self.state(), initial)
+        self.watch(300)
+        state = self.state()
+        self.assertEqual(self.reply(initial["batch"], 301, **valid), [])
+        self.assertEqual(self.state(), state)
+        self.assertEqual(self.reply(state["batch"], 302), [])
+        self.assertEqual(self.state()["probe_fault"], dict(kind="结果不明", code="DELIVERY_UNKNOWN", count=2))
+        self.assertNotIn("alert", self.state())
+        for code in ("CREATE_FAILED", "PERMISSION_DENIED"):
+            self.path.write_text("{}")
+            self.client.call.return_value = dict(ok=False, code=code)
+            self.watch(600)
+            refused = self.state()
+            self.assertIn(code, refused["alert"])
+            self.assertEqual(self.reply(refused["batch"], 601, **valid), [])
+            self.assertEqual(self.state(), refused)
+
+    def test_transient_live_sequences_never_report(self):
+        self.job.update(queue_watch=True)
+        for n in range(4):
+            now = n * 300
+            self.client.call.return_value = {} if n == 0 else {"session_id": "probe"}
+            self.watch(now)
+            self.assertNotIn("alert", self.state())
+            if n == 2:
+                self.assertEqual(self.reply(self.state()["batch"], now+1), [])
+                self.assertEqual(self.state()["probe_fault"]["code"], "INVALID_DIGEST")
+            else:
+                self.assertEqual(self.reply(self.state()["batch"], now+1, **self.digest,
+                                            oldest=None, waiting_user=True), [])
+                self.assertNotIn("probe_fault", self.state())
+            self.assertNotIn("alert", self.state())
+        self.assertEqual(self.client.call.call_count, 4)
+
+    def test_recovery_removes_only_probe_alerts(self):
+        fault = "巡检故障：结果不明（TIMEOUT），请核实检查通道，勿重派"
+        for other in ("", "操作未确认，请核实回执后再处理"):
+            item = dict(alert=fault + ("；" + other if other else ""), alertKey="old")
+            self.tick.probe_success(self.directory, item, 1)
+            self.assertEqual(item.get("alert"), other or None)
+            self.assertNotIn("alertKey", item)
+
     def check_reply(self, n, answer):
         self.assertEqual(self.watch(n * 300), 1)
         self.assertEqual(self.reply(self.state()["batch"], n * 300 + 1, **answer), [])
