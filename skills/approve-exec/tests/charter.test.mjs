@@ -489,11 +489,13 @@ test('开工消息携带正文授权，视频说明不被当作修复要求', ()
   }
 });
 
-test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与撤回', async () => {
+test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与撤回', async t => {
   const { owned, exception, policy } = await import('../../../scripts/gates/build-owner.mjs');
+  const localFile = installBindings(t, { build: 'build-1' });
+  const configuredBuild = `${JSON.parse(readFileSync(localFile, 'utf8')).device_ids['m4-pro']}::build-1`;
   const fixture = parentFixture();
   const gh = ghFrom(fixture);
-  write({ gh, rootRef: ROOT, raw: { ...CHARTER, acceptor_session: BUILD } });
+  write({ gh, rootRef: ROOT, raw: { ...CHARTER, acceptor_session: configuredBuild } });
   const [record] = fixture[commentsKey(10)];
   const api = ([, path]) => path.includes('/comments') ? fixture[commentsKey(10)]
     : path.includes('/sub_issues') ? [] : { state: 'open', body: '独立 issue' };
@@ -604,25 +606,41 @@ test('公开仓直派章程不含会话地址，读回仍由 BUILD 验收', t =>
   });
 });
 
-test('D11 已绑定独立单暂缺收件人仍有归属，撤权、缺主控与子单冒用均拒绝', async () => {
+test('D11 与 #675 SC8：build-owner 门禁只放行验收人为 BUILD 的章程，拒绝非 BUILD 验收人、撤权与子单冒用', async t => {
   const { owned } = await import('../../../scripts/gates/build-owner.mjs');
-  withEnv({AI_WORKSPACE_LOCAL_VALUES:join(import.meta.dirname,'missing-local-values.json'), APPROVE_EXEC_SESSION_REF_STORE:''}, () => {
-    const raw = {...CHARTER,schema:'approve-exec/charter@1',mode:'direct',acceptor_session:'local:build'};
-    const check = (overrides={}, child=false) => {
-      const body = '<!-- approve-exec:charter v1 '+JSON.stringify({...raw,...overrides})+' -->';
-      const gh = ([,path]) => {
-        if (path.includes('/comments')) return [{id:1,user:{login:'praisebuild[bot]'},body}];
-        if (path.includes('/sub_issues')) return child && path.includes('/10/') ? [{number:11,repository_url:'https://api.github.com/repos/'+REPO}] : [];
-        return {number:path.endsWith('/11') ? 11 : 10,state:'open',body:path.endsWith('/11') ? '> 子 issue · 总 issue '+ROOT : '独立 issue'};
-      };
-      return owned(gh, child ? REPO+'#11' : ROOT, REPO);
+  const raw = {...CHARTER,schema:'approve-exec/charter@1',mode:'direct',acceptor_session:'local:build'};
+  const check = (overrides={}, child=false) => {
+    const body = '<!-- approve-exec:charter v1 '+JSON.stringify({...raw,...overrides})+' -->';
+    const gh = ([,path]) => {
+      if (path.includes('/comments')) return [{id:1,user:{login:'praisebuild[bot]'},body}];
+      if (path.includes('/sub_issues')) return child && path.includes('/10/') ? [{number:11,repository_url:'https://api.github.com/repos/'+REPO}] : [];
+      return {number:path.endsWith('/11') ? 11 : 10,state:'open',body:path.endsWith('/11') ? '> 子 issue · 总 issue '+ROOT : '独立 issue'};
     };
-    assert.equal(check(),true);
-    assert.equal(check({acceptor_session:BUILD}),true);
-    assert.equal(check({authorization:{entries:[],revoked:true}}),false);
-    assert.equal(check({lead_session:undefined}),false);
-    assert.equal(check({mode:'lead',acceptor_session:undefined}),false);
-    assert.equal(check({},true),false);
-    assert.equal(check({mode:'lead',acceptor_session:BUILD},true),true);
+    return owned(gh, child ? REPO+'#11' : ROOT, REPO);
+  };
+  const localFile = installBindings(t, { build: 'build-1' });
+  const configuredBuild = `${JSON.parse(readFileSync(localFile, 'utf8')).device_ids['m4-pro']}::build-1`;
+  const otherAcceptor = `${'c'.repeat(64)}::not-build`;
+  withEnv({ APPROVE_EXEC_SESSION_REF_STORE: '' }, () => {
+    // BUILD 直派独立单（local:build 与真实 BUILD 地址）与总单子单照常放行
+    assert.equal(check(), true);
+    assert.equal(check({ acceptor_session: configuredBuild }), true);
+    assert.equal(check({ mode: 'lead', acceptor_session: 'local:build' }, true), true);
+    assert.equal(check({ mode: 'lead', acceptor_session: configuredBuild }, true), true);
+    // SC8：验收人不是 BUILD 的章程不放行（独立单、总单子单均拒）
+    assert.equal(check({ acceptor_session: otherAcceptor }), false);
+    assert.equal(check({ acceptor_session: BUILD }), false);
+    assert.equal(check({ mode: 'lead', acceptor_session: otherAcceptor }, true), false);
+    assert.equal(check({ acceptor_session: undefined }), false);
+    // 撤权、缺主控、子单冒用直派章程均拒绝
+    assert.equal(check({ authorization: { entries: [], revoked: true } }), false);
+    assert.equal(check({ lead_session: undefined }), false);
+    assert.equal(check({ mode: 'lead', acceptor_session: undefined }), false);
+    assert.equal(check({}, true), false);
+  });
+  // 缺 local-values 时只认 local:build 占位，不放行未核实的裸地址
+  withEnv({ AI_WORKSPACE_LOCAL_VALUES: join(import.meta.dirname, 'missing-local-values.json'), APPROVE_EXEC_SESSION_REF_STORE: '' }, () => {
+    assert.equal(check(), true);
+    assert.equal(check({ acceptor_session: otherAcceptor }), false);
   });
 });

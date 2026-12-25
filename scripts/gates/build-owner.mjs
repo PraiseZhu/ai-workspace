@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ghRunner, readIssueComments, readRoot } from '../../skills/approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../skills/approve-exec/scripts/lib/issue.mjs';
-import { parseLeadSessionRef } from '../../skills/approve-exec/scripts/lib/session-ref.mjs';
+import { isBuildAcceptorRef, parseLeadSessionRef, resolveBuildAcceptorAddress } from '../../skills/approve-exec/scripts/lib/session-ref.mjs';
 import { CHARTER_MARK_RE, selectCharter } from '../../skills/approve-exec/scripts/charter.mjs';
 
 export function exception({ repo, user, head }, rules) {
@@ -45,7 +45,13 @@ export function owned(gh, ref, target, readerFor = () => gh) {
   const binding = parseLeadSessionRef(raw.lead_session);
   if (binding && binding.ref.toLowerCase() !== item.ref.toLowerCase()) return false;
   const charter = selectCharter([latest], trusted);
-  return Boolean(!charter?.authorization?.revoked && (charter?.acceptor_session || (charter?.mode === 'direct' && raw.acceptor_session)) && charter.lead_session && (!parent || charter.mode !== 'direct'));
+  const buildAddress = resolveBuildAcceptorAddress();
+  const buildOwned = Boolean(
+    buildAddress
+      ? charter?.acceptor_session && charter.acceptor_session.toLowerCase() === buildAddress.toLowerCase()
+      : isBuildAcceptorRef(raw.acceptor_session),
+  );
+  return Boolean(!charter?.authorization?.revoked && buildOwned && charter?.lead_session && (!parent || charter.mode !== 'direct'));
 }
 
 export function policy() {

@@ -430,6 +430,94 @@ class TakeoverTest(unittest.TestCase):
         self.assertEqual(calls[0], "派发")
         self.assertTrue(calls[1].startswith("请接管"))
 
+    def test_needs_format_and_ui_mockup_unconfirmed_receipt_retries_next_round(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        fmt_ref = "example/project#10"
+        ui_ref = "example/project#11"
+        mod.run_dispatch_script = lambda **kw: {
+            "toDispatch": [],
+            "needs_format": [{"ref": fmt_ref, "reason": "缺范围章节"}],
+            "needs_ui_mockup": [{"ref": ui_ref, "reason": "缺界面稿"}],
+        }
+        for bad_receipt in ({}, {"target_session_id": "test"}, {"ok": False, "target_session_id": "test"}):
+            with self.subTest(bad_receipt=bad_receipt), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+
+                class Client:
+                    def call(self, name, payload):
+                        calls.append(payload)
+                        return bad_receipt if len(calls) <= 2 else {"ok": True}
+
+                r1 = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+                self.assertEqual(r1["needs_format"], [])
+                self.assertEqual(r1["needs_ui_mockup"], [])
+                self.assertEqual([f["kind"] for f in r1["failed"]], ["needs_format", "needs_ui_mockup"])
+                self.assertFalse((Path(tmp) / mod.STATE_FILE_NAME).exists())
+
+                r2 = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+                self.assertEqual(r2["failed"], [])
+                self.assertEqual(r2["needs_format"], [fmt_ref])
+                self.assertEqual(r2["needs_ui_mockup"], [ui_ref])
+                self.assertEqual(len(calls), 4)
+                state = json.loads((Path(tmp) / mod.STATE_FILE_NAME).read_text(encoding="utf-8"))
+                self.assertIn(fmt_ref, state["needs_format"])
+                self.assertIn(ui_ref, state["needs_ui_mockup"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            class QueuedClient:
+                def call(self, name, payload):
+                    return {"target_session_id": "test", "wake_kind": "queued"}
+
+            r_ok = mod.run_once(client=QueuedClient(), target_session_id="test", state_dir_path=Path(tmp))
+            self.assertEqual(r_ok["failed"], [])
+            self.assertEqual(r_ok["needs_format"], [fmt_ref])
+            self.assertEqual(r_ok["needs_ui_mockup"], [ui_ref])
+
+    def test_night_issue_processed_on_0900_first_round(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        night_ref = "example/project#20"
+        fmt_ref = "example/project#21"
+        mod.run_dispatch_script = lambda **kw: {
+            "toDispatch": [{"ref": night_ref, "target": "BUILD", "message": f"批准执行 {night_ref}"}],
+            "needs_format": [{"ref": fmt_ref, "reason": "缺依赖"}],
+        }
+        old_win = os.environ.get("BUILD_ACCEPT_QUIET_WINDOW")
+        old_tz = os.environ.get("BUILD_ACCEPT_QUIET_TZ")
+        try:
+            os.environ["BUILD_ACCEPT_QUIET_WINDOW"] = ""
+            os.environ["BUILD_ACCEPT_QUIET_TZ"] = "Asia/Shanghai"
+            quiet_at_0200 = mod.check_quiet_window(["--now", "2026-12-18T02:00:00+08:00"])
+            self.assertIsNotNone(quiet_at_0200)
+            self.assertEqual(quiet_at_0200["skipped"], "quiet_window")
+
+            at_0900 = mod.check_quiet_window(["--now", "2026-12-18T09:00:00+08:00"])
+            self.assertIsNone(at_0900)
+        finally:
+            if old_win is None:
+                os.environ.pop("BUILD_ACCEPT_QUIET_WINDOW", None)
+            else:
+                os.environ["BUILD_ACCEPT_QUIET_WINDOW"] = old_win
+            if old_tz is None:
+                os.environ.pop("BUILD_ACCEPT_QUIET_TZ", None)
+            else:
+                os.environ["BUILD_ACCEPT_QUIET_TZ"] = old_tz
+
+        calls = []
+
+        class Client:
+            def call(self, name, payload):
+                calls.append(payload)
+                return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+            self.assertEqual(res["dispatched"], [night_ref])
+            self.assertEqual(res["needs_format"], [fmt_ref])
+            self.assertEqual(res["failed"], [])
+            self.assertEqual([c["target_session_id"] for c in calls], ["test", "test"])
+
 
 if __name__ == "__main__":
     unittest.main()

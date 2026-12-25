@@ -651,6 +651,16 @@ def run_once(
                 raise Rejected("投递被拒绝")
             return rc
 
+        def is_confirmed_receipt(rc, destination):
+            return isinstance(rc, dict) and rc.get("target_session_id", destination) == destination and (
+                rc.get("ok") is True
+                or (
+                    "ok" not in rc
+                    and rc.get("target_session_id") == destination
+                    and rc.get("wake_kind") in ("queued", "resumed", "already-active")
+                )
+            )
+
         def send(item, message, kind, reconcile=False):
             shared_start = kind == "start" and item.get("boardHandoff")
             if reconcile and not message.startswith("请接管"):
@@ -705,9 +715,7 @@ def run_once(
                 save_pending()
             try:
                 rc, destination = send(item, message, "start", reconcile)
-                if not isinstance(rc, dict) or rc.get("target_session_id", destination) != destination or not (rc.get("ok") is True or (
-                        "ok" not in rc and rc.get("target_session_id") == destination
-                        and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
+                if not is_confirmed_receipt(rc, destination):
                     if not shared and (reconcile or message.startswith("请接管")) and rc == {}:
                         pending[key] = time.time()
                         save_pending()
@@ -742,7 +750,7 @@ def run_once(
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_format", "error": str(exc)})
                 continue
-            if not isinstance(rc, dict) or rc.get("ok") is False:
+            if not is_confirmed_receipt(rc, destination):
                 failed.append({
                     "ref": ref,
                     "kind": "needs_format",
@@ -761,7 +769,7 @@ def run_once(
             except Exception as exc:
                 failed.append({"ref": ref, "kind": "needs_ui_mockup", "error": str(exc)})
                 continue
-            if not isinstance(rc, dict) or rc.get("ok") is False:
+            if not is_confirmed_receipt(rc, destination):
                 failed.append({
                     "ref": ref,
                     "kind": "needs_ui_mockup",

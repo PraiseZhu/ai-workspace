@@ -14,6 +14,7 @@ import { DEFAULT_STATE_DIR, checkDispatchAuthorization, defaultGhFactory, isAllo
 
 const prefix = '看板交接 · ';
 const cooldown = 24 * 3600_000;
+const stalePending = 16 * 60_000;
 
 // GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
 // 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
@@ -61,8 +62,9 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     if (sending) return 'verified';
     return last.body.startsWith(prefix + '仅对账 ') ? 'verify_reconcile' : 'pending';
   }
+  const waitWindow = !delivered && sending ? stalePending : cooldown;
   if (claim && !retry && (delivered || last.body !== prefix + '送达待核')
-      && !(now - Date.parse(last.created_at) >= cooldown)) return delivered ? 'delivered' : 'pending';
+      && !(now - Date.parse(last.created_at) >= waitWindow)) return delivered ? 'delivered' : 'pending';
   if (retry) beforeRetry();
   const action = retry ? `重投 ${last.id}` : claim ? `仅对账 ${last.id}` : '待投递';
   const id = post(action);

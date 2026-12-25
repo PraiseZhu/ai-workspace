@@ -1,14 +1,14 @@
 import { registerSource, validateSource } from '../../build-accept/scripts/backfill.mjs';
 import { taskKind, validateInput } from './lib/plan-input.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { handoff } from '../../build-accept/scripts/lib/board-handoff.mjs';
+import { syncBoardIssue } from '../../build-accept/scripts/board-sync.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { checkSplit, splitRow } from '../../approve-exec/scripts/lib/split-check.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { assertRealEnv, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
+import { assertRealEnv, parseIssueRef, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
 const valid = value => typeof value === 'string' && !!value.trim();
 const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
@@ -261,7 +261,13 @@ function checkRemote(plan,request,existing) {
   }
 }
 
-export function create(plan,{apply=false,request=api,status=verify,register=handoff}={}) {
+function syncOnly(ref, sync = syncBoardIssue) {
+  const item = sync(parseIssueRef(ref));
+  if (!('body' in item)) return { ref, status: 'closed', archived: item.archived };
+  return { ref, status: 'registered', archived: item.archived, parent: item.parent };
+}
+
+export function create(plan,{apply=false,request=api,status=verify,sync=syncBoardIssue,register=ref=>syncOnly(ref,sync)}={}) {
   const preview = render(plan);
   if (!apply) return preview;
   const pending = '建单中，待挂接完成。';

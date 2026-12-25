@@ -245,3 +245,32 @@ test('定时重发沿用首轮原文和收件人，不采纳新计划里的提�
   comments.push({...comments.at(-2),id:99});
   assert.equal(run().status,'delivered');
 });
+
+test('#675 SC9：无回执「待投递」超过 16 分钟转 BUILD 请接管（只核实），不重发原开工消息；挂 hold 或撤权后不发', () => {
+  const t0 = Date.parse('2026-12-26T01:00:00Z');
+  const { run, comments, row } = fixture({ title: '独立任务' });
+  const first = run({ scheduled: true, now: t0 });
+  assert.equal(first.status, 'send');
+  assert.equal(first.target, 'BUILD');
+  comments[0].created_at = new Date(t0).toISOString();
+
+  // 15 分钟内仍等待，不重复派单
+  assert.equal(run({ scheduled: true, now: t0 + 15 * 60_000 }).status, 'pending');
+
+  // 挂 hold 后即使超过 16 分钟也不发
+  row.labels = ['hold'];
+  assert.equal(run({ scheduled: true, now: t0 + 16 * 60_000 }).status, 'registered');
+  row.labels = [];
+
+  // 撤权后也不发
+  row.body = '## 授权单\n{"entries":[],"revoked":true}';
+  assert.equal(run({ scheduled: true, now: t0 + 16 * 60_000 }).status, 'registered');
+  row.body = '';
+
+  // 超过一个派单周期（16 分钟）转为向 BUILD 发「请接管（只核实）」，不重发原开工消息
+  const stale = run({ scheduled: true, now: t0 + 16 * 60_000 });
+  assert.equal(stale.status, 'reconcile');
+  assert.equal(stale.target, 'BUILD');
+  assert.match(stale.message, /^请接管 .*仅核实原投递、授权与归属，禁止重复派单/);
+  assert.doesNotMatch(stale.message, /^批准执行 /);
+});
