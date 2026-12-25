@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { baseAllowed, parseBuildStart, read, selectCharter, toCharter, write } from '../scripts/charter.mjs';
 import { REMOTE_LOOKUP_SCRIPT } from '../scripts/lib/session-ref.mjs';
 import { mergeRequest } from '../scripts/batch.mjs';
@@ -513,4 +514,58 @@ test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与�
   assert.equal(owned(api, ROOT, REPO), false);
   assert.ok(exception({ repo: 'makecindy/cindy' }, policy().exceptions));
   assert.equal(exception({ repo: REPO, user: { type: 'User', login: 'dependabot[bot]' } }, policy().exceptions), null);
+});
+
+test('章程登记核对实际接手人和直派作者，拒绝把请求成功当成派单成功', async () => {
+  const { verifyStart } = await import('../scripts/charter.mjs');
+  const digest = (session_id, effort, extra = {}) => JSON.stringify({ ok: true, session_id,
+    current_route: { harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-5', effort, ...extra } });
+  const receipts = { buildSession: BUILD, buildDigest: digest('build-1', 'xhigh'), leadDigest: digest('lead-1', 'high') };
+  const issue = { title: '[总] 接手任务', body: '> 总 issue' };
+  const parsed = parseBuildStart(START + '\n' + REPAIR, LEAD);
+  verifyStart(parsed.charter, ROOT, issue, receipts);
+  for (const leadDigest of [undefined, '{"ok":true}', digest('old', 'high'), digest('lead-1', 'high', { model: 'claude-opus-5-6' }),
+    digest('lead-1', 'high', { model: 'gpt-6.3-astra', harness: 'codex' })])
+    assert.throws(() => verifyStart(parsed.charter, ROOT, issue, { ...receipts, leadDigest }), /主控/);
+  const direct = { ...CHARTER, mode: 'direct' };
+  const ui = { title: '修复显示', body: '> 独立 issue · 执行类型 界面' };
+  const author = { harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' };
+  const leadDigest = digest('lead-1', 'high', author);
+  verifyStart(direct, ROOT, ui, { ...receipts, leadDigest });
+  assert.throws(() => verifyStart(direct, ROOT, ui, receipts), /作者/);
+  assert.throws(() => verifyStart(direct, ROOT, ui, { ...receipts, leadDigest,
+    buildDigest: digest('build-1', 'xhigh', author) }), /同框架/);
+  assert.equal(parsed.repair.round, 2);
+});
+
+test('开工到接手实际写章程，错误回执不得覆盖原归属', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lead-receipts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'issues.json');
+  const raw = join(dir, 'charter.json');
+  writeFileSync(file, JSON.stringify(parentFixture()));
+  const digest = (session_id, effort, model = 'claude-opus-5-5') => JSON.stringify({
+    ok: true, session_id, current_route: { harness: 'cc', provider_id: 'anthropic', model, effort },
+  });
+  const build = ['--build-session', 'build-1', '--build-digest', digest('build-1', 'xhigh'), '--gh-fixture', file];
+  const run = (script, ...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL(script, import.meta.url)), ...args, ...build], { encoding: 'utf8' });
+  const start = run('../../build-accept/scripts/start.mjs', ROOT, '--device', 'local',
+    '--acceptor-session', BUILD, '--user-words', '批准执行', '--name', '恢复派单');
+  assert.equal(start.status, 0, start.stderr);
+  const message = JSON.parse(start.stdout).message;
+  const register = (...args) => run('../scripts/charter.mjs', 'write', '--root', ROOT, '--json', raw, ...args);
+  writeFileSync(raw, JSON.stringify(parseBuildStart(message, LEAD).charter));
+  assert.equal(register().status, 2);
+  const ok = register('--lead-digest', digest('lead-1', 'high'));
+  assert.equal(ok.status, 0, ok.stderr);
+  const before = readFileSync(file, 'utf8');
+  writeFileSync(raw, JSON.stringify(parseBuildStart(message, LEAD.replace('lead-1', 'next')).charter));
+  for (const bad of [digest('lead-1', 'high'), digest('next', 'high', 'claude-opus-5-6')]) {
+    assert.equal(register('--lead-digest', bad).status, 2);
+    assert.equal(readFileSync(file, 'utf8'), before);
+  }
+  const next = register('--lead-digest', digest('next', 'high'));
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8'))[commentsKey(10)].length, 2);
 });

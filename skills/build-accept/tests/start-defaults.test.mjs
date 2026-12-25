@@ -850,14 +850,28 @@ test('#521 开工消息拒绝额外提示，保留修复要求', (t) => {
   }
 });
 
-test('#521 独立逻辑单改派前核实 BUILD 回执', () => {
-  const retry = (harness, model) => startRequest({
-    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR, rootTitle: '修复派单',
-    userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', childCount: 0, now: NOW, logicFailed: true,
-    buildDigest: JSON.stringify({ ok: true, session_id: 'build', current_route: { harness, model } }),
-  });
-  assert.equal(retry('cc', 'claude-opus-5-6').model_group, 'praise-write-ui');
-  assert.throws(() => retry('acp', 'gemini-4-carbon'), /等待 BUILD/);
+test('BUILD 按实际身份开总单、接手和直派，改派必须核实失败', () => {
+  const root = 'acme/app#163';
+  const args = { root, device: DEVICE, acceptor: ACCEPTOR, rootTitle: '修复派单',
+    userWords: STANDING_AUTH_VERBATIM, childCount: 0, now: NOW, buildSession: 'build' };
+  const native = { harness: 'cc', model: 'claude-opus-5-5', provider_id: 'anthropic', effort: 'xhigh' };
+  const backup = { harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy', effort: 'xhigh' };
+  const run = (current_route, extra) => startRequest({ ...args,
+    buildDigest: JSON.stringify({ ok: true, session_id: 'build', current_route }), ...extra });
+  for (const build of [native, backup]) {
+    assert.equal(run(build, { rootTitle: '[总] 重新接手', replaceLead: LEAD }).model_group, 'praise-decide');
+    for (const execKind of ['逻辑','界面','混合'])
+      assert.equal(run(build, { execKind }).model_group,
+        build === backup || execKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui');
+  }
+  const retry = { logicFailed: true, execKind: '逻辑' };
+  assert.throws(() => run(native, retry), /失败回执/);
+  retry.failure = JSON.stringify({ item: root, model_group: 'praise-write-logic', ok: false, created: false, code: 'AGENT_NOT_READY' });
+  assert.equal(run(native, retry).model_group, 'praise-write-ui');
+  assert.throws(() => run(backup, retry), /仅原生/);
+  assert.throws(() => startRequest(args), /get_task_digest/);
+  for (const bad of [{ model: 'claude-opus-5-6' }, { effort: 'high' }, { provider_id: 'xd' }, { model_group: 'praise-decide' }])
+    assert.throws(() => run({ ...native, ...bad }, { replaceLead: LEAD }), /BUILD/);
 });
 
 test('新章程随子单数调整并行上限', () => {
