@@ -45,7 +45,7 @@ export function digestRoute(raw, role, expectedSession) {
 const effortRank = new Map(['low', 'medium', 'high', 'xhigh', 'max'].map((name, index) => [name, index]));
 
 // 只接受实际回读的候选。策略文件可以保留旧备用，不能用备用的 max 冒充强审。
-export function verifyCandidate(actual, group, routes) {
+export function verifyCandidate(actual, group, routes, { namedReview = false } = {}) {
   const review = /^praise-review(-light|-deep)?(-agy)?$/.exec(group);
   const strong = review && review[1] !== '-light';
   const role = review ? '审查员' : '测试员';
@@ -55,10 +55,12 @@ export function verifyCandidate(actual, group, routes) {
   const rank = effortRank.get(actual.effort);
   const candidate = expected?.candidates.find(item =>
     item.agentKind === observed.harness && item.providerId === actual.provider_id &&
-    item.model === actual.model && item.providerId && !item.providerId.startsWith('<'));
+    typeof item.providerId === 'string' && item.providerId.trim() && !item.providerId.includes('<') &&
+    ((review && namedReview) || item.model === actual.model));
   if (!candidate || rank == null || !(rank >= effortRank.get(minimum)) ||
       (strong && (observed.harness !== (review[2] ? 'acp' : 'codex') ||
-        !/^(gpt-|gemini-)/.test(observed.model) || /flash|[-/]mini-|luna|discount/.test(observed.model)))) {
+        !observed.model.startsWith(review[2] ? 'gemini-' : 'gpt-') ||
+        /flash|[-/]mini(?:$|[-.:/])|luna|discount/.test(observed.model)))) {
     throw new Error(strong ? '强审来源或强度不合格，请排队等待合格来源' : role + '实际来源或强度不合格');
   }
 }
