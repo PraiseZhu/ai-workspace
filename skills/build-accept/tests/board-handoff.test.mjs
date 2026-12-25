@@ -146,3 +146,22 @@ test('前次已投递不能代替新一轮对账的未知结果',()=>{
   assert.equal(run().status,'pending');
   assert.equal(run({receipt:'delivered'}).status,'delivered');
 });
+
+test('抢占期间原会话手工接管，定时和即时入口重启后均不再派单',()=>{
+  const {run,comments}=fixture({title:'独立任务'});
+  let reads=0;
+  assert.equal(run({charter:()=>({ok:true,charter:++reads===2?{}:null})}).status,'accepted');
+  comments.push({id:2,user:{login:'PraiseZhu'},body:'<!-- approve-exec:event v1 '+JSON.stringify({
+    type:'dispatch',ref,session:'original'
+  })+' -->'});
+  for (const scheduled of [true,false]) {
+    assert.equal(run({scheduled,now:Date.now()+90000000}).status,'accepted');
+  }
+  assert.equal(comments.length,2);
+});
+
+test('独立单拒绝过期的总单投递计划，不抢占',()=>{
+  const {run,comments}=fixture({title:'独立任务'});
+  assert.throws(()=>run({plan:()=>({toDispatch:[{ref,target:'BUILD',message:'开工'}]})}),/收件人/);
+  assert.equal(comments.length,0);
+});

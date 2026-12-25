@@ -5,6 +5,7 @@ import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs'
 import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
+import { activeDispatch } from '../../../approve-exec/scripts/batch.mjs';
 import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
 import { checkDispatchAuthorization, defaultGhFactory, isAllowedRepo, isChildBoardItem, runDispatch } from '../dispatch.mjs';
@@ -73,24 +74,29 @@ export function handoff(raw, {
   const owner = item.author?.toLowerCase() === OWNER.toLowerCase();
   if (!owner && !approvedSource(item,ref,readIssueComments(gh,repo,number))) return result;
   if (checkDispatchAuthorization(item.body)?.revoked) return result;
-  const current = charter({gh,rootRef:ref});
-  if (!current?.ok || !Object.hasOwn(current,'charter')) throw new Error('无法核实归属');
-  if (current.charter) return {...result,status:'accepted'};
+  const accepted = () => {
+    const current = charter({gh,rootRef:ref});
+    if (!current?.ok || !Object.hasOwn(current,'charter')) throw new Error('无法核实归属');
+    return current.charter || activeDispatch(readIssueComments(gh,repo,number),ref,ghAuthors(gh));
+  };
+  if (accepted()) return {...result,status:'accepted'};
   let message;
-  let target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
+  const target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
   if (!scheduled) {
     const report = plan({handoffItem:item,ghForOwner,verifySource: candidate => candidate === item});
     const match = x => x.ref.toLowerCase() === ref.toLowerCase();
     const next = report.toDispatch.find(match);
     if (!next) return {...result, reason:report.excluded.find(match)?.reason ??
       (report.takeovers.some(match) ? 'existing_work' : 'queued')};
-    target = next.target ?? target;
+    if (next.target && next.target !== target) throw new Error('根单收件人与派单计划不一致');
     message = owner ? next.message : `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
   }
   if (scheduled && !owner) message = `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
   const status = reserve({...parsed,gh,now});
   if (status === 'reconcile') message = `请接管 ${ref}。仅核实原投递、授权与归属，禁止重复派单。`;
   if (!['send','reconcile'].includes(status)) return {...result,status};
+  // 计划计算和抢占期间可能已由原会话手工接管，不能再向另一个入口发开工消息。
+  if (accepted()) return {...result,status:'accepted'};
   return {...result,status,target,message};
 }
 
