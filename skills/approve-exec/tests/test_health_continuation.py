@@ -303,6 +303,91 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def test_rate_limited_script_protocol_preserves_deadline(self):
+        from io import StringIO
+        from cindy_script import DuplexClient, PROTOCOL
+        frames = [
+            dict(type="start", context={}),
+            dict(type="call_result", id="py-1", ok=False,
+                 error=dict(code="RATE_LIMITED", message="private-text", retryAfterSeconds=30)),
+            dict(type="call_result", id="py-2", ok=True, result=dict(session_id="probe")),
+        ]
+        reader = StringIO("".join(json.dumps(dict(frame, protocol=PROTOCOL)) + "\n" for frame in frames))
+        self.client = DuplexClient(reader, StringIO())
+        self.assertEqual(self.watch(0), 0)
+        self.assertEqual(self.watch(29), 0)
+        self.assertEqual(self.watch(30), 1)
+        self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text())
+
+    def test_contradictory_creation_is_uncertain(self):
+        self.client.call.return_value = dict(errorCode="RATE_LIMITED", session_id="maybe")
+        self.assertEqual(self.watch(0), 0)
+        self.assertEqual(self.state()["probe_fault"]["kind"], "结果不明")
+
+    def test_rate_limited_probe_waits_across_ticks(self):
+        # 真机回执只留分类和恢复秒数。宿主工具与脚本接口分别覆盖。
+        self.assertEqual(self.tick.probe_code({"errorCode": "RATE_LIMITED"}), "RATE_LIMITED")
+        self.path.write_text(json.dumps({"s": {"misses": 2}}))
+        self.client.call.return_value = dict(errorCode="RATE_LIMITED", error="private-text",
+            data=dict(breaker_reason="caller_hourly_limit", retry_after_seconds=2162))
+        for n in range(3):
+            self.assertEqual(self.watch(n * 2162), 0)
+            self.assertEqual(self.client.call.call_count, n + 1)
+            self.assertEqual(self.state()["misses"], 2)
+            self.assertNotIn("alert", self.state())
+            self.assertNotIn("probe_fault", self.state())
+        self.assertEqual(self.watch(6485), 0)
+        self.assertEqual(self.client.call.call_count, 3)
+        log = (self.directory / "due-log.jsonl").read_text()
+        self.assertNotIn("private-text", log)
+        rows = [json.loads(line) for line in log.splitlines()]
+        self.assertEqual([r["outcome"] for r in rows], ["等待额度"] * 4)
+        self.assertEqual([r["retry_at"] for r in rows], [2162, 4324, 6486, 6486])
+        self.client.call.return_value = dict(session_id="probe")
+        self.assertEqual(self.watch(6486), 1)
+        self.assertEqual(self.client.call.call_count, 4)
+
+    def test_rate_limited_fixer_keeps_pending_and_does_not_escalate(self):
+        action = dict(key="a", ref="org/app#2", action="wake_lead", target="lead", reason="test")
+        run = dict(root="org/app#1", lead_session="here::lead", acceptor_session="here::build",
+                   children=[], due=[action])
+        def ring(now):
+            with unittest.mock.patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": "here",
+                    "APPROVE_EXEC_FIXER_SESSION": ""}), unittest.mock.patch.object(self.tick, "_load_local_values", return_value={}):
+                return self.tick.run_once(client=self.client, reconcile=lambda: dict(ok=True, runs=[run]),
+                                          mode="ring", directory=self.directory, now=now)
+        self.client.call.return_value = dict(target_session_id="lead", wake_kind="resumed")
+        self.assertEqual(ring(0)["rung"], 1)
+        self.client.call.return_value = dict(errorCode="RATE_LIMITED",
+            breakerRejection=dict(reason="caller_hourly_limit"), retryAfterSeconds=600)
+        for n in (1200, 1800, 2400):
+            self.assertEqual(ring(n)["escalated_upper"], 0)
+        self.assertEqual(ring(2999)["escalated_upper"], 0)
+        self.assertEqual(self.client.call.call_count, 4)
+        for call in self.client.call.call_args_list[1:]:
+            self.assertNotIn("target_session_id", call.args[1])
+        rows = [json.loads(line) for line in (self.directory / "due-log.jsonl").read_text().splitlines()]
+        self.assertEqual([r["outcome"] for r in rows[1:]], ["等待额度"] * 4)
+        self.assertEqual([r["retry_at"] for r in rows[1:]], [1800, 2400, 3000, 3000])
+        self.client.call.return_value = dict(session_id="fixer")
+        self.assertEqual(ring(3000)["escalated_fixer"], 1)
+        self.assertEqual(self.client.call.call_count, 5)
+
+    def test_rate_limited_forward_does_not_block_existing_sessions(self):
+        self.path.write_text(json.dumps({"s": dict(job=self.job, alert="prior", misses=1)}))
+        self.client.call.return_value = dict(errorCode="RATE_LIMITED",
+            data=dict(breaker_reason="caller_daily_limit", retry_after_seconds=72357))
+        self.assertEqual(self.watch(0), 0)
+        self.assertEqual(self.client.call.call_count, 1)
+        self.assertEqual(self.state()["alert"], "prior")
+        self.client.call.return_value = dict(target_session_id="fixer")
+        self.assertEqual(self.watch(300, fixer="fixer"), 0)
+        self.assertEqual(self.client.call.call_count, 2)
+        self.assertNotIn("alert", self.state())
+        self.assertEqual(self.state()["misses"], 1)
+        self.client.call.return_value = dict(session_id="probe")
+        self.assertEqual(self.watch(72357), 1)
+
     def test_unknown_requires_three_rounds(self):
         for code in ("BAD_RECEIPT", "DELIVERY_UNKNOWN", "TIMEOUT", "INTERRUPTED",
                      "INVALID_DIGEST", "CHECK_FAILED"):

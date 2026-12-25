@@ -27,7 +27,7 @@ description: BUILD：处理「请接管」「需要拆分」，收「批准执�
 ## 看板派单来的批准执行
 
 1. **识别派单消息格式**：看板派单脚本（`scripts/dispatch.mjs` / 定时任务「BUILD · 看板派单 · M4 PRO」）发来的开工消息，首行是 `批准执行 <owner/repo#号>`，后面附下方常设授权原话（总 issue 与独立 issue 均适用）。
-2. **按常设授权直接派发**：总 issue 仍按上方「开 lead」步骤处理。独立 issue（标题不以 `[总]` 开头且 GitHub 子 issue 为 0）不再开 lead。按 `batch.mjs classify` 的执行类型选择 `praise-write-logic` 或 `praise-write-ui`，先在目标仓项目开一个执行会话，拿到回执的执行会话地址后，用 `charter.mjs parse-start` 和 `charter.mjs write` 将 `mode: "direct"` 章程写入 issue，把该地址写入 `lead_session`（独立 issue 执行会话不置顶）。
+2. **按常设授权直接派发**：总 issue 仍按上方「开 lead」步骤处理。独立 issue（标题不以 `[总]` 开头且 GitHub 子 issue 为 0）不再开 lead。BUILD 收到独立单开工消息时，按现行分工转交独立单主控，不自行新建执行会话。独立单主控负责查重并派发执行会话，按 `batch.mjs classify` 的执行类型选择 `praise-write-logic` 或 `praise-write-ui`，先在目标仓项目开一个执行会话，拿到回执的执行会话地址后，用 `charter.mjs parse-start` 和 `charter.mjs write` 将 `mode: "direct"` 章程写入 issue，把该地址写入 `lead_session`（独立 issue 执行会话不置顶）。
 3. **章程写法与集成分支默认值**：调用 `scripts/start.mjs` 时，`--user-words`（写入章程的「用户原话」）原样填写下方常设授权原话。独立 issue 的 `mode` 是 `direct`，不改变合并门禁。`start.mjs` 为所有仓生成 `merge.bases: ["main"]`。新 Mivo 仓只有在明确的多人协作同一功能、需要先在独立分支整合完善时，才由 lead 在章程里显式加入 `integration/issue-<总 issue 号>`，不按子 issue 数量自动启用。
 4. **常设授权原话（2026-12-11 用户确认，逐字；2026-12-15 追加）**：
 
