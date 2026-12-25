@@ -37,7 +37,7 @@ export const GOOGLE_CLOUD_DEVICE_ID = resolveDeviceId('BUILD_ACCEPT_GOOGLE_CLOUD
 // 保留只读报告 API，实际阀门计数不再使用子 PR 预审状态。
 export function isPreMergeEligible(repo, number, pr = {}, charter = null) {
   const name = String(repo ?? '').toLowerCase();
-  const fromBuild = Boolean(charter?.acceptor_session);
+  const fromBuild = Boolean(charter?.acceptor_session || charter?.mode === 'direct');
   if (fromBuild) return false;
   if (MIVO_REPOS.has(name)) return !isMivoAutoQueued({ repo, number, base: pr.base?.ref, body: pr.body, author: pr.user?.login });
   if (isBuildPreMergeNonMivoRepo(name)) return true;

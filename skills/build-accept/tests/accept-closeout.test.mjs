@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderAcceptanceHandoff } from '../../approve-exec/scripts/render-acceptance-handoff.mjs';
-import { apply, CLOSEOUT_STEPS, inspect, RESUBMIT_INSTRUCTION } from '../scripts/accept.mjs';
+import { apply, CLOSEOUT_STEPS, inspect, inspectPr, RESUBMIT_INSTRUCTION } from '../scripts/accept.mjs';
 
 const root = 'xindong/example#10';
 const rootPath = 'repos/xindong/example/issues/10';
@@ -545,6 +545,16 @@ test('#295 SC2：accept.mjs 读新写法与旧写法章程均能识别 BUILD 并
     runCheck({ ...baseCharter, lead_session: `local:m3max@${pubRoot}`, acceptor_session: 'local:build' });
     // 旧写法
     runCheck({ ...baseCharter, lead_session: expectedLeadAddr, acceptor_session: `${m4Dev}::${buildUuid}` });
+
+    // D11 缺少地址只影响投递，独立单归属及合并前验收分工保持不变。
+    writeFileSync(localValuesPath, '{}');
+    const missing = buildPubFixture({...baseCharter,lead_session:expectedLeadAddr,acceptor_session:'local:build'});
+    assert.equal(inspect(missing.gh,pubRoot).standalone,true);
+    const checked = inspectPr(args => args[1] === pubPullPath ? {state:'open',body:'',head:{}} : missing.gh(args),pubRoot,pubPrRef);
+    assert.equal(checked.charter.from_build,true);
+    assert.equal(checked.charter.acceptor_session,null);
+    assert.equal(checked.premerge_scope.eligible,false);
+    assert.equal(checked.premerge_scope.kind,'direct_self_check');
   } finally {
     if (prevVals === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
     else process.env.AI_WORKSPACE_LOCAL_VALUES = prevVals;
