@@ -1,4 +1,7 @@
-import test from 'node:test';
+import test, {after} from 'node:test';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import { selectCandidates } from '../scripts/dispatch.mjs';
 
@@ -31,7 +34,9 @@ function fixture(overrides = {}) {
     return comment;
   };
   gh.__login = 'PraiseZhu';
-  const deps = {recipient:()=> 'independent',ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
+  const stateDir=mkdtempSync(join(tmpdir(),'handoff-'));
+  after(()=>rmSync(stateDir,{recursive:true,force:true}));
+  const deps = {stateDir,recipient:()=> 'independent',ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
     plan:()=>({toDispatch:[{ref,target:row.title.startsWith('[总]')?'BUILD':'independent_lead',message:'批准执行 '+ref}]})};
   return {row,comments,run:(opts={})=>handoff(ref,{...deps,...opts})};
 }
@@ -205,4 +210,39 @@ test('跨机明确失败的补投必须复查原认领、暂停及接管状态�
   assert.equal(run({scheduled:true,recheck:true,charter:()=>({ok:true,charter:{}})}).status,'accepted');
   run({receipt:'delivered'});
   assert.equal(retry().status,'delivered');
+});
+
+test('明确失败只重发原文一次，重发后按最新回执决定是否对账', () => {
+  const {run,comments}=fixture();
+  const first=run();
+  assert.equal(run({receipt:'failed'}).status,'failed');
+  const retry=run({scheduled:true});
+  assert.equal(retry.status,'send');
+  assert.equal(retry.message,first.message);
+  assert.equal(retry.target,first.target);
+  assert.equal(run().status,'pending');
+  assert.equal(run({scheduled:true,recheck:true}).status,'verified');
+  run({receipt:'failed'});
+  assert.equal(run().message,first.message);
+  run({receipt:'unknown'});
+  assert.match(run().message,/仅核实/);
+  run({receipt:'failed'});
+  assert.equal(run().status,'pending');
+  run({receipt:'delivered'});
+  assert.equal(run().status,'delivered');
+  assert.ok(comments.every(c=>!c.body.includes(first.message)));
+});
+
+test('定时重发沿用首轮原文和收件人，不采纳新计划里的提醒', () => {
+  const {run,comments}=fixture();
+  const dispatch={message:'开工\n原提醒  ',destination:'original',reminders:['原提醒']};
+  assert.equal(run({scheduled:true,dispatch}).status,'send');
+  run({receipt:'failed'});
+  assert.throws(()=>run({scheduled:true,dispatch:{...dispatch,destination:'changed'}}),/对象/);
+  const retry=run({scheduled:true,dispatch:{...dispatch,message:'新计划'}});
+  assert.equal(retry.message,dispatch.message);
+  assert.equal(retry.replay,true);
+  run({receipt:'delivered'});
+  comments.push({...comments.at(-2),id:99});
+  assert.equal(run().status,'delivered');
 });
