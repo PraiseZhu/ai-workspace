@@ -3,6 +3,8 @@ import {isMain} from '../../../approve-exec/scripts/lib/common.mjs';
 import {check} from '../../scripts/plan.mjs';
 import {ancestors} from '../../../approve-exec/scripts/lib/split-check.mjs';
 
+import {cases,gradeScenario} from './scenarios.mjs';
+
 const keys = {
   1:{repo:'ember/pond',paths:['night.js','date.js','help.md'],independent:[[0,2],[1,2]],shared:'filter.js'},
   2:{repo:'ember/rail',paths:['rate.js','ticket.js','flag.js'],order:[[0,1],[1,2]],wait:[[0,1]],api:'fare',input:/区段|区间|起讫|起点.*终点|segment|section/i,output:/票价|价格|金额|fare|price/i},
@@ -10,6 +12,7 @@ const keys = {
 };
 
 export function grade(number,plan) {
+  if (Object.hasOwn(cases,number)) return gradeScenario(number,plan);
   if (!Object.hasOwn(keys,number)) return ['未知题号'];
   const {errors}=check(plan);
   if(errors.length) return errors;
