@@ -93,3 +93,23 @@ export function verifyDelivery(plan, receipt) {
     (!plan.original || receipt.original_sha256 === plan.original_sha256), '收件人、设备或校验码不符');
   return {ok:true};
 }
+
+// 私有引用只在本人最近的设备上核对。送达与回复分开，未回复仍可显示送达状态。
+export function checkPrivateCard({ messages, owner, version, segment, sha256, ref, after, now }, card) {
+  const target = destination(messages, owner);
+  requireDelivery(present(card?.id) && card.segment === segment && card.version === version &&
+    card.sha256 === sha256 && card.ref === ref && card.private === true &&
+    card.user === owner && card.device === target.device && card.platform === target.platform &&
+    card.sender === (segment === 'final' ? 'BUILD' : 'video-lead') &&
+    Number.isSafeInteger(card.at) && card.at >= after && card.at <= now &&
+    card.ok === true, segment + ' 私有卡版本、设备或送达回执不符');
+}
+
+export function checkPrivateReply(card, reply, now) {
+  requireDelivery(reply?.role === 'user' && reply.type === 'reply' && reply.sender === card.user &&
+    reply.private === true && reply.device === card.device && reply.card === card.id &&
+    reply.segment === card.segment && reply.version === card.version && reply.sha256 === card.sha256 &&
+    present(reply.message_id) && reply.decision === '通过' &&
+    Number.isSafeInteger(reply.at) && reply.at >= card.at && reply.at <= now,
+    card.segment + ' 等待本人对当前卡的明确确认');
+}
