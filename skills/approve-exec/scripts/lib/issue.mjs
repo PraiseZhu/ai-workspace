@@ -601,9 +601,15 @@ export function orderInputs(body, ref) {
   if (deps.length > 1) reject('重复的依赖段');
   const {hard,after} = parseDeps(text,repo,ref);
   const upstream = [...hard,...after];
-  if (/^\s*(?:[-*]\s*)?(?:无(?:依赖)?|none)(?:$|[，,。\s])/im.test(text) && (upstream.length || /等\s*(?:待|#)/.test(text)))
+  // 只排除当前分句明确否定的等待，不让它掩盖另一项未绑定的前置。
+  const clauses = text.replaceAll('**','').split(DEP_SEPARATOR);
+  const positive = clauses.filter(c=>!/(?:不需要|不用|无需|不必|不)\s*等/.test(c)).join('\n');
+  const none = /^\s*(?:[-*]\s*)?(?:无(?:依赖)?|none)(?=$|[，,。.（(\s])/im.test(text.replaceAll('**',''));
+  const pending = /待绑定|\b(?:wait|after|pending)\b/i.test(positive);
+  const waiting = /等待|先合|先入|合入后|(?:等|依赖于|基于)[^\n]*(?:合进|合入|草稿)/.test(positive);
+  if (none && (upstream.length || pending || waiting || /#\d+/.test(positive)))
     reject('无依赖不能同时要求等待');
-  if (!upstream.length && /(?:等(?:待)?|依赖于|基于)[^\n]*(?:合入|先合|草稿)/.test(text) && !/(不需要|不用|无需|不必|不)\s*等/.test(text))
+  if ((!upstream.length && (pending || waiting)) || clauses.some(c=>/^\s*(?:[-*]\s*)?待绑定\s*$/.test(c)))
     reject('等待项缺上游 issue 编号');
   return {base:parseHeader(sections,repo).base_ref ?? 'main', upstream};
 }
