@@ -893,12 +893,21 @@ test('CindyCloud: output cut short before the end marker is an error, even when 
 });
 
 test('CindyCloud: a readable file is merged with a backup; a missing file is still created', async (t) => {
-  const { dev, ownerDir, file } = cindyCloudFixture(t);
+  const { dev, file } = cindyCloudFixture(t);
   const created = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
   assert.equal(created.error, undefined);
   assert.deepEqual(created.results.map((r) => r.action), ['created']);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), ['praise-handtest']);
 
+  writeFileSync(file, '{"routes":[]}');
+  const deleted = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
+  assert.deepEqual(deleted.results[0].drift, ['praise-handtest']);
+  assert.equal(deleted.results[0].action, 'unchanged');
+  assert.equal(readFileSync(file, 'utf8'), '{"routes":[]}');
+});
+
+test('CindyCloud: existing untracked file is backed up on first sync', async t => {
+  const { dev, ownerDir, file } = cindyCloudFixture(t);
   writeFileSync(file, `${JSON.stringify({ routes: [LEAD_AGENT] }, null, 2)}\n`);
   const updated = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote(), nowMs: Date.parse('2026-12-02T10:00:00.000Z') });
   assert.deepEqual(updated.results.map((r) => r.action), ['updated']);
@@ -1214,7 +1223,7 @@ test('manual and ordinary sync ignore video definitions, shared sources and exce
   for (const video of [undefined, '{ broken', JSON.stringify(VIDEO), JSON.stringify({ ...VIDEO, routes: [] })]) {
     const repoRoot = fakeRepo(t, video);
     for (const device of ['m4-pro', 'm3max', 'm1-max']) {
-      const file = join(repoRoot, 'model-groups.json');
+      const file = join(repoRoot, device + '.json');
       writeFileSync(file, JSON.stringify(before));
       const result = applyModelGroups({ repoRoot, device, files: [file] });
       assert.equal(result.error, undefined);
@@ -1348,7 +1357,7 @@ test('#469 两台目标设备其余六条路由还原隐式强度后与集成基
   }
 });
 
-test('#516 Opus 5.5 is restricted to the direct Antigravity lead', () => {
+test('#516 the Antigravity Opus candidate remains restricted to the direct lead', () => {
   const opus = SPEC.routes.find(r => r.id === 'praise-decide').candidates[2];
   for (const { id } of SPEC.routes) {
     if (id === 'praise-decide') continue;
@@ -1382,4 +1391,76 @@ test('#521 禁止非法强度、隐式强度与 GPT 担任 BUILD 或 PR 主控',
   const spec = structuredClone(SPEC);
   delete spec.routes.find(r => r.id === 'praise-write-ui').candidates[0].effort;
   assert.throws(() => validateRoutesSpec(spec), /单独写明强度/);
+});
+
+test('owned fields advance independently, selection stays coherent and undo respects later edits', t => {
+  const file = writeModelGroups(t, [SRC_ROUTE, ...VIDEO_STORED_ON_M4()]);
+  const original = selectRoutesForDevice(SPEC, 'm3max').find(r => r.id === 'praise-review');
+  const first = applyToFile(file, [original], PREFIX);
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const current = read();
+  const live = current.routes.at(-1);
+  live.candidates.reverse();
+  live.custom = { weight: 3 };
+  writeFileSync(file, JSON.stringify(current));
+  const desired = { ...original, name: 'new', note: 'managed', strategy: 'rotate' };
+  const second = applyToFile(file, [desired], PREFIX);
+  assert.deepEqual(second.drift, [original.id]);
+  assert.deepEqual(read().routes.at(-1), { ...live, name: 'new', note: 'managed' });
+  assert.equal(applyToFile(file, [desired], PREFIX).action, 'unchanged');
+  const later = read();
+  later.routes.at(-1).note = 'mine';
+  later.hiddenAuto.push('auto:custom');
+  writeFileSync(file, JSON.stringify(later));
+  assert.throws(() => applyToFile(file, [], PREFIX, { rollback: first.receipt }), /最近一次/);
+  const undo = applyToFile(file, [], PREFIX, { rollback: second.receipt });
+  assert.equal(undo.action, 'updated');
+  later.routes.at(-1).name = original.name;
+  assert.deepEqual(read(), later);
+  assert.equal(applyToFile(file, [], PREFIX, { rollback: second.receipt }).action, 'unchanged');
+});
+
+test('broken sidecar and edits after preview fail closed, intact targets still update', t => {
+  const file = writeModelGroups(t, []);
+  const routes = selectRoutesForDevice(SPEC, 'sg-cindy');
+  applyToFile(file, routes, PREFIX);
+  const desired = [{ ...routes[0], name: 'next' }];
+  const preview = applyToFile(file, desired, PREFIX, { dryRun: true });
+  const bytes = readFileSync(file);
+  writeFileSync(file + '.workspace-routes', '{');
+  assert.throws(() => applyToFile(file, desired, PREFIX, { expected: preview.revision }), /快照/);
+  const other = writeModelGroups(t, []);
+  const result = applyModelGroups({ device: 'sg-cindy', files: [file, other] });
+  assert.deepEqual(result.results.map(r => r.action), ['error', 'updated']);
+  assert.deepEqual(readFileSync(file), bytes);
+});
+
+test('native primary can be installed, old definition cannot replace it or recreate a deletion', t => {
+  const spec = structuredClone(SPEC);
+  for (const route of spec.routes.filter(r => ['praise-build', 'praise-decide'].includes(r.id))) {
+    Object.assign(route.candidates[0], { model: 'claude-opus-5-5', effort: 'high' });
+  }
+  const file = writeModelGroups(t, []);
+  const run = source => applyModelGroups({ device: 'm3max', spec: source, files: [file] }).results[0];
+  assert.equal(run(spec).action, 'updated');
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(after.routes.slice(0, 2).map(r => r.candidates[0].model), ['claude-opus-5-5', 'claude-opus-5-5']);
+  assert.equal(run(SPEC).action, 'unchanged');
+  after.routes.shift();
+  writeFileSync(file, JSON.stringify(after));
+  assert.equal(run(SPEC).action, 'unchanged');
+  assert.equal(run(spec).action, 'unchanged');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), after);
+});
+
+test('rollback leaves removed files and empty configurations alone', t => {
+  const file = writeModelGroups(t, []);
+  const { receipt } = applyToFile(file, selectRoutesForDevice(SPEC, 'sg-cindy'), PREFIX);
+  writeFileSync(file, '{}');
+  const undo = () => applyToFile(file, [], PREFIX, { rollback: receipt });
+  assert.equal(undo().action, 'unchanged');
+  assert.equal(readFileSync(file, 'utf8'), '{}');
+  rmSync(file);
+  assert.equal(undo().action, 'unchanged');
+  assert.equal(existsSync(file), false);
 });
