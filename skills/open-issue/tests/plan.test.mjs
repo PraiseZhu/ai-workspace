@@ -314,3 +314,30 @@ test('测试通配包含约定的夹具写入范围，只读夹具不算写入',
   p.tasks[2].files={'src/__tests__/helper.ts':'改夹具'};
   assert.throws(()=>render(p),/范围重叠.*helper.ts/);
 });
+
+test('明确后缀的代码通配参与分类，测试、夹具和文档不改变逻辑分类',()=>{
+  const t={...plan.tasks[0],kind:'逻辑'};
+  const p={...plan,tasks:[t]};
+  for (const pattern of ['tests/**/*.test.mjs','src/**/*.test.ts','docs/**/*.md','src/lib/*.mjs']) {
+    t.files={'src/a.js':'计算',[pattern]:'配套修改'};
+    assert.match(render(p).body,/执行类型 逻辑/);
+  }
+  t.files={'src/view.tsx':'界面','src/server/*.js':'服务'};
+  t.kind='界面';
+  assert.throws(()=>render(p),/混合/);
+  delete t.kind;
+  assert.match(render(p).body,/执行类型 混合/);
+  t.files={'src/**':'多类文件','src/a.js':'计算'};
+  assert.match(render(p).body,/执行类型 混合/);
+});
+
+test('沿用派单的界面档位语法，验收层前的数字不是验证层',()=>{
+  const t={...plan.tasks[0],kind:'逻辑'};
+  const p={...plan,tasks:[t]};
+  for(const ui of ['档位：不涉及（纯逻辑）','**不涉及**：逻辑改动','none']) {
+    t.ui=ui;
+    assert.deepEqual(check(p).errors,[]);
+  }
+  t.sc=['验证：100 项都正确。验证：browser-fixture（测试点：展示）'];
+  assert.throws(()=>render(p),/判定为混合/);
+});

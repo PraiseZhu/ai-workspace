@@ -173,7 +173,8 @@ function rationale(t) {
 }
 
 function childBody(t,parent,group,deps,refs=new Map(),tasks=[]) {
-  const kind = taskKind(t,writes(t));
+  const ui = t.ui?.replace(/^(\s*(?:档位\s*[：:]\s*)?)\*\*(不涉及|样式|交互)\*\*/, '$1$2');
+  const kind = taskKind({...t,ui},writes(t));
   const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
   return header+' · 执行类型 '+kind+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
       + (parent ? '' : '\n\n优先级：'+t.priority)
@@ -181,7 +182,7 @@ function childBody(t,parent,group,deps,refs=new Map(),tasks=[]) {
       + section('只读参考',list(t.readOnly).map(p=>'- `'+p+'`').join('\n'))
       + section('不做',t.exclude)+section('依赖',deps)+section('四个时点',milestones(t,refs))
       + section('分工与交接',delivery(t,tasks,refs))
-      + section('界面与交互预期',t.ui || (kind === '界面' ? '待补充界面与交互预期' : '不涉及：无可见变化'))+section('界面稿',t.mockup || (kind === '界面' ? '待补充界面稿' : '不涉及'))
+      + section('界面与交互预期',ui || (kind === '界面' ? '待补充界面与交互预期' : '不涉及：无可见变化'))+section('界面稿',t.mockup || (kind === '界面' ? '待补充界面稿' : '不涉及'))
       + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
       + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
 }

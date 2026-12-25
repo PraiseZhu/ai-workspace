@@ -1,3 +1,5 @@
+import { parseUiTier } from '../../../approve-exec/scripts/lib/issue.mjs';
+import { DOC_GLOBS, TEST_GLOBS, matchGlob } from '../../../approve-exec/scripts/lib/pr-checks.mjs';
 import { validAuthorization } from '../../../approve-exec/scripts/charter.mjs';
 import { classifyExecKind, checkDeclaredKind } from '../../../approve-exec/scripts/lib/exec-kind.mjs';
 import { readRepoCard } from '../../../approve-exec/scripts/lib/repo-card.mjs';
@@ -75,13 +77,20 @@ export function validateInput(plan) {
 
 export function taskKind(t, files) {
   if (t.kind === '视频') return t.kind;
-  const scLayers = t.sc.map(s=>/验证[：:]\s*([\w-]+)/.exec(s)?.[1]);
-  // 没有目标仓文件清单时，不能因未展开的通配范围把任务降为逻辑。
-  const classified = classifyExecKind({ scopeGlobs:files, scLayers, repoFiles:[], uiGlobs:readRepoCard(t.repo)?.ui_globs });
-  const visual = t.ui?.trim() && !t.ui.trim().startsWith('不涉及');
-  if (classified.kind === '逻辑' && (visual || files.some(p=>/[*?[]|\/$/.test(p)))) classified.kind='混合';
+  const scLayers = t.sc.map(s=>/验证[：:]\s*([A-Za-z][A-Za-z0-9-]*)/.exec(s)?.[1]);
+  // 用声明路径本身匹配固定后缀和仓库卡，不要求新文件已经存在。
+  const classified = classifyExecKind({ scopeGlobs:files, scLayers, repoFiles:files, uiGlobs:readRepoCard(t.repo)?.ui_globs });
+  const unknown = files.filter(p=>/[*?[]|\/$/.test(p)
+    && ![...TEST_GLOBS,...DOC_GLOBS].some(g=>matchGlob(p,g))
+    && !classified.logic_files.includes(p) && !classified.ui_files.includes(p));
+  const visual = t.ui?.trim() && parseUiTier(t.ui) !== 'none';
+  if (unknown.length || (visual && classified.kind === '逻辑')) {
+    classified.kind='混合';
+    classified.reasons.push(unknown.length ? '无法确定通配范围类型：'+unknown.join('、') : '界面预期涉及可见变化');
+  }
   if (t.kind === undefined) return classified.kind;
   const {kind} = checkDeclaredKind(t.kind,classified);
-  if (kind === '界面' && classified.logic_files.length) throw Error('执行类型含逻辑代码，请按实际改动填写逻辑或混合');
+  if (kind === '界面' && (classified.logic_files.length || unknown.length))
+    throw Error('执行类型含逻辑代码或未确定的范围，请按实际改动填写逻辑或混合');
   return kind;
 }
