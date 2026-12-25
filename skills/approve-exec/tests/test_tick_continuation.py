@@ -1534,6 +1534,25 @@ class TickTest(unittest.TestCase):
 
 
 class HealthTest(unittest.TestCase):
+    def test_uncertain_dispatch_counts_rounds_until_same_batch_recovery(self):
+        from unittest.mock import Mock
+        client = Mock()
+        job = dict(address="s", device="here", role="lead", ref="a", expected=True)
+        path = self.dir / "session-health.json"
+        for n, receipt in enumerate(({}, {"code": "DELIVERY_UNKNOWN"}, {}), 1):
+            client.call.return_value = receipt
+            self.assertEqual(tick.watch_sessions(client, [job], self.dir, 300*n, "here"), 0)
+            state = json.loads(path.read_text())["s"]
+            self.assertEqual(state["probe_fault"]["count"], n)
+            self.assertEqual(state["probe_fault"]["code"], receipt.get("code", "BAD_RECEIPT"))
+            self.assertEqual("alert" in state, n == 3)
+        digest = {"s": dict(ok=True, session_id="s", phase="running", queued_count=0)}
+        self.assertEqual(tick.health_reply(self.dir, state["batch"], digest, 901), [])
+        recovered = json.loads(path.read_text())["s"]
+        self.assertNotIn("alert", recovered)
+        self.assertNotIn("probe_fault", recovered)
+        self.assertEqual(recovered["misses"], 0)
+
     setUp = TickTest.setUp
     def test_consecutive(self):
         class Host(FakeClient):

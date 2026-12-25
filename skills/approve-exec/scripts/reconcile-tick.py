@@ -415,7 +415,7 @@ def probe_failure(directory, item, now, kind, code):
         item["missing_confirmed_at"] = now
         item["misses"] = item.get("misses", 0) + 1
     append_log(directory / "due-log.jsonl", {"at": now, "outcome": kind, "error": code, "count": count})
-    if count == (3 if kind in ("已派未回", "目标缺失") else 1):
+    if count == (3 if kind in ("结果不明", "已派未回", "目标缺失") else 1):
         if item.get("alert") == LEGACY_MISSING_ALERT:
             item.pop("alert")
             item.pop("alertKey", None)
@@ -449,9 +449,14 @@ def probe_success(directory, item, now):
                                                 "previous": fault["kind"] if fault else "历史未查到"})
     item["misses"] = 0
     item.pop("missing_confirmed_at", None)
-    # 仅撤销已被本次可靠回执证伪的旧失联告警，其他处置告警继续按原键重试。
+    clear_probe_alerts(item)
+
+
+def clear_probe_alerts(item):
+    # 合并告警中保留处置失败部分，内容改变后由下一轮分配新投递键。
     parts = item.get("alert", "").split("；")
-    retained = [part for part in parts if part not in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT)]
+    retained = [part for part in parts if part not in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT)
+                and not part.startswith("巡检故障：")]
     if not retained:
         item.pop("alert", None)
         item.pop("alertKey", None)
@@ -593,19 +598,26 @@ def health_reply(directory, batch, answers, now):
                 append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
                            "action": action, "ok": answer.get("ok") is True})
                 continue
-            if not 0 <= now - item["at"] < 300 or not item.pop("awaiting", False):
+            if not 0 <= now - item["at"] < 300:
+                continue
+            uncertain = item.pop("awaiting_uncertain", False)
+            if not uncertain and not item.pop("awaiting", False):
                 continue
             identified = isinstance(answer, dict) and answer.get("session_id") == sid
             code = probe_code(answer)
             quiet = job.get("expected") is False and not job.get("queue_only")
             deleted = identified and (answer.get("deleted") is True or answer.get("phase") == "deleted")
+            # 派发结果不明已经计过一次。本批只接受可靠摘要恢复，不累计失败或发起处置。
+            failed = (not identified or answer.get("ok") is not True or answer.get("code")
+                      or answer.get("errorCode") or code in DENIED or code in MISSING)
+            if uncertain and (failed or deleted or answer.get("archived") or answer.get("phase") == "archived"):
+                continue
             if deleted and code in ARCHIVE_CODES:
                 code = "DELETED"
             if identified and quiet and code in ARCHIVE_CODES:
                 probe_success(directory, item, now)
                 continue
-            if (not identified or answer.get("ok") is not True or answer.get("code") or answer.get("errorCode")
-                    or code in DENIED or code in MISSING):
+            if failed:
                 kind = "权限拒绝" if code in DENIED else "目标缺失" if identified and code in MISSING else "结果不明"
                 probe_failure(directory, item, now, kind, code)
                 continue
@@ -617,12 +629,17 @@ def health_reply(directory, batch, answers, now):
                 continue
             if job.get("queue_watch"):
                 if not reliable_queue(answer, now):
-                    probe_failure(directory, item, now, "结果不明", "INVALID_DIGEST")
+                    if not uncertain:
+                        probe_failure(directory, item, now, "结果不明", "INVALID_DIGEST")
                     continue
                 if not confirm_recovery(item, answer):
                     continue
-                probe_success(directory, item, now)
+                if uncertain:
+                    probe_success(directory, item, now)
+                    continue
                 queued = queue_action(item, answer, now)
+                if queued or job.get("queue_only"):
+                    probe_success(directory, item, now)
                 if queued == "report":
                     set_alert(item, "队首消息等待已满 30 分钟，请检查主控排队")
                     continue
@@ -644,15 +661,19 @@ def health_reply(directory, batch, answers, now):
                     cwd=ROOT / "scripts", input=json.dumps([answer, job, item]),
                     text=True, capture_output=True, check=True, timeout=10)
             except (OSError, subprocess.SubprocessError):
-                probe_failure(directory, item, now, "结果不明", "CHECK_FAILED")
+                if not uncertain:
+                    probe_failure(directory, item, now, "结果不明", "CHECK_FAILED")
                 continue
             action, _, reason = result.stdout.strip().partition(" ")
             if action not in {"rest", "busy", "hold", "resume", "switch", "replace", "report"}:
-                probe_failure(directory, item, now, "结果不明", "INVALID_DIGEST")
+                if not uncertain:
+                    probe_failure(directory, item, now, "结果不明", "INVALID_DIGEST")
                 continue
             if not confirm_recovery(item, answer):
                 continue
             probe_success(directory, item, now)
+            if uncertain:
+                continue
             phase = answer.get("phase")
             item["idle"] = phase in IDLE_PHASES
             item["failure"] = phase == "errored"
@@ -751,18 +772,9 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
             if sid in local:
                 continue
             # 本轮不再监控的目标不接收迟到查询，也不再转发陈旧的失联提醒。
-            for field in ("awaiting", "creating", "probe_confirmed"):
+            for field in ("awaiting", "awaiting_uncertain", "creating", "probe_confirmed"):
                 item.pop(field, None)
-            if item.get("alert"):
-                # 巡检与操作失败可能合并在同一条告警中，只移除已经失效的巡检部分。
-                parts = item["alert"].split("；")
-                retained = [part for part in parts if part not in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT)
-                            and not part.startswith("巡检故障：")]
-                if not retained:
-                    item.pop("alert", None)
-                    item.pop("alertKey", None)
-                elif len(retained) != len(parts):
-                    set_alert(item, "；".join(retained))
+            clear_probe_alerts(item)
             if not item.get("alert") and now - item.get("at", 0) >= 86400:
                 del states[sid]
         for sid, job in local.items():
@@ -774,6 +786,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                 continue
             if item.get("awaiting") and now - item["at"] < 240:
                 continue
+            item.pop("awaiting_uncertain", None)
             if item.pop("creating", False):
                 probe_failure(directory, item, now, "结果不明", "INTERRUPTED")
             if item.pop("awaiting", False):
@@ -800,6 +813,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
                     item["unexpectedSkipAlerted"] = False
                 if item.get("resumeClosed"):
                     continue
+                item.pop("probe_confirmed", None)
                 item.update(job=job, at=now, batch=batch, creating=True)
                 targets.append(sid)
         for sid, item in states.items():
@@ -893,6 +907,8 @@ replace 先核实原派工、工作目录、路由、PR 分支和未提交改动
             else:
                 kind = "权限拒绝" if code in DENIED else "巡检未发出" if rejected else "结果不明"
                 probe_failure(directory, item, now, kind, code)
+                if kind == "结果不明":
+                    item["awaiting_uncertain"] = True
     health_step(directory, settle)
     return len(targets) if delivered else 0
 
