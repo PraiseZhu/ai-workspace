@@ -40,6 +40,9 @@ test('SC1 暂缓、过期和采纳均留痕', () => {
   assert.deepEqual(result.decisions.map(d => d.status), ['unanswered','expired','accepted'])
   assert.deepEqual(result.decisions[0].history.map(h => h.action), ['propose','deferred','request'])
   assert.equal(result.reports[0].at, sun + 7 * day)
+  const late = agenda([{ ...propose(1), expires: 5 }, decision('accepted', 8)], [9])
+  assert.equal(late.decisions[0].status, 'expired')
+  assert.deepEqual(late.decisions[0].history.at(-1), { at: 5, action: 'expired' })
 })
 
 test('SC2 当地首周取代周报，重复时刻只出一次，积压优先', () => {

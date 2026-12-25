@@ -8,6 +8,13 @@ import { evaluationOutcome } from './evaluate.mjs'
 const day = 86400000
 const validTime = t => Number.isSafeInteger(t) && t >= 0
 
+function expire(d, at) {
+  if (at >= d.expires && !['accepted', 'rejected', 'superseded', 'expired'].includes(d.status)) {
+    d.status = 'expired'
+    d.history.push({ at: d.expires, action: 'expired' })
+  }
+}
+
 // Replay the full clock history, including ticks with no observations.
 export function agenda(events, ticks, policy = {}) {
   const { timeZone = 'UTC', weekday = 'Sun', hour = 9, limit = 3, windowDays = 7,
@@ -30,7 +37,10 @@ export function agenda(events, ticks, policy = {}) {
       if (!queue.has(id)) queue.set(id, { id, owner: e.owner ?? 'executor', status: 'open',
         history: [], facts: [], created: at, reminders: 0 })
       const d = queue.get(id)
-      if (d.status === 'superseded' || (['expired','accepted'].includes(d.status) && action !== 'superseded') || (d.status === 'rejected' && !['fact', 'superseded'].includes(action))) continue
+      expire(d, at)
+      if (d.status === 'superseded') continue
+      if (['expired', 'accepted'].includes(d.status) && action !== 'superseded') continue
+      if (d.status === 'rejected' && !['fact', 'superseded'].includes(action)) continue
       if (action === 'fact') {
         if (!Number.isSafeInteger(e.fact) || e.fact < 1) throw Error('invalid fact')
         if (d.facts.some(f => f.fact === e.fact)) continue
@@ -44,8 +54,7 @@ export function agenda(events, ticks, policy = {}) {
         if (e.major === true) {
           risks.push({ id, at, fact: e.fact })
           d.reason = 'risk'
-        }
-        else if (d.corrected != null && at > d.corrected) d.reason = 'recurrence'
+        } else if (d.corrected != null && at > d.corrected) d.reason = 'recurrence'
         else if (d.count >= early) d.reason = 'repeat'
       } else if (action === 'correct') d.corrected = at
       else if (action === 'propose') {
@@ -60,7 +69,8 @@ export function agenda(events, ticks, policy = {}) {
         d.until = e.until
         delete d.reason
       } else throw Error('invalid action')
-      d.history.push({ at, action })
+      d.history.push(action === 'deferred' ? { at, action, until: e.until } : { at, action })
+      expire(d, at)
       continue
     }
     const local = Object.fromEntries(clock.formatToParts(at).map(p => [p.type, p.value]))
@@ -71,12 +81,8 @@ export function agenda(events, ticks, policy = {}) {
     for (const d of [...queue.values()].sort((a, b) => Number(a.requested != null) - Number(b.requested != null))) {
       if (d.status === 'deferred' && at >= d.until) d.status = 'open'
       if (!['open','unanswered','deferred'].includes(d.status)) continue
-      if (at >= d.expires) {
-        d.status = 'expired'
-        d.history.push({ at, action: 'expired' })
-        continue
-      }
-      if (d.status === 'deferred') continue
+      expire(d, at)
+      if (d.status === 'expired' || d.status === 'deferred') continue
       const reminder = d.requested != null
       if (reminder && (d.reminders || (!d.reason && at - d.requested < remindDays * day))) continue
       if (!d.reason && !(scheduled && d.proposed && items.length < limit)) continue
