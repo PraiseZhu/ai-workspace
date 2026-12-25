@@ -1,7 +1,6 @@
 """两条巡检线共用相同的时钟、宿主回执与落盘判据。"""
 import importlib.util
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
