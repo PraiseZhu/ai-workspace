@@ -164,3 +164,20 @@ test('continuity-cut 拒绝空时间线、重复对白、时间断裂与畸形�
     assert.ok(result.blocked.length);
   }
 });
+
+test('continuity-cut 删掉对白或镜内切点不能复用旧镜头的观察', () => {
+  const input = edit();
+  input.cuts.push({ frame: 122 });
+  const reviews = observed(input);
+  const previous = checkContinuity({ ...input, reviews });
+  assert.equal(previous.ok, true);
+  for (const [change, ids] of [
+    [{ cuts: input.cuts.slice(0, 2) }, ['C']],
+    [{ track: { ...input.track, lines: input.track.lines.slice(1) } }, ['A', 'B']],
+  ]) {
+    const result = checkContinuity({ ...input, reviews, previous, ...change });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.checks.filter(c => c.kind === 'shot' && c.status === 'pending').map(c => c.id), ids);
+    assert.ok(result.affected.length);
+  }
+});
