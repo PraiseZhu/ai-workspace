@@ -304,3 +304,13 @@ test('总单清单和交接按实际上下游编号生成，映射不可虚构',
     assert.throws(()=>render(p),/covers|delivery/);
   }
 });
+
+test('测试通配包含约定的夹具写入范围，只读夹具不算写入',()=>{
+  const p=structuredClone(plan);
+  p.tasks[0].files={'src/**/*.test.ts':'补回归'};
+  p.tasks[2].readOnly=['src/__tests__/helper.ts'];
+  assert.deepEqual(check(p).errors,[]);
+  delete p.tasks[2].readOnly;
+  p.tasks[2].files={'src/__tests__/helper.ts':'改夹具'};
+  assert.throws(()=>render(p),/范围重叠.*helper.ts/);
+});

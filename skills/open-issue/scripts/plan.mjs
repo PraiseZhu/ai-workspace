@@ -7,14 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { checkSplit, splitRow } from '../../approve-exec/scripts/lib/split-check.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { assertRealEnv, expandBraces, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
+import { assertRealEnv, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
 const valid = value => typeof value === 'string' && !!value.trim();
 const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
 const list = value => Array.isArray(value) ? value : [];
 const held = issue => list(issue?.labels).some(label => String(label?.name ?? label).toLowerCase() === 'hold');
 const scope = row => Object.entries(row.files ?? {}).map(([path,why]) => '- `'+path+'`：'+why).join('\n');
-const writes = row => Object.keys(row.files).flatMap(expandBraces).map(p=>p.trim().replace(/^\.\//,''));
+// 与派单共用范围展开规则，包含测试通配符授予的夹具写入权限。
+const writes = row => toScope(scope(row),row.id);
 const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).join('\n');
 const edges = (row, hardOnly=false) => [...list(row.wait).map(w=>w?.from), ...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
 
@@ -82,7 +83,7 @@ export function check(plan) {
       if (![use?.name,use?.input,use?.output].every(valid)) fail('请补接口 name、input 和 output');
     for (const up of edges(row)) if (!tasks.some(t=>t.id===up)) fail('请修正上游编号 '+up);
     let files = [];
-    try { toScope(scope(row),id); files = writes(row); } catch(e) { fail(e.message); }
+    try { files = writes(row); } catch(e) { fail(e.message); }
     if (!Object.values(row.files ?? {}).every(valid)) fail('请写明文件改动');
     rows.push({ ref:String(id), repo:String(row.repo), base:row.base, files,
       allowed:/^[\w.-]+\/[\w.-]+$/.test(row.repo) ? readRepoCard(row.repo)?.always_allowed ?? [] : [],
