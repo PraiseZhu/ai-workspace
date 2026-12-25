@@ -1,3 +1,4 @@
+import { assertReceiptHelp, bindings, installBindings, source } from './lead-fixture.mjs';
 // batch.mjs：批准执行 2026-11-07 改版——按依赖一次列出能并行开工的子 issue、派发防重、开工消息。
 import { AGY_RULE_HINT } from '../scripts/lib/build-dispatch-footer.mjs';
 import { test, after } from 'node:test';
@@ -7,11 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim, markSc, mergeDependencyBlockers, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
+import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim as realClaim, markSc, mergeDependencyBlockers, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
 import { assertRealEnv, evaluateUiConfirm, findUiConfirmComment, isRealEnvRequired, parseRealEnv, parseUiMockup, parseUiTier, REAL_ENV_CUTOFF } from '../scripts/lib/issue.mjs';
 import { leadSessionTitle, sessionTitle } from '../scripts/lib/session-title.mjs';
 import { REPO, LOGIN, childBody, commentsKey, ghFrom, openPullsKey, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
 
+installBindings();
 const CLI = fileURLToPath(new URL('../scripts/batch.mjs', import.meta.url));
 const M3_MAX = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const M4_PRO = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -22,11 +24,19 @@ const HEALTHY_HEADROOM = {
   m3max: { ok: true, freeMemPercent: 50, load1m: 4 },
   m4pro: { ok: true, freeMemPercent: 60 },
 };
-const googleLead = session_id => JSON.stringify({ ok: true, session_id, current_route: {
-  harness: 'acp', model: 'claude-opus-5-5', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
-} });
-const leadReceipt = (session_id, harness = 'cc', model = 'claude-opus-5-6') =>
-  JSON.stringify({ ok: true, session_id, current_route: { harness, model } });
+const google = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+const subscription = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url)))
+  .routes.find(route => route.id === 'praise-write-logic').candidates[0].providerId;
+const leadReceipt = (session_id, harness = 'cc', model = 'claude-opus-5-5', extra = {}) =>
+  JSON.stringify({ ok: true, session_id, current_route: {
+    ...source(harness), harness, model, provider_id: harness === 'cc' ? 'anthropic' : google,
+    effort: model === 'gemini-4-neon' ? 'xhigh' : 'high', ...extra,
+  } });
+const googleLead = id => leadReceipt(id, 'acp', 'claude-opus-5-5');
+const authorReceipt = id => leadReceipt(id.split('::').at(-1), 'codex', 'gpt-6.3-astra', { provider_id: subscription });
+const claim = args => realClaim({ lead: 'lead-1', leadDigest: leadReceipt('lead-1'), authorDigest: authorReceipt(args.session), ...args });
+const claimArgs = (id, author = authorReceipt(id)) => ['--lead', 'L', '--lead-digest', leadReceipt('L'), '--author-digest', author];
+const failure = JSON.stringify({ item: REPO + '#11', model_group: 'praise-write-logic', ok: false, created: false, code: 'PROVIDER_ROUTE_UNAVAILABLE' });
 const brief = (args) => realBrief({ leadDigest: leadReceipt(args.lead), repoFiles: [], machineHeadroom: HEALTHY_HEADROOM, ...args });
 const scratch = fileURLToPath(new URL('../_tmp/', import.meta.url));
 mkdirSync(scratch, { recursive: true });
@@ -321,7 +331,7 @@ test('brief：界面、前端、混合及未声明用界面智能路由', () => 
 
 test('#99 SC3 brief：--kind 优先于 issue 上写的类型；不认识的类型拒绝，报错写明允许值和实际值', () => {
   assert.equal(routeOf(briefOf(fixtureWithKind('混合'), { kind: '后端' })), 'praise-write-logic');
-  assert.equal(routeOf(briefOf(fixtureWithKind('后端'), { kind: '前端' })), 'praise-write-ui');
+  assert.throws(() => briefOf(fixtureWithKind('后端'), { kind: '前端' }), /绕过失败改派/);
   assert.throws(() => briefOf(fixtureWithKind('全栈')), /#11 首行的执行类型 只能是 界面 \/ 逻辑 \/ 混合.*当前：全栈/);
   assert.throws(() => briefOf(parentFixture(), { kind: '全栈' }), /--kind 只能是 界面 \/ 逻辑 \/ 混合.*当前：全栈/);
   // --kind 合法也要拒绝首行写错的类型（#100 单审 P2-2）
@@ -674,7 +684,7 @@ test('回归：brief 分类错误带子 issue 引用', () => {
 
 test('#112 claim route 写入事件，status 仍识别旧派发', () => {
   const fixture = parentFixture(); const gh = ghFrom(fixture);
-  const route = { agent: 'codex', model: 'gpt-6.1-sol', kind: '逻辑', route_index: 1 };
+  const route = { agent: 'codex', model: 'gpt-6.3-astra', kind: '混合', route_index: 1 };
   claim({ gh, itemRef: ref(11), session: 'routed', title: '路线测试丨1115', route, now: NOW });
   const body = fixture[commentsKey(11)].at(-1).body;
   const payload = JSON.parse(/<!-- approve-exec:event v1 (.*) -->/.exec(body)[1]);
@@ -686,8 +696,8 @@ test('#112 claim route 写入事件，status 仍识别旧派发', () => {
 
 test('#112 claim CLI --route-json 持久化成功路线，不合法 JSON 拒绝', () => {
   const { ghPath } = writeFixture(parentFixture());
-  const route = { agent: 'codex', model: 'gpt-6.1-sol', kind: '逻辑', route_index: 1 };
-  const args = [CLI, 'claim', '--item', ref(11), '--session', 'cli-route', '--title', '路线丨1115', '--gh-fixture', ghPath];
+  const route = { agent: 'codex', model: 'gpt-6.3-astra', kind: '混合', route_index: 1 };
+  const args = [CLI, 'claim', '--item', ref(11), '--session', 'cli-route', ...claimArgs('cli-route'), '--title', '路线丨1115', '--gh-fixture', ghPath];
   const bad = spawnSync(process.execPath, [...args, '--route-json', '{'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
   const ok = spawnSync(process.execPath, [...args, '--route-json', JSON.stringify(route)], { encoding: 'utf8' });
@@ -701,8 +711,8 @@ test('#112 claim CLI --route-json 持久化成功路线，不合法 JSON 拒绝'
 
 test('claim CLI 记录 ACP 回执的实际模型并拒绝未知引擎', () => {
   const { ghPath } = writeFixture(parentFixture());
-  const route = { agent: 'acp', model: 'antigravity-fixture-model', kind: '逻辑', route_index: 0 };
-  const args = [CLI, 'claim', '--item', ref(11), '--session', 'acp-route', '--title', 'ACP 路线丨1115', '--gh-fixture', ghPath];
+  const route = { agent: 'acp', model: 'gemini-4-neon', kind: '混合', route_index: 0 };
+  const args = [CLI, 'claim', '--item', ref(11), '--session', 'acp-route', ...claimArgs('acp-route', leadReceipt('acp-route', 'acp', 'gemini-4-neon', { effort: 'high' })), '--title', 'ACP 路线丨1115', '--gh-fixture', ghPath];
   const unknown = spawnSync(process.execPath, [...args, '--route-json', JSON.stringify({ ...route, agent: 'unknown' })], { encoding: 'utf8' });
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /dispatch route/);
@@ -936,7 +946,7 @@ test('#124 SC2 执行会话标题格式保持 #<PR号>-<人话任务名>丨<MMDD
 
 test('#126 SC2 session-request 为非 brief 场景生成带 project_path 的请求，缺绝对路径或非法参数退出 2', () => {
   const out = sessionRequest({
-    title: '#61-同步主干解冲突丨1208',
+    title: '#61-同步主干解冲突丨1208', lead: 'L', leadDigest: leadReceipt('L'),
     message: '同步 origin/main 并解决冲突后推送。',
     repoDir: '/repos/praise-merge',
     project: '/repos/praise-merge',
@@ -961,7 +971,7 @@ test('#126 SC2 session-request 为非 brief 场景生成带 project_path 的请�
 
   // --no-worktree 场景（不带 base_ref）；--no-worktree 与 --base-ref 互斥
   const noWt = sessionRequest({
-    title: '临时只读排查丨1208',
+    title: '临时只读排查丨1208', lead: 'L', leadDigest: leadReceipt('L'),
     message: '检查配置。',
     repoDir: '/repos/app',
     project: '/repos/app',
@@ -989,7 +999,7 @@ test('#126 SC2 session-request 为非 brief 场景生成带 project_path 的请�
   const msgPath = join(scratch, 'session-msg.txt');
   writeFileSync(msgPath, '第一行\n第二行');
   const cliOk = spawnSync(process.execPath, [
-    CLI, 'session-request',
+    CLI, 'session-request', '--lead', 'L', '--lead-digest', leadReceipt('L'),
     '--title', '#61-同步主干解冲突丨1208',
     '--message-file', msgPath,
     '--repo-dir', '/repos/praise-merge',
@@ -1017,7 +1027,7 @@ test('#126 SC2 session-request 为非 brief 场景生成带 project_path 的请�
 
 test('#126 SC2 claim 核对回执 project_path 与请求一致，缺失/null/不符拒绝并不写派发评论', () => {
   const { ghPath } = writeFixture(parentFixture());
-  const baseArgs = [CLI, 'claim', '--item', ref(11), '--session', 'proj-sess', '--title', '项目校验丨1208', '--gh-fixture', ghPath];
+  const baseArgs = [CLI, 'claim', '--item', ref(11), '--session', 'proj-sess', ...claimArgs('proj-sess'), '--title', '项目校验丨1208', '--gh-fixture', ghPath];
 
   // 回执 project_path 为 null、空串、省略或不同项目 → 均退出 2，提示先归档再重派，且不写评论
   for (const extra of [
@@ -1910,7 +1920,7 @@ test('#327 SC1/SC4：claim 接受带设备前缀的地址；公开仓与私有�
   const uuid2 = '66666666-7777-4888-9999-aaaaaaaaaaaa';
   const fullAddr1 = `${devM3}::${uuid1}`;
   const fullAddr2 = `${devM4}::${uuid2}`;
-  writeFileSync(localValuesPath, JSON.stringify({ device_ids: { m3max: devM3, 'm4-pro': devM4 } }));
+  writeFileSync(localValuesPath, JSON.stringify({ device_ids: { ...bindings, m3max: devM3, 'm4-pro': devM4 } }));
 
   const prevStore = process.env.APPROVE_EXEC_SESSION_REF_STORE;
   const prevDb = process.env.APPROVE_EXEC_CINDY_DB;
@@ -2142,33 +2152,19 @@ test('Neon 主控仅派 GPT，失败时要求换主控', () => {
   const leadDigest = leadReceipt('L', 'acp', 'gemini-4-neon');
   const out = briefOf(parentFixture(), { leadDigest });
   assert.equal(out.request.model_group, 'praise-write-logic');
-  assert.throws(() => briefOf(parentFixture(), { leadDigest, logicFailed: true }), /换 Opus 5.6/);
+  assert.throws(() => briefOf(parentFixture(), { leadDigest, logicFailed: true }), /仅原生/);
   assert.throws(() => briefOf(parentFixture(), { leadDigest: undefined }), /get_task_digest/);
 });
 
-test('#516 按主控派单说明裁剪回执后，谷歌 Opus 5.5 仍能只派 GPT', () => {
-  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
-  const step = skill.split('\n').find(line => line.includes('`LEAD_DIGEST`'));
-  const fields = step.match(/`current_route`（仅 ([^）]+)）/)[1].split('、').map(name => name.replaceAll('`', ''));
-  const digest = JSON.parse(googleLead('L'));
-  const route = digest.current_route;
-  digest.current_route = Object.fromEntries(fields.map(key => [key, route[key]]));
-  const out = briefOf(parentFixture(), { leadDigest: JSON.stringify(digest) });
-  assert.equal(out.request.model_group, 'praise-write-logic');
-  assert.match(step, /Neon.*谷歌订阅 Opus 5\.5.*只派 `praise-write-logic`/);
-  assert.match(step, /brief --item .*\[--logic-failed yes\]/);
-});
-
-test('谷歌订阅 Opus 5.5 主控只派 GPT，其他来源及未知型号拒绝', () => {
-  const leadDigest = googleLead('L');
-  assert.equal(briefOf(parentFixture(), { logicFailed: true }).request.model_group, 'praise-write-ui');
-  assert.throws(() => briefOf(parentFixture(), { logicFailed: true,
-    leadDigest: leadReceipt('L', 'codex', 'gpt-6.3-astra') }), /核实主控/);
-  assert.equal(briefOf(parentFixture(), { leadDigest }).request.model_group, 'praise-write-logic');
-  assert.throws(() => briefOf(parentFixture(), { leadDigest, logicFailed: true }), /换 Opus 5.6/);
-  for (const invalid of [leadReceipt('L', 'acp', 'claude-opus-5-5'), leadReceipt('L', 'cc', 'claude-opus-5-5'), leadReceipt('L', 'acp', 'other')]) {
-    assert.throws(() => briefOf(parentFixture(), { leadDigest: invalid }), /核实主控/);
-  }
+test('主控必须有绑定当前会话的完整来源和强度，不能沿用旧回执或计划路由', () => {
+  for (const leadDigest of [
+    leadReceipt('L', 'cc', 'claude-opus-5-6'), leadReceipt('L', 'codex', 'gpt-6.3-astra'),
+    leadReceipt('L', 'acp', 'other'), leadReceipt('other'), '{"ok":true}',
+    ...[{ provider_device_id: undefined }, source('acp'), { provider_id: 'xd' }, { effort: undefined }, { effort: 'medium' }, { source_kind: 'managed' },
+      { model_group: { id: 'praise-build' } }].map(extra => leadReceipt('L', 'cc', 'claude-opus-5-5', extra)),
+    leadReceipt('L', 'acp', 'gemini-4-neon', { provider_id: 'xd' }),
+    leadReceipt('L', 'acp', 'claude-opus-5-5', { provider_id: 'anthropic' }),
+  ]) assert.throws(() => briefOf(parentFixture(), { leadDigest }), /主控/);
 });
 
 test('视频四段可并行，等待确认保留会话并释放名额，普通单不可改派视频', () => {
@@ -2192,7 +2188,7 @@ test('视频四段可并行，等待确认保留会话并释放名额，普通�
   assert.throws(() => briefOf(f), /不可混派/);
   rootIssue.body = original;
   assert.equal(status().dispatchable.length, 4);
-  for (const c of children) assert.equal(routeOf(briefOf(f, {itemRef:ref(c.number)})), 'video-make');
+  for (const c of children) assert.equal(routeOf(briefOf(f, {itemRef:ref(c.number), leadDigest: leadReceipt('L', 'cc', 'claude-opus-5-6')})), 'video-make');
   for (const {number} of children) f[commentsKey(number)] = [{id:1, user:{login:LOGIN},
     body:`批准执行派发：2026-11-07 ${ref(number)} → 会话 s${number}（t丨1107）`}];
   assert.equal(status().dispatch_budget, 0);
@@ -2201,7 +2197,7 @@ test('视频四段可并行，等待确认保留会话并释放名额，普通�
   f[commentsKey(11)].push({id:3,user:{login:LOGIN},body:'视频等待确认'});
   assert.equal(status().dispatch_budget, 1);
   assert.equal(status().items[0].session,'s11');
-  assert.throws(() => briefOf(f), /尚未派出/);
+  assert.throws(() => briefOf(f, { leadDigest: leadReceipt('L', 'cc', 'claude-opus-5-6') }), /尚未派出/);
   assert.throws(() => briefOf(parentFixture(), {kind:'视频'}), /跨视频/);
   assert.throws(() => briefOf(f, {kind:'混合'}), /跨视频/);
 });
@@ -2240,20 +2236,47 @@ test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模
   assert.throws(() => brief({ ...args, leadDigest: googleLead('lead') }), /视频制作/);
   const item = stateOf(batchStatus({ gh, issueRef: ref(10) }), 11);
   assert.equal(item.state, 'needs_owner', item.reason);
-  assert.equal(brief(args).request.model_group, 'video-make');
+  assert.equal(brief({ ...args, leadDigest: leadReceipt('lead', 'cc', 'claude-opus-5-6') }).request.model_group, 'video-make');
   const route = { agent: 'codex', model: 'gpt-test', kind: '视频', route_index: 0 };
   claim({ gh, itemRef: ref(11), session: 'film', title: '制作丨1107', route, now: NOW });
   assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).state, 'in_progress');
 });
 
-test('#521 界面和逻辑按主控真实来源分派，只有 Opus 5.6 能改派 Neon', () => {
-  for (const kind of ['界面', '逻辑']) {
-    for (const leadDigest of [googleLead('L'), leadReceipt('L', 'acp', 'gemini-4-neon')]) {
-      assert.equal(routeOf(briefOf(fixtureWithKind(kind), { leadDigest })), 'praise-write-logic');
-      assert.throws(() => briefOf(fixtureWithKind(kind), { leadDigest, logicFailed: true }), /禁止回退 Neon/);
+test('三类任务从开工到实际登记，备用主控避开同框架作者', () => {
+  for (const kind of ['界面', '逻辑', '混合']) {
+    for (const leadDigest of [leadReceipt('L'), googleLead('L'), leadReceipt('L', 'acp', 'gemini-4-neon')]) {
+      const fixture = fixtureWithKind(kind);
+      const out = briefOf(fixture, { leadDigest });
+      const native = leadDigest === leadReceipt('L');
+      const useUI = native && kind !== '逻辑';
+      assert.equal(routeOf(out), useUI ? 'praise-write-ui' : 'praise-write-logic');
+      const args = { gh: ghFrom(fixture), itemRef: ref(11), session: 'worker', title: '实现丨1225', lead: 'L', leadDigest };
+      const uiAuthor = leadReceipt('worker', 'acp', 'gemini-4-neon', { effort: 'high' });
+      for (const authorDigest of [undefined, authorReceipt('wrong'), leadReceipt('worker', 'codex', 'gpt-6.3-astra', { provider_id: 'xd' })])
+        assert.throws(() => realClaim({ ...args, authorDigest }), /作者/);
+      if (!useUI) assert.throws(() => realClaim({ ...args, authorDigest: uiAuthor }), /作者/);
+      assert.deepEqual(fixture[commentsKey(11)], []);
+      realClaim({ ...args, authorDigest: useUI ? uiAuthor : authorReceipt('worker') });
+      assert.equal(fixture[commentsKey(11)].length, 1);
+      assert.throws(() => realClaim({ ...args, authorDigest: authorReceipt('worker') }), /已派给/);
+      const retry = { leadDigest, logicFailed: true, failure };
+      if (!native || kind !== '逻辑') assert.throws(() => briefOf(fixtureWithKind(kind), retry), /仅原生/);
     }
-    assert.equal(routeOf(briefOf(fixtureWithKind(kind), { logicFailed: true })), 'praise-write-ui');
   }
+});
+
+test('改派需要本单确实未创建会话的失败回执，登记再核对一次', () => {
+  const fixture = fixtureWithKind('逻辑');
+  const args = { gh: ghFrom(fixture), itemRef: ref(11), session: 'retry', title: '重派丨1225', lead: 'L',
+    leadDigest: leadReceipt('L'), authorDigest: leadReceipt('retry', 'acp', 'gemini-4-neon', { effort: 'high' }), logicFailed: true };
+  for (const bad of [undefined, ...[{ ok: true }, { item: ref(12) }, { code: 'DELIVERY_UNKNOWN' },
+    { target_session_id: 'existing' }].map(extra => JSON.stringify({ ...JSON.parse(failure), ...extra }))]) {
+    assert.throws(() => briefOf(fixture, { logicFailed: true, failure: bad }), /失败回执/);
+    assert.throws(() => realClaim({ ...args, failure: bad }), /失败回执/);
+  }
+  assert.equal(routeOf(briefOf(fixture, { logicFailed: true, failure })), 'praise-write-ui');
+  realClaim({ ...args, failure });
+  assert.match(fixture[commentsKey(11)][0].body, /gemini-4-neon/);
 });
 
 test('#566 SC12 草稿依赖与旧写法等价', async () => {
@@ -2426,4 +2449,75 @@ test('SC2 只按首行引用指定的 PR 仓读取允许清单', () => {
   assert.deepEqual(siblingTargets(target,target,options), ['dispatchable','dispatchable']);
   const later='PR 指向 main）\n> '+target;
   assert.deepEqual(siblingTargets(later,later,options), ['invalid','invalid']);
+});
+
+test('开工消息按最终执行位置生成回信地址，跨机用发件设备，同机只用会话名', () => {
+  const config = JSON.parse(readFileSync(new URL('../config/defaults.json', import.meta.url)));
+  const sender = '1'.repeat(64);
+  const other = '2'.repeat(64);
+  const send = (leadDevice, executionDevice) => briefOf(parentFixture(), {
+    leadDevice, config: { ...config, executionDevice },
+  }).request;
+  const target = request => request.message.match(/`target_session_id` 填 `([^`]+)`/)?.[1];
+  assert.equal(target(send(sender, sender)), 'L');
+  assert.equal(target(send(sender, other)), sender + '::L');
+  assert.equal(target(send(other, sender)), other + '::L');
+  assert.throws(() => send(undefined, other), /--lead-device/);
+});
+
+test('旧命令缺回执时提示获取方式和各入口所需参数，不登记派单', () => {
+  const { ghPath, repoDir } = writeFixture(parentFixture());
+  const base = ['--repo-dir', repoDir, '--project', repoDir, '--lead-device', M3_MAX];
+  for (const [cmd, args, flags] of [
+    ['brief', [...base, '--item', ref(11), '--root', ref(10), '--lead', 'L'], ['--lead-device']],
+    ['session-request', [...base, '--title', '恢复任务', '--message', '继续'], ['--lead-device']],
+    ['claim', ['--item', ref(11), '--session', 'writer', '--title', '测试丨1225'], ['--author-digest', '--kind']],
+  ]) {
+    const malformed = cmd === 'claim'
+      ? ['--lead', 'L', '--lead-digest', leadReceipt('L'), '--author-digest', '{']
+      : ['--lead', 'L', '--lead-digest', '{'];
+    for (const extra of [[], malformed]) {
+      const result = spawnSync(process.execPath, [CLI, cmd, '--gh-fixture', ghPath, ...args, ...extra], { encoding: 'utf8' });
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, '');
+      assertReceiptHelp(result.stderr);
+      for (const flag of flags) assert.ok(result.stderr.includes(flag), result.stderr);
+    }
+  }
+  assert.deepEqual(JSON.parse(readFileSync(ghPath, 'utf8'))[commentsKey(11)], []);
+});
+
+test('从子单直接进入也须服从父单的主控归属，接手前不创建请求', () => {
+  const fixture = parentFixture();
+  fixture[commentsKey(10)] = [CHARTER_COMMENT()];
+  const wrong = { root: ref(11), lead: 'other' };
+  assert.throws(() => briefOf(fixture, wrong), /章程不符/);
+  const request = briefOf(fixture, { root: ref(11), lead: 'lead-1' }).request;
+  assert.equal(request.model_group, 'praise-write-ui');
+});
+
+test('脱敏章程在另一台设备登记时，开工和认领都要还原主控会话', t => {
+  const dir = mkdtempSync(join(scratch, 'remote-lead-'));
+  fixtureDirs.push(dir);
+  const env = {
+    APPROVE_EXEC_SELF_DEVICE: M4_PRO, APPROVE_EXEC_RECONCILE_DEVICES: M3_MAX + ',' + M4_PRO,
+    APPROVE_EXEC_CINDY_DB: '', APPROVE_EXEC_SESSION_REF_STORE: join(dir, 'empty.json'),
+    AI_WORKSPACE_LOCAL_VALUES: join(dir, 'values.json'),
+  };
+  writeFileSync(env.AI_WORKSPACE_LOCAL_VALUES, JSON.stringify({ device_ids: { ...bindings, m3max: M3_MAX } }));
+  for (const [name, value] of Object.entries(env)) {
+    const old = process.env[name];
+    t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
+    process.env[name] = value;
+  }
+  const fixture = parentFixture();
+  fixture[commentsKey(10)] = [CHARTER_COMMENT({ lead_session: 'local:m3max@' + ref(10) })];
+  const calls = [];
+  const remoteRunner = args => {
+    calls.push(args.ref);
+    return M3_MAX + '::lead-1';
+  };
+  assert.equal(briefOf(fixture, { lead: 'lead-1', remoteRunner }).request.model_group, 'praise-write-ui');
+  claim({ gh: ghFrom(fixture), itemRef: ref(11), session: 'worker', title: '跨机认领丨1225', remoteRunner });
+  assert.deepEqual(calls, [ref(10), ref(10)]);
 });

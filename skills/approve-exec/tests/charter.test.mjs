@@ -1,3 +1,4 @@
+import { assertReceiptHelp, installBindings, source, useIndependentRecipient } from './lead-fixture.mjs';
 // charter.mjs：运行章程的校验、写入、读取，以及按章程交合并请求（PraiseZhu/approve-exec#105）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { baseAllowed, parseBuildStart, read, selectCharter, toCharter, write } from '../scripts/charter.mjs';
 import { REMOTE_LOOKUP_SCRIPT } from '../scripts/lib/session-ref.mjs';
 import { mergeRequest } from '../scripts/batch.mjs';
@@ -13,6 +15,7 @@ import { parseRepairRequest } from '../scripts/lib/issue.mjs';
 import { startRequest } from '../../build-accept/scripts/start.mjs';
 import { REPO, LOGIN, commentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
 
+installBindings();
 const ROOT = `${REPO}#10`;
 const LEAD = `${'a'.repeat(64)}::lead-1`;
 const BUILD = `${'b'.repeat(64)}::build-1`;
@@ -285,7 +288,7 @@ test('#295 SC1/SC2：公开仓章程不写 64 位设备编号与 UUID，本机�
         device: m3Dev,
         acceptor: buildAddr,
         userWords: USER_WORDS,
-        rootTitle: '公开仓章程去编号',
+        rootTitle: '[总] 公开仓章程去编号',
         childCount: 0,
       }).message;
       const parsedStart = parseBuildStart(startMsg, leadAddr);
@@ -465,7 +468,8 @@ test('保留模板注释且忽略代码中的标题，拒绝重复授权段', ()
   }
 });
 
-test('开工消息携带正文授权，视频说明不被当作修复要求', () => {
+test('开工消息携带正文授权，视频说明不被当作修复要求', t => {
+  const recipient = useIndependentRecipient(t);
   for (const video of [true, false]) {
     const fixture = parentFixture();
     const issue = fixture['api repos/' + REPO + '/issues/10'];
@@ -473,12 +477,13 @@ test('开工消息携带正文授权，视频说明不被当作修复要求', ()
     const authorization = { entries: [{ repo: REPO, action: 'local-gate', target: 'release/sample' }] };
     issue.body = (video ? '> 总 issue · 执行类型 视频\n' : '') + '## 授权单\n' + JSON.stringify(authorization);
     const gh = ghFrom(fixture);
-    const start = startRequest({ root: ROOT, video, device: 'local', acceptor: BUILD, isPublic: false,
+    const start = startRequest({ root: ROOT, video, device: 'local', acceptor: video ? BUILD : recipient, isPublic: false,
       userWords: '批准执行', gh: args => args[1].includes('sub_issues')
         ? (video ? [{ body: '> 子 issue · 执行类型 视频' }] : []) : gh(args) });
     if (video) assert.match(start.message, /film-roll/);
     const { charter, repair } = parseBuildStart(start.message, LEAD);
     assert.equal(repair, null);
+    assert.equal(charter.acceptor_session, video ? BUILD : recipient);
     assert.deepEqual(charter.authorization, authorization);
     write({ gh, rootRef: ROOT, raw: charter });
     assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, authorization);
@@ -513,4 +518,86 @@ test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与�
   assert.equal(owned(api, ROOT, REPO), false);
   assert.ok(exception({ repo: 'makecindy/cindy' }, policy().exceptions));
   assert.equal(exception({ repo: REPO, user: { type: 'User', login: 'dependabot[bot]' } }, policy().exceptions), null);
+});
+
+test('章程登记核对实际接手人和直派作者，拒绝把请求成功当成派单成功', async () => {
+  const { verifyStart } = await import('../scripts/charter.mjs');
+  const digest = (session_id, effort, extra = {}) => JSON.stringify({ ok: true, session_id,
+    current_route: { ...source('cc', effort === 'xhigh' ? 'praise-build' : 'praise-decide'), harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-5', effort, ...extra } });
+  const receipts = { buildSession: BUILD, buildDigest: digest('build-1', 'xhigh'), leadDigest: digest('lead-1', 'high') };
+  const issue = { title: '[总] 接手任务', body: '> 总 issue' };
+  const parsed = parseBuildStart(START + '\n' + REPAIR, LEAD);
+  verifyStart(parsed.charter, ROOT, issue, receipts);
+  for (const leadDigest of [undefined, '{"ok":true}', digest('old', 'high'), digest('lead-1', 'high', { model: 'claude-opus-5-6' }),
+    digest('lead-1', 'high', { model: 'gpt-6.3-astra', harness: 'codex' })])
+    assert.throws(() => verifyStart(parsed.charter, ROOT, issue, { ...receipts, leadDigest }), /主控/);
+  const direct = { ...CHARTER, mode: 'direct' };
+  const ui = { title: '修复显示', body: '> 独立 issue · 执行类型 界面' };
+  const author = { ...source('acp'), harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' };
+  const leadDigest = digest('lead-1', 'high', author);
+  const independent = { ...receipts, buildDigest: digest('build-1', 'high', { model_group: { id: 'praise-decide' } }) };
+  verifyStart(direct, ROOT, ui, { ...independent, leadDigest });
+  assert.throws(() => verifyStart(direct, ROOT, ui, { ...receipts, leadDigest }), /独立单主控/);
+  assert.throws(() => verifyStart(direct, ROOT, ui, independent), /作者/);
+  assert.throws(() => verifyStart(direct, ROOT, ui, { ...receipts, leadDigest,
+    buildDigest: digest('build-1', 'xhigh', author) }), /同框架/);
+  assert.equal(parsed.repair.round, 2);
+});
+
+test('开工到接手实际写章程，错误回执不得覆盖原归属', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lead-receipts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'issues.json');
+  const raw = join(dir, 'charter.json');
+  writeFileSync(file, JSON.stringify(parentFixture()));
+  const digest = (session_id, effort, model = 'claude-opus-5-5') => JSON.stringify({
+    ok: true, session_id, current_route: { ...source('cc', effort === 'xhigh' ? 'praise-build' : 'praise-decide'), harness: 'cc', provider_id: 'anthropic', model, effort },
+  });
+  const build = ['--build-session', 'build-1', '--build-digest', digest('build-1', 'xhigh'), '--gh-fixture', file];
+  const run = (script, ...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL(script, import.meta.url)), ...args, ...build], { encoding: 'utf8' });
+  const start = run('../../build-accept/scripts/start.mjs', ROOT, '--device', 'local',
+    '--acceptor-session', BUILD, '--user-words', '批准执行', '--name', '恢复派单');
+  assert.equal(start.status, 0, start.stderr);
+  const message = JSON.parse(start.stdout).message;
+  const register = (...args) => run('../scripts/charter.mjs', 'write', '--root', ROOT, '--json', raw, ...args);
+  writeFileSync(raw, JSON.stringify(parseBuildStart(message, LEAD).charter));
+  const missing = register();
+  assert.equal(missing.status, 2);
+  assertReceiptHelp(missing.stderr);
+  assert.match(missing.stderr, /get_task_digest.*current_route.*provider_device_id.*effort/);
+  const ok = register('--lead-digest', digest('lead-1', 'high'));
+  assert.equal(ok.status, 0, ok.stderr);
+  const before = readFileSync(file, 'utf8');
+  writeFileSync(raw, JSON.stringify(parseBuildStart(message, LEAD.replace('lead-1', 'next')).charter));
+  for (const bad of [digest('lead-1', 'high'), digest('next', 'high', 'claude-opus-5-6')]) {
+    const invalid = register('--lead-digest', bad);
+    assert.equal(invalid.status, 2);
+    assertReceiptHelp(invalid.stderr);
+    assert.equal(readFileSync(file, 'utf8'), before);
+  }
+  const next = register('--lead-digest', digest('next', 'high'));
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8'))[commentsKey(10)].length, 2);
+});
+
+test('公开仓直派章程不含会话地址，读回仍由独立单主控验收', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'public-direct-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const recipient = useIndependentRecipient(t);
+  withEnv({ APPROVE_EXEC_SESSION_REF_STORE: join(dir, 'store.json'),
+    APPROVE_EXEC_CINDY_DB: '' }, () => {
+    const repo = 'PraiseZhu/ai-workspace';
+    const root = repo + '#295';
+    const key = 'api repos/' + repo + '/issues/295/comments?per_page=100&page=1';
+    const fixture = { 'api user': { login: LOGIN }, [key]: [] };
+    const gh = ghFrom(fixture);
+    const req = startRequest({ root, device: 'local', acceptor: recipient, userWords: '执行', rootTitle: '独立单脱敏', childCount: 0 });
+    const { charter } = parseBuildStart(req.message, LEAD);
+    assert.equal(charter.mode, 'direct');
+    assert.equal(charter.acceptor_session, 'local:build');
+    write({ gh, rootRef: root, raw: charter });
+    assert.doesNotMatch(fixture[key][0].body, /[a-f0-9]{64}|::independent/);
+    assert.equal(read({ gh, rootRef: root }).charter.acceptor_session, recipient);
+  });
 });

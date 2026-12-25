@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto';
 import { evaluatePassNote } from './lib/pass-record.mjs';
 import { reviewDelivery } from './event.mjs';
+import { receiptHelp, controller, dispatchGroup, verifyAuthor } from './lib/lead-route.mjs';
 import { digestRoute } from './lib/seat-check.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -671,7 +672,7 @@ function assertValidForDispatch(status, ref) {
   if (item?.state === 'invalid') reject(item.reason);
 }
 
-export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
+export function brief({ remoteRunner, leadDigest, failure, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
   if (gateway !== undefined || routeIndex !== undefined) reject('--gateway / --route-index 已删除，选路与备选由 Cindy 智能路由处理');
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id（get_current_session_id 的 session_id），当前：${lead}`);
   if (!isAbsolute(String(repoDir ?? ''))) reject(`--repo-dir 要填目标仓主目录的绝对路径，当前：${repoDir}`);
@@ -713,30 +714,27 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
   const execKind = checkedKind.kind;
   const resolvedConfig = loadDispatchConfig(config);
   const route = selectDispatchRoute(execKind, resolvedConfig, leadDevice);
-  const actual = digestRoute(leadDigest, '主控', lead);
-  const googleOpus = actual.model === 'claude-opus-5-5' &&
-    JSON.parse(leadDigest).current_route.provider_id === 'acp-plugin:_root__cindy-antigravity-acp:agy';
-  const googleLead = actual.harness === 'acp' && (actual.model === 'gemini-4-neon' || googleOpus);
-  const opus = actual.harness === 'cc' && actual.model === 'claude-opus-5-6';
   if (execKind === '视频') {
+    const actual = digestRoute(leadDigest, '主控', lead);
+    const opus = actual.harness === 'cc' && actual.model === 'claude-opus-5-6';
     if (!opus && !(actual.harness === 'codex' && actual.model === 'gpt-6.3-astra'))
       reject('视频制作只接受 GPT-6.3 Astra 或 Opus 5.6 主控');
-  } else if (googleLead) {
-    if (logicFailed) reject('派单失败，请换 Opus 5.6 主控再派，禁止回退 Neon');
-    if (resolvedConfig.modelGroups.logic !== 'praise-write-logic') reject('只允许 praise-write-logic');
-    route.model_group = resolvedConfig.modelGroups.logic;
-  } else if (!opus) {
-    reject('请核实主控实际模型，需 Neon、谷歌订阅 Opus 5.5 或 Opus 5.6');
-  } else if (logicFailed && execKind === '逻辑') {
-    route.model_group = resolvedConfig.modelGroups.ui;
+  } else {
+    const actual = controller(leadDigest, lead, '主控');
+    if (header.exec_kind === '逻辑' && execKind !== '逻辑')
+      reject('逻辑单不能通过 --kind 绕过失败改派检查');
+    route.model_group = dispatchGroup(actual, execKind, { logicFailed, failure, item: ref });
   }
   const title = sessionTitle({ ref, title: issue.title }, now, { pr: openPr, ...(name ? { name } : {}) });
   const parent = header.parent;
   const login = ghAuthors(gh);
-  const charter = rootRef.toLowerCase() === ref.toLowerCase() ? undefined : selectCharter(readComments(gh, commentsPath(rootRef)), login);
+  const checkRoot = parent && rootRef.toLowerCase() === ref.toLowerCase() ? parent : rootRef;
+  const charter = checkRoot.toLowerCase() === ref.toLowerCase() ? undefined
+    : selectCharter(readComments(gh, commentsPath(checkRoot)), login, { resolveRemote: !video, remoteRunner });
+  if (!video && charter && charter.lead_session.split('::').at(-1) !== lead)
+    reject('主控回执与已登记章程不符，请先完成接手');
   const card = readRepoCard(repo, cardsDir);
   let upstreams = null;
-  const checkRoot = parent && rootRef.toLowerCase() === ref.toLowerCase() ? parent : rootRef;
   const status = charter || early || (checkRoot.toLowerCase() !== ref.toLowerCase() && Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)
     ? batchStatus({ gh, issueRef: checkRoot }) : null;
   assertValidForDispatch(status, ref);
@@ -745,6 +743,8 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       parent?.toLowerCase() !== rootRef.toLowerCase())) reject('视频段必须属于当前已登记总单且尚未派出');
   if (status && status.dispatch_budget === 0) reject(`${rootRef} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，现在已经有 ${status.max_parallel} 个在跑：等有会话收工再派 ${ref}`);
   const candidate = status?.items.find(i => i.ref === ref);
+  if (!video && logicFailed && activeDispatch(readComments(gh, commentsPath(ref)), ref, login))
+    reject('已有执行会话，先核对归属，不能失败改派');
   if (!early && candidate?.state === 'waiting') reject(candidate.reason + '，预开工须用 --early');
   if (early) {
     if (!status.early_dispatchable.includes(ref)) reject(`${ref} 不在 early_dispatchable 里：--early 只用于章程允许预开工、且每个上游都符合预开工条件的子 issue`);
@@ -781,6 +781,8 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       ...(devicePick.metrics ? { machine_metrics: devicePick.metrics } : {}),
     };
   }
+  const replyTo = devicePick.device === leadDevice ? lead : `${leadDevice}::${lead}`;
+  if (replyTo !== lead && !ADDRESS_RE.test(replyTo)) reject('跨机回信需要有效的 --lead-device');
   return {
     ...baseOut,
     ...(devicePick.machine ? { machine: devicePick.machine } : {}),
@@ -790,7 +792,7 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
       title,
       message: execKind === '视频'
         ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。\n${AGY_RULE_HINT}`
-        : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead, parent, openPr, urgent, userWords, charter, card, early: upstreams, reviewRequired: candidate?.review_required,
+        : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead: replyTo, parent, openPr, urgent, userWords, charter, card, early: upstreams, reviewRequired: candidate?.review_required,
         summary: productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
       }),
       working_dir: repoDir,
@@ -807,6 +809,7 @@ export function brief({ leadDigest, logicFailed = false, gh, itemRef, root, lead
  * 避免手工新建落到「对话」。
  */
 export function sessionRequest({
+  lead, leadDigest,
   title,
   message,
   messageFile,
@@ -840,6 +843,8 @@ export function sessionRequest({
   const cleanBaseRef = baseRef == null ? null : String(baseRef).trim();
   if (baseRef != null && !cleanBaseRef) reject('--base-ref 不能为空');
   const route = selectDispatchRoute(normalizedKind, config, leadDevice);
+  if (normalizedKind !== '视频')
+    route.model_group = dispatchGroup(controller(leadDigest, lead, '主控'), normalizedKind);
   return {
     ok: true,
     exec_kind: normalizedKind,
@@ -857,7 +862,7 @@ export function sessionRequest({
 
 // claim / release
 
-export function claim({ gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
+export function claim({ remoteRunner, lead, leadDigest, authorDigest, logicFailed, failure, kind, gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
   if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
@@ -896,6 +901,22 @@ export function claim({ gh, itemRef, session, title, earlyStart = false, route =
     }
     if (earlyStart && !early) reject('不满足预开工条件，请重新核对上游');
     if (status.dispatch_budget === 0) reject(`${parent} 的章程把同时在跑的执行会话限制在 ${status.max_parallel} 个，已经派满：归档刚建的会话 ${session}，等有会话收工再派 ${ref}`);
+  }
+  const declared = parseHeader(splitSections(task.body), target.repo).exec_kind;
+  if (declared !== '视频') {
+    const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { resolveRemote: true, remoteRunner });
+    // 兼容无章程且未标类型的旧事件导入。命令行登记始终传入 lead。
+    if (charter || declared || lead !== undefined || leadDigest || authorDigest || route || logicFailed) {
+      const expected = charter?.lead_session ?? lead;
+      if (lead && expected.split('::').at(-1) !== lead) reject('主控与章程不符');
+      const actual = controller(leadDigest, expected, '主控');
+      const execKind = kind ? normalizeExecKind(kind) : declared ?? '混合';
+      if (declared === '逻辑' && execKind !== '逻辑') reject('逻辑单不能覆盖类型改派');
+      const verified = verifyAuthor(actual, execKind, authorDigest, session, { logicFailed, failure, item: ref });
+      if (route && (route.agent !== verified.agent || route.model !== verified.model || route.kind !== execKind))
+        reject('dispatch route 与作者回执不符');
+      route ??= verified;
+    }
   }
   const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now, note: early ? '预开工' : null });
   return { ok: true, ref, session, comment_url: posted.comment_url };
@@ -1195,11 +1216,12 @@ export function main(argv = process.argv.slice(2)) {
           reject(`--headroom-fixture ${fixturePath} 内容必须是 JSON 对象`);
         }
       }
-      out = brief({ leadDigest: args['lead-digest'], logicFailed: args['logic-failed'] === 'yes', gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
+      out = brief({ failure: args['logic-failure'], leadDigest: args['lead-digest'], logicFailed: args['logic-failed'] === 'yes', gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
     }
     else if (cmd === 'session-request') {
       if (args['no-worktree'] !== undefined && args['no-worktree'] !== true) reject('--no-worktree 不接受参数值');
       out = sessionRequest({
+        lead: args.lead, leadDigest: args['lead-digest'],
         title: args.title,
         ...(args.message !== undefined ? { message: typeof args.message === 'string' ? args.message : '' } : {}),
         ...(args['message-file'] !== undefined ? { messageFile: typeof args['message-file'] === 'string' ? args['message-file'] : '' } : {}),
@@ -1212,6 +1234,8 @@ export function main(argv = process.argv.slice(2)) {
       });
     }
     else if (cmd === 'claim') out = claim({
+      lead: args.lead ?? null, leadDigest: args['lead-digest'], authorDigest: args['author-digest'],
+      kind: args.kind, logicFailed: args['logic-failed'] === 'yes', failure: args['logic-failure'],
       earlyStart: args.early === true,
       gh,
       itemRef: args.item,
@@ -1232,6 +1256,7 @@ export function main(argv = process.argv.slice(2)) {
     return 0;
   } catch (err) {
     process.stderr.write(`[REJECT] ${err.message}\n`);
+    if (['brief', 'session-request', 'claim'].includes(cmd)) process.stderr.write(receiptHelp(cmd) + '\n');
     return 2;
   }
 }
