@@ -94,6 +94,7 @@ const ALL_IDS = [
   'praise-im',
 ];
 const ADDABLE = ALL_IDS;
+const PC_IDS = ALL_IDS.filter((id) => !['praise-build', 'praise-decide'].includes(id));
 const VIDEO = loadVideoRoutesSpec(REPO_ROOT);
 const VIDEO_IDS = [
   'video-lead', 'video-make', 'video-qc', 'video-qc-b',
@@ -499,8 +500,9 @@ test('domesticOnly: enforces xd + domestic model whitelist in both validateRoute
   assert.throws(() => selectRoutesForDevice(withWriteUi, 'sg-cindy'), /禁止非 Cindy AI（xd）来源/);
 });
 
-// PraiseZhu/ai-workspace#61 SC2: only the lead hosts keep all routes; SG gateways keep praise-handtest; others get none
-test('routes live only on M3 MAX and M4 PRO; US gateways and other personal computers get none; SG-Google and SG-Cindy keep praise-handtest', () => {
+// PraiseZhu/ai-workspace#61 SC2 & #642 SC1: lead hosts keep all routes; PC keeps all non-Claude praise-* routes;
+// SG gateways keep praise-handtest; other devices keep none.
+test('routes live on M3 MAX and M4 PRO (all), PC (non-Claude praise-*), SG gateways (praise-handtest), and none on other devices', () => {
   for (const name of ['m3max', 'm4-pro']) {
     assert.deepEqual(
       selectRoutesForDevice(SPEC, name).map((r) => r.id),
@@ -508,7 +510,25 @@ test('routes live only on M3 MAX and M4 PRO; US gateways and other personal comp
       name,
     );
   }
-  for (const name of ['m1-max', 'm2-air', 'praise-playstation', 'praise-cloud', 'bwh-la']) {
+  const pcRoutes = selectRoutesForDevice(SPEC, 'praise-playstation');
+  assert.deepEqual(
+    pcRoutes.map((r) => r.id),
+    PC_IDS,
+    'praise-playstation',
+  );
+  for (const excluded of ['praise-build', 'praise-decide', ...VIDEO_IDS]) {
+    assert.equal(pcRoutes.some((r) => r.id === excluded), false, `PC 不得包含 ${excluded}`);
+  }
+  assert.deepEqual(selectVideoRoutesForDevice(VIDEO, SPEC, 'praise-playstation'), []);
+  assert.equal(selectAutoStrategyForDevice(SPEC, 'praise-playstation'), null);
+  for (const route of pcRoutes) {
+    assert.equal(route.id.startsWith('praise-'), true, route.id);
+    for (const c of route.candidates) {
+      assert.equal(c.providerId === 'anthropic' || /claude/i.test(c.model), false, `${route.id} 不得含 Claude`);
+      assert.equal(c.agentDeviceId, undefined, `${route.id} 在 PC 本机来源不应带 agentDeviceId`);
+    }
+  }
+  for (const name of ['m1-max', 'm2-air', 'praise-cloud', 'bwh-la']) {
     assert.deepEqual(selectRoutesForDevice(SPEC, name), [], name);
   }
   for (const name of ['praise-cloud-sg', 'sg-cindy']) {
@@ -517,6 +537,42 @@ test('routes live only on M3 MAX and M4 PRO; US gateways and other personal comp
       ['praise-handtest'],
       name,
     );
+  }
+});
+
+test('#642 PC applyModelGroups writes only non-Claude praise-* routes and preserves existing config', (t) => {
+  const root = tmp(t);
+  const file = join(root, 'model-groups.json');
+  const existing = {
+    autoName: { 'auto:antigravity': 'Antigravity' },
+    autoStrategy: { 'auto:antigravity': 'expiring' },
+    routes: [OLD_REVIEW],
+  };
+  writeFileSync(file, `${JSON.stringify(existing, null, 2)}\n`);
+
+  const dry = applyModelGroups({ device: 'praise-playstation', spec: SPEC, files: [file], dryRun: true });
+  assert.equal(dry.device, 'praise-playstation');
+  assert.deepEqual(dry.routes, PC_IDS);
+  assert.equal(dry.results[0].action, 'would-update');
+  assert.deepEqual(dry.results[0].added, PC_IDS.filter((id) => id !== 'praise-review'));
+  assert.deepEqual(dry.results[0].drift, ['praise-review']);
+
+  const res = applyModelGroups({ device: 'praise-playstation', spec: SPEC, files: [file] });
+  assert.equal(res.error, undefined);
+  assert.equal(res.results[0].action, 'updated');
+  const written = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(written.autoName, existing.autoName);
+  assert.deepEqual(written.autoStrategy, existing.autoStrategy);
+  assert.deepEqual(written.routes[0], OLD_REVIEW);
+  const writtenIds = written.routes.map((r) => r.id);
+  for (const id of PC_IDS) assert.ok(writtenIds.includes(id), `missing ${id}`);
+  for (const excluded of ['praise-build', 'praise-decide', ...VIDEO_IDS]) {
+    assert.equal(writtenIds.includes(excluded), false, `unexpected ${excluded}`);
+  }
+  for (const route of written.routes.slice(1)) {
+    for (const c of route.candidates) {
+      assert.equal(c.agentDeviceId, undefined, `${route.id} should store PC-local candidate without agentDeviceId`);
+    }
   }
 });
 
