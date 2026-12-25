@@ -1,4 +1,5 @@
 // render-acceptance-handoff.mjs：总 issue 交接评论（PraiseZhu/approve-exec#79 SC4）。
+import { installBindings, bindings } from './lead-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -177,7 +178,9 @@ test('#79 SC4 本机绝对路径识别：独立出现的 /Users/、/home/、/tmp
 const SCRIPT_PATH = fileURLToPath(new URL('../scripts/render-acceptance-handoff.mjs', import.meta.url));
 const NOW_252 = '2026-12-16T04:00:00Z';
 const LEAD_252 = `${'a'.repeat(64)}::lead-252`;
-const BUILD_252 = `${'b'.repeat(64)}::build-252`;
+const buildConfig = { device_ids: bindings, session_ids: { build: 'build-252' } };
+installBindings(undefined, buildConfig.session_ids);
+const BUILD_252 = bindings['m4-pro'] + '::build-252';
 const HEAD_252 = 'e'.repeat(40);
 const OTHER_HEAD_252 = 'f'.repeat(40);
 
@@ -278,7 +281,7 @@ function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', state
   try {
     const fixturePath = join(dir, 'gh.json');
     const config = join(dir, 'routing.json');
-    writeFileSync(config, JSON.stringify(localValues ?? {}));
+    writeFileSync(config, JSON.stringify(localValues ?? buildConfig));
     const jsonPath = join(dir, 'handoff.json');
     writeFileSync(fixturePath, JSON.stringify(fixture));
     writeFileSync(jsonPath, JSON.stringify(payload));
@@ -983,12 +986,23 @@ test('#396 回归 P2-2：实查平台已删时，「远端分支无残留」「�
 });
 
 test('#675 SC3：独立单交接验收发给章程 acceptor_session（BUILD），不依赖也不改投 independent_lead', () => {
-  for (const localValues of [{}, { session_ids: { independent_lead: 'c'.repeat(64) + '::solo' } }]) {
+  for (const localValues of [buildConfig, { ...buildConfig, session_ids: { ...buildConfig.session_ids, independent_lead: 'c'.repeat(64) + '::solo' } }]) {
     const { fixture, payload, root } = makeFixture252({ mode: 'direct' });
     const result = runPostCli(fixture, payload, { root, round: 1, localValues });
     assert.equal(result.status, 0, result.stderr);
     const out = JSON.parse(result.stdout);
     assert.equal(out.ok, true);
     assert.equal(out.target_session_id, BUILD_252);
+  }
+});
+
+test('#675 SC3：未解析、错址和缺失验收人均不交接', () => {
+  for (const value of ['local:build', 'c'.repeat(64) + '::old', undefined]) {
+    const { fixture, payload, root } = makeFixture252({ mode: 'direct' });
+    const comment = fixture['api repos/acme/app/issues/10/comments?per_page=100&page=1'][0];
+    comment.body = comment.body.replace(/\{.*\}/, raw => JSON.stringify({ ...JSON.parse(raw), acceptor_session: value }));
+    const r = runPostCli(fixture, payload, { root, localValues: value === 'local:build' ? {} : buildConfig });
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /BUILD/);
   }
 });

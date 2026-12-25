@@ -331,8 +331,7 @@ class TakeoverTest(unittest.TestCase):
             for _ in range(2):
                 mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp), runner=runner)
         self.assertEqual(calls, ["请接管 example/project#1。仅对账"])
-        self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--scheduled"],
-                                    [ref, "--receipt", "delivered"]])
+        self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--scheduled"]])
 
     def test_scheduled_first_receipt_controls_next_message(self):
         mod = load_module()
@@ -355,6 +354,8 @@ class TakeoverTest(unittest.TestCase):
                         reply["status"] = "send"
                     elif receipts[-1] == "failed":
                         reply.update(status="send", message=original, replay=True)
+                    elif receipts[-1] == "unknown" and len(calls) > 1:
+                        reply["status"] = "pending"
                     elif receipts[-1] == "unknown":
                         reply.update(status="reconcile", message="请接管 " + ref)
                     else:
@@ -379,7 +380,7 @@ class TakeoverTest(unittest.TestCase):
                                  state_dir_path=Path(tmp), runner=runner)
                     item.update(message="计划已变化", reminders=["新提醒"])
                 definite = isinstance(outcome, str) or outcome == {"ok": False}
-                self.assertEqual(receipts, ["failed" if definite else "unknown", "delivered"])
+                self.assertEqual(receipts, ["failed", "delivered"] if definite else ["unknown"])
                 self.assertEqual([c["message"] for c in calls],
                                  [original, original if definite else "请接管 " + ref])
                 self.assertEqual([c["target_session_id"] for c in calls], ["test", "test"])
@@ -474,8 +475,8 @@ class TakeoverTest(unittest.TestCase):
                 self.assertEqual(len(verified), 2)
                 self.assertEqual(len(calls), 4)
                 state = json.loads((Path(tmp) / mod.STATE_FILE_NAME).read_text(encoding="utf-8"))
-                self.assertIn(fmt_ref, state["needs_format"])
-                self.assertIn(ui_ref, state["needs_ui_mockup"])
+                self.assertIn(fmt_ref + "|v1", state["needs_format"])
+                self.assertIn(ui_ref + "|v1", state["needs_ui_mockup"])
 
                 # 同一「根单 + 动作 + 正文版本」再次出现时不重复启动
                 r3 = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
@@ -509,8 +510,8 @@ class TakeoverTest(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(r_dedup["failed"], [])
             state = json.loads((Path(tmp) / mod.STATE_FILE_NAME).read_text(encoding="utf-8"))
-            self.assertIn(fmt_ref, state["needs_format"])
-            self.assertIn(ui_ref, state["needs_ui_mockup"])
+            self.assertIn(fmt_ref + "|v1", state["needs_format"])
+            self.assertIn(ui_ref + "|v1", state["needs_ui_mockup"])
 
         # 2) 错误目标（target_session_id 不符）：不落盘、记 wrong_target、下轮重试到 BUILD
         with tempfile.TemporaryDirectory() as tmp:
@@ -549,16 +550,45 @@ class TakeoverTest(unittest.TestCase):
                 self.assertEqual(r2["needs_format"], [fmt_ref])
                 self.assertEqual(r2["needs_ui_mockup"], [ui_ref])
 
-        # 4) 仅返回 target_session_id + wake_kind（无 ok 键）时仍判确认
+        # 4) 仅返回 target_session_id + wake_kind（无 ok 键）时必须待核
         with tempfile.TemporaryDirectory() as tmp:
             class QueuedClient:
                 def call(self, name, payload):
                     return {"target_session_id": "test", "wake_kind": "queued"}
 
             r_ok = mod.run_once(client=QueuedClient(), target_session_id="test", state_dir_path=Path(tmp))
-            self.assertEqual(r_ok["failed"], [])
-            self.assertEqual(r_ok["needs_format"], [fmt_ref])
-            self.assertEqual(r_ok["needs_ui_mockup"], [ui_ref])
+            self.assertEqual([x["reason"] for x in r_ok["failed"]], ["unconfirmed"] * 2)
+            self.assertEqual(r_ok["needs_format"], [])
+            self.assertEqual(r_ok["needs_ui_mockup"], [])
+
+    def test_daily_todo_and_lost_aux_default_path(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        ref = "example/project#1"
+        item = {"ref": ref, "message": "首次派发", "boardHandoff": True, "target": "BUILD"}
+        aux = {"ref": "example/project#2", "reason": "缺范围", "bodyVersion": "v1"}
+        mod.run_dispatch_script = lambda **kw: {"toDispatch": [item], "needs_format": [aux]}
+        mod.board_handoff = lambda *args, **kw: {"status": "todo", "ref": ref}
+        messages = []
+
+        class Client:
+            def call(self, name, payload):
+                messages.append(payload["message"])
+                return {} if messages[-1].startswith("补格式") else {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def run():
+                return mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+            self.assertEqual(run()["digest_sent"], [ref])
+            self.assertEqual(run()["digest_sent"], [])
+            self.assertEqual(run()["todo"], [ref])
+            self.assertEqual(len(messages), 3)
+            self.assertIn("每日待办", messages[0])
+            self.assertIn("只核实", messages[2])
+            stamp = messages[1].split()[-1]
+            self.assertEqual(mod.verify_aux(Path(tmp), stamp, "received"), 0)
+            self.assertEqual(run()["failed"], [])
+            self.assertEqual(len(messages), 3)
 
     def test_night_issue_processed_on_0900_first_round(self):
         mod = load_module()

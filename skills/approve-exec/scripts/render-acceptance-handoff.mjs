@@ -13,6 +13,7 @@ import {
   closeoutProblems,
   normalizeAutomationCleanup,
 } from './lib/closeout.mjs';
+import { directAcceptor } from './lib/session-ref.mjs';
 import { toBuild } from './to-build.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { authorAllowed, ghAuthors, ghRunner, personalGhEnv, readComments, readIssue } from './lib/github.mjs';
@@ -760,6 +761,7 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   const comments = readGithubOrThrow(`总 issue ${root.ref} 评论`, () => readComments(gh, path));
   const authors = ghAuthors(gh);
   const charter = selectCharter(comments, authors);
+  if (charter?.mode === 'direct') directAcceptor(charter.acceptor_session);
   if (!charter?.acceptor_session) return { ok: true, root: root.ref };
 
   const preflight = preflightHandoff({ gh, root, comments, authors, charter, check, result });
@@ -795,7 +797,7 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   const topic = JSON.stringify([verifiedSupplementUrl, evidence]);
   let targetUrl;
   const { message } = toBuild({
-    mode: charter.mode ?? 'lead', kind: 'handoff', ref: root.ref, round, topic, stateDir, now: Date.parse(now),
+    charter, mode: charter.mode ?? 'lead', kind: 'handoff', ref: root.ref, round, topic, stateDir, now: Date.parse(now),
     body() {
       let commentUrl = existing?.html_url;
       if (!existing) {

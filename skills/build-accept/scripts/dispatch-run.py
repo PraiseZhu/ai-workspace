@@ -588,6 +588,8 @@ def run_once(
     needs_ui_mockup_sent: list[str] = []
     failed: list[dict[str, Any]] = []
     receipts = {}
+    todo = []
+    digest_sent = []
 
     if not dry_run:
         # 复用本轮派单锁。读取失败提醒与补格式的 24 小时去重彼此独立。
@@ -701,6 +703,9 @@ def run_once(
                     claim = board_handoff(ref, runner=runner, expected=item["target"], dispatch=dispatch)
                     if claim["status"] == "reconcile":
                         reconcile = True
+                    elif claim["status"] == "todo":
+                        todo.append(ref)
+                        continue
                     elif claim["status"] != "send":
                         continue
                     if claim.get("message"):
@@ -737,6 +742,10 @@ def run_once(
                     except Exception as write_error:
                         failed.append({"ref": ref, "error": str(write_error)})
                 continue
+            if shared and reconcile:
+                # 核实请求的回执不能证明原派单送达。
+                receipts[ref] = "reconcile"
+                continue
             if shared:
                 try:
                     record_receipt(ref, "delivered")
@@ -751,7 +760,6 @@ def run_once(
 
         aux_file = sdir / "dispatch-aux-state.json"
         now_ms = int(time.time() * 1000)
-        window_ms = DEDUPE_WINDOW_SEC * 1000
         try:
             raw_aux = json.loads(aux_file.read_text(encoding="utf-8")) if aux_file.exists() else {}
         except (OSError, ValueError) as exc:
@@ -763,9 +771,10 @@ def run_once(
             for k, v in raw_aux.items()
         ):
             raise DispatchRunError("辅助动作去重状态异常，停止派发")
-        aux_state: dict[str, dict[str, Any]] = {
-            k: v for k, v in raw_aux.items() if now_ms - int(v["ts"]) < window_ms
-        }
+        # 同一正文的补件记录跨天保留。仅每日汇总按上海日期轮换。
+        day = datetime.fromtimestamp(now_ms / 1000, ZoneInfo("Asia/Shanghai")).date().isoformat()
+        daily = f"todo|{day}|"
+        aux_state = {k: v for k, v in raw_aux.items() if not k.startswith("todo|") or k.startswith(daily)}
 
         def save_aux_state():
             sdir.mkdir(parents=True, exist_ok=True)
@@ -773,12 +782,26 @@ def run_once(
             tmp.write_text(json.dumps(aux_state, ensure_ascii=False, sort_keys=True), encoding="utf-8")
             os.replace(tmp, aux_file)
 
+        due = [ref for ref in todo if daily + ref.lower() not in aux_state]
+        if due:
+            try:
+                rc, dest = send({}, "BUILD 每日待办 · 送达待核，仅核实原投递、授权和归属，禁止重派。\n" + "\n".join(due), "todo")
+                if not is_confirmed_receipt(rc, dest):
+                    raise DispatchRunError("待办汇总投递未确认")
+                for ref in due:
+                    aux_state[daily + ref.lower()] = {"status": "confirmed", "ts": now_ms}
+                save_aux_state()
+                digest_sent.extend(due)
+            except Exception as exc:
+                failed.append({"kind": "todo", "error": str(exc)})
+
         def check_aux_already_delivered(ref, action, key, message, destination):
             if verify_aux_delivered is not None:
                 return verify_aux_delivered(
                     ref=ref, action=action, key=key, message=message, target_session_id=destination,
                 )
-            return False
+            # 宿主没有收件箱读取能力。只有 BUILD 明确核实未收件才可重发。
+            return None
 
         def process_aux_items(items, action, send_kind, formatter, sent_list, mark_fn):
             seen_aux: set[str] = set()
@@ -790,6 +813,9 @@ def run_once(
                 if key in seen_aux:
                     continue
                 seen_aux.add(key)
+                version = item.get("bodyVersion")
+                cache_ref = f"{ref}|{version}" if version else ref
+                stamp = hashlib.sha256(key.encode()).hexdigest()
                 prev = aux_state.get(key)
                 if prev and prev["status"] == "confirmed":
                     continue
@@ -802,29 +828,46 @@ def run_once(
                     if already is True:
                         aux_state[key] = {"status": "confirmed", "ts": now_ms}
                         save_aux_state()
-                        mark_fn([ref], state_dir_path=sdir)
+                        mark_fn([cache_ref], state_dir_path=sdir)
                         continue
                     if already is not False:
+                        if not prev.get("notified"):
+                            query = (f"补件只核实 {ref} {action} {stamp}。查本会话是否已排队或已处理，禁止重复启动。"
+                                     "确定已收或未收后在派单机运行 python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py "
+                                     f"--verify-aux {stamp} received 或将 received 改为 missing。不确定则保留待核。")
+                            try:
+                                ack, dest = send(item, query, "verify")
+                                if isinstance(ack, dict) and ack.get("ok") is True and is_confirmed_receipt(ack, dest):
+                                    prev["notified"] = True
+                                    save_aux_state()
+                            except Exception as exc:
+                                failed.append({"ref": ref, "kind": action, "reason": "verify_failed", "error": str(exc)})
                         failed.append({"ref": ref, "kind": action, "reason": "verify_unknown", "error": "无法确认是否已排队或已处理"})
                         continue
                 try:
-                    rc, destination = send(item, message, send_kind)
+                    aux_state[key] = {"status": "unconfirmed", "ts": now_ms}
+                    save_aux_state()
+                    rc, destination = send(item, message + (f"\n补件核对编号 {stamp}" if version else ""), send_kind)
                 except Exception as exc:
                     err_code = getattr(exc, "code", None)
                     if err_code in ("HOST_NOT_READY", "AGENT_NOT_READY"):
+                        del aux_state[key]
+                        save_aux_state()
                         failed.append({"ref": ref, "kind": action, "reason": "rejected", "error": str(exc)})
                     else:
                         aux_state[key] = {"status": "unconfirmed", "ts": now_ms}
                         save_aux_state()
                         failed.append({"ref": ref, "kind": action, "reason": "unconfirmed", "error": str(exc)})
                     continue
-                if is_confirmed_receipt(rc, destination):
+                if is_confirmed_receipt(rc, destination) and rc.get("ok") is True:
                     aux_state[key] = {"status": "confirmed", "ts": now_ms}
                     save_aux_state()
                     sent_list.append(ref)
-                    mark_fn([ref], state_dir_path=sdir)
+                    mark_fn([cache_ref], state_dir_path=sdir)
                     continue
                 if isinstance(rc, dict) and rc.get("target_session_id") not in (None, destination):
+                    del aux_state[key]
+                    save_aux_state()
                     failed.append({
                         "ref": ref,
                         "kind": action,
@@ -835,6 +878,8 @@ def run_once(
                 if isinstance(rc, dict) and (
                     rc.get("ok") is False or rc.get("code") in ("HOST_NOT_READY", "AGENT_NOT_READY")
                 ):
+                    del aux_state[key]
+                    save_aux_state()
                     failed.append({
                         "ref": ref,
                         "kind": action,
@@ -873,6 +918,8 @@ def run_once(
         "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
         "receipts": receipts,
+        "todo": todo,
+        "digest_sent": digest_sent,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}
             for v in (report.get("valves", {}).get("closed") or [])
@@ -885,8 +932,33 @@ def run_once(
     }
 
 
+def verify_aux(directory, stamp, decision):
+    """在派单锁内核销一条尚未确认的补件。"""
+    path = directory / "dispatch-aux-state.json"
+    records = json.loads(path.read_text(encoding="utf-8"))
+    for key, entry in records.items():
+        if entry["status"] != "unconfirmed" or hashlib.sha256(key.encode()).hexdigest() != stamp:
+            continue
+        if decision == "received":
+            entry["status"] = "confirmed"
+        else:
+            del records[key]
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(records, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+        return 0
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
+    if "--verify-aux" in argv:
+        if len(argv) != 3 or argv[0] != "--verify-aux" or argv[2] not in ("received", "missing"):
+            return 2
+        lock = acquire_run_lock()
+        if lock is None:
+            return 1
+        return verify_aux(state_dir(), argv[1], argv[2])
     # 夜间静默窗：先于抢锁判断，窗内整轮跳过，不碰锁文件和状态文件（待派队列留在看板上，白班照常派）。
     try:
         quiet = check_quiet_window(argv)
@@ -918,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_once(client=client, dry_run=dry_run, target_session_id=target)
         client.emit_complete(
             json.dumps(summary, ensure_ascii=False),
-            primary_session_id=target if (summary.get("backfill") or summary["read_alerts"] or summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
+            primary_session_id=target if (summary.get("digest_sent") or summary.get("backfill") or summary["read_alerts"] or summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
         )
         return 1 if summary["failed"] else 0
     except Exception as exc:

@@ -14,7 +14,7 @@ function fixture(t) {
   const file = installBindings(t);
   const build = '1'.repeat(64);
   const lead = '2'.repeat(64);
-  fs.writeFileSync(file, JSON.stringify({ device_ids: { first: build, second: lead } }));
+  fs.writeFileSync(file, JSON.stringify({ device_ids: { first: build, second: lead, 'm4-pro': build }, session_ids: { build: 'build-1' } }));
   const candidate = { agentKind: 'cc', providerId: 'anthropic', model: 'previous', effort: 'low' };
   const primary = { ...candidate, at: 'first' };
   const secondary = { ...candidate, at: 'second', merged: 'auto:anthropic' };
@@ -151,7 +151,7 @@ test('#658 接管与补登记核实来源和独立性，不用当前候选型号
     model: 'claude-opus-5-5', effort: 'high' });
   const author = { harness: 'codex', provider_id: candidate.providerId, provider_device_id: build,
     model: 'gpt-6.3-astra', effort: 'high', source_kind: 'device' };
-  const direct = (extra = {}, takeover = true) => verifyStart({ mode: 'direct', lead_session: 'author' },
+  const direct = (extra = {}, takeover = true) => verifyStart({ mode: 'direct', lead_session: 'author', acceptor_session: 'local:build' },
     REPO + '#11', { title: '测试', body: '' }, { buildSession: 'build-1', buildDigest,
       kind: '逻辑', leadDigest: digest('author', { ...author, ...extra }), takeover });
   direct();

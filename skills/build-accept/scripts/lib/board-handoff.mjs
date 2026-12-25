@@ -40,15 +40,16 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     return [prefix + '已投递', prefix + '送达待核', prefix + '投递失败'].includes(c.body);
   });
   const claim = history.find(c => c.body === prefix + '待投递');
-  const reconciles = history.filter(c => c.body.startsWith(prefix + '仅对账 '));
-  const delivered = history.at(-1)?.body === prefix + '已投递';
+  const cycleStart = history.findLastIndex(c => c.body.startsWith(prefix + '重投 ') || c.body === prefix + '已投递');
+  const reconciles = history.slice(cycleStart + 1).filter(c => c.body.startsWith(prefix + '仅对账 '));
+  const delivered = history[cycleStart]?.body === prefix + '已投递';
   const last = history.at(-1);
   const retry = last?.body === prefix + '投递失败';
   const sending = last?.body === prefix + '待投递' || last?.body.startsWith(prefix + '重投 ');
   const reconciling = Boolean(last?.body.startsWith(prefix + '仅对账 '));
   if (receipt) {
     if (!claim || !['unknown','delivered','failed'].includes(receipt)) throw new Error('交接回执无效');
-    if (delivered) return 'delivered';
+    if (delivered) return reconciling && receipt !== 'delivered' ? 'unknown' : 'delivered';
     // 对账请求被拒绝不代表原开工消息未送达。
     if (receipt === 'failed') {
       if (sending) post('投递失败');
@@ -61,14 +62,14 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     return receipt;
   }
   if (recheck) {
-    if (!claim || delivered) return delivered ? 'delivered' : 'pending';
+    if (!claim || (delivered && !reconciling)) return delivered ? 'delivered' : 'pending';
     if (sending) return 'verified';
     return last.body.startsWith(prefix + '仅对账 ') ? 'verify_reconcile' : 'pending';
   }
   const waitWindow = !delivered && (sending || reconciling) ? stalePending : cooldown;
   if (claim && !retry && (delivered || last.body !== prefix + '送达待核')
-      && !(now - Date.parse(last.created_at) >= waitWindow)) return delivered ? 'delivered' : 'pending';
-  if (claim && !retry && reconciles.length >= maxReconcileReminders) {
+      && !(now - Date.parse(last.created_at) >= waitWindow)) return delivered && !reconciling ? 'delivered' : 'pending';
+  if (claim && !retry && !delivered && reconciles.length >= maxReconcileReminders) {
     if (last.body !== prefix + '送达待核') post('送达待核');
     return 'todo';
   }

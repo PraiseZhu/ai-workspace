@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bindings, installBindings } from './lead-fixture.mjs';
 import { toBuild } from '../scripts/to-build.mjs';
 
 const root = join(import.meta.dirname, '..');
@@ -45,17 +46,21 @@ test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接
 test('#675 SC3：direct 模式只允许交接验收、点名、事故 3 种消息，不读 independent_lead 也不接受 --sender 转达', (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), 'direct-kinds-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
-  const base = { mode: 'direct', stateDir, ref: 'org/repo#1', topic: '验收', body: '核对证据' };
+  installBindings(t, { build: 'receiver' });
+  const receiver = bindings['m4-pro'] + '::receiver';
+  const charter = { mode: 'direct', acceptor_session: receiver };
+  const base = { charter, mode: 'direct', stateDir, ref: 'org/repo#1', topic: '验收', body: '核对证据' };
   const handoff = toBuild({ ...base, kind: 'handoff', round: '1' });
   assert.match(handoff.message, /^\[批准执行\] 交接验收 · 第 1 次 org\/repo#1\n核对证据$/);
-  assert.equal('target_session_id' in handoff, false);
+  assert.equal(handoff.target_session_id, receiver);
   const needUser = toBuild({
     ...base, kind: 'need-user', reason: 'user-action',
     answers: { approved: false, skipped: false, userOnly: true },
   });
   assert.match(needUser.message, /^\[批准执行\] 需要用户点名 org\/repo#1\n/);
-  assert.equal('target_session_id' in needUser, false);
+  assert.equal(needUser.target_session_id, receiver);
   const incident = toBuild({ ...base, kind: 'incident' });
+  assert.equal(incident.target_session_id, receiver);
   assert.match(incident.message, /^\[批准执行\] 事故或卡住 org\/repo#1\n核对证据$/);
   assert.throws(() => toBuild({ ...base, kind: 'scope-change' }), /direct 禁发改总 issue 范围/);
   assert.throws(() => toBuild({ ...base, kind: 'incident', reason: 'third-rejection', round: '3' }), /交接轮次无效/);
