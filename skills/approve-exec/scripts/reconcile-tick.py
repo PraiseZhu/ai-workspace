@@ -323,7 +323,7 @@ def dispatch(client: Any, session: str, message: str) -> str | None:
         return _extract_error_code(exc)
     if not isinstance(receipt, dict) or receipt.get("ok") is False:
         if isinstance(receipt, dict):
-            raw = receipt.get("code") or receipt.get("errorCode")
+            raw = receipt.get("code")
             if isinstance(raw, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", raw.strip()):
                 return raw.strip()
         return "BAD_RECEIPT"
@@ -508,23 +508,46 @@ def record_build_alert_failure(
     ref: str,
     root: str,
     alert_failures: list[dict[str, Any]] | None = None,
-) -> tuple[int, bool]:
+    allow_trigger: bool = True,
+) -> tuple[int, bool, bool]:
     """记录同一 alertKey 往 BUILD 的上报失败。第 3 轮落待送达记录并触发本轮按失败结束一次，第 4 轮起不再触发。"""
-    def bump(states: dict[str, Any]) -> tuple[int, bool]:
-        entry = states.get(alert_key)
-        if not isinstance(entry, dict):
-            entry = {"count": 0, "notified": False}
+    pending_path = _pending_alert_path(directory, alert_key)
+
+    def bump(states: dict[str, Any]) -> tuple[int, bool, bool]:
+        pending_exists = pending_path.exists()
+        raw_entry = states.get(alert_key)
+        if raw_entry is None:
+            entry: dict[str, Any] = {"count": 0, "notified": pending_exists}
             states[alert_key] = entry
-        count = int(entry.get("count", 0)) + 1
+        else:
+            raw_count = raw_entry.get("count", 0) if isinstance(raw_entry, dict) else None
+            raw_notified = raw_entry.get("notified", False) if isinstance(raw_entry, dict) else None
+            valid_count = isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count >= 0
+            valid_notified = isinstance(raw_notified, bool)
+            if not isinstance(raw_entry, dict) or not valid_count or not valid_notified:
+                append_log(directory / "due-log.jsonl", {
+                    "at": now, "outcome": "BUILD 告警状态字段损坏",
+                    "alert_key": alert_key, "error": "INVALID_ENTRY",
+                })
+                entry = {"count": 0, "notified": pending_exists}
+                states[alert_key] = entry
+            else:
+                entry = raw_entry
+                entry["count"] = raw_count
+                entry["notified"] = raw_notified or pending_exists
+        if pending_exists:
+            entry["notified"] = True
+        count = entry["count"] + 1
         entry["count"] = count
         entry["last_at"] = now
         entry["error"] = error_code
-        should_trigger = count >= ALERT_FAIL_NOTIFY_THRESHOLD and not entry.get("notified")
-        return count, should_trigger
+        already_notified = bool(entry.get("notified"))
+        should_trigger = allow_trigger and not already_notified and count >= ALERT_FAIL_NOTIFY_THRESHOLD
+        needs_pending_rebuild = already_notified and not pending_exists
+        return count, should_trigger, needs_pending_rebuild
 
-    count, should_trigger = _build_alert_step(directory, bump)
-    if should_trigger:
-        pending_path = _pending_alert_path(directory, alert_key)
+    count, should_trigger, needs_pending_rebuild = _build_alert_step(directory, bump)
+    if should_trigger or needs_pending_rebuild:
         write_atomic(pending_path, {
             "alertKey": alert_key,
             "at": now,
@@ -543,9 +566,10 @@ def record_build_alert_failure(
             entry = states.get(alert_key)
             if isinstance(entry, dict):
                 entry["notified"] = True
+                entry["pending_file"] = pending_path.name
 
         _build_alert_step(directory, mark_notified)
-        if alert_failures is not None:
+        if should_trigger and alert_failures is not None:
             alert_failures.append({
                 "alert_key": alert_key,
                 "ref": ref,
@@ -554,19 +578,61 @@ def record_build_alert_failure(
                 "consecutive_failures": count,
                 "pending_file": pending_path.name,
             })
-    return count, should_trigger
+    return count, should_trigger, pending_path.exists()
 
 
-def clear_build_alert_failure(directory: Path, alert_key: str) -> None:
-    def remove(states: dict[str, Any]) -> None:
-        states.pop(alert_key, None)
+def clear_build_alert_failure(directory: Path, alert_key: str, *, flushed_at: float | None = None) -> None:
+    def update(states: dict[str, Any]) -> None:
+        if flushed_at is not None:
+            states[alert_key] = {"flushed_at": flushed_at}
+        else:
+            states.pop(alert_key, None)
 
-    if (directory / BUILD_ALERT_STATE_FILE).exists():
-        _build_alert_step(directory, remove)
+    if flushed_at is not None or (directory / BUILD_ALERT_STATE_FILE).exists():
+        _build_alert_step(directory, update)
     try:
         _pending_alert_path(directory, alert_key).unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def was_recently_flushed_to_build(directory: Path, alert_key: str, now: float) -> bool:
+    """同一 alertKey 在 24 小时内已由待送达补发成功送达 BUILD 时返回 True。"""
+    if not (directory / BUILD_ALERT_STATE_FILE).exists():
+        return False
+
+    def check(states: dict[str, Any]) -> bool:
+        entry = states.get(alert_key)
+        if not isinstance(entry, dict):
+            return False
+        flushed_at = entry.get("flushed_at")
+        if type(flushed_at) not in (int, float) or not math.isfinite(flushed_at):
+            return False
+        if 0 <= now - flushed_at < DEDUPE_SEC:
+            return True
+        if now - flushed_at >= DEDUPE_SEC and "count" not in entry and not entry.get("notified"):
+            states.pop(alert_key, None)
+        return False
+
+    return bool(_build_alert_step(directory, check))
+
+
+def prune_inactive_build_alert_failures(
+    directory: Path, mode: str, active_keys_by_root: dict[str, set[str]],
+) -> None:
+    """本轮成功对账且不再到期的未落盘计数清零，保留仍有待送达文件的项。"""
+    if not active_keys_by_root or not (directory / BUILD_ALERT_STATE_FILE).exists():
+        return
+
+    def prune(states: dict[str, Any]) -> None:
+        for root, active_keys in active_keys_by_root.items():
+            prefix = f"{mode}|{root}|"
+            for alert_key in list(states):
+                if alert_key.startswith(prefix) and alert_key not in active_keys:
+                    if not _pending_alert_path(directory, alert_key).exists():
+                        del states[alert_key]
+
+    _build_alert_step(directory, prune)
 
 
 def flush_pending_build_reports(
@@ -580,11 +646,15 @@ def flush_pending_build_reports(
     window: CreationWindow,
     log_path: Path,
     summary: dict[str, Any],
-) -> None:
+    cache: dict[str, Any] | None = None,
+) -> tuple[set[str], set[str], bool]:
     """每轮先补发 to-build/pending-*.json 待送达记录，BUILD 可达补发成功即删除。"""
+    flushed_keys: set[str] = set()
+    attempted_keys: set[str] = set()
+    cache_changed = False
     to_build_dir = directory / "to-build"
     if not to_build_dir.is_dir():
-        return
+        return flushed_keys, attempted_keys, cache_changed
     for pending_path in sorted(to_build_dir.glob("pending-*.json")):
         try:
             record = json.loads(pending_path.read_text(encoding="utf-8"))
@@ -605,8 +675,15 @@ def flush_pending_build_reports(
                 pending_path.rename(pending_path.with_suffix(f".json.corrupt-{time.time_ns()}"))
             except OSError:
                 pass
+            if cache is not None:
+                for cached_key, cached_entry in cache.items():
+                    if _pending_alert_path(directory, cached_key).name == pending_path.name:
+                        if cached_entry.get("first_at") != PERMANENT and cached_entry.get("level", 0) >= 2:
+                            cached_entry["level"] = 1
+                            cache_changed = True
             continue
 
+        attempted_keys.add(alert_key)
         target_device = record.get("target_device") if isinstance(record.get("target_device"), str) else None
         ref = str(record.get("ref") or "")
         root = str(record.get("root") or "")
@@ -632,7 +709,12 @@ def flush_pending_build_reports(
                 pending_path.unlink(missing_ok=True)
             except OSError:
                 pass
-            clear_build_alert_failure(directory, alert_key)
+            clear_build_alert_failure(directory, alert_key, flushed_at=now)
+            flushed_keys.add(alert_key)
+            if cache is not None and alert_key in cache and cache[alert_key].get("first_at") != PERMANENT:
+                if cache[alert_key].get("level", 0) < 2:
+                    cache[alert_key]["level"] = 2
+                    cache_changed = True
             log_row: dict[str, Any] = {
                 "at": now, "outcome": "BUILD 待送达已补发", "alert_key": alert_key,
                 "ref": ref, "root": root, "deliver_to": actual_deliver_to,
@@ -644,7 +726,7 @@ def flush_pending_build_reports(
             summary["build_pending_flushed"] += 1
             continue
 
-        fail_count, _ = record_build_alert_failure(
+        fail_count, _, _ = record_build_alert_failure(
             directory,
             alert_key=alert_key,
             now=now,
@@ -656,6 +738,7 @@ def flush_pending_build_reports(
             ref=ref,
             root=root,
             alert_failures=summary["build_alert_failed"],
+            allow_trigger=False,
         )
         log_row = {
             "at": now, "outcome": "BUILD 待送达补发未确认", "alert_key": alert_key,
@@ -666,6 +749,7 @@ def flush_pending_build_reports(
             log_row["forward_to"] = forward_to
         append_log(log_path, log_row)
         summary["logged"] += 1
+    return flushed_keys, attempted_keys, cache_changed
 
 def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_reconcile, mode: str | None = None,
              now: float | None = None, directory: Path | None = None) -> dict[str, Any]:
@@ -687,7 +771,6 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         for key, entry in read_cache(cache_path).items()
         if entry.get("waiting_fixer") or entry["first_at"] == PERMANENT or now - entry["first_at"] < DEDUPE_SEC
     }
-    result = reconcile()
     summary: dict[str, Any] = {
         "mode": mode, "roots": 0, "due": 0, "fresh": 0, "rung": 0, "skipped": 0,
         "device_unreachable": 0, "note_owner_unreachable": 0,
@@ -697,6 +780,17 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         "logged": 0, "lead_unreachable": [], "build_alert_failed": [], "build_pending_flushed": 0,
         "unreachable_targets": [],
     }
+    window = CreationWindow(directory, None if live_clock else now)
+    build_attempted_keys: set[str] = set()
+    if mode == "ring":
+        _, build_attempted_keys, cache_changed = flush_pending_build_reports(
+            client, directory, now=now, self_device=self_device,
+            fixer_session=fixer_session, fixer_target=fixer_target,
+            window=window, log_path=log_path, summary=summary, cache=cache,
+        )
+        if cache_changed:
+            write_atomic(cache_path, cache)
+    result = reconcile()
     summary["parked"] = result.get("parked", 0)
     summary["cache_hits"] = result.get("cache_hits", 0)
     if "calls" in result:
@@ -707,7 +801,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         summary["skipped_roots"] = result["skipped"]
     if quota := result.get("rate_limit"):
         append_log(log_path, {"at": now, "mode": mode, "outcome": "rate_limit", **quota})
-        summary.update(rate_limit=quota, logged=1)
+        summary["rate_limit"] = quota
+        summary["logged"] += 1
         return summary
     if quotas := result.get("rate_limits"):
         summary["rate_limits"] = quotas
@@ -720,13 +815,6 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     level1_escalations: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], float]] = []
     level2_escalations: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], float]] = []
     attempted: dict[Any, str | None] = {}
-    window = CreationWindow(directory, None if live_clock else now)
-    if mode == "ring":
-        flush_pending_build_reports(
-            client, directory, now=now, self_device=self_device,
-            fixer_session=fixer_session, fixer_target=fixer_target,
-            window=window, log_path=log_path, summary=summary,
-        )
     fixer_unarchive_attempted = False
     fixer_unarchive_error: str | None = None
     active_keys_by_root: dict[str, set[str]] = {}
@@ -875,6 +963,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             cache[key] = _make_cache_entry(done_level, first_at, meta)
 
     def send_upper(key: str, row: dict[str, Any], action: dict[str, Any], meta: dict[str, Any], first_at: float) -> None:
+        if meta["to_build"] and (key in build_attempted_keys or was_recently_flushed_to_build(directory, key, now)):
+            cache[key] = _make_cache_entry(2, first_at, meta)
+            return
         target_addr = format_target(meta["target"])
         upper = meta["upper"]
         if upper is None or upper in {"NO_LEAD_SESSION", "NO_UPPER_SESSION"}:
@@ -924,8 +1015,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             outcome = "fixer_unreachable" if error in permanent_errors else "retry_next_round"
             extra_log: dict[str, Any] = {}
             triggered = False
+            has_pending = False
             if meta["to_build"]:
-                fail_count, triggered = record_build_alert_failure(
+                fail_count, triggered, has_pending = record_build_alert_failure(
                     directory,
                     alert_key=key,
                     now=now,
@@ -945,7 +1037,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 "error": error, **extra_log,
             })
             summary["logged"] += 1
-            if outcome != "retry_next_round" or triggered:
+            # 固定 APPROVE_EXEC_FIXER_SESSION 遇 UNDELIVERABLE 须保持 level 2 不重试（受 test_tick_continuation.py 基线约束）；
+            # 默认按需新建跨机上报路径（无固定 fixer_session）遇永久类错误仍走满 3 轮留痕补发，不吞 BUILD 告警。
+            if (not (meta["to_build"] and not fixer_session) and outcome != "retry_next_round") or triggered or has_pending:
                 cache[key] = _make_cache_entry(2, first_at, meta)
             return
         error = dispatch(client, upper_session, body)
@@ -963,8 +1057,9 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         outcome = "upper_unreachable" if error in UNDELIVERABLE else "retry_next_round"
         extra_log = {}
         triggered = False
+        has_pending = False
         if meta["to_build"]:
-            fail_count, triggered = record_build_alert_failure(
+            fail_count, triggered, has_pending = record_build_alert_failure(
                 directory,
                 alert_key=key,
                 now=now,
@@ -983,7 +1078,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             "deliver_to": upper_addr, "deliver_message": body, "error": error, **extra_log,
         })
         summary["logged"] += 1
-        if outcome != "retry_next_round" or triggered:
+        if (not meta["to_build"] and outcome != "retry_next_round") or triggered or has_pending:
             cache[key] = _make_cache_entry(2, first_at, meta)
 
     def deliver(target, items):
@@ -1206,6 +1301,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 and cached_key not in active_keys
             ):
                 del cache[cached_key]
+    prune_inactive_build_alert_failures(directory, mode, active_keys_by_root)
 
     write_atomic(cache_path, cache)
     if window.logged:
