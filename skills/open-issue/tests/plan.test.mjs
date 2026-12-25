@@ -284,3 +284,13 @@ test('挂接期间总单被编辑，重试也不覆盖或另建',()=>{
   assert.equal(issues.length,4);
   assert.equal(linked.length,3);
 });
+
+test('测试通配包含约定的夹具写入范围，只读夹具不算写入',()=>{
+  const p=structuredClone(plan);
+  p.tasks[0].files={'src/**/*.test.ts':'补回归'};
+  p.tasks[2].readOnly=['src/__tests__/helper.ts'];
+  assert.deepEqual(check(p).errors,[]);
+  delete p.tasks[2].readOnly;
+  p.tasks[2].files={'src/__tests__/helper.ts':'改夹具'};
+  assert.throws(()=>render(p),/范围重叠.*helper.ts/);
+});
