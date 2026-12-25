@@ -1,20 +1,20 @@
 ---
 name: approve-exec
-description: 触发词：批准执行。接在「开 issue」后吃总/独立/子 issue，按并行/串行原则派独立会话推到 Draft PR CI 全绿、lead 验收后转正式并跟进合并（Mivo 交合并伙伴，非 Mivo 按章程由 lead 合并）；不建台账、由对账任务叫醒，合后归档清自动化。仅向 BUILD 发交接/点名/范围变更/事故 4 类消息；独立 issue 走 direct，合并授权见正文。
+description: 触发词：批准执行。开了 issue 交 BUILD，独立单由 BUILD 直派，总单由 BUILD 开 lead，按并行/串行原则派独立会话推到 Draft PR CI 全绿、lead 验收后转正式并跟进合并（Mivo 交合并伙伴，非 Mivo 按章程由 lead 合并）；不建台账、由对账任务叫醒，合后归档清自动化。仅向 BUILD 发交接/点名/范围变更/事故 4 类消息；独立 issue 走 direct，合并授权见正文。
 trigger: 批准执行
 ---
 
 # approve-exec — 批准执行
 
-同一根单只接手一次。返工复用原执行会话和有效 PR。子单回执只给所属 lead，独立单回执只给常驻主控，BUILD 只验总单。
+同一根单只接手一次。返工复用原执行会话和有效 PR。子单回执只给所属 lead，独立单回执只给 BUILD。总单流程中 BUILD 只验总单。
 
-Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的章程和派发记录。普通会话按开单入口返回的 target 交接根单，已有归属沿用原主控。开单不授予开工权限，只有按章程已派的执行链可继续。
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的章程和派发记录。开了 issue 的任务只由 BUILD 按批准执行派发。其他会话（包括用户自己开的会话、INSIGHT 和其他伙伴）交 BUILD 后停止，不自派。开单不授予开工权限，只有按章程已派的执行链可继续。
 
-BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，独立单验收人填常驻主控，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交独立单主控验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
+BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话，离线或送达未知先对账。给原会话补 direct 章程，独立单验收人填 BUILD，保留分支和派发记录。单 PR 由执行会话核对当前提交的独立审查、端到端测试和 CI，按原授权合并、按需部署并取证后交 BUILD 验收。返工、回补、回退和替换 PR 仍由原会话处理。仅新增独立交付才由 BUILD 将根单升级为总单，保留已合记录，由唯一 Lead 验尚未合入的 PR，缩减后仍由原 Lead 收尾。BUILD 只验总目标、集成结果和完整交付证据，缺项或巡检异常退回 Lead，不代合。
 
-独立 issue 共用常驻主控，由主控派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 落盘章程。没有 lead，执行会话自行判定并推进到合并，最后由独立单主控验收，负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
+独立单由 BUILD 直派一个执行会话，拿到执行会话地址后再按 `charter.mjs parse-start` 与 `charter.mjs write` 写 direct 章程，`lead_session` 填执行会话地址，`acceptor_session` 填 BUILD 地址。没有 lead，执行会话自行判定并推进到合并，最后交 BUILD 验收。执行会话负责登记 dispatch 事件、Draft PR、CI、审查与 e2e、自检、转正式、合并、部署、首轮证据、自动化清理、清工作树和真机项收尾（界面档真机项的出测试包与三层比对在合并前做完）：自检后直接转正式，不发「批准执行待验收」；合并前、合并后都不向 BUILD 发进展或合并结果，闭环做完只把一条 `[批准执行] 交接验收` 发给章程的 `acceptor_session`。
 
-总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给独立单主控的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
+总 issue 模式的执行会话向章程中的 `lead_session` 汇报。direct 模式的执行会话不能向自己回报，发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种（见 [owner-protocol.md「direct 模式」](references/owner-protocol.md)）。BUILD 只接收消息表中的四种固定前缀。
 
 先读 `~/.claude/rules-lib/pr-discipline.md`、`~/.claude/rules-lib/sessions.md` 和 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md`。
 
@@ -52,7 +52,9 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 
 ## ⓪ issue 入口
 
-用法：`批准执行 owner/repo#号`。号可以是总 issue（标题以 `[总]` 开头、挂了子 issue）、独立 issue，或单个子 issue。入口消息原文就是授权原话；里面明确授权加急 admin 合并时，见「加急合并」。批准执行的入口是 M4 PRO 上的 BUILD 伙伴，由它发起 lead 会话；lead 和执行会话只开在 M3 MAX 或 M4 PRO（新建时显式传 `device`），开在其他电脑上时对账提醒送不到（见「对账任务」）。
+收到「批准执行」先查根单章程。当前会话既不是 BUILD 主会话，也不是该单章程里的 `lead_session`，就把单和授权原话交 BUILD 后停止，不开工。
+
+用法：`批准执行 owner/repo#号`。号可以是总 issue（标题以 `[总]` 开头、挂了子 issue）、独立 issue，或单个子 issue。入口消息原文就是授权原话；里面明确授权加急 admin 合并时，见「加急合并」。批准执行的入口是 M4 PRO 上的 BUILD 伙伴，总单由它发起 lead 会话，独立单由它直派；lead 和执行会话只开在 M3 MAX 或 M4 PRO（新建时显式传 `device`），开在其他电脑上时对账提醒送不到（见「对账任务」）。
 
 派发范围只有入口这个 issue（总 issue 时是它挂的子 issue）。用户之后说「继续」「并行接下来的」这类不带号的话，范围仍是本会话入口里的 issue；别的 issue 即使也在 PraiseZhu 名下、也没人做，也不派（2026-11-07 复盘：越界派了 #1839）。brief 的 `--root` 填入口 issue，脚本会拒绝范围外的子 issue。
 
@@ -70,7 +72,7 @@ lead 会话要在完全访问权限下运行：派出的执行会话继承 lead 
 
 direct 模式的执行会话标题使用会话标题函数生成的 `<人话任务名>丨<MMDD>`，开出 PR 后补上 `#<PR号>-`，不套用 `lead-` 前缀。
 
-**定章程**。来自 BUILD 的开工消息按「批准执行」「章程：」「用户原话：」三行处理，保留末尾附带的修复要求。用 `node scripts/charter.mjs parse-start --message <消息文件> --lead-session <本会话跨电脑地址>` 校验。将输出的 `charter` 对象保存为章程文件。用 `get_task_digest` 分别取派单方和本会话的实际回执 JSON，执行 `node scripts/charter.mjs write --root "$ROOT" --json "$CHARTER_FILE" --build-session "$BUILD_SESSION" --build-digest "$BUILD_DIGEST" --lead-digest "$LEAD_DIGEST"`（ROOT 取解析结果，BUILD_SESSION 填派单方会话，直派时派单方为独立单主控、LEAD_DIGEST 为作者回执，另加 `--kind "$KIND"`，仅接管存量直派加 `--takeover yes`），采用消息里的章程和用户原话，无需再次询问用户。解析报错按行核对原消息，记录为事故或卡住。输出含 `repair` 时，先用新会话的 `lead_session` 写章程，再按「收到修复要求」接续。
+**定章程**。来自 BUILD 的开工消息按「批准执行」「章程：」「用户原话：」三行处理，保留末尾附带的修复要求。用 `node scripts/charter.mjs parse-start --message <消息文件> --lead-session <本会话跨电脑地址>` 校验。将输出的 `charter` 对象保存为章程文件。用 `get_task_digest` 分别取派单方和本会话的实际回执 JSON，执行 `node scripts/charter.mjs write --root "$ROOT" --json "$CHARTER_FILE" --build-session "$BUILD_SESSION" --build-digest "$BUILD_DIGEST" --lead-digest "$LEAD_DIGEST"`（ROOT 取解析结果，BUILD_SESSION 填派单方会话，直派时派单方为 BUILD、LEAD_DIGEST 为作者回执，另加 `--kind "$KIND"`，仅接管存量直派加 `--takeover yes`），采用消息里的章程和用户原话，无需再次询问用户。解析报错按行核对原消息，记录为事故或卡住。输出含 `repair` 时，先用新会话的 `lead_session` 写章程，再按「收到修复要求」接续。
 
 没有有效章程时转 BUILD 核对归属，不自行派工。
 
@@ -152,7 +154,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 ## 普通任务回执
 
-从 `get_task_digest` 保留 ok、session_id、current_route 中的 harness、model、provider_id、provider_device_id、source_kind、model_group 与 effort，在本机核实来源，不公开原始回执。普通任务的 start 和 charter write 均传 `--build-session` 与 `--build-digest`（总单为 BUILD，独立单为独立单主控），write 另传 `--lead-digest`，直派传实际作者并说明 `--kind`。brief、session-request 和 claim 均传 `--lead --lead-digest`，前两者还需 `--lead-device`，claim 另传 `--author-digest --kind`。改派要核实本单逻辑路由的失败码和未创建回执，送达未知先对账。
+从 `get_task_digest` 保留 ok、session_id、current_route 中的 harness、model、provider_id、provider_device_id、source_kind、model_group 与 effort，在本机核实来源，不公开原始回执。普通任务的 start 和 charter write 均传 `--build-session` 与 `--build-digest`（总单和独立单均为 BUILD），write 另传 `--lead-digest`，直派传实际作者并说明 `--kind`。brief、session-request 和 claim 均传 `--lead --lead-digest`，前两者还需 `--lead-device`，claim 另传 `--author-digest --kind`。改派要核实本单逻辑路由的失败码和未创建回执，送达未知先对账。
 
 巡检分开记录投递失败、送达不明、未回执、查询被拒与目标确认缺失。检查未发起仅记巡检故障，不计主控失联，不据此唤醒或重派。缺少原始错误码时保留不确定性。
 
@@ -210,8 +212,4 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 
 直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
 
-## 独立单的收件人
-
-独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
-
-独立单按本机 `session_ids.independent_lead` 解析收件人，普通独立单只交独立单主控，直接交接、旧章程与看板一律不回退到 BUILD。地址缺失、无效、指向 BUILD、目标异常或与最新认领不符时只停该条，留痕且不记成功。先核实归属和送达状态，再去重补投。总单和有据可核的既定升级照旧。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。
+总单仍由各自的 lead 推进，BUILD 验收总单。

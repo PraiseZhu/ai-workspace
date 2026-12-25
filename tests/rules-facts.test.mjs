@@ -656,3 +656,30 @@ test('总单主控禁用 GPT，独立逻辑单可用 GPT', () => {
     assert.match(rules, /GPT 禁当 `praise-decide` 的 PR 总单主控。独立逻辑单走 `praise-write-logic`，可用 GPT/, file);
   }
 });
+
+test('开单只交 BUILD，保留总单 lead 对子单的验收职责', () => {
+  const doc = file => readFileSync(new URL(file, repo), 'utf8');
+  for (const file of ['claude/rules-lib/pr-discipline.md', 'claude/rules-lib/sessions.md',
+    'global-rules/task-issue-detail.md', 'skills/open-issue/SKILL.md']) {
+    assert.doesNotMatch(doc(file), /独立单主控|常驻主控|independent_lead|独立单的收件人/, file);
+  }
+  for (const name of ['approve-exec', 'open-issue']) {
+    assert.match(doc(`skills/${name}/SKILL.md`), /开了 issue 的任务只由 BUILD 按批准执行派发。其他会话.*交 BUILD 后停止，不自派/, name);
+  }
+  const approval = doc('skills/approve-exec/SKILL.md');
+  assert.match(approval, /## ⓪ issue 入口\s+[^\n]*既不是 BUILD 主会话，也不是该单章程里的 `lead_session`.*交 BUILD 后停止，不开工/);
+  assert.match(approval, /总 issue 模式的执行会话向章程中的 `lead_session` 汇报/);
+  assert.match(doc('global-rules/task-issue-detail.md'), /子 issue 的验收项由 lead 合并后勾掉自己验证过的项；总 issue 的验收项由 BUILD 验收时勾/);
+  assert.doesNotMatch(doc('skills/open-issue/SKILL.md'), /批准执行 <o>\/<r>#/);
+});
+
+test('各工作入口都将已开 issue 交 BUILD，个人会话仅续办存量 PR', () => {
+  for (const name of ['orca-fanout', 'thread-to-pr', 'create-pr', 'agy-swarm', 'agy-teamwork', 'goal']) {
+    const doc = readFileSync(new URL(`skills/${name}/SKILL.md`, repo), 'utf8');
+    assert.match(doc.split('\n---')[0], /description:.*(?:\n  .*)?开了 issue 交 BUILD/, name);
+    assert.doesNotMatch(doc, /一个 issue 开一个独立 Cindy 会话|补齐准备包直接提交开 PR|推进继续走 `approve-exec`|→ `approve-exec`/, name);
+  }
+  const device = readFileSync(new URL('global-rules/real-device-check.md', repo), 'utf8');
+  assert.match(device, /开了 issue 交 BUILD/);
+  assert.doesNotMatch(device, /用户自己会话推进 PR/);
+});

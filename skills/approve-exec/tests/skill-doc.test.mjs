@@ -445,3 +445,16 @@ test('#660 审查回报只接受完整提交号', () => {
   assert.match(line, /head 只写当前 40 位完整提交号/);
   assert.doesNotMatch(line, /7\s*位|前缀/);
 });
+
+test('独立单由 BUILD 直派，direct 章程与最终验收指向 BUILD', () => {
+  for (const file of [
+    'SKILL.md', 'README.md', 'references/owner-protocol.md', 'references/operations.md',
+    '../build-accept/SKILL.md', '../build-accept/README.md', '../build-accept/references/onboarding.md',
+  ]) {
+    const doc = readFileSync(join(root, file), 'utf8');
+    assert.doesNotMatch(doc, /独立单主控|常驻主控|independent_lead|独立单的收件人/, file);
+    assert.match(doc, /独立单由 BUILD 直派/, file);
+    assert.match(doc, /direct[^。\n]*`acceptor_session` 填为? BUILD 地址/, file);
+    assert.match(doc, /执行会话[^。\n]*交 BUILD 验收/, file);
+  }
+});

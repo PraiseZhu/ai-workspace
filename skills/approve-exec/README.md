@@ -1,6 +1,6 @@
 # approve-exec — 批准执行
 
-接在「开 issue」之后：用户说「批准执行 owner/repo#号」，lead 读总 issue（或独立 issue / 单个子 issue），按并行/串行原则把依赖已合入的子 issue 一次全派出去，每个子 issue 开一个独立会话（1 子 issue = 1 PR = 1 会话），执行会话按执行类型使用 Cindy 智能路由，由 Cindy 处理备选。lead 派完就停；执行会话推到 Draft PR CI 全绿后发消息叫醒 lead 验收，lead 判通过后执行会话转正式。转正式后由原会话用 GitHub 插件跟进到合并或关闭。Mivo 仓 PR 交合并伙伴，其他允许的非 Mivo PR 由 lead 按运行章程授权合并；执行会话只向 `lead_session` 汇报，BUILD 只接收总 issue 交接、用户点名、总 issue 范围变更、事故或卡住 4 类消息。PR 合入后 lead 归档已完成的会话、派下一批，收工归档前先在 M3 MAX / M4 PRO 清理本 run 自动化并附删除清单。
+接在「开 issue」之后：用户说「批准执行 owner/repo#号」，BUILD 直派独立单，总单由 lead 读总 issue 和子 issue，按并行/串行原则把依赖已合入的子 issue 一次全派出去，每个子 issue 开一个独立会话（1 子 issue = 1 PR = 1 会话），执行会话按执行类型使用 Cindy 智能路由，由 Cindy 处理备选。lead 派完就停；执行会话推到 Draft PR CI 全绿后发消息叫醒 lead 验收，lead 判通过后执行会话转正式。转正式后由原会话用 GitHub 插件跟进到合并或关闭。Mivo 仓 PR 交合并伙伴，其他允许的非 Mivo PR 由 lead 按运行章程授权合并；执行会话只向 `lead_session` 汇报，BUILD 接收总单和独立单交接、用户点名、总 issue 范围变更、事故或卡住 4 类消息。PR 合入后 lead 归档已完成的会话、派下一批，收工归档前先在 M3 MAX / M4 PRO 清理本 run 自动化并附删除清单。
 
 - 看现状、开工消息、通用带项目新建请求（`session-request`）、派发防重与 `project_path` 回执核对（`claim`）`scripts/batch.mjs`；验收与收工检查 `scripts/check-pr.mjs`；完成证明与反证 `scripts/verify-pr.mjs`；执行会话的做法 `references/owner-protocol.md`
 - 合并授权与部署授权见 SKILL.md「合并红线」。章程授权的 PraiseZhu 或 xindong 名下非 Mivo PR（含独立 issue）由 lead 按 `local-review` 档位取得所需审查和 e2e 结论后合并。GitHub 确认合入后，lead 关闭对应任务 issue。
@@ -151,8 +151,4 @@ BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization �
 
 新总单默认并行数等于子单数，最少 4、最多 6。status 对同仓同分支的具体文件检查直接和间接顺序，忽略仓库卡允许项，通配重叠只提示。混合依赖成环、草稿缺接口或硬依赖无原因也判 invalid。启用前创建、已派、已有 PR 和关闭的子单仅在 wait_hints 提示。
 
-## 独立单的收件人
-
-独立单共用常驻主控。主控按原授权派单、答疑和裁决，核验合并部署证据后关单、归档，不写产品代码。总单仍由各自的 lead 推进，BUILD 验收总单。
-
-独立单按本机 `session_ids.independent_lead` 解析收件人，普通独立单只交独立单主控，直接交接、旧章程与看板一律不回退到 BUILD。地址缺失、无效、指向 BUILD、目标异常或与最新认领不符时只停该条，留痕且不记成功。先核实归属和送达状态，再去重补投。总单和有据可核的既定升级照旧。旧章程无需改写。执行人以 `--mode direct` 生成消息，按返回的 `target_session_id` 投递。主控验收时在结果中填 `"actor":"independent_lead"`，已关单或同一次交接已有结论就跳过。只在需要用户决定、动手或第三次验收不通过时，由主控用 `--sender` 指定自身地址转达 BUILD。第三次退回使用 `--kind incident --reason third-rejection --round 3`。
+独立单由 BUILD 直派一个执行会话。BUILD 在 direct 章程中把 `lead_session` 填为执行会话地址，`acceptor_session` 填为 BUILD 地址。执行会话自检、合并、按需部署并取证后交 BUILD 验收。总单仍由各自的 lead 推进，BUILD 验收总单。

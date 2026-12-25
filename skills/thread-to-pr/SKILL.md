@@ -1,6 +1,6 @@
 ---
 name: thread-to-pr
-description: 两种场景：(1) Slack 线程 @Cindy 提改动需求（仓库/规则/技能/修 bug/功能）——读整条线程转交 BUILD，回填原样发回；(2) 本机对话里用户说「提交 pr」或「开 pr」——补齐准备包直接提交开 PR 并跟进。Slack 含 deepresearch/deep research/评估/深度评估/调研时不用，改用 deep-research。
+description: 两种场景：(1) Slack 线程 @Cindy 提改动需求（仓库/规则/技能/修 bug/功能）——读整条线程转交 BUILD，回填原样发回；(2) 本机对话里用户说「提交 pr」或「开 pr」——先交 BUILD。Slack 含 deepresearch/deep research/评估/深度评估/调研时不用，改用 deep-research。 开了 issue 交 BUILD 派发，普通会话停止，不自派。
 ---
 
 # thread-to-pr：从需求到 PR
@@ -11,7 +11,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 本 skill 覆盖三条路径：
 - **Slack 模式**（消息带 `<thread_context>` 或「本会话来自 Slack」）：由本文件「Slack 模式」处理。改动需求统一转交 BUILD 主会话推进，不再在线程里改代码，也不再等用户说「开 pr」；收到 BUILD 回填时原样发进线程。
-- **本机模式**（没有 `<thread_context>`，也没有「本会话来自 Slack」，且用户说「提交 pr」或「开 pr」）：先按「1. 确定仓库」的远端映射确定仓库文件、读其适用规则，再读 `pr.md` 的「本机模式」（不在表内则按目标仓自己的规则走）。
+- **本机模式**（没有 `<thread_context>`，也没有「本会话来自 Slack」，且用户说「提交 pr」或「开 pr」）：普通会话先交 BUILD 后停止。只有已获派发的执行会话才按「1. 确定仓库」的远端映射确定仓库文件、读其适用规则，再读 `pr.md` 的「本机模式」（不在表内则按目标仓自己的规则走）。
 - **BUILD 分派的执行会话**（由 BUILD 根据 `[转 BUILD] 新需求` 派到目标仓项目）：在目标仓项目里按本文件「执行会话准备段（1–6 步）」备齐改动、验证与 `.pr-prep/`，完成后直接进入 `pr.md` 提交、开 PR 并跟进（不再停下来等用户在线程里说「开 pr」）。
 
 ## Slack 模式（消息带 `<thread_context>` 或「本会话来自 Slack」）
@@ -58,7 +58,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 ## 执行会话准备段（本机模式补齐准备包 / BUILD 分派的执行会话）
 
-本机模式缺少完整 `.pr-prep/` 时按本段补齐；BUILD 分派到目标仓项目的执行会话按本段准备，完成后直接读 `pr.md` 提交、开 PR 并跟进，不再等用户在线程里说「开 pr」。
+本机模式仅限已派发的执行会话，缺少完整 `.pr-prep/` 时按本段补齐；BUILD 分派到目标仓项目的执行会话按本段准备，完成后直接读 `pr.md` 提交、开 PR 并跟进，不再等用户在线程里说「开 pr」。
 
 ## 1. 确定仓库
 

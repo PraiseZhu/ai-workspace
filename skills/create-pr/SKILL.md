@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: 新功能开始前预创建 GitHub feature 分支与 PR（仅 Mivo 默认开 Draft PR，其他仓按目标仓规则开正式 PR），并在该仓主目录内 `.worktrees/<name>/` 持久 git worktree 里开工（不用 /tmp、不占 projects/ 顶层）——多窗口/多 agent 并行不抢同一工作树，重启不丢现场。触发词：创建 PR。
+description: 新功能开始前预创建 GitHub feature 分支与 PR（仅 Mivo 默认开 Draft PR，其他仓按目标仓规则开正式 PR），并在该仓主目录内 `.worktrees/<name>/` 持久 git worktree 里开工（不用 /tmp、不占 projects/ 顶层）——多窗口/多 agent 并行不抢同一工作树，重启不丢现场。触发词：创建 PR。 开了 issue 交 BUILD 派发，普通会话停止，不自派。
 category: workflow
 priority: high
 tools_used:
