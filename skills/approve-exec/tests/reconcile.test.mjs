@@ -3834,3 +3834,71 @@ test('#583 复判结论投给原执行会话，重试键稳定，补合换键', 
   c.deps.decision.head = H2;
   assert.notEqual(due().key, first.key);
 });
+
+const waitingDeps = () => ({ ready: false, pending: [ref(12)], reviews: [], problems: [] });
+const earlyDispatch = ev('dispatch', T('00:00'), { session: 's11', note: '预开工' });
+
+test('#657 SC1：现读失败检查，开发和返工草稿立即提醒，正常检查不误报', () => {
+  const fixture = liveFixture();
+  fixture[`api repos/${R}/issues/11/comments?per_page=100&page=1`].pop();
+  const gh = Object.assign(args => fixture[args.join(' ')], { __login: 'lead-account', owner: 'lead-account' });
+  for (const conclusion of ['success', 'skipped', 'failure']) {
+    fixture[`api repos/${R}/commits/${H1}/check-runs?per_page=100`].check_runs = [
+      { status: 'completed', conclusion, completed_at: T('00:35') },
+    ];
+    const f = readFacts({ gh, rootRef: ref(10), now: T('00:36') });
+    const c = f.children[0];
+    c.deps = waitingDeps();
+    for (const events of [[earlyDispatch], [earlyDispatch, ev('verdict_revise', T('00:31'))]]) {
+      c.events = events;
+      assert.deepEqual(dueOf(f), conclusion === 'failure' ? ['wake_owner@11'] : []);
+    }
+    c.deps.ready = true;
+    assert.deepEqual(dueOf(f), []);
+  }
+});
+
+test('#657 SC2：上游未合 7140 分钟无提交，仍看护开发和返工会话', () => {
+  for (const events of [[earlyDispatch], [earlyDispatch, ev('verdict_revise', T('00:30'))]]) {
+    const c = child({ events, pr: pr(), deps: waitingDeps() });
+    const f = facts([c], { at: '2026-11-19T00:00:00Z', charter: CHARTER });
+    assert.deepEqual(dueOf(f), ['wake_owner@11']);
+    assert.match(reconcile(f).due[0].reason, /7140 分钟/);
+    assert.equal(prWatch(reconcile(f), f).find(j => j.role === 'owner').expected, true);
+    c.deps.reviews.push({ ok: true });
+    assert.deepEqual(dueOf(f), ['wake_owner@11']);
+    c.pr.pending_checks = true;
+    assert.deepEqual(dueOf(f), []);
+    assert.equal(prWatch(reconcile(f), f).find(j => j.role === 'owner').expected, false);
+  }
+});
+
+test('#657 SC3：上游未合不催验收、转正式、复核或合并', () => {
+  for (const [event, overrides] of [
+    ['ready_for_verdict', {}], ['verdict_pass', {}], ['verdict_pass', { head: H2 }],
+    ['verdict_pass', { draft: false, ready_at: T('02:00'), label_at: T('03:00') }],
+  ]) {
+    const c = child({ events: [earlyDispatch, ev(event, T('01:30'))], pr: pr(overrides), deps: waitingDeps() });
+    const f = facts([c], { charter: CHARTER });
+    assert.deepEqual(dueOf(f), []);
+    assert.ok(prWatch(reconcile(f), f).every(j => !j.expected));
+  }
+});
+
+for (const minutes of [29, 30, 359, 360, 361]) {
+  test(`#657 绿 CI 边界：上游未合，开发或返工 ${minutes} 分钟不催待验收`, () => {
+    const at = new Date(Date.parse(T('01:00')) + minutes * 60_000).toISOString();
+    for (const events of [[earlyDispatch], [earlyDispatch, ev('verdict_revise', T('00:30'))]]) {
+      const c = child({ events, deps: waitingDeps(), pr: pr({
+        failed_checks: false, last_check_completed_at: T('01:00'),
+      }) });
+      const f = facts([c], { at, charter: CHARTER });
+      assert.deepEqual(dueOf(f), minutes > 360 ? ['wake_owner@11'] : []);
+      if (minutes > 360) {
+        const [notice] = reconcile(f).due;
+        assert.match(notice.reason, /361 分钟没有新提交/);
+        assert.doesNotMatch(notice.reason, /待验收/);
+      }
+    }
+  });
+}
