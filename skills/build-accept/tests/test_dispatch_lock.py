@@ -379,7 +379,7 @@ class TakeoverTest(unittest.TestCase):
                 status = "verified"
             elif cmd[3:] != ["--scheduled"]:
                 status = cmd[-1]
-            elif len(commands) == 1:
+            elif len(commands) == 1 or commands[-2][1:] == ["--receipt", "failed"]:
                 status = "send"
             else:
                 status = "reconcile" if commands[-2][1:] == ["--receipt", "unknown"] else "pending"
@@ -410,6 +410,8 @@ class TakeoverTest(unittest.TestCase):
             self.assertEqual(run()["waiting"], [ref])
             self.assertEqual(len(calls), 1)
             self.assertFalse((root / "dispatch-pending.json").exists())
+            self.assertEqual(finish("failed")["receipts"], {ref: "failed"})
+            self.assertIn("首次开工", calls[-1])
             for failure in ["ARCHIVED", "DELETED", "NOT_FOUND"]:
                 self.assertEqual(finish(failure)["waiting"], [ref])
                 self.assertIn("首次开工", calls[-1])
@@ -418,7 +420,8 @@ class TakeoverTest(unittest.TestCase):
                 self.assertIn("禁止重复派单", calls[-1])
                 self.assertNotIn("首次开工", calls[-1])
             self.assertEqual(finish("delivered")["dispatched"], [ref])
-            self.assertEqual(commands, [[ref, "--scheduled"], *[[ref, "--scheduled", "--recheck"]]*3,
+            self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--receipt", "failed"],
+                                        [ref, "--scheduled"], *[[ref, "--scheduled", "--recheck"]]*3,
                                         [ref, "--receipt", "unknown"], [ref, "--scheduled"],
                                         [ref, "--scheduled", "--recheck"], [ref, "--receipt", "delivered"]])
             self.assertFalse(list(folder.iterdir()))
@@ -498,6 +501,56 @@ class TakeoverTest(unittest.TestCase):
             self.assertEqual(comments.index(prefix + "送达待核") + 1, comments.index(prefix + "仅对账 1"))
             self.assertEqual(bool(results[0]["dispatched"]), local == {"ok": True})
 
+    def test_scheduled_first_receipt_controls_next_message(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        ref = "example/project#1"
+        original = "批准执行 " + ref + "\n保留提醒  "
+        for outcome in ("HOST_NOT_READY", "AGENT_NOT_READY", {"ok": False},
+                        TimeoutError(), ConnectionError(), {}):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                item = dict(ref=ref, target="BUILD", boardHandoff=True, message=original)
+                mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
+                calls, receipts = [], []
+
+                def runner(cmd, **kwargs):
+                    reply = dict(ref=ref, target="BUILD")
+                    if "--receipt" in cmd:
+                        receipts.append(cmd[-1])
+                        reply["status"] = cmd[-1]
+                    elif not receipts:
+                        reply["status"] = "send"
+                    elif receipts[-1] == "failed":
+                        reply.update(status="send", message=original, replay=True)
+                    elif receipts[-1] == "unknown":
+                        reply.update(status="reconcile", message="请接管 " + ref)
+                    else:
+                        reply["status"] = "delivered"
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(reply))
+
+                class Client:
+                    def call(self, name, payload):
+                        calls.append(payload)
+                        if len(calls) > 1:
+                            return {"ok": True}
+                        if isinstance(outcome, str):
+                            exc = RuntimeError("dispatch")
+                            exc.code = outcome
+                            raise exc
+                        if isinstance(outcome, Exception):
+                            raise outcome
+                        return outcome
+
+                for _ in range(3):
+                    mod.run_once(client=Client(), target_session_id="test",
+                                 state_dir_path=Path(tmp), runner=runner)
+                    item.update(message="计划已变化", reminders=["新提醒"])
+                definite = isinstance(outcome, str) or outcome == {"ok": False}
+                self.assertEqual(receipts, ["failed" if definite else "unknown", "delivered"])
+                self.assertEqual([c["message"] for c in calls],
+                                 [original, original if definite else "请接管 " + ref])
+                self.assertEqual([c["target_session_id"] for c in calls], ["test", "test"])
+
     def test_unknown_after_scheduled_send_is_shared(self):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
@@ -511,7 +564,7 @@ class TakeoverTest(unittest.TestCase):
                     raise outcome
                 return outcome
 
-        for outcome in [TimeoutError(), {}, {"ok": False}]:
+        for outcome in [TimeoutError(), {}, ConnectionError()]:
             commands = []
 
             def runner(cmd, **kwargs):

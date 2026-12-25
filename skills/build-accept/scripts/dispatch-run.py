@@ -494,12 +494,14 @@ def dispatch_payload(item, message, target, values):
     return dict(target_session_id=session, message=message)
 
 
-def board_handoff(ref, receipt=None, runner=subprocess.run, expected=None, recheck=False):
+def board_handoff(ref, receipt=None, runner=subprocess.run, expected=None, recheck=False, dispatch=None):
     cmd = ["node", str(SCRIPTS_DIR / "lib" / "board-handoff.mjs"), ref]
     cmd += ["--receipt", receipt] if receipt else ["--scheduled"]
     if recheck:
         cmd.append("--recheck")
     env = build_env()
+    if dispatch:
+        env["BOARD_DISPATCH"] = json.dumps(dispatch, ensure_ascii=False)
     if expected:
         env["BOARD_EXPECTED_TARGET"] = expected
     result = runner(cmd, capture_output=True, text=True, timeout=120, env=env)
@@ -593,6 +595,7 @@ def run_once(
     needs_ui_mockup_sent: list[str] = []
     waiting = []
     failed: list[dict[str, Any]] = []
+    receipts = {}
 
     if not dry_run:
         # 复用本轮派单锁。读取失败提醒与补格式的 24 小时去重彼此独立。
@@ -669,18 +672,42 @@ def run_once(
         class Waiting(Exception):
             pass
 
-        def relay_uncertain(marker):
-            """跨机转发已结束且结果不明时返回 True，仍在等待或有明确结果时返回 False。"""
+        def record_receipt(ref, status):
+            result = board_handoff(ref, status, runner)
+            receipts[ref] = result["status"]
+
+        def relay_outcome(marker):
+            """识别需要更新共享交接记录的跨机回执，其他结果由 send 继续处理。"""
             nonce = json.loads(marker.read_text())["nonce"]
             if not re.fullmatch("[a-f0-9]{32}", nonce):
                 raise DispatchRunError("跨机转发记录异常")
             receipt = folder / nonce
             status = receipt.read_text().strip() if receipt.exists() else ""
             if not status and time.time() - marker.stat().st_mtime < 600:
-                return False
-            return status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
+                return None
+            if status in ("HOST_NOT_READY", "AGENT_NOT_READY", "failed"):
+                return "failed"
+            if status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered"):
+                return "unknown"
+            return None
+
+        class Rejected(DispatchRunError):
+            pass
+
+        def deliver(payload, shared_start):
+            try:
+                rc = client.call("sessions.dispatch", payload)
+            except Exception as exc:
+                if shared_start and getattr(exc, "code", None) in ("HOST_NOT_READY", "AGENT_NOT_READY"):
+                    raise Rejected(str(exc)) from exc
+                raise
+            if shared_start and isinstance(rc, dict) and (
+                    rc.get("ok") is False or rc.get("code") in ("HOST_NOT_READY", "AGENT_NOT_READY")):
+                raise Rejected("投递被拒绝")
+            return rc
 
         def send(item, message, kind, reconcile=False):
+            shared_start = kind == "start" and item.get("boardHandoff")
             payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
             key = relay_key(kind, item["ref"])
             marker = folder / key
@@ -713,19 +740,20 @@ def run_once(
             if reconcile and not message.startswith("请接管"):
                 payload = dispatch_payload(item, f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。", target, _LOCAL_VALUES)
             if not payload.get("silent"):
-                return client.call("sessions.dispatch", payload), payload["target_session_id"]
+                return deliver(payload, shared_start), payload["target_session_id"]
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             nonce = uuid.uuid4().hex
             receipt = (folder / nonce).resolve()
             tmp = folder / (nonce + ".tmp")
             tmp.write_text(json.dumps(dict(nonce=nonce, message=fingerprint, reconcile=reconcile)))
             os.replace(tmp, marker)
+            rejection = "HOST_NOT_READY、AGENT_NOT_READY 或返回 ok:false 写 failed，" if shared_start else ""
             payload["message"] = (
                 f"转送后必须将最终回执写入本机文件 {json.dumps(str(receipt))}。"
                 "仅目标实际接收成功写 delivered，明确失败写 ARCHIVED、DELETED 或 NOT_FOUND，"
-                "其余写 unknown。不要写正文。\n" + payload["message"])
+                f"{rejection}其余写 unknown。不要写正文。\n" + payload["message"])
             try:
-                rc = client.call("sessions.dispatch", payload)
+                rc = deliver(payload, shared_start)
             except Exception:
                 marker.unlink()
                 raise
@@ -760,15 +788,21 @@ def run_once(
                     if item.get("target") not in ("BUILD", "independent_lead"):
                         raise DispatchRunError("派单目标无效")
                     # 确认本机可投递后再占用共享认领，修复配置后由最新计划重试。
-                    dispatch_payload(item, message, target, _LOCAL_VALUES)
+                    route = dispatch_payload(item, "", target, _LOCAL_VALUES)
                 except Exception as exc:
                     failed.append({"ref": ref, "error": str(exc)})
                     continue
             if shared and marker.exists():
                 # 跨机结果不明时先记入共享交接记录，再按同一套冷却只发一次对账。
                 try:
-                    if relay_uncertain(marker):
-                        board_handoff(ref, "unknown", runner)
+                    outcome = relay_outcome(marker)
+                    if outcome == "failed" and not json.loads(marker.read_text()).get("reconcile"):
+                        record_receipt(ref, "failed")
+                        nonce = json.loads(marker.read_text())["nonce"]
+                        marker.unlink()
+                        (folder / nonce).unlink(missing_ok=True)
+                    elif outcome:
+                        record_receipt(ref, "unknown")
                         claim = board_handoff(ref, runner=runner, expected=item["target"])
                         if claim["status"] != "reconcile":
                             record = json.loads(marker.read_text())
@@ -781,7 +815,9 @@ def run_once(
                     continue
             if shared and not marker.exists():
                 try:
-                    claim = board_handoff(ref, runner=runner, expected=item["target"])
+                    dispatch = {"message": message, "reminders": item.get("reminders", []),
+                                "destination": hashlib.sha256(json.dumps(route, sort_keys=True).encode()).hexdigest()}
+                    claim = board_handoff(ref, runner=runner, expected=item["target"], dispatch=dispatch)
                     if claim["status"] == "reconcile":
                         reconcile = True
                     elif claim["status"] != "send":
@@ -789,7 +825,7 @@ def run_once(
                     if claim.get("message"):
                         message = claim["message"]
                         # 以最新认领的授权为准，只在首次开工时附回计划生成的提醒。
-                        if claim["status"] == "send":
+                        if claim["status"] == "send" and not claim.get("replay"):
                             message = "\n".join([message, *item.get("reminders", [])])
                 except Exception as exc:
                     failed.append({"ref": ref, "error": str(exc)})
@@ -820,13 +856,14 @@ def run_once(
                 failed.append({"ref": ref, "error": str(exc)})
                 if shared and not marker.exists():
                     try:
-                        board_handoff(ref, "unknown", runner)
+                        receipt = "failed" if isinstance(exc, Rejected) and not reconcile else "unknown"
+                        record_receipt(ref, receipt)
                     except Exception as write_error:
                         failed.append({"ref": ref, "error": str(write_error)})
                 continue
             if shared:
                 try:
-                    board_handoff(ref, "delivered", runner)
+                    record_receipt(ref, "delivered")
                 except Exception as exc:
                     failed.append({"ref": ref, "error": str(exc)})
                     continue
@@ -892,6 +929,7 @@ def run_once(
         "queued": [q.get("ref") for q in (report.get("queued") or []) if isinstance(q, dict) and q.get("ref")],
         "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
+        "receipts": receipts,
         "waiting": waiting,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}
