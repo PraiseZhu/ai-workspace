@@ -234,7 +234,7 @@ export function verifyStart(charter, root, issue, receipts) {
   const declared = parseHeader(splitSections(issue.body ?? ''), repo).exec_kind;
   const execKind = kind ? normalizeExecKind(kind) : declared ?? '混合';
   if (declared && execKind !== declared) reject('独立单执行类型与任务不符');
-  verifyAuthor(dispatcher, execKind, leadDigest, charter.lead_session, { logicFailed, failure, item: root });
+  verifyAuthor(dispatcher, execKind, leadDigest, charter.lead_session, { logicFailed, failure, item: root, takeover: receipts.takeover });
 }
 
 // write / read
@@ -291,7 +291,7 @@ export function main(argv = process.argv.slice(2)) {
       verifyStart(toCharter(raw), args.root, issue, {
         buildSession: args['build-session'], buildDigest: args['build-digest'],
         leadDigest: args['lead-digest'], kind: args.kind, logicFailed: args['logic-failed'] === 'yes',
-        failure: args['logic-failure'],
+        failure: args['logic-failure'], takeover: args.takeover === 'yes',
       });
       out = write({ gh, rootRef: args.root, raw, now: typeof args.now === 'string' ? args.now : nowIso() });
     } else if (cmd === 'read') out = read({ gh, rootRef: args.root });
