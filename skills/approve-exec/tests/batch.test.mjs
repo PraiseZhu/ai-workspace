@@ -2533,3 +2533,25 @@ test('脱敏章程在另一台设备登记时，开工和认领都要还原主�
   claim({ gh: ghFrom(fixture), itemRef: ref(11), session: 'worker', title: '跨机认领丨1225', remoteRunner });
   assert.deepEqual(calls, [ref(10), ref(10)]);
 });
+
+test('D11 老仓独立单缺主控地址仍要求有效合并顺序', () => {
+  const previous = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = join(import.meta.dirname, 'missing-local-values.json');
+  try {
+    const run = order => runStandaloneMergeRequest({
+      repo: 'xindong/mivo-canvas-plugin', order,
+      labels: [{ name: 'review:merge-ready' }],
+      charterOver: { mode:'direct', acceptor_session:'local:build' },
+      hasVerdict: false, directPrereview: true,
+    });
+    const missing = run('');
+    assert.equal(missing.status, 2, missing.stdout);
+    assert.match(missing.stderr, /未写有效「合并顺序」，不走自动合并/);
+    const valid = run('合并顺序：无');
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(JSON.parse(valid.stdout).route, 'partner');
+  } finally {
+    if (previous === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = previous;
+  }
+});

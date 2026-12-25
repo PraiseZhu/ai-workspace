@@ -387,6 +387,19 @@ def handoff_sections(secs):
             yield "### " + name, pattern, value.splitlines()
 
 
+def handoff_span(lines, title, pattern, rows):
+    start = lines.index(title) + 1
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    end = start
+    # 任务原文可能有续行。完整匹配后仍要检查其后有无旧的生成行。
+    if lines[start:start + len(rows)] == rows:
+        end += len(rows)
+    while end < len(lines) and pattern.fullmatch(lines[end]):
+        end += 1
+    return start, end
+
+
 def refresh_handoff(lines, secs):
     changed = False
     insert = 2 if len(lines) > 1 and lines[1].startswith("Closes ") else 1
@@ -396,13 +409,8 @@ def refresh_handoff(lines, secs):
             insert += 3 + len(rows)
             changed = True
             continue
-        start = lines.index(title) + 1
-        while start < len(lines) and not lines[start].strip():
-            start += 1
-        end = start
-        while end < len(lines) and pattern.fullmatch(lines[end]):
-            end += 1
-        if lines[start:start + len(rows)] != rows:
+        start, end = handoff_span(lines, title, pattern, rows)
+        if lines[start:end] != rows:
             lines[start:end] = rows
             changed = True
     return changed
@@ -777,8 +785,13 @@ def check(args):
 
     problems = []
     check_order(body, issue, issue_ref, issue_file, stage, pr_info)
-    for title, _, rows in handoff_sections(sections(strip_comments(issue))):
-        if "## 分工与交接" in issue and "\n".join([title, "", *rows]) not in strip_comments(body):
+    if "## 分工与交接" in issue:
+        body_lines = strip_comments(body).splitlines()
+        for title, pattern, rows in handoff_sections(sections(strip_comments(issue))):
+            if title in body_lines:
+                start, end = handoff_span(body_lines, title, pattern, rows)
+                if body_lines[start:end] == rows:
+                    continue
             problems.append(f"{title[4:]} 须保留 issue 原文")
     if task_refs(body) != [issue_ref.lower()]:
         problems.append("任务 issue 归属必须唯一")

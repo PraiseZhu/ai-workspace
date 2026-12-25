@@ -168,3 +168,31 @@ test('刷新同步三个交接段，保留人工补充和仓库原文，再次�
   save('old-handoff',fresh);
   assert.equal(run(args,{task}),fresh);
 });
+
+test('只读清单缩短后拒绝残留路径，刷新撤销通过状态且保留人工补充',()=>{
+  const task=original.replace('- `spec.md`','- `spec.md`\n- `extra.md`');
+  const old=passed(run(make,{task})).replace('### 四个时点','人工补充：请对照旧版本\n\n### 四个时点');
+  const args=['make',ref,'--refresh',save('shrunk',old),'--issue-file',source];
+  const fresh=run(args);
+  assert.doesNotMatch(fresh,/extra\.md/);
+  assert.match(fresh,/- `spec\.md`/);
+  assert.match(fresh,/待验证 .*须复测.*node test/);
+  assert.match(fresh,/人工补充：请对照旧版本/);
+  check(old,{task:original},/只读参考/);
+  check(fresh,{task:original});
+  save('shrunk',fresh);
+  assert.equal(run(args),fresh);
+});
+
+test('同一矛盾依赖在开单、正文生成与转正式三处均被拒绝',()=>{
+  const legacy=original.replace(/## 分工与交接[^]*?## 界面与交互预期/,'## 界面与交互预期');
+  const ready=save('ready-order',passed(run(make,{task:legacy})));
+  for(const dep of ['无（等 #3 合入）','none (wait for #2)','待绑定']){
+    const file=save('bad-dep',legacy.replace('无，随时可开工',dep));
+    const issue=spawnSync('bash',['scripts/gates/check-pr-issue.sh',ref,'--file',file],{encoding:'utf8'});
+    assert.equal(issue.status,1,dep);
+    assert.match(issue.stderr,/依赖解析失败/);
+    run(['make',ref,'--issue-file',file],{},/依赖解析失败/);
+    run(['check','--stage','ready',ready,ref,'--issue-file',file],{},/依赖解析失败/);
+  }
+});
