@@ -267,10 +267,71 @@ test('#675 SC9：无回执「待投递」超过 16 分钟转 BUILD 请接管（�
   assert.equal(run({ scheduled: true, now: t0 + 16 * 60_000 }).status, 'registered');
   row.body = '';
 
-  // 超过一个派单周期（16 分钟）转为向 BUILD 发「请接管（只核实）」，不重发原开工消息
-  const stale = run({ scheduled: true, now: t0 + 16 * 60_000 });
-  assert.equal(stale.status, 'reconcile');
-  assert.equal(stale.target, 'BUILD');
-  assert.match(stale.message, /^请接管 .*仅核实原投递、授权与归属，禁止重复派单/);
-  assert.doesNotMatch(stale.message, /^批准执行 /);
+  // 超过 16 分钟宽限后的第一个有效派单轮转为向 BUILD 发「请接管（只核实）」，不重发原开工消息
+  const r1 = run({ scheduled: true, now: t0 + 16 * 60_000 });
+  assert.equal(r1.status, 'reconcile');
+  assert.equal(r1.target, 'BUILD');
+  assert.match(r1.message, /^请接管 .*仅核实原投递、授权与归属，禁止重复派单/);
+  assert.doesNotMatch(r1.message, /^批准执行 /);
+  comments.at(-1).created_at = new Date(t0 + 16 * 60_000).toISOString();
+
+  // 仍查不到收件记录时最多再提醒至 3 次，第 4 次保留可见「看板交接 · 送达待核」待办并停止提醒（不静默结束）
+  const r2 = run({ scheduled: true, now: t0 + 32 * 60_000 });
+  assert.equal(r2.status, 'reconcile');
+  comments.at(-1).created_at = new Date(t0 + 32 * 60_000).toISOString();
+  const r3 = run({ scheduled: true, now: t0 + 48 * 60_000 });
+  assert.equal(r3.status, 'reconcile');
+  comments.at(-1).created_at = new Date(t0 + 48 * 60_000).toISOString();
+
+  const todo1 = run({ scheduled: true, now: t0 + 64 * 60_000 });
+  assert.equal(todo1.status, 'todo');
+  assert.equal(todo1.todo, true);
+  assert.equal(todo1.message, undefined);
+  assert.equal(comments.at(-1).body, '看板交接 · 送达待核');
+  const countAfterTodo = comments.length;
+  // 后续轮次维持可见待办，不再重复刷评论也不再重发
+  const todo2 = run({ scheduled: true, now: t0 + 80 * 60_000 });
+  assert.equal(todo2.status, 'todo');
+  assert.equal(comments.length, countAfterTodo);
+});
+
+test('#675 SC9 回放：占位后崩溃、回执丢失、重启迟到回执、人工与自动同时接单、撤权与改派均同一轮只起一个执行方且撤权零派单', () => {
+  const t0 = Date.parse('2026-12-26T02:00:00Z');
+  // 1) 占位后崩溃 + 收件后回执丢失 + 重启后迟到回执：绝不重发原开工消息
+  const c1 = fixture({ title: '回放-回执丢失与迟到' });
+  assert.equal(c1.run({ scheduled: true, now: t0 }).status, 'send');
+  c1.comments[0].created_at = new Date(t0).toISOString();
+  assert.equal(c1.run({ receipt: 'unknown' }).status, 'unknown');
+  // 进程重启后，迟到的重复「待投递」评论不能掩盖未知回执或重新触发 send
+  c1.comments.push({ ...c1.comments[0], id: 99 });
+  const afterCrash = c1.run({ scheduled: true, now: t0 + 60_000 });
+  assert.equal(afterCrash.status, 'reconcile');
+  assert.match(afterCrash.message, /^请接管 /);
+  // 迟到 delivered 回执落盘后本轮不再重复发
+  assert.equal(c1.run({ receipt: 'delivered' }).status, 'delivered');
+  assert.equal(c1.run({ scheduled: true, now: t0 + 2 * 60_000 }).status, 'delivered');
+
+  // 2) 人工与自动同时接单：人工先落盘 dispatch 事件或章程后，自动派单立即停止（零派单）
+  const c2 = fixture({ title: '回放-人工与自动同时接单' });
+  c2.comments.push({
+    id: 1,
+    user: { login: 'PraiseZhu' },
+    created_at: new Date(t0).toISOString(),
+    body: `批准执行派发：2026-12-26 ${ref} → 会话 manual-owner`,
+  });
+  const autoRes = c2.run({ scheduled: true, now: t0 + 1000 });
+  assert.equal(autoRes.status, 'accepted');
+  assert.equal(autoRes.message, undefined);
+  assert.equal(c2.comments.length, 1);
+
+  // 3) 撤权零派单；明确失败后改派目标不符拒绝重投
+  const c3 = fixture({ title: '回放-撤权与改派', body: '## 授权单\n{"entries":[],"revoked":true}' });
+  assert.equal(c3.run({ scheduled: true, now: t0 }).status, 'registered');
+  assert.equal(c3.comments.length, 0);
+
+  const c4 = fixture({ title: '回放-改派目标校验' });
+  const dispatch = { message: '批准执行 ' + ref, destination: 'dest-a', reminders: [] };
+  assert.equal(c4.run({ scheduled: true, now: t0, dispatch }).status, 'send');
+  assert.equal(c4.run({ receipt: 'failed' }).status, 'failed');
+  assert.throws(() => c4.run({ scheduled: true, now: t0 + 60_000, dispatch: { ...dispatch, destination: 'dest-b' } }), /原投递对象/);
 });

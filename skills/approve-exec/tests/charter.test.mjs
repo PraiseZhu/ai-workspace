@@ -607,7 +607,7 @@ test('公开仓直派章程不含会话地址，读回仍由 BUILD 验收', t =>
 });
 
 test('D11 与 #675 SC8：build-owner 门禁只放行验收人为 BUILD 的章程，拒绝非 BUILD 验收人、撤权与子单冒用', async t => {
-  const { owned } = await import('../../../scripts/gates/build-owner.mjs');
+  const { owned, policy, shouldBlock } = await import('../../../scripts/gates/build-owner.mjs');
   const raw = {...CHARTER,schema:'approve-exec/charter@1',mode:'direct',acceptor_session:'local:build'};
   const check = (overrides={}, child=false) => {
     const body = '<!-- approve-exec:charter v1 '+JSON.stringify({...raw,...overrides})+' -->';
@@ -622,7 +622,7 @@ test('D11 与 #675 SC8：build-owner 门禁只放行验收人为 BUILD 的章程
   const configuredBuild = `${JSON.parse(readFileSync(localFile, 'utf8')).device_ids['m4-pro']}::build-1`;
   const otherAcceptor = `${'c'.repeat(64)}::not-build`;
   withEnv({ APPROVE_EXEC_SESSION_REF_STORE: '' }, () => {
-    // BUILD 直派独立单（local:build 与真实 BUILD 地址）与总单子单照常放行
+    // BUILD 直派独立单（local:build 与真实 BUILD 地址）与合法 lead 派的总单子单照常放行
     assert.equal(check(), true);
     assert.equal(check({ acceptor_session: configuredBuild }), true);
     assert.equal(check({ mode: 'lead', acceptor_session: 'local:build' }, true), true);
@@ -632,12 +632,19 @@ test('D11 与 #675 SC8：build-owner 门禁只放行验收人为 BUILD 的章程
     assert.equal(check({ acceptor_session: BUILD }), false);
     assert.equal(check({ mode: 'lead', acceptor_session: otherAcceptor }, true), false);
     assert.equal(check({ acceptor_session: undefined }), false);
+    // SC8 边界记录：同白名单机器人账号下，非 BUILD 会话伪填 BUILD 验收人地址时门禁挡不住（由入口规则兜底）
+    assert.equal(check({ lead_session: `${'d'.repeat(64)}::spoofed-session`, acceptor_session: configuredBuild }), true);
     // 撤权、缺主控、子单冒用直派章程均拒绝
     assert.equal(check({ authorization: { entries: [], revoked: true } }), false);
     assert.equal(check({ lead_session: undefined }), false);
     assert.equal(check({ mode: 'lead', acceptor_session: undefined }), false);
     assert.equal(check({}, true), false);
   });
+  // SC8：enforceAt 之前只观察不拦，达到 enforceAt 后拦截（不改动 build-owner.json 的 enforceAt）
+  const enforceMs = Date.parse(policy().enforceAt);
+  assert.equal(shouldBlock(false, enforceMs - 1, policy().enforceAt), false);
+  assert.equal(shouldBlock(false, enforceMs, policy().enforceAt), true);
+  assert.equal(shouldBlock(true, enforceMs, policy().enforceAt), false);
   // 缺 local-values 时只认 local:build 占位，不放行未核实的裸地址
   withEnv({ AI_WORKSPACE_LOCAL_VALUES: join(import.meta.dirname, 'missing-local-values.json'), APPROVE_EXEC_SESSION_REF_STORE: '' }, () => {
     assert.equal(check(), true);

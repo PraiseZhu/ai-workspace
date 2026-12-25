@@ -552,6 +552,13 @@ def dispatch_backfill(client, target, sdir, failed, runner):
     return sent
 
 
+def aux_action_key(ref: str, action: str, item: dict[str, Any], message: str) -> str:
+    """按「根单 + 动作 + 正文版本」生成幂等键，同一输入不重复启动。"""
+    raw_version = item.get("bodyVersion") or item.get("updatedAt") or ""
+    version = str(raw_version).strip() or hashlib.sha256(message.encode("utf-8")).hexdigest()[:16]
+    return f"{ref.strip().lower()}|{action}|{version}"
+
+
 def run_once(
     *,
     client: Any,
@@ -559,6 +566,7 @@ def run_once(
     target_session_id: str | None = None,
     state_dir_path: Path | None = None,
     runner: Any = subprocess.run,
+    verify_aux_delivered: Any = None,
 ) -> dict[str, Any]:
     target = target_session_id or os.environ.get("BUILD_ACCEPT_TARGET_SESSION_ID") or DEFAULT_BUILD_SESSION_ID
     sdir = state_dir_path or state_dir()
@@ -741,43 +749,116 @@ def run_once(
                 del pending[key]
                 save_pending()
 
-        for item in needs_format_items:
-            ref, message = format_needs_format_message(item)
-            if not ref or not message:
-                continue
-            try:
-                rc, destination = send(item, message, "format")
-            except Exception as exc:
-                failed.append({"ref": ref, "kind": "needs_format", "error": str(exc)})
-                continue
-            if not is_confirmed_receipt(rc, destination):
-                failed.append({
-                    "ref": ref,
-                    "kind": "needs_format",
-                    "error": json.dumps(rc, ensure_ascii=False) if rc is not None else "empty_receipt",
-                })
-                continue
-            needs_format_sent.append(ref)
-            mark_needs_format_refs([ref], state_dir_path=sdir)
+        aux_file = sdir / "dispatch-aux-state.json"
+        now_ms = int(time.time() * 1000)
+        window_ms = DEDUPE_WINDOW_SEC * 1000
+        try:
+            raw_aux = json.loads(aux_file.read_text(encoding="utf-8")) if aux_file.exists() else {}
+        except (OSError, ValueError) as exc:
+            raise DispatchRunError("辅助动作去重状态不可读，停止派发") from exc
+        if not isinstance(raw_aux, dict) or any(
+            not isinstance(k, str) or not k or not isinstance(v, dict)
+            or v.get("status") not in ("unconfirmed", "confirmed")
+            or not _is_valid_positive_num(v.get("ts"))
+            for k, v in raw_aux.items()
+        ):
+            raise DispatchRunError("辅助动作去重状态异常，停止派发")
+        aux_state: dict[str, dict[str, Any]] = {
+            k: v for k, v in raw_aux.items() if now_ms - int(v["ts"]) < window_ms
+        }
 
-        for item in needs_ui_mockup_items:
-            ref, message = format_needs_ui_mockup_message(item)
-            if not ref or not message:
-                continue
-            try:
-                rc, destination = send(item, message, "mockup")
-            except Exception as exc:
-                failed.append({"ref": ref, "kind": "needs_ui_mockup", "error": str(exc)})
-                continue
-            if not is_confirmed_receipt(rc, destination):
+        def save_aux_state():
+            sdir.mkdir(parents=True, exist_ok=True)
+            tmp = aux_file.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(aux_state, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, aux_file)
+
+        def check_aux_already_delivered(ref, action, key, message, destination):
+            if verify_aux_delivered is not None:
+                return verify_aux_delivered(
+                    ref=ref, action=action, key=key, message=message, target_session_id=destination,
+                )
+            return False
+
+        def process_aux_items(items, action, send_kind, formatter, sent_list, mark_fn):
+            seen_aux: set[str] = set()
+            for item in items:
+                ref, message = formatter(item)
+                if not ref or not message:
+                    continue
+                key = aux_action_key(ref, action, item, message)
+                if key in seen_aux:
+                    continue
+                seen_aux.add(key)
+                prev = aux_state.get(key)
+                if prev and prev["status"] == "confirmed":
+                    continue
+                if prev and prev["status"] == "unconfirmed":
+                    try:
+                        already = check_aux_already_delivered(ref, action, key, message, target)
+                    except Exception as exc:
+                        failed.append({"ref": ref, "kind": action, "reason": "verify_failed", "error": str(exc)})
+                        continue
+                    if already is True:
+                        aux_state[key] = {"status": "confirmed", "ts": now_ms}
+                        save_aux_state()
+                        mark_fn([ref], state_dir_path=sdir)
+                        continue
+                    if already is not False:
+                        failed.append({"ref": ref, "kind": action, "reason": "verify_unknown", "error": "无法确认是否已排队或已处理"})
+                        continue
+                try:
+                    rc, destination = send(item, message, send_kind)
+                except Exception as exc:
+                    err_code = getattr(exc, "code", None)
+                    if err_code in ("HOST_NOT_READY", "AGENT_NOT_READY"):
+                        failed.append({"ref": ref, "kind": action, "reason": "rejected", "error": str(exc)})
+                    else:
+                        aux_state[key] = {"status": "unconfirmed", "ts": now_ms}
+                        save_aux_state()
+                        failed.append({"ref": ref, "kind": action, "reason": "unconfirmed", "error": str(exc)})
+                    continue
+                if is_confirmed_receipt(rc, destination):
+                    aux_state[key] = {"status": "confirmed", "ts": now_ms}
+                    save_aux_state()
+                    sent_list.append(ref)
+                    mark_fn([ref], state_dir_path=sdir)
+                    continue
+                if isinstance(rc, dict) and rc.get("target_session_id") not in (None, destination):
+                    failed.append({
+                        "ref": ref,
+                        "kind": action,
+                        "reason": "wrong_target",
+                        "error": json.dumps(rc, ensure_ascii=False),
+                    })
+                    continue
+                if isinstance(rc, dict) and (
+                    rc.get("ok") is False or rc.get("code") in ("HOST_NOT_READY", "AGENT_NOT_READY")
+                ):
+                    failed.append({
+                        "ref": ref,
+                        "kind": action,
+                        "reason": "rejected",
+                        "error": json.dumps(rc, ensure_ascii=False),
+                    })
+                    continue
+                aux_state[key] = {"status": "unconfirmed", "ts": now_ms}
+                save_aux_state()
                 failed.append({
                     "ref": ref,
-                    "kind": "needs_ui_mockup",
+                    "kind": action,
+                    "reason": "unconfirmed",
                     "error": json.dumps(rc, ensure_ascii=False) if rc is not None else "empty_receipt",
                 })
-                continue
-            needs_ui_mockup_sent.append(ref)
-            mark_needs_ui_mockup_refs([ref], state_dir_path=sdir)
+
+        process_aux_items(
+            needs_format_items, "needs_format", "format",
+            format_needs_format_message, needs_format_sent, mark_needs_format_refs,
+        )
+        process_aux_items(
+            needs_ui_mockup_items, "needs_ui_mockup", "mockup",
+            format_needs_ui_mockup_message, needs_ui_mockup_sent, mark_needs_ui_mockup_refs,
+        )
 
     return {
         "backfill": [] if dry_run else dispatch_backfill(client, target, sdir, failed, runner),
