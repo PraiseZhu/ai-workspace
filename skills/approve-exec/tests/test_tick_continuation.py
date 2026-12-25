@@ -1285,6 +1285,29 @@ class TickTest(unittest.TestCase):
                     tick.run_once(client=c_up, reconcile=lambda: result([action]), mode="ring", now=NOW + 40 * 60, directory=err_dir)
                     self.assertEqual([c["target_session_id"] for c in c_up.calls], ["lead-1"])
 
+    def test_agent_not_ready_retries_new_upper_relay_but_not_existing_fixer(self):
+        data = result([self.two[1]])
+        data["runs"][0]["acceptor_session"] = OTHER_DEVICE + "::upper"
+        for existing in (False, True):
+            env = {"APPROVE_EXEC_SELF_DEVICE": SELF_DEVICE}
+            if existing:
+                env["APPROVE_EXEC_FIXER_SESSION"] = "fixer"
+            with self.subTest(existing=existing), patch.dict("os.environ",env,clear=True):
+                directory = self.dir / ("existing" if existing else "new")
+                def run(client, minutes):
+                    return tick.run_once(client=client,reconcile=lambda:data,mode="ring",
+                                         now=NOW+minutes*60,directory=directory)
+                run(FakeClient(),0)
+                failed = FakeClient({"fixer" if existing else None:"AGENT_NOT_READY"})
+                self.assertEqual(run(failed,40)["escalated_upper"],0)
+                last = json.loads((directory/"due-log.jsonl").read_text().splitlines()[-1])
+                self.assertEqual(last["error"],"AGENT_NOT_READY")
+                self.assertEqual(last["outcome"],"fixer_unreachable" if existing else "retry_next_round")
+                recovered = FakeClient()
+                self.assertEqual(run(recovered,45)["escalated_upper"],0 if existing else 1)
+                run(recovered,50)
+                self.assertEqual(len(recovered.calls),0 if existing else 1)
+
     def test_222_sc8_cross_device_upper_creates_on_demand_fixer_and_local_upper_unchanged(self):
         # #222 SC8：第 40 分钟报上一层、上一层在别的电脑且未设 APPROVE_EXEC_FIXER_SESSION 时，
         # 按需新建一次性静默修复员转发；上一层在本机时照旧直接发、调用参数不变

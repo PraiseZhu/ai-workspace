@@ -723,9 +723,16 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
             # 本轮不再监控的目标不接收迟到查询，也不再转发陈旧的失联提醒。
             for field in ("awaiting", "creating", "probe_confirmed"):
                 item.pop(field, None)
-            if item.get("alert") in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT):
-                item.pop("alert", None)
-                item.pop("alertKey", None)
+            if item.get("alert"):
+                # 巡检与操作失败可能合并在同一条告警中，只移除已经失效的巡检部分。
+                parts = item["alert"].split("；")
+                retained = [part for part in parts if part not in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT)
+                            and not part.startswith("巡检故障：")]
+                if not retained:
+                    item.pop("alert", None)
+                    item.pop("alertKey", None)
+                elif len(retained) != len(parts):
+                    set_alert(item, "；".join(retained))
             if not item.get("alert") and now - item.get("at", 0) >= 86400:
                 del states[sid]
         for sid, job in local.items():

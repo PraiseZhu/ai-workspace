@@ -338,6 +338,26 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
         self.client.call.assert_called_once()
         self.assertEqual(self.state()["alertKey"],"real")
 
+    def test_retired_failed_probe_stops_retrying_stale_delivery(self):
+        self.client.call.return_value = {"ok":False,"code":"AGENT_NOT_READY"}
+        self.watch(0)
+        stale = self.state()
+        self.assertIn("巡检未发出",stale["alert"])
+        self.jobs=[]
+        self.client.call.reset_mock()
+        self.watch(300)
+        self.watch(600)
+        self.client.call.assert_not_called()
+        self.assertNotIn("alert",self.state())
+        self.assertEqual(self.state().get("misses",0),0)
+        stale["alert"]="接手回执未知；"+stale["alert"]
+        self.path.write_text(json.dumps({"s":stale}))
+        self.watch(900)
+        self.client.call.assert_called_once()
+        message=self.client.call.call_args.args[1]["message"]
+        self.assertIn("接手回执未知",message)
+        self.assertNotIn("巡检未发出",message)
+
     def test_probe_failures_do_not_act_or_recover_on_dispatch_only(self):
         self.job.update(queue_watch=True)
         for step, (result, kind) in enumerate([
