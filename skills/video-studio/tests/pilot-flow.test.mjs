@@ -169,3 +169,32 @@ test('pilot-clock 无暂停且已批准，恰好两小时可交，迟一毫秒�
   assert.equal(result.ready, false);
   assert.ok(result.blocked.includes('两小时未交带声试片'));
 });
+
+test('pilot-clock 乱序重试中夹有无效事件时仍取首次有效时间', () => {
+  const x = fixture();
+  x.clock.now = at(50);
+  const e = { stage: 'check', verified: true, artifact: media, digest: planPilot(x).digest, at: at(20) };
+  for (const invalid of [{ stage: 'heartbeat' }, { ...e, at: '无效' }, null]) {
+    x.clock.events = [{ ...e, at: at(40) }, invalid, e];
+    const { progress } = planPilot(x);
+    assert.equal(progress.reports[0].at, at(20));
+    assert.equal(progress.reports[0].status, 'done');
+    assert.equal(progress.idleMs, 30 * minute);
+    assert.match(progress.next, /带声试片/);
+  }
+});
+
+test('pilot-clock 试片不能重复登记为候选，独立成果仍能推进', () => {
+  const x = approved();
+  const e = { stage: 'candidate', verified: true, artifact: x.preview.media,
+    digest: x.preview.digest, at: at(89) };
+  x.clock.events = [e];
+  const { progress } = planPilot(x);
+  assert.equal(progress.reports[3].status, 'pending');
+  assert.equal(progress.idleMs, 30 * minute);
+  assert.ok(progress.next);
+  x.clock.events.push({ ...e, artifact: 'c'.repeat(64) });
+  const updated = planPilot(x).progress;
+  assert.equal(updated.reports[3].status, 'done');
+  assert.equal(updated.idleMs, minute);
+});
