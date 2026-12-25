@@ -6,6 +6,7 @@
 // 用法：
 //   node skills/build-accept/scripts/dispatch.mjs [--dry-run]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { createHash } from 'node:crypto';
 import { INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { owned, exception, policy } from '../../../scripts/gates/build-owner.mjs';
 import { isKnownPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
@@ -335,11 +336,19 @@ export const EXCLUSION_POLICY = Object.freeze({
   source_check_failed: 'retry', charter_check_failed: 'retry', batch_status_failed: 'retry', visibility_failed: 'retry', dependency_failed: 'retry',
 });
 
+function bodyVersion(body) {
+  return typeof body === 'string' ? createHash('sha256').update(body).digest('hex') : undefined;
+}
+
+function auxCacheKey(ref, version) {
+  return version ? ref + '|' + version : ref;
+}
+
 function requestFormat(list, cache, now, windowMs, issue, reasons) {
-  const last = lookupStateTs(cache, issue.ref);
+  const last = lookupStateTs(cache, auxCacheKey(issue.ref, issue.bodyVersion));
   if (typeof last === 'number' && now - last < windowMs) return last;
   const reason = formatNeedsFormatReason(reasons);
-  list.push({ ...issue, target: ROOT_TITLE_RE.test(issue.title) ? 'BUILD' : 'independent_lead', reasons, reason, message: formatNeedsFormatMessage(issue.ref, reason) });
+  list.push({ ...issue, target: 'BUILD', reasons, reason, message: formatNeedsFormatMessage(issue.ref, reason) });
   return null;
 }
 
@@ -380,7 +389,7 @@ export function selectCandidates(
   {
     owner = DEFAULT_OWNER,
     readCharter,
-    readBatchStatus,
+    readBatchStatus, readBody = item => item.body,
     verifySource = () => false,
     dispatchedCache = {},
     needsFormatCache = {},
@@ -485,6 +494,7 @@ export function selectCandidates(
     if (typeof readBatchStatus !== 'function') {
       throw new Error('selectCandidates 必须传入 readBatchStatus');
     }
+    const version = () => bodyVersion(readBody(item, ref));
     let statusRes;
     try {
       statusRes = readBatchStatus(ref, item);
@@ -493,7 +503,7 @@ export function selectCandidates(
       if (/^视频(?:任务存在多个声明|子单执行类型不一致|和普通任务不可混派)/.test(error?.message)) {
         excluded.push({ ref, title, reason: 'invalid_video', detail: error.message });
         requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs,
-          { ref, repo, title, priority, createdAt: item?.createdAt ?? null }, [{ ref, reason: error.message }]);
+          { ref, repo, title, priority, createdAt: item?.createdAt ?? null, bodyVersion: version() }, [{ ref, reason: error.message }]);
         continue;
       }
       excluded.push({ ref, title, reason: 'batch_status_failed', detail: `batch.mjs status 报错：${error?.message ?? String(error)}` });
@@ -520,14 +530,14 @@ export function selectCandidates(
     const existing = statusItems.some(it => ['needs_owner', 'in_progress'].includes(it?.state));
     if (!existing && (!priority || !ALLOWED_PRIORITIES.has(priority))) {
       const detail = '优先级缺失或无效，请按范式补齐 P0–P3';
-      requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, issue, [{ ref, reason: detail }]);
+      requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, { ...issue, bodyVersion: version() }, [{ ref, reason: detail }]);
       excluded.push({ ref, title, reason: 'priority_excluded', detail });
       continue;
     }
     const invalidItems = statusItems.filter((it) => it?.state === 'invalid');
     if (!existing && invalidItems.length > 0) {
       const detail = invalidItems.map((it) => `${it.ref}: ${it.reason ?? 'invalid'}`).join('；');
-      const lastFormatTs = requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, issue,
+      const lastFormatTs = requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, { ...issue, bodyVersion: version() },
         invalidItems.map(it => ({ ref: it.ref ?? ref, reason: String(it.reason ?? 'invalid') })));
       excluded.push({
         ref,
@@ -545,19 +555,21 @@ export function selectCandidates(
       const detail = uiConfirmItems.map((it) => `${it.ref ?? ref}: ${it.reason ?? 'needs_ui_confirm'}`).join('；');
       let notifiedSuffix = '';
       if (missingItems.length > 0) {
-        const lastUiTs = lookupStateTs(needsUiMockupCache, ref);
+        const bodyHash = version();
+        const lastUiTs = lookupStateTs(needsUiMockupCache, auxCacheKey(ref, bodyHash));
         const recentlyNotified = typeof lastUiTs === 'number'
           && Number.isFinite(lastUiTs)
           && now - lastUiTs < dedupeWindowMs;
         if (!recentlyNotified) {
           const reasonText = formatNeedsUiMockupReason(missingItems);
           needsUiMockup.push({
+            bodyVersion: bodyHash,
             ref,
             repo,
             title,
             priority,
             createdAt: item?.createdAt ?? null,
-            target: isRoot ? 'BUILD' : 'independent_lead',
+            target: 'BUILD',
             reasons: missingItems.map((it) => ({
               ref: it.ref ?? ref,
               reason: String(it.reason ?? '缺界面稿'),
@@ -1083,7 +1095,7 @@ export function planDispatch({
           title: c.title,
           priority: c.priority,
           createdAt: c.createdAt,
-          target: c.kind === 'single' ? 'independent_lead' : 'BUILD',
+          target: 'BUILD',
           message: formatDispatchMessage(c.ref, dedupedSameFiles, warnings),
           reminders: dispatchReminders(dedupedSameFiles, warnings),
           warnings,
@@ -1191,7 +1203,6 @@ export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
       const issue = readIssue(gh, item.repo, item.number);
       if (blocked(issue)) return;
       ref = declaredParent(issue.body, item.repo) ?? task;
-      if (ref === task && !ROOT_TITLE_RE.test(issue.title)) target = 'independent_lead';
       if (ref !== task) {
         const root = parseIssueRef(ref);
         if (!isAllowedRepo(root.repo) || blocked(readIssue(reader(root.repo), root.repo, root.number))) return;
@@ -1269,6 +1280,13 @@ export function runDispatch({
     owner,
     readCharter,
     readBatchStatus: readBatchStatusFn,
+    readBody(item, ref) {
+      if (typeof item.body === 'string') return item.body;
+      const { repo, number } = parseIssueRef(ref);
+      const body = readIssue(ghByOwner(repo.split('/')[0]), repo, number)?.body;
+      if (typeof body !== 'string') throw new Error('无法核实补件正文版本 ' + ref);
+      return body;
+    },
     dispatchedCache: stateRead.dispatched,
     needsFormatCache: stateRead.needs_format,
     needsUiMockupCache: stateRead.needs_ui_mockup,
@@ -1386,7 +1404,7 @@ export function runDispatch({
     } catch (error) {
       selection.excluded.push({ ref, title, reason: 'invalid_video', detail: error.message });
       requestFormat(selection.needs_format, stateRead.needs_format, now, DEDUPE_WINDOW_MS,
-        { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
+        { ref, repo, title, priority, createdAt, bodyVersion: bodyVersion(root.issue.body) }, [{ ref, reason: error.message }]);
       return null;
     }
     if (video) {
@@ -1410,11 +1428,11 @@ export function runDispatch({
     } catch (error) {
       selection.excluded.push({ ref, title, reason: 'invalid_authorization', detail: error.message });
       requestFormat(selection.needs_format, stateRead.needs_format, now, DEDUPE_WINDOW_MS,
-        { ref, repo, title, priority, createdAt }, [{ ref, reason: error.message }]);
+        { ref, repo, title, priority, createdAt, bodyVersion: bodyVersion(root.issue.body) }, [{ ref, reason: error.message }]);
       return null;
     }
     if (selection.takeovers.includes(cand)) {
-      takeovers.set(ref.toLowerCase(), { ref, target: cand.kind === 'single' ? 'independent_lead' : 'BUILD', message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
+      takeovers.set(ref.toLowerCase(), { ref, target: 'BUILD', message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
       return null;
     }
     if (takeovers.has(ref.toLowerCase())) return null;

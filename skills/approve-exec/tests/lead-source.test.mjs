@@ -14,7 +14,7 @@ function fixture(t) {
   const file = installBindings(t);
   const build = '1'.repeat(64);
   const lead = '2'.repeat(64);
-  fs.writeFileSync(file, JSON.stringify({ device_ids: { first: build, second: lead } }));
+  fs.writeFileSync(file, JSON.stringify({ device_ids: { first: build, second: lead, 'm4-pro': build }, session_ids: { build: 'build-1' } }));
   const candidate = { agentKind: 'cc', providerId: 'anthropic', model: 'previous', effort: 'low' };
   const primary = { ...candidate, at: 'first' };
   const secondary = { ...candidate, at: 'second', merged: 'auto:anthropic' };
@@ -46,11 +46,18 @@ function run(role, device) {
   return controller(digest, 'test', role);
 }
 
-test('BUILD 只认自身来源，主控专属设备不能反向借用', t => {
+test('BUILD 只认自身来源，主控专属设备不能反向借用，非 Opus 5.5 的 lead 仍被拒', t => {
   const { build, lead } = fixture(t);
   assert.equal(run('BUILD', build).effort, 'xhigh');
   assert.throws(() => run('BUILD', lead), /来源/);
-  for (const role of ['主控', '独立单主控']) assert.equal(run(role, lead).effort, 'high');
+  assert.equal(run('主控', lead).effort, 'high');
+  for (const badModel of ['claude-opus-5-6', 'claude-sonnet-4-5']) {
+    const badDigest = JSON.stringify({ ok: true, session_id: 'test', current_route: {
+      harness: 'claude-code', provider_id: 'anthropic', model: badModel,
+      effort: 'high', provider_device_id: lead, source_kind: 'device',
+    } });
+    assert.throws(() => controller(badDigest, 'test', '主控'), /主控/);
+  }
 });
 
 test('仅匹配的合并来源允许主控兼容 BUILD，展平后只认显式设备', t => {
@@ -64,10 +71,8 @@ test('仅匹配的合并来源允许主控兼容 BUILD，展平后只认显式�
   primary.providerId = 'anthropic';
   delete secondary.merged;
   spec.routes[1].candidates.push({ ...secondary, providerId: 'other', merged: 'auto:other' });
-  for (const role of ['主控', '独立单主控']) {
-    assert.throws(() => run(role, build), /来源/);
-    assert.equal(run(role, lead).harness, 'cc');
-  }
+  assert.throws(() => run('主控', build), /来源/);
+  assert.equal(run('主控', lead).harness, 'cc');
   spec.routes[1].candidates.push({ ...primary });
   assert.equal(run('主控', build).harness, 'cc');
 });
@@ -140,12 +145,14 @@ test('#658 接管与补登记核实来源和独立性，不用当前候选型号
   const candidate = spec.routes[2].candidates[0];
   candidate.effort = 'medium';
   const digest = (session_id, current_route) => JSON.stringify({ ok: true, session_id, current_route });
+  const buildDigest = digest('build-1', { harness: 'cc', provider_id: 'anthropic', provider_device_id: build,
+    model: 'claude-opus-5-5', effort: 'xhigh' });
   const leadDigest = digest('lead', { harness: 'cc', provider_id: 'anthropic', provider_device_id: lead,
     model: 'claude-opus-5-5', effort: 'high' });
   const author = { harness: 'codex', provider_id: candidate.providerId, provider_device_id: build,
     model: 'gpt-6.3-astra', effort: 'high', source_kind: 'device' };
-  const direct = (extra = {}, takeover = true) => verifyStart({ mode: 'direct', lead_session: 'author' },
-    REPO + '#11', { title: '测试', body: '' }, { buildSession: 'lead', buildDigest: leadDigest,
+  const direct = (extra = {}, takeover = true) => verifyStart({ mode: 'direct', lead_session: 'author', acceptor_session: 'local:build' },
+    REPO + '#11', { title: '测试', body: '' }, { buildSession: 'build-1', buildDigest,
       kind: '逻辑', leadDigest: digest('author', { ...author, ...extra }), takeover });
   direct();
   candidate.model = 'next';

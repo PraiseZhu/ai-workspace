@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { useIndependentRecipient } from './lead-fixture.mjs';
 import { startRequest } from '../../build-accept/scripts/start.mjs';
 import { CARDS_DIR, formatRepoCardForDispatch, readRepoCard, selectAlwaysAllowed, selectReadyPendingAllowed, toRepoCard } from '../scripts/lib/repo-card.mjs';
 
@@ -185,8 +184,8 @@ for (const [repo, number] of [
   ['PraiseZhu/project-aegis', 11],
   ['PraiseZhu/pr-demos', 3],
 ]) {
-  test(`#417 SC1/SC2：${repo} 解析完整，直派只在第二条消息附卡`, t => {
-    const acceptor = useIndependentRecipient(t);
+  test(`#417 SC1/SC2：${repo} 解析完整，直派只在第二条消息附卡`, () => {
+    const acceptor = 'local:build';
     const card = readRepoCard(repo);
     assert.equal(card?.repo, repo);
     assert.deepEqual(card.always_allowed, []);

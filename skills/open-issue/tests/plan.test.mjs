@@ -414,3 +414,82 @@ test('组合依赖分别说明开发条件和合入顺序',()=>{
     assert.match(line,/发布先后/);
   }
 });
+
+test('#675 SC9：create 默认只同步上看板，不再调 board-handoff、不留待投递占位且不返回 message',()=>{
+  const single=structuredClone(plan);
+  single.tasks=[single.tasks[0]];
+  single.hold=false;
+  const issues=[];
+  const commentPosts=[];
+  const request=(path,data,method)=>{
+    if (path.includes('/comments')) {
+      commentPosts.push({path,data,method});
+      return {};
+    }
+    if (!data) return [...issues];
+    const item={repository_url:'https://api.github.com/repos/'+REPO,...data,number:50+issues.length,id:500+issues.length,state:'open',created_at:'2030-01-01T00:00:00Z'};
+    issues.push(item);
+    return item;
+  };
+  const status=issueRef=>{
+    const f=parentFixture();
+    for(const issue of issues) {
+      f['api repos/'+REPO+'/issues/'+issue.number]=issue;
+      f['api repos/'+REPO+'/issues/'+issue.number+'/sub_issues?per_page=100']=[];
+      f['api repos/'+REPO+'/issues/'+issue.number+'/comments?per_page=100&page=1']=[];
+      f['api repos/'+REPO+'/issues/'+issue.number+'/timeline?per_page=100&page=1']=[];
+    }
+    return batchStatus({gh:ghFrom(f),issueRef});
+  };
+  const synced=[];
+  const sync=parsed=>{
+    synced.push(parsed);
+    return {body:issues[0].body,archived:false,parent:null};
+  };
+  const out=create(single,{apply:true,request,status,sync});
+  assert.deepEqual(synced,[{repo:REPO,number:50,ref:REPO+'#50'}]);
+  assert.deepEqual(out.handoff,{ref:REPO+'#50',status:'registered',archived:false,parent:null});
+  assert.equal('message' in out.handoff,false);
+  assert.equal(commentPosts.length,0);
+
+  const closedOut=create(single,{apply:true,request,status,sync:()=>({archived:true})});
+  assert.deepEqual(closedOut.handoff,{ref:REPO+'#50',status:'closed',archived:true});
+  assert.equal('message' in closedOut.handoff,false);
+
+  // 回放：建单成功、入板前中断时不留「待投递」占位，下一轮重跑复用原单并补入板
+  const retryIssues=[];
+  const retryComments=[];
+  const retryRequest=(path,data,method)=>{
+    if (path.includes('/comments')) {
+      retryComments.push({path,data,method});
+      return {};
+    }
+    if (!data) return [...retryIssues];
+    const item={repository_url:'https://api.github.com/repos/'+REPO,...data,number:60+retryIssues.length,id:600+retryIssues.length,state:'open',created_at:'2030-01-01T00:00:00Z'};
+    retryIssues.push(item);
+    return item;
+  };
+  const retryStatus=issueRef=>{
+    const f=parentFixture();
+    for(const issue of retryIssues) {
+      f['api repos/'+REPO+'/issues/'+issue.number]=issue;
+      f['api repos/'+REPO+'/issues/'+issue.number+'/sub_issues?per_page=100']=[];
+      f['api repos/'+REPO+'/issues/'+issue.number+'/comments?per_page=100&page=1']=[];
+      f['api repos/'+REPO+'/issues/'+issue.number+'/timeline?per_page=100&page=1']=[];
+    }
+    return batchStatus({gh:ghFrom(f),issueRef});
+  };
+  assert.throws(()=>create(single,{apply:true,request:retryRequest,status:retryStatus,sync:()=>{throw new Error('入板前中断');}}),/入板前中断/);
+  assert.equal(retryIssues.length,1);
+  assert.equal(retryComments.length,0);
+  const syncedRetry=[];
+  const recovered=create(single,{apply:true,request:retryRequest,status:retryStatus,sync:parsed=>{
+    syncedRetry.push(parsed);
+    return {body:retryIssues[0].body,archived:false,parent:null};
+  }});
+  assert.equal(retryIssues.length,1);
+  assert.deepEqual(syncedRetry,[{repo:REPO,number:60,ref:REPO+'#60'}]);
+  assert.deepEqual(recovered.handoff,{ref:REPO+'#60',status:'registered',archived:false,parent:null});
+  assert.equal('message' in recovered.handoff,false);
+  assert.equal(retryComments.length,0);
+});

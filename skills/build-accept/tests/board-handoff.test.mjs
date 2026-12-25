@@ -36,8 +36,8 @@ function fixture(overrides = {}) {
   gh.__login = 'PraiseZhu';
   const stateDir=mkdtempSync(join(tmpdir(),'handoff-'));
   after(()=>rmSync(stateDir,{recursive:true,force:true}));
-  const deps = {stateDir,recipient:()=> 'independent',ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
-    plan:()=>({toDispatch:[{ref,target:row.title.startsWith('[总]')?'BUILD':'independent_lead',message:'批准执行 '+ref}]})};
+  const deps = {stateDir,ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
+    plan:()=>({toDispatch:[{ref,target:'BUILD',message:'批准执行 '+ref}]})};
   return {row,comments,run:(opts={})=>handoff(ref,{...deps,...opts})};
 }
 
@@ -107,15 +107,15 @@ test('单项写入后回读层级及优先级，父单未关保留，关闭后�
   assert.equal(sync().archived,true);
 });
 
-test('即时与恢复沿用独立单主控，迟到的重复登记不掩盖未知回执',()=>{
+test('即时与恢复沿用 BUILD，迟到的重复登记不掩盖未知回执',()=>{
   const {run,comments}=fixture({title:'独立任务'});
-  const plan=()=>({toDispatch:[{ref,target:'independent_lead',message:'开工'}]});
+  const plan=()=>({toDispatch:[{ref,target:'BUILD',message:'开工'}]});
   const first=run({plan});
   run({receipt:'unknown'});
   comments.push({...comments[0],id:3});
   const retry=run({plan});
   assert.deepEqual([first.target,retry.status,retry.target],
-    ['independent_lead','reconcile','independent_lead']);
+    ['BUILD','reconcile','BUILD']);
   assert.equal(run({plan}).message,undefined);
 });
 
@@ -165,16 +165,15 @@ test('抢占期间原会话手工接管，定时和即时入口重启后均不�
   assert.equal(comments.length,2);
 });
 
-test('独立单拒绝过期的总单投递计划，不抢占',()=>{
+test('独立单拒绝非 BUILD 收件人的投递计划，不抢占',()=>{
   const {run,comments}=fixture({title:'独立任务'});
-  assert.throws(()=>run({plan:()=>({toDispatch:[{ref,target:'BUILD',message:'开工'}]})}),/收件人/);
+  assert.throws(()=>run({plan:()=>({toDispatch:[{ref,target:'other',message:'开工'}]})}),/收件人/);
   assert.equal(comments.length,0);
 });
 
-test('即时派单遇到地址缺失、计划缺目标不占位，修复后重新核实 hold 和授权',()=>{
+test('即时派单遇到计划缺目标不占位，修复后重新核实 hold 和授权',()=>{
   const {run,comments,row}=fixture({title:'独立任务'});
-  const plan=()=>({toDispatch:[{ref,target:'independent_lead',message:'开工'}]});
-  assert.throws(()=>run({plan,recipient:()=>null}),/主控地址/);
+  const plan=()=>({toDispatch:[{ref,target:'BUILD',message:'开工'}]});
   assert.throws(()=>run({plan:()=>({toDispatch:[{ref,message:'开工'}]})}),/收件人/);
   row.labels=['hold'];
   assert.equal(run({plan}).message,undefined);
@@ -245,4 +244,105 @@ test('定时重发沿用首轮原文和收件人，不采纳新计划里的提�
   run({receipt:'delivered'});
   comments.push({...comments.at(-2),id:99});
   assert.equal(run().status,'delivered');
+});
+
+test('#675 SC9：无回执「待投递」超过 16 分钟转 BUILD 请接管（只核实），不重发原开工消息；挂 hold 或撤权后不发', () => {
+  const t0 = Date.parse('2026-12-26T01:00:00Z');
+  const { run, comments, row } = fixture({ title: '独立任务' });
+  const first = run({ scheduled: true, now: t0 });
+  assert.equal(first.status, 'send');
+  assert.equal(first.target, 'BUILD');
+  comments[0].created_at = new Date(t0).toISOString();
+
+  // 15 分钟内仍等待，不重复派单
+  assert.equal(run({ scheduled: true, now: t0 + 15 * 60_000 }).status, 'pending');
+
+  // 挂 hold 后即使超过 16 分钟也不发
+  row.labels = ['hold'];
+  assert.equal(run({ scheduled: true, now: t0 + 16 * 60_000 }).status, 'registered');
+  row.labels = [];
+
+  // 撤权后也不发
+  row.body = '## 授权单\n{"entries":[],"revoked":true}';
+  assert.equal(run({ scheduled: true, now: t0 + 16 * 60_000 }).status, 'registered');
+  row.body = '';
+
+  // 超过 16 分钟宽限后的第一个有效派单轮转为向 BUILD 发「请接管（只核实）」，不重发原开工消息
+  const r1 = run({ scheduled: true, now: t0 + 16 * 60_000 });
+  assert.equal(r1.status, 'reconcile');
+  assert.equal(r1.target, 'BUILD');
+  assert.match(r1.message, /^请接管 .*仅核实原投递、授权与归属，禁止重复派单/);
+  assert.doesNotMatch(r1.message, /^批准执行 /);
+  comments.at(-1).created_at = new Date(t0 + 16 * 60_000).toISOString();
+
+  // 仍查不到收件记录时最多再提醒至 3 次，第 4 次保留可见「看板交接 · 送达待核」待办并停止提醒（不静默结束）
+  const r2 = run({ scheduled: true, now: t0 + 32 * 60_000 });
+  assert.equal(r2.status, 'reconcile');
+  comments.at(-1).created_at = new Date(t0 + 32 * 60_000).toISOString();
+  const r3 = run({ scheduled: true, now: t0 + 48 * 60_000 });
+  assert.equal(r3.status, 'reconcile');
+  comments.at(-1).created_at = new Date(t0 + 48 * 60_000).toISOString();
+
+  const todo1 = run({ scheduled: true, now: t0 + 64 * 60_000 });
+  assert.equal(todo1.status, 'todo');
+  assert.equal(todo1.todo, true);
+  assert.equal(todo1.message, undefined);
+  assert.equal(comments.at(-1).body, '看板交接 · 送达待核');
+  const countAfterTodo = comments.length;
+  // 后续轮次维持可见待办，不再重复刷评论也不再重发
+  const todo2 = run({ scheduled: true, now: t0 + 80 * 60_000 });
+  assert.equal(todo2.status, 'todo');
+  assert.equal(comments.length, countAfterTodo);
+});
+
+test('#675 SC9 回放：占位后崩溃、回执丢失、重启迟到回执、人工与自动同时接单、撤权与改派均同一轮只起一个执行方且撤权零派单', () => {
+  const t0 = Date.parse('2026-12-26T02:00:00Z');
+  // 1) 占位后崩溃 + 收件后回执丢失 + 重启后迟到回执：绝不重发原开工消息
+  const c1 = fixture({ title: '回放-回执丢失与迟到' });
+  assert.equal(c1.run({ scheduled: true, now: t0 }).status, 'send');
+  c1.comments[0].created_at = new Date(t0).toISOString();
+  assert.equal(c1.run({ receipt: 'unknown' }).status, 'unknown');
+  // 进程重启后，迟到的重复「待投递」评论不能掩盖未知回执或重新触发 send
+  c1.comments.push({ ...c1.comments[0], id: 99 });
+  const afterCrash = c1.run({ scheduled: true, now: t0 + 60_000 });
+  assert.equal(afterCrash.status, 'reconcile');
+  assert.match(afterCrash.message, /^请接管 /);
+  // 迟到 delivered 回执落盘后本轮不再重复发
+  assert.equal(c1.run({ receipt: 'delivered' }).status, 'delivered');
+  assert.equal(c1.run({ scheduled: true, now: t0 + 2 * 60_000 }).status, 'delivered');
+
+  // 2) 人工与自动同时接单：人工先落盘 dispatch 事件或章程后，自动派单立即停止（零派单）
+  const c2 = fixture({ title: '回放-人工与自动同时接单' });
+  c2.comments.push({
+    id: 1,
+    user: { login: 'PraiseZhu' },
+    created_at: new Date(t0).toISOString(),
+    body: `批准执行派发：2026-12-26 ${ref} → 会话 manual-owner`,
+  });
+  const autoRes = c2.run({ scheduled: true, now: t0 + 1000 });
+  assert.equal(autoRes.status, 'accepted');
+  assert.equal(autoRes.message, undefined);
+  assert.equal(c2.comments.length, 1);
+
+  // 3) 撤权零派单；明确失败后改派目标不符拒绝重投
+  const c3 = fixture({ title: '回放-撤权与改派', body: '## 授权单\n{"entries":[],"revoked":true}' });
+  assert.equal(c3.run({ scheduled: true, now: t0 }).status, 'registered');
+  assert.equal(c3.comments.length, 0);
+
+  const c4 = fixture({ title: '回放-改派目标校验' });
+  const dispatch = { message: '批准执行 ' + ref, destination: 'dest-a', reminders: [] };
+  assert.equal(c4.run({ scheduled: true, now: t0, dispatch }).status, 'send');
+  assert.equal(c4.run({ receipt: 'failed' }).status, 'failed');
+  assert.throws(() => c4.run({ scheduled: true, now: t0 + 60_000, dispatch: { ...dispatch, destination: 'dest-b' } }), /原投递对象/);
+});
+
+test('#675 SC9：已送达未接手跨日核实不会降为待核', () => {
+  const { run, comments } = fixture();
+  run();
+  run({receipt:'delivered'});
+  for (let day = 1; day <= 5; day++) {
+    assert.equal(run({ now:Date.now() + day * 25 * 3600000 }).status, 'reconcile');
+    run({receipt:'delivered'});
+  }
+  assert.ok(!comments.some(c => c.body.includes('送达待核')));
 });

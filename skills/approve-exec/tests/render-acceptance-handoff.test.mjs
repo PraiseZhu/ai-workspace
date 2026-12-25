@@ -1,4 +1,5 @@
 // render-acceptance-handoff.mjs：总 issue 交接评论（PraiseZhu/approve-exec#79 SC4）。
+import { installBindings, bindings } from './lead-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -177,7 +178,9 @@ test('#79 SC4 本机绝对路径识别：独立出现的 /Users/、/home/、/tmp
 const SCRIPT_PATH = fileURLToPath(new URL('../scripts/render-acceptance-handoff.mjs', import.meta.url));
 const NOW_252 = '2026-12-16T04:00:00Z';
 const LEAD_252 = `${'a'.repeat(64)}::lead-252`;
-const BUILD_252 = `${'b'.repeat(64)}::build-252`;
+const buildConfig = { device_ids: bindings, session_ids: { build: 'build-252' } };
+installBindings(undefined, buildConfig.session_ids);
+const BUILD_252 = bindings['m4-pro'] + '::build-252';
 const HEAD_252 = 'e'.repeat(40);
 const OTHER_HEAD_252 = 'f'.repeat(40);
 
@@ -278,7 +281,7 @@ function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', state
   try {
     const fixturePath = join(dir, 'gh.json');
     const config = join(dir, 'routing.json');
-    writeFileSync(config, JSON.stringify(localValues ?? {}));
+    writeFileSync(config, JSON.stringify(localValues ?? buildConfig));
     const jsonPath = join(dir, 'handoff.json');
     writeFileSync(fixturePath, JSON.stringify(fixture));
     writeFileSync(jsonPath, JSON.stringify(payload));
@@ -294,17 +297,14 @@ function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', state
 }
 
 test('#252 SC2：render-acceptance-handoff.mjs post 只读自检拦下各类缺项，全齐时照常发布', () => {
-  const leadAddress = 'c'.repeat(64) + '::independent';
-  const localValues = { session_ids: { independent_lead: leadAddress } };
-  // 0) 全齐（lead 与 direct 两种模式）照常发布
+  // 0) 全齐（lead 与 direct 两种模式）照常发布，均发给章程 acceptor_session（BUILD）
   for (const mode of ['lead', 'direct']) {
     const { fixture, payload, root } = makeFixture252({ mode });
-    const res = runPostCli(fixture, payload, { root, round: 1, localValues });
+    const res = runPostCli(fixture, payload, { root, round: 1 });
     assert.equal(res.status, 0, `${mode}: ${res.stderr}`);
     const out = JSON.parse(res.stdout);
     assert.equal(out.ok, true);
-    assert.equal(out.target_session_id, mode === 'direct' ? leadAddress : BUILD_252);
-    assert.ok(!JSON.stringify(res.fixtureAfter).includes(leadAddress));
+    assert.equal(out.target_session_id, BUILD_252);
     assert.match(out.message, /^\[批准执行\] 交接验收 · 第 1 次 acme\/app#10\nhttps:\/\/github\.com\/acme\/app\/issues\/10(?:\/comments)?#issuecomment-\d+\n自动化删除清单：/);
   }
 
@@ -531,7 +531,6 @@ test('#252 SC4：退回后重交生成的消息首行是 4 种前缀之一，第
     const res = runPostCli(fixture, payload, {
       root,
       round: 1,
-      localValues: { session_ids:{ independent_lead:'a'.repeat(64)+'::independent' } },
       extraArgs: ['--resubmit', '--supplement-url', supplementComment.html_url],
     });
     assert.equal(res.status, 0, res.stderr);
@@ -986,11 +985,24 @@ test('#396 回归 P2-2：实查平台已删时，「远端分支无残留」「�
   assert.match(wrongClaim.closeout.prs['acme/app#51'].worktree_cleaned.target, /原填写与实查不符，以实查为准/);
 });
 
-test('独立单交接地址不可用不写交接评论，也不返回成功',()=>{
-  const {fixture,payload,root}=makeFixture252({mode:'direct'});
-  const result=runPostCli(fixture,payload,{root,localValues:{}});
-  assert.notEqual(result.status,0);
-  assert.match(result.stderr,/主控地址不可用/);
-  const key='api repos/acme/app/issues/10/comments?per_page=100&page=1';
-  assert.deepEqual(result.fixtureAfter[key],fixture[key]);
+test('#675 SC3：独立单交接验收发给章程 acceptor_session（BUILD），不依赖也不改投 independent_lead', () => {
+  for (const localValues of [buildConfig, { ...buildConfig, session_ids: { ...buildConfig.session_ids, independent_lead: 'c'.repeat(64) + '::solo' } }]) {
+    const { fixture, payload, root } = makeFixture252({ mode: 'direct' });
+    const result = runPostCli(fixture, payload, { root, round: 1, localValues });
+    assert.equal(result.status, 0, result.stderr);
+    const out = JSON.parse(result.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.target_session_id, BUILD_252);
+  }
+});
+
+test('#675 SC3：未解析、错址和缺失验收人均不交接', () => {
+  for (const value of ['local:build', 'c'.repeat(64) + '::old', undefined]) {
+    const { fixture, payload, root } = makeFixture252({ mode: 'direct' });
+    const comment = fixture['api repos/acme/app/issues/10/comments?per_page=100&page=1'][0];
+    comment.body = comment.body.replace(/\{.*\}/, raw => JSON.stringify({ ...JSON.parse(raw), acceptor_session: value }));
+    const r = runPostCli(fixture, payload, { root, localValues: value === 'local:build' ? {} : buildConfig });
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /BUILD/);
+  }
 });

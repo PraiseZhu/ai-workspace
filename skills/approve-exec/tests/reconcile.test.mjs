@@ -381,7 +381,7 @@ const listedIssue = (repo, number, extra = {}) => ({
 });
 const charterComment = { id: 1, user: { login: 'lead-account' }, created_at: T('00:01'), body: `<!-- approve-exec:charter v1 ${JSON.stringify(CHARTER)} -->` };
 const searchKey = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account label:总issue')}&per_page=100`;
-const standaloneSearchKey = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments')}&per_page=100`;
+const standaloneSearchKey = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account -label:总issue -label:子issue "批准执行章程" in:comments')}&per_page=100`;
 const closedSearchKey = `api search/issues?q=${encodeURIComponent('is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07')}&per_page=100`;
 
 function searchFixture() {
@@ -497,7 +497,7 @@ test('#84 SC4：两个安装分别搜索，额度不足只跳过该安装', { sk
     const cache = `token-${owner.toLowerCase()}-${Buffer.from(permissionsKey).toString('base64url')}.json`;
     writeFileSync(join(temp, cache), JSON.stringify({ owner, permissionsKey, token: owner, expiresAt: Date.now() + 3_600_000 }), { mode: 0o600 });
     const query = encodeURIComponent(`is:issue is:open author:lead-account label:总issue ${scopes[index]}`);
-    const standaloneQuery = encodeURIComponent(`is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments ${scopes[index]}`);
+    const standaloneQuery = encodeURIComponent(`is:issue is:open author:lead-account -label:总issue -label:子issue "批准执行章程" in:comments ${scopes[index]}`);
     const closedQuery = encodeURIComponent(`is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07 ${scopes[index]}`);
     return [owner, {
       [`search/issues?q=${query}&per_page=100`]: { items: [listedIssue(repo, 10)] },
@@ -1789,7 +1789,7 @@ test('#188 回归3：新 Mivo 仓 readNewMivoMergeReady 内部 gh 读错或额�
     [`api search/issues?q=${encodeURIComponent('is:issue is:open author:PraiseZhu label:总issue')}&per_page=100`]: {
       items: [listedIssue(newRepo, 10, { labels: [{ name: '总issue' }] })],
     },
-    [`api search/issues?q=${encodeURIComponent('is:issue is:open author:PraiseZhu -label:总issue "批准执行章程" in:comments')}&per_page=100`]: { items: [] },
+    [`api search/issues?q=${encodeURIComponent('is:issue is:open author:PraiseZhu -label:总issue -label:子issue "批准执行章程" in:comments')}&per_page=100`]: { items: [] },
     [`api search/issues?q=${encodeURIComponent('is:issue is:closed author:PraiseZhu "批准执行章程" in:comments closed:>=2026-11-07')}&per_page=100`]: { items: [] },
     [`api repos/${newRepo}/issues/10`]: listedIssue(newRepo, 10, { labels: [{ name: '总issue' }] }),
     [`api repos/${newRepo}/issues/10/sub_issues?per_page=100`]: [listedIssue(newRepo, 11, { body: '## 依赖\n\n无\n' })],
@@ -2598,7 +2598,7 @@ test('#315 SC3：searchRoots 只带回 7 天内关闭的带章程 issue，排除
   const closed8dAgo = '2026-11-06T11:59:00Z'; // 超过 7 天前关闭
 
   const openRootQ = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account label:总issue')}&per_page=100`;
-  const openStandaloneQ = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments')}&per_page=100`;
+  const openStandaloneQ = `api search/issues?q=${encodeURIComponent('is:issue is:open author:lead-account -label:总issue -label:子issue "批准执行章程" in:comments')}&per_page=100`;
   const closed7dQ = `api search/issues?q=${encodeURIComponent('is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07')}&per_page=100`;
 
   const calls = [];
@@ -3500,9 +3500,11 @@ test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回�
   const run = { root: ref(1), lead_session: 'local::lead', children: [child] };
   const facts = { children: [{ ref: ref(2), events: [{ type: 'dispatch' }], pr: { reviews: [{}] } }] };
   const [lead, owner] = prWatch(run, facts);
-  assert.equal(lead.queue_watch, true);
-  const direct = prWatch({ ...run, mode: 'direct', acceptor_session: 'local::independent' }, facts);
-  assert.equal(direct.find(j => j.role === 'owner').build, 'local::independent');
+  assert.equal('queue_watch' in lead, false);
+  assert.equal('queue_watch' in owner, false);
+  const direct = prWatch({ ...run, mode: 'direct', acceptor_session: 'local::build' }, facts);
+  assert.equal(direct.find(j => j.role === 'owner').build, 'local::build');
+  assert.ok(direct.every(j => !('queue_watch' in j)));
   assert.equal(lead.expected, false);
   assert.match(owner.context, /未合 PR #9.*审查记录 1.*未解决/);
   assert.equal(owner.expected, true);
@@ -3902,3 +3904,70 @@ for (const minutes of [29, 30, 359, 360, 361]) {
     }
   });
 }
+
+test('#675 SC11：searchRoots 独立单章程搜索排除子 issue（-label:子issue 且跳过 declaredParent），真独立单缺章程照报、真总单照常', () => {
+  const fixture = searchFixture();
+  const realRoot = listedIssue(R, 400, {
+    labels: [{ name: '总issue' }],
+    body: '> 总 issue',
+  });
+  fixture[searchKey].items = [realRoot];
+  fixture[commentsKey(R, 400)] = [charterComment];
+  fixture[timelineKey(R, 400)] = [];
+  fixture[`api repos/${R}/issues/400/sub_issues?per_page=100`] = [];
+  const childByLabel = listedIssue(R, 401, {
+    labels: [{ name: '子issue' }],
+    body: '普通正文',
+  });
+  const childByParent = listedIssue(R, 402, {
+    labels: [],
+    body: `> 子 issue · 总 issue：${ref(400)} · 目标分支：main`,
+  });
+  const closedChildByParent = listedIssue(R, 403, {
+    state: 'closed',
+    closed_at: T('01:00'),
+    labels: [],
+    body: `> 子 issue · 总 issue：${ref(400)}`,
+  });
+  const realStandaloneWithCharter = listedIssue(R, 404, {
+    labels: [],
+    body: '> 独立 issue · 目标分支：main',
+  });
+  const realStandaloneMissingCharter = listedIssue(R, 405, {
+    labels: [],
+    body: '> 独立 issue · 目标分支：main',
+  });
+  fixture[standaloneSearchKey].items = [childByLabel, childByParent, realStandaloneWithCharter, realStandaloneMissingCharter];
+  fixture[closedSearchKey].items = [closedChildByParent];
+  fixture[commentsKey(R, 404)] = [{
+    ...charterComment,
+    body: `<!-- approve-exec:charter v1 ${JSON.stringify({ ...CHARTER, mode: 'direct' })} -->`,
+  }];
+  fixture[timelineKey(R, 404)] = [];
+  fixture[`api repos/${R}/issues/404/sub_issues?per_page=100`] = [];
+  // 真独立单评论里提到「批准执行章程」但没有有效章程标记，应照常报缺章程
+  fixture[commentsKey(R, 405)] = [{
+    id: 4051,
+    user: { login: 'lead-account' },
+    created_at: T('01:00'),
+    body: '讨论批准执行章程格式，但还没落盘',
+  }];
+
+  const calls = [];
+  const gh = Object.assign((args) => {
+    const key = args.join(' ');
+    calls.push(key);
+    assert.ok(Object.hasOwn(fixture, key), `unexpected gh call: ${key}`);
+    return fixture[key];
+  }, { __login: 'lead-account', owner: 'lead-account' });
+
+  const candidates = searchRoots(gh, 'lead-account', null, T('02:00'));
+  assert.ok(calls.some((c) => c.includes(encodeURIComponent('-label:子issue'))), '独立单搜索须带 -label:子issue');
+  assert.deepEqual(candidates.map((c) => c.ref), [ref(400), ref(404), ref(405)]);
+
+  calls.length = 0;
+  const out = reconcileSearch({ gh, login: 'lead-account', installationOwner: null, now: T('02:00') });
+  assert.deepEqual(out.skipped, [{ root: ref(405), reason: '评论中未读到有效运行章程' }]);
+  assert.deepEqual(out.runs.map((r) => r.root), [ref(400), ref(404)]);
+  assert.equal(calls.some((c) => /\/issues\/40[123]\//.test(c)), false);
+});

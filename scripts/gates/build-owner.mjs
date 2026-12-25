@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ghRunner, readIssueComments, readRoot } from '../../skills/approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../skills/approve-exec/scripts/lib/issue.mjs';
-import { parseLeadSessionRef } from '../../skills/approve-exec/scripts/lib/session-ref.mjs';
+import { isBuildAcceptorRef, parseLeadSessionRef, resolveBuildAcceptorAddress } from '../../skills/approve-exec/scripts/lib/session-ref.mjs';
 import { CHARTER_MARK_RE, selectCharter } from '../../skills/approve-exec/scripts/charter.mjs';
 
 export function exception({ repo, user, head }, rules) {
@@ -45,7 +45,19 @@ export function owned(gh, ref, target, readerFor = () => gh) {
   const binding = parseLeadSessionRef(raw.lead_session);
   if (binding && binding.ref.toLowerCase() !== item.ref.toLowerCase()) return false;
   const charter = selectCharter([latest], trusted);
-  return Boolean(!charter?.authorization?.revoked && (charter?.acceptor_session || (charter?.mode === 'direct' && raw.acceptor_session)) && charter.lead_session && (!parent || charter.mode !== 'direct'));
+  const buildAddress = resolveBuildAcceptorAddress();
+  // SC8 边界：门禁只校验章程 acceptor_session 必须等于本机配置的 BUILD 主会话地址（缺本机配置时仅接受 local:build），
+  // 能挡住「验收人不是 BUILD」的章程，但同机器人令牌下挡不住非 BUILD 会话伪填 BUILD 地址；该边界由入口规则兜底，不宣称零误授权。
+  const buildOwned = Boolean(
+    buildAddress
+      ? charter?.acceptor_session && charter.acceptor_session.toLowerCase() === buildAddress.toLowerCase()
+      : isBuildAcceptorRef(raw.acceptor_session),
+  );
+  return Boolean(!charter?.authorization?.revoked && buildOwned && charter?.lead_session && (!parent || charter.mode !== 'direct'));
+}
+
+export function shouldBlock(ok, nowMs = Date.now(), enforceAt = policy().enforceAt) {
+  return !ok && nowMs >= Date.parse(enforceAt);
 }
 
 export function policy() {
@@ -65,7 +77,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ok = owned(reader(parseIssueRef(ref).repo), ref, repo, reader);
     }
     catch { console.error('无法核实任务归属'); }
-    const block = !ok && Date.now() >= Date.parse(config.enforceAt);
+    const block = shouldBlock(ok, Date.now(), config.enforceAt);
     console.error(`BUILD 归属 ${ref} ${ok ? '已核实' : block ? '拦截，请接管' : '观察，请接管'}`);
     if (block) process.exitCode = 1;
   }

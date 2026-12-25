@@ -13,6 +13,7 @@ import {
   closeoutProblems,
   normalizeAutomationCleanup,
 } from './lib/closeout.mjs';
+import { directAcceptor } from './lib/session-ref.mjs';
 import { toBuild } from './to-build.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { authorAllowed, ghAuthors, ghRunner, personalGhEnv, readComments, readIssue } from './lib/github.mjs';
@@ -760,14 +761,14 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   const comments = readGithubOrThrow(`总 issue ${root.ref} 评论`, () => readComments(gh, path));
   const authors = ghAuthors(gh);
   const charter = selectCharter(comments, authors);
-  if (!charter?.acceptor_session && charter?.mode !== 'direct') return { ok: true, root: root.ref };
+  if (charter?.mode === 'direct') directAcceptor(charter.acceptor_session);
+  if (!charter?.acceptor_session) return { ok: true, root: root.ref };
 
   const preflight = preflightHandoff({ gh, root, comments, authors, charter, check, result });
   if (preflight.problems.length) {
     throw new Error(`交接前只读自检不通过，未发交接评论：\n- ${preflight.problems.join('\n- ')}`);
   }
 
-  if (!charter.acceptor_session) throw new Error('独立单主控地址不可用，暂停交接');
   const verifiedSupplementUrl = supplementUrl !== null && supplementUrl !== undefined
     ? validateSupplementUrl(supplementUrl, root, comments, authors)
     : null;
@@ -795,8 +796,8 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   const evidence = published.split(/\r?\n/).slice(2).join('\n');
   const topic = JSON.stringify([verifiedSupplementUrl, evidence]);
   let targetUrl;
-  const { message, target_session_id } = toBuild({
-    mode: charter.mode ?? 'lead', kind: 'handoff', ref: root.ref, round, topic, stateDir, now: Date.parse(now),
+  const { message } = toBuild({
+    charter, mode: charter.mode ?? 'lead', kind: 'handoff', ref: root.ref, round, topic, stateDir, now: Date.parse(now),
     body() {
       let commentUrl = existing?.html_url;
       if (!existing) {
@@ -817,7 +818,7 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
     ok: true,
     root: root.ref,
     comment_url: targetUrl,
-    target_session_id: charter.mode === 'direct' ? target_session_id : charter.acceptor_session,
+    target_session_id: charter.acceptor_session,
     message,
     ...(remoteBranches.length > 0 ? { remote_branches: remoteBranches } : {}),
   };

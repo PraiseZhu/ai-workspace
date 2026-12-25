@@ -234,16 +234,13 @@ export function resolveBuildAcceptorAddress(localValues = loadLocalValues()) {
   return null;
 }
 
-export function directAcceptor(values = loadLocalValues(), fallback = null, warn = console.warn) {
-  const raw = values?.session_ids?.independent_lead;
-  const id = typeof raw === 'string' ? raw.trim() : '';
-  const host = deviceIdForAlias('m3max', values);
-  const address = isRawAddress(id) ? id : host && SAFE_SESSION_ID_RE.test(id) ? host + '::' + id : null;
-  const reserved = [values?.session_ids?.build, fallback].filter(Boolean)
-    .map(v => String(v).trim().split('::').at(-1)?.toLowerCase());
-  if (address && !reserved.includes(address.split('::')[1].toLowerCase())) return address;
-  warn('独立单主控地址未配置、无效或与 BUILD 重复，暂停投递');
-  return null;
+export function directAcceptor(acceptor, sender = undefined) {
+  const address = resolveBuildAcceptorAddress();
+  if (!address || (acceptor !== address && !isBuildAcceptorRef(acceptor)) ||
+      (sender !== undefined && sender !== address && sender !== address.split('::')[1])) {
+    throw new Error('无法核实独立单 BUILD 验收人，请检查本机映射并由 BUILD 接管');
+  }
+  return address;
 }
 
 export function isCurrentHostAlias(alias, localValues = loadLocalValues(), selfDeviceOverride = null) {
@@ -656,12 +653,8 @@ export function encodeCharterForPublic(charter, rootRef, { storePath = defaultSt
  * @param {object} charter
  * @param {SessionLookup} [options]
  */
-export function resolveCharterSessions(charter, { storePath = defaultStorePath(), dbPaths, localValues = loadLocalValues(), resolveRemote = false, remoteRunner, warnFallback = false } = {}) {
+export function resolveCharterSessions(charter, { storePath = defaultStorePath(), dbPaths, localValues = loadLocalValues(), resolveRemote = false, remoteRunner } = {}) {
   if (!charter || typeof charter !== 'object') return charter;
-  if (charter.mode === 'direct') {
-    const address = directAcceptor(localValues, null, warnFallback ? console.warn : () => {});
-    charter = { ...charter, acceptor_session: address };
-  }
   const leadIsRef = isLeadSessionRef(charter.lead_session);
   const acceptorIsRef = isBuildAcceptorRef(charter.acceptor_session);
   if (!leadIsRef && !acceptorIsRef) return charter;
@@ -717,7 +710,7 @@ export function resolveCharterSessions(charter, { storePath = defaultStorePath()
   }
 
   if (acceptorIsRef) {
-    if (isRawAddress(stored?.acceptor_session)) {
+    if (charter.mode !== 'direct' && isRawAddress(stored?.acceptor_session)) {
       overrides.acceptor_session = stored.acceptor_session;
     } else {
       const buildAddr = resolveBuildAcceptorAddress(localValues);

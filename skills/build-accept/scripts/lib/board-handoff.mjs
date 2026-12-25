@@ -7,7 +7,6 @@ import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs'
 import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
-import { directAcceptor } from '../../../approve-exec/scripts/lib/session-ref.mjs';
 import { activeDispatch } from '../../../approve-exec/scripts/batch.mjs';
 import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
@@ -15,6 +14,8 @@ import { DEFAULT_STATE_DIR, checkDispatchAuthorization, defaultGhFactory, isAllo
 
 const prefix = '看板交接 · ';
 const cooldown = 24 * 3600_000;
+const stalePending = 16 * 60_000;
+const maxReconcileReminders = 3;
 
 // GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
 // 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
@@ -39,13 +40,16 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     return [prefix + '已投递', prefix + '送达待核', prefix + '投递失败'].includes(c.body);
   });
   const claim = history.find(c => c.body === prefix + '待投递');
-  const delivered = history.at(-1)?.body === prefix + '已投递';
+  const cycleStart = history.findLastIndex(c => c.body.startsWith(prefix + '重投 ') || c.body === prefix + '已投递');
+  const reconciles = history.slice(cycleStart + 1).filter(c => c.body.startsWith(prefix + '仅对账 '));
+  const delivered = history[cycleStart]?.body === prefix + '已投递';
   const last = history.at(-1);
   const retry = last?.body === prefix + '投递失败';
   const sending = last?.body === prefix + '待投递' || last?.body.startsWith(prefix + '重投 ');
+  const reconciling = Boolean(last?.body.startsWith(prefix + '仅对账 '));
   if (receipt) {
     if (!claim || !['unknown','delivered','failed'].includes(receipt)) throw new Error('交接回执无效');
-    if (delivered) return 'delivered';
+    if (delivered) return reconciling && receipt !== 'delivered' ? 'unknown' : 'delivered';
     // 对账请求被拒绝不代表原开工消息未送达。
     if (receipt === 'failed') {
       if (sending) post('投递失败');
@@ -58,12 +62,17 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     return receipt;
   }
   if (recheck) {
-    if (!claim || delivered) return delivered ? 'delivered' : 'pending';
+    if (!claim || (delivered && !reconciling)) return delivered ? 'delivered' : 'pending';
     if (sending) return 'verified';
     return last.body.startsWith(prefix + '仅对账 ') ? 'verify_reconcile' : 'pending';
   }
+  const waitWindow = !delivered && (sending || reconciling) ? stalePending : cooldown;
   if (claim && !retry && (delivered || last.body !== prefix + '送达待核')
-      && !(now - Date.parse(last.created_at) >= cooldown)) return delivered ? 'delivered' : 'pending';
+      && !(now - Date.parse(last.created_at) >= waitWindow)) return delivered && !reconciling ? 'delivered' : 'pending';
+  if (claim && !retry && !delivered && reconciles.length >= maxReconcileReminders) {
+    if (last.body !== prefix + '送达待核') post('送达待核');
+    return 'todo';
+  }
   if (retry) beforeRetry();
   const action = retry ? `重投 ${last.id}` : claim ? `仅对账 ${last.id}` : '待投递';
   const id = post(action);
@@ -77,7 +86,7 @@ export function handoff(raw, {
   receipt = undefined, scheduled = false, recheck = false, sync = syncBoardIssue, plan = runDispatch,
   stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
   dispatch = undefined,
-  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(), recipient = directAcceptor,
+  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(),
 } = {}) {
   const parsed = parseIssueRef(raw);
   const {repo,ref,number} = parsed;
@@ -106,8 +115,7 @@ export function handoff(raw, {
   };
   if (accepted()) return {...result,status:'accepted'};
   let message;
-  const target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
-  if (target === 'independent_lead' && !recipient()) throw new Error('独立单主控地址不可用，暂停交接');
+  const target = 'BUILD';
   if (scheduled && process.env.BOARD_EXPECTED_TARGET && process.env.BOARD_EXPECTED_TARGET !== target) {
     throw new Error('根单收件人已变化，请刷新计划');
   }
@@ -135,7 +143,7 @@ export function handoff(raw, {
     replay = true;
   }});
   if (status === 'reconcile') message = `请接管 ${ref}。仅核实原投递、授权与归属，禁止重复派单。`;
-  if (!['send','reconcile'].includes(status)) return {...result,status};
+  if (!['send','reconcile'].includes(status)) return {...result,status,...(status === 'todo' ? {todo:true} : {})};
   // 计划计算和抢占期间可能已由原会话手工接管，不能再向另一个入口发开工消息。
   if (accepted()) return {...result,status:'accepted'};
   if (status === 'send' && !replay) {

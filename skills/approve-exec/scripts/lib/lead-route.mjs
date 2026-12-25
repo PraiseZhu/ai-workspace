@@ -13,8 +13,8 @@ const ui = 'praise-write-ui';
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const params = {
-  start: '--build-session <派单会话> --build-digest <总单 BUILD 或独立单主控回执>，直派补 --kind <类型>',
-  write: '--build-session <派单会话> --build-digest <总单 BUILD 或独立单主控回执> --lead-digest <新主控或直派作者回执>，直派补 --kind <类型>',
+  start: '--build-session <派单会话> --build-digest <BUILD 回执>，直派补 --kind <类型>',
+  write: '--build-session <派单会话> --build-digest <BUILD 回执> --lead-digest <新主控或直派作者回执>，直派补 --kind <类型>',
   brief: '--lead <主控会话> --lead-device <主控设备> --lead-digest <主控回执>',
   'session-request': '--lead <主控会话> --lead-device <主控设备> --lead-digest <主控回执>',
   claim: '--lead <主控会话> --lead-digest <主控回执> --session <实际作者会话> --author-digest <作者回执> --kind <实际类型>',

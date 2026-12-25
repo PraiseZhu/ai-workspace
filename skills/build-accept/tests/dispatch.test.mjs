@@ -1199,7 +1199,7 @@ test('#157 SC1: 仅因 batch.mjs status 存在 invalid 项被排除的 issue 进
   // 独立 issue：原 reason 已含 ref 时不重复拼接前缀
   const nf1 = needs_format[0];
   assert.equal(nf1.ref, 'xindong/cindy-mivo-plugin#134');
-  assert.equal(nf1.target, 'independent_lead');
+  assert.equal(nf1.target, 'BUILD');
   assert.equal(nf1.reason, standaloneReason);
   assert.equal(nf1.message, `补格式 xindong/cindy-mivo-plugin#134\n${standaloneReason}`);
   assert.equal(formatNeedsFormatReason([{ ref: nf1.ref, reason: standaloneReason }]), standaloneReason);
@@ -2324,7 +2324,7 @@ test('#229 SC1/SC2: 缺界面稿发 1 条补界面稿并 24h 去重（同状态�
     ]);
     // 只有缺界面稿的 2 条进 needs_ui_mockup，等确认 v2 不发消息
     assert.deepEqual(first.needs_ui_mockup.map((n) => n.ref), [missingRef, parentRef]);
-    assert.equal(first.needs_ui_mockup[0].target, 'independent_lead');
+    assert.equal(first.needs_ui_mockup[0].target, 'BUILD');
     assert.equal(first.needs_ui_mockup[0].message, `补界面稿 ${missingRef}\n${missingRef}: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
     assert.equal(first.needs_ui_mockup[1].message, `补界面稿 ${parentRef}\nPraiseZhu/ai-workspace#311: 缺界面稿\n派界面执行会话出稿时须附尾注：${BUILD_DISPATCH_FOOTER}`);
     assert.equal(formatNeedsUiMockupReason([{ ref: missingRef, reason: '缺界面稿' }]), `${missingRef}: 缺界面稿`);
@@ -2664,12 +2664,11 @@ test('首行声明父单的候选即使看板无父子关系也不单独派发',
   assert.equal(result.excluded[0].reason, 'child_issue');
 });
 
-import { useIndependentRecipient } from '../../approve-exec/tests/lead-fixture.mjs';
 import { startRequest } from '../scripts/start.mjs';
 import { decideAuthorization } from '../../approve-exec/scripts/charter.mjs';
 
-test('#522 SC1 缺授权单的开工章程没有额外权限', t => {
-  const acceptor = useIndependentRecipient(t);
+test('#522 SC1 缺授权单的开工章程没有额外权限', () => {
+  const acceptor = `${'b'.repeat(64)}::build`;
   const request = startRequest({
     root: 'PraiseZhu/example#1', device: 'local', acceptor, userWords: '普通开工',
     childCount: 0, gh: () => ({ number: 1, title: '派单', body: '> 独立 issue · 执行类型 逻辑' }),
@@ -2860,4 +2859,21 @@ test('#644 立即交接只附加提醒，不转发旧授权', async () => {
     plan: () => ({ toDispatch: [{ ref, target: 'BUILD', message: STANDING_AUTHORIZATION_TEXT, reminders: [reminder] }] }),
   });
   assert.equal(result.message, `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。\n${reminder}`);
+});
+
+test('#675 SC10：真实选择器按补件动作和正文版本过滤，正文变更可再次派发', () => {
+  for (const [state, list, cache] of [['invalid','needs_format','needsFormatCache'], ['needs_ui_confirm','needs_ui_mockup','needsUiMockupCache']]) {
+    const select = (body, history = {}) => selectCandidates([
+      { ...makeBoardItem({ url:'https://github.com/PraiseZhu/ai-workspace/issues/160', title:'补件', priority:'P1' }), body },
+    ], {
+      readCharter: () => ({ok:true, charter:null}),
+      readBatchStatus: ref => ({ok:true, items:[{ref, state, reason:'缺界面稿'}]}),
+      [cache]:history,
+    })[list];
+    const [first] = select('正文一');
+    assert.match(first.bodyVersion, /^[a-f0-9]{64}$/);
+    const history = { [first.ref + '|' + first.bodyVersion]:Date.now() };
+    assert.equal(select('正文一', history).length, 0);
+    assert.notEqual(select('正文二', history)[0].bodyVersion, first.bodyVersion);
+  }
 });

@@ -15,7 +15,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isMain, nowIso, parseArgs, writeJsonAtomic } from './lib/common.mjs';
-import { evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
+import { declaredParent, evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
 import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
@@ -434,7 +434,7 @@ export function searchRoots(gh, login, installationOwner, now = nowIso()) {
   const closedSinceDate = new Date((Number.isFinite(nowMs) ? nowMs : Date.now()) - CLOSED_LOOKBACK_MS).toISOString().slice(0, 10);
   const queries = [
     { q: `is:issue is:open author:${login} label:总issue${scope}`, fromCharterSearch: false, fromClosedCharterSearch: false },
-    { q: `is:issue is:open author:${login} -label:总issue "批准执行章程" in:comments${scope}`, fromCharterSearch: true, fromClosedCharterSearch: false },
+    { q: `is:issue is:open author:${login} -label:总issue -label:子issue "批准执行章程" in:comments${scope}`, fromCharterSearch: true, fromClosedCharterSearch: false },
     { q: `is:issue is:closed author:${login} "批准执行章程" in:comments closed:>=${closedSinceDate}${scope}`, fromCharterSearch: false, fromClosedCharterSearch: true },
   ];
   const byRef = new Map();
@@ -446,7 +446,12 @@ export function searchRoots(gh, login, installationOwner, now = nowIso()) {
         if (!Number.isFinite(closedMs)) continue;
         if (Number.isFinite(nowMs) && nowMs - closedMs > CLOSED_LOOKBACK_MS) continue;
       }
-      const ref = `${String(issue.repository_url ?? '').split('/').slice(-2).join('/')}#${issue.number}`;
+      const repo = String(issue.repository_url ?? '').split('/').slice(-2).join('/');
+      if (fromCharterSearch || fromClosedCharterSearch) {
+        const hasChildLabel = (issue.labels ?? []).some((l) => String(l?.name ?? l).toLowerCase() === '子issue');
+        if (hasChildLabel || declaredParent(issue.body, repo)) continue;
+      }
+      const ref = `${repo}#${issue.number}`;
       const key = ref.toLowerCase();
       if (!byRef.has(key)) byRef.set(key, { ref, issue, fromCharterSearch, fromClosedCharterSearch });
     }
@@ -884,7 +889,7 @@ export function prWatch(run, facts) {
       if (asking(child.events ?? [])) return !handedOff(c, child);
       return c.waiting_on === 'lead' && expected(c);
     });
-    jobs.push({ address: lead, role: 'lead', queue_watch: !direct, build, ref: run.root, dispatched: false,
+    jobs.push({ address: lead, role: 'lead', build, ref: run.root, dispatched: false,
       expected: due.length > 0, progress: due.map(fingerprint),
       pulls: pulls(active), context: active.map(progress).join('；') });
   }

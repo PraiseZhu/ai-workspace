@@ -20,7 +20,7 @@ import { declaredParent, parseHeader, parseIssueRef, parseRepairRequest, splitSe
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
 import {
   assertNoSensitiveIds,
-  encodeCharterForPublic,
+  directAcceptor, encodeCharterForPublic,
   isBuildAcceptorRef,
   isLeadSessionRef,
   isPublicRepo,
@@ -223,7 +223,7 @@ export function verifyStart(charter, root, issue, receipts) {
   const { repo } = parseIssueRef(root);
   if (videoType(issue.body, repo) === '总') return;
   const { buildSession, buildDigest, leadDigest, kind, logicFailed, failure } = receipts;
-  const dispatcher = controller(buildDigest, buildSession, charter.mode === 'direct' ? '独立单主控' : 'BUILD');
+  const dispatcher = controller(buildDigest, buildSession, 'BUILD');
   if (charter.mode !== 'direct') {
     if (logicFailed) reject('总单主控不允许逻辑改派');
     const lead = controller(leadDigest, charter.lead_session, '主控');
@@ -231,6 +231,7 @@ export function verifyStart(charter, root, issue, receipts) {
     return;
   }
   if (/^(?:\[总\]|【总】)/.test(issue.title)) reject('总单不能登记为独立单');
+  directAcceptor(charter.acceptor_session, buildSession);
   const declared = parseHeader(splitSections(issue.body ?? ''), repo).exec_kind;
   const execKind = kind ? normalizeExecKind(kind) : declared ?? '混合';
   if (declared && execKind !== declared) reject('独立单执行类型与任务不符');
@@ -242,6 +243,7 @@ export function verifyStart(charter, root, issue, receipts) {
 export function write({ gh, rootRef, raw, now = nowIso() }) {
   const { repo, ref } = parseIssueRef(rootRef);
   const charter = toCharter(raw);
+  if (charter.mode === 'direct') directAcceptor(charter.acceptor_session);
   if (charter.authorization) {
     const issue = gh(['api', 'repos/' + repo + '/issues/' + parseIssueRef(ref).number]);
     const approved = authorizationFromBody(issue.body);

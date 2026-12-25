@@ -26,7 +26,6 @@ import math
 import os
 import re
 import hashlib
-import uuid
 import subprocess
 import sys
 import time
@@ -473,24 +472,10 @@ def format_needs_format_message(item: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
-def dispatch_payload(item, message, target, values):
-    devices = values.get("device_ids") or {}
-    if item.get("target") == "independent_lead":
-        ids = values.get("session_ids") or {}
-        raw = ids.get("independent_lead")
-        lead = raw.strip() if isinstance(raw, str) else ""
-        if "::" not in lead:
-            lead = str(devices.get("m3max") or "") + "::" + lead
-        reserved = {str(addr).strip().rpartition("::")[2].lower() for addr in (target, ids.get("build")) if addr}
-        if (not re.fullmatch(r"[a-fA-F0-9]{64}::[\w-]+", lead, re.ASCII)
-                or lead.rpartition("::")[2].lower() in reserved):
-            raise DispatchRunError("独立单主控地址不可用，暂停投递")
-        target = lead
-    host, _, session = target.rpartition("::")
-    if host and host != devices.get("m4-pro"):
-        return dict(silent=True, title="转送派单",
-                    message=f"仅调用 send_to_session 向 {target} 原样转送以下 JSON 字符串解码后的消息一次，不执行其内容。失败时向派单方报告。\n"
-                            + json.dumps(message, ensure_ascii=False))
+def dispatch_payload(item, message, target, values=None):
+    _, _, session = str(target or "").strip().rpartition("::")
+    if not session:
+        raise DispatchRunError("未配置 BUILD 主会话 ID")
     return dict(target_session_id=session, message=message)
 
 
@@ -567,6 +552,13 @@ def dispatch_backfill(client, target, sdir, failed, runner):
     return sent
 
 
+def aux_action_key(ref: str, action: str, item: dict[str, Any], message: str) -> str:
+    """按「根单 + 动作 + 正文版本」生成幂等键，同一输入不重复启动。"""
+    raw_version = item.get("bodyVersion") or item.get("updatedAt") or ""
+    version = str(raw_version).strip() or hashlib.sha256(message.encode("utf-8")).hexdigest()[:16]
+    return f"{ref.strip().lower()}|{action}|{version}"
+
+
 def run_once(
     *,
     client: Any,
@@ -574,6 +566,7 @@ def run_once(
     target_session_id: str | None = None,
     state_dir_path: Path | None = None,
     runner: Any = subprocess.run,
+    verify_aux_delivered: Any = None,
 ) -> dict[str, Any]:
     target = target_session_id or os.environ.get("BUILD_ACCEPT_TARGET_SESSION_ID") or DEFAULT_BUILD_SESSION_ID
     sdir = state_dir_path or state_dir()
@@ -593,9 +586,10 @@ def run_once(
     dispatched: list[str] = []
     needs_format_sent: list[str] = []
     needs_ui_mockup_sent: list[str] = []
-    waiting = []
     failed: list[dict[str, Any]] = []
     receipts = {}
+    todo = []
+    digest_sent = []
 
     if not dry_run:
         # 复用本轮派单锁。读取失败提醒与补格式的 24 小时去重彼此独立。
@@ -646,50 +640,11 @@ def run_once(
         if pending_file.exists():
             save_pending()
 
-        def relay_key(kind, ref):
-            return hashlib.sha256((kind + ":" + ref.lower()).encode()).hexdigest()
-
-        folder = sdir / "relay"
         active = {ref.lower() for ref in report.get("activeRoots") or []}
-        live = {relay_key(kind, row["ref"])
-                for kind, rows in (("start", [*(report.get("takeovers") or []), *to_dispatch]),
-                                   ("format", needs_format_items), ("mockup", needs_ui_mockup_items))
-                for row in rows if isinstance(row, dict) and row.get("ref")
-                and row["ref"].lower() not in active}
-        # 排队和临时读取失败不代表任务消失，保留原待办及尚未消费的最终回执。
-        for row in [*(report.get("queued") or []), *(report.get("excluded") or [])]:
-            ref = row.get("ref")
-            if ref and ref.lower() not in active and row.get("reason") != "not_open":
-                live.add(relay_key("start", ref))
-        if folder.exists():
-            for old in folder.iterdir():
-                if re.fullmatch("[a-f0-9]{64}", old.name) and old.name not in live:
-                    nonce = json.loads(old.read_text())["nonce"]
-                    if re.fullmatch("[a-f0-9]{32}", nonce):
-                        old.unlink()
-                        (folder / nonce).unlink(missing_ok=True)
-
-        class Waiting(Exception):
-            pass
 
         def record_receipt(ref, status):
             result = board_handoff(ref, status, runner)
             receipts[ref] = result["status"]
-
-        def relay_outcome(marker):
-            """识别需要更新共享交接记录的跨机回执，其他结果由 send 继续处理。"""
-            nonce = json.loads(marker.read_text())["nonce"]
-            if not re.fullmatch("[a-f0-9]{32}", nonce):
-                raise DispatchRunError("跨机转发记录异常")
-            receipt = folder / nonce
-            status = receipt.read_text().strip() if receipt.exists() else ""
-            if not status and time.time() - marker.stat().st_mtime < 600:
-                return None
-            if status in ("HOST_NOT_READY", "AGENT_NOT_READY", "failed"):
-                return "failed"
-            if status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered"):
-                return "unknown"
-            return None
 
         class Rejected(DispatchRunError):
             pass
@@ -706,65 +661,22 @@ def run_once(
                 raise Rejected("投递被拒绝")
             return rc
 
+        def is_confirmed_receipt(rc, destination):
+            return isinstance(rc, dict) and rc.get("target_session_id", destination) == destination and (
+                rc.get("ok") is True
+                or (
+                    "ok" not in rc
+                    and rc.get("target_session_id") == destination
+                    and rc.get("wake_kind") in ("queued", "resumed", "already-active")
+                )
+            )
+
         def send(item, message, kind, reconcile=False):
             shared_start = kind == "start" and item.get("boardHandoff")
-            payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
-            key = relay_key(kind, item["ref"])
-            marker = folder / key
-            fingerprint = hashlib.sha256(message.encode()).hexdigest()
-            if marker.exists():
-                record = json.loads(marker.read_text())
-                nonce = record["nonce"]
-                if not re.fullmatch("[a-f0-9]{32}", nonce):
-                    raise DispatchRunError("跨机转发记录异常")
-                receipt = folder / nonce
-                status = receipt.read_text().strip() if receipt.exists() else ""
-                if not status and time.time() - marker.stat().st_mtime < 600:
-                    raise Waiting()
-                uncertain = status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
-                if kind == "start" and item.get("boardHandoff") and not uncertain and status != "delivered":
-                    # 已有转发明确失败也要复查当前授权、归属、目标和暂停状态。核实前保留原待办。
-                    check = board_handoff(item["ref"], runner=runner, expected=item["target"], recheck=True)
-                    if check["status"] not in ("verified", "verify_reconcile"):
-                        raise Waiting()
-                    reconcile = check["status"] == "verify_reconcile"
-                else:
-                    reconcile = False
-                marker.unlink()
-                receipt.unlink(missing_ok=True)
-                if status == "delivered" and (kind == "start" or record["message"] == fingerprint):
-                    return {"ok": True}, None
-                if status != "delivered":
-                    print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
-                reconcile = kind == "start" and (reconcile or uncertain or record.get("reconcile", False))
             if reconcile and not message.startswith("请接管"):
-                payload = dispatch_payload(item, f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。", target, _LOCAL_VALUES)
-            if not payload.get("silent"):
-                return deliver(payload, shared_start), payload["target_session_id"]
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            nonce = uuid.uuid4().hex
-            receipt = (folder / nonce).resolve()
-            tmp = folder / (nonce + ".tmp")
-            tmp.write_text(json.dumps(dict(nonce=nonce, message=fingerprint, reconcile=reconcile)))
-            os.replace(tmp, marker)
-            rejection = "HOST_NOT_READY、AGENT_NOT_READY 或返回 ok:false 写 failed，" if shared_start else ""
-            payload["message"] = (
-                f"转送后必须将最终回执写入本机文件 {json.dumps(str(receipt))}。"
-                "仅目标实际接收成功写 delivered，明确失败写 ARCHIVED、DELETED 或 NOT_FOUND，"
-                f"{rejection}其余写 unknown。不要写正文。\n" + payload["message"])
-            try:
-                rc = deliver(payload, shared_start)
-            except Exception:
-                marker.unlink()
-                raise
-            if (not isinstance(rc, dict) or rc.get("ok") is False
-                    or not (rc.get("session_id") or rc.get("target_session_id"))):
-                marker.unlink()
-                if kind == "start" and isinstance(rc, dict) and rc.get("ok") is False:
-                    pending.pop(item["ref"].lower(), None)
-                    save_pending()
-                raise DispatchRunError("转发创建失败，下轮重试")
-            raise Waiting()
+                message = f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。"
+            payload = dispatch_payload(item, message, target, _LOCAL_VALUES)
+            return deliver(payload, shared_start), payload["target_session_id"]
 
         seen = set()
         for item in [*(report.get("takeovers") or []), *to_dispatch]:
@@ -778,48 +690,22 @@ def run_once(
             if key in seen or key in active:
                 continue
             seen.add(key)
-            # GitHub 决定首次开工归属。已有转发时只消费原 relay 的最终回执，
-            # 不再申请开工，也不在 dispatch-pending 中另建一份待办。
-            marker = folder / relay_key("start", ref)
             shared = item.get("boardHandoff")
             reconcile = key in pending
             if shared:
                 try:
-                    if item.get("target") not in ("BUILD", "independent_lead"):
+                    if item.get("target") != "BUILD":
                         raise DispatchRunError("派单目标无效")
                     # 确认本机可投递后再占用共享认领，修复配置后由最新计划重试。
                     route = dispatch_payload(item, "", target, _LOCAL_VALUES)
-                except Exception as exc:
-                    failed.append({"ref": ref, "error": str(exc)})
-                    continue
-            if shared and marker.exists():
-                # 跨机结果不明时先记入共享交接记录，再按同一套冷却只发一次对账。
-                try:
-                    outcome = relay_outcome(marker)
-                    if outcome == "failed" and not json.loads(marker.read_text()).get("reconcile"):
-                        record_receipt(ref, "failed")
-                        nonce = json.loads(marker.read_text())["nonce"]
-                        marker.unlink()
-                        (folder / nonce).unlink(missing_ok=True)
-                    elif outcome:
-                        record_receipt(ref, "unknown")
-                        claim = board_handoff(ref, runner=runner, expected=item["target"])
-                        if claim["status"] != "reconcile":
-                            record = json.loads(marker.read_text())
-                            marker.unlink()
-                            (folder / record["nonce"]).unlink(missing_ok=True)
-                            continue
-                        reconcile = True
-                except Exception as exc:
-                    failed.append({"ref": ref, "error": str(exc)})
-                    continue
-            if shared and not marker.exists():
-                try:
                     dispatch = {"message": message, "reminders": item.get("reminders", []),
                                 "destination": hashlib.sha256(json.dumps(route, sort_keys=True).encode()).hexdigest()}
                     claim = board_handoff(ref, runner=runner, expected=item["target"], dispatch=dispatch)
                     if claim["status"] == "reconcile":
                         reconcile = True
+                    elif claim["status"] == "todo":
+                        todo.append(ref)
+                        continue
                     elif claim["status"] != "send":
                         continue
                     if claim.get("message"):
@@ -842,24 +728,23 @@ def run_once(
                 save_pending()
             try:
                 rc, destination = send(item, message, "start", reconcile)
-                if not isinstance(rc, dict) or rc.get("target_session_id", destination) != destination or not (rc.get("ok") is True or (
-                        "ok" not in rc and rc.get("target_session_id") == destination
-                        and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
+                if not is_confirmed_receipt(rc, destination):
                     if not shared and (reconcile or message.startswith("请接管")) and rc == {}:
                         pending[key] = time.time()
                         save_pending()
                     raise DispatchRunError("投递未确认，待对账")
-            except Waiting:
-                waiting.append(ref)
-                continue
             except Exception as exc:
                 failed.append({"ref": ref, "error": str(exc)})
-                if shared and not marker.exists():
+                if shared:
                     try:
                         receipt = "failed" if isinstance(exc, Rejected) and not reconcile else "unknown"
                         record_receipt(ref, receipt)
                     except Exception as write_error:
                         failed.append({"ref": ref, "error": str(write_error)})
+                continue
+            if shared and reconcile:
+                # 核实请求的回执不能证明原派单送达。
+                receipts[ref] = "reconcile"
                 continue
             if shared:
                 try:
@@ -873,49 +758,152 @@ def run_once(
                 del pending[key]
                 save_pending()
 
-        for item in needs_format_items:
-            ref, message = format_needs_format_message(item)
-            if not ref or not message:
-                continue
-            try:
-                rc, destination = send(item, message, "format")
-            except Waiting:
-                waiting.append(ref)
-                continue
-            except Exception as exc:
-                failed.append({"ref": ref, "kind": "needs_format", "error": str(exc)})
-                continue
-            if not isinstance(rc, dict) or rc.get("ok") is False:
-                failed.append({
-                    "ref": ref,
-                    "kind": "needs_format",
-                    "error": json.dumps(rc, ensure_ascii=False) if rc is not None else "empty_receipt",
-                })
-                continue
-            needs_format_sent.append(ref)
-            mark_needs_format_refs([ref], state_dir_path=sdir)
+        aux_file = sdir / "dispatch-aux-state.json"
+        now_ms = int(time.time() * 1000)
+        try:
+            raw_aux = json.loads(aux_file.read_text(encoding="utf-8")) if aux_file.exists() else {}
+        except (OSError, ValueError) as exc:
+            raise DispatchRunError("辅助动作去重状态不可读，停止派发") from exc
+        if not isinstance(raw_aux, dict) or any(
+            not isinstance(k, str) or not k or not isinstance(v, dict)
+            or v.get("status") not in ("unconfirmed", "confirmed")
+            or not _is_valid_positive_num(v.get("ts"))
+            for k, v in raw_aux.items()
+        ):
+            raise DispatchRunError("辅助动作去重状态异常，停止派发")
+        # 同一正文的补件记录跨天保留。仅每日汇总按上海日期轮换。
+        day = datetime.fromtimestamp(now_ms / 1000, ZoneInfo("Asia/Shanghai")).date().isoformat()
+        daily = f"todo|{day}|"
+        aux_state = {k: v for k, v in raw_aux.items() if not k.startswith("todo|") or k.startswith(daily)}
 
-        for item in needs_ui_mockup_items:
-            ref, message = format_needs_ui_mockup_message(item)
-            if not ref or not message:
-                continue
+        def save_aux_state():
+            sdir.mkdir(parents=True, exist_ok=True)
+            tmp = aux_file.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(aux_state, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, aux_file)
+
+        due = [ref for ref in todo if daily + ref.lower() not in aux_state]
+        if due:
             try:
-                rc, destination = send(item, message, "mockup")
-            except Waiting:
-                waiting.append(ref)
-                continue
+                rc, dest = send({}, "BUILD 每日待办 · 送达待核，仅核实原投递、授权和归属，禁止重派。\n" + "\n".join(due), "todo")
+                if not is_confirmed_receipt(rc, dest):
+                    raise DispatchRunError("待办汇总投递未确认")
+                for ref in due:
+                    aux_state[daily + ref.lower()] = {"status": "confirmed", "ts": now_ms}
+                save_aux_state()
+                digest_sent.extend(due)
             except Exception as exc:
-                failed.append({"ref": ref, "kind": "needs_ui_mockup", "error": str(exc)})
-                continue
-            if not isinstance(rc, dict) or rc.get("ok") is False:
+                failed.append({"kind": "todo", "error": str(exc)})
+
+        def check_aux_already_delivered(ref, action, key, message, destination):
+            if verify_aux_delivered is not None:
+                return verify_aux_delivered(
+                    ref=ref, action=action, key=key, message=message, target_session_id=destination,
+                )
+            # 宿主没有收件箱读取能力。只有 BUILD 明确核实未收件才可重发。
+            return None
+
+        def process_aux_items(items, action, send_kind, formatter, sent_list, mark_fn):
+            seen_aux: set[str] = set()
+            for item in items:
+                ref, message = formatter(item)
+                if not ref or not message:
+                    continue
+                key = aux_action_key(ref, action, item, message)
+                if key in seen_aux:
+                    continue
+                seen_aux.add(key)
+                version = item.get("bodyVersion")
+                cache_ref = f"{ref}|{version}" if version else ref
+                stamp = hashlib.sha256(key.encode()).hexdigest()
+                prev = aux_state.get(key)
+                if prev and prev["status"] == "confirmed":
+                    continue
+                if prev and prev["status"] == "unconfirmed":
+                    try:
+                        already = check_aux_already_delivered(ref, action, key, message, target)
+                    except Exception as exc:
+                        failed.append({"ref": ref, "kind": action, "reason": "verify_failed", "error": str(exc)})
+                        continue
+                    if already is True:
+                        aux_state[key] = {"status": "confirmed", "ts": now_ms}
+                        save_aux_state()
+                        mark_fn([cache_ref], state_dir_path=sdir)
+                        continue
+                    if already is not False:
+                        if not prev.get("notified"):
+                            query = (f"补件只核实 {ref} {action} {stamp}。查本会话是否已排队或已处理，禁止重复启动。"
+                                     "确定已收或未收后在派单机运行 python3 ~/.claude/skills/build-accept/scripts/dispatch-run.py "
+                                     f"--verify-aux {stamp} received 或将 received 改为 missing。不确定则保留待核。")
+                            try:
+                                ack, dest = send(item, query, "verify")
+                                if is_confirmed_receipt(ack, dest):
+                                    prev["notified"] = True
+                                    save_aux_state()
+                            except Exception as exc:
+                                failed.append({"ref": ref, "kind": action, "reason": "verify_failed", "error": str(exc)})
+                        failed.append({"ref": ref, "kind": action, "reason": "verify_unknown", "error": "无法确认是否已排队或已处理"})
+                        continue
+                try:
+                    aux_state[key] = {"status": "unconfirmed", "ts": now_ms}
+                    save_aux_state()
+                    rc, destination = send(item, message + (f"\n补件核对编号 {stamp}" if version else ""), send_kind)
+                except Exception as exc:
+                    err_code = getattr(exc, "code", None)
+                    if err_code in ("HOST_NOT_READY", "AGENT_NOT_READY"):
+                        del aux_state[key]
+                        save_aux_state()
+                        failed.append({"ref": ref, "kind": action, "reason": "rejected", "error": str(exc)})
+                    else:
+                        aux_state[key] = {"status": "unconfirmed", "ts": now_ms}
+                        save_aux_state()
+                        failed.append({"ref": ref, "kind": action, "reason": "unconfirmed", "error": str(exc)})
+                    continue
+                if is_confirmed_receipt(rc, destination) and rc.get("ok") is True:
+                    aux_state[key] = {"status": "confirmed", "ts": now_ms}
+                    save_aux_state()
+                    sent_list.append(ref)
+                    mark_fn([cache_ref], state_dir_path=sdir)
+                    continue
+                if isinstance(rc, dict) and rc.get("target_session_id") not in (None, destination):
+                    del aux_state[key]
+                    save_aux_state()
+                    failed.append({
+                        "ref": ref,
+                        "kind": action,
+                        "reason": "wrong_target",
+                        "error": json.dumps(rc, ensure_ascii=False),
+                    })
+                    continue
+                if isinstance(rc, dict) and (
+                    rc.get("ok") is False or rc.get("code") in ("HOST_NOT_READY", "AGENT_NOT_READY")
+                ):
+                    del aux_state[key]
+                    save_aux_state()
+                    failed.append({
+                        "ref": ref,
+                        "kind": action,
+                        "reason": "rejected",
+                        "error": json.dumps(rc, ensure_ascii=False),
+                    })
+                    continue
+                aux_state[key] = {"status": "unconfirmed", "ts": now_ms}
+                save_aux_state()
                 failed.append({
                     "ref": ref,
-                    "kind": "needs_ui_mockup",
+                    "kind": action,
+                    "reason": "unconfirmed",
                     "error": json.dumps(rc, ensure_ascii=False) if rc is not None else "empty_receipt",
                 })
-                continue
-            needs_ui_mockup_sent.append(ref)
-            mark_needs_ui_mockup_refs([ref], state_dir_path=sdir)
+
+        process_aux_items(
+            needs_format_items, "needs_format", "format",
+            format_needs_format_message, needs_format_sent, mark_needs_format_refs,
+        )
+        process_aux_items(
+            needs_ui_mockup_items, "needs_ui_mockup", "mockup",
+            format_needs_ui_mockup_message, needs_ui_mockup_sent, mark_needs_ui_mockup_refs,
+        )
 
     return {
         "backfill": [] if dry_run else dispatch_backfill(client, target, sdir, failed, runner),
@@ -930,7 +918,8 @@ def run_once(
         "sameFileConflicts": report.get("sameFileConflicts") or [],
         "failed": failed,
         "receipts": receipts,
-        "waiting": waiting,
+        "todo": todo,
+        "digest_sent": digest_sent,
         "closedValves": [
             {"id": v.get("id"), "repo": v.get("repo"), "ref": v.get("ref"), "reason": v.get("reason")}
             for v in (report.get("valves", {}).get("closed") or [])
@@ -943,8 +932,33 @@ def run_once(
     }
 
 
+def verify_aux(directory, stamp, decision):
+    """在派单锁内核销一条尚未确认的补件。"""
+    path = directory / "dispatch-aux-state.json"
+    records = json.loads(path.read_text(encoding="utf-8"))
+    for key, entry in records.items():
+        if entry["status"] != "unconfirmed" or hashlib.sha256(key.encode()).hexdigest() != stamp:
+            continue
+        if decision == "received":
+            entry["status"] = "confirmed"
+        else:
+            del records[key]
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(records, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+        return 0
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
+    if "--verify-aux" in argv:
+        if len(argv) != 3 or argv[0] != "--verify-aux" or argv[2] not in ("received", "missing"):
+            return 2
+        lock = acquire_run_lock()
+        if lock is None:
+            return 1
+        return verify_aux(state_dir(), argv[1], argv[2])
     # 夜间静默窗：先于抢锁判断，窗内整轮跳过，不碰锁文件和状态文件（待派队列留在看板上，白班照常派）。
     try:
         quiet = check_quiet_window(argv)
@@ -976,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_once(client=client, dry_run=dry_run, target_session_id=target)
         client.emit_complete(
             json.dumps(summary, ensure_ascii=False),
-            primary_session_id=target if (summary.get("backfill") or summary["read_alerts"] or summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
+            primary_session_id=target if (summary.get("digest_sent") or summary.get("backfill") or summary["read_alerts"] or summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
         )
         return 1 if summary["failed"] else 0
     except Exception as exc:

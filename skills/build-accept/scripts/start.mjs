@@ -11,30 +11,10 @@ import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/ex
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
 import {
-  BUILD_ACCEPTOR_REF, deviceIdForAlias, directAcceptor, isBuildAcceptorRef, isKnownPublicRepo,
-  isPublicRepo, isRawAddress, loadLocalValues, resolveBuildAcceptorAddress,
+  BUILD_ACCEPTOR_REF, directAcceptor, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo,
 } from '../../approve-exec/scripts/lib/session-ref.mjs';
 
 const SESSION_ADDRESS_RE = /^[a-f0-9]{64}::[\w-]+$/;
-// 旧版解析器遇到坏配置会选用默认收件人，开工前先检查独立单自己的配置。
-function independentRecipient(acceptor, dispatcher) {
-  const values = loadLocalValues();
-  const raw = values.session_ids?.independent_lead;
-  const id = typeof raw === 'string' ? raw.trim() : '';
-  if (!isRawAddress(id) && (!/^[\w-]+$/.test(id) || !deviceIdForAlias('m3max', values)))
-    throw new Error('独立单主控未配置或地址无效，停止开工');
-  const rawBuild = values.session_ids?.build;
-  const buildId = typeof rawBuild === 'string' ? rawBuild.trim() : '';
-  const build = isRawAddress(buildId) ? buildId : buildId && resolveBuildAcceptorAddress(values);
-  if (!isRawAddress(build)) throw new Error('无法核实 BUILD 与独立单主控的归属，停止开工');
-  const recipient = directAcceptor(values);
-  if (!isRawAddress(recipient) || build.split('::')[1].toLowerCase() === recipient.split('::')[1].toLowerCase())
-    throw new Error('独立单主控地址无效或与 BUILD 重复，停止开工');
-  if (acceptor !== recipient || (dispatcher !== undefined && dispatcher !== recipient &&
-      dispatcher !== recipient.split('::')[1]))
-    throw new Error('独立单主控必须与验收人和派单回执的会话一致，停止开工');
-  return recipient;
-}
 
 export function defaultCharter({ acceptor, repo, isPublic, childCount = 0 } = {}) {
   const isNewMivo = String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
@@ -133,16 +113,13 @@ export function startRequest({ root, device, buildDigest, buildSession, failure,
         (isPublic !== false && getClient()(['api', 'repos/' + repo])?.private !== true))
       throw new Error('视频只接已核实的私有仓');
   }
-  if (standalone) {
-    const recipient = independentRecipient(acceptor, buildSession);
-    if (!repoPublic && !isKnownPublicRepo(repo)) charter.acceptor_session = recipient;
-  }
   // 离线标题和旧消息预览不派发。在线请求必须绑定发起派单的会话，不能拿验收人替代。
   let group = video ? 'video-lead' : 'praise-decide';
   if (logicFailed && (!standalone || normalizedKind !== '逻辑' || video))
     throw new Error('只有独立逻辑单派不出去时才可改派');
   if (!video && (buildSession !== undefined || buildDigest !== undefined || logicFailed || (!offline && !gh))) {
-    const dispatcher = controller(buildDigest, buildSession, standalone ? '独立单主控' : 'BUILD');
+    const dispatcher = controller(buildDigest, buildSession, 'BUILD');
+    if (standalone) directAcceptor(acceptor, buildSession);
     if (standalone) group = dispatchGroup(dispatcher, normalizedKind ?? '混合', { logicFailed, failure, item: ref });
   } else if (standalone) {
     group = normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui';
