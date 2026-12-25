@@ -864,7 +864,7 @@ test('BUILD 按实际身份开总单、接手和直派，改派必须核实失�
     buildDigest: JSON.stringify({ ok: true, session_id: 'build', current_route }), ...extra });
   for (const build of [native, backup])
     assert.equal(run(build, { rootTitle: '[总] 重新接手', replaceLead: LEAD }).model_group, 'praise-decide');
-  const independent = { ...native, harness: 'claude-code', effort: 'high', model_group: { id: 'praise-decide' } };
+  const independent = { ...native, ...source('cc'), harness: 'claude-code', effort: 'high', model_group: { id: 'praise-decide' } };
   for (const build of [independent, backup, { ...backup, model: 'claude-opus-5-5', effort: 'high' }]) {
     for (const execKind of ['逻辑','界面','混合'])
       assert.equal(run(build, { execKind }).model_group,
