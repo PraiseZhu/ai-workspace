@@ -48,6 +48,7 @@ export function agenda(events, ticks, policy = {}) {
         if (d.status === 'rejected') {
           if (at <= d.history.at(-1).at) continue
           d.status = 'open'
+          d.newEvidence = true
         }
         d.count = d.facts.filter(f => at - f.at <= windowDays * day).length
         if (d.count >= investigate) d.investigate = true
@@ -84,17 +85,24 @@ export function agenda(events, ticks, policy = {}) {
       expire(d, at)
       if (d.status === 'expired' || d.status === 'deferred') continue
       const reminder = d.requested != null
-      if (reminder && (d.reminders || (!d.reason && at - d.requested < remindDays * day))) continue
+      // A new finding remains visible even after the reminder allowance is spent.
+      const flag = reminder && d.reminders > 0
+      if (flag && !d.reason && !d.newEvidence) continue
+      if (reminder && !flag && !d.reason && at - d.requested < remindDays * day) continue
       if (!d.reason && !(scheduled && d.proposed && items.length < limit)) continue
-      const action = reminder ? 'reminder' : 'request'
-      if (reminder) d.reminders++
-      else d.requested = at
-      d.status = 'unanswered'
+      let action = 'flag'
+      if (!flag) {
+        action = reminder ? 'reminder' : 'request'
+        if (reminder) d.reminders++
+        else d.requested = at
+        d.status = 'unanswered'
+      }
       d.history.push({ at, action })
-      const item = { id: d.id, owner: d.owner, action, reason: d.reason ?? 'agenda' }
+      const item = { id: d.id, owner: d.owner, action, reason: d.reason ?? (d.newEvidence ? 'new-evidence' : 'agenda') }
       if (d.reason) reports.push({ at, kind: 'immediate', items: [item] })
       else items.push(item)
       delete d.reason
+      delete d.newEvidence
     }
     if (items.length) reports.push({ at, kind: Number(local.day) <= 7 ? 'monthly' : 'weekly', items })
   }

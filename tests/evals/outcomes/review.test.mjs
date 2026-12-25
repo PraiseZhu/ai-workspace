@@ -67,6 +67,18 @@ test('SC2 七天两次调查、三次提前，纠正复发及重大风险当天�
   assert.equal(agenda([{ ...fact(0, 1), major: true }], [0]).reports[0].items[0].reason, 'risk')
 })
 
+test('SC1/2 提醒用尽后仍展示新风险、纠正后复发及拒绝后的新证据', () => {
+  const later = sun + 7 * day
+  for (const [action, major, reason] of [['correct', true, 'risk'], ['correct', false, 'recurrence'],
+    ['rejected', false, 'new-evidence']]) {
+    const events = [propose(1), decision(action, later + 1), { ...fact(later + 2, 1), major }]
+    const { reports } = agenda(events, [sun, later, later + 2, later + 7 * day, later + 14 * day])
+    assert.deepEqual(reports.flatMap(r => r.items.map(i => i.action)), ['request', 'reminder', 'flag'])
+    assert.equal(reports.at(-1).items[0].reason, reason)
+    assert.equal(reports.at(-1).at, action === 'correct' ? later + 2 : later + 7 * day)
+  }
+})
+
 test('SC3 同帖两问、过早就绪和补交，创作裁方前后重放不发起生成', async () => {
   const input = example()
   input.delivery.receipts.push({ requestId: 'b', seq: 1, type: 'ready' })

@@ -48,7 +48,7 @@ sed -n '/^```json$/,/^```$/p' tools/outcomes/review.md | sed '1d;$d' | node tool
 
 每次传入完整 events 和 ticks，时间为 Unix 毫秒，同刻先按数组顺序处理事实再检查。重放报告是历史视图，不是待发送队列。按决定复用正整数 id，首条定 owner，可用 incidentId 引用案例负责人。propose 可带 expires。fact 用独立事实正整数 fact 去重，major 为真表示重大风险。correct 表示本人明确纠正。采纳、拒绝、暂缓、改意分别写 accepted、rejected、deferred（带 until）、superseded，须来自独立确认。改意另开新编号。未回复不授权。
 
-policy 默认 timeZone 为 UTC，weekday 为 Sun，hour 为 9，limit 为 3。首周取代周报，按当地日期去重。每次检查先看即时风险，再按首次出现顺序列积压。windowDays 默认 7，第二次调查（investigate），第三次提前提议（early）。纠正后复发在当日首次检查提示。remindDays 默认 7，最多再提醒一次。调用方需提供覆盖事件当天和周报时段的检查点。
+policy 默认 timeZone 为 UTC，weekday 为 Sun，hour 为 9，limit 为 3。首周取代周报，按当地日期去重。每次检查先看即时风险，再按首次出现顺序列积压。windowDays 默认 7，第二次调查（investigate），第三次提前提议（early）。纠正后复发在当日首次检查提示。remindDays 默认 7，最多再提醒一次。额度用完后，新风险与纠正后复发当天标记，拒绝后的新证据在复盘时列出。flag 只供查阅，不再催促。调用方需提供覆盖事件当天和周报时段的检查点。
 
 ## 首轮与退出
 
