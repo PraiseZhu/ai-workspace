@@ -185,13 +185,22 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     strategy: 'order',
     candidates: [
       { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'high' },
-      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'high' },
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'medium' },
     ],
     effort: 'high',
   });
   // Both UI routes use the same sources at different effort levels.
   assert.deepEqual(byId['praise-small-ui'].candidates, byId['praise-write-ui'].candidates.map(c => ({ ...c, effort: 'medium' })));
   assert.equal(byId['praise-small-ui'].effort, 'medium');
+  assert.deepEqual(byId['praise-write-logic'], {
+    id: 'praise-write-logic',
+    name: 'Build Logic',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'medium' },
+    ],
+    effort: 'medium',
+  });
   assert.deepEqual(
     byId['praise-write-logic'].candidates.map((c) => [c.providerId, c.model, c.agentDeviceId]),
     [
@@ -1345,7 +1354,10 @@ test('#469 两台目标设备其余六条路由还原隐式强度后与集成基
     const stored = selectRoutesForDevice(SPEC, device);
     const routes = original.map(id => stored.find(r => r.id === id));
     for (const route of routes) for (const c of route.candidates) {
-      assert.equal(c.effort, route.effort);
+      const expectedEffort = route.id === 'praise-write-ui' && c.model === 'gpt-6.3-astra'
+        ? 'medium'
+        : route.effort;
+      assert.equal(c.effort, expectedEffort, `${route.id}:${c.model}`);
       delete c.effort;
     }
     const { text } = renderModelGroupsText(null, routes, PREFIX);

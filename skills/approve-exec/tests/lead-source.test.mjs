@@ -81,3 +81,51 @@ test('作者仍须匹配指定路线的设备、型号和强度', t => {
   spec.routes[2].candidates[0].model = 'other';
   assert.throws(() => author({}), /来源/);
 });
+
+test('#640 SC4 Astra 作者允许 medium/high/xhigh，拒绝 Astra low、Neon medium 及与路由定义不一致的强度', t => {
+  const { build, lead, spec } = fixture(t);
+  const agy = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  spec.routes.push({
+    id: 'praise-write-ui',
+    candidates: [
+      { at: 'first', agentKind: 'acp', providerId: agy, model: 'gemini-4-neon', effort: 'high' },
+      { at: 'first', agentKind: 'codex', providerId: 'openai-sub-fixture', model: 'gpt-6.3-astra', effort: 'medium' },
+    ],
+  });
+  const actual = run('主控', lead);
+  const logicCandidate = spec.routes[2].candidates[0];
+  const uiCandidates = spec.routes[3].candidates;
+  const check = (kind, route) => verifyAuthor(actual, kind, JSON.stringify({
+    ok: true, session_id: 'author',
+    current_route: { provider_device_id: build, source_kind: 'device', ...route },
+  }), 'author');
+  const astra = effort => ({ harness: 'codex', provider_id: 'openai-sub-fixture', model: 'gpt-6.3-astra', effort });
+  const neon = effort => ({ harness: 'acp', provider_id: agy, model: 'gemini-4-neon', effort });
+
+  // 路由定义为 medium 时，Astra medium 通过；实际强度与路由定义不一致被拒
+  logicCandidate.effort = 'medium';
+  assert.equal(check('逻辑', astra('medium')).agent, 'codex');
+  assert.equal(check('混合', astra('medium')).agent, 'codex');
+  assert.throws(() => check('逻辑', astra('high')), /来源/);
+
+  // 原有 high / xhigh 用例在路由匹配时仍通过
+  for (const effort of ['high', 'xhigh']) {
+    logicCandidate.effort = effort;
+    assert.equal(check('逻辑', astra(effort)).agent, 'codex');
+  }
+  assert.throws(() => check('逻辑', astra('medium')), /来源/);
+
+  // Astra low 即使路由定义为 low 也必须被拒
+  logicCandidate.effort = 'low';
+  assert.throws(() => check('逻辑', astra('low')), /强度不符合派单路线/);
+
+  // Neon 仅允许 high / xhigh；路由定义为 medium 时 Neon medium 仍被拒
+  for (const effort of ['high', 'xhigh']) {
+    uiCandidates[0].effort = effort;
+    assert.equal(check('界面', neon(effort)).agent, 'acp');
+  }
+  uiCandidates[0].effort = 'medium';
+  assert.throws(() => check('界面', neon('medium')), /强度不符合派单路线/);
+  uiCandidates[0].effort = 'low';
+  assert.throws(() => check('界面', neon('low')), /强度不符合派单路线/);
+});
