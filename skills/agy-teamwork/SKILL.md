@@ -1,6 +1,6 @@
 ---
 name: agy-teamwork
-description: 触发词「团队协作」（开头或明确要求跨整仓多里程碑工程托管）。在 Antigravity 本机会话（如远程 PC）调原生 teamwork 或 subagent/swarm：先范围访谈与里程碑蓝图，拍板后隔离工作树实施并过验收。仅聊需求用 /spec；单点难题用「死磕」；已清并行活直接「蜂群」；泛泛讨论不触发。
+description: 触发词「团队协作」（开头或明确要求跨整仓多里程碑工程托管）。在 Antigravity 本机会话（如远程 PC）调原生 teamwork 或 subagent/swarm：先范围访谈与里程碑蓝图，拍板后隔离工作树实施并过验收。仅聊需求用 /spec；单点难题用「死磕」；已清并行活直接「蜂群」；泛泛讨论不触发。 开了 issue 交 BUILD 派发，普通会话停止，不自派。
 category: workflow
 priority: normal
 project: global
@@ -17,7 +17,7 @@ project: global
   - 只想聊透需求、先不写代码 → 提醒改用 `/spec`；
   - 单个极难 Bug / 复杂算法 → 提醒改用 `死磕`（`agy-boost`）；
   - 需求已经很清楚、几小时内可并发做完的中等活 → 提醒改用 `蜂群`（`agy-swarm`）；
-  - 已拆好多个 GitHub issue 要按「1 issue = 1 PR」推进 → 提醒改用 `open-issue` / `approve-exec`。
+  - 已拆好多个 GitHub issue 要按「1 issue = 1 PR」推进 → 交 BUILD 后停止。
 - **不触发**：泛泛讨论团队协作概念。
 
 ## Step 0: 工具与环境门禁（Fail-Closed）
@@ -29,7 +29,7 @@ project: global
    - **立刻停止，不假装启动原生 `/teamwork`。**
    - 用大白话中文告知用户，并按任务风险给出清晰选项等待拍板：
      - **A（跑 PC 原生能力，推荐）**：切到 Cindy 远程项目 `Praise-Playstation` 的 PC 本机 Antigravity 会话重发 `团队协作 <项目目标>`；
-     - **B（高风险/生产代码大工程标准替代）**：改走 `/spec` → `open-issue` → `approve-exec`（拆成独立 issue 与独立 PR 推进，**不用**手工 `orca-fanout` 编排高风险并行生产改动）；
+     - **B（高风险/生产代码大工程标准替代）**：改走 `/spec` → `open-issue` 开单后交 BUILD（拆成独立 issue 与独立 PR 推进，**不用**手工 `orca-fanout` 编排高风险并行生产改动）；
      - **C（仅限低风险宽任务——遵守 `orca-fanout` 能力边界）**：若本工程属于只读调研、独立文档或无耦合低风险产出，且当前是本机 Claude / Codex / Pi 会话，用户明确确认后才按 `orca-fanout` 推进。
 
 ## Step 1: 范围访谈与里程碑蓝图（先拍板，不动代码）

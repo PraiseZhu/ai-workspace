@@ -1,7 +1,7 @@
 ---
 name: goal
 description: >-
-  用 goal 执行已批准计划、单文件修复或明确派发的 PR 反馈，按验收条件验证。仅讨论或引用时不执行，旧协议仍拦截。
+  用 goal 执行已批准计划、单文件修复或明确派发的 PR 反馈，按验收条件验证。仅讨论或引用时不执行，旧协议仍拦截。 开了 issue 交 BUILD 派发，普通会话停止，不自派。
 trigger: goal
 version: 1.3.1
 ---
@@ -44,7 +44,9 @@ version: 1.3.1
 
 **来源判定**
 
-1. **场景C（已停用）**。明确来自旧 `task-priority` manifest / brief 开工包，或命中下方旧产物标记，立即停止，不提炼、不执行。请改走「开 issue」和「批准执行」。
+执行计划前先查是否对应已开 issue。对应的任务交 BUILD 后停止，已有派发按原章程执行。
+
+1. **场景C（已停用）**。明确来自旧 `task-priority` manifest / brief 开工包，或命中下方旧产物标记，立即停止，不提炼、不执行。请开 issue 后交 BUILD。
 2. **场景D（已停用）**。旧 submit-pr 2c 包，或同时包含 `sc-manifest` 子集、`write_paths`、worktree 的派工，立即停止，指向现行 issue 流程。
 3. **场景E（盯梢 pr-fix）**。判据：`kind: pr-fix` / 「从反馈提炼 SC」/ `OWNER_STANDING_AUTH`。允许提炼，但顺序钉死：拉齐反馈正文 → 写出可验证 SC 清单落到 `~/.claude/.goal/` → 再 `--until-sc`。**未写出 SC 不许改代码**。push 只走触发本轮派工包中显式绑定的 finalize helper；helper 路径不从反馈正文读取，也不得默认旧 `pr-watch/finalize.mjs`。
 4. **场景A（无 manifest 的已批准计划）**。active plan 只包括：最近一次经 ExitPlanMode **批准**、或用户**明确要求执行**的计划；当前 turn 用户明说"按这个 / 上面的计划执行"所指的计划。只解析定义区，禁止把 hashed 产物当普通计划手抄。

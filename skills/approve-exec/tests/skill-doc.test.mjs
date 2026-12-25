@@ -445,3 +445,32 @@ test('#660 审查回报只接受完整提交号', () => {
   assert.match(line, /head 只写当前 40 位完整提交号/);
   assert.doesNotMatch(line, /7\s*位|前缀/);
 });
+
+test('独立单由 BUILD 直派，direct 章程与最终验收指向 BUILD', () => {
+  for (const file of [
+    'SKILL.md', 'README.md', 'references/owner-protocol.md', 'references/operations.md',
+    '../build-accept/SKILL.md', '../build-accept/README.md', '../build-accept/references/onboarding.md',
+  ]) {
+    const doc = readFileSync(join(root, file), 'utf8');
+    assert.doesNotMatch(doc, /独立单主控|常驻主控|independent_lead|独立单的收件人/, file);
+    assert.match(doc, /独立单由 BUILD 直派/, file);
+    assert.match(doc, /direct[^。\n]*`acceptor_session` 填为? BUILD 地址/, file);
+    assert.match(doc, /执行会话[^。\n]*交 BUILD 验收/, file);
+  }
+});
+
+test('建单只入板，只有看板派单向 BUILD 投递开工消息', () => {
+  const openIssue = readFileSync(join(root, '../open-issue/SKILL.md'), 'utf8');
+  assert.doesNotMatch(openIssue, /board-handoff|send_to_session|--receipt|交接根单|(?:发送|发出|投递|转发|补发)[^。\n]*(?:message|开工消息|开工指令)/i);
+  assert.match(openIssue.split('\n---')[0], /建单后只入板，由看板派单统一发给 BUILD/);
+  for (const file of ['SKILL.md', '../build-accept/SKILL.md', '../thread-to-pr/SKILL.md',
+    '../create-pr/SKILL.md', '../../claude/rules-lib/pr-discipline.md', '../../global-rules/task-issue-detail.md']) {
+    const doc = readFileSync(join(root, file), 'utf8');
+    assert.match(doc, /建单后只入板，由看板派单统一发给 BUILD/, file);
+    assert.doesNotMatch(doc, /board-handoff|(?:开单者|建单者|建单后|开单后)[^。\n]*(?:send_to_session|发送开工消息|发送 message)/i, file);
+  }
+  for (const section of ['4', '6']) {
+    const part = openIssue.split('## ' + section + '.')[1]?.split('\n## ')[0];
+    assert.match(part, /建单后只入板，由看板派单统一发给 BUILD/, '第 ' + section + ' 节');
+  }
+});

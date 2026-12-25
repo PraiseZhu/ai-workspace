@@ -1,6 +1,6 @@
 ---
 name: orca-fanout
-description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组算法 + 派工包模板 + 汇收纪律。被 ~/.claude/rules/orca-model-routing.md 引用，任何 create_worker 派工时自动适用。
+description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组算法 + 派工包模板 + 汇收纪律。被 ~/.claude/rules/orca-model-routing.md 引用，任何 create_worker 派工时自动适用。 开了 issue 交 BUILD 派发，普通会话停止，不自派。
 ---
 
 # Orca 派工约定
@@ -15,7 +15,7 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 
 源仓 `pr-autopilot` 的安全保证来自脚本（见下节）；本文件描述的其余同类约束**没有机器闸门兜底，全靠 lead 自觉执行**。因此：
 
-- 高风险并行修复（改生产代码、多组互相可能踩踏）→ 不要只靠本文件手工编排：按目标仓流程拆成独立 PR 与独立 worktree，用户明确选择时走 `approve-exec`。submit-pr 脚本编排链已归档（`archive/projects/pr-autopilot/`），不调用、不恢复
+- 高风险并行修复（改生产代码、多组互相可能踩踏）→ 不要只靠本文件手工编排：按目标仓流程拆成独立 PR 与独立 worktree，开了 issue 交 BUILD 派发。submit-pr 脚本编排链已归档（`archive/projects/pr-autopilot/`），不调用、不恢复
 - 本文件适用于低风险宽任务（只读审计、独立文档、彼此无耦合的产出）
 - 任何情况下都**不得声称**手工编排达到了源仓的保证等级
 
@@ -23,7 +23,7 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 
 用户说「你直接执行 / 不发 worker」时，lead 立即按「汇收」的归档规则处理本任务在途的 Orca Worker。之后同类工作由 lead 自己做，本会话不再派 Worker。只有用户再次点名「派 worker / 派 sub」才恢复委派，且只派点名的那一件。用户点名「派 sub」时用 native subagent，不开 Orca Worker。
 
-按 issue 推进（用户说「推进 / 开始并行 / 执行这些 issue / 发 session」）不走本 skill：一个 issue 开一个独立 Cindy 会话，按 `open-issue` skill §6 执行（2026-10-28 用户定）。让已在运行的 Worker 做完。lead 复验通过后，按「汇收」的归档规则处理。
+按 issue 推进（用户说「推进 / 开始并行 / 执行这些 issue / 发 session」）不走本 skill：把根单交 BUILD 后停止，不自行派发（2026-10-28 用户定）。让已在运行的 Worker 做完。lead 复验通过后，按「汇收」的归档规则处理。
 
 ## 模型路由
 
@@ -45,7 +45,7 @@ description: Orca 多 worker 派工约定 — 模型路由入口 + 并行分组�
 
 派审查员和测试员时只传规定的 `model_group`（审查走 `review-packets.mjs` 给出的 `review_route`，测试走 `praise-e2e` 或 `praise-handtest`），禁止写死 `model` / `agent` / `provider_id` / `effort`。`skills/pr-merge/scripts/local-review-check.mjs` 登记时会核对宿主派工记录，查不到记录或没走规定路由一律拒绝；中途由路由自动换来源的正常放行。例外只有两种：（1）用户当次点名型号，登记时必须同传 `--user-override-quote <用户原话>` 与 `--user-override-at <时间>`（`full` 档带测试员时另须传 `--user-override-role <reviewer|tester|both>`，缺任一项拒绝）；（2）派到另一台确实没有该路由的电脑，派工消息里单独成行写明 `跨机缺路由：<目标机> 无 <路由 id>`（`<路由 id>` 须属于本次规定路由，禁止写 64 位设备号，本机派工不适用）。
 
-遇到能力缺口、指定路由失败或用户点名模型时，读 `references/routing-detail.md`。需要按 issue 分类或推进独立执行会话时，读 `references/task-kinds.md`。路由定义见 `PraiseZhu/ai-workspace` 的 `sync/model-groups.routes.json`，调度流程遵循 `~/.claude/rules/orca-model-routing.md`。
+遇到能力缺口、指定路由失败或用户点名模型时，读 `references/routing-detail.md`。BUILD 已派发的执行链需要按 issue 分类时，读 `references/task-kinds.md`。路由定义见 `PraiseZhu/ai-workspace` 的 `sync/model-groups.routes.json`，调度流程遵循 `~/.claude/rules/orca-model-routing.md`。
 
 ---
 

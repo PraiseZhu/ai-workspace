@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: 新功能开始前预创建 GitHub feature 分支与 PR（仅 Mivo 默认开 Draft PR，其他仓按目标仓规则开正式 PR），并在该仓主目录内 `.worktrees/<name>/` 持久 git worktree 里开工（不用 /tmp、不占 projects/ 顶层）——多窗口/多 agent 并行不抢同一工作树，重启不丢现场。触发词：创建 PR。
+description: 新功能开始前预创建 GitHub feature 分支与 PR（仅 Mivo 默认开 Draft PR，其他仓按目标仓规则开正式 PR），并在该仓主目录内 `.worktrees/<name>/` 持久 git worktree 里开工（不用 /tmp、不占 projects/ 顶层）——多窗口/多 agent 并行不抢同一工作树，重启不丢现场。触发词：创建 PR。 开了 issue 交 BUILD 派发，普通会话停止，不自派。
 category: workflow
 priority: high
 tools_used:
@@ -12,7 +12,7 @@ project: global
 
 # create-pr 新功能预创建流程（持久 worktree 版）
 
-Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话把链接和已有授权交给 BUILD 后停止，开单不授予开工权限。继续前用 `check-pr-issue.sh <任务引用> --build-owner <目标仓>` 核对归属。普通新任务只由 BUILD 已派的执行链继续。生效前已开的 PR 和配置列出的例外仍按原合并授权与专仓渠道处理。
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的 BUILD 章程和派发记录。普通会话建单后只入板，由看板派单统一发给 BUILD。普通会话到此停止，开单不授予开工权限。继续前用 `check-pr-issue.sh <任务引用> --build-owner <目标仓>` 核对归属。普通新任务只由 BUILD 已派的执行链继续。生效前已开的 PR 和配置列出的例外仍按原合并授权与专仓渠道处理。
 
 先读 `~/.claude/rules-lib/pr-discipline.md` 的开 PR 和界面证据规则。
 

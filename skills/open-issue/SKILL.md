@@ -1,11 +1,11 @@
 ---
 name: open-issue
-description: 触发词“开 issue”。把聊清楚的需求（通常来自 spec）拆成 1 个总 issue + 若干子 issue（一个子 issue 对应一个 PR），写清依赖、并行组和合并顺序；用户已听过方案再说「开 issue」或「开工」时直接建并事后报拆分结果（缺决定或未讲过方案时先一次问清），并给出每个子 issue 的开工指令。单 PR 用独立单，多 PR 用总单和子单。推进时交接根单，复用原主控。
+description: 触发词“开 issue”。把聊清楚的需求（通常来自 spec）拆成 1 个总 issue + 若干子 issue（一个子 issue 对应一个 PR），写清依赖、并行组和合并顺序；用户已听过方案再说「开 issue」或「开工」时直接建并事后报拆分结果（缺决定或未讲过方案时先一次问清）。单 PR 用独立单，多 PR 用总单和子单。建单后只入板，由看板派单统一发给 BUILD。
 ---
 
 # open-issue：开总 issue 和子 issue
 
-Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的章程和派发记录。普通会话按开单入口返回的 target 交接根单，已有归属沿用原主控。开单不授予开工权限，只有按章程已派的执行链可继续。
+Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的章程和派发记录。开了 issue 的任务只由 BUILD 按批准执行派发。其他会话（包括用户自己开的会话、INSIGHT 和其他伙伴）通过看板交 BUILD 后停止，不自派。开单不授予开工权限，只有按章程已派的执行链可继续。
 
 群、Slack、飞书转来的需求，在看板派单机建单，给本机私有的 `plan.json` 顶层填 `source`。四个字段必填，`channel` 取 `group`、`slack` 或 `feishu`，`session` 填来源渠道会话地址，`thread` 填原线程标识，`url` 填线程链接。其他需求省略整个字段。先用 `node scripts/plan.mjs check plan.json` 校验，再用 `node scripts/plan.mjs create plan.json --apply` 创建。独立单或总单核验成功后自动登记在本机，派单和建单须共用同一状态目录（BUILD_ACCEPT_STATE_DIR）。不要提交计划文件，也不要把地址抄入正文、章程或 PR。
 
@@ -96,8 +96,8 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
    `gh label create 总issue --repo <o>/<r> --color 5319e7 --description "任务总 issue（范式）" --force`
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
 3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 的任务在对方仓单独建单，移出 tasks，把编号填入外层 `"related":["owner/repo#123"]`。关联单正文单独写一行 `关联计划：根单仓名:计划key`，已有根单也可直接引用完整编号。核对预览列出的关联项和勾选清单。正式写入前只读核实关联单仍开放且有反链、回补分支存在，失败时不写入。单项只建独立单并核对 status。
-4. 四端和 BUILD 都用同一入口。脚本先核实各子单入板，再交接根单。其他建单入口从仓库根目录逐个运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <owner/repo#N>`，挂好层级后最后处理根单。下文读取 plan 返回的 handoff 对象或上述命令返回的 JSON，不重复调用。
-5. 仅有 message 时，按 target 解析收件人（总单 BUILD，独立单 independent_lead），立即用 `send_to_session` 原样发送 message。夜间不另通知用户。按回执运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered`，送达未知填 unknown，保留给对账核实，禁止重派。只有 accepted 表示已查到接手章程。existing_work 交由定时流程核对已有工作，不再手动派单。关闭后用同一脚本不带回执查询原单并核对归档。
+4. 四端、BUILD 和其他建单入口都遵循同一规则。建单后只入板，由看板派单统一发给 BUILD。开单者核对独立单或总单及其子单都已入板，回传链接后停止。
+5. 看板每 8 分钟统一派单。已有派发沿用原记录，送达未知由派单流程核实，开单者不补投。夜间不另通知用户。关单后核对看板归档。
 
 ## 5. 交付
 
@@ -106,11 +106,10 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - 总 issue 链接；子 issue 列表（编号、并行组、依赖）。
 - 逐单说明何时能开草稿、开发、最终验收和合入。
 - 拆的时候发现、用户没提过的别的活，列一行，不开单。
-- 交接结果：handoff 已按 target 发出时写「已交 BUILD」或「已交独立单主控」及回执，不再让用户发推进指令。只有 handoff 没有 message（如 registered、queued）且需要用户授权开工时，才给一句 `批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号），由对应主控核对归属后按第 6 节推进。
+- 派单状态：已入板、尚未确认送达时写「排队中」。只有查到看板派单的送达回执才写「已交 BUILD」并附回执。入板失败时说明原因，不报成功。
 
 本 skill 不写代码、不开 PR。
 
 ## 6. 推进（用户让我推进已建好的 issue 时）
 
-用户请求推进时按第 4 节交接根单，复用已有派发，禁止另起主控。
-
+建单后只入板，由看板派单统一发给 BUILD。用户要求推进已建的 issue 时，查入板和派发记录，按第 5 节报告后停止，不自行开工或重复派发。

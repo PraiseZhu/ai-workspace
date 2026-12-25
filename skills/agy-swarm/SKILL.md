@@ -1,7 +1,7 @@
 ---
 name: agy-swarm
 description: >-
-  触发词「蜂群」（消息以「蜂群」开头，或明确要求用蜂群模式并行执行）。在 Antigravity 本机会话（如 Cindy 远程控制 PC Praise-Playstation）中调用原生 swarm 工具，以总协调者身份拆解大任务、拉起隔离工作树并行 Worker 与对抗式 Verifier 质检并汇总合入；无原生工具时停下说明并给切 PC 或按授权转替代路线的选项。泛泛讨论蜂群概念不触发。
+  触发词「蜂群」（消息以「蜂群」开头，或明确要求用蜂群模式并行执行）。在 Antigravity 本机会话（如 Cindy 远程控制 PC Praise-Playstation）中调用原生 swarm 工具，以总协调者身份拆解大任务、拉起隔离工作树并行 Worker 与对抗式 Verifier 质检并汇总合入；无原生工具时停下说明并给切 PC 或按授权转替代路线的选项。泛泛讨论蜂群概念不触发。 开了 issue 交 BUILD 派发，普通会话停止，不自派。
 category: workflow
 priority: normal
 project: global
@@ -14,7 +14,7 @@ project: global
 ## 触发边界
 
 - **触发**：用户消息以 `蜂群` 开头（如 `蜂群 帮我并行重构这 3 个模块`），或明确点名用蜂群模式执行。
-- **不触发**：泛泛聊蜂群概念；单个疑难 Bug 攻关改用 `死磕`（`agy-boost`）；跨整仓多里程碑大工程改用 `团队协作`（`agy-teamwork`）；已拆好 GitHub issue 按 PR 流水线推进继续走 `approve-exec`。
+- **不触发**：泛泛聊蜂群概念；单个疑难 Bug 攻关改用 `死磕`（`agy-boost`）；跨整仓多里程碑大工程改用 `团队协作`（`agy-teamwork`）；已拆好 GitHub issue 则交 BUILD 后停止。
 
 ## Step 0: 工具与环境门禁（Fail-Closed）
 
@@ -27,7 +27,7 @@ project: global
    - 用大白话中文告知用户当前会话没有原生 `swarm` 工具，并按任务风险给出清晰选项等待拍板：
      - **A（跑原生蜂群，推荐）**：切到 Cindy 远程项目 `Praise-Playstation` 的 PC 本机 Antigravity 会话，重新发 `蜂群 <任务>`；
      - **B（仅限低风险宽任务——遵守 `orca-fanout` 能力边界）**：若任务属于只读审计、独立文档或彼此无耦合的低风险产出，且当前是本机 Claude / Codex / Pi 会话，用户回复「用 Orca 跑」后改按 `orca-fanout`（智能路由 + `worktree-ledger.mjs` + `praise-review` 验收）执行；
-     - **C（高风险或互相依赖的生产代码改动）**：**禁止**套用手工 `orca-fanout` 编排；仅提供「切原生 PC 会话（选项 A）」或经用户确认后拆为独立 issue 与独立 PR（走 `open-issue` + `approve-exec`）。
+     - **C（高风险或互相依赖的生产代码改动）**：**禁止**套用手工 `orca-fanout` 编排；仅提供「切原生 PC 会话（选项 A）」或经用户确认后拆为独立 issue 与独立 PR（用 `open-issue` 开单后交 BUILD）。
 
 ## Step 1: 准备本地特性分支 + 只拆不写（Coordinator 分解与边界契约）
 
