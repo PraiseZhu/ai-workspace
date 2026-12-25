@@ -1011,7 +1011,7 @@ export function selectVideoFrames({ frameCount, suspicious = [], handsVisible = 
 }
 
 export function transitionFrames({ frameCount, fps, cuts = [], windowSec = 0.5 }) {
-  const half = Math.round(windowSec * fps);
+  const half = Math.ceil(windowSec * fps);
   const set = new Set();
   for (const c of cuts) {
     for (let f = c - half; f < c + half; f += 1) if (f >= 0 && f < frameCount) set.add(f);
@@ -2251,6 +2251,12 @@ export function synthesizeReport({
   }
 
   const needsHuman = [];
+  if (k.kind === 'video' && shot?.lines?.length) {
+    needsHuman.push({
+      item: 'dialogue', label: '待连续视听复核',
+      reason: '抽帧和起音检测不能确认入剪混音的逐句对白与口型', crops: [],
+    });
+  }
   let sameModelArbiter = null;
   if (sameVerifier) {
     if (sameModelPolicyActive && !registering && defects.length === 0) {
@@ -2357,3 +2363,54 @@ export function synthesizeReport({
 }
 
 export { MOTION_DEFECTS };
+
+// 只接收绑定本次入剪窗口的独立观察。静帧题包、程序起音结果都不能代答。
+export function reviewContinuity(check, observation, makers) {
+  const insufficient = reason => ({ status: 'insufficient', reason });
+  const fail = reason => ({ status: 'fail', reason });
+  const pass = { status: 'pass' };
+  const label = v => typeof v === 'string' && v.trim().length > 0;
+  if (!observation) return { status: 'pending', reason: '待连续视听复核' };
+  const r = observation;
+  if (r.key !== check.key || r.start !== check.start || r.end !== check.end ||
+      (r.usage !== undefined && r.usage !== check.usage)) return insufficient('版本、区间或用途不符');
+  if (!label(r.reviewer) || !isReadbackKnown(r.reviewer) || !label(r.decodeId) ||
+      makers.some(m => normalizeModel(m) === normalizeModel(r.reviewer))) {
+    return insufficient('缺少独立复核人或解码记录');
+  }
+  if (r.pass === false || r.status === 'fail') return fail('复核发现缺陷');
+  if (r.status === 'waiting') return { status: 'waiting', reason: '复核等待依赖' };
+  if (r.status === 'pending') return { status: 'pending', reason: '待连续视听复核' };
+  if (r.audio !== true || r.pixels !== true || r.continuous !== true) {
+    return insufficient('缺声音、像素或连续播放能力');
+  }
+  if (r.status === 'indeterminate' || r.uncertain === true) {
+    return { status: 'indeterminate', reason: '复核人无法判断' };
+  }
+  if (r.status !== undefined && r.status !== 'pass') return insufficient('复核记录未通过');
+  if (check.kind === 'shot') {
+    if (r.audioTracks === 0 || r.silent === true) return fail('混音无音轨或无声');
+    if (!Number.isSafeInteger(r.audioTracks) || r.audioTracks < 1 || r.silent !== false) {
+      return insufficient('缺混音轨道与非静音证据');
+    }
+    if (check.contact && !label(r.contact)) return insufficient('缺接触动作观察');
+    if (check.contact && r.contact !== check.contact.pose) return fail('接触姿态错误');
+    return pass;
+  }
+  if (check.kind === 'cut') {
+    if (!label(r.before) || !label(r.after)) return insufficient('切点前后动作缺证');
+    if (!check.sceneChange && r.before !== r.after) return fail('切点动作或接触跳变');
+    return pass;
+  }
+  const { speaker, text, visible } = check.line;
+  if (!label(r.speaker) || typeof r.text !== 'string' || typeof r.visible !== 'boolean' ||
+      !Array.isArray(r.echo)) return insufficient('缺说话人、台词、可见性或听者观察');
+  if (r.speaker !== speaker) return fail('说话人不符');
+  if (r.text !== text) return fail('漏词或台词不符');
+  if (r.visible !== visible) return fail('说话人可见性不符');
+  if (r.echo.length) return fail('听者跟读');
+  if (visible && (!label(r.mouth) || typeof r.synced !== 'boolean')) return insufficient('缺口型时序观察');
+  if (!visible && r.mouth === undefined) return insufficient('未核对画外音对应画面');
+  if (r.mouth !== (visible ? speaker : null) || (visible && !r.synced)) return fail('口型或同步错误');
+  return { ...pass, lipSync: visible ? 'pass' : 'not_applicable' };
+}
