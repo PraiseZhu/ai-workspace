@@ -28,7 +28,7 @@ export function installBindings(t = { after }, session_ids = {}) {
 
 export function useIndependentRecipient(t) {
   const recipient = 'c'.repeat(64) + '::independent';
-  installBindings(t, { independent_lead: recipient });
+  installBindings(t, { independent_lead: recipient, build: 'coordinator' });
   return recipient;
 }
 

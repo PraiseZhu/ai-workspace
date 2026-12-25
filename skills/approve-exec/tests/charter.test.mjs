@@ -477,7 +477,7 @@ test('开工消息携带正文授权，视频说明不被当作修复要求', t 
     const authorization = { entries: [{ repo: REPO, action: 'local-gate', target: 'release/sample' }] };
     issue.body = (video ? '> 总 issue · 执行类型 视频\n' : '') + '## 授权单\n' + JSON.stringify(authorization);
     const gh = ghFrom(fixture);
-    const start = startRequest({ root: ROOT, video, device: 'local', acceptor: BUILD, isPublic: false,
+    const start = startRequest({ root: ROOT, video, device: 'local', acceptor: video ? BUILD : recipient, isPublic: false,
       userWords: '批准执行', gh: args => args[1].includes('sub_issues')
         ? (video ? [{ body: '> 子 issue · 执行类型 视频' }] : []) : gh(args) });
     if (video) assert.match(start.message, /film-roll/);
@@ -592,7 +592,7 @@ test('公开仓直派章程不含会话地址，读回仍由独立单主控验�
     const key = 'api repos/' + repo + '/issues/295/comments?per_page=100&page=1';
     const fixture = { 'api user': { login: LOGIN }, [key]: [] };
     const gh = ghFrom(fixture);
-    const req = startRequest({ root, device: 'local', acceptor: BUILD, userWords: '执行', rootTitle: '独立单脱敏', childCount: 0 });
+    const req = startRequest({ root, device: 'local', acceptor: recipient, userWords: '执行', rootTitle: '独立单脱敏', childCount: 0 });
     const { charter } = parseBuildStart(req.message, LEAD);
     assert.equal(charter.mode, 'direct');
     assert.equal(charter.acceptor_session, 'local:build');

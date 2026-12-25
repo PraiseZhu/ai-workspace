@@ -16,7 +16,8 @@ import * as startMod from '../scripts/start.mjs';
 
 const { defaultCharter, startRequest } = startMod;
 
-const fixtureValues = { device_ids: bindings, session_ids: { independent_lead: 'c'.repeat(64) + '::independent' } };
+const DIRECT = 'c'.repeat(64) + '::independent';
+const fixtureValues = { device_ids: bindings, session_ids: { independent_lead: DIRECT, build: 'coordinator' } };
 const fixtureFile = installBindings(undefined, fixtureValues.session_ids);
 
 const DEVICE = 'a'.repeat(64);
@@ -259,7 +260,7 @@ test('#171 SC4 open-issue SKILL.md 与新 Mivo 仓库卡写明默认 main 及可
 test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路由并写 direct 章程', () => {
   const independent = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '看板派来的独立 issue', subIssues: [] });
   const request = startRequest({
-    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', gh: independent.gh, now: NOW,
   });
   const charter = parseCharterFromMessage(request.message);
@@ -274,7 +275,7 @@ test('#163 SC1 独立 issue 直接生成执行会话请求，逻辑走逻辑路�
 
   const named = mockGhFor('PraiseZhu/ai-workspace', 163, { title: '标题超过十四字的独立 issue', subIssues: [] });
   const namedRequest = startRequest({
-    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: ACCEPTOR,
+    root: 'PraiseZhu/ai-workspace#163', device: DEVICE, acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', name: '独立直派', gh: named.gh, now: NOW,
   });
   assert.equal(namedRequest.model_group, 'praise-write-logic');
@@ -308,7 +309,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
 
   const newMivoDirect = mockGhFor(MIVO_NEW, 241, { title: '新仓独立 issue', subIssues: [] });
   const reqNewDirect = startRequest({
-    root: `${MIVO_NEW}#241`, device: DEVICE, acceptor: ACCEPTOR,
+    root: `${MIVO_NEW}#241`, device: DEVICE, acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM, execKind: '逻辑', gh: newMivoDirect.gh, now: NOW,
   });
   const directCharter = parseCharterFromMessage(reqNewDirect.message);
@@ -390,7 +391,7 @@ test('#252 SC6：BUILD 直派会话统一尾注单一真源覆盖 start（lead/d
   const directReq = startRequest({
     root: 'PraiseZhu/ai-workspace#502',
     device: DEVICE,
-    acceptor: ACCEPTOR,
+    acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
     gh: directMock.gh,
@@ -446,7 +447,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
   const withCardReq = startRequest({
     root: 'PraiseZhu/ai-workspace#396',
     device: DEVICE,
-    acceptor: ACCEPTOR,
+    acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
     gh: withCardGh.gh,
@@ -473,7 +474,7 @@ test('#396 SC5/SC6：独立 issue 有仓库卡时输出 followup_message（与 b
   const noCardReq = startRequest({
     root: 'PraiseZhu/nonexistent-repo-no-card#12',
     device: DEVICE,
-    acceptor: ACCEPTOR,
+    acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
     gh: noCardGh.gh,
@@ -525,7 +526,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
   const directReq = startRequest({
     root: 'PraiseZhu/ai-workspace#268',
     device: DEVICE,
-    acceptor: ACCEPTOR,
+    acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
     gh: directMock.gh,
@@ -584,12 +585,12 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
 });
 
 test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:build），不含 64 位设备号或 UUID', () => {
-  const realUuidAcceptor = `${'b'.repeat(64)}::11111111-2222-4333-8444-555555555555`;
+
   const pubMock = mockGhFor('PraiseZhu/ai-workspace', 295, { title: '公开仓评论去编号', subIssues: [] });
   const req = startRequest({
     root: 'PraiseZhu/ai-workspace#295',
     device: DEVICE,
-    acceptor: realUuidAcceptor,
+    acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
     gh: pubMock.gh,
@@ -601,13 +602,13 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
   assert.equal(/[0-9a-f]{64}/i.test(charterLine), false);
   assert.equal(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(charterLine), false);
 
-  // 直接传 local:build 同样通过校验，且 parseBuildStart 可解析
+  // 总单仍允许直接传 local:build，且 parseBuildStart 可解析
   const reqSymbolic = startRequest({
     root: 'PraiseZhu/ai-workspace#295',
     device: DEVICE,
     acceptor: 'local:build',
     userWords: STANDING_AUTH_VERBATIM,
-    rootTitle: '公开仓评论去编号',
+    rootTitle: '[总] 公开仓评论去编号',
     childCount: 0,
     execKind: '逻辑',
     now: NOW,
@@ -628,7 +629,7 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
     const cli = spawnSync(process.execPath, [
       script, 'acme/open-pub#1',
       '--device', DEVICE,
-      '--acceptor-session', realUuidAcceptor,
+      '--acceptor-session', DIRECT,
       '--user-words', STANDING_AUTH_VERBATIM,
       '--kind', '逻辑',
       ...startReceiptArgs(true), '--gh-fixture', fixturePath,
@@ -650,7 +651,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
   const standaloneReq = startRequest({
     root: 'PraiseZhu/ai-workspace#311',
     device: DEVICE,
-    acceptor: ACCEPTOR,
+    acceptor: DIRECT,
     userWords: STANDING_AUTH_VERBATIM,
     execKind: '逻辑',
     name: '独立单不出置顶',
@@ -709,7 +710,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
       const res = spawnSync(process.execPath, [
         script, ref,
         '--device', DEVICE,
-        '--acceptor-session', ACCEPTOR,
+        '--acceptor-session', extra.includes('--kind') ? DIRECT : ACCEPTOR,
         '--user-words', STANDING_AUTH_VERBATIM,
         ...startReceiptArgs(extra.includes('--kind')), '--gh-fixture', fixturePath,
         '--now', NOW,
@@ -752,7 +753,7 @@ test('direct 仅本人的 followup_message 有范围文件对应的生效规则'
   mkdirSync(join(project, spec.dir), { recursive: true });
   writeFileSync(join(project, spec.check), "if (process.argv.includes('src/a.ts')) console.log('AB-1')");
   const run = login => startRequest({
-    project, root: MIVO_NEW + '#1', device: DEVICE, acceptor: ACCEPTOR, userWords: STANDING_AUTH_VERBATIM,
+    project, root: MIVO_NEW + '#1', device: DEVICE, acceptor: DIRECT, userWords: STANDING_AUTH_VERBATIM,
     childCount: 0, gh: () => ({ title: '独立单', user: { login }, body: '## 范围\n- `src/a.ts`' }),
   });
   assert.match(run('PraiseZhu').followup_message, /AB-1/);
@@ -856,12 +857,12 @@ test('#521 开工消息拒绝额外提示，保留修复要求', (t) => {
 
 test('BUILD 按实际身份开总单、接手和直派，改派必须核实失败', () => {
   const root = 'acme/app#163';
-  const args = { root, device: DEVICE, acceptor: ACCEPTOR, rootTitle: '修复派单',
-    userWords: STANDING_AUTH_VERBATIM, childCount: 0, now: NOW, buildSession: 'build' };
+  const args = { root, device: DEVICE, acceptor: DIRECT, rootTitle: '修复派单',
+    userWords: STANDING_AUTH_VERBATIM, childCount: 0, now: NOW, buildSession: 'independent' };
   const native = { ...source('cc', 'praise-build'), harness: 'cc', model: 'claude-opus-5-5', provider_id: 'anthropic', effort: 'xhigh' };
   const backup = { ...source('acp'), harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy', effort: 'xhigh' };
   const run = (current_route, extra) => startRequest({ ...args,
-    buildDigest: JSON.stringify({ ok: true, session_id: 'build', current_route }), ...extra });
+    buildDigest: JSON.stringify({ ok: true, session_id: 'independent', current_route }), ...extra });
   for (const build of [native, backup])
     assert.equal(run(build, { rootTitle: '[总] 重新接手', replaceLead: LEAD }).model_group, 'praise-decide');
   const independent = { ...native, ...source('cc'), harness: 'claude-code', effort: 'high', model_group: { id: 'praise-decide' } };
@@ -907,17 +908,61 @@ test('独立单创建前拒绝缺失、无效或指向 BUILD 的地址，总单�
   const args = { root, device: 'local', acceptor: ACCEPTOR, userWords: '开始', rootTitle: '独立任务', childCount: 0 };
   t.after(() => writeFileSync(fixtureFile, JSON.stringify(fixtureValues)));
   const host = 'd'.repeat(64);
-  const configure = independent_lead => writeFileSync(fixtureFile, JSON.stringify({
-    device_ids: { 'm4-pro': host, m3max: DEVICE }, session_ids: { build: 'reserved', independent_lead },
+  const configure = (independent_lead, build = 'reserved') => writeFileSync(fixtureFile, JSON.stringify({
+    device_ids: { 'm4-pro': host, m3max: DEVICE }, session_ids: { build, independent_lead },
   }));
   for (const value of [undefined, null, true, 123, [], '', '   ', 'bad/address', 'local:build',
     ACCEPTOR, 'build-145', host + '::reserved', 'RESERVED']) {
-    configure(value);
+    configure(value, value === ACCEPTOR || value === 'build-145' ? 'build-145' : 'reserved');
     assert.throws(() => startRequest(args), /独立单主控/);
     assert.throws(() => startRequest({ ...args, isPublic: true }), /独立单主控/);
     assert.equal(startRequest({ ...args, rootTitle: '[总] 保留总单' }).model_group, 'praise-decide');
   }
   configure('independent');
-  const parsed = parseCharterFromMessage(startRequest({ ...args, isPublic: false }).message);
+  const parsed = parseCharterFromMessage(startRequest({ ...args, acceptor: DEVICE + '::independent', isPublic: false }).message);
   assert.equal(parsed.acceptor_session, DEVICE + '::independent');
+});
+
+test('独立单 CLI 核对常驻主控、实际派单会话和 BUILD，公私仓一致', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'direct-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'issues.json');
+  const file = join(dir, 'values.json');
+  const ref = 'acme/app#1';
+  const recipient = 'c'.repeat(64) + '::independent';
+  const build = bindings['m4-pro'] + '::coordinator';
+  const valid = { independent_lead: recipient, build: 'coordinator' };
+  function run(ids, acceptor = recipient, session = 'independent') {
+    writeFileSync(file, JSON.stringify({ device_ids: bindings, session_ids: ids }));
+    const args = startReceiptArgs(true);
+    args[1] = session;
+    args[3] = JSON.stringify({ ...JSON.parse(args[3]), session_id: session });
+    return spawnSync(process.execPath, [
+      fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), ref, '--device', 'local',
+      '--acceptor-session', acceptor, '--user-words', '开工', '--kind', '逻辑', '--gh-fixture', fixture, ...args,
+    ], { encoding: 'utf8', env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: file } });
+  }
+  for (const isPublic of [true, false]) {
+    writeFileSync(fixture, JSON.stringify({
+      'api repos/acme/app': { private: !isPublic },
+      'api repos/acme/app/issues/1': { title: '独立任务' },
+      'api repos/acme/app/issues/1/sub_issues?per_page=100': [],
+    }));
+    const ok = run(valid);
+    assert.equal(ok.status, 0, ok.stderr);
+    const { message, model_group } = JSON.parse(ok.stdout);
+    assert.equal(model_group, 'praise-write-logic');
+    assert.equal(parseCharterFromMessage(message).acceptor_session, isPublic ? 'local:build' : recipient);
+    if (isPublic) assert.doesNotMatch(message, /[a-f0-9]{64}|::independent/);
+    for (const bad of [
+      run(valid, build), run(valid, recipient, 'other'), run(valid, recipient, 'a'.repeat(64) + '::independent'),
+      run({ ...valid, build: undefined }), run({ ...valid, build: 'bad/address' }),
+      run({ ...valid, independent_lead: undefined }), run({ ...valid, independent_lead: 'bad/address' }),
+      run({ ...valid, independent_lead: build }, build, 'coordinator'),
+    ]) {
+      assert.equal(bad.status, 2, bad.stdout);
+      assert.equal(bad.stdout, '');
+      assert.match(bad.stderr, /独立单主控/);
+    }
+  }
 });

@@ -2654,9 +2654,9 @@ import { startRequest } from '../scripts/start.mjs';
 import { decideAuthorization } from '../../approve-exec/scripts/charter.mjs';
 
 test('#522 SC1 缺授权单的开工章程没有额外权限', t => {
-  useIndependentRecipient(t);
+  const acceptor = useIndependentRecipient(t);
   const request = startRequest({
-    root: 'PraiseZhu/example#1', device: 'local', acceptor: 'local:build', userWords: '普通开工',
+    root: 'PraiseZhu/example#1', device: 'local', acceptor, userWords: '普通开工',
     childCount: 0, gh: () => ({ number: 1, title: '派单', body: '> 独立 issue · 执行类型 逻辑' }),
   });
   const charter = JSON.parse(request.message.split('\n')[1].slice('章程：'.length));
