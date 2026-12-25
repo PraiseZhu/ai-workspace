@@ -208,12 +208,11 @@ export function render(plan, parent, refs) {
     return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
   });
   const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
-    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps].map(x=>x.replaceAll('\n','、').replaceAll('|','&#124;')).join(' | ')),
-    '', '勾选清单：', ...children.map(c=>'- [ ] '+c.ref)];
+    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps].map(x=>x.replaceAll('\n','、').replaceAll('|','&#124;')).join(' | '))];
   const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
     +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
     +section('分工与交接',children.map(c=>c.ref+'（'+c.id+'）\n'+delivery(plan.tasks.find(t=>t.id===c.id),plan.tasks,refs,plan.sc)).join('\n\n'))
-    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
+    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n')+'\n\n勾选清单：\n'+children.map(c=>'- [ ] '+c.ref).join('\n'))
     +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+rationale(plan.tasks.find(t=>t.id===c.id))+'，'+c.deps.replaceAll('\n','、')).join('\n'))
     +related(plan)+section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
   return {title:'[总] '+parentTitle(plan.title),body,children,hints};
