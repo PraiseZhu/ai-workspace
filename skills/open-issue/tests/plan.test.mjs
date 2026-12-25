@@ -284,3 +284,23 @@ test('挂接期间总单被编辑，重试也不覆盖或另建',()=>{
   assert.equal(issues.length,4);
   assert.equal(linked.length,3);
 });
+
+test('总单清单和交接按实际上下游编号生成，映射不可虚构',()=>{
+  const p=structuredClone(plan);
+  p.tasks[1].delivery={owner:'价格组',orderReason:'先提供价格',rollback:'恢复旧接口',covers:[1]};
+  p.tasks[1].readOnly=['spec.md'];
+  const refs=new Map([['a',REPO+'#17'],['b',REPO+'#22'],['c',REPO+'#25']]);
+  const {body,children}=render(p,REPO+'#10',refs);
+  assert.equal(body.split('勾选清单：')[1].match(/^- \[ \] /gm).length,3);
+  for(const r of refs.values()) assert.ok(body.includes('- [ ] '+r));
+  assert.match(body,/合并依据：先提供价格/);
+  assert.match(children[0].body,/下游接收：b（.*）接收 price 的输出 金额/);
+  const child=children.find(c=>c.id==='b').body;
+  for(const s of ['价格组','#17 提供 price，输入 编号，输出 金额','SC1 → 总单 SC1','恢复旧接口','风险：不能丢失精度'])
+    assert.ok(body.includes(s) && child.includes(s),s);
+  assert.ok(!child.split('## 只读参考')[0].includes('spec.md'));
+  for(const delivery of [{covers:[2]},{covers:[]},{owner:false},{unknown:true}]){
+    p.tasks[1].delivery=delivery;
+    assert.throws(()=>render(p),/covers|delivery/);
+  }
+});

@@ -19,7 +19,13 @@ const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).
 const edges = (row, hardOnly=false) => [...list(row.wait).map(w=>w?.from), ...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
 
 export function check(plan) {
-  const errors = validateInput(plan);
+  // 交付说明属于渲染层。其余字段仍由输入校验拒绝未知键。
+  const input = Array.isArray(plan?.tasks) ? {...plan, tasks:plan.tasks.map(t=>{
+    if (!t || typeof t !== 'object' || Array.isArray(t)) return t;
+    const {delivery, ...task} = t;
+    return task;
+  })} : plan;
+  const errors = validateInput(input);
   if (!plan || typeof plan !== 'object') return {errors,hints:[]};
   const hints = [];
   const tasks = list(plan.tasks).map(row=>row ?? {});
@@ -58,6 +64,16 @@ export function check(plan) {
     if (!/^[\w-]+$/.test(id) || ids.has(String(id).toLowerCase())) fail('请换唯一的字母数字编号');
     ids.add(String(id).toLowerCase());
     if (!/^[a-zA-Z0-9_][a-zA-Z0-9._/-]*$/.test(row.base ?? '') || /\.\.|\/\/|\/\.|[./]$|\.lock(\/|$)/.test(row.base)) fail('请修正目标分支');
+    if (row.delivery !== undefined) {
+      const d = row.delivery;
+      if (!d || typeof d !== 'object' || Array.isArray(d)
+        || Object.keys(d).some(k=>!['owner','rollback','orderReason','covers'].includes(k))
+        || [d.owner,d.rollback,d.orderReason].some(x=>x!==undefined && (!valid(x) || /[\r\n]/.test(x))))
+        fail('delivery 只接受单行 owner、rollback、orderReason 与 covers 映射');
+      if (d?.covers !== undefined && (!Array.isArray(d.covers) || d.covers.length!==list(row.sc).length
+        || d.covers.some(n=>!Number.isInteger(n) || n<1 || n>list(plan.sc).length) || tasks.length===1))
+        fail('covers 须按每条子 SC 填有效总 SC 编号，仅用于多单');
+    }
     if (row.kind === undefined) hints.push(id+' 旧计划未填 kind，将按写入范围和验收层推断，请核对预览首行');
     if (row.backport !== undefined && !valid(row.backport)) fail('请写回补来源 id');
     if (Array.isArray(row.files) || !row.files || typeof row.files !== 'object') fail('files 请填路径到改动说明的对象');
@@ -131,14 +147,39 @@ function milestones(t,refs) {
   ].join('\n');
 }
 
-function childBody(t,parent,group,deps,refs=new Map()) {
+function delivery(t, tasks, refs) {
+  const d = t.delivery ?? {};
+  const input = list(t.uses).map(u=>refs.get(u.from)+' 提供 '+u.name+'，输入 '+u.input+'，输出 '+u.output);
+  const output = tasks.flatMap(other=>list(other.uses).filter(u=>u.from===t.id)
+    .map(u=>other.id+'（'+other.repo+'）接收 '+u.name+' 的输出 '+u.output));
+  const mapping = t.sc.map((_,i)=>'SC'+(i+1)+' → '+(d.covers ? '总单 SC'+d.covers[i] : '本单 PR SC'+(i+1)));
+  return [
+    '分工：'+(d.owner ?? t.repo+' 执行会话')+' 负责 '+t.goal,
+    '上游输入输出：'+(input.join('、') || '无接口依赖'),
+    '下游接收：'+(output.join('、') || '无接口交接'),
+    '验收映射：'+mapping.join('、'),
+    '风险：'+t.danger,
+    '回滚：'+(d.rollback ?? '在 '+t.base+' 撤销本 PR，复测本单验收项'),
+  ].join('\n');
+}
+
+function rationale(t) {
+  const parallel = edges(t,true).length ? '开发须满足上游条件' : '开发不等待上游合入';
+  const reason = t.delivery?.orderReason ?? (t.backport ? '原样回补须以主线为准'
+    : list(t.after).length ? '仅限制发布先后，开发可独立进行'
+    : list(t.uses).length ? '先交付约定接口' : list(t.wait).map(w=>w.reason).join('、') || '无前置');
+  return parallel+'，合并依据：'+reason;
+}
+
+function childBody(t,parent,group,deps,refs=new Map(),tasks=[]) {
   const kind = taskKind(t,writes(t));
   const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
   return header+' · 执行类型 '+kind+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
       + (parent ? '' : '\n\n优先级：'+t.priority)
       + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
-      + (t.readOnly?.length ? section('只读参考',t.readOnly.map(p=>'- `'+p+'`').join('\n')) : '')
+      + section('只读参考',list(t.readOnly).map(p=>'- `'+p+'`').join('\n'))
       + section('不做',t.exclude)+section('依赖',deps)+section('四个时点',milestones(t,refs))
+      + section('分工与交接',delivery(t,tasks,refs))
       + section('界面与交互预期',t.ui || (kind === '界面' ? '待补充界面与交互预期' : '不涉及：无可见变化'))+section('界面稿',t.mockup || (kind === '界面' ? '待补充界面稿' : '不涉及'))
       + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
       + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
@@ -168,15 +209,17 @@ export function render(plan, parent, refs) {
     const t = plan.tasks.find(t=>t.id===id);
     const group = 'G'+(groups.get(id)+1);
     const deps = dependencies(t,refs);
-    const body = childBody(t,parent,group,deps,refs);
+    const body = childBody(t,parent,group,deps,refs,plan.tasks);
     return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
   });
   const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
-    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps.replaceAll('\n','、')].join(' | '))];
+    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps].map(x=>x.replaceAll('\n','、').replaceAll('|','&#124;')).join(' | ')),
+    '', '勾选清单：', ...children.map(c=>'- [ ] '+c.ref)];
   const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
     +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
+    +section('分工与交接',children.map(c=>c.ref+'（'+c.id+'）\n'+delivery(plan.tasks.find(t=>t.id===c.id),plan.tasks,refs)).join('\n\n'))
     +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
-    +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
+    +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+rationale(plan.tasks.find(t=>t.id===c.id))+'，'+c.deps.replaceAll('\n','、')).join('\n'))
     +related(plan)+section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
   return {title:'[总] '+parentTitle(plan.title),body,children};
 }

@@ -1,0 +1,87 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {resolve,delimiter} from 'node:path';
+import {spawnSync} from 'node:child_process';
+
+mkdirSync('_tmp',{recursive:true});
+const dir=resolve(mkdtempSync('_tmp/ordering-'));
+after(()=>rmSync(dir,{recursive:true}));
+const ref='example-org/demo#1';
+const source='templates/examples/price-issue.md';
+const original=readFileSync(source,'utf8');
+const dep='example-org/lib#9';
+const task=original.replace('无，随时可开工',dep+' 先合');
+const upstream={body:'> 独立 issue（PR 指向 release/1）',state:'OPEN'};
+const pr={number:23,state:'OPEN',body:'任务 issue：'+dep,baseRefName:'release/1',headRefOid:'a'.repeat(40)};
+const save=(name,text)=>{const file=dir+'/'+name;writeFileSync(file,text);return file;};
+const template=save('template','## 仓库专用\n\n人工说明不动');
+const mock=save('gh',`#!/usr/bin/env node
+const [kind,action,num]=process.argv.slice(2);
+const {task,upstream,pr,extra}=JSON.parse(process.env.FIXTURE);
+const event=p=>({source:{issue:{...p,pull_request:{url:"pull"},repository_url:'https://api.github.com/repos/example-org/lib'}}});
+if(kind==='issue') console.log(JSON.stringify(num==='1'?{body:task}:upstream));
+else if(kind==='api' && action.includes('lib/issues/9/timeline')) console.log(JSON.stringify([pr?[event(pr)]:[],extra?[event(extra)]:[]]));
+else if(kind==='pr') console.log(JSON.stringify(Number(num)===pr.number?pr:extra));
+else process.exit(2);
+`);
+import {chmodSync} from 'node:fs';
+chmodSync(mock,0o700);
+function run(args,options={},error=null){
+  const res=spawnSync('python3',['scripts/gates/pr-body.py',...args],{encoding:'utf8',
+    env:{...process.env,HOME:dir,PATH:dir+delimiter+process.env.PATH,FIXTURE:JSON.stringify({task,upstream,pr,...options})}});
+  assert.ifError(res.error);
+  assert.equal(res.status,error?1:0,res.stderr+res.stdout);
+  if(error) assert.match(res.stderr,error);
+  return res.stdout;
+}
+const check=(body,options,error,stage='open')=>run(['check','--stage',stage,save('input',body),ref],options,error);
+const make=['make',ref,'--repo-template',template];
+const passed=body=>body.replace('待验证 | —','通过 | `node test` → exit 0');
+
+test('独立单与示例往返，原文或交接被改时拒绝',()=>{
+  const result=run(['make',ref,'--issue-file',source]);
+  assert.equal(result,readFileSync('templates/examples/price-pr-body.md','utf8'));
+  check(result,{task:original});
+  check(result.replace('金额按分返回','金额按元返回'),{task:original},/原文/);
+  check(result.replace('不得改写原价','允许改写'),{task:original},/分工与交接/);
+  check('合并顺序：无，等 #9 合入\n'+result,{task:original},/无依赖/);
+});
+
+test('跨仓实际归属、分支、版本和替换撤回，预跑不作最终验收',()=>{
+  const draft=run(make);
+  assert.match(draft,/等 example-org\/lib#23 合入后/);
+  check(draft);
+  check(draft.replace('lib#23','lib#9'),{},/合并顺序/);
+  check(draft,{pr:{...pr,baseRefName:'main'}},/目标分支/);
+  check(draft,{pr:{...pr,body:'任务 issue：example-org/lib#8'}},/上游版本/);
+  check(draft,{pr:{...pr,headRefOid:'b'.repeat(40)}},/上游版本/);
+  check(draft,{extra:{...pr,number:24}},/多个有效/);
+  check(draft,{pr:{...pr,state:'CLOSED'}},/已关闭/);
+  check(draft,{pr:{...pr,state:'CLOSED'},extra:{...pr,number:24}},/上游版本/);
+  check(draft,{upstream:{...upstream,stateReason:'NOT_PLANNED'}},/撤回/);
+  check(passed(draft),{},/尚未合入/,'ready');
+  const merged={pr:{...pr,state:'MERGED',mergeCommit:{oid:'c'.repeat(40)}}};
+  check(passed(draft),merged,/上游版本/,'ready');
+  const refreshed=run(['make',ref,'--refresh',save('draft',passed(draft))],merged);
+  assert.match(refreshed,/待验证 .*须复测/);
+  assert.match(refreshed,/人工说明不动/);
+  assert.match(refreshed,/合入 c{40}/);
+  const final=passed(run(make,merged));
+  check(final,merged,null,'ready');
+  check(final.replace('exit 0','预跑 exit 0'),merged,/预跑/,'ready');
+});
+
+test('待绑定只用于允许的草稿，旧单刷新保留表外补充',()=>{
+  const options={pr:null};
+  const draft=run(make,options);
+  assert.match(draft,/合并顺序：待绑定/);
+  check(draft,options);
+  check(draft.replace('待绑定','无'),options,/合并顺序/);
+  check(draft,options,/尚未绑定/,'ready');
+  run(['make','xindong/cindy-mivo-plugin#1'],options,/尚未绑定/);
+  const old=passed(run(make,{task:original})).replace('金额按分返回','旧标准')+'\n人工补充\n';
+  const fresh=run(['make',ref,'--refresh',save('old',old)],{task:original});
+  assert.match(fresh,/金额按分返回.*待验证/);
+  assert.match(fresh,/人工补充/);
+});

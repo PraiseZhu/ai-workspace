@@ -49,3 +49,11 @@
       - **前提被后来的决定取代**也归这一类（2026-11-06 用户定）：PR 还没合，维护者先合入了别的 PR，让本 issue 要解决的问题或 PR 的挂载点不存在了。例：#1607 / PR #1679 给 pre-push「第 7 步单测失败」加比对，#1786（PR #1789）随后把本机单测整步删掉。处理：不解冲突、不修剩余审查意见；PR 和 issue 各留一条评论，写明被哪个 issue/PR 取代、证据（main 上现在的样子），PR 关闭不合并，issue 关成 not planned。以后真要在别处做类似功能，另开新 issue 重新定验收，不复用旧 issue。
     - **不做了 / 说不清**：没有明确理由的放弃 → 不自动关 issue，问用户。
     人工关闭 PR 的看板兜底见 `skills/build-accept/README.md`。
+
+## 计划、任务与 PR 的对应关系
+
+用 `skills/open-issue/scripts/plan.mjs` 预览。每项任务的 `files` 列可改路径，`readOnly` 只供查阅。可选 `delivery` 对象写分工 `owner`、合并原因 `orderReason`、回滚步骤 `rollback`。多单的 `covers` 按子 SC 顺序列总 SC 编号，例如 `[2,1]` 表示子 SC1 对应总 SC2，子 SC2 对应总 SC1。旧计划未给映射时只承诺本单 PR 同号验收。下游用稳定的任务编号和仓库标明接收方，实际 issue 号看总单清单。
+
+运行 `scripts/gates/make-pr-body.sh owner/repo#号`，有仓库模板加 `--repo-template 文件`。按任务归属在上游仓时间线找唯一有效 PR，核对各自目标分支。开发预跑绑定 PR head，最终验收绑定实际合入提交。普通仓可先写待绑定开 Draft，要求排队的仓须先有实际 PR。无依赖不得写等待。离线 `--issue-file` 不提供在线关联证明，有前置时不能据此通过 ready。
+
+前置换版、合入或验收原文变更后，用 `--refresh 旧正文` 输出到新文件，核对差异后再更新。旧证据留作参考，须同步、复测后填最终结果。预跑写在表外，验收表保留待验证。人工补充放在生成段外。示例见 `templates/examples/`。
