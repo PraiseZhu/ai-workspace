@@ -11,6 +11,7 @@ import { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts
 import { apply, appWriter, auditMergedPrs, confirmManual, inspect, inspectPr, waiveManual } from '../scripts/accept.mjs';
 import { checkPr } from '../../approve-exec/scripts/check-pr.mjs';
 import { scan } from '../scripts/scan.mjs';
+import { installBindings, startReceiptArgs } from '../../approve-exec/tests/lead-fixture.mjs';
 import { startRequest } from '../scripts/start.mjs';
 
 const root = 'xindong/example#10';
@@ -140,7 +141,8 @@ test('授权单入口拒绝损坏和重复段，保留合法授权', () => {
     assert.throws(() => request(bad), /授权单/);
 });
 
-test('SC1 开工参数精确匹配前三行、规则提示、尾注和 lead 标题，缺任一输入时 CLI 退出 2', () => {
+test('SC1 开工参数精确匹配前三行、规则提示、尾注和 lead 标题，缺任一输入时 CLI 退出 2', t => {
+  installBindings(t);
   const f = github();
   assert.deepEqual(startRequest({ root, device, acceptor: address, userWords: words, gh: f.gh, now }), {
     device,
@@ -167,7 +169,7 @@ test('SC1 开工参数精确匹配前三行、规则提示、尾注和 lead 标�
     const flags = [[root], ['--device', device], ['--acceptor-session', address], ['--user-words', words]];
     const call = (groups, extra = []) => spawnSync(
       process.execPath,
-      [script, ...groups.flat(), '--gh-fixture', fixturePath, '--now', '2026-12-07T16:00:00Z', ...extra],
+      [script, ...startReceiptArgs(), ...groups.flat(), '--gh-fixture', fixturePath, '--now', '2026-12-07T16:00:00Z', ...extra],
       { encoding: 'utf8' },
     );
     const ok = call(flags);
@@ -195,7 +197,8 @@ test('开工参数 --device local 时不带 device，保留标题、路由和消
   }
 });
 
-test('#124 SC1/SC3 lead 标题按 Asia/Shanghai 跨零点、提不出退出 2 并提示 --name、--name 可覆盖且文档同步', () => {
+test('#124 SC1/SC3 lead 标题按 Asia/Shanghai 跨零点、提不出退出 2 并提示 --name、--name 可覆盖且文档同步', t => {
+  installBindings(t);
   // Asia/Shanghai 跨零点边界：UTC 15:59:59 仍是当天，UTC 16:00:00 已是次日；跨年同理
   assert.equal(
     startRequest({ childCount: 0, root, device, acceptor: address, userWords: words, rootTitle: '[总] 画布丢失彻底修复', now: '2026-12-07T15:59:59Z' }).title,
@@ -214,7 +217,7 @@ test('#124 SC1/SC3 lead 标题按 Asia/Shanghai 跨零点、提不出退出 2 �
   const dir = mkdtempSync(join(tmpdir(), 'build-accept-title-'));
   try {
     const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
-    const base = [script, root, '--device', device, '--acceptor-session', address, '--user-words', words];
+    const base = [script, ...startReceiptArgs(), root, '--device', device, '--acceptor-session', address, '--user-words', words];
     const fixturePath = join(dir, 'bad.json');
     for (const [badTitle, pattern] of [
       ['[总] refactor auth flow', /没有中文.*--name/],
@@ -1024,7 +1027,8 @@ test('#122 SC2/SC3 CLI --pr 参数互斥与空值拒绝，SKILL.md 与 README.md
   assert.match(readme, /自动化删除清单/);
 });
 
-test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue 输出 lead_cleanup（先取消置顶再归档）且文档同步', () => {
+test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue 输出 lead_cleanup（先取消置顶再归档）且文档同步', t => {
+  installBindings(t);
   const oldLead = `${'d'.repeat(64)}::lead-old-1`;
   const projectPath = '/repos/ai-workspace';
 
@@ -1067,7 +1071,7 @@ test('#126 SC1 lead 自动置顶、换 lead 先取消旧置顶、关总 issue �
   const fixtureDir = mkdtempSync(join(tmpdir(), 'lead-subs-'));
   const subPath = join(fixtureDir, 'subs.json');
   writeFileSync(subPath, JSON.stringify({ [`api ${rootPath}`]: {title,body:""}, [`api ${rootPath}/sub_issues?per_page=100`]: [] }));
-  const baseArgs = [script, root, '--gh-fixture', subPath, '--device', device, '--acceptor-session', address, '--user-words', words, '--name', '试跑', '--now', now];
+  const baseArgs = [script, ...startReceiptArgs(), root, '--gh-fixture', subPath, '--device', device, '--acceptor-session', address, '--user-words', words, '--name', '试跑', '--now', now];
   const cliOk = spawnSync(process.execPath, [...baseArgs, '--project', projectPath, '--replace-lead', oldLead], { encoding: 'utf8' });
   assert.equal(cliOk.status, 0, cliOk.stderr);
   const parsed = JSON.parse(cliOk.stdout);

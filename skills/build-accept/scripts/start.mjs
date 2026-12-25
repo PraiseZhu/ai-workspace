@@ -1,4 +1,3 @@
-import { directAcceptor } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { receiptHelp, controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -11,9 +10,27 @@ import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mj
 import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
-import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
+import {
+  BUILD_ACCEPTOR_REF, deviceIdForAlias, directAcceptor, isBuildAcceptorRef, isKnownPublicRepo,
+  isPublicRepo, isRawAddress, loadLocalValues, resolveBuildAcceptorAddress,
+} from '../../approve-exec/scripts/lib/session-ref.mjs';
 
 const SESSION_ADDRESS_RE = /^[a-f0-9]{64}::[\w-]+$/;
+// 旧版解析器遇到坏配置会选用默认收件人，开工前先检查独立单自己的配置。
+function independentRecipient(acceptor) {
+  const values = loadLocalValues();
+  const raw = values.session_ids?.independent_lead;
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!isRawAddress(id) && (!/^[\w-]+$/.test(id) || !deviceIdForAlias('m3max', values)))
+    throw new Error('独立单主控未配置或地址无效，停止开工');
+  const recipient = directAcceptor(values);
+  const session = address => String(address ?? '').trim().split('::').at(-1).toLowerCase();
+  const reserved = [acceptor, resolveBuildAcceptorAddress(values), values.session_ids?.build];
+  if (!isRawAddress(recipient) || reserved.some(address => session(address) === session(recipient)))
+    throw new Error('独立单主控地址无效或与 BUILD 重复，停止开工');
+  return recipient;
+}
+
 export function defaultCharter({ acceptor, repo, isPublic, childCount = 0 } = {}) {
   const isNewMivo = String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
   const redactAcceptor = isPublic === true || isKnownPublicRepo(repo);
@@ -101,10 +118,8 @@ export function startRequest({ root, device, buildDigest, buildSession, failure,
   if (authorization) charter.authorization = authorization;
   if (standalone) {
     charter.mode = 'direct';
-    const recipient = directAcceptor(undefined, acceptor);
-    if (charter.acceptor_session !== BUILD_ACCEPTOR_REF) charter.acceptor_session = recipient;
-  }
-  if (standalone) {
+    const recipient = independentRecipient(acceptor);
+    if (!repoPublic && !isKnownPublicRepo(repo)) charter.acceptor_session = recipient;
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
   }
   const video = videoBatch(issue?.body, subs.map(child => child.body), repo);
@@ -194,7 +209,7 @@ if (isMain(import.meta.url)) {
       root: positionals[0],
       device: values.device,
       buildDigest: values['build-digest'],
-      buildSession: values['build-session'],
+      buildSession: values['build-session'] ?? null,
       failure: values['logic-failure'],
       logicFailed: values['logic-failed'],
       acceptor: values['acceptor-session'],

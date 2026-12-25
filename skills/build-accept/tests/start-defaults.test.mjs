@@ -1,4 +1,4 @@
-import { source } from '../../approve-exec/tests/lead-fixture.mjs';
+import { assertReceiptHelp, bindings, installBindings, source, startReceiptArgs } from '../../approve-exec/tests/lead-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +15,9 @@ import { buildDraft, buildFixDispatchPrompt } from '../scripts/main-red.mjs';
 import * as startMod from '../scripts/start.mjs';
 
 const { defaultCharter, startRequest } = startMod;
+
+const fixtureValues = { device_ids: bindings, session_ids: { independent_lead: 'c'.repeat(64) + '::independent' } };
+const fixtureFile = installBindings(undefined, fixtureValues.session_ids);
 
 const DEVICE = 'a'.repeat(64);
 const LEAD = `${'a'.repeat(64)}::lead-145`;
@@ -173,7 +176,7 @@ test('#171 SC3 CLI 端到端：--gh-fixture 下新 Mivo 仓 3、5 子 issue 和�
         '--device', DEVICE,
         '--acceptor-session', ACCEPTOR,
         '--user-words', STANDING_AUTH_VERBATIM,
-        '--gh-fixture', fixturePath,
+        ...startReceiptArgs(), '--gh-fixture', fixturePath,
         '--now', NOW,
       ], { encoding: 'utf8' });
       assert.equal(res.status, 0, res.stderr);
@@ -330,7 +333,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
       writeFileSync(fixturePath, JSON.stringify(fixture));
       const res = spawnSync(process.execPath, [
         script, rootRef, '--device', DEVICE, '--acceptor-session', ACCEPTOR,
-        '--user-words', STANDING_AUTH_VERBATIM, '--gh-fixture', fixturePath, '--now', NOW,
+        '--user-words', STANDING_AUTH_VERBATIM, ...startReceiptArgs(), '--gh-fixture', fixturePath, '--now', NOW,
       ], { encoding: 'utf8' });
       assert.equal(res.status, 0, res.stderr);
       return parseCharterFromMessage(JSON.parse(res.stdout).message);
@@ -545,7 +548,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
       '--device', DEVICE,
       '--acceptor-session', ACCEPTOR,
       '--user-words', STANDING_AUTH_VERBATIM,
-      '--gh-fixture', fixturePath,
+      ...startReceiptArgs(), '--gh-fixture', fixturePath,
       '--now', NOW,
     ], { encoding: 'utf8' });
     assert.equal(res.status, 0, res.stderr);
@@ -628,7 +631,7 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
       '--acceptor-session', realUuidAcceptor,
       '--user-words', STANDING_AUTH_VERBATIM,
       '--kind', '逻辑',
-      '--gh-fixture', fixturePath,
+      ...startReceiptArgs(true), '--gh-fixture', fixturePath,
       '--now', NOW,
     ], { encoding: 'utf8' });
     assert.equal(cli.status, 0, cli.stderr);
@@ -708,7 +711,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
         '--device', DEVICE,
         '--acceptor-session', ACCEPTOR,
         '--user-words', STANDING_AUTH_VERBATIM,
-        '--gh-fixture', fixturePath,
+        ...startReceiptArgs(extra.includes('--kind')), '--gh-fixture', fixturePath,
         '--now', NOW,
         ...extra,
       ], { encoding: 'utf8' });
@@ -832,7 +835,7 @@ test('#521 开工消息拒绝额外提示，保留修复要求', (t) => {
   const res = spawnSync(process.execPath, [
     fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), root, '--device', DEVICE,
     '--acceptor-session', ACCEPTOR, '--user-words', '更新界面',
-    '--gh-fixture', fixture, '--now', NOW,
+    ...startReceiptArgs(), '--gh-fixture', fixture, '--now', NOW,
   ], { encoding: 'utf8' });
   assert.equal(res.status, 0, res.stderr);
   const { message, model_group } = JSON.parse(res.stdout);
@@ -888,11 +891,33 @@ test('开工拒绝不完整的回执时提供实际来源与参数指引', t => 
   const fixture = join(dir, 'issues.json');
   const endpoint = 'api repos/' + MIVO_NEW + '/issues/301';
   writeFileSync(fixture, JSON.stringify({ [endpoint]: { title: '[总] 校验派单' }, [endpoint + '/sub_issues?per_page=100']: [] }));
-  const result = spawnSync(process.execPath, [
-    fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), MIVO_NEW + '#301', '--device', 'local',
-    '--acceptor-session', ACCEPTOR, '--user-words', '校验派单', '--gh-fixture', fixture, '--build-digest', '{}',
-  ], { encoding: 'utf8' });
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /--build-session.*--build-digest/);
-  assert.match(result.stderr, /get_task_digest.*provider_device_id.*effort/);
+  for (const args of [[], ['--build-session', 'coordinator', '--build-digest', '{}']]) {
+    const result = spawnSync(process.execPath, [
+      fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), MIVO_NEW + '#301', '--device', 'local',
+      '--acceptor-session', ACCEPTOR, '--user-words', '校验派单', '--gh-fixture', fixture, ...args,
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+    assertReceiptHelp(result.stderr);
+  }
+});
+
+test('独立单创建前拒绝缺失、无效或指向 BUILD 的地址，总单不受影响', t => {
+  const root = 'acme/app#42';
+  const args = { root, device: 'local', acceptor: ACCEPTOR, userWords: '开始', rootTitle: '独立任务', childCount: 0 };
+  t.after(() => writeFileSync(fixtureFile, JSON.stringify(fixtureValues)));
+  const host = 'd'.repeat(64);
+  const configure = independent_lead => writeFileSync(fixtureFile, JSON.stringify({
+    device_ids: { 'm4-pro': host, m3max: DEVICE }, session_ids: { build: 'reserved', independent_lead },
+  }));
+  for (const value of [undefined, null, true, 123, [], '', '   ', 'bad/address', 'local:build',
+    ACCEPTOR, 'build-145', host + '::reserved', 'RESERVED']) {
+    configure(value);
+    assert.throws(() => startRequest(args), /独立单主控/);
+    assert.throws(() => startRequest({ ...args, isPublic: true }), /独立单主控/);
+    assert.equal(startRequest({ ...args, rootTitle: '[总] 保留总单' }).model_group, 'praise-decide');
+  }
+  configure('independent');
+  const parsed = parseCharterFromMessage(startRequest({ ...args, isPublic: false }).message);
+  assert.equal(parsed.acceptor_session, DEVICE + '::independent');
 });
