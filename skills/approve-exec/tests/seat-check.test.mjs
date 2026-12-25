@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertIndependent } from '../scripts/lib/seat-check.mjs';
+import { assertIndependent, digestRoute } from '../scripts/lib/seat-check.mjs';
 
 test('模型或 harness 任一相同都拦，真实型号缺失不猜', () => {
   const a = { harness: 'acp', model: 'gemini-4-neon' };
@@ -51,4 +51,10 @@ test('27 次派工，4 双重冲突、5 仅同运行工具、18 放行', () => {
     [neon, next, 1], [helium, next, 1], [astra, next, 1],
   ]), { both: 4, harness: 5, independent: 18 });
   assert.throws(() => assertIndependent(opus, next), /harness 相同/);
+});
+
+test('空白或非字符串会话不能作为作者回执', () => {
+  for (const session_id of [' ', ' author ', true, {}]) {
+    assert.throws(() => digestRoute(JSON.stringify({ ok: true, session_id, current_route: astra }), '作者'), /真实会话/);
+  }
 });
