@@ -56,4 +56,4 @@
 
 运行 `scripts/gates/make-pr-body.sh owner/repo#号`，有仓库模板加 `--repo-template 文件`。按任务归属在上游仓时间线找唯一有效 PR，核对各自目标分支。开发预跑绑定 PR head，最终验收绑定实际合入提交。普通仓可先写待绑定开 Draft，要求排队的仓须先有实际 PR。无依赖不得写等待。离线 `--issue-file` 不提供在线关联证明，有前置时不能据此通过 ready。
 
-前置换版、合入或验收原文变更后，用 `--refresh 旧正文 --pr owner/repo#PR号` 输出到新文件，核对差异后再更新。旧证据留作参考，须同步、复测后填最终结果。新计划及有前置的普通任务在转正式前用同一命令绑定当前 PR、目标分支和验收标准版本。换提交须刷新并复测。预跑写在表外，验收表保留待验证。人工补充放在生成段外。示例见 `templates/examples/`。
+前置换版、合入或验收原文变更后，用 `--refresh 旧正文 --pr owner/repo#PR号` 输出到新文件，核对差异后再更新。旧证据留作参考，须同步、复测后填最终结果。新计划及有前置的普通任务在转正式前用同一命令绑定当前 PR、目标分支和验收标准版本。换提交须刷新并复测。预跑写在表外，验收表保留待验证。人工补充放在生成段外。新版示例见仓库中的[任务单](https://github.com/PraiseZhu/ai-workspace/blob/main/templates/examples/price-issue.md)和[PR 正文](https://github.com/PraiseZhu/ai-workspace/blob/main/templates/examples/price-pr-body.md)。本机 `templates/examples/` 仍提供原有兼容示例。

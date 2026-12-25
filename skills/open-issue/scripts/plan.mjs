@@ -159,10 +159,13 @@ function delivery(t, tasks, refs, overall) {
 
 function rationale(t) {
   const parallel = edges(t,true).length ? '开发须满足上游条件' : '开发不等待上游合入';
-  const reason = t.backport ? '原样回补须以主线为准'
-    : list(t.after).length ? '仅限制发布先后，开发可独立进行'
-    : list(t.uses).length ? '先交付约定接口' : list(t.wait).map(w=>w.reason).join('、') || '无前置';
-  return parallel+'，合并依据：'+reason;
+  const reasons = [
+    ...t.backport ? ['原样回补须以主线为准'] : [],
+    ...list(t.wait).map(w=>w.reason),
+    ...list(t.uses).map(u=>'先交付约定接口 '+u.name),
+    ...list(t.after).length ? ['按发布先后合入'] : [],
+  ];
+  return parallel+'，合并依据：'+(reasons.join('、') || '无前置');
 }
 
 function childBody(t,parent,group,deps,refs=new Map(),tasks=[],overall=[]) {

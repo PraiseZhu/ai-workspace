@@ -80,7 +80,8 @@ PLACEHOLDERS = [
 ORDER_REPOS = {"xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"}
 ORDER_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?合并顺序\s*[：:]\s*(.*?)\s*$")
 ORDER_REF = r"(?:[\w.-]+/[\w.-]+)?#[1-9]\d*"
-ORDER_NONE_RE = re.compile(r"无|无依赖|none", re.I)
+ORDER_NONE_RE = re.compile(r"(?:无依赖|无|none)(?:[\s，,。.（(].*)?", re.I)
+ORDER_WAIT_RE = re.compile(r"#|等待?|先合|先入|合入后|待绑定|依赖于|自检|\b(?:wait|after|pending)\b", re.I)
 ORDER_HINT = "合并顺序：<无 / 等 #PR号 合入后>"
 
 
@@ -104,6 +105,8 @@ def select_order_problem(body, expected=None, current=None):
             return "自检版本已过期"
         value = value[:stamp.start()].strip()
     if ORDER_NONE_RE.fullmatch(value):
+        if ORDER_WAIT_RE.search(value):
+            return "无依赖不能同时写等待"
         if expected:
             return "合并顺序须与上游实际 PR 一致，不能填无依赖"
         return None
@@ -708,7 +711,14 @@ def check(args):
         pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
         if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or (extended and pr_info.get("baseRefName") != inputs["base"]):
             fail("当前 PR 的目标仓或目标分支不符")
-        body = pr_info.get("body") or ""
+        body = (pr_info.get("body") or "").replace("\r\n", "\n")
+        # 旧单保留原查询协议。遇到自检戳再取同一份正文和提交，防止两次读取间正文已换。
+        if not extended and not inputs.get("video") and any(
+                ORDER_LINE_RE.match(line) and "自检" in line for line in strip_comments(body).splitlines()):
+            latest = gh_view("pr", src, "body,headRefOid")
+            if latest.get("body") != pr_info.get("body") or not latest.get("headRefOid"):
+                fail("无法确认自检版本或正文已变，请重新核对")
+            pr_info["headRefOid"] = latest["headRefOid"]
         created_at = github_timestamp(pr_info.get("createdAt")) if stage == "ready" else None
     else:
         try:
