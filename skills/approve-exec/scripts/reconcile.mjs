@@ -22,7 +22,7 @@ import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
-import { DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
+import { waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import { BatchError, draftVersion, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
@@ -108,7 +108,9 @@ function checkRunsState(runs) {
     .filter((run) => run.status === 'completed' && run.completed_at)
     .map((run) => run.completed_at)
     .sort((a, b) => Date.parse(a) - Date.parse(b));
-  return { pending, lastCompletedAt: completedAts.at(-1) ?? null };
+  const failed = list.some(run => run.status === 'completed' &&
+    ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(run.conclusion));
+  return { pending, failed, lastCompletedAt: completedAts.at(-1) ?? null };
 }
 
 /** 每个开着 PR 的子 issue 补「有没有还在跑的检查」和「最后一次检查完成时间」（只在现读时有意义）。 */
@@ -117,19 +119,16 @@ function withPendingChecks(data, readState, online) {
   for (const pr of data.prs) {
     if (pr.state !== 'open' || !pr.head_sha || closed.has(pr.task_ref)) continue;
     const endpoint = `repos/${pr.repo}/commits/${pr.head_sha}/check-runs?per_page=100`;
-    if (online) {
+    try {
       const state = readState(endpoint);
       pr.pending_checks = state.pending;
+      pr.failed_checks = state.failed;
       pr.last_check_completed_at = state.lastCompletedAt;
-    } else {
-      try {
-        const state = readState(endpoint);
-        pr.pending_checks = state.pending;
-        pr.last_check_completed_at = state.lastCompletedAt;
-      } catch {
-        pr.pending_checks = false;
-        pr.last_check_completed_at = null;
-      }
+    } catch (error) {
+      if (online) throw error;
+      pr.pending_checks = false;
+      pr.failed_checks = false;
+      pr.last_check_completed_at = null;
     }
   }
   return data;
@@ -844,7 +843,7 @@ export function prWatch(run, facts) {
     !child.events?.some(e => e.type === 'ask_lead' && Date.parse(e.at) > settledAt);
   const expected = c => {
     const child = facts.children.find(f => f.ref === c.ref);
-    if (child?.deps?.ready === false && child.pr && (child.deps.reviews || child.deps.problems)) return false;
+    if (child?.deps?.ready === false && child.pr && !waitingDraft(child, c.stage)) return false;
     if (!child || handedOff(c, child) || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
         c.merge_blockers?.length || child.pr?.merge_blockers?.length) return false;
     const route = mergeRoute(c.ref.split('#')[0]);

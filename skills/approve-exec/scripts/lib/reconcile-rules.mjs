@@ -384,6 +384,7 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
     commits: commits.map((c) => ({ sha: c.sha, at: c.at })),
     reviews: before(pr.reviews).map((r) => ({ at: r.at, user: r.user ?? null })),
     pending_checks: pr.pending_checks === true,
+    failed_checks: pr.failed_checks === true && (!pr.last_check_completed_at || ms(pr.last_check_completed_at) <= ms(at)),
     last_check_completed_at: pr.last_check_completed_at && ms(pr.last_check_completed_at) <= ms(at) ? pr.last_check_completed_at : null,
   };
 }
@@ -607,6 +608,14 @@ export function parallelSlotState(children, charter, at) {
   return { full: false, slotFreedAt };
 }
 
+// 前置未齐只允许继续开发，不能推进验收或合并。
+export function waitingDraft(child, stage) {
+  const deps = child.deps;
+  if (deps?.ready !== false || !child.pr?.draft || !['in_dev', 'revising'].includes(stage)) return false;
+  // 全部合入后由复判接管。旧事实可能没有 pending 字段。
+  return Boolean(deps.pending?.length || (!deps.reviews?.length && !deps.problems?.length && !deps.review));
+}
+
 /**
  * 事实 → 每个子 issue 的阶段 + 到期动作。同一份事实永远得到同一份输出。
  * 到期动作按子 issue、动作和所等待的事项去重。复核提醒包含需要复核的 head。
@@ -656,6 +665,7 @@ export function reconcile(facts) {
         }
       }
     }
+    const watchDraft = !direct && pr && waitingDraft(child, s.stage);
     if (!direct && child.deps) {
       const { reviews, problems, review, versions, decision, deliveryId } = child.deps;
       for (const update of child.deps.updates ?? []) {
@@ -684,7 +694,7 @@ export function reconcile(facts) {
         add(child.ref, 'wake_owner', 'owner', key,
           `上游复判（${head}）${note}。${received ? '已签收，核实已有进度，只续办缺项' : '原执行会话先签收：'+ack+'。重复通知只核实未完成项'}。同步目标分支，按结论修改并复测，CI 全绿后登记完工：${ack} --pr <本单号> --done-head <实测提交>。前置未齐保持草稿。`);
       }
-      if (((reviews || problems) && child.deps.ready === false && pr) || (!reviews && review)) continue;
+      if ((child.deps.ready === false && pr && !watchDraft) || (!reviews && review)) continue;
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {
@@ -708,7 +718,7 @@ export function reconcile(facts) {
     // 合并伙伴路线（route === 'partner'）在审查中不每推一次就复核，等进入 merge_ready 再复核最终要合入的版本（#319）。
     const isSubIssue = Boolean(facts.root && facts.root.toLowerCase() !== child.ref.toLowerCase());
     const stale = Boolean(s.pass && !s.pass.legacy && s.pass.head && pr && !pr.merged && pr.head && pr.head !== s.pass.head);
-    if (stale && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
+    if (stale && !watchDraft && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
 
     const lastCommit = pr?.commits.at(-1)?.at ?? null;
     const mergeReq = route === 'partner' ? currentMergeRequest(child, pr) : null;
@@ -770,7 +780,10 @@ export function reconcile(facts) {
       const lastCheck = pr?.last_check_completed_at ?? null;
       // 「卡住」只在它之后没有新提交时算数：恢复提交后再停滞，照常探活。
       const isBlocked = blocked && ms(blocked.at) >= ms(active);
-      if (pr && lastCheck && !pr.pending_checks && !isBlocked) {
+      if (watchDraft && pr.failed_checks && !isBlocked) {
+        add(child.ref, 'wake_owner', 'owner', 'ci:' + pr.head,
+          `PR #${pr.number} 检查失败，请修复后复测。前置未齐，保持草稿。`);
+      } else if (!watchDraft && pr && lastCheck && !pr.pending_checks && !isBlocked) {
         const idleSince = latest(active, lastCheck);
         const checkIdle = minutesBetween(idleSince, at);
         if (checkIdle >= DEADLINES.in_dev_idle.minutes) {
