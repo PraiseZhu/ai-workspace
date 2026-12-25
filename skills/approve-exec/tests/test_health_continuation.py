@@ -1,7 +1,6 @@
 """两条巡检线共用相同的时钟、宿主回执与落盘判据。"""
 import importlib.util
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -302,61 +301,239 @@ class HealthMatrix:
         self.assertTrue(self.state()["idleSent"])
 
 
-class ApproveHealth(HealthMatrix, unittest.TestCase):
+class ApproveHealth(unittest.TestCase):
+    tick = load_tick("approve-exec", "reconcile-tick.py")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.client = Mock()
+
+    def test_run_once_never_creates_check_session_and_watch_sessions_removed(self):
+        # SC1：reconcile-tick.py 不再包含 watch_sessions/health_reply，任何一轮对账都不新建「对账会话状态检查」。
+        self.assertFalse(hasattr(self.tick, "watch_sessions"))
+        self.assertFalse(hasattr(self.tick, "health_reply"))
+
+        dev_self = "a" * 64
+        dev_other = "b" * 64
+        watch_jobs = [
+            dict(address=f"{dev_self}::lead-1", role="lead", build=f"{dev_other}::build-1",
+                 ref="org/app#1", expected=True, queue_watch=True, progress=["p1"]),
+            dict(address=f"{dev_self}::owner-1", role="owner", build=f"{dev_other}::build-1",
+                 ref="org/app#2", expected=False, progress=["p2"]),
+        ]
+        reconcile_data = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session=f"{dev_self}::lead-1",
+                acceptor_session=f"{dev_other}::build-1",
+                children=[dict(ref="org/app#2", session=f"{dev_self}::owner-1")],
+                due=[],
+                watch=watch_jobs,
+            )],
+        )
+        local_vals = {
+            "session_ids": {"independent_lead": "solo-lead", "build": "build-1"},
+            "device_ids": {"m3max": dev_self, "m4-pro": dev_other},
+        }
+        with unittest.mock.patch.dict("os.environ", {
+            "APPROVE_EXEC_SELF_DEVICE": dev_self,
+            "APPROVE_EXEC_FIXER_SESSION": "",
+        }), unittest.mock.patch.object(self.tick, "_load_local_values", return_value=local_vals):
+            summary = self.tick.run_once(
+                client=self.client, reconcile=lambda: reconcile_data,
+                mode="ring", now=1000, directory=self.directory,
+            )
+        self.assertNotIn("watch", summary)
+        self.client.call.assert_not_called()
+
+        # 有到期动作时照常叫醒已有会话，但不新建任何「对账会话状态检查」。
+        reconcile_due = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session=f"{dev_self}::lead-1",
+                acceptor_session=f"{dev_other}::build-1",
+                children=[dict(ref="org/app#2", session=f"{dev_self}::owner-1")],
+                due=[dict(key="org/app#2|wake_owner|ci", ref="org/app#2", action="wake_owner",
+                          target="owner", reason="CI 失败")],
+                watch=watch_jobs,
+            )],
+        )
+        self.client.call.return_value = dict(target_session_id="owner-1", wake_kind="resumed")
+        with unittest.mock.patch.dict("os.environ", {
+            "APPROVE_EXEC_SELF_DEVICE": dev_self,
+            "APPROVE_EXEC_FIXER_SESSION": "",
+        }), unittest.mock.patch.object(self.tick, "_load_local_values", return_value=local_vals):
+            summary_due = self.tick.run_once(
+                client=self.client, reconcile=lambda: reconcile_due,
+                mode="ring", now=1300, directory=self.directory,
+            )
+        self.assertEqual(summary_due["rung"], 1)
+        self.assertNotIn("watch", summary_due)
+        self.client.call.assert_called_once()
+        self.assertEqual(self.client.call.call_args.args[1]["target_session_id"], "owner-1")
+        self.assertNotEqual(self.client.call.call_args.args[1].get("title"), "对账会话状态检查")
+
     def test_rate_limited_script_protocol_preserves_deadline(self):
+        # 保留 #639：脚本协议帧透传 retryAfterSeconds，且跨轮限额等待（含工具层 data.retry_after_seconds）不泄露正文。
         from io import StringIO
         from cindy_script import DuplexClient, PROTOCOL
+
+        self.assertEqual(self.tick.probe_code({"errorCode": "RATE_LIMITED"}), "RATE_LIMITED")
+
         frames = [
             dict(type="start", context={}),
             dict(type="call_result", id="py-1", ok=False,
                  error=dict(code="RATE_LIMITED", message="private-text", retryAfterSeconds=30)),
-            dict(type="call_result", id="py-2", ok=True, result=dict(session_id="probe")),
+            dict(type="call_result", id="py-2", ok=True, result=dict(session_id="fixer-1")),
         ]
         reader = StringIO("".join(json.dumps(dict(frame, protocol=PROTOCOL)) + "\n" for frame in frames))
-        self.client = DuplexClient(reader, StringIO())
-        self.assertEqual(self.watch(0), 0)
-        self.assertEqual(self.watch(29), 0)
-        self.assertEqual(self.watch(30), 1)
-        self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text())
+        client = DuplexClient(reader, StringIO())
 
-    def test_corrupt_window_keeps_direct_delivery_and_recovers(self):
-        (self.directory / "create-window.json").write_text("private-text")
-        self.path.write_text(json.dumps({"s": dict(job=self.job, alert="prior", misses=1)}))
-        self.client.call.return_value = dict(target_session_id="fixer")
-        self.assertEqual(self.watch(0, fixer="fixer"), 0)
-        self.assertNotIn("alert", self.state())
-        self.assertEqual(self.client.call.call_count, 1)
-        self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text())
-        self.client.call.return_value = dict(session_id="probe")
-        self.assertEqual(self.watch(150), 1)
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 0), "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 29), "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 30), "m", title="t"),
+            ("fixer-1", None),
+        )
+        self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text(encoding="utf-8"))
 
-    def test_contradictory_creation_is_uncertain(self):
-        self.client.call.return_value = dict(errorCode="RATE_LIMITED", session_id="maybe")
-        self.assertEqual(self.watch(0), 0)
-        self.assertEqual(self.state()["probe_fault"]["kind"], "结果不明")
-
-    def test_rate_limited_probe_waits_across_ticks(self):
-        # 真机回执只留分类和恢复秒数。宿主工具与脚本接口分别覆盖。
-        self.assertEqual(self.tick.probe_code({"errorCode": "RATE_LIMITED"}), "RATE_LIMITED")
-        self.path.write_text(json.dumps({"s": {"misses": 2}}))
-        self.client.call.return_value = dict(errorCode="RATE_LIMITED", error="private-text",
-            data=dict(breaker_reason="caller_hourly_limit", retry_after_seconds=2162))
+        # 工具层 data.retry_after_seconds=2162 跨 3 轮连续限额与到点恢复（原 #639 SC1/SC5 样本）。
+        sub_dir = self.directory / "multi-tick"
+        mock_client = Mock()
+        mock_client.call.return_value = dict(
+            errorCode="RATE_LIMITED", error="private-text",
+            data=dict(breaker_reason="caller_hourly_limit", retry_after_seconds=2162),
+        )
         for n in range(3):
-            self.assertEqual(self.watch(n * 2162), 0)
-            self.assertEqual(self.client.call.call_count, n + 1)
-            self.assertEqual(self.state()["misses"], 2)
-            self.assertNotIn("alert", self.state())
-            self.assertNotIn("probe_fault", self.state())
-        self.assertEqual(self.watch(6485), 0)
-        self.assertEqual(self.client.call.call_count, 3)
-        log = (self.directory / "due-log.jsonl").read_text()
-        self.assertNotIn("private-text", log)
-        rows = [json.loads(line) for line in log.splitlines()]
+            self.assertEqual(
+                self.tick.dispatch_new_fixer(mock_client, self.tick.CreationWindow(sub_dir, n * 2162), "m", title="t"),
+                (None, "RATE_LIMITED"),
+            )
+            self.assertEqual(mock_client.call.call_count, n + 1)
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(mock_client, self.tick.CreationWindow(sub_dir, 6485), "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(mock_client.call.call_count, 3)
+        raw_log = (sub_dir / "due-log.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("private-text", raw_log)
+        rows = [json.loads(line) for line in raw_log.splitlines()]
         self.assertEqual([r["outcome"] for r in rows], ["等待额度"] * 4)
         self.assertEqual([r["retry_at"] for r in rows], [2162, 4324, 6486, 6486])
-        self.client.call.return_value = dict(session_id="probe")
-        self.assertEqual(self.watch(6486), 1)
-        self.assertEqual(self.client.call.call_count, 4)
+        mock_client.call.return_value = dict(session_id="fixer-recovered")
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(mock_client, self.tick.CreationWindow(sub_dir, 6486), "m", title="t"),
+            ("fixer-recovered", None),
+        )
+        self.assertEqual(mock_client.call.call_count, 4)
+
+    def test_corrupt_window_keeps_direct_delivery_and_recovers(self):
+        # 保留 #639：损坏的 create-window.json 不中断定向投递、不泄露损坏正文，150 秒后恢复新建。
+        (self.directory / "create-window.json").write_text("private-text", encoding="utf-8")
+        win0 = self.tick.CreationWindow(self.directory, 0)
+        self.client.call.return_value = dict(target_session_id="lead-1", wake_kind="resumed")
+        self.assertIsNone(self.tick.dispatch(self.client, "lead-1", "hi"))
+        self.assertEqual(self.client.call.call_count, 1)
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(self.client, win0, "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(self.client.call.call_count, 1)
+        self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text(encoding="utf-8"))
+        self.client.call.return_value = dict(session_id="fixer-2")
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(self.client, self.tick.CreationWindow(self.directory, 150), "m", title="t"),
+            ("fixer-2", None),
+        )
+
+    def test_contradictory_creation_is_uncertain(self):
+        # 保留 #639：带 session_id 的 RATE_LIMITED 矛盾回执归为 BAD_RECEIPT，不写入等待额度窗口。
+        receipt = dict(errorCode="RATE_LIMITED", session_id="maybe")
+        self.assertEqual(self.tick.probe_code(receipt), "BAD_RECEIPT")
+        self.client.call.return_value = receipt
+        created, err = self.tick.dispatch_new_fixer(
+            self.client, self.tick.CreationWindow(self.directory, 0), "m", title="t",
+        )
+        self.assertEqual((created, err), (None, "BAD_RECEIPT"))
+        self.assertFalse((self.directory / "create-window.json").exists())
+
+    def test_rate_limited_forward_does_not_block_existing_sessions(self):
+        # 保留 #639：跨机转报新建修复员收到 caller_daily_limit(72357s) 时，不阻塞对已有会话的定向投递，到点恢复转发。
+        owner_action = dict(key="org/app#2|wake_owner|ci", ref="org/app#2", action="wake_owner",
+                            target="owner", reason="CI 失败")
+        lead_action = dict(key="org/app#3|wake_lead|verdict", ref="org/app#3", action="wake_lead",
+                           target="lead", reason="待验收")
+        run_forward = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="away::lead-remote",
+                acceptor_session="away::build-remote",
+                children=[dict(ref="org/app#2", session="here::owner-dead")],
+                due=[owner_action],
+            )],
+        )
+        run_existing = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#10",
+                lead_session="here::lead-local",
+                acceptor_session="here::build-local",
+                children=[],
+                due=[lead_action],
+            )],
+        )
+
+        def call_at_0(method, params):
+            if params.get("target_session_id") == "owner-dead":
+                return dict(ok=False, code="NOT_FOUND")
+            return dict(errorCode="RATE_LIMITED",
+                        data=dict(breaker_reason="caller_daily_limit", retry_after_seconds=72357))
+
+        self.client.call.side_effect = call_at_0
+        with unittest.mock.patch.dict("os.environ", {
+            "APPROVE_EXEC_SELF_DEVICE": "here",
+            "APPROVE_EXEC_FIXER_SESSION": "",
+        }):
+            s0 = self.tick.run_once(
+                client=self.client, reconcile=lambda: run_forward,
+                mode="ring", now=0, directory=self.directory,
+            )
+            self.assertEqual(s0["rung"], 0)
+            self.assertEqual(self.client.call.call_count, 2)
+
+            # 等待窗口内，已有本地会话定向投递照常送达。
+            self.client.call.side_effect = None
+            self.client.call.return_value = dict(target_session_id="lead-local", wake_kind="resumed")
+            s300 = self.tick.run_once(
+                client=self.client, reconcile=lambda: run_existing,
+                mode="ring", now=300, directory=self.directory,
+            )
+            self.assertEqual(s300["rung"], 1)
+            self.assertEqual(self.client.call.call_count, 3)
+
+            # 到点 72357s 恢复新建转发修复员。
+            def call_at_recover(method, params):
+                if params.get("target_session_id") == "owner-dead":
+                    return dict(ok=False, code="NOT_FOUND")
+                return dict(session_id="fixer-recovered", wake_kind="created")
+
+            self.client.call.side_effect = call_at_recover
+            s_ok = self.tick.run_once(
+                client=self.client, reconcile=lambda: run_forward,
+                mode="ring", now=72357, directory=self.directory,
+            )
+            self.assertEqual(s_ok["rung"], 1)
 
     def test_rate_limited_fixer_keeps_pending_and_does_not_escalate(self):
         action = dict(key="a", ref="org/app#2", action="wake_lead", target="lead", reason="test")
@@ -384,431 +561,559 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
         self.assertEqual(ring(3000)["escalated_fixer"], 1)
         self.assertEqual(self.client.call.call_count, 5)
 
-    def test_rate_limited_forward_does_not_block_existing_sessions(self):
-        self.path.write_text(json.dumps({"s": dict(job=self.job, alert="prior", misses=1)}))
-        self.client.call.return_value = dict(errorCode="RATE_LIMITED",
-            data=dict(breaker_reason="caller_daily_limit", retry_after_seconds=72357))
-        self.assertEqual(self.watch(0), 0)
-        self.assertEqual(self.client.call.call_count, 1)
-        self.assertEqual(self.state()["alert"], "prior")
-        self.client.call.return_value = dict(target_session_id="fixer")
-        self.assertEqual(self.watch(300, fixer="fixer"), 0)
-        self.assertEqual(self.client.call.call_count, 2)
-        self.assertNotIn("alert", self.state())
-        self.assertEqual(self.state()["misses"], 1)
-        self.client.call.return_value = dict(session_id="probe")
-        self.assertEqual(self.watch(72357), 1)
+    def test_build_report_failure_three_rounds_pending_fail_once_and_flush_on_recovery(self):
+        # SC3：同一 alertKey 第 1、2 轮失败只写带 exc.code 的 due-log；第 3 轮落待送达记录并按失败结束一次；
+        # 第 4 轮起不再按失败结束；BUILD 可达的第一轮先补发待送达记录并删除。
+        from io import StringIO
+        from cindy_script import RpcError
 
-    def test_unknown_requires_three_rounds(self):
-        for code in ("BAD_RECEIPT", "DELIVERY_UNKNOWN", "TIMEOUT", "INTERRUPTED",
-                     "INVALID_DIGEST", "CHECK_FAILED"):
-            with self.subTest(code=code):
-                self.path.write_text("{}")
-                self.client.call.reset_mock()
-                self.job.update(queue_watch=True)
-                query = code in ("INVALID_DIGEST", "CHECK_FAILED")
-                self.client.call.return_value = dict(session_id="probe") if query else dict(code=code)
-                for n in range(1, 4):
-                    now = n * 300
-                    self.assertEqual(self.watch(now), int(query))
-                    if code == "INVALID_DIGEST":
-                        self.assertEqual(self.reply(self.state()["batch"], now+1), [])
-                    if code == "CHECK_FAILED":
-                        with unittest.mock.patch.object(subprocess, "run", side_effect=OSError):
-                            self.assertEqual(self.reply(self.state()["batch"], now+1, **self.digest, oldest=None), [])
-                    state = self.state()
-                    self.assertEqual(state["probe_fault"], dict(kind="结果不明", code=code, count=n))
-                    self.assertEqual(state.get("misses", 0), 0)
-                    self.assertNotIn("pending", state)
-                    self.assertEqual("alert" in state, n == 3)
-                self.assertIn(f"巡检故障：结果不明（{code}）", state["alert"])
-                self.assertEqual(self.client.call.call_count, 3)
-                self.watch(1200)
-                self.assert_new(self.client.call.call_args_list[-2].args[1], self.title)
+        action = dict(key="org/app#2|wake_lead|stuck", ref="org/app#2", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        run_data = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="here::build-1",
+                children=[],
+                due=[action],
+            )],
+        )
+        orig_run_once = self.tick.run_once
 
-    def test_uncertain_recovers_once_without_queue_or_session_actions(self):
-        for queue, phase, age in [(True, "idle", 950), (True, "idle", 1900),
-                                  (False, "idle", 0), (False, "usage-limit", 0), (False, "errored", 0)]:
-            with self.subTest(queue=queue, phase=phase, age=age):
-                self.job.update(queue_watch=queue, dispatched=True)
-                self.path.write_text(json.dumps({"s": {"misses": 2}}))
-                self.client.call.return_value = {}
-                self.assertEqual(self.watch(2000), 0)
-                state = self.state()
-                self.assertTrue(state["awaiting_uncertain"])
-                self.assertNotIn("awaiting", state)
-                self.assertNotIn("probe_confirmed", state)
-                state["attempts"] = 2
-                self.path.write_text(json.dumps({"s": state}))
-                answer = dict(self.digest, phase=phase, suggested_route=True, queued_count=int(bool(age)),
-                              oldest={"id": "head", "at": 2298-age} if age else None)
-                self.assertEqual(self.reply(state["batch"], 2298, **answer), [])
-                recovered = self.state()
-                self.assertEqual(recovered["misses"], 0)
-                for key in ("probe_fault", "awaiting_uncertain", "alert", "pending", "queue"):
-                    self.assertNotIn(key, recovered)
-                self.assertEqual(self.reply(state["batch"], 2299, **answer), [])
-                self.assertEqual(self.state(), recovered)
-                self.assertIn("巡检恢复", (self.directory/"due-log.jsonl").read_text())
+        def run_main_tick(now, handler, *, mode="ring"):
+            client = Mock()
+            def fake_call(method, params):
+                if method == "host.capabilities":
+                    return {"granted": ["sessions.dispatch"]}
+                return handler(method, params)
+            client.call.side_effect = fake_call
+            stderr = StringIO()
+            exited = None
+            with unittest.mock.patch.dict("os.environ", {
+                "CINDY_SCRIPT_PROTOCOL": "1",
+                "APPROVE_EXEC_TICK_MODE": mode,
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+                "APPROVE_EXEC_STATE_DIR": str(self.directory),
+            }), unittest.mock.patch("cindy_script.DuplexClient", return_value=client), \
+                unittest.mock.patch.object(
+                    self.tick, "run_once",
+                    side_effect=lambda **kw: orig_run_once(reconcile=lambda: run_data, **kw),
+                ), \
+                unittest.mock.patch.object(self.tick.time, "time", return_value=now), \
+                unittest.mock.patch("sys.stderr", stderr):
+                try:
+                    self.tick.main()
+                except SystemExit as exc:
+                    exited = exc.code
+            client.emit_complete.assert_called_once()
+            summary = json.loads(client.emit_complete.call_args.args[0])
+            dispatch_calls = [c.args[1] for c in client.call.call_args_list if c.args[0] == "sessions.dispatch"]
+            return exited, summary, stderr.getvalue(), dispatch_calls
 
-    def test_uncertain_rejects_invalid_expired_and_superseded_results(self):
-        self.job.update(queue_watch=True)
-        self.client.call.return_value = {"code": "DELIVERY_UNKNOWN"}
-        self.watch(0)
-        initial = self.state()
-        valid = dict(self.digest, oldest=None)
-        for batch, now in [("other", 1), (initial["batch"], 300)]:
-            self.assertEqual(self.reply(batch, now, **valid), [])
-            self.assertEqual(self.state(), initial)
-        self.watch(300)
-        state = self.state()
-        self.assertEqual(self.reply(initial["batch"], 301, **valid), [])
-        self.assertEqual(self.state(), state)
-        self.assertEqual(self.reply(state["batch"], 302), [])
-        self.assertEqual(self.state()["probe_fault"], dict(kind="结果不明", code="DELIVERY_UNKNOWN", count=2))
-        self.assertNotIn("alert", self.state())
-        for code in ("CREATE_FAILED", "PERMISSION_DENIED"):
-            self.path.write_text("{}")
-            self.client.call.return_value = dict(ok=False, code=code)
-            self.watch(600)
-            refused = self.state()
-            self.assertIn(code, refused["alert"])
-            self.assertEqual(self.reply(refused["batch"], 601, **valid), [])
-            self.assertEqual(self.state(), refused)
+        # t = 0: 叫醒 lead；t = 20m: 派修复员疏通（走完 level 0 -> 1）
+        exited, _, _, _ = run_main_tick(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        self.assertIsNone(exited)
+        exited, _, _, _ = run_main_tick(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+        self.assertIsNone(exited)
 
-    def test_transient_live_sequences_never_report(self):
-        self.job.update(queue_watch=True)
-        for n in range(4):
-            now = n * 300
-            self.client.call.return_value = {} if n == 0 else {"session_id": "probe"}
-            self.watch(now)
-            self.assertNotIn("alert", self.state())
-            if n == 2:
-                self.assertEqual(self.reply(self.state()["batch"], now+1), [])
-                self.assertEqual(self.state()["probe_fault"]["code"], "INVALID_DIGEST")
-            else:
-                self.assertEqual(self.reply(self.state()["batch"], now+1, **self.digest,
-                                            oldest=None, waiting_user=True), [])
-                self.assertNotIn("probe_fault", self.state())
-            self.assertNotIn("alert", self.state())
-        self.assertEqual(self.client.call.call_count, 4)
+        to_build_dir = self.directory / "to-build"
+        # 放一条模拟 to-build.mjs 的 30 分钟去重文件，验证补发流程绝不误删它。
+        dedup_file = to_build_dir / ("a" * 64 + ".json")
+        dedup_file.parent.mkdir(parents=True, exist_ok=True)
+        dedup_file.write_text(json.dumps({"at": 123456}), encoding="utf-8")
 
-    def test_recovery_removes_only_probe_alerts(self):
-        fault = "巡检故障：结果不明（TIMEOUT），请核实检查通道，勿重派"
-        for other in ("", "操作未确认，请核实回执后再处理"):
-            item = dict(alert=fault + ("；" + other if other else ""), alertKey="old")
-            self.tick.probe_success(self.directory, item, 1)
-            self.assertEqual(item.get("alert"), other or None)
-            self.assertNotIn("alertKey", item)
+        def fail_build(method, params):
+            raise RpcError("HOST_NOT_READY", "raw-secret-host-message")
 
-    def check_reply(self, n, answer):
-        self.assertEqual(self.watch(n * 300), 1)
-        self.assertEqual(self.reply(self.state()["batch"], n * 300 + 1, **answer), [])
-        return self.state()
+        # 第 1、2 轮往 BUILD 上报失败：只写带 exc.code 的 due-log，不落待送达，不按失败结束。
+        for idx, t in enumerate((40 * 60, 45 * 60), start=1):
+            exited, summary, err_out, calls = run_main_tick(t, fail_build)
+            self.assertIsNone(exited)
+            self.assertEqual(summary.get("build_alert_failed", []), [])
+            self.assertEqual(list(to_build_dir.glob("pending-*.json")), [])
+            self.assertEqual(err_out, "")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["target_session_id"], "build-1")
 
-    def test_quiet_archive_clears_stale_alert_but_not_deletion(self):
-        self.job.update(expected=False, queue_watch=True)
-        for answer in [dict(self.digest, archived=True), dict(self.digest, phase="archived"),
-                       *[dict(session_id="s", ok=False, code=code) for code in
-                         ("ARCHIVED", "SESSION_ARCHIVED", "TARGET_SESSION_ARCHIVED")]]:
-            with self.subTest(answer=answer):
-                self.path.write_text(json.dumps({"s": dict(job=self.job, misses=3,
-                    alert=self.tick.TARGET_MISSING_ALERT, alertKey="old")}))
-                for n in range(4):
-                    state = self.check_reply(n, answer)
-                    self.assertEqual(state["misses"], 0)
-                    for field in ("probe_fault", "alert", "alertKey", "missing_confirmed_at"):
-                        self.assertNotIn(field, state)
-        for code in ("DELETED", "NOT_FOUND"):
-            self.path.write_text("{}")
-            for n in range(3):
-                state = self.check_reply(n, dict(session_id="s", ok=False, code=code))
-                self.assertEqual(state["misses"], n + 1)
-                self.assertEqual("alert" in state, n == 2)
-            self.assertEqual(state["alert"], self.tick.TARGET_MISSING_ALERT)
+        # 第 3 轮往 BUILD 上报失败：落待送达记录，并在写完状态与 emit_complete 后按失败结束一次。
+        exited, summary, err_out, calls = run_main_tick(50 * 60, fail_build)
+        self.assertEqual(exited, 1)
+        self.assertEqual(len(summary.get("build_alert_failed", [])), 1)
+        self.assertEqual(summary["build_alert_failed"][0]["error"], "HOST_NOT_READY")
+        self.assertEqual(summary["build_alert_failed"][0]["consecutive_failures"], 3)
+        pending_files = list(to_build_dir.glob("pending-*.json"))
+        self.assertEqual(len(pending_files), 1)
+        pending = json.loads(pending_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(pending["error"], "HOST_NOT_READY")
+        self.assertEqual(pending["consecutive_failures"], 3)
+        self.assertEqual(pending["target_session"], "build-1")
+        self.assertEqual(pending["status"], "pending")
+        self.assertIn("[批准执行] 事故或卡住", pending["message"])
+        self.assertIn("HOST_NOT_READY", err_out)
+        self.assertNotIn("raw-secret-host-message", err_out)
+        self.assertNotIn("raw-secret-host-message", pending_files[0].read_text(encoding="utf-8"))
 
-    def test_quiet_archive_preserves_other_alerts_and_deleted_wins(self):
-        self.job.update(expected=False)
-        mixed = "处置失败；" + self.tick.TARGET_MISSING_ALERT
-        self.watch(0)
-        pending = dict(self.state(), alert=mixed, alertKey="old")
-        self.path.write_text(json.dumps({"s": pending}))
-        self.assertEqual(self.reply(pending["batch"], 1, **dict(self.digest, archived=True)), [])
-        state = self.state()
-        self.assertEqual(state["alert"], "处置失败")
-        self.assertNotIn("alertKey", state)
-        state = self.check_reply(1, dict(self.digest, archived=True, deleted=True))
-        self.assertEqual(state["probe_fault"]["code"], "DELETED")
+        # 第 4 轮 BUILD 仍不可达：只由补发分支尝试 1 次，不再按失败结束，待送达记录保留。
+        exited, summary, err_out, calls = run_main_tick(55 * 60, fail_build)
+        self.assertIsNone(exited)
+        self.assertEqual(summary.get("build_alert_failed", []), [])
+        self.assertEqual(err_out, "")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(list(to_build_dir.glob("pending-*.json"))), 1)
 
-    def test_archive_one_omission_does_not_rearm_build_alert(self):
-        for only in (False, True):
-            with self.subTest(queue_only=only):
-                self.path.write_text("{}")
-                self.job.update(expected=not only, queue_watch=only, queue_only=only, build="here::upper")
-                deliveries = []
-                def dispatch(method, payload):
-                    if payload.get("silent"):
-                        return {"session_id": "probe"}
-                    deliveries.append(payload)
-                    return {"ok": True, "target_session_id": "upper"}
-                self.client.call.side_effect = dispatch
-                archived = dict(session_id="s", ok=False, code="ARCHIVED")
-                idle = dict(self.digest, oldest=None)
-                for n in range(3):
-                    state = self.check_reply(n, archived)
-                    self.assertEqual("alert" in state, n == 2)
-                self.assertEqual(state["alert"], self.tick.TARGET_MISSING_ALERT)
-                self.assertEqual(self.check_reply(3, idle)["misses"], 3)
-                for n in range(4, 8):
-                    self.check_reply(n, dict(idle, archived=True))
-                self.assertEqual(len(deliveries), 1)
-                self.assertEqual(self.check_reply(8, idle)["misses"], 7)
-                self.assertEqual(self.check_reply(9, dict(idle, phase="running"))["misses"], 0)
+        # record 模式不补发也不删除待送达记录。
+        exited, _, _, calls = run_main_tick(56 * 60, lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"}, mode="record")
+        self.assertIsNone(exited)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(list(to_build_dir.glob("pending-*.json"))), 1)
 
+        # 第 5 轮 BUILD 恢复可达：先补发待送达记录并删除，不碰 to-build.mjs 的去重文件。
+        exited, summary, err_out, calls = run_main_tick(
+            60 * 60, lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"},
+        )
+        self.assertIsNone(exited)
+        self.assertEqual(summary["build_pending_flushed"], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["target_session_id"], "build-1")
+        self.assertIn("[批准执行] 事故或卡住", calls[0]["message"])
+        self.assertEqual(list(to_build_dir.glob("pending-*.json")), [])
+        self.assertTrue(dedup_file.exists())
 
-    def test_probe_classification_does_not_leak_errors_or_treat_denials_as_absence(self):
-        for n,code in enumerate(("permission","denied","forbidden",401,403,"HTTP_403","SESSION_ARCHIVED")):
-            now=n*300
-            self.watch(now)
-            batch=self.state()["batch"]
-            self.assertEqual(self.reply(batch,now+1,ok=False,session_id="s",code=code,reason="private-text"),[])
-            missing=code=="SESSION_ARCHIVED"
-            self.assertEqual(self.state()["probe_fault"]["kind"],"目标缺失" if missing else "权限拒绝")
-            self.assertEqual(self.state().get("misses",0),int(missing))
-        self.watch(2100)
-        self.assertEqual(self.reply(self.state()["batch"],2101,**dict(self.digest,archived=True)),[])
-        self.assertEqual(self.state()["misses"],2)
-        self.assertNotIn("private-text",(self.directory/"due-log.jsonl").read_text())
+        # 第 6 轮无待送达记录，不再重复补发。
+        exited, summary, _, calls = run_main_tick(
+            65 * 60, lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"},
+        )
+        self.assertIsNone(exited)
+        self.assertEqual(summary["build_pending_flushed"], 0)
+        self.assertEqual(calls, [])
 
-    def test_retired_probe_never_wakes_or_repeats_old_missing_alert(self):
-        self.jobs=[]
-        state=dict(job=self.job,at=0,batch="old",awaiting=True,misses=3,
-                   alert=self.tick.LEGACY_MISSING_ALERT,alertKey="stale")
-        self.path.write_text(json.dumps({"s":state}))
-        self.watch(120)
-        self.assertEqual(self.reply("old",125),[])
-        self.watch(480)
-        self.client.call.assert_not_called()
-        self.assertNotIn("alert",self.state())
-        self.assertNotIn("awaiting",self.state())
-        self.assertEqual(self.state()["misses"],3)
-        self.watch(86401)
-        self.assertEqual(json.loads(self.path.read_text()),{})
-        state.update(alert="续跑回执未知，请核实",alertKey="real")
-        self.path.write_text(json.dumps({"s":state}))
-        self.client.call.return_value={"ok":False}
-        self.watch(500)
-        self.client.call.assert_called_once()
-        self.assertEqual(self.state()["alertKey"],"real")
+        raw_log = (self.directory / "due-log.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("raw-secret-host-message", raw_log)
+        rows = [json.loads(line) for line in raw_log.splitlines()]
+        fail_rows = [r for r in rows if r.get("error") == "HOST_NOT_READY"]
+        self.assertEqual([r["consecutive_failures"] for r in fail_rows], [1, 2, 3, 4])
+        self.assertTrue(any(r.get("outcome") == "BUILD 待送达已补发" for r in rows))
 
-    def test_retired_failed_probe_stops_retrying_stale_delivery(self):
-        self.client.call.return_value = {"ok":False,"code":"AGENT_NOT_READY"}
-        self.watch(0)
-        stale = self.state()
-        self.assertIn("巡检未发出",stale["alert"])
-        self.jobs=[]
-        self.client.call.reset_mock()
-        self.watch(300)
-        self.watch(600)
-        self.client.call.assert_not_called()
-        self.assertNotIn("alert",self.state())
-        self.assertEqual(self.state().get("misses",0),0)
-        stale["alert"]="接手回执未知；"+stale["alert"]
-        self.path.write_text(json.dumps({"s":stale}))
-        self.watch(900)
-        self.client.call.assert_called_once()
-        message=self.client.call.call_args.args[1]["message"]
-        self.assertIn("接手回执未知",message)
-        self.assertNotIn("巡检未发出",message)
+    def test_remote_build_report_failure_and_rate_limit_boundary(self):
+        # 跨机 BUILD 上报经按需修复员连续 3 轮失败后落待送达并失败一次，限额等待不计失败，恢复后补发并删除。
+        from cindy_script import RpcError
 
-    def test_probe_failures_do_not_act_or_recover_on_dispatch_only(self):
-        self.job.update(queue_watch=True)
-        for step, (result, kind) in enumerate([
-            ({"ok":False,"code":"CREATE_FAILED"},"巡检未发出"),
-            ({"code":"DELIVERY_UNKNOWN"},"结果不明"),
-            ({"ok":False,"code":"PERMISSION_DENIED"},"权限拒绝"),
-        ]):
-            self.client.call.return_value = result
-            self.assertEqual(self.watch(step*300),0)
-            state=self.state()
-            self.assertNotIn("awaiting",state)
-            self.assertEqual(state["probe_fault"]["kind"],kind)
-            self.assertIn("巡检故障",state["alert"])
-            self.assertEqual(self.reply(state["batch"],step*300+1),[])
-            self.assertEqual(self.state().get("misses",0),0)
-        self.client.call.return_value = dict(session_id="probe")
-        self.watch(900)
-        self.assertIn("probe_fault",self.state())
-        self.assertEqual(self.reply(self.state()["batch"],901,**dict(self.digest,queue_paused=True,oldest=None)),[])
-        self.assertNotIn("probe_fault",self.state())
-        self.assertIn("巡检恢复",(self.directory/"due-log.jsonl").read_text())
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        run_data = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="away::build-remote",
+                children=[],
+                due=[action],
+            )],
+        )
 
-    def test_permission_missing_and_stale_results(self):
-        for n,code in enumerate(["ACCESS_DENIED","SESSION_NOT_FOUND","SESSION_NOT_FOUND","SESSION_NOT_FOUND"]):
-            self.watch(300*n)
-            state=self.state()
-            self.assertEqual(self.reply(state["batch"],300*n+1,ok=False,session_id="s",code=code),[])
-            self.assertEqual(self.state().get("misses",0),n)
-            self.assertEqual(self.reply(state["batch"],300*n+2),[])
-        self.assertIn("目标缺失",self.state()["alert"])
-
-    def test_timeout_and_late_digest(self):
-        self.watch(0)
-        for n in range(1,4):
-            old=self.state()["batch"]
-            self.watch(n*240)
-            fresh=self.state()
-            self.assertTrue(fresh["awaiting"])
-            self.assertEqual(fresh["probe_fault"]["kind"],"已派未回")
-            self.assertEqual(fresh["probe_fault"]["count"],n)
-            self.assertEqual(fresh.get("misses",0),0)
-            self.assertNotEqual(fresh["batch"],old)
-            self.assertEqual(self.reply(old,n*240+1),[])
-            self.assertEqual(self.state(),fresh)
-            self.assertEqual(self.client.call.call_count,n+1+(n==3))
-        self.assert_new(self.client.call.call_args_list[-2].args[1],self.title)
-        self.assertEqual(self.reply(fresh["batch"],n*240+300),[])
-        self.assertEqual(self.state(),fresh)
-
-    def test_queue_only_validates_receipt_before_clearing_legacy_misses(self):
-        self.job.update(queue_watch=True,queue_only=True)
-        legacy = self.tick.LEGACY_MISSING_ALERT
-        initial = dict(job=self.job, batch="previous", at=0, misses=59, alert=legacy, alertKey="old")
-        for invalid in ({}, {"oldest":None,"queue_error":True}, {"oldest":{}},
-                        {"oldest":None,"queued_count":1}, {"oldest":None,"queued_count":False},
-                        {"oldest":None,"ok":False}, {"oldest":None,"error":"timeout"}):
-            self.path.write_text(json.dumps({"s":initial}))
-            self.watch(300)
-            batch = self.state()["batch"]
-            self.assertEqual(self.reply(batch,301,**dict(self.digest,**invalid)),[])
-            self.assertEqual(self.state()["misses"],59)
-        for alert in (legacy,"另一条需要重试的告警"):
-            self.path.write_text(json.dumps({"s":dict(initial,alert=alert)}))
+        def tick_at(now, side_effect):
             self.client.call.reset_mock()
-            self.client.call.side_effect = lambda method,payload: ({"session_id":"probe"}
-                if payload.get("title")=="对账会话状态检查" else {"ok":False})
-            self.watch(300)
-            if alert == legacy:
-                self.client.call.assert_called_once()
-            batch=self.state()["batch"]
-            valid=dict(self.digest,oldest=None)
-            for supplied,at,sid in [("previous",301,"s"),(batch,301,"other"),(batch,601,"s")]:
-                self.reply(supplied,at,**dict(valid,session_id=sid))
-                self.assertEqual(self.state()["misses"],59)
-            self.assertEqual(self.reply(batch,302,**valid),[])
-            self.assertEqual(self.state()["misses"],0)
-            self.assertNotIn("awaiting",self.state())
-            if alert == legacy:
-                self.assertNotIn("alert",self.state())
-                self.assertNotIn("alertKey",self.state())
-            else:
-                self.assertEqual(self.state()["alert"],alert)
+            self.client.call.side_effect = side_effect
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                return self.tick.run_once(
+                    client=self.client, reconcile=lambda: run_data,
+                    mode="ring", now=now, directory=self.directory,
+                )
 
-    def test_queue_watch_clears_before_each_early_return(self):
-        for only in (True, False):
-            for age,expected in [(0,"empty"),(950,"resume"),(1900,"report")]:
-                with self.subTest(only=only,expected=expected):
-                    self.job.update(queue_watch=True,queue_only=only)
-                    initial=dict(job=self.job,at=0,misses=59,probe_fault={"kind":"结果不明","count":3})
-                    self.path.write_text(json.dumps({"s":initial}))
-                    self.watch(2000)
-                    answer=dict(self.digest,phase="running" if not age else "idle",
-                                queued_count=int(bool(age)),oldest={"id":"head","at":2001-age} if age else None)
-                    plans=self.reply(self.state()["batch"],2001,**answer)
-                    state=self.state()
-                    self.assertEqual(state["misses"],0)
-                    self.assertNotIn("probe_fault",state)
-                    self.assertEqual([p["action"] for p in plans],["resume"] if expected=="resume" else [])
-                    self.assertEqual("30 分钟" in state.get("alert",""),expected=="report")
+        tick_at(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        tick_at(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
 
-    def test_confirmed_missing_alert_survives_five_minute_tick_and_retries(self):
-        self.job["build"]="here::upper"
-        deliveries=[]
-        def dispatch(method,payload):
-            if payload.get("silent"):
-                return {"session_id":"probe"}
-            deliveries.append(payload)
-            return {"ok":len(deliveries)>1,"target_session_id":"upper"}
-        self.client.call.side_effect=dispatch
-        for now in (0,340,680,1020,1360,1700):
-            self.watch(now)
-            self.reply(self.state()["batch"],now+35,session_id="s",ok=False,code="NOT_FOUND")
-        self.assertEqual(len(deliveries),2)
-        self.assertEqual(deliveries[0]["idempotency_key"],deliveries[1]["idempotency_key"])
-        self.assertNotIn("alert",self.state())
+        # RATE_LIMITED 等待额度不计入连续失败。
+        s_rl = tick_at(40 * 60, lambda m, p: {"errorCode": "RATE_LIMITED", "retryAfterSeconds": 60})
+        self.assertEqual(s_rl.get("build_alert_failed", []), [])
+        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")) if (self.directory / "to-build").exists() else [], [])
 
-    def test_queue_recovery_holds_obsolete_missing_alerts_and_preserves_other_failures(self):
-        self.job.update(queue_watch=True,queue_only=True)
-        for obsolete in (self.tick.TARGET_MISSING_ALERT,self.tick.LEGACY_MISSING_ALERT):
-            initial=dict(job=self.job,at=0,misses=59,alert=obsolete,alertKey="obsolete")
-            self.path.write_text(json.dumps({"s":initial}))
+        def fail_remote(m, p):
+            raise RpcError("CREATE_FAILED", "secret-remote-error")
+
+        for t in (41 * 60, 46 * 60):
+            s = tick_at(t, fail_remote)
+            self.assertEqual(s.get("build_alert_failed", []), [])
+        s3 = tick_at(51 * 60, fail_remote)
+        self.assertEqual(len(s3.get("build_alert_failed", [])), 1)
+        self.assertEqual(s3["build_alert_failed"][0]["error"], "CREATE_FAILED")
+        self.assertEqual(len(list((self.directory / "to-build").glob("pending-*.json"))), 1)
+
+        s4 = tick_at(56 * 60, fail_remote)
+        self.assertEqual(s4.get("build_alert_failed", []), [])
+
+        s5 = tick_at(61 * 60, lambda m, p: {"session_id": "fixer-flush", "wake_kind": "created"})
+        self.assertEqual(s5["build_pending_flushed"], 1)
+        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+        self.assertNotIn("secret-remote-error", (self.directory / "due-log.jsonl").read_text(encoding="utf-8"))
+
+    def test_non_consecutive_build_failures_reset_after_clean_reconcile(self):
+        # P2-1：第 40、45 分钟失败 2 次，第 50 分钟总单成功对账且不再到期后计数清零；
+        # 新一轮到期后的第 1 次失败必须从 1 计起，不能立刻落盘或失败退出。
+        from cindy_script import RpcError
+
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+
+        def make_run(due_items):
+            return dict(
+                ok=True,
+                runs=[dict(
+                    root="org/app#1",
+                    lead_session="here::lead-1",
+                    acceptor_session="here::build-1",
+                    children=[],
+                    due=due_items,
+                )],
+            )
+
+        def tick_at(now, due_items, side_effect):
             self.client.call.reset_mock()
-            self.watch(600)
-            self.watch(610)
-            self.client.call.assert_called_once()
-            self.reply(self.state()["batch"],611,**dict(self.digest,oldest=None))
-            self.watch(620)
-            self.client.call.assert_called_once()
-            self.assertNotIn("alert",self.state())
-            self.assertNotIn("alertKey",self.state())
-            self.assertEqual(self.state()["misses"],0)
+            self.client.call.side_effect = side_effect
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                return self.tick.run_once(
+                    client=self.client, reconcile=lambda: make_run(due_items),
+                    mode="ring", now=now, directory=self.directory,
+                )
 
-    def test_queue_receipt_and_recovery(self):
-        self.job.update(queue_watch=True)
-        answer = dict(self.digest, queued_count=1, oldest={"id": "first", "at": 0})
-        for now, ack in [(900, {"status": "skipped", "reason": "queued"}), (1100, {"ok": True})]:
-            self.watch(now)
-            batch = self.state()["batch"]
-            plans = self.reply(batch, now+1, **answer)
-            self.assertEqual(plans[0]["queue_head"], "first")
-            self.reply(batch, now+2, ack="resume", **ack)
-        self.assertTrue(self.state()["queue"]["woken"])
-        self.watch(1400)
-        self.assertEqual(self.reply(self.state()["batch"], 1401, **answer), [])
-        self.watch(1800)
-        self.reply(self.state()["batch"], 1801, **answer)
-        self.assertIn("30 分钟", self.state()["alert"])
-        self.watch(2100)
-        plans = self.reply(self.state()["batch"], 2101, **dict(self.digest, phase="errored", oldest=None))
-        self.assertNotIn("queue", self.state())
-        self.assertEqual(plans[0]["action"], "resume")
+        def fail_build(m, p):
+            raise RpcError("HOST_NOT_READY", "host offline")
 
+        tick_at(0, [action], lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        tick_at(20 * 60, [action], lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+        self.assertEqual(tick_at(40 * 60, [action], fail_build)["build_alert_failed"], [])
+        self.assertEqual(tick_at(45 * 60, [action], fail_build)["build_alert_failed"], [])
+        # 第 50 分钟对账清空待办，未达阈值的旧失败计数随之清零。
+        tick_at(50 * 60, [], lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        # 第 55 分钟重新到期、第 95 分钟首次上报 BUILD 失败：应从 1 重新计数。
+        tick_at(55 * 60, [action], lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        tick_at(75 * 60, [action], lambda m, p: {"session_id": "fixer-2", "wake_kind": "created"})
+        s95 = tick_at(95 * 60, [action], fail_build)
+        self.assertEqual(s95["build_alert_failed"], [])
+        to_build_dir = self.directory / "to-build"
+        self.assertEqual(list(to_build_dir.glob("pending-*.json")) if to_build_dir.exists() else [], [])
 
-    def test_blocked_once_until_progress(self):
-        script = """
-          import { prWatch } from './reconcile.mjs';
-          const at = min => new Date(min * 60000).toISOString();
-          const ref = 'acme/app#1';
-          const events = [{type:'dispatch', session:'s', at:at(0)}, {type:'blocked', at:at(1)}];
-          const run = {children:[{ref, session:'s', stage:'in_dev', waiting_on:'owner'}]};
-          const facts = {children:[{ref, events}]};
-          const jobs = [30, 31, 32, 62, 92, 93, 94].map(min => {
-            if (min === 32) events.push({type:'blocked', at:at(min)});
-            if (min === 93) events.push({type:'ask_lead', resolves:'question', at:at(min)});
-            return prWatch({...run, at:at(min)}, facts)[0];
-          });
-          console.log(JSON.stringify(jobs));
-        """
-        jobs = json.loads(subprocess.check_output(
-            ["node", "--input-type=module", "-e", script], cwd=SKILLS / "approve-exec/scripts"))
-        self.assertEqual([j["expected"] for j in jobs], [False, True, True, True, True, True, True])
-        sent = []
-        for n, job in enumerate(jobs):
-            self.jobs = [job]
-            now = n * 300
-            self.assertEqual(self.watch(now), 1)
-            batch = self.state()["batch"]
-            actions = self.reply(batch, now + 1)
-            if actions:
-                self.assertEqual([a["action"] for a in actions], ["resume"])
-                self.reply(batch, now + 2, ack="resume", ok=True)
-                sent.append(n)
-        self.assertEqual(sent, [1, 5])
+    def test_pending_flush_deduplicates_same_round_after_doorbell_expiry_and_before_reconcile_error(self):
+        # P2-2：24 小时门铃过期后，同一轮 BUILD 恢复时补发与正常升级不重复发送两次。
+        # 且即使 reconcile() 抛错，BUILD 可达的第一轮也会先补发并删掉待送达记录。
+        from cindy_script import RpcError
 
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        run_data = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="here::build-1",
+                children=[],
+                due=[action],
+            )],
+        )
 
-    tick = load_tick("approve-exec", "reconcile-tick.py")
-    title = "转报会话异常"
+        def tick_at(now, side_effect, reconcile_fn=None):
+            calls = []
 
+            def wrapped(method, params):
+                calls.append((method, params))
+                return side_effect(method, params)
+
+            self.client.call.reset_mock()
+            self.client.call.side_effect = wrapped
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                summary = self.tick.run_once(
+                    client=self.client, reconcile=reconcile_fn or (lambda: run_data),
+                    mode="ring", now=now, directory=self.directory,
+                )
+            return summary, calls
+
+        def fail_build(m, p):
+            if p.get("target_session_id") == "build-1":
+                raise RpcError("HOST_NOT_READY", "offline")
+            if "target_session_id" not in p:
+                return {"session_id": "fixer-x", "wake_kind": "created"}
+            return {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"}
+
+        tick_at(0, fail_build)
+        tick_at(20 * 60, fail_build)
+        for t in (40 * 60, 45 * 60, 50 * 60):
+            tick_at(t, fail_build)
+        self.assertEqual(len(list((self.directory / "to-build").glob("pending-*.json"))), 1)
+
+        # 24 小时后门铃过期，BUILD 在第 1440 分钟当轮即恢复：
+        # 补发成功送达 1 次，原有唤醒（1440m）和修复员（1460m）节奏保持不变，第 1480 分钟不得再向 BUILD 重复上报。
+        s_1440, calls_1440 = tick_at(
+            1440 * 60,
+            lambda m, p: {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+        )
+        self.assertEqual(s_1440["build_pending_flushed"], 1)
+        self.assertEqual(len([p for _, p in calls_1440 if p.get("target_session_id") == "build-1"]), 1)
+        self.assertEqual(len([p for _, p in calls_1440 if p.get("target_session_id") == "lead-1"]), 1)
+        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+
+        s_1460, calls_1460 = tick_at(
+            1460 * 60,
+            lambda m, p: {"session_id": "fixer-1460", "wake_kind": "created"}
+            if "target_session_id" not in p
+            else {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+        )
+        self.assertEqual(s_1460["escalated_fixer"], 1)
+        self.assertEqual([p for _, p in calls_1460 if p.get("target_session_id") == "build-1"], [])
+
+        s_1480, calls_1480 = tick_at(
+            1480 * 60,
+            lambda m, p: {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+        )
+        self.assertEqual([p for _, p in calls_1480 if p.get("target_session_id") == "build-1"], [])
+        self.assertEqual(s_1480["escalated_upper"], 0)
+
+        # 再造一轮持续不可达直到第 24h+40m 才恢复，验证同轮补发与正常升级亦不重发两次。
+        sub_dir = self.directory / "same-round-1480"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        orig_dir = self.directory
+        self.directory = sub_dir
+        try:
+            tick_at(0, fail_build)
+            tick_at(20 * 60, fail_build)
+            for t in (40 * 60, 45 * 60, 50 * 60):
+                tick_at(t, fail_build)
+            tick_at(1440 * 60, fail_build)
+            tick_at(1460 * 60, fail_build)
+            s_recover, calls = tick_at(
+                1480 * 60,
+                lambda m, p: {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+            )
+            build_calls = [p for _, p in calls if p.get("target_session_id") == "build-1"]
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(s_recover["build_pending_flushed"], 1)
+            self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+        finally:
+            self.directory = orig_dir
+
+        # 再构造一条待送达记录，reconcile() 抛错时仍应先补发并删掉记录。
+        to_build_dir = self.directory / "to-build"
+        to_build_dir.mkdir(parents=True, exist_ok=True)
+        pending_file = to_build_dir / "pending-reconcile-err.json"
+        pending_file.write_text(json.dumps({
+            "alertKey": "ring|org/app#1|org/app#9|wake_lead|stuck",
+            "at": 1500 * 60,
+            "deliver_to": "here::build-1",
+            "target_device": "here",
+            "target_session": "build-1",
+            "message": "[批准执行] 事故或卡住",
+            "ref": "org/app#9",
+            "root": "org/app#1",
+            "error": "HOST_NOT_READY",
+            "consecutive_failures": 3,
+            "status": "pending",
+        }), encoding="utf-8")
+
+        def boom():
+            raise RuntimeError("reconcile failed")
+
+        with self.assertRaises(RuntimeError):
+            tick_at(1505 * 60, lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"}, reconcile_fn=boom)
+        self.assertFalse(pending_file.exists())
+
+    def test_corrupt_build_alert_state_and_corrupt_pending_file_recovery(self):
+        # P2-3 & P2-4：状态字段损坏（count=null）不崩溃；已落 pending 后状态文件损坏不重复触发失败退出；
+        # pending 文件损坏隔离后不静默丢弃仍到期的告警（恢复当轮立即送达，未恢复时重建 pending 且不重复失败退出）。
+        from cindy_script import RpcError
+
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        run_data = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="here::build-1",
+                children=[],
+                due=[action],
+            )],
+        )
+
+        def tick_at(now, side_effect):
+            calls = []
+
+            def wrapped(method, params):
+                calls.append((method, params))
+                return side_effect(method, params)
+
+            self.client.call.reset_mock()
+            self.client.call.side_effect = wrapped
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                summary = self.tick.run_once(
+                    client=self.client, reconcile=lambda: run_data,
+                    mode="ring", now=now, directory=self.directory,
+                )
+            return summary, calls
+
+        def fail_build(m, p):
+            raise RpcError("HOST_NOT_READY", "offline")
+
+        tick_at(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        tick_at(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+        tick_at(40 * 60, fail_build)
+        tick_at(45 * 60, fail_build)
+
+        # P2-3a：把 count 破坏为 null，下一轮不得抛 TypeError 崩溃。
+        state_path = self.directory / "build-alert-state.json"
+        raw_state = json.loads(state_path.read_text(encoding="utf-8"))
+        alert_key = next(iter(raw_state))
+        raw_state[alert_key]["count"] = None
+        state_path.write_text(json.dumps(raw_state), encoding="utf-8")
+        s_corrupt, _ = tick_at(50 * 60, fail_build)
+        self.assertEqual(s_corrupt["build_alert_failed"], [])
+
+        # 继续失败 2 轮触发第 3 轮落盘（1 -> 2 -> 3）。
+        s_2, _ = tick_at(55 * 60, fail_build)
+        self.assertEqual(s_2["build_alert_failed"], [])
+        s_3, _ = tick_at(60 * 60, fail_build)
+        self.assertEqual(len(s_3["build_alert_failed"]), 1)
+
+        # P2-3b：落盘后破坏 build-alert-state.json，后续连续 3 轮补发失败不得再触发失败退出。
+        state_path.write_text("{broken", encoding="utf-8")
+        for t in (65 * 60, 70 * 60, 75 * 60):
+            s_retry, _ = tick_at(t, fail_build)
+            self.assertEqual(s_retry["build_alert_failed"], [])
+
+        # P2-4a：把 pending 文件截断，若 BUILD 仍不可达，应隔离坏文件并静默重建 pending（不重复触发失败退出）。
+        pending_files = list((self.directory / "to-build").glob("pending-*.json"))
+        self.assertEqual(len(pending_files), 1)
+        pending_files[0].write_text("{truncated", encoding="utf-8")
+        s_rebuild, rebuild_calls = tick_at(80 * 60, fail_build)
+        self.assertEqual(s_rebuild["build_alert_failed"], [])
+        self.assertEqual(len([p for _, p in rebuild_calls if p.get("target_session_id") == "build-1"]), 1)
+        rebuilt_files = list((self.directory / "to-build").glob("pending-*.json"))
+        self.assertEqual(len(rebuilt_files), 1)
+
+        # P2-4b：再次截断 pending 文件，下一轮 BUILD 恢复，当轮应立即向 build-1 送达且不再静默停发。
+        rebuilt_files[0].write_text("{truncated-again", encoding="utf-8")
+        s_deliver, deliver_calls = tick_at(
+            85 * 60,
+            lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"},
+        )
+        self.assertEqual(len([p for _, p in deliver_calls if p.get("target_session_id") == "build-1"]), 1)
+        self.assertEqual(s_deliver["escalated_upper"], 1)
+        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+
+    def test_build_undeliverable_errors_accumulate_three_rounds_and_flush(self):
+        # e2e P2：本地 BUILD 返回 UNDELIVERABLE（AGENT_NOT_READY / NOT_FOUND）不得第 1 轮就停发吞告警，
+        # 须与可重试错误一样走完连续 3 轮：1/2 轮记 due-log、第 3 轮落 pending 并失败退出一次、恢复首轮补发删除。
+        from cindy_script import RpcError
+
+        for err_code in ("AGENT_NOT_READY", "NOT_FOUND"):
+            with self.subTest(error=err_code):
+                sub_dir = self.directory / err_code.lower()
+                sub_dir.mkdir(parents=True, exist_ok=True)
+                action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                              target="lead", reason="lead 没回应")
+                run_data = dict(
+                    ok=True,
+                    runs=[dict(
+                        root="org/app#1",
+                        lead_session="here::lead-1",
+                        acceptor_session="here::build-1",
+                        children=[],
+                        due=[action],
+                    )],
+                )
+
+                def tick_at(now, side_effect):
+                    self.client.call.reset_mock()
+                    self.client.call.side_effect = side_effect
+                    with unittest.mock.patch.dict("os.environ", {
+                        "APPROVE_EXEC_SELF_DEVICE": "here",
+                        "APPROVE_EXEC_FIXER_SESSION": "",
+                    }):
+                        return self.tick.run_once(
+                            client=self.client, reconcile=lambda: run_data,
+                            mode="ring", now=now, directory=sub_dir,
+                        )
+
+                def fail_undeliverable(m, p):
+                    raise RpcError(err_code, f"secret-{err_code}-body")
+
+                tick_at(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+                tick_at(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+                s1 = tick_at(40 * 60, fail_undeliverable)
+                s2 = tick_at(45 * 60, fail_undeliverable)
+                self.assertEqual(s1["build_alert_failed"], [])
+                self.assertEqual(s2["build_alert_failed"], [])
+                self.assertEqual(list((sub_dir / "to-build").glob("pending-*.json")) if (sub_dir / "to-build").exists() else [], [])
+
+                s3 = tick_at(50 * 60, fail_undeliverable)
+                self.assertEqual(len(s3["build_alert_failed"]), 1)
+                self.assertEqual(s3["build_alert_failed"][0]["error"], err_code)
+                self.assertEqual(len(list((sub_dir / "to-build").glob("pending-*.json"))), 1)
+
+                s4 = tick_at(55 * 60, fail_undeliverable)
+                self.assertEqual(s4["build_alert_failed"], [])
+
+                s5 = tick_at(60 * 60, lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"})
+                self.assertEqual(s5["build_pending_flushed"], 1)
+                self.assertEqual(list((sub_dir / "to-build").glob("pending-*.json")), [])
+                self.assertNotIn(f"secret-{err_code}-body", (sub_dir / "due-log.jsonl").read_text(encoding="utf-8"))
+
+        # 跨机默认按需新建转发路径遇永久类错误（INVALID_ARGS）同样走满 3 轮留痕并恢复补发，不第 1 轮吞告警。
+        remote_dir = self.directory / "remote-invalid-args"
+        remote_dir.mkdir(parents=True, exist_ok=True)
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        remote_run = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="away::build-remote",
+                children=[],
+                due=[action],
+            )],
+        )
+
+        def remote_tick(now, side_effect):
+            self.client.call.reset_mock()
+            self.client.call.side_effect = side_effect
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                return self.tick.run_once(
+                    client=self.client, reconcile=lambda: remote_run,
+                    mode="ring", now=now, directory=remote_dir,
+                )
+
+        def fail_invalid_args(m, p):
+            raise RpcError("INVALID_ARGS", "secret-invalid-args-body")
+
+        remote_tick(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        remote_tick(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+        self.assertEqual(remote_tick(40 * 60, fail_invalid_args)["build_alert_failed"], [])
+        self.assertEqual(remote_tick(45 * 60, fail_invalid_args)["build_alert_failed"], [])
+        rs3 = remote_tick(50 * 60, fail_invalid_args)
+        self.assertEqual(len(rs3["build_alert_failed"]), 1)
+        self.assertEqual(rs3["build_alert_failed"][0]["error"], "INVALID_ARGS")
+        self.assertEqual(len(list((remote_dir / "to-build").glob("pending-*.json"))), 1)
+        self.assertEqual(remote_tick(55 * 60, fail_invalid_args)["build_alert_failed"], [])
+        rs5 = remote_tick(60 * 60, lambda m, p: {"session_id": "fixer-flush", "wake_kind": "created"})
+        self.assertEqual(rs5["build_pending_flushed"], 1)
+        self.assertEqual(list((remote_dir / "to-build").glob("pending-*.json")), [])
+        self.assertNotIn("secret-invalid-args-body", (remote_dir / "due-log.jsonl").read_text(encoding="utf-8"))
 
 class VideoHealth(HealthMatrix, unittest.TestCase):
     tick = load_tick("video-studio", "vs-tick.py")
@@ -855,21 +1160,6 @@ class VideoHealth(HealthMatrix, unittest.TestCase):
             self.assertEqual(self.state(), fresh)
         self.assert_new(self.client.call.call_args_list[-2].args[1], self.title)
 
-
-class IndependentQueue(unittest.TestCase):
-    def test_oldest(self):
-        tick = load_tick("approve-exec", "reconcile-tick.py")
-        item = {}
-        reply = {"phase": "idle", "oldest": {"id": "first", "at": 100}}
-        for now, expected in [(999, None), (1000, "resume"), (1500, None),
-                              (1900, "report"), (2000, None)]:
-            self.assertEqual(tick.queue_action(item, reply, now), expected)
-            if expected == "resume":
-                item["queue"]["woken"] = True
-        tick.queue_action(item, {"oldest": None}, 2100)
-        self.assertNotIn("queue", item)
-        reply["oldest"] = {"id": "next", "at": 2200}
-        self.assertEqual(tick.queue_action(item, reply, 3100), "resume")
 
 
 if __name__ == "__main__":
