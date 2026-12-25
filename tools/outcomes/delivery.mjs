@@ -18,10 +18,11 @@ function verified(event) {
 
 function evidence(requests, receipts) {
   const events = new Map()
+  const knownPosts = new Set([...requests.values()].map(row => row.postId))
   const legacy = new Set()
   const owners = new Map()
   for (const event of receipts) {
-    if (event.requestId == null && id(event.postId)) {
+    if (Object.keys(event).length === 1 && id(event.postId) && knownPosts.has(event.postId)) {
       legacy.add(event.postId)
       continue
     }
