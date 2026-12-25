@@ -24,6 +24,7 @@ export function reviewInput(pilot, rows, usage, evidence) {
       cuts.push(local);
     }
   }
-  return { fps, usage, track: { sha256: track.sha256, lines }, shots, cuts,
+  // 原声仅提供预期台词和时码。每种用途都要独立解码其实际混音。
+  return { fps, usage, track: { sha256: evidence?.mix, lines }, shots, cuts,
     reviews: evidence?.reviews, previous: evidence?.previous };
 }

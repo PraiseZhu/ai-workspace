@@ -95,8 +95,15 @@ export function replayStudio(input) {
       requireEvidence(evidence?.digest === digest && av.ok === true && av.usage === usage,
         usage + ' 缺同版视听复核 ' + av.blocked.join('，'));
     }
-    review(plan.riskGroup.map(row => ({ ...row, source: sample.sha256, sha256: sample.sha256,
-      maker: pilotView.maker })), 'pilot', pilotView.review, sample.sha256);
+    const sources = pilotView.sources;
+    requireEvidence(Array.isArray(sources) && sources.length === plan.riskGroup.length, '缺试片入剪清单');
+    const sampleRows = plan.riskGroup.map((row, i) => {
+      const measured = sources[i];
+      requireEvidence(measured?.id === row.id && Array.isArray(measured.cutFrames), '试片镜号或切点清单错误');
+      const { source, sha256, maker, cutFrames } = measured;
+      return { ...row, source, sha256, maker, cutFrames };
+    });
+    review(sampleRows, 'pilot', pilotView.review, sample.sha256);
     const approvedAt = checkCard(context, 'pilot', pilotView, sample, preview.at, used);
     if (input.costs) result.comparison = comparePreparation(plan, input.costs, fps);
 

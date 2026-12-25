@@ -47,7 +47,8 @@ function view(segment, usage, at) {
 }
 
 function evidence(pilot, rows, usage, digest) {
-  const { checks } = checkContinuity(reviewInput(pilot, rows, usage, { digest }));
+  const mix = fingerprint(usage + '-decoded-mix');
+  const { checks } = checkContinuity(reviewInput(pilot, rows, usage, { digest, mix }));
   const reviews = checks.map(({ key, start, end, kind }) => {
     const observation = { key, start, end, reviewer: 'viewer', decodeId: 'second', audio: true,
       pixels: true, continuous: true };
@@ -56,7 +57,7 @@ function evidence(pilot, rows, usage, digest) {
       mouth: '甲', synced: true, echo: [] };
     return { ...observation, before: '握杯', after: '握杯' };
   });
-  return { digest, reviews };
+  return { digest, mix, reviews };
 }
 
 function fixture() {
@@ -77,8 +78,10 @@ function fixture() {
   const media = pilotView.sha256;
   pilot.preview = { media, digest, audio, playable: true, at: 100 };
   pilot.approval = { media, digest, record: pilotView.reply.message_id, approved: true };
-  pilotView.review = evidence(pilot, riskGroup.map(row => ({ ...row, source: media,
-    sha256: media, maker: 'artist' })), 'pilot', media);
+  pilotView.sources = riskGroup.map(({ id }) => ({ id, source: fingerprint('raw-' + id),
+    sha256: fingerprint('pilot-' + id), maker: 'artist', cutFrames: [] }));
+  pilotView.review = evidence(pilot, riskGroup.map((row, i) => ({ ...row, ...pilotView.sources[i] })),
+    'pilot', media);
   const authorization = { ...receiver, dispatcher: 'mock-lead', phase: 'review', version, owner, digest, private: true, verified: true,
     entry: 'official', service: 'mivo', at: 1, expiresAt: 900000 };
   const clips = {};
@@ -176,6 +179,10 @@ test('pilot-regression 拒绝缺证、暂停、旧卡和错误归档，保留原
     [/同一版本/, x => x.segments[2].merge.qc.sha256 = 'old'],
     [/MISSING/, x => x.clips.s1.order.receipts = []],
     [/MISMATCH/, x => x.pilotView.order.receipts[0].entry = 'other'],
+    [/复核/, x => delete x.pilotView.review.mix],
+    [/复核/, x => x.continuity.mix = audio],
+    [/复核/, x => x.final.review.mix = x.continuity.mix],
+    [/复核/, x => x.pilotView.sources[1].sha256 = fingerprint('other')],
     [/复核/, x => x.continuity.reviews = []],
     [/复核/, x => x.clips.s1.cutFrames = [320]],
     [/复核/, x => x.pilotView.review.reviews[2].contact = '松手'],
