@@ -127,3 +127,26 @@ test('SC3 changing expectation without bumping versions cannot close the old inc
   input.decisions.push({ ...rule, kind: 'userCorrection', expected: 'square', seq: 6 })
   assert.equal(eventsV1(input).incidents[0].recovered, false)
 })
+
+test('SC2 unverified final proof cannot clear a prior provisional success', () => {
+  const input = sample({ ...success, evidence: 'receipt' }, { ...success, seq: 8 })
+  input.decisions.push({ ...rule, kind: 'userCorrection', goalVersion: 2, seq: 6 })
+  const r = eventsV1(input)
+  assert.deepEqual(r.requests[0].gaps, ['unknown', 'missingFinal'])
+  assert.equal(r.failureCount, null)
+})
+
+test('SC3 exploration is not provisional success', () => {
+  const input = sample({ ...success, goal: 'creative', evidence: 'receipt' })
+  input.decisions[0].kind = 'exploration'
+  assert.deepEqual(eventsV1(input).requests[0].gaps, [])
+})
+
+test('SC2 and SC3 isolate both pending proofs and failures after a change of mind', () => {
+  const changed = { ...success, expected: 'square', actual: 'square', seq: 8 }
+  const input = sample({ ...success, evidence: 'receipt' }, changed)
+  input.decisions.push({ ...rule, kind: 'userCorrection', expected: 'square', seq: 6 })
+  assert.deepEqual(eventsV1(input).requests[0].gaps, ['missingFinal'])
+  input.sources[0].events = [report, { ...changed, actual: 'failed' }]
+  assert.equal(eventsV1(input).incidents.length, 2)
+})

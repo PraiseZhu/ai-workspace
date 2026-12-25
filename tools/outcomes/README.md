@@ -30,6 +30,6 @@ const result = eventsV1({
 - goal 为 delivery、execution 或 creative，分别交给 delivery、executor 或 creator。faultId 是跨来源一致的故障类别。归并键包含请求、目标、类别、目标版本、约束版本和期望值，事故编号再加首次偏差序号。
 - expected 为 delivered、preserved、square 或 unknown。actual 另可取 missing、failed。risk 为 low、medium 或 high。proofs 保存来源和 evidence。receipt、trace 仅供核对，final 才能确认恢复。repeat、abandon、silence 只触发调查。
 - decisions 由调用者从已核实的独立决定记录构造，来源上报不能携带决定。每项只作用于对应请求，从 seq 起生效。requirement 表示约束，preference 表示偏好，exploration 表示探索。已有偏好或明确纠正后仅 userCorrection 能替代。调用方须核实确为用户明确纠正，离线模块无法认证身份。创作选择不可升级为全局规则。
-- classification 取 deviation、matched、changedMind（当时相符，之后明确改意）、exploration 或 unknown。requests 保留有效决定时间线。gaps 记录 missing、unlisted、duplicate、missingFinal 和 unknown。status 仅反映采集是否完整，除重复外有证据缺口也不报故障总数。incidents 包含已恢复记录。
+- classification 取 deviation、matched、changedMind（当时相符，之后明确改意）、exploration 或 unknown。仅 matched 和 changedMind 参与最终证据核对，未知或探索事件既不新增也不消除待核的成功。requests 保留有效决定时间线。gaps 记录 missing、unlisted、duplicate、missingFinal 和 unknown。status 仅反映采集是否完整，除重复外有证据缺口也不报故障总数。incidents 包含已恢复记录。
 
 在仓库根目录运行 `node --test tests/evals/outcomes/evidence.test.mjs`。测试只使用内存夹具，不需要网络或用户配置。
