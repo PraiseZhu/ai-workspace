@@ -16,6 +16,7 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
   「界面证据」段只生成、不检查。
 """
 from datetime import datetime
+import hashlib
 import json
 import os
 import re
@@ -78,8 +79,8 @@ PLACEHOLDERS = [
 # 合并伙伴按它排队自动合本人 PR。写法与 praise-merge src/merge-order.mjs 一致：「无」/「无依赖」，或写出 #号 / owner/repo#号。
 ORDER_REPOS = {"xindong/mivo-canvas-plugin", "xindong/cindy-mivo-plugin"}
 ORDER_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?合并顺序\s*[：:]\s*(.*?)\s*$")
-ORDER_REF_RE = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
-ORDER_NONE_RE = re.compile(r"^(无|无依赖|none)(?:[\s，,。.（(].*)?$", re.I)
+ORDER_REF = r"(?:[\w.-]+/[\w.-]+)?#[1-9]\d*"
+ORDER_NONE_RE = re.compile(r"无|无依赖|none", re.I)
 ORDER_HINT = "合并顺序：<无 / 等 #PR号 合入后>"
 
 
@@ -87,7 +88,7 @@ def needs_order(repo):
     return repo.lower() in ORDER_REPOS
 
 
-def select_order_problem(body):
+def select_order_problem(body, expected=None, current=None):
     """正文「合并顺序：」一行的问题；没问题返回 None。"""
     lines = [m for m in (ORDER_LINE_RE.match(line) for line in strip_comments(body).splitlines()) if m]
     if not lines:
@@ -97,8 +98,24 @@ def select_order_problem(body):
     value = lines[0].group(1)
     if "<" in value:
         return f"「合并顺序：{value}」还是占位，填成「无」或「等 #PR号 合入后」"
-    if not ORDER_REF_RE.search(value) and not ORDER_NONE_RE.match(value):
-        return f"「合并顺序：{value}」看不懂：没有依赖写「无」，有依赖写 #PR号 或 owner/repo#PR号"
+    stamp = re.search(r"（自检 ([0-9a-f]{40})）$", value)
+    if stamp:
+        if current and stamp[1] != current.get("headRefOid"):
+            return "自检版本已过期"
+        value = value[:stamp.start()].strip()
+    if ORDER_NONE_RE.fullmatch(value):
+        if expected:
+            return "合并顺序须与上游实际 PR 一致，不能填无依赖"
+        return None
+    if re.match(r"无|none", value, re.I) or expected == []:
+        return "无依赖不能同时写等待"
+    if value == "待绑定":
+        if not expected or expected[0] != "合并顺序：待绑定":
+            return "缺少有效的待绑定记录"
+    elif not re.fullmatch(rf"(?:等\s*)?{ORDER_REF}(?:、{ORDER_REF})*(?:\s*合入后)?", value):
+        return "合并顺序格式错误"
+    if expected and "合并顺序：" + value != expected[0]:
+        return "合并顺序须与上游实际 PR 一致"
     return None
 
 
@@ -202,23 +219,25 @@ def check_order(body, issue, ref, offline, stage, current):
     orders = [m.group(1) for m in map(ORDER_LINE_RE.match, lines) if m]
     if actual != expected[1:]:
         fail("上游版本不符，请刷新并重新验证")
-    if not orders and not expected and not needs_order(repo):
-        return
-    if len(orders) != 1 or "<" in orders[0]:
-        fail(select_order_problem(body) or "合并顺序无效")
-    value = orders[0]
-    stamp = re.search(r"（自检 ([0-9a-f]{40})）$", value)
-    if stamp:
-        if current and stamp[1] != current.get("headRefOid"):
-            fail("自检版本已过期")
-        value = value[:stamp.start()].strip()
-    if expected:
-        if "合并顺序：" + value != expected[0]:
-            fail("合并顺序须与上游实际 PR 一致")
-        if stage == "open" and current and not current.get("isDraft") and any(" 合入 " not in s for s in actual):
-            fail("前置未就绪时只能开 Draft")
-    elif value.lower() not in ("无", "无依赖", "none"):
-        fail("无依赖不能同时写等待")
+    if orders or expected or needs_order(repo):
+        problem = select_order_problem(body, expected, current)
+        if problem:
+            fail(problem)
+    if stage == "open" and current and not current.get("isDraft") and any(" 合入 " not in s for s in actual):
+        fail("前置未就绪时只能开 Draft")
+    if stage == "ready" and current and (expected or "## 分工与交接" in issue):
+        stamps = [s for s in lines if s.startswith("验收版本：")]
+        if stamps != [acceptance_version(issue, current)]:
+            fail("验收版本缺失或已变，请用 --refresh 和 --pr 更新后复测")
+
+
+def acceptance_version(issue, current):
+    sha = current.get("headRefOid") or ""
+    if not re.fullmatch("[0-9a-f]{40}", sha):
+        fail("读不到当前 PR 提交")
+    criteria = json.dumps(select_issue_scs(issue), ensure_ascii=False)
+    version = hashlib.sha256(criteria.encode()).hexdigest()[:16]
+    return f"验收版本：{current['baseRefName']} {sha} 验收标准 {version}"
 
 
 def fail(msg):
@@ -350,7 +369,7 @@ def select_evidence(lines):
     return out
 
 
-def refresh(ref, body_path, evidence_path, issue_file=None):
+def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
     with open(body_path, encoding="utf-8") as f:
         lines = f.read().splitlines()
     start = next((i for i, line in enumerate(lines) if TABLE_HEAD_RE.match(line)), None)
@@ -372,6 +391,20 @@ def refresh(ref, body_path, evidence_path, issue_file=None):
     after = lines[end:]
     versions = [line.strip() for line in lines if line.strip().startswith("上游版本：")]
     changed = versions != block[1:]
+    if pr_ref:
+        repo, number = parse_ref(pr_ref, "当前 PR")
+        if issue_file or repo.lower() != ref.split("#")[0].lower():
+            fail("--pr 须在线核对同仓 PR")
+        current = gh_view("pr", pr_ref, "number,body,baseRefName,headRefOid,state")
+        if (current.get("state") != "OPEN" or current.get("number") != int(number)
+                or task_refs(current["body"]) != [ref.lower()]
+                or current.get("baseRefName") != order_inputs(issue, ref)["base"]):
+            fail("当前 PR 状态、编号、归属或目标分支不符")
+        stamp = acceptance_version(issue, current)
+        changed |= [line for line in lines if line.startswith("验收版本：")] != [stamp]
+        before = [line for line in before if not line.startswith("验收版本：")]
+        after = [line for line in after if not line.startswith("验收版本：")]
+        before.insert(2 if len(before) > 1 and before[1].startswith("Closes ") else 1, stamp)
     if block or versions:
         def manual(line):
             return not ORDER_LINE_RE.match(line) and not line.strip().startswith("上游版本：")
@@ -390,7 +423,8 @@ def refresh(ref, body_path, evidence_path, issue_file=None):
     for n, text in scs:
         prior = old.get(n)
         if prior and (changed or to_cell(text) not in previous):
-            prior = ("待验证", "原记录（须复测）：" + prior[1])
+            old_text = prior[1].removeprefix("原记录（须复测）：")
+            prior = ("待验证", "—" if old_text in EMPTY_EVIDENCE else "原记录（须复测）：" + old_text)
         status, evidence = given.get(n) or prior or ("待验证", "—")
         if n not in given and n not in old:
             print(f"⚠️  SC{n} 是新出现的，先填了「待验证」", file=sys.stderr)
@@ -482,6 +516,7 @@ def make(args):
     if not args:
         fail("用法：make-pr-body.sh <owner/repo#号> [--no-closes] [--repo-template <文件>] [--issue-file <issue 正文文件>]")
     ref, closes, repo_tpl, body_path, evidence_path = args[0], True, None, None, None
+    pr_ref = None
     rest = args[1:]
     while rest:
         a = rest.pop(0)
@@ -489,16 +524,20 @@ def make(args):
             closes = False
         elif a == "--repo-template" and rest:
             repo_tpl = rest.pop(0)
+        elif a == "--pr" and rest:
+            pr_ref = rest.pop(0)
         elif a == "--refresh" and rest:
             body_path = rest.pop(0)
         elif a == "--evidence" and rest:
             evidence_path = rest.pop(0)
         else:
             fail(f"不认识的参数：{a}")
+    if pr_ref and not body_path:
+        fail("--pr 只能和 --refresh 一起用")
     if evidence_path and not body_path:
         fail("--evidence 只能和 --refresh 一起用")
     if body_path:
-        return refresh(ref, body_path, evidence_path, issue_file)
+        return refresh(ref, body_path, evidence_path, issue_file, pr_ref)
     issue_body = issue_body_of(ref, issue_file)
     scs = select_issue_scs(issue_body)
     if not scs:
@@ -517,6 +556,8 @@ def make(args):
         if value:
             head.extend(["", "### " + name, "", value.strip()])
 
+    if block or "分工与交接" in secs:
+        head.extend(["", "### 预跑记录", "", "无。最终复测结果填入验收对照。"])
     if repo_tpl:
         with open(repo_tpl, encoding="utf-8") as f:
             tpl = f.read()
@@ -662,7 +703,7 @@ def check(args):
     created_at = pr_info = None
     if REF_RE.match(src):
         inputs = order_inputs(issue, issue_ref)
-        extended = inputs["upstream"] or "## 分工与交接" in issue or needs_order(issue_ref.split("#")[0])
+        extended = not inputs.get("video") and (inputs["upstream"] or "## 分工与交接" in issue or needs_order(issue_ref.split("#")[0]))
         fields = "body,createdAt" if stage == "ready" else "body"
         pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
         if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or (extended and pr_info.get("baseRefName") != inputs["base"]):
