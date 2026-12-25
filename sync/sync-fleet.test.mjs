@@ -3183,6 +3183,7 @@ test('#662 SC6: modelGroupsAlerts and sync reports list drifted and blocked rout
   assert.match(briefing, /alerts_detail=.*m4-pro.*praise-build/);
 
   // P2 #5 (remote): failed baseline backfill on smart-route-only device preserves drift in results and alerts
+  withTestModelGroupsLocalValues(t, stateDir);
   const spec = loadRoutesSpec(REPO_ROOT);
   const handtest = selectRoutesForDevice(spec, 'sg-cindy')[0];
   const fakeDir = '/fake/Cindy';
