@@ -35,7 +35,7 @@ test('SC1 simultaneous reports, reversed replay and independent requests sharing
 test('SC1 only confirmed recovery splits a recurrence', () => {
   const result = eventsV1(sample({ ...report, seq: 8 }, success, report))
   assert.deepEqual(result.incidents.map(i => [i.incidentId, i.recovered, i.recurrence]), [
-    ['1-delivery-2-1-1-4', true, false], ['1-delivery-2-1-1-8', false, true]
+    ['1-delivery-2-1-1-delivered-4', true, false], ['1-delivery-2-1-1-delivered-8', false, true]
   ])
   assert.equal(result.failureCount, 2)
   assert.equal(eventsV1(sample(report, { ...success, evidence: 'receipt' },
@@ -112,4 +112,41 @@ test('SC3 a new target cannot confirm recovery of the previous target', () => {
   const input = sample(report, { ...success, seq: 8, expected: 'square', actual: 'square', goalVersion: 2 })
   input.decisions.push({ ...rule, kind: 'userCorrection', goalVersion: 2, expected: 'square', seq: 6 })
   assert.equal(eventsV1(input).incidents[0].recovered, false)
+})
+
+test('SC2 supplemental proof is distinct from retransmission', () => {
+  const input = sample(report)
+  input.sources.push({ ...health, source: 'observer', events: [{ ...report, evidence: 'trace' }] })
+  assert.deepEqual(eventsV1(input).requests[0].gaps, [])
+  input.sources[1].events.push({ ...report, evidence: 'trace' })
+  assert.deepEqual(eventsV1(input).requests[0].gaps, ['duplicate'])
+})
+
+test('SC3 changing expectation without bumping versions cannot close the old incident', () => {
+  const input = sample(report, { ...success, seq: 8, expected: 'square', actual: 'square' })
+  input.decisions.push({ ...rule, kind: 'userCorrection', expected: 'square', seq: 6 })
+  assert.equal(eventsV1(input).incidents[0].recovered, false)
+})
+
+test('SC2 unverified final proof cannot clear a prior provisional success', () => {
+  const input = sample({ ...success, evidence: 'receipt' }, { ...success, seq: 8 })
+  input.decisions.push({ ...rule, kind: 'userCorrection', goalVersion: 2, seq: 6 })
+  const r = eventsV1(input)
+  assert.deepEqual(r.requests[0].gaps, ['unknown', 'missingFinal'])
+  assert.equal(r.failureCount, null)
+})
+
+test('SC3 exploration is not provisional success', () => {
+  const input = sample({ ...success, goal: 'creative', evidence: 'receipt' })
+  input.decisions[0].kind = 'exploration'
+  assert.deepEqual(eventsV1(input).requests[0].gaps, [])
+})
+
+test('SC2 and SC3 isolate both pending proofs and failures after a change of mind', () => {
+  const changed = { ...success, expected: 'square', actual: 'square', seq: 8 }
+  const input = sample({ ...success, evidence: 'receipt' }, changed)
+  input.decisions.push({ ...rule, kind: 'userCorrection', expected: 'square', seq: 6 })
+  assert.deepEqual(eventsV1(input).requests[0].gaps, ['missingFinal'])
+  input.sources[0].events = [report, { ...changed, actual: 'failed' }]
+  assert.equal(eventsV1(input).incidents.length, 2)
 })
