@@ -2378,12 +2378,16 @@ export function reviewContinuity(check, observation, makers) {
       makers.some(m => normalizeModel(m) === normalizeModel(r.reviewer))) {
     return insufficient('缺少独立复核人或解码记录');
   }
+  if (r.pass === false || r.status === 'fail') return fail('复核发现缺陷');
+  if (r.status === 'waiting') return { status: 'waiting', reason: '复核等待依赖' };
+  if (r.status === 'pending') return { status: 'pending', reason: '待连续视听复核' };
   if (r.audio !== true || r.pixels !== true || r.continuous !== true) {
     return insufficient('缺声音、像素或连续播放能力');
   }
-  if (r.pass === false || r.status === 'fail') return fail('复核发现缺陷');
+  if (r.status === 'indeterminate' || r.uncertain === true) {
+    return { status: 'indeterminate', reason: '复核人无法判断' };
+  }
   if (r.status !== undefined && r.status !== 'pass') return insufficient('复核记录未通过');
-  if (r.uncertain === true) return { status: 'indeterminate', reason: '复核人无法判断' };
   if (check.kind === 'shot') {
     if (r.audioTracks === 0 || r.silent === true) return fail('混音无音轨或无声');
     if (!Number.isSafeInteger(r.audioTracks) || r.audioTracks < 1 || r.silent !== false) {

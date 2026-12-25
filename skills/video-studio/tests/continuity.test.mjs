@@ -129,7 +129,11 @@ test('continuity-evidence 证据状态独立，冲突、非独立、静帧及旧
     assert.equal(result.usage, null);
     assert.equal(result.ok, false);
   }
-  for (const [patch, status] of [[{ uncertain: true }, 'indeterminate'], [{ reviewer: 'ARTIST' }, 'insufficient'],
+  for (const [patch, status] of [
+    [{ uncertain: true }, 'indeterminate'], [{ status: 'indeterminate' }, 'indeterminate'],
+    [{ status: 'indeterminate', uncertain: true }, 'indeterminate'],
+    [{ status: 'waiting' }, 'waiting'], [{ status: 'pending' }, 'pending'],
+    [{ status: 'not_applicable' }, 'insufficient'], [{ reviewer: 'ARTIST' }, 'insufficient'],
     [{ decodeId: '' }, 'insufficient'], [{ usage: 'pilot' }, 'insufficient'], [{ silent: true }, 'fail']]) {
     assert.equal(run({ reviews: [{ ...reviews[0], ...patch }, ...reviews.slice(1)] }).checks[0].status, status);
   }
