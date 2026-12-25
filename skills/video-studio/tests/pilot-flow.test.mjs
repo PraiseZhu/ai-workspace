@@ -157,3 +157,15 @@ test('pilot-clock 缺音轨或播放能力仍要报告两小时阻断，不能�
     assert.ok(result.blocked.includes('两小时未交带声试片'));
   }
 });
+
+test('pilot-clock 无暂停且已批准，恰好两小时可交，迟一毫秒仍阻断', () => {
+  const x = approved();
+  x.clock.now = at(121);
+  x.preview.at = at(120);
+  assert.equal(planPilot(x).ready, true);
+  x.preview.at++;
+  const result = planPilot(x);
+  assert.equal(result.progress.reports[1].status, 'late');
+  assert.equal(result.ready, false);
+  assert.ok(result.blocked.includes('两小时未交带声试片'));
+});

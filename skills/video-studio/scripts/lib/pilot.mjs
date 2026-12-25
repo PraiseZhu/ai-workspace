@@ -137,6 +137,6 @@ export function planPilot(input) {
     }
   }
   if (progress?.paused) blocked.push('任务暂停');
-  if (progress?.reports.some(r => r.status === 'blocked')) blocked.push('两小时未交带声试片');
+  if (progress?.reports.some(r => r.stage === 'pilot' && ['blocked', 'late'].includes(r.status))) blocked.push('两小时未交带声试片');
   return { timeline, riskGroup, digest, progress, ready: blocked.length === 0, blocked };
 }
