@@ -9,7 +9,7 @@ const handtest = read('skills/orca-fanout/references/handtest-mac.md')
 test('真机准备、交接、代测与手测都要求执行第五节', () => {
   const operations = read('skills/approve-exec/references/operations.md')
   for (const section of [
-    operations.split('### 提前准备真机测试')[1].split('\n#')[0],
+    operations.split('### 提前准备真机测试')[1].trimStart().split('\n\n')[0],
     operations.split('**非界面档真机')[1].split('\n')[0],
     read('skills/approve-exec/references/owner-protocol.md').split('**真机项验证与代测**')[1].split('\n')[0],
     read('skills/orca-fanout/SKILL.md').split('实机手测类（tester）')[1].split('\n')[0],
