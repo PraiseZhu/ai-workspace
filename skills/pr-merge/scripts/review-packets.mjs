@@ -93,7 +93,12 @@ const reportRule = (role, head) =>
 const SKILL_RULE = '开工先读 ~/AI-Agent/Claude/capabilities/source/skills/claude-active/review-pr/SKILL.md，按它的审查流程和分级审当前 head；只审查、只把结论回给 lead：不发评论、不 Approve、不合并、不代修、不 resolve 讨论（这个 skill 默认审过就合并，这里必须关掉）。'
 const DONT_RULE = '不在主检出跑 git clean / reset --hard / stash / checkout -- .，不切主检出分支；不删未入库文件；只写自己建的工作树和仓内 _tmp/；kill 只针对自己启动的进程；不改代码、不推送、不在 GitHub 发评论或 review、不改 PR 状态。最后确认自己建的工作树已移除、主检出干净。'
 // PraiseZhu/ai-workspace#368：代测退出 Cindy 会打断这台电脑上所有会话，Escape 会触发 Cindy「停止当前任务」。
-export const CINDY_RULE = '操控 Cindy 时不退出、不重启 Cindy（含 Cmd+Q、关主窗口、用 kill 或 AppleScript 退出 Cindy），不在 Cindy 窗口按 Escape；被测程序在 Cindy 里时，超时只关插件页面或结束插件自己起的进程；要重启 Cindy 才能测的项停手报派单方，由派单方取得用户当次授权（写明次数上限）后再做。'
+export const CINDY_RULE = '操控 Cindy 时不退出、不重启 Cindy（含 Cmd+Q、关主窗口、用 kill 或 AppleScript 退出 Cindy），不在 Cindy 窗口按 Escape；被测程序在 Cindy 里时，超时只关插件页面或结束插件自己起的进程；要重启 Cindy 才能测的项停手报派单方，由派单方取得用户当次授权（写明次数上限）后再做。' +
+  '仅当验收需要且已获准操控桌面时，按 global-rules/testing-standard.md 第五节执行。无界面测试不操作桌面。' +
+  '先用 list_machines 确认 idleSeconds >= 1800 且不是用户所在电脑，同屏单发，限时 15 分钟。禁止代点系统授权、绕过拒绝或发起计费生成。' +
+  '目标会话查询 cindy_computer.list_tools，核对 status、check_permissions(prompt=false)，用 list_windows 和 get_window_state 锁定应用进程 pid 与窗口 window_id。' +
+  '仅同窗低风险固定步骤可选 run_steps（1–8 步，带 observe），不支持时安全单步，跨窗、分支或中途验收须拆分。' +
+  'ok、unknown、unverified_steps 均不能证明生效。先回读目标窗口，逐项核对预期结果，复用有效动作读回，截图或窗口变化使引用失效时取新树。必验项无法证实不得报成功或盲重试。'
 
 // Skills live in PraiseZhu/ai-workspace since PraiseZhu/ai-workspace#242: every workbench PR runs its own graybox.
 const WORKBENCH_KINDS = {
