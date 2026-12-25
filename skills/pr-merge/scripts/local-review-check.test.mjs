@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { reviewBinding } from './review-packets.mjs'
+import { main as makePackets, reviewBinding } from './review-packets.mjs'
 import { createGhGet, main } from './local-review-check.mjs'
 
 const HEAD = 'a'.repeat(40)
@@ -169,7 +169,9 @@ const env = {
 const PASS = { review: { model: 'reviewer-model', conclusion: 'success' }, findings: { P0: 0, P1: 0, P2: 0 } }
 const E2E = { conclusion: 'success', commands: [{ command: 'node --test', exitCode: 0 }] }
 
-function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [], files = [{ filename: 'src/app.mjs', additions: 5, deletions: 1, changes: 6 }], changedFiles = undefined, filesHandler = null } = {}) {
+function fakeGithub({ repo = REPO, head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [], files = [{ filename: 'src/app.mjs', additions: 5, deletions: 1, changes: 6 }], changedFiles = undefined, filesHandler = null } = {}) {
+  const repoPath = '/repos/' + repo
+  const pullPath = repoPath + '/pulls/42'
   let headReads = 0
   const writes = []
   return {
@@ -182,7 +184,7 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
       const auth = options.headers.Authorization
       const { method } = options
       const body = options.body === undefined ? undefined : JSON.parse(options.body)
-      if (pathname === `${REPO_PATH}/installation` || pathname === '/app/installations/20/access_tokens') {
+      if (pathname === `${repoPath}/installation` || pathname === '/app/installations/20/access_tokens') {
         const [header, payload, signature] = auth.slice('Bearer '.length).split('.')
         assert.equal(JSON.parse(Buffer.from(payload, 'base64url')).iss, APP_ID)
         assert.ok(verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), testKeys.publicKey, Buffer.from(signature, 'base64url')))
@@ -191,11 +193,11 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
           return Response.json({ id: 20 })
         }
         assert.equal(method, 'POST')
-        assert.deepEqual(body, { repositories: ['ai-workspace'], permissions: { checks: 'write', issues: 'read', pull_requests: 'read' } })
+        assert.deepEqual(body, { repositories: [repo.split('/')[1]], permissions: { checks: 'write', issues: 'read', pull_requests: 'read' } })
         return Response.json({ token: 'fixture-installation-token' }, { status: 201 })
       }
       assert.equal(auth, 'Bearer fixture-installation-token')
-      if (pathname === PULL_PATH) {
+      if (pathname === pullPath) {
         assert.equal(method, 'GET')
         return Response.json({
           head: { sha: heads[headReads++] },
@@ -204,20 +206,20 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
           ...(changedFiles !== undefined ? { changed_files: changedFiles } : {}),
         })
       }
-      if (pathname === `${PULL_PATH}/files`) {
+      if (pathname === `${pullPath}/files`) {
         assert.equal(method, 'GET')
         const page = Number(parsedUrl.searchParams.get('page') || 1)
         return Response.json(filesHandler ? filesHandler(page) : files)
       }
-      if (pathname === `${REPO_PATH}/issues/393`) {
+      if (pathname === `${repoPath}/issues/393`) {
         assert.equal(method, 'GET')
         return Response.json({ title: issue?.title ?? '普通任务', body: issue?.body ?? '' })
       }
-      if (pathname === `${REPO_PATH}/issues/393/comments`) {
+      if (pathname === `${repoPath}/issues/393/comments`) {
         assert.equal(method, 'GET')
         return Response.json(comments)
       }
-      if (pathname === CHECKS_PATH.replace(HEAD, head) && method === 'GET') return Response.json({ check_runs: checks })
+      if (pathname === repoPath + '/commits/' + head + '/check-runs' && method === 'GET') return Response.json({ check_runs: checks })
       assert.equal(method, 'PATCH')
       assert.equal(headReads, 2)
       writes.push({ pathname, body })
@@ -227,6 +229,7 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
 }
 
 function fixture(t, {
+  repo = REPO, authorId = 'author', remoteId = 'remote', packetReports,
   exit = 0, grayExit = 0, remote = false, mutate = '', legacyCopy = false, report = 'single', verifyCounterexample = 'red_then_green',
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
@@ -307,16 +310,18 @@ function fixture(t, {
       db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL)').run(sid, role, content, meta)
     }
   }
-  const binding = 'review-binding ' + reviewBinding(REPO, 42, head, JSON.stringify({
-    ok: true, session_id: 'author', current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
-  }))
+  const authorDigest = JSON.stringify({
+    ok: true, session_id: authorId, current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
+  })
+  const reports = packetReports?.(head, authorDigest)
+  const binding = 'review-binding ' + reviewBinding(repo, 42, head, authorDigest)
   insertMsg(
     'test',
     'assistant',
-    `${binding}\n${assertion}\nlocal-review tester ${head} success P0=0 P1=0 P2=0`,
+    reports?.tester ?? `${binding}\n${assertion}\nlocal-review tester ${head} success P0=0 P1=0 P2=0`,
     testerPmr ? JSON.stringify({ pluginModelRoute: testerPmr }) : null,
   )
-  const receipt = binding + '\nlocal-review reviewer ' + head + ' success P0=0 P1=0 P2=0'
+  const receipt = reports?.reviewer ?? binding + '\nlocal-review reviewer ' + head + ' success P0=0 P1=0 P2=0'
   const reviewReport = report === 'long' ? '完整报告\n结论如下\n' + receipt : report === 'trailing' ? receipt + '\n结论后多出的文字' : report === 'summary' ? '宿主摘要，未保留结论' : receipt
   const bridgeHeader = report === 'abnormal' ? '[review: worker 异常终止]\n\n' : '[review: worker 已完成，系统自动回传结果]\n\n'
   if (remote) {
@@ -345,10 +350,10 @@ function fixture(t, {
     const add = db.prepare("INSERT INTO messages VALUES ('lead',?,?,NULL,200,NULL,?)")
     add.run('tool_use', JSON.stringify({ toolName: 'mcp__cindy_helper__call_tool',
       input: { name: 'get_task_digest', args: { session_id } } }), session_id)
-    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, title: session_id === 'author' ? authorTitle : 'worker', pr_status: 'PR ai-workspace#42 draft' }), session_id)
+    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), session_id)
   }
-  digest('author', 'praise-write-logic', actualAuthor)
-  digest(remote ? 'remote' : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
+  digest(authorId, 'praise-write-logic', actualAuthor)
+  digest(remote ? remoteId : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
   digest('test', testerDispatch?.initial_task?.includes('praise-handtest') ? 'praise-handtest' : 'praise-e2e', actualTest)
   if (afterDigest) db.exec(afterDigest)
   db.close()
@@ -374,6 +379,7 @@ function writer(t, settings = {}) {
   const { tier = 'single', checks = [run({ external_id: 'tier=' + tier })], heads, patchStatus } = settings
   const ackComments = settings.ceAck ? [{ user: { login: 'PraiseZhu' }, html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/393#issuecomment-1', body: `批准执行卡住 PraiseZhu/ai-workspace#393\n\n<!-- approve-exec:event v1 ${JSON.stringify({ id: settings.ceAck, type: 'blocked', ref: 'PraiseZhu/ai-workspace#393', pr: 42, head, note: '反证环境超时，lead 判定等待重跑' })} -->` }] : (settings.comments ?? [])
   const api = fakeGithub({
+    repo: settings.repo,
     checks: checks.map(c => ({ ...c, head_sha: head })),
     heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head],
     patchStatus,
@@ -385,10 +391,10 @@ function writer(t, settings = {}) {
     ...(settings.changedFiles !== undefined ? { changedFiles: settings.changedFiles } : {}),
     ...(settings.filesHandler ? { filesHandler: settings.filesHandler } : {}),
   })
-  const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
-  args.push('--author-digest', JSON.stringify({ ok: true, session_id: 'author',
+  const args = ['write', '--repo', settings.repo ?? REPO, '--pr', '42', '--head', head, '--tier', tier, '--reviewer', 'r']
+  args.push('--author-digest', JSON.stringify({ ok: true, session_id: settings.authorId ?? 'author',
     current_route: settings.authorRoute ?? { harness: 'codex', model: 'gpt-6.3-astra' } }),
-  '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? 'remote' : 'review',
+  '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? settings.remoteId ?? 'remote' : 'review',
     current_route: settings.route ?? { harness: 'acp', model: 'gemini-4-neon' } }))
   if (tier === 'full' && settings.omitTester !== true) args.push('--tester', 't')
   if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
@@ -1251,4 +1257,62 @@ test('#604 不同引擎的宿主读取格式兼容，无关文本不能冒充或
   const forged = writer(t, { afterDigest: "UPDATE messages SET content=replace(content,'mcp__cindy_helper__call_tool','other:call_tool')" })
   await assert.rejects(forged.invoke(), /宿主回执/)
   assert.deepEqual(forged.writes, [])
+})
+
+test('#604 跨机地址按宿主设备匹配请求、回执和登记摘要，旧库仍可用裸号', async t => {
+  const target = { remote: true, reviewerExecDevice: 'east', remoteId: 'east::remote' }
+  assert.equal((await writer(t, target).invoke()).conclusion, 'success')
+  const legacy = writer(t, { remote: true, mutate: 'ALTER TABLE orca_workers DROP COLUMN execution_device_id' })
+  assert.equal((await legacy.invoke()).conclusion, 'success')
+  for (const mismatch of [
+    { remoteId: 'west::remote' },
+    { remoteId: 'remote' },
+    ...['tool_use', 'tool_result'].map(role => ({
+      afterDigest: `UPDATE messages SET content=replace(content,'east::remote','west::remote') WHERE role='${role}'`,
+    })),
+  ]) {
+    const api = writer(t, { ...target, ...mismatch })
+    await assert.rejects(api.invoke(), /回执/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 跨机作者可用完整地址，不能用设备前缀冒充独立审测会话', async t => {
+  const ok = writer(t, { authorId: 'north::author' })
+  assert.equal((await ok.invoke()).conclusion, 'success')
+  for (const authorId of ['east::remote', 'north::review', 'remote']) {
+    const api = writer(t, { remote: true, reviewerExecDevice: 'east', remoteId: 'east::remote', authorId })
+    await assert.rejects(api.invoke(), /作者本人/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 Mivo 派工包中的两份绑定、实测断言及成功行可直接用于完整登记', async t => {
+  const repo = 'xindong/cindy-mivo-plugin'
+  const api = writer(t, { repo, tier: 'full', packetReports(head, author) {
+    const gh = ([, path]) => {
+      if (path === `repos/${repo}/pulls/42`) return JSON.stringify({ head: { sha: head } })
+      assert.ok(path.startsWith(`repos/${repo}/pulls/42/files?`))
+      return '[{"filename":"src/app.mjs"}]'
+    }
+    const packet = makePackets(['--repo', repo, '--pr', '42', '--author-digest', author], { gh })
+    const report = (text, assertion = '') => {
+      const binding = text.split('\n').find(line => line.startsWith('review-binding '))
+      assert.ok(binding)
+      return binding + '\n' + assertion + text.split('\n').at(-1)
+    }
+    assert.match(packet.e2e, /assert .*case、expected、actual/)
+    return {
+      reviewer: report(packet.review),
+      tester: report(packet.e2e, 'assert {"case":"invalid input","expected":"400","actual":"400"}\n'),
+    }
+  } })
+  assert.equal((await api.invoke()).conclusion, 'success')
+  assert.equal(api.writes[0].pathname, '/repos/' + repo + '/check-runs/90')
+})
+
+test('#604 断言格式损坏按缺失实测结果拒绝，不泄露解析异常', async t => {
+  const api = writer(t, { tier: 'full', assertion: 'assert {' })
+  await assert.rejects(api.invoke(), /^Error: tester 缺少通过的实测断言$/)
+  assert.deepEqual(api.writes, [])
 })

@@ -4,7 +4,6 @@
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
 // 输出 { head, issue, review, e2e, review_tier, review_route, test_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
 import { createHash } from 'node:crypto'
-import { isNewMivoRepo } from '../../approve-exec/scripts/lib/pass-record.mjs'
 import { reviewSuffix, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
@@ -233,7 +232,7 @@ export function buildPackets(opts, pr) {
   ].join('')
   const reviewRouteLine = `\n派工路由：派单时只传 model_group="${reviewRoute}"，禁止写死 model / agent / provider_id / effort。`
   const e2eRouteLine = `\n派工路由：派单时只传 model_group="${testRoute}"（真机手测传 "${HANDTEST_ROUTE}"），禁止写死 model / agent / provider_id / effort。` +
-    (isNewMivoRepo(repo) ? '' : '成功行前一行写 assert 后接单行 JSON，case、expected、actual 分别填实测用例、预期和实测结果（非空字符串），不符或未实测禁止报成功。')
+    '成功行前一行写 assert 后接单行 JSON，case、expected、actual 分别填实测用例、预期和实测结果（非空字符串），不符或未实测禁止报成功。'
   const review = [
     `单审 ${id}，${head}。${round}`,
     common,
@@ -295,11 +294,9 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   const hasCi = risk.tier === 'light' ? hasGreenCi(gh, a.repo, pr.head) : false
   const opt = (k) => (a[k] ? read(a[k]) : '')
   const packets = buildPackets({ author: digestRoute(a['author-digest'], '作者'), repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
-  if (!isNewMivoRepo(a.repo)) {
-    const binding = reviewBinding(a.repo, a.pr, pr.head, a['author-digest'])
-    const instruction = '\n完整报告中另起一行原样写入以下绑定值（在断言和成功行之前）：\nreview-binding ' + binding
-    for (const field of ['review', 'e2e']) packets[field] = packets[field].replace('\nWorker 回报要求', instruction + '\nWorker 回报要求')
-  }
+  const binding = reviewBinding(a.repo, a.pr, pr.head, a['author-digest'])
+  const instruction = '\n完整报告中另起一行原样写入以下绑定值（在断言和成功行之前）：\nreview-binding ' + binding
+  for (const field of ['review', 'e2e']) packets[field] = packets[field].replace('\nWorker 回报要求', instruction + '\nWorker 回报要求')
   return packets
 }
 

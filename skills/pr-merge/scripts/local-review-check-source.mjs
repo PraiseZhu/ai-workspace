@@ -15,7 +15,15 @@ function digestTarget(raw) {
   const input = objectValue(call.input ?? call.arguments)
   if (input?.name !== 'get_task_digest') return null
   const id = objectValue(input.args ?? input.arguments)?.session_id
-  return typeof id === 'string' ? id.split('::').at(-1) : null
+  return typeof id === 'string' ? id : null
+}
+
+// 新库用执行设备限定远端地址。旧记录没有设备信息时只能核对裸会话号。
+export function workerAddress(worker) {
+  const remote = worker.remote_session_id
+  if (!remote) return worker.session_id
+  const device = worker.execution_device_id?.trim()
+  return device && device !== 'local' ? device + '::' + remote : remote
 }
 
 function latestDigest(db, lead, id, after, parseResult) {
@@ -36,7 +44,8 @@ function latestDigest(db, lead, id, after, parseResult) {
 export function verifySource(db, worker, receipts, route, after, parseResult) {
   const { lead_session_id: lead, session_id: local, remote_session_id: remote, role } = worker
   const authorId = JSON.parse(receipts['author-digest']).session_id
-  if ([local, remote].includes(authorId)) throw new Error('审测会话不能是作者本人')
+  // 本地代理会话和远端执行会话都不能作为作者，地址前缀不能改变身份。
+  if ([local, remote].includes(authorId.split('::').at(-1))) throw new Error('审测会话不能是作者本人')
   const parent = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(lead)
   const controller = seat(parent, '派工主控')
   const author = latestDigest(db, lead, authorId, after, parseResult)
@@ -47,7 +56,8 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   if (!String(author.pr_status).split(';').some(line => line.trim().split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())) {
     throw new Error('实际作者回执未关联当前 PR')
   }
-  const actor = latestDigest(db, lead, remote || local, after, parseResult)
+  const actorId = workerAddress(worker)
+  const actor = latestDigest(db, lead, actorId, after, parseResult)
   const actual = actor.current_route
   const writer = author.current_route
   for (const [key, result] of [['author', author], [role, actor]]) {
@@ -62,7 +72,7 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
     }
   }
   if (role === 'reviewer') assertIndependent(writer, actual)
-  for (const [id, observed] of [[authorId, writer], [remote || local, actual]]) {
+  for (const [id, observed] of [[authorId, writer], [actorId, actual]]) {
     const localSeat = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(id)
     // 远端会话只有派工方读回的宿主记录，没有本地会话行。
     if (!localSeat && (id === authorId || remote)) continue
@@ -90,5 +100,5 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
     verifyCandidate(actual, group, routes)
   }
   return JSON.stringify([lead, controller, authorId, writer.harness, writer.model, writer.provider_id, writer.effort,
-    actual.harness, actual.model, actual.provider_id, actual.effort, group])
+    actorId, actual.harness, actual.model, actual.provider_id, actual.effort, group])
 }
