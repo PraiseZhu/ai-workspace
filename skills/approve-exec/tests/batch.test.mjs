@@ -2448,3 +2448,15 @@ test('SC2 只按首行引用指定的 PR 仓读取允许清单', () => {
   const later='PR 指向 main）\n> '+target;
   assert.deepEqual(siblingTargets(later,later,options), ['invalid','invalid']);
 });
+
+test('串行先合允许先接入已有的可信草稿，不能忽略缺失的必要开发输入',()=>{
+  const run = deps => {
+    const f=earlyFixture({charter:CHARTER_COMMENT({conflict:{same_file:'serial'}})});
+    f[`api repos/${REPO}/issues/13`].body=childBody({deps});
+    return batchStatus({gh:ghFrom(f),issueRef:ref(10)});
+  };
+  const partial=run('#11 先合、#12 先合');
+  assert.ok(partial.early_dispatchable.includes(ref(13)));
+  assert.deepEqual(stateOf(partial,13).early_upstreams.map(u=>u.pr),[7]);
+  assert.equal(run('#11 先合；基于 #12 的草稿开工').early_dispatchable.includes(ref(13)),false);
+});
