@@ -178,3 +178,12 @@ test('即时派单遇到地址缺失、计划缺目标不占位，修复后重�
   assert.equal(run({plan}).status,'send');
   assert.equal(run({plan,scheduled:true}).status,'pending');
 });
+
+test('历史手工派发和撤回按同一仓名识别，不因字母大小写重复接手',()=>{
+  const {run,comments}=fixture();
+  const add=body=>comments.push({id:comments.length+1,user:{login:'PraiseZhu'},body});
+  add('批准执行派发：2026-12-24 '+ref.toUpperCase()+' → 会话 owner');
+  assert.equal(run().status,'accepted');
+  add('批准执行撤回：2026-12-25 '+ref.toLowerCase()+'：已撤回');
+  assert.equal(run().status,'send');
+});

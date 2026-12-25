@@ -94,14 +94,14 @@ function parseDispatchOrArchive(body, ref, options = {}) {
     } catch { /* 坏标记不采信 */ }
   }
   const d = DISPATCH_RE.exec(body);
-  if (d && d[1] === ref) {
+  if (d && d[1].toLowerCase() === ref.toLowerCase()) {
     const rawSession = d[2] ?? (d[3] ? `local:${d[3].toLowerCase()}@local:${d[4]}` : `local:${d[4]}`);
     return { type: 'dispatch', rawSession, session: resolveChildSession(ref, rawSession, options) };
   }
   const w = WITHDRAW_RE.exec(body);
-  if (w && w[1] === ref) return { type: 'withdraw' };
+  if (w && w[1].toLowerCase() === ref.toLowerCase()) return { type: 'withdraw' };
   const a = ARCHIVED_RE.exec(body);
-  if (a && a[1] === ref) {
+  if (a && a[1].toLowerCase() === ref.toLowerCase()) {
     const rawSession = a[2] ?? (a[3] ? `local:${a[3].toLowerCase()}@local:${a[4]}` : `local:${a[4]}`);
     return { type: 'archived', rawSession, session: resolveChildSession(ref, rawSession, options) };
   }
