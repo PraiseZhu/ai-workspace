@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync, linkSync, lstatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { assertRouteSource, fingerprint, planRoutes, readRouteState, receiptFor, STATE_SUFFIX, undoRoutes } from './route-guard.mjs';
+import { assertConfigShape, assertRouteSource, fingerprint, planRoutes, readRouteState, receiptFor, STATE_SUFFIX, undoRoutes } from './route-guard.mjs';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -711,13 +711,23 @@ export function applyToFile(filePath, routes, prefix, {
   const state = readRouteState(stateText);
   const undoText = rollback ? snapshot(rollback) : null;
   const revision = fingerprint(JSON.stringify([
+    'route-sync@2',
     resolve(filePath),
     current,
     stateText,
     rollback ? undoText : routes,
-    ...(appendOnlyRoutes.length ? [appendOnlyRoutes] : []),
+    appendOnlyRoutes,
   ]));
   if (expected !== undefined && expected !== revision) throw new Error('预览后路由发生变化，请重新预览');
+  let parsedCurrent = null;
+  if (rollback && current !== null) {
+    try {
+      parsedCurrent = JSON.parse(current);
+    } catch {
+      throw new Error('model-groups.json 不是合法 JSON，不覆盖');
+    }
+    assertConfigShape(parsedCurrent);
+  }
   const plan = rollback
     ? {
         added: [],
@@ -737,14 +747,14 @@ export function applyToFile(filePath, routes, prefix, {
   if (rollback) {
     const saved = JSON.parse(undoText);
     if (saved.target !== target || !saved.run) throw new Error('回滚凭据与目标不符');
-    if (current === null || !JSON.parse(current).routes || state.undone === saved.run) return { ...info, action: 'unchanged' };
+    if (parsedCurrent === null || !parsedCurrent.routes || state.undone === saved.run) return { ...info, action: 'unchanged' };
     if (state.run !== saved.run || state.proof !== fingerprint(undoText)) throw new Error('回滚凭据不是最近一次写入');
     if (saved.backup && Object.keys(saved.updates).length) {
       const original = snapshot(saved.backup);
       if (fingerprint(original) !== saved.original) throw new Error('回滚备份不匹配');
       saved.previous = Object.fromEntries(JSON.parse(original).routes.map(r => [r.id, r]));
     }
-    const next = undoRoutes(JSON.parse(current), saved, state);
+    const next = undoRoutes(parsedCurrent, saved, state);
     if (next.changed) text = JSON.stringify(next.config, null, 2) + '\n';
     managed = next.managed;
   }
@@ -753,12 +763,17 @@ export function applyToFile(filePath, routes, prefix, {
       const run = randomUUID();
       const lock = filePath + '.workspace-lock';
       const options = { flag: 'wx', mode: 0o600 };
-      writeFileSync(lock, run, options);
       try {
-        const next = { ...state, version: 1, managed };
-        commitStateOnly(filePath, current, stateText, JSON.stringify(next));
-      } finally {
-        if (snapshot(lock) === run) unlinkSync(lock);
+        writeFileSync(lock, run, options);
+        try {
+          const next = { ...state, version: 1, managed };
+          commitStateOnly(filePath, current, stateText, JSON.stringify(next));
+        } finally {
+          if (snapshot(lock) === run) unlinkSync(lock);
+        }
+      } catch (err) {
+        if (err && typeof err === 'object') Object.assign(err, { routeInfo: info });
+        throw err;
       }
     }
     return { ...info, action: 'unchanged' };
@@ -768,31 +783,36 @@ export function applyToFile(filePath, routes, prefix, {
   const run = randomUUID();
   const lock = filePath + '.workspace-lock';
   const options = { flag: 'wx', mode: 0o600 };
-  writeFileSync(lock, run, options);
   try {
-    let receipt;
-    const next = { version: 1, managed, run };
-    if (rollback) next.undone = state.run;
-    else {
-      const before = current === null ? [] : JSON.parse(current).routes ?? [];
-      const previous = Object.fromEntries(Object.keys(updates).map(id => [id, before.find(r => r?.id === id)]));
-      const removedRoutes = Object.fromEntries(removed.map(id => [id, before.find(r => r?.id === id)]));
-      const body = JSON.stringify({
-        target,
-        run,
-        previous,
-        updates,
-        ...(removed.length ? { removed: removedRoutes } : {}),
-        receipt: receiptFor(JSON.parse(text), added),
-      });
-      receipt = filePath + '.receipt-' + run + '.json';
-      writeFileSync(receipt, body, options);
-      next.proof = fingerprint(body);
+    writeFileSync(lock, run, options);
+    try {
+      let receipt;
+      const next = { version: 1, managed, run };
+      if (rollback) next.undone = state.run;
+      else {
+        const before = current === null ? [] : JSON.parse(current).routes ?? [];
+        const previous = Object.fromEntries(Object.keys(updates).map(id => [id, before.find(r => r?.id === id)]));
+        const removedRoutes = Object.fromEntries(removed.map(id => [id, before.find(r => r?.id === id)]));
+        const body = JSON.stringify({
+          target,
+          run,
+          previous,
+          updates,
+          ...(removed.length ? { removed: removedRoutes } : {}),
+          receipt: receiptFor(JSON.parse(text), added),
+        });
+        receipt = filePath + '.receipt-' + run + '.json';
+        writeFileSync(receipt, body, options);
+        next.proof = fingerprint(body);
+      }
+      const backup = commitRoutes(filePath, current, text, now, stateText, JSON.stringify(next));
+      return { ...info, action: action + 'd', backup, receipt };
+    } finally {
+      if (snapshot(lock) === run) unlinkSync(lock);
     }
-    const backup = commitRoutes(filePath, current, text, now, stateText, JSON.stringify(next));
-    return { ...info, action: action + 'd', backup, receipt };
-  } finally {
-    if (snapshot(lock) === run) unlinkSync(lock);
+  } catch (err) {
+    if (err && typeof err === 'object') Object.assign(err, { routeInfo: info });
+    throw err;
   }
 }
 
@@ -829,7 +849,12 @@ export function applyModelGroups({
       });
     } catch (err) {
       errors.push(err.message);
-      return { path: file, action: 'error' };
+      const routeInfo = err && typeof err === 'object' && 'routeInfo' in err ? err.routeInfo : null;
+      return {
+        path: file,
+        action: 'error',
+        ...(routeInfo ? { drift: routeInfo.drift, blocked: routeInfo.blocked } : {}),
+      };
     }
   });
   return {

@@ -74,11 +74,15 @@ function copyGroup(target, source, keys) {
   }
 }
 
-export function planRoutes(config, desired, stateText = null, prefix = 'praise-') {
+export function assertConfigShape(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config) ||
       ('routes' in config && !Array.isArray(config.routes))) {
     throw new Error('路由文件结构异常，不覆盖');
   }
+}
+
+export function planRoutes(config, desired, stateText = null, prefix = 'praise-') {
+  assertConfigShape(config);
   const routes = [...(config.routes ?? [])];
   const state = readRouteState(stateText);
   const managed = { ...state.managed };
@@ -188,17 +192,28 @@ export function receiptFor(config, added) {
     .map(r => [r.id, digestRoute(r)]));
 }
 
+function routeMatchesReceipt(route, expectedHash) {
+  if (!expectedHash) return false;
+  if (digestRoute(route) === expectedHash || digest(route) === expectedHash) return true;
+  if (route.reservePercent === undefined || route.reservePercent === 0) {
+    return digest({ ...route, reservePercent: 0 }) === expectedHash;
+  }
+  return false;
+}
+
 export function undoRoutes(config, saved, state) {
+  assertConfigShape(config);
+  const configRoutes = config.routes ?? [];
   const routes = [];
   const managed = { ...state.managed };
-  for (const route of config.routes) {
+  for (const route of configRoutes) {
     const id = route?.id;
     if (typeof id !== 'string' || !id.startsWith('praise-') || route.parent ||
-        config.routes.filter(r => r?.id === id).length !== 1) {
+        configRoutes.filter(r => r?.id === id).length !== 1) {
       routes.push(route);
       continue;
     }
-    if (saved.receipt?.[id] === digestRoute(route)) {
+    if (routeMatchesReceipt(route, saved.receipt?.[id])) {
       delete managed[id];
       continue;
     }
@@ -215,12 +230,17 @@ export function undoRoutes(config, saved, state) {
     }
     routes.push(next);
   }
+  let restored = 0;
   if (saved.removed && typeof saved.removed === 'object') {
     for (const [id, prior] of Object.entries(saved.removed)) {
       if (!prior || routes.some(r => r?.id === id) || !eligible(prior)) continue;
       routes.push(prior);
       managed[id] = marks(prior);
+      restored += 1;
     }
   }
-  return { config: { ...config, routes }, managed, changed: digest(routes) !== digest(config.routes) };
+  if (restored > 0 && routes.filter(r => !r?.parent).length > 32) {
+    throw new Error('回滚后路由超过 Cindy 上限 32，不覆盖');
+  }
+  return { config: { ...config, routes }, managed, changed: digest(routes) !== digest(configRoutes) };
 }

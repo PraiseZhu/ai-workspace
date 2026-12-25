@@ -3181,4 +3181,30 @@ test('#662 SC6: modelGroupsAlerts and sync reports list drifted and blocked rout
   const briefing = formatBriefingSummary(report);
   assert.match(briefing, /alerts_detail=.*m3max.*praise-review/);
   assert.match(briefing, /alerts_detail=.*m4-pro.*praise-build/);
+
+  // P2 #5 (remote): failed baseline backfill on smart-route-only device preserves drift in results and alerts
+  const spec = loadRoutesSpec(REPO_ROOT);
+  const handtest = selectRoutesForDevice(spec, 'sg-cindy')[0];
+  const fakeDir = '/fake/Cindy';
+  const fakeFile = `${fakeDir}/owners/${spec.ownerId}/model-groups.json`;
+  const dev = { ...MODEL_GROUPS_ONLY_DEVICES[0], id: 'sg-cindy', configDirs: [fakeDir] };
+  const payload = JSON.stringify({ routes: [handtest, { id: 'praise-extra', name: 'E', strategy: 'order', candidates: [] }] });
+  const failBackfill = await syncAllModelGroupsOnlyAsync({
+    dryRun: false,
+    syncDevice: async () => {
+      const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+      return syncModelGroupsOnlyDeviceAsync(dev, {
+        dryRun: false,
+        syncDeny: false,
+        runRemote: async (script) => {
+          if (script.includes('@@FILE')) {
+            return { ok: true, status: 0, stdout: `@@FILE ${fakeFile} EXISTS\n${payload}\n@@END ${fakeFile}\n`, stderr: '' };
+          }
+          return { ok: false, status: 5, stdout: '', stderr: 'lock busy' };
+        },
+      });
+    },
+  });
+  assert.ok(failBackfill.alerts.some((a) => a.includes('sg-cindy') && a.includes('写入快照失败')), JSON.stringify(failBackfill.alerts));
+  assert.ok(failBackfill.alerts.some((a) => a.includes('sg-cindy') && a.includes('praise-extra')), JSON.stringify(failBackfill.alerts));
 });

@@ -2999,6 +2999,7 @@ export async function syncModelGroupsOnlyDeviceAsync(
             });
             if (!w.ok || w.stdout?.trim() !== 'verified') {
               writeErr = `写入快照失败：${(w.stderr || '未收到回读确认').trim().slice(0, 160)}`;
+              results.push({ ...info, action: 'error' });
               continue;
             }
           }
@@ -3026,6 +3027,7 @@ export async function syncModelGroupsOnlyDeviceAsync(
         const w = await ssh(buildModelGroupsWriteScript(f.path, backup, f.text, text, journal), { timeout: 20_000, input: text });
         if (!w.ok || w.stdout?.trim() !== 'verified') {
           writeErr = `写入失败：${(w.stderr || '未收到回读确认').trim().slice(0, 160)}`;
+          results.push({ ...info, action: 'error' });
           continue;
         }
         results.push({ ...info, action: f.text == null ? 'created' : 'updated', backup, receipt: journal.receipt });

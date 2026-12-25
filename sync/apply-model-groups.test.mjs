@@ -1746,3 +1746,67 @@ test('#662 SC5: applyModelGroups appends missing video-* only on video.devices a
   assert.deepEqual(m3Dry.routes.filter((id) => id.startsWith('video-')), []);
   assert.deepEqual(m3Dry.results[0].added.filter((id) => id.startsWith('video-')), []);
 });
+
+test('#662 review P2s: legacy preview rejected, legacy receipt rolls back reservePercent:0, rollback enforces 32-route limit & shape check, lock failure preserves drift', (t) => {
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  const sortDigest = (v) => sha(JSON.stringify(v, (_, val) => (
+    val && typeof val === 'object' && !Array.isArray(val)
+      ? Object.fromEntries(Object.keys(val).sort().map((k) => [k, val[k]]))
+      : val
+  )));
+
+  // P2 #1: a legacy pre-PR revision (without policy version) cannot authorize a deletion via --expect
+  const im = selectRoutesForDevice(SPEC, 'm3max').find((r) => r.id === 'praise-im');
+  const file1 = writeModelGroups(t, []);
+  applyToFile(file1, [im], PREFIX);
+  const current1 = readFileSync(file1, 'utf8');
+  const state1 = readFileSync(file1 + '.workspace-routes', 'utf8');
+  const legacyRevision = sha(JSON.stringify([resolve(file1), current1, state1, []]));
+  assert.throws(() => applyToFile(file1, [], PREFIX, { expected: legacyRevision }), /重新预览/);
+  assert.equal(JSON.parse(readFileSync(file1, 'utf8')).routes.length, 1);
+
+  // P2 #2: legacy receipt containing raw digest (with explicit reservePercent: 0) rolls back all 15 M3 routes cleanly
+  const file2 = writeModelGroups(t, []);
+  const allM3 = selectRoutesForDevice(SPEC, 'm3max');
+  const install2 = applyToFile(file2, allM3, PREFIX);
+  const receiptObj = JSON.parse(readFileSync(install2.receipt, 'utf8'));
+  const installedRoutes = JSON.parse(readFileSync(file2, 'utf8')).routes;
+  receiptObj.receipt = Object.fromEntries(installedRoutes.map((r) => [r.id, sortDigest(r)]));
+  const legacyReceiptText = JSON.stringify(receiptObj);
+  writeFileSync(install2.receipt, legacyReceiptText);
+  const state2 = JSON.parse(readFileSync(file2 + '.workspace-routes', 'utf8'));
+  state2.proof = sha(legacyReceiptText);
+  writeFileSync(file2 + '.workspace-routes', JSON.stringify(state2));
+  const undo2 = applyToFile(file2, [], PREFIX, { rollback: install2.receipt });
+  assert.equal(undo2.action, 'updated');
+  assert.deepEqual(JSON.parse(readFileSync(file2, 'utf8')).routes, []);
+
+  // P2 #3: rollback restoring a removed route refuses to exceed Cindy's 32-route limit
+  const fillers = Array.from({ length: 31 }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
+  const file3 = writeModelGroups(t, fillers);
+  applyToFile(file3, [im], PREFIX);
+  const removed3 = applyToFile(file3, [], PREFIX);
+  assert.deepEqual(removed3.removed, ['praise-im']);
+  const disk3 = JSON.parse(readFileSync(file3, 'utf8'));
+  disk3.routes.push({ id: 'user-31', name: 'u31', strategy: 'order', candidates: [] });
+  const filled3 = JSON.stringify(disk3, null, 2) + '\n';
+  writeFileSync(file3, filled3);
+  assert.throws(() => applyToFile(file3, [], PREFIX, { rollback: removed3.receipt }), /上限 32/);
+  assert.equal(readFileSync(file3, 'utf8'), filled3);
+
+  // P2 #4: rollback validates config shape and refuses to rewrite non-array routes (e.g. "bad")
+  const file4 = writeModelGroups(t, []);
+  const install4 = applyToFile(file4, [im], PREFIX);
+  const badShape = JSON.stringify({ routes: 'bad' });
+  writeFileSync(file4, badShape);
+  assert.throws(() => applyToFile(file4, [], PREFIX, { rollback: install4.receipt }), /结构异常/);
+  assert.equal(readFileSync(file4, 'utf8'), badShape);
+
+  // P2 #5 (local): lock contention during baseline backfill still reports computed drift in results
+  const file5 = writeModelGroups(t, allM3.map((r) => (r.id === 'praise-review' ? OLD_REVIEW : r)));
+  writeFileSync(file5 + '.workspace-lock', 'held-by-other');
+  const blocked5 = applyModelGroups({ device: 'm3max', spec: SPEC, files: [file5] });
+  assert.ok(blocked5.error);
+  assert.equal(blocked5.results[0].action, 'error');
+  assert.deepEqual(blocked5.results[0].drift, ['praise-review']);
+});
