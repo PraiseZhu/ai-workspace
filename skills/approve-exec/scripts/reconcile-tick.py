@@ -16,6 +16,7 @@ APPROVE_EXEC_STATE_DIR（默认 ~/.claude/state/approve-exec）。
 from __future__ import annotations
 
 import json
+import math
 import re
 import os
 import subprocess
@@ -409,11 +410,31 @@ def probe_failure(directory, item, now, kind, code):
         set_alert(item, reason)
 
 
+LEGACY_MISSING_ALERT = "连续三轮没查到会话状态，请检查宿主和查询权限"
+
+
 def probe_success(directory, item, now):
     fault = item.pop("probe_fault", None)
-    if fault:
-        append_log(directory / "due-log.jsonl", {"at": now, "outcome": "巡检恢复", "previous": fault["kind"]})
+    if fault or item.get("misses"):
+        append_log(directory / "due-log.jsonl", {"at": now, "outcome": "巡检恢复",
+                                                "previous": fault["kind"] if fault else "历史未查到"})
     item["misses"] = 0
+    # 仅撤销已被本次可靠回执证伪的旧失联告警，其他处置告警继续按原键重试。
+    if item.get("alert") == LEGACY_MISSING_ALERT:
+        item.pop("alert", None)
+        item.pop("alertKey", None)
+
+
+def reliable_queue(answer, now):
+    count = answer.get("queued_count")
+    if ("oldest" not in answer or type(count) is not int or count < 0 or answer.get("queue_error")
+            or answer.get("error") or answer.get("queue_ok") is False):
+        return False
+    first = answer["oldest"]
+    if count == 0:
+        return first is None
+    return (isinstance(first, dict) and isinstance(first.get("id"), str) and bool(first["id"].strip())
+            and type(first.get("at")) in (int, float) and math.isfinite(first["at"]) and 0 <= first["at"] <= now)
 
 
 EXPECTED_SKIPS = {
@@ -536,7 +557,7 @@ def health_reply(directory, batch, answers, now):
                 append_log(directory / "due-log.jsonl", {"at": now, "session": sid,
                            "action": action, "ok": answer.get("ok") is True})
                 continue
-            if now - item["at"] >= 300 or not item.pop("awaiting", False):
+            if not 0 <= now - item["at"] < 300 or not item.pop("awaiting", False):
                 continue
             if (not isinstance(answer, dict) or answer.get("ok") is not True or answer.get("session_id") != sid
                     or answer.get("code") or answer.get("errorCode")):
@@ -545,9 +566,10 @@ def health_reply(directory, batch, answers, now):
                 probe_failure(directory, item, now, kind, code)
                 continue
             if job.get("queue_watch"):
-                if (answer.get("phase") in (*IDLE_PHASES, "running", "waiting-permission", "waiting-answer")
-                        and type(answer.get("queued_count")) is int and answer["queued_count"] >= 0):
-                    probe_success(directory, item, now)
+                if not reliable_queue(answer, now):
+                    probe_failure(directory, item, now, "结果不明", "INVALID_DIGEST")
+                    continue
+                probe_success(directory, item, now)
                 queued = queue_action(item, answer, now)
                 if queued == "report":
                     set_alert(item, "队首消息等待已满 30 分钟，请检查主控排队")
@@ -714,6 +736,9 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
         for sid, item in states.items():
             if "alert" not in item:
                 continue
+            if item["alert"] == LEGACY_MISSING_ALERT and sid in targets:
+                # 旧版没有区分检查员故障；先等本轮核实，不能在创建检查员之前转发旧误报。
+                continue
             job = item["job"]
             host, build = split_address(job.get("build"))
             if not build or build.startswith("local:"):
@@ -763,7 +788,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--health", str(directory.resolve()), batch])
     message = f"""一次性会话状态检查，仅处理以下本机会话，限本轮 4 分钟。地址列表 {json.dumps(targets)}
 发 resume 前先只读核查：首次回传 --health 前调用 cindy_helper.list_sessions（device=local，include_deleted=true，按 nextCursor 翻页），按 id 精确匹配本批会话。status 为 archived 或 deleted 时传 archived:true，禁止发送；未查到不能推断为归档。
-对 {json.dumps([sid for sid in targets if local[sid].get("queue_watch")])} 另调用 cindy_helper.list_session_queue，最早待处理消息只回传 oldest={{"id":"消息编号","at":入队时间的Unix秒数}}，空队列传 null，读取失败省略，不传正文。
+对 {json.dumps([sid for sid in targets if local[sid].get("queue_watch")])} 另调用 cindy_helper.list_session_queue，最早待处理消息只回传 oldest={{"id":"消息编号","at":入队时间的Unix秒数}}，空队列必须传 oldest:null，读取失败传 queue_error:true 和错误类别，不传正文。
 并行调用 cindy_helper.get_task_digest，向命令 {command} 的标准输入传 JSON 对象，键为各裸会话号，
 查询失败回传对应 session_id、ok:false 和宿主错误码 code，不传错误正文。成功值仅取 ok/session_id/phase/queued_count/queue_paused/queue_block/tool_in_flight/pinned/archived/closed/waiting_user/running，
 queue_paused 缺失传 null 或省略。另传 concluded 布尔值，仅当 last_assistant_line 去除尾部空白与反引号后以【已收尾】结尾时为 true，绝不向 --health 传对话正文。
