@@ -2,6 +2,22 @@
 import { readFileSync } from 'node:fs'
 import { assertIndependent, digestRoute, seat, verifyCandidate } from '../../approve-exec/scripts/lib/seat-check.mjs'
 
+function objectValue(value) {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) } catch { return null }
+}
+
+// 只匹配宿主的 helper 工具，不把恰好提到 get_task_digest 的其他命令当作读取。
+function digestTarget(raw) {
+  const call = objectValue(raw)
+  const tool = call?.mcpToolName || call?.toolName || call?.name
+  if (!/^(?:mcp__cindy_helper__|mcp_cindy_helper_|cindy_helper:)(?:call|run)_tool$/.test(tool)) return null
+  const input = objectValue(call.input ?? call.arguments)
+  if (input?.name !== 'get_task_digest') return null
+  const id = objectValue(input.args ?? input.arguments)?.session_id
+  return typeof id === 'string' ? id.split('::').at(-1) : null
+}
+
 function latestDigest(db, lead, id, after, parseResult) {
   const rows = db.prepare(`SELECT u.content AS request, r.content AS response
     FROM messages u LEFT JOIN messages r ON r.session_id=u.session_id AND r.role='tool_result'
@@ -9,11 +25,7 @@ function latestDigest(db, lead, id, after, parseResult) {
     WHERE u.session_id=? AND u.role='tool_use' AND u.rewind_at IS NULL
       AND u.rowid>? AND u.content LIKE '%get_task_digest%' ORDER BY u.rowid DESC, r.rowid DESC`)
   for (const row of rows.iterate(lead, after)) {
-    const call = JSON.parse(row.request)
-    const tool = call.mcpToolName ?? call.toolName ?? call.name
-    const input = typeof call.input === 'string' ? JSON.parse(call.input) : call.input
-    if (tool !== 'mcp__cindy_helper__call_tool' || input?.name !== 'get_task_digest' ||
-        input.args?.session_id?.split('::').at(-1) !== id) continue
+    if (digestTarget(row.request) !== id) continue
     const result = parseResult(row.response)
     if (result?.ok !== true || result.session_id !== id || !result.current_route?.provider_id) break
     return result
@@ -28,6 +40,9 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   const parent = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(lead)
   const controller = seat(parent, '派工主控')
   const author = latestDigest(db, lead, authorId, after, parseResult)
+  if (/^lead-/i.test(String(author.title ?? '').trim()) || author.current_route.model_group?.id === 'praise-decide') {
+    throw new Error('多单主控不能代替实际作者，请读取写代码的执行会话')
+  }
   const ref = receipts.repo.split('/')[1] + '#' + receipts.pr
   if (!String(author.pr_status).split(';').some(line => line.trim().split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())) {
     throw new Error('实际作者回执未关联当前 PR')

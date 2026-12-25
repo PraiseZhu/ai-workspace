@@ -231,7 +231,7 @@ function fixture(t, {
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
   batchDispatch = null,
-  afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
+  authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
   reviewerPmr = null,
   testerPmr = null,
   reviewerExecDevice = null,
@@ -345,7 +345,7 @@ function fixture(t, {
     const add = db.prepare("INSERT INTO messages VALUES ('lead',?,?,NULL,200,NULL,?)")
     add.run('tool_use', JSON.stringify({ toolName: 'mcp__cindy_helper__call_tool',
       input: { name: 'get_task_digest', args: { session_id } } }), session_id)
-    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, pr_status: 'PR ai-workspace#42 draft' }), session_id)
+    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, title: session_id === 'author' ? authorTitle : 'worker', pr_status: 'PR ai-workspace#42 draft' }), session_id)
   }
   digest('author', 'praise-write-logic', actualAuthor)
   digest(remote ? 'remote' : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
@@ -1219,6 +1219,8 @@ test('#604 拒绝假摘要、旧回执、缺来源、切模、低强度和无效
     [{ actualReview: { effort: 'medium' } }, /强审.*排队/],
     [{ actualReview: { provider_id: 'unavailable' } }, /强审.*排队/],
     [{ actualReview: { model_group: { id: 'praise-review-light-agy' } } }, /派工路由/],
+    [{ authorTitle: 'lead-fixture' }, /多单主控/],
+    [{ actualAuthor: { model_group: { id: 'praise-decide' } } }, /多单主控/],
     [{ actualAuthor: { model: 'gpt-other' } }, /与宿主实际来源不符/],
     [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='author'" }, /切模/],
     [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='review'" }, /切模/],
@@ -1233,4 +1235,20 @@ test('#604 拒绝假摘要、旧回执、缺来源、切模、低强度和无效
     await assert.rejects(api.invoke(), message)
     assert.deepEqual(api.writes, [])
   }
+})
+
+test('#604 不同引擎的宿主读取格式兼容，无关文本不能冒充或遮挡真实回执', async t => {
+  for (const name of ['mcp_cindy_helper_call_tool', 'cindy_helper:call_tool', 'mcp__cindy_helper__run_tool']) {
+    const api = writer(t, { afterDigest: `
+      UPDATE messages SET content=replace(replace(replace(content,
+        'mcp__cindy_helper__call_tool','${name}'), '"input":','"arguments":'), '"args":','"arguments":')
+        WHERE role='tool_use' AND content LIKE '%get_task_digest%';
+      INSERT INTO messages VALUES ('lead','tool_use','get_task_digest',NULL,201,NULL,'other');
+      INSERT INTO messages VALUES ('lead','tool_use','{"toolName":"shell","input":"get_task_digest"}',NULL,202,NULL,'other2');
+    ` })
+    assert.equal((await api.invoke()).conclusion, 'success')
+  }
+  const forged = writer(t, { afterDigest: "UPDATE messages SET content=replace(content,'mcp__cindy_helper__call_tool','other:call_tool')" })
+  await assert.rejects(forged.invoke(), /宿主回执/)
+  assert.deepEqual(forged.writes, [])
 })
