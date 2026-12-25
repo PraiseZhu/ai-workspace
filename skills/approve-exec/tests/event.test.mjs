@@ -423,3 +423,24 @@ test('复判逐条签收，只有原会话同步并复测的当前提交能登�
   send('withdraw',{session:'original',note:'手动撤回'});
   assert.throws(()=>send('upstream_ack',ack),/原执行会话/);
 });
+
+test('跨仓完工只查声明的下游仓，任务仓同号 PR 的绿灯不能替代目标仓',()=>{
+  const fixture = eventFixture();
+  const gh = ghFrom(fixture);
+  const other = 'acme/other';
+  fixture[`api repos/${REPO}/issues/11`]={body:'> 子 issue · PR 在 '+other};
+  const base = 'd'.repeat(40);
+  fixture[`api repos/${other}/pulls/5`]={state:'open',head:{sha:HEAD,ref:'work'},base:{ref:'main',sha:base},body:'任务 issue：'+A};
+  fixture[`api repos/${other}/compare/${base}...${HEAD}`]={status:'ahead',behind_by:0};
+  const checks=fixture[`pr checks 5 --repo ${other} --json name,bucket`]=[{name:'test',bucket:'fail'}];
+  const args={gh,itemRef:A,now:NOW};
+  emit({...args,type:'dispatch',session:'original',note:'预开工'});
+  const {id}=emit({...args,type:'upstream_review',head:base,note:'不用改：契约一致'});
+  const receipt={...args,type:'upstream_ack',head:base,note:id,session:'original'};
+  emit(receipt);
+  const complete=()=>emit({...receipt,pr:5,doneHead:HEAD});
+  assert.throws(complete,/复测未通过/);
+  checks[0].bucket='pass';
+  assert.equal(complete().duplicate,false);
+  assert.equal(list({gh,itemRef:A}).events.at(-1).pr_repo,other);
+});

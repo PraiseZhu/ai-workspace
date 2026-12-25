@@ -17,7 +17,8 @@ test('两个前置分别合入，签收后中断只续办缺项，改写提交�
     assert.ok(data[path],path);
     return data[path];
   };
-  const pull = data['repos/'+repo+'/pulls/30']={
+  data['repos/'+repo+'/issues/3']={body:'> 子 issue · PR 在 acme/other'};
+  const pull = data['repos/acme/other/pulls/30']={
     state:'open', body:'任务 issue：'+ref, head:{sha:sha(3),ref:'work'},base:{ref:'main'}
   };
   const deps = [1,2].map(n=>{
@@ -51,8 +52,8 @@ test('两个前置分别合入，签收后中断只续办缺项，改写提交�
   assert.equal(read().ok,false);
   assert.deepEqual(notices(5),[]);
   assert.equal(notices(40).length,2);
-  const finish=(head,note)=>add('upstream_ack',{head,note,done_head:pull.head.sha,owner:'1',pr:30,branch:'work',base:'main',tested_base:sha(1),checks:'全部 2 项检查跑完且通过（含 skipping）'});
-  add('upstream_ack',{head:first,note:'2',done_head:pull.head.sha,owner:'1',pr:30,branch:'work',base:'main'});
+  const finish=(head,note)=>add('upstream_ack',{head,note,done_head:pull.head.sha,owner:'1',pr:30,pr_repo:'acme/other',branch:'work',base:'main',tested_base:sha(1),checks:'全部 2 项检查跑完且通过（含 skipping）'});
+  add('upstream_ack',{head:first,note:'2',done_head:pull.head.sha,owner:'1',pr:30,pr_repo:'acme/other',branch:'work',base:'main'});
   assert.equal(read().ok,false,'缺实测基线和复测证据时不得放行');
   finish(first,'2');
   assert.equal(notices(41).length,1);
