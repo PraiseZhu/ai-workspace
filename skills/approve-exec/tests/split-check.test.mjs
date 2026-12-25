@@ -52,3 +52,17 @@ test('尾斜杠目录重叠只提示',()=>{
   for (const path of ['tests/','tests/a.js'])
     assert.equal(checkSplit([row(1,'无','tests/'),row(2,'无',path)])[0].hint,true);
 });
+
+test('交叉通配不依赖已存在文件，区分目录层数和互斥后缀',()=>{
+  for (const [a,b,hit] of [
+    ['src/**/a*.js','src/pages/*b.js',true],
+    ['src/**/a*.js','src/*b.js',true],
+    ['src/*/a*.js','src/*b.js',false],
+    ['src/**/a*.js','src/pages/*.ts',false],
+    ['src/a*/','src/*b/index.js',true],
+    ['src/**/a/**','src/b/**/c',true],
+  ]) {
+    for (const [x,y] of [[a,b],[b,a]])
+      assert.equal(checkSplit([row(1,'无',x),row(2,'无',y)]).length,Number(hit),x+' / '+y);
+  }
+});

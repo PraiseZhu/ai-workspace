@@ -117,3 +117,11 @@ test('通过软链执行预检也拒绝错误仓名', async t => {
   const imported = spawnSync(process.execPath, ['-e', 'import(' + JSON.stringify(url.href) + ')', 'nonexistent-arg']);
   assert.equal(imported.status, 0, imported.stderr.toString());
 });
+
+test('事实拼错和字符串布尔在读取远端之前报错，嵌套只读路径不算改自动检查',()=>{
+  for (const facts of [{onilne:true},{access:'false'},{files:'a.js'},{retiredChecks:'ci'}]) {
+    assert.throws(()=>inspect('example/demo',facts,()=>assert.fail('不应读取远端')),/未知字段|布尔|数组/);
+  }
+  const body='## 范围\n- 做：`src/a.js`\n- 只读：\n  - `.github/ci/run`';
+  assert.equal(inspect('example/demo#1',{},url=>url.includes('/issues/')?{state:'open',body}:null)[0].result,'没事');
+});
