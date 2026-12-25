@@ -1,5 +1,5 @@
 // 来源只存在派单机。登记不可覆盖，提醒回执和渠道回执分别落盘。
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +58,7 @@ function receipt(ref, moment, kind) {
 function recorded(file) {
   try {
     const row = read(file);
-    if (!['done','sent'].includes(row?.kind) || receipt(row.ref,row.moment,row.kind)!==file || !Number.isFinite(Date.parse(row.at))) throw Error('回填回执格式错误');
+    if (!['done','sent','finished'].includes(row?.kind) || receipt(row.ref,row.moment,row.kind)!==file || !Number.isFinite(Date.parse(row.at))) throw Error('回填回执格式错误');
     return true;
   } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
 }
@@ -71,9 +71,11 @@ function facts(ref, ghFor) {
   const gh = ghFor(ref.split('/')[0]);
   const {root,children} = readRoot(gh,ref);
   const result = new Map();
+  let openPull = false;
   for (const {repo,issue} of [root,...children]) {
     const task = {...parseIssueRef(repo+'#'+issue.number),issue};
     for (const pr of linkedPulls(ghFor(repo.split('/')[0]),task)) {
+      if (pr.state === 'open') openPull = true;
       result.set('opened:'+pr.ref, '已开 PR '+pr.ref);
       if (pr.merged) result.set('merged:'+pr.ref, '已合入 PR '+pr.ref);
     }
@@ -81,18 +83,35 @@ function facts(ref, ghFor) {
   const {verdicts} = history(readIssueComments(gh,root.repo,root.number));
   for (const v of verdicts) result.set('verdict:'+v.comment.id, '第 '+v.number+' 次验收'+v.result);
   if (root.issue.state === 'closed') result.set('closed','issue 已关闭');
-  return result;
+  const final = verdicts.at(-1)?.result === '通过' || root.issue.state_reason === 'not_planned';
+  return {result, complete: result.has('closed') && final && !openPull};
 }
 
-export function pending(ghFor=defaultGhFactory()) {
-  const rows = [];
+function activeRefs() {
   const files = readdirSync(base()).filter(f=>!f.startsWith('.') && f!=='receipts');
-  if (!files.length) throw Error('缺少回填登记');
-  if (!readdirSync(base()).includes('receipts')) throw Error('缺少回填回执目录');
-  for (const {ref} of files.map(registration)) {
-    for (const [moment,summary] of facts(ref,ghFor)) {
-      if (!recorded(receipt(ref,moment,'done')))
-        rows.push({ref,moment,summary,notified:recorded(receipt(ref,moment,'sent'))});
+  if (!statSync(join(base(),'receipts')).isDirectory()) throw Error('回执目录无效');
+  return files.map(file=>registration(file).ref).filter(ref=>!recorded(receipt(ref,'closed','finished')));
+}
+
+function pendingFor(ref, ghFor) {
+  const {result,complete} = facts(ref,ghFor);
+  const rows = [];
+  for (const [moment,summary] of result) {
+    if (!recorded(receipt(ref,moment,'done')))
+      rows.push({ref,moment,summary,notified:recorded(receipt(ref,moment,'sent'))});
+  }
+  // 关单可能早于验收。只在读完全部事实且每一项都已回填后退场。
+  if (complete && !rows.length) mark(ref,'closed','finished');
+  return rows;
+}
+
+export function pending(ghFor=defaultGhFactory(), failures=null) {
+  const rows = [];
+  for (const ref of activeRefs()) {
+    try { rows.push(...pendingFor(ref,ghFor)); }
+    catch (error) {
+      if (!failures) throw error;
+      failures.push(ref);
     }
   }
   return rows;
@@ -100,7 +119,18 @@ export function pending(ghFor=defaultGhFactory()) {
 
 if (isMain(import.meta.url)) {
   const [cmd,ref,arg] = process.argv.slice(2);
-  if (cmd === 'pending') console.log(JSON.stringify(pending()));
+  if (cmd === 'active') console.log(JSON.stringify(activeRefs()));
+  else if (cmd === 'pending' && ref) {
+    const row = registration(key(ref)+'.json');
+    console.log(JSON.stringify(recorded(receipt(row.ref,'closed','finished')) ? [] : pendingFor(row.ref,defaultGhFactory())));
+  } else if (cmd === 'pending') {
+    const failures = [];
+    console.log(JSON.stringify(pending(defaultGhFactory(),failures)));
+    if (failures.length) {
+      console.error('读取回填事实失败：'+failures.join('、'));
+      process.exitCode = 1;
+    }
+  }
   else if (cmd === 'source') console.log(JSON.stringify(registration(key(ref)+'.json').source));
   else if (cmd === 'register') registerSource(ref,read(arg).source);
   else if (cmd === 'mark') mark(ref,arg);

@@ -44,9 +44,9 @@ description: BUILD：收「[回填]」提醒并回填来源线程；处理「请
 
 看板派单发来的 `[回填] <单号> <时刻>` 由 BUILD 主会话处理。核对宿主来源，按以下步骤在派单机操作。其他主控和执行会话不向渠道发送。
 
-1. 运行 `node scripts/backfill.mjs pending` 核对单号、时刻和事实摘要。已不在清单里的不重发。`notified` 只表示 BUILD 收到了提醒。
+1. 运行 `node scripts/backfill.mjs pending <单号>` 核对单号、时刻和事实摘要。已不在清单里的不重发。`notified` 只表示 BUILD 收到了提醒。
 2. 用 `node scripts/backfill.mjs source <单号>` 在本机读取来源，核对渠道、线程标识与链接。按 AGENTS.md 第 8 节的固定首行和正文格式，用 `send_to_session` 发给登记的来源渠道会话 `session`，由它回填原线程。地址不要贴到 GitHub。
-3. 核实原线程送达后运行 `node scripts/backfill.mjs mark <单号> <时刻>`，时刻原样复制。送达不明先核对渠道回执，失败由 BUILD 重试，未送达不 mark。看板只重试提醒投递失败的项。
+3. 核实原线程送达后运行 `node scripts/backfill.mjs mark <单号> <时刻>`，时刻原样复制。送达不明先核对渠道回执，失败由 BUILD 重试，未送达不 mark。看板只重试提醒投递失败的项。某单读取失败会单独报错，其余单继续投递。关单且验收通过或决定不做、没有打开的关联 PR、所有时刻均已回填后，停止查询该单。
 
 ## 收件先分类
 

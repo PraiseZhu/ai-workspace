@@ -106,7 +106,7 @@ def runner(cmd,**kwargs):
         data=[dict(ref="acme/app#10",moment=m,summary="事实",notified=any(m in f.name for f in files)) for m in ["closed","verdict:2"]]
         data[1]["notified"]=any("verdict%3A2" in f.name for f in files)
         return subprocess.CompletedProcess(cmd,0,json.dumps(data))
-    if cmd[2]=="sent": return subprocess.run(cmd,**kwargs)
+    if cmd[2] in ("active","sent"): return subprocess.run(cmd,**kwargs)
     return subprocess.CompletedProcess(cmd,0,"{}")
 def run(dry=False):
     return mod.run_once(client=Client(),target_session_id="build",runner=runner,dry_run=dry)
@@ -115,9 +115,55 @@ assert not seen
 assert len(run()["failed"])==1 and len(seen)==2
 assert len(run()["backfill"])==1 and seen[0]==seen[2]
 assert not run()["backfill"] and len(seen)==3
+original=runner
+def runner(cmd,**kwargs):
+    if cmd[2]=="active": return subprocess.CompletedProcess(cmd,0,'["other/repo#1","acme/app#10"]')
+    if cmd[2]=="pending":
+        if cmd[3]=="other/repo#1": raise subprocess.TimeoutExpired(cmd,120)
+        return subprocess.CompletedProcess(cmd,0,json.dumps([dict(ref=cmd[3],moment="verdict:3",summary="事实",notified=False)]))
+    return original(cmd,**kwargs)
+result=run()
+assert result["failed"]==[dict(kind="backfill",ref="other/repo#1",error="TimeoutExpired")]
+assert result["backfill"]==["acme/app#10 verdict:3"] and len(seen)==4
 `],{cwd:root});
 });
 test('回填写明收件人、格式和送达后标记',()=>{
   const doc=readFileSync(new URL('../SKILL.md',import.meta.url),'utf8');
   assert.match(doc,/## 回填[^]*?\[回填\][^]*?第 8 节[^]*?来源渠道会话[^]*?送达后[^]*?backfill.mjs mark/);
+});
+
+test('演练删完最后一张登记仍能派单，回执目录损坏则报错',t=>{
+  const dir=setup(t);
+  registerSource(ref,source);
+  rmSync(dir+'/backfill/'+encodeURIComponent(ref)+'.json');
+  assert.deepEqual(pending(),[]);
+  rmSync(dir+'/backfill/receipts',{recursive:true});
+  assert.throws(()=>pending(),/receipts|回执/);
+});
+
+test('全部回填后停止轮询，单独标记关闭不能漏掉验收或 PR',t=>{
+  setup(t);
+  registerSource(ref,source);
+  mark(ref,'closed');
+  const rows=pending(github());
+  assert.equal(rows.length,3);
+  for (const row of rows) mark(ref,row.moment);
+  assert.deepEqual(pending(github()),[]);
+  let calls=0;
+  pending(()=>{calls++; return github()();});
+  assert.equal(calls,0);
+});
+
+test('单个仓库读取失败保留失败单号，另一仓仍列出四项',t=>{
+  setup(t);
+  registerSource('aaa/example#1',source);
+  registerSource(ref,source);
+  const failures=[];
+  const rows=pending(owner=>{
+    if (owner==='aaa') throw Error('模拟读取失败');
+    return github()();
+  },failures);
+  assert.deepEqual(failures,['aaa/example#1']);
+  assert.equal(rows.length,4);
+  assert.ok(rows.every(row=>row.ref===ref));
 });

@@ -532,25 +532,34 @@ def dispatch_backfill(client, target, sdir, failed, runner):
             (sdir / "backfill").lstat()
         except FileNotFoundError:
             return sent
-        rows = json.loads(run("pending"))
-        if not isinstance(rows, list):
-            raise DispatchRunError("回填清单格式错误")
-        for row in rows:
-            if row["notified"]:
-                continue
-            ref, moment = row["ref"], row["moment"]
-            message = f"[回填] {ref} {moment}\n{row['summary']}"
+        refs = json.loads(run("active"))
+        if not isinstance(refs, list):
+            raise DispatchRunError("回填登记格式错误")
+        # 每张单独立调用，超时或读取失败不丢弃其他单的投递结果。
+        for ref in refs:
             try:
-                rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
-                if (not isinstance(rc, dict) or rc.get("target_session_id", target) != target
-                        or rc.get("ok", True) is not True
-                        or ("ok" not in rc and (rc.get("target_session_id") != target
-                            or rc.get("wake_kind") not in ("queued", "resumed", "already-active")))):
-                    raise DispatchRunError("未收到 BUILD 成功回执")
-                run("sent", ref, moment)
-                sent.append(f"{ref} {moment}")
+                rows = json.loads(run("pending", ref))
+                if not isinstance(rows, list) or any(row["ref"] != ref for row in rows):
+                    raise DispatchRunError("回填清单与单号不一致")
             except Exception as exc:
-                failed.append({"kind": "backfill", "ref": ref, "moment": moment, "error": type(exc).__name__})
+                failed.append({"kind": "backfill", "ref": ref, "error": type(exc).__name__})
+                continue
+            for row in rows:
+                if row["notified"]:
+                    continue
+                ref, moment = row["ref"], row["moment"]
+                message = f"[回填] {ref} {moment}\n{row['summary']}"
+                try:
+                    rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+                    if (not isinstance(rc, dict) or rc.get("target_session_id", target) != target
+                            or rc.get("ok", True) is not True
+                            or ("ok" not in rc and (rc.get("target_session_id") != target
+                                or rc.get("wake_kind") not in ("queued", "resumed", "already-active")))):
+                        raise DispatchRunError("未收到 BUILD 成功回执")
+                    run("sent", ref, moment)
+                    sent.append(f"{ref} {moment}")
+                except Exception as exc:
+                    failed.append({"kind": "backfill", "ref": ref, "moment": moment, "error": type(exc).__name__})
     except Exception as exc:
         failed.append({"kind": "backfill", "error": f"读取回填登记失败 ({type(exc).__name__})"})
     return sent
