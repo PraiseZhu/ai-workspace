@@ -8,7 +8,7 @@ const checkpoints = [
   [1440, 'delivery', '报告交付进展'],
 ];
 
-export function pilotClock({ startedAt, now, pauses = [], events = [] }, digest, previewAt) {
+export function pilotClock({ startedAt, now, pauses = [], events = [] }, digest, previewAt, previewMedia) {
   const inRange = t => Number.isSafeInteger(t) && t >= startedAt && t <= now;
   if (!Number.isSafeInteger(startedAt) || startedAt < 0 || !inRange(now)) throw new Error('任务时钟无效');
   let pausedMs = 0;
@@ -29,12 +29,14 @@ export function pilotClock({ startedAt, now, pauses = [], events = [] }, digest,
   let last = startedAt;
   if (previewAt != null) {
     if (!inRange(previewAt)) throw new Error('试片交付时间越界');
+    seen.add(previewMedia);
     first.set('pilot', previewAt);
     last = previewAt;
   }
-  for (const e of [...events].sort((a, b) => a.at - b.at)) {
-    if (!inRange(e.at) || e.digest !== digest || e.verified !== true ||
-        !/^[a-f0-9]{64}$/.test(e.artifact ?? '') || typeof e.artifact !== 'string' ||
+  const ordered = events.filter(e => inRange(e?.at)).sort((a, b) => a.at - b.at);
+  for (const e of ordered) {
+    if (e.digest !== digest || e.verified !== true ||
+        typeof e.artifact !== 'string' || !/^[a-f0-9]{64}$/.test(e.artifact) ||
         seen.has(e.artifact) || e.stage === 'pilot' || !checkpoints.some(([, key]) => key === e.stage)) continue;
     seen.add(e.artifact);
     if (!first.has(e.stage)) first.set(e.stage, e.at);
