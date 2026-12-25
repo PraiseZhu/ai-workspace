@@ -860,7 +860,7 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
     command = shlex.join(["python3", str(Path(__file__).resolve()), "--health", str(directory.resolve()), batch])
     message = f"""一次性会话状态检查，仅处理以下本机会话，限本轮 4 分钟。地址列表 {json.dumps(targets)}
 发 resume 前先只读核查：首次回传 --health 前调用 cindy_helper.list_sessions（device=local，include_deleted=true，按 nextCursor 翻页），按 id 精确匹配本批会话。status 为 archived 时传 archived:true，为 deleted 时传 deleted:true，两者均禁止发送；未查到不能推断为归档。
-对 {json.dumps([sid for sid in targets if local[sid].get("queue_watch")])} 另调用 cindy_helper.list_session_queue，最早待处理消息只回传 oldest={{"id":"消息编号","at":入队时间的Unix秒数}}，空队列必须传 oldest:null，读取失败传 queue_error:true 和错误类别，不传正文。
+对 {json.dumps([sid for sid in targets if local[sid].get("queue_watch")])} 逐个调用 cindy_helper.list_session_queue。列表内每个会话都必须显式携带 oldest 字段，最早待处理消息只回传 oldest={{"id":"消息编号","at":入队时间的Unix秒数}}，空队列必须传 oldest:null，读取失败传 queue_error:true 和错误类别，不传正文。
 并行调用 cindy_helper.get_task_digest，向命令 {command} 的标准输入传 JSON 对象，键为各裸会话号，
 查询失败回传对应 session_id、ok:false 和宿主错误码 code，不传错误正文。成功值仅取 ok/session_id/phase/queued_count/queue_paused/queue_block/tool_in_flight/pinned/archived/deleted/closed/waiting_user/running，
 queue_paused 缺失传 null 或省略。另传 concluded 布尔值，仅当 last_assistant_line 去除尾部空白与反引号后以【已收尾】结尾时为 true，绝不向 --health 传对话正文。
