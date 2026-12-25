@@ -77,3 +77,9 @@ test('SC4 每个保护项都需明确解除，回读才确认归档', () => {
   assert.throws(() => check([], { requests: [ask('a'), ask('a')] }), /duplicate/)
   assert.throws(() => check([answer('b')]), /Unmatched/)
 })
+
+test('SC1 清单遗漏旧帖或新回执缺请求编号时不能给出归档候选', () => {
+  for (const receipt of [{ postId: 'missing' }, { postId: 'p', seq: 2, type: 'blocked' }]) {
+    assert.throws(() => check([answer('a'), receipt]), /Unmatched/)
+  }
+})
