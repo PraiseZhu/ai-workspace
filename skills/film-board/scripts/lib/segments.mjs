@@ -2,13 +2,24 @@ import assert from 'node:assert/strict';
 
 // 从尾部找可行切点，避免贪心切出不足十秒的尾段。
 export function split(shots) {
+  const ids = new Set();
+  for (const shot of shots) {
+    assert(shot.id && !ids.has(shot.id), '缺少或重复镜号');
+    ids.add(shot.id);
+    assert(Number.isFinite(shot.seconds) && Math.round(shot.seconds * 1000) > 0, '镜长不足一毫秒');
+  }
   const next = new Map([[shots.length, null]]);
   for (let i = shots.length - 1; i >= 0; i--) {
     let ms = 0;
     for (let j = i; j < shots.length && shots[j].scene === shots[i].scene; j++) {
       ms += Math.round(shots[j].seconds * 1000);
       if (ms > 30000) break;
-      if (ms >= 10000 && next.has(j + 1)) next.set(i, j + 1);
+      // 短场理由只认场景首镜，不能把同场的短尾单独豁免。
+      const reason = shots[i].shortSceneReason;
+      const independent = typeof reason === 'string' && reason.trim() &&
+        (i === 0 || shots[i - 1].scene !== shots[i].scene) &&
+        (j + 1 === shots.length || shots[j + 1].scene !== shots[i].scene);
+      if ((ms >= 10000 || independent) && next.has(j + 1)) next.set(i, j + 1);
     }
   }
   assert(shots.length && next.has(0), '无法按场景切成 10–30 秒的段，请调整镜长或拆镜');
@@ -18,10 +29,32 @@ export function split(shots) {
     const group = shots.slice(i, next.get(i));
     const start = cursor;
     for (const shot of group) cursor += Math.round(shot.seconds * 1000);
-    result.push({ scene: group[0].scene, ids: group.map(s => s.id),
+    result.push({
+      ...(cursor - start < 10000 ? { shortSceneReason: group[0].shortSceneReason } : {}),
+      scene: group[0].scene, ids: group.map(s => s.id),
       start_sec: start / 1000, end_sec: cursor / 1000, duration_sec: (cursor - start) / 1000 });
   }
   return result;
+}
+
+// 预览可跨制作段或在段内切镜，映射按镜号保留两个分组的归属。
+export function mapPreviews(shots, segments, previews) {
+  assert.deepEqual(segments, split(shots), '制作段与分镜不一致');
+  assert.deepEqual(previews.flatMap(p => p.ids), shots.map(s => s.id), '预览缺镜、重叠或乱序');
+  const production = new Map(segments.flatMap((s, index) => s.ids.map(id => [id, index])));
+  const seen = new Set();
+  let cursor = 0;
+  let productionCursor = 0;
+  return previews.map(({ id, ids }) => {
+    assert(typeof id === 'string' && id.trim() && !seen.has(id) && Array.isArray(ids) && ids.length,
+      '预览段缺镜或编号重复');
+    seen.add(id);
+    return { id, shots: ids.map(shotId => {
+      const start = cursor;
+      cursor += Math.round(shots[productionCursor++].seconds * 1000);
+      return { id: shotId, segment: production.get(shotId), start_sec: start / 1000, end_sec: cursor / 1000 };
+    }) };
+  });
 }
 
 export function validateFrames(segments, frames) {
