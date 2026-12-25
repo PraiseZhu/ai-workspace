@@ -256,6 +256,9 @@ test('预审：章程是 feature 且改了源码时，要有当前版本的预�
   assert.deepEqual(failed(none), ['prereview']);
   assert.match(none.checks.find((c) => c.name === 'prereview').detail, /当前版本没有预审记录/);
   assert.deepEqual(failed(checkPr({ ...withCharter('feature', { files, events: [pre('b'.repeat(40))] }), ref: A, pr: 5 })), ['prereview']);
+  for (const wrong of [{ pr: 99 }, { ref: 'other/repo#1' }]) {
+    assert.deepEqual(failed(checkPr({ ...withCharter('feature', { files, events: [{ ...pre(HEAD), ...wrong }] }), ref: A, pr: 5 })), ['prereview']);
+  }
   assert.equal(checkPr({ ...withCharter('feature', { files, events: [pre(HEAD)] }), ref: A, pr: 5 }).ok, true);
 });
 

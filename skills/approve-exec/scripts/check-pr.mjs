@@ -427,7 +427,8 @@ export function checkPr({
   const login = ghAuthors(gh);
   const charter = parent ? selectCharter(readComments(gh, commentsPath(parent)), login) : null;
   if (needsPrereview(charter, files)) {
-    const done = parseEvents(readComments(gh, commentsPath(ref)), login).events.some((e) => e.type === 'prereview' && e.head === actualHead);
+    const done = selectChildEvents(readComments(gh, commentsPath(ref)), ref, login)
+      .some((e) => e.type === 'prereview' && e.pr === pr && e.head === actualHead);
     add('prereview', done, done ? '当前版本有预审记录' : '当前版本没有预审记录：按 owner-protocol.md「预审」审完再发待验收');
   } else add('prereview', true, '章程未要求预审');
 

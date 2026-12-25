@@ -1,3 +1,4 @@
+import { hasCompletedReport, verifySource, workerAddress } from './local-review-check-source.mjs'
 import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -5,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
+import { reviewBinding, computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
 import { sign } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -27,7 +28,7 @@ const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2
 function parseArgs([action, ...args]) {
   const allowed = action === 'read'
     ? ['repo', 'pr']
-    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest', 'user-override-quote', 'user-override-at', 'user-override-role']
+    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest', 'tester-digest', 'user-override-quote', 'user-override-at', 'user-override-role']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
@@ -304,6 +305,8 @@ function extractWorkerDispatches(rawContent) {
     role: String(w?.role ?? '').trim(),
     label: String(w?.label ?? '').trim(),
     model_group: String(w?.model_group ?? '').trim(),
+    agent: String(w?.agent ?? '').trim(),
+    provider: String(w?.provider_id ?? '').trim(),
     model: String(w?.model ?? '').trim(),
     target_device: String(w?.execution_device_id ?? '').trim(),
     message: String(w?.initial_task ?? w?.task ?? w?.message ?? ''),
@@ -331,11 +334,11 @@ function parseToolResultPayload(resText) {
     return textPart ? parseToolResultPayload(textPart.text) : null
   }
   if (!obj || typeof obj !== 'object') return null
+  if (obj.ok === false || obj.is_error === true || obj.isError === true) return { failed: true }
   if (obj.type === 'tool_result_compacted') return { compacted: true }
   if (typeof obj.content === 'string' && !('results' in obj) && !('worker_id' in obj)) {
     return parseToolResultPayload(obj.content)
   }
-  if (obj.ok === false || obj.is_error === true) return { failed: true }
   return obj
 }
 
@@ -493,7 +496,7 @@ export function verifyWorkerRoute({ db, worker, role, expectedRoutes, exactRoute
     return { mode: 'model_group', route: item.model_group }
   }
   if (userOverride) {
-    return { mode: 'user_override', override: userOverride }
+    return { mode: 'user_override', override: userOverride, model: item.model, agent: item.agent, provider: item.provider }
   }
   const target = String(item.target_device || worker.execution_device_id || '').trim()
   const isRemote = (Boolean(target) && target.toLowerCase() !== 'local') || Boolean(worker.remote_session_id)
@@ -524,36 +527,47 @@ function workerReport(db, id, role, head, receipts, routeContext) {
     JOIN sessions lead ON lead.id=t.lead_session_id WHERE w.id=?`).get(id)
   if (!worker) return null
   const { session_id: local, remote_session_id: remote, lead_session_id: lead } = worker
-  if (worker.role !== role || worker.status !== 'done' || !local || !lead || local === lead || remote === lead) {
+  if (worker.role !== role || !['done', 'idle'].includes(worker.status) || !local || !lead || local === lead || remote === lead) {
     throw new Error(`${role} 身份不独立、角色错误或尚未完成`)
   }
-  const latest = db.prepare(`SELECT content FROM messages WHERE session_id=? AND role='assistant'
+  const latest = db.prepare(`SELECT rowid AS position, content FROM messages WHERE session_id=? AND role='assistant'
     AND rewind_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(local)
   let report
+  let position = latest?.position
   if (latest) {
     if (!db.prepare('SELECT 1 FROM sessions WHERE id=?').get(local)) throw new Error('缺本机子会话')
+    if (worker.status === 'idle' && !hasCompletedReport(db, local, parseToolResultPayload)) {
+      throw new Error(role + ' 缺少可核实的交卷成功回执')
+    }
     report = latest.content
   } else if (remote) {
     // 只信宿主标记的自动桥接，不采信主会话手写的 worker 编号。
-    report = db.prepare(`SELECT json_extract(agent_meta,'$.origin.displayText') AS text FROM messages
+    const bridge = db.prepare(`SELECT rowid AS position, json_extract(agent_meta,'$.origin.displayText') AS text FROM messages
       WHERE session_id=? AND role='user' AND rewind_at IS NULL AND json_valid(agent_meta)
       AND json_extract(agent_meta,'$.origin.kind')='orca' AND json_extract(agent_meta,'$.origin.autoBridge')=1
       AND json_extract(agent_meta,'$.origin.senderSessionId') IN (?,?)
-      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(lead, local, remote)?.text
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(lead, local, remote)
+    position = bridge?.position
+    report = bridge?.text
     if (/^\[[^\r\n]+: worker 异常终止\]/.test(report ?? '')) throw new Error('远端 Worker 异常终止，不能采信桥接回报')
     if (report && !/^\[[^\r\n]+: worker 已完成，系统自动回传结果\]\r?\n\r?\n/.test(report)) {
       throw new Error('远端 Worker 桥接缺少完成头，不能采信回报')
     }
     report = report?.replace(/^\[[^\r\n]+: worker 已完成，系统自动回传结果\]\r?\n\r?\n/, '')
   }
-  const lastLine = String(report ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? ''
-  const receipt = /^local-review (reviewer|tester) ([a-f0-9]{7,40}) success P0=0 P1=0 P2=0$/.exec(lastLine)
-  if (!receipt || receipt[1] !== role || !head.startsWith(receipt[2])) {
+  const lines = String(report ?? '').trim().split(/\r?\n/).map(line => line.trim())
+  const lastLine = lines.at(-1) ?? ''
+  const receipt = /^local-review (reviewer|tester) ([a-f0-9]{40}) success P0=0 P1=0 P2=0$/.exec(lastLine)
+  if (!receipt || receipt[1] !== role || head !== receipt[2]) {
     throw new Error(`${role} 缺当前 head 的独立通过回报或存在 P0–P2`)
+  }
+  const bindings = lines.filter(line => line.startsWith('review-binding '))
+  if (bindings.length !== 1 || bindings[0] !== 'review-binding ' + reviewBinding(receipts.repo, receipts.pr, head, receipts['author-digest'])) {
+    throw new Error(role + ' 回报与派工作者、PR 或当前 head 不匹配')
   }
   if (role === 'reviewer') {
     const author = digestRoute(receipts['author-digest'], '作者')
-    const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', remote || local)
+    const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', workerAddress(worker))
     assertIndependent(author, reviewer)
   }
   const expectedRoutes = role === 'reviewer'
@@ -572,13 +586,26 @@ function workerReport(db, id, role, head, receipts, routeContext) {
     exactRoutes,
     userOverride: overrideForRole,
   })
-  return { sessions: [local, remote].filter(Boolean), route }
+  if (role === 'tester') {
+    const line = lines.at(-2)
+    let assertion
+    if (line?.startsWith('assert ')) {
+      try { assertion = JSON.parse(line.slice(7)) } catch { /* 与缺失断言统一拒绝 */ }
+    }
+    if (!assertion || !['case', 'expected', 'actual'].every(key =>
+      typeof assertion[key] === 'string' && assertion[key].trim()) || assertion.expected !== assertion.actual) {
+      throw new Error('tester 缺少通过的实测断言')
+    }
+  }
+  const source = verifySource(db, worker, receipts, { ...route, route: route.route ?? exactRoutes[0] }, position, parseToolResultPayload)
+  return { sessions: [local, remote].filter(Boolean), route, source, lead }
 }
 
 function checkWorkers(receipts, dirs, routeContext) {
   const { reviewer, tester, head } = receipts
   const required = tester ? { reviewer, tester } : { reviewer }
   const seen = new Map()
+  let parent
   const routes = new Map()
   for (const dir of dirs) {
     for (const file of readdirSync(dir, { withFileTypes: true })) {
@@ -591,7 +618,13 @@ function checkWorkers(receipts, dirs, routeContext) {
         for (const [role, id] of Object.entries(required)) {
           const found = workerReport(db, id, role, head, receipts, routeContext)
           if (!found) continue
-          const { sessions, route } = found
+          const { sessions, route, source, lead } = found
+          if (parent && parent !== lead) throw new Error('审测派工会话不一致')
+          parent = lead
+          if (routeContext.sources.has(role) && routeContext.sources.get(role) !== source) {
+            throw new Error('审测来源已变化，请重新核对')
+          }
+          routeContext.sources.set(role, source)
           // 升级迁移后两库可保留同一条记录，每份都要通过核验。
           for (const [other, ids] of seen) {
             if (role === other ? ids.join(':') !== sessions.join(':') : sessions.some(s => ids.includes(s))) {
@@ -719,7 +752,7 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
     if (tester && repo.toLowerCase() === 'praisezhu/ai-workspace') {
       const gray = run('scripts/e2e/workbench-graybox.mjs', ['--repo-dir', cwd, '--kind', 'ai-workspace', '--base', base, '--json'],
         [fileURLToPath(new URL('./run-graybox.mjs', import.meta.url))])
-      if (gray.summary?.fail !== 0 || !(gray.summary.pass > 0)) throw new Error('灰盒结果无效')
+      if (gray.ok !== true || gray.summary?.fail !== 0 || !Number.isSafeInteger(gray.summary.pass) || gray.summary.pass <= 0) throw new Error('灰盒结果无效')
     }
     return commands
   } finally {
@@ -736,7 +769,7 @@ async function readPrFilesWithApp(get, pullPath, expectedCount = null) {
     if (!Array.isArray(list)) throw new Error('GitHub API 未返回有效的 PR 文件列表')
     rawCount += list.length
     for (const entry of list) {
-      if (!entry?.filename) continue
+      if (typeof entry?.filename !== 'string' || !entry.filename.trim()) throw new Error('PR 文件名缺失，无法核对审查风险')
       const record = { filename: entry.filename, additions: entry.additions, deletions: entry.deletions, changes: entry.changes }
       entries.push(record)
       if (entry.previous_filename) entries.push({ ...record, filename: entry.previous_filename })
@@ -823,7 +856,7 @@ export async function main(argv = process.argv.slice(2), {
       throw new Error('full 缺独立 --tester')
     }
   }
-  const routeContext = { expectedReviewRoute: routeInfo.review_route, userOverride }
+  const routeContext = { sources: new Map(), expectedReviewRoute: routeInfo.review_route, userOverride }
   checkWorkers(args, dbDirs, routeContext)
   const commands = runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
   const workerRoutes = checkWorkers(args, dbDirs, routeContext)

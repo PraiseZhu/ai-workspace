@@ -3,6 +3,7 @@
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
 // 输出 { head, issue, review, e2e, review_tier, review_route, test_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
+import { createHash } from 'node:crypto'
 import { reviewSuffix, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
@@ -88,6 +89,13 @@ const SHA = /^[0-9a-f]{40}$/
 // 固定口径：用户 2026-11-13 定「只报本 PR 引入」；2026-11-16 复盘加「命令加 timeout」
 const SCOPE_RULE = '只报本 PR 引入、或让行为比 base（origin/<默认分支>）更差的 P0–P2。每条发现都核对 base 版是否同样触发：同样触发的列为「既有问题」，不算 P 级，并附 base 对照结果。P3 不报。每个 P0–P2 写触发条件、错误行为、实际影响、证据（文件:行）；证实不了的单列「待核实」。'
 const RUN_RULE = '每条测试和脚本命令都加 timeout 300；超时就停掉自己启动的进程，把这一项记为「本机未跑成」并写原因，接着做下一项。验证命令只写一行 pass/fail（命令、结果、日志路径），失败附一行最相关错误；完整输出写进仓内 _tmp/ 的日志文件。'
+// 只在私有派工包和完成回报中传递，避免同一提交在不同作者或 PR 间复用。
+export function reviewBinding(repo, pr, head, raw) {
+  const { harness, model } = digestRoute(raw, '作者')
+  const fields = [repo.toLowerCase(), Number(pr), head, JSON.parse(raw).session_id, harness, model]
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+}
+
 const reportRule = (role, head) =>
   `\nWorker 回报要求：先写完整报告。仅在检查通过且没有 P0–P2 时，将下面一行单独放在最后，末行后不得追加文字。失败或未完成时写明原因，不写成功行。\nlocal-review ${role} ${head} success P0=0 P1=0 P2=0`
 const SKILL_RULE = '开工先读 ~/AI-Agent/Claude/capabilities/source/skills/claude-active/review-pr/SKILL.md，按它的审查流程和分级审当前 head；只审查、只把结论回给 lead：不发评论、不 Approve、不合并、不代修、不 resolve 讨论（这个 skill 默认审过就合并，这里必须关掉）。'
@@ -127,9 +135,10 @@ export function readPr({ repo, pr }, { gh = runGh } = {}) {
 export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
   const entries = readPrFileEntries((args) => JSON.parse(gh(args)), repo, pr)
   return entries.flatMap((entry) => {
-    const record = { filename: entry?.filename, additions: entry?.additions, deletions: entry?.deletions, changes: entry?.changes }
+    if (typeof entry?.filename !== 'string' || !entry.filename.trim()) throw new Error('PR 文件名缺失，无法核对审查风险')
+    const record = { filename: entry.filename, additions: entry?.additions, deletions: entry?.deletions, changes: entry?.changes }
     return entry?.previous_filename ? [record, { ...record, filename: entry.previous_filename }] : [record]
-  }).filter((entry) => entry.filename)
+  })
 }
 
 function hasConfiguredLightRoute(id) {
@@ -222,7 +231,8 @@ export function buildPackets(opts, pr) {
     section('已知环境失败（main 上同样存在，不算本 PR 问题）', knownEnv),
   ].join('')
   const reviewRouteLine = `\n派工路由：派单时只传 model_group="${reviewRoute}"，禁止写死 model / agent / provider_id / effort。`
-  const e2eRouteLine = `\n派工路由：派单时只传 model_group="${testRoute}"（真机手测传 "${HANDTEST_ROUTE}"），禁止写死 model / agent / provider_id / effort。`
+  const e2eRouteLine = `\n派工路由：派单时只传 model_group="${testRoute}"（真机手测传 "${HANDTEST_ROUTE}"），禁止写死 model / agent / provider_id / effort。` +
+    '成功行前一行写 assert 后接单行 JSON，case、expected、actual 分别填实测用例、预期和实测结果（非空字符串），不符或未实测禁止报成功。'
   const review = [
     `单审 ${id}，${head}。${round}`,
     common,
@@ -253,6 +263,7 @@ export function buildPackets(opts, pr) {
   return {
     head: pr.head,
     issue,
+    registration: '完成后由派工会话用 get_task_digest 分别重读关联本 PR 的作者、审查员和测试员。强审来源不足时排队，不得用轻量备用登记。',
     review: review + reportRule('reviewer', pr.head),
     e2e: e2e + reportRule('tester', pr.head),
     review_tier: risk.tier,
@@ -282,7 +293,11 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   const risk = classifyReviewRisk(files)
   const hasCi = risk.tier === 'light' ? hasGreenCi(gh, a.repo, pr.head) : false
   const opt = (k) => (a[k] ? read(a[k]) : '')
-  return buildPackets({ author: digestRoute(a['author-digest'], '作者'), repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
+  const packets = buildPackets({ author: digestRoute(a['author-digest'], '作者'), repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
+  const binding = reviewBinding(a.repo, a.pr, pr.head, a['author-digest'])
+  const instruction = '\n完整报告中另起一行原样写入以下绑定值（在断言和成功行之前）：\nreview-binding ' + binding
+  for (const field of ['review', 'e2e']) packets[field] = packets[field].replace('\nWorker 回报要求', instruction + '\nWorker 回报要求')
+  return packets
 }
 
 if (isMain(import.meta.url)) {

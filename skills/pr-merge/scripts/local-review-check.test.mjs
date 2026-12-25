@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { main as makePackets, reviewBinding } from './review-packets.mjs'
+import { verifyRoutedCandidate } from './local-review-check-source.mjs'
 import { createGhGet, main } from './local-review-check.mjs'
 
 const HEAD = 'a'.repeat(40)
@@ -168,7 +170,9 @@ const env = {
 const PASS = { review: { model: 'reviewer-model', conclusion: 'success' }, findings: { P0: 0, P1: 0, P2: 0 } }
 const E2E = { conclusion: 'success', commands: [{ command: 'node --test', exitCode: 0 }] }
 
-function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [], files = [{ filename: 'src/app.mjs', additions: 5, deletions: 1, changes: 6 }], changedFiles = undefined, filesHandler = null } = {}) {
+function fakeGithub({ repo = REPO, head, checks = [run()], heads = [HEAD, HEAD], patchStatus = 200, pullBody = '', issue = null, comments = [], files = [{ filename: 'src/app.mjs', additions: 5, deletions: 1, changes: 6 }], changedFiles = undefined, filesHandler = null } = {}) {
+  const repoPath = '/repos/' + repo
+  const pullPath = repoPath + '/pulls/42'
   let headReads = 0
   const writes = []
   return {
@@ -181,7 +185,7 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
       const auth = options.headers.Authorization
       const { method } = options
       const body = options.body === undefined ? undefined : JSON.parse(options.body)
-      if (pathname === `${REPO_PATH}/installation` || pathname === '/app/installations/20/access_tokens') {
+      if (pathname === `${repoPath}/installation` || pathname === '/app/installations/20/access_tokens') {
         const [header, payload, signature] = auth.slice('Bearer '.length).split('.')
         assert.equal(JSON.parse(Buffer.from(payload, 'base64url')).iss, APP_ID)
         assert.ok(verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), testKeys.publicKey, Buffer.from(signature, 'base64url')))
@@ -190,11 +194,11 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
           return Response.json({ id: 20 })
         }
         assert.equal(method, 'POST')
-        assert.deepEqual(body, { repositories: ['ai-workspace'], permissions: { checks: 'write', issues: 'read', pull_requests: 'read' } })
+        assert.deepEqual(body, { repositories: [repo.split('/')[1]], permissions: { checks: 'write', issues: 'read', pull_requests: 'read' } })
         return Response.json({ token: 'fixture-installation-token' }, { status: 201 })
       }
       assert.equal(auth, 'Bearer fixture-installation-token')
-      if (pathname === PULL_PATH) {
+      if (pathname === pullPath) {
         assert.equal(method, 'GET')
         return Response.json({
           head: { sha: heads[headReads++] },
@@ -203,20 +207,20 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
           ...(changedFiles !== undefined ? { changed_files: changedFiles } : {}),
         })
       }
-      if (pathname === `${PULL_PATH}/files`) {
+      if (pathname === `${pullPath}/files`) {
         assert.equal(method, 'GET')
         const page = Number(parsedUrl.searchParams.get('page') || 1)
         return Response.json(filesHandler ? filesHandler(page) : files)
       }
-      if (pathname === `${REPO_PATH}/issues/393`) {
+      if (pathname === `${repoPath}/issues/393`) {
         assert.equal(method, 'GET')
         return Response.json({ title: issue?.title ?? '普通任务', body: issue?.body ?? '' })
       }
-      if (pathname === `${REPO_PATH}/issues/393/comments`) {
+      if (pathname === `${repoPath}/issues/393/comments`) {
         assert.equal(method, 'GET')
         return Response.json(comments)
       }
-      if (pathname === CHECKS_PATH.replace(HEAD, head) && method === 'GET') return Response.json({ check_runs: checks })
+      if (pathname === repoPath + '/commits/' + head + '/check-runs' && method === 'GET') return Response.json({ check_runs: checks })
       assert.equal(method, 'PATCH')
       assert.equal(headReads, 2)
       writes.push({ pathname, body })
@@ -226,10 +230,14 @@ function fakeGithub({ head, checks = [run()], heads = [HEAD, HEAD], patchStatus 
 }
 
 function fixture(t, {
+  completions = [], actorPhase,
+  digestTool = { toolName: 'mcp__cindy_helper__call_tool' },
+  repo = REPO, authorId = 'author', remoteId = 'remote', packetReports,
   exit = 0, grayExit = 0, remote = false, mutate = '', legacyCopy = false, report = 'single', verifyCounterexample = 'red_then_green',
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
   batchDispatch = null,
+  authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
   reviewerPmr = null,
   testerPmr = null,
   reviewerExecDevice = null,
@@ -299,19 +307,34 @@ function fixture(t, {
     }
   }
   const insertMsg = (sid, role, content, meta) => {
-    if (batchDispatch) {
+    if (batchDispatch || completions.length) {
       db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL,NULL)').run(sid, role, content, meta)
     } else {
       db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL)').run(sid, role, content, meta)
     }
   }
+  const authorDigest = JSON.stringify({
+    ok: true, session_id: authorId, current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
+  })
+  const reports = packetReports?.(head, authorDigest)
+  const binding = 'review-binding ' + reviewBinding(repo, 42, head, authorDigest)
+  if (completions.length) {
+    if (!batchDispatch) db.exec('ALTER TABLE messages ADD COLUMN tool_use_id')
+    const add = db.prepare('INSERT INTO messages VALUES (?,?,?,NULL,1,?,?)')
+    for (const [index, { toolName = 'mcp:orca_worker_bridge:send_to_lead', outcome = 'done',
+      result = { ok: true }, session = 'review', rewind = null }] of completions.entries()) {
+      const id = 'completion-' + index
+      add.run(session, 'tool_use', JSON.stringify({ toolName, input: { outcome } }), null, id)
+      if (result !== null) add.run(session, 'tool_result', JSON.stringify(result), rewind, id)
+    }
+  }
   insertMsg(
     'test',
     'assistant',
-    `local-review tester ${head} success P0=0 P1=0 P2=0`,
+    reports?.tester ?? `${binding}\n${assertion}\nlocal-review tester ${head} success P0=0 P1=0 P2=0`,
     testerPmr ? JSON.stringify({ pluginModelRoute: testerPmr }) : null,
   )
-  const receipt = 'local-review reviewer ' + head.slice(0, 7) + ' success P0=0 P1=0 P2=0'
+  const receipt = reports?.reviewer ?? binding + '\nlocal-review reviewer ' + head + ' success P0=0 P1=0 P2=0'
   const reviewReport = report === 'long' ? '完整报告\n结论如下\n' + receipt : report === 'trailing' ? receipt + '\n结论后多出的文字' : report === 'summary' ? '宿主摘要，未保留结论' : receipt
   const bridgeHeader = report === 'abnormal' ? '[review: worker 异常终止]\n\n' : '[review: worker 已完成，系统自动回传结果]\n\n'
   if (remote) {
@@ -328,6 +351,24 @@ function fixture(t, {
     )
   }
   if (mutate) db.exec(mutate)
+  if (!batchDispatch && !completions.length) db.exec('ALTER TABLE messages ADD COLUMN tool_use_id')
+  db.exec("ALTER TABLE sessions ADD COLUMN agent_kind DEFAULT 'cc'; ALTER TABLE sessions ADD COLUMN model DEFAULT 'claude-opus-5-5'")
+  db.exec("INSERT INTO sessions(id) VALUES ('author')")
+  const routes = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url))).routes
+  const digest = (session_id, group, changes) => {
+    const first = routes.find(r => r.id === group).candidates[0]
+    const current_route = { harness: first.agentKind, provider_id: first.providerId, model: first.model,
+      effort: first.effort, model_group: { id: group }, ...changes }
+    db.prepare('UPDATE sessions SET agent_kind=?, model=? WHERE id=?').run(current_route.harness, current_route.model, session_id)
+    const add = db.prepare("INSERT INTO messages VALUES ('lead',?,?,NULL,200,NULL,?)")
+    add.run('tool_use', JSON.stringify({ ...digestTool,
+      input: { name: 'get_task_digest', args: { session_id } } }), session_id)
+    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, phase: session_id === authorId ? 'running' : actorPhase, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), session_id)
+  }
+  digest(authorId, 'praise-write-logic', actualAuthor)
+  digest(remote ? remoteId : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
+  digest('test', testerDispatch?.initial_task?.includes('praise-handtest') ? 'praise-handtest' : 'praise-e2e', actualTest)
+  if (afterDigest) db.exec(afterDigest)
   db.close()
   const before = readFileSync(file)
   const copy = join(dir, 'cindy-copy.db')
@@ -351,6 +392,7 @@ function writer(t, settings = {}) {
   const { tier = 'single', checks = [run({ external_id: 'tier=' + tier })], heads, patchStatus } = settings
   const ackComments = settings.ceAck ? [{ user: { login: 'PraiseZhu' }, html_url: 'https://github.com/PraiseZhu/ai-workspace/issues/393#issuecomment-1', body: `批准执行卡住 PraiseZhu/ai-workspace#393\n\n<!-- approve-exec:event v1 ${JSON.stringify({ id: settings.ceAck, type: 'blocked', ref: 'PraiseZhu/ai-workspace#393', pr: 42, head, note: '反证环境超时，lead 判定等待重跑' })} -->` }] : (settings.comments ?? [])
   const api = fakeGithub({
+    repo: settings.repo,
     checks: checks.map(c => ({ ...c, head_sha: head })),
     heads: heads?.map(h => h === HEAD ? head : h) ?? [head, head],
     patchStatus,
@@ -362,10 +404,10 @@ function writer(t, settings = {}) {
     ...(settings.changedFiles !== undefined ? { changedFiles: settings.changedFiles } : {}),
     ...(settings.filesHandler ? { filesHandler: settings.filesHandler } : {}),
   })
-  const args = ['write', ...COMMON, '--head', head, '--tier', tier, '--reviewer', 'r']
-  args.push('--author-digest', JSON.stringify({ ok: true, session_id: 'author',
+  const args = ['write', '--repo', settings.repo ?? REPO, '--pr', '42', '--head', head, '--tier', tier, '--reviewer', 'r']
+  args.push('--author-digest', JSON.stringify({ ok: true, session_id: settings.authorId ?? 'author',
     current_route: settings.authorRoute ?? { harness: 'codex', model: 'gpt-6.3-astra' } }),
-  '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? 'remote' : 'review',
+  '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? settings.remoteId ?? 'remote' : 'review',
     current_route: settings.route ?? { harness: 'acp', model: 'gemini-4-neon' } }))
   if (tier === 'full' && settings.omitTester !== true) args.push('--tester', 't')
   if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
@@ -408,7 +450,9 @@ test('write 只更新最新检查，同机与远端自动桥接均核实提交�
 
 test('Worker 完整报告后末行结论通过，结论后再有文字拒绝', async t => {
   for (const remote of [false, true]) {
-    const good = writer(t, { remote, report: 'long' })
+    const good = writer(t, { remote, report: 'long', actualReview: {
+      source_kind: 'device', provider_device_id: 'fixture', model_group: null,
+    } })
     assert.equal((await good.invoke()).conclusion, 'success')
     const bad = writer(t, { remote, report: 'trailing' })
     await assert.rejects(bad.invoke(), /reviewer/)
@@ -507,6 +551,9 @@ echo 'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "707
 `, { mode: 0o700 })
     process.env.PATH = `${bin}:${previous}`
   }
+  const tester = writer(t, { tier: 'full', mutate: "UPDATE orca_workers SET status='idle' WHERE id='t'",
+    completions: [{ session: 'test' }], actorPhase: 'finished' })
+  assert.equal((await tester.invoke()).conclusion, 'success')
   const good = writer(t, { tier: 'full' })
   assert.equal((await good.invoke()).conclusion, 'success')
   assert.match(good.writes[0].body.output.summary, /workbench-graybox.mjs → exit 0/)
@@ -700,7 +747,7 @@ test('#523 SC1：审查员或测试员直接写死型号或缺少宿主派工记
   assert.match(good.writes[0].body.output.summary, /审查路由：praise-review-agy/)
 })
 
-test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧升档与中途自动换来源能登记', async t => {
+test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧升档允许，实际降档拒绝', async t => {
   // 1) 高风险 PR 要求 praise-review-deep-agy，传了日常审 praise-review-agy → 拒绝
   const wrongTier = writer(t, {
     files: [{ filename: 'skills/pr-merge/scripts/local-review-check.mjs', additions: 10, deletions: 2, changes: 12 }],
@@ -723,8 +770,9 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
   })
   assert.equal((await upgraded.invoke()).conclusion, 'success')
 
-  // 4) 中途由路由自动换来源（例如从 Neon 切到 Pi DeepSeek，pluginModelRoute 仍标 source=model-group）→ 允许登记
+  // 4) 中途由路由自动换来源（例如从 Neon 切到 Pi DeepSeek，pluginModelRoute 仍标 source=model-group）→ 拒绝登记
   const autoSwitched = writer(t, {
+    actualReview: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', provider_id: 'xd' },
     route: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash' },
     reviewerDispatch: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '正常路由' },
     reviewerPmr: {
@@ -735,7 +783,8 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
       reason: 'gemini-4-neon → 当前来源暂不可用，发前自动切换',
     },
   })
-  assert.equal((await autoSwitched.invoke()).conclusion, 'success')
+  await assert.rejects(autoSwitched.invoke(), /强审.*排队/)
+  assert.equal(autoSwitched.writes.length, 0)
 })
 
 test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要，缺任一项或时间无效被拒绝', async t => {
@@ -756,8 +805,15 @@ test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要
   assert.equal(badAt.writes.length, 0)
 
   // 同时带用户原话和时间 → 登记成功并把原话与时间写进证据摘要
+  const mismatch = writer(t, {
+    reviewerDispatch: directRev, overrideQuote: '这次直接用 Carbon 审一下', overrideAt: '2026-12-23T10:30:00+08:00',
+  })
+  await assert.rejects(mismatch.invoke(), /点名派工不符/)
+  assert.deepEqual(mismatch.writes, [])
   const ok = writer(t, {
     reviewerDispatch: directRev,
+    actualReview: { model: directRev.model, model_group: null },
+    route: { harness: directRev.agent, model: directRev.model },
     overrideQuote: '这次直接用 Carbon 审一下',
     overrideAt: '2026-12-23T10:30:00+08:00',
   })
@@ -1176,4 +1232,208 @@ test('#523 复审回归：点名例外按角色隔离、旧异步批次不抢占
   })
   await assert.rejects(truncated.invoke(), /超过 3000 个|文件列表不完整/)
   assert.equal(truncated.writes.length, 0)
+})
+
+test('#604 拒绝假摘要、旧回执、缺来源、切模、低强度和无效测试断言，不写入成功', async t => {
+  for (const [settings, message] of [
+    [{ afterDigest: "UPDATE messages SET content=replace(content,'review-binding ','review-binding wrong') WHERE session_id='review'" }, /派工作者/],
+    [{ actualReview: { model_group: null } }, /派工路由/],
+    [{ actualReview: { effort: 'medium' } }, /强审.*排队/],
+    [{ actualReview: { provider_id: 'unavailable' } }, /强审.*排队/],
+    [{ actualReview: { model_group: { id: 'praise-review-light-agy' } } }, /派工路由/],
+    [{ authorTitle: 'lead-fixture' }, /多单主控/],
+    [{ actualAuthor: { model_group: { id: 'praise-decide' } } }, /多单主控/],
+    [{ actualAuthor: { model: 'gpt-other' } }, /与宿主实际来源不符/],
+    [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='author'" }, /切模/],
+    [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='review'" }, /切模/],
+    [{ afterDigest: "UPDATE messages SET rewind_at=1 WHERE tool_use_id='review'" }, /宿主回执/],
+    [{ afterDigest: "UPDATE messages SET content=replace(content,'#42','#420') WHERE tool_use_id='author'" }, /关联当前 PR/],
+    [{ afterDigest: "UPDATE messages SET content=replace(content,substr(content,instr(content,'reviewer ')+9,40),'deadbee') WHERE session_id='review'" }, /当前 head/],
+    [{ tier: 'full', actualTest: { provider_id: 'fake' } }, /测试员实际来源/],
+    [{ tier: 'full', assertion: '' }, /实测断言/],
+    [{ tier: 'full', assertion: 'assert {"case":"empty input","expected":"400","actual":"200"}' }, /实测断言/],
+  ]) {
+    const api = writer(t, settings)
+    await assert.rejects(api.invoke(), message)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 不同引擎的宿主读取格式兼容，无关文本不能冒充或遮挡真实回执', async t => {
+  for (const name of ['mcp_cindy_helper_call_tool', 'cindy_helper:call_tool', 'mcp__cindy_helper__run_tool']) {
+    const api = writer(t, { afterDigest: `
+      UPDATE messages SET content=replace(replace(replace(content,
+        'mcp__cindy_helper__call_tool','${name}'), '"input":','"arguments":'), '"args":','"arguments":')
+        WHERE role='tool_use' AND content LIKE '%get_task_digest%';
+      INSERT INTO messages VALUES ('lead','tool_use','get_task_digest',NULL,201,NULL,'other');
+      INSERT INTO messages VALUES ('lead','tool_use','{"toolName":"shell","input":"get_task_digest"}',NULL,202,NULL,'other2');
+    ` })
+    assert.equal((await api.invoke()).conclusion, 'success')
+  }
+})
+
+test('#604 四引擎宿主工具名按真实字段登记，非 helper 不得冒充', async t => {
+  const legacy = 'mcp__cindy_helper__call_tool'
+  const current = 'mcp:cindy_helper:call_tool'
+  for (const [engine, digestTool] of [
+    ['Codex / Pi', { toolName: current }],
+    ['ACP call', { mcpToolName: current, toolName: legacy }],
+    ['ACP run', { mcpToolName: 'mcp:cindy_helper:run_tool' }],
+    ['CC', { toolName: legacy }],
+  ]) {
+    await t.test(engine, async t => {
+      const api = writer(t, { digestTool })
+      assert.equal((await api.invoke()).conclusion, 'success')
+      assert.equal(api.writes.length, 1)
+    })
+  }
+  for (const toolName of ['Bash', 'exec', 'shell', 'other:call_tool', 'mcp:other:call_tool', 'mcp:cindy_helper:call_tool_extra']) {
+    const api = writer(t, { digestTool: { toolName } })
+    await assert.rejects(api.invoke(), /宿主回执/)
+    assert.deepEqual(api.writes, [])
+  }
+  const forged = writer(t, { digestTool: { mcpToolName: 'mcp:other:call_tool', toolName: legacy } })
+  await assert.rejects(forged.invoke(), /宿主回执/)
+  assert.deepEqual(forged.writes, [])
+})
+
+test('#604 跨机地址按宿主设备匹配请求、回执和登记摘要，旧库仍可用裸号', async t => {
+  const target = { remote: true, reviewerExecDevice: 'east', remoteId: 'east::remote' }
+  assert.equal((await writer(t, target).invoke()).conclusion, 'success')
+  const legacy = writer(t, { remote: true, mutate: 'ALTER TABLE orca_workers DROP COLUMN execution_device_id' })
+  assert.equal((await legacy.invoke()).conclusion, 'success')
+  for (const mismatch of [
+    { remoteId: 'west::remote' },
+    { remoteId: 'remote' },
+    ...['tool_use', 'tool_result'].map(role => ({
+      afterDigest: `UPDATE messages SET content=replace(content,'east::remote','west::remote') WHERE role='${role}'`,
+    })),
+  ]) {
+    const api = writer(t, { ...target, ...mismatch })
+    await assert.rejects(api.invoke(), /回执/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 跨机作者可用完整地址，不能用设备前缀冒充独立审测会话', async t => {
+  const ok = writer(t, { authorId: 'north::author' })
+  assert.equal((await ok.invoke()).conclusion, 'success')
+  for (const authorId of ['east::remote', 'north::review', 'remote']) {
+    const api = writer(t, { remote: true, reviewerExecDevice: 'east', remoteId: 'east::remote', authorId })
+    await assert.rejects(api.invoke(), /作者本人/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 Mivo 派工包中的两份绑定、实测断言及成功行可直接用于完整登记', async t => {
+  const repo = 'xindong/cindy-mivo-plugin'
+  const api = writer(t, { repo, tier: 'full', packetReports(head, author) {
+    const gh = ([, path]) => {
+      if (path === `repos/${repo}/pulls/42`) return JSON.stringify({ head: { sha: head } })
+      assert.ok(path.startsWith(`repos/${repo}/pulls/42/files?`))
+      return '[{"filename":"src/app.mjs"}]'
+    }
+    const packet = makePackets(['--repo', repo, '--pr', '42', '--author-digest', author], { gh })
+    const report = (text, assertion = '') => {
+      const binding = text.split('\n').find(line => line.startsWith('review-binding '))
+      assert.ok(binding)
+      return binding + '\n' + assertion + text.split('\n').at(-1)
+    }
+    assert.match(packet.e2e, /assert .*case、expected、actual/)
+    return {
+      reviewer: report(packet.review),
+      tester: report(packet.e2e, 'assert {"case":"invalid input","expected":"400","actual":"400"}\n'),
+    }
+  } })
+  assert.equal((await api.invoke()).conclusion, 'success')
+  assert.equal(api.writes[0].pathname, '/repos/' + repo + '/check-runs/90')
+})
+
+test('#604 断言格式损坏按缺失实测结果拒绝，不泄露解析异常', async t => {
+  const api = writer(t, { tier: 'full', assertion: 'assert {' })
+  await assert.rejects(api.invoke(), /^Error: tester 缺少通过的实测断言$/)
+  assert.deepEqual(api.writes, [])
+})
+
+test('#604 点名来源按框架和提供方核对，Carbon 离开默认候选仍能标准审，不能降档', () => {
+  const carbon = 'gemini-4-carbon'
+  const config = {
+    routes: [
+      { id: 'praise-review-agy', candidates: [
+        { agentKind: 'acp', providerId: 'agy', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: '<unresolved>', model: 'gemini-4-neon' },
+        { agentKind: 'codex', providerId: 'other', model: 'gpt-strong' },
+      ] },
+      { id: 'video-only', candidates: [{ agentKind: 'acp', providerId: 'video', model: carbon }] },
+    ],
+    modelEfforts: {
+      [carbon]: ['medium', 'high'], 'gemini-4-flash': ['high'], 'gemini-4-mini': ['high'],
+      'gemini-4-neon': ['high', 'xhigh'], 'gpt-strong': ['high'],
+    },
+  }
+  const verify = (changes, route = 'praise-review-agy', mode = 'user_override') => {
+    const actual = { harness: 'acp', provider_id: 'agy', model: carbon, effort: 'high', ...changes }
+    return verifyRoutedCandidate(actual, { mode, route, agent: actual.harness, model: actual.model }, config)
+  }
+  verify({})
+  verify({ model: 'gemini-4-neon', effort: 'xhigh' }, 'praise-review-deep-agy')
+  for (const provider_id of ['unknown', 'other', '<unresolved>', 'video']) {
+    assert.throws(() => verify({ provider_id }), /强审来源/)
+  }
+  for (const model of ['gemini-4-flash', 'gemini-4-mini', 'gpt-strong']) {
+    assert.throws(() => verify({ model }), /强审来源/)
+  }
+  assert.throws(() => verify({ effort: 'medium' }), /强审来源/)
+  assert.throws(() => verify({}, 'praise-review-deep-agy'), /强审来源/)
+  assert.throws(() => verify({ effort: 'xhigh' }, 'praise-review-deep-agy'), /不支持所报强度/)
+  assert.throws(() => verify({}, 'praise-review-agy', 'model_group'), /强审来源/)
+})
+
+const idleReview = "UPDATE orca_workers SET status='idle' WHERE id='r'"
+
+test('#604 idle 仅凭最新成功交卷或远端完成桥接恢复登记，仍核对报告和阶段', async t => {
+  for (const toolName of ['mcp__orca_worker_bridge__send_to_lead', 'mcp:orca_worker_bridge:send_to_lead']) {
+    const api = writer(t, { mutate: idleReview, completions: [{ outcome: 'failed' }, { toolName }], actorPhase: 'finished' })
+    assert.equal((await api.invoke()).conclusion, 'success')
+  }
+  for (const actorPhase of ['idle', 'completed']) {
+    const api = writer(t, { mutate: idleReview, remote: true, actorPhase })
+    assert.equal((await api.invoke()).conclusion, 'success')
+  }
+
+})
+
+test('#604 idle 无完成凭据、伪工具、最新结论失败或调用失败均不得登记', async t => {
+  for (const completions of [
+    [], [{ session: 'test' }], [{ toolName: 'other:send_to_lead' }],
+    [{}, { outcome: 'failed' }], [{}, { outcome: 'blocked' }], [{}, { result: null }],
+    [{ result: { ok: true, isError: true } }], [{ result: { ok: false } }], [{ result: { ok: true, is_error: true } }],
+    [{ result: { ok: false, content: '{"ok":true}' } }], [{ rewind: 1 }],
+  ]) {
+    const api = writer(t, { mutate: idleReview, completions, actorPhase: 'finished' })
+    await assert.rejects(api.invoke(), /尚未完成|交卷/)
+    assert.deepEqual(api.writes, [])
+  }
+  for (const report of ['abnormal', 'summary']) {
+    const api = writer(t, { mutate: idleReview, remote: true, report, actorPhase: 'finished' })
+    await assert.rejects(api.invoke(), /异常终止|当前 head/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 回执阶段不合格或宿主未完成时，交卷成功也不能写回', async t => {
+  for (const status of ['running', 'working', 'starting', 'error', 'failed', 'blocked']) {
+    const api = writer(t, { mutate: `UPDATE orca_workers SET status='${status}' WHERE id='r'`,
+      completions: [{}], actorPhase: 'finished' })
+    await assert.rejects(api.invoke(), /尚未完成/)
+    assert.deepEqual(api.writes, [])
+  }
+  for (const actorPhase of ['running', 'provisioning', 'waiting-permission', 'waiting-answer', 'errored', null]) {
+    const api = writer(t, { mutate: idleReview, completions: [{}], actorPhase })
+    await assert.rejects(api.invoke(), /回执阶段/)
+    assert.deepEqual(api.writes, [])
+  }
+  const stale = writer(t, { actorPhase: 'running' })
+  await assert.rejects(stale.invoke(), /回执阶段/)
+  assert.deepEqual(stale.writes, [])
 })
