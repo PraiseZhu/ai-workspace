@@ -61,15 +61,15 @@ test('主控拒绝总单，自动关闭仍验收，同一交接已有结论才�
 
 import { driftTarget, driftPayload } from '../../build-accept/scripts/deploy-drift.mjs';
 
-test('漂移提醒跨机转发，同机去前缀，混合归属发给 BUILD，查询失败停发', () => {
+test('漂移提醒一律发给 BUILD，不建转送会话，同机去前缀', () => {
   const alert = { repo: 'org/repo', prs: [1] };
   const values = { ...localValues, device_ids: { ...localValues.device_ids, m3max: 'c'.repeat(64) } };
-  const remote = driftTarget(alert, 'central', {standalone: () => true}, values);
-  const frame = driftPayload(remote, '提醒', values);
-  assert.equal(frame.silent, true);
-  assert.ok(frame.message.includes('c'.repeat(64) + '::lead'));
+  assert.equal(driftTarget(alert, 'central', { standalone: () => true }, values), 'central');
+  assert.equal(driftTarget({ ...alert, prs: [1, 2] }, 'central', { standalone: (_, n) => n === 1 }, values), 'central');
+  assert.equal(driftTarget(alert, 'central', { standalone: () => false }, values), 'central');
+  const frame = driftPayload('c'.repeat(64) + '::central', '提醒', values);
+  assert.deepEqual(frame, { target_session_id: 'central', message: '提醒' });
+  assert.equal('title' in frame, false);
+  assert.equal('silent' in frame, false);
   assert.equal(driftPayload(lead, '提醒', values).target_session_id, 'lead');
-  assert.throws(()=>driftTarget(alert, 'central', {standalone() { throw Error('离线'); }}, values), /离线/);
-  assert.equal(driftTarget({...alert,prs:[1,2]},'central',{standalone:(_,n)=>n===1},values), 'central');
-  assert.equal(driftTarget(alert, 'central', {standalone:()=>false}, values), 'central');
 });

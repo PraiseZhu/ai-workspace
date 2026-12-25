@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_TARGETS_PATH,
   createGithubClient,
+  driftPayload,
   driftTarget,
   acquireLock,
   completionFrame,
@@ -957,28 +958,7 @@ test('#349 静默窗边界与解析：起点含、终点不含、可跨午夜，
   assert.throws(() => quietWindowStatus(Date.now(), '00:00-08:30', 'Not/AZone'));
 });
 
-test('普通部署提醒保留原目标，跨仓关联独立任务按实际归属投递，查询不明则停发',()=>{
-  const alert = {repo:'org/runtime',prs:[4]};
-  const lead = 'b'.repeat(64)+'::independent';
-  const values = {session_ids:{independent_lead:lead}};
-  let body = '普通维护';
-  const client = createGithubClient({
-    tokenResolver:()=> 'fixture',
-    spawn:(_,args)=>{
-      const row = args[1]==='repos/org/runtime/pulls/4' ? {body}
-        : args[1]==='repos/org/tasks/issues/7' ? {title:'独立需求',body:'说明'} : null;
-      return {status:0,stdout:JSON.stringify(row)};
-    },
-  });
-  assert.equal(driftTarget(alert,'central',client,values),'central');
-  body = '任务 issue：org/tasks#7';
-  assert.equal(driftTarget(alert,'central',client,values),lead);
-  assert.throws(()=>driftTarget(alert,'central',client,{}), /不可用/);
-  body = '任务 issue：org/tasks#8';
-  assert.throws(()=>driftTarget(alert,'central',client,values), /无法核实/);
-});
-
-test('#659 SC1/SC2：混合批次 [独立单, 子单] 发给 BUILD 且状态照常提交；全独立单发主控；全子单发 BUILD', async () => {
+test('#659 SC1：全独立单、全子单、[独立单, 子单] 混合三种批次都返回 BUILD、不抛错且状态照常提交', async () => {
   const lead = 'c'.repeat(64) + '::independent';
   const build = 'central-build';
   const values = { session_ids: { independent_lead: lead } };
@@ -987,7 +967,7 @@ test('#659 SC1/SC2：混合批次 [独立单, 子单] 发给 BUILD 且状态照�
     11: { body: '任务 issue：org/tasks#101' }, // 独立单
     20: { body: '任务 issue：org/tasks#200' }, // 子单（正文声明总 issue）
     21: { body: '任务 issue：org/tasks#201' }, // 子单（parent_issue_url）
-    30: { body: '任务 issue：org/tasks#999' }, // 无法核实
+    30: { body: '任务 issue：org/tasks#999' }, // 无法核实（不再阻断发给 BUILD）
   };
   const issues = {
     100: { title: '独立需求 A', body: '说明' },
@@ -1006,77 +986,119 @@ test('#659 SC1/SC2：混合批次 [独立单, 子单] 发给 BUILD 且状态照�
     },
   });
 
-  // SC1：混合批次 [独立单, 子单] / [子单, 独立单] 返回 BUILD 且不抛错（即使未配置独立单主控）
-  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10, 20] }, build, client, values), build);
-  assert.equal(driftTarget({ repo: 'org/runtime', prs: [20, 10] }, build, client, values), build);
-  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10, 21] }, build, client, {}), build);
-
-  // SC2：全独立单发独立单主控，全子单发 BUILD
-  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10] }, build, client, values), lead);
-  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10, 11] }, build, client, values), lead);
+  // 全独立单、全子单、混合批次、空批次、缺 independent_lead 一律返回 BUILD，不抛错
+  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10] }, build, client, values), build);
+  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10, 11] }, build, client, values), build);
+  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10] }, build, client, {}), build);
   assert.equal(driftTarget({ repo: 'org/runtime', prs: [20] }, build, client, values), build);
   assert.equal(driftTarget({ repo: 'org/runtime', prs: [20, 21] }, build, client, values), build);
+  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10, 20] }, build, client, values), build);
+  assert.equal(driftTarget({ repo: 'org/runtime', prs: [20, 10] }, build, client, values), build);
+  assert.equal(driftTarget({ repo: 'org/runtime', prs: [10, 30] }, build, client, values), build);
+  assert.equal(driftTarget({ repo: 'org/runtime', prs: [] }, build, client, values), build);
 
-  // 含无法核实 PR 的混合批次仍抛错，不静默放行
-  assert.throws(() => driftTarget({ repo: 'org/runtime', prs: [10, 30] }, build, client, values), /无法核实/);
+  // 端到端通过 runDeployDrift 验证全独立单、全子单、混合三种批次均发给 BUILD 且状态照常落盘
+  const batches = [
+    { name: 'all-standalone', commits: [10, 11] },
+    { name: 'all-child', commits: [20, 21] },
+    { name: 'mixed', commits: [10, 20] },
+  ];
+  for (const batch of batches) {
+    const dir = makeTempDir(`deploy-drift-${batch.name}-`);
+    try {
+      const targetsPath = join(dir, 'targets.json');
+      const target = makeTarget({ repo: 'org/runtime' });
+      writeFileSync(targetsPath, JSON.stringify({ targets: [target] }));
+      const t0 = Date.parse('2026-12-25T10:00:00Z');
+      const oldAt = new Date(t0 - 45 * 60 * 1000).toISOString();
+      const probe = async () => ({
+        mainSha: SHA_MAIN_2,
+        live: { ok: true, sha: SHA_LIVE },
+        compare: {
+          status: 'ahead',
+          aheadBy: 2,
+          behindBy: 0,
+          commits: [
+            { sha: SHA_MAIN_1, date: oldAt, message: `feat: a (#${batch.commits[0]})`, files: ['src/a.mjs'], prs: [batch.commits[0]] },
+            { sha: SHA_MAIN_2, date: oldAt, message: `fix: b (#${batch.commits[1]})`, files: ['src/b.mjs'], prs: [batch.commits[1]] },
+          ],
+        },
+      });
+      const sent = [];
+      const r1 = await runDeployDrift({
+        targetsPath,
+        stateDir: dir,
+        nowMs: t0,
+        probeTarget: probe,
+        dispatch: async (message, _callId, alert) => {
+          const to = driftTarget(alert, build, client, values);
+          sent.push({ to, message });
+        },
+      });
+      assert.equal(r1.ok, true, batch.name);
+      assert.equal(r1.alertsSent, 1, batch.name);
+      assert.equal(r1.alertsFailed, 0, batch.name);
+      assert.equal(sent.length, 1, batch.name);
+      assert.equal(sent[0].to, build, batch.name);
+      const saved = readState(join(dir, 'deploy-drift-state.json')).repos['org/runtime'];
+      assert.equal(saved.lastAlertedMainSha, SHA_MAIN_2, batch.name);
+      assert.equal(saved.lastAlertedRuntimeSha, SHA_MAIN_2, batch.name);
 
-  // 端到端通过 runDeployDrift 验证混合批次发送给 BUILD 且状态文件照常落盘
-  const dir = makeTempDir('deploy-drift-mixed-');
-  try {
-    const targetsPath = join(dir, 'targets.json');
-    const target = makeTarget({ repo: 'org/runtime' });
-    writeFileSync(targetsPath, JSON.stringify({ targets: [target] }));
-    const t0 = Date.parse('2026-12-25T10:00:00Z');
-    const oldAt = new Date(t0 - 45 * 60 * 1000).toISOString();
-    const probe = async () => ({
-      mainSha: SHA_MAIN_2,
-      live: { ok: true, sha: SHA_LIVE },
-      compare: {
-        status: 'ahead',
-        aheadBy: 2,
-        behindBy: 0,
-        commits: [
-          { sha: SHA_MAIN_1, date: oldAt, message: 'feat: standalone (#10)', files: ['src/a.mjs'], prs: [10] },
-          { sha: SHA_MAIN_2, date: oldAt, message: 'fix: child (#20)', files: ['src/b.mjs'], prs: [20] },
-        ],
-      },
-    });
-    const sent = [];
-    const r1 = await runDeployDrift({
-      targetsPath,
-      stateDir: dir,
-      nowMs: t0,
-      probeTarget: probe,
-      dispatch: async (message, _callId, alert) => {
-        const to = driftTarget(alert, build, client, values);
-        sent.push({ to, message });
-      },
-    });
-    assert.equal(r1.ok, true);
-    assert.equal(r1.alertsSent, 1);
-    assert.equal(r1.alertsFailed, 0);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].to, build);
-    const saved = readState(join(dir, 'deploy-drift-state.json')).repos['org/runtime'];
-    assert.equal(saved.lastAlertedMainSha, SHA_MAIN_2);
-    assert.equal(saved.lastAlertedRuntimeSha, SHA_MAIN_2);
+      // 状态已提交，第二轮不再重复发
+      const r2 = await runDeployDrift({
+        targetsPath,
+        stateDir: dir,
+        nowMs: t0 + 15 * 60 * 1000,
+        probeTarget: probe,
+        dispatch: async (message, _callId, alert) => {
+          sent.push({ to: driftTarget(alert, build, client, values), message });
+        },
+      });
+      assert.equal(r2.ok, true, batch.name);
+      assert.equal(r2.alertsSent, 0, batch.name);
+      assert.equal(r2.targets[0].status, 'already_alerted', batch.name);
+      assert.equal(sent.length, 1, batch.name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
-    // 状态已提交，第二轮不再重复发
-    const r2 = await runDeployDrift({
-      targetsPath,
-      stateDir: dir,
-      nowMs: t0 + 15 * 60 * 1000,
-      probeTarget: probe,
-      dispatch: async (message, _callId, alert) => {
-        sent.push({ to: driftTarget(alert, build, client, values), message });
-      },
+test('#659 SC2：dispatchViaProtocol 只调一次 sessions.dispatch 到 BUILD 主会话，参数不含 title/silent，不新建转送会话', async () => {
+  const buildId = 'build-main-session';
+  const crossDeviceBuild = `${'c'.repeat(64)}::${buildId}`;
+  const msg = '[部署漂移] PraiseZhu/vigil 线上 1111111 落后 main 2222222：PR #10；部署入口：deploy';
+
+  // driftPayload 即使带其他设备前缀也只投目标会话，不生成 title / silent 转送会话参数
+  const direct = driftPayload(buildId, msg);
+  assert.deepEqual(direct, { target_session_id: buildId, message: msg });
+  assert.equal('title' in direct, false);
+  assert.equal('silent' in direct, false);
+
+  const stripped = driftPayload(crossDeviceBuild, msg, { device_ids: { 'm4-pro': 'a'.repeat(64) } });
+  assert.deepEqual(stripped, { target_session_id: buildId, message: msg });
+  assert.equal('title' in stripped, false);
+  assert.equal('silent' in stripped, false);
+
+  // dispatchViaProtocol 在 routeDrift=true 下无论是否带设备前缀都只发一次 sessions.dispatch 到 BUILD 主会话
+  for (const targetSessionId of [buildId, crossDeviceBuild]) {
+    const written = [];
+    const replies = [JSON.stringify({ protocol: 'cindy-script/1', type: 'call_result', id: 'drift-1', ok: true, result: { ok: true, wake_kind: 'queued' } })];
+    const input = (async function* () { for (const line of replies) yield line; })();
+    const receipt = await dispatchViaProtocol({
+      targetSessionId,
+      message: msg,
+      callId: 'drift-1',
+      input,
+      write: (frame) => written.push(frame),
+      routeDrift: true,
     });
-    assert.equal(r2.ok, true);
-    assert.equal(r2.alertsSent, 0);
-    assert.equal(r2.targets[0].status, 'already_alerted');
-    assert.equal(sent.length, 1);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    assert.equal(receipt.ok, true);
+    assert.equal(written.length, 1);
+    assert.equal(written[0].method, 'sessions.dispatch');
+    assert.deepEqual(written[0].params, { target_session_id: buildId, message: msg });
+    assert.equal('title' in written[0].params, false);
+    assert.equal('silent' in written[0].params, false);
   }
 });
 
@@ -1136,24 +1158,6 @@ test('#659 SC4：脚本任一异常退出（参数错误、清单缺失、协议
     const frame = JSON.parse(scriptFail.stdout.trim());
     assert.equal(frame.type, 'complete');
     assert.equal(JSON.parse(frame.resultText).ok, false);
-
-    // 5. 独立单缺少主控地址时 driftTarget 不额外向 stderr 打印第二行 warn（避免与主入口原因行叠成两行）
-    const noWarn = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `import { driftTarget, formatFailureReason } from ${JSON.stringify(new URL('../scripts/deploy-drift.mjs', import.meta.url).href)};
-try {
-  driftTarget({ repo: 'org/runtime', prs: [10] }, 'central', { standalone: () => true }, {});
-} catch (err) {
-  process.stderr.write(formatFailureReason({ dispatchErrors: [{ target: 'org/runtime', error: err.message }] }) + '\\n');
-  process.exitCode = 1;
-}`,
-      ],
-      { encoding: 'utf8', timeout: 15_000, env: baseEnv },
-    );
-    assertOneReasonLine(noWarn, /dispatch\(org\/runtime\): 独立单主控不可用/, '独立单缺少主控地址单行 stderr');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

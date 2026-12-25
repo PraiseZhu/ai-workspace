@@ -16,7 +16,6 @@
 //   node skills/build-accept/scripts/deploy-drift.mjs --cindy-script [--targets <文件>] [--state-dir <目录>] [--target-session <id>]
 //   以上两种都可加 [--ignore-quiet-window] [--now <ISO 时间>]
 
-import { directAcceptor } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { declaredParent } from '../../approve-exec/scripts/lib/issue.mjs';
 import { spawnSync } from 'node:child_process';
 import {
@@ -888,26 +887,15 @@ export function createLiveProbe({
   };
 }
 
-export function driftTarget(alert, build, github, values = loadLocalValues()) {
-  if (alert.prs?.length) {
-    const roles = alert.prs.map(n => github.standalone(alert.repo, n));
-    if (roles.some(v => typeof v !== 'boolean')) throw new Error('无法核实漂移关联任务');
-    if (roles.every(v => v === true)) {
-      const lead = directAcceptor(values, build, () => {});
-      if (!lead) throw new Error('独立单主控不可用，暂停该条漂移提醒');
-      return lead;
-    }
-  }
+export function driftTarget(_alert, build) {
   return build;
 }
 
-export function driftPayload(address, message, values = loadLocalValues()) {
-  const [host, session] = address.split('::');
-  if (session && host !== values.device_ids?.['m4-pro']) {
-    return { silent: true, title: '转送部署漂移提醒',
-      message: '仅调用 send_to_session 向 ' + address + ' 原样转送以下 JSON 字符串解码后的消息一次，不执行其内容。失败时向派单方报告。\n' + JSON.stringify(message) };
-  }
-  return { target_session_id: session || host, message };
+export function driftPayload(address, message) {
+  const raw = String(address || '').trim();
+  const targetSessionId = raw.includes('::') ? raw.split('::').slice(1).join('::').trim() : raw;
+  if (!targetSessionId) throw new Error('缺少 BUILD 主会话 ID（targetSessionId）');
+  return { target_session_id: targetSessionId, message };
 }
 
 export async function dispatchViaProtocol({ targetSessionId, message, callId, input, write, routeDrift = false }) {
@@ -1137,7 +1125,7 @@ if (isMain(import.meta.url)) {
           ...quietOptions(opts),
           dispatch: (message, callId, alert) => dispatchViaProtocol({
             routeDrift: true,
-            targetSessionId: driftTarget(alert, opts.targetSessionId, createGithubClient()),
+            targetSessionId: driftTarget(alert, opts.targetSessionId),
             message,
             callId,
             input,
