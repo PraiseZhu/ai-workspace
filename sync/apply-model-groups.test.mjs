@@ -168,16 +168,13 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
       {
         agentKind: 'cc',
         providerId: 'anthropic',
-        model: 'claude-opus-5-5', agentDeviceId: DEV['US-Google'], effort: 'high',
-      },
-      { agentKind: 'acp', tier: 'secondary', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
-      { agentKind: 'acp', tier: 'secondary', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
-      {
-        agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5',
+        model: 'claude-opus-5-5',
         agentDeviceId: DEV['US-Linux'],
-        tier: 'fallback',
+        merged: { id: 'auto:anthropic', model: 'claude-opus-5-5' },
         effort: 'high',
       },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', agentDeviceId: DEV.PC, effort: 'high' },
     ],
     effort: 'xhigh',
     reservePercent: 0,
@@ -228,6 +225,7 @@ test('routes on M3 MAX: remote sources carry the device id, local ones none; mer
     strategy: 'expiring',
     candidates: [
       { agentKind: 'codex', providerId: PC_OPENAI_SUB, model: 'gpt-6.3-astra', agentDeviceId: DEV.PC, effort: 'high' },
+      { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'max' },
     ],
     effort: 'high',
   });
@@ -312,10 +310,10 @@ test('#380/#429 security invariants: Claude pinned on BUILD and explicit on lead
       if (id === 'video-lead' || SPEC.claudeAllowedRoutes.includes(id)) {
         if (c.agentKind === 'acp' && c.model === 'claude-opus-5-5') {
           assert.equal(id, 'praise-decide');
-          assert.deepEqual(c, { tier: 'secondary', agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC', effort: 'high' });
+          assert.deepEqual(c, { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC', effort: 'high' });
         } else if (isClaude) {
           assert.equal(c.providerId, 'anthropic');
-          assert.equal(c.merged, id === 'video-lead' ? 'auto:anthropic' : undefined);
+          assert.equal(c.merged, id === 'praise-build' ? undefined : 'auto:anthropic');
         }
       } else {
         assert.equal(isClaude, false, `${id} must not contain Claude`);
@@ -417,10 +415,10 @@ test('claudeAllowedRoutes and Claude guardrails: fail-closed, blocks xd Claude, 
   });
   assert.throws(() => validateRoutesSpec(unallowedAgyClaude), /不在 claudeAllowedRoutes 里/);
 
-  // Neither the default pool nor another pool may expand the source list.
+  // The lead must retain the designated pool.
   const unmergedOpus = structuredClone(SPEC);
-  unmergedOpus.routes.find(r => r.id === 'praise-decide').candidates[0].merged = 'auto:anthropic';
-  assert.throws(() => validateRoutesSpec(unmergedOpus), /禁止隐式合并/);
+  delete unmergedOpus.routes.find(r => r.id === 'praise-decide').candidates[0].merged;
+  assert.throws(() => validateRoutesSpec(unmergedOpus), /主控保留合并池/);
 
   const wrongPoolOpus = structuredClone(SPEC);
   wrongPoolOpus.routes.find(r => r.id === 'praise-decide').candidates[0].merged = 'auto:other';
@@ -1300,7 +1298,7 @@ test('#510 BUILD pins Opus to US-Google and keeps Neon as the only backup', () =
     assert.equal(build.strategy, 'order');
     assert.deepEqual(build.candidates, [
       { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: DEV['US-Google'], effort: 'xhigh' },
-      { agentKind: 'acp', tier: 'fallback', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'xhigh' },
     ]);
   }
 });
@@ -1328,8 +1326,7 @@ test('#469 BUILD 和主控额度、两侧审查及订阅限制', () => {
     const [primary, ...backup] = r.candidates;
     if (r.id.startsWith('praise-review-light')) assert.equal(primary.effort ?? r.effort, 'medium', r.id);
     assert.equal(primary.agentKind, r.id.endsWith('-agy') ? 'acp' : 'codex');
-    if (!r.id.startsWith('praise-review-light')) assert.equal(backup.length, 0);
-    else assert.ok(backup.length && backup.every(c => c.agentKind === 'pi' && c.providerId === 'xd' && c.tier === 'fallback'));
+    assert.ok(backup.length && backup.every(c => c.agentKind === 'pi' && c.providerId === 'xd' && c.tier === 'fallback'));
   }
   const bad = structuredClone(SPEC);
   bad.claudeAllowedRoutes.push('praise-review');
@@ -1393,7 +1390,7 @@ test('#521 禁止非法强度、隐式强度与 GPT 担任 BUILD 或 PR 主控',
   assert.throws(() => validateRoutesSpec(spec), /单独写明强度/);
 });
 
-test('owned fields advance independently, selection stays coherent and undo respects later edits', t => {
+test('existing routes stay byte-identical even with a managed snapshot, rollback preserves edits', t => {
   const file = writeModelGroups(t, [SRC_ROUTE, ...VIDEO_STORED_ON_M4()]);
   const original = selectRoutesForDevice(SPEC, 'm3max').find(r => r.id === 'praise-review-light');
   const first = applyToFile(file, [original], PREFIX);
@@ -1404,20 +1401,23 @@ test('owned fields advance independently, selection stays coherent and undo resp
   live.custom = { weight: 3 };
   writeFileSync(file, JSON.stringify(current));
   const desired = { ...original, name: 'new', note: 'managed', strategy: 'rotate' };
+  const before = readFileSync(file);
   const second = applyToFile(file, [desired], PREFIX);
   assert.deepEqual(second.drift, [original.id]);
-  assert.deepEqual(read().routes.at(-1), { ...live, name: 'new', note: 'managed' });
-  assert.equal(applyToFile(file, [desired], PREFIX).action, 'unchanged');
+  assert.equal(second.action, 'unchanged');
+  assert.deepEqual(readFileSync(file), before);
+  const fresh = selectRoutesForDevice(SPEC, 'm3max').find(r => r.id === 'praise-im');
+  const third = applyToFile(file, [desired, fresh], PREFIX);
+  assert.deepEqual(third.added, [fresh.id]);
+  assert.deepEqual(read().routes.at(-2), live);
   const later = read();
-  later.routes.at(-1).note = 'mine';
   later.hiddenAuto.push('auto:custom');
   writeFileSync(file, JSON.stringify(later));
   assert.throws(() => applyToFile(file, [], PREFIX, { rollback: first.receipt }), /最近一次/);
-  const undo = applyToFile(file, [], PREFIX, { rollback: second.receipt });
-  assert.equal(undo.action, 'updated');
-  later.routes.at(-1).name = original.name;
+  assert.equal(applyToFile(file, [], PREFIX, { rollback: third.receipt }).action, 'updated');
+  later.routes.pop();
   assert.deepEqual(read(), later);
-  assert.equal(applyToFile(file, [], PREFIX, { rollback: second.receipt }).action, 'unchanged');
+  assert.equal(applyToFile(file, [], PREFIX, { rollback: third.receipt }).action, 'unchanged');
 });
 
 test('broken sidecar and edits after preview fail closed, intact targets still update', t => {
@@ -1465,19 +1465,20 @@ test('rollback leaves removed files and empty configurations alone', t => {
 });
 
 test('主控按来源限制推理档位，拒绝隐式降档、重复候选和备用抢先', () => {
-  const [first, , plugin, last] = SPEC.routes.find(r => r.id === 'praise-decide').candidates;
-  for (const source of [first, last])
+  const [first, , plugin] = SPEC.routes.find(r => r.id === 'praise-decide').candidates;
+  for (const source of [first, SPEC.routes.find(r => r.id === 'praise-build').candidates[0]])
     assert.deepEqual(candidateEfforts(SPEC, source), ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(candidateEfforts(SPEC, plugin), ['low', 'medium', 'high']);
   assert.deepEqual(candidateEfforts(SPEC, { ...plugin, at: undefined }), []);
   for (const edit of [
     list => list.unshift(list.pop()),
     list => list.push(list[2]),
+    list => { list[1].tier = 'fallback'; },
     list => { list[2].effort = 'xhigh'; },
     list => { list[0].model = 'claude-opus-5-6'; },
   ]) {
     const spec = structuredClone(SPEC);
     edit(spec.routes.find(r => r.id === 'praise-decide').candidates);
-    assert.throws(() => validateRoutesSpec(spec), /不支持强度|核准来源/);
+    assert.throws(() => validateRoutesSpec(spec), /不支持强度|核准来源|禁止隐式合并/);
   }
 });
