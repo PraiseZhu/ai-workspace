@@ -1,3 +1,4 @@
+import { registerSource, validateSource } from '../../build-accept/scripts/backfill.mjs';
 import { taskKind, validateInput } from './lib/plan-input.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { handoff } from '../../build-accept/scripts/lib/board-handoff.mjs';
@@ -20,7 +21,12 @@ const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).
 const edges = (row, hardOnly=false) => [...list(row.wait).map(w=>w?.from), ...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
 
 export function check(plan) {
-  const errors = validateInput(plan);
+  const input = plan && typeof plan === 'object' && !Array.isArray(plan) ? {...plan} : plan;
+  if (input && typeof input === 'object') delete input.source;
+  const errors = validateInput(input);
+  if (plan?.source !== undefined) {
+    try { validateSource(plan.source); } catch (e) { errors.push(e.message); }
+  }
   if (!plan || typeof plan !== 'object') return {errors,hints:[]};
   const hints = [];
   const tasks = list(plan.tasks).map(row=>row ?? {});
@@ -287,6 +293,7 @@ export function create(plan,{apply=false,request=api,status=verify,register=hand
     const result = status(ref);
     if (!result.ok || result.items.length!==1 || result.items[0].ref.toLowerCase()!==ref.toLowerCase() || result.items[0].state==='invalid')
       throw Error('独立单格式核对失败 '+ref);
+    if (plan.source) registerSource(ref,plan.source);
     return {...result,handoff:register(ref)};
   }
   const root = ensure(plan.repo,'root',preview.title,pending,'总issue');
@@ -315,6 +322,7 @@ export function create(plan,{apply=false,request=api,status=verify,register=hand
   const result = status(parent);
   if (!result.ok || result.items.length!==refs.size || [...refs.values()].some(ref=>!result.items.some(x=>x.ref.toLowerCase()===ref.toLowerCase() && x.state!=='invalid')))
     throw Error('挂接或格式核对失败 '+parent);
+  if (plan.source) registerSource(parent,plan.source);
   const children = [...refs.values()].map(ref=>register(ref));
   return {...result,children,handoff:register(parent)};
 }

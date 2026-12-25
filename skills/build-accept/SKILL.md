@@ -1,6 +1,6 @@
 ---
 name: build-accept
-description: BUILD：处理「请接管」「需要拆分」，收「批准执行 <总 issue>」开 lead；看板「补格式」「补界面稿」补正文/出稿；处理 lead 交接/点名/范围变更/事故、Mivo main 变红、「[部署漂移]」与存量扫描；修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同）；收「视频开工」「[视频] …」开视频主控并终验成片。
+description: BUILD：收「[回填]」提醒并回填来源线程；处理「请接管」「需要拆分」，收「批准执行 <总 issue>」开 lead；看板「补格式」「补界面稿」补正文/出稿；处理 lead 交接/点名/范围变更/事故、Mivo main 变红、「[部署漂移]」与存量扫描；修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同）；收「视频开工」「[视频] …」开视频主控并终验成片。
 ---
 
 # BUILD 总 issue 验收
@@ -39,6 +39,14 @@ description: BUILD：处理「请接管」「需要拆分」，收「批准执�
    - 改 CI
 6. **BUILD 自己开 issue 时写优先级**：BUILD 自己开总 issue 或独立 issue 时，同样在首行引用块下写一行 `优先级：P<0-3>（依据：…）`（规则见 `open-issue` 第 1 节与 PraiseZhu/vigil#62）。
 7. **夜间不派单**（2026-12-18，PraiseZhu/ai-workspace#349）：`dispatch-run.py` 在夜间静默窗（默认 `00:00-08:30` Asia/Shanghai）内整轮跳过，只返回 `{"skipped":"quiet_window",…}` 回执（脚本模式经 `cindy-script/1` `complete` 帧发出，命令行模式打印一行 JSON），不抢锁、不读写状态文件、不发消息；待派 issue 留在看板上，窗外第一轮照常派出。用户当次要求夜里开工时，手动跑一次加 `--ignore-quiet-window`。配置见 [README](README.md#夜间静默窗)。
+
+## 回填
+
+看板派单发来的 `[回填] <单号> <时刻>` 由 BUILD 主会话处理。核对宿主来源，按以下步骤在派单机操作。其他主控和执行会话不向渠道发送。
+
+1. 运行 `node scripts/backfill.mjs pending` 核对单号、时刻和事实摘要。已不在清单里的不重发。`notified` 只表示 BUILD 收到了提醒。
+2. 用 `node scripts/backfill.mjs source <单号>` 在本机读取来源，核对渠道、线程标识与链接。按 AGENTS.md 第 8 节的固定首行和正文格式，用 `send_to_session` 发给登记的来源渠道会话 `session`，由它回填原线程。地址不要贴到 GitHub。
+3. 核实原线程送达后运行 `node scripts/backfill.mjs mark <单号> <时刻>`，时刻原样复制。送达不明先核对渠道回执，失败由 BUILD 重试，未送达不 mark。看板只重试提醒投递失败的项。
 
 ## 收件先分类
 

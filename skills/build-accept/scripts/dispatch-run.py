@@ -515,6 +515,47 @@ def board_handoff(ref, receipt=None, runner=subprocess.run, expected=None, reche
     return record
 
 
+def dispatch_backfill(client, target, sdir, failed, runner):
+    """在本轮锁内发送。未登记过来源的旧安装没有 backfill 目录。"""
+    sent = []
+
+    def run(*args):
+        res = runner(["node", str(SCRIPTS_DIR / "backfill.mjs"), *args],
+                     capture_output=True, text=True, timeout=120,
+                     env={**build_env(), "BUILD_ACCEPT_STATE_DIR": str(sdir)})
+        if res.returncode:
+            raise DispatchRunError(f"回填 {args[0]} 失败")
+        return res.stdout
+
+    try:
+        try:
+            (sdir / "backfill").lstat()
+        except FileNotFoundError:
+            return sent
+        rows = json.loads(run("pending"))
+        if not isinstance(rows, list):
+            raise DispatchRunError("回填清单格式错误")
+        for row in rows:
+            if row["notified"]:
+                continue
+            ref, moment = row["ref"], row["moment"]
+            message = f"[回填] {ref} {moment}\n{row['summary']}"
+            try:
+                rc = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
+                if (not isinstance(rc, dict) or rc.get("target_session_id", target) != target
+                        or rc.get("ok", True) is not True
+                        or ("ok" not in rc and (rc.get("target_session_id") != target
+                            or rc.get("wake_kind") not in ("queued", "resumed", "already-active")))):
+                    raise DispatchRunError("未收到 BUILD 成功回执")
+                run("sent", ref, moment)
+                sent.append(f"{ref} {moment}")
+            except Exception as exc:
+                failed.append({"kind": "backfill", "ref": ref, "moment": moment, "error": type(exc).__name__})
+    except Exception as exc:
+        failed.append({"kind": "backfill", "error": f"读取回填登记失败 ({type(exc).__name__})"})
+    return sent
+
+
 def run_once(
     *,
     client: Any,
@@ -828,6 +869,7 @@ def run_once(
             mark_needs_ui_mockup_refs([ref], state_dir_path=sdir)
 
     return {
+        "backfill": [] if dry_run else dispatch_backfill(client, target, sdir, failed, runner),
         "dryRun": dry_run,
         "candidates": len(report.get("candidates") or []),
         "dispatched": dispatched,
@@ -884,7 +926,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_once(client=client, dry_run=dry_run, target_session_id=target)
         client.emit_complete(
             json.dumps(summary, ensure_ascii=False),
-            primary_session_id=target if (summary["read_alerts"] or summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
+            primary_session_id=target if (summary.get("backfill") or summary["read_alerts"] or summary["dispatched"] or summary["needs_format"] or summary["needs_ui_mockup"]) else None,
         )
         return 1 if summary["failed"] else 0
     except Exception as exc:
