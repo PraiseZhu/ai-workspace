@@ -21,6 +21,7 @@ import {
   isRawAddress,
   parseChildSessionRef,
   resolveChildSession,
+  sameChildSessionValue,
 } from './lib/session-ref.mjs';
 
 export class EventError extends Error {}
@@ -39,11 +40,12 @@ const dateOf = (now) => String(now).slice(0, 10);
 // helpers
 
 /** 事件的第一行人话。派发、撤回、归档沿用 batch.mjs 旧正则认的文案，公开仓用「本地会话 #<序号>」避免暴露会话编号。 */
-export function toHeadline({ type, ref, pr, head, session, title, note, resolves, at }) {
+export function toHeadline({ type, ref, pr, head, session, title, note, resolves, at, doneHead = null }) {
   const day = dateOf(at);
   const parsed = parseChildSessionRef(session);
   const slot = parsed?.slot ?? null;
   const aliasPrefix = parsed?.deviceAlias ? `local:${parsed.deviceAlias}@` : '';
+  if (type === 'upstream_ack' && doneHead) return `批准执行复判处理完成 ${ref} PR #${pr}（${doneHead}）${note}`;
   if (type === 'upstream_ack') return `批准执行收到复判 ${ref}（${head}）${note}`;
   if (type === 'upstream_retry') return `批准执行重试复判通知 ${ref}（${head}）${note}`;
   if (type === 'upstream_review') return `批准执行上游复判 ${ref}（${head}）${note}`;
@@ -70,9 +72,10 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
 }
 
 /** 同一事件的去重键：类型、子 issue、代码版本、会话；要改和卡住再带上说明（同一版本可以有不同的要改内容）。 */
-export function toEventId({ type, ref, head, session, note, resolves }) {
+export function toEventId({ type, ref, head, session, note, resolves, doneHead = null, pr = null }) {
   const extra = ['upstream_ack', 'upstream_retry', 'upstream_review', 'verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
   const key = [type, ref, head ?? '', session ?? '', extra];
+  if (doneHead) key.push(String(pr), doneHead);
   if (type === 'ask_lead') key.push(String(resolves ?? ''), String(note ?? ''));
   return sha256(key.join('|')).slice(0, 16);
 }
@@ -152,15 +155,31 @@ const sameRef = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLo
 export function reviewDelivery(events, decision) {
   let id = decision?.id;
   if (!id) return { id, received: false };
+  let receipt, completed;
   for (const event of events.slice(events.indexOf(decision) + 1)) {
     if (!sameRef(event.ref, decision.ref) || event.head !== decision.head || event.note !== id) continue;
-    if (event.type === 'upstream_ack') return { id, received: true };
-    if (event.type === 'upstream_retry' && event.id) id = event.id;
+    if (event.type === 'upstream_ack') {
+      if (!event.done_head) receipt ??= event;
+      else if (receipt) completed = event;
+    }
+    if (!receipt && event.type === 'upstream_retry' && event.id) id = event.id;
   }
-  return { id, received: false };
+  return { id, received: Boolean(receipt), receipt, completed };
 }
 
-export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, resolves = null, now = nowIso() }) {
+// 复判、同步比较和完工检查必须使用任务首行指定的同一张 PR。
+export function downstreamTarget(gh, ref) {
+  const { repo } = parseIssueRef(ref);
+  const task = gh(['api', `repos/${repo}/issues/${parseIssueRef(ref).number}`]);
+  const header = String(task.body ?? '').trim().split(/\r?\n/)[0];
+  const targetRepo = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(header)?.[1] ?? repo;
+  const targetOwner = targetRepo.split('/')[0];
+  const reader = targetOwner.toLowerCase() === repo.split('/')[0].toLowerCase()
+    ? gh : ghRunner(null, { owner: targetOwner });
+  return {targetRepo, reader};
+}
+
+export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, drafts = undefined, resolves = null, doneHead = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
   const { repo, ref: inputRef } = parseIssueRef(itemRef);
   let ref = inputRef;
@@ -172,18 +191,13 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   if (NEEDS_SESSION.includes(type) && !SESSION_RE.test(sessionStr) && !isRawAddress(sessionStr) && !isChildSessionRef(sessionStr)) reject(`${type} 事件要带 --session <会话 id>（当前：${session}）`);
   if (type === 'withdraw' && !String(note ?? '').trim()) reject('withdraw 事件要用 --note 写撤回原因');
   const text = note == null ? null : String(note).trim();
-  if (type === 'upstream_review' && (!SHA_RE.test(head ?? '') || !/^(不用改|要改：\S.*)$/.test(text ?? ''))) {
-    reject('上游复判须带 --head 合入记录指纹，--note 填「不用改」或「要改：具体内容」');
+  if (type === 'upstream_review' && (!SHA_RE.test(head ?? '') || !/^(不用改(?:：\S.*)?|要改：\S.*)$/.test(text ?? ''))) {
+    reject('上游复判须带 --head 合入记录指纹，--note 填「不用改：依据」或「要改：差异和受影响验收项」');
   }
   let downstream;
   if (type === 'upstream_review' && text.startsWith('要改：')) {
     if (!Number.isInteger(pr) || pr < 1) reject('要求修改须带 --pr 下游 PR 号');
-    const task = gh(['api', `repos/${repo}/issues/${parseIssueRef(ref).number}`]);
-    const header = String(task.body ?? '').trim().split(/\r?\n/)[0];
-    const targetRepo = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(header)?.[1] ?? repo;
-    const targetOwner = targetRepo.split('/')[0];
-    const reader = targetOwner.toLowerCase() === repo.split('/')[0].toLowerCase()
-      ? gh : ghRunner(null, { owner: targetOwner });
+    const { targetRepo, reader } = downstreamTarget(gh, ref);
     const target = reader(['api', `repos/${targetRepo}/pulls/${pr}`]);
     downstream = target?.head?.sha;
     if (!SHA_RE.test(downstream ?? '') || !target.body?.split(/\r?\n/).some(line => line.trim() === '任务 issue：' + ref)) reject('无法绑定下游提交');
@@ -215,19 +229,51 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   const login = ghAuthors(gh);
   const { events } = parseEvents(readComments(gh, commentsPath(ref)), login);
   const publicRepo = isPublicRepo(repo, gh);
-  const wireSession = session && ['dispatch', 'archived', 'withdraw'].includes(type)
+  const isAck = type === 'upstream_ack';
+  if (doneHead !== null && (!isAck || !SHA_RE.test(doneHead) || !Number.isSafeInteger(pr) || pr < 1)) {
+    reject('完工须用 upstream_ack --pr 下游号 --done-head 实测提交');
+  }
+  const assignment = events.findLast(e => sameRef(e.ref, ref) && ['dispatch','withdraw'].includes(e.type));
+  if (type === 'upstream_review' && assignment?.drafts && text === '不用改') reject('新草稿复判须写明不用改的依据');
+  if (isAck && (assignment || doneHead) && (assignment?.type !== 'dispatch' ||
+      !sameChildSessionValue(assignment.session, session))) reject('须由当前原执行会话签收');
+  const wireSession = isAck || type === 'upstream_retry' ? null : session && ['dispatch', 'archived', 'withdraw'].includes(type)
     ? encodeChildSession({ ref, session, publicRepo, existingEvents: events, eventType: type })
     : session;
   const decision = ['upstream_retry', 'upstream_ack'].includes(type)
-    ? events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review') : null;
+    ? events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review' && e.head === head) : null;
   // 签收和重试沿用复判记录里的仓名写法，换大小写重放得到同一 id，读端也按同一 ref 归档。
   if (decision) ref = decision.ref;
-  const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves });
+  const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves, doneHead, pr });
+  let completion;
   if (type === 'upstream_retry' || type === 'upstream_ack') {
     const delivery = reviewDelivery(events, decision);
     if (!decision || !SHA_RE.test(head ?? '') || decision.head !== head ||
         !/^[a-f0-9]{16}$/.test(text ?? '') || (delivery.id !== text && !events.some(e => e.id === id))) {
       reject('请用 --head 最新复判指纹 --note 最近一次通知事件 id');
+    }
+    if (assignment && events.indexOf(assignment) > events.indexOf(decision)) reject('派发已变更，须重新复判');
+    if (doneHead) {
+      if (!delivery.received || delivery.id !== text || !assignment?.id) reject('先签收当前通知再登记完工');
+      if (decision.note.startsWith('要改：') && (decision.pr !== pr || decision.downstream === doneHead)) reject('要求修改后须提交新版本');
+      const { targetRepo, reader } = downstreamTarget(gh, ref);
+      const pull = () => reader(['api', `repos/${targetRepo}/pulls/${pr}`]);
+      const target = pull();
+      const branch = target?.head?.ref;
+      const base = target?.base?.sha;
+      if (!branch || !SHA_RE.test(base ?? '') || target.state !== 'open' || target.head.sha !== doneHead ||
+          !target.body?.split(/\r?\n/).some(line => sameRef(line.trim(), '任务 issue：'+ref))) reject('无法绑定当前下游 PR');
+      const sync = reader(['api', `repos/${targetRepo}/compare/${base}...${doneHead}`]);
+      if (!['ahead','identical'].includes(sync?.status) || sync.behind_by !== 0) reject('尚未同步目标分支');
+      const ci = ciAllVerdict(checks, targetRepo, pr);
+      if (!ci.ok) reject('复测未通过：'+ci.detail);
+      const after = pull();
+      if (after.head?.sha !== doneHead || after.head.ref !== branch || after.base?.sha !== base ||
+          after.base.ref !== target.base.ref || after.state !== 'open') reject('复测期间版本变化');
+      completion = {
+        done_head: doneHead, pr_repo: targetRepo, owner: assignment.id, branch, base: target.base.ref,
+        tested_base: base, checks: ci.detail,
+      };
     }
     if (type === 'upstream_retry' && delivery.received && delivery.id === text) reject('执行会话已收到复判');
   }
@@ -239,11 +285,11 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   if (dup && !(type === 'dispatch' && events.some((e) => e.type === 'withdraw' && (e.comment_id ?? 0) > (dup.comment_id ?? 0)))) {
     return { ok: true, duplicate: true, ref, type, id, comment_url: dup.url ?? null };
   }
-  const payload = { type, ref, pr, head, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
-  const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now });
+  const payload = { type, ref, pr, head, ...(drafts ? { drafts } : {}), ...completion, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
+  const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now, doneHead });
   const middle = text && !['withdraw'].includes(type) ? `\n\n${text}` : '';
   const body = `${headline}${middle}\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
-  if (publicRepo && ['dispatch', 'archived', 'withdraw', 'self_check', 'upstream_review'].includes(type)) {
+  if (publicRepo && ['dispatch', 'archived', 'withdraw', 'self_check', 'upstream_review', 'upstream_ack', 'upstream_retry'].includes(type)) {
     assertNoSensitiveIds(body, `公开仓 ${type} 事件评论`);
   }
   const posted = gh(['api', '-X', 'POST', commentsPath(ref), '-f', `body=${body}`]);
@@ -266,7 +312,7 @@ export function main(argv = process.argv.slice(2)) {
   try {
     let out;
     if (cmd === 'emit') {
-      out = emit({ gh, checks: ghChecksRunner(str('gh-fixture')), type: str('type'), itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), now: str('now') ?? nowIso() });
+      out = emit({ gh, checks: ghChecksRunner(str('gh-fixture')), type: str('type'), itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), doneHead: str('done-head'), now: str('now') ?? nowIso() });
     } else if (cmd === 'list') out = list({ gh, itemRef: args.item });
     else reject(`子命令只能是 emit / list（当前：${cmd ?? '空'}）`);
     process.stdout.write(`${JSON.stringify(out)}\n`);

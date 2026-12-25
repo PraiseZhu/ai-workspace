@@ -531,6 +531,7 @@ test('#252 SC4：退回后重交生成的消息首行是 4 种前缀之一，第
     const res = runPostCli(fixture, payload, {
       root,
       round: 1,
+      localValues: { session_ids:{ independent_lead:'a'.repeat(64)+'::independent' } },
       extraArgs: ['--resubmit', '--supplement-url', supplementComment.html_url],
     });
     assert.equal(res.status, 0, res.stderr);
@@ -983,4 +984,13 @@ test('#396 回归 P2-2：实查平台已删时，「远端分支无残留」「�
   const wrongClaim = applyRemoteBranchFactsToCloseout(makeResult('工作树已清；远端分支仍残留'), deletedFact);
   assert.equal(wrongClaim.closeout.prs['acme/app#51'].worktree_cleaned.remote_branch.mismatch, true);
   assert.match(wrongClaim.closeout.prs['acme/app#51'].worktree_cleaned.target, /原填写与实查不符，以实查为准/);
+});
+
+test('独立单交接地址不可用不写交接评论，也不返回成功',()=>{
+  const {fixture,payload,root}=makeFixture252({mode:'direct'});
+  const result=runPostCli(fixture,payload,{root,localValues:{}});
+  assert.notEqual(result.status,0);
+  assert.match(result.stderr,/主控地址不可用/);
+  const key='api repos/acme/app/issues/10/comments?per_page=100&page=1';
+  assert.deepEqual(result.fixtureAfter[key],fixture[key]);
 });

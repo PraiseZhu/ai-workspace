@@ -5,6 +5,8 @@ import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs'
 import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
+import { directAcceptor } from '../../../approve-exec/scripts/lib/session-ref.mjs';
+import { activeDispatch } from '../../../approve-exec/scripts/batch.mjs';
 import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
 import { checkDispatchAuthorization, defaultGhFactory, isAllowedRepo, isChildBoardItem, runDispatch } from '../dispatch.mjs';
@@ -14,7 +16,7 @@ const cooldown = 24 * 3600_000;
 
 // GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
 // 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
-export function reserve({gh, repo, number, receipt = undefined, now = Date.now()}) {
+export function reserve({gh, repo, number, receipt = undefined, now = Date.now(), recheck = false}) {
   const trusted = ghAuthors(gh);
   const events = () => readIssueComments(gh,repo,number).filter(c =>
     authorAllowed(c.user,trusted) && c.body?.startsWith(prefix));
@@ -46,6 +48,11 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     return receipt;
   }
   const last = history.at(-1);
+  if (recheck) {
+    if (!claim || delivered) return delivered ? 'delivered' : 'pending';
+    if (last.body === prefix + '待投递') return 'verified';
+    return last.body.startsWith(prefix + '仅对账 ') ? 'verify_reconcile' : 'pending';
+  }
   if (claim && (delivered || last.body !== prefix + '送达待核')
       && !(now - Date.parse(last.created_at) >= cooldown)) return delivered ? 'delivered' : 'pending';
   const action = claim ? `仅对账 ${last.id}` : '待投递';
@@ -57,8 +64,8 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
 }
 
 export function handoff(raw, {
-  receipt = undefined, scheduled = false, sync = syncBoardIssue, plan = runDispatch,
-  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(),
+  receipt = undefined, scheduled = false, recheck = false, sync = syncBoardIssue, plan = runDispatch,
+  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(), recipient = directAcceptor,
 } = {}) {
   const parsed = parseIssueRef(raw);
   const {repo,ref,number} = parsed;
@@ -73,24 +80,37 @@ export function handoff(raw, {
   const owner = item.author?.toLowerCase() === OWNER.toLowerCase();
   if (!owner && !approvedSource(item,ref,readIssueComments(gh,repo,number))) return result;
   if (checkDispatchAuthorization(item.body)?.revoked) return result;
-  const current = charter({gh,rootRef:ref});
-  if (!current?.ok || !Object.hasOwn(current,'charter')) throw new Error('无法核实归属');
-  if (current.charter) return {...result,status:'accepted'};
+  const accepted = () => {
+    const current = charter({gh,rootRef:ref});
+    if (!current?.ok || !Object.hasOwn(current,'charter')) throw new Error('无法核实归属');
+    return current.charter || activeDispatch(readIssueComments(gh,repo,number),ref,ghAuthors(gh));
+  };
+  if (accepted()) return {...result,status:'accepted'};
   let message;
-  let target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
+  const target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
+  if (target === 'independent_lead' && !recipient()) throw new Error('独立单主控地址不可用，暂停交接');
+  if (scheduled && process.env.BOARD_EXPECTED_TARGET && process.env.BOARD_EXPECTED_TARGET !== target) {
+    throw new Error('根单收件人已变化，请刷新计划');
+  }
   if (!scheduled) {
     const report = plan({handoffItem:item,ghForOwner,verifySource: candidate => candidate === item});
     const match = x => x.ref.toLowerCase() === ref.toLowerCase();
     const next = report.toDispatch.find(match);
     if (!next) return {...result, reason:report.excluded.find(match)?.reason ??
       (report.takeovers.some(match) ? 'existing_work' : 'queued')};
-    target = next.target ?? target;
+    if (next.target !== target) throw new Error('根单收件人与派单计划不一致');
     message = owner ? next.message : `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
   }
   if (scheduled && !owner) message = `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+  if (recheck) {
+    if (!scheduled) throw new Error('仅定时恢复可复查原认领');
+    return {...result,status:reserve({...parsed,gh,now,recheck}),target};
+  }
   const status = reserve({...parsed,gh,now});
   if (status === 'reconcile') message = `请接管 ${ref}。仅核实原投递、授权与归属，禁止重复派单。`;
   if (!['send','reconcile'].includes(status)) return {...result,status};
+  // 计划计算和抢占期间可能已由原会话手工接管，不能再向另一个入口发开工消息。
+  if (accepted()) return {...result,status:'accepted'};
   return {...result,status,target,message};
 }
 
@@ -98,7 +118,7 @@ if (isMain(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args._.length !== 1) throw new Error('需要一个 issue 引用');
-    console.log(JSON.stringify(handoff(args._[0], {receipt:args.receipt,scheduled:args.scheduled === true})));
+    console.log(JSON.stringify(handoff(args._[0], {receipt:args.receipt,scheduled:args.scheduled === true,recheck:args.recheck === true})));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

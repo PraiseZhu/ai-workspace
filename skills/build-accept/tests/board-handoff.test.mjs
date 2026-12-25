@@ -31,8 +31,8 @@ function fixture(overrides = {}) {
     return comment;
   };
   gh.__login = 'PraiseZhu';
-  const deps = {ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
-    plan:()=>({toDispatch:[{ref,message:'批准执行 '+ref}]})};
+  const deps = {recipient:()=> 'independent',ghForOwner:()=>gh, sync:()=>row, charter:()=>({ok:true,charter:null}),
+    plan:()=>({toDispatch:[{ref,target:row.title.startsWith('[总]')?'BUILD':'independent_lead',message:'批准执行 '+ref}]})};
   return {row,comments,run:(opts={})=>handoff(ref,{...deps,...opts})};
 }
 
@@ -145,4 +145,64 @@ test('前次已投递不能代替新一轮对账的未知结果',()=>{
   assert.equal(run({receipt:'unknown'}).status,'unknown');
   assert.equal(run().status,'pending');
   assert.equal(run({receipt:'delivered'}).status,'delivered');
+});
+
+test('抢占期间原会话手工接管，定时和即时入口重启后均不再派单',()=>{
+  const {run,comments}=fixture({title:'独立任务'});
+  let reads=0;
+  assert.equal(run({charter:()=>({ok:true,charter:++reads===2?{}:null})}).status,'accepted');
+  comments.push({id:2,user:{login:'PraiseZhu'},body:'<!-- approve-exec:event v1 '+JSON.stringify({
+    type:'dispatch',ref,session:'original'
+  })+' -->'});
+  for (const scheduled of [true,false]) {
+    assert.equal(run({scheduled,now:Date.now()+90000000}).status,'accepted');
+  }
+  assert.equal(comments.length,2);
+});
+
+test('独立单拒绝过期的总单投递计划，不抢占',()=>{
+  const {run,comments}=fixture({title:'独立任务'});
+  assert.throws(()=>run({plan:()=>({toDispatch:[{ref,target:'BUILD',message:'开工'}]})}),/收件人/);
+  assert.equal(comments.length,0);
+});
+
+test('即时派单遇到地址缺失、计划缺目标不占位，修复后重新核实 hold 和授权',()=>{
+  const {run,comments,row}=fixture({title:'独立任务'});
+  const plan=()=>({toDispatch:[{ref,target:'independent_lead',message:'开工'}]});
+  assert.throws(()=>run({plan,recipient:()=>null}),/主控地址/);
+  assert.throws(()=>run({plan:()=>({toDispatch:[{ref,message:'开工'}]})}),/收件人/);
+  row.labels=['hold'];
+  assert.equal(run({plan}).message,undefined);
+  assert.equal(comments.length,0);
+  row.labels=[];
+  assert.equal(run({plan}).status,'send');
+  assert.equal(run({plan,scheduled:true}).status,'pending');
+});
+
+test('历史手工派发和撤回按同一仓名识别，不因字母大小写重复接手',()=>{
+  const {run,comments}=fixture();
+  const add=body=>comments.push({id:comments.length+1,user:{login:'PraiseZhu'},body});
+  add('批准执行派发：2026-12-24 '+ref.toUpperCase()+' → 会话 owner');
+  assert.equal(run().status,'accepted');
+  add('批准执行撤回：2026-12-25 '+ref.toLowerCase()+'：已撤回');
+  assert.equal(run().status,'send');
+});
+
+test('跨机明确失败的补投必须复查原认领、暂停及接管状态，不重新占位',()=>{
+  const {run,row,comments}=fixture({title:'独立任务'});
+  const retry=()=>run({scheduled:true,recheck:true});
+  assert.equal(retry().status,'pending');
+  assert.equal(run().status,'send');
+  row.labels=['hold'];
+  assert.equal(retry().status,'registered');
+  row.labels=[];
+  assert.equal(retry().status,'verified');
+  assert.equal(comments.length,1);
+  run({receipt:'unknown'});
+  assert.equal(retry().status,'pending');
+  assert.equal(run().status,'reconcile');
+  assert.equal(retry().status,'verify_reconcile');
+  assert.equal(run({scheduled:true,recheck:true,charter:()=>({ok:true,charter:{}})}).status,'accepted');
+  run({receipt:'delivered'});
+  assert.equal(retry().status,'delivered');
 });

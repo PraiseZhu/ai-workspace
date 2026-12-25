@@ -176,6 +176,42 @@ class QuietWindowTest(unittest.TestCase):
 
 
 class TakeoverTest(unittest.TestCase):
+    def test_claim_target_changed_or_missing_isolated_until_fixed(self):
+        mod = load_module()
+        mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
+        root, direct = "example/project#1", "example/project#2"
+        mod._LOCAL_VALUES = {"device_ids": {"m4-pro":"a"*64, "m3max":"a"*64},
+                             "session_ids":{"independent_lead":"independent"}}
+        items = [dict(ref=direct, target="independent_lead", message="独立", boardHandoff=True),
+                 dict(ref=root, target="BUILD", message="总", boardHandoff=True)]
+        mod.run_dispatch_script = lambda **kw: {"toDispatch":items}
+        sent, delivered = [], set()
+
+        class Client:
+            def call(self, name, payload):
+                sent.append(payload["target_session_id"])
+                return {"ok": True}
+
+        def runner(cmd, **kwargs):
+            ref = cmd[2]
+            if cmd[-1] == "delivered":
+                delivered.add(ref)
+            reply = dict(ref=ref, status="delivered" if ref in delivered else "send",
+                         target="BUILD" if ref == root else actual)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(reply))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def run():
+                return mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp), runner=runner)
+            for actual in (None, "BUILD"):
+                self.assertEqual(run()["failed"][0]["ref"],direct)
+                self.assertEqual(sent, ["build"])
+                self.assertEqual(delivered, {root})
+            actual = "independent_lead"
+            self.assertEqual(run()["dispatched"], [direct])
+            self.assertFalse(run()["dispatched"])
+            self.assertEqual(sent, ["build","independent"])
+
     def test_direct_delivery(self):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
@@ -190,12 +226,16 @@ class TakeoverTest(unittest.TestCase):
                 calls.append(payload)
                 return {"session_id": "relay"} if payload.get("silent") else {"ok": True}
 
-        for lead, expected in [("lead", None), ("b"*64+"::lead", "lead"), ("", "build")]:
+        for lead, expected in [("lead", None), ("b"*64+"::lead", "lead"), ("", "stop"), ("build", "stop"), ("bad id", "stop")]:
             mod._LOCAL_VALUES = {"device_ids": {"m3max": "a"*64, "m4-pro": "b"*64},
                                  "session_ids": {"independent_lead": lead}}
             calls.clear()
             with tempfile.TemporaryDirectory() as tmp:
                 result = mod.run_once(client=Client(), target_session_id="build", state_dir_path=Path(tmp))
+                if expected == "stop":
+                    self.assertEqual(len(result["failed"]), 4)
+                    self.assertFalse(calls)
+                    continue
                 if expected is None:
                     self.assertEqual(result["dispatched"], [])
                     self.assertEqual(len(result["waiting"]), 4)
@@ -275,7 +315,7 @@ class TakeoverTest(unittest.TestCase):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
         ref = "example/project#1"
-        item = {"ref": ref, "message": "首次派发", "boardHandoff": True}
+        item = {"ref": ref, "message": "首次派发", "boardHandoff": True, "target": "BUILD"}
         mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
         calls = []
         commands = []
@@ -284,7 +324,7 @@ class TakeoverTest(unittest.TestCase):
 
         def runner(cmd, **kwargs):
             commands.append(cmd[2:])
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": ref, **next(replies)}))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": ref, "target":"BUILD", **next(replies)}))
 
         class Client:
             def call(self, name, payload):
@@ -311,13 +351,15 @@ class TakeoverTest(unittest.TestCase):
 
         def runner(cmd, **kwargs):
             commands.append(cmd[2:])
-            if cmd[3:] != ["--scheduled"]:
+            if cmd[-1] == "--recheck":
+                status = "verified"
+            elif cmd[3:] != ["--scheduled"]:
                 status = cmd[-1]
             elif len(commands) == 1:
                 status = "send"
             else:
                 status = "reconcile" if commands[-2][1:] == ["--receipt", "unknown"] else "pending"
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(ref=ref, status=status)))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(ref=ref, status=status, target="independent_lead")))
 
         class Client:
             def call(self, name, payload):
@@ -352,8 +394,9 @@ class TakeoverTest(unittest.TestCase):
                 self.assertIn("禁止重复派单", calls[-1])
                 self.assertNotIn("首次开工", calls[-1])
             self.assertEqual(finish("delivered")["dispatched"], [ref])
-            self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--receipt", "unknown"], [ref, "--scheduled"],
-                                        [ref, "--receipt", "delivered"]])
+            self.assertEqual(commands, [[ref, "--scheduled"], *[[ref, "--scheduled", "--recheck"]]*3,
+                                        [ref, "--receipt", "unknown"], [ref, "--scheduled"],
+                                        [ref, "--scheduled", "--recheck"], [ref, "--receipt", "delivered"]])
             self.assertFalse(list(folder.iterdir()))
 
     def test_relay_uncertain_then_local_reconciles_once(self):
@@ -388,7 +431,7 @@ class TakeoverTest(unittest.TestCase):
                     state = prefix + ("已投递" if status == "delivered" else "送达待核")
                     if not (status == "unknown" and last.startswith(prefix + "仅对账")) and last != state:
                         comments.append(state)
-                return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(ref=ref, status=status)))
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(ref=ref, status=status, target="independent_lead")))
 
             class Client:
                 def call(self, name, payload):
@@ -417,6 +460,9 @@ class TakeoverTest(unittest.TestCase):
                 conclude()
                 if not relay_again:
                     mod._LOCAL_VALUES = {"device_ids": devices, "session_ids": {}}
+                    self.assertTrue(run()["failed"])
+                    self.assertEqual(len(sent), 1)
+                    mod._LOCAL_VALUES["session_ids"]["independent_lead"] = devices["m4-pro"] + "::lead"
                 results = [run() for _ in range(2)]
                 if relay_again:
                     conclude()
@@ -432,7 +478,7 @@ class TakeoverTest(unittest.TestCase):
         mod = load_module()
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
         ref = "example/project#1"
-        item = {"ref": ref, "message": "首次派发", "boardHandoff": True}
+        item = {"ref": ref, "message": "首次派发", "boardHandoff": True, "target": "BUILD"}
         mod.run_dispatch_script = lambda **kw: {"toDispatch": [item]}
 
         class Client:
@@ -447,7 +493,7 @@ class TakeoverTest(unittest.TestCase):
             def runner(cmd, **kwargs):
                 commands.append(cmd[2:])
                 status = "send" if cmd[-1] == "--scheduled" else "unknown"
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": ref, "status": status}))
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": ref, "status": status, "target":"BUILD"}))
 
             with tempfile.TemporaryDirectory() as tmp:
                 result = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp), runner=runner)

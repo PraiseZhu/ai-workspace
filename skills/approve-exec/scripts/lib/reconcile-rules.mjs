@@ -656,18 +656,35 @@ export function reconcile(facts) {
         }
       }
     }
-    if (child.deps?.review && !direct) {
-      add(child.ref, 'wake_lead', 'lead', 'review:' + child.deps.review,
-        '上游已合入，请复判并登记 upstream_review --head ' + child.deps.review + ' --note 不用改 或 --pr 下游号 --note 要改：具体内容。实际合入 ' +
-        (child.deps.versions ?? []).join('、'));
-      continue;
-    }
-    if (child.deps?.decision && !direct) {
-      const { head, note, id } = child.deps.decision;
-      const delivery = child.deps.deliveryId ?? id;
-      // 使用普通执行会话提醒，送不到时由对账程序回报主控。
-      add(child.ref, 'wake_owner', 'owner', `review:${head}:${delivery}`,
-        `上游复判（${head}）${note}。原执行会话收到后先运行 node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item ${child.ref} --head ${head} --note ${delivery}，再同步目标分支，按结论修改并复测。主控仅在确认未送达时将 upstream_ack 换成 upstream_retry。`);
+    if (!direct && child.deps) {
+      const { reviews, problems, review, versions, decision, deliveryId } = child.deps;
+      for (const update of child.deps.updates ?? []) {
+        add(child.ref, 'wake_owner', 'owner', 'draft:' + update.version,
+          `${update.dep} 草稿 PR #${update.pr} 版本变化，核实分支和提交，已同步则跳过。保持 Draft。`);
+      }
+      for (const problem of problems ?? []) {
+        add(child.ref, 'wake_lead', 'lead', 'dependency:' + problem, problem + '，核实前保持草稿，勿重复派单');
+      }
+      const items = reviews ?? (review || decision ? [{ head: review, versions, decision, delivery: { id: deliveryId } }] : []);
+      for (const item of items) {
+        if (item.ok) continue;
+        if (!item.decision) {
+          add(child.ref, 'wake_lead', 'lead', 'review:' + item.head,
+            '上游已合入，请复判并登记 upstream_review --head ' + item.head + ' --note 不用改：依据 或 --pr 下游号 --note 要改：差异和受影响验收项。实际合入 ' +
+            (item.versions ?? []).join('、'));
+          continue;
+        }
+        const { head, note, id } = item.decision;
+        const delivery = item.delivery.id ?? id;
+        const received = item.delivery.received;
+        if (received && (pr?.pending_checks || (item.status !== 'stale' &&
+            minutesBetween(item.delivery.receipt.at, at) < 15))) continue;
+        const key = received ? `resume:${head}:${delivery}:${pr?.head ?? ''}` : `review:${head}:${delivery}`;
+        const ack = `node ~/.claude/skills/approve-exec/scripts/event.mjs emit --type upstream_ack --item ${child.ref} --head ${head} --note ${delivery} --session <本会话号>`;
+        add(child.ref, 'wake_owner', 'owner', key,
+          `上游复判（${head}）${note}。${received ? '已签收，核实已有进度，只续办缺项' : '原执行会话先签收：'+ack+'。重复通知只核实未完成项'}。同步目标分支，按结论修改并复测，CI 全绿后登记完工：${ack} --pr <本单号> --done-head <实测提交>。前置未齐保持草稿。`);
+      }
+      if (((reviews || problems) && child.deps.ready === false && pr) || (!reviews && review)) continue;
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {
