@@ -66,9 +66,10 @@ flowchart LR
 
 3. **Cindy 平台跨机派工约束（必守，避免 `INVALID_PARAMS` 报错）**：
    - `create_worker` / `create_workers` 的 `model_group` 可以和 `execution_device_id` 一起传：路由由成员所在电脑解析，那台电脑没有这条路由会报错，不回退。lead 的模型跑在远程网关时，也可以这样把 Worker 放到别的电脑，不用先在那台电脑开 lead。唯一限制是 lead 开在 SSH 主机上时，不能把成员放到别的电脑。
+   - **区分发起会话与执行会话**。M3 MAX、M4 PRO、PC 都能发起新会话。新建额度按发起电脑和发起会话分别计数，换目标电脑不会恢复额度。一次要新开很多会话时（如四引擎实考），事先按任务分组，把发起工作分摊到三台电脑的发起会话上，每组只交给一方，保持原归属。执行会话默认开在 M3 MAX，满了分流 M4 PRO。PC 仍是 Windows 测试机和订阅池，不承接主控或开发执行会话。遇限额按 `skills/approve-exec/references/operations.md`「新会话上限」处理。
    - 因此：
      - **读本机工作树的审查 / 单测 / 小修改**：用 `create_worker`，只传 `model_group`（`praise-review`、`praise-e2e` 等），不传 `execution_device_id`（留在本机硬盘）。
-     - **把 PR 开发分流到 `m4-pro`**：`send_to_session` 新建传 `model_group`；从 `m3max` 跨机在 `m4-pro` 上新建要目标电脑的 Cindy 支持，做不到时按 `rules-lib/orca-model-routing-detail.md` 第 6 条的兜底显式传模型，并在派发说明里写明。
+     - **把 PR 开发分流到 `m4-pro`**：`send_to_session` 新建传 `model_group`；从 `m3max` 跨机在 `m4-pro` 上新建要目标电脑的 Cindy 支持，不支持时停止派发，核查两端 Cindy 版本与实际来源，不显式传模型改走直连（见 `rules-lib/orca-model-routing-detail.md` 第 6 条）。
      - **把跨机测试送到 `praise-playstation` / `SG-Cindy` / `SG-Google`**：Windows 在本机跑 `fleet-pr-test.sh run win`，Linux `:99` 桌面手测走 `SG-Cindy`（`cindy-sg-cindy`，沿用 `handtest-cindy-cloud.sh` 入口或对应脚本，确定性不占模型），Linux 测试分担走 `SG-Google`（`praise-cloud-sg`）；只有需要在测试机上交互排查时，才用 `send_to_session` 在 `Playstation` / `SG-Cindy` / `SG-Google` 上开会话（严禁在 `US-Google` `praise-cloud` 或 `US-Linux` `bwh-la` 跑测试）。
 
 ---

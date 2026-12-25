@@ -120,7 +120,18 @@ class DuplexClient:
             if response.get("ok") is True:
                 return response.get("result")
             error = response.get("error") if isinstance(response.get("error"), dict) else {}
-            raise RpcError(error.get("code", "INTERNAL"), error.get("message", "host call failed"))
+            code = error.get("code") or error.get("errorCode") or "INTERNAL"
+            failure = RpcError(code, error.get("message", "host call failed"))
+            if code == "RATE_LIMITED":
+                # 只透传恢复秒数，调用方不需要宿主报错上下文。
+                data = error.get("data")
+                breaker = error.get("breakerRejection")
+                failure.retryAfterSeconds = error.get("retryAfterSeconds")
+                if failure.retryAfterSeconds is None and isinstance(breaker, dict):
+                    failure.retryAfterSeconds = breaker.get("retryAfterSeconds")
+                if failure.retryAfterSeconds is None and isinstance(data, dict):
+                    failure.retryAfterSeconds = data.get("retry_after_seconds")
+            raise failure
 
     def emit_complete(self, result_text: str, primary_session_id: str | None = None) -> None:
         self._ensure_started()
