@@ -55,7 +55,15 @@ const ROOT_TITLE_RE = /^\s*\[总\]/;
 const CHILD_TITLE_RE = /^\s*\[子[^\]]*\]/;
 
 export function formatDispatchMessage(ref, sameFileConflicts = [], warnings = []) {
-  const lines = [`批准执行 ${ref}`, STANDING_AUTHORIZATION_TEXT];
+  return [`批准执行 ${ref}`, STANDING_AUTHORIZATION_TEXT, ...dispatchReminders(sameFileConflicts, warnings)].join('\n');
+}
+
+export function restrictedDispatchMessage(ref, reminders = []) {
+  return [`批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`, ...reminders].join('\n');
+}
+
+function dispatchReminders(sameFileConflicts, warnings) {
+  const lines = [];
   for (const conflict of sameFileConflicts) {
     const issue = String(conflict?.withIssue ?? conflict?.withRoot ?? '').trim();
     const file = String(conflict?.file ?? '').trim();
@@ -63,7 +71,7 @@ export function formatDispatchMessage(ref, sameFileConflicts = [], warnings = []
       lines.push(`与 ${issue} 同改 ${file}：后合的一方先同步 main 再推`);
     }
   }
-  return [...lines, ...warnings].join('\n');
+  return [...lines, ...warnings];
 }
 
 function concreteScope(value) {
@@ -1077,6 +1085,7 @@ export function planDispatch({
           createdAt: c.createdAt,
           target: c.kind === 'single' ? 'independent_lead' : 'BUILD',
           message: formatDispatchMessage(c.ref, dedupedSameFiles, warnings),
+          reminders: dispatchReminders(dedupedSameFiles, warnings),
           warnings,
           sameFileConflicts: dedupedSameFiles,
         });
@@ -1567,7 +1576,7 @@ export function runDispatch({
   for (const item of report.toDispatch) {
     item.boardHandoff = true;
     if (explicitlyApproved.has(item.ref.toLowerCase())) {
-      item.message = `批准执行 ${item.ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+      item.message = restrictedDispatchMessage(item.ref, item.reminders);
     }
   }
   report.summaryText = formatDispatchSummary(report);

@@ -2082,6 +2082,7 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
       '## 验收标准\n- [ ] SC1 通过。验证：unit',
     ].join('\n\n');
 
+    let author = 'PraiseZhu';
     const boardClient = {
       graphql: (query) => {
         if (query.includes('projectV2')) return { user: { projectV2: { id: 'PVT_1', fields: { nodes: [] } } } };
@@ -2098,7 +2099,7 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
                     state: 'OPEN',
                     createdAt: '2026-12-17T01:00:00Z',
                     updatedAt: '2026-12-17T01:00:00Z',
-                    author: { login: 'PraiseZhu' },
+                    author: { login: author },
                     assignees: { nodes: [] },
                     labels: { nodes: [] },
                   },
@@ -2160,7 +2161,10 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
           return { number: 314, state: 'open', title: '候选', body: makeCandBody(candScope) };
         }
         if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/sub_issues?per_page=100') return [];
-        if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/comments?per_page=100&page=1') {
+          return [{ id: 1, user: { login: 'PraiseZhu' }, created_at: '2026-12-18T00:00:00Z',
+            body: '批准执行 PraiseZhu/ai-workspace#314' }];
+        }
         if (key === 'api repos/PraiseZhu/project-skills/issues/255') {
           return { number: 255, state: 'open', title: '[总] 视频工坊终版', body: '## 目标\nx' };
         }
@@ -2210,6 +2214,15 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
     assert.equal(hot.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, false);
     assert.match(hot.report.toDispatch[0].message, /热点文件/);
     assert.match(hot.report.toDispatch[0].message, /\(c\)/);
+
+    author = 'other';
+    for (const [prFilesMode, pattern] of [['hot', /热点文件.*\(c\)/], ['error', /读取失败，开工前自查/]]) {
+      const { message } = runScenario({ prFilesMode }).report.toDispatch[0];
+      assert.match(message, /仅按本人在根单的明确授权/);
+      assert.ok(!message.includes(STANDING_AUTHORIZATION_TEXT));
+      assert.match(message, pattern);
+    }
+    author = 'PraiseZhu';
 
     // 重命名热点文件（previous_filename）→ 同样命中 (c)
     const renamed = runScenario({ prFilesMode: 'renamed' });
@@ -2826,4 +2839,25 @@ test('#644 重叠时派发并提示合并顺序，硬依赖仍排队', () => {
     }
     assert.doesNotMatch(text, /code_overlap/);
   }
+});
+
+test('#644 立即交接只附加提醒，不转发旧授权', async () => {
+  const { handoff } = await import('../scripts/lib/board-handoff.mjs');
+  const ref = 'PraiseZhu/example#7';
+  const comments = [{ user: { login: 'PraiseZhu' }, body: '批准执行 ' + ref, created_at: '2026-01-02' }];
+  const gh = args => {
+    if (args[1] !== '-X') return [...comments];
+    const comment = { id: 2, user: { login: 'PraiseBuild[bot]' }, body: args.at(-1).slice(5), created_at: new Date().toISOString() };
+    comments.push(comment);
+    return comment;
+  };
+  gh.__login = 'PraiseZhu';
+  const reminder = '与 PraiseZhu/example#8 同改 a.js：后合的一方先同步 main 再推';
+  const result = handoff(ref, {
+    ghForOwner: () => gh,
+    sync: () => ({ ref, title: '[总] 样本', state: 'OPEN', author: 'other', body: '', labels: [], assignees: [], createdAt: '2026-01-01' }),
+    charter: () => ({ ok: true, charter: null }),
+    plan: () => ({ toDispatch: [{ ref, target: 'BUILD', message: STANDING_AUTHORIZATION_TEXT, reminders: [reminder] }] }),
+  });
+  assert.equal(result.message, `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。\n${reminder}`);
 });

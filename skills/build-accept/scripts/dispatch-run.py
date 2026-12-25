@@ -738,6 +738,9 @@ def run_once(
                         continue
                     if claim.get("message"):
                         message = claim["message"]
+                        # 以最新认领的授权为准，只在首次开工时附回计划生成的提醒。
+                        if claim["status"] == "send":
+                            message = "\n".join([message, *item.get("reminders", [])])
                 except Exception as exc:
                     failed.append({"ref": ref, "error": str(exc)})
                     continue
