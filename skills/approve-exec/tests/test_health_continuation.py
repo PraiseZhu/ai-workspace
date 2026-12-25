@@ -421,6 +421,39 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
             else:
                 self.assertEqual(self.state()["alert"],alert)
 
+    def test_queue_watch_clears_before_each_early_return(self):
+        for only in (True, False):
+            for age,expected in [(0,"empty"),(950,"resume"),(1900,"report")]:
+                with self.subTest(only=only,expected=expected):
+                    self.job.update(queue_watch=True,queue_only=only)
+                    initial=dict(job=self.job,at=0,misses=59,probe_fault={"kind":"结果不明","count":3})
+                    self.path.write_text(json.dumps({"s":initial}))
+                    self.watch(2000)
+                    answer=dict(self.digest,phase="running" if not age else "idle",
+                                queued_count=int(bool(age)),oldest={"id":"head","at":2001-age} if age else None)
+                    plans=self.reply(self.state()["batch"],2001,**answer)
+                    state=self.state()
+                    self.assertEqual(state["misses"],0)
+                    self.assertNotIn("probe_fault",state)
+                    self.assertEqual([p["action"] for p in plans],["resume"] if expected=="resume" else [])
+                    self.assertEqual("30 分钟" in state.get("alert",""),expected=="report")
+
+    def test_queue_recovery_holds_obsolete_missing_alerts_and_preserves_other_failures(self):
+        self.job.update(queue_watch=True,queue_only=True)
+        for obsolete in (self.tick.TARGET_MISSING_ALERT,self.tick.LEGACY_MISSING_ALERT):
+            initial=dict(job=self.job,at=0,misses=59,alert=obsolete,alertKey="obsolete")
+            self.path.write_text(json.dumps({"s":initial}))
+            self.client.call.reset_mock()
+            self.watch(600)
+            self.watch(610)
+            self.client.call.assert_called_once()
+            self.reply(self.state()["batch"],611,**dict(self.digest,oldest=None))
+            self.watch(620)
+            self.client.call.assert_called_once()
+            self.assertNotIn("alert",self.state())
+            self.assertNotIn("alertKey",self.state())
+            self.assertEqual(self.state()["misses"],0)
+
     def test_queue_receipt_and_recovery(self):
         self.job.update(queue_watch=True)
         answer = dict(self.digest, queued_count=1, oldest={"id": "first", "at": 0})

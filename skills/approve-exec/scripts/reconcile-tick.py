@@ -410,9 +410,13 @@ def probe_failure(directory, item, now, kind, code):
     count = previous.get("count", 0) + 1 if previous.get("kind") == kind else 1
     item["probe_fault"] = {"kind": kind, "code": code, "count": count}
     if kind == "目标缺失":
+        item["missing_confirmed_at"] = now
         item["misses"] = item.get("misses", 0) + 1
     append_log(directory / "due-log.jsonl", {"at": now, "outcome": kind, "error": code, "count": count})
     if count == (3 if kind in ("已派未回", "目标缺失") else 1):
+        if item.get("alert") == LEGACY_MISSING_ALERT:
+            item.pop("alert")
+            item.pop("alertKey", None)
         reason = f"巡检故障：{kind}（{code}），请核实检查通道，勿重派" if kind != "目标缺失" else TARGET_MISSING_ALERT
         if reason in item.get("alert", ""):
             return
@@ -431,6 +435,7 @@ def probe_success(directory, item, now):
         append_log(directory / "due-log.jsonl", {"at": now, "outcome": "巡检恢复",
                                                 "previous": fault["kind"] if fault else "历史未查到"})
     item["misses"] = 0
+    item.pop("missing_confirmed_at", None)
     # 仅撤销已被本次可靠回执证伪的旧失联告警，其他处置告警继续按原键重试。
     if item.get("alert") in (LEGACY_MISSING_ALERT, TARGET_MISSING_ALERT):
         item.pop("alert", None)
@@ -763,8 +768,10 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
         for sid, item in states.items():
             if "alert" not in item:
                 continue
-            if item["alert"] == LEGACY_MISSING_ALERT and (sid in targets or item.get("awaiting") or item.get("creating")):
-                # 旧版没有区分检查员故障；先等本轮核实，不能在创建检查员之前转发旧误报。
+            # 旧版无法区分检查员故障。缺少新鲜查询证据时，恢复期间先等本次探测。
+            if item["alert"] == LEGACY_MISSING_ALERT:
+                continue
+            if item["alert"] == TARGET_MISSING_ALERT and not 0 <= now - item.get("missing_confirmed_at", -300) < 300:
                 continue
             job = item["job"]
             host, build = split_address(job.get("build"))
