@@ -64,6 +64,13 @@ export function replayStudio(input) {
     requireEvidence(present(owner) && receiver?.cloud === true &&
       [receiver.connection, receiver.capability].every(present), '缺云端接收器');
     const crew = checkRemoteCrew(input.roster, input.digests);
+    // checkRemoteCrew 已按回执核实整个名单及制作、验片的独立性。
+    // 名单保留完整模型名，不能用去掉供应商前缀的短名替代。
+    const makers = input.roster.filter(slot => slot.role === 'make');
+    const qc = input.roster.find(slot => slot.role === 'qc');
+    const isMaker = model => makers.some(slot => slot.model === model);
+    const matches = (record, slot) => record?.model === slot.model && record.harness === slot.harness &&
+      (record.session_id === undefined || record.session_id === slot.session_id);
     requireEvidence(receiver.capability.startsWith('mivo.video.') &&
       receiver.dispatcher === crew.find(c => c.role === 'lead').session_id, '非指定视频调度');
     checkStudioScope(input.authorization, { ...context, digest: plan.digest, phase: 'review', after: startedAt });
@@ -89,6 +96,10 @@ export function replayStudio(input) {
     requireEvidence(input.authorization.at <= preview.at && approval.record === pilotView.reply?.message_id,
       '试片批准与本人回复不匹配');
     function review(rows, usage, evidence, digest) {
+      requireEvidence(rows.every(row => isMaker(row.maker)), usage + ' 制作席位不符');
+      if (Array.isArray(evidence?.reviews)) {
+        requireEvidence(evidence.reviews.every(r => r?.reviewer === qc.model), usage + ' 复核席位不符');
+      }
       const av = checkContinuity(reviewInput(pilot, rows, usage, evidence));
       result[usage + 'Review'] = { affected: av.affected, blocked: av.blocked,
         checks: av.checks.map(({ key, start, end, kind, status }) => ({ key, start, end, kind, status })) };
@@ -110,6 +121,7 @@ export function replayStudio(input) {
     result.stage = '私有候选';
     const cut = rollingCut(plan.timeline, clips, fps, (clip, id) => {
       requireEvidence(clip.id === id && clip.digest === plan.digest, '入剪镜号或版本不符');
+      requireEvidence(isMaker(clip.maker), '制作席位不符');
       requireEvidence(Array.isArray(clip.cutFrames), '缺镜内切点清单');
       return { ...verify(clip, 'candidate', clip.sha256, 'shot-' + id), source: clip.source, maker: clip.maker, cutFrames: clip.cutFrames };
     });
@@ -131,6 +143,9 @@ export function replayStudio(input) {
       const prior = messagesAt.get(view.reply.message_id);
       requireEvidence(prior == null || prior === at, '同一条多段回复时间不一致');
       messagesAt.set(view.reply.message_id, at);
+      requireEvidence(matches(view.merge?.qc, qc) && makers.some(slot =>
+        matches(view.merge?.maker, slot) && rows.some(row => row.maker === slot.model)),
+        segment + ' 段制作或复核席位不符');
       checkSegmentApproval({ ...view.merge, reply: view.reply }, { segment, version,
         sha256: media.sha256, card: view.card.id });
       after = Math.max(after, at);

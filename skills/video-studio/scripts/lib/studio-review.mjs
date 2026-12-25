@@ -2,6 +2,8 @@
 export function reviewInput(pilot, rows, usage, evidence) {
   const { fps, track } = pilot;
   const offset = rows[0].start;
+  const limit = rows.at(-1).end;
+  const sample = usage === 'pilot';
   const shots = [];
   const lines = [];
   const cuts = [];
@@ -11,16 +13,21 @@ export function reviewInput(pilot, rows, usage, evidence) {
     const contact = shot.contact && { ...shot.contact, frame: shot.contact.frame - offset };
     shots.push({ id, start: start - offset, end: end - offset, source, post: sha256, maker,
       contact, cutFrames: cutFrames.map(f => f - offset),
-      ...(usage === 'delivery' ? { master: evidence?.digest } : {}) });
+      ...(sample || usage === 'delivery' ? { master: evidence?.digest } : {}) });
     for (const line of shot.lines) {
       const cue = track.lines.find(c => c.id === line.id);
       lines.push({ ...line, start: cue.start - offset, end: cue.end - offset });
     }
     for (const cut of shot.cuts ?? []) {
-      if (cut.frame === offset) continue;
+      // 试片首尾只有一侧画面，边界切点留给全片复核。
+      if (sample && (cut.frame === offset || cut.frame === limit)) continue;
       const local = { ...cut, frame: cut.frame - offset };
       if (cut.start != null) local.start = cut.start - offset;
       if (cut.end != null) local.end = cut.end - offset;
+      if (sample) {
+        if (Number.isSafeInteger(cut.start)) local.start = Math.max(0, local.start);
+        if (Number.isSafeInteger(cut.end)) local.end = Math.min(limit - offset, local.end);
+      }
       cuts.push(local);
     }
   }

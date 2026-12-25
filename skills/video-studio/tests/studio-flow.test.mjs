@@ -26,6 +26,7 @@ const digests = roster.map(({ role, session_id, ...current_route }, i) => ({
   ok: true, session_id, current_route, managed_by: 'model-group',
   capabilities: [['dispatch', 'make', 'av'][i]], model_group: ['video-lead', 'video-make', 'video-qc-b'][i],
 }));
+const [, makerSeat, qcSeat] = roster;
 const head = 'b'.repeat(40);
 
 function asset(name, usage) {
@@ -50,7 +51,7 @@ function evidence(pilot, rows, usage, digest) {
   const mix = fingerprint(usage + '-decoded-mix');
   const { checks } = checkContinuity(reviewInput(pilot, rows, usage, { digest, mix }));
   const reviews = checks.map(({ key, start, end, kind }) => {
-    const observation = { key, start, end, reviewer: 'viewer', decodeId: 'second', audio: true,
+    const observation = { key, start, end, reviewer: qcSeat.model, decodeId: 'second', audio: true,
       pixels: true, continuous: true };
     if (kind === 'shot') return { ...observation, audioTracks: 1, silent: false, contact: '握杯' };
     if (kind === 'line') return { ...observation, speaker: '甲', visible: true, text: '来',
@@ -74,12 +75,12 @@ function fixture() {
   const pilot = { version, fps: 24, shots, track, clock: { startedAt: 0, now: 600000 },
     capabilities: { audio: true, playback: true, pixels: true } };
   const { digest, timeline, riskGroup } = planPilot(pilot);
-  const pilotView = { ...view('pilot', 'pilot', 100), maker: 'artist' };
+  const pilotView = { ...view('pilot', 'pilot', 100), maker: makerSeat.model };
   const media = pilotView.sha256;
   pilot.preview = { media, digest, audio, playable: true, at: 100 };
   pilot.approval = { media, digest, record: pilotView.reply.message_id, approved: true };
   pilotView.sources = riskGroup.map(({ id }) => ({ id, source: fingerprint('raw-' + id),
-    sha256: fingerprint('pilot-' + id), maker: 'artist', cutFrames: [] }));
+    sha256: fingerprint('pilot-' + id), maker: makerSeat.model, cutFrames: [] }));
   pilotView.review = evidence(pilot, riskGroup.map((row, i) => ({ ...row, ...pilotView.sources[i] })),
     'pilot', media);
   const authorization = { ...receiver, dispatcher: 'mock-lead', phase: 'review', version, owner, digest, private: true, verified: true,
@@ -88,7 +89,7 @@ function fixture() {
   const costs = {};
   const rows = timeline.map(({ id, segment, start, end }) => {
     const clip = { ...asset(id, 'candidate'), id, digest, source: fingerprint('source-' + id),
-      maker: 'artist', cutFrames: [], audio, playable: true, frames: 240 };
+      maker: makerSeat.model, cutFrames: [], audio, playable: true, frames: 240 };
     clips[id] = clip;
     costs[id] = { prepare: 10, render: 20 };
     return { id, segment, start, end, audio, ref: 'ref-' + id, bytes: 512,
@@ -100,9 +101,9 @@ function fixture() {
     const part = view(segment, 'candidate', 200);
     part.edit = fingerprint([digest, rows.filter(row => row.segment === segment)]);
     const bound = { head, version, segment, card: part.card.id, sha256: part.sha256 };
-    part.merge = { ...bound, maker: { harness: 'codex', model: 'artist' },
+    part.merge = { ...bound, maker: { ...makerSeat },
       local: { ...bound, context: 'video/local', state: 'success' },
-      qc: { ...bound, result: 'pass', harness: 'agy', model: 'viewer' } };
+      qc: { ...bound, result: 'pass', ...qcSeat } };
     segments[segment] = part;
   }
   const final = view('final', 'delivery', 400);
@@ -220,4 +221,63 @@ test('studio 命令真实入口只读隔离输入，缺回读退出 2', t => {
     assert.deepEqual(readdirSync(dir), ['input.json']);
     assert.equal(readFileSync(file, 'utf8'), data);
   }
+});
+
+test('试片重新合成后，即使逐镜源和混音未变也要重验', () => {
+  const x = fixture();
+  const previous = replayStudio(x).pilotReview;
+  const { order, review, card, reply } = x.pilotView;
+  const digest = fingerprint('re-edited');
+  for (const row of [x.pilotView, order.scope.items[0], order.receipts[0], order.receipts[0].readback, card, reply]) {
+    row.sha256 = digest;
+  }
+  x.pilot.preview.media = x.pilot.approval.media = review.digest = digest;
+  review.previous = previous;
+  const result = replayStudio(x);
+  assert.equal(result.ok, false);
+  assert.equal(result.stage, '带声试片');
+  assert.equal(result.pilotReview.affected.length, 6);
+  const rows = planPilot(x.pilot).riskGroup.map((row, i) => ({ ...row, ...x.pilotView.sources[i] }));
+  x.pilotView.review = evidence(x.pilot, rows, 'pilot', digest);
+  assert.equal(replayStudio(x).ok, true);
+});
+
+test('分段合入不能伪造制作席让制作人自审', () => {
+  const x = fixture();
+  const { maker, qc } = x.segments[1].merge;
+  maker.model = 'decoy';
+  qc.model = makerSeat.model;
+  assert.equal(replayStudio(x).ok, false);
+});
+
+test('只认已核验的制作和验片模型与运行框架', () => {
+  for (const change of [
+    x => x.pilotView.sources[0].maker = 'other',
+    x => x.clips.s1.maker = 'other',
+    x => x.pilotView.review.reviews[0].reviewer = 'other',
+    x => x.continuity.reviews[0].reviewer = 'other',
+    x => x.final.review.reviews[0].reviewer = 'other',
+    x => x.segments[1].merge.maker.model = 'other',
+    x => x.segments[2].merge.qc.harness = makerSeat.harness,
+    x => x.segments[1].merge.qc.session_id = makerSeat.session_id,
+  ]) {
+    const x = fixture();
+    change(x);
+    const result = replayStudio(x);
+    assert.equal(result.ok, false);
+    assert.match(result.blocked.join(), /席位/);
+  }
+});
+
+test('试片裁去首尾切点，内部切点的动作上下文只保留片内帧', () => {
+  const pilot = { fps: 24, track: { lines: [] }, shots: [{ id: 'mid', lines: [], cuts: [
+    { frame: 240 }, { frame: 250, start: 210, end: 270 },
+    { frame: 470, start: 460, end: 490 }, { frame: 480 },
+  ] }] };
+  const rows = [{ id: 'mid', start: 240, end: 480, source: audio, sha256: head.padEnd(64, '0'), maker: makerSeat.model }];
+  const input = reviewInput(pilot, rows, 'pilot', { mix: audio, digest: audio });
+  assert.deepEqual(input.cuts, [{ frame: 10, start: 0, end: 30 }, { frame: 230, start: 220, end: 240 }]);
+  assert.deepEqual(checkContinuity(input).checks.filter(c => c.kind === 'cut').map(c => [c.start, c.end]),
+    [[0, 30], [218, 240]]);
+  assert.equal(checkContinuity(reviewInput(pilot, rows, 'candidate', { mix: audio })).checks.length, 0);
 });
