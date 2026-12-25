@@ -35,7 +35,8 @@ ESCALATE_UPPER_SEC = 40 * 60
 IDLE_PHASES = ("idle", "finished", "completed")
 PERMANENT = -1
 UNDELIVERABLE = {"ARCHIVED", "DELETED", "NOT_FOUND", "AGENT_NOT_READY"}
-PERMANENT_CREATE_ERRORS = UNDELIVERABLE | {"INVALID_ARGS", "PRECONDITION_FAILED", "UNSUPPORTED_CAPABILITY"}
+# 新建时执行引擎暂不可用，保留当前级别等待恢复。已有会话的寻址规则不变。
+PERMANENT_CREATE_ERRORS = (UNDELIVERABLE - {"AGENT_NOT_READY"}) | {"INVALID_ARGS", "PRECONDITION_FAILED", "UNSUPPORTED_CAPABILITY"}
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 # 历史 Linux 网关（grokbot 箱子，2026-11-21 已停用），不给上面的会话发消息。原全局规则「Linux 主机只当网关」已由
 # global-rules/fleet-topology.md 取代；现行网关与测试机分工以该文件为准，本集合只做防误发，不随网关变动扩充。
@@ -323,9 +324,8 @@ def dispatch_new_fixer(client: Any, message: str, *, title: str) -> tuple[str | 
     except Exception as exc:  # noqa: BLE001 — 按错误码分类
         code = getattr(exc, "code", "") or "UNKNOWN"
         return None, code
-    if not isinstance(receipt, dict) or receipt.get("ok") is False:
-        code = str((receipt or {}).get("code") or "BAD_RECEIPT") if isinstance(receipt, dict) else "BAD_RECEIPT"
-        return None, code
+    if not valid_delivery(receipt):
+        return None, probe_code(receipt)
     raw_id = receipt.get("target_session_id") or receipt.get("session_id")
     created_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
     return created_id, None
@@ -379,6 +379,7 @@ PROBE_CODES = {
     "NOT_FOUND", "SESSION_NOT_FOUND", "SESSION_DELETED", "DELETED",
     "DELIVERY_UNKNOWN", "TIMEOUT", "HOST_NOT_READY", "AGENT_NOT_READY",
     "INVALID_PARAMS", "INVALID_ARGS", "CREATE_FAILED", "RPC_ERROR", "BAD_RECEIPT",
+    "PRECONDITION_FAILED", "UNSUPPORTED_CAPABILITY", "ARCHIVED",
     "NO_REPLY", "INVALID_DIGEST", "CHECK_FAILED", "INTERRUPTED",
 }
 DENIED = {"PERMISSION_DENIED", "FORBIDDEN", "ACCESS_DENIED", "UNAUTHORIZED", "AUTH_REQUIRED"}

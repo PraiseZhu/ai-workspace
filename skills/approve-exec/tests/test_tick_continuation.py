@@ -62,6 +62,8 @@ class FakeClient:
         code = self.errors.get(params.get("target_session_id"))
         if code:
             raise RpcError(code, "undeliverable")
+        if "target_session_id" not in params and params.get("silent"):
+            return {"session_id": "new-fixer", "wake_kind": "created"}
         return {"target_session_id": params.get("target_session_id"), "wake_kind": "resumed"}
 
 
@@ -203,7 +205,7 @@ class TickTest(unittest.TestCase):
         fallback_rows = [row for row in self.log_rows() if row["key"] == missing["key"]]
         self.assertEqual([(row["at"], row["outcome"], row["deliver_to"]) for row in fallback_rows], [
             (NOW, "rung", f"{SELF_DEVICE}::s11"),
-            (NOW + 20 * 60, "escalated_fixer", "NEW_FIXER_SESSION"),
+            (NOW + 20 * 60, "escalated_fixer", f"{SELF_DEVICE}::new-fixer"),
             (NOW + 40 * 60, "no_upper", "NO_UPPER_SESSION"),
         ])
 
@@ -1258,7 +1260,10 @@ class TickTest(unittest.TestCase):
             self.assertEqual(s40["escalated_upper"], 1)
 
         # 新建失败边界：瞬时错误下一轮重试；永久错误（如 INVALID_ARGS）不重复重试、第 40 分钟仍报上一层
-        for name, err_code, expected_outcome in (("transient", "TIMEOUT", "retry_next_round"), ("permanent", "INVALID_ARGS", "fixer_unreachable")):
+        for name, err_code, expected_outcome in (
+                ("transient", "TIMEOUT", "retry_next_round"),
+                ("agent-not-ready", "AGENT_NOT_READY", "retry_next_round"),
+                ("permanent", "INVALID_ARGS", "fixer_unreachable")):
             err_dir = self.dir / f"on-demand-err-{name}"
             with self.subTest(name), patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": SELF_DEVICE}, clear=True):
                 tick.run_once(client=CreatingClient(), reconcile=lambda: result([action]), mode="ring", now=NOW, directory=err_dir)
@@ -1271,6 +1276,9 @@ class TickTest(unittest.TestCase):
                 if expected_outcome == "retry_next_round":
                     self.assertEqual(len(c_next.calls), 1)
                     self.assertNotIn("target_session_id", c_next.calls[0])
+                    tick.run_once(client=c_next, reconcile=lambda: result([action]), mode="ring",
+                                  now=NOW + 26 * 60, directory=err_dir)
+                    self.assertEqual(c_next.created, 1)
                 else:
                     self.assertEqual(c_next.calls, [])
                     c_up = CreatingClient()
