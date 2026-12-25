@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { reviewBinding } from './review-packets.mjs'
 import { createGhGet, main } from './local-review-check.mjs'
 
 const HEAD = 'a'.repeat(40)
@@ -230,6 +231,7 @@ function fixture(t, {
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
   batchDispatch = null,
+  authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
   reviewerPmr = null,
   testerPmr = null,
   reviewerExecDevice = null,
@@ -305,13 +307,16 @@ function fixture(t, {
       db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL)').run(sid, role, content, meta)
     }
   }
+  const binding = 'review-binding ' + reviewBinding(REPO, 42, head, JSON.stringify({
+    ok: true, session_id: 'author', current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
+  }))
   insertMsg(
     'test',
     'assistant',
-    `local-review tester ${head} success P0=0 P1=0 P2=0`,
+    `${binding}\n${assertion}\nlocal-review tester ${head} success P0=0 P1=0 P2=0`,
     testerPmr ? JSON.stringify({ pluginModelRoute: testerPmr }) : null,
   )
-  const receipt = 'local-review reviewer ' + head.slice(0, 7) + ' success P0=0 P1=0 P2=0'
+  const receipt = binding + '\nlocal-review reviewer ' + head + ' success P0=0 P1=0 P2=0'
   const reviewReport = report === 'long' ? '完整报告\n结论如下\n' + receipt : report === 'trailing' ? receipt + '\n结论后多出的文字' : report === 'summary' ? '宿主摘要，未保留结论' : receipt
   const bridgeHeader = report === 'abnormal' ? '[review: worker 异常终止]\n\n' : '[review: worker 已完成，系统自动回传结果]\n\n'
   if (remote) {
@@ -328,6 +333,24 @@ function fixture(t, {
     )
   }
   if (mutate) db.exec(mutate)
+  if (!batchDispatch) db.exec('ALTER TABLE messages ADD COLUMN tool_use_id')
+  db.exec("ALTER TABLE sessions ADD COLUMN agent_kind DEFAULT 'cc'; ALTER TABLE sessions ADD COLUMN model DEFAULT 'claude-opus-5-5'")
+  db.exec("INSERT INTO sessions(id) VALUES ('author')")
+  const routes = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url))).routes
+  const digest = (session_id, group, changes) => {
+    const first = routes.find(r => r.id === group).candidates[0]
+    const current_route = { harness: first.agentKind, provider_id: first.providerId, model: first.model,
+      effort: first.effort, model_group: { id: group }, ...changes }
+    db.prepare('UPDATE sessions SET agent_kind=?, model=? WHERE id=?').run(current_route.harness, current_route.model, session_id)
+    const add = db.prepare("INSERT INTO messages VALUES ('lead',?,?,NULL,200,NULL,?)")
+    add.run('tool_use', JSON.stringify({ toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'get_task_digest', args: { session_id } } }), session_id)
+    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, title: session_id === 'author' ? authorTitle : 'worker', pr_status: 'PR ai-workspace#42 draft' }), session_id)
+  }
+  digest('author', 'praise-write-logic', actualAuthor)
+  digest(remote ? 'remote' : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
+  digest('test', testerDispatch?.initial_task?.includes('praise-handtest') ? 'praise-handtest' : 'praise-e2e', actualTest)
+  if (afterDigest) db.exec(afterDigest)
   db.close()
   const before = readFileSync(file)
   const copy = join(dir, 'cindy-copy.db')
@@ -408,7 +431,9 @@ test('write 只更新最新检查，同机与远端自动桥接均核实提交�
 
 test('Worker 完整报告后末行结论通过，结论后再有文字拒绝', async t => {
   for (const remote of [false, true]) {
-    const good = writer(t, { remote, report: 'long' })
+    const good = writer(t, { remote, report: 'long', actualReview: {
+      source_kind: 'device', provider_device_id: 'fixture', model_group: null,
+    } })
     assert.equal((await good.invoke()).conclusion, 'success')
     const bad = writer(t, { remote, report: 'trailing' })
     await assert.rejects(bad.invoke(), /reviewer/)
@@ -700,7 +725,7 @@ test('#523 SC1：审查员或测试员直接写死型号或缺少宿主派工记
   assert.match(good.writes[0].body.output.summary, /审查路由：praise-review-agy/)
 })
 
-test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧升档与中途自动换来源能登记', async t => {
+test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧升档允许，实际降档拒绝', async t => {
   // 1) 高风险 PR 要求 praise-review-deep-agy，传了日常审 praise-review-agy → 拒绝
   const wrongTier = writer(t, {
     files: [{ filename: 'skills/pr-merge/scripts/local-review-check.mjs', additions: 10, deletions: 2, changes: 12 }],
@@ -723,8 +748,9 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
   })
   assert.equal((await upgraded.invoke()).conclusion, 'success')
 
-  // 4) 中途由路由自动换来源（例如从 Neon 切到 Pi DeepSeek，pluginModelRoute 仍标 source=model-group）→ 允许登记
+  // 4) 中途由路由自动换来源（例如从 Neon 切到 Pi DeepSeek，pluginModelRoute 仍标 source=model-group）→ 拒绝登记
   const autoSwitched = writer(t, {
+    actualReview: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', provider_id: 'xd' },
     route: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash' },
     reviewerDispatch: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '正常路由' },
     reviewerPmr: {
@@ -735,7 +761,8 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
       reason: 'gemini-4-neon → 当前来源暂不可用，发前自动切换',
     },
   })
-  assert.equal((await autoSwitched.invoke()).conclusion, 'success')
+  await assert.rejects(autoSwitched.invoke(), /强审.*排队/)
+  assert.equal(autoSwitched.writes.length, 0)
 })
 
 test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要，缺任一项或时间无效被拒绝', async t => {
@@ -756,8 +783,15 @@ test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要
   assert.equal(badAt.writes.length, 0)
 
   // 同时带用户原话和时间 → 登记成功并把原话与时间写进证据摘要
+  const mismatch = writer(t, {
+    reviewerDispatch: directRev, overrideQuote: '这次直接用 Carbon 审一下', overrideAt: '2026-12-23T10:30:00+08:00',
+  })
+  await assert.rejects(mismatch.invoke(), /点名派工不符/)
+  assert.deepEqual(mismatch.writes, [])
   const ok = writer(t, {
     reviewerDispatch: directRev,
+    actualReview: { model: directRev.model, model_group: null },
+    route: { harness: directRev.agent, model: directRev.model },
     overrideQuote: '这次直接用 Carbon 审一下',
     overrideAt: '2026-12-23T10:30:00+08:00',
   })
@@ -1176,4 +1210,45 @@ test('#523 复审回归：点名例外按角色隔离、旧异步批次不抢占
   })
   await assert.rejects(truncated.invoke(), /超过 3000 个|文件列表不完整/)
   assert.equal(truncated.writes.length, 0)
+})
+
+test('#604 拒绝假摘要、旧回执、缺来源、切模、低强度和无效测试断言，不写入成功', async t => {
+  for (const [settings, message] of [
+    [{ afterDigest: "UPDATE messages SET content=replace(content,'review-binding ','review-binding wrong') WHERE session_id='review'" }, /派工作者/],
+    [{ actualReview: { model_group: null } }, /派工路由/],
+    [{ actualReview: { effort: 'medium' } }, /强审.*排队/],
+    [{ actualReview: { provider_id: 'unavailable' } }, /强审.*排队/],
+    [{ actualReview: { model_group: { id: 'praise-review-light-agy' } } }, /派工路由/],
+    [{ authorTitle: 'lead-fixture' }, /多单主控/],
+    [{ actualAuthor: { model_group: { id: 'praise-decide' } } }, /多单主控/],
+    [{ actualAuthor: { model: 'gpt-other' } }, /与宿主实际来源不符/],
+    [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='author'" }, /切模/],
+    [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='review'" }, /切模/],
+    [{ afterDigest: "UPDATE messages SET rewind_at=1 WHERE tool_use_id='review'" }, /宿主回执/],
+    [{ afterDigest: "UPDATE messages SET content=replace(content,'#42','#420') WHERE tool_use_id='author'" }, /关联当前 PR/],
+    [{ afterDigest: "UPDATE messages SET content=replace(content,substr(content,instr(content,'reviewer ')+9,40),'deadbee') WHERE session_id='review'" }, /当前 head/],
+    [{ tier: 'full', actualTest: { provider_id: 'fake' } }, /测试员实际来源/],
+    [{ tier: 'full', assertion: '' }, /实测断言/],
+    [{ tier: 'full', assertion: 'assert {"case":"empty input","expected":"400","actual":"200"}' }, /实测断言/],
+  ]) {
+    const api = writer(t, settings)
+    await assert.rejects(api.invoke(), message)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#604 不同引擎的宿主读取格式兼容，无关文本不能冒充或遮挡真实回执', async t => {
+  for (const name of ['mcp_cindy_helper_call_tool', 'cindy_helper:call_tool', 'mcp__cindy_helper__run_tool']) {
+    const api = writer(t, { afterDigest: `
+      UPDATE messages SET content=replace(replace(replace(content,
+        'mcp__cindy_helper__call_tool','${name}'), '"input":','"arguments":'), '"args":','"arguments":')
+        WHERE role='tool_use' AND content LIKE '%get_task_digest%';
+      INSERT INTO messages VALUES ('lead','tool_use','get_task_digest',NULL,201,NULL,'other');
+      INSERT INTO messages VALUES ('lead','tool_use','{"toolName":"shell","input":"get_task_digest"}',NULL,202,NULL,'other2');
+    ` })
+    assert.equal((await api.invoke()).conclusion, 'success')
+  }
+  const forged = writer(t, { afterDigest: "UPDATE messages SET content=replace(content,'mcp__cindy_helper__call_tool','other:call_tool')" })
+  await assert.rejects(forged.invoke(), /宿主回执/)
+  assert.deepEqual(forged.writes, [])
 })
