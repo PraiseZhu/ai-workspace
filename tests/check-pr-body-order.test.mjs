@@ -168,3 +168,18 @@ test('刷新同步三个交接段，保留人工补充和仓库原文，再次�
   save('old-handoff',fresh);
   assert.equal(run(args,{task}),fresh);
 });
+
+test('只读清单缩短后拒绝残留路径，刷新撤销通过状态且保留人工补充',()=>{
+  const task=original.replace('- `spec.md`','- `spec.md`\n- `extra.md`');
+  const old=passed(run(make,{task})).replace('### 四个时点','人工补充：请对照旧版本\n\n### 四个时点');
+  const args=['make',ref,'--refresh',save('shrunk',old),'--issue-file',source];
+  const fresh=run(args);
+  assert.doesNotMatch(fresh,/extra\.md/);
+  assert.match(fresh,/- `spec\.md`/);
+  assert.match(fresh,/待验证 .*须复测.*node test/);
+  assert.match(fresh,/人工补充：请对照旧版本/);
+  check(old,{task:original},/只读参考/);
+  check(fresh,{task:original});
+  save('shrunk',fresh);
+  assert.equal(run(args),fresh);
+});
