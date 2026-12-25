@@ -70,17 +70,27 @@ function score(c, now, evidence, request) {
   const missing = !runs.length
   const pending = missing && finite(c.due) && c.due > now
   const overdue = missing && finite(c.due) && !pending
-  const incomplete = evidence && (evidence.status !== 'complete' || !request || request.gaps.length)
+  const incidents = evidence?.incidents.filter(i => i.requestId === c.requestId)
+  const incomplete = evidence && (evidence.status !== 'complete' || !request ||
+    request.gaps.some(gap => gap !== 'duplicate'))
   const fallback = overdue ? false : null
-  const first = runs[0]?.passed ?? fallback
-  const final = incomplete && !overdue ? null : runs.at(-1)?.passed ?? fallback
+  // Duplicate reports corroborate the same event. An open incident overrides
+  // the runner's self-reported success, even when a different fault recovered.
+  let first = runs[0]?.passed ?? fallback
+  let final = runs.at(-1)?.passed ?? fallback
+  if (incomplete && !overdue) {
+    if (first === true) first = null
+    if (final === true) final = null
+  } else if (!missing && request) {
+    if (request.events[0]?.classification === 'deviation') first = false
+    if (incidents.some(i => !i.recovered)) final = false
+  }
   const prompted = runs.slice(1).map(r => r.userPrompted)
   const intervention = prompted.includes(true) ? true : prompted.every(known) && !missing ? false : null
   let rescue = null
   if (first === false && final === true)
     rescue = intervention === true ? 'user' : intervention === false ? 'internal' : 'unknown'
   const visible = finite(c.started) && finite(c.visible) && c.started <= c.visible && c.visible <= now
-  const incidents = evidence?.incidents.filter(i => i.requestId === c.requestId)
   return { requestId: c.requestId, group: c.group, runs, first, final, pending, overdue,
     rescue, intervention, elapsed: visible ? c.visible - c.started : null,
     recurrence: c.opportunity === true && !incomplete

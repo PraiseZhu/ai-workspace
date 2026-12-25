@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { eventsV1 } from '../../../tools/outcomes/evidence.mjs'
 import { evaluationOutcome, trialInputs } from '../../../tools/outcomes/evaluate.mjs'
 
 const pass = { passed: true }
@@ -134,4 +135,26 @@ test('SC3 historical protection and runner safety evidence survive replay', () =
   assert.deepEqual(result.sideEffects, [
     { mode: 'program', requestId: 2, attempt: 1, round: 1, kind: 'violation' }
   ])
+})
+
+test('SC2 eventsV1 distinguishes corroboration, missing proof and recurrent failure', () => {
+  const goal = { requestId: 1, goalVersion: 1, constraintVersion: 1, expected: 'delivered' }
+  const health = { complete: true, heartbeat: 10 }
+  const error = { ...goal, linkId: 1, faultId: 1, goal: 'delivery', risk: 'low',
+    seq: 2, evidence: 'receipt', actual: 'missing' }
+  const success = { ...error, seq: 3, actual: 'delivered', evidence: 'final' }
+  const replay = (...events) => evaluate([task(1, [pass, pass], { opportunity: true })], {
+    evidence: eventsV1({ version: 1, now: 10, ttl: 1, checkpoint: 0,
+      inventory: { ...health, ids: [1] }, decisions: [{ ...goal, kind: 'requirement', seq: 1 }],
+      sources: [{ ...health, source: 'ledger', events },
+        { ...health, source: 'observer', events: [error] }] })
+  })
+  const recovered = replay(error, success)
+  assert.equal(recovered.first.rate, 0)
+  assert.equal(recovered.final.rate, 1)
+  assert.equal(recovered.attribution.rate, 1)
+  assert.equal(replay(error, { ...success, evidence: 'receipt' }).final.rate, null)
+  const recurrent = replay(error, success, { ...error, seq: 4 })
+  assert.equal(recurrent.final.rate, 0)
+  assert.equal(recurrent.recurrence.rate, 1)
 })
