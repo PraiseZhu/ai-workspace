@@ -1,3 +1,4 @@
+import { taskKind, validateInput } from './lib/plan-input.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { handoff } from '../../build-accept/scripts/lib/board-handoff.mjs';
 import { readFileSync } from 'node:fs';
@@ -13,11 +14,15 @@ const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
 const list = value => Array.isArray(value) ? value : [];
 const held = issue => list(issue?.labels).some(label => String(label?.name ?? label).toLowerCase() === 'hold');
 const scope = row => Object.entries(row.files ?? {}).map(([path,why]) => '- `'+path+'`：'+why).join('\n');
+// 与派单共用范围展开规则，包含测试通配符授予的夹具写入权限。
+const writes = row => toScope(scope(row),row.id);
 const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).join('\n');
-const edges = (row, hardOnly=false) => [...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
+const edges = (row, hardOnly=false) => [...list(row.wait).map(w=>w?.from), ...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
 
 export function check(plan) {
-  const errors = [];
+  const errors = validateInput(plan);
+  if (!plan || typeof plan !== 'object') return {errors,hints:[]};
+  const hints = [];
   const tasks = list(plan.tasks).map(row=>row ?? {});
   if (!/^[\w-]+$/.test(plan.key ?? '')) errors.push('key 只用字母数字和短横线');
   if (!/^P[0-3]\b/.test(plan.priority ?? '')) errors.push('请填写 P0 到 P3 优先级及依据');
@@ -53,7 +58,8 @@ export function check(plan) {
     if (!i) continue;
     if (!/^[\w-]+$/.test(id) || ids.has(String(id).toLowerCase())) fail('请换唯一的字母数字编号');
     ids.add(String(id).toLowerCase());
-    if (!/^[a-zA-Z0-9._/-]+$/.test(row.base ?? '')) fail('请修正目标分支');
+    if (!/^[a-zA-Z0-9_][a-zA-Z0-9._/-]*$/.test(row.base ?? '') || /\.\.|\/\/|\/\.|[./]$|\.lock(\/|$)/.test(row.base)) fail('请修正目标分支');
+    if (row.kind === undefined) hints.push(id+' 旧计划未填 kind，将按写入范围和验收层推断，请核对预览首行');
     if (row.backport !== undefined && !valid(row.backport)) fail('请写回补来源 id');
     if (Array.isArray(row.files) || !row.files || typeof row.files !== 'object') fail('files 请填路径到改动说明的对象');
     for (const key of ['uses','after']) if (row[key] !== undefined && !Array.isArray(row[key])) fail(key+' 请填数组');
@@ -61,7 +67,7 @@ export function check(plan) {
       if (![use?.name,use?.input,use?.output].every(valid)) fail('请补接口 name、input 和 output');
     for (const up of edges(row)) if (!tasks.some(t=>t.id===up)) fail('请修正上游编号 '+up);
     let files = [];
-    try { files = toScope(scope(row),id); } catch(e) { fail(e.message); }
+    try { files = writes(row); } catch(e) { fail(e.message); }
     if (!Object.values(row.files ?? {}).every(valid)) fail('请写明文件改动');
     rows.push({ ref:String(id), repo:String(row.repo), base:row.base, files,
       allowed:/^[\w.-]+\/[\w.-]+$/.test(row.repo) ? readRepoCard(row.repo)?.always_allowed ?? [] : [],
@@ -71,16 +77,24 @@ export function check(plan) {
     const refs = new Map(tasks.map((t,i)=>[t.id,t.repo+'#'+(i+2)]));
     for (const t of tasks) {
       try {
-        const result = splitRow(refs.get(t.id),t.repo,tasks.length===1 ? independentBody(plan) : childBody(t,plan.repo+'#1','G1',dependencies(t,refs)));
+        const result = splitRow(refs.get(t.id),t.repo,tasks.length===1 ? independentBody(plan) : childBody(t,plan.repo+'#1','G1',dependencies(t,refs),refs));
+        const hard = edges(t,true);
+        const expected = ids => ids.map(id=>refs.get(id)).sort();
+        if (!isDeepStrictEqual(result.hard.sort(),expected(hard)) ||
+            !isDeepStrictEqual(result.after.sort(),expected(edges(t).filter(id=>!hard.includes(id)))))
+          errors.push(t.id+' 依赖正文与计划不一致，请核对接口和等待原因');
         for (const message of result.problems) errors.push(t.id+' '+message);
       } catch (error) {
         errors.push(t.id+' '+error.message);
       }
     }
   }
+  if (Array.isArray(plan.related) && plan.related.length)
+    hints.push('关联项 '+plan.related.join('、')+'，写入前核对反链「关联计划：'+plan.repo+':'+plan.key+'」或已有根单编号');
+  for (const t of tasks.filter(t=>t.backport)) hints.push(t.id+' 写入前核实发布分支 '+t.repo+' '+t.base);
   const findings = checkSplit(rows);
-  return { errors: errors.concat(findings.filter(f=>!f.hint).map(f=>f.reason+'（表内用 after 指定先合项）')),
-    hints: findings.filter(f=>f.hint).map(f=>f.reason) };
+  return { errors: errors.concat(findings.map(f=>f.reason+'（表内用 after 指定先合项）')),
+    hints };
 }
 
 function schedule(tasks, hardOnly) {
@@ -98,60 +112,87 @@ const section = (title,text) => '\n\n## '+title+'\n\n'+(text || '无');
 const auth = row => section('授权单', JSON.stringify(row.authorization ?? {entries:[],admin:false,changeCI:false}));
 function dependencies(row, refs) {
   return [
+    ...list(row.wait).map(w=>'等 '+refs.get(w.from)+' 合入（'+w.reason+'）'),
     ...list(row.uses).map(u=>(u.parallel ? refs.get(u.from)+' 先合（`' : '基于 '+refs.get(u.from)+' 的草稿开工（`')+u.name+'` 接收'+u.input+'，返回'+u.output+'）'),
     ...list(row.after).map(id=>refs.get(id)+' 先合'),
     ...row.backport ? ['等 '+refs.get(row.backport)+' 合入（回补：'+refs.get(row.backport)+'）'] : []
   ].join('\n') || '无，随时可开工';
 }
 
-function childBody(t,parent,group,deps) {
+function milestones(t,refs) {
+  const waits = list(t.wait).map(w=>refs.get(w.from)+' 合入');
+  const drafts = list(t.uses).filter(u=>!u.parallel).map(u=>refs.get(u.from)+' 有唯一可用草稿');
+  const early = [...waits,...drafts];
+  const start = early.length ? early.join('、')+'（上游已合入则用合入版）'
+    : list(t.uses).length ? '按约定接口并行' : '可立即开始';
+  const upstream = edges(t).map(id=>refs.get(id)).join('、');
+  const source = refs.get(t.backport);
+  return [
+    '开草稿：'+(source ? source+' 检查通过后可先开 Draft' : start),
+    '开发：'+(source ? source+' 合入 main 后只回补原改动' : start),
+    '最终验收：'+(upstream ? upstream+' 全部合入，主控复判后原会话同步复测' : '完成开发并通过检查'),
+    '合入：'+(upstream ? upstream+' 先合，' : '')+'验收通过且检查全绿后合入 '+t.base,
+  ].join('\n');
+}
+
+function childBody(t,parent,group,deps,refs=new Map()) {
+  const ui = t.ui?.replace(/^(\s*(?:档位\s*[：:]\s*)?)\*\*(不涉及|样式|交互)\*\*/, '$1$2');
+  const kind = taskKind({...t,ui},writes(t));
   const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
-  return header+' · 执行类型 '+(t.kind || '逻辑')+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+  return header+' · 执行类型 '+kind+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
       + (parent ? '' : '\n\n优先级：'+t.priority)
       + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
-      + section('不做',t.exclude)+section('依赖',deps)
-      + section('界面与交互预期',t.ui || '不涉及：逻辑改动，无可见变化')+section('界面稿',t.mockup || '不涉及')
+      + (t.readOnly?.length ? section('只读参考',t.readOnly.map(p=>'- `'+p+'`').join('\n')) : '')
+      + section('不做',t.exclude)+section('依赖',deps)+section('四个时点',milestones(t,refs))
+      + section('界面与交互预期',ui || (kind === '界面' ? '待补充界面与交互预期' : '不涉及：无可见变化'))+section('界面稿',t.mockup || (kind === '界面' ? '待补充界面稿' : '不涉及'))
       + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
       + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
+}
+
+function related(plan) {
+  return plan.related?.length ? section('关联项',plan.related.join('\n')) : '';
 }
 
 function independentBody(plan) {
   const [task] = plan.tasks;
   const single = {...task,priority:plan.priority,authorization:task.authorization ?? plan.authorization};
-  return childBody(single,null,null,'无，随时可开工');
+  return childBody(single,null,null,'无，随时可开工')+related(plan)+(plan.live ? section('上线后验证',plan.live) : '');
 }
 
-export function render(plan, parent = plan.repo+'#1', refs = new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]))) {
-  const { errors } = check(plan);
+export function render(plan, parent, refs) {
+  const { errors, hints } = check(plan);
   if (errors.length) throw Error(errors.join('\n'));
   if (plan.tasks.length === 1) {
-    return {title:plan.title.trim(),body:independentBody(plan),children:[]};
+    return {title:plan.title.trim(),body:independentBody(plan),children:[],hints};
   }
+  parent ??= plan.repo+'#1';
+  refs ??= new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]));
   const groups = schedule(plan.tasks,true);
   const order = schedule(plan.tasks,false);
   const children = [...order.keys()].map((id,i)=>{
     const t = plan.tasks.find(t=>t.id===id);
     const group = 'G'+(groups.get(id)+1);
     const deps = dependencies(t,refs);
-    const body = childBody(t,parent,group,deps);
+    const body = childBody(t,parent,group,deps,refs);
     return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
   });
   const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
     ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps.replaceAll('\n','、')].join(' | '))];
   const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
     +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
-    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
+    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n')+'\n\n勾选清单：\n'+children.map(c=>'- [ ] '+c.ref).join('\n'))
     +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
-    +section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
-  return {title:'[总] '+parentTitle(plan.title),body,children};
+    +related(plan)+section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
+  return {title:'[总] '+parentTitle(plan.title),body,children,hints};
 }
 
 function api(path, data, method='POST') {
-  const args = data ? ['-X',method,'--input','-'] : ['--paginate','--slurp'];
+  const single = method === 'GET';
+  const args = single ? ['--method','GET'] : data ? ['-X',method,'--input','-'] : ['--paginate','--slurp'];
   const result = JSON.parse(execFileSync('gh',['api',path,...args],{
     input:JSON.stringify(data),encoding:'utf8',maxBuffer:64*1024*1024
   }));
-  return data ? result : result.flat();
+  return data || single ? result : result.flat();
 }
 
 function verify(ref) {
@@ -159,19 +200,39 @@ function verify(ref) {
   return JSON.parse(execFileSync(process.execPath,[batch,'status','--issue',ref],{encoding:'utf8'}));
 }
 
+// 未建根单时用仓库和稳定 key 反链。根单已有编号后也识别精确的 issue 引用。
+function checkRemote(plan,request,existing) {
+  for (const t of plan.tasks.filter(t=>t.backport)) {
+    const branch = request('repos/'+t.repo+'/branches/'+encodeURIComponent(t.base),undefined,'GET');
+    if (branch?.name !== t.base) throw Error(t.id+' 未能核实发布分支 '+t.repo+' '+t.base);
+  }
+  for (const ref of plan.related ?? []) {
+    const [repo,number] = ref.split('#');
+    const issue = request('repos/'+repo+'/issues/'+number,undefined,'GET');
+    if (issue?.state !== 'open' || issue.pull_request || issue.number !== Number(number))
+      throw Error('请核对打开的关联项 '+ref);
+    const tag = '关联计划：'+plan.repo+':'+plan.key;
+    const lines = String(issue.body ?? '').split(/\r?\n/);
+    const backlinks = lines.flatMap(l=>l.match(/[\w.-]+\/[\w.-]+#[1-9]\d*\b/g) ?? []);
+    const root = existing && (plan.repo+'#'+existing.number).toLowerCase();
+    if (!lines.some(l=>l.trim()===tag) && !backlinks.some(r=>r.toLowerCase()===root))
+      throw Error(ref+' 缺少反链，请核对根单编号或单独一行写「'+tag+'」');
+  }
+}
+
 export function create(plan,{apply=false,request=api,status=verify,register=handoff}={}) {
   const preview = render(plan);
   if (!apply) return preview;
-  if (plan.tasks.some(t=>t.repo.split('/')[0].toLowerCase()!==plan.repo.split('/')[0].toLowerCase()))
-    throw Error('不同 owner 无法挂接，请按关联项处理');
   const pending = '建单中，待挂接完成。';
   const repos = new Map();
   function ensure(repo,id,title,body,label) {
     const path = 'repos/'+repo+'/issues';
     const mark = '<!-- split:'+plan.key+':'+id+' -->';
-    if (!repos.has(repo)) repos.set(repo,request(path+'?state=all&per_page=100').filter(x=>!x.pull_request));
-    const issues = repos.get(repo);
+    const key = repo.toLowerCase();
+    if (!repos.has(key)) repos.set(key,request(path+'?state=all&per_page=100').filter(x=>!x.pull_request));
+    const issues = repos.get(key);
     const matches = issues.filter(x=>x.body?.includes(mark) || x.title===title);
+    if (id === 'root') checkRemote(plan,request,matches[0]);
     if (matches.length) {
       const found = matches[0];
       if (matches.length!==1 || !found.body?.includes(mark) || found.title!==title || found.state==='closed')
@@ -209,6 +270,10 @@ export function create(plan,{apply=false,request=api,status=verify,register=hand
   const body = render(plan,parent,refs).body+'\n\n<!-- split:'+plan.key+':root -->';
   if (root.body !== body) {
     if (root.body !== pending+'\n\n<!-- split:'+plan.key+':root -->')
+      throw Error('总单已有变动，停止覆盖 '+parent);
+    // 子单挂接期间可能有人补充总单。回填前重新读取，不能拿创建时的快照覆盖。
+    const current = request('repos/'+plan.repo+'/issues?state=all&per_page=100').find(x=>x.number===root.number);
+    if (current?.state !== 'open' || current.title !== root.title || current.body !== pending+'\n\n<!-- split:'+plan.key+':root -->')
       throw Error('总单已有变动，停止覆盖 '+parent);
     request(path,{body},'PATCH');
   }

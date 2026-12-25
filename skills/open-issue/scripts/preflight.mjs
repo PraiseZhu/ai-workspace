@@ -1,3 +1,4 @@
+import { fields } from './lib/plan-input.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
@@ -10,7 +11,24 @@ function anyRisk(...flags) {
 }
 const missing = x => typeof x === 'boolean' ? !x : undefined;
 
+const flags = 'ci quota retired branchExists oversize format online unlocked account access budget'.split(' ');
+function validateFacts(f) {
+  const errors = fields(f, 'files base declared prBody retiredChecks '+flags.join(' '),flags,'facts');
+  if (errors.length) throw Error(errors.join('\n'));
+  for (const key of ['files','retiredChecks']) {
+    if (f[key] !== undefined && (!Array.isArray(f[key]) || !f[key].every(s=>typeof s === 'string' && s.trim())))
+      throw Error(key+' 请填字符串数组');
+  }
+  for (const key of ['base','declared','prBody'])
+    if (f[key] !== undefined && typeof f[key] !== 'string') throw Error(key+' 请填文本');
+}
+
 export function preflight(f) {
+  validateFacts(f);
+  return evaluate(f);
+}
+
+function evaluate(f) {
   const paths = Array.isArray(f.files) && f.files.length && f.files.every(p => typeof p === 'string' && p.trim());
   const base = f.base;
   const recognized = base && (/^(main|integration\/issue-[1-9]\d*)$/.test(base)
@@ -36,6 +54,7 @@ function get(endpoint) {
 }
 
 export function inspect(ref, facts = {}, read = get) {
+  validateFacts(facts);
   const match = /^([\w.-]+)\/([\w.-]+)(?:#([1-9]\d*))?$/.exec(ref);
   if (!match) throw new Error('请指定 owner/repo 或打开的 owner/repo#号');
   const [, owner, repo, number] = match;
@@ -52,7 +71,7 @@ export function inspect(ref, facts = {}, read = get) {
     if (!line.trim()) return false;
     const indent = line.length - line.trimStart().length;
     if (indent > excludedIndent) return false;
-    const skip = /^\s*[-*]\s*(不做|分工)\s*[:：]/.test(line);
+    const skip = /^\s*[-*]\s*(不做|分工|只读(?:参考)?)\s*[:：]/.test(line);
     excludedIndent = skip ? indent : Infinity;
     return !skip;
   })
@@ -77,7 +96,7 @@ export function inspect(ref, facts = {}, read = get) {
       if (stat.isFile()) return stat.size > 1024 * 1024;
     } catch { /* 新文件或范围模式没有实测大小 */ }
   });
-  return preflight({ ...facts, base, declared, files, ci, format, quota: locked ? false : facts.quota,
+  return evaluate({ ...facts, base, declared, files, ci, format, quota: locked ? false : facts.quota,
     branchExists: branch?.name === base && base ? true : undefined, retired,
     oversize: sizes.includes(true) ? true : facts.oversize ?? (sizes.length ? anyRisk(...sizes) : undefined) });
 }
