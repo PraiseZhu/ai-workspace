@@ -5,8 +5,8 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
   make  <owner/repo#号> [--no-closes] [--repo-template <文件>]
         读 issue，打印按 templates/pr-body.md 预填的正文骨架。
   make  <owner/repo#号> --refresh <现有正文文件> [--evidence <证据文件>]
-        issue 的 SC 改过之后用：按 issue 当前的 SC 清单重排「验收对照」表，其余段落原样保留。
-        每行的状态和证据依次取：证据文件 > 现有正文里同编号的行 > 「待验证 / —」。
+        issue 的 SC 改过之后用：同步前置版本和验收对照，保留人工段落。
+        每行的状态和证据依次取：证据文件 > 版本及原文不变的同编号行 > 「待验证 / —」。
         证据文件每行一条：`SC<n> | 状态 | 证据`（也可用制表符分隔）。
   set   <owner/repo#号> <正文文件> SC<n> <状态> <单行证据> [--issue-file <文件>]
         核对整表左列后打印更新的正文，请重定向到新文件。
@@ -363,11 +363,16 @@ def refresh(ref, body_path, evidence_path, issue_file=None):
     previous = {cells[0].replace("**", "") for cells in map(to_row_cells, lines[start+2:end]) if cells}
     block = order_block(ref, issue, issue_file)
     before = lines[:start]
-    versions = [line.strip() for line in before if line.strip().startswith("上游版本：")]
+    after = lines[end:]
+    versions = [line.strip() for line in lines if line.strip().startswith("上游版本：")]
     changed = versions != block[1:]
     if block or versions:
-        before = [line for line in before if not ORDER_LINE_RE.match(line) and not line.strip().startswith("上游版本：")]
-        before[1:1] = block or (["合并顺序：无"] if needs_order(ref.split("#")[0]) else [])
+        def manual(line):
+            return not ORDER_LINE_RE.match(line) and not line.strip().startswith("上游版本：")
+        before = list(filter(manual, before))
+        after = list(filter(manual, after))
+        pos = 2 if len(before) > 1 and before[1].startswith("Closes ") else 1
+        before[pos:pos] = block or (["合并顺序：无"] if needs_order(ref.split("#")[0]) else [])
     if not scs:
         fail(f"issue {ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
     ids = [n for n, _ in scs]
@@ -384,7 +389,7 @@ def refresh(ref, body_path, evidence_path, issue_file=None):
         if n not in given and n not in old:
             print(f"⚠️  SC{n} 是新出现的，先填了「待验证」", file=sys.stderr)
         rows.append(f"| {to_cell(text)} | {status} | {evidence} |")
-    print("\n".join(before + lines[start:start + 2] + rows + lines[end:]))
+    print("\n".join(before + lines[start:start + 2] + rows + after))
 
 
 def set_evidence(args):
@@ -647,9 +652,15 @@ def check(args):
         fail("用法：check-pr-body.sh --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号> [--issue-file <issue 正文文件>]")
     src, issue_ref = args
     parse_ref(issue_ref, "issue ")
+    issue = issue_body_of(issue_ref, issue_file)
     created_at = pr_info = None
     if REF_RE.match(src):
-        pr_info = gh_view("pr", src, "body,createdAt,baseRefName,headRefOid,isDraft")
+        inputs = order_inputs(issue, issue_ref)
+        extended = inputs["upstream"] or "## 分工与交接" in issue or needs_order(issue_ref.split("#")[0])
+        fields = "body,createdAt" if stage == "ready" else "body"
+        pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
+        if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or (extended and pr_info.get("baseRefName") != inputs["base"]):
+            fail("当前 PR 的目标仓或目标分支不符")
         body = pr_info.get("body") or ""
         created_at = github_timestamp(pr_info.get("createdAt")) if stage == "ready" else None
     else:
@@ -658,10 +669,6 @@ def check(args):
                 body = f.read()
         except OSError:
             fail(f"读不到正文文件 {src}")
-    issue = issue_body_of(issue_ref, issue_file)
-    if pr_info is not None and not issue_file:
-        if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or pr_info.get("baseRefName") != order_inputs(issue, issue_ref)["base"]:
-            fail("当前 PR 的目标仓或目标分支不符")
     originals = select_issue_scs(issue)
     issue_scs = dict(originals)
     if len(issue_scs) != len(originals):
