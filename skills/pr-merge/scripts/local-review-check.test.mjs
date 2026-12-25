@@ -237,7 +237,7 @@ function fixture(t, {
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
   batchDispatch = null,
-  authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
+  authorRoute, authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
   reviewerPmr = null,
   testerPmr = null,
   reviewerExecDevice = null,
@@ -314,7 +314,7 @@ function fixture(t, {
     }
   }
   const authorDigest = JSON.stringify({
-    ok: true, session_id: authorId, current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
+    ok: true, session_id: authorId, current_route: authorRoute ?? { harness: 'codex', model: 'gpt-6.3-astra' },
   })
   const reports = packetReports?.(head, authorDigest)
   const binding = 'review-binding ' + reviewBinding(repo, 42, head, authorDigest)
@@ -770,7 +770,7 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
   })
   assert.equal((await upgraded.invoke()).conclusion, 'success')
 
-  // 4) 中途由路由自动换来源（例如从 Neon 切到 Pi DeepSeek，pluginModelRoute 仍标 source=model-group）→ 拒绝登记
+  // 4) 路由从 Neon 自动切换到已配置的 DeepSeek → 允许登记
   const autoSwitched = writer(t, {
     actualReview: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', provider_id: 'xd' },
     route: { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash' },
@@ -783,8 +783,22 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
       reason: 'gemini-4-neon → 当前来源暂不可用，发前自动切换',
     },
   })
-  await assert.rejects(autoSwitched.invoke(), /强审.*排队/)
-  assert.equal(autoSwitched.writes.length, 0)
+  assert.equal((await autoSwitched.invoke()).conclusion, 'success')
+})
+
+test('#664 深审兜底能写回，同模型或同运行工具仍拒绝写回', async t => {
+  const route = { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', provider_id: 'xd' }
+  const settings = { route, actualReview: route,
+    reviewerDispatch: { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-deep-agy', initial_task: '深审' } }
+  assert.equal((await writer(t, settings).invoke()).conclusion, 'success')
+  for (const [authorRoute, error] of [
+    [{ harness: 'acp', model: route.model }, /model 相同/],
+    [{ harness: 'pi', model: 'gpt-6.3-astra' }, /harness 相同/],
+  ]) {
+    const api = writer(t, { ...settings, authorRoute, actualAuthor: authorRoute })
+    await assert.rejects(api.invoke(), error)
+    assert.deepEqual(api.writes, [])
+  }
 })
 
 test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要，缺任一项或时间无效被拒绝', async t => {
@@ -811,14 +825,14 @@ test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要
   await assert.rejects(mismatch.invoke(), /点名派工不符/)
   assert.deepEqual(mismatch.writes, [])
   const ok = writer(t, {
-    reviewerDispatch: directRev,
-    actualReview: { model: directRev.model, model_group: null },
-    route: { harness: directRev.agent, model: directRev.model },
-    overrideQuote: '这次直接用 Carbon 审一下',
+    reviewerDispatch: { ...directRev, model: 'gemini-4-neon', initial_task: '用户点名 Neon' },
+    actualReview: { model: 'gemini-4-neon', model_group: null },
+    route: { harness: directRev.agent, model: 'gemini-4-neon' },
+    overrideQuote: '这次直接用 Neon 审一下',
     overrideAt: '2026-12-23T10:30:00+08:00',
   })
   assert.equal((await ok.invoke()).conclusion, 'success')
-  assert.match(ok.writes[0].body.output.summary, /用户点名例外（时间 2026-12-23T10:30:00\+08:00｜原话：这次直接用 Carbon 审一下）/)
+  assert.match(ok.writes[0].body.output.summary, /用户点名例外（时间 2026-12-23T10:30:00\+08:00｜原话：这次直接用 Neon 审一下）/)
 })
 
 test('#523 SC8：跨电脑派工带固定一行且路由 id 正确时能登记；缺行、写错路由、本机派工或自然语言绕法均拒绝并给出应写原文', async t => {
@@ -1355,38 +1369,26 @@ test('#604 断言格式损坏按缺失实测结果拒绝，不泄露解析异常
   assert.deepEqual(api.writes, [])
 })
 
-test('#604 点名来源按框架和提供方核对，Carbon 离开默认候选仍能标准审，不能降档', () => {
-  const carbon = 'gemini-4-carbon'
-  const config = {
-    routes: [
-      { id: 'praise-review-agy', candidates: [
-        { agentKind: 'acp', providerId: 'agy', model: 'gemini-4-neon' },
-        { agentKind: 'acp', providerId: '<unresolved>', model: 'gemini-4-neon' },
-        { agentKind: 'codex', providerId: 'other', model: 'gpt-strong' },
-      ] },
-      { id: 'video-only', candidates: [{ agentKind: 'acp', providerId: 'video', model: carbon }] },
-    ],
-    modelEfforts: {
-      [carbon]: ['medium', 'high'], 'gemini-4-flash': ['high'], 'gemini-4-mini': ['high'],
-      'gemini-4-neon': ['high', 'xhigh'], 'gpt-strong': ['high'],
-    },
+test('#604 #664 点名强审也不能借用开发路由里的 Carbon 或轻审候选', () => {
+  const config = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url)))
+  const group = 'praise-review-agy'
+  const [primary, fallback] = config.routes.find(r => r.id === group).candidates
+  const carbon = { ...primary, model: 'gemini-4-carbon' }
+  config.routes.push({ id: 'praise-write-fixture', candidates: [carbon] })
+  const verify = ({ agentKind, providerId, model, effort }) => {
+    const actual = { harness: agentKind, provider_id: providerId, model, effort }
+    verifyRoutedCandidate(actual, { mode: 'user_override', route: group, agent: agentKind, model }, config)
   }
-  const verify = (changes, route = 'praise-review-agy', mode = 'user_override') => {
-    const actual = { harness: 'acp', provider_id: 'agy', model: carbon, effort: 'high', ...changes }
-    return verifyRoutedCandidate(actual, { mode, route, agent: actual.harness, model: actual.model }, config)
+  verify(primary)
+  verify(fallback)
+  assert.throws(() => verify(carbon), /强审来源/)
+  for (const providerId of ['unknown', 'other', '<unresolved>', 'video']) {
+    assert.throws(() => verify({ ...primary, providerId }), /强审来源/)
   }
-  verify({})
-  verify({ model: 'gemini-4-neon', effort: 'xhigh' }, 'praise-review-deep-agy')
-  for (const provider_id of ['unknown', 'other', '<unresolved>', 'video']) {
-    assert.throws(() => verify({ provider_id }), /强审来源/)
-  }
-  for (const model of ['gemini-4-flash', 'gemini-4-mini', 'gpt-strong']) {
-    assert.throws(() => verify({ model }), /强审来源/)
-  }
-  assert.throws(() => verify({ effort: 'medium' }), /强审来源/)
-  assert.throws(() => verify({}, 'praise-review-deep-agy'), /强审来源/)
-  assert.throws(() => verify({ effort: 'xhigh' }, 'praise-review-deep-agy'), /不支持所报强度/)
-  assert.throws(() => verify({}, 'praise-review-agy', 'model_group'), /强审来源/)
+  assert.throws(() => verify({ ...primary, effort: 'medium' }), /强审来源/)
+  assert.throws(() => verify({ ...carbon, effort: 'xhigh' }), /不支持所报强度/)
+  assert.throws(() => verify(config.routes.find(r => r.id === 'praise-review-light-agy').candidates
+    .find(c => c.model.includes('minimax'))), /强审来源/)
 })
 
 const idleReview = "UPDATE orca_workers SET status='idle' WHERE id='r'"
