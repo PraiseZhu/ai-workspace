@@ -9,7 +9,7 @@ const day = 86400000
 const validTime = t => Number.isSafeInteger(t) && t >= 0
 
 function expire(d, at) {
-  if (at >= d.expires && !['accepted', 'rejected', 'superseded', 'expired'].includes(d.status)) {
+  if (at >= d.expires && !['accepted', 'superseded', 'expired'].includes(d.status)) {
     d.status = 'expired'
     d.history.push({ at: d.expires, action: 'expired' })
   }
@@ -61,7 +61,7 @@ export function agenda(events, ticks, policy = {}) {
       else if (action === 'propose') {
         d.proposed = true
         if (e.expires != null) {
-          if (!validTime(e.expires)) throw Error('invalid deadline')
+          if (!validTime(e.expires) || e.expires < d.created) throw Error('invalid deadline')
           d.expires = e.expires
         }
       } else if (['accepted', 'rejected', 'deferred', 'superseded'].includes(action)) {
@@ -81,9 +81,8 @@ export function agenda(events, ticks, policy = {}) {
     const items = []
     for (const d of [...queue.values()].sort((a, b) => Number(a.requested != null) - Number(b.requested != null))) {
       if (d.status === 'deferred' && at >= d.until) d.status = 'open'
-      if (!['open','unanswered','deferred'].includes(d.status)) continue
       expire(d, at)
-      if (d.status === 'expired' || d.status === 'deferred') continue
+      if (!['open', 'unanswered'].includes(d.status)) continue
       const reminder = d.requested != null
       // A new finding remains visible even after the reminder allowance is spent.
       const flag = reminder && d.reminders > 0

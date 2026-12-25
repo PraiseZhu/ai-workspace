@@ -46,6 +46,15 @@ test('SC1 暂缓、过期和采纳均留痕', () => {
   assert.deepEqual(late.decisions[0].history.at(-1), { at: 5, action: 'expired' })
 })
 
+test('SC1 已拒绝决定到期后不因迟到重大事实重开', () => {
+  const { decisions: [d], risks } = agenda([{ ...propose(1), expires: 5 },
+    decision('rejected', 3), { ...fact(8, 1), major: true }], [6, 9])
+  assert.deepEqual(d.history.map(h => h.at), [0, 3, 5])
+  assert.equal(d.status, 'expired')
+  assert.deepEqual(d.facts, [])
+  assert.deepEqual(risks, [])
+})
+
 test('SC2 当地首周取代周报，重复时刻只出一次，积压优先', () => {
   const events = [1,2,3,4].map(propose)
   const policy = { timeZone: 'America/Los_Angeles', hour: 1 }
