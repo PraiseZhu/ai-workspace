@@ -23,8 +23,9 @@ export function receiptHelp(cmd) {
   const retry = cmd === 'start' ? '--logic-failed' : '--logic-failed yes';
   return [
     '普通任务 ' + cmd + ' 请补齐 ' + params[cmd],
-    '用 get_current_session_id 确认自身会话，按实际会话分别调用 get_task_digest。回执传 JSON，保留 ok、session_id 和 current_route 的 harness、model、provider_id、provider_device_id、source_kind、effort、model_group。不要用请求或启动结果代替。',
-    ...(cmd === 'session-request' ? [] : ['仅逻辑失败改派另传 ' + retry + ' --logic-failure <失败记录 JSON>，含 item、model_group、ok=false、created=false、code（例如 PROVIDER_ROUTE_UNAVAILABLE）。投递不明先对账。']),
+    '参数分工：start 与 charter write 用 --build-session、--build-digest，brief、claim 与 session-request 用 --lead、--lead-digest，claim 另用 --author-digest。--kind 填逻辑、界面或混合。',
+    '用 get_current_session_id 确认自身会话，按实际会话分别调用 get_task_digest。回执传 JSON，保留 ok、session_id 和 current_route 的 harness、model、provider_id、provider_device_id、effort，存在时同时保留 source_kind、model_group。不要用请求或启动结果代替。',
+    ...(cmd === 'session-request' ? ['此入口不支持 --logic-failure，改派请用 brief。'] : ['仅逻辑失败改派另传 ' + retry + ' --logic-failure <失败记录 JSON>，含 item、model_group、ok=false、created=false、code（例如 PROVIDER_ROUTE_UNAVAILABLE）。投递不明先对账。']),
   ].join('\n');
 }
 
@@ -54,7 +55,7 @@ function receipt(raw, expected, role, group, parent = null) {
     ? expected.split('::').at(-1) : null;
   if (!session || digest?.ok !== true || !route ||
       (digest.session_id !== session && digest.session_id !== expected) ||
-      route.source_kind !== 'device') {
+      (route.source_kind !== undefined && route.source_kind !== 'device')) {
     throw new Error('请用 get_task_digest 核实' + role + '的会话和 current_route');
   }
   const actualGroup = route.model_group?.id ?? route.model_group;
