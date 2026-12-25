@@ -16,7 +16,7 @@ const cooldown = 24 * 3600_000;
 
 // GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
 // 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
-export function reserve({gh, repo, number, receipt = undefined, now = Date.now()}) {
+export function reserve({gh, repo, number, receipt = undefined, now = Date.now(), recheck = false}) {
   const trusted = ghAuthors(gh);
   const events = () => readIssueComments(gh,repo,number).filter(c =>
     authorAllowed(c.user,trusted) && c.body?.startsWith(prefix));
@@ -48,6 +48,11 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     return receipt;
   }
   const last = history.at(-1);
+  if (recheck) {
+    if (!claim || delivered) return delivered ? 'delivered' : 'pending';
+    if (last.body === prefix + '待投递') return 'verified';
+    return last.body.startsWith(prefix + '仅对账 ') ? 'verify_reconcile' : 'pending';
+  }
   if (claim && (delivered || last.body !== prefix + '送达待核')
       && !(now - Date.parse(last.created_at) >= cooldown)) return delivered ? 'delivered' : 'pending';
   const action = claim ? `仅对账 ${last.id}` : '待投递';
@@ -59,7 +64,7 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
 }
 
 export function handoff(raw, {
-  receipt = undefined, scheduled = false, sync = syncBoardIssue, plan = runDispatch,
+  receipt = undefined, scheduled = false, recheck = false, sync = syncBoardIssue, plan = runDispatch,
   ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(), recipient = directAcceptor,
 } = {}) {
   const parsed = parseIssueRef(raw);
@@ -97,6 +102,10 @@ export function handoff(raw, {
     message = owner ? next.message : `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
   }
   if (scheduled && !owner) message = `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。`;
+  if (recheck) {
+    if (!scheduled) throw new Error('仅定时恢复可复查原认领');
+    return {...result,status:reserve({...parsed,gh,now,recheck}),target};
+  }
   const status = reserve({...parsed,gh,now});
   if (status === 'reconcile') message = `请接管 ${ref}。仅核实原投递、授权与归属，禁止重复派单。`;
   if (!['send','reconcile'].includes(status)) return {...result,status};
@@ -109,7 +118,7 @@ if (isMain(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args._.length !== 1) throw new Error('需要一个 issue 引用');
-    console.log(JSON.stringify(handoff(args._[0], {receipt:args.receipt,scheduled:args.scheduled === true})));
+    console.log(JSON.stringify(handoff(args._[0], {receipt:args.receipt,scheduled:args.scheduled === true,recheck:args.recheck === true})));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

@@ -670,7 +670,7 @@ export function reconcile(facts) {
         if (item.ok) continue;
         if (!item.decision) {
           add(child.ref, 'wake_lead', 'lead', 'review:' + item.head,
-            '上游已合入，请复判并登记 upstream_review --head ' + item.head + ' --note 不用改 或 --pr 下游号 --note 要改：具体内容。实际合入 ' +
+            '上游已合入，请复判并登记 upstream_review --head ' + item.head + ' --note 不用改：依据 或 --pr 下游号 --note 要改：差异和受影响验收项。实际合入 ' +
             (item.versions ?? []).join('、'));
           continue;
         }

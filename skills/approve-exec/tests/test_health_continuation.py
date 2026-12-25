@@ -303,6 +303,61 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def test_probe_classification_does_not_leak_errors_or_treat_denials_as_absence(self):
+        for n,code in enumerate(("permission","denied","forbidden",401,403,"HTTP_403","SESSION_ARCHIVED")):
+            now=n*300
+            self.watch(now)
+            batch=self.state()["batch"]
+            self.assertEqual(self.reply(batch,now+1,ok=False,session_id="s",code=code,reason="private-text"),[])
+            missing=code=="SESSION_ARCHIVED"
+            self.assertEqual(self.state()["probe_fault"]["kind"],"目标缺失" if missing else "权限拒绝")
+            self.assertEqual(self.state().get("misses",0),int(missing))
+        self.watch(2100)
+        self.assertEqual(self.reply(self.state()["batch"],2101,**dict(self.digest,archived=True)),[])
+        self.assertEqual(self.state()["misses"],2)
+        self.assertNotIn("private-text",(self.directory/"due-log.jsonl").read_text())
+
+    def test_retired_probe_never_wakes_or_repeats_old_missing_alert(self):
+        self.jobs=[]
+        state=dict(job=self.job,at=0,batch="old",awaiting=True,misses=3,
+                   alert=self.tick.LEGACY_MISSING_ALERT,alertKey="stale")
+        self.path.write_text(json.dumps({"s":state}))
+        self.watch(120)
+        self.assertEqual(self.reply("old",125),[])
+        self.watch(480)
+        self.client.call.assert_not_called()
+        self.assertNotIn("alert",self.state())
+        self.assertNotIn("awaiting",self.state())
+        self.assertEqual(self.state()["misses"],3)
+        self.watch(86401)
+        self.assertEqual(json.loads(self.path.read_text()),{})
+        state.update(alert="续跑回执未知，请核实",alertKey="real")
+        self.path.write_text(json.dumps({"s":state}))
+        self.client.call.return_value={"ok":False}
+        self.watch(500)
+        self.client.call.assert_called_once()
+        self.assertEqual(self.state()["alertKey"],"real")
+
+    def test_retired_failed_probe_stops_retrying_stale_delivery(self):
+        self.client.call.return_value = {"ok":False,"code":"AGENT_NOT_READY"}
+        self.watch(0)
+        stale = self.state()
+        self.assertIn("巡检未发出",stale["alert"])
+        self.jobs=[]
+        self.client.call.reset_mock()
+        self.watch(300)
+        self.watch(600)
+        self.client.call.assert_not_called()
+        self.assertNotIn("alert",self.state())
+        self.assertEqual(self.state().get("misses",0),0)
+        stale["alert"]="接手回执未知；"+stale["alert"]
+        self.path.write_text(json.dumps({"s":stale}))
+        self.watch(900)
+        self.client.call.assert_called_once()
+        message=self.client.call.call_args.args[1]["message"]
+        self.assertIn("接手回执未知",message)
+        self.assertNotIn("巡检未发出",message)
+
     def test_probe_failures_do_not_act_or_recover_on_dispatch_only(self):
         self.job.update(queue_watch=True)
         for step, (result, kind) in enumerate([
@@ -321,7 +376,7 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
         self.client.call.return_value = dict(session_id="probe")
         self.watch(900)
         self.assertIn("probe_fault",self.state())
-        self.assertEqual(self.reply(self.state()["batch"],901,**dict(self.digest,queue_paused=True)),[])
+        self.assertEqual(self.reply(self.state()["batch"],901,**dict(self.digest,queue_paused=True,oldest=None)),[])
         self.assertNotIn("probe_fault",self.state())
         self.assertIn("巡检恢复",(self.directory/"due-log.jsonl").read_text())
 
@@ -352,6 +407,73 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
         self.assertEqual(self.reply(fresh["batch"],n*240+300),[])
         self.assertEqual(self.state(),fresh)
 
+    def test_queue_only_validates_receipt_before_clearing_legacy_misses(self):
+        self.job.update(queue_watch=True,queue_only=True)
+        legacy = self.tick.LEGACY_MISSING_ALERT
+        initial = dict(job=self.job, batch="previous", at=0, misses=59, alert=legacy, alertKey="old")
+        for invalid in ({}, {"oldest":None,"queue_error":True}, {"oldest":{}},
+                        {"oldest":None,"queued_count":1}, {"oldest":None,"queued_count":False},
+                        {"oldest":None,"ok":False}, {"oldest":None,"error":"timeout"}):
+            self.path.write_text(json.dumps({"s":initial}))
+            self.watch(300)
+            batch = self.state()["batch"]
+            self.assertEqual(self.reply(batch,301,**dict(self.digest,**invalid)),[])
+            self.assertEqual(self.state()["misses"],59)
+        for alert in (legacy,"另一条需要重试的告警"):
+            self.path.write_text(json.dumps({"s":dict(initial,alert=alert)}))
+            self.client.call.reset_mock()
+            self.client.call.side_effect = lambda method,payload: ({"session_id":"probe"}
+                if payload.get("title")=="对账会话状态检查" else {"ok":False})
+            self.watch(300)
+            if alert == legacy:
+                self.client.call.assert_called_once()
+            batch=self.state()["batch"]
+            valid=dict(self.digest,oldest=None)
+            for supplied,at,sid in [("previous",301,"s"),(batch,301,"other"),(batch,601,"s")]:
+                self.reply(supplied,at,**dict(valid,session_id=sid))
+                self.assertEqual(self.state()["misses"],59)
+            self.assertEqual(self.reply(batch,302,**valid),[])
+            self.assertEqual(self.state()["misses"],0)
+            self.assertNotIn("awaiting",self.state())
+            if alert == legacy:
+                self.assertNotIn("alert",self.state())
+                self.assertNotIn("alertKey",self.state())
+            else:
+                self.assertEqual(self.state()["alert"],alert)
+
+    def test_queue_watch_clears_before_each_early_return(self):
+        for only in (True, False):
+            for age,expected in [(0,"empty"),(950,"resume"),(1900,"report")]:
+                with self.subTest(only=only,expected=expected):
+                    self.job.update(queue_watch=True,queue_only=only)
+                    initial=dict(job=self.job,at=0,misses=59,probe_fault={"kind":"结果不明","count":3})
+                    self.path.write_text(json.dumps({"s":initial}))
+                    self.watch(2000)
+                    answer=dict(self.digest,phase="running" if not age else "idle",
+                                queued_count=int(bool(age)),oldest={"id":"head","at":2001-age} if age else None)
+                    plans=self.reply(self.state()["batch"],2001,**answer)
+                    state=self.state()
+                    self.assertEqual(state["misses"],0)
+                    self.assertNotIn("probe_fault",state)
+                    self.assertEqual([p["action"] for p in plans],["resume"] if expected=="resume" else [])
+                    self.assertEqual("30 分钟" in state.get("alert",""),expected=="report")
+
+    def test_queue_recovery_holds_obsolete_missing_alerts_and_preserves_other_failures(self):
+        self.job.update(queue_watch=True,queue_only=True)
+        for obsolete in (self.tick.TARGET_MISSING_ALERT,self.tick.LEGACY_MISSING_ALERT):
+            initial=dict(job=self.job,at=0,misses=59,alert=obsolete,alertKey="obsolete")
+            self.path.write_text(json.dumps({"s":initial}))
+            self.client.call.reset_mock()
+            self.watch(600)
+            self.watch(610)
+            self.client.call.assert_called_once()
+            self.reply(self.state()["batch"],611,**dict(self.digest,oldest=None))
+            self.watch(620)
+            self.client.call.assert_called_once()
+            self.assertNotIn("alert",self.state())
+            self.assertNotIn("alertKey",self.state())
+            self.assertEqual(self.state()["misses"],0)
+
     def test_queue_receipt_and_recovery(self):
         self.job.update(queue_watch=True)
         answer = dict(self.digest, queued_count=1, oldest={"id": "first", "at": 0})
@@ -368,7 +490,7 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
         self.reply(self.state()["batch"], 1801, **answer)
         self.assertIn("30 分钟", self.state()["alert"])
         self.watch(2100)
-        plans = self.reply(self.state()["batch"], 2101, **dict(self.digest, phase="errored"))
+        plans = self.reply(self.state()["batch"], 2101, **dict(self.digest, phase="errored", oldest=None))
         self.assertNotIn("queue", self.state())
         self.assertEqual(plans[0]["action"], "resume")
 

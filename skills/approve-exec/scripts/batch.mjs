@@ -21,7 +21,7 @@
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
 import { createHash } from 'node:crypto';
 import { evaluatePassNote } from './lib/pass-record.mjs';
-import { reviewDelivery } from './event.mjs';
+import { downstreamTarget, reviewDelivery } from './event.mjs';
 import { receiptHelp, controller, dispatchGroup, verifyAuthor } from './lib/lead-route.mjs';
 import { digestRoute } from './lib/seat-check.mjs';
 import { readFileSync } from 'node:fs';
@@ -415,17 +415,19 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
 
 function reviewVersion(gh, version, dispatch, events, currentHead, prNumber) {
   const fingerprint = [version];
-  let branch, base;
+  let branch, base, prRepo;
   if (dispatch.id) {
     fingerprint.push(dispatch.id, dispatch.comment_id);
     if (prNumber) {
-      const { repo } = parseIssueRef(dispatch.ref);
-      const pull = gh(['api', `repos/${repo}/pulls/${prNumber}`]);
+      const { targetRepo, reader } = downstreamTarget(gh, dispatch.ref);
+      prRepo = targetRepo.toLowerCase();
+      const pull = reader(['api', `repos/${targetRepo}/pulls/${prNumber}`]);
       branch = pull.head?.ref;
       base = pull.base?.ref;
-      if (!branch || !pull.base?.ref || pull.head.sha !== currentHead || pull.state !== 'open' ||
+      const merged = pull.state === 'closed' && pull.merged === true && Boolean(pull.merged_at);
+      if (!branch || !base || pull.head.sha !== currentHead || (pull.state !== 'open' && !merged) ||
           !taskRefs(pull.body).some(r => r.toLowerCase() === dispatch.ref.toLowerCase())) return { ok:false, head:null };
-      fingerprint.push(prNumber, branch, pull.base.ref);
+      fingerprint.push(prRepo, prNumber, branch, base);
     }
   }
   const head = createHash('sha256').update(fingerprint.join('|')).digest('hex').slice(0,40);
@@ -441,14 +443,16 @@ function reviewVersion(gh, version, dispatch, events, currentHead, prNumber) {
     || (verdict.e2e && !verdict.failed);
   const retested = needsChange && latest.pr === prNumber && /^[a-f0-9]{40}$/i.test(latest.downstream) &&
     currentHead && latest.downstream !== currentHead && passed;
-  const decision = needsChange || latest?.note === '不用改' ? latest : null;
+  const unchanged = /^不用改：\S/.test(latest?.note ?? '') || (!dispatch.drafts && latest?.note === '不用改');
+  const decision = needsChange || unchanged ? latest : null;
   const delivery = reviewDelivery(events, decision);
   const done = delivery.completed;
   // 旧手写事件没有投递编号。机器事件必须由原会话签收，并绑定当前 PR 的实测提交。
   const legacy = !dispatch.id && !decision?.id;
-  const completed = legacy || Boolean(done && done.pr === prNumber && done.done_head === currentHead &&
-    done.branch === branch && done.base === base && done.owner === dispatch.id && currentHead);
-  const ok = completed && (decision?.note === '不用改' || Boolean(retested));
+  const completed = legacy || Boolean(done && done.pr_repo?.toLowerCase() === prRepo && done.pr === prNumber && done.done_head === currentHead &&
+    done.branch === branch && done.base === base && done.owner === dispatch.id && currentHead &&
+    /^[a-f0-9]{40}$/.test(done.tested_base ?? '') && done.checks);
+  const ok = completed && (unchanged || Boolean(retested));
   return { ok, head, delivery, decision, needsChange, versions: [version],
     status: ok ? 'done' : !decision ? 'review' : !delivery.received ? 'sent' :
       done && !completed ? 'stale' : completed ? 'retest' : 'received' };

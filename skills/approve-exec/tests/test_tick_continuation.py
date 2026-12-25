@@ -62,6 +62,8 @@ class FakeClient:
         code = self.errors.get(params.get("target_session_id"))
         if code:
             raise RpcError(code, "undeliverable")
+        if "target_session_id" not in params and params.get("silent"):
+            return {"session_id": "new-fixer", "wake_kind": "created"}
         return {"target_session_id": params.get("target_session_id"), "wake_kind": "resumed"}
 
 
@@ -203,7 +205,7 @@ class TickTest(unittest.TestCase):
         fallback_rows = [row for row in self.log_rows() if row["key"] == missing["key"]]
         self.assertEqual([(row["at"], row["outcome"], row["deliver_to"]) for row in fallback_rows], [
             (NOW, "rung", f"{SELF_DEVICE}::s11"),
-            (NOW + 20 * 60, "escalated_fixer", "NEW_FIXER_SESSION"),
+            (NOW + 20 * 60, "escalated_fixer", f"{SELF_DEVICE}::new-fixer"),
             (NOW + 40 * 60, "no_upper", "NO_UPPER_SESSION"),
         ])
 
@@ -1258,7 +1260,10 @@ class TickTest(unittest.TestCase):
             self.assertEqual(s40["escalated_upper"], 1)
 
         # 新建失败边界：瞬时错误下一轮重试；永久错误（如 INVALID_ARGS）不重复重试、第 40 分钟仍报上一层
-        for name, err_code, expected_outcome in (("transient", "TIMEOUT", "retry_next_round"), ("permanent", "INVALID_ARGS", "fixer_unreachable")):
+        for name, err_code, expected_outcome in (
+                ("transient", "TIMEOUT", "retry_next_round"),
+                ("agent-not-ready", "AGENT_NOT_READY", "retry_next_round"),
+                ("permanent", "INVALID_ARGS", "fixer_unreachable")):
             err_dir = self.dir / f"on-demand-err-{name}"
             with self.subTest(name), patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": SELF_DEVICE}, clear=True):
                 tick.run_once(client=CreatingClient(), reconcile=lambda: result([action]), mode="ring", now=NOW, directory=err_dir)
@@ -1271,11 +1276,37 @@ class TickTest(unittest.TestCase):
                 if expected_outcome == "retry_next_round":
                     self.assertEqual(len(c_next.calls), 1)
                     self.assertNotIn("target_session_id", c_next.calls[0])
+                    tick.run_once(client=c_next, reconcile=lambda: result([action]), mode="ring",
+                                  now=NOW + 26 * 60, directory=err_dir)
+                    self.assertEqual(c_next.created, 1)
                 else:
                     self.assertEqual(c_next.calls, [])
                     c_up = CreatingClient()
                     tick.run_once(client=c_up, reconcile=lambda: result([action]), mode="ring", now=NOW + 40 * 60, directory=err_dir)
                     self.assertEqual([c["target_session_id"] for c in c_up.calls], ["lead-1"])
+
+    def test_agent_not_ready_retries_new_upper_relay_but_not_existing_fixer(self):
+        data = result([self.two[1]])
+        data["runs"][0]["acceptor_session"] = OTHER_DEVICE + "::upper"
+        for existing in (False, True):
+            env = {"APPROVE_EXEC_SELF_DEVICE": SELF_DEVICE}
+            if existing:
+                env["APPROVE_EXEC_FIXER_SESSION"] = "fixer"
+            with self.subTest(existing=existing), patch.dict("os.environ",env,clear=True):
+                directory = self.dir / ("existing" if existing else "new")
+                def run(client, minutes):
+                    return tick.run_once(client=client,reconcile=lambda:data,mode="ring",
+                                         now=NOW+minutes*60,directory=directory)
+                run(FakeClient(),0)
+                failed = FakeClient({"fixer" if existing else None:"AGENT_NOT_READY"})
+                self.assertEqual(run(failed,40)["escalated_upper"],0)
+                last = json.loads((directory/"due-log.jsonl").read_text().splitlines()[-1])
+                self.assertEqual(last["error"],"AGENT_NOT_READY")
+                self.assertEqual(last["outcome"],"fixer_unreachable" if existing else "retry_next_round")
+                recovered = FakeClient()
+                self.assertEqual(run(recovered,45)["escalated_upper"],0 if existing else 1)
+                run(recovered,50)
+                self.assertEqual(len(recovered.calls),0 if existing else 1)
 
     def test_222_sc8_cross_device_upper_creates_on_demand_fixer_and_local_upper_unchanged(self):
         # #222 SC8：第 40 分钟报上一层、上一层在别的电脑且未设 APPROVE_EXEC_FIXER_SESSION 时，
@@ -1625,6 +1656,38 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(len(alerts),3)
         self.assertEqual(len({a["idempotency_key"] for a in alerts}),1)
         self.assertTrue(all(a["target_session_id"]=="build" for a in alerts))
+
+    def test_rpc_probe_only_recovers_after_valid_query(self):
+        from unittest.mock import Mock
+        job=dict(address="s",device="here",role="lead",ref="a",expected=True)
+        path=self.dir/"session-health.json"
+        def state():
+            return json.loads(path.read_text())["s"]
+        client=Mock()
+        for n,(failure,kind) in enumerate([
+            ("AGENT_NOT_READY","巡检未发出"),("INVALID_PARAMS","巡检未发出"),
+            ("DELIVERY_UNKNOWN","结果不明"),("FORBIDDEN","权限拒绝"),
+        ]):
+            client.call.side_effect=RpcError(failure,"hidden-detail")
+            self.assertEqual(tick.watch_sessions(client,[job],self.dir,n*300,"here"),0)
+            self.assertEqual(state()["probe_fault"]["code"],failure)
+            self.assertEqual(state()["probe_fault"]["kind"],kind)
+            self.assertFalse(state().get("awaiting"))
+            self.assertEqual(state().get("misses",0),0)
+        client.call.side_effect=None
+        client.call.return_value={}
+        self.assertEqual(tick.watch_sessions(client,[job],self.dir,1200,"here"),0)
+        self.assertEqual(state()["probe_fault"]["kind"],"结果不明")
+        client.call.return_value={"session_id":"probe"}
+        self.assertEqual(tick.watch_sessions(client,[job],self.dir,1500,"here"),1)
+        self.assertIn("probe_fault",state())
+        digest={"s":dict(ok=True,session_id="s",queued_count=0,phase="running")}
+        self.assertEqual(tick.health_reply(self.dir,state()["batch"],digest,1501),[])
+        self.assertNotIn("probe_fault",state())
+        log=(self.dir/"due-log.jsonl").read_text()
+        self.assertIn("巡检恢复",log)
+        self.assertIn("AGENT_NOT_READY",log)
+        self.assertNotIn("hidden-detail",log)
 
     def test_health_callbacks(self):
         from unittest.mock import Mock, patch

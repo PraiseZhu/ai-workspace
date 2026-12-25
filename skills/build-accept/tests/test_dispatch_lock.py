@@ -351,7 +351,9 @@ class TakeoverTest(unittest.TestCase):
 
         def runner(cmd, **kwargs):
             commands.append(cmd[2:])
-            if cmd[3:] != ["--scheduled"]:
+            if cmd[-1] == "--recheck":
+                status = "verified"
+            elif cmd[3:] != ["--scheduled"]:
                 status = cmd[-1]
             elif len(commands) == 1:
                 status = "send"
@@ -392,8 +394,9 @@ class TakeoverTest(unittest.TestCase):
                 self.assertIn("禁止重复派单", calls[-1])
                 self.assertNotIn("首次开工", calls[-1])
             self.assertEqual(finish("delivered")["dispatched"], [ref])
-            self.assertEqual(commands, [[ref, "--scheduled"], [ref, "--receipt", "unknown"], [ref, "--scheduled"],
-                                        [ref, "--receipt", "delivered"]])
+            self.assertEqual(commands, [[ref, "--scheduled"], *[[ref, "--scheduled", "--recheck"]]*3,
+                                        [ref, "--receipt", "unknown"], [ref, "--scheduled"],
+                                        [ref, "--scheduled", "--recheck"], [ref, "--receipt", "delivered"]])
             self.assertFalse(list(folder.iterdir()))
 
     def test_relay_uncertain_then_local_reconciles_once(self):

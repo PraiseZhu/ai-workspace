@@ -472,9 +472,11 @@ export function createGithubClient({
     standalone(repo, number) {
       const pr = ghApi(repo, 'pulls/' + number);
       const task = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+)#(\d+)\s*$/m.exec(pr.body ?? '');
-      if (!task || task[1].toLowerCase() !== repo.toLowerCase()) throw new Error('无法核实漂移关联任务');
-      const issue = ghApi(repo, 'issues/' + task[2]);
-      return !/^\[总\]/.test(issue.title) && !declaredParent(issue.body, repo) && !issue.parent_issue_url;
+      if (!task && !/^任务 issue[：:]/m.test(pr.body ?? '')) return false;
+      if (!task || task[1].split('/').some(part => ['.', '..'].includes(part))) throw new Error('无法核实漂移关联任务');
+      const issue = ghApi(task[1], 'issues/' + task[2]);
+      if (!issue?.title || issue.pull_request) throw new Error('无法核实漂移关联任务');
+      return !/^\s*\[总\]/.test(issue.title) && !declaredParent(issue.body, task[1]) && !issue.parent_issue_url;
     },
     getBranchHead(repo, branch = 'main') {
       const data = ghApi(repo, `git/ref/heads/${encodeURIComponent(branch)}`);

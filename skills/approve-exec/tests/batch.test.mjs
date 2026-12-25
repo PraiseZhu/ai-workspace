@@ -2451,6 +2451,18 @@ test('SC2 只按首行引用指定的 PR 仓读取允许清单', () => {
   assert.deepEqual(siblingTargets(later,later,options), ['invalid','invalid']);
 });
 
+test('串行先合允许先接入已有的可信草稿，不能忽略缺失的必要开发输入',()=>{
+  const run = deps => {
+    const f=earlyFixture({charter:CHARTER_COMMENT({conflict:{same_file:'serial'}})});
+    f[`api repos/${REPO}/issues/13`].body=childBody({deps});
+    return batchStatus({gh:ghFrom(f),issueRef:ref(10)});
+  };
+  const partial=run('#11 先合、#12 先合');
+  assert.ok(partial.early_dispatchable.includes(ref(13)));
+  assert.deepEqual(stateOf(partial,13).early_upstreams.map(u=>u.pr),[7]);
+  assert.equal(run('#11 先合；基于 #12 的草稿开工').early_dispatchable.includes(ref(13)),false);
+});
+
 test('开工消息按最终执行位置生成回信地址，跨机用发件设备，同机只用会话名', () => {
   const config = JSON.parse(readFileSync(new URL('../config/defaults.json', import.meta.url)));
   const sender = '1'.repeat(64);
@@ -2520,16 +2532,4 @@ test('脱敏章程在另一台设备登记时，开工和认领都要还原主�
   assert.equal(briefOf(fixture, { lead: 'lead-1', remoteRunner }).request.model_group, 'praise-write-ui');
   claim({ gh: ghFrom(fixture), itemRef: ref(11), session: 'worker', title: '跨机认领丨1225', remoteRunner });
   assert.deepEqual(calls, [ref(10), ref(10)]);
-});
-
-test('串行先合允许先接入已有的可信草稿，不能忽略缺失的必要开发输入',()=>{
-  const run = deps => {
-    const f=earlyFixture({charter:CHARTER_COMMENT({conflict:{same_file:'serial'}})});
-    f[`api repos/${REPO}/issues/13`].body=childBody({deps});
-    return batchStatus({gh:ghFrom(f),issueRef:ref(10)});
-  };
-  const partial=run('#11 先合、#12 先合');
-  assert.ok(partial.early_dispatchable.includes(ref(13)));
-  assert.deepEqual(stateOf(partial,13).early_upstreams.map(u=>u.pr),[7]);
-  assert.equal(run('#11 先合；基于 #12 的草稿开工').early_dispatchable.includes(ref(13)),false);
 });

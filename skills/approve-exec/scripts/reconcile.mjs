@@ -15,7 +15,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isMain, nowIso, parseArgs, writeJsonAtomic } from './lib/common.mjs';
-import { evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
+import { evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
 import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
@@ -255,6 +255,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         const task = readIssue(memoGh, repo, issueNumber);
         const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), repo, child.ref);
         const required = [...new Set([...deps.hard, ...deps.after])];
+        const base = child.pr?.base ?? parseHeader(splitSections(task.body),repo).base_ref ?? 'main';
         if (isParked(task.labels) || task.labels?.some(l => (l.name ?? l) === 'hold')) {
           child.waiting_user = true;
           continue;
@@ -280,7 +281,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
               if (pull && assigned.drafts && draftVersion(pull) !== original?.version) {
                 if (!pull.author || !authorAllowed(pull.author, ghAuthors(memoGh)) ||
                     pull.sourceRepo?.toLowerCase() !== repo.toLowerCase() || !pull.branch || !pull.head ||
-                    pull.base !== (child.pr?.base ?? 'main')) problems.push(dep + ' 草稿来源或分支变化，请核实');
+                    pull.base !== base) problems.push(dep + ' 草稿来源或分支变化，请核实');
                 else updates.push({dep,pr:pull.number,version:draftVersion(pull)});
               }
             }
