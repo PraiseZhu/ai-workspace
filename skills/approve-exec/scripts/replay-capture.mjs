@@ -66,14 +66,27 @@ function toIssue(gh, repo, issue, comments = readPaged(gh, `repos/${repo}/issues
 }
 
 /** 子 issue 的时间线里被哪些 PR 提到过（跨引用），再按 PR 正文「任务 issue：<ref>」一行确认归属。 */
-function taskPrRefs(gh, repo, number) {
+function taskPrRefs(gh, repo, { number, body }, standalone) {
+  const header = String(body ?? '').trim().split(/\r?\n/, 1)[0];
+  const declared = standalone && /^>\s*独立\s*issue\b/i.test(header)
+    ? /\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(header)?.[1]
+    : null;
   const timeline = readPaged(gh, `repos/${repo}/issues/${number}/timeline`);
   const candidates = new Map();
   for (const e of timeline) {
     const src = e?.source?.issue;
-    if (e.event === 'cross-referenced' && src?.pull_request && String(src.repository_url ?? '').endsWith(`/${repo}`)) candidates.set(src.number, src);
+    if (e.event !== 'cross-referenced' || !src?.pull_request) continue;
+    const url = String(src.repository_url ?? '');
+    let prRepo = repo;
+    if (!url.endsWith(`/${repo}`)) {
+      const actual = url.split('/').slice(-2).join('/');
+      if (!declared || declared.toLowerCase() === repo.toLowerCase()
+        || actual.toLowerCase() !== declared.toLowerCase() || !taskMatches(src, `${repo}#${number}`)) continue;
+      prRepo = actual;
+    }
+    candidates.set(`${prRepo.toLowerCase()}#${src.number}`, { prRepo, source: src });
   }
-  return [...candidates.values()].sort((left, right) => left.number - right.number);
+  return [...candidates.values()].sort((left, right) => left.source.number - right.source.number);
 }
 
 export function openPullsByRepo(gh) {
@@ -98,12 +111,20 @@ const closedBy = (item, now) => Boolean(item.closed_at) && Date.parse(item.close
 
 function toPr(gh, repo, source, taskRef, { light, online, child, now }) {
   const { number } = source;
-  const closedSource = online && source.state === 'closed' && closedBy(source, now)
+  // 外仓可能没有安装权限。已关闭的交叉引用只取本单时间线，离线录制也不回查外仓。
+  const external = repo !== parseIssueRef(taskRef).repo;
+  const externalClosed = external && source.state === 'closed';
+  if (externalClosed && !Object.hasOwn(source.pull_request, 'merged_at')) {
+    reject('时间线缺少合并状态');
+  }
+  const closedSource = externalClosed || (online && source.state === 'closed' && closedBy(source, now)
     && typeof source.created_at === 'string' && Object.hasOwn(source, 'body')
-    && Object.hasOwn(source.pull_request, 'merged_at');
+    && Object.hasOwn(source.pull_request, 'merged_at'));
   const pr = closedSource ? { ...source, merged_at: source.pull_request.merged_at }
     : (online && source.state === 'open' && online.openPull(repo, number)) || gh(['api', `repos/${repo}/pulls/${number}`]);
   if (!taskMatches(pr, taskRef)) return null;
+  // 跟进和合并检查仍按任务仓查同号 PR，等本单时间线确认关闭后再交给对账。
+  if (external && !externalClosed) reject('时间线中的跨仓 PR 尚未关闭，本轮跳过');
   const facts = {
     repo,
     number,
@@ -118,7 +139,7 @@ function toPr(gh, repo, source, taskRef, { light, online, child, now }) {
     merged_at: pr.merged_at ?? null,
     merged_by: pr.merged_by?.login ?? null,
   };
-  if (online && (closedBy(pr, now) || closedBy(child, now))) {
+  if (externalClosed || (online && (closedBy(pr, now) || closedBy(child, now)))) {
     return { ...facts, events: [], commits: [], reviews: [] };
   }
   const events = readPaged(gh, `repos/${repo}/issues/${number}/timeline`)
@@ -150,9 +171,15 @@ export function capture({ gh, rootRef, light = false, now = nowIso(), online = n
   const prs = [];
   const childData = sources.map(({ repo, issue }) => {
     const child = toIssue(gh, repo, issue, !children.length ? online?.comments : undefined);
-    for (const source of taskPrRefs(gh, repo, issue.number)) {
-      const pr = toPr(gh, repo, source, child.ref, { light, online, child, now });
-      if (pr) prs.push(pr);
+    for (const { prRepo, source } of taskPrRefs(gh, repo, issue, !children.length)) {
+      try {
+        const pr = toPr(gh, prRepo, source, child.ref, { light, online, child, now });
+        if (pr) prs.push(pr);
+      } catch (error) {
+        if (prRepo === repo) throw error;
+        // 让对账按单跳过，不能把读失败当作没有 PR。
+        reject(`读取 ${prRepo}#${source.number} 失败：${error.message}`);
+      }
     }
     return child;
   });
