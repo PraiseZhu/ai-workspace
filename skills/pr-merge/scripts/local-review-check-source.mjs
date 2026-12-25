@@ -11,7 +11,7 @@ function objectValue(value) {
 function digestTarget(raw) {
   const call = objectValue(raw)
   const tool = call?.mcpToolName || call?.toolName || call?.name
-  if (!/^(?:mcp__cindy_helper__|mcp_cindy_helper_|cindy_helper:)(?:call|run)_tool$/.test(tool)) return null
+  if (!/^(?:mcp__cindy_helper__|mcp_cindy_helper_|(?:mcp:)?cindy_helper:)(?:call|run)_tool$/.test(tool)) return null
   const input = objectValue(call.input ?? call.arguments)
   if (input?.name !== 'get_task_digest') return null
   const id = objectValue(input.args ?? input.arguments)?.session_id

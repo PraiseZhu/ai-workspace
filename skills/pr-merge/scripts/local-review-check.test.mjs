@@ -230,6 +230,7 @@ function fakeGithub({ repo = REPO, head, checks = [run()], heads = [HEAD, HEAD],
 }
 
 function fixture(t, {
+  digestTool = { toolName: 'mcp__cindy_helper__call_tool' },
   repo = REPO, authorId = 'author', remoteId = 'remote', packetReports,
   exit = 0, grayExit = 0, remote = false, mutate = '', legacyCopy = false, report = 'single', verifyCounterexample = 'red_then_green',
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
@@ -349,7 +350,7 @@ function fixture(t, {
       effort: first.effort, model_group: { id: group }, ...changes }
     db.prepare('UPDATE sessions SET agent_kind=?, model=? WHERE id=?').run(current_route.harness, current_route.model, session_id)
     const add = db.prepare("INSERT INTO messages VALUES ('lead',?,?,NULL,200,NULL,?)")
-    add.run('tool_use', JSON.stringify({ toolName: 'mcp__cindy_helper__call_tool',
+    add.run('tool_use', JSON.stringify({ ...digestTool,
       input: { name: 'get_task_digest', args: { session_id } } }), session_id)
     add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), session_id)
   }
@@ -1255,7 +1256,29 @@ test('#604 不同引擎的宿主读取格式兼容，无关文本不能冒充或
     ` })
     assert.equal((await api.invoke()).conclusion, 'success')
   }
-  const forged = writer(t, { afterDigest: "UPDATE messages SET content=replace(content,'mcp__cindy_helper__call_tool','other:call_tool')" })
+})
+
+test('#604 四引擎宿主工具名按真实字段登记，非 helper 不得冒充', async t => {
+  const legacy = 'mcp__cindy_helper__call_tool'
+  const current = 'mcp:cindy_helper:call_tool'
+  for (const [engine, digestTool] of [
+    ['Codex / Pi', { toolName: current }],
+    ['ACP call', { mcpToolName: current, toolName: legacy }],
+    ['ACP run', { mcpToolName: 'mcp:cindy_helper:run_tool' }],
+    ['CC', { toolName: legacy }],
+  ]) {
+    await t.test(engine, async t => {
+      const api = writer(t, { digestTool })
+      assert.equal((await api.invoke()).conclusion, 'success')
+      assert.equal(api.writes.length, 1)
+    })
+  }
+  for (const toolName of ['Bash', 'exec', 'shell', 'other:call_tool', 'mcp:other:call_tool', 'mcp:cindy_helper:call_tool_extra']) {
+    const api = writer(t, { digestTool: { toolName } })
+    await assert.rejects(api.invoke(), /宿主回执/)
+    assert.deepEqual(api.writes, [])
+  }
+  const forged = writer(t, { digestTool: { mcpToolName: 'mcp:other:call_tool', toolName: legacy } })
   await assert.rejects(forged.invoke(), /宿主回执/)
   assert.deepEqual(forged.writes, [])
 })
