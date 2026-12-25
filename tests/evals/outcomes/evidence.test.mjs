@@ -35,7 +35,7 @@ test('SC1 simultaneous reports, reversed replay and independent requests sharing
 test('SC1 only confirmed recovery splits a recurrence', () => {
   const result = eventsV1(sample({ ...report, seq: 8 }, success, report))
   assert.deepEqual(result.incidents.map(i => [i.incidentId, i.recovered, i.recurrence]), [
-    ['1-delivery-2-1-1-4', true, false], ['1-delivery-2-1-1-8', false, true]
+    ['1-delivery-2-1-1-delivered-4', true, false], ['1-delivery-2-1-1-delivered-8', false, true]
   ])
   assert.equal(result.failureCount, 2)
   assert.equal(eventsV1(sample(report, { ...success, evidence: 'receipt' },
@@ -111,5 +111,19 @@ test('SC4 invalid fields, versions, identities and source instructions fail with
 test('SC3 a new target cannot confirm recovery of the previous target', () => {
   const input = sample(report, { ...success, seq: 8, expected: 'square', actual: 'square', goalVersion: 2 })
   input.decisions.push({ ...rule, kind: 'userCorrection', goalVersion: 2, expected: 'square', seq: 6 })
+  assert.equal(eventsV1(input).incidents[0].recovered, false)
+})
+
+test('SC2 supplemental proof is distinct from retransmission', () => {
+  const input = sample(report)
+  input.sources.push({ ...health, source: 'observer', events: [{ ...report, evidence: 'trace' }] })
+  assert.deepEqual(eventsV1(input).requests[0].gaps, [])
+  input.sources[1].events.push({ ...report, evidence: 'trace' })
+  assert.deepEqual(eventsV1(input).requests[0].gaps, ['duplicate'])
+})
+
+test('SC3 changing expectation without bumping versions cannot close the old incident', () => {
+  const input = sample(report, { ...success, seq: 8, expected: 'square', actual: 'square' })
+  input.decisions.push({ ...rule, kind: 'userCorrection', expected: 'square', seq: 6 })
   assert.equal(eventsV1(input).incidents[0].recovered, false)
 })
