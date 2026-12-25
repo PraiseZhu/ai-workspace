@@ -752,6 +752,287 @@ class ApproveHealth(unittest.TestCase):
         self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
         self.assertNotIn("secret-remote-error", (self.directory / "due-log.jsonl").read_text(encoding="utf-8"))
 
+    def test_non_consecutive_build_failures_reset_after_clean_reconcile(self):
+        # P2-1：第 40、45 分钟失败 2 次，第 50 分钟总单成功对账且不再到期后计数清零；
+        # 新一轮到期后的第 1 次失败必须从 1 计起，不能立刻落盘或失败退出。
+        from cindy_script import RpcError
+
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+
+        def make_run(due_items):
+            return dict(
+                ok=True,
+                runs=[dict(
+                    root="org/app#1",
+                    lead_session="here::lead-1",
+                    acceptor_session="here::build-1",
+                    children=[],
+                    due=due_items,
+                )],
+            )
+
+        def tick_at(now, due_items, side_effect):
+            self.client.call.reset_mock()
+            self.client.call.side_effect = side_effect
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                return self.tick.run_once(
+                    client=self.client, reconcile=lambda: make_run(due_items),
+                    mode="ring", now=now, directory=self.directory,
+                )
+
+        def fail_build(m, p):
+            raise RpcError("HOST_NOT_READY", "host offline")
+
+        tick_at(0, [action], lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        tick_at(20 * 60, [action], lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+        self.assertEqual(tick_at(40 * 60, [action], fail_build)["build_alert_failed"], [])
+        self.assertEqual(tick_at(45 * 60, [action], fail_build)["build_alert_failed"], [])
+        # 第 50 分钟对账清空待办，未达阈值的旧失败计数随之清零。
+        tick_at(50 * 60, [], lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        # 第 55 分钟重新到期、第 95 分钟首次上报 BUILD 失败：应从 1 重新计数。
+        tick_at(55 * 60, [action], lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        tick_at(75 * 60, [action], lambda m, p: {"session_id": "fixer-2", "wake_kind": "created"})
+        s95 = tick_at(95 * 60, [action], fail_build)
+        self.assertEqual(s95["build_alert_failed"], [])
+        to_build_dir = self.directory / "to-build"
+        self.assertEqual(list(to_build_dir.glob("pending-*.json")) if to_build_dir.exists() else [], [])
+
+    def test_pending_flush_deduplicates_same_round_after_doorbell_expiry_and_before_reconcile_error(self):
+        # P2-2：24 小时门铃过期后，同一轮 BUILD 恢复时补发与正常升级不重复发送两次。
+        # 且即使 reconcile() 抛错，BUILD 可达的第一轮也会先补发并删掉待送达记录。
+        from cindy_script import RpcError
+
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        run_data = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="here::build-1",
+                children=[],
+                due=[action],
+            )],
+        )
+
+        def tick_at(now, side_effect, reconcile_fn=None):
+            calls = []
+
+            def wrapped(method, params):
+                calls.append((method, params))
+                return side_effect(method, params)
+
+            self.client.call.reset_mock()
+            self.client.call.side_effect = wrapped
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                summary = self.tick.run_once(
+                    client=self.client, reconcile=reconcile_fn or (lambda: run_data),
+                    mode="ring", now=now, directory=self.directory,
+                )
+            return summary, calls
+
+        def fail_build(m, p):
+            if p.get("target_session_id") == "build-1":
+                raise RpcError("HOST_NOT_READY", "offline")
+            if m == "sessions.create":
+                return {"session_id": "fixer-x", "wake_kind": "created"}
+            return {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"}
+
+        tick_at(0, fail_build)
+        tick_at(20 * 60, fail_build)
+        for t in (40 * 60, 45 * 60, 50 * 60):
+            tick_at(t, fail_build)
+        self.assertEqual(len(list((self.directory / "to-build").glob("pending-*.json"))), 1)
+
+        # 24 小时后门铃过期，重新走到 40 分钟升级节点。
+        tick_at(1440 * 60, fail_build)
+        tick_at(1460 * 60, fail_build)
+        # 第 1480 分钟 BUILD 恢复：同轮仅向 build-1 发送 1 次，且待送达文件被删。
+        s_recover, calls = tick_at(
+            1480 * 60,
+            lambda m, p: {"target_session_id": p.get("target_session_id"), "wake_kind": "resumed"},
+        )
+        build_calls = [p for _, p in calls if p.get("target_session_id") == "build-1"]
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(s_recover["build_pending_flushed"], 1)
+        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+
+        # 再构造一条待送达记录，reconcile() 抛错时仍应先补发并删掉记录。
+        to_build_dir = self.directory / "to-build"
+        to_build_dir.mkdir(parents=True, exist_ok=True)
+        pending_file = to_build_dir / "pending-reconcile-err.json"
+        pending_file.write_text(json.dumps({
+            "alertKey": "ring|org/app#1|org/app#9|wake_lead|stuck",
+            "at": 1500 * 60,
+            "deliver_to": "here::build-1",
+            "target_device": "here",
+            "target_session": "build-1",
+            "message": "[批准执行] 事故或卡住",
+            "ref": "org/app#9",
+            "root": "org/app#1",
+            "error": "HOST_NOT_READY",
+            "consecutive_failures": 3,
+            "status": "pending",
+        }), encoding="utf-8")
+
+        def boom():
+            raise RuntimeError("reconcile failed")
+
+        with self.assertRaises(RuntimeError):
+            tick_at(1505 * 60, lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"}, reconcile_fn=boom)
+        self.assertFalse(pending_file.exists())
+
+    def test_corrupt_build_alert_state_and_corrupt_pending_file_recovery(self):
+        # P2-3 & P2-4：状态字段损坏（count=null）不崩溃；已落 pending 后状态文件损坏不重复触发失败退出；
+        # pending 文件损坏隔离后不静默丢弃仍到期的告警（恢复当轮立即送达，未恢复时重建 pending 且不重复失败退出）。
+        from cindy_script import RpcError
+
+        action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                      target="lead", reason="lead 没回应")
+        run_data = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="here::lead-1",
+                acceptor_session="here::build-1",
+                children=[],
+                due=[action],
+            )],
+        )
+
+        def tick_at(now, side_effect):
+            calls = []
+
+            def wrapped(method, params):
+                calls.append((method, params))
+                return side_effect(method, params)
+
+            self.client.call.reset_mock()
+            self.client.call.side_effect = wrapped
+            with unittest.mock.patch.dict("os.environ", {
+                "APPROVE_EXEC_SELF_DEVICE": "here",
+                "APPROVE_EXEC_FIXER_SESSION": "",
+            }):
+                summary = self.tick.run_once(
+                    client=self.client, reconcile=lambda: run_data,
+                    mode="ring", now=now, directory=self.directory,
+                )
+            return summary, calls
+
+        def fail_build(m, p):
+            raise RpcError("HOST_NOT_READY", "offline")
+
+        tick_at(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+        tick_at(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+        tick_at(40 * 60, fail_build)
+        tick_at(45 * 60, fail_build)
+
+        # P2-3a：把 count 破坏为 null，下一轮不得抛 TypeError 崩溃。
+        state_path = self.directory / "build-alert-state.json"
+        raw_state = json.loads(state_path.read_text(encoding="utf-8"))
+        alert_key = next(iter(raw_state))
+        raw_state[alert_key]["count"] = None
+        state_path.write_text(json.dumps(raw_state), encoding="utf-8")
+        s_corrupt, _ = tick_at(50 * 60, fail_build)
+        self.assertEqual(s_corrupt["build_alert_failed"], [])
+
+        # 继续失败 2 轮触发第 3 轮落盘（1 -> 2 -> 3）。
+        s_2, _ = tick_at(55 * 60, fail_build)
+        self.assertEqual(s_2["build_alert_failed"], [])
+        s_3, _ = tick_at(60 * 60, fail_build)
+        self.assertEqual(len(s_3["build_alert_failed"]), 1)
+
+        # P2-3b：落盘后破坏 build-alert-state.json，后续连续 3 轮补发失败不得再触发失败退出。
+        state_path.write_text("{broken", encoding="utf-8")
+        for t in (65 * 60, 70 * 60, 75 * 60):
+            s_retry, _ = tick_at(t, fail_build)
+            self.assertEqual(s_retry["build_alert_failed"], [])
+
+        # P2-4a：把 pending 文件截断，若 BUILD 仍不可达，应隔离坏文件并静默重建 pending（不重复触发失败退出）。
+        pending_files = list((self.directory / "to-build").glob("pending-*.json"))
+        self.assertEqual(len(pending_files), 1)
+        pending_files[0].write_text("{truncated", encoding="utf-8")
+        s_rebuild, rebuild_calls = tick_at(80 * 60, fail_build)
+        self.assertEqual(s_rebuild["build_alert_failed"], [])
+        self.assertEqual(len([p for _, p in rebuild_calls if p.get("target_session_id") == "build-1"]), 1)
+        rebuilt_files = list((self.directory / "to-build").glob("pending-*.json"))
+        self.assertEqual(len(rebuilt_files), 1)
+
+        # P2-4b：再次截断 pending 文件，下一轮 BUILD 恢复，当轮应立即向 build-1 送达且不再静默停发。
+        rebuilt_files[0].write_text("{truncated-again", encoding="utf-8")
+        s_deliver, deliver_calls = tick_at(
+            85 * 60,
+            lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"},
+        )
+        self.assertEqual(len([p for _, p in deliver_calls if p.get("target_session_id") == "build-1"]), 1)
+        self.assertEqual(s_deliver["escalated_upper"], 1)
+        self.assertEqual(list((self.directory / "to-build").glob("pending-*.json")), [])
+
+    def test_build_undeliverable_errors_accumulate_three_rounds_and_flush(self):
+        # e2e P2：本地 BUILD 返回 UNDELIVERABLE（AGENT_NOT_READY / NOT_FOUND）不得第 1 轮就停发吞告警，
+        # 须与可重试错误一样走完连续 3 轮：1/2 轮记 due-log、第 3 轮落 pending 并失败退出一次、恢复首轮补发删除。
+        from cindy_script import RpcError
+
+        for err_code in ("AGENT_NOT_READY", "NOT_FOUND"):
+            with self.subTest(error=err_code):
+                sub_dir = self.directory / err_code.lower()
+                sub_dir.mkdir(parents=True, exist_ok=True)
+                action = dict(key="org/app#3|wake_lead|stuck", ref="org/app#3", action="wake_lead",
+                              target="lead", reason="lead 没回应")
+                run_data = dict(
+                    ok=True,
+                    runs=[dict(
+                        root="org/app#1",
+                        lead_session="here::lead-1",
+                        acceptor_session="here::build-1",
+                        children=[],
+                        due=[action],
+                    )],
+                )
+
+                def tick_at(now, side_effect):
+                    self.client.call.reset_mock()
+                    self.client.call.side_effect = side_effect
+                    with unittest.mock.patch.dict("os.environ", {
+                        "APPROVE_EXEC_SELF_DEVICE": "here",
+                        "APPROVE_EXEC_FIXER_SESSION": "",
+                    }):
+                        return self.tick.run_once(
+                            client=self.client, reconcile=lambda: run_data,
+                            mode="ring", now=now, directory=sub_dir,
+                        )
+
+                def fail_undeliverable(m, p):
+                    raise RpcError(err_code, f"secret-{err_code}-body")
+
+                tick_at(0, lambda m, p: {"target_session_id": "lead-1", "wake_kind": "resumed"})
+                tick_at(20 * 60, lambda m, p: {"session_id": "fixer-1", "wake_kind": "created"})
+                s1 = tick_at(40 * 60, fail_undeliverable)
+                s2 = tick_at(45 * 60, fail_undeliverable)
+                self.assertEqual(s1["build_alert_failed"], [])
+                self.assertEqual(s2["build_alert_failed"], [])
+                self.assertEqual(list((sub_dir / "to-build").glob("pending-*.json")) if (sub_dir / "to-build").exists() else [], [])
+
+                s3 = tick_at(50 * 60, fail_undeliverable)
+                self.assertEqual(len(s3["build_alert_failed"]), 1)
+                self.assertEqual(s3["build_alert_failed"][0]["error"], err_code)
+                self.assertEqual(len(list((sub_dir / "to-build").glob("pending-*.json"))), 1)
+
+                s4 = tick_at(55 * 60, fail_undeliverable)
+                self.assertEqual(s4["build_alert_failed"], [])
+
+                s5 = tick_at(60 * 60, lambda m, p: {"target_session_id": "build-1", "wake_kind": "resumed"})
+                self.assertEqual(s5["build_pending_flushed"], 1)
+                self.assertEqual(list((sub_dir / "to-build").glob("pending-*.json")), [])
+                self.assertNotIn(f"secret-{err_code}-body", (sub_dir / "due-log.jsonl").read_text(encoding="utf-8"))
+
 class VideoHealth(HealthMatrix, unittest.TestCase):
     tick = load_tick("video-studio", "vs-tick.py")
     title = "转报视频会话异常"
