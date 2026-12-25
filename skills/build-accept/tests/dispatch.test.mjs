@@ -1859,24 +1859,24 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     assert.equal(subErr.queued.length, 1);
     assert.match(subErr.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
 
-    // SC4b: 读关联 PR 时间线抛错 → 按仍在推进处理，候选被热点文件挡住，绝不放行
+    // SC4b: 读关联 PR 时间线抛错 → 按仍在推进处理，提醒热点文件
     const tlErr = runWithMode('pr_timeline_error');
-    assert.equal(tlErr.toDispatch.length, 0);
-    assert.equal(tlErr.queued.length, 1);
-    assert.match(tlErr.queued[0].blockedBy[0].reason, /热点文件/);
+    assert.equal(tlErr.toDispatch.length, 1);
+    assert.equal(tlErr.queued.length, 0);
+    assert.match(tlErr.toDispatch[0].message, /热点文件/);
 
-    // SC4c: 读关联 PR 详情抛错 → 按仍在推进处理，候选被热点文件挡住，绝不放行
+    // SC4c: 读关联 PR 详情抛错 → 按仍在推进处理，提醒热点文件
     const prErr = runWithMode('pr_fetch_error');
-    assert.equal(prErr.toDispatch.length, 0);
-    assert.equal(prErr.queued.length, 1);
-    assert.match(prErr.queued[0].blockedBy[0].reason, /热点文件/);
+    assert.equal(prErr.toDispatch.length, 1);
+    assert.equal(prErr.queued.length, 0);
+    assert.match(prErr.toDispatch[0].message, /热点文件/);
 
-    // 关联 PR 仍开着且改动文件含热点文件 → 照旧挡住（非 unknown）
+    // 关联 PR 仍开着且改动文件含热点文件 → 照旧提醒（非 unknown）
     const openPr = runWithMode('open_pr');
-    assert.equal(openPr.toDispatch.length, 0);
-    assert.equal(openPr.queued.length, 1);
+    assert.equal(openPr.toDispatch.length, 1);
+    assert.equal(openPr.queued.length, 0);
     assert.equal(openPr.valves.byCandidate['PraiseZhu/ai-workspace#187'].unknown, false);
-    assert.match(openPr.queued[0].blockedBy[0].reason, /热点文件/);
+    assert.match(openPr.toDispatch[0].message, /热点文件/);
 
     // 子 issue 全关且关联 PR 已合并无开着 PR → 放行，并在 candidate valve metrics 列出 #174
     const acceptOnly = runWithMode('all_merged');
@@ -1887,7 +1887,7 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
       ['PraiseZhu/ai-workspace#174'],
     );
 
-    // 独立 issue 端到端：已有已合并 PR 且无开着 PR → 跳过范围重叠和热点文件；尚无 PR 或读 timeline 失败 → 仍阻断
+    // 独立 issue 端到端：已有已合并 PR 且无开着 PR → 跳过范围重叠和热点文件；尚无 PR 或读 timeline 失败 → 仍提醒
     const standaloneBody = [
       '> 独立 issue · 执行类型 逻辑',
       '## 目标\n独立项',
@@ -1947,11 +1947,13 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
       ['PraiseZhu/ai-workspace#205'],
     );
     const stNoPr = runStandalone('no_pr');
-    assert.equal(stNoPr.toDispatch.length, 0);
-    assert.equal(stNoPr.queued.length, 1);
+    assert.equal(stNoPr.toDispatch.length, 1);
+    assert.equal(stNoPr.queued.length, 0);
+    assert.match(stNoPr.toDispatch[0].message, /热点文件/);
     const stErr = runStandalone('timeline_error');
-    assert.equal(stErr.toDispatch.length, 0);
-    assert.equal(stErr.queued.length, 1);
+    assert.equal(stErr.toDispatch.length, 1);
+    assert.equal(stErr.queued.length, 0);
+    assert.match(stErr.toDispatch[0].message, /热点文件/);
 
     // GraphQL 批量路径（gh.__supportsGraphql = true）：正常返回全合并时放行，GraphQL 抛错或 errors 非空时仍按占用处理
     const runGraphql = (gqlMode) => {
@@ -2030,21 +2032,21 @@ test('#209 SC4 及端到端: 读子 issue 或关联 PR 失败时仍按占用处�
     const gqlOk = runGraphql('merged');
     assert.deepEqual(gqlOk.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#187']);
     const gqlOpen = runGraphql('open_pr');
-    assert.equal(gqlOpen.toDispatch.length, 0);
+    assert.equal(gqlOpen.toDispatch.length, 1);
     assert.equal(gqlOpen.valves.byCandidate['PraiseZhu/ai-workspace#187'].unknown, false);
-    assert.match(gqlOpen.queued[0].blockedBy[0].reason, /热点文件/);
+    assert.match(gqlOpen.toDispatch[0].message, /热点文件/);
     const gqlErr = runGraphql('error');
-    assert.equal(gqlErr.toDispatch.length, 0);
-    assert.match(gqlErr.queued[0].blockedBy[0].reason, /热点文件/);
+    assert.equal(gqlErr.toDispatch.length, 1);
+    assert.match(gqlErr.toDispatch[0].message, /热点文件/);
     const gqlErrorsField = runGraphql('gql_errors');
-    assert.equal(gqlErrorsField.toDispatch.length, 0);
-    assert.match(gqlErrorsField.queued[0].blockedBy[0].reason, /热点文件/);
+    assert.equal(gqlErrorsField.toDispatch.length, 1);
+    assert.match(gqlErrorsField.toDispatch[0].message, /热点文件/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文件核对热点文件，读取失败 fail-closed 记 unknown，无热点候选不拉 PR 文件', () => {
+test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文件核对热点文件，读取失败 提醒自查，无热点候选不拉 PR 文件', () => {
   const dir = makeTempDir('dispatch-hot-file-326-');
   try {
     const charterPayload = {
@@ -2080,6 +2082,7 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
       '## 验收标准\n- [ ] SC1 通过。验证：unit',
     ].join('\n\n');
 
+    let author = 'PraiseZhu';
     const boardClient = {
       graphql: (query) => {
         if (query.includes('projectV2')) return { user: { projectV2: { id: 'PVT_1', fields: { nodes: [] } } } };
@@ -2096,7 +2099,7 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
                     state: 'OPEN',
                     createdAt: '2026-12-17T01:00:00Z',
                     updatedAt: '2026-12-17T01:00:00Z',
-                    author: { login: 'PraiseZhu' },
+                    author: { login: author },
                     assignees: { nodes: [] },
                     labels: { nodes: [] },
                   },
@@ -2158,7 +2161,10 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
           return { number: 314, state: 'open', title: '候选', body: makeCandBody(candScope) };
         }
         if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/sub_issues?per_page=100') return [];
-        if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/comments?per_page=100&page=1') return [];
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/314/comments?per_page=100&page=1') {
+          return [{ id: 1, user: { login: 'PraiseZhu' }, created_at: '2026-12-18T00:00:00Z',
+            body: '批准执行 PraiseZhu/ai-workspace#314' }];
+        }
         if (key === 'api repos/PraiseZhu/project-skills/issues/255') {
           return { number: 255, state: 'open', title: '[总] 视频工坊终版', body: '## 目标\nx' };
         }
@@ -2202,42 +2208,51 @@ test('#326 SC1/SC3/SC4 端到端: 跨仓在推总 issue 按开着 PR 改动文�
     assert.deepEqual(unrelated.report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#314']);
     assert.equal(unrelated.prFilesCalls, 1);
 
-    // SC3: 开着 PR #325 改到热点文件 → 拦下并命中 (c)
+    // SC3: 开着 PR #325 改到热点文件 → 提醒并命中 (c)
     const hot = runScenario({ prFilesMode: 'hot' });
-    assert.equal(hot.report.toDispatch.length, 0);
+    assert.equal(hot.report.toDispatch.length, 1);
     assert.equal(hot.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, false);
-    assert.match(hot.report.queued[0].blockedBy[0].reason, /热点文件/);
-    assert.match(hot.report.queued[0].blockedBy[0].reason, /\(c\)/);
+    assert.match(hot.report.toDispatch[0].message, /热点文件/);
+    assert.match(hot.report.toDispatch[0].message, /\(c\)/);
+
+    author = 'other';
+    for (const [prFilesMode, pattern] of [['hot', /热点文件.*\(c\)/], ['error', /读取失败，开工前自查/]]) {
+      const { message } = runScenario({ prFilesMode }).report.toDispatch[0];
+      assert.match(message, /仅按本人在根单的明确授权/);
+      assert.ok(!message.includes(STANDING_AUTHORIZATION_TEXT));
+      assert.match(message, pattern);
+    }
+    author = 'PraiseZhu';
 
     // 重命名热点文件（previous_filename）→ 同样命中 (c)
     const renamed = runScenario({ prFilesMode: 'renamed' });
-    assert.equal(renamed.report.toDispatch.length, 0);
-    assert.match(renamed.report.queued[0].blockedBy[0].reason, /\(c\)/);
+    assert.equal(renamed.report.toDispatch.length, 1);
+    assert.match(renamed.report.toDispatch[0].message, /\(c\)/);
 
-    // SC4: 拉取 PR #325 改动文件失败 → fail-closed 记 unknown 并关
+    // SC4: 拉取 PR #325 改动文件失败 → 提醒自查
     const err = runScenario({ prFilesMode: 'error' });
-    assert.equal(err.report.toDispatch.length, 0);
-    assert.equal(err.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
-    assert.match(err.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+    assert.equal(err.report.toDispatch.length, 1);
+    assert.equal(err.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, false);
+    assert.match(err.report.toDispatch[0].message, /读取失败，开工前自查/);
 
     // 审查 P2 回归：跨仓子 issue 已关闭（scopesByRepo 为空）但 PR #325 仍开着
     const closedChildErr = runScenario({ childState: 'closed', prFilesMode: 'error' });
-    assert.equal(closedChildErr.report.toDispatch.length, 0);
-    assert.equal(closedChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
-    assert.match(closedChildErr.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+    assert.equal(closedChildErr.report.toDispatch.length, 1);
+    assert.equal(closedChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, false);
+    assert.match(closedChildErr.report.toDispatch[0].message, /读取失败，开工前自查/);
 
     const closedChildUnrelated = runScenario({ childState: 'closed', prFilesMode: 'unrelated' });
     assert.deepEqual(closedChildUnrelated.report.toDispatch.map((d) => d.ref), ['PraiseZhu/ai-workspace#314']);
 
-    // 审查 P2 回归：跨仓开着的子 issue 缺少「范围」段且 PR #325 文件读取失败 → 仍 fail-closed 记 unknown
+    // 审查 P2 回归：跨仓开着的子 issue 缺少「范围」段且 PR #325 文件读取失败 → 仍 提醒自查
     const noScopeChildErr = runScenario({
       childState: 'open',
       childBodyText: '> 属于总 issue PraiseZhu/project-skills#255\n\n## 目标\n无范围子项',
       prFilesMode: 'error',
     });
-    assert.equal(noScopeChildErr.report.toDispatch.length, 0);
-    assert.equal(noScopeChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, true);
-    assert.match(noScopeChildErr.report.queued[0].blockedBy[0].reason, /^code_overlap_unknown/);
+    assert.equal(noScopeChildErr.report.toDispatch.length, 1);
+    assert.equal(noScopeChildErr.report.valves.byCandidate['PraiseZhu/ai-workspace#314'].unknown, false);
+    assert.match(noScopeChildErr.report.toDispatch[0].message, /读取失败，开工前自查/);
 
     // 候选不碰热点文件 → 不拉取 PR 改动文件，直接放行
     const noHot = runScenario({ candScope: 'skills/other/a.mjs' });
@@ -2802,4 +2817,47 @@ test('兄弟单实际撞文件时不派单，24 小时内只发一次补格式',
   const sent={[ref]:start};
   assert.equal(run(start+86400000-1,sent).needs_format.length,0);
   assert.equal(run(start+86400000+1,sent).needs_format.length,1);
+});
+
+test('#644 重叠时派发并提示合并顺序，硬依赖仍排队', () => {
+  const repo = 'PraiseZhu/ai-workspace';
+  const file = 'skills/approve-exec/SKILL.md';
+  const candidate = { repo, ref: repo + '#2', scopes: [file], priority: 'P1' };
+  const plan = planDispatch({
+    candidates: [candidate, { ...candidate, ref: repo + '#3', dependencies: [repo + '#1'] }],
+    activeRoots: [{ repo, ref: repo + '#1', scopes: ['skills/approve-exec/**'], openPrFiles: [file] }],
+    openIssueRefs: new Set([repo + '#1']),
+    repoCardsByRepo: { [repo]: { hot_files: [{ path: file, why: '共享执行入口' }] } },
+    globalValves: allGlobalValvesOpen(),
+    repoValves: { [repo.toLowerCase()]: checkRepoMergeQueueValve({ ok: true, repo, openNonDraftToMainCount: 0 }) },
+  });
+  assert.deepEqual(plan.toDispatch.map(d => d.ref), [candidate.ref]);
+  assert.equal(plan.queued[0].blockedBy[0].valve, 'dependency');
+  for (const text of [plan.toDispatch[0].message, formatDispatchSummary({ ...plan, candidates: [candidate] })]) {
+    for (const part of [repo + '#1', file, '(a)', '共享执行入口', '范围重叠', '后合的一方先同步 main 再推']) {
+      assert.ok(text.includes(part), text);
+    }
+    assert.doesNotMatch(text, /code_overlap/);
+  }
+});
+
+test('#644 立即交接只附加提醒，不转发旧授权', async () => {
+  const { handoff } = await import('../scripts/lib/board-handoff.mjs');
+  const ref = 'PraiseZhu/example#7';
+  const comments = [{ user: { login: 'PraiseZhu' }, body: '批准执行 ' + ref, created_at: '2026-01-02' }];
+  const gh = args => {
+    if (args[1] !== '-X') return [...comments];
+    const comment = { id: 2, user: { login: 'PraiseBuild[bot]' }, body: args.at(-1).slice(5), created_at: new Date().toISOString() };
+    comments.push(comment);
+    return comment;
+  };
+  gh.__login = 'PraiseZhu';
+  const reminder = '与 PraiseZhu/example#8 同改 a.js：后合的一方先同步 main 再推';
+  const result = handoff(ref, {
+    ghForOwner: () => gh,
+    sync: () => ({ ref, title: '[总] 样本', state: 'OPEN', author: 'other', body: '', labels: [], assignees: [], createdAt: '2026-01-01' }),
+    charter: () => ({ ok: true, charter: null }),
+    plan: () => ({ toDispatch: [{ ref, target: 'BUILD', message: STANDING_AUTHORIZATION_TEXT, reminders: [reminder] }] }),
+  });
+  assert.equal(result.message, `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。\n${reminder}`);
 });
