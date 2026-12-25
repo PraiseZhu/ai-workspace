@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { toBuild } from '../scripts/to-build.mjs';
 
 const root = join(import.meta.dirname, '..');
 const docs = [
@@ -34,8 +38,34 @@ test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接
   const kinds = rows.map((row) => row.match(/`\[批准执行\] ([^<`·]+?) [<·]/)?.[1]);
   assert.deepEqual(kinds, ['交接验收', '需要用户点名', '事故或卡住']);
   for (const kind of kinds) assert.ok(docs.includes(`[批准执行] ${kind}`), `${kind} 应是 BUILD 四种固定消息之一`);
-  assert.match(protocol, /direct 模式不另开 lead，上表的消息一条都不发/);
-  assert.match(skill, /发给独立单主控的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种/);
+  assert.match(protocol, /direct 模式(?:没有|不另开) lead，上表的消息一条都不发/);
+  assert.match(skill, /发给(?:BUILD|独立单主控)的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种/);
+});
+
+test('#675 SC3：direct 模式只允许交接验收、点名、事故 3 种消息，不读 independent_lead 也不接受 --sender 转达', (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'direct-kinds-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const base = { mode: 'direct', stateDir, ref: 'org/repo#1', topic: '验收', body: '核对证据' };
+  const handoff = toBuild({ ...base, kind: 'handoff', round: '1' });
+  assert.match(handoff.message, /^\[批准执行\] 交接验收 · 第 1 次 org\/repo#1\n核对证据$/);
+  assert.equal('target_session_id' in handoff, false);
+  const needUser = toBuild({
+    ...base, kind: 'need-user', reason: 'user-action',
+    answers: { approved: false, skipped: false, userOnly: true },
+  });
+  assert.match(needUser.message, /^\[批准执行\] 需要用户点名 org\/repo#1\n/);
+  assert.equal('target_session_id' in needUser, false);
+  const incident = toBuild({ ...base, kind: 'incident' });
+  assert.match(incident.message, /^\[批准执行\] 事故或卡住 org\/repo#1\n核对证据$/);
+  assert.throws(() => toBuild({ ...base, kind: 'scope-change' }), /direct 禁发改总 issue 范围/);
+  assert.throws(() => toBuild({ ...base, kind: 'incident', reason: 'third-rejection', round: '3' }), /交接轮次无效/);
+  const script = fileURLToPath(new URL('../scripts/to-build.mjs', import.meta.url));
+  const rejected = spawnSync(process.execPath, [
+    script, '--mode', 'direct', '--kind', 'incident', '--sender', 'lead',
+    '--ref', 'org/repo#1', '--topic', '转达', '--body', '内容',
+  ], { encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_STATE_DIR: stateDir } });
+  assert.equal(rejected.status, 2);
+  assert.match(rejected.stderr, /--sender/);
 });
 
 test('#316 SC1：公开仓推送放行走「事故或卡住」，第二行格式固定写在 owner-protocol 两张消息表和 build-accept', () => {

@@ -430,7 +430,7 @@ test('#295 SC2：accept.mjs 读新写法与旧写法章程均能识别 BUILD 并
   const dbPath = join(dir, 'cindy-test.db');
   writeFileSync(localValuesPath, JSON.stringify({
     device_ids: { m3max: m3Dev, 'm4-pro': m4Dev },
-    session_ids: { build: buildUuid, independent_lead: 'independent' },
+    session_ids: { build: buildUuid },
   }));
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
   const db = new DatabaseSync(dbPath);
@@ -552,7 +552,7 @@ test('#295 SC2：accept.mjs 读新写法与旧写法章程均能识别 BUILD 并
     assert.equal(inspect(missing.gh,pubRoot).standalone,true);
     const checked = inspectPr(args => args[1] === pubPullPath ? {state:'open',body:'',head:{}} : missing.gh(args),pubRoot,pubPrRef);
     assert.equal(checked.charter.from_build,true);
-    assert.equal(checked.charter.acceptor_session,null);
+    assert.equal(checked.charter.acceptor_session,'local:build');
     assert.equal(checked.premerge_scope.eligible,false);
     assert.equal(checked.premerge_scope.kind,'direct_self_check');
   } finally {

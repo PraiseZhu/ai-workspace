@@ -7,7 +7,6 @@ import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs'
 import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
-import { directAcceptor } from '../../../approve-exec/scripts/lib/session-ref.mjs';
 import { activeDispatch } from '../../../approve-exec/scripts/batch.mjs';
 import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
@@ -15,6 +14,7 @@ import { DEFAULT_STATE_DIR, checkDispatchAuthorization, defaultGhFactory, isAllo
 
 const prefix = '看板交接 · ';
 const cooldown = 24 * 3600_000;
+const stalePending = 16 * 60_000;
 
 // GitHub 评论按创建顺序读取。并发方都必须回读自己的记录，只有首条记录的写入方可投递。
 // 先留痕再发送。即使发送方崩溃或回执丢失，后续也只能发对账请求。
@@ -62,8 +62,9 @@ export function reserve({gh, repo, number, receipt = undefined, now = Date.now()
     if (sending) return 'verified';
     return last.body.startsWith(prefix + '仅对账 ') ? 'verify_reconcile' : 'pending';
   }
+  const waitWindow = !delivered && sending ? stalePending : cooldown;
   if (claim && !retry && (delivered || last.body !== prefix + '送达待核')
-      && !(now - Date.parse(last.created_at) >= cooldown)) return delivered ? 'delivered' : 'pending';
+      && !(now - Date.parse(last.created_at) >= waitWindow)) return delivered ? 'delivered' : 'pending';
   if (retry) beforeRetry();
   const action = retry ? `重投 ${last.id}` : claim ? `仅对账 ${last.id}` : '待投递';
   const id = post(action);
@@ -77,7 +78,7 @@ export function handoff(raw, {
   receipt = undefined, scheduled = false, recheck = false, sync = syncBoardIssue, plan = runDispatch,
   stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
   dispatch = undefined,
-  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(), recipient = directAcceptor,
+  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(),
 } = {}) {
   const parsed = parseIssueRef(raw);
   const {repo,ref,number} = parsed;
@@ -106,8 +107,7 @@ export function handoff(raw, {
   };
   if (accepted()) return {...result,status:'accepted'};
   let message;
-  const target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
-  if (target === 'independent_lead' && !recipient()) throw new Error('独立单主控地址不可用，暂停交接');
+  const target = 'BUILD';
   if (scheduled && process.env.BOARD_EXPECTED_TARGET && process.env.BOARD_EXPECTED_TARGET !== target) {
     throw new Error('根单收件人已变化，请刷新计划');
   }

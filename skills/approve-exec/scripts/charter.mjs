@@ -223,7 +223,7 @@ export function verifyStart(charter, root, issue, receipts) {
   const { repo } = parseIssueRef(root);
   if (videoType(issue.body, repo) === '总') return;
   const { buildSession, buildDigest, leadDigest, kind, logicFailed, failure } = receipts;
-  const dispatcher = controller(buildDigest, buildSession, charter.mode === 'direct' ? '独立单主控' : 'BUILD');
+  const dispatcher = controller(buildDigest, buildSession, 'BUILD');
   if (charter.mode !== 'direct') {
     if (logicFailed) reject('总单主控不允许逻辑改派');
     const lead = controller(leadDigest, charter.lead_session, '主控');

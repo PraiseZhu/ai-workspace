@@ -454,10 +454,6 @@ function checkStandalone(t,repo) {
     else process.env.AI_WORKSPACE_LOCAL_VALUES = previous;
     rmSync(dir,{recursive:true,force:true});
   });
-  const recipient = 'a'.repeat(64)+'::independent';
-  const configure = () => writeFileSync(config, JSON.stringify({session_ids:{independent_lead:recipient}}));
-  configure();
-  process.env.AI_WORKSPACE_LOCAL_VALUES = config;
   const standaloneRef = 'xindong/example#50';
   const standalonePath = 'repos/xindong/example/issues/50';
   const pr51Path = `repos/${repo}/pulls/51`;
@@ -523,7 +519,6 @@ function checkStandalone(t,repo) {
   assert.deepEqual(report.prs.map(pr => pr.ref), [pr51Ref]);
   const rev = report.revision;
   const input = {
-    actor: 'independent_lead',
     revision: rev,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'ok' },
@@ -561,15 +556,10 @@ function checkStandalone(t,repo) {
   assert.deepEqual(scan(scanClient, { ...opts, now: Date.parse(now) }), []);
   comments.at(-1).created_at = '2026-12-19T23:00:00Z';
   const due = { ...opts, now: Date.parse('2026-12-20') };
-  writeFileSync(config, '{}');
-  assert.deepEqual(scan(scanClient, due), [], '旧章程不得回退到原收件人');
-  assert.equal(opts.reminders.size,0);
-  configure();
   const [reminder] = scan(scanClient, due);
-  assert.equal(reminder.target_session_id,recipient);
+  assert.equal(reminder.target_session_id, acceptor);
   assert.match(reminder.message, /SC2.*用测试单重放一次交接/);
   assert.deepEqual(scan(scanClient, due), []);
-  assert.equal(apply(gh, standaloneRef, input, writer).skipped, true);
   input.sc[1] = { id: 'SC2', result: '通过', evidence: '已核实首轮收件' };
   assert.equal(apply(gh, standaloneRef, input, writer).state, 'closed');
 }

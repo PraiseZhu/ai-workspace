@@ -636,9 +636,12 @@ test('回归 P1-4：与 accept.mjs 口径一致（看画面无前缀必拦、普
   };
 
   const previous = process.env.AI_WORKSPACE_LOCAL_VALUES;
-  const config = join(root,'independent-values.json');
-  writeFileSync(config,JSON.stringify({session_ids:{independent_lead:'b'.repeat(64)+'::independent'}}));
-  process.env.AI_WORKSPACE_LOCAL_VALUES=config;
+  const config = join(root, 'build-values.json');
+  writeFileSync(config, JSON.stringify({
+    device_ids: { 'm4-pro': 'b'.repeat(64) },
+    session_ids: { build: 'build-session' },
+  }));
+  process.env.AI_WORKSPACE_LOCAL_VALUES = config;
   t.after(()=>{
     if (previous === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
     else process.env.AI_WORKSPACE_LOCAL_VALUES=previous;

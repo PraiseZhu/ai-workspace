@@ -89,7 +89,7 @@ test('CLI 调用 reconcile 的 roots-from-search 并保留空名单 exit 0', () 
       'api rate_limit': { resources: { core: { remaining: 500, reset: 1890000000 } } },
       'api user': { login: 'lead-account' },
       [search('is:issue is:open author:lead-account label:总issue')]: { items: [] },
-      [search('is:issue is:open author:lead-account -label:总issue "批准执行章程" in:comments')]: { items: [] },
+      [search('is:issue is:open author:lead-account -label:总issue -label:子issue "批准执行章程" in:comments')]: { items: [] },
       [search('is:issue is:closed author:lead-account "批准执行章程" in:comments closed:>=2026-11-07')]: { items: [] },
     }));
     const result = spawnSync(process.execPath, [CLI, '--now', '2026-11-14T02:00:00Z', '--gh-fixture', fixture], { encoding: 'utf8' });
@@ -177,8 +177,8 @@ test('#189 SC1：疏通不了按上一层是谁选首行——lead 发 wake_lead
     assert.ok(toLead.includes(must), `上一层是 lead 那支应写「${must}」`);
   }
   assert.equal(toLead.includes('[批准执行] 事故或卡住'), false, '上一层是 lead 时不能发事故或卡住');
-  // 上一层是 BUILD：角色 lead，direct 模式交独立单主控 → [批准执行] 事故或卡住
-  for (const must of ['`角色：lead`', 'direct 模式的 `角色：owner`', '改按独立单主控地址投递', '首行 `[批准执行] 事故或卡住`']) {
+  // 上一层是 BUILD：角色 lead，或 direct 模式的角色 owner → [批准执行] 事故或卡住
+  for (const must of ['`角色：lead`', 'direct 模式的 `角色：owner`', '首行 `[批准执行] 事故或卡住`']) {
     assert.ok(toBuild.includes(must), `上一层是 BUILD 那支应写「${must}」`);
   }
   assert.equal(toBuild.includes('wake_lead'), false, '发给 BUILD 时不能用 wake_lead 首行');
