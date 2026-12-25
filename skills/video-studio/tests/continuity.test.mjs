@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { checkContinuity, createContinuityReader } from '../scripts/lib/continuity.mjs';
 import { runProgramQc } from '../scripts/lib/qc-program.mjs';
-import { transitionFrames } from '../scripts/lib/qc-vision.mjs';
+import { writeFileSync } from 'node:fs';
+import { keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
+import { buildQcPack, recordVision, transitionFrames } from '../scripts/lib/qc-vision.mjs';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 
@@ -162,5 +164,52 @@ test('continuity-cut 拒绝空时间线、重复对白、时间断裂与畸形�
     const result = checkContinuity({ ...input, ...patch });
     assert.equal(result.ok, false);
     assert.ok(result.blocked.length);
+  }
+});
+
+test('continuity-cut 删掉对白或镜内切点不能复用旧镜头的观察', () => {
+  const input = edit();
+  input.cuts.push({ frame: 122 });
+  const reviews = observed(input);
+  const previous = checkContinuity({ ...input, reviews });
+  assert.equal(previous.ok, true);
+  for (const [change, ids] of [
+    [{ cuts: input.cuts.slice(0, 2) }, ['C']],
+    [{ track: { ...input.track, lines: input.track.lines.slice(1) } }, ['A', 'B']],
+  ]) {
+    const result = checkContinuity({ ...input, reviews, previous, ...change });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.checks.filter(c => c.kind === 'shot' && c.status === 'pending').map(c => c.id), ids);
+    assert.ok(result.affected.length);
+  }
+});
+
+test('continuity-av 有对白镜头无音轨或只有起音，抽帧全对也不能代替连续视听', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const { filmDir, env } = e;
+  const path = join(filmDir, 'shots.json');
+  const script = readJson(path);
+  script.shots.find(s => s.id === 'S06').lines = [{ id: 'cue', speaker: '甲', visible: true }];
+  writeFileSync(path, JSON.stringify(script));
+  for (const [attempt, audioFreqHz] of [[1, null], [2, 440]]) {
+    const params = { filmDir, env, shotId: 'S06', attempt };
+    const video = generateSmoothClip(join(filmDir, 'shots', 'S06', 'video', attempt + '.mp4'),
+      { frames: 120, audioFreqHz });
+    const { report } = runProgramQc({ ...params, videoPath: video });
+    assert.equal(report.checks.av.pass, attempt === 1 ? null : true);
+    assert.equal(report.checks.dialogue.status, 'pending');
+    assert.equal(report.auto_pass, false);
+    assert.equal(report.pass, false);
+    buildQcPack({ ...params, kind: 'video', video });
+    const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', attempt));
+    const visionPath = join(e.root, 'answers.json');
+    writeFileSync(visionPath, JSON.stringify(perfectVision(key)));
+    recordVision({ ...params, visionPath, route: 'video-qc', verifierModel: 'review-a' });
+    const final = recordVision({ ...params, visionPath, route: 'video-qc-b', verifierModel: 'review-b' }).report;
+    assert.deepEqual(final.defects, []);
+    assert.equal(final.result, 'needs_human');
+    assert.ok(final.needs_human.includes('dialogue'));
   }
 });

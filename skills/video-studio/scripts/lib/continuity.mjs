@@ -120,7 +120,11 @@ export function checkContinuity(input = {}) {
     const waiting = sources.filter(s => !digest(s.source) || !digest(s.post) ||
       !label(s.maker) || !isReadbackKnown(s.maker)).map(s => s.id);
     if (!digest(track.sha256)) waiting.push('混音');
-    const key = fingerprint({ fps, usage, mix: track.sha256, window, sources });
+    // 删掉整条台词或镜内切点时，旧镜头观察也不能顶替新版的空清单。
+    const cues = window.kind === 'shot' ? track.lines.filter(line => overlaps(line, window)) : undefined;
+    const edits = window.kind === 'shot'
+      ? cuts.filter(cut => window.start < cut.frame && cut.frame < window.end) : undefined;
+    const key = fingerprint({ fps, usage, mix: track.sha256, window, sources, cues, edits });
     const check = { ...window, key, usage, shots: sources.map(s => s.id) };
     if (waiting.length) return { ...check, status: 'waiting', reason: '等待入剪版本 ' + waiting.join(',') };
     const review = byKey.get(key);
