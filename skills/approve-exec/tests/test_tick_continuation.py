@@ -1602,6 +1602,30 @@ class HealthTest(unittest.TestCase):
         self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
         self.assertNotIn("alert", json.loads(path.read_text())["s"])
 
+    def test_inspector_creation_failure_is_not_session_loss(self):
+        from unittest.mock import Mock
+        job = dict(address="s", device="here", role="lead", build="build", ref="a", expected=True)
+        path = self.dir / "session-health.json"
+        client = Mock()
+        def dispatch(method, payload):
+            if payload.get("silent"):
+                raise RpcError("HOST_NOT_READY", "excluded-raw-message")
+            return {"ok": False, "code": "DELIVERY_UNKNOWN"}
+        client.call.side_effect = dispatch
+        for now in (0, 300, 600, 900):
+            self.assertEqual(tick.watch_sessions(client,[job],self.dir,now,"here"),0)
+            item = json.loads(path.read_text())["s"]
+            self.assertNotIn("awaiting",item)
+            self.assertEqual(item.get("misses",0),0)
+            self.assertEqual(item["probe_fault"]["code"],"HOST_NOT_READY")
+            self.assertIn("巡检未发出",item["alert"])
+            self.assertNotIn("pending",item)
+        self.assertNotIn("excluded-raw-message",(self.dir/"due-log.jsonl").read_text())
+        alerts = [c.args[1] for c in client.call.call_args_list if not c.args[1].get("silent")]
+        self.assertEqual(len(alerts),3)
+        self.assertEqual(len({a["idempotency_key"] for a in alerts}),1)
+        self.assertTrue(all(a["target_session_id"]=="build" for a in alerts))
+
     def test_health_callbacks(self):
         from unittest.mock import Mock, patch
         client = Mock()
@@ -1638,7 +1662,7 @@ class HealthTest(unittest.TestCase):
         items = {k: dict(batch="b", at=0, job=dict(job, session=k), awaiting=True) for k in ("s", "t")}
         path.write_text(json.dumps(items))
         with patch.object(tick.subprocess, "run", side_effect=[Mock(stdout="resume"), OSError()]):
-            plans = tick.health_reply(self.dir, "b", {"s": {"phase":"idle"}, "t": {}}, 1)
+            plans = tick.health_reply(self.dir, "b", {sid: dict(session_id=sid, ok=True, phase="idle", queued_count=0) for sid in items}, 1)
         self.assertEqual(len(plans), 1)
         self.assertEqual(state()["pending"], "resume")
 
