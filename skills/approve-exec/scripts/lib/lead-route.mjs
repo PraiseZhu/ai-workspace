@@ -10,6 +10,8 @@ const neon = 'gemini-4-neon';
 const logic = 'praise-write-logic';
 const ui = 'praise-write-ui';
 
+const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 const params = {
   start: '--build-session <派单会话> --build-digest <总单 BUILD 或独立单主控回执>，直派补 --kind <类型>',
   write: '--build-session <派单会话> --build-digest <总单 BUILD 或独立单主控回执> --lead-digest <新主控或直派作者回执>，直派补 --kind <类型>',
@@ -30,7 +32,7 @@ export function receiptHelp(cmd) {
 }
 
 // 来源设备只从路由定义与本机绑定解析，不能凭显示名称或同名模型判定。
-function checkSource(route, harness, group, role) {
+function checkSource(route, harness, group, role, takeover) {
   const spec = JSON.parse(readFileSync(new URL('../../../../sync/model-groups.routes.json', import.meta.url), 'utf8'));
   const local = loadLocalValues();
   const candidates = id => spec.routes.find(r => r.id === id)?.candidates ?? [];
@@ -43,7 +45,10 @@ function checkSource(route, harness, group, role) {
   const author = group === ui || group === logic;
   const valid = candidates(group).some(c => {
     if (!sameSource(c)) return false;
-    if (author && (c.model !== route.model || c.effort !== route.effort)) return false;
+    if (author && !takeover) {
+      const minimum = efforts.indexOf(c.effort);
+      if (c.model !== route.model || minimum < 0 || efforts.indexOf(route.effort) < minimum) return false;
+    }
     if (sameDevice(c)) return true;
     // 旧主控的合并来源会从同一供应商选设备，展平后不再跨路由匹配。
     return group === 'praise-decide' && typeof c.merged === 'string' && c.merged.trim() !== '' &&
@@ -56,7 +61,7 @@ function parse(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
-function receipt(raw, expected, role, group, parent = null) {
+function receipt(raw, expected, role, group, parent = null, takeover = false) {
   const digest = parse(raw);
   const route = digest?.current_route;
   const session = typeof expected === 'string' && /^(?:[a-f0-9]{64}::)?[\w-]+$/.test(expected)
@@ -74,7 +79,7 @@ function receipt(raw, expected, role, group, parent = null) {
     throw new Error('请用 get_task_digest 核实' + role + '的型号、provider_id 和 effort');
   if (parent && (session === parent.session || harness === parent.harness || model === parent.model))
     throw new Error('作者与主控不能同会话、同框架或同模型');
-  checkSource(route, harness, group, role);
+  checkSource(route, harness, group, role, takeover);
   return { harness, model, provider: route.provider_id, effort: route.effort, session };
 }
 
@@ -110,12 +115,14 @@ export function dispatchGroup(actual, kind, options = {}) {
 
 export function verifyAuthor(actual, kind, raw, session, options) {
   const group = dispatchGroup(actual, kind, options);
-  const author = receipt(raw, session, '作者', group, actual);
-  // 订阅来源随配置变更，不复制账号绑定。即使配置错误也不能引入低档或非订阅作者。
-  const gpt = author.harness === 'codex' && author.model === 'gpt-6.3-astra' && author.provider.startsWith('openai-sub-');
-  const gemini = group === ui && author.harness === 'acp' && author.model === neon && author.provider === agy;
-  const allowedEfforts = gpt ? ['medium', 'high', 'xhigh'] : ['high', 'xhigh'];
-  if (!(gpt || gemini) || !allowedEfforts.includes(author.effort))
+  const takeover = options?.takeover === true;
+  const author = receipt(raw, session, '作者', group, actual, takeover);
+  // 存量作者仍核实受管订阅。新派单还须满足型号和各自的最低强度。
+  const gpt = author.harness === 'codex' && author.provider.startsWith('openai-sub-');
+  const gemini = group === ui && author.harness === 'acp' && author.provider === agy;
+  const eligible = gpt ? author.model === 'gpt-6.3-astra' && efforts.slice(1).includes(author.effort)
+    : author.model === neon && efforts.slice(2).includes(author.effort);
+  if (!(gpt || gemini) || (!takeover && !eligible))
     throw new Error('作者实际来源、型号或强度不符合派单路线');
   return { agent: author.harness, model: author.model, kind, route_index: 0 };
 }

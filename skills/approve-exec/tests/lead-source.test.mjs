@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import { controller, verifyAuthor } from '../scripts/lib/lead-route.mjs';
+import { verifyStart } from '../scripts/charter.mjs';
+import { claim } from '../scripts/batch.mjs';
+import { assertIndependent } from '../scripts/lib/seat-check.mjs';
+import { REPO, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
 import { installBindings } from './lead-fixture.mjs';
 
 // 在独立测试进程中替换路由定义，覆盖迁移前后两种布局，不改仓库配置。
@@ -76,13 +80,13 @@ test('作者仍须匹配指定路线的设备、型号和强度', t => {
       provider_device_id: build, source_kind: 'device', model: 'gpt-6.3-astra', effort: 'high', ...extra },
   }), 'author');
   assert.equal(author({}).agent, 'codex');
-  assert.throws(() => author({ effort: 'xhigh' }), /来源/);
+  assert.equal(author({ effort: 'xhigh' }).agent, 'codex');
   assert.throws(() => author({ provider_device_id: lead }), /来源/);
   spec.routes[2].candidates[0].model = 'other';
   assert.throws(() => author({}), /来源/);
 });
 
-test('#640 SC4 Astra 作者允许 medium/high/xhigh，拒绝 Astra low、Neon medium 及与路由定义不一致的强度', t => {
+test('#640 SC4 Astra 作者允许 medium/high/xhigh，拒绝 Astra low、Neon medium 及低于路由档的强度', t => {
   const { build, lead, spec } = fixture(t);
   const agy = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   spec.routes.push({
@@ -102,11 +106,12 @@ test('#640 SC4 Astra 作者允许 medium/high/xhigh，拒绝 Astra low、Neon me
   const astra = effort => ({ harness: 'codex', provider_id: 'openai-sub-fixture', model: 'gpt-6.3-astra', effort });
   const neon = effort => ({ harness: 'acp', provider_id: agy, model: 'gemini-4-neon', effort });
 
-  // 路由定义为 medium 时，Astra medium 通过；实际强度与路由定义不一致被拒
+  // 路由定义为 medium 时，Astra medium 通过；高于路由档也通过
   logicCandidate.effort = 'medium';
   assert.equal(check('逻辑', astra('medium')).agent, 'codex');
   assert.equal(check('混合', astra('medium')).agent, 'codex');
-  assert.throws(() => check('逻辑', astra('high')), /来源/);
+  for (const effort of ['high', 'xhigh', 'max']) assert.equal(check('逻辑', astra(effort)).agent, 'codex');
+  for (const effort of ['low', 'unknown']) assert.throws(() => check('逻辑', astra(effort)), /来源/);
 
   // 原有 high / xhigh 用例在路由匹配时仍通过
   for (const effort of ['high', 'xhigh']) {
@@ -128,4 +133,33 @@ test('#640 SC4 Astra 作者允许 medium/high/xhigh，拒绝 Astra low、Neon me
   assert.throws(() => check('界面', neon('medium')), /强度不符合派单路线/);
   uiCandidates[0].effort = 'low';
   assert.throws(() => check('界面', neon('low')), /强度不符合派单路线/);
+});
+
+test('#658 接管与补登记核实来源和独立性，不用当前候选型号或强度拒绝旧作者', t => {
+  const { build, lead, spec } = fixture(t);
+  const candidate = spec.routes[2].candidates[0];
+  candidate.effort = 'medium';
+  const digest = (session_id, current_route) => JSON.stringify({ ok: true, session_id, current_route });
+  const leadDigest = digest('lead', { harness: 'cc', provider_id: 'anthropic', provider_device_id: lead,
+    model: 'claude-opus-5-5', effort: 'high' });
+  const author = { harness: 'codex', provider_id: candidate.providerId, provider_device_id: build,
+    model: 'gpt-6.3-astra', effort: 'high', source_kind: 'device' };
+  const direct = (extra = {}, takeover = true) => verifyStart({ mode: 'direct', lead_session: 'author' },
+    REPO + '#11', { title: '测试', body: '' }, { buildSession: 'lead', buildDigest: leadDigest,
+      kind: '逻辑', leadDigest: digest('author', { ...author, ...extra }), takeover });
+  direct();
+  candidate.model = 'next';
+  candidate.effort = 'xhigh';
+  direct();
+  assert.throws(() => direct({}, false), /来源/);
+  assert.throws(() => direct({ provider_device_id: lead }), /来源/);
+  assert.throws(() => direct({ source_kind: 'cloud' }), /get_task_digest/);
+  assert.throws(() => direct({ model: 'claude-opus-5-5' }), /同模型/);
+  assert.throws(() => direct({ harness: 'cc' }), /同框架/);
+  for (const reviewer of [{ harness: 'acp', model: author.model }, { harness: 'codex', model: 'other' }])
+    assert.throws(() => assertIndependent(author, reviewer), /撞车/);
+  const register = takeover => claim({ gh: ghFrom(parentFixture()), itemRef: REPO + '#11', session: 'author',
+    title: '历史作者', lead: 'lead', leadDigest, authorDigest: digest('author', author), kind: '逻辑', takeover });
+  assert.throws(() => register(false), /来源/);
+  assert.equal(register(true).ok, true);
 });

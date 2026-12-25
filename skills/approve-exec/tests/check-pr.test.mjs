@@ -1241,3 +1241,33 @@ test('#583 撤回执行会话只解除归属，预开工 PR 仍要复判才能�
   record({type:'upstream_review',head,note:'不用改'});
   assert.deepEqual(failed(merge()), []);
 });
+
+test('#658 无主控的旧登记兼容 null，提供主控后仍须核实回执', async () => {
+  const { claim } = await import('../scripts/batch.mjs');
+  const register = lead => claim({ gh: ghFrom(parentFixture()), itemRef: A, session: 'legacy', title: '旧登记', lead });
+  assert.equal(register(null).ok, true);
+  assert.throws(() => register('lead'), /get_task_digest/);
+});
+
+test('#658 上游无合入 PR 时仅 completed 可登记复判，重新关单使旧结论失效', async () => {
+  const { upstreamReview } = await import('../scripts/batch.mjs');
+  const fixture = parentFixture({ aState: 'closed', aReason: 'completed' });
+  const task = fixture[`api repos/${REPO}/issues/11`];
+  fixture[`api repos/${REPO}/issues/11/timeline?per_page=100&page=1`] = [];
+  const events = [{ type: 'dispatch', note: '预开工' }];
+  const read = () => upstreamReview(ghFrom(fixture), [A], events);
+  task.closed_at = '2026-12-01T00:00:00Z';
+  const { head, ok } = read();
+  assert.equal(ok, false);
+  assert.match(head, /^[a-f0-9]{40}$/);
+  events.push({ type: 'upstream_review', head, note: '不用改：接口未变化' });
+  assert.equal(read().ok, true);
+  task.closed_at = '2026-12-02T00:00:00Z';
+  assert.notEqual(read().head, head);
+  assert.equal(read().ok, false);
+  task.closed_at = null;
+  assert.equal(read().head, null);
+  task.closed_at = '2026-12-01T00:00:00Z';
+  task.state_reason = 'not_planned';
+  assert.deepEqual(read(), { ok: false, head: null });
+});
