@@ -26,7 +26,7 @@
 
 10. 无用户本次点名，不得换路由、调低强度或改走 Orca 以外通道。
 
-11. **运维定时档位红线**：巡检、归档、记忆整理和只读检查一律用轻量国产模型，核实目标机支持后显式写 `medium` 档位，每次新开无状态短会话。仅两条既有 PR 对账用本机 `pi / xd / moonshotai/kimi-k3.2-flash / medium`。禁用高档决策、开发路由及 Opus、GPT、Gemini 订阅。修复开发按第 3 条小档，审查不随本条降档。本条不改路由定义。
+11. **运维定时档位红线**：巡检、归档、记忆整理和只读检查一律用轻量国产模型，核实目标机支持后显式写 `medium` 档位，每次新开无状态短会话。仅两条既有 PR 对账用本机 `pi / xd / moonshotai/kimi-k3.2-flash / medium`。不继承全局 `max`，禁止走 `praise-decide`、`praise-write-*`，禁止直连高档订阅模型。修复开发用小档。`praise-review` / `praise-review-deep` 独立审查链路不随本条降档。不改 `sync/model-groups.routes.json`。
 
 12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。
 
