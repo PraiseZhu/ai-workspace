@@ -303,6 +303,71 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def check_reply(self, n, answer):
+        self.assertEqual(self.watch(n * 300), 1)
+        self.assertEqual(self.reply(self.state()["batch"], n * 300 + 1, **answer), [])
+        return self.state()
+
+    def test_quiet_archive_clears_stale_alert_but_not_deletion(self):
+        self.job.update(expected=False, queue_watch=True)
+        for answer in [dict(self.digest, archived=True), dict(self.digest, phase="archived"),
+                       *[dict(session_id="s", ok=False, code=code) for code in
+                         ("ARCHIVED", "SESSION_ARCHIVED", "TARGET_SESSION_ARCHIVED")]]:
+            with self.subTest(answer=answer):
+                self.path.write_text(json.dumps({"s": dict(job=self.job, misses=3,
+                    alert=self.tick.TARGET_MISSING_ALERT, alertKey="old")}))
+                for n in range(4):
+                    state = self.check_reply(n, answer)
+                    self.assertEqual(state["misses"], 0)
+                    for field in ("probe_fault", "alert", "alertKey", "missing_confirmed_at"):
+                        self.assertNotIn(field, state)
+        for code in ("DELETED", "NOT_FOUND"):
+            self.path.write_text("{}")
+            for n in range(3):
+                state = self.check_reply(n, dict(session_id="s", ok=False, code=code))
+                self.assertEqual(state["misses"], n + 1)
+                self.assertEqual("alert" in state, n == 2)
+            self.assertEqual(state["alert"], self.tick.TARGET_MISSING_ALERT)
+
+    def test_quiet_archive_preserves_other_alerts_and_deleted_wins(self):
+        self.job.update(expected=False)
+        mixed = "处置失败；" + self.tick.TARGET_MISSING_ALERT
+        self.watch(0)
+        pending = dict(self.state(), alert=mixed, alertKey="old")
+        self.path.write_text(json.dumps({"s": pending}))
+        self.assertEqual(self.reply(pending["batch"], 1, **dict(self.digest, archived=True)), [])
+        state = self.state()
+        self.assertEqual(state["alert"], "处置失败")
+        self.assertNotIn("alertKey", state)
+        state = self.check_reply(1, dict(self.digest, archived=True, deleted=True))
+        self.assertEqual(state["probe_fault"]["code"], "DELETED")
+
+    def test_archive_one_omission_does_not_rearm_build_alert(self):
+        for only in (False, True):
+            with self.subTest(queue_only=only):
+                self.path.write_text("{}")
+                self.job.update(expected=not only, queue_watch=only, queue_only=only, build="here::upper")
+                deliveries = []
+                def dispatch(method, payload):
+                    if payload.get("silent"):
+                        return {"session_id": "probe"}
+                    deliveries.append(payload)
+                    return {"ok": True, "target_session_id": "upper"}
+                self.client.call.side_effect = dispatch
+                archived = dict(session_id="s", ok=False, code="ARCHIVED")
+                idle = dict(self.digest, oldest=None)
+                for n in range(3):
+                    state = self.check_reply(n, archived)
+                    self.assertEqual("alert" in state, n == 2)
+                self.assertEqual(state["alert"], self.tick.TARGET_MISSING_ALERT)
+                self.assertEqual(self.check_reply(3, idle)["misses"], 3)
+                for n in range(4, 8):
+                    self.check_reply(n, dict(idle, archived=True))
+                self.assertEqual(len(deliveries), 1)
+                self.assertEqual(self.check_reply(8, idle)["misses"], 7)
+                self.assertEqual(self.check_reply(9, dict(idle, phase="running"))["misses"], 0)
+
+
     def test_probe_classification_does_not_leak_errors_or_treat_denials_as_absence(self):
         for n,code in enumerate(("permission","denied","forbidden",401,403,"HTTP_403","SESSION_ARCHIVED")):
             now=n*300

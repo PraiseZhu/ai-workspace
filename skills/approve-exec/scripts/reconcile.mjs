@@ -836,7 +836,9 @@ export function prWatch(run, facts) {
   // 以最后一次交接或 BUILD 验收为界。同一时刻的打回优先，重交后重新等待。
   const handoff = Date.parse(facts.handoff_at);
   const acceptance = Date.parse(facts.build_accept_at);
-  const settledAt = Number.isFinite(acceptance) && !(handoff > acceptance)
+  const latestAcceptance = Number.isFinite(acceptance) && !(handoff > acceptance);
+  if (!active.length && latestAcceptance && facts.build_accept_settled === true) return [];
+  const settledAt = latestAcceptance
     ? (facts.build_accept_settled === true ? acceptance : NaN) : handoff;
   const handedOff = (c, child) => Number.isFinite(settledAt) && lastProgressAt(c, child) <= settledAt &&
     !child.events?.some(e => e.type === 'ask_lead' && Date.parse(e.at) > settledAt);

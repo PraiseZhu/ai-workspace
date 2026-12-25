@@ -3780,6 +3780,12 @@ test('#441 交接后旧阻塞不再叫醒，打回、重新派单和新提交恢
     f.build_accept_settled = parsed.build_accept_settled;
     const revise = result === '打回要改';
     assert.deepEqual(check(), [false, revise]);
+    const finished = { ...run, children: [{ ...row, stage: 'merged' }] };
+    const roles = patch => prWatch(finished, { ...f, ...patch }).map(j => j.role);
+    assert.deepEqual(roles({}), revise ? ['lead'] : [], result);
+    assert.deepEqual(roles({ handoff_at: T('03:00') }), ['lead']);
+    assert.deepEqual(roles({ build_accept_at: undefined }), ['lead']);
+    assert.deepEqual(prWatch(run, f).map(j => j.role), ['lead', 'owner']);
     c.events.push(ev('ask_lead', T('00:30'), { id: 'question' }));
     assert.deepEqual(check(), [revise]);
     c.events.pop();
