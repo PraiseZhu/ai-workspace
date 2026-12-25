@@ -26,24 +26,18 @@ export function installBindings(t = { after }, session_ids = {}) {
   return file;
 }
 
-export function useIndependentRecipient(t) {
-  const recipient = 'c'.repeat(64) + '::independent';
-  installBindings(t, { independent_lead: recipient, build: 'coordinator' });
-  return recipient;
-}
-
 export function source(harness, group = 'praise-decide') {
   const route = spec.routes.find(r => r.id === (harness === 'codex' ? 'praise-write-logic' : group));
   const candidate = route.candidates.find(c => c.agentKind === harness);
   return { source_kind: 'device', provider_device_id: sources.find(([name]) => name === candidate.at)[2] };
 }
 
-export function startReceiptArgs(direct = false) {
-  const session_id = direct ? 'independent' : 'coordinator';
-  const group = direct ? 'praise-decide' : 'praise-build';
+export function startReceiptArgs() {
+  const session_id = 'coordinator';
+  const group = 'praise-build';
   const current_route = {
     ...source('cc', group), model_group: { id: group }, harness: 'cc', model: 'claude-opus-5-5',
-    provider_id: 'anthropic', effort: direct ? 'high' : 'xhigh',
+    provider_id: 'anthropic', effort: 'xhigh',
   };
   return ['--build-session', session_id, '--build-digest', JSON.stringify({ ok: true, session_id, current_route })];
 }

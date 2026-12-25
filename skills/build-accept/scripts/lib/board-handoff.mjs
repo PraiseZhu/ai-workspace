@@ -7,7 +7,6 @@ import { isMain, parseArgs } from '../../../approve-exec/scripts/lib/common.mjs'
 import { authorAllowed, ghAuthors, readIssueComments } from '../../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseIssueRef } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { read as readCharter } from '../../../approve-exec/scripts/charter.mjs';
-import { directAcceptor } from '../../../approve-exec/scripts/lib/session-ref.mjs';
 import { activeDispatch } from '../../../approve-exec/scripts/batch.mjs';
 import { approvedSource, OWNER, syncBoardIssue } from '../board-sync.mjs';
 import { isAssignedToOthers } from './board-fields.mjs';
@@ -77,7 +76,7 @@ export function handoff(raw, {
   receipt = undefined, scheduled = false, recheck = false, sync = syncBoardIssue, plan = runDispatch,
   stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
   dispatch = undefined,
-  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(), recipient = directAcceptor,
+  ghForOwner = defaultGhFactory(), charter = readCharter, now = Date.now(),
 } = {}) {
   const parsed = parseIssueRef(raw);
   const {repo,ref,number} = parsed;
@@ -106,8 +105,7 @@ export function handoff(raw, {
   };
   if (accepted()) return {...result,status:'accepted'};
   let message;
-  const target = /^\s*\[总\]/.test(item.title) ? 'BUILD' : 'independent_lead';
-  if (target === 'independent_lead' && !recipient()) throw new Error('独立单主控地址不可用，暂停交接');
+  const target = 'BUILD';
   if (scheduled && process.env.BOARD_EXPECTED_TARGET && process.env.BOARD_EXPECTED_TARGET !== target) {
     throw new Error('根单收件人已变化，请刷新计划');
   }

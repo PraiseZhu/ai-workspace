@@ -876,23 +876,9 @@ export function handoffCloseout(handoff) {
   }
 }
 
-export function acceptanceGate(report, actor) {
-  if (actor === 'independent_lead' && !report.standalone) throw new Error('独立单主控不能验收总单');
-  if (!report.standalone || actor !== 'independent_lead') return;
-  const last = report.verdicts.at(-1);
-  const handoff = report.handoffs?.at(-1)?.comment;
-  const decided = last && last.revision === report.revision && (!handoff || last.comment.id > handoff.id);
-  if (report.root.issue.state_reason === 'not_planned' || (decided && (
-      (last.result === '不通过' && report.root.issue.state === 'open') ||
-      (last.result === '通过' && report.root.issue.state === 'closed' && allScsChecked(report)))))
-    return { root: report.root.ref, skipped: true, comment_url: last?.comment.html_url };
-}
-
 export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const now = Date.now();
   const report = snapshot(gh, ref);
-  const skip = acceptanceGate(report, input?.actor);
-  if (skip) return skip;
   checkProductDecisions(report);
   if (input?.closeout_schema === undefined) {
     return {
@@ -940,10 +926,6 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = { root: report.root.ref, number, result, comment_url: retry ? latest.comment.html_url : null };
-  if (input.actor === 'independent_lead' && retry && report.root.issue.state === 'open'
-      && ['待上线后核', '待人工手测'].includes(result)) return { ...reply, skipped: true };
-  if (report.standalone && failed.length && report.verdicts.filter(v => v.result === '不通过').length === 2 && !retry)
-    reply.escalation = 'third-rejection';
   if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
   const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
   if (result === '通过' && observations.length) reply.background_observations = observations;

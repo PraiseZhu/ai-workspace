@@ -177,8 +177,8 @@ test('#189 SC1：疏通不了按上一层是谁选首行——lead 发 wake_lead
     assert.ok(toLead.includes(must), `上一层是 lead 那支应写「${must}」`);
   }
   assert.equal(toLead.includes('[批准执行] 事故或卡住'), false, '上一层是 lead 时不能发事故或卡住');
-  // 上一层是 BUILD：角色 lead，direct 模式交独立单主控 → [批准执行] 事故或卡住
-  for (const must of ['`角色：lead`', 'direct 模式的 `角色：owner`', '改按独立单主控地址投递', '首行 `[批准执行] 事故或卡住`']) {
+  // 上一层是 BUILD：角色 lead，或 direct 模式的角色 owner → [批准执行] 事故或卡住
+  for (const must of ['`角色：lead`', 'direct 模式的 `角色：owner`', '首行 `[批准执行] 事故或卡住`']) {
     assert.ok(toBuild.includes(must), `上一层是 BUILD 那支应写「${must}」`);
   }
   assert.equal(toBuild.includes('wake_lead'), false, '发给 BUILD 时不能用 wake_lead 首行');

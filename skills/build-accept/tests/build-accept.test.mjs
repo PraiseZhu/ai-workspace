@@ -2048,7 +2048,6 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
   assert.equal(facts.lead?.lead_session, leadAddr);
 
   const applied = apply(openCase.gh, ref, withCloseout({
-    actor: 'independent_lead',
     revision: facts.revision,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'unit pass' },
@@ -2085,7 +2084,6 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
   const autoFacts = inspect(autoClosed.gh, ref);
   assert.equal(autoFacts.ready, true);
   const autoApplied = apply(autoClosed.gh, ref, withCloseout({
-    actor: 'independent_lead',
     revision: autoFacts.revision,
     sc: [
       { id: 'SC1', result: '通过', evidence: 'unit pass' },
@@ -2100,7 +2098,6 @@ test('#156 SC4b accept.mjs 验收模式接受 BUILD 开出的独立 issue：收�
   const autoFailed = standaloneAcceptFixture({ issueState: 'closed', issueReason: 'completed' });
   const failFacts = inspect(autoFailed.gh, ref);
   const failApplied = apply(autoFailed.gh, ref, withCloseout({
-    actor: 'independent_lead',
     revision: failFacts.revision,
     sc: [
       { id: 'SC1', result: '不通过', problem: '缺反证', evidence: '日志显示未跑' },
@@ -2986,4 +2983,18 @@ test('#521 总单统一走主控路由', () => {
   const step = skill.match(/^3\. 向 `scripts\/start\.mjs`[^]*?(?=^4\. )/m)?.[0] ?? '';
   assert.match(step, /praise-decide.*Opus 5\.5 high（合并池）→ PC Neon xhigh → 谷歌订阅 Opus 5\.5 high/);
   assert.doesNotMatch(step, /get_subscription_usage|30%|--opus-|--gpt-/);
+});
+
+test('#675 SC6：仓内非测试脚本文件不含 independent_lead 与「独立单主控」', () => {
+  const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+  const pattern = ['independent' + '_lead', '独立单' + '主控', '转送' + '派单'].join('|');
+  const res = spawnSync(
+    'git',
+    ['grep', '-n', '-E', pattern, '--', ':!*.md', ':!*test*', ':!*Test*'],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  assert.equal(res.error, undefined, `git grep 执行失败：${res.error?.message}`);
+  assert.equal(res.stderr, '', `git grep stderr 非空：${res.stderr}`);
+  assert.equal(res.status, 1, `仓内非测试脚本文件仍有残留（exit=${res.status}）：\n${res.stdout}`);
+  assert.equal(res.stdout, '');
 });

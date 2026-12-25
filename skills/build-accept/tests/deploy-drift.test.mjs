@@ -959,9 +959,8 @@ test('#349 静默窗边界与解析：起点含、终点不含、可跨午夜，
 });
 
 test('#659 SC1：全独立单、全子单、[独立单, 子单] 混合三种批次都返回 BUILD、不抛错且状态照常提交', async () => {
-  const lead = 'c'.repeat(64) + '::independent';
   const build = 'central-build';
-  const values = { session_ids: { independent_lead: lead } };
+  const values = { session_ids: { build } };
   const prs = {
     10: { body: '任务 issue：org/tasks#100' }, // 独立单
     11: { body: '任务 issue：org/tasks#101' }, // 独立单
@@ -986,7 +985,7 @@ test('#659 SC1：全独立单、全子单、[独立单, 子单] 混合三种批�
     },
   });
 
-  // 全独立单、全子单、混合批次、空批次、缺 independent_lead 一律返回 BUILD，不抛错
+  // 全独立单、全子单、混合批次、空批次一律返回 BUILD，不抛错
   assert.equal(driftTarget({ repo: 'org/runtime', prs: [10] }, build, client, values), build);
   assert.equal(driftTarget({ repo: 'org/runtime', prs: [10, 11] }, build, client, values), build);
   assert.equal(driftTarget({ repo: 'org/runtime', prs: [10] }, build, client, {}), build);

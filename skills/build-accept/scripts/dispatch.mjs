@@ -339,7 +339,7 @@ function requestFormat(list, cache, now, windowMs, issue, reasons) {
   const last = lookupStateTs(cache, issue.ref);
   if (typeof last === 'number' && now - last < windowMs) return last;
   const reason = formatNeedsFormatReason(reasons);
-  list.push({ ...issue, target: ROOT_TITLE_RE.test(issue.title) ? 'BUILD' : 'independent_lead', reasons, reason, message: formatNeedsFormatMessage(issue.ref, reason) });
+  list.push({ ...issue, target: 'BUILD', reasons, reason, message: formatNeedsFormatMessage(issue.ref, reason) });
   return null;
 }
 
@@ -557,7 +557,7 @@ export function selectCandidates(
             title,
             priority,
             createdAt: item?.createdAt ?? null,
-            target: isRoot ? 'BUILD' : 'independent_lead',
+            target: 'BUILD',
             reasons: missingItems.map((it) => ({
               ref: it.ref ?? ref,
               reason: String(it.reason ?? '缺界面稿'),
@@ -1083,7 +1083,7 @@ export function planDispatch({
           title: c.title,
           priority: c.priority,
           createdAt: c.createdAt,
-          target: c.kind === 'single' ? 'independent_lead' : 'BUILD',
+          target: 'BUILD',
           message: formatDispatchMessage(c.ref, dedupedSameFiles, warnings),
           reminders: dispatchReminders(dedupedSameFiles, warnings),
           warnings,
@@ -1191,7 +1191,6 @@ export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
       const issue = readIssue(gh, item.repo, item.number);
       if (blocked(issue)) return;
       ref = declaredParent(issue.body, item.repo) ?? task;
-      if (ref === task && !ROOT_TITLE_RE.test(issue.title)) target = 'independent_lead';
       if (ref !== task) {
         const root = parseIssueRef(ref);
         if (!isAllowedRepo(root.repo) || blocked(readIssue(reader(root.repo), root.repo, root.number))) return;
@@ -1414,7 +1413,7 @@ export function runDispatch({
       return null;
     }
     if (selection.takeovers.includes(cand)) {
-      takeovers.set(ref.toLowerCase(), { ref, target: cand.kind === 'single' ? 'independent_lead' : 'BUILD', message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
+      takeovers.set(ref.toLowerCase(), { ref, target: 'BUILD', message: `请接管 ${ref}。核对授权与原执行会话，补章程并对账，禁止重新派单。` });
       return null;
     }
     if (takeovers.has(ref.toLowerCase())) return null;

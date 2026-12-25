@@ -1,5 +1,4 @@
 // 只生成消息，不调用宿主。成功生成即占用窗口，拒绝时不输出消息。
-import { directAcceptor, resolveBuildAcceptorAddress, loadLocalValues } from './lib/session-ref.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -56,22 +55,8 @@ export function toBuild({
   request, answers, gh, lead, batch,
   kind, mode = 'lead', ref, session, topic, body, reason, round,
   stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec'),
-  now, timeoutMs, target: requested, sender, localValues = loadLocalValues(),
+  now, timeoutMs,
 }) {
-  let recipient;
-  if (mode === 'direct') {
-    const lead = directAcceptor(localValues);
-    const build = resolveBuildAcceptorAddress(localValues);
-    if (!lead && kind !== 'scope-change') throw new Error('direct 独立单主控地址不可用，暂停投递');
-    const matches = (value, address) => address && (value === address || value === address.split('::')[1]);
-    if (matches(sender, lead)) {
-      if (kind !== 'need-user' && !(kind === 'incident' && reason === 'third-rejection' && Number(round) === 3))
-        throw new Error('主控只可转达用户点名或第三次验收不通过');
-      if (!build) throw new Error('升级收件人不可用，暂停投递');
-      recipient = build;
-    } else recipient = lead;
-    if (requested && !matches(requested, recipient)) throw new Error('收件人不符，应发给主控 ' + lead);
-  }
   const video = videoKinds.has(kind);
   if (mode === 'video' || video) {
     if (!lead?.trim() || /\s/.test(lead)) throw new Error('请先核实主控 --lead');
@@ -89,7 +74,7 @@ export function toBuild({
   const target = ref ?? session;
   if (!target || /\s/.test(target) || (ref != null && session != null)) throw new Error('必须指定单个 --ref 或 --session');
   if (!topic?.trim()) throw new Error('缺少 --topic');
-  if (round != null && ((kind !== 'handoff' && reason !== 'third-rejection') || !/^[1-9]\d*$/.test(round))) throw new Error('交接轮次无效');
+  if (round != null && (kind !== 'handoff' || !/^[1-9]\d*$/.test(round))) throw new Error('交接轮次无效');
   if (kind === 'need-user') {
     const expected = { 'local-gate': 'skip-gate', 'no-ci': 'skip-gate', 'admin-merge': 'admin-merge', 'change-ci': 'change-ci' };
     const basis = ref && request && expected[request.action] === reason && request.target === topic
@@ -102,7 +87,7 @@ export function toBuild({
   const prefix = video ? '[视频] ' + videoKinds.get(kind) : '[批准执行] ' + kinds[kind] + (round ? ' · 第 ' + round + ' 次' : '');
   const first = kind === 'incident' && session ? prefix : prefix + ' ' + target;
   const subject = topic.trim().replace(/\s+/g, ' ');
-  const key = JSON.stringify([...(recipient ? [recipient] : []), ref?.toLowerCase(), session, kind, String(round ?? ''), subject]);
+  const key = JSON.stringify([ref?.toLowerCase(), session, kind, String(round ?? ''), subject]);
   const file = join(stateDir, 'to-build', createHash('sha256').update(key).digest('hex') + '.json');
   return withLock(file + '.lock', () => {
     const time = now ?? Date.now();
@@ -121,14 +106,14 @@ export function toBuild({
     } finally {
       rmSync(temp, { force: true });
     }
-    return { ...(recipient ? { target_session_id: recipient } : {}), message: first + '\n' + text + (kind === 'need-user'
+    return { message: first + '\n' + text + (kind === 'need-user'
       ? '\n已批、真跳过、仅本人：' + [answers.approved, answers.skipped, answers.userOnly].map(x => x ? '是' : '否').join('、') : '') };
   }, { timeoutMs });
 }
 
 if (isMain(import.meta.url)) {
   try {
-    const names = ['target', 'sender', 'lead', 'batch', 'request', 'answers', 'kind', 'mode', 'ref', 'session', 'topic', 'body', 'reason', 'round'];
+    const names = ['lead', 'batch', 'request', 'answers', 'kind', 'mode', 'ref', 'session', 'topic', 'body', 'reason', 'round'];
     const { values } = parseArgs({ options: Object.fromEntries(names.map(k => [k, { type: 'string' }])) });
     for (const key of ['request', 'answers']) if (values[key]) values[key] = JSON.parse(values[key]);
     const result = toBuild(values);

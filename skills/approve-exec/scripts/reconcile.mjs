@@ -884,7 +884,7 @@ export function prWatch(run, facts) {
       if (asking(child.events ?? [])) return !handedOff(c, child);
       return c.waiting_on === 'lead' && expected(c);
     });
-    jobs.push({ address: lead, role: 'lead', queue_watch: !direct, build, ref: run.root, dispatched: false,
+    jobs.push({ address: lead, role: 'lead', build, ref: run.root, dispatched: false,
       expected: due.length > 0, progress: due.map(fingerprint),
       pulls: pulls(active), context: active.map(progress).join('；') });
   }

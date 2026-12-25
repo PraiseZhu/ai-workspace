@@ -3500,9 +3500,11 @@ test('只续已派工的当前会话，提示未合 PR 和审查，不动撤回�
   const run = { root: ref(1), lead_session: 'local::lead', children: [child] };
   const facts = { children: [{ ref: ref(2), events: [{ type: 'dispatch' }], pr: { reviews: [{}] } }] };
   const [lead, owner] = prWatch(run, facts);
-  assert.equal(lead.queue_watch, true);
-  const direct = prWatch({ ...run, mode: 'direct', acceptor_session: 'local::independent' }, facts);
-  assert.equal(direct.find(j => j.role === 'owner').build, 'local::independent');
+  assert.equal('queue_watch' in lead, false);
+  assert.equal('queue_watch' in owner, false);
+  const direct = prWatch({ ...run, mode: 'direct', acceptor_session: 'local::build' }, facts);
+  assert.equal(direct.find(j => j.role === 'owner').build, 'local::build');
+  assert.ok(direct.every(j => !('queue_watch' in j)));
   assert.equal(lead.expected, false);
   assert.match(owner.context, /未合 PR #9.*审查记录 1.*未解决/);
   assert.equal(owner.expected, true);
