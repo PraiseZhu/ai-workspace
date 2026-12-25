@@ -687,7 +687,7 @@ test('only append missing workspace routes, preserve unknown prefix matches and 
   const file = writeModelGroups(t, before);
   const routes = selectRoutesForDevice(SPEC, 'm3max');
   const first = applyToFile(file, routes, PREFIX);
-  assert.deepEqual(first.drift, ['praise-review']);
+  assert.deepEqual(first.drift, ['praise-review', 'praise-custom']);
   assert.deepEqual(first.blocked, []);
   const bytes = readFileSync(file, 'utf8');
   const after = JSON.parse(bytes);
@@ -858,7 +858,7 @@ test('apply-harness-live writes the device routes when called with a device', (t
   assert.equal(res.modelGroups.results[0].action, 'updated');
   const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
   assert.deepEqual(stored.routes[0], LEAD_AGENT);
-  assert.deepEqual(stored.routes.slice(1).map(r => r.id), ADDABLE);
+  assert.deepEqual(stored.routes.slice(1).map(r => r.id), [...ADDABLE, ...VIDEO_IDS]);
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
   assert.equal(logic.candidates.length, 1);
   assert.equal(logic.candidates[0].agentDeviceId, DEV.PC); // the GPT subscription on the PC (#337)
@@ -1277,12 +1277,12 @@ test('#478 video routes table', () => {
   assert.ok(VIDEO.visionVerified.includes('meta/muse-ember-1.1@M4 PRO'));
 });
 
-test('manual and ordinary sync ignore video definitions, shared sources and exceptions', t => {
+test('ordinary sync preserves existing video routes and shared sources, fails closed on broken video JSON', t => {
   const before = {
     routes: [SRC_ROUTE, ...VIDEO_STORED_ON_M4().reverse(), OLD_REVIEW, LEAD_AGENT],
     sourceRoutes: { custom: [1] }, hiddenAuto: ['auto:x'], autoStrategy: { 'auto:anthropic': 'order' },
   };
-  for (const video of [undefined, '{ broken', JSON.stringify(VIDEO), JSON.stringify({ ...VIDEO, routes: [] })]) {
+  for (const video of [undefined, JSON.stringify(VIDEO), JSON.stringify({ ...VIDEO, routes: [] })]) {
     const repoRoot = fakeRepo(t, video);
     for (const device of ['m4-pro', 'm3max', 'm1-max']) {
       const file = join(repoRoot, device + '.json');
@@ -1295,6 +1295,11 @@ test('manual and ordinary sync ignore video definitions, shared sources and exce
         device === 'm1-max' ? [] : ADDABLE.filter(id => id !== OLD_REVIEW.id));
     }
   }
+  const brokenRoot = fakeRepo(t, '{ broken');
+  const brokenFile = join(brokenRoot, 'm4-pro.json');
+  writeFileSync(brokenFile, JSON.stringify(before));
+  assert.throws(() => applyModelGroups({ repoRoot: brokenRoot, device: 'm4-pro', files: [brokenFile] }), /不是合法 JSON/);
+  assert.deepEqual(JSON.parse(readFileSync(brokenFile, 'utf8')), before);
 });
 
 test('CLI preview detects edits, rollback removes only unchanged additions, other targets continue', t => {
@@ -1549,4 +1554,194 @@ test('主控按来源限制推理档位，拒绝隐式降档、重复候选和�
     edit(spec.routes.find(r => r.id === 'praise-decide').candidates);
     assert.throws(() => validateRoutesSpec(spec), /不支持强度|核准来源|禁止隐式合并/);
   }
+});
+
+// PraiseZhu/ai-workspace#662 SC1–SC5: baseline-tracked updates/deletions, drift protection, backfill, append-only video-*
+
+test('#662 SC1: untouched routes update when repo definition changes (mergeModelGroups and applyToFile)', (t) => {
+  const original = selectRoutesForDevice(SPEC, 'm3max').find((r) => r.id === 'praise-write-logic');
+  const nextDef = {
+    ...original,
+    name: 'Build Logic v2',
+    effort: 'high',
+    candidates: original.candidates.map((c) => ({ ...c, effort: 'high' })),
+  };
+
+  // Pure mergeModelGroups path
+  const firstPlan = mergeModelGroups({ routes: [] }, [original], PREFIX);
+  assert.equal(firstPlan.changed, true);
+  assert.deepEqual(firstPlan.added, [original.id]);
+  const stateAfterFirst = JSON.stringify({ version: 1, managed: firstPlan.managed });
+
+  const secondPlan = mergeModelGroups(firstPlan.config, [nextDef], PREFIX, null, stateAfterFirst);
+  assert.equal(secondPlan.changed, true);
+  assert.deepEqual(Object.keys(secondPlan.updates), [original.id]);
+  assert.deepEqual(secondPlan.drift, []);
+  assert.deepEqual(secondPlan.config.routes.find((r) => r.id === original.id), nextDef);
+
+  // Full file apply + rollback path
+  const file = writeModelGroups(t, []);
+  const install = applyToFile(file, [original], PREFIX);
+  assert.equal(install.action, 'updated');
+  const update = applyToFile(file, [nextDef], PREFIX);
+  assert.equal(update.action, 'updated');
+  assert.deepEqual(update.updated, [original.id]);
+  assert.deepEqual(update.drift, []);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes, [nextDef]);
+  assert.equal(applyToFile(file, [nextDef], PREFIX).action, 'unchanged');
+
+  const undo = applyToFile(file, [], PREFIX, { rollback: update.receipt });
+  assert.equal(undo.action, 'updated');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes, [original]);
+});
+
+test('#662 SC2: deleting a route from repo removes untouched baselined ones, keeps hand-edited or unbaselined in drift, leaves non-prefix alone', (t) => {
+  const all = selectRoutesForDevice(SPEC, 'm3max');
+  const untouched = all.find((r) => r.id === 'praise-im');
+  const edited = all.find((r) => r.id === 'praise-review-light');
+  const kept = all.find((r) => r.id === 'praise-handtest');
+  const unbaselined = { id: 'praise-legacy-nobase', name: 'Old', strategy: 'order', candidates: [] };
+  const videoMake = VIDEO_STORED_ON_M4().find((r) => r.id === 'video-make');
+
+  const file = writeModelGroups(t, [LEAD_AGENT, unbaselined, SRC_ROUTE, videoMake]);
+  const install = applyToFile(file, [untouched, edited, kept], PREFIX);
+  assert.equal(install.action, 'updated');
+
+  // Hand-edit `edited` on disk after install
+  const disk = JSON.parse(readFileSync(file, 'utf8'));
+  const liveEdited = disk.routes.find((r) => r.id === edited.id);
+  liveEdited.name = 'My Custom Review Light';
+  writeFileSync(file, JSON.stringify(disk, null, 2) + '\n');
+
+  // Remove `untouched` and `edited` from desired (keep only `kept`)
+  const res = applyToFile(file, [kept], PREFIX);
+  assert.equal(res.action, 'updated');
+  assert.deepEqual(res.removed, [untouched.id]);
+  assert.deepEqual(res.drift, [unbaselined.id, edited.id]);
+
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  const ids = after.routes.map((r) => r.id);
+  assert.equal(ids.includes(untouched.id), false, 'untouched baselined route must be removed');
+  assert.deepEqual(after.routes.find((r) => r.id === edited.id), liveEdited, 'hand-edited route must stay untouched');
+  assert.deepEqual(after.routes.find((r) => r.id === unbaselined.id), unbaselined, 'unbaselined praise-* must stay untouched');
+  assert.deepEqual(after.routes.find((r) => r.id === LEAD_AGENT.id), LEAD_AGENT);
+  assert.deepEqual(after.routes.find((r) => r.id === SRC_ROUTE.id), SRC_ROUTE);
+  assert.deepEqual(after.routes.find((r) => r.id === videoMake.id), videoMake);
+  assert.equal(res.drift.includes(LEAD_AGENT.id), false);
+  assert.equal(res.drift.includes(SRC_ROUTE.id), false);
+  assert.equal(res.drift.includes(videoMake.id), false);
+
+  // Rollback restores the removed untouched route
+  const undo = applyToFile(file, [], PREFIX, { rollback: res.receipt });
+  assert.equal(undo.action, 'updated');
+  assert.ok(JSON.parse(readFileSync(file, 'utf8')).routes.some((r) => r.id === untouched.id));
+});
+
+test('#662 SC3: hand-edited route is never overwritten even when repo updates other fields, and stays in drift', (t) => {
+  const original = selectRoutesForDevice(SPEC, 'm3max').find((r) => r.id === 'praise-small-logic');
+  const file = writeModelGroups(t, []);
+  applyToFile(file, [original], PREFIX);
+
+  const disk = JSON.parse(readFileSync(file, 'utf8'));
+  disk.routes[0].candidates[0].effort = 'xhigh';
+  const handEditedText = JSON.stringify(disk, null, 2) + '\n';
+  writeFileSync(file, handEditedText);
+
+  const updatedDef = { ...original, name: 'Renamed', note: 'Repo note', strategy: 'rotate' };
+  const res = applyToFile(file, [updatedDef], PREFIX);
+  assert.equal(res.action, 'unchanged');
+  assert.deepEqual(res.updated, []);
+  assert.deepEqual(res.drift, [original.id]);
+  assert.equal(readFileSync(file, 'utf8'), handEditedText);
+});
+
+test('#662 SC4: routes matching repo without baseline get backfilled (reservePercent 0 === absent) and update on next sync', (t) => {
+  const all = selectRoutesForDevice(SPEC, 'm3max');
+  const buildDef = all.find((r) => r.id === 'praise-build'); // has reservePercent: 0
+  const lightDef = all.find((r) => r.id === 'praise-review-light'); // omits reservePercent
+  assert.equal(buildDef.reservePercent, 0);
+  assert.equal(Object.hasOwn(lightDef, 'reservePercent'), false);
+
+  const buildWithoutReserve = { ...buildDef };
+  delete buildWithoutReserve.reservePercent;
+  const lightWithZeroReserve = { ...lightDef, reservePercent: 0 };
+  const diffReserve = { ...all.find((r) => r.id === 'praise-im'), reservePercent: 25 };
+
+  const file = writeModelGroups(t, [buildWithoutReserve, lightWithZeroReserve, diffReserve]);
+  const originalBytes = readFileSync(file, 'utf8');
+  const wanted = [buildDef, lightDef, all.find((r) => r.id === 'praise-im')];
+
+  // Dry run reports 0 drift for reservePercent 0/absent equivalents, drift for reservePercent: 25, and writes no sidecar
+  const dry = applyToFile(file, wanted, PREFIX, { dryRun: true });
+  assert.equal(dry.action, 'unchanged');
+  assert.deepEqual(dry.drift, ['praise-im']);
+  assert.equal(existsSync(file + '.workspace-routes'), false);
+
+  // Real sync backfills baseline into sidecar without touching model-groups.json
+  const backfill = applyToFile(file, wanted, PREFIX);
+  assert.equal(backfill.action, 'unchanged');
+  assert.deepEqual(backfill.drift, ['praise-im']);
+  assert.equal(readFileSync(file, 'utf8'), originalBytes);
+  assert.equal(existsSync(file + '.workspace-routes'), true);
+  const state = JSON.parse(readFileSync(file + '.workspace-routes', 'utf8'));
+  assert.ok(state.managed['praise-build']);
+  assert.ok(state.managed['praise-review-light']);
+  assert.equal(state.managed['praise-im'], undefined);
+
+  // Next sync with updated definitions updates backfilled routes, still skips drifted unbaselined route
+  const nextLight = { ...lightDef, name: 'Light Review Updated', effort: 'high' };
+  const nextIm = { ...all.find((r) => r.id === 'praise-im'), name: 'IM Updated' };
+  const second = applyToFile(file, [buildDef, nextLight, nextIm], PREFIX);
+  assert.equal(second.action, 'updated');
+  assert.deepEqual(second.updated, ['praise-review-light']);
+  assert.deepEqual(second.drift, ['praise-im']);
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(after.routes.find((r) => r.id === 'praise-review-light'), nextLight);
+  assert.deepEqual(after.routes.find((r) => r.id === 'praise-im'), diffReserve);
+});
+
+test('#662 SC5: applyModelGroups appends missing video-* only on video.devices and never edits or deletes existing video-*', (t) => {
+  // Empty config on m4-pro (in video.devices): dryRun previews all praise-* + all video-*
+  const emptyFile = writeModelGroups(t, []);
+  const dry = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [emptyFile], dryRun: true });
+  assert.equal(dry.error, undefined);
+  assert.equal(dry.results[0].action, 'would-update');
+  assert.deepEqual(dry.routes, [...ALL_IDS, ...VIDEO_IDS]);
+  assert.deepEqual(dry.results[0].added, [...ALL_IDS, ...VIDEO_IDS]);
+  assert.deepEqual(dry.results[0].drift, []);
+  assert.deepEqual(JSON.parse(readFileSync(emptyFile, 'utf8')).routes, []);
+
+  // Apply on empty config writes all video-* routes, does not put video-* in .workspace-routes managed map
+  const applied = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [emptyFile] });
+  assert.equal(applied.results[0].action, 'updated');
+  const written = JSON.parse(readFileSync(emptyFile, 'utf8'));
+  assert.deepEqual(written.routes.map((r) => r.id), [...ALL_IDS, ...VIDEO_IDS]);
+  const state = JSON.parse(readFileSync(emptyFile + '.workspace-routes', 'utf8'));
+  assert.deepEqual(Object.keys(state.managed).filter((id) => id.startsWith('video-')), []);
+
+  // Existing modified video-make and extra video-custom stay untouched; missing video-* are appended
+  const customMake = {
+    ...VIDEO_STORED_ON_M4().find((r) => r.id === 'video-make'),
+    name: 'My Hand-Edited Shoot',
+    effort: 'high',
+  };
+  const customExtra = { id: 'video-custom', name: 'Custom Video', strategy: 'order', candidates: [] };
+  const partialFile = writeModelGroups(t, [customMake, customExtra]);
+  const partialRes = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [partialFile] });
+  assert.equal(partialRes.results[0].action, 'updated');
+  assert.deepEqual(partialRes.results[0].drift, []);
+  assert.deepEqual(partialRes.results[0].removed, []);
+  assert.deepEqual(
+    partialRes.results[0].added.filter((id) => id.startsWith('video-')),
+    VIDEO_IDS.filter((id) => id !== 'video-make'),
+  );
+  const partialAfter = JSON.parse(readFileSync(partialFile, 'utf8'));
+  assert.deepEqual(partialAfter.routes.find((r) => r.id === 'video-make'), customMake);
+  assert.deepEqual(partialAfter.routes.find((r) => r.id === 'video-custom'), customExtra);
+
+  // Device not in video.devices (m3max) gets zero video-* routes
+  const m3File = writeModelGroups(t, []);
+  const m3Dry = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm3max', files: [m3File], dryRun: true });
+  assert.deepEqual(m3Dry.routes.filter((id) => id.startsWith('video-')), []);
+  assert.deepEqual(m3Dry.results[0].added.filter((id) => id.startsWith('video-')), []);
 });

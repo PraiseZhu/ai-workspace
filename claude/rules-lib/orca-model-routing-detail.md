@@ -10,6 +10,6 @@
 
 6. **执行会话**：主控和执行会话开在 M3 MAX（满了分流 M4 PRO，见 `global-rules/fleet-topology.md`）。`send_to_session` 新建会话传 `model_group`，不与 `agent_kind`、`model`、`provider_id`、`provider_device_id` 同传。本机新建都支持。跨电脑（`device`）新建按目标电脑本机的路由定义选源，要目标电脑的 Cindy 支持（发起方版本旧也可能失败）、目标电脑本机有这条路由（M3 MAX、M4 PRO 有整套，`SG-Cindy`（`cindy-sg-cindy`，走 `domesticOnly` 国模白名单）与 `SG-Google`（`praise-cloud-sg`）只放 `praise-handtest`）；2026-12-05 历史实测（原测于旧 CindyCloud，2026-12-15 离线退役后现已由 `SG-Cindy` 接替）0.1.161 成功，0.1.159 的 M3 MAX、0.1.160 的 M4 PRO 返回 `REMOTE_UNSUPPORTED`、不建任务。目标机不支持时停止并核查版本与实际来源，不自行改走直连。
 
-8. **改派工模型**：「换审核」按时效判断——长期换走 PR 改 `sync/model-groups.routes.json`（合入后自动同步，用 `node sync/apply-model-groups.mjs --dry-run` 检查，保留手调、手删并回读漂移），只换这一次就按第 4 条点名；分不清先问。「拉满」＝ max 还是 ultra，必须问。
+8. **改派工模型**：「换审核」按时效判断——长期换走 PR 改 `sync/model-groups.routes.json`（合入同步后没手调过的电脑自动更新；手调过的保持不动并在同步报告告警，用 `node sync/apply-model-groups.mjs --dry-run` 检查），只换这一次就按第 4 条点名；分不清先问。「拉满」＝ max 还是 ultra，必须问。
 
 9. **可见性**：派 worker 不询问、直接派；派发说明括号标注路由 id（如 `(praise-review)`），多 worker 贴紧凑台账。
