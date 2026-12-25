@@ -124,7 +124,7 @@ export function planPilot(input) {
     if (!playable) blocked.push('缺当前版本带声试片');
     if (!playable || approval?.approved !== true || approval.digest !== digest ||
         approval.media !== preview.media || !label(approval.record)) blocked.push('缺当前试片批准');
-    progress = pilotClock(clock, digest, playable ? preview.at : null);
+    progress = pilotClock(clock, digest, playable ? preview.at : null, preview?.media);
   } catch (error) {
     blocked.push(error.message);
     // 分镜或交付证据损坏时仍须报告超时，不能把重试当成任务重启。
