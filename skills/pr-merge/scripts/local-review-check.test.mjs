@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { main as makePackets, reviewBinding } from './review-packets.mjs'
+import { verifyRoutedCandidate } from './local-review-check-source.mjs'
 import { createGhGet, main } from './local-review-check.mjs'
 
 const HEAD = 'a'.repeat(40)
@@ -1315,4 +1316,38 @@ test('#604 断言格式损坏按缺失实测结果拒绝，不泄露解析异常
   const api = writer(t, { tier: 'full', assertion: 'assert {' })
   await assert.rejects(api.invoke(), /^Error: tester 缺少通过的实测断言$/)
   assert.deepEqual(api.writes, [])
+})
+
+test('#604 点名来源按框架和提供方核对，Carbon 离开默认候选仍能标准审，不能降档', () => {
+  const carbon = 'gemini-4-carbon'
+  const config = {
+    routes: [
+      { id: 'praise-review-agy', candidates: [
+        { agentKind: 'acp', providerId: 'agy', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: '<unresolved>', model: 'gemini-4-neon' },
+        { agentKind: 'codex', providerId: 'other', model: 'gpt-strong' },
+      ] },
+      { id: 'video-only', candidates: [{ agentKind: 'acp', providerId: 'video', model: carbon }] },
+    ],
+    modelEfforts: {
+      [carbon]: ['medium', 'high'], 'gemini-4-flash': ['high'], 'gemini-4-mini': ['high'],
+      'gemini-4-neon': ['high', 'xhigh'], 'gpt-strong': ['high'],
+    },
+  }
+  const verify = (changes, route = 'praise-review-agy', mode = 'user_override') => {
+    const actual = { harness: 'acp', provider_id: 'agy', model: carbon, effort: 'high', ...changes }
+    return verifyRoutedCandidate(actual, { mode, route, agent: actual.harness, model: actual.model }, config)
+  }
+  verify({})
+  verify({ model: 'gemini-4-neon', effort: 'xhigh' }, 'praise-review-deep-agy')
+  for (const provider_id of ['unknown', 'other', '<unresolved>', 'video']) {
+    assert.throws(() => verify({ provider_id }), /强审来源/)
+  }
+  for (const model of ['gemini-4-flash', 'gemini-4-mini', 'gpt-strong']) {
+    assert.throws(() => verify({ model }), /强审来源/)
+  }
+  assert.throws(() => verify({ effort: 'medium' }), /强审来源/)
+  assert.throws(() => verify({}, 'praise-review-deep-agy'), /强审来源/)
+  assert.throws(() => verify({ effort: 'xhigh' }, 'praise-review-deep-agy'), /不支持所报强度/)
+  assert.throws(() => verify({}, 'praise-review-agy', 'model_group'), /强审来源/)
 })
