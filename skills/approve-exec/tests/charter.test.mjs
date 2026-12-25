@@ -1,3 +1,4 @@
+import { source } from './lead-fixture.mjs';
 // charter.mjs：运行章程的校验、写入、读取，以及按章程交合并请求（PraiseZhu/approve-exec#105）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -519,7 +520,7 @@ test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与�
 test('章程登记核对实际接手人和直派作者，拒绝把请求成功当成派单成功', async () => {
   const { verifyStart } = await import('../scripts/charter.mjs');
   const digest = (session_id, effort, extra = {}) => JSON.stringify({ ok: true, session_id,
-    current_route: { harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-5', effort, ...extra } });
+    current_route: { ...source('cc'), harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-5', effort, ...extra } });
   const receipts = { buildSession: BUILD, buildDigest: digest('build-1', 'xhigh'), leadDigest: digest('lead-1', 'high') };
   const issue = { title: '[总] 接手任务', body: '> 总 issue' };
   const parsed = parseBuildStart(START + '\n' + REPAIR, LEAD);
@@ -529,10 +530,12 @@ test('章程登记核对实际接手人和直派作者，拒绝把请求成功�
     assert.throws(() => verifyStart(parsed.charter, ROOT, issue, { ...receipts, leadDigest }), /主控/);
   const direct = { ...CHARTER, mode: 'direct' };
   const ui = { title: '修复显示', body: '> 独立 issue · 执行类型 界面' };
-  const author = { harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' };
+  const author = { ...source('acp'), harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' };
   const leadDigest = digest('lead-1', 'high', author);
-  verifyStart(direct, ROOT, ui, { ...receipts, leadDigest });
-  assert.throws(() => verifyStart(direct, ROOT, ui, receipts), /作者/);
+  const independent = { ...receipts, buildDigest: digest('build-1', 'high', { model_group: { id: 'praise-decide' } }) };
+  verifyStart(direct, ROOT, ui, { ...independent, leadDigest });
+  assert.throws(() => verifyStart(direct, ROOT, ui, { ...receipts, leadDigest }), /独立单主控/);
+  assert.throws(() => verifyStart(direct, ROOT, ui, independent), /作者/);
   assert.throws(() => verifyStart(direct, ROOT, ui, { ...receipts, leadDigest,
     buildDigest: digest('build-1', 'xhigh', author) }), /同框架/);
   assert.equal(parsed.repair.round, 2);
@@ -545,7 +548,7 @@ test('开工到接手实际写章程，错误回执不得覆盖原归属', t => 
   const raw = join(dir, 'charter.json');
   writeFileSync(file, JSON.stringify(parentFixture()));
   const digest = (session_id, effort, model = 'claude-opus-5-5') => JSON.stringify({
-    ok: true, session_id, current_route: { harness: 'cc', provider_id: 'anthropic', model, effort },
+    ok: true, session_id, current_route: { ...source('cc'), harness: 'cc', provider_id: 'anthropic', model, effort },
   });
   const build = ['--build-session', 'build-1', '--build-digest', digest('build-1', 'xhigh'), '--gh-fixture', file];
   const run = (script, ...args) => spawnSync(process.execPath,
@@ -556,7 +559,10 @@ test('开工到接手实际写章程，错误回执不得覆盖原归属', t => 
   const message = JSON.parse(start.stdout).message;
   const register = (...args) => run('../scripts/charter.mjs', 'write', '--root', ROOT, '--json', raw, ...args);
   writeFileSync(raw, JSON.stringify(parseBuildStart(message, LEAD).charter));
-  assert.equal(register().status, 2);
+  const missing = register();
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /--build-session.*--build-digest.*--lead-digest/);
+  assert.match(missing.stderr, /get_task_digest.*current_route.*provider_device_id.*effort/);
   const ok = register('--lead-digest', digest('lead-1', 'high'));
   assert.equal(ok.status, 0, ok.stderr);
   const before = readFileSync(file, 'utf8');

@@ -1,3 +1,4 @@
+import { source } from '../../approve-exec/tests/lead-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -854,27 +855,44 @@ test('BUILD 按实际身份开总单、接手和直派，改派必须核实失�
   const root = 'acme/app#163';
   const args = { root, device: DEVICE, acceptor: ACCEPTOR, rootTitle: '修复派单',
     userWords: STANDING_AUTH_VERBATIM, childCount: 0, now: NOW, buildSession: 'build' };
-  const native = { harness: 'cc', model: 'claude-opus-5-5', provider_id: 'anthropic', effort: 'xhigh' };
-  const backup = { harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy', effort: 'xhigh' };
+  const native = { ...source('cc', 'praise-build'), harness: 'cc', model: 'claude-opus-5-5', provider_id: 'anthropic', effort: 'xhigh' };
+  const backup = { ...source('acp'), harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy', effort: 'xhigh' };
   const run = (current_route, extra) => startRequest({ ...args,
     buildDigest: JSON.stringify({ ok: true, session_id: 'build', current_route }), ...extra });
-  for (const build of [native, backup]) {
+  for (const build of [native, backup])
     assert.equal(run(build, { rootTitle: '[总] 重新接手', replaceLead: LEAD }).model_group, 'praise-decide');
+  const independent = { ...native, harness: 'claude-code', effort: 'high', model_group: { id: 'praise-decide' } };
+  for (const build of [independent, backup, { ...backup, model: 'claude-opus-5-5', effort: 'high' }]) {
     for (const execKind of ['逻辑','界面','混合'])
       assert.equal(run(build, { execKind }).model_group,
-        build === backup || execKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui');
+        build !== independent || execKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui');
   }
   const retry = { logicFailed: true, execKind: '逻辑' };
-  assert.throws(() => run(native, retry), /失败回执/);
+  assert.throws(() => run(independent, retry), /失败回执/);
   retry.failure = JSON.stringify({ item: root, model_group: 'praise-write-logic', ok: false, created: false, code: 'AGENT_NOT_READY' });
-  assert.equal(run(native, retry).model_group, 'praise-write-ui');
+  assert.equal(run(independent, retry).model_group, 'praise-write-ui');
   assert.throws(() => run(backup, retry), /仅原生/);
   assert.throws(() => startRequest(args), /get_task_digest/);
   for (const bad of [{ model: 'claude-opus-5-6' }, { effort: 'high' }, { provider_id: 'xd' }, { model_group: 'praise-decide' }])
-    assert.throws(() => run({ ...native, ...bad }, { replaceLead: LEAD }), /BUILD/);
+    assert.throws(() => run({ ...native, ...bad }, { rootTitle: '[总] 重新接手', replaceLead: LEAD }), /BUILD/);
 });
 
 test('新章程随子单数调整并行上限', () => {
   for (const [childCount, expected] of [[2,4],[5,5],[9,6]])
     assert.equal(defaultCharter({ childCount }).max_parallel, expected);
+});
+
+test('开工拒绝不完整的回执时提供实际来源与参数指引', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-receipt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'issues.json');
+  const endpoint = 'api repos/' + MIVO_NEW + '/issues/301';
+  writeFileSync(fixture, JSON.stringify({ [endpoint]: { title: '[总] 校验派单' }, [endpoint + '/sub_issues?per_page=100']: [] }));
+  const result = spawnSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), MIVO_NEW + '#301', '--device', 'local',
+    '--acceptor-session', ACCEPTOR, '--user-words', '校验派单', '--gh-fixture', fixture, '--build-digest', '{}',
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--build-session.*--build-digest/);
+  assert.match(result.stderr, /get_task_digest.*provider_device_id.*effort/);
 });

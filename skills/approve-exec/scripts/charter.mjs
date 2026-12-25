@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { stripBuildDispatchFooterLines } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
-import { controller, verifyAuthor } from './lib/lead-route.mjs';
+import { receiptHelp, controller, verifyAuthor } from './lib/lead-route.mjs';
 import { normalizeExecKind, videoType } from './lib/exec-kind.mjs';
 import { declaredParent, parseHeader, parseIssueRef, parseRepairRequest, splitSections } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
@@ -223,18 +223,18 @@ export function verifyStart(charter, root, issue, receipts) {
   const { repo } = parseIssueRef(root);
   if (videoType(issue.body, repo) === '总') return;
   const { buildSession, buildDigest, leadDigest, kind, logicFailed, failure } = receipts;
-  const build = controller(buildDigest, buildSession, 'BUILD');
+  const dispatcher = controller(buildDigest, buildSession, charter.mode === 'direct' ? '独立单主控' : 'BUILD');
   if (charter.mode !== 'direct') {
     if (logicFailed) reject('总单主控不允许逻辑改派');
     const lead = controller(leadDigest, charter.lead_session, '主控');
-    if (lead.session === build.session) reject('BUILD 与主控不能复用同一会话');
+    if (lead.session === dispatcher.session) reject('BUILD 与主控不能复用同一会话');
     return;
   }
   if (/^(?:\[总\]|【总】)/.test(issue.title)) reject('总单不能登记为独立单');
   const declared = parseHeader(splitSections(issue.body ?? ''), repo).exec_kind;
   const execKind = kind ? normalizeExecKind(kind) : declared ?? '混合';
   if (declared && execKind !== declared) reject('独立单执行类型与任务不符');
-  verifyAuthor(build, execKind, leadDigest, charter.lead_session, { logicFailed, failure, item: root });
+  verifyAuthor(dispatcher, execKind, leadDigest, charter.lead_session, { logicFailed, failure, item: root });
 }
 
 // write / read
@@ -306,6 +306,7 @@ export function main(argv = process.argv.slice(2)) {
     return 0;
   } catch (err) {
     process.stderr.write(`[REJECT] ${err.message}\n`);
+    if (cmd === 'write') process.stderr.write(receiptHelp(cmd) + '\n');
     return 2;
   }
 }
