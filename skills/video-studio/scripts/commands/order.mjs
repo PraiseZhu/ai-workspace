@@ -11,6 +11,7 @@ import { EXIT_CODES, VsError, parseCliArgs, expandHome } from '../lib/paths.mjs'
 
 export const summary = '管理付费下单：check / add / collect / trim / fail / upgrade / remind / reply / legacy-preview（orders.jsonl 只追加）';
 export const usage = [
+  'vs.mjs order add|collect|reply|upgrade --film <隔离目录> --order <订单号> --remote <模拟回执.json> [--json]',
   'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
   'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--segment <段号>] [--resolution 480p] [--defect <问题>] [--method <方法>] [--service <服务>] [--input-size <尺寸>] [--lip-sync] [--extend-video] [--audio-input] [--source-video <视频>] [--video-model <视频模型>] [--input <图>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
   'vs.mjs order collect --film <目录> --order <任务号> [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--platform-id <平台单号>] [--receipt <回执.json>] [--cost <数>] [--json]',
@@ -60,6 +61,21 @@ export async function run(argv, ctx = {}) {
   }
 
   const asJson = Boolean(flags.json || ctx.json);
+
+  if (Object.hasOwn(flags, 'remote')) {
+    if (!['add','collect','reply','upgrade'].includes(sub) ||
+        Object.keys(flags).some(key => !['film','order','remote','json'].includes(key)))
+      throw new VsError(2, 'INVALID_ORDER', '云端模式禁止传入本地素材或覆盖参数');
+    let remote;
+    try { remote = JSON.parse(readFileSync(expandHome(flags.remote, ctx.env), 'utf8')); }
+    catch { throw new VsError(2, 'INVALID_RECEIPT', '需要有效的云端回执 JSON'); }
+    const dir = expandHome(flags.film, ctx.env);
+    const params = { orderId:flags.order, remote };
+    const result = ['reply','upgrade'].includes(sub) ? draftAction(dir, sub, { order:flags.order, remote }) :
+      (sub === 'add' ? addOrder : collectOrder)(dir, params);
+    console.log(JSON.stringify(result));
+    return result.ok ? EXIT_CODES.OK : EXIT_CODES.CHECK_FAILED;
+  }
 
   if (['upgrade','remind','reply','legacy-preview'].includes(sub)) {
     const allowed = { 'legacy-preview':['manifest','manifest-sha'], upgrade:['draft','order'], remind:['draft'], reply:['reply'] }[sub];
