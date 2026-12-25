@@ -49,6 +49,7 @@ test('SC1 暂缓、过期和采纳均留痕', () => {
 test('SC1 已拒绝决定到期后不因迟到重大事实重开', () => {
   const { decisions: [d], risks } = agenda([{ ...propose(1), expires: 5 },
     decision('rejected', 3), { ...fact(8, 1), major: true }], [6, 9])
+  assert.throws(() => agenda([propose(1), { ...propose(1), at: 10, expires: 5 }], [11]), /invalid deadline/)
   assert.deepEqual(d.history.map(h => h.at), [0, 3, 5])
   assert.equal(d.status, 'expired')
   assert.deepEqual(d.facts, [])

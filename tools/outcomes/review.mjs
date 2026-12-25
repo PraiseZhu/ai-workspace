@@ -61,7 +61,7 @@ export function agenda(events, ticks, policy = {}) {
       else if (action === 'propose') {
         d.proposed = true
         if (e.expires != null) {
-          if (!validTime(e.expires) || e.expires < d.created) throw Error('invalid deadline')
+          if (!validTime(e.expires) || e.expires < at) throw Error('invalid deadline')
           d.expires = e.expires
         }
       } else if (['accepted', 'rejected', 'deferred', 'superseded'].includes(action)) {
