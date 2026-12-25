@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_TARGETS_PATH,
+  createGithubClient,
+  driftTarget,
   acquireLock,
   completionFrame,
   dispatchViaProtocol,
@@ -951,4 +953,25 @@ test('#349 静默窗边界与解析：起点含、终点不含、可跨午夜，
   assert.equal(parseQuietWindow('OFF'), null);
   for (const bad of ['8:00', '25:00-08:00', '08:00-08:00', '00:00-24:30']) assert.throws(() => parseQuietWindow(bad), bad);
   assert.throws(() => quietWindowStatus(Date.now(), '00:00-08:30', 'Not/AZone'));
+});
+
+test('普通部署提醒保留原目标，跨仓关联独立任务按实际归属投递，查询不明则停发',()=>{
+  const alert = {repo:'org/runtime',prs:[4]};
+  const lead = 'b'.repeat(64)+'::independent';
+  const values = {session_ids:{independent_lead:lead}};
+  let body = '普通维护';
+  const client = createGithubClient({
+    tokenResolver:()=> 'fixture',
+    spawn:(_,args)=>{
+      const row = args[1]==='repos/org/runtime/pulls/4' ? {body}
+        : args[1]==='repos/org/tasks/issues/7' ? {title:'独立需求',body:'说明'} : null;
+      return {status:0,stdout:JSON.stringify(row)};
+    },
+  });
+  assert.equal(driftTarget(alert,'central',client,values),'central');
+  body = '任务 issue：org/tasks#7';
+  assert.equal(driftTarget(alert,'central',client,values),lead);
+  assert.throws(()=>driftTarget(alert,'central',client,{}), /不可用/);
+  body = '任务 issue：org/tasks#8';
+  assert.throws(()=>driftTarget(alert,'central',client,values), /无法核实/);
 });

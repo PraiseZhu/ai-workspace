@@ -423,7 +423,8 @@ function reviewVersion(gh, version, dispatch, events, currentHead, prNumber) {
       const pull = gh(['api', `repos/${repo}/pulls/${prNumber}`]);
       branch = pull.head?.ref;
       base = pull.base?.ref;
-      if (!branch || !pull.base?.ref || pull.head.sha !== currentHead || pull.state !== 'open' ||
+      const merged = pull.state === 'closed' && pull.merged === true && Boolean(pull.merged_at);
+      if (!branch || !base || pull.head.sha !== currentHead || (pull.state !== 'open' && !merged) ||
           !taskRefs(pull.body).some(r => r.toLowerCase() === dispatch.ref.toLowerCase())) return { ok:false, head:null };
       fingerprint.push(prNumber, branch, pull.base.ref);
     }

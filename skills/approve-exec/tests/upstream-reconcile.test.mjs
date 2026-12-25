@@ -58,6 +58,11 @@ test('两个前置分别合入，签收后中断只续办缺项，改写提交�
   assert.equal(notices(41).length,1);
   finish(second,'3');
   assert.equal(read().ok,true);
+  Object.assign(pull,{state:'closed',merged:true,merged_at:time(60)});
+  assert.equal(read().ok,true,'合入后仍可按原提交复核');
+  pull.merged=false;
+  assert.equal(read().ok,false,'关闭未合入不能通过');
+  pull.state='open';
   pull.head.sha=sha(4);
   assert.equal(read().status,'stale');
   assert.ok(notices(42).every(d=>d.key.includes('resume:')));
