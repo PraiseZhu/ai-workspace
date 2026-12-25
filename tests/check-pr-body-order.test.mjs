@@ -18,10 +18,11 @@ const save=(name,text)=>{const file=dir+'/'+name;writeFileSync(file,text);return
 const template=save('template','## 仓库专用\n\n人工说明不动');
 const mock=save('gh',`#!/usr/bin/env node
 const [kind,action,num]=process.argv.slice(2);
-const {task,upstream,pr,extra}=JSON.parse(process.env.FIXTURE);
+const {task,upstream,pr,extra,current}=JSON.parse(process.env.FIXTURE);
 const event=p=>({source:{issue:{...p,pull_request:{url:"pull"},repository_url:'https://api.github.com/repos/example-org/lib'}}});
 if(kind==='issue') console.log(JSON.stringify(num==='1'?{body:task}:upstream));
 else if(kind==='api' && action.includes('lib/issues/9/timeline')) console.log(JSON.stringify([pr?[event(pr)]:[],extra?[event(extra)]:[]]));
+else if(kind==='pr' && num==='77') console.log(JSON.stringify(current));
 else if(kind==='pr') console.log(JSON.stringify(Number(num)===pr.number?pr:extra));
 else process.exit(2);
 `);
@@ -84,4 +85,25 @@ test('待绑定只用于允许的草稿，旧单刷新保留表外补充',()=>{
   const fresh=run(['make',ref,'--refresh',save('old',old)],{task:original});
   assert.match(fresh,/金额按分返回.*待验证/);
   assert.match(fresh,/人工补充/);
+});
+
+test('在线核对下游仓、分支、提交和验收版本，换提交不复用已通过的证据',()=>{
+  const merged={...pr,state:'MERGED',mergeCommit:{oid:'d'.repeat(40)}};
+  const current={number:77,state:'OPEN',body:run(make,{pr:merged}),headRefOid:'e'.repeat(40),baseRefName:'main',isDraft:true};
+  const remote='example-org/demo#77';
+  const verify=['check','--stage','ready',remote,ref];
+  const refresh=['make',ref,'--refresh',save('accepted',current.body),'--pr',remote];
+  const options={current,pr:merged};
+  run(verify,options,/验收版本/);
+  current.body=passed(run(refresh,options));
+  run(verify,options);
+  run(verify,{...options,current:{...current,baseRefName:'dev'}},/目标分支/);
+  run(verify,{...options,task:task.replace('金额按分返回','改为元')},/验收版本/);
+  run(verify,{...options,current:{...current,body:current.body.replace('等 example-org/lib#23 合入后','无，等 #312 合入后')}},/无依赖/);
+  save('accepted',current.body);
+  current.headRefOid='f'.repeat(40);
+  run(verify,options,/验收版本/);
+  const fresh=run(refresh,options);
+  assert.match(fresh,/待验证 .*须复测/);
+  assert.match(fresh,/人工说明不动/);
 });
