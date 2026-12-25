@@ -778,7 +778,8 @@ def watch_sessions(client, jobs, directory, now, device, fixer=None):
             # 旧版无法区分检查员故障。缺少新鲜查询证据时，恢复期间先等本次探测。
             if item["alert"] == LEGACY_MISSING_ALERT:
                 continue
-            if item["alert"] == TARGET_MISSING_ALERT and not 0 <= now - item.get("missing_confirmed_at", -300) < 300:
+            # 回调须在对应批次内有效。已确认的缺失告警跨轮保留到送达、恢复或退出巡检。
+            if item["alert"] == TARGET_MISSING_ALERT and "missing_confirmed_at" not in item:
                 continue
             job = item["job"]
             host, build = split_address(job.get("build"))

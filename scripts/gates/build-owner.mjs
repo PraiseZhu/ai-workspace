@@ -45,7 +45,7 @@ export function owned(gh, ref, target, readerFor = () => gh) {
   const binding = parseLeadSessionRef(raw.lead_session);
   if (binding && binding.ref.toLowerCase() !== item.ref.toLowerCase()) return false;
   const charter = selectCharter([latest], trusted);
-  return Boolean(!charter?.authorization?.revoked && charter?.acceptor_session && charter.lead_session && (!parent || charter.mode !== 'direct'));
+  return Boolean(!charter?.authorization?.revoked && (charter?.acceptor_session || (charter?.mode === 'direct' && raw.acceptor_session)) && charter.lead_session && (!parent || charter.mode !== 'direct'));
 }
 
 export function policy() {

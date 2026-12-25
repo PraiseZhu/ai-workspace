@@ -1040,3 +1040,12 @@ test('#326 SC1-SC4: 热点文件只在在推总 issue 命中 (a)(b)(c) 任一条
   });
   assert.equal(sc4CrossRepoEmptyScopeOk.open, true);
 });
+
+test('D11 缺少投递地址不把独立单送入 BUILD 合并前验收', async () => {
+  const {isPreMergeEligible} = await import('../scripts/lib/valves.mjs');
+  const eligible = charter => isPreMergeEligible('xindong/example', 5, {}, charter);
+  assert.equal(eligible(null),true);
+  assert.equal(eligible({mode:'lead',acceptor_session:null}),true);
+  assert.equal(eligible({mode:'direct',lead_session:'owner',acceptor_session:null}),false);
+  assert.equal(eligible({mode:'direct',lead_session:'owner',acceptor_session:'lead'}),false);
+});
