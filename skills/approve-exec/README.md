@@ -32,12 +32,12 @@ node scripts/reconcile.mjs --replay tests/fixtures/replay/xindong__mivo-canvas-p
 
 搜索对账在 `APPROVE_EXEC_STATE_DIR`（默认 `~/.claude/state/approve-exec`）按安装保存上轮根判定。时间戳 `updated_at` 和设备分工不变时，异机负责、已关闭无需叫醒、没有有效章程的根可跳过重读。跨过闭单交接期限时重新判断，本机开放任务和可能独立改派的子单仍逐轮检查。缓存损坏或缺失时照常全量读取。定时任务结果中的 `cache_hits` 统计本轮跨安装沿用判定的根数量。
 
-入口 `scripts/reconcile-tick.py`，用 Cindy 定时任务的脚本模式运行。M3 MAX 和 M4 PRO 各建一条「PR 推进」任务，独立运行，不绑会话。每条任务只叫醒本机会话。批准执行的入口是 M4 PRO 上的 BUILD 伙伴；主控和执行会话只开在这两台（新建时显式传 `device`），两条任务合起来全覆盖。会话开在其他电脑上时提醒送不到，原因是 Cindy 定时脚本的 `sessions.dispatch` 只查本机数据库、不能跨机叫醒（见 Cindy 源码 `apps/desktop/src/main/scheduler-host/script-capability-broker.ts:499-572` 与 `apps/desktop/src/main/maker-ipc/register.ts:14517-14529`）。
+入口 `scripts/reconcile-tick.py`，用 Cindy 定时任务的脚本模式运行。M3 MAX 和 M4 PRO 各保留一条「PR 推进」任务，独立运行，不绑会话。每条任务只叫醒本机会话。批准执行的入口是 M4 PRO 上的 BUILD 伙伴；主控和执行会话只开在这两台（新建时显式传 `device`），两条任务合起来全覆盖。会话开在其他电脑上时提醒送不到，原因是 Cindy 定时脚本的 `sessions.dispatch` 只查本机数据库、不能跨机叫醒（见 Cindy 源码 `apps/desktop/src/main/scheduler-host/script-capability-broker.ts:499-572` 与 `apps/desktop/src/main/maker-ipc/register.ts:14517-14529`）。
 
 在每台电脑先用 `schedule_list` 查重。M3 MAX 上用「PR 推进 · 批准执行对账 · M3 MAX」，M4 PRO 上用「PR 推进 · 批准执行对账 · M4 PRO」。两台使用以下配置，各自传入本机设备号。
 
 - `executionMode: "script"`，`scriptConfig.command: 'APPROVE_EXEC_TICK_MODE=record APPROVE_EXEC_SELF_DEVICE=<本机设备号> APPROVE_EXEC_RECONCILE_DEVICES=<M4设备号>,<M3设备号> python3 "<本仓绝对路径>/skills/approve-exec/scripts/reconcile-tick.py"'`。本机设备号取自 `list_machines` 中 `isSelf` 为真的条目（不再设 `APPROVE_EXEC_FIXER_SESSION`，仅部署过渡期可选）。
-- 每 5 分钟运行一次（cron `*/5 * * * *`），`recurring: true`，轻量国产模型 `pi / deepseek/deepseek-flash:discount`（`providerId: "xd"`、`effort: "medium"`，不设 `modelGroup`），供 `sessions.dispatch` 继承，`workingDir` 填技能仓项目目录（供按需新建的修复员会话继承模型和目录），`notify: {desktop: false, feishu: false}`。设了 `APPROVE_EXEC_SELF_DEVICE` 时，每台只读 lead 在本机的总 issue（lead 设备不在 `APPROVE_EXEC_RECONCILE_DEVICES` 里的由集合第一台兜底），其余总 issue 记入 `other_device_roots`。
+- 每 5 分钟运行一次（cron `*/5 * * * *`），`recurring: true`，仅两条既有 PR 对账使用本机 `pi / xd / moonshotai/kimi-k3.2-flash / medium`（`providerId: "xd"`、`effort: "medium"`，不设 `modelGroup`），供 `sessions.dispatch` 继承，仅限对账疏通，修复开发另按原路由，`workingDir` 填技能仓项目目录（供按需新建的修复员会话继承模型和目录），`notify: {desktop: false, feishu: false}`。设了 `APPROVE_EXEC_SELF_DEVICE` 时，每台只读 lead 在本机的总 issue（lead 设备不在 `APPROVE_EXEC_RECONCILE_DEVICES` 里的由集合第一台兜底），其余总 issue 记入 `other_device_roots`。
 - 不带 `silentWhenIdle`：脚本模式会被宿主拒收（`evolution/ledger.json` 里记过 3 次）。没有到期动作时脚本自己安静结束
 - 想让 GitHub 事件立刻触发，再加 `webhookTrigger`（GitHub App 预设，`manual: false` 与定时并存）。目标仓没连 Cindy 的 GitHub App 时只用 cron。
 

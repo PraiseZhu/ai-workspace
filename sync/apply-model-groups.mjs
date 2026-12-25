@@ -223,6 +223,40 @@ function assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude = f
   }
 }
 
+// A pool can silently introduce another device. Pin the role, order and source together.
+function checkManagedRoute(route, candidates) {
+  const agy = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const opus = 'claude-opus-5-5';
+  const neon = 'gemini-4-neon';
+  const build = route.id === 'praise-build';
+  if (build || route.id === 'praise-decide') {
+    const fallback = ['acp', agy, neon, 'PC', 'xhigh', 'fallback'];
+    const expected = [
+      ['cc', 'anthropic', opus, 'US-Google', build ? 'xhigh' : 'high', 'primary'],
+      ...(build ? [fallback] : [
+        ['cc', 'anthropic', opus, 'US-Linux', 'high', 'secondary'],
+        fallback,
+        ['acp', agy, opus, 'PC', 'high', 'fallback'],
+      ]),
+    ];
+    const actual = candidates.map(c => [c.agentKind, c.providerId, c.model, c.at, c.effort, c.tier ?? 'primary']);
+    if (route.strategy !== 'order' || route.effort !== 'xhigh' || route.reservePercent !== 0 ||
+        JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(route.id + ' 必须按 US-Google 原生 Opus 5.5 优先的核准来源、顺序和档位派工');
+  }
+  if (/^praise-review(-deep)?(-agy)?$/.test(route.id) || route.id === 'praise-im') {
+    const acp = route.id.endsWith('-agy') || route.id === 'praise-im';
+    const effort = route.id.includes('-deep') ? 'xhigh' : 'high';
+    const [c] = candidates;
+    if (candidates.length !== 1 || c.at !== 'PC' || c.effort !== effort || route.effort !== effort ||
+        (c.tier && c.tier !== 'primary') || (acp
+          ? c.agentKind !== 'acp' || c.providerId !== agy || c.model !== neon
+          : c.model !== 'gpt-6.3-astra'))
+      throw new Error(route.id + ' 来源或强度不符，禁止降档');
+  }
+}
+
+
 /** Structural checks on the definition; throws with the offending route / source named. */
 export function validateRoutesSpec(spec) {
   const prefix = spec.routeIdPrefix;
@@ -284,31 +318,15 @@ export function validateRoutesSpec(spec) {
         if (!claudeAllowed.has(route.id)) {
           throw new Error(`路由 ${route.id} 不在 claudeAllowedRoutes 里，禁止使用 Claude 来源：${label}`);
         }
-        if (/claude-opus-5-5/i.test(c.model)) {
-          const native = c.agentKind === 'cc' && c.providerId === ANTHROPIC_PROVIDER &&
-            c.model === 'claude-opus-5-5' && c.effort === 'high' &&
-            ((route.id === 'praise-build' && c.at === 'US-Google' && c.merged === undefined) ||
-              (route.id === 'praise-decide' && c.at === 'US-Linux' && c.merged === ANTHROPIC_MERGED_ID));
-          if (!native && (route.id !== 'praise-decide' || c.model !== 'claude-opus-5-5' || c.agentKind !== 'acp' ||
-              c.providerId !== 'acp-plugin:_root__cindy-antigravity-acp:agy' || c.at !== 'PC' ||
-              c.effort !== 'high' || c.merged !== undefined)) {
-            throw new Error(`Opus 5.5 仅限已核准的主控来源和强度：${label}`);
-          }
-        } else if (route.id === 'praise-build') {
-          // A merged source expands to all pool members, even with an explicit device.
-          if (c.agentKind !== 'cc' || c.providerId !== ANTHROPIC_PROVIDER || c.model !== 'claude-opus-5-6' ||
-              c.at !== 'US-Google' || c.merged !== undefined) {
-            throw new Error(`路由 praise-build 的 Claude 来源必须固定为 US-Google 的 Opus 5.6，禁止合并池：${label}`);
-          }
-        } else if (c.providerId !== ANTHROPIC_PROVIDER || c.merged !== ANTHROPIC_MERGED_ID) {
-          throw new Error(
-            `路由 ${route.id} 的 Claude 来源必须走 merged: "${ANTHROPIC_MERGED_ID}" 且 providerId 为 ${ANTHROPIC_PROVIDER}：${label}`,
-          );
-        }
       }
       assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude });
+      if (c.merged) throw new Error(route.id + ' 禁止隐式合并来源');
       checkModelEffort(spec, route, c, label);
+      if (['US-Google', 'US-Linux'].includes(c.at) && !isClaude)
+        throw new Error(route.id + ' 不能使用美国 Claude 网关');
     }
+    checkManagedRoute(route, candidates);
+
   }
   for (const [id, strategy] of Object.entries(spec.autoStrategy || {})) {
     if (!id.startsWith('auto:')) throw new Error(`autoStrategy 只管 auto: 开头的合并供应商路由：${id}`);

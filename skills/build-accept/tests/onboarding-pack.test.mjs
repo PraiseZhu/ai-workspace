@@ -15,7 +15,7 @@ test('五份来源缺一不可，超限和疑似身份信息不落盘，重建�
     assert.throws(() => buildPack(...files, output), new RegExp(name));
     writeFileSync(files[i], '内容' + i);
   }
-  for (const [title, missing] of [['先例表', /专属规矩/], ['Opus 5.6 专属规矩', /先例表/]]) {
+  for (const [title, missing] of [['先例表', /专属规矩/], ['Opus 5.5 专属规矩', /先例表/]]) {
     writeFileSync(guide, '## ' + title + '\n内容');
     assert.throws(() => buildPack(...files, output, guide), missing);
   }

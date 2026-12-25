@@ -17,7 +17,7 @@ export function papers({ author, judges, images, revision, id, points }) {
   assertIndependent(...routes);
   const opus = routes.find(route => route.harness === 'cc');
   const muse = routes.find(route => route.harness === 'pi');
-  if (opus?.model !== 'claude-opus-5-6' || muse?.model !== 'muse-ember-1.1') throw new Error('需要 Opus 5.6 与 Muse');
+  if (opus?.model !== 'claude-opus-5-5' || muse?.model !== 'muse-ember-1.1') throw new Error('需要 Opus 5.5 与 Muse');
   if (!filled(revision) || !filled(id) || !Array.isArray(images) || !images.length ||
       !images.every(url => typeof url === 'string' && /^https:\/\/[^\s<>]+$/.test(url)) ||
       new Set(images).size !== images.length) throw new Error('缺少版本、验收项或有效并排图');
@@ -47,7 +47,7 @@ export function judge(input) {
       }
     }
   }
-  const result = differences.length ? '不通过' : missing.length ? '没验' : '通过';
+  const result = differences.length ? '不通过' : missing.length ? '没验' : '待人工确认';
   return { result, differences, missing: [...new Set(missing)] };
 }
 
