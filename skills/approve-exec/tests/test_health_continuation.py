@@ -319,6 +319,17 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
         self.assertEqual(self.watch(30), 1)
         self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text())
 
+    def test_corrupt_window_keeps_direct_delivery_and_recovers(self):
+        (self.directory / "create-window.json").write_text("private-text")
+        self.path.write_text(json.dumps({"s": dict(job=self.job, alert="prior", misses=1)}))
+        self.client.call.return_value = dict(target_session_id="fixer")
+        self.assertEqual(self.watch(0, fixer="fixer"), 0)
+        self.assertNotIn("alert", self.state())
+        self.assertEqual(self.client.call.call_count, 1)
+        self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text())
+        self.client.call.return_value = dict(session_id="probe")
+        self.assertEqual(self.watch(150), 1)
+
     def test_contradictory_creation_is_uncertain(self):
         self.client.call.return_value = dict(errorCode="RATE_LIMITED", session_id="maybe")
         self.assertEqual(self.watch(0), 0)
@@ -859,3 +870,7 @@ class IndependentQueue(unittest.TestCase):
         self.assertNotIn("queue", item)
         reply["oldest"] = {"id": "next", "at": 2200}
         self.assertEqual(tick.queue_action(item, reply, 3100), "resume")
+
+
+if __name__ == "__main__":
+    unittest.main()

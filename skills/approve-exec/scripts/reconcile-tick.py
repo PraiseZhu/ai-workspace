@@ -333,6 +333,13 @@ class CreationWindow:
                 raise ValueError("新建恢复时间无效")
         except FileNotFoundError:
             self.retry_at = 0
+        except (ValueError, TypeError, KeyError, OverflowError):
+            # 损坏的额度记录不能中断定向投递，也不把损坏数据写入日志。
+            now = time.time() if self.fixed_now is None else self.fixed_now
+            append_log(directory / "due-log.jsonl", {"at": now, "outcome": "新建额度记录损坏"})
+            self.path.rename(self.path.with_suffix(f".json.corrupt-{time.time_ns()}"))
+            self.retry_at = now + 150
+            write_atomic(self.path, {"retry_at": self.retry_at})
 
     def create(self, client, payload):
         now = time.time() if self.fixed_now is None else self.fixed_now
@@ -342,7 +349,7 @@ class CreationWindow:
             except Exception as exc:
                 if probe_code(exc) != "RATE_LIMITED":
                     raise
-                result = vars(exc)
+                result = {**vars(exc), "code": "RATE_LIMITED"}
             if probe_code(result) != "RATE_LIMITED":
                 return result
             data = result.get("data")
