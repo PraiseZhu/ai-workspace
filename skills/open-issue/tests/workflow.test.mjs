@@ -73,3 +73,21 @@ test('独立出题不夹带其他题、判分数据或可执行指令',()=>{
   }
   assert.throws(()=>prompt(12));
 });
+
+import {collector} from '../../../tests/evals/workbench-flow/receipt.mjs';
+
+test('核对实际回执，未结束、混卷、改来源、用工具或复用同一会话均拒收',()=>{
+  const collect=collector();
+  const fields={model:'minimax/minimax-m4',provider_id:'xd',provider_device_id:'fictional'};
+  const start={...fields,ok:true,workspace_kind:'dialogue',target_session_id:'example',agent_kind:'pi'};
+  const digest={ok:true,session_id:'example',phase:'finished',current_route:{...fields,harness:'pi'}};
+  const message={role:'assistant',sessionId:'example',agentMeta:{turnCompleted:true},content:'{}'};
+  const history={ok:true,hasMore:false,query:{roles:['assistant','error','tool_use']},messages:[message]};
+  for (const patch of [{hasMore:true},{messages:[]},{messages:[{...message,role:'tool_use'}]},
+    {messages:[{...message,sessionId:'other'}]},{messages:[{...message,agentMeta:{turnCompleted:false}}]}]) {
+    assert.throws(()=>collect(4,start,digest,{...history,...patch}));
+  }
+  assert.throws(()=>collect(4,{...start,provider_id:'other'},digest,history));
+  assert.equal(collect(4,start,digest,history).session,'paper-1');
+  assert.throws(()=>collect(5,start,digest,history));
+});

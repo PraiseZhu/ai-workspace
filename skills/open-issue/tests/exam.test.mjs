@@ -30,3 +30,9 @@ test('同名接口方向反了，或额外等待合入，均不算正确',()=>{
     assert.notDeepEqual(grade(2,plan),[]);
   }
 });
+
+test('输出中带有输入限定词，仍按接口方向判分',()=>{
+  const plan=structuredClone(fixture);
+  plan.tasks[1].uses[0].output='该区段的票价';
+  assert.deepEqual(grade(2,plan),[]);
+});

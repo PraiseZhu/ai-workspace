@@ -45,7 +45,7 @@ export function grade(number,plan) {
     const api=tasks[1].uses?.find(u=>u.from===tasks[0].id && u.name===k.api);
     if(!api) errors.push('缺接口');
     else if(!k.input.test(api.input) || !k.output.test(api.output) ||
-            k.output.test(api.input) || k.input.test(api.output)) errors.push('接口输入输出方向错误');
+            k.output.test(api.input) || api.input===api.output) errors.push('接口输入输出方向错误');
   }
   if(number===3 && tasks[2].backport!==tasks[0].id) errors.push('缺回补');
   return errors;

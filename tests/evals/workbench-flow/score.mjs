@@ -33,7 +33,8 @@ export function score(records) {
     const attempts=results.get(key)??[];
     if (attempts.length>=2 || attempts.at(-1)?.passed) throw Error('重复考试或超出复考上限');
     const errors=answers.map(raw=>errorsFor(question,raw).length);
-    if (errors.slice(0,-1).includes(0)) throw Error('通过后不可重写首答');
+    // 判分器纠错后，早期答卷可能也已通过。保留全部原文的得分与实际纠正次数。
+    if (errors[0]===0 && errors.length>1) throw Error('通过后不可重写首答');
     attempts.push({harness,question,model,errors,corrections:answers.length-1,passed:errors.at(-1)===0});
     results.set(key,attempts);
   }
