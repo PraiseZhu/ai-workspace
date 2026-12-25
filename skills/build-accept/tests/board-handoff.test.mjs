@@ -187,3 +187,22 @@ test('历史手工派发和撤回按同一仓名识别，不因字母大小写�
   add('批准执行撤回：2026-12-25 '+ref.toLowerCase()+'：已撤回');
   assert.equal(run().status,'send');
 });
+
+test('跨机明确失败的补投必须复查原认领、暂停及接管状态，不重新占位',()=>{
+  const {run,row,comments}=fixture({title:'独立任务'});
+  const retry=()=>run({scheduled:true,recheck:true});
+  assert.equal(retry().status,'pending');
+  assert.equal(run().status,'send');
+  row.labels=['hold'];
+  assert.equal(retry().status,'registered');
+  row.labels=[];
+  assert.equal(retry().status,'verified');
+  assert.equal(comments.length,1);
+  run({receipt:'unknown'});
+  assert.equal(retry().status,'pending');
+  assert.equal(run().status,'reconcile');
+  assert.equal(retry().status,'verify_reconcile');
+  assert.equal(run({scheduled:true,recheck:true,charter:()=>({ok:true,charter:{}})}).status,'accepted');
+  run({receipt:'delivered'});
+  assert.equal(retry().status,'delivered');
+});

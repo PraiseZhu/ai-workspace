@@ -494,9 +494,11 @@ def dispatch_payload(item, message, target, values):
     return dict(target_session_id=session, message=message)
 
 
-def board_handoff(ref, receipt=None, runner=subprocess.run, expected=None):
+def board_handoff(ref, receipt=None, runner=subprocess.run, expected=None, recheck=False):
     cmd = ["node", str(SCRIPTS_DIR / "lib" / "board-handoff.mjs"), ref]
     cmd += ["--receipt", receipt] if receipt else ["--scheduled"]
+    if recheck:
+        cmd.append("--recheck")
     env = build_env()
     if expected:
         env["BOARD_EXPECTED_TARGET"] = expected
@@ -506,7 +508,7 @@ def board_handoff(ref, receipt=None, runner=subprocess.run, expected=None):
     record = json.loads(result.stdout)
     if record.get("ref") != ref or not record.get("status"):
         raise DispatchRunError("根单交接回执无效")
-    if record["status"] in ("send", "reconcile") and record.get("target") != expected:
+    if record["status"] in ("send", "reconcile", "verified", "verify_reconcile") and record.get("target") != expected:
         raise DispatchRunError("认领收件人缺失或已变化，暂停投递")
     if receipt and record["status"] not in (receipt, "delivered"):
         raise DispatchRunError("根单交接状态写回不符")
@@ -643,13 +645,21 @@ def run_once(
                 if not status and time.time() - marker.stat().st_mtime < 600:
                     raise Waiting()
                 uncertain = status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
+                if kind == "start" and item.get("boardHandoff") and not uncertain and status != "delivered":
+                    # 已有转发明确失败也要复查当前授权、归属、目标和暂停状态。核实前保留原待办。
+                    check = board_handoff(item["ref"], runner=runner, expected=item["target"], recheck=True)
+                    if check["status"] not in ("verified", "verify_reconcile"):
+                        raise Waiting()
+                    reconcile = check["status"] == "verify_reconcile"
+                else:
+                    reconcile = False
                 marker.unlink()
                 receipt.unlink(missing_ok=True)
                 if status == "delivered" and (kind == "start" or record["message"] == fingerprint):
                     return {"ok": True}, None
                 if status != "delivered":
                     print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
-                reconcile = kind == "start" and (uncertain or record.get("reconcile", False))
+                reconcile = kind == "start" and (reconcile or uncertain or record.get("reconcile", False))
             if reconcile and not message.startswith("请接管"):
                 payload = dispatch_payload(item, f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。", target, _LOCAL_VALUES)
             if not payload.get("silent"):
