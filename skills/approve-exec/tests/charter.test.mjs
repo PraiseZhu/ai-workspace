@@ -601,3 +601,26 @@ test('公开仓直派章程不含会话地址，读回仍由独立单主控验�
     assert.equal(read({ gh, rootRef: root }).charter.acceptor_session, recipient);
   });
 });
+
+test('D11 已绑定独立单暂缺收件人仍有归属，撤权、缺主控与子单冒用均拒绝', async () => {
+  const { owned } = await import('../../../scripts/gates/build-owner.mjs');
+  withEnv({AI_WORKSPACE_LOCAL_VALUES:join(import.meta.dirname,'missing-local-values.json'), APPROVE_EXEC_SESSION_REF_STORE:''}, () => {
+    const raw = {...CHARTER,schema:'approve-exec/charter@1',mode:'direct',acceptor_session:'local:build'};
+    const check = (overrides={}, child=false) => {
+      const body = '<!-- approve-exec:charter v1 '+JSON.stringify({...raw,...overrides})+' -->';
+      const gh = ([,path]) => {
+        if (path.includes('/comments')) return [{id:1,user:{login:'praisebuild[bot]'},body}];
+        if (path.includes('/sub_issues')) return child && path.includes('/10/') ? [{number:11,repository_url:'https://api.github.com/repos/'+REPO}] : [];
+        return {number:path.endsWith('/11') ? 11 : 10,state:'open',body:path.endsWith('/11') ? '> 子 issue · 总 issue '+ROOT : '独立 issue'};
+      };
+      return owned(gh, child ? REPO+'#11' : ROOT, REPO);
+    };
+    assert.equal(check(),true);
+    assert.equal(check({acceptor_session:BUILD}),true);
+    assert.equal(check({authorization:{entries:[],revoked:true}}),false);
+    assert.equal(check({lead_session:undefined}),false);
+    assert.equal(check({mode:'lead',acceptor_session:undefined}),false);
+    assert.equal(check({},true),false);
+    assert.equal(check({mode:'lead',acceptor_session:BUILD},true),true);
+  });
+});

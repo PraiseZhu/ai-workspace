@@ -458,6 +458,22 @@ class ApproveHealth(HealthMatrix, unittest.TestCase):
                     self.assertEqual([p["action"] for p in plans],["resume"] if expected=="resume" else [])
                     self.assertEqual("30 分钟" in state.get("alert",""),expected=="report")
 
+    def test_confirmed_missing_alert_survives_five_minute_tick_and_retries(self):
+        self.job["build"]="here::upper"
+        deliveries=[]
+        def dispatch(method,payload):
+            if payload.get("silent"):
+                return {"session_id":"probe"}
+            deliveries.append(payload)
+            return {"ok":len(deliveries)>1,"target_session_id":"upper"}
+        self.client.call.side_effect=dispatch
+        for now in (0,340,680,1020,1360,1700):
+            self.watch(now)
+            self.reply(self.state()["batch"],now+35,session_id="s",ok=False,code="NOT_FOUND")
+        self.assertEqual(len(deliveries),2)
+        self.assertEqual(deliveries[0]["idempotency_key"],deliveries[1]["idempotency_key"])
+        self.assertNotIn("alert",self.state())
+
     def test_queue_recovery_holds_obsolete_missing_alerts_and_preserves_other_failures(self):
         self.job.update(queue_watch=True,queue_only=True)
         for obsolete in (self.tick.TARGET_MISSING_ALERT,self.tick.LEGACY_MISSING_ALERT):
