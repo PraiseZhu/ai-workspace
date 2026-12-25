@@ -3884,3 +3884,21 @@ test('#657 SC3：上游未合不催验收、转正式、复核或合并', () => 
     assert.ok(prWatch(reconcile(f), f).every(j => !j.expected));
   }
 });
+
+for (const minutes of [29, 30, 359, 360, 361]) {
+  test(`#657 绿 CI 边界：上游未合，开发或返工 ${minutes} 分钟不催待验收`, () => {
+    const at = new Date(Date.parse(T('01:00')) + minutes * 60_000).toISOString();
+    for (const events of [[earlyDispatch], [earlyDispatch, ev('verdict_revise', T('00:30'))]]) {
+      const c = child({ events, deps: waitingDeps(), pr: pr({
+        failed_checks: false, last_check_completed_at: T('01:00'),
+      }) });
+      const f = facts([c], { at, charter: CHARTER });
+      assert.deepEqual(dueOf(f), minutes > 360 ? ['wake_owner@11'] : []);
+      if (minutes > 360) {
+        const [notice] = reconcile(f).due;
+        assert.match(notice.reason, /361 分钟没有新提交/);
+        assert.doesNotMatch(notice.reason, /待验收/);
+      }
+    }
+  });
+}

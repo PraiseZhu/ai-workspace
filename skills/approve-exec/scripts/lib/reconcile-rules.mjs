@@ -783,7 +783,7 @@ export function reconcile(facts) {
       if (watchDraft && pr.failed_checks && !isBlocked) {
         add(child.ref, 'wake_owner', 'owner', 'ci:' + pr.head,
           `PR #${pr.number} 检查失败，请修复后复测。前置未齐，保持草稿。`);
-      } else if (pr && lastCheck && !pr.pending_checks && !isBlocked) {
+      } else if (!watchDraft && pr && lastCheck && !pr.pending_checks && !isBlocked) {
         const idleSince = latest(active, lastCheck);
         const checkIdle = minutesBetween(idleSince, at);
         if (checkIdle >= DEADLINES.in_dev_idle.minutes) {
