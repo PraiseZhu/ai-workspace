@@ -837,7 +837,7 @@ def run_once(
                                      f"--verify-aux {stamp} received 或将 received 改为 missing。不确定则保留待核。")
                             try:
                                 ack, dest = send(item, query, "verify")
-                                if isinstance(ack, dict) and ack.get("ok") is True and is_confirmed_receipt(ack, dest):
+                                if is_confirmed_receipt(ack, dest):
                                     prev["notified"] = True
                                     save_aux_state()
                             except Exception as exc:
