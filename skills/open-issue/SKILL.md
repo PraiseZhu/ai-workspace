@@ -7,6 +7,8 @@ description: 触发词“开 issue”。把聊清楚的需求（通常来自 spe
 
 Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写方案、查重开单并回传链接。请求执行或直接开 PR 时先查根任务的章程和派发记录。普通会话按开单入口返回的 target 交接根单，已有归属沿用原主控。开单不授予开工权限，只有按章程已派的执行链可继续。
 
+群、Slack、飞书转来的需求，在看板派单机建单，给本机私有的 `plan.json` 顶层填 `source`。四个字段必填，`channel` 取 `group`、`slack` 或 `feishu`，`session` 填来源渠道会话地址，`thread` 填原线程标识，`url` 填线程链接。其他需求省略整个字段。先用 `node scripts/plan.mjs check plan.json` 校验，再用 `node scripts/plan.mjs create plan.json --apply` 创建。独立单或总单核验成功后自动登记在本机，派单和建单须共用同一状态目录（BUILD_ACCEPT_STATE_DIR）。不要提交计划文件，也不要把地址抄入正文、章程或 PR。
+
 先读 `~/AI-Agent/Claude/capabilities/source/global-rules/task-issue-detail.md` 的任务 issue 范式，按 §6 派会话前再读 `~/.claude/rules-lib/sessions.md`。正文模板：
 
 - 总 issue：`~/AI-Agent/Claude/capabilities/source/templates/task-issue-parent.md`
