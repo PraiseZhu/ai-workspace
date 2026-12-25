@@ -3913,6 +3913,7 @@ test('#675 SC11：searchRoots 独立单章程搜索排除子 issue（-label:子i
   });
   fixture[searchKey].items = [realRoot];
   fixture[commentsKey(R, 400)] = [charterComment];
+  fixture[timelineKey(R, 400)] = [];
   fixture[`api repos/${R}/issues/400/sub_issues?per_page=100`] = [];
   const childByLabel = listedIssue(R, 401, {
     labels: [{ name: '子issue' }],
