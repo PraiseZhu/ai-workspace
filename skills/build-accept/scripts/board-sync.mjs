@@ -1747,7 +1747,34 @@ if (isMain(import.meta.url)) {
 export function syncBoardIssue({ repo, number }, client = createPersonalBoardClient()) {
   const { project, fields } = readBoardMeta(client);
   const [o, r] = repo.split('/');
-  function read() {
+  // 组织仓可能不向 issue 暴露个人看板。搜索只缩小范围，最终按内容 id 认领。
+  const itemFields = `id isArchived project{id} content{... on Issue{id}} ${ITEM_FIELDS_FRAGMENT}`;
+  function readFromBoard(issueId, itemId) {
+    if (itemId) {
+      const row = client.graphql(`query($id:ID!){node(id:$id){... on ProjectV2Item{${itemFields}}}}`,
+        {id:itemId}).node;
+      if (row?.id !== itemId || row.project?.id !== project.id || row.content?.id !== issueId) {
+        throw new Error('入板或归档未确认');
+      }
+      return row;
+    }
+    let after;
+    do {
+      const page = client.graphql(`query($id:ID!,$filter:String!,$after:String){
+        node(id:$id){... on ProjectV2{items(first:100,query:$filter,after:$after,archivedStates:[ARCHIVED,NOT_ARCHIVED]){
+          pageInfo{hasNextPage endCursor} nodes{${itemFields}}}}}}`,
+        {id:project.id, filter:`repo:${repo} ${number}`, ...(after ? {after} : {})}).node.items;
+      const row = page.nodes.find(x => x.content?.id === issueId);
+      if (row) {
+        if (!row.id || row.project?.id !== project.id) throw new Error('入板或归档未确认');
+        return row;
+      }
+      if (!page.pageInfo.hasNextPage) return undefined;
+      if (!page.pageInfo.endCursor || page.pageInfo.endCursor === after) throw new Error('看板分页不完整');
+      after = page.pageInfo.endCursor;
+    } while (after);
+  }
+  function read(itemId = undefined) {
     const issue = client.graphql(`query($o:String!,$r:String!,$n:Int!){
       repository(owner:$o,name:$r){issue(number:$n){
         id url title body state createdAt lastEditedAt author{login} parent{url state}
@@ -1760,20 +1787,25 @@ export function syncBoardIssue({ repo, number }, client = createPersonalBoardCli
         || [issue.assignees, issue.labels].some(c => c.totalCount !== c.nodes.length)) {
       throw new Error('看板条目不完整或任务已转移');
     }
-    const row = issue.projectItems.nodes.find(x => x.project?.id === project.id);
+    const direct = issue.projectItems.nodes.find(x => x.project?.id === project.id);
+    const row = direct ?? (itemId || o.toLowerCase() !== OWNER.toLowerCase()
+      ? readFromBoard(issue.id, itemId) : undefined);
+    if (row && (typeof row.isArchived !== 'boolean' || (itemId && row.id !== itemId))) {
+      throw new Error('入板或归档未确认');
+    }
     return {issue, row};
   }
   let {issue, row} = read();
   const archive = issue.state === 'CLOSED' && issue.parent?.state !== 'OPEN';
   if (!row && !archive) {
-    client.graphqlInput(`mutation($p:ID!,$i:ID!){
+    const added = client.graphqlInput(`mutation($p:ID!,$i:ID!){
       addProjectV2ItemById(input:{projectId:$p,contentId:$i}){item{id}}}`, {p:project.id,i:issue.id});
-    ({issue,row} = read());
+    ({issue,row} = read(added?.addProjectV2ItemById?.item?.id));
   }
   if (row && row.isArchived !== archive) {
     client.gh(['project','item-archive',String(PROJECT_NUMBER),'--owner',OWNER,'--id',row.id,
       ...(archive ? [] : ['--undo'])]);
-    ({issue,row} = read());
+    ({issue,row} = read(row.id));
   }
   if (archive && !row) return {state:'CLOSED', archived:false};
   if (!row || row.isArchived !== archive) throw new Error('入板或归档未确认');
@@ -1787,7 +1819,7 @@ export function syncBoardIssue({ repo, number }, client = createPersonalBoardCli
         updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$v}}){projectV2Item{id}}}`,
       {p:project.id,i:row.id,f:field.id,v:optionIdOf(field,value)});
     }
-    const after = read();
+    const after = read(row.id);
     if (!after.row || after.row.isArchived || after.row.id !== row.id || after.issue.state !== issue.state
         || after.issue.parent?.url !== issue.parent?.url || after.row.priority?.name !== priority
         || (kind && after.row.kind?.name !== kind)) throw new Error('看板字段回读不符');
