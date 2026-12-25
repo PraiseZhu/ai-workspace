@@ -18,7 +18,12 @@ export function collector() {
     }
     const roles=history.query?.roles;
     if (!['assistant','error','tool_use'].every(role=>roles?.includes(role))) throw Error('历史未包含调用和异常');
+    if (history.query.order!=='asc') throw Error('需按时间升序读取首答和纠正');
+    let previous=-Infinity;
     const answers=history.messages.map(m=>{
+      const time=Date.parse(m.createdAt);
+      if (!Number.isFinite(time) || time<=previous) throw Error('答卷时间缺失或先后不明');
+      previous=time;
       if (m.sessionId!==id || m.role!=='assistant' || m.agentMeta?.turnCompleted!==true ||
           (m.agentMeta.model && m.agentMeta.model!==route.model) || typeof m.content!=='string') {
         throw Error('答卷不完整、调用工具或实际模型漂移');
