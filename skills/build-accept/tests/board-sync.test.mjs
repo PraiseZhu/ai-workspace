@@ -33,6 +33,7 @@ import {
   resolveBoardWriteMode,
   runBoardSync,
   syncBoard,
+  syncBoardIssue,
 } from '../scripts/board-sync.mjs';
 
 const BOARD_SYNC_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'board-sync.mjs');
@@ -4119,4 +4120,71 @@ test('定时同步只保留本人在最后编辑后明确批准的外部开单',
   assert.deepEqual(scan().archived, []);
   comments.pop();
   assert.equal(scan().archived.length, 1);
+});
+
+function organizationBoard({ existing = true, archived = false } = {}) {
+  const task = { repo: 'example-org/example', number: 7 };
+  const issue = {
+    id: 'issue', url: 'https://github.com/example-org/example/issues/7', state: 'OPEN',
+    body: '优先级：P1', labels: { totalCount: 0, nodes: [] }, assignees: { totalCount: 0, nodes: [] },
+    projectItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+  };
+  const field = { id: 'priority', name: '优先级', options: [{ id: 'high', name: 'P1' }] };
+  const project = { id: 'board', fields: { nodes: [field] } };
+  const row = { id: 'item', project: { id: 'board' }, content: { id: 'issue' }, isArchived: archived };
+  const writes = [];
+  const client = {
+    graphql(q, vars) {
+      if (q.includes('projectV2(')) return { user: { projectV2: project } };
+      if (q.includes('repository(')) return { repository: { issue } };
+      if (vars.id === 'board') {
+        assert.equal(vars.filter, 'repo:example-org/example 7');
+        const next = !vars.after;
+        const nodes = next ? [{ ...row, id: 'other', content: { id: 'different' } }] : existing ? [row] : [];
+        return { node: { items: { nodes, pageInfo: { hasNextPage: next, endCursor: next ? 'more' : null } } } };
+      }
+      assert.equal(vars.id, 'item');
+      return { node: existing ? structuredClone(row) : null };
+    },
+    graphqlInput(q, vars) {
+      writes.push(vars);
+      if (q.includes('addProjectV2ItemById')) {
+        existing = true;
+        return { addProjectV2ItemById: { item: { id: row.id } } };
+      }
+      row.priority = { name: 'P1' };
+    },
+    gh(args) {
+      assert.equal(args[args.indexOf('--id') + 1], 'item');
+      row.isArchived = !args.includes('--undo');
+    },
+  };
+  return { sync: () => syncBoardIssue(task, client), issue, row, writes, client };
+}
+
+test('组织仓反查为空时按内容找到已有条目，写入并回读正文优先级，不重复加入', () => {
+  const { sync, writes, issue, row } = organizationBoard();
+  const result = sync();
+  assert.deepEqual([result.itemId, result.archived, result.priority], ['item', false, 'P1']);
+  assert.deepEqual(writes, [{ p: 'board', i: 'item', f: 'priority', v: 'high' }]);
+  row.priority = { name: 'P3' };
+  issue.state = 'CLOSED';
+  assert.equal(sync().archived, true);
+  issue.state = 'OPEN';
+  const reopened = sync();
+  assert.deepEqual([reopened.archived, reopened.priority, writes.length], [false, 'P3', 1]);
+});
+
+test('组织仓新条目按加入返回的编号回读，拒绝缺失、跨看板或内容不符的条目', () => {
+  const { sync, writes } = organizationBoard({ existing: false });
+  assert.equal(sync().priority, 'P1');
+  assert.deepEqual(writes[0], { p: 'board', i: 'issue' });
+  for (const bad of [null, { project: { id: 'other' } }, { content: { id: 'other' } }, { id: 'other' }]) {
+    const f = organizationBoard({ existing: false });
+    const read = f.client.graphql;
+    f.client.graphql = (q, vars) => vars.id === 'item'
+      ? { node: bad && { ...f.row, ...bad } } : read(q, vars);
+    assert.throws(f.sync, /入板或归档未确认/);
+    assert.equal(f.writes.length, 1);
+  }
 });
