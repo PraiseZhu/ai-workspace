@@ -135,15 +135,49 @@ function milestones(t,refs) {
   ].join('\n');
 }
 
-function childBody(t,parent,group,deps,refs=new Map()) {
+function delivery(t, tasks, refs, overall) {
+  const input = list(t.uses).map(u=>refs.get(u.from)+' 提供 '+u.name+'，输入 '+u.input+'，输出 '+u.output);
+  const output = tasks.filter(other=>edges(other).includes(t.id)).map(other=>{
+    const use = list(other.uses).find(u=>u.from===t.id);
+    const item = use ? use.name+' 的输出 '+use.output : t.goal+' 的合入版';
+    return other.id+'（'+other.repo+'）接收 '+item;
+  });
+  const mapping = t.sc.map((sc,i)=>{
+    const match = overall.indexOf(sc);
+    const total = match>=0 && overall.lastIndexOf(sc)===match ? ' → 总单 SC'+(match+1) : '';
+    return 'SC'+(i+1)+' → 本单 PR SC'+(i+1)+total;
+  });
+  return [
+    '分工：'+t.repo+' 执行会话 负责 '+t.goal,
+    '上游输入输出：'+(input.join('、') || '无接口依赖'),
+    '下游接收：'+(output.join('、') || '无接口交接'),
+    '验收映射：'+mapping.join('、'),
+    '风险：'+t.danger,
+    '回滚：'+'在 '+t.base+' 撤销本 PR，复测本单验收项',
+  ].join('\n');
+}
+
+function rationale(t) {
+  const parallel = edges(t,true).length ? '开发须满足上游条件' : '开发不等待上游合入';
+  const reasons = [
+    ...t.backport ? ['原样回补须以主线为准'] : [],
+    ...list(t.wait).map(w=>w.reason),
+    ...list(t.uses).map(u=>'先交付约定接口 '+u.name),
+    ...list(t.after).length ? ['按发布先后合入'] : [],
+  ];
+  return parallel+'，合并依据：'+(reasons.join('、') || '无前置');
+}
+
+function childBody(t,parent,group,deps,refs=new Map(),tasks=[],overall=[]) {
   const ui = t.ui?.replace(/^(\s*(?:档位\s*[：:]\s*)?)\*\*(不涉及|样式|交互)\*\*/, '$1$2');
   const kind = taskKind({...t,ui},writes(t));
   const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
   return header+' · 执行类型 '+kind+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
       + (parent ? '' : '\n\n优先级：'+t.priority)
       + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
-      + (t.readOnly?.length ? section('只读参考',t.readOnly.map(p=>'- `'+p+'`').join('\n')) : '')
+      + section('只读参考',list(t.readOnly).map(p=>'- `'+p+'`').join('\n'))
       + section('不做',t.exclude)+section('依赖',deps)+section('四个时点',milestones(t,refs))
+      + section('分工与交接',delivery(t,tasks,refs,overall))
       + section('界面与交互预期',ui || (kind === '界面' ? '待补充界面与交互预期' : '不涉及：无可见变化'))+section('界面稿',t.mockup || (kind === '界面' ? '待补充界面稿' : '不涉及'))
       + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
       + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
@@ -173,15 +207,16 @@ export function render(plan, parent, refs) {
     const t = plan.tasks.find(t=>t.id===id);
     const group = 'G'+(groups.get(id)+1);
     const deps = dependencies(t,refs);
-    const body = childBody(t,parent,group,deps,refs);
+    const body = childBody(t,parent,group,deps,refs,plan.tasks,plan.sc);
     return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
   });
   const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
-    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps.replaceAll('\n','、')].join(' | '))];
+    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps].map(x=>x.replaceAll('\n','、').replaceAll('|','&#124;')).join(' | '))];
   const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
     +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
+    +section('分工与交接',children.map(c=>c.ref+'（'+c.id+'）\n'+delivery(plan.tasks.find(t=>t.id===c.id),plan.tasks,refs,plan.sc)).join('\n\n'))
     +section('整体验收',criteria(plan))+section('子 issue',table.join('\n')+'\n\n勾选清单：\n'+children.map(c=>'- [ ] '+c.ref).join('\n'))
-    +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
+    +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+rationale(plan.tasks.find(t=>t.id===c.id))+'，'+c.deps.replaceAll('\n','、')).join('\n'))
     +related(plan)+section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
   return {title:'[总] '+parentTitle(plan.title),body,children,hints};
 }

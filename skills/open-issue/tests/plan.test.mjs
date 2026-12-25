@@ -286,6 +286,27 @@ test('挂接期间总单被编辑，重试也不覆盖或另建',()=>{
   assert.equal(linked.length,3);
 });
 
+test('总单清单和交接按实际上下游编号生成，映射不可虚构',()=>{
+  const p=structuredClone(plan);
+  p.tasks[2].after=['b'];
+  p.tasks[1].readOnly=['spec.md'];
+  const refs=new Map([['a',REPO+'#17'],['b',REPO+'#22'],['c',REPO+'#25']]);
+  const {body,children}=render(p,REPO+'#10',refs);
+  assert.equal(body.split('勾选清单：')[1].match(/^- \[ \] /gm).length,3);
+  for(const r of refs.values()) assert.ok(body.includes('- [ ] '+r));
+  assert.match(body,/合并依据：先交付约定接口/);
+  assert.match(children[0].body,/下游接收：b（.*）接收 price 的输出 金额/);
+  const child=children.find(c=>c.id==='b').body;
+  for(const s of ['执行会话 负责 读取价格','#17 提供 price，输入 编号，输出 金额','SC1 → 本单 PR SC1 → 总单 SC1','撤销本 PR','风险：不能丢失精度'])
+    assert.ok(body.includes(s) && child.includes(s),s);
+  assert.ok(!child.split('## 只读参考')[0].includes('spec.md'));
+  assert.match(child,/下游接收：c（.*）接收 读取价格 的合入版/);
+  p.sc.push(p.sc[0]);
+  assert.doesNotMatch(render(p).body,/→ 总单 SC/);
+  p.tasks[1].delivery={};
+  assert.throws(()=>render(p),/未知字段/);
+});
+
 test('测试通配包含约定的夹具写入范围，只读夹具不算写入',()=>{
   const p=structuredClone(plan);
   p.tasks[0].files={'src/**/*.test.ts':'补回归'};
@@ -375,5 +396,21 @@ test('回补必须核对仓库实际发布分支，缺失或读错分支不能�
     };
     assert.throws(()=>create(p,{apply:true,request}),/发布分支/);
     assert.equal(writes,0);
+  }
+});
+
+test('组合依赖分别说明开发条件和合入顺序',()=>{
+  for(const wait of [true,false]){
+    const p=structuredClone(plan);
+    const task=p.tasks[1];
+    task.after=['c'];
+    if(wait){
+      delete task.uses;
+      task.wait=[{from:'a',reason:'先确定计价单位'}];
+    }
+    const line=render(p).body.split('## 并行 / 串行原则')[1].split('\n').find(s=>s.includes('开发须满足上游条件'));
+    assert.doesNotMatch(line,/开发可独立进行/);
+    assert.match(line,wait?/先确定计价单位/:/先交付约定接口/);
+    assert.match(line,/发布先后/);
   }
 });
