@@ -891,12 +891,12 @@ export function createLiveProbe({
 export function driftTarget(alert, build, github, values = loadLocalValues()) {
   if (alert.prs?.length) {
     const roles = alert.prs.map(n => github.standalone(alert.repo, n));
+    if (roles.some(v => typeof v !== 'boolean')) throw new Error('无法核实漂移关联任务');
     if (roles.every(v => v === true)) {
       const lead = directAcceptor(values, build);
       if (!lead) throw new Error('独立单主控不可用，暂停该条漂移提醒');
       return lead;
     }
-    if (!roles.every(v => v === false)) throw new Error('漂移归属不一致，暂停该条提醒');
   }
   return build;
 }
@@ -1094,42 +1094,65 @@ function quietOptions(opts) {
   };
 }
 
-if (isMain(import.meta.url)) {
-  const opts = parseCliArgs(process.argv.slice(2));
-  if (opts.cindyScript) {
-    const lines = createInterface({ input: process.stdin });
-    const input = lines[Symbol.asyncIterator]();
-    const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
-    try {
-      const first = await input.next();
-      const start = JSON.parse(first.value || '{}');
-      if (start?.type !== 'start') {
-        throw new Error('缺少 cindy-script/1 start 帧');
-      }
-      const summary = await runDeployDrift({
-        targetsPath: opts.targetsPath,
-        stateDir: opts.stateDir,
-        dryRun: opts.dryRun,
-        ...quietOptions(opts),
-        dispatch: (message, callId, alert) => dispatchViaProtocol({
-          routeDrift: true,
-          targetSessionId: driftTarget(alert, opts.targetSessionId, createGithubClient()),
-          message,
-          callId,
-          input,
-          write,
-        }),
-      });
-      write(completionFrame(summary));
-      if (!summary.ok) process.exitCode = 1;
-    } catch (error) {
-      process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);
-      process.exitCode = 1;
-    } finally {
-      lines.close();
+export function formatFailureReason(summary) {
+  const reasons = [];
+  for (const t of summary?.targets || []) {
+    if (t?.status === 'github_error') {
+      const name = t.target || t.repo || 'unknown';
+      reasons.push(`github_error(${name}): ${t.error || 'GitHub 查询失败'}`);
     }
-  } else {
-    try {
+  }
+  for (const d of summary?.dispatchErrors || []) {
+    const name = d?.target || d?.repo || 'unknown';
+    reasons.push(`dispatch(${name}): ${d?.error || '投递失败'}`);
+  }
+  if (reasons.length === 0) {
+    reasons.push(`alertsFailed=${summary?.alertsFailed ?? 0}, githubErrors=${summary?.githubErrors ?? 0}`);
+  }
+  return `deploy-drift 失败：${reasons.join('；')}`.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function formatErrorReason(error) {
+  const detail = String(error?.message || error || '未知错误').replace(/[\r\n]+/g, ' ').trim();
+  return `deploy-drift 失败：${detail || '未知错误'}`;
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const opts = parseCliArgs(process.argv.slice(2));
+    if (opts.cindyScript) {
+      const lines = createInterface({ input: process.stdin });
+      const input = lines[Symbol.asyncIterator]();
+      const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
+      try {
+        const first = await input.next();
+        const start = JSON.parse(first.value || '{}');
+        if (start?.type !== 'start') {
+          throw new Error('缺少 cindy-script/1 start 帧');
+        }
+        const summary = await runDeployDrift({
+          targetsPath: opts.targetsPath,
+          stateDir: opts.stateDir,
+          dryRun: opts.dryRun,
+          ...quietOptions(opts),
+          dispatch: (message, callId, alert) => dispatchViaProtocol({
+            routeDrift: true,
+            targetSessionId: driftTarget(alert, opts.targetSessionId, createGithubClient()),
+            message,
+            callId,
+            input,
+            write,
+          }),
+        });
+        write(completionFrame(summary));
+        if (!summary.ok) {
+          process.stderr.write(`${formatFailureReason(summary)}\n`);
+          process.exitCode = 1;
+        }
+      } finally {
+        lines.close();
+      }
+    } else {
       // 非 --cindy-script CLI 运行无宿主 sessions.dispatch 通道，固定只读 dry-run 并输出单行 JSON
       const summary = await runDeployDrift({
         targetsPath: opts.targetsPath,
@@ -1138,10 +1161,13 @@ if (isMain(import.meta.url)) {
         ...quietOptions(opts),
       });
       process.stdout.write(`${JSON.stringify(summary)}\n`);
-      if (!summary.ok) process.exitCode = 1;
-    } catch (error) {
-      process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);
-      process.exitCode = 1;
+      if (!summary.ok) {
+        process.stderr.write(`${formatFailureReason(summary)}\n`);
+        process.exitCode = 1;
+      }
     }
+  } catch (error) {
+    process.stderr.write(`${formatErrorReason(error)}\n`);
+    process.exitCode = 1;
   }
 }
