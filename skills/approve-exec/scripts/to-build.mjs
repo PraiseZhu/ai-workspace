@@ -62,10 +62,12 @@ export function toBuild({
   if (mode === 'direct') {
     const lead = directAcceptor(localValues);
     const build = resolveBuildAcceptorAddress(localValues);
+    if (!lead && kind !== 'scope-change') throw new Error('direct 独立单主控地址不可用，暂停投递');
     const matches = (value, address) => address && (value === address || value === address.split('::')[1]);
     if (matches(sender, lead)) {
       if (kind !== 'need-user' && !(kind === 'incident' && reason === 'third-rejection' && Number(round) === 3))
         throw new Error('主控只可转达用户点名或第三次验收不通过');
+      if (!build) throw new Error('升级收件人不可用，暂停投递');
       recipient = build;
     } else recipient = lead;
     if (requested && !matches(requested, recipient)) throw new Error('收件人不符，应发给主控 ' + lead);

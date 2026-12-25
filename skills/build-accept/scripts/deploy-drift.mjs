@@ -472,7 +472,7 @@ export function createGithubClient({
     standalone(repo, number) {
       const pr = ghApi(repo, 'pulls/' + number);
       const task = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+)#(\d+)\s*$/m.exec(pr.body ?? '');
-      if (!task || task[1].toLowerCase() !== repo.toLowerCase()) return false;
+      if (!task || task[1].toLowerCase() !== repo.toLowerCase()) throw new Error('无法核实漂移关联任务');
       const issue = ghApi(repo, 'issues/' + task[2]);
       return !/^\[总\]/.test(issue.title) && !declaredParent(issue.body, repo) && !issue.parent_issue_url;
     },
@@ -887,12 +887,14 @@ export function createLiveProbe({
 }
 
 export function driftTarget(alert, build, github, values = loadLocalValues()) {
-  try {
-    if (alert.prs?.length && alert.prs.every(n => github.standalone(alert.repo, n))) {
-      return directAcceptor(values, build);
+  if (alert.prs?.length) {
+    const roles = alert.prs.map(n => github.standalone(alert.repo, n));
+    if (roles.every(v => v === true)) {
+      const lead = directAcceptor(values, build);
+      if (!lead) throw new Error('独立单主控不可用，暂停该条漂移提醒');
+      return lead;
     }
-  } catch {
-    console.warn('漂移关联任务读取失败，回退到 BUILD');
+    if (!roles.every(v => v === false)) throw new Error('漂移归属不一致，暂停该条提醒');
   }
   return build;
 }

@@ -23,7 +23,7 @@ import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
 import { DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
-import { BatchError, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
+import { BatchError, draftVersion, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
 const reject = (msg) => { throw new ReconcileError(msg); };
@@ -249,20 +249,54 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     const { repo, number: issueNumber } = parseIssueRef(child.ref);
     const stage = selectStage(child, facts.root, facts.charter);
     const direct = facts.charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
-    if (!direct && !child.closed && !child.pr?.merged && child.events?.some(e => e.type === 'dispatch' && e.note === '预开工')) {
+    const assigned = child.events?.findLast(e => ['dispatch', 'withdraw'].includes(e.type));
+    if (!direct && !child.closed && !child.pr?.merged && assigned?.type === 'dispatch' && assigned.note === '预开工') {
       try {
         const task = readIssue(memoGh, repo, issueNumber);
         const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), repo, child.ref);
-        const required = [...deps.hard, ...deps.after];
-        if (required.every(d => selectDepStatus(memoGh, d, r => selectOpenTaskPrs(memoGh, r), deps.completed).ok)) {
-          const review = upstreamReview(memoGh, required, child.events, child.pr?.head, child.pr?.number);
-          if (review?.decision) {
-            if (!review.delivery.received) child.deps = { decision: review.decision, deliveryId: review.delivery.id };
-          }
-          else if (review?.head) child.deps = { review: review.head, versions: review.versions };
+        const required = [...new Set([...deps.hard, ...deps.after])];
+        if (isParked(task.labels) || task.labels?.some(l => (l.name ?? l) === 'hold')) {
+          child.waiting_user = true;
+          continue;
         }
+        const pending = [], reviews = [], problems = [], updates = [];
+        const open = new Map();
+        const pulls = r => {
+          if (!open.has(r)) open.set(r, selectOpenTaskPrs(memoGh, r));
+          return open.get(r);
+        };
+        for (const dep of required) {
+          const status = selectDepStatus(memoGh, dep, pulls, deps.completed);
+          if (!status.ok) {
+            const rows = pulls(parseIssueRef(dep).repo)[dep] ?? [];
+            const original = assigned.drafts?.find(d => d.ref === dep);
+            const [pull] = rows;
+            if (status.reason !== 'open' || rows.length > 1 || (original && original.pr !== pull?.number)) {
+              problems.push(dep + ' 前置撤回或状态异常');
+            } else if (!pull && deps.hard.includes(dep)) {
+              problems.push(dep + ' 原草稿不可用');
+            } else {
+              pending.push(dep);
+              if (pull && assigned.drafts && draftVersion(pull) !== original?.version) {
+                if (!pull.author || !authorAllowed(pull.author, ghAuthors(memoGh)) ||
+                    pull.sourceRepo?.toLowerCase() !== repo.toLowerCase() || !pull.branch || !pull.head ||
+                    pull.base !== (child.pr?.base ?? 'main')) problems.push(dep + ' 草稿来源或分支变化，请核实');
+                else updates.push({dep,pr:pull.number,version:draftVersion(pull)});
+              }
+            }
+            continue;
+          }
+          const review = upstreamReview(memoGh, [dep], child.events, child.pr?.head, child.pr?.number);
+          if (!review?.head) problems.push(dep + ' 无法核实实际合入或当前分支');
+          else reviews.push(...review.reviews);
+        }
+        if (!required.length && assigned.drafts?.length) problems.push('前置已从任务移除，核实依赖');
+        child.deps = { pending, reviews, problems, updates, ready: required.length > 0 &&
+          !pending.length && !problems.length && reviews.every(r => r.ok) };
+        const first = reviews.find(r => !r.decision);
+        if (first) child.deps.review = first.head;
       } catch {
-        child.deps = { ready: false, blockers: ['暂时无法核实上游合入记录'] };
+        child.deps = { ready: false, problems: ['暂时无法核实上游合入记录'] };
       }
     }
     if (online?.ownerOnly) continue;
@@ -779,7 +813,7 @@ function validDispatchRoute(route) {
   return nonempty(route) || (!Array.isArray(route) && nonempty(route?.agent) && nonempty(route?.model));
 }
 
-const progressEvents = new Set(['dispatch', 'self_check', 'prereview', 'ready_for_verdict',
+const progressEvents = new Set(['dispatch', 'upstream_ack', 'self_check', 'prereview', 'ready_for_verdict',
   'verdict_pass', 'verdict_revise', 'ready']);
 
 function lastProgressAt(c, child) {
@@ -807,6 +841,7 @@ export function prWatch(run, facts) {
     !child.events?.some(e => e.type === 'ask_lead' && Date.parse(e.at) > settledAt);
   const expected = c => {
     const child = facts.children.find(f => f.ref === c.ref);
+    if (child?.deps?.ready === false && child.pr && (child.deps.reviews || child.deps.problems)) return false;
     if (!child || handedOff(c, child) || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
         c.merge_blockers?.length || child.pr?.merge_blockers?.length) return false;
     const route = mergeRoute(c.ref.split('#')[0]);

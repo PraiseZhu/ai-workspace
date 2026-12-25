@@ -303,6 +303,55 @@ class HealthMatrix:
 
 
 class ApproveHealth(HealthMatrix, unittest.TestCase):
+    def test_probe_failures_do_not_act_or_recover_on_dispatch_only(self):
+        self.job.update(queue_watch=True)
+        for step, (result, kind) in enumerate([
+            ({"ok":False,"code":"CREATE_FAILED"},"巡检未发出"),
+            ({"code":"DELIVERY_UNKNOWN"},"结果不明"),
+            ({"ok":False,"code":"PERMISSION_DENIED"},"权限拒绝"),
+        ]):
+            self.client.call.return_value = result
+            self.assertEqual(self.watch(step*300),0)
+            state=self.state()
+            self.assertNotIn("awaiting",state)
+            self.assertEqual(state["probe_fault"]["kind"],kind)
+            self.assertIn("巡检故障",state["alert"])
+            self.assertEqual(self.reply(state["batch"],step*300+1),[])
+            self.assertEqual(self.state().get("misses",0),0)
+        self.client.call.return_value = dict(session_id="probe")
+        self.watch(900)
+        self.assertIn("probe_fault",self.state())
+        self.assertEqual(self.reply(self.state()["batch"],901,**dict(self.digest,queue_paused=True)),[])
+        self.assertNotIn("probe_fault",self.state())
+        self.assertIn("巡检恢复",(self.directory/"due-log.jsonl").read_text())
+
+    def test_permission_missing_and_stale_results(self):
+        for n,code in enumerate(["ACCESS_DENIED","SESSION_NOT_FOUND","SESSION_NOT_FOUND","SESSION_NOT_FOUND"]):
+            self.watch(300*n)
+            state=self.state()
+            self.assertEqual(self.reply(state["batch"],300*n+1,ok=False,session_id="s",code=code),[])
+            self.assertEqual(self.state().get("misses",0),n)
+            self.assertEqual(self.reply(state["batch"],300*n+2),[])
+        self.assertIn("目标缺失",self.state()["alert"])
+
+    def test_timeout_and_late_digest(self):
+        self.watch(0)
+        for n in range(1,4):
+            old=self.state()["batch"]
+            self.watch(n*240)
+            fresh=self.state()
+            self.assertTrue(fresh["awaiting"])
+            self.assertEqual(fresh["probe_fault"]["kind"],"已派未回")
+            self.assertEqual(fresh["probe_fault"]["count"],n)
+            self.assertEqual(fresh.get("misses",0),0)
+            self.assertNotEqual(fresh["batch"],old)
+            self.assertEqual(self.reply(old,n*240+1),[])
+            self.assertEqual(self.state(),fresh)
+            self.assertEqual(self.client.call.call_count,n+1+(n==3))
+        self.assert_new(self.client.call.call_args_list[-2].args[1],self.title)
+        self.assertEqual(self.reply(fresh["batch"],n*240+300),[])
+        self.assertEqual(self.state(),fresh)
+
     def test_queue_receipt_and_recovery(self):
         self.job.update(queue_watch=True)
         answer = dict(self.digest, queued_count=1, oldest={"id": "first", "at": 0})

@@ -29,7 +29,7 @@ function eventFixture() {
 const ARGS = {
   upstream_review: { head: HEAD, note: '不用改' },
   upstream_retry: { head: HEAD, note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) },
-  upstream_ack: { head: HEAD, note: toEventId({ type: 'upstream_retry', ref: A, head: HEAD,
+  upstream_ack: { session:'s11', head: HEAD, note: toEventId({ type: 'upstream_retry', ref: A, head: HEAD,
     note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) }) },
   self_check: { pr: 5, head: HEAD, note: note476 },
   ask_lead: { note: '选哪个方案？' },
@@ -381,4 +381,42 @@ test('#583 复判签收不区分仓名大小写，重试后只接受最新通知
   // 主控用另一种大小写登记的新复判，读端也不丢。
   emit({ ...args, itemRef: upper, head: 'c'.repeat(40), type: 'upstream_review', note: '不用改' });
   assert.equal(selectChildEvents(comments(), A, ghAuthors(gh)).at(-1)?.head, 'c'.repeat(40));
+});
+
+test('复判逐条签收，只有原会话同步并复测的当前提交能登记完工，重放不再写入', () => {
+  const f = eventFixture(), gh = ghFrom(f);
+  const base = 'b'.repeat(40);
+  const pull = f[`api repos/${REPO}/pulls/5`] = {
+    state:'open', body:'任务 issue：'+A, head:{sha:HEAD,ref:'feature'}, base:{ref:'main',sha:base}
+  };
+  const compare = f[`api repos/${REPO}/compare/${base}...${HEAD}`] = {status:'behind',behind_by:1};
+  const send = (type, args) => emit({gh,itemRef:A,now:NOW,type,...args});
+  send('dispatch',{session:'original',note:'预开工'});
+  const decision = send('upstream_review',{head:HEAD,note:'不用改'});
+  send('upstream_review',{head:base,note:'不用改'});
+  const ack = {head:HEAD,note:decision.id,session:'original'};
+  const done = {...ack,pr:5,doneHead:HEAD};
+  assert.throws(()=>send('upstream_ack',done),/先签收/);
+  assert.throws(()=>send('upstream_ack',{...ack,session:'other'}),/原执行会话/);
+  send('upstream_ack',ack);
+  const status = () => {
+    const {events} = list({gh,itemRef:A});
+    return reviewDelivery(events,events.find(e=>e.id===decision.id));
+  };
+  assert.equal(status().received,true);
+  assert.equal(status().completed,undefined);
+  assert.throws(()=>send('upstream_ack',done),/同步目标分支/);
+  Object.assign(compare,{status:'ahead',behind_by:0});
+  const ci = f[`pr checks 5 --repo ${REPO} --json name,bucket`][0];
+  ci.bucket='pending';
+  assert.throws(()=>send('upstream_ack',done),/复测未通过/);
+  ci.bucket='pass';
+  assert.equal(send('upstream_ack',done).duplicate,false);
+  assert.equal(send('upstream_ack',done).duplicate,true);
+  assert.equal(status().completed.done_head,HEAD);
+  assert.equal(status().completed.session,null);
+  pull.head.sha=base;
+  assert.throws(()=>send('upstream_ack',done),/下游 PR/);
+  send('withdraw',{session:'original',note:'手动撤回'});
+  assert.throws(()=>send('upstream_ack',ack),/原执行会话/);
 });

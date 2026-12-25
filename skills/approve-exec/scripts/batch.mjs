@@ -81,7 +81,7 @@ function parseDispatchOrArchive(body, ref, options = {}) {
   if (m) {
     try {
       const payload = JSON.parse(m[1]);
-      if (payload?.ref === ref && ['dispatch', 'withdraw', 'archived'].includes(payload.type)) {
+      if (typeof payload?.ref === 'string' && payload.ref.toLowerCase() === ref.toLowerCase() && ['dispatch', 'withdraw', 'archived'].includes(payload.type)) {
         if (payload.type === 'withdraw') return { type: 'withdraw' };
         if (typeof payload.session === 'string' && payload.session) {
           return {
@@ -94,14 +94,14 @@ function parseDispatchOrArchive(body, ref, options = {}) {
     } catch { /* 坏标记不采信 */ }
   }
   const d = DISPATCH_RE.exec(body);
-  if (d && d[1] === ref) {
+  if (d && d[1].toLowerCase() === ref.toLowerCase()) {
     const rawSession = d[2] ?? (d[3] ? `local:${d[3].toLowerCase()}@local:${d[4]}` : `local:${d[4]}`);
     return { type: 'dispatch', rawSession, session: resolveChildSession(ref, rawSession, options) };
   }
   const w = WITHDRAW_RE.exec(body);
-  if (w && w[1] === ref) return { type: 'withdraw' };
+  if (w && w[1].toLowerCase() === ref.toLowerCase()) return { type: 'withdraw' };
   const a = ARCHIVED_RE.exec(body);
-  if (a && a[1] === ref) {
+  if (a && a[1].toLowerCase() === ref.toLowerCase()) {
     const rawSession = a[2] ?? (a[3] ? `local:${a[3].toLowerCase()}@local:${a[4]}` : `local:${a[4]}`);
     return { type: 'archived', rawSession, session: resolveChildSession(ref, rawSession, options) };
   }
@@ -283,7 +283,10 @@ export function selectOpenTaskPrs(gh, repo) {
         const m = /^任务 issue：(\S+#\d+)$/.exec(line.trim());
         if (m) {
           const taskPr = { number: pr.number, ...(pr.head?.sha ? { head: pr.head.sha } : {}), draft: pr.draft === true, ...(pr.user ? { author: pr.user.login } : {}) };
-          Object.defineProperty(taskPr, 'sourceRepo', { value: pr.head?.repo?.full_name });
+          Object.defineProperties(taskPr, {
+            sourceRepo: {value:pr.head?.repo?.full_name},
+            branch: {value:pr.head?.ref}, base: {value:pr.base?.ref},
+          });
           (byRef[m[1]] ??= []).push(taskPr);
         }
       }
@@ -296,9 +299,13 @@ export function selectOpenTaskPrs(gh, repo) {
 // early start
 
 /**
- * 预开工的上游：item 每个还没合入的硬依赖都要有且只有一个开着的 PR，草稿即可，正式验收仍检查依赖合入。
+ * 预开工的上游：所需草稿须唯一可信，只约束合入顺序的前置可以稍后补齐，草稿即可，正式验收仍检查依赖合入。
  * 满足返回 [{ref, pr}]，任一不满足返回 null。
  */
+export function draftVersion(pull) {
+  return createHash('sha256').update(JSON.stringify([pull.number, pull.head, pull.branch, pull.base])).digest('hex').slice(0,40);
+}
+
 export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
   const block = reason => {
     item.reason = reason;
@@ -309,12 +316,22 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
   for (const dep of item.waiting_on ?? []) {
     const { repo } = parseIssueRef(dep);
     const prs = openPrsFor(repo)[dep] ?? [];
+    if (item.wait_for_merge?.includes(dep)) return block(dep + ' 明确要求等合入后开工');
+    if (!prs.length && item.order_only?.includes(dep)) {
+      item.reason = dep + ' 没有开放 PR';
+      continue;
+    }
     if (!prs.length) return block(dep + ' 没有开放 PR');
     if (prs.length !== 1) return block(dep + ' 有 ' + prs.length + ' 个开放 PR，无法唯一定位');
     const { number: pr, head, author, sourceRepo } = prs[0];
     if (!author || !authorAllowed(author, login)) return block(dep + ' PR 作者不明或不可信');
     if (sourceRepo?.toLowerCase() !== repo.toLowerCase() || repo.toLowerCase() !== parseIssueRef(item.ref).repo.toLowerCase()) {
       return block(dep + ' PR 来源不明或不同仓');
+    }
+    if (!item.release && prs[0].base) {
+      const task = readIssue(gh, repo, parseIssueRef(dep).number);
+      const expected = parseHeader(splitSections(task.body ?? ''), repo).base_ref ?? 'main';
+      if (prs[0].base !== expected || task.state !== 'open') return block(dep + ' 目标分支或任务状态变化');
     }
     if (item.backports?.includes(dep)) {
       if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return block(dep + ' 缺回补提交');
@@ -351,19 +368,27 @@ export function confirmedMerged(gh, depRef) {
   }
 }
 
-// 复判按实际合入的 PR 集合去重。补合另一张 PR 时旧记录不再适用。
+// 每次实际合入独立复判。补合不能复用已有回执，已完成的其他前置无需重新裁决。
 export function upstreamReview(gh, dependencies, events, currentHead = null, prNumber = null) {
   // 撤回只解除会话归属，原 PR 仍按最后一次派发保留复判义务。
   const dispatch = events.findLast(e => e.type === 'dispatch');
   if (dispatch?.note !== '预开工' || !dependencies.length) return null;
-  const merged = new Set();
+  if (dispatch.id && events.slice(events.indexOf(dispatch) + 1).some(e => e.type === 'withdraw')) return {ok:false,head:null};
+  const reviews = [];
   for (const dep of new Set(dependencies)) {
     const { repo, number } = parseIssueRef(dep);
-    const before = merged.size;
+    const merged = new Set();
     const issue = readIssue(gh, repo, number);
     const declared = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(String(issue.body ?? '').trim().split(/\r?\n/)[0]);
     const allowed = [repo, declared?.[1]].filter(Boolean).map(name => name.toLowerCase());
-    for (let page = 1; page <= OPEN_PR_PAGES; page++) {
+    if (issue.state === 'open' || issue.state_reason === 'not_planned') return {ok:false,head:null};
+    if (issue.pull_request) {
+      const detail = gh(['api', `repos/${repo}/pulls/${number}`]);
+      if (detail.merged && /^[a-f0-9]{40}$/i.test(detail.merge_commit_sha)) {
+        merged.add(`${dep}:${dep}:${detail.merge_commit_sha}`);
+      }
+    }
+    for (let page = 1; !issue.pull_request && page <= OPEN_PR_PAGES; page++) {
       const rows = gh(['api', `repos/${repo}/issues/${number}/timeline?per_page=100&page=${page}`]);
       for (const row of rows) {
         const pr = row.source?.issue;
@@ -373,14 +398,37 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
         const source = pr.repository_url.split('/').slice(-2).join('/');
         const detail = gh(['api', `repos/${source}/pulls/${pr.number}`]);
         if (!detail?.merged || !/^[a-f0-9]{40}$/i.test(detail.merge_commit_sha)) return { ok: false, head: null };
-        merged.add(`${dep}:${source}#${pr.number}:${detail.merge_commit_sha}`);
+        if (detail.body != null && !taskRefs(detail.body).some(r => r.toLowerCase() === dep.toLowerCase())) continue;
+        const target = parseHeader(splitSections(issue.body ?? ''), source).base_ref;
+        if (detail.base?.ref && (target ?? 'main') !== detail.base.ref) continue;
+        merged.add([`${dep}:${source}#${pr.number}:${detail.merge_commit_sha}`, detail.base?.ref, detail.head?.ref, detail.head?.sha].filter(Boolean).join(':'));
       }
       if (rows.length < 100) break;
       if (page === OPEN_PR_PAGES) reject('无法完整核实上游合入记录');
     }
-    if (before === merged.size) return { ok: false, head: null };
+    if (!merged.size) return { ok: false, head: null };
+    for (const version of merged) reviews.push(reviewVersion(gh, version, dispatch, events, currentHead, prNumber));
   }
-  const head = createHash('sha256').update([...merged].sort().join('|')).digest('hex').slice(0,40);
+  const next = reviews.find(r => !r.ok) ?? reviews[0];
+  return { ...next, reviews };
+}
+
+function reviewVersion(gh, version, dispatch, events, currentHead, prNumber) {
+  const fingerprint = [version];
+  let branch, base;
+  if (dispatch.id) {
+    fingerprint.push(dispatch.id, dispatch.comment_id);
+    if (prNumber) {
+      const { repo } = parseIssueRef(dispatch.ref);
+      const pull = gh(['api', `repos/${repo}/pulls/${prNumber}`]);
+      branch = pull.head?.ref;
+      base = pull.base?.ref;
+      if (!branch || !pull.base?.ref || pull.head.sha !== currentHead || pull.state !== 'open' ||
+          !taskRefs(pull.body).some(r => r.toLowerCase() === dispatch.ref.toLowerCase())) return { ok:false, head:null };
+      fingerprint.push(prNumber, branch, pull.base.ref);
+    }
+  }
+  const head = createHash('sha256').update(fingerprint.join('|')).digest('hex').slice(0,40);
   const latest = events.slice(events.indexOf(dispatch) + 1).findLast(e =>
     e.type === 'upstream_review' && e.head === head);
   const needsChange = /^要改：\S/.test(latest?.note ?? '');
@@ -393,9 +441,17 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
     || (verdict.e2e && !verdict.failed);
   const retested = needsChange && latest.pr === prNumber && /^[a-f0-9]{40}$/i.test(latest.downstream) &&
     currentHead && latest.downstream !== currentHead && passed;
-  const ok = latest?.note === '不用改' || Boolean(retested);
-  const delivery = reviewDelivery(events, latest);
-  return { ok, head, delivery, decision: needsChange || ok ? latest : null, needsChange, versions: [...merged].sort() };
+  const decision = needsChange || latest?.note === '不用改' ? latest : null;
+  const delivery = reviewDelivery(events, decision);
+  const done = delivery.completed;
+  // 旧手写事件没有投递编号。机器事件必须由原会话签收，并绑定当前 PR 的实测提交。
+  const legacy = !dispatch.id && !decision?.id;
+  const completed = legacy || Boolean(done && done.pr === prNumber && done.done_head === currentHead &&
+    done.branch === branch && done.base === base && done.owner === dispatch.id && currentHead);
+  const ok = completed && (decision?.note === '不用改' || Boolean(retested));
+  return { ok, head, delivery, decision, needsChange, versions: [version],
+    status: ok ? 'done' : !decision ? 'review' : !delivery.received ? 'sent' :
+      done && !completed ? 'stale' : completed ? 'retest' : 'received' };
 }
 
 export function selectDepStatus(gh, depRef, openPrsFor, completed) {
@@ -435,6 +491,10 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false,
     deps = parseDeps(sectionText(sections, '依赖'), repo, ref);
     const notes = dependencyNotes(sectionText(sections, '依赖'), repo, deps.hard);
     if (notes.backports.length) base.backports = notes.backports;
+    // 新模板在四个时点明确等待合入，旧任务仍按原章程处理。
+    const start = sectionText(sections, '四个时点')?.split(/\r?\n/).find(line => line.startsWith('开发：')) ?? '';
+    const waits = deps.hard.filter(dep => start.includes(dep + ' 合入') && !notes.backports.includes(dep));
+    if (waits.length) base.wait_for_merge = waits;
     const hints = [];
     if ((deps.hard.length || deps.after.length) && parseHeader(sections, repo).base_ref?.startsWith('release/')) base.release = true;
     if (deps.hard.length && !notes.backports.length && base.release) {
@@ -493,6 +553,7 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false,
     const dropped = blockers.filter((b) => b.reason === 'not_planned').map((b) => b.ref);
     return {
       ...(blockers.some((b) => b.reason === 'verify_merge') ? { unverified_merge: true } : {}),
+      ...(!base.release && !videoHeader(issue.body) && serial ? { order_only: deps.after } : {}),
       ...base, state: 'waiting', waiting_on: blockers.map((b) => b.ref), questions,
       reason: dropped.length ? `依赖 ${dropped.join('、')} 被关成不做，要用户决定` : `等 ${blockers.map((b) => b.ref).join('、')} 合进去`,
     };
@@ -885,6 +946,7 @@ export function claim({ remoteRunner, lead, leadDigest, authorDigest, logicFaile
   // 并行上限在登记时再核一次：brief 只看当时的名额，两个子 issue 同时 brief 会都拿到请求。这里超额就拒绝，lead 按「派发失败的会话马上归档」处理。
   const target = parseIssueRef(ref);
   let early = false;
+  let drafts;
   const task = readIssue(gh, target.repo, target.number);
   const parent = declaredParent(task.body, target.repo);
   if (parent) {
@@ -894,6 +956,14 @@ export function claim({ remoteRunner, lead, leadDigest, authorDigest, logicFaile
     if (item?.state === 'waiting' && !status.early_dispatchable.includes(ref)) reject(item.reason);
     if (earlyStart && !status.early_allowed) reject('章程未允许预开工');
     early = status.early_dispatchable.includes(ref) || item?.review_required === true;
+    if (early && item?.early_upstreams && !item.release && !videoHeader(task.body)) {
+      const byRef = selectOpenTaskPrs(gh, target.repo);
+      drafts = item.early_upstreams.map(up => {
+        const rows = byRef[up.ref] ?? [];
+        if (rows.length !== 1 || rows[0].number !== up.pr || rows[0].head !== up.head) reject('预开工草稿变化，请重新核实');
+        return {ref:up.ref, pr:up.pr, version:draftVersion(rows[0])};
+      });
+    }
     // brief 与 claim 之间上游可能刚合入。显式 --early 仍需保留后续复判。
     if (earlyStart && !early && item?.state === 'dispatchable') {
       const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), target.repo, ref);
@@ -918,7 +988,7 @@ export function claim({ remoteRunner, lead, leadDigest, authorDigest, logicFaile
       route ??= verified;
     }
   }
-  const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, now, note: early ? '预开工' : null });
+  const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, drafts, now, note: early ? '预开工' : null });
   return { ok: true, ref, session, comment_url: posted.comment_url };
 }
 

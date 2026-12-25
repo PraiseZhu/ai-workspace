@@ -235,12 +235,15 @@ export function resolveBuildAcceptorAddress(localValues = loadLocalValues()) {
 }
 
 export function directAcceptor(values = loadLocalValues(), fallback = null, warn = console.warn) {
-  const id = String(values?.session_ids?.independent_lead ?? '').trim();
+  const raw = values?.session_ids?.independent_lead;
+  const id = typeof raw === 'string' ? raw.trim() : '';
   const host = deviceIdForAlias('m3max', values);
-  if (isRawAddress(id)) return id;
-  if (host && SAFE_SESSION_ID_RE.test(id)) return host + '::' + id;
-  warn('独立单主控地址未配置或无效，回退到 BUILD');
-  return resolveBuildAcceptorAddress(values) || fallback;
+  const address = isRawAddress(id) ? id : host && SAFE_SESSION_ID_RE.test(id) ? host + '::' + id : null;
+  const reserved = [values?.session_ids?.build, fallback].filter(Boolean)
+    .map(v => String(v).trim().split('::').at(-1)?.toLowerCase());
+  if (address && !reserved.includes(address.split('::')[1].toLowerCase())) return address;
+  warn('独立单主控地址未配置、无效或与 BUILD 重复，暂停投递');
+  return null;
 }
 
 export function isCurrentHostAlias(alias, localValues = loadLocalValues(), selfDeviceOverride = null) {
@@ -655,9 +658,9 @@ export function encodeCharterForPublic(charter, rootRef, { storePath = defaultSt
  */
 export function resolveCharterSessions(charter, { storePath = defaultStorePath(), dbPaths, localValues = loadLocalValues(), resolveRemote = false, remoteRunner, warnFallback = false } = {}) {
   if (!charter || typeof charter !== 'object') return charter;
-  if (charter.mode === 'direct' && charter.acceptor_session) {
+  if (charter.mode === 'direct') {
     const address = directAcceptor(localValues, null, warnFallback ? console.warn : () => {});
-    if (address) charter = { ...charter, acceptor_session: address };
+    charter = { ...charter, acceptor_session: address };
   }
   const leadIsRef = isLeadSessionRef(charter.lead_session);
   const acceptorIsRef = isBuildAcceptorRef(charter.acceptor_session);
