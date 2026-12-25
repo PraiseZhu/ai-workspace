@@ -4,18 +4,56 @@
 
 ```js
 import { deliveryOutcome } from './tools/outcomes/delivery.mjs'
-const snapshot = {
-  now: 900000,
-  requests: ['a', 'b'].map(requestId => ({
-    requestId, sourceId: 's', postId: 'p', arrivedAt: 0
-  })),
-  receipts: [{ requestId: 'a', seq: 1, type: 'final', answerId: 'm/1',
-    mainVisible: true, substantive: true, body: '结论是先复核，再处理。' }],
-  sources: [{ sourceId: 's', complete: true, pinned: false, takenOver: false,
-    active: false, protected: false, newQuestion: false, readback: 'open' }]
-}
+import { readFileSync } from 'node:fs'
+const doc = readFileSync('tools/outcomes/delivery-adapter.md', 'utf8')
+const snapshot = JSON.parse(doc.match(/json\n(\{[\s\S]*?\n\})/)[1])
 const result = deliveryOutcome(snapshot)
 console.log(result.gaps, result.sources)
+```
+
+合成输入如下。
+
+```json
+{
+  "now": 900000,
+  "requests": [
+    {
+      "requestId": "a",
+      "sourceId": "s",
+      "postId": "p",
+      "arrivedAt": 0
+    },
+    {
+      "requestId": "b",
+      "sourceId": "s",
+      "postId": "p",
+      "arrivedAt": 0
+    }
+  ],
+  "receipts": [
+    {
+      "requestId": "a",
+      "seq": 1,
+      "type": "final",
+      "answerId": "m/1",
+      "mainVisible": true,
+      "substantive": true,
+      "body": "结论是先复核，再处理。"
+    }
+  ],
+  "sources": [
+    {
+      "sourceId": "s",
+      "complete": true,
+      "pinned": false,
+      "takenOver": false,
+      "active": false,
+      "protected": false,
+      "newQuestion": false,
+      "readback": "open"
+    }
+  ]
+}
 ```
 
 预期仅 b 缺答，来源 s 保持原状。下游读取 gaps 中的 requestId 和 status，以及 sources 中的 sourceId 和 archive（hold、candidate 或 archived）。
