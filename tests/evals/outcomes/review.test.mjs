@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { eventsV1 } from '../../../tools/outcomes/evidence.mjs'
 import { agenda, review } from '../../../tools/outcomes/review.mjs'
 
 const doc = readFileSync(new URL('../../../tools/outcomes/review.md', import.meta.url), 'utf8')
@@ -110,7 +111,7 @@ test('SC3 连续不同故障分列恢复，偏差归属来自案例', async () =
   input.ci.commits.push({ sha: 'r', complete: true, checks: [fail(a), b] },
     { sha: 's', complete: true, checks: [a, fail(b)] })
   input.snapshot.sources[0].events[0].actual = 'failed'
-  input.events[0].incidentId = '1-creative-1-1-1-4'
+  input.events[0].incidentId = eventsV1(input.snapshot).incidents[0].incidentId
   const result = await review(input)
   assert.equal(result.decisions[0].owner, 'creator')
   assert.deepEqual(result.checks.incidents.map(i => [i.firstSeen, i.recovered]), [['r',true],['s',false]])
