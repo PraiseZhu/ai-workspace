@@ -33,14 +33,22 @@ export function receiptHelp(cmd) {
 function checkSource(route, harness, group, role) {
   const spec = JSON.parse(readFileSync(new URL('../../../../sync/model-groups.routes.json', import.meta.url), 'utf8'));
   const local = loadLocalValues();
-  const groups = group === ui || group === logic ? [group] : ['praise-build', 'praise-decide'];
-  const valid = spec.routes.filter(r => groups.includes(r.id)).some(r => r.candidates.some(c => {
-    if (c.agentKind !== harness || c.providerId !== route.provider_id) return false;
-    if (groups.length === 1 && (c.model !== route.model || c.effort !== route.effort)) return false;
+  const candidates = id => spec.routes.find(r => r.id === id)?.candidates ?? [];
+  const sameSource = c => c.agentKind === harness && c.providerId === route.provider_id;
+  const sameDevice = c => {
     const alias = /^<device-id:([\w-]+)>$/.exec(spec.cindyDevices[c.at])?.[1];
     const id = deviceIdForAlias(alias, local);
     return id && id === route.provider_device_id;
-  }));
+  };
+  const author = group === ui || group === logic;
+  const valid = candidates(group).some(c => {
+    if (!sameSource(c)) return false;
+    if (author && (c.model !== route.model || c.effort !== route.effort)) return false;
+    if (sameDevice(c)) return true;
+    // 旧主控的合并来源会从同一供应商选设备，展平后不再跨路由匹配。
+    return group === 'praise-decide' && typeof c.merged === 'string' && c.merged.trim() !== '' &&
+      candidates('praise-build').some(other => sameSource(other) && sameDevice(other));
+  });
   if (!valid) throw new Error(role + '实际来源与受管路由或本机绑定不符');
 }
 
