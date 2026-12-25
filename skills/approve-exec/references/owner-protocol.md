@@ -6,6 +6,8 @@
 
 交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
 
+需要用户本人操作时，先核对授权，再按实际情况填写三问（已批、真跳过、仅本人）。例如在仓库根目录运行 `node skills/approve-exec/scripts/to-build.mjs --mode lead --kind need-user --ref acme/app#11 --topic 确认登录 --body 请本人确认登录 --reason user-action --answers '{"approved":false,"skipped":false,"userOnly":true}'`。替换示例中的模式、任务、主题、正文、原因和答案后再用。
+
 点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
 
 ## direct 模式（独立 issue）

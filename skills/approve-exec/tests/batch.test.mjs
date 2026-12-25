@@ -2558,3 +2558,12 @@ test('D11 老仓独立单缺主控地址仍要求有效合并顺序', () => {
     else process.env.AI_WORKSPACE_LOCAL_VALUES = previous;
   }
 });
+
+test('#660 开工消息在待验收前给出绑定当前提交的四类自查命令', () => {
+  const msg = toOwnerMessage({ ref: ref(11), title: 't', lead: 'L' });
+  const check = msg.split('\n').find(line => line.includes('--type self_check'));
+  assert.ok(check && msg.indexOf(check) < msg.indexOf('5. CI 全绿后'));
+  for (const term of ['时序和并发', '失败后的收尾', '测试没测到东西', '边界形态',
+    'event.mjs emit --type self_check --item ' + ref(11), '--pr "$(gh pr view --json number --jq .number)"',
+    '--head "$(git rev-parse HEAD)"', '--note "$(cat _tmp/self-check.txt)"']) assert.ok(check.includes(term), term);
+});
