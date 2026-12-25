@@ -81,6 +81,7 @@ import {
   sanitizeLocalValues,
   skillsAlerts,
   skillsReportEntry,
+  modelGroupsAlerts,
 } from './sync-fleet.mjs';
 import { applyHarnessLive, mergeCodexConfigToml, renderClaudeSettings } from './apply-harness-live.mjs';
 import { applyModelGroups, loadRoutesSpec, selectRoutesForDevice, validateRoutesSpec } from './apply-model-groups.mjs';
@@ -3113,4 +3114,98 @@ test('#364 SC1: claude/settings.shared.json credential write locks follow claude
     assert.ok(deny.includes(`Read(${keyPath})`), `missing Read lock for ${keyPath}`);
     assert.ok(deny.includes(`Edit(${keyPath})`), `missing Edit lock for ${keyPath}`);
   }
+});
+
+test('#662 SC6: modelGroupsAlerts and sync reports list drifted and blocked route ids per device', async (t) => {
+  assert.deepEqual(modelGroupsAlerts('m4-pro', null), []);
+  assert.deepEqual(modelGroupsAlerts('m4-pro', { results: [{ drift: [], blocked: [] }] }), []);
+
+  // Deduplicates across multiple Cindy data dirs on the same device and keeps error/drift/blocked distinct
+  const mixed = modelGroupsAlerts('m4-pro', {
+    error: 'partial fail',
+    results: [
+      { drift: ['praise-write-logic', 'praise-build'], blocked: ['praise-decide'] },
+      { drift: ['praise-build', 'praise-im'], blocked: ['praise-decide'] },
+    ],
+  });
+  assert.equal(mixed.length, 3);
+  assert.equal(mixed[0], 'm4-pro 智能路由写入失败：partial fail');
+  assert.equal(mixed[1], 'm4-pro 智能路由存在漂移（已保留未覆盖）：praise-write-logic, praise-build, praise-im');
+  assert.equal(mixed[2], 'm4-pro 智能路由被拦截：praise-decide');
+  assert.deepEqual(
+    modelGroupsAlerts('sg-cindy', { error: 'err', results: [{ drift: ['praise-handtest'], blocked: [] }] }, { includeError: false }),
+    ['sg-cindy 智能路由存在漂移（已保留未覆盖）：praise-handtest'],
+  );
+
+  // Smart-route-only device path (`syncAllModelGroupsOnlyAsync`) surfaces drift & blocked without an error
+  const mgOnly = await syncAllModelGroupsOnlyAsync({
+    dryRun: true,
+    syncDevice: async () => ({
+      online: true,
+      routes: ['praise-handtest'],
+      results: [{ path: '/x/model-groups.json', drift: ['praise-handtest'], blocked: ['praise-build'], action: 'unchanged' }],
+    }),
+  });
+  assert.ok(mgOnly.alerts.some((a) => a.includes('sg-cindy') && a.includes('praise-handtest')));
+  assert.ok(mgOnly.alerts.some((a) => a.includes('sg-cindy') && a.includes('praise-build')));
+
+  // Full runFleetSync harness phase surfaces per-device drift and blocked alerts in report.alerts and briefing
+  const stateDir = mkdtempSync(join(tmpdir(), 'fleet-mg-alerts-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const m3 = FLEET_DEVICES.find((d) => d.id === 'm3max');
+  const m4 = FLEET_DEVICES.find((d) => d.id === 'm4-pro');
+  const report = await runFleetSync({
+    stateDir,
+    devices: [m3, m4],
+    selfId: 'fixture',
+    dryRun: true,
+    skipGateways: true,
+    skipObsidian: true,
+    sleep: async () => {},
+    execFile: async (command, args, options = {}) => {
+      const script = command === 'ssh' ? (options.input ?? args.at(-1)) : '';
+      if (script.includes('echo READY')) return { ok: true, stdout: 'READY' };
+      if (script.includes('apply-harness-live.mjs')) {
+        const isM3 = args.includes(m3.sshHost);
+        const payload = isM3
+          ? { modelGroups: { results: [{ path: '/a', drift: ['praise-review'], blocked: [] }] } }
+          : { modelGroups: { results: [{ path: '/b', drift: [], blocked: ['praise-build'] }] } };
+        return { ok: true, stdout: JSON.stringify(payload) };
+      }
+      return { ok: true, stdout: '{}' };
+    },
+  });
+  assert.equal(report.status, 'ATTENTION');
+  assert.ok(report.alerts.some((a) => a.startsWith('m3max ') && a.includes('praise-review')), JSON.stringify(report.alerts));
+  assert.ok(report.alerts.some((a) => a.startsWith('m4-pro ') && a.includes('praise-build')), JSON.stringify(report.alerts));
+  const briefing = formatBriefingSummary(report);
+  assert.match(briefing, /alerts_detail=.*m3max.*praise-review/);
+  assert.match(briefing, /alerts_detail=.*m4-pro.*praise-build/);
+
+  // P2 #5 (remote): failed baseline backfill on smart-route-only device preserves drift in results and alerts
+  withTestModelGroupsLocalValues(t, stateDir);
+  const spec = loadRoutesSpec(REPO_ROOT);
+  const handtest = selectRoutesForDevice(spec, 'sg-cindy')[0];
+  const fakeDir = '/fake/Cindy';
+  const fakeFile = `${fakeDir}/owners/${spec.ownerId}/model-groups.json`;
+  const dev = { ...MODEL_GROUPS_ONLY_DEVICES[0], id: 'sg-cindy', configDirs: [fakeDir] };
+  const payload = JSON.stringify({ routes: [handtest, { id: 'praise-extra', name: 'E', strategy: 'order', candidates: [] }] });
+  const failBackfill = await syncAllModelGroupsOnlyAsync({
+    dryRun: false,
+    syncDevice: async () => {
+      const { syncModelGroupsOnlyDeviceAsync } = await import('./sync-fleet.mjs');
+      return syncModelGroupsOnlyDeviceAsync(dev, {
+        dryRun: false,
+        syncDeny: false,
+        runRemote: async (script) => {
+          if (script.includes('@@FILE')) {
+            return { ok: true, status: 0, stdout: `@@FILE ${fakeFile} EXISTS\n${payload}\n@@END ${fakeFile}\n`, stderr: '' };
+          }
+          return { ok: false, status: 5, stdout: '', stderr: 'lock busy' };
+        },
+      });
+    },
+  });
+  assert.ok(failBackfill.alerts.some((a) => a.includes('sg-cindy') && a.includes('写入快照失败')), JSON.stringify(failBackfill.alerts));
+  assert.ok(failBackfill.alerts.some((a) => a.includes('sg-cindy') && a.includes('praise-extra')), JSON.stringify(failBackfill.alerts));
 });
