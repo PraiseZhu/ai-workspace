@@ -523,7 +523,7 @@ test('#566 开 PR 只采信有效 BUILD 章程，拒绝跨仓借用、冒名与�
 test('章程登记核对实际接手人和直派作者，拒绝把请求成功当成派单成功', async () => {
   const { verifyStart } = await import('../scripts/charter.mjs');
   const digest = (session_id, effort, extra = {}) => JSON.stringify({ ok: true, session_id,
-    current_route: { ...source('cc'), harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-5', effort, ...extra } });
+    current_route: { ...source('cc', effort === 'xhigh' ? 'praise-build' : 'praise-decide'), harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-5', effort, ...extra } });
   const receipts = { buildSession: BUILD, buildDigest: digest('build-1', 'xhigh'), leadDigest: digest('lead-1', 'high') };
   const issue = { title: '[总] 接手任务', body: '> 总 issue' };
   const parsed = parseBuildStart(START + '\n' + REPAIR, LEAD);
@@ -551,7 +551,7 @@ test('开工到接手实际写章程，错误回执不得覆盖原归属', t => 
   const raw = join(dir, 'charter.json');
   writeFileSync(file, JSON.stringify(parentFixture()));
   const digest = (session_id, effort, model = 'claude-opus-5-5') => JSON.stringify({
-    ok: true, session_id, current_route: { ...source('cc'), harness: 'cc', provider_id: 'anthropic', model, effort },
+    ok: true, session_id, current_route: { ...source('cc', effort === 'xhigh' ? 'praise-build' : 'praise-decide'), harness: 'cc', provider_id: 'anthropic', model, effort },
   });
   const build = ['--build-session', 'build-1', '--build-digest', digest('build-1', 'xhigh'), '--gh-fixture', file];
   const run = (script, ...args) => spawnSync(process.execPath,
