@@ -29,7 +29,7 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   const controller = seat(parent, '派工主控')
   const author = latestDigest(db, lead, authorId, after, parseResult)
   const ref = receipts.repo.split('/')[1] + '#' + receipts.pr
-  if (!String(author.pr_status).split(';').some(line => line.split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())) {
+  if (!String(author.pr_status).split(';').some(line => line.trim().split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())) {
     throw new Error('实际作者回执未关联当前 PR')
   }
   const actor = latestDigest(db, lead, remote || local, after, parseResult)
@@ -56,7 +56,9 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
     }
   }
   const group = route.route
-  if (route.mode === 'model_group' && (actual.model_group?.id ?? actual.model_group) !== group) {
+  // 远端模型来源的回读可能不附组名；仍需派工记录和实际候选双重匹配。
+  const remoteProvider = actual.source_kind === 'device' && actual.model_group == null && actual.provider_device_id
+  if (route.mode === 'model_group' && !remoteProvider && (actual.model_group?.id ?? actual.model_group) !== group) {
     throw new Error('实际来源与宿主派工路由不符')
   }
   const { routes } = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))

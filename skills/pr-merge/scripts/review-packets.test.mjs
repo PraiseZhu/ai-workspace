@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildPackets, CINDY_RULE, createGhRunner, main, readPr } from './review-packets.mjs'
+import { reviewBinding, buildPackets, CINDY_RULE, createGhRunner, main, readPr } from './review-packets.mjs'
 
 const AGY = { harness: 'acp', model: 'gemini-4-neon' }
 const AUTHOR = JSON.stringify({ ok: true, session_id: 'author', current_route: AGY })
@@ -210,8 +210,10 @@ test('#314 SC3：2 页改动文件、高风险文件只在第 2 页时返回 pra
   for (const out of [plainOut, pagedOut]) {
     assert.equal(out.head, HEAD)
     assert.equal(out.issue, 'PraiseZhu/panoptes#292')
-    assert.equal(out.review, expectedReviewFor(out.review_route))
-    assert.equal(out.e2e, expectedE2e)
+    const binding = reviewBinding('PraiseZhu/panoptes', 299, HEAD, AUTHOR)
+    const instruction = '\n完整报告中另起一行原样写入以下绑定值（在断言和成功行之前）：\nreview-binding ' + binding
+    assert.equal(out.review, expectedReviewFor(out.review_route).replace('\nWorker 回报要求', instruction + '\nWorker 回报要求'))
+    assert.equal(out.e2e, expectedE2e.replace('\nWorker 回报要求', instruction + '\nWorker 回报要求'))
   }
 })
 

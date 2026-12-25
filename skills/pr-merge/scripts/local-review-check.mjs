@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
+import { reviewBinding, computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
 import { sign } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -555,6 +555,10 @@ function workerReport(db, id, role, head, receipts, routeContext) {
   const receipt = /^local-review (reviewer|tester) ([a-f0-9]{40}) success P0=0 P1=0 P2=0$/.exec(lastLine)
   if (!receipt || receipt[1] !== role || head !== receipt[2]) {
     throw new Error(`${role} 缺当前 head 的独立通过回报或存在 P0–P2`)
+  }
+  const bindings = lines.filter(line => line.startsWith('review-binding '))
+  if (bindings.length !== 1 || bindings[0] !== 'review-binding ' + reviewBinding(receipts.repo, receipts.pr, head, receipts['author-digest'])) {
+    throw new Error(role + ' 回报与派工作者、PR 或当前 head 不匹配')
   }
   if (role === 'reviewer') {
     const author = digestRoute(receipts['author-digest'], '作者')

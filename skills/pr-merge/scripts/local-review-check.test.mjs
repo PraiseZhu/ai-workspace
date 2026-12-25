@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { reviewBinding } from './review-packets.mjs'
 import { createGhGet, main } from './local-review-check.mjs'
 
 const HEAD = 'a'.repeat(40)
@@ -306,13 +307,16 @@ function fixture(t, {
       db.prepare('INSERT INTO messages VALUES (?,?,?,?,1,NULL)').run(sid, role, content, meta)
     }
   }
+  const binding = 'review-binding ' + reviewBinding(REPO, 42, head, JSON.stringify({
+    ok: true, session_id: 'author', current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
+  }))
   insertMsg(
     'test',
     'assistant',
-    `${assertion}\nlocal-review tester ${head} success P0=0 P1=0 P2=0`,
+    `${binding}\n${assertion}\nlocal-review tester ${head} success P0=0 P1=0 P2=0`,
     testerPmr ? JSON.stringify({ pluginModelRoute: testerPmr }) : null,
   )
-  const receipt = 'local-review reviewer ' + head + ' success P0=0 P1=0 P2=0'
+  const receipt = binding + '\nlocal-review reviewer ' + head + ' success P0=0 P1=0 P2=0'
   const reviewReport = report === 'long' ? '完整报告\n结论如下\n' + receipt : report === 'trailing' ? receipt + '\n结论后多出的文字' : report === 'summary' ? '宿主摘要，未保留结论' : receipt
   const bridgeHeader = report === 'abnormal' ? '[review: worker 异常终止]\n\n' : '[review: worker 已完成，系统自动回传结果]\n\n'
   if (remote) {
@@ -426,7 +430,9 @@ test('write 只更新最新检查，同机与远端自动桥接均核实提交�
 
 test('Worker 完整报告后末行结论通过，结论后再有文字拒绝', async t => {
   for (const remote of [false, true]) {
-    const good = writer(t, { remote, report: 'long' })
+    const good = writer(t, { remote, report: 'long', actualReview: {
+      source_kind: 'device', provider_device_id: 'fixture', model_group: null,
+    } })
     assert.equal((await good.invoke()).conclusion, 'success')
     const bad = writer(t, { remote, report: 'trailing' })
     await assert.rejects(bad.invoke(), /reviewer/)
@@ -1200,6 +1206,8 @@ test('#523 复审回归：点名例外按角色隔离、旧异步批次不抢占
 
 test('#604 拒绝假摘要、旧回执、缺来源、切模、低强度和无效测试断言，不写入成功', async t => {
   for (const [settings, message] of [
+    [{ afterDigest: "UPDATE messages SET content=replace(content,'review-binding ','review-binding wrong') WHERE session_id='review'" }, /派工作者/],
+    [{ actualReview: { model_group: null } }, /派工路由/],
     [{ actualReview: { effort: 'medium' } }, /强审.*排队/],
     [{ actualReview: { provider_id: 'unavailable' } }, /强审.*排队/],
     [{ actualReview: { model_group: { id: 'praise-review-light-agy' } } }, /派工路由/],
@@ -1207,7 +1215,7 @@ test('#604 拒绝假摘要、旧回执、缺来源、切模、低强度和无效
     [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='review'" }, /切模/],
     [{ afterDigest: "UPDATE messages SET rewind_at=1 WHERE tool_use_id='review'" }, /宿主回执/],
     [{ afterDigest: "UPDATE messages SET content=replace(content,'#42','#420') WHERE tool_use_id='author'" }, /关联当前 PR/],
-    [{ afterDigest: "UPDATE messages SET content=replace(content,substr(content,23,40),'deadbee') WHERE session_id='review'" }, /当前 head/],
+    [{ afterDigest: "UPDATE messages SET content=replace(content,substr(content,instr(content,'reviewer ')+9,40),'deadbee') WHERE session_id='review'" }, /当前 head/],
     [{ tier: 'full', actualTest: { provider_id: 'fake' } }, /测试员实际来源/],
     [{ tier: 'full', assertion: '' }, /实测断言/],
     [{ tier: 'full', assertion: 'assert {"case":"empty input","expected":"400","actual":"200"}' }, /实测断言/],
