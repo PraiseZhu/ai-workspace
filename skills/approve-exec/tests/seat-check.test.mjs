@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertIndependent, digestRoute, reviewSuffix, verifyCandidate } from '../scripts/lib/seat-check.mjs';
@@ -71,13 +72,35 @@ test('#604 两种作者互换，标准和深审分别以 high、xhigh 为下限�
         agentKind: r.harness, providerId: r.provider_id, model: r.model,
       })) }];
       const verify = route => verifyCandidate(route, group, routes);
-      if (tier === '-light') verify(fallback);
-      else assert.throws(() => verify(fallback), /排队/);
+      verify(fallback);
+      if (tier !== '-light') {
+        const named = routeTable => verifyCandidate(fallback, group, routes, { namedReview: true, routeTable });
+        named(routes);
+        assert.throws(() => named([]), /强审/);
+        assert.throws(() => named([{ id: group, candidates: [] }]), /强审/);
+        assert.throws(() => named([{ id: group, candidates: routes[0].candidates.slice(0, 1) },
+          { id: 'praise-review-light' + suffix, candidates: routes[0].candidates }]), /强审/);
+      }
       if (tier === '-deep') assert.throws(() => verify(actor), /排队/);
       else verify(actor);
       verify({ ...actor, effort: 'xhigh' });
       assert.throws(() => verify({ ...actor, effort: undefined }));
       assert.throws(() => verify({ ...actor, provider_id: 'wrong' }));
+    }
+  }
+});
+
+test('#664 四条强审路由只认本组完整候选，点名也要守强度下限', () => {
+  const { routes } = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url)));
+  for (const group of ['praise-review', 'praise-review-deep', 'praise-review-agy', 'praise-review-deep-agy']) {
+    const actual = { harness: 'pi', provider_id: 'xd', model: 'deepseek/deepseek-v4.1-flash', effort: 'max' };
+    for (const namedReview of [false, true]) {
+      const verify = changes => verifyCandidate({ ...actual, ...changes }, group, routes, { namedReview });
+      verify({});
+      for (const changes of [{ model: 'other/flash' }, { provider_id: 'other' }, { harness: 'acp' },
+        { effort: group.includes('-deep') ? 'high' : 'medium' }]) {
+        assert.throws(() => verify(changes), /强审/);
+      }
     }
   }
 });

@@ -1,4 +1,6 @@
 // @ts-check
+import { readFileSync } from 'node:fs';
+
 // 只消费 get_task_digest 的 current_route，不能从计划路由推断实际来源。
 export function seat(route, role = '作者') {
   const clean = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -44,23 +46,23 @@ export function digestRoute(raw, role, expectedSession) {
 
 const effortRank = new Map(['low', 'medium', 'high', 'xhigh', 'max'].map((name, index) => [name, index]));
 
-// 只接受实际回读的候选。策略文件可以保留旧备用，不能用备用的 max 冒充强审。
-export function verifyCandidate(actual, group, routes, { namedReview = false } = {}) {
+// 强审只认目标路由的精确候选。点名入口合并了多个路由，须从原表恢复候选归属。
+export function verifyCandidate(actual, group, routes, { namedReview = false, routeTable = undefined } = {}) {
   const review = /^praise-review(-light|-deep)?(-agy)?$/.exec(group);
   const strong = review && review[1] !== '-light';
   const role = review ? '审查员' : '测试员';
   const observed = seat(actual, role);
-  const expected = routes.find(route => route.id === group);
+  const source = strong && namedReview
+    ? routeTable ?? JSON.parse(readFileSync(new URL('../../../../sync/model-groups.routes.json', import.meta.url), 'utf8')).routes
+    : routes;
+  const expected = source.find(route => route.id === group);
   const minimum = review?.[1] === '-deep' ? 'xhigh' : strong ? 'high' : 'medium';
   const rank = effortRank.get(actual.effort);
   const candidate = expected?.candidates.find(item =>
     item.agentKind === observed.harness && item.providerId === actual.provider_id &&
     typeof item.providerId === 'string' && item.providerId.trim() && !item.providerId.includes('<') &&
-    ((review && namedReview) || item.model === actual.model));
-  if (!candidate || rank == null || !(rank >= effortRank.get(minimum)) ||
-      (strong && (observed.harness !== (review[2] ? 'acp' : 'codex') ||
-        !observed.model.startsWith(review[2] ? 'gemini-' : 'gpt-') ||
-        /flash|[-/]mini(?:$|[-.:/])|luna|discount/.test(observed.model)))) {
+    ((review && !strong && namedReview) || item.model === actual.model));
+  if (!candidate || rank == null || !(rank >= effortRank.get(minimum))) {
     throw new Error(strong ? '强审来源或强度不合格，请排队等待合格来源' : role + '实际来源或强度不合格');
   }
 }
