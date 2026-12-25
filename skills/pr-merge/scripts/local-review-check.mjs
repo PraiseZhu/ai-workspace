@@ -1,4 +1,4 @@
-import { verifySource } from './local-review-check-source.mjs'
+import { verifySource, workerAddress } from './local-review-check-source.mjs'
 import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -564,7 +564,7 @@ function workerReport(db, id, role, head, receipts, routeContext) {
   }
   if (role === 'reviewer') {
     const author = digestRoute(receipts['author-digest'], '作者')
-    const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', remote || local)
+    const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', workerAddress(worker))
     assertIndependent(author, reviewer)
   }
   const expectedRoutes = role === 'reviewer'
@@ -585,7 +585,10 @@ function workerReport(db, id, role, head, receipts, routeContext) {
   })
   if (role === 'tester') {
     const line = lines.at(-2)
-    const assertion = line?.startsWith('assert ') && JSON.parse(line.slice(7))
+    let assertion
+    if (line?.startsWith('assert ')) {
+      try { assertion = JSON.parse(line.slice(7)) } catch { /* 与缺失断言统一拒绝 */ }
+    }
     if (!assertion || !['case', 'expected', 'actual'].every(key =>
       typeof assertion[key] === 'string' && assertion[key].trim()) || assertion.expected !== assertion.actual) {
       throw new Error('tester 缺少通过的实测断言')
