@@ -209,7 +209,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
    | reviewer：轻审 | `praise-review-light`，缺则升标准 |
    | 测试/手测 | `praise-e2e` / `praise-handtest`（三平台同屏单发≤15分钟，见 `global-rules/testing-standard.md`） |
 
-   GPT 禁当 `praise-decide` 的 PR 总单主控。独立逻辑单走 `praise-write-logic`，可用 GPT。Decide 顺序为原生 Opus 5.5 high、PC Neon xhigh、谷歌 Opus 5.5 high、原生备用 high。两种 PC 主控只派 `praise-write-logic`，失败等原生 5.5。仅原生 5.5 主控可在逻辑派单失败后改派 `praise-write-ui`。据回执派审登记，禁同模型或同 harness。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
+   GPT 禁当 `praise-decide` 的 PR 总单主控。独立逻辑单走 `praise-write-logic`，可用 GPT。Decide 顺序为Opus 5.5 high（合并池）→ Neon xhigh → 谷歌订阅 Opus 5.5 high。两种 PC 主控只派 `praise-write-logic`，失败等原生 5.5。仅原生 5.5 主控可在逻辑派单失败后改派 `praise-write-ui`。据回执派审登记，禁同模型或同 harness。Antigravity 作者按表，Codex 作者审查加 `-agy`。争议主控判，合并不派 Orca（见 `rules-lib/pr-discipline.md`）。
 
 4. **视频工坊只用 `video-*`**（独立于 PR，Claude 仅主控，见 `skills/video-studio/SKILL.md`「角色与路由约定」）。
 

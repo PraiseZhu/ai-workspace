@@ -6,7 +6,7 @@
  * Definition: sync/model-groups.routes.json (single source). Cindy keeps smart routes per device in
  * `<Cindy data dir>/owners/<owner>/model-groups.json` and re-reads the file when it changes, so writing it is enough.
  *
- * Update only fields matching a previous workspace write. Unclaimed routes,
+ * Append missing routes only. Existing routes,
  * video, auto strategies and shared sources belong to the user.
  * CLI: node sync/apply-model-groups.mjs [--device <name>] [--dry-run] [--json] [--file <path>]
  * Use --expect <revision> with --file to bind a write to its preview.
@@ -243,25 +243,28 @@ function checkManagedRoute(route, candidates) {
   const neon = 'gemini-4-neon';
   const build = route.id === 'praise-build';
   if (build || route.id === 'praise-decide') {
-    const backup = ['acp', agy, neon, 'PC', 'xhigh', build ? 'fallback' : 'secondary'];
     const expected = [
-      ['cc', 'anthropic', opus, 'US-Google', build ? 'xhigh' : 'high', 'primary'],
-      backup,
-      ...(build ? [] : [
-        ['acp', agy, opus, 'PC', 'high', 'secondary'],
-        ['cc', 'anthropic', opus, 'US-Linux', 'high', 'fallback'],
-      ]),
+      ['cc', 'anthropic', opus, build ? 'US-Google' : 'US-Linux', build ? 'xhigh' : 'high',
+        build ? undefined : ANTHROPIC_MERGED_ID],
+      ['acp', agy, neon, 'PC', 'xhigh', undefined],
     ];
-    const actual = candidates.map(c => [c.agentKind, c.providerId, c.model, c.at, c.effort, c.tier ?? 'primary']);
+    if (!build) expected.push(['acp', agy, opus, 'PC', 'high', undefined]);
+    const actual = candidates.map(c => [c.agentKind, c.providerId, c.model, c.at, c.effort, c.merged]);
     if (route.strategy !== 'order' || route.effort !== 'xhigh' || route.reservePercent !== 0 ||
-        JSON.stringify(actual) !== JSON.stringify(expected))
-      throw new Error(route.id + ' 必须按 US-Google 原生 Opus 5.5 优先的核准来源、顺序和档位派工');
+        candidates.some(c => c.tier !== undefined) || JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(route.id + ' 必须按 Opus 5.5 核准来源、顺序和档位派工（BUILD 固定 US-Google，主控保留合并池）');
   }
   if (/^praise-review(-deep)?(-agy)?$/.test(route.id) || route.id === 'praise-im') {
     const acp = route.id.endsWith('-agy') || route.id === 'praise-im';
     const effort = route.id.includes('-deep') ? 'xhigh' : 'high';
     const [c] = candidates;
-    if (candidates.length !== 1 || c.at !== 'PC' || c.effort !== effort || route.effort !== effort ||
+    // Preserve the configured fallback. Actual review evidence must still meet the review tier.
+    const backup = candidates[1];
+    const valid = route.id === 'praise-im' ? candidates.length === 1 :
+      candidates.length === 2 && backup.agentKind === 'pi' && backup.providerId === 'xd' &&
+      backup.model === 'deepseek/deepseek-v4.1-flash' && backup.effort === 'max' &&
+      backup.tier === 'fallback' && backup.at === undefined;
+    if (!valid || c.at !== 'PC' || c.effort !== effort || route.effort !== effort ||
         (c.tier && c.tier !== 'primary') || (acp
           ? c.agentKind !== 'acp' || c.providerId !== agy || c.model !== neon
           : c.model !== 'gpt-6.3-astra'))
@@ -333,7 +336,8 @@ export function validateRoutesSpec(spec) {
         }
       }
       assertCandidateTargetDevice(c, label, cindyDeviceGuards, { isClaude });
-      if (c.merged) throw new Error(route.id + ' 禁止隐式合并来源');
+      if (c.merged && !(route.id === 'praise-decide' && c === candidates[0] && c.merged === ANTHROPIC_MERGED_ID))
+        throw new Error(route.id + ' 禁止隐式合并来源');
       checkModelEffort(spec, route, c, label);
       if (['US-Google', 'US-Linux'].includes(c.at) && !isClaude)
         throw new Error(route.id + ' 不能使用美国 Claude 网关');
@@ -575,7 +579,15 @@ export function selectAutoStrategyForDevice(spec, deviceName) {
 
 // Keep the old signature for callers. Prefixes and auto strategies no longer grant write access.
 export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, stateText = null) {
-  return planRoutes(existing, routes, stateText);
+  // A prior write proves ownership for rollback, never permission to refresh an existing route.
+  const state = readRouteState(stateText);
+  const managed = { ...state.managed };
+  if (Array.isArray(existing?.routes)) {
+    for (const route of existing.routes) delete managed[route?.id];
+  }
+  const plan = planRoutes(existing, routes, JSON.stringify({ ...state, managed }));
+  plan.managed = { ...state.managed, ...plan.managed };
+  return plan;
 }
 
 export function renderModelGroupsText(existingText, routes, prefix, autoStrategy = null, stateText = null) {

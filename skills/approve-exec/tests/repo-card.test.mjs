@@ -186,7 +186,7 @@ for (const [repo, number] of [
   ['PraiseZhu/pr-demos', 3],
 ]) {
   test(`#417 SC1/SC2：${repo} 解析完整，直派只在第二条消息附卡`, t => {
-    useIndependentRecipient(t);
+    const acceptor = useIndependentRecipient(t);
     const card = readRepoCard(repo);
     assert.equal(card?.repo, repo);
     assert.deepEqual(card.always_allowed, []);
@@ -196,7 +196,7 @@ for (const [repo, number] of [
     for (const entry of card.verify) assert.ok(entry.source?.trim());
     const root = `${repo}#${number}`;
     const request = startRequest({
-      root, device: 'local', acceptor: 'local:build', userWords: '直派预演',
+      root, device: 'local', acceptor, userWords: '直派预演',
       rootTitle: '[独立] 仓库卡预演', childCount: 0, execKind: '逻辑',
     });
     assert.ok(request.message.startsWith(`批准执行 ${root}\n`));

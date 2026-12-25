@@ -548,7 +548,7 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   for (const gateway of ['praise-cloud', 'bwh-la', 'praise-playstation']) {
     const row = fleet.split('\n').find((line) => line.startsWith('| **`' + gateway + '`'));
     assert.match(row, gateway === 'praise-playstation'
-      ? /所有 PR 总单走 `praise-decide`.*Opus 5.5 high.*Neon xhigh.*谷歌订阅 Opus 5.5 high/
+      ? /所有 PR 总单走 `praise-decide`.*Opus 5\.5 high（合并池）→ PC Neon xhigh → 谷歌订阅 Opus 5\.5 high/
       : gateway === 'bwh-la' ? /不接 BUILD、测试与 xd/ : /仅供 BUILD 主会话与 `praise-decide` lead/);
   }
 });

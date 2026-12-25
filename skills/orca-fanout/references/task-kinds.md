@@ -6,7 +6,7 @@
 
 | 层 | 谁定模型 | 取值在哪 |
 |---|---|---|
-| 主控（lead，含批准执行的 lead） | 全部 PR 总单 | 所有 PR 总单走 `praise-decide`，依次用 US-Google 原生 Opus 5.5 high、PC Neon xhigh、谷歌订阅 Opus 5.5 high，最后才用 US-Linux 原生备用。 |
+| 主控（lead，含批准执行的 lead） | 全部 PR 总单 | 所有 PR 总单走 `praise-decide`，依次用 Opus 5.5 high（合并池）→ PC Neon xhigh → 谷歌订阅 Opus 5.5 high。 |
 | 执行会话（批准执行，一个子 issue 一个会话，默认 M3 MAX） | 子 issue 首行的执行类型 | Neon 和谷歌订阅 Opus 5.5 主控只派 `praise-write-logic`，失败等原生 Opus 5.5。原生 Opus 5.5 按类型派，逻辑单明确失败且未创建会话才用 `--logic-failed yes --logic-failure <失败回执>` 改派 `praise-write-ui`。 |
 | Orca Worker（审查、测试、开发） | 按任务和风险 | [Worker 路由表](../SKILL.md#模型路由) |
 | 跨机 PR 测试（Windows 分片/打包/浏览器冒烟 → `praise-playstation`；Linux 自动化走 GitHub CI，Linux 国模桌面手测 → `SG-Cindy`（`cindy-sg-cindy`，走 `domesticOnly` 国模白名单），Linux 测试分担 → `SG-Google`（`praise-cloud-sg`），严禁派往 `praise-cloud`（`US-Google`）或 `bwh-la`（`US-Linux`）） | 受控测试脚本或 `send_to_session` | 测试规范见 `global-rules/testing-standard.md` |
@@ -43,7 +43,7 @@ node ~/.claude/skills/approve-exec/scripts/batch.mjs classify --repo <owner/repo
 
 ## 换家检查
 
-用 `get_task_digest` 读取实际写代码会话，保留 ok、session_id、current_route（含 harness、model、provider_id、provider_device_id、source_kind、model_group 和 effort），以 JSON 传给 `review-packets.mjs --author-digest <JSON>`。按输出的 `review_route` 派同档审查，Codex 作者用带 `-agy` 的 Antigravity 路由，Antigravity 作者用无后缀的 Codex 路由，标准审查 high、深审 xhigh，缺合格来源暂停，只有轻审可用轻量备用。缺真实型号时停止并补回执。派后及登记前重读双方回执，同模型或同 harness 归档重派。给 `local-review-check.mjs write` 同传 `--author-digest <JSON> --reviewer-digest <JSON>`，不得把回执提交或贴到公开仓。
+用 `get_task_digest` 读取实际写代码会话，保留 ok、session_id、current_route（含 harness、model、provider_id、provider_device_id、source_kind、model_group 和 effort），以 JSON 传给 `review-packets.mjs --author-digest <JSON>`。按输出的 `review_route` 派同档审查，Codex 作者用带 `-agy` 的 Antigravity 路由，Antigravity 作者用无后缀的 Codex 路由，标准审查 high、深审 xhigh，保留 Flash 备用，实际回执不满足强审要求时暂停登记。缺真实型号时停止并补回执。派后及登记前重读双方回执，同模型或同 harness 归档重派。给 `local-review-check.mjs write` 同传 `--author-digest <JSON> --reviewer-digest <JSON>`，不得把回执提交或贴到公开仓。
 
 ## 依据
 

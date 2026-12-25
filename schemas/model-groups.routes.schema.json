@@ -40,7 +40,7 @@
               "properties": {
                 "tier": {"enum": ["primary", "secondary", "fallback"]},
                 "effort": {"enum": ["low", "medium", "high", "xhigh", "max"]},
-                "merged": false,
+                "merged": {"const": "auto:anthropic"},
                 "agentKind": {"enum": ["cc", "codex", "pi", "acp"]},
                 "providerId": {"type": "string", "pattern": "\\S"},
                 "model": {"type": "string", "pattern": "\\S"}
