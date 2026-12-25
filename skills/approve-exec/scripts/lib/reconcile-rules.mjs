@@ -610,7 +610,10 @@ export function parallelSlotState(children, charter, at) {
 
 // 前置未齐只允许继续开发，不能推进验收或合并。
 export function waitingDraft(child, stage) {
-  return child.deps?.ready === false && child.pr?.draft && (stage === 'in_dev' || stage === 'revising');
+  const deps = child.deps;
+  if (deps?.ready !== false || !child.pr?.draft || !['in_dev', 'revising'].includes(stage)) return false;
+  // 全部合入后由复判接管。旧事实可能没有 pending 字段。
+  return Boolean(deps.pending?.length || (!deps.reviews?.length && !deps.problems?.length && !deps.review));
 }
 
 /**

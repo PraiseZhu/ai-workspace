@@ -3865,6 +3865,8 @@ test('#657 SC2：上游未合 7140 分钟无提交，仍看护开发和返工会
     assert.deepEqual(dueOf(f), ['wake_owner@11']);
     assert.match(reconcile(f).due[0].reason, /7140 分钟/);
     assert.equal(prWatch(reconcile(f), f).find(j => j.role === 'owner').expected, true);
+    c.deps.reviews.push({ ok: true });
+    assert.deepEqual(dueOf(f), ['wake_owner@11']);
     c.pr.pending_checks = true;
     assert.deepEqual(dueOf(f), []);
     assert.equal(prWatch(reconcile(f), f).find(j => j.role === 'owner').expected, false);
