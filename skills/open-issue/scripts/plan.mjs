@@ -89,6 +89,9 @@ export function check(plan) {
       }
     }
   }
+  if (Array.isArray(plan.related) && plan.related.length)
+    hints.push('关联项 '+plan.related.join('、')+'，写入前核对反链「关联计划：'+plan.repo+':'+plan.key+'」或已有根单编号');
+  for (const t of tasks.filter(t=>t.backport)) hints.push(t.id+' 写入前核实发布分支 '+t.repo+' '+t.base);
   const findings = checkSplit(rows);
   return { errors: errors.concat(findings.map(f=>f.reason+'（表内用 after 指定先合项）')),
     hints };
@@ -157,10 +160,10 @@ function independentBody(plan) {
 }
 
 export function render(plan, parent, refs) {
-  const { errors } = check(plan);
+  const { errors, hints } = check(plan);
   if (errors.length) throw Error(errors.join('\n'));
   if (plan.tasks.length === 1) {
-    return {title:plan.title.trim(),body:independentBody(plan),children:[]};
+    return {title:plan.title.trim(),body:independentBody(plan),children:[],hints};
   }
   parent ??= plan.repo+'#1';
   refs ??= new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]));
@@ -177,23 +180,44 @@ export function render(plan, parent, refs) {
     ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps.replaceAll('\n','、')].join(' | '))];
   const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
     +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
-    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n'))
+    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n')+'\n\n勾选清单：\n'+children.map(c=>'- [ ] '+c.ref).join('\n'))
     +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+c.deps).join('\n'))
     +related(plan)+section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
-  return {title:'[总] '+parentTitle(plan.title),body,children};
+  return {title:'[总] '+parentTitle(plan.title),body,children,hints};
 }
 
 function api(path, data, method='POST') {
-  const args = data ? ['-X',method,'--input','-'] : ['--paginate','--slurp'];
+  const single = method === 'GET';
+  const args = single ? ['--method','GET'] : data ? ['-X',method,'--input','-'] : ['--paginate','--slurp'];
   const result = JSON.parse(execFileSync('gh',['api',path,...args],{
     input:JSON.stringify(data),encoding:'utf8',maxBuffer:64*1024*1024
   }));
-  return data ? result : result.flat();
+  return data || single ? result : result.flat();
 }
 
 function verify(ref) {
   const batch = fileURLToPath(new URL('../../approve-exec/scripts/batch.mjs',import.meta.url));
   return JSON.parse(execFileSync(process.execPath,[batch,'status','--issue',ref],{encoding:'utf8'}));
+}
+
+// 未建根单时用仓库和稳定 key 反链。根单已有编号后也识别精确的 issue 引用。
+function checkRemote(plan,request,existing) {
+  for (const t of plan.tasks.filter(t=>t.backport)) {
+    const branch = request('repos/'+t.repo+'/branches/'+encodeURIComponent(t.base),undefined,'GET');
+    if (branch?.name !== t.base) throw Error(t.id+' 未能核实发布分支 '+t.repo+' '+t.base);
+  }
+  for (const ref of plan.related ?? []) {
+    const [repo,number] = ref.split('#');
+    const issue = request('repos/'+repo+'/issues/'+number,undefined,'GET');
+    if (issue?.state !== 'open' || issue.pull_request || issue.number !== Number(number))
+      throw Error('请核对打开的关联项 '+ref);
+    const tag = '关联计划：'+plan.repo+':'+plan.key;
+    const lines = String(issue.body ?? '').split(/\r?\n/);
+    const backlinks = lines.flatMap(l=>l.match(/[\w.-]+\/[\w.-]+#[1-9]\d*\b/g) ?? []);
+    const root = existing && (plan.repo+'#'+existing.number).toLowerCase();
+    if (!lines.some(l=>l.trim()===tag) && !backlinks.some(r=>r.toLowerCase()===root))
+      throw Error(ref+' 缺少反链，请核对根单编号或单独一行写「'+tag+'」');
+  }
 }
 
 export function create(plan,{apply=false,request=api,status=verify,register=handoff}={}) {
@@ -208,6 +232,7 @@ export function create(plan,{apply=false,request=api,status=verify,register=hand
     if (!repos.has(key)) repos.set(key,request(path+'?state=all&per_page=100').filter(x=>!x.pull_request));
     const issues = repos.get(key);
     const matches = issues.filter(x=>x.body?.includes(mark) || x.title===title);
+    if (id === 'root') checkRemote(plan,request,matches[0]);
     if (matches.length) {
       const found = matches[0];
       if (matches.length!==1 || !found.body?.includes(mark) || found.title!==title || found.state==='closed')
