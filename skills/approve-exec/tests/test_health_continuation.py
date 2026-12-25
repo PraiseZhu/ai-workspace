@@ -377,13 +377,12 @@ class ApproveHealth(unittest.TestCase):
         self.assertEqual(self.client.call.call_args.args[1]["target_session_id"], "owner-1")
         self.assertNotEqual(self.client.call.call_args.args[1].get("title"), "对账会话状态检查")
 
-    def test_rate_limited_script_protocol_and_corrupt_window(self):
-        # 保留 #636/#639 的 RATE_LIMITED 与 CreationWindow 行为（供按需修复员使用）。
+    def test_rate_limited_script_protocol_preserves_deadline(self):
+        # 保留 #639：脚本协议帧透传 retryAfterSeconds，且跨轮限额等待（含工具层 data.retry_after_seconds）不泄露正文。
         from io import StringIO
         from cindy_script import DuplexClient, PROTOCOL
 
         self.assertEqual(self.tick.probe_code({"errorCode": "RATE_LIMITED"}), "RATE_LIMITED")
-        self.assertEqual(self.tick.probe_code({"errorCode": "RATE_LIMITED", "session_id": "maybe"}), "BAD_RECEIPT")
 
         frames = [
             dict(type="start", context={}),
@@ -394,25 +393,147 @@ class ApproveHealth(unittest.TestCase):
         reader = StringIO("".join(json.dumps(dict(frame, protocol=PROTOCOL)) + "\n" for frame in frames))
         client = DuplexClient(reader, StringIO())
 
-        created, err = self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 0), "m", title="t")
-        self.assertEqual((created, err), (None, "RATE_LIMITED"))
-        created, err = self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 29), "m", title="t")
-        self.assertEqual((created, err), (None, "RATE_LIMITED"))
-        created, err = self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 30), "m", title="t")
-        self.assertEqual((created, err), ("fixer-1", None))
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 0), "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 29), "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(client, self.tick.CreationWindow(self.directory, 30), "m", title="t"),
+            ("fixer-1", None),
+        )
         self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text(encoding="utf-8"))
 
-        # 损坏的 create-window.json 恢复后不影响定向投递。
-        (self.directory / "create-window.json").write_text("private-corrupt")
-        win0 = self.tick.CreationWindow(self.directory, 100)
+        # 工具层 data.retry_after_seconds=2162 跨 3 轮连续限额与到点恢复（原 #639 SC1/SC5 样本）。
+        sub_dir = self.directory / "multi-tick"
+        mock_client = Mock()
+        mock_client.call.return_value = dict(
+            errorCode="RATE_LIMITED", error="private-text",
+            data=dict(breaker_reason="caller_hourly_limit", retry_after_seconds=2162),
+        )
+        for n in range(3):
+            self.assertEqual(
+                self.tick.dispatch_new_fixer(mock_client, self.tick.CreationWindow(sub_dir, n * 2162), "m", title="t"),
+                (None, "RATE_LIMITED"),
+            )
+            self.assertEqual(mock_client.call.call_count, n + 1)
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(mock_client, self.tick.CreationWindow(sub_dir, 6485), "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(mock_client.call.call_count, 3)
+        raw_log = (sub_dir / "due-log.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("private-text", raw_log)
+        rows = [json.loads(line) for line in raw_log.splitlines()]
+        self.assertEqual([r["outcome"] for r in rows], ["等待额度"] * 4)
+        self.assertEqual([r["retry_at"] for r in rows], [2162, 4324, 6486, 6486])
+        mock_client.call.return_value = dict(session_id="fixer-recovered")
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(mock_client, self.tick.CreationWindow(sub_dir, 6486), "m", title="t"),
+            ("fixer-recovered", None),
+        )
+        self.assertEqual(mock_client.call.call_count, 4)
+
+    def test_corrupt_window_keeps_direct_delivery_and_recovers(self):
+        # 保留 #639：损坏的 create-window.json 不中断定向投递、不泄露损坏正文，150 秒后恢复新建。
+        (self.directory / "create-window.json").write_text("private-text", encoding="utf-8")
+        win0 = self.tick.CreationWindow(self.directory, 0)
         self.client.call.return_value = dict(target_session_id="lead-1", wake_kind="resumed")
         self.assertIsNone(self.tick.dispatch(self.client, "lead-1", "hi"))
-        created, err = self.tick.dispatch_new_fixer(self.client, win0, "m", title="t")
-        self.assertEqual((created, err), (None, "RATE_LIMITED"))
-        self.assertNotIn("private-corrupt", (self.directory / "due-log.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(self.client.call.call_count, 1)
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(self.client, win0, "m", title="t"),
+            (None, "RATE_LIMITED"),
+        )
+        self.assertEqual(self.client.call.call_count, 1)
+        self.assertNotIn("private-text", (self.directory / "due-log.jsonl").read_text(encoding="utf-8"))
         self.client.call.return_value = dict(session_id="fixer-2")
-        created, err = self.tick.dispatch_new_fixer(self.client, self.tick.CreationWindow(self.directory, 250), "m", title="t")
-        self.assertEqual((created, err), ("fixer-2", None))
+        self.assertEqual(
+            self.tick.dispatch_new_fixer(self.client, self.tick.CreationWindow(self.directory, 150), "m", title="t"),
+            ("fixer-2", None),
+        )
+
+    def test_contradictory_creation_is_uncertain(self):
+        # 保留 #639：带 session_id 的 RATE_LIMITED 矛盾回执归为 BAD_RECEIPT，不写入等待额度窗口。
+        receipt = dict(errorCode="RATE_LIMITED", session_id="maybe")
+        self.assertEqual(self.tick.probe_code(receipt), "BAD_RECEIPT")
+        self.client.call.return_value = receipt
+        created, err = self.tick.dispatch_new_fixer(
+            self.client, self.tick.CreationWindow(self.directory, 0), "m", title="t",
+        )
+        self.assertEqual((created, err), (None, "BAD_RECEIPT"))
+        self.assertFalse((self.directory / "create-window.json").exists())
+
+    def test_rate_limited_forward_does_not_block_existing_sessions(self):
+        # 保留 #639：跨机转报新建修复员收到 caller_daily_limit(72357s) 时，不阻塞对已有会话的定向投递，到点恢复转发。
+        owner_action = dict(key="org/app#2|wake_owner|ci", ref="org/app#2", action="wake_owner",
+                            target="owner", reason="CI 失败")
+        lead_action = dict(key="org/app#3|wake_lead|verdict", ref="org/app#3", action="wake_lead",
+                           target="lead", reason="待验收")
+        run_forward = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#1",
+                lead_session="away::lead-remote",
+                acceptor_session="away::build-remote",
+                children=[dict(ref="org/app#2", session="here::owner-dead")],
+                due=[owner_action],
+            )],
+        )
+        run_existing = dict(
+            ok=True,
+            runs=[dict(
+                root="org/app#10",
+                lead_session="here::lead-local",
+                acceptor_session="here::build-local",
+                children=[],
+                due=[lead_action],
+            )],
+        )
+
+        def call_at_0(method, params):
+            if params.get("target_session_id") == "owner-dead":
+                return dict(ok=False, code="NOT_FOUND")
+            return dict(errorCode="RATE_LIMITED",
+                        data=dict(breaker_reason="caller_daily_limit", retry_after_seconds=72357))
+
+        self.client.call.side_effect = call_at_0
+        with unittest.mock.patch.dict("os.environ", {
+            "APPROVE_EXEC_SELF_DEVICE": "here",
+            "APPROVE_EXEC_FIXER_SESSION": "",
+        }):
+            s0 = self.tick.run_once(
+                client=self.client, reconcile=lambda: run_forward,
+                mode="ring", now=0, directory=self.directory,
+            )
+            self.assertEqual(s0["rung"], 0)
+            self.assertEqual(self.client.call.call_count, 2)
+
+            # 等待窗口内，已有本地会话定向投递照常送达。
+            self.client.call.side_effect = None
+            self.client.call.return_value = dict(target_session_id="lead-local", wake_kind="resumed")
+            s300 = self.tick.run_once(
+                client=self.client, reconcile=lambda: run_existing,
+                mode="ring", now=300, directory=self.directory,
+            )
+            self.assertEqual(s300["rung"], 1)
+            self.assertEqual(self.client.call.call_count, 3)
+
+            # 到点 72357s 恢复新建转发修复员。
+            def call_at_recover(method, params):
+                if params.get("target_session_id") == "owner-dead":
+                    return dict(ok=False, code="NOT_FOUND")
+                return dict(session_id="fixer-recovered", wake_kind="created")
+
+            self.client.call.side_effect = call_at_recover
+            s_ok = self.tick.run_once(
+                client=self.client, reconcile=lambda: run_forward,
+                mode="ring", now=72357, directory=self.directory,
+            )
+            self.assertEqual(s_ok["rung"], 1)
 
     def test_rate_limited_fixer_keeps_pending_and_does_not_escalate(self):
         action = dict(key="a", ref="org/app#2", action="wake_lead", target="lead", reason="test")
