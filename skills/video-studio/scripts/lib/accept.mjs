@@ -546,3 +546,12 @@ export function writeWaiver(filmDir, { shot, attempt, words } = {}) {
   }
   return { ok: true, waiver_file: rel(dir, waiverAbs), waiver };
 }
+
+// 内容终检不依赖将来才产生的送达、正式批准或归档记录。
+export function checkStudioContent(verdict, { version, sha256, edit, after, now }) {
+  if (verdict?.role !== 'BUILD' || verdict.result !== 'pass' || verdict.usage !== 'delivery' ||
+      verdict.version !== version || verdict.sha256 !== sha256 || verdict.edit !== edit ||
+      !Number.isSafeInteger(verdict.at) || verdict.at < after || verdict.at > now) {
+    throw new Error('等待当前剪辑的 BUILD 内容终检');
+  }
+}

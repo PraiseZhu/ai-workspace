@@ -1035,3 +1035,15 @@ export function computeStatus(filmDir) {
     shots: shotStatuses,
   };
 }
+
+// 只核对离线记录。预授权不能用作定稿签批，也不替代生产环境的 verifyGate。
+export function checkStudioScope(scope, { phase, owner, version, digest, now, after, message, receiver }) {
+  if (scope?.phase !== phase || scope.owner !== owner || scope.version !== version ||
+      scope.digest !== digest || scope.message !== message || scope.private !== true ||
+      !['connection', 'capability', 'dispatcher'].every(k => scope[k] === receiver[k]) ||
+      scope.service !== 'mivo' || scope.entry !== 'official' || scope.verified !== true ||
+      !Number.isSafeInteger(scope.at) || scope.at < after || scope.at > now ||
+      !Number.isSafeInteger(scope.expiresAt) || scope.expiresAt <= now) {
+    throw new Error(phase + ' 缺同版私有授权或授权过期');
+  }
+}

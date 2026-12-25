@@ -1880,3 +1880,13 @@ export function finalVideo({sha256, verdict, delivery, reply, repo, tag, file}, 
   if (digest(bytes) !== sha256) throw Error('附件校验失败');
   return {archive: { tag, asset: name, sha256 }, close:true, sha256};
 }
+
+// 仅复验离线回读证据，绝不走 apply 的关单或本地附件上传路径。
+export function checkStudioArchive(archive, { owner, version, sha256, ref, bytes, message, after, now }) {
+  if (archive?.version !== version || archive.message !== message ||
+      !Number.isSafeInteger(archive.at) || archive.at < after || archive.at > now ||
+      ![archive, archive.readback].every(row => row?.ref === ref && row.owner === owner &&
+        row.private === true && row.location === 'cloud' && row.sha256 === sha256 && row.bytes === bytes)) {
+    throw new Error('归档未能按本人批准的版本私有回读');
+  }
+}

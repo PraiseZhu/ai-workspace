@@ -307,3 +307,17 @@ function appendRecord(dir, rel, record) {
     closeSync(fd);
   }
 }
+
+// 每个产物单独核收，失败只影响引用它的镜组。恢复时仍按当前时钟重验。
+export function studioReference(order, { owner, version, usage, sha256, now, receiver }, checkReceipt) {
+  const scope = order?.scope;
+  if (!scope || scope.owner !== owner || scope.version !== version || scope.usage !== usage ||
+      scope.connection !== receiver.connection || scope.instance !== receiver.instance ||
+      scope.capability !== receiver.capability || scope.items?.length !== 1 ||
+      scope.items[0].sha256 !== sha256) throw new Error(usage + ' 云端授权范围不符');
+  const result = checkReceipt({ orderId: order.orderId, scope, receipts: order.receipts, now });
+  if (result.ok !== true || result.usage !== usage || result.refs?.length !== 1) {
+    throw new Error(usage + ' 逐件云端验存失败 ' + result.blocked.join('，'));
+  }
+  return { ref: result.refs[0].ref, bytes: scope.items[0].bytes, sha256 };
+}

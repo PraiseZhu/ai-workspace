@@ -786,3 +786,43 @@ export async function previewSegment(dir, board, segment) {
     throw error;
   }
 }
+
+// 按分镜顺序生成私有剪辑表。保留缺口的帧坐标，独立镜组不等缺片或本人回复。
+export function rollingCut(timeline, clips, fps, verify) {
+  const available = new Map();
+  const segments = new Map();
+  const blocked = [];
+  const ready = [];
+  let frames = 0;
+  let previous;
+  for (const { id, segment, start, end, dependsOn, audio } of timeline) {
+    if (!/^[1-9]\d*$/.test(segment) || typeof segment !== 'string' ||
+        (previous !== segment && segments.has(segment))) throw new Error('分段缺失或不连续');
+    previous = segment;
+    if (!segments.has(segment)) segments.set(segment, []);
+    const missing = dependsOn.filter(dep => !available.has(dep));
+    if (missing.length) {
+      blocked.push(id + ' 等待依赖 ' + missing.join(','));
+      continue;
+    }
+    const clip = clips?.[id];
+    if (!clip) {
+      ready.push(id);
+      blocked.push(id + ' 缺入剪片段');
+      continue;
+    }
+    try {
+      const source = verify(clip, id);
+      if (clip.audio !== audio || clip.frames !== end - start || clip.playable !== true) {
+        throw new Error('缺原声、帧数错误或不能播放');
+      }
+      const row = { id, segment, start, end, audio, ...source };
+      available.set(id, row);
+      segments.get(segment).push(row);
+      frames += end - start;
+    } catch (error) {
+      blocked.push(id + ' ' + error.message);
+    }
+  }
+  return { segments, timeline: [...available.values()], seconds: frames / fps, ready, blocked };
+}
