@@ -1,6 +1,7 @@
 // @ts-check
 // 普通任务只采信 get_task_digest 的实际来源。路由名用于核对角色，不代替回执。
 import { readFileSync } from 'node:fs';
+import { deviceIdForAlias, loadLocalValues } from './session-ref.mjs';
 import { seat } from './seat-check.mjs';
 
 const agy = 'acp-plugin:_root__cindy-antigravity-acp:agy';
@@ -9,18 +10,51 @@ const neon = 'gemini-4-neon';
 const logic = 'praise-write-logic';
 const ui = 'praise-write-ui';
 
+const params = {
+  start: '--build-session <派单会话> --build-digest <总单 BUILD 或独立单主控回执>，直派补 --kind <类型>',
+  write: '--build-session <派单会话> --build-digest <总单 BUILD 或独立单主控回执> --lead-digest <新主控或直派作者回执>，直派补 --kind <类型>',
+  brief: '--lead <主控会话> --lead-device <主控设备> --lead-digest <主控回执>',
+  'session-request': '--lead <主控会话> --lead-device <主控设备> --lead-digest <主控回执>',
+  claim: '--lead <主控会话> --lead-digest <主控回执> --session <实际作者会话> --author-digest <作者回执> --kind <实际类型>',
+};
+
+export function receiptHelp(cmd) {
+  if (!Object.hasOwn(params, cmd)) return '';
+  const retry = cmd === 'start' ? '--logic-failed' : '--logic-failed yes';
+  return [
+    '普通任务 ' + cmd + ' 请补齐 ' + params[cmd],
+    '用 get_current_session_id 确认自身会话，按实际会话分别调用 get_task_digest。回执传 JSON，保留 ok、session_id 和 current_route 的 harness、model、provider_id、provider_device_id、source_kind、effort、model_group。不要用请求或启动结果代替。',
+    ...(cmd === 'session-request' ? [] : ['仅逻辑失败改派另传 ' + retry + ' --logic-failure <失败记录 JSON>，含 item、model_group、ok=false、created=false、code（例如 PROVIDER_ROUTE_UNAVAILABLE）。投递不明先对账。']),
+  ].join('\n');
+}
+
+// 来源设备只从路由定义与本机绑定解析，不能凭显示名称或同名模型判定。
+function checkSource(route, harness, group, role) {
+  const spec = JSON.parse(readFileSync(new URL('../../../../sync/model-groups.routes.json', import.meta.url), 'utf8'));
+  const local = loadLocalValues();
+  const groups = group === ui || group === logic ? [group] : ['praise-build', 'praise-decide'];
+  const valid = spec.routes.filter(r => groups.includes(r.id)).some(r => r.candidates.some(c => {
+    if (c.agentKind !== harness || c.providerId !== route.provider_id) return false;
+    if (groups.length === 1 && (c.model !== route.model || c.effort !== route.effort)) return false;
+    const alias = /^<device-id:([\w-]+)>$/.exec(spec.cindyDevices[c.at])?.[1];
+    const id = deviceIdForAlias(alias, local);
+    return id && id === route.provider_device_id;
+  }));
+  if (!valid) throw new Error(role + '实际来源与受管路由或本机绑定不符');
+}
+
 function parse(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
-function receipt(raw, expected, role, group) {
+function receipt(raw, expected, role, group, parent = null) {
   const digest = parse(raw);
   const route = digest?.current_route;
   const session = typeof expected === 'string' && /^(?:[a-f0-9]{64}::)?[\w-]+$/.test(expected)
     ? expected.split('::').at(-1) : null;
   if (!session || digest?.ok !== true || !route ||
       (digest.session_id !== session && digest.session_id !== expected) ||
-      (route.source_kind != null && route.source_kind !== 'device')) {
+      route.source_kind !== 'device') {
     throw new Error('请用 get_task_digest 核实' + role + '的会话和 current_route');
   }
   const actualGroup = route.model_group?.id ?? route.model_group;
@@ -29,6 +63,9 @@ function receipt(raw, expected, role, group) {
   const { harness, model } = seat(route, role);
   if (model !== route.model || typeof route.provider_id !== 'string' || !route.provider_id || !route.effort)
     throw new Error('请用 get_task_digest 核实' + role + '的型号、provider_id 和 effort');
+  if (parent && (session === parent.session || harness === parent.harness || model === parent.model))
+    throw new Error('作者与主控不能同会话、同框架或同模型');
+  checkSource(route, harness, group, role);
   return { harness, model, provider: route.provider_id, effort: route.effort, session };
 }
 
@@ -55,7 +92,7 @@ export function dispatchGroup(actual, kind, options = {}) {
     const result = parse(failure);
     if (!item || result?.item !== item || result.model_group !== logic ||
         result.ok !== false || result.created !== false || result.target_session_id ||
-        result.session_id || !['AGENT_NOT_READY', 'NO_AVAILABLE_MODEL', 'MODEL_GROUP_UNAVAILABLE'].includes(result.code))
+        result.session_id || !['AGENT_NOT_READY', 'PROVIDER_ROUTE_UNAVAILABLE', 'NO_AVAILABLE_MODEL', 'MODEL_GROUP_UNAVAILABLE'].includes(result.code))
       throw new Error('改派须提供本单未创建会话的逻辑派发失败回执 --logic-failure');
     return ui;
   }
@@ -64,17 +101,11 @@ export function dispatchGroup(actual, kind, options = {}) {
 
 export function verifyAuthor(actual, kind, raw, session, options) {
   const group = dispatchGroup(actual, kind, options);
-  const author = receipt(raw, session, '作者', group);
-  if (author.session === actual.session || author.harness === actual.harness || author.model === actual.model)
-    throw new Error('作者与主控不能同会话、同框架或同模型');
+  const author = receipt(raw, session, '作者', group, actual);
   // 订阅来源随配置变更，不复制账号绑定。即使配置错误也不能引入低档或非订阅作者。
-  const routes = JSON.parse(readFileSync(new URL('../../../../sync/model-groups.routes.json', import.meta.url), 'utf8')).routes;
-  const candidates = routes.find(route => route.id === group)?.candidates;
   const gpt = author.harness === 'codex' && author.model === 'gpt-6.3-astra' && author.provider.startsWith('openai-sub-');
   const gemini = group === ui && author.harness === 'acp' && author.model === neon && author.provider === agy;
-  if (!(gpt || gemini) || !['high', 'xhigh'].includes(author.effort) ||
-      !candidates?.some(c => c.agentKind === author.harness && c.providerId === author.provider &&
-        c.model === author.model && c.effort === author.effort))
+  if (!(gpt || gemini) || !['high', 'xhigh'].includes(author.effort))
     throw new Error('作者实际来源、型号或强度不符合派单路线');
   return { agent: author.harness, model: author.model, kind, route_index: 0 };
 }

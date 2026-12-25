@@ -1,5 +1,5 @@
 import { directAcceptor } from '../../approve-exec/scripts/lib/session-ref.mjs';
-import { controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
+import { receiptHelp, controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
 import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scripts/charter.mjs';
@@ -115,13 +115,13 @@ export function startRequest({ root, device, buildDigest, buildSession, failure,
         (isPublic !== false && getClient()(['api', 'repos/' + repo])?.private !== true))
       throw new Error('视频只接已核实的私有仓');
   }
-  // 离线标题和旧消息预览不派发。在线请求必须绑定 BUILD 自己的会话，不能拿验收人替代。
+  // 离线标题和旧消息预览不派发。在线请求必须绑定发起派单的会话，不能拿验收人替代。
   let group = video ? 'video-lead' : 'praise-decide';
   if (logicFailed && (!standalone || normalizedKind !== '逻辑' || video))
     throw new Error('只有独立逻辑单派不出去时才可改派');
   if (!video && (buildSession !== undefined || buildDigest !== undefined || logicFailed || (!offline && !gh))) {
-    const build = controller(buildDigest, buildSession, 'BUILD');
-    if (standalone) group = dispatchGroup(build, normalizedKind ?? '混合', { logicFailed, failure, item: ref });
+    const dispatcher = controller(buildDigest, buildSession, standalone ? '独立单主控' : 'BUILD');
+    if (standalone) group = dispatchGroup(dispatcher, normalizedKind ?? '混合', { logicFailed, failure, item: ref });
   } else if (standalone) {
     group = normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui';
   }
@@ -208,7 +208,7 @@ if (isMain(import.meta.url)) {
       ...(values.now !== undefined ? { now: values.now } : {}),
     }), null, 2));
   } catch (error) {
-    console.error(error.message);
+    console.error(error.message, '\n' + receiptHelp('start'));
     process.exitCode = 2;
   }
 }
