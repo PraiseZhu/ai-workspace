@@ -3905,28 +3905,38 @@ for (const minutes of [29, 30, 359, 360, 361]) {
   });
 }
 
-test('#675 SC11：searchRoots 独立单章程搜索排除子 issue（-label:子issue 且跳过 declaredParent），不再误报无章程', () => {
+test('#675 SC11：searchRoots 独立单章程搜索排除子 issue（-label:子issue 且跳过 declaredParent），真独立单缺章程照报、真总单照常', () => {
   const fixture = searchFixture();
-  fixture[searchKey].items = [];
+  const realRoot = listedIssue(R, 400, {
+    labels: [{ name: '总issue' }],
+    body: '> 总 issue',
+  });
+  fixture[searchKey].items = [realRoot];
+  fixture[commentsKey(R, 400)] = [charterComment];
+  fixture[`api repos/${R}/issues/400/sub_issues?per_page=100`] = [];
   const childByLabel = listedIssue(R, 401, {
     labels: [{ name: '子issue' }],
     body: '普通正文',
   });
   const childByParent = listedIssue(R, 402, {
     labels: [],
-    body: `> 子 issue · 总 issue：${ref(10)} · 目标分支：main`,
+    body: `> 子 issue · 总 issue：${ref(400)} · 目标分支：main`,
   });
   const closedChildByParent = listedIssue(R, 403, {
     state: 'closed',
     closed_at: T('01:00'),
     labels: [],
-    body: `> 子 issue · 总 issue：${ref(10)}`,
+    body: `> 子 issue · 总 issue：${ref(400)}`,
   });
-  const realStandalone = listedIssue(R, 404, {
+  const realStandaloneWithCharter = listedIssue(R, 404, {
     labels: [],
     body: '> 独立 issue · 目标分支：main',
   });
-  fixture[standaloneSearchKey].items = [childByLabel, childByParent, realStandalone];
+  const realStandaloneMissingCharter = listedIssue(R, 405, {
+    labels: [],
+    body: '> 独立 issue · 目标分支：main',
+  });
+  fixture[standaloneSearchKey].items = [childByLabel, childByParent, realStandaloneWithCharter, realStandaloneMissingCharter];
   fixture[closedSearchKey].items = [closedChildByParent];
   fixture[commentsKey(R, 404)] = [{
     ...charterComment,
@@ -3934,6 +3944,13 @@ test('#675 SC11：searchRoots 独立单章程搜索排除子 issue（-label:子i
   }];
   fixture[timelineKey(R, 404)] = [];
   fixture[`api repos/${R}/issues/404/sub_issues?per_page=100`] = [];
+  // 真独立单评论里提到「批准执行章程」但没有有效章程标记，应照常报缺章程
+  fixture[commentsKey(R, 405)] = [{
+    id: 4051,
+    user: { login: 'lead-account' },
+    created_at: T('01:00'),
+    body: '讨论批准执行章程格式，但还没落盘',
+  }];
 
   const calls = [];
   const gh = Object.assign((args) => {
@@ -3945,11 +3962,11 @@ test('#675 SC11：searchRoots 独立单章程搜索排除子 issue（-label:子i
 
   const candidates = searchRoots(gh, 'lead-account', null, T('02:00'));
   assert.ok(calls.some((c) => c.includes(encodeURIComponent('-label:子issue'))), '独立单搜索须带 -label:子issue');
-  assert.deepEqual(candidates.map((c) => c.ref), [ref(404)]);
+  assert.deepEqual(candidates.map((c) => c.ref), [ref(400), ref(404), ref(405)]);
 
   calls.length = 0;
   const out = reconcileSearch({ gh, login: 'lead-account', installationOwner: null, now: T('02:00') });
-  assert.deepEqual(out.skipped, []);
-  assert.deepEqual(out.runs.map((r) => r.root), [ref(404)]);
+  assert.deepEqual(out.skipped, [{ root: ref(405), reason: '评论中未读到有效运行章程' }]);
+  assert.deepEqual(out.runs.map((r) => r.root), [ref(400), ref(404)]);
   assert.equal(calls.some((c) => /\/issues\/40[123]\//.test(c)), false);
 });

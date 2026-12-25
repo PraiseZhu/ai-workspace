@@ -181,6 +181,7 @@ test('#189 SC1：疏通不了按上一层是谁选首行——lead 发 wake_lead
   for (const must of ['`角色：lead`', 'direct 模式的 `角色：owner`', '首行 `[批准执行] 事故或卡住`']) {
     assert.ok(toBuild.includes(must), `上一层是 BUILD 那支应写「${must}」`);
   }
+  assert.equal(toBuild.includes('独立单主控'), false, '发给 BUILD 那支不得写按独立单主控地址投递');
   assert.equal(toBuild.includes('wake_lead'), false, '发给 BUILD 时不能用 wake_lead 首行');
   // 只按「角色」选首行的旧写法会把 direct 执行会话的失败以 wake_lead 发给 BUILD
   assert.equal(step.includes('`角色：owner` 时首行 `批准执行对账：<ref> wake_lead`'), false, '不能只按角色选上报首行');

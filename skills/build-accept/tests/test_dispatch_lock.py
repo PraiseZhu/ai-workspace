@@ -11,7 +11,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -435,35 +434,122 @@ class TakeoverTest(unittest.TestCase):
         mod.read_granted_capabilities = lambda client: ["sessions.dispatch"]
         fmt_ref = "example/project#10"
         ui_ref = "example/project#11"
-        mod.run_dispatch_script = lambda **kw: {
+        base_report = lambda version="v1": {
             "toDispatch": [],
-            "needs_format": [{"ref": fmt_ref, "reason": "缺范围章节"}],
-            "needs_ui_mockup": [{"ref": ui_ref, "reason": "缺界面稿"}],
+            "needs_format": [{"ref": fmt_ref, "reason": "缺范围章节", "bodyVersion": version}],
+            "needs_ui_mockup": [{"ref": ui_ref, "reason": "缺界面稿", "bodyVersion": version}],
         }
-        for bad_receipt in ({}, {"target_session_id": "test"}, {"ok": False, "target_session_id": "test"}):
-            with self.subTest(bad_receipt=bad_receipt), tempfile.TemporaryDirectory() as tmp:
+        mod.run_dispatch_script = lambda **kw: base_report("v1")
+
+        # 1) 回执丢失（{} / 缺 ok / TimeoutError）：记未确认；核对未入队才重发，已入队/已处理绝不重复启动
+        for lost_receipt in ({}, {"target_session_id": "test"}, TimeoutError("timeout")):
+            with self.subTest(lost_receipt=lost_receipt), tempfile.TemporaryDirectory() as tmp:
                 calls = []
+                verified = []
 
                 class Client:
                     def call(self, name, payload):
                         calls.append(payload)
-                        return bad_receipt if len(calls) <= 2 else {"ok": True}
+                        if len(calls) <= 2:
+                            if isinstance(lost_receipt, Exception):
+                                raise lost_receipt
+                            return lost_receipt
+                        return {"ok": True}
 
                 r1 = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
                 self.assertEqual(r1["needs_format"], [])
                 self.assertEqual(r1["needs_ui_mockup"], [])
-                self.assertEqual([f["kind"] for f in r1["failed"]], ["needs_format", "needs_ui_mockup"])
+                self.assertEqual([(f["kind"], f["reason"]) for f in r1["failed"]],
+                                 [("needs_format", "unconfirmed"), ("needs_ui_mockup", "unconfirmed")])
                 self.assertFalse((Path(tmp) / mod.STATE_FILE_NAME).exists())
 
-                r2 = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+                # 核对结果为未排队（False）→ 下一轮重发并确认落盘
+                r2 = mod.run_once(
+                    client=Client(), target_session_id="test", state_dir_path=Path(tmp),
+                    verify_aux_delivered=lambda **kw: (verified.append(kw["key"]), False)[1],
+                )
                 self.assertEqual(r2["failed"], [])
                 self.assertEqual(r2["needs_format"], [fmt_ref])
                 self.assertEqual(r2["needs_ui_mockup"], [ui_ref])
+                self.assertEqual(len(verified), 2)
                 self.assertEqual(len(calls), 4)
                 state = json.loads((Path(tmp) / mod.STATE_FILE_NAME).read_text(encoding="utf-8"))
                 self.assertIn(fmt_ref, state["needs_format"])
                 self.assertIn(ui_ref, state["needs_ui_mockup"])
 
+                # 同一「根单 + 动作 + 正文版本」再次出现时不重复启动
+                r3 = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(r3["needs_format"], [])
+                self.assertEqual(r3["needs_ui_mockup"], [])
+
+                # 正文版本变更（v2）后允许再次派发
+                mod.run_dispatch_script = lambda **kw: base_report("v2")
+                r4 = mod.run_once(client=Client(), target_session_id="test", state_dir_path=Path(tmp))
+                self.assertEqual(len(calls), 6)
+                self.assertEqual(r4["needs_format"], [fmt_ref])
+                self.assertEqual(r4["needs_ui_mockup"], [ui_ref])
+                mod.run_dispatch_script = lambda **kw: base_report("v1")
+
+        # 1b) 回执丢失后，核对发现 BUILD 已排队或已处理（True）→ 绝不重发
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+
+            class LostClient:
+                def call(self, name, payload):
+                    calls.append(payload)
+                    return {}
+
+            mod.run_once(client=LostClient(), target_session_id="test", state_dir_path=Path(tmp))
+            self.assertEqual(len(calls), 2)
+            r_dedup = mod.run_once(
+                client=LostClient(), target_session_id="test", state_dir_path=Path(tmp),
+                verify_aux_delivered=lambda **kw: True,
+            )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(r_dedup["failed"], [])
+            state = json.loads((Path(tmp) / mod.STATE_FILE_NAME).read_text(encoding="utf-8"))
+            self.assertIn(fmt_ref, state["needs_format"])
+            self.assertIn(ui_ref, state["needs_ui_mockup"])
+
+        # 2) 错误目标（target_session_id 不符）：不落盘、记 wrong_target、下轮重试到 BUILD
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+
+            class WrongTargetClient:
+                def call(self, name, payload):
+                    calls.append(payload)
+                    return {"ok": True, "target_session_id": "wrong-session"} if len(calls) <= 2 else {"ok": True, "target_session_id": "test"}
+
+            r1 = mod.run_once(client=WrongTargetClient(), target_session_id="test", state_dir_path=Path(tmp))
+            self.assertEqual([(f["kind"], f["reason"]) for f in r1["failed"]],
+                             [("needs_format", "wrong_target"), ("needs_ui_mockup", "wrong_target")])
+            self.assertFalse((Path(tmp) / mod.STATE_FILE_NAME).exists())
+            r2 = mod.run_once(client=WrongTargetClient(), target_session_id="test", state_dir_path=Path(tmp))
+            self.assertEqual(r2["failed"], [])
+            self.assertEqual(r2["needs_format"], [fmt_ref])
+            self.assertEqual(r2["needs_ui_mockup"], [ui_ref])
+
+        # 3) 明确拒绝（ok: False / HOST_NOT_READY）：不落盘、记 rejected、下轮直接重试
+        for rejected in ({"ok": False, "target_session_id": "test"}, {"code": "HOST_NOT_READY"}):
+            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+
+                class RejectedClient:
+                    def call(self, name, payload):
+                        calls.append(payload)
+                        return rejected if len(calls) <= 2 else {"ok": True}
+
+                r1 = mod.run_once(client=RejectedClient(), target_session_id="test", state_dir_path=Path(tmp))
+                self.assertEqual([(f["kind"], f["reason"]) for f in r1["failed"]],
+                                 [("needs_format", "rejected"), ("needs_ui_mockup", "rejected")])
+                self.assertFalse((Path(tmp) / mod.STATE_FILE_NAME).exists())
+                r2 = mod.run_once(client=RejectedClient(), target_session_id="test", state_dir_path=Path(tmp))
+                self.assertEqual(r2["failed"], [])
+                self.assertEqual(r2["needs_format"], [fmt_ref])
+                self.assertEqual(r2["needs_ui_mockup"], [ui_ref])
+
+        # 4) 仅返回 target_session_id + wake_kind（无 ok 键）时仍判确认
         with tempfile.TemporaryDirectory() as tmp:
             class QueuedClient:
                 def call(self, name, payload):

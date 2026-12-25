@@ -39,7 +39,7 @@ test('#208、原技能仓 #248：direct 执行会话发给 BUILD 的只有交接
   assert.deepEqual(kinds, ['交接验收', '需要用户点名', '事故或卡住']);
   for (const kind of kinds) assert.ok(docs.includes(`[批准执行] ${kind}`), `${kind} 应是 BUILD 四种固定消息之一`);
   assert.match(protocol, /direct 模式(?:没有|不另开) lead，上表的消息一条都不发/);
-  assert.match(skill, /发给(?:BUILD|独立单主控)的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种/);
+  assert.match(skill, /发给 BUILD 的 `acceptor_session` 只有交接验收、需要用户点名、事故或卡住 3 种/);
 });
 
 test('#675 SC3：direct 模式只允许交接验收、点名、事故 3 种消息，不读 independent_lead 也不接受 --sender 转达', (t) => {
