@@ -49,10 +49,12 @@ function readTime(file) {
 }
 
 // 交接在锁内发布评论，发布失败时不占用窗口。不同主题互不阻塞。
-import { checkCurrent } from './charter.mjs';
+import { ghRunner } from './lib/github.mjs';
+import { directAcceptor } from './lib/session-ref.mjs';
+import { read as readCharter, checkCurrent } from './charter.mjs';
 
 export function toBuild({
-  request, answers, gh, lead, batch,
+  request, answers, gh, lead, batch, charter,
   kind, mode = 'lead', ref, session, topic, body, reason, round,
   stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec'),
   now, timeoutMs,
@@ -84,6 +86,13 @@ export function toBuild({
       throw new Error(`请回答三问：用户是否已经批过、是否真的跳过测试或审查或检查、是否只能由用户本人做。按实际情况填写，例如 --answers '{"approved":false,"skipped":false,"userOnly":true}'`);
     }
   }
+  let delivery = {};
+  if (mode === 'direct') {
+    if (!ref) throw new Error('独立单须提供 --ref 核实章程');
+    const current = charter ?? readCharter({ gh: gh ?? ghRunner(null), rootRef: ref }).charter;
+    if (current?.mode !== 'direct') throw new Error('未找到独立单章程');
+    delivery = { target_session_id: directAcceptor(current.acceptor_session) };
+  }
   const prefix = video ? '[视频] ' + videoKinds.get(kind) : '[批准执行] ' + kinds[kind] + (round ? ' · 第 ' + round + ' 次' : '');
   const first = kind === 'incident' && session ? prefix : prefix + ' ' + target;
   const subject = topic.trim().replace(/\s+/g, ' ');
@@ -106,7 +115,7 @@ export function toBuild({
     } finally {
       rmSync(temp, { force: true });
     }
-    return { message: first + '\n' + text + (kind === 'need-user'
+    return { ...delivery, message: first + '\n' + text + (kind === 'need-user'
       ? '\n已批、真跳过、仅本人：' + [answers.approved, answers.skipped, answers.userOnly].map(x => x ? '是' : '否').join('、') : '') };
   }, { timeoutMs });
 }

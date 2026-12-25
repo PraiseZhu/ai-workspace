@@ -15,6 +15,9 @@ export const BUILD_DISPATCH_FOOTER = previousFooter + '直派遇到新增独立�
 
 /** 从消息尾部行数组中剥离统一尾注行（用于 charter.mjs parseBuildStart 解析附带修复要求时不误拒尾注）。 */
 export function stripBuildDispatchFooterLines(lines) {
-  const hints = [AGY_RULE_HINT, BUILD_DISPATCH_FOOTER, previousFooter, legacyFooter];
+  // 只解析上一版已在途的完整尾注，不接受任意后缀。
+  const retired = BUILD_DISPATCH_FOOTER + '独立单例外：交接、点名和事故一律发给生成器返回的独立单' +
+    '主控，由主控验收。';
+  const hints = [AGY_RULE_HINT, retired, BUILD_DISPATCH_FOOTER, previousFooter, legacyFooter];
   return (Array.isArray(lines) ? lines : []).filter(line => !hints.includes(String(line ?? '').trim()));
 }

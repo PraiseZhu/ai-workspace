@@ -335,3 +335,14 @@ test('#675 SC9 回放：占位后崩溃、回执丢失、重启迟到回执、�
   assert.equal(c4.run({ receipt: 'failed' }).status, 'failed');
   assert.throws(() => c4.run({ scheduled: true, now: t0 + 60_000, dispatch: { ...dispatch, destination: 'dest-b' } }), /原投递对象/);
 });
+
+test('#675 SC9：已送达未接手跨日核实不会降为待核', () => {
+  const { run, comments } = fixture();
+  run();
+  run({receipt:'delivered'});
+  for (let day = 1; day <= 5; day++) {
+    assert.equal(run({ now:Date.now() + day * 25 * 3600000 }).status, 'reconcile');
+    run({receipt:'delivered'});
+  }
+  assert.ok(!comments.some(c => c.body.includes('送达待核')));
+});

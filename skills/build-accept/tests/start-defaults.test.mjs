@@ -175,7 +175,7 @@ test('#171 SC3 CLI 端到端：--gh-fixture 下新 Mivo 仓 3、5 子 issue 和�
         script,
         rootRef,
         '--device', DEVICE,
-        '--acceptor-session', ACCEPTOR,
+        '--acceptor-session', bindings['m4-pro'] + '::coordinator',
         '--user-words', STANDING_AUTH_VERBATIM,
         ...startReceiptArgs(), '--gh-fixture', fixturePath,
         '--now', NOW,
@@ -333,7 +333,7 @@ test('#238 SC3：start.mjs 对新 Mivo 仓生成 prereview: off，其他仓（�
       const fixturePath = join(dir, `${rootRef.replace(/[^a-z0-9]/gi, '_')}.json`);
       writeFileSync(fixturePath, JSON.stringify(fixture));
       const res = spawnSync(process.execPath, [
-        script, rootRef, '--device', DEVICE, '--acceptor-session', ACCEPTOR,
+        script, rootRef, '--device', DEVICE, '--acceptor-session', bindings['m4-pro'] + '::coordinator',
         '--user-words', STANDING_AUTH_VERBATIM, ...startReceiptArgs(), '--gh-fixture', fixturePath, '--now', NOW,
       ], { encoding: 'utf8' });
       assert.equal(res.status, 0, res.stderr);
@@ -547,7 +547,7 @@ test('#267 SC1/SC3：默认章程 early_start 为 true，且 open-issue 依赖�
       script,
       'PraiseZhu/ai-workspace#267',
       '--device', DEVICE,
-      '--acceptor-session', ACCEPTOR,
+      '--acceptor-session', bindings['m4-pro'] + '::coordinator',
       '--user-words', STANDING_AUTH_VERBATIM,
       ...startReceiptArgs(), '--gh-fixture', fixturePath,
       '--now', NOW,
@@ -629,7 +629,7 @@ test('#295 SC1：start.mjs 为公开仓生成脱敏 acceptor_session（local:bui
     const cli = spawnSync(process.execPath, [
       script, 'acme/open-pub#1',
       '--device', DEVICE,
-      '--acceptor-session', ACCEPTOR,
+      '--acceptor-session', bindings['m4-pro'] + '::coordinator',
       '--user-words', STANDING_AUTH_VERBATIM,
       '--kind', '逻辑',
       ...startReceiptArgs(), '--gh-fixture', fixturePath,
@@ -710,7 +710,7 @@ test('#311 SC1/SC2：独立 issue 输出 pin_new_lead: false 与非空 reason，
       const res = spawnSync(process.execPath, [
         script, ref,
         '--device', DEVICE,
-        '--acceptor-session', ACCEPTOR,
+        '--acceptor-session', bindings['m4-pro'] + '::coordinator',
         '--user-words', STANDING_AUTH_VERBATIM,
         ...startReceiptArgs(), '--gh-fixture', fixturePath,
         '--now', NOW,
@@ -835,7 +835,7 @@ test('#521 开工消息拒绝额外提示，保留修复要求', (t) => {
   }));
   const res = spawnSync(process.execPath, [
     fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), root, '--device', DEVICE,
-    '--acceptor-session', ACCEPTOR, '--user-words', '更新界面',
+    '--acceptor-session', bindings['m4-pro'] + '::coordinator', '--user-words', '更新界面',
     ...startReceiptArgs(), '--gh-fixture', fixture, '--now', NOW,
   ], { encoding: 'utf8' });
   assert.equal(res.status, 0, res.stderr);
@@ -857,12 +857,13 @@ test('#521 开工消息拒绝额外提示，保留修复要求', (t) => {
 
 test('BUILD 按实际身份开总单、接手和直派，改派必须核实失败', () => {
   const root = 'acme/app#163';
-  const args = { root, device: DEVICE, acceptor: ACCEPTOR, rootTitle: '修复派单',
+  const args = { root, device: DEVICE, acceptor: bindings['m4-pro'] + '::coordinator', rootTitle: '修复派单',
     userWords: STANDING_AUTH_VERBATIM, childCount: 0, now: NOW, buildSession: 'coordinator' };
   const native = { ...source('cc', 'praise-build'), harness: 'cc', model: 'claude-opus-5-5', provider_id: 'anthropic', effort: 'xhigh' };
   const backup = { ...source('acp'), harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy', effort: 'xhigh' };
   const run = (current_route, extra) => startRequest({ ...args,
     buildDigest: JSON.stringify({ ok: true, session_id: 'coordinator', current_route }), ...extra });
+  assert.throws(() => run(native, { acceptor: ACCEPTOR, isPublic: false }), /BUILD/);
   for (const build of [native, backup])
     assert.equal(run(build, { rootTitle: '[总] 重新接手', replaceLead: LEAD }).model_group, 'praise-decide');
   for (const build of [native, backup]) {
@@ -896,7 +897,7 @@ test('开工拒绝不完整的回执时提供实际来源与参数指引', t => 
   for (const args of [[], ['--build-session', 'coordinator', '--build-digest', '{}']]) {
     const result = spawnSync(process.execPath, [
       fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)), MIVO_NEW + '#301', '--device', 'local',
-      '--acceptor-session', ACCEPTOR, '--user-words', '校验派单', '--gh-fixture', fixture, ...args,
+      '--acceptor-session', bindings['m4-pro'] + '::coordinator', '--user-words', '校验派单', '--gh-fixture', fixture, ...args,
     ], { encoding: 'utf8' });
     assert.equal(result.status, 2);
     assert.equal(result.stdout, '');

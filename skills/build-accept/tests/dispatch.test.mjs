@@ -2860,3 +2860,20 @@ test('#644 立即交接只附加提醒，不转发旧授权', async () => {
   });
   assert.equal(result.message, `批准执行 ${ref}。仅按本人在根单的明确授权办理，先核实最新正文及归属。\n${reminder}`);
 });
+
+test('#675 SC10：真实选择器按补件动作和正文版本过滤，正文变更可再次派发', () => {
+  for (const [state, list, cache] of [['invalid','needs_format','needsFormatCache'], ['needs_ui_confirm','needs_ui_mockup','needsUiMockupCache']]) {
+    const select = (body, history = {}) => selectCandidates([
+      { ...makeBoardItem({ url:'https://github.com/PraiseZhu/ai-workspace/issues/160', title:'补件', priority:'P1' }), body },
+    ], {
+      readCharter: () => ({ok:true, charter:null}),
+      readBatchStatus: ref => ({ok:true, items:[{ref, state, reason:'缺界面稿'}]}),
+      [cache]:history,
+    })[list];
+    const [first] = select('正文一');
+    assert.match(first.bodyVersion, /^[a-f0-9]{64}$/);
+    const history = { [first.ref + '|' + first.bodyVersion]:Date.now() };
+    assert.equal(select('正文一', history).length, 0);
+    assert.notEqual(select('正文二', history)[0].bodyVersion, first.bodyVersion);
+  }
+});

@@ -11,7 +11,7 @@ import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/ex
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
 import {
-  BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo,
+  BUILD_ACCEPTOR_REF, directAcceptor, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo,
 } from '../../approve-exec/scripts/lib/session-ref.mjs';
 
 const SESSION_ADDRESS_RE = /^[a-f0-9]{64}::[\w-]+$/;
@@ -119,6 +119,7 @@ export function startRequest({ root, device, buildDigest, buildSession, failure,
     throw new Error('只有独立逻辑单派不出去时才可改派');
   if (!video && (buildSession !== undefined || buildDigest !== undefined || logicFailed || (!offline && !gh))) {
     const dispatcher = controller(buildDigest, buildSession, 'BUILD');
+    if (standalone) directAcceptor(acceptor, buildSession);
     if (standalone) group = dispatchGroup(dispatcher, normalizedKind ?? '混合', { logicFailed, failure, item: ref });
   } else if (standalone) {
     group = normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui';

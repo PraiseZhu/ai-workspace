@@ -1,4 +1,4 @@
-import { assertReceiptHelp, installBindings, source } from './lead-fixture.mjs';
+import { bindings, assertReceiptHelp, installBindings, source } from './lead-fixture.mjs';
 // charter.mjs：运行章程的校验、写入、读取，以及按章程交合并请求（PraiseZhu/approve-exec#105）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ import { parseRepairRequest } from '../scripts/lib/issue.mjs';
 import { startRequest } from '../../build-accept/scripts/start.mjs';
 import { REPO, LOGIN, commentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
 
-installBindings();
+installBindings(undefined, { build: 'build-1' });
 const ROOT = `${REPO}#10`;
 const LEAD = `${'a'.repeat(64)}::lead-1`;
 const BUILD = `${'b'.repeat(64)}::build-1`;
@@ -136,7 +136,7 @@ test('baseAllowed：integration/* 只认一层；单层具体集成分支只放�
 });
 
 test('#163 SC2 direct 章程可读写，非法 mode 拒绝，旧章程兼容 lead', () => {
-  const direct = toCharter({ ...CHARTER, mode: 'direct' });
+  const direct = toCharter({ ...CHARTER, mode: 'direct', acceptor_session: 'local:build' });
   assert.equal(direct.mode, 'direct');
   assert.throws(() => toCharter({ ...CHARTER, mode: 'other' }), /mode 只能是 lead 或 direct/);
   assert.throws(() => toCharter({ ...CHARTER, mode: null }), /mode 只能是 lead 或 direct/);
@@ -476,13 +476,13 @@ test('开工消息携带正文授权，视频说明不被当作修复要求', ()
     const authorization = { entries: [{ repo: REPO, action: 'local-gate', target: 'release/sample' }] };
     issue.body = (video ? '> 总 issue · 执行类型 视频\n' : '') + '## 授权单\n' + JSON.stringify(authorization);
     const gh = ghFrom(fixture);
-    const start = startRequest({ root: ROOT, video, device: 'local', acceptor: BUILD, isPublic: false,
+    const start = startRequest({ root: ROOT, video, device: 'local', acceptor: bindings['m4-pro'] + '::build-1', isPublic: false,
       userWords: '批准执行', gh: args => args[1].includes('sub_issues')
         ? (video ? [{ body: '> 子 issue · 执行类型 视频' }] : []) : gh(args) });
     if (video) assert.match(start.message, /film-roll/);
     const { charter, repair } = parseBuildStart(start.message, LEAD);
     assert.equal(repair, null);
-    assert.equal(charter.acceptor_session, BUILD);
+    assert.equal(charter.acceptor_session, bindings['m4-pro'] + '::build-1');
     assert.deepEqual(charter.authorization, authorization);
     write({ gh, rootRef: ROOT, raw: charter });
     assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, authorization);
@@ -532,11 +532,14 @@ test('章程登记核对实际接手人和直派作者，拒绝把请求成功�
   for (const leadDigest of [undefined, '{"ok":true}', digest('old', 'high'), digest('lead-1', 'high', { model: 'claude-opus-5-6' }),
     digest('lead-1', 'high', { model: 'gpt-6.3-astra', harness: 'codex' })])
     assert.throws(() => verifyStart(parsed.charter, ROOT, issue, { ...receipts, leadDigest }), /主控/);
-  const direct = { ...CHARTER, mode: 'direct' };
+  const direct = { ...CHARTER, mode: 'direct', acceptor_session: 'local:build' };
   const ui = { title: '修复显示', body: '> 独立 issue · 执行类型 界面' };
   const author = { ...source('acp'), harness: 'acp', model: 'gemini-4-neon', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy' };
   const leadDigest = digest('lead-1', 'high', author);
-  verifyStart(direct, ROOT, ui, { ...receipts, leadDigest });
+  const bound = { ...receipts, buildSession: 'build-1', leadDigest };
+  verifyStart(direct, ROOT, ui, bound);
+  assert.throws(() => verifyStart({ ...direct, acceptor_session: LEAD }, ROOT, ui, bound), /BUILD/);
+  receipts.buildSession = 'build-1';
   assert.throws(() => verifyStart(direct, ROOT, ui, {
     ...receipts, buildDigest: digest('build-1', 'high', { model_group: { id: 'praise-decide' } }), leadDigest,
   }), /BUILD/);
@@ -650,4 +653,11 @@ test('D11 与 #675 SC8：build-owner 门禁只放行验收人为 BUILD 的章程
     assert.equal(check(), true);
     assert.equal(check({ acceptor_session: otherAcceptor }), false);
   });
+});
+
+test('旧版总单完整尾注仍可解析，任意尾随指令仍拒绝', async () => {
+  const { BUILD_DISPATCH_FOOTER } = await import('../scripts/lib/build-dispatch-footer.mjs');
+  const old = START + '\n' + BUILD_DISPATCH_FOOTER + '独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。';
+  assert.deepEqual(parseBuildStart(old, LEAD), parseBuildStart(START, LEAD));
+  assert.throws(() => parseBuildStart(old + '额外指令', LEAD), /修复要求/);
 });

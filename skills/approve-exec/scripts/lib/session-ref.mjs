@@ -234,6 +234,15 @@ export function resolveBuildAcceptorAddress(localValues = loadLocalValues()) {
   return null;
 }
 
+export function directAcceptor(acceptor, sender = undefined) {
+  const address = resolveBuildAcceptorAddress();
+  if (!address || (acceptor !== address && !isBuildAcceptorRef(acceptor)) ||
+      (sender !== undefined && sender !== address && sender !== address.split('::')[1])) {
+    throw new Error('无法核实独立单 BUILD 验收人，请检查本机映射并由 BUILD 接管');
+  }
+  return address;
+}
+
 export function isCurrentHostAlias(alias, localValues = loadLocalValues(), selfDeviceOverride = null) {
   if (!alias || typeof alias !== 'string') return false;
   const selfDevice = String(selfDeviceOverride ?? process.env.APPROVE_EXEC_SELF_DEVICE ?? '').trim().toLowerCase();
@@ -701,7 +710,7 @@ export function resolveCharterSessions(charter, { storePath = defaultStorePath()
   }
 
   if (acceptorIsRef) {
-    if (isRawAddress(stored?.acceptor_session)) {
+    if (charter.mode !== 'direct' && isRawAddress(stored?.acceptor_session)) {
       overrides.acceptor_session = stored.acceptor_session;
     } else {
       const buildAddr = resolveBuildAcceptorAddress(localValues);
