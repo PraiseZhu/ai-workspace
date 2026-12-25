@@ -3,6 +3,7 @@
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
 // 输出 { head, issue, review, e2e, review_tier, review_route, test_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
+import { isNewMivoRepo } from '../../approve-exec/scripts/lib/pass-record.mjs'
 import { reviewSuffix, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
@@ -122,9 +123,10 @@ export function readPr({ repo, pr }, { gh = runGh } = {}) {
 export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
   const entries = readPrFileEntries((args) => JSON.parse(gh(args)), repo, pr)
   return entries.flatMap((entry) => {
-    const record = { filename: entry?.filename, additions: entry?.additions, deletions: entry?.deletions, changes: entry?.changes }
+    if (typeof entry?.filename !== 'string' || !entry.filename.trim()) throw new Error('PR 文件名缺失，无法核对审查风险')
+    const record = { filename: entry.filename, additions: entry?.additions, deletions: entry?.deletions, changes: entry?.changes }
     return entry?.previous_filename ? [record, { ...record, filename: entry.previous_filename }] : [record]
-  }).filter((entry) => entry.filename)
+  })
 }
 
 function hasConfiguredLightRoute(id) {
@@ -217,7 +219,8 @@ export function buildPackets(opts, pr) {
     section('已知环境失败（main 上同样存在，不算本 PR 问题）', knownEnv),
   ].join('')
   const reviewRouteLine = `\n派工路由：派单时只传 model_group="${reviewRoute}"，禁止写死 model / agent / provider_id / effort。`
-  const e2eRouteLine = `\n派工路由：派单时只传 model_group="${testRoute}"（真机手测传 "${HANDTEST_ROUTE}"），禁止写死 model / agent / provider_id / effort。`
+  const e2eRouteLine = `\n派工路由：派单时只传 model_group="${testRoute}"（真机手测传 "${HANDTEST_ROUTE}"），禁止写死 model / agent / provider_id / effort。` +
+    (isNewMivoRepo(repo) ? '' : '成功行前一行写 assert 后接单行 JSON，case、expected、actual 分别填实测用例、预期和实测结果（非空字符串），不符或未实测禁止报成功。')
   const review = [
     `单审 ${id}，${head}。${round}`,
     common,
@@ -248,6 +251,7 @@ export function buildPackets(opts, pr) {
   return {
     head: pr.head,
     issue,
+    registration: '完成后由派工会话用 get_task_digest 分别重读关联本 PR 的作者、审查员和测试员。强审来源不足时排队，不得用轻量备用登记。',
     review: review + reportRule('reviewer', pr.head),
     e2e: e2e + reportRule('tester', pr.head),
     review_tier: risk.tier,

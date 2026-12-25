@@ -1,0 +1,66 @@
+// 登记只信派工会话在完成回报之后向宿主读回的记录，命令行摘要只用来交叉核对。
+import { readFileSync } from 'node:fs'
+import { assertIndependent, digestRoute, seat, verifyCandidate } from '../../approve-exec/scripts/lib/seat-check.mjs'
+
+function latestDigest(db, lead, id, after, parseResult) {
+  const rows = db.prepare(`SELECT u.content AS request, r.content AS response
+    FROM messages u LEFT JOIN messages r ON r.session_id=u.session_id AND r.role='tool_result'
+      AND r.tool_use_id=u.tool_use_id AND r.rewind_at IS NULL AND r.rowid>u.rowid
+    WHERE u.session_id=? AND u.role='tool_use' AND u.rewind_at IS NULL
+      AND u.rowid>? AND u.content LIKE '%get_task_digest%' ORDER BY u.rowid DESC, r.rowid DESC`)
+  for (const row of rows.iterate(lead, after)) {
+    const call = JSON.parse(row.request)
+    const tool = call.mcpToolName ?? call.toolName ?? call.name
+    const input = typeof call.input === 'string' ? JSON.parse(call.input) : call.input
+    if (tool !== 'mcp__cindy_helper__call_tool' || input?.name !== 'get_task_digest' ||
+        input.args?.session_id?.split('::').at(-1) !== id) continue
+    const result = parseResult(row.response)
+    if (result?.ok !== true || result.session_id !== id || !result.current_route?.provider_id) break
+    return result
+  }
+  throw new Error('请在回报后用 get_task_digest 重新读取实际作者、审查员和测试员，缺少可核实的宿主回执')
+}
+
+export function verifySource(db, worker, receipts, route, after, parseResult) {
+  const { lead_session_id: lead, session_id: local, remote_session_id: remote, role } = worker
+  const authorId = JSON.parse(receipts['author-digest']).session_id
+  if ([local, remote].includes(authorId)) throw new Error('审测会话不能是作者本人')
+  const parent = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(lead)
+  const controller = seat(parent, '派工主控')
+  const author = latestDigest(db, lead, authorId, after, parseResult)
+  const ref = receipts.repo.split('/')[1] + '#' + receipts.pr
+  if (!String(author.pr_status).split(';').some(line => line.split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())) {
+    throw new Error('实际作者回执未关联当前 PR')
+  }
+  const actor = latestDigest(db, lead, remote || local, after, parseResult)
+  const actual = actor.current_route
+  const writer = author.current_route
+  for (const [key, result] of [['author', author], [role, actor]]) {
+    const raw = receipts[key + '-digest']
+    if (key === 'tester' && !raw) continue
+    const claimed = digestRoute(raw, key, result.session_id)
+    const observed = seat(result.current_route)
+    const supplied = JSON.parse(raw).current_route
+    if (claimed.model !== observed.model || claimed.harness !== observed.harness ||
+        ['provider_id', 'effort'].some(field => field in supplied && supplied[field] !== result.current_route[field])) {
+      throw new Error('会话回执与宿主实际来源不符，切模后请重新核对')
+    }
+  }
+  if (role === 'reviewer') assertIndependent(writer, actual)
+  if (!remote) {
+    const localSeat = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(local)
+    const current = seat(localSeat, role)
+    const result = seat(actual, role)
+    if (current.harness !== result.harness || current.model !== result.model) {
+      throw new Error('宿主会话已切模，请重新核对实际来源')
+    }
+  }
+  const group = route.route
+  if (route.mode === 'model_group' && (actual.model_group?.id ?? actual.model_group) !== group) {
+    throw new Error('实际来源与宿主派工路由不符')
+  }
+  const { routes } = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
+  verifyCandidate(actual, group, routes)
+  return JSON.stringify([lead, controller, authorId, writer.harness, writer.model, writer.provider_id, writer.effort,
+    actual.harness, actual.model, actual.provider_id, actual.effort, group])
+}

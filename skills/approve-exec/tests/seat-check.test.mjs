@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertIndependent, digestRoute } from '../scripts/lib/seat-check.mjs';
+import { assertIndependent, digestRoute, reviewSuffix, verifyCandidate } from '../scripts/lib/seat-check.mjs';
 
 test('模型或 harness 任一相同都拦，真实型号缺失不猜', () => {
   const a = { harness: 'acp', model: 'gemini-4-neon' };
@@ -56,5 +56,28 @@ test('27 次派工，4 双重冲突、5 仅同运行工具、18 放行', () => {
 test('空白或非字符串会话不能作为作者回执', () => {
   for (const session_id of [' ', ' author ', true, {}]) {
     assert.throws(() => digestRoute(JSON.stringify({ ok: true, session_id, current_route: astra }), '作者'), /真实会话/);
+  }
+});
+
+test('#604 两种作者互换，标准和深审分别以 high、xhigh 为下限，轻审允许合规备用', () => {
+  const fallback = { harness: 'pi', model: 'sample/flash', provider_id: 'sample', effort: 'max' };
+  for (const [writer, reviewer] of [[neon, astra], [astra, neon]]) {
+    assertIndependent(writer, reviewer);
+    const suffix = reviewSuffix(writer);
+    const actor = { ...reviewer, provider_id: 'fixture', effort: 'high' };
+    for (const tier of ['', '-light', '-deep']) {
+      const group = 'praise-review' + tier + suffix;
+      const routes = [{ id: group, candidates: [actor, fallback].map(r => ({
+        agentKind: r.harness, providerId: r.provider_id, model: r.model,
+      })) }];
+      const verify = route => verifyCandidate(route, group, routes);
+      if (tier === '-light') verify(fallback);
+      else assert.throws(() => verify(fallback), /排队/);
+      if (tier === '-deep') assert.throws(() => verify(actor), /排队/);
+      else verify(actor);
+      verify({ ...actor, effort: 'xhigh' });
+      assert.throws(() => verify({ ...actor, effort: undefined }));
+      assert.throws(() => verify({ ...actor, provider_id: 'wrong' }));
+    }
   }
 });
