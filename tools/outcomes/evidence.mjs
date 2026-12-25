@@ -88,8 +88,10 @@ function replay(requestId, reports, decisions, listed, incidents) {
     const last = events.at(-1)
     if (last?.seq === fact.seq) {
       check(Object.keys(fact).every(k => last[k] === fact[k]))
-      gaps.add('duplicate')
-      if (last.proofs.some(p => p.source === source && p.evidence === evidence)) continue
+      if (last.proofs.some(p => p.source === source && p.evidence === evidence)) {
+        gaps.add('duplicate')
+        continue
+      }
       last.proofs.push({ source, evidence })
     } else {
       events.push({ ...fact, proofs: [{ source, evidence }] })
@@ -97,13 +99,8 @@ function replay(requestId, reports, decisions, listed, incidents) {
   }
   for (const e of events) {
     e.classification = classify(e, rules)
-    const key = [e.goal, e.faultId, e.goalVersion, e.constraintVersion].join('-')
+    const key = [e.goal, e.faultId, e.goalVersion, e.constraintVersion, e.expected].join('-')
     const final = e.proofs.some(p => p.evidence === 'final')
-    if (e.expected === e.actual && e.actual !== 'unknown' &&
-        e.proofs.some(p => !signals.has(p.evidence))) {
-      if (final) successes.delete(key)
-      else successes.add(key)
-    }
     if (e.classification === 'unknown') gaps.add('unknown')
     if (e.classification === 'deviation') {
       if (!open.has(key)) {
@@ -117,7 +114,11 @@ function replay(requestId, reports, decisions, listed, incidents) {
       }
       open.get(key).events.push(e)
     } else if (['matched', 'changedMind'].includes(e.classification)) {
-      if (!final) continue
+      if (!final) {
+        successes.add(key)
+        continue
+      }
+      successes.delete(key)
       const incident = open.get(key)
       if (incident) {
         incident.events.push(e)
