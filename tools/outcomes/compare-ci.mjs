@@ -157,8 +157,12 @@ export async function ciOutcome({ branch = 'main', commits = [], fixes = [] } = 
     if (!seen.has(id)) gaps.push({ reason: 'unobserved-failure', key: JSON.parse(id)[0] })
   }
   for (const incident of incidents) {
-    const latest = head.rows.get(keyOf(incident))?.at(-1)?.[1].status
-    incident.recovered = incident.recoveredAt !== null && head.complete && latest === 'success'
+    const key = keyOf(incident)
+    const latest = head.rows.get(key)?.at(-1)?.[1].status
+    // 曾独立通过后，另一签名失败不会重新打开旧故障。缺项或复发仍不能放行。
+    const observed = head.complete && (latest === 'success' || latest === 'failure')
+    const unresolved = active.get(key).has(JSON.stringify([key, incident.error]))
+    incident.recovered = incident.recoveredAt !== null && observed && !unresolved
     if (incident.recovered) incident.action = 'observe'
     else if (incident.suspectedFlaky && latest === 'success') incident.action = 'verify-flaky'
     else incident.action = latest === 'failure' ? 'investigate' : 'collect-evidence'
