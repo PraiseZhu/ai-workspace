@@ -92,6 +92,7 @@ const ALL_IDS = [
   'praise-handtest',
   'praise-im',
 ];
+const ADDABLE = ALL_IDS.filter(id => !['praise-build', 'praise-decide'].includes(id));
 const VIDEO = loadVideoRoutesSpec(REPO_ROOT);
 const VIDEO_IDS = [
   'video-lead', 'video-make', 'video-qc', 'video-qc-b',
@@ -540,7 +541,7 @@ test('display names are the short English set, in definition order', () => {
 });
 
 // PraiseZhu/ai-workspace#61 SC3: an old full copy on a non-lead computer is removed, the user's routes stay
-test('applying on M1 MAX removes every praise-* copy, keeps Lead Agent and src: routes in order, backs up first', (t) => {
+test('applying on M1 MAX does not claim existing routes on a device with no definitions', (t) => {
   const home = tmp(t);
   const ownerDir = join(home, 'Library', 'Application Support', 'CindyGlobal', 'owners', SPEC.ownerId);
   mkdirSync(ownerDir, { recursive: true });
@@ -555,22 +556,11 @@ test('applying on M1 MAX removes every praise-* copy, keeps Lead Agent and src: 
   writeFileSync(file, `${JSON.stringify({ routes: [LEAD_AGENT, ...oldCopies, srcRoute] }, null, 2)}\n`);
 
   const first = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, device: 'm1-max' });
-  assert.equal(first.device, 'm1-max');
-  assert.equal(first.results[0].action, 'updated');
-  const stored = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(stored.routes, [LEAD_AGENT, srcRoute]);
-  assert.equal(stored.routes.filter((r) => r.id.startsWith(PREFIX)).length, 0);
-  const backups = readdirSync(ownerDir).filter((n) => n.includes('.bak-'));
-  assert.equal(backups.length, 1);
-  const backedUp = JSON.parse(readFileSync(join(ownerDir, backups[0]), 'utf8'));
-  assert.equal(backedUp.routes.length, ALL_IDS.length + 2);
-
-  const second = applyModelGroups({ repoRoot: REPO_ROOT, platform: 'darwin', homeDir: home, device: 'm1-max' });
-  assert.equal(second.results[0].action, 'unchanged');
-  assert.equal(readdirSync(ownerDir).filter((n) => n.includes('.bak-')).length, 1);
+  assert.equal(first.results[0].action, 'unchanged');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes, [LEAD_AGENT, ...oldCopies, srcRoute]);
+  assert.deepEqual(readdirSync(ownerDir), ['model-groups.json']);
 });
 
-// SC2
 test('SG-Cindy and SG-Google get only praise-handtest with their provider and domestic guardrails', () => {
   const sgCindy = selectRoutesForDevice(SPEC, 'sg-cindy');
   assert.deepEqual(
@@ -630,47 +620,22 @@ test('SG-Cindy and SG-Google get only praise-handtest with their provider and do
 });
 
 // SC1
-test('merge keeps Lead Agent verbatim, replaces the old praise-review, adds the other 10; second run is byte-identical', (t) => {
-  const root = tmp(t);
-  const file = join(root, 'model-groups.json');
-  const original = { routes: [LEAD_AGENT, OLD_REVIEW], hiddenAuto: ['auto:x'] };
-  writeFileSync(file, `${JSON.stringify(original, null, 2)}\n`);
+test('only append missing workspace routes, preserve unknown prefix matches and manual edits', (t) => {
+  const before = [LEAD_AGENT, { id: 'praise-custom' }, OLD_REVIEW, SRC_ROUTE];
+  const file = writeModelGroups(t, before);
   const routes = selectRoutesForDevice(SPEC, 'm3max');
-  const now = new Date('2026-12-02T10:00:00.000Z');
-
-  const first = applyToFile(file, routes, PREFIX, { now });
-  assert.equal(first.action, 'updated');
-  const after = JSON.parse(readFileSync(file, 'utf8'));
-  // PraiseZhu/ai-workspace#89: managed routes first in definition order (Decide on top), user routes after
-  assert.deepEqual(after.routes.map((r) => r.id), [...ALL_IDS, LEAD_AGENT.id]);
-  assert.equal(JSON.stringify(after.routes.at(-1)), JSON.stringify(LEAD_AGENT));
+  const first = applyToFile(file, routes, PREFIX);
+  assert.deepEqual(first.drift, ['praise-review']);
+  assert.deepEqual(first.blocked, ['praise-build', 'praise-decide']);
+  const bytes = readFileSync(file, 'utf8');
+  const after = JSON.parse(bytes);
+  assert.deepEqual(after.routes.slice(0, before.length), before);
+  assert.deepEqual(after.routes.slice(before.length).map(r => r.id), ADDABLE.filter(id => id !== OLD_REVIEW.id));
   assert.deepEqual(after.hiddenAuto, ['auto:x']);
-  // the old praise-review takes the new definition
-  const review = after.routes.find((r) => r.id === 'praise-review');
-  assert.equal(review.name, 'Review');
-  assert.equal(review.candidates[0].model, 'gpt-6.3-astra');
-  assert.equal(after.routes.length, ALL_IDS.length + 1);
-
-  const bytes = readFileSync(file);
-  const backupsBefore = readdirSync(root).filter((n) => n.includes('.bak-')).length;
-  const second = applyToFile(file, routes, PREFIX, { now: new Date('2026-12-02T11:00:00.000Z') });
-  assert.equal(second.action, 'unchanged');
-  assert.equal(readFileSync(file).equals(bytes), true);
-  assert.equal(readdirSync(root).filter((n) => n.includes('.bak-')).length, backupsBefore);
-});
-
-test('merge drops stale praise-* routes not meant for this device and leaves other routes alone', () => {
-  const stale = { id: 'praise-old', name: '旧', strategy: 'order', candidates: [] };
-  const { config, changed } = mergeModelGroups(
-    { routes: [stale, LEAD_AGENT, OLD_REVIEW] },
-    selectRoutesForDevice(SPEC, 'sg-cindy'),
-    PREFIX,
-  );
-  assert.equal(changed, true);
-  assert.deepEqual(
-    config.routes.map((r) => r.id),
-    ['praise-handtest', LEAD_AGENT.id],
-  );
+  const files = readdirSync(dirname(file));
+  assert.equal(applyToFile(file, routes, PREFIX).action, 'unchanged');
+  assert.equal(readFileSync(file, 'utf8'), bytes);
+  assert.deepEqual(readdirSync(dirname(file)), files);
 });
 
 test('equal routes in a different key order count as unchanged (Cindy may re-save the file)', () => {
@@ -689,7 +654,7 @@ test('equal routes in a different key order count as unchanged (Cindy may re-sav
 });
 
 // 2026-12-12 user request: M3 MAX copies M4 PRO 100%, including the strategy of the auto-merged Anthropic route.
-test('auto-merged route strategy: only M3 MAX and M4 PRO get it; set once, other auto: keys kept, second run unchanged', () => {
+test('auto-merged route strategy: only M3 MAX and M4 PRO get it; workspace never writes shared strategies, second run unchanged', () => {
   assert.deepEqual(SPEC.autoStrategy, { 'auto:anthropic': 'cheapest' });
   for (const dev of ['m3max', 'm4-pro']) assert.deepEqual(selectAutoStrategyForDevice(SPEC, dev), { 'auto:anthropic': 'cheapest' });
   for (const dev of ['m1-max', 'm2-air', 'praise-playstation', 'praise-cloud', 'bwh-la', 'praise-cloud-sg', 'sg-cindy']) {
@@ -698,12 +663,12 @@ test('auto-merged route strategy: only M3 MAX and M4 PRO get it; set once, other
 
   const routes = selectRoutesForDevice(SPEC, 'm3max');
   const auto = selectAutoStrategyForDevice(SPEC, 'm3max');
-  // routes already equal, only the strategy is missing: still counts as a change and adds it
+  // Missing shared keys are deliberately left alone.
   const equalRoutes = JSON.stringify({ routes: [...routes, LEAD_AGENT], autoStrategy: { 'auto:openai': 'order' } });
   const first = renderModelGroupsText(equalRoutes, routes, PREFIX, auto);
-  assert.equal(first.changed, true);
+  assert.equal(first.changed, false);
   const written = JSON.parse(first.text);
-  assert.deepEqual(written.autoStrategy, { 'auto:openai': 'order', 'auto:anthropic': 'cheapest' });
+  assert.deepEqual(written.autoStrategy, { 'auto:openai': 'order' });
   assert.deepEqual(written.routes.map((r) => r.id).slice(-1), [LEAD_AGENT.id]);
   const second = renderModelGroupsText(first.text, routes, PREFIX, auto);
   assert.equal(second.changed, false);
@@ -750,7 +715,7 @@ test('backup is written next to the file before overwrite; a missing file is cre
   assert.equal(created.backup, undefined);
   assert.deepEqual(
     JSON.parse(readFileSync(fresh, 'utf8')).routes.map((r) => r.id),
-    ALL_IDS,
+    ADDABLE,
   );
 });
 
@@ -830,19 +795,12 @@ test('apply-harness-live writes the device routes when called with a device', (t
   assert.equal(res.modelGroups.device, 'm4-pro');
   assert.equal(res.modelGroups.results[0].action, 'updated');
   const stored = JSON.parse(readFileSync(join(ownerDir, 'model-groups.json'), 'utf8'));
-  assert.deepEqual(stored.routes.at(-1), LEAD_AGENT);
-  // PraiseZhu/ai-workspace#268: M4 PRO also takes the 4 video-* routes before IM
-  assert.deepEqual(
-    stored.routes.slice(0, -1).map((r) => r.id),
-    [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im'],
-  );
+  assert.deepEqual(stored.routes[0], LEAD_AGENT);
+  assert.deepEqual(stored.routes.slice(1).map(r => r.id), ADDABLE);
   const logic = stored.routes.find((r) => r.id === 'praise-write-logic');
   assert.equal(logic.candidates.length, 1);
   assert.equal(logic.candidates[0].agentDeviceId, DEV.PC); // the GPT subscription on the PC (#337)
   assert.ok(logic.candidates.every((c) => c.providerId !== 'art-cindy'));
-  const qcB = stored.routes.find((r) => r.id === 'video-qc');
-  assert.equal(qcB.candidates[1].agentDeviceId, undefined); // meta/muse-ember-1.1 runs on M4 PRO itself
-
   const broken = join(ownerDir, 'model-groups.json');
   writeFileSync(broken, '{ broken');
   const again = applyHarnessLive({ repoRoot: REPO_ROOT, homeDir: home, aiAgentDir, platform: 'linux', device: 'm4-pro' });
@@ -874,12 +832,12 @@ test('CindyCloud over SSH: read script finds owner dirs, write script backs up t
   const { changed, text } = renderModelGroupsText(files[0].text, routes, PREFIX);
   assert.equal(changed, true);
   const backup = `${file}.bak-2026-12-02T10-00-00-000Z`;
-  sh(buildModelGroupsWriteScript(file, backup), text);
+  sh(buildModelGroupsWriteScript(file, backup, original, text), text);
   assert.equal(readFileSync(backup, 'utf8'), original);
   const stored = JSON.parse(readFileSync(file, 'utf8'));
   assert.deepEqual(
     stored.routes.map((r) => r.id),
-    ['praise-handtest', LEAD_AGENT.id],
+    [LEAD_AGENT.id, 'praise-handtest'],
   );
 
   files = parseModelGroupsReadOutput(sh(buildModelGroupsReadScript(dev, SPEC.ownerId)));
@@ -935,17 +893,26 @@ test('CindyCloud: output cut short before the end marker is an error, even when 
 });
 
 test('CindyCloud: a readable file is merged with a backup; a missing file is still created', async (t) => {
-  const { dev, ownerDir, file } = cindyCloudFixture(t);
+  const { dev, file } = cindyCloudFixture(t);
   const created = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
   assert.equal(created.error, undefined);
   assert.deepEqual(created.results.map((r) => r.action), ['created']);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), ['praise-handtest']);
 
+  writeFileSync(file, '{"routes":[]}');
+  const deleted = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
+  assert.deepEqual(deleted.results[0].drift, ['praise-handtest']);
+  assert.equal(deleted.results[0].action, 'unchanged');
+  assert.equal(readFileSync(file, 'utf8'), '{"routes":[]}');
+});
+
+test('CindyCloud: existing untracked file is backed up on first sync', async t => {
+  const { dev, ownerDir, file } = cindyCloudFixture(t);
   writeFileSync(file, `${JSON.stringify({ routes: [LEAD_AGENT] }, null, 2)}\n`);
   const updated = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote(), nowMs: Date.parse('2026-12-02T10:00:00.000Z') });
   assert.deepEqual(updated.results.map((r) => r.action), ['updated']);
   assert.ok(existsSync(join(ownerDir, 'model-groups.json.bak-2026-12-02T10-00-00-000Z')));
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), ['praise-handtest', LEAD_AGENT.id]);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id), [LEAD_AGENT.id, 'praise-handtest']);
 
   const again = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: localRemote() });
   assert.deepEqual(again.results.map((r) => r.action), ['unchanged']);
@@ -1248,174 +1215,84 @@ test('#478 video routes table', () => {
   assert.ok(VIDEO.visionVerified.includes('meta/muse-ember-1.1@M4 PRO'));
 });
 
-test('video apply: M4 PRO gets 4 video-* before IM, Lead Agent and src: routes kept after them; second run unchanged', (t) => {
-  const file = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE]);
-  const first = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
-  assert.equal(first.device, 'm4-pro');
-  assert.deepEqual(first.routes, [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im']);
-  assert.deepEqual(first.video, VIDEO_IDS);
-  assert.equal(first.videoError, undefined);
-  assert.deepEqual(first.results.map((r) => r.action), ['updated']);
-  const stored = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(stored.routes.map((r) => r.id), [...ALL_IDS.slice(0, -1), ...VIDEO_IDS, 'praise-im', LEAD_AGENT.id, SRC_ROUTE.id]);
-  assert.deepEqual(stored.routes.at(-2), LEAD_AGENT);
-  assert.deepEqual(stored.routes.at(-1), SRC_ROUTE);
-  assert.deepEqual(stored.hiddenAuto, ['auto:x']);
-  const byId = Object.fromEntries(stored.routes.map((r) => [r.id, r]));
-  // video-make uses PC subscription sources; M4 PRO local xd sources (e.g. video-qc) omit agentDeviceId below
-  assert.deepEqual(byId['video-make'], {
-    id: 'video-make',
-    name: '🎬 Film · Shoot',
-    strategy: 'order',
-    candidates: [
-      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-neon', agentDeviceId: DEV.PC, effort: 'medium' },
-    ],
-    effort: 'medium',
-    note: VIDEO.routes.find(r => r.id === 'video-make').note,
-  });
-  assert.deepEqual(byId['video-qc-b'], {
-    id: 'video-qc-b',
-    name: '🎬 Film · QC B',
-    note: '只给在制旧片的第二位验片员用，旧片全部收尾后删除',
-    strategy: 'order',
-    effort: 'xhigh',
-    candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'meta/muse-ember-1.1' }],
-  });
-
-  assert.deepEqual(
-    byId['video-qc'].candidates.map((c) => [c.model, c.agentDeviceId]),
-    [
-      ['gemini-helium', DEV.PC],
-      ['meta/muse-ember-1.1', undefined],
-    ],
-  );
-  // the PR routes carry no note
-  assert.ok(ALL_IDS.every((id) => !('note' in byId[id])));
-
-  const bytes = readFileSync(file);
-  const second = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file] });
-  assert.deepEqual(second.results.map((r) => r.action), ['unchanged']);
-  assert.equal(readFileSync(file).equals(bytes), true);
-  assert.equal(readdirSync(dirname(file)).filter((n) => n.includes('.bak-')).length, 1);
-});
-
-test('video apply: praise-* output is byte-identical with or without video-routes.json', (t) => {
-  const start = [LEAD_AGENT, OLD_REVIEW, SRC_ROUTE];
-  const withVideo = writeModelGroups(t, start);
-  const without = writeModelGroups(t, start);
-  const res = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [withVideo] });
-  assert.deepEqual(res.video, VIDEO_IDS);
-  // the real "file missing" path: a repo root that has no sync/video-routes.json
-  const absent = applyModelGroups({ repoRoot: fakeRepo(t), device: 'm4-pro', files: [without] });
-  assert.equal(absent.video, 'absent');
-  assert.deepEqual(absent.routes, ALL_IDS);
-
-  const withText = readFileSync(withVideo, 'utf8');
-  const withoutText = readFileSync(without, 'utf8');
-  const parsed = JSON.parse(withText);
-  const praiseOnly = { ...parsed, routes: parsed.routes.filter((r) => !r.id.startsWith('video-')) };
-  // drop the video routes and the two files are the same, byte for byte
-  assert.equal(`${JSON.stringify(praiseOnly, null, 2)}\n`, withoutText);
-  const praiseJson = (text) => JSON.stringify(JSON.parse(text).routes.filter((r) => r.id.startsWith(PREFIX)), null, 2);
-  assert.equal(praiseJson(withText), praiseJson(withoutText));
-  // and equal to what the PR-only selection stores on M4 PRO
-  assert.equal(praiseJson(withoutText), JSON.stringify(selectRoutesForDevice(SPEC, 'm4-pro'), null, 2));
-});
-
-test('video apply: M1 MAX and M3 MAX drop stale video-* copies', (t) => {
-  const staleVideo = VIDEO_STORED_ON_M4();
-  for (const device of ['m1-max', 'm3max']) {
-    const file = writeModelGroups(t, [LEAD_AGENT, ...selectRoutesForDevice(SPEC, 'm3max'), ...staleVideo, SRC_ROUTE]);
-    const res = applyModelGroups({ repoRoot: REPO_ROOT, device, files: [file] });
-    assert.deepEqual(res.video, [], device);
-    assert.deepEqual(res.results.map((r) => r.action), ['updated'], device);
-    const ids = JSON.parse(readFileSync(file, 'utf8')).routes.map((r) => r.id);
-    assert.deepEqual(ids.filter((id) => id.startsWith('video-')), [], device);
-    const expectedPraise = device === 'm3max' ? ALL_IDS : [];
-    assert.deepEqual(ids, [...expectedPraise, LEAD_AGENT.id, SRC_ROUTE.id], device);
-    assert.deepEqual(selectVideoRoutesForDevice(VIDEO, SPEC, device), [], device);
-  }
-});
-
-test('video apply: a broken video file still writes praise-*, keeps existing video-*, reports videoError', (t) => {
-  const existingVideo = VIDEO_STORED_ON_M4().slice(0, 2);
-  const start = [LEAD_AGENT, OLD_REVIEW, ...existingVideo];
-  const check = (file, res, pattern) => {
-    assert.match(res.videoError, pattern);
-    assert.equal(res.video, undefined);
-    assert.deepEqual(res.routes, ALL_IDS);
-    assert.deepEqual(res.results.map((r) => r.action), ['updated']);
-    const stored = JSON.parse(readFileSync(file, 'utf8')).routes;
-    assert.deepEqual(stored.map((r) => r.id), [...ALL_IDS, LEAD_AGENT.id, ...existingVideo.map((r) => r.id)]);
-    assert.deepEqual(stored.slice(-2), existingVideo);
-    assert.equal(stored.find((r) => r.id === 'praise-review').name, 'Review');
+test('manual and ordinary sync ignore video definitions, shared sources and exceptions', t => {
+  const before = {
+    routes: [SRC_ROUTE, ...VIDEO_STORED_ON_M4().reverse(), OLD_REVIEW, LEAD_AGENT],
+    sourceRoutes: { custom: [1] }, hiddenAuto: ['auto:x'], autoStrategy: { 'auto:anthropic': 'order' },
   };
-  // 1) unreadable JSON
-  const brokenRepo = fakeRepo(t, '{ broken');
-  const f1 = writeModelGroups(t, start);
-  check(f1, applyModelGroups({ repoRoot: brokenRepo, device: 'm4-pro', files: [f1] }), /不是合法 JSON/);
-  // 2) valid JSON that fails the checks
-  const bad = structuredClone(VIDEO);
-  bad.routes[0].effort = 'persistent';
-  const f2 = writeModelGroups(t, start);
-  check(f2, applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f2], videoSpec: bad }), /持久档只能在开会话时按任务设/);
-  // 2b) a file whose content is JSON null / an array is broken, not "absent"
-  for (const text of ['null\n', '[]\n']) {
-    const fn = writeModelGroups(t, start);
-    check(fn, applyModelGroups({ repoRoot: fakeRepo(t, text), device: 'm4-pro', files: [fn] }), /顶层必须是 JSON 对象/);
+  for (const video of [undefined, '{ broken', JSON.stringify(VIDEO), JSON.stringify({ ...VIDEO, routes: [] })]) {
+    const repoRoot = fakeRepo(t, video);
+    for (const device of ['m4-pro', 'm3max', 'm1-max']) {
+      const file = join(repoRoot, device + '.json');
+      writeFileSync(file, JSON.stringify(before));
+      const result = applyModelGroups({ repoRoot, device, files: [file] });
+      assert.equal(result.error, undefined);
+      const { routes, ...rest } = JSON.parse(readFileSync(file, 'utf8'));
+      assert.deepEqual({ routes: routes.slice(0, before.routes.length), ...rest }, before);
+      assert.deepEqual(routes.slice(before.routes.length).map(r => r.id),
+        device === 'm1-max' ? [] : ADDABLE.filter(id => id !== OLD_REVIEW.id));
+    }
   }
-  // One route over the limit when all video routes are installed.
-  const userRoutes = Array.from({ length: 32 - ALL_IDS.length - VIDEO_IDS.length }, (_, i) => ({ id: `user-${i}`, name: `u${i}`, strategy: 'order', candidates: [] }));
-  const f4 = writeModelGroups(t, [LEAD_AGENT, OLD_REVIEW, ...userRoutes, ...existingVideo]);
-  const over = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [f4] });
-  assert.match(over.videoError, /超过 Cindy 上限 32，这台只更新了 praise-\* 路由/);
-  assert.equal(over.video, undefined);
-  assert.deepEqual(over.routes, ALL_IDS);
-  assert.deepEqual(over.results.map((r) => r.action), ['updated']);
-  const crowded = JSON.parse(readFileSync(f4, 'utf8')).routes;
-  assert.deepEqual(crowded.map((r) => r.id), [
-    ...ALL_IDS,
-    LEAD_AGENT.id,
-    ...userRoutes.map((r) => r.id),
-    ...existingVideo.map((r) => r.id),
-  ]);
-  assert.equal(crowded.find((r) => r.id === 'praise-review').name, 'Review');
-  // a file that is over the limit without any video route still fails loudly, as before
-  const full = writeModelGroups(t, Array.from({ length: 30 }, (_, i) => ({ id: `u-${i}`, name: `u${i}`, strategy: 'order', candidates: [] })));
-  assert.throws(() => applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [full] }), /超过 Cindy 上限 32/);
-  // 3) CLI: says so on stderr, exits 1, the PR routes are written anyway
-  const cliRepo = fakeRepo(t, JSON.stringify(bad));
-  // real path: the CLI only runs when argv[1] matches its own module URL (macOS tmpdir sits behind a /var symlink)
-  const script = join(realpathSync(cliRepo), 'sync', 'apply-model-groups.mjs');
-  writeFileSync(script, readFileSync(join(REPO_ROOT, 'sync', 'apply-model-groups.mjs')));
-  const f3 = writeModelGroups(t, start);
-  const cli = spawnSync(process.execPath, [script, '--device', 'm4-pro', '--file', f3, '--json'], {
-    encoding: 'utf8',
-    env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: FIXTURE_LV_PATH },
-  });
-  assert.equal(cli.status, 1, cli.stderr);
-  assert.match(cli.stderr, /视频路由定义有误，视频路由未更新：.*持久档只能在开会话时按任务设/);
-  assert.match(JSON.parse(cli.stdout).videoError, /持久档/);
-  assert.deepEqual(JSON.parse(readFileSync(f3, 'utf8')).routes.map((r) => r.id).slice(0, ALL_IDS.length), ALL_IDS);
 });
 
-test('video apply: routes [] removes every video-* route; a missing file leaves them untouched', (t) => {
-  const existingVideo = VIDEO_STORED_ON_M4();
-  const start = [LEAD_AGENT, ...selectRoutesForDevice(SPEC, 'm4-pro'), ...existingVideo];
-  // routes [] = remove them all
-  const emptied = writeModelGroups(t, start);
-  const res = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [emptied], videoSpec: { ...VIDEO, routes: [] } });
-  assert.deepEqual(res.video, []);
-  assert.deepEqual(res.results.map((r) => r.action), ['updated']);
-  assert.deepEqual(JSON.parse(readFileSync(emptied, 'utf8')).routes.map((r) => r.id), [...ALL_IDS, LEAD_AGENT.id]);
-  // no definition file = video routes are not managed at all
-  const kept = writeModelGroups(t, start);
-  const absent = applyModelGroups({ repoRoot: fakeRepo(t), device: 'm4-pro', files: [kept] });
-  assert.equal(absent.video, 'absent');
-  const ids = JSON.parse(readFileSync(kept, 'utf8')).routes.map((r) => r.id);
-  assert.deepEqual(ids.filter((id) => id.startsWith('video-')), VIDEO_IDS);
-  assert.deepEqual(ids, [...ALL_IDS, LEAD_AGENT.id, ...VIDEO_IDS]);
-  assert.equal(loadVideoRoutesSpec(fakeRepo(t)), null);
+test('CLI preview detects edits, rollback removes only unchanged additions, other targets continue', t => {
+  const file = writeModelGroups(t, [OLD_REVIEW]);
+  const cli = (...args) => spawnSync(process.execPath, [join(REPO_ROOT, 'sync/apply-model-groups.mjs'),
+    '--file', file, '--device', 'm3max', '--json', ...args], { encoding: 'utf8' });
+  const preview = JSON.parse(cli('--dry-run').stdout).results[0];
+  writeFileSync(file, JSON.stringify({ routes: [OLD_REVIEW, SRC_ROUTE] }));
+  assert.notEqual(cli('--expect', preview.revision).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).routes, [OLD_REVIEW, SRC_ROUTE]);
+  const bad = join(dirname(file), 'partial.json');
+  writeFileSync(bad, '{"routes":');
+  const run = applyModelGroups({ device: 'm3max', files: [bad, file] });
+  assert.match(run.error, /JSON/);
+  assert.equal(readFileSync(bad, 'utf8'), '{"routes":');
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  after.routes[2].name = 'edited';
+  after.extra = true;
+  writeFileSync(file, JSON.stringify(after));
+  const rollback = cli('--rollback', run.results[1].receipt);
+  assert.equal(rollback.status, 0, rollback.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { routes: after.routes.slice(0, 3), extra: true });
+  assert.equal(JSON.parse(cli('--rollback', run.results[1].receipt).stdout).results[0].action, 'unchanged');
+});
+
+test('known newer route policy blocks a lagging checkout', t => {
+  const repoRoot = fakeRepo(t);
+  const git = (...args) => execFileSync('git', ['-C', repoRoot, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args]);
+  git('init', '-q', '-b', 'main');
+  git('add', 'sync');
+  git('commit', '-qm', 'base');
+  git('switch', '-qc', 'other');
+  writeFileSync(join(repoRoot, 'sync', 'route-guard.mjs'), '// newer');
+  git('add', 'sync');
+  git('commit', '-qm', 'new');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('switch', '-q', 'main');
+  const file = writeModelGroups(t, [LEAD_AGENT]);
+  assert.throws(() => applyModelGroups({ repoRoot, device: 'm4-pro', files: [file] }), /落后/);
+  assert.deepEqual(readdirSync(dirname(file)), ['model-groups.json']);
+});
+
+test('remote editor, truncated input and lost acknowledgment never report successful writes', async t => {
+  const { dev, file } = cindyCloudFixture(t);
+  const original = JSON.stringify({ routes: [LEAD_AGENT] }) + '\n\n';
+  const edited = JSON.stringify({ routes: [OLD_REVIEW] });
+  const run = localRemote();
+  for (const mode of ['edit', 'truncate', 'lost']) {
+    writeFileSync(file, original);
+    const result = await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: async (script, opts) => {
+      if (!script.includes('.tmp-fleet')) return run(script, opts);
+      if (mode === 'edit') writeFileSync(file, edited);
+      if (mode === 'truncate') return run(script, { input: opts.input.slice(0, 8) });
+      const res = await run(script, opts);
+      return mode === 'lost' ? { ...res, stdout: '' } : res;
+    } });
+    assert.match(result.error, /写入失败/);
+    if (mode !== 'lost') assert.equal(readFileSync(file, 'utf8'), mode === 'edit' ? edited : original);
+  }
+  assert.equal((await syncModelGroupsOnlyDeviceAsync(dev, { runRemote: run })).results[0].action, 'unchanged');
 });
 
 test('#510 BUILD pins Opus to US-Google and keeps Carbon as the only backup', () => {
@@ -1480,7 +1357,7 @@ test('#469 两台目标设备其余六条路由还原隐式强度后与集成基
   }
 });
 
-test('#516 Opus 5.5 is restricted to the direct Antigravity lead', () => {
+test('#516 the Antigravity Opus candidate remains restricted to the direct lead', () => {
   const opus = SPEC.routes.find(r => r.id === 'praise-decide').candidates[2];
   for (const { id } of SPEC.routes) {
     if (id === 'praise-decide') continue;
@@ -1514,4 +1391,76 @@ test('#521 禁止非法强度、隐式强度与 GPT 担任 BUILD 或 PR 主控',
   const spec = structuredClone(SPEC);
   delete spec.routes.find(r => r.id === 'praise-write-ui').candidates[0].effort;
   assert.throws(() => validateRoutesSpec(spec), /单独写明强度/);
+});
+
+test('owned fields advance independently, selection stays coherent and undo respects later edits', t => {
+  const file = writeModelGroups(t, [SRC_ROUTE, ...VIDEO_STORED_ON_M4()]);
+  const original = selectRoutesForDevice(SPEC, 'm3max').find(r => r.id === 'praise-review');
+  const first = applyToFile(file, [original], PREFIX);
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const current = read();
+  const live = current.routes.at(-1);
+  live.candidates.reverse();
+  live.custom = { weight: 3 };
+  writeFileSync(file, JSON.stringify(current));
+  const desired = { ...original, name: 'new', note: 'managed', strategy: 'rotate' };
+  const second = applyToFile(file, [desired], PREFIX);
+  assert.deepEqual(second.drift, [original.id]);
+  assert.deepEqual(read().routes.at(-1), { ...live, name: 'new', note: 'managed' });
+  assert.equal(applyToFile(file, [desired], PREFIX).action, 'unchanged');
+  const later = read();
+  later.routes.at(-1).note = 'mine';
+  later.hiddenAuto.push('auto:custom');
+  writeFileSync(file, JSON.stringify(later));
+  assert.throws(() => applyToFile(file, [], PREFIX, { rollback: first.receipt }), /最近一次/);
+  const undo = applyToFile(file, [], PREFIX, { rollback: second.receipt });
+  assert.equal(undo.action, 'updated');
+  later.routes.at(-1).name = original.name;
+  assert.deepEqual(read(), later);
+  assert.equal(applyToFile(file, [], PREFIX, { rollback: second.receipt }).action, 'unchanged');
+});
+
+test('broken sidecar and edits after preview fail closed, intact targets still update', t => {
+  const file = writeModelGroups(t, []);
+  const routes = selectRoutesForDevice(SPEC, 'sg-cindy');
+  applyToFile(file, routes, PREFIX);
+  const desired = [{ ...routes[0], name: 'next' }];
+  const preview = applyToFile(file, desired, PREFIX, { dryRun: true });
+  const bytes = readFileSync(file);
+  writeFileSync(file + '.workspace-routes', '{');
+  assert.throws(() => applyToFile(file, desired, PREFIX, { expected: preview.revision }), /快照/);
+  const other = writeModelGroups(t, []);
+  const result = applyModelGroups({ device: 'sg-cindy', files: [file, other] });
+  assert.deepEqual(result.results.map(r => r.action), ['error', 'updated']);
+  assert.deepEqual(readFileSync(file), bytes);
+});
+
+test('native primary can be installed, old definition cannot replace it or recreate a deletion', t => {
+  const spec = structuredClone(SPEC);
+  for (const route of spec.routes.filter(r => ['praise-build', 'praise-decide'].includes(r.id))) {
+    Object.assign(route.candidates[0], { model: 'claude-opus-5-5', effort: 'high' });
+  }
+  const file = writeModelGroups(t, []);
+  const run = source => applyModelGroups({ device: 'm3max', spec: source, files: [file] }).results[0];
+  assert.equal(run(spec).action, 'updated');
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(after.routes.slice(0, 2).map(r => r.candidates[0].model), ['claude-opus-5-5', 'claude-opus-5-5']);
+  assert.equal(run(SPEC).action, 'unchanged');
+  after.routes.shift();
+  writeFileSync(file, JSON.stringify(after));
+  assert.equal(run(SPEC).action, 'unchanged');
+  assert.equal(run(spec).action, 'unchanged');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), after);
+});
+
+test('rollback leaves removed files and empty configurations alone', t => {
+  const file = writeModelGroups(t, []);
+  const { receipt } = applyToFile(file, selectRoutesForDevice(SPEC, 'sg-cindy'), PREFIX);
+  writeFileSync(file, '{}');
+  const undo = () => applyToFile(file, [], PREFIX, { rollback: receipt });
+  assert.equal(undo().action, 'unchanged');
+  assert.equal(readFileSync(file, 'utf8'), '{}');
+  rmSync(file);
+  assert.equal(undo().action, 'unchanged');
+  assert.equal(existsSync(file), false);
 });

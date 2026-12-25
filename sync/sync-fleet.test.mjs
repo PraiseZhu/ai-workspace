@@ -782,7 +782,7 @@ test('praise-cloud-sg gateway syncs harness finalize without test runner and wri
     finScript,
     [
       'set -e',
-      `sudo -n -u 'cindy' -H node '/home/cindy/AI-Agent/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud-sg' --skip-claude-md`,
+      `sudo -n -u 'cindy' -H node --import '/home/cindy/AI-Agent/Claude/projects/Project ClaudeHome/sync/route-guard.mjs' '/home/cindy/AI-Agent/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud-sg' --skip-claude-md`,
     ].join('\n'),
   );
 
@@ -944,7 +944,7 @@ test('gateway finalize script installs an optional root-run test runner only fro
   assert.equal(lines[0], 'set -e');
   assert.equal(
     lines[1],
-    `sudo -n -u 'cindy' -H node '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud' --skip-claude-md`,
+    `sudo -n -u 'cindy' -H node --import '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/route-guard.mjs' '${cloud.aiAgentDir}/Claude/projects/Project ClaudeHome/sync/apply-harness-live.mjs' --json --device 'praise-cloud' --skip-claude-md`,
   );
   assert.equal(lines[2], `sudo -n install -o root -g root -m 755 '${stagePath}' '${cloud.testRunner.dst}'`);
   // The legacy ~/bin link is best-effort: one grouped line that warns instead of failing an installed runner.
@@ -1781,7 +1781,7 @@ test('MODEL_GROUPS_ONLY_DEVICES replaces cindy-cloud with sg-cindy (sshHost cind
     }
     if (script.includes('.tmp-fleet')) {
       writes.push({ script, input });
-      return { ok: true, stdout: '', stderr: '' };
+      return { ok: true, stdout: 'verified', stderr: '' };
     }
     if (script.trim() === 'python3 -') {
       denyScripts.push(input);
@@ -2846,7 +2846,7 @@ test('local values to a device: failures are reported and no file with real valu
   assert.deepEqual(leftovers(), [], 'upload and script are removed');
 
   rmSync(target);
-  const renameFails = await distributeLocalValuesToDeviceAsync(fakeMac({ env: { NODE_OPTIONS: `--require ${failRename}` } }), masterFile, false);
+  const renameFails = await distributeLocalValuesToDeviceAsync(fakeMac({ env: { NODE_OPTIONS: `--require "${failRename}"` } }), masterFile, false);
   assert.equal(renameFails.action, 'error');
   assert.match(renameFails.error, /local values not written: EXDEV/);
   assert.deepEqual(tmpFiles(), [], 'the temp file with real values is removed');
@@ -2964,6 +2964,8 @@ test('--skills-source reaches the harness apply on a remote Mac, on Windows and 
   });
 
   await run('legacy');
+  assert.match(harness[windows.sshHost], /test -f ".*route-guard\.mjs" && node "/);
+  assert.doesNotMatch(harness[windows.sshHost], /--import/);
   assert.deepEqual(Object.keys(harness).sort(), [mac.sshHost, windows.sshHost].sort());
   for (const [host, script] of Object.entries(harness)) {
     assert.match(script, /apply-harness-live\.mjs" --json --dry-run --device \S+ --skills-source legacy/, host);
@@ -2980,8 +2982,9 @@ test('--skills-source reaches the harness apply on a remote Mac, on Windows and 
   assert.deepEqual(local, { ok: true });
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], process.execPath);
-  assert.match(calls[0][1], /sync\/apply-harness-live\.mjs$/);
-  assert.deepEqual(calls[0].slice(2), ['--json', '--device', mac.id, '--skills-source', 'legacy']);
+  assert.match(calls[0][2], /^file:\/\/\/.*route-guard\.mjs$/);
+  assert.match(calls[0][3], /sync\/apply-harness-live\.mjs$/);
+  assert.deepEqual(calls[0].slice(4), ['--json', '--device', mac.id, '--skills-source', 'legacy']);
 });
 
 test('PraiseZhu/ai-workspace#243 P1: gateway local-values sync ships only owner_ids/device_ids via stdin at 0600 and unblocks gateway apply-harness-live', async (t) => {
