@@ -391,9 +391,10 @@ test('复判逐条签收，只有原会话同步并复测的当前提交能登�
   };
   const compare = f[`api repos/${REPO}/compare/${base}...${HEAD}`] = {status:'behind',behind_by:1};
   const send = (type, args) => emit({gh,itemRef:A,now:NOW,type,...args});
-  send('dispatch',{session:'original',note:'预开工'});
-  const decision = send('upstream_review',{head:HEAD,note:'不用改'});
-  send('upstream_review',{head:base,note:'不用改'});
+  send('dispatch',{session:'original',note:'预开工',drafts:[]});
+  assert.throws(()=>send('upstream_review',{head:HEAD,note:'不用改'}),/依据/);
+  const decision = send('upstream_review',{head:HEAD,note:'不用改：接口保持一致'});
+  send('upstream_review',{head:base,note:'不用改：未影响本单验收项'});
   const ack = {head:HEAD,note:decision.id,session:'original'};
   const done = {...ack,pr:5,doneHead:HEAD};
   assert.throws(()=>send('upstream_ack',done),/先签收/);
@@ -414,6 +415,8 @@ test('复判逐条签收，只有原会话同步并复测的当前提交能登�
   assert.equal(send('upstream_ack',done).duplicate,false);
   assert.equal(send('upstream_ack',done).duplicate,true);
   assert.equal(status().completed.done_head,HEAD);
+  assert.equal(status().completed.tested_base,base);
+  assert.match(status().completed.checks,/全部 1 项检查/);
   assert.equal(status().completed.session,null);
   pull.head.sha=base;
   assert.throws(()=>send('upstream_ack',done),/下游 PR/);

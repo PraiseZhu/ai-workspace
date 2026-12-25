@@ -179,8 +179,8 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   if (NEEDS_SESSION.includes(type) && !SESSION_RE.test(sessionStr) && !isRawAddress(sessionStr) && !isChildSessionRef(sessionStr)) reject(`${type} 事件要带 --session <会话 id>（当前：${session}）`);
   if (type === 'withdraw' && !String(note ?? '').trim()) reject('withdraw 事件要用 --note 写撤回原因');
   const text = note == null ? null : String(note).trim();
-  if (type === 'upstream_review' && (!SHA_RE.test(head ?? '') || !/^(不用改|要改：\S.*)$/.test(text ?? ''))) {
-    reject('上游复判须带 --head 合入记录指纹，--note 填「不用改」或「要改：具体内容」');
+  if (type === 'upstream_review' && (!SHA_RE.test(head ?? '') || !/^(不用改(?:：\S.*)?|要改：\S.*)$/.test(text ?? ''))) {
+    reject('上游复判须带 --head 合入记录指纹，--note 填「不用改：依据」或「要改：差异和受影响验收项」');
   }
   let downstream;
   if (type === 'upstream_review' && text.startsWith('要改：')) {
@@ -227,6 +227,7 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
     reject('完工须用 upstream_ack --pr 下游号 --done-head 实测提交');
   }
   const assignment = events.findLast(e => sameRef(e.ref, ref) && ['dispatch','withdraw'].includes(e.type));
+  if (type === 'upstream_review' && assignment?.drafts && text === '不用改') reject('新草稿复判须写明不用改的依据');
   if (isAck && (assignment || doneHead) && (assignment?.type !== 'dispatch' ||
       !sameChildSessionValue(assignment.session, session))) reject('须由当前原执行会话签收');
   const wireSession = isAck || type === 'upstream_retry' ? null : session && ['dispatch', 'archived', 'withdraw'].includes(type)
@@ -261,7 +262,10 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
       const after = pull();
       if (after.head?.sha !== doneHead || after.head.ref !== branch || after.base?.sha !== base ||
           after.base.ref !== target.base.ref || after.state !== 'open') reject('复测期间版本变化');
-      completion = {done_head:doneHead, owner:assignment.id, branch, base:target.base.ref};
+      completion = {
+        done_head: doneHead, owner: assignment.id, branch, base: target.base.ref,
+        tested_base: base, checks: ci.detail,
+      };
     }
     if (type === 'upstream_retry' && delivery.received && delivery.id === text) reject('执行会话已收到复判');
   }

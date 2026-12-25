@@ -51,7 +51,9 @@ test('两个前置分别合入，签收后中断只续办缺项，改写提交�
   assert.equal(read().ok,false);
   assert.deepEqual(notices(5),[]);
   assert.equal(notices(40).length,2);
-  const finish=(head,note)=>add('upstream_ack',{head,note,done_head:pull.head.sha,owner:'1',pr:30,branch:'work',base:'main'});
+  const finish=(head,note)=>add('upstream_ack',{head,note,done_head:pull.head.sha,owner:'1',pr:30,branch:'work',base:'main',tested_base:sha(1),checks:'全部 2 项检查跑完且通过（含 skipping）'});
+  add('upstream_ack',{head:first,note:'2',done_head:pull.head.sha,owner:'1',pr:30,branch:'work',base:'main'});
+  assert.equal(read().ok,false,'缺实测基线和复测证据时不得放行');
   finish(first,'2');
   assert.equal(notices(41).length,1);
   finish(second,'3');

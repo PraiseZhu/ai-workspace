@@ -441,14 +441,16 @@ function reviewVersion(gh, version, dispatch, events, currentHead, prNumber) {
     || (verdict.e2e && !verdict.failed);
   const retested = needsChange && latest.pr === prNumber && /^[a-f0-9]{40}$/i.test(latest.downstream) &&
     currentHead && latest.downstream !== currentHead && passed;
-  const decision = needsChange || latest?.note === '不用改' ? latest : null;
+  const unchanged = /^不用改：\S/.test(latest?.note ?? '') || (!dispatch.drafts && latest?.note === '不用改');
+  const decision = needsChange || unchanged ? latest : null;
   const delivery = reviewDelivery(events, decision);
   const done = delivery.completed;
   // 旧手写事件没有投递编号。机器事件必须由原会话签收，并绑定当前 PR 的实测提交。
   const legacy = !dispatch.id && !decision?.id;
   const completed = legacy || Boolean(done && done.pr === prNumber && done.done_head === currentHead &&
-    done.branch === branch && done.base === base && done.owner === dispatch.id && currentHead);
-  const ok = completed && (decision?.note === '不用改' || Boolean(retested));
+    done.branch === branch && done.base === base && done.owner === dispatch.id && currentHead &&
+    /^[a-f0-9]{40}$/.test(done.tested_base ?? '') && done.checks);
+  const ok = completed && (unchanged || Boolean(retested));
   return { ok, head, delivery, decision, needsChange, versions: [version],
     status: ok ? 'done' : !decision ? 'review' : !delivery.received ? 'sent' :
       done && !completed ? 'stale' : completed ? 'retest' : 'received' };
