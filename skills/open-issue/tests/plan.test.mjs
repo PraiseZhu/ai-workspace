@@ -41,6 +41,7 @@ test('建单中断，重跑挂接且不重复，检查实际正文和开工状�
   assert.equal(run().items[2].state,'waiting');
   assert.equal(issues.length,4);
   assert.equal(linked.length,3);
+  assert.deepEqual(issues[0].body.match(/^- \[ \] [\w.-]+\/[\w.-]+#\d+$/gm),linked.map(i=>'- [ ] '+REPO+'#'+i.number));
   assert.match(issues[3].body,/#11 的草稿开工/);
   const root=fileURLToPath(new URL('../../../',import.meta.url));
   mkdirSync(root+'_tmp',{recursive:true});
@@ -341,4 +342,59 @@ test('沿用派单的界面档位语法，验收层前的数字不是验证层',
   }
   t.sc=['验证：100 项都正确。验证：browser-fixture（测试点：展示）'];
   assert.throws(()=>render(p),/判定为混合/);
+});
+
+test('冲突指出双方字段，根单清单与实际子单顺序一致',()=>{
+  const p=structuredClone(plan);
+  p.tasks[1].after=['a'];
+  assert.match(check(p).errors.join(),/uses.*after/);
+  delete p.tasks[1].after;
+  p.tasks[1].dependsOn=['a'];
+  assert.match(check(p).errors.join(),/dependsOn/);
+  delete p.tasks[1].dependsOn;
+  const out=render(p,REPO+'#50',new Map([['a',REPO+'#58'],['b',REPO+'#62'],['c',REPO+'#59']]));
+  assert.deepEqual(out.body.match(/^- \[ \] [\w.-]+\/[\w.-]+#\d+$/gm),out.children.map(c=>'- [ ] '+c.ref));
+  p.tasks[1].sc=['上线后验证首轮结果。验证：contract（测试点：结果）'];
+  assert.throws(()=>render(p),/上线后验证/);
+});
+
+test('外部关联写入前核对反链，编号相似和已关闭的关联项不能交接',()=>{
+  const p={...plan,tasks:[plan.tasks[0]],related:['other/demo#9']};
+  const issues=[];
+  const target={number:9,state:'open',body:'关联计划：'+REPO+':demo2'};
+  function request(path,data) {
+    if (path==='repos/other/demo/issues/9') return target;
+    if (!data) return issues.slice();
+    const row={...data,number:30,state:'open'};
+    issues.push(row);
+    return row;
+  }
+  const run=()=>create(p,{apply:true,request,status:ref=>({ok:true,items:[{ref,state:'ready'}]}),register:ref=>ref});
+  assert.match(render(p).body,/关联项.*other\/demo#9/s);
+  assert.match(render(p).hints.join(),/反链/);
+  assert.throws(run,/反链/);
+  assert.equal(issues.length,0);
+  target.body='关联计划：'+REPO+':demo';
+  assert.equal(run().handoff,REPO+'#30');
+  target.body=REPO+'#300';
+  assert.throws(run,/反链/);
+  target.body=REPO+'#30';
+  assert.equal(run().handoff,REPO+'#30');
+  target.state='closed';
+  assert.throws(run,/关联项/);
+  assert.equal(issues.length,1);
+});
+
+test('回补必须核对仓库实际发布分支，缺失或读错分支不能写入',()=>{
+  const p=structuredClone(plan);
+  Object.assign(p.tasks[2],{base:'release/v3',backport:'a',files:p.tasks[0].files});
+  for(const branch of [null,{name:'release/v30'}]){
+    let writes=0;
+    const request=(path,data)=>{
+      if(data) writes++;
+      return path.endsWith('/branches/release%2Fv3') ? branch : [];
+    };
+    assert.throws(()=>create(p,{apply:true,request}),/发布分支/);
+    assert.equal(writes,0);
+  }
 });
