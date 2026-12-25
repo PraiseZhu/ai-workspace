@@ -22,7 +22,10 @@ const {task,upstream,pr,extra,current}=JSON.parse(process.env.FIXTURE);
 const event=p=>({source:{issue:{...p,pull_request:{url:"pull"},repository_url:'https://api.github.com/repos/example-org/lib'}}});
 if(kind==='issue') console.log(JSON.stringify(num==='1'?{body:task}:upstream));
 else if(kind==='api' && action.includes('lib/issues/9/timeline')) console.log(JSON.stringify([pr?[event(pr)]:[],extra?[event(extra)]:[]]));
-else if(kind==='pr' && num==='77') console.log(JSON.stringify(current));
+else if(kind==='pr' && num==='77') {
+  const fields=process.argv.at(-1).split(',');
+  console.log(JSON.stringify(Object.fromEntries(fields.map(field=>[field,current[field]]))));
+}
 else if(kind==='pr') console.log(JSON.stringify(Number(num)===pr.number?pr:extra));
 else process.exit(2);
 `);
@@ -106,4 +109,62 @@ test('在线核对下游仓、分支、提交和验收版本，换提交不复�
   const fresh=run(refresh,options);
   assert.match(fresh,/待验证 .*须复测/);
   assert.match(fresh,/人工说明不动/);
+});
+
+test('在线 PR 的 CRLF 与本地 LF 交接段一致，仍拒绝改写',()=>{
+  const current={body:run(make,{task:original}).replaceAll('\n','\r\n'),baseRefName:'main',isDraft:true};
+  const args=['check','--stage','open','example-org/demo#77',ref];
+  run(args,{task:original,current});
+  current.body=current.body.replace('不得改写原价','任意改价');
+  run(args,{task:original,current},/分工与交接/);
+});
+
+test('旧单只在有自检戳时补查提交，正确通过、过期拒绝',()=>{
+  const legacy=original.replace(/## 分工与交接[^]*?## 界面与交互预期/,'## 界面与交互预期');
+  const current={body:'合并顺序：无（自检 '+pr.headRefOid+'）\n'+passed(run(make,{task:legacy})),headRefOid:pr.headRefOid};
+  const args=['check','--stage','ready','example-org/demo#77',ref];
+  run(args,{task:legacy,current});
+  current.headRefOid='f'.repeat(40);
+  run(args,{task:legacy,current},/过期/);
+});
+
+test('无依赖允许标点和说明，不允许夹带等待或编号',()=>{
+  const options={task:original};
+  const body=run(make,options);
+  for(const suffix of ['无（独立改动）','无。','无，随时可合','无依赖（单独发布）','none (standalone)'])
+    check('合并顺序：'+suffix+'\n'+body,options);
+  for(const suffix of ['无，等 #312 合入后','无（待绑定）','无，等待其他任务','无依赖（#4 先合）','none (wait for #2)'])
+    check('合并顺序：'+suffix+'\n'+body,options,/无依赖/);
+});
+
+test('旧正文撤掉前置后清理表尾等待行，保留人工补充并按仓库规范重建',()=>{
+  for(const issue of [ref,'xindong/cindy-mivo-plugin#12']){
+    const opts={task:original,upstream:{body:original}};
+    const old=passed(run(['make',issue,'--repo-template',template],opts))
+      .replace(/^合并顺序：.*\n/m,'')+'\n合并顺序：等 #23 合入后\n人工补充\n';
+    const args=['make',issue,'--refresh',save('old-order',old)];
+    const next=run(args,opts);
+    assert.doesNotMatch(next,/#23/);
+    assert.equal(next.includes('合并顺序：无'),issue!==ref);
+    assert.match(next,/人工说明不动/);
+    assert.match(next,/人工补充/);
+    assert.match(next,/待验证 .*须复测/);
+    run(['check','--stage','open',save('updated-order',next),issue],opts);
+    assert.equal(run(args,opts),next);
+  }
+});
+
+test('刷新同步三个交接段，保留人工补充和仓库原文，再次刷新结果不变',()=>{
+  const old=passed(run(make,{task:original})).replace('### 预跑记录','人工补充：保留此段\n\n### 预跑记录');
+  const task=original.replace('spec.md','spec-v2.md').replace('开发：可立即开始','开发：先备样本')
+    .replace('撤销本 PR，复测本单验收项','恢复上一版并复测');
+  const args=['make',ref,'--refresh',save('old-handoff',old)];
+  const fresh=run(args,{task});
+  assert.doesNotMatch(fresh,/spec\.md|开发：可立即开始|撤销本 PR/);
+  assert.match(fresh,/人工补充：保留此段/);
+  assert.match(fresh,/人工说明不动/);
+  assert.match(fresh,/待验证 .*须复测/);
+  check(fresh,{task});
+  save('old-handoff',fresh);
+  assert.equal(run(args,{task}),fresh);
 });

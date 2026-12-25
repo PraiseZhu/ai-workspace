@@ -398,3 +398,19 @@ test('回补必须核对仓库实际发布分支，缺失或读错分支不能�
     assert.equal(writes,0);
   }
 });
+
+test('组合依赖分别说明开发条件和合入顺序',()=>{
+  for(const wait of [true,false]){
+    const p=structuredClone(plan);
+    const task=p.tasks[1];
+    task.after=['c'];
+    if(wait){
+      delete task.uses;
+      task.wait=[{from:'a',reason:'先确定计价单位'}];
+    }
+    const line=render(p).body.split('## 并行 / 串行原则')[1].split('\n').find(s=>s.includes('开发须满足上游条件'));
+    assert.doesNotMatch(line,/开发可独立进行/);
+    assert.match(line,wait?/先确定计价单位/:/先交付约定接口/);
+    assert.match(line,/发布先后/);
+  }
+});
