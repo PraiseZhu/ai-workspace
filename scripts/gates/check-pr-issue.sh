@@ -85,6 +85,8 @@ if [ -n "$RISKY_HIT" ]; then
   fi
 fi
 
+python3 "$_CHECK_PR_ISSUE_DIR/pr-body.py" check-deps "$ISSUE" <<<"$ISSUE_BODY" || exit 1
+
 if [ -n "$OWNER_REPO" ]; then
   node "$_CHECK_PR_ISSUE_DIR/build-owner.mjs" "$ISSUE" "$OWNER_REPO" || exit 1
 fi

@@ -476,13 +476,16 @@ def format_needs_format_message(item: Any) -> tuple[str | None, str | None]:
 def dispatch_payload(item, message, target, values):
     devices = values.get("device_ids") or {}
     if item.get("target") == "independent_lead":
-        lead = str((values.get("session_ids") or {}).get("independent_lead") or "").strip()
+        ids = values.get("session_ids") or {}
+        raw = ids.get("independent_lead")
+        lead = raw.strip() if isinstance(raw, str) else ""
         if "::" not in lead:
             lead = str(devices.get("m3max") or "") + "::" + lead
-        if re.fullmatch(r"[a-fA-F0-9]{64}::[\w-]+", lead, re.ASCII):
-            target = lead
-        else:
-            print("独立单主控地址未配置或无效，回退到 BUILD", file=sys.stderr)
+        reserved = {str(addr).strip().rpartition("::")[2].lower() for addr in (target, ids.get("build")) if addr}
+        if (not re.fullmatch(r"[a-fA-F0-9]{64}::[\w-]+", lead, re.ASCII)
+                or lead.rpartition("::")[2].lower() in reserved):
+            raise DispatchRunError("独立单主控地址不可用，暂停投递")
+        target = lead
     host, _, session = target.rpartition("::")
     if host and host != devices.get("m4-pro"):
         return dict(silent=True, title="转送派单",
@@ -491,15 +494,22 @@ def dispatch_payload(item, message, target, values):
     return dict(target_session_id=session, message=message)
 
 
-def board_handoff(ref, receipt=None, runner=subprocess.run):
+def board_handoff(ref, receipt=None, runner=subprocess.run, expected=None, recheck=False):
     cmd = ["node", str(SCRIPTS_DIR / "lib" / "board-handoff.mjs"), ref]
     cmd += ["--receipt", receipt] if receipt else ["--scheduled"]
-    result = runner(cmd, capture_output=True, text=True, timeout=120, env=build_env())
+    if recheck:
+        cmd.append("--recheck")
+    env = build_env()
+    if expected:
+        env["BOARD_EXPECTED_TARGET"] = expected
+    result = runner(cmd, capture_output=True, text=True, timeout=120, env=env)
     if result.returncode != 0:
         raise DispatchRunError("根单交接核实失败")
     record = json.loads(result.stdout)
     if record.get("ref") != ref or not record.get("status"):
         raise DispatchRunError("根单交接回执无效")
+    if record["status"] in ("send", "reconcile", "verified", "verify_reconcile") and record.get("target") != expected:
+        raise DispatchRunError("认领收件人缺失或已变化，暂停投递")
     if receipt and record["status"] not in (receipt, "delivered"):
         raise DispatchRunError("根单交接状态写回不符")
     return record
@@ -635,13 +645,21 @@ def run_once(
                 if not status and time.time() - marker.stat().st_mtime < 600:
                     raise Waiting()
                 uncertain = status not in ("ARCHIVED", "DELETED", "NOT_FOUND", "delivered")
+                if kind == "start" and item.get("boardHandoff") and not uncertain and status != "delivered":
+                    # 已有转发明确失败也要复查当前授权、归属、目标和暂停状态。核实前保留原待办。
+                    check = board_handoff(item["ref"], runner=runner, expected=item["target"], recheck=True)
+                    if check["status"] not in ("verified", "verify_reconcile"):
+                        raise Waiting()
+                    reconcile = check["status"] == "verify_reconcile"
+                else:
+                    reconcile = False
                 marker.unlink()
                 receipt.unlink(missing_ok=True)
                 if status == "delivered" and (kind == "start" or record["message"] == fingerprint):
                     return {"ok": True}, None
                 if status != "delivered":
                     print("旧收件人不可用：" + status + "，保留待办并重试", file=sys.stderr)
-                reconcile = kind == "start" and (uncertain or record.get("reconcile", False))
+                reconcile = kind == "start" and (reconcile or uncertain or record.get("reconcile", False))
             if reconcile and not message.startswith("请接管"):
                 payload = dispatch_payload(item, f"请接管 {item['ref']}。上次投递结果未知，先对账，禁止重复派单。", target, _LOCAL_VALUES)
             if not payload.get("silent"):
@@ -687,12 +705,21 @@ def run_once(
             marker = folder / relay_key("start", ref)
             shared = item.get("boardHandoff")
             reconcile = key in pending
+            if shared:
+                try:
+                    if item.get("target") not in ("BUILD", "independent_lead"):
+                        raise DispatchRunError("派单目标无效")
+                    # 确认本机可投递后再占用共享认领，修复配置后由最新计划重试。
+                    dispatch_payload(item, message, target, _LOCAL_VALUES)
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
+                    continue
             if shared and marker.exists():
                 # 跨机结果不明时先记入共享交接记录，再按同一套冷却只发一次对账。
                 try:
                     if relay_uncertain(marker):
                         board_handoff(ref, "unknown", runner)
-                        claim = board_handoff(ref, runner=runner)
+                        claim = board_handoff(ref, runner=runner, expected=item["target"])
                         if claim["status"] != "reconcile":
                             record = json.loads(marker.read_text())
                             marker.unlink()
@@ -704,7 +731,7 @@ def run_once(
                     continue
             if shared and not marker.exists():
                 try:
-                    claim = board_handoff(ref, runner=runner)
+                    claim = board_handoff(ref, runner=runner, expected=item["target"])
                     if claim["status"] == "reconcile":
                         reconcile = True
                     elif claim["status"] != "send":
@@ -715,13 +742,18 @@ def run_once(
                     failed.append({"ref": ref, "error": str(exc)})
                     continue
             if not shared:
+                try:
+                    dispatch_payload(item, message, target, _LOCAL_VALUES)
+                except Exception as exc:
+                    failed.append({"ref": ref, "error": str(exc)})
+                    continue
                 if reconcile and time.time() - pending[key] < DEDUPE_WINDOW_SEC:
                     continue
                 pending[key] = 0
                 save_pending()
             try:
                 rc, destination = send(item, message, "start", reconcile)
-                if not isinstance(rc, dict) or not (rc.get("ok") is True or (
+                if not isinstance(rc, dict) or rc.get("target_session_id", destination) != destination or not (rc.get("ok") is True or (
                         "ok" not in rc and rc.get("target_session_id") == destination
                         and rc.get("wake_kind") in ("queued", "resumed", "already-active"))):
                     if not shared and (reconcile or message.startswith("请接管")) and rc == {}:

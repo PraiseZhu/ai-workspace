@@ -12,7 +12,7 @@ const localValues = { device_ids: { 'm4-pro': host, m3max: host }, session_ids: 
 const lead = host + '::lead';
 const central = host + '::central';
 
-test('在办独立单从旧章程改投主控，总单不变，缺配置明确回退', () => {
+test('在办独立单从旧章程改投主控，总单不变，缺配置暂停交接', () => {
   for (const acceptor_session of ['local:build', central]) {
     const charter = { mode: 'direct', acceptor_session };
     assert.equal(resolveCharterSessions(charter, { localValues }).acceptor_session, lead);
@@ -20,8 +20,16 @@ test('在办独立单从旧章程改投主控，总单不变，缺配置明确�
     assert.equal(charter.acceptor_session, acceptor_session);
   }
   const messages = [];
-  assert.equal(directAcceptor({ ...localValues, session_ids: { build: 'central' } }, null, m => messages.push(m)), central);
-  assert.match(messages[0], /回退到 BUILD/);
+  assert.equal(directAcceptor({ ...localValues, session_ids: { build: 'central' } }, null, m => messages.push(m)), null);
+  assert.match(messages[0], /暂停投递/);
+  for (const invalid of [undefined, 12, 'bad address', 'central', central]) {
+    const values = {...localValues,session_ids:{build:'central',independent_lead:invalid}};
+    assert.equal(directAcceptor(values, central, ()=>{}), null);
+    for (const old of [central, 'local:build', undefined]) {
+      assert.equal(resolveCharterSessions({mode:'direct',acceptor_session:old},{localValues:values}).acceptor_session,null);
+    }
+    assert.throws(()=>toBuild({mode:'direct',kind:'handoff',localValues:values}), /暂停投递/);
+  }
 });
 
 test('执行人不能绕过主控，第三次退回和用户点名可转达', t => {
@@ -53,7 +61,7 @@ test('主控拒绝总单，自动关闭仍验收，同一交接已有结论才�
 
 import { driftTarget, driftPayload } from '../../build-accept/scripts/deploy-drift.mjs';
 
-test('漂移提醒跨机转发，同机去前缀，查询失败保留 BUILD 提醒', () => {
+test('漂移提醒跨机转发，同机去前缀，查询失败或混合归属停发', () => {
   const alert = { repo: 'org/repo', prs: [1] };
   const values = { ...localValues, device_ids: { ...localValues.device_ids, m3max: 'c'.repeat(64) } };
   const remote = driftTarget(alert, 'central', {standalone: () => true}, values);
@@ -61,5 +69,7 @@ test('漂移提醒跨机转发，同机去前缀，查询失败保留 BUILD 提�
   assert.equal(frame.silent, true);
   assert.ok(frame.message.includes('c'.repeat(64) + '::lead'));
   assert.equal(driftPayload(lead, '提醒', values).target_session_id, 'lead');
-  assert.equal(driftTarget(alert, 'central', {standalone() { throw Error('离线'); }}, values), 'central');
+  assert.throws(()=>driftTarget(alert, 'central', {standalone() { throw Error('离线'); }}, values), /离线/);
+  assert.throws(()=>driftTarget({...alert,prs:[1,2]},'central',{standalone:(_,n)=>n===1},values), /归属/);
+  assert.equal(driftTarget(alert, 'central', {standalone:()=>false}, values), 'central');
 });

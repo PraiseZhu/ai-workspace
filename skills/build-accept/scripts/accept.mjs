@@ -473,7 +473,7 @@ function snapshot(gh, ref) {
   }
   const comments = readComments(gh, `${issuePath(root)}/comments`);
   const rawCharter = isParentTitle ? null : selectCharter(comments, TRUSTED_AUTHORS);
-  const buildRoot = !isParentTitle && Boolean(rawCharter?.acceptor_session);
+  const buildRoot = !isParentTitle && Boolean(rawCharter?.acceptor_session || rawCharter?.mode === 'direct');
   if (!isParentTitle && !buildRoot) throw new Error(`${ref} 需要是 [总] issue`);
   const standalone = buildRoot && children.length === 0;
   const { scope, verdicts, handoffs, subIssues, rootPrs, revision } = buildState(gh, root, children, comments, buildRoot);
@@ -1330,7 +1330,7 @@ function readLocalReviewRuns(gh, repo, head) {
 
 function preMergeScope(repo, number, pr, charter = null) {
   const name = String(repo ?? '').toLowerCase();
-  const fromBuild = Boolean(charter?.acceptor_session);
+  const fromBuild = Boolean(charter?.acceptor_session || charter?.mode === 'direct');
   const direct = charter?.mode === 'direct';
   if (fromBuild) {
     return { eligible: false, kind: direct ? 'direct_self_check' : 'lead_review', reason: 'BUILD 只验最终交付' };
@@ -1612,7 +1612,7 @@ export function inspectPr(gh, rootRef, prRef) {
     charter: {
       present: Boolean(charter),
       mode: charter?.mode ?? 'lead',
-      from_build: Boolean(charter?.acceptor_session),
+      from_build: Boolean(charter?.acceptor_session || charter?.mode === 'direct'),
       lead_session: charter?.lead_session ?? null,
       acceptor_session: charter?.acceptor_session ?? null,
       user_words: charter?.user_words ?? null,

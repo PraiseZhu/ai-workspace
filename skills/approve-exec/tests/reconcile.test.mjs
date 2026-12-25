@@ -1319,6 +1319,21 @@ test('#188 SC1：可派未派在最后一个依赖合入（无依赖取章程时
   record({ type: 'upstream_ack', head, note: 'retry' });
   assert.deepEqual(notices(), []);
   events.length = 0;
+  const task = fixture[`api repos/${R}/issues/12`];
+  const before = task.body;
+  task.body = '> 子 issue · PR 指向 integration/team\n## 依赖\n#99 先合';
+  const openKey = `api repos/${R}/pulls?state=open&per_page=100&page=1`;
+  fixture[`api repos/${R}/issues/99`] = {state:'open'};
+  fixture[openKey] = [{number:8,body:'任务 issue：'+ref(99),draft:true,user:{login:'lead-account'},
+    base:{ref:'integration/team'},head:{sha:H1,ref:'work',repo:{full_name:R}}}];
+  record({ type:'dispatch',session:'owner',note:'预开工',drafts:[] });
+  const pending = () => ownerFacts().children.find(c => c.ref===ref(12)).deps;
+  assert.equal(pending().updates[0].pr,8);
+  fixture[openKey][0].base.ref='other';
+  assert.equal(pending().problems.length,1);
+  task.body=before;
+  fixture[openKey]=[];
+  events.length = 0;
 
   fixture['api repos/' + R + '/issues/10/sub_issues?per_page=100'][1].body = '## 依赖\nPR #7 已合入';
   fixture['api repos/' + R + '/issues/7'] = { state: 'closed', pull_request: {} };

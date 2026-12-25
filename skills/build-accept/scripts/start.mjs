@@ -1,19 +1,41 @@
-import { directAcceptor } from '../../approve-exec/scripts/lib/session-ref.mjs';
-import { digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs';
+import { receiptHelp, controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
 import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scripts/charter.mjs';
 import { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseIssueRef, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
+import { parseHeader, parseIssueRef, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { leadSessionTitle, sessionTitle } from '../../approve-exec/scripts/lib/session-title.mjs';
-import { BUILD_ACCEPTOR_REF, isBuildAcceptorRef, isKnownPublicRepo, isPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
+import {
+  BUILD_ACCEPTOR_REF, deviceIdForAlias, directAcceptor, isBuildAcceptorRef, isKnownPublicRepo,
+  isPublicRepo, isRawAddress, loadLocalValues, resolveBuildAcceptorAddress,
+} from '../../approve-exec/scripts/lib/session-ref.mjs';
 
 const SESSION_ADDRESS_RE = /^[a-f0-9]{64}::[\w-]+$/;
+// 旧版解析器遇到坏配置会选用默认收件人，开工前先检查独立单自己的配置。
+function independentRecipient(acceptor, dispatcher) {
+  const values = loadLocalValues();
+  const raw = values.session_ids?.independent_lead;
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!isRawAddress(id) && (!/^[\w-]+$/.test(id) || !deviceIdForAlias('m3max', values)))
+    throw new Error('独立单主控未配置或地址无效，停止开工');
+  const rawBuild = values.session_ids?.build;
+  const buildId = typeof rawBuild === 'string' ? rawBuild.trim() : '';
+  const build = isRawAddress(buildId) ? buildId : buildId && resolveBuildAcceptorAddress(values);
+  if (!isRawAddress(build)) throw new Error('无法核实 BUILD 与独立单主控的归属，停止开工');
+  const recipient = directAcceptor(values);
+  if (!isRawAddress(recipient) || build.split('::')[1].toLowerCase() === recipient.split('::')[1].toLowerCase())
+    throw new Error('独立单主控地址无效或与 BUILD 重复，停止开工');
+  if (acceptor !== recipient || (dispatcher !== undefined && dispatcher !== recipient &&
+      dispatcher !== recipient.split('::')[1]))
+    throw new Error('独立单主控必须与验收人和派单回执的会话一致，停止开工');
+  return recipient;
+}
+
 export function defaultCharter({ acceptor, repo, isPublic, childCount = 0 } = {}) {
   const isNewMivo = String(repo ?? '').toLowerCase() === MIVO_NEW_REPO;
   const redactAcceptor = isPublic === true || isKnownPublicRepo(repo);
@@ -44,7 +66,7 @@ function readSubIssues(client, repo, number) {
   return subs;
 }
 
-export function startRequest({ root, device, buildDigest, logicFailed = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
+export function startRequest({ root, device, buildDigest, buildSession, failure, logicFailed = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
   const { repo, ref, number } = parseIssueRef(root);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
   if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
@@ -87,6 +109,12 @@ export function startRequest({ root, device, buildDigest, logicFailed = false, a
     try { normalizedKind = normalizeExecKind(execKind); }
     catch (error) { throw new Error(`--kind ${error.message.replace(/^执行类型 /, '')}`); }
   }
+  if (standalone && issue?.body) {
+    const declared = parseHeader(splitSections(issue.body), repo).exec_kind;
+    if (declared && normalizedKind && declared !== normalizedKind)
+      throw new Error('独立单执行类型与任务不符');
+    normalizedKind ??= declared;
+  }
   const repoPublic = typeof isPublic === 'boolean' ? isPublic : isKnownPublicRepo(repo);
   const charter = defaultCharter({ acceptor, repo, childCount: resolvedChildCount, isPublic: repoPublic });
   const authorization = authorizationFromBody(issue?.body ?? '');
@@ -95,10 +123,6 @@ export function startRequest({ root, device, buildDigest, logicFailed = false, a
   if (authorization) charter.authorization = authorization;
   if (standalone) {
     charter.mode = 'direct';
-    const recipient = directAcceptor(undefined, acceptor);
-    if (charter.acceptor_session !== BUILD_ACCEPTOR_REF) charter.acceptor_session = recipient;
-  }
-  if (standalone) {
     title = sessionTitle({ ref, number, title: issueTitle }, timestamp, { name });
   }
   const video = videoBatch(issue?.body, subs.map(child => child.body), repo);
@@ -109,15 +133,21 @@ export function startRequest({ root, device, buildDigest, logicFailed = false, a
         (isPublic !== false && getClient()(['api', 'repos/' + repo])?.private !== true))
       throw new Error('视频只接已核实的私有仓');
   }
-  const directLogic = standalone && normalizedKind === '逻辑';
-  if (logicFailed) {
-    if (!directLogic || video) throw new Error('只有独立逻辑单派不出去时才可改派');
-    const build = digestRoute(buildDigest, 'BUILD');
-    if (build.harness !== 'cc' || build.model !== 'claude-opus-5-6')
-      throw new Error('请等待 BUILD 回到 Opus 5.6 再改派');
+  if (standalone) {
+    const recipient = independentRecipient(acceptor, buildSession);
+    if (!repoPublic && !isKnownPublicRepo(repo)) charter.acceptor_session = recipient;
   }
-  const selection = { model_group: video ? 'video-lead' : !standalone ? 'praise-decide'
-    : directLogic && !logicFailed ? 'praise-write-logic' : 'praise-write-ui' };
+  // 离线标题和旧消息预览不派发。在线请求必须绑定发起派单的会话，不能拿验收人替代。
+  let group = video ? 'video-lead' : 'praise-decide';
+  if (logicFailed && (!standalone || normalizedKind !== '逻辑' || video))
+    throw new Error('只有独立逻辑单派不出去时才可改派');
+  if (!video && (buildSession !== undefined || buildDigest !== undefined || logicFailed || (!offline && !gh))) {
+    const dispatcher = controller(buildDigest, buildSession, standalone ? '独立单主控' : 'BUILD');
+    if (standalone) group = dispatchGroup(dispatcher, normalizedKind ?? '混合', { logicFailed, failure, item: ref });
+  } else if (standalone) {
+    group = normalizedKind === '逻辑' ? 'praise-write-logic' : 'praise-write-ui';
+  }
+  const selection = { model_group: group };
   const pinAction = {
     ...(replaceLead !== undefined ? { unpin_previous_lead: replaceLead } : {}),
     pin_new_lead: true,
@@ -161,6 +191,8 @@ if (isMain(import.meta.url)) {
       options: {
         device: { type: 'string' },
         'build-digest': { type: 'string' },
+        'build-session': { type: 'string' },
+        'logic-failure': { type: 'string' },
         'logic-failed': { type: 'boolean' },
         'acceptor-session': { type: 'string' },
         'user-words': { type: 'string' },
@@ -184,6 +216,8 @@ if (isMain(import.meta.url)) {
       root: positionals[0],
       device: values.device,
       buildDigest: values['build-digest'],
+      buildSession: values['build-session'] ?? null,
+      failure: values['logic-failure'],
       logicFailed: values['logic-failed'],
       acceptor: values['acceptor-session'],
       userWords: values['user-words'],
@@ -196,7 +230,7 @@ if (isMain(import.meta.url)) {
       ...(values.now !== undefined ? { now: values.now } : {}),
     }), null, 2));
   } catch (error) {
-    console.error(error.message);
+    console.error(error.message, '\n' + receiptHelp('start'));
     process.exitCode = 2;
   }
 }
