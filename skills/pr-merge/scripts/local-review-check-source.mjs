@@ -11,11 +11,34 @@ function objectValue(value) {
 function digestTarget(raw) {
   const call = objectValue(raw)
   const tool = call?.mcpToolName || call?.toolName || call?.name
-  if (!/^(?:mcp__cindy_helper__|mcp_cindy_helper_|cindy_helper:)(?:call|run)_tool$/.test(tool)) return null
+  if (!/^(?:mcp__cindy_helper__|mcp_cindy_helper_|(?:mcp:)?cindy_helper:)(?:call|run)_tool$/.test(tool)) return null
   const input = objectValue(call.input ?? call.arguments)
   if (input?.name !== 'get_task_digest') return null
   const id = objectValue(input.args ?? input.arguments)?.session_id
   return typeof id === 'string' ? id : null
+}
+
+// idle 可能只是回收进程。只认最新一次真实交卷，失败时不回退到旧的成功记录。
+const SEND_TO_LEAD = /^(?:mcp__orca_worker_bridge__|mcp_orca_worker_bridge_|(?:mcp:)?orca_worker_bridge:)send_to_lead$/
+
+export function hasCompletedReport(db, session, parseResult) {
+  const hasId = db.prepare('PRAGMA table_info(messages)').all().some(col => col.name === 'tool_use_id')
+  const calls = db.prepare(`SELECT content, rowid AS position, ${hasId ? 'tool_use_id' : 'NULL'} AS id
+    FROM messages WHERE session_id=? AND role='tool_use' AND rewind_at IS NULL
+      AND content LIKE '%send_to_lead%' ORDER BY created_at DESC, rowid DESC`)
+  for (const row of calls.iterate(session)) {
+    const call = objectValue(row.content)
+    const name = call?.mcpToolName || call?.toolName || call?.name
+    if (typeof name !== 'string' || !SEND_TO_LEAD.test(name)) continue
+    if (objectValue(call.input ?? call.arguments)?.outcome !== 'done') return false
+    if (!hasId) return true
+    if (!row.id) return false
+    const result = db.prepare(`SELECT content FROM messages WHERE session_id=? AND role='tool_result'
+      AND rewind_at IS NULL AND tool_use_id=? AND rowid>? ORDER BY rowid DESC LIMIT 1`)
+      .get(session, row.id, row.position)
+    return parseResult(result?.content)?.ok === true
+  }
+  return false
 }
 
 // 新库用执行设备限定远端地址。旧记录没有设备信息时只能核对裸会话号。
@@ -58,6 +81,9 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   }
   const actorId = workerAddress(worker)
   const actor = latestDigest(db, lead, actorId, after, parseResult)
+  if ('phase' in actor && !['finished', 'idle', 'completed'].includes(actor.phase)) {
+    throw new Error(role + ' 回执阶段未完成')
+  }
   const actual = actor.current_route
   const writer = author.current_route
   for (const [key, result] of [['author', author], [role, actor]]) {
