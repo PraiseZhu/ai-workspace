@@ -29,6 +29,8 @@ export function validateInput(plan) {
   const related = plan.related;
   if (related !== undefined && (!Array.isArray(related) || !related.every(r=>line(r) && /^[\w.-]+\/[\w.-]+#[1-9]\d*$/.test(r))))
     errors.push('related 请填关联项 owner/repo#号 数组');
+  if (Array.isArray(related) && new Set(related.map(r=>String(r).toLowerCase())).size !== related.length)
+    errors.push('related 关联项重复');
   if (plan.live !== undefined && typeof plan.live !== 'string') errors.push('live 请写上线后验证安排');
   for (const [i,t] of [plan,...tasks].entries()) {
     const label = i ? 'tasks['+(i-1)+']' : 'plan';
@@ -37,8 +39,8 @@ export function validateInput(plan) {
     const fail = msg => errors.push(label+' '+msg);
     if (t.authorization !== undefined && !validAuthorization(t.authorization)) fail('授权单字段或布尔值无效');
     if (array(t.sc).some(s=>typeof s === 'string' && /[\r\n]/.test(s))) fail('每条 sc 只写一行');
-    if (array(t.sc).some(s=>/验证[：:]\s*github-live\b/.test(s)) && (!plan.live?.trim?.() || /^(无|不涉及|待定)$/.test(plan.live.trim())))
-      fail('github-live 须补 live 上线后验证安排（谁、何时、如何验）');
+    if (array(t.sc).some(s=>/验证[：:]\s*github-live\b|(?:上线|部署|发布)后(?:才能|才可|再|需要|需)?(?:验|核对|检查|观察)/.test(s)) && (!plan.live?.trim?.() || /^(无|不涉及|待定)$/.test(plan.live.trim())))
+      fail('须补 live 上线后验证安排（谁、何时、如何验）');
     if (!i) continue;
     if (typeof t.repo === 'string' && t.repo.split('/')[0].toLowerCase() !== String(plan.repo).split('/')[0].toLowerCase())
       fail('不同 owner 不能挂子单，请在对方仓独立建单并反链，把编号登记到 related 关联项，移出 tasks');
@@ -46,25 +48,25 @@ export function validateInput(plan) {
     if (record(t.files) && !Object.entries(t.files).every(([p,why])=>path(p) && line(why))) fail('files 请逐行填写仓内路径与改动');
     for (const k of ['kind','ui','mockup','refs','questions']) if (t[k] !== undefined && typeof t[k] !== 'string') fail(k+' 须填文本');
     if (t.wait !== undefined && !Array.isArray(t.wait)) fail('wait 请填数组');
-    const seen = new Set();
-    function edge(from) {
+    const seen = new Map();
+    function edge(from,field) {
       if (!line(from)) fail('上游编号须为字符串');
-      if (seen.has(from)) fail('重复或矛盾依赖 '+from+'，同一上游只选一种关系');
-      seen.add(from);
+      if (seen.has(from)) fail('重复或矛盾依赖 '+from+'：'+seen.get(from)+' 与 '+field+'，同一上游只选一种关系');
+      seen.set(from,field);
     }
     for (const u of array(t.uses)) {
       errors.push(...fields(u,'from name input output parallel',['parallel'],label+'.uses'));
-      edge(u?.from);
+      edge(u?.from,'uses');
       if (![u?.name,u?.input,u?.output].every(line)) fail('请补单行接口 name、input 和 output');
     }
     for (const w of array(t.wait)) {
       errors.push(...fields(w,'from reason',[],label+'.wait'));
-      edge(w?.from);
+      edge(w?.from,'wait');
       if (!line(w?.reason)) fail('wait 请说明等待原因 reason');
     }
-    array(t.after).forEach(edge);
+    array(t.after).forEach(from=>edge(from,'after'));
     if (t.backport !== undefined) {
-      edge(t.backport);
+      edge(t.backport,'backport');
       const src = tasks.find(x=>x?.id===t.backport);
       const paths = row => Object.keys(row?.files ?? {}).sort().join('\n');
       if (seen.size !== 1 || src?.base !== 'main' || !/^release\/[\w.-]+(?:\/[\w.-]+)*$/.test(t.base)
