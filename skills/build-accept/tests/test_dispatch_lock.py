@@ -574,7 +574,7 @@ class TakeoverTest(unittest.TestCase):
         class Client:
             def call(self, name, payload):
                 messages.append(payload["message"])
-                return {} if messages[-1].startswith("补格式") else {"ok": True}
+                return {} if messages[-1].startswith("补格式") else {"target_session_id": "test", "wake_kind": "queued"}
 
         with tempfile.TemporaryDirectory() as tmp:
             def run():
