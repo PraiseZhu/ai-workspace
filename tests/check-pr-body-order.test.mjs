@@ -183,3 +183,16 @@ test('只读清单缩短后拒绝残留路径，刷新撤销通过状态且保�
   save('shrunk',fresh);
   assert.equal(run(args),fresh);
 });
+
+test('同一矛盾依赖在开单、正文生成与转正式三处均被拒绝',()=>{
+  const legacy=original.replace(/## 分工与交接[^]*?## 界面与交互预期/,'## 界面与交互预期');
+  const ready=save('ready-order',passed(run(make,{task:legacy})));
+  for(const dep of ['无（等 #3 合入）','none (wait for #2)','待绑定']){
+    const file=save('bad-dep',legacy.replace('无，随时可开工',dep));
+    const issue=spawnSync('bash',['scripts/gates/check-pr-issue.sh',ref,'--file',file],{encoding:'utf8'});
+    assert.equal(issue.status,1,dep);
+    assert.match(issue.stderr,/依赖解析失败/);
+    run(['make',ref,'--issue-file',file],{},/依赖解析失败/);
+    run(['check','--stage','ready',ready,ref,'--issue-file',file],{},/依赖解析失败/);
+  }
+});
