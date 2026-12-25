@@ -5,8 +5,8 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
   make  <owner/repo#号> [--no-closes] [--repo-template <文件>]
         读 issue，打印按 templates/pr-body.md 预填的正文骨架。
   make  <owner/repo#号> --refresh <现有正文文件> [--evidence <证据文件>]
-        issue 的 SC 改过之后用：按 issue 当前的 SC 清单重排「验收对照」表，其余段落原样保留。
-        每行的状态和证据依次取：证据文件 > 现有正文里同编号的行 > 「待验证 / —」。
+        issue 的 SC 改过之后用：同步前置版本和验收对照，保留人工段落。
+        每行的状态和证据依次取：证据文件 > 版本及原文不变的同编号行 > 「待验证 / —」。
         证据文件每行一条：`SC<n> | 状态 | 证据`（也可用制表符分隔）。
   set   <owner/repo#号> <正文文件> SC<n> <状态> <单行证据> [--issue-file <文件>]
         核对整表左列后打印更新的正文，请重定向到新文件。
@@ -100,6 +100,125 @@ def select_order_problem(body):
     if not ORDER_REF_RE.search(value) and not ORDER_NONE_RE.match(value):
         return f"「合并顺序：{value}」看不懂：没有依赖写「无」，有依赖写 #PR号 或 owner/repo#PR号"
     return None
+
+
+def order_inputs(issue, ref):
+    module = os.path.join(_LIB_DIR, "../../../skills/approve-exec/scripts/lib/issue.mjs")
+    script = """
+        import {readFileSync} from 'node:fs';
+        import {pathToFileURL} from 'node:url';
+        const {orderInputs} = await import(pathToFileURL(process.argv[1]));
+        try { console.log(JSON.stringify(orderInputs(readFileSync(0,'utf8'),process.argv[2]))); }
+        catch (e) { console.error(e.message); process.exitCode=1; }
+    """
+    try:
+        result = subprocess.run(["node", "--input-type=module", "-e", script, module, ref],
+                                input=issue, text=True, capture_output=True, check=True)
+        return json.loads(result.stdout)
+    except subprocess.CalledProcessError as error:
+        fail("依赖解析失败：" + error.stderr[:240])
+    except (OSError, ValueError):
+        fail("无法读取任务依赖")
+
+
+def task_refs(body):
+    return [s.lower() for s in re.findall(r"^\s*任务 issue[：:]\s*([\w.-]+/[\w.-]+#\d+)\s*$",
+                                          strip_comments(body), re.M)]
+
+
+def resolve_upstream(ref):
+    repo, num = parse_ref(ref, "上游")
+    issue = gh_view("issue", ref, "body,state,stateReason")
+    if issue.get("stateReason") == "NOT_PLANNED":
+        fail(f"上游 {ref} 已撤回")
+    base = order_inputs(issue["body"], ref)["base"]
+    try:
+        raw = run_gh(["api", f"repos/{repo}/issues/{num}/timeline?per_page=100",
+                      "--paginate", "--slurp"], check=True).stdout
+        events = [event for page in json.loads(raw) for event in page]
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        fail(f"读不到 {ref} 的 PR 关联")
+    # 时间线可能多次引用同一 PR。只认同仓、当前正文明确归属该任务的有效 PR。
+    numbers = set()
+    for event in events:
+        source = (event.get("source") or {}).get("issue") or {}
+        if not source.get("pull_request") or source.get("repository_url", "").lower() != "https://api.github.com/repos/"+repo.lower():
+            continue
+        if task_refs(source.get("body") or "") == [ref.lower()]:
+            numbers.add(source["number"])
+    active = []
+    for number in numbers:
+        pr = f"{repo}#{number}"
+        info = gh_view("pr", pr, "number,state,body,baseRefName,headRefOid,mergeCommit")
+        if info["state"] == "CLOSED":
+            continue
+        if info["number"] != number or task_refs(info["body"]) != [ref.lower()] or info["baseRefName"] != base:
+            fail(f"{pr} 编号、归属或目标分支不符")
+        merged = info["state"] == "MERGED"
+        version = (info.get("mergeCommit") or {}).get("oid") if merged else info["headRefOid"]
+        if info["state"] not in ("OPEN", "MERGED") or not re.fullmatch("[0-9a-f]{40}", version or ""):
+            fail(f"{pr} 缺少有效版本")
+        active.append((pr, base, "合入" if merged else "预跑", version))
+    if len(active) > 1:
+        fail(f"{ref} 存在多个有效 PR，请先核对替换关系")
+    if not active and numbers:
+        fail(f"{ref} 的 PR 已关闭或撤回")
+    return active[0] if active else None
+
+
+def order_block(ref, issue, offline, stage="open", inputs=None):
+    repo, _ = parse_ref(ref, "任务")
+    upstream = (inputs or order_inputs(issue, ref))["upstream"]
+    if not upstream:
+        return []
+    records, waiting = [], []
+    for dep in upstream:
+        match = None if offline else resolve_upstream(dep)
+        if not match:
+            if stage == "ready" or needs_order(repo):
+                fail(f"{dep} 尚未绑定有效 PR，不能写无依赖")
+            records.append(f"上游版本：{dep} 待绑定")
+            continue
+        pr, base, phase, sha = match
+        if stage == "ready" and phase != "合入":
+            fail(f"{pr} 尚未合入，预跑不能作为最终证据")
+        waiting.append(pr[len(repo):] if pr.lower().startswith(repo.lower()+"#") else pr)
+        records.append(f"上游版本：{dep} → {pr} → {base} {phase} {sha}")
+    order = "等 " + "、".join(waiting) + " 合入后" if waiting else "待绑定"
+    return ["合并顺序：" + order, *records]
+
+
+def check_order(body, issue, ref, offline, stage, current):
+    repo, _ = parse_ref(ref, "任务")
+    inputs = order_inputs(issue, ref)
+    if inputs.get("video"):
+        problem = select_order_problem(body) if needs_order(repo) else None
+        if problem:
+            fail(problem)
+        return
+    expected = order_block(ref, issue, offline, stage, inputs)
+    lines = strip_comments(body).splitlines()
+    actual = [line.strip() for line in lines if re.match(r"^\s*上游版本[：:]", line)]
+    orders = [m.group(1) for m in map(ORDER_LINE_RE.match, lines) if m]
+    if actual != expected[1:]:
+        fail("上游版本不符，请刷新并重新验证")
+    if not orders and not expected and not needs_order(repo):
+        return
+    if len(orders) != 1 or "<" in orders[0]:
+        fail(select_order_problem(body) or "合并顺序无效")
+    value = orders[0]
+    stamp = re.search(r"（自检 ([0-9a-f]{40})）$", value)
+    if stamp:
+        if current and stamp[1] != current.get("headRefOid"):
+            fail("自检版本已过期")
+        value = value[:stamp.start()].strip()
+    if expected:
+        if "合并顺序：" + value != expected[0]:
+            fail("合并顺序须与上游实际 PR 一致")
+        if stage == "open" and current and not current.get("isDraft") and any(" 合入 " not in s for s in actual):
+            fail("前置未就绪时只能开 Draft")
+    elif value.lower() not in ("无", "无依赖", "none"):
+        fail("无依赖不能同时写等待")
 
 
 def fail(msg):
@@ -245,7 +364,21 @@ def refresh(ref, body_path, evidence_path, issue_file=None):
     if evidence_path:
         with open(evidence_path, encoding="utf-8") as f:
             given = select_evidence(f.read().splitlines())
-    scs = select_issue_sc_tokens(issue_body_of(ref, issue_file))
+    issue = issue_body_of(ref, issue_file)
+    scs = select_issue_sc_tokens(issue)
+    previous = {cells[0].replace("**", "") for cells in map(to_row_cells, lines[start+2:end]) if cells}
+    block = order_block(ref, issue, issue_file)
+    before = lines[:start]
+    after = lines[end:]
+    versions = [line.strip() for line in lines if line.strip().startswith("上游版本：")]
+    changed = versions != block[1:]
+    if block or versions:
+        def manual(line):
+            return not ORDER_LINE_RE.match(line) and not line.strip().startswith("上游版本：")
+        before = list(filter(manual, before))
+        after = list(filter(manual, after))
+        pos = 2 if len(before) > 1 and before[1].startswith("Closes ") else 1
+        before[pos:pos] = block or (["合并顺序：无"] if needs_order(ref.split("#")[0]) else [])
     if not scs:
         fail(f"issue {ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
     ids = [n for n, _ in scs]
@@ -255,11 +388,14 @@ def refresh(ref, body_path, evidence_path, issue_file=None):
         print(f"⚠️  正文原有的 SC{n} 已不在 issue 里，已删掉这一行", file=sys.stderr)
     rows = []
     for n, text in scs:
-        status, evidence = given.get(n) or old.get(n) or ("待验证", "—")
+        prior = old.get(n)
+        if prior and (changed or to_cell(text) not in previous):
+            prior = ("待验证", "原记录（须复测）：" + prior[1])
+        status, evidence = given.get(n) or prior or ("待验证", "—")
         if n not in given and n not in old:
             print(f"⚠️  SC{n} 是新出现的，先填了「待验证」", file=sys.stderr)
         rows.append(f"| {to_cell(text)} | {status} | {evidence} |")
-    print("\n".join(lines[:start + 2] + rows + lines[end:]))
+    print("\n".join(before + lines[start:start + 2] + rows + after))
 
 
 def set_evidence(args):
@@ -369,10 +505,17 @@ def make(args):
         fail(f"issue {ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
     secs = sections(strip_comments(issue_body))
     head = [f"任务 issue：{ref}"] + ([f"Closes {ref}"] if closes else [])
-    if needs_order(ref.split("#")[0]):
+    block = order_block(ref, issue_body, issue_file)
+    head.extend(block)
+    if not block and needs_order(ref.split("#")[0]):
         head.append(ORDER_HINT)
         print("⚠️  填好「合并顺序：」：没有依赖写「无」；要等别的 PR 先合就写「等 #PR号 合入后」（写 PR 号，不是 issue 号）。合并伙伴按它排队自动合。", file=sys.stderr)
     table = ["| 验收项 | 状态 | 证据 |", "|---|---|---|"] + [f"| {to_cell(t)} | 待验证 | — |" for _, t in scs]
+
+    for name in ("只读参考", "四个时点", "分工与交接"):
+        value = section_by_prefix(secs, name)
+        if value:
+            head.extend(["", "### " + name, "", value.strip()])
 
     if repo_tpl:
         with open(repo_tpl, encoding="utf-8") as f:
@@ -515,9 +658,15 @@ def check(args):
         fail("用法：check-pr-body.sh --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号> [--issue-file <issue 正文文件>]")
     src, issue_ref = args
     parse_ref(issue_ref, "issue ")
-    created_at = None
+    issue = issue_body_of(issue_ref, issue_file)
+    created_at = pr_info = None
     if REF_RE.match(src):
-        pr_info = gh_view("pr", src, "body,createdAt" if stage == "ready" else "body")
+        inputs = order_inputs(issue, issue_ref)
+        extended = inputs["upstream"] or "## 分工与交接" in issue or needs_order(issue_ref.split("#")[0])
+        fields = "body,createdAt" if stage == "ready" else "body"
+        pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
+        if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or (extended and pr_info.get("baseRefName") != inputs["base"]):
+            fail("当前 PR 的目标仓或目标分支不符")
         body = pr_info.get("body") or ""
         created_at = github_timestamp(pr_info.get("createdAt")) if stage == "ready" else None
     else:
@@ -526,7 +675,7 @@ def check(args):
                 body = f.read()
         except OSError:
             fail(f"读不到正文文件 {src}")
-    originals = select_issue_scs(issue_body_of(issue_ref, issue_file))
+    originals = select_issue_scs(issue)
     issue_scs = dict(originals)
     if len(issue_scs) != len(originals):
         fail("issue 验收标准有重复的 SC 编号")
@@ -534,10 +683,13 @@ def check(args):
         fail(f"issue {issue_ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
 
     problems = []
-    if needs_order(issue_ref.split("#")[0]):
-        order_problem = select_order_problem(body)
-        if order_problem:
-            problems.append(order_problem)
+    check_order(body, issue, issue_ref, issue_file, stage, pr_info)
+    for name in ("只读参考", "四个时点", "分工与交接"):
+        value = section_by_prefix(sections(strip_comments(issue)), name)
+        if value and "## 分工与交接" in issue and "### " + name + "\n\n" + value.strip() not in strip_comments(body):
+            problems.append(f"{name} 须保留 issue 原文")
+    if task_refs(body) != [issue_ref.lower()]:
+        problems.append("任务 issue 归属必须唯一")
     text = strip_comments(body)
     lines = [line.strip() for line in text.splitlines()]
     if f"任务 issue：{issue_ref}" not in lines:
@@ -585,6 +737,8 @@ def check(args):
         if n in issue_scs:
             original = issue_scs[n]
             submitted = cells[0] if cells else ""
+            if "## 分工与交接" in issue and submitted.replace("**", "") != to_cell(original):
+                problems.append(f"SC{n} 须保留 issue 原文")
             expected = verification_layers(original)
             verify_next_step = "下一步：按 issue 原定的验证方式补证据；做不到就发『卡住』说明原因，不要在 PR 里改验证方式或回归标记。"
             if expected is not None and (verification_layers(submitted) != expected
@@ -600,6 +754,8 @@ def check(args):
             continue
         if stage != "ready":
             continue
+        if status == "通过" and re.search(r"预跑|须复测|草稿验证", evidence):
+            problems.append(f"SC{n} 预跑不能作为最终证据")
         if status in ("待验证", "未通过"):
             problems.append(f"SC{n} 还是「{status}」，不能转 Ready")
         if status == "通过" and evidence in EMPTY_EVIDENCE:
@@ -629,6 +785,9 @@ def check(args):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "check-deps":
+        order_inputs(sys.stdin.read(), sys.argv[2])
+        sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "check-issue-layers":
         check_issue_layers(sys.argv[2], sys.stdin.read())
         sys.exit(0)

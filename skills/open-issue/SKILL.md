@@ -40,7 +40,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
   2. 总 issue「范围」段写一行 `- 分工：我方 <…>；对方 <谁>：<…>（依据：原话 / CODEOWNERS）`（没有别人认领时写 `- 分工：我方 <…>；对方 无（依据：原话）`）。别人认领的部分只写进总 issue「不做」，每项附说话人和原话，不建成我们的子 issue，也不写进任何子 issue 的范围。
   3. 子 issue 的范围文件按目标仓 CODEOWNERS（`.github/CODEOWNERS`、根目录 `CODEOWNERS` 或 `docs/CODEOWNERS`，仓里没有就跳过这一步）归别的团队时，在该子 issue「待定问题」写一个列表项 `- 要 <团队> 确认：<文件> 归 <团队> 管，<要确认什么>`，这一行不写「已定」。批准执行会把这个子 issue 判成 `needs_decision`、不派单，等对方确认后再在该条加「已定：…」。CODEOWNERS 只能查出一部分（我方团队管的文件里，别人认领的活查不出来），所以以原话为主、CODEOWNERS 作补充。
 - 一个子 issue = 一个 PR = 一个 session。按竖切拆：每个子 issue 单独合进 main 后，main 仍然是好的，而且能单独验证。
-- 大小：一个 session 做得完就不再拆。只有这几种才拆：两块能真正同时做、又不改同一批文件；中间一步必须先上线或先验证；归不同的仓或不同的人；以及本节其他条目写明要拆的（先整理代码、大范围机械改动分批、混合拆成逻辑和界面）。目标仓有 PR 规模门时以它为准。
+- 大小：一项交付能用一个 PR 完成就不拆。拆出的每项须能独立交付、单独验证和单独回退，不能只按开发步骤分单。只有这几种才拆：两块能真正同时做、又不改同一批文件；中间一步必须先上线或先验证；归不同的仓或不同的人；以及本节其他条目写明要拆的（先整理代码、大范围机械改动分批、混合拆成逻辑和界面）。目标仓有 PR 规模门时以它为准。
 - 要先整理代码才好改的，整理单独作为第一个子 issue。
 - 大范围机械改动（改名、改共享类型）按“先加新的 → 分批迁移 → 删旧的”拆，每批单独合进 main 都不坏。除下方新 Mivo 仓多人协作整合外，默认不开集成分支。
 - 新 Mivo 仓（`xindong/cindy-mivo-plugin`）子 PR 默认直接进 `main`。只有明确的多人协作同一功能、需要先在独立分支整合完善时，才可选阶段集成分支 `integration/issue-<总 issue 号>`（阶段 PR 收口写法见 `approve-exec/SKILL.md`「阶段 PR 收口授权」）。此时每个子 issue 首行写「PR 指向 `integration/issue-<总 issue 号>`」，总 issue「并行 / 串行原则」写明子 PR 合进该集成分支，每天把最新 `main` 同步进集成分支，全部子 PR 合齐后最后用 1 个阶段 PR 把它合进 `main` 并交合并伙伴。不得按子 issue 数量自动启用集成分支。
@@ -59,9 +59,10 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 
 单个或多个 PR 都先填一张 JSON 表。单 PR 的 tasks 只放一项，标题和优先级取外层，执行范围、目标和验收取该项。非执行记录禁止进入此流程（recordOnly 为真时拒收）。外层填 key（稳定唯一短名）、repo、priority、title、tasks。多 PR 还要填总单 goal、reason、exclude、sc，并给每个子项填 title。sc 是字符串数组，每项写「<可验证结果>。验证：<层>（测试点：<接口>）」，不写编号，例：`"sc":["金额按分四舍五入。验证：unit（测试点：price）"]`。每个子项填 id、repo、base、goal、reason、exclude、sc、files（路径到改动说明的对象）、env（真实环境）、danger（禁止出现的结果），界面任务另填 kind、ui、mockup。
 
+- files 只填可写路径，只读资料另填 readOnly 路径数组。写入通配范围相交时缩小范围、合单或写明先后。普通依赖填 `"wait":[{"from":"供方id","reason":"需要已上线的服务"}]`，等上游合入再开工。同一上游只选一种关系。
 - 需要上游代码时填 `"uses":[{"from":"供方id","name":"quote","input":"商品号","output":"金额"}]`，脚本写出基于草稿开工的接口约定。跨仓也写清接口。只按协议开发时加 `"parallel":true` 到该接口，供方先合。
 - 仅上线先后填 `"after":["先合项id"]`，两边可并行开工。回补填 `"backport":"来源id"` 和发布分支 base。无关的项不填依赖。撞文件可合成一项，或明确先合项。
-- 在技能目录运行 `node scripts/plan.mjs check 表.json`，逐条修完后用 `render` 预览。组和合并批次由脚本计算。总单 decisions 写决策，live 写上线后验证。
+- 在技能目录运行 `node scripts/plan.mjs check 表.json`，逐条修完后用 `render` 预览。分别核对开草稿、开发、最终验收和合入条件。上游合入后由主控复判，原会话同步复测。总单 decisions 写决策，涉及 github-live 时外层 live 须写明谁在何时怎样验。旧表缺 kind 时按文件和验收层推断，无法展开的写入范围保守按混合处理，核对后再补 kind。未知字段按报错位置改名，布尔只填 true 或 false，重试沿用原 key。
 - 修改拆单规则后重考 tests/exam 三题。每题每引擎开全新会话，只给题目和本技能，Claude Code 用非 Claude 模型。允许据 check 错误改两次。用 `node tests/exam/grade.mjs 题号 答卷.json` 判最终卷，记录引擎、模型和改表次数。未通过先改说明再重考该引擎，最多两轮。
 
 | 依赖类型 | 处理 |
@@ -92,7 +93,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 2. 每个目标仓先确保有两个标签（已存在时 `--force` 只更新，不报错）：
    `gh label create 总issue --repo <o>/<r> --color 5319e7 --description "任务总 issue（范式）" --force`
    `gh label create 子issue --repo <o>/<r> --color 1d76db --description "任务子 issue，对应 1 个 PR" --force`
-3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 无法挂接时保留关联项并人工核实。单项只建独立单并核对 status。
+3. 核对开工卡后运行 `node scripts/plan.mjs create 表.json` 预览，确认范围和授权后加 `--apply`。中断后用原表和原 key 重跑。脚本按先后建单、挂接、回填并跑 batch.mjs status。不同 owner 的任务在对方仓单独建单并反链，移出 tasks，把编号填入外层 `"related":["owner/repo#123"]`，不要当作已挂接的子单。单项只建独立单并核对 status。
 4. 四端和 BUILD 都用同一入口。脚本先核实各子单入板，再交接根单。其他建单入口从仓库根目录逐个运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <owner/repo#N>`，挂好层级后最后处理根单。下文读取 plan 返回的 handoff 对象或上述命令返回的 JSON，不重复调用。
 5. 仅有 message 时，按 target 解析收件人（总单 BUILD，独立单 independent_lead），立即用 `send_to_session` 原样发送 message。夜间不另通知用户。按回执运行 `node skills/build-accept/scripts/lib/board-handoff.mjs <根单> --receipt delivered`，送达未知填 unknown，保留给对账核实，禁止重派。只有 accepted 表示已查到接手章程。existing_work 交由定时流程核对已有工作，不再手动派单。关闭后用同一脚本不带回执查询原单并核对归档。
 
@@ -101,7 +102,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 10 行以内告诉用户：
 
 - 总 issue 链接；子 issue 列表（编号、并行组、依赖）。
-- 现在就能开工的子 issue；其余每个要等谁合进 main。
+- 逐单说明何时能开草稿、开发、最终验收和合入。
 - 拆的时候发现、用户没提过的别的活，列一行，不开单。
 - 交接结果：handoff 已按 target 发出时写「已交 BUILD」或「已交独立单主控」及回执，不再让用户发推进指令。只有 handoff 没有 message（如 registered、queued）且需要用户授权开工时，才给一句 `批准执行 <o>/<r>#<总号>`（只有一个 issue 时写它自己的号），由对应主控核对归属后按第 6 节推进。
 

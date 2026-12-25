@@ -194,7 +194,8 @@ test('new Mivo repo requires a valid 合并顺序 line in open and ready, case-i
       assert.equal(noneRes.status, 0, noneRes.stderr);
 
       const depRes = check(stage, dep, {}, repoIssue);
-      assert.equal(depRes.status, 0, depRes.stderr);
+      assert.equal(depRes.status, 1, depRes.stderr);
+      assert.match(depRes.stderr, /无依赖不能/);
     }
     assert.match(generate(repoIssue), /^合并顺序：<无 \/ 等 #PR号 合入后>$/m);
   }
@@ -211,7 +212,7 @@ test('old Mivo repo keeps requiring 合并顺序 and non-Mivo repos do not requi
       assert.match(missingRes.stderr, /缺一行「合并顺序：」/);
 
       assert.equal(check(stage, none, {}, oldIssue).status, 0);
-      assert.equal(check(stage, dep, {}, oldIssue).status, 0);
+      assert.equal(check(stage, dep, {}, oldIssue).status, 1);
     }
   }
 
@@ -331,7 +332,7 @@ function setupPrBodyGhSandbox(t, { installGhApp = true, ghAppMode = 'ok' } = {})
   const prJson = join(dir, 'pr.json');
   const issueJson = join(dir, 'issue.json');
   const rolloutJson = join(dir, 'rollout.json');
-  writeFileSync(prJson, JSON.stringify({ body: example, createdAt: afterCutoff }));
+  writeFileSync(prJson, JSON.stringify({ baseRefName:'main', body: example, createdAt: afterCutoff }));
   writeFileSync(issueJson, JSON.stringify({ body: ISSUE_TEXT }));
   writeFileSync(rolloutJson, JSON.stringify({
     data: { repository: { issue: { closedByPullRequestsReferences: { nodes: [{ mergedAt: cutoff, repository: { nameWithOwner: 'PraiseZhu/ai-workspace' } }] } } } },
@@ -466,7 +467,7 @@ test('SC1 & SC3: pr-body.py falls back to gh when gh-app errors without leaking 
 
 test('SC1 & SC3: pr-body.py rollout_merged_at graphql call also goes through gh-app', (t) => {
   const ctx = setupPrBodyGhSandbox(t, { installGhApp: true });
-  writeFileSync(join(ctx.dir, 'pr.json'), JSON.stringify({ body: withoutAgentDecisions, createdAt: before }));
+  writeFileSync(join(ctx.dir, 'pr.json'), JSON.stringify({ baseRefName:'main', body: withoutAgentDecisions, createdAt: before }));
   const res = runPrBodyScript(ctx, 'scripts/gates/check-pr-body.sh', ['--stage', 'ready', pr, issue]);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stderr, /⚠️.*写代码时自己定的/);

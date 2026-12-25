@@ -188,3 +188,156 @@ test('sc 写成字符串或对象时报错写明正确格式',()=>{
   const {errors}=check({...single,tasks:[{...plan.tasks[0],sc:[]}]});
   assert.ok(errors.some(e=>e.includes('"sc":["')),JSON.stringify(errors));
 });
+
+test('三个入口对错误计划给出同一诊断，正式模式也不发请求',()=>{
+  for (const [edit,why] of [
+    [p=>p.hlod=false,/hlod.*迁移/],
+    [p=>p.hold='false',/hold.*布尔/],
+    [p=>p.authorization={entries:[],admin:'false'},/授权单/],
+    [p=>p.tasks[1].usess=[],/usess/],
+    [p=>p.tasks[1].uses[0].paralell=true,/paralell/],
+    [p=>p.tasks[1].uses[0].parallel='false',/parallel.*布尔/],
+    [p=>p.tasks[1].after=['a'],/矛盾/],
+    [p=>p.tasks[2].after=['b','b'],/重复/],
+    [p=>p.tasks[0].wait=[{from:'b',reason:'需要服务'}],/成环/],
+    [p=>p.tasks[2].repo='other/app',/关联项/],
+    [p=>p.tasks[2].backport='a',/回补/],
+    [p=>Object.assign(p.tasks[2],{base:'release/v1',repo:'acme/other',backport:'a',files:p.tasks[0].files}),/回补/],
+    [p=>Object.assign(p.tasks[2],{base:'release/v1',backport:'a'}),/回补/],
+    [p=>p.sc=['观察线上。验证：github-live（测试点：首轮）'],/上线后验证/],
+  ]) {
+    const p=structuredClone(plan);
+    edit(p);
+    const message=check(p).errors.join('\n');
+    assert.match(message,why);
+    for (const apply of [true,false])
+      assert.throws(()=>create(p,{apply,request:()=>assert.fail('不能请求')}),{message});
+  }
+});
+
+test('按可写文件和验收层分类，旧计划给出迁移提示，单 PR 保留关联和上线安排',()=>{
+  const p=structuredClone({...plan,tasks:[plan.tasks[0]],related:['other/app#1'],live:'上线后由作者核对首轮运行'});
+  const [t]=p.tasks;
+  t.readOnly=['ui/view.tsx'];
+  assert.match(check(p).hints.join(),/kind/);
+  assert.match(render(p).body,/独立 issue · 执行类型 逻辑.*只读参考.*other\/app#1.*首轮运行/s);
+  t.files={'view.tsx':'交互'};
+  assert.match(render(p).body,/执行类型 界面/);
+  t.kind='逻辑';
+  assert.throws(()=>render(p),/判定为界面/);
+  t.files={'calc.js':'计算'};
+  t.sc=['看结果。验证：browser-fixture（测试点：渲染）'];
+  assert.throws(()=>render(p),/判定为混合/);
+  delete t.kind;
+  assert.match(render(p).body,/执行类型 混合/);
+  t.sc=['核对线上。验证：github-live（测试点：首轮）'];
+  t.env='涉及：线上状态（首轮）';
+  assert.match(render(p).body,/上线后验证/);
+});
+
+test('通配写入相交须处理，共享只读资料无冲突，仅合入顺序不阻塞开发',()=>{
+  const p=structuredClone(plan);
+  const [a,,c]=p.tasks;
+  a.readOnly=c.readOnly=['spec.md'];
+  a.files={'src/**/price*.js':'计算'};
+  c.files={'src/client/*.js':'显示'};
+  assert.throws(()=>render(p),/范围重叠/);
+  c.after=['a'];
+  const children=render(p).children;
+  assert.equal(children[0].group,children.find(x=>x.id==='c').group);
+  delete c.after;
+  c.files={'src/client/*.ts':'显示'};
+  assert.deepEqual(check(p).errors,[]);
+});
+
+test('五种关系分别输出草稿、开发、最终验收和合入，供方引用来自实际映射',()=>{
+  for (const [edge,start,dev,group] of [
+    [{wait:[{from:'a',reason:'服务须上线'}]},/#71 合入/,/#71 合入/,'G2'],
+    [{after:['a']},/立即/,/立即/,'G1'],
+    [{uses:[{...plan.tasks[1].uses[0],parallel:true}]},/协议|约定接口/,/并行/,'G1'],
+    [{uses:plan.tasks[1].uses},/可用草稿/,/可用草稿/,'G2'],
+    [{backport:'a',base:'release/v1',files:plan.tasks[0].files},/检查通过/,/只回补/,'G2'],
+  ]) {
+    const p={...plan,tasks:[plan.tasks[0],{...plan.tasks[2],...edge}]};
+    const child=render(p,REPO+'#70',new Map([['a',REPO+'#71'],['c',REPO+'#90']])).children[1];
+    assert.equal(child.group,group);
+    assert.match(child.body.match(/开草稿：(.+)/)[1],start);
+    assert.match(child.body.match(/开发：(.+)/)[1],dev);
+    assert.match(child.body,/最终验收：.*#71.*复判.*复测\n合入：.*#71.*先合/);
+  }
+});
+
+test('挂接期间总单被编辑，重试也不覆盖或另建',()=>{
+  const issues=[],linked=[];
+  function request(path,data,method) {
+    if (!data) return structuredClone(path.includes('sub_issues')?linked:issues);
+    if (method==='PATCH') assert.fail('不应覆盖总单');
+    if (data.sub_issue_id) {
+      issues[0].body='人工补充\n'+issues[0].body;
+      return linked.push({id:data.sub_issue_id});
+    }
+    const item={...data,state:'open',number:issues.length+20,id:issues.length+30};
+    issues.push(item);
+    return structuredClone(item);
+  }
+  for (let i=0;i<2;i++) assert.throws(()=>create(plan,{apply:true,request}),/总单已有变动/);
+  assert.equal(issues.length,4);
+  assert.equal(linked.length,3);
+});
+
+test('总单清单和交接按实际上下游编号生成，映射不可虚构',()=>{
+  const p=structuredClone(plan);
+  p.tasks[1].delivery={owner:'价格组',orderReason:'先提供价格',rollback:'恢复旧接口',covers:[1]};
+  p.tasks[1].readOnly=['spec.md'];
+  const refs=new Map([['a',REPO+'#17'],['b',REPO+'#22'],['c',REPO+'#25']]);
+  const {body,children}=render(p,REPO+'#10',refs);
+  assert.equal(body.split('勾选清单：')[1].match(/^- \[ \] /gm).length,3);
+  for(const r of refs.values()) assert.ok(body.includes('- [ ] '+r));
+  assert.match(body,/合并依据：先提供价格/);
+  assert.match(children[0].body,/下游接收：b（.*）接收 price 的输出 金额/);
+  const child=children.find(c=>c.id==='b').body;
+  for(const s of ['价格组','#17 提供 price，输入 编号，输出 金额','SC1 → 总单 SC1','恢复旧接口','风险：不能丢失精度'])
+    assert.ok(body.includes(s) && child.includes(s),s);
+  assert.ok(!child.split('## 只读参考')[0].includes('spec.md'));
+  for(const delivery of [{covers:[2]},{covers:[]},{owner:false},{unknown:true}]){
+    p.tasks[1].delivery=delivery;
+    assert.throws(()=>render(p),/covers|delivery/);
+  }
+});
+
+test('测试通配包含约定的夹具写入范围，只读夹具不算写入',()=>{
+  const p=structuredClone(plan);
+  p.tasks[0].files={'src/**/*.test.ts':'补回归'};
+  p.tasks[2].readOnly=['src/__tests__/helper.ts'];
+  assert.deepEqual(check(p).errors,[]);
+  delete p.tasks[2].readOnly;
+  p.tasks[2].files={'src/__tests__/helper.ts':'改夹具'};
+  assert.throws(()=>render(p),/范围重叠.*helper.ts/);
+});
+
+test('明确后缀的代码通配参与分类，测试、夹具和文档不改变逻辑分类',()=>{
+  const t={...plan.tasks[0],kind:'逻辑'};
+  const p={...plan,tasks:[t]};
+  for (const pattern of ['tests/**/*.test.mjs','src/**/*.test.ts','docs/**/*.md','src/lib/*.mjs']) {
+    t.files={'src/a.js':'计算',[pattern]:'配套修改'};
+    assert.match(render(p).body,/执行类型 逻辑/);
+  }
+  t.files={'src/view.tsx':'界面','src/server/*.js':'服务'};
+  t.kind='界面';
+  assert.throws(()=>render(p),/混合/);
+  delete t.kind;
+  assert.match(render(p).body,/执行类型 混合/);
+  t.files={'src/**':'多类文件','src/a.js':'计算'};
+  assert.match(render(p).body,/执行类型 混合/);
+});
+
+test('沿用派单的界面档位语法，验收层前的数字不是验证层',()=>{
+  const t={...plan.tasks[0],kind:'逻辑'};
+  const p={...plan,tasks:[t]};
+  for(const ui of ['档位：不涉及（纯逻辑）','**不涉及**：逻辑改动','none']) {
+    t.ui=ui;
+    assert.deepEqual(check(p).errors,[]);
+  }
+  t.sc=['验证：100 项都正确。验证：browser-fixture（测试点：展示）'];
+  assert.throws(()=>render(p),/判定为混合/);
+});

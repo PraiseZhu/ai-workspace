@@ -1,5 +1,5 @@
 // @ts-check
-import { normalizeExecKind } from './exec-kind.mjs';
+import { normalizeExecKind, videoType } from './exec-kind.mjs';
 
 export const CHILD_ANCHORS = ['## 目标', '## 范围', '## 不做', '## 依赖', '## 验收标准'];
 export const LAYER_LEVEL = Object.freeze({
@@ -589,4 +589,21 @@ export function assertRealEnv({ sections, manual, createdAt, ref, cutoff = REAL_
     reject(`${ref} 的「真实环境」涉及 Windows，但「验收标准」缺验证层为 cindy-windows 的真实环境验收项`);
   }
   return parsed;
+}
+
+// 建单检查和 PR 门禁都以派单解析器识别的依赖为准。已合入的前置仍需绑定实际版本。
+export function orderInputs(body, ref) {
+  const {repo} = parseIssueRef(ref);
+  const sections = splitSections(body);
+  if (videoType(body,repo)) return {video:true, upstream:[], base:parseHeader(sections,repo).base_ref ?? 'main'};
+  const deps = sections.filter(s=>s.heading.startsWith('依赖'));
+  const text = sectionText(sections,'依赖') || '';
+  if (deps.length > 1) reject('重复的依赖段');
+  const {hard,after} = parseDeps(text,repo,ref);
+  const upstream = [...hard,...after];
+  if (/^\s*(?:[-*]\s*)?(?:无(?:依赖)?|none)(?:$|[，,。\s])/im.test(text) && (upstream.length || /等\s*(?:待|#)/.test(text)))
+    reject('无依赖不能同时要求等待');
+  if (!upstream.length && /(?:等(?:待)?|依赖于|基于)[^\n]*(?:合入|先合|草稿)/.test(text) && !/(不需要|不用|无需|不必|不)\s*等/.test(text))
+    reject('等待项缺上游 issue 编号');
+  return {base:parseHeader(sections,repo).base_ref ?? 'main', upstream};
 }
