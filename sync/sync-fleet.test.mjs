@@ -2964,6 +2964,8 @@ test('--skills-source reaches the harness apply on a remote Mac, on Windows and 
   });
 
   await run('legacy');
+  assert.match(harness[windows.sshHost], /test -f ".*route-guard\.mjs" && node "/);
+  assert.doesNotMatch(harness[windows.sshHost], /--import/);
   assert.deepEqual(Object.keys(harness).sort(), [mac.sshHost, windows.sshHost].sort());
   for (const [host, script] of Object.entries(harness)) {
     assert.match(script, /apply-harness-live\.mjs" --json --dry-run --device \S+ --skills-source legacy/, host);
@@ -2980,6 +2982,7 @@ test('--skills-source reaches the harness apply on a remote Mac, on Windows and 
   assert.deepEqual(local, { ok: true });
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], process.execPath);
+  assert.match(calls[0][2], /^file:\/\/\/.*route-guard\.mjs$/);
   assert.match(calls[0][3], /sync\/apply-harness-live\.mjs$/);
   assert.deepEqual(calls[0].slice(4), ['--json', '--device', mac.id, '--skills-source', 'legacy']);
 });
