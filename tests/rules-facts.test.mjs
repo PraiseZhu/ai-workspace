@@ -529,6 +529,7 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
   assert.ok(clause.includes('`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）'), 'clause 12 must document praise-decide xhigh/Opus high tier');
   const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
   const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
+  assert.ok(clause.includes('主力不可用时，标准审和深审均认可本路由配置的兜底候选（2026-12-26 用户定），主力仍守原档位。'));
   assert.ok(codex.includes(clause), 'global-rules/codex-AGENTS.md must stay synced with clause 12');
   for (const doc of [routing, codex]) {
     for (const id of ['praise-build', 'praise-decide', 'praise-write-logic', '-agy']) assert.ok(doc.includes(id));
