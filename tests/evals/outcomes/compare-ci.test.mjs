@@ -122,3 +122,18 @@ test('SC4 用独立期望对照五种结果，全部弃答没有候选胜场', a
   assert.deepEqual(compareBoundaries(cases.map(c => ({ ...c, candidate: null }))),
     { oldOnly: 2, newOnly: 0, bothRight: 0, bothWrong: 2, undecidable: 1, abstained: 4 })
 })
+
+test('SC3 已经独立通过的 E1 不因同一测试出现 E2 而重新打开', async () => {
+  const fixed = commit('fix', a)
+  const other = commit('later', fail(a, 'E2'))
+  const start = commit('start', fail(a, 'E1'))
+  const result = await ciOutcome({
+    commits: [start, fixed, other], fixes: [{ ...fail(a, 'E1'), sha: 'fix' }],
+  })
+  assert.deepEqual(result.incidents.map(i => [i.error, i.recovered, i.action]),
+    [['E1', true, 'observe'], ['E2', false, 'investigate']])
+  assert.equal(result.overallRecovered, false)
+  assert.equal((await replay(start, other)).incidents[0].recovered, false)
+  const retry = commit('retry', fail(a, 'E1'), { ...a, attempt: 2 })
+  assert.equal((await replay(start, fixed, retry)).incidents[0].recovered, false)
+})
