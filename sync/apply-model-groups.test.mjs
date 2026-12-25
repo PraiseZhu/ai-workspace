@@ -1742,6 +1742,7 @@ test('#662 SC5: applyModelGroups appends missing video-* only on video.devices a
   // Device not in video.devices (m3max) gets zero video-* routes
   const m3File = writeModelGroups(t, []);
   const m3Dry = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm3max', files: [m3File], dryRun: true });
+  assert.ok(Array.isArray(m3Dry.routes));
   assert.deepEqual(m3Dry.routes.filter((id) => id.startsWith('video-')), []);
   assert.deepEqual(m3Dry.results[0].added.filter((id) => id.startsWith('video-')), []);
 });
