@@ -305,6 +305,8 @@ function extractWorkerDispatches(rawContent) {
     role: String(w?.role ?? '').trim(),
     label: String(w?.label ?? '').trim(),
     model_group: String(w?.model_group ?? '').trim(),
+    agent: String(w?.agent ?? '').trim(),
+    provider: String(w?.provider_id ?? '').trim(),
     model: String(w?.model ?? '').trim(),
     target_device: String(w?.execution_device_id ?? '').trim(),
     message: String(w?.initial_task ?? w?.task ?? w?.message ?? ''),
@@ -494,7 +496,7 @@ export function verifyWorkerRoute({ db, worker, role, expectedRoutes, exactRoute
     return { mode: 'model_group', route: item.model_group }
   }
   if (userOverride) {
-    return { mode: 'user_override', override: userOverride }
+    return { mode: 'user_override', override: userOverride, model: item.model, agent: item.agent, provider: item.provider }
   }
   const target = String(item.target_device || worker.execution_device_id || '').trim()
   const isRemote = (Boolean(target) && target.toLowerCase() !== 'local') || Boolean(worker.remote_session_id)

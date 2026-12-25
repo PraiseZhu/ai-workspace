@@ -47,10 +47,12 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
     }
   }
   if (role === 'reviewer') assertIndependent(writer, actual)
-  if (!remote) {
-    const localSeat = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(local)
+  for (const [id, observed] of [[authorId, writer], [remote || local, actual]]) {
+    const localSeat = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(id)
+    // 远端会话只有派工方读回的宿主记录，没有本地会话行。
+    if (!localSeat && (id === authorId || remote)) continue
     const current = seat(localSeat, role)
-    const result = seat(actual, role)
+    const result = seat(observed, role)
     if (current.harness !== result.harness || current.model !== result.model) {
       throw new Error('宿主会话已切模，请重新核对实际来源')
     }
@@ -61,8 +63,17 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   if (route.mode === 'model_group' && !remoteProvider && (actual.model_group?.id ?? actual.model_group) !== group) {
     throw new Error('实际来源与宿主派工路由不符')
   }
-  const { routes } = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
-  verifyCandidate(actual, group, routes)
+  const { routes, modelEfforts } = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
+  if (!modelEfforts[actual.model]?.includes(actual.effort)) throw new Error('实际型号不支持所报强度，需排队等待合格来源')
+  if (route.mode === 'user_override') {
+    if (route.model !== actual.model || (route.agent && seat({ harness: route.agent, model: route.model }).harness !== seat(actual).harness) ||
+        (route.provider && route.provider !== actual.provider_id)) throw new Error('实际来源与点名派工不符')
+    // 点名只允许替换同侧候选，仍校验已知来源和强审下限。
+    const candidates = routes.filter(r => r.id.startsWith('praise-')).flatMap(r => r.candidates)
+    verifyCandidate(actual, group, [{ id: group, candidates }])
+  } else {
+    verifyCandidate(actual, group, routes)
+  }
   return JSON.stringify([lead, controller, authorId, writer.harness, writer.model, writer.provider_id, writer.effort,
     actual.harness, actual.model, actual.provider_id, actual.effort, group])
 }

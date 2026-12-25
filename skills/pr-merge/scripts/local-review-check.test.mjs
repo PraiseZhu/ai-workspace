@@ -335,6 +335,7 @@ function fixture(t, {
   if (mutate) db.exec(mutate)
   if (!batchDispatch) db.exec('ALTER TABLE messages ADD COLUMN tool_use_id')
   db.exec("ALTER TABLE sessions ADD COLUMN agent_kind DEFAULT 'cc'; ALTER TABLE sessions ADD COLUMN model DEFAULT 'claude-opus-5-5'")
+  db.exec("INSERT INTO sessions(id) VALUES ('author')")
   const routes = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url))).routes
   const digest = (session_id, group, changes) => {
     const first = routes.find(r => r.id === group).candidates[0]
@@ -782,8 +783,15 @@ test('#523 SC4：带用户原话和时间的点名例外能登记并写入摘要
   assert.equal(badAt.writes.length, 0)
 
   // 同时带用户原话和时间 → 登记成功并把原话与时间写进证据摘要
+  const mismatch = writer(t, {
+    reviewerDispatch: directRev, overrideQuote: '这次直接用 Carbon 审一下', overrideAt: '2026-12-23T10:30:00+08:00',
+  })
+  await assert.rejects(mismatch.invoke(), /点名派工不符/)
+  assert.deepEqual(mismatch.writes, [])
   const ok = writer(t, {
     reviewerDispatch: directRev,
+    actualReview: { model: directRev.model, model_group: null },
+    route: { harness: directRev.agent, model: directRev.model },
     overrideQuote: '这次直接用 Carbon 审一下',
     overrideAt: '2026-12-23T10:30:00+08:00',
   })
@@ -1212,6 +1220,7 @@ test('#604 拒绝假摘要、旧回执、缺来源、切模、低强度和无效
     [{ actualReview: { provider_id: 'unavailable' } }, /强审.*排队/],
     [{ actualReview: { model_group: { id: 'praise-review-light-agy' } } }, /派工路由/],
     [{ actualAuthor: { model: 'gpt-other' } }, /与宿主实际来源不符/],
+    [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='author'" }, /切模/],
     [{ afterDigest: "UPDATE sessions SET model='changed' WHERE id='review'" }, /切模/],
     [{ afterDigest: "UPDATE messages SET rewind_at=1 WHERE tool_use_id='review'" }, /宿主回执/],
     [{ afterDigest: "UPDATE messages SET content=replace(content,'#42','#420') WHERE tool_use_id='author'" }, /关联当前 PR/],
