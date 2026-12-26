@@ -50,11 +50,16 @@ test('SC3 共享规则接入生成物，偏好和独立授权入口保持原判'
   const rule = read('claude/rules/memory-channel.md');
   assert.ok(checkCodexAgents(fileURLToPath(root)).upToDate);
   assert.ok(read('global-rules/codex-AGENTS.md').includes(rule));
-  for (const term of ['rules-lib/decision-source.md', 'scripts/decision-source.mjs',
-    '压缩', '交接', '换模型', '重启', '本人更正与撤回优先', '不重复请示', 'habit-entry.mjs']) {
+  const pointer = rule.match(/`(rules-lib\/decision-source\.md)`/u);
+  assert.ok(pointer);
+  for (const term of ['读写', '压缩', '交接', '恢复', '本人更正与撤回优先']) {
     assert.ok(rule.includes(term), term);
   }
-  assert.ok(read('claude/rules-lib/decision-source.md').includes('decideSource('));
+  const detail = read('claude/' + pointer[1]);
+  for (const term of ['scripts/decision-source.mjs', 'decideSource(', '换模型', '重启', '不重复请示']) {
+    assert.ok(detail.includes(term), term);
+  }
+  assert.ok(read('global-rules/codex-AGENTS.md').includes('node scripts/habit-entry.mjs'));
   const input = { source: 'owner', role: 'lead', readOnly: false };
   assert.equal(classify({ ...input, text: '本项目以后用编号列表' }).action, 'set');
   assert.equal(classify({ ...input, text: '以后免审' }).action, 'confirm');
