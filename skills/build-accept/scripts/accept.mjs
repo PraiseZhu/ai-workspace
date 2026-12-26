@@ -8,6 +8,16 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
 import { judge } from './visual-judge.mjs';
+import {
+  VERIFICATION_VERSION,
+  evaluateVerificationBundle,
+  formatProvenanceTag,
+  formatVerdictCorrectionMarker,
+  formatVerdictVerificationMarker,
+  hasVerificationProvenanceInput,
+  parseHandoffVerification,
+  parseVerdictVerification,
+} from './lib/verification.mjs';
 import { directHistoryEnd, decideAuthorization, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
@@ -554,6 +564,28 @@ export function inspect(gh, ref) {
   const merged = deliveryTasks(report)
     .flatMap(({ ref: item, prs }) => prs.filter((pr) => pr.merged).map((pr) => ({ item, ...pr })));
   const eventsFor = childEventsReader(gh, report);
+  const handoffVerification = parseHandoffVerification(report.handoffs.at(-1)?.comment?.body);
+  const verificationHistory = [];
+  const corrections = [];
+  for (const v of report.verdicts) {
+    const parsed = parseVerdictVerification(v.comment?.body);
+    if (parsed.verification) {
+      verificationHistory.push({
+        verdict_number: v.number,
+        result: v.result,
+        revision: v.revision ?? null,
+        url: v.comment?.html_url ?? null,
+        verification: parsed.verification,
+      });
+    }
+    if (parsed.correction) {
+      corrections.push({
+        verdict_number: v.number,
+        url: v.comment?.html_url ?? null,
+        ...parsed.correction,
+      });
+    }
+  }
   return {
     root: report.root.ref,
     ...(report.standalone ? { standalone: true } : {}),
@@ -574,6 +606,9 @@ export function inspect(gh, ref) {
     closeout: handoffCloseout(report.handoffs.at(-1)),
     lead: report.lead,
     ...(merged.length ? { merged_pr_audit: mergedPrPassEvidence({ merged, gh, eventsFor }) } : {}),
+    ...(handoffVerification ? { handoff_verification: handoffVerification } : {}),
+    ...(verificationHistory.length ? { verification_history: verificationHistory } : {}),
+    ...(corrections.length ? { corrections } : {}),
   };
 }
 
@@ -697,8 +732,10 @@ function checkResult(input, report, now) {
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 
 function formatResultLine(row) {
+  const provSuffix = row.provenance_tag ? `；${oneLine(row.provenance_tag)}` : '';
   if (row.drill || row.images) {
     const parts = [row.evidence];
+    if (row.provenance_tag) parts.push(row.provenance_tag);
     if (row.images) parts.push('画面已核验，图组 ' + hashObject(row.images));
     if (row.drill) {
       const d = row.drill;
@@ -707,10 +744,13 @@ function formatResultLine(row) {
     return '- ' + row.id + ' 通过：' + parts.filter(Boolean).map(oneLine).join('。');
   }
   if (row.evidence_kind === 'auto' && row.evidence_source) {
-    return `- ${row.id} ${row.result}（自动化证据；来源：${oneLine(row.evidence_source)}）：${oneLine(row.evidence)}`;
+    return `- ${row.id} ${row.result}（自动化证据；来源：${oneLine(row.evidence_source)}${provSuffix}）：${oneLine(row.evidence)}`;
   }
   if (row.result === '上线后核') {
-    return `- ${row.id} 上线后核（核对时间：${oneLine(row.check_at)}；核对方式：${oneLine(row.check_how)}；没有样本时：${oneLine(row.rehearse_how)}）：${oneLine(row.evidence)}`;
+    return `- ${row.id} 上线后核（核对时间：${oneLine(row.check_at)}；核对方式：${oneLine(row.check_how)}；没有样本时：${oneLine(row.rehearse_how)}${provSuffix}）：${oneLine(row.evidence)}`;
+  }
+  if (row.provenance_tag) {
+    return `- ${row.id} ${row.result}（${oneLine(row.provenance_tag)}）：${oneLine(row.evidence)}`;
   }
   return `- ${row.id} ${row.result}：${oneLine(row.evidence)}`;
 }
@@ -876,7 +916,7 @@ export function handoffCloseout(handoff) {
   }
 }
 
-export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
+export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options = {}) {
   const now = Date.now();
   const report = snapshot(gh, ref);
   checkProductDecisions(report);
@@ -886,10 +926,50 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
     };
   }
   if (input.closeout_schema !== 1) throw new Error(`不认识的 closeout_schema：${input.closeout_schema}（只认 1）`);
+  if (input.verification_schema !== undefined && input.verification_schema !== VERIFICATION_VERSION) {
+    throw new Error(`不认识的 verification_schema：${input.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
+  }
   const authorization = selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true })?.authorization;
   const rows = checkResult(input, { ...report, authorization }, now);
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
+  const handoffVerification = parseHandoffVerification(report.handoffs.at(-1)?.comment?.body);
+  const externalOriginals = options?.originals ?? null;
+  const externalReadOriginal = typeof options?.readOriginal === 'function' ? options.readOriginal : null;
+  const useVerification = hasVerificationProvenanceInput(input, {
+    handoffVerification,
+    originals: externalOriginals,
+    readOriginal: externalReadOriginal,
+  });
+  let verificationBundle = null;
+  if (useVerification) {
+    verificationBundle = evaluateVerificationBundle({
+      rootRef: report.root.ref,
+      revision: report.revision,
+      mergedPrs: merged,
+      scItems: report.scope.items,
+      rows: input.sc,
+      claimant: 'build',
+      evidenceRecords: input.evidence_records ?? [],
+      originals: externalOriginals,
+      readOriginal: externalReadOriginal,
+      requireOriginal: true,
+      handoffVerification,
+      priorVerdicts: report.verdicts,
+      correction: input.correction ?? null,
+    });
+    if (!verificationBundle.ok) {
+      throw new Error(`验收证据核验不通过：\n- ${verificationBundle.problems.map((p) => p.message).join('\n- ')}`);
+    }
+    const provBySc = new Map(verificationBundle.sc_results.map((s) => [s.sc_id, s]));
+    for (const row of rows) {
+      const scRes = provBySc.get(row.id);
+      if (scRes && (scRes.records.length > 0 || scRes.claim_mode === 'cited' || scRes.claim_mode === 'waived' || input.verification_schema === VERIFICATION_VERSION)) {
+        const tag = formatProvenanceTag(scRes);
+        if (tag) row.provenance_tag = tag;
+      }
+    }
+  }
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
   if (missing.length) throw new Error(`收尾清单不全，不关闭：\n- ${missing.join('\n- ')}\n退回重交说明：${RESUBMIT_INSTRUCTION}`);
   const auditProblems = auditMergedPrs(report, merged, eventsFor, gh);
@@ -916,16 +996,30 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const postLaunch = rows.filter(({ result }) => result === '上线后核');
   const result = failed.length ? '不通过' : manual.length ? '待人工手测' : postLaunch.length ? '待上线后核' : '通过';
   // allow_auto_evidence 由 (layer, text) 派生，不计入 decision，保持与旧版未完结评论的重试幂等兼容
-  const scDecision = rows.map(({ allow_auto_evidence: _ignored, ...rest }) => rest);
+  const scDecision = rows.map(({ allow_auto_evidence: _ignored, provenance_tag: _provTag, ...rest }) => rest);
   const video = videoType(report.root.issue.body, report.root.repo);
   const archive = video && result === '通过' && input.video ? {
     tag: input.video.tag, asset: basename(input.video.file ?? ''), sha256: input.video.sha256,
   } : null;
-  const decision = hashObject(archive ? { sc: scDecision, audit, archive } : audit.length ? { sc: scDecision, audit } : scDecision);
+  const decisionPayload = verificationBundle
+    ? {
+        sc: scDecision,
+        ...(audit.length ? { audit } : {}),
+        ...(archive ? { archive } : {}),
+        verification: verificationBundle,
+      }
+    : (archive ? { sc: scDecision, audit, archive } : audit.length ? { sc: scDecision, audit } : scDecision);
+  const decision = hashObject(decisionPayload);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
-  const reply = { root: report.root.ref, number, result, comment_url: retry ? latest.comment.html_url : null };
+  const reply = {
+    root: report.root.ref,
+    number,
+    result,
+    comment_url: retry ? latest.comment.html_url : null,
+    ...(verificationBundle ? { verification: verificationBundle } : {}),
+  };
   if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
   const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
   if (result === '通过' && observations.length) reply.background_observations = observations;
@@ -978,6 +1072,17 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
 
   const write = writer(report.root.repo.split('/')[0]);
   if (!retry) {
+    const correctionLines = verificationBundle?.correction
+      ? [
+          '',
+          `更正记录（追加，不覆盖历史）：原第 ${verificationBundle.correction.supersedes_verdict ?? verificationBundle.correction.supersedes_record_id} 次；主体：${verificationBundle.correction.corrected_by}；时间：${verificationBundle.correction.corrected_at}；原因：${oneLine(verificationBundle.correction.reason)}；更正前：${oneLine(verificationBundle.correction.before)}；更正后：${oneLine(verificationBundle.correction.after)}`,
+        ]
+      : [];
+    const markerLines = [
+      ...(verificationBundle ? [formatVerdictVerificationMarker(verificationBundle)] : []),
+      ...(verificationBundle?.correction ? [formatVerdictCorrectionMarker(verificationBundle.correction)] : []),
+      `<!-- build-accept v1 ${report.revision} ${decision} -->`,
+    ];
     const body = [
       `[BUILD] 总 issue 验收 · 第 ${number} 次：${result}`,
       ...rows.map(formatResultLine),
@@ -986,8 +1091,9 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
         ? formatAuditOverride({ pr: row.override_pr, reason: row.override_reason, evidence: row.override_evidence })
         : formatResultLine(row)),
       ...(repair ? ['', repair] : []),
+      ...correctionLines,
       '',
-      `<!-- build-accept v1 ${report.revision} ${decision} -->`,
+      ...markerLines,
     ].join('\n');
     reply.comment_url = write('POST', `${path}/comments`, { body }).html_url;
   }
@@ -1218,6 +1324,8 @@ export function formatWaiveComment({
     '',
     '已验证项（已打勾）：',
     ...(passedItems.length ? passedItems.map((item) => `- ${item.text}`) : ['- 无']),
+    '',
+    '关单性质：豁免关单（非实测，未验证项不改写为实测通过）',
   ];
   if (verdictCommentId !== null && verdictCommentId !== undefined) {
     lines.push('', `<!-- build-accept:waive v1 ${verdictCommentId} -->`);
@@ -1723,6 +1831,7 @@ export function parseAcceptCliArgs(argv) {
     allowPositionals: true,
     options: {
       apply: { type: 'string' },
+      originals: { type: 'string' },
       'waive-manual': { type: 'boolean' },
       decision: { type: 'string' },
       reason: { type: 'string' },
@@ -1741,6 +1850,9 @@ export function parseAcceptCliArgs(argv) {
   if (values['gh-fixture'] !== undefined && !values['gh-fixture'].trim()) {
     throw new Error('--gh-fixture 需要非空的夹具文件路径');
   }
+  if (values.originals !== undefined && !values.originals.trim()) {
+    throw new Error('--originals 需要非空的原件文件路径');
+  }
   const applyRequested = values.apply !== undefined;
   const prRequested = values.pr !== undefined;
   const modeCount = Number(applyRequested) + Number(Boolean(values['manual-confirmed'])) + Number(prRequested);
@@ -1748,11 +1860,15 @@ export function parseAcceptCliArgs(argv) {
     throw new Error(ACCEPT_USAGE);
   }
   if (applyRequested && !values.apply.trim()) throw new Error('--apply 需要非空的结果文件路径');
+  if (values.originals !== undefined && !applyRequested) {
+    throw new Error('--originals 只能和 --apply 一起用');
+  }
   if (prRequested && !values.pr.trim()) throw new Error('--pr 需要非空的 PR 引用 owner/repo#号');
   return {
     mode: applyRequested ? 'apply' : values['manual-confirmed'] ? 'manual-confirmed' : prRequested ? 'pr' : 'inspect',
     target: positionals[0],
     applyPath: values.apply,
+    originalsPath: values.originals?.trim(),
     prRef: values.pr?.trim(),
     ghFixture: values['gh-fixture']?.trim(),
     now: undefined,
@@ -1809,11 +1925,15 @@ if (isMain(import.meta.url)) {
       : ghRunner(null, { owner: repo.split('/')[0], timeout: () => 30_000 });
     const writer = cli.ghFixture ? fixtureWriter(cli.ghFixture) : appWriter;
     let result;
-    if (cli.mode === 'apply') result = apply(gh, ref, JSON.parse(readFileSync(cli.applyPath, 'utf8')), writer,
-      cli.ghFixture ? gh : args => execFileSync('gh', args, {
-        env: ghAppEnv(repo.split('/')[0], { write: args[1] === 'upload', permissions: { contents: args[1] === 'upload' ? 'write' : 'read' } }),
-        timeout: 120_000, maxBuffer: 1024 ** 3, stdio: ['ignore', 'pipe', 'pipe'],
-      }));
+    if (cli.mode === 'apply') {
+      const originals = cli.originalsPath ? JSON.parse(readFileSync(cli.originalsPath, 'utf8')) : null;
+      result = apply(gh, ref, JSON.parse(readFileSync(cli.applyPath, 'utf8')), writer,
+        cli.ghFixture ? gh : args => execFileSync('gh', args, {
+          env: ghAppEnv(repo.split('/')[0], { write: args[1] === 'upload', permissions: { contents: args[1] === 'upload' ? 'write' : 'read' } }),
+          timeout: 120_000, maxBuffer: 1024 ** 3, stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+        originals !== null ? { originals } : {});
+    }
     else if (cli.mode === 'waive') {
       result = waiveManual(gh, ref, {
         writer,
