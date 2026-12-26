@@ -66,6 +66,8 @@ for (const stage of ['acceptance', 'recheck']) {
     assert.equal(normal.ok, true, JSON.stringify(normal.checks));
     assert.equal(normal.judgement, undefined);
     for (const filename of [rule, checker, policy, 'sync/model-groups.routes.json', 'sync/build-codex-agents.mjs',
+      'workspace-skeleton/Antigravity/GEMINI.md', 'workspace-skeleton/.workspace-allowlist',
+      'tools/lethe/config/patrol.config.json', 'tools/lethe/scripts/schedule-prune.mjs',
       'global-rules/codex-AGENTS.md', 'skills/pr-merge/SKILL.md', 'tests/rules-facts.test.mjs', 'claude/hooks/check.js']) {
       for (const entry of [{ filename, status: 'removed' }, { filename: business, previous_filename: filename, status: 'renamed' }]) {
         const result = run([entry], [business, '**/*']);

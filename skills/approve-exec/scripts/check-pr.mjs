@@ -34,7 +34,7 @@ import { productAuthor, runProductCheck, withProductTree, readRepoCard, selectAl
 import { detectScopeCollisions, filterRecheckOwnFiles, ghChecksRunner, outOfScope, scRowsInBody } from './lib/pr-checks.mjs';
 import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from './lib/pass-record.mjs';
 import { selectChildEvents } from './lib/reconcile-rules.mjs';
-import { governanceScope } from '../../../scripts/gates/governance-scope.mjs';
+import { createRequire } from 'node:module';
 import { verifyPr } from './verify-pr.mjs';
 
 export const STAGES = ['acceptance', 'ready', 'recheck', 'merge'];
@@ -341,6 +341,8 @@ export function checkPr({
   }
   // 每轮都重新绑定完整差异和当前版本，包括同 head 的复核。
   function checkGovernance(entries, sections) {
+    // 独立技能副本也会通过 batch 导入本模块。只有实际检查范围才需要工作台门禁，缺失时不得放行。
+    const { governanceScope } = createRequire(import.meta.url)('../../../scripts/gates/governance-scope.mjs');
     const result = governanceScope({
       repo, ref, pr, head: actualHead, base: p?.base?.sha, repoDir, entries,
       scope: toScope(sectionText(sections, '范围'), ref), approval: governanceApproval,
