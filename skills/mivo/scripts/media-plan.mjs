@@ -104,9 +104,9 @@ function resolveCapability(plan, request, options, fail) {
     && capRec.schema === CAPABILITY_SCHEMA
     && record(capRec.capability)
     && record(capRec.evidence)
-    && nonempty(capRec.capability.instance)
-    && (!capRec.capability.instance.startsWith('mivo:')
-      || capRec.capability.instance === 'mivo:' + (capRec.namespace ?? 'root'));
+    && nonempty(capRec.pluginId)
+    && capRec.pluginId === (runtime?.pluginId === undefined ? 'mivo' : runtime.pluginId)
+    && capRec.capability.instance === capRec.pluginId + ':' + (capRec.namespace ?? 'root');
   const nsOk = validRec && validNamespace(capRec.namespace) && record(runtime)
     && validNamespace(runtime.namespace) && capRec.namespace === runtime.namespace;
   const verOk = validRec && nonempty(capRec.pluginVersion) && record(runtime)
@@ -146,7 +146,7 @@ function resolveCapability(plan, request, options, fail) {
   const feeEv = ev.fee;
   if (!(feeEv?.result === true && Number.isSafeInteger(feeEv.value) && feeEv.value >= 0)) {
     fail('capability.fee', feeEv?.result === 'unsupported' ? 'unsupported' : 'unverified');
-  } else if (feeEv.value !== plan.fee) {
+  } else if (feeEv.value !== plan.fee || (feeEv.count ?? 1) !== plan.count) {
     fail('capability.fee', 'mismatch');
   }
   return {checked: false, cap};
@@ -223,6 +223,9 @@ function parseCliArgs(argv) {
     if (arg === '--capability-file') opts.capabilityFile = next;
     else if (arg === '--namespace') {
       runtime.namespace = next === 'null' ? null : next;
+      hasRuntime = true;
+    } else if (arg === '--plugin-id') {
+      runtime.pluginId = next;
       hasRuntime = true;
     } else if (arg === '--plugin-version') {
       runtime.pluginVersion = next;

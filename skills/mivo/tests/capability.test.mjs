@@ -188,7 +188,8 @@ test('SC2 synthetic full plugin + completed readback verifies all 9 items and le
     assert.ok(rec.evidence[key].source.length > 0, `${key} should have source`);
   }
   assert.equal(rec.capability.maxInputs, 14);
-  assert.deepEqual(rec.capability.visibility, ['private', 'team']);
+  assert.deepEqual(rec.evidence.visibility.declared, ['private', 'team']);
+  assert.deepEqual(rec.capability.visibility, ['private']);
   assert.deepEqual(rec.capability.roles, ['master', 'subject', 'style', 'composition']);
   assert.equal(rec.evidence.fee.value, 2);
 
@@ -306,6 +307,13 @@ test('SC2 CLI generates record file and version mismatch invalidates entire reco
       '--out', outPath,
     ], {encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
+    for (const version of ['--v 8.2', '--niji 8']) {
+      const flagged = spawnSync(process.execPath, [
+        cli, '--plugin', pluginPath, '--readback', readbackPath, '--model-version', version,
+      ], {encoding: 'utf8'});
+      assert.equal(flagged.status, 0, flagged.stderr);
+      assert.equal(JSON.parse(flagged.stdout).evidence.parameters.result, 'unverified');
+    }
     const saved = JSON.parse(readFileSync(outPath, 'utf8'));
     assert.equal(saved.schema, CAPABILITY_SCHEMA);
     assert.equal(saved.pluginVersion, '1.2.3');
@@ -503,4 +511,55 @@ test('SC2 a mode limit narrows the general image limit', () => {
   const rec = buildCapabilityRecord({plugin, readback, ability});
   assert.equal(rec.evidence.maxInputs.value, 1);
   assert.equal(rec.capability.maxInputs, 1);
+  readback.result.effectiveSettings.action = 'blend';
+  assert.equal(buildCapabilityRecord({plugin, readback, ability}).capability.maxInputs, 1);
+});
+
+test('SC2 only declared, consistent prices and matching request keys are evidence', () => {
+  const cases = [
+    ['fee', (p, r) => { r.fee = 0; }],
+    ['fee', (p, r) => { r.actual = {fee: 0}; }],
+    ['fee', (p, r) => { r.request = {fee: 0}; }],
+    ['fee', (p, r) => { r.billing.cost = 3; }],
+    ['fee', p => { p.fee.minimum = 3; }],
+    ['fee', p => { p.fee.exclusiveMinimum = 2; }],
+    ['fee', (p, r) => { r.settings = {fee: 0}; }],
+    ['parameters', (p, r) => { r.actual = {count: 4}; }],
+    ['visibility', (p, r) => { r.effectiveParams = {visibility: 'public'}; }],
+    ['visibility', p => { p.visibility.const = 'public'; }],
+    ['bindings', (p, r) => { r.effectiveSettings.refs[0].role = 'unknown'; }],
+    ['idempotency', (p, r) => { r.settings = {intentId: 'other'}; }],
+    ['fee', p => { p.fee.enum = [3, 5]; }],
+    ['fee', (p, r, input) => { input.ability = {id: r.capability, pricing: {fee: 3}, request: {}}; }],
+    ['idempotency', (p, r) => {
+      p.intentId = {type: 'string'};
+      r.request = {idempotencyKey: 'one'};
+      delete r.idempotencyKey;
+      r.intentId = 'two';
+    }],
+    ['parameters', (p, r, input) => { input.readback.namespace = 'local'; }],
+    ['parameters', (p, r) => { r.runtimeVersion = 'old'; }],
+    ['parameters', (p, r, input) => { input.instance = 'mivo-test:local'; }],
+  ];
+  for (const [field, change] of cases) {
+    const input = {plugin: syntheticFullPlugin(), readback: syntheticFullReadback()};
+    change(input.plugin.ghost.tools[0].parameters.properties, input.readback.result, input);
+    assert.notEqual(buildCapabilityRecord(input).evidence[field].result, true, String(change));
+  }
+});
+
+test('SC2 readback narrows visibility, role slots and fee scope', () => {
+  const plugin = syntheticFullPlugin();
+  const readback = syntheticFullReadback();
+  const ability = {id: readback.result.capability, request: {resources: [{id: 'master'}]}};
+  readback.result.visibility = 'team';
+  const evidence = buildCapabilityRecord({plugin, readback, ability}).evidence;
+  assert.deepEqual(evidence.visibility.value, ['team']);
+  assert.deepEqual(evidence.roles.value, ['master']);
+  assert.equal(evidence.fee.count, 1);
+  readback.result.effectiveSettings.count = 4;
+  readback.result.billing = {unitPrice: 2};
+  const fee = buildCapabilityRecord({plugin, readback, ability}).evidence.fee;
+  assert.equal(fee.value, 8);
+  assert.equal(fee.count, 4);
 });

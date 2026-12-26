@@ -306,6 +306,7 @@ test('SC3 media-plan accepts matching capability record file and invalidates all
       'capability.counts', 'capability.visibility', 'capability.maxInputs', 'capability.roles',
     ];
     for (const badRuntime of [
+      {pluginId: 'mivo-test', namespace: 'xd', pluginVersion: '0.1.0'},
       {namespace: 'xd', pluginVersion: '0.2.0'},
       {namespace: 'local', pluginVersion: '0.1.0'},
       undefined,
@@ -458,6 +459,21 @@ test('SC3 media-plan accepts matching capability record file and invalidates all
     });
     assert.equal(e2eOk.action, 'reserve');
     assert.deepEqual(e2eOk.differences, []);
+
+    for (const change of [
+      rec => { rec.evidence.fee.count = 4; },
+      rec => { rec.pluginId = 'mivo-test'; },
+      rec => { rec.evidence.visibility.value = ['team']; },
+    ]) {
+      const rec = structuredClone(generated);
+      change(rec);
+      const check = evaluate({
+        schema: 'media-plan/v1', intent, actual, capabilityRecord: rec,
+        runtime: {namespace: 'xd', pluginVersion: '1.2.3'},
+        state: {id: 'chat-multi', status: 'new'},
+      });
+      assert.equal(check.action, 'stop');
+    }
 
     const wrongFee = evaluate({
       schema: 'media-plan/v1',
