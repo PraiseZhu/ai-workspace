@@ -2018,3 +2018,84 @@ test('#691 回归：--verify 对空列表、不存在文件、缺期望受管路
   assert.equal(dumped.includes(dir), false, '报错输出不得包含绝对目录路径');
   assert.equal(dumped.includes('SECRET_OWNER_999'), false, '报错输出不得包含 ownerId');
 });
+
+test('#691 复审回归：--verify 对无法识别 model/harness 身份的候选记为未验证并 ok=false（非零退出），且同步不覆盖手调配置', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-unident-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ];
+
+  for (const [label, badCandidates] of [
+    ['empty-object', [{}]],
+    ['null-entry', [null]],
+    ['unknown-model', [{ agentKind: 'cc', providerId: 'anthropic', model: 'unknown' }]],
+    ['bad-harness', [{ agentKind: 'bad-engine', providerId: 'anthropic', model: 'claude-opus-5-5' }]],
+  ]) {
+    const routes = baseRoutes.map(r => (r.id === 'praise-build' ? { ...r, name: 'HandEdited', candidates: badCandidates } : r));
+    const file = join(dir, `${label}.json`);
+    writeFileSync(file, JSON.stringify({ routes }));
+
+    const report = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(report.ok, false, `${label}: 必须 ok=false`);
+    assert.equal(report.files[0].ok, false, `${label}: file report 必须 ok=false`);
+    assert.ok(report.files[0].unverifiedRoutes?.some(u => u.id === 'praise-build' && u.reason), `${label}: 应记入 unverifiedRoutes 并写明原因`);
+    assert.ok(report.unverified.some(line => line.includes('praise-build')), `${label}: 顶层 unverified 应记录该未验证入口`);
+
+    if (label === 'empty-object' || label === 'null-entry') {
+      const cli = spawnSync(
+        process.execPath,
+        [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--verify', '--device', 'm4-pro', '--file', file, '--json'],
+        { encoding: 'utf8' },
+      );
+      assert.notEqual(cli.status, 0, `${label}: CLI --verify 必须非零退出`);
+      const parsed = JSON.parse(cli.stdout);
+      assert.equal(parsed.ok, false, `${label}: CLI 输出必须 ok=false`);
+    }
+
+    // 同步不得覆盖手调配置
+    const before = readFileSync(file, 'utf8');
+    const synced = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(synced.error, undefined, `${label}: 普通同步不得误覆盖手调配置`);
+    const afterBuild = JSON.parse(readFileSync(file, 'utf8')).routes.find(r => r.id === 'praise-build');
+    assert.equal(afterBuild.name, 'HandEdited', `${label}: 手调名称应保留`);
+    assert.deepEqual(afterBuild.candidates, badCandidates, `${label}: 手调候选不得被覆盖`);
+    assert.equal(readFileSync(file, 'utf8'), before, `${label}: 全量已存在路由时磁盘不动`);
+  }
+});
+
+test('#691 复审回归：merged.model 命中 Opus 5.6 时只记录实际匹配型号并标出来源字段', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-merged-56-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ];
+  const routes = baseRoutes.map(r => (
+    r.id === 'praise-build'
+      ? {
+          ...r,
+          candidates: [
+            {
+              agentKind: 'cc',
+              providerId: 'anthropic',
+              model: 'claude-opus-5-5',
+              effort: 'xhigh',
+              merged: { model: 'claude-opus-5-6' },
+            },
+          ],
+        }
+      : r
+  ));
+  const file = join(dir, 'merged-56.json');
+  writeFileSync(file, JSON.stringify({ routes }));
+
+  const report = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(report.ok, false);
+  const hit = report.files[0].forbiddenHits.find(h => h.id === 'praise-build');
+  assert.ok(hit, 'praise-build 必须命中 forbiddenHits');
+  assert.equal(hit.models.some(m => m.includes('claude-opus-5-5')), false, '不得把未命中的外层 claude-opus-5-5 记进 models');
+  assert.ok(hit.models.some(m => m.includes('merged.model') && m.includes('claude-opus-5-6')), 'models 须记录实际命中的 claude-opus-5-6 并标出 merged.model');
+  assert.deepEqual(hit.matches, [{ field: 'merged.model', value: 'claude-opus-5-6' }]);
+});

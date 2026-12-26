@@ -278,6 +278,57 @@ export function sanitizeManagedBannedCandidates(config, { prefixes = ['praise-',
   };
 }
 
+const VALID_HARNESSES = new Set(['acp', 'codex', 'pi', 'cc']);
+const PLACEHOLDER_MODEL_RE = /^(?:unknown|null|undefined|auto|default|n\/a|-)$/;
+
+function candidateIdentityIssue(candidate) {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return '候选不是有效对象，无法确定 model / harness 身份';
+  }
+  const rawHarness = typeof candidate.agentKind === 'string' ? candidate.agentKind.trim().toLowerCase() : '';
+  const harness = rawHarness.replace(/^claude-code$/, 'cc').replace(/^(?:antigravity|agy)$/, 'acp');
+  const rawModel = typeof candidate.model === 'string' ? candidate.model.trim().toLowerCase() : '';
+  const model = rawModel === 'n/a' ? '' : rawModel.split('/').at(-1);
+  const badHarness = !VALID_HARNESSES.has(harness);
+  const badModel = !model || PLACEHOLDER_MODEL_RE.test(model);
+  if (badHarness && badModel) return '候选缺少可识别的 model 与 harness 身份';
+  if (badModel) return '候选缺少可识别的 model 身份';
+  if (badHarness) return '候选缺少可识别的 harness 身份';
+  return null;
+}
+
+function matchedOpus56Entries(candidates) {
+  /** @type {Array<{field: string, value: string}>} */
+  const matches = [];
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    if (isOpus56Model(c.model)) matches.push({ field: 'model', value: String(c.model).trim() });
+    if (isOpus56Model(c.merged?.model)) matches.push({ field: 'merged.model', value: String(c.merged.model).trim() });
+  }
+  return matches;
+}
+
+function matchedVideoClaudeEntries(candidates) {
+  /** @type {Array<{field: string, value: string}>} */
+  const matches = [];
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    if (typeof c.model === 'string' && VIDEO_CLAUDE_RE.test(c.model)) {
+      matches.push({ field: 'model', value: c.model.trim() });
+    }
+    if (typeof c.merged?.model === 'string' && VIDEO_CLAUDE_RE.test(c.merged.model)) {
+      matches.push({ field: 'merged.model', value: c.merged.model.trim() });
+    }
+    if (c.providerId === 'anthropic') {
+      matches.push({ field: 'providerId', value: 'anthropic' });
+    }
+    if (c.agentKind === 'cc') {
+      matches.push({ field: 'agentKind', value: 'cc' });
+    }
+  }
+  return matches;
+}
+
 export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], expectedIds = [] } = {}) {
   assertConfigShape(config);
   const activePrefixes = prefixes.filter(p => typeof p === 'string' && p.length > 0);
@@ -285,10 +336,12 @@ export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], e
   const routes = config.routes ?? [];
   /** @type {Array<{id: string, parent: boolean, candidates: Array<{agentKind: string|null, providerId: string|null, model: string|null, effort: string|null, tier: string|null, merged: boolean}>}>} */
   const covered = [];
-  /** @type {Array<{id: string, reason: string, models: string[]}>} */
+  /** @type {Array<{id: string, reason: string, models: string[], matches: Array<{field: string, value: string}>}>} */
   const forbiddenHits = [];
   /** @type {string[]} */
   const emptyRoutes = [];
+  /** @type {Array<{id: string, index: number, reason: string}>} */
+  const unverifiedRoutes = [];
   let unmanagedCount = 0;
   for (const route of routes) {
     const id = route?.id;
@@ -313,20 +366,26 @@ export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], e
       emptyRoutes.push(id);
       continue;
     }
-    const opus56Models = list.filter(isOpus56Candidate).map(c => String(c?.model ?? c?.merged?.model ?? 'opus-5-6'));
-    if (opus56Models.length > 0) {
+    for (let idx = 0; idx < list.length; idx++) {
+      const issue = candidateIdentityIssue(list[idx]);
+      if (issue) unverifiedRoutes.push({ id, index: idx, reason: issue });
+    }
+    const opus56Matches = matchedOpus56Entries(list);
+    if (opus56Matches.length > 0) {
       forbiddenHits.push({
         id,
         reason: '受管路由包含禁用 Opus 5.6 候选',
-        models: opus56Models,
+        models: opus56Matches.map(m => `${m.field}:${m.value}`),
+        matches: opus56Matches,
       });
     } else if (id.startsWith('video-')) {
-      const videoClaude = list.filter(isForbiddenVideoCandidate);
-      if (videoClaude.length > 0) {
+      const videoClaudeMatches = matchedVideoClaudeEntries(list);
+      if (videoClaudeMatches.length > 0) {
         forbiddenHits.push({
           id,
           reason: '视频路由包含禁用 Claude / anthropic 候选',
-          models: videoClaude.map(c => String(c?.model ?? c?.providerId ?? 'claude')),
+          models: videoClaudeMatches.map(m => `${m.field}:${m.value}`),
+          matches: videoClaudeMatches,
         });
       }
     }
@@ -334,10 +393,11 @@ export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], e
   const coveredIds = new Set(covered.map(r => r.id));
   const missingExpected = expectedIds.filter(id => !coveredIds.has(id));
   return {
-    ok: forbiddenHits.length === 0 && emptyRoutes.length === 0 && missingExpected.length === 0,
+    ok: forbiddenHits.length === 0 && emptyRoutes.length === 0 && unverifiedRoutes.length === 0 && missingExpected.length === 0,
     covered,
     forbiddenHits,
     emptyRoutes,
+    unverifiedRoutes,
     missingExpected,
     unmanagedCount,
   };
