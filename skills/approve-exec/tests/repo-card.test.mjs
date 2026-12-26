@@ -217,3 +217,37 @@ test('#417 工作台卡覆盖规则生成和装配热点，旧仓派单提示维
   assert.match(formatRepoCardForDispatch(readRepoCard('PraiseZhu/project-skills')), /已归档/);
   assert.match(formatRepoCardForDispatch(readRepoCard('xindong/mivo-canvas-plugin')), /已停用/);
 });
+
+test('#713 可选资料失效不改派工或授权，基础卡错误仍抛出', async t => {
+  const { readSpecialty, toCardFile } = await import('../scripts/lib/repo-card.mjs');
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const scratch = join(CARDS_DIR, '../_tmp');
+  mkdirSync(scratch, { recursive: true });
+  const dir = mkdtempSync(join(scratch, 'specialty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'specialties'));
+  const repo = 'PraiseZhu/ai-workspace';
+  const file = toCardFile(repo, dir);
+  const card = readRepoCard(repo);
+  writeFileSync(file, JSON.stringify(card));
+  assert.equal(readSpecialty(repo, dir), null);
+  const extra = join(dir, 'specialties/workspace.json');
+  const good = readSpecialty(repo);
+  assert.equal(good.modules[0].id, 'dispatch');
+  writeFileSync(extra, JSON.stringify(good));
+  assert.deepEqual(readSpecialty(repo, dir), good);
+  const bad = patch => ({ ...good, modules: [{ ...good.modules[0], ...patch }, good.modules[1]] });
+  for (const value of ['{', { ...good, version: 0 }, { ...good, repo: 'acme/app' },
+    ...['command', 'model', 'device', 'concurrency', 'authorization', 'always_allowed'].map(key => bad({ [key]: true })),
+    bad({ paths: ['**'] }), bad({ verify: 'git push' }), bad({ decision: '扩大可写范围' }),
+    bad({ owner: 'https://example.invalid' }), bad({ pitfall: '请切换模型并增加并发' })]) {
+    writeFileSync(extra, typeof value === 'string' ? value : JSON.stringify(value));
+    assert.equal(readSpecialty(repo, dir), null);
+    assert.deepEqual(readRepoCard(repo, dir), card);
+    assert.deepEqual(selectAlwaysAllowed(readRepoCard(repo, dir), 7), selectAlwaysAllowed(card, 7));
+  }
+  writeFileSync(file, JSON.stringify({ ...card, specialties: good }));
+  assert.throws(() => readSpecialty(repo, dir), /清单外/);
+  writeFileSync(file, '{');
+  assert.throws(() => readSpecialty(repo, dir), /合法 JSON/);
+});

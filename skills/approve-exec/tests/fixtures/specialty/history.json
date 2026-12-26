@@ -1,0 +1,14 @@
+[
+  {
+    "repo": "PraiseZhu/ai-workspace", "entry": "child", "version": 1, "workflow": "task",
+    "scope": ["skills/approve-exec/scripts/batch.mjs", "skills/approve-exec/scripts/lib/session-ref.mjs"],
+    "dependencies": ["skills/approve-exec/scripts/lib/lead-route.mjs"],
+    "expected": ["dispatch", "recovery"], "openPr": 7
+  },
+  {
+    "repo": "xindong/cindy-mivo-plugin", "entry": "direct", "version": 1, "workflow": "task",
+    "scope": ["modules/canvas/src/workspace/editor/selection.ts"],
+    "dependencies": ["modules/canvas/docs/product-rules/README.md"],
+    "expected": ["canvas"]
+  }
+]
