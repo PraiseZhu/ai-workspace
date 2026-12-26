@@ -812,12 +812,15 @@ export function summarizeByActor(records, citations = []) {
           groupPassed = allRealPassed
             ? Math.min(groupTotal, unionPassed.size)
             : Math.min(groupExecuted, Math.max(...realGroup.map((r) => r.scope.passed)));
-          const latestReal = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
-          const realTimedOut = Math.max(...realGroup.map((r) => Number(r.scope?.timed_out ?? 0)));
-          const realCancelled = Math.max(...realGroup.map((r) => Number(r.scope?.cancelled ?? 0)));
-          groupUnverified = allRealPassed
-            ? Math.max(0, groupTotal - groupExecuted)
-            : Math.max(0, groupTotal - groupExecuted, Number(latestReal.scope?.unverified ?? 0), realTimedOut, realCancelled);
+          const inRunUnverified = (r) => {
+            const rTotal = Number(r.scope?.total ?? 0);
+            const rExec = Number(r.scope?.executed ?? 0);
+            const rUnv = Number(r.scope?.unverified ?? 0);
+            const excessUnv = Math.max(0, rUnv - Math.max(0, rTotal - rExec));
+            return Math.max(excessUnv, Number(r.scope?.timed_out ?? 0), Number(r.scope?.cancelled ?? 0));
+          };
+          const maxInRunUnverified = allRealPassed ? 0 : Math.max(...realGroup.map(inRunUnverified));
+          groupUnverified = Math.min(groupTotal, Math.max(0, groupTotal - groupExecuted) + maxInRunUnverified);
         } else {
           const sorted = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
           const latest = sorted.at(-1);
