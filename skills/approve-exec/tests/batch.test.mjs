@@ -769,6 +769,9 @@ test('merge-request：章程授权的 PraiseZhu 子 PR 不需放行标签，其�
   const out = JSON.parse(self.stdout);
   assert.equal(out.route, 'self');
   assert.equal(out.head, 'a'.repeat(40));
+  assert.deepEqual(out.pr_merge_input.prs[0].scope, {
+    root: 'PraiseZhu/app#10', task: 'PraiseZhu/app#13', base: 'main', head: out.head,
+  });
   assert.equal(out.pr_merge_input.authorization_text, '批准执行运行章程（PraiseZhu/app#10）：x');
 
   const other = runMergeRequest({ repo: 'otherorg/app' });
@@ -1348,7 +1351,8 @@ test('#156 SC1 merge-request：PraiseZhu 非 Mivo 独立 issue（无子 issue）
     assert.equal(parsed.pr, 'PraiseZhu/ai-workspace#7');
     assert.equal(parsed.head, 'a'.repeat(40));
     assert.equal(parsed.pr_merge_input.authorization_text, '批准执行运行章程（PraiseZhu/ai-workspace#10）：x');
-    assert.deepEqual(parsed.pr_merge_input.prs, [{ repo: 'PraiseZhu/ai-workspace', number: 7 }]);
+    assert.deepEqual(parsed.pr_merge_input.prs, [{ repo: 'PraiseZhu/ai-workspace', number: 7,
+      scope: { root: 'PraiseZhu/ai-workspace#10', task: 'PraiseZhu/ai-workspace#10', base: 'main', head: parsed.head } }]);
   }
 });
 

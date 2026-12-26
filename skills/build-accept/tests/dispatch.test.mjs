@@ -3006,3 +3006,11 @@ test('#706 审查回归(P1)：dispatch.mjs 通过管道输出超过 64 KiB 的 J
     rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test('看板只返回撤销状态，不产生高影响授权', async () => {
+  const { checkDispatchAuthorization } = await import('../scripts/dispatch.mjs');
+  for (const revoked of [true, false]) {
+    const sheet = { revoked, admin: true, entries: [{ action: 'admin-merge', repo: 'example/app', target: 'example/app#6' }] };
+    assert.deepEqual(checkDispatchAuthorization('## 授权单\n' + JSON.stringify(sheet)), { revoked });
+  }
+});

@@ -222,12 +222,12 @@ for (const shellBin of getShellsToTest()) {
     }
   });
 
-  test(`[${shellBin}] SC1: gh pr merge --admin needs GH_MERGE_ADMIN_OK=1`, (t) => {
+  test(`[${shellBin}] SC1: gh pr merge --admin rejects self-approved exceptions`, (t) => {
     const blocked = { ...GREEN_PR, mergeStateStatus: 'BLOCKED' };
-    expectBlocked(shellBin, createSandbox(t, { pr: blocked }), ['pr', 'merge', '34', ...R, '--admin', '--squash'], /GH_MERGE_ADMIN_OK=1/);
-    expectPassed(shellBin, createSandbox(t, { pr: blocked }), ['pr', 'merge', '34', ...R, '--admin', '--squash'], { GH_MERGE_ADMIN_OK: '1' });
+    expectBlocked(shellBin, createSandbox(t, { pr: blocked }), ['pr', 'merge', '34', ...R, '--admin', '--squash'], /当次授权/);
+    expectBlocked(shellBin, createSandbox(t, { pr: blocked }), ['pr', 'merge', '34', ...R, '--admin', '--squash'], /当次授权/, { GH_MERGE_ADMIN_OK: '1', GH_BODY_GUARD_OVERRIDE: '1' });
     const red = { ...blocked, statusCheckRollup: [{ name: 'personal-ci', status: 'COMPLETED', conclusion: 'FAILURE' }] };
-    expectBlocked(shellBin, createSandbox(t, { pr: red }), ['pr', 'merge', '34', ...R, '--admin'], /FAILURE/, { GH_MERGE_ADMIN_OK: '1' });
+    expectBlocked(shellBin, createSandbox(t, { pr: red }), ['pr', 'merge', '34', ...R, '--admin'], /当次授权/, { GH_MERGE_ADMIN_OK: '1' });
   });
 
   test(`[${shellBin}] SC1: approving someone else's PR is refused`, (t) => {
@@ -268,17 +268,16 @@ for (const shellBin of getShellsToTest()) {
     assert.equal(res.status, 4, 'gh exit code is passed through');
   });
 
-  test(`[${shellBin}] SC1: GH_BODY_GUARD_OVERRIDE=1 lets one call through and leaves a record`, (t) => {
+  test(`[${shellBin}] SC1: GH_BODY_GUARD_OVERRIDE=1 cannot waive checks`, (t) => {
     const ctx = createSandbox(t, { gates: false });
     const res = run(
       shellBin,
       ctx,
       `GH_BODY_GUARD_OVERRIDE=1 ${ghLine(['pr', 'create', ...R, '--body', 'x'])}\necho "first=$?"\n${ghLine(['pr', 'create', ...R, '--body', 'x'])}\necho "second=$?"`,
     );
-    assert.match(res.stdout, /^first=0$/m);
+    assert.match(res.stdout, /^first=1$/m);
     assert.match(res.stdout, /^second=1$/m);
-    assert.match(res.stderr, /已跳过 gh 检查（GH_BODY_GUARD_OVERRIDE）/);
-    assert.equal(calls(ctx), ['pr', 'create', ...R, '--body', 'x', '<end>', ''].join('\n'), 'only the overridden call reached gh');
+    assert.equal(calls(ctx), '');
   });
 
   test(`[${shellBin}] SC1: missing gate scripts refuse create and ready`, (t) => {
@@ -319,7 +318,7 @@ for (const shellBin of getShellsToTest()) {
   // High-risk review of PR #181 (裁决事件 dd8a0449b76d1299): four ways the check picked the wrong repo or skipped a command.
   test(`[${shellBin}] a PR link decides the repo over -R, like gh itself`, (t) => {
     const link = 'https://github.com/PraiseZhu/demo-app/pull/34';
-    expectBlocked(shellBin, createSandbox(t), ['pr', 'merge', link, '-R', 'thirdparty/repo', '--admin'], /GH_MERGE_ADMIN_OK=1/);
+    expectBlocked(shellBin, createSandbox(t), ['pr', 'merge', link, '-R', 'thirdparty/repo', '--admin'], /当次授权/);
 
     const ready = createSandbox(t);
     expectPassed(shellBin, ready, ['pr', 'ready', link, '-R', 'PraiseZhu/other-repo']);
@@ -344,7 +343,7 @@ for (const shellBin of getShellsToTest()) {
 
   test(`[${shellBin}] only an http(s) link counts as a PR link, not a branch name containing /pull/`, (t) => {
     for (const branch of ['fix/pull/123', 'feat/a/pull/123']) {
-      expectBlocked(shellBin, createSandbox(t), ['pr', 'merge', branch, '--admin'], /GH_MERGE_ADMIN_OK=1/, { GH_REPO: 'PraiseZhu/demo-app' });
+      expectBlocked(shellBin, createSandbox(t), ['pr', 'merge', branch, '--admin'], /当次授权/, { GH_REPO: 'PraiseZhu/demo-app' });
       const ctx = createSandbox(t);
       expectPassed(shellBin, ctx, ['pr', 'merge', branch, ...R]);
       assert.equal(readFileSync(ctx.queries, 'utf8'), `pr view ${branch} -R PraiseZhu/demo-app --json mergeStateStatus,statusCheckRollup\n`);
@@ -383,7 +382,7 @@ for (const shellBin of getShellsToTest()) {
       [['pr', 'review', '-ab', 'lgtm', '34', ...R], /不批准别人的 PR/, 'someone-else'],
       [['pr', 'review', '-a=true', '34', ...R], /不批准别人的 PR/, 'someone-else'],
       [['pr', 'review', '--approve=1', '34', ...R], /不批准别人的 PR/, 'someone-else'],
-      [['pr', 'merge', '--admin=1', '34', ...R], /GH_MERGE_ADMIN_OK=1/],
+      [['pr', 'merge', '--admin=1', '34', ...R], /当次授权/],
     ]) {
       expectBlocked(shellBin, createSandbox(t, { login: login || 'PraiseZhu' }), args, why);
     }
@@ -424,7 +423,7 @@ for (const shellBin of getShellsToTest()) {
 }
 
 for (const shellBin of getShellsToTest()) {
-  test('发布分支误拦仅放行正文记录且章程匹配的一项 ' + shellBin, t => {
+  test('发布分支无原件时自填正文和章程不能放行 ' + shellBin, t => {
     const ctx = createSandbox(t);
     const scripts = join(ctx.fakeHome, '.claude/skills/approve-exec/scripts');
     mkdirSync(scripts, { recursive: true });
@@ -449,6 +448,6 @@ for (const shellBin of getShellsToTest()) {
     expectBlocked(shellBin, ctx, args, /首行/, env);
     writeFileSync(join(ctx.work, 'body.md'), PR_BODY + '\n授权单放行 ' + entry.target + '\n');
     expectBlocked(shellBin, ctx, args, /首行/, { GH_RELEASE_EVIDENCE: '{}' });
-    assert.match(expectPassed(shellBin, ctx, args, env).stderr, /照单做.*第1条/);
+    expectBlocked(shellBin, ctx, args, /首行/, env);
   });
 }

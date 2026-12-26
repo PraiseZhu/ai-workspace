@@ -325,7 +325,8 @@ export function checkDispatchAuthorization(body) {
   if (!authorization && splitSections(body).some(section => section.heading === '授权单')) {
     throw new Error('授权单格式无效或重复，请核对原始授权，不得新增权限');
   }
-  return authorization;
+  // 看板只消费撤销状态，不能把正文条目转交为执行权限。
+  return authorization && { revoked: authorization.revoked === true };
 }
 
 export const EXCLUSION_POLICY = Object.freeze({

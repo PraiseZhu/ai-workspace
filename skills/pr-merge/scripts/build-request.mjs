@@ -2,7 +2,7 @@
 // 把本 session 负责的 PR 分成两路：Mivo PR 整理成 praise-merge/request@1 请求交合并伙伴，其他仓 PR 放进 direct 由本会话自己合。
 // 只读 GitHub（本机 gh），不写任何东西。
 // 用法：node build-request.mjs --input <输入.json>；输出 { request, direct, returned }，没有 Mivo PR 时 request 为 null，依赖成环时非 0 退出。
-import { checkCurrent } from '../../approve-exec/scripts/charter.mjs'
+import { exceptionBasis } from '../../../scripts/gates/authorization.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -111,7 +111,7 @@ function parseLeadVerdict(raw, label) {
   return { verdict: raw.verdict, head: raw.head.toLowerCase() }
 }
 
-export function buildRequest(input, { gh = runGh, charterGh, now = () => new Date() } = {}) {
+export function buildRequest(input, { gh = runGh, authorizationHost, now = () => new Date() } = {}) {
   for (const field of ['session_id', 'authorization_text']) {
     if (typeof input?.[field] !== 'string' || !input[field].trim()) throw new Error(`输入缺少 ${field}`)
   }
@@ -126,6 +126,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       number,
       after: (p.after ?? []).map((a) => String(a).toLowerCase()),
       exception: p.exception,
+      scope: p.scope,
       lead_verdict: parseLeadVerdict(p.lead_verdict, `${repo}#${number}`),
     }
   })
@@ -145,7 +146,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       continue
     }
     const mivo = MIVO_REPOS.has(repoLower)
-    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha}']))
+    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha, base: .base.ref, body: .body, draft: .draft}']))
     const authors = mivo ? MIVO_AUTHORS : [AUTHOR]
     if (!authors.includes(pr.login)) { returned.push({ id, reason: `作者不是 ${authors.join(' 或 ')}（实际 ${pr.login}）` }); continue }
     if (pr.merged) { returned.push({ id, reason: 'PR 已合并' }); continue }
@@ -158,11 +159,26 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       returned.push({ id, reason: `PR head 已变化（lead 判定 ${e.lead_verdict.head}，当前 ${pr.head}），lead 授权已失效` })
       continue
     }
+    // 派发快照只用于发现漂移，不能代替授权原件或给其他 PR 放行。
+    if (e.scope !== undefined) {
+      const tasks = String(pr.body ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)
+        .map(line => /^任务 issue：(\S+#\d+)$/.exec(line.trim())?.[1]).filter(Boolean)
+      const scope = e.scope
+      if (!scope || !SHA40_RE.test(scope.head) || scope.head !== pr.head || pr.draft !== false ||
+          !scope.base || scope.base !== pr.base || tasks.length !== 1 ||
+          tasks[0].toLowerCase() !== scope.task?.toLowerCase()) {
+        returned.push({ id, reason: '派发时的提交、目标分支或任务已变化，重新核实范围和审测' })
+        continue
+      }
+    }
     let basis
     if (e.exception !== undefined) {
-      const { action, root, evidence, head } = e.exception ?? {}
+      const { action, root, head } = e.exception ?? {}
       if (!mivo && ['no-ci', 'admin-merge'].includes(action) && head === pr.head && /^[a-f0-9]{40}$/.test(head)) {
-        basis = checkCurrent(root, { action, repo: e.repo, target: id, evidence }, charterGh)
+        if (e.scope?.root === root && e.scope?.head === head) {
+          basis = exceptionBasis({ ...e.exception, root, action, repo: e.repo.toLowerCase(), target: id,
+            revision: head, scope: e.scope }, authorizationHost)
+        }
       }
       if (!basis) { returned.push({ id, reason: '当前版本未获授权单放行，逐项点名' }); continue }
     }

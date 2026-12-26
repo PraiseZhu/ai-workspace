@@ -1274,7 +1274,7 @@ export function mergeRequest({ gh, prRef, rootRef, lead, title = null }) {
       ...(title ? { session_title: title } : {}),
       notify_session: charter.lead_session,
       authorization_text: route === 'self' ? '批准执行运行章程（' + root + '）：' + charter.user_words : charter.user_words,
-      prs: [{ repo, number }],
+      prs: [{ repo, number, ...(route === 'self' ? { scope: { root, task: taskRef, base, head } } : {}) }],
     },
   };
 }

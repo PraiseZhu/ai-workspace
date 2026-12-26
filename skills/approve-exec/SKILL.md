@@ -44,7 +44,7 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 
 ## 发给 BUILD 之前
 
-先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。 点名前按 README.md「逐项核对授权」传 --request，未覆盖须用 --answers 回答三问。照单做时只记条号不发消息。
+先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。直派、总单与接管均由受信宿主独立核实本人原件、当前范围、撤销状态和实际门禁，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。 点名前按 README.md「逐项核对授权」传 --request，未覆盖须用 --answers 回答三问。照单做时只记条号不发消息。
 
 交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
 
@@ -54,7 +54,7 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 
 收到「批准执行」先查根单章程。当前会话既不是 BUILD 主会话，也不是该单章程里的 `lead_session`，就通过看板交 BUILD 后停止，不开工。
 
-用法：`批准执行 owner/repo#号`。号可以是总 issue（标题以 `[总]` 开头、挂了子 issue）、独立 issue，或单个子 issue。入口消息原文就是授权原话；里面明确授权加急 admin 合并时，见「加急合并」。批准执行的入口是 M4 PRO 上的 BUILD 伙伴，总单由它发起 lead 会话，独立单由它直派；lead 和执行会话只开在 M3 MAX 或 M4 PRO（新建时显式传 `device`），开在其他电脑上时对账提醒送不到（见「对账任务」）。
+用法：`批准执行 owner/repo#号`。号可以是总 issue（标题以 `[总]` 开头、挂了子 issue）、独立 issue，或单个子 issue。入口消息只传递任务范围，代理转述不构成本人原件；里面明确授权加急 admin 合并时，见「加急合并」。批准执行的入口是 M4 PRO 上的 BUILD 伙伴，总单由它发起 lead 会话，独立单由它直派；lead 和执行会话只开在 M3 MAX 或 M4 PRO（新建时显式传 `device`），开在其他电脑上时对账提醒送不到（见「对账任务」）。
 
 派发范围只有入口这个 issue（总 issue 时是它挂的子 issue）。用户之后说「继续」「并行接下来的」这类不带号的话，范围仍是本会话入口里的 issue；别的 issue 即使也在 PraiseZhu 名下、也没人做，也不派（2026-11-07 复盘：越界派了 #1839）。brief 的 `--root` 填入口 issue，脚本会拒绝范围外的子 issue。
 
@@ -193,10 +193,10 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 ## 加急合并
 
-只有入口消息（或之后用户的当次消息）明确授权对哪些 PR（或本次全部子 issue）做 admin 合并时才走这里。没写就不走，只报告可合并。
+只有本人原件明确列出本次管理员合并的目标且仍有效时才走这里。委托验收、代理摘要、开关和同源副本均不能放行。须走 pr-merge 第 3 节的宿主核验和原子提交。缺能力时只报告可合并，不直接执行。
 
 1. 执行会话发来「已转正式」、`check-pr.mjs --stage ready` 通过后，按 `orca-fanout` 派两个 Orca Worker。按 `pr-merge` 第 4 步读取实际作者回执，单审的 `model_group` 取 `review-packets.mjs --author-digest "$AUTHOR_DIGEST"` 输出的 `review_route`（Codex 作者派 Antigravity，Antigravity 作者派 Codex，同侧只能升不能降）。登记时重读双方回执，传 `--author-digest "$AUTHOR_DIGEST" --reviewer-digest "$REVIEWER_DIGEST"`。同模型或同 harness 必须重派，端到端验证使用 `praise-e2e`；建 Worker 时 `working_dir` 显式传目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree），让 Worker 归到目标仓项目。具体审查门禁见 `pr-merge` 第 4 步。
-2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才合并：`gh pr merge <号> --repo <owner/repo> --admin --match-head-commit <审过的 head> --squash --delete-branch`（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
+2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才由受信宿主按当前 head 执行限定操作（绑定 --match-head-commit，按分支安全条件选择 --delete-branch）（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
 3. 合入后回到第 1 步派下一批。
 
 ## 合并红线（最高优先级）
