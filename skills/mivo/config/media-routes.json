@@ -7,10 +7,10 @@
   "visibility": ["private", "team", "public"],
   "locks": ["parameters", "bindings", "originals", "readback", "idempotency"],
   "routes": {
-    "concept": {"model":"midjourney","versions":["9","8.2"],"roles":["composition","style","subject"],"required":[],"min":0,"max":8,"outputs":4,"stop":"preview","fallback":"web-recipe"},
-    "edit": {"model":"seedream","versions":["5.5"],"roles":["master","style"],"required":["master"],"min":1,"max":2,"outputs":1,"stop":"preview"},
-    "mask": {"model":"gpt-image","roles":["master","mask"],"required":["master","mask"],"min":2,"max":2,"outputs":1,"stop":"preview"},
-    "multi": {"model":"nano-banana","roles":["master","subject","style","composition"],"required":["master"],"min":2,"max":8,"outputs":1,"stop":"preview"},
+    "concept": {"model":"midjourney","versions":["9","8.2"],"roles":["composition","style","subject"],"required":[],"min":0,"max":8,"outputs":4,"stop":"preview","fallback":"web-recipe","chat":{"capability":"mivo.image.midjourney","versions":["8.2","--v 8.2","--niji 8","--niji 7","--niji 6"],"max":5,"maxByMode":{"imagine":1,"edit":4,"blend":5}}},
+    "edit": {"model":"seedream","versions":["5.5"],"roles":["master","style"],"required":["master"],"min":1,"max":2,"outputs":1,"stop":"preview","chat":{"capability":"mivo.image.seedream","versions":["Seedream_5_5","Seedream_5_0_Pro"],"max":10}},
+    "mask": {"model":"gpt-image","roles":["master","mask"],"required":["master","mask"],"min":2,"max":2,"outputs":1,"stop":"preview","chat":{"capability":"mivo.image.gpt","versions":["gpt-image-2.6-flare","gpt-image-2.6-sunburst","gpt-image-2.5-flare","gpt-image-2.5-sunburst"],"max":10}},
+    "multi": {"model":"nano-banana","roles":["master","subject","style","composition"],"required":["master"],"min":2,"max":8,"outputs":1,"stop":"preview","chat":{"capability":"mivo.image.nano","versions":["GEMINI_3_PRO_IMAGE","GEMINI_3_1_FLASH_IMAGE","GEMINI_NANO_BANANA_2_1","GEMINI_NANO_BANANA_3"],"max":14,"maxByVersion":{"GEMINI_3_PRO_IMAGE":10,"GEMINI_3_1_FLASH_IMAGE":10,"GEMINI_NANO_BANANA_2_1":14,"GEMINI_NANO_BANANA_3":14}}},
     "restore": {"model":"restore-layer","roles":["master","layer"],"required":["master","layer"],"min":2,"max":2,"outputs":1,"stop":"preview"},
     "sample": {"model":"kling","versions":["4.5 Preview"],"roles":["first","last"],"required":[],"min":0,"max":2,"outputs":1,"stop":"sample","resolution":"480P","seconds":[3,45],"frameRatio":"adaptive"}
   }
