@@ -605,7 +605,6 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, 
   const refreshedNotes = [];
   if (Array.isArray(appendOnlyRoutes) && appendOnlyRoutes.length > 0) {
     const outRoutes = [...(config.routes ?? [])];
-    const positions = new Map(outRoutes.map((r, index) => [r?.id, index]));
     const extraAdded = [];
     for (const route of appendOnlyRoutes) {
       if (!route || typeof route.id !== 'string') continue;
@@ -613,16 +612,19 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, 
         if (!blocked.includes(route.id)) blocked.push(route.id);
         continue;
       }
-      const index = positions.get(route.id);
-      if (index !== undefined) {
-        const current = outRoutes[index];
+      const matches = outRoutes.filter(r => r?.id === route.id);
+      if (matches.length) {
+        const [current] = matches;
+        if (matches.length !== 1 || current.parent) {
+          if (!plan.drift.includes(route.id)) plan.drift.push(route.id);
+          continue;
+        }
         if (route.id.startsWith(VIDEO_ROUTE_PREFIX) && typeof route.note === 'string' && current.note !== route.note) {
-          outRoutes[index] = { ...current, note: route.note };
+          outRoutes[outRoutes.indexOf(current)] = { ...current, note: route.note };
           refreshedNotes.push(route.id);
         }
         continue;
       }
-      positions.set(route.id, outRoutes.length);
       outRoutes.push(route);
       extraAdded.push(route.id);
     }

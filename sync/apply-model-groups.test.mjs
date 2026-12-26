@@ -1700,6 +1700,21 @@ test('#662 SC4: routes matching repo without baseline get backfilled (reservePer
   assert.deepEqual(after.routes.find((r) => r.id === 'praise-im'), diffReserve);
 });
 
+test('#739 sync skips child routes and ambiguous video IDs without reporting updates', () => {
+  const lead = VIDEO_STORED_ON_M4().find(r => r.id === 'video-lead');
+  const local = { ...lead, note: 'Local director' };
+  const child = { ...lead, parent: 'video-root', note: 'Child director' };
+  for (const routes of [[child], [local, child], [child, local], [local, { ...local, note: 'Duplicate' }]]) {
+    const before = structuredClone({ routes });
+    const plan = mergeModelGroups({ routes }, [], PREFIX, null, null, [lead]);
+    assert.deepEqual(plan.config, before);
+    assert.equal(plan.changed, false);
+    assert.deepEqual(plan.refreshedNotes, []);
+    assert.deepEqual(plan.added, []);
+    assert.deepEqual(plan.drift, ['video-lead']);
+  }
+});
+
 test('#739 sync refreshes only managed video notes and preserves local route drift', t => {
   const file = writeModelGroups(t, []);
   const sync = (dryRun = false) => applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], dryRun });
