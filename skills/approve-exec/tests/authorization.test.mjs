@@ -106,3 +106,41 @@ test('SC3 请求内副本和标志无效，失联或异常只输出固定脱敏�
     assert.doesNotMatch(JSON.stringify(result), /private|example|owner/);
   }
 });
+
+test('确认卡按实际回复和约定起点中较晚者生效，禁止倒签', () => {
+  const f = fixture(true);
+  f.original.grant.from = f.original.question.at;
+  f.original.question.text = '是否批准执行例外 ' + JSON.stringify(f.original.grant) + '？';
+  assert.equal(f.check().status, 'allow');
+  f.current.requestedAt = f.request.requestedAt = f.original.at - 1;
+  assert.equal(f.check().reason, 'outside-window');
+});
+
+test('同一 PR 的异形大小写撤销仍与原授权冲突', () => {
+  const f = fixture();
+  const active = f.current.decisions.at(-1);
+  f.current.decisions.push({ ...active, repo: 'Example/App', target: 'EXAMPLE/app#6', state: 'revoked' });
+  assert.equal(f.check().reason, 'conflict');
+});
+
+test('改 CI 支持精确的隐藏目录路径，拒绝路径别名并区分文件名大小写', () => {
+  const f = fixture();
+  const evidence = { weakenTests: false, skipReview: false, failedCheck: false, overBudget: false,
+    irreversibleDelete: false, forceMain: false, outsideMessage: false, personal: true,
+    requiredPreserved: true, before: 1, after: 1 };
+  const check = target => {
+    const entry = { repo: 'example/app', action: 'change-ci', target };
+    Object.assign(f.request, entry);
+    Object.assign(f.original.grant.entries[5], entry);
+    Object.assign(f.current.decisions[5], entry);
+    f.original.text = '批准执行例外 ' + JSON.stringify(f.original.grant);
+    return verifyCharterAuthorization({ authorization: { entries: [entry], changeCI: true } },
+      { ...f.request, evidence }, f.read);
+  };
+  const file = '.github/workflows/check.yml';
+  assert.equal(check(file).status, 'allow');
+  f.current.decisions[5].target = file.toUpperCase();
+  assert.equal(f.check().status, 'pending');
+  for (const alias of ['.github/../check.yml', 'a/../b', './a', 'a//b', '/a'])
+    assert.equal(check(alias).status, 'deny');
+});

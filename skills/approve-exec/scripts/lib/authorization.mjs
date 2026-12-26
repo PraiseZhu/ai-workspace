@@ -10,13 +10,27 @@ const repository = s => atom(s) && /^[\w-]+\/[\w.-]+$/.test(s) && !/\/\.{1,2}$/.
 const actions = new Set(['admin-merge', 'change-ci', 'no-ci', 'local-gate',
   'skip-gate', 'deploy', 'publish', 'pay', 'external-message']);
 
+function validTarget(action, target) {
+  if (action !== 'change-ci') return atom(target);
+  return typeof target === 'string' && target.split('/').every(part =>
+    /^[A-Za-z0-9_.-]+$/.test(part) && part !== '.' && part !== '..');
+}
+
+// GitHub 仓名和 PR 引用不区分大小写，文件路径和分支仍须精确匹配。
+function sameObject(a, b) {
+  if (a.action !== b.action || a.repo.toLowerCase() !== b.repo.toLowerCase()) return false;
+  if (['admin-merge', 'no-ci'].includes(a.action))
+    return a.target.toLowerCase() === b.target.toLowerCase();
+  return a.target === b.target;
+}
+
 function validScope(s) {
   if (['admin-merge', 'no-ci'].includes(s?.action)) {
     if (!atom(s.target) || !s.target.startsWith(s.repo + '#')
       || !/^[1-9]\d*$/.test(s.target.slice(s.repo.length + 1))
       || !/^[a-f0-9]{40}$/.test(s.revision)) return false;
   }
-  return s && actions.has(s.action) && repository(s.repo) && atom(s.target)
+  return s && actions.has(s.action) && repository(s.repo) && validTarget(s.action, s.target)
     && atom(s.revision) && s.revision !== 'latest'
     && Array.isArray(s.conditions) && s.conditions.length > 0
     && Array.from(s.conditions).every(atom);
@@ -59,7 +73,7 @@ export function verifyAuthorization(request, readOriginal) {
       || current.requestedAt !== r.requestedAt || current.root !== r.root || current.operator !== r.operator || current.taskVersion !== r.taskVersion)
       return deny('wrong-task');
     const now = Date.now();
-    if (!instant(g.from) || !instant(g.until) || at > g.from || g.from > r.requestedAt
+    if (!instant(g.from) || !instant(g.until) || Math.max(at, g.from) > r.requestedAt
       || r.requestedAt > now || now >= g.until) return deny('outside-window');
     if (!Array.isArray(g.entries) || !g.entries.length || !Array.from(g.entries).every(validScope))
       return deny('invalid-scope');
@@ -68,8 +82,8 @@ export function verifyAuthorization(request, readOriginal) {
     if (matches.length !== 1) return deny('scope-mismatch');
     if (!Array.isArray(current.decisions)) return pending('missing-state');
     if (!Array.from(current.decisions).every(d => d && atom(d.action) && repository(d.repo)
-      && atom(d.target) && atom(d.state))) return pending('missing-state');
-    const latest = current.decisions.filter(d => d.action === r.action && d.repo === r.repo && d.target === r.target);
+      && validTarget(d.action, d.target) && atom(d.state))) return pending('missing-state');
+    const latest = current.decisions.filter(d => sameObject(d, r));
     if (!latest.length) return pending('missing-state');
     if (latest.length !== 1) return deny('conflict');
     const [d] = latest;

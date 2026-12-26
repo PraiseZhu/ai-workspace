@@ -161,5 +161,5 @@ BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization �
 
 - 调用方传入 `ref`（宿主不透明原件引用）、`root`（仓名加任务号）、`operator`、`taskVersion`、`requestedAt` 和操作五项 `action/repo/target/revision/conditions`。后五项分别是动作、仓、唯一对象、不可变版本、非空条件编号数组。合并及无 CI 例外要求完整仓名加 PR 号和 40 位小写提交号。其他操作由宿主提供唯一对象和不可变版本，不能用可变别名。时间是 Unix 毫秒。
 - 受信读取器以 ref 一次回读 `{owner, original, current}`。owner 来自独立的本人身份绑定。original 必须包含 ref、root、author、at、origin（本人输入通道 human-input）、kind、text 和 grant。grant 包含 root、operator、taskVersion、from、until、entries。entries 是授权时冻结的操作五项清单。按原字段顺序紧凑序列化为 JSON 后，本契约只识别完整明确指令“批准执行例外 ”加该 JSON，或本人回答对应确认卡。确认卡必须同时回读原问题、固定选项、题号、任务、出题时间、本人选项序号和答复全文，字段见 `tests/authorization.test.mjs`。不能把自然语言转写成指令，无法无损核验的历史原件留待核实。
-- current 由宿主从当前执行上下文独立取得 root、operator、taskVersion、requestedAt 和 decisions。逐对象最新决定含操作五项、原件 ref 和 state。仅 active 可用，同一对象冲突、替代、撤回或缺失均不放行。有效窗口左闭右开，原件时间不得晚于生效时间。每次操作前重新读取。合法原件仍在原边界内即可复用。原文、引用及身份信息只在受信进程内使用，不入仓。
+- current 由宿主从当前执行上下文独立取得 root、operator、taskVersion、requestedAt 和 decisions。逐对象最新决定含操作五项、原件 ref 和 state。仅 active 可用，同一对象冲突、替代、撤回或缺失均不放行。有效窗口左闭右开，实际生效取本人答复与约定起点中较晚的时间。核对撤销时忽略仓名和 PR 引用的大小写，文件和分支保持大小写敏感。改 CI 支持仓内精确相对路径，拒绝空段和点路径段。每次操作前重新读取。合法原件仍在原边界内即可复用。原文、引用及身份信息只在受信进程内使用，不入仓。
 - `charter.mjs` 的 `verifyCharterAuthorization(charter, request, readOriginal)` 额外要求授权单与既有安全条件匹配。旧接口拒绝自填管理员合并和改 CI。按分阶段决定，local-gate 和 no-ci 旧消费方暂时仅有流程约束，待 #725 迁移。笔记、复盘建议和采纳状态均为代理资料。本次仅验证隔离契约，未提供线上读取器，同一进程中能任意替换读取器的代码不在隔离边界内。
