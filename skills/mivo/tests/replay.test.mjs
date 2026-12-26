@@ -124,6 +124,9 @@ test('已占位升档只查原单，失败回执必须停止', () => {
     receipt:{source,status:'accepted',confirmationId:'yes',quoteId:'fee',jobId:'job'},
   };
   assert.equal(replay(f).action,'reconcile');
+  const stale={...f,video:structuredClone(f.video)};
+  stale.video.state.source={...source,sampleId:'other'};
+  assert.deepEqual(replay(stale),{action:'stop',differences:['state'],submitted:false});
   f.video.receipt.status='failed';
   assert.deepEqual(replay(f),{action:'stop',differences:['upgrade.failed'],submitted:false});
 });
