@@ -961,18 +961,21 @@ export function verifyModelGroups({
     try {
       text = snapshot(file);
     } catch (err) {
-      return { label, exists: false, ok: false, error: desensitizeFsError(err), coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+      return { label, exists: false, ok: false, error: desensitizeFsError(err), coveredRoutes: [], forbiddenHits: [], emptyRoutes: [], unverifiedRoutes: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
     }
     if (text === null) {
-      return { label, exists: false, ok: false, error: '配置文件不存在', coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+      return { label, exists: false, ok: false, error: '配置文件不存在', coveredRoutes: [], forbiddenHits: [], emptyRoutes: [], unverifiedRoutes: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
     }
     let parsed;
     try {
       parsed = JSON.parse(text);
     } catch {
-      return { label, exists: true, ok: false, error: 'model-groups.json 不是合法 JSON', coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+      return { label, exists: true, ok: false, error: 'model-groups.json 不是合法 JSON', coveredRoutes: [], forbiddenHits: [], emptyRoutes: [], unverifiedRoutes: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
     }
     const audit = auditManagedRoutes(parsed, { prefixes, expectedIds: expectedRoutes });
+    for (const u of audit.unverifiedRoutes) {
+      unverified.push(`${label} ${u.id}[${u.index}] 未验证：${u.reason}`);
+    }
     return {
       label,
       exists: true,
@@ -980,6 +983,7 @@ export function verifyModelGroups({
       coveredRoutes: audit.covered,
       forbiddenHits: audit.forbiddenHits,
       emptyRoutes: audit.emptyRoutes,
+      unverifiedRoutes: audit.unverifiedRoutes,
       missingExpectedRoutes: audit.missingExpected,
       unmanagedCount: audit.unmanagedCount,
     };
