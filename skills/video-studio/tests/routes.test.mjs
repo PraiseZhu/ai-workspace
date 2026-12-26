@@ -139,13 +139,22 @@ test('#691 新旧片续办、手选、别名、执行中切换与派工登记均
   assert.equal(legacyOk.lead.model, 'gpt-6.3-astra');
   const modernOk = checkCrew({ make: neonMake, qc: museQc, lead: astraLead }, {}, true);
   assert.equal(modernOk.lead.model, 'gpt-6.3-astra');
+  // #698 迁入双路片正反例：合法 Neon 制作 + Muse 双路验片 + Astra 主控放行，Opus 5.6 及别名在主控/验片均拒收
+  const migratedDualOk = checkCrew({ make: neonMake, qc: museQc, lead: astraLead }, {}, true, { legacyDualQc: true, qcRoute: 'video-qc' });
+  assert.equal(migratedDualOk.lead.model, 'gpt-6.3-astra');
+  const migratedDualBOk = checkCrew({ make: neonMake, qc: museQc, lead: astraLead }, {}, true, { legacyDualQc: true, qcRoute: 'video-qc-b' });
+  assert.equal(migratedDualBOk.lead.model, 'gpt-6.3-astra');
 
-  // 新旧片主控、验片、执行中切换为 Opus 5.6 或任意别名均拒绝
+  // 新旧片与迁入双路片主控、验片、执行中切换为 Opus 5.6 或任意别名均拒绝
   for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'opus56', 'anthropic/claude-opus-5-6', 'claude-opus-5-6-20261225']) {
     for (const modern of [false, true]) {
       assert.throws(() => checkCrew({ make: neonMake, qc: museQc, lead: doc('l1', 'cc', alias) }, {}, modern), /Opus 5\.6/);
       assert.throws(() => checkCrew({ make: neonMake, qc: museQc, lead: doc('l1', 'cc', alias) }, modern ? modernOk : legacyOk, modern), /Opus 5\.6/);
       assert.throws(() => checkCrew({ make: neonMake, qc: doc('q1', 'cc', alias), lead: astraLead }, {}, modern), /Opus 5\.6/);
+    }
+    for (const qcRoute of ['video-qc', 'video-qc-b']) {
+      assert.throws(() => checkCrew({ make: neonMake, qc: museQc, lead: doc('l1', 'cc', alias) }, {}, true, { legacyDualQc: true, qcRoute }), /Opus 5\.6/);
+      assert.throws(() => checkCrew({ make: neonMake, qc: doc('q1', 'cc', alias), lead: astraLead }, {}, true, { legacyDualQc: true, qcRoute }), /Opus 5\.6/);
     }
   }
 

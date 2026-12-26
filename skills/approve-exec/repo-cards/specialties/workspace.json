@@ -1,0 +1,26 @@
+{
+  "repo": "PraiseZhu/ai-workspace",
+  "version": 1,
+  "modules": [
+    {
+      "id": "dispatch",
+      "paths": ["skills/approve-exec/scripts/batch.mjs", "skills/build-accept/scripts/start.mjs"],
+      "responsibility": "生成子单和独立单的开工请求",
+      "interface": "brief、startRequest 的首行与项目归属",
+      "owner": "派工入口维护者",
+      "decision": "子单由主控验收，独立单由原入口验收",
+      "pitfall": "回执不明时重发可能产生第二个执行会话",
+      "verify": "对比首行、工作树、已有变更和接管归属"
+    },
+    {
+      "id": "recovery",
+      "paths": ["skills/approve-exec/scripts/lib/session-ref.mjs", "skills/approve-exec/scripts/lib/reconcile-rules.mjs"],
+      "responsibility": "恢复既有会话与派工记录的对应关系",
+      "interface": "resolveChildSession 的归属结果",
+      "owner": "接管与对账维护者",
+      "decision": "返工沿用原归属",
+      "pitfall": "查询失败与确认未创建的含义不同",
+      "verify": "复核超时、部分成功和已认领的恢复结果"
+    }
+  ]
+}

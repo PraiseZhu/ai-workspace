@@ -29,6 +29,14 @@
 - `validate`：校验必填字段、`mode ∈ {A, C}`（`BAD_MODE`）、镜头时间不重叠（`SHOT_OVERLAP`）、镜头总时长与 `film.json.duration_sec` 偏差不超过 ±1 帧（`DURATION_MISMATCH`）以及外传白名单合法性（`BAD_EGRESS`），任一不通过返回退出码 `2`。
 - `adopt`：把已有项目接管为片子。只新增缺失文件与子目录 `.gitignore`，绝不修改已有文件。目标已存在 `film.json` 时返回退出码 `3` 与规则码 `ALREADY_FILM`。
   - 冷暖口径：契约和 `qc-program` 的 `warmth_rb` 是比值 `mean(R) / mean(B)`。拆解清单的 `warmth_rb` 是 R − B 差值时，`adopt` 把它写进 `targets.warmth_r_minus_b`，`targets.warmth_rb` 留空（`qc-program` 改用参考帧现算的比值）。口径按这个顺序定：每镜的 `warmth_rb_unit`、命令行 `--warmth-unit ratio|diff`、清单顶层的 `warmth_rb_unit`；都没写时只要有一镜的值为负或大于 4，整份按差值，否则按比值。输出 `warmth_unit` 写明这次按哪种口径。
+
+### 旧片迁入接入（`adopt --legacy-migrate`）
+
+对已有 `film.json` 的在制旧片，不走重建接管，改用旧片迁入模式接入新流程：
+
+- 只读检查：`vs.mjs adopt --project <片子目录> --legacy-migrate --check [--json]`。校验 `film.json` 存在且非软链，列出缺失目录（`missing_dirs`）与 `legacy-migration.json` 状态，不创建目录、不写入任何文件，`film.json` 与 `approvals/` 前后字节不变。
+- 正式迁入：`vs.mjs adopt --project <片子目录> --legacy-migrate [--json]`。仅创建缺失的新流程目录（含 `board`、`cast` 等）并写入 `legacy-migration.json` 迁入标记（记录 `codename` 与原 `film.json` 的 SHA-256），绝不改写已有 `film.json`、已有目录或 `approvals/`，也不写入 `canary_version`。
+- 不带 `--legacy-migrate` 对已有 `film.json` 的目录执行 `adopt`，仍按原规则返回退出码 `3`（`ALREADY_FILM`）；`--check` 仅配合 `--legacy-migrate` 使用。
 - `scope --check`：核对当前范围指纹有没有被有效批准覆盖（最新的带范围批准验签通过、签的就是当前指纹）（规则见 `docs/approvals.md`「范围核对」），没被覆盖返回退出码 `2`（`SCOPE_MISMATCH`）。
 - `scope`：仅对镜头顺序/时长/模式、画幅、预算与外传白名单计算 `scope_sha256`，修改提示词或重做镜头不会改变范围指纹。
 - `status`：纯只读，从 `shots.json`、`orders.jsonl` 与 `qc/` 现算各镜头阶段。`order trim` 裁出的派生片段记在原视频单下、不算新单，镜头阶段仍按视频单的收取和视频验片结论算。

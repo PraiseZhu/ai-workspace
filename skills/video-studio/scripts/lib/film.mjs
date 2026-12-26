@@ -523,6 +523,218 @@ function normalizeAdoptedShot(raw, index, prevEndSec, { warmthUnit = null } = {}
   return shot;
 }
 
+export const LEGACY_MIGRATION_MARKER = 'legacy-migration.json';
+export const LEGACY_MIGRATE_DIRS = Object.freeze([
+  'approvals',
+  'approvals/requests',
+  'prompts',
+  'refs',
+  'refs/photos',
+  'characters',
+  'shots',
+  'renders',
+  'audio',
+  'edit',
+  'qc',
+  'review',
+  'acceptance',
+  'tmp',
+  'board',
+  'cast',
+]);
+
+export function readLegacyMigration(filmDir, { film = null, required = false } = {}) {
+  const dir = resolve(filmDir);
+  const markerPath = join(dir, LEGACY_MIGRATION_MARKER);
+  const st = lstatSync(markerPath, { throwIfNoEntry: false });
+  if (!st) {
+    if (required) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'LEGACY_MIGRATION_MISSING',
+        `缺少旧片迁入标记：${LEGACY_MIGRATION_MARKER}`,
+      );
+    }
+    return null;
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'SYMLINK_FORBIDDEN',
+      `${LEGACY_MIGRATION_MARKER} 不允许为符号链接、硬链接或非普通文件`,
+    );
+  }
+  const doc = readJsonFile(markerPath, LEGACY_MIGRATION_MARKER);
+  if (!doc || doc.schema !== 1 || doc.mode !== 'legacy-migrate') {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_LEGACY_MIGRATION',
+      `${LEGACY_MIGRATION_MARKER} 格式无效`,
+    );
+  }
+  const filmPath = join(dir, 'film.json');
+  const filmStat = lstatSync(filmPath, { throwIfNoEntry: false });
+  if (!filmStat || filmStat.isSymbolicLink() || !filmStat.isFile()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'SYMLINK_FORBIDDEN',
+      'film.json 不存在或为符号链接',
+    );
+  }
+  const filmDoc = film || readFilm(dir);
+  if (typeof doc.codename !== 'string' || !doc.codename.trim() || doc.codename !== filmDoc.codename) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_LEGACY_MIGRATION',
+      `${LEGACY_MIGRATION_MARKER} 的代号（${String(doc.codename)}）与 film.json（${String(filmDoc.codename)}）不一致`,
+    );
+  }
+  const actualFilmSha = sha256File(filmPath);
+  if (typeof doc.film_sha256 !== 'string' || doc.film_sha256.toLowerCase() !== actualFilmSha) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'FILM_HASH_MISMATCH',
+      `film.json 指纹与迁入标记不一致（标记 ${String(doc.film_sha256)}，当前 ${actualFilmSha}）`,
+    );
+  }
+  const rules = doc.preserve_legacy_rules;
+  const requiredRules = ['legacy_slots', 'legacy_egress', 'legacy_dual_qc'];
+  if (
+    !rules ||
+    typeof rules !== 'object' ||
+    Array.isArray(rules) ||
+    rules.canary_version !== false ||
+    requiredRules.some((key) => rules[key] !== true)
+  ) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_LEGACY_MIGRATION',
+      `${LEGACY_MIGRATION_MARKER} 不得关闭旧名额、外传或双路验片保护（preserve_legacy_rules 必须保持 legacy_slots/legacy_egress/legacy_dual_qc=true 且 canary_version=false）`,
+    );
+  }
+  return {
+    ...doc,
+    path: markerPath,
+    sha256: sha256File(markerPath),
+  };
+}
+
+export function migrateLegacyProject({ projectDir, check = false }) {
+  const dir = resolve(projectDir);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'NOT_A_PROJECT', `目标目录不存在：${dir}`);
+  }
+  const filmPath = join(dir, 'film.json');
+  const filmStat = lstatSync(filmPath, { throwIfNoEntry: false });
+  if (!filmStat) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'FILE_NOT_FOUND',
+      `旧片迁入模式要求目标目录已有 film.json：${dir}`,
+    );
+  }
+  if (filmStat.isSymbolicLink() || !filmStat.isFile()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'SYMLINK_FORBIDDEN',
+      `film.json 不允许为符号链接或非普通文件：${filmPath}`,
+    );
+  }
+
+  const film = readFilm(dir);
+  if (typeof film.codename !== 'string' || !film.codename.trim()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_FIELD', 'film.json 缺少合法的 codename');
+  }
+
+  const filmSha = sha256File(filmPath);
+  const existingDirs = [];
+  const missingDirs = [];
+  for (const relDir of LEGACY_MIGRATE_DIRS) {
+    const absDir = join(dir, relDir);
+    const st = lstatSync(absDir, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'SYMLINK_FORBIDDEN',
+          `目录路径为符号链接或非目录：${relDir}`,
+        );
+      }
+      existingDirs.push(relDir);
+    } else {
+      missingDirs.push(relDir);
+    }
+  }
+
+  const markerPath = join(dir, LEGACY_MIGRATION_MARKER);
+  const existingMarker = readLegacyMigration(dir, { film });
+  const markerExists = Boolean(existingMarker);
+
+  if (check) {
+    return {
+      ok: true,
+      mode: 'legacy-migrate',
+      check: true,
+      film_dir: dir,
+      codename: film.codename,
+      film_sha256: filmSha,
+      has_canary_version: Object.hasOwn(film, 'canary_version'),
+      existing_dirs: existingDirs,
+      missing_dirs: missingDirs,
+      created_dirs: [],
+      marker_file: LEGACY_MIGRATION_MARKER,
+      marker_path: markerPath,
+      marker_exists: markerExists,
+      would_create_marker: !markerExists,
+    };
+  }
+
+  // 只新增缺失目录，绝不改动已有目录（含 approvals/）与 film.json，绝不写入 canary_version。
+  const createdDirs = [];
+  for (const relDir of missingDirs) {
+    ensureDirWithGitignore(dir, relDir);
+    createdDirs.push(relDir);
+  }
+
+  let markerCreated = false;
+  if (!markerExists) {
+    const marker = {
+      schema: 1,
+      mode: 'legacy-migrate',
+      codename: film.codename,
+      film_sha256: filmSha,
+      migrated_at: new Date().toISOString(),
+      created_dirs: createdDirs,
+      preserve_legacy_rules: {
+        canary_version: false,
+        legacy_slots: true,
+        legacy_egress: true,
+        legacy_dual_qc: true,
+      },
+    };
+    writeFileSync(markerPath, `${JSON.stringify(marker, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+    markerCreated = true;
+  }
+
+  return {
+    ok: true,
+    mode: 'legacy-migrate',
+    check: false,
+    film_dir: dir,
+    codename: film.codename,
+    film_sha256: filmSha,
+    has_canary_version: Object.hasOwn(film, 'canary_version'),
+    existing_dirs: existingDirs,
+    missing_dirs: [],
+    created_dirs: createdDirs,
+    marker_file: LEGACY_MIGRATION_MARKER,
+    marker_path: markerPath,
+    marker_exists: true,
+    marker_created: markerCreated,
+    already_migrated: markerExists,
+  };
+}
+
 export function adoptProject({
   projectDir,
   assetListPath,
@@ -533,7 +745,15 @@ export function adoptProject({
   fps = 24,
   resolution = '1920x1080',
   warmthUnit: warmthUnitArg,
+  legacyMigrate = false,
+  check = false,
 }) {
+  if (legacyMigrate) {
+    return migrateLegacyProject({ projectDir, check });
+  }
+  if (check) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_FLAG', 'adopt 的 --check 仅配合 --legacy-migrate 使用');
+  }
   const dir = resolve(projectDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'NOT_A_PROJECT', `目标目录不存在：${dir}`);

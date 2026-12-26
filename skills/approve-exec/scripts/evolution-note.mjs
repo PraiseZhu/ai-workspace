@@ -15,6 +15,7 @@
 // tier: by-design | proposal | auto。扩权与拿不准 = proposal，永不自动落地。
 // 测试隔离：APPROVE_EXEC_SKILL_ROOT 重定向基线根目录，APPROVE_EXEC_EVOLUTION_DIR 重定向本机目录。
 
+import { specialtyProposal } from './lib/specialty.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -213,7 +214,19 @@ try {
     process.exit(0);
   }
 
-  const fingerprint = arg('fingerprint');
+  const accepted = cmd === 'accepted';
+  let candidate;
+  if (accepted) {
+    const raw = readFileSync(0, 'utf8');
+    if (Buffer.byteLength(raw) > 65536) throw new Error('验收摘要过长');
+    try { candidate = specialtyProposal(JSON.parse(raw), process.env.APPROVE_EXEC_SPECIALTY); }
+    catch { throw new Error('无法解析专业验收摘要'); }
+    if (!candidate) {
+      print({ ok: true, recorded: false });
+      process.exit(0);
+    }
+  }
+  const fingerprint = candidate?.fingerprint ?? arg('fingerprint');
   if (!fingerprint || !FINGERPRINT_RE.test(fingerprint)) {
     throw new Error('缺少或不合法的 --fingerprint(根因 slug:小写字母/数字/连字符,3-64 位)');
   }
@@ -232,18 +245,22 @@ try {
     process.exit(0);
   }
 
-  if (cmd === 'add') {
-    const tier = arg('tier');
-    const title = arg('title');
+  if (cmd === 'add' || accepted) {
+    const tier = accepted ? 'proposal' : arg('tier');
+    const title = candidate?.title ?? arg('title');
     if (!TIERS.includes(tier)) throw new Error(`--tier 必须是 ${TIERS.join('|')}`);
     if (!title) throw new Error('缺少 --title(一句话根因)');
-    const detail = arg('detail');
-    const proposal = arg('proposal');
-    const commit = arg('commit');
+    const detail = accepted ? null : arg('detail');
+    const proposal = candidate?.proposal ?? arg('proposal');
+    const commit = accepted ? null : arg('commit');
     const now = new Date().toISOString();
 
     // 有冲突时接着记在本机那条上，保持冲突，等人 resolve；不借基线那条改写，免得悄悄把冲突合掉。
     const found = conflict ? conflict.local : ledger.entries.find((e) => e.fingerprint === fingerprint);
+    if (accepted && (conflict || (found && (found.status !== 'open' || found.tier !== 'proposal')))) {
+      print({ ok: true, recorded: false });
+      process.exit(0);
+    }
     let entry = found ? { ...found } : null;
     const isNew = !entry;
     if (isNew) {
@@ -270,6 +287,10 @@ try {
     }
     upsert(local, conflict ? { ...entry, baseRef: null } : toLocalEntry(entry, base));
     writeLocal(local, toMerged(base, local));
+    if (accepted) {
+      print({ ok: true, recorded: true, fingerprint });
+      process.exit(0);
+    }
     print({
       ok: true, isNew, conflict: Boolean(conflict), entry, ...paths,
       note: isNew ? '新根因:在收尾摘要「自进化」组里向用户报告' : '已知根因(去重命中):只自增计数,不必重复分析与报告',
@@ -292,7 +313,7 @@ try {
     process.exit(0);
   }
 
-  throw new Error('用法:evolution-note.mjs <add|set-status|list|export|resolve> …');
+  throw new Error('用法:evolution-note.mjs <accepted|add|set-status|list|export|resolve> …');
 } catch (e) {
   fail(e);
 }
