@@ -161,9 +161,11 @@ test('applyHarnessLive installs the generated rules as ~/.codex/AGENTS.md and se
 
 test('Cindy 媒体动作从各端回到同一计划和技能', () => {
   const source = read(repoRoot, SHARED_RULES_SOURCE);
-  const entry = source.split('\n').find(line => line.includes('skills/mivo/SKILL.md'));
-  assert.ok(entry?.includes('media-plan/v1') && entry.includes('rules-lib/mivo.md'));
+  const entry = source.split('\n').find(line => line.includes('对话/画布图像视频操作'));
+  assert.ok(entry?.includes('Mivo') && entry.includes('rules-lib/mivo.md'));
   assert.ok(read(repoRoot, OUTPUT).includes(entry));
+  const rule = read(repoRoot, 'claude/rules-lib/mivo.md');
+  assert.ok(rule.includes('skills/mivo/SKILL.md') && rule.includes('media-plan/v1'));
   for (const agent of ['pi','claude','antigravity']) {
     assert.ok(read(repoRoot, 'global-rules/' + agent + '-AGENTS.md').includes(SHARED_RULES_SOURCE));
   }
