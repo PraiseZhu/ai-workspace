@@ -66,6 +66,7 @@ describe('scripts/lib/deepseek-prompts.mjs (single source of truth)', () => {
     expect(SESSION_ARCHIVE_PROMPT).toContain('archive_worker');
     expect(SESSION_ARCHIVE_PROMPT).toContain('跳过那一条、继续归档同批剩余条目');
     expect(SESSION_ARCHIVE_PROMPT).toMatch(/严禁\*\*归档[^。\n]*orcaOrphans[^。\n]*orcaNeedsLeadArchive/);
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/仍有任何失败条目（含单条因 `archive_worker` 限制被拒跳过/);
     expect(SESSION_ARCHIVE_PROMPT).toContain('schedule_silence_current_run');
     expect(SESSION_ARCHIVE_PROMPT).toContain('schedule_notify_current_run');
     expect(SESSION_ARCHIVE_PROMPT).toContain('200');
