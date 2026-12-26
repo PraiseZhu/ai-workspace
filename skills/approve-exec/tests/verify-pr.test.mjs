@@ -244,6 +244,7 @@ test('SC7：反证四态（red_then_green / not_red / not_applicable / error）�
     const res = verifyPr({ repo: REPO, pr: 1, head: redGreenRepo.headSha, base: redGreenRepo.baseSha, repoDir: redGreenRepo.dir, card });
     assert.equal(res.ok, true);
     assert.equal(res.counterexample.status, 'red_then_green', JSON.stringify(res.counterexample));
+    assert.equal(res.counterexample.evidence.status, 'pending');
     assert.deepEqual(res.counterexample.test_files, ['src/calc.test.mjs']);
     assert.deepEqual(res.counterexample.reverted_files, ['src/calc.mjs']);
     assert.deepEqual(res.counterexample.removed_files, ['src/clamp.mjs']);
@@ -603,5 +604,59 @@ test('#396 SC7：verify-pr.mjs 因撤回后测试仍通过而拒绝时，说明�
     assert.ok(JSON.parse(cli.stdout).detail.endsWith(EXPECTED_NEXT_STEP));
   } finally {
     fixture.cleanup();
+  }
+});
+
+test('目标证据只采信同一金额断言的撤修失败与恢复命中，沿用两次执行', () => {
+  const target = { sc: 'SC1', input: 'two', assertion: 'amount', expected: 20 };
+  const check = "assert.equal(price(2), 20, 'SC1.amount:two'); t.diagnostic('SC1.amount:two')";
+  const base = 'export const price = n => 10;';
+  const fixed = 'export const price = n => n * 10;';
+  const cases = [
+    ['金额', check, 'assertion'],
+    ['文案', "assert.equal(price(2) === 20 ? 'new' : 'old', 'new', 'SC1.label:two')", 'assertion'],
+    ['准备', "if (price(2) !== 20) throw Error('setup'); " + check, 'test_error'],
+    ['缺导出', check, 'load'],
+    ['恒真', 'assert.ok(true)', 'not_red'],
+    ['全跳过', 't.skip()', 'not_red'],
+    ['空文件', '', 'not_red'],
+    ['恢复仍失败', 'assert.fail()', 'restore'],
+    ['混合', check, 'mixed'],
+    ['不同预期', check.replace(', 20,', ', 21,').replace('price(2)', 'price(2) + 1'), 'assertion'],
+    ['无恢复命中', check.split(';')[0], 'assertion'],
+    ['TAP 金额', check, 'assertion'],
+  ];
+  for (const [name, body, phase] of cases) {
+    const fixture = makeFixtureRepo({
+      baseFiles: { 'price.mjs': name === '缺导出' ? 'export const other = 1' : base },
+      prFiles: {
+        'price.mjs': fixed,
+        'price.test.mjs': body && `
+          import {test} from 'node:test';
+          import assert from 'node:assert/strict';
+          import {price} from './price.mjs';
+          test('same', t => { ${body} });
+          ${name === '混合' ? "test('other', () => assert.equal(price(2), 20))" : ''}
+        `,
+      },
+    });
+    try {
+      const count = join(fixture.dir, 'calls');
+      const reporter = name.startsWith('TAP') ? 'tap' : 'spec';
+      const res = verifyPr({ repo: REPO, repoDir: fixture.dir, head: fixture.headSha, base: fixture.baseSha,
+        target, card: { ...BASE_CARD, targeted_test: `echo run >> "${count}"; node --test --test-reporter=${reporter} {files}` } });
+      assert.equal(readFileSync(count, 'utf8'), 'run\nrun\n');
+      const evidence = res.counterexample.evidence;
+      assert.equal(evidence.phase, phase, name);
+      assert.equal(evidence.status, name.endsWith('金额') ? 'proven' : 'pending', name);
+      if (name === '全跳过') assert.equal(evidence.before.skipped, 1);
+      if (name.endsWith('金额')) {
+        assert.deepEqual(evidence.target, target);
+        assert.equal(evidence.head, fixture.headSha);
+        assert.equal(evidence.before.executed, 1);
+        assert.equal(evidence.after.hits, 1);
+        assert.equal(evidence.case, 'same');
+      }
+    } finally { fixture.cleanup(); }
   }
 });
