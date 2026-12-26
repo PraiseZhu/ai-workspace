@@ -510,3 +510,22 @@ test('#523 输出包含 test_route，且审查与测试派工包都写明只传 
   assert.match(out.review, /只传 model_group="praise-review"，禁止写死 model/)
   assert.match(out.e2e, /只传 model_group="praise-e2e"（真机手测传 "praise-handtest"），禁止写死 model/)
 })
+
+test('任务知识按审测角色和提交独立取用，不复用执行包或预置结论', () => {
+  const repo = 'PraiseZhu/ai-workspace'
+  const issue = repo + '#11'
+  const scope = ['skills/approve-exec/scripts/batch.mjs']
+  const roles = { reviewer: { specialty: true }, tester: { specialty: true } }
+  const knowledge = { repo, ref: issue, head: HEAD, pr: 12, newTask: true, author: 'PraiseZhu', roles, scope }
+  const run = k => buildPackets({ repo, number: 12, author: AGY, issue, files: [{ filename: scope[0] }],
+    knowledge: k, specialty: 'workspace' }, { head: HEAD, base: 'main', login: 'PraiseZhu' })
+  const old = run()
+  const next = run(knowledge)
+  assert.match(next.review, /任务知识 reviewer[^]*决定：子单由主控验收/)
+  assert.doesNotMatch(next.review, /反例核对：/)
+  assert.match(next.e2e, /任务知识 tester[^]*反例核对：对比首行/)
+  assert.doesNotMatch(next.e2e, /决定：子单/)
+  assert.equal(run({ ...knowledge, roles: { reviewer: roles.reviewer } }).e2e, old.e2e)
+  assert.deepEqual(run({ ...knowledge, head: PREV }), old)
+  assert.deepEqual({ ...next, review: old.review, e2e: old.e2e }, old)
+})
