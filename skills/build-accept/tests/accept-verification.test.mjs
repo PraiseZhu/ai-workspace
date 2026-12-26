@@ -12,7 +12,10 @@ import {
   deduplicateEvidenceRecords,
   evaluateVerificationBundle,
   formatHandoffVerificationMarker,
+  formatVerdictVerificationMarker,
   normalizeVerificationRecord,
+  parseHandoffVerification,
+  parseVerdictVerification,
   sanitizeVerificationPayload,
   summarizeByActor,
   validateCorrection,
@@ -1549,4 +1552,42 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
   const sumNoItemsTo = summarizeByActor([noItemsStartedTo]);
   assert.equal(sumNoItemsTo.build.unverified, 2);
   assert.equal(sumNoItemsTo.build.timed_out, 2);
+
+  // R9-1 P2: 混合失败、跳过与超时的重叠记录 [a,b](failed=1,timed_out=1) 与 [b,c](skipped=1,timed_out=1)，未核数须为 2
+  const mixedOv1 = normalizeVerificationRecord(makeRecord({
+    id: 'rec-mix-ov1',
+    actor: 'build',
+    at: '2026-12-26T10:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9516',
+    outcome: 'timed_out',
+    scope: { total: 3, executed: 2, passed: 0, failed: 1, timed_out: 1, items: ['a', 'b'] },
+  })).record;
+  const mixedOv2 = normalizeVerificationRecord(makeRecord({
+    id: 'rec-mix-ov2',
+    actor: 'build',
+    at: '2026-12-26T10:05:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9517',
+    outcome: 'timed_out',
+    scope: { total: 3, executed: 2, passed: 0, skipped: 1, timed_out: 1, items: ['b', 'c'] },
+  })).record;
+  const sumMixedOv = summarizeByActor([mixedOv1, mixedOv2]);
+  assert.equal(sumMixedOv.build.unverified, 2);
+  assert.equal(sumMixedOv.build.timed_out, 2);
+
+  // R9-2 P2: 已启动但超时的记录，单条 scope.unverified、主体汇总及交接/验收 marker 回读均一致为 2
+  assert.equal(noItemsStartedTo.scope.unverified, 2);
+  const startedToBundle = evaluateVerificationBundle({
+    rootRef: ROOT,
+    mergedPrs: [{ item: noItemsStartedTo.task, ref: PR_REF, head: HEAD_V1 }],
+    scItems: [{ id: 'SC1', text: 'A。验证：contract' }],
+    rows: [{ id: 'SC1', result: '人工手测', evidence: '超时待核', claim_mode: 'direct_run', evidence_records: [noItemsStartedTo] }],
+    originals: [noItemsStartedTo],
+    requireOriginal: true,
+    claimant: 'build',
+  });
+  const startedToHandoff = parseHandoffVerification(formatHandoffVerificationMarker(startedToBundle));
+  const startedToVerdict = parseVerdictVerification(formatVerdictVerificationMarker(startedToBundle));
+  assert.equal(startedToBundle.by_actor.build.unverified, 2);
+  assert.equal(startedToHandoff.sc_results[0].records[0].unverified, 2);
+  assert.equal(startedToVerdict.verification.sc_results[0].records[0].unverified, 2);
 });

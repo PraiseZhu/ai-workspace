@@ -353,10 +353,11 @@ export function normalizeVerificationRecord(record, { allowedTasks = null } = {}
         if (derivedPassed + failed > executed) {
           errors.push({ code: 'counts_exceed_executed', message: `scope.passed + failed (${derivedPassed + failed}) 超过 executed (${executed})` });
         }
-        const computedUnverified = Math.max(0, total - executed);
+        const inRunNotDone = Math.max(0, executed - derivedPassed - failed - skipped);
+        const computedUnverified = Math.min(total, Math.max(0, total - executed) + inRunNotDone);
         const unverified = explicitUnverified !== undefined ? Math.max(explicitUnverified, computedUnverified) : computedUnverified;
         if (explicitUnverified !== undefined && explicitUnverified < computedUnverified) {
-          errors.push({ code: 'unverified_underreported', message: `scope.unverified (${explicitUnverified}) 小于未完成数 total - executed (${computedUnverified})` });
+          errors.push({ code: 'unverified_underreported', message: `scope.unverified (${explicitUnverified}) 小于未核数 (${computedUnverified})` });
         }
         if (items !== null && items.length !== executed) {
           errors.push({ code: 'scope_items_count_mismatch', message: `去重后的 scope.items 数量 (${items.length}) 与 executed (${executed}) 不一致` });
@@ -855,6 +856,7 @@ export function summarizeByActor(records, citations = []) {
             let cPassed = 0;
             let cFailed = 0;
             let cSkipped = 0;
+            let cInRunUnv = 0;
             let cInRunTimedOut = 0;
             let cInRunCancelled = 0;
             for (const [r, owned] of ownedCountByRec.entries()) {
@@ -866,17 +868,18 @@ export function summarizeByActor(records, citations = []) {
               const rNotDone = inRunNotDone(r);
               const rInRunTo = Math.min(Number(r.scope?.timed_out ?? 0), rNotDone);
               const rInRunCancel = Math.min(Number(r.scope?.cancelled ?? 0), rNotDone);
-              // 至少 guaranteed 通过数（保守不夸大通过），同时保守不低报失败/超时/取消
+              // 至少 guaranteed 通过数（保守不夸大通过），同时保守不低报失败/超时/取消/未核
               cPassed += Math.max(0, rPassed - superseded);
               cFailed += Math.min(owned, rFailed);
               cSkipped += Math.min(owned, rSkipped);
+              cInRunUnv += Math.min(owned, rNotDone);
               cInRunTimedOut += Math.min(owned, rInRunTo);
               cInRunCancelled += Math.min(owned, rInRunCancel);
             }
             cPassed = Math.min(cExec, cPassed);
             cFailed = Math.min(cExec - cPassed, cFailed);
             cSkipped = Math.min(cExec - cPassed - cFailed, cSkipped);
-            const cInRunUnv = Math.max(0, cExec - cPassed - cFailed - cSkipped);
+            cInRunUnv = Math.min(cExec - cPassed, Math.max(cInRunUnv, cExec - cPassed - cFailed - cSkipped));
             cInRunTimedOut = Math.min(cInRunUnv, cInRunTimedOut);
             cInRunCancelled = Math.min(cInRunUnv, cInRunCancelled);
 
