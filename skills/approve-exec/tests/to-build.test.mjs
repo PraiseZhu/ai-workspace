@@ -119,3 +119,15 @@ test('视频线按片子和批次合并范围请求，禁止把判读包装成�
   assert.throws(() => toBuild({ ...repeat, now: 1800000 }), /重复/);
   assert.match(toBuild({ ...repeat, now: 1800001 }).message, /改范围签字/);
 });
+
+test('逐项核对授权不得恢复发布分支自填开关或旧请求字段', () => {
+  const readme = readFileSync(join(import.meta.dirname, '../README.md'), 'utf8');
+  const section = readme.split(/^## 逐项核对授权\s*$/m)[1]?.split(/^## /m)[0];
+  assert.ok(section, '缺少逐项核对授权说明');
+  assert.doesNotMatch(section, /GH_RELEASE_EVIDENCE|授权单放行\s+release\//);
+  assert.doesNotMatch(section, /\bevidence\b/i, '请求不得自填门禁证据');
+  for (const field of ['ref', 'operator', 'action', 'repo', 'target', 'revision', 'conditions',
+    'taskVersion', 'requestedAt', 'scope', '--answers']) {
+    assert.ok(section.includes(field), '缺少受管入口字段 ' + field);
+  }
+});
