@@ -37,6 +37,17 @@ function isValidNonFallbackCandidate(candidate) {
   );
 }
 
+function isForbiddenVideoCandidate(candidate) {
+  return Boolean(
+    candidate &&
+    typeof candidate === 'object' &&
+    (candidate.agentKind === 'cc' ||
+      candidate.providerId === 'anthropic' ||
+      VIDEO_CLAUDE_RE.test(String(candidate.model ?? '')) ||
+      VIDEO_CLAUDE_RE.test(String(candidate.merged?.model ?? ''))),
+  );
+}
+
 function eligible(route) {
   if (!route || typeof route !== 'object' || typeof route.id !== 'string' || !route.id.startsWith('praise-') || route.parent) {
     return false;
@@ -248,6 +259,10 @@ export function sanitizeManagedBannedCandidates(config, { prefixes = ['praise-',
       block(id, '移除禁用 Opus 5.6 候选后无剩余可用候选，无法安全自动迁移');
       continue;
     }
+    if (id.startsWith('video-') && kept.some(isForbiddenVideoCandidate)) {
+      block(id, '移除禁用 Opus 5.6 候选后剩余候选仍含视频路由禁用的 Claude / anthropic 来源，无法安全自动迁移');
+      continue;
+    }
     if (!kept.some(isValidNonFallbackCandidate)) {
       block(id, '移除禁用 Opus 5.6 候选后缺少有效非兜底候选，无法安全自动迁移');
       continue;
@@ -272,6 +287,8 @@ export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], e
   const covered = [];
   /** @type {Array<{id: string, reason: string, models: string[]}>} */
   const forbiddenHits = [];
+  /** @type {string[]} */
+  const emptyRoutes = [];
   let unmanagedCount = 0;
   for (const route of routes) {
     const id = route?.id;
@@ -292,6 +309,10 @@ export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], e
         merged: Boolean(c?.merged),
       })),
     });
+    if (list.length === 0) {
+      emptyRoutes.push(id);
+      continue;
+    }
     const opus56Models = list.filter(isOpus56Candidate).map(c => String(c?.model ?? c?.merged?.model ?? 'opus-5-6'));
     if (opus56Models.length > 0) {
       forbiddenHits.push({
@@ -300,9 +321,7 @@ export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], e
         models: opus56Models,
       });
     } else if (id.startsWith('video-')) {
-      const videoClaude = list.filter(c =>
-        c?.agentKind === 'cc' || c?.providerId === 'anthropic' || VIDEO_CLAUDE_RE.test(String(c?.model ?? '')),
-      );
+      const videoClaude = list.filter(isForbiddenVideoCandidate);
       if (videoClaude.length > 0) {
         forbiddenHits.push({
           id,
@@ -315,9 +334,10 @@ export function auditManagedRoutes(config, { prefixes = ['praise-', 'video-'], e
   const coveredIds = new Set(covered.map(r => r.id));
   const missingExpected = expectedIds.filter(id => !coveredIds.has(id));
   return {
-    ok: forbiddenHits.length === 0,
+    ok: forbiddenHits.length === 0 && emptyRoutes.length === 0 && missingExpected.length === 0,
     covered,
     forbiddenHits,
+    emptyRoutes,
     missingExpected,
     unmanagedCount,
   };

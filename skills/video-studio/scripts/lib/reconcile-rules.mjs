@@ -2,6 +2,10 @@
 //
 // 输入是 vs-reconcile.mjs 采集的「片子快照」，输出是按 key 排序的到期动作列表。
 // 同一份快照 + 同一组选项（含 at）永远得到逐字节相同的输出。
+import { createRequire } from 'node:module';
+
+const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
+const FALLBACK_OPUS_56_RE = /(?:^|[^a-z0-9])(?:claude[-_.\s/]*)?opus[-_.\s/]*5[-_.\s]?6(?=$|[^0-9])|(?:^|[^a-z0-9])claude[-_.\s/]*5[-_.\s]?6[-_.\s/]*opus(?=$|[^0-9])/i;
 
 export const MINUTE = 60;
 export const HOUR = 60 * MINUTE;
@@ -917,6 +921,17 @@ function seat(route, role = '作者') {
   return { model, harness };
 }
 
+function leadAllowedBySeat(route) {
+  try {
+    return seatChecks().checkSeatRole(route, '视频主控').allowed;
+  } catch (err) {
+    if (err?.code !== 'MODULE_NOT_FOUND') throw err;
+    const observed = seat(route, '视频主控');
+    const raw = [route?.model, route?.merged?.model, observed.model].filter((v) => typeof v === 'string');
+    return !raw.some((v) => FALLBACK_OPUS_56_RE.test(v.trim()));
+  }
+}
+
 // 既有验收主控优先于片子登记的导演。缺少回执与确证离线分开处理。
 export function checkLead({ candidates, makers, complete }) {
   if (!complete || !Array.isArray(makers) || !Array.isArray(candidates)
@@ -929,6 +944,7 @@ export function checkLead({ candidates, makers, complete }) {
     if (!lead.id || lead.online !== true || lead.producing !== false) return { action: 'verify' };
     try {
       const route = seat(lead.current_route);
+      if (!leadAllowedBySeat(lead.current_route)) continue;
       if (makers.some(m => {
         const other = seat(m.current_route);
         return route.harness === other.harness || route.model === other.model;

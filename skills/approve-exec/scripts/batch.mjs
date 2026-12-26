@@ -1008,11 +1008,12 @@ export function claim({ remoteRunner, requireReceipts = false, takeover = false,
     }
   } else {
     if (route && isOpus56(route.model)) reject('Opus 5.6 禁止通过工作台派单路由登记');
-    if (leadDigest !== undefined) {
-      const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { resolveRemote: false, remoteRunner });
-      verifyVideoLead(leadDigest, lead ?? charter?.lead_session?.split('::').at(-1));
+    const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { resolveRemote: false, remoteRunner });
+    const expectedLead = lead ?? charter?.lead_session;
+    if (requireReceipts || leadDigest !== undefined) {
+      verifyVideoLead(leadDigest, expectedLead);
     }
-    if (authorDigest !== undefined) {
+    if (requireReceipts || authorDigest !== undefined) {
       digestRoute(authorDigest, '制作', session);
     }
   }

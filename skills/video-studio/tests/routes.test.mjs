@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -7,8 +8,9 @@ import {
   assertVideoRoute,
   buildAllDispatchTemplates,
   buildDispatchTemplate,
+  buildFilmDispatchTemplate,
 } from '../scripts/lib/dispatch.mjs';
-import { createTempEnv } from './fixtures/helpers.mjs';
+import { SKILL_ROOT, createTempEnv } from './fixtures/helpers.mjs';
 
 test('SC9 all dispatch templates use video-* routes, never praise-*, no role sets effort (#338: director follows the route), director device from local-values', () => {
   const tmp = createTempEnv('vs-routes-');
@@ -182,6 +184,108 @@ test('#691 新旧片续办、手选、别名、执行中切换与派工登记均
       }),
       { ruleCode: 'FORBIDDEN_MODEL_ROLE' },
     );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('#691 回归：旧片 make=gemini-4-neon、lead=gpt-6.3-astra 时 dispatch qc|lead|make 正常出模板，真不可用才等', () => {
+  const tmp = createTempEnv('vs-routes-legacy-neon-');
+  try {
+    const localCfgPath = join(tmp.root, 'local-values.json');
+    writeFileSync(localCfgPath, JSON.stringify({ device_ids: { 'm4-pro': 'test-device-m4-001' } }));
+    const env = { ...tmp.env, AI_WORKSPACE_LOCAL_VALUES: localCfgPath };
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(filmDir, { recursive: true });
+    writeFileSync(join(filmDir, 'film.json'), JSON.stringify({ codename: 'legacy-neon', title: 'Legacy Neon' }));
+
+    const digests = {
+      make: { ok: true, session_id: 'm1', current_route: { harness: 'acp', model: 'gemini-4-neon' } },
+      lead: { ok: true, session_id: 'l1', current_route: { harness: 'codex', model: 'gpt-6.3-astra' } },
+    };
+    const digestsPath = join(tmp.root, 'digests.json');
+    writeFileSync(digestsPath, JSON.stringify(digests));
+
+    // 函数直调：qc / lead / make 全部出模板且读回正确
+    assert.deepEqual(buildFilmDispatchTemplate(filmDir, 'qc', { digests, env }).allowed_readbacks, ['pi/muse-ember-1.1']);
+    assert.deepEqual(buildFilmDispatchTemplate(filmDir, 'lead', { digests, env }).allowed_readbacks, ['codex/gpt-6.3-astra']);
+    assert.deepEqual(buildFilmDispatchTemplate(filmDir, 'make', { digests, env }).allowed_readbacks, ['acp/gemini-4-neon']);
+
+    // CLI：vs.mjs dispatch qc|lead|make --film <旧片> --digests <file> 均退出码 0
+    const vsCli = join(SKILL_ROOT, 'scripts', 'vs.mjs');
+    for (const [role, expectedReadback] of [
+      ['qc', 'pi/muse-ember-1.1'],
+      ['lead', 'codex/gpt-6.3-astra'],
+      ['make', 'acp/gemini-4-neon'],
+    ]) {
+      const res = spawnSync(process.execPath, [vsCli, 'dispatch', role, '--film', filmDir, '--digests', digestsPath], {
+        encoding: 'utf8',
+        env: { ...process.env, ...env },
+      });
+      assert.equal(res.status, 0, `${role} 失败：${res.stderr || res.stdout}`);
+      const parsed = JSON.parse(res.stdout);
+      assert.deepEqual(parsed.allowed_readbacks, [expectedReadback]);
+    }
+
+    // 当唯一主控 Astra 真正不可用时仍报 WAIT_FOR_CREW（不回落 Opus 5.6）
+    assert.throws(
+      () => buildFilmDispatchTemplate(filmDir, 'qc', { digests, unavailable: ['gpt-6.3-astra'], env }),
+      { ruleCode: 'WAIT_FOR_CREW' },
+    );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('#691 回归：dispatch record 拒绝嵌套在 result/data.current_route 内的 Opus 5.6 及别名，放行合法嵌套回执', () => {
+  const tmp = createTempEnv('vs-routes-nested-56-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(filmDir, { recursive: true });
+    writeFileSync(join(filmDir, 'film.json'), JSON.stringify({ codename: 'nested-56', title: 'Nested 56' }));
+
+    const badPayloads = [
+      {
+        result: {
+          session_id: 'L1',
+          managed_by: 'model-group',
+          model_group: 'video-lead',
+          current_route: { harness: 'cc', model: 'claude-opus-5-6' },
+        },
+      },
+      {
+        data: {
+          result: {
+            session_id: 'L2',
+            managed_by: 'model-group',
+            model_group: 'video-lead',
+            current_route: { harness: 'cc', merged: { model: 'opus56' } },
+          },
+        },
+      },
+    ];
+    for (const payload of badPayloads) {
+      assert.throws(
+        () => recordDispatchReceipt(filmDir, { role: 'lead', receipt: JSON.stringify(payload), env: tmp.env }),
+        { ruleCode: 'FORBIDDEN_MODEL_ROLE' },
+      );
+    }
+
+    // 合法嵌套回执（即使 label 文本含「禁用 Opus 5.6」）应正常登记
+    const ok = recordDispatchReceipt(filmDir, {
+      role: 'lead',
+      receipt: JSON.stringify({
+        result: {
+          session_id: 'L-astra',
+          managed_by: 'model-group',
+          model_group: 'video-lead',
+          label: '禁用 Opus 5.6 核验',
+          current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
+        },
+      }),
+      env: tmp.env,
+    });
+    assert.equal(ok.ok, true);
   } finally {
     tmp.cleanup();
   }

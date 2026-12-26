@@ -2264,6 +2264,47 @@ test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模
   assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).state, 'in_progress');
 });
 
+test('#691 回归：视频 claim 在 requireReceipts=true 时必验双回执，并支持跨机地址配裸会话回执', () => {
+  const mkFixture = () => {
+    const f = earlyFixture();
+    f[commentsKey(11)] = [];
+    const child = f['api repos/' + REPO + '/issues/11'];
+    child.body = childBody().replace('并行组', '执行类型 视频 · 并行组');
+    f['api repos/' + REPO + '/issues/10'].body = '> 总 issue · 执行类型 视频';
+    f['api repos/' + REPO + '/issues/10/sub_issues?per_page=100'] = [child];
+    return f;
+  };
+  const astraLead = leadReceipt('lead', 'codex', 'gpt-6.3-astra');
+  const neonAuthor = leadReceipt('film', 'acp', 'gemini-4-neon');
+  const opusAuthor = leadReceipt('film', 'cc', 'claude-opus-5-6');
+  const remoteSession = 'a'.repeat(64) + '::film';
+
+  // requireReceipts=true 时缺回执必须拒绝（直调 realClaim，不走测试包装默认注入）
+  assert.throws(() => realClaim({
+    gh: ghFrom(mkFixture()), requireReceipts: true, itemRef: ref(11), lead: 'lead', session: 'film',
+    title: '制作丨1107', kind: '视频', now: NOW,
+  }), /get_task_digest/);
+  assert.throws(() => realClaim({
+    gh: ghFrom(mkFixture()), requireReceipts: true, itemRef: ref(11), lead: 'lead', session: 'film',
+    title: '制作丨1107', kind: '视频', leadDigest: astraLead, now: NOW,
+  }), /get_task_digest/);
+  assert.throws(() => realClaim({
+    gh: ghFrom(mkFixture()), requireReceipts: true, itemRef: ref(11), lead: 'lead', session: 'film',
+    title: '制作丨1107', kind: '视频', authorDigest: neonAuthor, now: NOW,
+  }), /get_task_digest/);
+
+  // 跨机 <device>::<session> 配裸会话 id 回执正常登记，但 Opus 5.6 仍拒绝
+  assert.throws(() => realClaim({
+    gh: ghFrom(mkFixture()), requireReceipts: true, itemRef: ref(11), lead: 'lead', session: remoteSession,
+    title: '制作丨1107', kind: '视频', leadDigest: astraLead, authorDigest: opusAuthor, now: NOW,
+  }), /Opus 5\.6/);
+  const okRes = realClaim({
+    gh: ghFrom(mkFixture()), requireReceipts: true, itemRef: ref(11), lead: 'lead', session: remoteSession,
+    title: '制作丨1107', kind: '视频', leadDigest: astraLead, authorDigest: neonAuthor, now: NOW,
+  });
+  assert.equal(okRes.ok, true);
+});
+
 test('三类任务从开工到实际登记，备用主控避开同框架作者', () => {
   for (const kind of ['界面', '逻辑', '混合']) {
     for (const leadDigest of [leadReceipt('L'), googleLead('L'), leadReceipt('L', 'acp', 'gemini-4-neon')]) {

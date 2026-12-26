@@ -154,3 +154,19 @@ test('#691 统一实际身份判断：Opus 5.6 及别名禁任主控/审查/工�
     /Opus 5\.6/,
   );
 });
+
+test('#691 回归：digestRoute 对齐跨机 <device>::<session> 地址与裸会话 id', () => {
+  const remoteSession = 'a'.repeat(64) + '::film-01';
+  const bareDigest = JSON.stringify({ ok: true, session_id: 'film-01', current_route: neon });
+  const fullDigest = JSON.stringify({ ok: true, session_id: remoteSession, current_route: neon });
+  assert.deepEqual(digestRoute(bareDigest, '制作', remoteSession), { model: 'gemini-4-neon', harness: 'acp' });
+  assert.deepEqual(digestRoute(fullDigest, '制作', remoteSession), { model: 'gemini-4-neon', harness: 'acp' });
+  assert.throws(
+    () => digestRoute(JSON.stringify({ ok: true, session_id: 'other', current_route: neon }), '制作', remoteSession),
+    /真实会话/,
+  );
+  assert.throws(
+    () => digestRoute(JSON.stringify({ ok: true, session_id: 'film-01', current_route: next }), '制作', remoteSession),
+    /Opus 5\.6/,
+  );
+});

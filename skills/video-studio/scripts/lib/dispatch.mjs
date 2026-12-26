@@ -252,7 +252,11 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   assertRole(role);
   const modern = hasProduction(dir, { env, configPath });
   const actual = role === 'qc' || digests ? checkCrew(digests, {}, modern) : null;
-  const crew = chooseCrew(!modern && actual?.make.harness === 'acp' ? [...unavailable, chooseCrew().make.model] : unavailable, modern);
+  const crew = chooseCrew(
+    unavailable,
+    modern,
+    !modern && actual?.make?.model ? { makeModel: actual.make.model } : {},
+  );
   return { allowed_readbacks: [crew[role]].flat().map(c => c.harness + "/" + c.model), ...buildDispatchTemplate(
     role,
     {
@@ -595,6 +599,37 @@ export function lookupLocalSessionModelGroup(ids = {}, opts = {}) {
   return { model_group: [...resolvedRoutes][0], source: 'local_bindings' };
 }
 
+const RECEIPT_MODEL_KEYS = new Set(['model', 'model_id', 'modelId', 'actual_model', 'selected_model']);
+const RECEIPT_ROUTE_KEYS = new Set(['current_route', 'route', 'merged']);
+
+function hasForbiddenReceiptModel(root, maxDepth = 12) {
+  if (!root || typeof root !== 'object') return isOpus56Safe(root);
+  const queue = [{ node: root, depth: 0 }];
+  const seen = new Set();
+  while (queue.length > 0) {
+    const { node, depth } = queue.shift();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    if (!Array.isArray(node) && isOpus56Safe(node)) return true;
+    if (Array.isArray(node)) {
+      if (depth < maxDepth) {
+        for (const item of node) {
+          if (item && typeof item === 'object') queue.push({ node: item, depth: depth + 1 });
+        }
+      }
+      continue;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (RECEIPT_MODEL_KEYS.has(k) && typeof v === 'string' && isOpus56Safe(v)) return true;
+      if (RECEIPT_ROUTE_KEYS.has(k) && v && typeof v === 'object' && isOpus56Safe(v)) return true;
+      if (depth < maxDepth && v && typeof v === 'object') {
+        queue.push({ node: v, depth: depth + 1 });
+      }
+    }
+  }
+  return false;
+}
+
 // 登记一条派工回执。路由不是该角色的 video-* 路由、或 managed_by 为空（模型或电脑被写死）一律拒收，退出码 2。
 // ACP 等引擎回执缺 model_group 但带 managed_by=model-group 与执行者/会话编号时，只读本机绑定文件读回路由后再校验。
 export function recordDispatchReceipt(
@@ -608,8 +643,7 @@ export function recordDispatchReceipt(
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
   const spec = assertRole(role, hasProduction(dir, { env, configPath }), { allowLegacyQcB: true });
   const doc = parseReceipt(receipt);
-  const receiptModels = [doc, doc?.route, doc?.current_route, doc?.worker, doc?.worker?.current_route, doc?.worker?.route];
-  if (receiptModels.some((entry) => isOpus56Safe(entry))) {
+  if (hasForbiddenReceiptModel(doc)) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'FORBIDDEN_MODEL_ROLE',
