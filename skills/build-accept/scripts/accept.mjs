@@ -669,7 +669,7 @@ function checkResult(input, report, now) {
     const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization);
     if (row.result === '通过' && !extra.drill && !extra.images &&
         (item.layer === 'github-live' || DEVICE_LAYERS.has(item.layer))) {
-      const negative = /^(?:本轮|首轮)?(?:真实)?(?:输入(?:数|量)?[：:=为\s]*(?:零|0(?![.\d]))|(?:零|0)条(?:真实)?输入|(?:设备)?离线|仅演练|未运行)(?:条)?[。.!！\s]*$/;
+      const negative = /输入(?:数|量)?[：:=为\s]*(?:零|0(?![.\d]))|(?:^|[^\d.])(?:零|0)\s*条(?:真实)?输入|设备离线|仅演练|未运行|^离线/;
       if (negative.test(row.evidence.trim())) throw new Error(item.id + ' 缺实际运行证据，需按原要求填写上线后核或不通过');
     }
     const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过' && !extra.images;
@@ -882,12 +882,16 @@ export function handoffCloseout(handoff) {
   }
 }
 
-export function applicableRuns(runtime, row) {
-  const references = text => new Set((text.match(/[\w.-]+\/[\w.-]+#\d+\b/g) ?? []).map(ref => ref.toLowerCase()));
+function referencedRuns(runtime, row) {
+  const known = new Set(runtime.map(r => r.pr.toLowerCase()));
+  const references = text => new Set((text.match(/[\w.-]+\/[\w.-]+#\d+\b/g) ?? []).map(ref => ref.toLowerCase()).filter(ref => known.has(ref)));
   const targets = references(row.text);
   const refs = targets.size ? targets : references(row.evidence);
-  return runtime.filter(r => r.status !== '不适用' && (!refs.size || refs.has(r.pr.toLowerCase())) &&
-    (!DEVICE_LAYERS.has(row.layer) || row.layer === 'cindy-' + r.environment));
+  return runtime.filter(r => r.status !== '不适用' && (!refs.size || refs.has(r.pr.toLowerCase())));
+}
+
+export function applicableRuns(runtime, row) {
+  return referencedRuns(runtime, row).filter(r => !DEVICE_LAYERS.has(row.layer) || row.layer === 'cindy-' + r.environment);
 }
 
 export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
@@ -914,7 +918,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
     if (row.result !== '通过' || row.drill || row.images || (row.layer !== 'github-live' && !DEVICE_LAYERS.has(row.layer))) continue;
     const applicable = applicableRuns(runtime, row);
     // 老清单只有目标和来源，普通线上核对沿用原判据。已有首轮结果时直接核对，不依赖 SC 措辞。
-    const hasReceipt = applicable.some(r => {
+    const hasReceipt = referencedRuns(runtime, row).some(r => {
       const run = entries.get(r.pr.toLowerCase())?.first_run;
       return run && ['online', 'input_count', 'mode', 'passed', 'version'].some(key => key in run);
     });

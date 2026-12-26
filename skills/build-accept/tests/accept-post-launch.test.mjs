@@ -664,3 +664,20 @@ test('指定 PR 优先按验收项完整引用匹配，证据不能改指另一�
   assert.deepEqual(applicableRuns([a, b], row), [b]);
   assert.deepEqual(applicableRuns([a, b], { ...row, layer: 'cindy-mac' }), []);
 });
+
+test('引用总单不会排除当前 PR，旧回执里的零输入与离线不可冒报成功', async () => {
+  const { applicableRuns } = await import('../scripts/accept.mjs');
+  const r = { pr: prRef, environment: 'mac' };
+  assert.deepEqual(applicableRuns([r], { text: '核对 ' + root, evidence: '参考 demo/app#123', layer: 'cindy-mac' }), [r]);
+  for (const layer of ['cindy-mac', 'github-live']) {
+    for (const evidence of ['已完成，真实输入 0 条', '已完成，但设备离线', '对照 ' + root + ' 已完成']) {
+      const f = makeParentFixture({ scLines: ['- [ ] SC1 核对任务。验证：' + layer] });
+      const closeout = fullCloseout();
+      if (evidence.startsWith('对照')) Object.assign(closeout.prs[prRef].first_run, { online: false });
+      assert.throws(() => apply(f.gh, root, { revision: inspect(f.gh, root).revision,
+        sc: [{ id: 'SC1', result: '通过', evidence, evidence_kind: 'auto', evidence_source: '报告' }],
+        closeout_schema: 1, closeout }, f.writer), /运行/);
+      assert.deepEqual(writes(f.calls), []);
+    }
+  }
+});
