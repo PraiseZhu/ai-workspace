@@ -42,6 +42,7 @@ import {
   defaultIsWriterAlive,
   listStorageReservations,
   listStorageReservationsUnlocked,
+  listStorageReservationsWithoutCallbacks,
   probeVolume,
 } from './storage-preflight.mjs';
 
@@ -77,7 +78,12 @@ const PROTECTED_EXACT = new Set([
 ]);
 const PROTECTED_PREFIXES = ['approvals/', 'acceptance/', 'intent/', 'qc/', 'review/', 'prompts/', '.git/'];
 const CHROME_PROFILE_RE = /^chrome-profile-(\d+)-[0-9a-f]+$/;
+const SIDECAR_LOCK_SUFFIXES = ['.lock', '.editing', '.in-use', '.lck'];
 const EDIT_LOCK_RE = /\.(lock|editing|in-use|lck)$/i;
+
+function hasActiveSidecarLock(absPath) {
+  return SIDECAR_LOCK_SUFFIXES.some((suffix) => lstatOrNull(`${absPath}${suffix}`) !== null);
+}
 
 function lstatOrNull(p) {
   try {
@@ -211,8 +217,20 @@ function verifyPathChainNoSymlink(filmRoot, relPath, expectedDev) {
     if (expectedDev !== undefined && expectedDev !== null && st.dev !== expectedDev) {
       return { ok: false, code: 'MOUNT_CHANGED', reason: `路径跨挂载点或挂载已变化：${clean}`, abs: cur };
     }
-    if (i < parts.length - 1 && !st.isDirectory()) {
-      return { ok: false, code: 'PATH_REPLACED', reason: `父路径不是目录：${clean}`, abs: cur };
+    if (i < parts.length - 1) {
+      if (!st.isDirectory()) {
+        return { ok: false, code: 'PATH_REPLACED', reason: `父路径不是目录：${clean}`, abs: cur };
+      }
+      for (const marker of SYNC_MARKER_FILES) {
+        if (lstatOrNull(join(cur, marker))) {
+          return {
+            ok: false,
+            code: 'UNSAFE_RECLAIM_ROOT',
+            reason: `候选路径子目录存在同步客户端标记（${marker}），禁止回收：${parts.slice(0, i + 1).join('/')}`,
+            abs: cur,
+          };
+        }
+      }
     }
     if (i === parts.length - 1) {
       if (!st.isFile()) return { ok: false, code: 'NOT_REGULAR_FILE', reason: `不是普通文件：${clean}`, abs: cur };
@@ -458,21 +476,35 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
     if (otherReal !== selfReal) scannedDirs.add(otherReal);
   }
 
-  // 默认自动扫描同级父目录下的其他片子目录（含 film.json），避免遗漏未显式传 --other-films 的兄弟项目
+  // 默认自动扫描同级父目录下的其他片子目录（含 film.json），避免遗漏未显式传 --other-films 的兄弟项目；
+  // 若同级目录存在软链或非普通 film.json，fail-closed 拒收，不得静默跳过。
   const parentDir = dirname(selfReal);
   const parentSt = lstatOrNull(parentDir);
   if (parentSt && parentSt.isDirectory() && !parentSt.isSymbolicLink()) {
+    let entries = null;
     try {
-      for (const entry of readdirSync(parentDir, { withFileTypes: true })) {
+      entries = readdirSync(parentDir, { withFileTypes: true });
+    } catch {
+      // 父目录不可列举时（如受限 tmp 根），仅扫描已显式传入的目录
+    }
+    if (entries) {
+      for (const entry of entries) {
         if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
         const cand = join(parentDir, entry.name);
-        const fj = lstatOrNull(join(cand, 'film.json'));
-        if (!fj || fj.isSymbolicLink() || !fj.isFile()) continue;
+        const fjPath = join(cand, 'film.json');
+        const fj = lstatOrNull(fjPath);
+        if (!fj) continue;
+        if (fj.isSymbolicLink() || !fj.isFile()) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CROSS_REF_SCAN_FAILED',
+            `同级项目目录包含软链或非普通 film.json，无法安全核对跨项目引用：${fjPath}`,
+            { other_film_dir: cand },
+          );
+        }
         const candReal = realpathSync(cand);
         if (candReal !== selfReal) scannedDirs.add(candReal);
       }
-    } catch {
-      // 父目录不可列举时（如受限 tmp 根），仅扫描已显式传入的目录
     }
   }
 
@@ -818,8 +850,7 @@ function evaluateOneFile({
     occupation.activePaths.has(rel) ||
     occupation.activeAbsPaths?.has(chain.abs) ||
     occupation.activeAbsPaths?.has(realTarget) ||
-    existsSync(`${chain.abs}.lock`) ||
-    existsSync(`${chain.abs}.editing`)
+    hasActiveSidecarLock(chain.abs)
   ) {
     return { eligible: false, code: 'IN_USE_OR_RACE', reason: `文件正在使用或处于编辑锁定：${rel}` };
   }
@@ -1141,11 +1172,18 @@ export function executeReclaim(
         continue;
       }
 
-      // 与写入预留共用原子锁：第 1 阶段先完成全部外部回调（完整远端回读 + 末次元数据复核 + isWriterAliveFn 预留/渲染存活探针），
-      // 第 2 阶段在零外部回调下紧邻 unlinkSync 全量复核终验/g3/恢复索引/根挂载/Git/嵌套仓/占位/占用/跨项目引用/lsof 句柄与路径/inode/sha256。
+      // 与写入预留共用原子锁：
+      // 第 1a 阶段先跑完所有写入者存活探针（isWriterAliveFn 预留及 tmp/render）；
+      // 第 1b 阶段再执行完整远端回读与末次元数据复核（确保探针期间任何远端变更都能检出）；
+      // 第 2 阶段在零外部回调下紧邻 unlinkSync 重读预留目录（新增/变更预留保守判 unknown）并全量复核前置治理/Git/嵌套仓/同步标记/占位/占用/跨项目引用/lsof 句柄与路径/inode/sha256/旁车锁。
       const idxEntry = indexByPath.get(rel);
       const deleteOutcome = withReservationLock(env, (resRoot) => {
-        // 1. 完成全部外部回调（通道回调 + isWriterAliveFn）
+        // 1a. 先完成所有写入者存活回调
+        const phase1Reservations = listStorageReservationsUnlocked(resRoot, { isWriterAliveFn }).reservations;
+        const priorByTaskKey = new Map(phase1Reservations.map((r) => [r.task_key, r]));
+        const preloadedRenderStatuses = preloadRenderProfileStatuses(rootInfo.abs, isWriterAliveFn);
+
+        // 1b. 所有写入者回调结束后再完成远端完整回读与末次元数据复核
         const remoteFresh = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById, { readBytes: true });
         if (!remoteFresh.ok) {
           return { skipped: true, code: remoteFresh.code, reason: remoteFresh.reason };
@@ -1154,10 +1192,9 @@ export function executeReclaim(
         if (!metaStillOk.ok) {
           return { skipped: true, code: metaStillOk.code, reason: metaStillOk.reason };
         }
-        const preloadedReservations = listStorageReservationsUnlocked(resRoot, { isWriterAliveFn }).reservations;
-        const preloadedRenderStatuses = preloadRenderProfileStatuses(rootInfo.abs, isWriterAliveFn);
 
-        // 2. 此后不再调用任何外部回调（noExternalCallbacks=true）：锁内全量复核前置治理、Git/嵌套仓、占位、占用、跨项目引用、打开句柄、路径链、inode 与 sha256
+        // 2. 此后不再调用任何外部回调（noExternalCallbacks=true）：重读预留目录并全量复核前置治理、Git/嵌套仓、同步标记、占位、占用、跨项目引用、打开句柄、路径链、inode、sha256 与旁车锁
+        const preloadedReservations = listStorageReservationsWithoutCallbacks(resRoot, priorByTaskKey);
         const lockedRootSt = lstatOrNull(rootInfo.abs);
         if (!lockedRootSt || lockedRootSt.isSymbolicLink() || lockedRootSt.dev !== loadedPlan.root_dev || realpathSync(rootInfo.abs) !== loadedPlan.root_realpath) {
           return { skipped: true, code: 'MOUNT_CHANGED', reason: '删前复核发现工作目录挂载或真实路径已变化，保留本地副本' };
@@ -1228,7 +1265,7 @@ export function executeReclaim(
           }
         }
         if (latest.stat.ino !== cand.ino || latest.stat.size !== cand.size || sha256File(latest.abs) !== cand.sha256 ||
-            existsSync(absTarget + '.lock') || existsSync(absTarget + '.editing')) {
+            hasActiveSidecarLock(latest.abs)) {
           return { skipped: true, code: 'PATH_REPLACED', reason: '回读期间文件或占用状态改变，保留本地副本' };
         }
         if (lockedCross.refShas.has(cand.sha256) || lockedCross.refAbsPaths.has(latest.abs) || lockedCross.refAbsPaths.has(realLatest)) {

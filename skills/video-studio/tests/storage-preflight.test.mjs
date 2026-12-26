@@ -928,6 +928,74 @@ test('R2 回归：CLI 连续下单/预留跨进程不超发、无凭据禁释放
       env,
     );
     assert.equal(relAfter.status, 0, relAfter.stdout + relAfter.stderr);
+
+    // 9. R5 P1-6：macOS/Linux 上 df 不可用时禁止退回不兼容 dev: 标识，必须抛 STORAGE_PROBE_FAILED
+    if (process.platform === 'darwin' || process.platform === 'linux') {
+      const noDfEnv = { ...tmp.env, PATH: '/nonexistent-bin-dir' };
+      delete noDfEnv.VIDEO_STUDIO_STORAGE_PROBE;
+      const noDfRes = runVs(['storage', 'reserve', '--film', filmDir, '--task-key', 'no-df-task', '--est-gb', '1', '--min-free-gb', '1', '--json'], noDfEnv);
+      assert.notEqual(noDfRes.status, 0, noDfRes.stdout + noDfRes.stderr);
+      assert.equal(JSON.parse(noDfRes.stdout).code, 'STORAGE_PROBE_FAILED');
+    }
+
+    // 10. R5 P1-5：order upgrade 同样保持 order:<dir>:<orderId> 的 order_pending 预留直至结单，两笔 80 GB 升档不得超发
+    const upgFilm = join(vol, 'film-upg');
+    mkdirSync(join(upgFilm, 'shots', 'S01'), { recursive: true });
+    mkdirSync(join(upgFilm, 'shots', 'S02'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: upgFilm });
+    const upgInit = signing.runVs(['init', '--project', upgFilm, '--codename', 'film-upg', '--title', '升档回归', '--min-free-gb', '100', '--est-gb', '1', '--json'], env);
+    assert.equal(upgInit.status, 0, upgInit.stdout + upgInit.stderr);
+    const upgFilmDoc = JSON.parse(readFileSync(join(upgFilm, 'film.json'), 'utf8'));
+    upgFilmDoc.video = { approved_model: 'minimax-h3', fallback_models: [] };
+    writeFileSync(join(upgFilm, 'film.json'), `${JSON.stringify(upgFilmDoc, null, 2)}\n`);
+    writeFileSync(
+      join(upgFilm, 'shots.json'),
+      JSON.stringify({
+        schema: 1,
+        shots: [
+          { id: 'S01', duration_sec: 4, start_sec: 0, end_sec: 4, mode: 'A' },
+          { id: 'S02', duration_sec: 4, start_sec: 4, end_sec: 8, mode: 'A' },
+        ],
+      }),
+    );
+    grantSignedBudget(upgFilm, signing, { gate: 'g1', images: 10, videos: 6, videoSec: 40, videoModel: 'minimax-h3' });
+    // 写入两笔已收取并通过确认卡的 480p 草稿单，测试两笔 80 GB 升档
+    const nowIso = new Date().toISOString();
+    const draftLines = [
+      { type: 'order', order_id: 'D1', service: 'mivo', shot: 'S01', segment: 'S01', phase: 'draft', resolution: '480p', version: 1, step: 'video', maker_model: 'm1', video_model: 'minimax-h3', duration_sec: 4, expect_min: 10, dedupe_key: 'S01|1|video|', created_at: nowIso },
+      { type: 'collect', order_id: 'D1', platform_order_id: 'P-D1', files: [], collected_at: nowIso },
+      { type: 'order', order_id: 'D2', service: 'mivo', shot: 'S02', segment: 'S02', phase: 'draft', resolution: '480p', version: 1, step: 'video', maker_model: 'm1', video_model: 'minimax-h3', duration_sec: 4, expect_min: 10, dedupe_key: 'S02|1|video|', created_at: nowIso },
+      { type: 'collect', order_id: 'D2', platform_order_id: 'P-D2', files: [], collected_at: nowIso },
+      { type: 'preview', card: 'CARD-S01', segment: 'S01', drafts: ['D1'], created_at: nowIso },
+      { type: 'reply', card: 'CARD-S01', segment: 'S01', decision: '通过', replied_at: nowIso },
+      { type: 'preview', card: 'CARD-S02', segment: 'S02', drafts: ['D2'], created_at: nowIso },
+      { type: 'reply', card: 'CARD-S02', segment: 'S02', decision: '通过', replied_at: nowIso },
+    ];
+    writeFileSync(join(upgFilm, 'orders.jsonl'), `${draftLines.map((x) => JSON.stringify(x)).join('\n')}\n`);
+
+    const upg1 = signing.runVs(
+      ['order', 'upgrade', '--film', upgFilm, '--draft', 'D1', '--order', 'UPG-1', '--est-gb', '80', '--min-free-gb', '100', '--json'],
+      env,
+    );
+    assert.equal(upg1.status, 0, upg1.stdout + upg1.stderr);
+    assert.equal(listStorageReservations({ env }).count, 1, '升档下单后应持续持有 order_pending 预留');
+    const upg2Blocked = signing.runVs(
+      ['order', 'upgrade', '--film', upgFilm, '--draft', 'D2', '--order', 'UPG-2', '--est-gb', '80', '--min-free-gb', '100', '--json'],
+      env,
+    );
+    assert.equal(upg2Blocked.status, 3, upg2Blocked.stdout + upg2Blocked.stderr);
+    assert.equal(JSON.parse(upg2Blocked.stdout).code, 'STORAGE_INSUFFICIENT');
+
+    const failUpg1 = signing.runVs(['order', 'fail', '--film', upgFilm, '--order', 'UPG-1', '--reason', 'settle', '--json'], env);
+    assert.equal(failUpg1.status, 0, failUpg1.stdout + failUpg1.stderr);
+    assert.equal(listStorageReservations({ env }).count, 0, '升档单 fail 后应按同一 order: 键释放预留');
+    const upg2Ok = signing.runVs(
+      ['order', 'upgrade', '--film', upgFilm, '--draft', 'D2', '--order', 'UPG-2', '--est-gb', '80', '--min-free-gb', '100', '--json'],
+      env,
+    );
+    assert.equal(upg2Ok.status, 0, upg2Ok.stdout + upg2Ok.stderr);
+    failOrder(upgFilm, { orderId: 'UPG-2', reason: 'cleanup' }, { env });
+    assert.equal(listStorageReservations({ env }).count, 0);
   } finally {
     tmp.cleanup();
   }

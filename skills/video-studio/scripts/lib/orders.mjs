@@ -3303,35 +3303,61 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       routeDeclared:source.route_declared, videoModel:source.video_model, durationSec:source.duration_sec,
     }, opts);
     const filmForStorage = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
-    return withStorageReservationSync(
-      dir,
-      {
-        ...(opts.storage || {}),
-        env: opts.env || opts.storage?.env || process.env,
-        filmDir: dir,
-        filmCodename: filmForStorage.codename || '',
-        taskKey: `order_upgrade:${dir}:${order.trim()}`,
-        operation: 'order_upgrade',
-        estimateContext: { width: 1920, height: 1080, fps: Number(filmForStorage.fps) || 24, durationSec: Number(source.duration_sec) || 5 },
-      },
-      () => {
-        const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
-          'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
-        const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
-        const record = save({type:'order', ...inherited, order_id:order.trim(), phase:'upgrade', resolution:'1080p',
-          ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
-          draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
-        const platformDraftId = binding?.platform ?? rows.find(r => r.type === 'collect' && r.order_id === draft)?.platform_order_id;
-        return {
-          order: record,
-          payload: {
-            draft_id: draft,
-            ...(platformDraftId ? { platform_draft_id: platformDraftId } : {}),
-            draft: false,
-            resolution: record.resolution,
-          },
-        };
-      },
-    );
+    const upgradeOrderId = order.trim();
+    const upgradeEnv = opts.env || opts.storage?.env || process.env;
+    const upgradeTaskKey = `order:${dir}:${upgradeOrderId}`;
+    const upgradeOwnerToken = `ord-${randomBytes(6).toString('hex')}`;
+    const acquired = acquireStorageReservation(dir, {
+      ...(opts.storage || {}),
+      env: upgradeEnv,
+      filmDir: dir,
+      filmCodename: filmForStorage.codename || '',
+      taskKey: upgradeTaskKey,
+      operation: 'order_upgrade',
+      lifecycle: 'order_pending',
+      ledgerRecorded: false,
+      orderId: upgradeOrderId,
+      ownerToken: upgradeOwnerToken,
+      estimateContext: { width: 1920, height: 1080, fps: Number(filmForStorage.fps) || 24, durationSec: Number(source.duration_sec) || 5 },
+    });
+    let appended = false;
+    try {
+      const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
+        'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
+      const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+      const record = save({type:'order', ...inherited, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
+        ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
+        draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
+      appended = true;
+      markOrderReservationRecorded(upgradeTaskKey, {
+        env: upgradeEnv,
+        ownerToken: upgradeOwnerToken,
+        reservationId: acquired.reservation.reservation_id,
+      });
+      const platformDraftId = binding?.platform ?? rows.find(r => r.type === 'collect' && r.order_id === draft)?.platform_order_id;
+      return {
+        order: record,
+        payload: {
+          draft_id: draft,
+          ...(platformDraftId ? { platform_draft_id: platformDraftId } : {}),
+          draft: false,
+          resolution: record.resolution,
+        },
+      };
+    } catch (err) {
+      if (!appended) {
+        try {
+          releaseStorageReservation(upgradeTaskKey, {
+            env: upgradeEnv,
+            reason: 'completed',
+            ownerToken: upgradeOwnerToken,
+            reservationId: acquired.reservation.reservation_id,
+          });
+        } catch {
+          // 保留原始业务错误
+        }
+      }
+      throw err;
+    }
   });
 }

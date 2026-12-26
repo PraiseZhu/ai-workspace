@@ -1450,6 +1450,107 @@ test('R2 回归：--approve-reclaim=false 拒删、打开句柄/相对跨项/回
       rmSync(lateAccFromAlive, { force: true });
       releaseStorageReservation('other-proj-rsv-key', { env: f.env, reason: 'completed', reservationId: otherRsv.reservation.reservation_id });
     }
+
+    // 11. R5 P1-1..P1-4 回归：
+    // (a) P1-1：同级兄弟目录 film.json 为软链且普通 shots.json 引用本片文件 → 自动发现阶段即抛 CROSS_REF_SCAN_FAILED
+    const sibSymFilmDir = join(tmp.root, 'sib-sym-film');
+    mkdirSync(sibSymFilmDir, { recursive: true });
+    const extFilmJson = join(tmp.root, 'ext-film.json');
+    writeFileSync(extFilmJson, JSON.stringify({ schema: 1, codename: 'sib-sym-film' }));
+    symlinkSync(extFilmJson, join(sibSymFilmDir, 'film.json'));
+    writeFileSync(join(sibSymFilmDir, 'shots.json'), JSON.stringify({ schema: 1, shots: [{ id: 'S1', ref: delivAbs }] }));
+    assert.throws(
+      () =>
+        executeReclaim(f.filmDir, {
+          plan: cleanR4Plan,
+          indexPath: okResV2.detached_index_path,
+          readbackDir: store.dir,
+          remoteState: store.state(),
+          approveReclaim: true,
+          env: f.env,
+        }),
+      { ruleCode: 'CROSS_REF_SCAN_FAILED' },
+    );
+    assert.equal(existsSync(delivAbs), true);
+    rmSync(sibSymFilmDir, { recursive: true, force: true });
+
+    // (b) P1-2：候选路径子目录 edit/.stfolder 存在同步根标记 → 拦截 UNSAFE_RECLAIM_ROOT，不删原件
+    const subSyncMarker = join(f.filmDir, 'edit', '.stfolder');
+    mkdirSync(subSyncMarker, { recursive: true });
+    try {
+      const subSyncExec = executeReclaim(f.filmDir, {
+        plan: cleanR4Plan,
+        indexPath: okResV2.detached_index_path,
+        readbackDir: store.dir,
+        remoteState: store.state(),
+        approveReclaim: true,
+        env: f.env,
+      });
+      assert.equal(subSyncExec.reclaimed_count, 0, '子目录存在 .stfolder 同步标记不得删除');
+      assert.equal(subSyncExec.skipped[0].code, 'UNSAFE_RECLAIM_ROOT');
+      assert.equal(existsSync(delivAbs), true);
+    } finally {
+      rmSync(subSyncMarker, { recursive: true, force: true });
+    }
+
+    // (c) P1-4：旁车编辑锁 .lck 与 .in-use 均须拦截回收
+    for (const suffix of ['.lck', '.in-use']) {
+      const lockSidecar = `${delivAbs}${suffix}`;
+      writeFileSync(lockSidecar, 'busy');
+      try {
+        const lckExec = executeReclaim(f.filmDir, {
+          plan: cleanR4Plan,
+          indexPath: okResV2.detached_index_path,
+          readbackDir: store.dir,
+          remoteState: store.state(),
+          approveReclaim: true,
+          env: f.env,
+        });
+        assert.equal(lckExec.reclaimed_count, 0, `旁车锁 ${suffix} 必须拦截回收`);
+        assert.equal(existsSync(delivAbs), true);
+      } finally {
+        rmSync(lockSidecar, { force: true });
+      }
+    }
+
+    // (d) P1-3：锁内 isWriterAliveFn 探针期间把 remoteStatePath 更新为 trashed=true，后续远端复核必须拦截 REMOTE_TRASHED
+    const liveStatePath = join(tmp.root, 'r5-live-remote-state.json');
+    writeFileSync(liveStatePath, JSON.stringify(store.state()));
+    const otherRsv2 = acquireStorageReservation(tmp.root, {
+      env: f.env,
+      filmDir: tmp.root,
+      filmCodename: 'other-proj-r5',
+      taskKey: 'other-r5',
+      operation: 'render',
+      estimatedGb: 1,
+      probeFn: () => ({ volume_id: 'v-r5', pool_id: 'p-r5', mount_point: '/Volumes/Work', dev: 1, volume_free_bytes: 500 * 1024 ** 3, pool_free_bytes: 500 * 1024 ** 3 }),
+      isWriterAliveFn: () => 'alive',
+    });
+    let r5AliveCalls = 0;
+    try {
+      const trashRaceExec = executeReclaim(f.filmDir, {
+        plan: cleanR4Plan,
+        indexPath: okResV2.detached_index_path,
+        readbackDir: store.dir,
+        remoteStatePath: liveStatePath,
+        approveReclaim: true,
+        env: f.env,
+        isWriterAliveFn: () => {
+          r5AliveCalls += 1;
+          if (r5AliveCalls >= 2) {
+            const mutated = store.state();
+            mutated.objects['drv-r2-deliv'] = { ...mutated.objects['drv-r2-deliv'], trashed: true };
+            writeFileSync(liveStatePath, JSON.stringify(mutated));
+          }
+          return 'alive';
+        },
+      });
+      assert.equal(trashRaceExec.reclaimed_count, 0, '探针期间远端变为 trashed=true 必须拦截回收');
+      assert.equal(trashRaceExec.skipped[0].code, 'REMOTE_TRASHED');
+      assert.equal(existsSync(delivAbs), true);
+    } finally {
+      releaseStorageReservation('other-r5', { env: f.env, reason: 'completed', reservationId: otherRsv2.reservation.reservation_id });
+    }
   } finally {
     tmp.cleanup();
   }

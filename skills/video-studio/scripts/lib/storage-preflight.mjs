@@ -265,27 +265,31 @@ function detectMountAndPool(dir) {
   const volumeId = `dev:${dev}`;
 
   if (process.platform === 'darwin' || process.platform === 'linux') {
-    try {
-      const res = spawnSync('df', ['-Pk', dir], { encoding: 'utf8', timeout: 3000 });
-      if (!res.error && res.status === 0 && res.stdout) {
-        const lines = res.stdout.trim().split(/\r?\n/);
-        if (lines.length >= 2) {
-          const line = lines[lines.length - 1];
-          // Filesystem 1024-blocks Used Available Capacity Mounted on
-          const m = line.match(/^(\S+)\s+\d+\s+\d+\s+\d+\s+\S+\s+(.+)$/);
-          if (m) {
-            filesystem = m[1];
-            mountPoint = m[2].trim();
-            const apfsMatch = filesystem.match(/^\/dev\/(disk\d+)s\d+$/);
-            if (apfsMatch) {
-              poolId = `apfs:${apfsMatch[1]}`;
-            }
-          }
-        }
-      }
-    } catch {
-      // df 不可用时退回 statfsSync + dev（不放宽余量判断）
+    const res = spawnSync('df', ['-Pk', dir], { encoding: 'utf8', timeout: 3000 });
+    if (res.error || res.status !== 0 || !res.stdout) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'STORAGE_PROBE_FAILED',
+        `无法通过 df 确认目标卷与共享容量池标识（${dir}）：${res.error?.message || `exit=${res.status}`}`,
+        { target: dir },
+      );
     }
+    const lines = res.stdout.trim().split(/\r?\n/);
+    const line = lines.length >= 2 ? lines[lines.length - 1] : '';
+    // Filesystem 1024-blocks Used Available Capacity Mounted on
+    const m = line.match(/^(\S+)\s+\d+\s+\d+\s+\d+\s+\S+\s+(.+)$/);
+    if (!m) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'STORAGE_PROBE_FAILED',
+        `无法解析目标卷挂载与容量池信息（${dir}）`,
+        { target: dir },
+      );
+    }
+    filesystem = m[1];
+    mountPoint = m[2].trim();
+    const apfsMatch = filesystem.match(/^\/dev\/(disk\d+)s\d+$/);
+    poolId = apfsMatch ? `apfs:${apfsMatch[1]}` : `${filesystem}@${dev}`;
   }
   const info = {
     dev,
@@ -822,6 +826,18 @@ export function listStorageReservationsUnlocked(root, { volumeId, poolId, isWrit
     }))
     .filter((r) => (!volumeId || r.volume_id === volumeId) && (!poolId || r.pool_id === poolId));
   return { ok: true, count: items.length, reservations: items };
+}
+
+export function listStorageReservationsWithoutCallbacks(root, priorByTaskKey = new Map()) {
+  const all = readAllReservations(root);
+  return all.map(({ doc }) => {
+    const prior = priorByTaskKey.get(doc.task_key);
+    const status =
+      prior && prior.reservation_id === doc.reservation_id && prior.updated_at === doc.updated_at
+        ? prior.writer_status
+        : 'unknown';
+    return { ...doc, writer_status: status };
+  });
 }
 
 function readAllReservations(root) {
