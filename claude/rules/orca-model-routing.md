@@ -28,6 +28,6 @@
 
 11. **运维定时档位红线**：巡检、归档、记忆整理和只读检查一律用轻量国产模型，核实目标机支持后显式写 `medium` 档位，每次新开无状态短会话。仅两条既有 PR 对账用本机 `pi / xd / moonshotai/kimi-k3.2-flash / medium`。不继承全局 `max`，禁止走 `praise-decide`、`praise-write-*`，禁止直连高档订阅模型。修复开发用小档。`praise-review` / `praise-review-deep` 独立审查链路不随本条降档。不改 `sync/model-groups.routes.json`。
 
-12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。主力不可用时，标准审和深审均认可本路由配置的兜底候选（2026-12-26 用户定），主力仍守原档位。
+12. **准确度零下降红线与轻审边界**（2026-12-18 定）：`praise-review-light` 只承接零运行时风险的轻档 PR（纯普通文档、纯测试或 ≤30 行非可执行静态配置），凡涉及可执行源码、`SKILL.md`、`publish/**`、`sync/**` 或安全/权限/迁移/发布/CI 一律走 `praise-review` 或 `praise-review-deep`（只能升不能降）；主力开发路由（`praise-write-ui` / `praise-write-logic` / `praise-small-ui` / `praise-small-logic` / `praise-im`）、标准强审（`praise-review`）与高风险深审（`praise-review-deep` 守死 `xhigh`）的主力强模型绝不降档、不换成轻量国产模型（例外：执行 PR 的 GPT-6.3 Astra，即 `praise-write-logic`、`praise-write-ui` 的 Astra 候选，按用户 2026-12-25 点名用 `medium`，Neon 等其余主力候选不降）；`praise-decide` 默认 `xhigh`（其中 Opus 来源 `high`）。主力不可用时，标准审和深审均认可本路由配置的兜底候选（2026-12-26 用户定），主力仍守原档位。
 
 13. Claude 只给 BUILD 主会话和 lead（`praise-decide`、`video-lead`）用。BUILD（`praise-build`）用 原生 Opus 5.5 xhigh，备用 Neon xhigh。其他路由含备用禁用 Claude。
