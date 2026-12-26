@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'scripts/evolution-note.mjs');
@@ -260,8 +260,7 @@ test('evolution-note: export 写完基线、本机没清空就中断，重试不
 test('#714 SC2 验收后仅提炼本机候选，拒绝与过期记录不复活', t => {
   const dir = mkdtempSync(join(tmpdir(), 'ae-candidate-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const record = { repo: 'PraiseZhu/ai-workspace', version: 1, workflow: 'task', verdict: 'pass',
-    scope: ['skills/approve-exec/scripts/batch.mjs'], notes: ['接管归属 PRIVATE_EXAMPLE'] };
+  const record = receipt();
   function extract(overrides, setting = 'workspace') {
     const result = spawnSync(process.execPath, [SCRIPT, 'accepted'], {
       input: JSON.stringify({ ...record, ...overrides }), encoding: 'utf8',
@@ -272,7 +271,7 @@ test('#714 SC2 验收后仅提炼本机候选，拒绝与过期记录不复活',
     return JSON.parse(result.stdout);
   }
   for (const invalid of [{ verdict: 'pending' }, { verdict: 'revise' }, { version: 0 },
-    { repo: 'other/repo' }, { workflow: 'video' }, { notes: ['无'] }]) {
+    { repo: 'other/repo' }, { workflow: 'video' }, { notes: ['无'], facts: undefined }]) {
     assert.equal(extract(invalid).recorded, false);
   }
   assert.equal(extract({}, '').recorded, false);
@@ -283,7 +282,7 @@ test('#714 SC2 验收后仅提炼本机候选，拒绝与过期记录不复活',
   const [entry] = readJson(file).entries;
   assert.equal(entry.status, 'open');
   assert.equal(entry.tier, 'proposal');
-  assert.match(entry.proposal, /接管/);
+  assert.match(entry.proposal, /回归测试/);
   assert.doesNotMatch(readFileSync(file, 'utf8'), /PRIVATE_EXAMPLE|batch\.mjs/);
   assert.equal(existsSync(baseOf(dir)), false);
   for (const status of ['rejected', 'obsolete', 'adopted']) {
@@ -308,4 +307,93 @@ test('提案的自称与重复添加均不能升级为本人决定', t => {
     assert.equal(entry.authorization, undefined);
   }
   assert.match(readFileSync(join(localOf(dir), 'EVOLUTION.md'), 'utf8'), /不代表本人授权/);
+});
+
+function receipt(event = 1) {
+  const head = 'a'.repeat(40);
+  return { repo: 'PraiseZhu/ai-workspace', version: 1, workflow: 'task', verdict: 'pass',
+    author: 'PraiseZhu', scope: ['skills/approve-exec/scripts/batch.mjs'], notes: ['取消 PRIVATE_EXAMPLE'],
+    issue: 11, head, acceptance: { type: 'verdict_pass', head, ref: 12 },
+    facts: [{ module: 'dispatch', head, observation: 'confirmed', state: 'active', event,
+      kind: 'engineering', source: 'verification', cause: 'b'.repeat(40), reproducible: true,
+      trigger: 1, impact: 2, correction: 3, counterexample: 4, boundary: 5 }] };
+}
+
+function sandbox(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'ae-evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+const settings = dir => ({ ...process.env, APPROVE_EXEC_SPECIALTY: 'workspace',
+  APPROVE_EXEC_SKILL_ROOT: baseOf(dir), APPROVE_EXEC_EVOLUTION_DIR: localOf(dir) });
+function accept(dir, data, status = 0) {
+  const r = spawnSync(process.execPath, [SCRIPT, 'accepted'], {
+    env: settings(dir), encoding: 'utf8', input: JSON.stringify(data) });
+  assert.equal(r.status, status, r.stderr);
+  return status ? r.stderr : JSON.parse(r.stdout);
+}
+function list(dir) {
+  const r = run(dir, ['list']);
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+test('#743 SC3 并发相同与独立证据均按事件计数，冲突整批拒写', async t => {
+  const dir = sandbox(t);
+  await Promise.all([1, 2, 1, 3, 2].map(n => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [SCRIPT, 'accepted'], { env: settings(dir) });
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error('exit ' + code)));
+    child.stdin.end(JSON.stringify(receipt(n)));
+  })));
+  const before = list(dir);
+  assert.equal(before.entries[0].occurrences, 3);
+  assert.deepEqual(before.entries[0].events.map(e => e.event).sort(), [1, 2, 3]);
+  const conflict = receipt(4);
+  conflict.facts.push({ ...receipt().facts[0], trigger: 99 });
+  assert.match(accept(dir, conflict, 1), /冲突/);
+  assert.deepEqual(list(dir), before);
+});
+
+test('#743 SC3 两机汇收取并集，导出中断恢复与状态撤回不复活', t => {
+  const a = sandbox(t), b = sandbox(t);
+  const { fingerprint } = accept(a, receipt());
+  accept(b, receipt());
+  accept(a, receipt(2));
+  accept(b, receipt(3));
+  const baseline = seedBase(b, list(a).entries);
+  const merged = list(b);
+  assert.equal(merged.entries[0].occurrences, 3);
+  assert.deepEqual(merged.conflicts, []);
+  writeFileSync(baseline, JSON.stringify({ entries: merged.entries }));
+  assert.equal(accept(b, receipt()).recorded, false);
+  assert.equal(list(b).entries[0].occurrences, 3);
+  for (const status of ['withdrawn', 'expired', 'deleted', 'superseded']) {
+    seedBase(b, [{ ...merged.entries[0], status }]);
+    assert.equal(accept(b, receipt(4)).recorded, false);
+    assert.equal(list(b).entries[0].status, status);
+  }
+});
+
+test('#743 SC3 写入前失败保留原件，写后渲染失败重放修复', t => {
+  const dir = sandbox(t);
+  accept(dir, receipt());
+  const original = list(dir);
+  const multiple = receipt(2);
+  multiple.facts.push({ ...multiple.facts[0], cause: 'c'.repeat(40) });
+  const md = join(localOf(dir), 'EVOLUTION.md');
+  rmSync(md);
+  mkdirSync(md);
+  assert.match(accept(dir, multiple, 1), /EISDIR|EPERM|ENOTDIR/);
+  rmSync(md, { recursive: true });
+  assert.equal(accept(dir, multiple).recorded, false);
+  assert.deepEqual(list(dir).entries.map(e => e.occurrences), [2, 1]);
+  assert.ok(readFileSync(md, 'utf8').includes(original.entries[0].fingerprint));
+  const baseline = seedBase(dir, []);
+  writeFileSync(baseline, '{');
+  const before = readFileSync(join(localOf(dir), 'ledger.json'));
+  assert.match(accept(dir, receipt(3), 1), /台账读不懂/);
+  assert.deepEqual(readFileSync(join(localOf(dir), 'ledger.json')), before);
+  seedBase(dir, []);
+  assert.equal(accept(dir, receipt(3)).recorded, true);
 });

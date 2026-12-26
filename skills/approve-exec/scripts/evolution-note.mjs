@@ -15,8 +15,10 @@
 // tier: by-design | proposal | auto。扩权与拿不准 = proposal，永不自动落地。
 // 测试隔离：APPROVE_EXEC_SKILL_ROOT 重定向基线根目录，APPROVE_EXEC_EVOLUTION_DIR 重定向本机目录。
 
-import { specialtyProposal } from './lib/specialty.mjs';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { acquireLock } from './lib/state-lock.mjs';
+import { combineExperience, toExperience } from './lib/experience-candidate.mjs';
+import { specialtyCandidates } from './lib/specialty.mjs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +37,7 @@ const MD_FILE = join(LOCAL_DIR, 'EVOLUTION.md');
 const FINGERPRINT_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const TIERS = ['by-design', 'proposal', 'auto'];
 // obsolete：问题所在的流程已经退役（如 2026-11-07 前的台账流程），不再需要处理（#108）。
-const STATUSES = ['open', 'landed', 'adopted', 'rejected', 'tracked', 'obsolete'];
+const STATUSES = ['open', 'landed', 'adopted', 'rejected', 'tracked', 'obsolete', 'expired', 'withdrawn', 'deleted', 'superseded'];
 
 const print = (obj) => console.log(JSON.stringify(obj, null, 2));
 const fail = (e) => {
@@ -55,7 +57,7 @@ function readEntries(file) {
   try {
     parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch (e) {
-    throw new Error(`台账读不懂，没有改动任何文件：${file}（${e.message}）`);
+    throw new Error(`台账读不懂，没有改动任何文件：${file}`);
   }
   if (!Array.isArray(parsed?.entries)) throw new Error(`台账缺 entries 数组，没有改动任何文件：${file}`);
   return parsed.entries;
@@ -102,7 +104,15 @@ function toMerged(baseEntries, localEntries) {
   const conflicts = [];
   for (const e of localEntries) {
     const base = byFp.get(e.fingerprint);
-    if (isConflict(base, e)) {
+    const experience = base && (base.events || e.events) && !sameEntry(e.baseRef, base);
+    if (experience) {
+      const merged = combineExperience(base, e);
+      if (merged) {
+        byFp.set(e.fingerprint, merged);
+        continue;
+      }
+    }
+    if (experience || isConflict(base, e)) {
       const { baseRef, ...local } = e;
       conflicts.push({ fingerprint: e.fingerprint, base, local });
       continue;
@@ -130,8 +140,12 @@ function readLedger() {
 // 先写临时文件再整体替换，中断时不会留下写了一半的台账。
 function writeAtomic(file, text) {
   const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 function writeLocal(localEntries, merged) {
@@ -160,7 +174,8 @@ function renderMd({ conflicts = [], ...ledger }) {
   md += '自动生成:由 `scripts/evolution-note.mjs` 从 `evolution/ledger.json`(仓里基线 + 本机记录合并)再生成,**手改本文件会被覆盖**。\n';
   md += '条目按根因 fingerprint 去重;分类与落地规则见 SKILL.md 第⑱节。\n';
   for (const [tier, heading, keep] of groups) {
-    const entries = ledger.entries.filter((e) => e.tier === tier && keep(e));
+    const entries = ledger.entries.filter((e) => e.tier === tier && keep(e)
+      && !(e.events && conflicts.some(c => c.fingerprint === e.fingerprint)));
     if (!entries.length) continue;
     md += `\n${heading}\n\n`;
     for (const e of entries.slice().sort((a, b) => (b.lastSeen ?? '').localeCompare(a.lastSeen ?? ''))) {
@@ -193,6 +208,20 @@ try {
   if (process.argv.includes('--sync')) {
     throw new Error('--sync 已停用（#44）：记录只写本机目录，不再直推 main。要把本机记录收进仓库，用 `export` 写回基线文件后走 PR');
   }
+  const accepted = cmd === 'accepted';
+  let candidates;
+  if (accepted) {
+    const raw = readFileSync(0, 'utf8');
+    if (Buffer.byteLength(raw) > 65536) throw new Error('验收摘要过长');
+    try { candidates = specialtyCandidates(JSON.parse(raw), process.env.APPROVE_EXEC_SPECIALTY); }
+    catch { throw new Error('无法解析专业验收摘要'); }
+    if (!candidates.length) {
+      print({ ok: true, recorded: false });
+      process.exit(0);
+    }
+  }
+  // 锁覆盖读取、合并和两个文件的替换。所有写入口共用，等待输入时不持锁。
+  if (cmd !== 'list') process.once('exit', acquireLock(join(LOCAL_DIR, 'ledger.lock')));
   const { base, local, merged: ledger } = readLedger();
   const paths = { ledgerFile: LEDGER_FILE, mdFile: MD_FILE, baseLedgerFile: BASE_LEDGER_FILE, baseMdFile: BASE_MD_FILE };
 
@@ -215,19 +244,34 @@ try {
     process.exit(0);
   }
 
-  const accepted = cmd === 'accepted';
-  let candidate;
   if (accepted) {
-    const raw = readFileSync(0, 'utf8');
-    if (Buffer.byteLength(raw) > 65536) throw new Error('验收摘要过长');
-    try { candidate = specialtyProposal(JSON.parse(raw), process.env.APPROVE_EXEC_SPECIALTY); }
-    catch { throw new Error('无法解析专业验收摘要'); }
-    if (!candidate) {
-      print({ ok: true, recorded: false });
-      process.exit(0);
+    const changed = new Set();
+    const entries = new Map(ledger.entries.map(e => [e.fingerprint, e]));
+    const now = new Date().toISOString();
+    for (const candidate of candidates) {
+      const { fingerprint } = candidate;
+      if (ledger.conflicts.some(c => c.fingerprint === fingerprint)) throw new Error('候选冲突，需核实来源');
+      const found = entries.get(fingerprint);
+      if (found && found.status !== 'open') continue;
+      const incoming = toExperience(candidate, now);
+      const entry = found ? combineExperience(found, incoming) : incoming;
+      if (!entry) throw new Error('证据冲突，需核实来源');
+      if (found && found.events.length === entry.events.length) continue;
+      entries.set(fingerprint, entry);
+      changed.add(fingerprint);
+      upsert(local, toLocalEntry(entry, base));
     }
+    if (changed.size) writeLocal(local, toMerged(base, local));
+    else if (local.length) {
+      // JSON 已提交、渲染中断时，重放只修复派生文件。
+      const md = renderMd(ledger);
+      if (!existsSync(MD_FILE) || readFileSync(MD_FILE, 'utf8') !== md) writeAtomic(MD_FILE, md);
+    }
+    print({ ok: true, recorded: Boolean(changed.size), fingerprint: [...changed][0],
+      fingerprints: [...changed], attribution: 'agent' });
+    process.exit(0);
   }
-  const fingerprint = candidate?.fingerprint ?? arg('fingerprint');
+  const fingerprint = arg('fingerprint');
   if (!fingerprint || !FINGERPRINT_RE.test(fingerprint)) {
     throw new Error('缺少或不合法的 --fingerprint(根因 slug:小写字母/数字/连字符,3-64 位)');
   }
@@ -240,28 +284,28 @@ try {
     if (!['base', 'local'].includes(keep)) throw new Error('--keep 必须是 base|local');
     if (!conflict) throw new Error(`fingerprint=${fingerprint} 没有冲突，不用 resolve`);
     const rest = local.filter((e) => e.fingerprint !== fingerprint);
+    if (keep === 'local' && conflict.base.events && conflict.base.status !== 'open' &&
+        conflict.local.status === 'open') throw new Error('不能用旧副本重新打开已处理的候选');
     if (keep === 'local') rest.push({ ...conflict.local, baseRef: conflict.base });
     writeLocal(rest, toMerged(base, rest));
     print({ ok: true, fingerprint, keep, ...paths });
     process.exit(0);
   }
 
-  if (cmd === 'add' || accepted) {
-    const tier = accepted ? 'proposal' : arg('tier');
-    const title = candidate?.title ?? arg('title');
+  if (cmd === 'add') {
+    if (ledger.entries.some(e => e.fingerprint === fingerprint && e.events) || conflict?.local.events)
+      throw new Error('经验候选只能通过 accepted 写入');
+    const tier = arg('tier');
+    const title = arg('title');
     if (!TIERS.includes(tier)) throw new Error(`--tier 必须是 ${TIERS.join('|')}`);
     if (!title) throw new Error('缺少 --title(一句话根因)');
-    const detail = accepted ? null : arg('detail');
-    const proposal = candidate?.proposal ?? arg('proposal');
-    const commit = accepted ? null : arg('commit');
+    const detail = arg('detail');
+    const proposal = arg('proposal');
+    const commit = arg('commit');
     const now = new Date().toISOString();
 
     // 有冲突时接着记在本机那条上，保持冲突，等人 resolve；不借基线那条改写，免得悄悄把冲突合掉。
     const found = conflict ? conflict.local : ledger.entries.find((e) => e.fingerprint === fingerprint);
-    if (accepted && (conflict || (found && (found.status !== 'open' || found.tier !== 'proposal')))) {
-      print({ ok: true, recorded: false });
-      process.exit(0);
-    }
     let entry = found ? { ...found } : null;
     const isNew = !entry;
     if (isNew) {
@@ -288,10 +332,6 @@ try {
     }
     upsert(local, conflict ? { ...entry, baseRef: null } : toLocalEntry(entry, base));
     writeLocal(local, toMerged(base, local));
-    if (accepted) {
-      print({ ok: true, recorded: true, fingerprint, attribution: 'agent' });
-      process.exit(0);
-    }
     print({
       ok: true, attribution: 'agent', isNew, conflict: Boolean(conflict), entry, ...paths,
       note: isNew ? '新根因:在收尾摘要「自进化」组里向用户报告' : '已知根因(去重命中):只自增计数,不必重复分析与报告',
@@ -305,9 +345,10 @@ try {
     if (conflict) throw new Error(`fingerprint=${fingerprint} 有冲突，先用 resolve --keep base|local 选定再改状态`);
     const found = ledger.entries.find((e) => e.fingerprint === fingerprint);
     if (!found) throw new Error(`台账中没有 fingerprint=${fingerprint} 的条目`);
+    if (found.events && status === 'open' && found.status !== 'open') throw new Error('已处理的候选不能重新打开');
     const entry = { ...found, status };
     const note = arg('note');
-    if (note) entry.note = note;
+    if (note && !found.events) entry.note = note;
     upsert(local, toLocalEntry(entry, base));
     writeLocal(local, toMerged(base, local));
     print({ ok: true, entry, ...paths });
