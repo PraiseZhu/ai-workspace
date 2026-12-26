@@ -152,3 +152,46 @@ node scripts/vs.mjs order upgrade --film "$film" --draft "$draft" --order "$new_
 清单的 `cards[]` 每段提供字符串 `segment`、按顺序排列的 `shots`、`video`、`sha256` 和对应的 `items[]`。每项写 `shot` 与 `mivo_drafts[]`，纯本地镜头可留空数组。每条草稿写平台号 `message_id` 和文件 `source_draft`，已有 `expires_utc` 时同时核对。整份校验成功才追加。没有单独平台号的早期回执按账本单号匹配。返回的 `drafts` 是升档用的账本单号。
 
 每段按上文格式登记本人回复，另用 `text` 原样保存消息，必须包含视频指纹前 12 位的卡号。旧卡缺少 `created_at` 时只免去该卡的时间先后比较。只有当前卡通过后才能升档，允许选用非最新草稿。每镜默认一次。第二次需要当前签批覆盖同版本的 `scope.json`，其中 `upgrade_slot_adjustments.adjustments[]` 对应的 `shot` 必须写明 `upgrades_after: 2` 和两个准确的 `drafts[].message_id`。只有平台明确失败、已用 `order fail` 登记且没有收取回执的升档才不占次数。此时可用原草稿号和新单号手动重试，仍须通过确认卡、有效期、次数、签批、预算及模型检查。在途、已收取或失败后又收到迟到回执的升档均占次数，同一草稿不可再升。收取缺实测数据时，保留原回执和原片段供重新解码核对。
+
+### 旧片迁入新流程
+
+已在旧流程拍到 480p 预览卡、随后迁入新视频流程并带有 `approved.json` 定稿分镜的旧片，不重出画面、不按制作段重拼预览卡，也不改动 `orders.jsonl` 已有行，而是通过一次性迁入映射登记旧卡与制作段的对应关系：
+
+```sh
+# 1. 只读干跑：核对映射、原卡清单、账本、到期与覆盖情况，不改任何文件
+node scripts/vs.mjs order legacy-map --film "$film" --check --json
+
+# 2. 正式登记：核对全部通过后，只向 orders.jsonl 追加一行 type: "legacy_map"
+node scripts/vs.mjs order legacy-map --film "$film" --map "$map_csv" --manifest "$cards" --manifest-sha "$sha" --board-version v1 --json
+```
+
+#### 映射字段与自动发现
+
+- 映射文件支持 CSV（UTF-8，兼容 BOM 与中英文表头）或 JSON。省略 `--map`、`--manifest`、`--board-version` 时，默认按 `review/film-roll/v1/check/upgrade-map.csv`、`review/film-roll/v1/archive/preview-cards.json` 以及 `approved.json` / `board.json` / `readiness.json` 自动发现。
+- 映射行包含以下字段：
+  - `预览卡`（`card_segment`）、`卡号`（`card`，原卡视频 SHA-256 前 12 位）
+  - `制作段`（`prod_segment`）、`镜号`（`shot`）
+  - `入剪文件`（`cut_file`）、`入剪SHA256`（`cut_sha256`）
+  - 平台草稿行另含 `账本单号`（`order_id`）、`平台草稿号`（`platform_draft_id`）、`原稿路径`（`source_draft`）、`原稿SHA256`（`source_sha256`）、`保守截止北京时间`（`expires_utc`，带时区 ISO 8601）
+  - 本机渲染镜无平台草稿号（`账本单号` 为 `本机渲染`/`local`/`render` 或留空），仍须核对入剪文件与 `入剪SHA256`，且原卡清单中对应镜头的 `mivo_drafts` 必须为空数组。
+- 正式登记记录一次性写入分镜版本（`board_version`）、原卡清单哈希（`manifest_sha256`）、映射文件哈希（`map_sha256`）、各原卡与制作段覆盖关系以及每条镜头的源单号与入剪指纹。已登记过 `legacy_map` 的片子禁止重复登记。
+
+#### 放行、换版失效与跨卡规则
+
+- **有映射才放行**：未登记 `legacy_map` 的片子只要存在 `approved.json`（含任意子目录如 `node_modules/` 与软链）或 `film.board*`，`legacy-preview`、`reply`、`upgrade` 照旧全部拒绝，原卡视频路径回退也仅对已登记映射的片生效。登记 `legacy_map` 前会执行完整原卡清单校验、定稿 `segments.data[].ids` 分段对照以及源单号与原稿/入剪片段的 `collect`/`trim` 同源核对，任一项不符均拒绝登记且不占用一次性机会。
+- **换版即失效**：`approved.json` 分镜换版（如 `v1` 升 `v2`）或分段变更、原卡清单文件被修改（运行时按保存路径复核当前 SHA-256）、原卡视频文件字节变化、或确认卡在账本中被新卡替换时，映射立即失效并拒绝登记、回复和升档。映射 JSON 声明的 `board_version` 独立校验，不会自动套用新分镜版本。
+- **按卡号核回复与有效期**：本人回复的卡号必须在映射中且与当前未换版的确认卡一致，回复原文仍须包含 12 位卡号；接收旧卡「通过」回复时即刻校验该卡全部草稿尚未超过保守截止时间与 14 天有效期。
+- **跨卡制作段与新卡返工共存**：当一个制作段跨多张原卡时，必须该制作段覆盖的全部原卡都已登记且各有本人「通过」回复，才算该制作段通过；只有部分原卡通过时，该制作段内任一镜头的升档都会被拒绝。迁入后某段若进入新流程返工并生成新确认卡（非 `legacy`），新卡照常走原有新流程回复与升档，不能拿旧卡回复批新卡，同时该段的旧卡升档自动失效，其余未返工制作段仍可按旧映射继续升档。
+- **双源、非最新选稿与去重**：按映射精确取指定源单号与平台草稿号（允许非最新草稿与双源两稿），到期、去重与双源第二次升档的 `scope.json` 签批照常核对。
+
+#### 本机拼接稿来路补齐（`audit`）
+
+- 对由两份账本内原稿在本机拼接而成的片段，若 `edit/` 下存在对应的拼接记录（含 `part_a`/`part_b`，或文件名含 `splice` 且带 `parts`/`sources`/`output` 对象；不含普通 `edit/edl.json`），`vs.mjs audit` 会核验两份原稿文件哈希、输出文件哈希以及两份原稿在 `orders.jsonl` 中的合法来路。
+- 三处哈希全部相符且两份原稿均有合法来路时，`audit` 自动补齐该拼接稿的来路链；任一哈希不符、文件缺失、越界或原稿无来路时，`audit` 以退出码 `2`（`SPLICE_MISMATCH`）报错。
+
+#### 不能做的事
+
+- 不改 `orders.jsonl` 已有行，只追加；`--check` 为纯布尔开关（禁止传 `--check=` 形式），干跑不写任何文件，不产生新订单（`new_orders: 0`，账本前后 SHA-256 一致）。
+- 不在未登记映射的片子上放行带 `approved.json` 的旧卡升档；不把旧卡通过当成新流程确认卡通过。
+- 不修改 `lib/assemble.mjs`，不按制作段重拼旧预览卡。
+- 不向公开仓写入真实片子的订单号、平台草稿号、素材文件或本机绝对路径。

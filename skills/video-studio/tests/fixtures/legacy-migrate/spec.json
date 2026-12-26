@@ -1,0 +1,77 @@
+{
+  "board_version": "v1",
+  "cards": [
+    {
+      "segment": "C1",
+      "video_name": "preview-C1.mp4",
+      "shots": ["S01", "S02", "S03"]
+    },
+    {
+      "segment": "C2",
+      "video_name": "preview-C2.mp4",
+      "shots": ["S04", "S05"]
+    },
+    {
+      "segment": "C3",
+      "video_name": "preview-C3.mp4",
+      "shots": ["S06"]
+    }
+  ],
+  "shots": [
+    {
+      "shot": "S01",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "draft",
+      "drafts": [
+        { "order_id": "ord-s01-v1", "platform_id": "plat-s01-v1", "phase": "draft", "selected": true }
+      ]
+    },
+    {
+      "shot": "S02",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "draft",
+      "drafts": [
+        { "order_id": "ord-s02-v1", "platform_id": "plat-s02-v1", "phase": "draft", "selected": false },
+        { "order_id": "ord-s02-v2", "platform_id": "plat-s02-v2", "phase": null, "selected": true },
+        { "order_id": "ord-s02-v3", "platform_id": "plat-s02-v3", "phase": "draft", "selected": false }
+      ]
+    },
+    {
+      "shot": "S03",
+      "card_segment": "C1",
+      "prod_segment": "2",
+      "kind": "draft",
+      "drafts": [
+        { "order_id": "ord-s03-v1", "platform_id": "plat-s03-v1", "phase": null, "legacy_segment": "P03", "selected": true }
+      ]
+    },
+    {
+      "shot": "S04",
+      "card_segment": "C2",
+      "prod_segment": "2",
+      "kind": "dual_splice",
+      "drafts": [
+        { "order_id": "ord-s04-a", "platform_id": "plat-s04-a", "phase": "draft", "selected": true },
+        { "order_id": "ord-s04-b", "platform_id": "plat-s04-b", "phase": "draft", "selected": true }
+      ]
+    },
+    {
+      "shot": "S05",
+      "card_segment": "C2",
+      "prod_segment": "3",
+      "kind": "local",
+      "drafts": []
+    },
+    {
+      "shot": "S06",
+      "card_segment": "C3",
+      "prod_segment": "4",
+      "kind": "draft",
+      "drafts": [
+        { "order_id": "ord-s06-v1", "platform_id": "plat-s06-v1", "phase": null, "legacy_segment": "P06", "selected": true }
+      ]
+    }
+  ]
+}
