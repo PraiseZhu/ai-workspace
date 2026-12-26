@@ -1,0 +1,45 @@
+{
+  "board_version": "v1",
+  "cards": [
+    {
+      "segment": "C1",
+      "video_name": "preview-C1.mp4",
+      "shots": ["S01", "S02", "S03"]
+    }
+  ],
+  "shots": [
+    {
+      "shot": "S01",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "derive_typeset",
+      "source_stage": "trim",
+      "script_path": "scripts/typeset-s01.py",
+      "drafts": [
+        { "order_id": "ord-s01-v1", "platform_id": "plat-s01-v1", "phase": "draft", "selected": true },
+        { "order_id": "ord-s01-alt", "platform_id": "plat-s01-alt", "phase": "draft", "selected": false }
+      ]
+    },
+    {
+      "shot": "S02",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "derive_patch",
+      "source_stage": "collect",
+      "command": "ffmpeg -y -i shots/S02/v1/ord-s02-v1.mp4 -vf drawbox=x=0:y=0:w=8:h=8:color=black@1:t=fill shots/S02/v1/S02-patch.mp4",
+      "drafts": [
+        { "order_id": "ord-s02-v1", "platform_id": "plat-s02-v1", "phase": "draft", "selected": true }
+      ]
+    },
+    {
+      "shot": "S03",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "plain",
+      "source_stage": "trim",
+      "drafts": [
+        { "order_id": "ord-s03-v1", "platform_id": "plat-s03-v1", "phase": "draft", "selected": true }
+      ]
+    }
+  ]
+}
