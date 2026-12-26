@@ -20,6 +20,13 @@ import { authorAllowed, ghAuthors, ghRunner, personalGhEnv, readComments, readIs
 import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
 import { selectChildEvents } from './lib/reconcile-rules.mjs';
 import { readFacts } from './reconcile.mjs';
+import {
+  VERIFICATION_VERSION,
+  evaluateVerificationBundle,
+  formatHandoffVerificationMarker,
+  formatProvenanceTag,
+  hasVerificationProvenanceInput,
+} from '../../build-accept/scripts/lib/verification.mjs';
 
 export { CLOSEOUT_STEPS };
 
@@ -51,8 +58,17 @@ export function rootScs(body) {
 
 const list = (v) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : null);
 
-/** lead 填的结果：结论、每条 SC 一行（覆盖总 issue 的全部 SC、没有「未通过」）、其余几节是字符串数组。返回不合格的地方。 */
-export function validateResult({ result, scs }) {
+/** lead 填的结果：结论、每条 SC 一行（覆盖总 issue 的全部 SC、没有「未通过」）、其余几节是字符串数组；带主体来源时同步校验实际执行主体与原件。返回不合格的地方。 */
+export function validateResult({
+  result,
+  scs,
+  rootRef = null,
+  mergedPrs = [],
+  originals = null,
+  readOriginal = null,
+  claimant = 'lead',
+  checkProvenance = true,
+}) {
   const problems = [];
   if (!result || typeof result !== 'object') return ['结果文件不是 JSON 对象'];
   if (!String(result.conclusion ?? '').trim()) problems.push('缺 conclusion（结论）');
@@ -79,6 +95,25 @@ export function validateResult({ result, scs }) {
     else {
       if (!Number.isSafeInteger(c.residual_schedules) || c.residual_schedules < 0) problems.push('closeout.residual_schedules 必须是非负整数');
       if (!c.prs || typeof c.prs !== 'object' || Array.isArray(c.prs)) problems.push('closeout.prs 必须是按 owner/repo#PR号 分的对象');
+    }
+  }
+  if (result.verification_schema !== undefined && result.verification_schema !== VERIFICATION_VERSION) {
+    problems.push(`不认识的 verification_schema：${result.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
+  }
+  if (checkProvenance && hasVerificationProvenanceInput(result, { originals, readOriginal })) {
+    const bundle = evaluateVerificationBundle({
+      rootRef,
+      mergedPrs,
+      scItems: scs,
+      rows,
+      claimant,
+      evidenceRecords: result.evidence_records ?? [],
+      originals,
+      readOriginal,
+      requireOriginal: true,
+    });
+    for (const p of bundle.problems) {
+      problems.push(p.message);
     }
   }
   return problems;
@@ -136,10 +171,29 @@ const bullets = (items, numbered = false) => {
   return xs.map((x, i) => (numbered ? `${i + 1}. ${x}` : `- ${x}`));
 };
 
-/** 交接评论正文。调用前先过 validateResult；调用后再查一遍 LOCAL_PATH_RE。 */
-export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now }) {
+/** 交接评论正文。调用前先过 validateResult；调用后再查一遍 LOCAL_PATH_RE。带结构化证据归属时保留实际主体并附脱敏标记。 */
+export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now, claimant = 'lead', verificationBundle: precomputedBundle = null }) {
   const byId = new Map((result.sc ?? []).map((r) => [r.id, r]));
   const moved = check.rows.filter((r) => r.head_moved).map((r) => `#${r.pr}`);
+  const hasProvenance = precomputedBundle !== null || hasVerificationProvenanceInput(result);
+  const checkMergedPrs = (check?.rows ?? [])
+    .filter((r) => r?.ref)
+    .map((r) => ({
+      item: r.ref,
+      ref: r.pr != null ? `${r.pr_repo || parseIssueRef(r.ref).repo}#${r.pr}` : null,
+      head: r.current_head ?? r.accepted_head ?? null,
+    }));
+  const verificationBundle = precomputedBundle ?? (hasProvenance
+    ? evaluateVerificationBundle({
+        rootRef: ledger?.root?.ref ?? null,
+        mergedPrs: checkMergedPrs,
+        scItems: scs,
+        rows: result.sc ?? [],
+        claimant,
+        evidenceRecords: result.evidence_records ?? [],
+      })
+    : null);
+  const provBySc = new Map((verificationBundle?.sc_results ?? []).map((s) => [s.sc_id, s]));
   return [
     handoffFirstLine(n),
     `总 issue：${ledger.root.ref} · lead 验收：${beijing(now)} · 台账 ${ledger.run_id}`,
@@ -161,8 +215,11 @@ export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now }) 
     '|---|---|---|---|',
     ...scs.map((s) => {
       const r = byId.get(s.id);
-      return `| ${s.id} | ${cell(r.result)} | ${cell(r.evidence)} | ${cell(r.hint)} |`;
+      const provTag = hasProvenance ? formatProvenanceTag(provBySc.get(s.id)) : '';
+      const evidenceCell = provTag ? `[${provTag}] ${String(r.evidence ?? '').trim()}` : r.evidence;
+      return `| ${s.id} | ${cell(r.result)} | ${cell(evidenceCell)} | ${cell(r.hint)} |`;
     }),
+    ...(verificationBundle ? ['', formatHandoffVerificationMarker(verificationBundle)] : []),
     '',
     '## 请重点查',
     '',
@@ -219,7 +276,7 @@ function validateSupplementUrl(supplementUrl, root, comments, authors) {
  * 核对总 issue SC、子 PR 合并状态与审测记录、收尾清单、自动化删除清单及无本机路径。
  * 任一 GitHub 读取失败或任一缺项都返回错误，绝不放行。
  */
-export function preflightHandoff({ gh, root, comments, authors, charter, check, result }) {
+export function preflightHandoff({ gh, root, comments, authors, charter, check, result, originals = null, readOriginal = null }) {
   const issue = readGithubOrThrow(`总 issue ${root.ref}`, () => readIssue(gh, root.repo, root.number));
   if (!issue || typeof issue !== 'object' || typeof issue.body !== 'string') {
     throw new Error(`读不到总 issue ${root.ref} 正文`);
@@ -228,7 +285,7 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
   const scs = rootScs(sectionText(sections, '整体验收') ?? sectionText(sections, '验收标准'));
   if (!scs.length) throw new Error(`${root.ref} 没有带编号的整体验收项`);
 
-  const problems = [...validateResult({ result, scs })];
+  const problems = [...validateResult({ result, scs, checkProvenance: false })];
 
   if (!Array.isArray(check?.rows) || !check.rows.length) {
     throw new Error('证据文件缺 check.rows（子 PR 核对结果）');
@@ -280,6 +337,23 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
   }
 
   const direct = charter?.mode === 'direct';
+  let verificationBundle = null;
+  if (hasVerificationProvenanceInput(result, { originals, readOriginal })) {
+    verificationBundle = evaluateVerificationBundle({
+      rootRef: root.ref,
+      mergedPrs: merged,
+      scItems: scs,
+      rows: Array.isArray(result?.sc) ? result.sc : [],
+      claimant: direct ? 'executor' : 'lead',
+      evidenceRecords: result?.evidence_records ?? [],
+      originals,
+      readOriginal,
+      requireOriginal: true,
+    });
+    for (const p of verificationBundle.problems) {
+      problems.push(p.message);
+    }
+  }
   const end = directHistoryEnd(comments, authors);
   const auditIssues = merged.flatMap(entry => auditMergedPrEntries({
     merged: [entry], eventsFor, gh,
@@ -306,7 +380,7 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
     problems.push('运行报告缺自动化删除清单：请在总 issue 运行报告补上自动化删除清单后再交接');
   }
 
-  return { scs, merged, cleanupText, problems };
+  return { scs, merged, cleanupText, verificationBundle, problems };
 }
 
 export const RESERVED_REMOTE_BRANCH_RE = /^(?:main|master|release\/.*|integration\/.*)$/i;
@@ -754,7 +828,7 @@ export function assertMergedEntriesBelongToRoot({ gh, root, charter, merged, end
 }
 
 /** 先做只读自检，全齐后核对归属并清理可删的残留远端分支且回查，以实查结果生成交接评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
-export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null }) {
+export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null, originals = null, readOriginal = null }) {
   const root = parseIssueRef(rootRef);
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
   const path = `repos/${root.repo}/issues/${root.number}/comments`;
@@ -764,7 +838,7 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   if (charter?.mode === 'direct') directAcceptor(charter.acceptor_session);
   if (!charter?.acceptor_session) return { ok: true, root: root.ref };
 
-  const preflight = preflightHandoff({ gh, root, comments, authors, charter, check, result });
+  const preflight = preflightHandoff({ gh, root, comments, authors, charter, check, result, originals, readOriginal });
   if (preflight.problems.length) {
     throw new Error(`交接前只读自检不通过，未发交接评论：\n- ${preflight.problems.join('\n- ')}`);
   }
@@ -788,7 +862,16 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   const existing = comments
     .filter((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine)
     .at(-1);
-  const body = renderAcceptanceHandoff({ ledger: { root, run_id: '—' }, check, result: effectiveResult, scs: preflight.scs, n: round, now });
+  const body = renderAcceptanceHandoff({
+    ledger: { root, run_id: '—' },
+    check,
+    result: effectiveResult,
+    scs: preflight.scs,
+    n: round,
+    now,
+    claimant: charter?.mode === 'direct' ? 'executor' : 'lead',
+    verificationBundle: preflight.verificationBundle,
+  });
   if (LOCAL_PATH_RE.test(body)) throw new Error('交接正文含本机绝对路径');
 
   // 普通重试按已发布的证据去重。重交只比较正文，忽略自动生成的验收时间。
@@ -853,6 +936,13 @@ if (isMain(import.meta.url)) {
         }
         supplementUrl = args['supplement-url'];
       }
+      let originals = null;
+      if (Object.hasOwn(args, 'originals')) {
+        if (typeof args.originals !== 'string' || !args.originals.trim()) {
+          throw new Error('--originals 需要非空的原件文件路径');
+        }
+        originals = JSON.parse(readFileSync(args.originals, 'utf8'));
+      }
       const { check, result } = JSON.parse(readFileSync(args.json, 'utf8'));
       const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null);
       console.log(JSON.stringify(postHandoff({
@@ -863,6 +953,7 @@ if (isMain(import.meta.url)) {
         result,
         resubmit: args.resubmit === true,
         supplementUrl,
+        originals,
       })));
     } else {
       throw new Error('用法：post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>] | cleanup-remote-branches --root <总 issue>');

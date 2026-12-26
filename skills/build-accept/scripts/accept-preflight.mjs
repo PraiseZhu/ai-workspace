@@ -39,9 +39,16 @@ import {
   auditMergedPrs,
   CLOSEOUT_MIGRATION,
   closeoutProblems,
+  history,
   inspect,
   postLaunchProblem, acceptanceEvidence, drillSteps, readAcceptanceCheckboxes,
 } from './accept.mjs';
+import {
+  VERIFICATION_VERSION,
+  evaluateVerificationBundle,
+  hasVerificationProvenanceInput,
+  parseHandoffVerification,
+} from './lib/verification.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DEPLOY_TARGETS_PATH = resolve(SCRIPT_DIR, '../deploy-targets.json');
@@ -143,7 +150,18 @@ function validateAuditOverrides(input, auditProblems = []) {
   return problems;
 }
 
-export function validateResultPrecheck(input, { inspectData, merged, whitelist, auditProblems = [], authorization, now = Date.now() }) {
+export function validateResultPrecheck(input, {
+  inspectData,
+  merged,
+  whitelist,
+  auditProblems = [],
+  authorization,
+  now = Date.now(),
+  originals = null,
+  readOriginal = null,
+  handoffVerification = null,
+  priorVerdicts = null,
+}) {
   const problems = [];
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { checked: true, ok: false, problems: ['result.json 顶层必须是 JSON 对象'] };
@@ -152,6 +170,9 @@ export function validateResultPrecheck(input, { inspectData, merged, whitelist, 
     problems.push(CLOSEOUT_MIGRATION);
   } else if (input.closeout_schema !== 1) {
     problems.push(`不认识的 closeout_schema：${input.closeout_schema}（只认 1）`);
+  }
+  if (input.verification_schema !== undefined && input.verification_schema !== VERIFICATION_VERSION) {
+    problems.push(`不认识的 verification_schema：${input.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
   }
   if (input.revision !== inspectData.revision) {
     problems.push(`revision 不匹配（文件=${String(input.revision ?? '缺失').slice(0, 12)}，当前=${String(inspectData.revision ?? '').slice(0, 12)}）`);
@@ -196,6 +217,29 @@ export function validateResultPrecheck(input, { inspectData, merged, whitelist, 
       problems.push(`${item.id}（不通过）须填写非空 problem`);
     }
   }
+  let verification = null;
+  if (hasVerificationProvenanceInput(input, { handoffVerification, originals, readOriginal })) {
+    verification = evaluateVerificationBundle({
+      rootRef: inspectData.root,
+      revision: inspectData.revision,
+      mergedPrs: merged,
+      scItems,
+      rows: Array.isArray(input.sc) ? input.sc : [],
+      claimant: 'build',
+      evidenceRecords: Array.isArray(input.evidence_records) ? input.evidence_records : [],
+      originals,
+      readOriginal,
+      requireOriginal: true,
+      handoffVerification,
+      priorVerdicts,
+      correction: input.correction ?? null,
+    });
+    if (!verification.ok) {
+      for (const p of verification.problems) {
+        problems.push(p.message);
+      }
+    }
+  }
   if (input.closeout_schema === 1) {
     problems.push(...closeoutProblems(input.closeout, merged, whitelist));
   }
@@ -203,6 +247,7 @@ export function validateResultPrecheck(input, { inspectData, merged, whitelist, 
   return {
     checked: true,
     ok: problems.length === 0,
+    ...(verification ? { verification } : {}),
     problems,
   };
 }
@@ -218,6 +263,9 @@ export function runAcceptPreflight({
   deployTargetsPath = DEFAULT_DEPLOY_TARGETS_PATH,
   resultPath = null,
   resultData = null,
+  originalsPath = null,
+  originalsData = null,
+  readOriginal = null,
   expectedCommit = null,
   env = process.env,
   homeDir = homedir(),
@@ -363,8 +411,28 @@ export function runAcceptPreflight({
     roGh,
   );
 
+  let resolvedOriginals = originalsData;
+  let originalsReadError = null;
+  if (resolvedOriginals === null && originalsPath) {
+    try {
+      resolvedOriginals = JSON.parse(readFileSync(originalsPath, 'utf8'));
+    } catch (err) {
+      originalsReadError = `无法读取或解析 --originals 文件：${err.message}`;
+    }
+  }
+
+  const handoffVerification = inspectData.handoff_verification
+    ?? parseHandoffVerification(latestHandoff?.body);
+  const priorVerdicts = history(rootComments).verdicts;
+
   let resultValidation = { checked: false, ok: true, problems: [] };
-  if (resultData !== null || resultPath) {
+  if (originalsReadError) {
+    resultValidation = {
+      checked: true,
+      ok: false,
+      problems: [originalsReadError],
+    };
+  } else if (resultData !== null || resultPath) {
     let parsedInput = resultData;
     if (parsedInput === null && resultPath) {
       try {
@@ -384,6 +452,10 @@ export function runAcceptPreflight({
         whitelist,
         authorization: charter?.authorization, now,
         auditProblems,
+        originals: resolvedOriginals,
+        readOriginal,
+        handoffVerification,
+        priorVerdicts,
       });
     }
   }
@@ -494,6 +566,8 @@ export function runAcceptPreflight({
       closeout_schema: closeoutInfo?.schema ?? null,
       closeout_problems: closeoutProblemList,
       merged_pr_audit: auditProblems,
+      ...(handoffVerification ? { handoff_verification: handoffVerification } : {}),
+      ...(inspectData.corrections ? { corrections: inspectData.corrections } : {}),
       sc_summary: {
         total: scItems.length,
         manual_count: scItems.filter((s) => s.manual && !s.allow_auto_evidence).length,
@@ -507,7 +581,22 @@ export function runAcceptPreflight({
     summary: summaryLines.join('\n'),
   };
 
-  return sanitizeOutput(payload, undefined, { preserveHex64Paths: new Set(['issue_status.revision']) });
+  return sanitizeOutput(payload, undefined, {
+    preserveHex64Paths: new Set([
+      'issue_status.revision',
+      'accept_check.result_validation.verification.sc_results.records.version',
+      'accept_check.result_validation.verification.sc_results.stale_records.version',
+      'accept_check.result_validation.verification.sc_results.by_actor.executor.cited_records.version',
+      'accept_check.result_validation.verification.sc_results.by_actor.lead.cited_records.version',
+      'accept_check.result_validation.verification.sc_results.by_actor.build.cited_records.version',
+      'accept_check.result_validation.verification.sc_results.by_actor.user.cited_records.version',
+      'accept_check.result_validation.verification.by_actor.executor.cited_records.version',
+      'accept_check.result_validation.verification.by_actor.lead.cited_records.version',
+      'accept_check.result_validation.verification.by_actor.build.cited_records.version',
+      'accept_check.result_validation.verification.by_actor.user.cited_records.version',
+      'accept_check.handoff_verification.sc_results.records.version',
+    ]),
+  });
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
@@ -526,6 +615,7 @@ export function parseAcceptPreflightCliArgs(argv) {
     projectsRoot: join(homedir(), 'AI-Agent', 'Claude', 'projects'),
     discoverRepos: true,
     resultPath: null,
+    originalsPath: null,
     expectedCommit: null,
     ghFixture: null,
     owner: null,
@@ -550,6 +640,7 @@ export function parseAcceptPreflightCliArgs(argv) {
     }
     else if (a === '--no-repo-discovery') opts.discoverRepos = false;
     else if (a === '--result') opts.resultPath = next();
+    else if (a === '--originals') opts.originalsPath = next();
     else if (a === '--expected-commit') opts.expectedCommit = next();
     else if (a === '--gh-fixture') opts.ghFixture = next();
     else if (a === '--owner') opts.owner = next();
@@ -592,6 +683,7 @@ export function main(argv = process.argv.slice(2)) {
       projectsRoot: opts.projectsRoot,
       discoverRepos: opts.discoverRepos,
       resultPath: opts.resultPath,
+      originalsPath: opts.originalsPath,
       expectedCommit: opts.expectedCommit,
     });
     if (opts.format === 'summary') {

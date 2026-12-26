@@ -808,3 +808,92 @@ test('#396 SC2：closeout-preflight 严格只读核对已合并子 PR 远端 hea
   assert.equal(directErrRes.remote_branches.ok, false);
   assert.equal(directErrRes.ready_for_closeout, false);
 });
+
+test('#724 关单前复核：closeout-preflight 输出交付主体并核对 --evidence 与 --originals 实跑范围', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t);
+  const syncPath = writeSyncReport(root, head);
+  const { rootRef, gh } = buildRunFixture({
+    children: [{
+      repo: 'PraiseZhu/ai-workspace',
+      number: 201,
+      prNumber: 211,
+      head,
+    }],
+  });
+
+  const execRec = {
+    id: 'cp-exec-42',
+    task: 'PraiseZhu/ai-workspace#201',
+    sc_id: 'SC1',
+    version: head,
+    actor: 'executor',
+    method: 'unit',
+    at: NOW,
+    scope: { total: 42, executed: 42, passed: 42 },
+    record_ref: 'https://github.com/PraiseZhu/ai-workspace/runs/8101',
+    outcome: 'passed',
+  };
+  const sc2Rec = {
+    id: 'cp-exec-sc2',
+    task: 'PraiseZhu/ai-workspace#201',
+    sc_id: 'SC2',
+    version: head,
+    actor: 'executor',
+    method: 'real-device-auto',
+    at: NOW,
+    scope: { total: 1, executed: 1, passed: 1 },
+    record_ref: 'https://github.com/PraiseZhu/ai-workspace/runs/8102',
+    outcome: 'passed',
+  };
+  const originalsData = {
+    [execRec.record_ref]: execRec,
+    [sc2Rec.record_ref]: sc2Rec,
+  };
+
+  const badRes = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+    evidenceData: {
+      verification_schema: 1,
+      sc: [
+        { id: 'SC1', result: '通过', evidence: 'lead 全部亲测', claim_mode: 'direct_run', evidence_records: [execRec] },
+        { id: 'SC2', result: '通过', evidence: '引用执行者自动实测', claim_mode: 'cited', source_actor: 'executor', evidence_records: [sc2Rec] },
+      ],
+    },
+    originalsData,
+  });
+  assert.equal(badRes.delivery_verification.delivered_prs.length, 1);
+  assert.equal(badRes.delivery_verification.delivered_prs[0].evidence_actor, 'lead');
+  assert.equal(badRes.delivery_verification.scope_check.checked, true);
+  assert.equal(badRes.delivery_verification.scope_check.ok, false);
+  assert.equal(badRes.ready_for_closeout, false);
+  assert.ok(badRes.blockers.some((b) => b.includes('交付与实跑范围核查不通过')));
+
+  const okRes = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+    evidenceData: {
+      verification_schema: 1,
+      sc: [
+        { id: 'SC1', result: '通过', evidence: '引用执行者 42/42 原件', claim_mode: 'cited', source_actor: 'executor', evidence_records: [execRec] },
+        { id: 'SC2', result: '通过', evidence: '引用执行者自动实测', claim_mode: 'cited', source_actor: 'executor', evidence_records: [sc2Rec] },
+      ],
+    },
+    originalsData,
+  });
+  assert.equal(okRes.delivery_verification.scope_check.checked, true);
+  assert.equal(okRes.delivery_verification.scope_check.ok, true, okRes.delivery_verification.scope_check.problems.join('\n'));
+  assert.equal(okRes.delivery_verification.scope_check.by_actor.executor.direct_executed, 43);
+  assert.equal(okRes.delivery_verification.scope_check.by_actor.lead.direct_executed, 0);
+  assert.equal(okRes.ready_for_closeout, true, okRes.blockers.join('\n'));
+});
