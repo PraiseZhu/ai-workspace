@@ -1366,7 +1366,7 @@ RETURN_LEAD_GUIDE = """请按主控收口办法自己定，并仅撤回你发给
 
 
 def return_inbox(client, action, text, directory, device, build):
-    """主控发给 BUILD 的单镜画面判断直接退回主控，附收口办法，原文不写盘。"""
+    """退回主控并附收件指引，原文不写盘。"""
     host, target = split_address(action["target"])
     _, sender = split_address(action.get("sender") or "")
     local = {None, "local", device}
@@ -1382,7 +1382,9 @@ def return_inbox(client, action, text, directory, device, build):
             header = f"演练，不用判读，原消息 {action['id']} 已退回主控（单镜画面判断不由 BUILD 看图或判读，演练禁止操作片子）"
         else:
             header = f"退回主控，原消息 {action['id']}（单镜画面判断不由 BUILD 看图或判读）"
-        message = f"{header}\n{RETURN_LEAD_GUIDE}"
+        if action.get("reply") and "演练，不用判读" not in first_line:
+            header = f"请仅撤回原消息 {action['id']} 发给 BUILD 的排队副本。"
+        message = f"{header}\n{action.get('reply') or RETURN_LEAD_GUIDE}"
         try:
             receipt = client.call("sessions.dispatch", {"target_session_id": target, "message": message})
             if not isinstance(receipt, dict):
