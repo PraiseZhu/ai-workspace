@@ -1,5 +1,7 @@
+// @ts-check
 // 仅供 BUILD 提取同题盲测输入。固定公开事件白名单，不读在线状态或接收追加材料。
 // 原始出处 https://github.com/PraiseZhu/ai-workspace/issues/<单号>#issuecomment-<评论号>
+/** @type {Array<[number, number, string]>} */
 const assignments = [
   [759, 8096346017, '15:16:56'],
   [760, 8096383559, '15:18:49'],
