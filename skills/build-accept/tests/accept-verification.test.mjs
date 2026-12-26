@@ -1497,4 +1497,56 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
   assert.equal(sumDisjointTo.build.direct_executed, 2);
   assert.equal(sumDisjointTo.build.timed_out, 2);
   assert.equal(sumDisjointTo.build.unverified, 2);
+
+  // R8-1 P2: 部分重叠的执行记录 [a,b] 与 [b,c] 均全失败/全超时时，汇总不得少计为 2 而应为 3
+  const overlapFail1 = normalizeVerificationRecord(makeRecord({
+    id: 'rec-ov-f1',
+    actor: 'build',
+    at: '2026-12-26T10:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9511',
+    outcome: 'failed',
+    scope: { total: 3, executed: 2, passed: 0, failed: 2, items: ['a', 'b'] },
+  })).record;
+  const overlapFail2 = normalizeVerificationRecord(makeRecord({
+    id: 'rec-ov-f2',
+    actor: 'build',
+    at: '2026-12-26T10:05:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9512',
+    outcome: 'failed',
+    scope: { total: 3, executed: 2, passed: 0, failed: 2, items: ['b', 'c'] },
+  })).record;
+  const sumOverlapFail = summarizeByActor([overlapFail1, overlapFail2]);
+  assert.equal(sumOverlapFail.build.failed, 3);
+
+  const overlapTo1 = normalizeVerificationRecord(makeRecord({
+    id: 'rec-ov-to1',
+    actor: 'build',
+    at: '2026-12-26T10:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9513',
+    outcome: 'timed_out',
+    scope: { total: 3, executed: 2, passed: 0, timed_out: 2, items: ['a', 'b'] },
+  })).record;
+  const overlapTo2 = normalizeVerificationRecord(makeRecord({
+    id: 'rec-ov-to2',
+    actor: 'build',
+    at: '2026-12-26T10:05:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9514',
+    outcome: 'timed_out',
+    scope: { total: 3, executed: 2, passed: 0, timed_out: 2, items: ['b', 'c'] },
+  })).record;
+  const sumOverlapTo = summarizeByActor([overlapTo1, overlapTo2]);
+  assert.equal(sumOverlapTo.build.timed_out, 3);
+  assert.equal(sumOverlapTo.build.unverified, 3);
+
+  // R8-2 P2: 无条目清单时，已启动但超时的项（total=10, executed=10, passed=8, timed_out=2）未核数须记为 2
+  const noItemsStartedTo = normalizeVerificationRecord(makeRecord({
+    id: 'rec-no-items-to',
+    actor: 'build',
+    record_ref: 'https://github.com/xindong/example/runs/9515',
+    outcome: 'timed_out',
+    scope: { total: 10, executed: 10, passed: 8, timed_out: 2 },
+  })).record;
+  const sumNoItemsTo = summarizeByActor([noItemsStartedTo]);
+  assert.equal(sumNoItemsTo.build.unverified, 2);
+  assert.equal(sumNoItemsTo.build.timed_out, 2);
 });

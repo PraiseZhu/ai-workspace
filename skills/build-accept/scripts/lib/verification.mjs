@@ -841,40 +841,45 @@ export function summarizeByActor(records, citations = []) {
             for (const r of cSorted) {
               for (const item of r.scope.items) latestByItem.set(item, r);
             }
-            let cPassedByItem = 0;
+            const ownedCountByRec = new Map();
             for (const r of latestByItem.values()) {
-              if (Number(r.scope?.passed ?? 0) === Number(r.scope?.executed ?? 0)) cPassedByItem += 1;
+              ownedCountByRec.set(r, (ownedCountByRec.get(r) ?? 0) + 1);
             }
-            const latestRec = cSorted.at(-1);
-            const allClusterItemsPassed = cPassedByItem === cExec;
-            let cPassed;
-            let cFailed;
-            let cSkipped;
-            let cInRunUnv;
-            let cInRunTimedOut;
-            let cInRunCancelled;
-            if (allClusterItemsPassed) {
-              cPassed = cExec;
-              cFailed = 0;
-              cSkipped = 0;
-              cInRunUnv = 0;
-              cInRunTimedOut = 0;
-              cInRunCancelled = 0;
-            } else {
-              cPassed = Math.min(cExec, Math.max(cPassedByItem, Number(latestRec.scope?.passed ?? 0)));
-              cFailed = Math.min(cExec - cPassed, Math.max(...cSorted.map((r) => Number(r.scope?.failed ?? 0))));
-              cSkipped = Math.min(cExec - cPassed - cFailed, Math.max(...cSorted.map((r) => Number(r.scope?.skipped ?? 0))));
-              cInRunUnv = Math.max(0, cExec - cPassed - cFailed - cSkipped);
-              const inRunNotDone = (r) => Math.max(
-                0,
-                Number(r.scope?.executed ?? 0)
-                  - Number(r.scope?.passed ?? 0)
-                  - Number(r.scope?.failed ?? 0)
-                  - Number(r.scope?.skipped ?? 0),
-              );
-              cInRunTimedOut = Math.min(cInRunUnv, Math.max(...cSorted.map((r) => Math.min(Number(r.scope?.timed_out ?? 0), inRunNotDone(r)))));
-              cInRunCancelled = Math.min(cInRunUnv, Math.max(...cSorted.map((r) => Math.min(Number(r.scope?.cancelled ?? 0), inRunNotDone(r)))));
+            const inRunNotDone = (r) => Math.max(
+              0,
+              Number(r.scope?.executed ?? 0)
+                - Number(r.scope?.passed ?? 0)
+                - Number(r.scope?.failed ?? 0)
+                - Number(r.scope?.skipped ?? 0),
+            );
+            let cPassed = 0;
+            let cFailed = 0;
+            let cSkipped = 0;
+            let cInRunTimedOut = 0;
+            let cInRunCancelled = 0;
+            for (const [r, owned] of ownedCountByRec.entries()) {
+              const rExec = Number(r.scope?.executed ?? r.scope.items.length);
+              const superseded = Math.max(0, rExec - owned);
+              const rPassed = Number(r.scope?.passed ?? 0);
+              const rFailed = Number(r.scope?.failed ?? 0);
+              const rSkipped = Number(r.scope?.skipped ?? 0);
+              const rNotDone = inRunNotDone(r);
+              const rInRunTo = Math.min(Number(r.scope?.timed_out ?? 0), rNotDone);
+              const rInRunCancel = Math.min(Number(r.scope?.cancelled ?? 0), rNotDone);
+              // 至少 guaranteed 通过数（保守不夸大通过），同时保守不低报失败/超时/取消
+              cPassed += Math.max(0, rPassed - superseded);
+              cFailed += Math.min(owned, rFailed);
+              cSkipped += Math.min(owned, rSkipped);
+              cInRunTimedOut += Math.min(owned, rInRunTo);
+              cInRunCancelled += Math.min(owned, rInRunCancel);
             }
+            cPassed = Math.min(cExec, cPassed);
+            cFailed = Math.min(cExec - cPassed, cFailed);
+            cSkipped = Math.min(cExec - cPassed - cFailed, cSkipped);
+            const cInRunUnv = Math.max(0, cExec - cPassed - cFailed - cSkipped);
+            cInRunTimedOut = Math.min(cInRunUnv, cInRunTimedOut);
+            cInRunCancelled = Math.min(cInRunUnv, cInRunCancelled);
+
             sumExec += cExec;
             sumPassed += cPassed;
             sumFailed += cFailed;
@@ -904,7 +909,17 @@ export function summarizeByActor(records, citations = []) {
           groupTotal = Number(latest.scope?.total ?? 0);
           groupExecuted = Number(latest.scope?.executed ?? 0);
           groupPassed = Number(latest.scope?.passed ?? 0);
-          groupUnverified = Math.max(0, groupTotal - groupExecuted, Number(latest.scope?.unverified ?? 0));
+          const latestNotDone = Math.max(
+            0,
+            groupExecuted - groupPassed - Number(latest.scope?.failed ?? 0) - Number(latest.scope?.skipped ?? 0),
+          );
+          groupUnverified = Math.min(
+            groupTotal,
+            Math.max(
+              Math.max(0, groupTotal - groupExecuted) + latestNotDone,
+              Number(latest.scope?.unverified ?? 0),
+            ),
+          );
         }
       }
 
