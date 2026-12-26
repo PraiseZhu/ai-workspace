@@ -969,3 +969,71 @@ test('回归：verifyReadback 严格核对两轮原件全字段、部分不可�
   });
   assert.equal(oldBasisRb.ok, false);
 });
+
+function correctionScenario() {
+  const old = { ref: 'old', subject: '复验', scope: 'global', version: 'v1', at: T1, state: 'active' };
+  const basis = { ...old, ref: 'basis', source: 'direct', at: T2 };
+  const evidence = new Map([['old', { ...old, source: 'proposed' }], ['basis', basis]]);
+  const before = { entries: [old] };
+  const candidate = {
+    targetRef: old.ref, subject: old.subject, scope: old.scope, expectedVersion: old.version,
+    category: 'partial-as-full-verification', basis,
+    replacement: { ref: 'new', version: 'v2', summary: '实测 4 次，下游 42 项' },
+  };
+  const plan = planCorrections([candidate], before, evidence);
+  const applied = applyInMemory(before, evidence, plan);
+  return { old, basis, before, candidate, plan, evidence, after: applied.snapshot, records: applied.evidence };
+}
+
+test('恢复旧来源且更正不可读时，旧错仍失效，重复核对不能沿用失去依据的跳过结论', () => {
+  const { old, after, records, candidate } = correctionScenario();
+  const stale = new Map(records).set('old', { ...old, source: 'direct' });
+  const read = resolveEffectiveDecisions([old, { ...after.entries[1], readable: false }], stale);
+  assert.deepEqual(read.active, []);
+  assert.deepEqual(read.pending.map(item => item.ref), ['new']);
+  const plan = planCorrections([candidate], after, records);
+  assert.equal(plan.skipped[0].status, '已更正');
+  const check = evidence => verifyReadback({
+    before: after, after, secondRead: after, plan, evidence,
+    noChangeBasis: [
+      { ref: 'old', status: '已更正', reason: '已替代' },
+      { ref: 'new', status: '可沿用', reason: '已登记' },
+    ],
+  });
+  assert.equal(check(records).ok, true);
+  records.delete('new');
+  assert.equal(check(records).ok, false);
+  assert.equal(check(records).falsePassBlocked, true);
+});
+
+test('独立来源与快照不符或新引用已登记时不追加，回退只接受有效更正', () => {
+  const { old, basis, before, candidate, evidence, after, records } = correctionScenario();
+  const forward = ev => planCorrections([candidate], before, ev).netNew;
+  for (const mismatch of [{ version: 'v9' }, { subject: '其他' }, { scope: 'project:other' }]) {
+    assert.equal(forward(new Map(evidence).set('old', { ...evidence.get('old'), ...mismatch })), 0);
+  }
+  assert.equal(forward(new Map(evidence).set('new', { ...basis, subject: '其他' })), 0);
+  const rb = { basis: { ...basis, ref: 'rb', at: T4 }, replacement: { ref: 'next', version: 'v3', summary: '回退' } };
+  records.set('rb', rb.basis);
+  const rollback = (ev, snapshot = after, request = rb) => planAppendRollback('new', snapshot, ev, request).ok;
+  assert.equal(rollback(records), true);
+  for (const mismatch of [{ version: 'v9' }, { source: 'proposed' }]) {
+    assert.equal(rollback(new Map(records).set('new', { ...records.get('new'), ...mismatch })), false);
+  }
+  assert.equal(rollback(new Map(records).set('next', basis)), false);
+  assert.equal(rollback(records, { entries: [old, { ...after.entries[1], origin: 'task-history', immutable: true }] }), false);
+  assert.equal(rollback(records, after, { ...rb, replacement: { ...rb.replacement, ref: 'mivo-canvas:old' } }), false);
+});
+
+test('回读须有计划原件，完整保留归因和扩展字段，拒绝计划外追加', () => {
+  const { before, after, records, plan, old } = correctionScenario();
+  const check = (prior, entries) => verifyReadback({
+    before: prior, after: { entries }, secondRead: { entries }, plan, evidence: records,
+  });
+  assert.equal(check({ entries: [] }, after.entries).ok, false);
+  for (const extra of [{ source: 'direct', confirmedVersion: 'v1' }, { admin: true }]) {
+    assert.equal(check(before, [{ ...old, ...extra }, after.entries[1]]).originalUnchanged, false);
+  }
+  records.set('extra', { ...old, ref: 'extra', source: 'direct' });
+  assert.equal(check(before, [...after.entries, records.get('extra')]).ok, false);
+});

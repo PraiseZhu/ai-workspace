@@ -60,7 +60,8 @@ function hasForbiddenAuthKeys(value, seen = new Set()) {
 function isExcludedLegacyTarget(candidate) {
   if (!isPlainObject(candidate)) return false;
   if (candidate.excludedRepo === true) return true;
-  for (const field of [candidate.scope, candidate.targetRef, candidate.repo, candidate.basis?.scope]) {
+  for (const field of [candidate.scope, candidate.targetRef, candidate.repo, candidate.basis?.scope,
+    candidate.basis?.ref, candidate.replacement?.ref, candidate.replacement?.scope]) {
     if (typeof field === 'string' && /mivo-canvas/i.test(field)) return true;
   }
   return false;
@@ -83,22 +84,17 @@ function snapshotHasPartialUnreadable(snapshot) {
 }
 
 function sameOriginalFingerprint(a, b) {
-  return a.ref === b.ref
-    && a.version === b.version
-    && a.at === b.at
-    && a.subject === b.subject
-    && a.scope === b.scope
-    && (a.state ?? null) === (b.state ?? null)
-    && (a.digest ?? null) === (b.digest ?? null)
-    && (a.summary ?? null) === (b.summary ?? null)
-    && (a.origin ?? null) === (b.origin ?? null)
-    && Boolean(a.immutable) === Boolean(b.immutable)
-    && Boolean(a.taskClosed) === Boolean(b.taskClosed)
-    && (a.supersedes ?? null) === (b.supersedes ?? null)
-    && (a.replacesVersion ?? null) === (b.replacesVersion ?? null)
-    && (a.basisRef ?? null) === (b.basisRef ?? null)
-    && (a.readable !== false) === (b.readable !== false)
-    && isDeepStrictEqual(a.facts ?? null, b.facts ?? null);
+  return isDeepStrictEqual(a, b);
+}
+
+function protectedOriginal(target) {
+  return target.origin === 'task-history' || target.immutable === true
+    || (typeof target.scope === 'string' && target.scope.startsWith('task:') && target.taskClosed === true);
+}
+
+function occupied(ref, snapshot, evidence) {
+  return evidence.has(ref) || snapshot.entries.some(entry => entry?.ref === ref)
+    || (Array.isArray(snapshot.corrections) && snapshot.corrections.some(entry => entry?.ref === ref));
 }
 
 function sanitizeFacts(facts) {
@@ -132,7 +128,7 @@ function collectSupersededTargets(entries, evidence) {
   for (const entry of entries) {
     if (!isPlainObject(entry) || !label(entry.ref) || !label(entry.supersedes)) continue;
     if (entry.supersedes === entry.ref) continue;
-    if (entry.readable === false) continue;
+    // 内容不可读时仍核对替代元数据，读取阶段单独将新项列为待核。
 
     // 替代条目自身必须经独立来源 evidence 核验，且来源为本人直接决定或明确采纳。
     const entryCheck = decideSource(
@@ -141,7 +137,10 @@ function collectSupersededTargets(entries, evidence) {
     );
     const verifiedOwnerEntry = entryCheck.status === '可沿用'
       || (entryCheck.status === '已失效' && ['direct', 'adopted'].includes(entryCheck.source));
-    if (!verifiedOwnerEntry) continue;
+    if (!verifiedOwnerEntry || entryCheck.subject !== entry.subject
+        || entryCheck.scope !== entry.scope || entryCheck.version !== entry.version) continue;
+    const registered = evidence.get(entry.ref);
+    if (registered.supersedes !== undefined && registered.supersedes !== entry.supersedes) continue;
 
     // 核对被替代目标的事项、范围、版本与时序，禁止跨事项/跨范围或以旧压新。
     const targetRef = entry.supersedes;
@@ -152,8 +151,7 @@ function collectSupersededTargets(entries, evidence) {
 
     if (targetSample.subject !== entryCheck.subject) continue;
     if (!scopeCovers(entryCheck.scope, targetSample.scope)) continue;
-    if (label(entry.replacesVersion) && label(targetSample.version)
-        && entry.replacesVersion !== targetSample.version) {
+    if (!label(entry.replacesVersion) || entry.replacesVersion !== targetSample.version) {
       continue;
     }
     if (isPlainObject(targetEv) && ['direct', 'adopted'].includes(targetEv.source)
@@ -316,8 +314,9 @@ function findExistingCorrection(candidate, snapshot, evidence) {
 function matchesPlannedReplacement(existing, candidate) {
   return existing.ref === candidate.replacement.ref
     && existing.version === candidate.replacement.version
-    && (existing.replacesVersion === undefined || existing.replacesVersion === candidate.expectedVersion)
-    && (existing.basisRef === undefined || existing.basisRef === candidate.basis.ref)
+    && existing.subject === candidate.subject && existing.scope === candidate.scope
+    && existing.supersedes === candidate.targetRef && existing.replacesVersion === candidate.expectedVersion
+    && existing.basisRef === candidate.basis.ref
     && (existing.summary ?? null) === candidate.replacement.summary
     && isDeepStrictEqual(existing.facts ?? null, candidate.replacement.facts ?? null);
 }
@@ -578,7 +577,10 @@ export function planCorrections(candidates, snapshot, evidence) {
           { ref: exact.ref, subject: exact.subject, scope: exact.scope, version: exact.version },
           evidence,
         );
-        if (existingCheck.status !== '可沿用') {
+        const current = resolveEffectiveDecisions(snapshot.entries, evidence);
+        if (existingCheck.status !== '可沿用'
+            || !current.active.some(item => item.ref === exact.ref && matchesPlannedReplacement(item, candidate))
+            || !current.obsolete.some(item => item.ref === targetRef && item.replacedBy === exact.ref)) {
           conflicts.push({
             targetRef,
             action: 'hold',
@@ -659,8 +661,7 @@ export function planCorrections(candidates, snapshot, evidence) {
       continue;
     }
 
-    if (target.origin === 'task-history' || target.immutable === true
-        || (typeof target.scope === 'string' && target.scope.startsWith('task:') && target.taskClosed === true)) {
+    if (protectedOriginal(target)) {
       conflicts.push({
         targetRef,
         action: 'hold',
@@ -701,6 +702,15 @@ export function planCorrections(candidates, snapshot, evidence) {
       continue;
     }
 
+    if (targetSource.subject !== target.subject || targetSource.scope !== target.scope
+        || targetSource.version !== target.version) {
+      conflicts.push({
+        targetRef, action: 'hold', status: '冲突',
+        conflictType: targetSource.version !== target.version ? 'version-conflict' : 'target-mismatch',
+        reason: '独立来源与目标事项、范围或版本不一致',
+      });
+      continue;
+    }
     if (target.version !== candidate.expectedVersion) {
       conflicts.push({
         targetRef,
@@ -802,9 +812,7 @@ export function planCorrections(candidates, snapshot, evidence) {
       continue;
     }
 
-    const replacementCollision = snapshot.entries.some(
-      entry => isPlainObject(entry) && entry.ref === candidate.replacement.ref,
-    );
+    const replacementCollision = occupied(candidate.replacement.ref, snapshot, evidence);
     if (replacementCollision) {
       conflicts.push({
         targetRef,
@@ -994,7 +1002,8 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
   const firstPendingSorted = sortByRef(first.pending);
   const secondPendingSorted = sortByRef(second.pending);
 
-  const consistent = isDeepStrictEqual(firstActiveSorted, secondActiveSorted)
+  const consistent = isDeepStrictEqual(sortByRef(after.entries), sortByRef(secondRead.entries))
+    && isDeepStrictEqual(firstActiveSorted, secondActiveSorted)
     && isDeepStrictEqual(firstObsoleteSorted, secondObsoleteSorted)
     && isDeepStrictEqual(firstPendingSorted, secondPendingSorted);
   if (!consistent) reasons.push('首读与二次核对的实际内容或状态不一致');
@@ -1006,7 +1015,17 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
 
   const diff = [];
   const toApply = Array.isArray(plan.toApply) ? plan.toApply : [];
+  const expectedRefs = new Set(before.entries.map(entry => entry?.ref));
   for (const item of toApply) {
+    expectedRefs.add(item.replacement.ref);
+    const originals = before.entries.filter(entry => entry?.ref === item.targetRef);
+    const original = originals[0];
+    const hasOriginal = originals.length === 1 && original.version === item.targetVersion
+      && original.subject === item.subject && original.scope === item.scope;
+    if (!hasOriginal) {
+      originalUnchanged = false;
+      reasons.push(`更正目标 ${item.targetRef} 缺少对应版本的唯一原件`);
+    }
     const oldObsFirst = firstObsoleteByRef.get(item.targetRef);
     const oldObsSecond = secondObsoleteByRef.get(item.targetRef);
     const oldExcludedFirst = !firstActiveByRef.has(item.targetRef)
@@ -1035,7 +1054,7 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
       afterVersion: actualFirst?.version ?? null,
       plannedVersion: item.replacement.version,
       mode: 'append-only',
-      originalUnchanged: originalProof.find(p => p.ref === item.targetRef)?.unchanged === true,
+      originalUnchanged: hasOriginal && originalProof.find(p => p.ref === item.targetRef)?.unchanged === true,
       oldExcluded: oldExcludedFirst && oldExcludedSecond,
       newActive: Boolean(actualFirst) && Boolean(actualSecond),
       contentMatched: contentMatchedFirst && contentMatchedSecond,
@@ -1046,8 +1065,36 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
   const conflictList = Array.isArray(plan.conflicts) ? plan.conflicts : [];
   const skippedList = Array.isArray(plan.skipped) ? plan.skipped : [];
 
+  for (const snapshot of [after, secondRead]) {
+    if (snapshot.entries.length !== before.entries.length + toApply.length
+        || snapshot.entries.some(entry => !expectedRefs.has(entry?.ref))) {
+      reasons.push('回读条目与计划追加范围不一致');
+    }
+  }
+
+  function matchesRead(ref, status, replacementRef) {
+    return [first, second].every(read => {
+      const obsolete = read.obsolete.find(item => item.ref === ref);
+      if (status === '已更正') {
+        return Boolean(obsolete?.replacedBy) && (!replacementRef || obsolete.replacedBy === replacementRef)
+          && read.active.some(item => item.ref === obsolete.replacedBy && item.supersedes === ref);
+      }
+      if (status === '已失效') {
+        return Boolean(obsolete) || (!read.pending.some(item => item.ref === ref)
+          && !read.active.some(item => item.ref === ref) && decideSource({ ref }, evidence).status === '已失效');
+      }
+      return read.active.some(item => item.ref === ref);
+    });
+  }
+
   const verifiedNoChangeBasis = [];
   let pendingNoChangeCount = 0;
+  for (const skip of skippedList) {
+    if (!matchesRead(skip.targetRef, skip.status, skip.replacementRef)) {
+      pendingNoChangeCount += 1;
+      reasons.push(`跳过项 ${skip.targetRef} 未在两次回读中得到验证`);
+    }
+  }
   if (toApply.length === 0 && pendingList.length === 0 && conflictList.length === 0) {
     const inspectedRefs = new Set([
       ...before.entries.filter(e => isPlainObject(e) && label(e.ref)).map(e => e.ref),
@@ -1066,7 +1113,8 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
         reasons.push(`无需更正项 ${ref} 缺少逐项依据`);
       } else {
         const entryBasis = basisMap.get(ref);
-        if (!NO_CHANGE_VALID_STATUSES.has(entryBasis.status)) {
+        if (!NO_CHANGE_VALID_STATUSES.has(entryBasis.status) || !matchesRead(ref, entryBasis.status)
+            || skippedList.some(skip => skip.targetRef === ref && skip.status !== entryBasis.status)) {
           pendingNoChangeCount += 1;
           reasons.push(`无需更正项 ${ref} 依据状态为「${entryBasis.status}」，不得报通过`);
         } else {
@@ -1112,7 +1160,7 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
     pending: pendingList.map(item => ({ targetRef: item.targetRef ?? null, status: item.status, reason: item.reason })),
     conflicts: conflictList.map(item => ({ targetRef: item.targetRef ?? null, status: item.status, reason: item.reason })),
     noChangeBasis: verifiedNoChangeBasis,
-    falsePassBlocked: hasUnresolved,
+    falsePassBlocked: hasUnresolved || reasons.length > 0,
     reasons,
   };
 }
@@ -1181,6 +1229,15 @@ export function planAppendRollback(correctionRef, snapshot, evidence, rollbackRe
     return { ok: false, action: 'hold', status: '待核', reason: '待回退条目缺少可核独立来源：' + targetSource.reason };
   }
 
+  const original = evidence.get(target.supersedes);
+  if (protectedOriginal(target) || isExcludedLegacyTarget(target) || targetSource.status !== '可沿用'
+      || !label(target.basisRef) || !label(target.supersedes) || !label(target.replacesVersion)
+      || original?.state !== 'superseded' || original.replacedBy !== correctionRef
+      || original.version !== target.replacesVersion || original.subject !== target.subject
+      || original.scope !== target.scope
+      || !resolveEffectiveDecisions(snapshot.entries, evidence).active.some(e => e.ref === correctionRef)) {
+    return { ok: false, action: 'hold', status: '待核', reason: '无法确认目标为当前有效且可回退的更正' };
+  }
   const basisCheck = decideSource(rollbackRequest.basis, evidence);
   if (basisCheck.status !== '可沿用' || basisCheck.subject !== target.subject
       || !scopeCovers(basisCheck.scope, target.scope)) {
@@ -1215,7 +1272,7 @@ export function planAppendRollback(correctionRef, snapshot, evidence, rollbackRe
     };
   }
 
-  if (snapshot.entries.some(e => isPlainObject(e) && e.ref === rep.ref)) {
+  if (occupied(rep.ref, snapshot, evidence)) {
     return { ok: false, action: 'hold', status: '冲突', reason: '回退新引用已被占用' };
   }
 
