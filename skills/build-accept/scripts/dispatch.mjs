@@ -9,7 +9,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
-import { owned, exception, policy } from '../../../scripts/gates/build-owner.mjs';
+import { owned, exception, policy, targetAllowed } from '../../../scripts/gates/build-owner.mjs';
 import { isKnownPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { videoBatch } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -21,6 +21,7 @@ import {
   DEFAULT_RETRY_DELAYS_MS,
   createRetryBudget,
   ghAppEnv,
+  ghAuthors,
   ghRunner,
   isReadOnlyGhRequest,
   isTransientGhError,
@@ -31,7 +32,7 @@ import {
 } from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { authorizationFromBody, read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
+import { authorizationFromBody, read as readCharterApi, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
 import { approvedSource, createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
@@ -1204,7 +1205,6 @@ export const DEFAULT_READ_CONCURRENCY = 4;
 export const MAX_READ_CONCURRENCY = 8;
 
 const WRITE_FLAG_RE = /^(?:-X|--method|-f|-F|--raw-field|--field|--input)(?:=|$)/;
-const CHARTER_MARKER_HINT = 'approve-exec:charter';
 const TASK_ISSUE_LINE_RE = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+#\d+)\s*$/m;
 
 export function resolveReadConcurrency(raw = process.env.BUILD_DISPATCH_CONCURRENCY) {
@@ -1352,20 +1352,24 @@ function formatGhExecError(args, error) {
   return new Error(`gh ${args.join(' ')}: ${detail}`, { cause: error });
 }
 
-function defaultAsyncGhFactory(authorOwner = DEFAULT_OWNER, { retry = {} } = {}) {
+export function defaultAsyncGhFactory(
+  authorOwner = DEFAULT_OWNER,
+  { retry = {}, execFileImpl = execFile, envForOwner = null } = {},
+) {
   const envCache = new Map();
   const retryDelaysMs = Array.isArray(retry.delaysMs) ? retry.delaysMs : DEFAULT_RETRY_DELAYS_MS;
   const retryBudget = retry.budget ?? createRetryBudget();
   const sleepAsync = retry.sleepAsync ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const resolveEnv = envForOwner ?? ((target) => ghAppEnv(target, { write: false }));
   const getEnv = (targetOwner) => {
     const key = String(targetOwner ?? authorOwner).toLowerCase();
     if (!envCache.has(key)) {
-      envCache.set(key, ghAppEnv(targetOwner ?? authorOwner, { write: false }));
+      envCache.set(key, resolveEnv(targetOwner ?? authorOwner));
     }
     return envCache.get(key);
   };
   const execOnce = (args, env) => new Promise((resolve, reject) => {
-    execFile(
+    execFileImpl(
       'gh',
       args,
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30_000, killSignal: 'SIGKILL', env },
@@ -1543,10 +1547,16 @@ export async function prefetchDispatchReads({
   }
   await runWave(wave1);
 
+  const trustedCharterAuthors = ghAuthors({ __login: owner, owner }, owner);
   const hasCharterInCache = (entry) => {
     const key = ghReadCacheKey(entry.repoOwner, ['api', `repos/${entry.parsed.repo}/issues/${entry.parsed.number}/comments?per_page=100&page=1`]);
     const comments = cacheGetValue(readCache, key);
-    return Array.isArray(comments) && comments.some((c) => typeof c?.body === 'string' && c.body.includes(CHARTER_MARKER_HINT));
+    if (!Array.isArray(comments) || comments.length >= 100) return false;
+    try {
+      return Boolean(selectCharter(comments, trustedCharterAuthors, { resolveRemote: false }));
+    } catch {
+      return false;
+    }
   };
   const hasCommentErrorInCache = (entry) => {
     const key = ghReadCacheKey(entry.repoOwner, ['api', `repos/${entry.parsed.repo}/issues/${entry.parsed.number}/comments?per_page=100&page=1`]);
@@ -1580,19 +1590,20 @@ export async function prefetchDispatchReads({
     || (Array.isArray(obj?.labels) && obj.labels.some((x) => x?.name?.toLowerCase() === 'hold'))
     || isAssignedToOthers(Array.isArray(obj?.assignees) ? obj.assignees.map((a) => a?.login) : [], owner);
   if (!handoffItem) {
+    const prRules = policy().exceptions;
     for (const installation of INSTALLATION_OWNERS) {
       const searchKey = ghReadCacheKey(installation, ownerPrSearchArgs(installation, owner));
       const searchRes = cacheGetValue(readCache, searchKey);
       for (const pr of Array.isArray(searchRes?.items) ? searchRes.items : []) {
         const prRepo = String(pr?.repository_url ?? '').split('/').slice(-2).join('/');
-        if (!isAllowedRepo(prRepo) || isBlockedPrOrIssue(pr)) continue;
+        if (!isAllowedRepo(prRepo) || isBlockedPrOrIssue(pr) || exception({ repo: prRepo, user: pr.user }, prRules)) continue;
         const task = TASK_ISSUE_LINE_RE.exec(pr?.body ?? '')?.[1];
         if (!task) continue;
         let taskParsed;
         try { taskParsed = parseIssueRef(task); } catch { continue; }
         if (!isAllowedRepo(taskParsed.repo)) continue;
         const taskOwner = taskParsed.repo.split('/')[0];
-        prTaskRefs.push({ parsed: taskParsed, repoOwner: taskOwner });
+        prTaskRefs.push({ parsed: taskParsed, repoOwner: taskOwner, prRepo });
         wave2.push({ owner: taskOwner, args: ['api', `repos/${taskParsed.repo}/issues/${taskParsed.number}`] });
       }
     }
@@ -1605,21 +1616,27 @@ export async function prefetchDispatchReads({
       wave3.push({ owner: entry.repoOwner, args: activeRootPrsGraphqlArgs(entry.parsed.repo, entry.parsed.number) });
     }
   }
-  for (const { parsed, repoOwner } of prTaskRefs) {
+  for (const { parsed, repoOwner, prRepo } of prTaskRefs) {
     const issueKey = ghReadCacheKey(repoOwner, ['api', `repos/${parsed.repo}/issues/${parsed.number}`]);
     const issueObj = cacheGetValue(readCache, issueKey);
     if (!issueObj || isBlockedPrOrIssue(issueObj)) continue;
-    wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/comments?per_page=100&page=1`] });
-    wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/sub_issues?per_page=100`] });
     const parentRef = declaredParent(issueObj?.body, parsed.repo);
-    if (!parentRef) continue;
-    let parentParsed;
-    try { parentParsed = parseIssueRef(parentRef); } catch { continue; }
-    if (!isAllowedRepo(parentParsed.repo)) continue;
-    const parentOwner = parentParsed.repo.split('/')[0];
-    wave3.push({ owner: parentOwner, args: ['api', `repos/${parentParsed.repo}/issues/${parentParsed.number}`] });
-    wave3.push({ owner: parentOwner, args: ['api', `repos/${parentParsed.repo}/issues/${parentParsed.number}/comments?per_page=100&page=1`] });
-    wave3.push({ owner: parentOwner, args: ['api', `repos/${parentParsed.repo}/issues/${parentParsed.number}/sub_issues?per_page=100`] });
+    if (parentRef) {
+      let parentParsed;
+      try { parentParsed = parseIssueRef(parentRef); } catch { continue; }
+      if (!isAllowedRepo(parentParsed.repo)) continue;
+      const parentOwner = parentParsed.repo.split('/')[0];
+      wave3.push({ owner: parentOwner, args: ['api', `repos/${parentParsed.repo}/issues/${parentParsed.number}`] });
+      continue;
+    }
+    wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/sub_issues?per_page=100`] });
+    if (
+      issueObj.state === 'open'
+      && !issueObj.pull_request
+      && targetAllowed(parsed.repo, issueObj.body, prRepo)
+    ) {
+      wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/comments?per_page=100&page=1`] });
+    }
   }
   await runWave(wave3);
 
@@ -2074,6 +2091,8 @@ export async function runDispatchAsync({
   verifySource = undefined,
   ghForOwner = null,
   ghAsyncForOwner = null,
+  ghAsyncOptions = null,
+  retry = null,
   readCache = null,
   concurrency = undefined,
   collectors = {},
@@ -2088,9 +2107,11 @@ export async function runDispatchAsync({
   const board = preloadedBoard ?? readBoard(projectClient, { owner, projectNumber });
   const cache = readCache ?? new Map();
   const resolvedConcurrency = resolveReadConcurrency(concurrency);
-  const retryBudget = createRetryBudget();
-  const effectiveGhForOwner = ghForOwner ?? defaultGhFactory(owner, { retry: { budget: retryBudget } });
-  const asyncFactory = ghAsyncForOwner ?? (ghForOwner ? null : defaultAsyncGhFactory(owner, { retry: { budget: retryBudget } }));
+  const retryBudget = retry?.budget ?? createRetryBudget();
+  const effectiveRetry = retry ? { ...retry, budget: retryBudget } : { budget: retryBudget };
+  const effectiveGhForOwner = ghForOwner ?? defaultGhFactory(owner, { retry: effectiveRetry });
+  const asyncFactory = ghAsyncForOwner
+    ?? (ghForOwner && !ghAsyncOptions ? null : defaultAsyncGhFactory(owner, { retry: effectiveRetry, ...(ghAsyncOptions ?? {}) }));
   if (asyncFactory && resolvedConcurrency > 1) {
     const sampleGh = ghForOwner ? ghForOwner(owner) : null;
     const supportsGraphql = sampleGh ? sampleGh.__supportsGraphql === true : true;

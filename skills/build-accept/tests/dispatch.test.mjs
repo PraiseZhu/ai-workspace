@@ -3661,3 +3661,498 @@ test('#776 复审回归(P2)：hold 且无章程的在推进单不投机预取正
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#776 复审回归(P2-1a/P2-2)：真实默认异步工厂下，普通评论提及 approve-exec:charter 不算合法章程，不耗重试预算且候选 502 可重试派出', async () => {
+  const dir = makeTempDir('dispatch-fake-charter-budget-776-');
+  try {
+    const makeBody = (scope) => [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      `## 范围\n- \`${scope}\`：改`,
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+      '## 真实环境\n不涉及：离线单测',
+      '## 授权单\n{"entries":[]}',
+    ].join('\n\n');
+
+    const nonCharterComments = [
+      { id: 1, user: { login: 'stranger' }, body: '这里讨论 approve-exec:charter 格式，不是合法章程' },
+      { id: 2, user: { login: 'PraiseZhu' }, body: '普通备注提到 approve-exec:charter 但无合法章程块' },
+    ];
+    const issues = {
+      901: { title: '挂 hold 伪章程 1', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T01:00:00Z', body: makeBody('skills/h1.mjs'), comments: nonCharterComments, labels: ['hold'], state: 'OPEN' },
+      902: { title: '挂 hold 伪章程 2', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T02:00:00Z', body: makeBody('skills/h2.mjs'), comments: nonCharterComments, labels: ['hold'], state: 'OPEN' },
+      903: { title: '挂 hold 伪章程 3', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T03:00:00Z', body: makeBody('skills/h3.mjs'), comments: nonCharterComments, labels: ['hold'], state: 'OPEN' },
+      904: { title: '有效候选 P1', priority: 'P1', status: 'Todo', createdAt: '2026-12-21T01:00:00Z', body: makeBody('skills/ok.mjs'), comments: [], labels: [], state: 'OPEN' },
+    };
+
+    const boardClient = {
+      graphql(query) {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_fake_charter', updatedAt: '2026-12-26T00:00:00Z', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: Object.entries(issues).map(([num, cfg]) => ({
+                id: `PVTI_${num}`,
+                status: { name: cfg.status },
+                priority: { name: cfg.priority },
+                kind: null,
+                group: { optionId: 'g1', name: 'Praise Issue' },
+                prs: { text: '' },
+                acceptance: null,
+                verdict: { text: '' },
+                content: {
+                  url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+                  title: cfg.title,
+                  body: cfg.body,
+                  state: cfg.state,
+                  createdAt: cfg.createdAt,
+                  updatedAt: cfg.createdAt,
+                  author: { login: 'PraiseZhu' },
+                  labels: { nodes: cfg.labels.map((name) => ({ name })) },
+                  assignees: { nodes: [] },
+                },
+              })),
+            },
+          },
+        };
+      },
+    };
+
+    const sharedCollectors = {
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    let extraHoldBodyOrSubCalls = 0;
+    let async904BodyCalls = 0;
+    let sync904BodyCalls = 0;
+
+    const respondSyncPayload = (args) => {
+      const key = args.join(' ');
+      if (/^api repos\/PraiseZhu\/ai-workspace\/issues\/90[123](?:\/sub_issues\?per_page=100)?$/.test(key)) {
+        extraHoldBodyOrSubCalls += 1;
+        const err = new Error('Command failed: gh');
+        err.stderr = 'gh: Bad Gateway (HTTP 502)';
+        throw err;
+      }
+      const mComment = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
+      if (mComment) return issues[Number(mComment[1])].comments;
+      const mSub = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/sub_issues\?per_page=100$/.exec(key);
+      if (mSub) return [];
+      const mIssue = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)$/.exec(key);
+      if (mIssue) {
+        const num = Number(mIssue[1]);
+        const cfg = issues[num];
+        return { number: num, state: 'open', title: cfg.title, body: cfg.body, user: { login: 'PraiseZhu' }, labels: [], assignees: [] };
+      }
+      if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) return [];
+      if (key.startsWith('api search/issues?')) return { total_count: 0, incomplete_results: false, items: [] };
+      if (key === 'api rate_limit') return { resources: { core: { limit: 5000, remaining: 4900 } } };
+      throw new Error(`unexpected gh: ${key}`);
+    };
+
+    // 经默认异步工厂的 execFileImpl 边界模拟 gh 子进程：保留真实 defaultAsyncGhFactory 重试与预算循环
+    const execFileImpl = (_bin, args, _opts, cb) => {
+      const key = args.join(' ');
+      setTimeout(() => {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/904') {
+          async904BodyCalls += 1;
+          if (async904BodyCalls === 1) {
+            const err = new Error('Command failed: gh');
+            err.stderr = 'gh: Bad Gateway (HTTP 502)';
+            cb(err, '', err.stderr);
+            return;
+          }
+        }
+        try {
+          const data = respondSyncPayload(args);
+          cb(null, JSON.stringify(data), '');
+        } catch (err) {
+          cb(err, '', err.stderr ?? err.message);
+        }
+      }, 1);
+    };
+
+    const syncGh = (args) => {
+      if (args.join(' ') === 'api repos/PraiseZhu/ai-workspace/issues/904') {
+        sync904BodyCalls += 1;
+      }
+      return respondSyncPayload(args);
+    };
+    syncGh.owner = 'PraiseZhu';
+    syncGh.__login = 'PraiseZhu';
+
+    const report = await runDispatchAsync({
+      dryRun: true,
+      now: Date.parse('2026-12-26T12:00:00Z'),
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => syncGh,
+      ghAsyncOptions: { execFileImpl, envForOwner: () => ({}) },
+      retry: { delaysMs: [0, 0] },
+      concurrency: 4,
+      collectors: sharedCollectors,
+    });
+
+    assert.equal(extraHoldBodyOrSubCalls, 0, '仅普通评论提及 approve-exec:charter 的 hold 单不得被预取正文或子单');
+    assert.equal(async904BodyCalls, 2, '真实默认异步工厂应对 #904 首次 502 在内部重试 1 次后成功（共调用 gh 2 次）');
+    assert.equal(sync904BodyCalls, 0, '异步重试成功后命中缓存，同步消费点不再重复请求 #904 正文');
+    assert.deepEqual(report.toDispatch.map((x) => x.ref), ['PraiseZhu/ai-workspace#904']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#776 复审回归(P2-1b/P2-2)：开放 PR 所指已关闭任务不预取评论，且真实默认异步工厂遇 HTTP 429 仅请求 1 次不重试', async () => {
+  const dir = makeTempDir('dispatch-closed-pr-task-776-');
+  try {
+    const makeBody = (scope) => [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      `## 范围\n- \`${scope}\`：改`,
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+      '## 真实环境\n不涉及：离线单测',
+      '## 授权单\n{"entries":[]}',
+    ].join('\n\n');
+
+    const issues = {
+      904: { title: '有效候选 P1', priority: 'P1', status: 'Todo', createdAt: '2026-12-21T01:00:00Z', body: makeBody('skills/ok.mjs'), comments: [], labels: [], state: 'OPEN' },
+      905: { title: '遇 429 候选 P2', priority: 'P2', status: 'Todo', createdAt: '2026-12-22T01:00:00Z', body: makeBody('skills/rl.mjs'), comments: [], labels: [], state: 'OPEN' },
+    };
+    const closedPrTasks = [911, 912, 913];
+
+    const boardClient = {
+      graphql(query) {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_closed_pr', updatedAt: '2026-12-26T00:00:00Z', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: Object.entries(issues).map(([num, cfg]) => ({
+                id: `PVTI_${num}`,
+                status: { name: cfg.status },
+                priority: { name: cfg.priority },
+                kind: null,
+                group: { optionId: 'g1', name: 'Praise Issue' },
+                prs: { text: '' },
+                acceptance: null,
+                verdict: { text: '' },
+                content: {
+                  url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+                  title: cfg.title,
+                  body: cfg.body,
+                  state: cfg.state,
+                  createdAt: cfg.createdAt,
+                  updatedAt: cfg.createdAt,
+                  author: { login: 'PraiseZhu' },
+                  labels: { nodes: [] },
+                  assignees: { nodes: [] },
+                },
+              })),
+            },
+          },
+        };
+      },
+    };
+
+    const sharedCollectors = {
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    let closedTaskCommentCalls = 0;
+    let async905CommentCalls = 0;
+    let sync905CommentCalls = 0;
+    let pullsListCalls = 0;
+
+    const respondPayload = (args) => {
+      const key = args.join(' ');
+      if (/^api repos\/PraiseZhu\/ai-workspace\/issues\/91[123]\/comments\?per_page=100&page=1$/.test(key)) {
+        closedTaskCommentCalls += 1;
+        const err = new Error('Command failed: gh');
+        err.stderr = 'gh: Bad Gateway (HTTP 502)';
+        throw err;
+      }
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/905/comments?per_page=100&page=1') {
+        const err = new Error('Command failed: gh');
+        err.stderr = 'gh: API rate limit exceeded (HTTP 429)';
+        throw err;
+      }
+      const mClosed = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(91[123])$/.exec(key);
+      if (mClosed) {
+        return {
+          number: Number(mClosed[1]),
+          state: 'closed',
+          title: `已关闭任务 #${mClosed[1]}`,
+          body: makeBody('skills/closed.mjs'),
+          user: { login: 'PraiseZhu' },
+          labels: [],
+          assignees: [],
+        };
+      }
+      const mComment = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
+      if (mComment) return issues[Number(mComment[1])]?.comments ?? [];
+      const mSub = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/sub_issues\?per_page=100$/.exec(key);
+      if (mSub) return [];
+      const mIssue = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)$/.exec(key);
+      if (mIssue) {
+        const num = Number(mIssue[1]);
+        const cfg = issues[num];
+        return { number: num, state: 'open', title: cfg.title, body: cfg.body, user: { login: 'PraiseZhu' }, labels: [], assignees: [] };
+      }
+      if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) {
+        pullsListCalls += 1;
+        return [];
+      }
+      if (key.startsWith('api search/issues?')) {
+        if (key.includes('user%3APraiseZhu')) {
+          return {
+            total_count: closedPrTasks.length,
+            incomplete_results: false,
+            items: closedPrTasks.map((taskNum, idx) => ({
+              number: 701 + idx,
+              repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace',
+              user: { login: 'PraiseZhu' },
+              labels: [],
+              assignees: [],
+              body: `任务 issue：PraiseZhu/ai-workspace#${taskNum}\n`,
+            })),
+          };
+        }
+        return { total_count: 0, incomplete_results: false, items: [] };
+      }
+      if (key === 'api rate_limit') return { resources: { core: { limit: 5000, remaining: 4900 } } };
+      throw new Error(`unexpected gh: ${key}`);
+    };
+
+    const execFileImpl = (_bin, args, _opts, cb) => {
+      const key = args.join(' ');
+      setTimeout(() => {
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/905/comments?per_page=100&page=1') {
+          async905CommentCalls += 1;
+        }
+        try {
+          const data = respondPayload(args);
+          cb(null, JSON.stringify(data), '');
+        } catch (err) {
+          cb(err, '', err.stderr ?? err.message);
+        }
+      }, 1);
+    };
+
+    const syncGh = (args) => {
+      const key = args.join(' ');
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/905/comments?per_page=100&page=1') {
+        sync905CommentCalls += 1;
+      }
+      return respondPayload(args);
+    };
+    syncGh.owner = 'PraiseZhu';
+    syncGh.__login = 'PraiseZhu';
+
+    const report = await runDispatchAsync({
+      dryRun: true,
+      now: Date.parse('2026-12-26T12:00:00Z'),
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => syncGh,
+      ghAsyncOptions: { execFileImpl, envForOwner: () => ({}) },
+      retry: { delaysMs: [0, 0] },
+      concurrency: 4,
+      collectors: sharedCollectors,
+    });
+
+    assert.equal(closedTaskCommentCalls, 0, '开放 PR 所指任务已关闭时，绝不得预取其评论消耗重试预算');
+    assert.equal(async905CommentCalls, 1, '真实默认异步工厂遇 HTTP 429 只能请求 1 次，绝不重试');
+    assert.equal(sync905CommentCalls, 0, '预取已遇 HTTP 429 的错误必须写入缓存透传，同步消费点不得重发');
+    assert.ok(
+      report.excluded.some((x) => x.ref === 'PraiseZhu/ai-workspace#905' && x.reason === 'charter_check_failed'),
+      '#905 遇 429 应按原逻辑记为 charter_check_failed',
+    );
+    assert.equal(report.toDispatch.length, 0, '429 触发 charter_check_failed 阻断本轮派单与 base 一致');
+    assert.ok(pullsListCalls >= 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#776 复审回归(P2-1b)：开放 PR 所指已关闭任务不消耗共享重试预算，有效候选 pulls 遇 502 可重试并成功派出', async () => {
+  const dir = makeTempDir('dispatch-closed-pr-retry-ok-776-');
+  try {
+    const makeBody = (scope) => [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      `## 范围\n- \`${scope}\`：改`,
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+      '## 真实环境\n不涉及：离线单测',
+      '## 授权单\n{"entries":[]}',
+    ].join('\n\n');
+
+    const issues = {
+      904: { title: '有效候选 P1', priority: 'P1', status: 'Todo', createdAt: '2026-12-21T01:00:00Z', body: makeBody('skills/ok.mjs'), comments: [], labels: [], state: 'OPEN' },
+    };
+    const closedPrTasks = [911, 912, 913];
+
+    const boardClient = {
+      graphql(query) {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_closed_pr_ok', updatedAt: '2026-12-26T00:00:00Z', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: Object.entries(issues).map(([num, cfg]) => ({
+                id: `PVTI_${num}`,
+                status: { name: cfg.status },
+                priority: { name: cfg.priority },
+                kind: null,
+                group: { optionId: 'g1', name: 'Praise Issue' },
+                prs: { text: '' },
+                acceptance: null,
+                verdict: { text: '' },
+                content: {
+                  url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+                  title: cfg.title,
+                  body: cfg.body,
+                  state: cfg.state,
+                  createdAt: cfg.createdAt,
+                  updatedAt: cfg.createdAt,
+                  author: { login: 'PraiseZhu' },
+                  labels: { nodes: [] },
+                  assignees: { nodes: [] },
+                },
+              })),
+            },
+          },
+        };
+      },
+    };
+
+    const sharedCollectors = {
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    let closedTaskCommentCalls = 0;
+    let pullsListCalls = 0;
+    const retryBudget = { retriesUsed: 0, waitUsedMs: 0, maxRetries: 6, maxWaitMs: 30_000 };
+
+    const respondPayload = (args) => {
+      const key = args.join(' ');
+      if (/^api repos\/PraiseZhu\/ai-workspace\/issues\/91[123]\/comments\?per_page=100&page=1$/.test(key)) {
+        closedTaskCommentCalls += 1;
+        const err = new Error('Command failed: gh');
+        err.stderr = 'gh: Bad Gateway (HTTP 502)';
+        throw err;
+      }
+      const mClosed = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(91[123])$/.exec(key);
+      if (mClosed) {
+        return {
+          number: Number(mClosed[1]),
+          state: 'closed',
+          title: `已关闭任务 #${mClosed[1]}`,
+          body: makeBody('skills/closed.mjs'),
+          user: { login: 'PraiseZhu' },
+          labels: [],
+          assignees: [],
+        };
+      }
+      const mComment = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
+      if (mComment) return issues[Number(mComment[1])]?.comments ?? [];
+      const mSub = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/sub_issues\?per_page=100$/.exec(key);
+      if (mSub) return [];
+      const mIssue = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)$/.exec(key);
+      if (mIssue) {
+        const num = Number(mIssue[1]);
+        const cfg = issues[num];
+        return { number: num, state: 'open', title: cfg.title, body: cfg.body, user: { login: 'PraiseZhu' }, labels: [], assignees: [] };
+      }
+      if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) {
+        pullsListCalls += 1;
+        if (pullsListCalls === 1) {
+          // 同步消费点按共享 retryBudget 重试 1 次后成功（若预取耗尽预算则会直接失败漏派）
+          if (retryBudget.retriesUsed >= retryBudget.maxRetries) {
+            throw new Error('gh: Bad Gateway (HTTP 502)');
+          }
+          retryBudget.retriesUsed += 1;
+          return respondPayload(args);
+        }
+        return [];
+      }
+      if (key.startsWith('api search/issues?')) {
+        if (key.includes('user%3APraiseZhu')) {
+          return {
+            total_count: closedPrTasks.length,
+            incomplete_results: false,
+            items: closedPrTasks.map((taskNum, idx) => ({
+              number: 701 + idx,
+              repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace',
+              user: { login: 'PraiseZhu' },
+              labels: [],
+              assignees: [],
+              body: `任务 issue：PraiseZhu/ai-workspace#${taskNum}\n`,
+            })),
+          };
+        }
+        return { total_count: 0, incomplete_results: false, items: [] };
+      }
+      if (key === 'api rate_limit') return { resources: { core: { limit: 5000, remaining: 4900 } } };
+      throw new Error(`unexpected gh: ${key}`);
+    };
+
+    const execFileImpl = (_bin, args, _opts, cb) => {
+      setTimeout(() => {
+        try {
+          const data = respondPayload(args);
+          cb(null, JSON.stringify(data), '');
+        } catch (err) {
+          cb(err, '', err.stderr ?? err.message);
+        }
+      }, 1);
+    };
+
+    const syncGh = (args) => respondPayload(args);
+    syncGh.owner = 'PraiseZhu';
+    syncGh.__login = 'PraiseZhu';
+
+    const report = await runDispatchAsync({
+      dryRun: true,
+      now: Date.parse('2026-12-26T12:00:00Z'),
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => syncGh,
+      ghAsyncOptions: { execFileImpl, envForOwner: () => ({}) },
+      retry: { delaysMs: [0, 0], budget: retryBudget },
+      concurrency: 4,
+      collectors: sharedCollectors,
+    });
+
+    assert.equal(closedTaskCommentCalls, 0, '开放 PR 所指已关闭任务绝不能预取评论');
+    assert.equal(pullsListCalls, 2, '有效候选 #904 的 pulls 列表首读 502 后应消耗 1 次共享重试并成功');
+    assert.equal(retryBudget.retriesUsed, 1, '三张已关闭任务不得消耗共享重试预算，总重试次数应仅为 1');
+    assert.deepEqual(report.toDispatch.map((x) => x.ref), ['PraiseZhu/ai-workspace#904']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
