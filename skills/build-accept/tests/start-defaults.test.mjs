@@ -1022,6 +1022,15 @@ test('#714 SC1 SC5 独立单开关只改变跟进资料，首条和验收归属�
   assert.deepEqual(run('canvas'), run());
 });
 
+test('直派保留原范围且注明独立回读要求，不把章程当原件', () => {
+  const sheet = { admin: true, entries: [{ action: 'admin-merge', repo: 'example/app', target: 'example/app#6' }] };
+  const out = startRequest({ root: 'example/app#1', device: 'local', acceptor: ACCEPTOR,
+    userWords: '开工', childCount: 0, gh: () => ({ number: 1, title: '测试',
+      body: '> 独立 issue · 执行类型 逻辑\n## 授权单\n' + JSON.stringify(sheet) }) });
+  assert.deepEqual(parseCharterFromMessage(out.message).authorization, sheet);
+  assert.match(out.followup_message, /仅为请求范围.*example\/app#1.*撤销状态/);
+});
+
 test('#775 盲测只输出题面，评分另取，不能通过命令行开通试点', () => {
   const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
@@ -1051,6 +1060,8 @@ test('任务知识仅替换新直派跟进中的专业说明，保留首行和�
   for (const changes of [{ newTask: false }, { roles: {} }, { ref: repo + '#12' }, { repo: 'other/app' }])
     assert.deepEqual(run({ ...knowledge, ...changes }), old);
   assert.deepEqual(run(knowledge, { specialty: '' }), run(undefined, { specialty: '' }));
+  issue.body += '\n## 授权单\n{"entries":[],"admin":true}';
+  assert.match(run(knowledge).followup_message, /任务知识 executor[^]*仅为请求范围/);
   issue.user.login = 'another';
   assert.deepEqual(run(knowledge), run());
   delete issue.user;

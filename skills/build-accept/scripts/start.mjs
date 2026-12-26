@@ -152,6 +152,9 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
   if (fresh && !packet) {
     followupMessage += specialtySuffix({ repo, ref, body: issue.body, cardsDir, setting: specialty });
   }
+  if (authorization?.entries.length || authorization?.admin || authorization?.changeCI) {
+    followupMessage = [followupMessage, '章程条目仅为请求范围。例外执行前须由受信宿主回读 ' + ref + ' 对应的本人原件及撤销状态，无法核验就暂停该项。'].filter(Boolean).join('\n');
+  }
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
     ...(device === 'local' ? {} : { device }),

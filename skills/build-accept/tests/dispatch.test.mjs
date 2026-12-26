@@ -4143,3 +4143,11 @@ test('#776 复审回归(P2-1b)：开放 PR 所指已关闭任务零评论请求�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('看板只返回撤销状态，不产生高影响授权', async () => {
+  const { checkDispatchAuthorization } = await import('../scripts/dispatch.mjs');
+  for (const revoked of [true, false]) {
+    const sheet = { revoked, admin: true, entries: [{ action: 'admin-merge', repo: 'example/app', target: 'example/app#6' }] };
+    assert.deepEqual(checkDispatchAuthorization('## 授权单\n' + JSON.stringify(sheet)), { revoked });
+  }
+});

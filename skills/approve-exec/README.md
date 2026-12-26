@@ -134,18 +134,18 @@ node scripts/charter.mjs read  --root <总 issue>
 
 ## 逐项核对授权
 
-先读 [上岗包](../build-accept/references/onboarding.md)。开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。
+先读 [上岗包](../build-accept/references/onboarding.md)。BUILD 将授权单原样放入章程的 `authorization` 字段，主控用 `charter.mjs write` 核对任务正文。两者只能限定请求范围。执行例外前，受信宿主必须独立回读本人原件、实际操作者、最新任务、撤销状态和门禁结果。原件缺失、状态冲突或授权撤回时暂停该项，普通任务仍按原门禁推进。用户收回授权时，由本人或受信机器人在原单单独评论「收回授权」，核实读回后不再重用旧授权。新授权须重新确认并写新章程。管理员合并和改 CI 默认关闭。
 
-BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization 字段，主控经 charter.mjs write 与总单或独立单正文核对。用户说「收回授权」时立即在原单由本人或受信的机器人单独评论「收回授权」，核实读回后才继续，后续不重用旧授权。新授权须重新确认并写新章程。
+用 `to-build.mjs` 请示时，`--ref` 填总单或独立单，作为请求的 `root`，`--topic` 与 `target` 相同。可用 `--request` 传 JSON，字段为原件引用 `ref`、操作者 `operator`、动作 `action`、仓库 `repo`、目标 `target`、版本 `revision`、条件列表 `conditions`、任务版本 `taskVersion` 和请求时间 `requestedAt`。合并例外另传 `scope`，其中 `task`、`base`、`head` 分别绑定所属任务、目标分支和实测提交。命令行没有独立读取器，必须用 `--answers` 回答三问。
 
-点名给 to-build.mjs 的 --ref 用总单或独立单，--topic 等于 target，--request 传 JSON 对象 {action,repo,target,evidence}。主控逐项查当前版本证据，记在 PR，不能凭猜测填布尔值。weakenTests、skipReview、failedCheck、overBudget、irreversibleDelete、forceMain、outsideMessage 必须全为 false。按类别另核对以下字段。
+以下条件由宿主核实。weakenTests、skipReview、failedCheck、overBudget、irreversibleDelete、forceMain、outsideMessage 必须全为 false。不得超支、不可逆删除、强推主干或越权外发。
 
-- local-gate（skip-gate）只放误拦项，falsePositive、issuePassed、bodyPassed、documented 全真。发布分支 target 是完整分支名。PR 正文单列「授权单放行 release/具体分支」，仅本次命令传 GH_RELEASE_EVIDENCE 为上述 evidence JSON。
+- local-gate（skip-gate）只限误拦项，falsePositive、issuePassed、bodyPassed、documented 全真。发布分支须在关联任务首行声明完整分支名，Shell 不接受自填豁免。
 - no-ci（skip-gate）须 noCI、fullTests、independentReview、e2e 全真。额度锁定不算无 CI。
 - admin-merge 还须 admin 开启，stoppedService、onlyBlocker、othersPassed 全真。
 - change-ci 还须 changeCI 开启，personal、requiredPreserved 全真，测试数 after 不小于 before，target 为获批的改动范围。
 
-输出「照单做」时把依据记入任务记录，不向 BUILD 发消息。未覆盖时加 --answers，JSON 三个布尔字段 approved、skipped、userOnly 分别回答用户是否已批、是否真跳过测试审查检查、是否只能用户本人办。缺证据不放行。
+宿主调用 `toBuild` 核实后若返回 `basis`，只记录条号，不向 BUILD 发消息。执行前仍须复核。请示时 `--answers` 的三个布尔字段 approved、skipped、userOnly 分别回答用户是否已批、是否真跳过测试审查检查、是否只能用户本人办。回答仅供分流，不能授权。
 
 直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
 
