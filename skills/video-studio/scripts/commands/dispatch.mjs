@@ -4,7 +4,8 @@ import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '派工模板与登记：dispatch <角色> 出 video-* 模板，dispatch record 登记回执进 workers.jsonl';
 export const usage = [
-  `vs.mjs dispatch <${Object.keys(VIDEO_ROLES).join('|')}> --film <目录> [--digests <回执文件>] [--unavailable <模型列表>] [--prompt <任务正文>] [--json]`,
+  `vs.mjs dispatch <${Object.keys(VIDEO_ROLES).join('|')}> --film <目录> [--digests <回执文件>] [--unavailable <模型列表>] [--prompt <任务正文>] [--message <任务正文>] [--json]`,
+  '  --prompt 与 --message 兼容，任务附在角色职责后。同文只写一次，冲突由原派单方合并后重试。',
   '  输出该角色的派工模板（send_to_session / create_worker 参数），只带 model_group，不带 model、agent、模型电脑和 effort。',
   'vs.mjs dispatch record --film <目录> --role <角色> --receipt <回执 JSON 文件或 JSON 文本> [--json]',
   '  回执的 model_group 不是该角色的 video-* 路由、或 managed_by 为空时拒收，退出码 2。',

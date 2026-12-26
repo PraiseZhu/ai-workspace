@@ -2,6 +2,7 @@
 // 把本 session 负责的 PR 分成两路：Mivo PR 整理成 praise-merge/request@1 请求交合并伙伴，其他仓 PR 放进 direct 由本会话自己合。
 // 只读 GitHub（本机 gh），不写任何东西。
 // 用法：node build-request.mjs --input <输入.json>；输出 { request, direct, returned }，没有 Mivo PR 时 request 为 null，依赖成环时非 0 退出。
+import { livePull, pullQuery } from './review-packets.mjs'
 import { checkCurrent } from '../../approve-exec/scripts/charter.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
@@ -69,13 +70,13 @@ function repoFromGhArgs(args) {
 
 export function createGhRunner({ exec = execFileSync, env = process.env, getToken } = {}) {
   const envCache = new Map()
-  return (args) => {
+  return (args, queryRepo) => {
     let childEnv
     if (isCallerIdentityGhArgs(args)) {
       // mergeStateStatus、mergeable、viewer 等按调用者身份算结果的字段必须保留个人身份
       childEnv = personalGhEnv(env)
     } else {
-      const repo = repoFromGhArgs(args)
+      const repo = queryRepo ?? repoFromGhArgs(args)
       const owner = repo.split('/')[0]
       if (!owner) {
         process.stderr.write('personal_fallback: unknown_owner\n')
@@ -125,6 +126,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       repo,
       number,
       after: (p.after ?? []).map((a) => String(a).toLowerCase()),
+      review: p.review,
       exception: p.exception,
       lead_verdict: parseLeadVerdict(p.lead_verdict, `${repo}#${number}`),
     }
@@ -145,10 +147,19 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       continue
     }
     const mivo = MIVO_REPOS.has(repoLower)
-    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha}']))
+    let pr
+    if (e.review && !mivo) {
+      const live = livePull(JSON.parse(gh(['api', 'graphql', '-f', 'query=' + pullQuery(e.repo, e.number)], e.repo)))
+      pr = { ...live, head: live.head.sha, merge: live.merge_commit_sha }
+    } else {
+      pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha, merge: .merge_commit_sha}']))
+    }
     const authors = mivo ? MIVO_AUTHORS : [AUTHOR]
     if (!authors.includes(pr.login)) { returned.push({ id, reason: `作者不是 ${authors.join(' 或 ')}（实际 ${pr.login}）` }); continue }
-    if (pr.merged) { returned.push({ id, reason: 'PR 已合并' }); continue }
+    if (pr.merged) {
+      returned.push({ id, reason: 'PR 已合并', ...(SHA40_RE.test(pr.merge) ? { mergedSha: pr.merge } : {}) })
+      continue
+    }
     if (pr.state !== 'open') { returned.push({ id, reason: `PR 已${pr.state === 'closed' ? '关闭' : pr.state}` }); continue }
     if (e.lead_verdict && e.lead_verdict.verdict !== '通过') {
       returned.push({ id, reason: 'lead 判定未通过' })
@@ -166,7 +177,17 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       }
       if (!basis) { returned.push({ id, reason: '当前版本未获授权单放行，逐项点名' }); continue }
     }
-    kept.push({ ...e, basis, id, head: pr.head, mivo })
+    // 只引用已有证据，不作授权依据，也不写进伙伴协议。
+    const record = e.review?.evidence
+    const target = { ref: pr.base?.ref, sha: pr.base?.sha }
+    const current = record?.version === 1 && record.pr === e.number && record.head === pr.head &&
+      record.repo === e.repo && SHA40_RE.test(pr.head) && target.ref && SHA40_RE.test(target.sha) &&
+      SHA40_RE.test(record.base?.sha) && record.base.ref === target.ref && e.review.target?.ref === target.ref && e.review.target.sha === target.sha &&
+      record.tested?.kind === 'head' && record.tested.sha === pr.head && !e.review.stale &&
+      (record.base.sha === target.sha || Array.isArray(e.review.unrelated)) &&
+      e.review.status === 'completed' && e.review.conclusion === 'success'
+    const reviewRef = e.review ? { target, evidence: current ? record : null } : undefined
+    kept.push({ ...e, basis, id, head: pr.head, mivo, reviewRef })
   }
 
   // 依赖了被退回的 PR，自己也退回（可能连锁）。
@@ -185,7 +206,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
     }
   }
 
-  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.basis ? { basis: e.basis } : {}), ...(e.after.length ? { after: e.after } : {}) }))
+  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.reviewRef ? { review: e.reviewRef } : {}), ...(e.basis ? { basis: e.basis } : {}), ...(e.after.length ? { after: e.after } : {}) }))
   const toPartner = kept.filter((e) => e.mivo)
   if (toPartner.length === 0) return { request: null, direct, returned }
   const request = {

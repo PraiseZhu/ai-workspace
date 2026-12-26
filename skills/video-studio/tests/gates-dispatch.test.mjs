@@ -10,6 +10,7 @@ import { computeDue } from '../scripts/lib/reconcile-rules.mjs';
 import { collectFilmSnapshot } from '../scripts/vs-reconcile.mjs';
 import {
   FIXTURES_DIR,
+  SKILL_ROOT,
   createTempEnv,
   makeSyntheticVideo,
   runVs,
@@ -1306,4 +1307,44 @@ test('#750 旧片新版本开拍前按主控路由派工并登记，不能与已
     writeFileSync(file, JSON.stringify({ make: { ok: true, session_id: 'make', current_route: receipt.effective } }));
     assert.equal(dispatch('--digests', file).status, 2);
   });
+});
+
+test('#763 旧片命令保留任务与职责，同文去重，冲突退回原派单方，重试只生成模板', () => {
+  withFilm('vs-task-', (f) => {
+    const task = '只改第 3 镜灯光';
+    const records = ['workers.jsonl', 'orders.jsonl'].map(name => join(f.filmDir, name));
+    const snapshot = () => records.map(path => existsSync(path) ? readFileSync(path, 'utf8') : null);
+    const before = snapshot();
+    const file = join(f.root, 'digests.json');
+    writeFileSync(file, JSON.stringify({ make: { ok: true, session_id: 'maker', current_route: { model: 'gpt-6.3-astra', harness: 'codex' } } }));
+    for (const role of ['lead', 'make', 'qc']) {
+      const run = (...args) => runVs(['dispatch', role, '--film', f.filmDir, '--digests', file, ...args], f.env);
+      const baseline = json(run());
+      for (const args of [[], ['--prompt', task], ['--message', task], ['--prompt', task, '--message', task]]) {
+        const tpl = json(run(...args));
+        assert.deepEqual(tpl.allowed_readbacks, baseline.allowed_readbacks);
+        const texts = role === 'lead' ? [tpl.send_to_session.message] : role === 'qc' ? [tpl.create_worker.initial_task] :
+          [tpl.send_to_session.message, tpl.create_worker.initial_task];
+        for (const body of texts) {
+          assert.match(body, { lead: /director_session.*active/, make: /镜头契约.*下单前过门禁.*【已收尾】/, qc: /questions\.json.*独立看图验片.*vision\.json/ }[role]);
+          assert.equal(body.split(task).length - 1, args.length ? 1 : 0);
+        }
+      }
+      const conflict = run('--prompt', task, '--message', '改第 4 镜');
+      assert.equal(conflict.status, 2);
+      assert.match(conflict.stderr, /原派单方/);
+      assert.equal(conflict.stdout.trim(), '');
+    }
+    assert.deepEqual(snapshot(), before);
+  });
+});
+
+test('#763 返修与恢复契约只缩小局部复核，保留全片验收和暂停条件', () => {
+  const skill = readFileSync(join(SKILL_ROOT, 'SKILL.md'), 'utf8');
+  assert.match(skill, /同一镜头、同一版本一次汇总反馈，已结项无新证据不重开/);
+  assert.match(skill, /受影响镜头和前后衔接，其他获准且独立的镜头继续/);
+  assert.match(skill, /开拍和成片两次方向验收、原签名与全片必验项/);
+  assert.match(skill, /不重复派工、不重复下单。授权和签名仍有效就不重复询问/);
+  assert.match(skill, /范围指纹不符、签名失效或用户叫停时按原规则暂停/);
+  assert.match(skill, /不另发消息、调用模型、付费或上传/);
 });
