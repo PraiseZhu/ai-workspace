@@ -1516,6 +1516,7 @@ export async function prefetchDispatchReads({
 
   const eligibleItems = [];
   const wave1 = [];
+  const ownerLower = String(owner ?? '').toLowerCase();
   for (const item of items) {
     if (String(item?.state ?? '').toUpperCase() !== 'OPEN') continue;
     if (isChildBoardItem(item)) continue;
@@ -1529,12 +1530,11 @@ export async function prefetchDispatchReads({
     if (!isInProgressOrParent && (hasHold || assignedOther)) continue;
 
     const repoOwner = parsed.repo.split('/')[0];
-    eligibleItems.push({ item, parsed, repoOwner, title, isInProgressOrParent });
+    const isOwnerAuthor = String(item?.author ?? '').toLowerCase() === ownerLower;
+    eligibleItems.push({ item, parsed, repoOwner, title, isInProgressOrParent, hasHold, assignedOther, isOwnerAuthor });
+    // wave1 仅预取 base 必然会读的 comments（用于判定章程/来源授权）与开放 PR 搜索；
+    // 绝不在确认章程前为 hold / assignedOther 的在推进单投机预取 issue 正文和子单，避免白耗共享重试预算。
     wave1.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/comments?per_page=100&page=1`] });
-    if (isInProgressOrParent) {
-      wave1.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}`] });
-      wave1.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/sub_issues?per_page=100`] });
-    }
   }
   if (!handoffItem) {
     for (const installation of INSTALLATION_OWNERS) {
@@ -1565,26 +1565,27 @@ export async function prefetchDispatchReads({
   const wave2 = [];
   const prTaskRefs = [];
   for (const entry of eligibleItems) {
-    const { parsed, repoOwner } = entry;
+    const { parsed, repoOwner, hasHold, assignedOther, isOwnerAuthor } = entry;
     if (hasCommentErrorInCache(entry)) continue;
     const hasCharter = hasCharterInCache(entry);
+    if (!hasCharter && (hasHold || assignedOther || !isOwnerAuthor)) continue;
     const lastTs = lookupStateTs(dispatchedCache, parsed.ref);
     const recentlyDispatched = typeof lastTs === 'number' && Number.isFinite(lastTs) && now - lastTs < dedupeWindowMs;
     if (hasCharter || !recentlyDispatched) {
       wave2.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}`] });
       wave2.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/sub_issues?per_page=100`] });
     }
-    if (hasCharter && needsGraphqlPrs(entry)) {
-      wave2.push({ owner: repoOwner, args: activeRootPrsGraphqlArgs(parsed.repo, parsed.number) });
-    }
   }
+  const isBlockedPrOrIssue = (obj) => obj?.user?.login?.toLowerCase() !== ownerLower
+    || (Array.isArray(obj?.labels) && obj.labels.some((x) => x?.name?.toLowerCase() === 'hold'))
+    || isAssignedToOthers(Array.isArray(obj?.assignees) ? obj.assignees.map((a) => a?.login) : [], owner);
   if (!handoffItem) {
     for (const installation of INSTALLATION_OWNERS) {
       const searchKey = ghReadCacheKey(installation, ownerPrSearchArgs(installation, owner));
       const searchRes = cacheGetValue(readCache, searchKey);
       for (const pr of Array.isArray(searchRes?.items) ? searchRes.items : []) {
         const prRepo = String(pr?.repository_url ?? '').split('/').slice(-2).join('/');
-        if (!isAllowedRepo(prRepo)) continue;
+        if (!isAllowedRepo(prRepo) || isBlockedPrOrIssue(pr)) continue;
         const task = TASK_ISSUE_LINE_RE.exec(pr?.body ?? '')?.[1];
         if (!task) continue;
         let taskParsed;
@@ -1593,8 +1594,6 @@ export async function prefetchDispatchReads({
         const taskOwner = taskParsed.repo.split('/')[0];
         prTaskRefs.push({ parsed: taskParsed, repoOwner: taskOwner });
         wave2.push({ owner: taskOwner, args: ['api', `repos/${taskParsed.repo}/issues/${taskParsed.number}`] });
-        wave2.push({ owner: taskOwner, args: ['api', `repos/${taskParsed.repo}/issues/${taskParsed.number}/comments?per_page=100&page=1`] });
-        wave2.push({ owner: taskOwner, args: ['api', `repos/${taskParsed.repo}/issues/${taskParsed.number}/sub_issues?per_page=100`] });
       }
     }
   }
@@ -1609,6 +1608,9 @@ export async function prefetchDispatchReads({
   for (const { parsed, repoOwner } of prTaskRefs) {
     const issueKey = ghReadCacheKey(repoOwner, ['api', `repos/${parsed.repo}/issues/${parsed.number}`]);
     const issueObj = cacheGetValue(readCache, issueKey);
+    if (!issueObj || isBlockedPrOrIssue(issueObj)) continue;
+    wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/comments?per_page=100&page=1`] });
+    wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/sub_issues?per_page=100`] });
     const parentRef = declaredParent(issueObj?.body, parsed.repo);
     if (!parentRef) continue;
     let parentParsed;

@@ -3532,3 +3532,132 @@ test('#776 SC2：预取遇 HTTP 429 与 GraphQL 失败绝不重试或跨波次�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#776 复审回归(P2)：hold 且无章程的在推进单不投机预取正文/子单，不消耗共享重试预算导致有效候选漏派', async () => {
+  const dir = makeTempDir('dispatch-hold-budget-776-');
+  try {
+    const makeBody = (scope) => [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      `## 范围\n- \`${scope}\`：改`,
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+      '## 真实环境\n不涉及：离线单测',
+      '## 授权单\n{"entries":[]}',
+    ].join('\n\n');
+
+    // 三张挂 hold 且无章程的 In Progress 单 + 一张有效 Todo 候选 #904（首读 comments 遇瞬态 HTTP 502，二次成功）
+    const issues = {
+      901: { title: '挂 hold 在推进 1', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T01:00:00Z', body: makeBody('skills/h1.mjs'), comments: [], labels: ['hold'], state: 'OPEN' },
+      902: { title: '挂 hold 在推进 2', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T02:00:00Z', body: makeBody('skills/h2.mjs'), comments: [], labels: ['hold'], state: 'OPEN' },
+      903: { title: '挂 hold 在推进 3', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T03:00:00Z', body: makeBody('skills/h3.mjs'), comments: [], labels: ['hold'], state: 'OPEN' },
+      904: { title: '有效候选 P1', priority: 'P1', status: 'Todo', createdAt: '2026-12-21T01:00:00Z', body: makeBody('skills/ok.mjs'), comments: [], labels: [], state: 'OPEN' },
+    };
+
+    const boardClient = {
+      graphql(query) {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_hold', updatedAt: '2026-12-26T00:00:00Z', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: Object.entries(issues).map(([num, cfg]) => ({
+                id: `PVTI_${num}`,
+                status: { name: cfg.status },
+                priority: { name: cfg.priority },
+                kind: null,
+                group: { optionId: 'g1', name: 'Praise Issue' },
+                prs: { text: '' },
+                acceptance: null,
+                verdict: { text: '' },
+                content: {
+                  url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+                  title: cfg.title,
+                  body: cfg.body,
+                  state: cfg.state,
+                  createdAt: cfg.createdAt,
+                  updatedAt: cfg.createdAt,
+                  author: { login: 'PraiseZhu' },
+                  labels: { nodes: cfg.labels.map((name) => ({ name })) },
+                  assignees: { nodes: [] },
+                },
+              })),
+            },
+          },
+        };
+      },
+    };
+
+    const sharedCollectors = {
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    const fixedNow = Date.parse('2026-12-26T12:00:00Z');
+    let speculativeHoldBodyOrSubCalls = 0;
+    let candidate904CommentCalls = 0;
+
+    const respond = (args, { isAsync = false } = {}) => {
+      const key = args.join(' ');
+      if (/^api repos\/PraiseZhu\/ai-workspace\/issues\/90[123](?:\/sub_issues\?per_page=100)?$/.test(key)) {
+        speculativeHoldBodyOrSubCalls += 1;
+        // 若被错误投机预取，返回 502 消耗重试预算
+        throw new Error('gh: HTTP 502 Bad Gateway');
+      }
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/904/comments?per_page=100&page=1') {
+        candidate904CommentCalls += 1;
+        if (isAsync && candidate904CommentCalls === 1) {
+          throw new Error('gh: HTTP 502 Bad Gateway');
+        }
+        return [];
+      }
+      const mComment = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
+      if (mComment) return issues[Number(mComment[1])].comments;
+      const mSub = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/sub_issues\?per_page=100$/.exec(key);
+      if (mSub) return [];
+      const mIssue = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)$/.exec(key);
+      if (mIssue) {
+        const num = Number(mIssue[1]);
+        const cfg = issues[num];
+        return { number: num, state: 'open', title: cfg.title, body: cfg.body, user: { login: 'PraiseZhu' }, labels: [], assignees: [] };
+      }
+      if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) return [];
+      if (key.startsWith('api search/issues?')) return { total_count: 0, incomplete_results: false, items: [] };
+      if (key === 'api rate_limit') return { resources: { core: { limit: 5000, remaining: 4900 } } };
+      throw new Error(`unexpected gh: ${key}`);
+    };
+
+    const concAsyncGh = async (args) => {
+      // 让 901/902/903 比 904 更早跑，确保如果投机预取它们会先耗尽共享重试预算
+      const delay = String(args[1] ?? '').includes('issues/904') ? 20 : 2;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return respond(args, { isAsync: true });
+    };
+    const concSyncGh = (args) => respond(args, { isAsync: false });
+    concSyncGh.owner = 'PraiseZhu';
+    concSyncGh.__login = 'PraiseZhu';
+
+    const report = await runDispatchAsync({
+      dryRun: true,
+      now: fixedNow,
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => concSyncGh,
+      ghAsyncForOwner: () => concAsyncGh,
+      concurrency: 4,
+      collectors: sharedCollectors,
+    });
+
+    assert.equal(speculativeHoldBodyOrSubCalls, 0, 'hold 且无章程的在推进单绝不能被投机预取正文或子单');
+    assert.equal(candidate904CommentCalls, 2, '有效候选 #904 首读 502 应正常回退补读成功');
+    assert.deepEqual(report.toDispatch.map((x) => x.ref), ['PraiseZhu/ai-workspace#904']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
