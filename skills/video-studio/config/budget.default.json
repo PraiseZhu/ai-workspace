@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "limit": null,
+  "pre_tasks": 60,
   "notes": "开拍签字后只记账，g1 仅供旧版核对。",
   "g1": {
     "images_per_shot": 2,

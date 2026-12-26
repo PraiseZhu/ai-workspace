@@ -96,8 +96,17 @@ test('#714 SC2 已审资料按仓使用，候选与旧版本不能覆盖，撤�
     const approved = specialtySuffix(args);
     assert.ok(approved.includes('【' + input.expected[0] + '】'));
     const accepted = { ...input, scope: [scope[0]], verdict: 'pass', notes: ['接口 PRIVATE_EXAMPLE'] };
+    assert.equal(specialtyProposal(accepted, args.setting), null);
+    const head = 'a'.repeat(40);
+    Object.assign(accepted, { author: 'PraiseZhu', issue: 11, head,
+      acceptance: { type: 'verdict_pass', head, ref: 12 },
+      facts: [{ module: input.expected[0], head, observation: 'confirmed', state: 'active',
+        kind: 'engineering', source: 'verification', cause: head, event: 5,
+        trigger: 1, impact: 2, correction: 3, counterexample: 4, boundary: 5 }] });
     const proposal = specialtyProposal(accepted, args.setting);
-    assert.ok(proposal.proposal.includes('接口'));
+    assert.ok(proposal.proposal.includes('纠正'));
+    assert.equal(specialtyProposal({ ...accepted, author: 'other' }, args.setting), null);
+    assert.equal(specialtySuffix({ ...args, ...{ candidates: [proposal] } }), approved);
     assert.doesNotMatch(JSON.stringify(proposal), /PRIVATE_EXAMPLE/);
     assert.equal(specialtyProposal({ ...accepted, version: 0 }, args.setting), null);
     const other = input === canvas ? workspace.repo : canvas.repo;

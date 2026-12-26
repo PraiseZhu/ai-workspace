@@ -1,3 +1,4 @@
+import { delivery, localKnowledge } from '../../approve-exec/scripts/lib/knowledge-delivery.mjs';
 import { specialtySuffix } from '../../approve-exec/scripts/lib/specialty.mjs';
 import { receiptHelp, controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
 import { isAbsolute } from 'node:path';
@@ -47,7 +48,7 @@ function readSubIssues(client, repo, number) {
   return subs;
 }
 
-export function startRequest({ specialty, root, device, buildDigest, buildSession, failure, logicFailed = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
+export function startRequest({ knowledge, specialty, root, device, buildDigest, buildSession, failure, logicFailed = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
   const { repo, ref, number } = parseIssueRef(root);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
   if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
@@ -139,15 +140,19 @@ export function startRequest({ specialty, root, device, buildDigest, buildSessio
   };
   const card = standalone ? readRepoCard(repo, cardsDir) : null;
   let followupMessage = formatRepoCardForDispatch(card);
-  if (authorization?.entries.length || authorization?.admin || authorization?.changeCI) {
-    followupMessage = [followupMessage, '章程条目仅为请求范围。例外执行前须由受信宿主回读 ' + ref + ' 对应的本人原件及撤销状态，无法核验就暂停该项。'].filter(Boolean).join('\n');
-  }
-  if (card?.product_rules && project) {
+  const fresh = standalone && !offline && !replaceLead && !logicFailed && !video && followupMessage;
+  const packet = fresh ? delivery({ knowledge, repo, ref, role: 'executor',
+    author: issue.user?.login, setting: specialty, body: issue.body }) : null;
+  if (packet) followupMessage += '\n\n' + packet.text;
+  else if (card?.product_rules && project) {
     const summary = productSummary(card, project.trim(), loadIssue(), ref);
     if (summary) followupMessage += '\n\n' + summary;
   }
-  if (standalone && !offline && !replaceLead && !logicFailed && !video && followupMessage) {
+  if (fresh && !packet) {
     followupMessage += specialtySuffix({ repo, ref, body: issue.body, cardsDir, setting: specialty });
+  }
+  if (authorization?.entries.length || authorization?.admin || authorization?.changeCI) {
+    followupMessage = [followupMessage, '章程条目仅为请求范围。例外执行前须由受信宿主回读 ' + ref + ' 对应的本人原件及撤销状态，无法核验就暂停该项。'].filter(Boolean).join('\n');
   }
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
@@ -173,6 +178,7 @@ if (isMain(import.meta.url)) {
     const { values, positionals } = parseArgs({
       allowPositionals: true,
       options: {
+        knowledge: { type: 'string' },
         device: { type: 'string' },
         'build-digest': { type: 'string' },
         'build-session': { type: 'string' },
@@ -197,6 +203,7 @@ if (isMain(import.meta.url)) {
         ? false
         : isPublicRepo(cliRepo, gh ?? ghRunner(null, { owner: cliRepo.split('/')[0], timeout: () => 30_000 })));
     console.log(JSON.stringify(startRequest({
+      knowledge: localKnowledge(values.knowledge),
       specialty: process.env.APPROVE_EXEC_SPECIALTY,
       root: positionals[0],
       device: values.device,
