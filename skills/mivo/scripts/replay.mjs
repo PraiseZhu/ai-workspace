@@ -73,6 +73,8 @@ export function replay({media, canvas, iris, video}) {
       : evaluateMediaPlan(media);
     const differences = check.differences.map(d => d.path);
     const {plan,action} = check;
+    if (action === 'failed') return report(['upgrade.failed']);
+    if (['accepted','upgrading'].includes(action)) return report(differences, 'reconcile');
     if (!plan || ['stop','reconcile'].includes(action)) return report(differences, action);
     if (!media.actual) differences.push('actual');
     if (plan.channel === 'canvas') checkCanvas(plan, canvas, differences);

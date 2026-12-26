@@ -109,3 +109,21 @@ test('网页可用也不能绕开正式绑定或误认已提交', () => {
   f.iris.compileMediaRecipe=input=>({...compile(input),submitted:true});
   assert.deepEqual(replay(f).differences,['recipe']);
 });
+
+test('已占位升档只查原单，失败回执必须停止', () => {
+  const f=fixture(2);
+  const plan=f.media.actual;
+  f.media.state.status='completed';
+  f.media.receipt={status:'completed',plan};
+  const source={sampleId:'sample',cell:'draft',account:'demo',instance:plan.instance};
+  const quote={id:'fee',fee:3,resolution:'1080P',expiresAt:90};
+  f.video={
+    sample:{id:'sample',cell:'draft',account:'demo',expiresAt:100,plan},
+    current:{source,replaced:false},
+    state:{source,status:'pending',confirmationId:'yes',quote},
+    receipt:{source,status:'accepted',confirmationId:'yes',quoteId:'fee',jobId:'job'},
+  };
+  assert.equal(replay(f).action,'reconcile');
+  f.video.receipt.status='failed';
+  assert.deepEqual(replay(f),{action:'stop',differences:['upgrade.failed'],submitted:false});
+});
