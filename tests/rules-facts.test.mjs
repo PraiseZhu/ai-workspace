@@ -719,3 +719,21 @@ test('#691 共享规则与生成产物一致写明 Opus 5.6 禁任主控/审查/
   assert.doesNotMatch(videoSkill, /备用 Opus 5\.6/);
   assert.match(videoSkill, /Opus 5\.6 严禁担任新旧片导演/);
 });
+
+test('#691 回归：global-rules/CLAUDE.md 保留既有红线约束不因压缩被削弱', () => {
+  const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
+  for (const must of [
+    '（不落盘/打印/进参数）',
+    '不同步 `<vault-path>`',
+    '（禁跑测试与 `xd` 国模）',
+  ]) {
+    assert.ok(claudeDoc.includes(must), `global-rules/CLAUDE.md 缺少既有红线「${must}」`);
+  }
+  const deployLine = claudeDoc.split(/\r?\n/).find(l => l.includes('**生产服务部署**'));
+  assert.ok(deployLine && deployLine.includes('须用户当次点名'), '生产服务部署须保留「须用户当次点名」');
+  const locLine = claudeDoc.split(/\r?\n/).find(l => l.includes('**PC 定位保持关闭**'));
+  assert.ok(
+    locLine && locLine.includes('放宽或动 `\\Praise\\LocationLock` / `C:\\ProgramData\\LocationLock` 须用户当次点名授权'),
+    'PC 定位保持关闭须保留「放宽或动 ... 须用户当次点名授权」',
+  );
+});

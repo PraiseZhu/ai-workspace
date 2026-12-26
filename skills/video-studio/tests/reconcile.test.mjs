@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  checkLead,
   classifyLateOriginals,
   computeDue,
   DEADLINE_TABLE,
@@ -606,4 +607,25 @@ test('暂停排除到期动作和巡检，恢复时扣除两小时，保留暂�
   const later = new Date(at + 20 * 60000).toISOString();
   const queue = computeDue({ films: [f] }, { ...OPTS, at: later }).due.find(a => a.rule === 'queue_timeout');
   assert.equal(queue.due_at, later);
+});
+
+test('#691 回归：checkLead 拒绝 Opus 5.6 及别名候选，合法独立主控照常选用', () => {
+  const makers = [{ id: 'M', online: true, producing: true, current_route: { harness: 'acp', model: 'gemini-4-neon' } }];
+  const astraLead = { id: 'lead-astra', online: true, producing: false, current_route: { harness: 'codex', model: 'gpt-6.3-astra' } };
+
+  for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'opus56', 'anthropic/claude-opus-5-6', 'claude-5.6-opus']) {
+    const opusLead = { id: 'lead-56', online: true, producing: false, current_route: { harness: 'cc', model: alias } };
+    assert.deepEqual(
+      checkLead({ candidates: [opusLead], makers, complete: true }),
+      { action: 'request' },
+      `仅 Opus 5.6 (${alias}) 候选时不得返回 use`,
+    );
+    assert.deepEqual(
+      checkLead({ candidates: [opusLead, astraLead], makers, complete: true }),
+      { action: 'use', id: 'lead-astra' },
+      `混入 Opus 5.6 (${alias}) 时应跳过并选用合法 Astra 主控`,
+    );
+  }
+
+  assert.deepEqual(checkLead({ candidates: [astraLead], makers, complete: true }), { action: 'use', id: 'lead-astra' });
 });

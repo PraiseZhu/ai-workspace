@@ -115,9 +115,14 @@ export function reviewSuffix(route) {
 export function digestRoute(raw, role, expectedSession) {
   let digest;
   try { digest = JSON.parse(raw); } catch { /* 下方统一报错 */ }
+  const expectedBare = typeof expectedSession === 'string' && /^[a-f0-9]{64}::[\w-]+$/.test(expectedSession)
+    ? expectedSession.split('::').at(-1)
+    : expectedSession;
+  const sessionMatches = !expectedSession ||
+    digest?.session_id === expectedSession ||
+    (expectedBare && digest?.session_id === expectedBare);
   if (digest?.ok !== true || typeof digest.session_id !== 'string' || !digest.session_id.trim() ||
-      digest.session_id !== digest.session_id.trim() ||
-      (expectedSession && digest.session_id !== expectedSession)) {
+      digest.session_id !== digest.session_id.trim() || !sessionMatches) {
     throw new Error(`请用 get_task_digest 补齐${role}的真实会话回执和 current_route`);
   }
   const observed = seat(digest.current_route, role);

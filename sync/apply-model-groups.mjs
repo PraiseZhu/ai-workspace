@@ -812,6 +812,13 @@ export function applyToFile(filePath, routes, prefix, {
     Object.assign(err, { routeInfo: info });
     throw err;
   }
+  if (!rollback && plan.audit && plan.audit.forbiddenHits.length > 0) {
+    const err = new Error(
+      `计划写入的受管路由仍含禁用候选，已拒绝写入：${plan.audit.forbiddenHits.map(h => `${h.id}（${h.reason}）`).join('；')}`,
+    );
+    Object.assign(err, { routeInfo: info });
+    throw err;
+  }
   let { text, managed } = plan;
   const target = fingerprint(resolve(filePath));
   const auditPrefixes = [prefix || 'praise-', VIDEO_ROUTE_PREFIX];
@@ -827,7 +834,7 @@ export function applyToFile(filePath, routes, prefix, {
     }
     const next = undoRoutes(parsedCurrent, saved, state);
     const rollbackAudit = auditManagedRoutes(next.config, { prefixes: auditPrefixes });
-    if (!rollbackAudit.ok) {
+    if (rollbackAudit.forbiddenHits.length > 0) {
       throw new Error(`回滚不得恢复禁用候选：${rollbackAudit.forbiddenHits.map(h => h.id).join('、')}`);
     }
     if (next.changed) text = JSON.stringify(next.config, null, 2) + '\n';
@@ -884,7 +891,7 @@ export function applyToFile(filePath, routes, prefix, {
       const persistedText = snapshot(filePath);
       if (persistedText !== null) {
         const postAudit = auditManagedRoutes(JSON.parse(persistedText), { prefixes: auditPrefixes });
-        if (!postAudit.ok) {
+        if (postAudit.forbiddenHits.length > 0) {
           throw new Error(`路由写入后回读核验发现残留禁用候选：${postAudit.forbiddenHits.map(h => h.id).join('、')}`);
         }
       }
@@ -903,6 +910,13 @@ function desensitizedFileLabel(filePath) {
   const ownersIdx = parts.lastIndexOf('owners');
   if (ownersIdx >= 1) return `${parts[ownersIdx - 1]}/model-groups.json`;
   return basename(filePath);
+}
+
+function desensitizeFsError(err) {
+  const code = typeof err?.code === 'string' && /^[A-Z0-9_]+$/.test(err.code) ? err.code : null;
+  if (code) return `读取配置失败（${code}）`;
+  if (err?.message === '目标不是普通文件') return err.message;
+  return '读取配置失败（IO_ERROR）';
 }
 
 /**
@@ -930,12 +944,14 @@ export function verifyModelGroups({
   const otherDevices = Object.keys(resolvedSpec.devices || {}).filter(d => d !== name);
   const unverified = otherDevices.map(d => `其他设备未在本机回读：${d}`);
   if (!targets.length) {
+    const reason = files !== undefined ? '未提供待核验的配置文件' : '本机未发现 Cindy 数据目录';
     return {
-      ok: true,
+      ok: false,
       device: name,
+      error: reason,
       expectedRoutes,
       files: [],
-      unverified: ['本机未发现 Cindy 数据目录', ...unverified],
+      unverified: [reason, ...unverified],
     };
   }
   const prefixes = [resolvedSpec.routeIdPrefix, VIDEO_ROUTE_PREFIX].filter(Boolean);
@@ -945,10 +961,10 @@ export function verifyModelGroups({
     try {
       text = snapshot(file);
     } catch (err) {
-      return { label, exists: false, ok: false, error: err.message, coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+      return { label, exists: false, ok: false, error: desensitizeFsError(err), coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
     }
     if (text === null) {
-      return { label, exists: false, ok: true, coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+      return { label, exists: false, ok: false, error: '配置文件不存在', coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
     }
     let parsed;
     try {
@@ -963,6 +979,7 @@ export function verifyModelGroups({
       ok: audit.ok,
       coveredRoutes: audit.covered,
       forbiddenHits: audit.forbiddenHits,
+      emptyRoutes: audit.emptyRoutes,
       missingExpectedRoutes: audit.missingExpected,
       unmanagedCount: audit.unmanagedCount,
     };

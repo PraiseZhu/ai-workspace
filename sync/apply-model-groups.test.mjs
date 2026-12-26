@@ -1942,3 +1942,79 @@ test('#691 存量与增量同步：安全移除受管路由中的 Opus 5.6 候�
     assert.equal(readFileSync(badFile, 'utf8'), originalBytes, `${label} 阻断后不得改动磁盘文件`);
   }
 });
+
+test('#691 回归：video-lead 含 Opus 5.6 + Opus 5.5 时预览与写入均先拒写且磁盘不动', (t) => {
+  const opus56 = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', effort: 'high' };
+  const opus55 = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'high' };
+  const astra = { agentKind: 'codex', providerId: 'openai-sub-x', model: 'gpt-6.3-astra', effort: 'xhigh' };
+  const file = writeModelGroups(t, [{ id: 'video-lead', name: 'Lead', strategy: 'order', candidates: [opus56, opus55] }]);
+  const before = readFileSync(file, 'utf8');
+  const desired = [{ id: 'praise-test', name: 'Test', strategy: 'order', candidates: [astra] }];
+
+  // 预览阶段就要拒绝
+  assert.throws(() => applyToFile(file, desired, PREFIX, { dryRun: true }), /阻断|禁用|无法安全/);
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.equal(existsSync(file + '.workspace-routes'), false);
+
+  // 实写与重试都拒绝且绝不改盘、不落状态文件
+  for (let i = 0; i < 2; i++) {
+    assert.throws(() => applyToFile(file, desired, PREFIX, { dryRun: false }), /阻断|禁用|无法安全/);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    assert.equal(existsSync(file + '.workspace-routes'), false);
+  }
+});
+
+test('#691 回归：--verify 对空列表、不存在文件、缺期望受管路由、空候选均返回 ok=false，且读取报错不泄露路径与 owner', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-guard-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // 1. 空文件列表不得假绿
+  const emptyRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(emptyRes.ok, false);
+
+  // 2. 显式 --file 不存在必须 ok=false 且 CLI 非零退出
+  const missingFile = join(dir, 'never-exists.json');
+  const missingRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [missingFile], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.files[0].exists, false);
+  assert.equal(missingRes.files[0].ok, false);
+  const cliMissing = spawnSync(
+    process.execPath,
+    [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--verify', '--device', 'm4-pro', '--file', missingFile, '--json'],
+    { encoding: 'utf8' },
+  );
+  assert.notEqual(cliMissing.status, 0, 'CLI --verify --file 不存在时必须非零退出');
+
+  // 3. 缺期望受管路由（删掉 praise-build / 缺 video-*）必须 ok=false
+  const partialFile = join(dir, 'partial.json');
+  writeFileSync(partialFile, JSON.stringify({
+    routes: [{ id: 'video-lead', candidates: [{ agentKind: 'codex', providerId: 'openai-sub-x', model: 'gpt-6.3-astra', effort: 'xhigh' }] }],
+  }));
+  const partialRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [partialFile], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(partialRes.ok, false);
+  assert.equal(partialRes.files[0].ok, false);
+  assert.ok(partialRes.files[0].missingExpectedRoutes.length > 0);
+
+  // 4. 全部期望路由都在但其中某条仅剩空候选列表，必须 ok=false
+  const fullRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ].map(r => (r.id === 'video-lead' ? { ...r, candidates: [] } : r));
+  const emptyCandFile = join(dir, 'empty-cand.json');
+  writeFileSync(emptyCandFile, JSON.stringify({ routes: fullRoutes }));
+  const emptyCandRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [emptyCandFile], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(emptyCandRes.ok, false);
+  assert.equal(emptyCandRes.files[0].ok, false);
+
+  // 5. IO 读取报错（ENOTDIR）不得泄露绝对路径或 ownerId
+  const blocker = join(dir, 'blocker-file');
+  writeFileSync(blocker, 'x');
+  const badIoPath = join(blocker, 'owners', 'SECRET_OWNER_999', 'model-groups.json');
+  const ioRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [badIoPath], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(ioRes.ok, false);
+  assert.equal(ioRes.files[0].ok, false);
+  assert.match(ioRes.files[0].error, /ENOTDIR/);
+  const dumped = JSON.stringify(ioRes);
+  assert.equal(dumped.includes(dir), false, '报错输出不得包含绝对目录路径');
+  assert.equal(dumped.includes('SECRET_OWNER_999'), false, '报错输出不得包含 ownerId');
+});
