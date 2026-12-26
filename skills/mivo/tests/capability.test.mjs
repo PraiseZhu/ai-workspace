@@ -330,6 +330,16 @@ test('SC2 CLI generates record file and version mismatch invalidates entire reco
       stop: 'preview',
       settings: {},
     };
+    const matching = evaluateMediaPlan({
+      schema: 'media-plan/v1',
+      intent,
+      capabilityFile: outPath,
+      runtime: {namespace: 'xd', pluginVersion: '1.2.3'},
+      state: {id: 'demo-multi', status: 'new'},
+    });
+    assert.equal(matching.action, 'inspect');
+    assert.deepEqual(matching.differences, []);
+
     const stale = evaluateMediaPlan({
       schema: 'media-plan/v1',
       intent,
@@ -339,9 +349,82 @@ test('SC2 CLI generates record file and version mismatch invalidates entire reco
     });
     assert.equal(stale.action, 'stop');
     assert.equal(stale.plan, null);
-    assert.ok(stale.differences.length >= 16);
+    assert.ok(stale.differences.length >= 17);
     assert.ok(stale.differences.every(d => d.path.startsWith('capability.') && d.code === 'unverified'));
   } finally {
     rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('SC2 generator extracts ratios/counts from generation tool params and rejects conflicts, request-only, preview representation, non-gen idempotency, and visibility mismatch', () => {
+  // 1. Ratios & counts extracted from aigc_run params even without outer ratios/counts
+  {
+    const plugin = syntheticFullPlugin();
+    delete plugin.ratios;
+    delete plugin.counts;
+    const rec = buildCapabilityRecord({plugin, readback: syntheticFullReadback(), verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.deepEqual(rec.capability.ratios, ['1:1', '9:16', '16:9']);
+    assert.deepEqual(rec.capability.counts, [1, 2, 3, 4]);
+  }
+  // 2. Conflicting namespace or pluginVersion invalidates entire record instead of relabeling
+  for (const args of [
+    {pluginVersion: '9.9.9'},
+    {namespace: 'local'},
+    {task: 'edit'},
+    {modelVersion: 'GEMINI_3_PRO_IMAGE'},
+  ]) {
+    const rec = buildCapabilityRecord({
+      plugin: syntheticFullPlugin(),
+      readback: syntheticFullReadback(),
+      verifiedAt: '2026-12-26T00:00:00Z',
+      ...args,
+    });
+    assert.equal(rec.pluginVersion, null);
+    for (const key of ['parameters', 'bindings', 'originals', 'readback', 'idempotency', 'visibility', 'roles', 'maxInputs', 'fee']) {
+      assert.equal(rec.evidence[key].result, 'unverified', `${JSON.stringify(args)} -> ${key}`);
+      assert.match(rec.evidence[key].reason, /conflicting/);
+    }
+  }
+  // 3. Request-side snapshot must not count as effective settings
+  {
+    const rb = syntheticFullReadback();
+    rb.result.request = rb.result.effectiveSettings;
+    delete rb.result.effectiveSettings;
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.parameters.result, 'unverified');
+    assert.equal(rec.evidence.bindings.result, 'unverified');
+    assert.equal(rec.evidence.readback.result, 'unverified');
+  }
+  // 4. representation='preview' must fail originals
+  {
+    const rb = syntheticFullReadback();
+    rb.result.result.media[0].representation = 'preview';
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.originals.result, 'unverified');
+    assert.match(rec.evidence.originals.reason, /preview|thumbnail/);
+  }
+  // 5. Idempotency parameter on non-generation tool (aigc_poll) or mismatched key name must stay unverified
+  {
+    const plugin = syntheticFullPlugin();
+    delete plugin.ghost.tools[0].parameters.properties.idempotencyKey;
+    plugin.ghost.tools[1].parameters.properties.idempotencyKey = {type: 'string'};
+    const rec = buildCapabilityRecord({plugin, readback: syntheticFullReadback(), verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.idempotency.result, 'unverified');
+  }
+  {
+    const rb = syntheticFullReadback();
+    delete rb.result.idempotencyKey;
+    rb.result.intentId = 'intent-secret-abc';
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.idempotency.result, 'unverified');
+  }
+  // 6. Contradictory readback visibility ('public' vs declared ['private','team']) must stay unverified
+  {
+    const rb = syntheticFullReadback();
+    rb.result.visibility = 'public';
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.visibility.result, 'unverified');
+    assert.deepEqual(rec.capability.visibility, []);
+    assert.match(rec.evidence.visibility.reason, /contradicts/);
   }
 });

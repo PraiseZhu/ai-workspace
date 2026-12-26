@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {evaluateMediaPlan as evaluate} from '../scripts/media-plan.mjs';
+import {buildCapabilityRecord} from '../scripts/capability.mjs';
 
 const image = (role, number) => ({id:'asset-' + number, number, role, sha256:String(number).repeat(64)});
 function fixture(task = 'concept', model = 'midjourney', version = '9', roles = ['composition','style']) {
@@ -226,10 +227,17 @@ function capabilityRecordFixture(overrides = {}) {
     idempotency: true,
     ...(overrides.capability ?? {}),
   };
-  const evidence = Object.fromEntries(
-    ['parameters', 'bindings', 'originals', 'readback', 'idempotency', 'visibility', 'roles', 'maxInputs', 'fee']
-      .map(key => [key, {result: true, source: 'synthetic', reason: 'verified'}]),
-  );
+  const evidence = {
+    parameters: {result: true, source: 'synthetic', reason: 'verified'},
+    bindings: {result: true, source: 'synthetic', reason: 'verified'},
+    originals: {result: true, source: 'synthetic', reason: 'verified'},
+    readback: {result: true, source: 'synthetic', reason: 'verified'},
+    idempotency: {result: true, source: 'synthetic', reason: 'verified'},
+    visibility: {result: true, value: capability.visibility, source: 'synthetic', reason: 'verified'},
+    roles: {result: true, value: capability.roles, source: 'synthetic', reason: 'verified'},
+    maxInputs: {result: true, value: capability.maxInputs, source: 'synthetic', reason: 'verified'},
+    fee: {result: true, value: 2, source: 'synthetic', reason: 'verified'},
+  };
   return {
     schema: 'mivo-capability/v1',
     provider: 'mivo',
@@ -336,6 +344,120 @@ test('SC3 media-plan accepts matching capability record file and invalidates all
     });
     assert.equal(blocked.action, 'stop');
     assert.ok(blocked.differences.some(d => d.path === 'capability.parameters' && d.code === 'unverified'));
+
+    // Missing evidence object invalidates the entire record
+    const noEvidence = capabilityRecordFixture();
+    delete noEvidence.evidence;
+    const blockedNoEv = evaluate({
+      schema: 'media-plan/v1',
+      intent,
+      capabilityRecord: noEvidence,
+      runtime: {namespace: 'xd', pluginVersion: '0.1.0'},
+      state: {id: 'chat-multi', status: 'new'},
+    });
+    assert.equal(blockedNoEv.action, 'stop');
+    assert.ok(blockedNoEv.differences.every(d => d.path.startsWith('capability.') && d.code === 'unverified'));
+
+    // Conflicting evidence.value overrides widened capability fields
+    const narrowed = capabilityRecordFixture({
+      evidence: {
+        visibility: {result: true, value: ['team'], source: 'synthetic', reason: 'verified'},
+        roles: {result: true, value: ['master'], source: 'synthetic', reason: 'verified'},
+        maxInputs: {result: true, value: 1, source: 'synthetic', reason: 'verified'},
+      },
+    });
+    const blockedNarrow = evaluate({
+      schema: 'media-plan/v1',
+      intent,
+      capabilityRecord: narrowed,
+      runtime: {namespace: 'xd', pluginVersion: '0.1.0'},
+      state: {id: 'chat-multi', status: 'new'},
+    });
+    assert.equal(blockedNarrow.action, 'stop');
+    assert.ok(blockedNarrow.differences.some(d => d.path === 'capability.visibility' && d.code === 'unsupported'));
+    assert.ok(blockedNarrow.differences.some(d => d.path === 'capability.roles' && d.code === 'unsupported'));
+    assert.ok(blockedNarrow.differences.some(d => d.path === 'capability.maxInputs' && d.code === 'unsupported'));
+
+    // Missing/unsupported fee evidence stops even when intent.fee is an integer
+    const unsupportedFee = capabilityRecordFixture({
+      evidence: {fee: {result: 'unsupported', value: null, source: 'synthetic', reason: 'no pricing'}},
+    });
+    const blockedFee = evaluate({
+      schema: 'media-plan/v1',
+      intent,
+      capabilityRecord: unsupportedFee,
+      runtime: {namespace: 'xd', pluginVersion: '0.1.0'},
+      state: {id: 'chat-multi', status: 'new'},
+    });
+    assert.equal(blockedFee.action, 'stop');
+    assert.ok(blockedFee.differences.some(d => d.path === 'capability.fee' && d.code === 'unsupported'));
+
+    // End-to-end: buildCapabilityRecord output directly feeds evaluateMediaPlan with zero differences
+    const generated = buildCapabilityRecord({
+      plugin: {
+        ok: true,
+        version: '1.2.3',
+        ghost: {
+          id: 'mivo',
+          namespace: 'xd',
+          tools: [
+            {
+              name: 'aigc_run',
+              parameters: {
+                type: 'object',
+                properties: {
+                  version: {type: 'string', enum: ['GEMINI_NANO_BANANA_2_1']},
+                  ratio: {type: 'string', enum: ['9:16']},
+                  count: {type: 'integer', minimum: 1, maximum: 2},
+                  visibility: {type: 'string', enum: ['private']},
+                  idempotencyKey: {type: 'string'},
+                  fee: {type: 'integer'},
+                  resources: {
+                    type: 'array',
+                    maxItems: 14,
+                    items: {type: 'object', properties: {role: {type: 'string', enum: ['master', 'style']}}},
+                  },
+                },
+              },
+            },
+            {name: 'aigc_poll', parameters: {type: 'object', properties: {task_id: {type: 'string'}}}},
+          ],
+        },
+        ratios: ['9:16'],
+        counts: [1],
+      },
+      readback: {
+        ok: true,
+        result: {
+          status: 'succeeded',
+          capability: 'mivo.image.nano',
+          idempotencyKey: 'synthetic-intent-key',
+          visibility: 'private',
+          billing: {fee: 2},
+          effectiveSettings: {
+            version: 'GEMINI_NANO_BANANA_2_1',
+            ratio: '9:16',
+            count: 1,
+            refs: [{id: 'r1', role: 'master'}, {id: 'r2', role: 'style'}],
+          },
+          result: {
+            media: [{kind: 'image', bytes: 1024, sha256: 'a'.repeat(64), url: `cindy-media://blobs/${'a'.repeat(64)}.png`}],
+          },
+        },
+      },
+      verifiedAt: '2026-12-26T00:00:00Z',
+    });
+    const actual = {...intent, provider: 'mivo', model: 'nano-banana'};
+    const e2eOk = evaluate({
+      schema: 'media-plan/v1',
+      intent,
+      actual,
+      capabilityRecord: generated,
+      runtime: {namespace: 'xd', pluginVersion: '1.2.3'},
+      state: {id: 'chat-multi', status: 'new'},
+    });
+    assert.equal(e2eOk.action, 'reserve');
+    assert.deepEqual(e2eOk.differences, []);
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

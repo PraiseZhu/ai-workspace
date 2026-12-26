@@ -58,7 +58,7 @@ function validatePlan(plan, route, fail) {
 
 function failAllCapabilitiesUnverified(plan, fail, metaFields = []) {
   for (const field of ['provider','channel','instance','task','model','version',
-    ...rules.locks, 'ratios','counts','visibility','maxInputs','roles',
+    ...rules.locks, 'ratios','counts','visibility','maxInputs','roles','fee',
     ...(plan.task === 'sample' ? ['settings'] : []), ...metaFields]) {
     fail('capability.' + field, 'unverified');
   }
@@ -100,7 +100,10 @@ function resolveCapability(plan, request, options, fail) {
 
   const runtime = options?.runtime ?? request.runtime;
   const metaFailures = [];
-  const validRec = record(capRec) && capRec.schema === CAPABILITY_SCHEMA && record(capRec.capability);
+  const validRec = record(capRec)
+    && capRec.schema === CAPABILITY_SCHEMA
+    && record(capRec.capability)
+    && record(capRec.evidence);
   const nsOk = validRec && validNamespace(capRec.namespace) && record(runtime)
     && validNamespace(runtime.namespace) && capRec.namespace === runtime.namespace;
   const verOk = validRec && nonempty(capRec.pluginVersion) && record(runtime)
@@ -114,13 +117,32 @@ function resolveCapability(plan, request, options, fail) {
   }
 
   const cap = structuredClone(capRec.capability);
-  if (record(capRec.evidence)) {
-    for (const key of rules.locks) {
-      if (capRec.evidence[key]?.result !== true) cap[key] = 'unverified';
-    }
-    if (capRec.evidence.visibility?.result !== true) cap.visibility = [];
-    if (capRec.evidence.roles?.result !== true) cap.roles = [];
-    if (capRec.evidence.maxInputs?.result !== true) cap.maxInputs = null;
+  const ev = capRec.evidence;
+  for (const key of rules.locks) {
+    cap[key] = ev[key]?.result === true && cap[key] === true ? true : 'unverified';
+  }
+  if (ev.visibility?.result === true && Array.isArray(ev.visibility.value)) {
+    const evVis = ev.visibility.value.filter(v => rules.visibility.includes(v));
+    cap.visibility = Array.isArray(cap.visibility) ? cap.visibility.filter(v => evVis.includes(v)) : [];
+  } else {
+    cap.visibility = [];
+  }
+  if (ev.roles?.result === true && Array.isArray(ev.roles.value)) {
+    const evRoles = ev.roles.value.filter(nonempty);
+    cap.roles = Array.isArray(cap.roles) ? cap.roles.filter(r => evRoles.includes(r)) : [];
+  } else {
+    cap.roles = [];
+  }
+  if (ev.maxInputs?.result === true && Number.isSafeInteger(ev.maxInputs.value) && ev.maxInputs.value >= 0) {
+    cap.maxInputs = Number.isSafeInteger(cap.maxInputs) && cap.maxInputs >= 0
+      ? Math.min(cap.maxInputs, ev.maxInputs.value)
+      : null;
+  } else {
+    cap.maxInputs = null;
+  }
+  const feeEv = ev.fee;
+  if (!(feeEv?.result === true && Number.isSafeInteger(feeEv.value) && feeEv.value >= 0)) {
+    fail('capability.fee', feeEv?.result === 'unsupported' ? 'unsupported' : 'unverified');
   }
   return {checked: false, cap};
 }

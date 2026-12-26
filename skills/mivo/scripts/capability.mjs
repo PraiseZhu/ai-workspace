@@ -18,35 +18,48 @@ const CAPABILITY_TO_ROUTE = Object.fromEntries(
 
 const COMPLETED_STATUSES = new Set(['succeeded', 'completed']);
 const IDEMPOTENCY_KEYS = ['idempotencyKey', 'idempotency_key', 'clientRequestId', 'intentId', 'dedupeKey'];
+const NON_ORIGINAL_REPRS = new Set(['preview', 'thumbnail']);
 const HEX64_RE = /^[a-f0-9]{64}$/i;
 
 function unwrapPlugin(raw) {
   if (!record(raw)) return {};
   if (record(raw.ghost)) {
-    return {
+    const out = {
       ...raw.ghost,
       version: raw.ghost.version ?? raw.version ?? raw.pluginVersion ?? raw.runtimeVersion ?? raw.runtime?.version ?? null,
       runtimeStatus: raw.runtimeStatus ?? null,
       ability: raw.ability ?? raw.ghost.ability ?? null,
       abilities: raw.abilities ?? raw.ghost.abilities ?? null,
     };
+    if (raw.ghost.ratios !== undefined || raw.ratios !== undefined) {
+      out.ratios = raw.ghost.ratios ?? raw.ratios;
+    }
+    if (raw.ghost.counts !== undefined || raw.counts !== undefined) {
+      out.counts = raw.ghost.counts ?? raw.counts;
+    }
+    return out;
   }
   return raw;
 }
 
 function unwrapAbility(raw, capabilityId) {
   if (!record(raw)) return null;
-  if (record(raw.result?.schema)) return raw.result.schema;
-  if (record(raw.schema) && nonempty(raw.schema.id)) return raw.schema;
-  if (record(raw.request) && nonempty(raw.id)) return raw;
-  if (Array.isArray(raw.abilities)) {
-    const match = raw.abilities.find(a => (a?.id ?? a?.schema?.id) === capabilityId) ?? raw.abilities[0];
+  let schema = null;
+  if (record(raw.result?.schema)) schema = raw.result.schema;
+  else if (record(raw.schema) && nonempty(raw.schema.id)) schema = raw.schema;
+  else if (record(raw.request) && nonempty(raw.id)) schema = raw;
+  else if (Array.isArray(raw.abilities)) {
+    const match = nonempty(capabilityId)
+      ? raw.abilities.find(a => (a?.id ?? a?.schema?.id) === capabilityId)
+      : raw.abilities[0];
     return unwrapAbility(match, capabilityId);
-  }
-  if (record(raw.abilities) && capabilityId && record(raw.abilities[capabilityId])) {
+  } else if (record(raw.abilities) && capabilityId && record(raw.abilities[capabilityId])) {
     return unwrapAbility(raw.abilities[capabilityId], capabilityId);
   }
-  return null;
+  if (schema && nonempty(capabilityId) && nonempty(schema.id) && schema.id !== capabilityId) {
+    return null;
+  }
+  return schema;
 }
 
 function unwrapReadback(raw) {
@@ -57,22 +70,47 @@ function unwrapReadback(raw) {
   return raw;
 }
 
-function resolveRuntimeVersion(plugin, pluginId, namespace, explicitVersion) {
-  if (nonempty(explicitVersion)) return explicitVersion.trim();
+function resolvePluginIdentity(plugin, pluginId, explicitNamespace, explicitVersion) {
+  const conflicts = [];
+  const hasPluginNs = Object.hasOwn(plugin, 'namespace') && plugin.namespace !== undefined;
+  let namespace;
+  if (hasPluginNs && explicitNamespace !== undefined && plugin.namespace !== explicitNamespace) {
+    conflicts.push('namespace');
+    namespace = '';
+  } else {
+    namespace = hasPluginNs ? plugin.namespace : (explicitNamespace !== undefined ? explicitNamespace : null);
+  }
+
+  const detectedVersions = new Set();
   for (const candidate of [plugin.pluginVersion, plugin.runtimeVersion, plugin.version, plugin.runtime?.version]) {
-    if (nonempty(candidate)) return candidate.trim();
+    if (nonempty(candidate)) detectedVersions.add(candidate.trim());
   }
   const plugins = plugin.runtimeStatus?.plugins ?? plugin.plugins;
-  if (Array.isArray(plugins)) {
+  if (Array.isArray(plugins) && !conflicts.includes('namespace')) {
     const expectedInstanceId = namespace === null
       ? `_root__${pluginId}`
       : nonempty(namespace) ? `_ns__${namespace}__${pluginId}` : null;
     const hit = plugins.find(p =>
       record(p) && p.id === pluginId && (!expectedInstanceId || p.instanceId === expectedInstanceId),
     );
-    if (nonempty(hit?.version)) return hit.version.trim();
+    if (nonempty(hit?.version)) detectedVersions.add(hit.version.trim());
   }
-  return null;
+
+  let pluginVersion = null;
+  if (detectedVersions.size > 1) {
+    conflicts.push('pluginVersion');
+  } else if (detectedVersions.size === 1) {
+    const [detected] = detectedVersions;
+    if (nonempty(explicitVersion) && explicitVersion.trim() !== detected) {
+      conflicts.push('pluginVersion');
+    } else {
+      pluginVersion = detected;
+    }
+  } else if (nonempty(explicitVersion)) {
+    pluginVersion = explicitVersion.trim();
+  }
+
+  return {namespace, pluginVersion, conflicts};
 }
 
 function findTool(tools, names) {
@@ -89,7 +127,6 @@ function extractEffectiveSource(readback) {
     ['effectiveSettings', readback.effectiveSettings],
     ['effectiveParams', readback.effectiveParams],
     ['actual', readback.actual],
-    ['request', readback.request],
     ['params', readback.params],
     ['settings', readback.settings],
   ];
@@ -174,17 +211,19 @@ function pickBindings(readback, effectiveObj) {
   return {label: null, items: null};
 }
 
-function pickIdempotency(readback, effectiveObj) {
+function pickIdempotency(readback, effectiveObj, allowedKeys = null) {
   const containers = [
     ['readback', readback],
     ['readback:effective', effectiveObj],
-    ['readback:request', readback.request],
     ['readback:actual', readback.actual],
   ];
+  const keys = allowedKeys && allowedKeys.size > 0
+    ? IDEMPOTENCY_KEYS.filter(k => allowedKeys.has(k))
+    : IDEMPOTENCY_KEYS;
   for (const [prefix, container] of containers) {
     if (!record(container)) continue;
-    for (const key of IDEMPOTENCY_KEYS) {
-      if (nonempty(container[key])) return {path: `${prefix}.${key}`};
+    for (const key of keys) {
+      if (nonempty(container[key])) return {path: `${prefix}.${key}`, key};
     }
   }
   return null;
@@ -195,11 +234,10 @@ function pickVisibility(readback, effectiveObj) {
     ['readback', readback],
     ['readback:effective', effectiveObj],
     ['readback:actual', readback.actual],
-    ['readback:request', readback.request],
   ]) {
     if (!record(container)) continue;
-    if (nonempty(container.visibility) && rules.visibility.includes(container.visibility)) {
-      return {path: `${prefix}.visibility`, value: container.visibility};
+    if (nonempty(container.visibility)) {
+      return {path: `${prefix}.visibility`, value: container.visibility.trim()};
     }
   }
   return null;
@@ -318,31 +356,66 @@ function extractMaxInputs(tools, ability, modelVersion) {
 }
 
 function extractRatios(plugin, ability, modelVersion) {
-  if (Array.isArray(plugin.ratios) && plugin.ratios.every(nonempty)) return [...plugin.ratios];
+  if (Array.isArray(plugin.ratios) && plugin.ratios.length && plugin.ratios.every(nonempty)) {
+    const valid = plugin.ratios.filter(r => rules.ratios.includes(r));
+    if (valid.length) return [...new Set(valid)];
+  }
   const ratioParam = ability?.request?.parameters?.['/payload/imgRatio'];
   if (record(ratioParam)) {
     const byVer = nonempty(modelVersion) && Array.isArray(ratioParam.enumByVersion?.[modelVersion])
       ? ratioParam.enumByVersion[modelVersion] : null;
     const list = byVer ?? (Array.isArray(ratioParam.enum) ? ratioParam.enum : null);
-    if (list) return list.filter(r => rules.ratios.includes(r));
+    if (list) {
+      const valid = list.filter(r => rules.ratios.includes(r));
+      if (valid.length) return [...new Set(valid)];
+    }
+  }
+  for (const tool of generationTools(plugin.tools)) {
+    const props = tool?.parameters?.properties;
+    if (!record(props)) continue;
+    for (const key of ['ratio', 'imgRatio', 'aspectRatio']) {
+      if (Array.isArray(props[key]?.enum)) {
+        const valid = props[key].enum.filter(r => rules.ratios.includes(r));
+        if (valid.length) return [...new Set(valid)];
+      }
+    }
   }
   return [];
 }
 
 function extractCounts(plugin, ability, modelVersion) {
-  if (Array.isArray(plugin.counts) && plugin.counts.every(n => Number.isSafeInteger(n) && n >= 1)) {
-    return [...plugin.counts];
+  if (Array.isArray(plugin.counts) && plugin.counts.length && plugin.counts.every(n => Number.isSafeInteger(n) && n >= 1)) {
+    return [...new Set(plugin.counts)];
   }
+  const expandRange = prop => {
+    if (!record(prop)) return null;
+    if (Array.isArray(prop.enum)) {
+      const valid = prop.enum.filter(n => Number.isSafeInteger(n) && n >= 1);
+      if (valid.length) return [...new Set(valid)];
+    }
+    if (Number.isSafeInteger(prop.minimum) && Number.isSafeInteger(prop.maximum)
+        && prop.minimum >= 1 && prop.maximum >= prop.minimum && prop.maximum <= 64) {
+      const out = [];
+      for (let i = prop.minimum; i <= prop.maximum; i++) out.push(i);
+      return out;
+    }
+    return null;
+  };
   const nParam = ability?.request?.parameters?.['/payload/n'];
   if (record(nParam)) {
     if (nonempty(modelVersion) && Array.isArray(nParam.enumByVersion?.[modelVersion])) {
-      return nParam.enumByVersion[modelVersion].filter(n => Number.isSafeInteger(n) && n >= 1);
+      const valid = nParam.enumByVersion[modelVersion].filter(n => Number.isSafeInteger(n) && n >= 1);
+      if (valid.length) return [...new Set(valid)];
     }
-    if (Number.isSafeInteger(nParam.minimum) && Number.isSafeInteger(nParam.maximum)
-        && nParam.minimum >= 1 && nParam.maximum >= nParam.minimum && nParam.maximum <= 64) {
-      const out = [];
-      for (let i = nParam.minimum; i <= nParam.maximum; i++) out.push(i);
-      return out;
+    const expanded = expandRange(nParam);
+    if (expanded) return expanded;
+  }
+  for (const tool of generationTools(plugin.tools)) {
+    const props = tool?.parameters?.properties;
+    if (!record(props)) continue;
+    for (const key of ['count', 'n']) {
+      const expanded = expandRange(props[key]);
+      if (expanded) return expanded;
     }
   }
   return [];
@@ -350,12 +423,10 @@ function extractCounts(plugin, ability, modelVersion) {
 
 function extractPricingSchema(tools, ability) {
   const sources = [];
-  if (Array.isArray(tools)) {
-    for (const tool of tools) {
-      const props = tool?.parameters?.properties;
-      if (record(props) && ['fee', 'unitPrice', 'cost', 'pricing'].some(k => Object.hasOwn(props, k))) {
-        sources.push(`plugin:tools.${tool.name}.parameters`);
-      }
+  for (const tool of generationTools(tools)) {
+    const props = tool?.parameters?.properties;
+    if (record(props) && ['fee', 'unitPrice', 'cost', 'pricing'].some(k => Object.hasOwn(props, k))) {
+      sources.push(`plugin:tools.${tool.name}.parameters`);
     }
   }
   if (record(ability) && ['pricing', 'fee', 'unitPrice', 'cost'].some(k => Object.hasOwn(ability, k))) {
@@ -386,19 +457,17 @@ function hasStructuredParamSchema(tools, ability) {
 
 function hasBindingSchema(tools) {
   const sources = [];
-  if (Array.isArray(tools)) {
-    for (const tool of tools) {
-      const props = tool?.parameters?.properties;
-      if (!record(props)) continue;
-      if (Array.isArray(props.resources?.items?.properties?.role?.enum)) {
-        sources.push(`plugin:tools.${tool.name}.parameters.resources.items.role.enum`);
-      }
-      if (record(props.params?.properties?.resources)) {
-        sources.push(`plugin:tools.${tool.name}.parameters.params.resources`);
-      }
-      if (record(props.bindings)) {
-        sources.push(`plugin:tools.${tool.name}.parameters.bindings`);
-      }
+  for (const tool of generationTools(tools)) {
+    const props = tool?.parameters?.properties;
+    if (!record(props)) continue;
+    if (Array.isArray(props.resources?.items?.properties?.role?.enum)) {
+      sources.push(`plugin:tools.${tool.name}.parameters.resources.items.role.enum`);
+    }
+    if (record(props.params?.properties?.resources)) {
+      sources.push(`plugin:tools.${tool.name}.parameters.params.resources`);
+    }
+    if (record(props.bindings)) {
+      sources.push(`plugin:tools.${tool.name}.parameters.bindings`);
     }
   }
   return sources;
@@ -406,16 +475,18 @@ function hasBindingSchema(tools) {
 
 function hasIdempotencyParam(tools) {
   const sources = [];
-  if (Array.isArray(tools)) {
-    for (const tool of tools) {
-      const props = tool?.parameters?.properties;
-      if (!record(props)) continue;
-      for (const key of IDEMPOTENCY_KEYS) {
-        if (Object.hasOwn(props, key)) sources.push(`plugin:tools.${tool.name}.parameters.${key}`);
+  const keys = new Set();
+  for (const tool of generationTools(tools)) {
+    const props = tool?.parameters?.properties;
+    if (!record(props)) continue;
+    for (const key of IDEMPOTENCY_KEYS) {
+      if (Object.hasOwn(props, key)) {
+        keys.add(key);
+        sources.push(`plugin:tools.${tool.name}.parameters.${key}`);
       }
     }
   }
-  return sources;
+  return {keys, sources};
 }
 
 function inferModelVersion(explicit, effectiveObj, ability, plugin) {
@@ -439,19 +510,23 @@ export function buildCapabilityRecord(input) {
   const ability = unwrapAbility(req.ability ?? plugin.ability ?? plugin.abilities, capabilityId);
 
   const pluginId = nonempty(plugin.id) ? plugin.id.trim() : 'mivo';
-  const namespace = req.namespace !== undefined ? req.namespace
-    : (plugin.namespace !== undefined ? plugin.namespace : null);
-  const pluginVersion = resolveRuntimeVersion(plugin, pluginId, namespace, req.pluginVersion);
+  const {namespace, pluginVersion, conflicts} = resolvePluginIdentity(
+    plugin,
+    pluginId,
+    req.namespace,
+    req.pluginVersion,
+  );
   const verifiedAt = nonempty(req.verifiedAt) ? req.verifiedAt.trim() : new Date().toISOString();
   const channel = nonempty(req.channel) ? req.channel.trim()
     : (nonempty(plugin.channel) ? plugin.channel.trim() : 'chat');
   const mapped = capabilityId ? CAPABILITY_TO_ROUTE[capabilityId] : null;
-  const task = nonempty(req.task) ? req.task.trim()
-    : nonempty(plugin.task) ? plugin.task.trim()
-    : (mapped?.task ?? null);
-  const model = nonempty(req.model) ? req.model.trim()
+  if (mapped && nonempty(req.task) && req.task.trim() !== mapped.task) conflicts.push('task');
+  if (mapped && nonempty(req.model) && req.model.trim() !== mapped.model) conflicts.push('model');
+  const task = mapped?.task ?? (nonempty(req.task) ? req.task.trim()
+    : nonempty(plugin.task) ? plugin.task.trim() : null);
+  const model = mapped?.model ?? (nonempty(req.model) ? req.model.trim()
     : nonempty(plugin.model) ? plugin.model.trim()
-    : (mapped?.model ?? (task && rules.routes[task]?.model) ?? null);
+    : (task && rules.routes[task]?.model) ?? null);
   const instance = nonempty(req.instance) ? req.instance.trim()
     : nonempty(plugin.instance) ? plugin.instance.trim()
     : `${pluginId}:${namespace === null ? 'root' : String(namespace)}`;
@@ -459,11 +534,60 @@ export function buildCapabilityRecord(input) {
   const tools = Array.isArray(plugin.tools) ? plugin.tools : [];
   const readbackCompleted = nonempty(readback.status) && COMPLETED_STATUSES.has(readback.status);
   const {label: effLabel, obj: effObj} = extractEffectiveSource(readback);
-  const modelVersion = inferModelVersion(req.modelVersion, effObj, ability, plugin);
+  const rbVersion = readbackCompleted ? pickVersion(effObj) : null;
+  if (rbVersion && nonempty(req.modelVersion) && req.modelVersion.trim() !== rbVersion) {
+    conflicts.push('modelVersion');
+  }
+  const modelVersion = rbVersion ?? inferModelVersion(req.modelVersion, effObj, ability, plugin);
+
+  if (conflicts.length > 0) {
+    const reason = `conflicting ${[...new Set(conflicts)].join(', ')} between source detail and explicit argument`;
+    const invalidatedBool = () => ({result: 'unverified', source: 'plugin:metadata', reason});
+    const evidence = {
+      parameters: invalidatedBool(),
+      bindings: invalidatedBool(),
+      originals: invalidatedBool(),
+      readback: invalidatedBool(),
+      idempotency: invalidatedBool(),
+      visibility: {result: 'unverified', value: [], source: 'plugin:metadata', reason},
+      roles: {result: 'unverified', value: [], source: 'plugin:metadata', reason},
+      maxInputs: {result: 'unverified', value: null, source: 'plugin:metadata', reason},
+      fee: {result: 'unverified', value: null, source: 'plugin:metadata', reason},
+    };
+    const capability = {
+      provider: rules.provider,
+      instance,
+      channel,
+      task,
+      model,
+      version: null,
+      ratios: [],
+      counts: [],
+      visibility: [],
+      roles: [],
+      maxInputs: null,
+      parameters: 'unverified',
+      bindings: 'unverified',
+      originals: 'unverified',
+      readback: 'unverified',
+      idempotency: 'unverified',
+    };
+    return {
+      schema: CAPABILITY_SCHEMA,
+      provider: rules.provider,
+      pluginId,
+      namespace: conflicts.includes('namespace') ? '' : namespace,
+      pluginVersion: null,
+      verifiedAt,
+      channel,
+      capabilityId,
+      evidence,
+      capability,
+    };
+  }
 
   // 1. parameters (参数可锁)
   const paramSchema = hasStructuredParamSchema(tools, ability);
-  const rbVersion = readbackCompleted ? pickVersion(effObj) : null;
   const rbRatio = readbackCompleted ? pickRatio(effObj) : null;
   const rbCount = readbackCompleted ? pickCount(effObj) : null;
   const paramMissing = [];
@@ -527,7 +651,13 @@ export function buildCapabilityRecord(input) {
   else if (!Array.isArray(mediaList) || mediaList.length === 0) {
     origMissing.push('readback.result.media');
   } else {
-    const hasBadKind = mediaList.some(m => ['preview', 'thumbnail'].includes(m?.kind) || m?.representation === 'thumbnail');
+    const hasBadKind = mediaList.some(m =>
+      !record(m)
+      || NON_ORIGINAL_REPRS.has(String(m.kind ?? '').toLowerCase())
+      || NON_ORIGINAL_REPRS.has(String(m.representation ?? '').toLowerCase())
+      || m.isPreview === true
+      || m.isThumbnail === true,
+    );
     const allSha = mediaList.every(m => record(m) && nonempty(m.sha256) && HEX64_RE.test(m.sha256));
     const allBytes = mediaList.every(m => record(m) && Number.isSafeInteger(m.bytes) && m.bytes > 0);
     const allLocator = mediaList.every(m => record(m) && (
@@ -579,26 +709,27 @@ export function buildCapabilityRecord(input) {
 
   // 5. idempotency (按意图防重复提交)
   const idemSchema = hasIdempotencyParam(tools);
-  const rbIdem = readbackCompleted ? pickIdempotency(readback, effObj) : null;
+  const rbIdem = readbackCompleted ? pickIdempotency(readback, effObj, idemSchema.keys) : null;
   const idemMissing = [];
-  if (!idemSchema.length) idemMissing.push('plugin idempotency parameter (idempotencyKey/intentId)');
+  if (!idemSchema.sources.length) idemMissing.push('plugin generation tool idempotency parameter (idempotencyKey/intentId)');
   if (!readbackCompleted) idemMissing.push('completed task readback');
-  else if (!rbIdem) idemMissing.push('readback idempotency key (idempotencyKey/intentId)');
+  else if (!rbIdem) idemMissing.push('matching readback idempotency key (idempotencyKey/intentId)');
   const idempotencyEv = idemMissing.length === 0
     ? {
         result: true,
-        source: `${idemSchema.join('; ')} + ${rbIdem.path}`,
-        reason: 'plugin generation tool declares idempotency key parameter and readback echoes it',
+        source: `${idemSchema.sources.join('; ')} + ${rbIdem.path}`,
+        reason: 'plugin generation tool declares idempotency key parameter and readback echoes matching key',
       }
     : {
         result: 'unverified',
-        source: idemSchema.length ? idemSchema.join('; ') : 'plugin:tools + readback',
+        source: idemSchema.sources.length ? idemSchema.sources.join('; ') : 'plugin:tools + readback',
         reason: `missing ${idemMissing.join(', ')}`,
       };
 
   // 6. visibility (私有可见)
   const visSchema = extractToolVisibilityEnum(tools, ability);
   const rbVis = readbackCompleted ? pickVisibility(readback, effObj) : null;
+  const rbVisMatches = Boolean(rbVis && rules.visibility.includes(rbVis.value) && visSchema.values.includes(rbVis.value));
   let visibilityEv;
   if (!visSchema.values.length) {
     visibilityEv = {
@@ -614,12 +745,19 @@ export function buildCapabilityRecord(input) {
       source: visSchema.sources.join('; '),
       reason: !readbackCompleted ? 'missing completed task readback' : 'missing readback.visibility',
     };
+  } else if (!rbVisMatches) {
+    visibilityEv = {
+      result: 'unverified',
+      value: [],
+      source: `${visSchema.sources.join('; ')} + ${rbVis.path}`,
+      reason: `readback visibility (${rbVis.value}) contradicts declared schema (${visSchema.values.join('/')})`,
+    };
   } else {
     visibilityEv = {
       result: true,
       value: visSchema.values,
       source: `${visSchema.sources.join('; ')} + ${rbVis.path}`,
-      reason: 'plugin/ability declares visibility enum and completed readback confirms visibility',
+      reason: 'plugin/ability declares visibility enum and completed readback confirms declared visibility',
     };
   }
 

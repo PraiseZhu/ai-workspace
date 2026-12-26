@@ -84,10 +84,10 @@ node skills/mivo/scripts/capability.mjs \
 | `visibility`（私有可见） | 核对工具/能力 Schema 声明 `visibility` 枚举（`private`/`team`/`public`），且回读确认可见性 | `unsupported` | 工具与能力 Schema 均无私有可见开关，按 `capability.visibility: unsupported` 停下 |
 | `roles`（逐图角色） | 核对 `resources[].role` 为受约束结构化枚举或能力声明专用角色槽（非自由文本） | `unsupported` | `resources[].role` 为自然语言说明，Nano/Seedream/Midjourney 能力仅暴露平铺 `images` 数组，有参考图时按 `capability.roles: unsupported` 停下 |
 | `maxInputs`（输入张数上限） | 取插件工具 `resources.maxItems` 与能力 Schema `maxItems`/`maxItemsByVersion` 的交集 | `true` | 已核实：`mivo.image.nano` 上限 14（Pro/Flash 10）、`mivo.image.seedream` 10、`mivo.image.gpt` 10、`mivo.image.midjourney` 5 |
-| `fee`（单价） | 核对能力定价字段及已完成回读中的非负整数费用字段（`fee`/`unitPrice`/`cost`/`credits`） | `unsupported` | 插件详情、能力 Schema 与 `aigc_poll` 回读均无单价/扣费字段；无法凭实例填合法 `fee` 时按 `fee: invalid` 停下 |
+| `fee`（单价） | 核对能力定价字段及已完成回读中的非负整数费用字段（`fee`/`unitPrice`/`cost`/`credits`） | `unsupported` | 插件详情、能力 Schema 与 `aigc_poll` 回读均无单价/扣费字段；走能力记录路径时按 `capability.fee: unsupported` 停下（无法凭实例填合法 `intent.fee` 时另报 `fee: invalid`） |
 
 ### 版本作废规则与产品侧缺口停点
 
-- `media-plan.mjs` 可通过 `capabilityFile` / `capabilityRecord`（或 CLI `--capability-file <路径> --namespace <命名空间> --plugin-version <版本>`）读取能力记录，并必须同时传入当前运行实例的 `runtime: {namespace, pluginVersion}`。
-- 只要记录缺失/无法解析、`schema` 不是 `mivo-capability/v1`、缺 `runtime`，或记录的 `namespace`、`pluginVersion` 与当前运行实例任一不符，整份记录立即作废：**全部能力项均报 `unverified`**，`plan` 为 `null`，`action` 为 `stop`，必须重新只读取证生成新记录。
+- `media-plan.mjs` 可通过 `capabilityFile` / `capabilityRecord`（或 CLI `--capability-file <路径> --namespace <命名空间> --plugin-version <版本>`）读取能力记录，并必须同时传入当前运行实例的 `runtime: {namespace, pluginVersion}`。生成记录时 `--namespace` / `--plugin-version` 仅用于补缺；若与插件详情自带命名空间或版本冲突，整份记录立即判作废，禁止重标旧实例证据。
+- 只要记录缺失/无法解析、`schema` 不是 `mivo-capability/v1`、缺 `evidence` 或 `runtime`，或记录的 `namespace`、`pluginVersion` 与当前运行实例任一不符，整份记录立即作废：**全部能力项均报 `unverified`**，`plan` 为 `null`，`action` 为 `stop`，必须重新只读取证生成新记录。读取时还会逐项按 `evidence` 的 `result` 与 `value`（含 `visibility`、`roles`、`maxInputs`、`fee`）交叉校验规范段，防止手工改写 `capability` 绕过缺证。
 - 任何产品侧未核实（`unverified`）或不支持（`unsupported`）的项都照旧判停，不得改写记录、不得放宽 `media-plan.mjs` 判停条件、不得用提示词替代结构化证据。
