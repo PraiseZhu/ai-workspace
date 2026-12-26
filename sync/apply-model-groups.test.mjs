@@ -2099,3 +2099,65 @@ test('#691 复审回归：merged.model 命中 Opus 5.6 时只记录实际匹配�
   assert.ok(hit.models.some(m => m.includes('merged.model') && m.includes('claude-opus-5-6')), 'models 须记录实际命中的 claude-opus-5-6 并标出 merged.model');
   assert.deepEqual(hit.matches, [{ field: 'merged.model', value: 'claude-opus-5-6' }]);
 });
+
+test('#691 三轮回归：video-lead 仅剩不可识别模型或非法 harness 候选时预览与实写均阻断不动盘，有效 Astra 照常剥离', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'migrate-identity-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ];
+  const opus56 = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', effort: 'high' };
+  const baseAstra = baseRoutes.find(r => r.id === 'video-lead').candidates[0];
+
+  for (const [tag, agentKind, model] of [
+    ['unknown-model', 'codex', 'unknown'],
+    ['bad-harness', 'bad-engine', 'gpt-6.3-astra'],
+  ]) {
+    await t.test(`5.6 + ${tag} 预览与实写均阻断且磁盘不动`, () => {
+      const routes = baseRoutes.map(r => (
+        r.id === 'video-lead'
+          ? { ...r, candidates: [opus56, { ...baseAstra, agentKind, model }] }
+          : r
+      ));
+      const file = join(dir, `${tag}.json`);
+      const initial = JSON.stringify({ routes });
+      writeFileSync(file, initial);
+
+      const preview = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], dryRun: true, spec: SPEC, videoSpec: VIDEO });
+      assert.ok(preview.error, `${tag}: 预览阶段必须阻断`);
+      assert.equal(preview.results[0].action, 'error', `${tag}: 预览 action 必须为 error`);
+      assert.ok(preview.results[0].blockedReasons?.some(b => b.id === 'video-lead'), `${tag}: 预览须返回 blockedReasons`);
+      assert.equal(readFileSync(file, 'utf8'), initial, `${tag}: 预览不得改盘`);
+
+      const committed = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+      assert.ok(committed.error, `${tag}: 实写阶段必须阻断`);
+      assert.equal(committed.results[0].action, 'error', `${tag}: 实写 action 必须为 error`);
+      assert.ok(committed.results[0].blockedReasons?.some(b => b.id === 'video-lead'), `${tag}: 实写须返回 blockedReasons`);
+      assert.equal(readFileSync(file, 'utf8'), initial, `${tag}: 实写阻断后磁盘必须不动`);
+      assert.equal(existsSync(file + '.workspace-routes'), false, `${tag}: 阻断后不得写入状态文件`);
+    });
+  }
+
+  await t.test('对照：5.6 + 有效 Astra 仍正常剥离且 --verify 全绿', () => {
+    const validRoutes = baseRoutes.map(r => (
+      r.id === 'video-lead'
+        ? { ...r, candidates: [opus56, { ...baseAstra, agentKind: 'codex', model: 'gpt-6.3-astra' }] }
+        : r
+    ));
+    const validFile = join(dir, 'valid-astra.json');
+    writeFileSync(validFile, JSON.stringify({ routes: validRoutes }));
+    const validPreview = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [validFile], dryRun: true, spec: SPEC, videoSpec: VIDEO });
+    assert.equal(validPreview.error, undefined);
+    assert.equal(validPreview.results[0].action, 'would-update');
+    const validCommit = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [validFile], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(validCommit.error, undefined);
+    assert.equal(validCommit.results[0].action, 'updated');
+    assert.deepEqual(validCommit.results[0].sanitized, ['video-lead']);
+    const leftModels = JSON.parse(readFileSync(validFile, 'utf8')).routes.find(r => r.id === 'video-lead').candidates.map(c => c.model);
+    assert.deepEqual(leftModels, ['gpt-6.3-astra']);
+    const verified = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [validFile], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.files[0].unverifiedRoutes, []);
+  });
+});

@@ -26,13 +26,31 @@ export function hasOpus56Candidate(route) {
   return Array.isArray(route?.candidates) && route.candidates.some(isOpus56Candidate);
 }
 
+const VALID_HARNESSES = new Set(['acp', 'codex', 'pi', 'cc']);
+const PLACEHOLDER_MODEL_RE = /^(?:unknown|null|undefined|auto|default|n\/a|-)$/;
+
+function candidateIdentityIssue(candidate) {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return '候选不是有效对象，无法确定 model / harness 身份';
+  }
+  const rawHarness = typeof candidate.agentKind === 'string' ? candidate.agentKind.trim().toLowerCase() : '';
+  const harness = rawHarness.replace(/^claude-code$/, 'cc').replace(/^(?:antigravity|agy)$/, 'acp');
+  const rawModel = typeof candidate.model === 'string' ? candidate.model.trim().toLowerCase() : '';
+  const model = rawModel === 'n/a' ? '' : rawModel.split('/').at(-1);
+  const badHarness = !VALID_HARNESSES.has(harness);
+  const badModel = !model || PLACEHOLDER_MODEL_RE.test(model);
+  if (badHarness && badModel) return '候选缺少可识别的 model 与 harness 身份';
+  if (badModel) return '候选缺少可识别的 model 身份';
+  if (badHarness) return '候选缺少可识别的 harness 身份';
+  return null;
+}
+
 function isValidNonFallbackCandidate(candidate) {
   return Boolean(
     candidate &&
     typeof candidate === 'object' &&
-    typeof candidate.agentKind === 'string' && candidate.agentKind.trim() &&
+    !candidateIdentityIssue(candidate) &&
     typeof candidate.providerId === 'string' && candidate.providerId.trim() &&
-    typeof candidate.model === 'string' && candidate.model.trim() &&
     candidate.tier !== 'fallback',
   );
 }
@@ -276,25 +294,6 @@ export function sanitizeManagedBannedCandidates(config, { prefixes = ['praise-',
     sanitized,
     blockedReasons,
   };
-}
-
-const VALID_HARNESSES = new Set(['acp', 'codex', 'pi', 'cc']);
-const PLACEHOLDER_MODEL_RE = /^(?:unknown|null|undefined|auto|default|n\/a|-)$/;
-
-function candidateIdentityIssue(candidate) {
-  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
-    return '候选不是有效对象，无法确定 model / harness 身份';
-  }
-  const rawHarness = typeof candidate.agentKind === 'string' ? candidate.agentKind.trim().toLowerCase() : '';
-  const harness = rawHarness.replace(/^claude-code$/, 'cc').replace(/^(?:antigravity|agy)$/, 'acp');
-  const rawModel = typeof candidate.model === 'string' ? candidate.model.trim().toLowerCase() : '';
-  const model = rawModel === 'n/a' ? '' : rawModel.split('/').at(-1);
-  const badHarness = !VALID_HARNESSES.has(harness);
-  const badModel = !model || PLACEHOLDER_MODEL_RE.test(model);
-  if (badHarness && badModel) return '候选缺少可识别的 model 与 harness 身份';
-  if (badModel) return '候选缺少可识别的 model 身份';
-  if (badHarness) return '候选缺少可识别的 harness 身份';
-  return null;
 }
 
 function matchedOpus56Entries(candidates) {
