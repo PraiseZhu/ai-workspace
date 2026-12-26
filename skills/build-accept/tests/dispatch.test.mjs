@@ -3213,6 +3213,7 @@ test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispat
       '## 授权单\n{"entries":[]}',
     ].join('\n\n');
 
+    const charterBody808 = '批准执行章程：2026-12-26\n\n<!-- approve-exec:charter v1 {"schema":"approve-exec/charter@1","merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":true,"max_parallel":4,"manual_test":"用户","user_words":"批准执行","lead_session":"local:m3max@PraiseZhu/ai-workspace#808","acceptor_session":"local:build","mode":"direct","authorization":{"entries":[],"admin":false,"changeCI":false}} -->';
     const issues = {
       801: { title: '在推根单', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T01:00:00Z', body: makeBody('skills/a.mjs'), comments: [{ id: 1, user: { login: 'PraiseZhu' }, body: charterBody }], state: 'OPEN' },
       802: { title: '候选 P0 可派', priority: 'P0', status: 'Todo', createdAt: '2026-12-21T01:00:00Z', body: makeBody('skills/b.mjs'), comments: [], state: 'OPEN' },
@@ -3221,6 +3222,7 @@ test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispat
       805: { title: '候选 P2 依赖排队', priority: 'P2', status: 'Todo', createdAt: '2026-12-24T01:00:00Z', body: makeBody('skills/e.mjs', '等 PraiseZhu/ai-workspace#801 合入后再开工'), comments: [], state: 'OPEN' },
       806: { title: '无优先级排除', priority: null, status: 'Todo', createdAt: '2026-12-25T01:00:00Z', body: makeBody('skills/f.mjs'), comments: [], state: 'OPEN' },
       807: { title: '挂 hold 排除', priority: 'P1', status: 'Todo', createdAt: '2026-12-26T01:00:00Z', body: makeBody('skills/g.mjs'), comments: [], state: 'OPEN', labels: ['hold'] },
+      808: { title: '已有章程待回退补读', priority: 'P1', status: 'Todo', createdAt: '2026-12-22T12:00:00Z', body: makeBody('skills/h.mjs'), comments: [{ id: 8081, user: { login: 'PraiseZhu' }, body: charterBody808 }], state: 'OPEN' },
     };
 
     const boardClient = {
@@ -3303,10 +3305,11 @@ test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispat
       collectors: sharedCollectors,
     });
 
-    // 2) 有界并发（concurrency = 4，故意让靠后的 issue 更早完成，验证结果顺序与串行一致；且对 #803 预取故意报错验证回退）
+    // 2) 有界并发（concurrency = 4，故意让靠后的 issue 更早完成，验证结果顺序与串行一致；
+    //    且对带真实章程评论的 #808 预取抛可重试 HTTP 502，验证仅该条评论回退到同步 gh 补读且读出章程，空数组会直接误派导致断言失败）
     let inFlight = 0;
     let maxInFlight = 0;
-    let syncFallbackHits = 0;
+    let syncComment808Hits = 0;
     const asyncGh = async (args) => {
       inFlight += 1;
       if (inFlight > maxInFlight) maxInFlight = inFlight;
@@ -3314,10 +3317,10 @@ test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispat
         const numMatch = /issues\/(\d+)/.exec(String(args[1] ?? ''));
         const num = numMatch ? Number(numMatch[1]) : 805;
         // 编号越靠前延迟越长，强制乱序返回
-        const delayMs = Math.max(2, (808 - num) * 6);
+        const delayMs = Math.max(2, (809 - num) * 6);
         await new Promise((resolve) => setTimeout(resolve, delayMs));
-        if (String(args[1]).includes('issues/803/comments')) {
-          throw new Error('simulated transient prefetch failure');
+        if (String(args[1]).includes('issues/808/comments')) {
+          throw new Error('gh: HTTP 502 Bad Gateway');
         }
         return respond(args);
       } finally {
@@ -3325,7 +3328,9 @@ test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispat
       }
     };
     const fallbackSyncGh = (args) => {
-      syncFallbackHits += 1;
+      if (String(args[1] ?? '').includes('issues/808/comments')) {
+        syncComment808Hits += 1;
+      }
       return respond(args);
     };
     fallbackSyncGh.owner = 'PraiseZhu';
@@ -3344,7 +3349,7 @@ test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispat
 
     assert.ok(maxInFlight > 1, `期望发生真实并发，实际 maxInFlight=${maxInFlight}`);
     assert.ok(maxInFlight <= 4, `并发不得超过上限 4，实际 maxInFlight=${maxInFlight}`);
-    assert.ok(syncFallbackHits >= 1, '预取失败的 #803 评论应回退到同步 gh 补读');
+    assert.equal(syncComment808Hits, 1, '预取遇 HTTP 502 的 #808 评论应精确回退到同步 gh 补读 1 次');
     assert.deepEqual(concurrent.toDispatch, serial.toDispatch);
     assert.deepEqual(concurrent.queued, serial.queued);
     assert.deepEqual(concurrent.excluded, serial.excluded);
@@ -3352,6 +3357,177 @@ test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispat
     assert.deepEqual(concurrent.activeRoots, serial.activeRoots);
     assert.equal(concurrent.toDispatch.map((x) => x.ref).join(','), 'PraiseZhu/ai-workspace#802,PraiseZhu/ai-workspace#803');
     assert.equal(concurrent.queued.map((x) => x.ref).join(','), 'PraiseZhu/ai-workspace#804,PraiseZhu/ai-workspace#805');
+    assert.ok(
+      concurrent.excluded.some((x) => x.ref === 'PraiseZhu/ai-workspace#808' && x.reason === 'has_charter'),
+      '#808 经同步补读后必须识别为已有章程并记为 has_charter（若误缓存空数组则会误进 toDispatch）',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#776 SC2：预取遇 HTTP 429 与 GraphQL 失败绝不重试或跨波次重发，派单结果与串行一致', async () => {
+  const dir = makeTempDir('dispatch-429-parity-776-');
+  try {
+    const charterBody = '批准执行章程：2026-12-26\n\n<!-- approve-exec:charter v1 {"schema":"approve-exec/charter@1","merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":true,"max_parallel":4,"manual_test":"用户","user_words":"批准执行","lead_session":"local:m3max@PraiseZhu/ai-workspace#801","acceptor_session":"local:build","mode":"direct","authorization":{"entries":[],"admin":false,"changeCI":false}} -->';
+    const makeBody = (scope) => [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      `## 范围\n- \`${scope}\`：改`,
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+      '## 真实环境\n不涉及：离线单测',
+      '## 授权单\n{"entries":[]}',
+    ].join('\n\n');
+
+    const issues = {
+      801: { title: '在推根单', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T01:00:00Z', body: makeBody('skills/a.mjs'), comments: [{ id: 1, user: { login: 'PraiseZhu' }, body: charterBody }], state: 'OPEN' },
+      802: { title: '候选 P0 可派', priority: 'P0', status: 'Todo', createdAt: '2026-12-21T01:00:00Z', body: makeBody('skills/b.mjs'), comments: [], state: 'OPEN' },
+      803: { title: '候选 P1 遇 429', priority: 'P1', status: 'Todo', createdAt: '2026-12-22T01:00:00Z', body: makeBody('skills/c.mjs'), comments: [], state: 'OPEN' },
+    };
+
+    const boardClient = {
+      graphql(query) {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_429', updatedAt: '2026-12-26T00:00:00Z', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: Object.entries(issues).map(([num, cfg]) => ({
+                id: `PVTI_${num}`,
+                status: { name: cfg.status },
+                priority: { name: cfg.priority },
+                kind: null,
+                group: { optionId: 'g1', name: 'Praise Issue' },
+                prs: { text: '' },
+                acceptance: null,
+                verdict: { text: '' },
+                content: {
+                  url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+                  title: cfg.title,
+                  body: cfg.body,
+                  state: cfg.state,
+                  createdAt: cfg.createdAt,
+                  updatedAt: cfg.createdAt,
+                  author: { login: 'PraiseZhu' },
+                  labels: { nodes: [] },
+                  assignees: { nodes: [] },
+                },
+              })),
+            },
+          },
+        };
+      },
+    };
+
+    const sharedCollectors = {
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    const fixedNow = Date.parse('2026-12-26T12:00:00Z');
+
+    const makeStatefulResponder = () => {
+      let comment803Calls = 0;
+      let graphqlCalls = 0;
+      const respond = (args) => {
+        const key = args.join(' ');
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          graphqlCalls += 1;
+          throw new Error('gh: HTTP 429 Too Many Requests');
+        }
+        if (key === 'api repos/PraiseZhu/ai-workspace/issues/803/comments?per_page=100&page=1') {
+          comment803Calls += 1;
+          // 第一次 429，如果被错误重试则第二次返回 []（将改变派单结果）
+          if (comment803Calls === 1) throw new Error('gh: HTTP 429 Too Many Requests');
+          return [];
+        }
+        const mComment = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
+        if (mComment) return issues[Number(mComment[1])].comments;
+        const mSub = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/sub_issues\?per_page=100$/.exec(key);
+        if (mSub) return [];
+        const mTimeline = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/timeline\?per_page=100&page=1$/.exec(key);
+        if (mTimeline) return [];
+        const mIssue = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)$/.exec(key);
+        if (mIssue) {
+          const num = Number(mIssue[1]);
+          const cfg = issues[num];
+          return { number: num, state: 'open', title: cfg.title, body: cfg.body, user: { login: 'PraiseZhu' }, labels: [], assignees: [] };
+        }
+        if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) return [];
+        if (key.startsWith('api search/issues?')) return { total_count: 0, incomplete_results: false, items: [] };
+        if (key === 'api rate_limit') return { resources: { core: { limit: 5000, remaining: 4900 } } };
+        throw new Error(`unexpected gh: ${key}`);
+      };
+      return {
+        respond,
+        counts: () => ({ comment803Calls, graphqlCalls }),
+      };
+    };
+
+    // 1) 串行基线（模拟 base：429 不重试，#803 记 charter_check_failed，GraphQL 只调 1 次）
+    const serialEnv = makeStatefulResponder();
+    const serialGh = (args) => serialEnv.respond(args);
+    serialGh.owner = 'PraiseZhu';
+    serialGh.__login = 'PraiseZhu';
+    serialGh.__supportsGraphql = true;
+    const serial = await runDispatchAsync({
+      dryRun: true,
+      now: fixedNow,
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => serialGh,
+      concurrency: 1,
+      collectors: sharedCollectors,
+    });
+
+    // 2) 有界并发（预取遇 429 必须缓存错误并透传，绝不在波次间或同步阶段重试）
+    const concEnv = makeStatefulResponder();
+    let sync803Calls = 0;
+    let syncGraphqlCalls = 0;
+    const concAsyncGh = async (args) => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      return concEnv.respond(args);
+    };
+    const concSyncGh = (args) => {
+      if (String(args[1] ?? '').includes('issues/803/comments')) sync803Calls += 1;
+      if (args[0] === 'api' && args[1] === 'graphql') syncGraphqlCalls += 1;
+      return concEnv.respond(args);
+    };
+    concSyncGh.owner = 'PraiseZhu';
+    concSyncGh.__login = 'PraiseZhu';
+    concSyncGh.__supportsGraphql = true;
+    const concurrent = await runDispatchAsync({
+      dryRun: true,
+      now: fixedNow,
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => concSyncGh,
+      ghAsyncForOwner: () => concAsyncGh,
+      concurrency: 4,
+      collectors: sharedCollectors,
+    });
+
+    assert.equal(serialEnv.counts().comment803Calls, 1);
+    assert.equal(concEnv.counts().comment803Calls, 1, 'HTTP 429 评论读取绝不能在预取失败后二次重发');
+    assert.equal(sync803Calls, 0, '预取已遇 HTTP 429 的评论不得再回退同步重发');
+    assert.equal(serialEnv.counts().graphqlCalls, 1);
+    assert.equal(concEnv.counts().graphqlCalls, 1, '持续 HTTP 429 的 GraphQL 关联 PR 查询只能调 1 次，不得跨波次或回退重发');
+    assert.equal(syncGraphqlCalls, 0, '预取已遇 HTTP 429 的 GraphQL 不得回退同步重发');
+    assert.deepEqual(concurrent.toDispatch, serial.toDispatch);
+    assert.deepEqual(concurrent.queued, serial.queued);
+    assert.deepEqual(concurrent.excluded, serial.excluded);
+    assert.equal(concurrent.toDispatch.length, 0, '429 触发 charter_check_failed 后应与 base 一致阻断本轮派单');
+    assert.ok(
+      concurrent.excluded.some((x) => x.ref === 'PraiseZhu/ai-workspace#803' && x.reason === 'charter_check_failed'),
+      '#803 必须按原逻辑记为 charter_check_failed',
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
