@@ -3079,7 +3079,7 @@ test('#745 合法引用沿用执行者，原件与验收均核实后幂等落待
   const receipt = { id: 123, login: BUILD_LOGIN, state: 'closed', result: '通过' };
   const run = (changes = {}, receiptChanges = {}, originals = { [reference]: { facts: [{ path, fact }] } }) =>
     recordKnowledge([row], { ok: true, sc_results: [{ ...proof, ...changes }] }, { ...receipt, ...receiptChanges }, originals);
-  for (const change of [{ actual_actor: 'build' }, { claim_mode: 'waived' }, { original_verified: false },
+  for (const change of [{ result: '人工手测' }, { actual_actor: 'build' }, { claim_mode: 'waived' }, { original_verified: false },
     { cited_from: 'lead' }, { records: [] }]) assert.equal(run(change).status, '待核');
   assert.equal(run({}, { login: 'other' }).status, '待核');
   assert.equal(run({}, { state: 'open' }).status, '待核');
@@ -3151,6 +3151,8 @@ test('#745 手测确认只学习同轮已通过的实测项，重试保留原回
   const path = 'skills/approve-exec/scripts/batch.mjs', author = user.login, head = merged.head.sha;
   const upstream = 'd'.repeat(40), entries = [{ filename: path, status: 'modified' }];
   const f = github({ layer: 'cindy-mac', pr: { ...merged, user, base: { sha: upstream }, changed_files: 1 } });
+  f.issue.body = f.issue.body.replace('读取结果。', '要等真实使用。演练步骤：读取结果。');
+  const clock = t.mock.method(Date, 'now', () => Date.parse(now));
   const gh = ([cmd, url]) => {
     if (url.endsWith('/issues/11')) return { user, body: '## 范围\n- `' + path + '`：入口' };
     if (url.includes('/files?')) return entries;
@@ -3175,7 +3177,8 @@ test('#745 手测确认只学习同轮已通过的实测项，重试保留原回
   const lines = knowledgeLines(mergedKnowledge(gh, [{ item: ref, ref: repo + '#12', head }], knowledgeFile));
   f.comments.push(note(20, [renderHandoff(), ...lines].join('\n')));
   const manualInput = withCloseout({ revision: inspect(gh, target).revision, verification_schema: 1, sc: [
-    { ...pass('SC1'), claim_mode: 'cited', source_actor: 'executor', evidence_records: [claim] }, needsUser('SC2'),
+    { ...pass('SC1'), drill: { date: '2026-12-05', steps: '读取结果', passed: true, record: '已核', observe: '巡检' },
+      claim_mode: 'cited', source_actor: 'executor', evidence_records: [claim] }, needsUser('SC2'),
   ] }, [repo + '#12']);
   const refs = new Set();
   const opts = { knowledgeFile, manualInput, originals: [{ ...claim, id: 'original', facts: [{ path, fact }] }],
@@ -3186,6 +3189,7 @@ test('#745 手测确认只学习同轮已通过的实测项，重试保留原回
     } };
   assert.equal(apply(gh, target, manualInput, writer, gh, opts).result, '待人工手测');
   assert.equal(refs.size, 0);
+  clock.mock.mockImplementation(() => Date.parse('2026-12-06T00:00:00Z'));
   assert.throws(() => confirmManual(gh, target, writer), /终验索引/);
   assert.equal(confirmManual(gh, target, writer, opts).learning.recorded, 1);
   assert.equal(confirmManual(gh, target, writer, opts).learning.recorded, 0);

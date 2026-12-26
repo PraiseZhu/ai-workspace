@@ -1009,7 +1009,10 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     throw new Error(`不认识的 verification_schema：${input.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
   }
   const authorization = selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true })?.authorization;
-  const rows = checkResult(input, { ...report, authorization }, now);
+  // 手测可能隔日才确认。只按原轮日期重放已签决定，资料的有效期仍用当前时间。
+  const evidenceTime = options[manualReplay] ? Date.parse(options[manualReplay].createdAt) : now;
+  if (!Number.isFinite(evidenceTime)) throw new Error('原验收时间待核');
+  const rows = checkResult(input, { ...report, authorization }, evidenceTime);
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
   const handoffVerification = parseHandoffVerification(report.handoffs.at(-1)?.comment?.body);
@@ -1251,7 +1254,7 @@ export function confirmManual(gh, ref, writer = appWriter, options = {}) {
     if (options.manualInput?.closeout_schema !== 1) throw new Error('手测确认须用 --manual-evidence 回读原结果文件');
     // 重算原决定和已核原件，保留人工项的原始状态，不重新发评论。
     learn = apply(gh, ref, options.manualInput, writer, gh, {
-      ...options, [manualReplay]: { id: latest.comment.id, revision: report.revision },
+      ...options, [manualReplay]: { id: latest.comment.id, revision: report.revision, createdAt: latest.comment.created_at },
     });
     if (typeof learn !== 'function') throw new Error('手测前的原件待核');
   }

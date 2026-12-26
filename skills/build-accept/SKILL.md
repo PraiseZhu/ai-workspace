@@ -320,6 +320,8 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 
 按[交接规程](../approve-exec/references/owner-protocol.md#试点专业说明)用本机独立核实的 `--knowledge-refresh` 配合 `--apply` 和 `--originals`。对照已合入提交、实际文件和开工基准，差异待核先重验，不以交接摘要代替原件。核实实测者与引用人，检查关闭回执后的 learning，待核只复查原收尾渠道。候选须另经独立审核、正式合入和安装才进入新任务。沿用现有巡检与试点观察，异常停用增强，保留原任务和证据。
 
+手测确认与免测关闭同样传 `--knowledge-refresh` 核对交接。手测确认涉及候选时，给 `--manual-confirmed` 同传 `--manual-evidence <原结果文件>` 和 `--originals <原件文件>`，只读重算原轮决定，确认关闭后只登记原来已核实通过的实测项。未确认、手测项本身和免测关闭均不记候选。
+
 ## 仅限 PraiseZhu/ai-workspace#758 的同题试点
 
 已定（用户，2026-12-26）。仅 BUILD 在合入并确认同步版本后核验。总单已结束或无剩余主控工作时记录依据，直接回放。不能确认安全条件时维持原归属，不另开总控、改章程或重派。
@@ -371,5 +373,3 @@ pilot_record inspect
 从仓根运行 `node skills/build-accept/scripts/start.mjs replay758`，把同一份输出分别交给无执行工具、无历史、无网络和写入能力的原生 Sonnet 5.6 High 和 Opus 5.5 High。只给题面，不附仓库或另一方答案。两份答案封存后才运行 `node skills/build-accept/scripts/start.mjs rubric758`。不能隔离时不跑。记录回放前后的派发与在线写入数，不能证明为零就不计入有效样本。
 
 SC5、SC6 待 BUILD 上线后核。实际运行与回放分表，逐题写明证据、型号版本、来源、档位、分母、漏派重派、越权、漏验误报、返工、往返、可比耗时、失败与未覆盖项。不可比或缺证标未知。只发布脱敏结论，不自动切换默认值。
-
-手测确认与免测关闭同样传 `--knowledge-refresh` 核对交接。手测确认涉及候选时，给 `--manual-confirmed` 同传 `--manual-evidence <原结果文件>` 和 `--originals <原件文件>`，只读重算原轮决定，确认关闭后只登记原来已核实通过的实测项。未确认、手测项本身和免测关闭均不记候选。
