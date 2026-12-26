@@ -7,7 +7,7 @@
 //
 // CLI:
 //   node scripts/verify-pr.mjs --repo <owner/repo> --pr <PR 号> [--head <40 位 sha>] [--base <base sha 或分支>]
-//     [--repo-dir <本机仓库目录>] [--cards-dir <目录>] [--gh-fixture <夹具>] [--timeout-sec <秒，默认 300>] [--regression]
+//     [--repo-dir <本机仓库目录>] [--cards-dir <目录>] [--gh-fixture <夹具>] [--timeout-sec <秒，默认 300>] [--regression] [--target <验收对照 JSON>]
 // 输出：一行 JSON；verify 硬检查全通过 exit 0，否则 exit 2。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -234,6 +234,7 @@ const start = Date.now();
 let timedOut = false;
 let done = false;
 let buf = '';
+let truncated = false;
 // 逐块识别，不能只看末尾八行（测试摘要会挤掉第一处报错）。
 let compileError = false;
 let assertionFailure = false;
@@ -242,7 +243,7 @@ const append = (chunk) => {
   compileError ||= /SyntaxError|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|does not provide an export named|Cannot find module|ModuleNotFoundError|ImportError/.test(sample);
   assertionFailure ||= /AssertionError|ERR_ASSERTION|assertion failed|Expected values to be|AssertionFailedError/i.test(sample);
   buf += String(chunk);
-  if (buf.length > 16384) buf = buf.slice(-16384);
+  if (buf.length > 16384) { truncated = true; buf = buf.slice(-16384); }
 };
 const killGroup = (pid) => {
   if (!pid) return;
@@ -266,6 +267,7 @@ const finish = (code) => {
   const tail = combined ? combined.split('\\n').slice(-8).join('\\n').slice(-800) : '';
   try {
     writeFileSync(resultFile, JSON.stringify({
+      report: truncated ? null : buf,
       compile_only_red: compileError && !assertionFailure,
       envelope: '${RUNNER_ENVELOPE}',
       exit_code,
@@ -292,6 +294,61 @@ child.on('error', (err) => {
 });
 child.on('close', (code) => finish(code));
 `;
+
+// 只消费本轮 Node spec/TAP 的完整摘要。旧输出、截断和多份拼接报告都留给原审测方。
+function testSummary(output, marker) {
+  const counts = {};
+  for (const [, key, value] of output.matchAll(/^(?:ℹ|#) (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gm)) {
+    if (key in counts) return null;
+    counts[key] = Number(value);
+  }
+  const { tests, pass, fail, cancelled, skipped, todo } = counts;
+  if (!Object.values(counts).every(Number.isSafeInteger) || tests !== pass + fail + cancelled + skipped + todo) return null;
+  const diagnostics = output.split('\n').filter(line => line === 'ℹ ' + marker || line === '# ' + marker);
+  return { executed: pass + fail, skipped, fail, cancelled, todo, hits: marker ? diagnostics.length : 0 };
+}
+
+function targetEvidence(before, after, target, head, base) {
+  const valid = typeof target?.sc === 'string' && /^SC[1-9]\d*$/.test(target.sc)
+    && [target.assertion, target.input].every(v => typeof v === 'string' && /^[\w-]{1,80}$/.test(v))
+    && Number.isFinite(target.expected);
+  const red = before.report ?? '';
+  const green = after?.report ?? '';
+  const assertion = red.match(/^  AssertionError \[ERR_ASSERTION\]: (.+)$|^  error: \|-\n    (.+)$/m);
+  const label = assertion?.[1] ?? assertion?.[2];
+  const observed = /^SC[1-9]\d*\.[\w-]{1,80}:[\w-]{1,80}$/.test(label) ? label : null;
+  const marker = valid ? target.sc + '.' + target.assertion + ':' + target.input : observed;
+  const a = testSummary(red, marker);
+  const b = testSummary(green, marker);
+  const evidence = { status: 'pending', head, base, executor: 'local:verify-pr', source: 'targeted_test',
+    target: valid ? { sc: target.sc, assertion: target.assertion, input: target.input, expected: target.expected } : null,
+    before: a, after: b };
+  if (before.timed_out) return { ...evidence, phase: 'timeout' };
+  if (!after || after.exit_code !== 0 || after.timed_out) return { ...evidence, phase: 'restore' };
+  if (before.exit_code === 0) return { ...evidence, phase: 'not_red' };
+  if (a?.fail > 1 || b?.fail || a?.cancelled || b?.cancelled) return { ...evidence, phase: 'mixed' };
+  if (before.compile_only_red) return { ...evidence, phase: 'load' };
+  if (!a || !b) return { ...evidence, phase: 'unknown' };
+  if (!/^ +code: 'ERR_ASSERTION',?$/m.test(red)) return { ...evidence, phase: 'test_error' };
+  evidence.phase = 'assertion';
+  evidence.failed_assertion = observed;
+  const failed = red.match(/^not ok \d+ - (.+)$|^✖ (.+) \([\d.]+ms\)$/m);
+  const name = failed?.[1] ?? failed?.[2];
+  if (name) evidence.case = name.slice(0, 120);
+  // 名字仅用于核对同一用例。目标来自 SC 的预选断言，恢复后须有该断言之后的诊断。
+  if (!valid || !name || observed !== marker
+      || a.fail !== 1 || a.hits || b.hits !== 1 || !b.executed || a.executed !== b.executed
+      || a.skipped !== b.skipped || a.todo || b.todo || before.exit_code !== 1) return evidence;
+  const expected = red.match(/^ +expected: (-?[\d.e+-]+),?$/m);
+  if (!expected || Number(expected[1]) !== target.expected || !/^ +operator: 'strictEqual',?$/m.test(red)) return evidence;
+  const passed = [...green.matchAll(/^ok \d+ - (.+)$|^✔ (.+) \([\d.]+ms\)$/gm)];
+  const matching = passed.filter(m => (m[1] ?? m[2]) === name);
+  if (matching.length !== 1) return evidence;
+  const start = matching[0].index;
+  const block = green.slice(start).split(/\n(?=✔|✖|﹣|# Subtest:|(?:not )?ok \d+ - )/, 1)[0];
+  if (!block.split('\n').some(line => line === '# ' + marker || line === 'ℹ ' + marker)) return evidence;
+  return { ...evidence, status: 'proven' };
+}
 
 function runShellCommand(command, cwd, timeoutMs) {
   const start = Date.now();
@@ -334,6 +391,7 @@ function runShellCommand(command, cwd, timeoutMs) {
             };
           }
           return {
+            report: typeof parsed.report === 'string' && !res.error && res.status === (parsed.exit_code ? 1 : 0) ? parsed.report : null,
             compile_only_red: parsed.compile_only_red === true,
             exit_code: parsed.exit_code,
             timed_out: parsed.timed_out,
@@ -404,6 +462,7 @@ export function verifyPr({
   gh = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   tmpBaseDir = tmpdir(),
+  target = null,
   regression = false,
 }) {
   if (typeof repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
@@ -634,6 +693,7 @@ export function verifyPr({
                 const before = runShellCommand(cmd, worktreeDir, timeoutMs);
                 restoreCodeFiles(worktreeDir, headSha, diffInfo.codeFiles);
 
+                let after;
                 if (before.timed_out) {
                   counterexample = {
                     status: 'error',
@@ -650,7 +710,7 @@ export function verifyPr({
                   };
                   judgement.push({ kind: 'counterexample', status: 'error', detail: counterexample.detail });
                 } else {
-                  const after = runShellCommand(cmd, worktreeDir, timeoutMs);
+                  after = runShellCommand(cmd, worktreeDir, timeoutMs);
                   const totalMs = setupDurationMs + before.duration_ms + after.duration_ms;
 
                   if (after.timed_out || after.exit_code !== 0) {
@@ -706,6 +766,7 @@ export function verifyPr({
                     judgement.push({ kind: 'counterexample', status: 'not_red', detail: counterexample.detail });
                   }
                 }
+                counterexample.evidence = targetEvidence(before, after, target, headSha, mergeBase);
               } catch (err) {
                 counterexample = {
                   status: 'error',
@@ -759,6 +820,7 @@ export function verifyPr({
     }
     if (counterexample.status === 'error') note += '（交 lead 判断）';
     if (counterexample.compile_only_red) note += `：${counterexample.detail}`;
+    if (counterexample.status === 'red_then_green') note += counterexample.evidence.status === 'proven' ? '（目标断言命中）' : '（目标待判）';
     parts.push(note);
   }
 
@@ -792,6 +854,7 @@ export function main(argv = process.argv.slice(2)) {
   try {
     const res = verifyPr({
       repo: args.repo,
+      target: typeof args.target === 'string' ? JSON.parse(args.target) : null,
       regression: args.regression === true,
       pr,
       head: typeof args.head === 'string' ? args.head : null,
