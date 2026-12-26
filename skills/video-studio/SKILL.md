@@ -70,6 +70,12 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 - Opus 5.6 严禁担任新旧片导演、备用主控、调度、验片员或终验，且不得接触工作台代码或改写任何已有 Skill（详见 `rules/restricted-executor.md`）。
 - 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，兼做在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。第二位只用 Muse，不可用时暂停。
 
+### 受限创作制作与独立交付流程
+
+**受限制作的真实派工和交付接收目前关闭。** 可信宿主还需绑定实际执行会话与隔离启动凭证，并提供同一会话的派工拒绝记录。只有这些证据和操作系统隔离自检均经独立主控核验，才可开放。
+
+`restricted-make` 仅供检查清单、身份字段与本机隔离条件。模板返回停用状态，不提供启动命令。缺少条件时交回主控，不得换用普通高权限 Worker。身份夹具和外部进程拒绝记录仅用于本地测试。详见 `rules-lib/restricted-executor.md`。
+
 视频工坊自身代码改走 PR；片子操作另开 `video-lead`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
 
 ## 三方协作规矩

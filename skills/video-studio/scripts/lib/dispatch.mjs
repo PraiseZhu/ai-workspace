@@ -807,3 +807,169 @@ export function checkRemoteCrew(roster, digests) {
   }
   return actual;
 }
+
+// ---------------------------------------------------------------- 受限创作任务隔离制作入口（#692）
+
+export const RESTRICTED_MAKE_ROLE = 'restricted-make';
+
+const FILM_PROTECTED_FILES = Object.freeze([
+  'film.json',
+  'shots.json',
+  'bible.json',
+  'orders.jsonl',
+  'workers.jsonl',
+  'pauses.jsonl',
+  'approvals',
+  'acceptance',
+]);
+
+function loadRestrictedExecutor() {
+  try {
+    return createRequire(import.meta.url)('../../../../scripts/restricted-executor/index.mjs');
+  } catch (err) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'ISOLATION_UNAVAILABLE',
+      `受限隔离模块不可用，保持受限制作入口关闭：${err?.code || err?.message}`,
+    );
+  }
+}
+
+function rethrowRestrictedError(err) {
+  if (err instanceof VsError) throw err;
+  if (err && typeof err === 'object' && typeof err.code === 'string' && typeof err.exitCode === 'number') {
+    const exit = err.exitCode === 2 ? EXIT_CODES.CHECK_FAILED : EXIT_CODES.RULE_REJECTED;
+    throw new VsError(exit, err.code, err.message, err.details || {});
+  }
+  throw err;
+}
+
+/**
+ * 仅检查明确指定的受限制作任务，返回停用原因，不生成启动命令：
+ * - 拒绝非 restricted-make 角色（含 lead/qc/qc-b/普通 make）
+ * - 拒绝与片子控制文件或原始资产目录重叠的输出路径
+ * - 隔离未就绪、身份不可证或清单缺项时在暴露资料前即拒绝
+ * - 绝不返回 bypassPermissions 或普通高权限 Worker 派工模板
+ */
+export function buildRestrictedMakeDispatch(
+  filmDir,
+  {
+    role = RESTRICTED_MAKE_ROLE,
+    manifest,
+    executorDigest,
+    controllerDigest,
+    command,
+    isolationProbe,
+    extraProtectedPaths = [],
+    checkInputExists = true,
+  } = {},
+) {
+  const dir = resolve(filmDir);
+  const film = readFilm(dir);
+  if (Object.hasOwn(film, 'remote')) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'WAIT_FOR_CREW', '云端模式不通过本地受限制作入口派发');
+  }
+  if (role !== RESTRICTED_MAKE_ROLE) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'FORBIDDEN_RESTRICTED_ROLE',
+      `受限执行仅限明确指定的 ${RESTRICTED_MAKE_ROLE} 创作任务，拒绝角色：${String(role)}`,
+      { role },
+    );
+  }
+  if (!manifest || typeof manifest !== 'object') {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_MANIFEST', '受限制作任务必须提供完整任务清单（manifest）');
+  }
+
+  const re = loadRestrictedExecutor();
+  const filmProtected = [
+    ...FILM_PROTECTED_FILES.map((name) => join(dir, name)),
+    ...extraProtectedPaths,
+  ];
+  // 禁止输出目录直接落在片子根目录或覆盖原始资产/账本
+  if (manifest.writable_output_dir) {
+    const outAbs = resolve(String(manifest.writable_output_dir));
+    if (re.pathsOverlap(outAbs, dir)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'OUTPUT_DIR_IN_FILM_ROOT',
+        '受限制作任务的可写输出目录必须独立于片子目录之外，不得原地改写片子文件或原始素材',
+      );
+    }
+  }
+
+  let admission;
+  try {
+    admission = re.admitRestrictedExecution({
+      manifest,
+      executorDigest,
+      controllerDigest,
+      command,
+      extraProtectedPaths: filmProtected,
+      checkInputExists,
+      isolationProbe,
+    });
+  } catch (err) {
+    rethrowRestrictedError(err);
+  }
+
+  return {
+    role: RESTRICTED_MAKE_ROLE,
+    mode: 'disabled',
+    available: false,
+    gap: 'HOST_ATTESTATION_UNAVAILABLE',
+    film: film.codename,
+    manifest_sha256: admission.validated.manifest_sha256,
+    isolation: {
+      backend: admission.isolation.backend,
+      platform: admission.isolation.platform,
+      enforced: true,
+    },
+    executor: admission.executor,
+    controller: admission.controller,
+    forbidden: [...FORBIDDEN_DISPATCH_FIELDS, 'bypassPermissions', 'create_worker', 'send_to_session'],
+    note: '真实派工与接收已关闭，须由可信宿主绑定实际执行会话并提供派工拒绝证据后才能开放。',
+  };
+}
+
+/**
+ * 独立主控复核受限制作交付并选择性导入批准产物。
+ * 绝不覆盖片子核心控制文件（film.json / shots.json / bible.json / orders.jsonl / approvals 等）。
+ */
+export function acceptRestrictedMakeDelivery(
+  filmDir,
+  {
+    manifest,
+    executionReceipt,
+    controllerDigest,
+    executorDigest,
+    deliveryManifest,
+    review,
+    importTargetDir,
+    extraProtectedPaths = [],
+  } = {},
+) {
+  const dir = resolve(filmDir);
+  const film = readFilm(dir);
+  const re = loadRestrictedExecutor();
+  const filmProtected = [
+    ...FILM_PROTECTED_FILES.map((name) => join(dir, name)),
+    ...extraProtectedPaths,
+  ];
+
+  try {
+    const result = re.verifyAndAcceptDelivery({
+      manifest,
+      executionReceipt,
+      controllerDigest,
+      executorDigest,
+      deliveryManifest,
+      review,
+      importTargetDir,
+      extraProtectedPaths: filmProtected,
+    });
+    return { ...result, film: film.codename };
+  } catch (err) {
+    rethrowRestrictedError(err);
+  }
+}

@@ -14,6 +14,7 @@
 | [llm-version-discipline.md](llm-version-discipline.md) | AKB 项目换模型 / 换 GGUF / 改 llama-swap 时 |
 | [compact-contract.md](compact-contract.md) | compaction 发生 / context 压缩 / 上下文过长 |
 | [context-checkpoint.md](context-checkpoint.md) | 用户要求保存进度、确需换环境或交接时使用四端通用的 `handoff.mjs`。普通阶段变化在当前会话继续 |
+| [decision-source.md](decision-source.md) | 读写长期规则与记忆、压缩或恢复时核对决定来源、范围及替代关系 |
 
 ## 共用工作规则
 
@@ -25,6 +26,7 @@
 | [env-pitfalls.md](env-pitfalls.md) | 设备工具预检、GitHub 身份、终端或工具问题 |
 | [mivo.md](mivo.md) | Cindy 对话与画布媒体计划、Iris 配方、样片升档，或 Mivo PR 生命周期或服务器操作、插件打包验版或画布出图前 |
 | [visual-creative.md](visual-creative.md) | 出图、改图、角色形象等视觉创作，或转派这类任务 |
+| [restricted-executor.md](restricted-executor.md) | 对受限模型（Opus 5.6）派发隔离创作任务、核验隔离准入、独立交付核验或回退时 |
 | [code-style.md](code-style.md) | 无项目约定时新增或实质改写代码 |
 | [agent-dispatch-detail.md](agent-dispatch-detail.md) | Claude 专用子代理、X/Twitter 和派工网关 |
 | [orca-model-routing-detail.md](orca-model-routing-detail.md) | 跨电脑新建执行会话、点名模型、排查和修改路由 |
