@@ -55,6 +55,8 @@ const PREFIX_VALUES = {
   gtimeout: ['-k', '--kill-after', '-s', '--signal'],
   nice: ['-n', '--adjustment'],
   nohup: [],
+  xargs: ['-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-J', '-L', '-n', '--max-args',
+    '-P', '--max-procs', '-s', '--max-chars', '--process-slot-var'],
   command: [],
   exec: ['-a'],
 };
@@ -62,7 +64,7 @@ const PREFIX_VALUES = {
 function commandIndex(words) {
   let i = 0;
   while (i < words.length) {
-    if (/^(?:[A-Za-z_]\w*=|(?:then|do|if|!)$)/.test(words[i])) { i++; continue; }
+    if (/^(?:[A-Za-z_]\w*=|(?:then|do|if|!|\{)$)/.test(words[i])) { i++; continue; }
     const prefix = path.basename(words[i]);
     if (!Object.hasOwn(PREFIX_VALUES, prefix)) break;
     i++;
@@ -83,7 +85,9 @@ function adminMerge(words, depth) {
   let i = commandIndex(words);
   // 只递归分析显式 -c 的静态脚本文本，绝不调用解释器。
   if (shellName(words[i])) {
-    for (i++; words[i]?.startsWith('-'); i++) {
+    for (i++; /^[-+]/.test(words[i] ?? ''); i++) {
+      if (words[i] === '--') break;
+      if (/^[-+][oO]$/.test(words[i])) { i++; continue; }
       if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[i])) return hasAdminMerge(words[i + 1] ?? '', depth + 1);
     }
   }
