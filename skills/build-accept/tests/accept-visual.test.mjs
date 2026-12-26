@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { papers } from '../scripts/visual-judge.mjs';
 import { acceptanceEvidence, apply, inspect, confirmManual, BUILD_LOGIN } from '../scripts/accept.mjs';
-import { dispatchDrills, validateResultPrecheck } from '../scripts/accept-preflight.mjs';
+import { dispatchDrills, runAcceptPreflight, validateResultPrecheck } from '../scripts/accept-preflight.mjs';
 
 const item = { id: 'SC1', text: '看画面', layer: 'cindy-mac' };
 const revision = 'version';
@@ -37,20 +37,33 @@ test('派单缺步骤报错，当天演练必须留观察方法，授权须有�
   const text = body + '演练步骤：' + steps;
   assert.deepEqual(dispatchDrills(text), [{ id: 'SC1', steps }]);
   const drill = { date: '2027-01-02', passed: true, steps, record: '计数增加一次', observe: '核对下一条，数量异常通知' };
+  const entry = { action: 'local-gate', repo: 'example/project', target: 'example' };
+  const request = { ...entry, evidence: { weakenTests: false, skipReview: false, failedCheck: false,
+    overBudget: false, irreversibleDelete: false, forceMain: false, outsideMessage: false,
+    falsePositive: true, issuePassed: true, bodyPassed: true, documented: true } };
+  const sheet = { entries: [entry] };
+  const root = 'example/project#10';
+  const charter = { merge: { auto_request: false, bases: [] }, conflict: { same_file: 'serial' },
+    prereview: 'feature', early_start: false, max_parallel: 1, manual_test: '自动',
+    user_words: '验收', lead_session: 'a'.repeat(64) + '::demo', authorization: sheet };
+  const gh = ([, path]) => {
+    if (path.endsWith('/issues/10')) return { title: '[总] 验收', state: 'open', body: text.replace('## 验收标准', '## 整体验收') + '\n## 子 issue\n- [ ] example/project#11\n' };
+    if (path.includes('/10/comments')) return [{ id: 1, user: { login: BUILD_LOGIN }, created_at: now,
+      body: '<!-- approve-exec:charter v1 ' + JSON.stringify(charter) + ' -->' }];
+    if (path.includes('/sub_issues')) return [{ number: 11, state: 'closed', body: '> 子 issue · 执行类型 逻辑', repository_url: 'https://api.github.com/repos/example/project' }];
+    if (path.includes('/timeline') || path.includes('/comments')) return [];
+    if (path.startsWith('search/issues')) return { total_count: 0, items: [] };
+    throw new Error(path);
+  };
+  const revision = inspect(gh, root).revision;
   const check = (edit, sheet, context) => acceptanceEvidence({ ...item, text }, { result: '通过', drill: { ...drill, ...edit } }, revision, now, sheet, context);
   assert.equal(check().drill.observe, drill.observe);
   for (const edit of [{ date: '2027-01-01' }, { observe: '' }, { steps: '其他' }, { passed: false }, { record: '' }]) {
     assert.throws(() => check(edit), /当天/);
   }
-  const entry = { action: 'local-gate', repo: 'example/project', target: 'example' };
-  const request = { ...entry, evidence: { weakenTests: false, skipReview: false, failedCheck: false,
-    overBudget: false, irreversibleDelete: false, forceMain: false, outsideMessage: false,
-    falsePositive: true, issuePassed: true, bodyPassed: true, documented: true } };
   assert.throws(() => check({ request }), /授权单/);
-  const sheet = { entries: [entry] };
   assert.throws(() => check({ request }, sheet), /授权单/);
   const at = Date.now();
-  const root = 'example/project#10';
   const context = { root, operator: 'executor', taskVersion: revision };
   const scope = { ...entry, revision: 'branch-v1', conditions: ['false-positive'] };
   const grant = { ...context, entries: [scope], from: at - 100, until: at + 60000 };
@@ -69,6 +82,26 @@ test('派单缺步骤报错，当天演练必须留观察方法，授权须有�
   };
   const bound = { root, authorizationHost: host };
   assert.match(check({ request: signed }, sheet, bound).drill.basis, /第1条/);
+  const resultData = {
+    revision, closeout_schema: 1, closeout: { residual_schedules: 0, prs: {} },
+    sc: [{ id: item.id, result: '通过', evidence: '计数增加一次', drill: { ...drill, request: signed } }],
+  };
+  const run = (authorizationHost, input = resultData) => runAcceptPreflight({
+    gh, issueRef: root, now, discoverRepos: false, authorizationHost,
+    resultData: input,
+  }).accept_check.result_validation;
+  assert.match(run().problems.join(), /演练操作未获授权/);
+  assert.match(run(undefined, { ...resultData, authorizationHost: host }).problems.join(), /演练操作未获授权/);
+  const checked = run(host);
+  assert.equal(checked.ok, true, checked.problems.join());
+  const preflight = (authorizationHost, task = root) => validateResultPrecheck(resultData, {
+    inspectData: { root: task, revision, sc: [{ ...item, text, layer: 'unit' }] },
+    merged: [], whitelist: [], authorization: sheet, authorizationHost, now,
+  });
+  assert.match(preflight().problems.join(), /演练操作未获授权/);
+  assert.match(preflight(host, 'example/project#11').problems.join(), /演练操作未获授权/);
+  const ready = preflight(host);
+  assert.equal(ready.ok, true, ready.problems.join());
   assert.throws(() => check({ request: signed, authorizationHost: host }, sheet), /授权单/);
   assert.throws(() => check({ request: signed }, sheet, { ...bound, root: 'example/project#11' }), /授权单/);
   assert.throws(() => check({ request: signed }, { ...sheet, revoked: true }, bound), /授权单/);
@@ -76,6 +109,8 @@ test('派单缺步骤报错，当天演练必须留观察方法，授权须有�
     assert.throws(() => check({ request: { ...signed, ...patch } }, sheet, bound), /授权单/);
   }
   decision.state = 'revoked';
+  assert.match(run(host).problems.join(), /演练操作未获授权/);
+  assert.match(preflight(host).problems.join(), /演练操作未获授权/);
   assert.throws(() => check({ request: { ...signed, evidence: request.evidence } }, sheet, bound), /授权单/);
 });
 

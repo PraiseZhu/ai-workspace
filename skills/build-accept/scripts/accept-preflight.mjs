@@ -156,6 +156,7 @@ export function validateResultPrecheck(input, {
   whitelist,
   auditProblems = [],
   authorization,
+  authorizationHost,
   now = Date.now(),
   originals = null,
   readOriginal = null,
@@ -199,7 +200,8 @@ export function validateResultPrecheck(input, {
     }
     let extra;
     try {
-      extra = acceptanceEvidence(item, row, inspectData.revision, now, authorization);
+      extra = acceptanceEvidence(item, row, inspectData.revision, now, authorization,
+        { root: inspectData.root, authorizationHost });
     } catch (error) {
       problems.push(error.message);
       continue;
@@ -265,6 +267,7 @@ export function runAcceptPreflight({
   resultData = null,
   originalsPath = null,
   originalsData = null,
+  authorizationHost,
   readOriginal = null,
   expectedCommit = null,
   env = process.env,
@@ -450,7 +453,7 @@ export function runAcceptPreflight({
         inspectData,
         merged: mergedPrs,
         whitelist,
-        authorization: charter?.authorization, now,
+        authorization: charter?.authorization, authorizationHost, now,
         auditProblems,
         originals: resolvedOriginals,
         readOriginal,
