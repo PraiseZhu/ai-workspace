@@ -23,11 +23,18 @@ export function runtimeEvidence(entry, mergeCommit) {
   const run = entry?.first_run ?? {};
   const expected = deploy.expected_version ?? mergeCommit;
   const actual = deploy.actual_version;
+  const isSha = value => nonEmpty(value) && /^[a-f0-9]{7,40}$/i.test(value);
+  const matches = value => {
+    if (!nonEmpty(value) || !nonEmpty(expected)) return false;
+    if (!isSha(expected)) return /^v?\d+(?:\.\d+){1,3}$/.test(expected) && value === expected;
+    const full = mergeCommit ?? expected;
+    return isSha(full) && isSha(value) && full.toLowerCase().startsWith(expected.toLowerCase()) &&
+      full.toLowerCase().startsWith(value.toLowerCase());
+  };
   const loaded = deploy.status === 'done' && deploy.loaded === true &&
-    nonEmpty(expected) && actual === expected && nonEmpty(deploy.source) &&
-    (!mergeCommit || !/^[0-9a-f]{40}$/i.test(expected) || expected === mergeCommit);
+    matches(actual) && nonEmpty(deploy.source);
   const sameTarget = nonEmpty(deploy.environment) && run.environment === deploy.environment;
-  const current = loaded && sameTarget && run.version === actual && run.status === 'done' &&
+  const current = loaded && sameTarget && matches(run.version) && run.status === 'done' &&
     Date.parse(run.checked_at) >= Date.parse(deploy.checked_at) && nonEmpty(run.source);
   const ran = current && deploy.enabled === true && run.mode === 'real' && run.online === true &&
     Number.isSafeInteger(run.input_count) && run.input_count > 0 && ['executor', 'lead', 'build', 'user', 'service'].includes(run.actor);

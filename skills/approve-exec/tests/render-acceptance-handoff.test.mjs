@@ -1023,3 +1023,11 @@ test('收尾摘要与隐藏标记都不泄露首轮原件，缺主体不认定�
   first_run.actor = 'executor';
   assert.match(render(), /效果已核实.*执行者 executor/);
 });
+
+test('缺首轮时回退信息仍只传布尔值', () => {
+  const closeout = { residual_schedules: 0, prs: { 'acme/app#5': { deploy: { rollback: 'private-command' } } } };
+  const body = renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: { ...RESULT, closeout },
+    scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
+  assert.doesNotMatch(body, /private-command/);
+  assert.match(body, /"rollback":false/);
+});

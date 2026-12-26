@@ -750,3 +750,12 @@ test('合入、已加载、已运行、效果分开，失配与部分可用不�
     assert.equal(f.calls.filter(([method]) => method === 'POST').length, 1);
   }
 });
+
+test('短提交必须属于合入版本，十六进制大小写不影响核对', async () => {
+  const { runtimeEvidence } = await import('../../approve-exec/scripts/lib/closeout.mjs');
+  for (const [version, loaded] of [[other.slice(0, 7), false], [head.slice(0, 7), true],
+    [head.toUpperCase(), true], ['unknown', false]]) {
+    const deploy = { ...step('版本'), loaded: true, status: 'done', expected_version: version, actual_version: version };
+    assert.equal(runtimeEvidence({ deploy }, head).loaded, loaded, version);
+  }
+});

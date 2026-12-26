@@ -106,11 +106,11 @@ function publicCloseout(closeout) {
         if (key in step && !/^(?:[a-f0-9]{7,64}|v?\d+(?:\.\d+){1,3})$/i.test(String(step[key]))) delete step[key];
       }
     }
+    if (deploy && typeof deploy === 'object' && 'rollback' in deploy) deploy.rollback = deploy.rollback === true;
     if (!run || typeof run !== 'object') continue;
     if ('actor' in run && !['executor', 'lead', 'build', 'user', 'service'].includes(run.actor)) delete run.actor;
     delete run.output;
     delete run.raw;
-    if (deploy && typeof deploy === 'object' && 'rollback' in deploy) deploy.rollback = deploy.rollback === true;
   }
   return safe;
 }

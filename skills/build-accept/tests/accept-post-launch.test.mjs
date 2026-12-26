@@ -632,7 +632,7 @@ test('原终验入口区分待核、缺证、无实际运行和真实首轮', as
 
 test('有通过文字也不能把零输入或离线首轮记作真实效果', () => {
   for (const change of [{ input_count: 0 }, { online: false }, { version: 'old' }, { mode: 'drill' }]) {
-    const f = makeParentFixture({ scLines: ['- [ ] SC1 首轮运行。验证：github-live'] });
+    const f = makeParentFixture({ scLines: ['- [ ] SC1 核对任务是否已处理。验证：github-live'] });
     const closeout = fullCloseout();
     Object.assign(closeout.prs[prRef].deploy, { environment: 'service', status: 'done', loaded: true,
       expected_version: head, actual_version: head, enabled: true });
@@ -644,4 +644,23 @@ test('有通过文字也不能把零输入或离线首轮记作真实效果', ()
     }, f.writer), /运行效果待核/);
     assert.deepEqual(writes(f.calls), []);
   }
+});
+
+test('设备有来源也须核对当前环境的首轮结果', () => {
+  const f = makeParentFixture({ scLines: ['- [ ] SC1 首轮运行。验证：cindy-mac'] });
+  const closeout = fullCloseout();
+  Object.assign(closeout.prs[prRef].first_run, { online: false, input_count: 0 });
+  assert.throws(() => apply(f.gh, root, { revision: inspect(f.gh, root).revision,
+    sc: [{ id: 'SC1', result: '通过', evidence: '完成', evidence_kind: 'auto', evidence_source: '首轮记录' }],
+    closeout_schema: 1, closeout }, f.writer), /运行效果待核/);
+  assert.deepEqual(writes(f.calls), []);
+});
+
+test('指定 PR 优先按验收项完整引用匹配，证据不能改指另一个编号', async () => {
+  const { applicableRuns } = await import('../scripts/accept.mjs');
+  const a = { pr: 'demo/app#1', environment: 'mac' };
+  const b = { pr: 'demo/app#10', environment: 'windows' };
+  const row = { text: '首轮运行 DEMO/App#10', evidence: 'demo/app#1', layer: 'github-live' };
+  assert.deepEqual(applicableRuns([a, b], row), [b]);
+  assert.deepEqual(applicableRuns([a, b], { ...row, layer: 'cindy-mac' }), []);
 });
