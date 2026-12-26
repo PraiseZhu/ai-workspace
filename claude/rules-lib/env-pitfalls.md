@@ -7,6 +7,8 @@
 
 ## 已知环境坑
 
+- Windows 上，凡是会打开网页的操作，请在桌面会话里登录。通过 SSH 或后台登录可能留下不可见的浏览器，导致命令时好时坏。遇到 `complete the onboarding`，先查会话 0 是否有隐形 Ego。只用 PATH 上的 `ego-browser`，不用安装目录 `Current` 下的版本。
+
 - 不在整个 `~/AI-Agent` 上全盘搜索，会超时。
 - 提交前检查 `claude/scripts/pre-commit-generic.sh` 会拦非 `290989140+PraiseZhu@users.noreply.github.com` 作者邮箱；全局 `hook.author-guard` 继续保留作兼容保护。
 - git 报 Xcode license 未同意：命令前加 `DEVELOPER_DIR=/Library/Developer/CommandLineTools` 继续，不让用户输 sudo。

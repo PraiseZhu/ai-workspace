@@ -647,3 +647,51 @@ test('#192 SC1 cleanup-guard 对 PraiseZhu、xindong 每次 gh 调用带 PraiseS
   assert.equal(env.GH_TOKEN, 'unit-sweep-token');
   assert.equal(env.GITHUB_TOKEN, undefined);
 });
+
+for (const scenario of ['base', 'multiple', 'ordinary', 'different-tree', 'foreign-parent']) {
+  test(`squash 后本地合入基线：${scenario}`, () => {
+    const { root, repo, fakeBin, g } = makeTempRepo();
+    try {
+      g(['checkout', '-b', 'topic']);
+      writeFileSync(join(repo, 'feature'), 'feature\n');
+      g(['add', 'feature']);
+      g(['commit', '-m', 'feature']);
+      const prHead = g(['rev-parse', 'HEAD']);
+      g(['checkout', 'main']);
+      g(['merge', '--squash', 'topic']);
+      g(['commit', '-m', 'squashed']);
+      g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      if (scenario === 'foreign-parent') {
+        g(['checkout', '-b', 'other']);
+        g(['commit', '--allow-empty', '-m', 'outside main']);
+      }
+      g(['checkout', 'topic']);
+      if (scenario === 'ordinary') g(['commit', '--allow-empty', '-m', 'local']);
+      if (scenario === 'different-tree') {
+        g(['merge', '--no-commit', 'main']);
+        writeFileSync(join(repo, 'feature'), 'local resolution\n');
+        g(['commit', '-am', 'changed merge']);
+      } else {
+        g(['merge', '--no-edit', scenario === 'foreign-parent' ? 'other' : 'main']);
+      }
+      if (scenario === 'multiple') {
+        g(['checkout', 'main']);
+        g(['commit', '--allow-empty', '-m', 'next']);
+        g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        g(['checkout', 'topic']);
+        g(['merge', '--no-edit', 'main']);
+      }
+      writeFakeGh(fakeBin, `
+        const merged = [{number: 42, headRefOid: '${prHead}', baseRefName: 'main'}];
+        console.log(JSON.stringify(process.argv.includes('merged') ? merged : []));
+      `);
+      const result = runGuard(repo, fakeBin);
+      const verdict = JSON.parse(result.stdout);
+      const allow = scenario === 'base' || scenario === 'multiple';
+      assert.equal(verdict.allow, allow, result.stdout);
+      assert.equal(verdict.checks.mergedVia, allow ? 'pr-base-merge' : null);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

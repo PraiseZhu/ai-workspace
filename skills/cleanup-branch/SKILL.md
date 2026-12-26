@@ -52,7 +52,8 @@ cat "$COMMON_DIR"/cleanup-verdict.json
 - 退出码 `0`（ALLOW）→ 记录裁决快照：`V_BRANCH`/`V_HEAD`（后续 TOCTOU 比对用）与 `MERGED_VIA="$(jq -r .checks.mergedVia "$COMMON_DIR"/cleanup-verdict.json)"`、`MERGED_PR_HEAD="$(jq -r '.checks.mergedPr.headRefOid // empty' "$COMMON_DIR"/cleanup-verdict.json)"`、`MERGED_PR_BRANCH="$(jq -r '.checks.mergedPr.headRefName // empty' "$COMMON_DIR"/cleanup-verdict.json)"`，继续。
 - `--dry-run` 模式：到此为止，输出裁决报告即收工，**零改动**。
 
-> guard 普通路径的完整安全链 = 全部探针成功 + 干净 + 已合并 + 无 open PR + 无哨兵 + 未 locked。「已合并」两种来源（`checks.mergedVia`）：
+> guard 普通路径的完整安全链 = 全部探针成功 + 干净 + 已合并 + 无 open PR + 无哨兵 + 未 locked。「已合并」三种来源（`checks.mergedVia`）：
+> - `pr-base-merge`：沿 HEAD 第一父链回到已合入基线的 PR head，途中只有合并提交，其余父提交都在基线历史中，且 HEAD 的文件树与最后合入的基线提交完全一致。
 > - `ancestor`：`merge-base --is-ancestor HEAD origin/main`（普通 merge）。
 > - `pr`：存在 base=main 的已合并 PR，且其 `headRefOid == HEAD` 或 HEAD 是它的祖先——覆盖 squash 合并；同时按本地分支名、远端跟踪分支名及当前提交 SHA 关联查找（兼容 `git push origin HEAD:<PR 分支名>` 改名推送），并同步检查该提交关联的在途 open PR。绑定的是 commit，仅凭 PR 页面显示 merged 不构成删除依据。
 >
@@ -81,12 +82,12 @@ MERGED_PR_HEAD="$(jq -r '.checks.mergedPr.headRefOid // empty' "$COMMON_DIR"/cle
 MERGED_PR_BRANCH="$(jq -r '.checks.mergedPr.headRefName // empty' "$COMMON_DIR"/cleanup-verdict2.json)"
 BASE_BRANCH="$(jq -r '.base' "$COMMON_DIR"/cleanup-verdict2.json | sed 's|^origin/||')"
 # squash 合并时 git 认为分支"未合并",-d 会拒;guard 已按 commit 证明内容进入 main,用 -D。
-if [[ "$FORCE" == "true" || "$MERGED_VIA" == "pr" ]]; then BRANCH_DEL_FLAG="-D"; else BRANCH_DEL_FLAG="-d"; fi
+if [[ "$FORCE" == "true" || "$MERGED_VIA" == "pr" || "$MERGED_VIA" == "pr-base-merge" ]]; then BRANCH_DEL_FLAG="-D"; else BRANCH_DEL_FLAG="-d"; fi
 ```
 
 **情形 A — cwd 在 git worktree 里**（`TOPLEVEL != MAIN_REPO`）：
 1. 记录 `WT_PATH="$TOPLEVEL"`。
-2. 本会话经 EnterWorktree(`name:`) 创建的 → 调用 **ExitWorktree 工具** `action: "remove"`；`MERGED_VIA=pr` 时 ExitWorktree 会把 squash 前的 commit 当成"未合并"拒绝，此时带 `discard_changes: true`（guard 已证明内容在 main，且工作区干净）。其他情况被拒 → 直接停（guard 已过说明状态刚漂移，回 Phase 2）。
+2. 本会话经 EnterWorktree(`name:`) 创建的 → 调用 **ExitWorktree 工具** `action: "remove"`；`MERGED_VIA=pr` 或 `pr-base-merge` 时 ExitWorktree 会把 squash 前的 commit 当成"未合并"拒绝，此时带 `discard_changes: true`（guard 已证明内容在 main，且工作区干净）。其他情况被拒 → 直接停（guard 已过说明状态刚漂移，回 Phase 2）。
    经 EnterWorktree(`path:`) 进入的持久 worktree（create-pr 新流程建的）→ ExitWorktree **删不了它**：先 `action: "keep"` 退回原目录，再走步骤 3 的 git 回收。
 3. **git 回收**（跨会话 worktree、或步骤 2 keep 退出后）：
    ```bash
