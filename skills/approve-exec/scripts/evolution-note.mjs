@@ -156,6 +156,7 @@ function renderMd({ conflicts = [], ...ledger }) {
   ];
   const rejected = ledger.entries.filter((e) => e.tier === 'proposal' && e.status === 'rejected');
   let md = '# approve-exec 自进化台账\n\n';
+  md += '代理记录仅供复盘，提案和采纳状态均不代表本人授权。\n';
   md += '自动生成:由 `scripts/evolution-note.mjs` 从 `evolution/ledger.json`(仓里基线 + 本机记录合并)再生成,**手改本文件会被覆盖**。\n';
   md += '条目按根因 fingerprint 去重;分类与落地规则见 SKILL.md 第⑱节。\n';
   for (const [tier, heading, keep] of groups) {
@@ -288,11 +289,11 @@ try {
     upsert(local, conflict ? { ...entry, baseRef: null } : toLocalEntry(entry, base));
     writeLocal(local, toMerged(base, local));
     if (accepted) {
-      print({ ok: true, recorded: true, fingerprint });
+      print({ ok: true, recorded: true, fingerprint, attribution: 'agent' });
       process.exit(0);
     }
     print({
-      ok: true, isNew, conflict: Boolean(conflict), entry, ...paths,
+      ok: true, attribution: 'agent', isNew, conflict: Boolean(conflict), entry, ...paths,
       note: isNew ? '新根因:在收尾摘要「自进化」组里向用户报告' : '已知根因(去重命中):只自增计数,不必重复分析与报告',
     });
     process.exit(0);
