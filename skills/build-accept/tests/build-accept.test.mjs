@@ -3051,3 +3051,147 @@ test('#724 归属与真实运行回归：SKILL.md 区分验收/引用/豁免/实
   assert.equal(ok.verification.by_actor.executor.direct_passed, 44);
   assert.equal(ok.verification.by_actor.build.direct_executed, 0);
 });
+
+test('#745 合法引用沿用执行者，原件与验收均核实后幂等落待审台账', async t => {
+  const { recordKnowledge, BUILD_LOGIN } = await import('../scripts/accept.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'learn-'));
+  const old = { ...process.env };
+  t.after(() => {
+    for (const key of ['APPROVE_EXEC_SPECIALTY', 'APPROVE_EXEC_EVOLUTION_DIR']) {
+      if (old[key] === undefined) delete process.env[key];
+      else process.env[key] = old[key];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  process.env.APPROVE_EXEC_EVOLUTION_DIR = dir;
+  const head = 'f'.repeat(40), path = 'skills/approve-exec/scripts/batch.mjs', repo = 'PraiseZhu/ai-workspace';
+  const item = repo + '#11', actor = 'executor', reference = 'https://github.com/' + repo + '/runs/31';
+  const fact = { module: 'dispatch', head, observation: 'confirmed', kind: 'engineering', state: 'active',
+    cause: 'b'.repeat(40), source: 'verification', event: 31, trigger: 1, impact: 2, correction: 3,
+    counterexample: 4, boundary: 5 };
+  const row = { item, repo, issue: 11, pr: 12, head, author: 'PraiseZhu', paths: [path], scope: [path],
+    record: { knowledge: { roles: { acceptance: { specialty: true } } },
+      facts: [{ sc: 'SC1', actor, reference, path, fact }] } };
+  const proof = { sc_id: 'SC1', result: '通过', claimant: 'build', actual_actor: actor, claim_mode: 'cited',
+    cited_from: actor, original_verified: true, records: [{ id: 'proof', actor, version: head, record_ref: reference,
+      task: item, outcome: 'passed', scope: { executed: 1 } }] };
+  const receipt = { id: 123, login: BUILD_LOGIN, state: 'closed', result: '通过' };
+  const run = (changes = {}, receiptChanges = {}, originals = { [reference]: { facts: [{ path, fact }] } }) =>
+    recordKnowledge([row], { ok: true, sc_results: [{ ...proof, ...changes }] }, { ...receipt, ...receiptChanges }, originals);
+  for (const change of [{ result: '人工手测' }, { actual_actor: 'build' }, { claim_mode: 'waived' }, { original_verified: false },
+    { cited_from: 'lead' }, { records: [] }]) assert.equal(run(change).status, '待核');
+  assert.equal(run({}, { login: 'other' }).status, '待核');
+  assert.equal(run({}, { state: 'open' }).status, '待核');
+  assert.equal(run({}, {}, {}).status, '待核');
+  const original = { id: 'proof', record_ref: reference, facts: [{ path, fact }] };
+  assert.equal(run({}, {}, { proof: { id: 'proof' }, [reference]: { ...original, id: 'other' } }).status, '待核');
+  const scoped = { ...proof.records[0], version: repo + '#12@' + head };
+  assert.equal(run({ records: [scoped] }, {}, [original]).recorded, 1);
+  assert.equal(run({ records: [{ ...scoped, version: repo + '#13@' + head }] }).status, '待核');
+  assert.equal(run({}, {}, { proof: original }).recorded, 0);
+  assert.equal(run({}, {}, new Map([[reference, original]])).recorded, 0);
+  assert.equal(run({}, {}, () => original).recorded, 0);
+  assert.equal(run().recorded, 0);
+  const ledger = readFileSync(join(dir, 'ledger.json'), 'utf8');
+  assert.match(ledger, /proposal/);
+  assert.doesNotMatch(ledger, /batch\.mjs|PraiseZhu|https:/);
+});
+
+test('#745 候选以实测原件定位，申报可省略编号，同一原件事实漂移不得覆盖', async () => {
+  const { knowledgeOriginals } = await import('../scripts/accept.mjs');
+  const { evaluateVerificationBundle } = await import('../scripts/lib/verification.mjs');
+  const task = 'acme/app#11', head = 'a'.repeat(40), ref = 'https://github.com/acme/app/runs/1';
+  const claim = { task, sc_id: 'SC1', version: head, actor: 'executor', method: 'unit',
+    at: '2026-12-26T00:00:00Z', scope: { total: 1, executed: 1, passed: 1 }, record_ref: ref, outcome: 'passed' };
+  const original = { ...claim, id: 'original', task: task.toUpperCase(), facts: [{ path: 'a.js' }] };
+  const reader = knowledgeOriginals({ originals: [original] });
+  const bundle = evaluateVerificationBundle({
+    rootRef: 'acme/app#10', revision: 'b'.repeat(64),
+    mergedPrs: [{ item: task, ref: 'acme/app#12', head }], scItems: [{ id: 'SC1', text: 'test' }],
+    rows: [{ id: 'SC1', result: '通过', claim_mode: 'cited', source_actor: 'executor', evidence_records: [claim] }],
+    claimant: 'build', readOriginal: reader.capture, requireOriginal: true,
+  });
+  assert.equal(bundle.ok, true, JSON.stringify(bundle.problems));
+  const record = bundle.sc_results[0].records[0];
+  assert.equal(record.id, 'original');
+  assert.deepEqual(reader.lookup(ref, record).facts, [{ path: 'a.js' }]);
+  original.facts = [];
+  reader.capture(ref, claim);
+  assert.equal(reader.lookup(ref, record), null);
+});
+
+test('#745 人工确认与免测关闭不得跳过受信记录核验', t => {
+  const saved = process.env.APPROVE_EXEC_SPECIALTY;
+  t.after(() => { if (saved === undefined) delete process.env.APPROVE_EXEC_SPECIALTY; else process.env.APPROVE_EXEC_SPECIALTY = saved; });
+  process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  const f = github({ layer: 'cindy-mac' });
+  const input = judgment(f.gh, [pass('SC1'), needsUser('SC2')]);
+  apply(f.gh, root, input, f.writer);
+  const before = writes(f.calls).length;
+  const options = { writer: f.writer, knowledgeFile: 'invalid.json', manualInput: input };
+  assert.throws(() => confirmManual(f.gh, root, f.writer, options), /任务知识/);
+  assert.throws(() => waiveManual(f.gh, root, options), /任务知识/);
+  assert.equal(f.issue.state, 'open');
+  assert.equal(writes(f.calls).length, before);
+});
+
+test('#745 手测确认只学习同轮已通过的实测项，重试保留原回执', async t => {
+  const { delivery } = await import('../../approve-exec/scripts/lib/knowledge-delivery.mjs');
+  const { createRefresh, mergedKnowledge, knowledgeLines } = await import('../../approve-exec/scripts/lib/knowledge-refresh.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'manual-index-'));
+  const saved = process.env.APPROVE_EXEC_SPECIALTY;
+  t.after(() => {
+    if (saved === undefined) delete process.env.APPROVE_EXEC_SPECIALTY;
+    else process.env.APPROVE_EXEC_SPECIALTY = saved;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const repo = 'PraiseZhu/ai-workspace', ref = repo + '#11', target = repo + '#10';
+  const setting = process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  const path = 'skills/approve-exec/scripts/batch.mjs', author = user.login, head = merged.head.sha;
+  const upstream = 'd'.repeat(40), entries = [{ filename: path, status: 'modified' }];
+  const f = github({ layer: 'cindy-mac', pr: { ...merged, user, base: { sha: upstream }, changed_files: 1 } });
+  f.issue.body = f.issue.body.replace('读取结果。', '要等真实使用。演练步骤：读取结果。');
+  const clock = t.mock.method(Date, 'now', () => Date.parse(now));
+  const gh = ([cmd, url]) => {
+    if (url.endsWith('/issues/11')) return { user, body: '## 范围\n- `' + path + '`：入口' };
+    if (url.includes('/files?')) return entries;
+    const key = url.startsWith('search/') ? unlinkedSearchPath : url.replace(repo, 'xindong/example');
+    return JSON.parse(JSON.stringify(f.gh([cmd, key])).replaceAll('xindong/example', repo));
+  };
+  const writer = owner => (method, url, body) => f.writer(owner)(method, url.replace(repo, 'xindong/example'), body);
+  const knowledge = { repo, ref, author, newTask: true, roles: { executor: { specialty: true }, acceptance: { specialty: true } } };
+  const baseline = delivery({ repo, ref, knowledge, role: 'executor', scope: [path], author, setting });
+  const fact = { module: 'dispatch', head, observation: 'confirmed', kind: 'engineering', state: 'active',
+    cause: 'b'.repeat(40), source: 'verification', event: 31, trigger: 1, impact: 2, correction: 3, counterexample: 4, boundary: 5 };
+  const reference = 'https://github.com/' + repo + '/runs/31';
+  const claim = { task: ref, sc_id: 'SC1', version: head, actor: 'executor', method: 'unit', at: now,
+    scope: { total: 1, executed: 1, passed: 1 }, record_ref: reference, outcome: 'passed' };
+  const record = { opening: knowledge, knowledge, baseline, pr: 12,
+    release: { head, reviewed: head, merged: upstream, installed: upstream, source: baseline.source, status: 'active', expires: '2099-01-01' },
+    facts: [{ sc: 'SC1', reference, actor: 'executor', path, fact }] };
+  const version = createRefresh()({ record, repo, ref, author, role: 'acceptance', setting, pr: 12, scope: [path], entries, head, upstream });
+  record.confirmed = { acceptance: version.version };
+  const knowledgeFile = join(dir, 'manifest.json');
+  writeFileSync(knowledgeFile, JSON.stringify({ tasks: { [ref]: record } }));
+  const lines = knowledgeLines(mergedKnowledge(gh, [{ item: ref, ref: repo + '#12', head }], knowledgeFile));
+  f.comments.push(note(20, [renderHandoff(), ...lines].join('\n')));
+  const manualInput = withCloseout({ revision: inspect(gh, target).revision, verification_schema: 1, sc: [
+    { ...pass('SC1'), drill: { date: '2026-12-05', steps: '读取结果', passed: true, record: '已核', observe: '巡检' },
+      claim_mode: 'cited', source_actor: 'executor', evidence_records: [claim] }, needsUser('SC2'),
+  ] }, [repo + '#12']);
+  const refs = new Set();
+  const opts = { knowledgeFile, manualInput, originals: [{ ...claim, id: 'original', facts: [{ path, fact }] }],
+    writeCandidate(entry) {
+      const had = refs.has(entry.acceptance.ref);
+      refs.add(entry.acceptance.ref);
+      return !had;
+    } };
+  assert.equal(apply(gh, target, manualInput, writer, gh, opts).result, '待人工手测');
+  assert.equal(refs.size, 0);
+  clock.mock.mockImplementation(() => Date.parse('2026-12-06T00:00:00Z'));
+  assert.throws(() => confirmManual(gh, target, writer), /终验索引/);
+  assert.equal(confirmManual(gh, target, writer, opts).learning.recorded, 1);
+  assert.equal(confirmManual(gh, target, writer, opts).learning.recorded, 0);
+  assert.deepEqual([...refs], [21]);
+});

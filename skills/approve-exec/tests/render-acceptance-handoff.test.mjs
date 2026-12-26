@@ -154,6 +154,12 @@ test('#94 SC3 评论发布后生成 BUILD 消息，重试复用原链接，旧�
   assert.throws(() => postHandoff(input), /重复/);
   assert.equal(postHandoff({ ...input, now: '2026-12-04T08:31:00Z' }).comment_url, url);
   assert.equal(comments.length, 3);
+  const old = process.env.APPROVE_EXEC_SPECIALTY;
+  t.after(() => { if (old === undefined) delete process.env.APPROVE_EXEC_SPECIALTY; else process.env.APPROVE_EXEC_SPECIALTY = old; });
+  process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  comments[2].body += '\n任务索引 ' + 'a'.repeat(64);
+  assert.throws(() => postHandoff({ ...input, now: '2026-12-04T09:02:00Z' }), /交接索引已变化/);
+  assert.equal(comments.length, 3);
 });
 
 test('#79 SC4 validateResult：缺 SC、多 SC、有「未通过」、缺证据、结论为空都报出来；合格时为空', () => {
@@ -1154,4 +1160,18 @@ test('#724 来源不变：交接保留实际执行主体、拦截 Lead 冒充亲
     claimant: 'lead',
   });
   assert.ok(paidBypassProblems.some((m) => m.includes('本人独立验证')));
+});
+
+test('#745 重放交接只展示基准和差异指纹，不传原件与内部路径', () => {
+  const result = { baseline: { source: 'a'.repeat(64), version: 'b'.repeat(64) },
+    source: 'c'.repeat(64), version: 'd'.repeat(64), affected: ['private'] };
+  const row = { item: 'private#1', head: 'f'.repeat(40), result, record: { facts: ['private'] } };
+  const render = () => renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: RESULT,
+    scs: SCS, n: 2, knowledge: [row], now: '2026-10-30T08:00:00.000Z' });
+  const body = render();
+  assert.match(body, /任务索引 [a-f0-9]{64} 基准 a{64}\/b{64} 当前 c{64}\/d{64} 受影响 1 候选依据 [a-f0-9]{64}/);
+  assert.doesNotMatch(body, /private/);
+  assert.equal(render(), body);
+  row.record.facts = [];
+  assert.notEqual(render(), body);
 });
