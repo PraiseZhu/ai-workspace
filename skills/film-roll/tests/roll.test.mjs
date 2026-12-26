@@ -1,3 +1,4 @@
+import { recordIntent } from '../../video-studio/scripts/lib/intent.mjs';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
@@ -92,6 +93,8 @@ function fixture(t, count = 1) {
   };
   const input = {text:'开拍',repo:'demo/film',board,code:'long-demo-name',spec:{model:'sample',aspect:'1:1'},
     newModel:false,newStyle:false,character:manifest('角色'),props:manifest('道具'),scene:manifest('场景')};
+  recordIntent(dir, 'add', { id: 'a', quote: '保留红色', message: 'm1' });
+  recordIntent(dir, 'answer', { id: 'a', status: '已做', evidence: 'red.png' });
   return {input, dir, board, ff, manifest};
 }
 
@@ -362,6 +365,10 @@ test('SC4 roll check 接受迁入版分镜和已有片子目录；触发词「�
   };
 
   // 独立「开拍」+ 迁入版分镜 + 已有片子目录通过
+  assert.throws(() => open(validInput, assert.fail), /intent add/);
+  recordIntent(filmDir, 'add', { id: 'b', quote: '保留场景', message: 'm1' });
+  assert.throws(() => open(validInput, assert.fail), /b 未答复/);
+  recordIntent(filmDir, 'answer', { id: 'b', status: '已做', evidence: 'cast/场景/asset.png' });
   const okCli = runCli(validInput);
   assert.equal(okCli.status, 0, okCli.stderr + okCli.stdout);
   const parsed = JSON.parse(okCli.stdout);
