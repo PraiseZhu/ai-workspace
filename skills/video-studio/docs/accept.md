@@ -10,7 +10,7 @@ vs.mjs accept files --film <目录> [--csv] [--json]
 vs.mjs accept waive --film <目录> --shot <镜头号> --attempt <N> --words "<用户原话>"
 ```
 
-10 项全部从片子目录、批准副本目录和云端记录现算，不读任何缓存状态：
+11 项全部从片子目录、批准副本目录和云端记录现算，不读任何缓存状态：
 
 | 项 | 检查 | 不满足时 |
 |---|---|---|
@@ -24,6 +24,7 @@ vs.mjs accept waive --film <目录> --shot <镜头号> --attempt <N> --words "<�
 | 8 | 母版、剪辑表、交付版（`edit/delivery*`）都在；sha256（交付包另算 md5）写进终验记录 | 不通过 |
 | 9 | 片子 `approvals/` 下每份批准文件和批准副本目录 `<代号>/` 下的同名文件逐字节相同，两边没有多出或缺少的 | 不通过 |
 | 10 | 按关卡 3 签名逐个核对交付文件。只留本机时核对 `acceptance/local.jsonl` 最新一批的路径与当前 md5。上云时交付包每个文件在 `acceptance/cloud.jsonl` 都有记录，记录里读回的 md5 等于本机当前 md5 | 没有记录：未就绪；md5 不一致：不通过（`CLOUD_MISMATCH`） |
+| 11 | [意图核对](intent.md) g3 逐条重验最新答复、证据指纹或用户改口原话和消息号 | 无清单时未就绪，用 intent add 补登。其他缺项不通过 |
 
 结论：任一项不通过 → 退出码 `2`（`ACCEPT_FAIL`）；否则有未就绪 → 退出码 `3`（`ACCEPT_NOT_READY`）；全部通过 → 退出码 `0`（`ACCEPT_PASS`）。通过或不通过都写 `acceptance/accept-<N>.json`（带 `decided_at`、每项结论和交付物指纹，视频对账据此认为交片验收已有结果）；未就绪不写，`--dry-run` 不写。
 

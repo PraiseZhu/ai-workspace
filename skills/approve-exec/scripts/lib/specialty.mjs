@@ -1,6 +1,7 @@
 // @ts-check
 import { sectionText, splitSections, toScope } from './issue.mjs';
-import { readSpecialty } from './repo-card.mjs';
+import { experienceCandidates, toExperience } from './experience-candidate.mjs';
+import { productAuthor, readSpecialty } from './repo-card.mjs';
 
 // 只接受已展开的仓内相对文件名。目录线索以斜杠结尾，普通文件只认全等。
 export function concrete(path) {
@@ -74,25 +75,19 @@ export function specialtySuffix({ repo, ref, body, cardsDir, setting }) {
   return Buffer.byteLength(suffix) <= 2048 ? suffix : '';
 }
 
-// 验收记录只提供分类线索。只保留已知模块和问题类别，绝不复述原文。
+// 摘要和派发资料分开处理。没有验收索引的旧摘要不再靠关键词猜测。
+export function specialtyCandidates(record, setting) {
+  const { repo, version, scope, workflow, author } = record ?? {};
+  if (typeof repo !== 'string' || !enabled(repo, setting) || !productAuthor(author) ||
+      !Array.isArray(scope) || scope.length > 200) return [];
+  const { suggestions, uncertain } = recommend({ repo, version, workflow, scope });
+  if (suggestions.length !== 1 || uncertain.length) return [];
+  return experienceCandidates(record, suggestions[0].id);
+}
+
 export function specialtyProposal(record, setting) {
-  const { repo, version, scope, verdict, notes, workflow } = record;
-  if (typeof repo !== 'string' || !enabled(repo, setting) || verdict !== 'pass' ||
-      !Array.isArray(scope) || scope.length > 200 || !Array.isArray(notes) ||
-      !notes.every(note => typeof note === 'string')) return null;
-  const { suggestions } = recommend({ repo, version, workflow, scope });
-  if (suggestions.length !== 1) return null;
-  const [module] = suggestions;
-  const categories = [
-    { kind: 'ownership', pattern: /归属|接管|重派/, proposal: '复核接管前后的归属，避免重复派发' },
-    { kind: 'boundary', pattern: /接口|越界|跨模块/, proposal: '补充跨模块接口与只读边界的验证' },
-    { kind: 'rollback', pattern: /回退|撤销|取消/, proposal: '对照撤销前后的状态，覆盖中途回退' },
-  ];
-  const hit = categories.find(({ pattern }) => notes.some(note => pattern.test(note)));
-  if (!hit) return null;
-  const { kind, proposal } = hit;
-  return {
-    fingerprint: `specialty-${pilots.get(repo.toLowerCase())}-v${version}-${module.id}-${kind}`,
-    title: `专业候选：${module.responsibility}`, proposal,
-  };
+  const [candidate] = specialtyCandidates(record, setting);
+  if (!candidate) return null;
+  const { fingerprint, title, proposal } = toExperience(candidate);
+  return { fingerprint, title, proposal };
 }
