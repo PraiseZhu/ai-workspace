@@ -50,7 +50,9 @@ export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
     const allowed =
       role === 'qc' && !modern && opts?.qcRoute === 'video-qc-b'
         ? routeCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
-        : [crew[role]].flat();
+        : role === 'qc' && modern && opts?.legacyDualQc && opts?.qcRoute === 'video-qc'
+          ? routeCandidates('video-qc').filter((c) => c.harness !== actual.make.harness)
+          : [crew[role]].flat();
     if (!allowed.some(c => c.model === route.model && c.harness === route.harness))
       throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
     actual[role] = { ...route, session_id: doc.session_id };
@@ -229,12 +231,14 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   const legacyDualQc = modern && hasLegacyDualQc(dir, approvalOpts);
   const isDualQcRole = legacyDualQc && (role === 'qc' || role === 'qc-b');
   assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: isDualQcRole });
-  const effectiveModern = isDualQcRole ? false : modern;
-  const actual = role === 'qc' || role === 'qc-b' || digests ? checkCrew(digests, {}, effectiveModern) : null;
-  const blocked = !effectiveModern && actual?.make.harness === 'acp'
+  const checkOpts = isDualQcRole
+    ? { legacyDualQc: true, qcRoute: role === 'qc-b' ? 'video-qc-b' : 'video-qc' }
+    : {};
+  const actual = role === 'qc' || role === 'qc-b' || digests ? checkCrew(digests, {}, modern, checkOpts) : null;
+  const blocked = !modern && actual?.make.harness === 'acp'
     ? [...unavailable, chooseCrew().make.model]
     : unavailable;
-  const crew = chooseCrew(blocked, effectiveModern);
+  const crew = chooseCrew(blocked, modern);
   const baseParams = {
     codename: film.codename,
     film_title: film.title,
@@ -244,9 +248,9 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
     ...(prompt ? { prompt } : {}),
     ...(message ? { message } : {}),
   };
-  const qcBAllowed = () => {
+  const routeAllowed = (routeId) => {
     const blockedModels = blocked.map((m) => String(m).trim().toLowerCase().split('/').at(-1));
-    const cands = routeCandidates('video-qc-b').filter(
+    const cands = routeCandidates(routeId).filter(
       (c) => (!actual?.make || c.harness !== actual.make.harness) && !blockedModels.includes(c.model),
     );
     if (!cands.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
@@ -254,17 +258,19 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   };
   if (isDualQcRole && role === 'qc-b') {
     return {
-      allowed_readbacks: qcBAllowed(),
+      allowed_readbacks: routeAllowed('video-qc-b'),
       ...buildDispatchTemplate('qc-b', baseParams, { env, configPath, modern: false, allowLegacyQcB: true }),
     };
   }
   const primary = {
-    allowed_readbacks: [crew[role]].flat().map((c) => `${c.harness}/${c.model}`),
-    ...buildDispatchTemplate(role, baseParams, { env, configPath, modern: effectiveModern }),
+    allowed_readbacks: isDualQcRole
+      ? routeAllowed('video-qc')
+      : [crew[role]].flat().map((c) => `${c.harness}/${c.model}`),
+    ...buildDispatchTemplate(role, baseParams, { env, configPath, modern: isDualQcRole ? false : modern }),
   };
   if (isDualQcRole && role === 'qc') {
     const secondary = {
-      allowed_readbacks: qcBAllowed(),
+      allowed_readbacks: routeAllowed('video-qc-b'),
       ...buildDispatchTemplate('qc-b', baseParams, { env, configPath, modern: false, allowLegacyQcB: true }),
     };
     return {

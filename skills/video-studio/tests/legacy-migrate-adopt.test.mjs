@@ -255,6 +255,82 @@ test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定�
     const markerPath = join(filmDir, LEGACY_MIGRATION_MARKER);
     const markerSha = sha256File(markerPath);
 
+    // 2.5 签 g0 前把迁入标记改成 legacy_dual_qc=false：adopt --check、g0 申请与签名都必须拒绝，不得静默降级
+    const origMarkerBeforeG0 = readFileSync(markerPath);
+    const downgradedMarker = JSON.parse(origMarkerBeforeG0.toString('utf8'));
+    downgradedMarker.preserve_legacy_rules.legacy_dual_qc = false;
+    writeFileSync(markerPath, `${JSON.stringify(downgradedMarker, null, 2)}\n`, 'utf8');
+    try {
+      assert.throws(
+        () => adoptProject({ projectDir: filmDir, legacyMigrate: true, check: true }),
+        (err) => err.ruleCode === 'INVALID_LEGACY_MIGRATION',
+        '旧片有双路约定时，迁入标记改 legacy_dual_qc=false 后 adopt --check 必须报错',
+      );
+      const preSignPack = join(filmDir, 'review', 'pre-sign-check');
+      mkdirSync(preSignPack, { recursive: true });
+      writeSyntheticPng(join(preSignPack, 'board.png'), 320, 180, 'pre-sign-board');
+      assert.throws(
+        () =>
+          createGateRequest(filmDir, {
+            gate: 'g0',
+            packDir: preSignPack,
+            videoModel: 'minimax-h3',
+            env: signing.envVerify,
+            pubPath: signing.pubPath,
+          }),
+        (err) => err.ruleCode === 'INVALID_LEGACY_MIGRATION',
+        '签 g0 前把 legacy_dual_qc 改为 false，gate request 必须拒绝',
+      );
+      // 即使手写伪造带降级标记指纹的 g0 请求，gate sign 也必须拒绝
+      const forgedReqPath = join(filmDir, 'approvals', 'requests', 'g0-forged.json');
+      const boardSha = sha256File(join(preSignPack, 'board.png'));
+      const downgradedSha = sha256File(markerPath);
+      const forgedFiles = [
+        { path: 'film.json', sha256: preMigrateFilmSha },
+        { path: LEGACY_MIGRATION_MARKER, sha256: downgradedSha },
+        { path: 'review/pre-sign-check/board.png', sha256: boardSha },
+      ];
+      writeFileSync(
+        forgedReqPath,
+        JSON.stringify(
+          {
+            schema: 1,
+            gate: 'g0',
+            version: 2,
+            codename: 'synth-film',
+            video_model: 'minimax-h3',
+            files: forgedFiles,
+            media: [{ path: 'review/pre-sign-check/board.png', sha256: boardSha, kind: 'image' }],
+            production: {
+              style: readFilm(filmDir).style,
+              characters: readFilm(filmDir).characters,
+              egress: readFilm(filmDir).egress || {},
+              legacy_migrate: true,
+              film_sha256: preMigrateFilmSha,
+              marker_sha256: downgradedSha,
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      assert.throws(
+        () =>
+          signGateRequest(
+            { requestPath: forgedReqPath, decision: 'pass', words: '尝试绕过双路' },
+            { env: signing.envSign, pubPath: signing.pubPath },
+          ),
+        (err) => err.ruleCode === 'INVALID_LEGACY_MIGRATION',
+        '签 g0 前把 legacy_dual_qc 改为 false，gate sign 也必须拒绝',
+      );
+      rmSync(forgedReqPath, { force: true });
+      rmSync(preSignPack, { recursive: true, force: true });
+    } finally {
+      writeFileSync(markerPath, origMarkerBeforeG0);
+    }
+    assert.equal(adoptProject({ projectDir: filmDir, legacyMigrate: true, check: true }).ok, true);
+
     // 3. 准备定稿材料包
     const finalPack = join(filmDir, 'review', 'migrated-g0');
     mkdirSync(finalPack, { recursive: true });
@@ -554,7 +630,20 @@ function collectDeepKeys(value, out = new Set()) {
   return out;
 }
 
-test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接受且 qc-vision 从 pending 变 pass；单份回执仍 pending；新片照旧只派并只收 video-qc-b', async () => {
+function digestFromTemplate(sessionId, tpl) {
+  const pick = tpl.allowed_readbacks.find((s) => !s.startsWith('cc/')) || tpl.allowed_readbacks[0];
+  const slash = pick.indexOf('/');
+  return {
+    ok: true,
+    session_id: sessionId,
+    current_route: {
+      harness: pick.slice(0, slash),
+      model: pick.slice(slash + 1),
+    },
+  };
+}
+
+test('SC6 迁入双路片从派工模板取制作/主控/A/B 回执走通终验：同型号不得静默 pass、主控裁定后 pass、异型号直接 pass、单份仍 pending、新片拒收 video-qc', async () => {
   const e = setupVisionEnv('vs-legacy-dual-qc-');
   try {
     const signing = createTestSigningEnv(join(e.root, 'skills'), e.env);
@@ -562,23 +651,50 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
     for (const rel of ['sync/video-routes.json', 'skills/approve-exec/scripts/lib/seat-check.mjs']) {
       cpSync(new URL(`../../../${rel}`, import.meta.url), join(e.root, rel));
     }
+    const localValues = join(e.root, 'local-values.json');
+    const baseLocal = signing.envVerify.AI_WORKSPACE_LOCAL_VALUES
+      ? JSON.parse(readFileSync(signing.envVerify.AI_WORKSPACE_LOCAL_VALUES, 'utf8'))
+      : {};
+    writeFileSync(
+      localValues,
+      JSON.stringify(
+        {
+          ...baseLocal,
+          paths: { ...(baseLocal.paths || {}), video_approvals: signing.approvalsDir, video_library: e.libDir },
+          device_ids: { ...(baseLocal.device_ids || {}), 'm4-pro': 'test-device-m4' },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const envVerify = { ...signing.envVerify, AI_WORKSPACE_LOCAL_VALUES: localValues };
     const loadLib = (name) => import(pathToFileURL(join(signing.sandboxRoot, 'scripts', 'lib', `${name}.mjs`)).href);
-    const { buildFilmDispatchTemplate, recordDispatchReceipt } = await loadLib('dispatch');
+    const { buildFilmDispatchTemplate, checkCrew, recordDispatchReceipt } = await loadLib('dispatch');
     const { buildQcPack, recordVision, synthesizeReport } = await loadLib('qc-vision');
     const filmDir = e.filmDir;
-    const verifyOpts = { env: signing.envVerify, pubPath: signing.pubPath };
+    const verifyOpts = { env: envVerify, pubPath: signing.pubPath };
 
-    // 1. 旧片签 scope 固定非脸部特写镜头 S07 须走双路验片，再迁入并签带 production 的新版 g0
+    // 1. 旧片签 scope 固定非脸部特写镜头 S07 须走双路验片（且允许同型号主控裁定），再迁入并签新版 g0
     mkdirSync(join(filmDir, 'qc'), { recursive: true });
     writeFileSync(
       join(filmDir, 'qc', 'policy.json'),
-      JSON.stringify({ schema: 1, dual_qc_shots: ['S07'], same_model_arbiter_shots: [], hand_correction_shots: [] }, null, 2),
+      JSON.stringify(
+        {
+          schema: 1,
+          dual_qc_shots: ['S07'],
+          same_model_arbiter_shots: ['S07'],
+          hand_correction_shots: [],
+        },
+        null,
+        2,
+      ),
       'utf8',
     );
     const scopeReq = createGateRequest(filmDir, {
       gate: 'scope',
       files: ['qc/policy.json'],
-      env: signing.envVerify,
+      env: envVerify,
       pubPath: signing.pubPath,
     });
     signGateRequest(
@@ -594,7 +710,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       gate: 'g0',
       packDir: finalPack,
       videoModel: 'minimax-h3',
-      env: signing.envVerify,
+      env: envVerify,
       pubPath: signing.pubPath,
     });
     signGateRequest(
@@ -604,17 +720,31 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
     assert.equal(hasProduction(filmDir, verifyOpts), true);
     assert.equal(hasLegacyDualQc(filmDir, verifyOpts), true);
 
-    const receipt = (session_id, harness, model) => ({ ok: true, session_id, current_route: { harness, model } });
-    const makeDigest = receipt('sess-make-legacy', 'codex', 'gpt-6.3-astra');
-    const acpMakeDigest = receipt('sess-make-acp', 'acp', 'gemini-4-neon');
-    const qcDigest = receipt('sess-qc-a', 'acp', 'gemini-helium');
-    const qcBDigest = receipt('sess-qc-b', 'pi', 'meta/muse-ember-1.1');
-    const leadDigest = receipt('sess-lead', 'acp', 'gemini-4-neon');
+    // 2. 全部角色回执均直接来自迁入片自己的 buildFilmDispatchTemplate（制作与主控一律新片组合）
+    const makeTpl = buildFilmDispatchTemplate(filmDir, 'make', verifyOpts);
+    const leadTpl = buildFilmDispatchTemplate(filmDir, 'lead', verifyOpts);
+    assert.deepEqual(makeTpl.allowed_readbacks, ['acp/gemini-4-neon']);
+    assert.equal(leadTpl.allowed_readbacks[0], 'codex/gpt-6.3-astra');
 
-    // 2. 迁入双路片 dispatch 同时给出 video-qc 与 video-qc-b，不含写死字段；qc-b 也可直接出模板
+    const makeDigest = digestFromTemplate('sess-make-tpl', makeTpl);
+    const leadDigest = digestFromTemplate('sess-lead-tpl', leadTpl);
+    assert.equal(makeDigest.current_route.harness, 'acp');
+    assert.equal(makeDigest.current_route.model, 'gemini-4-neon');
+    assert.equal(leadDigest.current_route.harness, 'codex');
+    assert.equal(leadDigest.current_route.model, 'gpt-6.3-astra');
+
+    // 旧片制作组合（codex/gpt-6.3-astra）不得再用于迁入片
+    assert.throws(
+      () =>
+        buildFilmDispatchTemplate(filmDir, 'qc', {
+          ...verifyOpts,
+          digests: { make: { ok: true, session_id: 'old-make', current_route: { harness: 'codex', model: 'gpt-6.3-astra' } } },
+        }),
+      (err) => err.ruleCode === 'WAIT_FOR_CREW',
+    );
+
     const qcTpl = buildFilmDispatchTemplate(filmDir, 'qc', {
-      env: signing.envVerify,
-      pubPath: signing.pubPath,
+      ...verifyOpts,
       digests: { make: makeDigest },
     });
     assert.equal(qcTpl.role, 'qc');
@@ -625,7 +755,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
     assert.equal(qcTpl.secondary.role, 'qc-b');
     assert.equal(qcTpl.secondary.model_group, 'video-qc-b');
     assert.equal(qcTpl.secondary.create_worker.model_group, 'video-qc-b');
-    assert.ok(qcTpl.allowed_readbacks.includes('acp/gemini-helium'));
+    assert.deepEqual(qcTpl.allowed_readbacks, ['pi/muse-ember-1.1']);
     assert.deepEqual(qcTpl.secondary.allowed_readbacks, ['pi/muse-ember-1.1']);
     const tplKeys = collectDeepKeys(qcTpl);
     for (const banned of FORBIDDEN_DISPATCH_FIELDS) {
@@ -633,28 +763,31 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
     }
 
     const qcBTpl = buildFilmDispatchTemplate(filmDir, 'qc-b', {
-      env: signing.envVerify,
-      pubPath: signing.pubPath,
+      ...verifyOpts,
       digests: { make: makeDigest },
     });
     assert.equal(qcBTpl.role, 'qc-b');
     assert.equal(qcBTpl.model_group, 'video-qc-b');
     assert.equal(qcBTpl.create_worker.model_group, 'video-qc-b');
+    assert.deepEqual(qcBTpl.allowed_readbacks, ['pi/muse-ember-1.1']);
 
-    // 制作端为 acp/gemini-4-neon 时也能正常给出双路模板
-    const acpQcTpl = buildFilmDispatchTemplate(filmDir, 'qc', {
-      env: signing.envVerify,
-      pubPath: signing.pubPath,
-      digests: { make: acpMakeDigest },
-    });
-    assert.equal(acpQcTpl.model_group, 'video-qc');
-    assert.equal(acpQcTpl.secondary.model_group, 'video-qc-b');
+    const qcDigest = digestFromTemplate('sess-qc-a-tpl', qcTpl);
+    const qcBDigest = digestFromTemplate('sess-qc-b-tpl', qcTpl.secondary);
+
+    // 派工模板组合与 checkCrew 接受的组合完全一致
+    const checkedA = checkCrew(
+      { make: makeDigest, qc: qcDigest, lead: leadDigest },
+      {},
+      true,
+      { legacyDualQc: true, qcRoute: 'video-qc' },
+    );
+    assert.equal(checkedA.lead.model, 'gpt-6.3-astra');
+    assert.equal(checkedA.qc.model, 'muse-ember-1.1');
 
     // 3. 迁入双路片接受 video-qc（role=qc）与 video-qc-b（role=qc-b）两份回执，拒绝交叉错配
     const recQc = recordDispatchReceipt(filmDir, {
       role: 'qc',
-      env: signing.envVerify,
-      pubPath: signing.pubPath,
+      ...verifyOpts,
       receipt: { managed_by: 'model-group', worker_id: 'w-qc-a', model_group: 'video-qc' },
     });
     assert.equal(recQc.ok, true);
@@ -662,8 +795,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
 
     const recQcB = recordDispatchReceipt(filmDir, {
       role: 'qc-b',
-      env: signing.envVerify,
-      pubPath: signing.pubPath,
+      ...verifyOpts,
       receipt: { managed_by: 'model-group', worker_id: 'w-qc-b', model_group: 'video-qc-b' },
     });
     assert.equal(recQcB.ok, true);
@@ -673,8 +805,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       () =>
         recordDispatchReceipt(filmDir, {
           role: 'qc',
-          env: signing.envVerify,
-          pubPath: signing.pubPath,
+          ...verifyOpts,
           receipt: { managed_by: 'model-group', worker_id: 'w-cross', model_group: 'video-qc-b' },
         }),
       (err) => err.ruleCode === 'ROUTE_MISMATCH',
@@ -691,7 +822,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       ],
     );
 
-    // 4. 端到端 qc-vision：S07 出包 -> 单份回执保持 pending -> 两份回执齐后报告变 pass
+    // 4. 端到端 qc-vision（按模板回执：A 与 B 均为 pi/muse-ember-1.1）
     const s07Img = join(filmDir, 'shots', 'S07', 'keyframe.png');
     mkdirSync(join(filmDir, 'shots', 'S07'), { recursive: true });
     writePng(s07Img, syntheticHand(5));
@@ -721,7 +852,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
               kind: 'vision',
               status: 'trusted',
               by_route: {
-                'video-qc': { status: 'trusted', model_readback: 'gemini-helium' },
+                'video-qc': { status: 'trusted', model_readback: 'meta/muse-ember-1.1' },
                 'video-qc-b': { status: 'trusted', model_readback: 'meta/muse-ember-1.1' },
               },
             },
@@ -729,7 +860,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
               kind: 'vision',
               status: 'trusted',
               by_route: {
-                'video-qc': { status: 'trusted', model_readback: 'gemini-helium' },
+                'video-qc': { status: 'trusted', model_readback: 'meta/muse-ember-1.1' },
                 'video-qc-b': { status: 'trusted', model_readback: 'meta/muse-ember-1.1' },
               },
             },
@@ -763,23 +894,23 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       kind: 'keyframe',
       stage: 'final',
       images: [s07Img],
-      env: signing.envVerify,
+      env: envVerify,
     });
     assert.deepEqual(pack1.required_routes, ['video-qc', 'video-qc-b']);
     const key1 = readJson(keyPath(e.libDir, 'synth-film', 'S07', 1));
     const vision1Path = join(e.root, 'vision-s07-1.json');
     writeFileSync(vision1Path, JSON.stringify(perfectVision(key1)), 'utf8');
 
-    // 只有第一路 video-qc 回执时仍是 pending（含主控直接出报告也仍是 pending）
+    // 4a. 仅第一路 video-qc 回执时仍是 pending
     const recA = recordVision({
       filmDir,
       shotId: 'S07',
       attempt: 1,
       visionPath: vision1Path,
-      verifierModel: 'gemini-helium',
+      verifierModel: qcDigest.current_route.model,
       route: 'video-qc',
       digests: { make: makeDigest, qc: qcDigest },
-      env: signing.envVerify,
+      env: envVerify,
     });
     assert.equal(recA.report.result, 'pending');
     assert.deepEqual(recA.report.awaiting_routes, ['video-qc-b']);
@@ -789,38 +920,60 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       shotId: 'S07',
       attempt: 1,
       digests: { make: makeDigest, qc: qcDigest, lead: leadDigest },
-      env: signing.envVerify,
+      env: envVerify,
       libDir: e.libDir,
     }).report;
     assert.equal(onlyOneReport.result, 'pending');
     assert.deepEqual(onlyOneReport.awaiting_routes, ['video-qc-b']);
 
-    // 补上第二路 video-qc-b 回执，再由主控出报告 → 从 pending 变为 pass
+    // 4b. 补上第二路 video-qc-b（同型号 muse-ember-1.1）：无主控裁定时不得静默 pass，也不应报 NOT_INDEPENDENT，必须走人工复核 needs_human
     const recB = recordVision({
       filmDir,
       shotId: 'S07',
       attempt: 1,
       visionPath: vision1Path,
-      verifierModel: 'meta/muse-ember-1.1',
+      verifierModel: qcBDigest.current_route.model,
       route: 'video-qc-b',
       digests: { make: makeDigest, qc_b: qcBDigest },
-      env: signing.envVerify,
+      env: envVerify,
     });
     assert.equal(recB.report.result, 'pending');
     assert.deepEqual(recB.report.awaiting_routes, ['video-lead']);
 
-    const finalReport = synthesizeReport({
+    const sameModelNoArbiter = synthesizeReport({
       filmDir,
       shotId: 'S07',
       attempt: 1,
-      digests: { make: makeDigest, qc: qcDigest, lead: leadDigest },
-      env: signing.envVerify,
+      digests: { make: makeDigest, qc: qcDigest, qc_b: qcBDigest, lead: leadDigest },
+      env: envVerify,
       libDir: e.libDir,
     }).report;
-    assert.deepEqual(finalReport.required_routes, ['video-qc', 'video-qc-b']);
-    assert.equal(finalReport.result, 'pass', JSON.stringify(finalReport));
+    assert.equal(sameModelNoArbiter.result, 'needs_human', JSON.stringify(sameModelNoArbiter));
+    assert.ok(sameModelNoArbiter.needs_human.includes('same_verifier'));
 
-    // 反方向：attempt 2 只交 video-qc-b 一份回执也必须保持 pending
+    // 4c. 给出主控裁定文件后，由模板主控（codex/gpt-6.3-astra）终验 pass
+    const arbiterRel = 'qc/S07/v1/same-model-arbiter.json';
+    const arbiterAbs = join(filmDir, arbiterRel);
+    writeFileSync(
+      arbiterAbs,
+      JSON.stringify({ schema: 1, pack_id: key1.pack_id, shot: 'S07', attempt: 1, verdict: 'pass' }, null, 2),
+      'utf8',
+    );
+    const sameModelPass = synthesizeReport({
+      filmDir,
+      shotId: 'S07',
+      attempt: 1,
+      digests: { make: makeDigest, qc: qcDigest, qc_b: qcBDigest, lead: leadDigest },
+      arbiterPath: arbiterRel,
+      arbiterSha256: sha256File(arbiterAbs),
+      env: envVerify,
+      libDir: e.libDir,
+    }).report;
+    assert.deepEqual(sameModelPass.required_routes, ['video-qc', 'video-qc-b']);
+    assert.equal(sameModelPass.result, 'pass', JSON.stringify(sameModelPass));
+    assert.equal(sameModelPass.pass_mode, 'same_model_arbiter');
+
+    // 4d. 反方向：attempt 2 只交 video-qc-b 一份回执也必须保持 pending
     mkdirSync(join(filmDir, 'qc', 'S07', 'v2'), { recursive: true });
     writeFileSync(
       join(filmDir, 'qc', 'S07', 'v2', 'program.json'),
@@ -843,7 +996,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       kind: 'keyframe',
       stage: 'final',
       images: [s07Img],
-      env: signing.envVerify,
+      env: envVerify,
     });
     const key2 = readJson(keyPath(e.libDir, 'synth-film', 'S07', 2));
     const vision2Path = join(e.root, 'vision-s07-2.json');
@@ -853,13 +1006,117 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       shotId: 'S07',
       attempt: 2,
       visionPath: vision2Path,
-      verifierModel: 'meta/muse-ember-1.1',
+      verifierModel: qcBDigest.current_route.model,
       route: 'video-qc-b',
       digests: { make: makeDigest, qc_b: qcBDigest },
-      env: signing.envVerify,
+      env: envVerify,
     });
     assert.equal(onlyB.report.result, 'pending');
     assert.deepEqual(onlyB.report.awaiting_routes, ['video-qc']);
+
+    // 4e. 模板 A、B 为不同型号时（沙箱路由副本加一个非 acp 候选），无需同型号裁定直接终验 pass
+    const routesCopyPath = join(e.root, 'sync', 'video-routes.json');
+    const origRoutesJson = readFileSync(routesCopyPath, 'utf8');
+    const distinctRoutes = JSON.parse(origRoutesJson);
+    const qcRouteDef = distinctRoutes.routes.find((r) => r.id === 'video-qc');
+    qcRouteDef.candidates.unshift({ agentKind: 'codex', providerId: 'mock', model: 'qwen/qwen4-35b-a3b', at: 'M4 PRO' });
+    writeFileSync(routesCopyPath, JSON.stringify(distinctRoutes, null, 2), 'utf8');
+    try {
+      const distQcTpl = buildFilmDispatchTemplate(filmDir, 'qc', { ...verifyOpts, digests: { make: makeDigest } });
+      const distADigest = digestFromTemplate('sess-qc-a-distinct', distQcTpl);
+      const distBDigest = digestFromTemplate('sess-qc-b-distinct', distQcTpl.secondary);
+      assert.equal(distADigest.current_route.model, 'qwen4-35b-a3b');
+      assert.equal(distBDigest.current_route.model, 'muse-ember-1.1');
+
+      writeFileSync(
+        trustPath,
+        JSON.stringify(
+          {
+            schema: 1,
+            suites: {
+              grain: { kind: 'program', status: 'trusted' },
+              hands: {
+                kind: 'vision',
+                status: 'trusted',
+                by_route: {
+                  'video-qc': { status: 'trusted', model_readback: 'qwen4-35b-a3b' },
+                  'video-qc-b': { status: 'trusted', model_readback: 'meta/muse-ember-1.1' },
+                },
+              },
+              spatial: {
+                kind: 'vision',
+                status: 'trusted',
+                by_route: {
+                  'video-qc': { status: 'trusted', model_readback: 'qwen4-35b-a3b' },
+                  'video-qc-b': { status: 'trusted', model_readback: 'meta/muse-ember-1.1' },
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      mkdirSync(join(filmDir, 'qc', 'S07', 'v3'), { recursive: true });
+      writeFileSync(
+        join(filmDir, 'qc', 'S07', 'v3', 'program.json'),
+        JSON.stringify({
+          schema: 1,
+          shot: 'S07',
+          attempt: 3,
+          kind: 'keyframe',
+          pass: true,
+          auto_pass: true,
+          defects: [],
+          suspicious_frames: [],
+        }),
+        'utf8',
+      );
+      buildQcPack({ filmDir, shotId: 'S07', attempt: 3, kind: 'keyframe', stage: 'final', images: [s07Img], env: envVerify });
+      const key3 = readJson(keyPath(e.libDir, 'synth-film', 'S07', 3));
+      const vision3Path = join(e.root, 'vision-s07-3.json');
+      writeFileSync(vision3Path, JSON.stringify(perfectVision(key3)), 'utf8');
+
+      assert.equal(
+        recordVision({
+          filmDir,
+          shotId: 'S07',
+          attempt: 3,
+          visionPath: vision3Path,
+          verifierModel: distADigest.current_route.model,
+          route: 'video-qc',
+          digests: { make: makeDigest, qc: distADigest },
+          env: envVerify,
+        }).report.result,
+        'pending',
+      );
+      assert.equal(
+        recordVision({
+          filmDir,
+          shotId: 'S07',
+          attempt: 3,
+          visionPath: vision3Path,
+          verifierModel: distBDigest.current_route.model,
+          route: 'video-qc-b',
+          digests: { make: makeDigest, qc_b: distBDigest },
+          env: envVerify,
+        }).report.result,
+        'pending',
+      );
+      const distinctPass = synthesizeReport({
+        filmDir,
+        shotId: 'S07',
+        attempt: 3,
+        digests: { make: makeDigest, qc: distADigest, lead: leadDigest },
+        env: envVerify,
+        libDir: e.libDir,
+      }).report;
+      assert.deepEqual(distinctPass.required_routes, ['video-qc', 'video-qc-b']);
+      assert.equal(distinctPass.result, 'pass', JSON.stringify(distinctPass));
+    } finally {
+      writeFileSync(routesCopyPath, origRoutesJson, 'utf8');
+    }
 
     // 5. 不带迁入双路标记的新片：照旧只派 video-qc-b，拒收 video-qc 回执与 qc-b 角色
     const modernDir = join(e.root, 'modern-film');
@@ -877,7 +1134,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       gate: 'g0',
       packDir: modernPack,
       videoModel: 'minimax-h3',
-      env: signing.envVerify,
+      env: envVerify,
       pubPath: signing.pubPath,
     });
     signGateRequest(
@@ -888,9 +1145,8 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
     assert.equal(hasLegacyDualQc(modernDir, verifyOpts), false);
 
     const modQcTpl = buildFilmDispatchTemplate(modernDir, 'qc', {
-      env: signing.envVerify,
-      pubPath: signing.pubPath,
-      digests: { make: acpMakeDigest },
+      ...verifyOpts,
+      digests: { make: makeDigest },
     });
     assert.equal(modQcTpl.model_group, 'video-qc-b');
     assert.equal(modQcTpl.create_worker.model_group, 'video-qc-b');
@@ -900,9 +1156,8 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
     assert.throws(
       () =>
         buildFilmDispatchTemplate(modernDir, 'qc-b', {
-          env: signing.envVerify,
-          pubPath: signing.pubPath,
-          digests: { make: acpMakeDigest },
+          ...verifyOpts,
+          digests: { make: makeDigest },
         }),
       (err) => err.ruleCode === 'UNKNOWN_VIDEO_ROLE',
     );
@@ -910,8 +1165,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       () =>
         recordDispatchReceipt(modernDir, {
           role: 'qc',
-          env: signing.envVerify,
-          pubPath: signing.pubPath,
+          ...verifyOpts,
           receipt: { managed_by: 'model-group', worker_id: 'w-mod-qc', model_group: 'video-qc' },
         }),
       (err) => err.ruleCode === 'ROUTE_MISMATCH',
@@ -920,22 +1174,20 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       () =>
         recordDispatchReceipt(modernDir, {
           role: 'qc-b',
-          env: signing.envVerify,
-          pubPath: signing.pubPath,
+          ...verifyOpts,
           receipt: { managed_by: 'model-group', worker_id: 'w-mod-qcb', model_group: 'video-qc-b' },
         }),
       (err) => err.ruleCode === 'UNKNOWN_VIDEO_ROLE',
     );
     const modOk = recordDispatchReceipt(modernDir, {
       role: 'qc',
-      env: signing.envVerify,
-      pubPath: signing.pubPath,
+      ...verifyOpts,
       receipt: { managed_by: 'model-group', worker_id: 'w-mod-ok', model_group: 'video-qc-b' },
     });
     assert.equal(modOk.ok, true);
     assert.equal(modOk.record.model_group, 'video-qc-b');
 
-    // 6. 迁入片篡改 legacy-migration.json 后，dispatch 与回执登记均报 FINGERPRINT_MISMATCH
+    // 6. 迁入片签后篡改 legacy-migration.json 后，dispatch 与回执登记均报 FINGERPRINT_MISMATCH
     const markerFile = join(filmDir, LEGACY_MIGRATION_MARKER);
     const origMarker = readFileSync(markerFile);
     const badMarker = JSON.parse(origMarker.toString('utf8'));
@@ -945,8 +1197,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
       assert.throws(
         () =>
           buildFilmDispatchTemplate(filmDir, 'qc', {
-            env: signing.envVerify,
-            pubPath: signing.pubPath,
+            ...verifyOpts,
             digests: { make: makeDigest },
           }),
         (err) => err.details?.reason === 'FINGERPRINT_MISMATCH',
@@ -955,8 +1206,7 @@ test('SC6 迁入双路片同时派 video-qc 与 video-qc-b、两份回执均接�
         () =>
           recordDispatchReceipt(filmDir, {
             role: 'qc',
-            env: signing.envVerify,
-            pubPath: signing.pubPath,
+            ...verifyOpts,
             receipt: { managed_by: 'model-group', worker_id: 'w-bad', model_group: 'video-qc' },
           }),
         (err) => err.details?.reason === 'FINGERPRINT_MISMATCH',

@@ -597,6 +597,21 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
       `film.json 指纹与迁入标记不一致（标记 ${String(doc.film_sha256)}，当前 ${actualFilmSha}）`,
     );
   }
+  const rules = doc.preserve_legacy_rules;
+  const requiredRules = ['legacy_slots', 'legacy_egress', 'legacy_dual_qc'];
+  if (
+    !rules ||
+    typeof rules !== 'object' ||
+    Array.isArray(rules) ||
+    rules.canary_version !== false ||
+    requiredRules.some((key) => rules[key] !== true)
+  ) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_LEGACY_MIGRATION',
+      `${LEGACY_MIGRATION_MARKER} 不得关闭旧名额、外传或双路验片保护（preserve_legacy_rules 必须保持 legacy_slots/legacy_egress/legacy_dual_qc=true 且 canary_version=false）`,
+    );
+  }
   return {
     ...doc,
     path: markerPath,

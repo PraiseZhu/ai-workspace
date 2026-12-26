@@ -755,11 +755,16 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
 
 function legacyDualQcFromActive(dir, active) {
   if (!active?.payload?.production?.legacy_migrate) return false;
-  const migration = readLegacyMigration(dir, { required: true });
+  let migration;
+  try {
+    migration = readLegacyMigration(dir, { required: true });
+  } catch (err) {
+    throw notApproved('FINGERPRINT_MISMATCH', `迁入标记校验失败：${err.message}`, { gate: 'g0' });
+  }
   if (active.payload.production.marker_sha256 && migration.sha256 !== active.payload.production.marker_sha256) {
     throw notApproved('FINGERPRINT_MISMATCH', '迁入标记指纹已变化，请重新确认', { gate: 'g0' });
   }
-  return migration.preserve_legacy_rules?.legacy_dual_qc !== false;
+  return true;
 }
 
 export function hasLegacyDualQc(dir, options) {
