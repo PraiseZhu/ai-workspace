@@ -203,7 +203,7 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ## 视频
 
-新片按 film-roll。新片由 `video-lead`（GPT-6.3 Astra xhigh，备用 Opus 5.6 high）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。只在视频路由所在机器接私有仓视频总单，核实所有子单声明一致，用 start.mjs 开 video-lead，回读真实路由。主控同时派四段、自己发草稿卡并验收每段。BUILD 不转发分段卡。
+新片按 film-roll。新片由 `video-lead`（仅 GPT-6.3 Astra xhigh，禁用 Opus 5.6 与 Claude，不可用就等）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。只在视频路由所在机器接私有仓视频总单，核实所有子单声明一致，用 start.mjs 开 video-lead，回读真实路由。主控同时派四段、自己发草稿卡并验收每段。BUILD 不转发分段卡。
 
 全段通过后 BUILD 核对合成和验片，按 video-studio 做终验。accept.mjs apply 的结果文件附 video 对象，含 repo、tag、file、sha256、verdict（role 为 BUILD，result 为 pass，同一 sha256）。按返回的 final 走 video-studio/docs/accept.md。核实本人回复和成片摘要，补 delivery（ok 和核验的原片 sha256）、reply（role 为 user、message_id、decision、sha256）。要改退回主控，没回复不得继续。用户通过才签 g3，准备私有发布页，再运行 apply。附件缺失且 App 无写权限时，返回 upload_required，保持开单。由获准的发布者按其中的仓库、标签、文件名和摘要上传，再运行 apply。App 有写权限时可直接上传。两条路径都须下载核对摘要后才能关单归档。
 
