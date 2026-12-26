@@ -58,7 +58,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - **发现与扫描**：共享 skill 经 `~/.agents/skills`（真源 `Project ClaudeHome/skills`，`review-pr` 在 `PraiseZhu/Review-PR`），Codex-only 经 `${CODEX_HOME:-$HOME/.codex}/skills` 已注册入口（不启旧副本、不复制）。仅按本轮用户动作意图匹配描述（正文/引用/否定/宿主注入不触发）；命中即 Read `SKILL.md` 执行，缺 Claude 专属工具则完成能做的并明说缺项，无可用入口停下报告。普通「开工/继续/收工」按当前任务处理，不读已删的 `workday-sod`/`workday-eod`。`~/AI-Agent/Codex/AGENTS.md` 提交约定不跨项目授权。
 - **高频冲突裁决**（完整别名见 `rules-lib/skill-trigger-detail.md`）：`issue 评估`（`issue-assess`）> 通用评估（`deep-research`）；开头 `nlm` > `deep-research`；「提交 PR / 开 pr」与 Slack `@Cindy` 改动走 `thread-to-pr`（旧 `submit-pr` 已归档），仅明选「批准执行」走 `approve-exec`；「合并」+ PR 走 `pr-merge`（文件/分支合并除外）；「清理 claude」(`claude-cleanup`) ≠「清理分支」(`cleanup-branch`)；裸「qa/测试」不触发 `qa-hifi-demo`；裸 `goal`（仅执行）≠ `cc-goal-execution`；单字「收」Codex 无 live skill，不发明替代。
 
-# Global Rules（Claude、Codex、Pi、Antigravity 共用）
+# Global Rules（四端共用）
 
 网页交互默认 Ego Lite（读 `~/.claude/CLAUDE.md` 旁 `ego.md` 或 `<AI_AGENT_ROOT>/Claude/capabilities/source/global-rules/ego.md`，跑 `ego-browser skill`）；不可用即报不换浏览器，专用 API/指定/跨浏览器测试除外。
 
@@ -77,36 +77,23 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 沟通与输出
 
-- 简体中文见 `rules/output-language.md`；结论先行见 `rules/conclusion-first.md`。
-- 首现术语用人话；PR/issue 写「PR #123」「issue #45」带链；转述先给结果/能否用/需决策；答复独立可读。
+- 简体中文 `rules/output-language.md`，结论先行 `rules/conclusion-first.md`。
+- 术语首现说人话，PR #123、issue #45 带链。先报结果、可用性、待决项，答复独立可读。
 - 评估/调研/方案/解释前走 `explain`（文字/图/HTML，点名做视频）；守格式与协议，无开场白。
 
 ## 核实与诚实
 
-- **功能存在性（`FV`）**：推荐或说明功能/命令/skill/插件前先查本地与工具并标来源，不编造。
-- **建议诚实性（`SH`）**：基于本地事实写可观测痛点、价值与边界；写不出即删；未测不承诺收益。
-- **完成声明有证据**：给关键命令与实测结果，区分静态检查、运行验证与未验证项；出错明说。
-
-## 开工、变更与恢复
-
-直派、子单、手动开工或换机续做都从原任务接续，授权和依据未变就推进，不重复确认。无变化时人工确认、会话、模型调用、联网查询、重复测试和交接均零新增。按需读 `global-rules/task-issue-detail.md`。
-
-- 01 原依据先行。按编号回读首个有效版本、禁项与修订来源。冲突一次列清差异，只暂停受影响动作，其余继续。
-- 03 断言先定。明确触发条件、目标行为和反例，复用同版有效对照。
-- 05 未结项按编号接续，带上版本、依据和裁决。
-- 06 失效部分再验。核对实际受测组合，仅复用仍适用的证据，原强制测试、最终验收和独立审查照做。
-- 07 实测按实际执行者和对象报告，缺证、跳过、未跑分开写。
-- 10 统计放在原收尾和周报，写清样本与分母。
-
-不增守卫。再比对两份可同时改写的正文无法证明原意，沿用原权限、预算、签名和审测分工，证据不扩大授权。
+- FV：功能、命令、skill、插件说明或推荐前核实本地与工具并标来源。
+- SH：据本地事实写痛点、价值和边界，否则删。未测不承诺收益。
+- 完成附命令和结果，分清静态、实测、未验证，明报错误。
 
 ## 编码行为
 
-1. 明确交付物、范围与验收条件；目标明确直接做。咨询或「先评估」不授权写入，「能不能修」可表修复意图。
-2. 做到终点：「修复并提交」含修复、验证与本地提交；推送另需授权。沿用授权守批准门，不扩范围或副作用。
-3. 先读规则与邻近代码，保留用户改动，最小充分修改；路径、hash、diff 用工具核实。
-4. 在当前会话连续查因、修改与验证；交接跑 `node ~/.claude/scripts/handoff.mjs new <slug>` 写 `<AI_AGENT_ROOT>/Codex/history/handoffs/`（`rules-lib/context-checkpoint.md`）。
-5. 用实测验收（修 bug 验撤修会红）；失败查因复测，禁私换交付或降标准。缺权限/依赖停受影响项并报缺口；不空转。
+1. 明确交付、范围和验收条件即做。咨询或「先评估」不授权写，「能不能修」可指修复。
+2. 「修复并提交」含修复、验证和本地提交，推送另授权。沿用批准门，不扩范围或副作用。
+3. 先读规则和邻近代码，保留用户改动，最小充分修改。工具核实路径、hash、diff。
+4. 当前会话查因、改、验；交接跑 `node ~/.claude/scripts/handoff.mjs new <slug>` 写 `<AI_AGENT_ROOT>/Codex/history/handoffs/`（`rules-lib/context-checkpoint.md`）。
+5. 实测验收（修 bug 验撤修会红），失败查因复测，不换交付或降标。缺权限/依赖报缺口，只停受影响项。
 
 ## 授权与执行
 
@@ -118,7 +105,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 工具与环境
 
-- 工具以当前会话暴露能力为准，缺工具报告并选已授权替代，不自行安装/配置/登录；认证服务不用 WebFetch/curl 绕过。
+- 缺工具须报告，限授权替代，禁自行安装/配置/登录或用 WebFetch/curl 绕认证。
 - **Cindy 开的 Claude 会话不跑本机 hooks**：自行做到 ① zsh 变量接冒号写 `${H}:path`、`=` 开头参数加引号 ② X/Twitter 走 `tweet`/`x-ops` 禁 WebFetch/curl（见 `rules-lib/env-pitfalls.md`）。
 - **密钥/token/私钥/账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>` 目录，不先问用户；用值只走 `agent-secret run <名>... -- <命令>`（不落盘/打印/进参数），贴网页用 `copy`，推 Devin 用 `push-devin`（仅 `m4-pro`）。缺值跑 `missing` 一次列给用户复制后 `set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增用无值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set`/`check`。防改锁：不手改目录/库，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（只在 `m4-pro`，不同步 `<vault-path>`；日常钥匙 `m4-pro`、恢复钥匙 `m1-max`），其他个人机 SSH 远程读写，云机只读通道取值，取不到不另建库（`global-rules/fleet-topology.md`）。
 
@@ -128,15 +115,15 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 ## 自动化上线的完成证据
 
-定时/伙伴/巡检/盯梢报「上线完成」前须取首轮真实运行证据（run 状态、记录、通知送达）；未跑只报「已部署、待首轮验证」并写观察项。
+定时/伙伴/巡检/盯梢凭首轮真实运行证据（状态、记录、通知送达）报上线，未跑报「已部署、待首轮验证」和观察项。
 
 ## 创建对象前先查重
 
-新建伙伴、定时任务、会话、worktree、issue 前先列出现有同名或同职能对象，有则复用；用户称已建 X 只绑定 X；异步送达未知先核实，不重复建。
+建伙伴、定时、会话、worktree、issue 先列出现有同名或同职能对象并复用。已建只绑定，送达未知先核实，勿重建。
 
 ## 统一审查分级与修复范围
 
-先核实再按影响归级，不照搬标签。Mivo 唯一来源 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md`；其余按下表（`rules-lib/common/code-review.md`）：
+按实际影响定级。Mivo 仅依 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md`，其余见下表（`rules-lib/common/code-review.md`）。
 
 | 等级 | 定义 | 处理 |
 |---|---|---|
@@ -157,6 +144,10 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 ## 公开仓防护
 
 - 公开仓（`PraiseZhu/ai-workspace`、`PraiseZhu/Review-PR` 等）禁写会话/设备/账号/同事/飞书编号、内网地址、个人邮箱、内部域名、密钥键名与路径、私有仓细节；真实值放 `~/.config/ai-workspace/local-values.json`（`AI_WORKSPACE_LOCAL_VALUES` 覆盖），缺项报错不兜底；私有信息贴私有仓 issue 链。
+
+## 开工、变更与恢复
+
+原任务授权内接续，不重复确认。01 原依据先查首版与禁项，03 断言先定，05 未结项续审，06 失效项才重验，07 实测归实际执行者，10 统计留收尾。冲突只停相关项。无变化零新增查询、调用、交接和复测，原强制审测照做。双边同改不证原意，故不增守卫。按需读 `global-rules/task-issue-detail.md`。
 
 # 自主执行规则
 
