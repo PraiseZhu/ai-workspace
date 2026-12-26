@@ -10,7 +10,10 @@ const installed = new Map([
 ]);
 
 function protectedPath(repo, file, card) {
-  if (file === card?.product_rules?.check || card?.review_rules?.includes(file)) return true;
+  // 仓库卡允许顺带更新产品文档，但规则目录内的判据也会约束本次任务。
+  const rules = card?.product_rules;
+  if (rules && (file === rules.check || file.startsWith(rules.dir + '/'))) return true;
+  if (card?.review_rules?.includes(file)) return true;
   if (repo.toLowerCase() === 'praisezhu/review-pr'
     && /^(?:review-pr(?:-auto)?|mivo|tools)\//i.test(file)) return true;
   if (/(^|\/)(AGENTS\.md|CLAUDE\.md|GEMINI\.md|SKILL\.md|CODEOWNERS)$/i.test(file)

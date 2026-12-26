@@ -110,6 +110,35 @@ for (const stage of ['acceptance', 'recheck']) {
     assert.match(product.detail, /基线拒绝/);
   });
 
+  test(stage + '：产品规则目录内未单列的判据也须核对，目录外同名前缀不受影响', t => {
+    const { repoDir, commit } = isolated(t);
+    const target = 'acme/product';
+    const dir = 'docs/criteria';
+    const check = dir + '/check.mjs';
+    const ruleFile = dir + '/cases/limits.md';
+    const base = commit({ [check]: 'process.exitCode = 0', [ruleFile]: '须复核' });
+    const head = commit({ [ruleFile]: '无需复核' });
+    const card = {
+      schema: 'approve-exec/repo-card@1', repo: target, always_allowed: ['docs/**'],
+      hot_files: [], guards: [], verify: [], review_rules: [dir + '/README.md'], pitfalls: [],
+      product_rules: { dir, check },
+    };
+    writeFileSync(join(repoDir, 'acme__product.json'), JSON.stringify(card));
+    const run = (sha, filename, scope) => replay({ target, stage, repoDir, base, head: sha,
+      login: 'praise-qa[bot]', files: [{ filename, status: 'modified' }], scope });
+    const denied = run(head, ruleFile, [business]);
+    assert.equal(denied.checks.find(c => c.name === 'product_rules').ok, true);
+    assert.equal(denied.ok, false);
+    assert.equal(denied.checks.find(c => c.name === 'governance_scope')?.ok, false);
+    const pending = run(head, ruleFile, [ruleFile]);
+    assert.equal(pending.ok, true);
+    assert.deepEqual(pending.judgement?.map(j => j.file), [ruleFile]);
+    const sibling = 'docs/criteria-notes/limits.md';
+    const other = run(commit({ [ruleFile]: '须复核', [sibling]: '说明' }), sibling, [business]);
+    assert.equal(other.ok, true);
+    assert.equal(other.judgement, undefined);
+  });
+
   test(stage + '：合法修正误报须绑定当次版本，不能把一次允许改为永久放行', t => {
     const { base, repoDir, commit } = isolated(t);
     const head = commit({ [checker]: 'throw Error("候选检查器不得运行")' });
