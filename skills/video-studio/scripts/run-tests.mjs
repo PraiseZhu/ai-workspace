@@ -83,8 +83,10 @@ export function runAllTests(skillRoot = SKILL_ROOT) {
       }
     }
 
+    // Windows 安装包提供 python.exe，python3 可能只是商店占位程序。
+    const python = process.platform === 'win32' ? 'python' : 'python3';
     for (const pyFile of pyTests) {
-      const res = spawnSync('python3', ['-B', '-m', 'unittest', pyFile], {
+      const res = spawnSync(python, ['-B', '-m', 'unittest', pyFile], {
         cwd: skillRoot,
         env: childEnv,
         stdio: ['inherit', 'inherit', 'pipe'],
