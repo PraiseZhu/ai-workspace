@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { createIndex, query, summary, diffIndex } from '../scripts/lib/knowledge-index.mjs';
 import { productSummary } from '../scripts/lib/repo-card.mjs';
 
@@ -154,11 +155,32 @@ test('256 条及超限分页、中文、批量详情、命令输出同源', t =>
 test('同机等结果冷暖回放，每组各 30 次', { skip: process.env.KNOWLEDGE_BENCH !== '1' }, t => {
   const { root, grant, file } = setup(t);
   const bytes = readFileSync(file).length;
-  // 两条通路只使用合成文件和固定旧检查器。监测网络及额外子进程入口。
-  const calls = { remoteCalls: 0, modelProcesses: 0 };
-  for (const [name, key] of [['net.client.socket','remoteCalls'], ['undici:request:create','remoteCalls'],
-    ['child_process','modelProcesses']]) {
-    const listener = () => calls[key]++;
+  // 仅允许旧入口同步启动一次已知检查器。同步和异步入口都拦截，
+  // 并同步到已加载的 ESM 绑定，避免漏计提前导入的 spawnSync。
+  const calls = { remoteCalls: 0, unexpected: 0, checker: 0 };
+  const original = childProcess.spawnSync;
+  let baselineActive = false;
+  const rejectCall = () => {
+    calls.unexpected++;
+    throw new Error('回放中出现额外进程');
+  };
+  for (const name of ['spawn','exec','execSync','execFile','execFileSync','fork'])
+    t.mock.method(childProcess, name, rejectCall);
+  t.mock.method(childProcess, 'spawnSync', (bin, args, options) => {
+    if (!baselineActive || bin !== process.execPath || args[0] !== join(root, 'check.mjs')) return rejectCall();
+    calls.checker++;
+    return original(bin, args, options);
+  });
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+  assert.throws(() => spawnSync(process.execPath, ['--version']), /额外进程/);
+  assert.equal(calls.unexpected, 1);
+  calls.unexpected = 0;
+  for (const name of ['net.client.socket','undici:request:create']) {
+    const listener = () => calls.remoteCalls++;
     channel(name).subscribe(listener);
     t.after(() => channel(name).unsubscribe(listener));
   }
@@ -171,7 +193,15 @@ test('同机等结果冷暖回放，每组各 30 次', { skip: process.env.KNOWL
       ...(task.renames ?? []).flat(), ...(task.named ?? []).map(m => 'rules/' + m.id + '.md')];
     const body = '## 范围\n' + paths.map(p => '- `' + p + '`').join('\n');
     const baseline = () => {
-      const text = productSummary(card, root, { body }, 'demo/rules#1', grant.author);
+      const start = calls.checker;
+      baselineActive = true;
+      let text;
+      try {
+        text = productSummary(card, root, { body }, 'demo/rules#1', grant.author);
+      } finally {
+        baselineActive = false;
+      }
+      assert.equal(calls.checker - start, 1);
       const result = JSON.parse(text.slice(text.indexOf('\n')+1));
       assert.equal(result.bytes, bytes);
       assert.deepEqual(result.ids.sort(), [...sample.required,...sample.candidates].sort());
@@ -207,10 +237,12 @@ test('同机等结果冷暖回放，每组各 30 次', { skip: process.env.KNOWL
       runs.sort((a,b) => a-b);
       report[key] = [runs[14],runs[28]].map(n => +n.toFixed(3));
     }
-    assert.deepEqual(calls, { remoteCalls: 0, modelProcesses: 0 });
-    const full = { files: 1, bytes, modelCalls: calls.modelProcesses, remoteCalls: calls.remoteCalls };
+    assert.equal(calls.remoteCalls, 0);
+    assert.equal(calls.unexpected, 0);
+    const full = { files: 1, bytes, modelCalls: calls.unexpected, remoteCalls: calls.remoteCalls };
     console.log(JSON.stringify({ label, ...report, samples: 30, perRead: {
-      oldCold: full, oldWarm: full, newCold: full, newWarm: { ...full, files: 0, bytes: 0 }
+      oldCold: { ...full, checker: 1 }, oldWarm: { ...full, checker: 1 },
+      newCold: { ...full, checker: 0 }, newWarm: { ...full, checker: 0, files: 0, bytes: 0 }
     } }));
     assert.ok(times.newWarm[28] <= times.oldWarm[28]);
   }
