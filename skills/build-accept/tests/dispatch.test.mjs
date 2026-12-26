@@ -8,10 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
   DEDUPE_WINDOW_MS,
+  DEFAULT_READ_CONCURRENCY,
   DISPATCH_USAGE,
   EXCLUSION_POLICY,
+  MAX_READ_CONCURRENCY,
   planReadFailures,
   STANDING_AUTHORIZATION_TEXT,
+  createCachedGhFactory,
   defaultGhFactory,
   formatDispatchMessage,
   formatDispatchSummary,
@@ -19,12 +22,15 @@ import {
   formatNeedsFormatReason,
   formatNeedsUiMockupMessage,
   formatNeedsUiMockupReason,
+  isCacheableGhRead,
   markDispatched,
   markNeedsFormat,
   markNeedsUiMockup,
   planDispatch,
   readDispatchState,
+  resolveReadConcurrency,
   runDispatch,
+  runDispatchAsync,
   runDispatchCli,
   selectCandidates,
   sortCandidates,
@@ -559,23 +565,30 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
       },
       'api repos/PraiseZhu/ai-workspace/issues/601/sub_issues?per_page=100': [],
       'api repos/PraiseZhu/ai-workspace/issues/601/comments?per_page=100&page=1': [],
+      'api repos/PraiseZhu/ai-workspace/issues/602/comments?per_page=100&page=1': [],
       'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100&page=1': [],
       'api repos/PraiseZhu/ai-workspace/pulls?state=open&per_page=100': [],
     };
-    let failOnRead = 0;
-    let reread = null;
+    let depError = null;
+    let overrideIssue = null;
     const fakeGh = (args) => {
-      if (args[1]?.includes('/sub_issues?') && --failOnRead === 0) throw new Error('HTTP 502');
+      if (args[1] === 'repos/PraiseZhu/example/issues/888' && depError) throw depError;
       if (args[1] === 'repos/PraiseZhu/video-test') {
         if (visibility instanceof Error) throw visibility;
         return visibility;
       }
       const key = args.join(' ').replace('PraiseZhu/video-test', 'PraiseZhu/ai-workspace');
-      if (reread && key.endsWith('/issues/601') && ++reread.reads === 2) {
-        return {...ghFixtures[key], body:reread.parent + '\n## 授权单\n{"entries":[]}'};
+      if (overrideIssue && key.endsWith('/issues/601')) {
+        return { ...ghFixtures[key], body: overrideIssue.parent };
       }
-      if (reread?.reads === 2 && reread.child && key.includes('/sub_issues?')) {
-        return [{repository_url:'repos/PraiseZhu/ai-workspace',number:602,body:reread.child}];
+      if (overrideIssue?.child && key.includes('/sub_issues?')) {
+        return [{
+          repository_url: `repos/PraiseZhu/${repoName}`,
+          number: 602,
+          state: 'open',
+          title: '子单',
+          body: overrideIssue.child,
+        }];
       }
       if (key in ghFixtures) return ghFixtures[key];
       throw new Error(`unexpected gh: ${key}`);
@@ -618,21 +631,25 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     }
     root.body = clean + valid;
     assert.equal(dispatch().toDispatch.length, 1);
-    // 模拟初筛通过后，正式派发前重新读到错误的总单或子单声明。
+    // 模拟读到错误的总单或子单视频声明（单轮复用同一读取结果，不再依赖二次重读）。
     const video = '> 总 issue · 执行类型 视频';
     const child = '> 子 issue · 执行类型 视频';
+    const validChildBody = `${child}\n\n${clean.replace(/^>[^\n]*\n\n/, '')}`;
     root.body = video + '\n' + video;
     assert.match(dispatch().needs_format[0].message, /视频任务存在多个声明/);
     root.body = clean;
     for (const [parent, sub] of [[video, video], ['> 总 issue', child], [video + '\n' + video, child]]) {
-      reread = { parent, child: sub, reads: 0 };
+      overrideIssue = { parent: `${parent}\n## 授权单\n{"entries":[]}`, child: sub };
       const invalid = dispatch();
       assert.equal(invalid.toDispatch.length, 0);
       assert.equal(invalid.excluded[0].reason, 'invalid_video');
       assert.match(invalid.needs_format[0].message, /^补格式 .*#601[\s\S]*视频/);
     }
     const videoDispatch = () => {
-      reread = { parent: video, child, reads: 0 };
+      overrideIssue = {
+        parent: `${video}\n\n${clean.replace(/^>[^\n]*\n\n/, '')}\n## 授权单\n{"entries":[]}`,
+        child: validChildBody,
+      };
       return dispatch();
     };
     const publicRepo = videoDispatch();
@@ -658,9 +675,11 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
     visibility = { private: true };
     assert.equal(videoDispatch().toDispatch.length, 1);
     repoName = 'ai-workspace';
+    const depParentBody = `> 总 issue · 执行类型 逻辑\n\n${clean.replace(/^>[^\n]*\n\n/, '').replace('## 依赖\n无', '## 依赖\n等 PraiseZhu/example#888 合入后再开工')}\n## 授权单\n{"entries":[]}`;
+    const depChildBody = `> 子 issue · 执行类型 逻辑\n\n${clean.replace(/^>[^\n]*\n\n/, '')}`;
     for (let round = 1; round <= 3; round++) {
-      reread = round === 3 ? { parent: clean.replace('## 依赖\n无', '## 依赖\n等 PraiseZhu/example#888 合入后再开工'), reads: 0 } : null;
-      failOnRead = round === 3 ? 0 : 2;
+      overrideIssue = { parent: depParentBody, child: depChildBody };
+      depError = round === 3 ? new Error('unexpected gh: api repos/PraiseZhu/example/issues/888') : new Error('HTTP 502');
       const unavailable = dispatch();
       assert.equal(unavailable.toDispatch.length, 0);
       assert.equal(unavailable.queued.length, 1);
@@ -668,6 +687,8 @@ test('runDispatch 端到端 --dry-run 不落盘、输出完整阀门与候选', 
       assert.equal(unavailable.readFailures.alerts.length, Number(round === 3));
       writeFileSync(saved, JSON.stringify(unavailable.readFailures.failures));
     }
+    overrideIssue = null;
+    depError = null;
     assert.equal(report.dryRun, true);
     assert.equal(report.toDispatch.length, 1);
     assert.equal(report.toDispatch[0].ref, 'PraiseZhu/ai-workspace#601');
@@ -3004,5 +3025,334 @@ test('#706 审查回归(P1)：dispatch.mjs 通过管道输出超过 64 KiB 的 J
     assert.equal(parsed.marked.length, 2500);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('#776 SC2：同一轮里 3 处要读同一 issue 的评论/正文/子单时，模拟 gh 只被调用 1 次，且写操作与 rate_limit 不缓存', () => {
+  assert.equal(isCacheableGhRead(['api', 'repos/PraiseZhu/ai-workspace/issues/776/comments?per_page=100&page=1']), true);
+  assert.equal(isCacheableGhRead(['api', 'graphql', '-f', 'query=query{viewer{login}}']), true);
+  assert.equal(isCacheableGhRead(['api', 'graphql', '-f', 'query=mutation{addComment{id}}']), false);
+  assert.equal(isCacheableGhRead(['api', '-X', 'POST', 'repos/PraiseZhu/ai-workspace/issues/776/comments', '-f', 'body=hi']), false);
+  assert.equal(isCacheableGhRead(['api', 'rate_limit']), false);
+
+  // 直接验证 createCachedGhFactory 对 3 次同评论读取只穿透 1 次且返回副本防串改
+  let rawHits = 0;
+  const cachedFactory = createCachedGhFactory(() => {
+    const fn = (args) => {
+      rawHits += 1;
+      if (args[1] === 'rate_limit') return { resources: { core: { limit: 5000, remaining: 4999 - rawHits } } };
+      return [{ id: 1, body: 'hello' }];
+    };
+    fn.owner = 'PraiseZhu';
+    fn.__login = 'PraiseZhu';
+    return fn;
+  });
+  const cachedGh = cachedFactory('PraiseZhu');
+  const r1 = cachedGh(['api', 'repos/PraiseZhu/ai-workspace/issues/10/comments?per_page=100&page=1']);
+  r1.push({ id: 999, body: 'mutated' });
+  const r2 = cachedGh(['api', 'repos/praisezhu/ai-workspace/issues/10/comments?per_page=100&page=1']);
+  const r3 = cachedGh(['api', 'repos/PraiseZhu/ai-workspace/issues/10/comments?per_page=100&page=1']);
+  assert.equal(rawHits, 1, '同评论 3 次读取只应调用底层 gh 1 次');
+  assert.equal(r2.length, 1, '缓存返回副本不应被上一次调用方的原地修改污染');
+  assert.equal(r3.length, 1);
+  cachedGh(['api', 'rate_limit']);
+  cachedGh(['api', 'rate_limit']);
+  assert.equal(rawHits, 3, 'rate_limit 每次都应穿透读取最新额度');
+
+  // 端到端验证 runDispatch 内 3 处读取同一 issue #701 的评论（readCharter + scanOwnerPrs/owned + collectBuildPendingAccept）
+  const dir = makeTempDir('dispatch-dedup-776-');
+  try {
+    const charterBody = '批准执行章程：2026-12-26\n\n<!-- approve-exec:charter v1 {"schema":"approve-exec/charter@1","merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":true,"max_parallel":4,"manual_test":"用户","user_words":"批准执行","lead_session":"local:m3max@PraiseZhu/ai-workspace#701","acceptor_session":"local:build","mode":"direct","authorization":{"entries":[],"admin":false,"changeCI":false}} -->';
+    const rootBody = [
+      '> 独立 issue · 执行类型 逻辑',
+      '优先级：P1（依据：测试）',
+      '## 目标\n目标',
+      '## 范围\n- `skills/demo/x.mjs`：改',
+      '## 不做\n- 无',
+      '## 依赖\n无',
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+    ].join('\n\n');
+
+    const boardClient = {
+      graphql(query) {
+        if (query.includes('projectV2')) {
+          return {
+            user: {
+              projectV2: {
+                id: 'PVT_dedup',
+                updatedAt: '2026-12-26T00:00:00Z',
+                fields: { nodes: [] },
+              },
+            },
+          };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{
+                id: 'PVTI_701',
+                status: { name: 'In Progress' },
+                priority: { name: 'P1' },
+                kind: null,
+                group: { optionId: 'g1', name: 'Praise Issue' },
+                prs: { text: '' },
+                acceptance: null,
+                verdict: { text: '' },
+                content: {
+                  url: 'https://github.com/PraiseZhu/ai-workspace/issues/701',
+                  title: '正在推进的独立单',
+                  body: rootBody,
+                  state: 'OPEN',
+                  createdAt: '2026-12-26T01:00:00Z',
+                  updatedAt: '2026-12-26T01:05:00Z',
+                  author: { login: 'PraiseZhu' },
+                  labels: { nodes: [] },
+                  assignees: { nodes: [] },
+                },
+              }],
+            },
+          },
+        };
+      },
+    };
+
+    const callCounts = new Map();
+    const fakeGh = (args) => {
+      const key = args.join(' ');
+      callCounts.set(key, (callCounts.get(key) ?? 0) + 1);
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/701/comments?per_page=100&page=1') {
+        return [{ id: 101, user: { login: 'PraiseZhu' }, body: charterBody, created_at: '2026-12-26T01:05:00Z' }];
+      }
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/701') {
+        return {
+          number: 701,
+          state: 'open',
+          title: '正在推进的独立单',
+          body: rootBody,
+          user: { login: 'PraiseZhu' },
+          labels: [],
+          assignees: [],
+        };
+      }
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/701/sub_issues?per_page=100') return [];
+      if (key === 'api repos/PraiseZhu/ai-workspace/issues/701/timeline?per_page=100&page=1') return [];
+      if (key.startsWith('api search/issues?')) {
+        if (key.includes('user%3APraiseZhu')) {
+          return {
+            total_count: 1,
+            incomplete_results: false,
+            items: [{
+              number: 901,
+              repository_url: 'https://api.github.com/repos/PraiseZhu/ai-workspace',
+              user: { login: 'PraiseZhu' },
+              labels: [],
+              assignees: [],
+              body: '任务 issue：PraiseZhu/ai-workspace#701',
+            }],
+          };
+        }
+        return { total_count: 0, incomplete_results: false, items: [] };
+      }
+      if (key === 'api rate_limit') return { resources: { core: { limit: 5000, remaining: 4800 } } };
+      throw new Error(`unexpected gh: ${key}`);
+    };
+    fakeGh.owner = 'PraiseZhu';
+    fakeGh.__login = 'PraiseZhu';
+
+    const report = runDispatch({
+      dryRun: true,
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => fakeGh,
+      collectors: {
+        praiseCloudSessions: () => ({ ok: true, count: 2 }),
+        machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+        // 故意不 mock buildPendingAccept，让真实 collectBuildPendingAccept 也走 ghByOwner 读取 #701 评论（第 3 处）
+      },
+    });
+
+    assert.deepEqual(report.activeRoots, ['PraiseZhu/ai-workspace#701']);
+    assert.equal(
+      callCounts.get('api repos/PraiseZhu/ai-workspace/issues/701/comments?per_page=100&page=1'),
+      1,
+      'readCharter + scanOwnerPrs(owned) + collectBuildPendingAccept 3 处读同一 issue 评论时，底层 gh 只应被调用 1 次',
+    );
+    assert.equal(
+      callCounts.get('api repos/PraiseZhu/ai-workspace/issues/701'),
+      1,
+      '同一轮多处读同一 issue 正文时，底层 gh 只应被调用 1 次',
+    );
+    assert.equal(
+      callCounts.get('api repos/PraiseZhu/ai-workspace/issues/701/sub_issues?per_page=100'),
+      1,
+      '同一轮多处读同一 issue 子单时，底层 gh 只应被调用 1 次',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#776 SC2：开有界并发预取（乱序完成）时，输出的 toDispatch、queued、excluded 与串行完全一致，且预取失败自动回退', async () => {
+  assert.equal(resolveReadConcurrency(undefined), DEFAULT_READ_CONCURRENCY);
+  assert.equal(resolveReadConcurrency('1'), 1);
+  assert.equal(resolveReadConcurrency('99'), MAX_READ_CONCURRENCY);
+  assert.equal(resolveReadConcurrency('bad'), DEFAULT_READ_CONCURRENCY);
+
+  const dir = makeTempDir('dispatch-concurrency-776-');
+  try {
+    const charterBody = '批准执行章程：2026-12-26\n\n<!-- approve-exec:charter v1 {"schema":"approve-exec/charter@1","merge":{"auto_request":true,"bases":["main"]},"conflict":{"same_file":"serial"},"prereview":"feature","early_start":true,"max_parallel":4,"manual_test":"用户","user_words":"批准执行","lead_session":"local:m3max@PraiseZhu/ai-workspace#801","acceptor_session":"local:build","mode":"direct","authorization":{"entries":[],"admin":false,"changeCI":false}} -->';
+    const makeBody = (scope, dep = '无') => [
+      '> 独立 issue · 执行类型 逻辑',
+      '## 目标\n目标',
+      `## 范围\n- \`${scope}\`：改`,
+      '## 不做\n- 无',
+      `## 依赖\n${dep}`,
+      '## 验收标准\n- [ ] SC1 通过。验证：unit',
+      '## 真实环境\n不涉及：离线单测',
+      '## 授权单\n{"entries":[]}',
+    ].join('\n\n');
+
+    const issues = {
+      801: { title: '在推根单', priority: 'P1', status: 'In Progress', createdAt: '2026-12-20T01:00:00Z', body: makeBody('skills/a.mjs'), comments: [{ id: 1, user: { login: 'PraiseZhu' }, body: charterBody }], state: 'OPEN' },
+      802: { title: '候选 P0 可派', priority: 'P0', status: 'Todo', createdAt: '2026-12-21T01:00:00Z', body: makeBody('skills/b.mjs'), comments: [], state: 'OPEN' },
+      803: { title: '候选 P1 可派', priority: 'P1', status: 'Todo', createdAt: '2026-12-22T01:00:00Z', body: makeBody('skills/c.mjs'), comments: [], state: 'OPEN' },
+      804: { title: '候选 P1 依赖排队', priority: 'P1', status: 'Todo', createdAt: '2026-12-23T01:00:00Z', body: makeBody('skills/d.mjs', '等 PraiseZhu/ai-workspace#801 合入后再开工'), comments: [], state: 'OPEN' },
+      805: { title: '候选 P2 依赖排队', priority: 'P2', status: 'Todo', createdAt: '2026-12-24T01:00:00Z', body: makeBody('skills/e.mjs', '等 PraiseZhu/ai-workspace#801 合入后再开工'), comments: [], state: 'OPEN' },
+      806: { title: '无优先级排除', priority: null, status: 'Todo', createdAt: '2026-12-25T01:00:00Z', body: makeBody('skills/f.mjs'), comments: [], state: 'OPEN' },
+      807: { title: '挂 hold 排除', priority: 'P1', status: 'Todo', createdAt: '2026-12-26T01:00:00Z', body: makeBody('skills/g.mjs'), comments: [], state: 'OPEN', labels: ['hold'] },
+    };
+
+    const boardClient = {
+      graphql(query) {
+        if (query.includes('projectV2')) {
+          return { user: { projectV2: { id: 'PVT_c', updatedAt: '2026-12-26T00:00:00Z', fields: { nodes: [] } } } };
+        }
+        return {
+          node: {
+            items: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: Object.entries(issues).map(([num, cfg]) => ({
+                id: `PVTI_${num}`,
+                status: { name: cfg.status },
+                priority: cfg.priority ? { name: cfg.priority } : null,
+                kind: null,
+                group: { optionId: 'g1', name: 'Praise Issue' },
+                prs: { text: '' },
+                acceptance: null,
+                verdict: { text: '' },
+                content: {
+                  url: `https://github.com/PraiseZhu/ai-workspace/issues/${num}`,
+                  title: cfg.title,
+                  body: cfg.body,
+                  state: cfg.state,
+                  createdAt: cfg.createdAt,
+                  updatedAt: cfg.createdAt,
+                  author: { login: 'PraiseZhu' },
+                  labels: { nodes: (cfg.labels ?? []).map((name) => ({ name })) },
+                  assignees: { nodes: [] },
+                },
+              })),
+            },
+          },
+        };
+      },
+    };
+
+    const respond = (args) => {
+      const key = args.join(' ');
+      const mComment = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/comments\?per_page=100&page=1$/.exec(key);
+      if (mComment) return issues[Number(mComment[1])].comments;
+      const mSub = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/sub_issues\?per_page=100$/.exec(key);
+      if (mSub) return [];
+      const mTimeline = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)\/timeline\?per_page=100&page=1$/.exec(key);
+      if (mTimeline) return [];
+      const mIssue = /^api repos\/PraiseZhu\/ai-workspace\/issues\/(\d+)$/.exec(key);
+      if (mIssue) {
+        const num = Number(mIssue[1]);
+        const cfg = issues[num];
+        return { number: num, state: 'open', title: cfg.title, body: cfg.body, user: { login: 'PraiseZhu' }, labels: [], assignees: [] };
+      }
+      if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) return [];
+      if (key.startsWith('api search/issues?')) return { total_count: 0, incomplete_results: false, items: [] };
+      if (key === 'api rate_limit') return { resources: { core: { limit: 5000, remaining: 4900 } } };
+      throw new Error(`unexpected gh: ${key}`);
+    };
+
+    const sharedCollectors = {
+      repoMergeQueue: (repo) => ({ ok: true, repo, openNonDraftToMainCount: 0 }),
+      praiseCloudSessions: () => ({ ok: true, count: 2 }),
+      machineHeadroom: () => ({ ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 2 }, m4pro: { ok: true, freeMemPercent: 80 } }),
+      buildPendingAccept: () => ({ ok: true, count: 0, pendingHandoffs: [], pendingPremergePrs: [] }),
+      githubRateLimit: () => ({ ok: true, core: { limit: 5000, remaining: 4900 } }),
+    };
+
+    const fixedNow = Date.parse('2026-12-26T12:00:00Z');
+
+    // 1) 串行基线（concurrency = 1）
+    const serialGh = (args) => respond(args);
+    serialGh.owner = 'PraiseZhu';
+    serialGh.__login = 'PraiseZhu';
+    const serial = await runDispatchAsync({
+      dryRun: true,
+      now: fixedNow,
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => serialGh,
+      concurrency: 1,
+      collectors: sharedCollectors,
+    });
+
+    // 2) 有界并发（concurrency = 4，故意让靠后的 issue 更早完成，验证结果顺序与串行一致；且对 #803 预取故意报错验证回退）
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let syncFallbackHits = 0;
+    const asyncGh = async (args) => {
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {
+        const numMatch = /issues\/(\d+)/.exec(String(args[1] ?? ''));
+        const num = numMatch ? Number(numMatch[1]) : 805;
+        // 编号越靠前延迟越长，强制乱序返回
+        const delayMs = Math.max(2, (808 - num) * 6);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        if (String(args[1]).includes('issues/803/comments')) {
+          throw new Error('simulated transient prefetch failure');
+        }
+        return respond(args);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    const fallbackSyncGh = (args) => {
+      syncFallbackHits += 1;
+      return respond(args);
+    };
+    fallbackSyncGh.owner = 'PraiseZhu';
+    fallbackSyncGh.__login = 'PraiseZhu';
+
+    const concurrent = await runDispatchAsync({
+      dryRun: true,
+      now: fixedNow,
+      stateDir: dir,
+      boardClient,
+      ghForOwner: () => fallbackSyncGh,
+      ghAsyncForOwner: () => asyncGh,
+      concurrency: 4,
+      collectors: sharedCollectors,
+    });
+
+    assert.ok(maxInFlight > 1, `期望发生真实并发，实际 maxInFlight=${maxInFlight}`);
+    assert.ok(maxInFlight <= 4, `并发不得超过上限 4，实际 maxInFlight=${maxInFlight}`);
+    assert.ok(syncFallbackHits >= 1, '预取失败的 #803 评论应回退到同步 gh 补读');
+    assert.deepEqual(concurrent.toDispatch, serial.toDispatch);
+    assert.deepEqual(concurrent.queued, serial.queued);
+    assert.deepEqual(concurrent.excluded, serial.excluded);
+    assert.deepEqual(concurrent.sameFileConflicts, serial.sameFileConflicts);
+    assert.deepEqual(concurrent.activeRoots, serial.activeRoots);
+    assert.equal(concurrent.toDispatch.map((x) => x.ref).join(','), 'PraiseZhu/ai-workspace#802,PraiseZhu/ai-workspace#803');
+    assert.equal(concurrent.queued.map((x) => x.ref).join(','), 'PraiseZhu/ai-workspace#804,PraiseZhu/ai-workspace#805');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
