@@ -694,6 +694,30 @@ test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只�
     assert.equal(existsSync(delivAbs), true);
     rmSync(join(editDir, '.git'), { recursive: true });
 
+    // 执行前远端进入回收站（P2-6 实测覆盖 previewReclaim 与 executeReclaim）
+    const trashedState = store.state();
+    trashedState.objects['drv-live-1'] = { ...trashedState.objects['drv-live-1'], trashed: true };
+    const trashedPreview = previewReclaim(f.filmDir, {
+      indexPath: verified.detached_index_path,
+      readbackDir: store.dir,
+      remoteState: trashedState,
+      env: f.env,
+    });
+    assert.equal(trashedPreview.candidate_count, 0);
+    assert.ok(trashedPreview.skipped.some((s) => s.path === 'edit/delivery.mp4' && s.code === 'REMOTE_TRASHED'));
+
+    const trashedExec = executeReclaim(f.filmDir, {
+      plan,
+      indexPath: verified.detached_index_path,
+      readbackDir: store.dir,
+      remoteState: trashedState,
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(trashedExec.reclaimed_count, 0);
+    assert.equal(trashedExec.skipped[0].code, 'REMOTE_TRASHED');
+    assert.equal(existsSync(delivAbs), true, '远端进入回收站时必须保留本地副本');
+
     // 执行前远端版本漂移为 v2
     const driftedState = store.state();
     driftedState.objects['drv-live-1'] = { ...driftedState.objects['drv-live-1'], version: 'v2' };
@@ -707,6 +731,236 @@ test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只�
     assert.equal(execRes.reclaimed_count, 0);
     assert.equal(execRes.skipped[0].code, 'REMOTE_VERSION_MISMATCH');
     assert.equal(existsSync(delivAbs), true, '远端版本漂移时必须保留本地副本');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC3/SC4/SC5 回归：分卷夹带禁传、非专项关卡绕过、缺失远端字段默认拒收、篡改索引、同步根/未知 rootKind、回读竞态预留、跨项目失联/自动扫描、恢复软链与恢复空间预检', async () => {
+  const tmp = createTempEnv('vs-sc345-regressions-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: true });
+    seedIntent(f.filmDir);
+    const { planArchive, verifyArchiveManifest } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
+    const { assertSafeFilmRoot, previewReclaim, executeReclaim } = await loadSandboxLib(f.signing, 'storage-reclaim.mjs');
+    const { acquireStorageReservation, releaseStorageReservation } = await loadSandboxLib(f.signing, 'storage-preflight.mjs');
+
+    const acc = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(acc.status, 0, acc.stdout + acc.stderr);
+
+    const delivRel = 'edit/delivery.mp4';
+    const delivAbs = join(f.filmDir, delivRel);
+    const delivBuf = readFileSync(delivAbs);
+    const delivSha = sha256File(delivAbs);
+    const delivMd5 = md5Of(delivAbs);
+    const store = makeReadbackStore(tmp.root);
+
+    // 1. P1-2 / Codex P2-6：分卷声明夹带 refs/photos/person.jpg 且不在 entries 中 → 拒绝，不写恢复索引
+    const photoBuf = Buffer.from('real-person-photo-bytes');
+    const smuggleVolBuilt = createSplitVolumeBuffers(
+      [
+        { path: delivRel, content: delivBuf },
+        { path: 'refs/photos/person.jpg', content: photoBuf },
+      ],
+      { partSizeBytes: 1024 },
+    );
+    const smuggleMembers = [
+      { path: delivRel, size: delivBuf.length, sha256: delivSha, md5: delivMd5 },
+      { path: 'refs/photos/person.jpg', size: photoBuf.length, sha256: createHash('sha256').update(photoBuf).digest('hex'), md5: md5Buffer(photoBuf) },
+    ];
+    const smuggleVols = smuggleVolBuilt.parts.map((p) => {
+      const oid = `drv-smuggle-${p.part_index}`;
+      store.put(oid, p.buffer, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
+      return {
+        volume_id: 'vol-smuggle',
+        part_index: p.part_index,
+        part_total: p.part_total,
+        object_id: oid,
+        target_folder: 'VideoStudio/片子/synth-film/交付/',
+        version: 'v1',
+        size: p.size,
+        sha256: p.sha256,
+        md5: p.md5,
+        members: smuggleMembers,
+      };
+    });
+    const smuggleRes = verifyArchiveManifest(f.filmDir, {
+      manifest: {
+        schema: 1,
+        manifest_id: 'arc-smuggle-1',
+        codename: 'synth-film',
+        project_version: 'g3-v1',
+        archive_kind: 'delivery',
+        target_folder: 'VideoStudio/片子/synth-film/交付/',
+        volumes: smuggleVols,
+        entries: [
+          { path: delivRel, category: 'delivery', size: delivBuf.length, sha256: delivSha, md5: delivMd5, packaging: 'volume_member', remote: { volume_id: 'vol-smuggle', target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' } },
+        ],
+      },
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      env: f.env,
+    });
+    assert.equal(smuggleRes.ok, false);
+    assert.equal(smuggleRes.detached_index_path, null);
+    assert.ok(smuggleRes.failures.some((x) => x.code === 'PHOTOS_FORBIDDEN' || x.code === 'UNDECLARED_VOLUME_MEMBER'));
+
+    // 2. P1-3：工程素材挂非专项关卡（如 requires_gate: g2）即使该关卡已签也不得放行
+    mkdirSync(join(f.filmDir, 'shots', 'S01', 'v1'), { recursive: true });
+    const shotRel = 'shots/S01/v1/frame.png';
+    writeSyntheticPng(join(f.filmDir, shotRel), 32, 32, 'g2-shot');
+    const filmDoc = JSON.parse(readFileSync(join(f.filmDir, 'film.json'), 'utf8'));
+    filmDoc.egress_allowlist.push({ pattern: shotRel, services: ['google-drive'], requires_gate: 'g2' });
+    writeFileSync(join(f.filmDir, 'film.json'), `${JSON.stringify(filmDoc, null, 2)}\n`);
+    signGate(f.signing, f.filmDir, 'g2', [shotRel], { words: '测试非专项关卡 g2' });
+    const covFiles = JSON.parse(f.runVs(['accept', 'files', '--film', f.filmDir, '--json'], f.env).stdout).files;
+    signGate(f.signing, f.filmDir, 'g3', covFiles, { words: '重签 g3' });
+    const projPlan = planArchive(f.filmDir, { kind: 'project', env: f.env });
+    assert.equal(projPlan.eligible.length, 0);
+    assert.equal(projPlan.retained_local.find((r) => r.path === shotRel)?.reason_code, 'PROJECT_ARCHIVE_NOT_AUTHORIZED');
+
+    // 3. Codex P1-1：远端状态缺少 exists/readable/permissions_ok/trashed/service 字段必须 fail-closed 拒收
+    const acc2 = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(acc2.status, 0, acc2.stdout + acc2.stderr);
+    store.put('drv-good-1', delivBuf, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
+    const sparseState = {
+      objects: {
+        'drv-good-1': { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1', size: delivBuf.length, md5: delivMd5 },
+      },
+    };
+    const manifestGood = {
+      schema: 1,
+      manifest_id: 'arc-good-1',
+      codename: 'synth-film',
+      project_version: 'g3-v2',
+      archive_kind: 'delivery',
+      target_folder: 'VideoStudio/片子/synth-film/交付/',
+      entries: [
+        { path: delivRel, category: 'delivery', size: delivBuf.length, sha256: delivSha, md5: delivMd5, packaging: 'single_file', remote: { object_id: 'drv-good-1', target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' } },
+      ],
+    };
+    const sparseRes = verifyArchiveManifest(f.filmDir, { manifest: manifestGood, readbackDir: store.dir, remoteState: sparseState, env: f.env });
+    assert.equal(sparseRes.ok, false, '缺失远端状态字段不得默认通过');
+
+    // 合法完整回读验证通过
+    const okRes = verifyArchiveManifest(f.filmDir, { manifest: manifestGood, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(okRes.ok, true, JSON.stringify(okRes.failures));
+
+    // 4. P2-1：篡改恢复索引 source_root 后不得用工作原件冒充独立回读（无论是否保留原 manifest_id）
+    const tamperedIdx1 = join(tmp.root, 'tampered-1.json');
+    writeFileSync(tamperedIdx1, JSON.stringify({ ...okRes.recovery_index, source_root: join(tmp.root, 'fake-other-root') }));
+    assert.throws(
+      () => restoreFromRecoveryIndex({
+        indexPath: tamperedIdx1,
+        targetDir: join(tmp.root, 'restore-t1'),
+        readbackDir: f.filmDir,
+        remoteState: { ...store.state(), objects: { 'drv-good-1': { ...store.state().objects['drv-good-1'], local_file: delivRel } } },
+        env: f.env,
+      }),
+      { ruleCode: 'RECOVERY_INDEX_TAMPERED' },
+    );
+    const tamperedIdx2 = join(tmp.root, 'tampered-2.json');
+    writeFileSync(tamperedIdx2, JSON.stringify({ ...okRes.recovery_index, manifest_id: 'arc-forged', source_root: join(tmp.root, 'fake-other-root') }));
+    assert.throws(
+      () => restoreFromRecoveryIndex({
+        indexPath: tamperedIdx2,
+        targetDir: join(tmp.root, 'restore-t2'),
+        readbackDir: f.filmDir,
+        remoteState: { ...store.state(), objects: { 'drv-good-1': { ...store.state().objects['drv-good-1'], local_file: delivRel } } },
+        env: f.env,
+      }),
+      { ruleCode: 'UNSAFE_READBACK' },
+    );
+
+    // 5. Codex P1-5 & P2-8：恢复目标为软链直接拒绝；空间不足时恢复与核验均抛 STORAGE_INSUFFICIENT 且不写盘
+    const outsideDir = join(tmp.root, 'outside-target');
+    mkdirSync(outsideDir, { recursive: true });
+    const symlinkTarget = join(tmp.root, 'symlink-restore');
+    symlinkSync(outsideDir, symlinkTarget);
+    assert.throws(
+      () => restoreFromRecoveryIndex({ indexPath: okRes.detached_index_path, targetDir: symlinkTarget, readbackDir: store.dir, remoteState: store.state(), env: f.env }),
+      { ruleCode: 'SYMLINK_FORBIDDEN' },
+    );
+    assert.equal(existsSync(join(outsideDir, delivRel)), false);
+
+    const tinyProbe = () => ({ volume_id: 'v-tiny', pool_id: 'p-tiny', mount_point: '/Volumes/Tiny', dev: 99, volume_free_bytes: 1, pool_free_bytes: 1 });
+    const noSpaceTarget = join(tmp.root, 'restore-nospace');
+    assert.throws(
+      () => restoreFromRecoveryIndex({
+        indexPath: okRes.detached_index_path,
+        targetDir: noSpaceTarget,
+        readbackDir: store.dir,
+        remoteState: store.state(),
+        storage: { probeFn: tinyProbe },
+        env: f.env,
+      }),
+      { ruleCode: 'STORAGE_INSUFFICIENT' },
+    );
+    assert.equal(existsSync(noSpaceTarget), false);
+
+    // 6. P2-2 / Codex P1-4：OneDrive - Personal、Dropbox (Personal)、.dropbox 标记与未识别 rootKind 均被拒绝
+    for (const dirName of ['OneDrive - Personal', 'Dropbox (Personal)', 'Google Drive - Work']) {
+      const syncFilm = join(tmp.root, dirName, 'film-x');
+      mkdirSync(syncFilm, { recursive: true });
+      writeFileSync(join(syncFilm, 'film.json'), '{}');
+      assert.throws(() => assertSafeFilmRoot(syncFilm), { ruleCode: 'UNSAFE_RECLAIM_ROOT' });
+    }
+    const markedRoot = join(tmp.root, 'marked-sync');
+    const markedFilm = join(markedRoot, 'film-m');
+    mkdirSync(markedFilm, { recursive: true });
+    writeFileSync(join(markedRoot, '.dropbox'), 'marker');
+    writeFileSync(join(markedFilm, 'film.json'), '{}');
+    assert.throws(() => assertSafeFilmRoot(markedFilm), { ruleCode: 'UNSAFE_RECLAIM_ROOT' });
+    assert.throws(() => assertSafeFilmRoot(f.filmDir, { rootKind: 'unclassified' }), { ruleCode: 'UNSAFE_RECLAIM_ROOT' });
+
+    // 7. Codex P1-3：缺失的 otherFilmDirs 失败关闭；同级兄弟片子引用即使不传 --other-films 也自动检出保护
+    assert.throws(
+      () => previewReclaim(f.filmDir, { indexPath: okRes.detached_index_path, readbackDir: store.dir, remoteState: store.state(), otherFilmDirs: [join(tmp.root, 'missing-film')], env: f.env }),
+      { ruleCode: 'CROSS_REF_SCAN_FAILED' },
+    );
+    const siblingFilm = join(tmp.root, 'sibling-film');
+    mkdirSync(siblingFilm, { recursive: true });
+    writeFileSync(join(siblingFilm, 'film.json'), JSON.stringify({ schema: 1, codename: 'sibling-film', ref_sha: delivSha }));
+    const autoCrossPreview = previewReclaim(f.filmDir, { indexPath: okRes.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(autoCrossPreview.candidate_count, 0, '同级兄弟项目引用应自动检出');
+    assert.ok(autoCrossPreview.skipped.some((s) => s.path === delivRel && s.code === 'CROSS_PROJECT_REFERENCED'));
+    rmSync(siblingFilm, { recursive: true, force: true });
+
+    // 8. Codex P1-2：readRemoteBytes 期间启动同片活跃空间预留，回收锁内复核拦截不删文件
+    const cleanPlan = previewReclaim(f.filmDir, { indexPath: okRes.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(cleanPlan.candidate_count, 1);
+    let raceTriggered = false;
+    const racingChannel = {
+      statRemote: (id) => store.state().objects[id],
+      readRemoteBytes: (id) => {
+        if (!raceTriggered) {
+          raceTriggered = true;
+          acquireStorageReservation(f.filmDir, {
+            env: f.env,
+            taskKey: 'race-writer-during-readback',
+            filmDir: f.filmDir,
+            filmCodename: 'synth-film',
+            operation: 'render',
+            estimatedGb: 1,
+            probeFn: () => ({ volume_id: 'v-race', pool_id: 'p-race', mount_point: '/Volumes/Work', dev: 1, volume_free_bytes: 500 * 1024 ** 3, pool_free_bytes: 500 * 1024 ** 3 }),
+            isWriterAliveFn: () => 'alive',
+          });
+        }
+        return readFileSync(join(store.dir, id));
+      },
+    };
+    const raceExec = executeReclaim(f.filmDir, {
+      plan: cleanPlan,
+      indexPath: okRes.detached_index_path,
+      channel: racingChannel,
+      approveReclaim: true,
+      env: f.env,
+      isWriterAliveFn: () => 'alive',
+    });
+    releaseStorageReservation('race-writer-during-readback', { env: f.env, reason: 'completed' });
+    assert.equal(raceExec.reclaimed_count, 0, '回读期间出现本片活跃预留必须拦停删除');
+    assert.equal(raceExec.skipped[0].code, 'IN_USE_OR_RACE');
+    assert.equal(existsSync(delivAbs), true);
   } finally {
     tmp.cleanup();
   }

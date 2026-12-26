@@ -1,10 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
   planArchive,
   restoreFromRecoveryIndex,
   verifyArchiveManifest,
 } from '../lib/archive-verify.mjs';
+import { readFilm, readJsonFile, readShots } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, expandHome, parseCliArgs } from '../lib/paths.mjs';
 import {
   GB,
@@ -50,6 +51,106 @@ function splitCsv(raw, env) {
     .map((s) => expandHome(s, env));
 }
 
+function deriveFilmEstimateContext(filmDir, flags) {
+  const ctx = {};
+  if (flags.step) ctx.step = flags.step;
+  if (flags.preview) ctx.preview = true;
+  if (!filmDir) return ctx;
+  const dir = resolve(filmDir);
+  let film = null;
+  if (existsSync(join(dir, 'film.json'))) {
+    try {
+      film = readFilm(dir);
+    } catch {
+      film = null;
+    }
+  }
+  const parseRes = (resStr) => {
+    const m = /^(\d+)x(\d+)$/i.exec(String(resStr || '').trim());
+    return m ? { width: Number(m[1]), height: Number(m[2]) } : null;
+  };
+  if (film) {
+    const r = parseRes(film.resolution);
+    if (r) {
+      ctx.width = r.width;
+      ctx.height = r.height;
+    } else {
+      if (Number.isFinite(Number(film.width)) && Number(film.width) > 0) ctx.width = Number(film.width);
+      if (Number.isFinite(Number(film.height)) && Number(film.height) > 0) ctx.height = Number(film.height);
+    }
+    if (Number.isFinite(Number(film.fps)) && Number(film.fps) > 0) ctx.fps = Number(film.fps);
+  }
+  let shots = [];
+  if (existsSync(join(dir, 'shots.json'))) {
+    try {
+      shots = readShots(dir);
+    } catch {
+      shots = [];
+    }
+  }
+  if (shots.length > 0) {
+    ctx.shotCount = shots.length;
+    const op = String(flags.op || '').trim().toLowerCase();
+    const targetShot = flags.shot ? shots.find((s) => s.id === flags.shot) : null;
+    const shotDuration = (s) => {
+      if (Number.isFinite(Number(s?.duration_sec)) && Number(s.duration_sec) > 0) return Number(s.duration_sec);
+      if (Number.isFinite(Number(s?.start_sec)) && Number.isFinite(Number(s?.end_sec)) && Number(s.end_sec) > Number(s.start_sec)) {
+        return Number(s.end_sec) - Number(s.start_sec);
+      }
+      return 0;
+    };
+    if (targetShot) {
+      const dur = shotDuration(targetShot);
+      if (dur > 0) {
+        ctx.durationSec = dur;
+        ctx.frameCount = Math.max(1, Math.round(dur * (ctx.fps || 24)));
+      }
+    } else if (op === 'render') {
+      const maxDur = shots.reduce((m, s) => Math.max(m, shotDuration(s)), 0);
+      if (maxDur > 0) {
+        ctx.durationSec = maxDur;
+        ctx.frameCount = Math.max(1, Math.round(maxDur * (ctx.fps || 24)));
+      }
+    } else if (op === 'assemble' || op === 'preview') {
+      const totalDur = shots.reduce((sum, s) => sum + shotDuration(s), 0);
+      if (totalDur > 0) {
+        ctx.durationSec = totalDur;
+        ctx.frameCount = Math.max(1, Math.round(totalDur * (ctx.fps || 24)));
+      }
+    }
+  }
+  const edlPath = join(dir, 'edit', 'edl.json');
+  if (String(flags.op || '').trim().toLowerCase() === 'assemble' && existsSync(edlPath)) {
+    try {
+      const edl = readJsonFile(edlPath, '剪辑表 edl.json');
+      const r = parseRes(edl.resolution);
+      if (r) {
+        ctx.width = r.width;
+        ctx.height = r.height;
+      }
+      if (Number.isFinite(Number(edl.fps)) && Number(edl.fps) > 0) ctx.fps = Number(edl.fps);
+      if (Array.isArray(edl.clips) && edl.clips.length > 0) {
+        let inputBytes = 0;
+        for (const c of edl.clips) {
+          if (typeof c?.file === 'string') {
+            const p = resolve(dir, c.file);
+            try {
+              const st = lstatSync(p);
+              if (st.isFile()) inputBytes += st.size;
+            } catch {
+              // ignore missing clip
+            }
+          }
+        }
+        if (inputBytes > 0) ctx.inputBytes = inputBytes;
+      }
+    } catch {
+      // ignore invalid edl during preflight hint
+    }
+  }
+  return ctx;
+}
+
 export async function run(argv, ctx = {}) {
   const [sub, ...rest] = argv;
   if (!sub || sub === '--help' || sub === '-h') {
@@ -82,6 +183,7 @@ export async function run(argv, ctx = {}) {
       ...storageOptionsFromFlags(flags, env),
       filmDir,
       operation: flags.op || 'manual',
+      estimateContext: deriveFilmEstimateContext(filmDir, flags),
       taskKey: flags['task-key'] || null,
       throwOnReject: true,
     });
@@ -101,6 +203,7 @@ export async function run(argv, ctx = {}) {
       taskKey: flags['task-key'],
       filmCodename: flags.codename || '',
       operation: flags.op || 'manual',
+      estimateContext: deriveFilmEstimateContext(filmDir, flags),
       allowVolumeSwitch: Boolean(flags['allow-volume-switch']),
       pid: flags.pid !== undefined ? Number(flags.pid) : process.pid,
     });
@@ -116,6 +219,7 @@ export async function run(argv, ctx = {}) {
     const res = releaseStorageReservation(flags['task-key'], {
       env,
       reason: flags.reason || 'completed',
+      pid: flags.pid !== undefined ? Number(flags.pid) : undefined,
     });
     print(asJson, res, `STORAGE_RELEASED key=${flags['task-key']} released=${res.released}`);
     return EXIT_CODES.OK;
@@ -161,6 +265,7 @@ export async function run(argv, ctx = {}) {
       remoteStatePath: flags['remote-state'] ? expandHome(flags['remote-state'], env) : undefined,
       networkAvailable: !flags.offline,
       writeIndex: !flags['no-write-index'],
+      storage: storageOptionsFromFlags(flags, env),
       env,
     });
     print(
@@ -180,6 +285,8 @@ export async function run(argv, ctx = {}) {
       readbackDir: flags['readback-dir'] ? expandHome(flags['readback-dir'], env) : undefined,
       remoteStatePath: flags['remote-state'] ? expandHome(flags['remote-state'], env) : undefined,
       networkAvailable: !flags.offline,
+      storage: storageOptionsFromFlags(flags, env),
+      env,
     });
     print(
       asJson,

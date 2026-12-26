@@ -38,6 +38,7 @@ import {
 } from './cloud.mjs';
 import { checkEgress, readFilm, readJsonFile, sha256Buffer, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveStateDir } from './paths.mjs';
+import { withStorageReservationSync } from './storage-preflight.mjs';
 
 export const ARCHIVE_SCHEMA = 1;
 export const RECOVERY_INDEX_SCHEMA = 1;
@@ -586,14 +587,24 @@ export function planArchive(
         continue;
       }
 
-      // 关键边界：交片签名 g3 不扩大到源图、镜头、母版或工程，必须有针对该素材的专项外传授权（如 egress 签名）
+      // 关键边界：工程素材必须有专项外传授权（egress/archive/project-archive），禁止借 g0/g1/g2/g3/budget 等其他关卡批准上云
       const gateUsed = egress.gate_approval?.gate || null;
-      if (gateUsed === 'g3' || !gateUsed) {
+      if (!gateUsed || !PROJECT_ARCHIVE_GATES.has(gateUsed)) {
         retainedLocal.push({
           path: f.path,
           category,
           reason_code: 'PROJECT_ARCHIVE_NOT_AUTHORIZED',
-          reason: `交片签名（${gateUsed || '无签名'}）不扩大到工程素材（${category}），须有单独的 google-drive 外传签名才可上云`,
+          reason: `非专项外传签名（${gateUsed || '无签名'}）不扩大到工程素材（${category}），须有单独的 google-drive 专项外传签名（egress/archive）才可上云`,
+        });
+        continue;
+      }
+
+      if (g3Error) {
+        retainedLocal.push({
+          path: f.path,
+          category,
+          reason_code: 'G3_INVALID',
+          reason: `关卡 3 签名校验未通过（${g3Error.message}），无法确认是否只留本机，工程素材保留本地`,
         });
         continue;
       }
@@ -630,7 +641,7 @@ export function planArchive(
   }
 
   return {
-    ok: true,
+    ok: !g3Error,
     archive_kind: kind,
     codename: film.codename,
     service: CLOUD_SERVICE,
@@ -647,6 +658,8 @@ export function planArchive(
   };
 }
 
+const PROJECT_ARCHIVE_GATES = new Set(['egress', 'archive', 'project-archive']);
+
 // ---------- 独立回读通道适配器 ----------
 
 function insideDirectory(root, file) {
@@ -654,34 +667,50 @@ function insideDirectory(root, file) {
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
 }
 
-export function createReadbackChannel({ readbackDir, filmDir, remoteState, networkAvailable = true } = {}) {
-  const stateMap = new Map();
-  if (remoteState && typeof remoteState === 'object') {
-    const objs = Array.isArray(remoteState.objects)
-      ? remoteState.objects
-      : remoteState.objects && typeof remoteState.objects === 'object'
-        ? Object.entries(remoteState.objects).map(([id, v]) => ({ object_id: id, ...v }))
-        : [];
-    for (const o of objs) {
-      if (o && typeof o.object_id === 'string') stateMap.set(o.object_id, o);
-    }
+function isInsideAnyFilmDir(filePath) {
+  let cur = dirname(resolve(filePath));
+  while (true) {
+    const fj = lstatOrNull(join(cur, 'film.json'));
+    if (fj && !fj.isSymbolicLink() && fj.isFile()) return true;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
   }
-  const effectiveNetwork =
-    networkAvailable === false || remoteState?.network_available === false ? false : true;
+}
+
+export function createReadbackChannel({ readbackDir, filmDir, remoteState, remoteStatePath, networkAvailable = true } = {}) {
+  function readCurrentState() {
+    const state = remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
+    const stateMap = new Map();
+    if (state && typeof state === 'object') {
+      const objs = Array.isArray(state.objects)
+        ? state.objects
+        : state.objects && typeof state.objects === 'object'
+          ? Object.entries(state.objects).map(([id, v]) => ({ object_id: id, ...v }))
+          : [];
+      for (const o of objs) {
+        if (o && typeof o.object_id === 'string') stateMap.set(o.object_id, o);
+      }
+    }
+    const effectiveNetwork =
+      networkAvailable === false || state?.network_available === false ? false : true;
+    return { stateMap, effectiveNetwork };
+  }
 
   return {
     statRemote(objectId) {
+      const { stateMap, effectiveNetwork } = readCurrentState();
       if (!effectiveNetwork) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用，无法核对远端对象：${objectId}`);
       }
       const meta = stateMap.get(objectId) || null;
-      if (!meta) return { exists: false, readable: false };
+      if (!meta) return { exists: false, readable: false, permissions_ok: false, trashed: null, service: null };
       return {
-        exists: meta.exists !== false,
-        readable: meta.readable !== false,
-        trashed: meta.trashed === true,
-        permissions_ok: meta.permissions_ok !== false,
-        service: meta.service || CLOUD_SERVICE,
+        exists: meta.exists === true,
+        readable: meta.readable === true,
+        trashed: meta.trashed === false ? false : meta.trashed === true ? true : null,
+        permissions_ok: meta.permissions_ok === true,
+        service: typeof meta.service === 'string' && meta.service.trim() ? meta.service.trim() : null,
         target_folder: meta.target_folder || null,
         version: meta.version !== undefined ? String(meta.version) : null,
         size: meta.size !== undefined ? Number(meta.size) : null,
@@ -694,12 +723,13 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, netwo
       };
     },
     readRemoteBytes(objectId) {
+      const { stateMap, effectiveNetwork } = readCurrentState();
       if (!effectiveNetwork) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用，无法回读远端对象：${objectId}`);
       }
       const meta = stateMap.get(objectId);
-      if (meta && meta.readable === false) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_UNREADABLE', `远端对象不可读：${objectId}`);
+      if (!meta || meta.exists !== true || meta.readable !== true || meta.permissions_ok !== true || meta.trashed !== false) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_UNREADABLE', `远端对象不可读、权限不明或已入回收站：${objectId}`);
       }
       // 远端清单不能自行指定本机原件作为下载结果。只读显式指定的独立目录。
       if (readbackDir) {
@@ -713,7 +743,8 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, netwo
         if (st) {
           const real = realpathSync(path);
           if (!st.isFile() || st.nlink !== 1 || !insideDirectory(root, real) ||
-              (filmDir && insideDirectory(existsSync(filmDir) ? realpathSync(filmDir) : resolve(filmDir), real))) {
+              (filmDir && insideDirectory(existsSync(filmDir) ? realpathSync(filmDir) : resolve(filmDir), real)) ||
+              isInsideAnyFilmDir(real)) {
             throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_READBACK', '回读文件须独立于工作目录且不能是链接');
           }
           const fd = openSync(real, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
@@ -739,8 +770,8 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, netwo
 }
 
 function validateRemoteMeta(meta, expected, label) {
-  if (!meta || !meta.exists) {
-    return { ok: false, code: 'REMOTE_MISSING', reason: `${label} 远端对象不存在（${expected.object_id}）` };
+  if (!meta || meta.exists !== true) {
+    return { ok: false, code: 'REMOTE_MISSING', reason: `${label} 远端对象不存在或存在性未证实（${expected.object_id}）` };
   }
   if (meta.placeholder || meta.stub || meta.cloud_only) {
     return { ok: false, code: 'PLACEHOLDER_REMOTE', reason: `${label} 远端为占位对象，不可视为实体归档` };
@@ -748,11 +779,14 @@ function validateRemoteMeta(meta, expected, label) {
   if (meta.trashed === true) {
     return { ok: false, code: 'REMOTE_TRASHED', reason: `${label} 远端对象位于回收站（trashed=true）` };
   }
-  if (meta.readable === false || meta.permissions_ok === false) {
-    return { ok: false, code: 'REMOTE_UNREADABLE', reason: `${label} 远端对象不可读或权限不足` };
+  if (meta.trashed !== false) {
+    return { ok: false, code: 'REMOTE_STATE_UNKNOWN', reason: `${label} 远端非回收站状态未证实（缺少 trashed=false）` };
   }
-  if (meta.service && meta.service !== CLOUD_SERVICE) {
-    return { ok: false, code: 'REMOTE_SERVICE_MISMATCH', reason: `${label} 远端服务不符（${meta.service}）` };
+  if (meta.readable !== true || meta.permissions_ok !== true) {
+    return { ok: false, code: 'REMOTE_UNREADABLE', reason: `${label} 远端对象不可读或权限未证实` };
+  }
+  if (meta.service !== CLOUD_SERVICE) {
+    return { ok: false, code: 'REMOTE_SERVICE_MISMATCH', reason: `${label} 远端服务缺失或不符（${meta.service || '缺失'}）` };
   }
   if (expected.target_folder && meta.target_folder !== expected.target_folder) {
     return {
@@ -821,6 +855,7 @@ export function verifyArchiveManifest(
     networkAvailable = true,
     requireAcceptPass = true,
     writeIndex = true,
+    storage = null,
     env = process.env,
     configPath,
   } = {},
@@ -831,10 +866,8 @@ export function verifyArchiveManifest(
   if (!loadedManifest || typeof loadedManifest !== 'object') {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_MANIFEST', '需要提供归档清单（--manifest）');
   }
-  const loadedRemoteState =
-    remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
   const activeChannel =
-    channel || createReadbackChannel({ filmDir: dir, readbackDir, remoteState: loadedRemoteState, networkAvailable });
+    channel || createReadbackChannel({ filmDir: dir, readbackDir, remoteState, remoteStatePath, networkAvailable });
 
   const codename = String(loadedManifest.codename || '').trim();
   const projectVersion = String(loadedManifest.project_version || '').trim();
@@ -908,9 +941,27 @@ export function verifyArchiveManifest(
     failures.push({ scope: 'manifest', code: 'EMPTY_MANIFEST', reason: '归档清单 entries 为空' });
   }
 
-  // 校验分卷完整性与安全隔离解包
+  // 校验分卷完整性与安全隔离解包（按临时卷预检并持有预留，避免隔离解包撑爆临时盘）
   const volumes = Array.isArray(loadedManifest.volumes) ? loadedManifest.volumes : [];
   const restoredByPath = new Map();
+  const verifyPeakBytes = Math.max(
+    1024 * 1024,
+    entries.reduce((sum, e) => sum + (Number(e?.size) || 0), 0) * 2 +
+      volumes.reduce((sum, v) => sum + (Number(v?.size) || 0), 0) * 2,
+  );
+
+  withStorageReservationSync(
+    tmpdir(),
+    {
+      ...(storage || {}),
+      env,
+      filmDir: dir,
+      filmCodename: film.codename,
+      taskKey: `archive-verify:${film.codename}:${manifestId}`,
+      operation: 'archive_verify',
+      estimatedBytes: verifyPeakBytes,
+    },
+    () => {
   const isolatedRoot = mkdtempSync(join(tmpdir(), 'vs-archive-verify-'));
 
   try {
@@ -1039,6 +1090,17 @@ export function verifyArchiveManifest(
         failures.push({ scope: `volume:${volumeId}`, code: 'MISSING_VOLUME_MEMBERS', reason: '分卷成员清单缺失或不一致' });
         continue;
       }
+      const declaredVolumeEntries = new Map();
+      for (const entry of entries) {
+        const packaging = entry?.packaging || (entry?.remote?.volume_id ? 'volume_member' : 'single_file');
+        if (packaging !== 'volume_member') continue;
+        try {
+          const ep = validateSafeRelPath(entry?.path, '归档条目路径');
+          declaredVolumeEntries.set(ep, entry);
+        } catch {
+          // 条目路径错误将在下方 entries 校验统一记入 failures
+        }
+      }
       const extractedMap = new Map(extracted.map((e) => [e.path, e]));
       for (const m of declaredMembers) {
         let mPath;
@@ -1046,6 +1108,19 @@ export function verifyArchiveManifest(
           mPath = validateSafeRelPath(m.path, '分卷成员路径');
         } catch (err) {
           failures.push({ scope: `volume:${volumeId}`, code: err.ruleCode, reason: err.message });
+          continue;
+        }
+        if (/^refs\/photos\//i.test(mPath)) {
+          failures.push({ scope: `volume:${volumeId}`, code: 'PHOTOS_FORBIDDEN', reason: `分卷 ${volumeId} 禁止夹带真人照片：${mPath}` });
+          continue;
+        }
+        const matchedEntry = declaredVolumeEntries.get(mPath);
+        if (!matchedEntry || matchedEntry.remote?.volume_id !== volumeId) {
+          failures.push({
+            scope: `volume:${volumeId}`,
+            code: 'UNDECLARED_VOLUME_MEMBER',
+            reason: `分卷 ${volumeId} 成员 ${mPath} 未在清单 entries 中声明或归属分卷不符，拒绝夹带未授权文件`,
+          });
           continue;
         }
         const hit = extractedMap.get(mPath);
@@ -1116,7 +1191,7 @@ export function verifyArchiveManifest(
         continue;
       }
 
-      // 逐项复核外传授权边界（不借打包外传，不扩大 g3 到工程素材）
+      // 逐项复核外传授权边界（不借打包外传，不扩大 g3 或其他非专项关卡到工程素材）
       try {
         const egress = checkEgress(dir, { asset: relPath, service: CLOUD_SERVICE, env, configPath });
         const cat = classifyAssetCategory(relPath);
@@ -1124,11 +1199,11 @@ export function verifyArchiveManifest(
           if (egress.gate_approval?.gate !== 'g3') {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', `交付文件 ${relPath} 必须验关卡 g3`);
           }
-        } else if (!egress.gate_approval?.gate || egress.gate_approval.gate === 'g3') {
+        } else if (!egress.gate_approval?.gate || !PROJECT_ARCHIVE_GATES.has(egress.gate_approval.gate)) {
           throw new VsError(
             EXIT_CODES.RULE_REJECTED,
             'PROJECT_ARCHIVE_NOT_AUTHORIZED',
-            `工程素材 ${relPath} 不得借交片签名 g3 外传，须有专项 google-drive 外传签名`,
+            `工程素材 ${relPath} 不得借非专项关卡签名（${egress.gate_approval?.gate || '无签名'}）外传，须有专项 google-drive 外传签名（egress/archive）`,
           );
         }
       } catch (err) {
@@ -1272,6 +1347,8 @@ export function verifyArchiveManifest(
   } finally {
     rmSync(isolatedRoot, { recursive: true, force: true });
   }
+    },
+  );
 
   const allOk = failures.length === 0 && verifiedEntries.length > 0;
   const verifiedAt = new Date().toISOString();
@@ -1377,6 +1454,47 @@ export function readDetachedRecoveryIndex(indexPath) {
 
 // ---------- 从脱离工作目录的恢复索引恢复样本并核对内容与工程引用（SC3, SC5） ----------
 
+const OS_SYSTEM_SYMLINK_PREFIXES = new Set(['/tmp', '/var', '/etc']);
+
+function assertSafeRestoreTargetDir(targetDir, sourceRoot) {
+  const dest = resolve(targetDir);
+  // 逐级检查目标路径及其已存在祖先，拒绝软链目标或路径中含用户软链段
+  let cur = dest;
+  while (true) {
+    const st = lstatOrNull(cur);
+    if (st) {
+      if (st.isSymbolicLink() && !OS_SYSTEM_SYMLINK_PREFIXES.has(cur)) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'SYMLINK_FORBIDDEN',
+          `恢复目标路径或其上级目录包含软链接，拒绝跟随：${cur}`,
+          { target_dir: dest, symlink_component: cur },
+        );
+      }
+      if (cur === dest && !st.isDirectory()) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSAFE_RESTORE_TARGET', `恢复目标已存在且不是目录：${dest}`);
+      }
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  const sourceReal = sourceRoot && existsSync(sourceRoot) ? realpathSync(sourceRoot) : sourceRoot ? resolve(sourceRoot) : null;
+  let nearestExisting = dest;
+  while (!existsSync(nearestExisting)) {
+    const parent = dirname(nearestExisting);
+    if (parent === nearestExisting) break;
+    nearestExisting = parent;
+  }
+  if (existsSync(nearestExisting)) {
+    const nearestReal = realpathSync(nearestExisting);
+    if ((sourceReal && insideDirectory(sourceReal, nearestReal)) || isInsideAnyFilmDir(join(nearestReal, '__probe__'))) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSAFE_RESTORE_TARGET', `恢复目标不能位于原工作目录或片子目录内：${dest}`);
+    }
+  }
+  return dest;
+}
+
 export function restoreFromRecoveryIndex({
   indexPath,
   index,
@@ -1386,6 +1504,8 @@ export function restoreFromRecoveryIndex({
   remoteState,
   remoteStatePath,
   networkAvailable = true,
+  storage = null,
+  env = process.env,
 } = {}) {
   const loaded = index || readDetachedRecoveryIndex(indexPath).data;
   if (!loaded || loaded.restore_verified !== true) {
@@ -1398,134 +1518,197 @@ export function restoreFromRecoveryIndex({
   if (!loaded.source_root || !isAbsolute(loaded.source_root)) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_READBACK', '恢复索引缺少原工作目录，无法验证回读独立性');
   }
-  const dest = resolve(targetDir);
-  mkdirSync(dest, { recursive: true, mode: 0o755 });
-
-  const loadedRemoteState =
-    remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
-  const activeChannel =
-    channel || createReadbackChannel({ filmDir: loaded.source_root, readbackDir, remoteState: loadedRemoteState, networkAvailable });
-
-  const restoredFiles = [];
-  const remoteBefore = new Map();
-  const remoteAfter = new Map();
-
-  // 先解包分卷到隔离目录再核对写入
-  const volumeStaging = mkdtempSync(join(tmpdir(), 'vs-restore-vol-'));
-  const volumeExtracted = new Map();
-  try {
-    const byVol = new Map();
-    for (const v of loaded.volumes || []) {
-      if (!byVol.has(v.volume_id)) byVol.set(v.volume_id, []);
-      byVol.get(v.volume_id).push(v);
-    }
-    for (const [volId, parts] of byVol.entries()) {
-      parts.sort((a, b) => a.part_index - b.part_index);
-      const total = parts[0].part_total;
-      if (parts.length !== total) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOLUME_INCOMPLETE', `恢复索引分卷 ${volId} 缺卷`);
+  if (loaded.manifest_id && loaded.codename) {
+    const receiptPath = join(recoveryIndexDir(loaded.codename, { env }), 'verified', `${loaded.manifest_id}.json`);
+    const rst = lstatOrNull(receiptPath);
+    if (rst && rst.isFile() && !rst.isSymbolicLink()) {
+      const receipt = readJsonFile(receiptPath, '独立核验回执');
+      const actualDigest = sha256Buffer(Buffer.from(JSON.stringify(loaded)));
+      if (receipt?.root !== loaded.source_root || receipt?.digest !== actualDigest) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'RECOVERY_INDEX_TAMPERED',
+          '恢复索引与独立核验回执不符（source_root 或内容被篡改），拒绝执行恢复',
+        );
       }
-      const bufs = [];
-      for (const p of parts) {
-        const meta = activeChannel.statRemote(p.object_id);
-        const chk = validateRemoteMeta(meta, p, `分卷 ${volId}#${p.part_index}`);
-        if (!chk.ok) throw new VsError(EXIT_CODES.CHECK_FAILED, chk.code, chk.reason);
-        remoteBefore.set(p.object_id, { version: meta.version, md5: meta.md5, trashed: meta.trashed });
-        const bytes = activeChannel.readRemoteBytes(p.object_id);
-        if (bytes.length !== p.size || sha256Buffer(bytes) !== p.sha256) {
-          throw new VsError(EXIT_CODES.CHECK_FAILED, 'DIGEST_MISMATCH', `分卷 ${volId}#${p.part_index} 摘要不符`);
+    }
+  }
+  const dest = assertSafeRestoreTargetDir(targetDir, loaded.source_root);
+  const entriesTotal = (loaded.entries || []).reduce((sum, e) => sum + (Number(e?.size) || 0), 0);
+  const volumesTotal = (loaded.volumes || []).reduce((sum, v) => sum + (Number(v?.size) || 0), 0);
+  const destPeakBytes = Math.max(1024 * 1024, entriesTotal * 2);
+  const tmpPeakBytes = Math.max(1024 * 1024, volumesTotal * 2 + entriesTotal);
+
+  const runRestore = () => {
+    mkdirSync(dest, { recursive: true, mode: 0o755 });
+    const destSt = lstatOrNull(dest);
+    if (!destSt || destSt.isSymbolicLink() || !destSt.isDirectory()) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `恢复目标必须是真实普通目录：${dest}`);
+    }
+    const destReal = realpathSync(dest);
+    const sourceReal = existsSync(loaded.source_root) ? realpathSync(loaded.source_root) : resolve(loaded.source_root);
+    if (insideDirectory(sourceReal, destReal) || isInsideAnyFilmDir(join(destReal, '__probe__'))) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSAFE_RESTORE_TARGET', `恢复目标不能位于原工作目录或片子目录内：${dest}`);
+    }
+
+    const activeChannel =
+      channel || createReadbackChannel({ filmDir: loaded.source_root, readbackDir, remoteState, remoteStatePath, networkAvailable });
+
+    const restoredFiles = [];
+    const remoteBefore = new Map();
+    const remoteAfter = new Map();
+
+    // 先解包分卷到隔离目录再核对写入
+    const volumeStaging = mkdtempSync(join(tmpdir(), 'vs-restore-vol-'));
+    const volumeExtracted = new Map();
+    try {
+      const byVol = new Map();
+      for (const v of loaded.volumes || []) {
+        if (!byVol.has(v.volume_id)) byVol.set(v.volume_id, []);
+        byVol.get(v.volume_id).push(v);
+      }
+      for (const [volId, parts] of byVol.entries()) {
+        parts.sort((a, b) => a.part_index - b.part_index);
+        const total = parts[0].part_total;
+        if (parts.length !== total) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOLUME_INCOMPLETE', `恢复索引分卷 ${volId} 缺卷`);
         }
-        bufs.push(bytes);
-        const afterMeta = activeChannel.statRemote(p.object_id);
-        remoteAfter.set(p.object_id, { version: afterMeta.version, md5: afterMeta.md5, trashed: afterMeta.trashed });
-      }
-      const items = parseAndExtractSafeTar(Buffer.concat(bufs), join(volumeStaging, volId.replace(/[^A-Za-z0-9_-]/g, '_')));
-      for (const it of items) volumeExtracted.set(it.path, { ...it, volume_id: volId });
-    }
-
-    for (const entry of loaded.entries) {
-      const relPath = validateSafeRelPath(entry.path, '恢复条目路径');
-      const parentRel = dirname(relPath);
-      const parentAbs = parentRel === '.' ? dest : ensureRealDir(dest, parentRel, { create: true });
-      const outAbs = join(parentAbs, basename(relPath));
-      if (existsSync(outAbs)) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'OVERWRITE_COLLISION', `恢复目标已存在文件，拒绝覆盖：${relPath}`);
-      }
-
-      let bytes;
-      if (entry.packaging === 'volume_member') {
-        const hit = volumeExtracted.get(relPath);
-        if (!hit || hit.volume_id !== entry.remote?.volume_id) {
-          throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOLUME_MEMBER_MISSING', `分卷恢复缺件：${relPath}`);
+        const bufs = [];
+        for (const p of parts) {
+          const meta = activeChannel.statRemote(p.object_id);
+          const chk = validateRemoteMeta(meta, p, `分卷 ${volId}#${p.part_index}`);
+          if (!chk.ok) throw new VsError(EXIT_CODES.CHECK_FAILED, chk.code, chk.reason);
+          remoteBefore.set(p.object_id, { version: meta.version, md5: meta.md5, trashed: meta.trashed });
+          const bytes = activeChannel.readRemoteBytes(p.object_id);
+          if (bytes.length !== p.size || sha256Buffer(bytes) !== p.sha256) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'DIGEST_MISMATCH', `分卷 ${volId}#${p.part_index} 摘要不符`);
+          }
+          bufs.push(bytes);
+          const afterMeta = activeChannel.statRemote(p.object_id);
+          remoteAfter.set(p.object_id, { version: afterMeta.version, md5: afterMeta.md5, trashed: afterMeta.trashed });
         }
-        bytes = readFileSync(hit.abs);
-      } else {
-        const oid = entry.remote?.object_id;
-        const meta = activeChannel.statRemote(oid);
-        const chk = validateRemoteMeta(meta, entry.remote, relPath);
-        if (!chk.ok) throw new VsError(EXIT_CODES.CHECK_FAILED, chk.code, chk.reason);
-        remoteBefore.set(oid, { version: meta.version, md5: meta.md5, trashed: meta.trashed });
-        bytes = activeChannel.readRemoteBytes(oid);
-        const afterMeta = activeChannel.statRemote(oid);
-        remoteAfter.set(oid, { version: afterMeta.version, md5: afterMeta.md5, trashed: afterMeta.trashed });
+        const items = parseAndExtractSafeTar(Buffer.concat(bufs), join(volumeStaging, volId.replace(/[^A-Za-z0-9_-]/g, '_')));
+        for (const it of items) volumeExtracted.set(it.path, { ...it, volume_id: volId });
       }
 
-      const actualSha = sha256Buffer(bytes);
-      const actualMd5 = md5Buffer(bytes);
-      if (bytes.length !== entry.size || actualSha !== entry.sha256 || actualMd5 !== entry.md5) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'DIGEST_MISMATCH', `恢复文件 ${relPath} 校验失败`);
+      for (const entry of loaded.entries) {
+        const relPath = validateSafeRelPath(entry.path, '恢复条目路径');
+        const parentRel = dirname(relPath);
+        const parentAbs = parentRel === '.' ? destReal : ensureRealDir(destReal, parentRel, { create: true });
+        const outAbs = join(parentAbs, basename(relPath));
+        if (existsSync(outAbs)) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'OVERWRITE_COLLISION', `恢复目标已存在文件，拒绝覆盖：${relPath}`);
+        }
+
+        let bytes;
+        if (entry.packaging === 'volume_member') {
+          const hit = volumeExtracted.get(relPath);
+          if (!hit || hit.volume_id !== entry.remote?.volume_id) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOLUME_MEMBER_MISSING', `分卷恢复缺件：${relPath}`);
+          }
+          bytes = readFileSync(hit.abs);
+        } else {
+          const oid = entry.remote?.object_id;
+          const meta = activeChannel.statRemote(oid);
+          const chk = validateRemoteMeta(meta, entry.remote, relPath);
+          if (!chk.ok) throw new VsError(EXIT_CODES.CHECK_FAILED, chk.code, chk.reason);
+          remoteBefore.set(oid, { version: meta.version, md5: meta.md5, trashed: meta.trashed });
+          bytes = activeChannel.readRemoteBytes(oid);
+          const afterMeta = activeChannel.statRemote(oid);
+          remoteAfter.set(oid, { version: afterMeta.version, md5: afterMeta.md5, trashed: afterMeta.trashed });
+        }
+
+        const actualSha = sha256Buffer(bytes);
+        const actualMd5 = md5Buffer(bytes);
+        if (bytes.length !== entry.size || actualSha !== entry.sha256 || actualMd5 !== entry.md5) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'DIGEST_MISMATCH', `恢复文件 ${relPath} 校验失败`);
+        }
+        const fd = openSync(outAbs, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o644);
+        try {
+          if (bytes.length > 0) writeSync(fd, bytes);
+        } finally {
+          closeSync(fd);
+        }
+        if (!insideDirectory(destReal, realpathSync(outAbs))) {
+          throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `恢复文件落点越界：${relPath}`);
+        }
+        restoredFiles.push({ path: relPath, size: bytes.length, sha256: actualSha, md5: actualMd5 });
       }
-      const fd = openSync(outAbs, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o644);
-      try {
-        if (bytes.length > 0) writeSync(fd, bytes);
-      } finally {
-        closeSync(fd);
+    } finally {
+      rmSync(volumeStaging, { recursive: true, force: true });
+    }
+
+    // 核对恢复后的工程引用（若包含 edit/edl.json）
+    const referenceChecks = [];
+    const restoredSet = new Set(restoredFiles.map((f) => f.path));
+    const edlAbs = join(destReal, 'edit', 'edl.json');
+    if (existsSync(edlAbs)) {
+      const edl = readJsonFile(edlAbs, '恢复的剪辑表');
+      const refs = [];
+      if (typeof edl.audio_track === 'string' && edl.audio_track.trim()) refs.push(edl.audio_track.trim());
+      for (const c of Array.isArray(edl.clips) ? edl.clips : []) {
+        if (typeof c?.file === 'string' && c.file.trim()) refs.push(c.file.trim());
       }
-      restoredFiles.push({ path: relPath, size: bytes.length, sha256: actualSha, md5: actualMd5 });
+      for (const r of refs) {
+        const clean = r.replace(/^\.\//, '');
+        const present = restoredSet.has(clean) || existsSync(join(destReal, clean));
+        referenceChecks.push({ ref: clean, ok: present });
+      }
     }
-  } finally {
-    rmSync(volumeStaging, { recursive: true, force: true });
-  }
 
-  // 核对恢复后的工程引用（若包含 edit/edl.json）
-  const referenceChecks = [];
-  const restoredSet = new Set(restoredFiles.map((f) => f.path));
-  const edlAbs = join(dest, 'edit', 'edl.json');
-  if (existsSync(edlAbs)) {
-    const edl = readJsonFile(edlAbs, '恢复的剪辑表');
-    const refs = [];
-    if (typeof edl.audio_track === 'string' && edl.audio_track.trim()) refs.push(edl.audio_track.trim());
-    for (const c of Array.isArray(edl.clips) ? edl.clips : []) {
-      if (typeof c?.file === 'string' && c.file.trim()) refs.push(c.file.trim());
+    // 核对远端未被修改
+    let remoteUnchanged = true;
+    for (const [oid, before] of remoteBefore.entries()) {
+      const after = remoteAfter.get(oid);
+      if (!after || before.version !== after.version || before.md5 !== after.md5 || before.trashed !== after.trashed) {
+        remoteUnchanged = false;
+      }
     }
-    for (const r of refs) {
-      const clean = r.replace(/^\.\//, '');
-      const present = restoredSet.has(clean) || existsSync(join(dest, clean));
-      referenceChecks.push({ ref: clean, ok: present });
-    }
-  }
 
-  // 核对远端未被修改
-  let remoteUnchanged = true;
-  for (const [oid, before] of remoteBefore.entries()) {
-    const after = remoteAfter.get(oid);
-    if (!after || before.version !== after.version || before.md5 !== after.md5 || before.trashed !== after.trashed) {
-      remoteUnchanged = false;
-    }
-  }
-
-  const missingRefs = referenceChecks.filter((r) => !r.ok);
-  const ok = missingRefs.length === 0 && remoteUnchanged;
-  return {
-    ok,
-    code: ok ? 'RESTORE_VERIFIED' : !remoteUnchanged ? 'REMOTE_MUTATED' : 'PROJECT_REF_MISSING',
-    manifest_id: loaded.manifest_id,
-    codename: loaded.codename,
-    target_dir: dest,
-    restored_count: restoredFiles.length,
-    restored_logical_bytes: restoredFiles.reduce((acc, f) => acc + f.size, 0),
-    restored_files: restoredFiles,
-    reference_checks: referenceChecks,
-    remote_unchanged: remoteUnchanged,
+    const missingRefs = referenceChecks.filter((r) => !r.ok);
+    const ok = missingRefs.length === 0 && remoteUnchanged;
+    return {
+      ok,
+      code: ok ? 'RESTORE_VERIFIED' : !remoteUnchanged ? 'REMOTE_MUTATED' : 'PROJECT_REF_MISSING',
+      manifest_id: loaded.manifest_id,
+      codename: loaded.codename,
+      target_dir: destReal,
+      restored_count: restoredFiles.length,
+      restored_logical_bytes: restoredFiles.reduce((acc, f) => acc + f.size, 0),
+      restored_files: restoredFiles,
+      reference_checks: referenceChecks,
+      remote_unchanged: remoteUnchanged,
+    };
   };
+
+  const runWithTmpReservation = () =>
+    (loaded.volumes || []).length > 0
+      ? withStorageReservationSync(
+          tmpdir(),
+          {
+            ...(storage || {}),
+            env,
+            filmDir: loaded.source_root,
+            filmCodename: loaded.codename || '',
+            taskKey: `restore-tmp:${loaded.codename}:${loaded.manifest_id || 'idx'}`,
+            operation: 'archive_restore_tmp',
+            estimatedBytes: tmpPeakBytes,
+          },
+          runRestore,
+        )
+      : runRestore();
+
+  return withStorageReservationSync(
+    dest,
+    {
+      ...(storage || {}),
+      env,
+      filmDir: loaded.source_root,
+      filmCodename: loaded.codename || '',
+      taskKey: `restore-dest:${loaded.codename}:${loaded.manifest_id || 'idx'}:${dest}`,
+      operation: 'archive_restore',
+      estimatedBytes: destPeakBytes,
+    },
+    runWithTmpReservation,
+  );
 }

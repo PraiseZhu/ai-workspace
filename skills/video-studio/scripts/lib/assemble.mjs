@@ -164,6 +164,20 @@ export function extractTransitionWindows(masterPath, cutPoints, fps, transitions
   return windows;
 }
 
+function inferFilmDirFromEdl(edlPath) {
+  const candidates = [dirname(edlPath), dirname(dirname(edlPath))];
+  for (const dir of candidates) {
+    const fj = join(dir, 'film.json');
+    try {
+      const st = lstatSync(fj);
+      if (!st.isSymbolicLink() && st.isFile()) return dir;
+    } catch {
+      // ignore missing
+    }
+  }
+  return null;
+}
+
 export function assembleFilm({
   filmDir,
   edlPath,
@@ -198,13 +212,14 @@ export function assembleFilm({
     });
   }
 
+  const inferredFilmDir = resolvedFilmDir || inferFilmDirFromEdl(resolvedEdlPath);
   const edl = readJsonFile(resolvedEdlPath, '剪辑表 edl.json');
   const baseDir = resolvedFilmDir || dirname(resolvedEdlPath);
-  const film = resolvedFilmDir && existsSync(join(resolvedFilmDir, 'film.json'))
-    ? readFilm(resolvedFilmDir)
+  const film = inferredFilmDir && existsSync(join(inferredFilmDir, 'film.json'))
+    ? readFilm(inferredFilmDir)
     : null;
-  const shots = resolvedFilmDir && existsSync(join(resolvedFilmDir, 'shots.json'))
-    ? readShots(resolvedFilmDir)
+  const shots = inferredFilmDir && existsSync(join(inferredFilmDir, 'shots.json'))
+    ? readShots(inferredFilmDir)
     : [];
   const shotMap = new Map(shots.map((s) => [s.id, s]));
 
@@ -453,12 +468,37 @@ export function assembleFilm({
     }
   }, 0);
 
+  const runAssembleBody = () => {
+    if (resolvedDeliveryOut && dirname(resolvedDeliveryOut) !== dirname(resolvedMasterOut)) {
+      return withStorageReservationSync(
+        dirname(resolvedDeliveryOut),
+        {
+          ...(storage || {}),
+          env,
+          filmDir: inferredFilmDir || dirname(resolvedDeliveryOut),
+          filmCodename: film?.codename || '',
+          taskKey: `assemble-delivery:${resolvedDeliveryOut}`,
+          operation: 'assemble',
+          estimateContext: {
+            width: outW,
+            height: outH,
+            fps,
+            frameCount: totalExpectedFrames,
+            inputBytes,
+          },
+        },
+        () => assembleFilmBody(),
+      );
+    }
+    return assembleFilmBody();
+  };
+
   return withStorageReservationSync(
     dirname(resolvedMasterOut),
     {
       ...(storage || {}),
       env,
-      filmDir: resolvedFilmDir || dirname(resolvedMasterOut),
+      filmDir: inferredFilmDir || dirname(resolvedMasterOut),
       filmCodename: film?.codename || '',
       taskKey: `assemble:${resolvedMasterOut}`,
       operation: 'assemble',
@@ -470,7 +510,7 @@ export function assembleFilm({
         inputBytes,
       },
     },
-    () => assembleFilmBody(),
+    runAssembleBody,
   );
 
   function assembleFilmBody() {

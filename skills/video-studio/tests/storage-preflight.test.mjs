@@ -5,8 +5,10 @@ import { collectOrder } from '../scripts/lib/orders.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, cpSync } from 'node:fs';
 import { join } from 'node:path';
+import { assembleFilm } from '../scripts/lib/assemble.mjs';
+import { initFilm } from '../scripts/lib/film.mjs';
 import {
   GB,
   acquireStorageReservation,
@@ -14,6 +16,8 @@ import {
   listStorageReservations,
   normalizePeakEstimate,
   releaseStorageReservation,
+  resolveStoragePolicy,
+  withStorageReservationSync,
 } from '../scripts/lib/storage-preflight.mjs';
 import { createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
@@ -448,6 +452,185 @@ test('SC2 真实入口（init / order add / render）低空间拦截且不产生
     assert.equal(retryLow.status, 3, retryLow.stdout + retryLow.stderr);
     assert.equal(JSON.parse(retryLow.stdout).code, 'STORAGE_INSUFFICIENT');
     assert.equal(readFileSync(join(lowProj, 'orders.jsonl'), 'utf8'), ordersBeforeRetry, '低空间重试不得写入 orders.jsonl');
+
+    // 3e. 真正换卷续跑（P2-7）：把同一个被拦截的片子迁到空间足够的工作卷 bigVol，原被拦的 90 GB 重试单立即成功且已有产物逐字节不变
+    const movedProj = join(bigVol, 'film-low-moved');
+    cpSync(lowProj, movedProj, { recursive: true });
+    const ordSwitched = signing.runVs(
+      [
+        'order', 'add', '--film', movedProj, '--order', 'ORD-RETRY-1', '--shot', 'S01',
+        '--step', 'gen', '--maker-model', 'test-model', '--supersedes', 'ORD-OK-1', '--est-gb', '90', '--json',
+      ],
+      envWithApprovals,
+    );
+    assert.equal(ordSwitched.status, 0, ordSwitched.stdout + ordSwitched.stderr);
+    assert.equal(JSON.parse(ordSwitched.stdout).ok, true);
+    assert.ok(readFileSync(join(movedProj, 'shots', 'S01', 'existing-keep.png')).equals(beforeArtifactBuf));
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC1/SC2 回归：同 task_key 并发冲突、策略优先级、storage check/reserve 按影片参数估算、--edl 推断片子根与 init 目标卷探测', () => {
+  const tmp = createTempEnv('vs-sc12-regressions-');
+  try {
+    const filmDir = join(tmp.root, 'film-4k');
+    mkdirSync(join(filmDir, 'edit'), { recursive: true });
+    writeFileSync(
+      join(filmDir, 'film.json'),
+      JSON.stringify({
+        schema: 1,
+        codename: 'film-4k',
+        title: '4K 片子',
+        status: 'in_progress',
+        resolution: '3840x2160',
+        fps: 24,
+        duration_sec: 60,
+        egress_allowlist: [],
+      }),
+    );
+    writeFileSync(
+      join(filmDir, 'shots.json'),
+      JSON.stringify({ schema: 1, shots: [{ id: 'S01', duration_sec: 60, start_sec: 0, end_sec: 60, mode: 'C' }] }),
+    );
+
+    // 1. P1-1 / Codex P2-7：同一 task_key 并发其他活跃进程或嵌套执行不得复用/互相释放
+    const policy = { min_free_gb: 100 };
+    const r1 = acquireStorageReservation(filmDir, {
+      env: tmp.env,
+      taskKey: 'same:key:render',
+      filmCodename: 'film-4k',
+      operation: 'render',
+      policy,
+      estimatedGb: 80,
+      pid: 91001,
+      probeFn: makeProbe(185),
+      isWriterAliveFn: () => 'alive',
+    });
+    assert.equal(r1.ok, true);
+    assert.throws(
+      () =>
+        acquireStorageReservation(filmDir, {
+          env: tmp.env,
+          taskKey: 'same:key:render',
+          filmCodename: 'film-4k',
+          operation: 'render',
+          policy,
+          estimatedGb: 80,
+          pid: 91002,
+          probeFn: makeProbe(185),
+          isWriterAliveFn: () => 'alive',
+        }),
+      { ruleCode: 'STORAGE_TASK_CONFLICT' },
+    );
+    assert.throws(
+      () => releaseStorageReservation('same:key:render', { env: tmp.env, reason: 'completed', pid: 91002, isWriterAliveFn: () => 'alive' }),
+      { ruleCode: 'WRITER_STILL_ACTIVE' },
+    );
+    assert.equal(listStorageReservations({ env: tmp.env, isWriterAliveFn: () => 'alive' }).count, 1);
+    releaseStorageReservation('same:key:render', { env: tmp.env, reason: 'completed', pid: 91001, isWriterAliveFn: () => 'alive' });
+
+    // 同进程嵌套 withStorageReservationSync 同样按 ownerToken 拦截，内层不能释放外层
+    withStorageReservationSync(
+      filmDir,
+      { env: tmp.env, taskKey: 'nested:render', operation: 'render', policy, estimatedGb: 80, probeFn: makeProbe(185), isWriterAliveFn: () => 'alive' },
+      () => {
+        assert.throws(
+          () =>
+            withStorageReservationSync(
+              filmDir,
+              { env: tmp.env, taskKey: 'nested:render', operation: 'render', policy, estimatedGb: 80, probeFn: makeProbe(185), isWriterAliveFn: () => 'alive' },
+              () => {},
+            ),
+          { ruleCode: 'STORAGE_TASK_CONFLICT' },
+        );
+        assert.equal(listStorageReservations({ env: tmp.env, isWriterAliveFn: () => 'alive' }).count, 1);
+      },
+    );
+    assert.equal(listStorageReservations({ env: tmp.env }).count, 0);
+
+    // 2. P2-3：高优先级 min_free_gb 不被低优先级 min_free_bytes 压过
+    const cfgPath = join(tmp.root, 'local-values.json');
+    writeFileSync(cfgPath, JSON.stringify({ storage: { min_free_bytes: 1 * GB } }));
+    writeFileSync(join(filmDir, 'storage-policy.json'), JSON.stringify({ min_free_gb: 100 }));
+    const resolvedPol = resolveStoragePolicy(filmDir, { env: tmp.env, configPath: cfgPath });
+    assert.equal(resolvedPol.min_free_gb, 100);
+    assert.equal(resolvedPol.min_free_bytes, 100 * GB);
+    assert.equal(resolvedPol.source, 'film-policy');
+
+    // 3. P2-4：storage check --film --op render 按影片实际 4K/60s 估算（>15 GB），而非 1080p/10s 默认值（~1.1 GB）
+    const probe4k = runVs(['storage', 'status', '--film', filmDir, '--json'], tmp.env);
+    assert.equal(probe4k.status, 0, probe4k.stdout + probe4k.stderr);
+    const volId4k = JSON.parse(probe4k.stdout).volume.volume_id;
+    writeFileSync(
+      join(filmDir, 'storage-policy.json'),
+      JSON.stringify({ min_free_gb: 100, volumes: { [volId4k]: { quota_remaining_gb: 110 } } }),
+    );
+    const chk4k = runVs(['storage', 'check', '--film', filmDir, '--op', 'render', '--json'], tmp.env);
+    assert.equal(chk4k.status, 3, chk4k.stdout + chk4k.stderr);
+    const chkJson = JSON.parse(chk4k.stdout);
+    assert.equal(chkJson.code, 'STORAGE_INSUFFICIENT');
+    const estGb = chkJson.estimate?.estimated_gb ?? chkJson.details?.estimate?.estimated_gb;
+    assert.ok(estGb > 15, `expected 4K 60s estimate > 15GB, got ${estGb}`);
+    writeFileSync(join(filmDir, 'storage-policy.json'), JSON.stringify({ min_free_gb: 100 }));
+
+    // 4. P2-5：assembleFilm 仅传 --edl 不传 --film 时仍推断片子根并执行片子 storage-policy.json 保底
+    const clipPath = join(filmDir, 'shots', 'S01.mp4');
+    const audioPath = join(filmDir, 'audio', 'bgm.wav');
+    mkdirSync(join(filmDir, 'shots'), { recursive: true });
+    mkdirSync(join(filmDir, 'audio'), { recursive: true });
+    let hasFfmpeg = true;
+    try {
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=0.5', '-pix_fmt', 'yuv420p', clipPath]);
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=0.5', audioPath]);
+    } catch {
+      hasFfmpeg = false;
+    }
+    if (hasFfmpeg) {
+      const edlPath = join(filmDir, 'edit', 'edl.json');
+      writeFileSync(
+        edlPath,
+        JSON.stringify({
+          schema: 1,
+          fps: 24,
+          resolution: '320x180',
+          audio_track: '../audio/bgm.wav',
+          clips: [{ shot: 'S01', file: '../shots/S01.mp4', duration_sec: 0.5 }],
+        }),
+      );
+      assert.throws(
+        () =>
+          assembleFilm({
+            edlPath,
+            masterOut: join(filmDir, 'edit', 'master.mov'),
+            env: tmp.env,
+            storage: { probeFn: makeProbe(50) },
+          }),
+        (err) => err.ruleCode === 'STORAGE_INSUFFICIENT' && err.details.policy.min_free_gb === 100,
+      );
+    }
+
+    // 5. Codex multi-volume init：films/ 位于较小卷时，initFilm 按实际写入目录 target 探测并拦截
+    const multiRoot = join(tmp.root, 'multi-root');
+    const filmsSub = join(multiRoot, 'films');
+    mkdirSync(join(multiRoot, '.git'), { recursive: true });
+    mkdirSync(filmsSub, { recursive: true });
+    assert.throws(
+      () =>
+        initFilm({
+          projectDir: multiRoot,
+          codename: 'nested-vol',
+          title: 'Nested Vol',
+          storage: {
+            env: tmp.env,
+            policy: { min_free_gb: 100 },
+            estimatedGb: 90,
+            probeFn: (p) => (p.includes('/films/') || p.endsWith('/films') ? makeProbe(185)() : makeProbe(500)()),
+          },
+        }),
+      { ruleCode: 'STORAGE_INSUFFICIENT' },
+    );
+    assert.equal(existsSync(join(filmsSub, 'nested-vol')), false);
   } finally {
     tmp.cleanup();
   }

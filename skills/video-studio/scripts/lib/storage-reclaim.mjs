@@ -35,17 +35,26 @@ import {
 import { readOrders } from './audit.mjs';
 import { computeScope, readFilm, readJsonFile, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveStateDir } from './paths.mjs';
-import { withStorageLock, defaultIsWriterAlive, listStorageReservations, probeVolume } from './storage-preflight.mjs';
+import {
+  withStorageLock,
+  withReservationLock,
+  defaultIsWriterAlive,
+  listStorageReservations,
+  listStorageReservationsUnlocked,
+  probeVolume,
+} from './storage-preflight.mjs';
 
 export const RECLAIM_PLAN_SCHEMA = 1;
 
 const FORBIDDEN_ROOT_PATTERNS = [
-  /(?:^|\/)Google Drive(?:\/|$)/i,
+  /(?:^|\/)Google\s*Drive(?:\b|[\s\-_(]|\/|$)/i,
   /(?:^|\/)CloudStorage(?:\/|$)/i,
   /(?:^|\/)Mobile Documents(?:\/|$)/i,
-  /(?:^|\/)iCloud Drive(?:\/|$)/i,
-  /(?:^|\/)Dropbox(?:\/|$)/i,
-  /(?:^|\/)OneDrive(?:\/|$)/i,
+  /(?:^|\/)iCloud(?:\s+Drive)?(?:\b|[\s\-_(]|\/|$)/i,
+  /(?:^|\/)Dropbox(?:\b|[\s\-_(]|\/|$)/i,
+  /(?:^|\/)OneDrive(?:\b|[\s\-_(]|\/|$)/i,
+  /(?:^|\/)Box(?:\s+Sync|\s+Drive)?(?:\/|$)/i,
+  /(?:^|\/)(?:Nextcloud|ownCloud|Nutstore|Syncthing|pCloud\s*Drive|MEGA)(?:\b|[\s\-_(]|\/|$)/i,
   /(?:^|\/)\.claude(?:\/|$)/i,
   /(?:^|\/)\.local\/state(?:\/|$)/i,
   /(?:^|\/)Backups\.backupdb(?:\/|$)/i,
@@ -90,9 +99,37 @@ function isReclaimableScope(relPath) {
   return RECLAIMABLE_PREFIXES.some((p) => relPath.startsWith(p));
 }
 
+const SYNC_MARKER_FILES = ['.dropbox', '.dropbox.attr', '.onedrive', '.stfolder', '.owncloudsync.log'];
+const LOCAL_FS_TYPES = new Set([
+  'apfs', 'hfs', 'hfs+', 'ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs',
+  'tmpfs', 'overlay', 'overlayfs', 'ufs', 'exfat', 'msdos', 'vfat', 'ntfs', 'fat32',
+]);
+
+function hasSyncMarkerInAncestors(realDir) {
+  let cur = resolve(realDir);
+  while (true) {
+    for (const marker of SYNC_MARKER_FILES) {
+      if (lstatOrNull(join(cur, marker))) return { found: true, marker, dir: cur };
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return { found: false };
+    cur = parent;
+  }
+}
+
+function detectLocalFsType(realDir) {
+  const args = process.platform === 'darwin' ? ['-Y', realDir] : ['-T', realDir];
+  const res = spawnSync('df', args, { encoding: 'utf8', timeout: 5000 });
+  if (res.status !== 0 || !res.stdout) return null;
+  const lines = res.stdout.trim().split(/\r?\n/);
+  if (lines.length < 2) return null;
+  const parts = lines[lines.length - 1].trim().split(/\s+/);
+  return parts[1] ? parts[1].toLowerCase() : null;
+}
+
 export function assertSafeFilmRoot(filmDir, { rootKind } = {}) {
   const abs = resolve(filmDir);
-  if (rootKind && ['sync', 'mirror', 'streaming', 'placeholder', 'unknown'].includes(String(rootKind).toLowerCase())) {
+  if (rootKind !== undefined && rootKind !== null && String(rootKind).trim() !== '' && String(rootKind).trim().toLowerCase() !== 'local') {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'UNSAFE_RECLAIM_ROOT',
@@ -118,6 +155,26 @@ export function assertSafeFilmRoot(filmDir, { rootKind } = {}) {
         'UNSAFE_RECLAIM_ROOT',
         `片子根目录位于同步盘、备份或受保护运行态路径内，拒绝回收：${abs}`,
         { film_dir: abs, realpath: real },
+      );
+    }
+  }
+  const markerHit = hasSyncMarkerInAncestors(real);
+  if (markerHit.found) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'UNSAFE_RECLAIM_ROOT',
+      `片子目录或上层目录存在同步客户端标记（${markerHit.marker}），拒绝回收：${abs}`,
+      { film_dir: abs, marker: markerHit.marker, marker_dir: markerHit.dir },
+    );
+  }
+  if (process.platform === 'darwin' || process.platform === 'linux') {
+    const fsType = detectLocalFsType(real);
+    if (!fsType || !LOCAL_FS_TYPES.has(fsType)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'UNSAFE_RECLAIM_ROOT',
+        `无法确认片子目录位于独立本地文件系统（fs_type=${fsType || 'unknown'}），拒绝回收：${abs}`,
+        { film_dir: abs, fs_type: fsType || 'unknown' },
       );
     }
   }
@@ -197,7 +254,11 @@ function listGitTrackedRelPaths(filmDir) {
 }
 
 // 收集活跃制作占用：未收取订单、在跑渲染、编辑锁、活跃预留、排队任务
-function collectActiveOccupation(filmDir, film, { env = process.env, queuedTasks = [], openWriters = [], isWriterAliveFn = defaultIsWriterAlive } = {}) {
+function collectActiveOccupation(
+  filmDir,
+  film,
+  { env = process.env, queuedTasks = [], openWriters = [], isWriterAliveFn = defaultIsWriterAlive, preloadedReservations = null } = {},
+) {
   const activeShots = new Set();
   const activePaths = new Set();
   const activeShas = new Set();
@@ -243,7 +304,9 @@ function collectActiveOccupation(filmDir, film, { env = process.env, queuedTasks
 
   // 3. 活跃空间预留（同一片子目录）
   const filmReal = realpathSync(filmDir);
-  const { reservations } = listStorageReservations({ env, isWriterAliveFn });
+  const { reservations } = preloadedReservations
+    ? { reservations: preloadedReservations }
+    : listStorageReservations({ env, isWriterAliveFn });
   for (const r of reservations) {
     if (r.writer_status === 'dead') continue;
     let rReal = r.film_dir;
@@ -317,10 +380,42 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
     }
   }
 
-  for (const rawOther of otherFilmDirs || []) {
-    if (!rawOther || !existsSync(rawOther)) continue;
-    const otherReal = realpathSync(rawOther);
-    if (otherReal === selfReal) continue;
+  const scannedDirs = new Set();
+  const explicitList = Array.isArray(otherFilmDirs) ? otherFilmDirs.filter(Boolean) : [];
+  for (const rawOther of explicitList) {
+    const absOther = resolve(rawOther);
+    const st = lstatOrNull(absOther);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CROSS_REF_SCAN_FAILED',
+        `跨项目引用核对失败：指定项目目录不存在、为软链或不可读（${absOther}）`,
+        { other_film_dir: absOther },
+      );
+    }
+    const otherReal = realpathSync(absOther);
+    if (otherReal !== selfReal) scannedDirs.add(otherReal);
+  }
+
+  // 默认自动扫描同级父目录下的其他片子目录（含 film.json），避免遗漏未显式传 --other-films 的兄弟项目
+  const parentDir = dirname(selfReal);
+  const parentSt = lstatOrNull(parentDir);
+  if (parentSt && parentSt.isDirectory() && !parentSt.isSymbolicLink()) {
+    try {
+      for (const entry of readdirSync(parentDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const cand = join(parentDir, entry.name);
+        const fj = lstatOrNull(join(cand, 'film.json'));
+        if (!fj || fj.isSymbolicLink() || !fj.isFile()) continue;
+        const candReal = realpathSync(cand);
+        if (candReal !== selfReal) scannedDirs.add(candReal);
+      }
+    } catch {
+      // 父目录不可列举时（如受限 tmp 根），仅扫描已显式传入的目录
+    }
+  }
+
+  for (const otherReal of scannedDirs) {
     for (const rel of ['film.json', 'shots.json', 'bible.json', 'edit/edl.json']) {
       const p = join(otherReal, rel);
       const st = lstatOrNull(p);
@@ -345,7 +440,7 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
       }
     }
   }
-  return { refShas, refAbsPaths, refRelHints };
+  return { refShas, refAbsPaths, refRelHints, scannedDirs: [...scannedDirs].sort() };
 }
 
 function walkFilmWorkspace(filmDir) {
@@ -660,10 +755,8 @@ export function previewReclaim(
     rootKind,
   });
 
-  const loadedRemoteState =
-    remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
   const activeChannel =
-    channel || createReadbackChannel({ filmDir: rootInfo.abs, readbackDir, remoteState: loadedRemoteState, networkAvailable });
+    channel || createReadbackChannel({ filmDir: rootInfo.abs, readbackDir, remoteState, remoteStatePath, networkAvailable });
 
   const trackedSet = listGitTrackedRelPaths(rootInfo.abs);
   const occupation = collectActiveOccupation(rootInfo.abs, film, { env, queuedTasks, openWriters, isWriterAliveFn });
@@ -703,6 +796,7 @@ export function previewReclaim(
     g3_version: g3.version,
     accept_record: { file: acceptRes.file, round: acceptRes.round, verdict: acceptRes.verdict },
     recovery_index_id: recoveryIndex.manifest_id,
+    scanned_other_films: crossRefs.scannedDirs,
     created_at: new Date().toISOString(),
     candidates,
     skipped,
@@ -826,10 +920,14 @@ export function executeReclaim(
     );
   }
 
-  const loadedRemoteState =
-    remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
   const activeChannel =
-    channel || createReadbackChannel({ filmDir: rootInfo.abs, readbackDir, remoteState: loadedRemoteState, networkAvailable });
+    channel || createReadbackChannel({ filmDir: rootInfo.abs, readbackDir, remoteState, remoteStatePath, networkAvailable });
+  const effectiveOtherFilmDirs = [
+    ...new Set([
+      ...(Array.isArray(loadedPlan.scanned_other_films) ? loadedPlan.scanned_other_films : []),
+      ...(Array.isArray(otherFilmDirs) ? otherFilmDirs : []),
+    ].filter(Boolean)),
+  ];
 
   return withReclaimLock(rootInfo.abs, env, () => {
     const beforeProbe = probeVolume(rootInfo.abs, { env, probeFn });
@@ -872,7 +970,7 @@ export function executeReclaim(
 
       const trackedSet = listGitTrackedRelPaths(rootInfo.abs);
       const occupation = collectActiveOccupation(rootInfo.abs, film, { env, queuedTasks, openWriters, isWriterAliveFn });
-      const crossRefs = collectCrossProjectReferences(rootInfo.abs, otherFilmDirs);
+      const crossRefs = collectCrossProjectReferences(rootInfo.abs, effectiveOtherFilmDirs);
       const check = evaluateOneFile({
         rel,
         rootInfo,
@@ -897,14 +995,50 @@ export function executeReclaim(
         continue;
       }
 
-      // 回读分卷可能耗时，不能沿用回读前的路径与文件状态。
-      const latest = verifyPathChainNoSymlink(rootInfo.abs, rel, rootInfo.dev);
-      if (!latest.ok || latest.stat.ino !== cand.ino || sha256File(latest.abs) !== cand.sha256 ||
-          existsSync(absTarget + '.lock') || existsSync(absTarget + '.editing')) {
-        skipped.push({ path: rel, code: 'PATH_REPLACED', reason: '回读期间文件或占用状态改变，保留本地副本' });
+      // 与写入预留共用原子锁：在锁内复核活跃预留、占用、跨项目引用、路径/文件状态及远端状态并完成删除，杜绝回读期间竞态。
+      const deleteOutcome = withReservationLock(env, (resRoot) => {
+        const preloadedReservations = listStorageReservationsUnlocked(resRoot, { isWriterAliveFn }).reservations;
+        const lockedOcc = collectActiveOccupation(rootInfo.abs, film, {
+          env,
+          queuedTasks,
+          openWriters,
+          isWriterAliveFn,
+          preloadedReservations,
+        });
+        if (lockedOcc.blockers.length > 0) {
+          return { skipped: true, code: 'IN_USE_OR_RACE', reason: `删前复核发现活跃写入或占用：${lockedOcc.blockers[0]}` };
+        }
+        const shotMatch = rel.match(/^shots\/([^/]+)\//);
+        if (
+          (shotMatch && lockedOcc.activeShots.has(shotMatch[1])) ||
+          lockedOcc.activePaths.has(rel) ||
+          lockedOcc.activeShas.has(cand.sha256)
+        ) {
+          return { skipped: true, code: 'IN_USE_OR_RACE', reason: `删前复核发现文件正在使用：${rel}` };
+        }
+        const lockedCross = collectCrossProjectReferences(rootInfo.abs, effectiveOtherFilmDirs);
+        const latest = verifyPathChainNoSymlink(rootInfo.abs, rel, rootInfo.dev);
+        if (!latest.ok || latest.stat.ino !== cand.ino || sha256File(latest.abs) !== cand.sha256 ||
+            existsSync(absTarget + '.lock') || existsSync(absTarget + '.editing')) {
+          return { skipped: true, code: 'PATH_REPLACED', reason: '回读期间文件或占用状态改变，保留本地副本' };
+        }
+        const realLatest = realpathSync(latest.abs);
+        if (lockedCross.refShas.has(cand.sha256) || lockedCross.refAbsPaths.has(latest.abs) || lockedCross.refAbsPaths.has(realLatest)) {
+          return { skipped: true, code: 'CROSS_PROJECT_REFERENCED', reason: '删前复核发现被其他项目引用，保留本地副本' };
+        }
+        // 删前再查一次远端元数据（若 remoteStatePath 动态变化立即拦停）
+        const idxEntry = indexByPath.get(rel);
+        const finalRemote = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById);
+        if (!finalRemote.ok) {
+          return { skipped: true, code: finalRemote.code, reason: finalRemote.reason };
+        }
+        unlinkSync(absTarget);
+        return { skipped: false };
+      });
+      if (deleteOutcome.skipped) {
+        skipped.push({ path: rel, code: deleteOutcome.code, reason: deleteOutcome.reason });
         continue;
       }
-      unlinkSync(absTarget);
       const row = {
         schema: 1,
         plan_id: loadedPlan.plan_id,

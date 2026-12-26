@@ -115,6 +115,24 @@ function readJsonOrFile(raw, env, label, code = 'INVALID_STORAGE_POLICY') {
   }
 }
 
+function mergePolicyLayer(merged, layer, source) {
+  if (!layer || typeof layer !== 'object' || Array.isArray(layer)) return merged;
+  const next = {
+    ...merged,
+    ...layer,
+    volumes: { ...(merged.volumes || {}), ...(layer.volumes || {}) },
+    source,
+  };
+  const hasBytes = layer.min_free_bytes !== undefined && layer.min_free_bytes !== null && layer.min_free_bytes !== '';
+  const hasGb = layer.min_free_gb !== undefined && layer.min_free_gb !== null && layer.min_free_gb !== '';
+  if (hasGb && !hasBytes) {
+    next.min_free_bytes = null;
+  } else if (hasBytes && !hasGb) {
+    next.min_free_gb = null;
+  }
+  return next;
+}
+
 export function resolveStoragePolicy(
   filmDir,
   { env = process.env, configPath, policyPath, policy, minFreeGb, minFreeBytes } = {},
@@ -131,7 +149,7 @@ export function resolveStoragePolicy(
   try {
     const lv = loadLocalValues({ env, configPath, required: false });
     if (lv?.storage && typeof lv.storage === 'object' && !Array.isArray(lv.storage)) {
-      merged = { ...merged, ...lv.storage, source: 'local-values' };
+      merged = mergePolicyLayer(merged, lv.storage, 'local-values');
     }
   } catch (err) {
     // 无效本机配置在显式要求时才会阻断；此处若本机配置损坏直接上抛，不静默忽略
@@ -151,24 +169,14 @@ export function resolveStoragePolicy(
         );
       }
       const filmPolicy = readJsonOrFile(candidate, env, '片子存储策略');
-      merged = {
-        ...merged,
-        ...filmPolicy,
-        volumes: { ...(merged.volumes || {}), ...(filmPolicy.volumes || {}) },
-        source: 'film-policy',
-      };
+      merged = mergePolicyLayer(merged, filmPolicy, 'film-policy');
     }
   }
 
   // 3. 环境变量覆盖
   if (env.VIDEO_STUDIO_STORAGE_POLICY) {
     const envPolicy = readJsonOrFile(env.VIDEO_STUDIO_STORAGE_POLICY, env, 'VIDEO_STUDIO_STORAGE_POLICY');
-    merged = {
-      ...merged,
-      ...envPolicy,
-      volumes: { ...(merged.volumes || {}), ...(envPolicy.volumes || {}) },
-      source: 'env-policy',
-    };
+    merged = mergePolicyLayer(merged, envPolicy, 'env-policy');
   }
   if (env.VIDEO_STUDIO_STORAGE_MIN_FREE_GB !== undefined && env.VIDEO_STUDIO_STORAGE_MIN_FREE_GB !== '') {
     merged.min_free_gb = parseFiniteNonNeg(env.VIDEO_STUDIO_STORAGE_MIN_FREE_GB, 'VIDEO_STUDIO_STORAGE_MIN_FREE_GB');
@@ -179,20 +187,10 @@ export function resolveStoragePolicy(
   // 4. 显式策略文件与对象
   if (policyPath) {
     const filePolicy = readJsonOrFile(policyPath, env, '--storage-policy');
-    merged = {
-      ...merged,
-      ...filePolicy,
-      volumes: { ...(merged.volumes || {}), ...(filePolicy.volumes || {}) },
-      source: 'cli-policy-file',
-    };
+    merged = mergePolicyLayer(merged, filePolicy, 'cli-policy-file');
   }
   if (policy && typeof policy === 'object') {
-    merged = {
-      ...merged,
-      ...policy,
-      volumes: { ...(merged.volumes || {}), ...(policy.volumes || {}) },
-      source: 'explicit-policy',
-    };
+    merged = mergePolicyLayer(merged, policy, 'explicit-policy');
   }
 
   // 5. 显式命令行保底参数
@@ -761,9 +759,20 @@ export function withStorageLock(lockDir, fn, { waitMs = LOCK_TIMEOUT_MS, busyCod
   }
 }
 
-function withReservationLock(env, fn) {
+export function withReservationLock(env, fn) {
   const root = reservationsRoot(env);
   return withStorageLock(join(root, '.lock'), () => fn(root));
+}
+
+export function listStorageReservationsUnlocked(root, { volumeId, poolId, isWriterAliveFn = defaultIsWriterAlive } = {}) {
+  const all = readAllReservations(root);
+  const items = all
+    .map(({ doc }) => ({
+      ...doc,
+      writer_status: isWriterAliveFn(doc),
+    }))
+    .filter((r) => (!volumeId || r.volume_id === volumeId) && (!poolId || r.pool_id === poolId));
+  return { ok: true, count: items.length, reservations: items };
 }
 
 function readAllReservations(root) {
@@ -994,6 +1003,7 @@ export function acquireStorageReservation(
     expectedDev,
     pid = process.pid,
     writerMarker = null,
+    ownerToken = null,
     allowVolumeSwitch = false,
     isWriterAliveFn = defaultIsWriterAlive,
   } = {},
@@ -1040,6 +1050,31 @@ export function acquireStorageReservation(
         rmSync(item.abs, { force: true });
       } else {
         active.push(item);
+      }
+    }
+
+    // 1b. 同一 task_key 已有其他活跃/状态不明的写入者时，禁止并发复用或覆盖预留
+    if (existingOwn) {
+      const existingStatus = isWriterAliveFn(existingOwn.doc);
+      const samePid = Number(existingOwn.doc.pid) === Number(pid);
+      const markerConflict = Boolean(
+        writerMarker && existingOwn.doc.writer_marker && existingOwn.doc.writer_marker !== writerMarker,
+      );
+      const tokenConflict = Boolean(
+        ownerToken && existingOwn.doc.owner_token && existingOwn.doc.owner_token !== ownerToken,
+      );
+      if (existingStatus !== 'dead' && (!samePid || markerConflict || tokenConflict)) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'STORAGE_TASK_CONFLICT',
+          `同一任务 ${cleanKey} 已有活跃写入者（pid=${existingOwn.doc.pid}，status=${existingStatus}），禁止并发复用或覆盖预留`,
+          {
+            task_key: cleanKey,
+            existing_pid: existingOwn.doc.pid,
+            pid: Number(pid),
+            writer_status: existingStatus,
+          },
+        );
       }
     }
 
@@ -1097,6 +1132,7 @@ export function acquireStorageReservation(
       remaining_reserved_bytes: Math.max(0, estimate.estimated_bytes - (existingOwn?.doc.flushed_bytes || 0)),
       pid: Number(pid),
       writer_marker: writerMarker || existingOwn?.doc.writer_marker || null,
+      owner_token: ownerToken || existingOwn?.doc.owner_token || null,
       created_at: existingOwn?.doc.created_at || now,
       updated_at: now,
       retry_count: existingOwn ? Number(existingOwn.doc.retry_count || 0) + 1 : 0,
@@ -1117,7 +1153,14 @@ export function acquireStorageReservation(
 
 export function releaseStorageReservation(
   taskKey,
-  { env = process.env, reason = 'completed', isWriterAliveFn = defaultIsWriterAlive } = {},
+  {
+    env = process.env,
+    reason = 'completed',
+    pid = undefined,
+    ownerToken = null,
+    reservationId = null,
+    isWriterAliveFn = defaultIsWriterAlive,
+  } = {},
 ) {
   const cleanKey = String(taskKey ?? '').trim();
   if (!cleanKey) {
@@ -1140,6 +1183,34 @@ export function releaseStorageReservation(
           { task_key: cleanKey, pid: doc.pid, writer_status: writerStatus },
         );
       }
+    } else {
+      if (ownerToken && doc.owner_token && doc.owner_token !== ownerToken) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'WRITER_MISMATCH',
+          `预留持有人不匹配，拒绝释放其他写入者的预留：${cleanKey}`,
+          { task_key: cleanKey, pid: doc.pid },
+        );
+      }
+      if (reservationId && doc.reservation_id && doc.reservation_id !== reservationId) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'WRITER_MISMATCH',
+          `预留编号不匹配，拒绝释放其他写入者的预留：${cleanKey}`,
+          { task_key: cleanKey, reservation_id: doc.reservation_id },
+        );
+      }
+      if (pid !== undefined && doc.pid !== undefined && Number(doc.pid) !== Number(pid)) {
+        const writerStatus = isWriterAliveFn(doc);
+        if (writerStatus !== 'dead') {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'WRITER_STILL_ACTIVE',
+            `预留归属其他活跃进程（pid=${doc.pid}，status=${writerStatus}），拒绝由 pid=${pid} 释放：${cleanKey}`,
+            { task_key: cleanKey, pid: doc.pid, caller_pid: Number(pid), writer_status: writerStatus },
+          );
+        }
+      }
     }
     rmSync(abs, { force: true });
     return { ok: true, released: true, reason, reservation: doc };
@@ -1147,23 +1218,24 @@ export function releaseStorageReservation(
 }
 
 export function withStorageReservationSync(targetPath, opts, fn) {
-  const acquired = acquireStorageReservation(targetPath, opts);
+  const ownerToken = opts?.ownerToken || `own-${randomBytes(6).toString('hex')}`;
+  const acquired = acquireStorageReservation(targetPath, { ...opts, ownerToken });
+  const releaseOpts = {
+    env: opts.env,
+    reason: 'completed',
+    pid: acquired.reservation.pid,
+    ownerToken,
+    reservationId: acquired.reservation.reservation_id,
+    isWriterAliveFn: opts.isWriterAliveFn,
+  };
   try {
     const result = fn(acquired);
-    releaseStorageReservation(acquired.reservation.task_key, {
-      env: opts.env,
-      reason: 'completed',
-      isWriterAliveFn: opts.isWriterAliveFn,
-    });
+    releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
     return result;
   } catch (err) {
     if (!opts.keepOnError) {
       try {
-        releaseStorageReservation(acquired.reservation.task_key, {
-          env: opts.env,
-          reason: 'completed',
-          isWriterAliveFn: opts.isWriterAliveFn,
-        });
+        releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
       } catch {
         // 保留原始业务错误
       }
@@ -1173,23 +1245,24 @@ export function withStorageReservationSync(targetPath, opts, fn) {
 }
 
 export async function withStorageReservationAsync(targetPath, opts, fn) {
-  const acquired = acquireStorageReservation(targetPath, opts);
+  const ownerToken = opts?.ownerToken || `own-${randomBytes(6).toString('hex')}`;
+  const acquired = acquireStorageReservation(targetPath, { ...opts, ownerToken });
+  const releaseOpts = {
+    env: opts.env,
+    reason: 'completed',
+    pid: acquired.reservation.pid,
+    ownerToken,
+    reservationId: acquired.reservation.reservation_id,
+    isWriterAliveFn: opts.isWriterAliveFn,
+  };
   try {
     const result = await fn(acquired);
-    releaseStorageReservation(acquired.reservation.task_key, {
-      env: opts.env,
-      reason: 'completed',
-      isWriterAliveFn: opts.isWriterAliveFn,
-    });
+    releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
     return result;
   } catch (err) {
     if (!opts.keepOnError) {
       try {
-        releaseStorageReservation(acquired.reservation.task_key, {
-          env: opts.env,
-          reason: 'completed',
-          isWriterAliveFn: opts.isWriterAliveFn,
-        });
+        releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
       } catch {
         // 保留原始业务错误
       }

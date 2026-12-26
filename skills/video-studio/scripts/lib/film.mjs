@@ -353,10 +353,10 @@ export function initFilm({
   const target = newFilmPath(dir, codename);
   const [resW, resH] = String(resolution || '1920x1080').split(/[x×]/i).map(Number);
   return withStorageReservationSync(
-    dir,
+    target,
     {
       ...(storage || {}),
-      filmDir: dir,
+      filmDir: target,
       filmCodename: codename ? String(codename).trim() : slugifyCodename(basename(target)),
       taskKey: `init:${target}`,
       operation: 'init',
