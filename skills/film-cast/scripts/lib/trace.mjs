@@ -55,19 +55,22 @@ export function legacyImage(candidate, bytes) {
     sourceComplete: Object.values(source).every(Boolean) }
 }
 
-export function modelCheck(kit, image) {
+export function modelCheck(kit, image, index) {
   if (!image) return '缺图'
   if (!kit) return '未绑定'
   const text = value => typeof value === 'string' && value.trim()
   if (![image.model, image.version, image.channel].every(text)) return '模型不符'
-  if (image.model === kit.model && image.version === kit.version &&
-      kit.channels.includes(image.channel)) return '符合'
+  // mivo-edit 对应 mivo/config/media-routes.json 的 edit，仅用于锁定后的补图。
+  const matches = image.channel === 'mivo-edit'
+    ? index > 0 && image.model === 'seedream' && image.version === '5.5'
+    : image.model === kit.model && image.version === kit.version
+  if (matches && kit.channels.includes(image.channel)) return '符合'
   return text(image.override?.quote) && text(image.override?.message) ? '用户改口' : '模型不符'
 }
 
 export function verify(state, image, index) {
   if (!state.kit) throw Error('请先绑定画风套装')
-  if (modelCheck(state.kit, image) === '模型不符')
+  if (modelCheck(state.kit, image, index) === '模型不符')
     throw Error('模型不符：核对套装通道、实际模型与版本，改口需用户原话和消息号')
   requireText(image.prompt, '提示词')
   check(state.kind, image.checks)

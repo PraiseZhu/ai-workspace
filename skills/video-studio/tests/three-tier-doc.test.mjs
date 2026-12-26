@@ -137,6 +137,20 @@ test('SC1 film-cast/SKILL.md 写明主控执行、私聊送卡、记用户原话
   }
 });
 
+for (const sentence of [
+  '授权内的模型参数、选稿返修和镜头取舍由主控自己定，不报 BUILD。',
+  '授权内不向 BUILD 请示。',
+  '主控对照每项任务的验收标准逐项核验证据，不达标就返修并复验。',
+  '只把需要用户本人看的新版成果送到本人私聊。',
+  '一项阻塞不挂起其他项，继续推进不受影响的任务。',
+  '派出和入队不算完成，以回执和验收证据为准。',
+]) {
+  test(`SC4 导演 lead：${sentence}`, () => {
+    const lead = readDoc('videoStudio').split('\n### 导演 lead\n')[1]?.split(/\n#{1,3} /)[0] ?? '';
+    assert.ok(lead.includes(sentence), `「导演 lead」缺少「${sentence}」`);
+  });
+}
+
 test('SC1 video-studio/SKILL.md「三方协作规矩」和「主控给 BUILD 发消息」改为三层与 4 种消息', () => {
   const doc = readDoc('videoStudio');
   const collab = doc.split('\n## 三方协作规矩\n')[1]?.split('\n## 状态目录与本机配置\n')[0] ?? '';

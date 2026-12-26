@@ -89,7 +89,8 @@ test('SC3 按两套服装、两处单侧细节和角度报缺，乱序补齐', t
   const { act, add, lock } = setup(t)
   assert.deepEqual(lock().missing, ['侧面', '背面', '表情·正面', '表情·斜侧',
     '服装·甲', '服装·乙', '特写·左扣', '特写·右袖'])
-  for (const i of [8, 3, 1, 2, 5]) add(i)
+  assert.equal(add(8).modelChecks[1], '缺图')
+  for (const i of [3, 1, 2, 5]) add(i)
   assert.throws(() => act('sheet'), /表情·斜侧、服装·乙、特写·左扣/)
   for (const i of [4, 6, 7]) add(i)
   assert.deepEqual(act('sheet').missing, [])
@@ -229,4 +230,22 @@ test('SC3 旧生成组补绑后报告存量不符，换图后可锁定', t => {
   assert.deepEqual(fixed.modelChecks, ['用户改口'])
   assert.throws(() => act('supplement', record), /只能补录/)
   assert.equal(act('lock', yes(add(0).images[0].sha)).phase, '补图')
+})
+
+test('仅显式允许 Mivo 改图的套装可在锁定后接收对应补图', t => {
+  const edit = { channel: 'mivo-edit', model: 'seedream', version: '5.5' }
+  const strict = setup(t)
+  strict.lock()
+  assert.throws(() => strict.add(1, edit), /模型不符/)
+  const { act, add } = setup(t)
+  act('start', { ...config, kit: { ...kit, channels: [...kit.channels, 'mivo-edit'] } })
+  act('choose', choice)
+  assert.throws(() => add(0, edit), /模型不符/)
+  act('lock', yes(add(0).images[0].sha))
+  assert.throws(() => add(2, { ...edit, model: 'GPT' }), /模型不符/)
+  assert.throws(() => add(2, { ...edit, version: '5' }), /模型不符/)
+  assert.deepEqual(add(2, edit).modelChecks, ['符合', '缺图', '符合'])
+  assert.deepEqual(act('status').modelChecks, ['符合', '缺图', '符合'])
+  for (const i of [1, 3, 4, 5, 6, 7, 8]) add(i, edit)
+  assert.deepEqual(act('sheet').missing, [])
 })
