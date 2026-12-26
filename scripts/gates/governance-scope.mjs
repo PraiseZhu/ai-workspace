@@ -16,8 +16,11 @@ function protectedPath(repo, file, card) {
   if (/(^|\/)(AGENTS\.md|CLAUDE\.md|GEMINI\.md|SKILL\.md|CODEOWNERS)$/i.test(file)
     || /^(?:\.github\/(?:workflows|ci)|\.(?:claude|agents|codex)|scripts\/gates|skills|codex-skills|global-rules)\//i.test(file)) return true;
   // 工作台本身的生成源、执行器和验收判据。其他仓同名的业务目录不继承此语义。
-  return repo.toLowerCase() === 'praisezhu/ai-workspace'
-    && /^(?:(?:claude|codex|gemini|pi|sync|shell|schemas|scripts|tests|templates|tools\/(?:praise-merge|outcomes|lethe\/(?:config|scripts)))\/|workspace-skeleton\/(?:[^/]+\/)*\.workspace-allowlist$|package(?:-lock)?\.json$|\.gitleaks\.toml$)/i.test(file);
+  if (repo.toLowerCase() !== 'praisezhu/ai-workspace') return false;
+  // CI 由各工具的包清单、测试配置及用例共同决定，不能只保护执行脚本。
+  return /^(?:claude|codex|gemini|pi|sync|shell|schemas|scripts|tests|templates|tools\/(?:praise-merge|outcomes|lethe))\//i.test(file)
+    || /^workspace-skeleton\/(?:[^/]+\/)*\.workspace-allowlist$/i.test(file)
+    || /^(?:package(?:-lock)?\.json|jsconfig\.json|\.gitleaks\.toml)$/i.test(file);
 }
 
 function inspectBase({ repo, repoDir, base, head }, paths) {

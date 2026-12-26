@@ -66,6 +66,12 @@ for (const stage of ['acceptance', 'recheck']) {
     const normal = run([{ filename: business }]);
     assert.equal(normal.ok, true, JSON.stringify(normal.checks));
     assert.equal(normal.judgement, undefined);
+    const criteria = ['jsconfig.json', 'tools/lethe/package.json', 'tools/lethe/package-lock.json',
+      'tools/lethe/vitest.config.ts', 'tools/lethe/test/archive-gate.test.mjs'];
+    const explained = run(criteria.map(filename => ({ filename, status: 'modified' })));
+    const guard = explained.checks.find(c => c.name === 'governance_scope');
+    assert.equal(guard?.ok, false);
+    for (const filename of criteria) assert.ok(guard.detail.includes(filename), filename);
     for (const filename of [rule, checker, policy, 'sync/model-groups.routes.json', 'sync/build-codex-agents.mjs',
       'workspace-skeleton/Antigravity/GEMINI.md', 'workspace-skeleton/.workspace-allowlist',
       'tools/lethe/config/patrol.config.json', 'tools/lethe/scripts/schedule-prune.mjs',
