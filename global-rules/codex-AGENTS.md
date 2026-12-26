@@ -70,7 +70,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - 写测试用例/判据、按 SC 验收或跨机送测：`global-rules/testing-standard.md`。
 - 派独立会话/命名/归档/报进展/创作交付：`rules-lib/sessions.md`；跨电脑开会话/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
 - Claude 专用子代理、X/Twitter 工具或派工网关报错：`rules-lib/agent-dispatch-detail.md`。
-- Mivo 仓（`xindong/cindy-mivo-plugin`）PR 或服务器、Mivo 插件打包验版或画布出图前：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
+- Mivo（`xindong/cindy-mivo-plugin`）PR、服务器、打包验版及对话/画布图像视频操作：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
 - 设备工具、Git/SSH/终端限制、GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读身份规则）。
 - 出图、改图、角色形象等视觉创作（含转派）：`rules-lib/visual-creative.md`。
 - 代码风格：`rules-lib/code-style.md`；技能触发冲突：`rules-lib/skill-trigger-detail.md`；其他专题见 `rules-lib/_index.md`（`rules-lib/` 在 `~/.claude/`，`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/`）。
