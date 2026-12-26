@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   closeSync,
   existsSync,
   linkSync,
@@ -1550,6 +1551,52 @@ test('R2 回归：--approve-reclaim=false 拒删、打开句柄/相对跨项/回
       assert.equal(existsSync(delivAbs), true);
     } finally {
       releaseStorageReservation('other-r5', { env: f.env, reason: 'completed', reservationId: otherRsv2.reservation.reservation_id });
+    }
+
+    // 12. R6 P1-1 回归：跨项目扫描遇到 EACCES（兄弟目录 0600 或共同父目录 0311）必须 fail-closed 抛 CROSS_REF_SCAN_FAILED，不得误删
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const sibLocked = join(tmp.root, 'sib-eacces');
+      mkdirSync(sibLocked, { recursive: true });
+      writeFileSync(join(sibLocked, 'film.json'), JSON.stringify({ schema: 1, codename: 'sib-eacces' }));
+      writeFileSync(join(sibLocked, 'shots.json'), JSON.stringify({ schema: 1, shots: [{ id: 'S1', ref: delivAbs }] }));
+      chmodSync(sibLocked, 0o600);
+      try {
+        assert.throws(
+          () =>
+            executeReclaim(f.filmDir, {
+              plan: cleanR4Plan,
+              indexPath: okResV2.detached_index_path,
+              readbackDir: store.dir,
+              remoteState: store.state(),
+              approveReclaim: true,
+              env: f.env,
+            }),
+          { ruleCode: 'CROSS_REF_SCAN_FAILED' },
+        );
+        assert.equal(existsSync(delivAbs), true);
+      } finally {
+        chmodSync(sibLocked, 0o755);
+        rmSync(sibLocked, { recursive: true, force: true });
+      }
+
+      chmodSync(tmp.root, 0o311);
+      try {
+        assert.throws(
+          () =>
+            executeReclaim(f.filmDir, {
+              plan: cleanR4Plan,
+              indexPath: okResV2.detached_index_path,
+              readbackDir: store.dir,
+              remoteState: store.state(),
+              approveReclaim: true,
+              env: f.env,
+            }),
+          { ruleCode: 'CROSS_REF_SCAN_FAILED' },
+        );
+        assert.equal(existsSync(delivAbs), true);
+      } finally {
+        chmodSync(tmp.root, 0o755);
+      }
     }
   } finally {
     tmp.cleanup();

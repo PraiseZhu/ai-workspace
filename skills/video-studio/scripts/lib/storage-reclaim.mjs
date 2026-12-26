@@ -423,6 +423,20 @@ function collectActiveOccupation(
   return { activeShots, activePaths, activeAbsPaths, activeShas, blockers };
 }
 
+function lstatCheckedCrossRef(p) {
+  try {
+    return lstatSync(p);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'CROSS_REF_SCAN_FAILED',
+      `无法读取跨项目引用路径（${err?.code || err?.message || 'stat error'}）：${p}`,
+      { path: p, error_code: err?.code || null },
+    );
+  }
+}
+
 // 扫描其他项目目录，提取被跨项目引用的路径与 sha256
 function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
   const selfReal = realpathSync(selfFilmDir);
@@ -477,45 +491,48 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
   }
 
   // 默认自动扫描同级父目录下的其他片子目录（含 film.json），避免遗漏未显式传 --other-films 的兄弟项目；
-  // 若同级目录存在软链或非普通 film.json，fail-closed 拒收，不得静默跳过。
+  // 遇到无法列举（如父目录 EACCES）、无法探测兄弟目录（如 0600 导致 EACCES）或软链/非普通 film.json，一律 fail-closed 拒收，不得静默跳过。
   const parentDir = dirname(selfReal);
-  const parentSt = lstatOrNull(parentDir);
+  const parentSt = lstatCheckedCrossRef(parentDir);
   if (parentSt && parentSt.isDirectory() && !parentSt.isSymbolicLink()) {
-    let entries = null;
+    let entries;
     try {
       entries = readdirSync(parentDir, { withFileTypes: true });
-    } catch {
-      // 父目录不可列举时（如受限 tmp 根），仅扫描已显式传入的目录
+    } catch (err) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CROSS_REF_SCAN_FAILED',
+        `无法列举同级父目录以核对跨项目引用（${err?.code || err?.message || 'readdir error'}）：${parentDir}`,
+        { parent_dir: parentDir, error_code: err?.code || null },
+      );
     }
-    if (entries) {
-      for (const entry of entries) {
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        const cand = join(parentDir, entry.name);
-        const fjPath = join(cand, 'film.json');
-        const fj = lstatOrNull(fjPath);
-        if (!fj) continue;
-        if (fj.isSymbolicLink() || !fj.isFile()) {
-          throw new VsError(
-            EXIT_CODES.CHECK_FAILED,
-            'CROSS_REF_SCAN_FAILED',
-            `同级项目目录包含软链或非普通 film.json，无法安全核对跨项目引用：${fjPath}`,
-            { other_film_dir: cand },
-          );
-        }
-        const candReal = realpathSync(cand);
-        if (candReal !== selfReal) scannedDirs.add(candReal);
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const cand = join(parentDir, entry.name);
+      const fjPath = join(cand, 'film.json');
+      const fj = lstatCheckedCrossRef(fjPath);
+      if (!fj) continue;
+      if (fj.isSymbolicLink() || !fj.isFile()) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CROSS_REF_SCAN_FAILED',
+          `同级项目目录包含软链或非普通 film.json，无法安全核对跨项目引用：${fjPath}`,
+          { other_film_dir: cand },
+        );
       }
+      const candReal = realpathSync(cand);
+      if (candReal !== selfReal) scannedDirs.add(candReal);
     }
   }
 
   for (const otherReal of scannedDirs) {
-    const editSubSt = lstatOrNull(join(otherReal, 'edit'));
+    const editSubSt = lstatCheckedCrossRef(join(otherReal, 'edit'));
     if (editSubSt && (editSubSt.isSymbolicLink() || !editSubSt.isDirectory())) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `其他项目 edit 目录为软链或异常路径，无法安全核对跨项目引用：${join(otherReal, 'edit')}`);
     }
     for (const rel of ['film.json', 'shots.json', 'bible.json', 'edit/edl.json']) {
       const p = join(otherReal, rel);
-      const st = lstatOrNull(p);
+      const st = lstatCheckedCrossRef(p);
       if (!st) continue;
       if (st.isSymbolicLink() || !st.isFile()) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `其他项目引用文件为软链或非普通文件，拒绝跳过核对：${p}`);
@@ -530,7 +547,7 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
       }
     }
     const ordersPath = join(otherReal, 'orders.jsonl');
-    const ost = lstatOrNull(ordersPath);
+    const ost = lstatCheckedCrossRef(ordersPath);
     if (ost) {
       if (ost.isSymbolicLink() || !ost.isFile()) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `其他项目订单文件为软链或非普通文件，拒绝跳过核对：${ordersPath}`);

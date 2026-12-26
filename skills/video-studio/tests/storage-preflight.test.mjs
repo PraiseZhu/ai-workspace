@@ -996,6 +996,44 @@ test('R2 回归：CLI 连续下单/预留跨进程不超发、无凭据禁释放
     assert.equal(upg2Ok.status, 0, upg2Ok.stdout + upg2Ok.stderr);
     failOrder(upgFilm, { orderId: 'UPG-2', reason: 'cleanup' }, { env });
     assert.equal(listStorageReservations({ env }).count, 0);
+
+    // 11. R6 P2-2：order upgrade 传入末尾带 / 的路径或含 .. 的非规范路径，collect/fail 与之共享同一规范预留键，不重复占额也不残留预留
+    const upgTrail = signing.runVs(
+      ['order', 'upgrade', '--film', `${upgFilm}/`, '--draft', 'D1', '--order', 'UPG-TRAIL', '--est-gb', '80', '--min-free-gb', '100', '--json'],
+      env,
+    );
+    assert.equal(upgTrail.status, 0, upgTrail.stdout + upgTrail.stderr);
+    assert.equal(listStorageReservations({ env }).count, 1);
+    const failTrail = signing.runVs(['order', 'fail', '--film', upgFilm, '--order', 'UPG-TRAIL', '--reason', 'settle-trail', '--json'], env);
+    assert.equal(failTrail.status, 0, failTrail.stdout + failTrail.stderr);
+    assert.equal(listStorageReservations({ env }).count, 0, '尾斜杠升档单 fail 后应按同一规范键释放预留');
+
+    const dotdotPath = join(upgFilm, '..', 'film-upg');
+    const upgDot = signing.runVs(
+      ['order', 'upgrade', '--film', dotdotPath, '--draft', 'D2', '--order', 'UPG-DOT', '--est-gb', '80', '--min-free-gb', '100', '--json'],
+      env,
+    );
+    assert.equal(upgDot.status, 0, upgDot.stdout + upgDot.stderr);
+    assert.equal(listStorageReservations({ env }).count, 1);
+    // 同订单以 80 GB 估算执行 collect（用规范路径），不得误判为第二笔 80 GB 而报 STORAGE_INSUFFICIENT
+    const dotBoom = new Error('stop after acquiring collect reservation');
+    assert.throws(
+      () =>
+        collectOrder(
+          upgFilm,
+          {
+            orderId: 'UPG-DOT',
+            get receiptPath() {
+              throw dotBoom;
+            },
+          },
+          { env, storage: { estimatedGb: 80, minFreeGb: 100 } },
+        ),
+      (err) => err === dotBoom,
+    );
+    const failDot = signing.runVs(['order', 'fail', '--film', `${upgFilm}/`, '--order', 'UPG-DOT', '--reason', 'settle-dot', '--json'], env);
+    assert.equal(failDot.status, 0, failDot.stdout + failDot.stderr);
+    assert.equal(listStorageReservations({ env }).count, 0);
   } finally {
     tmp.cleanup();
   }

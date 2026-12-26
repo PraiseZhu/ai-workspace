@@ -639,6 +639,20 @@ export function addOrder(filmDir, params, opts = {}) {
   return withOrderLock(filmDir, () => addLocked(filmDir, params, opts));
 }
 
+function canonicalOrderDir(filmDir) {
+  const abs = resolve(filmDir);
+  try {
+    if (existsSync(abs)) return realpathSync(abs);
+  } catch {
+    // 退回规范化绝对路径
+  }
+  return abs;
+}
+
+function orderStorageTaskKey(filmDir, orderId) {
+  return `order:${canonicalOrderDir(filmDir)}:${String(orderId).trim()}`;
+}
+
 function addLocked(filmDir, params, opts) {
   const dir = resolve(filmDir);
   if (typeof params.orderId !== 'string' || !params.orderId.trim()) {
@@ -654,7 +668,7 @@ function addLocked(filmDir, params, opts) {
 
   const orderId = String(params.orderId).trim();
   const storageEnv = opts.env || opts.storage?.env || process.env;
-  const orderTaskKey = `order:${dir}:${orderId}`;
+  const orderTaskKey = orderStorageTaskKey(dir, orderId);
   const orderOwnerToken = `ord-${randomBytes(6).toString('hex')}`;
   const acquired = acquireStorageReservation(dir, {
     ...(opts.storage || {}),
@@ -775,7 +789,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
       env: opts.env || opts.storage?.env || process.env,
       filmDir: dir,
       filmCodename: filmObj.codename || '',
-      taskKey: `order:${dir}:${orderId}`,
+      taskKey: orderStorageTaskKey(dir, orderId),
       operation: 'order_collect',
       orderId,
       allowOrderReuse: true,
@@ -931,7 +945,7 @@ function failOrderLocked(filmDir, { orderId, reason }, opts = {}) {
   };
   appendOrderRecord(dir, record);
   try {
-    releaseStorageReservation(`order:${dir}:${id}`, {
+    releaseStorageReservation(orderStorageTaskKey(dir, id), {
       env: opts.env || process.env,
       reason: 'completed',
     });
@@ -3302,15 +3316,16 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       step:'video', shot:source.shot, service:source.service, capability:source.capability,
       routeDeclared:source.route_declared, videoModel:source.video_model, durationSec:source.duration_sec,
     }, opts);
-    const filmForStorage = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
+    const resolvedDir = resolve(dir);
+    const filmForStorage = existsSync(join(resolvedDir, 'film.json')) ? readFilm(resolvedDir) : {};
     const upgradeOrderId = order.trim();
     const upgradeEnv = opts.env || opts.storage?.env || process.env;
-    const upgradeTaskKey = `order:${dir}:${upgradeOrderId}`;
+    const upgradeTaskKey = orderStorageTaskKey(resolvedDir, upgradeOrderId);
     const upgradeOwnerToken = `ord-${randomBytes(6).toString('hex')}`;
-    const acquired = acquireStorageReservation(dir, {
+    const acquired = acquireStorageReservation(resolvedDir, {
       ...(opts.storage || {}),
       env: upgradeEnv,
-      filmDir: dir,
+      filmDir: resolvedDir,
       filmCodename: filmForStorage.codename || '',
       taskKey: upgradeTaskKey,
       operation: 'order_upgrade',

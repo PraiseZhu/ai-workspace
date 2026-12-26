@@ -305,14 +305,35 @@ function detectMountAndPool(dir) {
 function selectProbeFixtureEntry(fixture, resolvedTarget) {
   if (!fixture || typeof fixture !== 'object') return null;
   if (Array.isArray(fixture.volumes)) {
-    // 按路径前缀最长匹配，支持同次运行验证“低空间卷拦截 → 换大空间卷继续”
+    // 按路径前缀最长匹配（同时兼容 macOS /var 与 /private/var 真实路径），支持同次运行验证“低空间卷拦截 → 换大空间卷继续”
     const norm = resolvedTarget.replace(/\\/g, '/');
+    let normReal = norm;
+    try {
+      if (existsSync(resolvedTarget)) normReal = realpathSync(resolvedTarget).replace(/\\/g, '/');
+    } catch {
+      // keep norm
+    }
     const sorted = [...fixture.volumes].sort(
       (a, b) => String(b.path_prefix || '').length - String(a.path_prefix || '').length,
     );
     for (const item of sorted) {
-      const prefix = item.path_prefix ? resolve(String(item.path_prefix)).replace(/\\/g, '/') : '';
-      if (!prefix || norm === prefix || norm.startsWith(`${prefix}/`)) return item;
+      const prefixAbs = item.path_prefix ? resolve(String(item.path_prefix)) : '';
+      const prefix = prefixAbs.replace(/\\/g, '/');
+      let prefixReal = prefix;
+      try {
+        if (prefixAbs && existsSync(prefixAbs)) prefixReal = realpathSync(prefixAbs).replace(/\\/g, '/');
+      } catch {
+        // keep prefix
+      }
+      if (
+        !prefix ||
+        norm === prefix ||
+        norm.startsWith(`${prefix}/`) ||
+        normReal === prefixReal ||
+        normReal.startsWith(`${prefixReal}/`)
+      ) {
+        return item;
+      }
     }
     if (fixture.default) return fixture.default;
     return null;
