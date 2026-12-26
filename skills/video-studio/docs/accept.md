@@ -65,6 +65,49 @@ vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文�
 
 本模块不连任何外部服务；上传和读回由 BUILD 或导演用插件完成。
 
+## 4. 工程素材归档、留存策略、安全回收与恢复（`storage`）
+
+模块文件：`scripts/lib/storage-preflight.mjs`、`scripts/lib/archive-verify.mjs`、`scripts/lib/storage-reclaim.mjs`、`scripts/commands/storage.mjs`。
+
+### 4.1 可归档内容与授权边界
+
+- **交付包（`kind: delivery`）**：沿用第 3 节规则，发往 `VideoStudio/片子/<代号>/交付/`，须验关卡 3（`g3`）签名且非 `archive: local`。
+- **工程素材（`kind: project`）**：包含源图、镜头、渲染、母版、配乐与剪辑工程，目标目录为 `VideoStudio/片子/<代号>/工程/`。**关卡 3 交片签名不扩大到工程素材**，也不得借分卷打包绕过外传白名单；每个文件须有针对 `google-drive` 的独立外传签名（如 `egress` 签批）。真人照片（`refs/photos/**`）、`archive: local`、缺授权或软硬链接一律留在本地并报缺口。
+- **复用与不明上传**：`vs.mjs storage archive-plan --film <目录> --kind delivery|project` 优先复用远端已有的同摘要合规对象（`reuse_existing`）；遇到上传结果不明的对象标为 `query_existing_first`，先查原对象，绝不盲目重传。
+
+### 4.2 留存策略与独立恢复验证
+
+- 持久素材以获授权且**经独立回读与安全隔离恢复证实**的 Google Drive 归档为准，本地工作副本仅在制作和验收期间临时保留。
+- 清单、文件名、大小、云端占位文件（`.icloud` / `.gdoc` 等）与自填回执均不足以证明可恢复。回收前必须运行：
+
+```text
+vs.mjs storage archive-verify --film <目录> --manifest <清单.json> --readback-dir <独立回读目录> [--remote-state <远端状态.json>] [--json]
+```
+
+- 校验核对远端存在、可读、未进回收站、目标目录与版本一致；多卷分卷须齐全并经纯 Node 安全解包（拒绝路径穿越、软硬链接与覆盖碰撞），逐件核对字节长度、`sha256` 与 `md5`。
+- 校验通过后在工作目录外（`$VIDEO_STUDIO_STATE_DIR/recovery-indexes/<代号>/<manifest_id>.json`）写入**脱离工作目录的恢复索引**，回收工作副本后仍可独立读取。断网、缺授权、回读不符、缺卷或终验未通过时一律保留本地副本并给出具体原因。
+
+### 4.3 工作副本安全回收前置条件与幂等执行
+
+回收工作副本与交片终验共用同一份核验结果（`acceptance/accept-<N>.json` 的 `verdict: pass` 与 `archive_verification`）：
+
+1. **前置条件缺一不可**：最新 `accept-<N>.json` 通过且绑定当前关卡 3 版本；关卡 3 非 `archive: local`；脱离工作目录的恢复索引 `restore_verified: true`；获得显式回收批准（`--approve-reclaim`）；工作目录不是同步盘、镜像、串流、占位或未知根。
+2. **先预览再执行**：
+   - `vs.mjs storage reclaim-preview --film <目录> --index <恢复索引.json> [--other-films <目录,...>] [--remote-state <远端状态.json>] [--json]`：只读列出待回收清单与跳过原因。
+   - `vs.mjs storage reclaim-exec --film <目录> --plan <预览.json> --index <恢复索引.json> --approve-reclaim [--other-films <目录,...>] [--remote-state <远端状态.json>] [--json]`：持独占锁逐项复查路径链、挂载设备号、`inode`、内容 `sha256`、Git 受跟踪状态、在制/排队/渲染/编辑占用、跨项目引用与远端实时状态后再删除。
+3. **自动跳过项**：Git 受跟踪文件、软硬链接、路径替换、云端占位、未知文件、未在已证实归档清单内的文件、在制或跨项目引用素材、受保护控制文件（`film.json`、`approvals/`、`acceptance/`、`assets.json` 等）。绝不删云端对象，也不靠重建 `assets.json` 掩盖缺失。
+4. **中断重试与双口径报告**：每回收一件即追加进度日志，中断后重跑重查未完成项，完成后再跑回收数量恒为 `0`。报告**分开输出** `logical_bytes_reclaimed`（文件逻辑长度合计）与 `volume_free_before_bytes` / `volume_free_after_bytes` / `volume_free_delta_bytes`（同卷实测可用量差值；APFS 共享块、快照或并发写入可能使实测差值为零或为负）。
+
+### 4.4 恢复方式
+
+仅凭脱离工作目录的恢复索引即可把归档内容恢复到干净目标目录并逐件核对摘要、剪辑工程引用及远端未变：
+
+```text
+vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --readback-dir <独立回读目录> [--remote-state <远端状态.json>] [--json]
+```
+
+撤销代码无法找回已删除的本地文件；需要恢复时一律按恢复索引执行 `storage restore` 并复核摘要。
+
 ## 从本人当前对话送达
 
 发卡前回读本人私聊，按时间从旧到新整理 messages，每条保留 role、sender、private、device、platform（phone、mac 或 windows）。user 取本人身份，segment 为段号字符串，成片则用 BUILD 终验返回的 final。来源不明就停止，禁止猜设备。

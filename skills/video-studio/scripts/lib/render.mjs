@@ -18,6 +18,7 @@ import {
   readThreeVersion,
   sceneSourceSha256,
 } from './render-record.mjs';
+import { withStorageReservationAsync } from './storage-preflight.mjs';
 
 export const DEFAULT_CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 export const READY_TIMEOUT_MS = 30000;
@@ -781,11 +782,33 @@ async function waitForReady(page, { deadline, timeoutMs, pageErrors, badRequests
   }
 }
 
-export async function renderShot(filmDir, shotId, { frames, env = process.env, log = () => {} } = {}) {
+export async function renderShot(filmDir, shotId, { frames, env = process.env, storage = null, log = () => {} } = {}) {
   const plan = resolveRenderPlan(filmDir, shotId, { frames });
   // 符号链接和语法检查放在找依赖之前：没装依赖的机器也能先查出场景写法问题
   assertNoSceneSymlinks(plan.sceneDir);
   checkSceneSyntax(plan.sceneDir);
+  return withStorageReservationAsync(
+    plan.filmDir,
+    {
+      ...(storage || {}),
+      env,
+      filmDir: plan.filmDir,
+      filmCodename: plan.film?.codename || '',
+      taskKey: `render:${plan.filmDir}:${plan.shot}:v${plan.version}:${plan.preview ? 'preview' : 'full'}`,
+      operation: 'render',
+      estimateContext: {
+        width: plan.width,
+        height: plan.height,
+        fps: plan.fps,
+        frameCount: plan.indices.length,
+        preview: plan.preview,
+      },
+    },
+    () => renderShotBody(plan, { env, log }),
+  );
+}
+
+async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) {
   const threeDir = resolveThreeDir();
   const threeVersion = readThreeVersion(join(threeDir, 'package.json'));
   const chromePath = resolveChromePath(env);

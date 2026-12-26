@@ -7,6 +7,7 @@ import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './fil
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import { loadThresholds } from './qc-program.mjs';
+import { withStorageReservationAsync, withStorageReservationSync } from './storage-preflight.mjs';
 
 export const ASSEMBLE_CHECK_FILE = 'assemble-check.json';
 
@@ -175,6 +176,7 @@ export function assembleFilm({
   thresholdsPath,
   env = process.env,
   configPath,
+  storage = null,
 } = {}) {
   const resolvedFilmDir = filmDir ? resolve(filmDir) : null;
   const resolvedEdlPath = edlPath
@@ -443,6 +445,35 @@ export function assembleFilm({
     }
   }
 
+  const inputBytes = inputTargets.reduce((sum, inp) => {
+    try {
+      return sum + (existsSync(inp.path) ? statSync(inp.path).size : 0);
+    } catch {
+      return sum;
+    }
+  }, 0);
+
+  return withStorageReservationSync(
+    dirname(resolvedMasterOut),
+    {
+      ...(storage || {}),
+      env,
+      filmDir: resolvedFilmDir || dirname(resolvedMasterOut),
+      filmCodename: film?.codename || '',
+      taskKey: `assemble:${resolvedMasterOut}`,
+      operation: 'assemble',
+      estimateContext: {
+        width: outW,
+        height: outH,
+        fps,
+        frameCount: totalExpectedFrames,
+        inputBytes,
+      },
+    },
+    () => assembleFilmBody(),
+  );
+
+  function assembleFilmBody() {
   mkdirSync(dirname(resolvedMasterOut), { recursive: true });
   if (resolvedDeliveryOut) {
     mkdirSync(dirname(resolvedDeliveryOut), { recursive: true });
@@ -702,10 +733,26 @@ export function assembleFilm({
     check_file: checkOutPath,
     assemble_check: assembleCheck,
   };
+  }
 }
 
 // 分段预览只从当前草稿回执取片，按已定分镜顺序拼接。
-export async function previewSegment(dir, board, segment) {
+export async function previewSegment(dir, board, segment, { storage = null } = {}) {
+  return withStorageReservationAsync(
+    dir,
+    {
+      ...(storage || {}),
+      env: storage?.env || process.env,
+      filmDir: dir,
+      taskKey: `preview:${resolve(dir)}:${segment}`,
+      operation: 'preview',
+      estimateContext: { width: 1920, height: 1080, fps: 24, durationSec: 15 },
+    },
+    () => previewSegmentBody(dir, board, segment),
+  );
+}
+
+async function previewSegmentBody(dir, board, segment) {
   const { run: checkBoard } = await import('../../../film-board/scripts/lib/flow.mjs');
   checkedFile(dir, 'orders.jsonl');
   checkedFile(board, 'approved.json');

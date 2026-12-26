@@ -1,0 +1,429 @@
+// #752 SC1 & SC2：工作卷空间预检、共享容量池约束、并发原子预留、重试与扩量重查、异常退出写入者保护，
+// 以及 init / adopt / order / render / assemble 真实入口的低空间拦截与换卷续跑验证。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  GB,
+  acquireStorageReservation,
+  checkStoragePreflight,
+  listStorageReservations,
+  normalizePeakEstimate,
+  releaseStorageReservation,
+} from '../scripts/lib/storage-preflight.mjs';
+import { createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+
+function makeProbe(freeGb, extra = {}) {
+  return () => ({
+    volume_id: extra.volume_id || 'vol-main',
+    pool_id: extra.pool_id || extra.volume_id || 'pool-apfs-0',
+    mount_point: extra.mount_point || '/Volumes/Work',
+    dev: extra.dev ?? 101,
+    volume_free_bytes: Math.round(freeGb * GB),
+    pool_free_bytes: Math.round((extra.pool_free_gb ?? freeGb) * GB),
+    ...(extra.quota_remaining_gb !== undefined ? { quota_remaining_gb: extra.quota_remaining_gb } : {}),
+  });
+}
+
+test('SC1 策略阈值：剩余 185 GB、保底 100 GB，预计 90 GB 拦截、80 GB 放行', () => {
+  const tmp = createTempEnv('vs-sc1-threshold-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(filmDir, { recursive: true });
+    const policy = { min_free_gb: 100 };
+
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy,
+          estimatedGb: 90,
+          probeFn: makeProbe(185),
+        }),
+      (err) => {
+        assert.equal(err.exitCode, 3);
+        assert.equal(err.ruleCode, 'STORAGE_INSUFFICIENT');
+        assert.equal(err.details.headroom_bytes, -5 * GB);
+        return true;
+      },
+    );
+
+    const ok = checkStoragePreflight(filmDir, {
+      env: tmp.env,
+      policy,
+      estimatedGb: 80,
+      probeFn: makeProbe(185),
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.code, 'STORAGE_OK');
+    assert.equal(ok.headroom_bytes, 5 * GB);
+    assert.equal(ok.remaining_after_bytes, 105 * GB);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC1 卷配额与共享容量池取较小者，且计入素材/并行帧/编码/分卷/校验恢复峰值', () => {
+  const tmp = createTempEnv('vs-sc1-pool-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(filmDir, { recursive: true });
+
+    const est = normalizePeakEstimate({
+      breakdown: {
+        media_bytes: 20 * GB,
+        parallel_frames_bytes: 15 * GB,
+        encode_bytes: 25 * GB,
+        volume_pack_bytes: 10 * GB,
+        verify_restore_bytes: 10 * GB,
+      },
+    });
+    assert.equal(est.estimated_bytes, 80 * GB);
+
+    // 卷自身剩余 220 GB，但 APFS 共享容量池只剩 170 GB，保底 100 GB → 170 - 80 = 90 < 100 → 受 pool 约束拦截
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy: { min_free_gb: 100 },
+          breakdown: est.breakdown,
+          probeFn: makeProbe(220, { pool_free_gb: 170 }),
+        }),
+      (err) => {
+        assert.equal(err.ruleCode, 'STORAGE_INSUFFICIENT');
+        assert.equal(err.details.constrained_by, 'pool');
+        return true;
+      },
+    );
+
+    // 共享容量池 300 GB，但卷配额仅剩 160 GB → 受 volume 约束拦截
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy: { min_free_gb: 100 },
+          breakdown: est.breakdown,
+          probeFn: makeProbe(220, { pool_free_gb: 300, quota_remaining_gb: 160 }),
+        }),
+      (err) => {
+        assert.equal(err.ruleCode, 'STORAGE_INSUFFICIENT');
+        assert.equal(err.details.constrained_by, 'volume');
+        return true;
+      },
+    );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC1 估算缺失、读盘失败、卷漂移均不得绕过检查', () => {
+  const tmp = createTempEnv('vs-sc1-failclosed-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(filmDir, { recursive: true });
+
+    // 估算缺失 / 非正 / NaN
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy: { min_free_gb: 100, require_explicit_estimate: true },
+          probeFn: makeProbe(500),
+        }),
+      (err) => err.exitCode === 2 && err.ruleCode === 'STORAGE_ESTIMATE_MISSING',
+    );
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy: { min_free_gb: 100 },
+          estimatedGb: -5,
+          probeFn: makeProbe(500),
+        }),
+      (err) => err.exitCode === 2 && err.ruleCode === 'STORAGE_ESTIMATE_MISSING',
+    );
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy: { min_free_gb: 100 },
+          estimatedGb: 'not-a-number',
+          probeFn: makeProbe(500),
+        }),
+      (err) => err.exitCode === 2 && err.ruleCode === 'STORAGE_ESTIMATE_MISSING',
+    );
+
+    // 读盘失败
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy: { min_free_gb: 100 },
+          estimatedGb: 10,
+          probeFn: () => {
+            throw new Error('EIO disk offline');
+          },
+        }),
+      (err) => err.exitCode === 2 && err.ruleCode === 'STORAGE_PROBE_FAILED',
+    );
+
+    // 卷漂移
+    assert.throws(
+      () =>
+        checkStoragePreflight(filmDir, {
+          env: tmp.env,
+          policy: { min_free_gb: 100 },
+          estimatedGb: 10,
+          expectedVolumeId: 'vol-expected',
+          probeFn: makeProbe(500, { volume_id: 'vol-drifted' }),
+        }),
+      (err) => err.exitCode === 3 && err.ruleCode === 'STORAGE_VOLUME_DRIFT',
+    );
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC1 并发预留、重试复用、阶段扩量重查与异常退出写入者保护', () => {
+  const tmp = createTempEnv('vs-sc1-concurrent-');
+  try {
+    const filmA = join(tmp.root, 'film-a');
+    const filmB = join(tmp.root, 'film-b');
+    mkdirSync(filmA, { recursive: true });
+    mkdirSync(filmB, { recursive: true });
+
+    const policy = { min_free_gb: 100 };
+    // 两个任务各自 50 GB：单独都能放下（185 - 50 = 135 >= 100），合计 100 GB 放不下（185 - 100 = 85 < 100）
+    const rA = acquireStorageReservation(filmA, {
+      env: tmp.env,
+      taskKey: 'film-a:render:S01',
+      filmCodename: 'film-a',
+      operation: 'render',
+      policy,
+      estimatedGb: 50,
+      probeFn: makeProbe(185, { volume_id: 'vol-shared', pool_id: 'pool-apfs-1' }),
+      isWriterAliveFn: () => 'alive',
+    });
+    assert.equal(rA.ok, true);
+    assert.equal(rA.reused, false);
+
+    // 任务 B 在同共享容量池下被拦截；任务 A 预留不受影响
+    assert.throws(
+      () =>
+        acquireStorageReservation(filmB, {
+          env: tmp.env,
+          taskKey: 'film-b:render:S02',
+          filmCodename: 'film-b',
+          operation: 'render',
+          policy,
+          estimatedGb: 50,
+          probeFn: makeProbe(185, { volume_id: 'vol-other-in-same-pool', pool_id: 'pool-apfs-1' }),
+          isWriterAliveFn: () => 'alive',
+        }),
+      (err) => {
+        assert.equal(err.exitCode, 3);
+        assert.equal(err.ruleCode, 'STORAGE_INSUFFICIENT');
+        assert.equal(err.details.other_pool_reserved_bytes, 50 * GB);
+        return true;
+      },
+    );
+
+    // 任务 A 重试：复用同一预留，不把自己双算，但依然执行实时读盘检查
+    const retryOk = acquireStorageReservation(filmA, {
+      env: tmp.env,
+      taskKey: 'film-a:render:S01',
+      filmCodename: 'film-a',
+      operation: 'render',
+      policy,
+      estimatedGb: 50,
+      probeFn: makeProbe(185, { volume_id: 'vol-shared', pool_id: 'pool-apfs-1' }),
+      isWriterAliveFn: () => 'alive',
+    });
+    assert.equal(retryOk.reused, true);
+    assert.equal(retryOk.reservation.reservation_id, rA.reservation.reservation_id);
+
+    // 重试时磁盘骤降 → 不得绕过检查！
+    assert.throws(
+      () =>
+        acquireStorageReservation(filmA, {
+          env: tmp.env,
+          taskKey: 'film-a:render:S01',
+          filmCodename: 'film-a',
+          operation: 'render',
+          policy,
+          estimatedGb: 50,
+          probeFn: makeProbe(120, { volume_id: 'vol-shared', pool_id: 'pool-apfs-1' }),
+          isWriterAliveFn: () => 'alive',
+        }),
+      (err) => err.ruleCode === 'STORAGE_INSUFFICIENT',
+    );
+
+    // 阶段扩量超过剩余空间 → 拦截，原有 50 GB 预留保持不变
+    assert.throws(
+      () =>
+        acquireStorageReservation(filmA, {
+          env: tmp.env,
+          taskKey: 'film-a:render:S01',
+          filmCodename: 'film-a',
+          operation: 'render',
+          policy,
+          estimatedGb: 95,
+          probeFn: makeProbe(185, { volume_id: 'vol-shared', pool_id: 'pool-apfs-1' }),
+          isWriterAliveFn: () => 'alive',
+        }),
+      (err) => err.ruleCode === 'STORAGE_INSUFFICIENT',
+    );
+    const listedBefore = listStorageReservations({ env: tmp.env, isWriterAliveFn: () => 'alive' });
+    assert.equal(listedBefore.count, 1);
+    assert.equal(listedBefore.reservations[0].estimated_bytes, 50 * GB);
+
+    // 异常退出：写入者仍在运行或状态不明时不得释放预留
+    assert.throws(
+      () => releaseStorageReservation('film-a:render:S01', { env: tmp.env, reason: 'abnormal', isWriterAliveFn: () => 'alive' }),
+      (err) => err.ruleCode === 'WRITER_STILL_ACTIVE',
+    );
+    assert.throws(
+      () => releaseStorageReservation('film-a:render:S01', { env: tmp.env, reason: 'abnormal', isWriterAliveFn: () => 'unknown' }),
+      (err) => err.ruleCode === 'WRITER_STILL_ACTIVE',
+    );
+
+    // 确认写入者已停止后才释放，随后任务 B 即可放行
+    const rel = releaseStorageReservation('film-a:render:S01', { env: tmp.env, reason: 'abnormal', isWriterAliveFn: () => 'dead' });
+    assert.equal(rel.released, true);
+
+    const rB = acquireStorageReservation(filmB, {
+      env: tmp.env,
+      taskKey: 'film-b:render:S02',
+      filmCodename: 'film-b',
+      operation: 'render',
+      policy,
+      estimatedGb: 50,
+      probeFn: makeProbe(185, { volume_id: 'vol-other-in-same-pool', pool_id: 'pool-apfs-1' }),
+      isWriterAliveFn: () => 'alive',
+    });
+    assert.equal(rB.ok, true);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC2 真实入口（init / order add / render）低空间拦截且不产生付费单或大文件，换空间足够工作卷后可继续', () => {
+  const tmp = createTempEnv('vs-sc2-entries-');
+  try {
+    const lowVol = join(tmp.root, 'vol-low');
+    const bigVol = join(tmp.root, 'vol-big');
+    mkdirSync(lowVol, { recursive: true });
+    mkdirSync(bigVol, { recursive: true });
+
+    const probeFile = join(tmp.root, 'probe.json');
+    writeFileSync(
+      probeFile,
+      JSON.stringify({
+        volumes: [
+          { path_prefix: lowVol, volume_id: 'vol-low', pool_id: 'pool-low', volume_free_bytes: 185 * GB, pool_free_bytes: 185 * GB },
+          { path_prefix: bigVol, volume_id: 'vol-big', pool_id: 'pool-big', volume_free_bytes: 500 * GB, pool_free_bytes: 500 * GB },
+        ],
+      }),
+    );
+    const policyFile = join(tmp.root, 'policy.json');
+    writeFileSync(policyFile, JSON.stringify({ min_free_gb: 100 }));
+    const env = {
+      ...tmp.env,
+      VIDEO_STUDIO_STORAGE_PROBE: probeFile,
+      VIDEO_STUDIO_STORAGE_POLICY: policyFile,
+    };
+
+    // 1. init 在低空间卷被拦截，不建 film.json
+    const lowProj = join(lowVol, 'proj-low');
+    mkdirSync(lowProj, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: lowProj });
+    const initLow = runVs(['init', '--project', lowProj, '--title', '低盘测试', '--est-gb', '90', '--json'], env);
+    assert.equal(initLow.status, 3, initLow.stdout + initLow.stderr);
+    assert.equal(JSON.parse(initLow.stdout).code, 'STORAGE_INSUFFICIENT');
+    assert.equal(existsSync(join(lowProj, 'film.json')), false, '低空间拦截后不能生成 film.json');
+
+    // 2. 换到空间足够的工作卷后 init 成功
+    const bigProj = join(bigVol, 'proj-big');
+    mkdirSync(bigProj, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: bigProj });
+    const initBig = runVs(['init', '--project', bigProj, '--title', '足盘测试', '--est-gb', '90', '--json'], env);
+    assert.equal(initBig.status, 0, initBig.stdout + initBig.stderr);
+    assert.equal(existsSync(join(bigProj, 'film.json')), true);
+
+    // 3. 在低空间卷准备好一个已有片子（带签批预算和已有产物），测试 order add & render 拦截不破坏已有产物
+    const signing = createTestSigningEnv(tmp.root, env);
+    const envWithApprovals = { ...signing.envVerify, VIDEO_STUDIO_STORAGE_PROBE: probeFile, VIDEO_STUDIO_STORAGE_POLICY: policyFile };
+
+    // 先以 1 GB 估算完成初始化，模拟已有片子和既有产物
+    const initLowOk = signing.runVs(['init', '--project', lowProj, '--title', '已有片子', '--est-gb', '1', '--json'], envWithApprovals);
+    assert.equal(initLowOk.status, 0, initLowOk.stdout + initLowOk.stderr);
+    const filmData = JSON.parse(readFileSync(join(lowProj, 'film.json'), 'utf8'));
+    filmData.video = { approved_model: 'minimax-h3', fallback_models: [] };
+    writeFileSync(join(lowProj, 'film.json'), `${JSON.stringify(filmData, null, 2)}\n`);
+    writeFileSync(
+      join(lowProj, 'shots.json'),
+      `${JSON.stringify({ schema: 1, shots: [{ id: 'S01', mode: 'C', duration_sec: 2, start_sec: 0, end_sec: 2, summary: 'test', scene: 'shots/S01/scene' }] }, null, 2)}\n`,
+    );
+    mkdirSync(join(lowProj, 'shots', 'S01', 'scene'), { recursive: true });
+    writeFileSync(join(lowProj, 'shots', 'S01', 'scene', 'scene.js'), 'export default {};\n');
+    const existingArtifact = join(lowProj, 'shots', 'S01', 'existing-keep.png');
+    writeSyntheticPng(existingArtifact, 32, 32, 'keep-me');
+    const beforeArtifactBuf = readFileSync(existingArtifact);
+
+    // 签 g1 预算以便真正走到下单写入前
+    grantSignedBudget(lowProj, signing, { gate: 'g1', images: 10, videos: 4, videoSec: 20, videoModel: 'minimax-h3' });
+
+    // 3a. order add 低空间拦截：orders.jsonl 仍为空，未产生付费下单
+    const ordLow = signing.runVs(
+      [
+        'order', 'add', '--film', lowProj, '--order', 'ORD-LOW-1', '--shot', 'S01',
+        '--step', 'gen', '--maker-model', 'test-model', '--est-gb', '90', '--json',
+      ],
+      envWithApprovals,
+    );
+    assert.equal(ordLow.status, 3, ordLow.stdout + ordLow.stderr);
+    assert.equal(JSON.parse(ordLow.stdout).code, 'STORAGE_INSUFFICIENT');
+    assert.equal(readFileSync(join(lowProj, 'orders.jsonl'), 'utf8').trim(), '', '低空间时不得追加付费订单');
+
+    // 3b. render 入口低空间拦截：不启动 Chrome，不写任何帧，已有产物保持原样
+    const renderLow = signing.runVs(
+      ['render', '--film', lowProj, '--shot', 'S01', '--frames', '0', '--est-gb', '90', '--json'],
+      envWithApprovals,
+    );
+    assert.equal(renderLow.status, 3, renderLow.stdout + renderLow.stderr);
+    assert.equal(JSON.parse(renderLow.stdout).code, 'STORAGE_INSUFFICIENT');
+    assert.equal(existsSync(join(lowProj, 'tmp', 'render')), false, '低空间时不得创建渲染临时目录');
+    assert.ok(readFileSync(existingArtifact).equals(beforeArtifactBuf), '已有产物保持原样');
+
+    // 3c. 同批预算降回 80 GB（可放行）→ order add 立即放行且原产物不变
+    const ordOk = signing.runVs(
+      [
+        'order', 'add', '--film', lowProj, '--order', 'ORD-OK-1', '--shot', 'S01',
+        '--step', 'gen', '--maker-model', 'test-model', '--est-gb', '80', '--json',
+      ],
+      envWithApprovals,
+    );
+    assert.equal(ordOk.status, 0, ordOk.stdout + ordOk.stderr);
+    assert.equal(JSON.parse(ordOk.stdout).ok, true);
+    assert.ok(readFileSync(existingArtifact).equals(beforeArtifactBuf));
+
+    // 3d. 重试下单（--supersedes）低空间仍不得绕过检查，不追加重试订单
+    const ordersBeforeRetry = readFileSync(join(lowProj, 'orders.jsonl'), 'utf8');
+    const retryLow = signing.runVs(
+      [
+        'order', 'add', '--film', lowProj, '--order', 'ORD-RETRY-1', '--shot', 'S01',
+        '--step', 'gen', '--maker-model', 'test-model', '--supersedes', 'ORD-OK-1',
+        '--est-gb', '90', '--json',
+      ],
+      envWithApprovals,
+    );
+    assert.equal(retryLow.status, 3, retryLow.stdout + retryLow.stderr);
+    assert.equal(JSON.parse(retryLow.stdout).code, 'STORAGE_INSUFFICIENT');
+    assert.equal(readFileSync(join(lowProj, 'orders.jsonl'), 'utf8'), ordersBeforeRetry, '低空间重试不得写入 orders.jsonl');
+  } finally {
+    tmp.cleanup();
+  }
+});

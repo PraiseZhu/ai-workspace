@@ -9,6 +9,7 @@ import {
   trimOrderClip,
 } from '../lib/orders.mjs';
 import { EXIT_CODES, VsError, parseCliArgs, expandHome } from '../lib/paths.mjs';
+import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
 export const summary = '管理付费下单：check / add / collect / trim / fail / upgrade / remind / reply / legacy-preview / legacy-map（orders.jsonl 只追加）';
 export const usage = [
@@ -117,7 +118,7 @@ export async function run(argv, ctx = {}) {
   }
 
   if (['upgrade','remind','reply','legacy-preview'].includes(sub)) {
-    const allowed = { 'legacy-preview':['manifest','manifest-sha'], upgrade:['draft','order'], remind:['draft'], reply:['reply'] }[sub];
+    const allowed = { 'legacy-preview':['manifest','manifest-sha'], upgrade:['draft','order','storage-policy','est-gb','est-bytes','min-free-gb','min-free-bytes'], remind:['draft'], reply:['reply'] }[sub];
     for (const key of Object.keys(flags)) {
       if (!['film','json',...allowed].includes(key)) throw new VsError(2, 'INVALID_ORDER', '不允许覆盖草稿参数 ' + key);
     }
@@ -125,7 +126,8 @@ export async function run(argv, ctx = {}) {
       try { flags.reply = JSON.parse(readFileSync(expandHome(flags.reply, ctx.env), 'utf8')); }
       catch { throw new VsError(2, 'INVALID_REPLY', '需要有效的 --reply <回复.json>'); }
     }
-    console.log(JSON.stringify(draftAction(expandHome(flags.film, ctx.env), sub, flags, Date.now(), {env:ctx.env})));
+    const env = ctx.env || process.env;
+    console.log(JSON.stringify(draftAction(expandHome(flags.film, env), sub, flags, Date.now(), { env, storage: storageOptionsFromFlags(flags, env) })));
     return EXIT_CODES.OK;
   }
   if (sub === 'check') {
@@ -152,6 +154,7 @@ export async function run(argv, ctx = {}) {
 
   if (sub === 'add') {
     const refs = collectList(flags.ref, flags.refs);
+    const env = ctx.env || process.env;
     const res = addOrder(
       flags.film,
       {
@@ -182,7 +185,7 @@ export async function run(argv, ctx = {}) {
         method: flags.method,
         supersedes: flags.supersedes,
       },
-      { env: ctx.env },
+      { env, storage: storageOptionsFromFlags(flags, env) },
     );
     if (asJson) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
@@ -194,14 +197,19 @@ export async function run(argv, ctx = {}) {
 
   if (sub === 'collect') {
     const files = collectList(flags.file, flags.files);
-    const res = collectOrder(flags.film, {
-      orderId: flags.order,
-      files,
-      routeActual: flags.route,
-      platformId: flags['platform-id'],
-      receiptPath: flags.receipt,
-      cost: flags.cost,
-    });
+    const env = ctx.env || process.env;
+    const res = collectOrder(
+      flags.film,
+      {
+        orderId: flags.order,
+        files,
+        routeActual: flags.route,
+        platformId: flags['platform-id'],
+        receiptPath: flags.receipt,
+        cost: flags.cost,
+      },
+      { env, storage: storageOptionsFromFlags(flags, env) },
+    );
     if (asJson) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {
@@ -223,14 +231,19 @@ export async function run(argv, ctx = {}) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_FLAG_VALUE', `参数 --${name} 只能给一个有效值`);
       }
     }
-    const res = trimOrderClip(flags.film, {
-      orderId: flags.order,
-      file: trimFiles[0],
-      shot: flags.shot,
-      start: flags.start,
-      end: flags.end,
-      out: flags.out,
-    });
+    const env = ctx.env || process.env;
+    const res = trimOrderClip(
+      flags.film,
+      {
+        orderId: flags.order,
+        file: trimFiles[0],
+        shot: flags.shot,
+        start: flags.start,
+        end: flags.end,
+        out: flags.out,
+      },
+      { env, storage: storageOptionsFromFlags(flags, env) },
+    );
     if (asJson) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {

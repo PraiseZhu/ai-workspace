@@ -1,0 +1,625 @@
+// #752 SC3 & SC4：交付包与工程归档区分、逐项外传授权边界、分卷与独立回读校验、脱离工作目录的恢复索引，
+// 以及验收后预览清单、多重防误删护栏（Git/软硬链/路径替换/占位/跨项目引用/在制占用/远端变更）与幂等回收验证。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  createSplitVolumeBuffers,
+  createTarBuffer,
+  md5Buffer,
+  restoreFromRecoveryIndex,
+} from '../scripts/lib/archive-verify.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { createTempEnv, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { makeAcceptReadyFilm, md5Of, signGate } from './fixtures/accept/make-film.mjs';
+
+function makeReadbackStore(rootDir) {
+  const dir = join(rootDir, 'remote-store');
+  mkdirSync(dir, { recursive: true });
+  const objects = {};
+  return {
+    dir,
+    put(objectId, buf, meta = {}) {
+      writeFileSync(join(dir, objectId), buf);
+      objects[objectId] = {
+        object_id: objectId,
+        exists: true,
+        readable: true,
+        trashed: false,
+        permissions_ok: true,
+        service: 'google-drive',
+        version: 'v1',
+        size: buf.length,
+        md5: md5Buffer(buf),
+        ...meta,
+      };
+      return objects[objectId];
+    },
+    state(extra = {}) {
+      return { network_available: true, objects: { ...objects }, ...extra };
+    },
+  };
+}
+
+async function loadSandboxLib(signing, rel) {
+  return import(pathToFileURL(join(signing.sandboxRoot, 'scripts', 'lib', rel)).href);
+}
+
+test('SC3 区分交付包与工程归档：g3 签名不扩大到源图/镜头/母版，真人照片禁传，支持复用远端与不明上传先查', async () => {
+  const tmp = createTempEnv('vs-sc3-plan-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: false });
+    const { planArchive } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
+
+    // 添加源图、镜头、真人照片
+    writeSyntheticPng(join(f.filmDir, 'characters', 'hero.png'), 32, 32, 'hero');
+    mkdirSync(join(f.filmDir, 'refs', 'photos'), { recursive: true });
+    mkdirSync(join(f.filmDir, 'shots', 'S01'), { recursive: true });
+    writeFileSync(join(f.filmDir, 'refs', 'photos', 'person.jpg'), Buffer.from('real-photo'));
+    writeFileSync(join(f.filmDir, 'shots', 'S01', 'take1.mp4'), Buffer.from('shot-video-bytes'));
+
+    // 1. 交付包规划：delivery.mp4 合法、若远端已有同摘要合规对象则复用，状态不明上传则先查不盲传
+    const delivAbs = join(f.filmDir, 'edit', 'delivery.mp4');
+    const delivSha = sha256File(delivAbs);
+    const delivMd5 = md5Of(delivAbs);
+    const delivSize = readFileSync(delivAbs).length;
+
+    const reusePlan = planArchive(f.filmDir, {
+      kind: 'delivery',
+      env: f.env,
+      existingRemoteObjects: [
+        {
+          object_id: 'drv-existing-1',
+          sha256: delivSha,
+          md5: delivMd5,
+          size: delivSize,
+          target_folder: 'VideoStudio/片子/synth-film/交付/',
+          permissions_ok: true,
+          trashed: false,
+        },
+      ],
+    });
+    assert.equal(reusePlan.archive_kind, 'delivery');
+    assert.equal(reusePlan.eligible.length, 1);
+    assert.equal(reusePlan.eligible[0].action, 'reuse_existing');
+    assert.equal(reusePlan.eligible[0].reused_remote.object_id, 'drv-existing-1');
+
+    const unknownPlan = planArchive(f.filmDir, {
+      kind: 'delivery',
+      env: f.env,
+      unknownUploads: [{ path: 'edit/delivery.mp4', status: 'unknown', attempt_id: 'u-1' }],
+    });
+    assert.equal(unknownPlan.eligible[0].action, 'query_existing_first');
+    assert.equal(unknownPlan.query_first_count, 1);
+
+    // 2. 工程素材规划：尽管 g3 已签，但母版、源图、镜头、剪辑工程均无单独 google-drive 外传签名 → 全部保留本地并报缺口
+    const projPlan = planArchive(f.filmDir, { kind: 'project', env: f.env });
+    assert.equal(projPlan.archive_kind, 'project');
+    assert.equal(projPlan.eligible.length, 0, '未单签工程素材时不得借 g3 打包上云');
+    const byPath = new Map(projPlan.retained_local.map((r) => [r.path, r]));
+    assert.equal(byPath.get('refs/photos/person.jpg')?.reason_code, 'PHOTOS_FORBIDDEN');
+    assert.equal(byPath.get('edit/master.mov')?.reason_code, 'EGRESS_DENIED');
+    assert.ok(byPath.has('characters/hero.png'));
+    assert.ok(byPath.has('shots/S01/take1.mp4'));
+
+    // 2b. 即使有人在 film.json 把 edit/master.mov 配成 requires_gate: g3 并重签 g3，交片签名仍不得扩大到母版/工程素材
+    const filmDoc = JSON.parse(readFileSync(join(f.filmDir, 'film.json'), 'utf8'));
+    filmDoc.egress_allowlist.push({ pattern: 'edit/master.mov', services: ['google-drive'], requires_gate: 'g3' });
+    writeFileSync(join(f.filmDir, 'film.json'), `${JSON.stringify(filmDoc, null, 2)}\n`);
+    const covFiles = JSON.parse(f.runVs(['accept', 'files', '--film', f.filmDir, '--json'], f.env).stdout).files;
+    signGate(f.signing, f.filmDir, 'g3', covFiles, { words: '测试交片签名不扩大到母版' });
+    const projPlan2 = planArchive(f.filmDir, { kind: 'project', env: f.env });
+    const byPath2 = new Map(projPlan2.retained_local.map((r) => [r.path, r]));
+    assert.equal(byPath2.get('edit/master.mov')?.reason_code, 'PROJECT_ARCHIVE_NOT_AUTHORIZED');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC3 分卷与单文件独立回读校验、不安全分卷拦截、断网/缺卷/回读不符/未终验保护，以及脱离工作目录恢复', async () => {
+  const tmp = createTempEnv('vs-sc3-verify-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: true });
+    const { verifyArchiveManifest } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
+
+    // 先跑一次真正终验，确保 acceptance/accept-1.json 通过并产出统一 archive_verification
+    const acc = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(acc.status, 0, acc.stdout + acc.stderr);
+    const accJson = JSON.parse(acc.stdout);
+    assert.equal(accJson.archive_verification.delivery_verified, true);
+    assert.equal(accJson.archive_verification.archive_mode, 'cloud');
+
+    // 为工程素材补签单独的 egress 授权（验证授权后可通过分卷校验，不借 g3）
+    const shotPath = 'shots/S01/v1/raw.bin';
+    const shotAbs = join(f.filmDir, shotPath);
+    const shotBytes = Buffer.from('S01-raw-master-bytes-0123456789abcdef'.repeat(40));
+    mkdirSync(join(f.filmDir, 'shots', 'S01', 'v1'), { recursive: true });
+    writeFileSync(shotAbs, shotBytes);
+
+    const filmDoc = JSON.parse(readFileSync(join(f.filmDir, 'film.json'), 'utf8'));
+    filmDoc.egress_allowlist.push({ pattern: 'shots/S01/v1/raw.bin', services: ['google-drive'], requires_gate: 'egress' });
+    writeFileSync(join(f.filmDir, 'film.json'), `${JSON.stringify(filmDoc, null, 2)}\n`);
+
+    signGate(f.signing, f.filmDir, 'egress', [shotPath], { words: '授权工程素材上云' });
+    const covFiles = JSON.parse(f.runVs(['accept', 'files', '--film', f.filmDir, '--json'], f.env).stdout).files;
+    signGate(f.signing, f.filmDir, 'g3', covFiles, { words: '重签终验' });
+    const acc2 = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(acc2.status, 0, acc2.stdout + acc2.stderr);
+
+    // 构造 2 卷拆分 TAR 分卷（覆盖工程素材） + 单文件交付包
+    const store = makeReadbackStore(tmp.root);
+    const delivBytes = readFileSync(join(f.filmDir, 'edit', 'delivery.mp4'));
+    store.put('drv-deliv-1', delivBytes, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
+
+    const split = createSplitVolumeBuffers([{ path: shotPath, content: shotBytes }], { partSizeBytes: 1024 });
+    assert.ok(split.parts.length >= 2, '应拆出至少 2 卷');
+    const volumeMeta = split.parts.map((p) => {
+      const oid = `drv-vol1-part${p.part_index}`;
+      store.put(oid, p.buffer, { target_folder: 'VideoStudio/片子/synth-film/工程/', version: 'v1' });
+      return {
+        volume_id: 'vol-01',
+        part_index: p.part_index,
+        part_total: p.part_total,
+        object_id: oid,
+        target_folder: 'VideoStudio/片子/synth-film/工程/',
+        version: 'v1',
+        size: p.size,
+        sha256: p.sha256,
+        md5: p.md5,
+        members: [{ path: shotPath, size: shotBytes.length, sha256: sha256File(shotAbs), md5: md5Buffer(shotBytes) }],
+      };
+    });
+
+    const manifest = {
+      schema: 1,
+      manifest_id: 'arc-sc3-ok',
+      codename: 'synth-film',
+      project_version: 'g3-v2',
+      archive_kind: 'project',
+      target_folder: 'VideoStudio/片子/synth-film/工程/',
+      volumes: volumeMeta,
+      entries: [
+        {
+          path: 'edit/delivery.mp4',
+          category: 'delivery',
+          size: delivBytes.length,
+          sha256: sha256File(join(f.filmDir, 'edit', 'delivery.mp4')),
+          md5: md5Buffer(delivBytes),
+          packaging: 'single_file',
+          remote: { object_id: 'drv-deliv-1', target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' },
+        },
+        {
+          path: shotPath,
+          category: 'shot',
+          size: shotBytes.length,
+          sha256: sha256File(shotAbs),
+          md5: md5Buffer(shotBytes),
+          packaging: 'volume_member',
+          remote: { volume_id: 'vol-01', target_folder: 'VideoStudio/片子/synth-film/工程/', version: 'v1' },
+        },
+      ],
+    };
+
+    // 正常校验通过并写出脱离工作目录的恢复索引（同时走真实 CLI 验证）
+    const manifestPath = join(tmp.root, 'manifest.json');
+    const remoteStatePath = join(tmp.root, 'remote-state.json');
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(remoteStatePath, `${JSON.stringify(store.state(), null, 2)}\n`);
+
+    const cliVerify = f.runVs(
+      ['storage', 'archive-verify', '--film', f.filmDir, '--manifest', manifestPath, '--readback-dir', store.dir, '--remote-state', remoteStatePath, '--json'],
+      f.env,
+    );
+    assert.equal(cliVerify.status, 0, cliVerify.stdout + cliVerify.stderr);
+    const okRes = JSON.parse(cliVerify.stdout);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.restore_verified, true);
+    assert.ok(okRes.detached_index_path && !okRes.detached_index_path.startsWith(f.filmDir), '恢复索引必须落在工作目录外');
+
+    // 失败场景 1：断网
+    const offline = verifyArchiveManifest(f.filmDir, {
+      manifest,
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      networkAvailable: false,
+      writeIndex: false,
+      env: f.env,
+    });
+    assert.equal(offline.ok, false);
+    assert.ok(offline.failures.some((x) => x.code === 'NETWORK_UNAVAILABLE'));
+
+    // 失败场景 2：缺卷（去掉第 2 卷）
+    const missingPart = verifyArchiveManifest(f.filmDir, {
+      manifest: { ...manifest, volumes: volumeMeta.slice(0, 1) },
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      writeIndex: false,
+      env: f.env,
+    });
+    assert.equal(missingPart.ok, false);
+    assert.ok(missingPart.failures.some((x) => x.code === 'VOLUME_INCOMPLETE'));
+
+    // 失败场景 3：回读篡改 1 字节
+    const tamperedStoreDir = join(tmp.root, 'tampered-store');
+    mkdirSync(tamperedStoreDir, { recursive: true });
+    const badDeliv = Buffer.from(delivBytes);
+    badDeliv[0] ^= 0xff;
+    writeFileSync(join(tamperedStoreDir, 'drv-deliv-1'), badDeliv);
+    for (const p of split.parts) writeFileSync(join(tamperedStoreDir, `drv-vol1-part${p.part_index}`), p.buffer);
+    const tampered = verifyArchiveManifest(f.filmDir, {
+      manifest,
+      readbackDir: tamperedStoreDir,
+      remoteState: store.state(),
+      writeIndex: false,
+      env: f.env,
+    });
+    assert.equal(tampered.ok, false);
+    assert.ok(tampered.failures.some((x) => x.code === 'DIGEST_MISMATCH'));
+
+    // 失败场景 4：远端在回收站
+    const trashedState = store.state();
+    trashedState.objects['drv-deliv-1'] = { ...trashedState.objects['drv-deliv-1'], trashed: true };
+    const trashed = verifyArchiveManifest(f.filmDir, {
+      manifest,
+      readbackDir: store.dir,
+      remoteState: trashedState,
+      writeIndex: false,
+      env: f.env,
+    });
+    assert.equal(trashed.ok, false);
+    assert.ok(trashed.failures.some((x) => x.code === 'REMOTE_TRASHED'));
+
+    // 失败场景 5：恶意分卷含软链条目
+    const evilTar = createTarBuffer([{ path: shotPath, content: Buffer.alloc(0), typeFlag: '2' }]);
+    const evilStore = makeReadbackStore(join(tmp.root, 'evil'));
+    evilStore.put('drv-deliv-1', delivBytes, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
+    evilStore.put('drv-evil-vol', evilTar, { target_folder: 'VideoStudio/片子/synth-film/工程/', version: 'v1' });
+    const evilRes = verifyArchiveManifest(f.filmDir, {
+      manifest: {
+        ...manifest,
+        volumes: [
+          {
+            volume_id: 'vol-01',
+            part_index: 1,
+            part_total: 1,
+            object_id: 'drv-evil-vol',
+            target_folder: 'VideoStudio/片子/synth-film/工程/',
+            version: 'v1',
+            size: evilTar.length,
+            sha256: sha256File(join(evilStore.dir, 'drv-evil-vol')),
+            md5: md5Buffer(evilTar),
+            members: [{ path: shotPath, size: shotBytes.length, sha256: sha256File(shotAbs), md5: md5Buffer(shotBytes) }],
+          },
+        ],
+      },
+      readbackDir: evilStore.dir,
+      remoteState: evilStore.state(),
+      writeIndex: false,
+      env: f.env,
+    });
+    assert.equal(evilRes.ok, false);
+    assert.ok(evilRes.failures.some((x) => x.code === 'UNSAFE_ARCHIVE_ENTRY'));
+
+    // 失败场景 6：未通过终验（未产生 accept-pass 记录的片子）保留本地副本
+    const unaccepted = makeAcceptReadyFilm(join(tmp.root, 'unacc'), tmp.env, { cloud: true });
+    const { verifyArchiveManifest: verifyUnacc } = await loadSandboxLib(unaccepted.signing, 'archive-verify.mjs');
+    const unaccRes = verifyUnacc(unaccepted.filmDir, {
+      manifest: {
+        schema: 1,
+        manifest_id: 'arc-unacc',
+        codename: 'synth-film',
+        project_version: 'g3-v1',
+        archive_kind: 'delivery',
+        target_folder: 'VideoStudio/片子/synth-film/交付/',
+        entries: [manifest.entries[0]],
+      },
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      writeIndex: false,
+      env: unaccepted.env,
+    });
+    assert.equal(unaccRes.ok, false);
+    assert.ok(unaccRes.failures.some((x) => x.code === 'ACCEPT_NOT_PASSED'));
+
+    // 删除原工作目录中的素材后，仅凭脱离工作目录的恢复索引即可完整恢复并核对
+    rmSync(shotAbs);
+    const restoreDir = join(tmp.root, 'restored-clean');
+    const restored = restoreFromRecoveryIndex({
+      indexPath: okRes.detached_index_path,
+      targetDir: restoreDir,
+      readbackDir: store.dir,
+      remoteState: store.state(),
+    });
+    assert.equal(restored.ok, true);
+    assert.equal(restored.restored_count, 2);
+    assert.equal(restored.remote_unchanged, true);
+    assert.ok(readFileSync(join(restoreDir, shotPath)).equals(shotBytes));
+    assert.ok(readFileSync(join(restoreDir, 'edit', 'delivery.mp4')).equals(delivBytes));
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC4 回收预览、受保护项跳过、删前复核路径替换/远端变更、中断重试与第二次回收为零', async () => {
+  const tmp = createTempEnv('vs-sc4-reclaim-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: true });
+    const { verifyArchiveManifest } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
+    const { previewReclaim, executeReclaim } = await loadSandboxLib(f.signing, 'storage-reclaim.mjs');
+
+    // 把片子目录初始化为 git 仓，并把一个文件设为受跟踪
+    execFileSync('git', ['init', '-q'], { cwd: f.filmDir });
+    const trackedRel = 'shots/S01/tracked-keep.mp4';
+    const trackedAbs = join(f.filmDir, trackedRel);
+    mkdirSync(join(f.filmDir, 'shots', 'S01'), { recursive: true });
+    writeFileSync(trackedAbs, Buffer.from('git-tracked-must-keep'));
+    execFileSync('git', ['add', trackedRel], { cwd: f.filmDir });
+
+    // 额外构造：2 个已验证可回收交付文件 + 1 个将被删前替换的交付文件 + 跨项目引用文件 + 软链 + 硬链 + 占位 + 未知文件
+    const d1 = join(f.filmDir, 'edit', 'delivery.mp4');
+    const d2 = join(f.filmDir, 'edit', 'delivery-extra.mp4');
+    const d3Swap = join(f.filmDir, 'edit', 'delivery-swap.mp4');
+    const d4Cross = join(f.filmDir, 'edit', 'delivery-cross.mp4');
+    writeFileSync(d2, Buffer.from('delivery-extra-payload-1111111111'));
+    writeFileSync(d3Swap, Buffer.from('delivery-swap-payload-2222222222'));
+    writeFileSync(d4Cross, Buffer.from('delivery-cross-payload-3333333333'));
+
+    // 软链、硬链、占位、未知文件
+    const outsideTarget = join(tmp.root, 'outside-secret.bin');
+    writeFileSync(outsideTarget, Buffer.from('outside-untouched'));
+    symlinkSync(outsideTarget, join(f.filmDir, 'shots', 'S01', 'sym.mp4'));
+    linkSync(outsideTarget, join(f.filmDir, 'shots', 'S01', 'hard.mp4'));
+    writeFileSync(join(f.filmDir, 'shots', 'S01', '.cloud-item.icloud'), Buffer.from('stub'));
+    writeFileSync(join(f.filmDir, 'unknown-notes.txt'), Buffer.from('do-not-delete'));
+
+    // 另一个项目引用了 d4Cross 的 sha256
+    const otherFilm = join(tmp.root, 'other-film');
+    mkdirSync(otherFilm, { recursive: true });
+    writeFileSync(join(otherFilm, 'shots.json'), JSON.stringify({ shots: [{ id: 'X1', ref_sha: sha256File(d4Cross) }] }));
+
+    // 补齐云端记录 + 重签 g3 + 终验 pass
+    const store = makeReadbackStore(tmp.root);
+    const delivPaths = ['edit/delivery.mp4', 'edit/delivery-extra.mp4', 'edit/delivery-swap.mp4', 'edit/delivery-cross.mp4'];
+    const covFiles = JSON.parse(f.runVs(['accept', 'files', '--film', f.filmDir, '--json'], f.env).stdout).files;
+    signGate(f.signing, f.filmDir, 'g3', covFiles, { words: '终验通过' });
+
+    const manifestEntries = [];
+    for (let i = 0; i < delivPaths.length; i += 1) {
+      const rel = delivPaths[i];
+      const abs = join(f.filmDir, rel);
+      const buf = readFileSync(abs);
+      const oid = `drv-d${i + 1}`;
+      store.put(oid, buf, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
+      const rec = f.runVs(['cloud', 'record', '--film', f.filmDir, '--file', rel, '--drive-id', oid, '--md5', md5Buffer(buf), '--size', String(buf.length), '--json'], f.env);
+      assert.equal(rec.status, 0, rec.stdout + rec.stderr);
+      manifestEntries.push({
+        path: rel,
+        category: 'delivery',
+        size: buf.length,
+        sha256: sha256File(abs),
+        md5: md5Buffer(buf),
+        packaging: 'single_file',
+        remote: { object_id: oid, target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' },
+      });
+    }
+
+    const acc = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(acc.status, 0, acc.stdout + acc.stderr);
+
+    const verified = verifyArchiveManifest(f.filmDir, {
+      manifest: {
+        schema: 1,
+        manifest_id: 'arc-sc4-01',
+        codename: 'synth-film',
+        project_version: 'g3-v2',
+        archive_kind: 'delivery',
+        target_folder: 'VideoStudio/片子/synth-film/交付/',
+        entries: manifestEntries,
+      },
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      env: f.env,
+    });
+    assert.equal(verified.ok, true, JSON.stringify(verified.failures));
+
+    // 同步盘根目录被拒
+    assert.throws(
+      () => previewReclaim(f.filmDir, { indexPath: verified.detached_index_path, remoteState: store.state(), rootKind: 'sync', env: f.env }),
+      (err) => err.ruleCode === 'UNSAFE_RECLAIM_ROOT',
+    );
+
+    // 预览清单：只读不删，列出 d1, d2, d3Swap（d4Cross 因跨项目引用被跳过，其余 Git/软硬链/占位/未知全跳过）
+    const preview = previewReclaim(f.filmDir, {
+      indexPath: verified.detached_index_path,
+      remoteState: store.state(),
+      otherFilmDirs: [otherFilm],
+      env: f.env,
+    });
+    assert.equal(preview.ok, true);
+    assert.deepEqual(
+      preview.candidates.map((c) => c.path).sort(),
+      ['edit/delivery-extra.mp4', 'edit/delivery-swap.mp4', 'edit/delivery.mp4'],
+    );
+    const skipCodes = new Map(preview.skipped.map((s) => [s.path, s.code]));
+    assert.equal(skipCodes.get(trackedRel), 'GIT_TRACKED');
+    assert.equal(skipCodes.get('shots/S01/sym.mp4'), 'SYMLINK_FORBIDDEN');
+    assert.equal(skipCodes.get('shots/S01/hard.mp4'), 'HARDLINK_FORBIDDEN');
+    assert.equal(skipCodes.get('shots/S01/.cloud-item.icloud'), 'PLACEHOLDER_FILE');
+    assert.equal(skipCodes.get('unknown-notes.txt'), 'UNKNOWN_FILE');
+    assert.equal(skipCodes.get('edit/delivery-cross.mp4'), 'CROSS_PROJECT_REFERENCED');
+    assert.equal(existsSync(d1), true, '预览阶段不得删除任何文件');
+
+    // 未批准回收直接拒绝
+    assert.throws(
+      () => executeReclaim(f.filmDir, { plan: preview, indexPath: verified.detached_index_path, remoteState: store.state(), approveReclaim: false, env: f.env }),
+      (err) => err.ruleCode === 'RECLAIM_NOT_APPROVED',
+    );
+
+    // 在执行前把 d3Swap 替换为指向外部文件的软链（模拟竞态/路径替换）
+    rmSync(d3Swap);
+    symlinkSync(outsideTarget, d3Swap);
+
+    // 模拟同卷并发写入导致实测磁盘余量不增反降（验证逻辑长度与同卷实测差值分开报告）
+    let probeCalls = 0;
+    const deltaProbe = () => {
+      probeCalls += 1;
+      return {
+        volume_id: 'vol-sc4',
+        pool_id: 'pool-sc4',
+        dev: preview.root_dev,
+        volume_free_bytes: probeCalls === 1 ? 200_000_000_000 : 199_999_000_000,
+        pool_free_bytes: probeCalls === 1 ? 200_000_000_000 : 199_999_000_000,
+      };
+    };
+
+    // 第 1 次执行：故意在删完第 1 个后中断（stopAfterCount: 1）
+    const run1 = executeReclaim(f.filmDir, {
+      plan: preview,
+      indexPath: verified.detached_index_path,
+      remoteState: store.state(),
+      otherFilmDirs: [otherFilm],
+      approveReclaim: true,
+      stopAfterCount: 1,
+      probeFn: deltaProbe,
+      env: f.env,
+    });
+    assert.equal(run1.interrupted, true);
+    assert.equal(run1.reclaimed_count, 1);
+    assert.ok(run1.logical_bytes_reclaimed > 0);
+    assert.equal(run1.volume_free_delta_bytes, -1_000_000, '逻辑长度与实测同卷可用量差值须分开报告');
+
+    // 中断后重跑：完成剩余合法候选（d2），跳过被软链替换的 d3Swap
+    const run2 = executeReclaim(f.filmDir, {
+      plan: preview,
+      indexPath: verified.detached_index_path,
+      remoteState: store.state(),
+      otherFilmDirs: [otherFilm],
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(run2.ok, true);
+    assert.equal(run2.interrupted, false);
+    assert.equal(run2.reclaimed_count, 1);
+    assert.equal(run2.already_reclaimed_count, 1);
+    assert.ok(run2.skipped.some((s) => s.path === 'edit/delivery-swap.mp4' && s.code === 'SYMLINK_FORBIDDEN'));
+
+    // 再次重试（第三次）：幂等，回收数量必须为 0
+    const run3 = executeReclaim(f.filmDir, {
+      plan: preview,
+      indexPath: verified.detached_index_path,
+      remoteState: store.state(),
+      otherFilmDirs: [otherFilm],
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(run3.ok, true);
+    assert.equal(run3.reclaimed_count, 0, '重试回收必须幂等，第二次完整运行回收为零');
+    assert.equal(run3.logical_bytes_reclaimed, 0);
+    assert.equal(run3.already_reclaimed_count, 2);
+
+    // 确认外部文件、受跟踪文件、跨项目引用文件、未知文件、film.json 与远端对象均未被改动
+    assert.equal(readFileSync(outsideTarget, 'utf8'), 'outside-untouched');
+    assert.equal(existsSync(trackedAbs), true);
+    assert.equal(existsSync(d4Cross), true);
+    assert.equal(existsSync(join(f.filmDir, 'unknown-notes.txt')), true);
+    assert.equal(existsSync(join(f.filmDir, 'film.json')), true);
+    assert.equal(existsSync(join(store.dir, 'drv-d1')), true);
+    assert.equal(existsSync(join(store.dir, 'drv-d2')), true);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只留本机均保护本地副本不被删除', async () => {
+  const tmp = createTempEnv('vs-sc4-remote-local-');
+  try {
+    // 1. 只留本机（archive: local）禁止回收
+    const localFilm = makeAcceptReadyFilm(join(tmp.root, 'loc'), tmp.env, { cloud: false, archive: 'local' });
+    const { previewReclaim: previewLocal } = await loadSandboxLib(localFilm.signing, 'storage-reclaim.mjs');
+    const locRec = localFilm.runVs(['cloud', 'local', '--film', localFilm.filmDir, '--json'], localFilm.env);
+    assert.equal(locRec.status, 0, locRec.stdout + locRec.stderr);
+    const locAcc = localFilm.runVs(['accept', '--film', localFilm.filmDir, '--sessions-closed', '--json'], localFilm.env);
+    assert.equal(locAcc.status, 0, locAcc.stdout + locAcc.stderr);
+    assert.equal(JSON.parse(locAcc.stdout).archive_verification.archive_mode, 'local');
+    assert.throws(
+      () =>
+        previewLocal(localFilm.filmDir, {
+          index: { schema: 1, manifest_id: 'fake', codename: 'synth-film', restore_verified: true, entries: [] },
+          env: localFilm.env,
+        }),
+      (err) => err.ruleCode === 'LOCAL_ONLY_ARCHIVE',
+    );
+
+    // 2. 预览通过后、执行前远端版本变更 → 删前复核跳过该文件，保留本地副本
+    const f = makeAcceptReadyFilm(join(tmp.root, 'rem'), tmp.env, { cloud: true });
+    const { verifyArchiveManifest } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
+    const { previewReclaim, executeReclaim } = await loadSandboxLib(f.signing, 'storage-reclaim.mjs');
+    const acc = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(acc.status, 0, acc.stdout + acc.stderr);
+
+    const store = makeReadbackStore(join(tmp.root, 'rem-store'));
+    const delivAbs = join(f.filmDir, 'edit', 'delivery.mp4');
+    const delivBuf = readFileSync(delivAbs);
+    store.put('drv-live-1', delivBuf, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
+
+    const verified = verifyArchiveManifest(f.filmDir, {
+      manifest: {
+        schema: 1,
+        manifest_id: 'arc-live-1',
+        codename: 'synth-film',
+        project_version: 'g3-v1',
+        archive_kind: 'delivery',
+        target_folder: 'VideoStudio/片子/synth-film/交付/',
+        entries: [
+          {
+            path: 'edit/delivery.mp4',
+            category: 'delivery',
+            size: delivBuf.length,
+            sha256: sha256File(delivAbs),
+            md5: md5Buffer(delivBuf),
+            packaging: 'single_file',
+            remote: { object_id: 'drv-live-1', target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' },
+          },
+        ],
+      },
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      env: f.env,
+    });
+    assert.equal(verified.ok, true);
+
+    const plan = previewReclaim(f.filmDir, {
+      indexPath: verified.detached_index_path,
+      remoteState: store.state(),
+      env: f.env,
+    });
+    assert.equal(plan.candidate_count, 1);
+
+    // 执行前远端版本漂移为 v2
+    const driftedState = store.state();
+    driftedState.objects['drv-live-1'] = { ...driftedState.objects['drv-live-1'], version: 'v2' };
+    const execRes = executeReclaim(f.filmDir, {
+      plan,
+      indexPath: verified.detached_index_path,
+      remoteState: driftedState,
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(execRes.reclaimed_count, 0);
+    assert.equal(execRes.skipped[0].code, 'REMOTE_VERSION_MISMATCH');
+    assert.equal(existsSync(delivAbs), true, '远端版本漂移时必须保留本地副本');
+  } finally {
+    tmp.cleanup();
+  }
+});

@@ -1,0 +1,932 @@
+// 验收后工作副本预览清单与安全幂等回收（PraiseZhu/ai-workspace#752，SC4 & SC5）。
+//
+// 核心约束：
+// 1. 仅在终验通过（acceptance/accept-<N>.json 与 build-accept 共用同一份结果）、获准回收、恢复已证实后，
+//    处理预览清单内由工坊管理的独立临时副本。
+// 2. 跳过 Git 受跟踪文件、软硬链接、路径替换、挂载变化、占位文件、同步/镜像/未知根、仍在制作或跨项目引用的素材及未知文件。
+// 3. 独占锁覆盖逐项复查与删除；保留逐项进度日志，中断后重跑重查，第二次回收为零。
+// 4. 不删云端，不靠重建 assets.json 掩盖缺失；分开报告文件逻辑长度与同卷可用量实测差值。
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { verifyApprovalFile, verifyGate } from './approvals.mjs';
+import {
+  createReadbackChannel,
+  isCloudPlaceholder,
+  readDetachedRecoveryIndex,
+  readLatestAcceptResult,
+  validateSafeRelPath,
+} from './archive-verify.mjs';
+import { readOrders } from './audit.mjs';
+import { computeScope, readFilm, readJsonFile, sha256File, toPosixRel } from './film.mjs';
+import { EXIT_CODES, VsError, resolveStateDir } from './paths.mjs';
+import { defaultIsWriterAlive, listStorageReservations, probeVolume } from './storage-preflight.mjs';
+
+export const RECLAIM_PLAN_SCHEMA = 1;
+
+const FORBIDDEN_ROOT_PATTERNS = [
+  /(?:^|\/)Google Drive(?:\/|$)/i,
+  /(?:^|\/)CloudStorage(?:\/|$)/i,
+  /(?:^|\/)Mobile Documents(?:\/|$)/i,
+  /(?:^|\/)iCloud Drive(?:\/|$)/i,
+  /(?:^|\/)Dropbox(?:\/|$)/i,
+  /(?:^|\/)OneDrive(?:\/|$)/i,
+  /(?:^|\/)\.claude(?:\/|$)/i,
+  /(?:^|\/)\.local\/state(?:\/|$)/i,
+  /(?:^|\/)Backups\.backupdb(?:\/|$)/i,
+  /(?:^|\/)TimeMachine(?:\/|$)/i,
+];
+
+const RECLAIMABLE_PREFIXES = ['shots/', 'renders/', 'tmp/', 'edit/delivery', 'delivery/', 'edit/master', 'characters/', 'audio/'];
+const PROTECTED_EXACT = new Set([
+  'film.json',
+  'shots.json',
+  'bible.json',
+  'orders.jsonl',
+  'workers.jsonl',
+  'pauses.jsonl',
+  'assets.json',
+  'storage-policy.json',
+  'legacy-migration.json',
+  '.gitignore',
+]);
+const PROTECTED_PREFIXES = ['approvals/', 'acceptance/', 'qc/', 'review/', 'prompts/', '.git/'];
+const CHROME_PROFILE_RE = /^chrome-profile-(\d+)-[0-9a-f]+$/;
+const EDIT_LOCK_RE = /\.(lock|editing|in-use|lck)$/i;
+
+function lstatOrNull(p) {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function isProtectedPath(relPath) {
+  if (PROTECTED_EXACT.has(relPath)) return true;
+  if (PROTECTED_PREFIXES.some((p) => relPath.startsWith(p))) return true;
+  if (/^refs\/photos\//i.test(relPath)) return true;
+  if (relPath.endsWith('/.gitignore') || relPath === '.gitignore') return true;
+  return false;
+}
+
+function isReclaimableScope(relPath) {
+  if (isProtectedPath(relPath)) return false;
+  return RECLAIMABLE_PREFIXES.some((p) => relPath.startsWith(p));
+}
+
+export function assertSafeFilmRoot(filmDir, { rootKind } = {}) {
+  const abs = resolve(filmDir);
+  if (rootKind && ['sync', 'mirror', 'streaming', 'placeholder', 'unknown'].includes(String(rootKind).toLowerCase())) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'UNSAFE_RECLAIM_ROOT',
+      `拒绝在同步/镜像/串流/占位或未知根目录下回收：root_kind=${rootKind}`,
+      { film_dir: abs, root_kind: rootKind },
+    );
+  }
+  const st = lstatOrNull(abs);
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'UNSAFE_RECLAIM_ROOT',
+      `片子根目录不存在、为软链或不是目录：${abs}`,
+      { film_dir: abs },
+    );
+  }
+  const real = realpathSync(abs);
+  const posixReal = real.replace(/\\/g, '/');
+  for (const re of FORBIDDEN_ROOT_PATTERNS) {
+    if (re.test(posixReal) || re.test(abs.replace(/\\/g, '/'))) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'UNSAFE_RECLAIM_ROOT',
+        `片子根目录位于同步盘、备份或受保护运行态路径内，拒绝回收：${abs}`,
+        { film_dir: abs, realpath: real },
+      );
+    }
+  }
+  const filmJsonSt = lstatOrNull(join(abs, 'film.json'));
+  if (!filmJsonSt || filmJsonSt.isSymbolicLink() || !filmJsonSt.isFile()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'UNSAFE_RECLAIM_ROOT',
+      `目录缺少工坊管理的 film.json，不是受管片子根：${abs}`,
+      { film_dir: abs },
+    );
+  }
+  return { abs, real, dev: st.dev };
+}
+
+// 检查片子根到目标文件的每一段：无软链、设备号不变。
+function verifyPathChainNoSymlink(filmRoot, relPath, expectedDev) {
+  const clean = validateSafeRelPath(relPath, '回收路径');
+  const parts = clean.split('/');
+  let cur = filmRoot;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = join(cur, parts[i]);
+    const st = lstatOrNull(cur);
+    if (!st) return { ok: false, code: 'FILE_MISSING', reason: `文件不存在：${clean}`, abs: cur };
+    if (st.isSymbolicLink()) {
+      return {
+        ok: false,
+        code: i < parts.length - 1 ? 'PATH_REPLACED' : 'SYMLINK_FORBIDDEN',
+        reason: i < parts.length - 1 ? `父目录被替换为软链：${parts.slice(0, i + 1).join('/')}` : `目标是软链：${clean}`,
+        abs: cur,
+      };
+    }
+    if (expectedDev !== undefined && expectedDev !== null && st.dev !== expectedDev) {
+      return { ok: false, code: 'MOUNT_CHANGED', reason: `路径跨挂载点或挂载已变化：${clean}`, abs: cur };
+    }
+    if (i < parts.length - 1 && !st.isDirectory()) {
+      return { ok: false, code: 'PATH_REPLACED', reason: `父路径不是目录：${clean}`, abs: cur };
+    }
+    if (i === parts.length - 1) {
+      if (!st.isFile()) return { ok: false, code: 'NOT_REGULAR_FILE', reason: `不是普通文件：${clean}`, abs: cur };
+      if (st.nlink > 1) {
+        return { ok: false, code: 'HARDLINK_FORBIDDEN', reason: `硬链接文件（nlink=${st.nlink}），跳过回收：${clean}`, abs: cur };
+      }
+      return { ok: true, abs: cur, stat: st };
+    }
+  }
+  return { ok: false, code: 'FILE_MISSING', reason: `路径无效：${clean}`, abs: join(filmRoot, clean) };
+}
+
+// 收集 Git 仓库中的受跟踪文件集合（若在 Git 仓内但 git 失败，fail-closed）
+function listGitTrackedRelPaths(filmDir) {
+  const probe = spawnSync('git', ['-C', filmDir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 5000 });
+  if (probe.error) {
+    if (existsSync(join(filmDir, '.git'))) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'GIT_CHECK_FAILED', `无法核对 Git 受跟踪文件：${probe.error.message}`);
+    }
+    return new Set();
+  }
+  if (probe.status !== 0) return new Set();
+  const top = realpathSync(probe.stdout.trim());
+  const filmReal = realpathSync(filmDir);
+  const res = spawnSync('git', ['-C', top, 'ls-files', '-z'], { encoding: 'utf8', timeout: 5000, maxBuffer: 32 * 1024 * 1024 });
+  if (res.error || res.status !== 0) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'GIT_CHECK_FAILED', 'git ls-files 执行失败，无法排除受跟踪文件');
+  }
+  const tracked = new Set();
+  for (const item of res.stdout.split('\0')) {
+    if (!item) continue;
+    const abs = resolve(top, item);
+    if (abs === filmReal || abs.startsWith(`${filmReal}/`) || abs.startsWith(`${filmReal}\\`)) {
+      tracked.add(toPosixRel(filmReal, abs));
+    }
+  }
+  return tracked;
+}
+
+// 收集活跃制作占用：未收取订单、在跑渲染、编辑锁、活跃预留、排队任务
+function collectActiveOccupation(filmDir, film, { env = process.env, queuedTasks = [], openWriters = [], isWriterAliveFn = defaultIsWriterAlive } = {}) {
+  const activeShots = new Set();
+  const activePaths = new Set();
+  const activeShas = new Set();
+  const blockers = [];
+
+  // 1. orders.jsonl 中未收取且未失败的在途单
+  const orders = readOrders(filmDir);
+  const settled = new Set(
+    orders
+      .filter((o) => o.type === 'collect' || o.source === 'collect' || o.type === 'fail')
+      .map((o) => o.order_id),
+  );
+  for (const o of orders) {
+    if (o.type === 'order' && !settled.has(o.order_id)) {
+      if (o.shot) activeShots.add(String(o.shot));
+      if (o.input_sha) activeShas.add(String(o.input_sha).toLowerCase());
+      for (const rs of Array.isArray(o.ref_shas) ? o.ref_shas : []) activeShas.add(String(rs).toLowerCase());
+      blockers.push(`未收取订单 ${o.order_id}（镜头 ${o.shot || '未知'}）`);
+    }
+  }
+
+  // 2. 在跑的代码渲染
+  const renderTmp = join(filmDir, 'tmp', 'render');
+  if (existsSync(renderTmp)) {
+    const st = lstatOrNull(renderTmp);
+    if (st && st.isDirectory() && !st.isSymbolicLink()) {
+      for (const shotEntry of readdirSync(renderTmp, { withFileTypes: true })) {
+        if (!shotEntry.isDirectory()) continue;
+        const shotDir = join(renderTmp, shotEntry.name);
+        for (const entry of readdirSync(shotDir, { withFileTypes: true })) {
+          const m = CHROME_PROFILE_RE.exec(entry.name);
+          if (m && entry.isDirectory()) {
+            const status = isWriterAliveFn({ pid: Number(m[1]) });
+            if (status !== 'dead') {
+              activeShots.add(shotEntry.name);
+              blockers.push(`镜头 ${shotEntry.name} 渲染写入者状态为 ${status}（pid=${m[1]}）`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. 活跃空间预留（同一片子目录）
+  const filmReal = realpathSync(filmDir);
+  const { reservations } = listStorageReservations({ env, isWriterAliveFn });
+  for (const r of reservations) {
+    if (r.writer_status === 'dead') continue;
+    let rReal = r.film_dir;
+    try {
+      if (r.film_dir && existsSync(r.film_dir)) rReal = realpathSync(r.film_dir);
+    } catch {
+      // keep raw
+    }
+    if (r.film_codename === film.codename || rReal === filmReal) {
+      blockers.push(`活跃空间预留 ${r.task_key}（writer=${r.writer_status}）`);
+    }
+  }
+
+  // 4. 外部传入的排队任务 / 重试 / 打开的编辑写入者
+  for (const q of queuedTasks || []) {
+    if (!q) continue;
+    if (typeof q === 'string') activePaths.add(q.replace(/^\.\//, ''));
+    else {
+      if (q.path) activePaths.add(String(q.path).replace(/^\.\//, ''));
+      if (q.shot) activeShots.add(String(q.shot));
+      if (q.sha256) activeShas.add(String(q.sha256).toLowerCase());
+      if (q.status === 'unknown') blockers.push(`排队任务状态不明：${q.id || q.path || 'unknown'}`);
+    }
+  }
+  for (const w of openWriters || []) {
+    if (!w) continue;
+    if (typeof w === 'string') activePaths.add(w.replace(/^\.\//, ''));
+    else {
+      if (w.path) activePaths.add(String(w.path).replace(/^\.\//, ''));
+      if (w.sha256) activeShas.add(String(w.sha256).toLowerCase());
+      if (w.unknown === true) blockers.push(`写入占用状态不明：${w.path || 'unknown'}`);
+    }
+  }
+
+  return { activeShots, activePaths, activeShas, blockers };
+}
+
+// 扫描其他项目目录，提取被跨项目引用的路径与 sha256
+function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
+  const selfReal = realpathSync(selfFilmDir);
+  const refShas = new Set();
+  const refAbsPaths = new Set();
+  const refRelHints = new Set();
+
+  function scanValue(val, baseDir) {
+    if (!val) return;
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (/^[0-9a-f]{64}$/i.test(s)) {
+        refShas.add(s.toLowerCase());
+        return;
+      }
+      if (s.includes('/') && !s.startsWith('http://') && !s.startsWith('https://')) {
+        const candidateAbs = resolve(baseDir, s);
+        refAbsPaths.add(candidateAbs);
+        try {
+          if (existsSync(candidateAbs)) refAbsPaths.add(realpathSync(candidateAbs));
+        } catch {
+          // ignore
+        }
+        refRelHints.add(s.replace(/^\.\//, ''));
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const x of val) scanValue(x, baseDir);
+      return;
+    }
+    if (typeof val === 'object') {
+      for (const v of Object.values(val)) scanValue(v, baseDir);
+    }
+  }
+
+  for (const rawOther of otherFilmDirs || []) {
+    if (!rawOther || !existsSync(rawOther)) continue;
+    const otherReal = realpathSync(rawOther);
+    if (otherReal === selfReal) continue;
+    for (const rel of ['film.json', 'shots.json', 'bible.json', 'edit/edl.json']) {
+      const p = join(otherReal, rel);
+      const st = lstatOrNull(p);
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+      try {
+        scanValue(JSON.parse(readFileSync(p, 'utf8')), otherReal);
+      } catch {
+        // 无法读取其他项目引用时保守记录，不静默忽略
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `无法核对跨项目引用文件：${p}`);
+      }
+    }
+    const ordersPath = join(otherReal, 'orders.jsonl');
+    const ost = lstatOrNull(ordersPath);
+    if (ost && !ost.isSymbolicLink() && ost.isFile()) {
+      for (const line of readFileSync(ordersPath, 'utf8').split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          scanValue(JSON.parse(line), otherReal);
+        } catch {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `无法解析其他项目订单引用：${ordersPath}`);
+        }
+      }
+    }
+  }
+  return { refShas, refAbsPaths, refRelHints };
+}
+
+function walkFilmWorkspace(filmDir) {
+  const entries = [];
+  function walk(absDir) {
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      if (entry.name === '.git') continue;
+      const abs = join(absDir, entry.name);
+      const rel = toPosixRel(filmDir, abs);
+      if (entry.isSymbolicLink()) {
+        entries.push({ abs, rel, isSymlink: true, isDir: false });
+        continue;
+      }
+      if (entry.isDirectory()) {
+        walk(abs);
+        continue;
+      }
+      entries.push({ abs, rel, isSymlink: false, isDir: false });
+    }
+  }
+  walk(filmDir);
+  entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return entries;
+}
+
+function checkRemoteEntryAlive(channel, indexEntry, volumeById) {
+  if (!channel) {
+    return { ok: false, code: 'REMOTE_CHANNEL_MISSING', reason: '缺少远端复核通道，无法确认远端状态' };
+  }
+  try {
+    if (indexEntry.packaging === 'volume_member') {
+      const parts = volumeById.get(indexEntry.remote?.volume_id) || [];
+      if (!parts.length) {
+        return { ok: false, code: 'VOLUME_INCOMPLETE', reason: `恢复索引缺少分卷记录：${indexEntry.remote?.volume_id}` };
+      }
+      for (const p of parts) {
+        const meta = channel.statRemote(p.object_id);
+        if (!meta?.exists) return { ok: false, code: 'REMOTE_MISSING', reason: `分卷远端对象不存在：${p.object_id}` };
+        if (meta.trashed) return { ok: false, code: 'REMOTE_TRASHED', reason: `分卷远端对象已进回收站：${p.object_id}` };
+        if (!meta.readable || meta.permissions_ok === false) {
+          return { ok: false, code: 'REMOTE_UNREADABLE', reason: `分卷远端对象不可读：${p.object_id}` };
+        }
+        if (p.version && meta.version && String(meta.version) !== String(p.version)) {
+          return { ok: false, code: 'REMOTE_VERSION_MISMATCH', reason: `分卷远端版本变化：${p.object_id}` };
+        }
+      }
+      return { ok: true };
+    }
+    const oid = indexEntry.remote?.object_id;
+    const meta = channel.statRemote(oid);
+    if (!meta?.exists) return { ok: false, code: 'REMOTE_MISSING', reason: `远端对象不存在：${oid}` };
+    if (meta.placeholder || meta.stub || meta.cloud_only) {
+      return { ok: false, code: 'PLACEHOLDER_REMOTE', reason: `远端对象是占位文件：${oid}` };
+    }
+    if (meta.trashed) return { ok: false, code: 'REMOTE_TRASHED', reason: `远端对象位于回收站：${oid}` };
+    if (!meta.readable || meta.permissions_ok === false) {
+      return { ok: false, code: 'REMOTE_UNREADABLE', reason: `远端对象不可读或权限不足：${oid}` };
+    }
+    if (indexEntry.remote?.version && meta.version && String(meta.version) !== String(indexEntry.remote.version)) {
+      return {
+        ok: false,
+        code: 'REMOTE_VERSION_MISMATCH',
+        reason: `远端版本已变更（预期 ${indexEntry.remote.version}，实际 ${meta.version}）`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, code: err?.ruleCode || 'REMOTE_CHECK_FAILED', reason: err?.message || '远端复核失败' };
+  }
+}
+
+function assertReclaimPreconditions(
+  filmDir,
+  { index, indexPath, env = process.env, configPath, rootKind, allowReclaimedCoveredFiles = false } = {},
+) {
+  const rootInfo = assertSafeFilmRoot(filmDir, { rootKind });
+  const film = readFilm(rootInfo.abs);
+
+  // 1. 终验必须通过（与 build-accept 复用同一份 acceptance/accept-<N>.json）
+  const acceptRes = readLatestAcceptResult(rootInfo.abs);
+  if (!acceptRes || acceptRes.verdict !== 'pass') {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'ACCEPT_NOT_PASSED',
+      acceptRes
+        ? `终验未通过（${acceptRes.file}，verdict=${acceptRes.verdict}），禁止回收本地工作副本`
+        : '尚未完成并通过交片终验（acceptance/accept-<N>.json），禁止回收本地工作副本',
+    );
+  }
+  if (acceptRes.codename !== film.codename) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'ACCEPT_CODENAME_MISMATCH', '终验记录与片子代号不符');
+  }
+
+  // 2. 核对关卡 3 签名仍有效且不是只留本机（执行/重试阶段允许已被本次回收移走的交付文件缺席，仍验签名、副本、防回滚与范围指纹）
+  let g3;
+  if (allowReclaimedCoveredFiles && acceptRes.g3?.approval_file) {
+    g3 = verifyApprovalFile(rootInfo.abs, join(rootInfo.abs, acceptRes.g3.approval_file), {
+      gate: 'g3',
+      env,
+      configPath,
+      checkCoveredFiles: false,
+      checkScope: false,
+    });
+    const currentScope = computeScope(rootInfo.abs).scope_sha256;
+    if (g3.payload?.scope_sha256 && g3.payload.scope_sha256 !== currentScope) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'SCOPE_MISMATCH',
+        `片子范围指纹已变化（g3=${g3.payload.scope_sha256}，当前=${currentScope}），中止回收`,
+      );
+    }
+  } else {
+    g3 = verifyGate(rootInfo.abs, 'g3', { env, configPath, checkScope: true });
+  }
+  if (g3.payload?.archive === 'local') {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'LOCAL_ONLY_ARCHIVE',
+      '关卡 3 已签只留本机（archive=local），本地副本是唯一副本，禁止回收',
+    );
+  }
+  if (acceptRes.g3?.version && acceptRes.g3.version !== g3.version) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'ACCEPT_STALE',
+      `终验绑定关卡 3 v${acceptRes.g3.version}，当前已变为 v${g3.version}，须重跑终验后才可回收`,
+    );
+  }
+
+  // 3. 核对脱离工作目录的恢复索引且已通过恢复核验
+  const loadedIndex = index || (indexPath ? readDetachedRecoveryIndex(indexPath).data : null);
+  if (!loadedIndex) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RECOVERY_INDEX_MISSING', '缺少脱离工作目录的恢复索引，禁止回收');
+  }
+  if (loadedIndex.restore_verified !== true) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RESTORE_NOT_VERIFIED', '归档尚未完成独立回读与隔离恢复验证，禁止回收');
+  }
+  if (loadedIndex.codename !== film.codename) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RECOVERY_INDEX_MISMATCH', '恢复索引代号与片子不符');
+  }
+  if (loadedIndex.g3_version && loadedIndex.g3_version !== g3.version) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RECOVERY_INDEX_STALE', '恢复索引绑定的关卡 3 版本已过期');
+  }
+
+  return { rootInfo, film, acceptRes, g3, recoveryIndex: loadedIndex };
+}
+
+function buildVolumeMap(recoveryIndex) {
+  const map = new Map();
+  for (const v of recoveryIndex.volumes || []) {
+    if (!map.has(v.volume_id)) map.set(v.volume_id, []);
+    map.get(v.volume_id).push(v);
+  }
+  return map;
+}
+
+function evaluateOneFile({
+  rel,
+  rootInfo,
+  trackedSet,
+  indexByPath,
+  volumeById,
+  occupation,
+  crossRefs,
+  channel,
+}) {
+  if (isProtectedPath(rel)) {
+    return { eligible: false, code: 'PROTECTED_METADATA', reason: '受保护的工坊控制或元数据文件' };
+  }
+  if (isCloudPlaceholder(rel)) {
+    return { eligible: false, code: 'PLACEHOLDER_FILE', reason: '云端占位文件，跳过回收' };
+  }
+  if (EDIT_LOCK_RE.test(rel)) {
+    return { eligible: false, code: 'IN_USE_OR_RACE', reason: '编辑锁或占用标记文件，跳过回收' };
+  }
+
+  const chain = verifyPathChainNoSymlink(rootInfo.abs, rel, rootInfo.dev);
+  if (!chain.ok) {
+    return { eligible: false, code: chain.code, reason: chain.reason };
+  }
+
+  if (trackedSet.has(rel)) {
+    return { eligible: false, code: 'GIT_TRACKED', reason: 'Git 受跟踪文件，禁止回收' };
+  }
+
+  if (!isReclaimableScope(rel)) {
+    return { eligible: false, code: 'UNKNOWN_FILE', reason: '不在工坊可回收工作副本范围内（未知文件），跳过回收' };
+  }
+
+  const idxEntry = indexByPath.get(rel);
+  if (!idxEntry) {
+    return { eligible: false, code: 'NOT_IN_VERIFIED_ARCHIVE', reason: '不在已证实可恢复的归档清单内，保留本地副本' };
+  }
+
+  // 检查是否在制作中或存在编辑锁
+  if (occupation.blockers.length > 0) {
+    return { eligible: false, code: 'IN_USE_OR_RACE', reason: `项目存在活跃占用：${occupation.blockers[0]}` };
+  }
+  const shotMatch = rel.match(/^shots\/([^/]+)\//);
+  if (shotMatch && occupation.activeShots.has(shotMatch[1])) {
+    return { eligible: false, code: 'IN_USE_OR_RACE', reason: `镜头 ${shotMatch[1]} 仍在制作中` };
+  }
+  if (occupation.activePaths.has(rel) || existsSync(`${chain.abs}.lock`) || existsSync(`${chain.abs}.editing`)) {
+    return { eligible: false, code: 'IN_USE_OR_RACE', reason: `文件正在使用或处于编辑锁定：${rel}` };
+  }
+
+  // 计算实际内容摘要并比对恢复索引
+  const actualSha = sha256File(chain.abs);
+  if (chain.stat.size !== idxEntry.size || actualSha !== idxEntry.sha256) {
+    return {
+      eligible: false,
+      code: 'CONTENT_CHANGED',
+      reason: `本地文件与已验证归档清单内容不一致（size=${chain.stat.size}/${idxEntry.size}），保留本地副本`,
+    };
+  }
+
+  if (occupation.activeShas.has(actualSha)) {
+    return { eligible: false, code: 'IN_USE_OR_RACE', reason: '文件内容被在途任务引用，跳过回收' };
+  }
+
+  // 检查跨项目引用
+  const realFile = realpathSync(chain.abs);
+  if (crossRefs.refShas.has(actualSha) || crossRefs.refAbsPaths.has(chain.abs) || crossRefs.refAbsPaths.has(realFile)) {
+    return { eligible: false, code: 'CROSS_PROJECT_REFERENCED', reason: '被其他项目引用，保留本地副本' };
+  }
+
+  // 复核远端版本、可访问性与非回收站状态
+  const remoteCheck = checkRemoteEntryAlive(channel, idxEntry, volumeById);
+  if (!remoteCheck.ok) {
+    return { eligible: false, code: remoteCheck.code, reason: remoteCheck.reason };
+  }
+
+  return {
+    eligible: true,
+    candidate: {
+      path: rel,
+      size: chain.stat.size,
+      sha256: actualSha,
+      ino: chain.stat.ino,
+      dev: chain.stat.dev,
+      mtime_ms: Math.floor(chain.stat.mtimeMs),
+      category: idxEntry.category,
+      remote_object_id: idxEntry.remote?.object_id || null,
+      remote_volume_id: idxEntry.remote?.volume_id || null,
+      remote_version: idxEntry.remote?.version || null,
+    },
+  };
+}
+
+// ---------- 1. 只读预览回收清单 ----------
+
+export function previewReclaim(
+  filmDir,
+  {
+    index,
+    indexPath,
+    channel,
+    readbackDir,
+    remoteState,
+    remoteStatePath,
+    networkAvailable = true,
+    otherFilmDirs = [],
+    queuedTasks = [],
+    openWriters = [],
+    rootKind,
+    env = process.env,
+    configPath,
+    isWriterAliveFn = defaultIsWriterAlive,
+  } = {},
+) {
+  const { rootInfo, film, acceptRes, g3, recoveryIndex } = assertReclaimPreconditions(filmDir, {
+    index,
+    indexPath,
+    env,
+    configPath,
+    rootKind,
+  });
+
+  const loadedRemoteState =
+    remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
+  const activeChannel =
+    channel || createReadbackChannel({ readbackDir, remoteState: loadedRemoteState, networkAvailable });
+
+  const trackedSet = listGitTrackedRelPaths(rootInfo.abs);
+  const occupation = collectActiveOccupation(rootInfo.abs, film, { env, queuedTasks, openWriters, isWriterAliveFn });
+  const crossRefs = collectCrossProjectReferences(rootInfo.abs, otherFilmDirs);
+  const indexByPath = new Map(recoveryIndex.entries.map((e) => [e.path, e]));
+  const volumeById = buildVolumeMap(recoveryIndex);
+
+  const candidates = [];
+  const skipped = [];
+
+  for (const item of walkFilmWorkspace(rootInfo.abs)) {
+    const res = evaluateOneFile({
+      rel: item.rel,
+      rootInfo,
+      trackedSet,
+      indexByPath,
+      volumeById,
+      occupation,
+      crossRefs,
+      channel: activeChannel,
+    });
+    if (res.eligible) {
+      candidates.push(res.candidate);
+    } else if (res.code !== 'PROTECTED_METADATA') {
+      skipped.push({ path: item.rel, code: res.code, reason: res.reason });
+    }
+  }
+
+  const planHash = createHash('sha256')
+    .update(JSON.stringify({ codename: film.codename, manifest_id: recoveryIndex.manifest_id, candidates }))
+    .digest('hex')
+    .slice(0, 16);
+
+  return {
+    ok: true,
+    schema: RECLAIM_PLAN_SCHEMA,
+    plan_id: `reclaim-${planHash}`,
+    codename: film.codename,
+    film_dir: rootInfo.abs,
+    root_realpath: rootInfo.real,
+    root_dev: rootInfo.dev,
+    g3_version: g3.version,
+    accept_record: { file: acceptRes.file, round: acceptRes.round, verdict: acceptRes.verdict },
+    recovery_index_id: recoveryIndex.manifest_id,
+    created_at: new Date().toISOString(),
+    candidates,
+    skipped,
+    candidate_count: candidates.length,
+    skipped_count: skipped.length,
+    total_candidate_logical_bytes: candidates.reduce((acc, c) => acc + c.size, 0),
+  };
+}
+
+// ---------- 2. 独占锁与逐项进度日志 ----------
+
+function withReclaimLock(filmDir, env, fn) {
+  const lockBase = join(resolveStateDir({ env }), 'reclaim-locks');
+  mkdirSync(lockBase, { recursive: true, mode: 0o700 });
+  const hash = createHash('sha256').update(realpathSync(filmDir)).digest('hex').slice(0, 24);
+  const lockDir = join(lockBase, `lock-${hash}`);
+  try {
+    mkdirSync(lockDir, { mode: 0o700 });
+    writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'IN_USE_OR_RACE',
+        '当前片子已有回收或占用锁生效，拒绝并发回收',
+        { lock_dir: lockDir },
+      );
+    }
+    throw err;
+  }
+  try {
+    return fn();
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
+function progressJournalPath(planId, env) {
+  const dir = join(resolveStateDir({ env }), 'reclaim-progress');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const safeId = String(planId).replace(/[^A-Za-z0-9._-]/g, '_');
+  return join(dir, `${safeId}.jsonl`);
+}
+
+function readProgressJournal(journalPath) {
+  const map = new Map();
+  const st = lstatOrNull(journalPath);
+  if (!st) return map;
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'SYMLINK_FORBIDDEN', `进度日志不是普通文件：${journalPath}`);
+  }
+  for (const line of readFileSync(journalPath, 'utf8').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    if (row && typeof row.path === 'string' && row.status === 'reclaimed') {
+      map.set(row.path, row);
+    }
+  }
+  return map;
+}
+
+function appendProgressRow(journalPath, row) {
+  const fd = openSync(
+    journalPath,
+    fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW || 0),
+    0o600,
+  );
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink > 1) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'HARDLINK_FORBIDDEN', `进度日志异常：${journalPath}`);
+    }
+    writeSync(fd, `${JSON.stringify(row)}\n`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// ---------- 3. 幂等执行回收（逐项复查 + 分开报告逻辑长度与同卷实测差值） ----------
+
+export function executeReclaim(
+  filmDir,
+  {
+    plan,
+    planPath,
+    index,
+    indexPath,
+    approveReclaim = false,
+    channel,
+    readbackDir,
+    remoteState,
+    remoteStatePath,
+    networkAvailable = true,
+    otherFilmDirs = [],
+    queuedTasks = [],
+    openWriters = [],
+    rootKind,
+    probeFn,
+    stopAfterCount = null,
+    env = process.env,
+    configPath,
+    isWriterAliveFn = defaultIsWriterAlive,
+  } = {},
+) {
+  if (approveReclaim !== true) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'RECLAIM_NOT_APPROVED',
+      '回收工作副本必须显式获得批准（--approve-reclaim），未经批准不删除任何文件',
+    );
+  }
+  const loadedPlan = plan || (planPath ? readJsonFile(resolve(planPath), '回收预览清单') : null);
+  if (!loadedPlan || loadedPlan.schema !== RECLAIM_PLAN_SCHEMA || !Array.isArray(loadedPlan.candidates)) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_RECLAIM_PLAN', '缺少合法的回收预览清单（先运行 reclaim-preview）');
+  }
+
+  const { rootInfo, film, acceptRes, g3, recoveryIndex } = assertReclaimPreconditions(filmDir, {
+    index,
+    indexPath,
+    env,
+    configPath,
+    rootKind,
+    allowReclaimedCoveredFiles: true,
+  });
+
+  if (loadedPlan.codename !== film.codename) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'PLAN_MISMATCH', '回收预览清单与当前片子代号不符');
+  }
+  if (loadedPlan.recovery_index_id !== recoveryIndex.manifest_id) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'PLAN_MISMATCH', '回收预览清单与恢复索引版本不符');
+  }
+  if (loadedPlan.root_dev !== rootInfo.dev || loadedPlan.root_realpath !== rootInfo.real) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'MOUNT_CHANGED',
+      '回收前检测到工作目录挂载或真实路径已变化，中止回收',
+      { expected_dev: loadedPlan.root_dev, actual_dev: rootInfo.dev },
+    );
+  }
+
+  const loadedRemoteState =
+    remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
+  const activeChannel =
+    channel || createReadbackChannel({ readbackDir, remoteState: loadedRemoteState, networkAvailable });
+
+  return withReclaimLock(rootInfo.abs, env, () => {
+    const beforeProbe = probeVolume(rootInfo.abs, { env, probeFn });
+    const journalFile = progressJournalPath(loadedPlan.plan_id, env);
+    const doneMap = readProgressJournal(journalFile);
+    const trackedSet = listGitTrackedRelPaths(rootInfo.abs);
+    const occupation = collectActiveOccupation(rootInfo.abs, film, { env, queuedTasks, openWriters, isWriterAliveFn });
+    const crossRefs = collectCrossProjectReferences(rootInfo.abs, otherFilmDirs);
+    const indexByPath = new Map(recoveryIndex.entries.map((e) => [e.path, e]));
+    const volumeById = buildVolumeMap(recoveryIndex);
+
+    const reclaimed = [];
+    const alreadyReclaimed = [];
+    const skipped = [];
+    let interrupted = false;
+
+    for (const cand of loadedPlan.candidates) {
+      let rel;
+      try {
+        rel = validateSafeRelPath(cand.path, '候选回收路径');
+      } catch (err) {
+        skipped.push({ path: String(cand.path || ''), code: err.ruleCode, reason: err.message });
+        continue;
+      }
+
+      const absTarget = join(rootInfo.abs, rel);
+      const existsNow = lstatOrNull(absTarget) !== null;
+      if (doneMap.has(rel) && !existsNow) {
+        alreadyReclaimed.push({ path: rel, previous_reclaimed_at: doneMap.get(rel).reclaimed_at });
+        continue;
+      }
+
+      if (stopAfterCount !== null && reclaimed.length >= stopAfterCount) {
+        interrupted = true;
+        break;
+      }
+
+      // 逐项删前复查：根路径/挂载、软硬链接、inode/长度/sha256、Git、占用、跨项目引用与远端状态
+      const curRootSt = lstatOrNull(rootInfo.abs);
+      if (!curRootSt || curRootSt.isSymbolicLink() || curRootSt.dev !== loadedPlan.root_dev || realpathSync(rootInfo.abs) !== loadedPlan.root_realpath) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'MOUNT_CHANGED', '执行期间工作目录挂载或真实路径发生变化，立即中止');
+      }
+
+      const check = evaluateOneFile({
+        rel,
+        rootInfo,
+        trackedSet,
+        indexByPath,
+        volumeById,
+        occupation,
+        crossRefs,
+        channel: activeChannel,
+      });
+      if (!check.eligible) {
+        skipped.push({ path: rel, code: check.code, reason: check.reason });
+        continue;
+      }
+      // 核对 inode 与预览清单一致（防删前被同名替换为另一文件）
+      if (cand.ino !== undefined && check.candidate.ino !== cand.ino) {
+        skipped.push({ path: rel, code: 'PATH_REPLACED', reason: `文件 inode 已变化（${cand.ino} → ${check.candidate.ino}），跳过回收` });
+        continue;
+      }
+      if (check.candidate.sha256 !== cand.sha256 || check.candidate.size !== cand.size) {
+        skipped.push({ path: rel, code: 'CONTENT_CHANGED', reason: '文件内容相对预览清单已变化，跳过回收' });
+        continue;
+      }
+
+      unlinkSync(absTarget);
+      const row = {
+        schema: 1,
+        plan_id: loadedPlan.plan_id,
+        path: rel,
+        status: 'reclaimed',
+        logical_bytes: check.candidate.size,
+        sha256: check.candidate.sha256,
+        remote_object_id: check.candidate.remote_object_id,
+        remote_volume_id: check.candidate.remote_volume_id,
+        reclaimed_at: new Date().toISOString(),
+      };
+      appendProgressRow(journalFile, row);
+      doneMap.set(rel, row);
+      reclaimed.push(row);
+    }
+
+    const afterProbe = probeVolume(rootInfo.abs, { env, probeFn });
+    const logicalBytesReclaimed = reclaimed.reduce((acc, r) => acc + r.logical_bytes, 0);
+    const volumeFreeDeltaBytes = afterProbe.volume_free_bytes - beforeProbe.volume_free_bytes;
+
+    return {
+      ok: !interrupted,
+      code: interrupted ? 'RECLAIM_INTERRUPTED' : 'RECLAIM_DONE',
+      plan_id: loadedPlan.plan_id,
+      codename: film.codename,
+      g3_version: g3.version,
+      accept_record: { file: acceptRes.file, round: acceptRes.round, verdict: acceptRes.verdict },
+      recovery_index_id: recoveryIndex.manifest_id,
+      interrupted,
+      reclaimed_count: reclaimed.length,
+      already_reclaimed_count: alreadyReclaimed.length,
+      skipped_count: skipped.length,
+      reclaimed,
+      already_reclaimed: alreadyReclaimed,
+      skipped,
+      // 分开报告文件逻辑长度与同卷实测可用量差值（共享块、快照与并发写入可能使实测差值为零或为负）
+      logical_bytes_reclaimed: logicalBytesReclaimed,
+      volume_free_before_bytes: beforeProbe.volume_free_bytes,
+      volume_free_after_bytes: afterProbe.volume_free_bytes,
+      volume_free_delta_bytes: volumeFreeDeltaBytes,
+      volume_id: beforeProbe.volume_id,
+      pool_id: beforeProbe.pool_id,
+      delta_note: '文件逻辑长度与同卷可用量实测差值分开报告；共享块（APFS 克隆）、快照或并发写入可能使实测差值为零或为负。',
+      progress_journal: journalFile,
+    };
+  });
+}

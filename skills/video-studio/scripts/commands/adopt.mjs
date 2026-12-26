@@ -1,10 +1,11 @@
 import { adoptProject } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
 export const summary = '把已有项目接管为片子，或将已有 film.json 的旧片迁入新流程（只新增缺失目录和迁入标记，不改动已有文件）';
 export const usage = [
-  'vs.mjs adopt --project <目录> --asset-list <清单.json> [--title <片名>] [--codename <代号>] [--series <系列>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--warmth-unit ratio|diff] [--json]',
-  'vs.mjs adopt --project <目录> --legacy-migrate [--check] [--json]',
+  'vs.mjs adopt --project <目录> --asset-list <清单.json> [--title <片名>] [--codename <代号>] [--series <系列>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--warmth-unit ratio|diff] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
+  'vs.mjs adopt --project <目录> --legacy-migrate [--check] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
 ].join('\n');
 // 冷暖口径：拆解清单的 warmth_rb 是 R/B 比值还是 R − B 差值。不写按清单的 warmth_rb_unit 或数值自动判；差值不写进 targets.warmth_rb。
 
@@ -31,6 +32,7 @@ export async function run(argv, ctx = {}) {
     warmthUnit: typeof flags['warmth-unit'] === 'string' ? flags['warmth-unit'] : undefined,
     legacyMigrate,
     check,
+    storage: storageOptionsFromFlags(flags, ctx.env || process.env),
   });
   if (flags.json || ctx.json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

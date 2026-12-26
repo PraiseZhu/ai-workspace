@@ -1,8 +1,9 @@
 import { renderShot } from '../lib/render.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
 export const summary = '做法 C：本机 three.js + 无头 Chrome 按帧号逐帧渲染一个镜头，编 ProRes 中间片并记来路';
-export const usage = 'vs.mjs render --film <目录> --shot <镜头号> [--frames 0,48,96] [--json]';
+export const usage = 'vs.mjs render --film <目录> --shot <镜头号> [--frames 0,48,96] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]';
 
 export async function run(argv, ctx = {}) {
   const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help'] });
@@ -22,9 +23,11 @@ export async function run(argv, ctx = {}) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_SHOT', 'render 需要提供 --shot <镜头号>');
   }
   const asJson = Boolean(flags.json || ctx.json);
+  const env = ctx.env || process.env;
   const res = await renderShot(flags.film, String(flags.shot), {
     frames: flags.frames === undefined ? undefined : flags.frames,
-    env: ctx.env || process.env,
+    env,
+    storage: storageOptionsFromFlags(flags, env),
     log: asJson ? () => {} : (line) => process.stderr.write(`${line}\n`),
   });
   if (asJson) {

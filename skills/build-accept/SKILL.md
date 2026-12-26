@@ -273,10 +273,11 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 收到 `[视频] 成片终验 <代号>`（导演同时写 `acceptance/requests/<名>.json`）：
 
 1. 用 `get_task_digest` 核对导演派出的执行会话都已写【已收尾】并归档（导演在消息里列会话地址）。
-2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；10 项见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。
-3. 第 10 项缺记录时按关卡 3 签名归档。只留本机就运行 `node "$VS/scripts/vs.mjs" cloud local --film "$F"`，跳过上传。其余按下面的云端归档步骤操作。归档后重跑终验。
+2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；10 项见 `$VS/docs/accept.md`，结论与统一 `archive_verification` 核验结果写进 `acceptance/accept-<N>.json`。
+3. 第 10 项缺记录时按关卡 3 签名归档。只留本机就运行 `node "$VS/scripts/vs.mjs" cloud local --film "$F"`，跳过上传（`archive: local` 本地为唯一副本，后续禁止回收）。其余按下面的云端归档步骤操作。归档后重跑终验。
 4. 不通过：把不通过的项原样发给导演，首行 `视频验收不通过 <代号> 第 N 次`；第 3 次不通过停下找用户。未就绪告诉导演缺什么，不算一次不通过。
 5. 通过：把成片路径和预览发给用户；让导演把 `film.json` 的 `status` 改成 `closed`；取消导演会话置顶并归档。
+6. 验收后需要回收本地工作副本时，直接复用上述已通过的同一份 `acceptance/accept-<N>.json` 核验结果，并按 `$VS/docs/accept.md` 第 4 节执行：`storage archive-verify` 生成脱离工作目录的恢复索引 → `storage reclaim-preview` 只读预览 → 获准回收后 `storage reclaim-exec --approve-reclaim` 幂等执行，并分开核对文件逻辑长度与同卷可用量实测差值；终验未通过、恢复未证实或 `archive: local` 一律保留本地副本。
 
 ### 云端归档
 

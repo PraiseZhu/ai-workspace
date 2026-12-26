@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
 import { hasProduction, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath } from './paths.mjs';
+import { withStorageReservationSync } from './storage-preflight.mjs';
 
 export const VALID_MODES = Object.freeze(['A', 'C']);
 export const VALID_STATUSES = Object.freeze(['draft', 'active', 'delivered', 'closed']);
@@ -332,6 +333,7 @@ export function initFilm({
   aspect = '16:9',
   fps = 24,
   resolution = '1920x1080',
+  storage = null,
 }) {
   let dir = resolve(projectDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory() || !existsSync(join(dir, '.git'))) {
@@ -349,68 +351,87 @@ export function initFilm({
   }
 
   const target = newFilmPath(dir, codename);
-  if (target !== dir) {
-    mkdirSync(target);
-    dir = target;
-  }
-  const filmTpl = readJsonFile(join(TEMPLATE_DIR, 'film.json'), '模板 film.json');
-  const shotsTpl = readJsonFile(join(TEMPLATE_DIR, 'shots.json'), '模板 shots.json');
-  const edlTpl = readJsonFile(join(TEMPLATE_DIR, 'edit', 'edl.json'), '模板 edl.json');
+  const [resW, resH] = String(resolution || '1920x1080').split(/[x×]/i).map(Number);
+  return withStorageReservationSync(
+    dir,
+    {
+      ...(storage || {}),
+      filmDir: dir,
+      filmCodename: codename ? String(codename).trim() : slugifyCodename(basename(target)),
+      taskKey: `init:${target}`,
+      operation: 'init',
+      estimateContext: {
+        width: Number.isFinite(resW) && resW > 0 ? resW : 1920,
+        height: Number.isFinite(resH) && resH > 0 ? resH : 1080,
+        fps: Number(fps) || 24,
+        durationSec: Number(durationSec) || 10,
+      },
+    },
+    () => {
+      if (target !== dir) {
+        mkdirSync(target);
+        dir = target;
+      }
+      const filmTpl = readJsonFile(join(TEMPLATE_DIR, 'film.json'), '模板 film.json');
+      const shotsTpl = readJsonFile(join(TEMPLATE_DIR, 'shots.json'), '模板 shots.json');
+      const edlTpl = readJsonFile(join(TEMPLATE_DIR, 'edit', 'edl.json'), '模板 edl.json');
 
-  const film = {
-    ...filmTpl,
-    title: String(title).trim(),
-    codename: codename ? String(codename).trim() : slugifyCodename(basename(dir)),
-    series: String(series || '').trim(),
-    duration_sec: Number(durationSec),
-    aspect: String(aspect),
-    fps: Number(fps),
-    resolution: String(resolution),
-  };
+      const film = {
+        ...filmTpl,
+        title: String(title).trim(),
+        codename: codename ? String(codename).trim() : slugifyCodename(basename(dir)),
+        series: String(series || '').trim(),
+        duration_sec: Number(durationSec),
+        aspect: String(aspect),
+        fps: Number(fps),
+        resolution: String(resolution),
+      };
 
-  const dirs = [
-    'approvals',
-    'approvals/requests',
-    'prompts',
-    'refs',
-    'refs/photos',
-    'characters',
-    'shots',
-    'renders',
-    'audio',
-    'edit',
-    'qc',
-    'review',
-    'acceptance',
-    'tmp',
-  ];
-  for (const d of dirs) {
-    ensureDirWithGitignore(dir, d);
-  }
+      const dirs = [
+        'approvals',
+        'approvals/requests',
+        'prompts',
+        'refs',
+        'refs/photos',
+        'characters',
+        'shots',
+        'renders',
+        'audio',
+        'edit',
+        'qc',
+        'review',
+        'acceptance',
+        'tmp',
+      ];
+      for (const d of dirs) {
+        ensureDirWithGitignore(dir, d);
+      }
 
-  writeJsonFile(join(dir, 'film.json'), film);
-  if (!existsSync(join(dir, 'shots.json'))) {
-    writeJsonFile(join(dir, 'shots.json'), shotsTpl);
-  }
-  if (!existsSync(join(dir, 'edit', 'edl.json'))) {
-    writeJsonFile(join(dir, 'edit', 'edl.json'), {
-      ...edlTpl,
-      fps: film.fps,
-      resolution: film.resolution,
-    });
-  }
-  if (!existsSync(join(dir, 'orders.jsonl'))) {
-    writeFileSync(join(dir, 'orders.jsonl'), '', 'utf8');
-  }
-  const rootGitignore = join(dir, '.gitignore');
-  const rootTplGitignore = existsSync(join(TEMPLATE_DIR, 'gitignore.template'))
-    ? join(TEMPLATE_DIR, 'gitignore.template')
-    : join(TEMPLATE_DIR, '.gitignore');
-  if (!existsSync(rootGitignore) && existsSync(rootTplGitignore)) {
-    copyFileSync(rootTplGitignore, rootGitignore);
-  }
+      writeJsonFile(join(dir, 'film.json'), film);
+      if (!existsSync(join(dir, 'shots.json'))) {
+        writeJsonFile(join(dir, 'shots.json'), shotsTpl);
+      }
+      if (!existsSync(join(dir, 'edit', 'edl.json'))) {
+        writeJsonFile(join(dir, 'edit', 'edl.json'), {
+          ...edlTpl,
+          fps: film.fps,
+          resolution: film.resolution,
+        });
+      }
+      if (!existsSync(join(dir, 'orders.jsonl'))) {
+        writeFileSync(join(dir, 'orders.jsonl'), '', 'utf8');
+      }
+      const rootGitignore = join(dir, '.gitignore');
+      const rootTplGitignore = existsSync(join(TEMPLATE_DIR, 'gitignore.template'))
+        ? join(TEMPLATE_DIR, 'gitignore.template')
+        : join(TEMPLATE_DIR, '.gitignore');
+      if (!existsSync(rootGitignore) && existsSync(rootTplGitignore)) {
+        copyFileSync(rootTplGitignore, rootGitignore);
+      }
 
-  return { ok: true, film_dir: dir, film };
+      return { ok: true, film_dir: dir, film };
+    },
+  );
 }
 
 // 冷暖口径：契约 targets.warmth_rb 和 qc-program 都按「比值」mean(R) / mean(B)。
@@ -619,7 +640,7 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
   };
 }
 
-export function migrateLegacyProject({ projectDir, check = false }) {
+export function migrateLegacyProject({ projectDir, check = false, storage = null }) {
   const dir = resolve(projectDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'NOT_A_PROJECT', `目标目录不存在：${dir}`);
@@ -690,49 +711,62 @@ export function migrateLegacyProject({ projectDir, check = false }) {
   }
 
   // 只新增缺失目录，绝不改动已有目录（含 approvals/）与 film.json，绝不写入 canary_version。
-  const createdDirs = [];
-  for (const relDir of missingDirs) {
-    ensureDirWithGitignore(dir, relDir);
-    createdDirs.push(relDir);
-  }
+  return withStorageReservationSync(
+    dir,
+    {
+      ...(storage || {}),
+      filmDir: dir,
+      filmCodename: film.codename || '',
+      taskKey: `adopt_legacy:${dir}`,
+      operation: 'adopt',
+      estimateContext: { width: 1920, height: 1080, fps: Number(film.fps) || 24, durationSec: Number(film.duration_sec) || 10 },
+    },
+    () => {
+      const createdDirs = [];
+      for (const relDir of missingDirs) {
+        ensureDirWithGitignore(dir, relDir);
+        createdDirs.push(relDir);
+      }
 
-  let markerCreated = false;
-  if (!markerExists) {
-    const marker = {
-      schema: 1,
-      mode: 'legacy-migrate',
-      codename: film.codename,
-      film_sha256: filmSha,
-      migrated_at: new Date().toISOString(),
-      created_dirs: createdDirs,
-      preserve_legacy_rules: {
-        canary_version: false,
-        legacy_slots: true,
-        legacy_egress: true,
-        legacy_dual_qc: true,
-      },
-    };
-    writeFileSync(markerPath, `${JSON.stringify(marker, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-    markerCreated = true;
-  }
+      let markerCreated = false;
+      if (!markerExists) {
+        const marker = {
+          schema: 1,
+          mode: 'legacy-migrate',
+          codename: film.codename,
+          film_sha256: filmSha,
+          migrated_at: new Date().toISOString(),
+          created_dirs: createdDirs,
+          preserve_legacy_rules: {
+            canary_version: false,
+            legacy_slots: true,
+            legacy_egress: true,
+            legacy_dual_qc: true,
+          },
+        };
+        writeFileSync(markerPath, `${JSON.stringify(marker, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+        markerCreated = true;
+      }
 
-  return {
-    ok: true,
-    mode: 'legacy-migrate',
-    check: false,
-    film_dir: dir,
-    codename: film.codename,
-    film_sha256: filmSha,
-    has_canary_version: Object.hasOwn(film, 'canary_version'),
-    existing_dirs: existingDirs,
-    missing_dirs: [],
-    created_dirs: createdDirs,
-    marker_file: LEGACY_MIGRATION_MARKER,
-    marker_path: markerPath,
-    marker_exists: true,
-    marker_created: markerCreated,
-    already_migrated: markerExists,
-  };
+      return {
+        ok: true,
+        mode: 'legacy-migrate',
+        check: false,
+        film_dir: dir,
+        codename: film.codename,
+        film_sha256: filmSha,
+        has_canary_version: Object.hasOwn(film, 'canary_version'),
+        existing_dirs: existingDirs,
+        missing_dirs: [],
+        created_dirs: createdDirs,
+        marker_file: LEGACY_MIGRATION_MARKER,
+        marker_path: markerPath,
+        marker_exists: true,
+        marker_created: markerCreated,
+        already_migrated: markerExists,
+      };
+    },
+  );
 }
 
 export function adoptProject({
@@ -747,9 +781,10 @@ export function adoptProject({
   warmthUnit: warmthUnitArg,
   legacyMigrate = false,
   check = false,
+  storage = null,
 }) {
   if (legacyMigrate) {
-    return migrateLegacyProject({ projectDir, check });
+    return migrateLegacyProject({ projectDir, check, storage });
   }
   if (check) {
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_FLAG', 'adopt 的 --check 仅配合 --legacy-migrate 使用');
@@ -820,41 +855,61 @@ export function adoptProject({
     };
   }
 
-  // Only create new directories and their own .gitignore; never touch existing files or root .gitignore.
-  const newDirs = [
-    'approvals',
-    'approvals/requests',
-    'prompts',
-    'shots',
-    'renders',
-    'edit',
-    'qc',
-    'review',
-    'acceptance',
-    'tmp',
-  ];
-  for (const d of newDirs) {
-    ensureDirWithGitignore(dir, d);
-  }
+  const [adoptW, adoptH] = String(resolution || '1920x1080').split(/[x×]/i).map(Number);
+  return withStorageReservationSync(
+    dir,
+    {
+      ...(storage || {}),
+      filmDir: dir,
+      filmCodename: film.codename || '',
+      taskKey: `adopt:${dir}`,
+      operation: 'adopt',
+      estimateContext: {
+        width: Number.isFinite(adoptW) && adoptW > 0 ? adoptW : 1920,
+        height: Number.isFinite(adoptH) && adoptH > 0 ? adoptH : 1080,
+        fps: Number(fps) || 24,
+        durationSec: totalDuration || 10,
+        shotCount: shots.length || 1,
+      },
+    },
+    () => {
+      // Only create new directories and their own .gitignore; never touch existing files or root .gitignore.
+      const newDirs = [
+        'approvals',
+        'approvals/requests',
+        'prompts',
+        'shots',
+        'renders',
+        'edit',
+        'qc',
+        'review',
+        'acceptance',
+        'tmp',
+      ];
+      for (const d of newDirs) {
+        ensureDirWithGitignore(dir, d);
+      }
 
-  writeJsonFile(join(dir, 'film.json'), film);
-  if (!existsSync(join(dir, 'shots.json'))) {
-    writeJsonFile(join(dir, 'shots.json'), { schema: 1, shots });
-  }
-  if (!existsSync(join(dir, 'orders.jsonl'))) {
-    writeFileSync(join(dir, 'orders.jsonl'), '', 'utf8');
-  }
-  if (!existsSync(join(dir, 'edit', 'edl.json'))) {
-    writeJsonFile(join(dir, 'edit', 'edl.json'), {
-      schema: 1,
-      fps: film.fps,
-      resolution: film.resolution,
-      audio_track: '',
-      clips: [],
-    });
-  }
+      writeJsonFile(join(dir, 'film.json'), film);
+      if (!existsSync(join(dir, 'shots.json'))) {
+        writeJsonFile(join(dir, 'shots.json'), { schema: 1, shots });
+      }
+      if (!existsSync(join(dir, 'orders.jsonl'))) {
+        writeFileSync(join(dir, 'orders.jsonl'), '', 'utf8');
+      }
+      if (!existsSync(join(dir, 'edit', 'edl.json'))) {
+        writeJsonFile(join(dir, 'edit', 'edl.json'), {
+          schema: 1,
+          fps: film.fps,
+          resolution: film.resolution,
+          audio_track: '',
+          clips: [],
+        });
+      }
 
-  return { ok: true, film_dir: dir, shot_count: shots.length, warmth_unit: warmthUnit, film };
+      return { ok: true, film_dir: dir, shot_count: shots.length, warmth_unit: warmthUnit, film };
+    },
+  );
 }
 
 export function validateFilm(filmDir) {

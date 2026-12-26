@@ -30,6 +30,7 @@ import {
 } from './film.mjs';
 import { countPassthroughFrames, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
+import { withStorageReservationSync } from './storage-preflight.mjs';
 
 export { VALID_LINEAGE_SOURCES, appendOrderRecord, readOrders };
 
@@ -643,32 +644,54 @@ function addLocked(filmDir, params, opts) {
   }
 
   const gate = validateOrderGate(dir, params, opts);
+  const film = readFilm(dir);
+  const [resW, resH] = String(film.resolution || '1920x1080').split(/[x×]/i).map(Number);
 
-  const record = {
-    type: 'order',
-    order_id: String(params.orderId).trim(),
-    service: String(params.service || 'mivo').trim().toLowerCase(),
-    capability: params.capability ? String(params.capability).trim() : null,
-    route_declared: String(params.routeDeclared || params.capability || '').trim() || null,
-    shot: String(params.shot).trim(),
-    ...(gate.draft ? { phase:'draft', resolution:'480p', segment:String(params.segment || params.shot).trim() } : {}),
-    version: gate.version,
-    step: String(params.step).trim(),
-    input_sha: gate.inputSha,
-    ref_shas: gate.refShas,
-    maker_model: String(params.makerModel).trim(),
-    video_model: params.videoModel ? String(params.videoModel).trim() : null,
-    duration_sec: gate.durationSec,
-    expect_min: gate.expectMin,
-    owner: params.owner ? String(params.owner).trim() : '',
-    dedupe_key: gate.dedupeKey,
-    ...(params.defect ? { defect: params.defect.trim(), method: params.method?.trim() || params.step.trim() } : {}),
-    supersedes: params.supersedes ? String(params.supersedes).trim() : null,
-    created_at: new Date().toISOString(),
-  };
+  return withStorageReservationSync(
+    dir,
+    {
+      ...(opts.storage || {}),
+      env: opts.env || opts.storage?.env || process.env,
+      filmDir: dir,
+      filmCodename: film.codename || '',
+      taskKey: `order_add:${dir}:${String(params.orderId).trim()}`,
+      operation: 'order_add',
+      estimateContext: {
+        step: String(params.step || '').trim(),
+        width: Number.isFinite(resW) && resW > 0 ? resW : 1920,
+        height: Number.isFinite(resH) && resH > 0 ? resH : 1080,
+        fps: Number(film.fps) || 24,
+        durationSec: Number(gate.durationSec || film.duration_sec || 5),
+      },
+    },
+    () => {
+      const record = {
+        type: 'order',
+        order_id: String(params.orderId).trim(),
+        service: String(params.service || 'mivo').trim().toLowerCase(),
+        capability: params.capability ? String(params.capability).trim() : null,
+        route_declared: String(params.routeDeclared || params.capability || '').trim() || null,
+        shot: String(params.shot).trim(),
+        ...(gate.draft ? { phase:'draft', resolution:'480p', segment:String(params.segment || params.shot).trim() } : {}),
+        version: gate.version,
+        step: String(params.step).trim(),
+        input_sha: gate.inputSha,
+        ref_shas: gate.refShas,
+        maker_model: String(params.makerModel).trim(),
+        video_model: params.videoModel ? String(params.videoModel).trim() : null,
+        duration_sec: gate.durationSec,
+        expect_min: gate.expectMin,
+        owner: params.owner ? String(params.owner).trim() : '',
+        dedupe_key: gate.dedupeKey,
+        ...(params.defect ? { defect: params.defect.trim(), method: params.method?.trim() || params.step.trim() } : {}),
+        supersedes: params.supersedes ? String(params.supersedes).trim() : null,
+        created_at: new Date().toISOString(),
+      };
 
-  appendOrderRecord(dir, record);
-  return { ok: true, order: record };
+      appendOrderRecord(dir, record);
+      return { ok: true, order: record };
+    },
+  );
 }
 
 export function matchesResolutionTier(video, resolution) {
@@ -688,10 +711,10 @@ export function matchesResolutionTier(video, resolution) {
 export function collectOrder(filmDir, params, opts = {}) {
   if (Object.hasOwn(params, 'remote'))
     return withOrderLock(filmDir, () => remoteLocked(filmDir, 'collect', params, opts.now));
-  return withOrderLock(filmDir, () => collectOrderLocked(filmDir, params));
+  return withOrderLock(filmDir, () => collectOrderLocked(filmDir, params, opts));
 }
 
-function collectOrderLocked(filmDir, params) {
+function collectOrderLocked(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
   if (!orderId) {
@@ -699,7 +722,8 @@ function collectOrderLocked(filmDir, params) {
   }
 
   const orders = readOrders(dir);
-  requireLocalLedger(existsSync(join(dir, 'film.json')) ? readFilm(dir) : {}, orders);
+  const filmObj = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
+  requireLocalLedger(filmObj, orders);
   const orig = orders.find((o) => o.type === 'order' && o.order_id === orderId);
   if (!orig) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
@@ -712,6 +736,20 @@ function collectOrderLocked(filmDir, params) {
   if (existingCollect) {
     return { ok: true, already_collected: true, record: existingCollect };
   }
+
+  withStorageReservationSync(
+    dir,
+    {
+      ...(opts.storage || {}),
+      env: opts.env || opts.storage?.env || process.env,
+      filmDir: dir,
+      filmCodename: filmObj.codename || '',
+      taskKey: `order_collect:${dir}:${orderId}`,
+      operation: 'order_collect',
+      estimateContext: { width: 1920, height: 1080, fps: Number(filmObj.fps) || 24, durationSec: Number(orig.duration_sec) || 5 },
+    },
+    () => {},
+  );
 
   let receipt = null;
   if (params.receiptPath) {
@@ -957,7 +995,7 @@ function isInsideDir(parent, child) {
 // 短镜头裁帧：视频单交回的片段比契约长时，按契约帧数裁出派生片段，记在原视频单下。
 // 只收这张视频单回执里登记过、sha256 对得上的片段；裁出帧数必须正好等于契约帧数；
 // 原片段只读不动（先写同目录临时文件，自检通过再改名，裁完复核原片段 sha256）。
-export function trimOrderClip(filmDir, params = {}) {
+export function trimOrderClip(filmDir, params = {}, opts = {}) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
   if (!orderId) {
@@ -1116,6 +1154,20 @@ export function trimOrderClip(filmDir, params = {}) {
   if (prior && existsSync(outAbs) && sha256File(outAbs) === prior.files[0].sha256) {
     return { ok: true, already_trimmed: true, record: prior };
   }
+  const srcBytes = existsSync(srcAbs) ? statSync(srcAbs).size : 0;
+  withStorageReservationSync(
+    dirname(outAbs),
+    {
+      ...(opts.storage || {}),
+      env: opts.env || opts.storage?.env || process.env,
+      filmDir: dir,
+      filmCodename: film.codename || '',
+      taskKey: `order_trim:${dir}:${orderId}:${start}-${end}`,
+      operation: 'order_trim',
+      estimateContext: { width: 1920, height: 1080, fps: Number(film.fps) || 24, inputBytes: srcBytes },
+    },
+    () => {},
+  );
   if (existsSync(outAbs)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
@@ -3207,6 +3259,20 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       step:'video', shot:source.shot, service:source.service, capability:source.capability,
       routeDeclared:source.route_declared, videoModel:source.video_model, durationSec:source.duration_sec,
     }, opts);
+    const filmForStorage = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
+    withStorageReservationSync(
+      dir,
+      {
+        ...(opts.storage || {}),
+        env: opts.env || opts.storage?.env || process.env,
+        filmDir: dir,
+        filmCodename: filmForStorage.codename || '',
+        taskKey: `order_upgrade:${dir}:${order.trim()}`,
+        operation: 'order_upgrade',
+        estimateContext: { width: 1920, height: 1080, fps: Number(filmForStorage.fps) || 24, durationSec: Number(source.duration_sec) || 5 },
+      },
+      () => {},
+    );
     const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
       'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
     const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
