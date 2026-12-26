@@ -1,11 +1,11 @@
 // #752 SC1 & SC2：工作卷空间预检、共享容量池约束、并发原子预留、重试与扩量重查、异常退出写入者保护，
 // 以及 init / adopt / order / render / assemble 真实入口的低空间拦截与换卷续跑验证。
 import { resolveStateDir } from '../scripts/lib/paths.mjs';
-import { collectOrder } from '../scripts/lib/orders.mjs';
+import { collectOrder, failOrder } from '../scripts/lib/orders.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, cpSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, cpSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { assembleFilm } from '../scripts/lib/assemble.mjs';
 import { initFilm } from '../scripts/lib/film.mjs';
@@ -426,7 +426,8 @@ test('SC2 真实入口（init / order add / render）低空间拦截且不产生
     assert.equal(JSON.parse(ordOk.stdout).ok, true);
     assert.ok(readFileSync(existingArtifact).equals(beforeArtifactBuf));
 
-    // 收取回执期间另一个任务不能再次占用这份空间，异常返回后预留应释放。
+    // 下单完成后在途预留持续生效直至结单；收取回执异常返回后仍保留在途预留，直至 failOrder/collectOrder 结单释放。
+    assert.equal(listStorageReservations({ env: envWithApprovals }).count, 1);
     const stop = new Error('stop before importing receipt');
     assert.throws(() => collectOrder(lowProj, {
       orderId: 'ORD-OK-1',
@@ -437,7 +438,9 @@ test('SC2 真实入口（init / order add / render）低空间拦截且不产生
         throw stop;
       },
     }, { env: envWithApprovals, storage: { estimatedGb: 50 } }), (err) => err === stop);
-    assert.equal(listStorageReservations({ env: envWithApprovals }).count, 0);
+    assert.equal(listStorageReservations({ env: envWithApprovals }).count, 1, '收取失败未结单时应保留在途预留');
+    failOrder(lowProj, { orderId: 'ORD-OK-1', reason: 'test-settle' }, { env: envWithApprovals });
+    assert.equal(listStorageReservations({ env: envWithApprovals }).count, 0, '结单后在途预留应释放');
 
     // 3d. 重试下单（--supersedes）低空间仍不得绕过检查，不追加重试订单
     const ordersBeforeRetry = readFileSync(join(lowProj, 'orders.jsonl'), 'utf8');
@@ -631,6 +634,163 @@ test('SC1/SC2 回归：同 task_key 并发冲突、策略优先级、storage che
       { ruleCode: 'STORAGE_INSUFFICIENT' },
     );
     assert.equal(existsSync(join(filmsSub, 'nested-vol')), false);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('R2 回归：CLI 连续下单/预留跨进程不超发、无凭据禁释放、缺字段预留文件 fail-closed、assemble 独立 transitions-dir 卷预检', () => {
+  const tmp = createTempEnv('vs-r2-preflight-');
+  try {
+    const vol = join(tmp.root, 'vol');
+    const filmDir = join(vol, 'film-r2');
+    mkdirSync(join(filmDir, 'edit'), { recursive: true });
+    mkdirSync(join(filmDir, 'shots', 'S01'), { recursive: true });
+    mkdirSync(join(filmDir, 'audio'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: filmDir });
+
+    const probeConfigPath = join(tmp.root, 'probe-r2.json');
+    writeFileSync(
+      probeConfigPath,
+      JSON.stringify({
+        volumes: [
+          { path_prefix: vol, volume_id: 'vol-r2', pool_id: 'pool-r2', mount_point: vol, dev: 301, volume_free_bytes: 185 * GB, pool_free_bytes: 185 * GB },
+        ],
+      }),
+    );
+    const policyPath = join(tmp.root, 'policy-r2.json');
+    writeFileSync(policyPath, JSON.stringify({ min_free_gb: 100 }));
+    const baseEnv = {
+      ...tmp.env,
+      VIDEO_STUDIO_STORAGE_PROBE: probeConfigPath,
+      VIDEO_STUDIO_STORAGE_POLICY: policyPath,
+    };
+    const signing = createTestSigningEnv(tmp.root, baseEnv);
+    const env = {
+      ...signing.envVerify,
+      VIDEO_STUDIO_STORAGE_PROBE: probeConfigPath,
+      VIDEO_STUDIO_STORAGE_POLICY: policyPath,
+    };
+
+    const init = signing.runVs(['init', '--project', filmDir, '--codename', 'film-r2', '--title', 'R2 回归', '--min-free-gb', '100', '--est-gb', '1', '--json'], env);
+    assert.equal(init.status, 0, init.stdout + init.stderr);
+    const filmDoc = JSON.parse(readFileSync(join(filmDir, 'film.json'), 'utf8'));
+    filmDoc.video = { approved_model: 'minimax-h3', fallback_models: [] };
+    writeFileSync(join(filmDir, 'film.json'), `${JSON.stringify(filmDoc, null, 2)}\n`);
+    writeFileSync(
+      join(filmDir, 'shots.json'),
+      JSON.stringify({
+        schema: 1,
+        shots: [
+          { id: 'S01', duration_sec: 4, start_sec: 0, end_sec: 4, mode: 'A' },
+          { id: 'S02', duration_sec: 4, start_sec: 4, end_sec: 8, mode: 'A' },
+        ],
+      }),
+    );
+    grantSignedBudget(filmDir, signing, { gate: 'g1', images: 10, videos: 5, videoSec: 30, videoModel: 'minimax-h3' });
+
+    // 1. P1-7a：连续两次 CLI order add，第 1 单 80 GB 持续持有在途预留直至结单，第 2 单 20 GB 必须拦截；order fail 后第 2 单放行
+    const o1 = signing.runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ORD-R2-1', '--shot', 'S01', '--step', 'gen', '--maker-model', 'm1', '--est-gb', '80', '--json'],
+      env,
+    );
+    assert.equal(o1.status, 0, o1.stdout + o1.stderr);
+    const o2Blocked = signing.runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ORD-R2-2', '--shot', 'S02', '--step', 'gen', '--maker-model', 'm1', '--est-gb', '20', '--json'],
+      env,
+    );
+    assert.equal(o2Blocked.status, 3, o2Blocked.stdout + o2Blocked.stderr);
+    assert.equal(JSON.parse(o2Blocked.stdout).code, 'STORAGE_INSUFFICIENT');
+
+    const failO1 = signing.runVs(['order', 'fail', '--film', filmDir, '--order', 'ORD-R2-1', '--reason', 'cancelled', '--json'], env);
+    assert.equal(failO1.status, 0, failO1.stdout + failO1.stderr);
+    const o2Ok = signing.runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ORD-R2-2', '--shot', 'S02', '--step', 'gen', '--maker-model', 'm1', '--est-gb', '20', '--json'],
+      env,
+    );
+    assert.equal(o2Ok.status, 0, o2Ok.stdout + o2Ok.stderr);
+    const failO2 = signing.runVs(['order', 'fail', '--film', filmDir, '--order', 'ORD-R2-2', '--reason', 'cleanup', '--json'], env);
+    assert.equal(failO2.status, 0, failO2.stdout + failO2.stderr);
+
+    // 2. P1-7b & P1-8：连续两次 CLI storage reserve（manual_hold）不得超发；无凭据 CLI release 拒绝，带 --reservation-id 放行
+    const res1 = signing.runVs(
+      ['storage', 'reserve', '--film', filmDir, '--task-key', 'cli-hold-1', '--est-gb', '80', '--min-free-gb', '100', '--json'],
+      env,
+    );
+    assert.equal(res1.status, 0, res1.stdout + res1.stderr);
+    const res1Id = JSON.parse(res1.stdout).reservation.reservation_id;
+    const res2 = signing.runVs(
+      ['storage', 'reserve', '--film', filmDir, '--task-key', 'cli-hold-2', '--est-gb', '20', '--min-free-gb', '100', '--json'],
+      env,
+    );
+    assert.equal(res2.status, 3, res2.stdout + res2.stderr);
+    assert.equal(JSON.parse(res2.stdout).code, 'STORAGE_INSUFFICIENT');
+
+    const badRel = signing.runVs(['storage', 'release', '--task-key', 'cli-hold-1', '--json'], env);
+    assert.equal(badRel.status, 3, badRel.stdout + badRel.stderr);
+    assert.equal(JSON.parse(badRel.stdout).code, 'WRITER_MISMATCH');
+
+    const okRel = signing.runVs(['storage', 'release', '--task-key', 'cli-hold-1', '--reservation-id', res1Id, '--json'], env);
+    assert.equal(okRel.status, 0, okRel.stdout + okRel.stderr);
+
+    // 3. P1-9：预留目录存在缺字段 JSON 对象（{}）必须 fail-closed（STORAGE_RESERVATION_CORRUPT）
+    const rsvDir = join(resolveStateDir({ env }), 'storage-reservations');
+    const badRsvFile = join(rsvDir, 'res-malformed-empty.json');
+    writeFileSync(badRsvFile, '{}\n');
+    assert.throws(
+      () => checkStoragePreflight(filmDir, { env, policy: { min_free_gb: 100 }, estimatedGb: 1, probeFn: makeProbe(500) }),
+      { ruleCode: 'STORAGE_RESERVATION_CORRUPT' },
+    );
+    rmSync(badRsvFile, { force: true });
+
+    // 4. P2-5：assembleFilm 使用独立低空间 --transitions-dir 卷时在写盘前拦截
+    const clip1 = join(filmDir, 'shots', 'S01', 'c1.mp4');
+    const clip2 = join(filmDir, 'shots', 'S01', 'c2.mp4');
+    const audioPath = join(filmDir, 'audio', 'bgm.wav');
+    let hasFfmpeg = true;
+    try {
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=0.5', '-pix_fmt', 'yuv420p', clip1]);
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=24:d=0.5', '-pix_fmt', 'yuv420p', clip2]);
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=1.0', audioPath]);
+    } catch {
+      hasFfmpeg = false;
+    }
+    if (hasFfmpeg) {
+      const edlPath = join(filmDir, 'edit', 'edl.json');
+      writeFileSync(
+        edlPath,
+        JSON.stringify({
+          schema: 1,
+          fps: 24,
+          resolution: '320x180',
+          audio_track: '../audio/bgm.wav',
+          clips: [
+            { shot: 'S01', file: '../shots/S01/c1.mp4', duration_sec: 0.5 },
+            { shot: 'S02', file: '../shots/S01/c2.mp4', duration_sec: 0.5 },
+          ],
+        }),
+      );
+      const transDir = join(tmp.root, 'small-transitions-vol', 'cuts');
+      mkdirSync(transDir, { recursive: true });
+      assert.throws(
+        () =>
+          assembleFilm({
+            edlPath,
+            masterOut: join(filmDir, 'edit', 'master.mov'),
+            transitionsDir: transDir,
+            env: tmp.env,
+            storage: {
+              policy: { min_free_gb: 100 },
+              probeFn: (p) =>
+                p.includes('small-transitions-vol')
+                  ? makeProbe(50, { volume_id: 'vol-trans', pool_id: 'pool-trans', dev: 302 })()
+                  : makeProbe(500, { volume_id: 'vol-big', pool_id: 'pool-big', dev: 301 })(),
+            },
+          }),
+        { ruleCode: 'STORAGE_INSUFFICIENT' },
+      );
+      assert.equal(existsSync(join(filmDir, 'edit', 'master.mov')), false);
+    }
   } finally {
     tmp.cleanup();
   }

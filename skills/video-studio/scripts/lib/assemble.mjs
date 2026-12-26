@@ -468,6 +468,38 @@ export function assembleFilm({
     }
   }, 0);
 
+  const resolvedTransitionsDir = transitionsDir ? resolve(transitionsDir) : null;
+  const runWithTransitions = () => {
+    if (
+      resolvedTransitionsDir &&
+      preparedClips.length > 1 &&
+      resolvedTransitionsDir !== dirname(resolvedMasterOut) &&
+      (!resolvedDeliveryOut || resolvedTransitionsDir !== dirname(resolvedDeliveryOut))
+    ) {
+      const cutFrames = Math.max(2, (preparedClips.length - 1) * 4);
+      return withStorageReservationSync(
+        resolvedTransitionsDir,
+        {
+          ...(storage || {}),
+          env,
+          filmDir: inferredFilmDir || resolvedTransitionsDir,
+          filmCodename: film?.codename || '',
+          taskKey: `assemble-transitions:${resolvedTransitionsDir}`,
+          operation: 'render',
+          estimateContext: {
+            width: outW,
+            height: outH,
+            fps,
+            frameCount: cutFrames,
+            preview: true,
+          },
+        },
+        () => assembleFilmBody(),
+      );
+    }
+    return assembleFilmBody();
+  };
+
   const runAssembleBody = () => {
     if (resolvedDeliveryOut && dirname(resolvedDeliveryOut) !== dirname(resolvedMasterOut)) {
       return withStorageReservationSync(
@@ -487,10 +519,10 @@ export function assembleFilm({
             inputBytes,
           },
         },
-        () => assembleFilmBody(),
+        runWithTransitions,
       );
     }
-    return assembleFilmBody();
+    return runWithTransitions();
   };
 
   return withStorageReservationSync(

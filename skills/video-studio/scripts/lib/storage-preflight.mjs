@@ -703,7 +703,33 @@ function reservationFileName(taskKey) {
   return `res-${hash}.json`;
 }
 
+function checkOrderSettled(filmDir, orderId) {
+  if (!filmDir || !orderId) return 'unknown';
+  const ordersPath = join(resolve(filmDir), 'orders.jsonl');
+  const st = lstatOrNull(ordersPath);
+  if (!st || st.isSymbolicLink() || !st.isFile()) return 'unknown';
+  try {
+    let sawOrder = false;
+    for (const line of readFileSync(ordersPath, 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line);
+      if (row?.order_id !== orderId) continue;
+      if (row.type === 'collect' || row.source === 'collect' || row.type === 'fail') return 'dead';
+      if (row.type === 'order') sawOrder = true;
+    }
+    return sawOrder ? 'alive' : 'dead';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export function defaultIsWriterAlive(reservation) {
+  if (reservation?.lifecycle === 'order_pending') {
+    return checkOrderSettled(reservation.film_dir, reservation.order_id);
+  }
+  if (reservation?.lifecycle === 'manual_hold') {
+    return 'alive';
+  }
   const pid = Number(reservation?.pid);
   if (!Number.isSafeInteger(pid) || pid <= 0) return 'unknown';
   try {
@@ -779,15 +805,28 @@ function readAllReservations(root) {
   const out = [];
   if (!existsSync(root)) return out;
   for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.startsWith('res-') || !entry.name.endsWith('.json')) continue;
+    if (entry.name === '.lock' || entry.name.startsWith('pending-') || entry.name.includes('.tmp-')) continue;
+    if (!entry.name.startsWith('res-') || !entry.name.endsWith('.json')) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'STORAGE_RESERVATION_CORRUPT',
+        `预留目录存在异常条目，无法确认在途占用：${entry.name}`,
+        { file: entry.name },
+      );
+    }
     const abs = join(root, entry.name);
     const st = lstatOrNull(abs);
-    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink > 1) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'STORAGE_RESERVATION_CORRUPT',
+        `预留记录不是普通独立文件，无法确认在途占用：${entry.name}`,
+        { file: entry.name },
+      );
+    }
+    let doc;
     try {
-      const doc = JSON.parse(readFileSync(abs, 'utf8'));
-      if (doc && typeof doc === 'object' && typeof doc.task_key === 'string') {
-        out.push({ abs, doc });
-      }
+      doc = JSON.parse(readFileSync(abs, 'utf8'));
     } catch {
       // 损坏的预留文件不能静默吞掉导致超发：抛错暂停新写入
       throw new VsError(
@@ -797,6 +836,29 @@ function readAllReservations(root) {
         { file: entry.name },
       );
     }
+    const valid =
+      doc &&
+      typeof doc === 'object' &&
+      !Array.isArray(doc) &&
+      doc.schema === RESERVATION_SCHEMA &&
+      typeof doc.task_key === 'string' &&
+      doc.task_key.trim().length > 0 &&
+      typeof doc.volume_id === 'string' &&
+      doc.volume_id.trim().length > 0 &&
+      typeof doc.pool_id === 'string' &&
+      doc.pool_id.trim().length > 0 &&
+      Number.isFinite(Number(doc.estimated_bytes)) &&
+      Number(doc.estimated_bytes) >= 0 &&
+      doc.status === 'active';
+    if (!valid) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'STORAGE_RESERVATION_CORRUPT',
+        `预留记录缺少必需字段或格式无效，无法确认在途占用：${entry.name}`,
+        { file: entry.name },
+      );
+    }
+    out.push({ abs, doc });
   }
   return out;
 }
@@ -1004,6 +1066,9 @@ export function acquireStorageReservation(
     pid = process.pid,
     writerMarker = null,
     ownerToken = null,
+    lifecycle = 'process',
+    orderId = null,
+    allowOrderReuse = false,
     allowVolumeSwitch = false,
     isWriterAliveFn = defaultIsWriterAlive,
   } = {},
@@ -1054,16 +1119,26 @@ export function acquireStorageReservation(
     }
 
     // 1b. 同一 task_key 已有其他活跃/状态不明的写入者时，禁止并发复用或覆盖预留
+    let previousOrderReservation = null;
     if (existingOwn) {
       const existingStatus = isWriterAliveFn(existingOwn.doc);
+      const isOrderHandover =
+        allowOrderReuse &&
+        existingOwn.doc.lifecycle === 'order_pending' &&
+        orderId &&
+        existingOwn.doc.order_id === orderId;
+      if (isOrderHandover) {
+        previousOrderReservation = { ...existingOwn.doc };
+      }
       const samePid = Number(existingOwn.doc.pid) === Number(pid);
       const markerConflict = Boolean(
         writerMarker && existingOwn.doc.writer_marker && existingOwn.doc.writer_marker !== writerMarker,
       );
       const tokenConflict = Boolean(
-        ownerToken && existingOwn.doc.owner_token && existingOwn.doc.owner_token !== ownerToken,
+        existingOwn.doc.owner_token &&
+          (!ownerToken || existingOwn.doc.owner_token !== ownerToken),
       );
-      if (existingStatus !== 'dead' && (!samePid || markerConflict || tokenConflict)) {
+      if (!isOrderHandover && existingStatus !== 'dead' && (!samePid || markerConflict || tokenConflict || existingOwn.doc.lifecycle === 'manual_hold')) {
         throw new VsError(
           EXIT_CODES.RULE_REJECTED,
           'STORAGE_TASK_CONFLICT',
@@ -1122,6 +1197,8 @@ export function acquireStorageReservation(
       film_codename: String(filmCodename || existingOwn?.doc.film_codename || ''),
       film_dir: filmDir ? resolve(filmDir) : resolve(targetPath),
       operation: String(operation),
+      lifecycle: String(lifecycle || existingOwn?.doc.lifecycle || 'process'),
+      order_id: orderId || existingOwn?.doc.order_id || null,
       volume_id: probe.volume_id,
       pool_id: probe.pool_id,
       mount_point: probe.mount_point,
@@ -1145,6 +1222,7 @@ export function acquireStorageReservation(
       reused,
       expanded,
       reservation,
+      previous_reservation: previousOrderReservation,
       reservation_file: filePath,
       check: decision,
     };
@@ -1184,7 +1262,9 @@ export function releaseStorageReservation(
         );
       }
     } else {
-      if (ownerToken && doc.owner_token && doc.owner_token !== ownerToken) {
+      const tokenMatches = Boolean(ownerToken && doc.owner_token && doc.owner_token === ownerToken);
+      const idMatches = Boolean(reservationId && doc.reservation_id && doc.reservation_id === reservationId);
+      if (ownerToken && doc.owner_token && !tokenMatches) {
         throw new VsError(
           EXIT_CODES.RULE_REJECTED,
           'WRITER_MISMATCH',
@@ -1192,7 +1272,7 @@ export function releaseStorageReservation(
           { task_key: cleanKey, pid: doc.pid },
         );
       }
-      if (reservationId && doc.reservation_id && doc.reservation_id !== reservationId) {
+      if (reservationId && doc.reservation_id && !idMatches) {
         throw new VsError(
           EXIT_CODES.RULE_REJECTED,
           'WRITER_MISMATCH',
@@ -1200,15 +1280,29 @@ export function releaseStorageReservation(
           { task_key: cleanKey, reservation_id: doc.reservation_id },
         );
       }
-      if (pid !== undefined && doc.pid !== undefined && Number(doc.pid) !== Number(pid)) {
+      if ((doc.owner_token || doc.lifecycle === 'manual_hold') && !tokenMatches && !idMatches) {
         const writerStatus = isWriterAliveFn(doc);
         if (writerStatus !== 'dead') {
           throw new VsError(
             EXIT_CODES.RULE_REJECTED,
-            'WRITER_STILL_ACTIVE',
-            `预留归属其他活跃进程（pid=${doc.pid}，status=${writerStatus}），拒绝由 pid=${pid} 释放：${cleanKey}`,
-            { task_key: cleanKey, pid: doc.pid, caller_pid: Number(pid), writer_status: writerStatus },
+            'WRITER_MISMATCH',
+            `缺少匹配的预留持有人凭据（--owner-token 或 --reservation-id），且写入者未确认停止（status=${writerStatus}），拒绝释放：${cleanKey}`,
+            { task_key: cleanKey, pid: doc.pid, writer_status: writerStatus },
           );
+        }
+      }
+      if (!tokenMatches && !idMatches) {
+        const effectivePid = pid !== undefined ? Number(pid) : process.pid;
+        if (doc.pid !== undefined && Number(doc.pid) !== effectivePid) {
+          const writerStatus = isWriterAliveFn(doc);
+          if (writerStatus !== 'dead') {
+            throw new VsError(
+              EXIT_CODES.RULE_REJECTED,
+              'WRITER_STILL_ACTIVE',
+              `预留归属其他活跃进程（pid=${doc.pid}，status=${writerStatus}），拒绝由 pid=${effectivePid} 释放：${cleanKey}`,
+              { task_key: cleanKey, pid: doc.pid, caller_pid: effectivePid, writer_status: writerStatus },
+            );
+          }
         }
       }
     }
@@ -1233,7 +1327,15 @@ export function withStorageReservationSync(targetPath, opts, fn) {
     releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
     return result;
   } catch (err) {
-    if (!opts.keepOnError) {
+    if (opts.restorePreviousOnError && acquired.previous_reservation) {
+      try {
+        withReservationLock(opts.env, (root) => {
+          writeReservationAtomic(root, acquired.previous_reservation);
+        });
+      } catch {
+        // 保留原始业务错误
+      }
+    } else if (!opts.keepOnError) {
       try {
         releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
       } catch {

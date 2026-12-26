@@ -30,7 +30,11 @@ import {
 } from './film.mjs';
 import { countPassthroughFrames, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
-import { withStorageReservationSync } from './storage-preflight.mjs';
+import {
+  acquireStorageReservation,
+  releaseStorageReservation,
+  withStorageReservationSync,
+} from './storage-preflight.mjs';
 
 export { VALID_LINEAGE_SOURCES, appendOrderRecord, readOrders };
 
@@ -647,51 +651,67 @@ function addLocked(filmDir, params, opts) {
   const film = readFilm(dir);
   const [resW, resH] = String(film.resolution || '1920x1080').split(/[x×]/i).map(Number);
 
-  return withStorageReservationSync(
-    dir,
-    {
-      ...(opts.storage || {}),
-      env: opts.env || opts.storage?.env || process.env,
-      filmDir: dir,
-      filmCodename: film.codename || '',
-      taskKey: `order_add:${dir}:${String(params.orderId).trim()}`,
-      operation: 'order_add',
-      estimateContext: {
-        step: String(params.step || '').trim(),
-        width: Number.isFinite(resW) && resW > 0 ? resW : 1920,
-        height: Number.isFinite(resH) && resH > 0 ? resH : 1080,
-        fps: Number(film.fps) || 24,
-        durationSec: Number(gate.durationSec || film.duration_sec || 5),
-      },
+  const orderId = String(params.orderId).trim();
+  const storageEnv = opts.env || opts.storage?.env || process.env;
+  const orderTaskKey = `order:${dir}:${orderId}`;
+  const orderOwnerToken = `ord-${randomBytes(6).toString('hex')}`;
+  const acquired = acquireStorageReservation(dir, {
+    ...(opts.storage || {}),
+    env: storageEnv,
+    filmDir: dir,
+    filmCodename: film.codename || '',
+    taskKey: orderTaskKey,
+    operation: 'order_add',
+    lifecycle: 'order_pending',
+    orderId,
+    ownerToken: orderOwnerToken,
+    estimateContext: {
+      step: String(params.step || '').trim(),
+      width: Number.isFinite(resW) && resW > 0 ? resW : 1920,
+      height: Number.isFinite(resH) && resH > 0 ? resH : 1080,
+      fps: Number(film.fps) || 24,
+      durationSec: Number(gate.durationSec || film.duration_sec || 5),
     },
-    () => {
-      const record = {
-        type: 'order',
-        order_id: String(params.orderId).trim(),
-        service: String(params.service || 'mivo').trim().toLowerCase(),
-        capability: params.capability ? String(params.capability).trim() : null,
-        route_declared: String(params.routeDeclared || params.capability || '').trim() || null,
-        shot: String(params.shot).trim(),
-        ...(gate.draft ? { phase:'draft', resolution:'480p', segment:String(params.segment || params.shot).trim() } : {}),
-        version: gate.version,
-        step: String(params.step).trim(),
-        input_sha: gate.inputSha,
-        ref_shas: gate.refShas,
-        maker_model: String(params.makerModel).trim(),
-        video_model: params.videoModel ? String(params.videoModel).trim() : null,
-        duration_sec: gate.durationSec,
-        expect_min: gate.expectMin,
-        owner: params.owner ? String(params.owner).trim() : '',
-        dedupe_key: gate.dedupeKey,
-        ...(params.defect ? { defect: params.defect.trim(), method: params.method?.trim() || params.step.trim() } : {}),
-        supersedes: params.supersedes ? String(params.supersedes).trim() : null,
-        created_at: new Date().toISOString(),
-      };
+  });
+  try {
+    const record = {
+      type: 'order',
+      order_id: orderId,
+      service: String(params.service || 'mivo').trim().toLowerCase(),
+      capability: params.capability ? String(params.capability).trim() : null,
+      route_declared: String(params.routeDeclared || params.capability || '').trim() || null,
+      shot: String(params.shot).trim(),
+      ...(gate.draft ? { phase:'draft', resolution:'480p', segment:String(params.segment || params.shot).trim() } : {}),
+      version: gate.version,
+      step: String(params.step).trim(),
+      input_sha: gate.inputSha,
+      ref_shas: gate.refShas,
+      maker_model: String(params.makerModel).trim(),
+      video_model: params.videoModel ? String(params.videoModel).trim() : null,
+      duration_sec: gate.durationSec,
+      expect_min: gate.expectMin,
+      owner: params.owner ? String(params.owner).trim() : '',
+      dedupe_key: gate.dedupeKey,
+      ...(params.defect ? { defect: params.defect.trim(), method: params.method?.trim() || params.step.trim() } : {}),
+      supersedes: params.supersedes ? String(params.supersedes).trim() : null,
+      created_at: new Date().toISOString(),
+    };
 
-      appendOrderRecord(dir, record);
-      return { ok: true, order: record };
-    },
-  );
+    appendOrderRecord(dir, record);
+    return { ok: true, order: record };
+  } catch (err) {
+    try {
+      releaseStorageReservation(orderTaskKey, {
+        env: storageEnv,
+        reason: 'completed',
+        ownerToken: orderOwnerToken,
+        reservationId: acquired.reservation.reservation_id,
+      });
+    } catch {
+      // 保留原始业务错误
+    }
+    throw err;
+  }
 }
 
 export function matchesResolutionTier(video, resolution) {
@@ -744,8 +764,11 @@ function collectOrderLocked(filmDir, params, opts = {}) {
       env: opts.env || opts.storage?.env || process.env,
       filmDir: dir,
       filmCodename: filmObj.codename || '',
-      taskKey: `order_collect:${dir}:${orderId}`,
+      taskKey: `order:${dir}:${orderId}`,
       operation: 'order_collect',
+      orderId,
+      allowOrderReuse: true,
+      restorePreviousOnError: true,
       estimateContext: { width: 1920, height: 1080, fps: Number(filmObj.fps) || 24, durationSec: Number(orig.duration_sec) || 5 },
     },
     () => {
@@ -870,11 +893,11 @@ function collectOrderLocked(filmDir, params, opts = {}) {
   );
 }
 
-export function failOrder(filmDir, params) {
-  return withOrderLock(filmDir, () => failOrderLocked(filmDir, params));
+export function failOrder(filmDir, params, opts = {}) {
+  return withOrderLock(filmDir, () => failOrderLocked(filmDir, params, opts));
 }
 
-function failOrderLocked(filmDir, { orderId, reason }) {
+function failOrderLocked(filmDir, { orderId, reason }, opts = {}) {
   const dir = resolve(filmDir);
   const id = String(orderId ?? '').trim();
   if (!id) {
@@ -896,6 +919,14 @@ function failOrderLocked(filmDir, { orderId, reason }) {
     failed_at: new Date().toISOString(),
   };
   appendOrderRecord(dir, record);
+  try {
+    releaseStorageReservation(`order:${dir}:${id}`, {
+      env: opts.env || process.env,
+      reason: 'completed',
+    });
+  } catch {
+    // 订单已记为失败，后续 liveness 检查也会识别为 dead
+  }
   return { ok: true, record };
 }
 

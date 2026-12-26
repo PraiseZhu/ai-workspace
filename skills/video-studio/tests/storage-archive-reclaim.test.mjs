@@ -5,9 +5,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -961,6 +963,266 @@ test('SC3/SC4/SC5 回归：分卷夹带禁传、非专项关卡绕过、缺失�
     assert.equal(raceExec.reclaimed_count, 0, '回读期间出现本片活跃预留必须拦停删除');
     assert.equal(raceExec.skipped[0].code, 'IN_USE_OR_RACE');
     assert.equal(existsSync(delivAbs), true);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('R2 回归：--approve-reclaim=false 拒删、打开句柄/相对跨项/回读窗改写保护、远端元信息矛盾与过期快照、通配逐件签名与双签母版、缺版本/缺工程引用/冲突ID/硬链终验', async () => {
+  const tmp = createTempEnv('vs-r2-archive-reclaim-');
+  try {
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: true });
+    seedIntent(f.filmDir);
+    const { planArchive, verifyArchiveManifest, readLatestAcceptResult } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
+    const { previewReclaim, executeReclaim } = await loadSandboxLib(f.signing, 'storage-reclaim.mjs');
+
+    const acc = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(acc.status, 0, acc.stdout + acc.stderr);
+
+    const delivRel = 'edit/delivery.mp4';
+    const delivAbs = join(f.filmDir, delivRel);
+    const delivBuf = readFileSync(delivAbs);
+    const delivSha = sha256File(delivAbs);
+    const delivMd5 = md5Of(delivAbs);
+    const store = makeReadbackStore(tmp.root);
+    store.put('drv-r2-deliv', delivBuf, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
+
+    const manifestDelivery = {
+      schema: 1,
+      manifest_id: 'arc-r2-deliv',
+      codename: 'synth-film',
+      project_version: 'g3-v1',
+      archive_kind: 'delivery',
+      target_folder: 'VideoStudio/片子/synth-film/交付/',
+      entries: [
+        {
+          path: delivRel,
+          category: 'delivery',
+          size: delivBuf.length,
+          sha256: delivSha,
+          md5: delivMd5,
+          packaging: 'single_file',
+          remote: { object_id: 'drv-r2-deliv', target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' },
+        },
+      ],
+    };
+
+    // 1. P1-5 & P2-2：缺 network_available、过期 checked_at、元信息 size/md5 矛盾、缺 version 均拒绝
+    const noNetState = { ...store.state() };
+    delete noNetState.network_available;
+    const noNetRes = verifyArchiveManifest(f.filmDir, { manifest: manifestDelivery, readbackDir: store.dir, remoteState: noNetState, env: f.env });
+    assert.equal(noNetRes.ok, false);
+    assert.equal(noNetRes.failures[0].code, 'NETWORK_UNAVAILABLE');
+
+    const staleState = { ...store.state(), checked_at: '2001-01-01T00:00:00.000Z' };
+    const staleRes = verifyArchiveManifest(f.filmDir, { manifest: manifestDelivery, readbackDir: store.dir, remoteState: staleState, env: f.env });
+    assert.equal(staleRes.ok, false);
+    assert.equal(staleRes.failures[0].code, 'REMOTE_STATE_STALE');
+
+    const badMetaState = {
+      ...store.state(),
+      objects: {
+        'drv-r2-deliv': { ...store.state().objects['drv-r2-deliv'], size: delivBuf.length + 99 },
+      },
+    };
+    const badMetaRes = verifyArchiveManifest(f.filmDir, { manifest: manifestDelivery, readbackDir: store.dir, remoteState: badMetaState, env: f.env });
+    assert.equal(badMetaRes.ok, false);
+    assert.equal(badMetaRes.failures[0].code, 'REMOTE_META_MISMATCH');
+
+    const noVerManifest = {
+      ...manifestDelivery,
+      manifest_id: 'arc-r2-nover',
+      entries: [{ ...manifestDelivery.entries[0], remote: { object_id: 'drv-r2-deliv', target_folder: 'VideoStudio/片子/synth-film/交付/' } }],
+    };
+    const noVerRes = verifyArchiveManifest(f.filmDir, { manifest: noVerManifest, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(noVerRes.ok, false);
+    assert.equal(noVerRes.failures[0].code, 'MISSING_REMOTE_VERSION');
+
+    // 正常验证落盘索引
+    const okRes = verifyArchiveManifest(f.filmDir, { manifest: manifestDelivery, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(okRes.ok, true, JSON.stringify(okRes.failures));
+
+    // 2. P2-4：复用同一 manifest_id 写入不同内容必须拒绝（MANIFEST_ID_CONFLICT）
+    const conflictManifest = { ...manifestDelivery, retained_local: [{ path: 'shots/extra.png', reason: 'mutated' }] };
+    assert.throws(
+      () => verifyArchiveManifest(f.filmDir, { manifest: conflictManifest, readbackDir: store.dir, remoteState: store.state(), env: f.env }),
+      { ruleCode: 'MANIFEST_ID_CONFLICT' },
+    );
+
+    // 3. P1-1：CLI --approve-reclaim=false 及重复 --approve-reclaim 均拒绝且保留文件
+    const stateFile = join(tmp.root, 'r2-remote-state.json');
+    writeFileSync(stateFile, JSON.stringify(store.state()));
+    const falseApprove = f.runVs(
+      ['storage', 'reclaim-exec', '--film', f.filmDir, '--index', okRes.detached_index_path, '--readback-dir', store.dir, '--remote-state', stateFile, '--approve-reclaim=false', '--json'],
+      f.env,
+    );
+    assert.notEqual(falseApprove.status, 0, falseApprove.stdout + falseApprove.stderr);
+    assert.equal(JSON.parse(falseApprove.stdout).code, 'INVALID_APPROVE_FLAG');
+    assert.equal(existsSync(delivAbs), true);
+
+    const dupApprove = f.runVs(
+      ['storage', 'reclaim-exec', '--film', f.filmDir, '--index', okRes.detached_index_path, '--readback-dir', store.dir, '--remote-state', stateFile, '--approve-reclaim', '--approve-reclaim', '--json'],
+      f.env,
+    );
+    assert.notEqual(dupApprove.status, 0, dupApprove.stdout + dupApprove.stderr);
+    assert.equal(JSON.parse(dupApprove.stdout).code, 'INVALID_APPROVE_FLAG');
+    assert.equal(existsSync(delivAbs), true);
+
+    // 4. P1-4：跨项目 edit/edl.json 用相对路径 ../../<filmBasename>/edit/delivery.mp4 引用本片交付文件须检出保护
+    const siblingDir = join(tmp.root, 'sibling-rel-ref');
+    mkdirSync(join(siblingDir, 'edit'), { recursive: true });
+    writeFileSync(join(siblingDir, 'film.json'), JSON.stringify({ schema: 1, codename: 'sibling-rel-ref' }));
+    const filmBase = f.filmDir.split('/').pop();
+    writeFileSync(
+      join(siblingDir, 'edit', 'edl.json'),
+      JSON.stringify({ schema: 1, clips: [{ shot: 'S01', file: `../../${filmBase}/edit/delivery.mp4` }] }),
+    );
+    const relCrossPlan = previewReclaim(f.filmDir, { indexPath: okRes.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(relCrossPlan.candidate_count, 0, '跨项目相对路径引用必须跳过回收');
+    assert.ok(relCrossPlan.skipped.some((s) => s.path === delivRel && s.code === 'CROSS_PROJECT_REFERENCED'));
+    rmSync(siblingDir, { recursive: true, force: true });
+
+    // 5. P1-3：打开的 r+ 文件句柄须被检测并跳过删除（IN_USE_OR_RACE）
+    const openFd = openSync(delivAbs, 'r+');
+    try {
+      const openPlan = previewReclaim(f.filmDir, { indexPath: okRes.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+      const openExec = executeReclaim(f.filmDir, {
+        plan: openPlan,
+        indexPath: okRes.detached_index_path,
+        readbackDir: store.dir,
+        remoteState: store.state(),
+        approveReclaim: true,
+        env: f.env,
+      });
+      assert.equal(openExec.reclaimed_count, 0, '正被打开的文件句柄不得删除');
+      assert.equal(openExec.skipped[0].code, 'IN_USE_OR_RACE');
+      assert.equal(existsSync(delivAbs), true);
+    } finally {
+      closeSync(openFd);
+    }
+
+    // 6. P1-2：readRemoteBytes 回读期间本机文件被改写新内容，删前复核必须拦下并保留新内容
+    const overwritePlan = previewReclaim(f.filmDir, { indexPath: okRes.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(overwritePlan.candidate_count, 1);
+    const newBytes = Buffer.from('fresh-local-content-written-during-readback');
+    let mutated = false;
+    const overwriteChannel = {
+      statRemote: (id) => store.state().objects[id],
+      readRemoteBytes: (id) => {
+        const buf = readFileSync(join(store.dir, id));
+        if (!mutated) {
+          mutated = true;
+          writeFileSync(delivAbs, newBytes);
+        }
+        return buf;
+      },
+    };
+    const overwriteExec = executeReclaim(f.filmDir, {
+      plan: overwritePlan,
+      indexPath: okRes.detached_index_path,
+      channel: overwriteChannel,
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(overwriteExec.reclaimed_count, 0, '回读期间本机被改写不得删除');
+    assert.ok(['PATH_REPLACED', 'LOCAL_DRIFT_FROM_MANIFEST'].includes(overwriteExec.skipped[0].code), overwriteExec.skipped[0].code);
+    assert.ok(readFileSync(delivAbs).equals(newBytes), '新写入内容必须完整保留');
+    // 恢复原交付文件供后续检查
+    writeFileSync(delivAbs, delivBuf);
+
+    // 7. P1-6 & P2-1 & P2-3：通配 egress 仅放行逐件签名文件、拒绝新增未签名文件；双签 edit/master.mov 可进 project 归档；edit/edl.json 缺引用在 verifyArchiveManifest 即拦截
+    mkdirSync(join(f.filmDir, 'shots', 'S01', 'v1'), { recursive: true });
+    const signedShot = 'shots/S01/v1/signed.png';
+    const unsignedShot = 'shots/S01/v1/unsigned.png';
+    writeSyntheticPng(join(f.filmDir, signedShot), 16, 16, 'signed');
+    writeSyntheticPng(join(f.filmDir, unsignedShot), 16, 16, 'unsigned');
+    const filmDoc = JSON.parse(readFileSync(join(f.filmDir, 'film.json'), 'utf8'));
+    filmDoc.egress_allowlist.push({ pattern: 'shots/**', services: ['google-drive'], requires_gate: 'egress' });
+    filmDoc.egress_allowlist.push({ pattern: 'edit/master*', services: ['google-drive'], requires_gate: 'egress' });
+    filmDoc.egress_allowlist.push({ pattern: 'edit/edl.json', services: ['google-drive'], requires_gate: 'egress' });
+    writeFileSync(join(f.filmDir, 'film.json'), `${JSON.stringify(filmDoc, null, 2)}\n`);
+
+    signGate(f.signing, f.filmDir, 'egress', [signedShot, 'edit/master.mov', 'edit/edl.json'], { words: '专项签批工程归档样本' });
+    const covFiles = JSON.parse(f.runVs(['accept', 'files', '--film', f.filmDir, '--json'], f.env).stdout).files;
+    signGate(f.signing, f.filmDir, 'g3', covFiles, { words: '重签 g3 覆盖新范围' });
+    const accR2 = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
+    assert.equal(accR2.status, 0, accR2.stdout + accR2.stderr);
+
+    const projPlan = planArchive(f.filmDir, { kind: 'project', env: f.env });
+    assert.ok(projPlan.eligible.some((e) => e.path === signedShot), '逐件签名的通配工程素材应放行');
+    assert.ok(projPlan.eligible.some((e) => e.path === 'edit/master.mov'), '双签 g3 + egress 的母版应允许进入工程归档');
+    assert.equal(projPlan.eligible.some((e) => e.path === unsignedShot), false, '同通配目录下未逐件签名的新增文件不得放行');
+    assert.equal(
+      projPlan.retained_local.find((r) => r.path === unsignedShot)?.reason_code,
+      'PROJECT_ARCHIVE_NOT_AUTHORIZED',
+    );
+
+    const projFolder = projPlan.target_folder;
+    const masterAbs = join(f.filmDir, 'edit/master.mov');
+    const masterBuf = readFileSync(masterAbs);
+    store.put('drv-r2-master', masterBuf, { target_folder: projFolder, version: 'v1' });
+    const masterVerify = verifyArchiveManifest(f.filmDir, {
+      manifest: {
+        schema: 1,
+        manifest_id: 'arc-r2-proj-master',
+        codename: 'synth-film',
+        project_version: 'g3-v2',
+        archive_kind: 'project',
+        target_folder: projFolder,
+        entries: [
+          {
+            path: 'edit/master.mov',
+            category: 'project',
+            size: masterBuf.length,
+            sha256: sha256File(masterAbs),
+            md5: md5Of(masterAbs),
+            packaging: 'single_file',
+            remote: { object_id: 'drv-r2-master', target_folder: projFolder, version: 'v1' },
+          },
+        ],
+      },
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      env: f.env,
+    });
+    assert.equal(masterVerify.ok, true, JSON.stringify(masterVerify.failures));
+
+    // P2-3：归档只含 edit/edl.json 而缺少其引用的音轨/片段，verifyArchiveManifest 阶段即拒收（PROJECT_REF_MISSING）
+    const edlAbs = join(f.filmDir, 'edit/edl.json');
+    const edlBuf = readFileSync(edlAbs);
+    store.put('drv-r2-edl', edlBuf, { target_folder: projFolder, version: 'v1' });
+    const missingRefVerify = verifyArchiveManifest(f.filmDir, {
+      manifest: {
+        schema: 1,
+        manifest_id: 'arc-r2-proj-edl-only',
+        codename: 'synth-film',
+        project_version: 'g3-v2',
+        archive_kind: 'project',
+        target_folder: projFolder,
+        entries: [
+          {
+            path: 'edit/edl.json',
+            category: 'project',
+            size: edlBuf.length,
+            sha256: sha256File(edlAbs),
+            md5: md5Of(edlAbs),
+            packaging: 'single_file',
+            remote: { object_id: 'drv-r2-edl', target_folder: projFolder, version: 'v1' },
+          },
+        ],
+      },
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      env: f.env,
+    });
+    assert.equal(missingRefVerify.ok, false, 'edit/edl.json 缺引用不得在核验阶段通过');
+    assert.ok(missingRefVerify.failures.some((x) => x.code === 'PROJECT_REF_MISSING'));
+
+    // 8. P1-10：更高轮次的硬链接 accept-99.json 必须报错（ACCEPT_RECORD_CORRUPT），不得静默回退到旧轮次 pass
+    const fakeAccSrc = join(tmp.root, 'outside-accept.json');
+    writeFileSync(fakeAccSrc, JSON.stringify({ verdict: 'fail' }));
+    linkSync(fakeAccSrc, join(f.filmDir, 'acceptance', 'accept-99.json'));
+    assert.throws(() => readLatestAcceptResult(f.filmDir), { ruleCode: 'ACCEPT_RECORD_CORRUPT' });
   } finally {
     tmp.cleanup();
   }

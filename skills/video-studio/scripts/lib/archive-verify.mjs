@@ -574,27 +574,15 @@ export function planArchive(
         continue;
       }
 
-      let egress;
+      let projectAuth;
       try {
-        egress = checkEgress(dir, { asset: f.path, service: CLOUD_SERVICE, env, configPath });
+        projectAuth = verifyProjectAssetEgress(dir, film, f.path, { env, configPath });
       } catch (err) {
         retainedLocal.push({
           path: f.path,
           category,
           reason_code: err?.ruleCode || 'EGRESS_DENIED',
-          reason: err?.message || '未在 google-drive 外传白名单或缺少有效签名授权',
-        });
-        continue;
-      }
-
-      // 关键边界：工程素材必须有专项外传授权（egress/archive/project-archive），禁止借 g0/g1/g2/g3/budget 等其他关卡批准上云
-      const gateUsed = egress.gate_approval?.gate || null;
-      if (!gateUsed || !PROJECT_ARCHIVE_GATES.has(gateUsed)) {
-        retainedLocal.push({
-          path: f.path,
-          category,
-          reason_code: 'PROJECT_ARCHIVE_NOT_AUTHORIZED',
-          reason: `非专项外传签名（${gateUsed || '无签名'}）不扩大到工程素材（${category}），须有单独的 google-drive 专项外传签名（egress/archive）才可上云`,
+          reason: err?.message || '未在 google-drive 外传白名单或缺少逐件专项外传签名授权',
         });
         continue;
       }
@@ -631,9 +619,9 @@ export function planArchive(
         unknown_upload: action === 'query_existing_first' ? unknown : null,
         authorization: {
           service: CLOUD_SERVICE,
-          gate: gateUsed,
-          gate_version: egress.gate_approval?.version || null,
-          rule_pattern: egress.matched_rule?.pattern || null,
+          gate: projectAuth.gate,
+          gate_version: projectAuth.gate_version,
+          rule_pattern: projectAuth.rule_pattern,
           target_folder: targetFolder,
         },
       });
@@ -660,6 +648,72 @@ export function planArchive(
 
 const PROJECT_ARCHIVE_GATES = new Set(['egress', 'archive', 'project-archive']);
 
+function matchAllowlistGlob(pattern, relPath) {
+  if (!pattern || typeof pattern !== 'string') return false;
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '__GLOBSTAR_SLASH__')
+    .replace(/\*\*/g, '__GLOBSTAR__')
+    .replace(/\*/g, '[^/]*')
+    .replace(/__GLOBSTAR_SLASH__/g, '(?:.*/)?')
+    .replace(/__GLOBSTAR__/g, '.*');
+  return new RegExp(`^${escaped}$`).test(relPath);
+}
+
+function verifyProjectAssetEgress(dir, film, relPath, { env = process.env, configPath } = {}) {
+  // 1. 先走既有 checkEgress 守住生产模式、无软链路径、真人照片硬禁令、白名单及母版 g3 约束
+  checkEgress(dir, { asset: relPath, service: CLOUD_SERVICE, env, configPath });
+
+  // 2. 匹配明确发往 google-drive 且绑定专项外传关卡（egress/archive/project-archive）的规则
+  const allowlist = Array.isArray(film.egress_allowlist) ? film.egress_allowlist : [];
+  const matchingCloudRules = allowlist.filter((rule) => {
+    if (!rule || !matchAllowlistGlob(rule.pattern, relPath)) return false;
+    const svcs = Array.isArray(rule.services) ? rule.services.map((s) => String(s).trim().toLowerCase()) : [];
+    return svcs.includes(CLOUD_SERVICE);
+  });
+  const dedicatedRule = matchingCloudRules.find(
+    (rule) => typeof rule.requires_gate === 'string' && PROJECT_ARCHIVE_GATES.has(rule.requires_gate),
+  );
+  if (!dedicatedRule) {
+    const seenGate = matchingCloudRules[0]?.requires_gate || '无专项关卡';
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'PROJECT_ARCHIVE_NOT_AUTHORIZED',
+      `工程素材 ${relPath} 缺少专项 google-drive 外传规则（当前：${seenGate}），须配置并逐件签批 egress/archive 授权`,
+    );
+  }
+
+  // 3. 逐件核对专项签名是否实际覆盖该文件与当前摘要（通配规则不得放行未逐件签批的新文件）
+  const approval = verifyGate(dir, dedicatedRule.requires_gate, { env, configPath, checkScope: true });
+  const coveredFiles = Array.isArray(approval?.payload?.files) ? approval.payload.files : [];
+  const coveredEntry = coveredFiles.find((item) => item && item.path === relPath);
+  if (!coveredEntry || !SHA256_RE.test(String(coveredEntry.sha256 || '').toLowerCase())) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'PROJECT_ARCHIVE_NOT_AUTHORIZED',
+      `工程素材 ${relPath} 未包含在专项签名 ${dedicatedRule.requires_gate}（v${approval?.version || '?'}）的逐件覆盖清单中，禁止借通配规则外传`,
+    );
+  }
+  const localAbs = join(dir, relPath);
+  const st = lstatOrNull(localAbs);
+  if (st && st.isFile() && !st.isSymbolicLink()) {
+    const actualSha = sha256File(localAbs);
+    if (actualSha !== String(coveredEntry.sha256).toLowerCase()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'PROJECT_ARCHIVE_NOT_AUTHORIZED',
+        `工程素材 ${relPath} 当前内容与专项签名 ${dedicatedRule.requires_gate} 摘要不符，须重新逐件签批`,
+      );
+    }
+  }
+  return {
+    gate: dedicatedRule.requires_gate,
+    gate_version: approval?.version || null,
+    rule_pattern: dedicatedRule.pattern,
+    covered_sha256: String(coveredEntry.sha256).toLowerCase(),
+  };
+}
+
 // ---------- 独立回读通道适配器 ----------
 
 function insideDirectory(root, file) {
@@ -678,6 +732,22 @@ function isInsideAnyFilmDir(filePath) {
   }
 }
 
+const MAX_REMOTE_STATE_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_REMOTE_STATE_FUTURE_MS = 5 * 60 * 1000;
+
+function checkRemoteTimestampFresh(ts, label) {
+  if (ts === undefined || ts === null || ts === '') return { ok: true };
+  const ms = Date.parse(String(ts));
+  if (!Number.isFinite(ms)) {
+    return { ok: false, code: 'REMOTE_STATE_STALE', reason: `${label} 远端快照时间戳无效：${String(ts)}` };
+  }
+  const age = Date.now() - ms;
+  if (age > MAX_REMOTE_STATE_AGE_MS || age < -MAX_REMOTE_STATE_FUTURE_MS) {
+    return { ok: false, code: 'REMOTE_STATE_STALE', reason: `${label} 远端状态快照已过期或时间异常（checked_at=${String(ts)}），请重新在线回读` };
+  }
+  return { ok: true };
+}
+
 export function createReadbackChannel({ readbackDir, filmDir, remoteState, remoteStatePath, networkAvailable = true } = {}) {
   function readCurrentState() {
     const state = remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
@@ -693,18 +763,27 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, remot
       }
     }
     const effectiveNetwork =
-      networkAvailable === false || state?.network_available === false ? false : true;
-    return { stateMap, effectiveNetwork };
+      networkAvailable === true && Boolean(state && typeof state === 'object' && state.network_available === true);
+    const stateCheckedAt = state?.checked_at ?? state?.fetched_at ?? null;
+    return { stateMap, effectiveNetwork, stateCheckedAt };
   }
 
   return {
     statRemote(objectId) {
-      const { stateMap, effectiveNetwork } = readCurrentState();
+      const { stateMap, effectiveNetwork, stateCheckedAt } = readCurrentState();
       if (!effectiveNetwork) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用，无法核对远端对象：${objectId}`);
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用或远端快照未声明在线（network_available !== true），无法核对远端对象：${objectId}`);
+      }
+      const stateFresh = checkRemoteTimestampFresh(stateCheckedAt, `远端状态快照(${objectId})`);
+      if (!stateFresh.ok) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, stateFresh.code, stateFresh.reason);
       }
       const meta = stateMap.get(objectId) || null;
       if (!meta) return { exists: false, readable: false, permissions_ok: false, trashed: null, service: null };
+      const objFresh = checkRemoteTimestampFresh(meta.checked_at ?? meta.fetched_at, `远端对象(${objectId})`);
+      if (!objFresh.ok) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, objFresh.code, objFresh.reason);
+      }
       return {
         exists: meta.exists === true,
         readable: meta.readable === true,
@@ -712,10 +791,11 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, remot
         permissions_ok: meta.permissions_ok === true,
         service: typeof meta.service === 'string' && meta.service.trim() ? meta.service.trim() : null,
         target_folder: meta.target_folder || null,
-        version: meta.version !== undefined ? String(meta.version) : null,
-        size: meta.size !== undefined ? Number(meta.size) : null,
+        version: meta.version !== undefined && meta.version !== null ? String(meta.version).trim() : null,
+        size: meta.size !== undefined && meta.size !== null ? Number(meta.size) : null,
         md5: meta.md5 ? String(meta.md5).toLowerCase() : null,
         sha256: meta.sha256 ? String(meta.sha256).toLowerCase() : null,
+        checked_at: meta.checked_at ?? meta.fetched_at ?? stateCheckedAt ?? null,
         placeholder: meta.placeholder === true,
         stub: meta.stub === true,
         cloud_only: meta.cloud_only === true,
@@ -723,13 +803,21 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, remot
       };
     },
     readRemoteBytes(objectId) {
-      const { stateMap, effectiveNetwork } = readCurrentState();
+      const { stateMap, effectiveNetwork, stateCheckedAt } = readCurrentState();
       if (!effectiveNetwork) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用，无法回读远端对象：${objectId}`);
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用或远端快照未声明在线（network_available !== true），无法回读远端对象：${objectId}`);
+      }
+      const stateFresh = checkRemoteTimestampFresh(stateCheckedAt, `远端状态快照(${objectId})`);
+      if (!stateFresh.ok) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, stateFresh.code, stateFresh.reason);
       }
       const meta = stateMap.get(objectId);
       if (!meta || meta.exists !== true || meta.readable !== true || meta.permissions_ok !== true || meta.trashed !== false) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_UNREADABLE', `远端对象不可读、权限不明或已入回收站：${objectId}`);
+      }
+      const objFresh = checkRemoteTimestampFresh(meta.checked_at ?? meta.fetched_at, `远端对象(${objectId})`);
+      if (!objFresh.ok) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, objFresh.code, objFresh.reason);
       }
       // 远端清单不能自行指定本机原件作为下载结果。只读显式指定的独立目录。
       if (readbackDir) {
@@ -795,12 +883,44 @@ function validateRemoteMeta(meta, expected, label) {
       reason: `${label} 远端目录不符：预期 ${expected.target_folder}，实际 ${meta.target_folder}`,
     };
   }
-  if (expected.version && String(meta.version) !== String(expected.version)) {
+  const expVersion = String(expected.version ?? '').trim();
+  const actVersion = String(meta.version ?? '').trim();
+  if (!expVersion || !actVersion) {
+    return {
+      ok: false,
+      code: 'MISSING_REMOTE_VERSION',
+      reason: `${label} 缺少远端版本号（预期=${expVersion || '缺失'}，实际=${actVersion || '缺失'}）`,
+    };
+  }
+  if (actVersion !== expVersion) {
     return {
       ok: false,
       code: 'REMOTE_VERSION_MISMATCH',
-      reason: `${label} 远端版本已变更：预期 ${expected.version}，实际 ${meta.version}`,
+      reason: `${label} 远端版本已变更：预期 ${expVersion}，实际 ${actVersion}`,
     };
+  }
+  if (expected.size !== undefined && expected.size !== null) {
+    if (meta.size === null || meta.size === undefined || !Number.isFinite(Number(meta.size)) || Number(meta.size) !== Number(expected.size)) {
+      return {
+        ok: false,
+        code: 'REMOTE_META_MISMATCH',
+        reason: `${label} 远端元数据长度缺失或不符：预期 ${expected.size}，实际 ${meta.size ?? '缺失'}`,
+      };
+    }
+  }
+  if (expected.md5) {
+    const expMd5 = String(expected.md5).toLowerCase();
+    if (!meta.md5 || String(meta.md5).toLowerCase() !== expMd5) {
+      return {
+        ok: false,
+        code: 'REMOTE_META_MISMATCH',
+        reason: `${label} 远端元数据 md5 缺失或不符：预期 ${expMd5}，实际 ${meta.md5 || '缺失'}`,
+      };
+    }
+  }
+  const fresh = checkRemoteTimestampFresh(meta.checked_at, label);
+  if (!fresh.ok) {
+    return fresh;
   }
   return { ok: true };
 }
@@ -1020,6 +1140,8 @@ export function verifyArchiveManifest(
               object_id: part.object_id,
               target_folder: part.target_folder || targetFolder,
               version: part.version,
+              size: Number(part.size),
+              md5: part.md5,
             },
             `分卷 ${volumeId}#${i}`,
           );
@@ -1053,7 +1175,7 @@ export function verifyArchiveManifest(
             part_total: expectedTotal,
             object_id: part.object_id,
             target_folder: part.target_folder || targetFolder,
-            version: String(part.version || meta.version || '1'),
+            version: String(part.version).trim(),
             size: bytes.length,
             sha256: actualSha,
             md5: actualMd5,
@@ -1191,20 +1313,16 @@ export function verifyArchiveManifest(
         continue;
       }
 
-      // 逐项复核外传授权边界（不借打包外传，不扩大 g3 或其他非专项关卡到工程素材）
+      // 逐项复核外传授权边界（不借打包外传，不扩大 g3 或其他非专项关卡到工程素材；工程素材逐件核对专项签名与摘要）
       try {
-        const egress = checkEgress(dir, { asset: relPath, service: CLOUD_SERVICE, env, configPath });
         const cat = classifyAssetCategory(relPath);
         if (cat === 'delivery') {
+          const egress = checkEgress(dir, { asset: relPath, service: CLOUD_SERVICE, env, configPath });
           if (egress.gate_approval?.gate !== 'g3') {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', `交付文件 ${relPath} 必须验关卡 g3`);
           }
-        } else if (!egress.gate_approval?.gate || !PROJECT_ARCHIVE_GATES.has(egress.gate_approval.gate)) {
-          throw new VsError(
-            EXIT_CODES.RULE_REJECTED,
-            'PROJECT_ARCHIVE_NOT_AUTHORIZED',
-            `工程素材 ${relPath} 不得借非专项关卡签名（${egress.gate_approval?.gate || '无签名'}）外传，须有专项 google-drive 外传签名（egress/archive）`,
-          );
+        } else {
+          verifyProjectAssetEgress(dir, film, relPath, { env, configPath });
         }
       } catch (err) {
         failures.push({
@@ -1243,6 +1361,11 @@ export function verifyArchiveManifest(
           });
           continue;
         }
+        const volVer = String(entry.remote?.version ?? '').trim();
+        if (!volVer) {
+          failures.push({ scope: relPath, code: 'MISSING_REMOTE_VERSION', reason: `分卷成员 ${relPath} 缺少真实非空远端版本` });
+          continue;
+        }
         verifiedEntries.push({
           path: relPath,
           category: entry.category || classifyAssetCategory(relPath),
@@ -1255,7 +1378,7 @@ export function verifyArchiveManifest(
             volume_id: volId,
             object_id: entry.remote?.object_id || null,
             target_folder: entry.remote?.target_folder || targetFolder,
-            version: String(entry.remote?.version || '1'),
+            version: volVer,
           },
         });
       } else {
@@ -1272,6 +1395,8 @@ export function verifyArchiveManifest(
               object_id: objectId,
               target_folder: entry.remote?.target_folder || targetFolder,
               version: entry.remote?.version,
+              size: expectedSize,
+              md5: expectedMd5,
             },
             relPath,
           );
@@ -1316,7 +1441,7 @@ export function verifyArchiveManifest(
               service: CLOUD_SERVICE,
               object_id: objectId,
               target_folder: entry.remote?.target_folder || targetFolder,
-              version: String(entry.remote?.version || meta.version || '1'),
+              version: String(entry.remote.version).trim(),
             },
           });
         } catch (err) {
@@ -1341,6 +1466,36 @@ export function verifyArchiveManifest(
             code: 'LOCAL_DRIFT_FROM_MANIFEST',
             reason: `本机文件 ${ve.path} 在归档后已变化（local=${localSha.slice(0, 12)}, manifest=${ve.sha256.slice(0, 12)}），保留本地副本`,
           });
+        }
+      }
+    }
+
+    // 4. 隔离恢复阶段即核对工程引用完整性（若归档含 edit/edl.json，所引音轨/片段必须在已验证归档集内，避免回收后才发现缺件）
+    const isolatedEdl = restoredByPath.get('edit/edl.json');
+    if (isolatedEdl && existsSync(isolatedEdl.abs)) {
+      let edl;
+      try {
+        edl = readJsonFile(isolatedEdl.abs, '隔离恢复剪辑表');
+      } catch (err) {
+        failures.push({ scope: 'edit/edl.json', code: 'PROJECT_REF_MISSING', reason: `归档内 edit/edl.json 无法解析：${err.message}` });
+        edl = null;
+      }
+      if (edl) {
+        const refs = [];
+        if (typeof edl.audio_track === 'string' && edl.audio_track.trim()) refs.push(edl.audio_track.trim());
+        for (const c of Array.isArray(edl.clips) ? edl.clips : []) {
+          if (typeof c?.file === 'string' && c.file.trim()) refs.push(c.file.trim());
+        }
+        const verifiedSet = new Set(verifiedEntries.map((ve) => ve.path));
+        for (const r of refs) {
+          const clean = r.replace(/^\.\//, '');
+          if (!verifiedSet.has(clean)) {
+            failures.push({
+              scope: 'edit/edl.json',
+              code: 'PROJECT_REF_MISSING',
+              reason: `归档内 edit/edl.json 引用的素材未包含在本次已验证归档清单中：${clean}`,
+            });
+          }
         }
       }
     }
@@ -1379,12 +1534,26 @@ export function verifyArchiveManifest(
     if (insideDirectory(realpathSync(dir), realpathSync(idxDir))) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSAFE_INDEX_ROOT', '恢复索引必须位于工作目录外');
     }
-    detachedIndexPath = writeSafeJsonFile(join(idxDir, `${manifestId}.json`), recoveryIndex);
-    // 回收只采信本次独立核验登记的索引，不能仅凭输入中的 restore_verified。
+    const targetIdxFile = join(idxDir, `${manifestId}.json`);
     const receipts = join(idxDir, 'verified');
-    writeSafeJsonFile(join(receipts, `${manifestId}.json`), {
+    const targetReceiptFile = join(receipts, `${manifestId}.json`);
+    const newDigest = sha256Buffer(Buffer.from(JSON.stringify(recoveryIndex)));
+    if (lstatOrNull(targetIdxFile) || lstatOrNull(targetReceiptFile)) {
+      const existingReceipt = lstatOrNull(targetReceiptFile)?.isFile() ? readJsonFile(targetReceiptFile, '既有独立核验回执') : null;
+      if (!existingReceipt || existingReceipt.digest !== newDigest) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'MANIFEST_ID_CONFLICT',
+          `恢复索引 ${manifestId} 已存在且内容不同，拒绝覆盖历史恢复索引（请使用新的 manifest_id）`,
+          { manifest_id: manifestId },
+        );
+      }
+    }
+    detachedIndexPath = writeSafeJsonFile(targetIdxFile, recoveryIndex);
+    // 回收只采信本次独立核验登记的索引，不能仅凭输入中的 restore_verified。
+    writeSafeJsonFile(targetReceiptFile, {
       root: realpathSync(dir),
-      digest: sha256Buffer(Buffer.from(JSON.stringify(recoveryIndex))),
+      digest: newDigest,
     });
   }
 
@@ -1412,19 +1581,25 @@ export function readLatestAcceptResult(filmDir) {
   const dir = resolve(filmDir);
   const accDir = ensureRealDir(dir, 'acceptance', { create: false });
   if (!accDir) return null;
+  // 先按轮次号选出最高轮次，再严格校验该文件合法性（最高轮次异常不得静默回退到旧轮次 pass）
   let best = null;
   for (const name of readdirSync(accDir)) {
     const m = ACCEPT_RECORD_RE.exec(name);
     if (!m) continue;
     const round = Number(m[1]);
-    const abs = join(accDir, name);
-    const st = lstatOrNull(abs);
-    if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink > 1) continue;
     if (!best || round > best.round) {
-      best = { round, name, abs, file: `acceptance/${name}` };
+      best = { round, name, abs: join(accDir, name), file: `acceptance/${name}` };
     }
   }
   if (!best) return null;
+  const st = lstatOrNull(best.abs);
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink > 1) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'ACCEPT_RECORD_CORRUPT',
+      `最新终验记录不是独立普通文件（拒绝回退旧轮次）：${best.file}`,
+    );
+  }
   let data;
   try {
     data = JSON.parse(readFileSync(best.abs, 'utf8'));
@@ -1610,7 +1785,7 @@ export function restoreFromRecoveryIndex({
         } else {
           const oid = entry.remote?.object_id;
           const meta = activeChannel.statRemote(oid);
-          const chk = validateRemoteMeta(meta, entry.remote, relPath);
+          const chk = validateRemoteMeta(meta, { ...entry.remote, size: entry.size, md5: entry.md5 }, relPath);
           if (!chk.ok) throw new VsError(EXIT_CODES.CHECK_FAILED, chk.code, chk.reason);
           remoteBefore.set(oid, { version: meta.version, md5: meta.md5, trashed: meta.trashed });
           bytes = activeChannel.readRemoteBytes(oid);

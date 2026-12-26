@@ -197,6 +197,7 @@ export async function run(argv, ctx = {}) {
 
   if (sub === 'reserve') {
     if (!filmDir) throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'storage reserve 需要 --film <目录>');
+    const hasExplicitPid = flags.pid !== undefined;
     const res = acquireStorageReservation(filmDir, {
       ...storageOptionsFromFlags(flags, env),
       filmDir,
@@ -205,7 +206,8 @@ export async function run(argv, ctx = {}) {
       operation: flags.op || 'manual',
       estimateContext: deriveFilmEstimateContext(filmDir, flags),
       allowVolumeSwitch: Boolean(flags['allow-volume-switch']),
-      pid: flags.pid !== undefined ? Number(flags.pid) : process.pid,
+      lifecycle: hasExplicitPid ? 'process' : 'manual_hold',
+      pid: hasExplicitPid ? Number(flags.pid) : process.pid,
     });
     print(
       asJson,
@@ -219,7 +221,9 @@ export async function run(argv, ctx = {}) {
     const res = releaseStorageReservation(flags['task-key'], {
       env,
       reason: flags.reason || 'completed',
-      pid: flags.pid !== undefined ? Number(flags.pid) : undefined,
+      pid: flags.pid !== undefined ? Number(flags.pid) : process.pid,
+      reservationId: flags['reservation-id'] || null,
+      ownerToken: flags['owner-token'] || null,
     });
     print(asJson, res, `STORAGE_RELEASED key=${flags['task-key']} released=${res.released}`);
     return EXIT_CODES.OK;
@@ -317,10 +321,18 @@ export async function run(argv, ctx = {}) {
 
   if (sub === 'reclaim-exec') {
     if (!filmDir) throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'storage reclaim-exec 需要 --film <目录>');
+    const approveTokens = rest.filter((tok) => tok === '--approve-reclaim' || tok.startsWith('--approve-reclaim='));
+    if (approveTokens.length > 1 || approveTokens.some((tok) => tok !== '--approve-reclaim')) {
+      throw new VsError(
+        EXIT_CODES.ERROR,
+        'INVALID_APPROVE_FLAG',
+        '--approve-reclaim 只接受单次裸开关，禁止重复或传 --approve-reclaim=<值>',
+      );
+    }
     const res = executeReclaim(filmDir, {
       planPath: flags.plan ? expandHome(flags.plan, env) : undefined,
       indexPath: flags.index ? expandHome(flags.index, env) : undefined,
-      approveReclaim: Boolean(flags['approve-reclaim']),
+      approveReclaim: flags['approve-reclaim'] === true && approveTokens.length === 1,
       readbackDir: flags['readback-dir'] ? expandHome(flags['readback-dir'], env) : undefined,
       remoteStatePath: flags['remote-state'] ? expandHome(flags['remote-state'], env) : undefined,
       networkAvailable: !flags.offline,

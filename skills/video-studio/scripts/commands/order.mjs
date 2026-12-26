@@ -256,10 +256,14 @@ export async function run(argv, ctx = {}) {
   }
 
   if (sub === 'fail') {
-    const res = failOrder(flags.film, {
-      orderId: flags.order,
-      reason: flags.reason,
-    });
+    const res = failOrder(
+      flags.film,
+      {
+        orderId: flags.order,
+        reason: flags.reason,
+      },
+      { env: ctx.env || process.env },
+    );
     if (asJson) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {

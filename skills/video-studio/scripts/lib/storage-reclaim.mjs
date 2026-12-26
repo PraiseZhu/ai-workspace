@@ -421,7 +421,9 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
       const st = lstatOrNull(p);
       if (!st || st.isSymbolicLink() || !st.isFile()) continue;
       try {
-        scanValue(JSON.parse(readFileSync(p, 'utf8')), otherReal);
+        const parsed = JSON.parse(readFileSync(p, 'utf8'));
+        scanValue(parsed, otherReal);
+        if (dirname(p) !== otherReal) scanValue(parsed, dirname(p));
       } catch {
         // 无法读取其他项目引用时保守记录，不静默忽略
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `无法核对跨项目引用文件：${p}`);
@@ -466,18 +468,91 @@ function walkFilmWorkspace(filmDir) {
   return entries;
 }
 
+function checkOpenFileHandles(absPath) {
+  const real = existsSync(absPath) ? realpathSync(absPath) : resolve(absPath);
+  const res = spawnSync('lsof', ['-F', 'pfn', '--', real], { encoding: 'utf8', timeout: 3000 });
+  if (!res.error) {
+    if (res.status === 0 && res.stdout.trim()) {
+      return { busy: true, reason: `文件正被进程占用（lsof 检测到打开句柄）：${real}` };
+    }
+    if (res.status === 1 && !res.stderr.trim()) {
+      return { busy: false };
+    }
+    return { busy: true, reason: `lsof 探测异常（status=${res.status}），无法确认文件未被打开：${real}` };
+  }
+  if (res.error.code === 'ENOENT' && process.platform === 'linux' && existsSync('/proc')) {
+    try {
+      for (const proc of readdirSync('/proc')) {
+        if (!/^\d+$/.test(proc)) continue;
+        const fdDir = `/proc/${proc}/fd`;
+        let fds;
+        try { fds = readdirSync(fdDir); } catch { continue; }
+        for (const fd of fds) {
+          try {
+            if (realpathSync(join(fdDir, fd)) === real) {
+              return { busy: true, reason: `文件正被进程 pid=${proc} 打开：${real}` };
+            }
+          } catch {
+            // ignore closed fd
+          }
+        }
+      }
+      return { busy: false };
+    } catch {
+      return { busy: true, reason: `无法检查 /proc 打开句柄，保留本地副本：${real}` };
+    }
+  }
+  return { busy: true, reason: `无法确认文件是否正被进程打开（${res.error.message}），保留本地副本` };
+}
+
 function verifyCurrentBytes(channel, objectId, expected, meta) {
-  if (meta.target_folder !== (expected.remote || expected).target_folder || meta.service !== 'google-drive' ||
-      meta.placeholder || meta.stub || meta.cloud_only) {
+  const expFolder = (expected.remote || expected).target_folder;
+  const expVer = String((expected.remote || expected).version ?? '').trim();
+  const actVer = String(meta.version ?? '').trim();
+  if (!meta || meta.exists !== true) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_MISSING', `远端对象不存在：${objectId}`);
+  }
+  if (meta.placeholder || meta.stub || meta.cloud_only) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PLACEHOLDER_REMOTE', '远端对象是占位文件');
+  }
+  if (meta.trashed === true) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_TRASHED', `远端对象已进回收站：${objectId}`);
+  }
+  if (meta.trashed !== false) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_STATE_UNKNOWN', `远端非回收站状态未证实：${objectId}`);
+  }
+  if (meta.readable !== true || meta.permissions_ok !== true) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_UNREADABLE', `远端对象不可读或权限不足：${objectId}`);
+  }
+  if (meta.target_folder !== expFolder || meta.service !== 'google-drive') {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_TARGET_MISMATCH', '远端服务、位置或实体状态发生变化');
   }
+  if (!expVer || !actVer) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_REMOTE_VERSION', `远端版本缺失（${objectId}）`);
+  }
+  if (actVer !== expVer) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_VERSION_MISMATCH', `远端版本已变更（预期 ${expVer}，实际 ${actVer}）`);
+  }
+  if (meta.size === null || meta.size === undefined || Number(meta.size) !== Number(expected.size)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_META_MISMATCH', `远端元数据大小与恢复索引不符（${meta.size}/${expected.size}）`);
+  }
+  if (expected.md5 && (!meta.md5 || String(meta.md5).toLowerCase() !== String(expected.md5).toLowerCase())) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_META_MISMATCH', `远端元数据 md5 与恢复索引不符（${meta.md5}/${expected.md5}）`);
+  }
   const bytes = channel.readRemoteBytes(objectId);
-  if (bytes.length !== expected.size || createHash('sha256').update(bytes).digest('hex') !== expected.sha256) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_CONTENT_CHANGED', '回读内容与恢复索引不一致');
+  const actualSha = createHash('sha256').update(bytes).digest('hex');
+  const actualMd5 = createHash('md5').update(bytes).digest('hex');
+  if (
+    bytes.length !== expected.size ||
+    actualSha !== expected.sha256 ||
+    (expected.md5 && actualMd5 !== String(expected.md5).toLowerCase()) ||
+    (meta.md5 && actualMd5 !== String(meta.md5).toLowerCase())
+  ) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_CONTENT_CHANGED', '回读内容与恢复索引或远端元数据不一致');
   }
 }
 
-function checkRemoteEntryAlive(channel, indexEntry, volumeById) {
+function checkRemoteEntryAlive(channel, indexEntry, volumeById, { readBytes = true } = {}) {
   if (!channel) {
     return { ok: false, code: 'REMOTE_CHANNEL_MISSING', reason: '缺少远端复核通道，无法确认远端状态' };
   }
@@ -489,36 +564,35 @@ function checkRemoteEntryAlive(channel, indexEntry, volumeById) {
       }
       for (const p of parts) {
         const meta = channel.statRemote(p.object_id);
-        if (!meta?.exists) return { ok: false, code: 'REMOTE_MISSING', reason: `分卷远端对象不存在：${p.object_id}` };
-        if (meta.trashed) return { ok: false, code: 'REMOTE_TRASHED', reason: `分卷远端对象已进回收站：${p.object_id}` };
-        if (!meta.readable || meta.permissions_ok === false) {
-          return { ok: false, code: 'REMOTE_UNREADABLE', reason: `分卷远端对象不可读：${p.object_id}` };
+        if (readBytes) {
+          verifyCurrentBytes(channel, p.object_id, p, meta);
+        } else {
+          const expVer = String(p.version ?? '').trim();
+          const actVer = String(meta?.version ?? '').trim();
+          if (!meta?.exists || meta.trashed !== false || meta.readable !== true || meta.permissions_ok !== true ||
+              meta.service !== 'google-drive' || meta.target_folder !== p.target_folder ||
+              !expVer || actVer !== expVer || Number(meta.size) !== Number(p.size) ||
+              (p.md5 && String(meta.md5 || '').toLowerCase() !== String(p.md5).toLowerCase())) {
+            return { ok: false, code: 'REMOTE_STATE_CHANGED', reason: `删前远端元数据状态变化：${p.object_id}` };
+          }
         }
-        if (p.version && String(meta.version) !== String(p.version)) {
-          return { ok: false, code: 'REMOTE_VERSION_MISMATCH', reason: `分卷远端版本变化：${p.object_id}` };
-        }
-        verifyCurrentBytes(channel, p.object_id, p, meta);
       }
       return { ok: true };
     }
     const oid = indexEntry.remote?.object_id;
     const meta = channel.statRemote(oid);
-    if (!meta?.exists) return { ok: false, code: 'REMOTE_MISSING', reason: `远端对象不存在：${oid}` };
-    if (meta.placeholder || meta.stub || meta.cloud_only) {
-      return { ok: false, code: 'PLACEHOLDER_REMOTE', reason: `远端对象是占位文件：${oid}` };
+    if (readBytes) {
+      verifyCurrentBytes(channel, oid, indexEntry, meta);
+    } else {
+      const expVer = String(indexEntry.remote?.version ?? '').trim();
+      const actVer = String(meta?.version ?? '').trim();
+      if (!meta?.exists || meta.trashed !== false || meta.readable !== true || meta.permissions_ok !== true ||
+          meta.service !== 'google-drive' || meta.target_folder !== indexEntry.remote?.target_folder ||
+          !expVer || actVer !== expVer || Number(meta.size) !== Number(indexEntry.size) ||
+          (indexEntry.md5 && String(meta.md5 || '').toLowerCase() !== String(indexEntry.md5).toLowerCase())) {
+        return { ok: false, code: 'REMOTE_STATE_CHANGED', reason: `删前远端元数据状态变化：${oid}` };
+      }
     }
-    if (meta.trashed) return { ok: false, code: 'REMOTE_TRASHED', reason: `远端对象位于回收站：${oid}` };
-    if (!meta.readable || meta.permissions_ok === false) {
-      return { ok: false, code: 'REMOTE_UNREADABLE', reason: `远端对象不可读或权限不足：${oid}` };
-    }
-    if (indexEntry.remote?.version && String(meta.version) !== String(indexEntry.remote.version)) {
-      return {
-        ok: false,
-        code: 'REMOTE_VERSION_MISMATCH',
-        reason: `远端版本已变更（预期 ${indexEntry.remote.version}，实际 ${meta.version}）`,
-      };
-    }
-    verifyCurrentBytes(channel, oid, indexEntry, meta);
     return { ok: true };
   } catch (err) {
     return { ok: false, code: err?.ruleCode || 'REMOTE_CHECK_FAILED', reason: err?.message || '远端复核失败' };
@@ -995,8 +1069,15 @@ export function executeReclaim(
         continue;
       }
 
-      // 与写入预留共用原子锁：在锁内复核活跃预留、占用、跨项目引用、路径/文件状态及远端状态并完成删除，杜绝回读期间竞态。
+      // 与写入预留共用原子锁：先完成远端回读复核，再在锁内紧邻 unlinkSync 做最终本地/句柄/占用/跨项目核验，消除回读窗口竞态。
+      const idxEntry = indexByPath.get(rel);
       const deleteOutcome = withReservationLock(env, (resRoot) => {
+        // 1. 先做远端完整回读复核（若远端在预览后变化立即拦停）
+        const remoteFresh = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById, { readBytes: true });
+        if (!remoteFresh.ok) {
+          return { skipped: true, code: remoteFresh.code, reason: remoteFresh.reason };
+        }
+        // 2. 回读完成后紧邻删除核对：活跃预留、制作占用、跨项目引用、真实进程句柄、路径无软链、inode 与 sha256
         const preloadedReservations = listStorageReservationsUnlocked(resRoot, { isWriterAliveFn }).reservations;
         const lockedOcc = collectActiveOccupation(rootInfo.abs, film, {
           env,
@@ -1017,6 +1098,10 @@ export function executeReclaim(
           return { skipped: true, code: 'IN_USE_OR_RACE', reason: `删前复核发现文件正在使用：${rel}` };
         }
         const lockedCross = collectCrossProjectReferences(rootInfo.abs, effectiveOtherFilmDirs);
+        const handleCheck = checkOpenFileHandles(absTarget);
+        if (handleCheck.busy) {
+          return { skipped: true, code: 'IN_USE_OR_RACE', reason: handleCheck.reason };
+        }
         const latest = verifyPathChainNoSymlink(rootInfo.abs, rel, rootInfo.dev);
         if (!latest.ok || latest.stat.ino !== cand.ino || sha256File(latest.abs) !== cand.sha256 ||
             existsSync(absTarget + '.lock') || existsSync(absTarget + '.editing')) {
@@ -1026,13 +1111,12 @@ export function executeReclaim(
         if (lockedCross.refShas.has(cand.sha256) || lockedCross.refAbsPaths.has(latest.abs) || lockedCross.refAbsPaths.has(realLatest)) {
           return { skipped: true, code: 'CROSS_PROJECT_REFERENCED', reason: '删前复核发现被其他项目引用，保留本地副本' };
         }
-        // 删前再查一次远端元数据（若 remoteStatePath 动态变化立即拦停）
-        const idxEntry = indexByPath.get(rel);
-        const finalRemote = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById);
-        if (!finalRemote.ok) {
-          return { skipped: true, code: finalRemote.code, reason: finalRemote.reason };
+        // 轻量元数据复查（不触发耗时回读）后立即删除最终已核对的目标路径
+        const metaStillOk = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById, { readBytes: false });
+        if (!metaStillOk.ok) {
+          return { skipped: true, code: metaStillOk.code, reason: metaStillOk.reason };
         }
-        unlinkSync(absTarget);
+        unlinkSync(latest.abs);
         return { skipped: false };
       });
       if (deleteOutcome.skipped) {
