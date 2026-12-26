@@ -1017,7 +1017,8 @@ test('收尾摘要与隐藏标记都不泄露首轮原件，缺主体不认定�
   const render = () => renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: { ...RESULT, closeout },
     scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
   const body = render();
-  assert.doesNotMatch(body, /private-|效果已核实/);
+  // 失败报告也不能把未脱敏的整份交接原文打印出来。
+  assert.equal(/private-|效果已核实/.test(body), false, '缺主体时不得泄露原件或声称效果已核实');
   assert.match(body, /已加载，运行待核.*输入 3，输出 2/);
   assert.equal(first_run.actor, 'private-operator');
   first_run.actor = 'executor';
@@ -1031,7 +1032,7 @@ test('缺首轮时回退信息仍只传布尔值', () => {
   const closeout = { residual_schedules: 0, prs: { 'acme/app#5': { deploy: { rollback: 'private-command' } } } };
   const body = renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: { ...RESULT, closeout },
     scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
-  assert.doesNotMatch(body, /private-command/);
+  assert.equal(body.includes('private-command'), false, '缺首轮时不得输出回退指令');
   assert.match(body, /"rollback":false/);
 });
 
