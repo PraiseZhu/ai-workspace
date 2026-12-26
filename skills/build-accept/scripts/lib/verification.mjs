@@ -87,8 +87,8 @@ const PRIVATE_IPV4_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\
 const TOKEN_LITERAL_RE = /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,})\b/g;
 
 // Contradictory self-claim text patterns (catches misreporting downstream/partial runs as full independent BUILD/Lead runs)
-const FALSE_FULL_BUILD_RE = /(?:BUILD\s*(?:完整|全部|独立)?(?:自行|亲自|独立)?(?:复验|实测|验证|通过|完成)|全部(?:由\s*BUILD\s*)?自行(?:验证|复验|实测)|BUILD\s*独立复验全部)/i;
-const FALSE_FULL_LEAD_RE = /(?:lead\s*(?:完整|全部|独立)?(?:自行|亲自|独立)?(?:复验|实测|验证|完成)|lead\s*全部亲测)/i;
+const FALSE_FULL_BUILD_RE = /(?:BUILD\s*(?:已|已完成)?(?<!未|非|没|没有|并非|不是|仅|只|部分)(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|通过|完成)|(?<!未|非|没|没有|并非|不是)全部(?:由\s*BUILD\s*)?(?:自行|亲自|独立)(?:验证|复验|实测)|BUILD\s*(?:独立|完整|全部)?(?:复验|实测|验证)(?:全部|完整|全量)|由\s*BUILD\s*(?<!未|非|没|没有|并非|不是)(?:完整|全部|全量|独立)(?:复验|实测|验证))/i;
+const FALSE_FULL_LEAD_RE = /(?:lead\s*(?:已|已完成)?(?<!未|非|没|没有|并非|不是|仅|只|部分)(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|完成)|(?<!未|非|没|没有|并非|不是)lead\s*全部亲测)/i;
 const REQUIRE_USER_INDEPENDENT_RE = /(?:我自己看|本人独立验证|须本人独立复验|要求本人独立验证)/;
 const REQUIRE_BUILD_INDEPENDENT_RE = /(?:要求\s*BUILD\s*独立(?:复验|验证|实测)|须\s*BUILD\s*独立(?:复验|验证|实测))/i;
 
@@ -492,14 +492,14 @@ export function verifyEvidenceAgainstOriginal(record, readOriginal) {
   }
 
   const origNorm = normalizeVerificationRecord({
-    task: rawOriginal.task ?? record.task,
-    sc_id: rawOriginal.sc_id ?? record.sc_id,
+    task: rawOriginal.task,
+    sc_id: rawOriginal.sc_id,
     version: rawOriginal.version,
     actor: rawOriginal.actor,
     method: rawOriginal.method,
     at: rawOriginal.at,
     scope: rawOriginal.scope,
-    record_ref: rawOriginal.record_ref ?? record.record_ref,
+    record_ref: rawOriginal.record_ref,
     outcome: rawOriginal.outcome,
     ...(rawOriginal.id ? { id: rawOriginal.id } : {}),
   });
@@ -612,11 +612,31 @@ export function verifyEvidenceAgainstOriginal(record, readOriginal) {
   };
 }
 
+function recordContentSignature(rec) {
+  const items = Array.isArray(rec?.scope?.items) ? [...rec.scope.items].sort().join('\0') : '';
+  const ts = Date.parse(rec?.at);
+  return [
+    rec?.canonical_key ?? '',
+    Number.isFinite(ts) ? String(ts) : String(rec?.at ?? ''),
+    String(rec?.outcome ?? ''),
+    String(rec?.scope?.total ?? ''),
+    String(rec?.scope?.executed ?? ''),
+    String(rec?.scope?.passed ?? ''),
+    String(rec?.scope?.failed ?? ''),
+    String(rec?.scope?.timed_out ?? ''),
+    String(rec?.scope?.cancelled ?? ''),
+    String(rec?.scope?.skipped ?? ''),
+    String(rec?.scope?.unverified ?? ''),
+    items,
+  ].join('|');
+}
+
 /**
- * 证据去重：按 canonical_key 去重，检测重复计数和同 id 冲突。
+ * 证据去重：仅合并完全等价的重复记录，先核实同编号和同引用冲突，绝不按不含运行时间/结果的键静默丢弃失败记录。
  */
 export function deduplicateEvidenceRecords(records) {
-  const byKey = new Map();
+  const byContentKey = new Map();
+  const byCanonicalKey = new Map();
   const byId = new Map();
   const unique = [];
   const duplicates = [];
@@ -624,16 +644,17 @@ export function deduplicateEvidenceRecords(records) {
 
   for (const rec of records) {
     if (!rec) continue;
+    const sig = recordContentSignature(rec);
     const prevById = byId.get(rec.id);
-    if (prevById && prevById.canonical_key !== rec.canonical_key) {
-      conflicts.push({
-        code: 'duplicate_record_id_conflict',
-        message: `证据编号 ${rec.id} 指向不同的原件记录，禁止复用编号`,
-      });
-      continue;
-    }
-    const prevByKey = byKey.get(rec.canonical_key);
-    if (prevByKey) {
+    if (prevById) {
+      if (recordContentSignature(prevById) !== sig) {
+        conflicts.push({
+          code: 'duplicate_record_id_conflict',
+          message: `证据编号 ${rec.id} 指向不同的原件记录，禁止复用编号`,
+        });
+        unique.push(rec);
+        continue;
+      }
       duplicates.push({
         id: rec.id,
         record_ref: rec.record_ref,
@@ -642,8 +663,29 @@ export function deduplicateEvidenceRecords(records) {
       });
       continue;
     }
+    const prevByContent = byContentKey.get(sig);
+    if (prevByContent) {
+      duplicates.push({
+        id: rec.id,
+        record_ref: rec.record_ref,
+        actor: rec.actor,
+        sc_id: rec.sc_id,
+      });
+      continue;
+    }
+    const prevByCanonical = byCanonicalKey.get(rec.canonical_key);
+    if (prevByCanonical) {
+      if (prevByCanonical.outcome !== rec.outcome) {
+        conflicts.push({
+          code: 'conflicting_records_same_ref',
+          message: `同一记录引用 ${rec.record_ref} 存在相互矛盾的结果（${prevByCanonical.outcome} 与 ${rec.outcome}），禁止忽略冲突`,
+        });
+      }
+    } else {
+      byCanonicalKey.set(rec.canonical_key, rec);
+    }
     byId.set(rec.id, rec);
-    byKey.set(rec.canonical_key, rec);
+    byContentKey.set(sig, rec);
     unique.push(rec);
   }
   return { unique, duplicates, conflicts };
@@ -784,6 +826,7 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
   if (Array.isArray(originals)) {
     const byId = new Map();
     const byComposite = new Map();
+    const ambiguousComposite = new Set();
     const byRef = new Map();
     const ambiguousRefs = new Set();
     for (const item of originals) {
@@ -793,7 +836,11 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
         const ref = item.record_ref.trim();
         const scId = nonEmpty(item.sc_id) ? item.sc_id.trim() : '';
         const actor = normalizeActor(item.actor) ?? '';
-        if (scId || actor) byComposite.set(`${ref}|${scId}|${actor}`, item);
+        if (scId || actor) {
+          const compKey = `${ref}|${scId}|${actor}`;
+          if (byComposite.has(compKey)) ambiguousComposite.add(compKey);
+          else byComposite.set(compKey, item);
+        }
         if (byRef.has(ref)) ambiguousRefs.add(ref);
         else byRef.set(ref, item);
       }
@@ -804,8 +851,8 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
       const scId = nonEmpty(record?.sc_id) ? record.sc_id.trim() : '';
       const actor = normalizeActor(record?.actor) ?? '';
       if (ref && (scId || actor)) {
-        const exact = byComposite.get(`${ref}|${scId}|${actor}`);
-        if (exact) return exact;
+        const compKey = `${ref}|${scId}|${actor}`;
+        if (!ambiguousComposite.has(compKey) && byComposite.has(compKey)) return byComposite.get(compKey);
       }
       if (ref && !ambiguousRefs.has(ref) && byRef.has(ref)) return byRef.get(ref);
       return null;
@@ -856,22 +903,26 @@ function allLayersForSc(sc) {
 
 /**
  * 判断某条 SC 是否要求本人或指定主体独立验证（不可用下游引用替代）。
+ * 规则：验收项本身/验证层要求优先，结果行只能加严、不得放宽或覆盖本人独立验证要求。
  */
 export function detectIndependentRequirement(sc, row = {}) {
   const text = String(sc?.text ?? '');
   const layers = allLayersForSc(sc);
-  if (row?.independent_actor) {
-    const actor = normalizeActor(row.independent_actor);
-    return { required: true, actor: actor ?? String(row.independent_actor), reason: '结果行显式要求指定主体独立验证' };
-  }
-  if (row?.require_independent === true) {
-    return { required: true, actor: 'build', reason: '结果行显式要求独立复验' };
-  }
   if (layers.includes('paid') || REQUIRE_USER_INDEPENDENT_RE.test(text)) {
     return { required: true, actor: 'user', reason: '验收项要求本人独立验证（或涉及 paid/我自己看）' };
   }
+  const rowActor = row?.independent_actor ? (normalizeActor(row.independent_actor) ?? String(row.independent_actor)) : null;
   if (REQUIRE_BUILD_INDEPENDENT_RE.test(text)) {
+    if (rowActor === 'user') {
+      return { required: true, actor: 'user', reason: '结果行显式加严为本人独立验证' };
+    }
     return { required: true, actor: 'build', reason: '验收项要求 BUILD 独立复验' };
+  }
+  if (rowActor) {
+    return { required: true, actor: rowActor, reason: '结果行显式要求指定主体独立验证' };
+  }
+  if (row?.require_independent === true) {
+    return { required: true, actor: 'build', reason: '结果行显式要求独立复验' };
   }
   return { required: false, actor: null, reason: null };
 }
@@ -891,12 +942,20 @@ export function validateScVerification({
   row,
   claimant = 'build',
   expectedVersions = null,
+  taskVersionMap = null,
   allowedTasks = null,
   readOriginal = null,
   requireOriginal = false,
   handoffScRecord = null,
   allRecordsForSc = [],
 }) {
+  const resolveExpectedVersions = (taskRef) => {
+    const key = nonEmpty(taskRef) ? taskRef.trim().toLowerCase() : '';
+    if (taskVersionMap && key && taskVersionMap.has(key)) {
+      return taskVersionMap.get(key);
+    }
+    return expectedVersions;
+  };
   const problems = [];
   const scId = sc?.id ?? row?.id ?? 'SC?';
   const normalizedClaimant = normalizeActor(claimant) ?? 'build';
@@ -947,28 +1006,10 @@ export function validateScVerification({
     normalizedRecords.push(res.record);
   }
 
-  const dedup = deduplicateEvidenceRecords(normalizedRecords);
-  for (const conflict of dedup.conflicts) {
-    problems.push({ code: conflict.code, sc_id: scId, message: `${scId}：${conflict.message}` });
-  }
-  if (dedup.duplicates.length > 0 && row?.claimed_scope?.executed !== undefined) {
-    const uniqueSum = dedup.unique
-      .filter((r) => r.actor === (sourceActor ?? normalizedClaimant))
-      .reduce((acc, r) => acc + r.scope.executed, 0);
-    if (row.claimed_scope.executed > uniqueSum) {
-      problems.push({
-        code: 'duplicate_counting_forbidden',
-        sc_id: scId,
-        message: `${scId} 存在重复证据记录且申报计数 (${row.claimed_scope.executed}) 超过去重后实跑数 (${uniqueSum})，禁止重复计数`,
-      });
-    }
-  }
-
-  const verifiedRecords = [];
-  const staleRecords = [];
+  const originalCheckedRecords = [];
   const originalVerifiedSet = new Set();
 
-  for (const rec of dedup.unique) {
+  for (const rec of normalizedRecords) {
     let effectiveRec = rec;
     if (readOriginal) {
       const check = verifyEvidenceAgainstOriginal(rec, readOriginal);
@@ -988,8 +1029,31 @@ export function validateScVerification({
       });
       continue;
     }
+    originalCheckedRecords.push(effectiveRec);
+  }
 
-    const freshness = checkVersionFreshness(effectiveRec, expectedVersions);
+  const dedup = deduplicateEvidenceRecords(originalCheckedRecords);
+  for (const conflict of dedup.conflicts) {
+    problems.push({ code: conflict.code, sc_id: scId, message: `${scId}：${conflict.message}` });
+  }
+  if (dedup.duplicates.length > 0 && row?.claimed_scope?.executed !== undefined) {
+    const targetActor = claimMode === 'cited' && sourceActor ? sourceActor : normalizedClaimant;
+    const dedupSummary = summarizeByActor(dedup.unique);
+    const uniqueSum = dedupSummary[targetActor]?.direct_executed ?? 0;
+    if (row.claimed_scope.executed > uniqueSum) {
+      problems.push({
+        code: 'duplicate_counting_forbidden',
+        sc_id: scId,
+        message: `${scId} 存在重复证据记录且申报计数 (${row.claimed_scope.executed}) 超过去重后实跑数 (${uniqueSum})，禁止重复计数`,
+      });
+    }
+  }
+
+  const verifiedRecords = [];
+  const staleRecords = [];
+
+  for (const effectiveRec of dedup.unique) {
+    const freshness = checkVersionFreshness(effectiveRec, resolveExpectedVersions(effectiveRec.task));
     if (!freshness.fresh) {
       staleRecords.push({ record: effectiveRec, reason: freshness.reason });
       if (rowResult === '通过') {
@@ -1114,22 +1178,48 @@ export function validateScVerification({
         message: `${scId} 交接证据来自 ${handoffActor}，${normalizedClaimant} 无本人实测原件，不得申报为 direct_run`,
       });
     }
-    if (rowResult === '通过' && verifiedRecords.length === 0 && Array.isArray(handoffScRecord.records) && handoffScRecord.records.length > 0) {
-      const handoffHasNonPass = handoffScRecord.records.some((r) => r?.outcome !== 'passed' || (r?.unverified ?? 0) > 0);
-      if (handoffHasNonPass) {
-        problems.push({
-          code: 'handoff_evidence_incomplete',
-          sc_id: scId,
-          message: `${scId} 交接记录存在未完成或非通过证据，在无新的当前版本有效原件前不得标为通过`,
-        });
-      }
-      const handoffHasStale = handoffScRecord.records.some((r) => !checkVersionFreshness(r, expectedVersions).fresh);
-      if (handoffHasStale) {
-        problems.push({
-          code: 'stale_version',
-          sc_id: scId,
-          message: `${scId} 交接记录版本已过期（不匹配当前提交/revision），须提供新提交的有效原件`,
-        });
+    if (rowResult === '通过' && Array.isArray(handoffScRecord.records) && handoffScRecord.records.length > 0) {
+      if (verifiedRecords.length === 0) {
+        const handoffHasNonPass = handoffScRecord.records.some((r) => r?.outcome !== 'passed' || (r?.unverified ?? 0) > 0);
+        if (handoffHasNonPass) {
+          problems.push({
+            code: 'handoff_evidence_incomplete',
+            sc_id: scId,
+            message: `${scId} 交接记录存在未完成或非通过证据，在无新的当前版本有效原件前不得标为通过`,
+          });
+        }
+        const handoffHasStale = handoffScRecord.records.some((r) => !checkVersionFreshness(r, resolveExpectedVersions(r?.task)).fresh);
+        if (handoffHasStale) {
+          problems.push({
+            code: 'stale_version',
+            sc_id: scId,
+            message: `${scId} 交接记录版本已过期（不匹配当前提交/revision），须提供新提交的有效原件`,
+          });
+        }
+      } else {
+        for (const hr of handoffScRecord.records) {
+          if (!hr || typeof hr !== 'object') continue;
+          const hrExpected = resolveExpectedVersions(hr.task);
+          if (!checkVersionFreshness(hr, hrExpected).fresh) continue;
+          const hrFailed = hr.outcome === 'failed' || (hr.failed ?? hr.scope?.failed ?? 0) > 0;
+          if (!hrFailed) continue;
+          const hrTs = isValidIsoTimestamp(hr.at) ? Date.parse(hr.at) : NaN;
+          const hasValidRetest = Number.isFinite(hrTs) && verifiedRecords.some((vr) => {
+            if (vr.outcome !== 'passed' || vr.scope.failed > 0 || vr.scope.unverified > 0) return false;
+            const vrTs = Date.parse(vr.at);
+            if (!Number.isFinite(vrTs) || vrTs <= hrTs) return false;
+            if (nonEmpty(hr.record_ref) && vr.record_ref === hr.record_ref) return false;
+            const supersedesMatch = nonEmpty(hr.id) && vr.supersedes_id === hr.id;
+            return supersedesMatch || vr.actor === normalizedClaimant;
+          });
+          if (!hasValidRetest) {
+            problems.push({
+              code: 'handoff_contradictory_evidence',
+              sc_id: scId,
+              message: `${scId} 交接记录在当前版本存在失败证据（${hr.actor ?? 'unknown'}:${hr.record_ref ?? hr.id ?? 'unknown'}），当前提交缺少晚于该失败且有依据的后续复测通过原件，禁止标为通过`,
+            });
+          }
+        }
       }
     }
   }
@@ -1399,28 +1489,57 @@ export function evaluateVerificationBundle({
   originals = null,
   readOriginal = null,
   requireOriginal = false,
+  requireAllScRows = false,
   handoffVerification = null,
   priorVerdicts = null,
   priorRecords = null,
   correction = null,
 }) {
   const expectedVersions = new Set();
-  if (nonEmpty(revision)) expectedVersions.add(revision.trim().toLowerCase());
-  for (const pr of mergedPrs ?? []) {
-    if (nonEmpty(pr?.head)) {
-      const sha = pr.head.trim().toLowerCase();
-      expectedVersions.add(sha);
-      if (nonEmpty(pr?.ref)) expectedVersions.add(`${pr.ref.trim().toLowerCase()}@${sha}`);
+  const taskVersionMap = new Map();
+  const addTaskVersion = (taskKey, versionVal) => {
+    if (!taskKey || !nonEmpty(versionVal)) return;
+    let set = taskVersionMap.get(taskKey);
+    if (!set) {
+      set = new Set();
+      taskVersionMap.set(taskKey, set);
     }
-  }
+    set.add(versionVal.trim().toLowerCase());
+  };
 
+  let rootKey = null;
   const allowedTasks = new Set();
   if (nonEmpty(rootRef)) {
-    try { allowedTasks.add(parseIssueRef(rootRef).ref.toLowerCase()); } catch { /* ignore */ }
+    try {
+      rootKey = parseIssueRef(rootRef).ref.toLowerCase();
+      allowedTasks.add(rootKey);
+    } catch { /* ignore */ }
+  }
+  if (nonEmpty(revision)) {
+    expectedVersions.add(revision.trim().toLowerCase());
+    if (rootKey) addTaskVersion(rootKey, revision);
   }
   for (const pr of mergedPrs ?? []) {
+    let itemKey = null;
     if (nonEmpty(pr?.item)) {
-      try { allowedTasks.add(parseIssueRef(pr.item).ref.toLowerCase()); } catch { /* ignore */ }
+      try {
+        itemKey = parseIssueRef(pr.item).ref.toLowerCase();
+        allowedTasks.add(itemKey);
+      } catch { /* ignore */ }
+    }
+    if (nonEmpty(pr?.head)) {
+      const sha = pr.head.trim().toLowerCase();
+      const prSha = nonEmpty(pr?.ref) ? `${pr.ref.trim().toLowerCase()}@${sha}` : null;
+      expectedVersions.add(sha);
+      if (prSha) expectedVersions.add(prSha);
+      if (rootKey) {
+        addTaskVersion(rootKey, sha);
+        if (prSha) addTaskVersion(rootKey, prSha);
+      }
+      if (itemKey) {
+        addTaskVersion(itemKey, sha);
+        if (prSha) addTaskVersion(itemKey, prSha);
+      }
     }
   }
 
@@ -1443,7 +1562,36 @@ export function evaluateVerificationBundle({
     if (item?.sc_id) handoffBySc.set(item.sc_id, item);
   }
 
-  const rowMap = new Map((Array.isArray(rows) ? rows : []).map((r) => [r?.id, r]));
+  const scIdSet = new Set((scItems ?? []).map((s) => s?.id).filter(Boolean));
+  const rowMap = new Map();
+  const rowList = Array.isArray(rows) ? rows : [];
+  if (requireAllScRows && !Array.isArray(rows)) {
+    topLevelErrors.push({ code: 'missing_sc_rows', sc_id: null, message: '缺少 sc 结果数组，禁止空对象或缺失结果行通过核查' });
+  }
+  for (const r of rowList) {
+    const rid = nonEmpty(r?.id) ? r.id.trim() : null;
+    if (!rid || !SC_ID_RE.test(rid)) {
+      topLevelErrors.push({ code: 'invalid_sc_row_id', sc_id: null, message: `结果行缺合法 SC 编号：${r?.id ?? '缺失'}` });
+      continue;
+    }
+    if (scIdSet.size > 0 && !scIdSet.has(rid)) {
+      topLevelErrors.push({ code: 'unknown_sc_row', sc_id: rid, message: `结果行包含总单未定义的验收项 ${rid}` });
+      continue;
+    }
+    if (rowMap.has(rid)) {
+      topLevelErrors.push({ code: 'duplicate_sc_row', sc_id: rid, message: `${rid} 出现重复结果行，禁止覆盖或重复申报` });
+      continue;
+    }
+    rowMap.set(rid, r);
+  }
+  if (requireAllScRows && scIdSet.size > 0) {
+    for (const sc of scItems ?? []) {
+      if (!rowMap.has(sc.id)) {
+        topLevelErrors.push({ code: 'missing_sc_row', sc_id: sc.id, message: `结果缺少验收项 ${sc.id}，不得遗漏验收项` });
+      }
+    }
+  }
+
   const scResults = [];
   const allProblems = [...topLevelErrors];
   const allVerifiedRecords = [];
@@ -1456,6 +1604,7 @@ export function evaluateVerificationBundle({
       row,
       claimant,
       expectedVersions,
+      taskVersionMap,
       allowedTasks,
       readOriginal: reader,
       requireOriginal,
@@ -1501,7 +1650,7 @@ export function evaluateVerificationBundle({
     }
     const corrRes = validateCorrection(correction, {
       priorVerdicts,
-      priorRecords: [...historicalRecords, ...allVerifiedRecords],
+      priorRecords: historicalRecords,
     });
     if (!corrRes.ok) {
       for (const err of corrRes.errors) {
@@ -1567,13 +1716,16 @@ export function formatHandoffVerificationMarker(bundle) {
       cited_from: s.cited_from,
       records: (s.records ?? []).map((r) => ({
         id: r.id,
+        ...(nonEmpty(r.task) ? { task: r.task } : {}),
         actor: r.actor,
         version: r.version,
         method: r.method,
+        ...(nonEmpty(r.at) ? { at: r.at } : {}),
         outcome: r.outcome,
-        executed: r.scope.executed,
-        total: r.scope.total,
-        unverified: r.scope.unverified,
+        executed: r.scope?.executed ?? r.executed ?? 0,
+        total: r.scope?.total ?? r.total ?? 0,
+        failed: r.scope?.failed ?? r.failed ?? 0,
+        unverified: r.scope?.unverified ?? r.unverified ?? 0,
         record_ref: r.record_ref,
       })),
     })),
@@ -1628,13 +1780,16 @@ export function formatVerdictVerificationMarker(bundle) {
       original_verified: Boolean(s.original_verified),
       records: (s.records ?? []).map((r) => ({
         id: r.id,
+        ...(nonEmpty(r.task) ? { task: r.task } : {}),
         actor: r.actor,
         version: r.version,
         method: r.method,
+        ...(nonEmpty(r.at) ? { at: r.at } : {}),
         outcome: r.outcome,
-        executed: r.scope.executed,
-        total: r.scope.total,
-        unverified: r.scope.unverified,
+        executed: r.scope?.executed ?? r.executed ?? 0,
+        total: r.scope?.total ?? r.total ?? 0,
+        failed: r.scope?.failed ?? r.failed ?? 0,
+        unverified: r.scope?.unverified ?? r.unverified ?? 0,
         record_ref: r.record_ref,
       })),
     })),

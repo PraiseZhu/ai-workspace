@@ -896,4 +896,42 @@ test('#724 关单前复核：closeout-preflight 输出交付主体并核对 --ev
   assert.equal(okRes.delivery_verification.scope_check.by_actor.executor.direct_executed, 43);
   assert.equal(okRes.delivery_verification.scope_check.by_actor.lead.direct_executed, 0);
   assert.equal(okRes.ready_for_closeout, true, okRes.blockers.join('\n'));
+
+  // 独立单审回归 P2-8：显式传空对象 {} 或重复 SC1 覆盖且漏 SC2 时，必须拦截（ready_for_closeout=false）
+  const emptyEvidenceRes = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+    evidenceData: {},
+    originalsData,
+  });
+  assert.equal(emptyEvidenceRes.delivery_verification.scope_check.checked, true);
+  assert.equal(emptyEvidenceRes.delivery_verification.scope_check.ok, false);
+  assert.equal(emptyEvidenceRes.ready_for_closeout, false);
+
+  const dupAndMissingRes = runCloseoutPreflight({
+    gh,
+    rootRef,
+    now: NOW,
+    syncReportPath: syncPath,
+    repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+    discoverRepos: false,
+    homeDir: root,
+    evidenceData: {
+      sc: [
+        { id: 'SC1', result: '通过', claim_mode: 'direct_run' },
+        { id: 'SC1', result: '人工手测' },
+      ],
+    },
+    originalsData,
+  });
+  assert.equal(dupAndMissingRes.delivery_verification.scope_check.checked, true);
+  assert.equal(dupAndMissingRes.delivery_verification.scope_check.ok, false);
+  assert.equal(dupAndMissingRes.ready_for_closeout, false);
+  assert.ok(dupAndMissingRes.delivery_verification.scope_check.problems.some((m) => m.includes('重复结果行')));
+  assert.ok(dupAndMissingRes.delivery_verification.scope_check.problems.some((m) => m.includes('SC2')));
 });

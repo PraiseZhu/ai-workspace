@@ -1098,4 +1098,31 @@ test('#724 来源不变：交接保留实际执行主体、拦截 Lead 冒充亲
   assert.ok(badCloseout.some((m) => m.includes('不得标为已完成或改写为实测')));
   assert.ok(badCloseout.some((m) => m.includes('实际结果为 failed')));
   assert.ok(badCloseout.some((m) => m.includes('mode=cited 必须注明合法 source_actor')));
+
+  // 独立单审回归 P1-5：paid 层加 independent_actor:'lead' 仍不得绕过本人独立验证拦截
+  const leadRec = {
+    ...execRec,
+    id: 'vr-lead-paid',
+    actor: 'lead',
+    record_ref: 'https://github.com/acme/app/runs/9102',
+  };
+  const paidBypassProblems = validateResult({
+    result: {
+      conclusion: 'ok',
+      sc: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: 'Lead 亲测',
+        claim_mode: 'direct_run',
+        independent_actor: 'lead',
+        evidence_records: [leadRec],
+      }],
+    },
+    scs: [{ id: 'SC1', text: '须本人独立复验。验证：paid' }],
+    rootRef: 'acme/app#10',
+    mergedPrs: [{ item: 'acme/app#11', ref: 'acme/app#12', head: headV1 }],
+    originals: [leadRec],
+    claimant: 'lead',
+  });
+  assert.ok(paidBypassProblems.some((m) => m.includes('本人独立验证')));
 });

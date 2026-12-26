@@ -1573,16 +1573,20 @@ export function runCloseoutPreflight({
     const candidate = resolvedEvidence?.result && typeof resolvedEvidence.result === 'object'
       ? resolvedEvidence.result
       : resolvedEvidence;
+    const rawScRows = candidate && typeof candidate === 'object' && !Array.isArray(candidate) && Array.isArray(candidate.sc)
+      ? candidate.sc
+      : null;
     const bundle = evaluateVerificationBundle({
       rootRef: parsedRoot.ref,
       mergedPrs: mergedEntries,
       scItems: scs,
-      rows: Array.isArray(candidate?.sc) ? candidate.sc : [],
+      rows: rawScRows,
       claimant: direct ? 'executor' : 'lead',
       evidenceRecords: Array.isArray(candidate?.evidence_records) ? candidate.evidence_records : [],
       originals: resolvedOriginals,
       readOriginal,
       requireOriginal: true,
+      requireAllScRows: true,
     });
     scopeCheck = {
       checked: true,

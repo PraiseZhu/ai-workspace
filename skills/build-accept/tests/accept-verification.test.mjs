@@ -771,3 +771,219 @@ test('#724 预审回归：防绕过原件核验、省略 claim_mode 不误标亲
   assert.equal(mixedCited.ok, false);
   assert.ok(mixedCited.problems.some((p) => p.code === 'cited_evidence_not_passed'));
 });
+
+test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后冲突、交接同版本失败、任务版本绑定、本人要求禁放宽、诚实部分文案与历史更正', () => {
+  const pass = makeRecord({ id: 'rec-pass', at: '2026-12-26T10:00:00Z' });
+  const fail = makeRecord({
+    id: 'rec-fail',
+    at: '2026-12-26T11:00:00Z',
+    outcome: 'failed',
+    scope: { total: 42, executed: 42, passed: 41, failed: 1 },
+  });
+
+  // 1. P1: 缺 task / sc_id 的无归属原件不得从申报补齐并复用到 SC1、SC2 凑 84 项
+  const { id: _oid, task: _otask, sc_id: _osc, ...orphanOriginal } = pass;
+  const fOrphan = makeFixture({
+    scLines: ['- [ ] SC1 A。验证：contract', '- [ ] SC2 B。验证：contract'],
+  });
+  assert.throws(
+    () => apply(fOrphan.gh, ROOT, {
+      revision: inspect(fOrphan.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [
+        { id: 'SC1', result: '通过', evidence: '引用执行者', claim_mode: 'cited', source_actor: 'executor', evidence_records: [pass] },
+        { id: 'SC2', result: '通过', evidence: '引用执行者', claim_mode: 'cited', source_actor: 'executor', evidence_records: [{ ...pass, id: 'rec-sc2', sc_id: 'SC2' }] },
+      ],
+    }, fOrphan.writer, fOrphan.gh, { originals: [orphanOriginal] }),
+    /原件.*自身结构无效|缺合法任务引用|缺合法验收项编号/,
+  );
+
+  // 2. P1: 同引用下 [pass, fail] 与 [fail, pass] 两种顺序都必须检测到冲突并拦截，绝不按顺序吞掉失败
+  for (const ordered of [[pass, fail], [fail, pass]]) {
+    const fOrder = makeFixture();
+    assert.throws(
+      () => apply(fOrder.gh, ROOT, {
+        revision: inspect(fOrder.gh, ROOT).revision,
+        closeout_schema: 1,
+        closeout: makeCloseout(),
+        verification_schema: 1,
+        sc: [{
+          id: 'SC1',
+          result: '通过',
+          evidence: '引用执行者',
+          claim_mode: 'cited',
+          source_actor: 'executor',
+          evidence_records: ordered,
+        }],
+      }, fOrder.writer, fOrder.gh, { originals: [pass, fail] }),
+      /相互矛盾|存在失败记录/,
+    );
+  }
+
+  // 3. P1: inspect 读到同版本交接失败时，BUILD 提交更早的通过记录必须被拦截；晚于失败且有依据的独立复测通过可放行
+  const handoffMarker = formatHandoffVerificationMarker({
+    claimant: 'lead',
+    by_actor: {},
+    sc_results: [{ sc_id: 'SC1', result: '人工手测', claim_mode: 'unverified', records: [fail] }],
+  });
+  const fHandoffFail = makeFixture({
+    rootComments: [
+      makeCharter(1),
+      makeComment(2, `[批准执行] 交接验收 · 第 1 次\n总 issue：${ROOT}\n\n${handoffMarker}`),
+    ],
+  });
+  assert.throws(
+    () => apply(fHandoffFail.gh, ROOT, {
+      revision: inspect(fHandoffFail.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: '引用更早执行者通过记录',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [pass],
+      }],
+    }, fHandoffFail.writer, fHandoffFail.gh, { originals: [pass, fail] }),
+    /交接记录在当前版本存在失败证据/,
+  );
+
+  const laterBuildPass = makeRecord({
+    id: 'rec-build-retest',
+    actor: 'build',
+    at: '2026-12-26T12:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9100',
+    supersedes_id: fail.id,
+  });
+  const retestRes = apply(fHandoffFail.gh, ROOT, {
+    revision: inspect(fHandoffFail.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{
+      id: 'SC1',
+      result: '通过',
+      evidence: 'BUILD 后续完整复测通过',
+      claim_mode: 'direct_run',
+      evidence_records: [laterBuildPass],
+    }],
+  }, fHandoffFail.writer, fHandoffFail.gh, { originals: [laterBuildPass, fail] });
+  assert.equal(retestRes.result, '通过');
+
+  // 4. P1: 任务与版本必须按子任务绑定，子任务 A 引用子任务 B 的 PR@SHA 在 A 更新前后均不得通过
+  const wrongPrRecord = makeRecord({
+    id: 'rec-wrong-pr',
+    task: 'xindong/example#725',
+    version: `xindong/example#799@${HEAD_V2}`,
+  });
+  for (const childAHead of [HEAD_V1, 'c'.repeat(40)]) {
+    const crossTaskBundle = evaluateVerificationBundle({
+      rootRef: ROOT,
+      mergedPrs: [
+        { item: 'xindong/example#725', ref: PR_REF, head: childAHead },
+        { item: 'xindong/example#798', ref: 'xindong/example#799', head: HEAD_V2 },
+      ],
+      scItems: [{ id: 'SC1', text: 'A。验证：contract' }],
+      rows: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: '引用执行者',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [wrongPrRecord],
+      }],
+      originals: [wrongPrRecord],
+      requireOriginal: true,
+    });
+    assert.equal(crossTaskBundle.ok, false);
+    assert.ok(crossTaskBundle.problems.some((p) => p.code === 'stale_version'));
+  }
+
+  // 5. P1: SC 原文要求本人独立复验时，结果行加 require_independent:true 或 independent_actor:'build' 均不得覆盖放宽
+  const ownBuildRec = makeRecord({ id: 'rec-build-own', actor: 'build' });
+  for (const overrideFlags of [{}, { require_independent: true }, { independent_actor: 'build' }]) {
+    const fUserOnly = makeFixture({ scLines: ['- [ ] SC1 须本人独立复验。验证：contract'] });
+    assert.throws(
+      () => apply(fUserOnly.gh, ROOT, {
+        revision: inspect(fUserOnly.gh, ROOT).revision,
+        closeout_schema: 1,
+        closeout: makeCloseout(),
+        verification_schema: 1,
+        sc: [{
+          id: 'SC1',
+          result: '通过',
+          evidence: 'BUILD 独立实测',
+          claim_mode: 'direct_run',
+          evidence_records: [ownBuildRec],
+          ...overrideFlags,
+        }],
+      }, fUserOnly.writer, fUserOnly.gh, { originals: [ownBuildRec] }),
+      /本人独立验证|不得由代理实测/,
+    );
+  }
+
+  // 6. P2: 诚实描述部分复验或未完整复验的文案不得被误拦；宣称完整/全部复验仍拦
+  const partialBuildRec = makeRecord({
+    id: 'rec-build-4',
+    actor: 'build',
+    record_ref: 'https://github.com/xindong/example/runs/9200',
+    scope: { total: 42, executed: 4, passed: 4, timed_out: 38 },
+    outcome: 'timed_out',
+  });
+  for (const honestText of [
+    '执行者 42/42，BUILD 未完整复验',
+    '执行者 42/42，BUILD 复验 4/42 后超时，余 38 未核',
+  ]) {
+    const fHonest = makeFixture();
+    const res = apply(fHonest.gh, ROOT, {
+      revision: inspect(fHonest.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: honestText,
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [pass, partialBuildRec],
+      }],
+    }, fHonest.writer, fHonest.gh, { originals: [pass, partialBuildRec] });
+    assert.equal(res.result, '通过');
+    assert.equal(res.verification.by_actor.executor.direct_executed, 42);
+    assert.equal(res.verification.by_actor.build.direct_executed, 4);
+    assert.equal(res.verification.by_actor.build.unverified, 38);
+  }
+
+  // 7. P2: 首轮无历史时，supersedes_record_id 指向本次新提交记录必须被拒
+  const fSelfCorr = makeFixture();
+  assert.throws(
+    () => apply(fSelfCorr.gh, ROOT, {
+      revision: inspect(fSelfCorr.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: '引用执行者',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [pass],
+      }],
+      correction: {
+        supersedes_record_id: pass.id,
+        corrected_by: 'build',
+        corrected_at: NOW,
+        reason: '首轮自指更正',
+        before: '旧',
+        after: '新',
+      },
+    }, fSelfCorr.writer, fSelfCorr.gh, { originals: [pass] }),
+    /找不到原证据记录/,
+  );
+});
