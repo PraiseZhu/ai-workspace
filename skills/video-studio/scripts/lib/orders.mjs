@@ -9,6 +9,7 @@ import {
   appendOrderRecord,
   buildLineageIndex,
   loadSpliceLineage,
+  normalizeSpliceRecord,
   readOrders,
   traceLineage,
 } from './audit.mjs';
@@ -1471,27 +1472,18 @@ function findShotDualSpliceMatch(dir, shot, cutAbs, cutSha, ownedSets, shotRecor
     } catch {
       continue;
     }
-    if (!doc || typeof doc !== 'object' || doc.shot !== shot) continue;
+    const normalized = normalizeSpliceRecord(doc);
+    if (!normalized || normalized.shot !== shot) continue;
 
     // 拼接证据必须声明并存在合法输出文件，且输出路径与指纹能绑定到当前入剪片段。
-    const rawOutPath =
-      typeof doc.output === 'string'
-        ? doc.output.trim()
-        : typeof doc.output?.path === 'string'
-          ? doc.output.path.trim()
-          : '';
+    const rawOutPath = normalized.output?.path || '';
     if (!rawOutPath) continue;
     const outAbs = resolve(dir, rawOutPath);
     if (!existsSync(outAbs)) continue;
     const outReal = realpathSync(outAbs);
     if (!isInsideDir(realDir, outReal) || !statSync(outReal).isFile()) continue;
     const actualOutSha = sha256File(outAbs);
-    const rawDeclOutSha =
-      typeof doc.output?.sha256 === 'string'
-        ? doc.output.sha256.trim().toLowerCase()
-        : typeof doc.output_sha256 === 'string'
-          ? doc.output_sha256.trim().toLowerCase()
-          : '';
+    const rawDeclOutSha = normalized.output?.sha256 || '';
     if (rawDeclOutSha && (!SHA256_HEX_RE.test(rawDeclOutSha) || rawDeclOutSha !== actualOutSha)) {
       continue;
     }
@@ -1505,16 +1497,7 @@ function findShotDualSpliceMatch(dir, shot, cutAbs, cutSha, ownedSets, shotRecor
       noteHasShaPrefixToken(shotRecord.note, actualOutSha);
     if (!directBound && !derivedBound) continue;
 
-    const rawParts =
-      Object.hasOwn(doc, 'part_a') && Object.hasOwn(doc, 'part_b')
-        ? [doc.part_a, doc.part_b]
-        : Array.isArray(doc.segments)
-          ? doc.segments
-          : Array.isArray(doc.parts)
-            ? doc.parts
-            : Array.isArray(doc.sources)
-              ? doc.sources
-              : [];
+    const rawParts = normalized.parts;
     if (rawParts.length !== ownedSets.length) continue;
     const partShas = [];
     let ok = true;

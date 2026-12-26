@@ -32,11 +32,51 @@ function isSpliceRecordCandidate(filename, doc) {
       Object.hasOwn(doc, 'part_b') ||
       Array.isArray(doc.parts) ||
       Array.isArray(doc.sources) ||
-      (doc.output && typeof doc.output === 'object' && !Array.isArray(doc.output)))
+      (doc.output && typeof doc.output === 'object' && !Array.isArray(doc.output)) ||
+      (typeof doc.output === 'string' && typeof doc.output_sha256 === 'string'))
   ) {
     return true;
   }
   return false;
+}
+
+// 统一规范化拼接记录（audit.mjs 与 orders.mjs 共用）：
+// 同时支持对象型 output: { path, sha256 } 与字符串型 output: "<path>" + output_sha256。
+export function normalizeSpliceRecord(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+  const shot = typeof doc.shot === 'string' && doc.shot.trim() ? doc.shot.trim() : null;
+
+  let output = null;
+  if (typeof doc.output === 'string') {
+    const outPath = doc.output.trim() || null;
+    const outSha =
+      typeof doc.output_sha256 === 'string' && doc.output_sha256.trim()
+        ? doc.output_sha256.trim().toLowerCase()
+        : null;
+    output = { path: outPath, sha256: outSha };
+  } else if (doc.output && typeof doc.output === 'object' && !Array.isArray(doc.output)) {
+    const outPath = typeof doc.output.path === 'string' ? doc.output.path.trim() || null : null;
+    const rawSha =
+      typeof doc.output.sha256 === 'string'
+        ? doc.output.sha256
+        : typeof doc.output_sha256 === 'string'
+          ? doc.output_sha256
+          : '';
+    output = { path: outPath, sha256: rawSha.trim().toLowerCase() || null };
+  }
+
+  let parts = [];
+  if (Object.hasOwn(doc, 'part_a') || Object.hasOwn(doc, 'part_b')) {
+    parts = [doc.part_a, doc.part_b];
+  } else if (Array.isArray(doc.segments)) {
+    parts = doc.segments;
+  } else if (Array.isArray(doc.parts)) {
+    parts = doc.parts;
+  } else if (Array.isArray(doc.sources)) {
+    parts = doc.sources;
+  }
+
+  return { shot, output, parts };
 }
 
 function resolveFilmFile(dir, realDir, relPath) {
@@ -89,14 +129,15 @@ export function loadSpliceLineage(filmDir, baseIndex) {
 
     if (!isSpliceRecordCandidate(entry.name, doc)) continue;
 
+    const normalized = normalizeSpliceRecord(doc);
     const fail = (reason, extra = {}) => {
       errors.push({
         record: relRecord,
-        shot: typeof doc.shot === 'string' ? doc.shot : null,
-        output_path: typeof doc.output?.path === 'string' ? doc.output.path : null,
+        shot: normalized?.shot ?? null,
+        output_path: normalized?.output?.path ?? null,
         output_sha256:
-          typeof doc.output?.sha256 === 'string' && SHA256_RE.test(doc.output.sha256.trim())
-            ? doc.output.sha256.trim().toLowerCase()
+          normalized?.output?.sha256 && SHA256_RE.test(normalized.output.sha256)
+            ? normalized.output.sha256
             : null,
         actual_output_sha256: null,
         reason,
@@ -104,16 +145,16 @@ export function loadSpliceLineage(filmDir, baseIndex) {
       });
     };
 
-    const output = doc.output;
-    if (!output || typeof output !== 'object' || Array.isArray(output)) {
-      fail('拼接记录缺少 output 对象');
+    const output = normalized?.output;
+    if (!output) {
+      fail('拼接记录缺少有效的 output 字段');
       continue;
     }
-    const declaredOutSha = typeof output.sha256 === 'string' ? output.sha256.trim().toLowerCase() : '';
+    const declaredOutSha = output.sha256 || '';
     const outFile = resolveFilmFile(dir, realDir, output.path);
     const actualOutSha = outFile.ok ? outFile.sha256 : null;
     if (!SHA256_RE.test(declaredOutSha)) {
-      fail('拼接记录缺少合法的 output.sha256', { actual_output_sha256: actualOutSha });
+      fail('拼接记录缺少合法的 output.sha256 / output_sha256', { actual_output_sha256: actualOutSha });
       continue;
     }
     if (!outFile.ok) {
@@ -127,14 +168,7 @@ export function loadSpliceLineage(filmDir, baseIndex) {
       continue;
     }
 
-    const rawParts =
-      Object.hasOwn(doc, 'part_a') || Object.hasOwn(doc, 'part_b')
-        ? [doc.part_a, doc.part_b]
-        : Array.isArray(doc.parts)
-          ? doc.parts
-          : Array.isArray(doc.sources)
-            ? doc.sources
-            : [];
+    const rawParts = normalized.parts;
     if (rawParts.length !== 2) {
       fail(`拼接记录必须包含两份原稿，当前为 ${rawParts.length} 份`, {
         actual_output_sha256: outFile.sha256,

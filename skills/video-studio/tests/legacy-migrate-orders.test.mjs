@@ -1045,3 +1045,57 @@ test('R3 P1 #2 回归：登记或回复后原地替换入剪片段（含同步�
   );
   assert.equal(sha256File(fDropSplice.ledger), ledgerShaDrop);
 });
+
+test('R4 P2 回归：未迁入旧片拼接记录使用字符串 output + output_sha256 时 audit 退出 0，哈希不符仍退出 2', (t) => {
+  const f = createLegacyMigrateFixture(t, { withApproved: false });
+  const original = JSON.parse(readFileSync(f.spliceInfo.recordAbs, 'utf8'));
+  const cli = (...args) => {
+    const r = f.signing.runVs([...args, '--film', f.dir, '--json'], f.signing.envVerify);
+    return { status: r.status, body: JSON.parse(r.stdout) };
+  };
+
+  // 未迁入旧片（无 approved.json、无 legacy_map），仅切换 output 为字符串 + output_sha256
+  const strDoc = {
+    ...original,
+    output: original.output.path,
+    output_sha256: original.output.sha256,
+  };
+  writeFileSync(f.spliceInfo.recordAbs, JSON.stringify(strDoc, null, 2));
+  const ledgerShaBefore = sha256File(f.ledger);
+
+  const scanStr = cli('audit');
+  assert.equal(scanStr.status, 0, JSON.stringify(scanStr.body));
+  assert.equal(scanStr.body.ok, true);
+  assert.equal(scanStr.body.untraced_count, 0);
+  const tracedSplice = scanStr.body.traced.find(item => item.path === f.spliceInfo.outputRel);
+  assert.ok(tracedSplice);
+  assert.equal(tracedSplice.source, 'splice');
+
+  const checkStr = cli('order', 'legacy-map', '--check');
+  assert.equal(checkStr.status, 0, JSON.stringify(checkStr.body));
+  assert.equal(sha256File(f.ledger), ledgerShaBefore);
+
+  // 字符串写法下若 output_sha256 与实测不符 → 仍必须退出码 2（SPLICE_MISMATCH）
+  writeFileSync(
+    f.spliceInfo.recordAbs,
+    JSON.stringify({ ...strDoc, output_sha256: '0'.repeat(64) }, null, 2),
+  );
+  const scanBadOut = cli('audit');
+  assert.equal(scanBadOut.status, 2);
+  assert.equal(scanBadOut.body.code, 'SPLICE_MISMATCH');
+
+  // 字符串写法下若 part_a 哈希不符 → 仍必须退出码 2（SPLICE_MISMATCH）
+  writeFileSync(
+    f.spliceInfo.recordAbs,
+    JSON.stringify({ ...strDoc, part_a: { ...strDoc.part_a, sha256: 'f'.repeat(64) } }, null, 2),
+  );
+  const scanBadPart = cli('audit');
+  assert.equal(scanBadPart.status, 2);
+  assert.equal(scanBadPart.body.code, 'SPLICE_MISMATCH');
+
+  // 恢复对象型写法后仍正常退出 0
+  writeFileSync(f.spliceInfo.recordAbs, JSON.stringify(original, null, 2));
+  const scanObj = cli('audit');
+  assert.equal(scanObj.status, 0);
+  assert.equal(scanObj.body.ok, true);
+});
