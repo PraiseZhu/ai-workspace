@@ -51,7 +51,7 @@ function readTime(file) {
 // 交接在锁内发布评论，发布失败时不占用窗口。不同主题互不阻塞。
 import { ghRunner } from './lib/github.mjs';
 import { directAcceptor } from './lib/session-ref.mjs';
-import { exceptionBasis } from '../../../scripts/gates/authorization.mjs';
+import { exceptionBasis } from './lib/authorization-execution.mjs';
 import { read as readCharter } from './charter.mjs';
 
 export function toBuild({

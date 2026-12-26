@@ -56,6 +56,12 @@ for (const command of [
   'true && env A=1 gh pr --repo=example/app merge 1 "--admin=true"',
   'command gh -Rexample/app pr merge 1 --subject "text ; more" --admin',
   'echo ok | gh pr merge --admin 1',
+  '(cd project && gh pr merge 1 --squash --admin)',
+  '$(gh pr merge 1 --admin)',
+  'gh pr merge 1 \\\n --squash \\\n --admin',
+  'gh pr merge 1 -t "fix: a & b" --admin',
+  'gh pr merge 1 --admin>result',
+  'gh pr merge 1 --admin=1>>result',
 ]) expect('识别实际管理员命令 ' + command, command, true);
 for (const command of [
   'git commit -m "docs: gh pr merge 1 --admin blocked"',

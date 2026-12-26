@@ -4,9 +4,8 @@ import { checkException, submitException } from '../scripts/gates/authorization.
 import { buildRequest } from '../skills/pr-merge/scripts/build-request.mjs';
 import { toBuild } from '../skills/approve-exec/scripts/to-build.mjs';
 
-function fixture(action = 'admin-merge') {
+function fixture(action = 'admin-merge', repo = 'example/demo') {
   const now = Date.now();
-  const repo = 'example/demo';
   const head = 'a'.repeat(40);
   const context = { root: repo + '#10', operator: 'owner-agent', taskVersion: 'v1' };
   const scope = { root: context.root, task: repo + '#20', base: 'main', head };
@@ -110,4 +109,20 @@ test('本地门禁例外有独立原件才能免去请示，输入内的读取�
   assert.throws(() => toBuild({ ...input, authorizationHost: host }), /三问/);
   current.decisions[5].state = 'revoked';
   assert.throws(() => toBuild(input, host), /三问/);
+});
+
+test('同一 PR 切换仓名大小写和合并例外后仍须先对账', () => {
+  const first = fixture('admin-merge', 'Example/Demo');
+  first.host.submitOnce = ({ key }) => {
+    first.receipts.set(key, 'unknown');
+    throw Error('timeout');
+  };
+  assert.equal(submitException(first.req, first.host).reason, 'reconcile-first');
+  assert.equal(first.receipts.size, 1);
+  for (const action of ['admin-merge', 'no-ci']) {
+    const next = fixture(action);
+    next.host.lookup = first.host.lookup;
+    assert.equal(submitException(next.req, next.host).reason, 'reconcile-first');
+    assert.equal(next.receipts.size, 0);
+  }
 });

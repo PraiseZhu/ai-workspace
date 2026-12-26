@@ -83,7 +83,7 @@ function hasAdminMerge(command) {
       started = true;
     } else if (c === '#' && !started) {
       while (i + 1 < command.length && command[i + 1] !== '\n') i++;
-    } else if (/[\s;&|()]/.test(c)) {
+    } else if (/[\s;&|()<>]/.test(c)) {
       if (started) words.push(word);
       word = '';
       started = false;
