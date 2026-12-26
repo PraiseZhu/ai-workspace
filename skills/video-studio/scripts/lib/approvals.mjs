@@ -753,10 +753,23 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
   return state;
 }
 
+function legacyDualQcFromActive(dir, active) {
+  if (!active?.payload?.production?.legacy_migrate) return false;
+  const migration = readLegacyMigration(dir, { required: true });
+  if (active.payload.production.marker_sha256 && migration.sha256 !== active.payload.production.marker_sha256) {
+    throw notApproved('FINGERPRINT_MISMATCH', '迁入标记指纹已变化，请重新确认', { gate: 'g0' });
+  }
+  return migration.preserve_legacy_rules?.legacy_dual_qc !== false;
+}
+
+export function hasLegacyDualQc(dir, options) {
+  return legacyDualQcFromActive(dir, openingHistory(dir, options).active);
+}
+
 export function hasProduction(dir, options) {
   const active = openingHistory(dir, options).active;
   if (!active) return false;
-  if (options?.preserveLegacyDualQc && active.payload?.production?.legacy_migrate) {
+  if (options?.preserveLegacyDualQc && legacyDualQcFromActive(dir, active)) {
     return false;
   }
   return true;

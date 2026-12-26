@@ -12,7 +12,7 @@ BUILD 用 `gate request --gate g0 --video-model <首选> --fallback-models <备�
 
 - **请求与覆盖清单**：`gate request --film <片子目录> --gate g0 --pack <定稿材料目录> [--file <材料> ...] [--video-model <已批模型>]` 会自动把原 `film.json`、`legacy-migration.json` 连同定稿材料一起纳入 `files` 指纹清单，在 `production` 中写入 `legacy_migrate: true`、`film_sha256` 与 `marker_sha256`，并显式记录已批视频模型（优先取 `--video-model`，未传时仅读取 `film.json.video.approved_model`，不回退到 `default_model`；两者均无或冲突时拒绝）。
 - **签名不改 `film.json`**：`gate sign` 校验请求包含 `production.legacy_migrate`、覆盖 `film.json`、`legacy-migration.json` 及定稿材料且未漂移，仅在 `approvals/` 与外部副本目录写入新版本 `g0-v<N>.json`，绝不修改原 `film.json`。
-- **与旧批准的关系**：新版 `g0` 生效后，原有 `g1`、`budget`、`scope`、`egress` 签名与外部副本继续按原规则验签通过；旧升档名额凭证（`scope-v*.json` 覆盖的 `scope.json` `upgrade_slot_adjustments`）、外传限制与既有双路验片约定（`qc/policy.json` 及 `qc-vision` 双路要求）均不被新版 `g0` 替代或放宽，超出旧名额的升档仍被拒绝。修改原 `film.json`、删改 `legacy-migration.json` 或改动定稿材料均会导致新版 `g0` 验签报 `FINGERPRINT_MISMATCH`。
+- **与旧批准的关系**：新版 `g0` 生效后，原有 `g1`、`budget`、`scope`、`egress` 签名与外部副本继续按原规则验签通过；旧升档名额凭证（`scope-v*.json` 覆盖的 `scope.json` `upgrade_slot_adjustments`）、外传限制与既有双路验片约定（`qc/policy.json`、`qc-vision` 双路要求，以及 `dispatch` 同时派发并接受 `video-qc` 与 `video-qc-b` 两路回执；不带迁入标记的新片照旧只派并只收 `video-qc-b`）均不被新版 `g0` 替代或放宽，超出旧名额的升档仍被拒绝。修改原 `film.json`、删改 `legacy-migration.json` 或改动定稿材料均会导致新版 `g0` 验签报 `FINGERPRINT_MISMATCH`。
 
 ## 旧版签字与存量片兼容说明
 
