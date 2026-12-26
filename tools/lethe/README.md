@@ -262,7 +262,7 @@ npm install && npm test
 
 ### 每日定时任务清理（`scripts/schedule-prune.mjs`，2026-12-26）
 
-全设备会话归档（`ba78e3b7`）在每天（`Asia/Shanghai`）第一次运行时，经前置检查自动触发一次全设备定时任务清理筛选（同时接入 `fleet-sweeper.mjs archive-list` 与 `schedule-checks/session-archive-hook.mjs`），按单台设备分批（每批 ≤ 20 条）写入 `state/schedule-prune-batches.json`，并在 `state/schedule-prune-state.json` 记录当天已跑与暂停提醒 7 天去重状态：
+全设备会话归档（`ba78e3b7`）在每天（`Asia/Shanghai`）第一次运行时，经其前置检查 `fleet-sweeper.mjs archive-list` 自动触发一次全设备定时任务清理筛选（`schedule-checks/session-archive-hook.mjs` 默认不触发，以免 2 分钟高频钩子抢占或覆盖当日批次；仅在显式传 `--with-schedule-prune` 时启用），按单台设备分批（每批 ≤ 20 条）写入 `state/schedule-prune-batches.json`，并在 `state/schedule-prune-state.json` 记录当天已跑与暂停提醒 7 天去重状态：
 
 | 类别 | 规则与阈值 | 处理 |
 |---|---|---|

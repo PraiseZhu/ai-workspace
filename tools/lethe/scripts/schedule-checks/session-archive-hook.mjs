@@ -85,12 +85,17 @@ export function runSessionArchiveHook({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     process.env.PATH = toSweeperPath({ path: process.env.PATH });
+    const argv = process.argv.slice(2);
+    const withSchedulePrune = argv.includes('--with-schedule-prune');
+    const legacyHook = argv.find((arg) => !arg.startsWith('--'));
     const { stateDir } = loadFleetConfig();
     const result = runSessionArchiveHook({
-      legacyHook: process.argv[2],
+      legacyHook,
       stateDir,
       listArchivedCleanups: () => listArchivedSessionCleanups(),
-      schedulePrune: ({ stateDir: dir }) => runDailySchedulePruneSubprocess({ stateDir: dir }),
+      schedulePrune: withSchedulePrune
+        ? ({ stateDir: dir }) => runDailySchedulePruneSubprocess({ stateDir: dir })
+        : null,
     });
     if (result.stdout) process.stdout.write(result.stdout);
     if (result.stderr) process.stderr.write(result.stderr);

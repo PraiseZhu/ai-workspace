@@ -18,6 +18,7 @@ export const EXPIRED_ONE_OFF_MIN_AGE_MS = 72 * HOUR_MS;
 export const PR_ENDED_MIN_AGE_MS = 72 * HOUR_MS;
 export const PAUSED_REMIND_MIN_AGE_MS = 14 * DAY_MS;
 export const PAUSED_REMIND_COOLDOWN_MS = 7 * DAY_MS;
+export const IN_FLIGHT_BATCH_PROTECT_MS = 15 * 60_000;
 export const DEFAULT_MAX_BATCH_SIZE = 20;
 export const SCHEDULE_PRUNE_BATCHES_FILE = 'schedule-prune-batches.json';
 export const SCHEDULE_PRUNE_STATE_FILE = 'schedule-prune-state.json';
@@ -109,9 +110,12 @@ export function parsePrTrigger(raw) {
       }
       return { hasPrTrigger: true, ref: null };
     }
+    if (obj === null) {
+      return { hasPrTrigger: false, ref: null };
+    }
   }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-    return { hasPrTrigger: false, ref: null };
+  if (typeof obj !== 'object' || Array.isArray(obj)) {
+    return { hasPrTrigger: true, ref: null };
   }
   if (Object.keys(obj).length === 0) {
     return { hasPrTrigger: false, ref: null };
@@ -562,6 +566,10 @@ export async function runSchedulePrune({
   if (daily && effectiveStateDir) {
     const prevState = loadSchedulePruneState(effectiveStateDir);
     if (prevState.lastRunDate === today) {
+      const prevRunAtMs = toFiniteTimestampMs(prevState.lastRunAt);
+      const inFlightWindow = prevRunAtMs != null
+        && nowMs >= prevRunAtMs
+        && nowMs - prevRunAtMs < IN_FLIGHT_BATCH_PROTECT_MS;
       const skippedPayload = {
         version: 1,
         date: today,
@@ -576,7 +584,7 @@ export async function runSchedulePrune({
         unknownPrCount: 0,
         notes: [],
       };
-      if (!dryRun) {
+      if (!dryRun && !inFlightWindow) {
         atomicWriteJson(join(effectiveStateDir, SCHEDULE_PRUNE_BATCHES_FILE), skippedPayload);
       }
       return { ok: true, skipped: true, shouldWake: false, ...skippedPayload };

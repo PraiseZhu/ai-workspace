@@ -224,7 +224,23 @@ describe('schedule-prune multi-device orchestration, batching, and fail-closed e
     const writtenState = JSON.parse(readFileSync(join(stateDir, SCHEDULE_PRUNE_STATE_FILE), 'utf8'));
     expect(writtenState.lastRunDate).toBe('2026-12-26');
 
-    // 同一自然日第二次 daily 运行：直接跳过扫描并写出空批次文件，避免重复执行与重复提醒
+    // 同一自然日 15 分钟内在途保护窗口内重入：跳过扫描且保留在途 schedule-prune-batches.json 不被清空
+    readDeviceSchedules.mockClear();
+    const inFlightSameDay = await runSchedulePrune({
+      config,
+      stateDir,
+      nowMs: NOW + 2 * 60_000,
+      daily: true,
+      adapters: { selfId: 'm4-pro', readDeviceSchedules, lookupPr },
+    });
+    expect(inFlightSameDay.skipped).toBe(true);
+    expect(inFlightSameDay.shouldWake).toBe(false);
+    expect(readDeviceSchedules).not.toHaveBeenCalled();
+    const preservedBatches = JSON.parse(readFileSync(join(stateDir, SCHEDULE_PRUNE_BATCHES_FILE), 'utf8'));
+    expect(preservedBatches.totalToDelete).toBe(26);
+    expect(preservedBatches.batches).toHaveLength(3);
+
+    // 同一自然日过在途保护窗口（如 +1 小时）后再次 daily 运行：跳过扫描并写出空批次文件，避免重复执行与重复提醒
     readDeviceSchedules.mockClear();
     const secondSameDay = await runSchedulePrune({
       config,
@@ -286,6 +302,22 @@ describe('schedule-prune multi-device orchestration, batching, and fail-closed e
       ref: { slug: 'PraiseZhu/ai-workspace', number: 686, key: 'praisezhu/ai-workspace#686' },
     });
     expect(parsePrTrigger('not-valid-json')).toEqual({ hasPrTrigger: true, ref: null });
+    // P2 回归：合法 JSON 但非对象（数组、布尔、数字、字符串）及原始值均按损坏 PR 触发器 fail-closed，绝不判为非 PR 定时
+    for (const corrupt of ['[]', 'true', 'false', '42', '"str"', [], true, false, 0, 1]) {
+      expect(parsePrTrigger(corrupt), String(corrupt)).toEqual({ hasPrTrigger: true, ref: null });
+    }
+    const corruptClassified = classifyDeviceSchedules({
+      device: 'm4-pro',
+      deviceId: 'local',
+      schedules: [
+        { id: 'corrupt-exp', name: '损坏数组过期', status: 'expired', recurring: false, last_fired_at: NOW - 80 * HOUR_MS, pr_trigger: '[]' },
+        { id: 'corrupt-paused', name: '损坏数字暂停', status: 'paused', recurring: true, updated_at: NOW - 20 * DAY_MS, pr_trigger: '42' },
+      ],
+      nowMs: NOW,
+    });
+    expect(corruptClassified.toDelete).toEqual([]);
+    expect(corruptClassified.paused).toEqual([]);
+    expect(corruptClassified.unknownPrs.map((x) => x.id)).toEqual(['corrupt-exp', 'corrupt-paused']);
 
     expect(parsePullRequestDetails(JSON.stringify({ number: 12, state: 'closed', merged_at: '2026-12-20T00:00:00Z', closed_at: '2026-12-20T00:00:00Z' }), 12))
       .toEqual({ state: 'MERGED', mergedAt: '2026-12-20T00:00:00Z', closedAt: '2026-12-20T00:00:00Z' });
