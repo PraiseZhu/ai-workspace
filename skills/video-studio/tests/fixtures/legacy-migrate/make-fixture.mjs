@@ -20,6 +20,7 @@ export function createLegacyMigrateFixture(t, {
   withDualSlotScope = false,
   withBudget = true,
   useArchivedVideoFallback = false,
+  cardSegmentMap = null,
   expiresOffsetMs = 10 * 86400000,
   now = Date.now(),
 } = {}) {
@@ -49,7 +50,7 @@ export function createLegacyMigrateFixture(t, {
     .sort((a, b) => Number(a[0]) - Number(b[0]))
     .map(([seg, ids]) => ({ scene: `SC${seg.padStart(2, '0')}`, ids }));
 
-  writeFileSync(join(boardHintDir, 'board.json'), JSON.stringify({ version: 1 }));
+  writeFileSync(join(boardHintDir, 'board.json'), JSON.stringify({ version: approvedVersion }));
   writeFileSync(join(boardHintDir, 'segments.json'), JSON.stringify(segmentsData, null, 2));
 
   if (withApproved) {
@@ -71,14 +72,16 @@ export function createLegacyMigrateFixture(t, {
   const expiresIso = new Date(now + expiresOffsetMs).toISOString();
   const createdBase = now - 2 * 86400000;
 
+  const mapCardSeg = (seg) => (cardSegmentMap && cardSegmentMap[seg] ? cardSegmentMap[seg] : seg);
   const cardMeta = new Map();
   for (const cardDef of SYNTHETIC_SPEC.cards) {
+    const mappedSeg = mapCardSeg(cardDef.segment);
     const relArchive = `review/film-roll/v1/archive/${cardDef.video_name}`;
     const absArchive = join(dir, relArchive);
     writeFileEnsureDir(absArchive, `synthetic-preview-${cardDef.segment}`);
     const sha = sha256File(absArchive);
     cardMeta.set(cardDef.segment, {
-      segment: cardDef.segment,
+      segment: mappedSeg,
       shots: [...cardDef.shots],
       video: useArchivedVideoFallback ? `review/legacy-old/${cardDef.video_name}` : relArchive,
       actual_video: relArchive,

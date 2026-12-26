@@ -464,8 +464,9 @@ test('P1 #2/#3/#4 回归：源单号错配、JSON 旧版本防套用、损坏清
   assert.throws(() => legacyMapAction(fDualMis.dir, { check: false }, fDualMis.now), /不属于账本单号/);
   assert.deepEqual(readFileSync(fDualMis.ledger), ledgerBeforeDualMis);
 
-  // P1 #3：JSON 映射声明 board_version: v1 而 approved.json 已是 v2 → 拒绝，不自动套用 v2
+  // P1 #3 + P2 #7：board.json 提示与 approved.json 均为 v2，仅 JSON 映射声明 board_version: v1 → 拒绝，不自动套用 v2
   const fVer = createLegacyMigrateFixture(t, { withApproved: true, approvedVersion: 2 });
+  assert.equal(JSON.parse(readFileSync(join(fVer.dir, 'review', 'film-roll', 'v1', 'board', 'board.json'), 'utf8')).version, 2);
   const basePlan = legacyMapAction(createLegacyMigrateFixture(t, { withApproved: true }).dir, { check: true });
   const jsonMapPath = join(fVer.dir, 'map-v1.json');
   writeFileSync(jsonMapPath, JSON.stringify({ board_version: 'v1', entries: basePlan.entries }));
@@ -648,4 +649,253 @@ test('边界用例：--check 失败返回退出码 2 且账本不变；跨卡第
     () => draftAction(fRedo.dir, 'upgrade', { draft: 'ord-s03-v1', order: 'up-s03' }, fRedo.now, fRedo.opts),
     /跨多张原卡/,
   );
+});
+
+test('R2 P1 #1-#4 回归：双源入剪越镜/AA重复、import备注前缀错单、清单冻结三反例、定稿删镜后阻断回复与升档', (t) => {
+  // R2 P1 #1a：双源镜 S04 入剪路径误指 S01 的裁剪稿 → 干跑与登记均拒绝
+  const fWrongShot = createLegacyMigrateFixture(t, { withApproved: true });
+  const s01TrimRel = 'shots/S01/v1/ord-s01-v1-trim.mp4';
+  const s01TrimSha = sha256File(join(fWrongShot.dir, s01TrimRel));
+  writeFileSync(
+    fWrongShot.csvPath,
+    readFileSync(fWrongShot.csvPath, 'utf8')
+      .replaceAll(fWrongShot.spliceInfo.outputRel, s01TrimRel)
+      .replaceAll(fWrongShot.spliceInfo.outputSha, s01TrimSha),
+    'utf8',
+  );
+  const dryWrongShot = legacyMapAction(fWrongShot.dir, { check: true }, fWrongShot.now);
+  assert.equal(dryWrongShot.ok, false);
+  assert.ok(dryWrongShot.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S04'));
+  assert.throws(() => legacyMapAction(fWrongShot.dir, { check: false }, fWrongShot.now), /不属于本镜两份映射原稿/);
+
+  // R2 P1 #1b：双源镜 S04 拼接记录两份输入都指向 ord-s04-a（AA） → 干跑与登记均拒绝
+  const fAA = createLegacyMigrateFixture(t, { withApproved: true });
+  const aaDoc = JSON.parse(readFileSync(fAA.spliceInfo.recordAbs, 'utf8'));
+  aaDoc.part_b = { ...aaDoc.part_a };
+  writeFileSync(fAA.spliceInfo.recordAbs, JSON.stringify(aaDoc, null, 2));
+  const dryAA = legacyMapAction(fAA.dir, { check: true }, fAA.now);
+  assert.equal(dryAA.ok, false);
+  assert.ok(dryAA.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S04'));
+  assert.throws(() => legacyMapAction(fAA.dir, { check: false }, fAA.now), /各自属于本镜对应的两个映射单号/);
+
+  // R2 P1 #2：import 备注仅含 ord-s01-v10，不得被前缀 ord-s01-v1 命中
+  const fPrefix = createLegacyMigrateFixture(t, { withApproved: true });
+  const impRel = 'shots/S01/v10/imported-v10.mp4';
+  const impAbs = join(fPrefix.dir, impRel);
+  mkdirSync(join(fPrefix.dir, 'shots', 'S01', 'v10'), { recursive: true });
+  writeFileSync(impAbs, 'synthetic-v10-import');
+  const impSha = sha256File(impAbs);
+  appendOrderRecord(fPrefix.dir, {
+    type: 'order',
+    order_id: 'ord-s01-v10',
+    shot: 'S01',
+    step: 'video',
+    phase: 'draft',
+    service: 'mivo',
+    duration_sec: 5,
+    video_model: 'minimax-h3',
+    input_sha: 'input-v10',
+    created_at: new Date(fPrefix.now - 10000).toISOString(),
+  });
+  appendOrderRecord(fPrefix.dir, {
+    type: 'import',
+    source: 'import',
+    import_source: 'manual',
+    shot: 'S01',
+    step: 'post_black',
+    files: [{ path: impRel, sha256: impSha }],
+    note: 'derived from ord-s01-v10 only',
+  });
+  const oldS01TrimRel = 'shots/S01/v1/ord-s01-v1-trim.mp4';
+  const oldS01TrimSha = sha256File(join(fPrefix.dir, oldS01TrimRel));
+  writeFileSync(
+    fPrefix.csvPath,
+    readFileSync(fPrefix.csvPath, 'utf8')
+      .replaceAll(oldS01TrimRel, impRel)
+      .replaceAll(oldS01TrimSha, impSha),
+    'utf8',
+  );
+  writeFileSync(
+    fPrefix.manifestPath,
+    readFileSync(fPrefix.manifestPath, 'utf8').replaceAll(oldS01TrimRel, impRel),
+    'utf8',
+  );
+  const dryPrefix = legacyMapAction(fPrefix.dir, { check: true }, fPrefix.now);
+  assert.equal(dryPrefix.ok, false);
+  assert.ok(dryPrefix.issues.some(i => i.code === 'SOURCE_ORDER_MISMATCH' && i.order_id === 'ord-s01-v1'));
+  assert.throws(() => legacyMapAction(fPrefix.dir, { check: false }, fPrefix.now), /不属于账本单号/);
+
+  // R2 P1 #3a：清单指原始收取文件、映射指同单裁剪文件（raw-trim）→ 干跑即拒，不占一次性登记机会
+  const fRawTrim = createLegacyMigrateFixture(t, { withApproved: true });
+  const mRawTrim = JSON.parse(readFileSync(fRawTrim.manifestPath, 'utf8'));
+  mRawTrim.cards[0].items[0].mivo_drafts[0].source_draft = 'shots/S01/v1/ord-s01-v1.mp4';
+  writeFileSync(fRawTrim.manifestPath, JSON.stringify(mRawTrim, null, 2));
+  const dryRawTrim = legacyMapAction(fRawTrim.dir, { check: true }, fRawTrim.now);
+  assert.equal(dryRawTrim.ok, false);
+  assert.ok(dryRawTrim.issues.some(i => i.code === 'MANIFEST_MAP_SOURCE_MISMATCH'));
+  const ledgerBeforeRawTrim = readFileSync(fRawTrim.ledger);
+  assert.throws(() => legacyMapAction(fRawTrim.dir, { check: false }, fRawTrim.now), /与原卡清单草稿文件指纹/);
+  assert.deepEqual(readFileSync(fRawTrim.ledger), ledgerBeforeRawTrim);
+
+  // R2 P1 #3b：清单原卡 sha256 为大写（sha-case）→ 干跑即拒，不占一次性登记机会
+  const fShaCase = createLegacyMigrateFixture(t, { withApproved: true });
+  const mShaCase = JSON.parse(readFileSync(fShaCase.manifestPath, 'utf8'));
+  mShaCase.cards[0].sha256 = mShaCase.cards[0].sha256.toUpperCase();
+  writeFileSync(fShaCase.manifestPath, JSON.stringify(mShaCase, null, 2));
+  const dryShaCase = legacyMapAction(fShaCase.dir, { check: true }, fShaCase.now);
+  assert.equal(dryShaCase.ok, false);
+  assert.ok(dryShaCase.issues.some(i => i.code === 'BAD_CARD_SHA'));
+  const ledgerBeforeShaCase = readFileSync(fShaCase.ledger);
+  assert.throws(() => legacyMapAction(fShaCase.dir, { check: false }, fShaCase.now), /小写 SHA-256/);
+  assert.deepEqual(readFileSync(fShaCase.ledger), ledgerBeforeShaCase);
+
+  // R2 P1 #3c：清单平台号含尾空格（spaces）→ 干跑即拒，不占一次性登记机会
+  const fSpaces = createLegacyMigrateFixture(t, { withApproved: true });
+  const mSpaces = JSON.parse(readFileSync(fSpaces.manifestPath, 'utf8'));
+  mSpaces.cards[0].items[0].mivo_drafts[0].message_id = 'plat-s01-v1 ';
+  writeFileSync(fSpaces.manifestPath, JSON.stringify(mSpaces, null, 2));
+  const drySpaces = legacyMapAction(fSpaces.dir, { check: true }, fSpaces.now);
+  assert.equal(drySpaces.ok, false);
+  assert.ok(drySpaces.issues.some(i => i.code === 'BAD_MANIFEST_DRAFT'));
+  const ledgerBeforeSpaces = readFileSync(fSpaces.ledger);
+  assert.throws(() => legacyMapAction(fSpaces.dir, { check: false }, fSpaces.now), /首尾空白/);
+  assert.deepEqual(readFileSync(fSpaces.ledger), ledgerBeforeSpaces);
+
+  // R2 P1 #4：登记后从同版 approved.json 删掉 S01 → --check、回复和升档均拒绝
+  const fDel = createLegacyMigrateFixture(t, { withApproved: true });
+  legacyMapAction(fDel.dir, { check: false }, fDel.now);
+  draftAction(fDel.dir, 'legacy-preview', { manifest: fDel.manifestPath, 'manifest-sha': fDel.manifestSha }, fDel.now, fDel.opts);
+  const approvedPath = join(fDel.dir, 'board', 'v1', 'approved.json');
+  const approvedDoc = JSON.parse(readFileSync(approvedPath, 'utf8'));
+  approvedDoc.segments.data[0].ids = approvedDoc.segments.data[0].ids.filter(id => id !== 'S01');
+  writeFileSync(approvedPath, JSON.stringify(approvedDoc, null, 2));
+  assert.equal(legacyMapAction(fDel.dir, { check: true }, fDel.now).ok, false);
+  assert.throws(
+    () => draftAction(fDel.dir, 'reply', { reply: makeReply(fDel.cards[0], fDel.now) }, fDel.now, fDel.opts),
+    /已从定稿分镜移除/,
+  );
+  // 若删镜前已回复通过，删镜后升档同样被拒绝
+  const fDelUp = createLegacyMigrateFixture(t, { withApproved: true });
+  legacyMapAction(fDelUp.dir, { check: false }, fDelUp.now);
+  draftAction(fDelUp.dir, 'legacy-preview', { manifest: fDelUp.manifestPath, 'manifest-sha': fDelUp.manifestSha }, fDelUp.now, fDelUp.opts);
+  draftAction(fDelUp.dir, 'reply', { reply: makeReply(fDelUp.cards[0], fDelUp.now) }, fDelUp.now, fDelUp.opts);
+  const ap2 = join(fDelUp.dir, 'board', 'v1', 'approved.json');
+  const doc2 = JSON.parse(readFileSync(ap2, 'utf8'));
+  doc2.segments.data[0].ids = doc2.segments.data[0].ids.filter(id => id !== 'S01');
+  writeFileSync(ap2, JSON.stringify(doc2, null, 2));
+  assert.throws(
+    () => draftAction(fDelUp.dir, 'upgrade', { draft: 'ord-s01-v1', order: 'up-s01-deleted' }, fDelUp.now, fDelUp.opts),
+    /已从定稿分镜移除/,
+  );
+});
+
+test('R2 P2 #5-#6 回归：数字旧卡段号与新制作段返工互不误伤；无映射旧片同卡部分过期保持原行为', (t) => {
+  // R2 P2 #5：旧卡 C1 编号为数字 "1"、覆盖制作段 1 和 2，只返工制作段 1 后，未返工的制作段 2（S03）仍可升档
+  const fNum = createLegacyMigrateFixture(t, {
+    withApproved: true,
+    cardSegmentMap: { C1: '1', C2: '2', C3: '3' },
+  });
+  legacyMapAction(fNum.dir, { check: false }, fNum.now);
+  draftAction(fNum.dir, 'legacy-preview', { manifest: fNum.manifestPath, 'manifest-sha': fNum.manifestSha }, fNum.now, fNum.opts);
+  draftAction(fNum.dir, 'reply', { reply: makeReply(fNum.cards[0], fNum.now) }, fNum.now, fNum.opts);
+  draftAction(fNum.dir, 'reply', { reply: makeReply(fNum.cards[1], fNum.now) }, fNum.now, fNum.opts);
+
+  // 为制作段 1 开新流程草稿与新确认卡（segment: '1'，非 legacy）
+  const reworkRel = 'shots/S01/v2/ord-s01-rework.mp4';
+  const reworkAbs = join(fNum.dir, reworkRel);
+  mkdirSync(join(fNum.dir, 'shots', 'S01', 'v2'), { recursive: true });
+  writeFileSync(reworkAbs, 'rework-s01-numeric');
+  appendOrderRecord(fNum.dir, {
+    type: 'order',
+    order_id: 'ord-s01-rework',
+    shot: 'S01',
+    step: 'video',
+    phase: 'draft',
+    segment: '1',
+    service: 'mivo',
+    duration_sec: 5,
+    video_model: 'minimax-h3',
+    input_sha: 'input-rework-num',
+    created_at: new Date(fNum.now - 5000).toISOString(),
+  });
+  appendOrderRecord(fNum.dir, {
+    type: 'collect',
+    source: 'collect',
+    shot: 'S01',
+    order_id: 'ord-s01-rework',
+    platform_order_id: 'new-platform',
+    files: [{ path: reworkRel, sha256: sha256File(reworkAbs) }],
+  });
+  const newCardId = 'c'.repeat(32);
+  appendOrderRecord(fNum.dir, {
+    type: 'preview',
+    card: newCardId,
+    segment: '1',
+    drafts: ['ord-s01-rework'],
+    video: 'preview-new-seg1.mp4',
+    sha256: 'c'.repeat(64),
+    created_at: new Date(fNum.now - 3000).toISOString(),
+  });
+
+  // 1) 新卡走新流程回复并升档成功
+  const newReply = draftAction(fNum.dir, 'reply', {
+    reply: {
+      role: 'user',
+      segment: '1',
+      card: newCardId,
+      message_id: 'msg-new-seg1',
+      sent_at: new Date(fNum.now - 1000).toISOString(),
+      decision: '通过',
+    },
+  }, fNum.now, fNum.opts);
+  assert.equal(newReply.decision, '通过');
+  const upNew = draftAction(fNum.dir, 'upgrade', { draft: 'ord-s01-rework', order: 'up-new-seg1' }, fNum.now, fNum.opts);
+  assert.equal(upNew.payload.platform_draft_id, 'new-platform');
+
+  // 2) 被返工的制作段 1 旧稿 S01 不得再走旧卡升档
+  assert.throws(
+    () => draftAction(fNum.dir, 'upgrade', { draft: 'ord-s01-v1', order: 'up-old-seg1' }, fNum.now, fNum.opts),
+    /新流程确认卡/,
+  );
+
+  // 3) 同在数字旧卡 "1" 上但未返工的跨卡制作段 2（S03）不受影响，仍判通过并可升档
+  assert.equal(checkLegacyProductionSegment(fNum.dir, '2').passed, true);
+  const upS03 = draftAction(fNum.dir, 'upgrade', { draft: 'ord-s03-v1', order: 'up-s03-untouched' }, fNum.now, fNum.opts);
+  assert.equal(upS03.payload.platform_draft_id, 'plat-s03-v1');
+
+  // R2 P2 #6：未迁入旧片（无 legacy_map）同卡 S01 过期、S02 未过期 → 照 base 行为允许登记通过回复并升档 S02
+  const fLegacyNoMap = createLegacyMigrateFixture(t, { withApproved: false });
+  const mDoc = JSON.parse(readFileSync(fLegacyNoMap.manifestPath, 'utf8'));
+  // 让 S01 的 expires_utc 仅剩 2 天、S02 剩 10 天；先登记旧卡，再推进 4 天（S01 过期、S02 未过期）
+  mDoc.cards[0].items[0].mivo_drafts[0].expires_utc = new Date(fLegacyNoMap.now + 2 * 86400000).toISOString();
+  writeFileSync(fLegacyNoMap.manifestPath, JSON.stringify(mDoc, null, 2));
+  const mSha = sha256File(fLegacyNoMap.manifestPath);
+  draftAction(
+    fLegacyNoMap.dir,
+    'legacy-preview',
+    { manifest: fLegacyNoMap.manifestPath, 'manifest-sha': mSha },
+    fLegacyNoMap.now,
+    fLegacyNoMap.opts,
+  );
+  const later = fLegacyNoMap.now + 4 * 86400000;
+  const legacyReply = draftAction(
+    fLegacyNoMap.dir,
+    'reply',
+    { reply: makeReply(fLegacyNoMap.cards[0], later) },
+    later,
+    fLegacyNoMap.opts,
+  );
+  assert.equal(legacyReply.decision, '通过');
+  assert.throws(
+    () => draftAction(fLegacyNoMap.dir, 'upgrade', { draft: 'ord-s01-v1', order: 'up-s01-exp' }, later, fLegacyNoMap.opts),
+    /过期/,
+  );
+  const upS02Valid = draftAction(
+    fLegacyNoMap.dir,
+    'upgrade',
+    { draft: 'ord-s02-v2', order: 'up-s02-valid' },
+    later,
+    fLegacyNoMap.opts,
+  );
+  assert.equal(upS02Valid.payload.platform_draft_id, 'plat-s02-v2');
 });
