@@ -1,0 +1,347 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {buildCapabilityRecord, CAPABILITY_SCHEMA} from '../scripts/capability.mjs';
+import {evaluateMediaPlan} from '../scripts/media-plan.mjs';
+
+const cli = fileURLToPath(new URL('../scripts/capability.mjs', import.meta.url));
+const sha = ch => ch.repeat(64);
+
+function syntheticFullPlugin() {
+  return {
+    ok: true,
+    version: '1.2.3',
+    ghost: {
+      id: 'mivo',
+      namespace: 'xd',
+      name: 'Mivo',
+      tools: [
+        {
+          name: 'aigc_run',
+          parameters: {
+            type: 'object',
+            properties: {
+              version: {type: 'string', enum: ['GEMINI_NANO_BANANA_2_1', 'GEMINI_NANO_BANANA_3']},
+              ratio: {type: 'string', enum: ['1:1', '9:16', '16:9']},
+              count: {type: 'integer', minimum: 1, maximum: 4},
+              visibility: {type: 'string', enum: ['private', 'team']},
+              idempotencyKey: {type: 'string'},
+              fee: {type: 'integer'},
+              resources: {
+                type: 'array',
+                maxItems: 14,
+                items: {
+                  type: 'object',
+                  properties: {
+                    kind: {type: 'string', enum: ['asset']},
+                    assetId: {type: 'string'},
+                    role: {type: 'string', enum: ['master', 'subject', 'style', 'composition']},
+                  },
+                },
+              },
+            },
+          },
+        },
+        {name: 'aigc_poll', parameters: {type: 'object', properties: {task_id: {type: 'string'}}}},
+        {name: 'aigc_action', parameters: {type: 'object', properties: {resources: {type: 'array', maxItems: 1}}}},
+      ],
+    },
+    ratios: ['1:1', '9:16', '16:9'],
+    counts: [1, 2, 4],
+  };
+}
+
+function syntheticFullReadback() {
+  return {
+    ok: true,
+    result: {
+      task_id: 'secret-task-id-999',
+      status: 'succeeded',
+      capability: 'mivo.image.nano',
+      idempotencyKey: 'intent-secret-abc',
+      visibility: 'private',
+      billing: {fee: 2},
+      effectiveSettings: {
+        version: 'GEMINI_NANO_BANANA_2_1',
+        ratio: '9:16',
+        count: 1,
+        refs: [
+          {id: 'asset-secret-1', role: 'master', sha256: sha('1')},
+          {id: 'asset-secret-2', role: 'style', sha256: sha('2')},
+        ],
+      },
+      result: {
+        media: [
+          {
+            kind: 'image',
+            mimeType: 'image/png',
+            bytes: 2048576,
+            sha256: sha('a'),
+            url: `cindy-media://blobs/${sha('a')}.png`,
+            mivoOutput: {fileId: 'secret-file-id-001', accountId: 'secret-account'},
+          },
+        ],
+      },
+    },
+  };
+}
+
+function syntheticGapPluginAndAbility() {
+  const plugin = {
+    ok: true,
+    ghost: {
+      id: 'mivo',
+      namespace: 'xd',
+      tools: [
+        {
+          name: 'aigc_run',
+          parameters: {
+            type: 'object',
+            properties: {
+              originNeed: {type: 'string'},
+              prompt: {type: 'string'},
+              extra: {type: 'string'},
+              mediaType: {type: 'string', enum: ['image']},
+              resources: {
+                type: 'array',
+                maxItems: 32,
+                items: {type: 'object', properties: {kind: {type: 'string'}, role: {type: 'string'}}},
+              },
+            },
+          },
+        },
+        {
+          name: 'aigc_immediately',
+          parameters: {
+            type: 'object',
+            properties: {
+              resources: {type: 'array', maxItems: 32, items: {type: 'object', properties: {role: {type: 'string'}}}},
+              params: {type: 'object', properties: {body: {type: 'object'}, resources: {type: 'object'}}},
+            },
+          },
+        },
+        {name: 'aigc_poll', parameters: {type: 'object', properties: {task_id: {type: 'string'}}}},
+        {name: 'aigc_action', parameters: {type: 'object', properties: {resources: {type: 'array', maxItems: 1}}}},
+      ],
+    },
+    runtimeStatus: {
+      plugins: [{id: 'mivo', instanceId: '_ns__xd__mivo', version: '0.1.0'}],
+    },
+  };
+  const ability = {
+    ok: true,
+    result: {
+      id: 'mivo.image.nano',
+      schema: {
+        id: 'mivo.image.nano',
+        request: {
+          bodyTemplate: {modelFormat: {version: 'GEMINI_NANO_BANANA_2_1'}, payload: {imgRatio: '1:1', n: 1}},
+          parameters: {
+            '/payload/images': {type: 'string[]', maxItems: 14, maxItemsByVersion: {GEMINI_3_PRO_IMAGE: 10, GEMINI_NANO_BANANA_2_1: 14}},
+            '/payload/imgRatio': {type: 'string', enumByVersion: {GEMINI_NANO_BANANA_2_1: ['1:1', '9:16', '16:9']}},
+            '/payload/n': {type: 'integer', minimum: 1, maximum: 4},
+          },
+          resources: [{id: 'images', target: '/payload/images', mode: 'array', maxItems: 14}],
+        },
+      },
+    },
+  };
+  const readback = {
+    ok: true,
+    result: {
+      task_id: 'task-gap-001',
+      status: 'succeeded',
+      capability: 'mivo.image.nano',
+      result: {
+        media: [
+          {
+            kind: 'image',
+            mimeType: 'image/jpeg',
+            bytes: 1900000,
+            sha256: sha('b'),
+            url: `cindy-media://blobs/${sha('b')}.jpg`,
+            mivoOutput: {fileId: 'file-gap-001', mivo_payload: {action: 'modal', content: {status: 'completed'}}},
+          },
+        ],
+      },
+    },
+  };
+  return {plugin, ability, readback};
+}
+
+test('SC2 synthetic full plugin + completed readback verifies all 9 items and leaks no raw IDs', () => {
+  const rec = buildCapabilityRecord({
+    plugin: syntheticFullPlugin(),
+    readback: syntheticFullReadback(),
+    verifiedAt: '2026-12-26T00:00:00Z',
+  });
+  assert.equal(rec.schema, CAPABILITY_SCHEMA);
+  assert.equal(rec.namespace, 'xd');
+  assert.equal(rec.pluginVersion, '1.2.3');
+  assert.equal(rec.verifiedAt, '2026-12-26T00:00:00Z');
+  for (const key of ['parameters', 'bindings', 'originals', 'readback', 'idempotency', 'visibility', 'roles', 'maxInputs', 'fee']) {
+    assert.equal(rec.evidence[key].result, true, `${key} should be true`);
+    assert.ok(rec.evidence[key].source.length > 0, `${key} should have source`);
+  }
+  assert.equal(rec.capability.maxInputs, 14);
+  assert.deepEqual(rec.capability.visibility, ['private', 'team']);
+  assert.deepEqual(rec.capability.roles, ['master', 'subject', 'style', 'composition']);
+  assert.equal(rec.evidence.fee.value, 2);
+
+  const serialized = JSON.stringify(rec);
+  assert.doesNotMatch(serialized, /secret-task-id|intent-secret|asset-secret|secret-file-id|secret-account/);
+  assert.doesNotMatch(serialized, new RegExp(sha('a')));
+});
+
+test('SC2 each of the 5 boolean capabilities turns unverified with explicit missing reason when readback omits its field', () => {
+  // 1. parameters: missing ratio in readback
+  {
+    const rb = syntheticFullReadback();
+    delete rb.result.effectiveSettings.ratio;
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.parameters.result, 'unverified');
+    assert.match(rec.evidence.parameters.reason, /readback\.ratio/);
+    assert.equal(rec.capability.parameters, 'unverified');
+    assert.equal(rec.evidence.readback.result, 'unverified');
+    assert.match(rec.evidence.readback.reason, /readback\.effective\.ratio/);
+  }
+  // 2. bindings: missing role on bound ref
+  {
+    const rb = syntheticFullReadback();
+    delete rb.result.effectiveSettings.refs[0].role;
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.bindings.result, 'unverified');
+    assert.match(rec.evidence.bindings.reason, /role\/slot/);
+    assert.equal(rec.capability.bindings, 'unverified');
+    assert.equal(rec.evidence.parameters.result, true);
+  }
+  // 3. originals: missing sha256 or preview-only media
+  {
+    const rb = syntheticFullReadback();
+    delete rb.result.result.media[0].sha256;
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.originals.result, 'unverified');
+    assert.match(rec.evidence.originals.reason, /sha256/);
+    assert.equal(rec.capability.originals, 'unverified');
+  }
+  {
+    const rb = syntheticFullReadback();
+    rb.result.result.media[0].kind = 'preview';
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.originals.result, 'unverified');
+    assert.match(rec.evidence.originals.reason, /preview|thumbnail/);
+  }
+  // 4. readback: missing refs/inputs array while version/ratio/count remain
+  {
+    const rb = syntheticFullReadback();
+    delete rb.result.effectiveSettings.refs;
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.parameters.result, true);
+    assert.equal(rec.evidence.readback.result, 'unverified');
+    assert.match(rec.evidence.readback.reason, /refs\|inputs\|bindings/);
+    assert.equal(rec.capability.readback, 'unverified');
+  }
+  // 5. idempotency: missing idempotencyKey in readback
+  {
+    const rb = syntheticFullReadback();
+    delete rb.result.idempotencyKey;
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    assert.equal(rec.evidence.idempotency.result, 'unverified');
+    assert.match(rec.evidence.idempotency.reason, /idempotency/);
+    assert.equal(rec.capability.idempotency, 'unverified');
+    assert.equal(rec.evidence.parameters.result, true);
+    assert.equal(rec.evidence.originals.result, true);
+  }
+  // Incomplete readback status invalidates all 5 booleans
+  {
+    const rb = syntheticFullReadback();
+    rb.result.status = 'running';
+    const rec = buildCapabilityRecord({plugin: syntheticFullPlugin(), readback: rb, verifiedAt: '2026-12-26T00:00:00Z'});
+    for (const key of ['parameters', 'bindings', 'originals', 'readback', 'idempotency']) {
+      assert.equal(rec.evidence[key].result, 'unverified', key);
+      assert.match(rec.evidence[key].reason, /completed task readback/);
+    }
+  }
+});
+
+test('SC2 live-shaped Mivo gap profile marks originals & maxInputs true, unverified locks, unsupported visibility/roles/fee', () => {
+  const {plugin, ability, readback} = syntheticGapPluginAndAbility();
+  const rec = buildCapabilityRecord({plugin, ability, readback, verifiedAt: '2026-12-26T00:00:00Z'});
+  assert.equal(rec.namespace, 'xd');
+  assert.equal(rec.pluginVersion, '0.1.0');
+  assert.equal(rec.evidence.originals.result, true);
+  assert.equal(rec.evidence.maxInputs.result, true);
+  assert.equal(rec.evidence.maxInputs.value, 14);
+  for (const key of ['parameters', 'bindings', 'readback', 'idempotency']) {
+    assert.equal(rec.evidence[key].result, 'unverified', key);
+    assert.match(rec.evidence[key].reason, /missing /);
+  }
+  for (const key of ['visibility', 'roles', 'fee']) {
+    assert.equal(rec.evidence[key].result, 'unsupported', key);
+  }
+  // Non-generation tool (aigc_action maxItems=1) must not pollute maxInputs
+  assert.equal(rec.capability.maxInputs, 14);
+});
+
+test('SC2 CLI generates record file and version mismatch invalidates entire record in media-plan', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mivo-cap-test-'));
+  try {
+    const pluginPath = join(dir, 'plugin.json');
+    const readbackPath = join(dir, 'readback.json');
+    const outPath = join(dir, 'capability-record.json');
+    writeFileSync(pluginPath, JSON.stringify(syntheticFullPlugin()));
+    writeFileSync(readbackPath, JSON.stringify(syntheticFullReadback()));
+
+    const run = spawnSync(process.execPath, [
+      cli,
+      '--plugin', pluginPath,
+      '--readback', readbackPath,
+      '--namespace', 'xd',
+      '--plugin-version', '1.2.3',
+      '--verified-at', '2026-12-26T00:00:00Z',
+      '--out', outPath,
+    ], {encoding: 'utf8'});
+    assert.equal(run.status, 0, run.stderr);
+    const saved = JSON.parse(readFileSync(outPath, 'utf8'));
+    assert.equal(saved.schema, CAPABILITY_SCHEMA);
+    assert.equal(saved.pluginVersion, '1.2.3');
+
+    const intent = {
+      id: 'demo-multi',
+      text: 'synthetic scene',
+      task: 'multi',
+      channel: 'chat',
+      instance: 'mivo:xd',
+      version: 'GEMINI_NANO_BANANA_2_1',
+      refs: [
+        {id: 'a1', number: 1, role: 'master', sha256: sha('1')},
+        {id: 'a2', number: 2, role: 'style', sha256: sha('2')},
+      ],
+      boundary: 'keep subject',
+      exactLogo: false,
+      ratio: '9:16',
+      count: 1,
+      fee: 2,
+      visibility: 'private',
+      stop: 'preview',
+      settings: {},
+    };
+    const stale = evaluateMediaPlan({
+      schema: 'media-plan/v1',
+      intent,
+      capabilityFile: outPath,
+      runtime: {namespace: 'xd', pluginVersion: '1.2.4'},
+      state: {id: 'demo-multi', status: 'new'},
+    });
+    assert.equal(stale.action, 'stop');
+    assert.equal(stale.plan, null);
+    assert.ok(stale.differences.length >= 16);
+    assert.ok(stale.differences.every(d => d.path.startsWith('capability.') && d.code === 'unverified'));
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

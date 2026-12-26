@@ -51,3 +51,43 @@ JSON
 取消记 cancelled，不能用取消推断未受理。状态写入均须检查原记录未变化，旧回调不能覆盖新状态。重放同一输入可能返回相同建议，建议本身不产生提交。
 
 仅分享 differences、action 与合成夹具。完整 plan 和 nextState 留在本地。unverified 表示不可核，mismatch、unexpected 表示值或字段漂移，unsupported 表示无支持能力，其他代码指明身份、角色、范围或状态约束。按 path 定位后用同一组合成数据复跑 `node --test skills/mivo/tests/plan*.test.mjs`。
+
+## 能力记录
+
+调用方先把当前运行实例的实时详情（`ghost_info` + 宿主 `get_plugin_runtime_status` 里的插件版本，以及可选 `aigc_ability(action=get)`）与**一个已完成任务**的只读回读（`aigc_poll(waitSeconds=0)`）落到本地临时文件，再运行离线脚本生成 `mivo-capability/v1` 能力记录（不发起网络请求，不提交新任务）：
+
+```sh
+node skills/mivo/scripts/capability.mjs \
+  --plugin <plugin-detail.json> \
+  --readback <completed-readback.json> \
+  [--ability <ability-schema.json>] \
+  --namespace <插件命名空间> \
+  --plugin-version <运行版本> \
+  --out <capability-record.json>
+```
+
+### 记录字段
+
+- 顶层：`schema`（固定 `mivo-capability/v1`）、`provider`、`pluginId`、`namespace`、`pluginVersion`、`verifiedAt`、`channel`、`capabilityId`、`evidence`、`capability`。
+- `evidence` 逐项列出 9 项证据，每项包含 `result`（`true`、`unverified` 或 `unsupported`）、`source`（仅写工具/字段路径，不复制任务号、素材 ID、哈希或提示词）与 `reason`；非布尔项另附 `value`。
+- `capability` 是直接给 `media-plan.mjs` 读取的规范段，所有布尔锁和集合严格按 `evidence` 派生，未核实项永不写成 `true`。
+
+### 逐项核实方法与当前实测结果（Mivo `xd` `0.1.0` 对话通道）
+
+| 能力项 | 核实方法（需同时看实例详情与已完成回读） | `mivo`（`xd` `0.1.0`）实测结论 | 缺口与停点 |
+|---|---|---|---|
+| `parameters`（参数可锁） | 核对生成工具声明结构化参数锁（版本、比例、张数），且已完成回读明确回显 `version`、`ratio`、`count` | `unverified` | 主入口 `aigc_run` 仅以自然语言 `extra` 传参；`aigc_poll` 回读不含 `version`/`imgRatio`/`n` 等有效参数，按 `capability.parameters: unverified` 停下 |
+| `bindings`（逐图用途绑定） | 核对工具声明有序素材绑定/槽位映射，且回读逐项回显输入素材身份与 `role`/`slot` | `unverified` | `aigc_poll` 回读不含输入素材列表或槽位绑定，按 `capability.bindings: unverified` 停下 |
+| `originals`（取原件） | 核对插件提供只读回读/资产查询，且回读 `result.media[]` 均含 64 位 `sha256`、正整数 `bytes` 与原件定位（`cindy-media://` 或 `mivoOutput.fileId`），且非 `preview`/`thumbnail` | `true` | 已核实可取原件；缺失任一字段则降为 `unverified` 并停下 |
+| `readback`（回读有效设置） | 核对插件提供只读查询工具（`aigc_poll`），且回读返回完整有效设置快照（`version`、`ratio`、`count` 与显式输入列表字段） | `unverified` | `aigc_poll` 仅返状态、`capability`、产物 `media` 与 `mivo_payload.content`，无有效生成设置，按 `capability.readback: unverified` 停下 |
+| `idempotency`（按意图防重） | 核对生成工具声明 `idempotencyKey`/`intentId` 类入参，且回读原样回显该键 | `unverified` | `aigc_run`/`aigc_immediately` 均未声明防重入参，回读也无意图键，按 `capability.idempotency: unverified` 停下 |
+| `visibility`（私有可见） | 核对工具/能力 Schema 声明 `visibility` 枚举（`private`/`team`/`public`），且回读确认可见性 | `unsupported` | 工具与能力 Schema 均无私有可见开关，按 `capability.visibility: unsupported` 停下 |
+| `roles`（逐图角色） | 核对 `resources[].role` 为受约束结构化枚举或能力声明专用角色槽（非自由文本） | `unsupported` | `resources[].role` 为自然语言说明，Nano/Seedream/Midjourney 能力仅暴露平铺 `images` 数组，有参考图时按 `capability.roles: unsupported` 停下 |
+| `maxInputs`（输入张数上限） | 取插件工具 `resources.maxItems` 与能力 Schema `maxItems`/`maxItemsByVersion` 的交集 | `true` | 已核实：`mivo.image.nano` 上限 14（Pro/Flash 10）、`mivo.image.seedream` 10、`mivo.image.gpt` 10、`mivo.image.midjourney` 5 |
+| `fee`（单价） | 核对能力定价字段及已完成回读中的非负整数费用字段（`fee`/`unitPrice`/`cost`/`credits`） | `unsupported` | 插件详情、能力 Schema 与 `aigc_poll` 回读均无单价/扣费字段；无法凭实例填合法 `fee` 时按 `fee: invalid` 停下 |
+
+### 版本作废规则与产品侧缺口停点
+
+- `media-plan.mjs` 可通过 `capabilityFile` / `capabilityRecord`（或 CLI `--capability-file <路径> --namespace <命名空间> --plugin-version <版本>`）读取能力记录，并必须同时传入当前运行实例的 `runtime: {namespace, pluginVersion}`。
+- 只要记录缺失/无法解析、`schema` 不是 `mivo-capability/v1`、缺 `runtime`，或记录的 `namespace`、`pluginVersion` 与当前运行实例任一不符，整份记录立即作废：**全部能力项均报 `unverified`**，`plan` 为 `null`，`action` 为 `stop`，必须重新只读取证生成新记录。
+- 任何产品侧未核实（`unverified`）或不支持（`unsupported`）的项都照旧判停，不得改写记录、不得放宽 `media-plan.mjs` 判停条件、不得用提示词替代结构化证据。

@@ -1,0 +1,799 @@
+import {readFileSync, writeFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import {nonempty, record} from './lib/compare.mjs';
+
+const rules = JSON.parse(readFileSync(new URL('../config/media-routes.json', import.meta.url)));
+
+export const CAPABILITY_SCHEMA = 'mivo-capability/v1';
+
+const KNOWN_ROLES = new Set(
+  Object.values(rules.routes).flatMap(route => Array.isArray(route.roles) ? route.roles : []),
+);
+
+const CAPABILITY_TO_ROUTE = Object.fromEntries(
+  Object.entries(rules.routes)
+    .filter(([, route]) => nonempty(route.chat?.capability))
+    .map(([task, route]) => [route.chat.capability, {task, model: route.model}]),
+);
+
+const COMPLETED_STATUSES = new Set(['succeeded', 'completed']);
+const IDEMPOTENCY_KEYS = ['idempotencyKey', 'idempotency_key', 'clientRequestId', 'intentId', 'dedupeKey'];
+const HEX64_RE = /^[a-f0-9]{64}$/i;
+
+function unwrapPlugin(raw) {
+  if (!record(raw)) return {};
+  if (record(raw.ghost)) {
+    return {
+      ...raw.ghost,
+      version: raw.ghost.version ?? raw.version ?? raw.pluginVersion ?? raw.runtimeVersion ?? raw.runtime?.version ?? null,
+      runtimeStatus: raw.runtimeStatus ?? null,
+      ability: raw.ability ?? raw.ghost.ability ?? null,
+      abilities: raw.abilities ?? raw.ghost.abilities ?? null,
+    };
+  }
+  return raw;
+}
+
+function unwrapAbility(raw, capabilityId) {
+  if (!record(raw)) return null;
+  if (record(raw.result?.schema)) return raw.result.schema;
+  if (record(raw.schema) && nonempty(raw.schema.id)) return raw.schema;
+  if (record(raw.request) && nonempty(raw.id)) return raw;
+  if (Array.isArray(raw.abilities)) {
+    const match = raw.abilities.find(a => (a?.id ?? a?.schema?.id) === capabilityId) ?? raw.abilities[0];
+    return unwrapAbility(match, capabilityId);
+  }
+  if (record(raw.abilities) && capabilityId && record(raw.abilities[capabilityId])) {
+    return unwrapAbility(raw.abilities[capabilityId], capabilityId);
+  }
+  return null;
+}
+
+function unwrapReadback(raw) {
+  if (!record(raw)) return {};
+  if (record(raw.result) && ('status' in raw.result || 'task_id' in raw.result || 'capability' in raw.result)) {
+    return raw.result;
+  }
+  return raw;
+}
+
+function resolveRuntimeVersion(plugin, pluginId, namespace, explicitVersion) {
+  if (nonempty(explicitVersion)) return explicitVersion.trim();
+  for (const candidate of [plugin.pluginVersion, plugin.runtimeVersion, plugin.version, plugin.runtime?.version]) {
+    if (nonempty(candidate)) return candidate.trim();
+  }
+  const plugins = plugin.runtimeStatus?.plugins ?? plugin.plugins;
+  if (Array.isArray(plugins)) {
+    const expectedInstanceId = namespace === null
+      ? `_root__${pluginId}`
+      : nonempty(namespace) ? `_ns__${namespace}__${pluginId}` : null;
+    const hit = plugins.find(p =>
+      record(p) && p.id === pluginId && (!expectedInstanceId || p.instanceId === expectedInstanceId),
+    );
+    if (nonempty(hit?.version)) return hit.version.trim();
+  }
+  return null;
+}
+
+function findTool(tools, names) {
+  if (!Array.isArray(tools)) return null;
+  for (const name of names) {
+    const found = tools.find(t => record(t) && t.name === name);
+    if (found) return found;
+  }
+  return null;
+}
+
+function extractEffectiveSource(readback) {
+  const candidates = [
+    ['effectiveSettings', readback.effectiveSettings],
+    ['effectiveParams', readback.effectiveParams],
+    ['actual', readback.actual],
+    ['request', readback.request],
+    ['params', readback.params],
+    ['settings', readback.settings],
+  ];
+  for (const [label, obj] of candidates) {
+    if (record(obj)) return {label, obj};
+  }
+  const media0 = Array.isArray(readback.result?.media) ? readback.result.media[0] : null;
+  const mp = media0?.mivoOutput?.mivo_payload;
+  if (record(mp)) {
+    const merged = {};
+    if (record(mp.modelFormat)) Object.assign(merged, {modelFormat: mp.modelFormat});
+    if (record(mp.payload)) Object.assign(merged, {payload: mp.payload});
+    if (Object.keys(merged).length > 0) return {label: 'result.media[0].mivoOutput.mivo_payload', obj: merged};
+  }
+  return {label: null, obj: null};
+}
+
+function pickVersion(obj) {
+  if (!record(obj)) return null;
+  for (const candidate of [
+    obj.version,
+    obj.modelVersion,
+    obj.modelFormat?.version,
+    obj.modelFormat?.v,
+    obj.modelFormat?.niji,
+    obj.body?.modelFormat?.version,
+    obj.body?.modelFormat?.v,
+    obj.body?.modelFormat?.niji,
+  ]) {
+    if (nonempty(candidate)) return candidate.trim();
+  }
+  return null;
+}
+
+function pickRatio(obj) {
+  if (!record(obj)) return null;
+  for (const candidate of [
+    obj.ratio,
+    obj.imgRatio,
+    obj.aspectRatio,
+    obj.size,
+    obj.payload?.imgRatio,
+    obj.payload?.ratio,
+    obj.body?.payload?.imgRatio,
+    obj.body?.payload?.ratio,
+  ]) {
+    if (nonempty(candidate)) return candidate.trim();
+  }
+  return null;
+}
+
+function pickCount(obj) {
+  if (!record(obj)) return null;
+  for (const candidate of [
+    obj.count,
+    obj.n,
+    obj.payload?.n,
+    obj.payload?.count,
+    obj.body?.payload?.n,
+    obj.body?.payload?.count,
+  ]) {
+    if (Number.isSafeInteger(candidate) && candidate >= 1) return candidate;
+  }
+  return null;
+}
+
+function pickBindings(readback, effectiveObj) {
+  const sources = [
+    ['readback:bindings', readback.bindings],
+    ['readback:refs', readback.refs],
+    ['readback:inputs', readback.inputs],
+    ['readback:resources', readback.resources],
+    ['readback:effective.bindings', effectiveObj?.bindings],
+    ['readback:effective.refs', effectiveObj?.refs],
+    ['readback:effective.inputs', effectiveObj?.inputs],
+    ['readback:effective.resources', effectiveObj?.resources],
+    ['readback:effective.payload.images', effectiveObj?.payload?.images],
+  ];
+  for (const [label, value] of sources) {
+    if (Array.isArray(value)) return {label, items: value};
+  }
+  return {label: null, items: null};
+}
+
+function pickIdempotency(readback, effectiveObj) {
+  const containers = [
+    ['readback', readback],
+    ['readback:effective', effectiveObj],
+    ['readback:request', readback.request],
+    ['readback:actual', readback.actual],
+  ];
+  for (const [prefix, container] of containers) {
+    if (!record(container)) continue;
+    for (const key of IDEMPOTENCY_KEYS) {
+      if (nonempty(container[key])) return {path: `${prefix}.${key}`};
+    }
+  }
+  return null;
+}
+
+function pickVisibility(readback, effectiveObj) {
+  for (const [prefix, container] of [
+    ['readback', readback],
+    ['readback:effective', effectiveObj],
+    ['readback:actual', readback.actual],
+    ['readback:request', readback.request],
+  ]) {
+    if (!record(container)) continue;
+    if (nonempty(container.visibility) && rules.visibility.includes(container.visibility)) {
+      return {path: `${prefix}.visibility`, value: container.visibility};
+    }
+  }
+  return null;
+}
+
+function pickFee(readback, effectiveObj) {
+  const containers = [
+    ['readback', readback],
+    ['readback:billing', readback.billing],
+    ['readback:usage', readback.usage],
+    ['readback:effective', effectiveObj],
+    ['readback:actual', readback.actual],
+  ];
+  for (const [prefix, container] of containers) {
+    if (!record(container)) continue;
+    for (const key of ['fee', 'unitPrice', 'cost', 'credits']) {
+      const value = container[key];
+      if (Number.isSafeInteger(value) && value >= 0) return {path: `${prefix}.${key}`, value};
+    }
+  }
+  return null;
+}
+
+const NON_GEN_TOOLS = new Set([
+  'aigc_poll', 'aigc_open', 'aigc_action', 'aigc_asset_query', 'aigc_ability',
+  'canvas_read', 'canvas_write', 'mivo_open',
+]);
+
+function generationTools(tools) {
+  if (!Array.isArray(tools)) return [];
+  const preferred = tools.filter(t => record(t) && ['aigc_run', 'aigc_immediately', 'generate'].includes(t.name));
+  if (preferred.length) return preferred;
+  return tools.filter(t => record(t) && nonempty(t.name) && !NON_GEN_TOOLS.has(t.name));
+}
+
+function extractToolVisibilityEnum(tools, ability) {
+  const found = [];
+  const sources = [];
+  for (const tool of generationTools(tools)) {
+    const vis = tool?.parameters?.properties?.visibility;
+    if (Array.isArray(vis?.enum)) {
+      const valid = vis.enum.filter(v => rules.visibility.includes(v));
+      if (valid.length) {
+        found.push(...valid);
+        sources.push(`plugin:tools.${tool.name}.parameters.visibility.enum`);
+      }
+    }
+  }
+  const abVis = ability?.request?.parameters?.['/payload/visibility'] ?? ability?.request?.parameters?.['/visibility'];
+  if (Array.isArray(abVis?.enum)) {
+    const valid = abVis.enum.filter(v => rules.visibility.includes(v));
+    if (valid.length) {
+      found.push(...valid);
+      sources.push(`ability:${ability.id}.request.parameters.visibility`);
+    }
+  }
+  return {values: [...new Set(found)], sources};
+}
+
+function extractStructuredRoles(tools, ability) {
+  const roles = [];
+  const sources = [];
+  let hasFreeTextRole = false;
+  for (const tool of generationTools(tools)) {
+    const roleProp = tool?.parameters?.properties?.resources?.items?.properties?.role;
+    if (record(roleProp)) {
+      if (Array.isArray(roleProp.enum)) {
+        const valid = roleProp.enum.filter(r => KNOWN_ROLES.has(r));
+        if (valid.length) {
+          roles.push(...valid);
+          sources.push(`plugin:tools.${tool.name}.parameters.resources.items.role.enum`);
+        }
+      } else {
+        hasFreeTextRole = true;
+      }
+    }
+  }
+  if (Array.isArray(ability?.request?.resources)) {
+    for (const slot of ability.request.resources) {
+      if (nonempty(slot?.id) && KNOWN_ROLES.has(slot.id)) {
+        roles.push(slot.id);
+        sources.push(`ability:${ability.id}.request.resources.${slot.id}`);
+      }
+    }
+  }
+  return {values: [...new Set(roles)], sources, hasFreeTextRole};
+}
+
+function extractMaxInputs(tools, ability, modelVersion) {
+  const caps = [];
+  for (const tool of generationTools(tools)) {
+    const maxItems = tool?.parameters?.properties?.resources?.maxItems;
+    if (Number.isSafeInteger(maxItems) && maxItems >= 0) {
+      caps.push({value: maxItems, source: `plugin:tools.${tool.name}.parameters.resources.maxItems(${maxItems})`});
+    }
+  }
+  if (record(ability?.request)) {
+    const imgParam = ability.request.parameters?.['/payload/images'] ?? ability.request.parameters?.['/image'];
+    if (record(imgParam?.maxItemsByVersion) && nonempty(modelVersion)
+        && Number.isSafeInteger(imgParam.maxItemsByVersion[modelVersion])) {
+      const v = imgParam.maxItemsByVersion[modelVersion];
+      caps.push({value: v, source: `ability:${ability.id}.request.parameters./payload/images.maxItemsByVersion.${modelVersion}(${v})`});
+    } else if (Number.isSafeInteger(imgParam?.maxItems) && imgParam.maxItems >= 0) {
+      caps.push({value: imgParam.maxItems, source: `ability:${ability.id}.request.parameters./payload/images.maxItems(${imgParam.maxItems})`});
+    }
+    if (Array.isArray(ability.request.resources)) {
+      const imgSlot = ability.request.resources.find(r => r?.id === 'images');
+      if (Number.isSafeInteger(imgSlot?.maxItems) && imgSlot.maxItems >= 0) {
+        caps.push({value: imgSlot.maxItems, source: `ability:${ability.id}.request.resources.images.maxItems(${imgSlot.maxItems})`});
+      }
+    }
+  }
+  if (!caps.length) return {value: null, sources: []};
+  const minVal = Math.min(...caps.map(c => c.value));
+  return {value: minVal, sources: caps.map(c => c.source)};
+}
+
+function extractRatios(plugin, ability, modelVersion) {
+  if (Array.isArray(plugin.ratios) && plugin.ratios.every(nonempty)) return [...plugin.ratios];
+  const ratioParam = ability?.request?.parameters?.['/payload/imgRatio'];
+  if (record(ratioParam)) {
+    const byVer = nonempty(modelVersion) && Array.isArray(ratioParam.enumByVersion?.[modelVersion])
+      ? ratioParam.enumByVersion[modelVersion] : null;
+    const list = byVer ?? (Array.isArray(ratioParam.enum) ? ratioParam.enum : null);
+    if (list) return list.filter(r => rules.ratios.includes(r));
+  }
+  return [];
+}
+
+function extractCounts(plugin, ability, modelVersion) {
+  if (Array.isArray(plugin.counts) && plugin.counts.every(n => Number.isSafeInteger(n) && n >= 1)) {
+    return [...plugin.counts];
+  }
+  const nParam = ability?.request?.parameters?.['/payload/n'];
+  if (record(nParam)) {
+    if (nonempty(modelVersion) && Array.isArray(nParam.enumByVersion?.[modelVersion])) {
+      return nParam.enumByVersion[modelVersion].filter(n => Number.isSafeInteger(n) && n >= 1);
+    }
+    if (Number.isSafeInteger(nParam.minimum) && Number.isSafeInteger(nParam.maximum)
+        && nParam.minimum >= 1 && nParam.maximum >= nParam.minimum && nParam.maximum <= 64) {
+      const out = [];
+      for (let i = nParam.minimum; i <= nParam.maximum; i++) out.push(i);
+      return out;
+    }
+  }
+  return [];
+}
+
+function extractPricingSchema(tools, ability) {
+  const sources = [];
+  if (Array.isArray(tools)) {
+    for (const tool of tools) {
+      const props = tool?.parameters?.properties;
+      if (record(props) && ['fee', 'unitPrice', 'cost', 'pricing'].some(k => Object.hasOwn(props, k))) {
+        sources.push(`plugin:tools.${tool.name}.parameters`);
+      }
+    }
+  }
+  if (record(ability) && ['pricing', 'fee', 'unitPrice', 'cost'].some(k => Object.hasOwn(ability, k))) {
+    sources.push(`ability:${ability.id}.pricing`);
+  }
+  return sources;
+}
+
+function hasStructuredParamSchema(tools, ability) {
+  const sources = [];
+  let primaryStructured = false;
+  if (Array.isArray(tools)) {
+    const primary = findTool(tools, ['aigc_run', 'generate']);
+    const pProps = primary?.parameters?.properties;
+    if (record(pProps) && Object.hasOwn(pProps, 'version')
+        && (Object.hasOwn(pProps, 'ratio') || Object.hasOwn(pProps, 'imgRatio'))
+        && (Object.hasOwn(pProps, 'count') || Object.hasOwn(pProps, 'n'))) {
+      primaryStructured = true;
+      sources.push(`plugin:tools.${primary.name}.parameters.{version,ratio,count}`);
+    }
+    const immediate = findTool(tools, ['aigc_immediately']);
+    if (immediate?.parameters?.properties?.params?.properties?.body && record(ability?.request?.parameters)) {
+      sources.push(`plugin:tools.aigc_immediately.parameters.params.body + ability:${ability.id}.request.parameters`);
+    }
+  }
+  return {supported: sources.length > 0, primaryStructured, sources};
+}
+
+function hasBindingSchema(tools) {
+  const sources = [];
+  if (Array.isArray(tools)) {
+    for (const tool of tools) {
+      const props = tool?.parameters?.properties;
+      if (!record(props)) continue;
+      if (Array.isArray(props.resources?.items?.properties?.role?.enum)) {
+        sources.push(`plugin:tools.${tool.name}.parameters.resources.items.role.enum`);
+      }
+      if (record(props.params?.properties?.resources)) {
+        sources.push(`plugin:tools.${tool.name}.parameters.params.resources`);
+      }
+      if (record(props.bindings)) {
+        sources.push(`plugin:tools.${tool.name}.parameters.bindings`);
+      }
+    }
+  }
+  return sources;
+}
+
+function hasIdempotencyParam(tools) {
+  const sources = [];
+  if (Array.isArray(tools)) {
+    for (const tool of tools) {
+      const props = tool?.parameters?.properties;
+      if (!record(props)) continue;
+      for (const key of IDEMPOTENCY_KEYS) {
+        if (Object.hasOwn(props, key)) sources.push(`plugin:tools.${tool.name}.parameters.${key}`);
+      }
+    }
+  }
+  return sources;
+}
+
+function inferModelVersion(explicit, effectiveObj, ability, plugin) {
+  if (nonempty(explicit)) return explicit.trim();
+  const fromReadback = pickVersion(effectiveObj);
+  if (fromReadback) return fromReadback;
+  const fromAbility = pickVersion(ability?.request?.bodyTemplate);
+  if (fromAbility) return fromAbility;
+  if (nonempty(plugin.modelVersion)) return plugin.modelVersion.trim();
+  return null;
+}
+
+export function buildCapabilityRecord(input) {
+  const req = record(input) ? input : {};
+  const plugin = unwrapPlugin(req.plugin);
+  const readback = unwrapReadback(req.readback);
+  const capabilityId = nonempty(readback.capability) ? readback.capability.trim()
+    : nonempty(req.ability?.result?.id) ? req.ability.result.id.trim()
+    : nonempty(req.ability?.id) ? req.ability.id.trim()
+    : null;
+  const ability = unwrapAbility(req.ability ?? plugin.ability ?? plugin.abilities, capabilityId);
+
+  const pluginId = nonempty(plugin.id) ? plugin.id.trim() : 'mivo';
+  const namespace = req.namespace !== undefined ? req.namespace
+    : (plugin.namespace !== undefined ? plugin.namespace : null);
+  const pluginVersion = resolveRuntimeVersion(plugin, pluginId, namespace, req.pluginVersion);
+  const verifiedAt = nonempty(req.verifiedAt) ? req.verifiedAt.trim() : new Date().toISOString();
+  const channel = nonempty(req.channel) ? req.channel.trim()
+    : (nonempty(plugin.channel) ? plugin.channel.trim() : 'chat');
+  const mapped = capabilityId ? CAPABILITY_TO_ROUTE[capabilityId] : null;
+  const task = nonempty(req.task) ? req.task.trim()
+    : nonempty(plugin.task) ? plugin.task.trim()
+    : (mapped?.task ?? null);
+  const model = nonempty(req.model) ? req.model.trim()
+    : nonempty(plugin.model) ? plugin.model.trim()
+    : (mapped?.model ?? (task && rules.routes[task]?.model) ?? null);
+  const instance = nonempty(req.instance) ? req.instance.trim()
+    : nonempty(plugin.instance) ? plugin.instance.trim()
+    : `${pluginId}:${namespace === null ? 'root' : String(namespace)}`;
+
+  const tools = Array.isArray(plugin.tools) ? plugin.tools : [];
+  const readbackCompleted = nonempty(readback.status) && COMPLETED_STATUSES.has(readback.status);
+  const {label: effLabel, obj: effObj} = extractEffectiveSource(readback);
+  const modelVersion = inferModelVersion(req.modelVersion, effObj, ability, plugin);
+
+  // 1. parameters (参数可锁)
+  const paramSchema = hasStructuredParamSchema(tools, ability);
+  const rbVersion = readbackCompleted ? pickVersion(effObj) : null;
+  const rbRatio = readbackCompleted ? pickRatio(effObj) : null;
+  const rbCount = readbackCompleted ? pickCount(effObj) : null;
+  const paramMissing = [];
+  if (!paramSchema.supported) paramMissing.push('plugin structured parameter schema');
+  if (!readbackCompleted) paramMissing.push('completed task readback');
+  else {
+    if (!rbVersion) paramMissing.push('readback.version');
+    if (!rbRatio) paramMissing.push('readback.ratio');
+    if (!rbCount) paramMissing.push('readback.count');
+  }
+  const parametersEv = paramMissing.length === 0
+    ? {
+        result: true,
+        source: `${paramSchema.sources.join('; ')} + readback:${effLabel}.{version,ratio,count}`,
+        reason: 'plugin exposes structured parameter inputs and completed readback echoes version, ratio, and count',
+      }
+    : {
+        result: 'unverified',
+        source: paramSchema.sources.length ? paramSchema.sources.join('; ') : 'plugin:tools + readback',
+        reason: `missing ${paramMissing.join(', ')}`,
+      };
+
+  // 2. bindings (逐图用途绑定)
+  const bindingSchema = hasBindingSchema(tools);
+  const rbBindings = readbackCompleted ? pickBindings(readback, effObj) : {label: null, items: null};
+  const bindingsValid = Array.isArray(rbBindings.items) && rbBindings.items.length > 0
+    && rbBindings.items.every(item =>
+      record(item)
+      && [item.id, item.assetId, item.fileId, item.sha256, item.ref].some(nonempty)
+      && [item.role, item.slot, item.target].some(nonempty),
+    );
+  const bindingMissing = [];
+  if (!bindingSchema.length) bindingMissing.push('plugin structured binding schema');
+  if (!readbackCompleted) bindingMissing.push('completed task readback');
+  else if (!Array.isArray(rbBindings.items) || rbBindings.items.length === 0) {
+    bindingMissing.push('readback input bindings array (refs/inputs/bindings)');
+  } else if (!bindingsValid) {
+    bindingMissing.push('readback binding item asset id and role/slot');
+  }
+  const bindingsEv = bindingMissing.length === 0
+    ? {
+        result: true,
+        source: `${bindingSchema.join('; ')} + ${rbBindings.label}`,
+        reason: 'plugin declares binding mapping and completed readback echoes ordered asset ids with role/slot',
+      }
+    : {
+        result: 'unverified',
+        source: bindingSchema.length ? bindingSchema.join('; ') : 'plugin:tools + readback',
+        reason: `missing ${bindingMissing.join(', ')}`,
+      };
+
+  // 3. originals (取原件)
+  const origTool = findTool(tools, ['aigc_poll', 'aigc_asset_query', 'read_original']);
+  const mediaList = Array.isArray(readback.result?.media) ? readback.result.media
+    : Array.isArray(readback.media) ? readback.media
+    : Array.isArray(readback.originals) ? readback.originals
+    : null;
+  const origMissing = [];
+  if (!origTool) origMissing.push('plugin read/original tool (aigc_poll or aigc_asset_query)');
+  if (!readbackCompleted) origMissing.push('completed task readback');
+  else if (!Array.isArray(mediaList) || mediaList.length === 0) {
+    origMissing.push('readback.result.media');
+  } else {
+    const hasBadKind = mediaList.some(m => ['preview', 'thumbnail'].includes(m?.kind) || m?.representation === 'thumbnail');
+    const allSha = mediaList.every(m => record(m) && nonempty(m.sha256) && HEX64_RE.test(m.sha256));
+    const allBytes = mediaList.every(m => record(m) && Number.isSafeInteger(m.bytes) && m.bytes > 0);
+    const allLocator = mediaList.every(m => record(m) && (
+      (nonempty(m.url) && /^(cindy-media:\/\/|library:|https:\/\/)/.test(m.url))
+      || nonempty(m.mivoOutput?.fileId)
+      || nonempty(m.fileId)
+      || nonempty(m.originalUrl)
+    ));
+    if (hasBadKind) origMissing.push('original representation (not preview/thumbnail)');
+    if (!allSha) origMissing.push('readback.result.media[].sha256');
+    if (!allBytes) origMissing.push('readback.result.media[].bytes');
+    if (!allLocator) origMissing.push('readback.result.media[].url|fileId');
+  }
+  const originalsEv = origMissing.length === 0
+    ? {
+        result: true,
+        source: `plugin:tools.${origTool.name} + readback:result.media[0].{sha256,bytes,url,fileId}`,
+        reason: 'completed readback provides original media bytes, 64-hex sha256, and original locator',
+      }
+    : {
+        result: 'unverified',
+        source: origTool ? `plugin:tools.${origTool.name} + readback` : 'plugin:tools + readback',
+        reason: `missing ${origMissing.join(', ')}`,
+      };
+
+  // 4. readback (回读有效设置)
+  const pollTool = findTool(tools, ['aigc_poll', 'read_task']);
+  const rbInputsField = readbackCompleted ? pickBindings(readback, effObj) : {label: null, items: null};
+  const readbackMissing = [];
+  if (!pollTool) readbackMissing.push('plugin readback tool (aigc_poll)');
+  if (!readbackCompleted) readbackMissing.push('completed task readback');
+  else {
+    if (!rbVersion) readbackMissing.push('readback.effective.version');
+    if (!rbRatio) readbackMissing.push('readback.effective.ratio');
+    if (!rbCount) readbackMissing.push('readback.effective.count');
+    if (!Array.isArray(rbInputsField.items)) readbackMissing.push('readback.effective.refs|inputs|bindings');
+  }
+  const readbackEv = readbackMissing.length === 0
+    ? {
+        result: true,
+        source: `plugin:tools.${pollTool.name} + readback:${effLabel}.{version,ratio,count} + ${rbInputsField.label}`,
+        reason: 'readback tool returns completed effective settings (version, ratio, count, and input refs)',
+      }
+    : {
+        result: 'unverified',
+        source: pollTool ? `plugin:tools.${pollTool.name} + readback` : 'plugin:tools + readback',
+        reason: `missing ${readbackMissing.join(', ')}`,
+      };
+
+  // 5. idempotency (按意图防重复提交)
+  const idemSchema = hasIdempotencyParam(tools);
+  const rbIdem = readbackCompleted ? pickIdempotency(readback, effObj) : null;
+  const idemMissing = [];
+  if (!idemSchema.length) idemMissing.push('plugin idempotency parameter (idempotencyKey/intentId)');
+  if (!readbackCompleted) idemMissing.push('completed task readback');
+  else if (!rbIdem) idemMissing.push('readback idempotency key (idempotencyKey/intentId)');
+  const idempotencyEv = idemMissing.length === 0
+    ? {
+        result: true,
+        source: `${idemSchema.join('; ')} + ${rbIdem.path}`,
+        reason: 'plugin generation tool declares idempotency key parameter and readback echoes it',
+      }
+    : {
+        result: 'unverified',
+        source: idemSchema.length ? idemSchema.join('; ') : 'plugin:tools + readback',
+        reason: `missing ${idemMissing.join(', ')}`,
+      };
+
+  // 6. visibility (私有可见)
+  const visSchema = extractToolVisibilityEnum(tools, ability);
+  const rbVis = readbackCompleted ? pickVisibility(readback, effObj) : null;
+  let visibilityEv;
+  if (!visSchema.values.length) {
+    visibilityEv = {
+      result: 'unsupported',
+      value: [],
+      source: ability ? `plugin:tools + ability:${ability.id}.request.parameters` : 'plugin:tools',
+      reason: 'plugin tools and ability schema declare no visibility/private control',
+    };
+  } else if (!readbackCompleted || !rbVis) {
+    visibilityEv = {
+      result: 'unverified',
+      value: [],
+      source: visSchema.sources.join('; '),
+      reason: !readbackCompleted ? 'missing completed task readback' : 'missing readback.visibility',
+    };
+  } else {
+    visibilityEv = {
+      result: true,
+      value: visSchema.values,
+      source: `${visSchema.sources.join('; ')} + ${rbVis.path}`,
+      reason: 'plugin/ability declares visibility enum and completed readback confirms visibility',
+    };
+  }
+
+  // 7. roles (逐图角色)
+  const roleSchema = extractStructuredRoles(tools, ability);
+  let rolesEv;
+  if (!roleSchema.values.length) {
+    rolesEv = {
+      result: 'unsupported',
+      value: [],
+      source: ability ? `plugin:tools + ability:${ability.id}.request.resources` : 'plugin:tools',
+      reason: roleSchema.hasFreeTextRole
+        ? 'resources[].role is unconstrained natural language; no structured per-image role enum or role slots declared'
+        : 'plugin tools and ability schema declare no structured per-image role enum or role slots',
+    };
+  } else {
+    rolesEv = {
+      result: true,
+      value: roleSchema.values,
+      source: roleSchema.sources.join('; '),
+      reason: 'structured per-image role enum or dedicated role slots declared',
+    };
+  }
+
+  // 8. maxInputs (输入张数上限)
+  const maxInputsInfo = extractMaxInputs(tools, ability, modelVersion);
+  const maxInputsEv = maxInputsInfo.value !== null
+    ? {
+        result: true,
+        value: maxInputsInfo.value,
+        source: maxInputsInfo.sources.join(' ∩ '),
+        reason: 'verified from plugin tool and/or ability schema maxItems declarations',
+      }
+    : {
+        result: 'unverified',
+        value: null,
+        source: ability ? `plugin:tools + ability:${ability.id}` : 'plugin:tools',
+        reason: 'missing maxItems declaration in plugin tools and ability schema',
+      };
+
+  // 9. fee (单价)
+  const pricingSchema = extractPricingSchema(tools, ability);
+  const rbFee = readbackCompleted ? pickFee(readback, effObj) : null;
+  let feeEv;
+  if (!pricingSchema.length && !rbFee) {
+    feeEv = {
+      result: 'unsupported',
+      value: null,
+      source: ability ? `plugin:tools + ability:${ability.id} + readback` : 'plugin:tools + readback',
+      reason: 'plugin detail, ability schema, and task readback expose no unit price or fee field',
+    };
+  } else if (!rbFee) {
+    feeEv = {
+      result: 'unverified',
+      value: null,
+      source: pricingSchema.join('; '),
+      reason: !readbackCompleted ? 'missing completed task readback' : 'missing readback.fee',
+    };
+  } else {
+    feeEv = {
+      result: true,
+      value: rbFee.value,
+      source: pricingSchema.length ? `${pricingSchema.join('; ')} + ${rbFee.path}` : rbFee.path,
+      reason: 'completed task readback exposes non-negative integer fee',
+    };
+  }
+
+  const evidence = {
+    parameters: parametersEv,
+    bindings: bindingsEv,
+    originals: originalsEv,
+    readback: readbackEv,
+    idempotency: idempotencyEv,
+    visibility: visibilityEv,
+    roles: rolesEv,
+    maxInputs: maxInputsEv,
+    fee: feeEv,
+  };
+
+  const ratios = extractRatios(plugin, ability, modelVersion);
+  const counts = extractCounts(plugin, ability, modelVersion);
+
+  const capability = {
+    provider: rules.provider,
+    instance,
+    channel,
+    task,
+    model,
+    version: modelVersion,
+    ratios,
+    counts,
+    visibility: visibilityEv.result === true ? visibilityEv.value : [],
+    roles: rolesEv.result === true ? rolesEv.value : [],
+    maxInputs: maxInputsEv.result === true ? maxInputsEv.value : null,
+    parameters: parametersEv.result,
+    bindings: bindingsEv.result,
+    originals: originalsEv.result,
+    readback: readbackEv.result,
+    idempotency: idempotencyEv.result,
+  };
+
+  if (task === 'sample' && record(effObj?.settings)) {
+    capability.settings = structuredClone(effObj.settings);
+  }
+
+  return {
+    schema: CAPABILITY_SCHEMA,
+    provider: rules.provider,
+    pluginId,
+    namespace,
+    pluginVersion,
+    verifiedAt,
+    channel,
+    capabilityId,
+    evidence,
+    capability,
+  };
+}
+
+function parseArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    const take = key => {
+      if (next === undefined || next.startsWith('--')) throw new Error(`Missing value for ${arg}`);
+      opts[key] = next;
+      i++;
+    };
+    if (arg === '--plugin') take('pluginFile');
+    else if (arg === '--readback') take('readbackFile');
+    else if (arg === '--ability') take('abilityFile');
+    else if (arg === '--namespace') take('namespace');
+    else if (arg === '--plugin-version') take('pluginVersion');
+    else if (arg === '--task') take('task');
+    else if (arg === '--channel') take('channel');
+    else if (arg === '--instance') take('instance');
+    else if (arg === '--model') take('model');
+    else if (arg === '--model-version') take('modelVersion');
+    else if (arg === '--verified-at') take('verifiedAt');
+    else if (arg === '--out') take('outFile');
+    else throw new Error(`Unknown argument: ${arg}`);
+  }
+  return opts;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const opts = parseArgs(process.argv.slice(2));
+    if (!opts.pluginFile || !opts.readbackFile) {
+      throw new Error('Required arguments: --plugin <file> --readback <file>');
+    }
+    const plugin = JSON.parse(readFileSync(opts.pluginFile, 'utf8'));
+    const readback = JSON.parse(readFileSync(opts.readbackFile, 'utf8'));
+    const ability = opts.abilityFile ? JSON.parse(readFileSync(opts.abilityFile, 'utf8')) : undefined;
+    const namespace = opts.namespace === 'null' ? null : opts.namespace;
+    const output = buildCapabilityRecord({
+      plugin,
+      readback,
+      ability,
+      namespace,
+      pluginVersion: opts.pluginVersion,
+      task: opts.task,
+      channel: opts.channel,
+      instance: opts.instance,
+      model: opts.model,
+      modelVersion: opts.modelVersion,
+      verifiedAt: opts.verifiedAt,
+    });
+    const json = JSON.stringify(output, null, 2);
+    if (opts.outFile) writeFileSync(opts.outFile, json + '\n', 'utf8');
+    console.log(json);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : 'Invalid capability input');
+    process.exitCode = 2;
+  }
+}
