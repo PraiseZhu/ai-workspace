@@ -6,7 +6,7 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
         读 issue，打印按 templates/pr-body.md 预填的正文骨架。
   make  <owner/repo#号> --refresh <现有正文文件> [--evidence <证据文件>]
         issue 的 SC 改过之后用：同步前置版本和验收对照，保留人工段落。
-        每行的状态和证据依次取：证据文件 > 版本及原文不变的同编号行 > 「待验证 / —」。
+        未变项优先取证据文件，再取版本和原文不变的同编号行。变更项用 set 记录本版复测，缺证待核。
         证据文件每行一条：`SC<n> | 状态 | 证据`（也可用制表符分隔）。
   set   <owner/repo#号> <正文文件> SC<n> <状态> <单行证据> [--issue-file <文件>]
         核对整表左列后打印更新的正文，请重定向到新文件。
@@ -264,11 +264,14 @@ def gh_view(kind, ref, fields):
         fail(f"读不到 {kind} {ref}（不存在、无权限或 gh 不可用）")
 
 
-def issue_body_of(ref, issue_file):
+def issue_body_of(ref, issue_file, source=None):
     """issue 正文：给了 --issue-file 就读本地文件，否则用 gh 读。"""
     parse_ref(ref, "issue ")
     if not issue_file:
-        return gh_view("issue", ref, "body").get("body") or ""
+        record = gh_view("issue", ref, "body,createdAt" if source is not None else "body")
+        if source is not None:
+            source.append(f"验收来源：{ref} 编辑历史，从 {record.get('createdAt') or '首版待核'} 回读首个有效版本及禁项。")
+        return record.get("body") or ""
     try:
         with open(issue_file, encoding="utf-8") as f:
             return f.read()
@@ -416,6 +419,112 @@ def refresh_handoff(lines, secs):
     return changed
 
 
+# Read complete historical bodies in the same request as the current issue.
+# GitHub returns newest first. Never promote a PR snapshot to an issue revision.
+HISTORY_QUERY = """
+query($owner:String!, $repo:String!, $number:Int!) {
+  repository(owner:$owner, name:$repo) {
+    issue(number:$number) {
+      body createdAt lastEditedAt
+      userContentEdits(last:50) { totalCount nodes { editedAt deletedAt diff } }
+    }
+  }
+}
+"""
+
+
+def revision_history(ref, pr_ref=None, current=None):
+    repo, num = parse_ref(ref, "issue ")
+    owner, name = repo.split("/")
+    try:
+        query = HISTORY_QUERY
+        if pr_ref:
+            pr_repo, number = parse_ref(pr_ref, "PR ")
+            if pr_repo.lower() != repo.lower():
+                fail("当前 PR 的目标仓或目标分支不符")
+            # Both reads share the existing PR request. Validate the issue snapshot below.
+            fields = "pullRequest(number:" + str(int(number)) + ") { body baseRefName headRefOid isDraft createdAt }"
+            query = query.replace("issue(number:", fields + "\n    issue(number:")
+        args = ["api", "graphql", "-f", "query=" + query,
+                "-f", "owner=" + owner, "-f", "repo=" + name, "-F", "number=" + num]
+        data = json.loads(run_gh(args, check=True).stdout)
+        repository = data["data"]["repository"]
+        if pr_ref:
+            current.update(repository["pullRequest"])
+        issue = repository["issue"]
+        body = issue["body"]
+        created = issue["createdAt"]
+        edits = issue.get("userContentEdits") or {}
+        nodes = list(reversed(edits.get("nodes") or []))
+        if not created or data.get("errors") or len(nodes) != edits.get("totalCount"):
+            return body, []
+        if not nodes:
+            return body, [] if issue["lastEditedAt"] else [(created, body)]
+        if any(not n or n.get("deletedAt") or not n.get("diff") or not n.get("editedAt") for n in nodes):
+            return body, []
+        if (nodes[0]["editedAt"] != created or nodes[-1]["editedAt"] != issue["lastEditedAt"]
+                or nodes[-1]["diff"] != body):
+            return body, []
+        return body, [(n["editedAt"], n["diff"]) for n in nodes]
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
+        fail(f"读不到 issue {ref} 的正文与编辑历史")
+
+
+def normalized(text):
+    return " ".join(text.replace("**", "").split())
+
+
+# Per-row version metadata is only for reusing explicitly recorded test results.
+# Authorization still comes from the original decision, never the PR.
+RETEST = re.compile(r" <!-- retest:[a-f0-9]{64} -->$")
+
+
+def retest_mark(ref, n, version, status, evidence):
+    if not version:
+        return ""
+    data = json.dumps([ref.lower(), n, version, status, evidence], ensure_ascii=False)
+    return " <!-- retest:" + hashlib.sha256(data.encode()).hexdigest() + " -->"
+
+
+def basis_changes(ref, history, scs):
+    affected, notes = {}, []
+    previous = None
+    for version, body in history:
+        entries = select_issue_sc_tokens(body)
+        criteria = {n: normalized(text) for n, text in entries}
+        if len(entries) != len(criteria):
+            history = []
+            break
+        if not previous and not criteria:
+            continue  # pending issue before the first actual task
+        secs = sections(strip_comments(body))
+        limits = {key: normalized(section_by_prefix(secs, key) or "")
+                  for key in ("不做", "绝不能发生的事")}
+        if previous:
+            old_version, old, bans = previous
+            for n in dict.fromkeys([*old, *criteria]):
+                if old.get(n) == criteria.get(n):
+                    continue
+                kind = "删除" if n not in criteria else "新增" if n not in old else "改写"
+                notes.append(f"SC{n} {kind} {old_version} → {version}")
+                affected[n] = (version, criteria.get(n), limits)
+                # Historical text stays in the local, authorized comparison.
+                print(f"{ref} {old.get(n, '无')} → {criteria.get(n, '无')}", file=sys.stderr)
+            for key in limits:
+                if bans[key] != limits[key]:
+                    ids = dict.fromkeys([*old, *criteria])
+                    notes.append(f"{key} {old_version} → {version} 影响 " + "、".join("SC"+n for n in ids))
+                    for n in ids:
+                        affected[n] = (version, criteria.get(n), limits)
+                    print(f"{key} {bans[key]} → {limits[key]}", file=sys.stderr)
+        previous = version, criteria, limits
+    if not history or not previous:
+        return dict.fromkeys(n for n, _ in scs), [f"验收依据：{ref} 首版待核，按原职责回读来源，不能沿用旧授权或通过。"]
+    if notes:
+        return affected, [f"验收变更：{ref} 编辑历史，核对修订授权及复测证据。" + "；".join(notes)]
+    return affected, []
+
+
 def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
     with open(body_path, encoding="utf-8") as f:
         lines = f.read().splitlines()
@@ -430,12 +539,15 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
     if evidence_path:
         with open(evidence_path, encoding="utf-8") as f:
             given = select_evidence(f.read().splitlines())
-    issue = issue_body_of(ref, issue_file)
+    issue, history = (issue_body_of(ref, issue_file), []) if issue_file else revision_history(ref)
     scs = select_issue_sc_tokens(issue)
-    previous = {cells[0].replace("**", "") for cells in map(to_row_cells, lines[start+2:end]) if cells}
+    affected, notes = basis_changes(ref, history, scs)
+    previous = {normalized(cells[0]) for cells in map(to_row_cells, lines[start+2:end]) if cells}
     inputs = order_inputs(issue, ref)
     block = order_block(ref, issue, issue_file, inputs=inputs)
-    before = lines[:start]
+    before = [line for line in lines[:start] if not line.startswith(("验收变更：", "验收依据："))]
+    pos = 2 if len(before) > 1 and before[1].startswith("Closes ") else 1
+    before[pos:pos] = notes
     after = lines[end:]
     versions = [line.strip() for line in lines if line.strip().startswith("上游版本：")]
     changed = versions != block[1:]
@@ -456,7 +568,9 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
                 or current.get("baseRefName") != order_inputs(issue, ref)["base"]):
             fail("当前 PR 状态、编号、归属或目标分支不符")
         stamp = acceptance_version(issue, current)
-        changed |= [line for line in lines if line.startswith("验收版本：")] != [stamp]
+        # A criteria-only revision invalidates individual rows, not the tested commit.
+        stamps = [line for line in lines if line.startswith("验收版本：")]
+        changed |= (len(stamps) != 1 or stamps[0].split(" 验收标准 ")[0] != stamp.split(" 验收标准 ")[0])
         before = [line for line in before if not line.startswith("验收版本：")]
         after = [line for line in after if not line.startswith("验收版本：")]
         before.insert(2 if len(before) > 1 and before[1].startswith("Closes ") else 1, stamp)
@@ -477,10 +591,21 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
     rows = []
     for n, text in scs:
         prior = old.get(n)
-        if prior and (changed or to_cell(text) not in previous):
-            old_text = prior[1].removeprefix("原记录（须复测）：")
+        supplied = given.get(n)
+        invalid = changed or normalized(to_cell(text)) not in previous
+        if n in affected:
+            # Import files carry no revision. Never let one restore a stale pass.
+            if supplied:
+                print(f"SC{n} 变更后请用 set 记录本版复测结果", file=sys.stderr)
+                supplied = None
+            if prior:
+                plain = RETEST.sub("", prior[1])
+                mark = retest_mark(ref, n, affected[n], prior[0], plain)
+                invalid |= not mark or prior[1] != plain + mark
+        if prior and invalid:
+            old_text = RETEST.sub("", prior[1]).removeprefix("原记录（须复测）：")
             prior = ("待验证", "—" if old_text in EMPTY_EVIDENCE else "原记录（须复测）：" + old_text)
-        status, evidence = given.get(n) or prior or ("待验证", "—")
+        status, evidence = supplied or prior or ("待验证", "—")
         if n not in given and n not in old:
             print(f"⚠️  SC{n} 是新出现的，先填了「待验证」", file=sys.stderr)
         rows.append(f"| {to_cell(text)} | {status} | {evidence} |")
@@ -497,7 +622,9 @@ def set_evidence(args):
     if not evidence.strip() or any(value.splitlines() != [value] for value in (status, evidence)):
         fail("证据不能为空，状态与证据不能跨行。下一步：使用单行文字，换行改用 <br>。")
 
-    originals = select_issue_sc_tokens(issue_body_of(ref, issue_file))
+    issue, history = (issue_body_of(ref, issue_file), []) if issue_file else revision_history(ref)
+    originals = select_issue_sc_tokens(issue)
+    affected, _ = basis_changes(ref, history, originals)
     expected = {f"SC{n}": to_cell(text) for n, text in originals}
     if not originals or len(expected) != len(originals) or sc not in expected:
         fail(f"issue 验收项缺失、重复或没有指定编号。下一步：核对 {ref} 中的 SC 编号。")
@@ -535,7 +662,9 @@ def set_evidence(args):
         fail(f"验收项不全。{hint}")
     i = rows[sc]
     ending = lines[i].removeprefix(lines[i].rstrip("\r\n"))
-    lines[i] = f"| {expected[sc]} | {status} | {to_cell(evidence)} |{ending}"
+    value = to_cell(evidence)
+    mark = retest_mark(ref, sc[2:], affected.get(sc[2:]), status, value)
+    lines[i] = f"| {expected[sc]} | {status} | {value}{mark} |{ending}"
     sys.stdout.write("".join(lines))
 
 
@@ -593,12 +722,14 @@ def make(args):
         fail("--evidence 只能和 --refresh 一起用")
     if body_path:
         return refresh(ref, body_path, evidence_path, issue_file, pr_ref)
-    issue_body = issue_body_of(ref, issue_file)
+    source = []
+    issue_body = issue_body_of(ref, issue_file, source)
     scs = select_issue_scs(issue_body)
     if not scs:
         fail(f"issue {ref} 的验收标准没有 SC<n> 编号项，先补齐 issue")
     secs = sections(strip_comments(issue_body))
     head = [f"任务 issue：{ref}"] + ([f"Closes {ref}"] if closes else [])
+    head.extend(source)
     block = order_block(ref, issue_body, issue_file)
     head.extend(block)
     if not block and needs_order(ref.split("#")[0]):
@@ -752,13 +883,25 @@ def check(args):
         fail("用法：check-pr-body.sh --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号> [--issue-file <issue 正文文件>]")
     src, issue_ref = args
     parse_ref(issue_ref, "issue ")
-    issue = issue_body_of(issue_ref, issue_file)
+    source = []
     created_at = pr_info = None
+    if not REF_RE.match(src) and not issue_file and stage == "ready":
+        issue, history = revision_history(issue_ref)
+        _, source = basis_changes(issue_ref, history, select_issue_sc_tokens(issue))
+    else:
+        issue = issue_body_of(issue_ref, issue_file, source)
     if REF_RE.match(src):
         inputs = order_inputs(issue, issue_ref)
         extended = not inputs.get("video") and (inputs["upstream"] or "## 分工与交接" in issue or needs_order(issue_ref.split("#")[0]))
         fields = "body,createdAt" if stage == "ready" else "body"
-        pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
+        if extended and not issue_file:
+            pr_info = {}
+            current_issue, history = revision_history(issue_ref, src, pr_info)
+            if current_issue.replace("\r\n", "\n") != issue.replace("\r\n", "\n"):
+                fail("读取期间任务正文已变化，请按原流程重新核对")
+            _, source = basis_changes(issue_ref, history, select_issue_sc_tokens(issue))
+        else:
+            pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
         if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or (extended and pr_info.get("baseRefName") != inputs["base"]):
             fail("当前 PR 的目标仓或目标分支不符")
         body = (pr_info.get("body") or "").replace("\r\n", "\n")
@@ -886,6 +1029,8 @@ def check(args):
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         sys.exit(1)
+    for line in source:
+        print(line)
     print(f"ok: PR 正文对上 issue {issue_ref}（{stage} 档，{len(rows)} 条 SC）")
 
 

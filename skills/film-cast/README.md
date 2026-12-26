@@ -58,3 +58,12 @@ label 按实际视角填，标准名称见 [清单](scripts/lib/checklist.mjs)�
 1. 向用户展示该组，按真实回复执行 `choose`，传 `{"picks":["主图的 sha","其他入选图的 sha"],"reply":"用户挑选原话"}`。首张是用户选的主图。核对入选后仍缺的视角，由用户决定是否接受缺口。
 2. 用户确认主图后按上文执行 `lock`，再执行 `sheet` 汇排入选原图。展示总图及缺口后，仅在用户认可时用总图哈希执行 `approve`。把各组 final 目录交给 film-roll。
 3. 不代填任何确认，不生成缺图，不把锁图当作旧图的派生来源。若要调整候选或改选，另开新目录重新登记。
+
+## 旧片重开时沿用已定事项
+
+在原有 `start` 输入中加 `"film":"demo","inherit":["look","style","fps"]`。film 是片子目录，编号来自该片的 `intent/ledger.jsonl`。不传 inherit 或传空数组时仍按原流程操作。
+
+- `status` 的 settled 保存开组时沿用的每条 id、原话 quote、来源 message 和最新 answer。「已做」核对证据，「用户改了」看 answer.quote 和 answer.message。未登记、未答复、用户不要了或证据失效会按编号报错，修正后再开组。开组后清单有变化时请用新目录重开。
+- pending 列出未沿用、未取消的编号。还有方向要挑时，三个方向各加 `"item":"music"` 这样的待定编号。无需再挑方向就省略 directions，直接出正面。已定事项只能作为约束。
+- 每次 `add` 附 `"questions":["music"]`，只列卡上实际要问的待定编号。仅确认新稿或补图时传 `"questions":[]`。重问会报「不可重问已定事项」并引用清单编号、消息号和原话。脚本只核对编号，主控核实卡面与编号一致。
+- `lock` 传 `{"approved":true,"sha":"当前正面图哈希","reply":"确认这一版","message":"new-1"}`。只填用户对当前新稿的实际回复和消息号。oldMessages 中的原签字及历史改口消息号会被拒绝。成功后 confirmation 保存 sha、reply 和 message。脚本不验证聊天来源。

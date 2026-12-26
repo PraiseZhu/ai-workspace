@@ -299,3 +299,27 @@ test('#691 回归：dispatch record 拒绝嵌套在 result/data.current_route �
     tmp.cleanup();
   }
 });
+
+test('#763 新片模板在实际收件字段内保留职责和唯一任务', () => {
+  const tmp = createTempEnv('vs-task-');
+  try {
+    const configPath = join(tmp.root, 'local-values.json');
+    writeFileSync(configPath, JSON.stringify({ device_ids: { 'm4-pro': 'test-device' } }));
+    const task = '只改第 3 镜灯光';
+    for (const role of ['lead', 'make', 'qc']) {
+      for (const key of [null, 'prompt', 'message']) {
+        const tpl = buildDispatchTemplate(role, key ? { [key]: task } : {}, { modern: true, configPath });
+        const group = role === 'qc' ? 'video-qc-b' : 'video-' + role;
+        const calls = role === 'lead' ? [tpl.send_to_session] : role === 'qc' ? [tpl.create_worker] : [tpl.send_to_session, tpl.create_worker];
+        for (const call of calls) {
+          assert.equal(call.model_group, group);
+          const body = call === tpl.send_to_session ? call.message : call.initial_task;
+          assert.match(body, { lead: /director_session.*active/, make: /镜头契约.*下单前过门禁.*【已收尾】/, qc: /questions\.json.*独立看图验片.*vision\.json/ }[role]);
+          assert.equal(body.split(task).length - 1, key ? 1 : 0, role + '/' + key);
+        }
+      }
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});

@@ -114,3 +114,20 @@ test('each top-level rules-lib file is reachable from the CLAUDE.md reading inde
     .filter((name) => !directPointers.has(`rules-lib/${name}`) && !indexedFiles.has(name));
   assert.deepEqual(unreachable, []);
 });
+
+test('冷启动与中断恢复沿用同一组动作，四端不重复载入细则', () => {
+  const read = file => readFileSync(join(repo, 'global-rules', file + '.md'), 'utf8');
+  const section = read('CLAUDE').split('## 开工、变更与恢复\n')[1]?.split('\n## ')[0];
+  assert.ok(section);
+  for (const action of ['01 原依据', '03 断言', '05 未结项', '06 失效', '07 实测', '10 统计', '零新增', '不增守卫'])
+    assert.ok(section.includes(action), action);
+  assert.ok(read('codex-AGENTS').includes(section));
+  for (const name of ['claude', 'pi', 'antigravity']) {
+    const entry = read(name + '-AGENTS');
+    assert.match(entry, /global-rules\/CLAUDE\.md/);
+    assert.ok(!entry.includes(section));
+    if (name !== 'claude') assert.match(entry, /开工、变更与恢复/);
+  }
+  assert.match(section, /原任务.*不重复确认/);
+  assert.match(section, /按需.*task-issue-detail\.md/);
+});

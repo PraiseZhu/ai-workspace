@@ -3,6 +3,7 @@
 // 只读 GitHub（本机 gh），不写任何东西。
 // 用法：node build-request.mjs --input <输入.json>；输出 { request, direct, returned }，没有 Mivo PR 时 request 为 null，依赖成环时非 0 退出。
 import { exceptionBasis } from '../../../scripts/gates/authorization.mjs'
+import { livePull, pullQuery } from './review-packets.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -69,13 +70,13 @@ function repoFromGhArgs(args) {
 
 export function createGhRunner({ exec = execFileSync, env = process.env, getToken } = {}) {
   const envCache = new Map()
-  return (args) => {
+  return (args, queryRepo) => {
     let childEnv
     if (isCallerIdentityGhArgs(args)) {
       // mergeStateStatus、mergeable、viewer 等按调用者身份算结果的字段必须保留个人身份
       childEnv = personalGhEnv(env)
     } else {
-      const repo = repoFromGhArgs(args)
+      const repo = queryRepo ?? repoFromGhArgs(args)
       const owner = repo.split('/')[0]
       if (!owner) {
         process.stderr.write('personal_fallback: unknown_owner\n')
@@ -125,6 +126,7 @@ export function buildRequest(input, { gh = runGh, authorizationHost, now = () =>
       repo,
       number,
       after: (p.after ?? []).map((a) => String(a).toLowerCase()),
+      review: p.review,
       exception: p.exception,
       scope: p.scope,
       lead_verdict: parseLeadVerdict(p.lead_verdict, `${repo}#${number}`),
@@ -146,10 +148,22 @@ export function buildRequest(input, { gh = runGh, authorizationHost, now = () =>
       continue
     }
     const mivo = MIVO_REPOS.has(repoLower)
-    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha, base: .base.ref, body: .body, draft: .draft}']))
+    let pr
+    if (e.review && !mivo) {
+      // 在同一份目标分支快照里核对草稿状态，缺字段时不放行受限请求。
+      const query = pullQuery(e.repo, e.number).replace(/^(\s*)headRefOid\b/m, '$1headRefOid isDraft')
+      const response = JSON.parse(gh(['api', 'graphql', '-f', 'query=' + query], e.repo))
+      const live = livePull(response)
+      pr = { ...live, head: live.head.sha, merge: live.merge_commit_sha, draft: response.data.repository.pullRequest.isDraft }
+    } else {
+      pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha, merge: .merge_commit_sha, base: .base.ref, body: .body, draft: .draft}']))
+    }
     const authors = mivo ? MIVO_AUTHORS : [AUTHOR]
     if (!authors.includes(pr.login)) { returned.push({ id, reason: `作者不是 ${authors.join(' 或 ')}（实际 ${pr.login}）` }); continue }
-    if (pr.merged) { returned.push({ id, reason: 'PR 已合并' }); continue }
+    if (pr.merged) {
+      returned.push({ id, reason: 'PR 已合并', ...(SHA40_RE.test(pr.merge) ? { mergedSha: pr.merge } : {}) })
+      continue
+    }
     if (pr.state !== 'open') { returned.push({ id, reason: `PR 已${pr.state === 'closed' ? '关闭' : pr.state}` }); continue }
     if (e.lead_verdict && e.lead_verdict.verdict !== '通过') {
       returned.push({ id, reason: 'lead 判定未通过' })
@@ -165,7 +179,7 @@ export function buildRequest(input, { gh = runGh, authorizationHost, now = () =>
         .map(line => /^任务 issue：(\S+#\d+)$/.exec(line.trim())?.[1]).filter(Boolean)
       const scope = e.scope
       if (!scope || !SHA40_RE.test(scope.head) || scope.head !== pr.head || pr.draft !== false ||
-          !scope.base || scope.base !== pr.base || tasks.length !== 1 ||
+          !scope.base || scope.base !== (pr.base?.ref ?? pr.base) || tasks.length !== 1 ||
           tasks[0].toLowerCase() !== scope.task?.toLowerCase()) {
         returned.push({ id, reason: '派发时的提交、目标分支或任务已变化，重新核实范围和审测' })
         continue
@@ -182,7 +196,17 @@ export function buildRequest(input, { gh = runGh, authorizationHost, now = () =>
       }
       if (!basis) { returned.push({ id, reason: '当前版本未获授权单放行，逐项点名' }); continue }
     }
-    kept.push({ ...e, basis, id, head: pr.head, mivo })
+    // 只引用已有证据，不作授权依据，也不写进伙伴协议。
+    const record = e.review?.evidence
+    const target = { ref: pr.base?.ref, sha: pr.base?.sha }
+    const current = record?.version === 1 && record.pr === e.number && record.head === pr.head &&
+      record.repo === e.repo && SHA40_RE.test(pr.head) && target.ref && SHA40_RE.test(target.sha) &&
+      SHA40_RE.test(record.base?.sha) && record.base.ref === target.ref && e.review.target?.ref === target.ref && e.review.target.sha === target.sha &&
+      record.tested?.kind === 'head' && record.tested.sha === pr.head && !e.review.stale &&
+      (record.base.sha === target.sha || Array.isArray(e.review.unrelated)) &&
+      e.review.status === 'completed' && e.review.conclusion === 'success'
+    const reviewRef = e.review ? { target, evidence: current ? record : null } : undefined
+    kept.push({ ...e, basis, id, head: pr.head, mivo, reviewRef })
   }
 
   // 依赖了被退回的 PR，自己也退回（可能连锁）。
@@ -201,7 +225,7 @@ export function buildRequest(input, { gh = runGh, authorizationHost, now = () =>
     }
   }
 
-  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.basis ? { basis: e.basis } : {}), ...(e.after.length ? { after: e.after } : {}) }))
+  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.reviewRef ? { review: e.reviewRef } : {}), ...(e.basis ? { basis: e.basis } : {}), ...(e.after.length ? { after: e.after } : {}) }))
   const toPartner = kept.filter((e) => e.mivo)
   if (toPartner.length === 0) return { request: null, direct, returned }
   const request = {

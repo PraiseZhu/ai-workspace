@@ -11,8 +11,19 @@ const MIVO_REPO = 'xindong/mivo-canvas-plugin'
 
 // 测试替身 gh：prs 按 "owner/repo#n" 给出 PR 信息；calls 记下每次调用的参数
 function fakeGh({ prs = {} } = {}) {
-  const gh = (args) => {
+  const gh = (args, repo) => {
     gh.calls.push(args)
+    if (args[1] === 'graphql') {
+      assert.match(args.at(-1), /baseRef \{ name target \{ oid/)
+      const number = /pullRequest\(number:(\d+)\)/.exec(args.at(-1))[1]
+      const pr = prs[repo + '#' + number]
+      return JSON.stringify({ data: { repository: { pullRequest: {
+        author: { login: pr.login }, state: pr.state.toUpperCase(), headRefOid: pr.head, baseRefOid: 'b'.repeat(40),
+        baseRefName: pr.base.ref, baseRef: { name: pr.base.ref, target: { oid: pr.base.sha } },
+        body: pr.body, isDraft: args.at(-1).includes('isDraft') ? pr.draft : undefined,
+        merged: pr.merged, mergeCommit: { oid: pr.merge },
+      } } } })
+    }
     const m = args[1].match(/^repos\/(.+)\/pulls\/(\d+)$/)
     if (!m) throw new Error(`unexpected gh ${args.join(' ')}`)
     return JSON.stringify(prs[`${m[1]}#${m[2]}`] ?? { login: 'PraiseZhu', state: 'open', merged: false, head: HEAD })
@@ -475,4 +486,29 @@ test('派发和接管后重新读取 PR，换分支、任务或提交均退回',
     { body: '任务 issue：example/demo#7' }, { body: pr.body + '\n' + pr.body }]) {
     assert.match(run(patch).returned[0].reason, /重新核实/)
   }
+})
+
+test('恢复直接请求只引用当前目标的实测记录，不改变授权或伙伴协议', () => {
+  const repo = 'PraiseZhu/ai-workspace'
+  const base = { ref: 'integration/sample', sha: 'b'.repeat(40) }
+  const evidence = { version: 1, repo, pr: 1, head: HEAD, base, tested: { kind: 'head', sha: HEAD } }
+  const review = { evidence, target: base, status: 'completed', conclusion: 'success' }
+  const run = (extra, changes = {}) => buildRequest(input([{ repo, number: 1, ...extra }]), {
+    gh: fakeGh({ prs: { [repo + '#1']: { login: 'PraiseZhu', state: 'open', head: HEAD, base, ...changes } } }),
+  })
+  const scope = { root: repo + '#3', task: repo + '#2', base: base.ref, head: HEAD }
+  const current = { body: '任务 issue：' + scope.task, draft: false }
+  assert.deepEqual(run({ review, scope }, current).direct[0].review.evidence, evidence)
+  for (const patch of [{ draft: true }, { draft: undefined }, { body: '任务 issue：example/demo#7' }, { base: { ...base, ref: 'main' } }]) {
+    assert.match(run({ review, scope }, { ...current, ...patch }).returned[0].reason, /重新核实/)
+  }
+  assert.equal(run({}).direct[0].review, undefined)
+  assert.deepEqual(run({ review }).direct[0].review.evidence, evidence)
+  assert.equal(run({ review }, { base: { ...base, ref: 'main' } }).direct[0].review.evidence, null)
+  assert.equal(run({ review }, { base: { ...base, sha: 'c'.repeat(40) } }).direct[0].review.evidence, null)
+  assert.equal(run({ review: { ...review, conclusion: null } }).direct[0].review.evidence, null)
+  assert.equal(run({ review, lead_verdict: { verdict: '通过', head: HEAD } }, { head: base.sha }).direct.length, 0)
+  assert.equal(run({ review }, { merged: true, merge: base.sha }).returned[0].mergedSha, base.sha)
+  const partner = buildRequest(input([{ repo: MIVO_REPO, number: 1, review }]), { gh: fakeGh() })
+  assert.deepEqual(partner.request.prs, [{ repo: MIVO_REPO, number: 1, head_sha_at_auth: HEAD }])
 })

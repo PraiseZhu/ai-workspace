@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { plan, missing, requireText } from './checklist.mjs'
 import { hash, save, read, png, modelCheck, verify, collect, legacyImage } from './trace.mjs'
+import { inherit, question } from './inherit.mjs'
 import { sheet } from './sheet.mjs'
 
 function styleKit(kit) {
@@ -30,15 +31,18 @@ function receipt(input) {
 
 function start(dir, input) {
   const kit = styleKit(input.kit)
-  const { kind, directions } = input
-  if (!Array.isArray(directions) || directions.length !== 3) throw Error('需要三个方向')
+  const inherited = inherit(input.film, input.inherit)
+  const { kind, directions = [] } = input
+  const skip = inherited && !directions.length && Array.isArray(directions)
+  if (!Array.isArray(directions) || (!skip && directions.length !== 3)) throw Error('需要三个方向')
   const refs = directions.map(d => ({
+    ...(inherited && { item: question(inherited, d.item) }),
     name: requireText(d.name, '方向'), ref: requireText(d.ref, '参考图'),
   }))
-  if (new Set(refs.map(d => d.name)).size !== 3) throw Error('方向重复')
+  if (new Set(refs.map(d => d.name)).size !== refs.length) throw Error('方向重复')
   const labels = plan(input)
   mkdirSync(dir, { mode: 0o700 })
-  return { kind, kit, directions: refs, labels, images: [], phase: '挑方向' }
+  return { kind, kit, ...inherited, directions: refs, labels, images: [], phase: skip ? '出正面' : '挑方向' }
 }
 
 function gaps(state, images) {
@@ -90,11 +94,16 @@ function add(dir, state, input) {
   if (i === 0 ? !['出正面', '锁定'].includes(state.phase) :
       state.phase !== '补图' || (state.redo !== undefined && state.redo !== i))
     throw Error('当前不能改这张')
+  let questions
+  if (state.settled) {
+    if (!Array.isArray(input.questions)) throw Error('请列出卡片 questions，无问题填空数组')
+    questions = input.questions.map(id => question(state, id))
+  }
   const bytes = png(input.path)
   const sha = hash(bytes)
   if (state.images.some(img => img?.sha === sha)) throw Error('图片重复')
   const { prompt, checks } = input
-  const image = { prompt, ...receipt(input), checks, sha, anchor: i ? input.anchor : sha,
+  const image = { ...(questions && { questions }), prompt, ...receipt(input), checks, sha, anchor: i ? input.anchor : sha,
     file: randomUUID() + '.png', date: new Date().toISOString() }
   state.images[i] = image
   verify(state, image, i)
@@ -141,6 +150,11 @@ function advance(dir, state, action, input) {
     add(dir, state, input)
   } else if (action === 'lock' && phase === '锁定') {
     state.confirmation = confirm(input, images[0].sha)
+    if (state.settled) {
+      const message = requireText(input.message, '新稿确认消息号')
+      if (state.oldMessages.includes(message)) throw Error('旧签字不能确认新稿')
+      state.confirmation.message = message
+    }
     collect(dir, { ...state, labels: state.labels.slice(0, 1) })
     if ('details' in input || 'outfits' in input)
       state.labels = plan({ ...input, kind: state.kind })

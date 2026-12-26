@@ -8,6 +8,8 @@
 
 ## 共用工作规则（必读真源）
 
+开工、变更与恢复沿用 `global-rules/CLAUDE.md`「开工、变更与恢复」，从原任务接续。
+
 入口与按需索引：`~/AI-Agent/Claude/capabilities/source/global-rules/CLAUDE.md`（= `~/.claude/CLAUDE.md`）。处理下列事项前完整读真源（路径相对 `~/AI-Agent/Claude/capabilities/source/`）：
 - 开 PR、推送、转 Ready、合并、修评审意见或改可见界面：`rules-lib/pr-discipline.md`；审查分级见 `global-rules/CLAUDE.md`「统一审查分级与修复范围」。
 - 建改 issue 或写 PR 正文：`global-rules/task-issue-detail.md`；写测试用例与判据：`global-rules/testing-standard.md`。
