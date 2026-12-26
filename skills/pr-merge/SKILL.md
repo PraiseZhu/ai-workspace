@@ -40,6 +40,8 @@ lead 的通过裁决可授权合并（当前 head 绑定）。执行合并前仍
 
 ## 3. 生成请求并分路
 
+沿用原请求和授权。恢复时如已有第 4 节的读取结果，在对应 prs 条目传入原样的 `review`，仅供直接合入方定位证据。缺失、目标或提交不符时按原检查复核，不凭请求放行。上游版本取原复判 `refresh.upstream` 的版本和指纹，登记时用 `--upstream <逗号分隔的上游合入提交>` 引用已有版本，不能拿指纹当提交，未记录就写未知。合并伙伴请求字段不变，已合提交仅取 GitHub 确认已合后的 `merge_commit_sha`。
+
 开工卡里用户当次确认的授权单只限本任务、仓库和具体操作。按章程逐条核实，匹配且证据齐全才照单做并记条号。未覆盖、读不懂或收回授权后恢复逐项问。管理员合并和改 CI 两个开关默认关。不得放宽失败的测试、审查或自动检查，不得超支、不可逆删除、强推主干或代用户越权外发。无 CI 或停运服务例外，在 prs 对应项的 exception 写 root（总单或独立单）、action、head 和 evidence，见 approve-exec/README.md。target 为小写仓名加井号和 PR 编号。只认当前 head 返回的 basis，记入 PR，操作前重跑核对。默认按原合并条件执行，例外不授权部署。
 
 把候选写进一个输入文件，交给脚本预校验、读取 head 并分路：
@@ -110,6 +112,9 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
    - 旧流程和免审：用 `gh pr checks <号> -R <repo> --watch` 等齐，按条件 2、3 判断。
    - `single` 或 `full` 且该检查尚未成功：派工后用 `gh pr checks <号> -R <repo> --json name,bucket` 查看状态，写回前等其他检查全是 `pass` 或 `skipping`。CI 失败或取消时作废本轮审查和 e2e 结论，不登记、不合并，重推或重跑均须重派。此处不等本会话要写回的 `local-review`。即使它使状态呈现 `BLOCKED` 或 `UNSTABLE`，也可进入审查；其他检查失败、查询失败或数据不完整则停。第 2 步的其他非 `CLEAN` 状态仍停。第 6 步仍必须核对全部检查及 `CLEAN`，不豁免任何检查。
 4. **按档位补齐当前 head 的结论。**
+   - 先区分证据和档位。新记录的 `evidence.tested` 是实际检出对象，`base` 是验证时的对照，`target` 是本次读取的目标，均不能代替最终组合实测。旧记录保留原义。原有独立审测、最终测试和权限要求都满足时复用当前有效结果，不重新派工。
+   - `refresh: "base"` 仅指版本失效。按原档位重验 `affected` 关联项及原必测项，未知影响走完整流程。只有目标向前且本地能证明仅变动未涉及的普通说明（docs/notes 下的独立说明）才按无关处理。第 5 步重写前仍须核对档位和当前目标，允许用针对新目标的结果刷新旧版本，档位过时的处理不变。
+   - 原主控一次汇总同版反馈为 JSON 数组，每项写 `id/head/trigger/evidence/impact/baseline/status`（稳定编号、提交、输入、依据、影响、旧版对照、状态）。通过 `--prev-findings` 传上轮完整 `findings`，`--settled` 传本轮补充数组，保留输出供下轮使用。未结、待证不清零。已修写 reason 和 retest，既有未加重、范围外写 reason，解决旧项用 resolves 指向原 evidence。跨版保留完整上轮裁决及 decisionHead，不能把原复测写成新版本实测。仅有新提交不重开。明确限制适用版本时填 validThrough，理由失效标 invalidated。只追未结、待证、回归和受影响项，不重复打回。
    - `none` 免审：`local-review` 必须是 `completed/success`，不派 Worker，不写检查。
    - `single` 单审：只派 reviewer。
    - `full` 单审 + e2e：派 reviewer 和 tester。
@@ -123,7 +128,7 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
    - **单审用智能路由。** 取 `review-packets.mjs` 输出的 `review_route` 作为 `model_group`（以下是 Antigravity 作者的路由，Codex 作者各档均加 `-agy`。轻档为 `praise-review-light`，配置未就绪时使用脚本给出的 `praise-review` 回退，普通为 `praise-review`，高风险为 `praise-review-deep`）。脚本结论是下限，**只能升不能降**（判深审时不得降成普通或轻审，判普通时 lead 可按跨仓大改等脚本看不出的风险升到同侧深审）。派工包要求 Worker 先加载 review-pr skill、只审查只回报，不评论、不 Approve、不合并（写法见 `orca-fanout` 派工包必含项「审查类必须加载 review-pr」）。
    - **轻档的 e2e 使用规则。** 仅在当前检查不是 `none` 且 `stale` 不为 `true` 时适用（`none` 仍不派 Worker、不写检查；`stale: true` 仍按上方规则保守派 reviewer + tester）。满足该前提且 `review_tier: "light"`、`e2e_mode: "ci-sufficient"` 时只派 reviewer，不重复派独立 tester。写回前保留当前 `local-review` 检查的实际档位：当前为 `single` 就写 `single`，当前为 `full` 就继续写 `full` 并把已通过 CI 的实际命令和退出码作为 e2e 证据；`tier:null` 不写检查，以当前 head 单审通过加已通过 CI 满足条件 5。轻档但 `e2e_mode: "required"` 时仍派 reviewer + tester，按当前检查档位写回；`standard`、`deep` 始终要求独立 e2e。
    - **按作者实际型号分配审查。** Codex 作者派 Antigravity，Antigravity 作者派 Codex，标准审查 high、深审 xhigh，保留 Flash 备用，实际回执不满足强审要求时暂停登记。派后及登记前用 `get_task_digest` 重读双方回执，更新 `AUTHOR_DIGEST`，按相同格式取审查会话的 `REVIEWER_DIGEST`。同模型或同 harness 都要归档重派。回执只用于本机校验，不贴到公开仓。
-5. **先写回已有的检查，再决定是否继续合并。** 第 4 步若按 `stale: true` 派工，拿齐两项结论后先重读当前 head 的档位；仍过时、核对失败或 head 不同就停，不写回、不合并。核对通过后按实际档位继续，不能把保守派工档当作写回档位。`single` / `full` 拿齐当前 head 的所需结论后，用密钥库注入 PraiseWatch 凭据。在目标仓执行，传入 Orca 创建时返回的 Worker ID。
+5. **先写回已有的检查，再决定是否继续合并。** 第 4 步若因档位按 `stale: true` 派工，拿齐两项结论后先重读当前 head 的档位；仍过时、核对失败或 head 不同就停，不写回、不合并。核对通过后按实际档位继续，不能把保守派工档当作写回档位。`single` / `full` 拿齐当前 head 的所需结论后，用密钥库注入 PraiseWatch 凭据。在目标仓执行，传入 Orca 创建时返回的 Worker ID。
 
    ```sh
    agent-secret run <secret-name:watch-app-id> <secret-name:watch-app-key> -- \
@@ -134,7 +139,7 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
 
    脚本只读核实本机已完成的独立 Worker、最新回报以及宿主记录里的实际派工路由：审查员须走 `review_route`（同侧只升不降），测试员须走 `praise-e2e` 或 `praise-handtest`，查不到宿主记录或直接写死型号一律拒绝登记；中途由路由自动换来源的正常放行。例外只有两种：（1）用户当次点名型号，须同传 `--user-override-quote <用户原话> --user-override-at <时间>`（`full` 档带测试员时另须传 `--user-override-role <reviewer|tester|both>` 写明豁免哪一侧，缺任一项拒绝），脚本把原话与时间写入检查摘要；（2）派到另一台电脑且派工消息里单独成行写明 `跨机缺路由：<目标机> 无 <路由 id>`（路由 id 须属于本次规定路由，本机派工不适用；缺少或写错时拒绝并给出应写原文）。远端仅在本地无助手消息时核对主会话的自动桥接。脚本在临时检出实跑 `verify-pr.mjs`，需要独立 e2e 时依仓库卡验证，工作台仓另跑 `workbench-graybox.mjs`。标准输入中的 JSON 不作依据。缺证据、验证失败、检查或提交变化都停下，不写成功。只有更新已有检查成功才继续。`none` 和 `tier:null` 不写检查。
 
-6. **紧挨着合并命令前重新核对一遍：** 条件 1 全部（PR open、非 Draft、作者 PraiseZhu、`baseRefName` 仍是仓库默认分支）；`headRefOid` 等于第 4 步审过、测过的 head；`gh pr checks` 满足条件 2；`mergeStateStatus` 是 `CLEAN`（条件 3）；未解决讨论数是 0（条件 4）。任一不满足就不合，回到第 1 步。免审以第 3 步记下的 head 为准，单审档只对照单审结论。还要重读档位，档位变化、读取失败、返回 `stale: true`，或有检查但不是该 head 的 `completed/success`，同样不合。PR 在第一次核对后被改投到别的分支时，head、检查、讨论都可能不变，所以 base 也要重核。
+6. **紧挨着合并命令前重新核对一遍：** 条件 1 全部（PR open、非 Draft、作者 PraiseZhu、`baseRefName` 仍是仓库默认分支）；`headRefOid` 等于第 4 步审过、测过的 head；`gh pr checks` 满足条件 2；`mergeStateStatus` 是 `CLEAN`（条件 3）；未解决讨论数是 0（条件 4）。任一不满足就不合，回到第 1 步。免审以第 3 步记下的 head 为准，单审档只对照单审结论。还要重读档位，档位变化、读取失败、返回 `stale: true`，或有检查但不是该 head 的 `completed/success`，同样不合。PR 在第一次核对后被改投到别的分支时，head、检查、讨论都可能不变，所以 base 也要重核。用本次重读的 target 对照第 3 步的目标分支和提交，变动时按读取结果区分无关变化与失效证据。
 
 合并前核实同仓、head SHA、无其他在途 PR、分支未受保护且不是默认分支、main、master、release/*、integration/*。仅满足这些条件且能防止并发推送时使用下方默认命令，否则去掉 `--delete-branch`，合入后交 cleanup-branch 带 SHA 校验清理。显式保留远端时同样去掉该参数。合并后核实远端，平台已删记「平台已删」，清理匹配的本地分支与工作树。清理报错先回查 PR 状态，已合并不得重试合并。
 
