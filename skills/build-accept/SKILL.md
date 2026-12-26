@@ -1,6 +1,6 @@
 ---
 name: build-accept
-description: BUILD：收「[回填]」提醒并回填来源线程；处理「请接管」「需要拆分」，收「批准执行 <总 issue>」开 lead；看板「补格式」「补界面稿」补正文/出稿；处理 lead 交接/点名/范围变更/事故、Mivo main 变红、「[部署漂移]」与存量扫描；修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同）；收「视频开工」「[视频] …」开视频主控并终验成片。
+description: BUILD：收「[回填]」提醒并回填来源线程；处理「请接管」「需要拆分」，收「批准执行 <总 issue>」开 lead；看板「补格式」「补界面稿」补正文/出稿；处理 lead 交接/点名/范围变更/事故、Mivo main 变红、「[部署漂移]」与存量扫描；修复员会话收到「批准执行对账：疏通」或「批准执行对账：上报」消息时按「会话看护」疏通或转发（「视频对账：疏通」「视频对账：上报」同）；收「视频开工」「定角色」「定分镜」「[视频] …」开视频主控并做开拍和成片两次方向验收。
 ---
 
 # BUILD 总 issue 验收
@@ -60,7 +60,7 @@ return（退回主控）**不看图、不判**。取宿主原消息号，查 `$H
 
 BUILD 开主控或接手旧片必须按 video-studio/docs/reconcile.md 的登记步骤用 `node skills/build-accept/scripts/inbox.mjs --register` 登记主控和全部制作方（含外机）。未登记先查全会话，不按标题猜。
 
-视频线只接改范围签字、成片终验、事故或卡住。旧片「需要你确认」「交片验收」及正文带 approvals/requests/ 申请文件或 acceptance/requests/ 请求文件的消息由 BUILD 保留办理，不确定的签字请求不转走。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
+视频线主控只向 BUILD 发 4 种消息：`[视频] 改范围签字 <片子代号>`（含加预算、外传）、`[视频] 开拍交定稿 <片子代号>`、`[视频] 成片终验 <片子代号>`、`[视频] 事故或卡住 <片子代号>`；其余由收件箱退回主控并附四种格式。旧片「需要你确认」「交片验收」及正文带 approvals/requests/ 申请文件或 acceptance/requests/ 请求文件的消息由 BUILD 保留办理，不确定的签字请求不转走。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
 
 ## BUILD 直派会话统一尾注
 
@@ -216,16 +216,20 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ## 视频
 
-新片按 film-roll。新片由 `video-lead`（仅 GPT-6.3 Astra xhigh，禁用 Opus 5.6 与 Claude，不可用就等）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。只在视频路由所在机器接私有仓视频总单，核实所有子单声明一致，用 start.mjs 开 video-lead，回读真实路由。主控同时派四段、自己发草稿卡并验收每段。BUILD 不转发分段卡。
+视频流程按三层分工推进：
 
-全段通过后 BUILD 核对合成和验片，按 video-studio 做终验。accept.mjs apply 的结果文件附 video 对象，含 repo、tag、file、sha256、verdict（role 为 BUILD，result 为 pass，同一 sha256）。按返回的 final 走 video-studio/docs/accept.md。核实本人回复和成片摘要，补 delivery（ok 和核验的原片 sha256）、reply（role 为 user、message_id、decision、sha256）。要改退回主控，没回复不得继续。用户通过才签 g3，准备私有发布页，再运行 apply。附件缺失且 App 无写权限时，返回 upload_required，保持开单。由获准的发布者按其中的仓库、标签、文件名和摘要上传，再运行 apply。App 有写权限时可直接上传。两条路径都须下载核对摘要后才能关单归档。
+1. **开工即开视频主控（只开主控、置顶、登记）**：用户说「视频开工」「定角色」「定分镜」任一句时，BUILD 只在视频路由所在机器为该片开 `video-lead`（仅 GPT-6.3 Astra xhigh，禁用 Opus 5.6 与 Claude，不可用就等），回读真实路由、置顶确认 `pinned === true`，并用 `node skills/build-accept/scripts/inbox.mjs --register` 登记（开拍前尚无制作方传 `makers: []`、主控 `producing: false`）。定角色（`film-cast`）、定分镜（`film-board`）及开拍后的制作都由该片视频主控推进；确认卡由主控在用户本人私聊直接送出并按用户原话记意图清单，执行问题由主控自己定。BUILD 不亲手推进开拍前工作，也不转发分段卡或逐项验收。
+2. **只接主控 4 种消息**：BUILD 只接收视频主控发来的 4 种固定格式消息：`[视频] 改范围签字 <片子代号>`（含加预算、外传）、`[视频] 开拍交定稿 <片子代号>`、`[视频] 成片终验 <片子代号>`、`[视频] 事故或卡住 <片子代号>`；其余消息由收件箱退回主控并附四种格式。开拍前出图由主控在每次出图前跑 `node skills/video-studio/scripts/vs.mjs budget pre --film <目录>`（默认每片上限 60 次生成任务，超上限退出码 2），超上限由主控在用户本人私聊发带画面的加预算卡，用户批准后通过 `[视频] 改范围签字 <片子代号>` 请 BUILD 用 `gate sign --pre-tasks <次数>` 签名加额。
+3. **只在开拍（g0）和成片（g3）两次按意图核对做方向验收**：BUILD 不判单镜、单图和执行细节。
+   - **开拍（g0）**：按 film-roll，收到 `[视频] 开拍交定稿 <片子代号>` 或私有仓视频总单时，该片视频主控已在位（不再由 BUILD 另开主控）。BUILD 只在视频路由所在机器核对仓可见性、所有子单声明一致、定稿包与规格，运行 `node skills/video-studio/scripts/vs.mjs intent check --film <目录> --gate g0`（清单为空、未答复、缺证据、证据哈希不符或偏离缺用户原话时退出码 2，拒绝开拍），逐条核对用户原话要求有答复和证据后签 g0。开拍后主控按分段表派 `video-make`（Neon medium）制作、`video-qc-b`（Muse xhigh）验片（制作或验片不可用就等），同时最多派四段、自己发草稿卡并验收每段。
+   - **成片（g3）**：全段通过并收到 `[视频] 成片终验 <片子代号>` 后，BUILD 核对合成、验片与意图核对 g3（`node skills/video-studio/scripts/vs.mjs intent check --film <目录> --gate g3`，不通过退出码 2），按 video-studio 做终验与方向验收。accept.mjs apply 的结果文件附 video 对象，含 repo、tag、file、sha256、verdict（role 为 BUILD，result 为 pass，同一 sha256）。按返回的 final 走 video-studio/docs/accept.md。核实本人回复和成片摘要，补 delivery（ok 和核验的原片 sha256）、reply（role 为 user、message_id、decision、sha256）。要改退回主控，没回复不得继续。用户通过才签 g3，准备私有发布页，再运行 apply。附件缺失且 App 无写权限时，返回 upload_required，保持开单。由获准的发布者按其中的仓库、标签、文件名和摘要上传，再运行 apply。App 有写权限时可直接上传。两条路径都须下载核对摘要后才能关单归档。
 
 ### 旧片兼容
 
-以下仅限旧流程在制片，不用于新单。
+以下仅限已签量产的旧流程在制片，不用于新单；未签量产 g0、正在开拍前推进的旧片同样按上方三层分工由 BUILD 开 `video-lead` 推进，BUILD 不亲手推进开拍前工作，不判单镜、单图和执行细节。
 
 
-视频工坊（技能 `video-studio`）的入口、关卡拍板、签名和收片都在 BUILD；导演只能读批准，不能签。下文 `$VS` 指 M4 PRO 上工作台仓的 `skills/video-studio`，`$F` 指片子目录。命令都在 M4 PRO 跑（导演、片子目录、签名私钥都在这台，不跨机 scp）。视频会话和 Worker 只用 `video-*` 路由（`orca-model-routing.md` 第 4 条），不借 `praise-*`；开导演会话和派 Worker 一律照 `node "$VS/scripts/vs.mjs" dispatch <角色> --film "$F"` 输出的模板传 `model_group`，不传 `model`、`agent`、模型所在电脑和 `effort`，派完用 `dispatch record` 登记（见 `$VS/README.md`「派工与关卡」）。用户只在看得到画面时拍板，一部片子最多 3 次（定画风、看样、交片），加预算是唯一的例外卡；发给用户的卡都带图片或视频。消息格式：用户发 `视频开工 <代号>：<一句话需求>`；导演发 `[视频] 需要你确认 <代号> <关卡0|关卡1|关卡2|关卡3|加预算|外传|改范围|待你看>`、`[视频] 交片验收 <代号>`、`[视频] 事故或卡住 <代号>`；BUILD 回 `视频确认结果 <代号> <关卡>`、`视频验收不通过 <代号> 第 N 次`。
+视频工坊（技能 `video-studio`）的关卡签名和收片终验在 BUILD；导演只能读批准，不能签。下文 `$VS` 指 M4 PRO 上工作台仓的 `skills/video-studio`，`$F` 指片子目录。命令都在 M4 PRO 跑（导演、片子目录、签名私钥都在这台，不跨机 scp）。视频会话和 Worker 只用 `video-*` 路由（`orca-model-routing.md` 第 4 条），不借 `praise-*`；开导演会话和派 Worker 一律照 `node "$VS/scripts/vs.mjs" dispatch <角色> --film "$F"` 输出的模板传 `model_group`，不传 `model`、`agent`、模型所在电脑和 `effort`，派完用 `dispatch record` 登记（见 `$VS/README.md`「派工与关卡」）。用户只在看得到画面时拍板，一部片子最多 3 次（定画风、看样、交片），加预算是唯一的例外卡；发给用户的卡都带图片或视频。旧片消息格式：用户发 `视频开工 <代号>：<一句话需求>`；导演发 `[视频] 需要你确认 <代号> <关卡0|关卡1|关卡2|关卡3|加预算|外传|改范围|待你看>`、`[视频] 交片验收 <代号>`、`[视频] 事故或卡住 <代号>`；BUILD 回 `视频确认结果 <代号> <关卡>`、`视频验收不通过 <代号> 第 N 次`。
 
 ### 开导演会话
 
@@ -257,7 +261,7 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 其余确认不发给用户：
 
 - **关卡 1**（镜头契约、出图预算、视频模型）：看 `gate status` 的 `request.needs_user`（`gate request --gate g1` 按 `$VS/config/budget.default.json` 算）。为 `false` 时 BUILD 直接签（`--words` 写「默认上限内，BUILD 直接签」），签好照常回导演，不发卡；为 `true` 时把 `request.needs_user_reasons` 写进一张带契约总表和画风定稿图的卡请用户定，用户的决定并进下一张「看样」卡时也可以。
-- **关卡 0 的设定矛盾**（以前的「裁定卡」，没有画面）：导演按已有设定和系列库自己定，写进片子决策记录；导演定不了的交 BUILD 按同样依据定，不发给用户。
+- **关卡 0 的设定矛盾**（以前的「裁定卡」，没有画面）：导演按已有设定和系列库自己定，写进片子决策记录，不发给用户；涉及改范围或加预算才按 4 种消息报 BUILD。
 - **外传**：模板已放行本片 AI 资产发 Mivo；只有要用新的外部服务时才发卡（真人照片仍只能发 Mivo，交付包发云端仍必须过关卡 3）。
 - **改范围**：不增加花费的由 BUILD 签；增加花费的并进「加预算」卡。
 - **「待你看」**（验片结论 `needs_human`）：不单独发卡，把 `needs_human_detail` 的放大裁图攒着，并进下一张「看样」或「交片」卡。
@@ -271,7 +275,7 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 ```sh
 agent-secret run <本机配置 secret_names.video_studio_approval_key 的值> -- \
   node "$VS/scripts/vs.mjs" gate sign --request "$F/approvals/requests/<关卡>-v<N>.json" \
-  --decision pass|change --words "<用户原话>" [--images <张>] [--videos <段>] [--video-sec <秒>] [--video-model <模型>]
+  --decision pass|change --words "<用户原话>" [--pre-tasks <次数>] [--images <张>] [--videos <段>] [--video-sec <秒>] [--video-model <模型>]
 node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 0 才算签好
 ```
 
@@ -286,7 +290,7 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 收到 `[视频] 成片终验 <代号>`（导演同时写 `acceptance/requests/<名>.json`）：
 
 1. 用 `get_task_digest` 核对导演派出的执行会话都已写【已收尾】并归档（导演在消息里列会话地址）。
-2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；10 项见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。
+2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；11 项（含意图核对 g3）见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。
 3. 第 10 项缺记录时按关卡 3 签名归档。只留本机就运行 `node "$VS/scripts/vs.mjs" cloud local --film "$F"`，跳过上传。其余按下面的云端归档步骤操作。归档后重跑终验。
 4. 不通过：把不通过的项原样发给导演，首行 `视频验收不通过 <代号> 第 N 次`；第 3 次不通过停下找用户。未就绪告诉导演缺什么，不算一次不通过。
 5. 通过：把成片路径和预览发给用户；让导演把 `film.json` 的 `status` 改成 `closed`；取消导演会话置顶并归档。
