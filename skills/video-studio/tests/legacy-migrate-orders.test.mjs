@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   appendOrderRecord,
@@ -898,4 +898,150 @@ test('R2 P2 #5-#6 回归：数字旧卡段号与新制作段返工互不误伤�
     fLegacyNoMap.opts,
   );
   assert.equal(upS02Valid.payload.platform_draft_id, 'plat-s02-v2');
+});
+
+test('R3 P1 #1 回归：旧拼接记录输出路径或指纹不绑定当前入剪片段时拒绝作证（CUT_ORDER_MISMATCH）', (t) => {
+  // 1a) 保留同镜旧 A+B 拼接记录，另用 manual import 导入仅含 A 的另一版并把 CSV 入剪指向它 → 必须报 CUT_ORDER_MISMATCH
+  const fAlt = createLegacyMigrateFixture(t, { withApproved: true });
+  const altRel = 'shots/S04/v1/alternate-A-only.mp4';
+  const altAbs = join(fAlt.dir, altRel);
+  const partABytes = readFileSync(join(fAlt.dir, fAlt.spliceInfo.partA.path));
+  writeFileSync(altAbs, partABytes.subarray(0, -1));
+  const altSha = sha256File(altAbs);
+  const imp = fAlt.signing.runVs(
+    ['import', '--film', fAlt.dir, '--shot', 'S04', '--file', altRel, '--source', 'manual', '--note', 'only ord-s04-a', '--json'],
+    fAlt.signing.envVerify,
+  );
+  assert.equal(imp.status, 0);
+  writeFileSync(
+    fAlt.csvPath,
+    readFileSync(fAlt.csvPath, 'utf8')
+      .replaceAll(fAlt.spliceInfo.outputRel, altRel)
+      .replaceAll(fAlt.spliceInfo.outputSha, altSha),
+  );
+  const dryAlt = legacyMapAction(fAlt.dir, { check: true }, fAlt.now);
+  assert.equal(dryAlt.ok, false);
+  assert.ok(dryAlt.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S04'));
+  const ledgerBeforeAlt = readFileSync(fAlt.ledger);
+  assert.throws(() => legacyMapAction(fAlt.dir, { check: false }, fAlt.now), /不属于本镜两份映射原稿的拼接来路/);
+  assert.deepEqual(readFileSync(fAlt.ledger), ledgerBeforeAlt);
+
+  // 1b) 同字节拷贝到另一路径（指纹相同但路径未绑定拼接输出）→ 同样报 CUT_ORDER_MISMATCH
+  const fCopy = createLegacyMigrateFixture(t, { withApproved: true });
+  const copyRel = 'shots/S04/v1/copied-spliced.mp4';
+  writeFileSync(join(fCopy.dir, copyRel), readFileSync(fCopy.spliceInfo.outputAbs));
+  writeFileSync(
+    fCopy.csvPath,
+    readFileSync(fCopy.csvPath, 'utf8').replaceAll(fCopy.spliceInfo.outputRel, copyRel),
+  );
+  const dryCopy = legacyMapAction(fCopy.dir, { check: true }, fCopy.now);
+  assert.equal(dryCopy.ok, false);
+  assert.ok(dryCopy.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S04'));
+
+  // 1c) 正例对照：基于无 output.sha256 的字符串 output 拼接记录再做本地后处理，导入备注明确引用该拼接输出路径与 12 位指纹 → 放行
+  const fDerived = createLegacyMigrateFixture(t, { withApproved: true });
+  const strSpliceOutRel = fDerived.spliceInfo.outputRel;
+  const strSpliceOutSha = fDerived.spliceInfo.outputSha;
+  writeFileSync(
+    fDerived.spliceInfo.recordAbs,
+    JSON.stringify({
+      shot: 'S04',
+      output: strSpliceOutRel,
+      segments: [
+        { source: fDerived.spliceInfo.partA.path },
+        { source: fDerived.spliceInfo.partB.path },
+      ],
+    }, null, 2),
+  );
+  const derivedRel = 'shots/S04/v1/S04-spliced-grade.mp4';
+  const derivedAbs = join(fDerived.dir, derivedRel);
+  writeFileSync(derivedAbs, Buffer.concat([readFileSync(fDerived.spliceInfo.outputAbs), Buffer.from('-grade')]));
+  const derivedSha = sha256File(derivedAbs);
+  const impDerived = fDerived.signing.runVs(
+    [
+      'import',
+      '--film',
+      fDerived.dir,
+      '--shot',
+      'S04',
+      '--file',
+      derivedRel,
+      '--source',
+      'manual',
+      '--note',
+      `post from ${strSpliceOutRel} (${strSpliceOutSha.slice(0, 12)})`,
+      '--json',
+    ],
+    fDerived.signing.envVerify,
+  );
+  assert.equal(impDerived.status, 0);
+  writeFileSync(
+    fDerived.csvPath,
+    readFileSync(fDerived.csvPath, 'utf8')
+      .replaceAll(fDerived.spliceInfo.outputRel, derivedRel)
+      .replaceAll(fDerived.spliceInfo.outputSha, derivedSha),
+  );
+  const dryDerived = legacyMapAction(fDerived.dir, { check: true }, fDerived.now);
+  assert.equal(dryDerived.ok, true, JSON.stringify(dryDerived.issues));
+});
+
+test('R3 P1 #2 回归：登记或回复后原地替换入剪片段（含同步改 CSV 或毁拼接记录），回复与升档按快照拒绝且账本不变', (t) => {
+  // 2a) 登记 + 导卡 + 两卡回复通过后，把同路径拼接输出换成只含 A 的版本（并同步篡改 CSV）→ 升档在锁内拒绝且账本不变
+  const fAfter = createLegacyMigrateFixture(t, { withApproved: true });
+  legacyMapAction(fAfter.dir, { check: false }, fAfter.now);
+  draftAction(fAfter.dir, 'legacy-preview', { manifest: fAfter.manifestPath, 'manifest-sha': fAfter.manifestSha }, fAfter.now, fAfter.opts);
+  draftAction(fAfter.dir, 'reply', { reply: makeReply(fAfter.cards[0], fAfter.now) }, fAfter.now, fAfter.opts);
+  draftAction(fAfter.dir, 'reply', { reply: makeReply(fAfter.cards[1], fAfter.now) }, fAfter.now, fAfter.opts);
+
+  const partABytes = readFileSync(join(fAfter.dir, fAfter.spliceInfo.partA.path));
+  writeFileSync(fAfter.spliceInfo.outputAbs, partABytes);
+  const swappedSha = sha256File(fAfter.spliceInfo.outputAbs);
+  // 即使有人事后编辑 CSV 试图迎合替换后的指纹，运行时只信账本快照、不信可编辑 CSV
+  writeFileSync(fAfter.csvPath, readFileSync(fAfter.csvPath, 'utf8').replaceAll(fAfter.spliceInfo.outputSha, swappedSha));
+
+  const ledgerShaBeforeUp = sha256File(fAfter.ledger);
+  assert.throws(
+    () => draftAction(fAfter.dir, 'upgrade', { draft: 'ord-s04-b', order: 'up-s04-b-swapped' }, fAfter.now, fAfter.opts),
+    /入剪片段指纹不符|不属于本镜两份映射原稿的拼接来路/,
+  );
+  assert.equal(sha256File(fAfter.ledger), ledgerShaBeforeUp);
+  assert.equal(readOrders(fAfter.dir).some(r => r.order_id === 'up-s04-b-swapped'), false);
+
+  // 2b) 登记 + 导卡后、回复通过前替换入剪片段 → 本人回复通过即被拒绝且账本不变
+  const fBeforeReply = createLegacyMigrateFixture(t, { withApproved: true });
+  legacyMapAction(fBeforeReply.dir, { check: false }, fBeforeReply.now);
+  draftAction(
+    fBeforeReply.dir,
+    'legacy-preview',
+    { manifest: fBeforeReply.manifestPath, 'manifest-sha': fBeforeReply.manifestSha },
+    fBeforeReply.now,
+    fBeforeReply.opts,
+  );
+  writeFileSync(fBeforeReply.spliceInfo.outputAbs, readFileSync(join(fBeforeReply.dir, fBeforeReply.spliceInfo.partA.path)));
+  const ledgerShaBeforeReply = sha256File(fBeforeReply.ledger);
+  assert.throws(
+    () => draftAction(fBeforeReply.dir, 'reply', { reply: makeReply(fBeforeReply.cards[1], fBeforeReply.now) }, fBeforeReply.now, fBeforeReply.opts),
+    /入剪片段指纹不符/,
+  );
+  assert.equal(sha256File(fBeforeReply.ledger), ledgerShaBeforeReply);
+
+  // 2c) 回复通过后删掉拼接记录（入剪文件字节未变）→ 升档因双源来路失效被拒绝且账本不变
+  const fDropSplice = createLegacyMigrateFixture(t, { withApproved: true });
+  legacyMapAction(fDropSplice.dir, { check: false }, fDropSplice.now);
+  draftAction(
+    fDropSplice.dir,
+    'legacy-preview',
+    { manifest: fDropSplice.manifestPath, 'manifest-sha': fDropSplice.manifestSha },
+    fDropSplice.now,
+    fDropSplice.opts,
+  );
+  draftAction(fDropSplice.dir, 'reply', { reply: makeReply(fDropSplice.cards[0], fDropSplice.now) }, fDropSplice.now, fDropSplice.opts);
+  draftAction(fDropSplice.dir, 'reply', { reply: makeReply(fDropSplice.cards[1], fDropSplice.now) }, fDropSplice.now, fDropSplice.opts);
+  unlinkSync(fDropSplice.spliceInfo.recordAbs);
+  const ledgerShaDrop = sha256File(fDropSplice.ledger);
+  assert.throws(
+    () => draftAction(fDropSplice.dir, 'upgrade', { draft: 'ord-s04-b', order: 'up-s04-b-nosplice' }, fDropSplice.now, fDropSplice.opts),
+    /不属于本镜两份映射原稿的拼接来路/,
+  );
+  assert.equal(sha256File(fDropSplice.ledger), ledgerShaDrop);
 });

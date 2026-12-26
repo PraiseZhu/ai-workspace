@@ -1402,6 +1402,33 @@ function noteHasExactOrderToken(note, orderId) {
   return re.test(note);
 }
 
+function noteHasExactPathToken(note, relPath) {
+  if (typeof note !== 'string' || !note || typeof relPath !== 'string' || !relPath) return false;
+  const re = new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegExp(relPath)}(?![A-Za-z0-9_./-])`);
+  return re.test(note);
+}
+
+function noteHasShaPrefixToken(note, fullSha) {
+  if (typeof note !== 'string' || !note || !SHA256_HEX_RE.test(String(fullSha || ''))) return false;
+  const target = fullSha.toLowerCase();
+  const re = /(?<![0-9a-fA-F])([0-9a-fA-F]{12,64})(?![0-9a-fA-F])/g;
+  let match;
+  while ((match = re.exec(note)) !== null) {
+    if (target.startsWith(match[1].toLowerCase())) return true;
+  }
+  return false;
+}
+
+function sameRealPath(dir, relOrAbs, targetReal) {
+  if (typeof relOrAbs !== 'string' || !relOrAbs.trim()) return false;
+  try {
+    const abs = resolve(dir, relOrAbs.trim());
+    return existsSync(abs) && realpathSync(abs) === targetReal;
+  } catch {
+    return false;
+  }
+}
+
 function hasBijectiveOwnedMatch(inputShas, ownedSets) {
   if (
     !Array.isArray(inputShas) ||
@@ -1427,10 +1454,13 @@ function hasBijectiveOwnedMatch(inputShas, ownedSets) {
   return dfs(0);
 }
 
-function findShotDualSpliceMatch(dir, shot, ownedSets) {
+function findShotDualSpliceMatch(dir, shot, cutAbs, cutSha, ownedSets, shotRecord = null) {
   const editDir = join(resolve(dir), 'edit');
   if (!existsSync(editDir) || !statSync(editDir).isDirectory()) return false;
+  if (!cutAbs || !existsSync(cutAbs) || !SHA256_HEX_RE.test(String(cutSha || ''))) return false;
   const realDir = realpathSync(dir);
+  const cutReal = realpathSync(cutAbs);
+  if (!isInsideDir(realDir, cutReal) || !statSync(cutReal).isFile()) return false;
   const entries = readdirSync(editDir, { withFileTypes: true })
     .filter(e => e.isFile() && e.name.endsWith('.json') && e.name.toLowerCase().includes('splice'))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -1442,6 +1472,39 @@ function findShotDualSpliceMatch(dir, shot, ownedSets) {
       continue;
     }
     if (!doc || typeof doc !== 'object' || doc.shot !== shot) continue;
+
+    // 拼接证据必须声明并存在合法输出文件，且输出路径与指纹能绑定到当前入剪片段。
+    const rawOutPath =
+      typeof doc.output === 'string'
+        ? doc.output.trim()
+        : typeof doc.output?.path === 'string'
+          ? doc.output.path.trim()
+          : '';
+    if (!rawOutPath) continue;
+    const outAbs = resolve(dir, rawOutPath);
+    if (!existsSync(outAbs)) continue;
+    const outReal = realpathSync(outAbs);
+    if (!isInsideDir(realDir, outReal) || !statSync(outReal).isFile()) continue;
+    const actualOutSha = sha256File(outAbs);
+    const rawDeclOutSha =
+      typeof doc.output?.sha256 === 'string'
+        ? doc.output.sha256.trim().toLowerCase()
+        : typeof doc.output_sha256 === 'string'
+          ? doc.output_sha256.trim().toLowerCase()
+          : '';
+    if (rawDeclOutSha && (!SHA256_HEX_RE.test(rawDeclOutSha) || rawDeclOutSha !== actualOutSha)) {
+      continue;
+    }
+
+    const directBound = outReal === cutReal && actualOutSha === cutSha && (Boolean(rawDeclOutSha) || Boolean(shotRecord));
+    const outRelPosix = toPosixRel(dir, outAbs);
+    const derivedBound =
+      !directBound &&
+      Boolean(shotRecord) &&
+      noteHasExactPathToken(shotRecord.note, outRelPosix) &&
+      noteHasShaPrefixToken(shotRecord.note, actualOutSha);
+    if (!directBound && !derivedBound) continue;
+
     const rawParts =
       Object.hasOwn(doc, 'part_a') && Object.hasOwn(doc, 'part_b')
         ? [doc.part_a, doc.part_b]
@@ -1473,6 +1536,140 @@ function findShotDualSpliceMatch(dir, shot, ownedSets) {
     if (ok && hasBijectiveOwnedMatch(partShas, ownedSets)) return true;
   }
   return false;
+}
+
+// 统一核对单镜（单源 / 双源 / 本机镜）的当前入剪文件指纹与来路。
+// buildLegacyMapPlan（干跑/登记）与运行时（reply/upgrade 按已登记快照复核）共用同一判据。
+function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
+  const issues = [];
+  const pushIssue = (code, message, extra = {}) => {
+    issues.push({ code, message, shot, ...extra });
+  };
+  const actualByEntry = new Map();
+
+  for (const entry of shotEntries) {
+    const label = entry._rowLabel || `镜头 ${shot}`;
+    const expectedCutSha = typeof entry.cut_sha256 === 'string' ? entry.cut_sha256.trim().toLowerCase() : '';
+    if (!entry.cut_file || !SHA256_HEX_RE.test(expectedCutSha)) {
+      pushIssue('BAD_CUT_CLIP', `${label} 缺少入剪文件路径或 64 位 SHA-256`);
+      continue;
+    }
+    try {
+      const cutAbs = legacyFile(dir, entry.cut_file, '入剪片段');
+      const actualCutSha = sha256File(cutAbs);
+      const cutReal = realpathSync(cutAbs);
+      actualByEntry.set(entry, { cutAbs, cutReal, actualCutSha });
+      if (actualCutSha !== expectedCutSha) {
+        pushIssue(
+          'CUT_SHA_MISMATCH',
+          `${label} 入剪片段指纹不符（映射 ${expectedCutSha}，实测 ${actualCutSha}）`,
+        );
+      }
+    } catch (err) {
+      pushIssue('CUT_FILE_MISSING', `${label} ${err.message}`);
+    }
+  }
+
+  const draftEntries = shotEntries.filter(e => e.kind === 'draft');
+  if (draftEntries.length === 0) return issues;
+
+  const getOwned = (orderId) => {
+    if (!orderId) return new Set();
+    if (ctx.validDraftOrders && !ctx.validDraftOrders.has(orderId)) return null;
+    if (ctx.ownedShasByOrder.has(orderId)) return ctx.ownedShasByOrder.get(orderId);
+    const owned = collectOrderOwnedShas(dir, rows, orderId, shot);
+    ctx.ownedShasByOrder.set(orderId, owned);
+    return owned;
+  };
+
+  if (draftEntries.length === 1) {
+    const e = draftEntries[0];
+    const info = actualByEntry.get(e);
+    if (e.order_id && info) {
+      const owned = getOwned(e.order_id);
+      if (owned && !owned.has(info.actualCutSha)) {
+        pushIssue(
+          'CUT_ORDER_MISMATCH',
+          `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路`,
+          { order_id: e.order_id },
+        );
+      }
+    }
+    return issues;
+  }
+
+  // 双源镜：入剪片段路径与指纹均须绑定到本镜两份映射原稿的拼接来路
+  const ownedSets = draftEntries.map(e => getOwned(e.order_id) || new Set());
+  const checkedCuts = new Set();
+  for (const e of draftEntries) {
+    const info = actualByEntry.get(e);
+    if (!info) continue;
+    const cutKey = `${info.cutReal}|${info.actualCutSha}`;
+    if (checkedCuts.has(cutKey)) continue;
+    checkedCuts.add(cutKey);
+
+    const spliceNode = ctx.spliceLineage.nodes.get(info.actualCutSha);
+    if (spliceNode && sameRealPath(dir, spliceNode.path, info.cutReal)) {
+      const shotOk = !spliceNode.shot || spliceNode.shot === shot;
+      const bijectionOk = hasBijectiveOwnedMatch(spliceNode.input_shas, ownedSets);
+      if (!shotOk || !bijectionOk) {
+        pushIssue(
+          'CUT_ORDER_MISMATCH',
+          `双源镜 ${shot} 拼接稿的两份原稿必须各自属于本镜对应的两个映射单号`,
+        );
+      }
+      continue;
+    }
+
+    // 未命中哈希拼接节点时，仅接受本镜专属的 import/render 账本记录，且需绑定到有效拼接输出或双单号引用。
+    const shotRecord = rows.find(
+      r =>
+        r &&
+        (r.type === 'import' || r.type === 'render') &&
+        r.shot === shot &&
+        Array.isArray(r.files) &&
+        r.files.some(
+          f =>
+            typeof f?.sha256 === 'string' &&
+            f.sha256.trim().toLowerCase() === info.actualCutSha &&
+            (!f.path || sameRealPath(dir, f.path, info.cutReal)),
+        ),
+    );
+    const hasDualEvidence =
+      findShotDualSpliceMatch(dir, shot, info.cutAbs, info.actualCutSha, ownedSets, shotRecord) ||
+      (Boolean(shotRecord) &&
+        draftEntries.every(item => item.order_id && noteHasExactOrderToken(shotRecord.note, item.order_id)));
+    if (!hasDualEvidence) {
+      pushIssue(
+        'CUT_ORDER_MISMATCH',
+        `双源镜 ${shot} 入剪片段 ${e.cut_file} 不属于本镜两份映射原稿的拼接来路`,
+      );
+    }
+  }
+  return issues;
+}
+
+// 按已登记 legacy_map 快照复核指定镜头集合的当前入剪文件指纹与来路（reply / upgrade 共用，不读外部 CSV）。
+function verifyLegacySnapshotCuts(dir, rows, legacyMap, shots) {
+  const shotSet = new Set((shots || []).filter(Boolean));
+  if (shotSet.size === 0) return;
+  const entriesByShot = new Map();
+  for (const e of legacyMap.entries || []) {
+    if (!e?.shot || !shotSet.has(e.shot)) continue;
+    if (!entriesByShot.has(e.shot)) entriesByShot.set(e.shot, []);
+    entriesByShot.get(e.shot).push(e);
+  }
+  if (entriesByShot.size === 0) return;
+  const baseLineageIndex = buildLineageIndex(rows);
+  const spliceLineage = loadSpliceLineage(dir, baseLineageIndex);
+  const ctx = {
+    spliceLineage,
+    ownedShasByOrder: new Map(),
+  };
+  for (const [shot, shotEntries] of entriesByShot.entries()) {
+    const issues = verifyShotCutLineage(dir, rows, shot, shotEntries, ctx);
+    requireOrder(issues.length === 0, issues.map(i => i.message).join('；'));
+  }
 }
 
 function assertLegacySegmentsMatchBoard(legacyMap, built) {
@@ -1666,7 +1863,13 @@ function requireLegacy(dir, rows) {
 }
 
 // 统一核对一张旧卡与已登记映射的一致性（reply / upgrade / 跨卡评估共用同一口径）。
-function verifyLegacyCardAgainstMap(dir, rows, legacyMap, previewCard, { now, checkDraftExpiry = false } = {}) {
+function verifyLegacyCardAgainstMap(
+  dir,
+  rows,
+  legacyMap,
+  previewCard,
+  { now, checkDraftExpiry = false, verifyCuts = false } = {},
+) {
   verifyLegacyManifestUnchanged(dir, legacyMap);
   requireOrder(
     Boolean(previewCard && previewCard.legacy && previewCard.manifest_sha256 === legacyMap.manifest_sha256),
@@ -1700,6 +1903,16 @@ function verifyLegacyCardAgainstMap(dir, rows, legacyMap, previewCard, { now, ch
       }
     }
   }
+  if (verifyCuts) {
+    const cardShots = [
+      ...new Set(
+        (legacyMap.entries || [])
+          .filter(e => e.card === previewCard.card && e.card_segment === previewCard.segment)
+          .map(e => e.shot),
+      ),
+    ];
+    verifyLegacySnapshotCuts(dir, rows, legacyMap, cardShots);
+  }
   return mappedCard;
 }
 
@@ -1726,6 +1939,7 @@ function verifyLegacyDraftEntry(dir, rows, legacyMap, previewCard, binding, now)
   if (mappedEntry.source_sha256) {
     requireOrder(actualSrcSha === mappedEntry.source_sha256, '映射原稿文件已变更');
   }
+  verifyLegacySnapshotCuts(dir, rows, legacyMap, [binding.shot]);
   return mappedEntry;
 }
 
@@ -2150,7 +2364,9 @@ function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
   const coveredLocalKeys = new Set();
   const coveredBoardShots = new Set();
   const shotDraftEntries = new Map();
+  const shotAllEntries = new Map();
   const ownedShasByOrder = new Map();
+  const validDraftOrders = new Set();
   const prodSegMap = new Map();
 
   for (let i = 0; i < rawEntries.length; i += 1) {
@@ -2192,20 +2408,8 @@ function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
       }
     }
 
-    let actualCutSha = null;
-    if (!entry.cut_file || !SHA256_HEX_RE.test(entry.cut_sha256)) {
-      addIssue('BAD_CUT_CLIP', `${rowLabel} 缺少入剪文件路径或 64 位 SHA-256`);
-    } else {
-      try {
-        const cutAbs = legacyFile(dir, entry.cut_file, '入剪片段');
-        actualCutSha = sha256File(cutAbs);
-        if (actualCutSha !== entry.cut_sha256) {
-          addIssue('CUT_SHA_MISMATCH', `${rowLabel} 入剪片段指纹不符（映射 ${entry.cut_sha256}，实测 ${actualCutSha}）`, { shot: entry.shot });
-        }
-      } catch (err) {
-        addIssue('CUT_FILE_MISSING', `${rowLabel} ${err.message}`, { shot: entry.shot });
-      }
-    }
+    if (!shotAllEntries.has(entry.shot)) shotAllEntries.set(entry.shot, []);
+    shotAllEntries.get(entry.shot).push({ ...entry, _rowLabel: rowLabel });
 
     if (entry.kind === 'local') {
       const localKey = `${entry.card_segment}|${entry.shot}`;
@@ -2251,7 +2455,10 @@ function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
       const ownedShas = validDraftOrder
         ? collectOrderOwnedShas(dir, rows, entry.order_id, entry.shot)
         : new Set();
-      if (validDraftOrder) ownedShasByOrder.set(entry.order_id, ownedShas);
+      if (validDraftOrder) {
+        validDraftOrders.add(entry.order_id);
+        ownedShasByOrder.set(entry.order_id, ownedShas);
+      }
 
       if (!entry.source_draft) {
         addIssue('MISSING_SOURCE_DRAFT', `${rowLabel} 缺少原稿路径`, { shot: entry.shot });
@@ -2303,7 +2510,7 @@ function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
       }
 
       if (!shotDraftEntries.has(entry.shot)) shotDraftEntries.set(entry.shot, []);
-      shotDraftEntries.get(entry.shot).push({ ...entry, _actualCutSha: actualCutSha });
+      shotDraftEntries.get(entry.shot).push(entry);
     }
 
     if (!prodSegMap.has(entry.prod_segment)) {
@@ -2322,60 +2529,14 @@ function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
     entries.push(entry);
   }
 
-  // 核对入剪片段与源单号同源（单源直核该单；双源核拼接记录或账本来路）
+  // 核对入剪片段指纹与源单号同源（单源/双源/本机镜复用同一核心核验函数）
   const baseLineageIndex = buildLineageIndex(rows);
   const spliceLineage = loadSpliceLineage(dir, baseLineageIndex);
-  for (const [shot, list] of shotDraftEntries.entries()) {
-    if (list.length === 1) {
-      const e = list[0];
-      const owned = ownedShasByOrder.get(e.order_id);
-      if (owned && e._actualCutSha && !owned.has(e._actualCutSha)) {
-        addIssue(
-          'CUT_ORDER_MISMATCH',
-          `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路`,
-          { shot, order_id: e.order_id },
-        );
-      }
-    } else if (list.length > 1) {
-      const ownedSets = list.map(e => ownedShasByOrder.get(e.order_id) || new Set());
-      const checkedCuts = new Set();
-      for (const e of list) {
-        if (!e._actualCutSha || checkedCuts.has(e._actualCutSha)) continue;
-        checkedCuts.add(e._actualCutSha);
-        const spliceNode = spliceLineage.nodes.get(e._actualCutSha);
-        if (spliceNode) {
-          const shotOk = !spliceNode.shot || spliceNode.shot === shot;
-          const bijectionOk = hasBijectiveOwnedMatch(spliceNode.input_shas, ownedSets);
-          if (!shotOk || !bijectionOk) {
-            addIssue(
-              'CUT_ORDER_MISMATCH',
-              `双源镜 ${shot} 拼接稿的两份原稿必须各自属于本镜对应的两个映射单号`,
-              { shot },
-            );
-          }
-        } else {
-          // 无哈希拼接记录时，仅接受本镜专属的 import/render 账本记录，且需配对本镜双源拼接说明或双单号引用（不走全片账本兜底）。
-          const shotRecord = rows.find(
-            r =>
-              r &&
-              (r.type === 'import' || r.type === 'render') &&
-              r.shot === shot &&
-              Array.isArray(r.files) &&
-              r.files.some(f => typeof f?.sha256 === 'string' && f.sha256.trim().toLowerCase() === e._actualCutSha),
-          );
-          const hasDualEvidence =
-            Boolean(shotRecord) &&
-            (findShotDualSpliceMatch(dir, shot, ownedSets) ||
-              list.every(item => noteHasExactOrderToken(shotRecord.note, item.order_id)));
-          if (!hasDualEvidence) {
-            addIssue(
-              'CUT_ORDER_MISMATCH',
-              `双源镜 ${shot} 入剪片段 ${e.cut_file} 不属于本镜两份映射原稿的拼接来路`,
-              { shot },
-            );
-          }
-        }
-      }
+  const cutCheckCtx = { spliceLineage, ownedShasByOrder, validDraftOrders };
+  for (const [shot, list] of shotAllEntries.entries()) {
+    for (const issue of verifyShotCutLineage(dir, rows, shot, list, cutCheckCtx)) {
+      const { code, message, ...extra } = issue;
+      addIssue(code, message, extra);
     }
   }
 
@@ -2852,9 +3013,13 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       if (card.legacy) {
         const activeMap = requireLegacy(dir, rows);
         requireOrder(typeof reply.text === 'string' && reply.text.includes(card.card), '本人回复原文缺少卡号');
-        // 整卡过期校验仅用于已登记迁入映射的片；无映射旧片保持原有按单草稿校验行为。
+        // 整卡过期与入剪快照校验仅用于已登记迁入映射的片；无映射旧片保持原有按单草稿校验行为。
         if (activeMap && reply.decision === '通过') {
-          verifyLegacyCardAgainstMap(dir, rows, activeMap, card, { now, checkDraftExpiry: true });
+          verifyLegacyCardAgainstMap(dir, rows, activeMap, card, {
+            now,
+            checkDraftExpiry: true,
+            verifyCuts: true,
+          });
         }
       }
       const shots = card.legacy ? card.shots : card.drafts.map(id => latestDraft(rows,id).shot);
