@@ -1,3 +1,6 @@
+import { fileURLToPath } from 'node:url';
+import { mergedKnowledge, knowledgeLines } from '../../approve-exec/scripts/lib/knowledge-refresh.mjs';
+import { specialtyCandidates } from '../../approve-exec/scripts/lib/specialty.mjs';
 import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.mjs';
 import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { createHash } from 'node:crypto';
@@ -916,6 +919,42 @@ export function handoffCloseout(handoff) {
   }
 }
 
+function writeCandidate(record) {
+  const script = fileURLToPath(new URL('../../approve-exec/scripts/evolution-note.mjs', import.meta.url));
+  const reply = JSON.parse(execFileSync(process.execPath, [script, 'accepted'], {
+    input: JSON.stringify(record), encoding: 'utf8', stdio: 'pipe', timeout: 30000,
+  }));
+  if (reply.ok !== true || typeof reply.recorded !== 'boolean') throw new Error('候选回执待核');
+  return reply.recorded;
+}
+
+// 只使用 BUILD 已核原件的通过记录。交接中的摘要不提供事实、主体或授权。
+export function recordKnowledge(rows, bundle, receipt, originals, write = writeCandidate) {
+  const pending = { status: '待核' };
+  if (!rows.length) return {};
+  if (!bundle?.ok || receipt.result !== '通过' || receipt.state !== 'closed' ||
+      !Number.isSafeInteger(receipt.id) || receipt.id < 1 || receipt.login !== BUILD_LOGIN) return pending;
+  const candidates = [];
+  for (const { record, head, author, item, repo, issue, paths, scope } of rows) {
+    if (!record.knowledge.roles.acceptance.specialty || !record.facts?.length) continue;
+    for (const { sc, actor, reference, path, fact } of record.facts) {
+      const proof = bundle.sc_results.find(r => r.sc_id === sc && r.result === '通过' &&
+        r.claimant === 'build' && r.original_verified && r.actual_actor === actor &&
+        (r.claim_mode === 'direct_run' ? actor === 'build' : r.claim_mode === 'cited' && r.cited_from === actor));
+      const verified = proof?.records.some(r => r.record_ref === reference && r.task === item &&
+        r.actor === actor && r.version === head && r.outcome === 'passed' && r.scope.executed > 0);
+      const original = originals?.[reference];
+      if (!verified || !scope.includes(path) || !paths.includes(path) || fact?.kind !== 'engineering' ||
+          !original?.facts?.some(f => f.path === path && hashObject(f.fact) === hashObject(fact))) return pending;
+      const entry = { repo, author, issue, head, version: 1, workflow: 'task', scope: [path],
+        verdict: 'pass', acceptance: { type: 'build_pass', ref: receipt.id, head }, facts: [fact] };
+      if (!specialtyCandidates(entry, process.env.APPROVE_EXEC_SPECIALTY).length) return pending;
+      candidates.push(entry);
+    }
+  }
+  return { status: '已核', recorded: candidates.filter(entry => write(entry)).length };
+}
+
 export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options = {}) {
   const now = Date.now();
   const report = snapshot(gh, ref);
@@ -1009,7 +1048,12 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
         verification: verificationBundle,
       }
     : (archive ? { sc: scDecision, audit, archive } : audit.length ? { sc: scDecision, audit } : scDecision);
-  const decision = hashObject(decisionPayload);
+  const knowledge = result === '通过' ? mergedKnowledge(gh, merged, options.knowledgeFile) : [];
+  const lines = knowledgeLines(knowledge);
+  const published = (report.handoffs.at(-1)?.comment.body ?? '').split(/\r?\n/).filter(l => l.startsWith('任务索引 '));
+  if (result === '通过' && process.env.APPROVE_EXEC_SPECIALTY &&
+      hashObject([...published].sort()) !== hashObject([...lines].sort())) throw new Error('终验索引与交接不符，待核');
+  const decision = hashObject(lines.length ? { decisionPayload, lines } : decisionPayload);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
@@ -1020,6 +1064,22 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     comment_url: retry ? latest.comment.html_url : null,
     ...(verificationBundle ? { verification: verificationBundle } : {}),
   };
+  function finishLearning() {
+    if (!knowledge.length || !knowledge.some(k => k.record.facts?.length)) return;
+    try {
+      const comment = history(readComments(gh, path + '/comments')).verdicts.at(-1);
+      if (!comment || comment.revision !== report.revision || comment.decision !== decision ||
+          comment.comment.html_url !== reply.comment_url || audit.length ||
+          hashObject(knowledgeLines(mergedKnowledge(gh, merged, options.knowledgeFile))) !== hashObject(lines))
+        throw new Error('回执待核');
+      reply.learning = recordKnowledge(knowledge, verificationBundle, {
+        result: comment.result, id: comment.comment.id, login: login(comment.comment),
+        state: readIssue(gh, report.root.repo, report.root.number).state,
+      }, externalOriginals, options.writeCandidate);
+    } catch {
+      reply.learning = { status: '待核' };
+    }
+  }
   if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
   const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
   if (result === '通过' && observations.length) reply.background_observations = observations;
@@ -1036,6 +1096,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       const write = writer(report.root.repo.split('/')[0]);
       write('PATCH', path, { body: marked });
     }
+    finishLearning();
     return { ...reply, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
   }
   const canAccept = isOpenForAccept(report) || (retry && canRetryClosedStandalone(report, result, latest));
@@ -1111,6 +1172,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       ...(stateChanged ? (state === 'closed' ? { state, state_reason: 'completed' } : { state }) : {}),
     });
   }
+  finishLearning();
   const shouldCleanupLead = state === 'closed' || result === '待上线后核';
   return { ...reply, state, ...(shouldCleanupLead ? { lead_cleanup: leadCleanupOf(report.lead) } : {}) };
 }
@@ -1832,6 +1894,7 @@ export function parseAcceptCliArgs(argv) {
     options: {
       apply: { type: 'string' },
       originals: { type: 'string' },
+      'knowledge-refresh': { type: 'string' },
       'waive-manual': { type: 'boolean' },
       decision: { type: 'string' },
       reason: { type: 'string' },
@@ -1869,6 +1932,7 @@ export function parseAcceptCliArgs(argv) {
     target: positionals[0],
     applyPath: values.apply,
     originalsPath: values.originals?.trim(),
+    knowledgeFile: values['knowledge-refresh'],
     prRef: values.pr?.trim(),
     ghFixture: values['gh-fixture']?.trim(),
     now: undefined,
@@ -1932,7 +1996,7 @@ if (isMain(import.meta.url)) {
           env: ghAppEnv(repo.split('/')[0], { write: args[1] === 'upload', permissions: { contents: args[1] === 'upload' ? 'write' : 'read' } }),
           timeout: 120_000, maxBuffer: 1024 ** 3, stdio: ['ignore', 'pipe', 'pipe'],
         }),
-        originals !== null ? { originals } : {});
+        { originals, knowledgeFile: cli.knowledgeFile, ...(cli.ghFixture ? { writeCandidate: () => { throw new Error('隔离回放'); } } : {}) });
     }
     else if (cli.mode === 'waive') {
       result = waiveManual(gh, ref, {

@@ -1126,3 +1126,17 @@ test('#724 来源不变：交接保留实际执行主体、拦截 Lead 冒充亲
   });
   assert.ok(paidBypassProblems.some((m) => m.includes('本人独立验证')));
 });
+
+test('#745 重放交接只展示基准和差异指纹，不传原件与内部路径', () => {
+  const result = { baseline: { source: 'a'.repeat(64), version: 'b'.repeat(64) },
+    source: 'c'.repeat(64), version: 'd'.repeat(64), affected: ['private'] };
+  const row = { item: 'private#1', head: 'f'.repeat(40), result, record: { facts: ['private'] } };
+  const render = () => renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: RESULT,
+    scs: SCS, n: 2, knowledge: [row], now: '2026-10-30T08:00:00.000Z' });
+  const body = render();
+  assert.match(body, /任务索引 [a-f0-9]{64} 基准 a{64}\/b{64} 当前 c{64}\/d{64} 受影响 1 候选依据 [a-f0-9]{64}/);
+  assert.doesNotMatch(body, /private/);
+  assert.equal(render(), body);
+  row.record.facts = [];
+  assert.notEqual(render(), body);
+});

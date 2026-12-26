@@ -3051,3 +3051,42 @@ test('#724 归属与真实运行回归：SKILL.md 区分验收/引用/豁免/实
   assert.equal(ok.verification.by_actor.executor.direct_passed, 44);
   assert.equal(ok.verification.by_actor.build.direct_executed, 0);
 });
+
+test('#745 合法引用沿用执行者，原件与验收均核实后幂等落待审台账', async t => {
+  const { recordKnowledge, BUILD_LOGIN } = await import('../scripts/accept.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'learn-'));
+  const old = { ...process.env };
+  t.after(() => {
+    for (const key of ['APPROVE_EXEC_SPECIALTY', 'APPROVE_EXEC_EVOLUTION_DIR']) {
+      if (old[key] === undefined) delete process.env[key];
+      else process.env[key] = old[key];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  process.env.APPROVE_EXEC_EVOLUTION_DIR = dir;
+  const head = 'f'.repeat(40), path = 'skills/approve-exec/scripts/batch.mjs', repo = 'PraiseZhu/ai-workspace';
+  const item = repo + '#11', actor = 'executor', reference = 'https://github.com/' + repo + '/runs/31';
+  const fact = { module: 'dispatch', head, observation: 'confirmed', kind: 'engineering', state: 'active',
+    cause: 'b'.repeat(40), source: 'verification', event: 31, trigger: 1, impact: 2, correction: 3,
+    counterexample: 4, boundary: 5 };
+  const row = { item, repo, issue: 11, head, author: 'PraiseZhu', paths: [path], scope: [path],
+    record: { knowledge: { roles: { acceptance: { specialty: true } } },
+      facts: [{ sc: 'SC1', actor, reference, path, fact }] } };
+  const proof = { sc_id: 'SC1', result: '通过', claimant: 'build', actual_actor: actor, claim_mode: 'cited',
+    cited_from: actor, original_verified: true, records: [{ actor, version: head, record_ref: reference,
+      task: item, outcome: 'passed', scope: { executed: 1 } }] };
+  const receipt = { id: 123, login: BUILD_LOGIN, state: 'closed', result: '通过' };
+  const run = (changes = {}, receiptChanges = {}, originals = { [reference]: { facts: [{ path, fact }] } }) =>
+    recordKnowledge([row], { ok: true, sc_results: [{ ...proof, ...changes }] }, { ...receipt, ...receiptChanges }, originals);
+  for (const change of [{ actual_actor: 'build' }, { claim_mode: 'waived' }, { original_verified: false },
+    { cited_from: 'lead' }, { records: [] }]) assert.equal(run(change).status, '待核');
+  assert.equal(run({}, { login: 'other' }).status, '待核');
+  assert.equal(run({}, { state: 'open' }).status, '待核');
+  assert.equal(run({}, {}, {}).status, '待核');
+  assert.equal(run().recorded, 1);
+  assert.equal(run().recorded, 0);
+  const ledger = readFileSync(join(dir, 'ledger.json'), 'utf8');
+  assert.match(ledger, /proposal/);
+  assert.doesNotMatch(ledger, /batch\.mjs|PraiseZhu|https:/);
+});
