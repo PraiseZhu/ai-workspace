@@ -187,7 +187,7 @@ test('SC1 规则 3：同型号双卷条件齐全得出 pass；逐项去掉任一
     make: receipt('sess-make', 'acp', 'gemini-4-neon'),
     qc: receipt('sess-qc-1', 'pi', MUSE),
     qc_b: receipt('sess-qc-2', 'pi', MUSE),
-    lead: receipt('sess-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('sess-lead', 'codex', 'gpt-6.3-astra'),
   };
   assert.equal(ctx.recordVisionCli('S06', 1, perfectVision(key), { model: MUSE, route: 'video-qc', digestsFile: ctx.writeDigests({ make: goodDigests.make, qc: goodDigests.qc }) }).status, 0);
   assert.equal(ctx.recordVisionCli('S06', 1, perfectVision(key), { model: MUSE, route: 'video-qc-b', digestsFile: ctx.writeDigests({ make: goodDigests.make, qc_b: goodDigests.qc_b }) }).status, 0);
@@ -214,14 +214,17 @@ test('SC1 规则 3：同型号双卷条件齐全得出 pass；逐项去掉任一
   assert.equal(passRep.same_model_arbiter.crew.qc.session_id, 'sess-qc-1');
   assert.equal(passRep.same_model_arbiter.crew.qc_b.session_id, 'sess-qc-2');
 
-  // 主控用 codex/gpt-6.3-astra 也满足独立性
-  const astraLeadRep = ctx.runOk(
-    'qc', 'report', '--shot', 'S06', '--attempt', '1',
-    '--digests', ctx.writeDigests({ ...goodDigests, lead: receipt('sess-lead-2', 'codex', 'gpt-6.3-astra') }),
-    '--arbiter', arbiter.rel,
-    '--arbiter-sha256', arbiter.sha256,
-  );
-  assert.equal(astraLeadRep.result, 'pass', JSON.stringify(astraLeadRep));
+  // #691: 主控若为 Opus 5.6（含别名），裁定条件必须拒绝不得通过
+  for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'opus56']) {
+    const opus56LeadRep = ctx.runOk(
+      'qc', 'report', '--shot', 'S06', '--attempt', '1',
+      '--digests', ctx.writeDigests({ ...goodDigests, lead: receipt('sess-lead-56', 'cc', alias) }),
+      '--arbiter', arbiter.rel,
+      '--arbiter-sha256', arbiter.sha256,
+    );
+    assert.equal(opus56LeadRep.result, 'needs_human', `Opus 5.6 别名 ${alias} 禁任主控`);
+    assert.match(JSON.stringify(opus56LeadRep.needs_human_detail), /Opus 5\.6/);
+  }
 
   // 1. 去掉任一回执 → needs_human
   for (const dropKey of ['make', 'qc', 'qc_b', 'lead']) {
@@ -368,7 +371,7 @@ test('SC1 & 规则 2/3：两份卷都按真实路由登记为 video-qc-b（非�
   const makeRec = receipt('sess-make', 'acp', 'gemini-4-neon');
   const qcb1 = receipt('sess-qcb-1', 'pi', MUSE);
   const qcb2 = receipt('sess-qcb-2', 'pi', MUSE);
-  const leadRec = receipt('sess-lead', 'cc', 'claude-opus-5-6');
+  const leadRec = receipt('sess-lead', 'codex', 'gpt-6.3-astra');
 
   // 同一会话 sess-qcb-1 登记两次 video-qc-b → 不能算两份，仍为 pending
   const d1File = ctx.writeDigests({ make: makeRec, qc_b: qcb1 });
@@ -536,7 +539,7 @@ test('SC8 规则 4 & 5（静帧 + 同型号叠加）：手部更正齐全得出 
   const makeRec = receipt('sess-make', 'acp', 'gemini-4-neon');
   const qcb1 = receipt('sess-qcb-1', 'pi', MUSE);
   const qcb2 = receipt('sess-qcb-2', 'pi', MUSE);
-  const leadRec = receipt('sess-lead', 'cc', 'claude-opus-5-6');
+  const leadRec = receipt('sess-lead', 'codex', 'gpt-6.3-astra');
 
   const d1File = ctx.writeDigests({ make: makeRec, qc_b: qcb1 });
   const d2File = ctx.writeDigests({ make: makeRec, qc_b: qcb2 });
@@ -828,7 +831,7 @@ test('SC8 规则 4 & 5（视频用例）：旧片视频包只因手部误报时�
   const digests = {
     make: receipt('v-make', 'acp', 'gemini-4-neon'),
     qc: receipt('v-qc', 'pi', MUSE),
-    lead: receipt('v-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('v-lead', 'codex', 'gpt-6.3-astra'),
   };
   const dFile = ctx.writeDigests(digests);
 
@@ -915,7 +918,7 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   const dAll = {
     make: d1.make,
     qc_b: [d1.qc_b, d2.qc_b],
-    lead: receipt('o-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('o-lead', 'codex', 'gpt-6.3-astra'),
   };
   ctxOnlyArb.recordVisionCli('S07', 1, perfectVision(key3), { model: MUSE, route: 'video-qc-b', digestsFile: ctxOnlyArb.writeDigests(d1) });
   ctxOnlyArb.recordVisionCli('S07', 1, perfectVision(key3), { model: MUSE, route: 'video-qc-b', digestsFile: ctxOnlyArb.writeDigests(d2) });
@@ -945,7 +948,7 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   const legDigests = {
     make: receipt('l-make', 'acp', 'gemini-4-neon'),
     qc: receipt('l-qc', 'pi', MUSE),
-    lead: receipt('l-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('l-lead', 'codex', 'gpt-6.3-astra'),
   };
   const legRep = ctxLegacy.runOk('qc', 'report', '--shot', 'S07', '--attempt', '1', '--digests', ctxLegacy.writeDigests(legDigests));
   assert.equal(legRep.result, 'invalid');
@@ -979,14 +982,14 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   const dLead1 = {
     make: receipt('l3-make', 'acp', 'gemini-4-neon'),
     qc: receipt('l3-qc', 'pi', MUSE),
-    lead: receipt('l3-lead-1', 'cc', 'claude-opus-5-6'),
+    lead: receipt('l3-lead-1', 'codex', 'gpt-6.3-astra'),
   };
   const okLeadRec = ctxLegacy.recordVisionCli('S07', 3, perfectVision(keyLead), {
     model: MUSE, route: 'video-qc', digestsFile: ctxLegacy.writeDigests(dLead1),
   });
   assert.equal(okLeadRec.status, 0, okLeadRec.stdout + okLeadRec.stderr);
   assert.equal(JSON.parse(okLeadRec.stdout).record.crew.lead.session_id, 'l3-lead-1');
-  const dLeadSwapped = { ...dLead1, lead: receipt('l3-lead-2', 'cc', 'claude-opus-5-6') };
+  const dLeadSwapped = { ...dLead1, lead: receipt('l3-lead-2', 'codex', 'gpt-6.3-astra') };
   const swappedRep = ctxLegacy.runOk('qc', 'report', '--shot', 'S07', '--attempt', '3', '--digests', ctxLegacy.writeDigests(dLeadSwapped));
   assert.equal(swappedRep.result, 'invalid');
   assert.equal(swappedRep.invalid_reason, 'NOT_INDEPENDENT');
@@ -1006,7 +1009,7 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   const dlB = {
     make: dlA.make,
     qc_b: receipt('dl-qcb', 'pi', MUSE),
-    lead: receipt('dl-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('dl-lead', 'codex', 'gpt-6.3-astra'),
   };
   assert.equal(
     ctxDualLead.recordVisionCli('S06', 1, perfectVision(keyDL), {
@@ -1039,7 +1042,7 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   const ncDigests = {
     make: receipt('nc-make', 'acp', 'gemini-4-neon'),
     qc_b: [receipt('nc-qcb-1', 'pi', MUSE), receipt('nc-qcb-2', 'pi', MUSE)],
-    lead: receipt('nc-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('nc-lead', 'codex', 'gpt-6.3-astra'),
   };
   const ncRep = ctxNoCrew.runOk(
     'qc', 'report', '--shot', 'S07', '--attempt', '1',
@@ -1056,7 +1059,7 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
     make: receipt('nc-make', 'acp', 'gemini-4-neon'),
     qc: receipt('nc-qc-1', 'pi', MUSE),
     qc_b: receipt('nc-qcb-2', 'pi', MUSE),
-    lead: receipt('nc-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('nc-lead', 'codex', 'gpt-6.3-astra'),
   };
   const ncMixedRep = ctxNoCrew.runOk(
     'qc', 'report', '--shot', 'S07', '--attempt', '1',
@@ -1078,7 +1081,7 @@ test('单审回归：双 video-qc-b 异型号或未知型号不绕过规则 3、
   const hbQcA = receipt('hb-qc-a', 'pi', MUSE);
   const hbQcBOld = receipt('hb-qcb-OLD', 'pi', MUSE);
   const hbQcBNew = receipt('hb-qcb-NEW', 'pi', MUSE);
-  const hbLead = receipt('hb-lead', 'cc', 'claude-opus-5-6');
+  const hbLead = receipt('hb-lead', 'codex', 'gpt-6.3-astra');
   assert.equal(
     ctxHandBind.recordVisionCli('S06', 1, perfectVision(keyHB), {
       model: MUSE, route: 'video-qc', digestsFile: ctxHandBind.writeDigests({ make: hbMake, qc: hbQcA }),
@@ -1156,7 +1159,7 @@ test('#534 SC1：手部缺陷连带镜头契约题（shot_contract）答不过�
   const kfMake = receipt('sc1-kf-make', 'acp', 'gemini-4-neon');
   const kfQcb1 = receipt('sc1-kf-qcb1', 'pi', MUSE);
   const kfQcb2 = receipt('sc1-kf-qcb2', 'pi', MUSE);
-  const kfLead = receipt('sc1-kf-lead', 'cc', 'claude-opus-5-6');
+  const kfLead = receipt('sc1-kf-lead', 'codex', 'gpt-6.3-astra');
 
   const kfRec1 = JSON.parse(
     ctxKf.recordVisionCli('S06', 1, kfFailVision, {
@@ -1262,7 +1265,7 @@ test('#534 SC1：手部缺陷连带镜头契约题（shot_contract）答不过�
   const vidDigests = {
     make: receipt('sc1-v-make', 'acp', 'gemini-4-neon'),
     qc: receipt('sc1-v-qc', 'pi', MUSE),
-    lead: receipt('sc1-v-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('sc1-v-lead', 'codex', 'gpt-6.3-astra'),
   };
   const vidRec = JSON.parse(
     ctxVid.recordVisionCli('S07', 1, vidFail, {
@@ -1320,7 +1323,7 @@ function correctionFixture(t) {
   const digests = {
     make: receipt('sc2-make', 'acp', 'gemini-4-neon'),
     qc: receipt('sc2-qc', 'pi', MUSE),
-    lead: receipt('sc2-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('sc2-lead', 'codex', 'gpt-6.3-astra'),
   };
   const digestsFile = ctx.writeDigests(digests);
 
@@ -1607,7 +1610,7 @@ test('#534 SC3：程序检查仅报 event 且已校准时手部更正成立但�
   const digests = {
     make: receipt('sc3-make', 'acp', 'gemini-4-neon'),
     qc: receipt('sc3-qc', 'pi', MUSE),
-    lead: receipt('sc3-lead', 'cc', 'claude-opus-5-6'),
+    lead: receipt('sc3-lead', 'codex', 'gpt-6.3-astra'),
   };
   const digestsFile = ctx.writeDigests(digests);
   const rec = JSON.parse(
@@ -1705,7 +1708,7 @@ function voidFixture(t, {target = 1, other, duplicate = false} = {}) {
   ctx.runOk('qc', 'pack', '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe');
   const key = readJson(keyPath(ctx.e.libDir, 'synth-film', 'S07', 1));
   const make = receipt('maker', 'acp', 'gemini-4-neon');
-  const lead = receipt('leader', 'cc', 'claude-opus-5-6');
+  const lead = receipt('leader', 'codex', 'gpt-6.3-astra');
   const seats = [1, 2, 3, 4].map(i => receipt('reader-' + i, 'pi', MUSE));
   const dir = join(ctx.e.filmDir, 'qc/S07/v1');
   function add(i) {

@@ -535,7 +535,9 @@ test('orca-model-routing locks praise-review-light boundary and zero-accuracy-lo
     for (const id of ['praise-build', 'praise-decide', 'praise-write-logic', '-agy']) assert.ok(doc.includes(id));
   }
   for (const doc of [routing, codex, claudeDoc]) {
-    assert.match(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`、`video-lead`）用/);
+    assert.match(doc, /Claude（仅限 Opus 5\.5）只给 BUILD 主会话（`praise-build`）和 PR lead（`praise-decide`）用/);
+    assert.match(doc, /Opus 5\.6 禁任 BUILD、主控、导演、调度、独立审查与终验/);
+    assert.doesNotMatch(doc, /Claude 只给 BUILD 主会话和 lead（`praise-decide`、`video-lead`）用/);
     assert.doesNotMatch(doc, /PC Opus 提前/);
     assert.doesNotMatch(doc, /Cindy AI 只用国模|Cindy AI（`xd`）只用国模/);
   }
@@ -682,4 +684,56 @@ test('各工作入口都将已开 issue 交 BUILD，个人会话仅续办存量 
   const device = readFileSync(new URL('global-rules/real-device-check.md', repo), 'utf8');
   assert.match(device, /开了 issue 交 BUILD/);
   assert.doesNotMatch(device, /用户自己会话推进 PR/);
+});
+
+test('#691 共享规则与生成产物一致写明 Opus 5.6 禁任主控/审查/终验且禁碰工作台与已有 Skill', () => {
+  const restricted = readFileSync(new URL('claude/rules/restricted-executor.md', repo), 'utf8');
+  const routing = readFileSync(new URL('claude/rules/orca-model-routing.md', repo), 'utf8');
+  const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
+  const codex = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
+  const agy = readFileSync(new URL('global-rules/antigravity-AGENTS.md', repo), 'utf8');
+  const pi = readFileSync(new URL('global-rules/pi-AGENTS.md', repo), 'utf8');
+  const videoSkill = readFileSync(new URL('skills/video-studio/SKILL.md', repo), 'utf8');
+
+  for (const marker of [
+    'BUILD（`praise-build`）',
+    'PR 主控（`praise-decide`）',
+    '视频导演（`video-lead`',
+    '任务调度',
+    '独立审查',
+    '终验',
+    '工作台代码',
+    '已有 Skill',
+    '越界即停止并交回主控',
+  ]) {
+    assert.ok(restricted.includes(marker), `restricted-executor.md 缺 ${marker}`);
+  }
+  assert.ok(codex.includes(restricted.trim()), 'codex-AGENTS.md 必须包含 restricted-executor.md 原文');
+  for (const doc of [routing, claudeDoc, codex]) {
+    assert.ok(doc.includes('rules/restricted-executor.md'), '规则源须指向 rules/restricted-executor.md');
+    assert.doesNotMatch(doc, /`video-lead`.*备用 Opus 5\.6|备用 Opus 5\.6/);
+  }
+  for (const doc of [agy, pi]) {
+    assert.ok(doc.includes('rules/restricted-executor.md'), '端侧 AGENTS.md 须指向 rules/restricted-executor.md');
+  }
+  assert.doesNotMatch(videoSkill, /备用 Opus 5\.6/);
+  assert.match(videoSkill, /Opus 5\.6 严禁担任新旧片导演/);
+});
+
+test('#691 回归：global-rules/CLAUDE.md 保留既有红线约束不因压缩被削弱', () => {
+  const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
+  for (const must of [
+    '（不落盘/打印/进参数）',
+    '不同步 `<vault-path>`',
+    '（禁跑测试与 `xd` 国模）',
+  ]) {
+    assert.ok(claudeDoc.includes(must), `global-rules/CLAUDE.md 缺少既有红线「${must}」`);
+  }
+  const deployLine = claudeDoc.split(/\r?\n/).find(l => l.includes('**生产服务部署**'));
+  assert.ok(deployLine && deployLine.includes('须用户当次点名'), '生产服务部署须保留「须用户当次点名」');
+  const locLine = claudeDoc.split(/\r?\n/).find(l => l.includes('**PC 定位保持关闭**'));
+  assert.ok(
+    locLine && locLine.includes('放宽或动 `\\Praise\\LocationLock` / `C:\\ProgramData\\LocationLock` 须用户当次点名授权'),
+    'PC 定位保持关闭须保留「放宽或动 ... 须用户当次点名授权」',
+  );
 });

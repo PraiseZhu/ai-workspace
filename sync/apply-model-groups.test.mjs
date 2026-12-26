@@ -23,6 +23,7 @@ import {
   selectVideoRoutesForDevice,
   validateRoutesSpec,
   validateVideoRoutesSpec,
+  verifyModelGroups,
 } from './apply-model-groups.mjs';
 import { applyHarnessLive } from './apply-harness-live.mjs';
 import {
@@ -308,7 +309,7 @@ test('#380/#429 security invariants: Claude pinned on BUILD and explicit on lead
     if (id === 'video-qc-b') {
       assert.equal(candidates.length, 1, 'Legacy QC B must stop when Muse is unavailable');
     } else {
-      assert.ok(distinct.size >= (['praise-review', 'praise-review-agy', 'praise-review-deep', 'praise-review-deep-agy', 'praise-im', 'praise-write-logic', 'video-make'].includes(id) ? 1 : 2), id);
+      assert.ok(distinct.size >= (['praise-review', 'praise-review-agy', 'praise-review-deep', 'praise-review-deep-agy', 'praise-im', 'praise-write-logic', 'video-lead', 'video-make'].includes(id) ? 1 : 2), id);
     }
     for (const c of candidates) {
       assert.notEqual(c.providerId, 'art-cindy', `${id} must not reference removed art-cindy gateway`);
@@ -317,7 +318,7 @@ test('#380/#429 security invariants: Claude pinned on BUILD and explicit on lead
         assert.doesNotMatch(c.model, /^(anthropic|openai|google|x-ai)\/|gpt|gemini|grok/i, id);
       }
       const isClaude = c.providerId === 'anthropic' || /claude|opus|sonnet|haiku/i.test(c.model);
-      if (id === 'video-lead' || SPEC.claudeAllowedRoutes.includes(id)) {
+      if (SPEC.claudeAllowedRoutes.includes(id)) {
         if (c.agentKind === 'acp' && c.model === 'claude-opus-5-5') {
           assert.equal(id, 'praise-decide');
           assert.deepEqual(c, { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC', effort: 'high' });
@@ -1105,7 +1106,6 @@ test('video definition: 4 routes, all video-, every source on the vision-verifie
   for (const route of VIDEO.routes) {
     assert.ok(route.note && route.note.length <= 300, `${route.id} note`);
     for (const c of route.candidates) {
-      if (route.id === 'video-lead' && c.agentKind === 'cc') continue;
       assert.ok(verified.has(`${c.model}@${c.at}`), `${route.id} ${c.model}@${c.at}`);
       assert.notEqual(c.providerId, 'anthropic', `${route.id} must not use anthropic`);
       assert.doesNotMatch(c.model, /claude/i, `${route.id} must not use Claude`);
@@ -1251,7 +1251,7 @@ test('#478 video routes table', () => {
   const NEON = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const HELIUM = `gemini-helium@PC/${ANTIGRAVITY}`;
   const TABLE = {
-    'video-lead': ['xhigh', [SUB + ':xhigh', 'claude-opus-5-6@US-Linux/anthropic:high']],
+    'video-lead': ['xhigh', [SUB + ':xhigh']],
     'video-make': ['medium', [NEON + ':medium']],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
     'video-qc-b': ['xhigh', [EMBER]],
@@ -1809,4 +1809,355 @@ test('#662 review P2s: legacy preview rejected, legacy receipt rolls back reserv
   assert.ok(blocked5.error);
   assert.equal(blocked5.results[0].action, 'error');
   assert.deepEqual(blocked5.results[0].drift, ['praise-review']);
+});
+
+test('#691 存量与增量同步：安全移除受管路由中的 Opus 5.6 候选、保留手调与非冲突项、无法安全迁移时阻断并报告、回滚不恢复 5.6', (t) => {
+  // 1. 仓库定义校验拒绝任何视频或工作台路由里的 Opus 5.6 及其别名
+  for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'anthropic/claude-opus-5-6', 'opus56']) {
+    const badVideo = structuredClone(VIDEO);
+    badVideo.routes.find(r => r.id === 'video-lead').candidates.push({
+      agentKind: 'cc', providerId: 'anthropic', model: alias, at: 'US-Linux', merged: 'auto:anthropic', effort: 'high',
+    });
+    assert.throws(() => validateVideoRoutesSpec(badVideo, SPEC), /Opus 5\.6/);
+
+    const badPr = structuredClone(SPEC);
+    badPr.routes.find(r => r.id === 'praise-decide').candidates[0].model = alias;
+    assert.throws(() => validateRoutesSpec(badPr), /Opus 5\.6/);
+  }
+
+  // 2. 已存在的 video-lead（带手调名、备注、自定义字段与 5.6 备用）和漂移的 praise-build（含 5.6 + 非冲突候选）：
+  //    仅剥离 Opus 5.6，保留手调字段与非冲突候选，video-* 不进 managed 快照，praise-build 仍保留在 drift
+  const astraCandidate = VIDEO_STORED_ON_M4().find(r => r.id === 'video-lead').candidates[0];
+  const opus56Candidate = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-6',
+    agentDeviceId: DEV['US-Linux'],
+    merged: { id: 'auto:anthropic', model: 'claude-opus-5-6' },
+    effort: 'high',
+  };
+  const handEditedVideoLead = {
+    id: 'video-lead',
+    name: 'My Custom Film Director',
+    note: '手调备注保留',
+    strategy: 'order',
+    effort: 'xhigh',
+    customTag: 'keep-me',
+    candidates: [astraCandidate, opus56Candidate],
+  };
+  const driftedBuild = {
+    id: 'praise-build',
+    name: 'My Hand-Edited BUILD',
+    strategy: 'order',
+    effort: 'xhigh',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', agentDeviceId: DEV['US-Google'], effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', agentDeviceId: DEV.PC, effort: 'high' },
+    ],
+  };
+  const customUserRoute = {
+    id: 'user-private-route',
+    name: 'User Custom',
+    strategy: 'order',
+    candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', effort: 'high' }],
+  };
+  const file = writeModelGroups(t, [handEditedVideoLead, driftedBuild, customUserRoute]);
+
+  // 同步前 --verify 检出两个受管路由含禁用 Opus 5.6，且输出脱敏
+  const beforeVerify = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(beforeVerify.ok, false);
+  assert.deepEqual(beforeVerify.files[0].forbiddenHits.map(h => h.id).sort(), ['praise-build', 'video-lead']);
+  assert.equal(JSON.stringify(beforeVerify).includes(SPEC.ownerId), false);
+
+  // 执行同步
+  const synced = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(synced.error, undefined);
+  assert.equal(synced.results[0].action, 'updated');
+  assert.deepEqual(synced.results[0].sanitized.sort(), ['praise-build', 'video-lead']);
+  assert.ok(synced.results[0].drift.includes('praise-build'));
+
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  const liveVideoLead = after.routes.find(r => r.id === 'video-lead');
+  assert.equal(liveVideoLead.name, 'My Custom Film Director');
+  assert.equal(liveVideoLead.note, '手调备注保留');
+  assert.equal(liveVideoLead.customTag, 'keep-me');
+  assert.deepEqual(liveVideoLead.candidates, [astraCandidate]);
+
+  const liveBuild = after.routes.find(r => r.id === 'praise-build');
+  assert.equal(liveBuild.name, 'My Hand-Edited BUILD');
+  assert.deepEqual(liveBuild.candidates.map(c => c.model), ['gemini-4-carbon']);
+
+  // 非受管用户路由原样保留
+  assert.deepEqual(after.routes.find(r => r.id === 'user-private-route'), customUserRoute);
+  // video-lead 不进 .workspace-routes managed 快照
+  const state = JSON.parse(readFileSync(file + '.workspace-routes', 'utf8'));
+  assert.equal(state.managed['video-lead'], undefined);
+
+  // 同步后 verifyModelGroups 全绿且不含任何设备 ID 或 ownerId
+  const afterVerify = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(afterVerify.ok, true);
+  assert.deepEqual(afterVerify.files[0].forbiddenHits, []);
+  assert.deepEqual(afterVerify.files[0].missingExpectedRoutes, []);
+  assert.ok(afterVerify.unverified.length > 0);
+  const serialized = JSON.stringify(afterVerify);
+  for (const secret of [SPEC.ownerId, ...Object.values(DEV)]) {
+    assert.equal(serialized.includes(secret), false, '脱敏回读不得包含真实 ID');
+  }
+
+  // 回滚不得恢复被剥离的 Opus 5.6 候选
+  const rollbackRes = applyToFile(file, [], PREFIX, { rollback: synced.results[0].receipt });
+  assert.ok(['updated', 'unchanged'].includes(rollbackRes.action));
+  const afterRollback = JSON.parse(readFileSync(file, 'utf8'));
+  for (const id of ['video-lead', 'praise-build']) {
+    const r = afterRollback.routes.find(x => x.id === id);
+    assert.equal(r.candidates.some(c => /opus[-_.\s/]*5[-_.\s]?6/i.test(c.model)), false, `${id} 回滚不得恢复 5.6`);
+  }
+
+  // 3. 无法安全迁移的场景（仅剩 0 候选、仅剩 fallback 候选、重复路由 id、含 parent 子路由）必须阻断并报告，不动原文件
+  const unsafeCases = [
+    { label: 'solo-56', routes: [{ id: 'video-lead', name: 'Only 5.6', strategy: 'order', candidates: [opus56Candidate] }] },
+    {
+      label: 'fallback-only',
+      routes: [{
+        id: 'praise-review', name: 'Review', strategy: 'order',
+        candidates: [opus56Candidate, { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'max' }],
+      }],
+    },
+    {
+      label: 'duplicate-id',
+      routes: [handEditedVideoLead, { ...handEditedVideoLead, name: 'Dup' }],
+    },
+    {
+      label: 'parent-subroute',
+      routes: [{ ...handEditedVideoLead, parent: 'video-root' }],
+    },
+  ];
+  for (const { label, routes: badRoutes } of unsafeCases) {
+    const badFile = writeModelGroups(t, badRoutes);
+    const originalBytes = readFileSync(badFile, 'utf8');
+    const res = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [badFile], spec: SPEC, videoSpec: VIDEO });
+    assert.ok(res.error, `${label} 必须阻断并报错`);
+    assert.equal(res.results[0].action, 'error', label);
+    assert.ok(res.results[0].blockedReasons?.length > 0, `${label} 应返回 blockedReasons`);
+    assert.equal(readFileSync(badFile, 'utf8'), originalBytes, `${label} 阻断后不得改动磁盘文件`);
+  }
+});
+
+test('#691 回归：video-lead 含 Opus 5.6 + Opus 5.5 时预览与写入均先拒写且磁盘不动', (t) => {
+  const opus56 = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', effort: 'high' };
+  const opus55 = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'high' };
+  const astra = { agentKind: 'codex', providerId: 'openai-sub-x', model: 'gpt-6.3-astra', effort: 'xhigh' };
+  const file = writeModelGroups(t, [{ id: 'video-lead', name: 'Lead', strategy: 'order', candidates: [opus56, opus55] }]);
+  const before = readFileSync(file, 'utf8');
+  const desired = [{ id: 'praise-test', name: 'Test', strategy: 'order', candidates: [astra] }];
+
+  // 预览阶段就要拒绝
+  assert.throws(() => applyToFile(file, desired, PREFIX, { dryRun: true }), /阻断|禁用|无法安全/);
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.equal(existsSync(file + '.workspace-routes'), false);
+
+  // 实写与重试都拒绝且绝不改盘、不落状态文件
+  for (let i = 0; i < 2; i++) {
+    assert.throws(() => applyToFile(file, desired, PREFIX, { dryRun: false }), /阻断|禁用|无法安全/);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    assert.equal(existsSync(file + '.workspace-routes'), false);
+  }
+});
+
+test('#691 回归：--verify 对空列表、不存在文件、缺期望受管路由、空候选均返回 ok=false，且读取报错不泄露路径与 owner', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-guard-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // 1. 空文件列表不得假绿
+  const emptyRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(emptyRes.ok, false);
+
+  // 2. 显式 --file 不存在必须 ok=false 且 CLI 非零退出
+  const missingFile = join(dir, 'never-exists.json');
+  const missingRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [missingFile], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.files[0].exists, false);
+  assert.equal(missingRes.files[0].ok, false);
+  const cliMissing = spawnSync(
+    process.execPath,
+    [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--verify', '--device', 'm4-pro', '--file', missingFile, '--json'],
+    { encoding: 'utf8' },
+  );
+  assert.notEqual(cliMissing.status, 0, 'CLI --verify --file 不存在时必须非零退出');
+
+  // 3. 缺期望受管路由（删掉 praise-build / 缺 video-*）必须 ok=false
+  const partialFile = join(dir, 'partial.json');
+  writeFileSync(partialFile, JSON.stringify({
+    routes: [{ id: 'video-lead', candidates: [{ agentKind: 'codex', providerId: 'openai-sub-x', model: 'gpt-6.3-astra', effort: 'xhigh' }] }],
+  }));
+  const partialRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [partialFile], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(partialRes.ok, false);
+  assert.equal(partialRes.files[0].ok, false);
+  assert.ok(partialRes.files[0].missingExpectedRoutes.length > 0);
+
+  // 4. 全部期望路由都在但其中某条仅剩空候选列表，必须 ok=false
+  const fullRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ].map(r => (r.id === 'video-lead' ? { ...r, candidates: [] } : r));
+  const emptyCandFile = join(dir, 'empty-cand.json');
+  writeFileSync(emptyCandFile, JSON.stringify({ routes: fullRoutes }));
+  const emptyCandRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [emptyCandFile], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(emptyCandRes.ok, false);
+  assert.equal(emptyCandRes.files[0].ok, false);
+
+  // 5. IO 读取报错（ENOTDIR）不得泄露绝对路径或 ownerId
+  const blocker = join(dir, 'blocker-file');
+  writeFileSync(blocker, 'x');
+  const badIoPath = join(blocker, 'owners', 'SECRET_OWNER_999', 'model-groups.json');
+  const ioRes = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [badIoPath], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(ioRes.ok, false);
+  assert.equal(ioRes.files[0].ok, false);
+  assert.match(ioRes.files[0].error, /ENOTDIR/);
+  const dumped = JSON.stringify(ioRes);
+  assert.equal(dumped.includes(dir), false, '报错输出不得包含绝对目录路径');
+  assert.equal(dumped.includes('SECRET_OWNER_999'), false, '报错输出不得包含 ownerId');
+});
+
+test('#691 复审回归：--verify 对无法识别 model/harness 身份的候选记为未验证并 ok=false（非零退出），且同步不覆盖手调配置', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-unident-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ];
+
+  for (const [label, badCandidates] of [
+    ['empty-object', [{}]],
+    ['null-entry', [null]],
+    ['unknown-model', [{ agentKind: 'cc', providerId: 'anthropic', model: 'unknown' }]],
+    ['bad-harness', [{ agentKind: 'bad-engine', providerId: 'anthropic', model: 'claude-opus-5-5' }]],
+  ]) {
+    const routes = baseRoutes.map(r => (r.id === 'praise-build' ? { ...r, name: 'HandEdited', candidates: badCandidates } : r));
+    const file = join(dir, `${label}.json`);
+    writeFileSync(file, JSON.stringify({ routes }));
+
+    const report = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(report.ok, false, `${label}: 必须 ok=false`);
+    assert.equal(report.files[0].ok, false, `${label}: file report 必须 ok=false`);
+    assert.ok(report.files[0].unverifiedRoutes?.some(u => u.id === 'praise-build' && u.reason), `${label}: 应记入 unverifiedRoutes 并写明原因`);
+    assert.ok(report.unverified.some(line => line.includes('praise-build')), `${label}: 顶层 unverified 应记录该未验证入口`);
+
+    if (label === 'empty-object' || label === 'null-entry') {
+      const cli = spawnSync(
+        process.execPath,
+        [join(REPO_ROOT, 'sync', 'apply-model-groups.mjs'), '--verify', '--device', 'm4-pro', '--file', file, '--json'],
+        { encoding: 'utf8' },
+      );
+      assert.notEqual(cli.status, 0, `${label}: CLI --verify 必须非零退出`);
+      const parsed = JSON.parse(cli.stdout);
+      assert.equal(parsed.ok, false, `${label}: CLI 输出必须 ok=false`);
+    }
+
+    // 同步不得覆盖手调配置
+    const before = readFileSync(file, 'utf8');
+    const synced = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(synced.error, undefined, `${label}: 普通同步不得误覆盖手调配置`);
+    const afterBuild = JSON.parse(readFileSync(file, 'utf8')).routes.find(r => r.id === 'praise-build');
+    assert.equal(afterBuild.name, 'HandEdited', `${label}: 手调名称应保留`);
+    assert.deepEqual(afterBuild.candidates, badCandidates, `${label}: 手调候选不得被覆盖`);
+    assert.equal(readFileSync(file, 'utf8'), before, `${label}: 全量已存在路由时磁盘不动`);
+  }
+});
+
+test('#691 复审回归：merged.model 命中 Opus 5.6 时只记录实际匹配型号并标出来源字段', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-merged-56-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ];
+  const routes = baseRoutes.map(r => (
+    r.id === 'praise-build'
+      ? {
+          ...r,
+          candidates: [
+            {
+              agentKind: 'cc',
+              providerId: 'anthropic',
+              model: 'claude-opus-5-5',
+              effort: 'xhigh',
+              merged: { model: 'claude-opus-5-6' },
+            },
+          ],
+        }
+      : r
+  ));
+  const file = join(dir, 'merged-56.json');
+  writeFileSync(file, JSON.stringify({ routes }));
+
+  const report = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(report.ok, false);
+  const hit = report.files[0].forbiddenHits.find(h => h.id === 'praise-build');
+  assert.ok(hit, 'praise-build 必须命中 forbiddenHits');
+  assert.equal(hit.models.some(m => m.includes('claude-opus-5-5')), false, '不得把未命中的外层 claude-opus-5-5 记进 models');
+  assert.ok(hit.models.some(m => m.includes('merged.model') && m.includes('claude-opus-5-6')), 'models 须记录实际命中的 claude-opus-5-6 并标出 merged.model');
+  assert.deepEqual(hit.matches, [{ field: 'merged.model', value: 'claude-opus-5-6' }]);
+});
+
+test('#691 三轮回归：video-lead 仅剩不可识别模型或非法 harness 候选时预览与实写均阻断不动盘，有效 Astra 照常剥离', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'migrate-identity-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseRoutes = [
+    ...selectRoutesForDevice(SPEC, 'm4-pro'),
+    ...selectVideoRoutesForDevice(VIDEO, SPEC, 'm4-pro'),
+  ];
+  const opus56 = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', effort: 'high' };
+  const baseAstra = baseRoutes.find(r => r.id === 'video-lead').candidates[0];
+
+  for (const [tag, agentKind, model] of [
+    ['unknown-model', 'codex', 'unknown'],
+    ['bad-harness', 'bad-engine', 'gpt-6.3-astra'],
+  ]) {
+    await t.test(`5.6 + ${tag} 预览与实写均阻断且磁盘不动`, () => {
+      const routes = baseRoutes.map(r => (
+        r.id === 'video-lead'
+          ? { ...r, candidates: [opus56, { ...baseAstra, agentKind, model }] }
+          : r
+      ));
+      const file = join(dir, `${tag}.json`);
+      const initial = JSON.stringify({ routes });
+      writeFileSync(file, initial);
+
+      const preview = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], dryRun: true, spec: SPEC, videoSpec: VIDEO });
+      assert.ok(preview.error, `${tag}: 预览阶段必须阻断`);
+      assert.equal(preview.results[0].action, 'error', `${tag}: 预览 action 必须为 error`);
+      assert.ok(preview.results[0].blockedReasons?.some(b => b.id === 'video-lead'), `${tag}: 预览须返回 blockedReasons`);
+      assert.equal(readFileSync(file, 'utf8'), initial, `${tag}: 预览不得改盘`);
+
+      const committed = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+      assert.ok(committed.error, `${tag}: 实写阶段必须阻断`);
+      assert.equal(committed.results[0].action, 'error', `${tag}: 实写 action 必须为 error`);
+      assert.ok(committed.results[0].blockedReasons?.some(b => b.id === 'video-lead'), `${tag}: 实写须返回 blockedReasons`);
+      assert.equal(readFileSync(file, 'utf8'), initial, `${tag}: 实写阻断后磁盘必须不动`);
+      assert.equal(existsSync(file + '.workspace-routes'), false, `${tag}: 阻断后不得写入状态文件`);
+    });
+  }
+
+  await t.test('对照：5.6 + 有效 Astra 仍正常剥离且 --verify 全绿', () => {
+    const validRoutes = baseRoutes.map(r => (
+      r.id === 'video-lead'
+        ? { ...r, candidates: [opus56, { ...baseAstra, agentKind: 'codex', model: 'gpt-6.3-astra' }] }
+        : r
+    ));
+    const validFile = join(dir, 'valid-astra.json');
+    writeFileSync(validFile, JSON.stringify({ routes: validRoutes }));
+    const validPreview = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [validFile], dryRun: true, spec: SPEC, videoSpec: VIDEO });
+    assert.equal(validPreview.error, undefined);
+    assert.equal(validPreview.results[0].action, 'would-update');
+    const validCommit = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [validFile], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(validCommit.error, undefined);
+    assert.equal(validCommit.results[0].action, 'updated');
+    assert.deepEqual(validCommit.results[0].sanitized, ['video-lead']);
+    const leftModels = JSON.parse(readFileSync(validFile, 'utf8')).routes.find(r => r.id === 'video-lead').candidates.map(c => c.model);
+    assert.deepEqual(leftModels, ['gpt-6.3-astra']);
+    const verified = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [validFile], spec: SPEC, videoSpec: VIDEO });
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.files[0].unverifiedRoutes, []);
+  });
 });

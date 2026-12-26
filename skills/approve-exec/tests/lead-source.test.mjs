@@ -169,4 +169,19 @@ test('#658 接管与补登记核实来源和独立性，不用当前候选型号
     title: '历史作者', lead: 'lead', leadDigest, authorDigest: digest('author', author), kind: '逻辑', takeover });
   assert.throws(() => register(false), /来源/);
   assert.equal(register(true).ok, true);
+
+  // #691: 接管模式（takeover: true）与别名均不得放行 Opus 5.6 当主控或作者
+  const agy = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  spec.routes.push({
+    id: 'praise-write-ui',
+    candidates: [{ at: 'first', agentKind: 'acp', providerId: agy, model: 'gemini-4-neon', effort: 'high' }],
+  });
+  for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'opus-5-6', 'anthropic/claude-opus-5-6', 'opus56']) {
+    const opusBuild = digest('build-1', { harness: 'cc', provider_id: 'anthropic', provider_device_id: build, model: alias, effort: 'xhigh', source_kind: 'device' });
+    assert.throws(() => controller(opusBuild, 'build-1', 'BUILD'), /Opus 5\.6/);
+    const opusLead = digest('lead', { harness: 'cc', provider_id: 'anthropic', provider_device_id: lead, model: alias, effort: 'high', source_kind: 'device' });
+    assert.throws(() => controller(opusLead, 'lead', '主控'), /Opus 5\.6/);
+    const opusTakeoverAuthor = digest('author', { harness: 'acp', provider_id: agy, provider_device_id: build, model: alias, effort: 'high', source_kind: 'device' });
+    assert.throws(() => verifyAuthor(run('主控', lead), '界面', opusTakeoverAuthor, 'author', { takeover: true }), /Opus 5\.6/);
+  }
 });

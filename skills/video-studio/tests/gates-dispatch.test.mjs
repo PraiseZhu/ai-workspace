@@ -932,7 +932,7 @@ test('#478 主控验收重读制作回执，变更后旧报告作废', () => {
     };
     const rec = call('record', '--vision', join(e.root, 'vision.json'), '--verifier-model', 'gemini-helium');
     assert.equal(rec.report.result, 'pending');
-    digests.lead = route('c', 'cc', 'claude-opus-5-6');
+    digests.lead = route('c', 'acp', 'gemini-4-neon');
     const unchecked = call('report');
     assert.notEqual(unchecked.result, 'pass');
     assert.equal(unchecked.trust.hands, 'untrusted');
