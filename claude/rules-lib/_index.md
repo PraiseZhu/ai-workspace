@@ -15,6 +15,7 @@
 | [compact-contract.md](compact-contract.md) | compaction 发生 / context 压缩 / 上下文过长 |
 | [context-checkpoint.md](context-checkpoint.md) | 用户要求保存进度、确需换环境或交接时使用四端通用的 `handoff.mjs`。普通阶段变化在当前会话继续 |
 | [decision-source.md](decision-source.md) | 读写长期规则与记忆、压缩或恢复时核对决定来源、范围及替代关系 |
+| [decision-corrections.md](decision-corrections.md) | 归属方只读核对、逐条追加更正错误规则与记忆、实际回读及并发回退 |
 
 ## 共用工作规则
 
