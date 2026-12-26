@@ -18,7 +18,7 @@
 // 输出：一行 JSON {ok, stage, ref, pr, head, checks:[{name, ok, detail}], judgement?:[…], verify?:{…}}；全部通过 exit 0，否则 exit 2。
 // 范围判定（#114）：在子 issue「范围」里或命中仓库卡 always_allowed 的通过；范围外但 PR 正文「范围对照」写了说明且不撞车的自动放行，
 // 可能撞车（兄弟未关闭子 issue 范围 / 同仓其他开着的任务 PR / 仓库卡 hot_files，或读不到数据时）记 judgement 交 lead 判断；没写说明的不过。
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
@@ -34,6 +34,7 @@ import { productAuthor, runProductCheck, withProductTree, readRepoCard, selectAl
 import { detectScopeCollisions, filterRecheckOwnFiles, ghChecksRunner, outOfScope, scRowsInBody } from './lib/pr-checks.mjs';
 import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from './lib/pass-record.mjs';
 import { selectChildEvents } from './lib/reconcile-rules.mjs';
+import { createRequire } from 'node:module';
 import { verifyPr } from './verify-pr.mjs';
 
 export const STAGES = ['acceptance', 'ready', 'recheck', 'merge'];
@@ -223,7 +224,7 @@ function formatScopeDetail({ outside, autoAllowed, judgement }, baseOkText) {
 }
 
 /** 判通过后的复核（#104，#114）：只看 PR 自己相对目标分支在 accepted..head 之间的新增改动。 */
-function recheck({ gh, checks, repo, ref, number, pr, acceptedHead, actualHead, baseRef, baseSha, card, prBody, add }) {
+function recheck({ gh, checks, repo, ref, sections, prOwnFiles, pr, acceptedHead, actualHead, baseRef, baseSha, card, prBody, add }) {
   if (!SHA_RE.test(String(acceptedHead ?? ''))) throw new Error(`--stage recheck 要带 --accepted-head <40 位 sha>（当前：${acceptedHead}）`);
   if (actualHead === acceptedHead) { add('unchanged', true, `PR 当前版本就是判通过的版本 ${acceptedHead.slice(0, 7)}`); return; }
   let cmp;
@@ -236,17 +237,11 @@ function recheck({ gh, checks, repo, ref, number, pr, acceptedHead, actualHead, 
     add('compare', false, `PR 当前版本不是在判通过的版本上往前加提交（compare 状态 ${cmp?.status ?? '未知'}），需要整体重新验收`);
     return;
   }
-  let prOwnFiles = null;
-  try { prOwnFiles = readPrFileEntries(gh, repo, pr, { maxPages: MAX_FILE_PAGES }); } catch { prOwnFiles = null; }
-  const acceptedBaseFiles = (prOwnFiles !== null || cmp.files.length > 0)
-    ? readBaseCompareFiles(gh, repo, baseRef, baseSha, acceptedHead)
-    : null;
+  const acceptedBaseFiles = readBaseCompareFiles(gh, repo, baseRef, baseSha, acceptedHead);
   const own = filterRecheckOwnFiles({ comparedFiles: cmp.files, prOwnFiles, acceptedBaseFiles });
   const changed = own.files;
   const syncNote = own.syncedCount > 0 ? `（已排除同步目标分支带进来的 ${own.syncedCount} 个文件）` : '';
 
-  const issue = readIssue(gh, repo, number);
-  const sections = splitSections(issue.body ?? '');
   const scope = toScope(sectionText(sections, '范围'), ref);
   const parent = parseHeader(sections, repo).parent;
   const openByRepo = new Map();
@@ -295,6 +290,7 @@ export function checkPr({
   acceptedHead = null,
   cardsDir,
   repoDir = null,
+  governanceApproval = null,
   verifyTimeoutMs,
 }) {
   if (!STAGES.includes(stage)) throw new Error(`--stage 只能是 ${STAGES.join(' / ')}（当前：${stage}）`);
@@ -322,6 +318,27 @@ export function checkPr({
           if (!direct && !touchesRuleReference(join(root, rules), paths)) {
             return '跳过：未改动规则目录，未命中规则引用路径';
           }
+          // 只在一次性检出中恢复目标分支检查器，保留候选版本的被检数据。
+          const base = p?.base?.sha;
+          const check = card.product_rules.check;
+          if (SHA_RE.test(base)) {
+            const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args],
+              { cwd: root, stdio: 'pipe', timeout: 90000 });
+            try {
+              git('cat-file', '-e', base + '^{commit}');
+            } catch {
+              // PR head 已在本机也不保证有最新目标提交。只取 API 给出的固定版本，不改跟踪分支。
+              try {
+                git('fetch', '--no-tags', '--no-write-fetch-head', 'origin', base);
+                git('cat-file', '-e', base + '^{commit}');
+              } catch {
+                throw new Error('无法取得产品检查器的目标提交，请核对远端与本机检出');
+              }
+            }
+            git('restore', '--source=' + base, '--worktree', '--', check);
+          } else if (paths.includes(check) || stage === 'acceptance' || stage === 'recheck') {
+            throw new Error('缺少检查器的目标分支基线');
+          }
           runProductCheck(card, root);
           return '产品规则检查通过';
         });
@@ -343,14 +360,34 @@ export function checkPr({
       if (review !== null) add('upstream_review', Boolean(review?.ok), review?.ok ? '已复判' : '上游未合入、缺复判或要求修改后未更新提交并复测');
     }
   }
+  // 每轮都重新绑定完整差异和当前版本，包括同 head 的复核。
+  function checkGovernance(entries, sections) {
+    // 独立技能副本也会通过 batch 导入本模块。只有实际检查范围才需要工作台门禁，缺失时不得放行。
+    const { governanceScope } = createRequire(import.meta.url)('../../../scripts/gates/governance-scope.mjs');
+    const result = governanceScope({
+      repo, ref, pr, head: actualHead, base: p?.base?.sha, repoDir, entries, card,
+      scope: toScope(sectionText(sections, '范围'), ref), approval: governanceApproval,
+    });
+    if (result.files.length) {
+      const { denied, judgement } = result;
+      add('governance_scope', !denied.length, denied.length
+        ? `受保护改动未获本任务精确范围或当前版本核准：${denied.join('、')}`
+        : judgement.length ? `${judgement.length} 个受保护文件待核，须由 lead 逐项判断` : '独立治理范围与变更前基线相符');
+    }
+    return result.judgement;
+  }
   if (stage === 'recheck') {
-    checkSelfRecord(gh, ref, repo, pr, p, readPrFileEntries(gh, repo, pr), add);
+    const entries = readPrFileEntries(gh, repo, pr);
+    checkSelfRecord(gh, ref, repo, pr, p, entries, add);
+    const sections = splitSections(readIssue(gh, repo, number).body ?? '');
+    const pending = checkGovernance(entries, sections);
     add('pr_open', p?.state === 'open', `PR 状态 ${p?.state ?? '未知'}`);
     const judgement = recheck({
-      gh, checks, repo, ref, number, pr, acceptedHead, actualHead,
+      gh, checks, repo, ref, sections, prOwnFiles: entries, pr, acceptedHead, actualHead,
       baseRef: p?.base?.ref ?? null, baseSha: p?.base?.sha ?? null,
       card, prBody: String(p?.body ?? ''), add,
     }) ?? [];
+    judgement.push(...pending);
     return { ok: out.every((c) => c.ok), stage, ref, pr, head: actualHead, accepted_head: acceptedHead, checks: out, ...(judgement.length ? { judgement } : {}) };
   }
   if (stage === 'merge') {
@@ -467,7 +504,7 @@ export function checkPr({
   });
   add('verify', verifyRes.ok, verifyRes.detail);
 
-  const judgement = [...sv.judgement, ...(verifyRes.judgement ?? [])];
+  const judgement = [...checkGovernance(entries, sections), ...sv.judgement, ...(verifyRes.judgement ?? [])];
   return {
     ok: out.every((c) => c.ok),
     stage,
