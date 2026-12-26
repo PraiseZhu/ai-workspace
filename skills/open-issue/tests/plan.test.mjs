@@ -493,3 +493,34 @@ test('#675 SC9：create 默认只同步上看板，不再调 board-handoff、不
   assert.equal('message' in recovered.handoff,false);
   assert.equal(retryComments.length,0);
 });
+
+const decision = {date:'2030-01-01',decision:'保留原价',type:'产品',who:'用户',basis:'价格约定'};
+
+test('决策对象按原顺序输出六列，单元格中的竖线不会拆列',()=>{
+  const decisions=[decision,{date:'2030-01-02',decision:'使用分',type:'技术',who:'开发',basis:'精度|兼容'}];
+  const {body}=render({...plan,decisions});
+  assert.equal(body.split('## 决策\n\n')[1].split('\n\n## ')[0],[
+    '| 编号 | 日期 | 决策 | 类型 | 谁定 | 依据 |',
+    '|---|---|---|---|---|---|',
+    '| D1 | 2030-01-01 | 保留原价 | 产品 | 用户 | 价格约定 |',
+    '| D2 | 2030-01-02 | 使用分 | 技术 | 开发 | 精度&#124;兼容 |',
+  ].join('\n'));
+  assert.doesNotMatch(body,/\[object Object\]/);
+});
+
+test('决策字符串保留原有空格与换行',()=>{
+  const decisions='  第一条\n第二条  ';
+  assert.equal(render({...plan,decisions}).body,render(plan).body.replace('## 决策\n\n无','## 决策\n\n'+decisions));
+});
+
+test('检查与渲染都拒绝错误决策并定位到具体字段',()=>{
+  const {basis,...missing}=decision;
+  for (const [value,key] of [[missing,'.basis'],[{...decision,type:'业务'},'.type'],[null,''],['文本',''],
+    [{...decision,who:' '},'.who'],[{...decision,date:1},'.date'],[{...decision,decision:'一\n二'},'.decision']]) {
+    const invalid={...plan,decisions:[decision,value]};
+    const label='decisions[1]'+key;
+    assert.ok(check(invalid).errors.some(e=>e.includes(label)),label);
+    assert.throws(()=>render(invalid),e=>e.message.includes(label));
+  }
+  for (const decisions of [' ',null,{},true,[]]) assert.throws(()=>render({...plan,decisions}),/decisions/);
+});
