@@ -1,3 +1,4 @@
+// @ts-check
 import { readSpecialty } from './repo-card.mjs';
 
 // 只接受已展开的仓内相对文件名。目录线索以斜杠结尾，普通文件只认全等。
