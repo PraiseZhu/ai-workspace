@@ -185,3 +185,19 @@ test('SC3 keep confirmed rejection until the original plan can be checked', () =
   const stopped = evaluate({...edit,state:req.state});
   assert.equal(evaluate({...edit,state:stopped.nextState}).action,'stop');
 });
+
+test('SC2 an undefined optional model behaves as omitted across JS and JSON', () => {
+  const req = fixture();
+  req.intent.requestedModel = undefined;
+  req.actual.requestedModel = undefined;
+  const result = evaluate(req);
+  assert.equal(result.action, 'reserve');
+  assert.equal(Object.hasOwn(result.plan,'requestedModel'), false);
+  req.receipt = {status:'completed', plan:structuredClone(req.actual)};
+  assert.equal(evaluate(req).action, 'verified');
+  assert.deepEqual(evaluate(req), evaluate(JSON.parse(JSON.stringify(req))));
+  req.intent.requestedModel = 'midjourney';
+  assert.equal(evaluate(req).action, 'reconcile');
+  req.intent.requestedModel = null;
+  assert.equal(evaluate(req).action, 'stop');
+});
