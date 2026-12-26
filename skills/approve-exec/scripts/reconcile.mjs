@@ -249,7 +249,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     const stage = selectStage(child, facts.root, facts.charter);
     const direct = facts.charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
     const assigned = child.events?.findLast(e => ['dispatch', 'withdraw'].includes(e.type));
-    if (!direct && !child.closed && !child.pr?.merged && assigned?.type === 'dispatch' && assigned.note === '预开工') {
+    if (!child.closed && !child.pr?.merged && assigned?.type === 'dispatch' && assigned.note === '预开工') {
       try {
         const task = readIssue(memoGh, repo, issueNumber);
         const deps = parseDeps(sectionText(splitSections(task.body), '依赖'), repo, child.ref);

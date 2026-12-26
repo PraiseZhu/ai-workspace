@@ -39,6 +39,12 @@ export const FLAKY_SIGNATURES = Object.freeze([
     draftReason: '上游依赖服务临时异常',
     pattern: /\b(?:502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|429 Too Many Requests)\b|ERR_PNPM_FETCH_5\d\d/i,
   }),
+  Object.freeze({
+    id: 'job_timeout',
+    description: 'GitHub Actions 作业跑满最大执行时限被平台强制中止',
+    draftReason: 'GitHub 运行机作业偶发跑满时限中止',
+    pattern: /has exceeded the maximum execution time/i,
+  }),
 ]);
 
 export function findSignatureById(id) {

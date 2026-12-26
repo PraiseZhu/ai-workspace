@@ -1,13 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
   DEDUPE_WINDOW_MS,
+  DISPATCH_USAGE,
   EXCLUSION_POLICY,
   planReadFailures,
   STANDING_AUTHORIZATION_TEXT,
@@ -24,6 +25,7 @@ import {
   planDispatch,
   readDispatchState,
   runDispatch,
+  runDispatchCli,
   selectCandidates,
   sortCandidates,
   stateFilePath,
@@ -2875,5 +2877,113 @@ test('#675 SC10：真实选择器按补件动作和正文版本过滤，正文�
     const history = { [first.ref + '|' + first.bodyVersion]:Date.now() };
     assert.equal(select('正文一', history).length, 0);
     assert.notEqual(select('正文二', history)[0].bodyVersion, first.bodyVersion);
+  }
+});
+
+test('#706 SC1：看板优先级为空时按正文优先级兜底参与派单，看板有值以看板为准，正文也无则要求补格式', () => {
+  const baseOpts = {
+    readCharter: () => ({ ok: true, charter: null }),
+    readBatchStatus: (ref) => ({ ok: true, items: [{ ref, state: 'dispatchable' }] }),
+  };
+
+  // 1) 看板优先级为空 + 正文含「优先级：P2（…）」-> 按 P2 进候选，不发补格式
+  const fallbackRes = selectCandidates(
+    [{
+      ...makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/7061', priority: null }),
+      body: '> 独立 issue\n\n优先级：P2（依据：边角小修）\n',
+    }],
+    baseOpts,
+  );
+  assert.equal(fallbackRes.candidates.length, 1);
+  assert.equal(fallbackRes.candidates[0].priority, 'P2');
+  assert.equal(fallbackRes.needs_format.length, 0);
+  assert.equal(fallbackRes.excluded.length, 0);
+
+  // 2) 看板 item.body 缺失时通过 readBody 拉正文兜底
+  let readBodyCalls = 0;
+  const viaReadBody = selectCandidates(
+    [makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/7062', priority: '' })],
+    {
+      ...baseOpts,
+      readBody: () => {
+        readBodyCalls += 1;
+        return '优先级：P1（依据：重要）';
+      },
+    },
+  );
+  assert.equal(readBodyCalls, 1);
+  assert.equal(viaReadBody.candidates.length, 1);
+  assert.equal(viaReadBody.candidates[0].priority, 'P1');
+  assert.equal(viaReadBody.needs_format.length, 0);
+
+  // 3) 看板优先级非空时以看板为准（不让正文覆盖用户手改值）
+  const boardWins = selectCandidates(
+    [{
+      ...makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/7063', priority: 'P0' }),
+      body: '优先级：P3（依据：旧正文）',
+    }],
+    baseOpts,
+  );
+  assert.equal(boardWins.candidates.length, 1);
+  assert.equal(boardWins.candidates[0].priority, 'P0');
+
+  // 4) 看板为空且正文也无优先级 -> 照旧排除并要求补格式
+  const missingBoth = selectCandidates(
+    [{
+      ...makeBoardItem({ url: 'https://github.com/PraiseZhu/ai-workspace/issues/7064', priority: null }),
+      body: '> 独立 issue\n\n```\n优先级：P1\n```\n',
+    }],
+    baseOpts,
+  );
+  assert.equal(missingBoth.candidates.length, 0);
+  assert.equal(missingBoth.needs_format.length, 1);
+  assert.equal(missingBoth.excluded[0].reason, 'priority_excluded');
+});
+
+test('#706 SC2：dispatch.mjs --help / -h 只打印用法并退出 0，不读看板、不写状态、不发消息', () => {
+  const DISPATCH_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'dispatch.mjs');
+  for (const flag of ['--help', '-h']) {
+    let dispatchCalls = 0;
+    let markCalls = 0;
+    let out = '';
+    const code = runDispatchCli([flag], {
+      stdout: { write: (s) => { out += s; } },
+      runDispatch: () => { dispatchCalls += 1; return {}; },
+      markDispatched: () => { markCalls += 1; return { dispatched: {} }; },
+      markNeedsFormat: () => { markCalls += 1; return { needs_format: {} }; },
+      markNeedsUiMockup: () => { markCalls += 1; return { needs_ui_mockup: {} }; },
+    });
+    assert.equal(code, 0);
+    assert.equal(out, DISPATCH_USAGE);
+    assert.equal(dispatchCalls, 0);
+    assert.equal(markCalls, 0);
+  }
+
+  const fakeBin = mkdtempSync(join(tmpdir(), 'dispatch-help-bin-'));
+  const stateDir = mkdtempSync(join(tmpdir(), 'dispatch-help-state-'));
+  const callLog = join(fakeBin, 'calls.log');
+  try {
+    const fakeGh = join(fakeBin, 'gh');
+    writeFileSync(fakeGh, `#!/bin/sh\necho "gh $*" >> "${callLog}"\nexit 99\n`, 'utf8');
+    chmodSync(fakeGh, 0o755);
+    for (const flag of ['--help', '-h']) {
+      const res = spawnSync(process.execPath, [DISPATCH_SCRIPT, flag], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+          BUILD_ACCEPT_STATE_DIR: stateDir,
+        },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stderr, '');
+      assert.ok(res.stdout.includes('用法：'), res.stdout);
+      assert.ok(res.stdout.includes('--help'), res.stdout);
+      assert.equal(existsSync(callLog), false, `${flag} 不得调用 gh`);
+      assert.deepEqual(readdirSync(stateDir), [], `${flag} 不得写状态文件`);
+    }
+  } finally {
+    rmSync(fakeBin, { recursive: true, force: true });
+    rmSync(stateDir, { recursive: true, force: true });
   }
 });

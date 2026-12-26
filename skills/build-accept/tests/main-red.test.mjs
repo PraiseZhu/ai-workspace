@@ -986,3 +986,55 @@ test('#252 SC6：main-red.mjs draft --kind dispatch 输出修复派单模板并�
     rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test('#706 SC4：作业日志含 has exceeded the maximum execution time 命中 job_timeout，普通断言失败不误认', () => {
+  const timedOut = classifyFlaky({
+    run: { conclusion: 'failure' },
+    failedJobs: [
+      {
+        name: 'Unified Mivo build',
+        conclusion: 'timed_out',
+        log_tail: ['##[error]The job running on runner GitHub Actions 18 has exceeded the maximum execution time of 360 minutes.'],
+      },
+      {
+        name: 'mivo-verify',
+        conclusion: 'failure',
+        log_tail: ['Error: build: cancelled'],
+      },
+    ],
+  });
+  assert.equal(timedOut.flaky, true);
+  assert.equal(timedOut.signature, 'job_timeout');
+  assert.ok(FLAKY_SIGNATURES.some((sig) => sig.id === 'job_timeout' && sig.draftReason));
+
+  const normalAssertion = classifyFlaky({
+    run: { conclusion: 'failure' },
+    failedJobs: [
+      {
+        name: 'Canvas application tests and build',
+        conclusion: 'failure',
+        log_tail: ['AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 1 !== 2'],
+      },
+    ],
+  });
+  assert.equal(normalAssertion.flaky, false);
+  assert.equal(normalAssertion.signature, null);
+
+  const mixed = classifyFlaky({
+    run: { conclusion: 'failure' },
+    failedJobs: [
+      {
+        name: 'Unified Mivo build',
+        conclusion: 'timed_out',
+        log_tail: ['The job running on runner GitHub Actions 18 has exceeded the maximum execution time of 360 minutes.'],
+      },
+      {
+        name: 'Canvas application tests and build',
+        conclusion: 'failure',
+        log_tail: ['AssertionError [ERR_ASSERTION]: boom'],
+      },
+    ],
+  });
+  assert.equal(mixed.flaky, false);
+  assert.equal(mixed.signature, null);
+});
