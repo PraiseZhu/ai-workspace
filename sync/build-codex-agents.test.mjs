@@ -158,3 +158,22 @@ test('applyHarnessLive installs the generated rules as ~/.codex/AGENTS.md and se
   const installedConfig = readFileSync(join(homeDir, '.codex', 'config.toml'), 'utf8');
   assert.match(installedConfig, /^project_doc_max_bytes\s*=\s*98304$/m, '~/.codex/config.toml must contain project_doc_max_bytes = 98304');
 });
+
+test('Cindy 媒体动作从各端回到同一计划和技能', () => {
+  const source = read(repoRoot, SHARED_RULES_SOURCE);
+  const entry = source.split('\n').find(line => line.includes('skills/mivo/SKILL.md'));
+  assert.ok(entry?.includes('media-plan/v1') && entry.includes('rules-lib/mivo.md'));
+  assert.ok(read(repoRoot, OUTPUT).includes(entry));
+  for (const agent of ['pi','claude','antigravity']) {
+    assert.ok(read(repoRoot, 'global-rules/' + agent + '-AGENTS.md').includes(SHARED_RULES_SOURCE));
+  }
+  for (const skill of ['midjourney','mivo']) {
+    const file = join(repoRoot,'skills',skill,'SKILL.md');
+    const body = readFileSync(file,'utf8');
+    assert.match(body,/默认走 Mivo/);
+    assert.doesNotMatch(body,/默认按网页版|旧版仍用|只有指定 Mivo/);
+    for (const [,link] of body.matchAll(/\]\((\.\.?\/[^)]+|(?:references|workflows|config)\/[^)]+)\)/g)) {
+      assert.ok(existsSync(resolve(dirname(file),link)),link);
+    }
+  }
+});

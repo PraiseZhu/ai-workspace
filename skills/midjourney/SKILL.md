@@ -9,8 +9,9 @@ description: 用户要用 Midjourney、MJ、Niji、Project Iris 查风格、sref
 
 ## 基本事实与红线
 
-- **默认按网页版准备**。未指定版本用 V9，用户指定 Niji 8 用 `--niji 8`。视频按 Video V1 处理。只查卡或准备配方时不打开网站、不上传图片、不调用 Mivo。
-- **用户明确指定 Mivo 时**才走第 5a 步。版本以第 5a 步同一实例的实时能力为准。Mivo 和网页不能互相自动回退。
+- **默认走 Mivo**。仅用于概念与风格探索，先读 [共享入口](../mivo/SKILL.md)。查卡或只要配方时只做本地编译。版本取同一实例实测值，用户点名不可换版。
+- 主通道不兼容时自动给等价网页配方及差异，不能等价就列缺项。回执不明只查原单。
+
 - **网页模型与张数**见资源库 `docs/spec/`。
     - V9 不支持 `--q`、`--quality`、`--cref`、`--cw`、`--oref`、`--ow`、`--stop`、`--turbo` 和正文中的 `::` 多重权重。要保持人物或物体一致，使用网页 Edit Model，不能与 `--tile` 共用。
     - **单次任务产出张数（官方文档基准，网页 Draft 开关可持续生效）**：
@@ -80,7 +81,7 @@ node scripts/query.mjs --kit "<编号>" --use 首屏 --target mj-web-9 --json
 
 #### 3b. 没有套装时检索风格与模板
 
-网页检索传 `--target mj-web-9`、`mj-web-8.2`、`mj-web-7` 或 `mj-web-niji8`。只有指定 Mivo 时才查实时能力并传 `mivo-<版本>`。优先使用同一通道、同一版本的实测卡。区分 `已实测`、`同版本样图` 与 `未验证`，勿把旧样图当作 V9 实测。
+网页检索传 `--target mj-web-9`、`mj-web-8.2`、`mj-web-7` 或 `mj-web-niji8`。Mivo 生成前查实时能力并传 `mivo-<版本>`。优先使用同一通道、同一版本的实测卡。区分 `已实测`、`同版本样图` 与 `未验证`，勿把旧样图当作 V9 实测。
 
 ```sh
 node scripts/query.mjs "赛博朋克 冷色 人像" --type sref --target mj-web-9 --limit 10 --json
@@ -89,9 +90,9 @@ node scripts/query.mjs "写实 摄影" --version v9 --has-preview
 node scripts/query.mjs "液态金属" --type lexicon
 ```
 
-### 4. 默认生成网页配方
+### 4. 仅准备配方或主通道失败时生成网页配方
 
-图片优先运行 `web-recipe.mjs`。它在本机调用 `preflightPrompt` 做单任务预检。输入图号对应用户本次给出的图片，命令不会读取或上传图片。下列示例各自独立。
+网页配方运行 `web-recipe.mjs`。它在本机调用 `preflightPrompt` 做单任务预检。输入图号对应用户本次给出的图片，命令不会读取或上传图片。下列示例各自独立。
 
 ```sh
 # 图 1 借构图，图 2 和图 3 借画风，混合占比 2 比 1
@@ -109,9 +110,9 @@ node scripts/web-recipe.mjs --version 7 --prompt "A silver tram in a mountain to
 3. `--edit`、`--omni`、`--character` 是本地命令的选图选项。不要把图片路径、网址或媒体标识贴到网页提示词。V6 和 Niji 6 仅供旧角色参考核对。退出非零、`ok=false` 或 `prompt=null` 时停止，不提交、不换版。
 4. 交付一段可粘贴的 `prompt`、按图号列出的 `references`、`settings` 和 `checks`。标明 `card.compat` 和未验证项。提醒用户按 `preflight.hints` 选用建议。正文里的数字码和已写入的整组权重只设一次。对加权套装保留原配方，网页文字和滑杆一起构成完整结果。
 
-### 4a. 单独检查草稿、视频或指定的 Mivo 通道
+### 4a. 单独检查草稿、视频或 Mivo 通道
 
-第 4 步的网页图片配方已包含单任务预检。加权套装的相对比例在网页滑杆中，不能用粘贴文本单独复检。输入有变时重跑原配方命令。下列命令仅用于独立检查完整草稿、视频或用户指定的 Mivo 请求。
+第 4 步的网页图片配方已包含单任务预检。加权套装的相对比例在网页滑杆中，不能用粘贴文本单独复检。输入有变时重跑原配方命令。下列命令仅用于独立检查完整草稿、视频或 Mivo 请求。
 
 ```sh
 # Mivo 通道提交前必跑（能力文件来自第 5a 步）
@@ -141,23 +142,11 @@ Mivo 预检退出码判读：
 
 ### 5. 出图与出视频（仅在用户当次要求时执行）
 
-#### 5a. Mivo 通道（仅用户明确指定时使用）
+#### 5a. Mivo 概念探索
 
-按顺序做五件事：
-1. 在指定的同一插件实例核对工具。正式版用 `mivo_ability_search` 查询 `image.midjourney` 的 get 详情，保留完整的 `ok → result → capability` 返回。旧版用 `aigc_ability get` 查询 `mivo.image.midjourney`。把返回的 JSON 原样存到 `Project Iris/_tmp/mivo-ability.json`。不要手改编号、裁剪结构或切换实例。
-2. 用查到的版本跑 `node scripts/query.mjs ... --target mivo-<版本>` 挑兼容资源；有风格套装时改跑 `node scripts/query.mjs --kit <编号> --use <用途> --target mivo-<版本>`（第 3a 步）。
-3. 跑 `node scripts/preflight.mjs --target mivo --ability _tmp/mivo-ability.json --json "<prompt>"`（有套装时加 `--kit <编号> --use <用途>`），确认退出码为 `0`，并把 `hints` 原样转述给用户（第 4 步）。
-4. 只在已有本次授权且目标与协议一致时，用预检的 `mivo_call.args` 提交**一次**。正式入口仅适用 V9 常规文字生图，可选一个数字风格码和权重，须核对工具为 `mivo_generate`、`abilityId` 为 `image.midjourney`、`body.payload.smarted` 为 false。旧版仍用 `aigc_run`，`originNeed` 填用户原话。输出缺失、预检不兼容或参数不符即停，不重试、不手拼。
-5. 交给任务卡跟踪结果，不主动轮询。
+按共享入口从同一实例取正式能力详情，交 Iris 的 `scripts/lib/media-recipe.mjs` 中的 `compileMediaRecipe`，同时跑第 4a 步。仅在预检、逐图绑定、实际设置和目标工具声明全部相符时才可申请占位。工具缺失、仅有自由文本、旧协议、权重不可表达或无法回读均停，不能手拼。失败按第 4 步交配方。
 
-遇到以下三种情况，**立刻停下来问用户**（绝不绕过预检提交）：
-- **当前电脑的 Mivo 没有这个能力**：停下来告诉用户当前电脑的 Mivo 没有 MJ 能力，并提出可以在装有企业版 Mivo 的电脑上开会话代跑（不写死设备名）。
-- **用户要的版本 Mivo 没开放（例如 V9）**：说明当前 Mivo 开放的版本，让用户在两条路里选：
-  1. 改用 Mivo 上预检能通过的版本（提示风格可能不同）；
-  2. 明确要求走网页代点（第 5b 步）。
-- **Mivo 已开放但资源库未收录该版本规则**（预检返回退出码 `1` 报「资源库未收录该版本规则」）：停下来向用户说明情况，给两个选项：
-  1. 改用 Mivo 上预检能通过的版本（提示风格可能不同）；
-  2. 在用户明确要求时，走网页代点 Niji 8（第 5b 步）。
+网页代点前须证实前单未受理或从未发出，单独核对本次代点授权、素材外传许可、隐私、费用、张数和防重占位。任何一项未知就停在配方。
 
 #### 5b. 网页代点（仅用户当次明确要求时使用）
 
@@ -165,11 +154,9 @@ Mivo 预检退出码判读：
 2. 用 `ego-browser` 打开用户已登录的网页。先核对上传范围和图片顺序，再按配方逐项放置。检查是否有上次锁定的图、风格、个性化、速度或 Draft 设置。核对预期模型、画幅、相对占比、强度、张数和可见性。调整与本次任务无关的设置前先停下。
 3. 网页不支持所需设置、附件无法唯一识别或实际张数不符时停止。确认一致后仅提交一次。接单或结果不明时不重试，不切换到 Mivo。记录网页实际结果和用户选用的作品。
 
-#### 5c. 出视频（两条路线）
+#### 5c. 视频
 
-**Mivo 的 MJ 视频当前不可用**（实测仅返回预览四宫格，对预览点 U1 报错），出视频走两条路线：
-1. **Midjourney Video V1**：图生视频，只用白名单参数（`--motion low|high`、`--raw`、`--loop`、`--end`、`--bs 1|2|4`、`--video`），默认 5 秒可延展至 21 秒、默认每次出 **4 段视频**（可用 `--bs 1` 或 `--bs 2` 控量）；仅当**用户当次明确要求代点**时先跑 `preflight.mjs --video --submit`（缺 `--submit` 支持则停止代点），在网页提交前核对 `--bs` 批量设置，再用 `ego-browser` 代点。
-2. **MJ 出首帧 + Mivo 视频模型（如 Seedance）**：先用 MJ 出高质感首帧，再调用 Mivo 视频模型生成镜头与动作；可参考库内 `farawayai-craft` 的 Seedance 写法。
+转 [选稿到样片](../mivo/workflows/image-to-video.md)，不得从 MJ 视频草稿直接下单。
 
 ### 6. 取回结果并用 `intake.mjs` 写入本机 `inbox/`
 

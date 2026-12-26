@@ -12,6 +12,7 @@
 - Claude 专用子代理、X/Twitter 工具或派工网关报错：`rules-lib/agent-dispatch-detail.md`。
 - Mivo 仓（`xindong/cindy-mivo-plugin`）PR 或服务器、Mivo 插件打包验版或画布出图前：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
 - 设备工具、Git/SSH/终端限制、GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读身份规则）。
+- Cindy 对话和画布出图、改图、选稿续作、图生视频或升档先读 `rules-lib/mivo.md` 和 `skills/mivo/SKILL.md`。统一走 Mivo 的 `media-plan/v1`，MJ 概念探索联用 Iris，禁回退旧插件。
 - 出图、改图、角色形象等视觉创作（含转派）：`rules-lib/visual-creative.md`。
 - 代码风格：`rules-lib/code-style.md`；技能触发冲突：`rules-lib/skill-trigger-detail.md`；其他专题见 `rules-lib/_index.md`（`rules-lib/` 在 `~/.claude/`，`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/`）。
 
