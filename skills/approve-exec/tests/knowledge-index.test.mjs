@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { channel } from 'node:diagnostics_channel';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -87,13 +88,20 @@ test('缓存不能掩盖损坏、软链、指令与越界', t => {
   assert.throws(() => read(save(), {}));
   delete rules[0].command;
   for (const path of ['../x','/x','a/../b','a\\b','x\ny']) {
-    assert.throws(() => read(grant, { scope: [path] }));
+    rules[0].file = 'rules/R1.md';
+    const valid = save();
+    assert.equal(read(valid, { scope: [rules[0].file] }).items.length, 1);
+    assert.throws(() => read(valid, { scope: [path] }));
     rules[0].file = path;
     assert.throws(() => read(save(), {}));
   }
+  rules[0].file = 'rules/R1.md';
+  const valid = save();
+  const other = join(root, 'other.json');
+  copyFileSync(file, other);
   rmSync(file);
-  symlinkSync(join(fixtures, 'replay.json'), file);
-  assert.throws(() => read(grant, {}));
+  symlinkSync(other, file);
+  assert.throws(() => read(valid, {}));
   assert.equal(createIndex(root).read({ ...grant, product: false }, {}).items.length, 0);
 });
 
@@ -146,6 +154,14 @@ test('256 条及超限分页、中文、批量详情、命令输出同源', t =>
 test('同机等结果冷暖回放，每组各 30 次', { skip: process.env.KNOWLEDGE_BENCH !== '1' }, t => {
   const { root, grant, file } = setup(t);
   const bytes = readFileSync(file).length;
+  // 两条通路只使用合成文件和固定旧检查器。监测网络及额外子进程入口。
+  const calls = { remoteCalls: 0, modelProcesses: 0 };
+  for (const [name, key] of [['net.client.socket','remoteCalls'], ['undici:request:create','remoteCalls'],
+    ['child_process','modelProcesses']]) {
+    const listener = () => calls[key]++;
+    channel(name).subscribe(listener);
+    t.after(() => channel(name).unsubscribe(listener));
+  }
   copyFileSync(join(fixtures, 'check.mjs'), join(root, 'check.mjs'));
   const card = { product_rules: { check: 'check.mjs' } };
   for (const sample of replay) {
@@ -191,7 +207,11 @@ test('同机等结果冷暖回放，每组各 30 次', { skip: process.env.KNOWL
       runs.sort((a,b) => a-b);
       report[key] = [runs[14],runs[28]].map(n => +n.toFixed(3));
     }
-    console.log(JSON.stringify({ label, ...report, bytes }));
+    assert.deepEqual(calls, { remoteCalls: 0, modelProcesses: 0 });
+    const full = { files: 1, bytes, modelCalls: calls.modelProcesses, remoteCalls: calls.remoteCalls };
+    console.log(JSON.stringify({ label, ...report, samples: 30, perRead: {
+      oldCold: full, oldWarm: full, newCold: full, newWarm: { ...full, files: 0, bytes: 0 }
+    } }));
     assert.ok(times.newWarm[28] <= times.oldWarm[28]);
   }
 });

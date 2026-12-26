@@ -1,3 +1,4 @@
+// @ts-check
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -151,7 +152,9 @@ function freeze(value) {
   return value;
 }
 
-export function query(index, { keys, offset = 0, limit = 64, version } = {}) {
+/** @param {{keys?: string[], offset?: number, limit?: number, version?: string}} [options] */
+export function query(index, options = {}) {
+  const { keys, offset = 0, limit = 64, version } = options;
   check(Number.isSafeInteger(offset) && offset >= 0 && offset <= index.items.length &&
     Number.isInteger(limit) && limit > 0 && limit <= 256 && (version === undefined || version === index.version));
   const { items, ...meta } = index;
