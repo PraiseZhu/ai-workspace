@@ -1731,7 +1731,10 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
               `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路（派生记录 ${matchedDeriveErr.record} 无效：${matchedDeriveErr.reason}）`,
               { order_id: e.order_id },
             );
-          } else if (!owned.has(info.actualCutSha)) {
+          } else if (
+            ctx.spliceLineage?.nodes?.get(info.actualCutSha)?.source === 'derive' ||
+            !owned.has(info.actualCutSha)
+          ) {
             const deriveCheck = verifySingleDraftDeriveCut(dir, rows, shot, e, info, ctx);
             if (!deriveCheck.ok) {
               pushIssue(
@@ -1760,6 +1763,7 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
     const blockingErr = (ctx.spliceLineage?.errors || []).find(
       err =>
         !err.legacy_missing_out_sha &&
+        !err.legacy_missing_part_sha &&
         (err.actual_output_sha256 === info.actualCutSha ||
           err.output_sha256 === info.actualCutSha ||
           (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),

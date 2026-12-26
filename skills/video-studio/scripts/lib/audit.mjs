@@ -71,9 +71,7 @@ function isExplicitDeriveRecord(filename, doc) {
   const lower = filename.toLowerCase();
   if (lower === 'edl.json' || lower === 'assemble-check.json') return false;
   if (doc.type === 'assemble_check') return false;
-  if (isLegacyDerivedVideoRecord(doc)) return false;
   if (doc.type === 'derive' || doc.kind === 'derive') return true;
-  if (lower.includes('derive') && !lower.includes('splice')) return true;
   return false;
 }
 
@@ -104,6 +102,7 @@ function isDeriveRecordCandidate(filename, doc) {
   if (doc.type === 'assemble_check') return false;
   if (isLegacyDerivedVideoRecord(doc)) return false;
   if (isExplicitDeriveRecord(filename, doc)) return true;
+  if (lower.includes('derive') && !lower.includes('splice')) return true;
   if (
     Object.hasOwn(doc, 'source') &&
     (Object.hasOwn(doc, 'output') || Object.hasOwn(doc, 'output_sha256'))
@@ -149,6 +148,8 @@ export function normalizeDeriveRecord(doc) {
     multiSourceReason = '单稿派生记录不支持 part_a/part_b（两份原稿应走拼接记录）';
   } else if (Object.hasOwn(doc, 'source_a') || Object.hasOwn(doc, 'source_b')) {
     multiSourceReason = '单稿派生记录只能包含 1 份源稿（两份原稿应走拼接记录）';
+  } else if (Object.hasOwn(doc, 'source_video') || Object.hasOwn(doc, 'derived_video')) {
+    multiSourceReason = '单稿派生记录不得混写 source_video/derived_video 与多份源稿';
   }
 
   for (const field of ['sources', 'parts', 'segments']) {
@@ -370,11 +371,15 @@ export function loadSpliceLineage(filmDir, baseIndex) {
 
   const seenByRealOut = new Map();
   const seenByShaOut = new Map();
+  const seenLegacyByRealOut = new Map();
+  const seenLegacyByShaOut = new Map();
 
   const registerNodeOrConflict = (kind, relRecord, shot, outFile, node) => {
     const prevByReal = seenByRealOut.get(outFile.real);
     const prevBySha = seenByShaOut.get(outFile.sha256);
-    const conflict = prevByReal || prevBySha;
+    const prevLegacyByReal = seenLegacyByRealOut.get(outFile.real);
+    const prevLegacyBySha = seenLegacyByShaOut.get(outFile.sha256);
+    const conflict = prevByReal || prevBySha || prevLegacyByReal || prevLegacyBySha;
     if (conflict) {
       nodes.delete(outFile.sha256);
       if (conflict.sha256) nodes.delete(conflict.sha256);
@@ -390,8 +395,8 @@ export function loadSpliceLineage(filmDir, baseIndex) {
       });
       return;
     }
-    seenByRealOut.set(outFile.real, { record: relRecord, sha256: outFile.sha256 });
-    seenByShaOut.set(outFile.sha256, { record: relRecord, sha256: outFile.sha256 });
+    seenByRealOut.set(outFile.real, { kind, record: relRecord, shot, sha256: outFile.sha256, path: toPosixRel(dir, outFile.abs) });
+    seenByShaOut.set(outFile.sha256, { kind, record: relRecord, shot, sha256: outFile.sha256, path: toPosixRel(dir, outFile.abs) });
     nodes.set(outFile.sha256, node);
   };
 
@@ -422,6 +427,43 @@ export function loadSpliceLineage(filmDir, baseIndex) {
           output_sha256: null,
           actual_output_sha256: null,
           reason: `派生记录不是合法 JSON：${error.message}`,
+        });
+      }
+      continue;
+    }
+
+    if (isLegacyDerivedVideoRecord(doc)) {
+      const dv = doc.derived_video;
+      const dvShaDecl =
+        typeof dv.sha256 === 'string' && SHA256_RE.test(dv.sha256.trim())
+          ? dv.sha256.trim().toLowerCase()
+          : null;
+      const dvFile =
+        typeof dv.path === 'string' && dv.path.trim()
+          ? resolveFilmFile(dir, realDir, dv.path)
+          : { ok: false };
+      const dvReal = dvFile.ok ? dvFile.real : null;
+      const dvSha = dvFile.ok ? dvFile.sha256 : dvShaDecl;
+      const legacyInfo = { record: relRecord, sha256: dvSha };
+      if (dvReal) seenLegacyByRealOut.set(dvReal, legacyInfo);
+      if (dvSha) seenLegacyByShaOut.set(dvSha, legacyInfo);
+      if (dvShaDecl && dvShaDecl !== dvSha) seenLegacyByShaOut.set(dvShaDecl, legacyInfo);
+      const conflict =
+        (dvReal && seenByRealOut.get(dvReal)) ||
+        (dvSha && seenByShaOut.get(dvSha)) ||
+        (dvShaDecl && seenByShaOut.get(dvShaDecl));
+      if (conflict) {
+        if (conflict.sha256) nodes.delete(conflict.sha256);
+        if (dvSha) nodes.delete(dvSha);
+        errors.push({
+          kind: conflict.kind || 'derive',
+          conflict: true,
+          record: conflict.record,
+          shot: conflict.shot ?? null,
+          output_path: conflict.path || (dvFile.ok ? toPosixRel(dir, dvFile.abs) : null),
+          output_sha256: conflict.sha256 || dvSha || null,
+          actual_output_sha256: conflict.sha256 || (dvFile.ok ? dvFile.sha256 : null),
+          reason: `输出文件存在重复记录：${conflict.record} 与 ${relRecord}`,
         });
       }
       continue;
@@ -625,6 +667,7 @@ export function loadSpliceLineage(filmDir, baseIndex) {
 
     const verifiedParts = [];
     let partErr = null;
+    let partMissingSha = false;
     for (let i = 0; i < rawParts.length; i += 1) {
       const part = rawParts[i];
       const label = i === 0 ? 'part_a' : 'part_b';
@@ -635,6 +678,7 @@ export function loadSpliceLineage(filmDir, baseIndex) {
       const declaredPartSha = typeof part.sha256 === 'string' ? part.sha256.trim().toLowerCase() : '';
       if (!SHA256_RE.test(declaredPartSha)) {
         partErr = `${label} 缺少合法的 sha256`;
+        partMissingSha = !part.sha256;
         break;
       }
       const partPath = part.path ?? part.source;
@@ -659,7 +703,10 @@ export function loadSpliceLineage(filmDir, baseIndex) {
     }
 
     if (partErr) {
-      fail(partErr, { actual_output_sha256: outFile.sha256 });
+      fail(partErr, {
+        actual_output_sha256: outFile.sha256,
+        ...(partMissingSha ? { legacy_missing_part_sha: true } : {}),
+      });
       continue;
     }
 

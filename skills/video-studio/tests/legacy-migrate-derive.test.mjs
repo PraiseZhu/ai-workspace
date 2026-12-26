@@ -651,3 +651,83 @@ test('R1 预审回归：双源冲突禁回退、异单回执禁伪造派生、�
   assert.equal(auditParentLink.status, 2);
   assert.equal(JSON.parse(auditParentLink.stdout).code, 'DERIVE_MISMATCH');
 });
+
+test('R2 预审回归：同输出新旧异源混写/拆文件冲突拒收、合法双源拼接名含 derived 不误判、手工 import 不掩盖异单派生记录', (t) => {
+  // 1a) P1 #1 合写在同一 JSON：新 source 指 ord-s01-v1、旧 source_video 指 ord-s01-alt，output 与 derived_video 指向同一文件 → 必须拒绝
+  const fMixedOne = createLegacyDeriveFixture(t);
+  const alt1 = fMixedOne.shots.S01.altDrafts[0];
+  const recMixedOne = readJson(fMixedOne.shots.S01.recordAbs);
+  recMixedOne.source_video = { order_id: alt1.draft.order_id, path: alt1.rawRel, sha256: alt1.rawSha };
+  recMixedOne.derived_video = { path: fMixedOne.shots.S01.cutRel, sha256: fMixedOne.shots.S01.cutSha };
+  writeJson(fMixedOne.shots.S01.recordAbs, recMixedOne);
+  const dryMixedOne = legacyMapAction(fMixedOne.dir, { check: true }, fMixedOne.now);
+  assert.equal(dryMixedOne.ok, false);
+  const issueMixedOne = dryMixedOne.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01');
+  assert.ok(issueMixedOne, JSON.stringify(dryMixedOne.issues));
+  assert.match(issueMixedOne.message, /source_video/);
+  assert.equal(
+    fMixedOne.signing.runVs(['audit', '--film', fMixedOne.dir, '--json'], fMixedOne.signing.envVerify).status,
+    2,
+  );
+
+  // 1b) P1 #1 拆成两份 JSON（按文件名排序前后两种顺序均测）：旧 source_video 指 ord-s01-alt + 新 derive 指 ord-s01-v1 → 均必须拒绝
+  for (const legacyFileName of ['a-s01-derived-video.json', 'z-s01-derived-video.json']) {
+    const fSplit = createLegacyDeriveFixture(t);
+    const alt2 = fSplit.shots.S01.altDrafts[0];
+    writeJson(join(fSplit.dir, 'edit', legacyFileName), {
+      source_video: { order_id: alt2.draft.order_id, path: alt2.rawRel, sha256: alt2.rawSha },
+      derived_video: { path: fSplit.shots.S01.cutRel, sha256: fSplit.shots.S01.cutSha },
+    });
+    const drySplit = legacyMapAction(fSplit.dir, { check: true }, fSplit.now);
+    assert.equal(drySplit.ok, false, `split ${legacyFileName} should fail`);
+    const issueSplit = drySplit.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01');
+    assert.ok(issueSplit, `split ${legacyFileName}: ${JSON.stringify(drySplit.issues)}`);
+    assert.match(issueSplit.message, /重复记录/);
+    const auditSplit = fSplit.signing.runVs(
+      ['audit', '--film', fSplit.dir, '--json'],
+      fSplit.signing.envVerify,
+    );
+    assert.equal(auditSplit.status, 2, `split ${legacyFileName} audit should exit 2`);
+  }
+
+  // 2) P2 #2 合法双源 part_a/part_b 拼接记录未写 type，文件名改为 edit/S04-derived.json → 干跑与 audit 均应照旧通过
+  const fDualNamedDerived = createLegacyMigrateFixture(t, { withApproved: true });
+  const originalSplice = readJson(fDualNamedDerived.spliceInfo.recordAbs);
+  unlinkSync(fDualNamedDerived.spliceInfo.recordAbs);
+  writeJson(join(fDualNamedDerived.dir, 'edit', 'S04-derived.json'), originalSplice);
+  const dryDualNamed = legacyMapAction(fDualNamedDerived.dir, { check: true }, fDualNamedDerived.now);
+  assert.equal(dryDualNamed.ok, true, JSON.stringify(dryDualNamed.issues));
+  const auditDualNamed = fDualNamedDerived.signing.runVs(
+    ['audit', '--film', fDualNamedDerived.dir, '--json'],
+    fDualNamedDerived.signing.envVerify,
+  );
+  assert.equal(auditDualNamed.status, 0, auditDualNamed.stderr || auditDualNamed.stdout);
+
+  // 3) 补充：手工 import 备注写映射单号 ord-s01-v1，但派生记录指向另一单 ord-s01-alt → 映射拒绝（不沿用 import 绕过）
+  const fImpConflict = createLegacyDeriveFixture(t);
+  const alt3 = fImpConflict.shots.S01.altDrafts[0];
+  const impNote = fImpConflict.signing.runVs(
+    [
+      'import',
+      '--film',
+      fImpConflict.dir,
+      '--shot',
+      'S01',
+      '--file',
+      fImpConflict.shots.S01.cutRel,
+      '--source',
+      'manual',
+      '--note',
+      'derived from ord-s01-v1',
+      '--json',
+    ],
+    fImpConflict.signing.envVerify,
+  );
+  assert.equal(impNote.status, 0);
+  const recAlt = readJson(fImpConflict.shots.S01.recordAbs);
+  recAlt.source = { path: alt3.rawRel, sha256: alt3.rawSha };
+  writeJson(fImpConflict.shots.S01.recordAbs, recAlt);
+  const dryImpConflict = legacyMapAction(fImpConflict.dir, { check: true }, fImpConflict.now);
+  assert.equal(dryImpConflict.ok, false);
+  assert.ok(dryImpConflict.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01'));
+});
