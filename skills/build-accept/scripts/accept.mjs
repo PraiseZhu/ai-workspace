@@ -14,6 +14,8 @@ import { judge } from './visual-judge.mjs';
 import {
   VERIFICATION_VERSION,
   evaluateVerificationBundle,
+  createOriginalReader,
+  normalizeVersion,
   formatProvenanceTag,
   formatVerdictCorrectionMarker,
   formatVerdictVerificationMarker,
@@ -934,16 +936,20 @@ export function recordKnowledge(rows, bundle, receipt, originals, write = writeC
   if (!rows.length) return {};
   if (!bundle?.ok || receipt.result !== '通过' || receipt.state !== 'closed' ||
       !Number.isSafeInteger(receipt.id) || receipt.id < 1 || receipt.login !== BUILD_LOGIN) return pending;
+  const reader = createOriginalReader(typeof originals === 'function' ? { readOriginal: originals } : { originals });
   const candidates = [];
-  for (const { record, head, author, item, repo, issue, paths, scope } of rows) {
+  for (const { record, head, author, item, repo, issue, pr, paths, scope } of rows) {
     if (!record.knowledge.roles.acceptance.specialty || !record.facts?.length) continue;
     for (const { sc, actor, reference, path, fact } of record.facts) {
       const proof = bundle.sc_results.find(r => r.sc_id === sc && r.result === '通过' &&
         r.claimant === 'build' && r.original_verified && r.actual_actor === actor &&
         (r.claim_mode === 'direct_run' ? actor === 'build' : r.claim_mode === 'cited' && r.cited_from === actor));
-      const verified = proof?.records.some(r => r.record_ref === reference && r.task === item &&
-        r.actor === actor && r.version === head && r.outcome === 'passed' && r.scope.executed > 0);
-      const original = originals?.[reference];
+      const verified = proof?.records.find(r => {
+        const v = normalizeVersion(r.version);
+        return r.record_ref === reference && r.task === item && r.actor === actor && v?.sha === head &&
+          (!v.pr || v.pr === repo.toLowerCase() + '#' + pr) && r.outcome === 'passed' && r.scope.executed > 0;
+      });
+      const original = verified && reader?.(reference, verified);
       if (!verified || !scope.includes(path) || !paths.includes(path) || fact?.kind !== 'engineering' ||
           !original?.facts?.some(f => f.path === path && hashObject(f.fact) === hashObject(fact))) return pending;
       const entry = { repo, author, issue, head, version: 1, workflow: 'task', scope: [path],
@@ -980,6 +986,16 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     originals: externalOriginals,
     readOriginal: externalReadOriginal,
   });
+  // 同一引用可对应多个验收项。保留本轮实际核过的原件，不在写候选时二次取证。
+  const originalsSeen = new Map();
+  const proofKey = (ref, r) => JSON.stringify([ref, r.id, r.sc_id, r.task, r.actor, r.version]);
+  const sourceReader = options.knowledgeFile && process.env.APPROVE_EXEC_SPECIALTY
+    ? createOriginalReader({ originals: externalOriginals, readOriginal: externalReadOriginal }) : null;
+  function captureOriginal(ref, record) {
+    const original = sourceReader(ref, record);
+    originalsSeen.set(proofKey(ref, record), { facts: structuredClone(original?.facts) });
+    return original;
+  }
   let verificationBundle = null;
   if (useVerification) {
     verificationBundle = evaluateVerificationBundle({
@@ -991,7 +1007,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       claimant: 'build',
       evidenceRecords: input.evidence_records ?? [],
       originals: externalOriginals,
-      readOriginal: externalReadOriginal,
+      readOriginal: sourceReader ? captureOriginal : externalReadOriginal,
       requireOriginal: true,
       handoffVerification,
       priorVerdicts: report.verdicts,
@@ -1075,7 +1091,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       reply.learning = recordKnowledge(knowledge, verificationBundle, {
         result: comment.result, id: comment.comment.id, login: login(comment.comment),
         state: readIssue(gh, report.root.repo, report.root.number).state,
-      }, externalOriginals, options.writeCandidate);
+      }, (ref, r) => originalsSeen.get(proofKey(ref, r)), options.writeCandidate);
     } catch {
       reply.learning = { status: '待核' };
     }
