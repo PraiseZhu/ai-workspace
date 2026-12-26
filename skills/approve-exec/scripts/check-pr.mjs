@@ -18,7 +18,7 @@
 // 输出：一行 JSON {ok, stage, ref, pr, head, checks:[{name, ok, detail}], judgement?:[…], verify?:{…}}；全部通过 exit 0，否则 exit 2。
 // 范围判定（#114）：在子 issue「范围」里或命中仓库卡 always_allowed 的通过；范围外但 PR 正文「范围对照」写了说明且不撞车的自动放行，
 // 可能撞车（兄弟未关闭子 issue 范围 / 同仓其他开着的任务 PR / 仓库卡 hot_files，或读不到数据时）记 judgement 交 lead 判断；没写说明的不过。
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
@@ -318,6 +318,15 @@ export function checkPr({
           if (!direct && !touchesRuleReference(join(root, rules), paths)) {
             return '跳过：未改动规则目录，未命中规则引用路径';
           }
+          // 只在一次性检出中恢复目标分支检查器，保留候选版本的被检数据。
+          const base = p?.base?.sha;
+          const check = card.product_rules.check;
+          if (SHA_RE.test(base)) {
+            execFileSync('git', ['--no-replace-objects', 'restore', '--source=' + base, '--worktree', '--', check],
+              { cwd: root, stdio: 'pipe', timeout: 15000 });
+          } else if (paths.includes(check) || stage === 'acceptance' || stage === 'recheck') {
+            throw new Error('缺少检查器的目标分支基线');
+          }
           runProductCheck(card, root);
           return '产品规则检查通过';
         });
@@ -344,7 +353,7 @@ export function checkPr({
     // 独立技能副本也会通过 batch 导入本模块。只有实际检查范围才需要工作台门禁，缺失时不得放行。
     const { governanceScope } = createRequire(import.meta.url)('../../../scripts/gates/governance-scope.mjs');
     const result = governanceScope({
-      repo, ref, pr, head: actualHead, base: p?.base?.sha, repoDir, entries,
+      repo, ref, pr, head: actualHead, base: p?.base?.sha, repoDir, entries, card,
       scope: toScope(sectionText(sections, '范围'), ref), approval: governanceApproval,
     });
     if (result.files.length) {

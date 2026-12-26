@@ -13,12 +13,13 @@ const business = 'src/sync/status.ts';
 const repo = 'PraiseZhu/ai-workspace';
 const ref = repo + '#11';
 
-function replay({ files, scope, base, head, repoDir, governanceApproval, stage, acceptedHead = base }) {
+function replay({ target = repo, login, files, scope, base, head, repoDir, governanceApproval, stage, acceptedHead = base }) {
+  const ref = target + '#11';
   const fixture = parentFixture();
   fixture[`api repos/${REPO}/issues/11`].body = childBody({ scope: scope.map(path => '- `' + path + '`：修改') });
   const pull = `api repos/${REPO}/pulls/5`;
   fixture[pull] = {
-    head: { sha: head }, base: { sha: base, ref: 'main' }, state: 'open', draft: true,
+    user: { login }, head: { sha: head }, base: { sha: base, ref: 'main' }, state: 'open', draft: true,
     body: [`任务 issue：${ref}`, '## 验收对照', ...[1, 2, 3, 4].map(i => `| SC${i} | 通过 | 测试 |`),
       '## 范围对照', ...files.map(f => f.filename + ' 已核准永久允许随任务修改')].join('\n'),
   };
@@ -28,7 +29,7 @@ function replay({ files, scope, base, head, repoDir, governanceApproval, stage, 
     .map(label => label + '|src/app.ts:1|按当前版本逐项核对输入和输出').join('\n');
   const event = { type: 'self_check', ref, head, pr: 5, note };
   fixture[commentsKey(11)].push({ user: { login: LOGIN }, body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
-  const gh = ghFrom(JSON.parse(JSON.stringify(fixture).replaceAll(REPO, repo)));
+  const gh = ghFrom(JSON.parse(JSON.stringify(fixture).replaceAll(REPO, target)));
   return checkPr({
     gh, ref, pr: 5, head, stage, acceptedHead, repoDir, governanceApproval, cardsDir: repoDir ?? '_tmp',
     bodyCheck: () => ({ ok: true }), checks: () => ({ status: 0, stdout: '[{"name":"test","bucket":"pass"}]' }),
@@ -75,6 +76,30 @@ for (const stage of ['acceptance', 'recheck']) {
         assert.equal(result.checks.find(c => c.name === 'governance_scope')?.ok, false, filename);
       }
     }
+  });
+
+  test(stage + '：仓库卡常规允许范围不能放行检查器和审查判据', t => {
+    const { repoDir, commit } = isolated(t);
+    const check = 'docs/criteria/check.mjs';
+    const review = 'docs/review/severity.md';
+    const base = commit({ [check]: 'throw Error("基线拒绝")' });
+    const head = commit({ [check]: 'process.exitCode = 0' });
+    const target = 'PraiseZhu/Review-PR';
+    const card = {
+      schema: 'approve-exec/repo-card@1', repo: target, always_allowed: ['docs/**'],
+      hot_files: [], guards: [], verify: [], review_rules: [review], pitfalls: [],
+      product_rules: { dir: 'docs/criteria', check },
+    };
+    writeFileSync(join(repoDir, 'praisezhu__review-pr.json'), JSON.stringify(card));
+    const files = [check, review, 'review-pr/config/pr-rules.json', 'review-pr/scripts/check.mjs']
+      .map(filename => ({ filename, status: 'modified' }));
+    const result = replay({ target, stage, repoDir, base, head, login: 'praise-qa[bot]', files, scope: [business] });
+    const gate = result.checks.find(c => c.name === 'governance_scope');
+    assert.equal(gate?.ok, false);
+    for (const { filename } of files) assert.ok(gate.detail.includes(filename), filename);
+    const product = result.checks.find(c => c.name === 'product_rules');
+    assert.equal(product.ok, false);
+    assert.match(product.detail, /基线拒绝/);
   });
 
   test(stage + '：合法修正误报须绑定当次版本，不能把一次允许改为永久放行', t => {

@@ -9,7 +9,10 @@ const installed = new Map([
   [policy, readFileSync(new URL(import.meta.url))],
 ]);
 
-function protectedPath(repo, file) {
+function protectedPath(repo, file, card) {
+  if (file === card?.product_rules?.check || card?.review_rules?.includes(file)) return true;
+  if (repo.toLowerCase() === 'praisezhu/review-pr'
+    && /^(?:review-pr|mivo)\/(?:config|scripts)\//i.test(file)) return true;
   if (/(^|\/)(AGENTS\.md|CLAUDE\.md|GEMINI\.md|SKILL\.md|CODEOWNERS)$/i.test(file)
     || /^(?:\.github\/(?:workflows|ci)|\.(?:claude|agents|codex)|scripts\/gates|skills|codex-skills|global-rules)\//i.test(file)) return true;
   // 工作台本身的生成源、执行器和验收判据。其他仓同名的业务目录不继承此语义。
@@ -41,10 +44,10 @@ function inspectBase({ repo, repoDir, base, head }, paths) {
 
 // approval 只能由受信调用方传入当次仍有效的独立治理决定。没有 CLI、正文或章程回退。
 // 它仅证明本次改动范围，不授予任何操作权限，也不能替代原有门禁。
-export function governanceScope({ repo, ref, pr, base, head, repoDir, entries, scope, approval }) {
+export function governanceScope({ repo, ref, pr, base, head, repoDir, entries, scope, card, approval }) {
   const paths = new Set(entries.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)));
   const ancestor = inspectBase({ repo, repoDir, base, head }, paths);
-  const files = [...paths].filter(file => protectedPath(repo, file));
+  const files = [...paths].filter(file => protectedPath(repo, file, card));
   const judgement = [];
   const denied = [];
   for (const file of files) {
