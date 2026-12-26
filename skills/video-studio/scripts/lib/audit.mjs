@@ -364,20 +364,32 @@ export function normalizeDeriveRecord(doc) {
           rawProcess.mask_manifest !== null;
         const hasManualMarkerText =
           modeText === '无脚本手修' || labelText === '无脚本手修' || kind === '无脚本手修';
-        const isManualCandidate =
-          manualFlag !== undefined ||
+        const hasExplicitManualDeclaration =
+          manualFlag === true ||
           hasManualMarkerText ||
-          hasParamsField ||
-          hasMasksKey ||
-          hasMaskManifestKey ||
           kind === 'manual_no_script' ||
           modeText === 'manual_no_script';
+        const hasManualMaterials = hasParamsField || hasMasksKey || hasMaskManifestKey;
 
-        if (!processInvalidReason && isManualCandidate) {
-          if (script || command) {
+        if (!processInvalidReason && (script || command)) {
+          if (hasExplicitManualDeclaration) {
             processInvalidReason =
               '无脚本手修记录不得同时填写脚本或命令（不补写未留下的脚本或命令）';
-          } else if (hasMasksKey && hasMaskManifestKey) {
+          } else {
+            processInfo = {
+              script,
+              script_sha256: rawScriptSha ? rawScriptSha.toLowerCase() : null,
+              command,
+              kind,
+              manual_no_script: false,
+              reproducible: true,
+            };
+          }
+        } else if (
+          !processInvalidReason &&
+          (hasExplicitManualDeclaration || manualFlag !== undefined || hasManualMaterials)
+        ) {
+          if (hasMasksKey && hasMaskManifestKey) {
             processInvalidReason = '处理方式不能同时填写 masks 与 mask_manifest';
           } else {
             const isExplicitlyMarked =
@@ -452,15 +464,6 @@ export function normalizeDeriveRecord(doc) {
               }
             }
           }
-        } else if (!processInvalidReason && (script || command)) {
-          processInfo = {
-            script,
-            script_sha256: rawScriptSha ? rawScriptSha.toLowerCase() : null,
-            command,
-            kind,
-            manual_no_script: false,
-            reproducible: true,
-          };
         }
       }
     } else {
@@ -821,6 +824,19 @@ export function loadSpliceLineage(filmDir, baseIndex) {
   const seenByShaOut = new Map();
   const seenLegacyByRealOut = new Map();
   const seenLegacyByShaOut = new Map();
+  const ledgerRows = Array.isArray(baseIndex?._orders)
+    ? baseIndex._orders
+    : existsSync(ordersFilePath(dir))
+      ? readOrders(dir)
+      : [];
+  const shotOwnedOrderCache = new Map();
+  const getShotOwnedOrderMap = (shot) => {
+    if (!shot) return new Map();
+    if (!shotOwnedOrderCache.has(shot)) {
+      shotOwnedOrderCache.set(shot, collectShotOwnedOrderBySha(dir, ledgerRows, shot));
+    }
+    return shotOwnedOrderCache.get(shot);
+  };
 
   const registerNodeOrConflict = (kind, relRecord, shot, outFile, node) => {
     const prevByReal = seenByRealOut.get(outFile.real);
@@ -1051,6 +1067,8 @@ export function loadSpliceLineage(filmDir, baseIndex) {
             ? auxNode.shot
             : null;
         const auxOrderId = auxDirectNode?.order_id || auxNode.order_id || null;
+        const shotOwnedMap = getShotOwnedOrderMap(normalized.shot);
+        const ownedSameShotOrder = shotOwnedMap.get(auxFile.sha256) || null;
         if (aux.shot && auxNode.shot && auxNode.shot !== aux.shot) {
           auxErr = `辅助源稿 #${i + 1} 声明镜头（${aux.shot}）与账本镜头（${auxNode.shot}）不符`;
           break;
@@ -1059,8 +1077,10 @@ export function loadSpliceLineage(filmDir, baseIndex) {
           auxErr = `辅助源稿 #${i + 1} 声明单号（${aux.order_id}）与账本单号（${auxOrderId || '无'}）不符`;
           break;
         }
-        if (auxOrderId && auxOrderShot === normalized.shot) {
-          auxErr = `多源派生记录的辅助源稿 #${i + 1}（${auxOrderId}）与主源稿都属于本镜（${normalized.shot}）单号，两份源稿都属于本镜单号时应走拼接记录，不能用多源派生记录顶替`;
+        const effectiveSameShotOrder =
+          (auxOrderId && auxOrderShot === normalized.shot ? auxOrderId : null) || ownedSameShotOrder;
+        if (effectiveSameShotOrder) {
+          auxErr = `多源派生记录的辅助源稿 #${i + 1}（${effectiveSameShotOrder}）与主源稿都属于本镜（${normalized.shot}）单号，两份源稿都属于本镜单号时应走拼接记录，不能用多源派生记录顶替`;
           break;
         }
         seenSourceReals.add(auxFile.real);
@@ -1375,7 +1395,181 @@ export function buildLineageIndex(orders) {
     }
   }
   bySha._directReceipts = directReceipts;
+  bySha._orders = orders;
   return bySha;
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function noteHasExactOrderToken(note, orderId) {
+  if (typeof note !== 'string' || !orderId) return false;
+  const re = new RegExp(`(?<![A-Za-z0-9_.-])${escapeRegExp(orderId)}(?![A-Za-z0-9_.-])`);
+  return re.test(note);
+}
+
+// 统一单号产物归属判据（拼接流程、orders.mjs 与 audit.mjs 共用）：
+// 包含直接收取/裁帧回执、edit/ 下旧式 source_video -> derived_video 派生记录、
+// 以及同镜 import 记录（显式 order_id 或备注中完整无歧义的单号引用）。
+export function collectOrderOwnedShas(filmDir, rows, orderId, shot) {
+  const dir = resolve(filmDir);
+  const owned = new Set();
+  const otherOrderShas = new Set();
+  const shotOrderIds = new Set();
+  for (const r of rows || []) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.type === 'order' && r.shot === shot && r.order_id) {
+      shotOrderIds.add(r.order_id);
+    }
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt || !r.order_id) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (!SHA256_RE.test(sha)) continue;
+      if (r.order_id === orderId) owned.add(sha);
+      else otherOrderShas.add(sha);
+    }
+  }
+
+  // 检查 edit/ 下显式记录 source_video -> derived_video 的单镜派生文件（如裁切/衍生稿）
+  const editDir = join(dir, 'edit');
+  if (existsSync(editDir) && statSync(editDir).isDirectory()) {
+    const realDir = realpathSync(dir);
+    for (const entry of readdirSync(editDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      let doc;
+      try {
+        doc = JSON.parse(readFileSync(join(editDir, entry.name), 'utf8'));
+      } catch {
+        continue;
+      }
+      const sv = doc?.source_video;
+      const dv = doc?.derived_video;
+      if (!sv || typeof sv !== 'object' || !dv || typeof dv !== 'object') continue;
+      if (sv.order_id && sv.order_id !== orderId) continue;
+      const svSha = typeof sv.sha256 === 'string' ? sv.sha256.trim().toLowerCase() : '';
+      const dvSha = typeof dv.sha256 === 'string' ? dv.sha256.trim().toLowerCase() : '';
+      if (!owned.has(svSha) || !SHA256_RE.test(dvSha)) continue;
+      try {
+        const svAbs = resolve(dir, String(sv.path || ''));
+        const dvAbs = resolve(dir, String(dv.path || ''));
+        if (
+          existsSync(svAbs) &&
+          existsSync(dvAbs) &&
+          isInsideDir(realDir, realpathSync(svAbs)) &&
+          isInsideDir(realDir, realpathSync(dvAbs)) &&
+          sha256File(svAbs) === svSha &&
+          sha256File(dvAbs) === dvSha
+        ) {
+          owned.add(dvSha);
+        }
+      } catch {
+        // ignore unverifiable derived record
+      }
+    }
+  }
+
+  // 检查同镜 import 记录：必须有完整无歧义的单号引用（完整 token 边界，且不得同时命中本镜其他单号）
+  for (const r of rows || []) {
+    if (!r || r.type !== 'import' || r.shot !== shot) continue;
+    if (r.order_id) {
+      if (r.order_id !== orderId) continue;
+    } else {
+      if (!noteHasExactOrderToken(r.note, orderId)) continue;
+      let conflictsOtherOrder = false;
+      for (const otherId of shotOrderIds) {
+        if (otherId !== orderId && noteHasExactOrderToken(r.note, otherId)) {
+          conflictsOtherOrder = true;
+          break;
+        }
+      }
+      if (conflictsOtherOrder) continue;
+    }
+    const files = Array.isArray(r.files) ? r.files : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_RE.test(sha) && !otherOrderShas.has(sha)) owned.add(sha);
+    }
+  }
+
+  return owned;
+}
+
+// 收集属于本镜任意单号的全部产物哈希（sha256 -> order_id），与拼接流程共用 collectOrderOwnedShas 判据，
+// 并一并拦截备注引用了本镜多个单号或显式携带本镜 order_id 的导入稿。
+export function collectShotOwnedOrderBySha(filmDir, rows, shot) {
+  const ownedBySha = new Map();
+  if (!shot || !Array.isArray(rows) || rows.length === 0) return ownedBySha;
+
+  const shotOrderIds = new Set();
+  const otherShotDirectShas = new Set();
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.type === 'order' && r.shot === shot && r.order_id) {
+      shotOrderIds.add(r.order_id);
+    }
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (isReceipt && r.order_id && r.shot === shot) {
+      shotOrderIds.add(r.order_id);
+    }
+  }
+  if (shotOrderIds.size === 0) return ownedBySha;
+
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt || !r.order_id || shotOrderIds.has(r.order_id)) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_RE.test(sha)) otherShotDirectShas.add(sha);
+    }
+  }
+
+  for (const orderId of shotOrderIds) {
+    const owned = collectOrderOwnedShas(filmDir, rows, orderId, shot);
+    for (const sha of owned) {
+      if (!ownedBySha.has(sha)) ownedBySha.set(sha, orderId);
+    }
+  }
+
+  // 补充：同镜 import 备注同时命中本镜多个单号，或 import 显式携带本镜 order_id 时同样计为本镜单号归属
+  for (const r of rows) {
+    if (!r || r.type !== 'import') continue;
+    let matchedOrder = null;
+    if (r.order_id && shotOrderIds.has(r.order_id)) {
+      matchedOrder = r.order_id;
+    } else if (r.shot === shot && !r.order_id) {
+      const hits = [];
+      for (const orderId of shotOrderIds) {
+        if (noteHasExactOrderToken(r.note, orderId)) hits.push(orderId);
+      }
+      if (hits.length > 0) matchedOrder = hits.join('/');
+    }
+    if (!matchedOrder) continue;
+    const files = Array.isArray(r.files) ? r.files : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_RE.test(sha) && !otherShotDirectShas.has(sha) && !ownedBySha.has(sha)) {
+        ownedBySha.set(sha, matchedOrder);
+      }
+    }
+  }
+
+  return ownedBySha;
 }
 
 export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
