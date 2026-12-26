@@ -9,6 +9,7 @@
 //   "已并入基线" = HEAD 是基线祖先(mergedVia=ancestor),或(github)存在 base=基线分支的
 //                  已合并 PR,其 head == HEAD 或 HEAD 是其祖先(mergedVia=pr,覆盖 squash 合并;
 //                  按本地分支名、远端跟踪分支名及当前提交 SHA 关联查找,兼容改名推送)
+//                  或其后只合入基线且文件树等于最后合入的基线提交(mergedVia=pr-base-merge)。
 //   --force        = 允许丢弃本地 dirty / 未合并提交,但 keep 与 locked 依然不可穿透;
 //                    PR 查询失败不阻断 force 的【本地】回收(远端处理另由 SKILL.md 的
 //                    SHA 绑定门独立判定,本 guard 不授权任何远端删除)
@@ -215,6 +216,28 @@ function tryGit(args) {
   }
 }
 
+// 只沿本地第一父链回溯，不能把从侧边合入的 PR 当成本地起点。
+function onlyBaseMergesSince(prHead, head, base) {
+  if (!head || !/^[0-9a-f]{40}$/.test(prHead) || head === prHead) return false;
+  let current = head;
+  while (current !== prHead) {
+    const parents = tryGit(['show', '-s', '--format=%P', current])?.split(' ');
+    if (!parents || parents.length < 2) return false;
+    const [first, ...merged] = parents;
+    for (const parent of merged) {
+      if (spawnSync('git', ['merge-base', '--is-ancestor', parent, base], {
+        env: GIT_ENV, stdio: 'ignore',
+      }).status !== 0) return false;
+    }
+    if (current === head) {
+      const tree = tryGit(['rev-parse', head + '^{tree}']);
+      if (!tree || tree !== tryGit(['rev-parse', merged.at(-1) + '^{tree}'])) return false;
+    }
+    current = first;
+  }
+  return true;
+}
+
 function resolveUpstreamBranch(localBranch, baseBranch) {
   const ref = tryGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
   if (!ref || !ref.startsWith('origin/')) return null;
@@ -371,21 +394,27 @@ function main() {
         if (!Array.isArray(parsed)) throw new Error('merged PR 返回非数组');
         branchMergedPulls.push(...parsed.map((pr) => ({ ...pr, headRefName: pr.headRefName ?? headBranch })));
       }
-      mergedPr = findCoveringMergedPr({
+      const candidates = {
         branchPulls: branchMergedPulls,
         commitPulls,
         githubRepo,
         baseBranch,
         head,
-        coversHead,
-      });
+      };
+      mergedPr = findCoveringMergedPr({ ...candidates, coversHead });
+      if (mergedPr) {
+        mergedVia = 'pr';
+      } else {
+        mergedPr = findCoveringMergedPr({
+          ...candidates,
+          coversHead: (oid) => onlyBaseMergesSince(oid, head, opts.base),
+        });
+        if (mergedPr) mergedVia = 'pr-base-merge';
+      }
     } catch {
       probeErrors.push('已合并 PR 查询失败(gh pr list --state merged)');
     }
-    if (mergedPr) {
-      merged = true;
-      mergedVia = 'pr';
-    }
+    if (mergedPr) merged = true;
   }
 
   if (providerOk && githubRepo) {

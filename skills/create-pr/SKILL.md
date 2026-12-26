@@ -102,7 +102,7 @@ git ls-remote --heads origin "feature/$NAME" 2>/dev/null | grep -q . && { echo "
 ```bash
 # 1. 建 worktree(持久根,分支自 origin/main)
 mkdir -p "$WT_ROOT"
-git worktree add "$WT_PATH" -b "feature/$NAME" origin/main || { echo "❌ git worktree add 失败" >&2; exit 1; }
+git worktree add --no-track "$WT_PATH" -b "feature/$NAME" origin/main || { echo "❌ git worktree add 失败" >&2; exit 1; }
 
 # 2. seed commit:零差异分支无法开 PR(GitHub 拒绝 no commits between...),
 #    用一个空提交做开工点;最终 squash merge 会把它折叠掉,不污染主干历史。

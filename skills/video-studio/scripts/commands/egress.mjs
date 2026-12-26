@@ -1,8 +1,9 @@
+import { recordEgress } from '../lib/egress-log.mjs';
 import { checkEgress } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '按片子外传白名单与关卡批准状态检查素材是否允许发往目标服务';
-export const usage = 'vs.mjs egress check --film <目录> --asset <素材路径> --service <服务名> [--json]';
+export const usage = 'vs.mjs egress check --film <目录> --asset <素材路径> --service <服务名> [--again <原因>] [--json]';
 
 export async function run(argv, ctx = {}) {
   const [sub, ...rest] = argv;
@@ -26,6 +27,7 @@ export async function run(argv, ctx = {}) {
     service: flags.service,
     env: ctx.env || process.env,
   });
+  await recordEgress(flags.film, res, flags.again);
   if (flags.json || ctx.json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else {

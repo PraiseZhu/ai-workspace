@@ -474,3 +474,18 @@ test('建单只入板，只有看板派单向 BUILD 投递开工消息', () => {
     assert.match(part, /建单后只入板，由看板派单统一发给 BUILD/, '第 ' + section + ' 节');
   }
 });
+
+test('#647 合并后归档先删跟进定时并回读、先结束本主控 Orca 团队并回读 orcaOrphans', () => {
+  const mergedStep = skillDoc.split('- **已合并 PR #N**')[1]?.split('\n   - **PR #N 已关闭未合并**')[0] ?? '';
+  assert.match(mergedStep, /按会话 id（`targetSessionId`）和 PR 链接查定时/, 'SC1: 须写明按 targetSessionId 和 PR 链接查定时');
+  assert.ok(mergedStep.includes('schedule_delete') && mergedStep.includes('回查确认为零'), 'SC1: 须写明删定时并回查为零');
+  assert.match(mergedStep, /保留仍在执行、已暂停 `paused`、状态不明或无关的定时[^。\n]*跳过归档/, 'SC1 边界: 不删暂停/执行中/不明定时，保留并跳过归档');
+  assert.ok(mergedStep.includes('list_sessions') && mergedStep.includes('get_task_digest') && mergedStep.includes('回读确认是已归档'), 'SC1: 须写明归档后回读确认');
+  assert.ok(mergedStep.includes('重复一次删定时和归档') && mergedStep.includes('总 issue 评论'), 'SC1: 须写明回读失败处理');
+  assert.ok(mergedStep.includes('执行会话上直接挂跟进定时'), 'SC1: 须补上插件直接在执行会话挂定时说明');
+  assert.match(mergedStep, /为本 PR 开的已完成、未置顶 Worker 逐个调 `archive_worker`[^。\n]*无其他在途子 PR 成员且全队可收时才调 `end_team`/, 'SC7 边界: 并行子 PR 时只收本 PR Worker，不误结束在用团队');
+  assert.ok(mergedStep.includes('orcaOrphans'), 'SC7: 合并后归档须写明回读 orcaOrphans');
+
+  const closeoutStep = skillDoc.split('5. **收工。**')[1]?.split('\n**交接验收。**')[0] ?? '';
+  assert.ok(closeoutStep.includes('end_team') && closeoutStep.includes('archive_worker') && closeoutStep.includes('orcaOrphans'), 'SC7: 收工须写明先结束 Orca 团队并回读 orcaOrphans');
+});

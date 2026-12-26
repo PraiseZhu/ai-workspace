@@ -322,7 +322,7 @@ describe('filter command', () => {
       origins: { d1: 'session' },
       messages: [['d1', 'assistant', null, 2, 'done']],
       refs: [['d1', 13], ['lead1', 12], ['l1', 14], ['l2', 15], ['u1', 12], ['u2', 12]],
-      workers: [['w1', 't1', 'idle']], teams: [['t1', 'lead1']],
+      workers: [['w1', 't1', 'idle']], teams: [['t1', 'lead1', 'completed']],
       prs: { 12: 'MERGED', 13: 'OPEN', 14: 'CLOSED', 15: 'OPEN' },
       watchLeads: [['l1', 14], ['l2', 15]],
     });
@@ -422,6 +422,7 @@ describe('fleet archive gate contract (#23)', () => {
       lines: [expected[1]],
       pending: [{ line: expected[0], refs: [{ slug: 'org/repo', number: 14 }] }],
       orcaOrphans: [],
+      orcaNeedsLeadArchive: [],
       staleUserSessions: { count: 0, sample: [] },
     });
     expect(f.calls()).toBe(2 * localCalls);
@@ -643,7 +644,7 @@ describe('worker closeout, fallback, and node:sqlite fallback (#25)', () => {
         ['w-sched-persistent', 't-idle', 'idle'],
         ['w-user', 't-idle', 'idle'],
       ],
-      teams: [['t-idle', 'lead-idle'], ['t-fresh', 'lead-fresh']],
+      teams: [['t-idle', 'lead-idle', 'completed'], ['t-fresh', 'lead-fresh', 'completed']],
       linked: ['w-bot-linked'],
       schedules: [['sched-1', 'w-sched-bound', 'paused', 0], ['sched-2', null, 'paused', 1]],
       runs: [['run-p', 'w-sched-persistent', 'sched-2', NOW - 140 * M, NOW - 135 * M, 'skipped']],
@@ -703,7 +704,7 @@ describe('worker closeout, fallback, and node:sqlite fallback (#25)', () => {
         ['w-pr', 't-pr', 'idle'],
         ['w-pinned', 't-idle', 'idle'],
       ],
-      teams: [['t-idle', 'lead-idle'], ['t-pr', 'lead-pr']],
+      teams: [['t-idle', 'lead-idle', 'completed'], ['t-pr', 'lead-pr', 'completed']],
       refs: [['d-pr', 14], ['lead-pr', 15]],
       runs: [['r-quiet', 'sched-quiet', 'task', ended - M, ended, 'skipped']],
       messages: [
@@ -769,6 +770,7 @@ describe('worker closeout, fallback, and node:sqlite fallback (#25)', () => {
       lines: ['ARCHIVE_SESSION|w1|w1|Orca worker 已标记收尾'],
       pending: [],
       orcaOrphans: [],
+      orcaNeedsLeadArchive: [],
       staleUserSessions: { count: 0, sample: [] },
     });
     expect(readFileSync(dbCopy).equals(beforeBytes)).toBe(true);
@@ -1126,7 +1128,7 @@ describe('approve-exec open issue protection (#44)', () => {
 
       const deferred = f.run(['list', '--json', '', '--defer-prs']);
       expect(deferred.status, deferred.stderr).toBe(0);
-      expect(JSON.parse(deferred.stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
+      expect(JSON.parse(deferred.stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], orcaNeedsLeadArchive: [], staleUserSessions: { count: 0, sample: [] } });
     });
 
     it('SC7: keeps approve-exec session when PR merge auto-closed the issue without a BUILD final verdict', () => {
@@ -1159,7 +1161,7 @@ describe('approve-exec open issue protection (#44)', () => {
       expect(check.status, check.stderr).toBe(0);
       expect(check.stdout.trim()).toBe('跳过|ae-autoclosed|批准执行的 issue 还没有 BUILD 最终验收结论：PraiseZhu/x#1');
       expect(f.run(['list']).status).toBe(2);
-      expect(JSON.parse(f.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
+      expect(JSON.parse(f.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], orcaNeedsLeadArchive: [], staleUserSessions: { count: 0, sample: [] } });
 
       // Re-run after earlier 待上线后核 + newer 不通过 stays kept even if PR merge auto-closed the issue.
       const fRetry = fixture({
@@ -1227,6 +1229,7 @@ describe('approve-exec open issue protection (#44)', () => {
         lines: [],
         pending: [{ line: 'ARCHIVE_SESSION|ae-closed|ae-closed|PR 已结束：#12', refs: [{ slug: 'org/repo', number: 12 }] }],
         orcaOrphans: [],
+        orcaNeedsLeadArchive: [],
         staleUserSessions: { count: 0, sample: [] },
       });
 
@@ -1316,7 +1319,7 @@ describe('approve-exec open issue protection (#44)', () => {
       expect(checkMissing.status, checkMissing.stderr).toBe(0);
       expect(checkMissing.stdout.trim()).toBe('跳过|ae-missing|批准执行的 issue 状态读不到：PraiseZhu/x#1');
       expect(missing.run(['list']).status).toBe(2);
-      expect(JSON.parse(missing.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
+      expect(JSON.parse(missing.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], orcaNeedsLeadArchive: [], staleUserSessions: { count: 0, sample: [] } });
 
       const commentsFail = fixture({
         sessions: [idle30('ae-comments-fail')],
@@ -1333,7 +1336,7 @@ describe('approve-exec open issue protection (#44)', () => {
       expect(checkCommentsFail.status, checkCommentsFail.stderr).toBe(0);
       expect(checkCommentsFail.stdout.trim()).toBe('跳过|ae-comments-fail|批准执行的 issue 验收结论读不到：PraiseZhu/x#1');
       expect(commentsFail.run(['list']).status).toBe(2);
-      expect(JSON.parse(commentsFail.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], staleUserSessions: { count: 0, sample: [] } });
+      expect(JSON.parse(commentsFail.run(['list', '--json', '', '--defer-prs']).stdout)).toEqual({ version: 2, lines: [], pending: [], orcaOrphans: [], orcaNeedsLeadArchive: [], staleUserSessions: { count: 0, sample: [] } });
 
       const commentsMalformed = fixture({
         sessions: [idle30('ae-comments-bad')],
@@ -1637,6 +1640,212 @@ describe('Orca orphan isolation and stale user session summary', () => {
     expect(f.calls()).toBe(0);
   });
 
+  it('SC5: routes active-team workers with non-archived lead into orcaNeedsLeadArchive instead of ARCHIVE_SESSION/batches while keeping orphans in orcaOrphans', async () => {
+    const f = fixture({
+      sessions: [
+        session({ id: 'lead-active', status: 'active', orca_role: 'lead' }),
+        session({ id: 'lead-archived', status: 'archived', orca_role: 'lead' }),
+        session({ id: 'lead-done', status: 'archived', orca_role: 'lead' }),
+        session({ id: 'w-active-lead', title: 'Active Team Live Lead Worker', orca_role: 'worker' }),
+        session({ id: 'w-active-lead-pr', title: 'Active Team Live Lead PR Worker', orca_role: 'worker' }),
+        session({ id: 'w-orphan-arch', title: 'Orphan Archived Lead', orca_role: 'worker' }),
+        session({ id: 'w-orphan-miss', title: 'Orphan Missing Lead', orca_role: 'worker' }),
+        session({ id: 'w-closed-team', title: 'Closed Team Worker', orca_role: 'worker' }),
+      ],
+      workers: [
+        ['w-active-lead', 'team-live', 'idle'],
+        ['w-active-lead-pr', 'team-live', 'done'],
+        ['w-orphan-arch', 'team-arch', 'idle'],
+        ['w-orphan-miss', 'team-miss', 'idle'],
+        ['w-closed-team', 'team-closed', 'idle'],
+      ],
+      teams: [
+        ['team-live', 'lead-active', 'active'],
+        ['team-arch', 'lead-archived', 'active'],
+        ['team-miss', 'lead-gone', 'active'],
+        ['team-closed', 'lead-done', 'completed'],
+      ],
+      refs: [['w-active-lead-pr', 12], ['lead-active', 12]],
+      messages: [
+        ['w-active-lead', 'assistant', null, 3, '【已收尾】'],
+        ['w-active-lead-pr', 'assistant', null, 3, '【已收尾】'],
+        ['w-orphan-arch', 'assistant', null, 3, '【已收尾】'],
+        ['w-orphan-miss', 'assistant', null, 3, '【已收尾】'],
+        ['w-closed-team', 'assistant', null, 3, '【已收尾】'],
+      ],
+      prs: { 12: 'MERGED' },
+    });
+
+    const deferred = f.run(['list', '--json', 'e30', '--defer-prs']);
+    expect(deferred.status, deferred.stderr).toBe(0);
+    const parsed = JSON.parse(deferred.stdout);
+    expect(parsed.lines).toEqual(['ARCHIVE_SESSION|w-closed-team|Closed Team Worker|Orca worker 已标记收尾']);
+    expect(parsed.pending).toEqual([]);
+    expect(parsed.orcaOrphans.map((o) => o.id).sort()).toEqual(['w-orphan-arch', 'w-orphan-miss']);
+    expect(parsed.orcaNeedsLeadArchive.map((o) => o.id).sort()).toEqual(['w-active-lead', 'w-active-lead-pr']);
+    expect(parsed.orcaNeedsLeadArchive.find((o) => o.id === 'w-active-lead')).toMatchObject({
+      id: 'w-active-lead',
+      title: 'Active Team Live Lead Worker',
+      teamId: 'team-live',
+      leadSessionId: 'lead-active',
+      reason: 'Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）',
+    });
+
+    // `check` skips active-team non-archived-lead workers without hitting GitHub.
+    const checked = f.run(['check', 'w-active-lead', 'w-active-lead-pr', 'w-orphan-arch']);
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout.trim().split('\n')).toEqual([
+      '跳过|w-active-lead|Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）',
+      '跳过|w-active-lead-pr|Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）',
+      '跳过|w-orphan-arch|Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
+    ]);
+    expect(f.calls()).toBe(0);
+
+    // Plain `list` keeps them out of ARCHIVE_SESSION stdout and reports them on stderr.
+    const plain = f.run(['list']);
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.stdout.trim()).toBe('ARCHIVE_SESSION|w-closed-team|Closed Team Worker|Orca worker 已标记收尾');
+    expect(plain.stderr).toContain('ORCA_NEEDS_LEAD_ARCHIVE|w-active-lead|lead-active|team-live|');
+    expect(plain.stderr).toContain('ORCA_NEEDS_LEAD_ARCHIVE|w-active-lead-pr|lead-active|team-live|');
+
+    // `filter` strips active-team lead-managed workers as well.
+    const filtered = f.run(['filter'], 'ARCHIVE_SESSION|w-active-lead|Active|done\nARCHIVE_SESSION|w-closed-team|Closed|done\n');
+    expect(filtered.status, filtered.stderr).toBe(0);
+    expect(filtered.stdout.trim()).toBe('ARCHIVE_SESSION|w-closed-team|Closed|done');
+    expect(filtered.stderr).toContain('ARCHIVE_GATE|跳过|w-active-lead|Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）');
+
+    // Hub `runArchiveList` excludes them from batches, records device+leadSessionId in archive-batches.json and precheck notes.
+    const stateDir = temporaryDirectory();
+    const res = await runArchiveList({
+      config: {
+        stateDir,
+        workstations: [{ id: 'm1-max', profile: 'mac-workstation', os: 'darwin', cindyDeviceId: 'DEV-M1' }],
+        archivePolicy: {},
+      },
+      nowMs: NOW,
+      adapters: {
+        selfId: 'm4-pro',
+        runGate: () => ({ ok: true, stdout: deferred.stdout }),
+      },
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.lines).toEqual(['ARCHIVE_SESSION|DEV-M1::w-closed-team|m1-max|Closed Team Worker|Orca worker 已标记收尾']);
+    expect(res.notes).toEqual(expect.arrayContaining([
+      '需 Lead 用 archive_worker|m1-max|DEV-M1::w-active-lead|lead=lead-active|team=team-live',
+      '需 Lead 用 archive_worker|m1-max|DEV-M1::w-active-lead-pr|lead=lead-active|team=team-live',
+    ]));
+    const batchDoc = JSON.parse(readFileSync(join(stateDir, 'archive-batches.json'), 'utf8'));
+    expect(batchDoc.batches.flatMap((b) => b.session_ids)).toEqual(['DEV-M1::w-closed-team']);
+    expect(batchDoc.orcaNeedsLeadArchive.map((item) => ({ device: item.device, id: item.id, leadSessionId: item.leadSessionId }))).toEqual([
+      { device: 'm1-max', id: 'w-active-lead', leadSessionId: 'lead-active' },
+      { device: 'm1-max', id: 'w-active-lead-pr', leadSessionId: 'lead-active' },
+    ]);
+    expect(batchDoc.orcaOrphans.map((item) => item.id).sort()).toEqual(['w-orphan-arch', 'w-orphan-miss']);
+  });
+
+  it('SC2: ignores expired schedules in readScheduleBindings while keeping active, paused, unknown/NULL status, and missing-status-column schedules bound', () => {
+    const f = fixture({
+      sessions: [
+        session({ id: 'd-expired-target' }),
+        session({ id: 'd-expired-skiplog' }),
+        session({ id: 'd-expired-persist' }),
+        session({ id: 'd-active' }),
+        session({ id: 'd-paused' }),
+        session({ id: 'd-unknown' }),
+        session({ id: 'd-null-status' }),
+        session({ id: 'd-mixed' }),
+      ],
+      origins: {
+        'd-expired-target': 'session',
+        'd-expired-skiplog': 'session',
+        'd-expired-persist': 'session',
+        'd-active': 'session',
+        'd-paused': 'session',
+        'd-unknown': 'session',
+        'd-null-status': 'session',
+        'd-mixed': 'session',
+      },
+      messages: [
+        ['d-expired-target', 'assistant', null, 2, 'done'],
+        ['d-expired-skiplog', 'assistant', null, 2, 'done'],
+        ['d-expired-persist', 'assistant', null, 2, 'done'],
+        ['d-active', 'assistant', null, 2, 'done'],
+        ['d-paused', 'assistant', null, 2, 'done'],
+        ['d-unknown', 'assistant', null, 2, 'done'],
+        ['d-null-status', 'assistant', null, 2, 'done'],
+        ['d-mixed', 'assistant', null, 2, 'done'],
+      ],
+      refs: [
+        ['d-expired-target', 12],
+        ['d-expired-skiplog', 12],
+        ['d-expired-persist', 12],
+        ['d-active', 12],
+        ['d-paused', 12],
+        ['d-unknown', 12],
+        ['d-null-status', 12],
+        ['d-mixed', 12],
+      ],
+      schedules: [
+        ['s-exp-1', 'd-expired-target', 'expired', 0],
+        ['s-exp-pers', null, 'EXPIRED', 1],
+        ['s-act', 'd-active', 'active', 0],
+        ['s-pause', 'd-paused', 'paused', 0],
+        ['s-unk', 'd-unknown', 'mystery', 0],
+        ['s-null', 'd-null-status', null, 0],
+        ['s-mix-exp', 'd-mixed', 'expired', 0],
+        ['s-mix-act', 'd-mixed', 'active', 0],
+      ],
+      runs: [
+        ['r-exp-pers', 'd-expired-persist', 's-exp-pers', NOW - 3 * H, NOW - 2 * H, 'success'],
+      ],
+      prs: { 12: 'MERGED' },
+    });
+    execSql(f.db, "INSERT INTO schedules (id, target_session_id, status, persistent_session, skip_log_session_id) VALUES ('s-exp-skip', NULL, 'expired', 0, 'd-expired-skiplog');");
+
+    const checked = f.run([
+      'check',
+      'd-expired-target',
+      'd-expired-skiplog',
+      'd-expired-persist',
+      'd-active',
+      'd-paused',
+      'd-unknown',
+      'd-null-status',
+      'd-mixed',
+    ]);
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout.trim().split('\n')).toEqual([
+      '放行|d-expired-target|PR 已结束：#12',
+      '放行|d-expired-skiplog|PR 已结束：#12',
+      '放行|d-expired-persist|PR 已结束：#12',
+      '跳过|d-active|定时任务绑定情况不可确认为无绑定',
+      '跳过|d-paused|定时任务绑定情况不可确认为无绑定',
+      '跳过|d-unknown|定时任务绑定情况不可确认为无绑定',
+      '跳过|d-null-status|定时任务绑定情况不可确认为无绑定',
+      '跳过|d-mixed|定时任务绑定情况不可确认为无绑定',
+    ]);
+
+    // When the schedules table lacks the status column, matching schedule rows remain bound (fail-closed).
+    const noStatus = fixture({
+      sessions: [session({ id: 'd-nostatus' }), session({ id: 'd-unbound' })],
+      origins: { 'd-nostatus': 'session', 'd-unbound': 'session' },
+      messages: [
+        ['d-nostatus', 'assistant', null, 2, 'done'],
+        ['d-unbound', 'assistant', null, 2, 'done'],
+      ],
+      refs: [['d-nostatus', 12], ['d-unbound', 12]],
+      schedules: [['s-legacy', 'd-nostatus', 'expired', 0]],
+      prs: { 12: 'MERGED' },
+    });
+    execSql(noStatus.db, 'ALTER TABLE schedules DROP COLUMN status;');
+    const noStatusCheck = noStatus.run(['check', 'd-nostatus', 'd-unbound']);
+    expect(noStatusCheck.status, noStatusCheck.stderr).toBe(0);
+    expect(noStatusCheck.stdout.trim().split('\n')).toEqual([
+      '跳过|d-nostatus|定时任务绑定情况不可确认为无绑定',
+      '放行|d-unbound|PR 已结束：#12',
+    ]);
+  });
+
   it('degrades gracefully when orca_workers or orca_teams tables or columns are missing', () => {
     const f = fixture({
       sessions: [session({ id: 'd1', title: 'Dispatched Done' })],
@@ -1651,6 +1860,7 @@ describe('Orca orphan isolation and stale user session summary', () => {
       lines: ['ARCHIVE_SESSION|d1|Dispatched Done|派发会话已标记收尾'],
       pending: [],
       orcaOrphans: [],
+      orcaNeedsLeadArchive: [],
       staleUserSessions: { count: 0, sample: [] },
     });
   });

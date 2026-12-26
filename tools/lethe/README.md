@@ -224,7 +224,8 @@ npm install && npm test
 | `scripts/cloud-tmp-reclaim.mjs` | 多云 `/tmp/fleet-pr-test-*`、`/tmp/fleet-install-*`、`/tmp/cindy-test-*` 超时孤儿清理器（带 `flock -n` + `lsof` 占用闸门与 `nice -n 19 ionice -c 3` 低优先级支持） |
 | `scripts/lib/thin-agent-sync.mjs` | Linux 云机轻量代理同步器：按 `scripts/` SHA-256 原子同步到 `~/.local/share/lethe`、构造 `nice -n 19 ionice -c 3 sudo -n -u <serviceUser>` 执行前缀，并探测 Node >= 22 + SQLite 运行时（自动跳过 `bwh-la` 旧版 Node 18） |
 | `scripts/cli-session-reclaim.mjs` | CLI 日志/会话残渣与孤儿回收器（四道硬闸门）：云机自动清理 7 天以上过期日志、僵尸 `tmux` 与无头测试孤儿进程；工作站默认 `stats` 只统计不删；硬排除 `bwh-la` 网络与系统服务 |
-| `scripts/lib/deepseek-prompts.mjs` | DeepSeek 定时任务唯一真源 Prompt（`FLEET_BRIEFING_PROMPT` / `SESSION_ARCHIVE_PROMPT`，超简 3 步机械 SOP） |
+| `scripts/lib/deepseek-prompts.mjs` | DeepSeek 定时任务唯一真源 Prompt（`FLEET_BRIEFING_PROMPT` / `SESSION_ARCHIVE_PROMPT`） |
+| `scripts/schedule-prune.mjs` | 每日定时清理筛选器（只读全设备 `schedules` 表 + 查 GitHub PR 结束时间，输出 `state/schedule-prune-batches.json`） |
 | `scripts/schedule-checks/fleet-sweeper-hook.mjs` | Cindy `preRunHook` 0-token 门：无新 P0 异常/无早报时输出 `CINDY_PRECHECK_OK` 并 `exit 2` |
 | `config/fleet-sweeper.config.json` & `config/com.praise.lethe-fleet.plist.template` | 9 台活跃节点配置（5 台工作站 + 4 台 Linux 云机，`excludedDevices: []`）与 `m4-pro` `launchd` 7×24 独立保活模板 |
 
@@ -256,8 +257,32 @@ npm install && npm test
    - 触发唤醒时，中枢确定性渲染 4–6 行、≤ 1500 字的脱敏中文简报至 `state/pending_briefing.md`（自动屏蔽绝对路径、64 位 ID、IPv4 与密钥前缀）。
    - 两条 Cindy 定时任务采用 `scripts/lib/deepseek-prompts.mjs` 维护的唯一真源超简 3 步 SOP：
      - **`597d2f89`（全设备总扫地僧汇报，`FLEET_BRIEFING_PROMPT`）：** 1) 仅读 `state/pending_briefing.md`（严禁跑 shell/脚本）；2) 不改任何数字忠实输出 4–6 行脱敏中文（≤ 1500 字）；3) 经 `cindy_scheduler`（或直接工具）调一次 `schedule_notify_current_run` 结束。
-     - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`）；2) 经 `cindy_helper`（`list_tools`/`call_tool`）或直接工具逐批调 `archive_sessions`，严格使用参数名 `session_ids`（严禁 `targets`），本机批次传 `{ session_ids, only_if_safe: true }`、远端批次仅传 `{ session_ids }`（严禁传 `only_if_safe`），忽略 `NOT_FOUND`/已归档/`skipped`，整批失败时在同设备内对半拆一次重试（仅本机批次保留 `only_if_safe: true`）；3) 经 `cindy_scheduler`（或直接工具）在全成功时调 `schedule_silence_current_run`，重试后仍失败则仅汇报失败设备（1–2 句超简中文、总计 ≤ 180 字，写明失败设备名/失败数量/报错前 120 字，不提已成功设备或 `NOT_FOUND`/`skipped` 条目），并以空对象 `{}` 或 ≤ 80 字单句摘要调 `schedule_notify_current_run`（不重复长正文）。
+     - **`ba78e3b7`（全设备会话归档，`SESSION_ARCHIVE_PROMPT`）：** 1) 读 `state/archive-batches.json`（不跨设备混批、不改 ID、不碰 `orcaOrphans`、`orcaNeedsLeadArchive`）；2) 经 `cindy_helper`（`list_tools`/`call_tool`）或直接工具逐批调 `archive_sessions`，严格使用参数名 `session_ids`（严禁 `targets`），本机批次传 `{ session_ids, only_if_safe: true }`、远端批次仅传 `{ session_ids }`（严禁传 `only_if_safe`），忽略 `NOT_FOUND`/已归档/`skipped`，整批失败时在同设备内对半拆一次重试（仅本机批次保留 `only_if_safe: true`）；3) 读 `state/schedule-prune-batches.json`（若无待删且无新暂停项则跳过），逐批对清单里的精确 `id` 调 `schedule_delete`（远端带 `device`，`NOT_FOUND` 算成功），删后逐台 `schedule_list` 回读确认归零，暂停清单只列不删；4) 经 `cindy_scheduler`（或直接工具）在全成功且无新暂停项时调 `schedule_silence_current_run`，有新暂停项或失败时按约束简短说明并调 `schedule_notify_current_run`。
    - 契约回归与真机实测评测见 `test/deepseek-contract.eval.mjs`（离线 `--mock` 跑 6 题机械校验，实测 `--live` 通过 `LETHE_EVAL_API_URL` / `LETHE_EVAL_API_KEY` 验证 DeepSeek 6/6 全过）。
+
+### 每日定时任务清理（`scripts/schedule-prune.mjs`，2026-12-26）
+
+全设备会话归档（`ba78e3b7`）在每天（`Asia/Shanghai`）第一次运行时，经其前置检查 `fleet-sweeper.mjs archive-list` 自动触发一次全设备定时任务清理筛选（`schedule-checks/session-archive-hook.mjs` 默认不触发，以免 2 分钟高频钩子抢占或覆盖当日批次；仅在显式传 `--with-schedule-prune` 时启用），按单台设备分批（每批 ≤ 20 条）写入 `state/schedule-prune-batches.json`，并在 `state/schedule-prune-state.json` 记录当天已跑与暂停提醒 7 天去重状态：
+
+| 类别 | 规则与阈值 | 处理 |
+|---|---|---|
+| 已过期一次性定时 | `recurring=false`、`status=expired`、且 `last_fired_at` 满 **72 小时（3 天）** | 进待删清单，由 `ba78e3b7` 精确按 `id` 删并回读归零 |
+| PR 已结束的跟进定时 | 带 `pr_trigger`，按 GitHub `merged_at` / `closed_at` 满 **72 小时（3 天）**（不论 `active` / `paused` / `expired`） | 进待删清单，由 `ba78e3b7` 精确按 `id` 删并回读归零 |
+| 长期暂停的非 PR 定时 | 无 `pr_trigger`、`status=paused` 且暂停满 **14 天** | **只列不删**，同一批 7 天内只提醒一次 |
+| 其余定时与失败降级 | 所有启用中非 PR 循环定时、PR 仍开着/结束未满 72 小时/状态未知、任一台 `schedules` 表读失败 | **一律保留不删**（读失败记录在 `deviceErrors`，该台待删为空，其他台照常） |
+
+手动跑一次（只读预演，不落盘、不删除）：
+
+```sh
+cd ~/AI-Agent/Claude/projects/'Project ClaudeHome'/tools/lethe
+PATH="$HOME/.local/share/sweeper-gh/bin:$PATH" node scripts/schedule-prune.mjs --dry-run
+```
+
+手动刷新 `state/schedule-prune-batches.json`（不跳过当天已跑标记，随后由 `ba78e3b7` 执行删除）：
+
+```sh
+PATH="$HOME/.local/share/sweeper-gh/bin:$PATH" node scripts/schedule-prune.mjs
+```
 
 ### 本机 Time Machine 快照瘦身（2026-12-24）
 

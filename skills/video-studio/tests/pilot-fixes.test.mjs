@@ -203,6 +203,8 @@ test('SC3 init 生成的 film.json：characters/、shots/ 的 AI 生成图放行
     assert.equal(init.status, 0, text(init));
 
     for (const asset of ['characters/hero/design_v1.png', 'shots/S01/keyframes/S01_first.png', 'shots/S02/stills/still-03.png']) {
+      mkdirSync(join(filmDir, asset, '..'), { recursive: true });
+      writeFileSync(join(filmDir, asset), asset);
       const ok = egressOf(signing, filmDir, asset, 'mivo');
       assert.equal(ok.status, 0, `${asset} 发 mivo 应放行：${text(ok.raw)}`);
       assert.equal(ok.data.allowed, true);
@@ -211,6 +213,8 @@ test('SC3 init 生成的 film.json：characters/、shots/ 的 AI 生成图放行
       assert.equal(cloud.data.code, 'EGRESS_DENIED');
     }
 
+    mkdirSync(join(filmDir, 'refs/photos'), { recursive: true });
+    writeFileSync(join(filmDir, 'refs/photos/family-01.jpg'), 'synthetic');
     const photoMivo = egressOf(signing, filmDir, 'refs/photos/family-01.jpg', 'mivo');
     assert.equal(photoMivo.status, 0, text(photoMivo.raw));
     for (const svc of ['google-drive', 'openai', 'Google-Drive']) {
@@ -266,6 +270,8 @@ test('SC6 大小写不敏感的磁盘：EDIT/Delivery.mp4、服务名 Google-Dri
     assert.match(photo.data.message, /真人照片/);
 
     // 非交付包照常按白名单走（不受影响）
+    mkdirSync(join(filmDir, 'edit'), { recursive: true });
+    writeFileSync(join(filmDir, 'edit/edl.json'), '{}');
     const other = egressOf(signing, filmDir, 'edit/edl.json', 'google-drive');
     assert.equal(other.status, 0, text(other.raw));
     assert.equal(other.data.required_gate, null);

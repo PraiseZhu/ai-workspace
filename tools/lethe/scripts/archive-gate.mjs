@@ -580,10 +580,16 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
     const session = sessions.get(id);
     const worker = workers.get(id);
     const lead = worker?.lead_session_id ? sessions.get(worker.lead_session_id) : undefined;
+    const isOrcaActiveTeam = Boolean(session?.orca_role === 'worker' && worker?.team_status === 'active');
     const isOrcaOrphan = Boolean(
-      session?.orca_role === 'worker'
-      && worker?.team_status === 'active'
+      isOrcaActiveTeam
       && (!lead || lead.status === 'archived' || lead.status === 'deleted'),
+    );
+    const isOrcaNeedsLeadArchive = Boolean(
+      isOrcaActiveTeam
+      && lead
+      && lead.status !== 'archived'
+      && lead.status !== 'deleted',
     );
     const orphanMeta = isOrcaOrphan
       ? { orcaOrphan: true, teamId: worker.team_id ?? null, leadSessionId: worker.lead_session_id ?? null }
@@ -593,6 +599,17 @@ export function judgeSessions(ids, { watchInfo, watchSessions: watchPrsOverride,
         archive: false,
         reason: 'Orca 活跃团队孤儿 worker（lead 已归档或缺失）',
         ...orphanMeta,
+        title: session?.title,
+      });
+      continue;
+    }
+    if (isOrcaNeedsLeadArchive) {
+      decisions.set(id, {
+        archive: false,
+        reason: 'Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）',
+        orcaNeedsLeadArchive: true,
+        teamId: worker.team_id ?? null,
+        leadSessionId: worker.lead_session_id ?? null,
         title: session?.title,
       });
       continue;
@@ -665,13 +682,17 @@ export function readScheduleBindings(query, ids) {
   const columns = new Set(query('PRAGMA table_info(schedules)').map((row) => row.name));
   const required = ['id', 'target_session_id', 'skip_log_session_id', 'persistent_session'];
   if (!required.every((field) => columns.has(field))) throw new Error('定时任务绑定表或字段读不到');
+  const hasStatus = columns.has('status');
+  // 已过期的定时不再挡归档；运行中、暂停、空值与未知状态仍算绑定；缺 status 字段时照旧按绑定处理。
+  const statusFilter = hasStatus ? " AND COALESCE(LOWER(TRIM(status)), '') != 'expired'" : '';
+  const joinStatusFilter = hasStatus ? " AND COALESCE(LOWER(TRIM(s.status)), '') != 'expired'" : '';
   const list = ids.map((id) => `'${id}'`).join(',');
   const result = [];
   for (const field of ['target_session_id', 'skip_log_session_id']) {
-    result.push(...query(`SELECT ${field} AS id FROM schedules WHERE ${field} IN (${list})`).map((row) => row.id));
+    result.push(...query(`SELECT ${field} AS id FROM schedules WHERE ${field} IN (${list})${statusFilter}`).map((row) => row.id));
   }
   result.push(...query(`SELECT DISTINCT r.session_id AS id FROM schedule_runs r JOIN schedules s ON s.id = r.schedule_id
-    WHERE s.persistent_session = 1 AND r.session_id IN (${list})`).map((row) => row.id));
+    WHERE s.persistent_session = 1 AND r.session_id IN (${list})${joinStatusFilter}`).map((row) => row.id));
   return result;
 }
 
@@ -809,6 +830,7 @@ function discoverArchives({ nowMs = Date.now(), policy, fresh = false, deferPrs 
   const lines = [];
   const pending = [];
   const orcaOrphans = [];
+  const orcaNeedsLeadArchive = [];
   for (const [id, decision] of judgeSessions(ids, { nowMs, policy, fresh, deferPrs })) {
     if (decision.orcaOrphan) {
       orcaOrphans.push({
@@ -820,6 +842,16 @@ function discoverArchives({ nowMs = Date.now(), policy, fresh = false, deferPrs 
       });
       continue;
     }
+    if (decision.orcaNeedsLeadArchive) {
+      orcaNeedsLeadArchive.push({
+        id,
+        title: decision.title || '',
+        teamId: decision.teamId ?? null,
+        leadSessionId: decision.leadSessionId ?? null,
+        reason: decision.reason || 'Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）',
+      });
+      continue;
+    }
     if (!decision.archive) continue;
     const line = ['ARCHIVE_SESSION', id, decision.title || '', decision.reason]
       .map((field) => field.replace(/[|\r\n]/g, ' ')).join('|');
@@ -827,7 +859,7 @@ function discoverArchives({ nowMs = Date.now(), policy, fresh = false, deferPrs 
     else lines.push(line);
   }
   const staleUserSessions = discoverStaleUserSessions(activeDb, { nowMs });
-  return { lines, pending, orcaOrphans, staleUserSessions };
+  return { lines, pending, orcaOrphans, orcaNeedsLeadArchive, staleUserSessions };
 }
 
 export function listLocalArchives(options) {
@@ -916,13 +948,13 @@ export function filterLines(lines, judge = judgeSessions) {
     const many = line.match(LEADS);
     if (one) {
       const d = decisions.get(one[2]);
-      if (d?.archive && !d?.orcaOrphan) kept.push(line);
+      if (d?.archive && !d?.orcaOrphan && !d?.orcaNeedsLeadArchive) kept.push(line);
       else skipped.push([one[2], d?.orcaOrphan ? 'Orca 活跃团队孤儿 worker（需先处理所属团队）' : (d?.reason ?? '没有判定结果')]);
     } else if (many) {
       const pass = many[1].split(',').filter(Boolean).filter((id) => {
         const d = decisions.get(id);
-        if (!d?.archive || d?.orcaOrphan) skipped.push([id, d?.orcaOrphan ? 'Orca 活跃团队孤儿 worker（需先处理所属团队）' : (d?.reason ?? '没有判定结果')]);
-        return d?.archive && !d?.orcaOrphan;
+        if (!d?.archive || d?.orcaOrphan || d?.orcaNeedsLeadArchive) skipped.push([id, d?.orcaOrphan ? 'Orca 活跃团队孤儿 worker（需先处理所属团队）' : (d?.reason ?? '没有判定结果')]);
+        return d?.archive && !d?.orcaOrphan && !d?.orcaNeedsLeadArchive;
       });
       if (pass.length) kept.push(`WATCH_LEADS|${pass.join(',')}${many[2]}`);
     } else kept.push(line);
@@ -942,13 +974,18 @@ function main(argv) {
       process.stdout.write(`${JSON.stringify(listArchiveEvidence({ policy }))}\n`);
       return 0;
     }
-    const lines = listLocalArchives({ policy, fresh: true });
+    const discovered = discoverArchives({ policy, fresh: true });
     if (json) {
-      process.stdout.write(`${JSON.stringify({ version: 1, lines })}\n`);
+      process.stdout.write(`${JSON.stringify({ version: 1, lines: discovered.lines })}\n`);
       return 0;
     }
-    if (lines.length) process.stdout.write(`${lines.join('\n')}\n`);
-    return lines.length ? 0 : 2;
+    if (discovered.lines.length) process.stdout.write(`${discovered.lines.join('\n')}\n`);
+    for (const item of discovered.orcaNeedsLeadArchive) {
+      const line = ['ORCA_NEEDS_LEAD_ARCHIVE', item.id, item.leadSessionId || '', item.teamId || '', item.title || '']
+        .map((field) => String(field).replace(/[|\r\n]/g, ' ')).join('|');
+      process.stderr.write(`${line}\n`);
+    }
+    return discovered.lines.length ? 0 : 2;
   }
   if (cmd === 'check') {
     for (const [id, d] of judgeSessions(rest)) process.stdout.write(`${d.archive ? '放行' : '跳过'}|${id}|${d.reason}\n`);

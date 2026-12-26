@@ -807,10 +807,9 @@ export function toArchiveCandidates({ dev, selfId, candidate, prLookup, sessionF
   return picked;
 }
 
-export async function runDeviceArchiveGate(dev, selfId, { policy, signal, runAsyncFn = runAsync, thinAgentSync } = {}) {
-  const args = ['list', '--json', Buffer.from(JSON.stringify(policy ?? {})).toString('base64url'), '--defer-prs'];
+export async function runDeviceScript(dev, selfId, scriptName, args = [], { signal, runAsyncFn = runAsync, thinAgentSync } = {}) {
   if (dev.id === selfId) {
-    return runAsyncFn(process.execPath, [join(HERE, 'archive-gate.mjs'), ...args], {
+    return runAsyncFn(process.execPath, [join(HERE, scriptName), ...args], {
       signal, env: { PATH: process.env.PATH },
     });
   }
@@ -835,21 +834,26 @@ export async function runDeviceArchiveGate(dev, selfId, { policy, signal, runAsy
       }
     }
     const script = isThinProfile
-      ? syncMod.remoteThinScriptPath(dev, 'archive-gate.mjs')
+      ? syncMod.remoteThinScriptPath(dev, scriptName)
       : (dev.agentScript?.endsWith('/lethe-agent.mjs')
-        ? dev.agentScript.replace(/lethe-agent\.mjs$/, 'archive-gate.mjs')
-        : syncMod.remoteThinScriptPath(dev, 'archive-gate.mjs'));
+        ? dev.agentScript.replace(/lethe-agent\.mjs$/, scriptName)
+        : syncMod.remoteThinScriptPath(dev, scriptName));
     const command = `"$LETHE_NODE" ${shQuote(script)} ${args.join(' ')}`;
     return runLinuxSsh(dev, command, { signal, needNode: true, runAsyncFn, thinAgentSync: syncMod });
   }
   if (!dev.agentScript?.endsWith('/lethe-agent.mjs')) throw new Error('未配置 lethe-agent 路径');
-  const script = dev.agentScript.replace(/lethe-agent\.mjs$/, 'archive-gate.mjs');
+  const script = dev.agentScript.replace(/lethe-agent\.mjs$/, scriptName);
   if (dev.os === 'win32') {
     const command = "node '" + script.replaceAll("'", "''") + "' " + args.join(' ') + '; exit $LASTEXITCODE';
     return runAsyncFn('ssh', [...SSH_COMMON_ARGS, ...SSH_ARCHIVE_ARGS, dev.scpHost, command], { signal });
   }
   const quoted = "'" + script.replaceAll("'", "'\\''") + "'";
   return runMacSsh(dev, 'node ' + quoted + ' ' + args.join(' '), undefined, signal);
+}
+
+export async function runDeviceArchiveGate(dev, selfId, { policy, signal, runAsyncFn = runAsync, thinAgentSync } = {}) {
+  const args = ['list', '--json', Buffer.from(JSON.stringify(policy ?? {})).toString('base64url'), '--defer-prs'];
+  return runDeviceScript(dev, selfId, 'archive-gate.mjs', args, { signal, runAsyncFn, thinAgentSync });
 }
 
 function parseDeviceArchiveEvidence(stdout) {
@@ -881,6 +885,17 @@ function parseDeviceArchiveEvidence(stdout) {
         reason: String(o.reason || ''),
       }))
     : [];
+  const orcaNeedsLeadArchive = Array.isArray(response.orcaNeedsLeadArchive)
+    ? response.orcaNeedsLeadArchive
+      .filter((o) => o && typeof o === 'object' && typeof o.id === 'string')
+      .map((o) => ({
+        id: o.id,
+        title: String(o.title || ''),
+        teamId: o.teamId ?? null,
+        leadSessionId: o.leadSessionId ?? null,
+        reason: String(o.reason || ''),
+      }))
+    : [];
   const rawStale = response.staleUserSessions;
   const staleUserSessions = rawStale && typeof rawStale === 'object' && Number.isFinite(Number(rawStale.count))
     ? {
@@ -888,7 +903,7 @@ function parseDeviceArchiveEvidence(stdout) {
       sample: Array.isArray(rawStale.sample) ? rawStale.sample.slice(0, 5) : [],
     }
     : { count: 0, sample: [] };
-  return { lines: response.lines, pending: response.pending, orcaOrphans, staleUserSessions };
+  return { lines: response.lines, pending: response.pending, orcaOrphans, orcaNeedsLeadArchive, staleUserSessions };
 }
 
 /**
@@ -1027,10 +1042,11 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
   const lines = [];
   const notes = [];
   const orcaOrphans = [];
+  const orcaNeedsLeadArchive = [];
   const staleUserSessionsByDevice = {};
   const cloudStaleByDevice = {};
   let cloudStaleTotal = 0;
-  for (const { dev, lines: candidates, pending, orcaOrphans: devOrphans = [], staleUserSessions, reason } of results) {
+  for (const { dev, lines: candidates, pending, orcaOrphans: devOrphans = [], orcaNeedsLeadArchive: devNeedsLeadArchive = [], staleUserSessions, reason } of results) {
     if (reason) {
       let note = true;
       if (dev.os === 'win32') {
@@ -1042,6 +1058,11 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
     }
     for (const orphan of devOrphans) {
       orcaOrphans.push({ device: dev.id, ...orphan });
+    }
+    for (const item of devNeedsLeadArchive) {
+      const target = dev.id === selfId ? item.id : `${dev.cindyDeviceId}::${item.id}`;
+      orcaNeedsLeadArchive.push({ device: dev.id, target, ...item });
+      notes.push(`需 Lead 用 archive_worker|${dev.id}|${target}|lead=${item.leadSessionId ?? ''}|team=${item.teamId ?? ''}`);
     }
     if (staleUserSessions && staleUserSessions.count > 0) {
       staleUserSessionsByDevice[dev.id] = staleUserSessions;
@@ -1076,6 +1097,7 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
         totalTargets: lines.length,
         batches,
         orcaOrphans,
+        orcaNeedsLeadArchive,
         staleUserSessionsByDevice,
         notes,
       });
@@ -1089,7 +1111,28 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
       notes.push('归档批次状态写入失败：' + error.message);
     }
   }
-  return { exitCode: lines.length ? 0 : 2, lines, notes };
+  let schedulePrune = null;
+  const runPrune = adapters.runSchedulePrune !== undefined
+    ? adapters.runSchedulePrune
+    : (adapters.runGate ? null : async (opts) => {
+      const { runSchedulePrune } = await import('./schedule-prune.mjs');
+      return runSchedulePrune(opts);
+    });
+  if (typeof runPrune === 'function') {
+    try {
+      schedulePrune = await runPrune({ config, stateDir: config.stateDir, nowMs, daily: true });
+      for (const devErr of schedulePrune?.deviceErrors || []) {
+        notes.push(`${devErr.device} 定时清理读库失败：${devErr.error}`);
+      }
+      if (schedulePrune?.unknownPrCount > 0) {
+        notes.push(`定时清理有 ${schedulePrune.unknownPrCount} 条 PR 跟进状态读不到，已保守保留`);
+      }
+    } catch (error) {
+      notes.push('定时清理前置检查失败：' + (error?.message || error));
+    }
+  }
+  const pruneWake = Boolean(schedulePrune?.shouldWake);
+  return { exitCode: lines.length || pruneWake ? 0 : 2, lines, notes, ...(schedulePrune ? { schedulePrune } : {}) };
 }
 
 /** 脱敏摘要文本：剥离绝对路径、64 位十六进制 ID、IPv4 地址与常见密钥令牌。 */
@@ -1784,6 +1827,9 @@ async function main() {
   if (cmd === 'archive-list') {
     const res = await runArchiveList({ config: loadFleetConfig(configPath) });
     for (const line of res.lines) process.stdout.write(`${line}\n`);
+    if (res.schedulePrune?.shouldWake) {
+      process.stdout.write(`SCHEDULE_PRUNE|delete=${res.schedulePrune.totalToDelete ?? 0}|paused=${res.schedulePrune.newPaused?.length ?? 0}\n`);
+    }
     for (const note of res.notes) process.stderr.write(`ARCHIVE_LIST|${note}\n`);
     process.exitCode = res.exitCode;
     return;

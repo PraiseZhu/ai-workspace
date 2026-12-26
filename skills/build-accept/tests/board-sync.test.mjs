@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,7 @@ import {
   shouldCheckStale60,
 } from '../scripts/lib/board-fields.mjs';
 import {
+  BOARD_SYNC_USAGE,
   DELETED_REPOS,
   TRIAGE_APP,
   createPersonalBoardClient,
@@ -32,6 +33,7 @@ import {
   readBoard,
   resolveBoardWriteMode,
   runBoardSync,
+  runBoardSyncCli,
   syncBoard,
   syncBoardIssue,
 } from '../scripts/board-sync.mjs';
@@ -4186,5 +4188,162 @@ test('组织仓新条目按加入返回的编号回读，拒绝缺失、跨看�
       ? { node: bad && { ...f.row, ...bad } } : read(q, vars);
     assert.throws(f.sync, /入板或归档未确认/);
     assert.equal(f.writes.length, 1);
+  }
+});
+
+test('#706 SC2：board-sync.mjs --help / -h 只打印用法并退出 0，不读写看板、不写状态、不发消息', async () => {
+  for (const argv of [['--help'], ['-h'], ['--cindy-script', '--help']]) {
+    let syncCalls = 0;
+    let modeCalls = 0;
+    let dispatchCalls = 0;
+    let out = '';
+    const code = await runBoardSyncCli(argv, {
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: () => {} },
+      resolveBoardWriteMode: () => { modeCalls += 1; return { dryRun: true, readOnlyReason: '' }; },
+      runBoardSync: async () => { syncCalls += 1; return { ok: true, report: {}, error: null }; },
+      dispatchViaProtocol: async () => { dispatchCalls += 1; return { ok: true }; },
+    });
+    assert.equal(code, 0);
+    assert.equal(out, BOARD_SYNC_USAGE);
+    assert.equal(syncCalls, 0);
+    assert.equal(modeCalls, 0);
+    assert.equal(dispatchCalls, 0);
+  }
+
+  const fakeBin = makeTempDir();
+  const stateDir = makeTempDir();
+  const callLog = join(fakeBin, 'calls.log');
+  try {
+    for (const bin of ['gh', 'agent-secret', 'ssh']) {
+      const p = join(fakeBin, bin);
+      writeFileSync(p, `#!/bin/sh\necho "${bin} $*" >> "${callLog}"\nexit 99\n`, 'utf8');
+      chmodSync(p, 0o755);
+    }
+    for (const argv of [['--help'], ['-h'], ['--cindy-script', '--help']]) {
+      const res = spawnSync(process.execPath, [BOARD_SYNC_SCRIPT, ...argv], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+          TASK_DASHBOARD_STATE_DIR: stateDir,
+        },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stderr, '');
+      assert.ok(res.stdout.includes('用法：'), res.stdout);
+      assert.ok(res.stdout.includes('--help'), res.stdout);
+      assert.equal(existsSync(callLog), false, `${argv.join(' ')} 不得调用外部命令`);
+      assert.deepEqual(readdirSync(stateDir), [], `${argv.join(' ')} 不得写状态文件`);
+    }
+  } finally {
+    rmSync(fakeBin, { recursive: true, force: true });
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('#706 SC3：board-sync 新加单直接用 item-add 返回 id 同轮写优先级等字段，缺 id 时才回退重查', () => {
+  const newUrl = 'https://github.com/PraiseZhu/ai-workspace/issues/7061';
+  const now = Date.parse('2026-12-26T04:00:00Z');
+  const restIssue = {
+    html_url: newUrl,
+    title: '新加入看板的单',
+    body: '> 独立 issue\n\n优先级：P1（依据：重要）\n',
+    state: 'open',
+    created_at: '2026-12-26T01:00:00Z',
+    updated_at: '2026-12-26T02:00:00Z',
+    user: { login: 'PraiseZhu' },
+    assignees: [],
+    labels: [],
+  };
+
+  // 1) item-add 返回 id 时直接用于本轮写入，且不二次调用 projectItems 反查（即使反查恒为空也能写上）
+  const dirDirect = makeTempDir();
+  try {
+    const client = makeFakeBoardClient({
+      boardItems: [],
+      authorSearchItems: [restIssue],
+      issueByUrl: { [newUrl]: restIssue },
+    });
+    let archivedLookupCalls = 0;
+    const origGraphql = client.graphql.bind(client);
+    client.graphql = (q, vars) => {
+      if (q.includes('projectItems(first:50,includeArchived:true)')) {
+        archivedLookupCalls += 1;
+        return { repository: { issue: { projectItems: { nodes: [] } } } };
+      }
+      return origGraphql(q, vars);
+    };
+    const origGhJson = client.ghJson.bind(client);
+    client.ghJson = (args) => {
+      if (args[0] === 'project' && args[1] === 'item-add') {
+        client.mutations.push({ type: 'ghJson', args });
+        return { id: 'PVTI_DIRECT_706' };
+      }
+      return origGhJson(args);
+    };
+
+    const res = syncBoard({ client, dryRun: false, now, stateDir: dirDirect });
+    assert.deepEqual(res.errors, []);
+    assert.deepEqual(res.added, ['PraiseZhu/ai-workspace/issues/7061']);
+    assert.equal(archivedLookupCalls, 1, 'item-add 返回 id 后不应再回查 archivedItem');
+    assert.ok(
+      client.mutations.some((m) => m.type === 'gh' && m.args.includes('item-edit') && m.args.includes('PVTI_DIRECT_706') && m.args.includes('F_PRIO') && m.args.includes('prio-1')),
+      '应在同一轮用 item-add 返回的 id 写上优先级 P1',
+    );
+    assert.ok(
+      client.mutations.some((m) => m.type === 'gh' && m.args.includes('item-edit') && m.args.includes('PVTI_DIRECT_706') && m.args.includes('F_GROUP')),
+      '应在同一轮用 item-add 返回的 id 写上分组',
+    );
+  } finally {
+    rmSync(dirDirect, { recursive: true, force: true });
+  }
+
+  // 2) item-add 返回缺少 id 时回退重查 archivedItem，拿到回查 id 后同样写上字段
+  const dirFallback = makeTempDir();
+  try {
+    const client = makeFakeBoardClient({
+      boardItems: [],
+      authorSearchItems: [restIssue],
+      issueByUrl: { [newUrl]: restIssue },
+    });
+    let archivedLookupCalls = 0;
+    const origGraphql = client.graphql.bind(client);
+    client.graphql = (q, vars) => {
+      if (q.includes('projectItems(first:50,includeArchived:true)')) {
+        archivedLookupCalls += 1;
+        if (archivedLookupCalls === 1) {
+          return { repository: { issue: { projectItems: { nodes: [] } } } };
+        }
+        return {
+          repository: {
+            issue: {
+              projectItems: {
+                nodes: [{ id: 'PVTI_FALLBACK_706', isArchived: false, project: { id: 'PROJ_1' } }],
+              },
+            },
+          },
+        };
+      }
+      return origGraphql(q, vars);
+    };
+    const origGhJson = client.ghJson.bind(client);
+    client.ghJson = (args) => {
+      if (args[0] === 'project' && args[1] === 'item-add') {
+        client.mutations.push({ type: 'ghJson', args });
+        return {};
+      }
+      return origGhJson(args);
+    };
+
+    const res = syncBoard({ client, dryRun: false, now, stateDir: dirFallback });
+    assert.deepEqual(res.errors, []);
+    assert.equal(archivedLookupCalls, 2, 'item-add 返回缺 id 时应回退重查 archivedItem');
+    assert.ok(
+      client.mutations.some((m) => m.type === 'gh' && m.args.includes('item-edit') && m.args.includes('PVTI_FALLBACK_706') && m.args.includes('F_PRIO') && m.args.includes('prio-1')),
+      '回退重查拿到 id 后应写上优先级 P1',
+    );
+  } finally {
+    rmSync(dirFallback, { recursive: true, force: true });
   }
 });

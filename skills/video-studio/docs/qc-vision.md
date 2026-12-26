@@ -28,6 +28,8 @@
 
 ## 正式验片包（`qc pack`）
 
+视频和关键帧出包前先运行 `qc-program`。缺少本镜本次的 `qc/<镜头>/v<次数>/program.json` 时，命令返回 `MISSING_PROGRAM`，不创建验片包。确需先出包时传 `--no-program <原因>`，原因记在私有 `key.json` 和命令结果的 `no_program_reason` 中。例外只允许出包，程序检查仍待完成。转场包沿用原流程。
+
 ```text
 vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition
                [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>]

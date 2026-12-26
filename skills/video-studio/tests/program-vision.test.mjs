@@ -49,7 +49,7 @@ function writeProgram(e, extra = {}) {
 }
 
 function setup({ programFirst = true, program = {}, hero = true } = {}) {
-  const e = setupVisionEnv('vs-progvq-');
+  const e = setupVisionEnv('vs-progvq-', []);
   mkdirSync(join(e.libDir, 'data'), { recursive: true });
   writeFileSync(
     join(e.libDir, 'data', 'trust.json'),
@@ -57,7 +57,8 @@ function setup({ programFirst = true, program = {}, hero = true } = {}) {
   );
   if (hero) writePng(join(e.filmDir, 'refs', 'keyframes', 'S06.png'), syntheticScene(9));
   if (programFirst) writeProgram(e, program);
-  const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+  const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json',
+    ...(programFirst ? [] : ['--no-program', '模拟先出包的旧片'])], e.env);
   assert.equal(res.status, 0, res.stderr || res.stdout);
   const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
   return { e, key };

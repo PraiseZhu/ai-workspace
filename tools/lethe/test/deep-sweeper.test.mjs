@@ -583,9 +583,73 @@ describe('archive batching, Linux cloud archive-gate, and archive-batches.json s
     expect(batchDoc.orcaOrphans).toEqual([
       { device: 'sg-google', id: 'sg-orphan', title: 'Orphan', teamId: 't1', leadSessionId: 'lead1', reason: 'Orca lead 已归档' },
     ]);
+    expect(batchDoc.orcaNeedsLeadArchive).toEqual([]);
     expect(batchDoc.staleUserSessionsByDevice['sg-google'].count).toBe(2);
     const cloudStale = JSON.parse(readFileSync(join(stateDir, 'cloud-stale-user-sessions.json'), 'utf8'));
     expect(cloudStale.total).toBe(2);
     expect(Object.keys(cloudStale.byDevice)).toEqual(['sg-google']);
+  });
+
+  it('runArchiveList keeps active-team lead-managed workers out of batches, writes orcaNeedsLeadArchive and emits precheck notes', async () => {
+    const stateDir = temp('lethe-lead-workers-');
+    const M1 = { id: 'm1-max', profile: 'mac-workstation', os: 'darwin', cindyDeviceId: 'DEV-M1' };
+    const config = { stateDir, workstations: [M4, M1], archivePolicy: {} };
+    const res = await runArchiveList({
+      config,
+      nowMs: NOW,
+      adapters: {
+        selfId: 'm4-pro',
+        runGate: (dev) => dev.id === 'm1-max'
+          ? {
+            ok: true,
+            stdout: JSON.stringify({
+              version: 2,
+              lines: ['ARCHIVE_SESSION|m1-normal|M1 Normal|PR 已结束：#12'],
+              pending: [],
+              orcaOrphans: [],
+              orcaNeedsLeadArchive: [{
+                id: 'm1-worker-1',
+                title: 'Active Team Worker',
+                teamId: 'team-m1',
+                leadSessionId: 'lead-m1',
+                reason: 'Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）',
+              }],
+              staleUserSessions: { count: 0, sample: [] },
+            }),
+          }
+          : {
+            ok: true,
+            stdout: JSON.stringify({
+              version: 2,
+              lines: [],
+              pending: [],
+              orcaOrphans: [],
+              orcaNeedsLeadArchive: [],
+              staleUserSessions: { count: 0, sample: [] },
+            }),
+          },
+      },
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.lines).toEqual([
+      'ARCHIVE_SESSION|DEV-M1::m1-normal|m1-max|M1 Normal|PR 已结束：#12',
+    ]);
+    expect(res.notes).toEqual([
+      '需 Lead 用 archive_worker|m1-max|DEV-M1::m1-worker-1|lead=lead-m1|team=team-m1',
+    ]);
+    const batchDoc = JSON.parse(readFileSync(join(stateDir, 'archive-batches.json'), 'utf8'));
+    expect(batchDoc.batches).toHaveLength(1);
+    expect(batchDoc.batches[0].session_ids).toEqual(['DEV-M1::m1-normal']);
+    expect(batchDoc.orcaNeedsLeadArchive).toEqual([
+      {
+        device: 'm1-max',
+        target: 'DEV-M1::m1-worker-1',
+        id: 'm1-worker-1',
+        title: 'Active Team Worker',
+        teamId: 'team-m1',
+        leadSessionId: 'lead-m1',
+        reason: 'Orca 活跃团队 worker（需 Lead 用 archive_worker 归档）',
+      },
+    ]);
   });
 });
