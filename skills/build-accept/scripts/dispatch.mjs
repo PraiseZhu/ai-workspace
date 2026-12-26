@@ -6,9 +6,10 @@
 // 用法：
 //   node skills/build-accept/scripts/dispatch.mjs [--dry-run]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
-import { owned, exception, policy } from '../../../scripts/gates/build-owner.mjs';
+import { owned, exception, policy, targetAllowed } from '../../../scripts/gates/build-owner.mjs';
 import { isKnownPublicRepo } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { videoBatch } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -16,10 +17,22 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain, parseArgs } from '../../approve-exec/scripts/lib/common.mjs';
-import { ghRunner, readIssue, readIssueComments, readPrFileEntries, readRoot } from '../../approve-exec/scripts/lib/github.mjs';
+import {
+  DEFAULT_RETRY_DELAYS_MS,
+  createRetryBudget,
+  ghAppEnv,
+  ghAuthors,
+  ghRunner,
+  isReadOnlyGhRequest,
+  isTransientGhError,
+  readIssue,
+  readIssueComments,
+  readPrFileEntries,
+  readRoot,
+} from '../../approve-exec/scripts/lib/github.mjs';
 import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { authorizationFromBody, read as readCharterApi } from '../../approve-exec/scripts/charter.mjs';
+import { authorizationFromBody, read as readCharterApi, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
 import { approvedSource, createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
@@ -1188,12 +1201,454 @@ export function formatDispatchSummary(report) {
   return parts.join(' | ');
 }
 
-export function defaultGhFactory(authorOwner = DEFAULT_OWNER) {
+export const DEFAULT_READ_CONCURRENCY = 4;
+export const MAX_READ_CONCURRENCY = 8;
+
+const WRITE_FLAG_RE = /^(?:-X|--method|-f|-F|--raw-field|--field|--input)(?:=|$)/;
+const TASK_ISSUE_LINE_RE = /^任务 issue[：:]\s*([\w.-]+\/[\w.-]+#\d+)\s*$/m;
+
+export function resolveReadConcurrency(raw = process.env.BUILD_DISPATCH_CONCURRENCY) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return DEFAULT_READ_CONCURRENCY;
+  const parsed = Number(String(raw).trim());
+  if (!Number.isInteger(parsed) || parsed < 1) return DEFAULT_READ_CONCURRENCY;
+  return Math.min(parsed, MAX_READ_CONCURRENCY);
+}
+
+/** 判定一次 gh 调用是否为本轮可安全复用的纯只读请求（排除写操作与实时 rate_limit）。 */
+export function isCacheableGhRead(args) {
+  if (!Array.isArray(args) || args.length < 2 || args[0] !== 'api') return false;
+  const endpoint = String(args[1] ?? '');
+  if (!endpoint || endpoint === 'rate_limit' || endpoint.startsWith('rate_limit?')) return false;
+  if (endpoint === 'graphql') {
+    let queryText = null;
+    for (let i = 2; i < args.length; i++) {
+      const arg = String(args[i]);
+      if (arg === '-X' || arg === '--method' || arg.startsWith('-X') || arg.startsWith('--method=')) return false;
+      if (arg === '--input' || arg.startsWith('--input=')) return false;
+      if ((arg === '-f' || arg === '--raw-field') && i + 1 < args.length) {
+        const val = String(args[i + 1]);
+        if (val.startsWith('query=')) queryText = val.slice(6);
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('-fquery=') || arg.startsWith('--raw-field=query=')) {
+        queryText = arg.slice(arg.indexOf('query=') + 6);
+      }
+    }
+    if (!queryText) return false;
+    const trimmed = queryText.trim();
+    return /^(?:query\b|\{)/.test(trimmed) && !/\bmutation\b/.test(trimmed);
+  }
+  for (let i = 1; i < args.length; i++) {
+    if (WRITE_FLAG_RE.test(String(args[i]))) return false;
+  }
+  return true;
+}
+
+export function ghReadCacheKey(owner, args) {
+  const ownerKey = String(owner ?? '').toLowerCase();
+  const normalizedArgs = args.map((arg, idx) => {
+    const s = String(arg);
+    if (idx === 1 && /^repos\//i.test(s)) {
+      const m = /^(repos\/[^/]+\/[^/]+)(\/.*)?$/i.exec(s);
+      if (m) return `${m[1].toLowerCase()}${m[2] ?? ''}`;
+    }
+    return s;
+  });
+  return JSON.stringify([ownerKey, normalizedArgs]);
+}
+
+function cloneCachedValue(value) {
+  if (value === null || typeof value !== 'object') return value;
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
+
+const CACHE_VALUE_TAG = Symbol('dispatch.ghCacheValue');
+const CACHE_ERROR_TAG = Symbol('dispatch.ghCacheError');
+
+function cacheSetValue(cache, key, value) {
+  cache.set(key, { [CACHE_VALUE_TAG]: true, value: cloneCachedValue(value) });
+}
+
+function cacheSetError(cache, key, error) {
+  cache.set(key, { [CACHE_ERROR_TAG]: true, error });
+}
+
+function cacheReadEntry(cache, key) {
+  if (!cache.has(key)) return { hit: false };
+  const raw = cache.get(key);
+  if (raw && typeof raw === 'object' && raw[CACHE_VALUE_TAG]) {
+    return { hit: true, ok: true, value: cloneCachedValue(raw.value) };
+  }
+  if (raw && typeof raw === 'object' && raw[CACHE_ERROR_TAG]) {
+    return { hit: true, ok: false, error: raw.error };
+  }
+  return { hit: true, ok: true, value: cloneCachedValue(raw) };
+}
+
+function cacheGetValue(cache, key) {
+  const entry = cacheReadEntry(cache, key);
+  return entry.hit && entry.ok ? entry.value : undefined;
+}
+
+/** 为单轮 runDispatch 包装只读 gh 缓存：同一轮内重复读取同一 issue/评论/子单只发一次 gh 请求；不可重试错误同样缓存并原样重抛。 */
+export function createCachedGhFactory(baseFactory, sharedCache = new Map()) {
+  const wrappedByOwner = new Map();
+  return (targetOwner) => {
+    const ownerKey = String(targetOwner ?? '').toLowerCase();
+    if (wrappedByOwner.has(ownerKey)) return wrappedByOwner.get(ownerKey);
+    const inner = baseFactory(targetOwner);
+    const wrapped = (args) => {
+      if (!isCacheableGhRead(args)) return inner(args);
+      const key = ghReadCacheKey(ownerKey || inner?.owner, args);
+      const cached = cacheReadEntry(sharedCache, key);
+      if (cached.hit) {
+        if (cached.ok) return cached.value;
+        throw cached.error;
+      }
+      try {
+        const result = inner(args);
+        cacheSetValue(sharedCache, key, result);
+        return result;
+      } catch (error) {
+        cacheSetError(sharedCache, key, error);
+        throw error;
+      }
+    };
+    wrapped.owner = inner.owner;
+    wrapped.__login = inner.__login;
+    if (inner.__supportsGraphql !== undefined) wrapped.__supportsGraphql = inner.__supportsGraphql;
+    wrappedByOwner.set(ownerKey, wrapped);
+    return wrapped;
+  };
+}
+
+/** 有界并发执行器：最多同时跑 concurrency 个任务，返回数组严格保持输入顺序。 */
+export async function runWithConcurrency(items, concurrency, worker) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, list.length));
+  const results = new Array(list.length);
+  let cursor = 0;
+  async function next() {
+    while (cursor < list.length) {
+      const idx = cursor;
+      cursor += 1;
+      results[idx] = await worker(list[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => next()));
+  return results;
+}
+
+function formatGhExecError(args, error) {
+  const detail = error?.code === 'ETIMEDOUT'
+    ? '请求超时'
+    : error?.stderr?.trim().split(/\r?\n/)[0] || error?.code || error?.message || String(error);
+  return new Error(`gh ${args.join(' ')}: ${detail}`, { cause: error });
+}
+
+export function defaultAsyncGhFactory(
+  authorOwner = DEFAULT_OWNER,
+  { retry = {}, execFileImpl = execFile, envForOwner = null } = {},
+) {
+  const envCache = new Map();
+  const retryDelaysMs = Array.isArray(retry.delaysMs) ? retry.delaysMs : DEFAULT_RETRY_DELAYS_MS;
+  const retryBudget = retry.budget ?? createRetryBudget();
+  const sleepAsync = retry.sleepAsync ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const resolveEnv = envForOwner ?? ((target) => ghAppEnv(target, { write: false }));
+  const getEnv = (targetOwner) => {
+    const key = String(targetOwner ?? authorOwner).toLowerCase();
+    if (!envCache.has(key)) {
+      envCache.set(key, resolveEnv(targetOwner ?? authorOwner));
+    }
+    return envCache.get(key);
+  };
+  const execOnce = (args, env) => new Promise((resolve, reject) => {
+    execFileImpl(
+      'gh',
+      args,
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30_000, killSignal: 'SIGKILL', env },
+      (error, stdout, stderr) => {
+        if (error) {
+          if (stderr !== undefined && error.stderr === undefined) error.stderr = stderr;
+          if (stdout !== undefined && error.stdout === undefined) error.stdout = stdout;
+          if (error.killed && error.signal === 'SIGKILL' && !error.code) error.code = 'ETIMEDOUT';
+          reject(error);
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout));
+        } catch (parseErr) {
+          reject(parseErr);
+        }
+      },
+    );
+  });
+  const factory = (targetOwner = authorOwner) => {
+    const resolvedOwner = targetOwner ?? authorOwner;
+    const runAsync = async (args) => {
+      if (!isCacheableGhRead(args)) {
+        throw new Error('仅允许预取只读 gh 请求');
+      }
+      const env = getEnv(resolvedOwner);
+      const canRetry = isReadOnlyGhRequest(args);
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await execOnce(args, env);
+        } catch (error) {
+          const delayMs = retryDelaysMs[attempt];
+          if (
+            canRetry
+            && delayMs !== undefined
+            && isTransientGhError(error)
+            && retryBudget.retriesUsed < retryBudget.maxRetries
+            && retryBudget.waitUsedMs + delayMs <= retryBudget.maxWaitMs
+          ) {
+            retryBudget.retriesUsed += 1;
+            retryBudget.waitUsedMs += delayMs;
+            await sleepAsync(delayMs);
+            continue;
+          }
+          const wrapped = formatGhExecError(args, error);
+          wrapped.__ghRetriesExhausted = true;
+          throw wrapped;
+        }
+      }
+    };
+    runAsync.owner = resolvedOwner;
+    runAsync.__login = authorOwner;
+    runAsync.__supportsGraphql = true;
+    return runAsync;
+  };
+  factory.warmEnv = (owners) => {
+    for (const o of owners) {
+      try { getEnv(o); } catch { /* 留待调用阶段按原逻辑报错 */ }
+    }
+  };
+  return factory;
+}
+
+function ownerPrSearchArgs(installation, owner) {
+  const scope = installation.toLowerCase() === owner.toLowerCase() ? 'user' : 'org';
+  const q = encodeURIComponent(`is:pr is:open author:${owner} ${scope}:${installation}`);
+  return ['api', `search/issues?q=${q}&per_page=100&page=1`];
+}
+
+function activeRootPrsGraphqlArgs(repo, number) {
+  const [repoOwner, repoName] = repo.split('/');
+  return [
+    'api',
+    'graphql',
+    '-f',
+    `query=${ACTIVE_ROOT_PRS_GRAPHQL}`,
+    '-f',
+    `owner=${repoOwner}`,
+    '-f',
+    `name=${repoName}`,
+    '-F',
+    `number=${number}`,
+  ];
+}
+
+/**
+ * 以有界并发预热本轮只读 GitHub 缓存（issue 正文、评论第 1 页、子单、开放 PR 搜索与关联 PR 查询）。
+ * 严格遵循原 github.mjs 重试与限流规则：4xx（含 429）、GraphQL 失败、非瞬态错误或已耗尽重试的失败直接写入缓存，
+ * 同步消费点按原逻辑收到同一错误，绝不跨波次或回退多发请求；仅未耗尽预算的偶发瞬态只读 REST 错误留给同步阶段补读。
+ */
+export async function prefetchDispatchReads({
+  boardItems = [],
+  handoffItem = null,
+  owner = DEFAULT_OWNER,
+  dispatchedCache = {},
+  now = Date.now(),
+  dedupeWindowMs = DEDUPE_WINDOW_MS,
+  ghAsyncForOwner,
+  readCache = new Map(),
+  concurrency = DEFAULT_READ_CONCURRENCY,
+  supportsGraphql = true,
+  retryBudget = null,
+} = {}) {
+  if (typeof ghAsyncForOwner !== 'function' || concurrency <= 1) return readCache;
+
+  const items = handoffItem
+    ? [handoffItem]
+    : (boardItems instanceof Map ? [...boardItems.values()] : Array.isArray(boardItems) ? boardItems : []);
+  const attemptedKeys = new Set();
+
+  async function runWave(tasks) {
+    const unique = [];
+    const seenKeys = new Set();
+    const waveOwners = new Set();
+    for (const task of tasks) {
+      if (!isCacheableGhRead(task.args)) continue;
+      const key = ghReadCacheKey(task.owner, task.args);
+      if (readCache.has(key) || attemptedKeys.has(key) || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      waveOwners.add(task.owner);
+      unique.push({ ...task, key });
+    }
+    if (unique.length === 0) return;
+    if (typeof ghAsyncForOwner.warmEnv === 'function') {
+      ghAsyncForOwner.warmEnv(waveOwners);
+    }
+    await runWithConcurrency(unique, concurrency, async (task) => {
+      attemptedKeys.add(task.key);
+      try {
+        const gh = ghAsyncForOwner(task.owner);
+        const result = await gh(task.args);
+        if (result !== undefined) {
+          cacheSetValue(readCache, task.key, result);
+        }
+      } catch (error) {
+        const canFallbackRetry = !error?.__ghRetriesExhausted
+          && isReadOnlyGhRequest(task.args)
+          && isTransientGhError(error)
+          && (!retryBudget || retryBudget.retriesUsed < retryBudget.maxRetries);
+        if (canFallbackRetry) {
+          if (retryBudget) retryBudget.retriesUsed += 1;
+        } else {
+          cacheSetError(readCache, task.key, error);
+        }
+      }
+    });
+  }
+
+  const eligibleItems = [];
+  const wave1 = [];
+  const ownerLower = String(owner ?? '').toLowerCase();
+  for (const item of items) {
+    if (String(item?.state ?? '').toUpperCase() !== 'OPEN') continue;
+    if (isChildBoardItem(item)) continue;
+    let parsed;
+    try { parsed = parseIssueRef(item?.url ?? item?.ref); } catch { continue; }
+    if (!isAllowedRepo(parsed.repo)) continue;
+    const title = String(item?.title ?? '');
+    const isInProgressOrParent = item?.status === 'In Progress' || ROOT_TITLE_RE.test(title);
+    const hasHold = Array.isArray(item?.labels) && item.labels.some((l) => String(l).trim().toLowerCase() === 'hold');
+    const assignedOther = isAssignedToOthers(item?.assignees ?? [], owner);
+    if (!isInProgressOrParent && (hasHold || assignedOther)) continue;
+
+    const repoOwner = parsed.repo.split('/')[0];
+    const isOwnerAuthor = String(item?.author ?? '').toLowerCase() === ownerLower;
+    eligibleItems.push({ item, parsed, repoOwner, title, isInProgressOrParent, hasHold, assignedOther, isOwnerAuthor });
+    // wave1 仅预取 base 必然会读的 comments（用于判定章程/来源授权）与开放 PR 搜索；
+    // 绝不在确认章程前为 hold / assignedOther 的在推进单投机预取 issue 正文和子单，避免白耗共享重试预算。
+    wave1.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/comments?per_page=100&page=1`] });
+  }
+  if (!handoffItem) {
+    for (const installation of INSTALLATION_OWNERS) {
+      wave1.push({ owner: installation, args: ownerPrSearchArgs(installation, owner) });
+    }
+  }
+  await runWave(wave1);
+
+  const trustedCharterAuthors = ghAuthors({ __login: owner, owner }, owner);
+  const hasCharterInCache = (entry) => {
+    const key = ghReadCacheKey(entry.repoOwner, ['api', `repos/${entry.parsed.repo}/issues/${entry.parsed.number}/comments?per_page=100&page=1`]);
+    const comments = cacheGetValue(readCache, key);
+    if (!Array.isArray(comments) || comments.length >= 100) return false;
+    try {
+      return Boolean(selectCharter(comments, trustedCharterAuthors, { resolveRemote: false }));
+    } catch {
+      return false;
+    }
+  };
+  const hasCommentErrorInCache = (entry) => {
+    const key = ghReadCacheKey(entry.repoOwner, ['api', `repos/${entry.parsed.repo}/issues/${entry.parsed.number}/comments?per_page=100&page=1`]);
+    const cached = cacheReadEntry(readCache, key);
+    return cached.hit && !cached.ok;
+  };
+  const needsGraphqlPrs = (entry) => {
+    if (!supportsGraphql) return false;
+    const subKey = ghReadCacheKey(entry.repoOwner, ['api', `repos/${entry.parsed.repo}/issues/${entry.parsed.number}/sub_issues?per_page=100`]);
+    const subs = cacheGetValue(readCache, subKey);
+    if (!Array.isArray(subs)) return false;
+    if (subs.length === 0) return !ROOT_TITLE_RE.test(entry.title);
+    return subs.every((s) => String(s?.state ?? '').toLowerCase() === 'closed');
+  };
+
+  const wave2 = [];
+  const prTaskRefs = [];
+  for (const entry of eligibleItems) {
+    const { parsed, repoOwner, hasHold, assignedOther, isOwnerAuthor } = entry;
+    if (hasCommentErrorInCache(entry)) continue;
+    const hasCharter = hasCharterInCache(entry);
+    if (!hasCharter && (hasHold || assignedOther || !isOwnerAuthor)) continue;
+    const lastTs = lookupStateTs(dispatchedCache, parsed.ref);
+    const recentlyDispatched = typeof lastTs === 'number' && Number.isFinite(lastTs) && now - lastTs < dedupeWindowMs;
+    if (hasCharter || !recentlyDispatched) {
+      wave2.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}`] });
+      wave2.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/sub_issues?per_page=100`] });
+    }
+  }
+  const isBlockedPrOrIssue = (obj) => obj?.user?.login?.toLowerCase() !== ownerLower
+    || (Array.isArray(obj?.labels) && obj.labels.some((x) => x?.name?.toLowerCase() === 'hold'))
+    || isAssignedToOthers(Array.isArray(obj?.assignees) ? obj.assignees.map((a) => a?.login) : [], owner);
+  if (!handoffItem) {
+    const prRules = policy().exceptions;
+    for (const installation of INSTALLATION_OWNERS) {
+      const searchKey = ghReadCacheKey(installation, ownerPrSearchArgs(installation, owner));
+      const searchRes = cacheGetValue(readCache, searchKey);
+      for (const pr of Array.isArray(searchRes?.items) ? searchRes.items : []) {
+        const prRepo = String(pr?.repository_url ?? '').split('/').slice(-2).join('/');
+        if (!isAllowedRepo(prRepo) || isBlockedPrOrIssue(pr) || exception({ repo: prRepo, user: pr.user }, prRules)) continue;
+        const task = TASK_ISSUE_LINE_RE.exec(pr?.body ?? '')?.[1];
+        if (!task) continue;
+        let taskParsed;
+        try { taskParsed = parseIssueRef(task); } catch { continue; }
+        if (!isAllowedRepo(taskParsed.repo)) continue;
+        const taskOwner = taskParsed.repo.split('/')[0];
+        prTaskRefs.push({ parsed: taskParsed, repoOwner: taskOwner, prRepo });
+        wave2.push({ owner: taskOwner, args: ['api', `repos/${taskParsed.repo}/issues/${taskParsed.number}`] });
+      }
+    }
+  }
+  await runWave(wave2);
+
+  const wave3 = [];
+  for (const entry of eligibleItems) {
+    if (hasCharterInCache(entry) && needsGraphqlPrs(entry)) {
+      wave3.push({ owner: entry.repoOwner, args: activeRootPrsGraphqlArgs(entry.parsed.repo, entry.parsed.number) });
+    }
+  }
+  for (const { parsed, repoOwner, prRepo } of prTaskRefs) {
+    const issueKey = ghReadCacheKey(repoOwner, ['api', `repos/${parsed.repo}/issues/${parsed.number}`]);
+    const issueObj = cacheGetValue(readCache, issueKey);
+    if (!issueObj || isBlockedPrOrIssue(issueObj)) continue;
+    const parentRef = declaredParent(issueObj?.body, parsed.repo);
+    if (parentRef) {
+      let parentParsed;
+      try { parentParsed = parseIssueRef(parentRef); } catch { continue; }
+      if (!isAllowedRepo(parentParsed.repo)) continue;
+      const parentOwner = parentParsed.repo.split('/')[0];
+      wave3.push({ owner: parentOwner, args: ['api', `repos/${parentParsed.repo}/issues/${parentParsed.number}`] });
+      continue;
+    }
+    wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/sub_issues?per_page=100`] });
+    if (
+      issueObj.state === 'open'
+      && !issueObj.pull_request
+      && targetAllowed(parsed.repo, issueObj.body, prRepo)
+    ) {
+      wave3.push({ owner: repoOwner, args: ['api', `repos/${parsed.repo}/issues/${parsed.number}/comments?per_page=100&page=1`] });
+    }
+  }
+  await runWave(wave3);
+
+  return readCache;
+}
+
+export function defaultGhFactory(authorOwner = DEFAULT_OWNER, { retry } = {}) {
   const cache = new Map();
   return (targetOwner = authorOwner) => {
     const key = String(targetOwner ?? authorOwner).toLowerCase();
     if (!cache.has(key)) {
-      const gh = ghRunner(null, { owner: targetOwner ?? authorOwner, timeout: () => 30_000 });
+      const gh = ghRunner(null, { owner: targetOwner ?? authorOwner, timeout: () => 30_000, retry });
       // 评论可信人类作者始终是任务发起人（如 PraiseZhu），不因组织仓（如 xindong）覆盖 __login。
       gh.__login = authorOwner;
       cache.set(key, gh);
@@ -1260,9 +1715,11 @@ export function runDispatch({
   stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
   now = Date.now(),
   boardClient = null,
+  board: preloadedBoard = null,
   handoffItem = null,
   verifySource = undefined,
   ghForOwner = null,
+  readCache = null,
   collectors = {},
   thresholds = VALVE_THRESHOLDS,
 } = {}) {
@@ -1272,11 +1729,11 @@ export function runDispatch({
     throw new Error(stateRead.error);
   }
 
-  const ghByOwner = ghForOwner ?? defaultGhFactory(owner);
+  const ghByOwner = createCachedGhFactory(ghForOwner ?? defaultGhFactory(owner), readCache ?? new Map());
   // GitHub App 安装令牌无法读取用户个人名下的 Projects v2（2026-12-13 实测报 Could not resolve to a ProjectV2 with the number 1），
   // 因此看板读取必须使用个人身份客户端；其余 issue、章程、阀门与额度读取均经 ghByOwner（App 安装令牌）。
   const projectClient = boardClient ?? createPersonalBoardClient();
-  const board = readBoard(projectClient, { owner, projectNumber });
+  const board = preloadedBoard ?? readBoard(projectClient, { owner, projectNumber });
 
   const readCharter = (ref) => {
     const repoOwner = parseIssueRef(ref).repo.split('/')[0];
@@ -1621,6 +2078,73 @@ export function runDispatch({
   return report;
 }
 
+/** 异步入口：先按有界并发预热本轮只读 GitHub 缓存，再调用同步 runDispatch 产出完全同序的结果。 */
+export async function runDispatchAsync({
+  dryRun = false,
+  owner = DEFAULT_OWNER,
+  projectNumber = DEFAULT_PROJECT_NUMBER,
+  stateDir = process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR,
+  now = Date.now(),
+  boardClient = null,
+  board: preloadedBoard = null,
+  handoffItem = null,
+  verifySource = undefined,
+  ghForOwner = null,
+  ghAsyncForOwner = null,
+  ghAsyncOptions = null,
+  retry = null,
+  readCache = null,
+  concurrency = undefined,
+  collectors = {},
+  thresholds = VALVE_THRESHOLDS,
+} = {}) {
+  const stateFile = stateFilePath(stateDir);
+  const stateRead = readDispatchState(stateFile);
+  if (!stateRead.ok) {
+    throw new Error(stateRead.error);
+  }
+  const projectClient = boardClient ?? createPersonalBoardClient();
+  const board = preloadedBoard ?? readBoard(projectClient, { owner, projectNumber });
+  const cache = readCache ?? new Map();
+  const resolvedConcurrency = resolveReadConcurrency(concurrency);
+  const retryBudget = retry?.budget ?? createRetryBudget();
+  const effectiveRetry = retry ? { ...retry, budget: retryBudget } : { budget: retryBudget };
+  const effectiveGhForOwner = ghForOwner ?? defaultGhFactory(owner, { retry: effectiveRetry });
+  const asyncFactory = ghAsyncForOwner
+    ?? (ghForOwner && !ghAsyncOptions ? null : defaultAsyncGhFactory(owner, { retry: effectiveRetry, ...(ghAsyncOptions ?? {}) }));
+  if (asyncFactory && resolvedConcurrency > 1) {
+    const sampleGh = ghForOwner ? ghForOwner(owner) : null;
+    const supportsGraphql = sampleGh ? sampleGh.__supportsGraphql === true : true;
+    await prefetchDispatchReads({
+      boardItems: board.items,
+      handoffItem,
+      owner,
+      dispatchedCache: stateRead.dispatched,
+      now,
+      ghAsyncForOwner: asyncFactory,
+      readCache: cache,
+      concurrency: resolvedConcurrency,
+      supportsGraphql,
+      retryBudget,
+    });
+  }
+  return runDispatch({
+    dryRun,
+    owner,
+    projectNumber,
+    stateDir,
+    now,
+    boardClient: projectClient,
+    board,
+    handoffItem,
+    verifySource,
+    ghForOwner: effectiveGhForOwner,
+    readCache: cache,
+    collectors,
+    thresholds,
+  });
+}
+
 export const DISPATCH_USAGE = [
   '用法：',
   '  node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--state-dir <目录>] [--owner <登录名>] [--project <号>]',
@@ -1684,9 +2208,39 @@ export function runDispatchCli(argv = process.argv.slice(2), deps = {}) {
   return 0;
 }
 
+export async function runDispatchCliAsync(argv = process.argv.slice(2), deps = {}) {
+  const stdout = deps.stdout ?? process.stdout;
+  if (argv.includes('--help') || argv.includes('-h')) {
+    stdout.write(DISPATCH_USAGE);
+    return 0;
+  }
+  const env = deps.env ?? process.env;
+  const args = parseArgs(argv);
+  if (
+    typeof args['mark-dispatched'] === 'string'
+    || typeof args['mark-needs-format'] === 'string'
+    || typeof args['mark-needs-ui-mockup'] === 'string'
+  ) {
+    return runDispatchCli(argv, deps);
+  }
+  const dryRun = args['dry-run'] === true;
+  const stateDir = typeof args['state-dir'] === 'string'
+    ? args['state-dir']
+    : (env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR);
+  const report = await (deps.runDispatchAsync ?? runDispatchAsync)({
+    dryRun,
+    owner: typeof args.owner === 'string' ? args.owner : DEFAULT_OWNER,
+    projectNumber: typeof args.project === 'string' ? Number(args.project) : DEFAULT_PROJECT_NUMBER,
+    stateDir,
+    concurrency: env.BUILD_DISPATCH_CONCURRENCY,
+  });
+  stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  return 0;
+}
+
 if (isMain(import.meta.url)) {
   try {
-    const code = runDispatchCli(process.argv.slice(2));
+    const code = await runDispatchCliAsync(process.argv.slice(2));
     if (code) process.exitCode = code;
   } catch (error) {
     process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);
