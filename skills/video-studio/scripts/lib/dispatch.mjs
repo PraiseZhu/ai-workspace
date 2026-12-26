@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync } from
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { preVersions } from './pre-budget.mjs';
 import { readFilm } from './film.mjs';
 import { EXIT_CODES, VsError, resolveDirectorDeviceId } from './paths.mjs';
 
@@ -268,7 +269,9 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
     ? { legacyDualQc: true, qcRoute: role === 'qc-b' ? 'video-qc-b' : 'video-qc' }
     : {};
   const actual = role === 'qc' || role === 'qc-b' || digests ? checkCrew(digests, {}, modern, checkOpts) : null;
-  const crew = chooseCrew(
+  // 开拍前没有制作回执时，不用假设的制作席位排除主控。
+  const preLead = !modern && role === 'lead' && preVersions(dir).length > 0;
+  const crew = preLead ? null : chooseCrew(
     unavailable,
     modern,
     !modern && actual?.make?.model ? { makeModel: actual.make.model } : {},
@@ -285,7 +288,7 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   const routeAllowed = (routeId) => {
     const blockedModels = unavailable.map((m) => String(m).trim().toLowerCase().split('/').at(-1));
     const cands = routeCandidates(routeId).filter(
-      (c) => (!actual?.make || c.harness !== actual.make.harness) && !blockedModels.includes(c.model),
+      (c) => (!actual?.make || (c.harness !== actual.make.harness && (!preLead || c.model !== actual.make.model))) && !blockedModels.includes(c.model),
     );
     if (!cands.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
     return cands.map((c) => `${c.harness}/${c.model}`);
@@ -297,7 +300,7 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
     };
   }
   const primary = {
-    allowed_readbacks: isDualQcRole
+    allowed_readbacks: preLead ? routeAllowed('video-lead') : isDualQcRole
       ? routeAllowed('video-qc')
       : [crew[role]].flat().map((c) => `${c.harness}/${c.model}`),
     ...buildDispatchTemplate(role, baseParams, { env, configPath, modern: isDualQcRole ? false : modern }),
