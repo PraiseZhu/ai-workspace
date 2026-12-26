@@ -154,6 +154,12 @@ test('#94 SC3 评论发布后生成 BUILD 消息，重试复用原链接，旧�
   assert.throws(() => postHandoff(input), /重复/);
   assert.equal(postHandoff({ ...input, now: '2026-12-04T08:31:00Z' }).comment_url, url);
   assert.equal(comments.length, 3);
+  const old = process.env.APPROVE_EXEC_SPECIALTY;
+  t.after(() => { if (old === undefined) delete process.env.APPROVE_EXEC_SPECIALTY; else process.env.APPROVE_EXEC_SPECIALTY = old; });
+  process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  comments[2].body += '\n任务索引 ' + 'a'.repeat(64);
+  assert.throws(() => postHandoff({ ...input, now: '2026-12-04T09:02:00Z' }), /交接索引已变化/);
+  assert.equal(comments.length, 3);
 });
 
 test('#79 SC4 validateResult：缺 SC、多 SC、有「未通过」、缺证据、结论为空都报出来；合格时为空', () => {

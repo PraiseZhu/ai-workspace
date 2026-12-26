@@ -889,6 +889,15 @@ export function postHandoff({ knowledgeFile, gh, rootRef, round, check, result, 
   }
 
   const knowledge = mergedKnowledge(gh, preflight.merged, knowledgeFile);
+  const firstLine = handoffFirstLine(round);
+  const existing = comments
+    .filter((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine)
+    .at(-1);
+  if (existing && !resubmit && process.env.APPROVE_EXEC_SPECIALTY) {
+    const prior = existing.body.split(/\r?\n/).filter(line => line.startsWith('任务索引 '));
+    if (JSON.stringify(prior.sort()) !== JSON.stringify(knowledgeLines(knowledge).sort()))
+      throw new Error('交接索引已变化，核对后重交');
+  }
   const verifiedSupplementUrl = supplementUrl !== null && supplementUrl !== undefined
     ? validateSupplementUrl(supplementUrl, root, comments, authors)
     : null;
@@ -904,10 +913,6 @@ export function postHandoff({ knowledgeFile, gh, rootRef, round, check, result, 
   }
   const effectiveResult = applyRemoteBranchFactsToCloseout(result, remoteBranches);
 
-  const firstLine = handoffFirstLine(round);
-  const existing = comments
-    .filter((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine)
-    .at(-1);
   const body = renderAcceptanceHandoff({
     knowledge,
     ledger: { root, run_id: '—' },
@@ -922,8 +927,6 @@ export function postHandoff({ knowledgeFile, gh, rootRef, round, check, result, 
   if (LOCAL_PATH_RE.test(body)) throw new Error('交接正文含本机绝对路径');
 
   // 普通重试按已发布的证据去重。重交只比较正文，忽略自动生成的验收时间。
-  if (existing && !resubmit && knowledgeLines(knowledge).some(line => !existing.body.split(/\r?\n/).includes(line)))
-    throw new Error('交接索引已变化，核对后重交');
   const published = existing && !resubmit ? existing.body : body;
   const evidence = published.split(/\r?\n/).slice(2).join('\n');
   const topic = JSON.stringify([verifiedSupplementUrl, evidence]);
