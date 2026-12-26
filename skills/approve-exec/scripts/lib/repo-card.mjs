@@ -187,3 +187,9 @@ export function readSpecialty(repo, dir = CARDS_DIR) {
     return null;
   }
 }
+
+// 与原试点共用仓名、批准摘要和字段校验。开关必须由可信调用方传入。
+export function knowledgePilot(repo, setting) {
+  const name = pilots.get(repo.toLowerCase())?.[0];
+  return name && (setting === name || setting === 'workspace,canvas') ? name : null;
+}
