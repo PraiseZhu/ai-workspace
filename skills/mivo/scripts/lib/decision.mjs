@@ -17,7 +17,7 @@ export function decide({state, receipt, actual}, plan, route, fail, differences)
     if (actual && !differences.length && route?.fallback && plan.stop !== 'plan') {
       return result(route.fallback, 'recipe-issued');
     }
-    return result('stop', 'rejected');
+    return {action:'stop', nextState:{...state}};
   }
   if (state.status !== 'new') {
     fail('state.status', 'reconcile-only');
