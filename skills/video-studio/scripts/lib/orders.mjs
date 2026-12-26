@@ -1521,6 +1521,151 @@ function findShotDualSpliceMatch(dir, shot, cutAbs, cutSha, ownedSets, shotRecor
   return false;
 }
 
+function collectOrderDirectReceiptShas(rows, orderId) {
+  const receipts = new Set();
+  if (!orderId) return receipts;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt || r.order_id !== orderId) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_HEX_RE.test(sha)) receipts.add(sha);
+    }
+  }
+  return receipts;
+}
+
+function findMatchingCutLineageError(dir, errors, shot, cutReal, cutSha) {
+  if (!Array.isArray(errors) || errors.length === 0) return null;
+  const byOutput = errors.find(
+    err =>
+      err.actual_output_sha256 === cutSha ||
+      err.output_sha256 === cutSha ||
+      (err.output_path && sameRealPath(dir, err.output_path, cutReal)),
+  );
+  if (byOutput) return byOutput;
+  const byShot = errors.find(err => err.kind === 'derive' && err.shot === shot);
+  if (byShot) return byShot;
+  const shotToken = String(shot || '').toLowerCase();
+  if (shotToken) {
+    const byName = errors.find(
+      err =>
+        err.kind === 'derive' &&
+        !err.shot &&
+        typeof err.record === 'string' &&
+        err.record.toLowerCase().includes(shotToken),
+    );
+    if (byName) return byName;
+  }
+  return null;
+}
+
+function findDirectLedgerReceiptBySha(rows, targetSha) {
+  if (!SHA256_HEX_RE.test(String(targetSha || ''))) return null;
+  const target = targetSha.toLowerCase();
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const isDirect =
+      r.type === 'collect' ||
+      r.type === 'trim' ||
+      r.type === 'render' ||
+      r.source === 'collect' ||
+      r.source === 'trim' ||
+      r.source === 'render';
+    if (!isDirect) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (sha === target) {
+        return { source: r.source || r.type, order_id: r.order_id || null, shot: r.shot || null };
+      }
+    }
+  }
+  return null;
+}
+
+function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
+  const errors = ctx.spliceLineage?.errors || [];
+  const matchedOutErr = errors.find(
+    err =>
+      err.actual_output_sha256 === info.actualCutSha ||
+      err.output_sha256 === info.actualCutSha ||
+      (err.output_path && sameRealPath(dir, err.output_path, info.cutReal)),
+  );
+  if (matchedOutErr) {
+    const label = matchedOutErr.kind === 'splice' ? '拼接记录' : '派生记录';
+    return {
+      ok: false,
+      message: `镜头 ${shot} 入剪片段 ${entry.cut_file} 不属于账本单号 ${entry.order_id} 的收取/裁帧来路（${label} ${matchedOutErr.record} 无效：${matchedOutErr.reason}）`,
+    };
+  }
+
+  const directCollision = findDirectLedgerReceiptBySha(rows, info.actualCutSha);
+  if (directCollision) {
+    return {
+      ok: false,
+      message: `镜头 ${shot} 入剪片段 ${entry.cut_file} 与账本已有 ${directCollision.source} 产物（${directCollision.order_id || directCollision.shot || info.actualCutSha.slice(0, 12)}）哈希冲突，不能作为单稿派生输出`,
+    };
+  }
+
+  const node = ctx.spliceLineage?.nodes?.get(info.actualCutSha);
+  if (!node) {
+    const fallbackErr = findMatchingCutLineageError(dir, errors, shot, info.cutReal, info.actualCutSha);
+    if (fallbackErr) {
+      return {
+        ok: false,
+        message: `镜头 ${shot} 入剪片段 ${entry.cut_file} 不属于账本单号 ${entry.order_id} 的收取/裁帧来路（派生记录 ${fallbackErr.record} 无效：${fallbackErr.reason}）`,
+      };
+    }
+    return {
+      ok: false,
+      message: `镜头 ${shot} 入剪片段 ${entry.cut_file} 不属于账本单号 ${entry.order_id} 的收取/裁帧来路`,
+    };
+  }
+
+  if (node.source !== 'derive') {
+    return {
+      ok: false,
+      message: `镜头 ${shot} 入剪片段 ${entry.cut_file} 命中了双源拼接记录而非单稿派生记录，单源镜不能使用拼接记录`,
+    };
+  }
+
+  if (!sameRealPath(dir, node.path, info.cutReal)) {
+    return {
+      ok: false,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）输出路径 ${node.path} 与入剪片段 ${entry.cut_file} 不符`,
+    };
+  }
+
+  if (!node.shot || node.shot !== shot) {
+    return {
+      ok: false,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）记录的镜头（${node.shot || '缺省'}）与本镜不符`,
+    };
+  }
+
+  const directReceipts = collectOrderDirectReceiptShas(rows, entry.order_id);
+  if (!directReceipts.has(node.input_sha)) {
+    return {
+      ok: false,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）的源稿不属于账本单号 ${entry.order_id} 的收取或裁帧来路`,
+    };
+  }
+
+  return { ok: true, node };
+}
+
 // 统一核对单镜（单源 / 双源 / 本机镜）的当前入剪文件指纹与来路。
 // buildLegacyMapPlan（干跑/登记）与运行时（reply/upgrade 按已登记快照复核）共用同一判据。
 function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
@@ -1570,12 +1715,36 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
     const info = actualByEntry.get(e);
     if (e.order_id && info) {
       const owned = getOwned(e.order_id);
-      if (owned && !owned.has(info.actualCutSha)) {
-        pushIssue(
-          'CUT_ORDER_MISMATCH',
-          `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路`,
-          { order_id: e.order_id },
-        );
+      if (owned) {
+        const directReceipts = collectOrderDirectReceiptShas(rows, e.order_id);
+        if (!directReceipts.has(info.actualCutSha)) {
+          const matchedDeriveErr = (ctx.spliceLineage?.errors || []).find(
+            err =>
+              err.kind === 'derive' &&
+              (err.actual_output_sha256 === info.actualCutSha ||
+                err.output_sha256 === info.actualCutSha ||
+                (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
+          );
+          if (matchedDeriveErr) {
+            pushIssue(
+              'CUT_ORDER_MISMATCH',
+              `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路（派生记录 ${matchedDeriveErr.record} 无效：${matchedDeriveErr.reason}）`,
+              { order_id: e.order_id },
+            );
+          } else if (
+            ctx.spliceLineage?.nodes?.get(info.actualCutSha)?.source === 'derive' ||
+            !owned.has(info.actualCutSha)
+          ) {
+            const deriveCheck = verifySingleDraftDeriveCut(dir, rows, shot, e, info, ctx);
+            if (!deriveCheck.ok) {
+              pushIssue(
+                'CUT_ORDER_MISMATCH',
+                deriveCheck.message,
+                { order_id: e.order_id },
+              );
+            }
+          }
+        }
       }
     }
     return issues;
@@ -1591,8 +1760,24 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
     if (checkedCuts.has(cutKey)) continue;
     checkedCuts.add(cutKey);
 
+    const blockingErr = (ctx.spliceLineage?.errors || []).find(
+      err =>
+        !err.legacy_missing_out_sha &&
+        !err.legacy_missing_part_sha &&
+        (err.actual_output_sha256 === info.actualCutSha ||
+          err.output_sha256 === info.actualCutSha ||
+          (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
+    );
+    if (blockingErr) {
+      pushIssue(
+        'CUT_ORDER_MISMATCH',
+        `双源镜 ${shot} 入剪片段 ${e.cut_file} 存在冲突或无效的剪辑记录（${blockingErr.record}：${blockingErr.reason}）`,
+      );
+      continue;
+    }
+
     const spliceNode = ctx.spliceLineage.nodes.get(info.actualCutSha);
-    if (spliceNode && sameRealPath(dir, spliceNode.path, info.cutReal)) {
+    if (spliceNode && spliceNode.source === 'splice' && sameRealPath(dir, spliceNode.path, info.cutReal)) {
       const shotOk = !spliceNode.shot || spliceNode.shot === shot;
       const bijectionOk = hasBijectiveOwnedMatch(spliceNode.input_shas, ownedSets);
       if (!shotOk || !bijectionOk) {
