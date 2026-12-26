@@ -66,7 +66,7 @@ const PROTECTED_EXACT = new Set([
   'legacy-migration.json',
   '.gitignore',
 ]);
-const PROTECTED_PREFIXES = ['approvals/', 'acceptance/', 'qc/', 'review/', 'prompts/', '.git/'];
+const PROTECTED_PREFIXES = ['approvals/', 'acceptance/', 'intent/', 'qc/', 'review/', 'prompts/', '.git/'];
 const CHROME_PROFILE_RE = /^chrome-profile-(\d+)-[0-9a-f]+$/;
 const EDIT_LOCK_RE = /\.(lock|editing|in-use|lck)$/i;
 

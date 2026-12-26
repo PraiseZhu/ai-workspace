@@ -21,8 +21,14 @@ import {
   restoreFromRecoveryIndex,
 } from '../scripts/lib/archive-verify.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
+import { recordIntent } from '../scripts/lib/intent.mjs';
 import { createTempEnv, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm, md5Of, signGate } from './fixtures/accept/make-film.mjs';
+
+function seedIntent(filmDir) {
+  recordIntent(filmDir, 'add', { id: 'a', quote: '保留片尾', message: 'm1' });
+  recordIntent(filmDir, 'answer', { id: 'a', status: '已做', evidence: 'edit/edl.json' });
+}
 
 function makeReadbackStore(rootDir) {
   const dir = join(rootDir, 'remote-store');
@@ -131,6 +137,7 @@ test('SC3 分卷与单文件独立回读校验、不安全分卷拦截、断网/
   const tmp = createTempEnv('vs-sc3-verify-');
   try {
     const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: true });
+    seedIntent(f.filmDir);
     const { verifyArchiveManifest } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
 
     // 先跑一次真正终验，确保 acceptance/accept-1.json 通过并产出统一 archive_verification
@@ -355,6 +362,7 @@ test('SC4 回收预览、受保护项跳过、删前复核路径替换/远端变
   const tmp = createTempEnv('vs-sc4-reclaim-');
   try {
     const f = makeAcceptReadyFilm(tmp.root, tmp.env, { cloud: true });
+    seedIntent(f.filmDir);
     const { verifyArchiveManifest } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
     const { previewReclaim, executeReclaim } = await loadSandboxLib(f.signing, 'storage-reclaim.mjs');
 
@@ -546,6 +554,7 @@ test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只�
   try {
     // 1. 只留本机（archive: local）禁止回收
     const localFilm = makeAcceptReadyFilm(join(tmp.root, 'loc'), tmp.env, { cloud: false, archive: 'local' });
+    seedIntent(localFilm.filmDir);
     const { previewReclaim: previewLocal } = await loadSandboxLib(localFilm.signing, 'storage-reclaim.mjs');
     const locRec = localFilm.runVs(['cloud', 'local', '--film', localFilm.filmDir, '--json'], localFilm.env);
     assert.equal(locRec.status, 0, locRec.stdout + locRec.stderr);
@@ -563,6 +572,7 @@ test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只�
 
     // 2. 预览通过后、执行前远端版本变更 → 删前复核跳过该文件，保留本地副本
     const f = makeAcceptReadyFilm(join(tmp.root, 'rem'), tmp.env, { cloud: true });
+    seedIntent(f.filmDir);
     const { verifyArchiveManifest } = await loadSandboxLib(f.signing, 'archive-verify.mjs');
     const { previewReclaim, executeReclaim } = await loadSandboxLib(f.signing, 'storage-reclaim.mjs');
     const acc = f.runVs(['accept', '--film', f.filmDir, '--sessions-closed', '--json'], f.env);
