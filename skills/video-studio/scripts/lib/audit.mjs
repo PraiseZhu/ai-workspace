@@ -7,7 +7,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
@@ -53,11 +53,25 @@ function normalizeFileRef(value, fallbackSha) {
   return null;
 }
 
+function isLegacyDerivedVideoRecord(doc) {
+  return (
+    Boolean(doc && typeof doc === 'object' && !Array.isArray(doc)) &&
+    doc.type !== 'derive' &&
+    doc.kind !== 'derive' &&
+    Boolean(doc.source_video && typeof doc.source_video === 'object' && !Array.isArray(doc.source_video)) &&
+    Boolean(doc.derived_video && typeof doc.derived_video === 'object' && !Array.isArray(doc.derived_video)) &&
+    !Object.hasOwn(doc, 'source') &&
+    !Object.hasOwn(doc, 'output') &&
+    !Object.hasOwn(doc, 'output_sha256')
+  );
+}
+
 function isExplicitDeriveRecord(filename, doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
   const lower = filename.toLowerCase();
   if (lower === 'edl.json' || lower === 'assemble-check.json') return false;
   if (doc.type === 'assemble_check') return false;
+  if (isLegacyDerivedVideoRecord(doc)) return false;
   if (doc.type === 'derive' || doc.kind === 'derive') return true;
   if (lower.includes('derive') && !lower.includes('splice')) return true;
   return false;
@@ -88,6 +102,7 @@ function isDeriveRecordCandidate(filename, doc) {
   const lower = filename.toLowerCase();
   if (lower === 'edl.json' || lower === 'assemble-check.json') return false;
   if (doc.type === 'assemble_check') return false;
+  if (isLegacyDerivedVideoRecord(doc)) return false;
   if (isExplicitDeriveRecord(filename, doc)) return true;
   if (
     Object.hasOwn(doc, 'source') &&
@@ -262,6 +277,36 @@ function resolveFilmFile(dir, realDir, relPath, { requireRelative = false } = {}
   return { ok: true, abs, real: realFile, sha256: sha256File(abs) };
 }
 
+function checkNearestExistingAncestorInside(realDir, targetAbs) {
+  let cur = dirname(targetAbs);
+  while (true) {
+    try {
+      lstatSync(cur);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        const parent = dirname(cur);
+        if (parent === cur) return { ok: false, reason: '处理脚本父目录不可达' };
+        cur = parent;
+        continue;
+      }
+      return { ok: false, reason: `无法检查处理脚本父目录（${err.message}）` };
+    }
+    let realCur;
+    try {
+      realCur = realpathSync(cur);
+    } catch {
+      return { ok: false, reason: '处理脚本父目录包含无效或悬空软链' };
+    }
+    if (realCur !== realDir && !isInsideDir(realDir, realCur)) {
+      return { ok: false, reason: '处理脚本父目录通过软链越出片子目录' };
+    }
+    if (!statSync(realCur).isDirectory()) {
+      return { ok: false, reason: '处理脚本父路径不是目录' };
+    }
+    return { ok: true };
+  }
+}
+
 function verifyDeriveProcessScript(dir, realDir, scriptPath, declaredSha) {
   if (!isRelativeFilmPath(scriptPath)) {
     return { ok: false, reason: `处理脚本路径必须为片子目录内的相对路径：${scriptPath}` };
@@ -273,6 +318,10 @@ function verifyDeriveProcessScript(dir, realDir, scriptPath, declaredSha) {
   }
   if (!declaredSha || !SHA256_RE.test(declaredSha)) {
     return { ok: false, reason: '处理方式写了脚本路径，须同时提供合法的 64 位脚本 sha256' };
+  }
+  const ancestorCheck = checkNearestExistingAncestorInside(realDir, abs);
+  if (!ancestorCheck.ok) {
+    return { ok: false, reason: `${ancestorCheck.reason}：${scriptPath}` };
   }
   let statEntry;
   try {
@@ -331,6 +380,7 @@ export function loadSpliceLineage(filmDir, baseIndex) {
       if (conflict.sha256) nodes.delete(conflict.sha256);
       errors.push({
         kind,
+        conflict: true,
         record: relRecord,
         shot,
         output_path: toPosixRel(dir, outFile.abs),
@@ -485,6 +535,16 @@ export function loadSpliceLineage(filmDir, baseIndex) {
         scriptVerified = scriptRes.verified;
       }
 
+      const directOutNode =
+        baseIndex._directReceipts?.get(outFile.sha256) ||
+        (baseIndex.get(outFile.sha256)?.source !== 'import' ? baseIndex.get(outFile.sha256) : null);
+      if (directOutNode) {
+        fail(
+          `派生输出与账本已有 ${directOutNode.source} 产物（${directOutNode.order_id || directOutNode.path || outFile.sha256.slice(0, 12)}）哈希冲突`,
+        );
+        continue;
+      }
+
       registerNodeOrConflict('derive', relRecord, normalized.shot, outFile, {
         sha256: outFile.sha256,
         source: 'derive',
@@ -538,7 +598,10 @@ export function loadSpliceLineage(filmDir, baseIndex) {
     const outFile = resolveFilmFile(dir, realDir, output.path);
     const actualOutSha = outFile.ok ? outFile.sha256 : null;
     if (!SHA256_RE.test(declaredOutSha)) {
-      fail('拼接记录缺少合法的 output.sha256 / output_sha256', { actual_output_sha256: actualOutSha });
+      fail('拼接记录缺少合法的 output.sha256 / output_sha256', {
+        actual_output_sha256: actualOutSha,
+        legacy_missing_out_sha: true,
+      });
       continue;
     }
     if (!outFile.ok) {
@@ -660,6 +723,7 @@ export function buildLineageIndex(orders) {
   }
 
   const bySha = new Map();
+  const directReceipts = new Map();
   for (const rec of orders) {
     if (!rec || typeof rec !== 'object') continue;
     if (!VALID_LINEAGE_SOURCES.includes(rec.source)) continue;
@@ -676,7 +740,7 @@ export function buildLineageIndex(orders) {
     for (const f of files) {
       if (!f || typeof f.sha256 !== 'string' || !f.sha256.trim()) continue;
       const sha = f.sha256.trim().toLowerCase();
-      bySha.set(sha, {
+      const entry = {
         sha256: sha,
         source: rec.source,
         step,
@@ -687,9 +751,14 @@ export function buildLineageIndex(orders) {
         path: f.path || '',
         credits: rec.credits ?? null,
         record: rec,
-      });
+      };
+      bySha.set(sha, entry);
+      if (rec.source !== 'import') {
+        directReceipts.set(sha, entry);
+      }
     }
   }
+  bySha._directReceipts = directReceipts;
   return bySha;
 }
 
@@ -788,7 +857,10 @@ export function auditFilm(filmDir, { sha } = {}) {
   const splice = loadSpliceLineage(dir, baseIndex);
   const index = new Map(baseIndex);
   for (const [nodeSha, node] of splice.nodes.entries()) {
-    if (!index.has(nodeSha)) index.set(nodeSha, node);
+    const existing = index.get(nodeSha);
+    if (!existing || (node.source === 'derive' && existing.source === 'import')) {
+      index.set(nodeSha, node);
+    }
   }
 
   if (sha) {

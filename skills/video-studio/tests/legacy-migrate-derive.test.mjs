@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { auditFilm, normalizeDeriveRecord } from '../scripts/lib/audit.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import {
@@ -30,6 +30,7 @@ function readJson(path) {
 }
 
 function writeJson(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify(value, null, 2));
 }
 
@@ -485,4 +486,168 @@ test('SC3：audit 按派生记录补齐「源稿 → 派生稿」来路链，忽
   // 4. normalizeDeriveRecord 基础边界
   assert.equal(normalizeDeriveRecord(null), null);
   assert.equal(normalizeDeriveRecord([]), null);
+});
+
+test('R1 预审回归：双源冲突禁回退、异单回执禁伪造派生、手工 import 补齐 derive 链、旧 derived-video 兼容、缺失脚本祖先软链越界拦截', (t) => {
+  // 1a) P1 #1：S04 拼接输入两份均为 A + import 备注列 A/B + 同输出加一份 A 单稿派生记录 → 仍必须报 CUT_ORDER_MISMATCH，不能回退放行
+  const fDualConflict = createLegacyMigrateFixture(t, { withApproved: true });
+  writeJson(fDualConflict.spliceInfo.recordAbs, {
+    shot: 'S04',
+    part_a: { path: fDualConflict.spliceInfo.partA.path, sha256: fDualConflict.spliceInfo.partA.sha256 },
+    part_b: { path: fDualConflict.spliceInfo.partA.path, sha256: fDualConflict.spliceInfo.partA.sha256 },
+    output: { path: fDualConflict.spliceInfo.outputRel, sha256: fDualConflict.spliceInfo.outputSha },
+  });
+  const impDual = fDualConflict.signing.runVs(
+    [
+      'import',
+      '--film',
+      fDualConflict.dir,
+      '--shot',
+      'S04',
+      '--file',
+      fDualConflict.spliceInfo.outputRel,
+      '--source',
+      'manual',
+      '--note',
+      'spliced from ord-s04-a and ord-s04-b',
+      '--json',
+    ],
+    fDualConflict.signing.envVerify,
+  );
+  assert.equal(impDual.status, 0);
+  writeJson(join(fDualConflict.dir, 'edit', 's04-derive.json'), {
+    type: 'derive',
+    shot: 'S04',
+    source: { path: fDualConflict.spliceInfo.partA.path, sha256: fDualConflict.spliceInfo.partA.sha256 },
+    output: { path: fDualConflict.spliceInfo.outputRel, sha256: fDualConflict.spliceInfo.outputSha },
+    process: { command: 'ffmpeg -i a out.mp4' },
+  });
+  const dryDualConflict = legacyMapAction(fDualConflict.dir, { check: true }, fDualConflict.now);
+  assert.equal(dryDualConflict.ok, false);
+  assert.ok(dryDualConflict.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S04'));
+
+  // 1b) P1 #1：正确 AB 与错误 AA 两份拼接记录并存 → 仍必须报 CUT_ORDER_MISMATCH，不能回退 findShotDualSpliceMatch 放行
+  const fDualDupSplice = createLegacyMigrateFixture(t, { withApproved: true });
+  writeJson(join(fDualDupSplice.dir, 'edit', 'z-s04-splice-aa.json'), {
+    shot: 'S04',
+    part_a: { path: fDualDupSplice.spliceInfo.partA.path, sha256: fDualDupSplice.spliceInfo.partA.sha256 },
+    part_b: { path: fDualDupSplice.spliceInfo.partA.path, sha256: fDualDupSplice.spliceInfo.partA.sha256 },
+    output: { path: fDualDupSplice.spliceInfo.outputRel, sha256: fDualDupSplice.spliceInfo.outputSha },
+  });
+  const dryDualDup = legacyMapAction(fDualDupSplice.dir, { check: true }, fDualDupSplice.now);
+  assert.equal(dryDualDup.ok, false);
+  assert.ok(dryDualDup.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S04'));
+
+  // 2a) P1 #2：把 S01 入剪文件替换成未选中另一单（ord-s01-alt）的收取字节，CSV/derive output 按实填写、source 仍指 ord-s01-v1 → 必须拒绝，不能借派生记录升错稿
+  const fAltBytes = createLegacyDeriveFixture(t);
+  const altDraft = fAltBytes.shots.S01.altDrafts[0];
+  writeFileSync(fAltBytes.shots.S01.cutAbs, readFileSync(altDraft.rawAbs));
+  const swappedSha = sha256File(fAltBytes.shots.S01.cutAbs);
+  assert.equal(swappedSha, altDraft.rawSha);
+  writeFileSync(
+    fAltBytes.csvPath,
+    readFileSync(fAltBytes.csvPath, 'utf8').replaceAll(fAltBytes.shots.S01.cutSha, swappedSha),
+  );
+  const recAltBytes = readJson(fAltBytes.shots.S01.recordAbs);
+  recAltBytes.output.sha256 = swappedSha;
+  writeJson(fAltBytes.shots.S01.recordAbs, recAltBytes);
+  const dryAltBytes = legacyMapAction(fAltBytes.dir, { check: true }, fAltBytes.now);
+  assert.equal(dryAltBytes.ok, false);
+  const issueAltBytes = dryAltBytes.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01');
+  assert.ok(issueAltBytes, JSON.stringify(dryAltBytes.issues));
+  assert.match(issueAltBytes.message, /冲突/);
+  const auditAltBytes = fAltBytes.signing.runVs(
+    ['audit', '--film', fAltBytes.dir, '--json'],
+    fAltBytes.signing.envVerify,
+  );
+  assert.equal(auditAltBytes.status, 2);
+  assert.equal(JSON.parse(auditAltBytes.stdout).code, 'DERIVE_MISMATCH');
+
+  // 2b) P1 #2：合法派生输出同时存在手工 import 记录 → 映射放行且 audit 追踪保留完整 derive 链（而非停在 import）
+  const fManualImp = createLegacyDeriveFixture(t);
+  const impOk = fManualImp.signing.runVs(
+    [
+      'import',
+      '--film',
+      fManualImp.dir,
+      '--shot',
+      'S01',
+      '--file',
+      fManualImp.shots.S01.cutRel,
+      '--source',
+      'manual',
+      '--note',
+      'legacy manual import of S01-typeset',
+      '--json',
+    ],
+    fManualImp.signing.envVerify,
+  );
+  assert.equal(impOk.status, 0);
+  const dryManualImp = legacyMapAction(fManualImp.dir, { check: true }, fManualImp.now);
+  assert.equal(dryManualImp.ok, true, JSON.stringify(dryManualImp.issues));
+  const traceManualImp = auditFilm(fManualImp.dir, { sha: fManualImp.shots.S01.cutRel });
+  assert.deepEqual(traceManualImp.steps, ['video', 'trim', 'derive']);
+  assert.equal(traceManualImp.chain_display, 'video → trim → derive');
+  assert.equal(traceManualImp.derive_record, fManualImp.shots.S01.recordRel);
+
+  // 3) P2 #3：旧格式 source_video/derived_video 记录即使文件名含 derive（如 S01-derived-video.json）也不被误判为新派生记录
+  const fLegacyDerived = createLegacyDeriveFixture(t, { withDeriveRecords: false });
+  writeJson(fLegacyDerived.shots.S02.recordAbs, {
+    type: 'derive',
+    shot: 'S02',
+    source: { path: fLegacyDerived.shots.S02.sourceRel, sha256: fLegacyDerived.shots.S02.sourceSha },
+    output: { path: fLegacyDerived.shots.S02.cutRel, sha256: fLegacyDerived.shots.S02.cutSha },
+    process: { command: 'ffmpeg -i a b' },
+  });
+  writeJson(join(fLegacyDerived.dir, 'edit', 'S01-derived-video.json'), {
+    source_video: {
+      order_id: 'ord-s01-v1',
+      path: fLegacyDerived.shots.S01.sourceRel,
+      sha256: fLegacyDerived.shots.S01.sourceSha,
+    },
+    derived_video: {
+      path: fLegacyDerived.shots.S01.cutRel,
+      sha256: fLegacyDerived.shots.S01.cutSha,
+    },
+  });
+  const impLegacyS01 = fLegacyDerived.signing.runVs(
+    [
+      'import',
+      '--film',
+      fLegacyDerived.dir,
+      '--shot',
+      'S01',
+      '--file',
+      fLegacyDerived.shots.S01.cutRel,
+      '--source',
+      'manual',
+      '--note',
+      'legacy derived_video',
+      '--json',
+    ],
+    fLegacyDerived.signing.envVerify,
+  );
+  assert.equal(impLegacyS01.status, 0);
+  const dryLegacyDerived = legacyMapAction(fLegacyDerived.dir, { check: true }, fLegacyDerived.now);
+  assert.equal(dryLegacyDerived.ok, true, JSON.stringify(dryLegacyDerived.issues));
+  const scanLegacyDerived = auditFilm(fLegacyDerived.dir);
+  assert.equal(scanLegacyDerived.ok, true);
+
+  // 4) P2 #4：缺失脚本的父目录是片外软链（alias/typeset.py，alias -> /tmp）→ 映射与 audit 均拒绝
+  const fParentLink = createLegacyDeriveFixture(t, { withScriptOnDisk: false });
+  symlinkSync('/tmp', join(fParentLink.dir, 'alias'));
+  const recParentLink = readJson(fParentLink.shots.S01.recordAbs);
+  recParentLink.process.script = 'alias/nonexistent-typeset-s01.py';
+  writeJson(fParentLink.shots.S01.recordAbs, recParentLink);
+  const dryParentLink = legacyMapAction(fParentLink.dir, { check: true }, fParentLink.now);
+  assert.equal(dryParentLink.ok, false);
+  const issueParentLink = dryParentLink.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01');
+  assert.ok(issueParentLink, JSON.stringify(dryParentLink.issues));
+  assert.match(issueParentLink.message, /越出片子目录/);
+  const auditParentLink = fParentLink.signing.runVs(
+    ['audit', '--film', fParentLink.dir, '--json'],
+    fParentLink.signing.envVerify,
+  );
+  assert.equal(auditParentLink.status, 2);
+  assert.equal(JSON.parse(auditParentLink.stdout).code, 'DERIVE_MISMATCH');
 });
