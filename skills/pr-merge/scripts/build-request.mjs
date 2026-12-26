@@ -125,6 +125,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       repo,
       number,
       after: (p.after ?? []).map((a) => String(a).toLowerCase()),
+      review: p.review,
       exception: p.exception,
       lead_verdict: parseLeadVerdict(p.lead_verdict, `${repo}#${number}`),
     }
@@ -145,10 +146,13 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       continue
     }
     const mivo = MIVO_REPOS.has(repoLower)
-    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha}']))
+    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha, base: .base, merge: .merge_commit_sha}']))
     const authors = mivo ? MIVO_AUTHORS : [AUTHOR]
     if (!authors.includes(pr.login)) { returned.push({ id, reason: `作者不是 ${authors.join(' 或 ')}（实际 ${pr.login}）` }); continue }
-    if (pr.merged) { returned.push({ id, reason: 'PR 已合并' }); continue }
+    if (pr.merged) {
+      returned.push({ id, reason: 'PR 已合并', ...(SHA40_RE.test(pr.merge) ? { mergedSha: pr.merge } : {}) })
+      continue
+    }
     if (pr.state !== 'open') { returned.push({ id, reason: `PR 已${pr.state === 'closed' ? '关闭' : pr.state}` }); continue }
     if (e.lead_verdict && e.lead_verdict.verdict !== '通过') {
       returned.push({ id, reason: 'lead 判定未通过' })
@@ -166,7 +170,17 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       }
       if (!basis) { returned.push({ id, reason: '当前版本未获授权单放行，逐项点名' }); continue }
     }
-    kept.push({ ...e, basis, id, head: pr.head, mivo })
+    // 只引用已有证据，不作授权依据，也不写进伙伴协议。
+    const record = e.review?.evidence
+    const target = { ref: pr.base?.ref, sha: pr.base?.sha }
+    const current = record?.version === 1 && record.pr === e.number && record.head === pr.head &&
+      record.repo === e.repo && SHA40_RE.test(pr.head) && target.ref && SHA40_RE.test(target.sha) &&
+      SHA40_RE.test(record.base?.sha) && record.base.ref === target.ref && e.review.target?.ref === target.ref && e.review.target.sha === target.sha &&
+      record.tested?.kind === 'head' && record.tested.sha === pr.head && !e.review.stale &&
+      (record.base.sha === target.sha || Array.isArray(e.review.unrelated)) &&
+      e.review.status === 'completed' && e.review.conclusion === 'success'
+    const reviewRef = e.review ? { target, evidence: current ? record : null } : undefined
+    kept.push({ ...e, basis, id, head: pr.head, mivo, reviewRef })
   }
 
   // 依赖了被退回的 PR，自己也退回（可能连锁）。
@@ -185,7 +199,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
     }
   }
 
-  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.basis ? { basis: e.basis } : {}), ...(e.after.length ? { after: e.after } : {}) }))
+  const direct = kept.filter((e) => !e.mivo).map((e) => ({ repo: e.repo, number: e.number, head: e.head, ...(e.reviewRef ? { review: e.reviewRef } : {}), ...(e.basis ? { basis: e.basis } : {}), ...(e.after.length ? { after: e.after } : {}) }))
   const toPartner = kept.filter((e) => e.mivo)
   if (toPartner.length === 0) return { request: null, direct, returned }
   const request = {

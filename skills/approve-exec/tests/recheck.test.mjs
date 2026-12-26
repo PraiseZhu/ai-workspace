@@ -292,3 +292,15 @@ test('#476 判通过后代码变更必须补当前版本自查', () => {
   const compare = { status: 'ahead', files: [{ filename: 'src/canvas/feature.ts', status: 'modified' }] };
   assert.deepEqual(failed(run({ checked: false, compare })), ['self_check']);
 });
+
+test('复判只说明失效原因和重验路径，不新增检查', () => {
+  const file = { filename: 'src/canvas/api.ts', status: 'modified', patch: '@@ -1 +1 @@\n-old\n+new' };
+  const compare = { status: 'ahead', files: [file] };
+  const same = run({ compare, baseCompare: { files: [file] } });
+  assert.deepEqual(same.refresh.affected, []);
+  const changed = run({ compare, baseCompare: { files: [{ ...file, patch: '+other' }] } });
+  assert.deepEqual(changed.refresh.affected, [file.filename]);
+  assert.match(changed.refresh.reason, /原必测项/);
+  assert.deepEqual(changed.checks.map(c => c.name), same.checks.map(c => c.name));
+  assert.equal(run({ compare }).refresh.affected, null);
+});

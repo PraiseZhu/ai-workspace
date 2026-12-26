@@ -28,7 +28,7 @@ const TIER_LABELS = new Set(['审查:免审', '审查:单审', '审查:单审+e2
 function parseArgs([action, ...args]) {
   const allowed = action === 'read'
     ? ['repo', 'pr']
-    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'author-digest', 'reviewer-digest', 'tester-digest', 'user-override-quote', 'user-override-at', 'user-override-role']
+    : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'upstream', 'author-digest', 'reviewer-digest', 'tester-digest', 'user-override-quote', 'user-override-at', 'user-override-role']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
   for (let index = 0; index < args.length; index += 2) {
@@ -55,7 +55,9 @@ function parseArgs([action, ...args]) {
       hasTester: Boolean(options.tester),
     })
     : null
-  return { action, ...options, userOverride }
+  const upstream = options.upstream?.split(',') ?? null
+  if (upstream && !upstream.every(sha => SHA.test(sha))) throw new Error('上游版本必须为逗号分隔的完整提交')
+  return { action, ...options, userOverride, upstream }
 }
 
 const hasInstalledOwner = (owner) => INSTALLATION_OWNERS.some((item) => item.toLowerCase() === String(owner ?? '').toLowerCase())
@@ -177,8 +179,39 @@ async function appToken(fetcher, env, repo) {
   return token.token
 }
 
-async function prHead(get, pullPath) {
-  const head = (await get(pullPath))?.head?.sha
+const marker = 'review-evidence: '
+
+function changedPaths(repoDir, before, after) {
+  const git = (...args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  git('merge-base', '--is-ancestor', before, after)
+  return git('diff', '--no-renames', '--name-only', '-z', before, after).split('\0').filter(Boolean)
+}
+
+function readEvidence(result, summary, pull, repo, pr, compare) {
+  const lines = String(summary ?? '').split('\n').filter(line => line.startsWith(marker))
+  if (!lines.length) return result
+  const target = { ref: pull.base?.ref, sha: pull.base?.sha }
+  const info = { ...result, target, mergedSha: pull.merged === true ? pull.merge_commit_sha : null }
+  const stale = (reason, affected = null) => ({ ...info, conclusion: null, stale: true, refresh: 'base', reason, affected })
+  let record
+  try { record = JSON.parse(lines[0].slice(marker.length)) } catch { return stale('受测记录损坏') }
+  if (lines.length !== 1 || record?.version !== 1 || record.repo !== repo || record.pr !== Number(pr) || record.head !== result.head ||
+      record.tested?.sha !== result.head || record.tested.kind !== 'head' ||
+      !SHA.test(record.base?.sha) || !record.base.ref || !SHA.test(target.sha)) return stale('受测版本缺失或不符')
+  info.evidence = record
+  if (result.status !== 'completed' || result.conclusion !== 'success') return { ...info, conclusion: null }
+  if (record.base.ref !== target.ref) return stale('目标分支已变化')
+  if (record.base.sha === target.sha) return info
+  let paths
+  try { paths = compare(record.base.sha, target.sha) } catch { return stale('基线变化，影响未知') }
+  // 仅复用未触及本次审查路径的独立说明。
+  if (!Array.isArray(paths) || typeof record.notesTouched !== 'boolean') return stale('基线变化，影响未知')
+  const affected = paths.filter(path => !/^docs\/notes\/[\w.-]+\.md$/.test(path) || record.notesTouched)
+  return affected.length ? stale('基线变化，重验关联项和原必测项', affected) : { ...info, unrelated: paths }
+}
+
+function prHead(pull) {
+  const head = pull?.head?.sha
   if (!SHA.test(head ?? '')) throw new Error('GitHub API 未返回有效的 PR head')
   return head
 }
@@ -811,7 +844,7 @@ function formatRouteLine(label, route) {
 
 export async function main(argv = process.argv.slice(2), {
   get, fetcher = globalThis.fetch, env = process.env, dbDirs = cindyDirs(), repoDir = process.cwd(), verifyScript = verifier,
-  lightRouteConfigured,
+  lightRouteConfigured, compare = (a, b) => changedPaths(repoDir, a, b),
 } = {}) {
   const args = parseArgs(argv)
   const { action, repo, pr, head, tier, reviewer, tester, userOverride } = args
@@ -820,7 +853,8 @@ export async function main(argv = process.argv.slice(2), {
   const pullPath = `${repoPath}/pulls/${pr}`
   if (action === 'read') {
     const readGet = get ?? (env === process.env ? ghGet : createGhGet({ env }))
-    const current = await prHead(readGet, pullPath)
+    const pull = await readGet(pullPath)
+    const current = prHead(pull)
     const latest = await latestCheck(readGet, repoPath, current)
     if (!latest) return { tier: null }
     const result = { tier: latest.tier, status: latest.check.status, conclusion: latest.check.conclusion ?? null, head: current }
@@ -828,7 +862,7 @@ export async function main(argv = process.argv.slice(2), {
       const reason = await staleReason(readGet, `${repoPath}/issues/${pr}`, latest.check)
       if (reason) return { ...result, tier: 'full', conclusion: null, stale: true, reason }
     }
-    return result
+    return readEvidence(result, latest.check.output?.summary, pull, repo, pr, compare)
   }
 
   const token = await appToken(fetcher, env, repo)
@@ -837,7 +871,7 @@ export async function main(argv = process.argv.slice(2), {
     const pull = await getWithApp(pullPath)
     const current = pull?.head?.sha
     if (current !== head) throw new Error(`拒绝写入：审查 head ${head}，PR 当前 head ${current}`)
-    if (!SHA.test(pull.base?.sha)) throw new Error('缺 PR 基线')
+    if (!SHA.test(pull.base?.sha) || !pull.base.ref) throw new Error('缺 PR 基线')
     return { base: pull.base.sha, pull }
   }
   const { base, pull } = await assertHead()
@@ -861,9 +895,12 @@ export async function main(argv = process.argv.slice(2), {
   const commands = runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
   const workerRoutes = checkWorkers(args, dbDirs, routeContext)
   const final = await latestCheck(getWithApp, repoPath, head)
-  if (final?.check.id !== latest.check.id || final.tier !== tier || (await assertHead()).base !== base) {
+  const last = await assertHead()
+  if (final?.check.id !== latest.check.id || final.tier !== tier || last.base !== base || last.pull.base.ref !== pull.base.ref) {
     throw new Error('检查、档位或基线已变化')
   }
+  const evidence = { version: 1, repo, pr: Number(pr), head, base: { ref: pull.base.ref, sha: base },
+    tested: { kind: 'head', sha: head }, upstream: args.upstream, notesTouched: files.some(f => f.filename.startsWith('docs/notes/')) }
   const routeLines = [
     formatRouteLine('审查路由', workerRoutes.reviewer),
     formatRouteLine('测试路由', workerRoutes.tester),
@@ -871,7 +908,7 @@ export async function main(argv = process.argv.slice(2), {
   const body = {
     status: 'completed', conclusion: 'success', external_id: 'tier=' + tier,
     output: { title: '本地审查通过：' + tier, summary: [
-      'head: ' + head, '单审: success', tester ? 'e2e: success' : 'e2e: 无需独立测试',
+      marker + JSON.stringify(evidence), 'head: ' + head, '单审: success', tester ? 'e2e: success' : 'e2e: 无需独立测试',
       ...routeLines, ...commands, 'P0: 0 / P1: 0 / P2: 0',
     ].join('\n') },
   }

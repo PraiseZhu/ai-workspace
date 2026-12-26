@@ -510,3 +510,29 @@ test('#523 输出包含 test_route，且审查与测试派工包都写明只传 
   assert.match(out.review, /只传 model_group="praise-review"，禁止写死 model/)
   assert.match(out.e2e, /只传 model_group="praise-e2e"（真机手测传 "praise-handtest"），禁止写死 model/)
 })
+
+test('按编号继承，重复意见合并，失效或冲突不能清空必修项', () => {
+  const finding = { id: 'F1', head: PREV, trigger: '空输入', evidence: 'case-1', impact: '漏报', baseline: '旧版正常', status: '未结' }
+  const fixed = { ...finding, head: HEAD, status: '已修', reason: '补判空', retest: 'case-1 通过', resolves: finding.evidence }
+  function packet(previous, decisions, current = HEAD) {
+    const args = ['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', PREV, '--prev-findings', 'f', '--settled', 's']
+    return main(args, { gh: fakeGh(current), read: key => JSON.stringify(key === 'f' ? previous : decisions) })
+  }
+  const first = packet([finding, finding], [], PREV)
+  assert.equal(first.findings.items.length, 1)
+  assert.equal(first.findings.items[0].status, '未结')
+  assert.equal(packet(first.findings, []).findings.items[0].status, '未结')
+  const closed = packet(first.findings, [fixed])
+  assert.equal(closed.findings.items[0].status, '已修')
+  assert.match(closed.e2e, /case-1 通过/)
+  assert.equal(packet(closed.findings, []).findings.items[0].status, '已修')
+  for (const change of [{ invalidated: true }, { reason: '' }, { evidence: 'case-2' }, { retest: '' }]) {
+    assert.equal(packet([finding], [{ ...fixed, ...change }]).findings.items[0].status, '待证')
+  }
+  const old = { ...fixed, status: '既有未加重', baseline: '旧版同样漏报' }
+  assert.equal(packet([], [old]).findings.items[0].status, '既有未加重')
+  const conflict = packet([{ ...old, status: '待证' }], [old])
+  assert.equal(conflict.findings.items[0].status, '待证')
+  assert.equal(conflict.review.match(/逐项裁决/g).length, 1)
+  assert.throws(() => packet({ ...first.findings, number: 2 }, []), /来源/)
+})
