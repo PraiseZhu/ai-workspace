@@ -4094,3 +4094,15 @@ test('#711 SC3 同一提交的新卡住事件独立计时，断连提示不被�
   assert.match(next.reason, /MCP_CONNECTION_CLOSED.*按会话失联接手/);
   assert.equal(due('01:55')[0].key, next.key);
 });
+
+test('#711 SC1 预开工草稿等待依赖时只探活，依赖齐备才派审', () => {
+  const c = child({ events: [earlyDispatch], deps: waitingDeps(), pr: pr({
+    review_since: T('01:00'), last_check_completed_at: T('01:00'),
+  }) });
+  const f = facts([c], { at: T('01:30'), charter: CHARTER });
+  assert.deepEqual(dueOf(f), []);
+  f.at = T('07:01');
+  assert.match(reconcile(f).due[0].reason, /361 分钟没有新提交/);
+  c.deps.ready = true;
+  assert.match(reconcile(f).due[0].reason, /派审查/);
+});

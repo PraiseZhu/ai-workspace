@@ -745,7 +745,7 @@ export function reconcile(facts) {
       const progress = lastProgressAt({ since: stageSince }, child);
       const blockers = developing ? (child.events ?? []).filter(e => e.type === 'blocked' && ms(e.at) >= progress) : [];
       const conflict = pr?.conflict_since && !(ms(lastCommit) > ms(pr.conflict_since));
-      const review = developing && !(watchDraft && pr?.failed_checks) && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
+      const review = developing && !watchDraft && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
       if (blockers.length || conflict || review) {
         if (pr?.pending_checks) continue;
         // 新事件满 30 分钟后接替旧原因，尚未到期时不打断旧事件的去重。
