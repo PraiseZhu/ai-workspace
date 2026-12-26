@@ -55,6 +55,7 @@ describe('scripts/lib/deepseek-prompts.mjs (single source of truth)', () => {
     expect(SESSION_ARCHIVE_PROMPT).toContain('ARCHIVE_SESSION|');
     expect(SESSION_ARCHIVE_PROMPT).toContain('20');
     expect(SESSION_ARCHIVE_PROMPT).toContain('orcaOrphans');
+    expect(SESSION_ARCHIVE_PROMPT).toContain('orcaNeedsLeadArchive');
     expect(SESSION_ARCHIVE_PROMPT).toContain('ARCHIVE_LIST|');
     expect(SESSION_ARCHIVE_PROMPT).toContain('session_ids');
     expect(SESSION_ARCHIVE_PROMPT).toContain('only_if_safe');
@@ -62,6 +63,9 @@ describe('scripts/lib/deepseek-prompts.mjs (single source of truth)', () => {
     expect(SESSION_ARCHIVE_PROMPT).toContain('cindy_scheduler');
     expect(SESSION_ARCHIVE_PROMPT).toContain('NOT_FOUND');
     expect(SESSION_ARCHIVE_PROMPT).toContain('skipped');
+    expect(SESSION_ARCHIVE_PROMPT).toContain('archive_worker');
+    expect(SESSION_ARCHIVE_PROMPT).toContain('跳过那一条、继续归档同批剩余条目');
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/严禁\*\*归档[^。\n]*orcaOrphans[^。\n]*orcaNeedsLeadArchive/);
     expect(SESSION_ARCHIVE_PROMPT).toContain('schedule_silence_current_run');
     expect(SESSION_ARCHIVE_PROMPT).toContain('schedule_notify_current_run');
     expect(SESSION_ARCHIVE_PROMPT).toContain('200');
