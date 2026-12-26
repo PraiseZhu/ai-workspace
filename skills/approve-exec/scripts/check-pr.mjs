@@ -322,8 +322,20 @@ export function checkPr({
           const base = p?.base?.sha;
           const check = card.product_rules.check;
           if (SHA_RE.test(base)) {
-            execFileSync('git', ['--no-replace-objects', 'restore', '--source=' + base, '--worktree', '--', check],
-              { cwd: root, stdio: 'pipe', timeout: 15000 });
+            const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args],
+              { cwd: root, stdio: 'pipe', timeout: 90000 });
+            try {
+              git('cat-file', '-e', base + '^{commit}');
+            } catch {
+              // PR head 已在本机也不保证有最新目标提交。只取 API 给出的固定版本，不改跟踪分支。
+              try {
+                git('fetch', '--no-tags', '--no-write-fetch-head', 'origin', base);
+                git('cat-file', '-e', base + '^{commit}');
+              } catch {
+                throw new Error('无法取得产品检查器的目标提交，请核对远端与本机检出');
+              }
+            }
+            git('restore', '--source=' + base, '--worktree', '--', check);
           } else if (paths.includes(check) || stage === 'acceptance' || stage === 'recheck') {
             throw new Error('缺少检查器的目标分支基线');
           }

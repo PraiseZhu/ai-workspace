@@ -133,3 +133,38 @@ for (const stage of ['acceptance', 'recheck']) {
     assert.equal(stale.ok, false);
   });
 }
+
+for (const stage of ['acceptance', 'recheck', 'ready', 'merge']) {
+  test(stage + '：本地落后时只取指定的目标提交，取不到不用候选检查器兜底', t => {
+    const { repoDir, commit } = isolated(t);
+    const check = 'rules/check.mjs';
+    const acceptedHead = commit({ [check]: 'throw Error("过期检查器")', 'rules/index.md': '`' + business + '`' });
+    const remote = mkdtempSync(join(dirname(repoDir), 'scope-remote-'));
+    t.after(() => rmSync(remote, { recursive: true, force: true }));
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' }).trim();
+    git(repoDir, 'clone', '--no-local', '.', remote);
+    git(repoDir, 'remote', 'add', 'origin', remote);
+    const head = commit({ [business]: '正常业务改动' });
+    writeFileSync(join(remote, check), 'process.exitCode = 0');
+    git(remote, 'commit', '-am', 'target');
+    const base = git(remote, 'rev-parse', 'HEAD');
+    writeFileSync(join(remote, check), 'throw Error("后续版本")');
+    git(remote, 'commit', '-am', 'later');
+    const card = {
+      schema: 'approve-exec/repo-card@1', repo, always_allowed: [], hot_files: [], guards: [],
+      verify: [], review_rules: [], pitfalls: [], product_rules: { dir: 'rules', check },
+    };
+    writeFileSync(join(repoDir, 'praisezhu__ai-workspace.json'), JSON.stringify(card));
+    const run = sha => replay({ stage, repoDir, base: sha, acceptedHead, head, login: 'praise-qa[bot]',
+      files: [{ filename: business, status: 'added' }], scope: [business] })
+      .checks.find(c => c.name === 'product_rules');
+    assert.throws(() => git(repoDir, 'cat-file', '-e', base));
+    const product = run(base);
+    assert.equal(product.ok, true, product.detail);
+    assert.equal(git(repoDir, 'rev-parse', 'HEAD'), head);
+    const missing = run('f'.repeat(40));
+    assert.equal(missing.ok, false);
+    assert.match(missing.detail, /无法取得产品检查器的目标提交/);
+  });
+}
