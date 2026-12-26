@@ -10,6 +10,7 @@ import {
   readOrders,
 } from '../scripts/lib/orders.mjs';
 import { createLegacyDeriveFixture } from './fixtures/legacy-migrate-derive/make-fixture.mjs';
+import { createLegacyDeriveMultiManualFixture } from './fixtures/legacy-migrate-derive/multi-manual/make-fixture.mjs';
 import { createLegacyMigrateFixture } from './fixtures/legacy-migrate/make-fixture.mjs';
 
 function makeReply(cardMeta, now, decision = '通过', redo = []) {
@@ -730,4 +731,489 @@ test('R2 预审回归：同输出新旧异源混写/拆文件冲突拒收、合�
   const dryImpConflict = legacyMapAction(fImpConflict.dir, { check: true }, fImpConflict.now);
   assert.equal(dryImpConflict.ok, false);
   assert.ok(dryImpConflict.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01'));
+});
+
+// ======================== #729：多源合成与无脚本手修 ========================
+
+test('#729 SC1：三源合成镜放行 legacy-map、reply 与 upgrade；升档只取主源稿单号，辅助源稿不占名额不下单；audit 补齐三份源稿来路链', (t) => {
+  const f = createLegacyDeriveMultiManualFixture(t, { withApproved: true, withDeriveRecords: true });
+  const ledgerBefore = sha256File(f.ledger);
+  const rowsBefore = readOrders(f.dir).length;
+
+  // 1. CLI 只读干跑：退出码 0，无 CUT_ORDER_MISMATCH，新下单 0，账本不变，S01 不进双源镜名额
+  const dryCli = f.signing.runVs(
+    ['order', 'legacy-map', '--film', f.dir, '--check', '--json'],
+    f.signing.envVerify,
+  );
+  assert.equal(dryCli.status, 0, dryCli.stderr || dryCli.stdout);
+  const dry = JSON.parse(dryCli.stdout);
+  assert.equal(dry.ok, true, JSON.stringify(dry.issues));
+  assert.equal(dry.issues.length, 0);
+  assert.equal(dry.summary.new_orders, 0);
+  assert.equal(dry.summary.draft_entries, 5);
+  assert.deepEqual(dry.summary.dual_source_shots, []);
+  assert.equal(dry.ledger_unchanged, true);
+  assert.equal(sha256File(f.ledger), ledgerBefore);
+
+  // 2. 正式登记只追加 1 行 legacy_map，S01 仅对应主源稿单号 ord-mm-s01-v1
+  const reg = legacyMapAction(f.dir, { check: false }, f.now);
+  assert.equal(reg.ok, true);
+  const rowsAfterReg = readOrders(f.dir);
+  assert.equal(rowsAfterReg.length, rowsBefore + 1);
+  const s01Entries = rowsAfterReg[rowsAfterReg.length - 1].entries.filter(e => e.shot === 'S01');
+  assert.equal(s01Entries.length, 1);
+  assert.equal(s01Entries[0].order_id, 'ord-mm-s01-v1');
+  assert.equal(s01Entries[0].cut_sha256, f.shots.S01.cutSha);
+
+  // 3. 导卡与本人通过回复（快照复核放行）
+  draftAction(
+    f.dir,
+    'legacy-preview',
+    { manifest: f.manifestPath, 'manifest-sha': f.manifestSha },
+    f.now,
+    f.opts,
+  );
+  const rep = draftAction(
+    f.dir,
+    'reply',
+    { reply: makeReply(f.cards[0], f.now) },
+    f.now,
+    f.opts,
+  );
+  assert.equal(rep.decision, '通过');
+
+  // 4. 升档 S01：只按主源稿单号 ord-mm-s01-v1 下 1 单，不产生辅助源稿的新单，不需要双源 scope 签批
+  const orderCountBeforeUp = readOrders(f.dir).filter(r => r.type === 'order').length;
+  const upS01 = draftAction(
+    f.dir,
+    'upgrade',
+    { draft: 'ord-mm-s01-v1', order: 'up-mm-s01-1080p' },
+    f.now,
+    f.opts,
+  );
+  assert.equal(upS01.order.draft_id, 'ord-mm-s01-v1');
+  assert.equal(upS01.order.platform_draft_id, 'plat-mm-s01-v1');
+  assert.equal(upS01.payload.draft_id, 'ord-mm-s01-v1');
+  assert.equal(upS01.payload.platform_draft_id, 'plat-mm-s01-v1');
+  const orderRowsAfterUp = readOrders(f.dir).filter(r => r.type === 'order');
+  assert.equal(orderRowsAfterUp.length, orderCountBeforeUp + 1);
+  assert.equal(
+    orderRowsAfterUp.filter(r => r.phase === 'upgrade').map(r => r.draft_id).join(','),
+    'ord-mm-s01-v1',
+  );
+
+  // 5. audit 单文件追踪补齐主源稿 + 两份辅助源稿的完整来路链
+  const traceCli = f.signing.runVs(
+    ['audit', '--film', f.dir, '--sha', f.shots.S01.cutRel, '--json'],
+    f.signing.envVerify,
+  );
+  assert.equal(traceCli.status, 0, traceCli.stderr || traceCli.stdout);
+  const trace = JSON.parse(traceCli.stdout);
+  assert.equal(trace.found, true);
+  assert.equal(trace.multi_source, true);
+  assert.equal(trace.reproducible, true);
+  assert.equal(trace.manual_no_script, false);
+  assert.deepEqual(trace.steps, ['video', 'trim', 'derive']);
+  assert.equal(trace.chain_display, 'video → trim → derive');
+  assert.equal(trace.primary_input.found, true);
+  assert.equal(trace.primary_input.sha256, f.shots.S01.sourceSha);
+  assert.equal(trace.auxiliary_inputs.length, 2);
+  assert.deepEqual(
+    trace.auxiliary_inputs.map(x => x.sha256),
+    f.shots.S01.auxSources.map(a => a.sha256),
+  );
+  assert.equal(trace.auxiliary_inputs[0].chain[0].order_id, 'ord-mm-s03-v1');
+  assert.equal(trace.auxiliary_inputs[1].chain[0].order_id, 'ord-mm-s04-v1');
+  assert.equal(trace.derive_inputs.length, 3);
+  assert.ok(trace.derive_inputs.every(item => item.found));
+
+  // 6. primary_source 别名写法同样放行
+  const fAlias = createLegacyDeriveMultiManualFixture(t, { usePrimarySourceAlias: true });
+  const dryAlias = legacyMapAction(fAlias.dir, { check: true }, fAlias.now);
+  assert.equal(dryAlias.ok, true, JSON.stringify(dryAlias.issues));
+
+  // 7. 对照：撤掉派生记录时三源合成镜必然报 CUT_ORDER_MISMATCH
+  const fNoRec = createLegacyDeriveMultiManualFixture(t, { withDeriveRecords: false });
+  const dryNoRec = legacyMapAction(fNoRec.dir, { check: true }, fNoRec.now);
+  assert.equal(dryNoRec.ok, false);
+  assert.ok(dryNoRec.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01'));
+});
+
+test('#729 SC2：无脚本手修记录（参数文件+蒙版清单+手修标记）放行 legacy-map/reply/upgrade；audit 单列为「手修、不可复现」不与可复现派生合并统计', (t) => {
+  const f = createLegacyDeriveMultiManualFixture(t, { withApproved: true, withDeriveRecords: true });
+  const ledgerBefore = sha256File(f.ledger);
+
+  // 1. legacy-map 干跑、登记、回复与升档均放行
+  const dry = legacyMapAction(f.dir, { check: true }, f.now);
+  assert.equal(dry.ok, true, JSON.stringify(dry.issues));
+  assert.equal(dry.summary.new_orders, 0);
+  assert.equal(sha256File(f.ledger), ledgerBefore);
+
+  legacyMapAction(f.dir, { check: false }, f.now);
+  draftAction(
+    f.dir,
+    'legacy-preview',
+    { manifest: f.manifestPath, 'manifest-sha': f.manifestSha },
+    f.now,
+    f.opts,
+  );
+  draftAction(
+    f.dir,
+    'reply',
+    { reply: makeReply(f.cards[0], f.now) },
+    f.now,
+    f.opts,
+  );
+  const upS02 = draftAction(
+    f.dir,
+    'upgrade',
+    { draft: 'ord-mm-s02-v1', order: 'up-mm-s02-1080p' },
+    f.now,
+    f.opts,
+  );
+  assert.equal(upS02.order.draft_id, 'ord-mm-s02-v1');
+  assert.equal(upS02.order.platform_draft_id, 'plat-mm-s02-v1');
+
+  // 2. audit 全盘扫描：退出码 0，untraced 为 0；手修镜单列在 manual_non_reproducible，不混入 traced 与 reproducible_derives
+  const scanCli = f.signing.runVs(['audit', '--film', f.dir, '--json'], f.signing.envVerify);
+  assert.equal(scanCli.status, 0, scanCli.stderr || scanCli.stdout);
+  const scan = JSON.parse(scanCli.stdout);
+  assert.equal(scan.ok, true);
+  assert.equal(scan.untraced_count, 0);
+  assert.equal(scan.reproducible_derive_count, 2);
+  assert.deepEqual(
+    scan.reproducible_derives.map(item => item.shot).sort(),
+    ['S01', 'S05'],
+  );
+  assert.equal(scan.manual_non_reproducible_count, 1);
+  assert.equal(scan.manual_non_reproducible.length, 1);
+  const s02Manual = scan.manual_non_reproducible[0];
+  assert.equal(s02Manual.shot, 'S02');
+  assert.equal(s02Manual.path, f.shots.S02.cutRel);
+  assert.equal(s02Manual.category, '手修、不可复现');
+  assert.equal(s02Manual.reproducible, false);
+  assert.equal(s02Manual.manual_no_script, true);
+  assert.equal(s02Manual.process.params_file.sha256, f.shots.S02.paramsSha);
+  assert.equal(s02Manual.process.masks.count, 4);
+  assert.equal(scan.traced.some(item => item.path === f.shots.S02.cutRel), false);
+  assert.equal(scan.reproducible_derives.some(item => item.shot === 'S02'), false);
+
+  // 3. audit 单文件追踪（JSON 与纯文本均显式标明「手修、不可复现」）
+  const traceJsonCli = f.signing.runVs(
+    ['audit', '--film', f.dir, '--sha', f.shots.S02.cutRel, '--json'],
+    f.signing.envVerify,
+  );
+  assert.equal(traceJsonCli.status, 0, traceJsonCli.stderr || traceJsonCli.stdout);
+  const traceS02 = JSON.parse(traceJsonCli.stdout);
+  assert.equal(traceS02.found, true);
+  assert.equal(traceS02.manual_no_script, true);
+  assert.equal(traceS02.reproducible, false);
+  assert.equal(traceS02.category, '手修、不可复现');
+  assert.match(traceS02.chain_display, /手修、不可复现/);
+
+  const traceTextCli = f.signing.runVs(
+    ['audit', '--film', f.dir, '--sha', f.shots.S02.cutRel],
+    f.signing.envVerify,
+  );
+  assert.equal(traceTextCli.status, 0);
+  assert.match(traceTextCli.stdout, /手修、不可复现/);
+
+  // 4. 蒙版清单使用目录内相对文件名 + process.mode: "无脚本手修" 同样放行
+  const fRelMask = createLegacyDeriveMultiManualFixture(t);
+  const recRel = readJson(fRelMask.shots.S02.recordAbs);
+  delete recRel.process.manual_no_script;
+  recRel.process.mode = '无脚本手修';
+  recRel.process.masks.files = fRelMask.shots.S02.maskFiles.map(m => ({
+    path: m.name,
+    sha256: m.sha256,
+  }));
+  writeJson(fRelMask.shots.S02.recordAbs, recRel);
+  const dryRel = legacyMapAction(fRelMask.dir, { check: true }, fRelMask.now);
+  assert.equal(dryRel.ok, true, JSON.stringify(dryRel.issues));
+  assert.equal(auditFilm(fRelMask.dir).manual_non_reproducible_count, 1);
+
+  // 5. 对照：撤掉手修派生记录时 S02 报 CUT_ORDER_MISMATCH
+  const fNoRec = createLegacyDeriveMultiManualFixture(t, { withDeriveRecords: false });
+  const dryNoRec = legacyMapAction(fNoRec.dir, { check: true }, fNoRec.now);
+  assert.equal(dryNoRec.ok, false);
+  assert.ok(dryNoRec.issues.some(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S02'));
+});
+
+test('#729 SC3：多源合成异常与「两份源稿都属于本镜单号」照旧拒绝并给出原因', (t) => {
+  // 1) 主源稿不属于本镜映射单号（换成同镜未选中另一单 ord-mm-s01-alt）
+  const fWrongPrimary = createLegacyDeriveMultiManualFixture(t);
+  const alt = fWrongPrimary.shots.S01.altDrafts[0];
+  const recWrongPrimary = readJson(fWrongPrimary.shots.S01.recordAbs);
+  recWrongPrimary.source = { path: alt.rawRel, sha256: alt.rawSha };
+  writeJson(fWrongPrimary.shots.S01.recordAbs, recWrongPrimary);
+  const dryWrongPrimary = legacyMapAction(fWrongPrimary.dir, { check: true }, fWrongPrimary.now);
+  assert.equal(dryWrongPrimary.ok, false);
+  const issueWrongPrimary = dryWrongPrimary.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01');
+  assert.ok(issueWrongPrimary, JSON.stringify(dryWrongPrimary.issues));
+  assert.match(issueWrongPrimary.message, /ord-mm-s01-v1/);
+
+  // 2) 任一辅助源稿在账本没有合法来路
+  const fUntracedAux = createLegacyDeriveMultiManualFixture(t);
+  const fakeAuxRel = 'shots/S03/v1/untraced-aux.mp4';
+  const fakeAuxAbs = join(fUntracedAux.dir, fakeAuxRel);
+  writeFileSync(fakeAuxAbs, 'untraced-aux-bytes');
+  const recUntracedAux = readJson(fUntracedAux.shots.S01.recordAbs);
+  recUntracedAux.auxiliary_sources[1] = { path: fakeAuxRel, sha256: sha256File(fakeAuxAbs) };
+  writeJson(fUntracedAux.shots.S01.recordAbs, recUntracedAux);
+  const dryUntracedAux = legacyMapAction(fUntracedAux.dir, { check: true }, fUntracedAux.now);
+  assert.equal(dryUntracedAux.ok, false);
+  assert.match(
+    dryUntracedAux.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01')?.message || '',
+    /辅助源稿 #2.*没有合法来路/,
+  );
+  const auditUntracedAux = fUntracedAux.signing.runVs(['audit', '--film', fUntracedAux.dir, '--json'], fUntracedAux.signing.envVerify);
+  assert.equal(auditUntracedAux.status, 2);
+  assert.equal(JSON.parse(auditUntracedAux.stdout).code, 'DERIVE_MISMATCH');
+
+  // 3) 任一辅助源稿哈希不符
+  const fBadAuxSha = createLegacyDeriveMultiManualFixture(t);
+  const recBadAuxSha = readJson(fBadAuxSha.shots.S01.recordAbs);
+  recBadAuxSha.auxiliary_sources[0].sha256 = 'f'.repeat(64);
+  writeJson(fBadAuxSha.shots.S01.recordAbs, recBadAuxSha);
+  const dryBadAuxSha = legacyMapAction(fBadAuxSha.dir, { check: true }, fBadAuxSha.now);
+  assert.equal(dryBadAuxSha.ok, false);
+  assert.match(
+    dryBadAuxSha.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01')?.message || '',
+    /辅助源稿 #1 哈希不符/,
+  );
+  assert.equal(
+    fBadAuxSha.signing.runVs(['audit', '--film', fBadAuxSha.dir, '--json'], fBadAuxSha.signing.envVerify).status,
+    2,
+  );
+
+  // 4) 辅助源稿为空数组、重复源稿、同时写 source 与 primary_source
+  for (const [label, mutate, expectedMsg] of [
+    ['empty-aux', (rec) => { rec.auxiliary_sources = []; }, /非空数组/],
+    ['dup-aux-primary', (rec) => { rec.auxiliary_sources = [rec.source]; }, /重复源稿/],
+    ['dup-aux-self', (rec) => { rec.auxiliary_sources = [rec.auxiliary_sources[0], rec.auxiliary_sources[0]]; }, /重复源稿/],
+    ['both-primary-fields', (rec) => { rec.primary_source = rec.source; }, /不能同时填写/],
+  ]) {
+    const fCase = createLegacyDeriveMultiManualFixture(t);
+    const rec = readJson(fCase.shots.S01.recordAbs);
+    mutate(rec);
+    writeJson(fCase.shots.S01.recordAbs, rec);
+    const dryCase = legacyMapAction(fCase.dir, { check: true }, fCase.now);
+    assert.equal(dryCase.ok, false, `case ${label} should fail`);
+    assert.match(
+      dryCase.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01')?.message || '',
+      expectedMsg,
+      `case ${label}`,
+    );
+    assert.equal(
+      fCase.signing.runVs(['audit', '--film', fCase.dir, '--json'], fCase.signing.envVerify).status,
+      2,
+      `case ${label} audit should exit 2`,
+    );
+  }
+
+  // 5a) 两份源稿都属于本镜单号（S01 主源 ord-mm-s01-v1 + 辅助 ord-mm-s01-alt）→ 拒绝并提示应走拼接记录
+  const fSameShot = createLegacyDeriveMultiManualFixture(t);
+  const altSame = fSameShot.shots.S01.altDrafts[0];
+  const recSameShot = readJson(fSameShot.shots.S01.recordAbs);
+  recSameShot.auxiliary_sources = [{ path: altSame.rawRel, sha256: altSame.rawSha }];
+  writeJson(fSameShot.shots.S01.recordAbs, recSameShot);
+  const drySameShot = legacyMapAction(fSameShot.dir, { check: true }, fSameShot.now);
+  assert.equal(drySameShot.ok, false);
+  const issueSameShot = drySameShot.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01');
+  assert.ok(issueSameShot, JSON.stringify(drySameShot.issues));
+  assert.match(issueSameShot.message, /拼接记录/);
+  assert.equal(
+    fSameShot.signing.runVs(['audit', '--film', fSameShot.dir, '--json'], fSameShot.signing.envVerify).status,
+    2,
+  );
+
+  // 5b) 即便用异镜手工 import 企图遮盖本镜另一单号，仍拒绝（不得绕过拼接记录约束）
+  const impMask = fSameShot.signing.runVs(
+    [
+      'import',
+      '--film',
+      fSameShot.dir,
+      '--shot',
+      'S03',
+      '--file',
+      altSame.rawRel,
+      '--source',
+      'manual',
+      '--note',
+      'attempt to mask same-shot order',
+      '--json',
+    ],
+    fSameShot.signing.envVerify,
+  );
+  assert.equal(impMask.status, 0);
+  const drySameShotMasked = legacyMapAction(fSameShot.dir, { check: true }, fSameShot.now);
+  assert.equal(drySameShotMasked.ok, false);
+  assert.match(
+    drySameShotMasked.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S01')?.message || '',
+    /拼接记录/,
+  );
+
+  // 5c) 双源镜（#697 夹具 S04）企图用多源派生记录顶替拼接记录 → 拒绝并提示应走拼接记录
+  const fDualSub = createLegacyMigrateFixture(t, { withApproved: true });
+  unlinkSync(fDualSub.spliceInfo.recordAbs);
+  writeJson(join(fDualSub.dir, 'edit', 's04-derive.json'), {
+    type: 'derive',
+    shot: 'S04',
+    source: { path: fDualSub.spliceInfo.partA.path, sha256: fDualSub.spliceInfo.partA.sha256 },
+    auxiliary_sources: [{ path: fDualSub.spliceInfo.partB.path, sha256: fDualSub.spliceInfo.partB.sha256 }],
+    output: { path: fDualSub.spliceInfo.outputRel, sha256: fDualSub.spliceInfo.outputSha },
+    process: { command: 'ffmpeg -i a -i b out.mp4' },
+  });
+  const dryDualSub = legacyMapAction(fDualSub.dir, { check: true }, fDualSub.now);
+  assert.equal(dryDualSub.ok, false);
+  const issueDualSub = dryDualSub.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S04');
+  assert.ok(issueDualSub, JSON.stringify(dryDualSub.issues));
+  assert.match(issueDualSub.message, /拼接记录/);
+  assert.equal(
+    fDualSub.signing.runVs(['audit', '--film', fDualSub.dir, '--json'], fDualSub.signing.envVerify).status,
+    2,
+  );
+});
+
+test('#729 SC3：无脚本手修参数/蒙版哈希不符、清单缺文件/多文件、手修标记缺失、混写脚本命令与运行时篡改均拒绝', (t) => {
+  // 1) 参数文件哈希不符
+  const fBadParam = createLegacyDeriveMultiManualFixture(t);
+  writeFileSync(fBadParam.shots.S02.paramsAbs, '{"tampered":true}\n');
+  const dryBadParam = legacyMapAction(fBadParam.dir, { check: true }, fBadParam.now);
+  assert.equal(dryBadParam.ok, false);
+  assert.match(
+    dryBadParam.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S02')?.message || '',
+    /参数文件哈希不符/,
+  );
+  const auditBadParam = fBadParam.signing.runVs(['audit', '--film', fBadParam.dir, '--json'], fBadParam.signing.envVerify);
+  assert.equal(auditBadParam.status, 2);
+  assert.equal(JSON.parse(auditBadParam.stdout).code, 'DERIVE_MISMATCH');
+
+  // 2) 任一蒙版哈希不符
+  const fBadMask = createLegacyDeriveMultiManualFixture(t);
+  writeFileSync(fBadMask.shots.S02.maskFiles[2].abs, 'tampered-mask-003');
+  const dryBadMask = legacyMapAction(fBadMask.dir, { check: true }, fBadMask.now);
+  assert.equal(dryBadMask.ok, false);
+  assert.match(
+    dryBadMask.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S02')?.message || '',
+    /蒙版文件哈希不符/,
+  );
+  assert.equal(
+    fBadMask.signing.runVs(['audit', '--film', fBadMask.dir, '--json'], fBadMask.signing.envVerify).status,
+    2,
+  );
+
+  // 3) 清单缺文件（磁盘多出未登记蒙版，或清单漏写 1 张）
+  const fMissingInManifest = createLegacyDeriveMultiManualFixture(t);
+  writeFileSync(join(fMissingInManifest.shots.S02.masksDirAbs, 'mask_005_extra.png'), 'unlisted-mask');
+  const dryMissing = legacyMapAction(fMissingInManifest.dir, { check: true }, fMissingInManifest.now);
+  assert.equal(dryMissing.ok, false);
+  assert.match(
+    dryMissing.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S02')?.message || '',
+    /蒙版清单缺少目录中的文件/,
+  );
+  assert.equal(
+    fMissingInManifest.signing.runVs(['audit', '--film', fMissingInManifest.dir, '--json'], fMissingInManifest.signing.envVerify).status,
+    2,
+  );
+
+  // 4) 清单多文件（清单列了磁盘不存在的蒙版，或磁盘删掉 1 张）
+  const fExtraInManifest = createLegacyDeriveMultiManualFixture(t);
+  unlinkSync(fExtraInManifest.shots.S02.maskFiles[1].abs);
+  const dryExtra = legacyMapAction(fExtraInManifest.dir, { check: true }, fExtraInManifest.now);
+  assert.equal(dryExtra.ok, false);
+  assert.match(
+    dryExtra.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S02')?.message || '',
+    /蒙版清单多出文件/,
+  );
+  assert.equal(
+    fExtraInManifest.signing.runVs(['audit', '--film', fExtraInManifest.dir, '--json'], fExtraInManifest.signing.envVerify).status,
+    2,
+  );
+
+  // 5) 手修标记缺失、manual_no_script: false、混写脚本/命令、重复蒙版、count 不符、越界路径
+  for (const [label, mutate, expectedMsg] of [
+    ['missing-marker', (rec) => { delete rec.process.manual_no_script; }, /缺少「无脚本手修」标记/],
+    ['false-marker', (rec) => { rec.process.manual_no_script = false; }, /缺少「无脚本手修」标记/],
+    ['mix-command', (rec) => { rec.process.command = 'ffmpeg -i a b'; }, /不得同时填写脚本或命令/],
+    ['mix-script', (rec) => { rec.process.script = 'scripts/fake.py'; rec.process.sha256 = 'a'.repeat(64); }, /不得同时填写脚本或命令/],
+    ['dup-mask', (rec) => { rec.process.masks.files.push(rec.process.masks.files[0]); rec.process.masks.count = rec.process.masks.files.length; }, /重复文件/],
+    ['bad-count', (rec) => { rec.process.masks.count = 99; }, /count.*不符/],
+    ['mask-outside-dir', (rec, fx) => { rec.process.masks.files[0] = { path: fx.shots.S03.cutRel, sha256: fx.shots.S03.cutSha }; }, /不在蒙版目录内/],
+    ['params-abs', (rec) => { rec.process.params_file.path = '/tmp/params.json'; }, /相对路径/],
+  ]) {
+    const fCase = createLegacyDeriveMultiManualFixture(t);
+    const rec = readJson(fCase.shots.S02.recordAbs);
+    mutate(rec, fCase);
+    writeJson(fCase.shots.S02.recordAbs, rec);
+    const dryCase = legacyMapAction(fCase.dir, { check: true }, fCase.now);
+    assert.equal(dryCase.ok, false, `case ${label} should fail`);
+    assert.match(
+      dryCase.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S02')?.message || '',
+      expectedMsg,
+      `case ${label}`,
+    );
+    assert.equal(
+      fCase.signing.runVs(['audit', '--film', fCase.dir, '--json'], fCase.signing.envVerify).status,
+      2,
+      `case ${label} audit should exit 2`,
+    );
+  }
+
+  // 6) 蒙版目录含悬空软链 → 拒绝
+  const fDanglingMask = createLegacyDeriveMultiManualFixture(t);
+  symlinkSync('/nonexistent-mask-target.png', join(fDanglingMask.shots.S02.masksDirAbs, 'bad-link.png'));
+  const dryDanglingMask = legacyMapAction(fDanglingMask.dir, { check: true }, fDanglingMask.now);
+  assert.equal(dryDanglingMask.ok, false);
+  assert.match(
+    dryDanglingMask.issues.find(i => i.code === 'CUT_ORDER_MISMATCH' && i.shot === 'S02')?.message || '',
+    /软链/,
+  );
+
+  // 7) 运行时快照复核：登记后、reply 前改辅助源稿 → reply 拒收；reply 后、upgrade 前改参数文件或删手修标记 → upgrade 拒收且账本不变
+  const fSnapReply = createLegacyDeriveMultiManualFixture(t);
+  legacyMapAction(fSnapReply.dir, { check: false }, fSnapReply.now);
+  draftAction(
+    fSnapReply.dir,
+    'legacy-preview',
+    { manifest: fSnapReply.manifestPath, 'manifest-sha': fSnapReply.manifestSha },
+    fSnapReply.now,
+    fSnapReply.opts,
+  );
+  const recSnapS01 = readJson(fSnapReply.shots.S01.recordAbs);
+  recSnapS01.auxiliary_sources[0].sha256 = '0'.repeat(64);
+  writeJson(fSnapReply.shots.S01.recordAbs, recSnapS01);
+  const ledgerBeforeSnapReply = sha256File(fSnapReply.ledger);
+  assert.throws(
+    () => draftAction(fSnapReply.dir, 'reply', { reply: makeReply(fSnapReply.cards[0], fSnapReply.now) }, fSnapReply.now, fSnapReply.opts),
+    /辅助源稿 #1 哈希不符/,
+  );
+  assert.equal(sha256File(fSnapReply.ledger), ledgerBeforeSnapReply);
+
+  const fSnapUp = createLegacyDeriveMultiManualFixture(t);
+  legacyMapAction(fSnapUp.dir, { check: false }, fSnapUp.now);
+  draftAction(
+    fSnapUp.dir,
+    'legacy-preview',
+    { manifest: fSnapUp.manifestPath, 'manifest-sha': fSnapUp.manifestSha },
+    fSnapUp.now,
+    fSnapUp.opts,
+  );
+  draftAction(
+    fSnapUp.dir,
+    'reply',
+    { reply: makeReply(fSnapUp.cards[0], fSnapUp.now) },
+    fSnapUp.now,
+    fSnapUp.opts,
+  );
+  const recSnapS02 = readJson(fSnapUp.shots.S02.recordAbs);
+  delete recSnapS02.process.manual_no_script;
+  writeJson(fSnapUp.shots.S02.recordAbs, recSnapS02);
+  const ledgerBeforeSnapUp = sha256File(fSnapUp.ledger);
+  assert.throws(
+    () => draftAction(fSnapUp.dir, 'upgrade', { draft: 'ord-mm-s02-v1', order: 'up-mm-s02-bad' }, fSnapUp.now, fSnapUp.opts),
+    /缺少「无脚本手修」标记/,
+  );
+  assert.equal(sha256File(fSnapUp.ledger), ledgerBeforeSnapUp);
+  assert.equal(readOrders(fSnapUp.dir).some(r => r.order_id === 'up-mm-s02-bad'), false);
 });

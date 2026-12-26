@@ -1595,6 +1595,34 @@ function findDirectLedgerReceiptBySha(rows, targetSha) {
   return null;
 }
 
+function collectShotOrderDirectReceiptShas(rows, shot) {
+  const receipts = new Map();
+  if (!shot) return receipts;
+  const shotOrders = new Set();
+  for (const r of rows) {
+    if (r && r.type === 'order' && r.shot === shot && r.order_id) {
+      shotOrders.add(r.order_id);
+    }
+  }
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt || !r.order_id) continue;
+    if (r.shot !== shot && !shotOrders.has(r.order_id)) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_HEX_RE.test(sha)) receipts.set(sha, r.order_id);
+    }
+  }
+  return receipts;
+}
+
 function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
   const errors = ctx.spliceLineage?.errors || [];
   const matchedOutErr = errors.find(
@@ -1659,8 +1687,42 @@ function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
   if (!directReceipts.has(node.input_sha)) {
     return {
       ok: false,
-      message: `镜头 ${shot} 派生记录（${node.derive_record}）的源稿不属于账本单号 ${entry.order_id} 的收取或裁帧来路`,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）的${node.multi_source ? '主' : ''}源稿不属于账本单号 ${entry.order_id} 的收取或裁帧来路`,
     };
+  }
+
+  if (Array.isArray(node.auxiliary_input_shas) && node.auxiliary_input_shas.length > 0) {
+    const baseIndex = ctx.baseLineageIndex || buildLineageIndex(rows);
+    const shotOrderReceipts = collectShotOrderDirectReceiptShas(rows, shot);
+    for (let i = 0; i < node.auxiliary_input_shas.length; i += 1) {
+      const auxSha = node.auxiliary_input_shas[i];
+      if (!baseIndex.has(auxSha)) {
+        return {
+          ok: false,
+          message: `镜头 ${shot} 多源派生记录（${node.derive_record}）的辅助源稿 #${i + 1} 在账本中没有合法来路`,
+        };
+      }
+      const sameShotOrder = shotOrderReceipts.get(auxSha);
+      if (sameShotOrder) {
+        return {
+          ok: false,
+          message: `镜头 ${shot} 多源派生记录（${node.derive_record}）的辅助源稿 #${i + 1}（${sameShotOrder}）与主源稿都属于本镜单号，应走拼接记录，不能用多源派生记录顶替`,
+        };
+      }
+    }
+  }
+
+  if (node.manual_no_script) {
+    const hasManualMeta =
+      node.process?.manual_no_script === true &&
+      Boolean(node.process?.params_file?.sha256) &&
+      Number(node.process?.masks?.count) > 0;
+    if (!hasManualMeta) {
+      return {
+        ok: false,
+        message: `镜头 ${shot} 无脚本手修派生记录（${node.derive_record}）缺少手修标记、参数文件或蒙版清单`,
+      };
+    }
   }
 
   return { ok: true, node };
@@ -1777,6 +1839,13 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
     }
 
     const spliceNode = ctx.spliceLineage.nodes.get(info.actualCutSha);
+    if (spliceNode && spliceNode.source === 'derive') {
+      pushIssue(
+        'CUT_ORDER_MISMATCH',
+        `双源镜 ${shot} 入剪片段 ${e.cut_file} 命中了派生记录（${spliceNode.derive_record}），两份原稿都属于本镜单号时应走拼接记录，不能用多源派生记录顶替`,
+      );
+      continue;
+    }
     if (spliceNode && spliceNode.source === 'splice' && sameRealPath(dir, spliceNode.path, info.cutReal)) {
       const shotOk = !spliceNode.shot || spliceNode.shot === shot;
       const bijectionOk = hasBijectiveOwnedMatch(spliceNode.input_shas, ownedSets);
@@ -1831,6 +1900,7 @@ function verifyLegacySnapshotCuts(dir, rows, legacyMap, shots) {
   const baseLineageIndex = buildLineageIndex(rows);
   const spliceLineage = loadSpliceLineage(dir, baseLineageIndex);
   const ctx = {
+    baseLineageIndex,
     spliceLineage,
     ownedShasByOrder: new Map(),
   };
@@ -2700,7 +2770,7 @@ function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
   // 核对入剪片段指纹与源单号同源（单源/双源/本机镜复用同一核心核验函数）
   const baseLineageIndex = buildLineageIndex(rows);
   const spliceLineage = loadSpliceLineage(dir, baseLineageIndex);
-  const cutCheckCtx = { spliceLineage, ownedShasByOrder, validDraftOrders };
+  const cutCheckCtx = { baseLineageIndex, spliceLineage, ownedShasByOrder, validDraftOrders };
   for (const [shot, list] of shotAllEntries.entries()) {
     for (const issue of verifyShotCutLineage(dir, rows, shot, list, cutCheckCtx)) {
       const { code, message, ...extra } = issue;
