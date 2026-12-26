@@ -27,7 +27,7 @@ export async function run(argv, ctx = {}) {
     service: flags.service,
     env: ctx.env || process.env,
   });
-  recordEgress(flags.film, res, flags.again);
+  await recordEgress(flags.film, res, flags.again);
   if (flags.json || ctx.json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, makeSyntheticVideo } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
@@ -205,6 +205,7 @@ test('#478 外传只认既定平台，真人照片还要唯一白名单', () => 
   });
 });
 
+import { recordEgress } from '../scripts/lib/egress-log.mjs';
 import { checkEgress } from '../scripts/lib/film.mjs';
 
 test('#478 核心库拒绝新平台和照片软链，开拍退回仍可重画', () => {
@@ -261,4 +262,25 @@ test('#707 按内容和服务查重，重传记原因，原有白名单优先', 
     assert.equal(check(DELIVERY, 'google-drive', '--again', '重传').code, 'EGRESS_DENIED');
     assert.equal(records().length, 4);
   });
+});
+
+test('#707 同片并发等锁后重新查重，不同素材分别放行，相同内容只放行一次', async (t) => {
+  const tmp = createTempEnv();
+  t.after(tmp.cleanup);
+  const log = join(tmp.root, 'audit', 'egress-checks.jsonl');
+  const lock = log + '.lock';
+  mkdirSync(lock, { recursive: true });
+  const requests = ['a', 'b', 'c', 'd', 'e', 'f', 'copy'].map(async asset => {
+    writeFileSync(join(tmp.root, asset), asset === 'copy' ? 'a' : asset);
+    await recordEgress(tmp.root, { asset, service: 'mivo' });
+  });
+  const done = Promise.allSettled(requests);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  rmdirSync(lock);
+  const results = await done;
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 6);
+  assert.equal(results.find(r => r.status === 'rejected').reason.ruleCode, 'DUPLICATE_EGRESS');
+  const entries = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(entries.length, 6);
+  assert.equal(new Set(entries.map(row => row.sha256)).size, 6);
 });
