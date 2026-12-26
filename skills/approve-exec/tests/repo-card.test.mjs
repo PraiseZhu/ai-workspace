@@ -251,3 +251,13 @@ test('#713 可选资料失效不改派工或授权，基础卡错误仍抛出', 
   writeFileSync(file, '{');
   assert.throws(() => readSpecialty(repo, dir), /合法 JSON/);
 });
+
+test('知识入口复用试点、作者和已批准资料，旧摘要对非适用作者仍为空', async () => {
+  const { knowledgePilot, productAuthor, productSummary, readSpecialty } = await import('../scripts/lib/repo-card.mjs');
+  assert.equal(knowledgePilot('PraiseZhu/ai-workspace', 'workspace'), 'workspace');
+  assert.equal(knowledgePilot('PraiseZhu/ai-workspace', 'canvas'), null);
+  assert.equal(knowledgePilot('demo/other', 'workspace,canvas'), null);
+  assert.equal(readSpecialty('PraiseZhu/ai-workspace').version, 1);
+  assert.equal(productAuthor('outsider'), false);
+  assert.equal(productSummary({ product_rules: {} }, '.', {}, 'demo/repo#1', 'outsider'), '');
+});
