@@ -51,11 +51,15 @@ const PREFIX_VALUES = {
   env: ['-u', '--unset', '-C', '--chdir'],
   sudo: ['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '-D'],
   time: ['-f', '--format', '-o', '--output'],
+  timeout: ['-k', '--kill-after', '-s', '--signal'],
+  gtimeout: ['-k', '--kill-after', '-s', '--signal'],
+  nice: ['-n', '--adjustment'],
+  nohup: [],
   command: [],
   exec: ['-a'],
 };
 
-function adminMerge(words, depth) {
+function commandIndex(words) {
   let i = 0;
   while (i < words.length) {
     if (/^(?:[A-Za-z_]\w*=|(?:then|do|if|!)$)/.test(words[i])) { i++; continue; }
@@ -65,12 +69,20 @@ function adminMerge(words, depth) {
     while (words[i]?.startsWith('-')) {
       const option = words[i++];
       if (option === '--') break;
-      if (prefix === 'command' && /^-[vV]$/.test(option)) return false;
+      if (prefix === 'command' && /^-[vV]$/.test(option)) return words.length;
       if (PREFIX_VALUES[prefix].includes(option)) i++;
     }
+    if (prefix === 'timeout' || prefix === 'gtimeout') i++;
   }
+  return i;
+}
+
+const shellName = word => /^(?:ba|z|da|k)?sh$/.test(path.basename(word ?? ''));
+
+function adminMerge(words, depth) {
+  let i = commandIndex(words);
   // 只递归分析显式 -c 的静态脚本文本，绝不调用解释器。
-  if (/^(?:ba|z|da|k)?sh$/.test(path.basename(words[i] ?? ''))) {
+  if (shellName(words[i])) {
     for (i++; words[i]?.startsWith('-'); i++) {
       if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[i])) return hasAdminMerge(words[i + 1] ?? '', depth + 1);
     }
@@ -92,13 +104,18 @@ function adminMerge(words, depth) {
 }
 
 // 仅检查静态命令。引号内的分隔符与参数文本不产生新命令，不求值变量或脚本。
-function hasAdminMerge(command, depth = 0) {
+function hasAdminMerge(command, depth = 0, literalBody = false) {
   if (depth > 32) return command.includes('--admin');
   const words = [];
   let word = '', quote = '', started = false, redirect = false;
+  const documents = [];
+  let delimiter = null, firstDocument = 0;
   function flush() {
     if (!started) return;
-    if (!redirect) words.push(word);
+    if (delimiter) {
+      documents.push({ ...delimiter, marker: word });
+      delimiter = null;
+    } else if (!redirect) words.push(word);
     redirect = false;
     word = '';
     started = false;
@@ -108,6 +125,12 @@ function hasAdminMerge(command, depth = 0) {
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     const end = frames.at(-1)?.end;
+    // 未引用的 here-doc 只展开命令替换。普通示例文字不作为程序解析。
+    if (literalBody && !frames.length) {
+      if (c === '\\') { i++; continue; }
+      if (c !== '\x60' && !(c === '$' && command[i + 1] === '(')) continue;
+    }
+    if (delimiter && (c === '\\' || c === "'" || c === '"')) delimiter.quoted = true;
     if (c === '\\' && quote !== "'" && i + 1 < command.length) {
       const next = command[++i];
       if (next !== '\n') { word += next; started = true; }
@@ -138,15 +161,40 @@ function hasAdminMerge(command, depth = 0) {
       if (/^\d+$/.test(word)) { started = false; word = ''; }
       flush();
       if (c === '&') i++;
-      if (command[i + 1] === command[i]) i++;
+      if (c === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+        delimiter = { stripTabs: command[i + 2] === '-', quoted: false };
+        i += delimiter.stripTabs ? 2 : 1;
+      } else if (command[i + 1] === command[i]) i += command[i + 2] === '<' ? 2 : 1;
       if (['&', '|'].includes(command[i + 1])) i++;
       redirect = true;
     } else if (/[\s;&|)\n]/.test(c)) {
       flush();
       if (/[;&|)\n]/.test(c)) {
         if (adminMerge(words, depth)) return true;
+        if (firstDocument < documents.length) {
+          const program = commandIndex(words);
+          const readsScript = shellName(words[program]) &&
+            words.slice(program + 1).every(flag => flag.startsWith('-') && !flag.includes('c'));
+          while (firstDocument < documents.length) documents[firstDocument++].shell = readsScript;
+        }
         words.length = 0;
         redirect = false;
+        if (c === '\n' && documents.length) {
+          for (const doc of documents) {
+            const start = i + 1;
+            let line = start;
+            while (line < command.length) {
+              const newline = command.indexOf('\n', line);
+              i = newline < 0 ? command.length : newline;
+              const text = command.slice(line, i);
+              if ((doc.stripTabs ? text.replace(/^\t+/, '') : text) === doc.marker) break;
+              line = i + 1;
+            }
+            if ((doc.shell || !doc.quoted) &&
+                hasAdminMerge(command.slice(start, line), depth + 1, !doc.shell)) return true;
+          }
+          documents.length = firstDocument = 0;
+        }
       }
     } else {
       word += c;
