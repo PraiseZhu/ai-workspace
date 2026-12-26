@@ -171,3 +171,17 @@ test('SC3 cancellation, plan-only and contradictory readbacks never authorize an
   req.actual = {...req.actual, count:2};
   assert.equal(evaluate(req).action,'reconcile');
 });
+
+test('SC3 keep confirmed rejection until the original plan can be checked', () => {
+  const req = fixture();
+  req.state = {id:'demo',status:'rejected',channel:'mivo',confirmedNotAccepted:true};
+  for (const actual of [undefined, {...req.actual,ratio:'1:1'}]) {
+    const blocked = evaluate({...req,actual});
+    assert.equal(blocked.action,'stop');
+    assert.deepEqual(blocked.nextState,req.state);
+    assert.equal(evaluate({...req,state:blocked.nextState}).action,'web-recipe');
+  }
+  const edit = fixture('edit','seedream','5.5',['master']);
+  const stopped = evaluate({...edit,state:req.state});
+  assert.equal(evaluate({...edit,state:stopped.nextState}).action,'stop');
+});
