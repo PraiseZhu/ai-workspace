@@ -1,3 +1,4 @@
+import { replay758, rubric758 } from '../../approve-exec/scripts/lib/lead-pilot.mjs';
 import { delivery, localKnowledge } from '../../approve-exec/scripts/lib/knowledge-delivery.mjs';
 import { specialtySuffix } from '../../approve-exec/scripts/lib/specialty.mjs';
 import { receiptHelp, controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
@@ -173,7 +174,11 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
   };
 }
 
-if (isMain(import.meta.url)) {
+// 开工入口只提取回放材料，不承担切换或登记。
+const main = isMain(import.meta.url);
+if (main && process.argv.length === 3 && ['replay758', 'rubric758'].includes(process.argv[2])) {
+  console.log(JSON.stringify(process.argv[2] === 'replay758' ? replay758() : rubric758()));
+} else if (main) {
   try {
     const { values, positionals } = parseArgs({
       allowPositionals: true,

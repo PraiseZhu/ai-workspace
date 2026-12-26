@@ -39,7 +39,8 @@ import { dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm,
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit } from './event.mjs';
-import { baseAllowed, selectCharter } from './charter.mjs';
+import { pilotModel } from './lib/lead-pilot.mjs';
+import { baseAllowed, selectCharter, pilotContext } from './charter.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr } from './check-pr.mjs';
@@ -799,7 +800,9 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
   if (execKind === '视频') {
     verifyVideoLead(leadDigest, lead);
   } else {
-    const actual = controller(leadDigest, lead, '主控');
+    const actual = controller(leadDigest, lead, '主控', pilotContext(gh, header.parent === rootRef ? rootRef : null, 'brief', ref));
+    if (actual.model === pilotModel && activeDispatch(readComments(gh, commentsPath(ref)), ref, ghAuthors(gh)))
+      reject('已有执行会话，不重复派发');
     if (header.exec_kind === '逻辑' && execKind !== '逻辑')
       reject('逻辑单不能通过 --kind 绕过失败改派检查');
     route.model_group = dispatchGroup(actual, execKind, { logicFailed, failure, item: ref });
@@ -892,6 +895,7 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
  * 避免手工新建落到「对话」。
  */
 export function sessionRequest({
+  gh, root, itemRef,
   lead, leadDigest,
   title,
   message,
@@ -929,7 +933,17 @@ export function sessionRequest({
   if (normalizedKind === '视频') {
     verifyVideoLead(leadDigest, lead);
   } else {
-    route.model_group = dispatchGroup(controller(leadDigest, lead, '主控'), normalizedKind);
+    const actual = controller(leadDigest, lead, '主控', pilotContext(gh, root, 'session-request', itemRef));
+    if (actual.model === pilotModel) {
+      const { repo, number } = parseIssueRef(itemRef);
+      const issue = readIssue(gh, repo, number);
+      if (issue.state !== 'open' || declaredParent(issue.body, repo) !== root ||
+          !cleanMessage.startsWith(`批准执行开工：${itemRef}「`) ||
+          parseHeader(splitSections(issue.body), repo).exec_kind !== normalizedKind ||
+          activeDispatch(readComments(gh, commentsPath(itemRef)), itemRef, ghAuthors(gh)))
+        reject('原单归属、派发状态或首行不符，停止接续');
+    }
+    route.model_group = dispatchGroup(actual, normalizedKind);
   }
   return {
     ok: true,
@@ -1004,7 +1018,7 @@ export function claim({ remoteRunner, requireReceipts = false, takeover = false,
     if (charter || declared || requireReceipts || takeover || lead != null || leadDigest || authorDigest || route || logicFailed) {
       const expected = charter?.lead_session ?? lead;
       if (lead && expected.split('::').at(-1) !== lead) reject('主控与章程不符');
-      const actual = controller(leadDigest, expected, '主控');
+      const actual = controller(leadDigest, expected, '主控', pilotContext(gh, parent, 'claim', ref));
       const execKind = kind ? normalizeExecKind(kind) : declared ?? '混合';
       if (declared === '逻辑' && execKind !== '逻辑') reject('逻辑单不能覆盖类型改派');
       const verified = verifyAuthor(actual, execKind, authorDigest, session, { takeover, logicFailed, failure, item: ref });
@@ -1303,6 +1317,8 @@ export function main(argv = process.argv.slice(2)) {
   const now = typeof args.now === 'string' ? args.now : nowIso();
   try {
     let out;
+    if (args['gh-fixture'] && args['lead-digest'] && JSON.parse(args['lead-digest']).current_route?.model === pilotModel)
+      reject('试点身份不能通过夹具启用');
     if (cmd === 'status') out = batchStatus({ gh, issueRef: args.issue });
     else if (cmd === 'classify') out = classify({ gh, repo: args.repo, repoDir: args['repo-dir'], itemRef: args.item, bodyFile: args['body-file'] });
     else if (cmd === 'brief') {
@@ -1326,6 +1342,7 @@ export function main(argv = process.argv.slice(2)) {
     else if (cmd === 'session-request') {
       if (args['no-worktree'] !== undefined && args['no-worktree'] !== true) reject('--no-worktree 不接受参数值');
       out = sessionRequest({
+        gh, root: args.root, itemRef: args.item,
         lead: args.lead, leadDigest: args['lead-digest'],
         title: args.title,
         ...(args.message !== undefined ? { message: typeof args.message === 'string' ? args.message : '' } : {}),

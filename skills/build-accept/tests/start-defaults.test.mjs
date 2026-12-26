@@ -1031,6 +1031,19 @@ test('直派保留原范围且注明独立回读要求，不把章程当原件',
   assert.match(out.followup_message, /仅为请求范围.*example\/app#1.*撤销状态/);
 });
 
+test('#775 盲测只输出题面，评分另取，不能通过命令行开通试点', () => {
+  const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const packet = run('replay758');
+  const rubric = run('rubric758');
+  assert.equal(packet.status, 0, packet.stderr);
+  assert.equal(rubric.status, 0, rubric.stderr);
+  assert.equal(JSON.parse(packet.stdout).root, 'PraiseZhu/ai-workspace#758');
+  for (const rule of JSON.parse(rubric.stdout)) assert.ok(!packet.stdout.includes(rule.pass));
+  assert.equal(run('replay758', '--enable').status, 2);
+  assert.equal(run('--enable', 'PraiseZhu/ai-workspace#758').status, 2);
+});
+
 test('任务知识仅替换新直派跟进中的专业说明，保留首行和接管归属', () => {
   const repo = 'PraiseZhu/ai-workspace';
   const root = repo + '#11';

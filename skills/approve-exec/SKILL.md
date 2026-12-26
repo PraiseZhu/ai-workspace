@@ -54,7 +54,7 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 
 收到「批准执行」先查根单章程。当前会话既不是 BUILD 主会话，也不是该单章程里的 `lead_session`，就通过看板交 BUILD 后停止，不开工。
 
-用法：`批准执行 owner/repo#号`。号可以是总 issue（标题以 `[总]` 开头、挂了子 issue）、独立 issue，或单个子 issue。入口消息只传递任务范围，代理转述不构成本人原件；里面明确授权加急 admin 合并时，见「加急合并」。批准执行的入口是 M4 PRO 上的 BUILD 伙伴，总单由它发起 lead 会话，独立单由它直派；lead 和执行会话只开在 M3 MAX 或 M4 PRO（新建时显式传 `device`），开在其他电脑上时对账提醒送不到（见「对账任务」）。
+用法：`批准执行 owner/repo#号`。号可以是总 issue（标题以 `[总]` 开头、挂了子 issue）、独立 issue，或单个子 issue。入口消息只传任务范围，代理转述不构成本人原件。本人明确授权加急 admin 合并时见「加急合并」。批准执行的入口是 M4 PRO 上的 BUILD 伙伴，总单由它发起 lead 会话，独立单由它直派；lead 和执行会话只开在 M3 MAX 或 M4 PRO（新建时显式传 `device`），开在其他电脑上时对账提醒送不到（见「对账任务」）。
 
 派发范围只有入口这个 issue（总 issue 时是它挂的子 issue）。用户之后说「继续」「并行接下来的」这类不带号的话，范围仍是本会话入口里的 issue；别的 issue 即使也在 PraiseZhu 名下、也没人做，也不派（2026-11-07 复盘：越界派了 #1839）。brief 的 `--root` 填入口 issue，脚本会拒绝范围外的子 issue。
 
@@ -193,7 +193,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 ## 加急合并
 
-只有本人原件明确列出本次管理员合并的目标且仍有效时才走这里。委托验收、代理摘要、开关和同源副本均不能放行。须走 pr-merge 第 3 节的宿主核验和原子提交。缺能力时只报告可合并，不直接执行。
+仅限本人有效原件明确列出的本次管理员合并目标。委托验收、代理摘要、开关和同源副本均不能放行。须走 pr-merge 第 3 节的宿主核验和原子提交。缺能力时只报告可合并，不直接执行。
 
 1. 执行会话发来「已转正式」、`check-pr.mjs --stage ready` 通过后，按 `orca-fanout` 派两个 Orca Worker。按 `pr-merge` 第 4 步读取实际作者回执，单审的 `model_group` 取 `review-packets.mjs --author-digest "$AUTHOR_DIGEST"` 输出的 `review_route`（Codex 作者派 Antigravity，Antigravity 作者派 Codex，同侧只能升不能降）。登记时重读双方回执，传 `--author-digest "$AUTHOR_DIGEST" --reviewer-digest "$REVIEWER_DIGEST"`。同模型或同 harness 必须重派，端到端验证使用 `praise-e2e`；建 Worker 时 `working_dir` 显式传目标仓在 Worker 所在电脑上已登记的项目目录（或项目内 worktree），让 Worker 归到目标仓项目。具体审查门禁见 `pr-merge` 第 4 步。
 2. 单审没有确认成立的 P0/P1/P2、e2e 通过后，先在当前 head 用 `node scripts/event.mjs emit --type prereview --item <子 issue> --pr <号> --head <审过的 head> --note "审查：通过（Worker 或报告编号）；e2e：通过（Worker 或报告编号）"` 记一条事件并跑 `node scripts/check-pr.mjs --item <子 issue> --pr <号> --stage merge` 通过，才由受信宿主按当前 head 执行限定操作（绑定 --match-head-commit，按分支安全条件选择 --delete-branch）（仓库不允许 squash 时用它允许的方式）。有问题就发给执行会话修，修完重新单审和 e2e。
@@ -216,3 +216,9 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
 
 总单仍由各自的 lead 推进，BUILD 验收总单。
+
+## PraiseZhu/ai-workspace#758 单次接续
+
+已定（用户，2026-12-26）。默认关闭。仅 BUILD 按[试点说明](../build-accept/SKILL.md)核验、登记并消费资格后，原生 Sonnet 5.6 High 可接续本轮主控，无 Opus 的失败改派权。其他角色和默认顺序不变。
+
+每次用 get_task_digest 重读原主控，保留 runtime_generation 和完整 current_route。brief、session-request 均传原 --root 和 --item，消息首行、执行类型须与原子单一致。claim 仍核对真实作者。只读原章程，不再 write。已有派发沿用原会话。结果未知先对账。撤销、关单重开、版本漂移或归属不明即停。

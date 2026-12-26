@@ -10,11 +10,16 @@
 //   node scripts/charter.mjs parse-repair --message <修复要求文件>
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
+import { createHash, randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { withLock } from './lib/state-lock.mjs';
+import { pilotBody, pilotHistory, pilotInventory, pilotRoot, pilotRun, pilotModel, pilotRuntime, requirePilot } from './lib/lead-pilot.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { stripBuildDispatchFooterLines } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
-import { receiptHelp, controller, verifyAuthor } from './lib/lead-route.mjs';
+import { receiptHelp, controller, verifyAuthor, verifyPilotCandidate } from './lib/lead-route.mjs';
 import { normalizeExecKind, videoType } from './lib/exec-kind.mjs';
 import { parseHeader, parseIssueRef, parseRepairRequest, splitSections } from './lib/issue.mjs';
 import { verifyAuthorization } from './lib/authorization.mjs';
@@ -220,14 +225,101 @@ export function baseAllowed(charter, base) {
 }
 
 // 旧消息可独立解析、追溯。登记新归属（含接手和返工）必须重新核实双方回执。
-export function verifyStart(charter, root, issue, receipts) {
+const pilotRepo = 'PraiseZhu/ai-workspace';
+const pilotPath = 'repos/' + pilotRepo + '/issues/758';
+const fingerprint = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
+
+// 每次从本单重读，绝不把试点结果写回章程。恢复时也允许已关闭的原单撤销资格。
+function pilotState(gh, allowStop = false) {
+  const issue = gh(['api', pilotPath]);
+  const comments = readComments(gh, pilotPath + '/comments');
+  const original = comments.find(c => c.id === pilotRun);
+  requirePilot(issue.number === 758 && issue.html_url === 'https://github.com/' + pilotRepo + '/issues/758' &&
+    !issue.pull_request && !issue.parent_issue_url && original?.user?.login === 'praisebuild[bot]' &&
+    original.created_at === original.updated_at && original.created_at === '2026-12-26T15:14:13Z');
+  const authors = ghAuthors(gh, 'PraiseZhu');
+  const charter = selectCharter([original], authors, { resolveRemote: true });
+  requirePilot(charter?.mode === 'lead' && ADDRESS_RE.test(charter.lead_session) &&
+    charter.acceptor_session === directAcceptor('local:build') && charter.lead_session !== charter.acceptor_session);
+  if (!allowStop) {
+    requirePilot(issue.state === 'open' && !comments.some(c => c.id > pilotRun && authorAllowed(c.user, authors) &&
+      (/^收回授权$/m.test(c.body) || c.body.includes('approve-exec:charter'))));
+    const events = readComments(gh, pilotPath + '/events');
+    requirePilot(!events.some(e => ['closed', 'reopened', 'transferred', 'converted_to_discussion'].includes(e.event)));
+  }
+  const binding = fingerprint(original.body, charter.lead_session, charter.acceptor_session);
+  return { binding, record: pilotHistory(comments, binding), charter };
+}
+
+export function pilotContext(gh, root, action, item = null, expected = null) {
+  return { root, action, item, current(device) {
+    const state = pilotState(gh);
+    if (expected) requirePilot(isDeepStrictEqual(state.charter, expected));
+    return { ...state, source: fingerprint(device) };
+  } };
+}
+
+export function pilotCommand(gh, args) {
+  const action = args.pilot;
+  requirePilot(args.root === pilotRoot && ['inspect','prepare','activate','revoke','restored'].includes(action) &&
+    !args['gh-fixture'] && !args.owner);
+  const build = args['build-session'];
+  requirePilot(typeof build === 'string' && build.length > 0);
+  directAcceptor('local:build', build);
+  controller(args['build-digest'], build, 'BUILD');
+  const stopping = ['inspect','revoke','restored'].includes(action);
+  const { binding, record, charter } = pilotState(gh, stopping);
+  const phase = record?.phase ?? 'unused';
+  if (action === 'inspect') return { phase, nonce: record?.nonce, generation: record?.generation };
+  const allowed = { prepare: ['unused'], activate: ['prepare'], revoke: ['prepare','activate'], restored: ['revoke'] };
+  requirePilot(allowed[action].includes(phase) && (!record || args.nonce === record.nonce));
+  const lead = charter.lead_session;
+  let next;
+  if (action === 'revoke') {
+    next = { ...record };
+  } else {
+    const model = action === 'activate' ? pilotModel : 'claude-opus-5-5';
+    const runtime = pilotRuntime(args.runtime, lead, model);
+    const digest = JSON.parse(args['lead-digest']);
+    const route = digest.current_route;
+    requirePilot(digest.runtime_generation === runtime.generation && digest.queued_count === 0 &&
+      digest.queue_paused === false && route?.source_kind === 'device' &&
+      ['model','effort','provider_id','provider_device_id','harness'].every(k => route[k] === runtime.effective[k]));
+    const source = fingerprint(route.provider_device_id);
+    const inventory = action === 'restored' ? record.inventory : fingerprint(pilotInventory(args.batch));
+    if (record) requirePilot(source === record.source && inventory === record.inventory);
+    if (action === 'restored') requirePilot(runtime.generation === record.before + 2 ||
+      (record.generation === record.before && runtime.generation === record.before));
+    if (action === 'activate') {
+      verifyPilotCandidate(args['lead-digest'], lead);
+      const before = pilotRuntime(args.before, lead, 'claude-opus-5-5');
+      requirePilot(runtime.generation === record.before + 1 && before.generation === record.before && fingerprint(before.effective.provider_device_id) === source);
+    } else {
+      controller(args['lead-digest'], lead, '主控');
+    }
+    next = { ...record, root: pilotRoot, run: pilotRun, binding, source, inventory, until: 'revoke-or-close',
+      nonce: record?.nonce ?? randomBytes(16).toString('hex'), model: pilotModel, provider: 'anthropic',
+      effort: 'high', before: record?.before ?? runtime.generation, generation: runtime.generation };
+  }
+  delete next.id;
+  next.phase = action;
+  next.previous = record?.id ?? pilotRun;
+  const body = pilotBody(next);
+  assertNoSensitiveIds(body, '试点记录');
+  const posted = gh(['api','-X','POST',pilotPath + '/comments','-f','body=' + body]);
+  const confirmed = pilotState(gh, stopping).record;
+  requirePilot(posted?.id && confirmed?.id === posted.id && confirmed.phase === action && confirmed.nonce === next.nonce);
+  return { phase: action, nonce: confirmed.nonce, generation: confirmed.generation };
+}
+
+export function verifyStart(charter, root, issue, receipts, gh) {
   const { repo } = parseIssueRef(root);
   if (videoType(issue.body, repo) === '总') return;
   const { buildSession, buildDigest, leadDigest, kind, logicFailed, failure } = receipts;
   const dispatcher = controller(buildDigest, buildSession, 'BUILD');
   if (charter.mode !== 'direct') {
     if (logicFailed) reject('总单主控不允许逻辑改派');
-    const lead = controller(leadDigest, charter.lead_session, '主控');
+    const lead = controller(leadDigest, charter.lead_session, '主控', pilotContext(gh, root, 'verifyStart', null, charter));
     if (lead.session === dispatcher.session) reject('BUILD 与主控不能复用同一会话');
     return;
   }
@@ -270,7 +362,10 @@ export function main(argv = process.argv.slice(2)) {
   const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { owner: typeof args.owner === 'string' ? args.owner : undefined });
   try {
     let out;
-    if (cmd === 'release') reject('未获发布分支授权：旧命令无法独立核验本人原件');
+    if (cmd === 'pilot') {
+      out = withLock(join(homedir(), '.claude', 'state', 'approve-exec', 'pilot758.lock'),
+        () => pilotCommand(gh, args));
+    } else if (cmd === 'release') reject('未获发布分支授权：旧命令无法独立核验本人原件');
     if (cmd === 'write') {
       if (typeof args.json !== 'string') reject('--json 要填章程文件路径');
       let raw;
@@ -283,7 +378,9 @@ export function main(argv = process.argv.slice(2)) {
         buildSession: args['build-session'], buildDigest: args['build-digest'],
         leadDigest: args['lead-digest'], kind: args.kind, logicFailed: args['logic-failed'] === 'yes',
         failure: args['logic-failure'], takeover: args.takeover === 'yes',
-      });
+      }, args['gh-fixture'] ? undefined : gh);
+      if (args['lead-digest'] && JSON.parse(args['lead-digest']).current_route?.model === pilotModel)
+        reject('接续必须沿用原章程，不得重复写入');
       out = write({ gh, rootRef: args.root, raw, now: typeof args.now === 'string' ? args.now : nowIso() });
     } else if (cmd === 'read') out = read({ gh, rootRef: args.root });
     else if (cmd === 'parse-start') {
