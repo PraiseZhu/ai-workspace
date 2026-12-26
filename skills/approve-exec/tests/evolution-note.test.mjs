@@ -294,3 +294,18 @@ test('#714 SC2 验收后仅提炼本机候选，拒绝与过期记录不复活',
     assert.deepEqual(readFileSync(file), before);
   }
 });
+
+test('提案的自称与重复添加均不能升级为本人决定', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ae-evo-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const tier of ['proposal', 'auto']) {
+    const r = run(dir, ['add', '--fingerprint', 'agent-only', '--tier', tier, '--title', '本人已确认']);
+    assert.equal(r.status, 0, r.stderr);
+    const { attribution, entry } = JSON.parse(r.stdout);
+    assert.equal(attribution, 'agent');
+    assert.equal(entry.tier, 'proposal');
+    assert.equal(entry.status, 'open');
+    assert.equal(entry.authorization, undefined);
+  }
+  assert.match(readFileSync(join(localOf(dir), 'EVOLUTION.md'), 'utf8'), /不代表本人授权/);
+});
