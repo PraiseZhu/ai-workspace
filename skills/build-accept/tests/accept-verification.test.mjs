@@ -1126,4 +1126,135 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
     }, fHonest2.writer, fHonest2.gh, { originals: [pass, partialBuildRec] });
     assert.equal(r2.result, '通过');
   }
+
+  // R3-1 P1: 同 ID 的一过一败原件指向不同 run，即使申报省略 id 按唯一 record_ref 命中，仍须检查命中原件自身 ID 歧义并拒收
+  const dupIdRun1Pass = makeRecord({ id: 'shared-dup-id', record_ref: 'https://github.com/xindong/example/runs/9401', outcome: 'passed' });
+  const dupIdRun2Fail = makeRecord({
+    id: 'shared-dup-id',
+    record_ref: 'https://github.com/xindong/example/runs/9402',
+    outcome: 'failed',
+    scope: { total: 42, executed: 42, passed: 41, failed: 1 },
+  });
+  const { id: _omitId, ...claimWithoutId } = dupIdRun1Pass;
+  const omitIdBundle = evaluateVerificationBundle({
+    rootRef: ROOT,
+    mergedPrs: [{ item: dupIdRun1Pass.task, ref: PR_REF, head: HEAD_V1 }],
+    scItems: [{ id: 'SC1', text: 'A。验证：contract' }],
+    rows: [{ id: 'SC1', result: '通过', evidence: '引用执行者', claim_mode: 'cited', source_actor: 'executor', evidence_records: [claimWithoutId] }],
+    originals: [dupIdRun1Pass, dupIdRun2Fail],
+    requireOriginal: true,
+  });
+  assert.equal(omitIdBundle.ok, false);
+  assert.ok(omitIdBundle.problems.some((p) => p.code === 'original_read_error'));
+
+  // R3-2 P1: 交接失败带 scope.items=[A,B] 时，BUILD 只跑 [C,D] 2/2 不得认作覆盖失败；完整重跑 [A,B] 2/2 放行
+  const itemsFail = makeRecord({
+    id: 'rec-items-fail',
+    at: '2026-12-26T11:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9403',
+    outcome: 'failed',
+    scope: { total: 2, executed: 2, passed: 1, failed: 1, items: ['A', 'B'] },
+  });
+  const itemsHandoffMarker = formatHandoffVerificationMarker({
+    claimant: 'lead',
+    by_actor: {},
+    sc_results: [{ sc_id: 'SC1', result: '人工手测', claim_mode: 'unverified', records: [itemsFail] }],
+  });
+  const disjointBuild = makeRecord({
+    id: 'rec-items-cd',
+    actor: 'build',
+    at: '2026-12-26T12:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9404',
+    outcome: 'passed',
+    scope: { total: 2, executed: 2, passed: 2, items: ['C', 'D'] },
+  });
+  const fItems = makeFixture({
+    rootComments: [
+      makeCharter(1),
+      makeComment(2, `[批准执行] 交接验收 · 第 1 次\n总 issue：${ROOT}\n\n${itemsHandoffMarker}`),
+    ],
+  });
+  assert.throws(
+    () => apply(fItems.gh, ROOT, {
+      revision: inspect(fItems.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{ id: 'SC1', result: '通过', evidence: 'BUILD 复测', claim_mode: 'direct_run', evidence_records: [disjointBuild] }],
+    }, fItems.writer, fItems.gh, { originals: [itemsFail, disjointBuild] }),
+    /交接记录在当前版本存在失败证据/,
+  );
+  const coveredBuild = makeRecord({
+    id: 'rec-items-ab',
+    actor: 'build',
+    at: '2026-12-26T12:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9405',
+    outcome: 'passed',
+    scope: { total: 2, executed: 2, passed: 2, items: ['A', 'B'] },
+  });
+  const coveredRes = apply(fItems.gh, ROOT, {
+    revision: inspect(fItems.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '通过', evidence: 'BUILD 完整重跑 A/B', claim_mode: 'direct_run', evidence_records: [coveredBuild] }],
+  }, fItems.writer, fItems.gh, { originals: [itemsFail, coveredBuild] });
+  assert.equal(coveredRes.result, '通过');
+
+  // R3-3 P2: 人工手测行声明 direct_run 并附 BUILD waived 原件（0/42），不得写成「BUILD实测 0/42」
+  const waivedRec = makeRecord({
+    id: 'rec-build-waived',
+    actor: 'build',
+    record_ref: 'https://github.com/xindong/example/runs/9406',
+    outcome: 'waived',
+    scope: { total: 42, executed: 0, passed: 0 },
+  });
+  const fWaivedTag = makeFixture();
+  const waivedTagRes = apply(fWaivedTag.gh, ROOT, {
+    revision: inspect(fWaivedTag.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '人工手测', evidence: '核对记录', claim_mode: 'direct_run', evidence_records: [waivedRec] }],
+  }, fWaivedTag.writer, fWaivedTag.gh, { originals: [waivedRec] });
+  assert.equal(waivedTagRes.result, '待人工手测');
+  const waivedBody = fWaivedTag.calls.find((c) => c[0] === 'POST')?.[2]?.body ?? '';
+  assert.doesNotMatch(waivedBody, /BUILD实测/);
+
+  // R3-4 P2: 逗号分隔的诚实部分复验「BUILD 独立复验，4/42 后超时，剩余 38 项未核」放行；「BUILD 完整独立复验 42/42 无失败」仍拦
+  const fCommaHonest = makeFixture();
+  const commaRes = apply(fCommaHonest.gh, ROOT, {
+    revision: inspect(fCommaHonest.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{
+      id: 'SC1',
+      result: '通过',
+      evidence: '执行者 42/42，BUILD 独立复验，4/42 后超时，剩余 38 项未核',
+      claim_mode: 'cited',
+      source_actor: 'executor',
+      evidence_records: [pass, partialBuildRec],
+    }],
+  }, fCommaHonest.writer, fCommaHonest.gh, { originals: [pass, partialBuildRec] });
+  assert.equal(commaRes.result, '通过');
+
+  const fNoFailClaim = makeFixture();
+  assert.throws(
+    () => apply(fNoFailClaim.gh, ROOT, {
+      revision: inspect(fNoFailClaim.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: 'BUILD 完整独立复验 42/42 无失败',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [pass, partialBuildRec],
+      }],
+    }, fNoFailClaim.writer, fNoFailClaim.gh, { originals: [pass, partialBuildRec] }),
+    /BUILD 完整独立复验/,
+  );
 });

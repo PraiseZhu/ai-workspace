@@ -90,7 +90,8 @@ const TOKEN_LITERAL_RE = /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9
 const FALSE_FULL_BUILD_RE = /(?:BUILD\s*(?:已|已完成)?(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|通过|完成)|全部(?:由\s*BUILD\s*)?(?:自行|亲自|独立)(?:验证|复验|实测)|BUILD\s*(?:独立|完整|全部)?(?:复验|实测|验证)(?:全部|完整|全量)|由\s*BUILD\s*(?:完整|全部|全量|独立)(?:复验|实测|验证))/i;
 const FALSE_FULL_LEAD_RE = /(?:lead\s*(?:已|已完成)?(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|完成)|lead\s*全部亲测|由\s*lead\s*(?:完整|全部|全量|独立)(?:复验|实测|验证))/i;
 const CLAUSE_NEGATION_RE = /(?:未|非|没|没有|并非|不是|不算|不能算|无需|不代表)/;
-const CLAUSE_PARTIAL_RE = /(?:部分|仅|只|超时|未核|未完成|中断|失败|取消)/;
+const CLAUSE_PARTIAL_RE = /(?:部分|仅|只|(?<!无|零|0\s*|没有|未见|不)(?:超时|未核|未完成|中断|失败|取消))/;
+const OTHER_ACTOR_START_RE = /^(?:但|而|另|同时|且)?\s*(?:执行者|executor|lead|BUILD|用户|user)\b/i;
 const RATIO_RE = /(\d+)\s*\/\s*(\d+)/g;
 const VALID_SC_RESULTS = new Set(['通过', '不通过', '未通过', '人工手测', '上线后核']);
 
@@ -108,13 +109,20 @@ function hasPartialRatio(clause) {
 function claimsFalseFullIndependent(actor, text) {
   const re = actor === 'build' ? FALSE_FULL_BUILD_RE : (actor === 'lead' ? FALSE_FULL_LEAD_RE : null);
   if (!re) return false;
-  for (const rawClause of String(text ?? '').split(/[，,。；;\n]+/)) {
-    const clause = rawClause.trim();
-    if (!clause) continue;
-    if (!re.test(clause)) continue;
-    if (CLAUSE_NEGATION_RE.test(clause)) continue;
-    if (CLAUSE_PARTIAL_RE.test(clause) || hasPartialRatio(clause)) continue;
-    return true;
+  for (const sentence of String(text ?? '').split(/[。；;\n]+/)) {
+    const clauses = sentence.split(/[，,]+/).map((c) => c.trim()).filter(Boolean);
+    for (let i = 0; i < clauses.length; i += 1) {
+      const clause = clauses[i];
+      if (!re.test(clause)) continue;
+      if (CLAUSE_NEGATION_RE.test(clause)) continue;
+      let combined = clause;
+      for (let j = i + 1; j < clauses.length; j += 1) {
+        if (OTHER_ACTOR_START_RE.test(clauses[j])) break;
+        combined += `，${clauses[j]}`;
+      }
+      if (CLAUSE_PARTIAL_RE.test(combined) || hasPartialRatio(combined)) continue;
+      return true;
+    }
   }
   return false;
 }
@@ -886,12 +894,19 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
         else byRef.set(ref, item);
       }
     }
+    const checkFound = (found) => {
+      if (!found) return null;
+      if (nonEmpty(found.id) && ambiguousIds.has(found.id.trim())) {
+        throw new Error(`原件编号 ${found.id.trim()} 存在多条冲突原件，拒绝按顺序选取`);
+      }
+      return found;
+    };
     return (recordRef, record) => {
       if (record?.id) {
         if (ambiguousIds.has(record.id)) {
           throw new Error(`原件编号 ${record.id} 存在多条冲突原件，拒绝按顺序选取`);
         }
-        if (byId.has(record.id)) return byId.get(record.id);
+        if (byId.has(record.id)) return checkFound(byId.get(record.id));
       }
       const ref = nonEmpty(recordRef) ? recordRef.trim() : '';
       const scId = nonEmpty(record?.sc_id) ? record.sc_id.trim() : '';
@@ -901,12 +916,12 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
         if (ambiguousComposite.has(compKey)) {
           throw new Error(`原件引用 ${ref}（${scId}/${actor}）存在多条冲突原件，拒绝按顺序选取`);
         }
-        if (byComposite.has(compKey)) return byComposite.get(compKey);
+        if (byComposite.has(compKey)) return checkFound(byComposite.get(compKey));
       }
       if (ref && ambiguousRefs.has(ref)) {
         throw new Error(`原件引用 ${ref} 存在多条歧义原件，请使用唯一编号定位`);
       }
-      if (ref && byRef.has(ref)) return byRef.get(ref);
+      if (ref && byRef.has(ref)) return checkFound(byRef.get(ref));
       return null;
     };
   }
@@ -1259,6 +1274,15 @@ export function validateScVerification({
           const hrTask = nonEmpty(hr.task) ? hr.task.trim().toLowerCase() : null;
           const hrVer = normalizeVersion(hr.version);
           const hrTotal = Number(hr.total ?? hr.scope?.total ?? 0);
+          let hrItems = Array.isArray(hr.items)
+            ? hr.items
+            : (Array.isArray(hr.scope?.items) ? hr.scope.items : null);
+          if (!hrItems && typeof readOriginal === 'function') {
+            try {
+              const hrOrig = readOriginal(hr.record_ref, hr);
+              if (Array.isArray(hrOrig?.scope?.items)) hrItems = hrOrig.scope.items;
+            } catch { /* ignore lookup failure here; fail-closed if items needed */ }
+          }
           const hasValidRetest = Number.isFinite(hrTs) && verifiedRecords.some((vr) => {
             if (vr.outcome !== 'passed' || vr.scope.failed > 0 || vr.scope.unverified > 0) return false;
             if (hrTask && vr.task.toLowerCase() !== hrTask) return false;
@@ -1266,6 +1290,11 @@ export function validateScVerification({
             if (!hrVer || !vrVer || vrVer.sha !== hrVer.sha) return false;
             if (hrVer.kind === 'pr_sha' && vrVer.kind === 'pr_sha' && vrVer.raw !== hrVer.raw) return false;
             if (hrTotal > 0 && (vr.scope.total < hrTotal || vr.scope.executed < hrTotal || vr.scope.passed < hrTotal)) return false;
+            if (Array.isArray(hrItems) && hrItems.length > 0) {
+              if (!Array.isArray(vr.scope.items)) return false;
+              const vrItemSet = new Set(vr.scope.items);
+              if (!hrItems.every((item) => vrItemSet.has(item))) return false;
+            }
             const vrTs = Date.parse(vr.at);
             if (!Number.isFinite(vrTs) || vrTs <= hrTs) return false;
             if (nonEmpty(hr.record_ref) && vr.record_ref === hr.record_ref) return false;
@@ -1429,8 +1458,9 @@ export function validateScVerification({
   }
 
   const originalVerified = verifiedRecords.length > 0 && verifiedRecords.every((r) => originalVerifiedSet.has(r.id));
-  const hasVerifiedDirect = claimantStats.direct_records > 0 && verifiedRecords.some((r) => r.actor === normalizedClaimant);
-  const hasVerifiedCited = Boolean(sourceActor && byActor[sourceActor]?.direct_records > 0);
+  const isRealRunRecord = (r) => r.outcome !== 'waived' && r.outcome !== 'unverified' && r.scope.executed > 0;
+  const hasVerifiedDirect = verifiedRecords.some((r) => r.actor === normalizedClaimant && isRealRunRecord(r));
+  const hasVerifiedCited = Boolean(sourceActor && verifiedRecords.some((r) => r.actor === sourceActor && isRealRunRecord(r)));
   let effectiveMode = claimMode
     ?? (rowResult === '人工手测' || rowResult === '上线后核'
       ? 'unverified'
@@ -1803,6 +1833,7 @@ export function formatHandoffVerificationMarker(bundle) {
         total: r.scope?.total ?? r.total ?? 0,
         failed: r.scope?.failed ?? r.failed ?? 0,
         unverified: r.scope?.unverified ?? r.unverified ?? 0,
+        ...(Array.isArray(r.scope?.items ?? r.items) ? { items: r.scope?.items ?? r.items } : {}),
         record_ref: r.record_ref,
       })),
     })),
@@ -1867,6 +1898,7 @@ export function formatVerdictVerificationMarker(bundle) {
         total: r.scope?.total ?? r.total ?? 0,
         failed: r.scope?.failed ?? r.failed ?? 0,
         unverified: r.scope?.unverified ?? r.unverified ?? 0,
+        ...(Array.isArray(r.scope?.items ?? r.items) ? { items: r.scope?.items ?? r.items } : {}),
         record_ref: r.record_ref,
       })),
     })),
@@ -1915,9 +1947,13 @@ export function formatProvenanceTag(scResult) {
   const modeLabel = MODE_LABELS[scResult.claim_mode] ?? scResult.claim_mode;
   const actorLabel = scResult.actual_actor ? (ACTOR_LABELS[scResult.actual_actor] ?? scResult.actual_actor) : null;
   const parts = [];
+  const hasRealExecutedStats = (st) => Boolean(
+    st && st.direct_records > 0 && st.direct_executed > 0
+    && (!Array.isArray(st.outcomes) || st.outcomes.length === 0 || st.outcomes.some((o) => o !== 'waived' && o !== 'unverified')),
+  );
   if (scResult.claim_mode === 'cited' && scResult.cited_from) {
     const srcStats = scResult.by_actor?.[scResult.cited_from];
-    if (srcStats && srcStats.direct_records > 0) {
+    if (hasRealExecutedStats(srcStats)) {
       const countStr = srcStats.direct_total > 0
         ? ` ${srcStats.direct_executed}/${srcStats.direct_total}`
         : '';
@@ -1925,7 +1961,7 @@ export function formatProvenanceTag(scResult) {
     }
   } else if (scResult.claim_mode === 'direct_run' && actorLabel) {
     const ownStats = scResult.by_actor?.[scResult.actual_actor];
-    if (ownStats && ownStats.direct_records > 0) {
+    if (hasRealExecutedStats(ownStats)) {
       const countStr = ownStats.direct_total > 0
         ? ` ${ownStats.direct_executed}/${ownStats.direct_total}`
         : '';
@@ -1933,13 +1969,13 @@ export function formatProvenanceTag(scResult) {
     }
   } else if (scResult.claim_mode === 'waived' && modeLabel) {
     parts.push(modeLabel);
-  } else if (scResult.claim_mode === 'unverified' && scResult.records?.length > 0 && modeLabel) {
+  } else if (scResult.claim_mode === 'unverified' && scResult.records?.some((r) => r.outcome !== 'waived' && r.outcome !== 'unverified' && (r.scope?.executed ?? r.executed ?? 0) > 0) && modeLabel) {
     parts.push(modeLabel);
   }
   // If another actor also ran partial/timed-out tests, show separately without adding!
   for (const actor of VERIFICATION_ACTORS) {
     const st = scResult.by_actor?.[actor];
-    if (!st || st.direct_records === 0) continue;
+    if (!hasRealExecutedStats(st)) continue;
     if (actor === scResult.actual_actor) continue;
     const suffix = st.unverified > 0 ? `，未核 ${st.unverified}` : '';
     parts.push(`${ACTOR_LABELS[actor]}另跑 ${st.direct_executed}/${st.direct_total}${suffix}`);
