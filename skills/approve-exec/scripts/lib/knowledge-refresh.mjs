@@ -42,7 +42,7 @@ export function createRefresh() {
       requireValid(concrete(f.filename) && (!f.previous_filename || concrete(f.previous_filename)) &&
         (f.status !== 'renamed' || f.previous_filename));
       return [f.filename, f.previous_filename ?? null, f.status, f.sha];
-    }).sort(([a], [b]) => a.localeCompare(b));
+    }).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     const changed = unique(files.flatMap(([p, old]) => old ? [p, old] : [p]));
     const task = { scope: unique(scope), changed, readOnly: k.readOnly ?? [], named: k.named ?? [],
       renames: files.filter(f => f[1]).map(([p, old]) => [old, p]) };

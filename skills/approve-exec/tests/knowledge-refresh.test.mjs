@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -116,4 +117,17 @@ test('终验从真实文件列表重建，丢页和旧提交待核，开关关�
   assert.throws(() => mergedKnowledge(gh, merged, file));
   pull.head.sha = upstream;
   assert.throws(() => mergedKnowledge(gh, merged, file));
+});
+
+test('跨语言环境重建中英文路径时版本和材料摘要一致', t => {
+  const { input } = fixture(t);
+  input.entries.push({ filename: 'skills/示例/SKILL.md', status: 'modified', sha: head });
+  const url = new URL('../scripts/lib/knowledge-refresh.mjs', import.meta.url);
+  const script = `import { createRefresh } from ${JSON.stringify(url.href)};
+    import { readFileSync } from 'node:fs';
+    console.log(JSON.stringify(createRefresh()(JSON.parse(readFileSync(0, 'utf8')))));`;
+  const replay = lang => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, LANG: lang, LC_ALL: lang }, input: JSON.stringify(input), encoding: 'utf8',
+  }));
+  assert.deepEqual(replay('en_US.UTF-8'), replay('zh_CN.UTF-8'));
 });
