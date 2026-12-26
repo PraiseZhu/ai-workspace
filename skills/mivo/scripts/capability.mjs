@@ -142,6 +142,14 @@ function extractEffectiveSource(readback) {
   return {label: null, obj: null};
 }
 
+function supplied(value) {
+  return value != null && (typeof value !== 'string' || nonempty(value));
+}
+
+function hasValue(obj, key) {
+  return record(obj) && Object.hasOwn(obj, key) && supplied(obj[key]);
+}
+
 function settingValues(obj, field) {
   if (!record(obj)) return [];
   const formats = [obj.modelFormat, obj.body?.modelFormat];
@@ -155,7 +163,7 @@ function settingValues(obj, field) {
     values = [obj.count, obj.n, ...payloads.flatMap(p => [p?.n, p?.count])];
   }
   return values
-    .filter(value => value != null && (typeof value !== 'string' || nonempty(value)))
+    .filter(supplied)
     .map(value => typeof value === 'string' ? value.trim() : value);
 }
 
@@ -214,12 +222,12 @@ function pickIdempotency(readback, effectiveObj, allowedKeys = null) {
     ['readback:effective', effectiveObj],
     ...settingsSources(readback),
   ];
-  const requested = IDEMPOTENCY_KEYS.filter(k => Object.hasOwn(readback.request ?? {}, k));
+  const requested = IDEMPOTENCY_KEYS.filter(k => hasValue(readback.request, k));
   const echoes = [];
   for (const [prefix, obj] of containers) {
     if (!record(obj)) continue;
     for (const key of IDEMPOTENCY_KEYS) {
-      if (!Object.hasOwn(obj, key)) continue;
+      if (!hasValue(obj, key)) continue;
       if (!allowedKeys?.has(key) || !nonempty(obj[key])) return null;
       echoes.push({path: prefix + '.' + key, key, value: obj[key]});
     }
@@ -231,7 +239,7 @@ function pickIdempotency(readback, effectiveObj, allowedKeys = null) {
 }
 
 function pickVisibility(readback, effectiveObj) {
-  const values = [readback, effectiveObj, ...settingsSources(readback).map(([, obj]) => obj), readback.request].filter(obj => record(obj) && Object.hasOwn(obj, 'visibility'));
+  const values = [readback, effectiveObj, ...settingsSources(readback).map(([, obj]) => obj), readback.request].filter(obj => hasValue(obj, 'visibility'));
   if (values.some(obj => obj.visibility !== values[0].visibility)) return null;
   for (const [prefix, container] of [
     ['readback', readback],
@@ -257,7 +265,7 @@ function feeFields(readback, effectiveObj) {
   ]) {
     if (!record(obj)) continue;
     for (const key of priceKeys) {
-      if (!Object.hasOwn(obj, key)) continue;
+      if (!hasValue(obj, key)) continue;
       fields.push({path: prefix + '.' + key, key, value: obj[key]});
     }
   }

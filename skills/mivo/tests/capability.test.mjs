@@ -651,3 +651,25 @@ test('SC2 optional placeholders do not contradict complete effective settings', 
   settings.count = null;
   check('unverified');
 });
+
+test('SC2 blank optional fields neither contradict nor prove visibility, deduplication or pricing', () => {
+  const plugin = syntheticFullPlugin();
+  const keys = ['visibility', 'idempotency', 'fee'];
+  for (const blank of [null, '', '   ']) {
+    const readback = syntheticFullReadback();
+    const rb = readback.result;
+    for (const path of ['request', 'actual', 'settings']) {
+      rb[path] = {visibility: blank, idempotencyKey: blank, intentId: blank, fee: blank, unitPrice: blank};
+    }
+    const full = buildCapabilityRecord({plugin, readback});
+    for (const key of keys) assert.equal(full.evidence[key].result, true, key);
+
+    rb.visibility = rb.idempotencyKey = rb.billing.fee = blank;
+    const missing = buildCapabilityRecord({plugin, readback});
+    for (const key of keys) assert.equal(missing.evidence[key].result, 'unverified', key);
+  }
+  const readback = syntheticFullReadback();
+  readback.result.request = {fee: 0, visibility: 'public', idempotencyKey: 'different'};
+  const conflict = buildCapabilityRecord({plugin, readback});
+  for (const key of keys) assert.equal(conflict.evidence[key].result, 'unverified', key);
+});
