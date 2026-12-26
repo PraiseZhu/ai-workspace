@@ -1268,7 +1268,6 @@ function findApprovedFiles(dir, film = {}) {
   const found = [];
   const seen = new Set();
   const pushFile = (absPath) => {
-    if (!existsSync(absPath)) return;
     let real;
     try {
       real = realpathSync(absPath);
@@ -1284,7 +1283,7 @@ function findApprovedFiles(dir, film = {}) {
   while (pending.length) {
     const base = pending.pop();
     for (const entry of readdirSync(base, { withFileTypes: true })) {
-      if (entry.name === 'approved.json' && entry.isFile()) {
+      if (entry.name === 'approved.json') {
         pushFile(join(base, entry.name));
       } else if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules') {
         pending.push(join(base, entry.name));
