@@ -813,24 +813,24 @@ export function summarizeByActor(records, citations = []) {
             ? Math.min(groupTotal, unionPassed.size)
             : Math.min(groupExecuted, Math.max(...realGroup.map((r) => r.scope.passed)));
           const latestReal = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
-          const realTimedOut = Math.max(...realGroup.map((r) => r.scope.timed_out));
-          const realCancelled = Math.max(...realGroup.map((r) => r.scope.cancelled));
+          const realTimedOut = Math.max(...realGroup.map((r) => Number(r.scope?.timed_out ?? 0)));
+          const realCancelled = Math.max(...realGroup.map((r) => Number(r.scope?.cancelled ?? 0)));
           groupUnverified = allRealPassed
             ? Math.max(0, groupTotal - groupExecuted)
-            : Math.max(0, groupTotal - groupExecuted, latestReal.scope.unverified, realTimedOut, realCancelled);
+            : Math.max(0, groupTotal - groupExecuted, Number(latestReal.scope?.unverified ?? 0), realTimedOut, realCancelled);
         } else {
           const sorted = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
           const latest = sorted.at(-1);
-          groupTotal = latest.scope.total;
-          groupExecuted = latest.scope.executed;
-          groupPassed = latest.scope.passed;
-          groupUnverified = Math.max(0, groupTotal - groupExecuted, latest.scope.unverified);
+          groupTotal = Number(latest.scope?.total ?? 0);
+          groupExecuted = Number(latest.scope?.executed ?? 0);
+          groupPassed = Number(latest.scope?.passed ?? 0);
+          groupUnverified = Math.max(0, groupTotal - groupExecuted, Number(latest.scope?.unverified ?? 0));
         }
       }
-      const groupFailed = Math.max(...group.map((r) => r.scope.failed));
-      const groupTimedOut = Math.max(...group.map((r) => r.scope.timed_out));
-      const groupCancelled = Math.max(...group.map((r) => r.scope.cancelled));
-      const groupSkipped = Math.max(...group.map((r) => r.scope.skipped));
+      const groupFailed = Math.max(...group.map((r) => Number(r.scope?.failed ?? 0)));
+      const groupTimedOut = Math.max(...group.map((r) => Number(r.scope?.timed_out ?? 0)));
+      const groupCancelled = Math.max(...group.map((r) => Number(r.scope?.cancelled ?? 0)));
+      const groupSkipped = Math.max(...group.map((r) => Number(r.scope?.skipped ?? 0)));
 
       target.direct_total += groupTotal;
       target.direct_executed += groupExecuted;
