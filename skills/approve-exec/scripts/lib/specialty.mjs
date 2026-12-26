@@ -84,13 +84,13 @@ export function specialtyProposal(record, setting) {
   if (suggestions.length !== 1) return null;
   const [module] = suggestions;
   const categories = [
-    ['ownership', /归属|接管|重派/, '复核接管前后的归属，避免重复派发'],
-    ['boundary', /接口|越界|跨模块/, '补充跨模块接口与只读边界的验证'],
-    ['rollback', /回退|撤销|取消/, '对照撤销前后的状态，覆盖中途回退'],
+    { kind: 'ownership', pattern: /归属|接管|重派/, proposal: '复核接管前后的归属，避免重复派发' },
+    { kind: 'boundary', pattern: /接口|越界|跨模块/, proposal: '补充跨模块接口与只读边界的验证' },
+    { kind: 'rollback', pattern: /回退|撤销|取消/, proposal: '对照撤销前后的状态，覆盖中途回退' },
   ];
-  const hit = categories.find(([, pattern]) => notes.some(note => pattern.test(note)));
+  const hit = categories.find(({ pattern }) => notes.some(note => pattern.test(note)));
   if (!hit) return null;
-  const [kind, , proposal] = hit;
+  const { kind, proposal } = hit;
   return {
     fingerprint: `specialty-${pilots.get(repo.toLowerCase())}-v${version}-${module.id}-${kind}`,
     title: `专业候选：${module.responsibility}`, proposal,
