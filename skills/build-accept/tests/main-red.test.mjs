@@ -1037,4 +1037,35 @@ test('#706 SC4：作业日志含 has exceeded the maximum execution time 命中 
   });
   assert.equal(mixed.flaky, false);
   assert.equal(mixed.signature, null);
+
+  // 审查回归(P2)：同一 failure 作业里先打印含超时短语的测试名、后发生普通断言失败，不得误判为 job_timeout
+  const sameJobPhraseThenAssertion = classifyFlaky({
+    run: { conclusion: 'failure' },
+    failedJobs: [
+      {
+        name: 'project-checks',
+        conclusion: 'failure',
+        log_text: [
+          '✔ #706 SC4：作业日志含 has exceeded the maximum execution time 命中 job_timeout (0.2ms)',
+          '✖ real business test',
+          '  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 1 !== 2',
+        ].join('\n'),
+      },
+    ],
+  });
+  assert.equal(sameJobPhraseThenAssertion.flaky, false);
+  assert.equal(sameJobPhraseThenAssertion.signature, null);
+
+  // 带 ISO 时间戳的 GitHub Actions 平台超时错误行仍命中 job_timeout
+  const timestampedTimeout = classifyFlaky({
+    run: { conclusion: 'failure' },
+    failedJobs: [
+      {
+        name: 'Unified Mivo build',
+        log_text: '2026-12-26T01:02:03.456Z ##[error]The job running on runner GitHub Actions 18 has exceeded the maximum execution time of 360 minutes.',
+      },
+    ],
+  });
+  assert.equal(timestampedTimeout.flaky, true);
+  assert.equal(timestampedTimeout.signature, 'job_timeout');
 });

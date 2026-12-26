@@ -684,7 +684,8 @@ export function reconcile(facts) {
         if (!item.decision) {
           if (item.head && seenReviewHeads.has(item.head)) continue;
           if (item.head) seenReviewHeads.add(item.head);
-          add(child.ref, reviewAction, reviewTarget, 'review:' + item.head,
+          const reviewSince = direct ? 'draft:review:' + item.head : 'review:' + item.head;
+          add(child.ref, reviewAction, reviewTarget, reviewSince,
             '上游已合入，请复判并登记 upstream_review --head ' + item.head + ' --note 不用改：依据 或 --pr 下游号 --note 要改：差异和受影响验收项。实际合入 ' +
             (item.versions ?? []).join('、'));
           continue;

@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { upstreamReview } from '../scripts/batch.mjs';
 import { reconcile, sessionDecision } from '../scripts/lib/reconcile-rules.mjs';
 import { prWatch, readFacts } from '../scripts/reconcile.mjs';
@@ -257,11 +262,11 @@ test('#706 SC5：direct 模式独立单预开工后，上游未合不发、合�
   assert.equal(firstRun.due.length, 1);
   assert.equal(firstRun.due[0].action, 'wake_owner');
   assert.equal(firstRun.due[0].target, 'owner');
-  assert.equal(firstRun.due[0].key, `${standaloneRef}|wake_owner|review:${reviewHead}`);
+  assert.equal(firstRun.due[0].key, `${standaloneRef}|wake_owner|draft:review:${reviewHead}`);
   assert.ok(firstRun.due[0].reason.includes('上游已合入'));
   assert.ok(firstRun.due[0].reason.includes(reviewHead));
 
-  // 3) 同一 head 不重复：跨轮 key 一致、同轮重复 reviews 条目去重、且复判完成后不再发提醒
+  // 3) 同一 head 不重复：跨轮 key 一致、同轮重复 reviews 条目去重、且接入 reconcile-tick.py 25 小时后仍只发一次（失败保留重试）
   const laterFacts = readFacts({ gh, rootRef: standaloneRef, now: time(20) });
   const laterRun = reconcile(laterFacts);
   assert.equal(laterRun.due.length, 1);
@@ -271,6 +276,56 @@ test('#706 SC5：direct 模式独立单预开工后，上游未合不发、合�
   dupFacts.children[0].deps.reviews.push(structuredClone(dupFacts.children[0].deps.reviews[0]));
   const dupRun = reconcile(dupFacts);
   assert.equal(dupRun.due.length, 1, '同一 head 即使重复出现在 reviews 中也只提醒一次');
+
+  const tickDir = mkdtempSync(join(tmpdir(), 'approve-exec-sc5-tick-'));
+  try {
+    const tickScript = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'reconcile-tick.py');
+    const payload = {
+      runs: [{
+        root: standaloneRef,
+        mode: 'direct',
+        lead_session: 'owner-direct',
+        acceptor_session: 'build-sess',
+        children: [{ ref: standaloneRef, session: 'owner-direct' }],
+        due: firstRun.due,
+      }],
+    };
+    const py = `
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("rt", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+payload = json.loads(sys.argv[2])
+state_dir = Path(sys.argv[3])
+sent = []
+fail_once = {"remaining": 1}
+class FakeClient:
+    def call(self, method, params):
+        if method == "sessions.dispatch":
+            if fail_once["remaining"] > 0:
+                fail_once["remaining"] -= 1
+                raise RuntimeError("transient network error")
+            sent.append((params.get("sessionId"), params.get("message")))
+            return {"ok": True, "wake_kind": "queued"}
+        raise AssertionError(f"unexpected rpc: {method}")
+counts = []
+for ts in [1000.0, 1060.0, 1120.0, 1000.0 + 25 * 3600]:
+    before = len(sent)
+    mod.run_once(client=FakeClient(), mode="ring", reconcile=lambda: payload, directory=state_dir, now=ts)
+    counts.append(len(sent) - before)
+print(json.dumps({"counts": counts, "total": len(sent)}))
+`;
+    const out = execFileSync('python3', ['-B', '-c', py, tickScript, JSON.stringify(payload), tickDir], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: tickDir, APPROVE_EXEC_SELF_DEVICE: 'dev-self' },
+    });
+    const tickRes = JSON.parse(out);
+    assert.deepEqual(tickRes.counts, [0, 1, 0, 0], '首轮临时失败应重试，送达后 1 分钟与 25 小时均不得重复提醒');
+    assert.equal(tickRes.total, 1);
+  } finally {
+    rmSync(tickDir, { recursive: true, force: true });
+  }
 
   // 执行会话完成复判与完工登记后不再提醒
   const reviewEvt = { type: 'upstream_review', ref: standaloneRef, head: reviewHead, note: '不用改：无接口冲突', at: time(21), id: 'rev-1' };

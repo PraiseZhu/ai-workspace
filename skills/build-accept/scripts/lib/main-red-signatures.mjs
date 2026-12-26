@@ -43,7 +43,14 @@ export const FLAKY_SIGNATURES = Object.freeze([
     id: 'job_timeout',
     description: 'GitHub Actions 作业跑满最大执行时限被平台强制中止',
     draftReason: 'GitHub 运行机作业偶发跑满时限中止',
-    pattern: /has exceeded the maximum execution time/i,
+    matchJob: (job) => {
+      if (job?.conclusion !== 'timed_out') return false;
+      const logText = typeof job?.log_text === 'string'
+        ? job.log_text
+        : (Array.isArray(job?.log_tail) ? job.log_tail.join('\n') : '');
+      return /has exceeded the maximum execution time/i.test(logText);
+    },
+    pattern: /^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+)?(?:##\[error\]\s*)?The job running on runner [^\r\n]+ has exceeded the maximum execution time\b/im,
   }),
 ]);
 

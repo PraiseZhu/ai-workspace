@@ -2987,3 +2987,22 @@ test('#706 SC2：dispatch.mjs --help / -h 只打印用法并退出 0，不读看
     rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test('#706 审查回归(P1)：dispatch.mjs 通过管道输出超过 64 KiB 的 JSON 报告时自然退出不截断', () => {
+  const DISPATCH_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'dispatch.mjs');
+  const stateDir = mkdtempSync(join(tmpdir(), 'dispatch-large-pipe-'));
+  try {
+    const refs = Array.from({ length: 2500 }, (_, i) => `PraiseZhu/ai-workspace#${10000 + i}`);
+    const res = spawnSync(process.execPath, [DISPATCH_SCRIPT, '--mark-dispatched', refs.join(','), '--state-dir', stateDir], {
+      encoding: 'utf8',
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(Buffer.byteLength(res.stdout, 'utf8') > 65536, '测试输出必须大于 64 KiB 才能验证管道排空');
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.marked.length, 2500);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});

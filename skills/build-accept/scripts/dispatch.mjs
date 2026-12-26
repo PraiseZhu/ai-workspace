@@ -1686,9 +1686,10 @@ export function runDispatchCli(argv = process.argv.slice(2), deps = {}) {
 
 if (isMain(import.meta.url)) {
   try {
-    process.exit(runDispatchCli(process.argv.slice(2)));
+    const code = runDispatchCli(process.argv.slice(2));
+    if (code) process.exitCode = code;
   } catch (error) {
     process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
