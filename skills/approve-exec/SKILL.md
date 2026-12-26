@@ -220,3 +220,9 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 ### 任务知识复核
 
 仅已启用的试点按[原派工方的复核步骤](references/owner-protocol.md#试点专业说明)保留开单与派发版本。变更范围、提审、更新上游、恢复、交接和终验带受信记录 `--knowledge-refresh`。缺必读项或版本不明先核实，缺可选提示沿用原入口。只重验受影响材料，不改原验收分工，不重派。
+
+## PraiseZhu/ai-workspace#758 单次接续
+
+已定（用户，2026-12-26）。默认关闭。仅 BUILD 按[试点说明](../build-accept/SKILL.md)核验、登记并消费资格后，原生 Sonnet 5.6 High 可接续本轮主控，无 Opus 的失败改派权。其他角色和默认顺序不变。
+
+每次用 get_task_digest 重读原主控，保留 runtime_generation 和完整 current_route。brief、session-request 均传原 --root 和 --item，消息首行、执行类型须与原子单一致。claim 仍核对真实作者。只读原章程，不再 write。已有派发沿用原会话。结果未知先对账。撤销、关单重开、版本漂移或归属不明即停。
