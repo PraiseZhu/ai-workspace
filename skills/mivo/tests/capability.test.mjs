@@ -607,3 +607,47 @@ test('SC2 a conflicting request or effective snapshot invalidates dependent evid
   delete readback.result.effectiveSettings.count;
   assert.equal(buildCapabilityRecord({plugin, readback}).evidence.parameters.result, 'unverified');
 });
+
+test('SC2 conflicting settings do not erase the presence of billing evidence', () => {
+  const plugin = syntheticFullPlugin();
+  delete plugin.ghost.tools[0].parameters.properties.fee;
+  for (const source of ['billing', 'usage', 'actual']) {
+    const readback = syntheticFullReadback();
+    delete readback.result.billing;
+    readback.result[source] = {unitPrice: 2};
+    readback.result.request = {count: 4};
+    const {fee} = buildCapabilityRecord({plugin, readback}).evidence;
+    assert.equal(fee.result, 'unverified');
+    assert.match(fee.source, /unitPrice/);
+    assert.match(fee.reason, /consistent count/);
+    assert.equal(fee.value, null);
+  }
+});
+
+test('SC2 optional placeholders do not contradict complete effective settings', () => {
+  const plugin = syntheticFullPlugin();
+  const readback = syntheticFullReadback();
+  const rb = readback.result;
+  rb.request = {ratio: null, count: null, version: '   '};
+  rb.actual = {payload: {n: null}, ratio: ''};
+  const settings = rb.effectiveSettings;
+  settings.modelFormat = {v: settings.version, niji: null};
+  settings.size = '1080x1920';
+  settings.n = ' ';
+  const check = expected => {
+    const {evidence} = buildCapabilityRecord({plugin, readback});
+    for (const key of ['parameters', 'readback', 'fee']) assert.equal(evidence[key].result, expected, key);
+  };
+  check(true);
+  settings.size = '1920x1080';
+  check('unverified');
+  settings.size = '1080x1920';
+  settings.n = 4;
+  check('unverified');
+  settings.n = null;
+  rb.request.count = 0;
+  check('unverified');
+  rb.request.count = 1;
+  settings.count = null;
+  check('unverified');
+});

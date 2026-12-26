@@ -154,11 +154,22 @@ function settingValues(obj, field) {
   } else {
     values = [obj.count, obj.n, ...payloads.flatMap(p => [p?.n, p?.count])];
   }
-  return values.filter(value => value !== undefined).map(value => nonempty(value) ? value.trim() : value);
+  return values
+    .filter(value => value != null && (typeof value !== 'string' || nonempty(value)))
+    .map(value => typeof value === 'string' ? value.trim() : value);
 }
 
 function pickVersion(obj) {
   return settingValues(obj, 'version').find(nonempty) ?? null;
+}
+
+// A pixel size can corroborate a ratio, but cannot supply a missing ratio.
+function sameSetting(field, value, expected) {
+  if (value === expected) return true;
+  if (field !== 'ratio' || !nonempty(value) || !nonempty(expected)) return false;
+  const size = /^([1-9]\d{0,6})[xX×]([1-9]\d{0,6})$/.exec(value);
+  const ratio = /^([1-9]\d{0,6}):([1-9]\d{0,6})$/.exec(expected);
+  return Boolean(size && ratio && Number(size[1]) * Number(ratio[2]) === Number(size[2]) * Number(ratio[1]));
 }
 
 // A request is a constraint, never a substitute for a missing effective setting.
@@ -167,9 +178,12 @@ function verifySettings(readback, effective) {
   const verified = {};
   const conflicts = [];
   for (const field of ['version', 'ratio', 'count']) {
-    const [value] = settingValues(effective, field);
+    const candidates = settingValues(effective, field);
+    const value = field === 'ratio'
+      ? candidates.find(v => nonempty(v) && !/^\d+[xX×]\d+$/.test(v))
+      : candidates[0];
     const valid = field === 'count' ? Number.isSafeInteger(value) && value > 0 : nonempty(value);
-    const mismatch = sources.some(obj => settingValues(obj, field).some(v => v !== value));
+    const mismatch = sources.some(obj => settingValues(obj, field).some(v => !sameSetting(field, v, value)));
     if (mismatch) conflicts.push('consistent ' + field);
     verified[field] = valid && !mismatch ? value : null;
   }
@@ -234,8 +248,8 @@ function pickVisibility(readback, effectiveObj) {
 
 const priceKeys = ['fee', 'unitPrice', 'cost', 'credits'];
 
-function pickFee(readback, effectiveObj, count) {
-  const totals = [];
+function feeFields(readback, effectiveObj) {
+  const fields = [];
   for (const [prefix, obj] of [
     ['readback', readback], ['readback:billing', readback.billing],
     ['readback:usage', readback.usage], ['readback:effective', effectiveObj],
@@ -244,12 +258,20 @@ function pickFee(readback, effectiveObj, count) {
     if (!record(obj)) continue;
     for (const key of priceKeys) {
       if (!Object.hasOwn(obj, key)) continue;
-      const value = obj[key];
-      if (!Number.isSafeInteger(value) || value < 0 || !count) return null;
-      const total = key === 'unitPrice' ? value * count : value;
-      if (!Number.isSafeInteger(total)) return null;
-      totals.push({path: prefix + '.' + key, value: total});
+      fields.push({path: prefix + '.' + key, key, value: obj[key]});
     }
+  }
+  return fields;
+}
+
+function pickFee(fields, count) {
+  if (!count) return null;
+  const totals = [];
+  for (const {path, key, value} of fields) {
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    const total = key === 'unitPrice' ? value * count : value;
+    if (!Number.isSafeInteger(total)) return null;
+    totals.push({path, value: total});
   }
   const first = totals[0];
   if (!first || first.path.startsWith('request.') || totals.some(t => t.value !== first.value)) return null;
@@ -807,31 +829,38 @@ export function buildCapabilityRecord(input) {
   // 9. fee (单价)
   const declarations = pricingDeclarations(tools, ability);
   const pricingSchema = declarations.map(d => d.path);
-  const rbFee = readbackCompleted && !verified.conflicts.length ? pickFee(readback, effObj, rbCount) : null;
+  const fields = feeFields(readback, effObj);
+  const rbFee = readbackCompleted && !verified.conflicts.length ? pickFee(fields, rbCount) : null;
+  const feeSources = [...new Set([...pricingSchema, ...fields.map(f => f.path)])].join('; ');
+  const priceConflict = rbFee && declarations.some(d => !matchesPrice(d, rbFee.value, rbCount));
   let feeEv;
-  if (!pricingSchema.length && !rbFee) {
+  if (!pricingSchema.length && !fields.length) {
     feeEv = {
       result: 'unsupported',
       value: null,
       source: ability ? `plugin:tools + ability:${ability.id} + readback` : 'plugin:tools + readback',
       reason: 'plugin detail, ability schema, and task readback expose no unit price or fee field',
     };
-  } else if (!pricingSchema.length || !rbFee || declarations.some(d => !matchesPrice(d, rbFee.value, rbCount))) {
+  } else if (!pricingSchema.length || !rbFee || priceConflict) {
     feeEv = {
       result: 'unverified',
       value: null,
-      source: pricingSchema.join('; ') || rbFee.path,
-      reason: !pricingSchema.length ? 'missing pricing declaration'
-        : !readbackCompleted ? 'missing completed task readback'
-        : verified.conflicts.length ? 'missing ' + verified.conflicts.join(', ')
-        : !rbFee ? 'missing readback.fee' : 'fee conflicts with declared price',
+      source: feeSources,
+      reason: [
+        !pricingSchema.length && 'missing pricing declaration',
+        !readbackCompleted && 'missing completed task readback',
+        ...verified.conflicts.map(field => 'missing ' + field),
+        !fields.length && 'missing readback.fee',
+        fields.length && !rbFee && !verified.conflicts.length && 'invalid or conflicting fee or count',
+        priceConflict && 'fee conflicts with declared price',
+      ].filter(Boolean).join('; '),
     };
   } else {
     feeEv = {
       result: true,
       value: rbFee.value,
       count: rbCount,
-      source: pricingSchema.length ? `${pricingSchema.join('; ')} + ${rbFee.path}` : rbFee.path,
+      source: feeSources,
       reason: 'pricing declaration and completed task readback provide a non-negative integer fee',
     };
   }
