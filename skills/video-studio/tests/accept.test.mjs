@@ -1,3 +1,4 @@
+import { recordIntent } from '../scripts/lib/intent.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -26,18 +27,23 @@ function item(data, key) {
 function withFilm(prefix, opts, fn) {
   const tmp = createTempEnv(prefix);
   try {
-    fn(makeAcceptReadyFilm(tmp.root, tmp.env, opts));
+    const f = makeAcceptReadyFilm(tmp.root, tmp.env, opts);
+    if (!opts.legacy) {
+      recordIntent(f.filmDir, 'add', { id: 'a', quote: '保留片尾', message: 'm1' });
+      recordIntent(f.filmDir, 'answer', { id: 'a', status: '已做', evidence: 'edit/edl.json' });
+    }
+    fn(f);
   } finally {
     tmp.cleanup();
   }
 }
 
-test('SC1 全部合规 → exit 0 ACCEPT_PASS，10 项都通过并写 acceptance/accept-1.json（带指纹）', () => {
+test('SC1 全部合规 → exit 0 ACCEPT_PASS，11 项都通过并写 acceptance/accept-1.json（带指纹）', () => {
   withFilm('vs-accept-pass-', {}, (f) => {
     const r = accept(f);
     assert.equal(r.status, 0, r.raw.stdout + r.raw.stderr);
     assert.equal(r.data.code, 'ACCEPT_PASS');
-    assert.equal(r.data.items.length, 10);
+    assert.equal(r.data.items.length, 11);
     assert.ok(r.data.items.every((i) => i.status === 'pass'), JSON.stringify(r.data.items));
     assert.equal(r.data.record_file, 'acceptance/accept-1.json');
     const record = JSON.parse(readFileSync(join(f.filmDir, 'acceptance', 'accept-1.json'), 'utf8'));
@@ -199,7 +205,7 @@ test('预审回归：关卡 3 签后改 shots.json（删掉不合格的镜头）
   });
 });
 
-test('预审回归：edit/ 下非交付软链不影响终验；交付包里的软链记为第 1、8、10 项不通过且仍输出 10 项', () => {
+test('预审回归：edit/ 下非交付软链不影响终验；交付包里的软链记为第 1、8、10 项不通过且仍输出 11 项', () => {
   withFilm('vs-accept-symlink-', {}, (f) => {
     symlinkSync('master.mov', join(f.filmDir, 'edit', 'rough-preview.mov'));
     const ok = accept(f, ['--sessions-closed', '--dry-run']);
@@ -208,7 +214,7 @@ test('预审回归：edit/ 下非交付软链不影响终验；交付包里的�
     symlinkSync('master.mov', join(f.filmDir, 'edit', 'delivery-alt.mp4'));
     const bad = accept(f, ['--sessions-closed', '--dry-run']);
     assert.equal(bad.status, 2, bad.raw.stdout);
-    assert.equal(bad.data.items.length, 10);
+    assert.equal(bad.data.items.length, 11);
     assert.match(item(bad.data, 'g3_signature').detail, /DELIVERY|软链/);
   });
 });
@@ -361,5 +367,23 @@ test('#376 拒绝畸形、重复和多文件部分损坏的本机记录', () => 
     const archive = item(changed.data, 'cloud');
     assert.equal(archive.code, 'LOCAL_MISMATCH');
     assert.ok(archive.detail.includes(a.path) && archive.detail.includes(b.path));
+  });
+});
+
+test('g3 旧片提示补登，未答复失败，补答后原十项不变', () => {
+  withFilm('vs-intent-', { legacy: true }, f => {
+    const before = accept(f);
+    assert.equal(before.status, 3);
+    assert.deepEqual(before.data.not_ready, [11]);
+    assert.match(item(before.data, 'intent').detail, /intent add/);
+    recordIntent(f.filmDir, 'add', { id: 'a', quote: '保留片尾', message: 'm1' });
+    const pending = accept(f);
+    assert.equal(pending.status, 2);
+    assert.deepEqual(pending.data.failed, [11]);
+    recordIntent(f.filmDir, 'answer', { id: 'a', status: '已做', evidence: 'edit/master.mov' });
+    const after = accept(f);
+    assert.equal(after.status, 0);
+    assert.equal(item(after.data, 'intent').status, 'pass');
+    assert.deepEqual(after.data.items.slice(0, 10), before.data.items.slice(0, 10));
   });
 });
