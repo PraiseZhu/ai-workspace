@@ -1,3 +1,4 @@
+// @ts-check
 // 验收方在原权限范围内核对来源后传入索引。编号指向同一版证据的条目，禁止复制摘要。
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
