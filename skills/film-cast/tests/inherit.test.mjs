@@ -38,6 +38,7 @@ function fixture(t) {
 
 test('SC1 只沿用指定决定，保留原始来源与最后改口', t => {
   const { act, start, dir } = fixture(t)
+  act('start', { ...start, film: dir }, /look.*清单缺失/)
   act('start', { ...start, inherit: ['music', 'unknown'] }, /music 未答复.*unknown 未登记/)
   assert.equal(existsSync(dir), false)
   act('start', start)
@@ -74,7 +75,7 @@ test('SC2 方向和确认卡只能问待定事项，拒收不落图', t => {
 
 test('SC3 原签字和历次改口均不能锁新图，保存新回复、消息与图哈希', t => {
   const { act, start, card } = fixture(t)
-  act('start', start)
+  act('start', { ...start, inherit: ['look', ' style ', 'fps'] })
   const sha = act('add', { ...card, questions: [] }).images[0].sha
   const lock = { approved: true, sha, reply: '确认这张新稿', message: 'new' }
   for (const message of [' m-style ', 'm20', 'm24']) act('lock', { ...lock, message }, /旧签字/)

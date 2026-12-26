@@ -7,11 +7,18 @@ import { requireText } from './checklist.mjs'
 export function inherit(film, ids = []) {
   if (!Array.isArray(ids)) throw Error('inherit 需要意图编号数组')
   if (!ids.length) return null
-  const wanted = new Set(ids.map(id => requireText(id, '意图编号')))
+  const selected = new Set(ids.map(id => requireText(id, '意图编号')))
+  const wanted = new Set(selected)
   if (wanted.size !== ids.length) throw Error('沿用编号重复')
   requireText(film, '片子目录 film')
-  const path = checkedFile(film, 'intent/ledger.jsonl', { optional: true })
-  const history = readFileSync(path, 'utf8')
+  let path
+  let history
+  try {
+    path = checkedFile(film, 'intent/ledger.jsonl')
+    history = readFileSync(path, 'utf8')
+  } catch {
+    throw Error('不能当已定事项：' + [...selected].join('、') + ' 意图清单缺失或不可读')
+  }
   const items = listIntents(film)
   // listIntents 核对哈希链并折叠历史，旧答复的消息号仍不能用于新稿。
   if (history !== readFileSync(path, 'utf8')) throw Error('意图清单已变化，请重新开组')
@@ -43,7 +50,7 @@ export function inherit(film, ids = []) {
   const oldMessages = new Set()
   for (const line of history.trimEnd().split('\n')) {
     const { id, message } = JSON.parse(line)
-    if (ids.includes(id) && message) oldMessages.add(message.trim())
+    if (selected.has(id) && message) oldMessages.add(message.trim())
   }
   return { settled, pending, oldMessages: [...oldMessages] }
 }
