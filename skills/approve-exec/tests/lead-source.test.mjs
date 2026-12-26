@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
-import { controller, verifyAuthor } from '../scripts/lib/lead-route.mjs';
+import { controller, dispatchGroup, verifyAuthor } from '../scripts/lib/lead-route.mjs';
 import { verifyStart } from '../scripts/charter.mjs';
 import { claim } from '../scripts/batch.mjs';
 import { assertIndependent } from '../scripts/lib/seat-check.mjs';
@@ -184,4 +184,26 @@ test('#658 接管与补登记核实来源和独立性，不用当前候选型号
     const opusTakeoverAuthor = digest('author', { harness: 'acp', provider_id: agy, provider_device_id: build, model: alias, effort: 'high', source_kind: 'device' });
     assert.throws(() => verifyAuthor(run('主控', lead), '界面', opusTakeoverAuthor, 'author', { takeover: true }), /Opus 5\.6/);
   }
+});
+
+test('同框架不等于有原生 Opus 的失败改派权', () => {
+  const item = 'PraiseZhu/ai-workspace#759';
+  const failure = JSON.stringify({ item, model_group: 'praise-write-logic',
+    ok: false, created: false, code: 'AGENT_NOT_READY' });
+  const route = { harness: 'cc', model: 'claude-opus-5-5', provider: 'anthropic', effort: 'high' };
+  const retry = actual => dispatchGroup(actual, '逻辑', { item, logicFailed: true, failure });
+  assert.equal(retry(route), 'praise-write-ui');
+  for (const change of [{ model: 'claude-sonnet-5-6' }, { provider: 'xd' }, { harness: 'acp' }]) {
+    assert.throws(() => retry({ ...route, ...change }), /仅原生 Opus/);
+  }
+});
+
+test('手填单号、试点标记和合成回执不能开通主控或 BUILD', t => {
+  const { lead } = fixture(t);
+  const raw = JSON.stringify({ ok: true, session_id: 'test', pilot: true,
+    root: 'PraiseZhu/ai-workspace#758', current_route: {
+      harness: 'claude-code', provider_id: 'anthropic', provider_device_id: lead,
+      model: 'claude-sonnet-5-6', effort: 'high', source_kind: 'device',
+    } });
+  for (const role of ['主控', 'BUILD']) assert.throws(() => controller(raw, 'test', role));
 });

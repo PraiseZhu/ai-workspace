@@ -101,7 +101,7 @@ export function dispatchGroup(actual, kind, options = {}) {
   const { logicFailed, failure, item } = options;
   if (!['逻辑', '界面', '混合'].includes(kind)) throw new Error('普通派单类型无效');
   if (logicFailed) {
-    if (kind !== '逻辑' || actual.harness !== 'cc')
+    if (kind !== '逻辑' || actual.harness !== 'cc' || actual.provider !== 'anthropic' || actual.model !== opus)
       throw new Error('仅原生 Opus 5.5 可在逻辑单失败后改派');
     // 只接受确认没有创建会话的失败。超时、投递未知或已创建时先对账。
     const result = parse(failure);
