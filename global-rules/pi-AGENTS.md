@@ -28,7 +28,7 @@ Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关
 - **工作目录**：活跃项目在 `~/AI-Agent/Claude/projects/Project <Name>/`；不写桌面/下载/文档/`/tmp`；`~/AI-Agent/Claude/` 顶层只允许白名单项（见 `.workspace-allowlist`）。
 - **编码与交接**：先读再改、最小充分修改、测试断言行为。同一任务默认在当前会话完成；确需交接时运行 `node ~/.claude/scripts/handoff.mjs new <slug> --from pi` 写入 `~/AI-Agent/Codex/history/handoffs/`（见 `rules-lib/context-checkpoint.md`）。
 - **建议诚实性**：≥2 条建议每条须写可观测痛点，写不出就删，不用「全面/优化/提升」充数。
-- **派工与 PR**：派工传智能路由 `model_group`（`praise-*` / 视频 `video-*`），对应表见 `~/.claude/rules/orca-model-routing.md`，真源在 `sync/model-groups.routes.json`，禁凭记忆填模型（仅用户当次点名精确 model id 时改传 `agent` + `model` + `effort`）。按目标仓规则与当次授权提交 PR（旧 `submit-pr` 已归档），提交不等于授权合并。
+- **派工与 PR**：派工传智能路由 `model_group`（`praise-*` / 视频 `video-*`），对应表见 `~/.claude/rules/orca-model-routing.md`（Opus 5.6 角色禁令见 `~/.claude/rules/restricted-executor.md`），真源在 `sync/model-groups.routes.json`，禁凭记忆填模型（仅用户当次点名精确 model id 时改传 `agent` + `model` + `effort`）。按目标仓规则与当次授权提交 PR（旧 `submit-pr` 已归档），提交不等于授权合并。
 
 ## Skill 触发与发现
 
