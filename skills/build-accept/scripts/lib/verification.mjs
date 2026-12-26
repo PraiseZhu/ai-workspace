@@ -787,40 +787,117 @@ export function summarizeByActor(records, citations = []) {
     let allScComplete = list.length > 0;
     for (const group of bySc.values()) {
       const realGroup = group.filter((r) => r.outcome !== 'simulated' && r.method !== 'simulated' && r.outcome !== 'waived' && r.outcome !== 'unverified');
-      let groupTotal = Math.max(...group.map((r) => r.scope.total));
+      let groupTotal = Math.max(...group.map((r) => Number(r.scope?.total ?? 0)));
       let groupExecuted;
       let groupPassed;
       let groupUnverified;
+      let groupFailed = Math.max(...group.map((r) => Number(r.scope?.failed ?? 0)));
+      let groupTimedOut = Math.max(...group.map((r) => Number(r.scope?.timed_out ?? 0)));
+      let groupCancelled = Math.max(...group.map((r) => Number(r.scope?.cancelled ?? 0)));
+      const groupSkipped = Math.max(...group.map((r) => Number(r.scope?.skipped ?? 0)));
       if (realGroup.length === 0) {
         groupExecuted = 0;
         groupPassed = 0;
         groupUnverified = groupTotal;
       } else {
-        const hasItems = realGroup.every((r) => Array.isArray(r.scope.items));
+        const hasItems = realGroup.every((r) => Array.isArray(r.scope?.items));
         if (hasItems) {
-          groupTotal = Math.max(...realGroup.map((r) => r.scope.total));
-          const unionExecuted = new Set();
-          const unionPassed = new Set();
-          for (const r of realGroup) {
-            for (const item of r.scope.items) unionExecuted.add(item);
-            if (r.outcome === 'passed') {
-              for (const item of r.scope.items) unionPassed.add(item);
+          groupTotal = Math.max(...realGroup.map((r) => Number(r.scope?.total ?? 0)));
+          // 按 scope.items 交集聚类：无交集的分段记录可累加，有交集的分段去重不重复计数
+          const visited = new Set();
+          const clusters = [];
+          for (let i = 0; i < realGroup.length; i += 1) {
+            if (visited.has(i)) continue;
+            const cluster = [];
+            const clusterItems = new Set();
+            const queue = [i];
+            visited.add(i);
+            while (queue.length > 0) {
+              const idx = queue.shift();
+              const rec = realGroup[idx];
+              cluster.push(rec);
+              for (const item of rec.scope.items) clusterItems.add(item);
+              for (let j = 0; j < realGroup.length; j += 1) {
+                if (visited.has(j)) continue;
+                if (realGroup[j].scope.items.some((item) => clusterItems.has(item))) {
+                  visited.add(j);
+                  queue.push(j);
+                }
+              }
             }
+            clusters.push({ records: cluster, items: clusterItems });
           }
-          groupExecuted = Math.min(groupTotal, unionExecuted.size);
-          const allRealPassed = realGroup.every((r) => r.outcome === 'passed');
-          groupPassed = allRealPassed
-            ? Math.min(groupTotal, unionPassed.size)
-            : Math.min(groupExecuted, Math.max(...realGroup.map((r) => r.scope.passed)));
-          const inRunUnverified = (r) => {
-            const rTotal = Number(r.scope?.total ?? 0);
-            const rExec = Number(r.scope?.executed ?? 0);
-            const rUnv = Number(r.scope?.unverified ?? 0);
-            const excessUnv = Math.max(0, rUnv - Math.max(0, rTotal - rExec));
-            return Math.max(excessUnv, Number(r.scope?.timed_out ?? 0), Number(r.scope?.cancelled ?? 0));
-          };
-          const maxInRunUnverified = allRealPassed ? 0 : Math.max(...realGroup.map(inRunUnverified));
-          groupUnverified = Math.min(groupTotal, Math.max(0, groupTotal - groupExecuted) + maxInRunUnverified);
+
+          let sumExec = 0;
+          let sumPassed = 0;
+          let sumFailed = 0;
+          let sumInRunUnv = 0;
+          let sumInRunTimedOut = 0;
+          let sumInRunCancelled = 0;
+          for (const cluster of clusters) {
+            const cSorted = cluster.records.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+            const cExec = cluster.items.size;
+            const latestByItem = new Map();
+            for (const r of cSorted) {
+              for (const item of r.scope.items) latestByItem.set(item, r);
+            }
+            let cPassedByItem = 0;
+            for (const r of latestByItem.values()) {
+              if (Number(r.scope?.passed ?? 0) === Number(r.scope?.executed ?? 0)) cPassedByItem += 1;
+            }
+            const latestRec = cSorted.at(-1);
+            const allClusterItemsPassed = cPassedByItem === cExec;
+            let cPassed;
+            let cFailed;
+            let cSkipped;
+            let cInRunUnv;
+            let cInRunTimedOut;
+            let cInRunCancelled;
+            if (allClusterItemsPassed) {
+              cPassed = cExec;
+              cFailed = 0;
+              cSkipped = 0;
+              cInRunUnv = 0;
+              cInRunTimedOut = 0;
+              cInRunCancelled = 0;
+            } else {
+              cPassed = Math.min(cExec, Math.max(cPassedByItem, Number(latestRec.scope?.passed ?? 0)));
+              cFailed = Math.min(cExec - cPassed, Math.max(...cSorted.map((r) => Number(r.scope?.failed ?? 0))));
+              cSkipped = Math.min(cExec - cPassed - cFailed, Math.max(...cSorted.map((r) => Number(r.scope?.skipped ?? 0))));
+              cInRunUnv = Math.max(0, cExec - cPassed - cFailed - cSkipped);
+              const inRunNotDone = (r) => Math.max(
+                0,
+                Number(r.scope?.executed ?? 0)
+                  - Number(r.scope?.passed ?? 0)
+                  - Number(r.scope?.failed ?? 0)
+                  - Number(r.scope?.skipped ?? 0),
+              );
+              cInRunTimedOut = Math.min(cInRunUnv, Math.max(...cSorted.map((r) => Math.min(Number(r.scope?.timed_out ?? 0), inRunNotDone(r)))));
+              cInRunCancelled = Math.min(cInRunUnv, Math.max(...cSorted.map((r) => Math.min(Number(r.scope?.cancelled ?? 0), inRunNotDone(r)))));
+            }
+            sumExec += cExec;
+            sumPassed += cPassed;
+            sumFailed += cFailed;
+            sumInRunUnv += cInRunUnv;
+            sumInRunTimedOut += cInRunTimedOut;
+            sumInRunCancelled += cInRunCancelled;
+          }
+
+          groupExecuted = Math.min(groupTotal, sumExec);
+          groupPassed = Math.min(groupExecuted, sumPassed);
+          const unexecuted = Math.max(0, groupTotal - groupExecuted);
+          groupUnverified = Math.min(groupTotal, unexecuted + sumInRunUnv);
+          groupFailed = Math.min(groupTotal, Math.max(groupFailed, sumFailed));
+          const unexecTimedOut = Math.max(...realGroup.map((r) => {
+            const notDone = Math.max(0, Number(r.scope?.executed ?? 0) - Number(r.scope?.passed ?? 0) - Number(r.scope?.failed ?? 0) - Number(r.scope?.skipped ?? 0));
+            return Math.max(0, Number(r.scope?.timed_out ?? 0) - notDone);
+          }));
+          const unexecCancelled = Math.max(...realGroup.map((r) => {
+            const notDone = Math.max(0, Number(r.scope?.executed ?? 0) - Number(r.scope?.passed ?? 0) - Number(r.scope?.failed ?? 0) - Number(r.scope?.skipped ?? 0));
+            return Math.max(0, Number(r.scope?.cancelled ?? 0) - notDone);
+          }));
+          groupTimedOut = Math.min(groupTotal, Math.max(groupTimedOut, sumInRunTimedOut + Math.min(unexecuted, unexecTimedOut)));
+          groupCancelled = Math.min(groupTotal, Math.max(groupCancelled, sumInRunCancelled + Math.min(unexecuted, unexecCancelled)));
         } else {
           const sorted = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
           const latest = sorted.at(-1);
@@ -830,10 +907,6 @@ export function summarizeByActor(records, citations = []) {
           groupUnverified = Math.max(0, groupTotal - groupExecuted, Number(latest.scope?.unverified ?? 0));
         }
       }
-      const groupFailed = Math.max(...group.map((r) => Number(r.scope?.failed ?? 0)));
-      const groupTimedOut = Math.max(...group.map((r) => Number(r.scope?.timed_out ?? 0)));
-      const groupCancelled = Math.max(...group.map((r) => Number(r.scope?.cancelled ?? 0)));
-      const groupSkipped = Math.max(...group.map((r) => Number(r.scope?.skipped ?? 0)));
 
       target.direct_total += groupTotal;
       target.direct_executed += groupExecuted;

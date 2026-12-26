@@ -1463,4 +1463,38 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
   assert.equal(timedOutItemsSummary.build.unverified, 1);
   assert.equal(timedOutItemsSummary.build.timed_out, 1);
   assert.equal(timedOutItemsSummary.build.complete, false);
+
+  // R7-1 P2: 实跑并通过 4/42 项带条目清单且其余 38 项超时，未核数必须为 38（而非误加为 42）
+  const partial4WithItems = normalizeVerificationRecord(makeRecord({
+    id: 'rec-4-of-42-items',
+    actor: 'build',
+    record_ref: 'https://github.com/xindong/example/runs/9508',
+    outcome: 'timed_out',
+    scope: { total: 42, executed: 4, passed: 4, timed_out: 38, items: ['i1', 'i2', 'i3', 'i4'] },
+  })).record;
+  const sum4of42 = summarizeByActor([partial4WithItems]);
+  assert.equal(sum4of42.build.direct_executed, 4);
+  assert.equal(sum4of42.build.direct_passed, 4);
+  assert.equal(sum4of42.build.timed_out, 38);
+  assert.equal(sum4of42.build.unverified, 38);
+
+  // R7-2 P2: 两段无交集条目清单记录分别超时不同条目时，超时与未核数汇总应为 2（而非 1）
+  const disjointToA = normalizeVerificationRecord(makeRecord({
+    id: 'rec-disjoint-to-a',
+    actor: 'build',
+    record_ref: 'https://github.com/xindong/example/runs/9509',
+    outcome: 'timed_out',
+    scope: { total: 2, executed: 1, passed: 0, timed_out: 1, items: ['item-a'] },
+  })).record;
+  const disjointToB = normalizeVerificationRecord(makeRecord({
+    id: 'rec-disjoint-to-b',
+    actor: 'build',
+    record_ref: 'https://github.com/xindong/example/runs/9510',
+    outcome: 'timed_out',
+    scope: { total: 2, executed: 1, passed: 0, timed_out: 1, items: ['item-b'] },
+  })).record;
+  const sumDisjointTo = summarizeByActor([disjointToA, disjointToB]);
+  assert.equal(sumDisjointTo.build.direct_executed, 2);
+  assert.equal(sumDisjointTo.build.timed_out, 2);
+  assert.equal(sumDisjointTo.build.unverified, 2);
 });
