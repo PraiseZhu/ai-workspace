@@ -188,6 +188,8 @@ test('SC8 egress check blocks real photos outside mivo and delivery to google-dr
     const dir = join(tmp.root, 'film');
     cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
 
+    mkdirSync(join(dir, 'refs/photos'), { recursive: true });
+    writeFileSync(join(dir, 'refs/photos/portrait.jpg'), 'synthetic');
     // Real photo to mivo -> allowed (exit 0)
     const photoMivo = runVs(
       ['egress', 'check', '--film', dir, '--asset', 'refs/photos/portrait.jpg', '--service', 'mivo'],

@@ -46,7 +46,7 @@ export function syntheticScene(seed = 1, { width = 384, height = 216 } = {}) {
 export const MAKER_MODEL = 'nano-banana-pro';
 
 // 建一套临时片子 + 临时资料库：S06（看得见手、主角脸部特写）有 1 张已收取的关键帧，资料库有 hands 考卷 3 题。
-export function setupVisionEnv(prefix = 'vs-vision-') {
+export function setupVisionEnv(prefix = 'vs-vision-', programAttempts = [1, 2]) {
   const tmp = createTempEnv(prefix);
   const filmDir = join(tmp.root, 'film');
   const libDir = join(tmp.root, 'lib');
@@ -60,6 +60,14 @@ export function setupVisionEnv(prefix = 'vs-vision-') {
   ];
   writeFileSync(join(filmDir, 'orders.jsonl'), `${orders.map((o) => JSON.stringify(o)).join('\n')}\n`, 'utf8');
 
+  // 常规出包和重试都需要本次程序报告。未校准的报告不能自动放行。
+  for (const attempt of programAttempts) {
+    const dir = join(filmDir, 'qc', 'S06', 'v' + attempt);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'program.json'), JSON.stringify({
+      schema: 1, shot: 'S06', attempt, kind: 'keyframe', pass: true, auto_pass: false, defects: [], suspicious_frames: [],
+    }));
+  }
   const handsDir = join(libDir, 'assets', 'exam', 'hands');
   const handItems = [
     { id: 'hands-01', name: 'four.png', img: syntheticHand(4, { bg: [90, 60, 140] }), has_defect: true },

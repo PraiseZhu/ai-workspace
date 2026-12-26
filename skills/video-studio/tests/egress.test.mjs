@@ -14,6 +14,10 @@ function setup(root, baseEnv) {
   cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
   mkdirSync(join(filmDir, 'edit'), { recursive: true });
   writeFileSync(join(filmDir, DELIVERY), makeSyntheticVideo('synthetic delivery\n'));
+  for (const asset of ['characters/ref.png', 'characters/a.png', 'refs/photos/a.jpg']) {
+    mkdirSync(join(filmDir, asset, '..'), { recursive: true });
+    writeFileSync(join(filmDir, asset), asset);
+  }
   return { signing, filmDir };
 }
 
@@ -138,7 +142,7 @@ test('#405 SC1/2 外传只锁定规则，服务和路径修改都必须重签', 
     signGate(signing, filmDir, 'egress', ['film.json']);
     const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
     const verify = () => run('gate', 'verify', '--gate', 'egress');
-    const check = () => run('egress', 'check', '--asset', 'characters/ref.png', '--service', 'mivo');
+    const check = () => run('egress', 'check', '--asset', 'characters/ref.png', '--service', 'mivo', '--again', '复查规则');
     for (const patch of [{ director_session: 'replacement' }, { video: { approved_model: 'seedance-2.5' } }]) {
       writeFileSync(path, JSON.stringify({ ...film, ...patch }));
       assert.equal(verify().status, 0);
@@ -225,5 +229,36 @@ test('#478 核心库拒绝新平台和照片软链，开拍退回仍可重画', 
     for (const asset of ['refs/photos/a.jpg', 'characters/a.png']) {
       assert.equal(signing.runVs(['egress', 'check', '--film', filmDir, '--asset', asset, '--service', 'mivo']).status, 0);
     }
+  });
+});
+
+test('#707 按内容和服务查重，重传记原因，原有白名单优先', () => {
+  withTmp('vs-egress-repeat-', ({ root, env }) => {
+    const { signing, filmDir } = setup(root, env);
+    const filmPath = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(filmPath));
+    film.egress_allowlist.push({ pattern: 'samples/**', services: ['mivo', 'google-drive'] });
+    writeFileSync(filmPath, JSON.stringify(film));
+    mkdirSync(join(filmDir, 'samples'));
+    const check = (file, service, ...extra) => JSON.parse(signing.runVs(
+      ['egress', 'check', '--film', filmDir, '--asset', file, '--service', service, '--json', ...extra],
+      signing.envVerify,
+    ).stdout);
+    const records = () => readFileSync(join(filmDir, 'audit', 'egress-checks.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    const a = 'samples/a.png', b = 'samples/b.png';
+    for (const file of [a, b]) writeFileSync(join(filmDir, file), 'one');
+    assert.equal(check(a, 'mivo').allowed, true);
+    const duplicate = check(b, 'MIVO');
+    assert.equal(duplicate.code, 'DUPLICATE_EGRESS');
+    assert.equal(duplicate.previous_at, records()[0].at);
+    assert.ok(Date.parse(duplicate.previous_at));
+    assert.equal(check(b, 'mivo', '--again', '  ').allowed, undefined);
+    assert.equal(check(b, 'mivo', '--again', '上传中断').allowed, true);
+    assert.equal(records()[1].reason, '上传中断');
+    assert.equal(check(a, 'google-drive').allowed, true);
+    writeFileSync(join(filmDir, a), 'two');
+    assert.equal(check(a, 'mivo').allowed, true);
+    assert.equal(check(DELIVERY, 'google-drive', '--again', '重传').code, 'EGRESS_DENIED');
+    assert.equal(records().length, 4);
   });
 });
