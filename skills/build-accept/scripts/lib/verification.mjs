@@ -87,8 +87,37 @@ const PRIVATE_IPV4_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\
 const TOKEN_LITERAL_RE = /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,})\b/g;
 
 // Contradictory self-claim text patterns (catches misreporting downstream/partial runs as full independent BUILD/Lead runs)
-const FALSE_FULL_BUILD_RE = /(?:BUILD\s*(?:已|已完成)?(?<!未|非|没|没有|并非|不是|仅|只|部分)(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|通过|完成)|(?<!未|非|没|没有|并非|不是)全部(?:由\s*BUILD\s*)?(?:自行|亲自|独立)(?:验证|复验|实测)|BUILD\s*(?:独立|完整|全部)?(?:复验|实测|验证)(?:全部|完整|全量)|由\s*BUILD\s*(?<!未|非|没|没有|并非|不是)(?:完整|全部|全量|独立)(?:复验|实测|验证))/i;
-const FALSE_FULL_LEAD_RE = /(?:lead\s*(?:已|已完成)?(?<!未|非|没|没有|并非|不是|仅|只|部分)(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|完成)|(?<!未|非|没|没有|并非|不是)lead\s*全部亲测)/i;
+const FALSE_FULL_BUILD_RE = /(?:BUILD\s*(?:已|已完成)?(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|通过|完成)|全部(?:由\s*BUILD\s*)?(?:自行|亲自|独立)(?:验证|复验|实测)|BUILD\s*(?:独立|完整|全部)?(?:复验|实测|验证)(?:全部|完整|全量)|由\s*BUILD\s*(?:完整|全部|全量|独立)(?:复验|实测|验证))/i;
+const FALSE_FULL_LEAD_RE = /(?:lead\s*(?:已|已完成)?(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|完成)|lead\s*全部亲测|由\s*lead\s*(?:完整|全部|全量|独立)(?:复验|实测|验证))/i;
+const CLAUSE_NEGATION_RE = /(?:未|非|没|没有|并非|不是|不算|不能算|无需|不代表)/;
+const CLAUSE_PARTIAL_RE = /(?:部分|仅|只|超时|未核|未完成|中断|失败|取消)/;
+const RATIO_RE = /(\d+)\s*\/\s*(\d+)/g;
+const VALID_SC_RESULTS = new Set(['通过', '不通过', '未通过', '人工手测', '上线后核']);
+
+function hasPartialRatio(clause) {
+  RATIO_RE.lastIndex = 0;
+  let m;
+  while ((m = RATIO_RE.exec(clause)) !== null) {
+    const num = Number(m[1]);
+    const den = Number(m[2]);
+    if (den > 0 && num < den) return true;
+  }
+  return false;
+}
+
+function claimsFalseFullIndependent(actor, text) {
+  const re = actor === 'build' ? FALSE_FULL_BUILD_RE : (actor === 'lead' ? FALSE_FULL_LEAD_RE : null);
+  if (!re) return false;
+  for (const rawClause of String(text ?? '').split(/[，,。；;\n]+/)) {
+    const clause = rawClause.trim();
+    if (!clause) continue;
+    if (!re.test(clause)) continue;
+    if (CLAUSE_NEGATION_RE.test(clause)) continue;
+    if (CLAUSE_PARTIAL_RE.test(clause) || hasPartialRatio(clause)) continue;
+    return true;
+  }
+  return false;
+}
 const REQUIRE_USER_INDEPENDENT_RE = /(?:我自己看|本人独立验证|须本人独立复验|要求本人独立验证)/;
 const REQUIRE_BUILD_INDEPENDENT_RE = /(?:要求\s*BUILD\s*独立(?:复验|验证|实测)|须\s*BUILD\s*独立(?:复验|验证|实测))/i;
 
@@ -502,6 +531,7 @@ export function verifyEvidenceAgainstOriginal(record, readOriginal) {
     record_ref: rawOriginal.record_ref,
     outcome: rawOriginal.outcome,
     ...(rawOriginal.id ? { id: rawOriginal.id } : {}),
+    ...(nonEmpty(rawOriginal.supersedes_id) ? { supersedes_id: rawOriginal.supersedes_id } : {}),
   });
   if (!origNorm.ok) {
     return {
@@ -563,6 +593,12 @@ export function verifyEvidenceAgainstOriginal(record, readOriginal) {
     errors.push({
       code: 'timestamp_mismatch_with_original',
       message: `时间不符：原件 ${record.record_ref} 执行时间为 ${orig.at}，申报为 ${record.at}`,
+    });
+  }
+  if (nonEmpty(record.supersedes_id) && orig.supersedes_id !== record.supersedes_id) {
+    errors.push({
+      code: 'supersedes_id_mismatch_with_original',
+      message: `复测关联不符：原件 ${record.record_ref} 的 supersedes_id 为 ${orig.supersedes_id ?? '无'}，申报为 ${record.supersedes_id}`,
     });
   }
 
@@ -825,13 +861,18 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
   }
   if (Array.isArray(originals)) {
     const byId = new Map();
+    const ambiguousIds = new Set();
     const byComposite = new Map();
     const ambiguousComposite = new Set();
     const byRef = new Map();
     const ambiguousRefs = new Set();
     for (const item of originals) {
       if (!item || typeof item !== 'object') continue;
-      if (nonEmpty(item.id)) byId.set(item.id.trim(), item);
+      if (nonEmpty(item.id)) {
+        const idKey = item.id.trim();
+        if (byId.has(idKey)) ambiguousIds.add(idKey);
+        else byId.set(idKey, item);
+      }
       if (nonEmpty(item.record_ref)) {
         const ref = item.record_ref.trim();
         const scId = nonEmpty(item.sc_id) ? item.sc_id.trim() : '';
@@ -846,15 +887,26 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
       }
     }
     return (recordRef, record) => {
-      if (record?.id && byId.has(record.id)) return byId.get(record.id);
+      if (record?.id) {
+        if (ambiguousIds.has(record.id)) {
+          throw new Error(`原件编号 ${record.id} 存在多条冲突原件，拒绝按顺序选取`);
+        }
+        if (byId.has(record.id)) return byId.get(record.id);
+      }
       const ref = nonEmpty(recordRef) ? recordRef.trim() : '';
       const scId = nonEmpty(record?.sc_id) ? record.sc_id.trim() : '';
       const actor = normalizeActor(record?.actor) ?? '';
       if (ref && (scId || actor)) {
         const compKey = `${ref}|${scId}|${actor}`;
-        if (!ambiguousComposite.has(compKey) && byComposite.has(compKey)) return byComposite.get(compKey);
+        if (ambiguousComposite.has(compKey)) {
+          throw new Error(`原件引用 ${ref}（${scId}/${actor}）存在多条冲突原件，拒绝按顺序选取`);
+        }
+        if (byComposite.has(compKey)) return byComposite.get(compKey);
       }
-      if (ref && !ambiguousRefs.has(ref) && byRef.has(ref)) return byRef.get(ref);
+      if (ref && ambiguousRefs.has(ref)) {
+        throw new Error(`原件引用 ${ref} 存在多条歧义原件，请使用唯一编号定位`);
+      }
+      if (ref && byRef.has(ref)) return byRef.get(ref);
       return null;
     };
   }
@@ -959,7 +1011,7 @@ export function validateScVerification({
   const problems = [];
   const scId = sc?.id ?? row?.id ?? 'SC?';
   const normalizedClaimant = normalizeActor(claimant) ?? 'build';
-  const rowResult = String(row?.result ?? '');
+  const rowResult = String(row?.result ?? '').trim();
   const rawMode = row?.claim_mode ?? row?.verification?.claim_mode ?? null;
   const claimMode = rawMode !== null ? normalizeClaimMode(rawMode) : null;
   if (rawMode !== null && !claimMode) {
@@ -1144,14 +1196,14 @@ export function validateScVerification({
       message: `${scId} 申报 ${normalizedClaimant} 完整独立复验，但 ${normalizedClaimant} 原件实测仅为 ${claimantStats.direct_executed}/${claimantStats.direct_total}（未核 ${claimantStats.unverified}）`,
     });
   }
-  if (normalizedClaimant === 'build' && FALSE_FULL_BUILD_RE.test(evidenceText) && !claimantStats.complete) {
+  if (normalizedClaimant === 'build' && claimsFalseFullIndependent('build', evidenceText) && !claimantStats.complete) {
     problems.push({
       code: 'false_independent_claim',
       sc_id: scId,
       message: `${scId} 证据文案声称 BUILD 完整独立复验，但 BUILD 原件实测仅为 ${claimantStats.direct_executed}/${claimantStats.direct_total}（未核 ${claimantStats.unverified}）`,
     });
   }
-  if (normalizedClaimant === 'lead' && FALSE_FULL_LEAD_RE.test(evidenceText) && !claimantStats.complete) {
+  if (normalizedClaimant === 'lead' && claimsFalseFullIndependent('lead', evidenceText) && !claimantStats.complete) {
     problems.push({
       code: 'false_independent_claim',
       sc_id: scId,
@@ -1204,8 +1256,16 @@ export function validateScVerification({
           const hrFailed = hr.outcome === 'failed' || (hr.failed ?? hr.scope?.failed ?? 0) > 0;
           if (!hrFailed) continue;
           const hrTs = isValidIsoTimestamp(hr.at) ? Date.parse(hr.at) : NaN;
+          const hrTask = nonEmpty(hr.task) ? hr.task.trim().toLowerCase() : null;
+          const hrVer = normalizeVersion(hr.version);
+          const hrTotal = Number(hr.total ?? hr.scope?.total ?? 0);
           const hasValidRetest = Number.isFinite(hrTs) && verifiedRecords.some((vr) => {
             if (vr.outcome !== 'passed' || vr.scope.failed > 0 || vr.scope.unverified > 0) return false;
+            if (hrTask && vr.task.toLowerCase() !== hrTask) return false;
+            const vrVer = vr.version_info ?? normalizeVersion(vr.version);
+            if (!hrVer || !vrVer || vrVer.sha !== hrVer.sha) return false;
+            if (hrVer.kind === 'pr_sha' && vrVer.kind === 'pr_sha' && vrVer.raw !== hrVer.raw) return false;
+            if (hrTotal > 0 && (vr.scope.total < hrTotal || vr.scope.executed < hrTotal || vr.scope.passed < hrTotal)) return false;
             const vrTs = Date.parse(vr.at);
             if (!Number.isFinite(vrTs) || vrTs <= hrTs) return false;
             if (nonEmpty(hr.record_ref) && vr.record_ref === hr.record_ref) return false;
@@ -1368,10 +1428,17 @@ export function validateScVerification({
     }
   }
 
-  const effectiveMode = claimMode
+  const originalVerified = verifiedRecords.length > 0 && verifiedRecords.every((r) => originalVerifiedSet.has(r.id));
+  const hasVerifiedDirect = claimantStats.direct_records > 0 && verifiedRecords.some((r) => r.actor === normalizedClaimant);
+  const hasVerifiedCited = Boolean(sourceActor && byActor[sourceActor]?.direct_records > 0);
+  let effectiveMode = claimMode
     ?? (rowResult === '人工手测' || rowResult === '上线后核'
       ? 'unverified'
       : (claimantStats.complete ? 'direct_run' : 'unverified'));
+  if (rowResult !== '通过') {
+    if (effectiveMode === 'direct_run' && !hasVerifiedDirect) effectiveMode = 'unverified';
+    if (effectiveMode === 'cited' && !hasVerifiedCited) effectiveMode = 'unverified';
+  }
 
   const effectiveSourceActor = effectiveMode === 'cited'
     ? (sourceActor ?? passedRecords[0]?.actor ?? null)
@@ -1384,7 +1451,7 @@ export function validateScVerification({
     claim_mode: effectiveMode,
     actual_actor: effectiveSourceActor,
     cited_from: effectiveMode === 'cited' ? effectiveSourceActor : null,
-    original_verified: verifiedRecords.length > 0 && verifiedRecords.every((r) => originalVerifiedSet.has(r.id)),
+    original_verified: originalVerified,
     by_actor: byActor,
     records: verifiedRecords.map(({ version_info: _vi, canonical_key: _ck, ...rest }) => rest),
     stale_records: staleRecords.map(({ record, reason }) => ({
@@ -1588,6 +1655,16 @@ export function evaluateVerificationBundle({
     for (const sc of scItems ?? []) {
       if (!rowMap.has(sc.id)) {
         topLevelErrors.push({ code: 'missing_sc_row', sc_id: sc.id, message: `结果缺少验收项 ${sc.id}，不得遗漏验收项` });
+      } else {
+        const r = rowMap.get(sc.id);
+        const trimmedResult = nonEmpty(r?.result) ? r.result.trim() : '';
+        if (!VALID_SC_RESULTS.has(trimmedResult)) {
+          topLevelErrors.push({
+            code: 'invalid_sc_row_result',
+            sc_id: sc.id,
+            message: `${sc.id} 缺少合法结论 result（当前：${r?.result ?? '缺失'}）`,
+          });
+        }
       }
     }
   }
@@ -1840,17 +1917,23 @@ export function formatProvenanceTag(scResult) {
   const parts = [];
   if (scResult.claim_mode === 'cited' && scResult.cited_from) {
     const srcStats = scResult.by_actor?.[scResult.cited_from];
-    const countStr = srcStats && srcStats.direct_total > 0
-      ? ` ${srcStats.direct_executed}/${srcStats.direct_total}`
-      : '';
-    parts.push(`引用${ACTOR_LABELS[scResult.cited_from] ?? scResult.cited_from}实测${countStr}`);
+    if (srcStats && srcStats.direct_records > 0) {
+      const countStr = srcStats.direct_total > 0
+        ? ` ${srcStats.direct_executed}/${srcStats.direct_total}`
+        : '';
+      parts.push(`引用${ACTOR_LABELS[scResult.cited_from] ?? scResult.cited_from}实测${countStr}`);
+    }
   } else if (scResult.claim_mode === 'direct_run' && actorLabel) {
     const ownStats = scResult.by_actor?.[scResult.actual_actor];
-    const countStr = ownStats && ownStats.direct_total > 0
-      ? ` ${ownStats.direct_executed}/${ownStats.direct_total}`
-      : '';
-    parts.push(`${actorLabel}${modeLabel}${countStr}`);
-  } else if (modeLabel) {
+    if (ownStats && ownStats.direct_records > 0) {
+      const countStr = ownStats.direct_total > 0
+        ? ` ${ownStats.direct_executed}/${ownStats.direct_total}`
+        : '';
+      parts.push(`${actorLabel}${modeLabel}${countStr}`);
+    }
+  } else if (scResult.claim_mode === 'waived' && modeLabel) {
+    parts.push(modeLabel);
+  } else if (scResult.claim_mode === 'unverified' && scResult.records?.length > 0 && modeLabel) {
     parts.push(modeLabel);
   }
   // If another actor also ran partial/timed-out tests, show separately without adding!

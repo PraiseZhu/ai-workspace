@@ -934,4 +934,28 @@ test('#724 关单前复核：closeout-preflight 输出交付主体并核对 --ev
   assert.equal(dupAndMissingRes.ready_for_closeout, false);
   assert.ok(dupAndMissingRes.delivery_verification.scope_check.problems.some((m) => m.includes('重复结果行')));
   assert.ok(dupAndMissingRes.delivery_verification.scope_check.problems.some((m) => m.includes('SC2')));
+
+  // R2-6 P2: 缺 result 或带尾空格的 '通过 ' 均不得绕过原件核验得到 scope_check.ok=true
+  for (const badSc of [
+    [{ id: 'SC1' }, { id: 'SC2' }],
+    [
+      { id: 'SC1', result: '通过 ', claim_mode: 'direct_run' },
+      { id: 'SC2', result: '通过 ', claim_mode: 'direct_run' },
+    ],
+  ]) {
+    const badResultRes = runCloseoutPreflight({
+      gh,
+      rootRef,
+      now: NOW,
+      syncReportPath: syncPath,
+      repoDirs: [`PraiseZhu/ai-workspace=${repoDir}`],
+      discoverRepos: false,
+      homeDir: root,
+      evidenceData: { sc: badSc },
+      originalsData: [],
+    });
+    assert.equal(badResultRes.delivery_verification.scope_check.checked, true);
+    assert.equal(badResultRes.delivery_verification.scope_check.ok, false);
+    assert.equal(badResultRes.ready_for_closeout, false);
+  }
 });
