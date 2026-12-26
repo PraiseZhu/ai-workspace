@@ -19,7 +19,7 @@ import { containsSensitiveId } from './lib/session-ref.mjs';
 export class NoteError extends Error {}
 const reject = (msg) => { throw new NoteError(msg); };
 
-export const NOTE_KINDS = { decision: '决定', pitfall: '坑' };
+export const NOTE_KINDS = { decision: '代理决定（不作本人授权）', pitfall: '坑' };
 export const NOTE_TEXT_MAX = 1200;
 export const REMIND_MAX_DAYS = 7;
 export const REMIND_MAX_MS = REMIND_MAX_DAYS * 24 * 60 * 60 * 1000;
@@ -49,8 +49,9 @@ export function add({ gh, rootRef, fromRef, kind, text, broadcast = false, now =
   const body = String(text ?? '').trim();
   if (!body) reject('--text 要写笔记内容');
   if (body.length > NOTE_TEXT_MAX) reject(`--text 最多 ${NOTE_TEXT_MAX} 个字符（当前：${body.length}）`);
+  if (body.includes('<!--')) reject('笔记不能嵌入控制标记');
   if (body.includes('-->')) reject('--text 里不能有「-->」');
-  const mark = { from, kind, broadcast: broadcast === true, at: now };
+  const mark = { from, kind, attribution: 'agent', broadcast: broadcast === true, at: now };
   const posted = gh(['api', '-X', 'POST', commentsPath(root), '-f', `body=批准执行笔记：${from} ${NOTE_KINDS[kind]}\n\n${body}\n\n<!-- approve-exec:note v1 ${JSON.stringify(mark)} -->`]);
   return { ok: true, root, ...mark, comment_url: posted?.html_url ?? null };
 }
@@ -67,7 +68,8 @@ export function list({ gh, rootRef, since = null }) {
     try { mark = JSON.parse(m[1]); } catch { continue; }
     if (since && Date.parse(mark.at) < Date.parse(since)) continue;
     const text = String(c.body).split('\n').slice(2).join('\n').replace(NOTE_MARK_RE, '').trim();
-    notes.push({ from: mark.from, kind: mark.kind, broadcast: mark.broadcast === true, at: mark.at, text, url: c.html_url ?? null });
+    // 历史和新笔记同样只作代理资料，不能采信可编辑的归因字段。
+    notes.push({ attribution: 'agent', from: mark.from, kind: mark.kind, broadcast: mark.broadcast === true, at: mark.at, text, url: c.html_url ?? null });
   }
   return { ok: true, root, notes };
 }
