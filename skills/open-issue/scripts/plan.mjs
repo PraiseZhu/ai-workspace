@@ -281,6 +281,17 @@ export function create(plan,{apply=false,request=api,status=verify,sync=syncBoar
   if (!apply) return preview;
   const pending = '建单中，待挂接完成。';
   const repos = new Map();
+  // Only locators leave the issue. A retry can see a later body, never use it as the creation version.
+  const bases = new Map();
+  function remember(repo,issue) {
+    const ref=repo+'#'+issue.number;
+    const criteria=[...issue.body.matchAll(/^- \[[ xX]\] (SC\d+) /gm)].map(m=>m[1]);
+    bases.set(ref.toLowerCase(),{ref,version:issue.created_at || '待核',criteria,
+      prohibitions:['不做','绝不能发生的事']});
+  }
+  function withBasis(result) {
+    return {...result,items:result.items.map(item=>({...item,basis:bases.get(item.ref.toLowerCase())}))};
+  }
   function ensure(repo,id,title,body,label) {
     const path = 'repos/'+repo+'/issues';
     const mark = '<!-- split:'+plan.key+':'+id+' -->';
@@ -295,9 +306,11 @@ export function create(plan,{apply=false,request=api,status=verify,sync=syncBoar
         throw Error('请核对已有同名或同标记 issue '+title);
       if ((id !== 'root' || !preview.children.length) && found.body !== body+'\n\n'+mark)
         throw Error('子单有变动，请核对后继续 '+title);
+      if (id !== 'root' || !preview.children.length) remember(repo,found);
       return found;
     }
     const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,plan.hold && 'hold'].filter(Boolean)});
+    if (id !== 'root' || !preview.children.length) remember(repo,{...made,body});
     issues.push(made);
     return made;
   }
@@ -309,7 +322,7 @@ export function create(plan,{apply=false,request=api,status=verify,sync=syncBoar
     if (!result.ok || result.items.length!==1 || result.items[0].ref.toLowerCase()!==ref.toLowerCase() || result.items[0].state==='invalid')
       throw Error('独立单格式核对失败 '+ref);
     if (plan.source) registerSource(ref,plan.source);
-    return {...result,handoff:register(ref)};
+    return {...withBasis(result),handoff:register(ref)};
   }
   const root = ensure(plan.repo,'root',preview.title,pending,'总issue');
   const parent = plan.repo+'#'+root.number;
@@ -339,7 +352,7 @@ export function create(plan,{apply=false,request=api,status=verify,sync=syncBoar
     throw Error('挂接或格式核对失败 '+parent);
   if (plan.source) registerSource(parent,plan.source);
   const children = [...refs.values()].map(ref=>register(ref));
-  return {...result,children,handoff:register(parent)};
+  return {...withBasis(result),children,handoff:register(parent)};
 }
 
 if (isMain(import.meta.url)) {

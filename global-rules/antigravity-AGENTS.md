@@ -10,6 +10,7 @@
 - **唯一业务源码根**：`<AI_AGENT_ROOT>/Claude/projects/Project <Name>/`（直接在目标仓或 `.worktrees/<name>/` 操作，先读目标仓 `AGENTS.md` / `CLAUDE.md`，绝不在 `Antigravity/projects/` 复制业务源码）。
 - **治理控制面**：`<AI_AGENT_ROOT>/Codex/{plans,reviews,references,history,ai-infra}/`。
 - **共用规则入口及按需阅读索引**为 `global-rules/CLAUDE.md`（勿内联）。以下路径相对 `<AI_AGENT_ROOT>/Claude/capabilities/source/`，按任务读取对应规则。
+  - 开工、变更与恢复沿用 `global-rules/CLAUDE.md`「开工、变更与恢复」，从原任务接续。
   - PR、推送、转 Ready、合并和界面三问及证据读 `rules-lib/pr-discipline.md`。改前截图在动代码前截。审查分级和密钥目录读 `global-rules/CLAUDE.md`。
   - 任务 issue、PR 正文读 `global-rules/task-issue-detail.md`，测试判据和跨机送测读 `global-rules/testing-standard.md`。
   - 跨机派工、选网关或进入 Windows PC 和云主机前读 `global-rules/fleet-topology.md`。派独立会话、创作交付读 `rules-lib/sessions.md`。

@@ -18,9 +18,15 @@ const save=(name,text)=>{const file=dir+'/'+name;writeFileSync(file,text);return
 const template=save('template','## 仓库专用\n\n人工说明不动');
 const mock=save('gh',`#!/usr/bin/env node
 const [kind,action,num]=process.argv.slice(2);
-const {task,upstream,pr,extra,current}=JSON.parse(process.env.FIXTURE);
+const {task,upstream,pr,extra,current,history=[]}=JSON.parse(process.env.FIXTURE);
 const event=p=>({source:{issue:{...p,pull_request:{url:"pull"},repository_url:'https://api.github.com/repos/example-org/lib'}}});
-if(kind==='issue') console.log(JSON.stringify(num==='1'?{body:task}:upstream));
+if(kind==='api' && action==='graphql'){
+  const createdAt='2030-01-01T00:00:00Z';
+  const nodes=history.map((diff,i)=>({diff,editedAt:'2030-01-0'+(i+1)+'T00:00:00Z'})).reverse();
+  console.log(JSON.stringify({data:{repository:{issue:{body:task,createdAt,lastEditedAt:nodes[0]?.editedAt??null,
+    userContentEdits:{nodes,totalCount:nodes.length}}}}}));
+}
+else if(kind==='issue') console.log(JSON.stringify(num==='1'?{body:task}:upstream));
 else if(kind==='api' && action.includes('lib/issues/9/timeline')) console.log(JSON.stringify([pr?[event(pr)]:[],extra?[event(extra)]:[]]));
 else if(kind==='pr' && num==='77') {
   const fields=process.argv.at(-1).split(',');
@@ -195,4 +201,30 @@ test('同一矛盾依赖在开单、正文生成与转正式三处均被拒绝',
     run(['make',ref,'--issue-file',file],{},/依赖解析失败/);
     run(['check','--stage','ready',ready,ref,'--issue-file',file],{},/依赖解析失败/);
   }
+});
+
+test('双方同步换义、删除、合法修订与排版，按 GitHub 历史定位受影响证据',()=>{
+  const first=original.replace('## 参考','- [ ] SC2 保留币种。验证：unit（测试点：币种）\n\n## 参考');
+  const formatted=first.replace('- [ ] SC1 金额','- [x] **SC1**   金额');
+  const revised=first.replace('金额按分返回','金额按元返回');
+  const refresh=(task,history)=>{
+    const body=run(['make',ref,'--issue-file',save('both-issue',task)]).replaceAll('待验证 | —','通过 | `node test` → exit 0');
+    return run(['make',ref,'--refresh',save('both',body)],{task,history});
+  };
+  assert.notEqual(first,revised);
+  const changed=refresh(revised,[first,revised]);
+  assert.match(changed,/SC1 金额按元返回.*待验证 .*须复测/);
+  assert.match(changed,/SC2 保留币种.*通过/);
+  assert.match(changed,/验收变更.*SC1.*2030-01-01.*2030-01-02/);
+  assert.doesNotMatch(refresh(formatted,[first,formatted]),/验收变更|须复测/);
+  assert.doesNotMatch(refresh(first,[]),/验收变更|须复测/);
+  assert.match(refresh(original,[first,original]),/验收变更.*SC2.*删除/);
+  const danger=first.replace('- 不得改写原价','- 允许改写原价');
+  assert.match(refresh(danger,[first,danger]),/绝不能发生的事.*SC1.*SC2/);
+  assert.match(refresh(revised,[null,revised]),/首版待核/);
+  const approved=revised.replace('## 参考','## 变更记录\nSC1 修订依据见原决定\n\n## 参考');
+  const output=refresh(approved,[first,revised,approved]);
+  assert.match(output,/SC1.*待验证 .*须复测/);
+  assert.match(output,/验收变更.*2030-01-01.*2030-01-02/);
+  assert.match(run(['set',ref,save('reviewed',output),'SC1','通过','`retest` → exit 0'],{task:approved}),/SC1 金额按元返回.*通过.*retest/);
 });
