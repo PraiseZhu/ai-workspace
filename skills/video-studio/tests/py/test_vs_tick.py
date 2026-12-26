@@ -955,6 +955,35 @@ class WatchTest(TickTestBase):
 
 
 class InboxTests(unittest.TestCase):
+    def pre_plan(self, root, messages):
+        lead = dict(id="here::lead", online=True, producing=False,
+                    current_route=dict(model="gpt-6.3-astra", harness="codex"))
+        film = dict(ref="demo", lead=lead["id"], preproduction=True, candidates=[lead], makers=[], complete=True)
+        queue = [dict(id=str(i), source="session", sender=lead["id"], at=0, ref="demo", text=text)
+                 for i, text in enumerate(messages)]
+        return vs_tick.inbox_step(root, dict(build="here::build", films=[film], queue=queue), 100)
+
+    def test_preproduction_return_includes_four_titles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            body = "用哪组提示词？"
+            plan = self.pre_plan(root, [body])
+            client = FakeClient()
+            env = {**os.environ, "VIDEO_STUDIO_SELF_DEVICE": "here"}
+            outcome = vs_tick.dispatch_inbox_actions(client, plan, {"0": body}, root, env, "here::build")
+            self.assertEqual(outcome, "returned")
+            self.assertEqual(client.dispatched_to(), ["lead"])
+            message = client.calls[0][1]["message"]
+            self.assertIn("重发", message)
+            for title in ["改范围签字", "开拍交定稿", "成片终验", "事故或卡住"]:
+                self.assertIn("[视频] " + title, message)
+
+    def test_preproduction_four_titles_stay_with_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            messages = ["[视频] " + title + " demo" for title in ["改范围签字", "开拍交定稿", "成片终验", "事故或卡住"]]
+            self.assertEqual(self.pre_plan(Path(tmp), messages)["actions"], [])
+
+
     def test_alert_failure_does_not_strand_forward_and_retries(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
