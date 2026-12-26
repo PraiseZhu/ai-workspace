@@ -127,7 +127,7 @@ _gh_body_guard_check() {
 #     check-pr-body.sh --stage open；Mivo 两个仓必须 --draft；--base 支持 main、integration/issue-<号> 和任务首行指定的发布分支。
 #   - gh pr ready：跑 check-pr-body.sh --stage ready <owner/repo#PR号> <issue>（--undo 不查）。
 #   - gh pr merge：全部检查跑完且是 SUCCESS/NEUTRAL/SKIPPED，mergeStateStatus 是 CLEAN/HAS_HOOKS；
-#     --admin 要 GH_MERGE_ADMIN_OK=1（带授权的 admin 合并不再看 mergeStateStatus，检查仍要全绿）。
+#     --admin 在没有独立原件读取能力的 Shell 内待核，环境变量不能授权。
 #   - gh pr review --approve：只能批准当前登录账号自己开的 PR。
 # 目标仓：PR 选择器是 http(s) 链接时以链接为准（gh 自己也是，-R 被忽略）；否则依次取 -R/--repo、GH_REPO、
 # git remote origin；判断不了就放行并在 stderr 说明。`gh pr new` 是 gh pr create 的别名，按 create 查。
@@ -422,9 +422,9 @@ _gh_flow_guard_check() {
   [ -n "$help" ] && return 0
   [ "$verb" = "review" ] && [ -z "$approve" ] && return 0
   [ "$verb" = "ready" ] && [ -n "$undo" ] && return 0
-  [ "$verb" = "merge" ] && [ -n "$disable_auto" ] && return 0
+  [ "$verb" = "merge" ] && [ -n "$disable_auto" ] && [ -z "$admin" ] && return 0
 
-  if [ "${GH_BODY_GUARD_OVERRIDE:-}" = "1" ]; then
+  if [ "$verb" != "merge" ] && [ "${GH_BODY_GUARD_OVERRIDE:-}" = "1" ]; then
     printf '%s\n' "[GhFlowGuard] 已跳过 gh 检查（GH_BODY_GUARD_OVERRIDE）：gh pr $verb" >&2
     return 0
   fi
@@ -446,6 +446,11 @@ _gh_flow_guard_check() {
     repo="$(_gh_flow_repo_of "$GH_REPO")"
   else
     repo="$(_gh_flow_repo_of "$(command git config --get remote.origin.url 2>/dev/null)")"
+  fi
+  if [ -z "$repo" ] && [ -n "$admin" ]; then
+    _GH_BODY_GUARD_WHY="无法核实管理员合并目标和当次授权。"
+    _GH_FLOW_NEXT='gh pr view'
+    return 1
   fi
   if [ -z "$repo" ]; then
     printf '%s\n' "[GhFlowGuard] gh 流程检查跳过：无法判断目标仓" >&2
@@ -587,8 +592,8 @@ _gh_flow_guard_check() {
       fi
       ;;
     merge)
-      if [ -n "$admin" ] && [ "${GH_MERGE_ADMIN_OK:-}" != "1" ]; then
-        _GH_BODY_GUARD_WHY="gh pr merge --admin 要用户当次授权：确认后在命令前加 GH_MERGE_ADMIN_OK=1。"
+      if [ -n "$admin" ]; then
+        _GH_BODY_GUARD_WHY="gh pr merge --admin 缺少受信宿主回读的当次授权，暂停执行。"
         _GH_FLOW_NEXT='gh pr merge --help'
         return 1
       fi

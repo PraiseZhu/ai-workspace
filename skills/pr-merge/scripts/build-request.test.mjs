@@ -461,3 +461,18 @@ test('无检查例外仅覆盖同一 PR 当前版本，撤回后不再列入直�
   comments.push({ user: 'test', body: '收回授权' })
   assert.equal(run(HEAD).direct.length, 0)
 })
+
+test('派发和接管后重新读取 PR，换分支、任务或提交均退回', () => {
+  const repo = 'example/demo'
+  const scope = { root: repo + '#3', task: repo + '#2', base: 'main', head: HEAD }
+  const pr = { login: 'PraiseZhu', state: 'open', merged: false, draft: false,
+    head: HEAD, base: 'main', body: '任务 issue：' + scope.task }
+  const run = patch => buildRequest(input([{ repo, number: 1, scope }]), {
+    gh: fakeGh({ prs: { [repo + '#1']: { ...pr, ...patch } } }),
+  })
+  assert.equal(run({}).direct.length, 1)
+  for (const patch of [{ draft: true }, { base: 'release' }, { head: 'b'.repeat(40) },
+    { body: '任务 issue：example/demo#7' }, { body: pr.body + '\n' + pr.body }]) {
+    assert.match(run(patch).returned[0].reason, /重新核实/)
+  }
+})

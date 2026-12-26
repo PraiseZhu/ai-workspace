@@ -45,6 +45,10 @@ expect('只改标题放行', 'gh issue edit 1 --title 新标题', false);
 expect('不是 gh issue/pr 放行', 'echo --body ""', false);
 expect('OVERRIDE 放行', 'GH_BODY_GUARD_OVERRIDE=1 gh issue edit 1 --body ""', false);
 
+expect('正文开关不授予管理员合并', 'GH_BODY_GUARD_OVERRIDE=1 gh pr merge 1 --admin', true);
+expect('显式启用管理员合并', 'gh pr merge 1 --admin=true', true);
+expect('普通合并', 'gh pr merge 1 --admin=false', false);
+
 // 端到端：走 stdin 协议，拦截时输出 deny
 const out = execFileSync('node', [HOOK], { input: JSON.stringify({ tool_input: { command: 'gh issue edit 1 --body ""' }, cwd: dir }), encoding: 'utf8' });
 const denied = JSON.parse(out).hookSpecificOutput?.permissionDecision === 'deny';

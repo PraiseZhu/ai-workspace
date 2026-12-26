@@ -45,6 +45,10 @@ function resolvePath(raw, cwd) {
 
 /** 返回拒绝原因；没问题返回 null。 */
 function check(command, cwd) {
+  // 静态钩子看不到可信原件。正文豁免不能授权合并。
+  if (/\bgh\s+pr\s+merge\b[^;&|\n]*?\s["']?--admin(?:=(?:1|[Tt](?:rue|RUE)?))?["']?(?=\s|$|[;&|])/.test(command)) {
+    return '管理员合并缺少受信宿主回读的当次授权，暂停执行。';
+  }
   if (/\bGH_BODY_GUARD_OVERRIDE=1\b/.test(command)) return null;
   const segments = command.split(/&&|\|\||;|\n|\|/);
   for (const seg of segments) {
@@ -77,10 +81,10 @@ if (require.main === module) {
   process.stdin.on('end', () => {
     const input = parseInput(raw);
     const command = input?.tool_input?.command || '';
-    if (!GH_RE.test(command)) return;
+
     const why = check(command, input?.cwd);
     if (!why) return;
-    const reason =
+    const reason = why.includes('管理员合并') ? why :
       `[GhBodyGuard] ${why}\n` +
       '做法：先单独一步把正文写进文件，确认非空、有二级标题，再用 gh … --body-file <文件>。\n' +
       '确实要这样写时，在命令里加 GH_BODY_GUARD_OVERRIDE=1。';

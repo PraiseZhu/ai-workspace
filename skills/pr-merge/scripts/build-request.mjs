@@ -126,6 +126,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       number,
       after: (p.after ?? []).map((a) => String(a).toLowerCase()),
       exception: p.exception,
+      scope: p.scope,
       lead_verdict: parseLeadVerdict(p.lead_verdict, `${repo}#${number}`),
     }
   })
@@ -145,7 +146,7 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
       continue
     }
     const mivo = MIVO_REPOS.has(repoLower)
-    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha}']))
+    const pr = JSON.parse(gh(['api', `repos/${e.repo}/pulls/${e.number}`, '--jq', '{login: .user.login, state: .state, merged: .merged, head: .head.sha, base: .base.ref, body: .body, draft: .draft}']))
     const authors = mivo ? MIVO_AUTHORS : [AUTHOR]
     if (!authors.includes(pr.login)) { returned.push({ id, reason: `作者不是 ${authors.join(' 或 ')}（实际 ${pr.login}）` }); continue }
     if (pr.merged) { returned.push({ id, reason: 'PR 已合并' }); continue }
@@ -157,6 +158,18 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
     if (e.lead_verdict && String(pr.head ?? '').toLowerCase() !== e.lead_verdict.head) {
       returned.push({ id, reason: `PR head 已变化（lead 判定 ${e.lead_verdict.head}，当前 ${pr.head}），lead 授权已失效` })
       continue
+    }
+    // 派发快照只用于发现漂移，不能代替授权原件或给其他 PR 放行。
+    if (e.scope !== undefined) {
+      const tasks = String(pr.body ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)
+        .map(line => /^任务 issue：(\S+#\d+)$/.exec(line.trim())?.[1]).filter(Boolean)
+      const scope = e.scope
+      if (!scope || !SHA40_RE.test(scope.head) || scope.head !== pr.head || pr.draft !== false ||
+          !scope.base || scope.base !== pr.base || tasks.length !== 1 ||
+          tasks[0].toLowerCase() !== scope.task?.toLowerCase()) {
+        returned.push({ id, reason: '派发时的提交、目标分支或任务已变化，重新核实范围和审测' })
+        continue
+      }
     }
     let basis
     if (e.exception !== undefined) {
