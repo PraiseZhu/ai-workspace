@@ -1,5 +1,6 @@
 // #752 SC3 & SC4：交付包与工程归档区分、逐项外传授权边界、分卷与独立回读校验、脱离工作目录的恢复索引，
 // 以及验收后预览清单、多重防误删护栏（Git/软硬链/路径替换/占位/跨项目引用/在制占用/远端变更）与幂等回收验证。
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,6 +9,7 @@ import {
   linkSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -450,6 +452,7 @@ test('SC4 回收预览、受保护项跳过、删前复核路径替换/远端变
     // 预览清单：只读不删，列出 d1, d2, d3Swap（d4Cross 因跨项目引用被跳过，其余 Git/软硬链/占位/未知全跳过）
     const preview = previewReclaim(f.filmDir, {
       indexPath: verified.detached_index_path,
+      readbackDir: store.dir,
       remoteState: store.state(),
       otherFilmDirs: [otherFilm],
       env: f.env,
@@ -495,6 +498,7 @@ test('SC4 回收预览、受保护项跳过、删前复核路径替换/远端变
     const run1 = executeReclaim(f.filmDir, {
       plan: preview,
       indexPath: verified.detached_index_path,
+      readbackDir: store.dir,
       remoteState: store.state(),
       otherFilmDirs: [otherFilm],
       approveReclaim: true,
@@ -511,6 +515,7 @@ test('SC4 回收预览、受保护项跳过、删前复核路径替换/远端变
     const run2 = executeReclaim(f.filmDir, {
       plan: preview,
       indexPath: verified.detached_index_path,
+      readbackDir: store.dir,
       remoteState: store.state(),
       otherFilmDirs: [otherFilm],
       approveReclaim: true,
@@ -526,6 +531,7 @@ test('SC4 回收预览、受保护项跳过、删前复核路径替换/远端变
     const run3 = executeReclaim(f.filmDir, {
       plan: preview,
       indexPath: verified.detached_index_path,
+      readbackDir: store.dir,
       remoteState: store.state(),
       otherFilmDirs: [otherFilm],
       approveReclaim: true,
@@ -583,7 +589,7 @@ test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只�
     const delivBuf = readFileSync(delivAbs);
     store.put('drv-live-1', delivBuf, { target_folder: 'VideoStudio/片子/synth-film/交付/', version: 'v1' });
 
-    const verified = verifyArchiveManifest(f.filmDir, {
+    const options = {
       manifest: {
         schema: 1,
         manifest_id: 'arc-live-1',
@@ -606,15 +612,74 @@ test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只�
       readbackDir: store.dir,
       remoteState: store.state(),
       env: f.env,
+    };
+    const stale = verifyArchiveManifest(f.filmDir, {
+      ...options, manifest: { ...options.manifest, project_version: 'g3-v999' },
     });
+    assert.equal(stale.code, 'PROJECT_VERSION_MISMATCH');
+    assert.equal(stale.detached_index_path, null);
+    const moved = structuredClone(options);
+    moved.manifest.target_folder = 'other/';
+    moved.manifest.entries[0].remote.target_folder = 'other/';
+    moved.remoteState.objects['drv-live-1'].target_folder = 'other/';
+    assert.equal(verifyArchiveManifest(f.filmDir, moved).code, 'REMOTE_TARGET_MISMATCH');
+    const alias = store.state();
+    alias.objects['drv-live-1'] = { ...alias.objects['drv-live-1'], local_file: delivAbs };
+    const self = verifyArchiveManifest(f.filmDir, { ...options, remoteState: alias });
+    assert.equal(self.ok, false, '原件不能充当独立回读');
+    assert.equal(self.detached_index_path, null);
+    const verified = verifyArchiveManifest(f.filmDir, options);
     assert.equal(verified.ok, true);
+
+    const inputs = { indexPath: verified.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env };
+    const forged = { ...verified.recovery_index, manifest_id: 'manual' };
+    assert.throws(() => previewReclaim(f.filmDir, { ...inputs, index: forged }), { ruleCode: 'RECOVERY_INDEX_UNBOUND' });
+    const original = readFileSync(inputs.indexPath);
+    writeFileSync(inputs.indexPath, JSON.stringify(forged));
+    assert.throws(() => previewReclaim(f.filmDir, inputs), { ruleCode: 'RECOVERY_INDEX_UNBOUND' });
+    writeFileSync(inputs.indexPath, original);
+    assert.throws(() => verifyArchiveManifest(f.filmDir, {
+      ...options, manifest: { ...options.manifest, manifest_id: '../outside' },
+    }), { ruleCode: 'UNSAFE_MANIFEST_ID' });
 
     const plan = previewReclaim(f.filmDir, {
       indexPath: verified.detached_index_path,
+      readbackDir: store.dir,
       remoteState: store.state(),
       env: f.env,
     });
     assert.equal(plan.candidate_count, 1);
+
+    assert.throws(() => executeReclaim(f.filmDir, {
+      ...inputs, plan: { ...plan, candidates: [] }, approveReclaim: true,
+    }), { ruleCode: 'PLAN_MISMATCH' });
+    const execute = () => executeReclaim(f.filmDir, {
+      plan, indexPath: verified.detached_index_path, readbackDir: store.dir,
+      remoteState: store.state(), approveReclaim: true, env: f.env,
+    });
+    writeFileSync(join(store.dir, 'drv-live-1'), Buffer.alloc(delivBuf.length, 42));
+    assert.equal(execute().reclaimed_count, 0, '快照不变但回读内容漂移时保留原件');
+    assert.equal(existsSync(delivAbs), true);
+    writeFileSync(join(store.dir, 'drv-live-1'), delivBuf);
+
+    // 预览后新增的嵌套仓库也要保护，进程意外退出遗留的锁应能安全接管。
+    const editDir = join(f.filmDir, 'edit');
+    execFileSync('git', ['init', '-q', editDir]);
+    execFileSync('git', ['-C', editDir, 'add', 'delivery.mp4']);
+    const { resolveStateDir } = await loadSandboxLib(f.signing, 'paths.mjs');
+    const hash = createHash('sha256').update(realpathSync(f.filmDir)).digest('hex').slice(0, 24);
+    const lock = join(resolveStateDir({ env: f.env }), 'reclaim-locks', 'lock-' + hash);
+    mkdirSync(lock, { recursive: true });
+    const owner = join(lock, 'owner.json');
+    writeFileSync(owner, JSON.stringify({ pid: process.pid }));
+    assert.throws(execute, { ruleCode: 'IN_USE_OR_RACE' });
+    const deadPid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
+    writeFileSync(owner, JSON.stringify({ pid: deadPid }));
+    const nested = execute();
+    assert.equal(nested.reclaimed_count, 0);
+    assert.equal(nested.skipped[0].code, 'GIT_TRACKED');
+    assert.equal(existsSync(delivAbs), true);
+    rmSync(join(editDir, '.git'), { recursive: true });
 
     // 执行前远端版本漂移为 v2
     const driftedState = store.state();

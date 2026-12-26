@@ -82,9 +82,10 @@ vs.mjs cloud record --film <目录> --file <交付文件> --drive-id <云端文�
 - 清单、文件名、大小、云端占位文件（`.icloud` / `.gdoc` 等）与自填回执均不足以证明可恢复。回收前必须运行：
 
 ```text
-vs.mjs storage archive-verify --film <目录> --manifest <清单.json> --readback-dir <独立回读目录> [--remote-state <远端状态.json>] [--json]
+vs.mjs storage archive-verify --film <目录> --manifest <清单.json> --readback-dir <独立回读目录> --remote-state <远端状态.json> [--json]
 ```
 
+- 清单的 `project_version` 使用当前关卡 3 签名版本（如 `g3-v2`）。按片子代号分别核对交付和工程目录，清单与远端填写相同的错误目录也会被拒绝。
 - 校验核对远端存在、可读、未进回收站、目标目录与版本一致；多卷分卷须齐全并经纯 Node 安全解包（拒绝路径穿越、软硬链接与覆盖碰撞），逐件核对字节长度、`sha256` 与 `md5`。
 - 校验通过后在工作目录外（`$VIDEO_STUDIO_STATE_DIR/recovery-indexes/<代号>/<manifest_id>.json`）写入**脱离工作目录的恢复索引**，回收工作副本后仍可独立读取。断网、缺授权、回读不符、缺卷或终验未通过时一律保留本地副本并给出具体原因。
 
@@ -94,8 +95,9 @@ vs.mjs storage archive-verify --film <目录> --manifest <清单.json> --readbac
 
 1. **前置条件缺一不可**：最新 `accept-<N>.json` 通过且绑定当前关卡 3 版本；关卡 3 非 `archive: local`；脱离工作目录的恢复索引 `restore_verified: true`；获得显式回收批准（`--approve-reclaim`）；工作目录不是同步盘、镜像、串流、占位或未知根。
 2. **先预览再执行**：
-   - `vs.mjs storage reclaim-preview --film <目录> --index <恢复索引.json> [--other-films <目录,...>] [--remote-state <远端状态.json>] [--json]`：只读列出待回收清单与跳过原因。
-   - `vs.mjs storage reclaim-exec --film <目录> --plan <预览.json> --index <恢复索引.json> --approve-reclaim [--other-films <目录,...>] [--remote-state <远端状态.json>] [--json]`：持独占锁逐项复查路径链、挂载设备号、`inode`、内容 `sha256`、Git 受跟踪状态、在制/排队/渲染/编辑占用、跨项目引用与远端实时状态后再删除。
+   - 仅用本次从获准远端独立下载的目录和状态快照，原件、链接和手填索引均不可用。预览和执行时都要重新读回并比对内容。旧索引缺少核验记录时先重跑归档核验。
+   - `vs.mjs storage reclaim-preview --film <目录> --index <恢复索引.json> [--other-films <目录,...>] --readback-dir <独立回读目录> --remote-state <远端状态.json> [--json]`：只读列出待回收清单与跳过原因。
+   - `vs.mjs storage reclaim-exec --film <目录> --plan <预览.json> --index <恢复索引.json> --approve-reclaim [--other-films <目录,...>] --readback-dir <独立回读目录> --remote-state <远端状态.json> [--json]`：持独占锁逐项复查路径链、挂载设备号、`inode`、内容 `sha256`、Git 受跟踪状态、在制/排队/渲染/编辑占用、跨项目引用与远端实时状态后再删除。
 3. **自动跳过项**：Git 受跟踪文件、软硬链接、路径替换、云端占位、未知文件、未在已证实归档清单内的文件、在制或跨项目引用素材、受保护控制文件（`film.json`、`approvals/`、`acceptance/`、`assets.json` 等）。绝不删云端对象，也不靠重建 `assets.json` 掩盖缺失。
 4. **中断重试与双口径报告**：每回收一件即追加进度日志，中断后重跑重查未完成项，完成后再跑回收数量恒为 `0`。报告**分开输出** `logical_bytes_reclaimed`（文件逻辑长度合计）与 `volume_free_before_bytes` / `volume_free_after_bytes` / `volume_free_delta_bytes`（同卷实测可用量差值；APFS 共享块、快照或并发写入可能使实测差值为零或为负）。
 
@@ -104,7 +106,7 @@ vs.mjs storage archive-verify --film <目录> --manifest <清单.json> --readbac
 仅凭脱离工作目录的恢复索引即可把归档内容恢复到干净目标目录并逐件核对摘要、剪辑工程引用及远端未变：
 
 ```text
-vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --readback-dir <独立回读目录> [--remote-state <远端状态.json>] [--json]
+vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --readback-dir <独立回读目录> --remote-state <远端状态.json> [--json]
 ```
 
 撤销代码无法找回已删除的本地文件；需要恢复时一律按恢复索引执行 `storage restore` 并复核摘要。

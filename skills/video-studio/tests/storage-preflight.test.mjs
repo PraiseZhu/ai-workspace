@@ -1,5 +1,6 @@
 // #752 SC1 & SC2：工作卷空间预检、共享容量池约束、并发原子预留、重试与扩量重查、异常退出写入者保护，
 // 以及 init / adopt / order / render / assemble 真实入口的低空间拦截与换卷续跑验证。
+import { collectOrder } from '../scripts/lib/orders.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -409,6 +410,19 @@ test('SC2 真实入口（init / order add / render）低空间拦截且不产生
     assert.equal(ordOk.status, 0, ordOk.stdout + ordOk.stderr);
     assert.equal(JSON.parse(ordOk.stdout).ok, true);
     assert.ok(readFileSync(existingArtifact).equals(beforeArtifactBuf));
+
+    // 收取回执期间另一个任务不能再次占用这份空间，异常返回后预留应释放。
+    const stop = new Error('stop before importing receipt');
+    assert.throws(() => collectOrder(lowProj, {
+      orderId: 'ORD-OK-1',
+      get receiptPath() {
+        assert.throws(() => acquireStorageReservation(lowProj, {
+          env: envWithApprovals, taskKey: 'concurrent', estimatedGb: 50,
+        }), { ruleCode: 'STORAGE_INSUFFICIENT' });
+        throw stop;
+      },
+    }, { env: envWithApprovals, storage: { estimatedGb: 50 } }), (err) => err === stop);
+    assert.equal(listStorageReservations({ env: envWithApprovals }).count, 0);
 
     // 3d. 重试下单（--supersedes）低空间仍不得绕过检查，不追加重试订单
     const ordersBeforeRetry = readFileSync(join(lowProj, 'orders.jsonl'), 'utf8');

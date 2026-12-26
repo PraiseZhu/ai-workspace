@@ -15,6 +15,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  realpathSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -23,7 +24,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { verifyGate } from './approvals.mjs';
 import {
@@ -648,7 +649,12 @@ export function planArchive(
 
 // ---------- 独立回读通道适配器 ----------
 
-export function createReadbackChannel({ readbackDir, remoteState, networkAvailable = true } = {}) {
+function insideDirectory(root, file) {
+  const rel = relative(root, file);
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+}
+
+export function createReadbackChannel({ readbackDir, filmDir, remoteState, networkAvailable = true } = {}) {
   const stateMap = new Map();
   if (remoteState && typeof remoteState === 'object') {
     const objs = Array.isArray(remoteState.objects)
@@ -695,21 +701,31 @@ export function createReadbackChannel({ readbackDir, remoteState, networkAvailab
       if (meta && meta.readable === false) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_UNREADABLE', `远端对象不可读：${objectId}`);
       }
-      const candidates = [];
-      if (meta?.local_file) {
-        candidates.push(isAbsolute(meta.local_file) ? meta.local_file : readbackDir ? join(resolve(readbackDir), meta.local_file) : resolve(meta.local_file));
-      }
+      // 远端清单不能自行指定本机原件作为下载结果。只读显式指定的独立目录。
       if (readbackDir) {
-        const safeId = basename(String(objectId));
-        if (safeId !== objectId || safeId === '.' || safeId === '..') {
-          throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_REMOTE_ID', `远端对象标识非法：${objectId}`);
+        const root = realpathSync(readbackDir);
+        const id = String(objectId);
+        if (!id || basename(id) !== id || id === '.' || id === '..') {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_REMOTE_ID', '远端对象标识非法');
         }
-        candidates.push(join(resolve(readbackDir), safeId));
-      }
-      for (const p of candidates) {
-        const st = lstatOrNull(p);
-        if (st && st.isFile() && !st.isSymbolicLink()) {
-          return readFileSync(p);
+        const path = resolve(root, meta?.local_file || id);
+        const st = lstatOrNull(path);
+        if (st) {
+          const real = realpathSync(path);
+          if (!st.isFile() || st.nlink !== 1 || !insideDirectory(root, real) ||
+              (filmDir && insideDirectory(realpathSync(filmDir), real))) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_READBACK', '回读文件须独立于工作目录且不能是链接');
+          }
+          const fd = openSync(real, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+          try {
+            const current = fstatSync(fd);
+            if (current.dev !== st.dev || current.ino !== st.ino || current.nlink !== 1) {
+              throw new VsError(EXIT_CODES.CHECK_FAILED, 'READBACK_CHANGED', '回读文件已被替换');
+            }
+            return readFileSync(fd);
+          } finally {
+            closeSync(fd);
+          }
         }
       }
       throw new VsError(
@@ -738,14 +754,14 @@ function validateRemoteMeta(meta, expected, label) {
   if (meta.service && meta.service !== CLOUD_SERVICE) {
     return { ok: false, code: 'REMOTE_SERVICE_MISMATCH', reason: `${label} 远端服务不符（${meta.service}）` };
   }
-  if (expected.target_folder && meta.target_folder && meta.target_folder !== expected.target_folder) {
+  if (expected.target_folder && meta.target_folder !== expected.target_folder) {
     return {
       ok: false,
       code: 'REMOTE_TARGET_MISMATCH',
       reason: `${label} 远端目录不符：预期 ${expected.target_folder}，实际 ${meta.target_folder}`,
     };
   }
-  if (expected.version && meta.version && String(meta.version) !== String(expected.version)) {
+  if (expected.version && String(meta.version) !== String(expected.version)) {
     return {
       ok: false,
       code: 'REMOTE_VERSION_MISMATCH',
@@ -818,13 +834,16 @@ export function verifyArchiveManifest(
   const loadedRemoteState =
     remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
   const activeChannel =
-    channel || createReadbackChannel({ readbackDir, remoteState: loadedRemoteState, networkAvailable });
+    channel || createReadbackChannel({ filmDir: dir, readbackDir, remoteState: loadedRemoteState, networkAvailable });
 
   const codename = String(loadedManifest.codename || '').trim();
   const projectVersion = String(loadedManifest.project_version || '').trim();
   const archiveKind = String(loadedManifest.archive_kind || '').trim();
   const targetFolder = String(loadedManifest.target_folder || '').trim();
   const manifestId = String(loadedManifest.manifest_id || '').trim() || `arc-${randomBytes(4).toString('hex')}`;
+  if (basename(manifestId) !== manifestId || manifestId.includes('\\') || manifestId.includes('\0')) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSAFE_MANIFEST_ID', '归档清单标识不能包含路径');
+  }
 
   const failures = [];
   const verifiedEntries = [];
@@ -838,6 +857,12 @@ export function verifyArchiveManifest(
   }
   if (!ARCHIVE_KINDS.includes(archiveKind)) {
     failures.push({ scope: 'manifest', code: 'INVALID_ARCHIVE_KIND', reason: `清单 archive_kind 无效：${archiveKind}` });
+  }
+
+  const deliveryFolder = cloudTargetFolder(film.codename);
+  const projectFolder = projectArchiveTargetFolder(film.codename);
+  if (targetFolder !== (archiveKind === 'delivery' ? deliveryFolder : projectFolder)) {
+    failures.push({ scope: 'manifest', code: 'REMOTE_TARGET_MISMATCH', reason: '归档目录与片子代号、归档类型不符' });
   }
 
   // 核对授权与本机只留约束（g3 archive=local 不得按云端恢复通过）
@@ -857,6 +882,10 @@ export function verifyArchiveManifest(
       code: err?.ruleCode || 'G3_NOT_APPROVED',
       reason: `关卡 3 验签未通过：${err?.message || '缺失'}`,
     });
+  }
+
+  if (g3 && projectVersion !== `g3-v${g3.version}`) {
+    failures.push({ scope: 'manifest', code: 'PROJECT_VERSION_MISMATCH', reason: '归档清单与当前关卡 3 签名版本不符' });
   }
 
   // 核对终验是否已通过（由 accept-<N>.json 提供统一核验结果）
@@ -930,6 +959,9 @@ export function verifyArchiveManifest(
       for (let i = 1; i <= expectedTotal; i += 1) {
         const part = partMap.get(i);
         try {
+          if ((part.target_folder || targetFolder) !== targetFolder) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_TARGET_MISMATCH', '分卷目录与清单归档目录不符');
+          }
           const meta = activeChannel.statRemote(part.object_id);
           const metaCheck = validateRemoteMeta(
             meta,
@@ -1071,6 +1103,13 @@ export function verifyArchiveManifest(
       }
       if (/^refs\/photos\//i.test(relPath)) {
         failures.push({ scope: relPath, code: 'PHOTOS_FORBIDDEN', reason: `真人照片禁止上云：${relPath}` });
+        continue;
+      }
+
+      const expectedFolder = classifyAssetCategory(relPath) === 'delivery' ? deliveryFolder : projectFolder;
+      if ((entry.remote?.target_folder || targetFolder) !== expectedFolder ||
+          (entry.packaging === 'volume_member' && expectedFolder !== targetFolder)) {
+        failures.push({ scope: relPath, code: 'REMOTE_TARGET_MISMATCH', reason: '素材与所属归档目录不符' });
         continue;
       }
 
@@ -1256,7 +1295,16 @@ export function verifyArchiveManifest(
   let detachedIndexPath = null;
   if (allOk && writeIndex) {
     const idxDir = recoveryIndexDir(film.codename, { env });
+    if (insideDirectory(realpathSync(dir), realpathSync(idxDir))) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSAFE_INDEX_ROOT', '恢复索引必须位于工作目录外');
+    }
     detachedIndexPath = writeSafeJsonFile(join(idxDir, `${manifestId}.json`), recoveryIndex);
+    // 回收只采信本次独立核验登记的索引，不能仅凭输入中的 restore_verified。
+    const receipts = join(idxDir, 'verified');
+    writeSafeJsonFile(join(receipts, `${manifestId}.json`), {
+      root: realpathSync(dir),
+      digest: sha256Buffer(Buffer.from(JSON.stringify(recoveryIndex))),
+    });
   }
 
   return {

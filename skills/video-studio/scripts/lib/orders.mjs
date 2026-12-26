@@ -737,7 +737,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
     return { ok: true, already_collected: true, record: existingCollect };
   }
 
-  withStorageReservationSync(
+  return withStorageReservationSync(
     dir,
     {
       ...(opts.storage || {}),
@@ -748,126 +748,126 @@ function collectOrderLocked(filmDir, params, opts = {}) {
       operation: 'order_collect',
       estimateContext: { width: 1920, height: 1080, fps: Number(filmObj.fps) || 24, durationSec: Number(orig.duration_sec) || 5 },
     },
-    () => {},
-  );
-
-  let receipt = null;
-  if (params.receiptPath) {
-    receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
-  }
-
-  const platformId = [
-    params.platformId, receipt?.platform_order_id, receipt?.platform_message_id,
-    receipt?.messageId, receipt?.message_id, receipt?.task_id, receipt?.taskId,
-  ].find(value => typeof value === 'string' && value.trim())?.trim();
-
-  const rawFiles =
-    Array.isArray(params.files) && params.files.length > 0
-      ? params.files
-      : Array.isArray(receipt?.files)
-        ? receipt.files
-        : [];
-  if (rawFiles.length === 0) {
-    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILES', 'order collect 需要提供 --files 或回执中的 files');
-  }
-
-  const fileEntries = rawFiles.map((item) => {
-    if (typeof item === 'object' && item !== null && item.sha256) {
-      const pathVal = item.path ? toPosixRel(dir, item.path) : '';
-      return { path: pathVal, sha256: String(item.sha256).toLowerCase() };
-    }
-    const rawPath = typeof item === 'string' ? item : item?.path;
-    const abs = isAbsolute(rawPath)
-      ? resolve(rawPath)
-      : existsSync(resolve(dir, rawPath))
-        ? resolve(dir, rawPath)
-        : resolve(rawPath);
-    if (!existsSync(abs)) {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到收取产物文件：${rawPath}`);
-    }
-    return {
-      path: toPosixRel(dir, abs),
-      sha256: sha256File(abs),
-    };
-  });
-
-  // 视频单：逐个解码交回的片段，登记实出帧数与时长（预算按「请求与实出取大」记，见 budget.mjs）。
-  // 解码不了就不登记回执，不回退成按请求时长记。
-  const actual = orig.step === 'video' ? measureVideoFiles(dir, fileEntries) : null;
-
-  const routeDeclared = orig.route_declared || orig.capability || null;
-  const routeActual =
-    String(
-      params.routeActual ||
-        receipt?.route ||
-        receipt?.channel ||
-        receipt?.capability ||
-        '',
-    ).trim() || null;
-
-  const costRaw = params.cost ?? receipt?.cost ?? receipt?.credits;
-  const credits =
-    costRaw !== undefined && costRaw !== null && costRaw !== '' && Number.isFinite(Number(costRaw))
-      ? Number(costRaw)
-      : 'UNKNOWN';
-
-  const record = {
-    type: 'collect',
-    source: 'collect',
-    order_id: orderId,
-    ...(platformId ? { platform_order_id: platformId } : {}),
-    shot: orig.shot,
-    version: orig.version,
-    step: orig.step,
-    input_sha: orig.input_sha ?? null,
-    files: fileEntries,
-    route_declared: routeDeclared,
-    route_actual: routeActual,
-    credits,
-    ...(actual
-      ? {
-          actual_frames: actual.frames,
-          actual_duration_sec: actual.duration_sec,
-          actual_files: actual.files,
-        }
-      : {}),
-    collected_at: new Date().toISOString(),
-  };
-
-  if (orig.phase) {
-    requireOrder(fileEntries.length === 1, '每单只收一个片段');
-    const path = resolve(dir, fileEntries[0].path);
-    requireOrder(sha256File(path) === fileEntries[0].sha256, '片段已变更');
-    const video = inspectClip(path).video;
-    requireOrder(matchesResolutionTier(video, orig.resolution), '实际分辨率不符');
-    if (orig.phase === 'upgrade') {
-      let source = orders.find(r => r.type === 'collect' && r.order_id === orig.draft_id);
-      if (orig.legacy && source && !(source.actual_duration_sec > 0 && source.actual_frames > 0 && source.actual_files?.[0]?.fps > 0)) {
-        const file = source.files?.[0];
-        requireOrder(source.files?.length === 1 && sha256File(legacyFile(dir, file.path, '草稿回执文件')) === file.sha256,
-          '缺少唯一的草稿回执文件或指纹不符');
-        const measured = measureVideoFiles(dir, source.files);
-        source = {...source, actual_frames:measured.frames, actual_duration_sec:measured.duration_sec, actual_files:measured.files};
+    () => {
+      let receipt = null;
+      if (params.receiptPath) {
+        receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
       }
-      const fps = actual?.files?.[0]?.fps;
-      requireOrder(source && Number.isFinite(fps) && fps > 0, '缺少草稿回执或升档实测帧率');
-      const sameRate = source.actual_files?.[0]?.fps === fps && Number.isSafeInteger(source.actual_frames);
-      // 两份回执时长各自四舍五入到万分之一秒，跨帧率时差值误差最多为一个末位。
-      const withinFrame = sameRate
-        ? Math.abs(actual.frames - source.actual_frames) <= 1
-        : Number.isFinite(source.actual_duration_sec) && source.actual_duration_sec > 0 &&
-          Math.abs(actual.duration_sec - source.actual_duration_sec) <= 1 / fps + 1e-4;
-      requireOrder(withinFrame, '升档时长偏差超过一帧');
-    }
-  }
 
-  // SC4: write route_drift: true ONLY when actual channel differs from declared channel.
-  if (routeDeclared && routeActual && routeActual !== routeDeclared) {
-    record.route_drift = true;
-  }
+      const platformId = [
+        params.platformId, receipt?.platform_order_id, receipt?.platform_message_id,
+        receipt?.messageId, receipt?.message_id, receipt?.task_id, receipt?.taskId,
+      ].find(value => typeof value === 'string' && value.trim())?.trim();
 
-  appendOrderRecord(dir, record);
-  return { ok: true, already_collected: false, record };
+      const rawFiles =
+        Array.isArray(params.files) && params.files.length > 0
+          ? params.files
+          : Array.isArray(receipt?.files)
+            ? receipt.files
+            : [];
+      if (rawFiles.length === 0) {
+        throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILES', 'order collect 需要提供 --files 或回执中的 files');
+      }
+
+      const fileEntries = rawFiles.map((item) => {
+        if (typeof item === 'object' && item !== null && item.sha256) {
+          const pathVal = item.path ? toPosixRel(dir, item.path) : '';
+          return { path: pathVal, sha256: String(item.sha256).toLowerCase() };
+        }
+        const rawPath = typeof item === 'string' ? item : item?.path;
+        const abs = isAbsolute(rawPath)
+          ? resolve(rawPath)
+          : existsSync(resolve(dir, rawPath))
+            ? resolve(dir, rawPath)
+            : resolve(rawPath);
+        if (!existsSync(abs)) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到收取产物文件：${rawPath}`);
+        }
+        return {
+          path: toPosixRel(dir, abs),
+          sha256: sha256File(abs),
+        };
+      });
+
+      // 视频单：逐个解码交回的片段，登记实出帧数与时长（预算按「请求与实出取大」记，见 budget.mjs）。
+      // 解码不了就不登记回执，不回退成按请求时长记。
+      const actual = orig.step === 'video' ? measureVideoFiles(dir, fileEntries) : null;
+
+      const routeDeclared = orig.route_declared || orig.capability || null;
+      const routeActual =
+        String(
+          params.routeActual ||
+            receipt?.route ||
+            receipt?.channel ||
+            receipt?.capability ||
+            '',
+        ).trim() || null;
+
+      const costRaw = params.cost ?? receipt?.cost ?? receipt?.credits;
+      const credits =
+        costRaw !== undefined && costRaw !== null && costRaw !== '' && Number.isFinite(Number(costRaw))
+          ? Number(costRaw)
+          : 'UNKNOWN';
+
+      const record = {
+        type: 'collect',
+        source: 'collect',
+        order_id: orderId,
+        ...(platformId ? { platform_order_id: platformId } : {}),
+        shot: orig.shot,
+        version: orig.version,
+        step: orig.step,
+        input_sha: orig.input_sha ?? null,
+        files: fileEntries,
+        route_declared: routeDeclared,
+        route_actual: routeActual,
+        credits,
+        ...(actual
+          ? {
+              actual_frames: actual.frames,
+              actual_duration_sec: actual.duration_sec,
+              actual_files: actual.files,
+            }
+          : {}),
+        collected_at: new Date().toISOString(),
+      };
+
+      if (orig.phase) {
+        requireOrder(fileEntries.length === 1, '每单只收一个片段');
+        const path = resolve(dir, fileEntries[0].path);
+        requireOrder(sha256File(path) === fileEntries[0].sha256, '片段已变更');
+        const video = inspectClip(path).video;
+        requireOrder(matchesResolutionTier(video, orig.resolution), '实际分辨率不符');
+        if (orig.phase === 'upgrade') {
+          let source = orders.find(r => r.type === 'collect' && r.order_id === orig.draft_id);
+          if (orig.legacy && source && !(source.actual_duration_sec > 0 && source.actual_frames > 0 && source.actual_files?.[0]?.fps > 0)) {
+            const file = source.files?.[0];
+            requireOrder(source.files?.length === 1 && sha256File(legacyFile(dir, file.path, '草稿回执文件')) === file.sha256,
+              '缺少唯一的草稿回执文件或指纹不符');
+            const measured = measureVideoFiles(dir, source.files);
+            source = {...source, actual_frames:measured.frames, actual_duration_sec:measured.duration_sec, actual_files:measured.files};
+          }
+          const fps = actual?.files?.[0]?.fps;
+          requireOrder(source && Number.isFinite(fps) && fps > 0, '缺少草稿回执或升档实测帧率');
+          const sameRate = source.actual_files?.[0]?.fps === fps && Number.isSafeInteger(source.actual_frames);
+          // 两份回执时长各自四舍五入到万分之一秒，跨帧率时差值误差最多为一个末位。
+          const withinFrame = sameRate
+            ? Math.abs(actual.frames - source.actual_frames) <= 1
+            : Number.isFinite(source.actual_duration_sec) && source.actual_duration_sec > 0 &&
+              Math.abs(actual.duration_sec - source.actual_duration_sec) <= 1 / fps + 1e-4;
+          requireOrder(withinFrame, '升档时长偏差超过一帧');
+        }
+      }
+
+      // SC4: write route_drift: true ONLY when actual channel differs from declared channel.
+      if (routeDeclared && routeActual && routeActual !== routeDeclared) {
+        record.route_drift = true;
+      }
+
+      appendOrderRecord(dir, record);
+      return { ok: true, already_collected: false, record };
+    },
+  );
 }
 
 export function failOrder(filmDir, params) {
@@ -1155,7 +1155,7 @@ export function trimOrderClip(filmDir, params = {}, opts = {}) {
     return { ok: true, already_trimmed: true, record: prior };
   }
   const srcBytes = existsSync(srcAbs) ? statSync(srcAbs).size : 0;
-  withStorageReservationSync(
+  return withStorageReservationSync(
     dirname(outAbs),
     {
       ...(opts.storage || {}),
@@ -1166,88 +1166,89 @@ export function trimOrderClip(filmDir, params = {}, opts = {}) {
       operation: 'order_trim',
       estimateContext: { width: 1920, height: 1080, fps: Number(film.fps) || 24, inputBytes: srcBytes },
     },
-    () => {},
-  );
-  if (existsSync(outAbs)) {
-    throw new VsError(
-      EXIT_CODES.RULE_REJECTED,
-      'OUTPUT_EXISTS',
-      `输出文件已存在，裁帧不覆盖任何文件：${outRel}`,
-      { out: outRel },
-    );
-  }
+    () => {
+      if (existsSync(outAbs)) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'OUTPUT_EXISTS',
+          `输出文件已存在，裁帧不覆盖任何文件：${outRel}`,
+          { out: outRel },
+        );
+      }
 
-  const token = `${process.pid}-${randomBytes(6).toString('hex')}`;
-  const tmpAbs = join(dirname(outAbs), `.${basename(outAbs, extname(outAbs))}.tmp-${token}.mp4`);
-  const fps = src.fps;
-  const ffArgs = ['-v', 'error', '-xerror', '-y', '-i', srcAbs, '-map', '0:v:0'];
-  if (src.audio_tracks > 0) ffArgs.push('-map', '0:a:0');
-  ffArgs.push(
-    '-vf',
-    `trim=start_frame=${start}:end_frame=${end + 1},setpts=PTS-STARTPTS`,
-    '-fps_mode',
-    'passthrough',
-    '-c:v',
-    'libx264',
-    '-crf',
-    '12',
-    '-preset',
-    'medium',
-    '-pix_fmt',
-    'yuv420p',
-  );
-  if (src.audio_tracks > 0) {
-    ffArgs.push(
-      '-af',
-      `atrim=start=${(start / fps).toFixed(6)}:end=${((end + 1) / fps).toFixed(6)},asetpts=PTS-STARTPTS`,
-      '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
-    );
-  }
-  ffArgs.push('-movflags', '+faststart', tmpAbs);
-
-  let outSha;
-  try {
-    runFfmpegCommand('ffmpeg', ffArgs);
-    const check = countPassthroughFrames(tmpAbs);
-    if (check.frameCount !== contract.frames) {
-      throw new VsError(
-        EXIT_CODES.CHECK_FAILED,
-        'TRIM_VERIFY_FAILED',
-        `裁出的片段自检帧数 ${check.frameCount} 不等于契约帧数 ${contract.frames}，已丢弃`,
-        { frames: check.frameCount, contract_frames: contract.frames },
+      const token = `${process.pid}-${randomBytes(6).toString('hex')}`;
+      const tmpAbs = join(dirname(outAbs), `.${basename(outAbs, extname(outAbs))}.tmp-${token}.mp4`);
+      const fps = src.fps;
+      const ffArgs = ['-v', 'error', '-xerror', '-y', '-i', srcAbs, '-map', '0:v:0'];
+      if (src.audio_tracks > 0) ffArgs.push('-map', '0:a:0');
+      ffArgs.push(
+        '-vf',
+        `trim=start_frame=${start}:end_frame=${end + 1},setpts=PTS-STARTPTS`,
+        '-fps_mode',
+        'passthrough',
+        '-c:v',
+        'libx264',
+        '-crf',
+        '12',
+        '-preset',
+        'medium',
+        '-pix_fmt',
+        'yuv420p',
       );
-    }
-    if (sha256File(srcAbs) !== srcSha) {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'SOURCE_CHANGED', `裁帧过程中原片段被改动：${srcRel}`);
-    }
-    if (existsSync(outAbs)) {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'OUTPUT_EXISTS', `输出文件已存在，裁帧不覆盖任何文件：${outRel}`);
-    }
-    outSha = sha256File(tmpAbs);
-    renameSync(tmpAbs, outAbs);
-  } catch (error) {
-    rmSync(tmpAbs, { force: true });
-    throw error;
-  }
+      if (src.audio_tracks > 0) {
+        ffArgs.push(
+          '-af',
+          `atrim=start=${(start / fps).toFixed(6)}:end=${((end + 1) / fps).toFixed(6)},asetpts=PTS-STARTPTS`,
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+        );
+      }
+      ffArgs.push('-movflags', '+faststart', tmpAbs);
 
-  const record = {
-    type: 'trim',
-    source: 'trim',
-    order_id: orderId,
-    shot: orig.shot,
-    version: orig.version,
-    step: 'trim',
-    input_sha: srcSha,
-    trim: trimInfo,
-    files: [{ path: outRel, sha256: outSha }],
-    credits: 0,
-    trimmed_at: new Date().toISOString(),
-  };
-  appendOrderRecord(dir, record);
-  return { ok: true, already_trimmed: false, record };
+      let outSha;
+      try {
+        runFfmpegCommand('ffmpeg', ffArgs);
+        const check = countPassthroughFrames(tmpAbs);
+        if (check.frameCount !== contract.frames) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'TRIM_VERIFY_FAILED',
+            `裁出的片段自检帧数 ${check.frameCount} 不等于契约帧数 ${contract.frames}，已丢弃`,
+            { frames: check.frameCount, contract_frames: contract.frames },
+          );
+        }
+        if (sha256File(srcAbs) !== srcSha) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'SOURCE_CHANGED', `裁帧过程中原片段被改动：${srcRel}`);
+        }
+        if (existsSync(outAbs)) {
+          throw new VsError(EXIT_CODES.RULE_REJECTED, 'OUTPUT_EXISTS', `输出文件已存在，裁帧不覆盖任何文件：${outRel}`);
+        }
+        outSha = sha256File(tmpAbs);
+        renameSync(tmpAbs, outAbs);
+      } catch (error) {
+        rmSync(tmpAbs, { force: true });
+        throw error;
+      }
+
+      const record = {
+        type: 'trim',
+        source: 'trim',
+        order_id: orderId,
+        shot: orig.shot,
+        version: orig.version,
+        step: 'trim',
+        input_sha: srcSha,
+        trim: trimInfo,
+        files: [{ path: outRel, sha256: outSha }],
+        credits: 0,
+        trimmed_at: new Date().toISOString(),
+      };
+      appendOrderRecord(dir, record);
+      return { ok: true, already_trimmed: false, record };
+    },
+  );
 }
 
 export function assertRepairStrategy(orders, params) {
@@ -3260,7 +3261,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       routeDeclared:source.route_declared, videoModel:source.video_model, durationSec:source.duration_sec,
     }, opts);
     const filmForStorage = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
-    withStorageReservationSync(
+    return withStorageReservationSync(
       dir,
       {
         ...(opts.storage || {}),
@@ -3271,23 +3272,24 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
         operation: 'order_upgrade',
         estimateContext: { width: 1920, height: 1080, fps: Number(filmForStorage.fps) || 24, durationSec: Number(source.duration_sec) || 5 },
       },
-      () => {},
-    );
-    const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
-      'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
-    const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
-    const record = save({type:'order', ...inherited, order_id:order.trim(), phase:'upgrade', resolution:'1080p',
-      ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
-      draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
-    const platformDraftId = binding?.platform ?? rows.find(r => r.type === 'collect' && r.order_id === draft)?.platform_order_id;
-    return {
-      order: record,
-      payload: {
-        draft_id: draft,
-        ...(platformDraftId ? { platform_draft_id: platformDraftId } : {}),
-        draft: false,
-        resolution: record.resolution,
+      () => {
+        const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
+          'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
+        const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+        const record = save({type:'order', ...inherited, order_id:order.trim(), phase:'upgrade', resolution:'1080p',
+          ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
+          draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
+        const platformDraftId = binding?.platform ?? rows.find(r => r.type === 'collect' && r.order_id === draft)?.platform_order_id;
+        return {
+          order: record,
+          payload: {
+            draft_id: draft,
+            ...(platformDraftId ? { platform_draft_id: platformDraftId } : {}),
+            draft: false,
+            resolution: record.resolution,
+          },
+        };
       },
-    };
+    );
   });
 }

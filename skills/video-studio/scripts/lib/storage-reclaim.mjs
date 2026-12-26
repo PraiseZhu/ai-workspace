@@ -20,6 +20,9 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  renameSync,
+  rmdirSync,
+  mkdtempSync,
   unlinkSync,
   writeFileSync,
   writeSync,
@@ -30,6 +33,7 @@ import {
   createReadbackChannel,
   isCloudPlaceholder,
   readDetachedRecoveryIndex,
+  recoveryIndexDir,
   readLatestAcceptResult,
   validateSafeRelPath,
 } from './archive-verify.mjs';
@@ -170,14 +174,16 @@ function verifyPathChainNoSymlink(filmRoot, relPath, expectedDev) {
 
 // 收集 Git 仓库中的受跟踪文件集合（若在 Git 仓内但 git 失败，fail-closed）
 function listGitTrackedRelPaths(filmDir) {
-  const probe = spawnSync('git', ['-C', filmDir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 5000 });
-  if (probe.error) {
-    if (existsSync(join(filmDir, '.git'))) {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'GIT_CHECK_FAILED', `无法核对 Git 受跟踪文件：${probe.error.message}`);
+  const probe = spawnSync('git', ['-C', filmDir, 'rev-parse', '--show-toplevel'], { env: { ...process.env, LC_ALL: 'C' }, encoding: 'utf8', timeout: 5000 });
+  if (probe.error || probe.status !== 0) {
+    if (!probe.error && probe.status === 128 && /not a git repository/i.test(probe.stderr)) {
+      for (let dir = resolve(filmDir); ; dir = dirname(dir)) {
+        if (lstatOrNull(join(dir, '.git'))) break;
+        if (dir === dirname(dir)) return new Set();
+      }
     }
-    return new Set();
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'GIT_CHECK_FAILED', '无法确认工作目录的 Git 状态');
   }
-  if (probe.status !== 0) return new Set();
   const top = realpathSync(probe.stdout.trim());
   const filmReal = realpathSync(filmDir);
   const res = spawnSync('git', ['-C', top, 'ls-files', '-z'], { encoding: 'utf8', timeout: 5000, maxBuffer: 32 * 1024 * 1024 });
@@ -370,6 +376,17 @@ function walkFilmWorkspace(filmDir) {
   return entries;
 }
 
+function verifyCurrentBytes(channel, objectId, expected, meta) {
+  if (meta.target_folder !== (expected.remote || expected).target_folder || meta.service !== 'google-drive' ||
+      meta.placeholder || meta.stub || meta.cloud_only) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_TARGET_MISMATCH', '远端服务、位置或实体状态发生变化');
+  }
+  const bytes = channel.readRemoteBytes(objectId);
+  if (bytes.length !== expected.size || createHash('sha256').update(bytes).digest('hex') !== expected.sha256) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_CONTENT_CHANGED', '回读内容与恢复索引不一致');
+  }
+}
+
 function checkRemoteEntryAlive(channel, indexEntry, volumeById) {
   if (!channel) {
     return { ok: false, code: 'REMOTE_CHANNEL_MISSING', reason: '缺少远端复核通道，无法确认远端状态' };
@@ -387,9 +404,10 @@ function checkRemoteEntryAlive(channel, indexEntry, volumeById) {
         if (!meta.readable || meta.permissions_ok === false) {
           return { ok: false, code: 'REMOTE_UNREADABLE', reason: `分卷远端对象不可读：${p.object_id}` };
         }
-        if (p.version && meta.version && String(meta.version) !== String(p.version)) {
+        if (p.version && String(meta.version) !== String(p.version)) {
           return { ok: false, code: 'REMOTE_VERSION_MISMATCH', reason: `分卷远端版本变化：${p.object_id}` };
         }
+        verifyCurrentBytes(channel, p.object_id, p, meta);
       }
       return { ok: true };
     }
@@ -403,13 +421,14 @@ function checkRemoteEntryAlive(channel, indexEntry, volumeById) {
     if (!meta.readable || meta.permissions_ok === false) {
       return { ok: false, code: 'REMOTE_UNREADABLE', reason: `远端对象不可读或权限不足：${oid}` };
     }
-    if (indexEntry.remote?.version && meta.version && String(meta.version) !== String(indexEntry.remote.version)) {
+    if (indexEntry.remote?.version && String(meta.version) !== String(indexEntry.remote.version)) {
       return {
         ok: false,
         code: 'REMOTE_VERSION_MISMATCH',
         reason: `远端版本已变更（预期 ${indexEntry.remote.version}，实际 ${meta.version}）`,
       };
     }
+    verifyCurrentBytes(channel, oid, indexEntry, meta);
     return { ok: true };
   } catch (err) {
     return { ok: false, code: err?.ruleCode || 'REMOTE_CHECK_FAILED', reason: err?.message || '远端复核失败' };
@@ -475,9 +494,21 @@ function assertReclaimPreconditions(
   }
 
   // 3. 核对脱离工作目录的恢复索引且已通过恢复核验
-  const loadedIndex = index || (indexPath ? readDetachedRecoveryIndex(indexPath).data : null);
-  if (!loadedIndex) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RECOVERY_INDEX_MISSING', '缺少脱离工作目录的恢复索引，禁止回收');
+  if (index || !indexPath) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RECOVERY_INDEX_UNBOUND', '回收必须使用独立核验登记的索引文件');
+  }
+  const { data: loadedIndex, abs } = readDetachedRecoveryIndex(indexPath);
+  const idxDir = recoveryIndexDir(film.codename, { env });
+  const name = `${loadedIndex.manifest_id}.json`;
+  const digest = createHash('sha256').update(JSON.stringify(loadedIndex)).digest('hex');
+  const receipt = join(idxDir, 'verified', name);
+  if (basename(name) !== name || abs !== resolve(idxDir, name) || !lstatOrNull(receipt)?.isFile()) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RECOVERY_INDEX_UNBOUND', '索引未登记或路径不符');
+  }
+  const verified = readJsonFile(receipt, '独立核验记录');
+  if (verified.root !== rootInfo.real || verified.digest !== digest ||
+      loadedIndex.accept_record?.file !== acceptRes.file || loadedIndex.g3_version !== g3.version) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RECOVERY_INDEX_UNBOUND', '恢复索引与当前项目、验收记录或核验摘要不符');
   }
   if (loadedIndex.restore_verified !== true) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'RESTORE_NOT_VERIFIED', '归档尚未完成独立回读与隔离恢复验证，禁止回收');
@@ -526,6 +557,12 @@ function evaluateOneFile({
     return { eligible: false, code: chain.code, reason: chain.reason };
   }
 
+  // 外层仓库的 ls-files 不包含嵌套仓库及子模块内的文件。
+  for (let dir = dirname(chain.abs); dir !== rootInfo.abs && dir !== dirname(dir); dir = dirname(dir)) {
+    if (lstatOrNull(join(dir, '.git'))) {
+      return { eligible: false, code: 'GIT_TRACKED', reason: '嵌套 Git 工作区，保留全部文件' };
+    }
+  }
   if (trackedSet.has(rel)) {
     return { eligible: false, code: 'GIT_TRACKED', reason: 'Git 受跟踪文件，禁止回收' };
   }
@@ -596,6 +633,11 @@ function evaluateOneFile({
 
 // ---------- 1. 只读预览回收清单 ----------
 
+function reclaimPlanId(index, candidates) {
+  const hash = createHash('sha256').update(JSON.stringify({ index, candidates })).digest('hex');
+  return 'reclaim-' + hash.slice(0, 24);
+}
+
 export function previewReclaim(
   filmDir,
   {
@@ -626,7 +668,7 @@ export function previewReclaim(
   const loadedRemoteState =
     remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
   const activeChannel =
-    channel || createReadbackChannel({ readbackDir, remoteState: loadedRemoteState, networkAvailable });
+    channel || createReadbackChannel({ filmDir: rootInfo.abs, readbackDir, remoteState: loadedRemoteState, networkAvailable });
 
   const trackedSet = listGitTrackedRelPaths(rootInfo.abs);
   const occupation = collectActiveOccupation(rootInfo.abs, film, { env, queuedTasks, openWriters, isWriterAliveFn });
@@ -655,15 +697,10 @@ export function previewReclaim(
     }
   }
 
-  const planHash = createHash('sha256')
-    .update(JSON.stringify({ codename: film.codename, manifest_id: recoveryIndex.manifest_id, candidates }))
-    .digest('hex')
-    .slice(0, 16);
-
   return {
     ok: true,
     schema: RECLAIM_PLAN_SCHEMA,
-    plan_id: `reclaim-${planHash}`,
+    plan_id: reclaimPlanId(recoveryIndex, candidates),
     codename: film.codename,
     film_dir: rootInfo.abs,
     root_realpath: rootInfo.real,
@@ -687,24 +724,36 @@ function withReclaimLock(filmDir, env, fn) {
   mkdirSync(lockBase, { recursive: true, mode: 0o700 });
   const hash = createHash('sha256').update(realpathSync(filmDir)).digest('hex').slice(0, 24);
   const lockDir = join(lockBase, `lock-${hash}`);
+  // 先写好持有人再原子发布非空目录。唯一文件名避免旧清理者移除新锁。
+  const pending = mkdtempSync(join(lockBase, 'pending-'));
+  const owner = 'owner-' + randomBytes(12).toString('hex') + '.json';
   try {
-    mkdirSync(lockDir, { mode: 0o700 });
-    writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    writeFileSync(join(pending, owner), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const current = lstatOrNull(lockDir);
+    if (current?.isDirectory()) {
+      const files = readdirSync(lockDir);
+      if (files.length === 1 && /^owner(?:-[a-f0-9]{24})?\.json$/.test(files[0])) {
+        const file = join(lockDir, files[0]);
+        if (lstatOrNull(file)?.isFile() && defaultIsWriterAlive(readJsonFile(file, '回收锁')) === 'dead') {
+          unlinkSync(file);
+        }
+      }
+    }
+    renameSync(pending, lockDir);
   } catch (err) {
-    if (err?.code === 'EEXIST') {
-      throw new VsError(
-        EXIT_CODES.RULE_REJECTED,
-        'IN_USE_OR_RACE',
-        '当前片子已有回收或占用锁生效，拒绝并发回收',
-        { lock_dir: lockDir },
-      );
+    rmSync(pending, { recursive: true, force: true });
+    if (['EEXIST', 'ENOTEMPTY', 'ENOENT'].includes(err.code)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'IN_USE_OR_RACE', '回收锁正在使用或发生变化');
     }
     throw err;
   }
   try {
     return fn();
   } finally {
-    rmSync(lockDir, { recursive: true, force: true });
+    unlinkSync(join(lockDir, owner));
+    try { rmdirSync(lockDir); } catch (err) {
+      if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(err.code)) throw err;
+    }
   }
 }
 
@@ -799,7 +848,8 @@ export function executeReclaim(
   if (loadedPlan.codename !== film.codename) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'PLAN_MISMATCH', '回收预览清单与当前片子代号不符');
   }
-  if (loadedPlan.recovery_index_id !== recoveryIndex.manifest_id) {
+  if (loadedPlan.recovery_index_id !== recoveryIndex.manifest_id ||
+      loadedPlan.plan_id !== reclaimPlanId(recoveryIndex, loadedPlan.candidates)) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'PLAN_MISMATCH', '回收预览清单与恢复索引版本不符');
   }
   if (loadedPlan.root_dev !== rootInfo.dev || loadedPlan.root_realpath !== rootInfo.real) {
@@ -814,15 +864,12 @@ export function executeReclaim(
   const loadedRemoteState =
     remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
   const activeChannel =
-    channel || createReadbackChannel({ readbackDir, remoteState: loadedRemoteState, networkAvailable });
+    channel || createReadbackChannel({ filmDir: rootInfo.abs, readbackDir, remoteState: loadedRemoteState, networkAvailable });
 
   return withReclaimLock(rootInfo.abs, env, () => {
     const beforeProbe = probeVolume(rootInfo.abs, { env, probeFn });
     const journalFile = progressJournalPath(loadedPlan.plan_id, env);
     const doneMap = readProgressJournal(journalFile);
-    const trackedSet = listGitTrackedRelPaths(rootInfo.abs);
-    const occupation = collectActiveOccupation(rootInfo.abs, film, { env, queuedTasks, openWriters, isWriterAliveFn });
-    const crossRefs = collectCrossProjectReferences(rootInfo.abs, otherFilmDirs);
     const indexByPath = new Map(recoveryIndex.entries.map((e) => [e.path, e]));
     const volumeById = buildVolumeMap(recoveryIndex);
 
@@ -858,6 +905,9 @@ export function executeReclaim(
         throw new VsError(EXIT_CODES.RULE_REJECTED, 'MOUNT_CHANGED', '执行期间工作目录挂载或真实路径发生变化，立即中止');
       }
 
+      const trackedSet = listGitTrackedRelPaths(rootInfo.abs);
+      const occupation = collectActiveOccupation(rootInfo.abs, film, { env, queuedTasks, openWriters, isWriterAliveFn });
+      const crossRefs = collectCrossProjectReferences(rootInfo.abs, otherFilmDirs);
       const check = evaluateOneFile({
         rel,
         rootInfo,
@@ -873,7 +923,7 @@ export function executeReclaim(
         continue;
       }
       // 核对 inode 与预览清单一致（防删前被同名替换为另一文件）
-      if (cand.ino !== undefined && check.candidate.ino !== cand.ino) {
+      if (check.candidate.ino !== cand.ino) {
         skipped.push({ path: rel, code: 'PATH_REPLACED', reason: `文件 inode 已变化（${cand.ino} → ${check.candidate.ino}），跳过回收` });
         continue;
       }
@@ -882,6 +932,13 @@ export function executeReclaim(
         continue;
       }
 
+      // 回读分卷可能耗时，不能沿用回读前的路径与文件状态。
+      const latest = verifyPathChainNoSymlink(rootInfo.abs, rel, rootInfo.dev);
+      if (!latest.ok || latest.stat.ino !== cand.ino || sha256File(latest.abs) !== cand.sha256 ||
+          existsSync(absTarget + '.lock') || existsSync(absTarget + '.editing')) {
+        skipped.push({ path: rel, code: 'PATH_REPLACED', reason: '回读期间文件或占用状态改变，保留本地副本' });
+        continue;
+      }
       unlinkSync(absTarget);
       const row = {
         schema: 1,
