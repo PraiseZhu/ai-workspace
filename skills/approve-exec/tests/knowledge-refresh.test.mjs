@@ -27,7 +27,7 @@ function fixture(t) {
   const baseline = install('one');
   const release = { source: baseline.source, head, reviewed: head, merged: upstream, installed: upstream,
     status: 'active', expires: '2099-01-01T00:00:00Z' };
-  const record = { baseline, knowledge, release, pr: 5 };
+  const record = { baseline, knowledge, opening: structuredClone(knowledge), release, pr: 5 };
   const input = { repo, ref, author, record, role: 'lead', setting: 'workspace', scope: [path],
     head, upstream, pr: 5, entries: [{ filename: path, status: 'modified', sha: head }] };
   return { input, install, root, record, release };
@@ -83,6 +83,12 @@ test('撤回、过期、未审、未安装、跨主体、冲突和中断均不�
   release.source = install('two', 'withdrawn').source;
   assert.throws(() => refresh(input));
   release.source = install('one').source;
+  record.opening.roles.lead.product = false;
+  assert.throws(() => refresh(input));
+  record.opening.roles.lead.product = true;
+  record.knowledge.readOnly = ['a.md'];
+  assert.throws(() => refresh(input));
+  delete record.knowledge.readOnly;
   delete record.knowledge.roles.lead;
   assert.throws(() => refresh(input));
 });

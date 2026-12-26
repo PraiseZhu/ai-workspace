@@ -151,7 +151,7 @@ direct 模式不另开 lead，上表的消息一条都不发。direct 执行会�
 
 受信记录是原派工方从已安装资料及原回执复原的 JSON，`tasks` 按完整子单引用（直派用本单）映射到以下字段。只覆盖本次启用的任务。不得根据本轮查到的版本补造开工依据。
 
-- `pr` 是本次 PR 号，`baseline` 只存开工 source 和 version。`knowledge` 沿用开工字段和原作者权限，当前有效资料替换原资料位置和摘要，角色只允许收窄。保留点名和只读限制。新文件不扩大授权。
+- `pr` 是本次 PR 号，`baseline` 只存开工 source 和 version。`opening` 保留原授权的 author、ref、roles、named、readOnly。`knowledge` 沿用开工字段和原作者权限，当前有效资料替换原资料位置和摘要，角色只允许收窄。保留点名和只读限制。新文件不扩大授权。
 - `release` 由原责任方核对独立审查、正式合入和本机安装回执后提供。head 与 reviewed 为同一个已审提交，merged 与 installed 为同一个合入提交，source 是已安装内容在相同权限下的来源摘要，status 为 active，expires 为有效截止时间。撤回、损坏、无权、冲突或缺必须规则都停止复用。缺可选提示沿用原派发，不重投。
 - 初检复核角色为 lead，交接终验为 acceptance。保留上次核准的 `previous[角色]`（version 和 items），对输出 affected 的编号摘要逐条回到原索引核对，涉及文件、权限、资料或提交变化的证据重新验证。待核时原责任人复验后把本轮 version 写入受信记录的 `confirmed[角色]` 再跑原命令。不得据提示改验收口径。异机从同一受信来源重新取本机记录，无基准待核。交接不一致核对后按原轮次重交。关闭增强保留基准、原归属和原证据。
 - 仅当有核实的工程事实时，`facts` 填数组，每项含 sc、actor、reference、path、fact。reference 指向同任务同提交实测原件，原件 facts 必须含相同 path 和 fact。fact 沿用 experience-candidate 的已确认事件及五个定位编号，不填原文。BUILD 终验通过并回读结论和关闭状态后经 `evolution-note.mjs accepted` 串行写入本机待审台账。合法引用保留实测主体，豁免、待核、越权、旧版不学习。回执待核时先查原件和台账，原参数重试，保留首次归属。

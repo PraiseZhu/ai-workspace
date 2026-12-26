@@ -1,3 +1,4 @@
+// @ts-check
 // 刷新材料只从原派工方的本机记录取。GitHub 和交接正文只提供待核事实。
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -20,7 +21,7 @@ export function createRefresh() {
   let reader, root, lastIndex, data;
   return function refresh({ record, repo, ref, author, role, setting, scope, entries, head, pr, upstream,
     now = Date.now() }) {
-    const { baseline, release, knowledge: k } = record;
+    const { baseline, release, knowledge: k, opening } = record;
     requireValid(digest(baseline?.source) && digest(baseline.version) && sha(head) &&
       Number.isSafeInteger(pr) && pr > 0 && k.ref === ref && k.repo === repo && k.newTask === true &&
       productAuthor(author) && k.author === author && knowledgePilot(repo, setting) &&
@@ -29,8 +30,13 @@ export function createRefresh() {
       release.reviewed === release.head && Number.isFinite(Date.parse(release.expires)) &&
       Date.parse(release.expires) > now);
     const access = k.roles?.[role];
+    const original = opening?.roles?.[role];
+    requireValid(opening?.author === author && opening.ref === ref &&
+      hash(opening.named ?? []) === hash(k.named ?? []) &&
+      hash(opening.readOnly ?? []) === hash(k.readOnly ?? []));
     const product = access?.product === true, specialty = access?.specialty === true;
-    requireValid((product || specialty) && (!product || isAbsolute(k.root)) &&
+    requireValid((!product || original?.product === true) && (!specialty || original?.specialty === true) &&
+      (product || specialty) && (!product || isAbsolute(k.root)) &&
       (product || !k.named?.length) && scope.length && scope.length <= 200 && scope.every(concrete));
     const files = entries.map(f => {
       requireValid(concrete(f.filename) && (!f.previous_filename || concrete(f.previous_filename)) &&
@@ -54,7 +60,7 @@ export function createRefresh() {
     const source = hash([repo, product && k.version, product && k.digest, data]);
     requireValid(source === release.source && (!specialty || data) && reader.read(grant, task) === index &&
       !index.missing.length && !index.conflicts.length);
-    const boundary = hash([ref, repo, author, role, access, setting, task.readOnly, task.named]);
+    const boundary = hash([ref, repo, author, role, product, specialty, setting, task.readOnly, task.named]);
     const items = {};
     for (const item of index.items) {
       const module = data?.modules.find(m => 'specialty:' + m.id === item.key);
