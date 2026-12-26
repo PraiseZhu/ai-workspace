@@ -17,6 +17,7 @@ import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { receiptHelp, controller, verifyAuthor } from './lib/lead-route.mjs';
 import { normalizeExecKind, videoType } from './lib/exec-kind.mjs';
 import { declaredParent, parseHeader, parseIssueRef, parseRepairRequest, splitSections } from './lib/issue.mjs';
+import { verifyAuthorization } from './lib/authorization.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
 import {
   assertNoSensitiveIds,
@@ -64,7 +65,7 @@ export function authorizationFromBody(body) {
 }
 
 // 只允许四种操作。证据由主控核实，任何未填写的安全条件都不能当成通过。
-export function decideAuthorization(a, request) {
+function matchConditions(a, request) {
   if (!validAuthorization(a) || a.revoked || !request) return null;
   const { action, repo, target, evidence: f } = request;
   if (typeof repo !== 'string') return null;
@@ -89,6 +90,19 @@ export function decideAuthorization(a, request) {
       break;
   }
   return ok ? '照单做，依据授权单第' + (index + 1) + '条 ' + action + ' ' + repo + ' ' + target : null;
+}
+
+// 旧消费方迁移前仅保留原来的两类兼容行为。不得把例外伪装成普通请求。
+export function decideAuthorization(a, request) {
+  if (!['local-gate', 'no-ci'].includes(request?.action)) return null;
+  return matchConditions(a, request);
+}
+
+// 章程只能缩小原件范围。条号来自本人确认时的冻结清单。
+export function verifyCharterAuthorization(charter, request, readOriginal) {
+  if (!matchConditions(charter?.authorization, request))
+    return { status: 'deny', entry: null, reason: 'charter-or-gate' };
+  return verifyAuthorization(request, readOriginal);
 }
 
 export function checkCurrent(rootRef, request, gh) {

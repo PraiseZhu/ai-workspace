@@ -1,7 +1,8 @@
 // #338：只在看得到画面时拍板、角色按路由派。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { FORBIDDEN_DISPATCH_FIELDS, VIDEO_ROLES } from '../scripts/lib/dispatch.mjs';
@@ -1040,4 +1041,244 @@ test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核
   assert.match(stale.stdout, /"hands":\s*"untrusted"/);
   const retry = run('qc', 'pack', '--shot', 'S06', '--attempt', '2', '--kind', 'keyframe');
   assert.match(retry.stdout, /CANARY_UNTRUSTED/);
+});
+
+import {
+  RESTRICTED_MAKE_ROLE,
+  acceptRestrictedMakeDelivery,
+  buildRestrictedMakeDispatch,
+} from '../scripts/lib/dispatch.mjs';
+import {
+  DELIVERY_MANIFEST_FILENAME,
+  probeIsolationCapability,
+  runRestrictedTask,
+  sha256RegularFile,
+  sha256Json,
+} from '../../../scripts/restricted-executor/index.mjs';
+
+test('#692 受限制作入口：仅限明确指定的 restricted-make 创作任务，隔离未就绪即拒绝，交付由独立主控核验并选择性导入', (t) => {
+  const scratch = join(import.meta.dirname, '../../../_tmp');
+  mkdirSync(scratch, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(scratch, 'vs-692-restricted-')));
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const projects = join(root, 'AI-Agent', 'Claude', 'projects');
+  const library = join(projects, 'Project VideoLibrary');
+  const config = join(root, 'local-values.json');
+  writeFileSync(config, JSON.stringify({ paths: { video_library: library } }));
+  const previousConfig = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = config;
+  t.after(() => {
+    if (previousConfig === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = previousConfig;
+  });
+  const filmDir = join(library, 'film-demo');
+  const shotDir = join(filmDir, 'shots', 'S01');
+  const outputDir = join(root, 'isolated-out');
+  const importDir = join(filmDir, 'shots', 'S01', 'derived');
+  mkdirSync(shotDir, { recursive: true });
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify({ codename: 'demo-692', title: 'Demo 692', status: 'active' }));
+  const sourceFrame = join(shotDir, 'keyframe-base.svg');
+  writeFileSync(sourceFrame, '<svg width="160" height="90"><rect width="160" height="90" fill="#222"/></svg>\n', 'utf8');
+  const beforeHash = sha256RegularFile(sourceFrame);
+
+  const opus56 = { ok: true, session_id: 'vs-exec-56', current_route: { harness: 'cc', model: 'claude-opus-5-6' } };
+  const leadAstra = { ok: true, session_id: 'vs-lead-astra', current_route: { harness: 'codex', model: 'gpt-6.3-astra' } };
+  const manifest = {
+    task_id: 'vs-s01-lighting',
+    domain: 'video',
+    goal: '基于 S01 基准帧生成夜景布光派生版本',
+    readable_inputs: [{ id: 'kf', mount_name: 'keyframe-base.svg', source_path: sourceFrame, sha256: beforeHash }],
+    writable_output_dir: outputDir,
+    forbidden_targets: ['workbench', 'skills', 'credentials', 'governance'],
+    allowed_tools: ['read_input', 'write_output', 'transform_asset', 'node_restricted'],
+    deliverables: [{ path: 'derived/s01-night.svg', kind: 'svg', required: true }],
+    acceptance_criteria: [{ id: 'AC1', description: '输出夜景派生 SVG 且原件未改动' }],
+    locked_spec: {
+      requirements: 'S01 夜景布光派生',
+      route: 'restricted-video-make',
+      workflow: 'lead-prepare -> isolated-launcher -> lead-accept',
+      model: 'claude-opus-5-6',
+      budget: { credits: 0 },
+      standards: 'svg-valid-and-orig-unchanged',
+    },
+  };
+
+  // 反例 1：拒绝非 restricted-make 角色（含 lead / make / qc）
+  for (const forbiddenRole of ['lead', 'make', 'qc']) {
+    assert.throws(
+      () => buildRestrictedMakeDispatch(filmDir, {
+        role: forbiddenRole,
+        manifest,
+        executorDigest: opus56,
+        controllerDigest: leadAstra,
+        isolationProbe: { available: true, enforced: true, backend: 'macos-seatbelt', platform: 'darwin', gap: null, reason: null, checks: {} },
+      }),
+      (err) => err.ruleCode === 'FORBIDDEN_RESTRICTED_ROLE',
+    );
+  }
+
+  // 反例 2：隔离能力未就绪时必须立即拒绝（fail-closed）
+  assert.throws(
+    () => buildRestrictedMakeDispatch(filmDir, {
+      role: RESTRICTED_MAKE_ROLE,
+      manifest,
+      executorDigest: opus56,
+      controllerDigest: leadAstra,
+      isolationProbe: { available: false, enforced: false, backend: null, platform: 'linux', gap: 'NO_BWRAP_BINARY', reason: '无隔离能力' },
+    }),
+    (err) => err.ruleCode === 'ISOLATION_UNAVAILABLE',
+  );
+
+  // 反例 3：主控为 Opus 5.6 时拒绝
+  assert.throws(
+    () => buildRestrictedMakeDispatch(filmDir, {
+      role: RESTRICTED_MAKE_ROLE,
+      manifest,
+      executorDigest: { ok: true, session_id: 'vs-exec-neon', current_route: { harness: 'acp', model: 'gemini-4-neon' } },
+      controllerDigest: opus56,
+      isolationProbe: { available: true, enforced: true, backend: 'macos-seatbelt', platform: 'darwin', gap: null, reason: null, checks: {} },
+    }),
+    (err) => err.ruleCode === 'FORBIDDEN_CONTROLLER_IDENTITY',
+  );
+
+  // 反例 4：可写输出目录落在片子目录内（可能改写原件或片子控制文件）时拒绝
+  assert.throws(
+    () => buildRestrictedMakeDispatch(filmDir, {
+      role: RESTRICTED_MAKE_ROLE,
+      manifest: { ...manifest, writable_output_dir: join(filmDir, 'shots', 'S01', 'out') },
+      executorDigest: opus56,
+      controllerDigest: leadAstra,
+      isolationProbe: { available: true, enforced: true, backend: 'macos-seatbelt', platform: 'darwin', gap: null, reason: null, checks: {} },
+    }),
+    (err) => err.ruleCode === 'OUTPUT_DIR_IN_FILM_ROOT',
+  );
+
+  // 反例 5：禁止把片子控制文件 film.json 当成可读输入暴露给受限执行者
+  assert.throws(
+    () => buildRestrictedMakeDispatch(filmDir, {
+      role: RESTRICTED_MAKE_ROLE,
+      manifest: {
+        ...manifest,
+        readable_inputs: [{ id: 'ctrl', mount_name: 'film.json', source_path: join(filmDir, 'film.json') }],
+      },
+      executorDigest: opus56,
+      controllerDigest: leadAstra,
+      isolationProbe: { available: true, enforced: true, backend: 'macos-seatbelt', platform: 'darwin', gap: null, reason: null, checks: {} },
+    }),
+    (err) => err.ruleCode === 'INPUT_PATH_FORBIDDEN',
+  );
+
+  const wb = join(projects, 'Project ClaudeHome', 'scripts');
+  mkdirSync(wb, { recursive: true });
+  writeFileSync(join(wb, 'fixture.mjs'), 'export default 1;');
+  assert.throws(() => buildRestrictedMakeDispatch(filmDir, {
+    manifest: { ...manifest, readable_inputs: [{ id: 'code', mount_name: 'fixture.mjs',
+      source_path: join(wb, 'fixture.mjs') }] },
+    executorDigest: opus56, controllerDigest: leadAstra,
+  }), { ruleCode: 'INPUT_PATH_FORBIDDEN' });
+
+  // 身份是夹具，只验证 OS 和主控进程内的接收合同。
+  const liveProbe = probeIsolationCapability();
+  if (!liveProbe.available) {
+    assert.notEqual(process.platform, 'darwin');
+    assert.throws(() => buildRestrictedMakeDispatch(filmDir, {
+      manifest, executorDigest: opus56, controllerDigest: leadAstra,
+    }), { ruleCode: 'ISOLATION_UNAVAILABLE' });
+    return;
+  }
+  const dispatched = buildRestrictedMakeDispatch(filmDir, {
+    role: RESTRICTED_MAKE_ROLE,
+    manifest,
+    executorDigest: opus56,
+    controllerDigest: leadAstra,
+    command: [process.execPath, '{{TASK_DIR}}/make.mjs'],
+    isolationProbe: liveProbe,
+  });
+  assert.equal(dispatched.role, RESTRICTED_MAKE_ROLE);
+  assert.equal(dispatched.mode, 'disabled');
+  assert.equal(dispatched.available, false);
+  assert.equal(dispatched.gap, 'HOST_ATTESTATION_UNAVAILABLE');
+  assert.equal('launcher' in dispatched, false);
+  assert.match(dispatched.note, /宿主.*会话.*派工拒绝/);
+  assert.equal(dispatched.isolation.enforced, true);
+  assert.equal('create_worker' in dispatched, false);
+  assert.equal('send_to_session' in dispatched, false);
+  assert.ok(dispatched.forbidden.includes('bypassPermissions'));
+
+  {
+    const receipt = runRestrictedTask({
+      manifest,
+      executorDigest: opus56,
+      controllerDigest: leadAstra,
+      command: [process.execPath, '{{TASK_DIR}}/make.mjs'],
+      stagedFiles: [{
+        name: 'make.mjs',
+        content: `
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const src = readFileSync(join(process.env.RESTRICTED_INPUT_DIR, 'keyframe-base.svg'), 'utf8');
+const out = src.replace('#222', '#0b1437');
+mkdirSync(join(process.env.RESTRICTED_OUTPUT_DIR, 'derived'), { recursive: true });
+writeFileSync(join(process.env.RESTRICTED_OUTPUT_DIR, 'derived', 's01-night.svg'), out, 'utf8');
+writeFileSync(join(process.env.RESTRICTED_OUTPUT_DIR, 'derived', 's01-alt.svg'), out.replace('#0b1437', '#1a2040'), 'utf8');
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+writeFileSync(join(process.env.RESTRICTED_OUTPUT_DIR, ${JSON.stringify(DELIVERY_MANIFEST_FILENAME)}), JSON.stringify({
+  task_id: process.env.RESTRICTED_TASK_ID,
+  manifest_sha256: process.env.RESTRICTED_MANIFEST_SHA256,
+  locked_spec: ${JSON.stringify(manifest.locked_spec)},
+  artifacts: [
+    { path: 'derived/s01-night.svg', sha256: sha(out) },
+    { path: 'derived/s01-alt.svg', variant_of: 'derived/s01-night.svg', sha256: sha(out.replace('#0b1437', '#1a2040')) },
+  ],
+  verification_results: [{ check: 'svg-output', passed: true }],
+  unfinished_items: [],
+  risks: [],
+  out_of_scope_findings: [],
+}, null, 2));
+`,
+      }],
+    });
+    assert.equal(receipt.ok, true, receipt.stderr_sanitized);
+    assert.equal(sha256RegularFile(sourceFrame), beforeHash);
+
+    // 独立主控通过 acceptRestrictedMakeDelivery 核验并只导入批准产物
+    const intake = {
+      manifest,
+      executionReceipt: receipt,
+      executorDigest: opus56,
+      controllerDigest: leadAstra,
+      review: {
+        decision: 'approve',
+        criteria_verdicts: { AC1: 'pass' },
+        approved_artifacts: ['derived/s01-night.svg'],
+      },
+      importTargetDir: importDir,
+    };
+    const accept = overrides => acceptRestrictedMakeDelivery(filmDir, { ...intake, ...overrides });
+    assert.throws(() => accept({ executorDigest: undefined }), { ruleCode: 'IDENTITY_UNPROVEN' });
+    assert.throws(() => accept({ executionReceipt: structuredClone(receipt) }),
+      { ruleCode: 'UNTRUSTED_EXECUTION_RECEIPT' });
+    for (const key of Object.keys(receipt.isolation_proof.self_probe_checks)) {
+      const fake = structuredClone(receipt);
+      const proof = fake.isolation_proof;
+      proof.self_probe_checks[key] = 'LEAK';
+      delete proof.proof_sha256;
+      proof.proof_sha256 = sha256Json(proof);
+      assert.throws(() => accept({ executionReceipt: fake }), { ruleCode: 'ISOLATION_UNPROVEN' });
+    }
+    assert.equal(existsSync(importDir), false);
+    const accepted = accept({});
+    assert.equal(accepted.ok, true);
+    assert.equal(accepted.film, 'demo-692');
+    assert.equal(accepted.imported_artifacts.length, 1);
+    assert.deepEqual(accepted.skipped_artifacts, ['derived/s01-alt.svg']);
+    assert.ok(readFileSync(join(importDir, 'derived', 's01-night.svg'), 'utf8').includes('#0b1437'));
+  }
 });

@@ -1,0 +1,69 @@
+{
+  "board_version": "v1",
+  "cards": [
+    {
+      "segment": "C1",
+      "video_name": "preview-C1.mp4",
+      "shots": ["S01", "S02", "S03", "S04", "S05"]
+    }
+  ],
+  "shots": [
+    {
+      "shot": "S01",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "derive_multi_source",
+      "source_stage": "trim",
+      "script_path": "scripts/composite-s01.py",
+      "auxiliary_shots": ["S03", "S04"],
+      "drafts": [
+        { "order_id": "ord-mm-s01-v1", "platform_id": "plat-mm-s01-v1", "phase": "draft", "selected": true },
+        { "order_id": "ord-mm-s01-alt", "platform_id": "plat-mm-s01-alt", "phase": "draft", "selected": false }
+      ]
+    },
+    {
+      "shot": "S02",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "derive_manual_no_script",
+      "source_stage": "collect",
+      "params_rel": "shots/S02/v1/manual/repair-params.json",
+      "masks_dir_rel": "shots/S02/v1/manual/masks",
+      "mask_names": ["mask_001.png", "mask_002.png", "mask_003.png", "mask_004.png"],
+      "drafts": [
+        { "order_id": "ord-mm-s02-v1", "platform_id": "plat-mm-s02-v1", "phase": "draft", "selected": true }
+      ]
+    },
+    {
+      "shot": "S03",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "plain",
+      "source_stage": "collect",
+      "drafts": [
+        { "order_id": "ord-mm-s03-v1", "platform_id": "plat-mm-s03-v1", "phase": "draft", "selected": true }
+      ]
+    },
+    {
+      "shot": "S04",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "plain",
+      "source_stage": "trim",
+      "drafts": [
+        { "order_id": "ord-mm-s04-v1", "platform_id": "plat-mm-s04-v1", "phase": "draft", "selected": true }
+      ]
+    },
+    {
+      "shot": "S05",
+      "card_segment": "C1",
+      "prod_segment": "1",
+      "kind": "derive_command",
+      "source_stage": "collect",
+      "command": "ffmpeg -y -i shots/S05/v1/ord-mm-s05-v1.mp4 -vf eq=brightness=0.02 shots/S05/v1/S05-grade.mp4",
+      "drafts": [
+        { "order_id": "ord-mm-s05-v1", "platform_id": "plat-mm-s05-v1", "phase": "draft", "selected": true }
+      ]
+    }
+  ]
+}

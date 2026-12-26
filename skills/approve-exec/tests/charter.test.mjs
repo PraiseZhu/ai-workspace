@@ -416,7 +416,7 @@ test('#295 审查回归(P1-1)：REMOTE_LOOKUP_SCRIPT 通过 stdin node - 正确�
   }
 });
 
-import { authorizationFromBody, decideAuthorization } from '../scripts/charter.mjs';
+import { authorizationFromBody, decideAuthorization, verifyCharterAuthorization, checkCurrent } from '../scripts/charter.mjs';
 
 const safe = { weakenTests: false, skipReview: false, failedCheck: false, overBudget: false,
   irreversibleDelete: false, forceMain: false, outsideMessage: false };
@@ -431,10 +431,27 @@ for (const [action, required] of Object.entries(conditions)) {
     const entry = { action, repo: REPO, target: 'target' };
     const sheet = { entries: [entry], admin: true, changeCI: true };
     const evidence = { ...safe, ...required };
-    const judge = (f, a = sheet) => decideAuthorization(a, { ...entry, evidence: f });
-    assert.match(judge(evidence), /第1条/);
-    assert.match(decideAuthorization(sheet, { ...entry, repo: REPO.toUpperCase(), evidence }), /第1条/);
-    assert.equal(decideAuthorization(sheet, { ...entry, target: 'TARGET', evidence }), null);
+    const legacy = ['no-ci', 'local-gate'].includes(action);
+    const judge = (f, a = sheet) => {
+      const request = { ...entry, evidence: f };
+      assert.equal(verifyCharterAuthorization({ authorization: a }, request).reason, 'charter-or-gate');
+      return decideAuthorization(a, request);
+    };
+    const request = { ...entry, evidence };
+    assert.equal(verifyCharterAuthorization({ authorization: sheet }, request).reason, 'invalid-request');
+    if (!legacy) {
+      assert.equal(decideAuthorization(sheet, request), null);
+      const fixture = parentFixture();
+      const gh = ghFrom(fixture);
+      fixture['api repos/' + REPO + '/issues/10'].body = '## 授权单\n' + JSON.stringify(sheet);
+      write({ gh, rootRef: ROOT, raw: { ...CHARTER, authorization: sheet } });
+      assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, sheet);
+      assert.equal(checkCurrent(ROOT, { ...entry, evidence }, gh), null);
+    } else {
+      assert.match(decideAuthorization(sheet, request), /第1条/);
+      assert.match(decideAuthorization(sheet, { ...entry, repo: REPO.toUpperCase(), evidence }), /第1条/);
+      assert.equal(decideAuthorization(sheet, { ...entry, target: 'TARGET', evidence }), null);
+    }
     for (const k of Object.keys(evidence)) assert.equal(judge({ ...evidence, [k]: undefined }), null, k);
     for (const k of Object.keys(safe)) assert.equal(judge({ ...evidence, [k]: true }), null, k);
     assert.equal(judge(evidence, { entries: [{ ...entry, target: 'other' }], admin: true, changeCI: true }), null);
