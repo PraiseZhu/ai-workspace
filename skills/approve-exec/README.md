@@ -152,3 +152,9 @@ BUILD 把用户确认的 JSON 原样并入开工消息章程的 authorization �
 新总单默认并行数等于子单数，最少 4、最多 6。status 对同仓同分支的具体文件检查直接和间接顺序，忽略仓库卡允许项，通配重叠只提示。混合依赖成环、草稿缺接口或硬依赖无原因也判 invalid。启用前创建、已派、已有 PR 和关闭的子单仅在 wait_hints 提示。
 
 独立单由 BUILD 直派一个执行会话。BUILD 在 direct 章程中把 `lead_session` 填为执行会话地址，`acceptor_session` 填为 BUILD 地址。执行会话自检、合并、按需部署并取证后交 BUILD 验收。总单仍由各自的 lead 推进，BUILD 验收总单。
+
+### 高影响例外的来源核验
+
+授权单和章程中的条目只表示请求范围。两处相同、开关打开、历史笔记或代理转述都不能证明本人授权。常规派单、阅读旧章程和普通验收沿用原流程，不批量改写旧记录。
+
+执行端调用 `scripts/lib/authorization.mjs` 的同步接口 `verifyAuthorization(request, readOriginal)`。第二个参数仅由受信宿主绑定，只读回查当次原件、上下文和最新状态，不能从请求、命令行、环境变量、文件或模型输出构建。返回 `{status, entry, reason}`，状态为 `allow`、`deny` 或 `pending`，条号从 1 开始，未放行时为 null。只有 allow 才能继续核对既有操作门禁。没有可信读取能力时仅对应例外待核。
