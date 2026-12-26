@@ -10,7 +10,8 @@ function styleKit(kit) {
   const id = requireText(kit.id, '画风套装编号')
   const { model, version, channels } = kit
   if (model !== 'midjourney' || version !== '9' || !Array.isArray(channels) ||
-      !channels.length || !channels.every(c => ['mivo-9', 'mj-web-9'].includes(c)))
+      !channels.some(c => c === 'mivo-9' || c === 'mj-web-9') ||
+      !channels.every(c => ['mivo-9', 'mj-web-9', 'mivo-edit'].includes(c)))
     throw Error('画风套装需要 midjourney 版本 9 和对应通道')
   return { id, model, version, channels }
 }
@@ -202,7 +203,8 @@ export function run(dir, action, input = {}, checkOnly = false) {
       save(temp, id)
       renameSync(temp, head)
     }
-    const modelChecks = (state.candidates ?? state.images).map(image => modelCheck(state.kit, image))
+    const modelChecks = Array.from(state.candidates ?? state.images,
+      (image, index) => modelCheck(state.kit, image, index))
     return { ...state, modelChecks, missing: state.candidates ?
       gaps(state, state.choice ? state.images : state.candidates) : missing(state),
       wait: ['挑旧图', '挑方向', '锁定', '看总图'].includes(state.phase) }

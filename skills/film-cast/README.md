@@ -17,6 +17,8 @@
 
 `start` 必填 `kit`，用 Project Iris 套装编号 id、允许的 channels（可只选一个）、模型 model 和字符串版本 version。旧生成组先用 `bind` 传 `{"kit":{"id":"sample","channels":["mivo-9","mj-web-9"],"model":"midjourney","version":"9"}}`，不覆盖已有绑定。独立的 `import` 挑旧素材流程保留原始来源，不认证为套装生成图。
 
+需要补视角时，在组的 channels 中另列 `mivo-edit`，同时保留至少一个 MJ v9 通道。这是本组对 Mivo 改图的明确许可，仅用于锁定后的补图，按 Mivo 的 edit 配置核对 `{"channel":"mivo-edit","model":"seedream","version":"5.5"}` 和锁定图 anchor。只列 MJ 通道的组不会自动放行改图。
+
 每次 `add` 都填实际 model、version、channel，包括补视角。与套装任一项不符时拒收，只有用户明确改口才在该张输入中附 `"override":{"quote":"这张改用编辑模型","message":"m1"}`，不能省略实际回执。离线脚本仅核对填报字段。旧图缺版本和通道时用 `supplement` 补录，例如 `{"sha":"该图哈希","model":"midjourney","version":"9","channel":"mivo-9"}`，保留原模型，不能推测来源。`status` 返回 kit 和按图片下标排列的 modelChecks，用户改口记录在对应 images 项中。
 
 ## 操作
