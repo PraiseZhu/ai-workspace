@@ -982,6 +982,11 @@ test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核
   const pack = join(e.filmDir, 'review/pack');
   mkdirSync(pack, { recursive: true });
   writeSyntheticPng(join(pack, 'board.png'), 1920, 1080, 'board');
+  writeFileSync(signing.localValuesPath, JSON.stringify({
+    ...readJson(signing.localValuesPath), device_ids: { 'm4-pro': 'test-device-m4' },
+  }));
+  mkdirSync(join(e.filmDir, 'v2'));
+  assert.deepEqual(ok(run('dispatch', 'lead')).allowed_readbacks, ['codex/gpt-6.3-astra']);
   const req = ok(run('gate', 'request', '--gate', 'g0', '--pack', pack, '--video-model', 'minimax-h3'));
   ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', '同意开拍', '--json'], signing.envSign));
   writeFileSync(orders, collected);
@@ -1281,4 +1286,24 @@ writeFileSync(join(process.env.RESTRICTED_OUTPUT_DIR, ${JSON.stringify(DELIVERY_
     assert.deepEqual(accepted.skipped_artifacts, ['derived/s01-alt.svg']);
     assert.ok(readFileSync(join(importDir, 'derived', 's01-night.svg'), 'utf8').includes('#0b1437'));
   }
+});
+
+test('#750 旧片新版本开拍前按主控路由派工并登记，不能与已有制作冲突', () => {
+  withFilm('vs-pre-lead-', f => {
+    mkdirSync(join(f.filmDir, 'v2'));
+    const dispatch = (...args) => runVs(['dispatch', 'lead', '--film', f.filmDir, '--json', ...args], f.env);
+    const result = dispatch();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const routes = JSON.parse(readFileSync(new URL('../../../sync/video-routes.json', import.meta.url)));
+    const [lead] = routes.routes.find(r => r.id === 'video-lead').candidates;
+    assert.deepEqual(json(result).allowed_readbacks, [lead.agentKind + '/' + lead.model]);
+    assert.equal(dispatch('--unavailable', lead.model).status, 2);
+    const receipt = runtimeReceipt({ modelGroup: 'video-lead' });
+    receipt.effective = { harness: lead.agentKind, model: lead.model };
+    assert.equal(record(f, 'lead', receipt).res.status, 0);
+    assert.equal(JSON.parse(readFileSync(join(f.filmDir, 'workers.jsonl'), 'utf8').trim()).model_group, 'video-lead');
+    const file = join(f.root, 'crew.json');
+    writeFileSync(file, JSON.stringify({ make: { ok: true, session_id: 'make', current_route: receipt.effective } }));
+    assert.equal(dispatch('--digests', file).status, 2);
+  });
 });

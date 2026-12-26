@@ -1,3 +1,4 @@
+import { delivery as knowledgeDelivery, localKnowledge } from '../../approve-exec/scripts/lib/knowledge-delivery.mjs';
 import { registerSource, validateSource } from '../../build-accept/scripts/backfill.mjs';
 import { taskKind, validateInput } from './lib/plan-input.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -276,9 +277,17 @@ function syncOnly(ref, sync = syncBoardIssue) {
   return { ref, status: 'registered', archived: item.archived, parent: item.parent };
 }
 
-export function create(plan,{apply=false,request=api,status=verify,sync=syncBoardIssue,register=ref=>syncOnly(ref,sync)}={}) {
+export function create(plan,{knowledge,specialty,apply=false,request=api,status=verify,sync=syncBoardIssue,register=ref=>syncOnly(ref,sync)}={}) {
   const preview = render(plan);
-  if (!apply) return preview;
+  if (!apply) {
+    // 本地提示不进入 render 生成的公开正文，也不参与写入与计划校验。
+    if (knowledge) for (const task of plan.tasks) {
+      const packet = knowledgeDelivery({ knowledge, repo: task.repo, ref: plan.key + '/' + task.id,
+        author: knowledge.author, setting: specialty, role: 'build', scope: writes(task) });
+      if (packet) preview.hints.push(task.id + ' ' + packet.text);
+    }
+    return preview;
+  }
   const pending = '建单中，待挂接完成。';
   const repos = new Map();
   // Only locators leave the issue. A retry can see a later body, never use it as the creation version.
@@ -360,7 +369,9 @@ if (isMain(import.meta.url)) {
   const [, ,cmd,file,...options] = process.argv;
   const plan = JSON.parse(readFileSync(file,'utf8'));
   if (!['check','render','create'].includes(cmd)) throw Error('请用 check、render 或 create');
-  const result = cmd==='check' ? check(plan) : create(plan,{apply:cmd==='create' && options.includes('--apply')});
+  const fileArg = options.indexOf('--knowledge');
+  const knowledge = cmd==='render' && fileArg >= 0 ? localKnowledge(options[fileArg+1]) : undefined;
+  const result = cmd==='check' ? check(plan) : create(plan,{knowledge,specialty:process.env.APPROVE_EXEC_SPECIALTY,apply:cmd==='create' && options.includes('--apply')});
   console.log(JSON.stringify(result,null,2));
   if (result.errors?.length) process.exitCode=1;
 }
