@@ -1,10 +1,11 @@
+import { LEGACY_MIGRATION_MARKER, readLegacyMigration } from '../../video-studio/scripts/lib/film.mjs';
 import { checkedFile } from '../../video-studio/scripts/lib/assets.mjs';
 import { VsError } from '../../video-studio/scripts/lib/paths.mjs';
 
 function requireRoll(ok, message) {
   if (!ok) throw new VsError(2, 'INVALID_ROLL', message);
 }
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { run } from '../../film-board/scripts/lib/flow.mjs';
@@ -19,6 +20,26 @@ function cast(dir, kind) {
     m.acceptance.sha === hash(readFileSync(checkedFile(dir, m.preview.file))) &&
     Array.isArray(m.labels) && Array.isArray(m.images) && m.images.length > 0 &&
     m.images.length === m.labels.length && m.images.every(Boolean) && m.images.every(i => i.sha === hash(readFileSync(checkedFile(dir, i.file))));
+}
+
+function checkExistingFilmDir(filmDir, code) {
+  requireRoll(typeof filmDir === 'string' && filmDir.trim(), '已有片子目录无效');
+  let film;
+  try {
+    film = read(checkedFile(filmDir, 'film.json'));
+  } catch {
+    requireRoll(false, '已有片子目录缺少有效的 film.json');
+  }
+  requireRoll(typeof film?.codename === 'string' && film.codename.trim() && film.codename === code,
+    '片子代号与 film.json 不一致');
+  if (existsSync(join(filmDir, LEGACY_MIGRATION_MARKER))) {
+    try {
+      checkedFile(filmDir, LEGACY_MIGRATION_MARKER);
+      readLegacyMigration(filmDir, { film, required: true });
+    } catch (err) {
+      requireRoll(false, `已有片子目录的迁入标记无效：${err.message}`);
+    }
+  }
 }
 
 export function check(input) {
@@ -44,7 +65,15 @@ export function check(input) {
   requireRoll(!missing.length, '缺少或无效：' + missing.join('、'));
   run('check', input.board);
   requireRoll(typeof input.code === 'string' && /^[\w-]+$/.test(input.code), '缺少或无效的片子代号');
-  return { code: input.code, revision: basename(input.board), segments: board.segments.data };
+  if (input.film !== undefined && input.film !== null) {
+    checkExistingFilmDir(input.film, input.code);
+  }
+  return {
+    code: input.code,
+    revision: basename(input.board),
+    segments: board.segments.data,
+    ...(input.film !== undefined && input.film !== null ? { film: input.film } : {}),
+  };
 }
 
 export function render({repo, code, revision, segments}, parent, numbers = []) {
