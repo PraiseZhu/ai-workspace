@@ -7,6 +7,7 @@ import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './fil
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import { loadThresholds } from './qc-program.mjs';
+import { withStorageReservationAsync, withStorageReservationSync } from './storage-preflight.mjs';
 
 export const ASSEMBLE_CHECK_FILE = 'assemble-check.json';
 
@@ -163,6 +164,20 @@ export function extractTransitionWindows(masterPath, cutPoints, fps, transitions
   return windows;
 }
 
+function inferFilmDirFromEdl(edlPath) {
+  const candidates = [dirname(edlPath), dirname(dirname(edlPath))];
+  for (const dir of candidates) {
+    const fj = join(dir, 'film.json');
+    try {
+      const st = lstatSync(fj);
+      if (!st.isSymbolicLink() && st.isFile()) return dir;
+    } catch {
+      // ignore missing
+    }
+  }
+  return null;
+}
+
 export function assembleFilm({
   filmDir,
   edlPath,
@@ -175,6 +190,7 @@ export function assembleFilm({
   thresholdsPath,
   env = process.env,
   configPath,
+  storage = null,
 } = {}) {
   const resolvedFilmDir = filmDir ? resolve(filmDir) : null;
   const resolvedEdlPath = edlPath
@@ -196,13 +212,14 @@ export function assembleFilm({
     });
   }
 
+  const inferredFilmDir = resolvedFilmDir || inferFilmDirFromEdl(resolvedEdlPath);
   const edl = readJsonFile(resolvedEdlPath, '剪辑表 edl.json');
   const baseDir = resolvedFilmDir || dirname(resolvedEdlPath);
-  const film = resolvedFilmDir && existsSync(join(resolvedFilmDir, 'film.json'))
-    ? readFilm(resolvedFilmDir)
+  const film = inferredFilmDir && existsSync(join(inferredFilmDir, 'film.json'))
+    ? readFilm(inferredFilmDir)
     : null;
-  const shots = resolvedFilmDir && existsSync(join(resolvedFilmDir, 'shots.json'))
-    ? readShots(resolvedFilmDir)
+  const shots = inferredFilmDir && existsSync(join(inferredFilmDir, 'shots.json'))
+    ? readShots(inferredFilmDir)
     : [];
   const shotMap = new Map(shots.map((s) => [s.id, s]));
 
@@ -443,6 +460,92 @@ export function assembleFilm({
     }
   }
 
+  const inputBytes = inputTargets.reduce((sum, inp) => {
+    try {
+      return sum + (existsSync(inp.path) ? statSync(inp.path).size : 0);
+    } catch {
+      return sum;
+    }
+  }, 0);
+
+  const resolvedTransitionsDir = transitionsDir ? resolve(transitionsDir) : null;
+  const runWithTransitions = () => {
+    if (
+      resolvedTransitionsDir &&
+      preparedClips.length > 1 &&
+      resolvedTransitionsDir !== dirname(resolvedMasterOut) &&
+      (!resolvedDeliveryOut || resolvedTransitionsDir !== dirname(resolvedDeliveryOut))
+    ) {
+      const cutFrames = Math.max(2, (preparedClips.length - 1) * 4);
+      return withStorageReservationSync(
+        resolvedTransitionsDir,
+        {
+          ...(storage || {}),
+          env,
+          filmDir: inferredFilmDir || resolvedTransitionsDir,
+          filmCodename: film?.codename || '',
+          taskKey: `assemble-transitions:${resolvedTransitionsDir}`,
+          operation: 'render',
+          estimateContext: {
+            width: outW,
+            height: outH,
+            fps,
+            frameCount: cutFrames,
+            preview: true,
+          },
+        },
+        () => assembleFilmBody(),
+      );
+    }
+    return assembleFilmBody();
+  };
+
+  const runAssembleBody = () => {
+    if (resolvedDeliveryOut && dirname(resolvedDeliveryOut) !== dirname(resolvedMasterOut)) {
+      return withStorageReservationSync(
+        dirname(resolvedDeliveryOut),
+        {
+          ...(storage || {}),
+          env,
+          filmDir: inferredFilmDir || dirname(resolvedDeliveryOut),
+          filmCodename: film?.codename || '',
+          taskKey: `assemble-delivery:${resolvedDeliveryOut}`,
+          operation: 'assemble',
+          estimateContext: {
+            width: outW,
+            height: outH,
+            fps,
+            frameCount: totalExpectedFrames,
+            inputBytes,
+          },
+        },
+        runWithTransitions,
+      );
+    }
+    return runWithTransitions();
+  };
+
+  return withStorageReservationSync(
+    dirname(resolvedMasterOut),
+    {
+      ...(storage || {}),
+      env,
+      filmDir: inferredFilmDir || dirname(resolvedMasterOut),
+      filmCodename: film?.codename || '',
+      taskKey: `assemble:${resolvedMasterOut}`,
+      operation: 'assemble',
+      estimateContext: {
+        width: outW,
+        height: outH,
+        fps,
+        frameCount: totalExpectedFrames,
+        inputBytes,
+      },
+    },
+    runAssembleBody,
+  );
+
+  function assembleFilmBody() {
   mkdirSync(dirname(resolvedMasterOut), { recursive: true });
   if (resolvedDeliveryOut) {
     mkdirSync(dirname(resolvedDeliveryOut), { recursive: true });
@@ -702,10 +805,26 @@ export function assembleFilm({
     check_file: checkOutPath,
     assemble_check: assembleCheck,
   };
+  }
 }
 
 // 分段预览只从当前草稿回执取片，按已定分镜顺序拼接。
-export async function previewSegment(dir, board, segment) {
+export async function previewSegment(dir, board, segment, { storage = null } = {}) {
+  return withStorageReservationAsync(
+    dir,
+    {
+      ...(storage || {}),
+      env: storage?.env || process.env,
+      filmDir: dir,
+      taskKey: `preview:${resolve(dir)}:${segment}`,
+      operation: 'preview',
+      estimateContext: { width: 1920, height: 1080, fps: 24, durationSec: 15 },
+    },
+    () => previewSegmentBody(dir, board, segment),
+  );
+}
+
+async function previewSegmentBody(dir, board, segment) {
   const { run: checkBoard } = await import('../../../film-board/scripts/lib/flow.mjs');
   checkedFile(dir, 'orders.jsonl');
   checkedFile(board, 'approved.json');
