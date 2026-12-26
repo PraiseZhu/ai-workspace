@@ -1008,7 +1008,8 @@ test('R2 回归：CLI 连续下单/预留跨进程不超发、无凭据禁释放
     assert.equal(failTrail.status, 0, failTrail.stdout + failTrail.stderr);
     assert.equal(listStorageReservations({ env }).count, 0, '尾斜杠升档单 fail 后应按同一规范键释放预留');
 
-    const dotdotPath = join(upgFilm, '..', 'film-upg');
+    const dotdotPath = `${upgFilm}/../film-upg`;
+    assert.ok(dotdotPath.includes('/../'), '传入 CLI 的路径必须保留原始 /../');
     const upgDot = signing.runVs(
       ['order', 'upgrade', '--film', dotdotPath, '--draft', 'D2', '--order', 'UPG-DOT', '--est-gb', '80', '--min-free-gb', '100', '--json'],
       env,
