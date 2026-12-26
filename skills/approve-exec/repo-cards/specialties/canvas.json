@@ -1,0 +1,16 @@
+{
+  "repo": "xindong/cindy-mivo-plugin",
+  "version": 1,
+  "modules": [
+    {
+      "id": "canvas",
+      "paths": ["modules/canvas/src/workspace/editor/"],
+      "responsibility": "画布选中、拖动与取消交互",
+      "interface": "编辑器的选区与手势状态",
+      "owner": "画布交互维护者",
+      "decision": "交互与宿主后台分离",
+      "pitfall": "沿用旧画布的后台边界会造成归属错误",
+      "verify": "对照拖动取消前后的选区与位置，复核模块边界"
+    }
+  ]
+}

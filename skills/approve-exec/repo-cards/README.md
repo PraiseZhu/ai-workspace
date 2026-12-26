@@ -26,3 +26,18 @@
 私有仓卡只列通用说明入口。验证入口文件受版本管理后，仍需在目标仓按当地规则执行实际检查。公开卡片不收录内部实现、运行参数或私有检查输出。
 
 维护状态写在 `pitfalls` 首条。project-skills 已归档，旧 mivo-canvas-plugin 已停用（PraiseZhu/ai-workspace#417）。这表示工作台的维护约定，保留旧卡供历史单查阅，不自动改派。
+
+## 离线专业资料 v1
+
+仅在本仓根目录用 Node 24 读取已经脱敏的静态样例。标准输出含原始开工文案，仅用于本地比较，勿将整份请求贴到公开仓。没有联网、认领、写回、启动任务或生产记录读取步骤。
+
+```sh
+node --permission --allow-fs-read=. skills/approve-exec/scripts/simulate-specialty.mjs < skills/approve-exec/tests/fixtures/specialty/history.json
+node --permission --allow-fs-read=. skills/approve-exec/scripts/simulate-specialty.mjs < skills/approve-exec/tests/fixtures/specialty/exceptions.json
+```
+
+- 历史样例按公开记录重建。工作台取 #278、#654 的派工与恢复问题，画布取 #244、#401 留在新仓卡中的编辑器目录、旧后台边界和产品规则依赖。具体文件名、编号、设备绑定和任务文案均为合成替身，不复用个人历史。异常集单独注入故障。两组都不能计入真实试点样本。
+- 输入是数组。每项给出完整仓名 `repo`、`entry`（child 或 direct）、`workflow`（仅 task）、适用契约 `version`（数字 1）、已授权且展开的文件 `scope` 和人工预期模块 `expected`。可选 `dependencies` 只读，`peers` 是并行写集，`sources` 把生成文件映射到共同源文件。路径只接受仓内相对文件，不根据资料补写范围。最多每组 200 项。只传公开的模块名与文件线索，不传人员、地址、会话、内部标识、私有实现和原文。
+- 子单用内存只读响应驱动 brief，可指定 `openPr`、`missingRoute`、`unknownResources`。独立单走 startRequest。两者都可用 `unknownReceipt` 标记外部回执待核，原入口不处理的回执只列入 baselineIssues。保留原错误，不尝试修复或重派。
+- original 与 after 是同一输入在计算建议前后分别生成的原方案。changedFields 列出深比较有差异的顶层字段，extraPeople 是新增执行请求数。advice 单列命中证据、接口职责、只读依赖、冲突与不确定项。missed 和 unexpected 对照人工预期，预期不参与匹配。跨模块需人工核对接口，所有者仅指职责，不选人。
+- 专业资料与基础卡分别读取。只允许版本、仓名以及模块标识、定位路径、职责、接口、责任角色、决定、历史问题和验证建议。精确文件或以斜杠结尾的目录才匹配。禁止命令、权限、路由、并发或范围覆盖。只认可 repo-card.mjs 中按仓固定的内容摘要（解析后 JSON.stringify 的 UTF-8 字节取 SHA-256）。改资料须在同一 PR 复核全部字段与来源、重算摘要并跑正反例，接口失效时同步提升版本或移除该条。缺失、错仓、摘要变化或版本不符时无推荐，基础卡报错仍中止。原入口不读专业资料。

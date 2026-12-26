@@ -2,6 +2,7 @@
 // repo-card.mjs — 仓库卡的读取和校验（PraiseZhu/approve-exec#106）。
 // 仓库卡是每个目标仓一份的数据文件：必改路径、热点文件、会拦人的检查、常用验证命令、审查规则位置、常见坑。
 // 脚本直接读它（验收时放行 always_allowed，开工消息带上 hot_files / guards / pitfalls），不靠执行会话自己记。
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { sectionText, splitSections, toScope } from './issue.mjs';
 import { existsSync, readFileSync, mkdtempSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
@@ -155,5 +156,34 @@ export function withProductTree(repoDir, revision, inspect) {
   } finally {
     if (added) git('worktree', 'remove', '--force', dir);
     else rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 独立资料只接受已复核的完整内容。即使合法字段中混入指令，也不能进入建议。
+const pilots = new Map([
+  ['praisezhu/ai-workspace', ['workspace', '44117b027fcaf0b99be9c68fc89db3bbd2835b160b818d38fe2492ff7987122a']],
+  ['xindong/cindy-mivo-plugin', ['canvas', 'f0df582b817492d2ff457c67c23832154ce028231f0c59884b7d057dcc6588d2']],
+]);
+
+export function readSpecialty(repo, dir = CARDS_DIR) {
+  const key = repo.toLowerCase();
+  const pilot = pilots.get(key);
+  if (!pilot) return null;
+  // 基础卡错误沿用原语义，不在可选资料的降级范围内。
+  const card = readRepoCard(repo, dir);
+  if (!card) return null;
+  if (card.repo.toLowerCase() !== key) reject('基础卡仓身份不符');
+  const [name, approved] = pilot;
+  try {
+    const file = join(realpathSync(dir), 'specialties', name + '.json');
+    if (realpathSync(file) !== file) return null;
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    if (data.repo.toLowerCase() !== key || data.version !== 1) return null;
+    const fields = ['id', 'paths', 'responsibility', 'interface', 'owner', 'decision', 'pitfall', 'verify'];
+    if (!data.modules.every(m => Object.keys(m).every(k => fields.includes(k)) &&
+        fields.every(k => k === 'paths' ? isStrings(m.paths) : typeof m[k] === 'string' && m[k]))) return null;
+    return createHash('sha256').update(JSON.stringify(data)).digest('hex') === approved ? data : null;
+  } catch {
+    return null;
   }
 }
