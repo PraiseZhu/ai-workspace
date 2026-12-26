@@ -21,7 +21,7 @@ export function createLegacyMigrateFixture(t, {
   withBudget = true,
   useArchivedVideoFallback = false,
   expiresOffsetMs = 10 * 86400000,
-  now = Date.parse('2026-12-26T00:00:00Z'),
+  now = Date.now(),
 } = {}) {
   const tmp = createTempEnv('legacy-migrate-');
   t.after(() => tmp.cleanup());
@@ -40,14 +40,31 @@ export function createLegacyMigrateFixture(t, {
   mkdirSync(checkDir, { recursive: true });
   mkdirSync(boardHintDir, { recursive: true });
 
+  const segBuckets = new Map();
+  for (const s of SYNTHETIC_SPEC.shots) {
+    if (!segBuckets.has(s.prod_segment)) segBuckets.set(s.prod_segment, []);
+    segBuckets.get(s.prod_segment).push(s.shot);
+  }
+  const segmentsData = Array.from(segBuckets.entries())
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([seg, ids]) => ({ scene: `SC${seg.padStart(2, '0')}`, ids }));
+
   writeFileSync(join(boardHintDir, 'board.json'), JSON.stringify({ version: 1 }));
+  writeFileSync(join(boardHintDir, 'segments.json'), JSON.stringify(segmentsData, null, 2));
 
   if (withApproved) {
     const approvedDir = join(dir, 'board', `v${approvedVersion}`);
     mkdirSync(approvedDir, { recursive: true });
     writeFileSync(
       join(approvedDir, 'approved.json'),
-      JSON.stringify({ script: { version: approvedVersion, approval: { approved: true, version: approvedVersion } } }),
+      JSON.stringify({
+        script: { version: approvedVersion, approval: { approved: true, version: approvedVersion } },
+        segments: {
+          version: approvedVersion,
+          approval: { approved: true, version: approvedVersion },
+          data: segmentsData,
+        },
+      }),
     );
   }
 

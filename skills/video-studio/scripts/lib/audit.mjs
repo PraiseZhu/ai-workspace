@@ -23,13 +23,16 @@ function isInsideDir(parentReal, childReal) {
 
 function isSpliceRecordCandidate(filename, doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
-  if (Object.hasOwn(doc, 'part_a') || Object.hasOwn(doc, 'part_b')) return true;
-  if (Array.isArray(doc.parts) || Array.isArray(doc.sources)) return true;
+  const lower = filename.toLowerCase();
+  if (lower === 'edl.json') return false;
+  if (Object.hasOwn(doc, 'part_a') && Object.hasOwn(doc, 'part_b')) return true;
   if (
-    filename.toLowerCase().includes('splice') &&
-    doc.output &&
-    typeof doc.output === 'object' &&
-    !Array.isArray(doc.output)
+    lower.includes('splice') &&
+    (Object.hasOwn(doc, 'part_a') ||
+      Object.hasOwn(doc, 'part_b') ||
+      Array.isArray(doc.parts) ||
+      Array.isArray(doc.sources) ||
+      (doc.output && typeof doc.output === 'object' && !Array.isArray(doc.output)))
   ) {
     return true;
   }

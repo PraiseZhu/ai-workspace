@@ -84,6 +84,12 @@ export async function run(argv, ctx = {}) {
     for (const key of Object.keys(flags)) {
       if (!allowed.includes(key)) throw new VsError(2, 'INVALID_ORDER', '不允许传入参数 ' + key);
     }
+    if (
+      (Object.hasOwn(flags, 'check') && flags.check !== true) ||
+      rest.some(arg => arg.startsWith('--check='))
+    ) {
+      throw new VsError(2, 'INVALID_ORDER', '--check 是布尔开关，不能传值（请直接写 --check）');
+    }
     const dir = expandHome(flags.film, ctx.env);
     const res = legacyMapAction(dir, {
       map: flags.map ? expandHome(flags.map, ctx.env) : undefined,
@@ -97,7 +103,7 @@ export async function run(argv, ctx = {}) {
     } else if (res.mode === 'check') {
       const s = res.summary;
       const lines = [
-        `LEGACY_MAP_${res.ok ? 'OK' : 'FAIL'} board=${res.board_version || 'unknown'} cards=${s.cards} segments=${s.production_segments} entries=${s.total_entries} (drafts=${s.draft_entries}, local=${s.local_entries}) shots=${s.unique_shots} cross_card=${s.cross_card_segments.join(',') || 'none'} submitted_orders=${s.submitted_orders}`,
+        `LEGACY_MAP_${res.ok ? 'OK' : 'FAIL'} board=${res.board_version || 'unknown'} cards=${s.cards} segments=${s.production_segments} entries=${s.total_entries} (drafts=${s.draft_entries}, local=${s.local_entries}) shots=${s.unique_shots} cross_card=${s.cross_card_segments.join(',') || 'none'} new_orders=${s.new_orders} ledger_unchanged=${res.ledger_unchanged}`,
         ...res.issues.map(i => `  [${i.code}] ${i.message}`),
       ];
       process.stdout.write(`${lines.join('\n')}\n`);
