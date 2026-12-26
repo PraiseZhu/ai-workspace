@@ -1,5 +1,5 @@
 import { checkCrew } from './dispatch.mjs';
-import { hasProduction } from './approvals.mjs';
+import { hasLegacyDualQc, hasProduction } from './approvals.mjs';
 import { validateVoidRuling, evaluateHandCorrection, evaluateSameModelArbiter, loadQcPolicy } from './qc-policy.mjs';
 // 看图验片包与验片报告：
 // - 出包：白边印 4 位编号、整图加 2×2 放大、视频抽帧拼页、混入 1 张对照图、questions.json
@@ -1187,7 +1187,7 @@ export function buildQcPack({
   let canary;
   try {
     if (strict && film.canary_version !== 1) throw new VsError(2, 'UNSUPPORTED_CANARY_VERSION', '未知对照题版本');
-    canary = selectCanary(libDir, { suite, strict, modern: hasProduction(dir, { env, configPath }), exclude: inputs.map(i => i.sha256) });
+    canary = selectCanary(libDir, { suite, strict, modern: hasProduction(dir, { env, configPath, preserveLegacyDualQc: true }), exclude: inputs.map(i => i.sha256) });
   } catch (err) {
     if (!strict || !(err instanceof VsError)) throw err;
     const reason = suite + ' 专项对照题不可用，转人工：' + err.message;
@@ -1302,7 +1302,7 @@ export function buildQcPack({
     }
     const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
     writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
-    const packModern = hasProduction(dir, { env, configPath });
+    const packModern = hasProduction(dir, { env, configPath, preserveLegacyDualQc: true });
     const packPolicy = packModern ? null : loadQcPolicy(dir, { env, configPath });
     key = {
       schema: 1,
@@ -1626,23 +1626,31 @@ export function recordVision({
   const dir = resolve(filmDir);
   safeSegment(shotId, '镜头号');
   const libDir = resolveVideoLibraryDir({ env, configPath });
-  const modern = hasProduction(dir, { env, configPath });
+  const modernProduction = hasProduction(dir, { env, configPath });
+  const legacyDualQc = modernProduction && hasLegacyDualQc(dir, { env, configPath });
+  const modern = modernProduction && !legacyDualQc;
+  const crewModern = modernProduction;
   const policy = modern ? null : loadQcPolicy(dir, { env, configPath });
   const key = readQcKey(libDir, dir, shotId, att);
   let crew;
-  if (modern || digests) {
+  if (crewModern || digests) {
     const readbackModel = verifierModel?.trim().toLowerCase().split('/').at(-1);
     if (modern) {
       crew = checkCrew(digests, {}, true);
       if (!crew.qc || route !== 'video-qc-b' || crew.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
     } else if (route === 'video-qc') {
-      crew = checkCrew(digests, {}, false);
+      crew = checkCrew(digests, {}, crewModern, legacyDualQc ? { legacyDualQc: true, qcRoute: 'video-qc' } : {});
       if (!crew.qc || crew.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
     } else if (route === 'video-qc-b') {
       const qcBDigest = digests.qc_b || digests['qc-b'] || digests.qc;
-      const checked = checkCrew({ ...digests, qc: qcBDigest }, {}, false, { qcRoute: 'video-qc-b' });
+      const checked = checkCrew(
+        { ...digests, qc: qcBDigest },
+        {},
+        crewModern,
+        { ...(legacyDualQc ? { legacyDualQc: true } : {}), qcRoute: 'video-qc-b' },
+      );
       if (!checked.qc || checked.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
       crew = { make: checked.make, qc_b: checked.qc, ...(checked.lead ? { lead: checked.lead } : {}) };
@@ -1931,7 +1939,10 @@ export function synthesizeReport({
   const dir = resolve(filmDir);
   const att = Number(attempt);
   const lib = libDir || resolveVideoLibraryDir({ env, configPath });
-  const modern = hasProduction(dir, { env, configPath });
+  const modernProduction = hasProduction(dir, { env, configPath });
+  const legacyDualQc = modernProduction && hasLegacyDualQc(dir, { env, configPath });
+  const modern = modernProduction && !legacyDualQc;
+  const crewModern = modernProduction;
   const policy = modern ? null : (preloadedPolicy !== undefined ? preloadedPolicy : loadQcPolicy(dir, { env, configPath }));
   const k = key || readQcKey(lib, dir, shotId, att);
   const film = readFilm(dir);
@@ -2129,9 +2140,21 @@ export function synthesizeReport({
     if (registering && (selected.crew || secondRec?.crew || digests)) {
       return write({ ...base, result: 'pending', awaiting_routes: ['video-lead'], defects: [], needs_human: [], trust: {} });
     }
+    if (!registering && legacyDualQc && digests?.lead && selected?.crew) {
+      try {
+        checkCrew(
+          { make: digests.make, qc: digests.qc || digests.qc_b, lead: digests.lead },
+          selected.crew,
+          crewModern,
+          { legacyDualQc: true, qcRoute: selected.route },
+        );
+      } catch (err) {
+        return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
+      }
+    }
   } else if (missing.length > 0) {
     return write({ ...base, result: 'pending', awaiting_routes: missing, defects: [], needs_human: [], trust: {} });
-  } else if (selected && (selected.crew || digests)) {
+  } else if (selected && (selected.crew || digests || legacyDualQc)) {
     try {
       if (registering && !digests?.qc && digests?.qc_b && selected.crew && secondRec?.crew) {
         const expectedB = {
@@ -2139,10 +2162,20 @@ export function synthesizeReport({
           qc: secondRec.crew.qc_b,
           ...(secondRec.crew.lead ? { lead: secondRec.crew.lead } : {}),
         };
-        base.crew = checkCrew({ ...digests, qc: digests.qc_b }, expectedB, false, { qcRoute: 'video-qc-b' });
+        base.crew = checkCrew(
+          { ...digests, qc: digests.qc_b },
+          expectedB,
+          crewModern,
+          { ...(legacyDualQc ? { legacyDualQc: true } : {}), qcRoute: 'video-qc-b' },
+        );
       } else {
         if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
-        base.crew = checkCrew(digests, selected.crew, false);
+        base.crew = checkCrew(
+          digests,
+          selected.crew,
+          crewModern,
+          legacyDualQc ? { legacyDualQc: true, qcRoute: selected.route } : {},
+        );
       }
     } catch (err) {
       return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });

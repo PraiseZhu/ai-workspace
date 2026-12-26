@@ -1,7 +1,7 @@
 import { assertReceiptHelp, bindings, installBindings, source, startReceiptArgs } from '../../approve-exec/tests/lead-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -973,4 +973,51 @@ test('#675 SC1：独立单 CLI 由 BUILD 派发并校验 Opus 5.5 身份，公�
     assert.equal(bad.stdout, '');
     assert.match(bad.stderr, /BUILD/);
   }
+});
+
+test('#714 SC1 SC5 独立单开关只改变跟进资料，首条和验收归属不变', t => {
+  const repo = MIVO_NEW;
+  const [{ scope }] = JSON.parse(readFileSync(new URL('../../approve-exec/tests/fixtures/specialty/history.json', import.meta.url))).slice(1);
+  const issue = { title: '交互复核', body: '> 独立 issue · 执行类型 混合 · 对应 1 个 PR（PR 指向 main）\n## 范围（可改）\n- `' + scope[0] + '`：复核' };
+  const run = (specialty, extra) => startRequest({ root: repo + '#11', device: 'local', acceptor: 'local:build',
+    userWords: '复核', childCount: 0, gh: () => issue, now: NOW, specialty, ...extra });
+  const dir = mkdtempSync(join(tmpdir(), 'direct-pilot-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'fixture.json');
+  const key = 'api repos/' + repo + '/issues/11';
+  const snapshot = JSON.stringify({ [key]: issue, [key + '/sub_issues?per_page=100']: [] });
+  writeFileSync(file, snapshot);
+  const cli = setting => {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/start.mjs', import.meta.url)),
+      repo + '#11', '--device', 'local', '--acceptor-session', 'local:build', '--user-words', '复核',
+      ...startReceiptArgs(), '--gh-fixture', file, '--now', NOW],
+    { encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_SPECIALTY: setting } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const baseline = cli('');
+  const enabled = cli('workspace,canvas');
+  assert.match(enabled.followup_message, /专业说明.*\n【canvas】/);
+  assert.ok(enabled.followup_message.startsWith(baseline.followup_message));
+  enabled.followup_message = baseline.followup_message;
+  assert.deepEqual(enabled, baseline);
+  assert.deepEqual(cli(''), baseline);
+  assert.equal(readFileSync(file, 'utf8'), snapshot);
+  const off = run();
+  const on = run('canvas');
+  const suffix = on.followup_message.slice(off.followup_message.length);
+  assert.match(suffix, /^\n\n专业说明.*\n【canvas】/);
+  assert.ok(Buffer.byteLength(suffix) <= 2048);
+  assert.deepEqual(on, { ...off, followup_message: off.followup_message + suffix });
+  assert.deepEqual(run('workspace'), off);
+  const cardsDir = mkdtempSync(join(tmpdir(), 'specialty-'));
+  t.after(() => rmSync(cardsDir, { recursive: true, force: true }));
+  cpSync(new URL('../../approve-exec/repo-cards/', import.meta.url), cardsDir, { recursive: true });
+  writeFileSync(join(cardsDir, 'specialties', 'canvas.json'), '{');
+  assert.deepEqual(run('canvas', { cardsDir }), off);
+  assert.deepEqual(run(), off);
+  const takeover = { replaceLead: LEAD };
+  assert.deepEqual(run('canvas', takeover), run(undefined, takeover));
+  issue.body = issue.body.replace(scope[0], 'other/file.ts');
+  assert.deepEqual(run('canvas'), run());
 });

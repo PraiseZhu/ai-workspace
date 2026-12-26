@@ -489,3 +489,10 @@ test('#647 合并后归档先删跟进定时并回读、先结束本主控 Orca 
   const closeoutStep = skillDoc.split('5. **收工。**')[1]?.split('\n**交接验收。**')[0] ?? '';
   assert.ok(closeoutStep.includes('end_team') && closeoutStep.includes('archive_worker') && closeoutStep.includes('orcaOrphans'), 'SC7: 收工须写明先结束 Orca 团队并回读 orcaOrphans');
 });
+
+test('#714 SC2 SC4 试点记录不替代独立审查和验收', () => {
+  const protocol = readFileSync(join(root, 'references/owner-protocol.md'), 'utf8');
+  assert.match(skillDoc, /试点默认关闭.*资料不授权.*独立审查.*APPROVE_EXEC_SPECIALTY/);
+  assert.match(protocol, /verdict_pass.*BUILD 核对终验通过.*evolution-note.mjs accepted/);
+  assert.match(protocol, /候选不参与匹配，不能自批/);
+});

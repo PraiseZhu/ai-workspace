@@ -189,6 +189,15 @@ function childBody(t,parent,group,deps,refs=new Map(),tasks=[],overall=[]) {
       + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
 }
 
+function decisionTable(value) {
+  if (!Array.isArray(value)) return value;
+  const rows = value.map(({date,decision,type,who,basis},i)=>{
+    const cells = [date,decision,type,who,basis].map(text=>text.replaceAll('|','&#124;'));
+    return '| D'+(i+1)+' | '+cells.join(' | ')+' |';
+  });
+  return ['| 编号 | 日期 | 决策 | 类型 | 谁定 | 依据 |','|---|---|---|---|---|---|',...rows].join('\n');
+}
+
 function related(plan) {
   return plan.related?.length ? section('关联项',plan.related.join('\n')) : '';
 }
@@ -223,7 +232,7 @@ export function render(plan, parent, refs) {
     +section('分工与交接',children.map(c=>c.ref+'（'+c.id+'）\n'+delivery(plan.tasks.find(t=>t.id===c.id),plan.tasks,refs,plan.sc)).join('\n\n'))
     +section('整体验收',criteria(plan))+section('子 issue',table.join('\n')+'\n\n勾选清单：\n'+children.map(c=>'- [ ] '+c.ref).join('\n'))
     +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+rationale(plan.tasks.find(t=>t.id===c.id))+'，'+c.deps.replaceAll('\n','、')).join('\n'))
-    +related(plan)+section('决策',plan.decisions)+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
+    +related(plan)+section('决策',decisionTable(plan.decisions))+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
   return {title:'[总] '+parentTitle(plan.title),body,children,hints};
 }
 

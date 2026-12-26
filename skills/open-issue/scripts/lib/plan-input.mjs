@@ -22,10 +22,29 @@ export function fields(value, keys, flags, label) {
   return errors;
 }
 
+function validateDecisions(value) {
+  if (value === undefined || (typeof value === 'string' && value.trim())) return [];
+  if (!Array.isArray(value) || !value.length) return ['decisions 请填非空文本或非空决策数组'];
+  const errors = [];
+  for (const [i,row] of value.entries()) {
+    const label = 'decisions['+i+']';
+    if (!record(row)) {
+      errors.push(label+' 请填决策对象');
+      continue;
+    }
+    for (const key of ['date','decision','who','basis']) {
+      if (!line(row[key])) errors.push(label+'.'+key+' 请填非空单行文本');
+    }
+    if (!['产品','技术','流程'].includes(row.type)) errors.push(label+'.type 请选择产品、技术或流程');
+  }
+  return errors;
+}
+
 export function validateInput(plan) {
   const errors = fields(plan,rootKeys,['hold','recordOnly'],'plan');
   if (!record(plan)) return errors;
   const tasks = array(plan.tasks);
+  errors.push(...validateDecisions(plan.decisions));
   const related = plan.related;
   if (related !== undefined && (!Array.isArray(related) || !related.every(r=>line(r) && /^[\w.-]+\/[\w.-]+#[1-9]\d*$/.test(r))))
     errors.push('related 请填关联项 owner/repo#号 数组');

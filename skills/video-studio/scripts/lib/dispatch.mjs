@@ -1,4 +1,4 @@
-import { hasProduction } from './approvals.mjs';
+import { hasLegacyDualQc, hasProduction } from './approvals.mjs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
@@ -76,7 +76,9 @@ export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
     const allowed =
       role === 'qc' && !modern && opts?.qcRoute === 'video-qc-b'
         ? routeCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
-        : [crew[role]].flat();
+        : role === 'qc' && modern && opts?.legacyDualQc && opts?.qcRoute === 'video-qc'
+          ? routeCandidates('video-qc').filter((c) => c.harness !== actual.make.harness)
+          : [crew[role]].flat();
     if (!allowed.some(c => c.model === route.model && c.harness === route.harness))
       throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
     actual[role] = { ...route, session_id: doc.session_id };
@@ -156,7 +158,7 @@ function workerLabel(role, codename) {
 }
 
 export function buildDispatchTemplate(role, params = {}, opts = {}) {
-  const spec = assertRole(role, opts.modern);
+  const spec = assertRole(role, opts.modern, { allowLegacyQcB: Boolean(opts.allowLegacyQcB) });
   assertVideoRoute(spec.model_group);
 
   const codename = params.codename || 'sample-film';
@@ -244,32 +246,68 @@ export function shanghaiMmdd(date = new Date()) {
 }
 
 // 按片子目录出模板：代号与片名取 film.json，项目目录取片子目录，日期按 Asia/Shanghai。
-export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, prompt, message, digests, unavailable = [] } = {}) {
+export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, unavailable = [] } = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (Object.hasOwn(film, 'remote'))
     throw new VsError(2, 'WAIT_FOR_CREW', '云端模式只按整组实际回执核验，不通过旧片入口另派');
-  assertRole(role);
-  const modern = hasProduction(dir, { env, configPath });
-  const actual = role === 'qc' || digests ? checkCrew(digests, {}, modern) : null;
+  if (role !== 'qc-b') assertRole(role);
+  const approvalOpts = { env, configPath, ...(pubPath ? { pubPath } : {}) };
+  const modern = hasProduction(dir, approvalOpts);
+  const legacyDualQc = modern && hasLegacyDualQc(dir, approvalOpts);
+  const isDualQcRole = legacyDualQc && (role === 'qc' || role === 'qc-b');
+  assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: isDualQcRole });
+  const checkOpts = isDualQcRole
+    ? { legacyDualQc: true, qcRoute: role === 'qc-b' ? 'video-qc-b' : 'video-qc' }
+    : {};
+  const actual = role === 'qc' || role === 'qc-b' || digests ? checkCrew(digests, {}, modern, checkOpts) : null;
   const crew = chooseCrew(
     unavailable,
     modern,
     !modern && actual?.make?.model ? { makeModel: actual.make.model } : {},
   );
-  return { allowed_readbacks: [crew[role]].flat().map(c => c.harness + "/" + c.model), ...buildDispatchTemplate(
-    role,
-    {
-      codename: film.codename,
-      film_title: film.title,
-      mmdd: shanghaiMmdd(now),
-      project_path: dir,
-      working_dir: dir,
-      ...(prompt ? { prompt } : {}),
-      ...(message ? { message } : {}),
-    },
-    { env, configPath, modern },
-  ) };
+  const baseParams = {
+    codename: film.codename,
+    film_title: film.title,
+    mmdd: shanghaiMmdd(now),
+    project_path: dir,
+    working_dir: dir,
+    ...(prompt ? { prompt } : {}),
+    ...(message ? { message } : {}),
+  };
+  const routeAllowed = (routeId) => {
+    const blockedModels = unavailable.map((m) => String(m).trim().toLowerCase().split('/').at(-1));
+    const cands = routeCandidates(routeId).filter(
+      (c) => (!actual?.make || c.harness !== actual.make.harness) && !blockedModels.includes(c.model),
+    );
+    if (!cands.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
+    return cands.map((c) => `${c.harness}/${c.model}`);
+  };
+  if (isDualQcRole && role === 'qc-b') {
+    return {
+      allowed_readbacks: routeAllowed('video-qc-b'),
+      ...buildDispatchTemplate('qc-b', baseParams, { env, configPath, modern: false, allowLegacyQcB: true }),
+    };
+  }
+  const primary = {
+    allowed_readbacks: isDualQcRole
+      ? routeAllowed('video-qc')
+      : [crew[role]].flat().map((c) => `${c.harness}/${c.model}`),
+    ...buildDispatchTemplate(role, baseParams, { env, configPath, modern: isDualQcRole ? false : modern }),
+  };
+  if (isDualQcRole && role === 'qc') {
+    const secondary = {
+      allowed_readbacks: routeAllowed('video-qc-b'),
+      ...buildDispatchTemplate('qc-b', baseParams, { env, configPath, modern: false, allowLegacyQcB: true }),
+    };
+    return {
+      ...primary,
+      dual_qc: true,
+      required_routes: ['video-qc', 'video-qc-b'],
+      secondary,
+    };
+  }
+  return primary;
 }
 
 // ---------------------------------------------------------------- 回执登记
@@ -634,14 +672,17 @@ function hasForbiddenReceiptModel(root, maxDepth = 12) {
 // ACP 等引擎回执缺 model_group 但带 managed_by=model-group 与执行者/会话编号时，只读本机绑定文件读回路由后再校验。
 export function recordDispatchReceipt(
   filmDir,
-  { role, receipt, now = new Date(), env = process.env, configPath, bindingsPath, cindyDataDir, cindyDbPath } = {},
+  { role, receipt, now = new Date(), env = process.env, configPath, pubPath, bindingsPath, cindyDataDir, cindyDbPath } = {},
 ) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (Object.hasOwn(film, 'remote'))
     throw new VsError(2, 'WAIT_FOR_CREW', '云端模式只按整组实际回执核验，不通过旧片入口另派');
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
-  const spec = assertRole(role, hasProduction(dir, { env, configPath }), { allowLegacyQcB: true });
+  const approvalOpts = { env, configPath, ...(pubPath ? { pubPath } : {}) };
+  const modern = hasProduction(dir, approvalOpts);
+  const legacyDualQc = modern && hasLegacyDualQc(dir, approvalOpts);
+  const spec = assertRole(role, legacyDualQc ? false : modern, { allowLegacyQcB: true });
   const doc = parseReceipt(receipt);
   if (hasForbiddenReceiptModel(doc)) {
     throw new VsError(

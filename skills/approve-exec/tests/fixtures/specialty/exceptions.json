@@ -1,0 +1,17 @@
+[
+  {
+    "repo": "PraiseZhu/ai-workspace", "entry": "child", "version": 1, "workflow": "task",
+    "scope": ["skills/approve-exec/scripts/batch.mjs", "global-rules/codex-AGENTS.md"],
+    "peers": ["skills/approve-exec/scripts/batch.mjs", "global-rules/CLAUDE.md"],
+    "sources": {"global-rules/codex-AGENTS.md": "global-rules/CLAUDE.md"},
+    "expected": ["recovery"], "unknownResources": true, "unknownReceipt": true
+  },
+  {
+    "repo": "xindong/cindy-mivo-plugin", "entry": "child", "version": 1, "workflow": "task",
+    "scope": ["modules/canvas/src/workspace/editor/drop.ts"], "expected": ["canvas"], "missingRoute": true
+  },
+  {
+    "repo": "PraiseZhu/ai-workspace", "entry": "direct", "version": 1, "workflow": "task",
+    "scope": ["modules/canvas/src/workspace/editor/drop.ts"], "expected": []
+  }
+]
