@@ -524,3 +524,17 @@ test('检查与渲染都拒绝错误决策并定位到具体字段',()=>{
   }
   for (const decisions of [' ',null,{},true,[]]) assert.throws(()=>render({...plan,decisions}),/decisions/);
 });
+
+test('索引预览只给本地 BUILD，不写入计划、决定或子单正文', () => {
+  const repo = 'PraiseZhu/ai-workspace';
+  const input = JSON.parse(JSON.stringify(plan).replaceAll(REPO, repo));
+  input.tasks[0].files = { 'skills/approve-exec/scripts/batch.mjs': '计算' };
+  const before = structuredClone(input);
+  const knowledge = { repo, ref: 'demo/a', newTask: true, author: 'PraiseZhu', roles: { build: { specialty: true } } };
+  const baseline = create(input);
+  const preview = create(input, { knowledge, specialty: 'workspace' });
+  assert.match(preview.hints.pop(), /任务知识 build[^]*决定：子单由主控验收/);
+  assert.deepEqual(preview, baseline);
+  assert.deepEqual(create(input, { knowledge }), baseline);
+  assert.deepEqual(input, before);
+});
