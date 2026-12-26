@@ -1,0 +1,17 @@
+{
+  "schema": "media-plan/v1",
+  "provider": "mivo",
+  "channels": ["chat", "canvas"],
+  "ratios": ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2"],
+  "stops": ["plan", "preview", "sample"],
+  "visibility": ["private", "team", "public"],
+  "locks": ["parameters", "bindings", "originals", "readback", "idempotency"],
+  "routes": {
+    "concept": {"model":"midjourney","versions":["9","8.2"],"roles":["composition","style","subject"],"required":[],"min":0,"max":8,"outputs":4,"stop":"preview","fallback":"web-recipe"},
+    "edit": {"model":"seedream","versions":["5.5"],"roles":["master","style"],"required":["master"],"min":1,"max":2,"outputs":1,"stop":"preview"},
+    "mask": {"model":"gpt-image","roles":["master","mask"],"required":["master","mask"],"min":2,"max":2,"outputs":1,"stop":"preview"},
+    "multi": {"model":"nano-banana","roles":["master","subject","style","composition"],"required":["master"],"min":2,"max":8,"outputs":1,"stop":"preview"},
+    "restore": {"model":"restore-layer","roles":["master","layer"],"required":["master","layer"],"min":2,"max":2,"outputs":1,"stop":"preview"},
+    "sample": {"model":"kling","versions":["4.5 Preview"],"roles":["first","last"],"required":[],"min":0,"max":2,"outputs":1,"stop":"sample","resolution":"480P","seconds":[3,45],"frameRatio":"adaptive"}
+  }
+}
