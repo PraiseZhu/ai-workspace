@@ -592,3 +592,92 @@ test('#370 只读预检与写入共用无样本步骤、七天上限', async (t)
   row.check_at = '2026-12-21T11:00:00Z';
   assert.match(check().problems.join(), /SC1.*check_at.*7 天/);
 });
+
+test('原终验入口区分待核、缺证、无实际运行和真实首轮', async t => {
+  const pending = { result: '上线后核', evidence: '等待下轮', check_at: '2026-12-16',
+    check_how: '核对首轮输出', rehearse_how: '用样例重放' };
+  for (const [name, text, row, expected] of [
+    ['待核', '首轮运行', pending, '待上线后核'],
+    ['缺时间', '首轮运行', { ...pending, check_at: '' }, /check_at/],
+    ['空证据', '首轮运行', { evidence: ' ' }, /缺结论或证据/],
+    ['零输入', '首轮运行', { evidence: '输入零条' }, /输入|运行/],
+    ['离线', '首轮运行', { evidence: '设备离线' }, /离线|运行/],
+    ['设备缺来源', '设备', { evidence: '已完成', evidence_kind: 'auto' }, /evidence_source/],
+    ['缺演练', '等待真实使用。演练步骤：重放样例。', { evidence: '完成' }, /演练/],
+    ['真实首轮', '首轮运行', { evidence: '已处理 2 条真实输入，输出 2 条', evidence_source: '首轮报告' }, '通过'],
+  ]) await t.test(name, () => {
+    const layer = text === '设备' ? 'cindy-mac' : 'github-live';
+    const f = makeParentFixture({ scLines: ['- [ ] SC1 ' + text + '。验证：' + layer] });
+    const revision = inspect(f.gh, root).revision;
+    const closeout = fullCloseout();
+    if (name === '真实首轮') {
+      Object.assign(closeout.prs[prRef].deploy, { environment: 'service', status: 'done', loaded: true,
+        expected_version: head, actual_version: head, enabled: true });
+      Object.assign(closeout.prs[prRef].first_run, { environment: 'service', version: head, actor: 'executor',
+        mode: 'direct_run', outcome: 'passed', status: 'done', online: true, input_count: 2, output_count: 2, passed: true });
+    }
+    const run = () => apply(f.gh, root, {
+      revision, sc: [{ id: 'SC1', result: '通过', ...row }],
+      closeout_schema: 1, closeout,
+    }, f.writer);
+    if (expected instanceof RegExp) {
+      assert.throws(run, expected);
+      assert.deepEqual(writes(f.calls), []);
+    } else {
+      assert.equal(run().result, expected);
+      assert.equal(f.issue.state, expected === '通过' ? 'closed' : 'open');
+    }
+  });
+});
+
+test('有通过文字也不能把零输入或离线首轮记作真实效果', () => {
+  for (const change of [{ input_count: 0 }, { online: false }, { version: 'old' }, { mode: 'cited', source_actor: 'lead' }]) {
+    const f = makeParentFixture({ scLines: ['- [ ] SC1 核对任务是否已处理。验证：github-live'] });
+    const closeout = fullCloseout();
+    Object.assign(closeout.prs[prRef].deploy, { environment: 'service', status: 'done', loaded: true,
+      expected_version: head, actual_version: head, enabled: true });
+    Object.assign(closeout.prs[prRef].first_run, { environment: 'service', version: head, actor: 'executor',
+      mode: 'direct_run', outcome: 'passed', status: 'done', online: true, input_count: 2, output_count: 2, passed: true, ...change });
+    assert.throws(() => apply(f.gh, root, {
+      revision: inspect(f.gh, root).revision, sc: [{ id: 'SC1', result: '通过', evidence: '已完成' }],
+      closeout_schema: 1, closeout,
+    }, f.writer), /运行效果待核/);
+    assert.deepEqual(writes(f.calls), []);
+  }
+});
+
+test('设备有来源也须核对当前环境的首轮结果', () => {
+  const f = makeParentFixture({ scLines: ['- [ ] SC1 首轮运行。验证：cindy-mac'] });
+  const closeout = fullCloseout();
+  Object.assign(closeout.prs[prRef].first_run, { online: false, input_count: 0 });
+  assert.throws(() => apply(f.gh, root, { revision: inspect(f.gh, root).revision,
+    sc: [{ id: 'SC1', result: '通过', evidence: '完成', evidence_kind: 'auto', evidence_source: '首轮记录' }],
+    closeout_schema: 1, closeout }, f.writer), /运行效果待核/);
+  assert.deepEqual(writes(f.calls), []);
+});
+
+test('指定 PR 优先按验收项完整引用匹配，证据不能改指另一个编号', async () => {
+  const { applicableRuns } = await import('../scripts/accept.mjs');
+  const a = { pr: 'demo/app#1', environment: 'mac' };
+  const b = { pr: 'demo/app#10', environment: 'windows' };
+  const row = { text: '首轮运行 DEMO/App#10', evidence: 'demo/app#1', layer: 'github-live' };
+  assert.deepEqual(applicableRuns([a, b], row), [b]);
+  assert.deepEqual(applicableRuns([a, b], { ...row, layer: 'cindy-mac' }), []);
+});
+
+test('引用总单不会排除当前 PR，旧回执里的零输入与离线不可冒报成功', async () => {
+  const { applicableRuns } = await import('../scripts/accept.mjs');
+  const r = { pr: prRef, environment: 'mac' };
+  assert.deepEqual(applicableRuns([r], { text: '核对 ' + root, evidence: '参考 demo/app#123', layer: 'cindy-mac' }), [r]);
+  for (const layer of ['cindy-mac', 'github-live']) {
+    for (const evidence of ['已完成，真实输入 0 条', '已完成，但设备离线', '对照 ' + root + ' 已完成']) {
+      const f = makeParentFixture({ scLines: ['- [ ] SC1 核对任务。验证：' + layer] });
+      const closeout = fullCloseout();
+      if (evidence.startsWith('对照')) Object.assign(closeout.prs[prRef].first_run, { online: false });
+      assert.throws(() => apply(f.gh, root, { revision: inspect(f.gh, root).revision,
+        sc: [{ id: 'SC1', result: '通过', evidence, evidence_kind: 'auto', evidence_source: '报告' }],
+        closeout_schema: 1, closeout }, f.writer), /运行/);
+      assert.deepEqual(writes(f.calls), []);
+    }
+  }
+});

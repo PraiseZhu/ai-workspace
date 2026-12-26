@@ -36,6 +36,7 @@ import {
   auditMergedPrEntries,
   buildRunWhitelist,
   closeoutProblems,
+  runtimeEvidence,
   mergedPrPassEvidence,
 } from '../../approve-exec/scripts/lib/closeout.mjs';
 import {
@@ -707,6 +708,11 @@ function checkResult(input, report, now) {
       }
     }
     const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization);
+    if (row.result === '通过' && !extra.drill && !extra.images &&
+        (item.layer === 'github-live' || DEVICE_LAYERS.has(item.layer))) {
+      const negative = /输入(?:数|量)?[：:=为\s]*(?:零|0(?![.\d]))|(?:^|[^\d.])(?:零|0)\s*条(?:真实)?输入|设备离线|仅演练|未运行|^离线/;
+      if (negative.test(row.evidence.trim())) throw new Error(item.id + ' 缺实际运行证据，需按原要求填写上线后核或不通过');
+    }
     const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过' && !extra.images;
     if (isDeviceAutoPass) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
@@ -995,6 +1001,18 @@ function finalKnowledge(gh, report, file) {
 
 const manualReplay = Symbol('manualReplay');
 
+function referencedRuns(runtime, row) {
+  const known = new Set(runtime.map(r => r.pr.toLowerCase()));
+  const references = text => new Set((text.match(/[\w.-]+\/[\w.-]+#\d+\b/g) ?? []).map(ref => ref.toLowerCase()).filter(ref => known.has(ref)));
+  const targets = references(row.text);
+  const refs = targets.size ? targets : references(row.evidence);
+  return runtime.filter(r => r.status !== '不适用' && (!refs.size || refs.has(r.pr.toLowerCase())));
+}
+
+export function applicableRuns(runtime, row) {
+  return referencedRuns(runtime, row).filter(r => !DEVICE_LAYERS.has(row.layer) || row.layer === 'cindy-' + r.environment);
+}
+
 export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options = {}) {
   const now = Date.now();
   const report = snapshot(gh, ref);
@@ -1056,6 +1074,23 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   }
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
   if (missing.length) throw new Error(`收尾清单不全，不关闭：\n- ${missing.join('\n- ')}\n退回重交说明：${RESUBMIT_INSTRUCTION}`);
+  const entries = new Map(Object.entries(input.closeout.prs).map(([pr, entry]) => [pr.toLowerCase(), entry]));
+  const runtime = merged.map(({ ref, mergeCommit }) => ({
+    pr: ref, merged: true, ...runtimeEvidence(entries.get(ref.toLowerCase()), mergeCommit),
+  }));
+  for (const row of rows) {
+    if (row.result !== '通过' || row.drill || row.images || (row.layer !== 'github-live' && !DEVICE_LAYERS.has(row.layer))) continue;
+    const applicable = applicableRuns(runtime, row);
+    // 老清单只有目标和来源，普通线上核对沿用原判据。已有首轮结果时直接核对，不依赖 SC 措辞。
+    const hasReceipt = referencedRuns(runtime, row).some(r => {
+      const run = entries.get(r.pr.toLowerCase())?.first_run;
+      return run && ['online', 'input_count', 'output_count', 'passed', 'version'].some(key => key in run);
+    });
+    if (!hasReceipt && !/首轮运行|真实运行效果/.test(row.text)) continue;
+    if (!applicable.length || applicable.some(r => !r.effect)) {
+      throw new Error(row.id + ' 首轮运行效果待核，请按原流程注明复查时间、方法和演练办法');
+    }
+  }
   const auditProblems = auditMergedPrs(report, merged, eventsFor, gh);
   const overrides = auditOverrides(input, auditProblems);
   const audit = auditProblems.map(({ pr, problem, evidence }) => {
@@ -1102,6 +1137,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   const reply = {
     root: report.root.ref,
     number,
+    runtime,
     result,
     comment_url: retry ? latest.comment.html_url : null,
     ...(verificationBundle ? { verification: verificationBundle } : {}),
