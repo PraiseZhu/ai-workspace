@@ -10,7 +10,7 @@
 - 测试用例/判据/SC/跨机送测：`global-rules/testing-standard.md`。
 - 独立会话/命名/归档/进展/创作交付：`rules-lib/sessions.md`；跨机/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
 - Claude 子代理/X 工具/派工报错：`rules-lib/agent-dispatch-detail.md`。
-- Mivo（`xindong/cindy-mivo-plugin`）/打包验版/画布出图：`rules-lib/mivo.md`；文件与五机同步：`rules-lib/distribution.md`。
+- Mivo（`xindong/cindy-mivo-plugin`）PR、服务器、打包验版及对话/画布图像视频操作：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
 - 工具/Git/SSH/GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读）。
 - 视觉创作（含转派）：`rules-lib/visual-creative.md`。
 - 代码风格：`rules-lib/code-style.md`；技能冲突：`rules-lib/skill-trigger-detail.md`；其余见 `rules-lib/_index.md`（`rules-lib/` 在 `~/.claude/`，`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/`）。

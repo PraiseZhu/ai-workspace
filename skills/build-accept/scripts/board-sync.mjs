@@ -1276,16 +1276,18 @@ export function syncBoard({
     const existing = items.get(url);
     if (existing) return existing;
     const found = archivedItem(url);
+    let added = null;
     if (found?.isArchived) {
       if (!dryRun) resolvedBoardClient.gh(['project', 'item-archive', String(projectNumber), '--owner', owner, '--id', found.id, '--undo']);
       log.unarchived.push(shortIssueUrl(url));
     } else if (!found) {
-      if (!dryRun) resolvedBoardClient.ghJson(['project', 'item-add', String(projectNumber), '--owner', owner, '--url', url, '--format', 'json']);
+      if (!dryRun) added = resolvedBoardClient.ghJson(['project', 'item-add', String(projectNumber), '--owner', owner, '--url', url, '--format', 'json']);
       log.added.push(shortIssueUrl(url));
     }
-    const again = found ?? (dryRun ? null : archivedItem(url));
+    const addedId = typeof added?.id === 'string' && added.id.trim() ? added.id.trim() : null;
+    const again = found ?? (dryRun || addedId ? null : archivedItem(url));
     const it = {
-      itemId: again?.id ?? null,
+      itemId: again?.id ?? addedId ?? null,
       url,
       kind: again?.kind?.name ?? null,
       status: again?.status?.name ?? null,
@@ -1688,55 +1690,80 @@ export async function runBoardSync({ syncOptions = {}, syncFn = syncBoard, dispa
   return { ok, report, error };
 }
 
-if (isMain(import.meta.url)) {
-  try {
-    const mode = resolveBoardWriteMode({ dryRun: process.argv.includes('--dry-run') });
-    const cindyScript = process.argv.includes('--cindy-script');
-    const targetIdx = process.argv.indexOf('--target-session');
-    const cliTarget = targetIdx !== -1 ? String(process.argv[targetIdx + 1] ?? '').trim() : '';
-    // Say it up front, so the note is visible even if the run fails later (e.g. an expired gh login).
-    if (mode.readOnlyReason) console.error(mode.readOnlyReason);
-    if (cindyScript) {
-      const lines = createInterface({ input: process.stdin });
-      const input = lines[Symbol.asyncIterator]();
-      const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
-      try {
-        const first = await input.next();
-        const start = JSON.parse(first.value || '{}');
-        if (start?.type !== 'start') throw new Error('缺少 cindy-script/1 start 帧');
-        const targetSessionId = cliTarget
-          || String(process.env.BUILD_ACCEPT_TARGET_SESSION_ID ?? '').trim()
-          || String(start?.context?.targetSessionId ?? '').trim()
-          || DEFAULT_BUILD_SESSION_ID;
-        const { ok, report, error } = await runBoardSync({
-          syncOptions: { dryRun: mode.dryRun },
-          dispatch: (message, callId) => dispatchViaProtocol({ targetSessionId, message, callId, input, write }),
-        });
-        if (report) {
-          if (mode.readOnlyReason) report.readOnlyReason = mode.readOnlyReason;
-          console.error(JSON.stringify(report, null, 2));
-        } else if (error) {
-          console.error(error?.stack || error?.message || String(error));
-        }
-        if (!ok) {
-          process.exitCode = 1;
-        } else {
-          const resultText = (mode.readOnlyReason ? `${mode.readOnlyReason}；` : '') + formatCindyResultText(report);
-          write({ protocol: 'cindy-script/1', type: 'complete', resultText });
-        }
-      } finally {
-        lines.close();
-      }
-    } else {
-      const { ok, report, error } = await runBoardSync({ syncOptions: { dryRun: mode.dryRun } });
+export const BOARD_SYNC_USAGE = [
+  '用法：',
+  '  node skills/build-accept/scripts/board-sync.mjs [--dry-run] [--cindy-script] [--target-session <id>]',
+  '  node skills/build-accept/scripts/board-sync.mjs --help | -h',
+  '',
+  '选项：',
+  '  --dry-run                只读计算同步差异，不写看板与状态文件',
+  '  --cindy-script           按 cindy-script/1 协议运行',
+  '  --target-session <id>    指定连续失败提醒的接收会话 ID',
+  '  -h, --help               显示本用法说明并退出 0',
+].join('\n') + '\n';
+
+export async function runBoardSyncCli(argv = process.argv.slice(2), deps = {}) {
+  const stdout = deps.stdout ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
+  if (argv.includes('--help') || argv.includes('-h')) {
+    stdout.write(BOARD_SYNC_USAGE);
+    return 0;
+  }
+  const resolveMode = deps.resolveBoardWriteMode ?? resolveBoardWriteMode;
+  const runSync = deps.runBoardSync ?? runBoardSync;
+  const dispatchProtocol = deps.dispatchViaProtocol ?? dispatchViaProtocol;
+  const env = deps.env ?? process.env;
+
+  const mode = resolveMode({ dryRun: argv.includes('--dry-run') });
+  const cindyScript = argv.includes('--cindy-script');
+  const targetIdx = argv.indexOf('--target-session');
+  const cliTarget = targetIdx !== -1 ? String(argv[targetIdx + 1] ?? '').trim() : '';
+  // Say it up front, so the note is visible even if the run fails later (e.g. an expired gh login).
+  if (mode.readOnlyReason) stderr.write(`${mode.readOnlyReason}\n`);
+  if (cindyScript) {
+    const lines = createInterface({ input: deps.stdin ?? process.stdin });
+    const input = lines[Symbol.asyncIterator]();
+    const write = (frame) => stdout.write(`${JSON.stringify(frame)}\n`);
+    try {
+      const first = await input.next();
+      const start = JSON.parse(first.value || '{}');
+      if (start?.type !== 'start') throw new Error('缺少 cindy-script/1 start 帧');
+      const targetSessionId = cliTarget
+        || String(env.BUILD_ACCEPT_TARGET_SESSION_ID ?? '').trim()
+        || String(start?.context?.targetSessionId ?? '').trim()
+        || DEFAULT_BUILD_SESSION_ID;
+      const { ok, report, error } = await runSync({
+        syncOptions: { dryRun: mode.dryRun },
+        dispatch: (message, callId) => dispatchProtocol({ targetSessionId, message, callId, input, write }),
+      });
       if (report) {
         if (mode.readOnlyReason) report.readOnlyReason = mode.readOnlyReason;
-        console.log(JSON.stringify(report, null, 2));
+        stderr.write(`${JSON.stringify(report, null, 2)}\n`);
       } else if (error) {
-        console.error(error?.stack || error?.message || String(error));
+        stderr.write(`${error?.stack || error?.message || String(error)}\n`);
       }
-      if (!ok) process.exitCode = 1;
+      if (!ok) return 1;
+      const resultText = (mode.readOnlyReason ? `${mode.readOnlyReason}；` : '') + formatCindyResultText(report);
+      write({ protocol: 'cindy-script/1', type: 'complete', resultText });
+      return 0;
+    } finally {
+      lines.close();
     }
+  }
+  const { ok, report, error } = await runSync({ syncOptions: { dryRun: mode.dryRun } });
+  if (report) {
+    if (mode.readOnlyReason) report.readOnlyReason = mode.readOnlyReason;
+    stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else if (error) {
+    stderr.write(`${error?.stack || error?.message || String(error)}\n`);
+  }
+  return ok ? 0 : 1;
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const code = await runBoardSyncCli(process.argv.slice(2));
+    if (code) process.exitCode = code;
   } catch (error) {
     console.error(error?.stack || error?.message || String(error));
     process.exitCode = 1;

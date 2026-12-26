@@ -2,7 +2,7 @@ import { mkdirSync, renameSync, lstatSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { plan, missing, requireText } from './checklist.mjs'
-import { hash, save, read, png, verify, collect } from './trace.mjs'
+import { hash, save, read, png, verify, collect, legacyImage } from './trace.mjs'
 import { sheet } from './sheet.mjs'
 
 function start(dir, input) {
@@ -15,6 +15,44 @@ function start(dir, input) {
   const labels = plan(input)
   mkdirSync(dir, { mode: 0o700 })
   return { kind, directions: refs, labels, images: [], phase: '挑方向' }
+}
+
+function gaps(state, images) {
+  const views = new Set(images.map(image => image.label))
+  return state.expected.filter(label => !views.has(label))
+}
+
+function importGroup(dir, input, checkOnly) {
+  const { kind, candidates, details = [], outfits } = input
+  if (!Array.isArray(candidates) || !candidates.length) throw Error('需要候选图')
+  const expected = plan({ kind, details, outfits: outfits ?? ['未指定'] })
+    .filter(label => outfits != null || label !== '服装·未指定')
+  const bytes = candidates.map(c => png(c.path))
+  const records = candidates.map((c, i) => legacyImage(c, bytes[i]))
+  if (new Set(records.map(c => c.sha)).size !== records.length) throw Error('候选图重复')
+  const state = { kind, expected, count: records.length, candidates: records,
+    labels: [], images: [], phase: '挑旧图' }
+  if (checkOnly) return { ...state, missing: gaps(state, records) }
+  mkdirSync(dir, { mode: 0o700 })
+  records.forEach((record, i) => {
+    record.file = randomUUID() + '.png'
+    save(join(dir, record.file), bytes[i])
+  })
+  return state
+}
+
+function chooseLegacy(state, input) {
+  const { picks } = input
+  if (!Array.isArray(picks) || !picks.length || new Set(picks).size !== picks.length)
+    throw Error('请按用户选择列出候选哈希，主图在前')
+  state.images = picks.map(sha => {
+    const image = state.candidates.find(c => c.sha === sha)
+    if (!image) throw Error('不在本组候选中')
+    return image
+  })
+  state.labels = state.images.map(image => image.label)
+  state.choice = { picks, reply: requireText(input.reply, '用户回复') }
+  state.phase = '锁定'
 }
 
 function confirm(input, expected) {
@@ -49,13 +87,20 @@ function render(dir, state) {
 
 function advance(dir, state, action, input) {
   const { phase, images } = state
-  if (action === 'choose' && phase === '挑方向') {
+  if (state.candidates && action === 'choose' && phase === '挑旧图') {
+    chooseLegacy(state, input)
+  } else if (state.candidates && action === 'lock' && phase === '锁定') {
+    state.confirmation = confirm(input, images[0].sha)
+    state.lock = images[0].sha
+    collect(dir, state)
+    state.phase = '待汇排'
+  } else if (action === 'choose' && phase === '挑方向') {
     const { picks } = input
     if (!Array.isArray(picks) || !picks.length || new Set(picks).size !== picks.length ||
         !picks.every(p => ['A', 'B', 'C'].includes(p))) throw Error('请选择 A、B、C 中的方向')
     state.choice = { picks, reply: requireText(input.reply, '用户回复') }
     state.phase = '出正面'
-  } else if (action === 'add') {
+  } else if (action === 'add' && !state.candidates) {
     add(dir, state, input)
   } else if (action === 'lock' && phase === '锁定') {
     state.confirmation = confirm(input, images[0].sha)
@@ -64,13 +109,13 @@ function advance(dir, state, action, input) {
       state.labels = plan({ ...input, kind: state.kind })
     state.lock = images[0].sha
     state.phase = '补图'
-  } else if (action === 'sheet' && phase === '补图') {
+  } else if (action === 'sheet' && phase === (state.candidates ? '待汇排' : '补图')) {
     const { svg } = render(dir, state)
     state.preview = { file: randomUUID() + '.svg', sha: hash(svg) }
     save(join(dir, state.preview.file), svg)
     delete state.redo
     state.phase = '看总图'
-  } else if (action === 'redo' && ['看总图', '已定稿'].includes(phase)) {
+  } else if (action === 'redo' && !state.candidates && ['看总图', '已定稿'].includes(phase)) {
     const i = input.index
     if (!Number.isInteger(i) || i < 1 || !images[i]) throw Error('请选择补图编号')
     state.redo = i
@@ -96,8 +141,10 @@ function advance(dir, state, action, input) {
 }
 
 // 单目录串行写。状态仅指向追加的快照，失败不覆盖原图或上一版记录。
-export function run(dir, action, input = {}) {
-  const fresh = action === 'start' ? start(dir, input) : null
+export function run(dir, action, input = {}, checkOnly = false) {
+  if (checkOnly && action === 'import') return importGroup(dir, input, true)
+  const fresh = action === 'start' ? start(dir, input) :
+    action === 'import' ? importGroup(dir, input, false) : null
   if (!lstatSync(dir).isDirectory()) throw Error('需要独立工作目录')
   const lock = join(dir, '.writing')
   const head = join(dir, 'current')
@@ -119,8 +166,9 @@ export function run(dir, action, input = {}) {
       save(temp, id)
       renameSync(temp, head)
     }
-    return { ...state, missing: missing(state),
-      wait: ['挑方向', '锁定', '看总图'].includes(state.phase) }
+    return { ...state, missing: state.candidates ?
+      gaps(state, state.choice ? state.images : state.candidates) : missing(state),
+      wait: ['挑旧图', '挑方向', '锁定', '看总图'].includes(state.phase) }
   } finally {
     unlinkSync(lock)
   }

@@ -23,7 +23,7 @@ import { authorizationFromBody, read as readCharterApi } from '../../approve-exe
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
 import { linkedPulls, linkedPullsFromGraphql } from './accept.mjs';
 import { approvedSource, createPersonalBoardClient, OWNER as DEFAULT_OWNER, PROJECT_NUMBER as DEFAULT_PROJECT_NUMBER, readBoard } from './board-sync.mjs';
-import { isAssignedToOthers, normalizePriority } from './lib/board-fields.mjs';
+import { isAssignedToOthers, normalizePriority, parsePriorityFromBody } from './lib/board-fields.mjs';
 import {
   VALVE_THRESHOLDS,
   checkBuildPendingAcceptValve,
@@ -459,7 +459,8 @@ export function selectCandidates(
       }
     }
 
-    const priority = normalizePriority(item?.priority);
+    const hasBoardPriority = item?.priority != null && String(item.priority).trim() !== '';
+    let priority = normalizePriority(item?.priority);
     if (typeof readCharter !== 'function') {
       throw new Error('selectCandidates 必须传入 readCharter');
     }
@@ -494,7 +495,16 @@ export function selectCandidates(
     if (typeof readBatchStatus !== 'function') {
       throw new Error('selectCandidates 必须传入 readBatchStatus');
     }
-    const version = () => bodyVersion(readBody(item, ref));
+    let cachedBody;
+    let bodyLoaded = false;
+    const getBody = () => {
+      if (!bodyLoaded) {
+        cachedBody = readBody(item, ref);
+        bodyLoaded = true;
+      }
+      return cachedBody;
+    };
+    const version = () => bodyVersion(getBody());
     let statusRes;
     try {
       statusRes = readBatchStatus(ref, item);
@@ -526,8 +536,18 @@ export function selectCandidates(
       });
       continue;
     }
-    const issue = { ref, repo, title, priority, createdAt: item?.createdAt ?? null };
     const existing = statusItems.some(it => ['needs_owner', 'in_progress'].includes(it?.state));
+    if (!hasBoardPriority) {
+      try {
+        priority = normalizePriority(parsePriorityFromBody(getBody()));
+      } catch (error) {
+        if (!existing) {
+          excluded.push({ ref, title, reason: 'batch_status_failed', detail: `读取正文核对优先级失败：${error?.message ?? String(error)}` });
+          continue;
+        }
+      }
+    }
+    const issue = { ref, repo, title, priority, createdAt: item?.createdAt ?? null };
     if (!existing && (!priority || !ALLOWED_PRIORITIES.has(priority))) {
       const detail = '优先级缺失或无效，请按范式补齐 P0–P3';
       requestFormat(needsFormat, needsFormatCache, now, dedupeWindowMs, { ...issue, bodyVersion: version() }, [{ ref, reason: detail }]);
@@ -1601,44 +1621,75 @@ export function runDispatch({
   return report;
 }
 
+export const DISPATCH_USAGE = [
+  '用法：',
+  '  node skills/build-accept/scripts/dispatch.mjs [--dry-run] [--state-dir <目录>] [--owner <登录名>] [--project <号>]',
+  '  node skills/build-accept/scripts/dispatch.mjs --mark-dispatched <ref1,ref2,...> [--state-dir <目录>]',
+  '  node skills/build-accept/scripts/dispatch.mjs --mark-needs-format <ref1,ref2,...> [--state-dir <目录>]',
+  '  node skills/build-accept/scripts/dispatch.mjs --mark-needs-ui-mockup <ref1,ref2,...> [--state-dir <目录>]',
+  '  node skills/build-accept/scripts/dispatch.mjs --help | -h',
+  '',
+  '选项：',
+  '  --dry-run                     只计算并输出派单计划，不写状态文件',
+  '  --state-dir <目录>            指定状态目录（默认 ~/.claude/state/build-accept）',
+  '  --owner <登录名>              看板所属登录名（默认 PraiseZhu）',
+  '  --project <号>                GitHub Project 编号（默认 1）',
+  '  --mark-dispatched <refs>      记录已派发去重',
+  '  --mark-needs-format <refs>    记录已通知补格式去重',
+  '  --mark-needs-ui-mockup <refs> 记录已通知补界面稿去重',
+  '  -h, --help                    显示本用法说明并退出 0',
+].join('\n') + '\n';
+
+export function runDispatchCli(argv = process.argv.slice(2), deps = {}) {
+  const stdout = deps.stdout ?? process.stdout;
+  if (argv.includes('--help') || argv.includes('-h')) {
+    stdout.write(DISPATCH_USAGE);
+    return 0;
+  }
+  const env = deps.env ?? process.env;
+  const args = parseArgs(argv);
+  const dryRun = args['dry-run'] === true;
+  const stateDir = typeof args['state-dir'] === 'string'
+    ? args['state-dir']
+    : (env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR);
+
+  if (typeof args['mark-dispatched'] === 'string') {
+    const refs = args['mark-dispatched'].split(',').map((s) => s.trim()).filter(Boolean);
+    const updated = (deps.markDispatched ?? markDispatched)(stateFilePath(stateDir), refs);
+    stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.dispatched).length })}\n`);
+    return 0;
+  }
+
+  if (typeof args['mark-needs-format'] === 'string') {
+    const refs = args['mark-needs-format'].split(',').map((s) => s.trim()).filter(Boolean);
+    const updated = (deps.markNeedsFormat ?? markNeedsFormat)(stateFilePath(stateDir), refs);
+    stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.needs_format).length })}\n`);
+    return 0;
+  }
+
+  if (typeof args['mark-needs-ui-mockup'] === 'string') {
+    const refs = args['mark-needs-ui-mockup'].split(',').map((s) => s.trim()).filter(Boolean);
+    const updated = (deps.markNeedsUiMockup ?? markNeedsUiMockup)(stateFilePath(stateDir), refs);
+    stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.needs_ui_mockup).length })}\n`);
+    return 0;
+  }
+
+  const report = (deps.runDispatch ?? runDispatch)({
+    dryRun,
+    owner: typeof args.owner === 'string' ? args.owner : DEFAULT_OWNER,
+    projectNumber: typeof args.project === 'string' ? Number(args.project) : DEFAULT_PROJECT_NUMBER,
+    stateDir,
+  });
+  stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  return 0;
+}
+
 if (isMain(import.meta.url)) {
   try {
-    const args = parseArgs(process.argv.slice(2));
-    const dryRun = args['dry-run'] === true;
-    const stateDir = typeof args['state-dir'] === 'string'
-      ? args['state-dir']
-      : (process.env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR);
-
-    if (typeof args['mark-dispatched'] === 'string') {
-      const refs = args['mark-dispatched'].split(',').map((s) => s.trim()).filter(Boolean);
-      const updated = markDispatched(stateFilePath(stateDir), refs);
-      process.stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.dispatched).length })}\n`);
-      process.exit(0);
-    }
-
-    if (typeof args['mark-needs-format'] === 'string') {
-      const refs = args['mark-needs-format'].split(',').map((s) => s.trim()).filter(Boolean);
-      const updated = markNeedsFormat(stateFilePath(stateDir), refs);
-      process.stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.needs_format).length })}\n`);
-      process.exit(0);
-    }
-
-    if (typeof args['mark-needs-ui-mockup'] === 'string') {
-      const refs = args['mark-needs-ui-mockup'].split(',').map((s) => s.trim()).filter(Boolean);
-      const updated = markNeedsUiMockup(stateFilePath(stateDir), refs);
-      process.stdout.write(`${JSON.stringify({ ok: true, marked: refs, count: Object.keys(updated.needs_ui_mockup).length })}\n`);
-      process.exit(0);
-    }
-
-    const report = runDispatch({
-      dryRun,
-      owner: typeof args.owner === 'string' ? args.owner : DEFAULT_OWNER,
-      projectNumber: typeof args.project === 'string' ? Number(args.project) : DEFAULT_PROJECT_NUMBER,
-      stateDir,
-    });
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    const code = runDispatchCli(process.argv.slice(2));
+    if (code) process.exitCode = code;
   } catch (error) {
     process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

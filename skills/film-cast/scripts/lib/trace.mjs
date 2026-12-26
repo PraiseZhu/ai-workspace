@@ -44,6 +44,17 @@ export function png(path) {
   invalid()
 }
 
+export function legacyImage(candidate, bytes) {
+  const source = {}
+  for (const key of ['prompt', 'model', 'derivedFrom']) {
+    const value = candidate[key]
+    if (value != null && typeof value !== 'string') throw Error('来源字段应为文字')
+    source[key] = value?.trim() ? value : null
+  }
+  return { label: requireText(candidate.label, '视角'), sha: hash(bytes), ...source,
+    sourceComplete: Object.values(source).every(Boolean) }
+}
+
 export function verify(state, image, index) {
   requireText(image.model, '模型')
   requireText(image.prompt, '提示词')
@@ -55,7 +66,12 @@ export function verify(state, image, index) {
 export function collect(dir, state) {
   return state.labels.map((_, i) => {
     const image = state.images[i]
-    verify(state, image, i)
+    if (state.candidates) {
+      if (image.sha !== state.choice.picks[i] || state.lock !== state.images[0].sha ||
+          state.confirmation.sha !== state.lock) throw Error('旧图选择或锁定记录不匹配')
+      requireText(state.choice.reply, '挑选记录')
+      requireText(state.confirmation.reply, '锁定记录')
+    } else verify(state, image, i)
     const bytes = read(join(dir, image.file))
     if (hash(bytes) !== image.sha) throw Error('图片校验失败：' + image.file)
     return bytes

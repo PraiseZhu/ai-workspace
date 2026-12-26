@@ -23,7 +23,7 @@
 | [sessions.md](sessions.md) | 独立任务会话（含 lead 与执行会话命名）、委派、接力、归档或进展汇报、创作交付 |
 | [distribution.md](distribution.md) | 目录与文件放置、规则与技能装配、跨机同步 |
 | [env-pitfalls.md](env-pitfalls.md) | 设备工具预检、GitHub 身份、终端或工具问题 |
-| [mivo.md](mivo.md) | Mivo PR 生命周期或服务器操作、插件打包验版或画布出图前 |
+| [mivo.md](mivo.md) | Cindy 对话与画布媒体计划、Iris 配方、样片升档，或 Mivo PR 生命周期或服务器操作、插件打包验版或画布出图前 |
 | [visual-creative.md](visual-creative.md) | 出图、改图、角色形象等视觉创作，或转派这类任务 |
 | [restricted-executor.md](restricted-executor.md) | 对受限模型（Opus 5.6）派发隔离创作任务、核验隔离准入、独立交付核验或回退时 |
 | [code-style.md](code-style.md) | 无项目约定时新增或实质改写代码 |

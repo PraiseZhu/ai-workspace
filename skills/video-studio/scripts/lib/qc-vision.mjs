@@ -972,7 +972,9 @@ function resolveShotInputs(filmDir, shotId, kind, explicit) {
 function readProgramReport(filmDir, shotId, attempt) {
   const p = join(resolve(filmDir), 'qc', shotId, `v${attempt}`, 'program.json');
   if (!existsSync(p)) return null;
-  return { path: p, data: readJsonFile(p, '程序检查 program.json') };
+  const data = readJsonFile(p, '程序检查 program.json');
+  if (data?.shot !== shotId || data.attempt !== attempt) return null;
+  return { path: p, data };
 }
 
 function cameraMoveRange(shot, frameCount) {
@@ -1061,6 +1063,7 @@ export function buildQcPack({
   cuts = [],
   canarySuite,
   stage = DEFAULT_QC_STAGE,
+  noProgram,
   force = false,
   env = process.env,
   configPath,
@@ -1100,6 +1103,14 @@ export function buildQcPack({
   const packId = newPackId();
   // 本次的程序检查结果：视频取可疑帧；有看图确认题时变成题目，亮度冷暖题附本镜参考帧作对照
   const programReport = readProgramReport(dir, shotId, att);
+  const exception = {};
+  if (kind !== 'transition' && !programReport) {
+    if (typeof noProgram !== 'string' || !noProgram.trim()) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_PROGRAM',
+        `${shotId} 第 ${att} 次缺少 program.json，请先运行 qc-program，例外请用 --no-program <原因>`);
+    }
+    exception.no_program_reason = noProgram.trim();
+  }
   const inputs = [];
   const entries = []; // { kind: 'input'|'canary', img?, frame?, zoom, input_index }
   let decodedVideo = null;
@@ -1316,6 +1327,7 @@ export function buildQcPack({
       // 新包要求答「不过」时写出 items（哪些条目不满足），合成结论时据此去掉只因对照图答「不过」的题
       answer_items: true,
       // 程序检查的看图确认题：题号 → program.json 的 vision_questions[].id；合成结论时据此判断这些题是否都已进包作答
+      ...exception,
       program_sha256: programReport ? sha256File(programReport.path) : null,
       program_questions: questions.questions
         .filter((q) => String(q.source || '').startsWith(PROGRAM_VISION_SOURCE_PREFIX))
@@ -1345,6 +1357,7 @@ export function buildQcPack({
   return {
     ok: true,
     pack_id: packId,
+    ...exception,
     pack_dir: packDir,
     ...(superseded ? { superseded } : {}),
     kind,

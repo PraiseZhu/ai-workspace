@@ -71,6 +71,15 @@ describe('scripts/lib/deepseek-prompts.mjs (single source of truth)', () => {
     expect(SESSION_ARCHIVE_PROMPT).toContain('schedule_notify_current_run');
     expect(SESSION_ARCHIVE_PROMPT).toContain('200');
 
+    // SC5: 定时任务清理契约断言（撤掉任一句即变红）
+    expect(SESSION_ARCHIVE_PROMPT).toContain('schedule-prune-batches.json');
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/只对 `batches\[\]` 清单里的精确 `id`（`schedule_ids`）调用 `schedule_delete`/);
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/远端批次必带 `device`[^。\n]*batch\.deviceId/);
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/返回 `NOT_FOUND` 视为成功/);
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/删完后对每台删过定时的电脑逐台调用 `schedule_list`[^。\n]*回读确认清单里的 `id` 都不在了/);
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/暂停清单（`paused` \/ `newPaused`）\*\*只列不删\*\*，严禁对其调用 `schedule_delete`/);
+    expect(SESSION_ARCHIVE_PROMPT).toMatch(/只删 `schedule-prune-batches\.json` 清单里的精确 `id`，严禁删除其他定时或暂停清单里的定时/);
+
     const archiveTool = EVAL_TOOL_DEFINITIONS.find((t) => t.function?.name === 'archive_sessions');
     expect(archiveTool?.function?.parameters).toMatchObject({
       type: 'object',

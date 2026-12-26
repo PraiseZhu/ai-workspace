@@ -86,7 +86,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 ## 3. 开工作副本
 
 - 当前目录已经是一个 linked worktree（`git rev-parse --git-dir` 与 `--git-common-dir` 不同）：直接用。
-- 否则：`git fetch origin`，然后 `git worktree add <主仓>/.worktrees/<slug> -b <slug> origin/main`，进入该目录。`<slug>` 用小写字母、数字、连字符，概括需求。
+- 否则：`git fetch origin`，然后 `git worktree add --no-track <主仓>/.worktrees/<slug> -b <slug> origin/main`，进入该目录。`<slug>` 用小写字母、数字、连字符，概括需求。
 - 把 `.pr-prep/` 加进本地忽略：`echo '.pr-prep/' >> "$(git rev-parse --git-path info/exclude)"`。
 
 完成标准：分支基于最新 `origin/main`；`git status` 干净；没有碰别的会话的 worktree。

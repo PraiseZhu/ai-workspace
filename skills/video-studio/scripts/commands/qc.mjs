@@ -4,7 +4,7 @@ import { buildQcPack, recordVision, synthesizeReport } from '../lib/qc-vision.mj
 
 export const summary = '看图验片：出验片包（白边编号、放大图、对照图）、收报告判有效性、合成 report.json';
 export const usage = [
-  'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--stage candidate|final|sample] [--force] [--json]',
+  'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--stage candidate|final|sample] [--no-program <原因>] [--force] [--json]',
   '  （--stage：candidate 候选版只要 video-qc；final 定稿版、sample 样片的主角脸部特写另要 video-qc-b 双人复核；不写按 final）',
   'vs.mjs qc record --digests <回执> --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
   'vs.mjs qc report --digests <回执> --film <目录> --shot <镜头号> --attempt <N> [--void-ruling <作废裁定> --void-ruling-sha256 <指纹>] [--arbiter <裁定文件> --arbiter-sha256 <指纹>] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
@@ -62,6 +62,7 @@ export async function run(argv, ctx = {}) {
       cuts: parseCuts(flags.cuts),
       canarySuite: typeof flags['canary-suite'] === 'string' ? flags['canary-suite'] : undefined,
       ...(typeof flags.stage === 'string' && flags.stage ? { stage: flags.stage } : {}),
+      noProgram: flags['no-program'],
       force: Boolean(flags.force),
       env,
     });

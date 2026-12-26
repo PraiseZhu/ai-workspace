@@ -27,3 +27,20 @@
 每个快照以内容校验码命名，current 指向当前版本，previous 指向上一版。脚本核对提交的来路和用户确认对应的版本，操作者负责如实记录，不得代用户确认。只在可信私有目录使用。
 
 在仓库根运行 `node --test skills/film-cast/tests/*.test.mjs`。
+
+## 登记旧设定图
+
+每组单独运行一次。先用 `node scripts/cast.mjs 新目录 import --check < 候选.json` 只读核对类型、数量、候选哈希、来源和 missing 缺口。去掉 `--check` 才会原样复制 PNG 到新目录。路径相对调用目录，格式限制同上。道具、场景分别填对应 kind。
+
+```json
+{"kind":"角色","candidates":[
+  {"path":"a.png","label":"正面全身","prompt":"站姿","model":"示例模型","derivedFrom":"原稿"},
+  {"path":"b.png","label":"侧面"}
+]}
+```
+
+label 按实际视角填，标准名称见 [清单](scripts/lib/checklist.mjs)。可按已知需求列 details 和角色 outfits。未知的提示词、模型或派生关系留空，来源会标为不全。只有确认是原稿时才写「原稿」。同一视角可有多个候选。
+
+1. 向用户展示该组，按真实回复执行 `choose`，传 `{"picks":["主图的 sha","其他入选图的 sha"],"reply":"用户挑选原话"}`。首张是用户选的主图。核对入选后仍缺的视角，由用户决定是否接受缺口。
+2. 用户确认主图后按上文执行 `lock`，再执行 `sheet` 汇排入选原图。展示总图及缺口后，仅在用户认可时用总图哈希执行 `approve`。把各组 final 目录交给 film-roll。
+3. 不代填任何确认，不生成缺图，不把锁图当作旧图的派生来源。若要调整候选或改选，另开新目录重新登记。

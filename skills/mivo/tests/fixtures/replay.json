@@ -1,0 +1,30 @@
+[
+  {
+    "model": "midjourney",
+    "roles": [
+      "composition",
+      "style"
+    ],
+    "ratio": "9:16",
+    "count": 4,
+    "stop": "preview"
+  },
+  {
+    "model": "seedream",
+    "roles": [
+      "master"
+    ],
+    "ratio": "9:16",
+    "count": 1,
+    "stop": "preview"
+  },
+  {
+    "model": "kling",
+    "roles": [
+      "first"
+    ],
+    "ratio": "adaptive",
+    "count": 1,
+    "stop": "sample"
+  }
+]
