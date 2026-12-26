@@ -808,10 +808,16 @@ export function summarizeByActor(records, citations = []) {
             }
           }
           groupExecuted = Math.min(groupTotal, unionExecuted.size);
-          groupPassed = realGroup.every((r) => r.outcome === 'passed')
+          const allRealPassed = realGroup.every((r) => r.outcome === 'passed');
+          groupPassed = allRealPassed
             ? Math.min(groupTotal, unionPassed.size)
             : Math.min(groupExecuted, Math.max(...realGroup.map((r) => r.scope.passed)));
-          groupUnverified = Math.max(0, groupTotal - groupExecuted);
+          const latestReal = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
+          const realTimedOut = Math.max(...realGroup.map((r) => r.scope.timed_out));
+          const realCancelled = Math.max(...realGroup.map((r) => r.scope.cancelled));
+          groupUnverified = allRealPassed
+            ? Math.max(0, groupTotal - groupExecuted)
+            : Math.max(0, groupTotal - groupExecuted, latestReal.scope.unverified, realTimedOut, realCancelled);
         } else {
           const sorted = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
           const latest = sorted.at(-1);
@@ -1282,18 +1288,23 @@ export function validateScVerification({
           const hrTask = nonEmpty(hr.task) ? hr.task.trim().toLowerCase() : null;
           const hrVer = normalizeVersion(hr.version);
           const hrTotal = Number(hr.total ?? hr.scope?.total ?? 0);
-          let hrOrigItems = null;
-          if (typeof readOriginal === 'function') {
-            try {
-              const hrOrig = readOriginal(hr.record_ref, hr);
-              if (Array.isArray(hrOrig?.scope?.items) && hrOrig.scope.items.length > 0) {
-                hrOrigItems = hrOrig.scope.items;
-              }
-            } catch { /* ignore lookup failure here; fall back to marker digests/items */ }
-          }
           const hrItemHashes = Array.isArray(hr.item_hashes) && hr.item_hashes.length > 0
             ? hr.item_hashes
             : null;
+          let hrOrigItems = null;
+          if (!hrItemHashes && typeof readOriginal === 'function') {
+            try {
+              const hrOrig = readOriginal(hr.record_ref, { ...hr, sc_id: hr.sc_id ?? scId });
+              const origMatchesHr = hrOrig && typeof hrOrig === 'object'
+                && (!nonEmpty(hr.id) || hrOrig.id === hr.id)
+                && (!nonEmpty(hrOrig.sc_id) || hrOrig.sc_id === scId)
+                && (!nonEmpty(hr.actor) || normalizeActor(hrOrig.actor) === normalizeActor(hr.actor))
+                && (!nonEmpty(hr.task) || !nonEmpty(hrOrig.task) || hrOrig.task.trim().toLowerCase() === hr.task.trim().toLowerCase());
+              if (origMatchesHr && Array.isArray(hrOrig.scope?.items) && hrOrig.scope.items.length > 0) {
+                hrOrigItems = hrOrig.scope.items;
+              }
+            } catch { /* ignore lookup failure here; fall back to marker items */ }
+          }
           const hrMarkerItems = Array.isArray(hr.items) && hr.items.length > 0
             ? hr.items
             : (Array.isArray(hr.scope?.items) && hr.scope.items.length > 0 ? hr.scope.items : null);

@@ -1427,4 +1427,40 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
   const realThenSimBody = fRealThenSim.calls.find((c) => c[0] === 'POST')?.[2]?.body ?? '';
   assert.doesNotMatch(realThenSimBody, /BUILD实测 42\/42/);
   assert.match(realThenSimBody, /BUILD实测 4\/42/);
+
+  // R6-1 P2: 共用原件 record_ref 且其他条目带不同 items 时，不得干扰 SC1 的 UUID 复测判定
+  const otherScSameRef = makeRecord({
+    id: 'rec-other-sc2',
+    sc_id: 'SC2',
+    record_ref: uuidFail.record_ref,
+    outcome: 'passed',
+    scope: { total: 1, executed: 1, passed: 1, items: ['unrelated-item'] },
+  });
+  const fSharedRefUuid = makeFixture({
+    rootComments: [
+      makeCharter(1),
+      makeComment(2, `[批准执行] 交接验收 · 第 1 次\n总 issue：${ROOT}\n\n${sanitizedUuidMarker}`),
+    ],
+  });
+  const sharedRefUuidRes = apply(fSharedRefUuid.gh, ROOT, {
+    revision: inspect(fSharedRefUuid.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '通过', evidence: 'BUILD 完整复测同 UUID', claim_mode: 'direct_run', evidence_records: [uuidRight] }],
+  }, fSharedRefUuid.writer, fSharedRefUuid.gh, { originals: [otherScSameRef, uuidRight] });
+  assert.equal(sharedRefUuidRes.result, '通过');
+
+  // R6-2 P2: 带 scope.items 的超时记录（total=2, executed=2, passed=1, timed_out=1, unverified=1），未核数必须保留为 1 而非 0
+  const timedOutWithItems = makeRecord({
+    id: 'rec-timeout-items',
+    actor: 'build',
+    record_ref: 'https://github.com/xindong/example/runs/9507',
+    outcome: 'timed_out',
+    scope: { total: 2, executed: 2, passed: 1, timed_out: 1, unverified: 1, items: ['case-a', 'case-b'] },
+  });
+  const timedOutItemsSummary = summarizeByActor([timedOutWithItems]);
+  assert.equal(timedOutItemsSummary.build.unverified, 1);
+  assert.equal(timedOutItemsSummary.build.timed_out, 1);
+  assert.equal(timedOutItemsSummary.build.complete, false);
 });
