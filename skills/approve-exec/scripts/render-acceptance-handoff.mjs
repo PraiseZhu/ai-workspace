@@ -12,6 +12,7 @@ import {
   auditMergedPrEntries,
   buildRunWhitelist,
   closeoutProblems,
+  runtimeEvidence,
   normalizeAutomationCleanup,
 } from './lib/closeout.mjs';
 import { directAcceptor } from './lib/session-ref.mjs';
@@ -143,6 +144,32 @@ const stepCell = (step) => {
   return cell(`${status}${step.target ?? '缺目标'}（来源：${step.source ?? '缺'}，${step.checked_at ?? '缺查询时间'}）`);
 };
 
+// 公开交接只传角色、环境类别和计数，不把本机身份、原始输出或回退指令带进隐藏标记。
+function publicCloseout(closeout) {
+  const safe = structuredClone(closeout);
+  for (const entry of Object.values(safe.prs ?? {})) {
+    const deploy = entry?.deploy;
+    const run = entry?.first_run;
+    for (const step of [deploy, run]) {
+      if (!step || typeof step !== 'object') continue;
+      if ('environment' in step && !['mac', 'linux', 'windows', 'service', 'github'].includes(step.environment)) {
+        delete step.environment;
+      }
+      for (const key of ['expected_version', 'actual_version', 'version']) {
+        if (key in step && !/^(?:[a-f0-9]{7,64}|v?\d+(?:\.\d+){1,3})$/i.test(String(step[key]))) delete step[key];
+      }
+    }
+    if (deploy && typeof deploy === 'object' && 'rollback' in deploy) deploy.rollback = deploy.rollback === true;
+    if (!run || typeof run !== 'object') continue;
+    for (const field of ['actor', 'source_actor']) {
+      if (field in run && !loadVerification().normalizeActor(run[field])) delete run[field];
+    }
+    delete run.output;
+    delete run.raw;
+  }
+  return safe;
+}
+
 /** 收尾清单：lead 填 result.closeout，表格给人看，标记给 accept.mjs 读；没填时只留待填说明、不带标记。 */
 function closeoutLines(closeout, automationCleanup = null) {
   const cleanup = normalizeAutomationCleanup(automationCleanup);
@@ -152,6 +179,7 @@ function closeoutLines(closeout, automationCleanup = null) {
       ...(cleanup ? ['', `自动化删除清单：${cleanup}`] : []),
     ];
   }
+  closeout = publicCloseout(closeout);
   const rows = Object.entries(closeout.prs ?? {}).map(([pr, entry]) => (
     `| ${cell(pr)} | ${Object.keys(CLOSEOUT_STEPS).map((key) => stepCell(entry?.[key])).join(' | ')} |`
   ));
@@ -159,6 +187,16 @@ function closeoutLines(closeout, automationCleanup = null) {
     `| 子 PR | ${Object.values(CLOSEOUT_STEPS).join(' | ')} |`,
     `|---|${Object.keys(CLOSEOUT_STEPS).map(() => '---').join('|')}|`,
     ...rows,
+    ...Object.entries(closeout.prs ?? {}).map(([pr, entry]) => {
+      const r = runtimeEvidence(entry);
+      return '\n- ' + cell(pr) + '（' + (r.environment ?? '环境待核') + '）' + r.status +
+        '，版本 ' + (r.expected_version ?? '未知') + ' → ' + (r.actual_version ?? '未知') +
+        '，开关 ' + (r.enabled === true ? '开' : r.enabled === false ? '关' : '未知') +
+        '，输入 ' + (Number.isSafeInteger(r.input_count) ? r.input_count : '未知') +
+        '，输出 ' + (Number.isSafeInteger(r.output_count) ? r.output_count : '未知') +
+        '，执行者 ' + ((r.mode === 'cited' ? r.source_actor : r.actor) ?? '未知') +
+        (r.mode === 'cited' ? '（引用）' : '') + '，来源见首轮证据栏';
+    }),
     '',
     `本 run 残留定时任务：${closeout.residual_schedules} 个`,
     ...(cleanup ? ['', `自动化删除清单：${cleanup}`] : []),

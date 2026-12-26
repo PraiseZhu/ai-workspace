@@ -30,6 +30,47 @@ export const RESUBMIT_INSTRUCTION = '补证写进 issue 评论，再只发一条
 
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 
+// 只读组合部署与首轮。旧清单仍按原协议校验，缺少运行信息不推断成功。
+export function runtimeEvidence(entry, mergeCommit) {
+  const deploy = entry?.deploy ?? {};
+  const run = entry?.first_run ?? {};
+  const expected = deploy.expected_version ?? mergeCommit;
+  const actual = deploy.actual_version;
+  const isSha = value => nonEmpty(value) && /^[a-f0-9]{7,40}$/i.test(value);
+  const matches = value => {
+    if (!nonEmpty(value) || !nonEmpty(expected)) return false;
+    if (!isSha(expected)) return /^v?\d+(?:\.\d+){1,3}$/.test(expected) && value === expected;
+    const full = mergeCommit ?? expected;
+    return isSha(full) && isSha(value) && full.toLowerCase().startsWith(expected.toLowerCase()) &&
+      full.toLowerCase().startsWith(value.toLowerCase());
+  };
+  const loaded = deploy.status === 'done' && deploy.loaded === true &&
+    matches(actual) && nonEmpty(deploy.source);
+  const sameTarget = nonEmpty(deploy.environment) && run.environment === deploy.environment;
+  const current = loaded && sameTarget && matches(run.version) && run.status === 'done' &&
+    Date.parse(run.checked_at) >= Date.parse(deploy.checked_at) && nonEmpty(run.source);
+  const { normalizeActor, normalizeClaimMode, normalizeOutcome } = loadVerification();
+  const mode = normalizeClaimMode(run.mode);
+  const actor = normalizeActor(run.actor);
+  const sourceActor = normalizeActor(run.source_actor);
+  const outcome = normalizeOutcome(run.outcome);
+  const ran = current && deploy.enabled === true && mode === 'direct_run' && run.online === true &&
+    actor !== null && (run.source_actor === undefined || sourceActor === actor) && outcome === 'passed' &&
+    Number.isSafeInteger(run.input_count) && run.input_count > 0;
+  const effect = ran && Number.isSafeInteger(run.output_count) && run.output_count >= 0 && (run.passed === undefined || run.passed === true);
+  return {
+    environment: deploy.environment ?? null, expected_version: expected ?? null,
+    actual_version: actual ?? null, enabled: deploy.enabled ?? null,
+    loaded, ran, effect, input_count: run.input_count ?? null, output_count: run.output_count ?? null,
+    actor, mode, outcome, source_actor: sourceActor, record_ref: run.record_ref ?? null,
+    source: run.source ?? null, checked_at: run.checked_at ?? null,
+    check_at: run.check_at ?? null, check_how: run.check_how ?? null,
+    rollback: deploy.rollback ?? null,
+    status: run.status === 'not_needed' ? '不适用' : effect ? '效果已核实' :
+      ran ? '已运行，效果待核' : loaded ? '已加载，运行待核' : '加载待核',
+  };
+}
+
 /** 校验单步收尾记录（部署、首轮证据、删定时任务、清工作树、归档），兼容读取旧格式并校验可选来源边界字段。 */
 export function stepProblems(prRef, key, step) {
   const name = CLOSEOUT_STEPS[key];

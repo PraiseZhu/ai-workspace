@@ -724,3 +724,38 @@ test('#295 审查/e2e 回归(P1-2)：跨机 BUILD 验收公开仓多子 issue，
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('合入、已加载、已运行、效果分开，失配与部分可用不冒报，保留回退依据', () => {
+  const deploy = { ...step('应用'), status: 'done', environment: 'service', loaded: true,
+    enabled: true, actual_version: head, rollback: true };
+  const first = { ...step('首轮'), status: 'done', environment: 'service', version: head,
+    mode: 'direct_run', outcome: 'passed', online: true, input_count: 2, output_count: 1, actor: 'executor', passed: true };
+  for (const [change, status] of [
+    [{}, '效果已核实'], [{ output_count: undefined }, '已运行，效果待核'],
+    [{ mode: 'cited', source_actor: 'lead' }, '已加载，运行待核'], [{ environment: 'mac' }, '已加载，运行待核'],
+    [{ online: false }, '已加载，运行待核'], [{ input_count: 0 }, '已加载，运行待核'],
+    [{ version: other }, '已加载，运行待核'], [{ status: 'not_needed' }, '不适用'],
+  ]) {
+    const f = github();
+    f.responses[pullPath].merge_commit_sha = head;
+    const closeout = fullCloseout({ deploy, first_run: { ...first, ...change } });
+    const input = resultFor(f, { closeout });
+    const [r] = apply(f.gh, root, input, f.writer).runtime;
+    assert.equal(r.status, status);
+    assert.equal(r.merged, true);
+    assert.equal(r.rollback, true);
+    assert.equal(r.expected_version, head);
+    assert.equal(r.effect, status === '效果已核实');
+    assert.deepEqual(apply(f.gh, root, input, f.writer).runtime, [r]);
+    assert.equal(f.calls.filter(([method]) => method === 'POST').length, 1);
+  }
+});
+
+test('短提交必须属于合入版本，十六进制大小写不影响核对', async () => {
+  const { runtimeEvidence } = await import('../../approve-exec/scripts/lib/closeout.mjs');
+  for (const [version, loaded] of [[other.slice(0, 7), false], [head.slice(0, 7), true],
+    [head.toUpperCase(), true], ['unknown', false]]) {
+    const deploy = { ...step('版本'), loaded: true, status: 'done', expected_version: version, actual_version: version };
+    assert.equal(runtimeEvidence({ deploy }, head).loaded, loaded, version);
+  }
+});
