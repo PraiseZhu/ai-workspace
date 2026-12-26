@@ -1,3 +1,4 @@
+import { specialtySuffix } from '../../approve-exec/scripts/lib/specialty.mjs';
 import { receiptHelp, controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -46,7 +47,7 @@ function readSubIssues(client, repo, number) {
   return subs;
 }
 
-export function startRequest({ root, device, buildDigest, buildSession, failure, logicFailed = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
+export function startRequest({ specialty, root, device, buildDigest, buildSession, failure, logicFailed = false, acceptor, userWords, project, replaceLead, rootTitle, name, childCount, execKind = null, gh, isPublic, cardsDir, now = new Date() }) {
   const { repo, ref, number } = parseIssueRef(root);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('总 issue 号必须是正整数');
   if (device !== 'local' && !/^[a-f0-9]{64}$/.test(device ?? '')) {
@@ -142,6 +143,9 @@ export function startRequest({ root, device, buildDigest, buildSession, failure,
     const summary = productSummary(card, project.trim(), loadIssue(), ref);
     if (summary) followupMessage += '\n\n' + summary;
   }
+  if (standalone && !offline && !replaceLead && !logicFailed && !video && followupMessage) {
+    followupMessage += specialtySuffix({ repo, ref, body: issue.body, cardsDir, setting: specialty });
+  }
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
     ...(device === 'local' ? {} : { device }),
@@ -190,6 +194,7 @@ if (isMain(import.meta.url)) {
         ? false
         : isPublicRepo(cliRepo, gh ?? ghRunner(null, { owner: cliRepo.split('/')[0], timeout: () => 30_000 })));
     console.log(JSON.stringify(startRequest({
+      specialty: process.env.APPROVE_EXEC_SPECIALTY,
       root: positionals[0],
       device: values.device,
       buildDigest: values['build-digest'],

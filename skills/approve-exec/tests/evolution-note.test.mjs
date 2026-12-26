@@ -256,3 +256,41 @@ test('evolution-note: export 写完基线、本机没清空就中断，重试不
   assert.equal(out['retry-fp'].occurrences, 4, '重试不应变成 5');
   assert.equal(out['new-only'].occurrences, 1);
 });
+
+test('#714 SC2 验收后仅提炼本机候选，拒绝与过期记录不复活', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ae-candidate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const record = { repo: 'PraiseZhu/ai-workspace', version: 1, workflow: 'task', verdict: 'pass',
+    scope: ['skills/approve-exec/scripts/batch.mjs'], notes: ['接管归属 PRIVATE_EXAMPLE'] };
+  function extract(overrides, setting = 'workspace') {
+    const result = spawnSync(process.execPath, [SCRIPT, 'accepted'], {
+      input: JSON.stringify({ ...record, ...overrides }), encoding: 'utf8',
+      env: { ...process.env, APPROVE_EXEC_SPECIALTY: setting, APPROVE_EXEC_SKILL_ROOT: baseOf(dir),
+        APPROVE_EXEC_EVOLUTION_DIR: localOf(dir) },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  }
+  for (const invalid of [{ verdict: 'pending' }, { verdict: 'revise' }, { version: 0 },
+    { repo: 'other/repo' }, { workflow: 'video' }, { notes: ['无'] }]) {
+    assert.equal(extract(invalid).recorded, false);
+  }
+  assert.equal(extract({}, '').recorded, false);
+  assert.equal(existsSync(localOf(dir)), false);
+  const { recorded, fingerprint } = extract({});
+  assert.equal(recorded, true);
+  const file = join(localOf(dir), 'ledger.json');
+  const [entry] = readJson(file).entries;
+  assert.equal(entry.status, 'open');
+  assert.equal(entry.tier, 'proposal');
+  assert.match(entry.proposal, /接管/);
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /PRIVATE_EXAMPLE|batch\.mjs/);
+  assert.equal(existsSync(baseOf(dir)), false);
+  for (const status of ['rejected', 'obsolete', 'adopted']) {
+    const result = run(dir, ['set-status', '--fingerprint', fingerprint, '--status', status]);
+    assert.equal(result.status, 0, result.stderr);
+    const before = readFileSync(file);
+    assert.equal(extract({}).recorded, false);
+    assert.deepEqual(readFileSync(file), before);
+  }
+});

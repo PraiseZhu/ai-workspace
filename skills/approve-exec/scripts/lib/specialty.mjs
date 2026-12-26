@@ -1,4 +1,5 @@
 // @ts-check
+import { sectionText, splitSections, toScope } from './issue.mjs';
 import { readSpecialty } from './repo-card.mjs';
 
 // 只接受已展开的仓内相对文件名。目录线索以斜杠结尾，普通文件只认全等。
@@ -37,4 +38,61 @@ export function recommend({ repo, version, workflow, scope, dependencies = [], p
   }
   if (suggestions.length > 1) conflicts.push({ type: 'interface-review', modules: suggestions.map(s => s.id) });
   return result;
+}
+
+const pilots = new Map([
+  ['praisezhu/ai-workspace', 'workspace'],
+  ['xindong/cindy-mivo-plugin', 'canvas'],
+]);
+
+function enabled(repo, setting) {
+  const pilot = pilots.get(repo.toLowerCase());
+  return pilot && (setting === pilot || setting === 'workspace,canvas');
+}
+
+// 只在真实入口显式传入开关。离线比较和旧调用者始终取原请求。
+export function specialtySuffix({ repo, ref, body, cardsDir, setting }) {
+  if (!enabled(repo, setting)) return '';
+  let scope;
+  try {
+    const sections = splitSections(body);
+    if (sections.filter(s => s.heading.startsWith('范围')).length !== 1) return '';
+    scope = toScope(sectionText(sections, '范围'), ref).filter(concrete);
+    if (!scope.length || scope.length > 200) return '';
+  } catch {
+    return '';
+  }
+  const { suggestions } = recommend({ repo, workflow: 'task', version: 1, scope }, cardsDir);
+  if (!suggestions.length) return '';
+  const lines = ['专业说明（仅供参考，不改变授权、负责人、范围或验收条件）'];
+  if (suggestions.length > 1) lines.push('跨模块，接口边界需复核。');
+  for (const m of suggestions) {
+    lines.push(`【${m.id}】${m.responsibility}。接口：${m.interface}（${m.owner}）。`,
+      `既有决定：${m.decision}。历史问题：${m.pitfall}。验证建议：${m.verify}。`);
+  }
+  const suffix = '\n\n' + lines.join('\n');
+  return Buffer.byteLength(suffix) <= 2048 ? suffix : '';
+}
+
+// 验收记录只提供分类线索。只保留已知模块和问题类别，绝不复述原文。
+export function specialtyProposal(record, setting) {
+  const { repo, version, scope, verdict, notes, workflow } = record;
+  if (typeof repo !== 'string' || !enabled(repo, setting) || verdict !== 'pass' ||
+      !Array.isArray(scope) || scope.length > 200 || !Array.isArray(notes) ||
+      !notes.every(note => typeof note === 'string')) return null;
+  const { suggestions } = recommend({ repo, version, workflow, scope });
+  if (suggestions.length !== 1) return null;
+  const [module] = suggestions;
+  const categories = [
+    ['ownership', /归属|接管|重派/, '复核接管前后的归属，避免重复派发'],
+    ['boundary', /接口|越界|跨模块/, '补充跨模块接口与只读边界的验证'],
+    ['rollback', /回退|撤销|取消/, '对照撤销前后的状态，覆盖中途回退'],
+  ];
+  const hit = categories.find(([, pattern]) => notes.some(note => pattern.test(note)));
+  if (!hit) return null;
+  const [kind, , proposal] = hit;
+  return {
+    fingerprint: `specialty-${pilots.get(repo.toLowerCase())}-v${version}-${module.id}-${kind}`,
+    title: `专业候选：${module.responsibility}`, proposal,
+  };
 }

@@ -86,3 +86,26 @@ test('#713 回放输入不能提供请求、执行参数、地址或绕过文件
     { dependencies: ['https://example.invalid'] }, { sources: { file: '../outside' } }])
     assert.throws(() => simulate({ ...workspace, ...patch }), /回放/);
 });
+
+test('#714 SC2 已审资料按仓使用，候选与旧版本不能覆盖，撤回立即生效', async () => {
+  const { specialtySuffix, specialtyProposal } = await import('../scripts/lib/specialty.mjs');
+  for (const input of [workspace, canvas]) {
+    const { repo, scope } = input;
+    const args = { repo, ref: repo + '#11', setting: 'workspace,canvas',
+      body: '## 范围（可改）\n- `' + scope[0] + '`：复核' };
+    const approved = specialtySuffix(args);
+    assert.ok(approved.includes('【' + input.expected[0] + '】'));
+    const accepted = { ...input, scope: [scope[0]], verdict: 'pass', notes: ['接口 PRIVATE_EXAMPLE'] };
+    const proposal = specialtyProposal(accepted, args.setting);
+    assert.ok(proposal.proposal.includes('接口'));
+    assert.doesNotMatch(JSON.stringify(proposal), /PRIVATE_EXAMPLE/);
+    assert.equal(specialtyProposal({ ...accepted, version: 0 }, args.setting), null);
+    const other = input === canvas ? workspace.repo : canvas.repo;
+    assert.equal(specialtyProposal({ ...accepted, repo: other }, args.setting), null);
+    assert.equal(specialtySuffix({ ...args, repo: other }), '');
+    assert.equal(specialtySuffix({ ...args, setting: '*' }), '');
+    assert.equal(specialtySuffix({ ...args, body: args.body + '\n' + args.body }), '');
+    assert.equal(specialtySuffix(args), approved);
+    assert.equal(specialtySuffix({ ...args, setting: '' }), '');
+  }
+});
