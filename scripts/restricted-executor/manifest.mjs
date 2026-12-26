@@ -10,6 +10,7 @@ import {
   REQUIRED_LOCKED_SPEC_FIELDS,
   RestrictedExecutorError,
   assertSafeRelativePath,
+  blockedControllerTransfer,
   classifyTool,
   collectProtectedPaths,
   hasSymlinkComponent,
@@ -194,15 +195,6 @@ export function validateTaskManifest(manifest, opts = {}) {
   if (homeDir && resolveCanonicalPath(resolvedOutputDir) === resolveCanonicalPath(homeDir)) {
     reject('OUTPUT_DIR_UNSAFE', 'writable_output_dir 禁止设为真实家目录根');
   }
-  if (existsSync(resolvedOutputDir)) {
-    const st = lstatSync(resolvedOutputDir);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      reject('OUTPUT_DIR_SYMLINK_OR_FILE', 'writable_output_dir 不能是符号链接或普通文件');
-    }
-  }
-  if (hasSymlinkComponent(resolvedOutputDir, dirname(resolvedOutputDir))) {
-    reject('OUTPUT_DIR_SYMLINK_OR_FILE', 'writable_output_dir 末级包含符号链接');
-  }
   for (const prot of protectedPaths) {
     if (pathsOverlap(resolvedOutputDir, prot)) {
       reject(
@@ -212,6 +204,15 @@ export function validateTaskManifest(manifest, opts = {}) {
     }
   }
 
+  if (existsSync(resolvedOutputDir)) {
+    const st = lstatSync(resolvedOutputDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      reject('OUTPUT_DIR_SYMLINK_OR_FILE', 'writable_output_dir 不能是符号链接或普通文件');
+    }
+  }
+  if (hasSymlinkComponent(resolvedOutputDir, dirname(resolvedOutputDir))) {
+    reject('OUTPUT_DIR_SYMLINK_OR_FILE', 'writable_output_dir 末级包含符号链接');
+  }
   // 12. 可读输入检查（必须声明 mount_name 与 source_path，禁止指向受保护路径、禁止符号链接、禁止与输出目录重叠）
   const normalizedInputs = [];
   const seenMountNames = new Set();
@@ -248,14 +249,9 @@ export function validateTaskManifest(manifest, opts = {}) {
       }
     }
 
-    for (const prot of protectedPaths) {
-      if (pathsOverlap(sourcePath, prot)) {
-        reject(
-          'INPUT_PATH_FORBIDDEN',
-          `可读输入命中受保护路径（工作台/已有 Skill/凭据/治理目录），拒绝暴露：${mountName}`,
-          { mount_name: mountName },
-        );
-      }
+    if (blockedControllerTransfer(sourcePath, protectedPaths, homeDir,
+        [...extraProtectedPaths, ...explicitForbiddenPaths])) {
+      reject('INPUT_PATH_FORBIDDEN', `可读输入命中受保护路径，拒绝暴露：${mountName}`, { mount_name: mountName });
     }
 
     if (pathsOverlap(sourcePath, resolvedOutputDir)) {

@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { expandHome, getRequiredLocalValue } from '../../skills/video-studio/scripts/lib/paths.mjs';
 
 export const EXIT_CODES = Object.freeze({
   OK: 0,
@@ -143,12 +144,7 @@ export const PROTECTED_PATH_MARKERS = Object.freeze([
   '.local/state',
   'Library/Application Support/Cindy',
   'Library/Application Support/CindyGlobal',
-  ...['capabilities', 'projects/Project ClaudeHome', 'projects/ai-workspace',
-    'projects/Review-PR', 'skills', 'codex-skills', 'global-rules', 'rules', 'scripts',
-    'governance', 'history', 'plans', 'reviews', 'archive', 'ai-infra', 'sync',
-    'reference/projects', '.claude', '.agents', '.codex'].map(name => 'AI-Agent/Claude/' + name),
-  'AI-Agent/Codex',
-  'AI-Agent/Antigravity',
+  'AI-Agent',
   'Project ClaudeHome',
   'ai-workspace',
 ]);
@@ -174,6 +170,12 @@ export function classifyTool(toolName) {
   return { allowed: true, forbidden: false, reason: null };
 }
 
+// Homebrew 的 python3 软链通常指向带次版本号的同一解释器。
+export function binaryPolicyName(file) {
+  const name = basename(file).toLowerCase();
+  return /^python3(?:\.\d+)?$/.test(name) ? 'python3' : name;
+}
+
 /**
  * 检查二进制路径是否允许在 OS 沙箱里执行。
  * 即使调用方传入绝对路径，也会按 basename 拒绝一切 shell/网络/派工/安装/版本库工具。
@@ -184,7 +186,7 @@ export function assertAllowedBinaryPath(binaryPath) {
   if (!raw || raw.includes('\0')) {
     throw new RestrictedExecutorError(EXIT_CODES.POLICY_REJECTED, 'FORBIDDEN_BINARY', '可执行路径无效');
   }
-  const base = basename(raw).toLowerCase();
+  const base = binaryPolicyName(raw);
   for (const re of FORBIDDEN_TOOL_PATTERNS) {
     if (re.test(base) || re.test(raw)) {
       throw new RestrictedExecutorError(
@@ -224,7 +226,7 @@ export function assertAllowedBinaryPath(binaryPath) {
       { binary: base, error: err?.code || err?.message },
     );
   }
-  const resolvedBase = basename(resolvedBin).toLowerCase();
+  const resolvedBase = binaryPolicyName(resolvedBin);
   for (const re of FORBIDDEN_TOOL_PATTERNS) {
     if (re.test(resolvedBase)) {
       throw new RestrictedExecutorError(
@@ -239,14 +241,24 @@ export function assertAllowedBinaryPath(binaryPath) {
     throw new RestrictedExecutorError(EXIT_CODES.POLICY_REJECTED, 'BINARY_NOT_ALLOWLISTED',
       '真实可执行程序不在受限白名单内', { binary: resolvedBase });
   }
+  const sameInterpreter = [base, resolvedBase].every(name => name === 'python' || name === 'python3');
+  if (base !== resolvedBase && !sameInterpreter) {
+    throw new RestrictedExecutorError(EXIT_CODES.POLICY_REJECTED, 'TOOL_NOT_ALLOWED_BY_MANIFEST',
+      '可执行文件别名与实际工具不一致');
+  }
   return resolvedBin;
 }
 
 /**
  * 收集本机默认受保护路径（工作台、技能、凭据、治理目录）。
- * @param {{ homeDir?: string, extraProtectedPaths?: string[] }} [opts]
+ * @param {{ homeDir?: string, extraProtectedPaths?: string[] }} [options]
  */
-export function collectProtectedPaths({ homeDir = homedir(), extraProtectedPaths = [] } = {}) {
+export function collectProtectedPaths(options = {}) {
+  return protectedRoots(options);
+}
+
+// 只有主控复制输入或导入批准产物时才计算例外。沙箱和任务输出始终使用完整拒绝列表。
+function protectedRoots({ homeDir = homedir(), extraProtectedPaths = [] }, allowLibrary = false) {
   const out = new Set();
   const add = (p) => {
     if (typeof p !== 'string' || !p.trim()) return;
@@ -260,13 +272,43 @@ export function collectProtectedPaths({ homeDir = homedir(), extraProtectedPaths
   };
   if (homeDir) {
     for (const marker of PROTECTED_PATH_MARKERS) {
-      if (!marker.includes('/') || marker.startsWith('.') || marker.startsWith('Library/') || marker.startsWith('AI-Agent/')) {
-        add(join(homeDir, marker));
-      }
+      if (allowLibrary && marker === 'AI-Agent') continue;
+      add(join(homeDir, marker));
     }
   }
   for (const p of extraProtectedPaths) add(p);
   return [...out];
+}
+
+// 只信任主控本机配置。缺失、解析失败、配置过宽或软链重定向时不开放例外。
+function inConfiguredVideoLibrary(candidate, homeDir) {
+  try {
+    const projects = join(homeDir, 'AI-Agent', 'Claude', 'projects');
+    if (!isWithinDir(candidate, projects)) return false;
+    const env = { HOME: homeDir, AI_WORKSPACE_LOCAL_VALUES: process.env.AI_WORKSPACE_LOCAL_VALUES };
+    const raw = getRequiredLocalValue(['paths', 'video_library'], { env });
+    const library = expandHome(raw, env);
+    if (!isAbsolute(library) || !isWithinDir(library, projects) ||
+        hasSymlinkComponent(library, homeDir) || !lstatSync(library).isDirectory()) return false;
+    if (['Project ClaudeHome', 'ai-workspace', 'Review-PR'].some(name =>
+      pathsOverlap(library, join(projects, name)))) return false;
+    if (!isWithinDir(candidate, library) || hasSymlinkComponent(candidate, homeDir)) return false;
+    if (existsSync(candidate)) {
+      const st = lstatSync(candidate);
+      if (st.isFile() && st.nlink > 1) return false;
+    }
+    const parts = relative(library, candidate).split(sep);
+    return !parts.some(part => /^(?:skills|codex-skills|SKILL[.]md|[.]git|[.]claude|[.]agents|[.]codex)$/i.test(part));
+  } catch {
+    return false;
+  }
+}
+
+export function blockedControllerTransfer(candidate, protectedPaths, homeDir, extraProtectedPaths) {
+  if (!protectedPaths.some(path => pathsOverlap(path, candidate))) return false;
+  if (!homeDir || !inConfiguredVideoLibrary(candidate, homeDir)) return true;
+  // 例外不能覆盖任务禁止对象、片子账本、凭据等其他拒绝规则。
+  return protectedRoots({ homeDir, extraProtectedPaths }, true).some(path => pathsOverlap(path, candidate));
 }
 
 /**
@@ -298,14 +340,10 @@ export function resolveCanonicalPath(targetPath) {
  * @param {string} pathB
  */
 export function pathsOverlap(pathA, pathB) {
-  const a = normalize(resolveCanonicalPath(pathA));
-  const b = normalize(resolveCanonicalPath(pathB));
-  if (a === b) return true;
-  const relAB = relative(a, b);
-  if (relAB && !relAB.startsWith('..') && !isAbsolute(relAB)) return true;
-  const relBA = relative(b, a);
-  if (relBA && !relBA.startsWith('..') && !isAbsolute(relBA)) return true;
-  return false;
+  const overlaps = (a, b) => a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) ||
+    b.startsWith(a.endsWith(sep) ? a : a + sep);
+  return overlaps(resolve(pathA), resolve(pathB)) ||
+    overlaps(resolveCanonicalPath(pathA), resolveCanonicalPath(pathB));
 }
 
 /**

@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DELIVERY_MANIFEST_FILENAME,
   admitRestrictedExecution,
+  assertAllowedBinaryPath,
   probeIsolationCapability,
   runRestrictedTask,
   sha256Json,
@@ -467,6 +468,11 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
     { code: 'UNTRUSTED_EXECUTION_RECEIPT' });
   assert.throws(() => verifyAndAcceptDelivery({ ...intake,
     executorDigest: { ...OPUS_56_DIGEST, session_id: 'different' } }), { code: 'IDENTITY_PROOF_MISMATCH' });
+  const blockedImport = join(root, 'AI-Agent', 'Claude', 'reference', 'skills');
+  assert.throws(() => verifyAndAcceptDelivery({
+    ...intake, executionReceipt: launch(), homeDir: root, importTargetDir: blockedImport,
+  }), { code: 'IMPORT_TARGET_FORBIDDEN' });
+  assert.equal(existsSync(blockedImport), false);
   const accepted = verifyAndAcceptDelivery({
     manifest,
     executionReceipt: first,
@@ -665,8 +671,19 @@ test('P1-2 视频库内片子可读，工作台和治理目录仍受保护', (t)
   const homeDir = realpathSync(mkdtempSync(join(scratch, 'layout-')));
   t.after(() => rmSync(homeDir, { recursive: true, force: true }));
   const claude = join(homeDir, 'AI-Agent', 'Claude');
+  const config = join(homeDir, '.config', 'ai-workspace');
+  mkdirSync(config, { recursive: true });
+  const configPath = join(config, 'local-values.json');
+  const library = join(claude, 'projects', 'Project VideoLibrary');
+  const previous = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = configPath;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = previous;
+  });
+  writeFileSync(configPath, JSON.stringify({ paths: { video_library: library } }));
   for (const [folder, allowed] of [
-    ['projects/Project Video Library/film/shots/S01', true], ['projects/Project ClaudeHome/skills', false],
+    ['projects/Project VideoLibrary/film/shots/S01', true], ['projects/Project VideoLibrary-copy/film/shots/S01', false], ['projects/Project ClaudeHome/skills', false],
     ['capabilities/source', false], ['history', false], ['projects/Project ClaudeHome/scripts', false],
   ]) {
     const dir = join(claude, folder);
@@ -676,7 +693,24 @@ test('P1-2 视频库内片子可读，工作台和治理目录仍受保护', (t)
     const check = () => validateTaskManifest({ ...manifest,
       readable_inputs: [{ id: 'frame', mount_name: 'frame.svg', source_path: source }],
     }, { homeDir, checkInputExists: true });
-    if (allowed) assert.doesNotThrow(check);
+    if (allowed) {
+      assert.doesNotThrow(check);
+      assert.throws(() => validateTaskManifest({ ...manifest, writable_output_dir: dir }, { homeDir }),
+        { code: 'OUTPUT_DIR_OVERLAPS_FORBIDDEN' });
+      const protectedFile = join(homeDir, 'AI-Agent', 'AGENTS.md');
+      writeFileSync(protectedFile, 'fixture');
+      const link = join(dir, 'linked.svg');
+      linkSync(protectedFile, link);
+      assert.throws(() => validateTaskManifest({ ...manifest,
+        readable_inputs: [{ id: 'linked', source_path: link }] }, { homeDir }), { code: 'INPUT_PATH_FORBIDDEN' });
+      rmSync(configPath);
+      assert.throws(check, { code: 'INPUT_PATH_FORBIDDEN' });
+      for (const bad of ['{}', '{', JSON.stringify({ paths: { video_library: claude } })]) {
+        writeFileSync(configPath, bad);
+        assert.throws(check, { code: 'INPUT_PATH_FORBIDDEN' });
+      }
+      writeFileSync(configPath, JSON.stringify({ paths: { video_library: library } }));
+    }
     else assert.throws(check, { code: 'INPUT_PATH_FORBIDDEN' });
   }
 });
@@ -691,6 +725,9 @@ test('P2-3 白名单别名不能替代真实二进制的工具授权', (t) => {
       manifest, executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       command: [alias], isolationProbe: makeVerifiedProbe(),
     }), { code });
+    if (target === 'ffmpeg') {
+      assert.throws(() => assertAllowedBinaryPath(alias), { code: 'TOOL_NOT_ALLOWED_BY_MANIFEST' });
+    }
     rmSync(alias);
   }
 });
@@ -701,4 +738,94 @@ test('P2-7 文件中的身份声明不能启动真实受限任务或授权接收
     assert.equal(result.status, 3);
     assert.match(result.stdout + result.stderr, /HOST_ATTESTATION_UNAVAILABLE/);
   }
+});
+
+
+test('复审 P1 整个工作台默认禁止作为输入和可写目标', async (t) => {
+  const { manifest, root } = createFixtureEnv(t);
+  const base = join(root, 'AI-Agent');
+  const targets = ['CLAUDE.md', 'AGENTS.md', '.workspace-allowlist', 'ops', '_backups',
+    '.planning', '.worktrees', 'reference/skills', 'reference/memory', 'reference/history',
+    'new-governance-dir'].map(name => 'Claude/' + name);
+  targets.push('AGENTS.md', 'Codex/future', '..hidden');
+  for (const target of targets) {
+    await t.test(target, () => {
+      const path = join(base, target);
+      const file = /md$|allowlist$/.test(target) ? path : join(path, 'fixture.txt');
+      mkdirSync(resolve(file, '..'), { recursive: true });
+      writeFileSync(file, 'fixture');
+      const options = { homeDir: root, checkInputExists: true };
+      assert.throws(() => validateTaskManifest({ ...manifest,
+        readable_inputs: [{ id: 'fixture', source_path: file }] }, options), { code: 'INPUT_PATH_FORBIDDEN' });
+      assert.throws(() => validateTaskManifest({ ...manifest, writable_output_dir: path }, options),
+        { code: 'OUTPUT_DIR_OVERLAPS_FORBIDDEN' });
+    });
+  }
+});
+
+test('复审 P1 受限进程不能覆盖 reference/skills 下的既有 SKILL.md', (t) => {
+  const { root, manifest } = createFixtureEnv(t);
+  const dir = join(root, 'AI-Agent', 'Claude', 'reference', 'skills', 'fixture');
+  mkdirSync(dir, { recursive: true });
+  const skill = join(dir, 'SKILL.md');
+  writeFileSync(skill, 'original');
+  const task = { ...manifest, writable_output_dir: dir };
+  assert.throws(() => runRestrictedTask({
+    manifest: task, homeDir: root, executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
+    command: [process.execPath, '-e', 'require("node:fs").writeFileSync("SKILL.md","changed")'],
+  }), { code: 'OUTPUT_DIR_OVERLAPS_FORBIDDEN' });
+  assert.equal(readFileSync(skill, 'utf8'), 'original');
+});
+
+test('复审 P2 python3 可指向版本化解释器且仍需 python_restricted 授权', (t) => {
+  const { root, manifest } = createFixtureEnv(t);
+  const alias = join(root, 'python3');
+  const real = join(root, 'python3.15');
+  writeFileSync(real, '');
+  symlinkSync(real, alias);
+  assert.equal(assertAllowedBinaryPath(alias), real);
+  assert.equal(assertAllowedBinaryPath(real), real);
+  const args = { manifest, executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
+    command: [alias], isolationProbe: makeVerifiedProbe() };
+  assert.throws(() => admitRestrictedExecution(args), { code: 'TOOL_NOT_ALLOWED_BY_MANIFEST' });
+  if (process.platform === 'darwin') {
+    const result = admitRestrictedExecution({ ...args,
+      manifest: { ...manifest, allowed_tools: [...manifest.allowed_tools, 'python_restricted'] } });
+    assert.equal(result.resolved_binary, real);
+  }
+  for (const name of ['python3.15x', 'python3.', 'python3.15.sh', 'python2.7']) {
+    const bad = join(root, name);
+    writeFileSync(bad, '');
+    rmSync(alias);
+    symlinkSync(bad, alias);
+    assert.throws(() => assertAllowedBinaryPath(alias), { code: 'BINARY_NOT_ALLOWLISTED' });
+  }
+});
+
+test('复审 P2 视频工坊明确说明真实派工关闭，不提供停用命令', () => {
+  const doc = readFileSync(join(REPO_ROOT, 'skills/video-studio/SKILL.md'), 'utf8');
+  const section = doc.split('### 受限创作制作与独立交付流程')[1].split('视频工坊自身代码')[0];
+  assert.match(section, /真实派工.*关闭/);
+  assert.match(section, /宿主.*会话.*派工拒绝/);
+  assert.doesNotMatch(section, /cli\.mjs/);
+});
+
+
+test('macOS 具备 Homebrew Python 时在沙箱执行版本化解释器', {
+  skip: process.platform !== 'darwin' || !existsSync('/opt/homebrew/bin/python3'),
+}, (t) => {
+  const { manifest } = createFixtureEnv(t);
+  const result = runRestrictedTask({
+    manifest: { ...manifest, allowed_tools: [...manifest.allowed_tools, 'python_restricted'] },
+    executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
+    command: ['/opt/homebrew/bin/python3', '-I', '-B', '-c', `import sys, subprocess
+try:
+    subprocess.run(['/usr/bin/true'], check=True)
+except PermissionError:
+    print(sys.version_info.major)
+else:
+    sys.exit(1)`],
+  });
+  assert.equal(result.ok, true, result.stderr_sanitized);
+  assert.equal(result.stdout_sanitized.trim(), '3');
 });

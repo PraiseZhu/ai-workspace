@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   assertExecutorControllerIndependent,
   verifyIndependentController,
@@ -24,6 +24,7 @@ import {
   EXIT_CODES,
   RestrictedExecutorError,
   assertAllowedBinaryPath,
+  binaryPolicyName,
   assertSafeRelativePath,
   hasSymlinkComponent,
   pathsOverlap,
@@ -44,6 +45,15 @@ const BINARY_TO_TOOL_ID = Object.freeze({
   convert: 'imagemagick',
   magick: 'imagemagick',
 });
+
+// Homebrew 的框架启动器会再执行同版本 Python.app。仅放行同一安装内的真实文件。
+function seatbeltExecutables(bin) {
+  const framework = /^(\/(?:opt\/homebrew|usr\/local)\/Cellar\/python(?:@3\.\d+)?\/[^/]+\/Frameworks\/Python\.framework\/Versions\/(3\.\d+))\/bin\/python\2$/.exec(bin);
+  if (!framework) return [bin];
+  const app = join(framework[1], 'Resources/Python.app/Contents/MacOS/Python');
+  if (!existsSync(app) || realpathSync(app) !== app || !lstatSync(app).isFile()) return [bin];
+  return [bin, app];
+}
 
 function collectAncestors(targetPath) {
   const out = [];
@@ -438,7 +448,7 @@ export function admitRestrictedExecution(params) {
       );
     }
     resolvedBinary = assertAllowedBinaryPath(command[0]);
-    const binBase = basename(resolvedBinary).toLowerCase();
+    const binBase = binaryPolicyName(resolvedBinary);
     const requiredToolId = BINARY_TO_TOOL_ID[binBase];
     if (!requiredToolId || !validated.manifest.allowed_tools.includes(requiredToolId)) {
       throw new RestrictedExecutorError(
@@ -662,7 +672,7 @@ export function runRestrictedTask(params) {
         inputDir,
         outputDir: realOutputDir,
         workTmpDir,
-        allowedBinaries: [resolvedBin],
+        allowedBinaries: seatbeltExecutables(resolvedBin),
         deniedReadPaths,
         realTmpDir: realTmp,
       });

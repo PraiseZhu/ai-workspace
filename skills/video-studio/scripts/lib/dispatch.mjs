@@ -845,7 +845,7 @@ function rethrowRestrictedError(err) {
 }
 
 /**
- * 仅对明确指定的受限创作制作任务接入隔离启动器：
+ * 仅检查明确指定的受限制作任务，返回停用原因，不生成启动命令：
  * - 拒绝非 restricted-make 角色（含 lead/qc/qc-b/普通 make）
  * - 拒绝与片子控制文件或原始资产目录重叠的输出路径
  * - 隔离未就绪、身份不可证或清单缺项时在暴露资料前即拒绝
@@ -915,7 +915,9 @@ export function buildRestrictedMakeDispatch(
 
   return {
     role: RESTRICTED_MAKE_ROLE,
-    mode: 'isolated-launcher',
+    mode: 'disabled',
+    available: false,
+    gap: 'HOST_ATTESTATION_UNAVAILABLE',
     film: film.codename,
     manifest_sha256: admission.validated.manifest_sha256,
     isolation: {
@@ -925,9 +927,8 @@ export function buildRestrictedMakeDispatch(
     },
     executor: admission.executor,
     controller: admission.controller,
-    launcher: 'scripts/restricted-executor/cli.mjs',
     forbidden: [...FORBIDDEN_DISPATCH_FIELDS, 'bypassPermissions', 'create_worker', 'send_to_session'],
-    note: '由独立主控调用可信启动器运行；交付物须经独立主控核验后选择性导入',
+    note: '真实派工与接收已关闭，须由可信宿主绑定实际执行会话并提供派工拒绝证据后才能开放。',
   };
 }
 

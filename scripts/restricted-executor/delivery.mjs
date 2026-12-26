@@ -21,6 +21,7 @@ import {
   EXIT_CODES,
   RestrictedExecutorError,
   assertSafeRelativePath,
+  blockedControllerTransfer,
   canonicalJson,
   hasSymlinkComponent,
   isWithinDir,
@@ -411,10 +412,9 @@ export function verifyAndAcceptDelivery(params) {
     if (pathsOverlap(targetAbs, outputRealRoot)) {
       reject('IMPORT_TARGET_OVERLAP', 'importTargetDir 不能与隔离输出目录重叠');
     }
-    for (const prot of validated.protected_paths) {
-      if (pathsOverlap(targetAbs, prot)) {
-        reject('IMPORT_TARGET_FORBIDDEN', 'importTargetDir 与工作台、已有 Skill、凭据或治理目录重叠，禁止导入');
-      }
+    const forbidden = [...extraProtectedPaths, ...frozen.forbidden_targets.explicit_paths];
+    if (blockedControllerTransfer(targetAbs, validated.protected_paths, homeDir, forbidden)) {
+      reject('IMPORT_TARGET_FORBIDDEN', '导入目标与受保护目录重叠');
     }
     for (const inp of frozen.readable_inputs) {
       if (pathsOverlap(targetAbs, inp.source_path)) {
@@ -429,6 +429,9 @@ export function verifyAndAcceptDelivery(params) {
       const dest = join(targetReal, rel);
       if (!isWithinDir(dest, targetReal, false)) {
         reject('IMPORT_PATH_ESCAPE', `导入目标越界：${rel}`);
+      }
+      if (blockedControllerTransfer(dest, validated.protected_paths, homeDir, forbidden)) {
+        reject('IMPORT_TARGET_FORBIDDEN', '导入文件位于受保护目录');
       }
       mkdirSync(dirname(dest), { recursive: true });
       copyFileSync(artifact.absPath, dest);

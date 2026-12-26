@@ -1068,7 +1068,16 @@ test('#692 受限制作入口：仅限明确指定的 restricted-make 创作任�
     rmSync(root, { recursive: true, force: true });
   });
   const projects = join(root, 'AI-Agent', 'Claude', 'projects');
-  const filmDir = join(projects, 'Project Video Library', 'film-demo');
+  const library = join(projects, 'Project VideoLibrary');
+  const config = join(root, 'local-values.json');
+  writeFileSync(config, JSON.stringify({ paths: { video_library: library } }));
+  const previousConfig = process.env.AI_WORKSPACE_LOCAL_VALUES;
+  process.env.AI_WORKSPACE_LOCAL_VALUES = config;
+  t.after(() => {
+    if (previousConfig === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
+    else process.env.AI_WORKSPACE_LOCAL_VALUES = previousConfig;
+  });
+  const filmDir = join(library, 'film-demo');
   const shotDir = join(filmDir, 'shots', 'S01');
   const outputDir = join(root, 'isolated-out');
   const importDir = join(filmDir, 'shots', 'S01', 'derived');
@@ -1192,7 +1201,11 @@ test('#692 受限制作入口：仅限明确指定的 restricted-make 创作任�
     isolationProbe: liveProbe,
   });
   assert.equal(dispatched.role, RESTRICTED_MAKE_ROLE);
-  assert.equal(dispatched.mode, 'isolated-launcher');
+  assert.equal(dispatched.mode, 'disabled');
+  assert.equal(dispatched.available, false);
+  assert.equal(dispatched.gap, 'HOST_ATTESTATION_UNAVAILABLE');
+  assert.equal('launcher' in dispatched, false);
+  assert.match(dispatched.note, /宿主.*会话.*派工拒绝/);
   assert.equal(dispatched.isolation.enforced, true);
   assert.equal('create_worker' in dispatched, false);
   assert.equal('send_to_session' in dispatched, false);
