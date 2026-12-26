@@ -5,7 +5,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activeDispatch, archived, batchStatus, brief as realBrief, classify, classifyBody, claim as realClaim, markSc, mergeDependencyBlockers, mergeOrderDeps, notify, release, selectDispatchRoute, sessionRequest, toOwnerMessage, unarchivedSessions } from '../scripts/batch.mjs';
@@ -2566,4 +2566,55 @@ test('#660 开工消息在待验收前给出绑定当前提交的四类自查命
   for (const term of ['时序和并发', '失败后的收尾', '测试没测到东西', '边界形态',
     'event.mjs emit --type self_check --item ' + ref(11), '--pr "$(gh pr view --json number --jq .number)"',
     '--head "$(git rev-parse HEAD)"', '--note "$(cat _tmp/self-check.txt)"']) assert.ok(check.includes(term), term);
+});
+
+test('#714 SC1 SC3 SC5 子单开关只改变正文后缀，接手续用原请求', t => {
+  const repo = 'PraiseZhu/ai-workspace';
+  const data = parentFixture({ extra: { [commentsKey(10)]: [CHARTER_COMMENT()] } });
+  const item = data['api repos/' + REPO + '/issues/11'];
+  item.body = childBody({ scope: ['- `skills/approve-exec/scripts/batch.mjs`：复核'] });
+  data['api repos/' + REPO + '/issues/10/sub_issues?per_page=100'][0] = item;
+  const fixture = JSON.parse(JSON.stringify(data).replaceAll(REPO, repo));
+  const run = (specialty, cardsDir) => brief({ gh: ghFrom(fixture), itemRef: repo + '#11', root: repo + '#10',
+    lead: 'lead-1', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW, specialty, cardsDir });
+  const { ghPath, repoDir, headroomPath } = writeFixture(fixture);
+  const cli = setting => {
+    const result = spawnSync(process.execPath, [CLI, 'brief', '--item', repo + '#11', '--root', repo + '#10',
+      '--lead', 'lead-1', '--lead-digest', leadReceipt('lead-1'), '--lead-device', M3_MAX,
+      '--repo-dir', repoDir, '--project', '/r', '--gh-fixture', ghPath, '--headroom-fixture', headroomPath,
+      '--now', NOW], { encoding: 'utf8', env: { ...process.env, APPROVE_EXEC_SPECIALTY: setting } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const baseline = cli('');
+  const enabled = cli('workspace,canvas');
+  assert.match(enabled.request.message, /专业说明.*\n【dispatch】/);
+  assert.ok(enabled.request.message.startsWith(baseline.request.message));
+  enabled.request.message = baseline.request.message;
+  assert.deepEqual(enabled, baseline);
+  assert.deepEqual(cli(''), baseline);
+  assert.deepEqual(JSON.parse(readFileSync(ghPath)), fixture);
+  const before = structuredClone(fixture);
+  const off = run();
+  const on = run('workspace');
+  const suffix = on.request.message.slice(off.request.message.length);
+  assert.match(suffix, /^\n\n专业说明.*\n【dispatch】/);
+  assert.ok(Buffer.byteLength(suffix) <= 2048);
+  assert.deepEqual(on, { ...off, request: { ...off.request, message: off.request.message + suffix } });
+  assert.deepEqual(run('canvas'), off);
+  const cardsDir = mkdtempSync(join(tmpdir(), 'specialty-'));
+  t.after(() => rmSync(cardsDir, { recursive: true, force: true }));
+  cpSync(new URL('../../approve-exec/repo-cards/', import.meta.url), cardsDir, { recursive: true });
+  writeFileSync(join(cardsDir, 'specialties', 'workspace.json'), '{');
+  assert.deepEqual(run('workspace', cardsDir), off);
+  assert.deepEqual(run(), off);
+  assert.deepEqual(fixture, before);
+  const current = fixture['api repos/' + repo + '/issues/11'];
+  const original = current.body;
+  current.body = childBody().replaceAll(REPO, repo);
+  assert.deepEqual(run('workspace'), run());
+  current.body = original;
+  fixture[openPullsKey().replace(REPO, repo)] = [JSON.parse(JSON.stringify(upstreamPr).replaceAll(REPO, repo))];
+  assert.equal(run().open_pr, 7);
+  assert.deepEqual(run('workspace'), run());
 });
