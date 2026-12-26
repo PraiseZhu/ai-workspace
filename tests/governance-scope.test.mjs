@@ -91,7 +91,9 @@ for (const stage of ['acceptance', 'recheck']) {
       product_rules: { dir: 'docs/criteria', check },
     };
     writeFileSync(join(repoDir, 'praisezhu__review-pr.json'), JSON.stringify(card));
-    const files = [check, review, 'review-pr/config/pr-rules.json', 'review-pr/scripts/check.mjs']
+    const files = [check, review, 'review-pr/config/pr-rules.json', 'review-pr/scripts/check.mjs',
+      'review-pr/references/internal-gates.md', 'review-pr-auto/references/pr-worker.md',
+      'review-pr/agents/openai.yaml', 'mivo/lib/gates.mjs', 'mivo/lib/bypass.mjs', 'tools/sync-lizi.mjs']
       .map(filename => ({ filename, status: 'modified' }));
     const result = replay({ target, stage, repoDir, base, head, login: 'praise-qa[bot]', files, scope: [business] });
     const gate = result.checks.find(c => c.name === 'governance_scope');
