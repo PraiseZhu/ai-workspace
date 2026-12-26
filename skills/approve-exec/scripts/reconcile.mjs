@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // reconcile.mjs — 批准执行 v3 的对账器（PraiseZhu/approve-exec#103）。
 // 给它一个总 issue，它只读 GitHub，算出每个子 issue 走到哪一步、在等谁、等了多久，以及现在该叫醒谁做什么。
-// 不存进度状态、不写 GitHub、不发消息、仅搜索模式缓存可跳过的根判定：同一份事实永远得到同一份输出。
+// 不存进度状态、不写 GitHub、不发消息、搜索模式缓存可跳过的根判定和当前提交首次观察时间：同一份事实永远得到同一份输出。
 // 判定规则在 lib/reconcile-rules.mjs（纯函数）；敲门由 reconcile-tick.py 做。
 //
 // CLI:
@@ -22,7 +22,7 @@ import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
-import { waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
+import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import { BatchError, draftVersion, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
@@ -101,16 +101,19 @@ export function shouldReadRootOnThisDevice(charter, { selfDevice = null, reconci
 
 // helpers
 
-function checkRunsState(runs) {
+function checkRunsState(runs, head) {
   const list = Array.isArray(runs?.check_runs) ? runs.check_runs : [];
-  const pending = list.some((run) => run.status !== 'completed');
+  const waiting = list.filter(run => run.status !== 'completed');
+  const reviews = waiting.filter(run => run.name === 'local-review' && run.app?.id === PRAISEWATCH_APP_ID && run.head_sha === head);
+  const pending = waiting.length !== reviews.length || runs?.total_count > list.length;
+  const review = reviews.at(-1);
   const completedAts = list
     .filter((run) => run.status === 'completed' && run.completed_at)
     .map((run) => run.completed_at)
     .sort((a, b) => Date.parse(a) - Date.parse(b));
   const failed = list.some(run => run.status === 'completed' &&
     ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(run.conclusion));
-  return { pending, failed, lastCompletedAt: completedAts.at(-1) ?? null };
+  return { pending, failed, review, lastCompletedAt: completedAts.at(-1) ?? null };
 }
 
 /** 每个开着 PR 的子 issue 补「有没有还在跑的检查」和「最后一次检查完成时间」（只在现读时有意义）。 */
@@ -120,7 +123,7 @@ function withPendingChecks(data, readState, online) {
     if (pr.state !== 'open' || !pr.head_sha || closed.has(pr.task_ref)) continue;
     const endpoint = `repos/${pr.repo}/commits/${pr.head_sha}/check-runs?per_page=100`;
     try {
-      const state = readState(endpoint);
+      const state = readState(endpoint, pr);
       pr.pending_checks = state.pending;
       pr.failed_checks = state.failed;
       pr.last_check_completed_at = state.lastCompletedAt;
@@ -205,8 +208,36 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     if (!checksByHead.has(endpoint)) checksByHead.set(endpoint, activeGh(['api', endpoint]));
     return checksByHead.get(endpoint);
   });
-  const readCheckState = (endpoint) => checkRunsState(readCheckRuns(endpoint));
-  const captured = capture({ gh: activeGh, rootRef, light: true, now, online });
+  const readCheckState = (endpoint, pr) => {
+    const state = checkRunsState(readCheckRuns(endpoint), pr.head_sha);
+    const key = `${pr.repo}#${pr.number}@${pr.head_sha}`;
+    const previous = online?.previous?.[key];
+    const review = state.review;
+    if (review) {
+      const start = review.started_at ?? review.created_at;
+      pr.review_since = previous?.review_id === (review.id ?? null) ? previous.review_since : null;
+      pr.review_since ??= Number.isFinite(Date.parse(start)) ? start : now;
+    }
+    // 列表接口不保证返回 mergeable，详情接口可能暂时为 null。
+    const path = `repos/${pr.repo}/pulls/${pr.number}`;
+    const detail = details.get(path) ?? activeGh(['api', path]);
+    if (detail?.head?.sha === pr.head_sha && detail.base?.ref === pr.base &&
+        (detail.mergeable === false || detail.mergeable === 'CONFLICTING' || detail.mergeable_state === 'dirty')) {
+      pr.conflict_since = previous?.conflict_since ?? now;
+    }
+    if (online?.observations && (review || pr.conflict_since)) {
+      online.observations[key] = { review_id: review?.id ?? null, review_since: pr.review_since, conflict_since: pr.conflict_since };
+    }
+    return state;
+  };
+  // 录制时已经逐个读取过详情的 PR，复用同一份快照。
+  const details = new Map();
+  const captureGh = Object.assign(args => {
+    const result = activeGh(args);
+    if (args[0] === 'api' && /\/pulls\/\d+$/.test(args[1])) details.set(args[1], result);
+    return result;
+  }, { owner: activeGh.owner, __login: activeGh.__login });
+  const captured = capture({ gh: captureGh, rootRef, light: true, now, online });
   if (onlineGhError) throw onlineGhError;
   const data = withPendingChecks(captured, readCheckState, Boolean(online));
   // 独立 issue 无 sub_issues 时 capture() 把评论放在 children[0].comments、root.comments 留空；
@@ -592,7 +623,12 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
       let ownerOnly = false;
       let localChildRefs = null;
       let rootGh = gh;
-      if (!shouldReadRootOnThisDevice(charter, { selfDevice, reconcileDevices })) {
+      // 定时脚本仅能叫醒本机会话。异机直派只在 BUILD 所在机补读有卡住事件的任务。
+      const localLead = shouldReadRootOnThisDevice(charter, { selfDevice, reconcileDevices });
+      const buildOnly = !localLead && !fromClosedCharterSearch && charter.mode === 'direct'
+        && charter.acceptor_session?.startsWith(selfDevice + '::')
+        && selectChildEvents(comments, ref, authors).some(event => event.type === 'blocked');
+      if (!localLead && !buildOnly) {
         const leadSession = String(charter?.lead_session ?? '');
         const leadDevice = leadSession.includes('::') ? leadSession.split('::')[0] : null;
         const leadOnOtherReconcileDevice = Boolean(leadDevice && reconcileDevices.includes(leadDevice));
@@ -645,12 +681,13 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
       const ownerOnlyCharter = ownerOnly
         ? selectCharter(comments, authors, { resolveRemote: true, ...(remoteRunner ? { remoteRunner } : {}) })
         : undefined;
+      const observations = {};
       const facts = fromClosedCharterSearch
         ? closedRootFacts({ ref, number, issue, comments, login, now, charter })
         : readFacts({
           gh: rootGh, rootRef: ref, now,
           online: {
-            login, issue: listedIssue, comments, openPull, checkRuns,
+            login, issue: listedIssue, comments, openPull, checkRuns, observations, previous: old?.observations,
             dependencyCache, timelineCache, depMergedAtCache,
             selfDevice, reconcileDevices, ownerOnly,
             ...(ownerOnly ? { charter: ownerOnlyCharter } : {}),
@@ -658,17 +695,21 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
           },
         });
       if (facts.charter) {
+        if (Object.keys(observations).length) cache.entries[ref] = { observations };
         const reconciled = reconcile(facts);
         if (fromClosedCharterSearch && reconciled.due.length === 0) {
           skip('closed');
           continue;
         }
+        const buildHere = !selfDevice || !reconcileDevices.length || facts.charter.acceptor_session?.startsWith(selfDevice + '::');
+        const buildDue = reconciled.due.filter(item => item.target === 'build' && buildHere);
+        if (buildOnly && !buildDue.length) continue;
         const filteredChildren = ownerOnly
           ? reconciled.children.filter((c) => localChildRefs.has(String(c.ref ?? '').toLowerCase()))
           : reconciled.children;
         const filteredDue = ownerOnly
           ? reconciled.due.filter((item) => item.target === 'owner' && localChildRefs.has(String(item.ref ?? '').toLowerCase()))
-          : reconciled.due;
+          : reconciled.due.filter(item => item.target !== 'build' && !buildOnly);
         const rawLeadSession = facts.charter.lead_session;
         const safeLeadSession = ownerOnly && (
           typeof rawLeadSession !== 'string'
@@ -685,7 +726,15 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
           acceptor_session: facts.charter.acceptor_session ?? null,
         });
         const run = runs.at(-1);
-        if (watch) run.watch = prWatch(run, facts);
+        if (watch) run.watch = buildOnly ? [] : prWatch(run, facts);
+        // tick 按 run.lead_session 投递非 owner 动作。隔离 BUILD 的收件地址，
+        // 保留原执行会话的探活、冲突提醒和失败回退地址。
+        if (buildDue.length) {
+          const delivery = { ...run, due: buildDue, lead_session: run.acceptor_session, acceptor_session: null };
+          if (watch) delivery.watch = [];
+          if (buildOnly) runs.pop();
+          runs.push(delivery);
+        }
       } else if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
     } catch (error) {
       skipped.push({ root: ref, reason: error.message });
@@ -816,17 +865,6 @@ export function main(argv = process.argv.slice(2)) {
 function validDispatchRoute(route) {
   const nonempty = value => typeof value === 'string' && value.trim().length > 0;
   return nonempty(route) || (!Array.isArray(route) && nonempty(route?.agent) && nonempty(route?.model));
-}
-
-const progressEvents = new Set(['dispatch', 'upstream_ack', 'self_check', 'prereview', 'ready_for_verdict',
-  'verdict_pass', 'verdict_revise', 'ready']);
-
-function lastProgressAt(c, child) {
-  const times = [c.since, ...(child.pr?.commits ?? []).map(commit => commit.at)];
-  for (const e of child.events ?? []) {
-    if (progressEvents.has(e.type) || (e.type === 'ask_lead' && e.resolves)) times.push(e.at);
-  }
-  return times.map(Date.parse).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
 }
 
 export function prWatch(run, facts) {

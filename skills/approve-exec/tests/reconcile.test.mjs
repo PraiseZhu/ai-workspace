@@ -135,13 +135,13 @@ test('#163 direct 对账从章程回退执行会话地址，并拒绝失败的�
   assert.deepEqual(out.due.map(({ action, target }) => [action, target]), [['request_merge', 'owner']]);
 });
 
-test('开发中：6 小时内有新提交不算停滞；有在跑的检查、或发过「卡住」也不算', () => {
+test('开发中：6 小时内有新提交不算停滞；检查在跑时不催，卡住转给 lead', () => {
   const dispatch = ev('dispatch', T('00:00'), { session: 's11' });
   const at = T('07:00');
   assert.deepEqual(dueOf(facts([child({ events: [dispatch] })], { at })), ['wake_owner@11'], '7 小时没有任何动静');
   assert.deepEqual(dueOf(facts([child({ events: [dispatch], pr: pr({ commits: [{ sha: H1, at: T('05:00') }] }) })], { at })), []);
   assert.deepEqual(dueOf(facts([child({ events: [dispatch], pr: pr({ pending_checks: true }) })], { at })), []);
-  assert.deepEqual(dueOf(facts([child({ events: [dispatch, ev('blocked', T('00:30'))] })], { at })), []);
+  assert.deepEqual(dueOf(facts([child({ events: [dispatch, ev('blocked', T('00:30'))] })], { at })), ['wake_lead@11']);
 });
 
 test('审查中：2 小时内有新提交或新审查结论不算停滞', () => {
@@ -607,7 +607,8 @@ test('SC4：同一仓的开放 PR 共用列表，已关闭 PR 不补历史，结
   const out = JSON.parse(run.stdout);
   assert.deepEqual(out.skipped, []);
   assert.deepEqual(out.runs, baseline);
-  assert.deepEqual([baselineCalls, out.calls.total], [31, 23]);
+  // 列表不含冲突状态，两个开放 PR 各补一次详情，关闭的 PR 仍不查。
+  assert.deepEqual([baselineCalls, out.calls.total], [31, 25]);
 });
 
 test('发过「卡住」之后又有新提交、再停滞：照常探活（单审 P2）', () => {
@@ -3970,4 +3971,110 @@ test('#675 SC11：searchRoots 独立单章程搜索排除子 issue（-label:子i
   assert.deepEqual(out.skipped, [{ root: ref(405), reason: '评论中未读到有效运行章程' }]);
   assert.deepEqual(out.runs.map((r) => r.root), [ref(400), ref(404)]);
   assert.equal(calls.some((c) => /\/issues\/40[123]\//.test(c)), false);
+});
+
+function stalledRun() {
+  const fixture = searchFixture();
+  const comments = fixture[commentsKey(R, 11)];
+  comments.pop();
+  const pull = fixture[`api repos/${R}/pulls/5`];
+  const checks = fixture[`api repos/${R}/commits/${H1}/check-runs?per_page=100`].check_runs;
+  checks.push({ name: 'local-review', status: 'queued', started_at: T('01:00'), app: { id: 5356740 }, head_sha: H1 });
+  const gh = Object.assign(args => fixture[args.join(' ')], { __login: 'lead-account', owner: 'lead-account' });
+  const read = time => readFacts({ gh, rootRef: ref(10), now: T(time) });
+  return { read, checks, pull, gh, comments, fixture };
+}
+
+test('#711 SC1 本地审查单独计时，真实 CI 未结束时不催', () => {
+  const { read, checks } = stalledRun();
+  checks[0].completed_at = T('00:35');
+  for (const status of ['queued', 'in_progress']) {
+    checks[1].status = status;
+    assert.deepEqual(dueOf(read('01:29')), []);
+    const f = read('01:31');
+    assert.equal(f.children[0].pr.pending_checks, false);
+    assert.deepEqual(dueOf(f), ['wake_owner@11']);
+    assert.match(reconcile(f).due[0].reason, /派审查/);
+  }
+  checks.push({ status: 'in_progress', name: 'test' });
+  assert.deepEqual(dueOf(read('02:00')), []);
+});
+
+test('#711 SC2 冲突观察满 15 分钟，草稿和正式版都只催当前提交', () => {
+  for (const draft of [true, false]) {
+    const c = child({ pr: pr({ draft, conflict_since: T('01:01') }) });
+    assert.deepEqual(dueOf(facts([c], { at: T('01:15') })), []);
+    const due = reconcile(facts([c], { at: T('01:17') })).due;
+    assert.deepEqual(due.map(a => a.target), ['owner']);
+    assert.match(due[0].reason, /合并 main 解冲突后复测/);
+    c.pr.commits.push({ sha: H2, at: T('01:16') });
+    c.pr.head = H2;
+    assert.deepEqual(dueOf(facts([c], { at: T('01:17') })), []);
+  }
+});
+
+test('#711 SC3 卡住转交附原文，进展取消，直派交 BUILD', () => {
+  const blocked = ev('blocked', T('01:00'), { id: 'b', note: '工具 connection closed' });
+  const c = child({ events: [ev('dispatch', T('00:01')), blocked], pr: pr() });
+  const f = facts([c], { at: T('01:29') });
+  assert.deepEqual(dueOf(f), []);
+  f.at = T('01:31');
+  const [a] = reconcile(f).due;
+  assert.equal(a.target, 'lead');
+  assert.match(a.reason, /工具 connection closed.*按会话失联接手/);
+  f.at = T('01:36');
+  assert.equal(reconcile(f).due[0].key, a.key);
+  f.root = c.ref;
+  f.charter = { ...CHARTER, mode: 'direct' };
+  blocked.note = '缺依赖';
+  assert.equal(reconcile(f).due[0].target, 'build');
+  assert.doesNotMatch(reconcile(f).due[0].reason, /按会话失联接手/);
+  c.events.push(ev('upstream_ack', T('01:35')));
+  assert.deepEqual(reconcile(f).due, []);
+});
+
+test('#711 SC4 回放 #691，首次冲突跨轮计时，同一状态每个收件人只敲一次', t => {
+  const { gh, comments, pull } = stalledRun();
+  pull.mergeable = false;
+  const event = ev('blocked', T('01:00'), { id: 'b', note: 'MCP_CONNECTION_CLOSED' });
+  comments.push({ id: 3, user: { login: 'lead-account' }, created_at: event.at,
+    body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
+  const dir = mkdtempSync(join(tmpdir(), 'stall-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const seen = new Set();
+  function ring(time) {
+    const result = reconcileSearch({ gh, login: 'lead-account', now: T(time), cacheFile: join(dir, 'roots.json') });
+    assert.deepEqual(result.skipped, []);
+    const fresh = result.runs[0].due.filter(a => !seen.has(a.key));
+    for (const a of fresh) seen.add(a.key);
+    return fresh;
+  }
+  assert.deepEqual(ring('01:15'), []);
+  const due = ring('01:31');
+  assert.deepEqual(due.map(a => a.target).sort(), ['lead', 'owner']);
+  assert.match(due.find(a => a.target === 'lead').reason, /按会话失联接手/);
+  assert.match(due.find(a => a.target === 'owner').reason, /解冲突/);
+  assert.deepEqual(ring('01:36'), []);
+});
+
+test('#711 SC3 异机直派只由 BUILD 所在机投递卡住事件，投递地址与作者隔离', () => {
+  const { fixture, gh, comments } = stalledRun();
+  const owner = 'a'.repeat(64);
+  const build = 'b'.repeat(64);
+  const charter = { ...CHARTER, mode: 'direct', acceptor_session: build + '::accept' };
+  fixture[searchKey].items = [];
+  fixture[standaloneSearchKey].items = [listedIssue(R, 11)];
+  fixture[`api repos/${R}/issues/11`] = listedIssue(R, 11);
+  fixture[`api repos/${R}/issues/11/sub_issues?per_page=100`] = [];
+  comments.unshift({ ...charterComment, body: `<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->` });
+  const event = ev('blocked', T('01:00'), { id: 'b', note: '缺依赖' });
+  comments.push({ id: 3, user: { login: 'lead-account' }, created_at: event.at,
+    body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
+  const deliveries = selfDevice => {
+    const result = reconcileSearch({ gh, login: 'lead-account', now: T('01:31'), selfDevice, reconcileDevices: [owner, build] });
+    assert.deepEqual(result.skipped, []);
+    return result.runs.flatMap(run => run.due.map(a => [a.target, run.lead_session]));
+  };
+  assert.deepEqual(deliveries(owner), []);
+  assert.deepEqual(deliveries(build), [['build', charter.acceptor_session]]);
 });

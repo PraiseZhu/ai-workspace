@@ -383,6 +383,8 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
     first_label_at: labelEvents.find((e) => e.event === 'labeled')?.at ?? null,
     commits: commits.map((c) => ({ sha: c.sha, at: c.at })),
     reviews: before(pr.reviews).map((r) => ({ at: r.at, user: r.user ?? null })),
+    review_since: pr.review_since ?? null,
+    conflict_since: pr.conflict_since ?? null,
     pending_checks: pr.pending_checks === true,
     failed_checks: pr.failed_checks === true && (!pr.last_check_completed_at || ms(pr.last_check_completed_at) <= ms(at)),
     last_check_completed_at: pr.last_check_completed_at && ms(pr.last_check_completed_at) <= ms(at) ? pr.last_check_completed_at : null,
@@ -616,6 +618,17 @@ export function waitingDraft(child, stage) {
   return Boolean(deps.pending?.length || (!deps.reviews?.length && !deps.problems?.length && !deps.review));
 }
 
+const progressEvents = new Set(['dispatch', 'upstream_ack', 'self_check', 'prereview', 'ready_for_verdict',
+  'verdict_pass', 'verdict_revise', 'ready']);
+
+export function lastProgressAt(c, child) {
+  const times = [c.since, ...(child.pr?.commits ?? []).map(commit => commit.at)];
+  for (const e of child.events ?? []) {
+    if (progressEvents.has(e.type) || (e.type === 'ask_lead' && e.resolves)) times.push(e.at);
+  }
+  return times.map(Date.parse).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
+}
+
 /**
  * 事实 → 每个子 issue 的阶段 + 到期动作。同一份事实永远得到同一份输出。
  * 到期动作按子 issue、动作和所等待的事项去重。复核提醒包含需要复核的 head。
@@ -727,6 +740,30 @@ export function reconcile(facts) {
     if (stale && !watchDraft && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
 
     const lastCommit = pr?.commits.at(-1)?.at ?? null;
+    const developing = s.stage === 'in_dev' || s.stage === 'revising';
+    if (developing || s.stage === 'in_review' || s.stage === 'accepted_draft' || s.stage === 'merge_ready') {
+      const progress = lastProgressAt({ since: stageSince }, child);
+      const blocked = developing && child.events?.find(e => e.type === 'blocked' && ms(e.at) >= progress);
+      const conflict = pr?.conflict_since && !(ms(lastCommit) > ms(pr.conflict_since));
+      const review = developing && !(watchDraft && pr?.failed_checks) && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
+      if (blocked || conflict || review) {
+        if (pr?.pending_checks) continue;
+        if (blocked && minutesBetween(blocked.at, at) >= 30) {
+          const note = blocked.note ?? '';
+          const hint = /connection closed|MCP_CONNECTION_CLOSED/i.test(note)
+            ? '。原执行会话工具已断，续发消息恢复不了，按会话失联接手' : '';
+          add(child.ref, 'wake_lead', direct ? 'build' : 'lead', `blocked:${pr?.head ?? '-'}:${blocked.id ?? blocked.at}`,
+            `执行会话卡住已满 30 分钟：${note}${hint}`);
+        }
+        // 冲突先于派审，避免同一版本同时催两件互相依赖的事。
+        if (conflict && minutesBetween(pr.conflict_since, at) >= 15) {
+          add(child.ref, 'wake_owner', 'owner', 'conflict:' + pr.head, `PR #${pr.number} 冲突已满 15 分钟，合并 ${pr.base} 解冲突后复测`);
+        } else if (!blocked && !conflict && review && minutesBetween(pr.review_since, at) >= 30) {
+          add(child.ref, 'wake_owner', 'owner', 'local-review:' + pr.head, `PR #${pr.number} local-review 已等待 30 分钟，请派审查`);
+        }
+        continue;
+      }
+    }
     const mergeReq = route === 'partner' ? currentMergeRequest(child, pr) : null;
     const autoQueued = !direct && route === 'partner' && s.stage === 'merge_ready' && pr?.auto_queued === true && !pr?.closed_unmerged;
     const mergeQueuedSince = mergeReq && autoQueued
@@ -781,15 +818,12 @@ export function reconcile(facts) {
       if (lacks.length === 0) add(child.ref, 'request_merge', direct ? 'owner' : 'lead', s.since, `PR #${pr.number} 审查放行已 ${waited} 分钟，${direct ? '执行会话应自行通过合并门' : '章程已授权：交合并请求'}`);
       else add(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', s.since, `PR #${pr.number} 审查放行已 ${waited} 分钟还没进合并队列（${lacks.join('；')}）`);
     } else if (s.stage === 'in_dev' || s.stage === 'revising') {
-      const blocked = (child.events ?? []).filter((e) => e.type === 'blocked').at(-1);
       const active = latest(stageSince, lastCommit);
       const lastCheck = pr?.last_check_completed_at ?? null;
-      // 「卡住」只在它之后没有新提交时算数：恢复提交后再停滞，照常探活。
-      const isBlocked = blocked && ms(blocked.at) >= ms(active);
-      if (watchDraft && pr.failed_checks && !isBlocked) {
+      if (watchDraft && pr.failed_checks) {
         add(child.ref, 'wake_owner', 'owner', 'ci:' + pr.head,
           `PR #${pr.number} 检查失败，请修复后复测。前置未齐，保持草稿。`);
-      } else if (!watchDraft && pr && lastCheck && !pr.pending_checks && !isBlocked) {
+      } else if (!watchDraft && pr && lastCheck && !pr.pending_checks) {
         const idleSince = latest(active, lastCheck);
         const checkIdle = minutesBetween(idleSince, at);
         if (checkIdle >= DEADLINES.in_dev_idle.minutes) {
@@ -800,7 +834,7 @@ export function reconcile(facts) {
         }
       } else {
         const idle = minutesBetween(active, at);
-        if (idle > rule.minutes && !pr?.pending_checks && !isBlocked) {
+        if (idle > rule.minutes && !pr?.pending_checks) {
           add(child.ref, 'wake_owner', 'owner', active, `${idle} 分钟没有新提交、没有在跑的检查、也没有「卡住」（期限 ${rule.minutes}）：确认执行会话还在`);
         }
       }
