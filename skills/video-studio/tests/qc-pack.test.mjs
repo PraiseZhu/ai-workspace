@@ -140,7 +140,7 @@ test('预审 P2-6：--force 重出时新输入出错，旧包和旧答案原样�
     assert.notEqual(bad.status, 0);
     assert.deepEqual(readdirSync(packDir).sort(), files);
     assert.equal(readJson(keyPath(e.libDir, 'synth-film', 'S06', 1)).pack_id, before.pack_id);
-    assert.deepEqual(readdirSync(join(e.filmDir, 'qc', 'S06', 'v1')), ['pack']);
+    assert.deepEqual(readdirSync(join(e.filmDir, 'qc', 'S06', 'v1')).sort(), ['pack', 'program.json']);
   } finally {
     e.cleanup();
   }
@@ -175,7 +175,7 @@ test('qc pack：资料库没有可用对照图时拒绝出包（NO_CANARY）', (
     assert.equal(JSON.parse(res.stdout).code, 'NO_CANARY');
     // 预审 P2-6：失败不留半个包，补好对照图后不加 --force 也能出包
     const v1 = join(e.filmDir, 'qc', 'S06', 'v1');
-    assert.deepEqual(existsSync(v1) ? readdirSync(v1) : [], []);
+    assert.deepEqual(readdirSync(v1), ['program.json']);
     writeFileSync(manifestPath, JSON.stringify(original));
     const ok = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
     assert.equal(ok.status, 0, ok.stdout);
@@ -201,11 +201,11 @@ test('视频抽帧规则：可疑帧全收、每 6 帧 1 帧、看得见手每 1
 
 test('qc pack --kind video：可疑帧进包、每页 6 格、对照图混进某一页', (t) => {
   if (skipIfCiMissingFfmpeg(t)) return;
-  const e = setupVisionEnv();
+  const e = setupVisionEnv('vs-video-', [1]);
   try {
     const clip = join(e.filmDir, 'shots', 'S06', 'video', 'S06_v1.mp4');
     generateSmoothClip(clip, { frames: 48, audioFreqHz: null });
-    const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--kind', 'video', '--video', clip, '--json'], e.env);
+    const res = runVs(['qc', 'pack', '--no-program', '仅验证抽帧和题目', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--kind', 'video', '--video', clip, '--json'], e.env);
     assert.equal(res.status, 0, res.stderr || res.stdout);
     const out = JSON.parse(res.stdout);
     const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 2));
@@ -236,7 +236,7 @@ test('预审 P2-8：不给 --video 时取最近一次收取的视频，不误抓
       { type: 'render', source: 'render', shot: 'S06', step: 'render_preview', files: [{ path: 'renders/S06/preview-0.png', sha256: sha256File(preview) }] },
     ];
     appendFileSync(join(e.filmDir, 'orders.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
-    const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '3', '--kind', 'video', '--json'], e.env);
+    const res = runVs(['qc', 'pack', '--no-program', '仅验证抽帧和题目', '--film', e.filmDir, '--shot', 'S06', '--attempt', '3', '--kind', 'video', '--json'], e.env);
     assert.equal(res.status, 0, res.stdout);
     const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 3));
     assert.equal(key.inputs[0].file, 'shots/S06/video/S06_v1.mp4');
@@ -356,7 +356,7 @@ test('#406 SC1 纯黑无角色 mode C 视频过场：即使契约未手写闪帧
     writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
 
     const res = runVs(
-      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'video', '--video', blackClip, '--json'],
+      ['qc', 'pack', '--no-program', '仅验证抽帧和题目', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'video', '--video', blackClip, '--json'],
       e.env,
     );
     assert.equal(res.status, 0, res.stderr || res.stdout);
@@ -371,7 +371,7 @@ test('#406 SC1 纯黑无角色 mode C 视频过场：即使契约未手写闪帧
     s07.characters = ['hero'];
     writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
     const resChar = runVs(
-      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'video', '--video', blackClip, '--force', '--json'],
+      ['qc', 'pack', '--no-program', '仅验证抽帧和题目', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'video', '--video', blackClip, '--force', '--json'],
       e.env,
     );
     assert.equal(resChar.status, 0, resChar.stderr || resChar.stdout);
@@ -391,7 +391,7 @@ test('#406 SC1 纯黑无角色 mode C 视频过场：即使契约未手写闪帧
     s07.characters = [];
     writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
     const resRed1 = runVs(
-      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '2', '--kind', 'video', '--video', redFrame1Clip, '--json'],
+      ['qc', 'pack', '--no-program', '仅验证抽帧和题目', '--film', e.filmDir, '--shot', 'S07', '--attempt', '2', '--kind', 'video', '--video', redFrame1Clip, '--json'],
       e.env,
     );
     assert.equal(resRed1.status, 0, resRed1.stderr || resRed1.stdout);
@@ -429,7 +429,7 @@ test('#406 P2-2 回归：纯黑过场精确区分白闪/黑闪覆盖、保留 fi
     writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2));
 
     const res = runVs(
-      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--json'],
+      ['qc', 'pack', '--no-program', '仅验证抽帧和题目', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--json'],
       e.env,
     );
     assert.equal(res.status, 0, res.stderr || res.stdout);
@@ -448,7 +448,7 @@ test('#406 P2-2 回归：纯黑过场精确区分白闪/黑闪覆盖、保留 fi
     filmDoc.style.never = [];
     writeFileSync(filmPath, JSON.stringify(filmDoc, null, 2));
     const resOnlyWhite = runVs(
-      ['qc', 'pack', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--force', '--json'],
+      ['qc', 'pack', '--no-program', '仅验证抽帧和题目', '--film', e.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--force', '--json'],
       e.env,
     );
     assert.equal(resOnlyWhite.status, 0, resOnlyWhite.stderr || resOnlyWhite.stdout);
@@ -504,4 +504,41 @@ test('#487 缺题转人工后同次重出必须明确强制且保留旧报告', 
   packKeyframe(e,['--force']);
   assert.equal(existsSync(report),false);
   assert.equal(readFileSync(join(dir,'superseded','unknown','report.json'),'utf8'),original);
+});
+
+test('#707 程序报告必须属于本镜本次，例外要写原因', (t) => {
+  const e = setupVisionEnv('vs-missing-', [1]);
+  t.after(e.cleanup);
+  const dir = join(e.filmDir, 'qc', 'S06', 'v2');
+  const pack = (kind, ...extra) => runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06',
+    '--attempt', '2', '--kind', kind, '--json', ...extra], e.env);
+  for (const kind of ['video', 'keyframe']) {
+    for (const extra of [[], ['--no-program', '  ']]) {
+      const result = pack(kind, ...extra);
+      assert.notEqual(result.status, 0);
+      assert.equal(JSON.parse(result.stdout).code, 'MISSING_PROGRAM');
+      assert.equal(existsSync(join(dir, 'pack')), false);
+    }
+  }
+  mkdirSync(dir, { recursive: true });
+  for (const report of [{ shot: 'S07', attempt: 2 }, { shot: 'S06', attempt: 1 }]) {
+    writeFileSync(join(dir, 'program.json'), JSON.stringify(report));
+    assert.equal(JSON.parse(pack('keyframe').stdout).code, 'MISSING_PROGRAM');
+    assert.equal(existsSync(join(dir, 'pack')), false);
+  }
+  const out = pack('keyframe', '--no-program', '人工复核');
+  assert.equal(out.status, 0, out.stdout);
+  assert.equal(readJson(keyPath(e.libDir, 'synth-film', 'S06', 2)).no_program_reason, '人工复核');
+});
+
+test('#707 转场包沿用剪辑点，不要求单镜程序报告', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const e = setupVisionEnv('vs-transition-', []);
+  t.after(e.cleanup);
+  const clip = join(e.filmDir, 'edit', 'transition.mp4');
+  generateSmoothClip(clip, { frames: 24, audioFreqHz: null });
+  const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1',
+    '--kind', 'transition', '--video', clip, '--cuts', '12', '--json'], e.env);
+  assert.equal(res.status, 0, res.stdout);
+  assert.ok(existsSync(JSON.parse(res.stdout).pack_dir));
 });

@@ -790,6 +790,8 @@ function withOpening(fn) {
       current.egress_allowlist.push({ pattern: 'extra/**', services: ['mivo'] });
       writeFileSync(path, JSON.stringify(current));
     };
+    mkdirSync(join(filmDir, 'characters'), { recursive: true });
+    writeFileSync(join(filmDir, 'characters/test.png'), 'synthetic');
     const send = () => run('egress', 'check', '--asset', 'characters/test.png', '--service', 'mivo');
     fn({ sign, run, ok, request, send, changeRules, filmDir });
   } finally { tmp.cleanup(); }

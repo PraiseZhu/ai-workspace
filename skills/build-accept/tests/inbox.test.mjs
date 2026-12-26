@@ -225,6 +225,11 @@ test('SC1 2026-12-24 脱敏主控来信样本：单只手全退主控，六类�
   const fromLead = text => classify({ source: 'session', sender: 'dev::lead', text }, films);
 
   // 2026-12-24 四条主控请 BUILD 看原图定单只手的脱敏句式样本 + 演练样本（片名/镜头号/版本号均已替换）
+  const visual = '请你看图定 S03 是左手还是右手';
+  assert.equal(fromLead(visual), 'return');
+  for (const request of ['补席', '补一席', '再补席', '补个席位']) {
+    assert.equal(fromLead(visual + '，' + request), 'build', request);
+  }
   const leadSingleHandSamples = [
     [
       'scope-v1 的动态补验都裁完了，样片都没发现真缺陷。S01 有一只手要请您看一眼。',

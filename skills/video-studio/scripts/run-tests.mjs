@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,6 +43,15 @@ export function buildTestEnv(baseEnv, stateDir) {
   return childEnv;
 }
 
+// 第二个报告器只记录失败事件，保留默认报告器的实时输出。
+export default async function* failures(source) {
+  for await (const { type, data } of source) {
+    if (type === 'test:fail' && !data.todo && data.details?.error?.failureType !== 'subtestsFailed') {
+      yield `${data.file ? relative(process.cwd(), data.file) : 'node'}  ${data.name}\n`;
+    }
+  }
+}
+
 export function runAllTests(skillRoot = SKILL_ROOT) {
   const { nodeTests, pyTests } = discoverTests(skillRoot);
   if (nodeTests.length === 0 && pyTests.length === 0) {
@@ -52,28 +61,44 @@ export function runAllTests(skillRoot = SKILL_ROOT) {
 
   const stateDir = mkdtempSync(join(tmpdir(), 'video-studio-state-'));
   const childEnv = buildTestEnv(process.env, stateDir);
+  delete childEnv.NODE_TEST_CONTEXT;
+  const details = [];
   let failed = 0;
 
   try {
     if (nodeTests.length > 0) {
-      const res = spawnSync(process.execPath, ['--test', ...nodeTests], {
+      const report = join(stateDir, 'failures.txt');
+      const res = spawnSync(process.execPath, ['--test',
+        '--test-reporter=spec', '--test-reporter-destination=stdout',
+        '--test-reporter=' + import.meta.url, '--test-reporter-destination=' + report,
+        ...nodeTests], {
         cwd: skillRoot,
         env: childEnv,
         stdio: 'inherit',
       });
       if (res.error || res.status !== 0) {
         failed += 1;
+        const names = existsSync(report) && readFileSync(report, 'utf8').trim();
+        details.push(names || res.error?.message || 'Node 测试进程异常退出');
       }
     }
 
+    // Windows 安装包提供 python.exe，python3 可能只是商店占位程序。
+    const python = process.platform === 'win32' ? 'python' : 'python3';
     for (const pyFile of pyTests) {
-      const res = spawnSync('python3', ['-B', '-m', 'unittest', pyFile], {
+      const res = spawnSync(python, ['-B', '-m', 'unittest', pyFile], {
         cwd: skillRoot,
         env: childEnv,
-        stdio: 'inherit',
+        stdio: ['inherit', 'inherit', 'pipe'],
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
       });
+      if (res.stderr) process.stderr.write(res.stderr);
       if (res.error || res.status !== 0) {
         failed += 1;
+        const names = [...(res.stderr || '').matchAll(/^(?:FAIL|ERROR): (.+)$/gm)];
+        if (!names.length) details.push(pyFile + '  ' + (res.error?.message || '进程异常退出'));
+        for (const [, name] of names) details.push(pyFile + '  ' + name);
       }
     }
   } finally {
@@ -82,6 +107,7 @@ export function runAllTests(skillRoot = SKILL_ROOT) {
 
   if (failed > 0) {
     process.stderr.write(`FAIL (${failed} suite(s) failed)\n`);
+    process.stderr.write(details.join('\n') + '\n');
     return 1;
   }
   process.stdout.write('ALL PASS\n');
@@ -103,5 +129,5 @@ if (isDirectExecution()) {
     process.stdout.write('用法: node scripts/run-tests.mjs\n自动发现并运行 tests/*.test.mjs（以及 tests/py/test_*.py），全部通过输出 ALL PASS。\n');
     process.exit(0);
   }
-  process.exit(runAllTests());
+  process.exitCode = runAllTests();
 }
