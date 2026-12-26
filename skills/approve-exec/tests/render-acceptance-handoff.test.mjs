@@ -1007,6 +1007,35 @@ test('#675 SC3：未解析、错址和缺失验收人均不交接', () => {
   }
 });
 
+test('收尾摘要与隐藏标记都不泄露首轮原件，缺主体不认定效果', () => {
+  const deploy = { status: 'done', loaded: true, enabled: true, environment: 'service',
+    expected_version: '1.0', actual_version: '1.0', source: '部署报告', checked_at: '2026-10-30T08:00:00Z' };
+  const first_run = { status: 'done', version: '1.0', environment: 'service', mode: 'direct_run', outcome: 'passed',
+    online: true, input_count: 3, output_count: 2, passed: true, source: '运行报告',
+    actor: 'private-operator', output: 'private-payload', checked_at: '2026-10-30T08:01:00Z' };
+  const closeout = { residual_schedules: 0, prs: { 'acme/app#5': { deploy, first_run } } };
+  const render = () => renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: { ...RESULT, closeout },
+    scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
+  const body = render();
+  // 失败报告也不能把未脱敏的整份交接原文打印出来。
+  assert.equal(/private-|效果已核实/.test(body), false, '缺主体时不得泄露原件或声称效果已核实');
+  assert.match(body, /已加载，运行待核.*输入 3，输出 2/);
+  assert.equal(first_run.actor, 'private-operator');
+  first_run.actor = 'executor';
+  assert.match(render(), /效果已核实.*执行者 executor/);
+  Object.assign(first_run, { mode: 'cited', actor: 'lead', source_actor: 'executor' });
+  assert.match(render(), /运行待核.*执行者 executor（引用）/);
+  assert.doesNotMatch(render(), /效果已核实/);
+});
+
+test('缺首轮时回退信息仍只传布尔值', () => {
+  const closeout = { residual_schedules: 0, prs: { 'acme/app#5': { deploy: { rollback: 'private-command' } } } };
+  const body = renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: { ...RESULT, closeout },
+    scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
+  assert.equal(body.includes('private-command'), false, '缺首轮时不得输出回退指令');
+  assert.match(body, /"rollback":false/);
+});
+
 test('#724 来源不变：交接保留实际执行主体、拦截 Lead 冒充亲测与过期提交、收尾步骤校验来源边界', () => {
   const headV1 = 'a'.repeat(40);
   const headV2 = 'b'.repeat(40);
