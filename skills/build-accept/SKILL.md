@@ -316,11 +316,49 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 
 已定（用户，2026-12-26）。仅 BUILD 在合入并确认同步版本后核验。总单已结束或无剩余主控工作时记录依据，直接回放。不能确认安全条件时维持原归属，不另开总控、改章程或重派。
 
-线上入口是 `skills/build-accept/scripts/start.mjs` 导出的 `pilot758`。**需要宿主绑定**，普通 shell 不具备读取授权原件或原子切换的权限。缺绑定就停在待核。禁止从参数、文件、任务正文或环境拼装 host。
+### 登记、启用与退出
 
-1. 用 `pilot758(host, 'inspect')` 核实原轮次。宿主的 `read` 要独立核对用户原件与最新撤回记录、原章程及关单重开历史、原生来源、当前版本、唯一归属、队列和未决请求。对五张子单逐一核对原派发、有效 PR 和审查证据。记录原选择和全局默认值。
-2. 仅原轮结束、队列清空且仍有工作时调用 `pilot758(host, 'enable')`。宿主 `compareAndSet` 按原章程与快照版本持久占位，`setRuntime` 须核对同一版本和空闲状态，用 `set_session_runtime` 的 `expected_generation` 切换原任务。读回 `get_session_runtime`、`get_task_digest` 与实际变更来源。仅 active 可接续。记录首个真实决定。未知结果用 `pilot758(host, 'recover')` 核对，禁止重发。
-3. 完成、撤销、异常或终止时停止派发，待原轮结束调用 `pilot758(host, 'exit')`。restore-only 仅允许退出。读回原选择、来源、版本和 spent，复验旧凭据已拒绝。恢复不明时仅 recover，不强行覆盖并发更改。
+只由 BUILD 核实用户原件及是否撤回。仅在确认原运行、五张子单与有效 PR、排队消息、未结裁决和证据齐全且有接续工作时操作。先记录全局默认及原选择。若现任总控仍忙，等本轮自然结束再读回。不另开会话、不改原章程、不重派。
+
+下列命令在仓根运行。B 为 BUILD 的 get_current_session_id 结果中的会话地址，BD 和 LD 分别为 BUILD 和原主控最新 get_task_digest 的 JSON，保留 ok、session_id、current_route、runtime_generation、queued_count、queue_paused。R 是对原主控 get_session_runtime 的原文 JSON。引号内变量仅供本机传参，不贴公开仓。每步刷新回执，BEFORE 留存首次 R。命令仅写登记记录，不调用宿主切换。
+
+```sh
+ROOT='PraiseZhu/ai-workspace#758'
+pilot_record() {
+  node skills/approve-exec/scripts/charter.mjs pilot --root "$ROOT" --build-session "$B" --build-digest "$BD" --pilot "$@"
+}
+pilot_record inspect
+```
+
+先查 inspect。只在 unused 且已核实本人授权时 prepare。记录返回的一次性 nonce 为 N，以 GitHub 创建时间为生效依据。若不确定写入结果，只查 inspect 和已有评论，不重复提交。
+
+```sh
+BEFORE="$R"
+SNAP=$(node skills/approve-exec/scripts/batch.mjs status --issue "$ROOT")
+pilot_record prepare --runtime "$BEFORE" --lead-digest "$LD" --batch "$SNAP"
+```
+
+核实 prepare 后 BUILD 对同一原总控调用一次 set_session_runtime，expected_generation 取 BEFORE.generation，harness 为 claude-code，provider_id 为 anthropic，provider_device_id 沿用原生来源，model 为 claude-sonnet-5-6，effort 为 high，不传 model_group。未知先重读，不盲重试。刷新 R、LD 与 SNAP，确认版本只增一、无排队或待切换、子单与 PR 未漂移，再消费登记。只有读回 activate 且当前回执符合时才允许接续。记录首个真实决定。
+
+```sh
+SNAP=$(node skills/approve-exec/scripts/batch.mjs status --issue "$ROOT")
+pilot_record activate --nonce "$N" --before "$BEFORE" --runtime "$R" --lead-digest "$LD" --batch "$SNAP"
+```
+
+完成、撤回、停止、登记失败或原单终止时立即停用。先核对 inspect，已有 prepare 或 activate 才 revoke。已撤销不重发。
+
+```sh
+pilot_record revoke --nonce "$N"
+```
+
+确认无在途请求且本轮已结束后，若确实切换成功且当前版本和来源仍匹配，用 set_session_runtime 在原会话传当前 expected_generation 和原 model_group=praise-decide。确认未切换则不发恢复请求。版本漂移或未知结果先对账，不覆盖他人操作。刷新 R、LD，核实恢复原生 Opus 5.5 High 和原来源，登记后复核全局默认及旧许可失效。
+
+```sh
+pilot_record restored --nonce "$N" --runtime "$R" --lead-digest "$LD"
+pilot_record inspect
+```
+
+### 同单回放
 
 从仓根运行 `node skills/build-accept/scripts/start.mjs replay758`，把同一份输出分别交给无执行工具、无历史、无网络和写入能力的原生 Sonnet 5.6 High 和 Opus 5.5 High。只给题面，不附仓库或另一方答案。两份答案封存后才运行 `node skills/build-accept/scripts/start.mjs rubric758`。不能隔离时不跑。记录回放前后的派发与在线写入数，不能证明为零就不计入有效样本。
 

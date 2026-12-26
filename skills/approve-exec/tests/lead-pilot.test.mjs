@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { pilot758, verifyPilot758, replay758, rubric758 } from '../scripts/lib/lead-pilot.mjs';
+import { pilotModel, pilotRun, replay758, rubric758 } from '../scripts/lib/lead-pilot.mjs';
 import { controller } from '../scripts/lib/lead-route.mjs';
 import { installBindings, source } from './lead-fixture.mjs';
-import { verifyStart } from '../scripts/charter.mjs';
-import { sessionRequest } from '../scripts/batch.mjs';
+import { saveCharterSession } from '../scripts/lib/session-ref.mjs';
+import { pilotCommand, selectCharter, verifyStart } from '../scripts/charter.mjs';
+import { join, dirname } from 'node:path';
+import { ghFrom, parentFixture } from './fixtures/issues/build.mjs';
+import { brief, claim, sessionRequest } from '../scripts/batch.mjs';
 
 test('两份材料互不污染，截点早于答复，缺证题不混入后续自查', () => {
   const first = replay758();
@@ -53,165 +56,191 @@ test('提取题面与评分标准无需文件、网络、子进程或宿主工�
 });
 
 const root = 'PraiseZhu/ai-workspace#758';
-const run = 8096291129;
-const model = 'claude-sonnet-5-6';
-const request = { root, itemRef: 'PraiseZhu/ai-workspace#759', title: '接续', message: '核对进度',
-  project: '/fixture', repoDir: '/fixture', useWorktree: true, baseRef: null, kind: '逻辑' };
+const itemRef = 'PraiseZhu/ai-workspace#759';
+const repo = root.split('#')[0];
+const path = 'repos/' + repo + '/issues/758';
+const bot = 'praisebuild[bot]';
 
-function fixture() {
-  const effective = { harness: 'claude-code', provider_id: 'anthropic', model: 'claude-opus-5-5',
-    effort: 'high', ...source('cc') };
-  const s = {
-    root, run, version: 1, caller: 'builder', synced: true, onlyLead: true, globalDefaultsUnchanged: true,
-    original: { session: 'lead', build: 'builder', authorizationRevision: 'initial', ...effective },
-    issue: { ref: root, state: 'open', parent: null, reopened: false },
-    charter: { mode: 'lead', comment: run, valid: true, lead_session: 'lead', acceptor_session: 'builder' },
-    authorization: { origin: 'human-input', owner: 'owner', author: 'owner', active: true, operator: 'builder',
-      root, run, role: '主控', model, effort: 'high', once: true, revision: 'initial' },
-    live: { session_id: 'lead', active: false, pending: null, generation: 2, effective, group: 'praise-decide', queued: 0 },
-    record: { phase: 'unused' }, unresolved: 0, remaining: true,
-    items: [759, 760, 761, 762, 763].map(number => ({ ...request, ref: 'PraiseZhu/ai-workspace#' + number,
-      parent: root, allowed: 'session-request', duplicate: false, dispatchKnown: true, prVerified: true, evidenceChecked: true })),
+function fixture(t) {
+  const dir = dirname(installBindings(t, { build: 'builder' }));
+  const vars = { APPROVE_EXEC_CINDY_DB: '', APPROVE_EXEC_SESSION_REF_STORE: join(dir, 'store.json'),
+    BUILD_ACCEPT_M3_MAX_DEVICE_ID: 'a'.repeat(64), BUILD_ACCEPT_M4_PRO_DEVICE_ID: 'b'.repeat(64) };
+  for (const [key, value] of Object.entries(vars)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  saveCharterSession({ ref: root, leadSession: 'a'.repeat(64) + '::lead' });
+  const data = JSON.parse(JSON.stringify(parentFixture()).replaceAll('browser-fixture', 'unit').replaceAll('acme/app', repo)
+    .replaceAll('issues/10', 'issues/758').replaceAll('#10', '#758').replaceAll('"number":10', '"number":758')
+    .replaceAll('issues/11', 'issues/759').replaceAll('#11', '#759').replaceAll('"number":11', '"number":759'));
+  const task = data['api repos/' + repo + '/issues/759'];
+  task.body = task.body.replace('并行组 A ·', '并行组 A · 执行类型 逻辑 ·');
+  const comments = data['api ' + path + '/comments?per_page=100&page=1'];
+  const events = data['api ' + path + '/events?per_page=100&page=1'] = [];
+  const wire = { lead_session: 'local@' + root, acceptor_session: 'local:build', max_parallel: 5,
+    merge: { auto_request: true, bases: ['main'] }, conflict: { same_file: 'serial' }, early_start: true,
+    prereview: 'feature', manual_test: '用户', user_words: '测试' };
+  const time = '2026-12-26T15:14:13Z';
+  comments.push({ id: pilotRun, created_at: time, updated_at: time, user: { login: bot },
+    body: '<!-- approve-exec:charter v1 ' + JSON.stringify(wire) + ' -->' });
+  data['api user'].login = bot;
+  const client = ghFrom(data);
+  const gh = Object.assign(args => {
+    if (args[2] !== 'POST' || args[3] !== path + '/comments') return client(args);
+    const row = { ...comments[0], id: pilotRun + comments.length, body: args.at(-1).slice(5) };
+    comments.push(row);
+    return row;
+  }, { __login: bot, owner: bot });
+  const original = { harness: 'claude-code', provider_id: 'anthropic', model: 'claude-opus-5-5',
+    effort: 'high', ...source('cc'), model_group: { id: 'praise-decide' } };
+  const build = { ...original, effort: 'xhigh', ...source('cc', 'praise-build'), model_group: { id: 'praise-build' } };
+  const buildDigest = JSON.stringify({ ok: true, session_id: 'builder', current_route: build });
+  function receipts(generation, trial) {
+    const route = trial ? { ...original, model: pilotModel, model_group: null } : original;
+    const runtime = { ok: true, session_id: 'lead', generation, record_status: 'active', active: false, pending: null,
+      route_source: { model_group: route.model_group }, effective: route };
+    const digest = { ok: true, session_id: 'lead', runtime_generation: generation, current_route: route,
+      queued_count: 0, queue_paused: false };
+    return { runtime: JSON.stringify(runtime), 'lead-digest': JSON.stringify(digest) };
+  }
+  const first = receipts(2, false);
+  const second = receipts(3, true);
+  const batch = JSON.stringify({ ok: true, kind: 'parent', root, items: [759,760,761,762,763].map(n => ({
+    ref: repo + '#' + n, state: 'in_progress', session: 'fixture-' + n, prs: [] })) });
+  const invoke = (pilot, extra = {}) => pilotCommand(gh, { root, pilot, batch, 'build-session': 'builder',
+    'build-digest': buildDigest, ...first, ...extra });
+  const grant = () => {
+    const { nonce } = invoke('prepare');
+    invoke('activate', { nonce, before: first.runtime, ...second });
+    return nonce;
   };
-  const calls = [];
-  const reservations = new Set();
-  const host = {
-    reserve(ref, id, version, item, intent, generation) {
-      const key = item + intent;
-      if (ref !== root || id !== run || version !== s.version || generation !== s.live.generation ||
-          reservations.has(key)) return false;
-      reservations.add(key);
-      return true;
-    },
-    read: (ref, id) => { assert.equal(ref, root); assert.equal(id, run); return structuredClone(s); },
-    compareAndSet(ref, id, version, phase, next) {
-      if (ref !== root || id !== run || version !== s.version || phase !== s.record.phase) return false;
-      s.record = next;
-      s.version++;
-      return true;
-    },
-    setRuntime(args) {
-      assert.equal(args.session_id, 'lead');
-      assert.equal(args.expected_generation, s.live.generation);
-      calls.push(args);
-      s.live.change = { actor: s.caller, from: s.live.generation, run };
-      s.live.generation++;
-      s.live.group = args.model_group ?? null;
-      s.live.effective = { ...effective, model: args.model ?? effective.model };
-      return { ok: true };
-    },
-  };
-  return { host, s, calls };
+  const args = { gh, root, itemRef, lead: 'lead', leadDigest: second['lead-digest'],
+    leadDevice: vars.BUILD_ACCEPT_M3_MAX_DEVICE_ID, repoDir: dir, project: dir, repoFiles: [], kind: '逻辑',
+    title: '测试', message: '批准执行开工：' + itemRef + '「测试」',
+    machineHeadroom: { ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 4 }, m4pro: { ok: true, freeMemPercent: 60 } } };
+  return { data, comments, events, args, invoke, first, second, receipts, grant, buildDigest };
 }
 
-test('一次性切换、恢复原路由、终态失效，重复触发不再写', () => {
-  const { host, calls, s } = fixture();
-  assert.deepEqual(pilot758(host, 'enable'), { phase: 'active', generation: 3 });
-  assert.throws(() => pilot758(host, 'enable'));
-  assert.equal(calls[0].model, model);
-  s.authorization.active = false;
-  s.issue.state = 'closed';
-  assert.deepEqual(pilot758(host, 'exit'), { phase: 'spent', generation: 4 });
-  assert.equal(calls[1].model_group, 'praise-decide');
-  s.issue.state = 'open';
-  s.authorization.active = true;
-  for (const action of ['enable', 'recover', 'exit']) assert.throws(() => pilot758(host, action));
-  assert.equal(calls.length, 2);
+test('只认原章程与指定 BUILD，忙碌、待切换、排队和错误来源不写入', t => {
+  const { invoke, comments, first, args } = fixture(t);
+  for (const extra of [{ root: 'other/app#758' }, { 'build-session': 'other' },
+    { batch: '{}' }, { 'build-digest': args.leadDigest }, { 'gh-fixture': 'fake' },
+    ...[{ active: true }, { pending: {} }, { session_id: 'other' }].map(patch =>
+      ({ runtime: JSON.stringify({ ...JSON.parse(first.runtime), ...patch }) })),
+    { 'lead-digest': JSON.stringify({ ...JSON.parse(first['lead-digest']), queued_count: 1 }) }]) {
+    assert.throws(() => invoke('prepare', extra));
+  }
+  assert.throws(() => sessionRequest(args));
+  assert.equal(comments.length, 1);
 });
 
-test('忙碌、缺证、错单、撤回、冒充、并发更新均不发起切换', () => {
-  for (const change of [
-    s => s.live.active = true, s => s.live.queued++, s => s.live.pending = {},
-    s => s.items.pop(), s => s.items[0].prVerified = false, s => s.items[2].dispatchKnown = false,
-    s => s.unresolved++, s => s.onlyLead = false, s => s.remaining = false,
-    s => s.issue.ref = 'acme/app#758', s => s.issue.parent = root, s => s.issue.reopened = true,
-    s => s.authorization.active = false, s => s.authorization.revision = 'old',
-    s => s.authorization.origin = 'task', s => s.charter.comment++, s => s.run++,
-    s => s.caller = 'author', s => s.charter.lead_session = 'another',
-    s => s.live.effective.effort = 'low', s => s.synced = false,
-    (_, host) => host.compareAndSet = () => false,
-  ]) {
-    const { host, s, calls } = fixture();
-    change(s, host);
-    assert.throws(() => pilot758(host, 'enable'), /无法核实/);
-    assert.equal(calls.length, 0);
+test('一次性记录、回执不明、已消费、撤回和退出均由原总控和运行版本约束', t => {
+  const { invoke, args, comments, first, second, receipts } = fixture(t);
+  const { nonce } = invoke('prepare');
+  assert.throws(() => invoke('prepare'));
+  assert.throws(() => sessionRequest(args));
+  const consume = { nonce, ...second, before: first.runtime };
+  for (const patch of [{ nonce: 'old' }, { before: '{}' }, { ...receipts(4, true) }, { runtime: '{}' }]) {
+    assert.throws(() => invoke('activate', { ...consume, ...patch }));
   }
+  assert.equal(invoke('inspect').phase, 'prepare');
+  assert.equal(invoke('activate', consume).phase, 'activate');
+  assert.throws(() => invoke('activate', consume));
+  assert.equal(sessionRequest(args).request.model_group, 'praise-write-logic');
+  assert.throws(() => sessionRequest({ ...args, leadDigest: receipts(4, true)['lead-digest'] }));
+  assert.throws(() => sessionRequest({ ...args, message: '另一单' }));
+  assert.throws(() => sessionRequest({ ...args, root: 'other/app#758' }));
+  assert.throws(() => sessionRequest({ ...args, itemRef: 'other/app#759' }));
+  invoke('revoke', { nonce });
+  assert.throws(() => sessionRequest(args));
+  assert.throws(() => invoke('restored', { nonce, ...second }));
+  invoke('restored', { nonce, ...receipts(4, false) });
+  assert.throws(() => invoke('prepare'));
+  assert.throws(() => invoke('activate', consume));
+  assert.equal(comments.length, 5);
+  assert.doesNotMatch(JSON.stringify(comments.slice(1)), /::lead|builder|provider_device_id|[0-9a-f]{64}/);
 });
 
-test('切换与恢复的回执丢失时只读回对账，不重放；版本漂移拒绝接管', () => {
-  const { host, s, calls } = fixture();
-  const apply = host.setRuntime;
-  host.setRuntime = args => { apply(args); throw Error('unknown'); };
-  for (const action of ['enable', 'exit']) {
-    assert.throws(() => pilot758(host, action), /unknown/);
-    assert.throws(() => pilot758(host, action));
-    s.live.generation++;
-    assert.throws(() => pilot758(host, 'recover'));
-    s.live.generation--;
-    assert.equal(pilot758(host, 'recover').phase, action === 'enable' ? 'active' : 'spent');
-  }
-  assert.equal(calls.length, 2);
+test('登记不得换章程、借用其他角色、伪造评论、重开复用或借改派权', t => {
+  const { args, comments, grant, events, buildDigest } = fixture(t);
+  grant();
+  const charter = selectCharter(comments, new Set([bot]));
+  const start = { leadDigest: args.leadDigest, buildSession: 'builder', buildDigest };
+  verifyStart(charter, root, { body: '' }, start, args.gh);
+  assert.throws(() => verifyStart({ ...charter, max_parallel: 9 }, root, { body: '' }, start, args.gh));
+  assert.throws(() => verifyStart(charter, 'other/app#758', { body: '' }, start, args.gh));
+  for (const role of ['BUILD', '作者', '测试员', '审查员']) assert.throws(() => controller(args.leadDigest, 'lead', role));
+  assert.throws(() => brief({ ...args, logicFailed: true }), /仅原生/);
+  const last = comments.at(-1);
+  last.user = { login: 'other' };
+  assert.throws(() => sessionRequest(args));
+  last.user = { login: bot };
+  events.push({ event: 'closed' }, { event: 'reopened' });
+  assert.throws(() => sessionRequest(args));
+  events.length = 0;
+  comments.push({ id: last.id + 1, user: { login: bot }, body: '收回授权' });
+  assert.throws(() => sessionRequest(args));
 });
 
-test('登记、接续与认领逐次核对真实总控，不能用旧回执或借用其他角色', t => {
-  installBindings(t);
-  const { host, s } = fixture();
-  pilot758(host, 'enable');
-  s.caller = 'lead';
-  const digest = { ok: true, session_id: 'lead', runtime_generation: 3, current_route: s.live.effective };
-  const leadDigest = JSON.stringify(digest);
-  const context = { host, action: 'brief', root, item: request.itemRef };
-  const opts = { ...request, lead: 'lead', leadDigest, leadDevice: 'a'.repeat(64) };
-  const start = { buildSession: 'builder', leadDigest, buildDigest: JSON.stringify({
-    ok: true, session_id: 'builder', current_route: { ...s.original, ...source('cc', 'praise-build'), effort: 'xhigh' },
-  }) };
-  s.caller = 'builder';
-  verifyStart(s.charter, root, { body: '' }, start, host);
-  assert.throws(() => verifyStart(s.charter, 'other/app#758', { body: '' }, start, host));
-  assert.throws(() => verifyStart(s.charter, root, { body: '' }, { ...start, readPilot: {} }));
-  s.caller = 'lead';
-  assert.equal(sessionRequest(opts, host).request.model_group, 'praise-write-logic');
-  assert.throws(() => sessionRequest(opts, host));
-  assert.throws(() => sessionRequest({ ...opts, message: '替换消息' }, host));
-  assert.throws(() => sessionRequest({ ...opts, itemRef: 'other/app#759' }, host));
-  s.items[0].allowed = 'brief';
-  assert.throws(() => controller(leadDigest, 'lead', '主控', context));
-  for (const role of ['BUILD', '作者', '测试员', '审查员']) {
-    assert.throws(() => controller(leadDigest, 'lead', role, context));
-  }
-  for (const patch of [{ effort: 'max' }, { provider_id: 'xd' }, { source_kind: 'unknown' }, { model: 'claude-opus-5-6' }]) {
-    assert.throws(() => controller(JSON.stringify({ ...digest, current_route: { ...digest.current_route, ...patch } }),
-      'lead', '主控', context));
-  }
-  Object.assign(s.items[0], { allowed: 'claim', session: 'worker', authorDigest: 'proof' });
-  const claim = { ...context, lead: 'lead', action: 'claim', session: 'worker', authorDigest: 'proof' };
-  verifyPilot758(host, claim, digest);
-  assert.throws(() => verifyPilot758(host, { ...claim, session: 'other' }, digest));
-  s.caller = 'builder';
-  pilot758(host, 'exit');
-  s.caller = 'lead';
-  assert.throws(() => verifyPilot758(host, claim, digest));
+test('实际 brief 和 claim 在内存仓库上登记一次，回放零派发零写入', t => {
+  const { data, args, grant } = fixture(t);
+  grant();
+  assert.equal(brief(args).request.model_group, 'praise-write-logic');
+  const spec = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url)));
+  const candidate = spec.routes.find(r => r.id === 'praise-write-logic').candidates.find(c => c.agentKind === 'codex');
+  const session = 'worker';
+  const authorDigest = JSON.stringify({ ok: true, session_id: session, current_route: {
+    ...source('codex'), harness: 'codex', model: candidate.model, provider_id: candidate.providerId, effort: candidate.effort } });
+  const registration = { ...args, session, authorDigest, title: '任务' };
+  assert.equal(claim(registration).ok, true);
+  assert.throws(() => claim(registration));
+  assert.throws(() => brief(args));
+  assert.throws(() => sessionRequest(args));
+  const before = structuredClone(data);
+  replay758();
+  rubric758();
+  assert.deepEqual(data, before);
 });
 
-test('切换途中撤回只准恢复，恢复后不能复用；并发占用不能覆盖', () => {
-  const { host, s, calls } = fixture();
-  const apply = host.setRuntime;
-  host.setRuntime = args => {
-    s.authorization.active = false;
-    return apply(args);
+test('写入成功但回执丢失只对账；切换未生效也能结束，不复用旧编号', t => {
+  const { invoke, args, first, comments, buildDigest } = fixture(t);
+  let writes = 0;
+  const lost = a => {
+    const result = args.gh(a);
+    if (a[2] === 'POST') { writes++; throw Error('结果未知'); }
+    return result;
   };
-  assert.equal(pilot758(host, 'enable').phase, 'restore-only');
-  s.authorization.active = true;
-  assert.equal(pilot758(host, 'exit').phase, 'spent');
-  assert.throws(() => pilot758(host, 'enable'));
-  assert.equal(calls.length, 2);
-  const race = fixture();
-  const reserve = race.host.compareAndSet;
-  race.host.compareAndSet = (...args) => {
-    const ok = reserve(...args);
-    race.s.live.queued++;
-    return ok;
-  };
-  assert.throws(() => pilot758(race.host, 'enable'));
-  assert.equal(race.calls.length, 0);
+  const batch = JSON.stringify({ ok: true, kind: 'parent', root, items: [759,760,761,762,763].map(n => ({
+    ref: repo + '#' + n, state: 'in_progress', session: 'fixture-' + n, prs: [] })) });
+  assert.throws(() => pilotCommand(lost, { root, pilot: 'prepare', ...first, batch,
+    'build-session': 'builder', 'build-digest': buildDigest }), /结果未知/);
+  const { nonce, phase } = invoke('inspect');
+  assert.equal(phase, 'prepare');
+  assert.throws(() => invoke('prepare'));
+  assert.equal(writes, 1);
+  invoke('revoke', { nonce });
+  assert.equal(invoke('restored', { nonce, ...first }).phase, 'restored');
+  assert.throws(() => invoke('prepare'));
+  assert.equal(comments.length, 4);
+});
+
+test('章程变更、并发双记录、回落、活动版本变化均不能沿用试点', t => {
+  const { comments, grant, args, data } = fixture(t);
+  grant();
+  for (const patch of [{ provider_id: 'xd' }, { effort: 'max' }, { source_kind: 'unknown' }, { model: 'claude-opus-5-6' }]) {
+    const digest = JSON.parse(args.leadDigest);
+    Object.assign(digest.current_route, patch);
+    assert.throws(() => sessionRequest({ ...args, leadDigest: JSON.stringify(digest) }));
+  }
+  data['api ' + path].state = 'closed';
+  assert.throws(() => sessionRequest(args));
+  data['api ' + path].state = 'open';
+  for (const replay of [comments[0], comments.at(-1)]) {
+    comments.push({ ...replay, id: comments.at(-1).id + 1 });
+    assert.throws(() => sessionRequest(args));
+    comments.pop();
+  }
+  comments.at(-1).updated_at = '2026-12-27T00:00:00Z';
+  assert.throws(() => sessionRequest(args));
 });

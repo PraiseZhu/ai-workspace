@@ -1,6 +1,6 @@
 // @ts-check
 // 普通任务只采信 get_task_digest 的实际来源。路由名用于核对角色，不代替回执。
-import { verifyPilot758 } from './lead-pilot.mjs';
+import { verifyPilot758, pilotModel } from './lead-pilot.mjs';
 import { readFileSync } from 'node:fs';
 import { deviceIdForAlias, loadLocalValues } from './session-ref.mjs';
 import { assertRoleAllowed, seat } from './seat-check.mjs';
@@ -85,6 +85,15 @@ function receipt(raw, expected, role, group, parent = null, takeover = false) {
   return { harness, model, provider: route.provider_id, effort: route.effort, session };
 }
 
+// 仅校验切换后的候选回执。此函数不授予主控资格。
+export function verifyPilotCandidate(raw, expected) {
+  const actual = receipt(raw, expected, '主控', 'praise-decide');
+  const route = parse(raw).current_route;
+  if (actual.model !== pilotModel || actual.provider !== 'anthropic' || actual.effort !== 'high' ||
+      route.harness !== 'claude-code' || route.model_group != null || route.source_kind !== 'device')
+    throw new Error('试点主控身份不符');
+}
+
 /** @param {any} [pilot] */
 export function controller(raw, expected, role, pilot = undefined) {
   const build = role === 'BUILD';
@@ -95,8 +104,8 @@ export function controller(raw, expected, role, pilot = undefined) {
   const google = harness === 'acp' && provider === agy &&
     ((model === neon && effort === 'xhigh') || (!build && model === opus && effort === 'high'));
   if (role === '主控' && harness === 'cc' && provider === 'anthropic' &&
-      model === 'claude-sonnet-5-6' && effort === 'high' && pilot?.host) {
-    verifyPilot758(pilot.host, { ...pilot, lead: expected }, parse(raw));
+      model === pilotModel && effort === 'high' && pilot?.current) {
+    verifyPilot758({ ...pilot, lead: expected }, parse(raw));
     return actual;
   }
   if (!native && !google) throw new Error('请核实' + role + '实际引擎、来源、型号和强度');
