@@ -70,6 +70,14 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 - Opus 5.6 严禁担任新旧片导演、备用主控、调度、验片员或终验，且不得接触工作台代码或改写任何已有 Skill（详见 `rules/restricted-executor.md`）。
 - 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，兼做在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。第二位只用 Muse，不可用时暂停。
 
+### 受限创作制作与独立交付流程
+
+仅当独立主控明确将某项视频/动画/3D/设计/指定视觉实现制作任务交由受限执行身份（如 Opus 5.6）时，才经由 `scripts/lib/dispatch.mjs` 的 `buildRestrictedMakeDispatch` 与工作台外可信启动器 `scripts/restricted-executor/cli.mjs` 接入（详见 `rules-lib/restricted-executor.md`）：
+
+1. **隔离未就绪即拒绝**：调用前强制核验完整任务清单、锁定规格、执行者与独立主控真实回执以及当前主机 OS 级技术隔离自检；任一缺口在暴露任务资料或调用工具前直接拒绝，绝不退回普通 `bypassPermissions` Worker，也不放宽导演/验片/终验禁令。
+2. **只读输入副本与指定输出**：可信启动器把授权素材复制为只读副本放入隔离沙箱，输出目录须独立于片子目录与工作台之外，禁止读取工作台/已有 Skill/凭据/治理目录，禁止外发、另派、切机或改写原件。
+3. **既定范围内探索与独立交付核验**：既定范围内允许构图、材质、光照、镜头、动画与局部实现多版另存并自检返工，范围外问题只报告。成品统一交独立主控运行 `acceptRestrictedMakeDelivery`（或 `scripts/restricted-executor/cli.mjs receive`）核验隔离证明、原件前后指纹、实际差异、验证结果、未完成事项、风险与范围外发现，拦截夹带或自验通过，并只导入主控批准的产物子集。
+
 视频工坊自身代码改走 PR；片子操作另开 `video-lead`，代码执行会话不兼任。开会话、派 Worker 一律照 `vs.mjs dispatch <角色> --film <片子目录>` 模板只传 `model_group`，派完用 `vs.mjs dispatch record` 登记。派活模板由 `scripts/lib/dispatch.mjs` 生成，运行前从本机配置 `~/.config/ai-workspace/local-values.json`（可用 `AI_WORKSPACE_LOCAL_VALUES` 覆盖）读取真实路径与设备标识，缺键直接报错，不使用默认值兜底。
 
 ## 三方协作规矩
