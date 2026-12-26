@@ -1021,3 +1021,12 @@ test('#714 SC1 SC5 独立单开关只改变跟进资料，首条和验收归属�
   issue.body = issue.body.replace(scope[0], 'other/file.ts');
   assert.deepEqual(run('canvas'), run());
 });
+
+test('直派保留原范围且注明独立回读要求，不把章程当原件', () => {
+  const sheet = { admin: true, entries: [{ action: 'admin-merge', repo: 'example/app', target: 'example/app#6' }] };
+  const out = startRequest({ root: 'example/app#1', device: 'local', acceptor: ACCEPTOR,
+    userWords: '开工', childCount: 0, gh: () => ({ number: 1, title: '测试',
+      body: '> 独立 issue · 执行类型 逻辑\n## 授权单\n' + JSON.stringify(sheet) }) });
+  assert.deepEqual(parseCharterFromMessage(out.message).authorization, sheet);
+  assert.match(out.followup_message, /仅为请求范围.*example\/app#1.*撤销状态/);
+});

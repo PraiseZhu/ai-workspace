@@ -11,7 +11,6 @@
  * 做法：先单独一步把正文写进文件，再 `--body-file <文件>`，钩子在运行前读文件检查。
  *
  * 来源：2026-11-01 mivo#1326，heredoc 里的 Python 报错输出为空，`gh issue edit --body ""` 清空了总 issue 正文。
- * 放行：命令里写 GH_BODY_GUARD_OVERRIDE=1。
  */
 
 const fs = require('node:fs');
@@ -49,7 +48,6 @@ function check(command, cwd) {
   if (/\bgh\s+pr\s+merge\b[^;&|\n]*?\s["']?--admin(?:=(?:1|[Tt](?:rue|RUE)?))?["']?(?=\s|$|[;&|])/.test(command)) {
     return '管理员合并缺少受信宿主回读的当次授权，暂停执行。';
   }
-  if (/\bGH_BODY_GUARD_OVERRIDE=1\b/.test(command)) return null;
   const segments = command.split(/&&|\|\||;|\n|\|/);
   for (const seg of segments) {
     const m = GH_RE.exec(seg);
@@ -87,7 +85,7 @@ if (require.main === module) {
     const reason = why.includes('管理员合并') ? why :
       `[GhBodyGuard] ${why}\n` +
       '做法：先单独一步把正文写进文件，确认非空、有二级标题，再用 gh … --body-file <文件>。\n' +
-      '确实要这样写时，在命令里加 GH_BODY_GUARD_OVERRIDE=1。';
+      '无法核验时暂停并报告。';
     process.stderr.write(reason + '\n');
     process.stdout.write(JSON.stringify({
       hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },

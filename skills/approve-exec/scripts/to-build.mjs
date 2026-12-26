@@ -51,14 +51,15 @@ function readTime(file) {
 // 交接在锁内发布评论，发布失败时不占用窗口。不同主题互不阻塞。
 import { ghRunner } from './lib/github.mjs';
 import { directAcceptor } from './lib/session-ref.mjs';
-import { read as readCharter, checkCurrent } from './charter.mjs';
+import { exceptionBasis } from '../../../scripts/gates/authorization.mjs';
+import { read as readCharter } from './charter.mjs';
 
 export function toBuild({
   request, answers, gh, lead, batch, charter,
   kind, mode = 'lead', ref, session, topic, body, reason, round,
   stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec'),
   now, timeoutMs,
-}) {
+}, authorizationHost) {
   const video = videoKinds.has(kind);
   if (mode === 'video' || video) {
     if (!lead?.trim() || /\s/.test(lead)) throw new Error('请先核实主控 --lead');
@@ -80,7 +81,7 @@ export function toBuild({
   if (kind === 'need-user') {
     const expected = { 'local-gate': 'skip-gate', 'no-ci': 'skip-gate', 'admin-merge': 'admin-merge', 'change-ci': 'change-ci' };
     const basis = ref && request && expected[request.action] === reason && request.target === topic
-      && checkCurrent(ref, request, gh);
+      && exceptionBasis({ ...request, root: ref }, authorizationHost);
     if (basis) return { basis };
     if (!answers || !['approved', 'skipped', 'userOnly'].every(k => typeof answers[k] === 'boolean')) {
       throw new Error(`请回答三问：用户是否已经批过、是否真的跳过测试或审查或检查、是否只能由用户本人做。按实际情况填写，例如 --answers '{"approved":false,"skipped":false,"userOnly":true}'`);
@@ -116,7 +117,7 @@ export function toBuild({
       rmSync(temp, { force: true });
     }
     return { ...delivery, message: first + '\n' + text + (kind === 'need-user'
-      ? '\n已批、真跳过、仅本人：' + [answers.approved, answers.skipped, answers.userOnly].map(x => x ? '是' : '否').join('、') : '') };
+      ? '\n代理自述（待核，不能授权）已批、真跳过、仅本人：' + [answers.approved, answers.skipped, answers.userOnly].map(x => x ? '是' : '否').join('、') : '') };
   }, { timeoutMs });
 }
 

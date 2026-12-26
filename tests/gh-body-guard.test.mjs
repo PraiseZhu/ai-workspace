@@ -154,16 +154,16 @@ for (const shellBin of getShellsToTest()) {
     assert.equal(calls(bare), '<end>\n');
   });
 
-  test(`[${shellBin}] SC5: GH_BODY_GUARD_OVERRIDE=1 lets one call through without leaking into the next`, (t) => {
+  test(`[${shellBin}] SC5: GH_BODY_GUARD_OVERRIDE=1 cannot waive checks`, (t) => {
     const ctx = createSandbox(t);
     const res = run(
       shellBin,
       ctx,
       `GH_BODY_GUARD_OVERRIDE=1 ${ghLine(['issue', 'edit', '1', '--body', ''])}\necho "first=$?"\n${ghLine(['issue', 'edit', '2', '--body', ''])}\necho "second=$?"`,
     );
-    assert.match(res.stdout, /^first=0$/m);
+    assert.match(res.stdout, /^first=1$/m);
     assert.match(res.stdout, /^second=1$/m);
-    assert.equal(calls(ctx), 'issue\nedit\n1\n--body\n\n<end>\n', 'only the overridden call reached gh');
+    assert.equal(calls(ctx), '');
   });
 
   test(`[${shellBin}] works under set -eu, replaces an existing gh alias, and type gh reports a function`, (t) => {

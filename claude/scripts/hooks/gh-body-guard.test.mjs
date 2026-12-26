@@ -43,7 +43,7 @@ expect('完整正文放行', `gh issue edit 1 -F ${full}`, false);
 expect('相对路径按 cwd 解析', 'gh pr edit 2 --body-file full.md', false);
 expect('只改标题放行', 'gh issue edit 1 --title 新标题', false);
 expect('不是 gh issue/pr 放行', 'echo --body ""', false);
-expect('OVERRIDE 放行', 'GH_BODY_GUARD_OVERRIDE=1 gh issue edit 1 --body ""', false);
+expect('开关不能跳过正文门禁', 'GH_BODY_GUARD_OVERRIDE=1 gh issue edit 1 --body ""', true);
 
 expect('正文开关不授予管理员合并', 'GH_BODY_GUARD_OVERRIDE=1 gh pr merge 1 --admin', true);
 expect('显式启用管理员合并', 'gh pr merge 1 --admin=true', true);

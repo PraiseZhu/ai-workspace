@@ -86,7 +86,7 @@ test('同时发起四次事故上报，恰有一次生成消息', async t => {
   assert.deepEqual(results.sort(), [[0, true], [2, false], [2, false], [2, false]]);
 });
 
-test('先核对当前授权再问三问，发布分支误拦不生成消息，撤销后恢复询问', t => {
+test('同源章程与自填证据不能免去三问，撤销后仍须询问', t => {
   const stateDir = sandbox(t);
   const entry = { action: 'local-gate', repo: 'test/app', target: 'release/sample' };
   const request = { ...entry, evidence: { weakenTests: false, skipReview: false, failedCheck: false,
@@ -99,9 +99,7 @@ test('先核对当前授权再问三问，发布分支误拦不生成消息，�
   const gh = Object.assign(() => comments, { __login: 'test' });
   const input = { ...base, topic: entry.target, reason: 'skip-gate', request, gh, answers: undefined, stateDir };
   assert.throws(() => toBuild({ ...input, topic: 'other' }), /三问/);
-  const res = toBuild(input);
-  assert.match(res.basis, /照单做.*第1条/);
-  assert.equal(res.message, undefined);
+  assert.throws(() => toBuild(input), /三问/);
   assert.deepEqual(readdirSync(stateDir), []);
   comments.push({ user: 'test', body: '收回授权' });
   assert.throws(() => toBuild(input), /三问/);

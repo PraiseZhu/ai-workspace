@@ -443,7 +443,7 @@ test('#192 SC1/SC2 build-request 读取走 Praise Merge；mergeStateStatus/merge
   assert.equal(seen[6].env.GH_TOKEN, 'Praise Merge-PraiseZhu-token')
 })
 
-test('无检查例外仅覆盖同一 PR 当前版本，撤回后不再列入直接合并', () => {
+test('无检查例外即使提交匹配也不能靠自填章程放行', () => {
   const repo = 'example/demo'
   const entry = { action: 'no-ci', repo, target: repo + '#1' }
   const charter = { merge: { auto_request: true, bases: ['main'] }, conflict: { same_file: 'serial' },
@@ -456,7 +456,7 @@ test('无检查例外仅覆盖同一 PR 当前版本，撤回后不再列入直�
     fullTests: true, independentReview: true, e2e: true }
   const run = head => buildRequest(input([{ repo, number: 1,
     exception: { root: repo + '#2', action: entry.action, head, evidence } }]), { gh: fakeGh(), charterGh })
-  assert.match(run(HEAD).direct[0].basis, /第1条/)
+  assert.equal(run(HEAD).direct.length, 0)
   assert.equal(run('b'.repeat(40)).direct.length, 0)
   comments.push({ user: 'test', body: '收回授权' })
   assert.equal(run(HEAD).direct.length, 0)

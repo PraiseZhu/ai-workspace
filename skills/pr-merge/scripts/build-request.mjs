@@ -2,7 +2,7 @@
 // 把本 session 负责的 PR 分成两路：Mivo PR 整理成 praise-merge/request@1 请求交合并伙伴，其他仓 PR 放进 direct 由本会话自己合。
 // 只读 GitHub（本机 gh），不写任何东西。
 // 用法：node build-request.mjs --input <输入.json>；输出 { request, direct, returned }，没有 Mivo PR 时 request 为 null，依赖成环时非 0 退出。
-import { checkCurrent } from '../../approve-exec/scripts/charter.mjs'
+import { exceptionBasis } from '../../../scripts/gates/authorization.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -111,7 +111,7 @@ function parseLeadVerdict(raw, label) {
   return { verdict: raw.verdict, head: raw.head.toLowerCase() }
 }
 
-export function buildRequest(input, { gh = runGh, charterGh, now = () => new Date() } = {}) {
+export function buildRequest(input, { gh = runGh, authorizationHost, now = () => new Date() } = {}) {
   for (const field of ['session_id', 'authorization_text']) {
     if (typeof input?.[field] !== 'string' || !input[field].trim()) throw new Error(`输入缺少 ${field}`)
   }
@@ -173,9 +173,12 @@ export function buildRequest(input, { gh = runGh, charterGh, now = () => new Dat
     }
     let basis
     if (e.exception !== undefined) {
-      const { action, root, evidence, head } = e.exception ?? {}
+      const { action, root, head } = e.exception ?? {}
       if (!mivo && ['no-ci', 'admin-merge'].includes(action) && head === pr.head && /^[a-f0-9]{40}$/.test(head)) {
-        basis = checkCurrent(root, { action, repo: e.repo, target: id, evidence }, charterGh)
+        if (e.scope?.root === root && e.scope?.head === head) {
+          basis = exceptionBasis({ ...e.exception, root, action, repo: e.repo.toLowerCase(), target: id,
+            revision: head, scope: e.scope }, authorizationHost)
+        }
       }
       if (!basis) { returned.push({ id, reason: '当前版本未获授权单放行，逐项点名' }); continue }
     }

@@ -139,6 +139,9 @@ export function startRequest({ specialty, root, device, buildDigest, buildSessio
   };
   const card = standalone ? readRepoCard(repo, cardsDir) : null;
   let followupMessage = formatRepoCardForDispatch(card);
+  if (authorization?.entries.length || authorization?.admin || authorization?.changeCI) {
+    followupMessage = [followupMessage, '章程条目仅为请求范围。例外执行前须由受信宿主回读 ' + ref + ' 对应的本人原件及撤销状态，无法核验就暂停该项。'].filter(Boolean).join('\n');
+  }
   if (card?.product_rules && project) {
     const summary = productSummary(card, project.trim(), loadIssue(), ref);
     if (summary) followupMessage += '\n\n' + summary;

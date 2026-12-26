@@ -268,17 +268,16 @@ for (const shellBin of getShellsToTest()) {
     assert.equal(res.status, 4, 'gh exit code is passed through');
   });
 
-  test(`[${shellBin}] SC1: GH_BODY_GUARD_OVERRIDE=1 lets one call through and leaves a record`, (t) => {
+  test(`[${shellBin}] SC1: GH_BODY_GUARD_OVERRIDE=1 cannot waive checks`, (t) => {
     const ctx = createSandbox(t, { gates: false });
     const res = run(
       shellBin,
       ctx,
       `GH_BODY_GUARD_OVERRIDE=1 ${ghLine(['pr', 'create', ...R, '--body', 'x'])}\necho "first=$?"\n${ghLine(['pr', 'create', ...R, '--body', 'x'])}\necho "second=$?"`,
     );
-    assert.match(res.stdout, /^first=0$/m);
+    assert.match(res.stdout, /^first=1$/m);
     assert.match(res.stdout, /^second=1$/m);
-    assert.match(res.stderr, /已跳过 gh 检查（GH_BODY_GUARD_OVERRIDE）/);
-    assert.equal(calls(ctx), ['pr', 'create', ...R, '--body', 'x', '<end>', ''].join('\n'), 'only the overridden call reached gh');
+    assert.equal(calls(ctx), '');
   });
 
   test(`[${shellBin}] SC1: missing gate scripts refuse create and ready`, (t) => {
@@ -424,7 +423,7 @@ for (const shellBin of getShellsToTest()) {
 }
 
 for (const shellBin of getShellsToTest()) {
-  test('发布分支误拦仅放行正文记录且章程匹配的一项 ' + shellBin, t => {
+  test('发布分支无原件时自填正文和章程不能放行 ' + shellBin, t => {
     const ctx = createSandbox(t);
     const scripts = join(ctx.fakeHome, '.claude/skills/approve-exec/scripts');
     mkdirSync(scripts, { recursive: true });
@@ -449,6 +448,6 @@ for (const shellBin of getShellsToTest()) {
     expectBlocked(shellBin, ctx, args, /首行/, env);
     writeFileSync(join(ctx.work, 'body.md'), PR_BODY + '\n授权单放行 ' + entry.target + '\n');
     expectBlocked(shellBin, ctx, args, /首行/, { GH_RELEASE_EVIDENCE: '{}' });
-    assert.match(expectPassed(shellBin, ctx, args, env).stderr, /照单做.*第1条/);
+    expectBlocked(shellBin, ctx, args, /首行/, env);
   });
 }
