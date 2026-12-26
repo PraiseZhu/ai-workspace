@@ -12,6 +12,7 @@
   BUILD_ACCEPT_STATE_DIR          状态目录（默认 ~/.claude/state/build-accept）
   BUILD_ACCEPT_QUIET_WINDOW       夜间静默窗（默认 00:00-08:30，可跨午夜如 22:00-07:00；off 关闭）
   BUILD_ACCEPT_QUIET_TZ           静默窗时区（默认 Asia/Shanghai）
+  BUILD_DISPATCH_TIMEOUT_SEC      调用 dispatch.mjs 的超时秒数（默认 240，上限外层整轮预算 300 秒减 60 秒即 240 秒）
 
 参数：--dry-run 只读演算；--ignore-quiet-window 本轮无视静默窗；--now <ISO 时间> 用指定时间判断静默窗（测试与干跑用）。
 静默窗内整轮跳过：不抢锁、不调 dispatch.mjs、不读写状态文件、不发消息，回执 {"skipped":"quiet_window",...}
@@ -55,6 +56,11 @@ LOCK_FILE_NAME = "dispatch.lock"
 DEFAULT_QUIET_WINDOW = "00:00-08:30"
 DEFAULT_QUIET_TZ = "Asia/Shanghai"
 _QUIET_OFF = {"off", "none", "disabled", "0"}
+OUTER_ROUND_BUDGET_SEC = 300
+OUTER_RESERVE_SEC = 60
+MAX_DISPATCH_TIMEOUT_SEC = OUTER_ROUND_BUDGET_SEC - OUTER_RESERVE_SEC
+DEFAULT_DISPATCH_TIMEOUT_SEC = 240
+DISPATCH_TIMEOUT_ENV = "BUILD_DISPATCH_TIMEOUT_SEC"
 
 
 class DispatchRunError(RuntimeError):
@@ -198,11 +204,33 @@ def read_granted_capabilities(client: Any) -> set[str]:
     return {str(c) for c in caps["granted"]}
 
 
+def resolve_dispatch_timeout_sec(
+    raw: str | None = None,
+    *,
+    outer_budget_sec: int = OUTER_ROUND_BUDGET_SEC,
+) -> int:
+    """解析调用 dispatch.mjs 的超时秒数：默认 240 秒，上限不超过外层整轮预算减 60 秒。"""
+    max_sec = int(outer_budget_sec) - OUTER_RESERVE_SEC
+    if max_sec <= 0:
+        raise DispatchRunError(f"外层整轮预算不足（{outer_budget_sec} 秒），无法预留 {OUTER_RESERVE_SEC} 秒收尾时间")
+    text = (raw if raw is not None else os.environ.get(DISPATCH_TIMEOUT_ENV) or "").strip()
+    if not text:
+        return min(DEFAULT_DISPATCH_TIMEOUT_SEC, max_sec)
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise DispatchRunError(f"{DISPATCH_TIMEOUT_ENV} 须为正整数秒：{text!r}") from exc
+    if value <= 0:
+        raise DispatchRunError(f"{DISPATCH_TIMEOUT_ENV} 须大于 0：{text!r}")
+    return min(value, max_sec)
+
+
 def run_dispatch_script(
     *,
     dry_run: bool = False,
     state_dir_path: Path | None = None,
     runner: Any = subprocess.run,
+    timeout_sec: int | None = None,
 ) -> dict[str, Any]:
     cmd = ["node", str(SCRIPTS_DIR / "dispatch.mjs")]
     if dry_run:
@@ -210,7 +238,13 @@ def run_dispatch_script(
     if state_dir_path is not None:
         cmd.extend(["--state-dir", str(state_dir_path)])
 
-    res = runner(cmd, capture_output=True, text=True, timeout=120, env=build_env())
+    limit_sec = resolve_dispatch_timeout_sec(str(timeout_sec) if timeout_sec is not None else None)
+    started = time.monotonic()
+    try:
+        res = runner(cmd, capture_output=True, text=True, timeout=limit_sec, env=build_env())
+    except subprocess.TimeoutExpired as exc:
+        elapsed = max(0.0, time.monotonic() - started)
+        raise DispatchRunError(f"dispatch.mjs 执行超时（上限 {limit_sec} 秒，已用 {elapsed:.1f} 秒）") from exc
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
         raise DispatchRunError(f"dispatch.mjs 失败（exit {res.returncode}）：{detail[:400]}")
