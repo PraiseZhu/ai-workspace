@@ -1355,4 +1355,76 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
     }, fChineseSwitch.writer, fChineseSwitch.gh, { originals: [pass, partialBuildRec] }),
     /BUILD 完整独立复验/,
   );
+
+  // R5-1 P2: 经 evaluateVerificationBundle 脱敏后生成的交接 marker 仍保留原始 UUID 哈希，即使缺少旧失败原件，同 UUID 复测放行、不同 UUID 拦截
+  const handoffBundleUuid = evaluateVerificationBundle({
+    rootRef: ROOT,
+    mergedPrs: [{ item: uuidFail.task, ref: PR_REF, head: HEAD_V1 }],
+    scItems: [{ id: 'SC1', text: 'A。验证：contract' }],
+    rows: [{ id: 'SC1', result: '人工手测', evidence: '失败待复测', claim_mode: 'unverified', evidence_records: [uuidFail] }],
+    originals: [uuidFail],
+    requireOriginal: true,
+    claimant: 'lead',
+  });
+  assert.equal(handoffBundleUuid.ok, true);
+  const sanitizedUuidMarker = formatHandoffVerificationMarker(handoffBundleUuid);
+  assert.equal(sanitizedUuidMarker.includes(uuidA), false);
+  const fSanitizedUuid = makeFixture({
+    rootComments: [
+      makeCharter(1),
+      makeComment(2, `[批准执行] 交接验收 · 第 1 次\n总 issue：${ROOT}\n\n${sanitizedUuidMarker}`),
+    ],
+  });
+  // 注意：originals 中故意不含旧失败原件 uuidFail，只靠 marker 的 item_hashes 校验
+  assert.throws(
+    () => apply(fSanitizedUuid.gh, ROOT, {
+      revision: inspect(fSanitizedUuid.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{ id: 'SC1', result: '通过', evidence: 'BUILD 复测', claim_mode: 'direct_run', evidence_records: [uuidWrong] }],
+    }, fSanitizedUuid.writer, fSanitizedUuid.gh, { originals: [uuidWrong] }),
+    /交接记录在当前版本存在失败证据/,
+  );
+  const sanitizedUuidOk = apply(fSanitizedUuid.gh, ROOT, {
+    revision: inspect(fSanitizedUuid.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '通过', evidence: 'BUILD 完整复测同 UUID', claim_mode: 'direct_run', evidence_records: [uuidRight] }],
+  }, fSanitizedUuid.writer, fSanitizedUuid.gh, { originals: [uuidRight] });
+  assert.equal(sanitizedUuidOk.result, '通过');
+
+  // R5-2 P2: BUILD 先实跑 4/42 后再跑 simulated 42/42，汇总与标签只计实跑 4/42，绝不误标「BUILD实测 42/42」
+  const realPartial4 = makeRecord({
+    id: 'rec-build-real-4',
+    actor: 'build',
+    at: '2026-12-26T10:30:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9505',
+    outcome: 'timed_out',
+    scope: { total: 42, executed: 4, passed: 4, timed_out: 38 },
+  });
+  const laterSim42 = makeRecord({
+    id: 'rec-build-later-sim-42',
+    actor: 'build',
+    at: '2026-12-26T11:30:00Z',
+    method: 'simulated',
+    outcome: 'simulated',
+    record_ref: 'https://github.com/xindong/example/runs/9506',
+    scope: { total: 42, executed: 42, passed: 42 },
+  });
+  const fRealThenSim = makeFixture();
+  const realThenSimRes = apply(fRealThenSim.gh, ROOT, {
+    revision: inspect(fRealThenSim.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '人工手测', evidence: '实跑 4/42 超时，后续模拟不计实测', claim_mode: 'direct_run', evidence_records: [realPartial4, laterSim42] }],
+  }, fRealThenSim.writer, fRealThenSim.gh, { originals: [realPartial4, laterSim42] });
+  assert.equal(realThenSimRes.result, '待人工手测');
+  assert.equal(realThenSimRes.verification.by_actor.build.direct_executed, 4);
+  assert.equal(realThenSimRes.verification.by_actor.build.unverified, 38);
+  const realThenSimBody = fRealThenSim.calls.find((c) => c[0] === 'POST')?.[2]?.body ?? '';
+  assert.doesNotMatch(realThenSimBody, /BUILD实测 42\/42/);
+  assert.match(realThenSimBody, /BUILD实测 4\/42/);
 });

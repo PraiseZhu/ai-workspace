@@ -786,32 +786,40 @@ export function summarizeByActor(records, citations = []) {
 
     let allScComplete = list.length > 0;
     for (const group of bySc.values()) {
-      const hasItems = group.every((r) => Array.isArray(r.scope.items));
+      const realGroup = group.filter((r) => r.outcome !== 'simulated' && r.method !== 'simulated' && r.outcome !== 'waived' && r.outcome !== 'unverified');
       let groupTotal = Math.max(...group.map((r) => r.scope.total));
       let groupExecuted;
       let groupPassed;
       let groupUnverified;
-      if (hasItems) {
-        const unionExecuted = new Set();
-        const unionPassed = new Set();
-        for (const r of group) {
-          for (const item of r.scope.items) unionExecuted.add(item);
-          if (r.outcome === 'passed') {
-            for (const item of r.scope.items) unionPassed.add(item);
-          }
-        }
-        groupExecuted = Math.min(groupTotal, unionExecuted.size);
-        groupPassed = group.every((r) => r.outcome === 'passed')
-          ? Math.min(groupTotal, unionPassed.size)
-          : Math.min(groupExecuted, Math.max(...group.map((r) => r.scope.passed)));
-        groupUnverified = Math.max(0, groupTotal - groupExecuted);
+      if (realGroup.length === 0) {
+        groupExecuted = 0;
+        groupPassed = 0;
+        groupUnverified = groupTotal;
       } else {
-        const sorted = group.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-        const latest = sorted.at(-1);
-        groupTotal = latest.scope.total;
-        groupExecuted = latest.scope.executed;
-        groupPassed = latest.scope.passed;
-        groupUnverified = Math.max(0, groupTotal - groupExecuted, latest.scope.unverified);
+        const hasItems = realGroup.every((r) => Array.isArray(r.scope.items));
+        if (hasItems) {
+          groupTotal = Math.max(...realGroup.map((r) => r.scope.total));
+          const unionExecuted = new Set();
+          const unionPassed = new Set();
+          for (const r of realGroup) {
+            for (const item of r.scope.items) unionExecuted.add(item);
+            if (r.outcome === 'passed') {
+              for (const item of r.scope.items) unionPassed.add(item);
+            }
+          }
+          groupExecuted = Math.min(groupTotal, unionExecuted.size);
+          groupPassed = realGroup.every((r) => r.outcome === 'passed')
+            ? Math.min(groupTotal, unionPassed.size)
+            : Math.min(groupExecuted, Math.max(...realGroup.map((r) => r.scope.passed)));
+          groupUnverified = Math.max(0, groupTotal - groupExecuted);
+        } else {
+          const sorted = realGroup.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+          const latest = sorted.at(-1);
+          groupTotal = latest.scope.total;
+          groupExecuted = latest.scope.executed;
+          groupPassed = latest.scope.passed;
+          groupUnverified = Math.max(0, groupTotal - groupExecuted, latest.scope.unverified);
+        }
       }
       const groupFailed = Math.max(...group.map((r) => r.scope.failed));
       const groupTimedOut = Math.max(...group.map((r) => r.scope.timed_out));
@@ -1501,7 +1509,12 @@ export function validateScVerification({
     cited_from: effectiveMode === 'cited' ? effectiveSourceActor : null,
     original_verified: originalVerified,
     by_actor: byActor,
-    records: verifiedRecords.map(({ version_info: _vi, canonical_key: _ck, ...rest }) => rest),
+    records: verifiedRecords.map(({ version_info: _vi, canonical_key: _ck, ...rest }) => ({
+      ...rest,
+      ...(Array.isArray(rest.scope?.items)
+        ? { item_hashes: rest.scope.items.map((item) => hashObject(String(item)).slice(0, 16)) }
+        : {}),
+    })),
     stale_records: staleRecords.map(({ record, reason }) => ({
       id: record.id,
       actor: record.actor,
@@ -1851,9 +1864,11 @@ export function formatHandoffVerificationMarker(bundle) {
         total: r.scope?.total ?? r.total ?? 0,
         failed: r.scope?.failed ?? r.failed ?? 0,
         unverified: r.scope?.unverified ?? r.unverified ?? 0,
-        ...(Array.isArray(r.scope?.items ?? r.items)
-          ? { item_hashes: (r.scope?.items ?? r.items).map((item) => hashObject(String(item)).slice(0, 16)) }
-          : {}),
+        ...(Array.isArray(r.item_hashes)
+          ? { item_hashes: r.item_hashes }
+          : (Array.isArray(r.scope?.items ?? r.items)
+            ? { item_hashes: (r.scope?.items ?? r.items).map((item) => hashObject(String(item)).slice(0, 16)) }
+            : {})),
         record_ref: r.record_ref,
       })),
     })),
@@ -1918,9 +1933,11 @@ export function formatVerdictVerificationMarker(bundle) {
         total: r.scope?.total ?? r.total ?? 0,
         failed: r.scope?.failed ?? r.failed ?? 0,
         unverified: r.scope?.unverified ?? r.unverified ?? 0,
-        ...(Array.isArray(r.scope?.items ?? r.items)
-          ? { item_hashes: (r.scope?.items ?? r.items).map((item) => hashObject(String(item)).slice(0, 16)) }
-          : {}),
+        ...(Array.isArray(r.item_hashes)
+          ? { item_hashes: r.item_hashes }
+          : (Array.isArray(r.scope?.items ?? r.items)
+            ? { item_hashes: (r.scope?.items ?? r.items).map((item) => hashObject(String(item)).slice(0, 16)) }
+            : {})),
         record_ref: r.record_ref,
       })),
     })),
