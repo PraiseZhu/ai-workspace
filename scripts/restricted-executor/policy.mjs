@@ -143,7 +143,10 @@ export const PROTECTED_PATH_MARKERS = Object.freeze([
   '.local/state',
   'Library/Application Support/Cindy',
   'Library/Application Support/CindyGlobal',
-  'AI-Agent/Claude',
+  ...['capabilities', 'projects/Project ClaudeHome', 'projects/ai-workspace',
+    'projects/Review-PR', 'skills', 'codex-skills', 'global-rules', 'rules', 'scripts',
+    'governance', 'history', 'plans', 'reviews', 'archive', 'ai-infra', 'sync',
+    'reference/projects', '.claude', '.agents', '.codex'].map(name => 'AI-Agent/Claude/' + name),
   'AI-Agent/Codex',
   'AI-Agent/Antigravity',
   'Project ClaudeHome',
@@ -231,6 +234,10 @@ export function assertAllowedBinaryPath(binaryPath) {
         { binary: resolvedBase },
       );
     }
+  }
+  if (!allowedBinaryBasenames.has(resolvedBase)) {
+    throw new RestrictedExecutorError(EXIT_CODES.POLICY_REJECTED, 'BINARY_NOT_ALLOWLISTED',
+      '真实可执行程序不在受限白名单内', { binary: resolvedBase });
   }
   return resolvedBin;
 }

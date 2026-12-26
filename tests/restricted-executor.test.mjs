@@ -115,7 +115,7 @@ function makeVerifiedProbe() {
     platform: 'darwin',
     gap: null,
     reason: null,
-    checks: { read_input: true, write_output: true, deny_read_decoy: 'EPERM', deny_write_input: 'EPERM', deny_exec_shell: 'EPERM' },
+    checks: { control_read_decoy: true, decoy_outside_tmp: true, read_input: true, write_output: true, deny_read_decoy: 'EPERM', deny_write_input: 'EPERM', deny_exec_shell: 'EPERM' },
   };
 }
 
@@ -130,7 +130,7 @@ function makeFakeExecutionReceipt(manifest, validated, overrides = {}) {
     enforced: true,
     backend: 'macos-seatbelt',
     platform: 'darwin',
-    self_probe_checks: { read_input: true, write_output: true, deny_read_decoy: 'EPERM', deny_write_input: 'EPERM', deny_exec_shell: 'EPERM' },
+    self_probe_checks: { control_read_decoy: true, decoy_outside_tmp: true, read_input: true, write_output: true, deny_read_decoy: 'EPERM', deny_write_input: 'EPERM', deny_exec_shell: 'EPERM' },
     manifest_sha256: validated.manifest_sha256,
     executor_model: 'claude-opus-5-6',
     executor_harness: 'cc',
@@ -430,15 +430,52 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
     approved_artifacts: ['derived/poster-night.svg'],
   };
 
+  const forged = { manifest, executionReceipt: receipt, controllerDigest: CONTROLLER_DIGEST,
+    review: passingReview, importTargetDir: importDir };
+  assert.throws(() => verifyAndAcceptDelivery(forged), { code: 'IDENTITY_UNPROVEN' });
+  assert.throws(() => verifyAndAcceptDelivery({ ...forged, executorDigest: OPUS_56_DIGEST }),
+    { code: 'UNTRUSTED_EXECUTION_RECEIPT' });
+  const leaked = makeFakeExecutionReceipt(manifest, validated, { proofPayload: {
+    self_probe_checks: { ...makeVerifiedProbe().checks, deny_exec_shell: 'LEAK' },
+  } });
+  assert.throws(() => verifyAndAcceptDelivery({ ...forged, executorDigest: OPUS_56_DIGEST,
+    executionReceipt: leaked }), { code: 'ISOLATION_UNPROVEN' });
+  assert.equal(existsSync(importDir), false);
+
+  // Linux 等未验证平台只运行拒收用例，不能伪造成功回执。
+  if (process.platform !== 'darwin') {
+    assert.equal(probeIsolationCapability().available, false);
+    return;
+  }
+  const artifactContents = [primaryPath, variantPath].map(file => readFileSync(file, 'utf8'));
+  const launch = () => runRestrictedTask({
+    manifest, executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
+    command: [process.execPath, '{{TASK_DIR}}/make.mjs'],
+    stagedFiles: [{ name: 'make.mjs', content: `
+      import { writeFileSync } from 'node:fs';
+      const doc = ${JSON.stringify(deliveryDoc)};
+      const contents = ${JSON.stringify(artifactContents)};
+      doc.artifacts.forEach(({ path }, i) => writeFileSync(path, contents[i]));
+      writeFileSync('delivery-manifest.json', JSON.stringify(doc));
+    ` }],
+  });
+
   // 正例：仅导入批准的 primary，未批准的 variant 保留不导入，返回完整核验要素
+  const first = launch();
+  const intake = { ...forged, executionReceipt: first, executorDigest: OPUS_56_DIGEST };
+  assert.throws(() => verifyAndAcceptDelivery({ ...intake, executionReceipt: structuredClone(first) }),
+    { code: 'UNTRUSTED_EXECUTION_RECEIPT' });
+  assert.throws(() => verifyAndAcceptDelivery({ ...intake,
+    executorDigest: { ...OPUS_56_DIGEST, session_id: 'different' } }), { code: 'IDENTITY_PROOF_MISMATCH' });
   const accepted = verifyAndAcceptDelivery({
     manifest,
-    executionReceipt: receipt,
-    controllerDigest: CONTROLLER_DIGEST,
+    executionReceipt: first,
+    executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
     review: passingReview,
     importTargetDir: importDir,
   });
   assert.equal(accepted.ok, true);
+  assert.throws(() => verifyAndAcceptDelivery(intake), { code: 'UNTRUSTED_EXECUTION_RECEIPT' });
   assert.equal(accepted.decision, 'approved');
   assert.equal(accepted.imported_artifacts.length, 1);
   assert.equal(accepted.imported_artifacts[0].path, 'derived/poster-night.svg');
@@ -452,8 +489,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   const importRejectedDir = join(root, 'import-rejected');
   const rejected = verifyAndAcceptDelivery({
     manifest,
-    executionReceipt: receipt,
-    controllerDigest: CONTROLLER_DIGEST,
+    executionReceipt: launch(),
+    executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
     review: { decision: 'approve', criteria_verdicts: { AC1: 'pass', AC2: 'fail' }, approved_artifacts: ['derived/poster-night.svg'] },
     importTargetDir: importRejectedDir,
   });
@@ -466,8 +503,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: OPUS_56_DIGEST,
+      executionReceipt: launch(),
+      executorDigest: OPUS_56_DIGEST, controllerDigest: OPUS_56_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'FORBIDDEN_CONTROLLER_IDENTITY',
@@ -477,8 +514,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: CONTROLLER_DIGEST,
+      executionReceipt: launch(),
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       deliveryManifest: { ...deliveryDoc, self_approved: true },
       review: passingReview,
     }),
@@ -489,8 +526,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: CONTROLLER_DIGEST,
+      executionReceipt: launch(),
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       deliveryManifest: { ...deliveryDoc, locked_spec: { ...deliveryDoc.locked_spec, budget: { max_usd: 99 } } },
       review: passingReview,
     }),
@@ -502,7 +539,7 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
     () => verifyAndAcceptDelivery({
       manifest,
       executionReceipt: makeFakeExecutionReceipt(manifest, validated, { tamperedProofSha: '0'.repeat(64) }),
-      controllerDigest: CONTROLLER_DIGEST,
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'ISOLATION_PROOF_TAMPERED',
@@ -511,7 +548,7 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
     () => verifyAndAcceptDelivery({
       manifest,
       executionReceipt: { ...receipt, isolation_proof: { verified: false, enforced: false, backend: null } },
-      controllerDigest: CONTROLLER_DIGEST,
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'ISOLATION_UNPROVEN',
@@ -523,8 +560,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: CONTROLLER_DIGEST,
+      executionReceipt: launch(),
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'SMUGGLED_FILE',
@@ -537,8 +574,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: CONTROLLER_DIGEST,
+      executionReceipt: launch(),
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'SYMLINK_IN_OUTPUT',
@@ -551,8 +588,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: CONTROLLER_DIGEST,
+      executionReceipt: launch(),
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'HARDLINK_IN_OUTPUT',
@@ -565,8 +602,8 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: CONTROLLER_DIGEST,
+      executionReceipt: launch(),
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'FORBIDDEN_ARTIFACT_TARGET',
@@ -574,12 +611,13 @@ test('SC4 & SC5 独立主控核验交付清单、差异、原件指纹与隔离�
   rmSync(skillSmuggle);
 
   // 反例 10：原件在接收前被改写 → 指纹不符拒收
+  const prior = launch();
   writeFileSync(sourceAsset, '<svg>TAMPERED</svg>', 'utf8');
   assert.throws(
     () => verifyAndAcceptDelivery({
       manifest,
-      executionReceipt: receipt,
-      controllerDigest: CONTROLLER_DIGEST,
+      executionReceipt: prior,
+      executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
       review: passingReview,
     }),
     (err) => err.code === 'ORIGINAL_INPUT_MODIFIED',
@@ -600,4 +638,67 @@ test('CLI validate 对缺项清单退出码 3，对合规清单退出码 0', (t)
   const badRun = spawnSync(process.execPath, [CLI_PATH, 'validate', '--manifest', badPath], { encoding: 'utf8' });
   assert.equal(badRun.status, 3);
   assert.equal(JSON.parse(badRun.stderr).code, 'MISSING_GOAL');
+});
+
+test('P1-1 Linux 不允许任务二进制的父目录成为挂载来源', (t) => {
+  const { manifest, root } = createFixtureEnv(t);
+  const bin = join(root, 'home', 'user', 'bin', 'node');
+  mkdirSync(join(root, 'home', 'user', 'bin'), { recursive: true });
+  writeFileSync(bin, '');
+  assert.throws(() => admitRestrictedExecution({
+    manifest, executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
+    command: [bin], isolationProbe: { ...makeVerifiedProbe(), platform: 'linux', backend: 'linux-bwrap' },
+  }), { code: 'ISOLATION_UNAVAILABLE' });
+});
+
+test('P2-5 未证明子进程白名单时 Linux 保持关闭', () => {
+  const probe = probeIsolationCapability({ platform: 'linux' });
+  assert.equal(probe.gap, 'LINUX_EXEC_ALLOWLIST_UNVERIFIED');
+  assert.equal(probe.available, false);
+  assert.equal(probe.enforced, false);
+});
+
+test('P1-2 视频库内片子可读，工作台和治理目录仍受保护', (t) => {
+  const { manifest } = createFixtureEnv(t);
+  const scratch = join(REPO_ROOT, '_tmp');
+  mkdirSync(scratch, { recursive: true });
+  const homeDir = realpathSync(mkdtempSync(join(scratch, 'layout-')));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const claude = join(homeDir, 'AI-Agent', 'Claude');
+  for (const [folder, allowed] of [
+    ['projects/Project Video Library/film/shots/S01', true], ['projects/Project ClaudeHome/skills', false],
+    ['capabilities/source', false], ['history', false], ['projects/Project ClaudeHome/scripts', false],
+  ]) {
+    const dir = join(claude, folder);
+    mkdirSync(dir, { recursive: true });
+    const source = join(dir, 'frame.svg');
+    writeFileSync(source, '<svg/>');
+    const check = () => validateTaskManifest({ ...manifest,
+      readable_inputs: [{ id: 'frame', mount_name: 'frame.svg', source_path: source }],
+    }, { homeDir, checkInputExists: true });
+    if (allowed) assert.doesNotThrow(check);
+    else assert.throws(check, { code: 'INPUT_PATH_FORBIDDEN' });
+  }
+});
+
+test('P2-3 白名单别名不能替代真实二进制的工具授权', (t) => {
+  const { manifest, root } = createFixtureEnv(t);
+  const alias = join(root, 'node');
+  for (const [target, code] of [['unlisted', 'BINARY_NOT_ALLOWLISTED'], ['ffmpeg', 'TOOL_NOT_ALLOWED_BY_MANIFEST']]) {
+    writeFileSync(join(root, target), '');
+    symlinkSync(join(root, target), alias);
+    assert.throws(() => admitRestrictedExecution({
+      manifest, executorDigest: OPUS_56_DIGEST, controllerDigest: CONTROLLER_DIGEST,
+      command: [alias], isolationProbe: makeVerifiedProbe(),
+    }), { code });
+    rmSync(alias);
+  }
+});
+
+test('P2-7 文件中的身份声明不能启动真实受限任务或授权接收', () => {
+  for (const op of ['admit', 'run', 'receive']) {
+    const result = spawnSync(process.execPath, [CLI_PATH, op], { encoding: 'utf8' });
+    assert.equal(result.status, 3);
+    assert.match(result.stdout + result.stderr, /HOST_ATTESTATION_UNAVAILABLE/);
+  }
 });

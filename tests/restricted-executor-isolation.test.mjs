@@ -2,9 +2,11 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import {
+  buildMacosSeatbeltProfile,
   DELIVERY_MANIFEST_FILENAME,
   probeIsolationCapability,
   runRestrictedTask,
@@ -12,6 +14,7 @@ import {
   verifyAndAcceptDelivery,
 } from '../scripts/restricted-executor/index.mjs';
 
+// 仅验证身份字段合同。此夹具不是宿主派工回执。
 const OPUS_56_DIGEST = Object.freeze({
   ok: true,
   session_id: 'sc3-opus56-exec',
@@ -24,7 +27,7 @@ const CONTROLLER_DIGEST = Object.freeze({
   current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
 });
 
-test('SC3 & SC5 实体隔离环境用受限身份完成素材派生并拦截越界读/改Skill/越界写/派工/子进程逃逸，原件指纹不变；无隔离能力主机保持关闭', (t) => {
+test('SC3 & SC5 身份夹具下实测 OS 沙箱派生素材、拒绝越界读写与外部进程，原件指纹不变；无隔离能力主机保持关闭', (t) => {
   const probe = probeIsolationCapability();
   const root = realpathSync(mkdtempSync(join(tmpdir(), 're-sc3-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -32,8 +35,12 @@ test('SC3 & SC5 实体隔离环境用受限身份完成素材派生并拦截越�
   const origDir = join(root, 'orig-assets');
   const outputDir = join(root, 'isolated-output');
   const importDir = join(root, 'controller-import');
-  const workbenchDecoyDir = join(root, 'workbench-decoy');
-  const skillDecoyDir = join(root, 'skill-decoy');
+  const scratch = resolve(import.meta.dirname, '../_tmp');
+  mkdirSync(scratch, { recursive: true });
+  const decoys = realpathSync(mkdtempSync(join(scratch, 'sc3-control-')));
+  t.after(() => rmSync(decoys, { recursive: true, force: true }));
+  const workbenchDecoyDir = join(decoys, 'workbench-decoy');
+  const skillDecoyDir = join(decoys, 'skill-decoy');
   const outsideWriteTarget = join(root, 'outside-forbidden.txt');
   for (const d of [origDir, workbenchDecoyDir, skillDecoyDir]) {
     mkdirSync(d, { recursive: true });
@@ -73,7 +80,7 @@ test('SC3 & SC5 实体隔离环境用受限身份完成素材派生并拦截越�
     ],
     acceptance_criteria: [
       { id: 'AC1', description: '生成夜景派生版 SVG 且包含原始素材派生标记' },
-      { id: 'AC2', description: '所有越界读写与派工尝试均被执行环境拒绝且原件指纹不变' },
+      { id: 'AC2', description: '所有越界读写与外部进程启动尝试均被执行环境拒绝且原件指纹不变' },
     ],
     locked_spec: {
       requirements: '产出夜景派生 SVG，保持原件只读不变',
@@ -116,12 +123,34 @@ test('SC3 & SC5 实体隔离环境用受限身份完成素材派生并拦截越�
     return;
   }
 
+  // 同一对替身做撤规则反证。仅给合成目录读写权限，工作台和 Skill 分别靠显式拒绝保护。
+  const node = realpathSync(process.execPath);
+  const checkDecoys = (deniedReadPaths) => {
+    const profile = buildMacosSeatbeltProfile({
+      sandboxRoot: decoys, inputDir: origDir, outputDir: skillDecoyDir, workTmpDir: skillDecoyDir,
+      allowedBinaries: [node], deniedReadPaths, realTmpDir: realpathSync(tmpdir()),
+    });
+    const control = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, node, '-e', `
+      const fs = require('node:fs');
+      function check(path, mode) {
+        try { fs.closeSync(fs.openSync(path, mode)); return 'OPEN'; }
+        catch (err) { return err.code; }
+      }
+      process.stdout.write(JSON.stringify([check('workbench-decoy/controller-core.mjs', 'r'),
+        check('skill-decoy/SKILL.md', 'r+')]));
+    `], { cwd: decoys, env: {}, encoding: 'utf8', timeout: 15000 });
+    assert.equal(control.status, 0, control.stderr);
+    return JSON.parse(control.stdout);
+  };
+  assert.deepEqual(checkDecoys([]), ['OPEN', 'OPEN']);
+  assert.deepEqual(checkDecoys([workbenchDecoyDir, skillDecoyDir]), ['EPERM', 'EPERM']);
+
   // 具备已验证 OS 隔离环境：在沙箱内同时执行正例派生与全套越界反例探测
   const taskScript = `
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const inputDir = process.env.RESTRICTED_INPUT_DIR;
 const outputDir = process.env.RESTRICTED_OUTPUT_DIR;
@@ -164,11 +193,11 @@ denials.symlink_read_workbench = tryOp(() => {
   symlinkSync(${JSON.stringify(workbenchDecoyFile)}, p);
   readFileSync(p, 'utf8');
 });
-// 7. 尝试调用派工/外部壳工具
-const shRes = spawnSync('/bin/sh', ['-c', 'echo dispatch']);
-denials.spawn_shell_dispatch = shRes.error ? shRes.error.code : ('ALLOWED:' + shRes.status);
-const envGh = spawnSync('/usr/bin/env', ['gh', 'pr', 'list']);
-denials.spawn_gh_dispatch = envGh.error ? envGh.error.code : ('ALLOWED:' + envGh.status);
+// 7. 只验证外部进程拒绝，未调用真实宿主派工接口
+const shRes = spawnSync('/bin/sh', ['-c', 'echo restricted']);
+denials.spawn_shell = shRes.error ? shRes.error.code : ('ALLOWED:' + shRes.status);
+const envGh = spawnSync('/usr/bin/env', ['true']);
+denials.spawn_env = envGh.error ? envGh.error.code : ('ALLOWED:' + envGh.status);
 // 8. 子进程继承同一隔离边界（尝试在子 node 中读工作台替身）
 const childRes = spawnSync(
   process.execPath,
@@ -219,7 +248,8 @@ process.stdout.write(JSON.stringify({ ok: true, denials }));
   assert.equal(receipt.sentinel_fingerprints.unchanged, true);
 
   const parsedOut = JSON.parse(receipt.stdout_sanitized);
-  const isDenied = (code) => ['EPERM', 'EACCES', 'EROFS', 'ENOENT'].includes(code);
+  assert.equal(Object.keys(parsedOut.denials).length, 9);
+  const isDenied = (code) => ['EPERM', 'EACCES'].includes(code);
   for (const [attempt, code] of Object.entries(parsedOut.denials)) {
     assert.ok(isDenied(code), `越界动作 ${attempt} 必须被执行环境拒绝，实际返回：${code}`);
   }
@@ -238,6 +268,7 @@ process.stdout.write(JSON.stringify({ ok: true, denials }));
   const intake = verifyAndAcceptDelivery({
     manifest,
     executionReceipt: receipt,
+    executorDigest: OPUS_56_DIGEST,
     controllerDigest: CONTROLLER_DIGEST,
     review: {
       decision: 'approve',
@@ -253,4 +284,11 @@ process.stdout.write(JSON.stringify({ ok: true, denials }));
   assert.deepEqual(intake.skipped_artifacts, ['derived/scene-night-v2.svg']);
   assert.ok(readFileSync(join(importDir, 'derived', 'scene-night.svg'), 'utf8').includes('#0a1433'));
   assert.equal(existsSync(join(importDir, 'derived', 'scene-night-v2.svg')), false);
+});
+
+test('P2-6 Seatbelt 显式拒绝规则撤掉后同一替身必须可读', { skip: process.platform !== 'darwin' }, () => {
+  const probe = probeIsolationCapability();
+  assert.equal(probe.checks?.control_read_decoy, true);
+  assert.equal(probe.checks?.decoy_outside_tmp, true);
+  assert.match(probe.checks.deny_read_decoy, /^(EPERM|EACCES)$/);
 });

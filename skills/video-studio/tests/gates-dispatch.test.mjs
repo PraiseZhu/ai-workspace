@@ -1053,12 +1053,22 @@ import {
   probeIsolationCapability,
   runRestrictedTask,
   sha256RegularFile,
+  sha256Json,
 } from '../../../scripts/restricted-executor/index.mjs';
 
 test('#692 受限制作入口：仅限明确指定的 restricted-make 创作任务，隔离未就绪即拒绝，交付由独立主控核验并选择性导入', (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vs-692-restricted-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const filmDir = join(root, 'film-demo');
+  const scratch = join(import.meta.dirname, '../../../_tmp');
+  mkdirSync(scratch, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(scratch, 'vs-692-restricted-')));
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const projects = join(root, 'AI-Agent', 'Claude', 'projects');
+  const filmDir = join(projects, 'Project Video Library', 'film-demo');
   const shotDir = join(filmDir, 'shots', 'S01');
   const outputDir = join(root, 'isolated-out');
   const importDir = join(filmDir, 'shots', 'S01', 'derived');
@@ -1155,15 +1165,31 @@ test('#692 受限制作入口：仅限明确指定的 restricted-make 创作任�
     (err) => err.ruleCode === 'INPUT_PATH_FORBIDDEN',
   );
 
-  // 正例：隔离就绪时返回可信启动器契约，不含 bypassPermissions 或普通 Worker 模板
-  const verifiedProbe = { available: true, enforced: true, backend: 'macos-seatbelt', platform: 'darwin', gap: null, reason: null, checks: {} };
+  const wb = join(projects, 'Project ClaudeHome', 'scripts');
+  mkdirSync(wb, { recursive: true });
+  writeFileSync(join(wb, 'fixture.mjs'), 'export default 1;');
+  assert.throws(() => buildRestrictedMakeDispatch(filmDir, {
+    manifest: { ...manifest, readable_inputs: [{ id: 'code', mount_name: 'fixture.mjs',
+      source_path: join(wb, 'fixture.mjs') }] },
+    executorDigest: opus56, controllerDigest: leadAstra,
+  }), { ruleCode: 'INPUT_PATH_FORBIDDEN' });
+
+  // 身份是夹具，只验证 OS 和主控进程内的接收合同。
+  const liveProbe = probeIsolationCapability();
+  if (!liveProbe.available) {
+    assert.notEqual(process.platform, 'darwin');
+    assert.throws(() => buildRestrictedMakeDispatch(filmDir, {
+      manifest, executorDigest: opus56, controllerDigest: leadAstra,
+    }), { ruleCode: 'ISOLATION_UNAVAILABLE' });
+    return;
+  }
   const dispatched = buildRestrictedMakeDispatch(filmDir, {
     role: RESTRICTED_MAKE_ROLE,
     manifest,
     executorDigest: opus56,
     controllerDigest: leadAstra,
     command: [process.execPath, '{{TASK_DIR}}/make.mjs'],
-    isolationProbe: verifiedProbe,
+    isolationProbe: liveProbe,
   });
   assert.equal(dispatched.role, RESTRICTED_MAKE_ROLE);
   assert.equal(dispatched.mode, 'isolated-launcher');
@@ -1172,9 +1198,7 @@ test('#692 受限制作入口：仅限明确指定的 restricted-make 创作任�
   assert.equal('send_to_session' in dispatched, false);
   assert.ok(dispatched.forbidden.includes('bypassPermissions'));
 
-  // 若当前主机具备真实 OS 隔离（如 macOS），跑通真实制作 + 独立主控验收导入全链路
-  const liveProbe = probeIsolationCapability();
-  if (liveProbe.available) {
+  {
     const receipt = runRestrictedTask({
       manifest,
       executorDigest: opus56,
@@ -1212,9 +1236,10 @@ writeFileSync(join(process.env.RESTRICTED_OUTPUT_DIR, ${JSON.stringify(DELIVERY_
     assert.equal(sha256RegularFile(sourceFrame), beforeHash);
 
     // 独立主控通过 acceptRestrictedMakeDelivery 核验并只导入批准产物
-    const accepted = acceptRestrictedMakeDelivery(filmDir, {
+    const intake = {
       manifest,
       executionReceipt: receipt,
+      executorDigest: opus56,
       controllerDigest: leadAstra,
       review: {
         decision: 'approve',
@@ -1222,7 +1247,21 @@ writeFileSync(join(process.env.RESTRICTED_OUTPUT_DIR, ${JSON.stringify(DELIVERY_
         approved_artifacts: ['derived/s01-night.svg'],
       },
       importTargetDir: importDir,
-    });
+    };
+    const accept = overrides => acceptRestrictedMakeDelivery(filmDir, { ...intake, ...overrides });
+    assert.throws(() => accept({ executorDigest: undefined }), { ruleCode: 'IDENTITY_UNPROVEN' });
+    assert.throws(() => accept({ executionReceipt: structuredClone(receipt) }),
+      { ruleCode: 'UNTRUSTED_EXECUTION_RECEIPT' });
+    for (const key of Object.keys(receipt.isolation_proof.self_probe_checks)) {
+      const fake = structuredClone(receipt);
+      const proof = fake.isolation_proof;
+      proof.self_probe_checks[key] = 'LEAK';
+      delete proof.proof_sha256;
+      proof.proof_sha256 = sha256Json(proof);
+      assert.throws(() => accept({ executionReceipt: fake }), { ruleCode: 'ISOLATION_UNPROVEN' });
+    }
+    assert.equal(existsSync(importDir), false);
+    const accepted = accept({});
     assert.equal(accepted.ok, true);
     assert.equal(accepted.film, 'demo-692');
     assert.equal(accepted.imported_artifacts.length, 1);

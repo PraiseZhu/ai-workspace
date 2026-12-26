@@ -24,13 +24,14 @@
 
 ## 2. 准入、隔离能力与拒绝处理
 
-执行必须由**独立主控**（核验 `seat-check` `allowController=true` 且非 Opus 5.6）调用可信启动器 `scripts/restricted-executor/cli.mjs` 发起，绝不让受限模型读取工作台来启动自身，也绝不接入 `bypassPermissions` 普通高权限 Worker。
+**真实模型派工保持关闭。** 尚无可信宿主将实际模型会话与派工拒绝证据绑定。CLI 仅开放 `probe` 和 `validate`，`admit`、`run`、`receive` 均返回 `HOST_ATTESTATION_UNAVAILABLE`。这也适用于视频工坊的启动器模板。不得改用普通高权限 Worker。以下进程内接口用于独立主控验证本地隔离与交付合同，身份夹具不能作为真实派工证据。
 
 在暴露任务资料或发起工具调用前，启动器依次执行：
 1. 核验执行者与独立主控真实会话回执及独立性（`IDENTITY_UNPROVEN` / `FORBIDDEN_CONTROLLER_IDENTITY` / `SELF_APPROVAL_FORBIDDEN`）。
 2. 校验任务清单完整与默认拒绝规则（`MISSING_*` / `FORBIDDEN_TOOL_REQUESTED` / `OUTPUT_DIR_*` / `INPUT_*`）。
-3. 实测主机 OS 级技术隔离能力（`probe`：macOS `sandbox-exec` Seatbelt / Linux `bwrap`；同时校验正向读写与负向拦截）。
-   - **能力缺失即保持关闭**：任一主机缺少可验证的 OS 级隔离后端或自检失败时，返回 `available=false` 与具体 `gap`（如 `NO_BWRAP_BINARY`、`BWRAP_SELF_PROBE_FAILED`、`PLATFORM_NO_VERIFIED_OS_ISOLATION`），入口保持关闭并标明缺口，**不得降级、不得宣称正例通过**。
+3. 实测主机 OS 级技术隔离能力（`probe`：macOS `sandbox-exec` Seatbelt，使用同一替身对照有无显式拒绝规则时的读写结果）。
+   - **能力缺失即保持关闭**：任一主机缺少可验证的 OS 级隔离后端或自检失败时，返回 `available=false` 与具体 `gap`（如 `LINUX_EXEC_ALLOWLIST_UNVERIFIED`、`PLATFORM_NO_VERIFIED_OS_ISOLATION`），入口保持关闭并标明缺口，**不得降级、不得宣称正例通过**。
+   - Linux 暂无经过验证的最小依赖挂载和子进程执行白名单，不运行 bwrap，也不挂载任何宿主目录。
 4. 沙箱内强制只读输入副本、仅写指定输出、断网、拒绝未白名单 `process-exec`、清洗凭据环境变量；执行前后校验全部原件指纹（`ORIGINAL_INPUT_MODIFIED` 即失败）。
 
 | 拒绝码类别 | 含义 | 处理动作 |
@@ -43,8 +44,8 @@
 
 ## 3. 独立交付核验与选择性导入
 
-受限执行者无权自验通过。独立主控通过 `scripts/restricted-executor/cli.mjs receive`（或视频工坊 `acceptRestrictedMakeDelivery`）核验：
-1. 核对独立主控身份、执行回执中的 `isolation_proof`（含 `proof_sha256` 与实时复核的原件前后指纹）。
+受限执行者无权自验通过。独立主控在同一进程内调用 `verifyAndAcceptDelivery` 或视频工坊 `acceptRestrictedMakeDelivery` 核验。
+1. 独立提供执行者和主控回执，对照两方会话、模型和运行环境。启动器仅在内存保留成功执行的原始回执对象与摘要，验证来源后即消耗，重试须重新执行。缺项、自检失败、序列化副本或重复使用均拒收。`proof_sha256` 只校验内容一致性。
 2. 逐项核查交付清单中的实际文件差异（`actual_diff`）、本地验证结果（`verification_results`）、未完成事项（`unfinished_items`）、风险（`risks`）与范围外发现（`out_of_scope_findings`）。
 3. 逐条对照原 `acceptance_criteria` 给出评审结论；未全部通过或决策为 `reject` 时零导入。
 4. 仅将主控明确批准的 `approved_artifacts` 子集（核对复制前后 SHA-256）导入安全目标目录，未批准的多版变体不导入，且绝不覆盖原件输入、片子控制文件、工作台或已有 Skill。

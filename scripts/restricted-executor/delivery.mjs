@@ -1,4 +1,5 @@
 // @ts-check
+import { consumeLaunchReceipt, passedSeatbeltChecks } from './isolation.mjs';
 import {
   copyFileSync,
   existsSync,
@@ -143,17 +144,7 @@ export function verifyAndAcceptDelivery(params) {
     reject('MISSING_EXECUTION_RECEIPT', '缺少可信启动器执行回执，无法证明隔离与身份，拒绝接收');
   }
 
-  const execDigestToCheck = executorDigest ?? (executionReceipt.executor
-    ? {
-        ok: true,
-        session_id: executionReceipt.executor.session_id,
-        current_route: {
-          model: executionReceipt.executor.model,
-          harness: executionReceipt.executor.harness,
-        },
-      }
-    : null);
-  const executor = verifyRestrictedExecutorIdentity(execDigestToCheck);
+  const executor = verifyRestrictedExecutorIdentity(executorDigest);
   assertExecutorControllerIndependent(executor, controller);
 
   // 2. 校验任务清单
@@ -171,7 +162,8 @@ export function verifyAndAcceptDelivery(params) {
     proof.verified !== true ||
     proof.enforced !== true ||
     typeof proof.backend !== 'string' ||
-    !['macos-seatbelt', 'linux-bwrap'].includes(proof.backend)
+    proof.backend !== 'macos-seatbelt' || proof.platform !== 'darwin' ||
+    !passedSeatbeltChecks(proof.self_probe_checks)
   ) {
     reject(
       'ISOLATION_UNPROVEN',
@@ -189,6 +181,8 @@ export function verifyAndAcceptDelivery(params) {
     reject('MANIFEST_HASH_MISMATCH', '执行回执与原锁定任务清单指纹不一致，拒绝接收');
   }
   if (
+    executionReceipt.executor?.session_id !== executor.session_id ||
+    executionReceipt.controller?.session_id !== controller.session_id ||
     proof.executor_model !== executor.model ||
     proof.executor_harness !== executor.harness ||
     proof.controller_model !== controller.model ||
@@ -197,7 +191,7 @@ export function verifyAndAcceptDelivery(params) {
     reject('IDENTITY_PROOF_MISMATCH', '隔离证明中的执行者或主控身份与当前核验身份不一致，拒绝接收');
   }
 
-  // 校验 proof_sha256 完整性，防止手工篡改回执字段
+  // 公开摘要仅用于一致性检查，来源由进程内一次性凭证核验。
   const recomputedProofSha = sha256Json({
     verified: proof.verified,
     enforced: proof.enforced,
@@ -214,6 +208,8 @@ export function verifyAndAcceptDelivery(params) {
   if (proof.proof_sha256 !== recomputedProofSha) {
     reject('ISOLATION_PROOF_TAMPERED', '隔离证明摘要校验失败，疑似回执被篡改，拒绝接收');
   }
+
+  consumeLaunchReceipt(executionReceipt);
 
   // 4. 实时复核原件输入指纹，确认原件丝毫未改
   const origBefore = executionReceipt.original_inputs_fingerprints?.before;
