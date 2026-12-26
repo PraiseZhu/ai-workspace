@@ -58,7 +58,7 @@ BUILD 分仓记录首轮真实回执、审测、交付与清理。按仓、类�
 
 - `grant` 必填 `repo` 和 `role`。只有上游已核准的角色可以取得对应的来源开关。产品资料要求 `product:true`、原任务的可信 `author` 通过既有过滤，以及从独立生效记录取得的 `version` 和 `digest`（快照原始字节的 SHA-256 小写十六进制）。撤回、过期或无法复核时取消授权。禁止从待验文件自行计算信任值。专业资料另需 `specialty:true`、`workflow:"task"` 和原试点 `setting`，由内置仓库卡与批准摘要验证。
 - 已授权产品快照固定为目录内普通文件 `knowledge.json`，结构为 `{repo,version,rules:[{id,revision,status,file,paths}]}`。仅收录 active。每条给出规则文件和适用的具体相对路径，版本与编号使用不超过 80 位的字母数字及点、横线、下划线。快照只含核准的定位元数据，不带正文。规则文件只作定位，不打开。相同编号的不同版本或不一致定位列入 conflicts 并排除。
-- `task` 支持具体路径数组 scope、changed、readOnly，路径对数组 renames，以及 named 数组（如 `[{"id":"R26","mode":"保持"}]`，另可选改动、只读、待核）。上游先展开路径。只读优先，点名或直接涉及规则文件的项排在最前。missing、uncertain 和 conflicts 需回原来源核实，不能当作验收通过。
+- `task` 支持具体路径数组 scope、changed、readOnly，路径对数组 renames，以及 named 数组（如 `[{"id":"R26","mode":"保持"}]`，另可选改动、只读、待核）。上游先展开路径。只读优先，仅显式点名编号列为必读。只命中规则文件也列为候选。missing、uncertain 和 conflicts 需回原来源核实，不能当作验收通过。
 - 短文本含换行最多 2048 字节，单独使用。完整读取加 `--json --version <索引版本> --offset 0`，按 next 续取至 null。默认每页 64 条，最多 256 条。按需加 `--keys product:R26,product:R27` 一次取回编号、修订、文件、必要程度和命中依据。专业资料以 specialty 为前缀，pilot 指向相应资料文件。每次均重传当前授权和任务。
 - 进程内复用 `createIndex(root).read(grant,task)`，再用 summary、query 取视图。同一读取器最多缓存 32 份不可变结果，每次重查来源文件身份、大小和时间，变化后重新校验内容。读取失败停止使用该来源，回原流程并报告缺口。跨进程不保留缓存。diffIndex 仅比较同仓同权限的两个结果，返回新增或变动的键及移除的键，不替换历史依据。
 - 复算命令为仓根 `KNOWLEDGE_BENCH=1 node --test skills/approve-exec/tests/knowledge-index.test.mjs`。每类 30 次，报告毫秒 p50/p95。冷指新建读取器，暖指复用同进程读取器，不清系统页缓存。旧入口每次都会启动本地合成检查器，先将同一任务的点名等线索映射到文件，逐次比对相同期望编号。文件和字节只计业务快照，不含解释器和脚本装载。此对照不能外推为真实派工耗时。

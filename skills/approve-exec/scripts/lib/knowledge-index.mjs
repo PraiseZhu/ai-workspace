@@ -71,9 +71,9 @@ function select({ scope = [], changed = [], renames = [], readOnly = [], named =
     if (!reasons.length) continue;
     const readonly = readOnly.includes(file) || (reasons.length && reasons.every(reason => reason.startsWith('只读:')));
     const mode = readonly ? '只读' : explicit ? (explicit.size === 1 ? [...explicit][0] : '待核')
-      : paths.has(file) ? '改动' : '待核';
+      : '待核';
     if (explicit?.size > 1 || (readonly && explicit?.has('改动'))) uncertain.push('product:' + id);
-    items.push({ key: 'product:' + id, revision, file, mode, required: Boolean(explicit || paths.has(file)),
+    items.push({ key: 'product:' + id, revision, file, mode, required: Boolean(explicit),
       reasons: [...new Set(reasons)].sort() });
     mentions.delete(id);
   }
@@ -122,7 +122,7 @@ export function createIndex(root) {
       stats.files++;
       stats.bytes += raw.length;
       check(hash(raw) === digest);
-      product = productRows(JSON.parse(raw), grant);
+      product = productRows(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)), grant);
       stats.parses++;
     }
     const data = pilot ? readSpecialty(repo) : null;
