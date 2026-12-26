@@ -23,6 +23,7 @@ import {
   selectVideoRoutesForDevice,
   validateRoutesSpec,
   validateVideoRoutesSpec,
+  verifyModelGroups,
 } from './apply-model-groups.mjs';
 import { applyHarnessLive } from './apply-harness-live.mjs';
 import {
@@ -308,7 +309,7 @@ test('#380/#429 security invariants: Claude pinned on BUILD and explicit on lead
     if (id === 'video-qc-b') {
       assert.equal(candidates.length, 1, 'Legacy QC B must stop when Muse is unavailable');
     } else {
-      assert.ok(distinct.size >= (['praise-review', 'praise-review-agy', 'praise-review-deep', 'praise-review-deep-agy', 'praise-im', 'praise-write-logic', 'video-make'].includes(id) ? 1 : 2), id);
+      assert.ok(distinct.size >= (['praise-review', 'praise-review-agy', 'praise-review-deep', 'praise-review-deep-agy', 'praise-im', 'praise-write-logic', 'video-lead', 'video-make'].includes(id) ? 1 : 2), id);
     }
     for (const c of candidates) {
       assert.notEqual(c.providerId, 'art-cindy', `${id} must not reference removed art-cindy gateway`);
@@ -317,7 +318,7 @@ test('#380/#429 security invariants: Claude pinned on BUILD and explicit on lead
         assert.doesNotMatch(c.model, /^(anthropic|openai|google|x-ai)\/|gpt|gemini|grok/i, id);
       }
       const isClaude = c.providerId === 'anthropic' || /claude|opus|sonnet|haiku/i.test(c.model);
-      if (id === 'video-lead' || SPEC.claudeAllowedRoutes.includes(id)) {
+      if (SPEC.claudeAllowedRoutes.includes(id)) {
         if (c.agentKind === 'acp' && c.model === 'claude-opus-5-5') {
           assert.equal(id, 'praise-decide');
           assert.deepEqual(c, { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'claude-opus-5-5', at: 'PC', effort: 'high' });
@@ -1105,7 +1106,6 @@ test('video definition: 4 routes, all video-, every source on the vision-verifie
   for (const route of VIDEO.routes) {
     assert.ok(route.note && route.note.length <= 300, `${route.id} note`);
     for (const c of route.candidates) {
-      if (route.id === 'video-lead' && c.agentKind === 'cc') continue;
       assert.ok(verified.has(`${c.model}@${c.at}`), `${route.id} ${c.model}@${c.at}`);
       assert.notEqual(c.providerId, 'anthropic', `${route.id} must not use anthropic`);
       assert.doesNotMatch(c.model, /claude/i, `${route.id} must not use Claude`);
@@ -1251,7 +1251,7 @@ test('#478 video routes table', () => {
   const NEON = `gemini-4-neon@PC/${ANTIGRAVITY}`;
   const HELIUM = `gemini-helium@PC/${ANTIGRAVITY}`;
   const TABLE = {
-    'video-lead': ['xhigh', [SUB + ':xhigh', 'claude-opus-5-6@US-Linux/anthropic:high']],
+    'video-lead': ['xhigh', [SUB + ':xhigh']],
     'video-make': ['medium', [NEON + ':medium']],
     'video-qc': ['high', [`${HELIUM}:xhigh`, `${EMBER}:max`]],
     'video-qc-b': ['xhigh', [EMBER]],
@@ -1809,4 +1809,136 @@ test('#662 review P2s: legacy preview rejected, legacy receipt rolls back reserv
   assert.ok(blocked5.error);
   assert.equal(blocked5.results[0].action, 'error');
   assert.deepEqual(blocked5.results[0].drift, ['praise-review']);
+});
+
+test('#691 存量与增量同步：安全移除受管路由中的 Opus 5.6 候选、保留手调与非冲突项、无法安全迁移时阻断并报告、回滚不恢复 5.6', (t) => {
+  // 1. 仓库定义校验拒绝任何视频或工作台路由里的 Opus 5.6 及其别名
+  for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'anthropic/claude-opus-5-6', 'opus56']) {
+    const badVideo = structuredClone(VIDEO);
+    badVideo.routes.find(r => r.id === 'video-lead').candidates.push({
+      agentKind: 'cc', providerId: 'anthropic', model: alias, at: 'US-Linux', merged: 'auto:anthropic', effort: 'high',
+    });
+    assert.throws(() => validateVideoRoutesSpec(badVideo, SPEC), /Opus 5\.6/);
+
+    const badPr = structuredClone(SPEC);
+    badPr.routes.find(r => r.id === 'praise-decide').candidates[0].model = alias;
+    assert.throws(() => validateRoutesSpec(badPr), /Opus 5\.6/);
+  }
+
+  // 2. 已存在的 video-lead（带手调名、备注、自定义字段与 5.6 备用）和漂移的 praise-build（含 5.6 + 非冲突候选）：
+  //    仅剥离 Opus 5.6，保留手调字段与非冲突候选，video-* 不进 managed 快照，praise-build 仍保留在 drift
+  const astraCandidate = VIDEO_STORED_ON_M4().find(r => r.id === 'video-lead').candidates[0];
+  const opus56Candidate = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-6',
+    agentDeviceId: DEV['US-Linux'],
+    merged: { id: 'auto:anthropic', model: 'claude-opus-5-6' },
+    effort: 'high',
+  };
+  const handEditedVideoLead = {
+    id: 'video-lead',
+    name: 'My Custom Film Director',
+    note: '手调备注保留',
+    strategy: 'order',
+    effort: 'xhigh',
+    customTag: 'keep-me',
+    candidates: [astraCandidate, opus56Candidate],
+  };
+  const driftedBuild = {
+    id: 'praise-build',
+    name: 'My Hand-Edited BUILD',
+    strategy: 'order',
+    effort: 'xhigh',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', agentDeviceId: DEV['US-Google'], effort: 'xhigh' },
+      { agentKind: 'acp', providerId: ANTIGRAVITY, model: 'gemini-4-carbon', agentDeviceId: DEV.PC, effort: 'high' },
+    ],
+  };
+  const customUserRoute = {
+    id: 'user-private-route',
+    name: 'User Custom',
+    strategy: 'order',
+    candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6', effort: 'high' }],
+  };
+  const file = writeModelGroups(t, [handEditedVideoLead, driftedBuild, customUserRoute]);
+
+  // 同步前 --verify 检出两个受管路由含禁用 Opus 5.6，且输出脱敏
+  const beforeVerify = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(beforeVerify.ok, false);
+  assert.deepEqual(beforeVerify.files[0].forbiddenHits.map(h => h.id).sort(), ['praise-build', 'video-lead']);
+  assert.equal(JSON.stringify(beforeVerify).includes(SPEC.ownerId), false);
+
+  // 执行同步
+  const synced = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(synced.error, undefined);
+  assert.equal(synced.results[0].action, 'updated');
+  assert.deepEqual(synced.results[0].sanitized.sort(), ['praise-build', 'video-lead']);
+  assert.ok(synced.results[0].drift.includes('praise-build'));
+
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  const liveVideoLead = after.routes.find(r => r.id === 'video-lead');
+  assert.equal(liveVideoLead.name, 'My Custom Film Director');
+  assert.equal(liveVideoLead.note, '手调备注保留');
+  assert.equal(liveVideoLead.customTag, 'keep-me');
+  assert.deepEqual(liveVideoLead.candidates, [astraCandidate]);
+
+  const liveBuild = after.routes.find(r => r.id === 'praise-build');
+  assert.equal(liveBuild.name, 'My Hand-Edited BUILD');
+  assert.deepEqual(liveBuild.candidates.map(c => c.model), ['gemini-4-carbon']);
+
+  // 非受管用户路由原样保留
+  assert.deepEqual(after.routes.find(r => r.id === 'user-private-route'), customUserRoute);
+  // video-lead 不进 .workspace-routes managed 快照
+  const state = JSON.parse(readFileSync(file + '.workspace-routes', 'utf8'));
+  assert.equal(state.managed['video-lead'], undefined);
+
+  // 同步后 verifyModelGroups 全绿且不含任何设备 ID 或 ownerId
+  const afterVerify = verifyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], spec: SPEC, videoSpec: VIDEO });
+  assert.equal(afterVerify.ok, true);
+  assert.deepEqual(afterVerify.files[0].forbiddenHits, []);
+  assert.deepEqual(afterVerify.files[0].missingExpectedRoutes, []);
+  assert.ok(afterVerify.unverified.length > 0);
+  const serialized = JSON.stringify(afterVerify);
+  for (const secret of [SPEC.ownerId, ...Object.values(DEV)]) {
+    assert.equal(serialized.includes(secret), false, '脱敏回读不得包含真实 ID');
+  }
+
+  // 回滚不得恢复被剥离的 Opus 5.6 候选
+  const rollbackRes = applyToFile(file, [], PREFIX, { rollback: synced.results[0].receipt });
+  assert.ok(['updated', 'unchanged'].includes(rollbackRes.action));
+  const afterRollback = JSON.parse(readFileSync(file, 'utf8'));
+  for (const id of ['video-lead', 'praise-build']) {
+    const r = afterRollback.routes.find(x => x.id === id);
+    assert.equal(r.candidates.some(c => /opus[-_.\s/]*5[-_.\s]?6/i.test(c.model)), false, `${id} 回滚不得恢复 5.6`);
+  }
+
+  // 3. 无法安全迁移的场景（仅剩 0 候选、仅剩 fallback 候选、重复路由 id、含 parent 子路由）必须阻断并报告，不动原文件
+  const unsafeCases = [
+    { label: 'solo-56', routes: [{ id: 'video-lead', name: 'Only 5.6', strategy: 'order', candidates: [opus56Candidate] }] },
+    {
+      label: 'fallback-only',
+      routes: [{
+        id: 'praise-review', name: 'Review', strategy: 'order',
+        candidates: [opus56Candidate, { agentKind: 'pi', providerId: 'xd', model: 'deepseek/deepseek-v4.1-flash', tier: 'fallback', effort: 'max' }],
+      }],
+    },
+    {
+      label: 'duplicate-id',
+      routes: [handEditedVideoLead, { ...handEditedVideoLead, name: 'Dup' }],
+    },
+    {
+      label: 'parent-subroute',
+      routes: [{ ...handEditedVideoLead, parent: 'video-root' }],
+    },
+  ];
+  for (const { label, routes: badRoutes } of unsafeCases) {
+    const badFile = writeModelGroups(t, badRoutes);
+    const originalBytes = readFileSync(badFile, 'utf8');
+    const res = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [badFile], spec: SPEC, videoSpec: VIDEO });
+    assert.ok(res.error, `${label} 必须阻断并报错`);
+    assert.equal(res.results[0].action, 'error', label);
+    assert.ok(res.results[0].blockedReasons?.length > 0, `${label} 应返回 blockedReasons`);
+    assert.equal(readFileSync(badFile, 'utf8'), originalBytes, `${label} 阻断后不得改动磁盘文件`);
+  }
 });

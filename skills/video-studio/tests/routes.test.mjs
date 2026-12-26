@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   VIDEO_ROLES,
@@ -93,17 +93,25 @@ test('SC9 building director template throws without fallback when device_ids["m4
   }
 });
 
-import { chooseCrew, checkCrew } from '../scripts/lib/dispatch.mjs';
+import { chooseCrew, checkCrew, checkRemoteCrew, recordDispatchReceipt } from '../scripts/lib/dispatch.mjs';
 
-test('SC1 制作换 Neon 后只用 Muse 和 Opus，缺一等待', () => {
+test('SC1 旧片与新片主选不可用均等待恢复，绝不回落到 Opus 5.6', () => {
   const gpt = 'gpt-6.3-astra';
   assert.deepEqual(chooseCrew().qc.map(c => c.harness), ['acp', 'pi']);
-  assert.deepEqual(chooseCrew().lead.map(c => c.harness), ['cc', 'acp']);
-  const backup = chooseCrew([gpt]);
-  assert.equal(backup.make.model, 'gemini-4-neon');
-  assert.deepEqual(backup.qc.map(c => c.harness), ['pi']);
-  assert.deepEqual(backup.lead.map(c => c.harness), ['cc']);
-  for (const c of [backup.make, ...backup.qc, ...backup.lead]) assert.throws(() => chooseCrew([gpt, c.model]), /等待/);
+  assert.deepEqual(chooseCrew().lead.map(c => c.model), ['gemini-4-neon']);
+  // 旧片主选 Astra 不可用时，制作退到 Neon 且无非 5.6 独立主控，必须等待而非落到 Opus 5.6
+  assert.throws(() => chooseCrew([gpt]), /等待/);
+  // 旧片制作实际为 Neon 且 Astra 可用时，主控使用 Astra、验片使用 Muse
+  const neonLegacy = chooseCrew([], false, { makeModel: 'gemini-4-neon' });
+  assert.equal(neonLegacy.make.model, 'gemini-4-neon');
+  assert.deepEqual(neonLegacy.qc.map(c => c.harness), ['pi']);
+  assert.deepEqual(neonLegacy.lead.map(c => c.model), ['gpt-6.3-astra']);
+  // 新片由 Neon 制作、Muse 验片、Astra 主控；主控不可用时等待，不回落到 Opus 5.6
+  const modern = chooseCrew([], true);
+  assert.equal(modern.make.model, 'gemini-4-neon');
+  assert.deepEqual(modern.qc.map(c => c.model), ['muse-ember-1.1']);
+  assert.deepEqual(modern.lead.map(c => c.model), ['gpt-6.3-astra']);
+  assert.throws(() => chooseCrew([gpt], true), /等待/);
 });
 
 test('SC2 真实回执缺失、撞车、换人均不接受', () => {
@@ -113,7 +121,68 @@ test('SC2 真实回执缺失、撞车、换人均不接受', () => {
   const original = checkCrew(input);
   assert.throws(() => checkCrew({}), /get_task_digest/);
   assert.throws(() => checkCrew({ ...input, qc: doc('b', make) }, original), /撞车/);
-  assert.throws(() => checkCrew({ ...input, make: doc('a', lead[1]) }), /撞车/);
+  assert.throws(() => checkCrew({ ...input, make: doc('a', lead[0]) }), /撞车/);
   assert.throws(() => checkCrew({ ...input, qc: doc('b', qc[1]) }, original), /重新验片/);
   assert.throws(() => checkCrew({ ...input, lead: doc('d', lead[0]) }, original), /get_task_digest/);
+});
+
+test('#691 新旧片续办、手选、别名、执行中切换与派工登记均拒绝 Opus 5.6', () => {
+  const doc = (session_id, harness, model) => ({ ok: true, session_id, current_route: { harness, model } });
+  const neonMake = doc('m1', 'acp', 'gemini-4-neon');
+  const museQc = doc('q1', 'pi', 'meta/muse-ember-1.1');
+  const astraLead = doc('l1', 'codex', 'gpt-6.3-astra');
+
+  // 新旧片合法正例均通过
+  const legacyOk = checkCrew({ make: neonMake, qc: museQc, lead: astraLead }, {}, false);
+  assert.equal(legacyOk.lead.model, 'gpt-6.3-astra');
+  const modernOk = checkCrew({ make: neonMake, qc: museQc, lead: astraLead }, {}, true);
+  assert.equal(modernOk.lead.model, 'gpt-6.3-astra');
+
+  // 新旧片主控、验片、执行中切换为 Opus 5.6 或任意别名均拒绝
+  for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'opus56', 'anthropic/claude-opus-5-6', 'claude-opus-5-6-20261225']) {
+    for (const modern of [false, true]) {
+      assert.throws(() => checkCrew({ make: neonMake, qc: museQc, lead: doc('l1', 'cc', alias) }, {}, modern), /Opus 5\.6/);
+      assert.throws(() => checkCrew({ make: neonMake, qc: museQc, lead: doc('l1', 'cc', alias) }, modern ? modernOk : legacyOk, modern), /Opus 5\.6/);
+      assert.throws(() => checkCrew({ make: neonMake, qc: doc('q1', 'cc', alias), lead: astraLead }, {}, modern), /Opus 5\.6/);
+    }
+  }
+
+  // 云端阵容核验拒绝 Opus 5.6 主控
+  const roster = [
+    { role: 'lead', session_id: 'l1', provider_id: 'anthropic', model: 'claude-opus-5-6', harness: 'cc', at: 'US-Linux' },
+    { role: 'make', session_id: 'm1', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy', model: 'gemini-4-neon', harness: 'acp', at: 'PC' },
+    { role: 'qc', session_id: 'q1', provider_id: 'xd', model: 'meta/muse-ember-1.1', harness: 'pi', at: 'M4 PRO' },
+  ];
+  const digests = roster.map((slot, i) => ({
+    ok: true,
+    session_id: slot.session_id,
+    managed_by: 'model-group',
+    model_group: ['video-lead', 'video-make', 'video-qc-b'][i],
+    capabilities: [['dispatch', 'make', 'av'][i]],
+    current_route: { provider_id: slot.provider_id, model: slot.model, harness: slot.harness, at: slot.at },
+  }));
+  assert.throws(() => checkRemoteCrew(roster, digests), { ruleCode: 'WAIT_FOR_CREW' });
+
+  // dispatch record 拒绝携带 Opus 5.6 回执的登记
+  const tmp = createTempEnv('vs-routes-56-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    mkdirSync(filmDir, { recursive: true });
+    writeFileSync(join(filmDir, 'film.json'), JSON.stringify({ codename: 'synth-56', title: 'synth' }));
+    assert.throws(
+      () => recordDispatchReceipt(filmDir, {
+        role: 'lead',
+        receipt: JSON.stringify({
+          managed_by: 'model-group',
+          model_group: 'video-lead',
+          session_id: 'lead-56',
+          current_route: { harness: 'cc', model: 'claude-opus-5-6' },
+        }),
+        env: tmp.env,
+      }),
+      { ruleCode: 'FORBIDDEN_MODEL_ROLE' },
+    );
+  } finally {
+    tmp.cleanup();
+  }
 });

@@ -1,6 +1,38 @@
 // @ts-check
 import { readFileSync } from 'node:fs';
 
+const OPUS_56_RE = /(?:^|[^a-z0-9])(?:claude[-_.\s/]*)?opus[-_.\s/]*5[-_.\s]?6(?=$|[^0-9])|(?:^|[^a-z0-9])claude[-_.\s/]*5[-_.\s]?6[-_.\s/]*opus(?=$|[^0-9])/i;
+
+function modelCandidates(input) {
+  if (typeof input === 'string') return [input];
+  if (!input || typeof input !== 'object') return [];
+  const out = [];
+  if (typeof input.model === 'string') out.push(input.model);
+  if (typeof input.merged?.model === 'string') out.push(input.merged.model);
+  if (input.current_route && typeof input.current_route === 'object') {
+    if (typeof input.current_route.model === 'string') out.push(input.current_route.model);
+    if (typeof input.current_route.merged?.model === 'string') out.push(input.current_route.merged.model);
+  }
+  return out;
+}
+
+export function isOpus56(input) {
+  return modelCandidates(input).some(value => OPUS_56_RE.test(value.trim()));
+}
+
+function classifyRole(role) {
+  const clean = typeof role === 'string' ? role.trim().toLowerCase() : '';
+  if (/^(?:restricted[-_\s]?exec(?:utor)?|受限执行|isolated[-_\s]?creative)$/.test(clean)) return 'restricted-exec';
+  if (/^(?:build|lead|director|controller|scheduler|dispatcher|backup[-_\s]?lead|主控|派工主控|视频主控|总控|导演|备用主控|调度)$/.test(clean)) {
+    return 'controller';
+  }
+  if (/^(?:reviewer?|qc|qc[-_]?b|verifier|acceptor|审查员?|独立审查|首位验片员|第二位验片员|验片员|终验|验收)$/.test(clean)) {
+    return 'reviewer';
+  }
+  if (/^(?:author|make|maker|tester|e2e|handtest|作者|制作|测试员)$/.test(clean)) return 'author';
+  return 'other';
+}
+
 // 只消费 get_task_digest 的 current_route，不能从计划路由推断实际来源。
 export function seat(route, role = '作者') {
   const clean = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -12,6 +44,53 @@ export function seat(route, role = '作者') {
     throw new Error(`缺少${role}真实模型或 harness，请用 get_task_digest 补齐 current_route`);
   }
   return { model, harness };
+}
+
+/**
+ * 统一实际身份与角色裁决：接收派工回执或 current_route 与角色，返回是否允许当主控或受限执行。
+ * Opus 5.6 永远不能担任主控、备用主控、调度、独立审查、终验或工作台作者；仅受限执行角色在技术隔离下可进一步核验。
+ */
+export function checkSeatRole(input, role = '主控') {
+  let route = input;
+  if (typeof input === 'string') {
+    let parsed;
+    try { parsed = JSON.parse(input); } catch {
+      throw new Error(`请用 get_task_digest 补齐${role}的真实会话回执和 current_route`);
+    }
+    route = parsed?.current_route ?? parsed;
+  } else if (input && typeof input === 'object' && 'current_route' in input) {
+    route = input.current_route;
+  }
+  const observed = seat(route, role);
+  const restricted = isOpus56(route) || isOpus56(observed.model);
+  const roleKind = classifyRole(role);
+  if (restricted) {
+    const allowed = roleKind === 'restricted-exec';
+    return {
+      ...observed,
+      restricted: true,
+      role: roleKind,
+      allowController: false,
+      allowRestrictedExec: true,
+      allowed,
+      reason: allowed ? null : `Opus 5.6 禁止担任${role}（仅允许在技术隔离下执行既定受限任务）`,
+    };
+  }
+  return {
+    ...observed,
+    restricted: false,
+    role: roleKind,
+    allowController: true,
+    allowRestrictedExec: false,
+    allowed: true,
+    reason: null,
+  };
+}
+
+export function assertRoleAllowed(input, role = '主控') {
+  const verdict = checkSeatRole(input, role);
+  if (!verdict.allowed) throw new Error(verdict.reason || `模型禁止担任${role}`);
+  return verdict;
 }
 
 export function assertIndependent(author, reviewer) {
@@ -41,7 +120,9 @@ export function digestRoute(raw, role, expectedSession) {
       (expectedSession && digest.session_id !== expectedSession)) {
     throw new Error(`请用 get_task_digest 补齐${role}的真实会话回执和 current_route`);
   }
-  return seat(digest.current_route, role);
+  const observed = seat(digest.current_route, role);
+  assertRoleAllowed(digest.current_route, role);
+  return observed;
 }
 
 const effortRank = new Map(['low', 'medium', 'high', 'xhigh', 'max'].map((name, index) => [name, index]));
@@ -52,6 +133,7 @@ export function verifyCandidate(actual, group, routes, { namedReview = false, ro
   const strong = review && review[1] !== '-light';
   const role = review ? '审查员' : '测试员';
   const observed = seat(actual, role);
+  assertRoleAllowed(actual, role);
   const source = strong && namedReview
     ? routeTable ?? JSON.parse(readFileSync(new URL('../../../../sync/model-groups.routes.json', import.meta.url), 'utf8')).routes
     : routes;

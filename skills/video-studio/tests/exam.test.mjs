@@ -382,7 +382,7 @@ test('#478 Muse 判卷和验片接受带前缀、无前缀和大小写变体', (
       writeFileSync(file, JSON.stringify(digests));
       const rec = call('record', '--vision', vision, '--digests', file, '--verifier-model', readback);
       assert.equal(rec.report.result, 'pending');
-      digests.lead = route('c', 'cc', 'claude-opus-5-6');
+      digests.lead = route('c', 'codex', 'gpt-6.3-astra');
       writeFileSync(file, JSON.stringify(digests));
       assert.equal(call('report', '--digests', file).trust.hands, 'trusted');
     } finally { e.cleanup(); }

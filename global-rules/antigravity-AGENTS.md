@@ -23,7 +23,7 @@
 ## 3. Antigravity 专属执行护栏（防卡死与工具映射）
 
 1. **`research` 子代理越界超时护栏**：当会话工作目录在 Cindy 对话目录（`~/Library/Application Support/Cindy/...`）而非目标仓内时，只读沙盒 `research` 子代理跨目录读 `~/AI-Agent` 会卡在权限确认并在 60 秒后超时。跨工作区读取一律在主线程并行批量调 `read_file`，或在仓库工作树内用 `self` 子代理。
-2. **Cindy 协同工具映射**：查可用模型、建跨设备独立会话（`send_to_session`）走 `mcp_cindy_helper_call_tool`（首次先核对参数 schema）；本机工作树派审查/单测 Worker 走 `mcp_cindy_orca_*`（传智能路由 `model_group`，如 `praise-review`、`praise-e2e`，对应表见 `~/.claude/rules/orca-model-routing.md`，不凭记忆猜）。
+2. **Cindy 协同工具映射**：查可用模型、建跨设备独立会话（`send_to_session`）走 `mcp_cindy_helper_call_tool`（首次先核对参数 schema）；本机工作树派审查/单测 Worker 走 `mcp_cindy_orca_*`（传智能路由 `model_group`，如 `praise-review`、`praise-e2e`，对应表见 `~/.claude/rules/orca-model-routing.md`，Opus 5.6 角色禁令见 `~/.claude/rules/restricted-executor.md`，不凭记忆猜）。
 3. **Skill 与运行根保护**。`~/.gemini/config/skills.json` 与 `Antigravity/.agents/skills.json` 只挂 `Antigravity/capabilities/source/skills`，共享技能由 Cindy 宿主注入（2026-12-03 用户定，避免重复注入）。长期记忆统一走 `cindy_memory`。`~/.gemini/{config,antigravity-cli,antigravity}` 运行态默认只读，绝不读取或打印凭据与无关会话库。
 4. **阶段交接单（四端通用）**。同一任务默认在当前会话完成。用户要求保存进度或确需交接时，用 `node ~/.claude/scripts/handoff.mjs new <slug> --from antigravity` 写入 `<AI_AGENT_ROOT>/Codex/history/handoffs/`。续接方法见 `rules-lib/context-checkpoint.md`。
 
