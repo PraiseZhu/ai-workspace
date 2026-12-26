@@ -566,9 +566,14 @@ function parseNonNegativeNumber(raw, label) {
   return num;
 }
 
-export function normalizeBudgetSpec(raw) {
+export function normalizeBudgetSpec(raw, gate) {
   if (!raw || typeof raw !== 'object') return null;
+  const pre = raw.pre_tasks;
+  if (pre !== undefined && (gate !== 'budget' || !Number.isSafeInteger(pre) || pre <= 0)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_PRE_TASKS', '仅 budget 关卡可加开拍前次数，且须为正整数');
+  }
   const hasAny =
+    pre !== undefined ||
     raw.images !== undefined ||
     raw.videos !== undefined ||
     raw.video_sec !== undefined ||
@@ -577,7 +582,7 @@ export function normalizeBudgetSpec(raw) {
   const images = parseNonNegativeInt(raw.images ?? 0, 'images') ?? 0;
   const videos = parseNonNegativeInt(raw.videos ?? 0, 'videos') ?? 0;
   const video_sec = parseNonNegativeNumber(raw.video_sec ?? raw.videoSec ?? 0, 'video_sec') ?? 0;
-  return { images, videos, video_sec };
+  return { images, videos, video_sec, ...(pre === undefined ? {} : { pre_tasks: pre }) };
 }
 
 function normalizeVideoModel(raw) {
@@ -864,7 +869,7 @@ export function createGateRequest(
   }
 
   const covered = collectCoveredFiles(dir, { packDir, files: effectiveExtraFiles });
-  const normalizedBudget = normalizeBudgetSpec(budget);
+  const normalizedBudget = normalizeBudgetSpec(budget, cleanGate);
   const modern = productionGate(dir, film, cleanGate, { env, configPath, pubPath });
   const opening = cleanGate === 'g0' && (modern || isLegacyOpening || !!videoModel);
   let requestedModel;
@@ -1166,7 +1171,7 @@ export function signGateRequest(
   const combinedBudgetInput = budget
     ? { ...(baseBudget || {}), ...budget }
     : baseBudget;
-  const mergedBudget = normalizeBudgetSpec(combinedBudgetInput);
+  const mergedBudget = normalizeBudgetSpec(combinedBudgetInput, cleanGate);
   const mergedVideoModel = normalizeVideoModel(videoModel) ?? normalizeVideoModel(request.video_model);
 
   if (cleanGate === 'shotmodel' && mergedVideoModel !== request.video_model) {
