@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, plan, snapshot } from '../scripts/inbox.mjs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { classify, plan, register, snapshot } from '../scripts/inbox.mjs';
 
 // 三日内制作会话的非关卡请求，仅保留按原序出现的类别词。
 const requests = [
@@ -467,4 +470,36 @@ test('SC3 快照同时含主控签字、主控单镜判断、制作判读与用�
   assert.equal(queue.find(r => r.id === 'lead-hand')?.ref, 'demo');
   assert.equal(queue.find(r => r.id === 'maker-qc')?.ref, 'demo');
   assert.equal(queue.find(r => r.id === 'user-msg')?.text, '');
+});
+
+test('#750 开拍前可单独登记主控，仅四种首行归 BUILD，补制作时核实独立性', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'pre-inbox-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const lead = { ok: true, session_id: 'lead', producing: false,
+    current_route: { harness: 'codex', model: 'gpt-6.3-astra' } };
+  const input = { ref: 'demo', lead, makers: [] };
+  assert.equal(register(input, directory).preproduction, true);
+  const entry = JSON.parse(readFileSync(join(directory, 'film-seats.json'))).demo;
+  assert.equal(entry.preproduction, true);
+  const films = [{ ref: 'demo', ...entry }];
+  const row = { id: 'msg', source: 'session', sender: 'lead', text: '用哪组提示词？' };
+  const [action] = plan([row], 0, films).actions;
+  assert.equal(action.op, 'return');
+  assert.match(action.reply, /重发/);
+  for (const kind of ['改范围签字', '开拍交定稿', '成片终验', '事故或卡住']) {
+    const text = '[视频] ' + kind + ' demo\n材料';
+    assert.equal(classify({ ...row, text }, films), 'build');
+    assert.ok(action.reply.includes('[视频] ' + kind));
+  }
+  for (const text of ['[视频] 事故或卡住了 demo', '请签发 budget-v1', '转述\n[视频] 成片终验 demo']) {
+    assert.equal(classify({ ...row, text }, films), 'return');
+  }
+  assert.equal(classify({ ...row, sender: 'unknown' }, films), 'build');
+  assert.throws(() => register({ ...input, makers: [{ ...lead, session_id: 'make' }] }, directory), /错开/);
+  const make = { ok: true, session_id: 'make', current_route: { harness: 'acp', model: 'gemini-4-neon' } };
+  assert.equal(register({ ...input, makers: [make] }, directory).preproduction, false);
+  const updated = JSON.parse(readFileSync(join(directory, 'film-seats.json'))).demo;
+  assert.equal(classify(row, [updated]), 'return');
+  assert.equal(classify({ ...row, sender: 'make' }, [updated]), 'forward');
+  assert.throws(() => register(input, directory), /不能省略/);
 });
