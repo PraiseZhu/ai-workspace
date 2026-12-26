@@ -5,11 +5,12 @@ import {
   checkBudgetLedger,
   collectOrder,
   failOrder,
+  legacyMapAction,
   trimOrderClip,
 } from '../lib/orders.mjs';
 import { EXIT_CODES, VsError, parseCliArgs, expandHome } from '../lib/paths.mjs';
 
-export const summary = '管理付费下单：check / add / collect / trim / fail / upgrade / remind / reply / legacy-preview（orders.jsonl 只追加）';
+export const summary = '管理付费下单：check / add / collect / trim / fail / upgrade / remind / reply / legacy-preview / legacy-map（orders.jsonl 只追加）';
 export const usage = [
   'vs.mjs order add|collect|reply|upgrade --film <隔离目录> --order <订单号> --remote <模拟回执.json> [--json]',
   'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
@@ -19,6 +20,7 @@ export const usage = [
   'vs.mjs order upgrade --film <目录> --draft <草稿单号> --order <升档单号> [--json]',
   'vs.mjs order remind --film <目录> --draft <草稿单号> [--json]',
   'vs.mjs order legacy-preview --film <目录> --manifest <清单.json> --manifest-sha <SHA-256> [--json]',
+  'vs.mjs order legacy-map --film <目录> [--map <映射CSV或JSON>] [--manifest <原卡清单.json>] [--manifest-sha <SHA-256>] [--board-version <分镜版本>] [--check] [--json]',
   'vs.mjs order reply --film <目录> --reply <回复.json> [--json]',
   'vs.mjs order fail --film <目录> --order <任务号> --reason <原因> [--json]',
 ].join('\n');
@@ -47,7 +49,7 @@ export async function run(argv, ctx = {}) {
   }
 
   const { flags } = parseCliArgs(rest, {
-    booleanFlags: ['json', 'help', 'with-audio', 'edit-video', 'lip-sync', 'extend-video', 'audio-input'],
+    booleanFlags: ['json', 'help', 'check', 'with-audio', 'edit-video', 'lip-sync', 'extend-video', 'audio-input'],
     arrayFlags: ['ref', 'refs', 'file', 'files'],
   });
   if (flags.help) {
@@ -75,6 +77,37 @@ export async function run(argv, ctx = {}) {
       (sub === 'add' ? addOrder : collectOrder)(dir, params);
     console.log(JSON.stringify(result));
     return result.ok ? EXIT_CODES.OK : EXIT_CODES.CHECK_FAILED;
+  }
+
+  if (sub === 'legacy-map') {
+    const allowed = ['film', 'json', 'help', 'map', 'manifest', 'manifest-sha', 'board-version', 'check'];
+    for (const key of Object.keys(flags)) {
+      if (!allowed.includes(key)) throw new VsError(2, 'INVALID_ORDER', '不允许传入参数 ' + key);
+    }
+    const dir = expandHome(flags.film, ctx.env);
+    const res = legacyMapAction(dir, {
+      map: flags.map ? expandHome(flags.map, ctx.env) : undefined,
+      manifest: flags.manifest ? expandHome(flags.manifest, ctx.env) : undefined,
+      manifestSha: flags['manifest-sha'],
+      boardVersion: flags['board-version'],
+      check: Boolean(flags.check),
+    });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else if (res.mode === 'check') {
+      const s = res.summary;
+      const lines = [
+        `LEGACY_MAP_${res.ok ? 'OK' : 'FAIL'} board=${res.board_version || 'unknown'} cards=${s.cards} segments=${s.production_segments} entries=${s.total_entries} (drafts=${s.draft_entries}, local=${s.local_entries}) shots=${s.unique_shots} cross_card=${s.cross_card_segments.join(',') || 'none'} submitted_orders=${s.submitted_orders}`,
+        ...res.issues.map(i => `  [${i.code}] ${i.message}`),
+      ];
+      process.stdout.write(`${lines.join('\n')}\n`);
+    } else {
+      const s = res.summary;
+      process.stdout.write(
+        `LEGACY_MAP_REGISTERED board=${res.record.board_version} cards=${s.cards} segments=${s.production_segments} entries=${s.total_entries} (drafts=${s.draft_entries}, local=${s.local_entries})\n`,
+      );
+    }
+    return res.ok ? EXIT_CODES.OK : EXIT_CODES.CHECK_FAILED;
   }
 
   if (['upgrade','remind','reply','legacy-preview'].includes(sub)) {
@@ -216,5 +249,5 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|add|collect|trim|fail）`);
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|add|collect|trim|fail|upgrade|remind|reply|legacy-preview|legacy-map）`);
 }
