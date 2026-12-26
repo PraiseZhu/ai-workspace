@@ -514,8 +514,8 @@ test('#523 输出包含 test_route，且审查与测试派工包都写明只传 
 test('按编号继承，重复意见合并，失效或冲突不能清空必修项', () => {
   const finding = { id: 'F1', head: PREV, trigger: '空输入', evidence: 'case-1', impact: '漏报', baseline: '旧版正常', status: '未结' }
   const fixed = { ...finding, head: HEAD, status: '已修', reason: '补判空', retest: 'case-1 通过', resolves: finding.evidence }
-  function packet(previous, decisions, current = HEAD) {
-    const args = ['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', PREV, '--prev-findings', 'f', '--settled', 's']
+  function packet(previous, decisions, current = HEAD, prior = PREV) {
+    const args = ['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', prior, '--prev-findings', 'f', '--settled', 's']
     return main(args, { gh: fakeGh(current), read: key => JSON.stringify(key === 'f' ? previous : decisions) })
   }
   const first = packet([finding, finding], [], PREV)
@@ -526,6 +526,13 @@ test('按编号继承，重复意见合并，失效或冲突不能清空必修�
   assert.equal(closed.findings.items[0].status, '已修')
   assert.match(closed.e2e, /case-1 通过/)
   assert.equal(packet(closed.findings, []).findings.items[0].status, '已修')
+  const next = 'c'.repeat(40)
+  const inherited = packet(closed.findings, [], next, HEAD).findings
+  assert.equal(inherited.items[0].status, '已修')
+  assert.equal(inherited.items[0].decisionHead, HEAD)
+  assert.equal(inherited.items[0].retest, fixed.retest)
+  assert.equal(packet(inherited, [{ ...finding, head: next, evidence: '回归' }], next, HEAD).findings.items[0].status, '待证')
+  assert.equal(packet(closed.findings, [{ ...fixed, head: next, invalidated: true }], next, HEAD).findings.items[0].status, '待证')
   for (const change of [{ invalidated: true }, { reason: '' }, { evidence: 'case-2' }, { retest: '' }]) {
     assert.equal(packet([finding], [{ ...fixed, ...change }]).findings.items[0].status, '待证')
   }

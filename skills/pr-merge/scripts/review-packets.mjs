@@ -217,6 +217,7 @@ export function computeReviewRoute({ author, files = [], lightRouteConfigured } 
 export function reconcileFindings({ repo, number, prevHead, prevFindings, settled }, head) {
   const groups = new Map()
   const legacy = [new Set(), new Set()]
+  const inherited = new Set()
   const text = value => typeof value === 'string' && value.trim()
   for (const [index, raw] of [prevFindings, settled].entries()) {
     if (!raw) continue
@@ -230,6 +231,7 @@ export function reconcileFindings({ repo, number, prevHead, prevFindings, settle
     for (const item of Array.isArray(data) ? data : data.items) {
       if (!text(item.id)) throw new Error('发现缺稳定编号')
       if (!groups.has(item.id)) groups.set(item.id, [])
+      if (index === 0 && data.version === 1 && data.head === prevHead) inherited.add(item)
       groups.get(item.id).push(item)
     }
   }
@@ -243,13 +245,16 @@ export function reconcileFindings({ repo, number, prevHead, prevFindings, settle
       ![head, prevHead].includes(r.head) || r.evidence !== rows[0].evidence ||
       r.trigger !== rows[0].trigger || r.impact !== rows[0].impact || r.baseline !== rows[0].baseline)
     const valid = decision && decisions.every(r => r.status === decision.status && text(r.reason) &&
-      (r.status !== '已修' || text(r.retest)) && (r.head === head || r.validThrough === head))
+      (r.status !== '已修' || text(r.retest)) &&
+      (r.head === head || r.validThrough === head ||
+       (inherited.has(r) && r.head === prevHead && r.validThrough == null)))
     // 新裁决须明确指向上轮的依据，同版出现相反意见仍待证。
     const closed = valid && !conflict && rows.every(r => decisions.includes(r) ||
       (r.head === prevHead && prevHead !== head && decision.resolves === r.evidence))
     const uncertain = conflict || decision || rows.some(r => r.status !== '未结')
     const status = closed ? decision.status : (uncertain ? '待证' : '未结')
     items.push({ ...(closed ? decision : rows[0]), id, status, head, sourceHead: rows[0].sourceHead ?? rows[0].head,
+      ...(closed ? { decisionHead: decision.decisionHead ?? decision.head } : {}),
       ...(!closed && rows.length > 1 ? { observations: [...new Set(rows.map(r => JSON.stringify(r)))].map(s => JSON.parse(s)) } : {}) })
   }
   const record = { version: 1, repo, number, head, items }

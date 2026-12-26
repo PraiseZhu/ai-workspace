@@ -114,7 +114,7 @@ out=$(gh api graphql --paginate --slurp -f query='query($o:String!,$r:String!,$n
 4. **按档位补齐当前 head 的结论。**
    - 先区分证据和档位。新记录的 `evidence.tested` 是实际检出对象，`base` 是验证时的对照，`target` 是本次读取的目标，均不能代替最终组合实测。旧记录保留原义。原有独立审测、最终测试和权限要求都满足时复用当前有效结果，不重新派工。
    - `refresh: "base"` 仅指版本失效。按原档位重验 `affected` 关联项及原必测项，未知影响走完整流程。只有目标向前且本地能证明仅变动未涉及的普通说明（docs/notes 下的独立说明）才按无关处理。第 5 步重写前仍须核对档位和当前目标，允许用针对新目标的结果刷新旧版本，档位过时的处理不变。
-   - 原主控一次汇总同版反馈为 JSON 数组，每项写 `id/head/trigger/evidence/impact/baseline/status`（稳定编号、提交、输入、依据、影响、旧版对照、状态）。通过 `--prev-findings` 传上轮完整 `findings`，`--settled` 传本轮补充数组，保留输出供下轮使用。未结、待证不清零。已修写 reason 和 retest，既有未加重、范围外写 reason，解决旧项用 resolves 指向原 evidence。跨版复用须有依据仍有效的证明（validThrough 为当前提交），理由失效标 invalidated。只追未结、待证、回归和受影响项，不重复打回。
+   - 原主控一次汇总同版反馈为 JSON 数组，每项写 `id/head/trigger/evidence/impact/baseline/status`（稳定编号、提交、输入、依据、影响、旧版对照、状态）。通过 `--prev-findings` 传上轮完整 `findings`，`--settled` 传本轮补充数组，保留输出供下轮使用。未结、待证不清零。已修写 reason 和 retest，既有未加重、范围外写 reason，解决旧项用 resolves 指向原 evidence。跨版保留完整上轮裁决及 decisionHead，不能把原复测写成新版本实测。仅有新提交不重开。明确限制适用版本时填 validThrough，理由失效标 invalidated。只追未结、待证、回归和受影响项，不重复打回。
    - `none` 免审：`local-review` 必须是 `completed/success`，不派 Worker，不写检查。
    - `single` 单审：只派 reviewer。
    - `full` 单审 + e2e：派 reviewer 和 tester。
