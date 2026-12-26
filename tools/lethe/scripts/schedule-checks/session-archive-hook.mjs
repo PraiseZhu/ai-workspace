@@ -1,13 +1,35 @@
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { listLocalArchives, recordLocalArchiveCandidates } from '../archive-gate.mjs';
 import { loadFleetConfig } from '../fleet-sweeper.mjs';
 import { listArchivedSessionCleanups, toSweeperPath } from '../merged-cleanup.mjs';
 
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCHEDULE_PRUNE_SCRIPT = join(HERE, '..', 'schedule-prune.mjs');
 const ARCHIVE_RETRY_MS = 30 * 60_000;
 const isArchiveLine = (line) => line.startsWith('ARCHIVE_SESSION|');
 
-export function runSessionArchiveHook({ legacyHook, list = listLocalArchives, listArchivedCleanups = () => [], run = spawnSync, stateDir, nowMs = Date.now() } = {}) {
+function runDailySchedulePruneSubprocess({ stateDir, run = spawnSync } = {}) {
+  const args = [SCHEDULE_PRUNE_SCRIPT, '--daily'];
+  if (stateDir) args.push('--state-dir', stateDir);
+  const res = run(process.execPath, args, { encoding: 'utf8', timeout: 240_000, maxBuffer: 8 * 1024 * 1024 });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error((res.stderr || `退出码 ${res.status}`).trim() || 'schedule-prune 执行失败');
+  }
+  return JSON.parse(res.stdout || '{}');
+}
+
+export function runSessionArchiveHook({
+  legacyHook,
+  list = listLocalArchives,
+  listArchivedCleanups = () => [],
+  schedulePrune = null,
+  run = spawnSync,
+  stateDir,
+  nowMs = Date.now(),
+} = {}) {
   const result = legacyHook
     ? run(process.execPath, [legacyHook], { encoding: 'utf8', timeout: 180_000, maxBuffer: 8 * 1024 * 1024 })
     : { status: 2 };
@@ -26,6 +48,24 @@ export function runSessionArchiveHook({ legacyHook, list = listLocalArchives, li
   let archivedCleanups = [];
   try { archivedCleanups = listArchivedCleanups(); }
   catch (error) { errors.push(`已归档会话分支前置检查失败：${error.message}`); }
+  let pruneLines = [];
+  let pruneWake = false;
+  if (typeof schedulePrune === 'function') {
+    try {
+      const pruneRes = schedulePrune({ stateDir, nowMs, daily: true });
+      if (pruneRes?.shouldWake || pruneRes?.batches?.length || pruneRes?.newPaused?.length) {
+        pruneWake = true;
+        const delCount = pruneRes.totalToDelete ?? (pruneRes.batches || []).reduce((s, b) => s + (b.count ?? b.schedule_ids?.length ?? 0), 0);
+        const pausedCount = pruneRes.newPaused?.length ?? 0;
+        pruneLines = [`SCHEDULE_PRUNE|delete=${delCount}|paused=${pausedCount}`];
+      }
+      for (const devErr of pruneRes?.deviceErrors || []) {
+        errors.push(`定时清理读库失败（${devErr.device}）：${devErr.error}`);
+      }
+    } catch (error) {
+      errors.push(`定时清理前置检查失败：${error.message}`);
+    }
+  }
   let candidates = [...legacyCandidates, ...local];
   if (candidates.length) {
     try { candidates = recordLocalArchiveCandidates(stateDir, candidates, nowMs, { retryMs: ARCHIVE_RETRY_MS }); }
@@ -34,9 +74,9 @@ export function runSessionArchiveHook({ legacyHook, list = listLocalArchives, li
       candidates = [];
     }
   }
-  const output = [...otherLines, ...candidates, ...archivedCleanups];
+  const output = [...otherLines, ...candidates, ...archivedCleanups, ...pruneLines];
   return {
-    status: legacyWork || candidates.length || archivedCleanups.length ? 0 : errors.length > legacyErrorCount ? 1 : 2,
+    status: legacyWork || candidates.length || archivedCleanups.length || pruneWake ? 0 : errors.length > legacyErrorCount ? 1 : 2,
     stdout: output.length ? `${output.join('\n')}\n` : '',
     stderr: errors.length ? `${errors.join('\n')}\n` : '',
   };
@@ -46,7 +86,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     process.env.PATH = toSweeperPath({ path: process.env.PATH });
     const { stateDir } = loadFleetConfig();
-    const result = runSessionArchiveHook({ legacyHook: process.argv[2], stateDir, listArchivedCleanups: () => listArchivedSessionCleanups() });
+    const result = runSessionArchiveHook({
+      legacyHook: process.argv[2],
+      stateDir,
+      listArchivedCleanups: () => listArchivedSessionCleanups(),
+      schedulePrune: ({ stateDir: dir }) => runDailySchedulePruneSubprocess({ stateDir: dir }),
+    });
     if (result.stdout) process.stdout.write(result.stdout);
     if (result.stderr) process.stderr.write(result.stderr);
     process.exitCode = result.status;
