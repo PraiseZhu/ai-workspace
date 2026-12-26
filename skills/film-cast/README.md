@@ -7,18 +7,30 @@
 
 只借鉴做法，未引入第三方代码、素材或服务。
 
+## 出图通道
+
+出图前先读片子画风套装和 midjourney、mivo 技能。没有套装先按 midjourney「建一套风格套装」请用户挑选。按套装通道查配方，缺通道就停下请用户选择。
+
+方向图、锁定图优先用 Mivo MJ v9，只用数字风格码。Mivo 报错或离不开图片风格参考时，出 Iris 网页配方。网页提交和上传图片都要用户当次授权。先确认前单未受理、素材许可、隐私和费用均满足，受理不明时不重复提交。
+
+锁定后补视角走 Mivo 改图。禁用自动选模型入口，禁止自动换模型。逐张按回执记录实际模型、版本和通道。
+
+`start` 必填 `kit`，用 Project Iris 套装编号 id、允许的 channels（可只选一个）、模型 model 和字符串版本 version。旧生成组先用 `bind` 传 `{"kit":{"id":"sample","channels":["mivo-9","mj-web-9"],"model":"midjourney","version":"9"}}`，不覆盖已有绑定。独立的 `import` 挑旧素材流程保留原始来源，不认证为套装生成图。
+
+每次 `add` 都填实际 model、version、channel，包括补视角。与套装任一项不符时拒收，只有用户明确改口才在该张输入中附 `"override":{"quote":"这张改用编辑模型","message":"m1"}`，不能省略实际回执。离线脚本仅核对填报字段。旧图缺版本和通道时用 `supplement` 补录，例如 `{"sha":"该图哈希","model":"midjourney","version":"9","channel":"mivo-9"}`，保留原模型，不能推测来源。`status` 返回 kit 和按图片下标排列的 modelChecks，用户改口记录在对应 images 项中。
+
 ## 操作
 
 用 Node.js 24。在技能目录运行 `node scripts/cast.mjs 工作目录 动作 < 输入.json`。输入只在私有位置准备。每组使用一个不存在的新目录，避免写进旧作品。脚本全程离线，图片由操作者用已获授权的工具生成并逐张检查。失败返回非零，按报错修复，`status` 可随时恢复当前进度。
 
 1. `start` 先列出方向和预计清单。ref 填向用户实际展示的本地参考图路径或素材编号。道具、场景相应更换 kind，可省略 outfits。没有单侧特征时显式填空数组。
    ```json
-   {"kind":"角色","directions":[{"name":"纸","ref":"a.png"},{"name":"布","ref":"b.png"},{"name":"木","ref":"c.png"}],"outfits":["常服"],"details":["左肩扣"]}
+   {"kit":{"id":"sample","channels":["mivo-9","mj-web-9"],"model":"midjourney","version":"9"},"kind":"角色","directions":[{"name":"纸","ref":"a.png"},{"name":"布","ref":"b.png"},{"name":"木","ref":"c.png"}],"outfits":["常服"],"details":["左肩扣"]}
    ```
 2. `choose` 传 `{"picks":["A","C"],"reply":"A 的轮廓，C 的质感"}`。按实际回复记录。
 3. `add` 登记正面。path 相对于调用目录，使用非交错 8 位 RGB 或 RGBA 静态 PNG。checks 的字段见[自查表](references/checklist.md)。以下仅示范格式。
    ```json
-   {"index":0,"path":"front.png","model":"示例模型","prompt":"正面全身，左肩一枚扣子","checks":{"脸":true,"发型":true,"服装":true,"配饰":true,"左右方向":true,"体型":true,"画风":true}}
+   {"index":0,"path":"front.png","model":"midjourney","version":"9","channel":"mivo-9","prompt":"正面全身，左肩一枚扣子","checks":{"脸":true,"发型":true,"服装":true,"配饰":true,"左右方向":true,"体型":true,"画风":true}}
    ```
    展示工作目录中的 images[0].file，返修重复 add。明确同意后 `lock` 传 `{"approved":true,"reply":"就这张","sha":"当前 images[0].sha"}`。按选定图核对清单，如有变化在 lock 同时传完整 outfits 和 details。
 4. 依 labels 数组下标逐张 `add`，从 1 开始，额外传 anchor，值为 lock 返回的 lock 字段。missing 列出缺项。道具和场景也按相应标签补齐。

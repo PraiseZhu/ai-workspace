@@ -2,10 +2,33 @@ import { mkdirSync, renameSync, lstatSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { plan, missing, requireText } from './checklist.mjs'
-import { hash, save, read, png, verify, collect, legacyImage } from './trace.mjs'
+import { hash, save, read, png, modelCheck, verify, collect, legacyImage } from './trace.mjs'
 import { sheet } from './sheet.mjs'
 
+function styleKit(kit) {
+  if (!kit) throw Error('请先建或绑定画风套装')
+  const id = requireText(kit.id, '画风套装编号')
+  const { model, version, channels } = kit
+  if (model !== 'midjourney' || version !== '9' || !Array.isArray(channels) ||
+      !channels.length || !channels.every(c => ['mivo-9', 'mj-web-9'].includes(c)))
+    throw Error('画风套装需要 midjourney 版本 9 和对应通道')
+  return { id, model, version, channels }
+}
+
+function receipt(input) {
+  const model = requireText(input.model, '实际模型')
+  const version = requireText(input.version, '实际版本')
+  const channel = requireText(input.channel, '实际通道')
+  const record = { model, version, channel }
+  if (input.override != null) record.override = {
+    quote: requireText(input.override.quote, '模型不符时的用户原话'),
+    message: requireText(input.override.message, '模型不符时的消息号'),
+  }
+  return record
+}
+
 function start(dir, input) {
+  const kit = styleKit(input.kit)
   const { kind, directions } = input
   if (!Array.isArray(directions) || directions.length !== 3) throw Error('需要三个方向')
   const refs = directions.map(d => ({
@@ -14,7 +37,7 @@ function start(dir, input) {
   if (new Set(refs.map(d => d.name)).size !== 3) throw Error('方向重复')
   const labels = plan(input)
   mkdirSync(dir, { mode: 0o700 })
-  return { kind, directions: refs, labels, images: [], phase: '挑方向' }
+  return { kind, kit, directions: refs, labels, images: [], phase: '挑方向' }
 }
 
 function gaps(state, images) {
@@ -69,8 +92,8 @@ function add(dir, state, input) {
   const bytes = png(input.path)
   const sha = hash(bytes)
   if (state.images.some(img => img?.sha === sha)) throw Error('图片重复')
-  const { prompt, model, checks } = input
-  const image = { prompt, model, checks, sha, anchor: i ? input.anchor : sha,
+  const { prompt, checks } = input
+  const image = { prompt, ...receipt(input), checks, sha, anchor: i ? input.anchor : sha,
     file: randomUUID() + '.png', date: new Date().toISOString() }
   state.images[i] = image
   verify(state, image, i)
@@ -87,7 +110,20 @@ function render(dir, state) {
 
 function advance(dir, state, action, input) {
   const { phase, images } = state
-  if (state.candidates && action === 'choose' && phase === '挑旧图') {
+  // import 是独立的旧素材挑选流程，不把来源不全的素材当成新生成图。
+  if (!state.candidates && ['add', 'lock'].includes(action) && !state.kit)
+    throw Error('请先绑定画风套装（bind）')
+  if (!state.candidates && action === 'bind') {
+    if (state.kit) throw Error('已绑定画风套装')
+    state.kit = styleKit(input.kit)
+  } else if (!state.candidates && action === 'supplement' && state.kit) {
+    const image = images.find(item => item && item.sha === input.sha)
+    if (!image || image.channel || image.version) throw Error('只能补录旧图回执')
+    const record = receipt(input)
+    if (record.model !== image.model.trim()) throw Error('不能改写原模型')
+    Object.assign(image, record)
+    verify(state, image, images.indexOf(image))
+  } else if (state.candidates && action === 'choose' && phase === '挑旧图') {
     chooseLegacy(state, input)
   } else if (state.candidates && action === 'lock' && phase === '锁定') {
     state.confirmation = confirm(input, images[0].sha)
@@ -166,7 +202,8 @@ export function run(dir, action, input = {}, checkOnly = false) {
       save(temp, id)
       renameSync(temp, head)
     }
-    return { ...state, missing: state.candidates ?
+    const modelChecks = (state.candidates ?? state.images).map(image => modelCheck(state.kit, image))
+    return { ...state, modelChecks, missing: state.candidates ?
       gaps(state, state.choice ? state.images : state.candidates) : missing(state),
       wait: ['挑旧图', '挑方向', '锁定', '看总图'].includes(state.phase) }
   } finally {
