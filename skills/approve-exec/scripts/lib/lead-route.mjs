@@ -1,5 +1,6 @@
 // @ts-check
 // 普通任务只采信 get_task_digest 的实际来源。路由名用于核对角色，不代替回执。
+import { verifyPilot758, pilotModel } from './lead-pilot.mjs';
 import { readFileSync } from 'node:fs';
 import { deviceIdForAlias, loadLocalValues } from './session-ref.mjs';
 import { assertRoleAllowed, seat } from './seat-check.mjs';
@@ -84,7 +85,17 @@ function receipt(raw, expected, role, group, parent = null, takeover = false) {
   return { harness, model, provider: route.provider_id, effort: route.effort, session };
 }
 
-export function controller(raw, expected, role) {
+// 仅校验切换后的候选回执。此函数不授予主控资格。
+export function verifyPilotCandidate(raw, expected) {
+  const actual = receipt(raw, expected, '主控', 'praise-decide');
+  const route = parse(raw).current_route;
+  if (actual.model !== pilotModel || actual.provider !== 'anthropic' || actual.effort !== 'high' ||
+      route.harness !== 'claude-code' || route.model_group != null || route.source_kind !== 'device')
+    throw new Error('试点主控身份不符');
+}
+
+/** @param {any} [pilot] */
+export function controller(raw, expected, role, pilot = undefined) {
   const build = role === 'BUILD';
   const actual = receipt(raw, expected, role, build ? 'praise-build' : 'praise-decide');
   const { harness, provider, model, effort } = actual;
@@ -92,6 +103,11 @@ export function controller(raw, expected, role) {
     effort === (build ? 'xhigh' : 'high');
   const google = harness === 'acp' && provider === agy &&
     ((model === neon && effort === 'xhigh') || (!build && model === opus && effort === 'high'));
+  if (role === '主控' && harness === 'cc' && provider === 'anthropic' &&
+      model === pilotModel && effort === 'high' && pilot?.current) {
+    verifyPilot758({ ...pilot, lead: expected }, parse(raw));
+    return actual;
+  }
   if (!native && !google) throw new Error('请核实' + role + '实际引擎、来源、型号和强度');
   return actual;
 }
@@ -101,7 +117,7 @@ export function dispatchGroup(actual, kind, options = {}) {
   const { logicFailed, failure, item } = options;
   if (!['逻辑', '界面', '混合'].includes(kind)) throw new Error('普通派单类型无效');
   if (logicFailed) {
-    if (kind !== '逻辑' || actual.harness !== 'cc')
+    if (kind !== '逻辑' || actual.harness !== 'cc' || actual.provider !== 'anthropic' || actual.model !== opus)
       throw new Error('仅原生 Opus 5.5 可在逻辑单失败后改派');
     // 只接受确认没有创建会话的失败。超时、投递未知或已创建时先对账。
     const result = parse(failure);

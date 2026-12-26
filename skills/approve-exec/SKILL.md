@@ -216,3 +216,9 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
 
 总单仍由各自的 lead 推进，BUILD 验收总单。
+
+## PraiseZhu/ai-workspace#758 单次接续
+
+已定（用户，2026-12-26）。默认关闭。仅 BUILD 按[试点说明](../build-accept/SKILL.md)核验、登记并消费资格后，原生 Sonnet 5.6 High 可接续本轮主控，无 Opus 的失败改派权。其他角色和默认顺序不变。
+
+每次用 get_task_digest 重读原主控，保留 runtime_generation 和完整 current_route。brief、session-request 均传原 --root 和 --item，消息首行、执行类型须与原子单一致。claim 仍核对真实作者。只读原章程，不再 write。已有派发沿用原会话。结果未知先对账。撤销、关单重开、版本漂移或归属不明即停。
