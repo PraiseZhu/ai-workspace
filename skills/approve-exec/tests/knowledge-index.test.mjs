@@ -10,8 +10,14 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createIndex, query, summary, diffIndex } from '../scripts/lib/knowledge-index.mjs';
 import { productSummary } from '../scripts/lib/repo-card.mjs';
 
-const fixtures = fileURLToPath(new URL('./fixtures/knowledge-index/', import.meta.url));
-const replay = JSON.parse(readFileSync(join(fixtures, 'replay.json')));
+// 独立期望表，不从待测选择逻辑生成。
+const replay = [
+  {"label":"规则修订","task":{"scope":["rules/R26.md"]},"required":[],"candidates":["R26"]},
+  {"label":"路径加点名","task":{"scope":["src/common.js"],"named":[{"id":"R26","mode":"改动"},{"id":"R27","mode":"保持"}]},"required":["R26","R27"],"candidates":["R1","R2","R3","R4","R5","R6","R7","R8","R9","R10","R11","R12","R13","R14","R15","R16","R17","R18","R19","R20","R21","R22","R23","R24","R25"]},
+  {"label":"只读","task":{"readOnly":["rules/R27.md"]},"required":[],"candidates":["R27"]},
+  {"label":"改名与实际改动","task":{"renames":[["src/old.js","src/new.js"]],"changed":["src/extra.js"]},"required":[],"candidates":["R1","R2","R3"]},
+  {"label":"单项","task":{"scope":["src/old.js"]},"required":[],"candidates":["R1"]}
+];
 const cli = fileURLToPath(new URL('../scripts/knowledge-index.mjs', import.meta.url));
 const repo = 'demo/rules';
 const rule = id => ({ id, file: 'rules/' + id + '.md', status: 'active', revision: 'v1', paths: [] });
@@ -184,7 +190,14 @@ test('同机等结果冷暖回放，每组各 30 次', { skip: process.env.KNOWL
     channel(name).subscribe(listener);
     t.after(() => channel(name).unsubscribe(listener));
   }
-  copyFileSync(join(fixtures, 'check.mjs'), join(root, 'check.mjs'));
+  writeFileSync(join(root, 'check.mjs'), `// 仅供旧 productSummary 离线计时。合成仓的固定检查器，不属于新索引。
+import { readFileSync } from 'node:fs';
+const raw = readFileSync('knowledge.json');
+const paths = process.argv.slice(process.argv.indexOf('--for-files') + 1);
+const ids = JSON.parse(raw).rules.filter(r => r.status === 'active' &&
+  [r.file, ...r.paths].some(p => paths.includes(p))).map(r => r.id);
+console.log(JSON.stringify({ ids, bytes: raw.length }));
+`);
   const card = { product_rules: { check: 'check.mjs' } };
   for (const sample of replay) {
     const { task, label } = sample;
