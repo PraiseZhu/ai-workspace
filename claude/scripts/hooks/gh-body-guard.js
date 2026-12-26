@@ -64,7 +64,7 @@ const PREFIX_VALUES = {
 function commandIndex(words) {
   let i = 0;
   while (i < words.length) {
-    if (/^(?:[A-Za-z_]\w*=|(?:then|do|if|!|\{)$)/.test(words[i])) { i++; continue; }
+    if (/^(?:[A-Za-z_]\w*=|(?:then|do|if|else|elif|while|until|!|\{)$)/.test(words[i])) { i++; continue; }
     const prefix = path.basename(words[i]);
     if (!Object.hasOwn(PREFIX_VALUES, prefix)) break;
     i++;
@@ -81,15 +81,34 @@ function commandIndex(words) {
 
 const shellName = word => /^(?:ba|z|da|k)?sh$/.test(path.basename(word ?? ''));
 
-function adminMerge(words, depth) {
-  let i = commandIndex(words);
-  // 只递归分析显式 -c 的静态脚本文本，绝不调用解释器。
-  if (shellName(words[i])) {
-    for (i++; /^[-+]/.test(words[i] ?? ''); i++) {
-      if (words[i] === '--') break;
-      if (/^[-+][oO]$/.test(words[i])) { i++; continue; }
-      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[i])) return hasAdminMerge(words[i + 1] ?? '', depth + 1);
+// -c 的脚本、-s 的位置参数、选项值和脚本文件不能混为一谈。
+function shellInput(words, program) {
+  let stdin = false, inline = false, i = program + 1;
+  for (; i < words.length; i++) {
+    const flag = words[i];
+    if (flag === '--') { i++; break; }
+    if (flag === '-') { stdin = true; break; }
+    if (!/^[-+]/.test(flag)) break;
+    if (flag.startsWith('--')) {
+      if (flag === '--rcfile' || flag === '--init-file') i++;
+      continue;
     }
+    if (flag.startsWith('-')) {
+      if (flag.includes('c')) inline = true;
+      if (flag.includes('s')) stdin = true;
+    }
+    if (/[oO]$/.test(flag)) i++;
+  }
+  if (inline) return { script: words[i] ?? '', stdin: false };
+  return { stdin: stdin || i >= words.length };
+}
+
+function adminMerge(words, depth, strings) {
+  let i = commandIndex(words);
+  if (shellName(words[i])) {
+    const input = shellInput(words, i);
+    if (input.stdin) return strings.some(body => hasAdminMerge(body, depth + 1));
+    return input.script !== undefined && hasAdminMerge(input.script, depth + 1);
   }
   if (!/(?:^|\/)gh$/.test(words[i++] ?? '')) return false;
   for (const verb of ['pr', 'merge']) {
@@ -112,14 +131,15 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
   if (depth > 32) return command.includes('--admin');
   const words = [];
   let word = '', quote = '', started = false, redirect = false;
-  const documents = [];
+  let documents = [], strings = [], arithmetic = false;
   let delimiter = null, firstDocument = 0;
   function flush() {
     if (!started) return;
     if (delimiter) {
       documents.push({ ...delimiter, marker: word });
       delimiter = null;
-    } else if (!redirect) words.push(word);
+    } else if (redirect === 'string') strings.push(word);
+    else if (!redirect) words.push(word);
     redirect = false;
     word = '';
     started = false;
@@ -140,16 +160,22 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
       if (next !== '\n') { word += next; started = true; }
     } else if (!quote && c === end) {
       flush();
-      if (adminMerge(words, depth)) return true;
+      if (adminMerge(words, depth, strings)) return true;
       const outer = frames.pop();
       words.length = 0;
       for (const arg of outer.words) words.push(arg);
-      ({ word, quote, redirect, started } = outer);
+      ({ word, quote, redirect, started, documents, firstDocument, delimiter, strings, arithmetic } = outer);
     } else if (quote !== "'" && (c === '\x60' || (c === '$' && command[i + 1] === '(') || (!quote && c === '('))) {
       const substitution = c !== '(';
       if (c === '$') i++;
       frames.push({ end: c === '\x60' ? c : ')', words: words.splice(0),
+        documents, firstDocument, delimiter, strings, arithmetic,
         word: substitution ? word + '$()' : word, quote, redirect, started: substitution || started });
+      arithmetic = c === '(' && (arithmetic || command[i + 1] === '(' || command[i - 1] === '(');
+      documents = [];
+      strings = [];
+      firstDocument = 0;
+      delimiter = null;
       word = quote = '';
       started = redirect = false;
     } else if (quote) {
@@ -160,28 +186,35 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
       started = true;
     } else if (c === '#' && !started) {
       while (i + 1 < command.length && command[i + 1] !== '\n') i++;
+    } else if (arithmetic && (c === '<' || c === '>')) {
+      // 算术移位不是重定向，不能消耗后续脚本行。
+      continue;
     } else if (c === '>' || c === '<' || (c === '&' && command[i + 1] === '>')) {
       // 文件描述符、操作符和目标均不属于 gh 参数。2>&1 的 & 不分隔命令。
       if (/^\d+$/.test(word)) { started = false; word = ''; }
       flush();
       if (c === '&') i++;
-      if (c === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+      if (command.startsWith('<<<', i)) {
+        redirect = 'string';
+        i += 2;
+        continue;
+      }
+      if (c === '<' && command[i + 1] === '<') {
         delimiter = { stripTabs: command[i + 2] === '-', quoted: false };
         i += delimiter.stripTabs ? 2 : 1;
-      } else if (command[i + 1] === command[i]) i += command[i + 2] === '<' ? 2 : 1;
+      } else if (command[i + 1] === command[i]) i++;
       if (['&', '|'].includes(command[i + 1])) i++;
       redirect = true;
     } else if (/[\s;&|)\n]/.test(c)) {
       flush();
       if (/[;&|)\n]/.test(c)) {
-        if (adminMerge(words, depth)) return true;
+        if (adminMerge(words, depth, strings)) return true;
         if (firstDocument < documents.length) {
           const program = commandIndex(words);
-          const readsScript = shellName(words[program]) &&
-            words.slice(program + 1).every(flag => flag.startsWith('-') && !flag.includes('c'));
+          const readsScript = shellName(words[program]) && shellInput(words, program).stdin;
           while (firstDocument < documents.length) documents[firstDocument++].shell = readsScript;
         }
-        words.length = 0;
+        words.length = strings.length = 0;
         redirect = false;
         if (c === '\n' && documents.length) {
           for (const doc of documents) {
@@ -206,7 +239,7 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
     }
   }
   flush();
-  return adminMerge(words, depth);
+  return adminMerge(words, depth, strings);
 }
 
 /** 返回拒绝原因；没问题返回 null。 */
