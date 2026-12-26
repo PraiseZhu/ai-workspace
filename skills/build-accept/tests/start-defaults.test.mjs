@@ -1021,3 +1021,25 @@ test('#714 SC1 SC5 独立单开关只改变跟进资料，首条和验收归属�
   issue.body = issue.body.replace(scope[0], 'other/file.ts');
   assert.deepEqual(run('canvas'), run());
 });
+
+test('任务知识仅替换新直派跟进中的专业说明，保留首行和接管归属', () => {
+  const repo = 'PraiseZhu/ai-workspace';
+  const root = repo + '#11';
+  const issue = { title: '派发', user: { login: 'PraiseZhu' },
+    body: '> 独立 issue · 执行类型 逻辑 · 对应 1 个 PR（PR 指向 main）\n## 范围（可改）\n- `skills/build-accept/scripts/start.mjs`：复核' };
+  const knowledge = { repo, ref: root, newTask: true, author: issue.user.login, roles: { executor: { specialty: true } } };
+  const run = (k, extra) => startRequest({ root, device: 'local', acceptor: 'local:build',
+    userWords: '复核', childCount: 0, gh: () => issue, now: NOW, specialty: 'workspace', knowledge: k, ...extra });
+  const old = run();
+  const next = run(knowledge);
+  assert.match(next.followup_message, /任务知识 executor[^]*specialty:dispatch/);
+  assert.doesNotMatch(next.followup_message, /专业说明/);
+  assert.deepEqual({ ...next, followup_message: old.followup_message }, old);
+  for (const changes of [{ newTask: false }, { roles: {} }, { ref: repo + '#12' }, { repo: 'other/app' }])
+    assert.deepEqual(run({ ...knowledge, ...changes }), old);
+  assert.deepEqual(run(knowledge, { specialty: '' }), run(undefined, { specialty: '' }));
+  issue.user.login = 'another';
+  assert.deepEqual(run(knowledge), run());
+  delete issue.user;
+  assert.deepEqual(run(knowledge), run());
+});

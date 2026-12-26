@@ -511,6 +511,25 @@ test('#523 输出包含 test_route，且审查与测试派工包都写明只传 
   assert.match(out.e2e, /只传 model_group="praise-e2e"（真机手测传 "praise-handtest"），禁止写死 model/)
 })
 
+test('任务知识按审测角色和提交独立取用，不复用执行包或预置结论', () => {
+  const repo = 'PraiseZhu/ai-workspace'
+  const issue = repo + '#11'
+  const scope = ['skills/approve-exec/scripts/batch.mjs']
+  const roles = { reviewer: { specialty: true }, tester: { specialty: true } }
+  const knowledge = { repo, ref: issue, head: HEAD, pr: 12, newTask: true, author: 'PraiseZhu', roles, scope }
+  const run = k => buildPackets({ repo, number: 12, author: AGY, issue, files: [{ filename: scope[0] }],
+    knowledge: k, specialty: 'workspace' }, { head: HEAD, base: 'main', login: 'PraiseZhu' })
+  const old = run()
+  const next = run(knowledge)
+  assert.match(next.review, /任务知识 reviewer[^]*决定：子单由主控验收/)
+  assert.doesNotMatch(next.review, /反例核对：/)
+  assert.match(next.e2e, /任务知识 tester[^]*反例核对：对比首行/)
+  assert.doesNotMatch(next.e2e, /决定：子单/)
+  assert.equal(run({ ...knowledge, roles: { reviewer: roles.reviewer } }).e2e, old.e2e)
+  assert.deepEqual(run({ ...knowledge, head: PREV }), old)
+  assert.deepEqual({ ...next, review: old.review, e2e: old.e2e }, old)
+})
+
 test('按编号继承，重复意见合并，失效或冲突不能清空必修项', () => {
   const finding = { id: 'F1', head: PREV, trigger: '空输入', evidence: 'case-1', impact: '漏报', baseline: '旧版正常', status: '未结' }
   const fixed = { ...finding, head: HEAD, status: '已修', reason: '补判空', retest: 'case-1 通过', resolves: finding.evidence }
