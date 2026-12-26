@@ -142,53 +142,38 @@ function extractEffectiveSource(readback) {
   return {label: null, obj: null};
 }
 
+function settingValues(obj, field) {
+  if (!record(obj)) return [];
+  const formats = [obj.modelFormat, obj.body?.modelFormat];
+  const payloads = [obj.payload, obj.body?.payload];
+  let values;
+  if (field === 'version') {
+    values = [obj.version, obj.modelVersion, ...formats.flatMap(f => [f?.version, f?.v, f?.niji])];
+  } else if (field === 'ratio') {
+    values = [obj.ratio, obj.imgRatio, obj.aspectRatio, obj.size, ...payloads.flatMap(p => [p?.imgRatio, p?.ratio])];
+  } else {
+    values = [obj.count, obj.n, ...payloads.flatMap(p => [p?.n, p?.count])];
+  }
+  return values.filter(value => value !== undefined).map(value => nonempty(value) ? value.trim() : value);
+}
+
 function pickVersion(obj) {
-  if (!record(obj)) return null;
-  for (const candidate of [
-    obj.version,
-    obj.modelVersion,
-    obj.modelFormat?.version,
-    obj.modelFormat?.v,
-    obj.modelFormat?.niji,
-    obj.body?.modelFormat?.version,
-    obj.body?.modelFormat?.v,
-    obj.body?.modelFormat?.niji,
-  ]) {
-    if (nonempty(candidate)) return candidate.trim();
-  }
-  return null;
+  return settingValues(obj, 'version').find(nonempty) ?? null;
 }
 
-function pickRatio(obj) {
-  if (!record(obj)) return null;
-  for (const candidate of [
-    obj.ratio,
-    obj.imgRatio,
-    obj.aspectRatio,
-    obj.size,
-    obj.payload?.imgRatio,
-    obj.payload?.ratio,
-    obj.body?.payload?.imgRatio,
-    obj.body?.payload?.ratio,
-  ]) {
-    if (nonempty(candidate)) return candidate.trim();
+// A request is a constraint, never a substitute for a missing effective setting.
+function verifySettings(readback, effective) {
+  const sources = [effective, readback.request, ...settingsSources(readback).map(([, obj]) => obj)];
+  const verified = {};
+  const conflicts = [];
+  for (const field of ['version', 'ratio', 'count']) {
+    const [value] = settingValues(effective, field);
+    const valid = field === 'count' ? Number.isSafeInteger(value) && value > 0 : nonempty(value);
+    const mismatch = sources.some(obj => settingValues(obj, field).some(v => v !== value));
+    if (mismatch) conflicts.push('consistent ' + field);
+    verified[field] = valid && !mismatch ? value : null;
   }
-  return null;
-}
-
-function pickCount(obj) {
-  if (!record(obj)) return null;
-  for (const candidate of [
-    obj.count,
-    obj.n,
-    obj.payload?.n,
-    obj.payload?.count,
-    obj.body?.payload?.n,
-    obj.body?.payload?.count,
-  ]) {
-    if (Number.isSafeInteger(candidate) && candidate >= 1) return candidate;
-  }
-  return null;
+  return {...verified, conflicts};
 }
 
 function pickBindings(readback, effectiveObj) {
@@ -525,7 +510,8 @@ export function buildCapabilityRecord(input) {
   const tools = Array.isArray(plugin.tools) ? plugin.tools : [];
   const readbackCompleted = nonempty(readback.status) && COMPLETED_STATUSES.has(readback.status);
   const {label: effLabel, obj: effObj} = extractEffectiveSource(readback);
-  const rbVersion = readbackCompleted ? pickVersion(effObj) : null;
+  const verified = verifySettings(readback, readbackCompleted ? effObj : null);
+  const {version: rbVersion, ratio: rbRatio, count: rbCount} = verified;
   if (rbVersion && nonempty(req.modelVersion) && req.modelVersion.trim() !== rbVersion) {
     conflicts.push('modelVersion');
   }
@@ -539,12 +525,11 @@ export function buildCapabilityRecord(input) {
   if (rawAbility && !ability) conflicts.push('ability');
   for (const source of [req.plugin, plugin, req.readback, readback]) {
     if (!record(source)) continue;
-    for (const [key, expected] of Object.entries({namespace, channel, instance, task, model, modelVersion, pluginVersion})) {
+    for (const [key, expected] of Object.entries({pluginId, namespace, channel, instance, task, model, modelVersion, pluginVersion})) {
       if (source[key] !== undefined && source[key] !== expected) conflicts.push(key);
     }
   }
   for (const source of [req.readback, readback]) {
-    if (source?.pluginId !== undefined && source.pluginId !== pluginId) conflicts.push('pluginId');
     for (const version of [source?.runtimeVersion, source?.runtime?.version]) {
       if (nonempty(version) && version !== pluginVersion) conflicts.push('pluginVersion');
     }
@@ -603,16 +588,8 @@ export function buildCapabilityRecord(input) {
 
   // 1. parameters (参数可锁)
   const paramSchema = hasStructuredParamSchema(tools, ability);
-  const rbRatio = readbackCompleted ? pickRatio(effObj) : null;
-  const rbCount = readbackCompleted ? pickCount(effObj) : null;
   const {ratios, counts, versionAllowed} = parameterLimits(plugin, ability, modelVersion);
-  const paramMissing = [];
-  for (const [, source] of settingsSources(readback)) {
-    for (const [field, get, expected] of [['version', pickVersion, rbVersion], ['ratio', pickRatio, rbRatio], ['count', pickCount, rbCount]]) {
-      const actual = get(source);
-      if (actual !== null && actual !== expected) paramMissing.push('consistent ' + field);
-    }
-  }
+  const paramMissing = [...verified.conflicts];
   if (!versionAllowed) paramMissing.push('supported version');
   if (rbRatio && !ratios.includes(rbRatio)) paramMissing.push('supported ratio');
   if (rbCount && !counts.includes(rbCount)) paramMissing.push('supported count');
@@ -644,7 +621,7 @@ export function buildCapabilityRecord(input) {
       record(item)
       && [item.id, item.assetId, item.fileId, item.sha256, item.ref].some(nonempty)
       && [item.role, item.slot, item.target].some(nonempty)
-      && (!roleSchema.values.length || roleSchema.values.includes(item.role ?? item.slot ?? item.target)),
+      && roleSchema.values.includes(item.role ?? item.slot ?? item.target),
     );
   const bindingMissing = [];
   if (!bindingSchema.length) bindingMissing.push('plugin structured binding schema');
@@ -714,7 +691,7 @@ export function buildCapabilityRecord(input) {
   // 4. readback (回读有效设置)
   const pollTool = findTool(tools, ['aigc_poll', 'read_task']);
   const rbInputsField = readbackCompleted ? pickBindings(readback, effObj) : {label: null, items: null};
-  const readbackMissing = [];
+  const readbackMissing = [...verified.conflicts];
   if (!pollTool) readbackMissing.push('plugin readback tool (aigc_poll)');
   if (!readbackCompleted) readbackMissing.push('completed task readback');
   else {
@@ -830,7 +807,7 @@ export function buildCapabilityRecord(input) {
   // 9. fee (单价)
   const declarations = pricingDeclarations(tools, ability);
   const pricingSchema = declarations.map(d => d.path);
-  const rbFee = readbackCompleted ? pickFee(readback, effObj, rbCount) : null;
+  const rbFee = readbackCompleted && !verified.conflicts.length ? pickFee(readback, effObj, rbCount) : null;
   let feeEv;
   if (!pricingSchema.length && !rbFee) {
     feeEv = {
@@ -846,6 +823,7 @@ export function buildCapabilityRecord(input) {
       source: pricingSchema.join('; ') || rbFee.path,
       reason: !pricingSchema.length ? 'missing pricing declaration'
         : !readbackCompleted ? 'missing completed task readback'
+        : verified.conflicts.length ? 'missing ' + verified.conflicts.join(', ')
         : !rbFee ? 'missing readback.fee' : 'fee conflicts with declared price',
     };
   } else {

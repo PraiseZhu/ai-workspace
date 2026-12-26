@@ -86,7 +86,7 @@ node skills/mivo/scripts/capability.mjs \
 | `maxInputs`（输入张数上限） | 取插件工具 `resources.maxItems` 与能力 Schema `maxItems`、版本及模式上限的交集，模式不明时取最小上限 | `true` | 已核实：`mivo.image.nano` 上限 14（Pro/Flash 10）、`mivo.image.seedream` 10、`mivo.image.gpt` 10、`mivo.image.midjourney` 5 |
 | `fee`（单价） | 核对能力定价字段及已完成回读中的非负整数费用字段（`fee`/`unitPrice`/`cost`/`credits`） | `unsupported` | 插件详情、能力 Schema 与 `aigc_poll` 回读均无单价/扣费字段；走能力记录路径时按 `capability.fee: unsupported` 停下（无法凭实例填合法 `intent.fee` 时另报 `fee: invalid`） |
 
-所有生成参数、绑定和防重声明必须来自同一个生成入口。按 `aigc_run`、`generate`、`aigc_immediately` 的顺序取第一个已声明入口，不能从其他入口补证。插件、工具与对应模型声明的比例、张数和可见性取交集。请求中有防重键或可见性时，已完成任务的回读必须与之相符。可见性只放行已完成任务实际回显的值。角色声明来自多个来源时取交集。当前计划不锁定模式，即使旧任务采用编辑或混合模式，也按各模式中最小的输入上限检查。
+所有生成参数、绑定和防重声明必须来自同一个生成入口。按 `aigc_run`、`generate`、`aigc_immediately` 的顺序取第一个已声明入口，不能从其他入口补证。插件、工具与对应模型声明的比例、张数和可见性取交集。请求中有防重键或可见性时，已完成任务的回读必须与之相符。可见性只放行已完成任务实际回显的值。角色声明来自多个来源时取交集，交集为空时不确认逐图绑定。请求只能用于比对，不能补齐回读。请求和各处有效设置中的版本、比例或张数冲突时，参数、回读与费用均按未核实处理。当前计划不锁定模式，即使旧任务采用编辑或混合模式，也按各模式中最小的输入上限检查。
 
 费用需要定价声明和已完成回读同时佐证。单价 `unitPrice` 乘以回读张数得到总额，`fee`、`cost` 和 `credits` 按总额核对。各项须一致，并符合声明的固定值、枚举和范围。`evidence.fee.count` 记录核实张数，`value` 记录总额。计划张数或总额不符就停下，旧记录缺张数时仅允许单张。
 

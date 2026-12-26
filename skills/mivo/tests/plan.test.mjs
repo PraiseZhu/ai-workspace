@@ -521,3 +521,20 @@ test('SC3 chat routes enforce verified versions and version-specific input limit
   assert.equal(overPro.action, 'stop');
   assert.ok(overPro.differences.some(d => d.path === 'refs' && d.code === 'count'));
 });
+
+test('SC3 chat mode limits also constrain inline claims and records with a wider limit', () => {
+  const req = fixture('concept', 'midjourney', '--v 8.2');
+  for (const item of [req.intent, req.actual, req.capability]) {
+    Object.assign(item, {channel: 'chat', instance: 'mivo:xd'});
+  }
+  const {capability, ...request} = req;
+  const fromRecord = {...request, capabilityRecord: capabilityRecordFixture({capability}),
+    runtime: {namespace: 'xd', pluginVersion: '0.1.0'}};
+  for (const input of [req, fromRecord]) {
+    assert.equal(evaluate(input).action, 'stop');
+    const single = structuredClone(input);
+    single.intent.refs.pop();
+    single.actual.refs.pop();
+    assert.equal(evaluate(single).action, 'reserve');
+  }
+});

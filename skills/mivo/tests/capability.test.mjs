@@ -563,3 +563,47 @@ test('SC2 readback narrows visibility, role slots and fee scope', () => {
   assert.equal(fee.value, 8);
   assert.equal(fee.count, 4);
 });
+
+test('SC2 bindings require a shared declared role even when no roles survive', () => {
+  const plugin = syntheticFullPlugin();
+  const readback = syntheticFullReadback();
+  const ability = {id: readback.result.capability, request: {resources: [{id: 'mask'}]}};
+  const props = plugin.ghost.tools[0].parameters.properties;
+  for (const input of [{plugin, readback, ability}, {plugin, readback}]) {
+    if (!input.ability) {
+      delete props.resources.items.properties.role;
+      props.bindings = {type: 'array'};
+    }
+    const rec = buildCapabilityRecord(input);
+    assert.equal(rec.evidence.roles.result, 'unsupported');
+    assert.equal(rec.evidence.bindings.result, 'unverified');
+    assert.equal(rec.capability.bindings, 'unverified');
+  }
+});
+
+test('SC2 a conflicting request or effective snapshot invalidates dependent evidence', () => {
+  const plugin = syntheticFullPlugin();
+  for (const source of ['request', 'actual', 'effectiveParams', 'params', 'settings']) {
+    for (const conflict of [{version: 'other'}, {ratio: '1:1'}, {count: 4}, {payload: {n: 4}}]) {
+      const readback = syntheticFullReadback();
+      readback.result[source] = conflict;
+      readback.result.billing = {unitPrice: 2};
+      const rec = buildCapabilityRecord({plugin, readback});
+      for (const field of ['parameters', 'readback']) {
+        assert.equal(rec.evidence[field].result, 'unverified', source + '.' + field);
+        assert.equal(rec.capability[field], 'unverified');
+      }
+      if (conflict.count || conflict.payload) {
+        assert.equal(rec.evidence.fee.result, 'unverified');
+        assert.equal(rec.evidence.fee.value, null);
+        assert.equal(rec.evidence.fee.count, undefined);
+      }
+    }
+  }
+  const readback = syntheticFullReadback();
+  readback.result.request = {version: readback.result.effectiveSettings.version, ratio: '9:16', count: 1};
+  const rec = buildCapabilityRecord({plugin, readback});
+  for (const field of ['parameters', 'readback', 'fee']) assert.equal(rec.evidence[field].result, true);
+  delete readback.result.effectiveSettings.count;
+  assert.equal(buildCapabilityRecord({plugin, readback}).evidence.parameters.result, 'unverified');
+});

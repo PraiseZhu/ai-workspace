@@ -25,7 +25,10 @@ function resolveRouteForChannel(route, plan) {
   const max = (record(chat.maxByVersion) && nonempty(plan.version) && Number.isSafeInteger(chat.maxByVersion[plan.version]))
     ? chat.maxByVersion[plan.version]
     : (Number.isSafeInteger(chat.max) ? chat.max : route.max);
-  return {...route, ...(versions ? {versions} : {}), max};
+  // A wider inline claim cannot select a mode for a chat-specific version.
+  const modeMax = chat.versions?.includes(plan.version) && record(chat.maxByMode)
+    ? Math.min(...Object.values(chat.maxByMode)) : max;
+  return {...route, ...(versions ? {versions} : {}), max: Math.min(max, modeMax)};
 }
 
 function validatePlan(plan, route, fail) {
@@ -146,7 +149,7 @@ function resolveCapability(plan, request, options, fail) {
   const feeEv = ev.fee;
   if (!(feeEv?.result === true && Number.isSafeInteger(feeEv.value) && feeEv.value >= 0)) {
     fail('capability.fee', feeEv?.result === 'unsupported' ? 'unsupported' : 'unverified');
-  } else if (feeEv.value !== plan.fee || (feeEv.count ?? 1) !== plan.count) {
+  } else if (feeEv.value !== plan.fee || (Object.hasOwn(feeEv, 'count') ? feeEv.count : 1) !== plan.count) {
     fail('capability.fee', 'mismatch');
   }
   return {checked: false, cap};
