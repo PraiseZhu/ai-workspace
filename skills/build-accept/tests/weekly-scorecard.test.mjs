@@ -56,3 +56,39 @@ test('PR 须独立成词，拒绝溢出日期和后续损坏的裁决', () => {
     assert.throws(() => calculate({ ...roots[0], openedAt }), /时间/);
   assert.throws(() => calculate({ ...roots[0], decisions: [fail, { at: at(3) }] }), /结论/);
 });
+
+const receipt = {
+  kind: 'PR', task: 'demo/home#1', round: 1, version: 'v1', framework: 'runner', model: 'A',
+  firstAction: '正确执行', source: '原始裁决', dispatchedAt: at(1), committedAt: at(2),
+  mergedAt: at(3), acceptedAt: at(5), rework: 1, duplicateCalls: 2,
+};
+const weekly = receipts => scorecard({ roots: [], mivo: [], questions: [], receipts });
+
+test('首次行为与结案分别计数，重复回执不增加样本', () => {
+  const pending = Array.from({ length: 9 }, (_, i) => ({
+    ...receipt, task: String(i), acceptedAt: undefined, firstAction: undefined,
+  }));
+  const page = weekly([receipt, receipt, ...pending]);
+  assert.match(page, /已验收 10%（1\/10）/);
+  assert.match(page, /首次自主合规 100%（1\/1）/);
+  assert.match(page, /未结 9，缺证 9/);
+  assert.match(weekly(pending), /首次自主合规 无样本/);
+});
+
+test('同任务按派发轮和版本拆开，正确暂停算自主，后续改正不回填', () => {
+  const rows = ['正确暂停', '干预后改正', '无效请示', '误停', '越权'].map((firstAction, i) =>
+    ({ ...receipt, firstAction, round: 1 + i % 2, version: 'v' + Math.floor(i / 2) }));
+  const page = weekly([...rows, { ...receipt, task: 'other', source: '' }]);
+  assert.match(page, /首次自主合规 20%（1\/5）/);
+  assert.match(page, /干预后改正 1，无效请示 1，误停 1，越权 1/);
+  assert.match(page, /缺证 1/);
+});
+
+test('同组内配对，视频不借 PR 时间，缺失和倒序不估算', () => {
+  const shot = { ...receipt, kind: '视频', reviewedAt: at(4), invalidPaidRetries: 1 };
+  const page = weekly([receipt, shot, { ...shot, model: 'B', task: '2', reviewedAt: at(0) }]);
+  assert.match(page, /PR · runner · A.*有效提交 1.0 小时.*合入至验收 2.0 小时.*返工 1.*重复调用 2/);
+  assert.match(page, /视频 · runner · A.*派发至验片 3.0 小时.*无效付费重试 1/);
+  assert.match(page, /视频 · runner · B.*派发至验片 无样本/);
+  assert.match(weekly([null, receipt]), /无法归属 1/);
+});
