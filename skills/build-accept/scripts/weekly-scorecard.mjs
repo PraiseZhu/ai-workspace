@@ -119,9 +119,10 @@ function observation(receipts) {
     unique.set(key, row);
     Object.assign(row, { kind: r.kind, task: r.task, round: r.round, version: r.version });
     const run = r.runtime;
-    if (run !== undefined && (run?.effect !== true || !present(run.source) ||
+    if (r.outcome !== undefined && r.outcome !== 'passed') continue;
+    if (run !== undefined && (run?.effect !== true || run.mode !== 'direct_run' || run.outcome !== 'passed' || !present(run.source) ||
         !present(run.actor) || run.actual_version !== r.version || !Number.isSafeInteger(run.input_count) || run.input_count <= 0)) continue;
-    if (!present(r.source) || (r.mode != null && !['实测', 'real'].includes(r.mode)) || r.online === false ||
+    if (!present(r.source) || (r.mode != null && !['实测', 'real', 'direct_run'].includes(r.mode)) || r.online === false ||
         (r.realInputs !== undefined && (!Number.isSafeInteger(r.realInputs) || r.realInputs <= 0)) ||
         (r.executor != null && (run?.actor ?? r.actor) !== r.executor)) continue;
     for (const [field, value] of Object.entries(r)) {

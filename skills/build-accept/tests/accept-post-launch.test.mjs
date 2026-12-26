@@ -614,7 +614,7 @@ test('原终验入口区分待核、缺证、无实际运行和真实首轮', as
       Object.assign(closeout.prs[prRef].deploy, { environment: 'service', status: 'done', loaded: true,
         expected_version: head, actual_version: head, enabled: true });
       Object.assign(closeout.prs[prRef].first_run, { environment: 'service', version: head, actor: 'executor',
-        mode: 'real', status: 'done', online: true, input_count: 2, output_count: 2, passed: true });
+        mode: 'direct_run', outcome: 'passed', status: 'done', online: true, input_count: 2, output_count: 2, passed: true });
     }
     const run = () => apply(f.gh, root, {
       revision, sc: [{ id: 'SC1', result: '通过', ...row }],
@@ -631,13 +631,13 @@ test('原终验入口区分待核、缺证、无实际运行和真实首轮', as
 });
 
 test('有通过文字也不能把零输入或离线首轮记作真实效果', () => {
-  for (const change of [{ input_count: 0 }, { online: false }, { version: 'old' }, { mode: 'drill' }]) {
+  for (const change of [{ input_count: 0 }, { online: false }, { version: 'old' }, { mode: 'cited', source_actor: 'lead' }]) {
     const f = makeParentFixture({ scLines: ['- [ ] SC1 核对任务是否已处理。验证：github-live'] });
     const closeout = fullCloseout();
     Object.assign(closeout.prs[prRef].deploy, { environment: 'service', status: 'done', loaded: true,
       expected_version: head, actual_version: head, enabled: true });
     Object.assign(closeout.prs[prRef].first_run, { environment: 'service', version: head, actor: 'executor',
-      mode: 'real', status: 'done', online: true, input_count: 2, output_count: 2, passed: true, ...change });
+      mode: 'direct_run', outcome: 'passed', status: 'done', online: true, input_count: 2, output_count: 2, passed: true, ...change });
     assert.throws(() => apply(f.gh, root, {
       revision: inspect(f.gh, root).revision, sc: [{ id: 'SC1', result: '通过', evidence: '已完成' }],
       closeout_schema: 1, closeout,

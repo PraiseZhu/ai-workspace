@@ -729,10 +729,10 @@ test('合入、已加载、已运行、效果分开，失配与部分可用不�
   const deploy = { ...step('应用'), status: 'done', environment: 'service', loaded: true,
     enabled: true, actual_version: head, rollback: true };
   const first = { ...step('首轮'), status: 'done', environment: 'service', version: head,
-    mode: 'real', online: true, input_count: 2, output_count: 1, actor: 'executor', passed: true };
+    mode: 'direct_run', outcome: 'passed', online: true, input_count: 2, output_count: 1, actor: 'executor', passed: true };
   for (const [change, status] of [
     [{}, '效果已核实'], [{ output_count: undefined }, '已运行，效果待核'],
-    [{ mode: 'drill' }, '已加载，运行待核'], [{ environment: 'mac' }, '已加载，运行待核'],
+    [{ mode: 'cited', source_actor: 'lead' }, '已加载，运行待核'], [{ environment: 'mac' }, '已加载，运行待核'],
     [{ online: false }, '已加载，运行待核'], [{ input_count: 0 }, '已加载，运行待核'],
     [{ version: other }, '已加载，运行待核'], [{ status: 'not_needed' }, '不适用'],
   ]) {

@@ -127,10 +127,10 @@ test('手工 PR 按已有时间配对，矛盾的派发时间不能计作有效�
 });
 
 test('周报只读消费同版本运行结果，失败或缺证不写回业务', () => {
-  const runtime = { effect: true, source: '首轮', actor: 'executor', actual_version: 'v1', input_count: 1 };
+  const runtime = { effect: true, mode: 'direct_run', outcome: 'passed', source: '首轮', actor: 'executor', actual_version: 'v1', input_count: 1 };
   const row = Object.freeze({ ...receipt, runtime: Object.freeze(runtime) });
   assert.match(weekly([row]), /首次自主合规 100%/);
-  for (const change of [{ effect: false }, { input_count: 0 }, { source: '' }, { actual_version: 'v2' }]) {
+  for (const change of [{ effect: false }, { mode: 'cited' }, { outcome: 'simulated' }, { input_count: 0 }, { source: '' }, { actual_version: 'v2' }]) {
     assert.match(weekly([{ ...row, runtime: { ...runtime, ...change } }]), /首次自主合规 无样本/);
   }
 });

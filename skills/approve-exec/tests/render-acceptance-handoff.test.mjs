@@ -1010,7 +1010,7 @@ test('#675 SC3：未解析、错址和缺失验收人均不交接', () => {
 test('收尾摘要与隐藏标记都不泄露首轮原件，缺主体不认定效果', () => {
   const deploy = { status: 'done', loaded: true, enabled: true, environment: 'service',
     expected_version: '1.0', actual_version: '1.0', source: '部署报告', checked_at: '2026-10-30T08:00:00Z' };
-  const first_run = { status: 'done', version: '1.0', environment: 'service', mode: 'real',
+  const first_run = { status: 'done', version: '1.0', environment: 'service', mode: 'direct_run', outcome: 'passed',
     online: true, input_count: 3, output_count: 2, passed: true, source: '运行报告',
     actor: 'private-operator', output: 'private-payload', checked_at: '2026-10-30T08:01:00Z' };
   const closeout = { residual_schedules: 0, prs: { 'acme/app#5': { deploy, first_run } } };
@@ -1022,6 +1022,9 @@ test('收尾摘要与隐藏标记都不泄露首轮原件，缺主体不认定�
   assert.equal(first_run.actor, 'private-operator');
   first_run.actor = 'executor';
   assert.match(render(), /效果已核实.*执行者 executor/);
+  Object.assign(first_run, { mode: 'cited', actor: 'lead', source_actor: 'executor' });
+  assert.match(render(), /运行待核.*执行者 executor（引用）/);
+  assert.doesNotMatch(render(), /效果已核实/);
 });
 
 test('缺首轮时回退信息仍只传布尔值', () => {
@@ -1030,4 +1033,124 @@ test('缺首轮时回退信息仍只传布尔值', () => {
     scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
   assert.doesNotMatch(body, /private-command/);
   assert.match(body, /"rollback":false/);
+});
+
+test('#724 来源不变：交接保留实际执行主体、拦截 Lead 冒充亲测与过期提交、收尾步骤校验来源边界', () => {
+  const headV1 = 'a'.repeat(40);
+  const headV2 = 'b'.repeat(40);
+  const scs = [{ id: 'SC1', text: 'SC1 单元测试通过。验证：unit' }];
+  const execRec = {
+    id: 'exec-42',
+    task: 'acme/app#11',
+    sc_id: 'SC1',
+    version: headV1,
+    actor: 'executor',
+    method: 'unit',
+    at: '2026-12-26T00:00:00Z',
+    scope: { total: 42, executed: 42, passed: 42 },
+    record_ref: 'https://github.com/acme/app/runs/501',
+    outcome: 'passed',
+  };
+  const originals = { [execRec.record_ref]: execRec };
+
+  const fakeLeadProblems = validateResult({
+    result: {
+      conclusion: 'ok',
+      verification_schema: 1,
+      sc: [{ id: 'SC1', result: '通过', evidence: 'lead 全部亲测', claim_mode: 'direct_run', evidence_records: [execRec] }],
+    },
+    scs,
+    rootRef: 'acme/app#10',
+    mergedPrs: [{ item: 'acme/app#11', ref: 'acme/app#12', head: headV1 }],
+    originals,
+    claimant: 'lead',
+  });
+  assert.ok(fakeLeadProblems.some((p) => p.includes('禁止把他人测试写为亲测')));
+
+  const staleProblems = validateResult({
+    result: {
+      conclusion: 'ok',
+      verification_schema: 1,
+      sc: [{ id: 'SC1', result: '通过', evidence: '沿用旧提交', claim_mode: 'cited', source_actor: 'executor', evidence_records: [execRec] }],
+    },
+    scs,
+    rootRef: 'acme/app#10',
+    mergedPrs: [{ item: 'acme/app#11', ref: 'acme/app#12', head: headV2 }],
+    originals,
+    claimant: 'lead',
+  });
+  assert.ok(staleProblems.some((p) => p.includes('已过期')));
+
+  const validResult = {
+    conclusion: '全部通过',
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '通过', evidence: '复核执行者 42/42 原件', claim_mode: 'cited', source_actor: 'executor', evidence_records: [execRec] }],
+  };
+  const okProblems = validateResult({
+    result: validResult,
+    scs,
+    rootRef: 'acme/app#10',
+    mergedPrs: [{ item: 'acme/app#11', ref: 'acme/app#12', head: headV1 }],
+    originals,
+    claimant: 'lead',
+  });
+  assert.deepEqual(okProblems, []);
+  const body = renderAcceptanceHandoff({
+    ledger: { root: { ref: 'acme/app#10' }, run_id: 'r-724' },
+    check: { rows: [{ ref: 'acme/app#11', pr: 12, merged: true, accepted_head: headV1, current_head: headV1, lane: 'personal', head_moved: false, pushed_after_ready: false }] },
+    result: validResult,
+    scs,
+    n: 1,
+    now: '2026-12-26T00:00:00Z',
+  });
+  assert.match(body, /\[引用执行者实测 42\/42\]/);
+  assert.match(body, /<!-- approve-exec:verification v1 /);
+  assert.equal(LOCAL_PATH_RE.test(body), false);
+
+  const badCloseout = acceptCloseoutProblems(
+    {
+      residual_schedules: 0,
+      prs: {
+        'acme/app#12': {
+          deploy: { status: 'done', target: 'ok', source: 'ci', checked_at: '2026-12-26T00:00:00Z', mode: 'waived' },
+          first_run: { status: 'done', target: 'ok', source: 'ci', checked_at: '2026-12-26T00:00:00Z', outcome: 'failed' },
+          schedules_deleted: { status: 'not_needed', target: '0', source: 'schedule_list', checked_at: '2026-12-26T00:00:00Z' },
+          worktree_cleaned: { status: 'done', target: 'ok', source: 'git', checked_at: '2026-12-26T00:00:00Z', mode: 'cited' },
+          archived: { status: 'done', target: 'ok', source: 'events', checked_at: '2026-12-26T00:00:00Z' },
+        },
+      },
+    },
+    [{ ref: 'acme/app#12' }],
+    { sessions: new Set(), prs: new Set(['acme/app#12']) },
+  );
+  assert.ok(badCloseout.some((m) => m.includes('不得标为已完成或改写为实测')));
+  assert.ok(badCloseout.some((m) => m.includes('实际结果为 failed')));
+  assert.ok(badCloseout.some((m) => m.includes('mode=cited 必须注明合法 source_actor')));
+
+  // 独立单审回归 P1-5：paid 层加 independent_actor:'lead' 仍不得绕过本人独立验证拦截
+  const leadRec = {
+    ...execRec,
+    id: 'vr-lead-paid',
+    actor: 'lead',
+    record_ref: 'https://github.com/acme/app/runs/9102',
+  };
+  const paidBypassProblems = validateResult({
+    result: {
+      conclusion: 'ok',
+      sc: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: 'Lead 亲测',
+        claim_mode: 'direct_run',
+        independent_actor: 'lead',
+        evidence_records: [leadRec],
+      }],
+    },
+    scs: [{ id: 'SC1', text: '须本人独立复验。验证：paid' }],
+    rootRef: 'acme/app#10',
+    mergedPrs: [{ item: 'acme/app#11', ref: 'acme/app#12', head: headV1 }],
+    originals: [leadRec],
+    claimant: 'lead',
+  });
+  assert.ok(paidBypassProblems.some((m) => m.includes('本人独立验证')));
 });
