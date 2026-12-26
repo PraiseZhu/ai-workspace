@@ -397,3 +397,47 @@ test('#743 SC3 写入前失败保留原件，写后渲染失败重放修复', t 
   seedBase(dir, []);
   assert.equal(accept(dir, receipt(3)).recorded, true);
 });
+
+for (const action of ['add', 'set-status', 'resolve']) {
+  test('#743 SC4 隔离反例：' + action + ' 不得改写候选或恢复已失效记录', t => {
+    const dir = sandbox(t);
+    const { fingerprint } = accept(dir, receipt());
+    const args = [action, '--fingerprint', fingerprint];
+    if (action === 'add') args.push('--tier', 'auto', '--title', '普通追加');
+    if (action === 'set-status') {
+      const closed = run(dir, ['set-status', '--fingerprint', fingerprint, '--status', 'rejected']);
+      assert.equal(closed.status, 0, closed.stderr);
+      args.push('--status', 'open');
+    }
+    if (action === 'resolve') {
+      const [base] = list(dir).entries;
+      base.status = 'withdrawn';
+      base.events[0].trigger = 99;
+      seedBase(dir, [base]);
+      assert.equal(list(dir).conflicts.length, 1);
+      args.push('--keep', 'local');
+    }
+    const before = list(dir);
+    const result = run(dir, args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /只能通过 accepted|不能重新打开|不能用旧副本/);
+    assert.deepEqual(list(dir), before);
+  });
+}
+
+test('#743 SC4 失效提案只列在处理历史，本机与导出基线均能回查', t => {
+  const dir = sandbox(t);
+  const { fingerprint } = accept(dir, receipt());
+  for (const status of ['expired', 'withdrawn', 'deleted', 'superseded']) {
+    const result = run(dir, ['set-status', '--fingerprint', fingerprint, '--status', status]);
+    assert.equal(result.status, 0, result.stderr);
+    const exported = run(dir, ['export']);
+    assert.equal(exported.status, 0, exported.stderr);
+    for (const root of [localOf(dir), baseOf(dir)]) {
+      const md = readFileSync(join(root, 'EVOLUTION.md'), 'utf8');
+      assert.doesNotMatch(md, /## 待维护者拍板/);
+      assert.ok(md.includes('## 已处理的提案'));
+      assert.ok(md.includes(fingerprint) && md.includes('status: ' + status));
+    }
+  }
+});

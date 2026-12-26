@@ -185,7 +185,7 @@ function renderMd({ conflicts = [], ...ledger }) {
       if (e.note) md += `  - 备注:${e.note}\n`;
     }
   }
-  const closed = ledger.entries.filter((e) => e.tier === 'proposal' && ['landed', 'adopted', 'obsolete', 'tracked'].includes(e.status));
+  const closed = ledger.entries.filter((e) => e.tier === 'proposal' && STATUSES.includes(e.status) && !['open', 'rejected'].includes(e.status));
   if (closed.length) {
     md += '\n## 已处理的提案(已落地 / 已失效)\n\n';
     for (const e of closed) md += `- \`${e.fingerprint}\` ${e.title} — status: ${e.status}${e.note ? `，${e.note}` : ''}\n`;
