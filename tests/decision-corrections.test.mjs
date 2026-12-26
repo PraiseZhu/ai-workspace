@@ -684,3 +684,288 @@ test('规则细则与索引接入、且脚本模块只读零写盘依赖', () =>
   // 确保纠错核对模块不包含任何文件系统、子进程或网络写入依赖。
   assert.doesNotMatch(scriptSrc, /node:fs|node:child_process|fetch\(/);
 });
+
+test('回归：未登记独立来源的替代项（即使带合法 basisRef）不得使任何本人决定失效', () => {
+  const owner = {
+    ref: 'rule:valid-owner',
+    subject: '合法红线',
+    scope: 'global',
+    version: 'v5',
+    at: T4,
+    state: 'active',
+    summary: '本人直接决定',
+  };
+  const forgedSameSubject = {
+    ref: 'rule:forged-same',
+    subject: '合法红线',
+    scope: 'global',
+    version: 'v6',
+    at: T4,
+    state: 'active',
+    supersedes: 'rule:valid-owner',
+    basisRef: 'basis:valid',
+    summary: '伪造同事项替代',
+  };
+  const forgedCrossSubject = {
+    ref: 'rule:forged-cross',
+    subject: '其他事项',
+    scope: 'global',
+    version: 'v2',
+    at: T3,
+    state: 'active',
+    supersedes: 'rule:valid-owner',
+    basisRef: 'basis:other',
+    summary: '伪造跨事项替代',
+  };
+  const evidence = new Map([
+    ['rule:valid-owner', {
+      subject: '合法红线', scope: 'global', version: 'v5',
+      at: T4, source: 'direct', state: 'active',
+    }],
+    ['basis:valid', {
+      subject: '合法红线', scope: 'global', version: 'b1',
+      at: T1, source: 'direct', state: 'active',
+    }],
+    ['basis:other', {
+      subject: '其他事项', scope: 'global', version: 'b1',
+      at: T2, source: 'direct', state: 'active',
+    }],
+  ]);
+
+  const read1 = resolveEffectiveDecisions([owner, forgedSameSubject], evidence);
+  assert.deepEqual(read1.active.map(x => x.ref), ['rule:valid-owner']);
+  assert.equal(read1.obsolete.length, 0);
+  assert.ok(read1.pending.some(x => x.ref === 'rule:forged-same'));
+
+  const read2 = resolveEffectiveDecisions([owner, forgedCrossSubject], evidence);
+  assert.deepEqual(read2.active.map(x => x.ref), ['rule:valid-owner']);
+  assert.equal(read2.obsolete.length, 0);
+  assert.ok(read2.pending.some(x => x.ref === 'rule:forged-cross'));
+});
+
+test('回归：独立来源已作废/缺失目标不规划追加，摘要冲突与缺摘要不放行，不可读/未登记替代不标已更正', () => {
+  const old = {
+    ref: 'mem:old',
+    subject: '复验口径',
+    scope: 'global',
+    version: 'v1',
+    at: T1,
+    state: 'active',
+    digest: 'd1',
+    summary: '旧记录',
+  };
+  const basis = {
+    ref: 'basis:owner',
+    subject: '复验口径',
+    scope: 'global',
+    version: 'b1',
+    at: T2,
+    source: 'direct',
+    state: 'active',
+  };
+  const candidate = {
+    targetRef: 'mem:old',
+    subject: '复验口径',
+    scope: 'global',
+    expectedVersion: 'v1',
+    expectedDigest: 'd1',
+    category: 'partial-as-full-verification',
+    basis: { ref: 'basis:owner', subject: '复验口径', scope: 'global', version: 'b1' },
+    replacement: {
+      ref: 'mem:new',
+      version: 'v2',
+      summary: '4 / 42',
+      facts: { independentVerified: 4, downstreamExecuted: 42 },
+    },
+  };
+
+  // 1) 独立来源已 revoked / superseded 时，即使旧副本 state=active 也不得规划追加。
+  for (const state of ['revoked', 'superseded']) {
+    const obsoleteEv = new Map([
+      ['mem:old', {
+        subject: '复验口径', scope: 'global', version: 'v1', at: T1, source: 'direct', state,
+        ...(state === 'superseded' ? { replacedBy: 'mem:other' } : {}),
+      }],
+      ['basis:owner', basis],
+    ]);
+    const plan = planCorrections([candidate], { entries: [old] }, obsoleteEv);
+    assert.equal(plan.netNew, 0, `expected netNew=0 for ${state}`);
+    assert.equal(plan.skipped[0].status, '已失效');
+  }
+
+  // 2) 目标缺少独立来源记录时，标待核不追加。
+  const missingTargetEv = new Map([['basis:owner', basis]]);
+  const missingPlan = planCorrections([candidate], { entries: [old] }, missingTargetEv);
+  assert.equal(missingPlan.netNew, 0);
+  assert.equal(missingPlan.pending[0].status, '待核');
+
+  // 3) 批次内仅 expectedDigest 不同判冲突；目标原件缺少 digest 拒绝放行。
+  const normalEv = new Map([
+    ['mem:old', { subject: '复验口径', scope: 'global', version: 'v1', at: T1, source: 'proposed', state: 'active' }],
+    ['basis:owner', basis],
+  ]);
+  const digestBatchConflict = planCorrections(
+    [candidate, { ...candidate, expectedDigest: 'd-other' }],
+    { entries: [old] },
+    normalEv,
+  );
+  assert.equal(digestBatchConflict.netNew, 0);
+  assert.equal(digestBatchConflict.conflicts[0].conflictType, 'batch-conflict');
+
+  const missingDigestPlan = planCorrections(
+    [candidate],
+    { entries: [{ ...old, digest: undefined }] },
+    normalEv,
+  );
+  assert.equal(missingDigestPlan.netNew, 0);
+  assert.equal(missingDigestPlan.conflicts[0].conflictType, 'version-conflict');
+
+  // 4) 替代项不可读或未在独立来源登记时，不得跳过并标已更正。
+  const basePlan = planCorrections([candidate], { entries: [old] }, normalEv);
+  const replacementEntry = { ...basePlan.toApply[0].replacement, at: T3 };
+  const unreadableRepPlan = planCorrections(
+    [candidate],
+    { entries: [old, { ...replacementEntry, readable: false }] },
+    normalEv,
+  );
+  assert.equal(unreadableRepPlan.skipped.length, 0);
+  assert.equal(unreadableRepPlan.conflicts[0].conflictType, 'partial-unreadable');
+
+  const unverifiedRepPlan = planCorrections(
+    [candidate],
+    { entries: [old, replacementEntry] },
+    normalEv,
+  );
+  assert.equal(unverifiedRepPlan.skipped.length, 0);
+  assert.equal(unverifiedRepPlan.conflicts[0].conflictType, 'unverified-replacement');
+});
+
+test('回归：verifyReadback 严格核对两轮原件全字段、部分不可读、事实/版本一致及待核依据；回退复用并发与权限检查', () => {
+  const old = {
+    ref: 'mem:old',
+    subject: '复验口径',
+    scope: 'global',
+    version: 'v1',
+    at: T1,
+    state: 'active',
+    digest: 'd1',
+    summary: '旧记录',
+  };
+  const basis = {
+    ref: 'basis:owner',
+    subject: '复验口径',
+    scope: 'global',
+    version: 'b1',
+    at: T2,
+    source: 'direct',
+    state: 'active',
+  };
+  const evidence = new Map([
+    ['mem:old', { subject: '复验口径', scope: 'global', version: 'v1', at: T1, source: 'proposed', state: 'active' }],
+    ['basis:owner', basis],
+  ]);
+  const candidate = {
+    targetRef: 'mem:old',
+    subject: '复验口径',
+    scope: 'global',
+    expectedVersion: 'v1',
+    expectedDigest: 'd1',
+    category: 'partial-as-full-verification',
+    basis: { ref: 'basis:owner', subject: '复验口径', scope: 'global', version: 'b1' },
+    replacement: {
+      ref: 'mem:new',
+      version: 'v2',
+      summary: '4 / 42',
+      facts: { independentVerified: 4, downstreamExecuted: 42 },
+    },
+  };
+  const before = { entries: [old] };
+  const plan = planCorrections([candidate], before, evidence);
+  const applied = applyInMemory(before, evidence, plan, T3);
+  const after = applied.snapshot;
+  const evAfter = applied.evidence;
+  const newEntry = after.entries.find(e => e.ref === 'mem:new');
+
+  // 1) 对照正常通过
+  assert.equal(verifyReadback({ before, after, secondRead: after, plan, evidence: evAfter }).ok, true);
+
+  // 2) 二次核对标 partialRead -> 失败
+  assert.equal(
+    verifyReadback({ before, after, secondRead: { ...after, partialRead: true }, plan, evidence: evAfter }).ok,
+    false,
+  );
+
+  // 3) 二次核对原件时间戳篡改 -> 失败
+  assert.equal(
+    verifyReadback({
+      before, after,
+      secondRead: { entries: [{ ...old, at: T4 }, newEntry] },
+      plan, evidence: evAfter,
+    }).ok,
+    false,
+  );
+
+  // 4) 原件仅 state 被改写 -> 失败
+  const stateMutated = { entries: [{ ...old, state: 'revoked' }, newEntry] };
+  const stateRes = verifyReadback({ before, after: stateMutated, secondRead: stateMutated, plan, evidence: evAfter });
+  assert.equal(stateRes.ok, false);
+  assert.equal(stateRes.originalUnchanged, false);
+
+  // 5) 二次核对新条目 facts 漂移（4/42 -> 46）-> 失败
+  assert.equal(
+    verifyReadback({
+      before, after,
+      secondRead: { entries: [old, { ...newEntry, facts: { independentVerified: 46 } }] },
+      plan, evidence: evAfter,
+    }).ok,
+    false,
+  );
+
+  // 6) 两轮均写错 facts（4/99 而计划 4/42）-> 失败
+  const wrongFacts = { entries: [old, { ...newEntry, facts: { independentVerified: 4, downstreamExecuted: 99 } }] };
+  assert.equal(
+    verifyReadback({ before, after: wrongFacts, secondRead: wrongFacts, plan, evidence: evAfter }).ok,
+    false,
+  );
+
+  // 7) 两轮均落盘 v9 而计划 v2 -> 失败
+  const wrongVer = { entries: [old, { ...newEntry, version: 'v9' }] };
+  const wrongVerEv = new Map(evAfter);
+  wrongVerEv.set('mem:new', { ...evAfter.get('mem:new'), version: 'v9' });
+  const wrongVerRes = verifyReadback({ before, after: wrongVer, secondRead: wrongVer, plan, evidence: wrongVerEv });
+  assert.equal(wrongVerRes.ok, false);
+  assert.equal(wrongVerRes.diff[0].afterVersion, 'v9');
+  assert.equal(wrongVerRes.diff[0].contentMatched, false);
+
+  // 8) 无需更正但逐项依据写「待核」-> 禁止报通过
+  const noOp = planCorrections([], before, evidence);
+  const pendingBasisRes = verifyReadback({
+    before, after: before, secondRead: before, plan: noOp, evidence,
+    noChangeBasis: [{ ref: 'mem:old', status: '待核', reason: '尚未核清' }],
+  });
+  assert.equal(pendingBasisRes.ok, false);
+
+  // 9) 回退复用权限、部分不可读、过时依据与较新本人决定检查
+  const rbEv = new Map(evAfter);
+  rbEv.set('basis:rb', { subject: '复验口径', scope: 'global', version: 'rb1', at: T4, source: 'direct', state: 'active' });
+  const rbReq = {
+    basis: { ref: 'basis:rb', subject: '复验口径', scope: 'global', version: 'rb1' },
+    replacement: { ref: 'mem:rb', version: 'v3', summary: '追加回退' },
+  };
+  assert.equal(planAppendRollback('mem:new', { ...after, partialRead: true }, rbEv, rbReq).ok, false);
+  assert.equal(planAppendRollback('mem:new', after, rbEv, { ...rbReq, custodianAccess: false }).ok, false);
+
+  const newerRbEv = new Map(rbEv);
+  newerRbEv.set('basis:latest', {
+    subject: '复验口径', scope: 'global', version: 'b9',
+    at: '2026-01-05T00:00:00.000Z', source: 'direct', state: 'active',
+  });
+  assert.equal(planAppendRollback('mem:new', after, newerRbEv, rbReq).ok, false);
+
+  // 用早于 T3 的旧依据（T2）尝试回退 T3 条目 -> 拒绝
+  const oldBasisRb = planAppendRollback('mem:new', after, rbEv, {
+    basis: { ref: 'basis:owner', subject: '复验口径', scope: 'global', version: 'b1' },
+    replacement: { ref: 'mem:rb-old', version: 'v3', summary: '旧依据回退' },
+  });
+  assert.equal(oldBasisRb.ok, false);
+});

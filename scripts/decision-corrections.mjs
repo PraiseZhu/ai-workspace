@@ -10,6 +10,7 @@ export const CORRECTION_CATEGORIES = Object.freeze([
 ]);
 
 const CATEGORY_SET = new Set(CORRECTION_CATEGORIES);
+const NO_CHANGE_VALID_STATUSES = new Set(['已更正', '已失效', '无需更正', '可沿用']);
 const FORBIDDEN_AUTH_KEYS = new Set([
   'entries',
   'admin',
@@ -70,14 +71,33 @@ function scopeCovers(basisScope, targetScope) {
   return basisScope === 'global' || basisScope === targetScope;
 }
 
+function snapshotHasPartialUnreadable(snapshot) {
+  if (!isPlainObject(snapshot)) return true;
+  if (snapshot.readable === false || snapshot.partialRead === true) return true;
+  if (Array.isArray(snapshot.unreadableScopes) && snapshot.unreadableScopes.length > 0) return true;
+  if (Array.isArray(snapshot.unreadableRefs) && snapshot.unreadableRefs.length > 0) return true;
+  if (Array.isArray(snapshot.entries) && snapshot.entries.some(e => isPlainObject(e) && e.readable === false)) {
+    return true;
+  }
+  return false;
+}
+
 function sameOriginalFingerprint(a, b) {
   return a.ref === b.ref
     && a.version === b.version
     && a.at === b.at
     && a.subject === b.subject
     && a.scope === b.scope
+    && (a.state ?? null) === (b.state ?? null)
     && (a.digest ?? null) === (b.digest ?? null)
     && (a.summary ?? null) === (b.summary ?? null)
+    && (a.origin ?? null) === (b.origin ?? null)
+    && Boolean(a.immutable) === Boolean(b.immutable)
+    && Boolean(a.taskClosed) === Boolean(b.taskClosed)
+    && (a.supersedes ?? null) === (b.supersedes ?? null)
+    && (a.replacesVersion ?? null) === (b.replacesVersion ?? null)
+    && (a.basisRef ?? null) === (b.basisRef ?? null)
+    && (a.readable !== false) === (b.readable !== false)
     && isDeepStrictEqual(a.facts ?? null, b.facts ?? null);
 }
 
@@ -87,10 +107,18 @@ function sanitizeFacts(facts) {
   return safeClone(facts);
 }
 
-// 收集由独立来源或已核追加更正确认的替代与撤回目标，防止旧副本恢复时错误复活。
+// 仅采信独立来源 evidence 中的撤回/替代状态，或自身已在 evidence 核验通过且事项/范围/版本/时序匹配的追加更正。
+// 未登记独立来源的条目（即使携带合法 basisRef）绝不能使其他决定失效。
 function collectSupersededTargets(entries, evidence) {
   const supersededBy = new Map();
   const revokedRefs = new Set();
+  const entriesByRef = new Map();
+
+  for (const entry of entries) {
+    if (!isPlainObject(entry) || !label(entry.ref)) continue;
+    if (!entriesByRef.has(entry.ref)) entriesByRef.set(entry.ref, []);
+    entriesByRef.get(entry.ref).push(entry);
+  }
 
   for (const [ref, record] of evidence.entries()) {
     if (!label(ref) || !isPlainObject(record)) continue;
@@ -104,30 +132,37 @@ function collectSupersededTargets(entries, evidence) {
   for (const entry of entries) {
     if (!isPlainObject(entry) || !label(entry.ref) || !label(entry.supersedes)) continue;
     if (entry.supersedes === entry.ref) continue;
+    if (entry.readable === false) continue;
+
+    // 替代条目自身必须经独立来源 evidence 核验，且来源为本人直接决定或明确采纳。
     const entryCheck = decideSource(
       { ref: entry.ref, subject: entry.subject, scope: entry.scope, version: entry.version },
       evidence,
     );
     const verifiedOwnerEntry = entryCheck.status === '可沿用'
       || (entryCheck.status === '已失效' && ['direct', 'adopted'].includes(entryCheck.source));
-    let verifiedBasis = false;
-    if (!verifiedOwnerEntry && label(entry.basisRef)) {
-      const basisRec = evidence.get(entry.basisRef);
-      if (isPlainObject(basisRec) && ['direct', 'adopted'].includes(basisRec.source)
-          && basisRec.state === 'active') {
-        const basisCheck = decideSource(
-          { ref: entry.basisRef, subject: basisRec.subject, scope: basisRec.scope, version: basisRec.version },
-          evidence,
-        );
-        verifiedBasis = basisCheck.status === '可沿用'
-          && basisCheck.subject === entry.subject
-          && scopeCovers(basisCheck.scope, entry.scope);
-      }
+    if (!verifiedOwnerEntry) continue;
+
+    // 核对被替代目标的事项、范围、版本与时序，禁止跨事项/跨范围或以旧压新。
+    const targetRef = entry.supersedes;
+    const targetEv = evidence.get(targetRef);
+    const targetEntries = entriesByRef.get(targetRef) ?? [];
+    const targetSample = isPlainObject(targetEv) ? targetEv : targetEntries[0];
+    if (!isPlainObject(targetSample)) continue;
+
+    if (targetSample.subject !== entryCheck.subject) continue;
+    if (!scopeCovers(entryCheck.scope, targetSample.scope)) continue;
+    if (label(entry.replacesVersion) && label(targetSample.version)
+        && entry.replacesVersion !== targetSample.version) {
+      continue;
     }
-    if (verifiedOwnerEntry || verifiedBasis) {
-      if (!supersededBy.has(entry.supersedes)) {
-        supersededBy.set(entry.supersedes, entry.ref);
-      }
+    if (isPlainObject(targetEv) && ['direct', 'adopted'].includes(targetEv.source)
+        && timestamp(targetEv.at) && Date.parse(entryCheck.at) < Date.parse(targetEv.at)) {
+      continue;
+    }
+
+    if (!supersededBy.has(targetRef)) {
+      supersededBy.set(targetRef, entry.ref);
     }
   }
 
@@ -287,18 +322,19 @@ function matchesPlannedReplacement(existing, candidate) {
     && isDeepStrictEqual(existing.facts ?? null, candidate.replacement.facts ?? null);
 }
 
-function findNewerOwnerDecision(candidate, basisCheck, snapshot, evidence) {
+function findNewerOwnerDecision({ subject, scope, excludeRefs = [] }, basisCheck, snapshot, evidence) {
   const basisMs = Date.parse(basisCheck.at);
+  const excluded = new Set(excludeRefs);
   const { supersededBy, revokedRefs } = collectSupersededTargets(snapshot.entries, evidence);
 
   for (const [ref, record] of evidence.entries()) {
     if (!label(ref) || !isPlainObject(record)) continue;
-    if (ref === candidate.replacement.ref || ref === basisCheck.ref) continue;
+    if (excluded.has(ref) || ref === basisCheck.ref) continue;
     if (revokedRefs.has(ref) || supersededBy.has(ref)) continue;
     if (record.state !== 'active') continue;
     if (!['direct', 'adopted'].includes(record.source)) continue;
-    if (record.subject !== candidate.subject) continue;
-    if (!scopeCovers(record.scope, candidate.scope) && record.scope !== candidate.scope) continue;
+    if (record.subject !== subject) continue;
+    if (!scopeCovers(record.scope, scope) && record.scope !== scope) continue;
     if (!timestamp(record.at)) return { conflict: true, ref, reason: '存在时间戳异常的同类决定，禁止覆盖' };
     if (record.source === 'adopted' && record.confirmedVersion !== record.version) continue;
     if (Date.parse(record.at) > basisMs) {
@@ -308,9 +344,9 @@ function findNewerOwnerDecision(candidate, basisCheck, snapshot, evidence) {
 
   for (const entry of snapshot.entries) {
     if (!isPlainObject(entry) || !label(entry.ref)) continue;
-    if (entry.ref === candidate.replacement.ref || entry.ref === candidate.targetRef) continue;
+    if (excluded.has(entry.ref)) continue;
     if (revokedRefs.has(entry.ref) || supersededBy.has(entry.ref)) continue;
-    if (entry.subject !== candidate.subject || entry.scope !== candidate.scope) continue;
+    if (entry.subject !== subject || entry.scope !== scope) continue;
     if (entry.state !== 'active') continue;
     if (entry.at !== undefined && !timestamp(entry.at)) {
       return { conflict: true, ref: entry.ref, reason: '同类生效条目时间不可核，禁止覆盖' };
@@ -333,6 +369,7 @@ function candidateFingerprint(candidate) {
     subject: candidate.subject,
     scope: candidate.scope,
     expectedVersion: candidate.expectedVersion,
+    expectedDigest: candidate.expectedDigest ?? null,
     category: candidate.category,
     basis: candidate.basis,
     replacement: {
@@ -527,13 +564,37 @@ export function planCorrections(candidates, snapshot, evidence) {
         entry => isPlainObject(entry) && entry.ref === targetRef,
       );
       if (exact && existingCorrections.length === 1 && originalStillPresent) {
+        if (exact.readable === false) {
+          conflicts.push({
+            targetRef,
+            action: 'hold',
+            status: '待核',
+            conflictType: 'partial-unreadable',
+            reason: '已有替代条目不可读，拒绝跳过或覆盖',
+          });
+          continue;
+        }
+        const existingCheck = decideSource(
+          { ref: exact.ref, subject: exact.subject, scope: exact.scope, version: exact.version },
+          evidence,
+        );
+        if (existingCheck.status !== '可沿用') {
+          conflicts.push({
+            targetRef,
+            action: 'hold',
+            status: '冲突',
+            conflictType: 'unverified-replacement',
+            reason: '已有替代条目未经独立来源核验生效，拒绝跳过或覆盖',
+          });
+          continue;
+        }
         skipped.push({
           targetRef,
           action: 'skip',
           status: '已更正',
           replacementRef: exact.ref,
           originalPreserved: true,
-          reason: '已存在相同追加更正，无需重复处理',
+          reason: '已存在相同追加更正且经独立来源生效，无需重复处理',
         });
       } else {
         conflicts.push({
@@ -615,12 +676,27 @@ export function planCorrections(candidates, snapshot, evidence) {
       evidence,
     );
 
-    if (target.state === 'revoked' || target.state === 'superseded') {
+    // 独立来源已标撤回/替代，或条目本身已作废：一律阻断追加，不重复处理。
+    if (target.state === 'revoked' || target.state === 'superseded' || targetSource.status === '已失效') {
       skipped.push({
         targetRef,
         action: 'skip',
         status: '已失效',
-        reason: '条目已作废，不重复处理',
+        replacedBy: targetSource.replacedBy ?? null,
+        reason: targetSource.status === '已失效'
+          ? '独立来源已标作废，不重复追加更正'
+          : '条目已作废，不重复处理',
+      });
+      continue;
+    }
+
+    // 目标在独立来源中缺失、损坏或状态异常（非 active 记录）：标待核，不能凭空追加更正。
+    if (targetSource.state !== 'active') {
+      pending.push({
+        targetRef,
+        action: 'hold',
+        status: '待核',
+        reason: '目标条目缺少可核独立来源：' + targetSource.reason,
       });
       continue;
     }
@@ -638,15 +714,19 @@ export function planCorrections(candidates, snapshot, evidence) {
       continue;
     }
 
-    if (candidate.expectedDigest && label(target.digest) && target.digest !== candidate.expectedDigest) {
-      conflicts.push({
-        targetRef,
-        action: 'hold',
-        status: '冲突',
-        conflictType: 'version-conflict',
-        reason: '原件摘要变化，存在并发冲突',
-      });
-      continue;
+    if (candidate.expectedDigest !== null) {
+      if (!label(target.digest) || target.digest !== candidate.expectedDigest) {
+        conflicts.push({
+          targetRef,
+          action: 'hold',
+          status: '冲突',
+          conflictType: 'version-conflict',
+          reason: !label(target.digest)
+            ? '目标原件缺少可核摘要，拒绝覆盖'
+            : '原件摘要变化，存在并发冲突',
+        });
+        continue;
+      }
     }
 
     if (target.subject !== candidate.subject || target.scope !== candidate.scope) {
@@ -691,7 +771,12 @@ export function planCorrections(candidates, snapshot, evidence) {
       continue;
     }
 
-    const newerCheck = findNewerOwnerDecision(candidate, basisCheck, snapshot, evidence);
+    const newerCheck = findNewerOwnerDecision(
+      { subject: candidate.subject, scope: candidate.scope, excludeRefs: [candidate.replacement.ref, targetRef] },
+      basisCheck,
+      snapshot,
+      evidence,
+    );
     if (newerCheck.conflict) {
       conflicts.push({
         targetRef,
@@ -700,6 +785,19 @@ export function planCorrections(candidates, snapshot, evidence) {
         conflictType: 'newer-user-decision',
         newerRef: newerCheck.ref,
         reason: newerCheck.reason,
+      });
+      continue;
+    }
+    // 若目标本身是比更正依据更新的本人决定，也不得覆盖。
+    if (['direct', 'adopted'].includes(targetSource.source)
+        && Date.parse(targetSource.at) > Date.parse(basisCheck.at)) {
+      conflicts.push({
+        targetRef,
+        action: 'hold',
+        status: '冲突',
+        conflictType: 'newer-user-decision',
+        newerRef: targetRef,
+        reason: '目标本身为较新本人决定，不覆盖',
       });
       continue;
     }
@@ -795,10 +893,48 @@ export function planCorrections(candidates, snapshot, evidence) {
   };
 }
 
+function sortByRef(items) {
+  return [...items].sort((a, b) => String(a?.ref ?? '').localeCompare(String(b?.ref ?? '')));
+}
+
+function activeMatchesPlanned(actual, plannedReplacement) {
+  if (!isPlainObject(actual) || !isPlainObject(plannedReplacement)) return false;
+  return actual.ref === plannedReplacement.ref
+    && actual.subject === plannedReplacement.subject
+    && actual.scope === plannedReplacement.scope
+    && actual.version === plannedReplacement.version
+    && (actual.summary ?? null) === (plannedReplacement.summary ?? null)
+    && (actual.supersedes ?? null) === (plannedReplacement.supersedes ?? null)
+    && (actual.replacesVersion ?? null) === (plannedReplacement.replacesVersion ?? null)
+    && (actual.basisRef ?? null) === (plannedReplacement.basisRef ?? null)
+    && isDeepStrictEqual(actual.facts ?? null, plannedReplacement.facts ?? null);
+}
+
+function checkOriginalsAgainstSnapshot(beforeEntries, targetEntries, labelName, reasons) {
+  const byRef = new Map();
+  for (const entry of targetEntries) {
+    if (!isPlainObject(entry) || !label(entry.ref)) continue;
+    if (!byRef.has(entry.ref)) byRef.set(entry.ref, []);
+    byRef.get(entry.ref).push(entry);
+  }
+
+  const results = new Map();
+  for (const orig of beforeEntries) {
+    if (!isPlainObject(orig) || !label(orig.ref)) continue;
+    const copies = byRef.get(orig.ref) ?? [];
+    const unchanged = copies.length > 0 && copies.every(copy => sameOriginalFingerprint(orig, copy));
+    if (!unchanged) {
+      reasons.push(`${labelName}中检测到原件 ${orig.ref} 被删除或改写`);
+    }
+    results.set(orig.ref, unchanged);
+  }
+  return results;
+}
+
 /**
  * 核对归属方经原通道落实后的实际回读与二次核对结果（脱敏）。
- * 检查：原件未变、已作废项不再参与读取、新更正项在首读与重读均生效；
- * 若无需更正须提供逐项依据；存在待核/越权/冲突项时禁止虚报通过。
+ * 检查：两轮原件未变、快照完整性、已作废项不再参与读取、新更正项在首读与重读均生效且内容与计划逐项一致；
+ * 若无需更正须提供逐项有效依据；存在待核/越权/冲突项时禁止虚报通过。
  */
 export function verifyReadback({ before, after, secondRead, plan, evidence, noChangeBasis = null } = {}) {
   const reasons = [];
@@ -817,27 +953,26 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
       pending: [],
       conflicts: [],
       noChangeBasis: [],
+      falsePassBlocked: false,
       reasons: ['回读校验输入不完整'],
     };
   }
 
-  const afterByRef = new Map();
-  for (const entry of after.entries) {
-    if (isPlainObject(entry) && label(entry.ref) && !afterByRef.has(entry.ref)) {
-      afterByRef.set(entry.ref, entry);
-    }
+  if (snapshotHasPartialUnreadable(before)
+      || snapshotHasPartialUnreadable(after)
+      || snapshotHasPartialUnreadable(secondRead)) {
+    reasons.push('回读快照存在部分不可读，禁止通过');
   }
+
+  const firstOriginals = checkOriginalsAgainstSnapshot(before.entries, after.entries, '首读', reasons);
+  const secondOriginals = checkOriginalsAgainstSnapshot(before.entries, secondRead.entries, '二次核对', reasons);
 
   const originalProof = [];
   let originalUnchanged = true;
   for (const orig of before.entries) {
     if (!isPlainObject(orig) || !label(orig.ref)) continue;
-    const afterOrig = afterByRef.get(orig.ref);
-    const unchanged = Boolean(afterOrig) && sameOriginalFingerprint(orig, afterOrig);
-    if (!unchanged) {
-      originalUnchanged = false;
-      reasons.push(`原件 ${orig.ref} 被删除或改写`);
-    }
+    const unchanged = firstOriginals.get(orig.ref) === true && secondOriginals.get(orig.ref) === true;
+    if (!unchanged) originalUnchanged = false;
     originalProof.push({
       ref: orig.ref,
       version: label(orig.version) ? orig.version : null,
@@ -852,38 +987,58 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
     reasons.push('实际回读或二次核对失败');
   }
 
-  const firstActiveRefs = first.active.map(item => item.ref).sort();
-  const secondActiveRefs = second.active.map(item => item.ref).sort();
-  const firstObsoleteRefs = first.obsolete.map(item => item.ref).sort();
-  const secondObsoleteRefs = second.obsolete.map(item => item.ref).sort();
-  const consistent = isDeepStrictEqual(firstActiveRefs, secondActiveRefs)
-    && isDeepStrictEqual(firstObsoleteRefs, secondObsoleteRefs);
-  if (!consistent) reasons.push('首读与二次核对结果不一致');
+  const firstActiveSorted = sortByRef(first.active);
+  const secondActiveSorted = sortByRef(second.active);
+  const firstObsoleteSorted = sortByRef(first.obsolete);
+  const secondObsoleteSorted = sortByRef(second.obsolete);
+  const firstPendingSorted = sortByRef(first.pending);
+  const secondPendingSorted = sortByRef(second.pending);
+
+  const consistent = isDeepStrictEqual(firstActiveSorted, secondActiveSorted)
+    && isDeepStrictEqual(firstObsoleteSorted, secondObsoleteSorted)
+    && isDeepStrictEqual(firstPendingSorted, secondPendingSorted);
+  if (!consistent) reasons.push('首读与二次核对的实际内容或状态不一致');
+
+  const firstActiveByRef = new Map(firstActiveSorted.map(item => [item.ref, item]));
+  const secondActiveByRef = new Map(secondActiveSorted.map(item => [item.ref, item]));
+  const firstObsoleteByRef = new Map(firstObsoleteSorted.map(item => [item.ref, item]));
+  const secondObsoleteByRef = new Map(secondObsoleteSorted.map(item => [item.ref, item]));
 
   const diff = [];
   const toApply = Array.isArray(plan.toApply) ? plan.toApply : [];
   for (const item of toApply) {
-    const oldExcludedFirst = !firstActiveRefs.includes(item.targetRef)
-      && firstObsoleteRefs.includes(item.targetRef);
-    const oldExcludedSecond = !secondActiveRefs.includes(item.targetRef)
-      && secondObsoleteRefs.includes(item.targetRef);
-    const newActiveFirst = firstActiveRefs.includes(item.replacement.ref);
-    const newActiveSecond = secondActiveRefs.includes(item.replacement.ref);
+    const oldObsFirst = firstObsoleteByRef.get(item.targetRef);
+    const oldObsSecond = secondObsoleteByRef.get(item.targetRef);
+    const oldExcludedFirst = !firstActiveByRef.has(item.targetRef)
+      && Boolean(oldObsFirst) && oldObsFirst.replacedBy === item.replacement.ref;
+    const oldExcludedSecond = !secondActiveByRef.has(item.targetRef)
+      && Boolean(oldObsSecond) && oldObsSecond.replacedBy === item.replacement.ref;
+
+    const actualFirst = firstActiveByRef.get(item.replacement.ref);
+    const actualSecond = secondActiveByRef.get(item.replacement.ref);
+    const contentMatchedFirst = activeMatchesPlanned(actualFirst, item.replacement);
+    const contentMatchedSecond = activeMatchesPlanned(actualSecond, item.replacement);
+
     if (!oldExcludedFirst || !oldExcludedSecond) {
-      reasons.push(`旧项 ${item.targetRef} 仍未从生效读取中排除`);
+      reasons.push(`旧项 ${item.targetRef} 未在两轮回读中按替代关系排除`);
     }
-    if (!newActiveFirst || !newActiveSecond) {
+    if (!actualFirst || !actualSecond) {
       reasons.push(`新更正 ${item.replacement.ref} 未在首读和二次核对中生效`);
+    } else if (!contentMatchedFirst || !contentMatchedSecond) {
+      reasons.push(`新更正 ${item.replacement.ref} 实际回读版本、事实或替代关系与计划不符`);
     }
+
     diff.push({
       targetRef: item.targetRef,
       beforeVersion: item.targetVersion,
       afterRef: item.replacement.ref,
-      afterVersion: item.replacement.version,
+      afterVersion: actualFirst?.version ?? null,
+      plannedVersion: item.replacement.version,
       mode: 'append-only',
       originalUnchanged: originalProof.find(p => p.ref === item.targetRef)?.unchanged === true,
       oldExcluded: oldExcludedFirst && oldExcludedSecond,
-      newActive: newActiveFirst && newActiveSecond,
+      newActive: Boolean(actualFirst) && Boolean(actualSecond),
+      contentMatched: contentMatchedFirst && contentMatchedSecond,
     });
   }
 
@@ -892,6 +1047,7 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
   const skippedList = Array.isArray(plan.skipped) ? plan.skipped : [];
 
   const verifiedNoChangeBasis = [];
+  let pendingNoChangeCount = 0;
   if (toApply.length === 0 && pendingList.length === 0 && conflictList.length === 0) {
     const inspectedRefs = new Set([
       ...before.entries.filter(e => isPlainObject(e) && label(e.ref)).map(e => e.ref),
@@ -909,7 +1065,13 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
       if (!basisMap.has(ref)) {
         reasons.push(`无需更正项 ${ref} 缺少逐项依据`);
       } else {
-        verifiedNoChangeBasis.push(basisMap.get(ref));
+        const entryBasis = basisMap.get(ref);
+        if (!NO_CHANGE_VALID_STATUSES.has(entryBasis.status)) {
+          pendingNoChangeCount += 1;
+          reasons.push(`无需更正项 ${ref} 依据状态为「${entryBasis.status}」，不得报通过`);
+        } else {
+          verifiedNoChangeBasis.push(entryBasis);
+        }
       }
     }
     if (inspectedRefs.size === 0 && verifiedNoChangeBasis.length === 0) {
@@ -917,7 +1079,9 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
     }
   }
 
-  const hasUnresolved = pendingList.length > 0 || conflictList.length > 0;
+  const hasUnresolved = pendingList.length > 0
+    || conflictList.length > 0
+    || pendingNoChangeCount > 0;
   let status;
   if (!originalUnchanged || reasons.length > 0) {
     status = '未通过';
@@ -935,14 +1099,14 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
     originalProof,
     diff,
     firstReadback: {
-      activeRefs: firstActiveRefs,
-      obsoleteRefs: firstObsoleteRefs,
-      pendingRefs: first.pending.map(item => item.ref).filter(Boolean).sort(),
+      activeRefs: firstActiveSorted.map(item => item.ref),
+      obsoleteRefs: firstObsoleteSorted.map(item => item.ref),
+      pendingRefs: firstPendingSorted.map(item => item.ref).filter(Boolean),
     },
     secondReadback: {
-      activeRefs: secondActiveRefs,
-      obsoleteRefs: secondObsoleteRefs,
-      pendingRefs: second.pending.map(item => item.ref).filter(Boolean).sort(),
+      activeRefs: secondActiveSorted.map(item => item.ref),
+      obsoleteRefs: secondObsoleteSorted.map(item => item.ref),
+      pendingRefs: secondPendingSorted.map(item => item.ref).filter(Boolean),
       consistent,
     },
     pending: pendingList.map(item => ({ targetRef: item.targetRef ?? null, status: item.status, reason: item.reason })),
@@ -954,24 +1118,67 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
 }
 
 /**
- * 规划纠错本身的追加式回退：不删除历史原件、不删除已追加记录、不恢复错误权限。
+ * 规划纠错本身的追加式回退：不删除历史原件、不删除已追加记录、不恢复错误权限；
+ * 复用与正向更正一致的权限、部分不可读、来源状态与较新本人决定并发检查。
  */
 export function planAppendRollback(correctionRef, snapshot, evidence, rollbackRequest) {
   if (!label(correctionRef) || !isPlainObject(snapshot) || !Array.isArray(snapshot.entries)
       || !(evidence instanceof Map) || !isPlainObject(rollbackRequest)) {
     return { ok: false, action: 'hold', status: '待核', reason: '回退参数不完整' };
   }
+  if (isExcludedLegacyTarget(rollbackRequest) || /mivo-canvas/i.test(correctionRef)) {
+    return { ok: false, action: 'hold', status: '禁止处理', reason: '老画布仓完全排除，不查改不触发' };
+  }
   if (rollbackRequest.mode !== undefined && rollbackRequest.mode !== 'append') {
     return { ok: false, action: 'hold', status: '禁止重写原件', reason: '纠错回退只能追加新更正，禁止删改历史' };
   }
   if (rollbackRequest.restoresInvalidPermission === true
+      || rollbackRequest.authAmbiguity === true
+      || rollbackRequest.grantsException === true
       || hasForbiddenAuthKeys(rollbackRequest) || hasForbiddenAuthKeys(rollbackRequest.replacement)) {
     return { ok: false, action: 'hold', status: '待核', reason: '回退不得恢复错误权限或新增例外' };
   }
+  if (rollbackRequest.custodianAccess === false) {
+    return { ok: false, action: 'hold', status: '待核', reason: '超出现有权限，保持待核' };
+  }
 
-  const target = snapshot.entries.find(e => isPlainObject(e) && e.ref === correctionRef);
-  if (!target) {
+  const rep = rollbackRequest.replacement;
+  if (!isPlainObject(rep) || !label(rep.ref) || rep.ref === correctionRef
+      || !label(rep.version) || !label(rep.summary)) {
+    return { ok: false, action: 'hold', status: '待核', reason: '回退追加条目字段不完整' };
+  }
+
+  const unreadableScopes = new Set(Array.isArray(snapshot.unreadableScopes) ? snapshot.unreadableScopes : []);
+  const unreadableRefs = new Set(Array.isArray(snapshot.unreadableRefs) ? snapshot.unreadableRefs : []);
+  if (snapshot.readable === false || snapshot.partialRead === true
+      || unreadableRefs.has(correctionRef) || unreadableRefs.has(rep.ref)) {
+    return { ok: false, action: 'hold', status: '待核', conflictType: 'partial-unreadable', reason: '部分不可读，禁止覆盖' };
+  }
+
+  const matches = snapshot.entries.filter(e => isPlainObject(e) && e.ref === correctionRef);
+  if (matches.length === 0) {
     return { ok: false, action: 'hold', status: '待核', reason: '未找到待回退的更正条目' };
+  }
+  if (matches.length > 1) {
+    return { ok: false, action: 'hold', status: '冲突', conflictType: 'duplicate-target', reason: '待回退条目存在重复副本冲突' };
+  }
+  const target = matches[0];
+  if (target.readable === false || unreadableScopes.has(target.scope)) {
+    return { ok: false, action: 'hold', status: '待核', conflictType: 'partial-unreadable', reason: '待回退条目或范围不可读，禁止覆盖' };
+  }
+  if (rep.version === target.version) {
+    return { ok: false, action: 'hold', status: '待核', reason: '回退版本不得与待回退版本相同' };
+  }
+
+  const targetSource = decideSource(
+    { ref: target.ref, subject: target.subject, scope: target.scope, version: target.version },
+    evidence,
+  );
+  if (target.state === 'revoked' || target.state === 'superseded' || targetSource.status === '已失效') {
+    return { ok: false, action: 'hold', status: '已失效', reason: '待回退条目已失效，无需重复回退' };
+  }
+  if (targetSource.state !== 'active') {
+    return { ok: false, action: 'hold', status: '待核', reason: '待回退条目缺少可核独立来源：' + targetSource.reason };
   }
 
   const basisCheck = decideSource(rollbackRequest.basis, evidence);
@@ -980,11 +1187,34 @@ export function planAppendRollback(correctionRef, snapshot, evidence, rollbackRe
     return { ok: false, action: 'hold', status: '待核', reason: '缺少有效的独立回退依据' };
   }
 
-  const rep = rollbackRequest.replacement;
-  if (!isPlainObject(rep) || !label(rep.ref) || rep.ref === correctionRef
-      || !label(rep.version) || rep.version === target.version || !label(rep.summary)) {
-    return { ok: false, action: 'hold', status: '待核', reason: '回退追加条目字段不完整' };
+  if (timestamp(targetSource.at) && Date.parse(basisCheck.at) < Date.parse(targetSource.at)) {
+    return {
+      ok: false,
+      action: 'hold',
+      status: '冲突',
+      conflictType: 'newer-user-decision',
+      newerRef: correctionRef,
+      reason: '回退依据早于待回退条目，不覆盖',
+    };
   }
+
+  const newerCheck = findNewerOwnerDecision(
+    { subject: target.subject, scope: target.scope, excludeRefs: [rep.ref, correctionRef] },
+    basisCheck,
+    snapshot,
+    evidence,
+  );
+  if (newerCheck.conflict) {
+    return {
+      ok: false,
+      action: 'hold',
+      status: '冲突',
+      conflictType: 'newer-user-decision',
+      newerRef: newerCheck.ref,
+      reason: newerCheck.reason,
+    };
+  }
+
   if (snapshot.entries.some(e => isPlainObject(e) && e.ref === rep.ref)) {
     return { ok: false, action: 'hold', status: '冲突', reason: '回退新引用已被占用' };
   }
