@@ -881,6 +881,17 @@ function parseDeviceArchiveEvidence(stdout) {
         reason: String(o.reason || ''),
       }))
     : [];
+  const orcaNeedsLeadArchive = Array.isArray(response.orcaNeedsLeadArchive)
+    ? response.orcaNeedsLeadArchive
+      .filter((o) => o && typeof o === 'object' && typeof o.id === 'string')
+      .map((o) => ({
+        id: o.id,
+        title: String(o.title || ''),
+        teamId: o.teamId ?? null,
+        leadSessionId: o.leadSessionId ?? null,
+        reason: String(o.reason || ''),
+      }))
+    : [];
   const rawStale = response.staleUserSessions;
   const staleUserSessions = rawStale && typeof rawStale === 'object' && Number.isFinite(Number(rawStale.count))
     ? {
@@ -888,7 +899,7 @@ function parseDeviceArchiveEvidence(stdout) {
       sample: Array.isArray(rawStale.sample) ? rawStale.sample.slice(0, 5) : [],
     }
     : { count: 0, sample: [] };
-  return { lines: response.lines, pending: response.pending, orcaOrphans, staleUserSessions };
+  return { lines: response.lines, pending: response.pending, orcaOrphans, orcaNeedsLeadArchive, staleUserSessions };
 }
 
 /**
@@ -1027,10 +1038,11 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
   const lines = [];
   const notes = [];
   const orcaOrphans = [];
+  const orcaNeedsLeadArchive = [];
   const staleUserSessionsByDevice = {};
   const cloudStaleByDevice = {};
   let cloudStaleTotal = 0;
-  for (const { dev, lines: candidates, pending, orcaOrphans: devOrphans = [], staleUserSessions, reason } of results) {
+  for (const { dev, lines: candidates, pending, orcaOrphans: devOrphans = [], orcaNeedsLeadArchive: devNeedsLeadArchive = [], staleUserSessions, reason } of results) {
     if (reason) {
       let note = true;
       if (dev.os === 'win32') {
@@ -1042,6 +1054,11 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
     }
     for (const orphan of devOrphans) {
       orcaOrphans.push({ device: dev.id, ...orphan });
+    }
+    for (const item of devNeedsLeadArchive) {
+      const target = dev.id === selfId ? item.id : `${dev.cindyDeviceId}::${item.id}`;
+      orcaNeedsLeadArchive.push({ device: dev.id, target, ...item });
+      notes.push(`需 Lead 用 archive_worker|${dev.id}|${target}|lead=${item.leadSessionId ?? ''}|team=${item.teamId ?? ''}`);
     }
     if (staleUserSessions && staleUserSessions.count > 0) {
       staleUserSessionsByDevice[dev.id] = staleUserSessions;
@@ -1076,6 +1093,7 @@ export async function runArchiveList({ config, nowMs = Date.now(), adapters = {}
         totalTargets: lines.length,
         batches,
         orcaOrphans,
+        orcaNeedsLeadArchive,
         staleUserSessionsByDevice,
         notes,
       });
