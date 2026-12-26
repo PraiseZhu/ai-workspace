@@ -985,6 +985,16 @@ export function recordKnowledge(rows, bundle, receipt, originals, write = writeC
   return { status: '已核', recorded: candidates.filter(entry => write(entry)).length };
 }
 
+function finalKnowledge(gh, report, file) {
+  const rows = mergedKnowledge(gh, mergedTaskPrs(report), file);
+  const published = (report.handoffs.at(-1)?.comment.body ?? '').split(/\r?\n/).filter(l => l.startsWith('任务索引 '));
+  if (process.env.APPROVE_EXEC_SPECIALTY &&
+      hashObject(published.sort()) !== hashObject(knowledgeLines(rows).sort())) throw new Error('终验索引与交接不符，待核');
+  return rows;
+}
+
+const manualReplay = Symbol('manualReplay');
+
 export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options = {}) {
   const now = Date.now();
   const report = snapshot(gh, ref);
@@ -1080,11 +1090,8 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
         verification: verificationBundle,
       }
     : (archive ? { sc: scDecision, audit, archive } : audit.length ? { sc: scDecision, audit } : scDecision);
-  const knowledge = result === '通过' ? mergedKnowledge(gh, merged, options.knowledgeFile) : [];
+  const knowledge = result === '不通过' ? [] : finalKnowledge(gh, report, options.knowledgeFile);
   const lines = knowledgeLines(knowledge);
-  const published = (report.handoffs.at(-1)?.comment.body ?? '').split(/\r?\n/).filter(l => l.startsWith('任务索引 '));
-  if (result === '通过' && process.env.APPROVE_EXEC_SPECIALTY &&
-      hashObject([...published].sort()) !== hashObject([...lines].sort())) throw new Error('终验索引与交接不符，待核');
   const decision = hashObject(lines.length ? { decisionPayload, lines } : decisionPayload);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
@@ -1096,7 +1103,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     comment_url: retry ? latest.comment.html_url : null,
     ...(verificationBundle ? { verification: verificationBundle } : {}),
   };
-  function finishLearning() {
+  function finishLearning(manualConfirmed = false) {
     if (!knowledge.length || !knowledge.some(k => k.record.facts?.length)) return;
     try {
       const comment = history(readComments(gh, path + '/comments')).verdicts.at(-1);
@@ -1105,7 +1112,8 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
           hashObject(knowledgeLines(mergedKnowledge(gh, merged, options.knowledgeFile))) !== hashObject(lines))
         throw new Error('回执待核');
       reply.learning = recordKnowledge(knowledge, verificationBundle, {
-        result: comment.result, id: comment.comment.id, login: login(comment.comment),
+        result: manualConfirmed && comment.result === '待人工手测' ? '通过' : comment.result,
+        id: comment.comment.id, login: login(comment.comment),
         state: readIssue(gh, report.root.repo, report.root.number).state,
       }, snapshotReader?.lookup, options.writeCandidate);
     } catch {
@@ -1116,6 +1124,14 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
   if (result === '通过' && observations.length) reply.background_observations = observations;
   const path = issuePath(report.root);
+  if (options[manualReplay]) {
+    if (!retry || result !== '待人工手测' || latest.comment.id !== options[manualReplay].id ||
+        report.revision !== options[manualReplay].revision) throw new Error('手测前的验收记录已变化，须重新验收');
+    return () => {
+      finishLearning(true);
+      return reply.learning;
+    };
+  }
   if (report.root.issue.state === 'closed' && retry && result === '通过') {
     if (archive) reply.archive = archive;
     const checks = new Map(rows.map((row) => [row.id, true]));
@@ -1204,7 +1220,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       ...(stateChanged ? (state === 'closed' ? { state, state_reason: 'completed' } : { state }) : {}),
     });
   }
-  finishLearning();
+  if (result === '通过') finishLearning();
   const shouldCleanupLead = state === 'closed' || result === '待上线后核';
   return { ...reply, state, ...(shouldCleanupLead ? { lead_cleanup: leadCleanupOf(report.lead) } : {}) };
 }
@@ -1218,7 +1234,7 @@ function manualSummary(latest) {
   return reply;
 }
 
-export function confirmManual(gh, ref, writer = appWriter) {
+export function confirmManual(gh, ref, writer = appWriter, options = {}) {
   const report = snapshot(gh, ref);
   if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
@@ -1227,6 +1243,17 @@ export function confirmManual(gh, ref, writer = appWriter) {
   const { postLaunch } = parseVerdictResults(latest.comment.body);
   if (postLaunch.size > 0) {
     throw new Error(`最新验收评论仍有上线后核项（${[...postLaunch].join('、')}），请改用 --apply 重新提交验收结果`);
+  }
+  const knowledge = finalKnowledge(gh, report, options.knowledgeFile);
+  let learn;
+  if (knowledge.some(row => row.record.facts?.length) && !findWaiveComment(report, latest) &&
+      report.root.issue.state_reason !== 'not_planned') {
+    if (options.manualInput?.closeout_schema !== 1) throw new Error('手测确认须用 --manual-evidence 回读原结果文件');
+    // 重算原决定和已核原件，保留人工项的原始状态，不重新发评论。
+    learn = apply(gh, ref, options.manualInput, writer, gh, {
+      ...options, [manualReplay]: { id: latest.comment.id, revision: report.revision },
+    });
+    if (typeof learn !== 'function') throw new Error('手测前的原件待核');
   }
   // 处理上一轮在写评论后中断的重试。待人工手测表示其它项均已通过。
   const reply = { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
@@ -1247,10 +1274,17 @@ export function confirmManual(gh, ref, writer = appWriter) {
       const write = writer(report.root.repo.split('/')[0]);
       write('PATCH', issuePath(report.root), { body });
     }
+    if (learn) reply.learning = learn();
     return reply;
+  }
+  if (knowledge.length) {
+    const issue = readIssue(gh, report.root.repo, report.root.number);
+    if (issue.body !== report.root.issue.body || issue.state !== report.root.issue.state)
+      throw new Error('手测确认期间任务已变化');
   }
   const write = writer(report.root.repo.split('/')[0]);
   write('PATCH', issuePath(report.root), { body, state: 'closed', state_reason: 'completed' });
+  if (learn) reply.learning = learn();
   return reply;
 }
 
@@ -1427,7 +1461,7 @@ export function formatWaiveComment({
   return lines.join('\n');
 }
 
-export function waiveManual(gh, ref, { writer = appWriter, decision, now = new Date() } = {}) {
+export function waiveManual(gh, ref, { writer = appWriter, knowledgeFile, decision, now = new Date() } = {}) {
   const report = snapshot(gh, ref);
   if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
@@ -1435,6 +1469,7 @@ export function waiveManual(gh, ref, { writer = appWriter, decision, now = new D
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后免测关闭');
   if (!latest.comment?.html_url) throw new Error('BUILD 最新验收评论缺少链接');
 
+  finalKnowledge(gh, report, knowledgeFile);
   const { passedItems, manualItems } = verifyWaiveCheckboxes(
     report.root.issue.body,
     report.scope,
@@ -1880,6 +1915,7 @@ export function parseAcceptCliArgs(argv) {
       allowPositionals: true,
       options: {
         apply: { type: 'boolean' },
+        'knowledge-refresh': { type: 'string' },
         'waive-manual': { type: 'boolean' },
         decision: { type: 'string' },
         reason: { type: 'string' },
@@ -1913,6 +1949,7 @@ export function parseAcceptCliArgs(argv) {
     }
     return {
       mode: 'waive',
+      knowledgeFile: values['knowledge-refresh'],
       target: positionals[0],
       decision: rawDecision?.trim(),
       ghFixture: values['gh-fixture']?.trim(),
@@ -1926,6 +1963,7 @@ export function parseAcceptCliArgs(argv) {
     options: {
       apply: { type: 'string' },
       originals: { type: 'string' },
+      'manual-evidence': { type: 'string' },
       'knowledge-refresh': { type: 'string' },
       'waive-manual': { type: 'boolean' },
       decision: { type: 'string' },
@@ -1955,7 +1993,9 @@ export function parseAcceptCliArgs(argv) {
     throw new Error(ACCEPT_USAGE);
   }
   if (applyRequested && !values.apply.trim()) throw new Error('--apply 需要非空的结果文件路径');
-  if (values.originals !== undefined && !applyRequested) {
+  if (values['manual-evidence'] !== undefined && (!values['manual-confirmed'] || !values['manual-evidence'].trim()))
+    throw new Error('--manual-evidence 仅供手测确认回读原结果文件');
+  if (values.originals !== undefined && !applyRequested && !values['manual-confirmed']) {
     throw new Error('--originals 只能和 --apply 一起用');
   }
   if (prRequested && !values.pr.trim()) throw new Error('--pr 需要非空的 PR 引用 owner/repo#号');
@@ -1964,6 +2004,7 @@ export function parseAcceptCliArgs(argv) {
     target: positionals[0],
     applyPath: values.apply,
     originalsPath: values.originals?.trim(),
+    manualPath: values['manual-evidence'],
     knowledgeFile: values['knowledge-refresh'],
     prRef: values.pr?.trim(),
     ghFixture: values['gh-fixture']?.trim(),
@@ -2032,12 +2073,17 @@ if (isMain(import.meta.url)) {
     }
     else if (cli.mode === 'waive') {
       result = waiveManual(gh, ref, {
-        writer,
+        writer, knowledgeFile: cli.knowledgeFile,
         ...(cli.decision !== undefined ? { decision: cli.decision } : {}),
         ...(cli.now !== undefined ? { now: cli.now } : {}),
       });
     }
-    else if (cli.mode === 'manual-confirmed') result = confirmManual(gh, ref, writer);
+    else if (cli.mode === 'manual-confirmed') result = confirmManual(gh, ref, writer, {
+      knowledgeFile: cli.knowledgeFile,
+      originals: cli.originalsPath ? JSON.parse(readFileSync(cli.originalsPath, 'utf8')) : null,
+      manualInput: cli.manualPath ? JSON.parse(readFileSync(cli.manualPath, 'utf8')) : null,
+      ...(cli.ghFixture ? { writeCandidate: () => { throw new Error('隔离回放'); } } : {}),
+    });
     else if (cli.mode === 'pr') result = inspectPr(gh, ref, cli.prRef);
     else result = inspect(gh, ref);
     console.log(JSON.stringify(result, null, 2));

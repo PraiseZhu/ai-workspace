@@ -3120,3 +3120,74 @@ test('#745 候选以实测原件定位，申报可省略编号，同一原件事
   reader.capture(ref, claim);
   assert.equal(reader.lookup(ref, record), null);
 });
+
+test('#745 人工确认与免测关闭不得跳过受信记录核验', t => {
+  const saved = process.env.APPROVE_EXEC_SPECIALTY;
+  t.after(() => { if (saved === undefined) delete process.env.APPROVE_EXEC_SPECIALTY; else process.env.APPROVE_EXEC_SPECIALTY = saved; });
+  process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  const f = github({ layer: 'cindy-mac' });
+  const input = judgment(f.gh, [pass('SC1'), needsUser('SC2')]);
+  apply(f.gh, root, input, f.writer);
+  const before = writes(f.calls).length;
+  const options = { writer: f.writer, knowledgeFile: 'invalid.json', manualInput: input };
+  assert.throws(() => confirmManual(f.gh, root, f.writer, options), /任务知识/);
+  assert.throws(() => waiveManual(f.gh, root, options), /任务知识/);
+  assert.equal(f.issue.state, 'open');
+  assert.equal(writes(f.calls).length, before);
+});
+
+test('#745 手测确认只学习同轮已通过的实测项，重试保留原回执', async t => {
+  const { delivery } = await import('../../approve-exec/scripts/lib/knowledge-delivery.mjs');
+  const { createRefresh, mergedKnowledge, knowledgeLines } = await import('../../approve-exec/scripts/lib/knowledge-refresh.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'manual-index-'));
+  const saved = process.env.APPROVE_EXEC_SPECIALTY;
+  t.after(() => {
+    if (saved === undefined) delete process.env.APPROVE_EXEC_SPECIALTY;
+    else process.env.APPROVE_EXEC_SPECIALTY = saved;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const repo = 'PraiseZhu/ai-workspace', ref = repo + '#11', target = repo + '#10';
+  const setting = process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  const path = 'skills/approve-exec/scripts/batch.mjs', author = user.login, head = merged.head.sha;
+  const upstream = 'd'.repeat(40), entries = [{ filename: path, status: 'modified' }];
+  const f = github({ layer: 'cindy-mac', pr: { ...merged, user, base: { sha: upstream }, changed_files: 1 } });
+  const gh = ([cmd, url]) => {
+    if (url.endsWith('/issues/11')) return { user, body: '## 范围\n- `' + path + '`：入口' };
+    if (url.includes('/files?')) return entries;
+    const key = url.startsWith('search/') ? unlinkedSearchPath : url.replace(repo, 'xindong/example');
+    return JSON.parse(JSON.stringify(f.gh([cmd, key])).replaceAll('xindong/example', repo));
+  };
+  const writer = owner => (method, url, body) => f.writer(owner)(method, url.replace(repo, 'xindong/example'), body);
+  const knowledge = { repo, ref, author, newTask: true, roles: { executor: { specialty: true }, acceptance: { specialty: true } } };
+  const baseline = delivery({ repo, ref, knowledge, role: 'executor', scope: [path], author, setting });
+  const fact = { module: 'dispatch', head, observation: 'confirmed', kind: 'engineering', state: 'active',
+    cause: 'b'.repeat(40), source: 'verification', event: 31, trigger: 1, impact: 2, correction: 3, counterexample: 4, boundary: 5 };
+  const reference = 'https://github.com/' + repo + '/runs/31';
+  const claim = { task: ref, sc_id: 'SC1', version: head, actor: 'executor', method: 'unit', at: now,
+    scope: { total: 1, executed: 1, passed: 1 }, record_ref: reference, outcome: 'passed' };
+  const record = { opening: knowledge, knowledge, baseline, pr: 12,
+    release: { head, reviewed: head, merged: upstream, installed: upstream, source: baseline.source, status: 'active', expires: '2099-01-01' },
+    facts: [{ sc: 'SC1', reference, actor: 'executor', path, fact }] };
+  const version = createRefresh()({ record, repo, ref, author, role: 'acceptance', setting, pr: 12, scope: [path], entries, head, upstream });
+  record.confirmed = { acceptance: version.version };
+  const knowledgeFile = join(dir, 'manifest.json');
+  writeFileSync(knowledgeFile, JSON.stringify({ tasks: { [ref]: record } }));
+  const lines = knowledgeLines(mergedKnowledge(gh, [{ item: ref, ref: repo + '#12', head }], knowledgeFile));
+  f.comments.push(note(20, [renderHandoff(), ...lines].join('\n')));
+  const manualInput = withCloseout({ revision: inspect(gh, target).revision, verification_schema: 1, sc: [
+    { ...pass('SC1'), claim_mode: 'cited', source_actor: 'executor', evidence_records: [claim] }, needsUser('SC2'),
+  ] }, [repo + '#12']);
+  const refs = new Set();
+  const opts = { knowledgeFile, manualInput, originals: [{ ...claim, id: 'original', facts: [{ path, fact }] }],
+    writeCandidate(entry) {
+      const had = refs.has(entry.acceptance.ref);
+      refs.add(entry.acceptance.ref);
+      return !had;
+    } };
+  assert.equal(apply(gh, target, manualInput, writer, gh, opts).result, '待人工手测');
+  assert.equal(refs.size, 0);
+  assert.throws(() => confirmManual(gh, target, writer), /终验索引/);
+  assert.equal(confirmManual(gh, target, writer, opts).learning.recorded, 1);
+  assert.equal(confirmManual(gh, target, writer, opts).learning.recorded, 0);
+  assert.deepEqual([...refs], [21]);
+});
