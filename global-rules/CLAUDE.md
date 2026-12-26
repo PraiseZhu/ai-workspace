@@ -6,7 +6,7 @@
 
 - PR/推送/Ready/合并/CI/界面证据：`rules-lib/pr-discipline.md`（开 PR 前跑 `check-pr-issue.sh` 与 `check-pr-body.sh --stage open <正文文件> <owner/repo#issue>`，等 CI 用 `wait-ci.mjs`，合并 `ai-workspace` 看 `local-review`，改 skill 走 PR 禁直推 main）。
 - 任务 issue / PR 正文与验收：`global-rules/task-issue-detail.md`。
-- 跨设备派工/网关/测试机：`global-rules/fleet-topology.md`（`m1-max` 只做交互入口，主控与执行默认 `m3max` 第一主力，满流 `m4-pro` 第二主力）。
+- 跨设备派工/网关/测试机：`global-rules/fleet-topology.md`（`m1-max` 只做交互入口，主控与执行会话默认开在 `m3max` 第一主力，满流 `m4-pro` 第二主力）。
 - 测试用例/判据/SC/跨机送测：`global-rules/testing-standard.md`。
 - 独立会话/命名/归档/进展/创作交付：`rules-lib/sessions.md`；跨机/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
 - Claude 子代理/X 工具/派工报错：`rules-lib/agent-dispatch-detail.md`。
@@ -47,7 +47,7 @@
 
 - 以当前会话工具为准，缺工具报并选已授权替代，不自装/配/登；认证服务不用 WebFetch/curl 绕过。
 - **Cindy 开的 Claude 会话不跑本机 hooks**：自做 ① zsh 写 `${H}:path`、`=` 开头加引号 ② X/Twitter 走 `tweet`/`x-ops` 禁 WebFetch/curl（`rules-lib/env-pitfalls.md`）。
-- **密钥/token/私钥/账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>`；用值只走 `agent-secret run <名>... -- <命令>`，贴网页 `copy`，推 Devin `push-devin`（仅 `m4-pro`）；缺值 `missing` 列给用户后 `set <名> --from-clipboard`（`retired`/`not_needed` 不问）；新增无值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>` 再 `set`/`check`。防改锁：不手改目录/库，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库在 `m4-pro`（日常钥匙 `m4-pro`、恢复 `m1-max`），其他机 SSH 读写、云机只读，取不到不另建（`global-rules/fleet-topology.md`）。
+- **密钥/token/私钥/账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>`；用值只走 `agent-secret run <名>... -- <命令>`，贴网页 `copy`，推 Devin `push-devin`（仅 `m4-pro`）；缺值 `missing` 列给用户后 `set <名> --from-clipboard`（`retired`/`not_needed` 不问）；新增无值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>` 再 `set`/`check`。防改锁：不手改目录/库，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（日常钥匙 `m4-pro`、恢复 `m1-max`），其他机 SSH 读写、云机只读，取不到不另建（`global-rules/fleet-topology.md`）。
 
 ## 委派
 
@@ -59,7 +59,7 @@
 
 ## 创建对象前先查重
 
-新建伙伴、定时任务、会话、worktree、issue 前先查重，有则复用；用户称已建 X 只绑定 X；异步送达未知先核实，不重复建。
+新建伙伴、定时任务、会话、worktree、issue 前先列出现有同名或同职能对象，有则复用；用户称已建 X 只绑定 X；异步送达未知先核实，不重复建。
 
 ## 统一审查分级与修复范围
 
