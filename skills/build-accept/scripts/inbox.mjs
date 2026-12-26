@@ -10,7 +10,7 @@ import { checkLead } from '../../video-studio/scripts/lib/reconcile-rules.mjs';
 const bare = id => id?.split('::').at(-1);
 function isLead(film, sender) {
   if (!sender) return false;
-  return [film.lead, ...(film.candidates ?? []).filter(c => c && c.producing === false).map(c => c.id)]
+  return [film.lead?.id ?? film.lead, ...(film.candidates ?? []).filter(c => c && c.producing === false).map(c => c.id)]
     .some(id => typeof id === 'string' && bare(id) === bare(sender));
 }
 function belongs(film, sender) {
@@ -67,10 +67,25 @@ function resolveSenderFilms(sender, text, films) {
   return { role: 'other', films: [] };
 }
 
+const leadTitles = ['改范围签字', '开拍交定稿', '成片终验', '事故或卡住'];
+const reply = '执行细节请主控自行决定。如需 BUILD 处理，请按以下格式之一写首行并重发，下一行附材料：\n'
+  + leadTitles.map(kind => '[视频] ' + kind + ' <片子代号>').join('\n');
+
+function strictLead(sender, text, films) {
+  const resolved = resolveSenderFilms(sender, text, films);
+  return resolved.role === 'lead' && resolved.films.some(f => f.preproduction || f.fourTitles);
+}
+
 export function classify({ source, text = '', sender }, films = []) {
   const title = text.trimStart().split('\n', 1)[0];
   if (source === 'scheduler') return /^批准执行\s+[^\s]+#\d+/.test(title) ? 'prioritize' : 'build';
   if (!['session', 'worker', 'orca'].includes(source)) return 'keep';
+  if (strictLead(sender, text, films)) {
+    return leadTitles.some(kind => {
+      const prefix = '[视频] ' + kind + ' ';
+      return title.startsWith(prefix) && title.slice(prefix.length).trim();
+    }) ? 'build' : 'return';
+  }
   if (/(?<![a-z0-9])(?:scope|budget|egress|shotmodel|g[0-3])-v\d+(?![a-z0-9])/i.test(text)
       && /签发|暂缓|撤回|冻结/.test(text)) return 'build';
   // 收件兼容旧关卡，签字材料优先。发件端仍要求新版指纹。
@@ -94,10 +109,13 @@ export function plan(queue, now = Date.now(), films = []) {
     id: row.id, source: row.source, category: classify(row, films), at: row.at,
   }));
   const actions = [];
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     // 不等积压才转发或退回主控。单条误投也要在本轮处理。
     if (row.category === 'forward') actions.push({ id: row.id, op: 'forward' });
-    else if (row.category === 'return') actions.push({ id: row.id, op: 'return' });
+    else if (row.category === 'return') {
+      const item = pending[index];
+      actions.push({ id: row.id, op: 'return', ...(strictLead(item.sender, item.text, films) ? { reply } : {}) });
+    }
   }
   const priority = rows.filter(r => ['prioritize', 'dispatch'].includes(r.category)).map(r => r.id);
   if (busy) {
@@ -182,7 +200,7 @@ function registry(directory) {
   }
 }
 
-export function register({ ref, lead, makers, replace }, directory = stateDir()) {
+export function register({ ref, lead, makers = [], replace }, directory = stateDir()) {
   function fromDigest(digest) {
     const id = digest?.session_id;
     if (!digest?.ok || typeof id !== 'string' || !bare(id) || /\s/.test(id) || digest.archived || digest.closed) {
@@ -190,7 +208,7 @@ export function register({ ref, lead, makers, replace }, directory = stateDir())
     }
     return { id, current_route: seat(digest.current_route) };
   }
-  if (typeof ref !== 'string' || !ref.trim() || !Array.isArray(makers) || !makers.length) {
+  if (typeof ref !== 'string' || !ref.trim() || !Array.isArray(makers)) {
     throw new Error('需要片子代号和制作方回执');
   }
   const candidate = { ...fromDigest(lead), online: true, producing: lead.producing };
@@ -204,11 +222,14 @@ export function register({ ref, lead, makers, replace }, directory = stateDir())
     const entries = registry(directory);
     const old = Object.hasOwn(entries, ref) && entries[ref].lead.id;
     if (old && old !== candidate.id && old !== replace) throw new Error('已有主控，需核实旧登记');
-    const next = { ...entries, [ref]: { lead: candidate, makers: production } };
+    const preproduction = production.length === 0;
+    if (preproduction && old && entries[ref].makers?.length) throw new Error('已有制作方，不能省略制作方回执');
+    const fourTitles = preproduction || Boolean(old && entries[ref].fourTitles);
+    const next = { ...entries, [ref]: { lead: candidate, makers: production, preproduction, fourTitles } };
     const temp = path + '.' + process.pid;
     writeFileSync(temp, JSON.stringify(next), { flag: 'wx', mode: 0o600 });
     renameSync(temp, path);
-    return { ok: true, registered: true };
+    return { ok: true, registered: true, preproduction };
   });
 }
 
@@ -236,7 +257,7 @@ export async function inspect({ build, films, at, directory = stateDir() }) {
       for (const id of producing) {
         if (!seats.some(m => bare(m.id) === id) && session.get(id)) seats.push(read({ id }));
       }
-      return { ref, directory: f.directory, director_session: f.director_session, workers: registered, lead,
+      return { ref, preproduction: entry?.preproduction, fourTitles: entry?.fourTitles, directory: f.directory, director_session: f.director_session, workers: registered, lead,
         candidates: entry ? [read(entry.lead)] : [], makers: seats,
         complete: Boolean(entry) && makers.every(id => id && seats.some(m => bare(m.id) === bare(id))) };
     });

@@ -406,6 +406,9 @@ export function sumApprovedBudget(verifiedApprovals) {
 
     const b = item.payload?.budget;
     if (!b || typeof b !== 'object') continue;
+    if (gateKey === 'budget' && Number.isSafeInteger(b.pre_tasks) && b.pre_tasks > 0) {
+      approved.pre_tasks = (approved.pre_tasks ?? 0) + b.pre_tasks;
+    }
     const img = Number(b.images);
     const vid = Number(b.videos);
     const sec = Number(b.video_sec);
