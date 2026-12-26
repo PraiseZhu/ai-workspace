@@ -2678,3 +2678,25 @@ test('#714 SC1 SC3 SC5 子单开关只改变正文后缀，接手续用原请求
   assert.equal(run().open_pr, 7);
   assert.deepEqual(run('workspace'), run());
 });
+
+test('任务知识仅替换显式启用的新子单说明，复用原派工请求', () => {
+  const repo = 'PraiseZhu/ai-workspace';
+  const data = parentFixture({ extra: { [commentsKey(10)]: [CHARTER_COMMENT()] } });
+  const item = data['api repos/' + REPO + '/issues/11'];
+  item.body = childBody({ scope: ['- `skills/approve-exec/scripts/batch.mjs`：复核'] });
+  item.user = { login: 'PraiseZhu' };
+  data['api repos/' + REPO + '/issues/10/sub_issues?per_page=100'][0] = item;
+  const fixture = JSON.parse(JSON.stringify(data).replaceAll(REPO, repo));
+  const knowledge = { repo, ref: repo + '#11', newTask: true, author: 'PraiseZhu', roles: { executor: { specialty: true } } };
+  const run = (k, specialty = 'workspace') => brief({ gh: ghFrom(fixture), itemRef: repo + '#11', root: repo + '#10',
+    lead: 'lead-1', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW, specialty, knowledge: k });
+  const old = run();
+  const next = run(knowledge);
+  assert.match(next.request.message, /任务知识 executor[^]*接口：brief/);
+  assert.doesNotMatch(next.request.message, /专业说明/);
+  assert.equal(next.request.message.split('\n')[0], old.request.message.split('\n')[0]);
+  next.request.message = old.request.message;
+  assert.deepEqual(next, old);
+  assert.deepEqual(run({ ...knowledge, newTask: false }), old);
+  assert.deepEqual(run(knowledge, ''), run(undefined, ''));
+});

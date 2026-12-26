@@ -3,6 +3,7 @@
 // 用法：node review-packets.mjs --repo <owner/repo> --pr <号> [--issue <owner/repo#号>] [--prev-head <上轮 sha>]
 //        [--prev-findings <文件>] [--settled <文件>] [--repo-dir <目标仓绝对路径>] [--known-env <文件>]
 // 输出 { head, issue, review, e2e, review_tier, review_route, test_route, e2e_mode, review_risk }。head 现取自 GitHub，不接受手填。
+import { delivery, localKnowledge } from '../../approve-exec/scripts/lib/knowledge-delivery.mjs';
 import { createHash } from 'node:crypto'
 import { reviewSuffix, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
@@ -129,7 +130,7 @@ export function readPr({ repo, pr }, { gh = runGh } = {}) {
   const head = raw?.head?.sha
   if (!SHA.test(head ?? '')) throw new Error(`读不到 ${repo}#${pr} 的 head（实际：${head}）`)
   const issue = (raw.body ?? '').match(/任务 issue[:：]\s*([\w.-]+\/[\w.-]+#\d+)/)?.[1] ?? null
-  return { head, base: raw?.base?.ref ?? 'main', title: raw.title ?? '', body: raw.body ?? '', issue, url: raw.html_url }
+  return { head, login: raw.user?.login, base: raw?.base?.ref ?? 'main', title: raw.title ?? '', body: raw.body ?? '', issue, url: raw.html_url }
 }
 
 export function readPrFiles({ repo, pr }, { gh = runGh } = {}) {
@@ -259,13 +260,19 @@ export function buildPackets(opts, pr) {
         `\nBoundaries：${DONT_RULE}不跑会对外发消息或推送的入口。${CINDY_RULE}`,
         e2eRouteLine,
       ].join('')
+  const references = role => {
+    if (prevHead || !opts.knowledge) return ''
+    const packet = delivery({ knowledge: opts.knowledge, setting: opts.specialty, repo, role,
+      author: pr.login, ref: issue, pr: number, head: pr.head, changed: files.map(f => f.filename) })
+    return packet ? '\n\n' + packet.text : ''
+  }
   const e2eMode = risk.tier === 'light' && hasCi ? 'ci-sufficient' : 'required'
   return {
     head: pr.head,
     issue,
     registration: '完成后由派工会话用 get_task_digest 分别重读关联本 PR 的作者、审查员和测试员。强审来源不足时排队，不得用轻量备用登记。',
-    review: review + reportRule('reviewer', pr.head),
-    e2e: e2e + reportRule('tester', pr.head),
+    review: review + references('reviewer') + reportRule('reviewer', pr.head),
+    e2e: e2e + references('tester') + reportRule('tester', pr.head),
     review_tier: risk.tier,
     review_route: reviewRoute,
     ...(reviewRouteNote ? { review_route_note: reviewRouteNote } : {}),
@@ -293,7 +300,7 @@ export function main(argv = process.argv.slice(2), { gh = runGh, read = (f) => r
   const risk = classifyReviewRisk(files)
   const hasCi = risk.tier === 'light' ? hasGreenCi(gh, a.repo, pr.head) : false
   const opt = (k) => (a[k] ? read(a[k]) : '')
-  const packets = buildPackets({ author: digestRoute(a['author-digest'], '作者'), repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
+  const packets = buildPackets({ knowledge: localKnowledge(a.knowledge), specialty: process.env.APPROVE_EXEC_SPECIALTY, author: digestRoute(a['author-digest'], '作者'), repo: a.repo, number: Number(a.pr), issue: a.issue ?? pr.issue, prevHead: a['prev-head'], prevFindings: opt('prev-findings'), settled: opt('settled'), repoDir: a['repo-dir'], knownEnv: opt('known-env'), files, hasCi }, pr)
   const binding = reviewBinding(a.repo, a.pr, pr.head, a['author-digest'])
   const instruction = '\n完整报告中另起一行原样写入以下绑定值（在断言和成功行之前）：\nreview-binding ' + binding
   for (const field of ['review', 'e2e']) packets[field] = packets[field].replace('\nWorker 回报要求', instruction + '\nWorker 回报要求')
