@@ -219,6 +219,6 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 
 ## PraiseZhu/ai-workspace#758 单次接续
 
-已定（用户，2026-12-26）。仅由 BUILD 按 [同题试点](../build-accept/SKILL.md) 核实原运行。未登记时保持关闭。只有经独立核验且仍有效的原任务允许原生 Sonnet 5.6 High 担任该轮主控。不得继承原生 Opus 的失败改派权，其他角色、任务和默认顺序不变。
+已定（用户，2026-12-26）。默认关闭。仅 BUILD 按[试点说明](../build-accept/SKILL.md)核验、登记并消费资格后，原生 Sonnet 5.6 High 可接续本轮主控，无 Opus 的失败改派权。其他角色和默认顺序不变。
 
-每次用 get_task_digest 重读原总控，保留 runtime_generation 和完整 current_route。brief 传原 --root 和 --item，session-request 也必须传这两项，消息首行和执行类型与原子单一致，claim 仍核对真实作者。已有派发时在原会话接续。登记只读原章程，不重复 write。只认当前有效章程、原总控与 BUILD 在原单登记的已消费记录。结果未知先核对现有派发和队列，撤销、关单重开、版本变化或归属不明时不得接续。其他入口不新增参数。
+每次用 get_task_digest 重读原主控，保留 runtime_generation 和完整 current_route。brief、session-request 均传原 --root 和 --item，消息首行、执行类型须与原子单一致。claim 仍核对真实作者。只读原章程，不再 write。已有派发沿用原会话。结果未知先对账。撤销、关单重开、版本漂移或归属不明即停。
