@@ -18,3 +18,15 @@ for (const file of ['film-cast/SKILL.md', 'film-cast/references/prompts.md', 'fi
     ]) assert.ok(doc.includes(sentence), sentence)
   })
 }
+
+test('SC6 出图通道区分技术修复和本人授权', () => {
+  const doc = readFileSync(new URL('../references/prompts.md', import.meta.url), 'utf8')
+  const section = doc.split(/^## 出图通道\s*$/m)[1]?.split(/^#{1,2} /m)[0]
+  assert.ok(section, '缺少出图通道一节')
+  for (const sentence of [
+    '预检或出图计划判停时，先分三类：参数不兼容、证据缺失、缺授权。',
+    '参数不兼容或证据缺失，由主控先查重，有修复单就并入，没有就开单。',
+    '修好后用原输入复验，复验通过前保持停止，不转成用户选择，不默认放行。',
+    '只有缺网页提交、外传或付费授权时，才请本人当次授权。',
+  ]) assert.ok(section.includes(sentence), sentence)
+})
