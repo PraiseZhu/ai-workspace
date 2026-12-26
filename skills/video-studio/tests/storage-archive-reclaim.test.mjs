@@ -236,6 +236,14 @@ test('SC3 分卷与单文件独立回读校验、不安全分卷拦截、断网/
     assert.equal(okRes.restore_verified, true);
     assert.ok(okRes.detached_index_path && !okRes.detached_index_path.startsWith(f.filmDir), '恢复索引必须落在工作目录外');
 
+    const incomplete = structuredClone(manifest);
+    for (const part of incomplete.volumes) delete part.members;
+    const missingMembers = verifyArchiveManifest(f.filmDir, {
+      manifest: incomplete, readbackDir: store.dir, remoteState: store.state(), env: f.env,
+    });
+    assert.equal(missingMembers.code, 'MISSING_VOLUME_MEMBERS');
+    assert.equal(missingMembers.detached_index_path, null);
+
     // 失败场景 1：断网
     const offline = verifyArchiveManifest(f.filmDir, {
       manifest,
@@ -630,6 +638,11 @@ test('SC4 删前远端版本变化或进入回收站、以及 archive=local 只�
     assert.equal(self.detached_index_path, null);
     const verified = verifyArchiveManifest(f.filmDir, options);
     assert.equal(verified.ok, true);
+
+    assert.throws(() => restoreFromRecoveryIndex({
+      indexPath: verified.detached_index_path, targetDir: join(tmp.root, 'restore-from-original'),
+      readbackDir: f.filmDir, remoteState: alias,
+    }), { ruleCode: 'UNSAFE_READBACK' });
 
     const inputs = { indexPath: verified.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env };
     const forged = { ...verified.recovery_index, manifest_id: 'manual' };

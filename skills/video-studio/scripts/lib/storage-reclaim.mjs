@@ -7,7 +7,7 @@
 // 3. 独占锁覆盖逐项复查与删除；保留逐项进度日志，中断后重跑重查，第二次回收为零。
 // 4. 不删云端，不靠重建 assets.json 掩盖缺失；分开报告文件逻辑长度与同卷可用量实测差值。
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   closeSync,
   constants as fsConstants,
@@ -19,12 +19,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
-  renameSync,
-  rmdirSync,
-  mkdtempSync,
   unlinkSync,
-  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -40,7 +35,7 @@ import {
 import { readOrders } from './audit.mjs';
 import { computeScope, readFilm, readJsonFile, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveStateDir } from './paths.mjs';
-import { defaultIsWriterAlive, listStorageReservations, probeVolume } from './storage-preflight.mjs';
+import { withStorageLock, defaultIsWriterAlive, listStorageReservations, probeVolume } from './storage-preflight.mjs';
 
 export const RECLAIM_PLAN_SCHEMA = 1;
 
@@ -724,37 +719,7 @@ function withReclaimLock(filmDir, env, fn) {
   mkdirSync(lockBase, { recursive: true, mode: 0o700 });
   const hash = createHash('sha256').update(realpathSync(filmDir)).digest('hex').slice(0, 24);
   const lockDir = join(lockBase, `lock-${hash}`);
-  // 先写好持有人再原子发布非空目录。唯一文件名避免旧清理者移除新锁。
-  const pending = mkdtempSync(join(lockBase, 'pending-'));
-  const owner = 'owner-' + randomBytes(12).toString('hex') + '.json';
-  try {
-    writeFileSync(join(pending, owner), JSON.stringify({ pid: process.pid, at: Date.now() }));
-    const current = lstatOrNull(lockDir);
-    if (current?.isDirectory()) {
-      const files = readdirSync(lockDir);
-      if (files.length === 1 && /^owner(?:-[a-f0-9]{24})?\.json$/.test(files[0])) {
-        const file = join(lockDir, files[0]);
-        if (lstatOrNull(file)?.isFile() && defaultIsWriterAlive(readJsonFile(file, '回收锁')) === 'dead') {
-          unlinkSync(file);
-        }
-      }
-    }
-    renameSync(pending, lockDir);
-  } catch (err) {
-    rmSync(pending, { recursive: true, force: true });
-    if (['EEXIST', 'ENOTEMPTY', 'ENOENT'].includes(err.code)) {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'IN_USE_OR_RACE', '回收锁正在使用或发生变化');
-    }
-    throw err;
-  }
-  try {
-    return fn();
-  } finally {
-    unlinkSync(join(lockDir, owner));
-    try { rmdirSync(lockDir); } catch (err) {
-      if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(err.code)) throw err;
-    }
-  }
+  return withStorageLock(lockDir, fn, { waitMs: 0, busyCode: 'IN_USE_OR_RACE' });
 }
 
 function progressJournalPath(planId, env) {

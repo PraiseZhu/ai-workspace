@@ -1,10 +1,11 @@
 // #752 SC1 & SC2：工作卷空间预检、共享容量池约束、并发原子预留、重试与扩量重查、异常退出写入者保护，
 // 以及 init / adopt / order / render / assemble 真实入口的低空间拦截与换卷续跑验证。
+import { resolveStateDir } from '../scripts/lib/paths.mjs';
 import { collectOrder } from '../scripts/lib/orders.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   GB,
@@ -198,6 +199,11 @@ test('SC1 并发预留、重试复用、阶段扩量重查与异常退出写入�
 
     const policy = { min_free_gb: 100 };
     // 两个任务各自 50 GB：单独都能放下（185 - 50 = 135 >= 100），合计 100 GB 放不下（185 - 100 = 85 < 100）
+    const lock = join(resolveStateDir({ env: tmp.env }), 'storage-reservations', '.lock');
+    mkdirSync(lock, { recursive: true });
+    const stopped = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: stopped }));
+    const probe = makeProbe(185, { volume_id: 'vol-shared', pool_id: 'pool-apfs-1' });
     const rA = acquireStorageReservation(filmA, {
       env: tmp.env,
       taskKey: 'film-a:render:S01',
@@ -205,7 +211,12 @@ test('SC1 并发预留、重试复用、阶段扩量重查与异常退出写入�
       operation: 'render',
       policy,
       estimatedGb: 50,
-      probeFn: makeProbe(185, { volume_id: 'vol-shared', pool_id: 'pool-apfs-1' }),
+      probeFn: (...args) => {
+        const [owner] = readdirSync(lock);
+        assert.match(owner, /^owner-[a-f0-9]{24}\.json$/);
+        assert.equal(JSON.parse(readFileSync(join(lock, owner))).pid, process.pid);
+        return probe(...args);
+      },
       isWriterAliveFn: () => 'alive',
     });
     assert.equal(rA.ok, true);

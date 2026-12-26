@@ -11,6 +11,9 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  rmdirSync,
+  unlinkSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -36,7 +39,6 @@ export const ESTIMATE_COMPONENTS = Object.freeze([
 ]);
 
 const LOCK_TIMEOUT_MS = 5000;
-const LOCK_STALE_MS = 30000;
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 function sleepSync(ms) {
@@ -716,51 +718,52 @@ export function defaultIsWriterAlive(reservation) {
   }
 }
 
-function withReservationLock(env, fn) {
-  const root = reservationsRoot(env);
-  const lockDir = join(root, '.lock');
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  while (true) {
-    try {
-      mkdirSync(lockDir, { mode: 0o700 });
+// 先写持有人再原子发布非空目录。只移除观察到的唯一持有人文件，
+// 另一等待者即使同时判定旧进程已退出，也不能递归删除新进程的锁。
+export function withStorageLock(lockDir, fn, { waitMs = LOCK_TIMEOUT_MS, busyCode = 'STORAGE_LOCK_BUSY' } = {}) {
+  const pending = mkdtempSync(join(dirname(lockDir), 'pending-'));
+  const owner = 'owner-' + randomBytes(12).toString('hex') + '.json';
+  const deadline = Date.now() + waitMs;
+  try {
+    writeFileSync(join(pending, owner), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    while (true) {
       try {
-        writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, at: Date.now() }));
-      } catch {
-        // ignore owner hint write error
-      }
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      const st = lstatOrNull(lockDir);
-      if (st && Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-        // 仅在锁持有进程确认已退出时清理陈旧锁
-        let staleDead = false;
-        try {
-          const owner = JSON.parse(readFileSync(join(lockDir, 'owner.json'), 'utf8'));
-          if (defaultIsWriterAlive({ pid: owner?.pid }) === 'dead') staleDead = true;
-        } catch {
-          staleDead = Date.now() - st.mtimeMs > LOCK_STALE_MS * 2;
+        if (lstatOrNull(lockDir)?.isDirectory()) {
+          const files = readdirSync(lockDir);
+          if (files.length === 1 && /^owner(?:-[a-f0-9]{24})?\.json$/.test(files[0])) {
+            const file = join(lockDir, files[0]);
+            if (lstatOrNull(file)?.isFile() && defaultIsWriterAlive(JSON.parse(readFileSync(file, 'utf8'))) === 'dead') {
+              unlinkSync(file);
+            }
+          }
         }
-        if (staleDead) {
-          rmSync(lockDir, { recursive: true, force: true });
-          continue;
+        renameSync(pending, lockDir);
+        break;
+      } catch (err) {
+        if (!['EEXIST', 'ENOTEMPTY', 'ENOENT'].includes(err.code)) throw err;
+        if (Date.now() >= deadline) {
+          throw new VsError(EXIT_CODES.RULE_REJECTED, busyCode, '工作卷预留或回收锁正在使用，请稍后重试');
         }
+        sleepSync(20);
       }
-      if (Date.now() >= deadline) {
-        throw new VsError(
-          EXIT_CODES.RULE_REJECTED,
-          'STORAGE_LOCK_BUSY',
-          '工作卷预留锁忙，无法完成原子检查，请稍后重试',
-        );
-      }
-      sleepSync(20);
     }
+  } catch (err) {
+    rmSync(pending, { recursive: true, force: true });
+    throw err;
   }
   try {
-    return fn(root);
+    return fn();
   } finally {
-    rmSync(lockDir, { recursive: true, force: true });
+    unlinkSync(join(lockDir, owner));
+    try { rmdirSync(lockDir); } catch (err) {
+      if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(err.code)) throw err;
+    }
   }
+}
+
+function withReservationLock(env, fn) {
+  const root = reservationsRoot(env);
+  return withStorageLock(join(root, '.lock'), () => fn(root));
 }
 
 function readAllReservations(root) {

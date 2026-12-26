@@ -713,7 +713,7 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, netwo
         if (st) {
           const real = realpathSync(path);
           if (!st.isFile() || st.nlink !== 1 || !insideDirectory(root, real) ||
-              (filmDir && insideDirectory(realpathSync(filmDir), real))) {
+              (filmDir && insideDirectory(existsSync(filmDir) ? realpathSync(filmDir) : resolve(filmDir), real))) {
             throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_READBACK', '回读文件须独立于工作目录且不能是链接');
           }
           const fd = openSync(real, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
@@ -1033,7 +1033,12 @@ export function verifyArchiveManifest(
       }
 
       // 核对分卷内声明的成员清单（不缺件、不篡改）
-      const declaredMembers = Array.isArray(parts[0]?.members) ? parts[0].members : [];
+      const declaredMembers = partMap.get(1).members;
+      if (!Array.isArray(declaredMembers) || !declaredMembers.length ||
+          parts.some(part => part.members !== undefined && JSON.stringify(part.members) !== JSON.stringify(declaredMembers))) {
+        failures.push({ scope: `volume:${volumeId}`, code: 'MISSING_VOLUME_MEMBERS', reason: '分卷成员清单缺失或不一致' });
+        continue;
+      }
       const extractedMap = new Map(extracted.map((e) => [e.path, e]));
       for (const m of declaredMembers) {
         let mPath;
@@ -1069,14 +1074,12 @@ export function verifyArchiveManifest(
       // 不允许分卷中存在未声明的多余成员静默注入
       const declaredSet = new Set(declaredMembers.map((m) => m.path));
       for (const hit of extracted) {
-        if (declaredMembers.length > 0 && !declaredSet.has(hit.path)) {
+        if (!declaredSet.has(hit.path)) {
           failures.push({
             scope: `volume:${volumeId}`,
             code: 'UNDECLARED_VOLUME_MEMBER',
             reason: `分卷 ${volumeId} 包含清单未声明的成员：${hit.path}`,
           });
-        } else if (declaredMembers.length === 0) {
-          restoredByPath.set(hit.path, { ...hit, volume_id: volumeId });
         }
       }
     }
@@ -1275,6 +1278,7 @@ export function verifyArchiveManifest(
   const recoveryIndex = {
     schema: RECOVERY_INDEX_SCHEMA,
     manifest_id: manifestId,
+    source_root: realpathSync(dir),
     codename: film.codename,
     project_version: projectVersion,
     archive_kind: archiveKind,
@@ -1391,13 +1395,16 @@ export function restoreFromRecoveryIndex({
       '恢复索引未通过恢复校验（restore_verified !== true），拒绝执行恢复',
     );
   }
+  if (!loaded.source_root || !isAbsolute(loaded.source_root)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_READBACK', '恢复索引缺少原工作目录，无法验证回读独立性');
+  }
   const dest = resolve(targetDir);
   mkdirSync(dest, { recursive: true, mode: 0o755 });
 
   const loadedRemoteState =
     remoteState || (remoteStatePath ? readJsonFile(resolve(remoteStatePath), '远端状态快照') : null);
   const activeChannel =
-    channel || createReadbackChannel({ readbackDir, remoteState: loadedRemoteState, networkAvailable });
+    channel || createReadbackChannel({ filmDir: loaded.source_root, readbackDir, remoteState: loadedRemoteState, networkAvailable });
 
   const restoredFiles = [];
   const remoteBefore = new Map();
