@@ -433,14 +433,25 @@ query($owner:String!, $repo:String!, $number:Int!) {
 """
 
 
-def revision_history(ref):
+def revision_history(ref, pr_ref=None, current=None):
     repo, num = parse_ref(ref, "issue ")
     owner, name = repo.split("/")
     try:
-        args = ["api", "graphql", "-f", "query=" + HISTORY_QUERY,
+        query = HISTORY_QUERY
+        if pr_ref:
+            pr_repo, number = parse_ref(pr_ref, "PR ")
+            if pr_repo.lower() != repo.lower():
+                fail("当前 PR 的目标仓或目标分支不符")
+            # Both reads share the existing PR request. Validate the issue snapshot below.
+            fields = "pullRequest(number:" + str(int(number)) + ") { body baseRefName headRefOid isDraft createdAt }"
+            query = query.replace("issue(number:", fields + "\n    issue(number:")
+        args = ["api", "graphql", "-f", "query=" + query,
                 "-f", "owner=" + owner, "-f", "repo=" + name, "-F", "number=" + num]
         data = json.loads(run_gh(args, check=True).stdout)
-        issue = data["data"]["repository"]["issue"]
+        repository = data["data"]["repository"]
+        if pr_ref:
+            current.update(repository["pullRequest"])
+        issue = repository["issue"]
         body = issue["body"]
         created = issue["createdAt"]
         edits = issue.get("userContentEdits") or {}
@@ -864,24 +875,35 @@ def check(args):
         fail("用法：check-pr-body.sh --stage open|ready <正文文件 | owner/repo#PR号> <owner/repo#号> [--issue-file <issue 正文文件>]")
     src, issue_ref = args
     parse_ref(issue_ref, "issue ")
-    pr_info = None
-    if REF_RE.match(src):
-        fields = "body,baseRefName,headRefOid,isDraft" + (",createdAt" if stage == "ready" else "")
-        pr_info = gh_view("pr", src, fields)
     source = []
-    if issue_file or (pr_info is not None and not pr_info.get("headRefOid")):
-        # Offline inputs and legacy hosts without commit metadata provide no history.
-        issue = issue_body_of(issue_ref, issue_file, source)
-    else:
+    created_at = pr_info = None
+    if not REF_RE.match(src) and not issue_file and stage == "ready":
         issue, history = revision_history(issue_ref)
         _, source = basis_changes(issue_ref, history, select_issue_sc_tokens(issue))
-    created_at = None
-    if pr_info is not None:
+    else:
+        issue = issue_body_of(issue_ref, issue_file, source)
+    if REF_RE.match(src):
         inputs = order_inputs(issue, issue_ref)
         extended = not inputs.get("video") and (inputs["upstream"] or "## 分工与交接" in issue or needs_order(issue_ref.split("#")[0]))
+        fields = "body,createdAt" if stage == "ready" else "body"
+        if extended and not issue_file:
+            pr_info = {}
+            current_issue, history = revision_history(issue_ref, src, pr_info)
+            if current_issue.replace("\r\n", "\n") != issue.replace("\r\n", "\n"):
+                fail("读取期间任务正文已变化，请按原流程重新核对")
+            _, source = basis_changes(issue_ref, history, select_issue_sc_tokens(issue))
+        else:
+            pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
         if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or (extended and pr_info.get("baseRefName") != inputs["base"]):
             fail("当前 PR 的目标仓或目标分支不符")
         body = (pr_info.get("body") or "").replace("\r\n", "\n")
+        # 旧单保留原查询协议。遇到自检戳再取同一份正文和提交，防止两次读取间正文已换。
+        if not extended and not inputs.get("video") and any(
+                ORDER_LINE_RE.match(line) and "自检" in line for line in strip_comments(body).splitlines()):
+            latest = gh_view("pr", src, "body,headRefOid")
+            if latest.get("body") != pr_info.get("body") or not latest.get("headRefOid"):
+                fail("无法确认自检版本或正文已变，请重新核对")
+            pr_info["headRefOid"] = latest["headRefOid"]
         created_at = github_timestamp(pr_info.get("createdAt")) if stage == "ready" else None
     else:
         try:

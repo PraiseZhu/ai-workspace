@@ -23,7 +23,7 @@ const event=p=>({source:{issue:{...p,pull_request:{url:"pull"},repository_url:'h
 if(kind==='api' && action==='graphql'){
   const createdAt='2030-01-01T00:00:00Z';
   const nodes=history.map((diff,i)=>({diff,editedAt:'2030-01-0'+(i+1)+'T00:00:00Z'})).reverse();
-  console.log(JSON.stringify({data:{repository:{issue:{body:task,createdAt,lastEditedAt:nodes[0]?.editedAt??null,
+  console.log(JSON.stringify({data:{repository:{pullRequest:current,issue:{body:task,createdAt,lastEditedAt:nodes[0]?.editedAt??null,
     userContentEdits:{nodes,totalCount:nodes.length}}}}}));
 }
 else if(kind==='issue') console.log(JSON.stringify(num==='1'?{body:task}:upstream));
@@ -208,7 +208,7 @@ test('双方同步换义、删除、合法修订与排版，按 GitHub 历史定
   const formatted=first.replace('- [ ] SC1 金额','- [x] **SC1**   金额');
   const revised=first.replace('金额按分返回','金额按元返回');
   const refresh=(task,history)=>{
-    const body=run(['make',ref,'--issue-file',save('both-issue',task)]).replaceAll('待验证 | —','通过 | `node test` → exit 0');
+    const body=run([...make,'--issue-file',save('both-issue',task)]).replaceAll('待验证 | —','通过 | `node test` → exit 0');
     return run(['make',ref,'--refresh',save('both',body)],{task,history});
   };
   assert.notEqual(first,revised);
@@ -231,7 +231,7 @@ test('双方同步换义、删除、合法修订与排版，按 GitHub 历史定
   const opts={task:approved,history:[first,revised,approved]};
   assert.equal(run(['make',ref,'--refresh',save('again',retested)],opts),retested);
   const noNote=retested.replace(/^验收变更：.*$/m,'');
-  assert.match(check(noNote,opts),/验收变更.*SC1.*改写/);
+  assert.match(check(noNote,opts,null,'ready'),/验收变更.*SC1.*改写/);
   const restored=first.replace('金额按分返回','金额按厘返回');
   const next=run(['make',ref,'--refresh',save('next',retested.replace('金额按元返回','金额按厘返回'))],
     {task:restored,history:[...opts.history,restored]});
