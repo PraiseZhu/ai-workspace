@@ -1,3 +1,4 @@
+import { LEGACY_MIGRATION_MARKER, readLegacyMigration } from '../../video-studio/scripts/lib/film.mjs';
 import { checkedFile } from '../../video-studio/scripts/lib/assets.mjs';
 import { VsError } from '../../video-studio/scripts/lib/paths.mjs';
 
@@ -31,15 +32,13 @@ function checkExistingFilmDir(filmDir, code) {
   }
   requireRoll(typeof film?.codename === 'string' && film.codename.trim() && film.codename === code,
     '片子代号与 film.json 不一致');
-  if (existsSync(join(filmDir, 'legacy-migration.json'))) {
-    let marker;
+  if (existsSync(join(filmDir, LEGACY_MIGRATION_MARKER))) {
     try {
-      marker = read(checkedFile(filmDir, 'legacy-migration.json'));
-    } catch {
-      requireRoll(false, '已有片子目录的 legacy-migration.json 无效');
+      checkedFile(filmDir, LEGACY_MIGRATION_MARKER);
+      readLegacyMigration(filmDir, { film, required: true });
+    } catch (err) {
+      requireRoll(false, `已有片子目录的迁入标记无效：${err.message}`);
     }
-    requireRoll(marker?.mode === 'legacy-migrate' && marker.codename === film.codename,
-      '已有片子目录的迁入标记与 film.json 不一致');
   }
 }
 

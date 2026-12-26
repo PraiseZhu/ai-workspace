@@ -1187,7 +1187,7 @@ export function buildQcPack({
   let canary;
   try {
     if (strict && film.canary_version !== 1) throw new VsError(2, 'UNSUPPORTED_CANARY_VERSION', '未知对照题版本');
-    canary = selectCanary(libDir, { suite, strict, modern: hasProduction(dir, { env, configPath }), exclude: inputs.map(i => i.sha256) });
+    canary = selectCanary(libDir, { suite, strict, modern: hasProduction(dir, { env, configPath, preserveLegacyDualQc: true }), exclude: inputs.map(i => i.sha256) });
   } catch (err) {
     if (!strict || !(err instanceof VsError)) throw err;
     const reason = suite + ' 专项对照题不可用，转人工：' + err.message;
@@ -1302,7 +1302,7 @@ export function buildQcPack({
     }
     const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
     writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
-    const packModern = hasProduction(dir, { env, configPath });
+    const packModern = hasProduction(dir, { env, configPath, preserveLegacyDualQc: true });
     const packPolicy = packModern ? null : loadQcPolicy(dir, { env, configPath });
     key = {
       schema: 1,
@@ -1626,7 +1626,7 @@ export function recordVision({
   const dir = resolve(filmDir);
   safeSegment(shotId, '镜头号');
   const libDir = resolveVideoLibraryDir({ env, configPath });
-  const modern = hasProduction(dir, { env, configPath });
+  const modern = hasProduction(dir, { env, configPath, preserveLegacyDualQc: true });
   const policy = modern ? null : loadQcPolicy(dir, { env, configPath });
   const key = readQcKey(libDir, dir, shotId, att);
   let crew;
@@ -1931,7 +1931,7 @@ export function synthesizeReport({
   const dir = resolve(filmDir);
   const att = Number(attempt);
   const lib = libDir || resolveVideoLibraryDir({ env, configPath });
-  const modern = hasProduction(dir, { env, configPath });
+  const modern = hasProduction(dir, { env, configPath, preserveLegacyDualQc: true });
   const policy = modern ? null : (preloadedPolicy !== undefined ? preloadedPolicy : loadQcPolicy(dir, { env, configPath }));
   const k = key || readQcKey(lib, dir, shotId, att);
   const film = readFilm(dir);

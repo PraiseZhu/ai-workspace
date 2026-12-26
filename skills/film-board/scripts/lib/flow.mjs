@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
@@ -13,14 +13,6 @@ const save = (path, data) => writeFileSync(path, JSON.stringify(data, null, 2), 
 
 const MIGRATE_SOURCE = 'legacy-migrate';
 const MOVIE_EXTS = ['.mp4', '.mov', '.m4v', '.webm', '.mkv'];
-let cachedHasFfprobe = null;
-
-function hasFfprobe() {
-  if (cachedHasFfprobe === null) {
-    cachedHasFfprobe = spawnSync('ffprobe', ['-version'], { stdio: 'pipe' }).status === 0;
-  }
-  return cachedHasFfprobe;
-}
 
 function isMigratedChoices(options) {
   return Array.isArray(options) && options.length === 1 &&
@@ -58,19 +50,21 @@ function snapshotMovie(folder, file) {
   assert(!stat.isSymbolicLink() && stat.isFile(), '带声粗片必须为普通文件');
   const bytes = readFileSync(file);
   assert(bytes.length > 0 && isVideoMagic(bytes), '带声粗片不是有效视频文件');
-  if (hasFfprobe()) {
-    let streams;
-    try {
-      const out = execFileSync('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file',
-        '-show_entries', 'stream=codec_type,duration', '-of', 'json', file], { stdio: 'pipe' });
-      streams = JSON.parse(out).streams || [];
-    } catch {
-      throw new Error('带声粗片无法解析');
-    }
-    const video = streams.find(s => s.codec_type === 'video');
-    const audio = streams.find(s => s.codec_type === 'audio');
-    assert(video && audio, '带声粗片必须同时包含视频轨和音轨');
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file',
+    '-show_entries', 'stream=codec_type,duration', '-of', 'json', file], { encoding: 'utf8' });
+  if (probe.error) {
+    throw new Error(`ffprobe 不可用，无法核验带声粗片音视频轨（${probe.error.code || probe.error.message}）`);
   }
+  assert.equal(probe.status, 0, '带声粗片无法解析');
+  let streams;
+  try {
+    streams = JSON.parse(probe.stdout).streams || [];
+  } catch {
+    throw new Error('带声粗片无法解析');
+  }
+  const video = streams.find(s => s.codec_type === 'video');
+  const audio = streams.find(s => s.codec_type === 'audio');
+  assert(video && audio, '带声粗片必须同时包含视频轨和音轨');
   writeFileSync(join(folder, 'preview.mp4'), bytes, { flag: 'wx' });
   return hash(bytes);
 }
@@ -102,6 +96,24 @@ function validateMigratedDialogue(script, dialogue) {
     required(row.text, row.id + ' 缺台词');
     assert(Number.isFinite(row.seconds) && row.seconds >= 0, row.id + ' 台词时长无效');
   }
+  const expectedLines = [];
+  for (const shot of script.shots) {
+    for (const [idx, line] of (shot.lines || []).entries()) {
+      expectedLines.push({
+        id: shot.id,
+        line: idx + 1,
+        speaker: required(line?.speaker, shot.id + ' 缺说话人'),
+        text: required(line?.text, shot.id + ' 缺台词'),
+      });
+    }
+  }
+  if (expectedLines.length > 0) {
+    assert.deepEqual(
+      dialogue.map(({ id, line, speaker, text }) => ({ id, line, speaker, text })),
+      expectedLines,
+      '台词与剧本镜号、行号或内容不符',
+    );
+  }
 }
 
 function validateMigratedSegments(shots, segments) {
@@ -109,9 +121,9 @@ function validateMigratedSegments(shots, segments) {
   const byId = new Map(shots.map(s => [s.id, s]));
   const listed = [];
   let cursorMs = 0;
-  for (const seg of segments) {
+  for (const [segIdx, seg] of segments.entries()) {
     assert(seg && typeof seg === 'object', '分段条目无效');
-    required(seg.scene, '分段缺场景');
+    const segScene = required(seg.scene, '分段缺场景');
     assert(Array.isArray(seg.ids) && seg.ids.length > 0, '分段缺镜头');
     assert(Number.isFinite(seg.start_sec) && Number.isFinite(seg.end_sec) && Number.isFinite(seg.duration_sec),
       '分段时长无效');
@@ -122,31 +134,21 @@ function validateMigratedSegments(shots, segments) {
     for (const id of seg.ids) {
       const shot = byId.get(id);
       assert(shot, '分段含未知镜头 ' + id);
+      assert.equal(shot.scene, segScene, `${id} 所属场景（${shot.scene}）与分段场景（${segScene}）不一致`);
       segMs += Math.round(shot.seconds * 1000);
       listed.push(id);
     }
     assert(Math.abs(seg.duration_sec * 1000 - segMs) <= 2, '分段时长与镜头总时长不符');
+    assert(segMs <= 30000, '分段时长不得超过 30 秒');
+    if (segMs < 10000) {
+      const independent = typeof seg.shortSceneReason === 'string' && seg.shortSceneReason.trim() &&
+        (segIdx === 0 || segments[segIdx - 1].scene !== segScene) &&
+        (segIdx + 1 === segments.length || segments[segIdx + 1].scene !== segScene);
+      assert(independent, '不足 10 秒的分段仅允许独立短场并提供 shortSceneReason');
+    }
     cursorMs += segMs;
   }
   assert.deepEqual(listed, shots.map(s => s.id), '分段表与剧本镜号不一致');
-}
-
-function validateMigratedFrames(segments, frames) {
-  const used = new Map();
-  const byId = new Map(frames.map(f => [f.id, f.images]));
-  for (const segment of segments) {
-    for (const id of segment.ids) {
-      const images = byId.get(id);
-      assert(images?.length, id + ' 缺分镜图');
-      for (const { sha256, final } of images) {
-        const prior = used.get(sha256);
-        const shared = prior && (prior.shared || prior.segment !== segment);
-        const locked = final === true && (!prior || prior.locked);
-        assert(!shared || locked, id + ' 跨段共用未定稿图');
-        used.set(sha256, { segment, shared, locked });
-      }
-    }
-  }
 }
 
 function preview(dir, selection, script, version) {
@@ -192,8 +194,7 @@ function delivery(folder, selection, version, approval, { migrated = false } = {
     assert.deepEqual(segments, split(script.shots));
   }
   assert.deepEqual(frames.map(f => f.id), script.shots.map(s => s.id));
-  if (migrated) validateMigratedFrames(segments, frames);
-  else validateFrames(segments, frames);
+  validateFrames(segments, frames);
   for (const { id, images, audio } of frames) {
     const assets = migrated ? [...images, ...(audio ? [audio] : [])] : [...images, audio];
     for (const asset of assets) {
@@ -263,7 +264,7 @@ function migrate(dir, input, version) {
       const snapAudio = audio ? snapshot(boardFolder, id, audio, 'audio-' + i, true) : null;
       return { id, images: snapImages, ...(snapAudio ? { audio: snapAudio } : { audio: null }) };
     });
-    validateMigratedFrames(segments, frames);
+    validateFrames(segments, frames);
     const movieSha = snapshotMovie(boardFolder, movieFile);
     const data = { script: scriptObj, dialogue, frames, segments };
     save(join(boardFolder, 'shots.json'), exportShots(scriptObj, frames, version));

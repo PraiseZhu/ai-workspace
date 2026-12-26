@@ -77,29 +77,127 @@ function baseMigrateInput({ img1, img2, movie }) {
   };
 }
 
-test('SC3 缺点头记录或点头版本不符时不写 approved.json 且 CLI 退出码非 0', (t) => {
+test('SC3 真实合成媒体下：合法点头通过，缺点头记录或点头版本不符报明确错误、退出码非 0 且不写 approved.json', {
+  skip: media ? false : '缺 ffmpeg 或 ffprobe，须在有工具的环境补跑',
+}, (t) => {
   const root = makeTemp(t);
-  const fakeImg = join(root, 'frame.png');
-  const fakeMovie = join(root, 'rough.mp4');
-  writeFileSync(fakeImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]));
-  writeFileSync(fakeMovie, Buffer.from('\x00\x00\x00\x18ftypisom\x00\x00\x02\x00'));
+  const assets = makeMediaAssets(root);
+  const base = baseMigrateInput(assets);
 
-  const base = baseMigrateInput({ img1: fakeImg, img2: fakeImg, movie: fakeMovie });
+  // 正例基线：同一份真实合成媒体在合法点头下必须成功，避免假媒体制造空洞失败
+  const baselineDir = join(root, 'baseline', 'v1');
+  const baselineIn = join(root, 'migrate-baseline.json');
+  writeFileSync(baselineIn, JSON.stringify(base, null, 2), 'utf8');
+  const okCli = spawnSync(process.execPath, [BOARD_CLI, 'migrate', baselineDir, baselineIn], { encoding: 'utf8' });
+  assert.equal(okCli.status, 0, okCli.stderr + okCli.stdout);
+  assert.equal(existsSync(join(baselineDir, 'approved.json')), true);
+
   const badCases = [
-    ['缺 approval 字段', { ...base, approval: undefined }],
-    ['approved 非 true', { ...base, approval: { approved: false, version: 1, record: '模拟确认' } }],
-    ['缺点头 record', { ...base, approval: { approved: true, version: 1, record: '   ' } }],
-    ['点头版本不符', { ...base, approval: { approved: true, version: 2, record: '模拟确认' } }],
+    ['缺 approval 字段', { ...base, approval: undefined }, /未确认当前版本/],
+    ['approved 非 true', { ...base, approval: { approved: false, version: 1, record: '模拟确认' } }, /未确认当前版本/],
+    ['缺点头 record', { ...base, approval: { approved: true, version: 1, record: '   ' } }, /缺用户点头记录/],
+    ['点头版本不符', { ...base, approval: { approved: true, version: 2, record: '模拟确认' } }, /未确认当前版本/],
   ];
 
-  for (const [idx, [label, payload]] of badCases.entries()) {
+  for (const [idx, [label, payload, expectedErr]] of badCases.entries()) {
     const dir = join(root, `case-${idx}`, 'v1');
     const inFile = join(root, `migrate-bad-${idx}.json`);
     writeFileSync(inFile, JSON.stringify(payload, null, 2), 'utf8');
     const cli = spawnSync(process.execPath, [BOARD_CLI, 'migrate', dir, inFile], { encoding: 'utf8' });
     assert.notEqual(cli.status, 0, `${label} 应返回非 0 退出码`);
+    assert.match(cli.stderr, expectedErr, `${label} 应报预期错误`);
     assert.equal(existsSync(join(dir, 'approved.json')), false, `${label} 不得写出 approved.json`);
   }
+});
+
+test('SC3 ffprobe 不可用时（隔离 PATH）拒绝批准并报原因，不写 approved.json', {
+  skip: media ? false : '缺 ffmpeg 或 ffprobe，须在有工具的环境补跑',
+}, (t) => {
+  const root = makeTemp(t);
+  const assets = makeMediaAssets(root);
+  const emptyBin = join(root, 'empty-bin');
+  mkdirSync(emptyBin, { recursive: true });
+  const isolatedEnv = { ...process.env, PATH: emptyBin };
+
+  for (const [label, movie] of [['无音轨 MP4', assets.silentMovie], ['带声 MP4', assets.movie]]) {
+    const dir = join(root, `no-ffprobe-${label}`, 'v1');
+    const inFile = join(root, `migrate-noffprobe-${label}.json`);
+    writeFileSync(inFile, JSON.stringify(baseMigrateInput({ ...assets, movie }), null, 2), 'utf8');
+    const cli = spawnSync(process.execPath, [BOARD_CLI, 'migrate', dir, inFile], {
+      encoding: 'utf8',
+      env: isolatedEnv,
+    });
+    assert.notEqual(cli.status, 0, `${label} 在无 ffprobe 时应退出非 0`);
+    assert.match(cli.stderr, /ffprobe 不可用/);
+    assert.equal(existsSync(join(dir, 'approved.json')), false, `${label} 不得写出 approved.json`);
+  }
+});
+
+test('SC3 校验剧本台词一致、分段同场与单镜首尾帧规则', {
+  skip: media ? false : '缺 ffmpeg 或 ffprobe，须在有工具的环境补跑',
+}, (t) => {
+  const root = makeTemp(t);
+  const assets = makeMediaAssets(root);
+  const base = baseMigrateInput(assets);
+
+  // 剧本已有台词但传空 dialogue → 拒绝
+  const emptyDlgDir = join(root, 'empty-dlg', 'v1');
+  assert.throws(
+    () => run('migrate', emptyDlgDir, { ...base, dialogue: [] }),
+    /台词与剧本/,
+  );
+  assert.equal(existsSync(join(emptyDlgDir, 'approved.json')), false);
+
+  // 剧本已有台词但传错内容 → 拒绝
+  const wrongDlgDir = join(root, 'wrong-dlg', 'v1');
+  assert.throws(
+    () =>
+      run('migrate', wrongDlgDir, {
+        ...base,
+        dialogue: [
+          { id: 'S01', line: 1, speaker: '旁白', text: '被篡改的台词', seconds: 1 },
+          { id: 'S02', line: 1, speaker: '旁白', text: '进入新流程', seconds: 1.25 },
+        ],
+      }),
+    /台词与剧本/,
+  );
+  assert.equal(existsSync(join(wrongDlgDir, 'approved.json')), false);
+
+  // 分段场景与镜头场景不一致 → 拒绝
+  const badSceneDir = join(root, 'bad-scene', 'v1');
+  assert.throws(
+    () =>
+      run('migrate', badSceneDir, {
+        ...base,
+        segments: [{ scene: 'SC99', ids: ['S01', 'S02'], start_sec: 0, end_sec: 10, duration_sec: 10 }],
+      }),
+    /与分段场景.*不一致/,
+  );
+  assert.equal(existsSync(join(badSceneDir, 'approved.json')), false);
+
+  // 单镜独立成段只给一帧 → 拒绝（缺尾帧）
+  const singleShotBase = {
+    ...base,
+    script: {
+      shots: [{ id: 'S01', scene: 'SC01', action: '单镜长镜头', seconds: 10, lines: [] }],
+    },
+    segments: [{ scene: 'SC01', ids: ['S01'], start_sec: 0, end_sec: 10, duration_sec: 10 }],
+  };
+  const oneFrameDir = join(root, 'one-frame', 'v1');
+  assert.throws(
+    () => run('migrate', oneFrameDir, { ...singleShotBase, frames: [{ id: 'S01', images: [{ file: assets.img1, final: true }] }] }),
+    /缺尾帧/,
+  );
+  assert.equal(existsSync(join(oneFrameDir, 'approved.json')), false);
+
+  // 单镜独立成段给齐首尾两帧 → 通过
+  const twoFrameDir = join(root, 'two-frame', 'v1');
+  const okSingle = run('migrate', twoFrameDir, {
+    ...singleShotBase,
+    frames: [{ id: 'S01', images: [{ file: assets.img1, final: true }, { file: assets.img2, final: true }] }],
+  });
+  assert.equal(okSingle.complete, true);
+  assert.equal(run('check', twoFrameDir).complete, true);
 });
 
 test('SC3 board migrate 写出单一迁入来源与 approved.json，check 通过，缺音轨或篡改被拒', {

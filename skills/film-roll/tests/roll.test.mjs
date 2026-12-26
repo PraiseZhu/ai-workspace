@@ -382,4 +382,16 @@ test('SC4 roll check 接受迁入版分镜和已有片子目录；触发词「�
   const emptyDir = join(root, 'no-film-json');
   mkdirSync(emptyDir);
   assert.throws(() => check({ ...validInput, film: emptyDir }), /film\.json/);
+
+  // 迁入标记 film_sha256 与 film.json 不一致（例如全零）时退出 1
+  const markerPath = join(filmDir, 'legacy-migration.json');
+  const origMarker = readFileSync(markerPath);
+  const badMarker = JSON.parse(origMarker.toString('utf8'));
+  badMarker.film_sha256 = '0'.repeat(64);
+  writeFileSync(markerPath, JSON.stringify(badMarker, null, 2), 'utf8');
+  const staleMarkerCli = runCli(validInput);
+  assert.equal(staleMarkerCli.status, 1);
+  assert.match(staleMarkerCli.stderr, /迁入标记无效|指纹/);
+  writeFileSync(markerPath, origMarker);
+  assert.equal(runCli(validInput).status, 0);
 });

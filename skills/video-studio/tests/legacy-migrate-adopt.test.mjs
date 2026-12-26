@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   LEGACY_MIGRATION_MARKER,
   adoptProject,
@@ -138,15 +139,18 @@ test('SC1/SC5 adopt --legacy-migrate --check 只读列出缺失目录；正式�
   }
 });
 
-test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定稿指纹；旧 g1/budget/scope/egress 照旧验签且旧名额与外传限制不被替代', () => {
+test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定稿指纹；旧 g1/budget/scope/egress 与双路验片照旧生效且旧名额、外传与迁入标记受保护', async () => {
   const tmp = createTempEnv('vs-legacy-g0-');
   try {
     const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const { synthesizeReport } = await import(
+      pathToFileURL(join(signing.sandboxRoot, 'scripts', 'lib', 'qc-vision.mjs')).href
+    );
     const filmDir = join(tmp.root, 'legacy-prod-film');
     cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
     const filmJsonPath = join(filmDir, 'film.json');
 
-    // 1. 先按旧流程签齐旧 g0、g1、budget、scope（含旧名额凭证 scope.json）、egress
+    // 1. 先按旧流程签齐旧 g0、g1、budget、scope（含旧名额凭证 scope.json 与非脸部特写镜头 S07 双路验片约定）、egress
     const oldPack = join(filmDir, 'review', 'old-g0');
     mkdirSync(oldPack, { recursive: true });
     writeSyntheticPng(join(oldPack, 'style.png'), 320, 180, 'old-style');
@@ -183,12 +187,12 @@ test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定�
 
     const scopePack = join(filmDir, 'limits');
     mkdirSync(scopePack, { recursive: true });
-    mkdirSync(join(filmDir, 'qc'), { recursive: true });
+    mkdirSync(join(filmDir, 'qc', 'S07', 'v1'), { recursive: true });
     writeFileSync(
       join(filmDir, 'qc', 'policy.json'),
       JSON.stringify({
         schema: 1,
-        dual_qc_shots: ['S06'],
+        dual_qc_shots: ['S07'],
         same_model_arbiter_shots: [],
         hand_correction_shots: [],
       }),
@@ -229,11 +233,24 @@ test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定�
       { env: signing.envSign, pubPath: signing.pubPath },
     );
 
+    const synthKey = { pack_id: 'test-dual', inputs: [], items: [], stage: 'final', kind: 'keyframe' };
+    const requiredBefore = synthesizeReport({
+      filmDir,
+      shotId: 'S07',
+      attempt: 1,
+      env: signing.envVerify,
+      libDir: tmp.root,
+      key: synthKey,
+    }).report.required_routes;
+    assert.deepEqual(requiredBefore, ['video-qc', 'video-qc-b'], '签新版 g0 前非脸部特写镜头 S07 应要求双路验片');
+
     // 2. 在旧批准都签完后记录 film.json 原始指纹，再跑 adopt --legacy-migrate 接入新流程
     const preMigrateFilmSha = sha256File(filmJsonPath);
     const migrated = adoptProject({ projectDir: filmDir, legacyMigrate: true });
     assert.equal(migrated.ok, true);
     assert.equal(sha256File(filmJsonPath), preMigrateFilmSha);
+    const markerPath = join(filmDir, LEGACY_MIGRATION_MARKER);
+    const markerSha = sha256File(markerPath);
 
     // 3. 准备定稿材料包
     const finalPack = join(filmDir, 'review', 'migrated-g0');
@@ -267,9 +284,14 @@ test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定�
     assert.equal(newG0Req.request.video_model, 'minimax-h3');
     assert.equal(newG0Req.request.production.legacy_migrate, true);
     assert.equal(newG0Req.request.production.film_sha256, preMigrateFilmSha);
+    assert.equal(newG0Req.request.production.marker_sha256, markerSha);
     assert.ok(
       newG0Req.request.files.some((f) => f.path === 'film.json' && f.sha256 === preMigrateFilmSha),
       '新版 g0 请求必须覆盖原 film.json 指纹',
+    );
+    assert.ok(
+      newG0Req.request.files.some((f) => f.path === LEGACY_MIGRATION_MARKER && f.sha256 === markerSha),
+      '新版 g0 请求必须覆盖 legacy-migration.json 指纹',
     );
     assert.ok(
       newG0Req.request.files.some((f) => f.path === 'review/migrated-g0/final-board.png'),
@@ -284,19 +306,29 @@ test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定�
     assert.equal(signedG0.film_model_updated, false);
     assert.equal(sha256File(filmJsonPath), preMigrateFilmSha);
 
-    // 5. 新版 g0 与旧 g1/budget/scope/egress 全部验签通过
+    // 5. 新版 g0 与旧 g1/budget/scope/egress 全部验签通过，且双路验片判据不变
     const verifyOpts = { env: signing.envVerify, pubPath: signing.pubPath };
     const g0Verified = verifyGate(filmDir, 'g0', verifyOpts);
     assert.equal(g0Verified.version, 2);
     assert.equal(g0Verified.payload.video_model, 'minimax-h3');
     assert.equal(g0Verified.payload.production.legacy_migrate, true);
     assert.equal(hasProduction(filmDir, verifyOpts), true);
+    assert.equal(hasProduction(filmDir, { ...verifyOpts, preserveLegacyDualQc: true }), false);
     for (const oldGate of ['g1', 'budget', 'scope', 'egress']) {
       const res = verifyGate(filmDir, oldGate, verifyOpts);
       assert.equal(res.ok, true, `旧 ${oldGate} 应继续验签通过`);
     }
     const qcPolicy = loadQcPolicy(filmDir, verifyOpts);
-    assert.deepEqual(qcPolicy.dual_qc_shots, ['S06']);
+    assert.deepEqual(qcPolicy.dual_qc_shots, ['S07']);
+    const requiredAfter = synthesizeReport({
+      filmDir,
+      shotId: 'S07',
+      attempt: 1,
+      env: signing.envVerify,
+      libDir: tmp.root,
+      key: synthKey,
+    }).report.required_routes;
+    assert.deepEqual(requiredAfter, ['video-qc', 'video-qc-b'], '签新版 g0 后非脸部特写镜头 S07 仍须要求双路验片');
 
     // 6. 旧名额凭证（scope.json upgrade_slot_adjustments）不被新版 g0 替代或放宽
     const now = Date.now();
@@ -442,8 +474,18 @@ test('SC2 迁入片 g0 带 production 与已批模型并覆盖 film.json 与定�
     writeFileSync(filmJsonPath, origFilmBytes);
     assert.equal(verifyGate(filmDir, 'g0', verifyOpts).ok, true);
 
-    const markerPath = join(filmDir, LEGACY_MIGRATION_MARKER);
     const origMarker = readFileSync(markerPath);
+    // 仅改动迁入标记字段（如关闭 legacy_dual_qc）也必须报 FINGERPRINT_MISMATCH
+    const tamperedMarker = JSON.parse(origMarker.toString('utf8'));
+    tamperedMarker.preserve_legacy_rules.legacy_dual_qc = false;
+    writeFileSync(markerPath, `${JSON.stringify(tamperedMarker, null, 2)}\n`, 'utf8');
+    assert.throws(
+      () => verifyGate(filmDir, 'g0', verifyOpts),
+      (err) => err.details?.reason === 'FINGERPRINT_MISMATCH',
+    );
+    writeFileSync(markerPath, origMarker);
+    assert.equal(verifyGate(filmDir, 'g0', verifyOpts).ok, true);
+
     rmSync(markerPath);
     assert.throws(
       () => verifyGate(filmDir, 'g0', verifyOpts),

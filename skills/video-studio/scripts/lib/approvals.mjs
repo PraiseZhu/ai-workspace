@@ -23,6 +23,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { readOrders } from './audit.mjs';
 import { assessG1Request } from './budget.mjs';
 import {
+  LEGACY_MIGRATION_MARKER,
   canonicalJson,
   computeScope,
   egressRules,
@@ -711,7 +712,13 @@ function lockedDraft(film, migration = null) {
     style: film.style,
     characters: film.characters,
     egress: egressRules(film),
-    ...(migration ? { legacy_migrate: true, film_sha256: migration.film_sha256 } : {}),
+    ...(migration
+      ? {
+          legacy_migrate: true,
+          film_sha256: migration.film_sha256,
+          marker_sha256: migration.sha256,
+        }
+      : {}),
   };
 }
 
@@ -747,7 +754,12 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
 }
 
 export function hasProduction(dir, options) {
-  return !!openingHistory(dir, options).active;
+  const active = openingHistory(dir, options).active;
+  if (!active) return false;
+  if (options?.preserveLegacyDualQc && active.payload?.production?.legacy_migrate) {
+    return false;
+  }
+  return true;
 }
 
 function productionGate(dir, film, gate, options) {
@@ -823,7 +835,7 @@ export function createGateRequest(
   let animaticRel = null;
   const effectiveExtraFiles = [...files];
   if (isLegacyOpening) {
-    effectiveExtraFiles.push('film.json');
+    effectiveExtraFiles.push('film.json', LEGACY_MIGRATION_MARKER);
   }
   if (animatic && String(animatic).trim()) {
     const absAnimatic = resolveFilmSubpath(dir, String(animatic).trim());
@@ -1149,7 +1161,8 @@ export function signGateRequest(
   if (((modern || isLegacyOpening) && cleanGate === 'g0' && !request.production) ||
       (isLegacyOpening && (!request.production?.legacy_migrate ||
         !requestFiles.some((f) => f.path === 'film.json') ||
-        !requestFiles.some((f) => f.path !== 'film.json'))) ||
+        !requestFiles.some((f) => f.path === LEGACY_MIGRATION_MARKER) ||
+        !requestFiles.some((f) => f.path !== 'film.json' && f.path !== LEGACY_MIGRATION_MARKER))) ||
       (request.production && (cleanGate !== 'g0' || !mergedVideoModel || mergedVideoModel !== request.video_model ||
         sha256Json(request.production) !== sha256Json(expectedDraft))))
     throw new VsError(2, 'DRAFT_CHANGED', '开拍定稿已变动，请重新确认');
@@ -1625,8 +1638,12 @@ export function verifyApprovalFile(
     if (payload.production) {
       let expectedMigration = null;
       if (payload.production.legacy_migrate) {
-        if (!Array.isArray(payload.files) || !payload.files.some((f) => f?.path === 'film.json')) {
-          throw notApproved('FINGERPRINT_MISMATCH', '迁入片开拍批准未覆盖 film.json 指纹', { gate: effectiveGate });
+        if (
+          !Array.isArray(payload.files) ||
+          !payload.files.some((f) => f?.path === 'film.json') ||
+          !payload.files.some((f) => f?.path === LEGACY_MIGRATION_MARKER)
+        ) {
+          throw notApproved('FINGERPRINT_MISMATCH', '迁入片开拍批准未覆盖 film.json 或迁入标记指纹', { gate: effectiveGate });
         }
         try {
           expectedMigration = readLegacyMigration(dir, { film, required: true });
