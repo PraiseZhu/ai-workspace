@@ -529,3 +529,43 @@ test('任务知识按审测角色和提交独立取用，不复用执行包或�
   assert.deepEqual(run({ ...knowledge, head: PREV }), old)
   assert.deepEqual({ ...next, review: old.review, e2e: old.e2e }, old)
 })
+
+test('按编号继承，重复意见合并，失效或冲突不能清空必修项', () => {
+  const finding = { id: 'F1', head: PREV, trigger: '空输入', evidence: 'case-1', impact: '漏报', baseline: '旧版正常', status: '未结' }
+  const fixed = { ...finding, head: HEAD, status: '已修', reason: '补判空', retest: 'case-1 通过', resolves: finding.evidence }
+  function packet(previous, decisions, current = HEAD, prior = PREV) {
+    const args = ['--author-digest', AUTHOR, '--repo', 'PraiseZhu/panoptes', '--pr', '299', '--prev-head', prior, '--prev-findings', 'f', '--settled', 's']
+    return main(args, { gh: fakeGh(current), read: key => JSON.stringify(key === 'f' ? previous : decisions) })
+  }
+  const first = packet([finding, finding], [], PREV)
+  assert.equal(first.findings.items.length, 1)
+  assert.equal(first.findings.items[0].status, '未结')
+  assert.equal(packet(first.findings, []).findings.items[0].status, '未结')
+  const closed = packet(first.findings, [fixed])
+  assert.equal(closed.findings.items[0].status, '已修')
+  assert.match(closed.e2e, /case-1 通过/)
+  assert.equal(packet(closed.findings, []).findings.items[0].status, '已修')
+  const next = 'c'.repeat(40)
+  const limited = packet([], [{ ...fixed, validThrough: HEAD }]).findings
+  assert.equal(packet(limited, [], next, HEAD).findings.items[0].status, '待证')
+  const renewed = packet(limited, [{ ...fixed, head: next, validThrough: next }], next, HEAD)
+  assert.equal(renewed.findings.items[0].status, '已修')
+  const invalid = packet([], [{ ...fixed, invalidated: true }]).findings
+  assert.equal(invalid.items[0].status, '待证')
+  assert.equal(packet(invalid, [{ ...fixed, head: next }], next, HEAD).findings.items[0].status, '已修')
+  const inherited = packet(closed.findings, [], next, HEAD).findings
+  assert.equal(inherited.items[0].status, '已修')
+  assert.equal(inherited.items[0].decisionHead, HEAD)
+  assert.equal(inherited.items[0].retest, fixed.retest)
+  assert.equal(packet(inherited, [{ ...finding, head: next, evidence: '回归' }], next, HEAD).findings.items[0].status, '待证')
+  assert.equal(packet(closed.findings, [{ ...fixed, head: next, invalidated: true }], next, HEAD).findings.items[0].status, '待证')
+  for (const change of [{ invalidated: true }, { reason: '' }, { evidence: 'case-2' }, { retest: '' }]) {
+    assert.equal(packet([finding], [{ ...fixed, ...change }]).findings.items[0].status, '待证')
+  }
+  const old = { ...fixed, status: '既有未加重', baseline: '旧版同样漏报' }
+  assert.equal(packet([], [old]).findings.items[0].status, '既有未加重')
+  const conflict = packet([{ ...old, status: '待证' }], [old])
+  assert.equal(conflict.findings.items[0].status, '待证')
+  assert.equal(conflict.review.match(/逐项裁决/g).length, 1)
+  assert.throws(() => packet({ ...first.findings, number: 2 }, []), /来源/)
+})

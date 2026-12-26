@@ -125,6 +125,28 @@ function workbenchGrayboxStep(repo, number, base) {
   }
 }
 
+// REST base.sha 和 GraphQL baseRefOid 都可能停在旧快照。一次取 PR 与分支当前指向。
+export function pullQuery(repo, number) {
+  const [owner, name] = repo.split('/')
+  return `query { repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) {
+    pullRequest(number:${Number(number)}) {
+      headRefOid baseRefName baseRef { name target { oid } }
+      body changedFiles merged mergeCommit { oid } state author { login }
+    }
+  } }`
+}
+
+export function livePull(response) {
+  const pr = response?.data?.repository?.pullRequest
+  if (response?.errors?.length || !SHA.test(pr?.headRefOid ?? '')) throw new Error('GitHub API 未返回有效的 PR head 或目标信息')
+  const ref = pr.baseRefName
+  const sha = pr.baseRef?.name === ref ? pr.baseRef?.target?.oid : null
+  return {
+    head: { sha: pr.headRefOid }, base: { ref, sha }, body: pr.body, changed_files: pr.changedFiles,
+    merged: pr.merged, merge_commit_sha: pr.mergeCommit?.oid, state: pr.state?.toLowerCase(), login: pr.author?.login,
+  }
+}
+
 export function readPr({ repo, pr }, { gh = runGh } = {}) {
   const raw = JSON.parse(gh(['api', `repos/${repo}/pulls/${pr}`]))
   const head = raw?.head?.sha
@@ -214,8 +236,63 @@ export function computeReviewRoute({ author, files = [], lightRouteConfigured } 
   }
 }
 
+// 上轮记录和本轮补充逐项合并，空清单不能覆盖未结项。
+export function reconcileFindings({ repo, number, prevHead, prevFindings, settled }, head) {
+  const groups = new Map()
+  const legacy = [new Set(), new Set()]
+  const inherited = new Set()
+  const text = value => typeof value === 'string' && value.trim()
+  for (const [index, raw] of [prevFindings, settled].entries()) {
+    if (!raw) continue
+    if (typeof raw === 'string' && !/^\s*(?:\{|\[\s*(?:\{|\]))/.test(raw)) {
+      for (const line of raw.split('\n')) if (line.trim()) legacy[index].add(line.trim())
+      continue
+    }
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!Array.isArray(data) && (data.version !== 1 || data.repo !== repo || data.number !== number ||
+        ![prevHead, head].includes(data.head) || !SHA.test(data.head))) throw new Error('复审记录来源或版本不符')
+    for (const item of Array.isArray(data) ? data : data.items) {
+      if (!text(item.id)) throw new Error('发现缺稳定编号')
+      if (!groups.has(item.id)) groups.set(item.id, [])
+      if (index === 0 && data.version === 1 && data.head === prevHead) inherited.add(item)
+      groups.get(item.id).push(item)
+    }
+  }
+  for (const line of legacy[0]) legacy[1].delete(line)
+  const items = []
+  for (const [id, rows] of groups) {
+    const decisions = rows.filter(r => ['已修', '既有未加重', '范围外'].includes(r.status))
+    const decision = decisions.at(-1)
+    const complete = r => [r.trigger, r.evidence, r.impact, r.baseline].every(text)
+    const conflict = rows.some(r => !complete(r) || r.invalidated || !SHA.test(r.head) ||
+      ![head, prevHead].includes(r.head) || r.evidence !== rows[0].evidence ||
+      r.trigger !== rows[0].trigger || r.impact !== rows[0].impact || r.baseline !== rows[0].baseline)
+    const valid = decision && decisions.every(r => r.status === decision.status && text(r.reason) &&
+      (r.status !== '已修' || text(r.retest)) &&
+      (inherited.has(r) && r !== decision || r.validThrough === head ||
+       (r.validThrough == null && (r.head === head || inherited.has(r) && r.head === prevHead))))
+    // 新裁决须明确指向上轮的依据，同版出现相反意见仍待证。
+    const closed = valid && !conflict && rows.every(r => decisions.includes(r) ||
+      (r.head === prevHead && prevHead !== head && decision.resolves === r.evidence))
+    const uncertain = conflict || decision || rows.some(r => r.status !== '未结')
+    const status = closed ? decision.status : (uncertain ? '待证' : '未结')
+    const origin = { id, status, head, sourceHead: rows[0].sourceHead ?? rows[0].head }
+    if (closed) {
+      items.push({ ...decision, ...origin, decisionHead: decision.decisionHead ?? decision.head })
+    } else {
+      // 失效标记只属于原裁决。历史存为快照，不能阻止下一轮凭新复测结案。
+      const { trigger, evidence, impact, baseline } = rows[0]
+      const snapshots = rows.flatMap(({ observations = [], ...row }) => [...observations, row])
+      const observations = [...new Set(snapshots.map(r => JSON.stringify(r)))].map(s => JSON.parse(s))
+      items.push({ ...origin, trigger, evidence, impact, baseline, observations })
+    }
+  }
+  const record = { version: 1, repo, number, head, items }
+  return { record, pending: [...legacy[0]].join('\n'), excluded: [...legacy[1]].join('\n') }
+}
+
 export function buildPackets(opts, pr) {
-  const { repo, number, issue, prevHead, prevFindings, settled, repoDir, knownEnv, files = [], hasCi = false } = opts
+  const { repo, number, issue, prevHead, repoDir, knownEnv, files = [], hasCi = false } = opts
   const { risk, review_route: reviewRoute, review_route_note: reviewRouteNote, test_route: testRoute } = computeReviewRoute({
     author: opts.author,
     files,
@@ -225,10 +302,13 @@ export function buildPackets(opts, pr) {
   const where = repoDir ? `当前工作目录就是 ${repo} 主检出（${repoDir}）。` : `当前工作目录就是 ${repo} 主检出。`
   const round = prevHead ? `复审：本轮取代你针对 ${prevHead.slice(0, 8)} 的结论，${prevHead.slice(0, 8)}..${pr.head.slice(0, 8)} 之间的改动是本轮重点。` : `首轮：完整审查 origin/${pr.base}...${pr.head}。`
   const head = `head ${pr.head}`
+  const { record, pending, excluded } = reconcileFindings(opts, pr.head)
   const common = [
     `Intent：合并前的独立检查。PR：${pr.url}${issue ? `；任务 issue：${issue}（按它的范围、不做和验收标准 SC 对照）` : ''}。PR 标题：${pr.title}`,
-    section('上轮问题（逐条核实是否真修好）', prevFindings),
-    section('lead 已裁定不修、本轮不要再报', settled),
+    section('上轮问题（逐条核实是否真修好）', pending),
+    section('lead 已裁定不修、本轮不要再报', excluded),
+    section('逐项裁决（只追未结、待证、回归和受影响项）', record.items.map(r => JSON.stringify(r)).join('\n')),
+    prevHead ? '\n每项保留稳定编号、触发输入、依据、影响、旧版对照和版本。已修附复测，既有未加重与范围外附理由。无新依据不重复打回。' : '',
     section('已知环境失败（main 上同样存在，不算本 PR 问题）', knownEnv),
   ].join('')
   const reviewRouteLine = `\n派工路由：派单时只传 model_group="${reviewRoute}"，禁止写死 model / agent / provider_id / effort。`
@@ -269,6 +349,7 @@ export function buildPackets(opts, pr) {
   const e2eMode = risk.tier === 'light' && hasCi ? 'ci-sufficient' : 'required'
   return {
     head: pr.head,
+    findings: record,
     issue,
     registration: '完成后由派工会话用 get_task_digest 分别重读关联本 PR 的作者、审查员和测试员。强审来源不足时排队，不得用轻量备用登记。',
     review: review + references('reviewer') + reportRule('reviewer', pr.head),
