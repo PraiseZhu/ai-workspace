@@ -1556,7 +1556,7 @@ test('主控按来源限制推理档位，拒绝隐式降档、重复候选和�
   }
 });
 
-// PraiseZhu/ai-workspace#662 SC1–SC5: baseline-tracked updates/deletions, drift protection, backfill, append-only video-*
+// PraiseZhu/ai-workspace#662 SC1–SC5: baseline-tracked updates/deletions, drift protection, backfill, video-* additions and note refresh
 
 test('#662 SC1: untouched routes update when repo definition changes (mergeModelGroups and applyToFile)', (t) => {
   const original = selectRoutesForDevice(SPEC, 'm3max').find((r) => r.id === 'praise-write-logic');
@@ -1700,7 +1700,57 @@ test('#662 SC4: routes matching repo without baseline get backfilled (reservePer
   assert.deepEqual(after.routes.find((r) => r.id === 'praise-im'), diffReserve);
 });
 
-test('#662 SC5: applyModelGroups appends missing video-* only on video.devices and never edits or deletes existing video-*', (t) => {
+test('#739 sync skips child routes and ambiguous video IDs without reporting updates', () => {
+  const lead = VIDEO_STORED_ON_M4().find(r => r.id === 'video-lead');
+  const local = { ...lead, note: 'Local director' };
+  const child = { ...lead, parent: 'video-root', note: 'Child director' };
+  for (const routes of [[child], [local, child], [child, local], [local, { ...local, note: 'Duplicate' }]]) {
+    const before = structuredClone({ routes });
+    const plan = mergeModelGroups({ routes }, [], PREFIX, null, null, [lead]);
+    assert.deepEqual(plan.config, before);
+    assert.equal(plan.changed, false);
+    assert.deepEqual(plan.refreshedNotes, []);
+    assert.deepEqual(plan.added, []);
+    assert.deepEqual(plan.drift, ['video-lead']);
+  }
+});
+
+test('#739 sync refreshes only managed video notes and preserves local route drift', t => {
+  const file = writeModelGroups(t, []);
+  const sync = (dryRun = false) => applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [file], dryRun });
+  sync();
+  const before = JSON.parse(readFileSync(file, 'utf8'));
+  const lead = before.routes.find(r => r.id === 'video-lead');
+  lead.note = 'Astra 主控，备用 Opus 5.6。';
+  lead.name = 'Custom director';
+  const qc = before.routes.find(r => r.id === 'video-qc');
+  delete qc.note;
+  qc.candidates.reverse();
+  qc.effort = 'medium';
+  const build = before.routes.find(r => r.id === 'praise-build');
+  build.note = 'Local note';
+  build.name = 'Local BUILD';
+  before.routes.reverse();
+  before.routes.push({ ...lead, id: 'video-custom' });
+  const original = JSON.stringify(before);
+  writeFileSync(file, original);
+  assert.equal(sync(true).results[0].action, 'would-update');
+  assert.equal(readFileSync(file, 'utf8'), original);
+  const result = sync().results[0];
+  assert.equal(result.action, 'updated');
+  assert.deepEqual(result.added, []);
+  assert.deepEqual(result.updated.sort(), ['video-lead', 'video-qc']);
+  assert.ok(result.drift.includes('praise-build'));
+  for (const route of [lead, qc]) {
+    route.note = VIDEO.routes.find(r => r.id === route.id).note;
+  }
+  const updated = readFileSync(file, 'utf8');
+  assert.deepEqual(JSON.parse(updated), before);
+  assert.equal(sync().results[0].action, 'unchanged');
+  assert.equal(readFileSync(file, 'utf8'), updated);
+});
+
+test('#662 SC5: applyModelGroups appends missing video-* only on video.devices and preserves existing video-* settings except managed notes', (t) => {
   // Empty config on m4-pro (in video.devices): dryRun previews all praise-* + all video-*
   const emptyFile = writeModelGroups(t, []);
   const dry = applyModelGroups({ repoRoot: REPO_ROOT, device: 'm4-pro', files: [emptyFile], dryRun: true });
@@ -1826,7 +1876,7 @@ test('#691 存量与增量同步：安全移除受管路由中的 Opus 5.6 候�
   }
 
   // 2. 已存在的 video-lead（带手调名、备注、自定义字段与 5.6 备用）和漂移的 praise-build（含 5.6 + 非冲突候选）：
-  //    仅剥离 Opus 5.6，保留手调字段与非冲突候选，video-* 不进 managed 快照，praise-build 仍保留在 drift
+  //    剥离 Opus 5.6 并同步视频备注，保留其他手调字段与非冲突候选，video-* 不进 managed 快照，praise-build 仍保留在 drift
   const astraCandidate = VIDEO_STORED_ON_M4().find(r => r.id === 'video-lead').candidates[0];
   const opus56Candidate = {
     agentKind: 'cc',
@@ -1839,7 +1889,7 @@ test('#691 存量与增量同步：安全移除受管路由中的 Opus 5.6 候�
   const handEditedVideoLead = {
     id: 'video-lead',
     name: 'My Custom Film Director',
-    note: '手调备注保留',
+    note: '过期备注',
     strategy: 'order',
     effort: 'xhigh',
     customTag: 'keep-me',
@@ -1879,7 +1929,7 @@ test('#691 存量与增量同步：安全移除受管路由中的 Opus 5.6 候�
   const after = JSON.parse(readFileSync(file, 'utf8'));
   const liveVideoLead = after.routes.find(r => r.id === 'video-lead');
   assert.equal(liveVideoLead.name, 'My Custom Film Director');
-  assert.equal(liveVideoLead.note, '手调备注保留');
+  assert.equal(liveVideoLead.note, VIDEO.routes.find(r => r.id === 'video-lead').note);
   assert.equal(liveVideoLead.customTag, 'keep-me');
   assert.deepEqual(liveVideoLead.candidates, [astraCandidate]);
 
