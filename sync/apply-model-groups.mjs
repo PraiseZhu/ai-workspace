@@ -16,8 +16,21 @@
 
 import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync, linkSync, lstatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
-import { assertConfigShape, assertRouteSource, fingerprint, planRoutes, readRouteState, receiptFor, STATE_SUFFIX, undoRoutes } from './route-guard.mjs';
+import { basename, dirname, join, resolve } from 'node:path';
+import {
+  assertConfigShape,
+  assertRouteSource,
+  auditManagedRoutes,
+  eligibleVideoRoute,
+  fingerprint,
+  isOpus56Candidate,
+  planRoutes,
+  readRouteState,
+  receiptFor,
+  sanitizeManagedBannedCandidates,
+  STATE_SUFFIX,
+  undoRoutes,
+} from './route-guard.mjs';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -325,6 +338,9 @@ export function validateRoutesSpec(spec) {
       if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
         throw new Error(`Cindy AI（xd）禁止使用 Claude 模型：${label}`);
       }
+      if (isOpus56Candidate(c)) {
+        throw new Error(`受管工作台路由禁止使用 Opus 5.6（不在核准来源内）：${label}`);
+      }
       if (['praise-build', 'praise-decide'].includes(route.id) && /^(?:openai\/)?gpt-/i.test(c.model)) {
         throw new Error(`${route.id} 禁止 GPT：${label}`);
       }
@@ -450,15 +466,16 @@ export function validateVideoRoutesSpec(video, pr) {
       if (c.providerId === CINDY_AI_PROVIDER && CLAUDE_MODEL_RE.test(c.model)) {
         throw new Error(`视频路由 Cindy AI（xd）禁止使用 Claude 模型：${label}`);
       }
-      const opus = id === 'video-lead' && c.agentKind === 'cc' && c.providerId === ANTHROPIC_PROVIDER &&
-        c.model === 'claude-opus-5-6' && c.at === 'US-Linux' && c.merged === 'auto:anthropic';
-      if (!opus && (c.agentKind === 'cc' || c.providerId === ANTHROPIC_PROVIDER || /claude|opus|sonnet|haiku/i.test(c.model))) {
-        throw new Error(`视频路由禁止使用 Claude / anthropic 来源（仅限主控 Opus）：${label}`);
+      if (isOpus56Candidate(c)) {
+        throw new Error(`视频路由禁止使用 Opus 5.6：${label}`);
+      }
+      if (c.agentKind === 'cc' || c.providerId === ANTHROPIC_PROVIDER || /claude|opus|sonnet|haiku/i.test(c.model)) {
+        throw new Error(`视频路由禁止使用 Claude / anthropic 来源：${label}`);
       }
       if (!c.at || !pr.cindyDevices?.[c.at]) throw new Error(`来源的 at 不在 PR 定义的 cindyDevices 里：${label}`);
       assertCandidateTargetDevice(c, label, cindyDeviceGuards);
       checkGptSource(c, label);
-      if (!opus && !verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
+      if (!verified.has(`${c.model}@${c.at}`)) throw new Error(`来源不在看图通过名单 visionVerified 里：${label}`);
       checkVideoEffort(c.effort, `来源 ${label}`);
       checkModelEffort(pr, route, c, label);
     }
@@ -577,15 +594,25 @@ export function selectAutoStrategyForDevice(spec, deviceName) {
   return { ...spec.autoStrategy };
 }
 
-// Keep the old signature for callers. Auto strategies are never written; appendOnlyRoutes (video-*) only fill gaps.
+// Keep the old signature for callers. Auto strategies are never written; appendOnlyRoutes (video-*) only fill gaps,
+// while existing managed routes (praise-* / video-*) carrying banned Opus 5.6 candidates are safely stripped or blocked.
 export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, stateText = null, appendOnlyRoutes = []) {
   const plan = planRoutes(existing, routes, stateText, prefix);
+  let config = plan.config;
+  let changed = plan.changed;
+  const added = [...plan.added];
+  const blocked = [...plan.blocked];
   if (Array.isArray(appendOnlyRoutes) && appendOnlyRoutes.length > 0) {
-    const outRoutes = [...(plan.config.routes ?? [])];
+    const outRoutes = [...(config.routes ?? [])];
     const existingIds = new Set(outRoutes.map(r => r?.id));
     const extraAdded = [];
     for (const route of appendOnlyRoutes) {
-      if (!route || typeof route.id !== 'string' || existingIds.has(route.id)) continue;
+      if (!route || typeof route.id !== 'string') continue;
+      if (!eligibleVideoRoute(route)) {
+        if (!blocked.includes(route.id)) blocked.push(route.id);
+        continue;
+      }
+      if (existingIds.has(route.id)) continue;
       outRoutes.push(route);
       existingIds.add(route.id);
       extraAdded.push(route.id);
@@ -594,15 +621,35 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, 
       if (outRoutes.filter(r => !r?.parent).length > LIMITS.routes) {
         throw new Error('合并后路由超过 Cindy 上限 32，不覆盖');
       }
-      return {
-        ...plan,
-        config: { ...plan.config, routes: outRoutes },
-        changed: true,
-        added: [...plan.added, ...extraAdded],
-      };
+      config = { ...config, routes: outRoutes };
+      changed = true;
+      added.push(...extraAdded);
     }
   }
-  return plan;
+  const managedIds = new Set([
+    ...(routes || []).map(r => r?.id),
+    ...(appendOnlyRoutes || []).map(r => r?.id),
+  ].filter(id => typeof id === 'string' && id.length > 0));
+  const auditPrefixes = [prefix, VIDEO_ROUTE_PREFIX].filter(p => typeof p === 'string' && p.length > 0);
+  const cleanup = sanitizeManagedBannedCandidates(config, { prefixes: auditPrefixes, managedIds });
+  if (cleanup.changed) {
+    config = cleanup.config;
+    changed = true;
+  }
+  for (const item of cleanup.blockedReasons) {
+    if (!blocked.includes(item.id)) blocked.push(item.id);
+  }
+  const audit = auditManagedRoutes(config, { prefixes: auditPrefixes });
+  return {
+    ...plan,
+    config,
+    changed,
+    added,
+    blocked,
+    sanitized: cleanup.sanitized,
+    blockedReasons: cleanup.blockedReasons,
+    audit,
+  };
 }
 
 export function renderModelGroupsText(existingText, routes, prefix, autoStrategy = null, stateText = null, appendOnlyRoutes = []) {
@@ -701,7 +748,8 @@ function commitStateOnly(file, current, stateText, nextState) {
   }
 }
 
-/** @typedef {{path:string,action:string,backup?:string,receipt?:string,revision?:string,added?:string[],updated?:string[],removed?:string[],drift?:string[],blocked?:string[]}} FileResult */
+/** @typedef {{id:string,reason:string}} BlockedReason */
+/** @typedef {{path:string,action:string,backup?:string,receipt?:string,revision?:string,added?:string[],updated?:string[],removed?:string[],drift?:string[],blocked?:string[],sanitized?:string[],blockedReasons?:BlockedReason[]}} FileResult */
 /** @returns {FileResult} */
 export function applyToFile(filePath, routes, prefix, {
   dryRun = false, now = new Date(), expected = undefined, rollback = undefined, appendOnlyRoutes = [],
@@ -735,15 +783,38 @@ export function applyToFile(filePath, routes, prefix, {
         blocked: [],
         removed: [],
         updates: {},
+        sanitized: [],
+        blockedReasons: [],
+        audit: null,
         text: current,
         managed: state.managed,
         stateChanged: false,
       }
     : renderModelGroupsText(current, routes, prefix, null, stateText, appendOnlyRoutes);
   const { added, drift, blocked, removed, updates } = plan;
-  const info = { path: filePath, revision, added, drift, blocked, updated: Object.keys(updates), removed };
+  const sanitized = plan.sanitized ?? [];
+  const blockedReasons = plan.blockedReasons ?? [];
+  const info = {
+    path: filePath,
+    revision,
+    added,
+    drift,
+    blocked,
+    updated: Object.keys(updates),
+    removed,
+    ...(sanitized.length ? { sanitized } : {}),
+    ...(blockedReasons.length ? { blockedReasons } : {}),
+  };
+  if (!rollback && blockedReasons.length > 0) {
+    const err = new Error(
+      `无法安全迁移含禁用 Opus 5.6 候选的受管路由，已阻断：${blockedReasons.map(b => `${b.id}（${b.reason}）`).join('；')}`,
+    );
+    Object.assign(err, { routeInfo: info });
+    throw err;
+  }
   let { text, managed } = plan;
   const target = fingerprint(resolve(filePath));
+  const auditPrefixes = [prefix || 'praise-', VIDEO_ROUTE_PREFIX];
   if (rollback) {
     const saved = JSON.parse(undoText);
     if (saved.target !== target || !saved.run) throw new Error('回滚凭据与目标不符');
@@ -755,6 +826,10 @@ export function applyToFile(filePath, routes, prefix, {
       saved.previous = Object.fromEntries(JSON.parse(original).routes.map(r => [r.id, r]));
     }
     const next = undoRoutes(parsedCurrent, saved, state);
+    const rollbackAudit = auditManagedRoutes(next.config, { prefixes: auditPrefixes });
+    if (!rollbackAudit.ok) {
+      throw new Error(`回滚不得恢复禁用候选：${rollbackAudit.forbiddenHits.map(h => h.id).join('、')}`);
+    }
     if (next.changed) text = JSON.stringify(next.config, null, 2) + '\n';
     managed = next.managed;
   }
@@ -806,6 +881,13 @@ export function applyToFile(filePath, routes, prefix, {
         next.proof = fingerprint(body);
       }
       const backup = commitRoutes(filePath, current, text, now, stateText, JSON.stringify(next));
+      const persistedText = snapshot(filePath);
+      if (persistedText !== null) {
+        const postAudit = auditManagedRoutes(JSON.parse(persistedText), { prefixes: auditPrefixes });
+        if (!postAudit.ok) {
+          throw new Error(`路由写入后回读核验发现残留禁用候选：${postAudit.forbiddenHits.map(h => h.id).join('、')}`);
+        }
+      }
       return { ...info, action: action + 'd', backup, receipt };
     } finally {
       if (snapshot(lock) === run) unlinkSync(lock);
@@ -814,6 +896,84 @@ export function applyToFile(filePath, routes, prefix, {
     if (err && typeof err === 'object') Object.assign(err, { routeInfo: info });
     throw err;
   }
+}
+
+function desensitizedFileLabel(filePath) {
+  const parts = resolve(filePath).split(/[\\/]+/);
+  const ownersIdx = parts.lastIndexOf('owners');
+  if (ownersIdx >= 1) return `${parts[ownersIdx - 1]}/model-groups.json`;
+  return basename(filePath);
+}
+
+/**
+ * 脱敏核验本机或指定 model-groups.json 的生效受管路由（含已有 video-* 路由），不输出 ownerId、deviceId 或绝对家目录。
+ */
+export function verifyModelGroups({
+  repoRoot = DEFAULT_REPO_ROOT, spec = undefined, videoSpec = undefined, device = undefined, platform = process.platform, homeDir = homedir(),
+  env = process.env, host = hostname(), files = undefined, localValues = null,
+} = {}) {
+  const resolvedSpec = spec ?? loadRoutesSpec(repoRoot, { env, homeDir, localValues });
+  validateRoutesSpec(resolvedSpec);
+  const name = detectDeviceName(resolvedSpec, { device, env, host });
+  if (!name || !resolvedSpec.devices[name]) {
+    return { ok: false, device: name ?? null, error: '未识别当前设备，无法核验受管路由', files: [], unverified: [] };
+  }
+  const routes = selectRoutesForDevice(resolvedSpec, name);
+  const resolvedVideo = videoSpec !== undefined ? videoSpec : loadVideoRoutesSpec(repoRoot);
+  let videoRoutes = [];
+  if (resolvedVideo !== null) {
+    validateVideoRoutesSpec(resolvedVideo, resolvedSpec);
+    videoRoutes = selectVideoRoutesForDevice(resolvedVideo, resolvedSpec, name);
+  }
+  const expectedRoutes = [...routes, ...videoRoutes].map(r => r.id);
+  const targets = files || findModelGroupsFiles({ platform, homeDir, ownerId: resolvedSpec.ownerId });
+  const otherDevices = Object.keys(resolvedSpec.devices || {}).filter(d => d !== name);
+  const unverified = otherDevices.map(d => `其他设备未在本机回读：${d}`);
+  if (!targets.length) {
+    return {
+      ok: true,
+      device: name,
+      expectedRoutes,
+      files: [],
+      unverified: ['本机未发现 Cindy 数据目录', ...unverified],
+    };
+  }
+  const prefixes = [resolvedSpec.routeIdPrefix, VIDEO_ROUTE_PREFIX].filter(Boolean);
+  const fileReports = targets.map(file => {
+    const label = desensitizedFileLabel(file);
+    let text;
+    try {
+      text = snapshot(file);
+    } catch (err) {
+      return { label, exists: false, ok: false, error: err.message, coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+    }
+    if (text === null) {
+      return { label, exists: false, ok: true, coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { label, exists: true, ok: false, error: 'model-groups.json 不是合法 JSON', coveredRoutes: [], forbiddenHits: [], missingExpectedRoutes: expectedRoutes, unmanagedCount: 0 };
+    }
+    const audit = auditManagedRoutes(parsed, { prefixes, expectedIds: expectedRoutes });
+    return {
+      label,
+      exists: true,
+      ok: audit.ok,
+      coveredRoutes: audit.covered,
+      forbiddenHits: audit.forbiddenHits,
+      missingExpectedRoutes: audit.missingExpected,
+      unmanagedCount: audit.unmanagedCount,
+    };
+  });
+  return {
+    ok: fileReports.every(r => r.ok),
+    device: name,
+    expectedRoutes,
+    files: fileReports,
+    unverified,
+  };
 }
 
 /** @typedef {{device?:string,host?:string,action?:string,routes?:string[]|number,results?:FileResult[],error?:string}} ApplyResult */
@@ -853,7 +1013,11 @@ export function applyModelGroups({
       return {
         path: file,
         action: 'error',
-        ...(routeInfo ? { drift: routeInfo.drift, blocked: routeInfo.blocked } : {}),
+        ...(routeInfo ? {
+          drift: routeInfo.drift,
+          blocked: routeInfo.blocked,
+          ...(routeInfo.blockedReasons?.length ? { blockedReasons: routeInfo.blockedReasons } : {}),
+        } : {}),
       };
     }
   });
@@ -873,6 +1037,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   };
   const file = valueOf('--file');
   try {
+    if (args.includes('--verify')) {
+      if (args.includes('--file') && !file) throw new Error('请指定有效的 --file 路径');
+      const report = verifyModelGroups({
+        device: valueOf('--device'),
+        ...(file ? { files: [resolve(file)] } : {}),
+      });
+      if (args.includes('--json')) {
+        console.log(JSON.stringify(report));
+      } else {
+        console.log(`[apply-model-groups --verify] device=${report.device ?? 'unknown'} ok=${report.ok}`);
+        for (const f of report.files ?? []) {
+          console.log(`  ${f.label}: ok=${f.ok} covered=${f.coveredRoutes.length} forbidden=${f.forbiddenHits.length}`);
+        }
+      }
+      if (!report.ok) process.exit(1);
+      process.exit(0);
+    }
     const expected = valueOf('--expect');
     const rollback = valueOf('--rollback');
     if ((args.includes('--file') && !file) || (args.includes('--expect') && (!file || !expected)) ||

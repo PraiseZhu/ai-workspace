@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertIndependent, digestRoute, reviewSuffix, verifyCandidate } from '../scripts/lib/seat-check.mjs';
+import { assertIndependent, assertRoleAllowed, checkSeatRole, digestRoute, isOpus56, reviewSuffix, verifyCandidate } from '../scripts/lib/seat-check.mjs';
 
 test('模型或 harness 任一相同都拦，真实型号缺失不猜', () => {
   const a = { harness: 'acp', model: 'gemini-4-neon' };
@@ -103,4 +103,54 @@ test('#664 四条强审路由只认本组完整候选，点名也要守强度下
       }
     }
   }
+});
+
+test('#691 统一实际身份判断：Opus 5.6 及别名禁任主控/审查/工作台作者，仅标受限执行可进一步核验隔离', () => {
+  const aliases = [
+    'claude-opus-5-6',
+    'anthropic/claude-opus-5-6',
+    'claude-opus-5.6',
+    'Claude Opus 5.6',
+    'opus-5-6',
+    'opus56',
+    'claude-opus-5-6-20261225',
+    'claude-5-6-opus',
+  ];
+  for (const model of aliases) {
+    assert.equal(isOpus56(model), true, `应识别别名 ${model}`);
+    for (const role of ['BUILD', '主控', 'lead', 'director', '导演', '调度', '审查员', 'qc', '终验', '作者', '制作']) {
+      const verdict = checkSeatRole({ harness: 'cc', model }, role);
+      assert.equal(verdict.restricted, true, `${model}/${role}`);
+      assert.equal(verdict.allowController, false, `${model}/${role}`);
+      assert.equal(verdict.allowRestrictedExec, true, `${model}/${role}`);
+      assert.equal(verdict.allowed, false, `${model}/${role}`);
+      assert.throws(() => assertRoleAllowed({ harness: 'cc', model }, role), /Opus 5\.6/);
+      assert.throws(
+        () => digestRoute(JSON.stringify({ ok: true, session_id: 's1', current_route: { harness: 'cc', model } }), role),
+        /Opus 5\.6/,
+      );
+    }
+    const restricted = checkSeatRole({ ok: true, session_id: 's1', current_route: { harness: 'cc', model } }, 'restricted-exec');
+    assert.equal(restricted.restricted, true);
+    assert.equal(restricted.allowController, false);
+    assert.equal(restricted.allowRestrictedExec, true);
+    assert.equal(restricted.allowed, true);
+    assert.equal(digestRoute(JSON.stringify({ ok: true, session_id: 's1', current_route: { harness: 'cc', model } }), '受限执行').harness, 'cc');
+  }
+
+  // 非 5.6 模型保持原分工不受误伤
+  for (const safe of ['claude-opus-5-5', 'gpt-6.3-astra', 'gpt-5.6-sol', 'gemini-4-neon', 'meta/muse-ember-1.1']) {
+    assert.equal(isOpus56(safe), false, `不应误判 ${safe}`);
+    const verdict = checkSeatRole({ harness: 'codex', model: safe }, '主控');
+    assert.equal(verdict.restricted, false);
+    assert.equal(verdict.allowController, true);
+    assert.equal(verdict.allowed, true);
+  }
+
+  // 即使审查路由表被篡改塞入 Opus 5.6，verifyCandidate 仍拒绝
+  const tampered = [{ id: 'praise-review', candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-6' }] }];
+  assert.throws(
+    () => verifyCandidate({ harness: 'cc', provider_id: 'anthropic', model: 'claude-opus-5-6', effort: 'high' }, 'praise-review', tampered),
+    /Opus 5\.6/,
+  );
 });

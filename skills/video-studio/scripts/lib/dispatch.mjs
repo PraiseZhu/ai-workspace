@@ -9,20 +9,43 @@ import { readFilm } from './film.mjs';
 import { EXIT_CODES, VsError, resolveDirectorDeviceId } from './paths.mjs';
 
 const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
+const FALLBACK_OPUS_56_RE = /(?:^|[^a-z0-9])(?:claude[-_.\s/]*)?opus[-_.\s/]*5[-_.\s]?6(?=$|[^0-9])|(?:^|[^a-z0-9])claude[-_.\s/]*5[-_.\s]?6[-_.\s/]*opus(?=$|[^0-9])/i;
 
-// 未签生产定稿的旧片保留原回执组合，不随新片路由变动。
+function isOpus56Safe(entry) {
+  try {
+    return seatChecks().isOpus56(entry);
+  } catch (err) {
+    if (err?.code !== 'MODULE_NOT_FOUND') throw err;
+    const values = [];
+    if (typeof entry === 'string') values.push(entry);
+    else if (entry && typeof entry === 'object') {
+      if (typeof entry.model === 'string') values.push(entry.model);
+      if (typeof entry.merged?.model === 'string') values.push(entry.merged.model);
+      if (typeof entry.current_route?.model === 'string') values.push(entry.current_route.model);
+      if (typeof entry.current_route?.merged?.model === 'string') values.push(entry.current_route.merged.model);
+    }
+    return values.some((v) => FALLBACK_OPUS_56_RE.test(v.trim()));
+  }
+}
+
+// 未签生产定稿的旧片保留非冲突组合，禁用 Opus 5.6 主控。
 const legacyCrew = {
   make: [{ model: 'gpt-6.3-astra', agentKind: 'codex' }, { model: 'gemini-4-neon', agentKind: 'acp' }],
-  lead: [{ model: 'claude-opus-5-6', agentKind: 'cc' }, { model: 'gemini-4-neon', agentKind: 'acp' }],
+  lead: [{ model: 'gpt-6.3-astra', agentKind: 'codex' }, { model: 'gemini-4-neon', agentKind: 'acp' }],
 };
-export function chooseCrew(unavailable = [], modern = false) {
+export function chooseCrew(unavailable = [], modern = false, opts = {}) {
   const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
-  const { seat } = seatChecks();
+  const { seat, isOpus56 } = seatChecks();
   const blocked = unavailable.map(m => m.trim().toLowerCase().split('/').at(-1));
   const picks = role => ((!modern && legacyCrew[role]) || routes.routes.find(r => r.id === 'video-' + role).candidates)
+    .filter(c => !isOpus56(c))
     .map(c => seat({ model: c.model, harness: c.agentKind }))
-    .filter(c => !blocked.includes(c.model));
-  const make = picks('make')[0];
+    .filter(c => !isOpus56(c) && !blocked.includes(c.model));
+  const makeChoices = picks('make');
+  const preferredMake = typeof opts?.makeModel === 'string' && opts.makeModel.trim()
+    ? opts.makeModel.trim().toLowerCase().split('/').at(-1)
+    : null;
+  const make = preferredMake ? makeChoices.find(c => c.model === preferredMake) : makeChoices[0];
   const qc = picks(modern ? 'qc-b' : 'qc').filter(c => c.harness !== make?.harness);
   const lead = picks('lead').filter(c => c.harness !== make?.harness);
   if (!make || !qc.length || !lead.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
@@ -31,10 +54,13 @@ export function chooseCrew(unavailable = [], modern = false) {
 
 export function routeCandidates(routeId) {
   const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
-  const { seat } = seatChecks();
+  const { seat, isOpus56 } = seatChecks();
   const entry = routes.routes.find((r) => r.id === routeId);
   if (!entry || !Array.isArray(entry.candidates)) return [];
-  return entry.candidates.map((c) => seat({ model: c.model, harness: c.agentKind }));
+  return entry.candidates
+    .filter((c) => !isOpus56(c))
+    .map((c) => seat({ model: c.model, harness: c.agentKind }))
+    .filter((c) => !isOpus56(c));
 }
 
 export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
@@ -45,8 +71,8 @@ export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
     const doc = digests?.[role];
     const route = digestRoute(JSON.stringify(doc), role, expected[role]?.session_id);
     if (role !== 'make') assertIndependent(actual.make, route);
-    const crew = chooseCrew(!modern && (actual.make || route).harness === 'acp'
-      ? [chooseCrew().make.model] : [], modern);
+    const makeModel = !modern ? (actual.make || route).model : undefined;
+    const crew = chooseCrew([], modern, makeModel ? { makeModel } : {});
     const allowed =
       role === 'qc' && !modern && opts?.qcRoute === 'video-qc-b'
         ? routeCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
@@ -582,6 +608,15 @@ export function recordDispatchReceipt(
   if (!role || role === true) throw new VsError(EXIT_CODES.ERROR, 'MISSING_ROLE', 'dispatch record 需要 --role <角色>');
   const spec = assertRole(role, hasProduction(dir, { env, configPath }), { allowLegacyQcB: true });
   const doc = parseReceipt(receipt);
+  const receiptModels = [doc, doc?.route, doc?.current_route, doc?.worker, doc?.worker?.current_route, doc?.worker?.route];
+  if (receiptModels.some((entry) => isOpus56Safe(entry))) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'FORBIDDEN_MODEL_ROLE',
+      `Opus 5.6 禁止担任视频工坊角色 ${role}`,
+      { role },
+    );
+  }
   const fields = extractReceiptFields(doc);
 
   if (!fields.managed_by) {

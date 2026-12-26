@@ -2,7 +2,7 @@
 // 普通任务只采信 get_task_digest 的实际来源。路由名用于核对角色，不代替回执。
 import { readFileSync } from 'node:fs';
 import { deviceIdForAlias, loadLocalValues } from './session-ref.mjs';
-import { seat } from './seat-check.mjs';
+import { assertRoleAllowed, seat } from './seat-check.mjs';
 
 const agy = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const opus = 'claude-opus-5-5';
@@ -75,6 +75,7 @@ function receipt(raw, expected, role, group, parent = null, takeover = false) {
   if (actualGroup != null && actualGroup !== group)
     throw new Error(role + '回执路由与角色不符');
   const { harness, model } = seat(route, role);
+  assertRoleAllowed(route, role);
   if (model !== route.model || typeof route.provider_id !== 'string' || !route.provider_id || !route.effort)
     throw new Error('请用 get_task_digest 核实' + role + '的型号、provider_id 和 effort');
   if (parent && (session === parent.session || harness === parent.harness || model === parent.model))

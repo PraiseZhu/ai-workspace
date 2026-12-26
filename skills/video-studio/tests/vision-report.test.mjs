@@ -469,7 +469,7 @@ for (const [target, remainingDefect] of [[0], [1], [2], [1, true]]) {
     writeProgram(e);
     const receipt = (session_id, harness, model) => ({ ok: true, session_id, current_route: { harness, model } });
     const make = receipt('maker', 'acp', 'gemini-4-neon');
-    const lead = receipt('leader', 'cc', 'claude-opus-5-6');
+    const lead = receipt('leader', 'codex', 'gpt-6.3-astra');
     const seats = [0, 1, 2].map(i => receipt('reader-' + i, 'pi', model));
     const common = { filmDir: e.filmDir, env: e.env, shotId: 'S06', attempt: 1 };
     const dir = join(e.filmDir, 'qc/S06/v1');

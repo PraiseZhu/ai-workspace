@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import { evaluatePassNote } from './lib/pass-record.mjs';
 import { downstreamTarget, reviewDelivery } from './event.mjs';
 import { receiptHelp, controller, dispatchGroup, verifyAuthor } from './lib/lead-route.mjs';
-import { digestRoute } from './lib/seat-check.mjs';
+import { digestRoute, isOpus56 } from './lib/seat-check.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -739,6 +739,14 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
   ].join('\n');
 }
 
+function verifyVideoLead(leadDigest, lead) {
+  const actual = digestRoute(leadDigest, '主控', lead);
+  if (!(actual.harness === 'codex' && actual.model === 'gpt-6.3-astra')) {
+    reject('视频制作只接受 GPT-6.3 Astra 主控（禁用 Opus 5.6）');
+  }
+  return actual;
+}
+
 function assertValidForDispatch(status, ref) {
   const item = status?.items.find(i => i.ref.toLowerCase() === ref.toLowerCase());
   if (item?.state === 'invalid') reject(item.reason);
@@ -787,10 +795,7 @@ export function brief({ remoteRunner, leadDigest, failure, logicFailed = false, 
   const resolvedConfig = loadDispatchConfig(config);
   const route = selectDispatchRoute(execKind, resolvedConfig, leadDevice);
   if (execKind === '视频') {
-    const actual = digestRoute(leadDigest, '主控', lead);
-    const opus = actual.harness === 'cc' && actual.model === 'claude-opus-5-6';
-    if (!opus && !(actual.harness === 'codex' && actual.model === 'gpt-6.3-astra'))
-      reject('视频制作只接受 GPT-6.3 Astra 或 Opus 5.6 主控');
+    verifyVideoLead(leadDigest, lead);
   } else {
     const actual = controller(leadDigest, lead, '主控');
     if (header.exec_kind === '逻辑' && execKind !== '逻辑')
@@ -915,8 +920,11 @@ export function sessionRequest({
   const cleanBaseRef = baseRef == null ? null : String(baseRef).trim();
   if (baseRef != null && !cleanBaseRef) reject('--base-ref 不能为空');
   const route = selectDispatchRoute(normalizedKind, config, leadDevice);
-  if (normalizedKind !== '视频')
+  if (normalizedKind === '视频') {
+    verifyVideoLead(leadDigest, lead);
+  } else {
     route.model_group = dispatchGroup(controller(leadDigest, lead, '主控'), normalizedKind);
+  }
   return {
     ok: true,
     exec_kind: normalizedKind,
@@ -997,6 +1005,15 @@ export function claim({ remoteRunner, requireReceipts = false, takeover = false,
       if (route && (route.agent !== verified.agent || route.model !== verified.model || route.kind !== execKind))
         reject('dispatch route 与作者回执不符');
       route ??= verified;
+    }
+  } else {
+    if (route && isOpus56(route.model)) reject('Opus 5.6 禁止通过工作台派单路由登记');
+    if (leadDigest !== undefined) {
+      const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { resolveRemote: false, remoteRunner });
+      verifyVideoLead(leadDigest, lead ?? charter?.lead_session?.split('::').at(-1));
+    }
+    if (authorDigest !== undefined) {
+      digestRoute(authorDigest, '制作', session);
     }
   }
   const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, drafts, now, note: early ? '预开工' : null });

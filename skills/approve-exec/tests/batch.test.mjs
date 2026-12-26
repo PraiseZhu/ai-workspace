@@ -2191,7 +2191,10 @@ test('视频四段可并行，等待确认保留会话并释放名额，普通�
   assert.throws(() => briefOf(f), /不可混派/);
   rootIssue.body = original;
   assert.equal(status().dispatchable.length, 4);
-  for (const c of children) assert.equal(routeOf(briefOf(f, {itemRef:ref(c.number), leadDigest: leadReceipt('L', 'cc', 'claude-opus-5-6')})), 'video-make');
+  for (const c of children) assert.equal(routeOf(briefOf(f, {itemRef:ref(c.number), leadDigest: leadReceipt('L', 'codex', 'gpt-6.3-astra')})), 'video-make');
+  for (const alias of ['claude-opus-5-6', 'claude-opus-5.6', 'opus56', 'anthropic/claude-opus-5-6']) {
+    assert.throws(() => briefOf(f, { itemRef: ref(children[0].number), leadDigest: leadReceipt('L', 'cc', alias) }), /Opus 5\.6/);
+  }
   for (const {number} of children) f[commentsKey(number)] = [{id:1, user:{login:LOGIN},
     body:`批准执行派发：2026-11-07 ${ref(number)} → 会话 s${number}（t丨1107）`}];
   assert.equal(status().dispatch_budget, 0);
@@ -2200,7 +2203,7 @@ test('视频四段可并行，等待确认保留会话并释放名额，普通�
   f[commentsKey(11)].push({id:3,user:{login:LOGIN},body:'视频等待确认'});
   assert.equal(status().dispatch_budget, 1);
   assert.equal(status().items[0].session,'s11');
-  assert.throws(() => briefOf(f, { leadDigest: leadReceipt('L', 'cc', 'claude-opus-5-6') }), /尚未派出/);
+  assert.throws(() => briefOf(f, { leadDigest: leadReceipt('L', 'codex', 'gpt-6.3-astra') }), /尚未派出/);
   assert.throws(() => briefOf(parentFixture(), {kind:'视频'}), /跨视频/);
   assert.throws(() => briefOf(f, {kind:'混合'}), /跨视频/);
 });
@@ -2239,9 +2242,25 @@ test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模
   assert.throws(() => brief({ ...args, leadDigest: googleLead('lead') }), /视频制作/);
   const item = stateOf(batchStatus({ gh, issueRef: ref(10) }), 11);
   assert.equal(item.state, 'needs_owner', item.reason);
-  assert.equal(brief({ ...args, leadDigest: leadReceipt('lead', 'cc', 'claude-opus-5-6') }).request.model_group, 'video-make');
+  assert.throws(() => brief({ ...args, leadDigest: leadReceipt('lead', 'cc', 'claude-opus-5-6') }), /Opus 5\.6/);
+  assert.throws(() => sessionRequest({
+    title: '视频恢复', message: '继续', repoDir, project: repoDir, leadDevice: M3_MAX, kind: '视频',
+    lead: 'lead', leadDigest: leadReceipt('lead', 'cc', 'claude-opus-5-6'),
+  }), /Opus 5\.6/);
+  assert.equal(sessionRequest({
+    title: '视频恢复', message: '继续', repoDir, project: repoDir, leadDevice: M3_MAX, kind: '视频',
+    lead: 'lead', leadDigest: leadReceipt('lead', 'codex', 'gpt-6.3-astra'),
+  }).request.model_group, 'video-make');
+  assert.throws(() => claim({
+    gh, itemRef: ref(11), session: 'film', title: '制作丨1107',
+    route: { agent: 'cc', model: 'claude-opus-5-6', kind: '视频', route_index: 0 }, now: NOW,
+  }), /Opus 5\.6/);
+  assert.throws(() => claim({
+    gh, itemRef: ref(11), session: 'film', title: '制作丨1107',
+    lead: 'lead', leadDigest: leadReceipt('lead', 'cc', 'claude-opus-5-6'), now: NOW,
+  }), /Opus 5\.6/);
   const route = { agent: 'codex', model: 'gpt-test', kind: '视频', route_index: 0 };
-  claim({ gh, itemRef: ref(11), session: 'film', title: '制作丨1107', route, now: NOW });
+  claim({ gh, itemRef: ref(11), session: 'film', title: '制作丨1107', lead: 'lead', leadDigest: leadReceipt('lead', 'codex', 'gpt-6.3-astra'), route, now: NOW });
   assert.equal(stateOf(batchStatus({ gh, issueRef: ref(10) }), 11).state, 'in_progress');
 });
 
