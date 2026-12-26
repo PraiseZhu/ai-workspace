@@ -774,3 +774,154 @@ test('回归正式档 P2：validateResultPrecheck 校验 audit_overrides（非�
   });
   assert.equal(okOut.accept_check.result_validation.ok, true, okOut.accept_check.result_validation.problems.join('\n'));
 });
+
+test('#724 SC4：accept-preflight 只读核验原件（--originals），拒绝虚假亲测、允许合法引用且零写操作与全脱敏', (t) => {
+  const { root, repoDir, head } = makeTempGitRepo(t);
+  const { responses, gh } = makeFixture({ head });
+  const syncReportPath = writeSyncReport(root, { head, timestamp: '2026-12-18T08:05:00Z' });
+  const inspected = inspect(gh, ROOT);
+  const execRec = {
+    id: 'orig-exec-42',
+    task: 'PraiseZhu/ai-workspace#101',
+    sc_id: 'SC1',
+    version: head,
+    actor: 'executor',
+    method: 'unit',
+    at: NOW,
+    scope: { total: 42, executed: 42, passed: 42, failed: 0, timed_out: 0, cancelled: 0, skipped: 0, unverified: 0 },
+    record_ref: 'https://github.com/PraiseZhu/ai-workspace/runs/9001',
+    outcome: 'passed',
+  };
+  const buildPartialRec = {
+    id: 'orig-build-4',
+    task: ROOT,
+    sc_id: 'SC1',
+    version: head,
+    actor: 'build',
+    method: 'unit',
+    at: NOW,
+    scope: { total: 42, executed: 4, passed: 4, failed: 0, timed_out: 38, cancelled: 0, skipped: 0, unverified: 38 },
+    record_ref: 'https://github.com/PraiseZhu/ai-workspace/runs/9002',
+    outcome: 'timed_out',
+  };
+  const sc2AutoRec = {
+    id: 'orig-sc2-auto',
+    task: ROOT,
+    sc_id: 'SC2',
+    version: head,
+    actor: 'executor',
+    method: 'real-device-auto',
+    at: NOW,
+    scope: { total: 1, executed: 1, passed: 1, failed: 0, timed_out: 0, cancelled: 0, skipped: 0, unverified: 0 },
+    record_ref: 'https://github.com/PraiseZhu/ai-workspace/runs/9003',
+    outcome: 'passed',
+  };
+
+  const originalsPath = join(root, 'originals.json');
+  writeFileSync(originalsPath, JSON.stringify({
+    [execRec.record_ref]: execRec,
+    [buildPartialRec.record_ref]: buildPartialRec,
+    [sc2AutoRec.record_ref]: sc2AutoRec,
+  }));
+
+  const fixturePath = join(root, 'gh-fixture.json');
+  writeFileSync(fixturePath, JSON.stringify(responses));
+
+  const fakeResultPath = join(root, 'result-fake.json');
+  writeFileSync(fakeResultPath, JSON.stringify({
+    revision: inspected.revision,
+    closeout_schema: 1,
+    verification_schema: 1,
+    closeout: makeCloseout(PR_REF, 'local:m3max@PraiseZhu/ai-workspace#100'),
+    sc: [
+      {
+        id: 'SC1',
+        result: '通过',
+        evidence: 'BUILD 完整独立复验全部 42 项通过',
+        claim_mode: 'direct_run',
+        independent_complete: true,
+        evidence_records: [execRec, buildPartialRec],
+      },
+      {
+        id: 'SC2',
+        result: '通过',
+        evidence: 'CLI exit 0',
+        evidence_kind: 'auto',
+        evidence_source: 'preflight-cli',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [sc2AutoRec],
+      },
+    ],
+  }));
+
+  const fakeRun = spawnSync(process.execPath, [
+    SCRIPT,
+    '--issue', ROOT,
+    '--gh-fixture', fixturePath,
+    '--sync-report', syncReportPath,
+    '--repo-dir', `PraiseZhu/ai-workspace=${repoDir}`,
+    '--no-repo-discovery',
+    '--result', fakeResultPath,
+    '--originals', originalsPath,
+    '--now', '2026-12-18T08:10:00Z',
+  ], { encoding: 'utf8', env: { ...process.env, HOME: root } });
+  assert.equal(fakeRun.status, 1, fakeRun.stderr);
+  const fakePayload = JSON.parse(fakeRun.stdout);
+  assert.equal(fakePayload.read_only, true);
+  assert.equal(fakePayload.ready, false);
+  assert.equal(fakePayload.accept_check.result_validation.ok, false);
+  assert.ok(fakePayload.accept_check.result_validation.problems.some((m) => m.includes('BUILD 完整独立复验')));
+  assert.doesNotMatch(fakeRun.stdout, LOCAL_PATH_RE);
+
+  const citedResultPath = join(root, 'result-cited.json');
+  writeFileSync(citedResultPath, JSON.stringify({
+    revision: inspected.revision,
+    closeout_schema: 1,
+    verification_schema: 1,
+    closeout: makeCloseout(PR_REF, 'local:m3max@PraiseZhu/ai-workspace#100'),
+    sc: [
+      {
+        id: 'SC1',
+        result: '通过',
+        evidence: '核对执行者 42/42 原件，BUILD 抽跑 4/42 后超时未核 38',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [execRec, buildPartialRec],
+      },
+      {
+        id: 'SC2',
+        result: '通过',
+        evidence: '引用执行者自动实测原件',
+        evidence_kind: 'auto',
+        evidence_source: 'preflight-cli',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [sc2AutoRec],
+      },
+    ],
+  }));
+
+  const citedRun = spawnSync(process.execPath, [
+    SCRIPT,
+    '--issue', ROOT,
+    '--gh-fixture', fixturePath,
+    '--sync-report', syncReportPath,
+    '--repo-dir', `PraiseZhu/ai-workspace=${repoDir}`,
+    '--no-repo-discovery',
+    '--result', citedResultPath,
+    '--originals', originalsPath,
+    '--now', '2026-12-18T08:10:00Z',
+  ], { encoding: 'utf8', env: { ...process.env, HOME: root } });
+  assert.equal(citedRun.status, 0, `${citedRun.stdout}\n${citedRun.stderr}`);
+  const citedPayload = JSON.parse(citedRun.stdout);
+  assert.equal(citedPayload.read_only, true);
+  assert.equal(citedPayload.ready, true);
+  assert.equal(citedPayload.accept_check.result_validation.ok, true);
+  const byActor = citedPayload.accept_check.result_validation.verification.by_actor;
+  assert.equal(byActor.executor.direct_executed, 43);
+  assert.equal(byActor.build.direct_executed, 4);
+  assert.equal(byActor.build.unverified, 38);
+  assert.equal(byActor.build.complete, false);
+  assert.doesNotMatch(citedRun.stdout, LOCAL_PATH_RE);
+});

@@ -2998,3 +2998,56 @@ test('#675 SC6：仓内非测试脚本文件不含 independent_lead 与「独立
   assert.equal(res.status, 1, `仓内非测试脚本文件仍有残留（exit=${res.status}）：\n${res.stdout}`);
   assert.equal(res.stdout, '');
 });
+
+test('#724 归属与真实运行回归：SKILL.md 区分验收/引用/豁免/实测，--originals 拒绝主体错位', () => {
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  for (const must of ['区分验收、引用、豁免和实测', 'direct_run', 'cited', 'waived', 'unverified', '--originals', '追加记录']) {
+    assert.ok(skill.includes(must), `build-accept SKILL.md 缺少「${must}」`);
+  }
+  const f = github();
+  const inspected = inspect(f.gh, root);
+  const rev = inspected.revision;
+  const execHead = inspected.children[0].prs[0].head;
+  const execRec = {
+    id: 'exec-run-1',
+    task: 'xindong/example#11',
+    sc_id: 'SC1',
+    version: execHead,
+    actor: 'executor',
+    method: 'unit',
+    at: '2026-12-26T00:00:00Z',
+    scope: { total: 42, executed: 42, passed: 42 },
+    record_ref: 'https://github.com/xindong/example/runs/72401',
+    outcome: 'passed',
+  };
+  const sc2Rec = {
+    ...execRec,
+    id: 'exec-run-2',
+    sc_id: 'SC2',
+    record_ref: 'https://github.com/xindong/example/runs/72402',
+    scope: { total: 2, executed: 2, passed: 2 },
+  };
+  const originals = { [execRec.record_ref]: execRec, [sc2Rec.record_ref]: sc2Rec };
+  assert.throws(
+    () => apply(f.gh, root, {
+      ...judgment(f.gh, [
+        { id: 'SC1', result: '通过', evidence: 'ok', claim_mode: 'direct_run', evidence_records: [{ ...execRec, actor: 'build' }] },
+        { id: 'SC2', result: '通过', evidence: 'ok', claim_mode: 'cited', source_actor: 'executor', evidence_records: [sc2Rec] },
+      ]),
+      revision: rev,
+      verification_schema: 1,
+    }, f.writer, f.gh, { originals }),
+    /主体错位/,
+  );
+  const ok = apply(f.gh, root, {
+    ...judgment(f.gh, [
+      { id: 'SC1', result: '通过', evidence: '引用执行者实测', claim_mode: 'cited', source_actor: 'executor', evidence_records: [execRec] },
+      { id: 'SC2', result: '通过', evidence: '引用执行者实测', claim_mode: 'cited', source_actor: 'executor', evidence_records: [sc2Rec] },
+    ]),
+    revision: rev,
+    verification_schema: 1,
+  }, f.writer, f.gh, { originals });
+  assert.equal(ok.result, '通过');
+  assert.equal(ok.verification.by_actor.executor.direct_passed, 44);
+  assert.equal(ok.verification.by_actor.build.direct_executed, 0);
+});

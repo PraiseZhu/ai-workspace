@@ -17,7 +17,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { auditMergedPrEntries, CLOSEOUT_STEPS } from './lib/closeout.mjs';
+import { auditMergedPrEntries, CLOSEOUT_STEPS, mergedPrPassEvidence } from './lib/closeout.mjs';
+import { evaluateVerificationBundle } from '../../build-accept/scripts/lib/verification.mjs';
 import { isMain, nowIso, sha256 } from './lib/common.mjs';
 import { authorAllowed, ghAuthors, ghRunner, isReadOnlyGhRequest, readComments, readIssue } from './lib/github.mjs';
 import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
@@ -1315,6 +1316,11 @@ export function runCloseoutPreflight({
   deployTargetsPath = DEFAULT_DEPLOY_TARGETS_PATH,
   expectedCommit = null,
   round = null,
+  evidencePath = null,
+  evidenceData = null,
+  originalsPath = null,
+  originalsData = null,
+  readOriginal = null,
   env = process.env,
   homeDir = homedir(),
   exec = spawnSync,
@@ -1545,6 +1551,72 @@ export function runCloseoutPreflight({
     warnings.push(`仍有 ${unarchivedSessions.length} 个执行会话未记归档事件：${unarchivedSessions.map((s) => s.item).join('、')}`);
   }
 
+  // Delivery & actual run-scope provenance check (strictly read-only)
+  const mergedPassEvidence = mergedPrPassEvidence({
+    merged: mergedEntries,
+    gh: roGh,
+    eventsFor: (itemRef) => eventsByChild.get(itemRef.toLowerCase()) ?? [],
+  });
+  const passActorByPr = new Map(mergedPassEvidence.map((e) => [e.pr.toLowerCase(), e.evidence_actor ?? null]));
+
+  let resolvedOriginals = originalsData;
+  if (resolvedOriginals === null && originalsPath) {
+    resolvedOriginals = JSON.parse(readFileSync(originalsPath, 'utf8'));
+  }
+  let resolvedEvidence = evidenceData;
+  if (resolvedEvidence === null && evidencePath) {
+    resolvedEvidence = JSON.parse(readFileSync(evidencePath, 'utf8'));
+  }
+
+  let scopeCheck = { checked: false, ok: true, by_actor: null, sc_results: [], problems: [] };
+  if (resolvedEvidence !== null && resolvedEvidence !== undefined) {
+    const candidate = resolvedEvidence?.result && typeof resolvedEvidence.result === 'object'
+      ? resolvedEvidence.result
+      : resolvedEvidence;
+    const rawScRows = candidate && typeof candidate === 'object' && !Array.isArray(candidate) && Array.isArray(candidate.sc)
+      ? candidate.sc
+      : null;
+    const bundle = evaluateVerificationBundle({
+      rootRef: parsedRoot.ref,
+      mergedPrs: mergedEntries,
+      scItems: scs,
+      rows: rawScRows,
+      claimant: direct ? 'executor' : 'lead',
+      evidenceRecords: Array.isArray(candidate?.evidence_records) ? candidate.evidence_records : [],
+      originals: resolvedOriginals,
+      readOriginal,
+      requireOriginal: true,
+      requireAllScRows: true,
+    });
+    scopeCheck = {
+      checked: true,
+      ok: bundle.ok,
+      by_actor: bundle.by_actor,
+      sc_results: bundle.sc_results,
+      problems: bundle.problems.map((p) => p.message),
+    };
+    if (!bundle.ok) {
+      for (const msg of scopeCheck.problems) {
+        blockers.push(`交付与实跑范围核查不通过：${msg}`);
+      }
+    }
+  }
+
+  const deliveryVerification = {
+    delivered_prs: prSummaries
+      .filter((p) => p.merged)
+      .map((p) => ({
+        pr: p.ref,
+        item: p.item,
+        head: p.head,
+        accepted_head: p.accepted_head,
+        head_moved: p.head_moved,
+        pass_record_ok: p.pass_record_ok,
+        evidence_actor: passActorByPr.get(p.ref.toLowerCase()) ?? null,
+      })),
+    scope_check: scopeCheck,
+  };
+
   const nextRound = Number.isInteger(round) && round > 0
     ? round
     : countExistingHandoffs(rootComments, authors) + 1;
@@ -1607,12 +1679,26 @@ export function runCloseoutPreflight({
     local_git: localGit,
     remote_branches: remoteBranches,
     fleet_sync: fleetSync,
+    delivery_verification: deliveryVerification,
     handoff_skeleton: handoffSkeleton,
     summary_lines: summaryLines,
     summary: summaryLines.join('\n'),
   };
 
-  return sanitizeOutput(payload);
+  return sanitizeOutput(payload, undefined, {
+    preserveHex64Paths: new Set([
+      'delivery_verification.scope_check.sc_results.records.version',
+      'delivery_verification.scope_check.sc_results.stale_records.version',
+      'delivery_verification.scope_check.sc_results.by_actor.executor.cited_records.version',
+      'delivery_verification.scope_check.sc_results.by_actor.lead.cited_records.version',
+      'delivery_verification.scope_check.sc_results.by_actor.build.cited_records.version',
+      'delivery_verification.scope_check.sc_results.by_actor.user.cited_records.version',
+      'delivery_verification.scope_check.by_actor.executor.cited_records.version',
+      'delivery_verification.scope_check.by_actor.lead.cited_records.version',
+      'delivery_verification.scope_check.by_actor.build.cited_records.version',
+      'delivery_verification.scope_check.by_actor.user.cited_records.version',
+    ]),
+  });
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
@@ -1626,6 +1712,8 @@ export function parseCloseoutCliArgs(argv) {
     discoverRepos: true,
     expectedCommit: null,
     round: null,
+    evidencePath: null,
+    originalsPath: null,
     ghFixture: null,
     owner: null,
     now: null,
@@ -1649,7 +1737,9 @@ export function parseCloseoutCliArgs(argv) {
       const n = Number(next());
       if (!Number.isInteger(n) || n < 1) throw new Error('--round 必须是正整数');
       opts.round = n;
-    } else if (a === '--gh-fixture') opts.ghFixture = next();
+    } else if (a === '--evidence') opts.evidencePath = next();
+    else if (a === '--originals') opts.originalsPath = next();
+    else if (a === '--gh-fixture') opts.ghFixture = next();
     else if (a === '--owner') opts.owner = next();
     else if (a === '--now') opts.now = next();
     else if (a === '--format') {
@@ -1685,6 +1775,8 @@ export function main(argv = process.argv.slice(2)) {
       discoverRepos: opts.discoverRepos,
       expectedCommit: opts.expectedCommit,
       round: opts.round,
+      evidencePath: opts.evidencePath,
+      originalsPath: opts.originalsPath,
     });
     if (opts.format === 'summary') {
       process.stdout.write(`${res.summary}\n`);

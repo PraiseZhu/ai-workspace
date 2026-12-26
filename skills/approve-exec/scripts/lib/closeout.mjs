@@ -2,6 +2,15 @@
 // closeout.mjs — 收尾清单与已合并子 PR 审测记录的共用核对（approve-exec 交接前只读自检与 build-accept/accept.mjs 共用）。
 import { parseIssueRef } from './issue.mjs';
 import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from './pass-record.mjs';
+import {
+  CLAIM_MODES,
+  VERIFICATION_ACTORS,
+  VERIFICATION_OUTCOMES,
+  containsLocalPath,
+  normalizeActor,
+  normalizeClaimMode,
+  normalizeOutcome,
+} from '../../../build-accept/scripts/lib/verification.mjs';
 
 /** 收尾清单五步，顺序即 lead / direct 的收尾顺序。 */
 export const CLOSEOUT_STEPS = Object.freeze({
@@ -17,7 +26,7 @@ export const RESUBMIT_INSTRUCTION = '补证写进 issue 评论，再只发一条
 
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 
-/** 校验单步收尾记录（部署、首轮证据、删定时任务、清工作树、归档）。 */
+/** 校验单步收尾记录（部署、首轮证据、删定时任务、清工作树、归档），兼容读取旧格式并校验可选来源边界字段。 */
 export function stepProblems(prRef, key, step) {
   const name = CLOSEOUT_STEPS[key];
   if (!step || typeof step !== 'object' || Array.isArray(step)) return [`${prRef} 缺「${name}」（closeout.prs["${prRef}"].${key}）`];
@@ -29,6 +38,40 @@ export function stepProblems(prRef, key, step) {
   if (!nonEmpty(step.source)) problems.push(`${prRef} 的「${name}」缺来源 source`);
   if (!nonEmpty(step.checked_at) || Number.isNaN(Date.parse(step.checked_at))) {
     problems.push(`${prRef} 的「${name}」缺查询时间 checked_at（ISO 时间）`);
+  }
+  const actor = step.actor !== undefined ? normalizeActor(step.actor) : null;
+  if (step.actor !== undefined && !actor) {
+    problems.push(`${prRef} 的「${name}」actor 无效（仅允许 ${VERIFICATION_ACTORS.join('/')}）`);
+  }
+  const mode = step.mode !== undefined ? normalizeClaimMode(step.mode) : null;
+  if (step.mode !== undefined && !mode) {
+    problems.push(`${prRef} 的「${name}」mode 无效（仅允许 ${CLAIM_MODES.join('/')}）`);
+  }
+  const sourceActor = step.source_actor !== undefined ? normalizeActor(step.source_actor) : null;
+  if (step.source_actor !== undefined && !sourceActor) {
+    problems.push(`${prRef} 的「${name}」source_actor 无效（仅允许 ${VERIFICATION_ACTORS.join('/')}）`);
+  }
+  if (mode === 'cited') {
+    if (!sourceActor) {
+      problems.push(`${prRef} 的「${name}」mode=cited 必须注明合法 source_actor`);
+    } else if (actor && actor === sourceActor) {
+      problems.push(`${prRef} 的「${name}」mode=cited 时 source_actor 不能与 actor 相同`);
+    }
+  }
+  const outcome = step.outcome !== undefined ? normalizeOutcome(step.outcome) : null;
+  if (step.outcome !== undefined && !outcome) {
+    problems.push(`${prRef} 的「${name}」outcome 无效（仅允许 ${VERIFICATION_OUTCOMES.join('/')}）`);
+  }
+  if (step.record_ref !== undefined && (!nonEmpty(step.record_ref) || containsLocalPath(step.record_ref))) {
+    problems.push(`${prRef} 的「${name}」record_ref 必须是非空且不含本机绝对路径的引用`);
+  }
+  if (step.status !== 'not_needed') {
+    if (mode === 'waived' || mode === 'unverified') {
+      problems.push(`${prRef} 的「${name}」为 ${mode}，不得标为已完成或改写为实测`);
+    }
+    if (outcome !== null && outcome !== 'passed') {
+      problems.push(`${prRef} 的「${name}」实际结果为 ${outcome}，不得标为已完成`);
+    }
   }
   return problems;
 }
@@ -135,8 +178,8 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
   return problems;
 }
 
-/** 只读展示已合并子 PR 的审测依据，供 accept inspect 输出可核查的 local-review 链接。 */
-/** @param {{merged?: object[], gh?: Function, eventsFor?: (item: string) => object[]}} [options] */
+/** 只读展示已合并子 PR 的审测依据，供 accept inspect 与 closeout-preflight 输出可核查的来源与主体。 */
+/** @param {{merged?: any[], gh?: Function | null, eventsFor?: (item: string) => any[]}} [options] */
 export function mergedPrPassEvidence({ merged, gh = null, eventsFor = () => [] } = {}) {
   return (merged ?? []).map(({ item, ref: prRef, head, pull = null }) => {
     const { repo, number } = parseIssueRef(prRef);
@@ -147,12 +190,43 @@ export function mergedPrPassEvidence({ merged, gh = null, eventsFor = () => [] }
     let events = [];
     try { events = eventsFor(item); } catch { events = []; }
     const pass = checkPassRecord(events, { pr: number, head, repo, gh, pull: pullData, atMerge: true });
+    const hasLeadVerdict = events.some((ev) => ev?.type === 'verdict_pass' && ev.pr === number && ev.head === head);
+    const hasDirectPrereview = events.some((ev) => ev?.type === 'prereview' && ev.pr === number && ev.head === head);
+    const evidenceActor = pass.review_source === 'local-review'
+      ? 'local-review'
+      : (hasLeadVerdict ? 'lead' : (hasDirectPrereview ? 'executor' : null));
     return {
       pr: prRef, head, ok: pass.ok,
       detail: pass.detail ?? '未找到合并 head 上的 local-review 依据',
       ...(pass.review_source === 'local-review' ? { source: 'local-review' } : {}),
+      ...(evidenceActor ? { evidence_actor: evidenceActor } : {}),
     };
   });
+}
+
+/** 兼容读取收尾清单里的来源边界（支持无主体字段的旧格式收尾与带主体字段的新格式收尾）。 */
+/** @param {any} closeout @param {any[]} [merged] */
+export function readCloseoutProvenance(closeout, merged = []) {
+  const prs = closeout?.prs && typeof closeout.prs === 'object' && !Array.isArray(closeout.prs) ? closeout.prs : {};
+  const byRef = new Map(Object.entries(prs).map(([key, value]) => [key.toLowerCase(), value]));
+  const entries = [];
+  for (const { ref: prRef, head = null } of merged ?? []) {
+    const entry = byRef.get(String(prRef).toLowerCase());
+    const steps = {};
+    for (const key of Object.keys(CLOSEOUT_STEPS)) {
+      const step = entry?.[key];
+      steps[key] = step && typeof step === 'object' ? {
+        status: step.status ?? 'done',
+        actor: normalizeActor(step.actor) ?? null,
+        mode: normalizeClaimMode(step.mode) ?? null,
+        source_actor: normalizeActor(step.source_actor) ?? null,
+        outcome: normalizeOutcome(step.outcome) ?? null,
+        has_provenance: Boolean(step.actor || step.mode || step.source_actor || step.outcome || step.record_ref),
+      } : null;
+    }
+    entries.push({ pr: prRef, head, steps });
+  }
+  return entries;
 }
 
 /** 规范化交接证据里的自动化删除清单（非空字符串或非空字符串数组）；缺失或空返回 null。 */
