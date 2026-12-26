@@ -61,6 +61,8 @@ function isLegacyDerivedVideoRecord(doc) {
     Boolean(doc.source_video && typeof doc.source_video === 'object' && !Array.isArray(doc.source_video)) &&
     Boolean(doc.derived_video && typeof doc.derived_video === 'object' && !Array.isArray(doc.derived_video)) &&
     !Object.hasOwn(doc, 'source') &&
+    !Object.hasOwn(doc, 'primary_source') &&
+    !Object.hasOwn(doc, 'auxiliary_sources') &&
     !Object.hasOwn(doc, 'output') &&
     !Object.hasOwn(doc, 'output_sha256')
   );
@@ -104,7 +106,9 @@ function isDeriveRecordCandidate(filename, doc) {
   if (isExplicitDeriveRecord(filename, doc)) return true;
   if (lower.includes('derive') && !lower.includes('splice')) return true;
   if (
-    Object.hasOwn(doc, 'source') &&
+    (Object.hasOwn(doc, 'source') ||
+      Object.hasOwn(doc, 'primary_source') ||
+      Object.hasOwn(doc, 'auxiliary_sources')) &&
     (Object.hasOwn(doc, 'output') || Object.hasOwn(doc, 'output_sha256'))
   ) {
     return true;
@@ -133,9 +137,12 @@ export function normalizeSpliceRecord(doc) {
   return { shot, output, parts };
 }
 
-// 统一规范化单稿本机派生记录（audit.mjs 与 orders.mjs 共用）：
-// 只接受单份源稿，显式识别并拒绝两份原稿（应走拼接记录）；
-// process 支持 { script, sha256 }（脚本相对路径+sha256）或 { command }（完整命令行原文）或非空命令行字符串。
+// 统一规范化本机派生记录（audit.mjs 与 orders.mjs 共用）：
+// 1. 单稿派生：1 份源稿（source）+ 脚本相对路径与 sha256 或完整命令行原文；
+// 2. 多源合成：1 份主源稿（source / primary_source）+ 若干辅助源稿（auxiliary_sources）；
+//    仍显式识别并拒绝 part_a/part_b、sources 等扁平多源写法（两份本镜原稿应走拼接记录）；
+// 3. 无脚本手修：处理方式写参数文件（params_file，带 sha256）+ 蒙版目录清单（masks，逐个文件带 sha256），
+//    并明标「无脚本手修」（manual_no_script: true），不得混写脚本或命令。
 export function normalizeDeriveRecord(doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
   const shot = typeof doc.shot === 'string' && doc.shot.trim() ? doc.shot.trim() : null;
@@ -150,6 +157,8 @@ export function normalizeDeriveRecord(doc) {
     multiSourceReason = '单稿派生记录只能包含 1 份源稿（两份原稿应走拼接记录）';
   } else if (Object.hasOwn(doc, 'source_video') || Object.hasOwn(doc, 'derived_video')) {
     multiSourceReason = '单稿派生记录不得混写 source_video/derived_video 与多份源稿';
+  } else if (Object.hasOwn(doc, 'source') && Object.hasOwn(doc, 'primary_source')) {
+    multiSourceReason = '派生记录不能同时填写 source 与 primary_source';
   }
 
   for (const field of ['sources', 'parts', 'segments']) {
@@ -162,7 +171,15 @@ export function normalizeDeriveRecord(doc) {
     }
   }
 
-  if (Object.hasOwn(doc, 'source')) {
+  let primaryFallbackSha = doc.source_sha256;
+  if (Object.hasOwn(doc, 'primary_source')) {
+    primaryFallbackSha = doc.primary_source_sha256 ?? doc.source_sha256;
+    if (Array.isArray(doc.primary_source)) {
+      rawSources.push(...doc.primary_source);
+    } else if (doc.primary_source !== null && doc.primary_source !== undefined) {
+      rawSources.push(doc.primary_source);
+    }
+  } else if (Object.hasOwn(doc, 'source')) {
     if (Array.isArray(doc.source)) {
       rawSources.push(...doc.source);
     } else if (doc.source !== null && doc.source !== undefined) {
@@ -176,8 +193,49 @@ export function normalizeDeriveRecord(doc) {
 
   const source =
     !multiSourceReason && rawSources.length === 1
-      ? normalizeFileRef(rawSources[0], doc.source_sha256)
+      ? normalizeFileRef(rawSources[0], primaryFallbackSha)
       : null;
+
+  let auxiliarySources = [];
+  let auxiliaryInvalidReason = null;
+  if (Object.hasOwn(doc, 'auxiliary_sources')) {
+    const rawAux = doc.auxiliary_sources;
+    if (!Array.isArray(rawAux) || rawAux.length === 0) {
+      auxiliaryInvalidReason = '多源派生记录的 auxiliary_sources 必须为非空数组（单稿派生请省略该字段）';
+    } else {
+      for (let i = 0; i < rawAux.length; i += 1) {
+        const item = rawAux[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          auxiliaryInvalidReason = `辅助源稿 #${i + 1} 格式无效（须为含 path 与 sha256 的对象）`;
+          break;
+        }
+        const ref = normalizeFileRef(item);
+        if (!ref || !ref.path) {
+          auxiliaryInvalidReason = `辅助源稿 #${i + 1} 缺少有效路径（path）`;
+          break;
+        }
+        if (Object.hasOwn(item, 'shot') && item.shot !== null && item.shot !== undefined) {
+          if (typeof item.shot !== 'string' || !item.shot.trim()) {
+            auxiliaryInvalidReason = `辅助源稿 #${i + 1} 的 shot 字段必须为非空字符串`;
+            break;
+          }
+        }
+        if (Object.hasOwn(item, 'order_id') && item.order_id !== null && item.order_id !== undefined) {
+          if (typeof item.order_id !== 'string' || !item.order_id.trim()) {
+            auxiliaryInvalidReason = `辅助源稿 #${i + 1} 的 order_id 字段必须为非空字符串`;
+            break;
+          }
+        }
+        auxiliarySources.push({
+          path: ref.path,
+          sha256: ref.sha256,
+          shot: typeof item.shot === 'string' && item.shot.trim() ? item.shot.trim() : null,
+          order_id: typeof item.order_id === 'string' && item.order_id.trim() ? item.order_id.trim() : null,
+        });
+      }
+      if (auxiliaryInvalidReason) auxiliarySources = [];
+    }
+  }
 
   let rawProcess;
   if (Object.hasOwn(doc, 'process')) {
@@ -188,7 +246,11 @@ export function normalizeDeriveRecord(doc) {
     Object.hasOwn(doc, 'script') ||
     Object.hasOwn(doc, 'script_path') ||
     Object.hasOwn(doc, 'command') ||
-    Object.hasOwn(doc, 'cmd')
+    Object.hasOwn(doc, 'cmd') ||
+    Object.hasOwn(doc, 'manual_no_script') ||
+    Object.hasOwn(doc, 'params_file') ||
+    Object.hasOwn(doc, 'masks') ||
+    Object.hasOwn(doc, 'mask_manifest')
   ) {
     rawProcess = {
       ...(Object.hasOwn(doc, 'script') ? { script: doc.script } : {}),
@@ -196,6 +258,11 @@ export function normalizeDeriveRecord(doc) {
       ...(Object.hasOwn(doc, 'script_sha256') ? { script_sha256: doc.script_sha256 } : {}),
       ...(Object.hasOwn(doc, 'command') ? { command: doc.command } : {}),
       ...(Object.hasOwn(doc, 'cmd') ? { cmd: doc.cmd } : {}),
+      ...(Object.hasOwn(doc, 'manual_no_script') ? { manual_no_script: doc.manual_no_script } : {}),
+      ...(Object.hasOwn(doc, 'params_file') ? { params_file: doc.params_file } : {}),
+      ...(Object.hasOwn(doc, 'params_sha256') ? { params_sha256: doc.params_sha256 } : {}),
+      ...(Object.hasOwn(doc, 'masks') ? { masks: doc.masks } : {}),
+      ...(Object.hasOwn(doc, 'mask_manifest') ? { mask_manifest: doc.mask_manifest } : {}),
     };
   }
 
@@ -204,17 +271,41 @@ export function normalizeDeriveRecord(doc) {
   if (rawProcess !== undefined && rawProcess !== null) {
     if (typeof rawProcess === 'string') {
       const cmd = rawProcess.trim();
-      if (cmd) {
-        processInfo = { script: null, script_sha256: null, command: cmd, kind: null };
+      if (Object.hasOwn(doc, 'manual_no_script') && doc.manual_no_script !== undefined) {
+        if (typeof doc.manual_no_script !== 'boolean') {
+          processInvalidReason = 'manual_no_script 必须为布尔值';
+        } else if (doc.manual_no_script === true && cmd) {
+          processInvalidReason = '无脚本手修记录不得同时填写脚本或命令（不补写未留下的脚本或命令）';
+        }
+      }
+      if (!processInvalidReason && cmd) {
+        processInfo = {
+          script: null,
+          script_sha256: null,
+          command: cmd,
+          kind: null,
+          manual_no_script: false,
+          reproducible: true,
+        };
       }
     } else if (typeof rawProcess === 'object' && !Array.isArray(rawProcess)) {
       const checkStrField = (obj, key) => {
         if (!Object.hasOwn(obj, key) || obj[key] === null || obj[key] === undefined) return true;
         return typeof obj[key] === 'string';
       };
-      const badKey = ['script', 'script_path', 'sha256', 'script_sha256', 'command', 'cmd', 'kind'].find(
-        (k) => !checkStrField(rawProcess, k),
-      );
+      const badKey = [
+        'script',
+        'script_path',
+        'sha256',
+        'script_sha256',
+        'command',
+        'cmd',
+        'kind',
+        'mode',
+        'label',
+        'params_sha256',
+        'params_file_sha256',
+      ].find((k) => !checkStrField(rawProcess, k));
       if (badKey) {
         processInvalidReason = `处理方式的 ${badKey} 字段必须为字符串`;
       } else {
@@ -234,13 +325,145 @@ export function normalizeDeriveRecord(doc) {
           typeof rawProcess.kind === 'string' && rawProcess.kind.trim()
             ? rawProcess.kind.trim()
             : null;
-        if (script || command) {
-          processInfo = {
-            script,
-            script_sha256: rawScriptSha ? rawScriptSha.toLowerCase() : null,
-            command,
-            kind,
-          };
+        const modeText =
+          typeof rawProcess.mode === 'string' && rawProcess.mode.trim()
+            ? rawProcess.mode.trim()
+            : null;
+        const labelText =
+          typeof rawProcess.label === 'string' && rawProcess.label.trim()
+            ? rawProcess.label.trim()
+            : null;
+
+        const hasTopManual = Object.hasOwn(doc, 'manual_no_script') && doc.manual_no_script !== undefined;
+        const hasProcManual =
+          Object.hasOwn(rawProcess, 'manual_no_script') && rawProcess.manual_no_script !== undefined;
+        if (hasTopManual && typeof doc.manual_no_script !== 'boolean') {
+          processInvalidReason = 'manual_no_script 必须为布尔值';
+        } else if (hasProcManual && typeof rawProcess.manual_no_script !== 'boolean') {
+          processInvalidReason = 'manual_no_script 必须为布尔值';
+        } else if (hasTopManual && hasProcManual && doc.manual_no_script !== rawProcess.manual_no_script) {
+          processInvalidReason = '顶层与 process.manual_no_script 标记冲突';
+        }
+
+        const manualFlag = hasProcManual
+          ? rawProcess.manual_no_script
+          : hasTopManual
+            ? doc.manual_no_script
+            : undefined;
+        const hasParamsField =
+          Object.hasOwn(rawProcess, 'params_file') &&
+          rawProcess.params_file !== undefined &&
+          rawProcess.params_file !== null;
+        const hasMasksKey =
+          Object.hasOwn(rawProcess, 'masks') &&
+          rawProcess.masks !== undefined &&
+          rawProcess.masks !== null;
+        const hasMaskManifestKey =
+          Object.hasOwn(rawProcess, 'mask_manifest') &&
+          rawProcess.mask_manifest !== undefined &&
+          rawProcess.mask_manifest !== null;
+        const hasManualMarkerText =
+          modeText === '无脚本手修' || labelText === '无脚本手修' || kind === '无脚本手修';
+        const hasExplicitManualDeclaration =
+          manualFlag === true ||
+          hasManualMarkerText ||
+          kind === 'manual_no_script' ||
+          modeText === 'manual_no_script';
+        const hasManualMaterials = hasParamsField || hasMasksKey || hasMaskManifestKey;
+
+        if (!processInvalidReason && (script || command)) {
+          if (hasExplicitManualDeclaration) {
+            processInvalidReason =
+              '无脚本手修记录不得同时填写脚本或命令（不补写未留下的脚本或命令）';
+          } else {
+            processInfo = {
+              script,
+              script_sha256: rawScriptSha ? rawScriptSha.toLowerCase() : null,
+              command,
+              kind,
+              manual_no_script: false,
+              reproducible: true,
+            };
+          }
+        } else if (
+          !processInvalidReason &&
+          (hasExplicitManualDeclaration || manualFlag !== undefined || hasManualMaterials)
+        ) {
+          if (hasMasksKey && hasMaskManifestKey) {
+            processInvalidReason = '处理方式不能同时填写 masks 与 mask_manifest';
+          } else {
+            const isExplicitlyMarked =
+              manualFlag === true || (manualFlag === undefined && hasManualMarkerText);
+            if (!isExplicitlyMarked) {
+              processInvalidReason =
+                '无脚本手修记录缺少「无脚本手修」标记（须明标 manual_no_script: true）';
+            } else {
+              const paramsFile = hasParamsField
+                ? normalizeFileRef(
+                    rawProcess.params_file,
+                    rawProcess.params_sha256 ?? rawProcess.params_file_sha256,
+                  )
+                : null;
+              const rawMasks = hasMasksKey ? rawProcess.masks : rawProcess.mask_manifest;
+              if (!hasParamsField) {
+                processInvalidReason = '无脚本手修记录缺少参数文件（params_file）';
+              } else if (!paramsFile || !paramsFile.path) {
+                processInvalidReason = '无脚本手修参数文件（params_file）缺少有效路径';
+              } else if (!rawMasks || typeof rawMasks !== 'object' || Array.isArray(rawMasks)) {
+                processInvalidReason = '无脚本手修记录缺少有效的蒙版目录清单（masks）';
+              } else if (typeof rawMasks.dir !== 'string' || !rawMasks.dir.trim()) {
+                processInvalidReason = '蒙版目录清单缺少有效目录路径（masks.dir）';
+              } else if (!Array.isArray(rawMasks.files) || rawMasks.files.length === 0) {
+                processInvalidReason = '蒙版目录清单的 files 必须为非空数组';
+              } else if (
+                Object.hasOwn(rawMasks, 'count') &&
+                rawMasks.count !== undefined &&
+                rawMasks.count !== null &&
+                (!Number.isInteger(rawMasks.count) || rawMasks.count <= 0)
+              ) {
+                processInvalidReason = '蒙版目录清单的 count 必须为正整数';
+              } else if (
+                Object.hasOwn(rawMasks, 'count') &&
+                rawMasks.count !== undefined &&
+                rawMasks.count !== null &&
+                rawMasks.count !== rawMasks.files.length
+              ) {
+                processInvalidReason = `蒙版目录清单 count（${rawMasks.count}）与文件数（${rawMasks.files.length}）不符`;
+              } else {
+                const normalizedMaskFiles = [];
+                for (let i = 0; i < rawMasks.files.length; i += 1) {
+                  const mf = rawMasks.files[i];
+                  if (!mf || typeof mf !== 'object' || Array.isArray(mf)) {
+                    processInvalidReason = `蒙版清单第 ${i + 1} 项格式无效（须为含 path 与 sha256 的对象）`;
+                    break;
+                  }
+                  const mref = normalizeFileRef(mf);
+                  if (!mref || !mref.path) {
+                    processInvalidReason = `蒙版清单第 ${i + 1} 项缺少有效路径（path）`;
+                    break;
+                  }
+                  normalizedMaskFiles.push(mref);
+                }
+                if (!processInvalidReason) {
+                  processInfo = {
+                    script: null,
+                    script_sha256: null,
+                    command: null,
+                    kind,
+                    manual_no_script: true,
+                    reproducible: false,
+                    label: '无脚本手修',
+                    params_file: paramsFile,
+                    masks: {
+                      dir: rawMasks.dir.trim(),
+                      files: normalizedMaskFiles,
+                      count: normalizedMaskFiles.length,
+                    },
+                  };
+                }
+              }
+            }
+          }
         }
       }
     } else {
@@ -252,7 +475,9 @@ export function normalizeDeriveRecord(doc) {
     shot,
     output,
     source,
-    sourceCount: rawSources.length,
+    auxiliary_sources: auxiliarySources,
+    auxiliaryInvalidReason,
+    sourceCount: rawSources.length + auxiliarySources.length,
     multiSourceReason,
     process: processInfo,
     processInvalidReason,
@@ -352,6 +577,232 @@ function verifyDeriveProcessScript(dir, realDir, scriptPath, declaredSha) {
   return { ok: true, verified: true, isSymlink: statEntry.isSymbolicLink() };
 }
 
+function hasDotDotSegment(relPath) {
+  return String(relPath || '')
+    .split(/[\\/]/)
+    .includes('..');
+}
+
+function verifyManualDeriveMaterials(dir, realDir, paramsFile, masksInfo, reservedReals) {
+  if (!paramsFile || !paramsFile.path) {
+    return { ok: false, reason: '无脚本手修记录缺少参数文件（params_file）' };
+  }
+  if (!paramsFile.sha256 || !SHA256_RE.test(paramsFile.sha256)) {
+    return { ok: false, reason: '无脚本手修参数文件缺少合法的 64 位 sha256' };
+  }
+  const resolvedParams = resolveFilmFile(dir, realDir, paramsFile.path, { requireRelative: true });
+  if (!resolvedParams.ok) {
+    return { ok: false, reason: `参数文件校验失败：${resolvedParams.reason}` };
+  }
+  if (resolvedParams.sha256 !== paramsFile.sha256) {
+    return {
+      ok: false,
+      reason: `参数文件哈希不符（记录 ${paramsFile.sha256}，实测 ${resolvedParams.sha256}）`,
+    };
+  }
+  if (reservedReals.has(resolvedParams.real)) {
+    return { ok: false, reason: `参数文件不能与源稿或输出文件相同：${paramsFile.path}` };
+  }
+
+  if (!masksInfo || typeof masksInfo.dir !== 'string' || !masksInfo.dir.trim()) {
+    return { ok: false, reason: '无脚本手修记录缺少有效的蒙版目录（masks.dir）' };
+  }
+  const rawMasksDir = masksInfo.dir.trim();
+  if (!isRelativeFilmPath(rawMasksDir) || hasDotDotSegment(rawMasksDir)) {
+    return { ok: false, reason: `蒙版目录必须为片子目录内的相对路径：${rawMasksDir}` };
+  }
+  const masksDirAbs = resolve(dir, rawMasksDir);
+  let masksDirStat;
+  try {
+    masksDirStat = lstatSync(masksDirAbs);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: false, reason: `蒙版目录不存在：${rawMasksDir}` };
+    }
+    return { ok: false, reason: `无法读取蒙版目录：${rawMasksDir}（${err.message}）` };
+  }
+  let realMasksDir;
+  try {
+    realMasksDir = realpathSync(masksDirAbs);
+  } catch {
+    return { ok: false, reason: `蒙版目录指向无效或悬空软链：${rawMasksDir}` };
+  }
+  if (!isInsideDir(realDir, realMasksDir) || !statSync(realMasksDir).isDirectory()) {
+    return { ok: false, reason: `蒙版目录不在片子目录内或不是目录：${rawMasksDir}` };
+  }
+
+  const diskFilesByReal = new Map();
+  let walkErr = null;
+  function walkMasks(curAbs) {
+    if (walkErr) return;
+    const dirEntries = readdirSync(curAbs, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const ent of dirEntries) {
+      if (ent.name === '.gitignore' || ent.name === '.DS_Store') continue;
+      const full = join(curAbs, ent.name);
+      if (ent.isSymbolicLink()) {
+        let realTarget;
+        try {
+          realTarget = realpathSync(full);
+        } catch {
+          walkErr = `蒙版目录包含无效或悬空软链：${toPosixRel(dir, full)}`;
+          return;
+        }
+        if (!isInsideDir(realMasksDir, realTarget) || !isInsideDir(realDir, realTarget)) {
+          walkErr = `蒙版目录包含越界软链：${toPosixRel(dir, full)}`;
+          return;
+        }
+        if (statSync(realTarget).isDirectory()) {
+          walkErr = `蒙版目录不允许目录软链：${toPosixRel(dir, full)}`;
+          return;
+        }
+        if (statSync(realTarget).isFile()) {
+          if (diskFilesByReal.has(realTarget)) {
+            walkErr = `蒙版目录包含重复软链：${toPosixRel(dir, full)}`;
+            return;
+          }
+          diskFilesByReal.set(realTarget, toPosixRel(dir, full));
+        }
+      } else if (ent.isDirectory()) {
+        walkMasks(full);
+      } else if (ent.isFile()) {
+        const realFile = realpathSync(full);
+        if (!isInsideDir(realMasksDir, realFile) || !isInsideDir(realDir, realFile)) {
+          walkErr = `蒙版文件越出蒙版目录：${toPosixRel(dir, full)}`;
+          return;
+        }
+        if (diskFilesByReal.has(realFile)) {
+          walkErr = `蒙版目录包含重复软链或重复实体：${toPosixRel(dir, full)}`;
+          return;
+        }
+        diskFilesByReal.set(realFile, toPosixRel(dir, full));
+      }
+    }
+  }
+  walkMasks(masksDirAbs);
+  if (walkErr) {
+    return { ok: false, reason: walkErr };
+  }
+  if (diskFilesByReal.size === 0) {
+    return { ok: false, reason: `蒙版目录为空：${rawMasksDir}` };
+  }
+
+  const normMasksDirRel = toPosixRel(dir, masksDirAbs).replace(/\/+$/, '');
+  const seenManifestReals = new Set();
+  const extraInManifest = [];
+  const verifiedFiles = [];
+
+  for (let i = 0; i < masksInfo.files.length; i += 1) {
+    const item = masksInfo.files[i];
+    const declaredSha = item.sha256 || '';
+    if (!SHA256_RE.test(declaredSha)) {
+      return { ok: false, reason: `蒙版清单第 ${i + 1} 项（${item.path}）缺少合法的 64 位 sha256` };
+    }
+    if (!isRelativeFilmPath(item.path) || hasDotDotSegment(item.path)) {
+      return { ok: false, reason: `蒙版文件路径必须为片子目录内的相对路径：${item.path}` };
+    }
+    const cleanItem = item.path.replace(/\\/g, '/').replace(/^\.\//, '');
+    const isFilmRelativeInsideMasks = cleanItem.startsWith(`${normMasksDirRel}/`);
+    let candidateAbs;
+    if (isFilmRelativeInsideMasks) {
+      candidateAbs = resolve(dir, cleanItem);
+    } else {
+      const asFilmAbs = resolve(dir, cleanItem);
+      const asMaskAbs = resolve(masksDirAbs, cleanItem);
+      if (existsSync(asFilmAbs) && !existsSync(asMaskAbs)) {
+        let realAsFilm = null;
+        try {
+          realAsFilm = realpathSync(asFilmAbs);
+        } catch {
+          realAsFilm = null;
+        }
+        if (!realAsFilm || !isInsideDir(realMasksDir, realAsFilm)) {
+          return { ok: false, reason: `蒙版文件不在蒙版目录内：${item.path}` };
+        }
+        candidateAbs = asFilmAbs;
+      } else {
+        candidateAbs = asMaskAbs;
+      }
+    }
+
+    let itemLstat;
+    try {
+      itemLstat = lstatSync(candidateAbs);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        extraInManifest.push(item.path);
+        continue;
+      }
+      return { ok: false, reason: `无法读取蒙版文件（${item.path}）：${err.message}` };
+    }
+    let realItem;
+    try {
+      realItem = realpathSync(candidateAbs);
+    } catch {
+      return { ok: false, reason: `蒙版文件指向无效或悬空软链：${item.path}` };
+    }
+    if (!isInsideDir(realMasksDir, realItem) || !isInsideDir(realDir, realItem) || !statSync(realItem).isFile()) {
+      return { ok: false, reason: `蒙版文件不在蒙版目录内或不是普通文件：${item.path}` };
+    }
+    if (reservedReals.has(realItem)) {
+      return { ok: false, reason: `蒙版文件不能与源稿或输出文件相同：${item.path}` };
+    }
+    if (seenManifestReals.has(realItem)) {
+      return { ok: false, reason: `蒙版清单包含重复文件：${item.path}` };
+    }
+    const actualSha = sha256File(candidateAbs);
+    if (actualSha !== declaredSha) {
+      return {
+        ok: false,
+        reason: `蒙版文件哈希不符（${item.path}：记录 ${declaredSha}，实测 ${actualSha}）`,
+      };
+    }
+    seenManifestReals.add(realItem);
+    verifiedFiles.push({
+      path: toPosixRel(dir, candidateAbs),
+      sha256: actualSha,
+      isSymlink: itemLstat.isSymbolicLink(),
+    });
+  }
+
+  if (extraInManifest.length > 0) {
+    return {
+      ok: false,
+      reason: `蒙版清单多出文件（磁盘不存在）：${extraInManifest.join(', ')}`,
+    };
+  }
+
+  const missingFromManifest = [];
+  for (const [diskReal, diskRel] of diskFilesByReal.entries()) {
+    if (!seenManifestReals.has(diskReal)) {
+      missingFromManifest.push(diskRel);
+    }
+  }
+  if (missingFromManifest.length > 0) {
+    return {
+      ok: false,
+      reason: `蒙版清单缺少目录中的文件：${missingFromManifest.join(', ')}`,
+    };
+  }
+
+  const materialReals = new Set([resolvedParams.real, ...seenManifestReals]);
+  return {
+    ok: true,
+    params_file: {
+      path: toPosixRel(dir, resolvedParams.abs),
+      sha256: resolvedParams.sha256,
+    },
+    masks: {
+      dir: normMasksDirRel,
+      count: verifiedFiles.length,
+      files: verifiedFiles.map(({ path: p, sha256 }) => ({ path: p, sha256 })),
+    },
+    materialReals,
+    masksDirIsSymlink: masksDirStat.isSymbolicLink(),
+  };
+}
+
 export function loadSpliceLineage(filmDir, baseIndex) {
   const dir = resolve(filmDir);
   const editDir = join(dir, 'edit');
@@ -373,6 +824,19 @@ export function loadSpliceLineage(filmDir, baseIndex) {
   const seenByShaOut = new Map();
   const seenLegacyByRealOut = new Map();
   const seenLegacyByShaOut = new Map();
+  const ledgerRows = Array.isArray(baseIndex?._orders)
+    ? baseIndex._orders
+    : existsSync(ordersFilePath(dir))
+      ? readOrders(dir)
+      : [];
+  const shotOwnedOrderCache = new Map();
+  const getShotOwnedOrderMap = (shot) => {
+    if (!shot) return new Map();
+    if (!shotOwnedOrderCache.has(shot)) {
+      shotOwnedOrderCache.set(shot, collectShotOwnedOrderBySha(dir, ledgerRows, shot));
+    }
+    return shotOwnedOrderCache.get(shot);
+  };
 
   const registerNodeOrConflict = (kind, relRecord, shot, outFile, node) => {
     const prevByReal = seenByRealOut.get(outFile.real);
@@ -544,6 +1008,10 @@ export function loadSpliceLineage(filmDir, baseIndex) {
         fail(`源稿哈希不符（记录 ${declaredSrcSha}，实测 ${srcFile.sha256}）`);
         continue;
       }
+      if (srcFile.real === outFile.real) {
+        fail('源稿路径不能与输出文件相同');
+        continue;
+      }
       if (!baseIndex.has(srcFile.sha256)) {
         fail(`源稿在 orders.jsonl 中没有合法来路：${srcFile.sha256}`);
         continue;
@@ -554,16 +1022,106 @@ export function loadSpliceLineage(filmDir, baseIndex) {
         continue;
       }
 
+      if (normalized.auxiliaryInvalidReason) {
+        fail(normalized.auxiliaryInvalidReason);
+        continue;
+      }
+
+      const verifiedAux = [];
+      const seenSourceReals = new Set([srcFile.real]);
+      const seenSourceShas = new Set([srcFile.sha256]);
+      let auxErr = null;
+      for (let i = 0; i < (normalized.auxiliary_sources || []).length; i += 1) {
+        const aux = normalized.auxiliary_sources[i];
+        const declaredAuxSha = aux.sha256 || '';
+        if (!SHA256_RE.test(declaredAuxSha)) {
+          auxErr = `辅助源稿 #${i + 1} 缺少合法的 64 位 sha256`;
+          break;
+        }
+        const auxFile = resolveFilmFile(dir, realDir, aux.path, { requireRelative: true });
+        if (!auxFile.ok) {
+          auxErr = `辅助源稿 #${i + 1} 文件校验失败：${auxFile.reason}`;
+          break;
+        }
+        if (auxFile.sha256 !== declaredAuxSha) {
+          auxErr = `辅助源稿 #${i + 1} 哈希不符（记录 ${declaredAuxSha}，实测 ${auxFile.sha256}）`;
+          break;
+        }
+        if (auxFile.real === outFile.real || auxFile.sha256 === outFile.sha256) {
+          auxErr = `辅助源稿 #${i + 1} 不能与输出文件相同`;
+          break;
+        }
+        if (seenSourceReals.has(auxFile.real) || seenSourceShas.has(auxFile.sha256)) {
+          auxErr = `多源派生记录包含重复源稿（辅助源稿 #${i + 1}：${aux.path}）`;
+          break;
+        }
+        if (!baseIndex.has(auxFile.sha256)) {
+          auxErr = `辅助源稿 #${i + 1} 在 orders.jsonl 中没有合法来路：${auxFile.sha256}`;
+          break;
+        }
+        const auxNode = baseIndex.get(auxFile.sha256);
+        const auxDirectNode = baseIndex._directReceipts?.get(auxFile.sha256);
+        const auxOrderShot = auxDirectNode?.order_id
+          ? auxDirectNode.shot
+          : auxNode.order_id
+            ? auxNode.shot
+            : null;
+        const auxOrderId = auxDirectNode?.order_id || auxNode.order_id || null;
+        const shotOwnedMap = getShotOwnedOrderMap(normalized.shot);
+        const ownedSameShotOrder = shotOwnedMap.get(auxFile.sha256) || null;
+        if (aux.shot && auxNode.shot && auxNode.shot !== aux.shot) {
+          auxErr = `辅助源稿 #${i + 1} 声明镜头（${aux.shot}）与账本镜头（${auxNode.shot}）不符`;
+          break;
+        }
+        if (aux.order_id && auxOrderId !== aux.order_id) {
+          auxErr = `辅助源稿 #${i + 1} 声明单号（${aux.order_id}）与账本单号（${auxOrderId || '无'}）不符`;
+          break;
+        }
+        const effectiveSameShotOrder =
+          (auxOrderId && auxOrderShot === normalized.shot ? auxOrderId : null) || ownedSameShotOrder;
+        if (effectiveSameShotOrder) {
+          auxErr = `多源派生记录的辅助源稿 #${i + 1}（${effectiveSameShotOrder}）与主源稿都属于本镜（${normalized.shot}）单号，两份源稿都属于本镜单号时应走拼接记录，不能用多源派生记录顶替`;
+          break;
+        }
+        seenSourceReals.add(auxFile.real);
+        seenSourceShas.add(auxFile.sha256);
+        verifiedAux.push({
+          path: toPosixRel(dir, auxFile.abs),
+          sha256: auxFile.sha256,
+          shot: auxOrderShot || auxNode.shot || null,
+          order_id: auxOrderId,
+        });
+      }
+      if (auxErr) {
+        fail(auxErr);
+        continue;
+      }
+
       if (normalized.processInvalidReason) {
         fail(normalized.processInvalidReason);
         continue;
       }
       if (!normalized.process) {
-        fail('派生记录处理方式为空：须写脚本相对路径与 sha256，或完整命令行原文');
+        fail('派生记录处理方式为空：须写脚本相对路径与 sha256、完整命令行原文，或标明「无脚本手修」的参数文件与蒙版清单');
         continue;
       }
       let scriptVerified = false;
-      if (normalized.process.script) {
+      let manualMaterials = null;
+      if (normalized.process.manual_no_script) {
+        const reservedReals = new Set([outFile.real, ...seenSourceReals]);
+        const manualRes = verifyManualDeriveMaterials(
+          dir,
+          realDir,
+          normalized.process.params_file,
+          normalized.process.masks,
+          reservedReals,
+        );
+        if (!manualRes.ok) {
+          fail(manualRes.reason);
+          continue;
+        }
+        manualMaterials = manualRes;
+      } else if (normalized.process.script) {
         const scriptRes = verifyDeriveProcessScript(
           dir,
           realDir,
@@ -587,28 +1145,59 @@ export function loadSpliceLineage(filmDir, baseIndex) {
         continue;
       }
 
+      const isMultiSource = verifiedAux.length > 0;
+      const isManualNoScript = Boolean(normalized.process.manual_no_script);
+      const auxiliaryInputShas = verifiedAux.map((a) => a.sha256);
+      const allInputShas = [srcFile.sha256, ...auxiliaryInputShas];
+
       registerNodeOrConflict('derive', relRecord, normalized.shot, outFile, {
         sha256: outFile.sha256,
         source: 'derive',
-        step: 'derive',
+        step: isManualNoScript ? 'derive_manual' : 'derive',
         input_sha: srcFile.sha256,
+        ...(isMultiSource
+          ? {
+              multi_source: true,
+              primary_input_sha: srcFile.sha256,
+              auxiliary_input_shas: auxiliaryInputShas,
+              input_shas: allInputShas,
+              auxiliary_sources: verifiedAux,
+            }
+          : {}),
+        manual_no_script: isManualNoScript,
+        reproducible: !isManualNoScript,
+        ...(isManualNoScript
+          ? {
+              category: '手修、不可复现',
+              material_reals: [...manualMaterials.materialReals],
+            }
+          : {}),
         order_id: null,
         shot: normalized.shot,
         version: null,
         path: toPosixRel(dir, outFile.abs),
         credits: 0,
         derive_record: relRecord,
-        process: {
-          ...(normalized.process.kind ? { kind: normalized.process.kind } : {}),
-          ...(normalized.process.script
-            ? {
-                script: normalized.process.script,
-                sha256: normalized.process.script_sha256,
-                script_verified: scriptVerified,
-              }
-            : {}),
-          ...(normalized.process.command ? { command: normalized.process.command } : {}),
-        },
+        process: isManualNoScript
+          ? {
+              ...(normalized.process.kind ? { kind: normalized.process.kind } : {}),
+              manual_no_script: true,
+              reproducible: false,
+              label: '无脚本手修',
+              params_file: manualMaterials.params_file,
+              masks: manualMaterials.masks,
+            }
+          : {
+              ...(normalized.process.kind ? { kind: normalized.process.kind } : {}),
+              ...(normalized.process.script
+                ? {
+                    script: normalized.process.script,
+                    sha256: normalized.process.script_sha256,
+                    script_verified: scriptVerified,
+                  }
+                : {}),
+              ...(normalized.process.command ? { command: normalized.process.command } : {}),
+            },
         record: doc,
       });
       continue;
@@ -806,7 +1395,181 @@ export function buildLineageIndex(orders) {
     }
   }
   bySha._directReceipts = directReceipts;
+  bySha._orders = orders;
   return bySha;
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function noteHasExactOrderToken(note, orderId) {
+  if (typeof note !== 'string' || !orderId) return false;
+  const re = new RegExp(`(?<![A-Za-z0-9_.-])${escapeRegExp(orderId)}(?![A-Za-z0-9_.-])`);
+  return re.test(note);
+}
+
+// 统一单号产物归属判据（拼接流程、orders.mjs 与 audit.mjs 共用）：
+// 包含直接收取/裁帧回执、edit/ 下旧式 source_video -> derived_video 派生记录、
+// 以及同镜 import 记录（显式 order_id 或备注中完整无歧义的单号引用）。
+export function collectOrderOwnedShas(filmDir, rows, orderId, shot) {
+  const dir = resolve(filmDir);
+  const owned = new Set();
+  const otherOrderShas = new Set();
+  const shotOrderIds = new Set();
+  for (const r of rows || []) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.type === 'order' && r.shot === shot && r.order_id) {
+      shotOrderIds.add(r.order_id);
+    }
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt || !r.order_id) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (!SHA256_RE.test(sha)) continue;
+      if (r.order_id === orderId) owned.add(sha);
+      else otherOrderShas.add(sha);
+    }
+  }
+
+  // 检查 edit/ 下显式记录 source_video -> derived_video 的单镜派生文件（如裁切/衍生稿）
+  const editDir = join(dir, 'edit');
+  if (existsSync(editDir) && statSync(editDir).isDirectory()) {
+    const realDir = realpathSync(dir);
+    for (const entry of readdirSync(editDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      let doc;
+      try {
+        doc = JSON.parse(readFileSync(join(editDir, entry.name), 'utf8'));
+      } catch {
+        continue;
+      }
+      const sv = doc?.source_video;
+      const dv = doc?.derived_video;
+      if (!sv || typeof sv !== 'object' || !dv || typeof dv !== 'object') continue;
+      if (sv.order_id && sv.order_id !== orderId) continue;
+      const svSha = typeof sv.sha256 === 'string' ? sv.sha256.trim().toLowerCase() : '';
+      const dvSha = typeof dv.sha256 === 'string' ? dv.sha256.trim().toLowerCase() : '';
+      if (!owned.has(svSha) || !SHA256_RE.test(dvSha)) continue;
+      try {
+        const svAbs = resolve(dir, String(sv.path || ''));
+        const dvAbs = resolve(dir, String(dv.path || ''));
+        if (
+          existsSync(svAbs) &&
+          existsSync(dvAbs) &&
+          isInsideDir(realDir, realpathSync(svAbs)) &&
+          isInsideDir(realDir, realpathSync(dvAbs)) &&
+          sha256File(svAbs) === svSha &&
+          sha256File(dvAbs) === dvSha
+        ) {
+          owned.add(dvSha);
+        }
+      } catch {
+        // ignore unverifiable derived record
+      }
+    }
+  }
+
+  // 检查同镜 import 记录：必须有完整无歧义的单号引用（完整 token 边界，且不得同时命中本镜其他单号）
+  for (const r of rows || []) {
+    if (!r || r.type !== 'import' || r.shot !== shot) continue;
+    if (r.order_id) {
+      if (r.order_id !== orderId) continue;
+    } else {
+      if (!noteHasExactOrderToken(r.note, orderId)) continue;
+      let conflictsOtherOrder = false;
+      for (const otherId of shotOrderIds) {
+        if (otherId !== orderId && noteHasExactOrderToken(r.note, otherId)) {
+          conflictsOtherOrder = true;
+          break;
+        }
+      }
+      if (conflictsOtherOrder) continue;
+    }
+    const files = Array.isArray(r.files) ? r.files : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_RE.test(sha) && !otherOrderShas.has(sha)) owned.add(sha);
+    }
+  }
+
+  return owned;
+}
+
+// 收集属于本镜任意单号的全部产物哈希（sha256 -> order_id），与拼接流程共用 collectOrderOwnedShas 判据，
+// 并一并拦截备注引用了本镜多个单号或显式携带本镜 order_id 的导入稿。
+export function collectShotOwnedOrderBySha(filmDir, rows, shot) {
+  const ownedBySha = new Map();
+  if (!shot || !Array.isArray(rows) || rows.length === 0) return ownedBySha;
+
+  const shotOrderIds = new Set();
+  const otherShotDirectShas = new Set();
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.type === 'order' && r.shot === shot && r.order_id) {
+      shotOrderIds.add(r.order_id);
+    }
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (isReceipt && r.order_id && r.shot === shot) {
+      shotOrderIds.add(r.order_id);
+    }
+  }
+  if (shotOrderIds.size === 0) return ownedBySha;
+
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt || !r.order_id || shotOrderIds.has(r.order_id)) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_RE.test(sha)) otherShotDirectShas.add(sha);
+    }
+  }
+
+  for (const orderId of shotOrderIds) {
+    const owned = collectOrderOwnedShas(filmDir, rows, orderId, shot);
+    for (const sha of owned) {
+      if (!ownedBySha.has(sha)) ownedBySha.set(sha, orderId);
+    }
+  }
+
+  // 补充：同镜 import 备注同时命中本镜多个单号，或 import 显式携带本镜 order_id 时同样计为本镜单号归属
+  for (const r of rows) {
+    if (!r || r.type !== 'import') continue;
+    let matchedOrder = null;
+    if (r.order_id && shotOrderIds.has(r.order_id)) {
+      matchedOrder = r.order_id;
+    } else if (r.shot === shot && !r.order_id) {
+      const hits = [];
+      for (const orderId of shotOrderIds) {
+        if (noteHasExactOrderToken(r.note, orderId)) hits.push(orderId);
+      }
+      if (hits.length > 0) matchedOrder = hits.join('/');
+    }
+    if (!matchedOrder) continue;
+    const files = Array.isArray(r.files) ? r.files : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_RE.test(sha) && !otherShotDirectShas.has(sha) && !ownedBySha.has(sha)) {
+        ownedBySha.set(sha, matchedOrder);
+      }
+    }
+  }
+
+  return ownedBySha;
 }
 
 export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
@@ -841,11 +1604,22 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
     leaf?.source === 'splice' && Array.isArray(leaf.input_shas)
       ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index }))
       : undefined;
+  const isMultiSourceDerive =
+    leaf?.source === 'derive' &&
+    Array.isArray(leaf.auxiliary_input_shas) &&
+    leaf.auxiliary_input_shas.length > 0;
+  const primaryInput = isMultiSourceDerive
+    ? traceLineage(orders, leaf.input_sha, { index })
+    : undefined;
+  const auxiliaryInputs = isMultiSourceDerive
+    ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index }))
+    : undefined;
+  const isManualDerive = leaf?.source === 'derive' && Boolean(leaf.manual_no_script);
   return {
     found: true,
     sha256: sha,
     steps,
-    chain_display: steps.join(' → '),
+    chain_display: isManualDerive ? `${steps.join(' → ')}（手修、不可复现）` : steps.join(' → '),
     chain: chain.map((node) => ({
       sha256: node.sha256,
       source: node.source,
@@ -860,6 +1634,23 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
         ? {
             derive_record: node.derive_record,
             input_sha: node.input_sha,
+            ...(Array.isArray(node.auxiliary_input_shas) && node.auxiliary_input_shas.length > 0
+              ? {
+                  multi_source: true,
+                  auxiliary_input_shas: node.auxiliary_input_shas,
+                  input_shas: node.input_shas,
+                }
+              : {}),
+            ...(node.manual_no_script
+              ? {
+                  manual_no_script: true,
+                  reproducible: false,
+                  category: '手修、不可复现',
+                }
+              : {
+                  manual_no_script: false,
+                  reproducible: true,
+                }),
             process: node.process,
           }
         : {}),
@@ -868,7 +1659,21 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
       ? { splice_record: leaf.splice_record, splice_inputs: spliceInputs }
       : {}),
     ...(leaf?.source === 'derive'
-      ? { derive_record: leaf.derive_record, process: leaf.process }
+      ? {
+          derive_record: leaf.derive_record,
+          process: leaf.process,
+          manual_no_script: isManualDerive,
+          reproducible: !isManualDerive,
+          ...(isManualDerive ? { category: '手修、不可复现' } : {}),
+          ...(isMultiSourceDerive
+            ? {
+                multi_source: true,
+                primary_input: primaryInput,
+                auxiliary_inputs: auxiliaryInputs,
+                derive_inputs: [primaryInput, ...auxiliaryInputs],
+              }
+            : {}),
+        }
       : {}),
   };
 }
@@ -982,8 +1787,20 @@ export function auditFilm(filmDir, { sha } = {}) {
     );
   }
 
+  const verifiedMaterialReals = new Set();
+  for (const node of splice.nodes.values()) {
+    if (node.manual_no_script && Array.isArray(node.material_reals)) {
+      for (const realPath of node.material_reals) {
+        verifiedMaterialReals.add(realPath);
+      }
+    }
+  }
+
   const shotFiles = collectShotFiles(join(dir, 'shots'));
   const traced = [];
+  const reproducibleDerives = [];
+  const manualNonReproducible = [];
+  const seenManualShas = new Set();
   const untraced = [];
 
   for (const absPath of shotFiles) {
@@ -991,16 +1808,88 @@ export function auditFilm(filmDir, { sha } = {}) {
     const relPath = toPosixRel(dir, absPath);
     if (index.has(fileSha)) {
       const node = index.get(fileSha);
-      traced.push({
-        path: relPath,
-        sha256: fileSha,
-        source: node.source,
-        step: node.step,
-        ...(node.splice_record ? { splice_record: node.splice_record } : {}),
-        ...(node.derive_record ? { derive_record: node.derive_record } : {}),
-      });
+      if (node.source === 'derive' && node.manual_no_script) {
+        seenManualShas.add(fileSha);
+        manualNonReproducible.push({
+          shot: node.shot,
+          path: relPath,
+          sha256: fileSha,
+          source: 'derive_manual',
+          step: 'derive_manual',
+          category: '手修、不可复现',
+          reproducible: false,
+          manual_no_script: true,
+          derive_record: node.derive_record,
+          input_sha: node.input_sha,
+          ...(node.multi_source
+            ? {
+                multi_source: true,
+                primary_input_sha: node.primary_input_sha,
+                auxiliary_input_shas: node.auxiliary_input_shas,
+                input_shas: node.input_shas,
+              }
+            : {}),
+          process: node.process,
+        });
+      } else {
+        const tracedEntry = {
+          path: relPath,
+          sha256: fileSha,
+          source: node.source,
+          step: node.step,
+          ...(node.splice_record ? { splice_record: node.splice_record } : {}),
+          ...(node.derive_record ? { derive_record: node.derive_record } : {}),
+          ...(node.multi_source
+            ? {
+                multi_source: true,
+                primary_input_sha: node.primary_input_sha,
+                auxiliary_input_shas: node.auxiliary_input_shas,
+                input_shas: node.input_shas,
+              }
+            : {}),
+        };
+        traced.push(tracedEntry);
+        if (node.source === 'derive') {
+          reproducibleDerives.push({
+            shot: node.shot,
+            ...tracedEntry,
+            reproducible: true,
+            manual_no_script: false,
+            process: node.process,
+          });
+        }
+      }
+    } else if (verifiedMaterialReals.has(realpathSync(absPath))) {
+      continue;
     } else {
       untraced.push({ path: relPath, sha256: fileSha });
+    }
+  }
+
+  for (const node of splice.nodes.values()) {
+    if (node.source === 'derive' && node.manual_no_script && !seenManualShas.has(node.sha256)) {
+      seenManualShas.add(node.sha256);
+      manualNonReproducible.push({
+        shot: node.shot,
+        path: node.path,
+        sha256: node.sha256,
+        source: 'derive_manual',
+        step: 'derive_manual',
+        category: '手修、不可复现',
+        reproducible: false,
+        manual_no_script: true,
+        derive_record: node.derive_record,
+        input_sha: node.input_sha,
+        ...(node.multi_source
+          ? {
+              multi_source: true,
+              primary_input_sha: node.primary_input_sha,
+              auxiliary_input_shas: node.auxiliary_input_shas,
+              input_shas: node.input_shas,
+            }
+          : {}),
+        process: node.process,
+      });
     }
   }
 
@@ -1010,6 +1899,10 @@ export function auditFilm(filmDir, { sha } = {}) {
     film_dir: dir,
     traced_count: traced.length,
     untraced_count: untraced.length,
+    reproducible_derive_count: reproducibleDerives.length,
+    manual_non_reproducible_count: manualNonReproducible.length,
+    reproducible_derives: reproducibleDerives,
+    manual_non_reproducible: manualNonReproducible,
     untraced,
     traced,
   };
