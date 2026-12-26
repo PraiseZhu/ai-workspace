@@ -16,7 +16,7 @@ import { stripBuildDispatchFooterLines } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { receiptHelp, controller, verifyAuthor } from './lib/lead-route.mjs';
 import { normalizeExecKind, videoType } from './lib/exec-kind.mjs';
-import { declaredParent, parseHeader, parseIssueRef, parseRepairRequest, splitSections } from './lib/issue.mjs';
+import { parseHeader, parseIssueRef, parseRepairRequest, splitSections } from './lib/issue.mjs';
 import { verifyAuthorization } from './lib/authorization.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readComments } from './lib/github.mjs';
 import {
@@ -92,11 +92,9 @@ function matchConditions(a, request) {
   return ok ? '照单做，依据授权单第' + (index + 1) + '条 ' + action + ' ' + repo + ' ' + target : null;
 }
 
-// 旧消费方迁移前仅保留原来的两类兼容行为。不得把例外伪装成普通请求。
-export function decideAuthorization(a, request) {
-  if (!['local-gate', 'no-ci'].includes(request?.action)) return null;
-  return matchConditions(a, request);
-}
+// 保留旧导出供旧版客户端读取，只有章程和自填证据时一律不授予例外。
+export function decideAuthorization() { return null; }
+export function checkCurrent() { return null; }
 
 // 章程只能缩小原件范围。条号来自本人确认时的冻结清单。
 export function verifyCharterAuthorization(charter, request, readOriginal) {
@@ -104,17 +102,6 @@ export function verifyCharterAuthorization(charter, request, readOriginal) {
     return { status: 'deny', entry: null, reason: 'charter-or-gate' };
   return verifyAuthorization(request, readOriginal);
 }
-
-export function checkCurrent(rootRef, request, gh) {
-  try {
-    parseIssueRef(rootRef);
-    const client = gh ?? ghRunner(null);
-    const { charter } = read({ gh: client, rootRef });
-    return decideAuthorization(charter?.authorization, request);
-  } catch { return null; }
-}
-
-
 
 /** 校验章程；返回规范化后的对象。字段缺失、类型不对、出现清单外的字段都拒绝，消息里写字段名。 */
 export function toCharter(raw) {
@@ -283,19 +270,7 @@ export function main(argv = process.argv.slice(2)) {
   const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { owner: typeof args.owner === 'string' ? args.owner : undefined });
   try {
     let out;
-    if (cmd === 'release') {
-      const { repo } = parseIssueRef(args.root);
-      const target = args.target;
-      if (typeof target !== 'string' || !target.startsWith('release/')) reject('发布分支无效');
-      const evidence = JSON.parse(args.evidence);
-      const { number } = parseIssueRef(args.root);
-      const issue = gh(['api', 'repos/' + repo + '/issues/' + number]);
-      const root = declaredParent(issue.body, repo) ?? args.root;
-      const basis = checkCurrent(root, { action: 'local-gate', repo, target, evidence }, gh);
-      if (!basis) reject('未获发布分支授权');
-      console.log(basis);
-      return 0;
-    }
+    if (cmd === 'release') reject('未获发布分支授权：旧命令无法独立核验本人原件');
     if (cmd === 'write') {
       if (typeof args.json !== 'string') reject('--json 要填章程文件路径');
       let raw;

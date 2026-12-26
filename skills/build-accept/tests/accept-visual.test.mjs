@@ -30,14 +30,14 @@ test('代看接入预检和验收，自己看、三层失败、失效答卷都�
   assert.match(check('证据：自动').problems.join(), /没验/);
 });
 
-test('派单缺步骤报错，当天演练必须留观察方法，授权按章程逐项匹配', () => {
+test('派单缺步骤报错，当天演练必须留观察方法，授权须有独立原件', () => {
   const body = '## 验收标准\n- [ ] SC1 要等真实使用。验证：unit。';
   assert.throws(() => dispatchDrills(body), /SC1.*演练步骤/);
   const steps = '发送样例；核对计数增加一次';
   const text = body + '演练步骤：' + steps;
   assert.deepEqual(dispatchDrills(text), [{ id: 'SC1', steps }]);
   const drill = { date: '2027-01-02', passed: true, steps, record: '计数增加一次', observe: '核对下一条，数量异常通知' };
-  const check = (edit, sheet) => acceptanceEvidence({ ...item, text }, { result: '通过', drill: { ...drill, ...edit } }, revision, now, sheet);
+  const check = (edit, sheet, context) => acceptanceEvidence({ ...item, text }, { result: '通过', drill: { ...drill, ...edit } }, revision, now, sheet, context);
   assert.equal(check().drill.observe, drill.observe);
   for (const edit of [{ date: '2027-01-01' }, { observe: '' }, { steps: '其他' }, { passed: false }, { record: '' }]) {
     assert.throws(() => check(edit), /当天/);
@@ -47,7 +47,36 @@ test('派单缺步骤报错，当天演练必须留观察方法，授权按章�
     overBudget: false, irreversibleDelete: false, forceMain: false, outsideMessage: false,
     falsePositive: true, issuePassed: true, bodyPassed: true, documented: true } };
   assert.throws(() => check({ request }), /授权单/);
-  assert.match(check({ request }, { entries: [entry] }).drill.basis, /第1条/);
+  const sheet = { entries: [entry] };
+  assert.throws(() => check({ request }, sheet), /授权单/);
+  const at = Date.now();
+  const root = 'example/project#10';
+  const context = { root, operator: 'executor', taskVersion: revision };
+  const scope = { ...entry, revision: 'branch-v1', conditions: ['false-positive'] };
+  const grant = { ...context, entries: [scope], from: at - 100, until: at + 60000 };
+  const signed = { ...scope, ...context, requestedAt: at, ref: 'source' };
+  const decision = { ...scope, ref: signed.ref, state: 'active' };
+  const host = {
+    lookup: () => 'absent',
+    inspect: () => ({ ...context, ...scope, version: 'v1', inScope: true, gatesPassed: true,
+      charter: { authorization: sheet }, evidence: request.evidence }),
+    readOriginal: ref => ref === signed.ref && ({
+      owner: 'owner',
+      original: { kind: 'direct', origin: 'human-input', author: 'owner', root, ref, at: at - 200,
+        grant, text: '批准执行例外 ' + JSON.stringify(grant) },
+      current: { ...context, requestedAt: at, decisions: [decision] },
+    }),
+  };
+  const bound = { root, authorizationHost: host };
+  assert.match(check({ request: signed }, sheet, bound).drill.basis, /第1条/);
+  assert.throws(() => check({ request: signed, authorizationHost: host }, sheet), /授权单/);
+  assert.throws(() => check({ request: signed }, sheet, { ...bound, root: 'example/project#11' }), /授权单/);
+  assert.throws(() => check({ request: signed }, { ...sheet, revoked: true }, bound), /授权单/);
+  for (const patch of [{ action: 'no-ci' }, { taskVersion: 'old' }, { target: 'other' }]) {
+    assert.throws(() => check({ request: { ...signed, ...patch } }, sheet, bound), /授权单/);
+  }
+  decision.state = 'revoked';
+  assert.throws(() => check({ request: { ...signed, evidence: request.evidence } }, sheet, bound), /授权单/);
 });
 
 test('派单只检查实际等待要求，不把否定、引用标记的规则说明当作演练', () => {
@@ -79,12 +108,15 @@ test('同单存在失败或待手测项时不交后台，手测确认关单后�
     return comment;
   };
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
-  const submit = result => apply(gh, root, {
+  const submit = (result, extra = {}) => apply(gh, root, {
     revision: inspect(gh, root).revision, closeout_schema: 1, closeout: { residual_schedules: 0, prs: {} },
     sc: [{ id: 'SC1', result: '通过', evidence: '样例已送达',
-      drill: { date, steps: '发送样例', record: '已送达', passed: true, observe: '核对下一条' } },
+      drill: { date, steps: '发送样例', record: '已送达', passed: true, observe: '核对下一条', ...extra } },
     { id: 'SC2', result, problem: '缺证据', evidence: '待验' }],
   }, writer);
+  assert.throws(() => submit('不通过', { request: { action: 'local-gate', root, target: 'example' } }), /演练操作未获授权/);
+  assert.equal(comments.length, 0);
+  assert.equal(issue.state, 'open');
   assert.equal(submit('不通过').background_observations, undefined);
   assert.equal(submit('人工手测').background_observations, undefined);
   assert.deepEqual(confirmManual(gh, root, writer).background_observations, [{ id: 'SC1', observe: '核对下一条' }]);

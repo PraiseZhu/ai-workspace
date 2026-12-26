@@ -18,7 +18,8 @@ import {
   parseHandoffVerification,
   parseVerdictVerification,
 } from './lib/verification.mjs';
-import { directHistoryEnd, decideAuthorization, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { exceptionBasis } from '../../approve-exec/scripts/lib/authorization-execution.mjs';
+import { directHistoryEnd, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken, MISSING_PERMISSION } from '../../approve-exec/scripts/lib/app-token.mjs';
@@ -647,7 +648,7 @@ export function drillSteps({ id, text }) {
 }
 
 // 预检和正式写回共用。只把可公开的结论写入评论，原始会话回执留在本地。
-export function acceptanceEvidence(item, row, revision, now, authorization) {
+export function acceptanceEvidence(item, row, revision, now, authorization, context = {}) {
   const { id, text } = item;
   const extra = {};
   if (row.result === '不通过') return extra;
@@ -676,14 +677,22 @@ export function acceptanceEvidence(item, row, revision, now, authorization) {
         d.passed !== true || !nonblank(d.record) || !nonblank(d.observe)) {
       throw new Error(id + ' 需验收当天按原步骤演练并记录通过证据、后台观察方式');
     }
-    const basis = d.request === undefined ? null : decideAuthorization(authorization, d.request);
-    if (d.request !== undefined && !basis) throw new Error(id + ' 演练操作未获授权单覆盖');
+    let basis = null;
+    if (d.request !== undefined) {
+      // 验收证据原件与授权原件各自核验。结果文件不能绑定宿主读取器。
+      const request = d.request;
+      if (authorization && request?.action === 'local-gate' && request.root === context.root &&
+          request.taskVersion === revision) {
+        basis = exceptionBasis(request, context.authorizationHost, authorization);
+      }
+      if (!basis) throw new Error(id + ' 演练操作未获授权单覆盖');
+    }
     extra.drill = { date: d.date, steps, record: d.record, observe: d.observe, basis };
   }
   return extra;
 }
 
-function checkResult(input, report, now) {
+function checkResult(input, report, now, authorizationHost) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
     throw new Error('结果文件需覆盖每条 SC');
@@ -700,7 +709,8 @@ function checkResult(input, report, now) {
         throw new Error(`${item.id}（paid）涉及付费操作，只能填人工手测或不通过`);
       }
     }
-    const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization);
+    const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization,
+      { root: report.root.ref, authorizationHost });
     const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过' && !extra.images;
     if (isDeviceAutoPass) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
@@ -930,7 +940,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     throw new Error(`不认识的 verification_schema：${input.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
   }
   const authorization = selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true })?.authorization;
-  const rows = checkResult(input, { ...report, authorization }, now);
+  const rows = checkResult(input, { ...report, authorization }, now, options?.authorizationHost);
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
   const handoffVerification = parseHandoffVerification(report.handoffs.at(-1)?.comment?.body);

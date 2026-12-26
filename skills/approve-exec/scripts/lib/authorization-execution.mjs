@@ -15,12 +15,14 @@ function operationKey({ action, repo, target }) {
   return JSON.stringify([merge ? 'merge' : action, repo.toLowerCase(), merge ? target.toLowerCase() : target]);
 }
 
-function inspect(request, host) {
+function inspect(request, host, expectedSheet = undefined) {
   const key = operationKey(request);
   const receipt = host.lookup(key);
   if (receipt !== 'absent') return { result: pending('reconcile-first') };
   const state = host.inspect(structuredClone(request));
   if (!state || !nonempty(state.version)) return { result: pending('missing-state') };
+  if (expectedSheet !== undefined && !isDeepStrictEqual(state.charter?.authorization, expectedSheet))
+    return { result: deny('charter-changed') };
   const fields = ['root', 'operator', 'taskVersion', 'repo', 'target', 'action', 'revision', 'conditions'];
   if (!fields.every(k => isDeepStrictEqual(request[k], state[k])) || state.inScope !== true ||
       state.gatesPassed !== true) return { result: deny('scope-or-gate') };
@@ -35,14 +37,14 @@ function inspect(request, host) {
   return { result, key, version: state.version };
 }
 
-export function checkException(request, host) {
+export function checkException(request, host, expectedSheet = undefined) {
   if (!host) return pending('source-unavailable');
-  try { return inspect(structuredClone(request), host).result; }
+  try { return inspect(structuredClone(request), host, expectedSheet).result; }
   catch { return pending('source-unavailable'); }
 }
 
-export function exceptionBasis(request, host) {
-  const result = checkException(request, host);
+export function exceptionBasis(request, host, expectedSheet = undefined) {
+  const result = checkException(request, host, expectedSheet);
   return result.status === 'allow' ? '照单做，依据授权单第' + result.entry + '条 ' + request.action : null;
 }
 
