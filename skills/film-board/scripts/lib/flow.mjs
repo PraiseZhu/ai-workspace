@@ -99,11 +99,13 @@ function validateMigratedDialogue(script, dialogue) {
   const expectedLines = [];
   for (const shot of script.shots) {
     for (const [idx, line] of (shot.lines || []).entries()) {
+      required(line?.speaker, shot.id + ' 缺说话人');
+      required(line?.text, shot.id + ' 缺台词');
       expectedLines.push({
         id: shot.id,
         line: idx + 1,
-        speaker: required(line?.speaker, shot.id + ' 缺说话人'),
-        text: required(line?.text, shot.id + ' 缺台词'),
+        speaker: line.speaker,
+        text: line.text,
       });
     }
   }
@@ -119,11 +121,16 @@ function validateMigratedDialogue(script, dialogue) {
 function validateMigratedSegments(shots, segments) {
   assert(Array.isArray(segments) && segments.length > 0, '缺分段表');
   const byId = new Map(shots.map(s => [s.id, s]));
+  const segScenes = segments.map((seg) => {
+    assert(seg && typeof seg === 'object', '分段条目无效');
+    const trimmed = required(seg.scene, '分段缺场景');
+    assert.equal(trimmed, seg.scene, '分段场景含首尾空格');
+    return trimmed;
+  });
   const listed = [];
   let cursorMs = 0;
   for (const [segIdx, seg] of segments.entries()) {
-    assert(seg && typeof seg === 'object', '分段条目无效');
-    const segScene = required(seg.scene, '分段缺场景');
+    const segScene = segScenes[segIdx];
     assert(Array.isArray(seg.ids) && seg.ids.length > 0, '分段缺镜头');
     assert(Number.isFinite(seg.start_sec) && Number.isFinite(seg.end_sec) && Number.isFinite(seg.duration_sec),
       '分段时长无效');
@@ -142,8 +149,8 @@ function validateMigratedSegments(shots, segments) {
     assert(segMs <= 30000, '分段时长不得超过 30 秒');
     if (segMs < 10000) {
       const independent = typeof seg.shortSceneReason === 'string' && seg.shortSceneReason.trim() &&
-        (segIdx === 0 || segments[segIdx - 1].scene !== segScene) &&
-        (segIdx + 1 === segments.length || segments[segIdx + 1].scene !== segScene);
+        (segIdx === 0 || segScenes[segIdx - 1] !== segScene) &&
+        (segIdx + 1 === segments.length || segScenes[segIdx + 1] !== segScene);
       assert(independent, '不足 10 秒的分段仅允许独立短场并提供 shortSceneReason');
     }
     cursorMs += segMs;

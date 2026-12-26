@@ -198,6 +198,42 @@ test('SC3 校验剧本台词一致、分段同场与单镜首尾帧规则', {
   });
   assert.equal(okSingle.complete, true);
   assert.equal(run('check', twoFrameDir).complete, true);
+
+  // 剧本台词含行末空格、缺省 dialogue 时由 timeScript 生成并保留原文，应正常迁入并通过 check
+  const trailingSpaceDir = join(root, 'trailing-space', 'v1');
+  const okTrailing = run('migrate', trailingSpaceDir, {
+    ...base,
+    script: {
+      shots: [
+        { id: 'S01', scene: 'SC01', action: '开场画面', seconds: 5, lines: [{ speaker: '旁白 ', text: '旧片开场 ' }] },
+        { id: 'S02', scene: 'SC01', action: '镜头推进', seconds: 5, lines: [{ speaker: '旁白', text: '进入新流程 ' }] },
+      ],
+    },
+  });
+  assert.equal(okTrailing.complete, true);
+  assert.equal(run('check', trailingSpaceDir).complete, true);
+  const trailingApproved = JSON.parse(readFileSync(join(trailingSpaceDir, 'approved.json'), 'utf8'));
+  assert.equal(trailingApproved.dialogue.data[0].speaker, '旁白 ');
+  assert.equal(trailingApproved.dialogue.data[0].text, '旧片开场 ');
+
+  // 同场两个 5 秒短段即使分段 scene 带尾空格也不得被当成独立短场放行
+  const paddedShortDir = join(root, 'padded-short', 'v1');
+  assert.throws(
+    () =>
+      run('migrate', paddedShortDir, {
+        ...base,
+        frames: [
+          { id: 'S01', images: [{ file: assets.img1, final: true }, { file: assets.img2, final: true }] },
+          { id: 'S02', images: [{ file: assets.img1, final: true }, { file: assets.img2, final: true }] },
+        ],
+        segments: [
+          { scene: 'SC01 ', ids: ['S01'], start_sec: 0, end_sec: 5, duration_sec: 5, shortSceneReason: '短场一' },
+          { scene: 'SC01 ', ids: ['S02'], start_sec: 5, end_sec: 10, duration_sec: 5, shortSceneReason: '短场二' },
+        ],
+      }),
+    /首尾空格|独立短场/,
+  );
+  assert.equal(existsSync(join(paddedShortDir, 'approved.json')), false);
 });
 
 test('SC3 board migrate 写出单一迁入来源与 approved.json，check 通过，缺音轨或篡改被拒', {
