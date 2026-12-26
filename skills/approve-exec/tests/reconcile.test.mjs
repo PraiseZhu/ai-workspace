@@ -4078,3 +4078,19 @@ test('#711 SC3 异机直派只由 BUILD 所在机投递卡住事件，投递地�
   assert.deepEqual(deliveries(owner), []);
   assert.deepEqual(deliveries(build), [['build', charter.acceptor_session]]);
 });
+
+test('#711 SC3 同一提交的新卡住事件独立计时，断连提示不被旧原因遮住', () => {
+  const c = child({ pr: pr(), events: [
+    ev('dispatch', T('00:10'), { session: 'owner' }),
+    ev('blocked', T('01:00'), { id: 'a', note: '缺依赖' }),
+    ev('blocked', T('01:20'), { id: 'b', note: 'MCP_CONNECTION_CLOSED' }),
+  ] });
+  const due = time => reconcile(facts([c], { at: T(time) })).due;
+  const [first] = due('01:30');
+  assert.match(first.reason, /缺依赖/);
+  assert.equal(due('01:49')[0].key, first.key);
+  const [next] = due('01:50');
+  assert.notEqual(next.key, first.key);
+  assert.match(next.reason, /MCP_CONNECTION_CLOSED.*按会话失联接手/);
+  assert.equal(due('01:55')[0].key, next.key);
+});

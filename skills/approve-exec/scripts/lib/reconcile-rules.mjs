@@ -743,12 +743,14 @@ export function reconcile(facts) {
     const developing = s.stage === 'in_dev' || s.stage === 'revising';
     if (developing || s.stage === 'in_review' || s.stage === 'accepted_draft' || s.stage === 'merge_ready') {
       const progress = lastProgressAt({ since: stageSince }, child);
-      const blocked = developing && child.events?.find(e => e.type === 'blocked' && ms(e.at) >= progress);
+      const blockers = developing ? (child.events ?? []).filter(e => e.type === 'blocked' && ms(e.at) >= progress) : [];
       const conflict = pr?.conflict_since && !(ms(lastCommit) > ms(pr.conflict_since));
       const review = developing && !(watchDraft && pr?.failed_checks) && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
-      if (blocked || conflict || review) {
+      if (blockers.length || conflict || review) {
         if (pr?.pending_checks) continue;
-        if (blocked && minutesBetween(blocked.at, at) >= 30) {
+        // 新事件满 30 分钟后接替旧原因，尚未到期时不打断旧事件的去重。
+        const blocked = blockers.findLast(e => minutesBetween(e.at, at) >= 30);
+        if (blocked) {
           const note = blocked.note ?? '';
           const hint = /connection closed|MCP_CONNECTION_CLOSED/i.test(note)
             ? '。原执行会话工具已断，续发消息恢复不了，按会话失联接手' : '';
@@ -758,7 +760,7 @@ export function reconcile(facts) {
         // 冲突先于派审，避免同一版本同时催两件互相依赖的事。
         if (conflict && minutesBetween(pr.conflict_since, at) >= 15) {
           add(child.ref, 'wake_owner', 'owner', 'conflict:' + pr.head, `PR #${pr.number} 冲突已满 15 分钟，合并 ${pr.base} 解冲突后复测`);
-        } else if (!blocked && !conflict && review && minutesBetween(pr.review_since, at) >= 30) {
+        } else if (!blockers.length && !conflict && review && minutesBetween(pr.review_since, at) >= 30) {
           add(child.ref, 'wake_owner', 'owner', 'local-review:' + pr.head, `PR #${pr.number} local-review 已等待 30 分钟，请派审查`);
         }
         continue;
