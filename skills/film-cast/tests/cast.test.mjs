@@ -8,7 +8,9 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { run } from '../scripts/lib/flow.mjs'
 
+const kit = { id: 'sample', channels: ['mivo-9', 'mj-web-9'], model: 'midjourney', version: '9' }
 const config = {
+  kit,
   directions: ['纸', '布', '木'].map(name => ({ name, ref: name + '.png' })),
   kind: '角色', outfits: ['甲', '乙'], details: ['左扣', '右袖'],
 }
@@ -42,7 +44,7 @@ function setup(t) {
   const add = (index, extra) => {
     const path = join(base, 'input.png')
     writeFileSync(path, pixel(++n))
-    return act('add', { index, path, prompt: '图' + n, model: 'test', checks,
+    return act('add', { index, path, prompt: '图' + n, model: 'midjourney', version: '9', channel: 'mivo-9', checks,
       anchor: act('status').lock, ...extra })
   }
   function lock() {
@@ -87,7 +89,8 @@ test('SC3 按两套服装、两处单侧细节和角度报缺，乱序补齐', t
   const { act, add, lock } = setup(t)
   assert.deepEqual(lock().missing, ['侧面', '背面', '表情·正面', '表情·斜侧',
     '服装·甲', '服装·乙', '特写·左扣', '特写·右袖'])
-  for (const i of [8, 3, 1, 2, 5]) add(i)
+  assert.equal(add(8).modelChecks[1], '缺图')
+  for (const i of [3, 1, 2, 5]) add(i)
   assert.throws(() => act('sheet'), /表情·斜侧、服装·乙、特写·左扣/)
   for (const i of [4, 6, 7]) add(i)
   assert.deepEqual(act('sheet').missing, [])
@@ -163,4 +166,86 @@ test('截断的 PNG 头报告格式错误', t => {
     writeFileSync(file, pixel(1).subarray(0, length))
     assert.throws(() => png(file), { ruleCode: 'INVALID_PNG', exitCode: 2 })
   }
+})
+
+test('SC1 缺套装不建目录，绑定后可恢复', t => {
+  const { dir, act } = setup(t)
+  const result = spawnSync(process.execPath,
+    [fileURLToPath(new URL('../scripts/cast.mjs', import.meta.url)), dir, 'start'],
+    { input: JSON.stringify({ ...config, kit: undefined }), encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /先建或绑定画风套装/)
+  for (const bad of [{ id: ' ' }, { channels: [] }, { channels: ['mivo-8.2'] }, { model: 'GPT' }])
+    assert.throws(() => act('start', { ...config, kit: { ...kit, ...bad } }), /套装/)
+  act('start', config)
+  assert.deepEqual(act('status').kit, kit)
+  assert.throws(() => act('bind', { kit }), /已绑定/)
+})
+
+test('SC2 核对实际模型、版本、通道，改口只对这一张有效', t => {
+  const { act, add } = setup(t)
+  act('start', config)
+  act('choose', choice)
+  const override = { quote: '这张用另一模型', message: 'm1' }
+  for (const bad of [{ model: 'GPT' }, { version: '8.2' }, { channel: 'other' },
+    { model: 'GPT', override: { ...override, quote: ' ' } },
+    { model: 'GPT', override: { quote: override.quote } }])
+    assert.throws(() => add(0, bad), /模型不符/)
+  for (const field of ['model', 'version', 'channel'])
+    assert.throws(() => add(0, { [field]: ' ', override }), /缺少/)
+  assert.deepEqual(act('status').images, [])
+  const front = add(0, { model: 'GPT', version: '1', channel: 'edit', override })
+  assert.deepEqual(act('status').images[0].override, override)
+  assert.equal(front.modelChecks[0], '用户改口')
+  act('lock', yes(front.images[0].sha))
+  assert.throws(() => add(1, { model: 'GPT' }), /模型不符/)
+  assert.equal(add(1, { channel: 'mj-web-9' }).modelChecks[1], '符合')
+})
+
+test('SC3 旧生成组补绑后报告存量不符，换图后可锁定', t => {
+  const { act, dir, add } = setup(t)
+  act('start', config)
+  act('choose', choice)
+  const front = add(0)
+  const head = join(dir, 'current')
+  const snapshot = JSON.parse(readFileSync(join(dir, readFileSync(head, 'utf8') + '.json')))
+  delete snapshot.kit
+  snapshot.images[0].model = 'GPT'
+  delete snapshot.images[0].channel
+  delete snapshot.images[0].version
+  const bytes = JSON.stringify(snapshot)
+  const id = createHash('sha256').update(bytes).digest('hex')
+  writeFileSync(join(dir, id + '.json'), bytes)
+  writeFileSync(head, id)
+  assert.throws(() => add(0), /套装/)
+  const approval = yes(front.images[0].sha)
+  assert.throws(() => act('lock', approval), /套装/)
+  act('bind', { kit })
+  assert.deepEqual(act('status').modelChecks, ['模型不符'])
+  assert.throws(() => act('lock', approval), /模型不符/)
+  const record = { sha: approval.sha, model: 'GPT', version: '1', channel: 'edit' }
+  assert.throws(() => act('supplement', { ...record, model: 'midjourney' }), /原模型/)
+  assert.throws(() => act('supplement', record), /模型不符/)
+  const fixed = act('supplement', { ...record, override: { quote: '保留旧图', message: 'm2' } })
+  assert.deepEqual(fixed.modelChecks, ['用户改口'])
+  assert.throws(() => act('supplement', record), /只能补录/)
+  assert.equal(act('lock', yes(add(0).images[0].sha)).phase, '补图')
+})
+
+test('仅显式允许 Mivo 改图的套装可在锁定后接收对应补图', t => {
+  const edit = { channel: 'mivo-edit', model: 'seedream', version: '5.5' }
+  const strict = setup(t)
+  strict.lock()
+  assert.throws(() => strict.add(1, edit), /模型不符/)
+  const { act, add } = setup(t)
+  act('start', { ...config, kit: { ...kit, channels: [...kit.channels, 'mivo-edit'] } })
+  act('choose', choice)
+  assert.throws(() => add(0, edit), /模型不符/)
+  act('lock', yes(add(0).images[0].sha))
+  assert.throws(() => add(2, { ...edit, model: 'GPT' }), /模型不符/)
+  assert.throws(() => add(2, { ...edit, version: '5' }), /模型不符/)
+  assert.deepEqual(add(2, edit).modelChecks, ['符合', '缺图', '符合'])
+  assert.deepEqual(act('status').modelChecks, ['符合', '缺图', '符合'])
+  for (const i of [1, 3, 4, 5, 6, 7, 8]) add(i, edit)
+  assert.deepEqual(act('sheet').missing, [])
 })
