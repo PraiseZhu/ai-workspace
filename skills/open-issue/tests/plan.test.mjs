@@ -526,7 +526,7 @@ test('检查与渲染都拒绝错误决策并定位到具体字段',()=>{
 });
 
 test('旧计划开单直接引用 GitHub 创建版，重跑不把更新时间当成首版',()=>{
-  const single={...plan,tasks:[plan.tasks[0]]};
+  const single={...plan,tasks:[{...plan.tasks[0],refs:'示例\n- [ ] SC99 参考文案'}]};
   const issues=[];
   let calls=0;
   const ref=REPO+'#10';

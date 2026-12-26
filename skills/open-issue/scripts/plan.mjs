@@ -283,9 +283,10 @@ export function create(plan,{apply=false,request=api,status=verify,sync=syncBoar
   const repos = new Map();
   // Only locators leave the issue. A retry can see a later body, never use it as the creation version.
   const bases = new Map();
-  function remember(repo,issue) {
+  function remember(repo,issue,id) {
     const ref=repo+'#'+issue.number;
-    const criteria=[...issue.body.matchAll(/^- \[[ xX]\] (SC\d+) /gm)].map(m=>m[1]);
+    const task=id==='root' ? plan.tasks[0] : plan.tasks.find(t=>'child-'+t.id===id);
+    const criteria=task.sc.map((_,i)=>'SC'+(i+1));
     bases.set(ref.toLowerCase(),{ref,version:issue.created_at || '待核',criteria,
       prohibitions:['不做','绝不能发生的事']});
   }
@@ -306,11 +307,11 @@ export function create(plan,{apply=false,request=api,status=verify,sync=syncBoar
         throw Error('请核对已有同名或同标记 issue '+title);
       if ((id !== 'root' || !preview.children.length) && found.body !== body+'\n\n'+mark)
         throw Error('子单有变动，请核对后继续 '+title);
-      if (id !== 'root' || !preview.children.length) remember(repo,found);
+      if (id !== 'root' || !preview.children.length) remember(repo,found,id);
       return found;
     }
     const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,plan.hold && 'hold'].filter(Boolean)});
-    if (id !== 'root' || !preview.children.length) remember(repo,{...made,body});
+    if (id !== 'root' || !preview.children.length) remember(repo,made,id);
     issues.push(made);
     return made;
   }

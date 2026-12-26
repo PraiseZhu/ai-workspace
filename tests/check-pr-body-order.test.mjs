@@ -226,10 +226,16 @@ test('双方同步换义、删除、合法修订与排版，按 GitHub 历史定
   const output=refresh(approved,[first,revised,approved]);
   assert.match(output,/SC1.*待验证 .*须复测/);
   assert.match(output,/验收变更.*2030-01-01.*2030-01-02/);
-  const retested=run(['set',ref,save('reviewed',output),'SC1','通过','`retest` → exit 0'],{task:approved});
-  assert.match(retested,/SC1 金额按元返回.*通过.*retest/);
   const opts={task:approved,history:[first,revised,approved]};
+  const again=['make',ref,'--refresh',save('pending',output)];
+  const oldFile=save('stale','SC1 | 通过 | `node test` → exit 0');
+  assert.equal(run([...again,'--evidence',oldFile],opts),output);
+  const forged=output.replace('待验证 | 原记录（须复测）：','通过 | ');
+  assert.equal(run(['make',ref,'--refresh',save('forged',forged)],opts),output);
+  const retested=run(['set',ref,save('reviewed',output),'SC1','通过','`retest` → exit 0'],opts);
+  assert.match(retested,/SC1 金额按元返回.*通过.*retest/);
   assert.equal(run(['make',ref,'--refresh',save('again',retested)],opts),retested);
+  assert.match(run(['make',ref,'--refresh',save('edited',retested.replace('`retest`','`old`'))],opts),/待验证 .*须复测/);
   const noNote=retested.replace(/^验收变更：.*$/m,'');
   assert.match(check(noNote,opts,null,'ready'),/验收变更.*SC1.*改写/);
   const restored=first.replace('金额按分返回','金额按厘返回');

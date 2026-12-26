@@ -6,7 +6,7 @@ make-pr-body.sh 和 check-pr-body.sh 都调这里：
         读 issue，打印按 templates/pr-body.md 预填的正文骨架。
   make  <owner/repo#号> --refresh <现有正文文件> [--evidence <证据文件>]
         issue 的 SC 改过之后用：同步前置版本和验收对照，保留人工段落。
-        每行的状态和证据依次取：证据文件 > 版本及原文不变的同编号行 > 「待验证 / —」。
+        未变项优先取证据文件，再取版本和原文不变的同编号行。变更项用 set 记录本版复测，缺证待核。
         证据文件每行一条：`SC<n> | 状态 | 证据`（也可用制表符分隔）。
   set   <owner/repo#号> <正文文件> SC<n> <状态> <单行证据> [--issue-file <文件>]
         核对整表左列后打印更新的正文，请重定向到新文件。
@@ -474,18 +474,20 @@ def normalized(text):
     return " ".join(text.replace("**", "").split())
 
 
-def change_prefix(ref):
-    return f"验收变更：{ref} 编辑历史，核对修订授权及复测证据。"
+# Per-row version metadata is only for reusing explicitly recorded test results.
+# Authorization still comes from the original decision, never the PR.
+RETEST = re.compile(r" <!-- retest:[a-f0-9]{64} -->$")
 
 
-def basis_changes(ref, history, scs, previous_notes=None):
-    affected, notes = set(), []
-    applied = previous_notes or []
+def retest_mark(ref, n, version, status, evidence):
+    if not version:
+        return ""
+    data = json.dumps([ref.lower(), n, version, status, evidence], ensure_ascii=False)
+    return " <!-- retest:" + hashlib.sha256(data.encode()).hexdigest() + " -->"
 
-    def already_applied(change):
-        notes.append(change)
-        return notes == applied[:len(notes)]
 
+def basis_changes(ref, history, scs):
+    affected, notes = {}, []
     previous = None
     for version, body in history:
         entries = select_issue_sc_tokens(body)
@@ -504,23 +506,22 @@ def basis_changes(ref, history, scs, previous_notes=None):
                 if old.get(n) == criteria.get(n):
                     continue
                 kind = "删除" if n not in criteria else "新增" if n not in old else "改写"
-                if already_applied(f"SC{n} {kind} {old_version} → {version}"):
-                    continue
-                affected.add(n)
+                notes.append(f"SC{n} {kind} {old_version} → {version}")
+                affected[n] = (version, criteria.get(n), limits)
                 # Historical text stays in the local, authorized comparison.
                 print(f"{ref} {old.get(n, '无')} → {criteria.get(n, '无')}", file=sys.stderr)
             for key in limits:
                 if bans[key] != limits[key]:
                     ids = dict.fromkeys([*old, *criteria])
-                    if already_applied(f"{key} {old_version} → {version} 影响 " + "、".join("SC"+n for n in ids)):
-                        continue
-                    affected.update(n for n, _ in scs)
+                    notes.append(f"{key} {old_version} → {version} 影响 " + "、".join("SC"+n for n in ids))
+                    for n in ids:
+                        affected[n] = (version, criteria.get(n), limits)
                     print(f"{key} {bans[key]} → {limits[key]}", file=sys.stderr)
         previous = version, criteria, limits
     if not history or not previous:
-        return {n for n, _ in scs}, [f"验收依据：{ref} 首版待核，按原职责回读来源，不能沿用旧授权或通过。"]
+        return dict.fromkeys(n for n, _ in scs), [f"验收依据：{ref} 首版待核，按原职责回读来源，不能沿用旧授权或通过。"]
     if notes:
-        return affected, [change_prefix(ref) + "；".join(notes)]
+        return affected, [f"验收变更：{ref} 编辑历史，核对修订授权及复测证据。" + "；".join(notes)]
     return affected, []
 
 
@@ -540,12 +541,7 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
             given = select_evidence(f.read().splitlines())
     issue, history = (issue_body_of(ref, issue_file), []) if issue_file else revision_history(ref)
     scs = select_issue_sc_tokens(issue)
-    # The cursor only avoids replaying already applied invalidations. It cannot
-    # grant approval or populate results. Derive every actual change from GitHub.
-    prefix = change_prefix(ref)
-    prior_notes = [line[len(prefix):] for line in lines[:start] if line.startswith(prefix)]
-    applied = prior_notes[0].split("；") if len(prior_notes) == 1 else []
-    affected, notes = basis_changes(ref, history, scs, applied)
+    affected, notes = basis_changes(ref, history, scs)
     previous = {normalized(cells[0]) for cells in map(to_row_cells, lines[start+2:end]) if cells}
     inputs = order_inputs(issue, ref)
     block = order_block(ref, issue, issue_file, inputs=inputs)
@@ -595,12 +591,20 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
     rows = []
     for n, text in scs:
         prior = old.get(n)
-        if prior and (changed or n in affected or normalized(to_cell(text)) not in previous):
-            old_text = prior[1].removeprefix("原记录（须复测）：")
-            prior = ("待验证", "—" if old_text in EMPTY_EVIDENCE else "原记录（须复测）：" + old_text)
         supplied = given.get(n)
-        if n in affected and supplied and old.get(n) == supplied:
-            supplied = None  # Reimporting the same result does not establish a retest.
+        invalid = changed or normalized(to_cell(text)) not in previous
+        if n in affected:
+            # Import files carry no revision. Never let one restore a stale pass.
+            if supplied:
+                print(f"SC{n} 变更后请用 set 记录本版复测结果", file=sys.stderr)
+                supplied = None
+            if prior:
+                plain = RETEST.sub("", prior[1])
+                mark = retest_mark(ref, n, affected[n], prior[0], plain)
+                invalid |= not mark or prior[1] != plain + mark
+        if prior and invalid:
+            old_text = RETEST.sub("", prior[1]).removeprefix("原记录（须复测）：")
+            prior = ("待验证", "—" if old_text in EMPTY_EVIDENCE else "原记录（须复测）：" + old_text)
         status, evidence = supplied or prior or ("待验证", "—")
         if n not in given and n not in old:
             print(f"⚠️  SC{n} 是新出现的，先填了「待验证」", file=sys.stderr)
@@ -618,7 +622,9 @@ def set_evidence(args):
     if not evidence.strip() or any(value.splitlines() != [value] for value in (status, evidence)):
         fail("证据不能为空，状态与证据不能跨行。下一步：使用单行文字，换行改用 <br>。")
 
-    originals = select_issue_sc_tokens(issue_body_of(ref, issue_file))
+    issue, history = (issue_body_of(ref, issue_file), []) if issue_file else revision_history(ref)
+    originals = select_issue_sc_tokens(issue)
+    affected, _ = basis_changes(ref, history, originals)
     expected = {f"SC{n}": to_cell(text) for n, text in originals}
     if not originals or len(expected) != len(originals) or sc not in expected:
         fail(f"issue 验收项缺失、重复或没有指定编号。下一步：核对 {ref} 中的 SC 编号。")
@@ -656,7 +662,9 @@ def set_evidence(args):
         fail(f"验收项不全。{hint}")
     i = rows[sc]
     ending = lines[i].removeprefix(lines[i].rstrip("\r\n"))
-    lines[i] = f"| {expected[sc]} | {status} | {to_cell(evidence)} |{ending}"
+    value = to_cell(evidence)
+    mark = retest_mark(ref, sc[2:], affected.get(sc[2:]), status, value)
+    lines[i] = f"| {expected[sc]} | {status} | {value}{mark} |{ending}"
     sys.stdout.write("".join(lines))
 
 
