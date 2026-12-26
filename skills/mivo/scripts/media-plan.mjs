@@ -7,6 +7,13 @@ const rules = JSON.parse(readFileSync(new URL('../config/media-routes.json', imp
 const fields = ['id','text','task','channel','refs','boundary','version','count','ratio','stop',
   'fee','visibility','instance','exactLogo','settings','requestedModel'];
 
+// JS callers can supply an omitted JSON field as an explicit undefined.
+function normalizeModel(value) {
+  if (!record(value) || !Object.hasOwn(value, 'requestedModel') || value.requestedModel !== undefined) return value;
+  const {requestedModel, ...rest} = value;
+  return rest;
+}
+
 function validatePlan(plan, route, fail) {
   if (!nonempty(plan.id) || !/^[a-zA-Z0-9_-]{1,96}$/.test(plan.id)) fail('id', 'invalid');
   for (const key of ['id','text','boundary','version','instance']) {
@@ -69,7 +76,7 @@ export function evaluateMediaPlan(input) {
   if (Object.keys(request).some(k => !['schema','intent','capability','actual','receipt','state'].includes(k))) {
     fail('request', 'unexpected');
   }
-  const intent = request.intent;
+  const intent = normalizeModel(request.intent);
   const route = record(intent) && nonempty(intent.task) && Object.hasOwn(rules.routes, intent.task)
     ? rules.routes[intent.task] : null;
   let plan = null;
@@ -81,9 +88,11 @@ export function evaluateMediaPlan(input) {
     checkCapability(plan, request.capability, fail);
     // Do not use untrusted property names in the redacted report.
     if (!differences.length) {
-      if (request.actual !== undefined) compare(plan, request.actual, 'actual', fail);
+      if (request.actual !== undefined) compare(plan, normalizeModel(request.actual), 'actual', fail);
       if (request.receipt !== undefined) {
-        compare({status:'completed', plan}, request.receipt, 'receipt', fail);
+        const receipt = request.receipt;
+        const observed = record(receipt) ? {...receipt, plan:normalizeModel(receipt.plan)} : receipt;
+        compare({status:'completed', plan}, observed, 'receipt', fail);
       }
     } else plan = null;
   }
