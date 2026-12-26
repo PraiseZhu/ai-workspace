@@ -7,7 +7,7 @@
  * `<Cindy data dir>/owners/<owner>/model-groups.json` and re-reads the file when it changes, so writing it is enough.
  *
  * Tracks a baseline per managed `praise-*` route in `.workspace-routes`: untouched routes follow repo updates and
- * deletions; hand-edited routes stay untouched and report drift. Video routes (`video-*`) append missing entries only.
+ * deletions; hand-edited routes stay untouched and report drift. Video routes (`video-*`) add missing entries and refresh managed notes.
  * CLI: node sync/apply-model-groups.mjs [--device <name>] [--dry-run] [--json] [--file <path>]
  * Use --expect <revision> with --file to bind a write to its preview.
  * Use --rollback <receipt.json> with --file to undo that file's changes.
@@ -594,7 +594,7 @@ export function selectAutoStrategyForDevice(spec, deviceName) {
   return { ...spec.autoStrategy };
 }
 
-// Keep the old signature for callers. Auto strategies are never written; appendOnlyRoutes (video-*) only fill gaps,
+// Keep the old signature for callers. Auto strategies are never written; appendOnlyRoutes (video-*) fill gaps and refresh notes,
 // while existing managed routes (praise-* / video-*) carrying banned Opus 5.6 candidates are safely stripped or blocked.
 export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, stateText = null, appendOnlyRoutes = []) {
   const plan = planRoutes(existing, routes, stateText, prefix);
@@ -602,9 +602,9 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, 
   let changed = plan.changed;
   const added = [...plan.added];
   const blocked = [...plan.blocked];
+  const refreshedNotes = [];
   if (Array.isArray(appendOnlyRoutes) && appendOnlyRoutes.length > 0) {
     const outRoutes = [...(config.routes ?? [])];
-    const existingIds = new Set(outRoutes.map(r => r?.id));
     const extraAdded = [];
     for (const route of appendOnlyRoutes) {
       if (!route || typeof route.id !== 'string') continue;
@@ -612,12 +612,23 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, 
         if (!blocked.includes(route.id)) blocked.push(route.id);
         continue;
       }
-      if (existingIds.has(route.id)) continue;
+      const matches = outRoutes.filter(r => r?.id === route.id);
+      if (matches.length) {
+        const [current] = matches;
+        if (matches.length !== 1 || current.parent) {
+          if (!plan.drift.includes(route.id)) plan.drift.push(route.id);
+          continue;
+        }
+        if (route.id.startsWith(VIDEO_ROUTE_PREFIX) && typeof route.note === 'string' && current.note !== route.note) {
+          outRoutes[outRoutes.indexOf(current)] = { ...current, note: route.note };
+          refreshedNotes.push(route.id);
+        }
+        continue;
+      }
       outRoutes.push(route);
-      existingIds.add(route.id);
       extraAdded.push(route.id);
     }
-    if (extraAdded.length > 0) {
+    if (extraAdded.length > 0 || refreshedNotes.length > 0) {
       if (outRoutes.filter(r => !r?.parent).length > LIMITS.routes) {
         throw new Error('合并后路由超过 Cindy 上限 32，不覆盖');
       }
@@ -642,6 +653,7 @@ export function mergeModelGroups(existing, routes, prefix, autoStrategy = null, 
   const audit = auditManagedRoutes(config, { prefixes: auditPrefixes });
   return {
     ...plan,
+    refreshedNotes,
     config,
     changed,
     added,
@@ -783,6 +795,7 @@ export function applyToFile(filePath, routes, prefix, {
         blocked: [],
         removed: [],
         updates: {},
+        refreshedNotes: [],
         sanitized: [],
         blockedReasons: [],
         audit: null,
@@ -800,7 +813,7 @@ export function applyToFile(filePath, routes, prefix, {
     added,
     drift,
     blocked,
-    updated: Object.keys(updates),
+    updated: [...Object.keys(updates), ...plan.refreshedNotes],
     removed,
     ...(sanitized.length ? { sanitized } : {}),
     ...(blockedReasons.length ? { blockedReasons } : {}),
