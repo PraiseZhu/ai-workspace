@@ -21,12 +21,12 @@ function addRecord(fixture, head) {
     fixture[commentsKey(11)].push({ id: 1, user: { login: LOGIN }, body: `<!-- approve-exec:event v1 ${JSON.stringify(record)} -->` });
 }
 
-function setup({ checked = true, head = NOW_HEAD, compare, baseCompare, ci = [{ name: 'test', bucket: 'pass' }] } = {}) {
+function setup({ currentFiles, checked = true, head = NOW_HEAD, compare, baseCompare, ci = [{ name: 'test', bucket: 'pass' }] } = {}) {
   const a = issue(11, '[子1/4] 指定位置新建不出范围', childBody({ scope: SCOPE }));
   const fixture = parentFixture();
   fixture[`api repos/${REPO}/issues/11`] = a;
   fixture[`api repos/${REPO}/pulls/5`] = { head: { sha: head }, base: { ref: 'main' }, state: 'open', draft: false, body: `任务 issue：${A}` };
-  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [...(compare?.files ?? []), { filename: 'src/canvas/feature.ts' }];
+  fixture[`api repos/${REPO}/pulls/5/files?per_page=100&page=1`] = [...(currentFiles ?? compare?.files ?? []), { filename: 'src/canvas/feature.ts' }];
   if (checked) addRecord(fixture, head);
   if (compare !== undefined) fixture[`api repos/${REPO}/compare/${ACCEPTED}...${head}`] = compare;
   // base 和判通过版本的对比（#117）：不给就是读不到，夹具会抛错。
@@ -303,4 +303,13 @@ test('复判只说明失效原因和重验路径，不新增检查', () => {
   assert.match(changed.refresh.reason, /原必测项/);
   assert.deepEqual(changed.checks.map(c => c.name), same.checks.map(c => c.name));
   assert.equal(run({ compare }).refresh.affected, null);
+});
+
+test('判通过后撤回自身改动，即使当前 PR 不再列出也要重验', () => {
+  const filename = 'src/canvas/withdrawn.ts';
+  const accepted = { filename, status: 'modified', patch: '+previous' };
+  const compare = { status: 'ahead', files: [{ ...accepted, patch: '-previous' }] };
+  const result = run({ currentFiles: [], compare, baseCompare: { files: [accepted] } });
+  assert.deepEqual(result.refresh.affected, [filename]);
+  assert.match(result.refresh.reason, /重验关联项/);
 });

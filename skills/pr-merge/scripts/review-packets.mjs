@@ -124,6 +124,28 @@ function workbenchGrayboxStep(repo, number, base) {
   }
 }
 
+// REST base.sha 和 GraphQL baseRefOid 都可能停在旧快照。一次取 PR 与分支当前指向。
+export function pullQuery(repo, number) {
+  const [owner, name] = repo.split('/')
+  return `query { repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) {
+    pullRequest(number:${Number(number)}) {
+      headRefOid baseRefName baseRef { name target { oid } }
+      body changedFiles merged mergeCommit { oid } state author { login }
+    }
+  } }`
+}
+
+export function livePull(response) {
+  const pr = response?.data?.repository?.pullRequest
+  if (response?.errors?.length || !SHA.test(pr?.headRefOid ?? '')) throw new Error('GitHub API 未返回有效的 PR head 或目标信息')
+  const ref = pr.baseRefName
+  const sha = pr.baseRef?.name === ref ? pr.baseRef?.target?.oid : null
+  return {
+    head: { sha: pr.headRefOid }, base: { ref, sha }, body: pr.body, changed_files: pr.changedFiles,
+    merged: pr.merged, merge_commit_sha: pr.mergeCommit?.oid, state: pr.state?.toLowerCase(), login: pr.author?.login,
+  }
+}
+
 export function readPr({ repo, pr }, { gh = runGh } = {}) {
   const raw = JSON.parse(gh(['api', `repos/${repo}/pulls/${pr}`]))
   const head = raw?.head?.sha
@@ -246,16 +268,23 @@ export function reconcileFindings({ repo, number, prevHead, prevFindings, settle
       r.trigger !== rows[0].trigger || r.impact !== rows[0].impact || r.baseline !== rows[0].baseline)
     const valid = decision && decisions.every(r => r.status === decision.status && text(r.reason) &&
       (r.status !== '已修' || text(r.retest)) &&
-      (r.head === head || r.validThrough === head ||
-       (inherited.has(r) && r.head === prevHead && r.validThrough == null)))
+      (inherited.has(r) && r !== decision || r.validThrough === head ||
+       (r.validThrough == null && (r.head === head || inherited.has(r) && r.head === prevHead))))
     // 新裁决须明确指向上轮的依据，同版出现相反意见仍待证。
     const closed = valid && !conflict && rows.every(r => decisions.includes(r) ||
       (r.head === prevHead && prevHead !== head && decision.resolves === r.evidence))
     const uncertain = conflict || decision || rows.some(r => r.status !== '未结')
     const status = closed ? decision.status : (uncertain ? '待证' : '未结')
-    items.push({ ...(closed ? decision : rows[0]), id, status, head, sourceHead: rows[0].sourceHead ?? rows[0].head,
-      ...(closed ? { decisionHead: decision.decisionHead ?? decision.head } : {}),
-      ...(!closed && rows.length > 1 ? { observations: [...new Set(rows.map(r => JSON.stringify(r)))].map(s => JSON.parse(s)) } : {}) })
+    const origin = { id, status, head, sourceHead: rows[0].sourceHead ?? rows[0].head }
+    if (closed) {
+      items.push({ ...decision, ...origin, decisionHead: decision.decisionHead ?? decision.head })
+    } else {
+      // 失效标记只属于原裁决。历史存为快照，不能阻止下一轮凭新复测结案。
+      const { trigger, evidence, impact, baseline } = rows[0]
+      const snapshots = rows.flatMap(({ observations = [], ...row }) => [...observations, row])
+      const observations = [...new Set(snapshots.map(r => JSON.stringify(r)))].map(s => JSON.parse(s))
+      items.push({ ...origin, trigger, evidence, impact, baseline, observations })
+    }
   }
   const record = { version: 1, repo, number, head, items }
   return { record, pending: [...legacy[0]].join('\n'), excluded: [...legacy[1]].join('\n') }

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { reviewBinding, computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
+import { livePull, pullQuery, reviewBinding, computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
 import { sign } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -79,9 +79,11 @@ function repoFromApiPath(path) {
 export function createGhGet({ exec = execFileSync, env = process.env, getToken } = {}) {
   const envCache = new Map()
   return (path, { paginate = false } = {}) => {
-    const args = ['api', '--hostname', 'github.com', path]
+    const number = /\/pulls\/(\d+)$/.exec(path)?.[1]
+    const args = ['api', '--hostname', 'github.com', number ? 'graphql' : path]
     if (paginate) args.push('--paginate', '--slurp')
     const repo = repoFromApiPath(path)
+    if (number) args.push('-f', 'query=' + pullQuery(repo, number))
     const owner = repo.split('/')[0]
     let childEnv
     if (!owner) {
@@ -95,9 +97,10 @@ export function createGhGet({ exec = execFileSync, env = process.env, getToken }
       childEnv = envCache.get(key)
     }
     try {
-      return JSON.parse(exec('gh', args, {
+      const response = JSON.parse(exec('gh', args, {
         encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, env: childEnv,
       }))
+      return number ? livePull(response) : response
     } catch {
       throw new Error('gh api 读取 PR 或检查失败；请核对 GitHub 登录与仓库读取权限')
     }
@@ -139,7 +142,7 @@ async function github(fetcher, method, path, token, body) {
       throw new Error(`${label} 请求失败或超时：${reason}`)
     }
     await response.body?.cancel().catch(() => {})
-    if (canRetry && method === 'GET' && [502, 503, 504].includes(response.status)) continue
+    if (canRetry && (method === 'GET' || path === '/graphql') && [502, 503, 504].includes(response.status)) continue
     throw new Error(`${label} 返回 HTTP ${response.status}`)
   }
 }
@@ -868,7 +871,7 @@ export async function main(argv = process.argv.slice(2), {
   const token = await appToken(fetcher, env, repo)
   const getWithApp = (path) => github(fetcher, 'GET', path, token)
   const assertHead = async () => {
-    const pull = await getWithApp(pullPath)
+    const pull = livePull(await github(fetcher, 'POST', '/graphql', token, { query: pullQuery(repo, pr) }))
     const current = pull?.head?.sha
     if (current !== head) throw new Error(`拒绝写入：审查 head ${head}，PR 当前 head ${current}`)
     if (!SHA.test(pull.base?.sha) || !pull.base.ref) throw new Error('缺 PR 基线')

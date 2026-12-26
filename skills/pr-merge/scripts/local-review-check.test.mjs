@@ -198,14 +198,15 @@ function fakeGithub({ repo = REPO, head, checks = [run()], heads = [HEAD, HEAD],
         return Response.json({ token: 'fixture-installation-token' }, { status: 201 })
       }
       assert.equal(auth, 'Bearer fixture-installation-token')
-      if (pathname === pullPath) {
-        assert.equal(method, 'GET')
-        return Response.json({
-          head: { sha: heads[headReads++] },
-          base: { ref: 'main', sha: OTHER_HEAD },
-          body: pullBody,
-          ...(changedFiles !== undefined ? { changed_files: changedFiles } : {}),
-        })
+      if (pathname === '/graphql') {
+        assert.equal(method, 'POST')
+        assert.match(body.query, /baseRef \{ name target \{ oid/)
+        assert.match(body.query, /pullRequest\(number:42\)/)
+        return Response.json({ data: { repository: { pullRequest: {
+          headRefOid: heads[headReads++], baseRefOid: 'd'.repeat(40),
+          baseRefName: 'main', baseRef: { name: 'main', target: { oid: OTHER_HEAD } },
+          body: pullBody, changedFiles,
+        } } } })
       }
       if (pathname === `${pullPath}/files`) {
         assert.equal(method, 'GET')
@@ -661,7 +662,7 @@ test('#192 SC1/SC4 local-review-check 读取走 PraiseWatch，makecindy/cindy �
   const exec = (bin, args, opts) => {
     seen.push({ bin, args, env: opts.env })
     const apiPath = args[3]
-    if (apiPath.includes('/pulls/')) return JSON.stringify({ head: { sha: HEAD } })
+    if (apiPath === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { headRefOid: HEAD } } } })
     if (apiPath.includes('/check-runs')) return JSON.stringify({ check_runs: [run()] })
     if (apiPath.includes('/events')) return JSON.stringify([[]])
     throw new Error(`unexpected ${apiPath}`)
@@ -1447,8 +1448,12 @@ test('登记期间换目标或换基线不写成功', async t => {
     let reads = 0
     await assert.rejects(api.invoke(async (url, opts) => {
       const response = await api.fetcher(url, opts)
-      if (new URL(url).pathname !== PULL_PATH || ++reads !== 2) return response
-      return Response.json({ ...await response.json(), base })
+      if (new URL(url).pathname !== '/graphql' || ++reads !== 2) return response
+      const payload = await response.json()
+      const pr = payload.data.repository.pullRequest
+      pr.baseRefName = base.ref
+      pr.baseRef = { name: base.ref, target: { oid: base.sha } }
+      return Response.json(payload)
     }), /基线已变化/)
     assert.equal(api.writes.length, 0)
   }
@@ -1464,11 +1469,17 @@ test('登记后按实际受测对象复核，换接口只列相关路径，缺�
   async function read({ ref = 'main', sha = OTHER_HEAD, paths, summary = output.summary, merged = false, current = head } = {}) {
     let calls = 0
     const result = await main(['read', ...COMMON], {
-      get(path) {
+      get: createGhGet({ getToken: () => 'fixture', exec(bin, args) {
         calls++
-        if (path === PULL_PATH) return { head: { sha: current }, base: { ref, sha }, merged, merge_commit_sha: next }
-        return { check_runs: [run({ head_sha: head, external_id: 'tier=full', status: 'completed', conclusion: 'success', output: { summary } })] }
-      },
+        if (args[3] === 'graphql') {
+          assert.match(args.at(-1), /baseRef \{ name target \{ oid/)
+          return JSON.stringify({ data: { repository: { pullRequest: {
+            headRefOid: current, baseRefOid: OTHER_HEAD, baseRefName: ref,
+            baseRef: { name: ref, target: { oid: sha } }, merged, mergeCommit: { oid: next },
+          } } } })
+        }
+        return JSON.stringify({ check_runs: [run({ head_sha: head, external_id: 'tier=full', status: 'completed', conclusion: 'success', output: { summary } })] })
+      } }),
       compare(a, b) {
         compares++
         assert.deepEqual([a, b], [OTHER_HEAD, next])
@@ -1487,6 +1498,7 @@ test('登记后按实际受测对象复核，换接口只列相关路径，缺�
   assert.equal((await read({ merged: true })).mergedSha, next)
   assert.equal((await read({ current: next })).tier, null)
   assert.equal((await read({ ref: 'integration/sample' })).conclusion, null)
+  assert.equal((await read({ sha: null })).conclusion, null)
   assert.equal(compares, 0)
   assert.equal((await read({ sha: next, paths: ['docs/notes/intro.md'] })).conclusion, 'success')
   const changed = await read({ sha: next, paths: ['src/api.ts', 'docs/notes/intro.md'] })

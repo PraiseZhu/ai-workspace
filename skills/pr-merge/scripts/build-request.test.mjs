@@ -11,8 +11,18 @@ const MIVO_REPO = 'xindong/mivo-canvas-plugin'
 
 // 测试替身 gh：prs 按 "owner/repo#n" 给出 PR 信息；calls 记下每次调用的参数
 function fakeGh({ prs = {} } = {}) {
-  const gh = (args) => {
+  const gh = (args, repo) => {
     gh.calls.push(args)
+    if (args[1] === 'graphql') {
+      assert.match(args.at(-1), /baseRef \{ name target \{ oid/)
+      const number = /pullRequest\(number:(\d+)\)/.exec(args.at(-1))[1]
+      const pr = prs[repo + '#' + number]
+      return JSON.stringify({ data: { repository: { pullRequest: {
+        author: { login: pr.login }, state: pr.state.toUpperCase(), headRefOid: pr.head, baseRefOid: 'b'.repeat(40),
+        baseRefName: pr.base.ref, baseRef: { name: pr.base.ref, target: { oid: pr.base.sha } },
+        merged: pr.merged, mergeCommit: { oid: pr.merge },
+      } } } })
+    }
     const m = args[1].match(/^repos\/(.+)\/pulls\/(\d+)$/)
     if (!m) throw new Error(`unexpected gh ${args.join(' ')}`)
     return JSON.stringify(prs[`${m[1]}#${m[2]}`] ?? { login: 'PraiseZhu', state: 'open', merged: false, head: HEAD })
@@ -473,6 +483,7 @@ test('恢复直接请求只引用当前目标的实测记录，不改变授权�
   assert.equal(run({}).direct[0].review, undefined)
   assert.deepEqual(run({ review }).direct[0].review.evidence, evidence)
   assert.equal(run({ review }, { base: { ...base, ref: 'main' } }).direct[0].review.evidence, null)
+  assert.equal(run({ review }, { base: { ...base, sha: 'c'.repeat(40) } }).direct[0].review.evidence, null)
   assert.equal(run({ review: { ...review, conclusion: null } }).direct[0].review.evidence, null)
   assert.equal(run({ review, lead_verdict: { verdict: '通过', head: HEAD } }, { head: base.sha }).direct.length, 0)
   assert.equal(run({ review }, { merged: true, merge: base.sha }).returned[0].mergedSha, base.sha)

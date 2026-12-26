@@ -527,6 +527,13 @@ test('按编号继承，重复意见合并，失效或冲突不能清空必修�
   assert.match(closed.e2e, /case-1 通过/)
   assert.equal(packet(closed.findings, []).findings.items[0].status, '已修')
   const next = 'c'.repeat(40)
+  const limited = packet([], [{ ...fixed, validThrough: HEAD }]).findings
+  assert.equal(packet(limited, [], next, HEAD).findings.items[0].status, '待证')
+  const renewed = packet(limited, [{ ...fixed, head: next, validThrough: next }], next, HEAD)
+  assert.equal(renewed.findings.items[0].status, '已修')
+  const invalid = packet([], [{ ...fixed, invalidated: true }]).findings
+  assert.equal(invalid.items[0].status, '待证')
+  assert.equal(packet(invalid, [{ ...fixed, head: next }], next, HEAD).findings.items[0].status, '已修')
   const inherited = packet(closed.findings, [], next, HEAD).findings
   assert.equal(inherited.items[0].status, '已修')
   assert.equal(inherited.items[0].decisionHead, HEAD)

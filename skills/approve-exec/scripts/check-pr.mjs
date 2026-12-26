@@ -245,8 +245,12 @@ function recheck({ refresh, gh, checks, repo, ref, sections, prOwnFiles, pr, acc
   const own = filterRecheckOwnFiles({ comparedFiles: cmp.files, prOwnFiles, acceptedBaseFiles });
   const changed = own.files;
   if (acceptedBaseFiles && cmp.files.length < 300 && acceptedBaseFiles.length < 300) {
-    refresh.affected = [...new Set(changed.flatMap(f => [f.previous_filename, f.filename].filter(Boolean)))];
-    refresh.reason = changed.length ? '补丁变化，重验关联项及原必测项' : '未发现自身补丁变化，保留原必测项';
+    const paths = f => [f.previous_filename, f.filename].filter(Boolean);
+    const previous = new Set(acceptedBaseFiles.flatMap(paths));
+    const current = new Set(prOwnFiles.flatMap(paths));
+    const withdrawn = cmp.files.filter(f => paths(f).some(path => previous.has(path) && !current.has(path)));
+    refresh.affected = [...new Set([...changed, ...withdrawn].flatMap(paths))];
+    refresh.reason = refresh.affected.length ? '补丁变化，重验关联项及原必测项' : '未发现自身补丁变化，保留原必测项';
   }
   const syncNote = own.syncedCount > 0 ? `（已排除同步目标分支带进来的 ${own.syncedCount} 个文件）` : '';
 
