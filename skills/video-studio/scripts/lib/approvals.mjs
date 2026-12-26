@@ -28,6 +28,7 @@ import {
   egressRules,
   readFilm,
   readJsonFile,
+  readLegacyMigration,
   readShots,
   sha256File,
   sha256Json,
@@ -705,8 +706,13 @@ function modelFields(dir, gate, shot, model, fallbacks, budget) {
 }
 
 // 旧批准不含 production，继续用原签名域验签。新片从模板的空 approved_model 开始。
-function lockedDraft(film) {
-  return { style: film.style, characters: film.characters, egress: egressRules(film) };
+function lockedDraft(film, migration = null) {
+  return {
+    style: film.style,
+    characters: film.characters,
+    egress: egressRules(film),
+    ...(migration ? { legacy_migrate: true, film_sha256: migration.film_sha256 } : {}),
+  };
 }
 
 // 以外部签名副本为准。退回不会取消新片模式，也不撤销之前已经通过的开拍批准。
@@ -811,8 +817,14 @@ export function createGateRequest(
   const film = readFilm(dir);
   const codename = assertSafeCodename(film.codename);
 
+  const migration = readLegacyMigration(dir, { film });
+  const isLegacyOpening = Boolean(migration) && cleanGate === 'g0';
+
   let animaticRel = null;
   const effectiveExtraFiles = [...files];
+  if (isLegacyOpening) {
+    effectiveExtraFiles.push('film.json');
+  }
   if (animatic && String(animatic).trim()) {
     const absAnimatic = resolveFilmSubpath(dir, String(animatic).trim());
     animaticRel = toPosixRel(dir, absAnimatic);
@@ -824,8 +836,22 @@ export function createGateRequest(
   const covered = collectCoveredFiles(dir, { packDir, files: effectiveExtraFiles });
   const normalizedBudget = normalizeBudgetSpec(budget);
   const modern = productionGate(dir, film, cleanGate, { env, configPath, pubPath });
-  const opening = cleanGate === 'g0' && (modern || !!videoModel);
-  const normalizedVideoModel = normalizeVideoModel(videoModel || (opening ? film.video?.default_model || 'minimax-h3' : null));
+  const opening = cleanGate === 'g0' && (modern || isLegacyOpening || !!videoModel);
+  let requestedModel;
+  if (isLegacyOpening) {
+    const explicitFilmModel = extractFilmApprovedVideoModel(film);
+    requestedModel = videoModel || explicitFilmModel;
+    if (!requestedModel) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'MISSING_VIDEO_MODEL',
+        '迁入片 g0 请求必须显式写明已批视频模型（--video-model 或 film.json.video.approved_model）',
+      );
+    }
+  } else {
+    requestedModel = videoModel || (opening ? film.video?.default_model || 'minimax-h3' : null);
+  }
+  const normalizedVideoModel = normalizeVideoModel(requestedModel);
   if (opening) fallbackModels ??= film.video?.fallback_models ?? [];
   const models = modelFields(dir, opening ? 'g1' : cleanGate, shot, normalizedVideoModel,
     cleanGate === 'g1' ? fallbackModels ?? film.video?.fallback_models ?? [] : fallbackModels, normalizedBudget);
@@ -884,7 +910,7 @@ export function createGateRequest(
     film_codename: codename,
     scope_sha256: scopeSha,
     ...models,
-    ...(opening ? { production: lockedDraft(film) } : {}),
+    ...(opening ? { production: lockedDraft(film, isLegacyOpening ? migration : null) } : {}),
     ...(cleanGate === 'egress' ? { egress_sha256: sha256Json(egressRules(film)) } : {}),
     pack_dir: covered.packDirRel,
     files: covered.files,
@@ -1005,7 +1031,7 @@ export function signGateRequest(
     budget = null,
     videoModel = null,
   } = {},
-  { env = process.env, configPath } = {},
+  { env = process.env, configPath, pubPath } = {},
 ) {
   // Always verify signing key availability first (SC2: exit 3 NO_SIGNING_KEY).
   const { privateKey, keyFingerprint } = loadSigningPrivateKey({ env, configPath });
@@ -1116,10 +1142,16 @@ export function signGateRequest(
   if (cleanGate === 'shotmodel' && mergedVideoModel !== request.video_model) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SHOT_MODEL', '单镜头签名必须与请求的模型一致');
   }
-  const modern = productionGate(dir, film, cleanGate, { env, configPath });
-  if ((modern && cleanGate === 'g0' && !request.production) ||
+  const migration = readLegacyMigration(dir, { film });
+  const isLegacyOpening = Boolean(migration) && cleanGate === 'g0';
+  const modern = productionGate(dir, film, cleanGate, { env, configPath, pubPath });
+  const expectedDraft = lockedDraft(film, request.production?.legacy_migrate || isLegacyOpening ? migration : null);
+  if (((modern || isLegacyOpening) && cleanGate === 'g0' && !request.production) ||
+      (isLegacyOpening && (!request.production?.legacy_migrate ||
+        !requestFiles.some((f) => f.path === 'film.json') ||
+        !requestFiles.some((f) => f.path !== 'film.json'))) ||
       (request.production && (cleanGate !== 'g0' || !mergedVideoModel || mergedVideoModel !== request.video_model ||
-        sha256Json(request.production) !== sha256Json(lockedDraft(film)))))
+        sha256Json(request.production) !== sha256Json(expectedDraft))))
     throw new VsError(2, 'DRAFT_CHANGED', '开拍定稿已变动，请重新确认');
   const models = modelFields(dir, request.production ? 'g1' : cleanGate, request.shot, mergedVideoModel,
     request.fallback_models ?? (cleanGate === 'g1' ? [] : null), mergedBudget);
@@ -1232,6 +1264,7 @@ export function signGateRequest(
   // persist film.json.video.approved_model so film.json reflects the signed decision.
   let filmModelUpdated = false;
   if (
+    !migration &&
     cleanDecision === 'pass' &&
     cleanGate !== 'shotmodel' && mergedVideoModel &&
     !requestFiles.some((f) => f.path === 'film.json')
@@ -1589,8 +1622,21 @@ export function verifyApprovalFile(
         approval_file: relApproval,
       });
     }
-    if (payload.production && sha256Json(payload.production) !== sha256Json(lockedDraft(film)))
-      throw notApproved('FINGERPRINT_MISMATCH', '开拍定稿变动，请用户重新确认', { gate: effectiveGate });
+    if (payload.production) {
+      let expectedMigration = null;
+      if (payload.production.legacy_migrate) {
+        if (!Array.isArray(payload.files) || !payload.files.some((f) => f?.path === 'film.json')) {
+          throw notApproved('FINGERPRINT_MISMATCH', '迁入片开拍批准未覆盖 film.json 指纹', { gate: effectiveGate });
+        }
+        try {
+          expectedMigration = readLegacyMigration(dir, { film, required: true });
+        } catch (err) {
+          throw notApproved('FINGERPRINT_MISMATCH', `迁入标记校验失败：${err.message}`, { gate: effectiveGate });
+        }
+      }
+      if (sha256Json(payload.production) !== sha256Json(lockedDraft(film, expectedMigration)))
+        throw notApproved('FINGERPRINT_MISMATCH', '开拍定稿变动，请用户重新确认', { gate: effectiveGate });
+    }
     if (effectiveGate === 'egress' && payload.egress_sha256 !== undefined &&
         payload.egress_sha256 !== sha256Json(egressRules(readFilm(dir)))) {
       throw notApproved('FINGERPRINT_MISMATCH', '外传规则已变化，请重新批准', { gate: effectiveGate });

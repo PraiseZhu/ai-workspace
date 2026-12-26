@@ -267,3 +267,119 @@ test('开拍拒绝路径穿越、软链、空白确认、无效比例与仓库�
   writeFileSync(approved,JSON.stringify(data));
   assert.throws(() => open(input,assert.fail), /关键分镜/);
 });
+
+import { fileURLToPath } from 'node:url';
+import { check } from '../scripts/roll.mjs';
+import { adoptProject } from '../../video-studio/scripts/lib/film.mjs';
+
+const ROLL_CLI = fileURLToPath(new URL('../scripts/roll.mjs', import.meta.url));
+
+test('SC4 roll check 接受迁入版分镜和已有片子目录；触发词「开工」或代号与 film.json 不一致时退出 1', { skip: noVideo }, (t) => {
+  mkdirSync('_tmp', { recursive: true });
+  const root = mkdtempSync(resolve('_tmp', 'roll-migrate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const filmDir = join(root, 'legacy-film');
+  mkdirSync(filmDir, { recursive: true });
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify({
+    schema: 1,
+    title: 'Legacy Demo',
+    codename: 'legacy-demo',
+    duration_sec: 10,
+    aspect: '16:9',
+    fps: 24,
+    resolution: '1920x1080',
+    egress_allowlist: [{ pattern: 'refs/photos/**', services: ['mivo'] }],
+    status: 'active',
+  }, null, 2));
+  adoptProject({ projectDir: filmDir, legacyMigrate: true });
+
+  const img1 = join(root, 'f1.png');
+  const img2 = join(root, 'f2.png');
+  const movie = join(root, 'rough.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=64x64', '-frames:v', '1', img1]);
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x64', '-frames:v', '1', img2]);
+  execFileSync('ffmpeg', [
+    '-v', 'error',
+    '-f', 'lavfi', '-i', 'color=c=green:s=64x64:d=2',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac',
+    movie,
+  ]);
+
+  const migratedBoard = join(filmDir, 'board', 'v1');
+  run('migrate', migratedBoard, {
+    source: '旧片迁入：legacy-demo',
+    script: {
+      shots: [
+        { id: 'S01', scene: 'SC01', action: '镜头一', seconds: 5, lines: [] },
+        { id: 'S02', scene: 'SC01', action: '镜头二', seconds: 5, lines: [] },
+      ],
+    },
+    frames: [
+      { id: 'S01', images: [{ file: img1, final: true }] },
+      { id: 'S02', images: [{ file: img2, final: true }] },
+    ],
+    segments: [{ scene: 'SC01', ids: ['S01', 'S02'], start_sec: 0, end_sec: 10, duration_sec: 10 }],
+    movie,
+    approval: { approved: true, version: 1, record: '模拟用户确认迁入版分镜' },
+  });
+
+  const makeCast = (kind) => {
+    const folder = join(filmDir, 'cast', kind);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'asset.png'), 'demo-cast-' + kind);
+    const sha = hash('demo-cast-' + kind);
+    writeFileSync(join(folder, 'manifest.json'), JSON.stringify({
+      kind,
+      phase: '已定稿',
+      labels: ['正面'],
+      acceptance: { reply: '通过', sha },
+      preview: { file: 'asset.png' },
+      images: [{ file: 'asset.png', sha }],
+    }));
+    return folder;
+  };
+
+  const validInput = {
+    text: '开拍',
+    repo: 'demo/legacy-film',
+    film: filmDir,
+    board: migratedBoard,
+    code: 'legacy-demo',
+    spec: { model: 'minimax-h3', aspect: '16:9' },
+    newModel: false,
+    newStyle: false,
+    character: makeCast('角色'),
+    props: makeCast('道具'),
+    scene: makeCast('场景'),
+  };
+
+  const runCli = (payload) => {
+    const file = join(root, `roll-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(file, JSON.stringify(payload), 'utf8');
+    return spawnSync(process.execPath, [ROLL_CLI, 'check', file], { encoding: 'utf8' });
+  };
+
+  // 独立「开拍」+ 迁入版分镜 + 已有片子目录通过
+  const okCli = runCli(validInput);
+  assert.equal(okCli.status, 0, okCli.stderr + okCli.stdout);
+  const parsed = JSON.parse(okCli.stdout);
+  assert.equal(parsed.code, 'legacy-demo');
+  assert.equal(parsed.revision, 'v1');
+  assert.equal(parsed.film, filmDir);
+  assert.equal(parsed.segments.length, 1);
+
+  // 触发词是「开工」时退出 1
+  const wrongTrigger = runCli({ ...validInput, text: '开工' });
+  assert.equal(wrongTrigger.status, 1);
+
+  // 代号与 film.json 不一致时退出 1
+  const wrongCode = runCli({ ...validInput, code: 'other-film' });
+  assert.equal(wrongCode.status, 1);
+
+  // 已有片子目录缺少 film.json 时拒绝
+  const emptyDir = join(root, 'no-film-json');
+  mkdirSync(emptyDir);
+  assert.throws(() => check({ ...validInput, film: emptyDir }), /film\.json/);
+});

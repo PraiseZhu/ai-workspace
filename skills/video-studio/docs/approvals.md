@@ -6,6 +6,14 @@ BUILD 用 `gate request --gate g0 --video-model <首选> --fallback-models <备�
 
 中间由主控运行 `scope --film <目录> --decision scope --actor <主控> --basis <依据>`，决定可选 scope、shotmodel、repair、image。lead-decisions.jsonl 记录决定人、时间、依据、开拍批准和当前范围，不替代签名。真人照片只能发给白名单中唯一的 Mivo，新增外部服务一律拒绝。
 
+## 迁入片新版 g0 与旧批准的关系
+
+经 `adopt --legacy-migrate` 接入新流程的旧片（存在有效的 `legacy-migration.json`），在不重签旧 `g1`、`budget`、`scope`、`egress` 的前提下，可申请并签署带 `production` 的新版 `g0`：
+
+- **请求与覆盖清单**：`gate request --film <片子目录> --gate g0 --pack <定稿材料目录> [--file <材料> ...] [--video-model <已批模型>]` 会自动把原 `film.json` 连同定稿材料一起纳入 `files` 指纹清单，在 `production` 中写入 `legacy_migrate: true` 与 `film_sha256`，并显式记录已批视频模型（优先取 `--video-model`，未传时仅读取 `film.json.video.approved_model`，不回退到 `default_model`；两者均无或冲突时拒绝）。
+- **签名不改 `film.json`**：`gate sign` 校验请求包含 `production.legacy_migrate`、覆盖 `film.json` 及定稿材料且未漂移，仅在 `approvals/` 与外部副本目录写入新版本 `g0-v<N>.json`，绝不修改原 `film.json`。
+- **与旧批准的关系**：新版 `g0` 生效后，原有 `g1`、`budget`、`scope`、`egress` 签名与外部副本继续按原规则验签通过；旧升档名额凭证（`scope-v*.json` 覆盖的 `scope.json` `upgrade_slot_adjustments`）、外传限制与既有双路验片约定均不被新版 `g0` 替代或放宽，超出旧名额的升档仍被拒绝。修改原 `film.json`、删改 `legacy-migration.json` 或改动定稿材料均会导致新版 `g0` 验签报 `FINGERPRINT_MISMATCH`。
+
 ## 旧版签字与存量片兼容说明
 
 模块文件：`scripts/lib/approvals.mjs`、`scripts/lib/budget.mjs`、`scripts/commands/gate.mjs`、`scripts/lib/orders.mjs`、`config/budget.default.json`。
