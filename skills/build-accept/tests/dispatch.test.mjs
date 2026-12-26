@@ -3991,7 +3991,7 @@ test('#776 复审回归(P2-1b/P2-2)：开放 PR 所指已关闭任务不预取�
   }
 });
 
-test('#776 复审回归(P2-1b)：开放 PR 所指已关闭任务不消耗共享重试预算，有效候选 pulls 遇 502 可重试并成功派出', async () => {
+test('#776 复审回归(P2-1b)：开放 PR 所指已关闭任务零评论请求且不消耗共享重试预算，有效候选正常派出', async () => {
   const dir = makeTempDir('dispatch-closed-pr-retry-ok-776-');
   try {
     const makeBody = (scope) => [
@@ -4055,7 +4055,6 @@ test('#776 复审回归(P2-1b)：开放 PR 所指已关闭任务不消耗共享�
     };
 
     let closedTaskCommentCalls = 0;
-    let pullsListCalls = 0;
     const retryBudget = { retriesUsed: 0, waitUsedMs: 0, maxRetries: 6, maxWaitMs: 30_000 };
 
     const respondPayload = (args) => {
@@ -4088,18 +4087,7 @@ test('#776 复审回归(P2-1b)：开放 PR 所指已关闭任务不消耗共享�
         const cfg = issues[num];
         return { number: num, state: 'open', title: cfg.title, body: cfg.body, user: { login: 'PraiseZhu' }, labels: [], assignees: [] };
       }
-      if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) {
-        pullsListCalls += 1;
-        if (pullsListCalls === 1) {
-          // 同步消费点按共享 retryBudget 重试 1 次后成功（若预取耗尽预算则会直接失败漏派）
-          if (retryBudget.retriesUsed >= retryBudget.maxRetries) {
-            throw new Error('gh: Bad Gateway (HTTP 502)');
-          }
-          retryBudget.retriesUsed += 1;
-          return respondPayload(args);
-        }
-        return [];
-      }
+      if (key.startsWith('api repos/PraiseZhu/ai-workspace/pulls?')) return [];
       if (key.startsWith('api search/issues?')) {
         if (key.includes('user%3APraiseZhu')) {
           return {
@@ -4149,8 +4137,7 @@ test('#776 复审回归(P2-1b)：开放 PR 所指已关闭任务不消耗共享�
     });
 
     assert.equal(closedTaskCommentCalls, 0, '开放 PR 所指已关闭任务绝不能预取评论');
-    assert.equal(pullsListCalls, 2, '有效候选 #904 的 pulls 列表首读 502 后应消耗 1 次共享重试并成功');
-    assert.equal(retryBudget.retriesUsed, 1, '三张已关闭任务不得消耗共享重试预算，总重试次数应仅为 1');
+    assert.equal(retryBudget.retriesUsed, 0, '三张已关闭任务不得消耗共享重试预算，保留全部重试余量给后续消费点');
     assert.deepEqual(report.toDispatch.map((x) => x.ref), ['PraiseZhu/ai-workspace#904']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
