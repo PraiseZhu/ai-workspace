@@ -52,12 +52,13 @@ function makeReadbackStore(rootDir) {
         version: 'v1',
         size: buf.length,
         md5: md5Buffer(buf),
+        checked_at: new Date().toISOString(),
         ...meta,
       };
       return objects[objectId];
     },
     state(extra = {}) {
-      return { network_available: true, objects: { ...objects }, ...extra };
+      return { network_available: true, checked_at: new Date().toISOString(), objects: { ...objects }, ...extra };
     },
   };
 }
@@ -1223,6 +1224,232 @@ test('R2 回归：--approve-reclaim=false 拒删、打开句柄/相对跨项/回
     writeFileSync(fakeAccSrc, JSON.stringify({ verdict: 'fail' }));
     linkSync(fakeAccSrc, join(f.filmDir, 'acceptance', 'accept-99.json'));
     assert.throws(() => readLatestAcceptResult(f.filmDir), { ruleCode: 'ACCEPT_RECORD_CORRUPT' });
+    rmSync(join(f.filmDir, 'acceptance', 'accept-99.json'), { force: true });
+
+    // 9. R3 P1-1..P1-5 回归（基于最新 g3-v2 恢复索引）：
+    const manifestDeliveryV2 = { ...manifestDelivery, manifest_id: 'arc-r3-deliv-v2', project_version: 'g3-v2' };
+
+    // (b) 快照与对象均缺失 checked_at / fetched_at 必须 fail-closed（REMOTE_STATE_STALE）
+    const noTsObj = { ...store.state().objects['drv-r2-deliv'] };
+    delete noTsObj.checked_at;
+    delete noTsObj.fetched_at;
+    const noTsState = { network_available: true, objects: { 'drv-r2-deliv': noTsObj } };
+    const noTsRes = verifyArchiveManifest(f.filmDir, { manifest: manifestDeliveryV2, readbackDir: store.dir, remoteState: noTsState, env: f.env });
+    assert.equal(noTsRes.ok, false);
+    assert.equal(noTsRes.failures[0].code, 'REMOTE_STATE_STALE');
+
+    const okResV2 = verifyArchiveManifest(f.filmDir, { manifest: manifestDeliveryV2, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(okResV2.ok, true, JSON.stringify(okResV2.failures));
+
+    // (a) CLI --approve-reclaim false（位置参数）拒绝并保留原件
+    const posApprove = f.runVs(
+      ['storage', 'reclaim-exec', '--film', f.filmDir, '--index', okResV2.detached_index_path, '--readback-dir', store.dir, '--remote-state', stateFile, '--approve-reclaim', 'false', '--json'],
+      f.env,
+    );
+    assert.notEqual(posApprove.status, 0, posApprove.stdout + posApprove.stderr);
+    assert.equal(JSON.parse(posApprove.stdout).code, 'UNEXPECTED_POSITIONAL_ARGS');
+    assert.equal(existsSync(delivAbs), true);
+
+    // (c) 第 3 次 statRemote 返回 placeholder=true 时必须拦截（PLACEHOLDER_REMOTE）
+    const r3Plan = previewReclaim(f.filmDir, { indexPath: okResV2.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    assert.equal(r3Plan.candidate_count, 1);
+    let statCallsPlaceholder = 0;
+    const placeholderChannel = {
+      statRemote: (id) => {
+        statCallsPlaceholder += 1;
+        const base = store.state().objects[id];
+        return statCallsPlaceholder >= 3 ? { ...base, placeholder: true } : base;
+      },
+      readRemoteBytes: (id) => readFileSync(join(store.dir, id)),
+    };
+    const phExec = executeReclaim(f.filmDir, {
+      plan: r3Plan,
+      indexPath: okResV2.detached_index_path,
+      channel: placeholderChannel,
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(phExec.reclaimed_count, 0, '末次 statRemote 变为占位对象不得删除');
+    assert.equal(phExec.skipped[0].code, 'PLACEHOLDER_REMOTE');
+    assert.equal(existsSync(delivAbs), true);
+
+    // (d) 末次 statRemote 回调期间本机写入新内容，删前复核必须拦截并保留新内容
+    let statCallsWrite = 0;
+    const lateNewBytes = Buffer.from('written-during-final-statRemote-callback');
+    const lateWriteChannel = {
+      statRemote: (id) => {
+        statCallsWrite += 1;
+        if (statCallsWrite === 3) {
+          writeFileSync(delivAbs, lateNewBytes);
+        }
+        return store.state().objects[id];
+      },
+      readRemoteBytes: (id) => readFileSync(join(store.dir, id)),
+    };
+    const lateWriteExec = executeReclaim(f.filmDir, {
+      plan: r3Plan,
+      indexPath: okResV2.detached_index_path,
+      channel: lateWriteChannel,
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(lateWriteExec.reclaimed_count, 0, '末次外部回调期间写入新内容不得删除');
+    assert.equal(lateWriteExec.skipped[0].code, 'PATH_REPLACED');
+    assert.ok(readFileSync(delivAbs).equals(lateNewBytes));
+    writeFileSync(delivAbs, delivBuf);
+
+    // (e) 回读期间新增更高轮次 accept fail，锁内终验复核必须拦停不删
+    let acceptMutated = false;
+    const lateFailAcceptPath = join(f.filmDir, 'acceptance', 'accept-50.json');
+    const acceptRaceChannel = {
+      statRemote: (id) => store.state().objects[id],
+      readRemoteBytes: (id) => {
+        if (!acceptMutated) {
+          acceptMutated = true;
+          writeFileSync(lateFailAcceptPath, JSON.stringify({ verdict: 'fail', decided_at: new Date().toISOString() }));
+        }
+        return readFileSync(join(store.dir, id));
+      },
+    };
+    const acceptRacePlan = previewReclaim(f.filmDir, { indexPath: okResV2.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    const acceptRaceExec = executeReclaim(f.filmDir, {
+      plan: acceptRacePlan,
+      indexPath: okResV2.detached_index_path,
+      channel: acceptRaceChannel,
+      approveReclaim: true,
+      env: f.env,
+    });
+    rmSync(lateFailAcceptPath, { force: true });
+    assert.equal(acceptRaceExec.reclaimed_count, 0, '回读期间新增失败终验不得删除');
+    assert.equal(acceptRaceExec.skipped[0].code, 'ACCEPT_NOT_PASSED');
+    assert.equal(existsSync(delivAbs), true);
+
+    // (f) 回读期间文件被 git add 跟踪，锁内 Git 复核必须拦停不删
+    execFileSync('git', ['init', '-q'], { cwd: f.filmDir });
+    let gitMutated = false;
+    const gitRaceChannel = {
+      statRemote: (id) => store.state().objects[id],
+      readRemoteBytes: (id) => {
+        if (!gitMutated) {
+          gitMutated = true;
+          execFileSync('git', ['add', '-f', delivRel], { cwd: f.filmDir });
+        }
+        return readFileSync(join(store.dir, id));
+      },
+    };
+    const gitRacePlan = previewReclaim(f.filmDir, { indexPath: okResV2.detached_index_path, readbackDir: store.dir, remoteState: store.state(), env: f.env });
+    const gitRaceExec = executeReclaim(f.filmDir, {
+      plan: gitRacePlan,
+      indexPath: okResV2.detached_index_path,
+      channel: gitRaceChannel,
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(gitRaceExec.reclaimed_count, 0, '回读期间被 git add 跟踪的文件不得删除');
+    assert.equal(gitRaceExec.skipped[0].code, 'GIT_TRACKED');
+    assert.equal(existsSync(delivAbs), true);
+    // 移除 git 仓库目录供后续 R4 测试继续
+    rmSync(join(f.filmDir, '.git'), { recursive: true, force: true });
+
+    // 10. R4 P1-1..P1-3 回归：
+    // (a) P1-2：queuedTasks / openWriters 传入绝对路径或 edit/../edit/delivery.mp4 均须拦截预览与执行
+    const absQueuePreview = previewReclaim(f.filmDir, {
+      indexPath: okResV2.detached_index_path,
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      queuedTasks: [delivAbs],
+      env: f.env,
+    });
+    assert.equal(absQueuePreview.candidate_count, 0, '绝对路径排队任务必须拦截回收预览');
+    assert.ok(absQueuePreview.skipped.some((s) => s.path === delivRel && s.code === 'IN_USE_OR_RACE'));
+
+    const dotdotWriterPreview = previewReclaim(f.filmDir, {
+      indexPath: okResV2.detached_index_path,
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      openWriters: [{ path: 'edit/../edit/delivery.mp4' }],
+      env: f.env,
+    });
+    assert.equal(dotdotWriterPreview.candidate_count, 0, '含 .. 路径的写入占用必须拦截回收预览');
+
+    const cleanR4Plan = previewReclaim(f.filmDir, {
+      indexPath: okResV2.detached_index_path,
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      env: f.env,
+    });
+    assert.equal(cleanR4Plan.candidate_count, 1);
+    const absQueueExec = executeReclaim(f.filmDir, {
+      plan: cleanR4Plan,
+      indexPath: okResV2.detached_index_path,
+      readbackDir: store.dir,
+      remoteState: store.state(),
+      queuedTasks: [delivAbs],
+      openWriters: [{ path: delivAbs }],
+      approveReclaim: true,
+      env: f.env,
+    });
+    assert.equal(absQueueExec.reclaimed_count, 0, '执行时绝对路径占用必须拦停删除');
+    assert.equal(absQueueExec.skipped[0].code, 'IN_USE_OR_RACE');
+    assert.equal(existsSync(delivAbs), true);
+
+    // (b) P1-3：其他项目 shots.json 为软链时必须 fail-closed（CROSS_REF_SCAN_FAILED），不得静默跳过删除
+    const otherSymProj = join(tmp.root, 'other-symlink-shots');
+    mkdirSync(otherSymProj, { recursive: true });
+    writeFileSync(join(otherSymProj, 'film.json'), JSON.stringify({ schema: 1, codename: 'other-sym' }));
+    const realShotsTarget = join(tmp.root, 'external-shots.json');
+    writeFileSync(realShotsTarget, JSON.stringify({ schema: 1, shots: [{ id: 'S1', ref: delivAbs }] }));
+    symlinkSync(realShotsTarget, join(otherSymProj, 'shots.json'));
+    assert.throws(
+      () =>
+        previewReclaim(f.filmDir, {
+          indexPath: okResV2.detached_index_path,
+          readbackDir: store.dir,
+          remoteState: store.state(),
+          otherFilmDirs: [otherSymProj],
+          env: f.env,
+        }),
+      { ruleCode: 'CROSS_REF_SCAN_FAILED' },
+    );
+    rmSync(otherSymProj, { recursive: true, force: true });
+
+    // (c) P1-1：存在其他项目预留，isWriterAliveFn 回调期间写入 accept-60.json (verdict=fail)，须在零回调复核阶段拦截不删
+    const { acquireStorageReservation, releaseStorageReservation } = await loadSandboxLib(f.signing, 'storage-preflight.mjs');
+    const otherRsv = acquireStorageReservation(tmp.root, {
+      env: f.env,
+      filmDir: tmp.root,
+      filmCodename: 'other-proj-rsv',
+      taskKey: 'other-proj-rsv-key',
+      operation: 'render',
+      estimatedGb: 1,
+      probeFn: () => ({ volume_id: 'v-r4', pool_id: 'p-r4', mount_point: '/Volumes/Work', dev: 1, volume_free_bytes: 500 * 1024 ** 3, pool_free_bytes: 500 * 1024 ** 3 }),
+      isWriterAliveFn: () => 'alive',
+    });
+    const lateAccFromAlive = join(f.filmDir, 'acceptance', 'accept-60.json');
+    let aliveCbCount = 0;
+    try {
+      const aliveRaceExec = executeReclaim(f.filmDir, {
+        plan: cleanR4Plan,
+        indexPath: okResV2.detached_index_path,
+        readbackDir: store.dir,
+        remoteState: store.state(),
+        approveReclaim: true,
+        env: f.env,
+        isWriterAliveFn: () => {
+          aliveCbCount += 1;
+          if (aliveCbCount >= 2) {
+            writeFileSync(lateAccFromAlive, JSON.stringify({ verdict: 'fail', decided_at: new Date().toISOString() }));
+          }
+          return 'alive';
+        },
+      });
+      assert.equal(aliveRaceExec.reclaimed_count, 0, 'isWriterAliveFn 回调期间写入失败终验必须拦截删除');
+      assert.equal(aliveRaceExec.skipped[0].code, 'ACCEPT_NOT_PASSED');
+      assert.equal(existsSync(delivAbs), true);
+    } finally {
+      rmSync(lateAccFromAlive, { force: true });
+      releaseStorageReservation('other-proj-rsv-key', { env: f.env, reason: 'completed', reservationId: otherRsv.reservation.reservation_id });
+    }
   } finally {
     tmp.cleanup();
   }

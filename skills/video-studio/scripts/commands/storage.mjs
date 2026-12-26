@@ -158,7 +158,7 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  const { flags } = parseCliArgs(rest, {
+  const { flags, positionals } = parseCliArgs(rest, {
     booleanFlags: [
       'json',
       'help',
@@ -171,6 +171,13 @@ export async function run(argv, ctx = {}) {
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
+  }
+  if (positionals.length > 0) {
+    throw new VsError(
+      EXIT_CODES.ERROR,
+      'UNEXPECTED_POSITIONAL_ARGS',
+      `storage ${sub} 不接受多余位置参数：${positionals.join(' ')}（布尔开关请裸写，不要在后面传值）`,
+    );
   }
 
   const asJson = Boolean(flags.json || ctx.json);
@@ -198,6 +205,14 @@ export async function run(argv, ctx = {}) {
   if (sub === 'reserve') {
     if (!filmDir) throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'storage reserve 需要 --film <目录>');
     const hasExplicitPid = flags.pid !== undefined;
+    let parsedPid = process.pid;
+    if (hasExplicitPid) {
+      const rawPid = String(flags.pid).trim();
+      if (!/^[1-9]\d*$/.test(rawPid) || !Number.isSafeInteger(Number(rawPid))) {
+        throw new VsError(EXIT_CODES.ERROR, 'INVALID_PID', `--pid 必须是正整数进程号，收到：${String(flags.pid)}`);
+      }
+      parsedPid = Number(rawPid);
+    }
     const res = acquireStorageReservation(filmDir, {
       ...storageOptionsFromFlags(flags, env),
       filmDir,
@@ -207,7 +222,7 @@ export async function run(argv, ctx = {}) {
       estimateContext: deriveFilmEstimateContext(filmDir, flags),
       allowVolumeSwitch: Boolean(flags['allow-volume-switch']),
       lifecycle: hasExplicitPid ? 'process' : 'manual_hold',
-      pid: hasExplicitPid ? Number(flags.pid) : process.pid,
+      pid: parsedPid,
     });
     print(
       asJson,
@@ -218,10 +233,18 @@ export async function run(argv, ctx = {}) {
   }
 
   if (sub === 'release') {
+    let parsedPid = process.pid;
+    if (flags.pid !== undefined) {
+      const rawPid = String(flags.pid).trim();
+      if (!/^[1-9]\d*$/.test(rawPid) || !Number.isSafeInteger(Number(rawPid))) {
+        throw new VsError(EXIT_CODES.ERROR, 'INVALID_PID', `--pid 必须是正整数进程号，收到：${String(flags.pid)}`);
+      }
+      parsedPid = Number(rawPid);
+    }
     const res = releaseStorageReservation(flags['task-key'], {
       env,
       reason: flags.reason || 'completed',
-      pid: flags.pid !== undefined ? Number(flags.pid) : process.pid,
+      pid: parsedPid,
       reservationId: flags['reservation-id'] || null,
       ownerToken: flags['owner-token'] || null,
     });

@@ -32,6 +32,7 @@ import { countPassthroughFrames, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import {
   acquireStorageReservation,
+  markOrderReservationRecorded,
   releaseStorageReservation,
   withStorageReservationSync,
 } from './storage-preflight.mjs';
@@ -663,6 +664,7 @@ function addLocked(filmDir, params, opts) {
     taskKey: orderTaskKey,
     operation: 'order_add',
     lifecycle: 'order_pending',
+    ledgerRecorded: false,
     orderId,
     ownerToken: orderOwnerToken,
     estimateContext: {
@@ -673,6 +675,7 @@ function addLocked(filmDir, params, opts) {
       durationSec: Number(gate.durationSec || film.duration_sec || 5),
     },
   });
+  let appended = false;
   try {
     const record = {
       type: 'order',
@@ -698,17 +701,25 @@ function addLocked(filmDir, params, opts) {
     };
 
     appendOrderRecord(dir, record);
+    appended = true;
+    markOrderReservationRecorded(orderTaskKey, {
+      env: storageEnv,
+      ownerToken: orderOwnerToken,
+      reservationId: acquired.reservation.reservation_id,
+    });
     return { ok: true, order: record };
   } catch (err) {
-    try {
-      releaseStorageReservation(orderTaskKey, {
-        env: storageEnv,
-        reason: 'completed',
-        ownerToken: orderOwnerToken,
-        reservationId: acquired.reservation.reservation_id,
-      });
-    } catch {
-      // 保留原始业务错误
+    if (!appended) {
+      try {
+        releaseStorageReservation(orderTaskKey, {
+          env: storageEnv,
+          reason: 'completed',
+          ownerToken: orderOwnerToken,
+          reservationId: acquired.reservation.reservation_id,
+        });
+      } catch {
+        // 保留原始业务错误
+      }
     }
     throw err;
   }
@@ -768,7 +779,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
       operation: 'order_collect',
       orderId,
       allowOrderReuse: true,
-      restorePreviousOnError: true,
+      keepOnErrorIfOrderHandover: true,
       estimateContext: { width: 1920, height: 1080, fps: Number(filmObj.fps) || 24, durationSec: Number(orig.duration_sec) || 5 },
     },
     () => {

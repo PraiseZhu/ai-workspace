@@ -22,9 +22,10 @@ import {
   unlinkSync,
   writeSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { verifyApprovalFile, verifyGate } from './approvals.mjs';
 import {
+  checkRemoteTimestampFresh,
   createReadbackChannel,
   isCloudPlaceholder,
   readDetachedRecoveryIndex,
@@ -253,16 +254,72 @@ function listGitTrackedRelPaths(filmDir) {
   return tracked;
 }
 
+function preloadRenderProfileStatuses(filmDir, isWriterAliveFn = defaultIsWriterAlive) {
+  const map = new Map();
+  const renderTmp = join(filmDir, 'tmp', 'render');
+  if (!existsSync(renderTmp)) return map;
+  const st = lstatOrNull(renderTmp);
+  if (!st || !st.isDirectory() || st.isSymbolicLink()) return map;
+  for (const shotEntry of readdirSync(renderTmp, { withFileTypes: true })) {
+    if (!shotEntry.isDirectory()) continue;
+    const shotDir = join(renderTmp, shotEntry.name);
+    for (const entry of readdirSync(shotDir, { withFileTypes: true })) {
+      const m = CHROME_PROFILE_RE.exec(entry.name);
+      if (m && entry.isDirectory()) {
+        map.set(`${shotEntry.name}/${entry.name}`, isWriterAliveFn({ pid: Number(m[1]) }));
+      }
+    }
+  }
+  return map;
+}
+
+function addNormalizedActivePath(rawPath, filmDir, filmReal, activePaths, activeAbsPaths) {
+  const s = String(rawPath ?? '').trim();
+  if (!s) return;
+  const normRel = normalize(s).replace(/\\/g, '/').replace(/^\.\//, '');
+  if (normRel && !isAbsolute(s) && !normRel.startsWith('../')) {
+    activePaths.add(normRel);
+  }
+  const absCand = isAbsolute(s) ? resolve(s) : resolve(filmDir, s);
+  activeAbsPaths.add(absCand);
+  const relFromFilm = relative(resolve(filmDir), absCand).replace(/\\/g, '/');
+  if (relFromFilm && !relFromFilm.startsWith('../') && relFromFilm !== '..' && !isAbsolute(relFromFilm)) {
+    activePaths.add(relFromFilm);
+  }
+  try {
+    if (existsSync(absCand)) {
+      const realCand = realpathSync(absCand);
+      activeAbsPaths.add(realCand);
+      const relFromReal = relative(filmReal, realCand).replace(/\\/g, '/');
+      if (relFromReal && !relFromReal.startsWith('../') && relFromReal !== '..' && !isAbsolute(relFromReal)) {
+        activePaths.add(relFromReal);
+      }
+    }
+  } catch {
+    // ignore broken targets
+  }
+}
+
 // 收集活跃制作占用：未收取订单、在跑渲染、编辑锁、活跃预留、排队任务
 function collectActiveOccupation(
   filmDir,
   film,
-  { env = process.env, queuedTasks = [], openWriters = [], isWriterAliveFn = defaultIsWriterAlive, preloadedReservations = null } = {},
+  {
+    env = process.env,
+    queuedTasks = [],
+    openWriters = [],
+    isWriterAliveFn = defaultIsWriterAlive,
+    preloadedReservations = null,
+    preloadedRenderStatuses = null,
+    noExternalCallbacks = false,
+  } = {},
 ) {
   const activeShots = new Set();
   const activePaths = new Set();
+  const activeAbsPaths = new Set();
   const activeShas = new Set();
   const blockers = [];
+  const filmReal = realpathSync(filmDir);
 
   // 1. orders.jsonl 中未收取且未失败的在途单
   const orders = readOrders(filmDir);
@@ -291,7 +348,12 @@ function collectActiveOccupation(
         for (const entry of readdirSync(shotDir, { withFileTypes: true })) {
           const m = CHROME_PROFILE_RE.exec(entry.name);
           if (m && entry.isDirectory()) {
-            const status = isWriterAliveFn({ pid: Number(m[1]) });
+            const key = `${shotEntry.name}/${entry.name}`;
+            const status = preloadedRenderStatuses?.has(key)
+              ? preloadedRenderStatuses.get(key)
+              : noExternalCallbacks
+                ? 'unknown'
+                : isWriterAliveFn({ pid: Number(m[1]) });
             if (status !== 'dead') {
               activeShots.add(shotEntry.name);
               blockers.push(`镜头 ${shotEntry.name} 渲染写入者状态为 ${status}（pid=${m[1]}）`);
@@ -303,7 +365,6 @@ function collectActiveOccupation(
   }
 
   // 3. 活跃空间预留（同一片子目录）
-  const filmReal = realpathSync(filmDir);
   const { reservations } = preloadedReservations
     ? { reservations: preloadedReservations }
     : listStorageReservations({ env, isWriterAliveFn });
@@ -320,12 +381,12 @@ function collectActiveOccupation(
     }
   }
 
-  // 4. 外部传入的排队任务 / 重试 / 打开的编辑写入者
+  // 4. 外部传入的排队任务 / 重试 / 打开的编辑写入者（统一规范化相对路径、绝对路径与含 .. 路径）
   for (const q of queuedTasks || []) {
     if (!q) continue;
-    if (typeof q === 'string') activePaths.add(q.replace(/^\.\//, ''));
+    if (typeof q === 'string') addNormalizedActivePath(q, filmDir, filmReal, activePaths, activeAbsPaths);
     else {
-      if (q.path) activePaths.add(String(q.path).replace(/^\.\//, ''));
+      if (q.path) addNormalizedActivePath(q.path, filmDir, filmReal, activePaths, activeAbsPaths);
       if (q.shot) activeShots.add(String(q.shot));
       if (q.sha256) activeShas.add(String(q.sha256).toLowerCase());
       if (q.status === 'unknown') blockers.push(`排队任务状态不明：${q.id || q.path || 'unknown'}`);
@@ -333,15 +394,15 @@ function collectActiveOccupation(
   }
   for (const w of openWriters || []) {
     if (!w) continue;
-    if (typeof w === 'string') activePaths.add(w.replace(/^\.\//, ''));
+    if (typeof w === 'string') addNormalizedActivePath(w, filmDir, filmReal, activePaths, activeAbsPaths);
     else {
-      if (w.path) activePaths.add(String(w.path).replace(/^\.\//, ''));
+      if (w.path) addNormalizedActivePath(w.path, filmDir, filmReal, activePaths, activeAbsPaths);
       if (w.sha256) activeShas.add(String(w.sha256).toLowerCase());
       if (w.unknown === true) blockers.push(`写入占用状态不明：${w.path || 'unknown'}`);
     }
   }
 
-  return { activeShots, activePaths, activeShas, blockers };
+  return { activeShots, activePaths, activeAbsPaths, activeShas, blockers };
 }
 
 // 扫描其他项目目录，提取被跨项目引用的路径与 sha256
@@ -416,10 +477,17 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
   }
 
   for (const otherReal of scannedDirs) {
+    const editSubSt = lstatOrNull(join(otherReal, 'edit'));
+    if (editSubSt && (editSubSt.isSymbolicLink() || !editSubSt.isDirectory())) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `其他项目 edit 目录为软链或异常路径，无法安全核对跨项目引用：${join(otherReal, 'edit')}`);
+    }
     for (const rel of ['film.json', 'shots.json', 'bible.json', 'edit/edl.json']) {
       const p = join(otherReal, rel);
       const st = lstatOrNull(p);
-      if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+      if (!st) continue;
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `其他项目引用文件为软链或非普通文件，拒绝跳过核对：${p}`);
+      }
       try {
         const parsed = JSON.parse(readFileSync(p, 'utf8'));
         scanValue(parsed, otherReal);
@@ -431,7 +499,10 @@ function collectCrossProjectReferences(selfFilmDir, otherFilmDirs = []) {
     }
     const ordersPath = join(otherReal, 'orders.jsonl');
     const ost = lstatOrNull(ordersPath);
-    if (ost && !ost.isSymbolicLink() && ost.isFile()) {
+    if (ost) {
+      if (ost.isSymbolicLink() || !ost.isFile()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'CROSS_REF_SCAN_FAILED', `其他项目订单文件为软链或非普通文件，拒绝跳过核对：${ordersPath}`);
+      }
       for (const line of readFileSync(ordersPath, 'utf8').split(/\r?\n/)) {
         if (!line.trim()) continue;
         try {
@@ -505,10 +576,10 @@ function checkOpenFileHandles(absPath) {
   return { busy: true, reason: `无法确认文件是否正被进程打开（${res.error.message}），保留本地副本` };
 }
 
-function verifyCurrentBytes(channel, objectId, expected, meta) {
+function verifyCurrentMeta(objectId, expected, meta) {
   const expFolder = (expected.remote || expected).target_folder;
   const expVer = String((expected.remote || expected).version ?? '').trim();
-  const actVer = String(meta.version ?? '').trim();
+  const actVer = String(meta?.version ?? '').trim();
   if (!meta || meta.exists !== true) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_MISSING', `远端对象不存在：${objectId}`);
   }
@@ -539,6 +610,14 @@ function verifyCurrentBytes(channel, objectId, expected, meta) {
   if (expected.md5 && (!meta.md5 || String(meta.md5).toLowerCase() !== String(expected.md5).toLowerCase())) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_META_MISMATCH', `远端元数据 md5 与恢复索引不符（${meta.md5}/${expected.md5}）`);
   }
+  const fresh = checkRemoteTimestampFresh(meta.checked_at ?? meta.fetched_at, `远端对象(${objectId})`);
+  if (!fresh.ok) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, fresh.code, fresh.reason);
+  }
+}
+
+function verifyCurrentBytes(channel, objectId, expected, meta) {
+  verifyCurrentMeta(objectId, expected, meta);
   const bytes = channel.readRemoteBytes(objectId);
   const actualSha = createHash('sha256').update(bytes).digest('hex');
   const actualMd5 = createHash('md5').update(bytes).digest('hex');
@@ -567,14 +646,7 @@ function checkRemoteEntryAlive(channel, indexEntry, volumeById, { readBytes = tr
         if (readBytes) {
           verifyCurrentBytes(channel, p.object_id, p, meta);
         } else {
-          const expVer = String(p.version ?? '').trim();
-          const actVer = String(meta?.version ?? '').trim();
-          if (!meta?.exists || meta.trashed !== false || meta.readable !== true || meta.permissions_ok !== true ||
-              meta.service !== 'google-drive' || meta.target_folder !== p.target_folder ||
-              !expVer || actVer !== expVer || Number(meta.size) !== Number(p.size) ||
-              (p.md5 && String(meta.md5 || '').toLowerCase() !== String(p.md5).toLowerCase())) {
-            return { ok: false, code: 'REMOTE_STATE_CHANGED', reason: `删前远端元数据状态变化：${p.object_id}` };
-          }
+          verifyCurrentMeta(p.object_id, p, meta);
         }
       }
       return { ok: true };
@@ -584,14 +656,7 @@ function checkRemoteEntryAlive(channel, indexEntry, volumeById, { readBytes = tr
     if (readBytes) {
       verifyCurrentBytes(channel, oid, indexEntry, meta);
     } else {
-      const expVer = String(indexEntry.remote?.version ?? '').trim();
-      const actVer = String(meta?.version ?? '').trim();
-      if (!meta?.exists || meta.trashed !== false || meta.readable !== true || meta.permissions_ok !== true ||
-          meta.service !== 'google-drive' || meta.target_folder !== indexEntry.remote?.target_folder ||
-          !expVer || actVer !== expVer || Number(meta.size) !== Number(indexEntry.size) ||
-          (indexEntry.md5 && String(meta.md5 || '').toLowerCase() !== String(indexEntry.md5).toLowerCase())) {
-        return { ok: false, code: 'REMOTE_STATE_CHANGED', reason: `删前远端元数据状态变化：${oid}` };
-      }
+      verifyCurrentMeta(oid, indexEntry, meta);
     }
     return { ok: true };
   } catch (err) {
@@ -748,7 +813,14 @@ function evaluateOneFile({
   if (shotMatch && occupation.activeShots.has(shotMatch[1])) {
     return { eligible: false, code: 'IN_USE_OR_RACE', reason: `镜头 ${shotMatch[1]} 仍在制作中` };
   }
-  if (occupation.activePaths.has(rel) || existsSync(`${chain.abs}.lock`) || existsSync(`${chain.abs}.editing`)) {
+  const realTarget = realpathSync(chain.abs);
+  if (
+    occupation.activePaths.has(rel) ||
+    occupation.activeAbsPaths?.has(chain.abs) ||
+    occupation.activeAbsPaths?.has(realTarget) ||
+    existsSync(`${chain.abs}.lock`) ||
+    existsSync(`${chain.abs}.editing`)
+  ) {
     return { eligible: false, code: 'IN_USE_OR_RACE', reason: `文件正在使用或处于编辑锁定：${rel}` };
   }
 
@@ -1069,33 +1141,66 @@ export function executeReclaim(
         continue;
       }
 
-      // 与写入预留共用原子锁：先完成远端回读复核，再在锁内紧邻 unlinkSync 做最终本地/句柄/占用/跨项目核验，消除回读窗口竞态。
+      // 与写入预留共用原子锁：第 1 阶段先完成全部外部回调（完整远端回读 + 末次元数据复核 + isWriterAliveFn 预留/渲染存活探针），
+      // 第 2 阶段在零外部回调下紧邻 unlinkSync 全量复核终验/g3/恢复索引/根挂载/Git/嵌套仓/占位/占用/跨项目引用/lsof 句柄与路径/inode/sha256。
       const idxEntry = indexByPath.get(rel);
       const deleteOutcome = withReservationLock(env, (resRoot) => {
-        // 1. 先做远端完整回读复核（若远端在预览后变化立即拦停）
+        // 1. 完成全部外部回调（通道回调 + isWriterAliveFn）
         const remoteFresh = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById, { readBytes: true });
         if (!remoteFresh.ok) {
           return { skipped: true, code: remoteFresh.code, reason: remoteFresh.reason };
         }
-        // 2. 回读完成后紧邻删除核对：活跃预留、制作占用、跨项目引用、真实进程句柄、路径无软链、inode 与 sha256
+        const metaStillOk = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById, { readBytes: false });
+        if (!metaStillOk.ok) {
+          return { skipped: true, code: metaStillOk.code, reason: metaStillOk.reason };
+        }
         const preloadedReservations = listStorageReservationsUnlocked(resRoot, { isWriterAliveFn }).reservations;
+        const preloadedRenderStatuses = preloadRenderProfileStatuses(rootInfo.abs, isWriterAliveFn);
+
+        // 2. 此后不再调用任何外部回调（noExternalCallbacks=true）：锁内全量复核前置治理、Git/嵌套仓、占位、占用、跨项目引用、打开句柄、路径链、inode 与 sha256
+        const lockedRootSt = lstatOrNull(rootInfo.abs);
+        if (!lockedRootSt || lockedRootSt.isSymbolicLink() || lockedRootSt.dev !== loadedPlan.root_dev || realpathSync(rootInfo.abs) !== loadedPlan.root_realpath) {
+          return { skipped: true, code: 'MOUNT_CHANGED', reason: '删前复核发现工作目录挂载或真实路径已变化，保留本地副本' };
+        }
+        try {
+          assertReclaimPreconditions(filmDir, {
+            index,
+            indexPath,
+            env,
+            configPath,
+            rootKind,
+            allowReclaimedCoveredFiles: true,
+          });
+        } catch (err) {
+          return {
+            skipped: true,
+            code: err?.ruleCode || 'ACCEPT_NOT_PASSED',
+            reason: err?.message || '删前复核终验、关卡 3 或恢复索引前提不再满足，保留本地副本',
+          };
+        }
+        if (isCloudPlaceholder(rel)) {
+          return { skipped: true, code: 'PLACEHOLDER_FILE', reason: '删前复核命中占位文件，保留本地副本' };
+        }
+        let lockedTracked;
+        try {
+          lockedTracked = listGitTrackedRelPaths(rootInfo.abs);
+        } catch (err) {
+          return { skipped: true, code: err?.ruleCode || 'GIT_CHECK_FAILED', reason: err?.message || '删前复核 Git 状态失败，保留本地副本' };
+        }
+        if (lockedTracked.has(rel)) {
+          return { skipped: true, code: 'GIT_TRACKED', reason: '删前复核发现文件已受 Git 跟踪，禁止回收' };
+        }
+
         const lockedOcc = collectActiveOccupation(rootInfo.abs, film, {
           env,
           queuedTasks,
           openWriters,
-          isWriterAliveFn,
           preloadedReservations,
+          preloadedRenderStatuses,
+          noExternalCallbacks: true,
         });
         if (lockedOcc.blockers.length > 0) {
           return { skipped: true, code: 'IN_USE_OR_RACE', reason: `删前复核发现活跃写入或占用：${lockedOcc.blockers[0]}` };
-        }
-        const shotMatch = rel.match(/^shots\/([^/]+)\//);
-        if (
-          (shotMatch && lockedOcc.activeShots.has(shotMatch[1])) ||
-          lockedOcc.activePaths.has(rel) ||
-          lockedOcc.activeShas.has(cand.sha256)
-        ) {
-          return { skipped: true, code: 'IN_USE_OR_RACE', reason: `删前复核发现文件正在使用：${rel}` };
         }
         const lockedCross = collectCrossProjectReferences(rootInfo.abs, effectiveOtherFilmDirs);
         const handleCheck = checkOpenFileHandles(absTarget);
@@ -1103,18 +1208,31 @@ export function executeReclaim(
           return { skipped: true, code: 'IN_USE_OR_RACE', reason: handleCheck.reason };
         }
         const latest = verifyPathChainNoSymlink(rootInfo.abs, rel, rootInfo.dev);
-        if (!latest.ok || latest.stat.ino !== cand.ino || sha256File(latest.abs) !== cand.sha256 ||
+        if (!latest.ok) {
+          return { skipped: true, code: latest.code, reason: latest.reason };
+        }
+        const realLatest = realpathSync(latest.abs);
+        const shotMatch = rel.match(/^shots\/([^/]+)\//);
+        if (
+          (shotMatch && lockedOcc.activeShots.has(shotMatch[1])) ||
+          lockedOcc.activePaths.has(rel) ||
+          lockedOcc.activeAbsPaths.has(latest.abs) ||
+          lockedOcc.activeAbsPaths.has(realLatest) ||
+          lockedOcc.activeShas.has(cand.sha256)
+        ) {
+          return { skipped: true, code: 'IN_USE_OR_RACE', reason: `删前复核发现文件正在使用：${rel}` };
+        }
+        for (let anc = dirname(latest.abs); anc !== rootInfo.abs && anc !== dirname(anc); anc = dirname(anc)) {
+          if (lstatOrNull(join(anc, '.git'))) {
+            return { skipped: true, code: 'GIT_TRACKED', reason: '删前复核发现嵌套 Git 工作区，保留本地副本' };
+          }
+        }
+        if (latest.stat.ino !== cand.ino || latest.stat.size !== cand.size || sha256File(latest.abs) !== cand.sha256 ||
             existsSync(absTarget + '.lock') || existsSync(absTarget + '.editing')) {
           return { skipped: true, code: 'PATH_REPLACED', reason: '回读期间文件或占用状态改变，保留本地副本' };
         }
-        const realLatest = realpathSync(latest.abs);
         if (lockedCross.refShas.has(cand.sha256) || lockedCross.refAbsPaths.has(latest.abs) || lockedCross.refAbsPaths.has(realLatest)) {
           return { skipped: true, code: 'CROSS_PROJECT_REFERENCED', reason: '删前复核发现被其他项目引用，保留本地副本' };
-        }
-        // 轻量元数据复查（不触发耗时回读）后立即删除最终已核对的目标路径
-        const metaStillOk = checkRemoteEntryAlive(activeChannel, idxEntry, volumeById, { readBytes: false });
-        if (!metaStillOk.ok) {
-          return { skipped: true, code: metaStillOk.code, reason: metaStillOk.reason };
         }
         unlinkSync(latest.abs);
         return { skipped: false };

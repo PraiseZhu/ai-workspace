@@ -38,7 +38,7 @@ import {
 } from './cloud.mjs';
 import { checkEgress, readFilm, readJsonFile, sha256Buffer, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveStateDir } from './paths.mjs';
-import { withStorageReservationSync } from './storage-preflight.mjs';
+import { withStorageLock, withStorageReservationSync } from './storage-preflight.mjs';
 
 export const ARCHIVE_SCHEMA = 1;
 export const RECOVERY_INDEX_SCHEMA = 1;
@@ -735,8 +735,14 @@ function isInsideAnyFilmDir(filePath) {
 const MAX_REMOTE_STATE_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_REMOTE_STATE_FUTURE_MS = 5 * 60 * 1000;
 
-function checkRemoteTimestampFresh(ts, label) {
-  if (ts === undefined || ts === null || ts === '') return { ok: true };
+export function checkRemoteTimestampFresh(ts, label) {
+  if (ts === undefined || ts === null || String(ts).trim() === '') {
+    return {
+      ok: false,
+      code: 'REMOTE_STATE_STALE',
+      reason: `${label} 缺少远端状态时间（checked_at/fetched_at），无法确认快照新鲜度，请重新在线回读`,
+    };
+  }
   const ms = Date.parse(String(ts));
   if (!Number.isFinite(ms)) {
     return { ok: false, code: 'REMOTE_STATE_STALE', reason: `${label} 远端快照时间戳无效：${String(ts)}` };
@@ -774,13 +780,16 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, remot
       if (!effectiveNetwork) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用或远端快照未声明在线（network_available !== true），无法核对远端对象：${objectId}`);
       }
-      const stateFresh = checkRemoteTimestampFresh(stateCheckedAt, `远端状态快照(${objectId})`);
-      if (!stateFresh.ok) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, stateFresh.code, stateFresh.reason);
+      if (stateCheckedAt !== null && stateCheckedAt !== undefined && String(stateCheckedAt).trim() !== '') {
+        const stateFresh = checkRemoteTimestampFresh(stateCheckedAt, `远端状态快照(${objectId})`);
+        if (!stateFresh.ok) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, stateFresh.code, stateFresh.reason);
+        }
       }
       const meta = stateMap.get(objectId) || null;
       if (!meta) return { exists: false, readable: false, permissions_ok: false, trashed: null, service: null };
-      const objFresh = checkRemoteTimestampFresh(meta.checked_at ?? meta.fetched_at, `远端对象(${objectId})`);
+      const effectiveCheckedAt = meta.checked_at ?? meta.fetched_at ?? stateCheckedAt ?? null;
+      const objFresh = checkRemoteTimestampFresh(effectiveCheckedAt, `远端对象(${objectId})`);
       if (!objFresh.ok) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, objFresh.code, objFresh.reason);
       }
@@ -795,7 +804,7 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, remot
         size: meta.size !== undefined && meta.size !== null ? Number(meta.size) : null,
         md5: meta.md5 ? String(meta.md5).toLowerCase() : null,
         sha256: meta.sha256 ? String(meta.sha256).toLowerCase() : null,
-        checked_at: meta.checked_at ?? meta.fetched_at ?? stateCheckedAt ?? null,
+        checked_at: effectiveCheckedAt,
         placeholder: meta.placeholder === true,
         stub: meta.stub === true,
         cloud_only: meta.cloud_only === true,
@@ -807,15 +816,18 @@ export function createReadbackChannel({ readbackDir, filmDir, remoteState, remot
       if (!effectiveNetwork) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'NETWORK_UNAVAILABLE', `网络不可用或远端快照未声明在线（network_available !== true），无法回读远端对象：${objectId}`);
       }
-      const stateFresh = checkRemoteTimestampFresh(stateCheckedAt, `远端状态快照(${objectId})`);
-      if (!stateFresh.ok) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, stateFresh.code, stateFresh.reason);
+      if (stateCheckedAt !== null && stateCheckedAt !== undefined && String(stateCheckedAt).trim() !== '') {
+        const stateFresh = checkRemoteTimestampFresh(stateCheckedAt, `远端状态快照(${objectId})`);
+        if (!stateFresh.ok) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, stateFresh.code, stateFresh.reason);
+        }
       }
       const meta = stateMap.get(objectId);
       if (!meta || meta.exists !== true || meta.readable !== true || meta.permissions_ok !== true || meta.trashed !== false) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'REMOTE_UNREADABLE', `远端对象不可读、权限不明或已入回收站：${objectId}`);
       }
-      const objFresh = checkRemoteTimestampFresh(meta.checked_at ?? meta.fetched_at, `远端对象(${objectId})`);
+      const effectiveCheckedAt = meta.checked_at ?? meta.fetched_at ?? stateCheckedAt ?? null;
+      const objFresh = checkRemoteTimestampFresh(effectiveCheckedAt, `远端对象(${objectId})`);
       if (!objFresh.ok) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, objFresh.code, objFresh.reason);
       }
@@ -1538,22 +1550,25 @@ export function verifyArchiveManifest(
     const receipts = join(idxDir, 'verified');
     const targetReceiptFile = join(receipts, `${manifestId}.json`);
     const newDigest = sha256Buffer(Buffer.from(JSON.stringify(recoveryIndex)));
-    if (lstatOrNull(targetIdxFile) || lstatOrNull(targetReceiptFile)) {
-      const existingReceipt = lstatOrNull(targetReceiptFile)?.isFile() ? readJsonFile(targetReceiptFile, '既有独立核验回执') : null;
-      if (!existingReceipt || existingReceipt.digest !== newDigest) {
-        throw new VsError(
-          EXIT_CODES.RULE_REJECTED,
-          'MANIFEST_ID_CONFLICT',
-          `恢复索引 ${manifestId} 已存在且内容不同，拒绝覆盖历史恢复索引（请使用新的 manifest_id）`,
-          { manifest_id: manifestId },
-        );
+    detachedIndexPath = withStorageLock(join(idxDir, '.index-lock'), () => {
+      if (lstatOrNull(targetIdxFile) || lstatOrNull(targetReceiptFile)) {
+        const existingReceipt = lstatOrNull(targetReceiptFile)?.isFile() ? readJsonFile(targetReceiptFile, '既有独立核验回执') : null;
+        if (!existingReceipt || existingReceipt.digest !== newDigest) {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'MANIFEST_ID_CONFLICT',
+            `恢复索引 ${manifestId} 已存在且内容不同，拒绝覆盖历史恢复索引（请使用新的 manifest_id）`,
+            { manifest_id: manifestId },
+          );
+        }
       }
-    }
-    detachedIndexPath = writeSafeJsonFile(targetIdxFile, recoveryIndex);
-    // 回收只采信本次独立核验登记的索引，不能仅凭输入中的 restore_verified。
-    writeSafeJsonFile(targetReceiptFile, {
-      root: realpathSync(dir),
-      digest: newDigest,
+      const written = writeSafeJsonFile(targetIdxFile, recoveryIndex);
+      // 回收只采信本次独立核验登记的索引，不能仅凭输入中的 restore_verified。
+      writeSafeJsonFile(targetReceiptFile, {
+        root: realpathSync(dir),
+        digest: newDigest,
+      });
+      return written;
     });
   }
 

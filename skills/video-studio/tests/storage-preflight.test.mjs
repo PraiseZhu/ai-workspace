@@ -5,7 +5,7 @@ import { collectOrder, failOrder } from '../scripts/lib/orders.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, cpSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, cpSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { assembleFilm } from '../scripts/lib/assemble.mjs';
 import { initFilm } from '../scripts/lib/film.mjs';
@@ -791,6 +791,143 @@ test('R2 回归：CLI 连续下单/预留跨进程不超发、无凭据禁释放
       );
       assert.equal(existsSync(join(filmDir, 'edit', 'master.mov')), false);
     }
+
+    // 5. R3 P1-6 & P1-7：
+    // (a) order_pending 在写入 orders.jsonl 前且创建进程存活，不得判死并被并发任务清除；
+    // (b) 剥离 lifecycle 的预留文件必须 fail-closed（STORAGE_RESERVATION_CORRUPT）；
+    // (c) collectOrder 接管 80 GB 订单预留时只扩不缩并保持 order_pending，并发 20 GB 拦截、异常后不超发、进程死后未结单仍 alive
+    const preLedger = acquireStorageReservation(filmDir, {
+      env,
+      filmDir,
+      filmCodename: 'film-r2',
+      taskKey: `order:${filmDir}:ORD-PRELEDGER`,
+      operation: 'order_add',
+      lifecycle: 'order_pending',
+      orderId: 'ORD-PRELEDGER',
+      estimatedGb: 80,
+      pid: process.pid,
+    });
+    assert.equal(preLedger.ok, true);
+    assert.throws(
+      () =>
+        acquireStorageReservation(filmDir, {
+          env,
+          filmDir,
+          filmCodename: 'film-r2',
+          taskKey: 'concurrent-while-preledger',
+          operation: 'render',
+          estimatedGb: 20,
+        }),
+      { ruleCode: 'STORAGE_INSUFFICIENT' },
+    );
+    assert.equal(listStorageReservations({ env }).count, 1, '未入账但创建进程存活的 order_pending 不得被清除');
+    releaseStorageReservation(`order:${filmDir}:ORD-PRELEDGER`, {
+      env,
+      reason: 'completed',
+      reservationId: preLedger.reservation.reservation_id,
+    });
+
+    const o3 = signing.runVs(
+      ['order', 'add', '--film', filmDir, '--order', 'ORD-R3-HOLD', '--shot', 'S01', '--step', 'gen', '--maker-model', 'm1', '--est-gb', '80', '--json'],
+      env,
+    );
+    assert.equal(o3.status, 0, o3.stdout + o3.stderr);
+
+    // 剥离 lifecycle 字段须抛 STORAGE_RESERVATION_CORRUPT
+    const rsvFiles = readdirSync(rsvDir).filter((n) => n.startsWith('res-') && n.endsWith('.json'));
+    assert.equal(rsvFiles.length, 1);
+    const rsvAbs = join(rsvDir, rsvFiles[0]);
+    const origRsvRaw = readFileSync(rsvAbs, 'utf8');
+    const stripped = JSON.parse(origRsvRaw);
+    delete stripped.lifecycle;
+    writeFileSync(rsvAbs, `${JSON.stringify(stripped, null, 2)}\n`);
+    assert.throws(
+      () => acquireStorageReservation(filmDir, { env, taskKey: 'after-strip', estimatedGb: 20 }),
+      { ruleCode: 'STORAGE_RESERVATION_CORRUPT' },
+    );
+    writeFileSync(rsvAbs, origRsvRaw);
+
+    // collectOrder 接管（仅估 10 GB）不得缩减 80 GB 预留也不得切为 process；期间并发 20 GB 必须拦截；异常返回后仍保持 80 GB 且未超发
+    const collectBoom = new Error('collect failed mid-way');
+    assert.throws(
+      () =>
+        collectOrder(
+          filmDir,
+          {
+            orderId: 'ORD-R3-HOLD',
+            get receiptPath() {
+              const during = listStorageReservations({ env }).reservations[0];
+              assert.equal(during.lifecycle, 'order_pending', '收取期间必须维持 order_pending 生命周期');
+              assert.equal(during.estimated_bytes, 80 * GB, '收取期间不得缩减原订单 80 GB 预留');
+              assert.throws(
+                () => acquireStorageReservation(filmDir, { env, taskKey: 'during-collect-20g', estimatedGb: 20 }),
+                { ruleCode: 'STORAGE_INSUFFICIENT' },
+              );
+              throw collectBoom;
+            },
+          },
+          { env, storage: { estimatedGb: 10 } },
+        ),
+      (err) => err === collectBoom,
+    );
+    const afterFail = listStorageReservations({ env }).reservations;
+    assert.equal(afterFail.length, 1);
+    assert.equal(afterFail[0].lifecycle, 'order_pending');
+    assert.equal(afterFail[0].estimated_bytes, 80 * GB);
+    assert.throws(
+      () => acquireStorageReservation(filmDir, { env, taskKey: 'task-after-fail', estimatedGb: 20 }),
+      { ruleCode: 'STORAGE_INSUFFICIENT' },
+    );
+
+    // 6. R4 P1-4：已入账订单目录同卷改名后，预留不得因原创建进程退出被误判死并删除
+    const renamedFilmDir = join(vol, 'film-r2-renamed');
+    renameSync(filmDir, renamedFilmDir);
+    try {
+      assert.throws(
+        () => acquireStorageReservation(renamedFilmDir, { env, taskKey: 'task-after-rename', estimatedGb: 20 }),
+        { ruleCode: 'STORAGE_INSUFFICIENT' },
+      );
+      assert.equal(listStorageReservations({ env }).count, 1, '改名后已入账订单预留不得消失');
+    } finally {
+      renameSync(renamedFilmDir, filmDir);
+    }
+
+    // 7. R4 P1-5：预留 remaining_reserved_bytes 与 estimated_bytes - flushed_bytes 矛盾必须 fail-closed
+    const curRsvFiles = readdirSync(rsvDir).filter((n) => n.startsWith('res-') && n.endsWith('.json'));
+    assert.equal(curRsvFiles.length, 1);
+    const curRsvAbs = join(rsvDir, curRsvFiles[0]);
+    const savedRsvRaw = readFileSync(curRsvAbs, 'utf8');
+    const tamperedRem = JSON.parse(savedRsvRaw);
+    tamperedRem.remaining_reserved_bytes = 0;
+    writeFileSync(curRsvAbs, `${JSON.stringify(tamperedRem, null, 2)}\n`);
+    assert.throws(
+      () => acquireStorageReservation(filmDir, { env, taskKey: 'task-after-tamper', estimatedGb: 20 }),
+      { ruleCode: 'STORAGE_RESERVATION_CORRUPT' },
+    );
+    writeFileSync(curRsvAbs, savedRsvRaw);
+
+    failOrder(filmDir, { orderId: 'ORD-R3-HOLD', reason: 'r3-cleanup' }, { env });
+    assert.equal(listStorageReservations({ env }).count, 0);
+
+    // 8. R4 P2-6：storage reserve --pid 0 写前拦截（INVALID_PID），不污染状态目录且后续正常预留成功
+    const badPidRes = signing.runVs(
+      ['storage', 'reserve', '--film', filmDir, '--task-key', 'bad-pid-task', '--pid', '0', '--est-gb', '10', '--json'],
+      env,
+    );
+    assert.notEqual(badPidRes.status, 0, badPidRes.stdout + badPidRes.stderr);
+    assert.equal(JSON.parse(badPidRes.stdout).code, 'INVALID_PID');
+    assert.equal(listStorageReservations({ env }).count, 0);
+    const okAfterBadPid = signing.runVs(
+      ['storage', 'reserve', '--film', filmDir, '--task-key', 'ok-pid-task', '--est-gb', '10', '--json'],
+      env,
+    );
+    assert.equal(okAfterBadPid.status, 0, okAfterBadPid.stdout + okAfterBadPid.stderr);
+    const okId = JSON.parse(okAfterBadPid.stdout).reservation.reservation_id;
+    const relAfter = signing.runVs(
+      ['storage', 'release', '--task-key', 'ok-pid-task', '--reservation-id', okId, '--json'],
+      env,
+    );
+    assert.equal(relAfter.status, 0, relAfter.stdout + relAfter.stderr);
   } finally {
     tmp.cleanup();
   }

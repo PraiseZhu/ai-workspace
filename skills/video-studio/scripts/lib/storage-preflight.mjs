@@ -703,34 +703,10 @@ function reservationFileName(taskKey) {
   return `res-${hash}.json`;
 }
 
-function checkOrderSettled(filmDir, orderId) {
-  if (!filmDir || !orderId) return 'unknown';
-  const ordersPath = join(resolve(filmDir), 'orders.jsonl');
-  const st = lstatOrNull(ordersPath);
-  if (!st || st.isSymbolicLink() || !st.isFile()) return 'unknown';
-  try {
-    let sawOrder = false;
-    for (const line of readFileSync(ordersPath, 'utf8').split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const row = JSON.parse(line);
-      if (row?.order_id !== orderId) continue;
-      if (row.type === 'collect' || row.source === 'collect' || row.type === 'fail') return 'dead';
-      if (row.type === 'order') sawOrder = true;
-    }
-    return sawOrder ? 'alive' : 'dead';
-  } catch {
-    return 'unknown';
-  }
-}
+const VALID_LIFECYCLES = new Set(['process', 'order_pending', 'manual_hold']);
 
-export function defaultIsWriterAlive(reservation) {
-  if (reservation?.lifecycle === 'order_pending') {
-    return checkOrderSettled(reservation.film_dir, reservation.order_id);
-  }
-  if (reservation?.lifecycle === 'manual_hold') {
-    return 'alive';
-  }
-  const pid = Number(reservation?.pid);
+function checkPidLiveness(pidRaw) {
+  const pid = Number(pidRaw);
   if (!Number.isSafeInteger(pid) || pid <= 0) return 'unknown';
   try {
     process.kill(pid, 0);
@@ -740,6 +716,53 @@ export function defaultIsWriterAlive(reservation) {
     if (err?.code === 'EPERM') return 'alive';
     return 'unknown';
   }
+}
+
+function checkOrderSettled(filmDir, orderId, creatorPid, ledgerRecorded) {
+  if (!filmDir || !orderId) return 'unknown';
+  const ordersPath = join(resolve(filmDir), 'orders.jsonl');
+  const st = lstatOrNull(ordersPath);
+  if (!st) {
+    // 订单已入账后若目录改名/卸载导致账本暂不可见，不得误判为 dead（保守返回 unknown 保留预留）；
+    // 仅在尚未入账且创建进程已确认退出时才判定 dead。
+    if (ledgerRecorded === true) return 'unknown';
+    return checkPidLiveness(creatorPid);
+  }
+  if (st.isSymbolicLink() || !st.isFile()) return 'unknown';
+  try {
+    let sawOrder = false;
+    for (const line of readFileSync(ordersPath, 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line);
+      if (row?.order_id !== orderId) continue;
+      if (row.type === 'collect' || row.source === 'collect' || row.type === 'fail') return 'dead';
+      if (row.type === 'order') sawOrder = true;
+    }
+    if (sawOrder) return 'alive';
+    if (ledgerRecorded === true) return 'unknown';
+    // orders.jsonl 尚未追加本单（可能仍在 addOrder 执行窗口中）：确认创建进程是否已退出
+    return checkPidLiveness(creatorPid);
+  } catch {
+    return 'unknown';
+  }
+}
+
+export function defaultIsWriterAlive(reservation) {
+  const lc = reservation?.lifecycle;
+  if (!VALID_LIFECYCLES.has(lc)) {
+    // 兼容锁持有人文件（仅含 { pid, at }）与缺生命周期的异常预留：仅在明显为 lock owner（无 schema）时查 pid
+    if (reservation && !('schema' in reservation) && reservation.pid !== undefined) {
+      return checkPidLiveness(reservation.pid);
+    }
+    return 'unknown';
+  }
+  if (lc === 'order_pending') {
+    return checkOrderSettled(reservation.film_dir, reservation.order_id, reservation.pid, reservation.ledger_recorded === true);
+  }
+  if (lc === 'manual_hold') {
+    return 'alive';
+  }
+  return checkPidLiveness(reservation.pid);
 }
 
 // 先写持有人再原子发布非空目录。只移除观察到的唯一持有人文件，
@@ -836,6 +859,9 @@ function readAllReservations(root) {
         { file: entry.name },
       );
     }
+    const estBytes = doc?.estimated_bytes;
+    const flushedBytes = doc?.flushed_bytes;
+    const remBytes = doc?.remaining_reserved_bytes;
     const valid =
       doc &&
       typeof doc === 'object' &&
@@ -847,9 +873,23 @@ function readAllReservations(root) {
       doc.volume_id.trim().length > 0 &&
       typeof doc.pool_id === 'string' &&
       doc.pool_id.trim().length > 0 &&
-      Number.isFinite(Number(doc.estimated_bytes)) &&
-      Number(doc.estimated_bytes) >= 0 &&
-      doc.status === 'active';
+      typeof estBytes === 'number' &&
+      Number.isFinite(estBytes) &&
+      estBytes >= 0 &&
+      typeof flushedBytes === 'number' &&
+      Number.isFinite(flushedBytes) &&
+      flushedBytes >= 0 &&
+      flushedBytes <= estBytes &&
+      typeof remBytes === 'number' &&
+      Number.isFinite(remBytes) &&
+      remBytes === Math.max(0, estBytes - flushedBytes) &&
+      doc.status === 'active' &&
+      VALID_LIFECYCLES.has(doc.lifecycle) &&
+      (doc.lifecycle !== 'order_pending' ||
+        (typeof doc.order_id === 'string' && doc.order_id.trim().length > 0 &&
+         typeof doc.film_dir === 'string' && doc.film_dir.trim().length > 0 &&
+         typeof doc.ledger_recorded === 'boolean')) &&
+      (doc.lifecycle !== 'process' || (Number.isSafeInteger(Number(doc.pid)) && Number(doc.pid) > 0));
     if (!valid) {
       throw new VsError(
         EXIT_CODES.CHECK_FAILED,
@@ -1067,6 +1107,7 @@ export function acquireStorageReservation(
     writerMarker = null,
     ownerToken = null,
     lifecycle = 'process',
+    ledgerRecorded = false,
     orderId = null,
     allowOrderReuse = false,
     allowVolumeSwitch = false,
@@ -1076,6 +1117,10 @@ export function acquireStorageReservation(
   const cleanKey = String(taskKey ?? '').trim();
   if (!cleanKey) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_TASK_KEY', '工作卷预留需要提供 taskKey');
+  }
+  const pidNum = Number(pid);
+  if (!Number.isSafeInteger(pidNum) || pidNum <= 0) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_PID', `工作卷预留 pid 必须是正整数，收到：${String(pid)}`);
   }
 
   const resolvedPolicy = resolveStoragePolicy(filmDir || targetPath, {
@@ -1167,11 +1212,21 @@ export function acquireStorageReservation(
       expectedDev,
     });
 
-    // 3. 重试与阶段扩量均重查全量空间，不绕过检查；若扩量失败，保留原有预留不动
+    // 3. 重试与阶段扩量均重查全量空间，不绕过检查；若接管在途订单预留，保留其生命周期与不低于原额度的预留上限（只扩不缩）
+    const effectiveEstimate =
+      previousOrderReservation && Number(previousOrderReservation.estimated_bytes || 0) > estimate.estimated_bytes
+        ? {
+            ...estimate,
+            estimated_bytes: Number(previousOrderReservation.estimated_bytes),
+            breakdown: previousOrderReservation.breakdown || estimate.breakdown,
+          }
+        : estimate;
+    const effectiveLifecycle = previousOrderReservation ? 'order_pending' : String(lifecycle || existingOwn?.doc.lifecycle || 'process');
+
     const decision = evaluateCapacity({
       probe,
       policy: resolvedPolicy,
-      estimate,
+      estimate: effectiveEstimate,
       activeReservations: active,
       ownTaskKey: cleanKey,
     });
@@ -1181,7 +1236,7 @@ export function acquireStorageReservation(
         EXIT_CODES.RULE_REJECTED,
         'STORAGE_INSUFFICIENT',
         `目标工作卷空间不足（受 ${decision.constrained_by} 约束）：可用 ${(decision.effective_available_bytes / GB).toFixed(2)} GB，` +
-          `预计峰值 ${(estimate.estimated_bytes / GB).toFixed(2)} GB，保底 ${(decision.policy.min_free_bytes / GB).toFixed(2)} GB，` +
+          `预计峰值 ${(effectiveEstimate.estimated_bytes / GB).toFixed(2)} GB，保底 ${(decision.policy.min_free_bytes / GB).toFixed(2)} GB，` +
           `缺口 ${(Math.abs(decision.headroom_bytes) / GB).toFixed(2)} GB`,
         decision,
       );
@@ -1189,7 +1244,7 @@ export function acquireStorageReservation(
 
     const now = new Date().toISOString();
     const reused = Boolean(existingOwn);
-    const expanded = Boolean(existingOwn && estimate.estimated_bytes > Number(existingOwn.doc.estimated_bytes || 0));
+    const expanded = Boolean(existingOwn && effectiveEstimate.estimated_bytes > Number(existingOwn.doc.estimated_bytes || 0));
     const reservation = {
       schema: RESERVATION_SCHEMA,
       reservation_id: existingOwn?.doc.reservation_id || `rsv-${randomBytes(6).toString('hex')}`,
@@ -1197,16 +1252,19 @@ export function acquireStorageReservation(
       film_codename: String(filmCodename || existingOwn?.doc.film_codename || ''),
       film_dir: filmDir ? resolve(filmDir) : resolve(targetPath),
       operation: String(operation),
-      lifecycle: String(lifecycle || existingOwn?.doc.lifecycle || 'process'),
+      lifecycle: effectiveLifecycle,
+      ...(effectiveLifecycle === 'order_pending'
+        ? { ledger_recorded: Boolean(existingOwn?.doc.ledger_recorded || ledgerRecorded) }
+        : {}),
       order_id: orderId || existingOwn?.doc.order_id || null,
       volume_id: probe.volume_id,
       pool_id: probe.pool_id,
       mount_point: probe.mount_point,
       dev: probe.dev,
-      estimated_bytes: estimate.estimated_bytes,
-      breakdown: estimate.breakdown,
+      estimated_bytes: effectiveEstimate.estimated_bytes,
+      breakdown: effectiveEstimate.breakdown,
       flushed_bytes: existingOwn?.doc.flushed_bytes || 0,
-      remaining_reserved_bytes: Math.max(0, estimate.estimated_bytes - (existingOwn?.doc.flushed_bytes || 0)),
+      remaining_reserved_bytes: Math.max(0, effectiveEstimate.estimated_bytes - (existingOwn?.doc.flushed_bytes || 0)),
       pid: Number(pid),
       writer_marker: writerMarker || existingOwn?.doc.writer_marker || null,
       owner_token: ownerToken || existingOwn?.doc.owner_token || null,
@@ -1226,6 +1284,34 @@ export function acquireStorageReservation(
       reservation_file: filePath,
       check: decision,
     };
+  });
+}
+
+export function markOrderReservationRecorded(
+  taskKey,
+  { env = process.env, ownerToken = null, reservationId = null } = {},
+) {
+  const cleanKey = String(taskKey ?? '').trim();
+  if (!cleanKey) return { ok: false, updated: false };
+  return withReservationLock(env, (root) => {
+    const abs = join(root, reservationFileName(cleanKey));
+    const st = lstatOrNull(abs);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink > 1) {
+      return { ok: false, updated: false };
+    }
+    const doc = JSON.parse(readFileSync(abs, 'utf8'));
+    if (ownerToken && doc.owner_token && doc.owner_token !== ownerToken) {
+      return { ok: false, updated: false };
+    }
+    if (reservationId && doc.reservation_id && doc.reservation_id !== reservationId) {
+      return { ok: false, updated: false };
+    }
+    if (doc.lifecycle === 'order_pending' && doc.ledger_recorded !== true) {
+      doc.ledger_recorded = true;
+      doc.updated_at = new Date().toISOString();
+      writeReservationAtomic(root, doc);
+    }
+    return { ok: true, updated: true, reservation: doc };
   });
 }
 
@@ -1327,15 +1413,8 @@ export function withStorageReservationSync(targetPath, opts, fn) {
     releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
     return result;
   } catch (err) {
-    if (opts.restorePreviousOnError && acquired.previous_reservation) {
-      try {
-        withReservationLock(opts.env, (root) => {
-          writeReservationAtomic(root, acquired.previous_reservation);
-        });
-      } catch {
-        // 保留原始业务错误
-      }
-    } else if (!opts.keepOnError) {
+    const keepOrderPending = Boolean(opts.keepOnErrorIfOrderHandover && acquired.previous_reservation);
+    if (!opts.keepOnError && !keepOrderPending) {
       try {
         releaseStorageReservation(acquired.reservation.task_key, releaseOpts);
       } catch {
