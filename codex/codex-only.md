@@ -1,8 +1,8 @@
 # Codex 专属规则
 
-只写 Codex 与 Claude 的差异，由 `sync/build-codex-agents.mjs` 与 `global-rules/CLAUDE.md`、`claude/rules/*.md` 拼成 `global-rules/codex-AGENTS.md`（装到 `~/.codex/AGENTS.md`）；改源后跑 `node sync/build-codex-agents.mjs --write`。冲突以本文件为准。
+只写 Codex 专属差异，与共用规则拼成 `global-rules/codex-AGENTS.md`（`~/.codex/AGENTS.md`），冲突以本文件为准。
 
-Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理产物在 `~/AI-Agent/Codex/`（不建 `Codex/projects`）。共用规则里 Claude 的工具名、模型档与 hook 在 Codex 按同名能力执行；Codex 无 Stop hook，自行遵守「说人话」「结论先行」。
+Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理产物在 `~/AI-Agent/Codex/`（不建 `Codex/projects`）。共用规则按同名能力执行；无 Stop hook，自行遵守「说人话」「结论先行」。
 
 ## 隐藏运行根
 
