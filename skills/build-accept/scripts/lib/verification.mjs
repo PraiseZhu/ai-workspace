@@ -91,7 +91,7 @@ const FALSE_FULL_BUILD_RE = /(?:BUILD\s*(?:已|已完成)?(?:(?:完整|全部|�
 const FALSE_FULL_LEAD_RE = /(?:lead\s*(?:已|已完成)?(?:(?:完整|全部|全量)(?:自行|亲自|独立)?|(?:独立|自行|亲自)(?:完整|全部|全量)?)(?:复验|实测|验证|完成)|lead\s*全部亲测|由\s*lead\s*(?:完整|全部|全量|独立)(?:复验|实测|验证))/i;
 const CLAUSE_NEGATION_RE = /(?:未|非|没|没有|并非|不是|不算|不能算|无需|不代表)/;
 const CLAUSE_PARTIAL_RE = /(?:部分|仅|只|(?<!无|零|0\s*|没有|未见|不)(?:超时|未核|未完成|中断|失败|取消))/;
-const OTHER_ACTOR_START_RE = /^(?:但|而|另|同时|且)?\s*(?:执行者|executor|lead|BUILD|用户|user)\b/i;
+const OTHER_ACTOR_START_RE = /^(?:但|而|另|同时|且)?\s*(?:执行者|用户|(?:executor|lead|BUILD|user)\b)/i;
 const RATIO_RE = /(\d+)\s*\/\s*(\d+)/g;
 const VALID_SC_RESULTS = new Set(['通过', '不通过', '未通过', '人工手测', '上线后核']);
 
@@ -1274,15 +1274,21 @@ export function validateScVerification({
           const hrTask = nonEmpty(hr.task) ? hr.task.trim().toLowerCase() : null;
           const hrVer = normalizeVersion(hr.version);
           const hrTotal = Number(hr.total ?? hr.scope?.total ?? 0);
-          let hrItems = Array.isArray(hr.items)
-            ? hr.items
-            : (Array.isArray(hr.scope?.items) ? hr.scope.items : null);
-          if (!hrItems && typeof readOriginal === 'function') {
+          let hrOrigItems = null;
+          if (typeof readOriginal === 'function') {
             try {
               const hrOrig = readOriginal(hr.record_ref, hr);
-              if (Array.isArray(hrOrig?.scope?.items)) hrItems = hrOrig.scope.items;
-            } catch { /* ignore lookup failure here; fail-closed if items needed */ }
+              if (Array.isArray(hrOrig?.scope?.items) && hrOrig.scope.items.length > 0) {
+                hrOrigItems = hrOrig.scope.items;
+              }
+            } catch { /* ignore lookup failure here; fall back to marker digests/items */ }
           }
+          const hrItemHashes = Array.isArray(hr.item_hashes) && hr.item_hashes.length > 0
+            ? hr.item_hashes
+            : null;
+          const hrMarkerItems = Array.isArray(hr.items) && hr.items.length > 0
+            ? hr.items
+            : (Array.isArray(hr.scope?.items) && hr.scope.items.length > 0 ? hr.scope.items : null);
           const hasValidRetest = Number.isFinite(hrTs) && verifiedRecords.some((vr) => {
             if (vr.outcome !== 'passed' || vr.scope.failed > 0 || vr.scope.unverified > 0) return false;
             if (hrTask && vr.task.toLowerCase() !== hrTask) return false;
@@ -1290,10 +1296,18 @@ export function validateScVerification({
             if (!hrVer || !vrVer || vrVer.sha !== hrVer.sha) return false;
             if (hrVer.kind === 'pr_sha' && vrVer.kind === 'pr_sha' && vrVer.raw !== hrVer.raw) return false;
             if (hrTotal > 0 && (vr.scope.total < hrTotal || vr.scope.executed < hrTotal || vr.scope.passed < hrTotal)) return false;
-            if (Array.isArray(hrItems) && hrItems.length > 0) {
+            if (hrOrigItems) {
               if (!Array.isArray(vr.scope.items)) return false;
               const vrItemSet = new Set(vr.scope.items);
-              if (!hrItems.every((item) => vrItemSet.has(item))) return false;
+              if (!hrOrigItems.every((item) => vrItemSet.has(item))) return false;
+            } else if (hrItemHashes) {
+              if (!Array.isArray(vr.scope.items)) return false;
+              const vrHashSet = new Set(vr.scope.items.map((item) => hashObject(String(item)).slice(0, 16)));
+              if (!hrItemHashes.every((h) => vrHashSet.has(h))) return false;
+            } else if (hrMarkerItems) {
+              if (!Array.isArray(vr.scope.items)) return false;
+              const vrItemSet = new Set(vr.scope.items);
+              if (!hrMarkerItems.every((item) => vrItemSet.has(item))) return false;
             }
             const vrTs = Date.parse(vr.at);
             if (!Number.isFinite(vrTs) || vrTs <= hrTs) return false;
@@ -1458,7 +1472,11 @@ export function validateScVerification({
   }
 
   const originalVerified = verifiedRecords.length > 0 && verifiedRecords.every((r) => originalVerifiedSet.has(r.id));
-  const isRealRunRecord = (r) => r.outcome !== 'waived' && r.outcome !== 'unverified' && r.scope.executed > 0;
+  const isRealRunRecord = (r) => r.outcome !== 'waived'
+    && r.outcome !== 'unverified'
+    && r.outcome !== 'simulated'
+    && r.method !== 'simulated'
+    && r.scope.executed > 0;
   const hasVerifiedDirect = verifiedRecords.some((r) => r.actor === normalizedClaimant && isRealRunRecord(r));
   const hasVerifiedCited = Boolean(sourceActor && verifiedRecords.some((r) => r.actor === sourceActor && isRealRunRecord(r)));
   let effectiveMode = claimMode
@@ -1833,7 +1851,9 @@ export function formatHandoffVerificationMarker(bundle) {
         total: r.scope?.total ?? r.total ?? 0,
         failed: r.scope?.failed ?? r.failed ?? 0,
         unverified: r.scope?.unverified ?? r.unverified ?? 0,
-        ...(Array.isArray(r.scope?.items ?? r.items) ? { items: r.scope?.items ?? r.items } : {}),
+        ...(Array.isArray(r.scope?.items ?? r.items)
+          ? { item_hashes: (r.scope?.items ?? r.items).map((item) => hashObject(String(item)).slice(0, 16)) }
+          : {}),
         record_ref: r.record_ref,
       })),
     })),
@@ -1898,7 +1918,9 @@ export function formatVerdictVerificationMarker(bundle) {
         total: r.scope?.total ?? r.total ?? 0,
         failed: r.scope?.failed ?? r.failed ?? 0,
         unverified: r.scope?.unverified ?? r.unverified ?? 0,
-        ...(Array.isArray(r.scope?.items ?? r.items) ? { items: r.scope?.items ?? r.items } : {}),
+        ...(Array.isArray(r.scope?.items ?? r.items)
+          ? { item_hashes: (r.scope?.items ?? r.items).map((item) => hashObject(String(item)).slice(0, 16)) }
+          : {}),
         record_ref: r.record_ref,
       })),
     })),
@@ -1947,13 +1969,23 @@ export function formatProvenanceTag(scResult) {
   const modeLabel = MODE_LABELS[scResult.claim_mode] ?? scResult.claim_mode;
   const actorLabel = scResult.actual_actor ? (ACTOR_LABELS[scResult.actual_actor] ?? scResult.actual_actor) : null;
   const parts = [];
-  const hasRealExecutedStats = (st) => Boolean(
-    st && st.direct_records > 0 && st.direct_executed > 0
-    && (!Array.isArray(st.outcomes) || st.outcomes.length === 0 || st.outcomes.some((o) => o !== 'waived' && o !== 'unverified')),
-  );
+  const isRealRecord = (r) => r.outcome !== 'waived'
+    && r.outcome !== 'unverified'
+    && r.outcome !== 'simulated'
+    && r.method !== 'simulated'
+    && (r.scope?.executed ?? r.executed ?? 0) > 0;
+  const hasRealExecutedStats = (actor, st) => {
+    if (!st || st.direct_records === 0 || st.direct_executed === 0) return false;
+    if (Array.isArray(scResult.records) && scResult.records.length > 0) {
+      return scResult.records.some((r) => r.actor === actor && isRealRecord(r));
+    }
+    return !Array.isArray(st.outcomes)
+      || st.outcomes.length === 0
+      || st.outcomes.some((o) => o !== 'waived' && o !== 'unverified' && o !== 'simulated');
+  };
   if (scResult.claim_mode === 'cited' && scResult.cited_from) {
     const srcStats = scResult.by_actor?.[scResult.cited_from];
-    if (hasRealExecutedStats(srcStats)) {
+    if (hasRealExecutedStats(scResult.cited_from, srcStats)) {
       const countStr = srcStats.direct_total > 0
         ? ` ${srcStats.direct_executed}/${srcStats.direct_total}`
         : '';
@@ -1961,7 +1993,7 @@ export function formatProvenanceTag(scResult) {
     }
   } else if (scResult.claim_mode === 'direct_run' && actorLabel) {
     const ownStats = scResult.by_actor?.[scResult.actual_actor];
-    if (hasRealExecutedStats(ownStats)) {
+    if (hasRealExecutedStats(scResult.actual_actor, ownStats)) {
       const countStr = ownStats.direct_total > 0
         ? ` ${ownStats.direct_executed}/${ownStats.direct_total}`
         : '';
@@ -1969,13 +2001,13 @@ export function formatProvenanceTag(scResult) {
     }
   } else if (scResult.claim_mode === 'waived' && modeLabel) {
     parts.push(modeLabel);
-  } else if (scResult.claim_mode === 'unverified' && scResult.records?.some((r) => r.outcome !== 'waived' && r.outcome !== 'unverified' && (r.scope?.executed ?? r.executed ?? 0) > 0) && modeLabel) {
+  } else if (scResult.claim_mode === 'unverified' && scResult.records?.some(isRealRecord) && modeLabel) {
     parts.push(modeLabel);
   }
   // If another actor also ran partial/timed-out tests, show separately without adding!
   for (const actor of VERIFICATION_ACTORS) {
     const st = scResult.by_actor?.[actor];
-    if (!hasRealExecutedStats(st)) continue;
+    if (!hasRealExecutedStats(actor, st)) continue;
     if (actor === scResult.actual_actor) continue;
     const suffix = st.unverified > 0 ? `，未核 ${st.unverified}` : '';
     parts.push(`${ACTOR_LABELS[actor]}另跑 ${st.direct_executed}/${st.direct_total}${suffix}`);

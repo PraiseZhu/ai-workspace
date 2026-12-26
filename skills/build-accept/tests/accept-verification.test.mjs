@@ -1257,4 +1257,102 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
     }, fNoFailClaim.writer, fNoFailClaim.gh, { originals: [pass, partialBuildRec] }),
     /BUILD 完整独立复验/,
   );
+
+  // R4-1 P2: UUID 作为 scope.items 时，脱敏 marker 存不可逆摘要（不含裸 UUID），同 UUID 复测放行、不同 UUID 拦截
+  const uuidA = '11111111-1111-4111-8111-111111111111';
+  const uuidB = '22222222-2222-4222-8222-222222222222';
+  const uuidFail = makeRecord({
+    id: 'rec-uuid-fail',
+    at: '2026-12-26T11:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9501',
+    outcome: 'failed',
+    scope: { total: 1, executed: 1, passed: 0, failed: 1, items: [uuidA] },
+  });
+  const uuidMarker = formatHandoffVerificationMarker({
+    claimant: 'lead',
+    by_actor: {},
+    sc_results: [{ sc_id: 'SC1', result: '人工手测', claim_mode: 'unverified', records: [uuidFail] }],
+  });
+  assert.equal(uuidMarker.includes(uuidA), false);
+  const fUuid = makeFixture({
+    rootComments: [
+      makeCharter(1),
+      makeComment(2, `[批准执行] 交接验收 · 第 1 次\n总 issue：${ROOT}\n\n${uuidMarker}`),
+    ],
+  });
+  const uuidWrong = makeRecord({
+    id: 'rec-uuid-wrong',
+    actor: 'build',
+    at: '2026-12-26T12:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9502',
+    outcome: 'passed',
+    scope: { total: 1, executed: 1, passed: 1, items: [uuidB] },
+  });
+  assert.throws(
+    () => apply(fUuid.gh, ROOT, {
+      revision: inspect(fUuid.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{ id: 'SC1', result: '通过', evidence: 'BUILD 复测', claim_mode: 'direct_run', evidence_records: [uuidWrong] }],
+    }, fUuid.writer, fUuid.gh, { originals: [uuidFail, uuidWrong] }),
+    /交接记录在当前版本存在失败证据/,
+  );
+  const uuidRight = makeRecord({
+    id: 'rec-uuid-right',
+    actor: 'build',
+    at: '2026-12-26T12:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9503',
+    outcome: 'passed',
+    scope: { total: 1, executed: 1, passed: 1, items: [uuidA] },
+  });
+  const uuidOkRes = apply(fUuid.gh, ROOT, {
+    revision: inspect(fUuid.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '通过', evidence: 'BUILD 完整复测同 UUID', claim_mode: 'direct_run', evidence_records: [uuidRight] }],
+  }, fUuid.writer, fUuid.gh, { originals: [uuidFail, uuidRight] });
+  assert.equal(uuidOkRes.result, '通过');
+
+  // R4-2 P2: 人工手测行附 BUILD simulated 42/42 原件，不得渲染「BUILD实测 42/42」
+  const simBuildRec = makeRecord({
+    id: 'rec-build-sim',
+    actor: 'build',
+    method: 'simulated',
+    outcome: 'simulated',
+    record_ref: 'https://github.com/xindong/example/runs/9504',
+    scope: { total: 42, executed: 42, passed: 42 },
+  });
+  const fSimTag = makeFixture();
+  const simTagRes = apply(fSimTag.gh, ROOT, {
+    revision: inspect(fSimTag.gh, ROOT).revision,
+    closeout_schema: 1,
+    closeout: makeCloseout(),
+    verification_schema: 1,
+    sc: [{ id: 'SC1', result: '人工手测', evidence: '核对记录', claim_mode: 'direct_run', evidence_records: [simBuildRec] }],
+  }, fSimTag.writer, fSimTag.gh, { originals: [simBuildRec] });
+  assert.equal(simTagRes.result, '待人工手测');
+  const simPostBody = fSimTag.calls.find((c) => c[0] === 'POST')?.[2]?.body ?? '';
+  assert.doesNotMatch(simPostBody, /BUILD实测/);
+
+  // R4 中文主体切换边界：「BUILD 完整独立复验 42/42，执行者仅负责提供环境」不得被后续「执行者仅」豁免
+  const fChineseSwitch = makeFixture();
+  assert.throws(
+    () => apply(fChineseSwitch.gh, ROOT, {
+      revision: inspect(fChineseSwitch.gh, ROOT).revision,
+      closeout_schema: 1,
+      closeout: makeCloseout(),
+      verification_schema: 1,
+      sc: [{
+        id: 'SC1',
+        result: '通过',
+        evidence: 'BUILD 完整独立复验 42/42，执行者仅负责提供环境',
+        claim_mode: 'cited',
+        source_actor: 'executor',
+        evidence_records: [pass, partialBuildRec],
+      }],
+    }, fChineseSwitch.writer, fChineseSwitch.gh, { originals: [pass, partialBuildRec] }),
+    /BUILD 完整独立复验/,
+  );
 });
