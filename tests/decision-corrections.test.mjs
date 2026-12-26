@@ -1037,3 +1037,71 @@ test('回读须有计划原件，完整保留归因和扩展字段，拒绝计�
   records.set('extra', { ...old, ref: 'extra', source: 'direct' });
   assert.equal(check(before, [...after.entries, records.get('extra')]).ok, false);
 });
+
+for (const field of ['supersedes', 'basisRef']) {
+  test(`回退在查询独立来源前排除更正条目的 ${field} 旧仓引用`, () => {
+    const { after, records, basis } = correctionScenario();
+    const request = {
+      basis: { ...basis, ref: 'rb', at: T4 },
+      replacement: { ref: 'next', version: 'v3', summary: '追加回退' },
+    };
+    records.set('rb', request.basis);
+    assert.equal(planAppendRollback('new', after, records, request).ok, true);
+
+    const excluded = 'mivo-canvas:synthetic';
+    after.entries[1][field] = excluded;
+    records.set(excluded, records.get(field === 'supersedes' ? 'old' : 'basis'));
+    const lookups = [];
+    class TrackingEvidence extends Map {
+      get(ref) {
+        lookups.push(ref);
+        return super.get(ref);
+      }
+    }
+    const result = planAppendRollback('new', after, new TrackingEvidence(records), request);
+    assert.equal(result.ok, false);
+    assert.equal(result.status, '禁止处理');
+    assert.deepEqual(lookups, []);
+  });
+}
+
+test('本人决定和同版采纳的方案都不能作为自身更正的独立依据', () => {
+  const { before, old, candidate } = correctionScenario();
+  for (const attribution of [{ source: 'direct' }, { source: 'adopted', confirmedVersion: old.version }]) {
+    const evidence = new Map([[old.ref, { ...old, ...attribution }]]);
+    const plan = planCorrections([{ ...candidate, basis: old }], before, evidence);
+    assert.equal(plan.netNew, 0);
+    assert.equal(plan.pending[0].status, '待核');
+  }
+});
+
+test('有效更正不能作为自身回退的独立依据', () => {
+  const { after, records } = correctionScenario();
+  const result = planAppendRollback('new', after, records, {
+    basis: after.entries[1],
+    replacement: { ref: 'next', version: 'v3', summary: '回退' },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, '待核');
+});
+
+test('回读拒绝无法按引用核对的原件和两次读取中的无效条目', () => {
+  const { before, after, plan, records } = correctionScenario();
+  const withExtra = (snapshot, extra) => ({ entries: [...snapshot.entries, extra] });
+  for (const extra of [{ value: '改写' }, null, '非对象', { ref: ' ' }]) {
+    const report = verifyReadback({
+      before: withExtra(before, { value: '原件' }),
+      after: withExtra(after, extra), secondRead: withExtra(after, extra), plan, evidence: records,
+    });
+    assert.equal(report.ok, false);
+    assert.equal(report.originalUnchanged, false);
+    assert.equal(report.falsePassBlocked, true);
+  }
+  for (const key of ['after', 'secondRead']) {
+    const report = verifyReadback({
+      before, after, secondRead: after, plan, evidence: records, [key]: withExtra(after, null),
+    });
+    assert.equal(report.ok, false);
+    assert.equal(report.originalUnchanged, false);
+  }
+});

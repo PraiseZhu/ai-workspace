@@ -60,7 +60,8 @@ function hasForbiddenAuthKeys(value, seen = new Set()) {
 function isExcludedLegacyTarget(candidate) {
   if (!isPlainObject(candidate)) return false;
   if (candidate.excludedRepo === true) return true;
-  for (const field of [candidate.scope, candidate.targetRef, candidate.repo, candidate.basis?.scope,
+  for (const field of [candidate.scope, candidate.targetRef, candidate.repo,
+    candidate.supersedes, candidate.basisRef, candidate.basis?.scope,
     candidate.basis?.ref, candidate.replacement?.ref, candidate.replacement?.scope]) {
     if (typeof field === 'string' && /mivo-canvas/i.test(field)) return true;
   }
@@ -465,6 +466,13 @@ export function planCorrections(candidates, snapshot, evidence) {
         action: 'hold',
         status: '待核',
         reason: '候选项字段不完整或替代引用无效',
+      });
+      continue;
+    }
+    if (raw.basis.ref === raw.targetRef || raw.basis.ref === raw.replacement.ref) {
+      pending.push({
+        targetRef: raw.targetRef, action: 'hold', status: '待核',
+        reason: '更正依据必须独立于目标和拟追加的条目',
       });
       continue;
     }
@@ -949,7 +957,9 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
   if (!isPlainObject(before) || !Array.isArray(before.entries)
       || !isPlainObject(after) || !Array.isArray(after.entries)
       || !isPlainObject(secondRead) || !Array.isArray(secondRead.entries)
-      || !isPlainObject(plan) || !(evidence instanceof Map)) {
+      || !isPlainObject(plan) || !(evidence instanceof Map)
+      || [before, after, secondRead].some(snapshot =>
+        Array.from(snapshot.entries).some(entry => !isPlainObject(entry) || !label(entry.ref)))) {
     return {
       ok: false,
       status: '未通过',
@@ -961,8 +971,8 @@ export function verifyReadback({ before, after, secondRead, plan, evidence, noCh
       pending: [],
       conflicts: [],
       noChangeBasis: [],
-      falsePassBlocked: false,
-      reasons: ['回读校验输入不完整'],
+      falsePassBlocked: true,
+      reasons: ['回读校验输入不完整或条目缺少有效引用'],
     };
   }
 
@@ -1211,6 +1221,9 @@ export function planAppendRollback(correctionRef, snapshot, evidence, rollbackRe
     return { ok: false, action: 'hold', status: '冲突', conflictType: 'duplicate-target', reason: '待回退条目存在重复副本冲突' };
   }
   const target = matches[0];
+  if (isExcludedLegacyTarget(target)) {
+    return { ok: false, action: 'hold', status: '禁止处理', reason: '老画布仓完全排除，不查改不触发' };
+  }
   if (target.readable === false || unreadableScopes.has(target.scope)) {
     return { ok: false, action: 'hold', status: '待核', conflictType: 'partial-unreadable', reason: '待回退条目或范围不可读，禁止覆盖' };
   }
@@ -1230,7 +1243,7 @@ export function planAppendRollback(correctionRef, snapshot, evidence, rollbackRe
   }
 
   const original = evidence.get(target.supersedes);
-  if (protectedOriginal(target) || isExcludedLegacyTarget(target) || targetSource.status !== '可沿用'
+  if (protectedOriginal(target) || targetSource.status !== '可沿用'
       || !label(target.basisRef) || !label(target.supersedes) || !label(target.replacesVersion)
       || original?.state !== 'superseded' || original.replacedBy !== correctionRef
       || original.version !== target.replacesVersion || original.subject !== target.subject
@@ -1239,7 +1252,8 @@ export function planAppendRollback(correctionRef, snapshot, evidence, rollbackRe
     return { ok: false, action: 'hold', status: '待核', reason: '无法确认目标为当前有效且可回退的更正' };
   }
   const basisCheck = decideSource(rollbackRequest.basis, evidence);
-  if (basisCheck.status !== '可沿用' || basisCheck.subject !== target.subject
+  if (basisCheck.ref === correctionRef || basisCheck.ref === rep.ref
+      || basisCheck.status !== '可沿用' || basisCheck.subject !== target.subject
       || !scopeCovers(basisCheck.scope, target.scope)) {
     return { ok: false, action: 'hold', status: '待核', reason: '缺少有效的独立回退依据' };
   }
