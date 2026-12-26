@@ -665,21 +665,27 @@ export function reconcile(facts) {
         }
       }
     }
-    const watchDraft = !direct && pr && waitingDraft(child, s.stage);
-    if (!direct && child.deps) {
+    const watchDraft = pr && waitingDraft(child, s.stage);
+    if (child.deps) {
       const { reviews, problems, review, versions, decision, deliveryId } = child.deps;
+      const reviewAction = direct ? 'wake_owner' : 'wake_lead';
+      const reviewTarget = direct ? 'owner' : 'lead';
       for (const update of child.deps.updates ?? []) {
         add(child.ref, 'wake_owner', 'owner', 'draft:' + update.version,
           `${update.dep} 草稿 PR #${update.pr} 版本变化，核实分支和提交，已同步则跳过。保持 Draft。`);
       }
       for (const problem of problems ?? []) {
-        add(child.ref, 'wake_lead', 'lead', 'dependency:' + problem, problem + '，核实前保持草稿，勿重复派单');
+        add(child.ref, reviewAction, reviewTarget, 'dependency:' + problem, problem + '，核实前保持草稿，勿重复派单');
       }
       const items = reviews ?? (review || decision ? [{ head: review, versions, decision, delivery: { id: deliveryId } }] : []);
+      const seenReviewHeads = new Set();
       for (const item of items) {
         if (item.ok) continue;
         if (!item.decision) {
-          add(child.ref, 'wake_lead', 'lead', 'review:' + item.head,
+          if (item.head && seenReviewHeads.has(item.head)) continue;
+          if (item.head) seenReviewHeads.add(item.head);
+          const reviewSince = direct ? 'draft:review:' + item.head : 'review:' + item.head;
+          add(child.ref, reviewAction, reviewTarget, reviewSince,
             '上游已合入，请复判并登记 upstream_review --head ' + item.head + ' --note 不用改：依据 或 --pr 下游号 --note 要改：差异和受影响验收项。实际合入 ' +
             (item.versions ?? []).join('、'));
           continue;

@@ -454,7 +454,7 @@ test('#487 双路复标封存、独立分集核验与五类真实出包', t => {
       props: suite === 'props' ? [{ name:'cup' }] : [], shot_type: suite === 'typography' ? 'title_card' : 'wide' });
     writeFileSync(shots, JSON.stringify(doc));
     for (const kind of ['keyframe','video']) {
-      cli('qc','pack','--film',e.filmDir,'--shot','S06','--attempt',String(++attempt),'--kind',kind,
+      cli('qc','pack','--no-program','仅验证考题','--film',e.filmDir,'--shot','S06','--attempt',String(++attempt),'--kind',kind,
         ...(kind === 'video' ? ['--video',clip] : []));
       const key = readJson(keyPath(e.libDir,'synth-film','S06',attempt));
       assert.equal(key.canary.suite, suite);
