@@ -1,3 +1,4 @@
+// @ts-check
 // 只处理例外。宿主在进程边界绑定读取器，绝不从请求中反序列化读取能力。
 import { isDeepStrictEqual } from 'node:util';
 
