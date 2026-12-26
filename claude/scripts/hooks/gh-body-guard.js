@@ -86,8 +86,7 @@ function shellInput(words, program) {
   let stdin = false, inline = false, i = program + 1;
   for (; i < words.length; i++) {
     const flag = words[i];
-    if (flag === '--') { i++; break; }
-    if (flag === '-') { stdin = true; break; }
+    if (flag === '--' || flag === '-') { i++; break; }
     if (!/^[-+]/.test(flag)) break;
     if (flag.startsWith('--')) {
       if (flag === '--rcfile' || flag === '--init-file') i++;
@@ -97,7 +96,8 @@ function shellInput(words, program) {
       if (flag.includes('c')) inline = true;
       if (flag.includes('s')) stdin = true;
     }
-    if (/[oO]$/.test(flag)) i++;
+    // -oe / -oc 里的 o 也消耗后面的选项名。
+    i += (flag.match(/[oO]/g) ?? []).length;
   }
   if (inline) return { script: words[i] ?? '', stdin: false };
   return { stdin: stdin || i >= words.length };
@@ -131,7 +131,7 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
   if (depth > 32) return command.includes('--admin');
   const words = [];
   let word = '', quote = '', started = false, redirect = false;
-  let documents = [], strings = [], arithmetic = false;
+  let documents = [], strings = [];
   let delimiter = null, firstDocument = 0;
   function flush() {
     if (!started) return;
@@ -164,14 +164,13 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
       const outer = frames.pop();
       words.length = 0;
       for (const arg of outer.words) words.push(arg);
-      ({ word, quote, redirect, started, documents, firstDocument, delimiter, strings, arithmetic } = outer);
+      ({ word, quote, redirect, started, documents, firstDocument, delimiter, strings } = outer);
     } else if (quote !== "'" && (c === '\x60' || (c === '$' && command[i + 1] === '(') || (!quote && c === '('))) {
       const substitution = c !== '(';
       if (c === '$') i++;
       frames.push({ end: c === '\x60' ? c : ')', words: words.splice(0),
-        documents, firstDocument, delimiter, strings, arithmetic,
+        documents, firstDocument, delimiter, strings,
         word: substitution ? word + '$()' : word, quote, redirect, started: substitution || started });
-      arithmetic = c === '(' && (arithmetic || command[i + 1] === '(' || command[i - 1] === '(');
       documents = [];
       strings = [];
       firstDocument = 0;
@@ -186,9 +185,6 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
       started = true;
     } else if (c === '#' && !started) {
       while (i + 1 < command.length && command[i + 1] !== '\n') i++;
-    } else if (arithmetic && (c === '<' || c === '>')) {
-      // 算术移位不是重定向，不能消耗后续脚本行。
-      continue;
     } else if (c === '>' || c === '<' || (c === '&' && command[i + 1] === '>')) {
       // 文件描述符、操作符和目标均不属于 gh 参数。2>&1 的 & 不分隔命令。
       if (/^\d+$/.test(word)) { started = false; word = ''; }
@@ -226,6 +222,12 @@ function hasAdminMerge(command, depth = 0, literalBody = false) {
               const text = command.slice(line, i);
               if ((doc.stripTabs ? text.replace(/^\t+/, '') : text) === doc.marker) break;
               line = i + 1;
+            }
+            // 括号帧各自保存重定向。跨行算术左移没有结束标记，
+            // 不能把余下的命令吞作正文，也不能仅凭相邻括号忽略重定向。
+            if (frames.length && line >= command.length) {
+              i = start - 1;
+              break;
             }
             if ((doc.shell || !doc.quoted) &&
                 hasAdminMerge(command.slice(start, line), depth + 1, !doc.shell)) return true;
