@@ -20,6 +20,7 @@ import {
   auditMergedPrEntries,
   buildRunWhitelist,
   closeoutProblems,
+  runtimeEvidence,
   mergedPrPassEvidence,
 } from '../../approve-exec/scripts/lib/closeout.mjs';
 import {
@@ -666,6 +667,11 @@ function checkResult(input, report, now) {
       }
     }
     const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization);
+    if (row.result === '通过' && !extra.drill && !extra.images &&
+        (item.layer === 'github-live' || DEVICE_LAYERS.has(item.layer))) {
+      const negative = /^(?:本轮|首轮)?(?:真实)?(?:输入(?:数|量)?[：:=为\s]*(?:零|0(?![.\d]))|(?:零|0)条(?:真实)?输入|(?:设备)?离线|仅演练|未运行)(?:条)?[。.!！\s]*$/;
+      if (negative.test(row.evidence.trim())) throw new Error(item.id + ' 缺实际运行证据，需按原要求填写上线后核或不通过');
+    }
     const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过' && !extra.images;
     if (isDeviceAutoPass) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
@@ -892,6 +898,19 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const eventsFor = childEventsReader(gh, report);
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
   if (missing.length) throw new Error(`收尾清单不全，不关闭：\n- ${missing.join('\n- ')}\n退回重交说明：${RESUBMIT_INSTRUCTION}`);
+  const entries = new Map(Object.entries(input.closeout.prs).map(([pr, entry]) => [pr.toLowerCase(), entry]));
+  const runtime = merged.map(({ ref, mergeCommit }) => ({
+    pr: ref, merged: true, ...runtimeEvidence(entries.get(ref.toLowerCase()), mergeCommit),
+  }));
+  for (const row of rows) {
+    if (row.result !== '通过' || row.drill || row.images || row.layer !== 'github-live') continue;
+    if (!/首轮运行|真实运行效果/.test(row.text)) continue;
+    const linked = runtime.filter(r => row.text.includes(r.pr) || row.evidence.includes(r.pr));
+    const applicable = (linked.length ? linked : runtime).filter(r => r.status !== '不适用');
+    if (!applicable.length || applicable.some(r => !r.effect)) {
+      throw new Error(row.id + ' 首轮运行效果待核，请按原流程注明复查时间、方法和演练办法');
+    }
+  }
   const auditProblems = auditMergedPrs(report, merged, eventsFor, gh);
   const overrides = auditOverrides(input, auditProblems);
   const audit = auditProblems.map(({ pr, problem, evidence }) => {
@@ -926,6 +945,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh) {
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = { root: report.root.ref, number, result, comment_url: retry ? latest.comment.html_url : null };
+  reply.runtime = runtime;
   if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
   const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
   if (result === '通过' && observations.length) reply.background_observations = observations;

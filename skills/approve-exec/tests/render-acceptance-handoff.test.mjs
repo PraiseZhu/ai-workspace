@@ -1006,3 +1006,20 @@ test('#675 SC3：未解析、错址和缺失验收人均不交接', () => {
     assert.match(r.stderr, /BUILD/);
   }
 });
+
+test('收尾摘要与隐藏标记都不泄露首轮原件，缺主体不认定效果', () => {
+  const deploy = { status: 'done', loaded: true, enabled: true, environment: 'service',
+    expected_version: '1.0', actual_version: '1.0', source: '部署报告', checked_at: '2026-10-30T08:00:00Z' };
+  const first_run = { status: 'done', version: '1.0', environment: 'service', mode: 'real',
+    online: true, input_count: 3, output_count: 2, passed: true, source: '运行报告',
+    actor: 'private-operator', output: 'private-payload', checked_at: '2026-10-30T08:01:00Z' };
+  const closeout = { residual_schedules: 0, prs: { 'acme/app#5': { deploy, first_run } } };
+  const render = () => renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: { ...RESULT, closeout },
+    scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
+  const body = render();
+  assert.doesNotMatch(body, /private-|效果已核实/);
+  assert.match(body, /已加载，运行待核.*输入 3，输出 2/);
+  assert.equal(first_run.actor, 'private-operator');
+  first_run.actor = 'executor';
+  assert.match(render(), /效果已核实.*执行者 executor/);
+});

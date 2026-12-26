@@ -17,6 +17,33 @@ export const RESUBMIT_INSTRUCTION = '补证写进 issue 评论，再只发一条
 
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 
+// 只读组合部署与首轮。旧清单仍按原协议校验，缺少运行信息不推断成功。
+export function runtimeEvidence(entry, mergeCommit) {
+  const deploy = entry?.deploy ?? {};
+  const run = entry?.first_run ?? {};
+  const expected = deploy.expected_version ?? mergeCommit;
+  const actual = deploy.actual_version;
+  const loaded = deploy.status === 'done' && deploy.loaded === true &&
+    nonEmpty(expected) && actual === expected && nonEmpty(deploy.source) &&
+    (!mergeCommit || !/^[0-9a-f]{40}$/i.test(expected) || expected === mergeCommit);
+  const sameTarget = nonEmpty(deploy.environment) && run.environment === deploy.environment;
+  const current = loaded && sameTarget && run.version === actual && run.status === 'done' &&
+    Date.parse(run.checked_at) >= Date.parse(deploy.checked_at) && nonEmpty(run.source);
+  const ran = current && deploy.enabled === true && run.mode === 'real' && run.online === true &&
+    Number.isSafeInteger(run.input_count) && run.input_count > 0 && ['executor', 'lead', 'build', 'user', 'service'].includes(run.actor);
+  const effect = ran && Number.isSafeInteger(run.output_count) && run.output_count >= 0 && run.passed === true;
+  return {
+    environment: deploy.environment ?? null, expected_version: expected ?? null,
+    actual_version: actual ?? null, enabled: deploy.enabled ?? null,
+    loaded, ran, effect, input_count: run.input_count ?? null, output_count: run.output_count ?? null,
+    actor: run.actor ?? null, source: run.source ?? null, checked_at: run.checked_at ?? null,
+    check_at: run.check_at ?? null, check_how: run.check_how ?? null,
+    rollback: deploy.rollback ?? null,
+    status: run.status === 'not_needed' ? '不适用' : effect ? '效果已核实' :
+      ran ? '已运行，效果待核' : loaded ? '已加载，运行待核' : '加载待核',
+  };
+}
+
 /** 校验单步收尾记录（部署、首轮证据、删定时任务、清工作树、归档）。 */
 export function stepProblems(prRef, key, step) {
   const name = CLOSEOUT_STEPS[key];

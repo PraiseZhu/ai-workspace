@@ -67,10 +67,17 @@ function elapsed(row, start, end) {
   }
 }
 
+function accepted(r) {
+  const end = r.kind === 'PR' ? 'acceptedAt' : 'reviewedAt';
+  if (!present(r.source) || elapsed(r, end, end) === null) return false;
+  if ('dispatchedAt' in r && elapsed(r, 'dispatchedAt', end) === null) return false;
+  return r.kind !== 'PR' || !('mergedAt' in r) || (elapsed(r, 'mergedAt', end) !== null &&
+    (!('dispatchedAt' in r) || elapsed(r, 'dispatchedAt', 'mergedAt') !== null));
+}
+
 function summary(rows) {
   const decisions = rows.filter(r => present(r.source) && actions.includes(r.firstAction));
-  const closed = rows.map(r => present(r.source) && elapsed(r, 'dispatchedAt',
-    r.kind === 'PR' ? 'acceptedAt' : 'reviewedAt') !== null);
+  const closed = rows.map(accepted);
   return [
     '已验收 ' + rate(closed),
     '首次自主合规 ' + rate(decisions.map(r => actions.indexOf(r.firstAction) < 2)),
@@ -80,7 +87,8 @@ function summary(rows) {
 }
 
 function efficiency(rows, kind) {
-  const paired = (a, b) => median(rows.map(r => elapsed(r, a, b)).filter(x => x !== null));
+  const paired = (a, b) => median(rows.filter(r => b === 'committedAt' || accepted(r))
+    .map(r => elapsed(r, a, b)).filter(x => x !== null));
   const total = key => {
     const values = rows.map(r => r[key]).filter(n => Number.isSafeInteger(n) && n >= 0);
     return values.length ? values.reduce((a, b) => a + b, 0) + '（样本 ' + values.length + '）' : '无样本';
@@ -97,32 +105,41 @@ function efficiency(rows, kind) {
 function observation(receipts) {
   if (!Array.isArray(receipts)) return ['周报回执格式错误，未统计'];
   const unique = new Map();
+  const excluded = new Set();
   let unknown = 0;
   for (const r of receipts) {
-    if (r?.applicable === false) continue;
     if (!['PR', '视频'].includes(r?.kind) || !present(r.task) || !present(r.version) ||
         !Number.isSafeInteger(r.round) || r.round < 1) {
       unknown++;
       continue;
     }
     const key = JSON.stringify([r.kind, r.task, r.round, r.version]);
+    if (r.applicable === false && present(r.source)) excluded.add(key);
     const row = unique.get(key) ?? Object.create(null);
+    unique.set(key, row);
+    Object.assign(row, { kind: r.kind, task: r.task, round: r.round, version: r.version });
+    const run = r.runtime;
+    if (run !== undefined && (run?.effect !== true || !present(run.source) ||
+        !present(run.actor) || run.actual_version !== r.version || !Number.isSafeInteger(run.input_count) || run.input_count <= 0)) continue;
+    if (!present(r.source) || (r.mode != null && !['实测', 'real'].includes(r.mode)) || r.online === false ||
+        (r.realInputs !== undefined && (!Number.isSafeInteger(r.realInputs) || r.realInputs <= 0)) ||
+        (r.executor != null && (run?.actor ?? r.actor) !== r.executor)) continue;
     for (const [field, value] of Object.entries(r)) {
-      if (value == null || value === '') continue;
+      if (value == null || (typeof value === 'string' && !present(value))) continue;
       if (field === 'source' && present(row.source)) continue;
       row[field] = field in row && row[field] !== value ? null : value;
     }
-    unique.set(key, row);
   }
+  for (const key of excluded) unique.delete(key);
+  const label = s => present(s) ? s.replace(/[\r\n|]/g, ' ') : '未知';
   const groups = new Map();
   for (const row of unique.values()) {
-    const key = JSON.stringify([row.kind, row.framework, row.model, row.taskType]);
+    const key = JSON.stringify([row.kind, row.framework, row.model, row.taskType].map(label));
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const label = s => present(s) ? s.replace(/[\r\n|]/g, ' ') : '未知';
   return ['', summary([...unique.values()]) + '，无法归属 ' + unknown,
-    ...Array.from(groups, ([key, rows]) => JSON.parse(key).map(label).join(' · ') + '：' +
+    ...Array.from(groups, ([key, rows]) => JSON.parse(key).join(' · ') + '：' +
       summary(rows) + '，' + efficiency(rows.filter(r => present(r.source)), rows[0].kind))];
 }
 
