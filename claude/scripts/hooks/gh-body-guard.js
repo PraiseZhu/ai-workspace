@@ -42,10 +42,67 @@ function resolvePath(raw, cwd) {
   return path.isAbsolute(p) ? p : path.resolve(cwd || process.cwd(), p);
 }
 
+const MERGE_VALUES = new Set([
+  '-A', '--author-email', '-b', '--body', '-F', '--body-file',
+  '--match-head-commit', '-t', '--subject', '-R', '--repo',
+]);
+
+function adminMerge(words) {
+  let i = 0;
+  while (/^(?:[A-Za-z_]\w*=|(?:env|command|exec|then|do|if|!)$)/.test(words[i] ?? '')) i++;
+  if (!/(?:^|\/)gh$/.test(words[i++] ?? '')) return false;
+  for (const verb of ['pr', 'merge']) {
+    while (/^(?:-R|--repo(?:=|$))/.test(words[i] ?? '')) {
+      i += ['-R', '--repo'].includes(words[i]) ? 2 : 1;
+    }
+    if (words[i++] !== verb) return false;
+  }
+  let enabled = false;
+  for (; i < words.length && words[i] !== '--'; i++) {
+    const arg = words[i];
+    if (MERGE_VALUES.has(arg)) i++;
+    else if (/^--admin(?:=|$)/.test(arg)) enabled = !/^--admin=(0|f|false)$/i.test(arg);
+  }
+  return enabled;
+}
+
+// 仅检查静态命令。引号内的分隔符与参数文本不产生新命令，不求值变量或脚本。
+function hasAdminMerge(command) {
+  const words = [];
+  let word = '', quote = '', started = false;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === '\\' && quote !== "'" && i + 1 < command.length) {
+      const next = command[++i];
+      if (next !== '\n') { word += next; started = true; }
+    } else if (quote) {
+      if (c === quote) quote = '';
+      else word += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      started = true;
+    } else if (c === '#' && !started) {
+      while (i + 1 < command.length && command[i + 1] !== '\n') i++;
+    } else if (/[\s;&|()]/.test(c)) {
+      if (started) words.push(word);
+      word = '';
+      started = false;
+      if (/[;&|()\n]/.test(c)) {
+        if (adminMerge(words)) return true;
+        words.length = 0;
+      }
+    } else {
+      word += c;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  return adminMerge(words);
+}
+
 /** 返回拒绝原因；没问题返回 null。 */
 function check(command, cwd) {
-  // 静态钩子看不到可信原件。正文豁免不能授权合并。
-  if (/\bgh\s+pr\s+merge\b[^;&|\n]*?\s["']?--admin(?:=(?:1|[Tt](?:rue|RUE)?))?["']?(?=\s|$|[;&|])/.test(command)) {
+  if (hasAdminMerge(command)) {
     return '管理员合并缺少受信宿主回读的当次授权，暂停执行。';
   }
   const segments = command.split(/&&|\|\||;|\n|\|/);

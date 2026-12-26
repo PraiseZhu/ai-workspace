@@ -49,6 +49,24 @@ expect('正文开关不授予管理员合并', 'GH_BODY_GUARD_OVERRIDE=1 gh pr m
 expect('显式启用管理员合并', 'gh pr merge 1 --admin=true', true);
 expect('普通合并', 'gh pr merge 1 --admin=false', false);
 
+for (const command of [
+  'gh -R example/app pr merge 1 --admin',
+  'gh --repo example/app pr merge 1 --admin',
+  'gh pr -R example/app merge 1 --admin',
+  'true && env A=1 gh pr --repo=example/app merge 1 "--admin=true"',
+  'command gh -Rexample/app pr merge 1 --subject "text ; more" --admin',
+  'echo ok | gh pr merge --admin 1',
+]) expect('识别实际管理员命令 ' + command, command, true);
+for (const command of [
+  'git commit -m "docs: gh pr merge 1 --admin blocked"',
+  'grep -rn "gh pr merge 1 --admin" docs',
+  'echo gh pr merge 1 --admin',
+  'echo "a ; gh pr merge 1 --admin ; b"',
+  'gh pr merge 1 --subject "use --admin with care"',
+  'gh pr merge 1 --body "--admin"',
+  'gh -R example/app pr merge 1 --admin=false',
+]) expect('普通文本或非管理员命令 ' + command, command, false);
+
 // 端到端：走 stdin 协议，拦截时输出 deny
 const out = execFileSync('node', [HOOK], { input: JSON.stringify({ tool_input: { command: 'gh issue edit 1 --body ""' }, cwd: dir }), encoding: 'utf8' });
 const denied = JSON.parse(out).hookSpecificOutput?.permissionDecision === 'deny';
