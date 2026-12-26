@@ -753,7 +753,7 @@ function assertValidForDispatch(status, ref) {
   if (item?.state === 'invalid') reject(item.reason);
 }
 
-export function brief({ specialty, remoteRunner, leadDigest, failure, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
+export function brief({ specialty, remoteRunner, leadDigest, failure, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }, pilotHost) {
   if (gateway !== undefined || routeIndex !== undefined) reject('--gateway / --route-index 已删除，选路与备选由 Cindy 智能路由处理');
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id（get_current_session_id 的 session_id），当前：${lead}`);
   if (!isAbsolute(String(repoDir ?? ''))) reject(`--repo-dir 要填目标仓主目录的绝对路径，当前：${repoDir}`);
@@ -798,7 +798,9 @@ export function brief({ specialty, remoteRunner, leadDigest, failure, logicFaile
   if (execKind === '视频') {
     verifyVideoLead(leadDigest, lead);
   } else {
-    const actual = controller(leadDigest, lead, '主控');
+    const actual = controller(leadDigest, lead, '主控', {
+      host: pilotHost, action: 'brief', root: header.parent === rootRef ? rootRef : null, item: ref,
+    });
     if (header.exec_kind === '逻辑' && execKind !== '逻辑')
       reject('逻辑单不能通过 --kind 绕过失败改派检查');
     route.model_group = dispatchGroup(actual, execKind, { logicFailed, failure, item: ref });
@@ -888,6 +890,7 @@ export function brief({ specialty, remoteRunner, leadDigest, failure, logicFaile
  * 避免手工新建落到「对话」。
  */
 export function sessionRequest({
+  root, itemRef,
   lead, leadDigest,
   title,
   message,
@@ -899,7 +902,7 @@ export function sessionRequest({
   kind = '混合',
   useWorktree = true,
   baseRef = null,
-}) {
+}, pilotHost) {
   const cleanTitle = typeof title === 'string' ? title.trim() : '';
   if (!cleanTitle || /[\r\n]/.test(cleanTitle)) reject('--title 要填单行会话标题');
   if (message !== undefined && messageFile !== undefined) reject('--message 和 --message-file 不能同时传');
@@ -925,7 +928,12 @@ export function sessionRequest({
   if (normalizedKind === '视频') {
     verifyVideoLead(leadDigest, lead);
   } else {
-    route.model_group = dispatchGroup(controller(leadDigest, lead, '主控'), normalizedKind);
+    const actual = controller(leadDigest, lead, '主控', {
+      host: pilotHost, action: 'session-request', root, item: itemRef, message: cleanMessage,
+      project: cleanProject, repoDir: cleanRepoDir, kind: normalizedKind, title: cleanTitle,
+      baseRef: cleanBaseRef, useWorktree: Boolean(useWorktree),
+    });
+    route.model_group = dispatchGroup(actual, normalizedKind);
   }
   return {
     ok: true,
@@ -944,7 +952,7 @@ export function sessionRequest({
 
 // claim / release
 
-export function claim({ remoteRunner, requireReceipts = false, takeover = false, lead, leadDigest, authorDigest, logicFailed, failure, kind, gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
+export function claim({ remoteRunner, requireReceipts = false, takeover = false, lead, leadDigest, authorDigest, logicFailed, failure, kind, gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }, pilotHost) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
   if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
@@ -1000,7 +1008,9 @@ export function claim({ remoteRunner, requireReceipts = false, takeover = false,
     if (charter || declared || requireReceipts || takeover || lead != null || leadDigest || authorDigest || route || logicFailed) {
       const expected = charter?.lead_session ?? lead;
       if (lead && expected.split('::').at(-1) !== lead) reject('主控与章程不符');
-      const actual = controller(leadDigest, expected, '主控');
+      const actual = controller(leadDigest, expected, '主控', {
+        host: pilotHost, action: 'claim', root: parent, item: ref, session, authorDigest,
+      });
       const execKind = kind ? normalizeExecKind(kind) : declared ?? '混合';
       if (declared === '逻辑' && execKind !== '逻辑') reject('逻辑单不能覆盖类型改派');
       const verified = verifyAuthor(actual, execKind, authorDigest, session, { takeover, logicFailed, failure, item: ref });

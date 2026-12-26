@@ -1,3 +1,4 @@
+import { pilot758, replay758, rubric758 } from '../../approve-exec/scripts/lib/lead-pilot.mjs';
 import { specialtySuffix } from '../../approve-exec/scripts/lib/specialty.mjs';
 import { receiptHelp, controller, dispatchGroup } from '../../approve-exec/scripts/lib/lead-route.mjs';
 import { isAbsolute } from 'node:path';
@@ -165,7 +166,12 @@ export function startRequest({ specialty, root, device, buildDigest, buildSessio
   };
 }
 
-if (isMain(import.meta.url)) {
+// 线上操作仅供受信宿主调用。命令行只允许提取固定回放材料。
+export { pilot758 };
+const main = isMain(import.meta.url);
+if (main && process.argv.length === 3 && ['replay758', 'rubric758'].includes(process.argv[2])) {
+  console.log(JSON.stringify(process.argv[2] === 'replay758' ? replay758() : rubric758()));
+} else if (main) {
   try {
     const { values, positionals } = parseArgs({
       allowPositionals: true,

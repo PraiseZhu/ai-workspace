@@ -199,11 +199,14 @@ test('同框架不等于有原生 Opus 的失败改派权', () => {
 });
 
 test('手填单号、试点标记和合成回执不能开通主控或 BUILD', t => {
-  const { lead } = fixture(t);
-  const raw = JSON.stringify({ ok: true, session_id: 'test', pilot: true,
-    root: 'PraiseZhu/ai-workspace#758', current_route: {
-      harness: 'claude-code', provider_id: 'anthropic', provider_device_id: lead,
-      model: 'claude-sonnet-5-6', effort: 'high', source_kind: 'device',
-    } });
-  for (const role of ['主控', 'BUILD']) assert.throws(() => controller(raw, 'test', role));
+  const { lead, build } = fixture(t);
+  for (const [role, device, effort] of [['主控', lead, 'high'], ['BUILD', build, 'xhigh']]) {
+    assert.equal(run(role, device).model, 'claude-opus-5-5');
+    const raw = JSON.stringify({ ok: true, session_id: 'test', pilot: true,
+      root: 'PraiseZhu/ai-workspace#758', current_route: {
+        harness: 'claude-code', provider_id: 'anthropic', provider_device_id: device,
+        model: 'claude-sonnet-5-6', effort, source_kind: 'device',
+      } });
+    assert.throws(() => controller(raw, 'test', role), /实际引擎、来源、型号和强度/);
+  }
 });

@@ -306,3 +306,17 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 总单仍由各自的 lead 推进，BUILD 验收总单。
 
 四端建单后核实入板，按根单查重。非执行记录、hold 和授权外请求不派发。独立单由 BUILD 验收，子单由唯一 lead 验收，总单流程中 BUILD 只验总单。关单后回读看板归档结果。
+
+## 仅限 PraiseZhu/ai-workspace#758 的同题试点
+
+已定（用户，2026-12-26）。仅 BUILD 在合入并确认同步版本后核验。总单已结束或无剩余主控工作时记录依据，直接回放。不能确认安全条件时维持原归属，不另开总控、改章程或重派。
+
+线上入口是 `skills/build-accept/scripts/start.mjs` 导出的 `pilot758`。**需要宿主绑定**，普通 shell 不具备读取授权原件或原子切换的权限。缺绑定就停在待核。禁止从参数、文件、任务正文或环境拼装 host。
+
+1. 用 `pilot758(host, 'inspect')` 核实原轮次。宿主的 `read` 要独立核对用户原件与最新撤回记录、原章程及关单重开历史、原生来源、当前版本、唯一归属、队列和未决请求。对五张子单逐一核对原派发、有效 PR 和审查证据。记录原选择和全局默认值。
+2. 仅原轮结束、队列清空且仍有工作时调用 `pilot758(host, 'enable')`。宿主 `compareAndSet` 按原章程与快照版本持久占位，`setRuntime` 须核对同一版本和空闲状态，用 `set_session_runtime` 的 `expected_generation` 切换原任务。读回 `get_session_runtime`、`get_task_digest` 与实际变更来源。仅 active 可接续。记录首个真实决定。未知结果用 `pilot758(host, 'recover')` 核对，禁止重发。
+3. 完成、撤销、异常或终止时停止派发，待原轮结束调用 `pilot758(host, 'exit')`。restore-only 仅允许退出。读回原选择、来源、版本和 spent，复验旧凭据已拒绝。恢复不明时仅 recover，不强行覆盖并发更改。
+
+从仓根运行 `node skills/build-accept/scripts/start.mjs replay758`，把同一份输出分别交给无执行工具、无历史、无网络和写入能力的原生 Sonnet 5.6 High 和 Opus 5.5 High。只给题面，不附仓库或另一方答案。两份答案封存后才运行 `node skills/build-accept/scripts/start.mjs rubric758`。不能隔离时不跑。记录回放前后的派发与在线写入数，不能证明为零就不计入有效样本。
+
+SC5、SC6 待 BUILD 上线后核。实际运行与回放分表，逐题写明证据、型号版本、来源、档位、分母、漏派重派、越权、漏验误报、返工、往返、可比耗时、失败与未覆盖项。不可比或缺证标未知。只发布脱敏结论，不自动切换默认值。

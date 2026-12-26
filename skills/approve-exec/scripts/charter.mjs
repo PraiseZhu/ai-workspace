@@ -233,14 +233,16 @@ export function baseAllowed(charter, base) {
 }
 
 // 旧消息可独立解析、追溯。登记新归属（含接手和返工）必须重新核实双方回执。
-export function verifyStart(charter, root, issue, receipts) {
+export function verifyStart(charter, root, issue, receipts, pilotHost) {
   const { repo } = parseIssueRef(root);
   if (videoType(issue.body, repo) === '总') return;
   const { buildSession, buildDigest, leadDigest, kind, logicFailed, failure } = receipts;
   const dispatcher = controller(buildDigest, buildSession, 'BUILD');
   if (charter.mode !== 'direct') {
     if (logicFailed) reject('总单主控不允许逻辑改派');
-    const lead = controller(leadDigest, charter.lead_session, '主控');
+    const lead = controller(leadDigest, charter.lead_session, '主控', {
+      host: pilotHost, action: 'verifyStart', root, charter, build: buildSession,
+    });
     if (lead.session === dispatcher.session) reject('BUILD 与主控不能复用同一会话');
     return;
   }

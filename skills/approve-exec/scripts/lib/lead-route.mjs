@@ -1,5 +1,6 @@
 // @ts-check
 // 普通任务只采信 get_task_digest 的实际来源。路由名用于核对角色，不代替回执。
+import { verifyPilot758 } from './lead-pilot.mjs';
 import { readFileSync } from 'node:fs';
 import { deviceIdForAlias, loadLocalValues } from './session-ref.mjs';
 import { assertRoleAllowed, seat } from './seat-check.mjs';
@@ -84,7 +85,8 @@ function receipt(raw, expected, role, group, parent = null, takeover = false) {
   return { harness, model, provider: route.provider_id, effort: route.effort, session };
 }
 
-export function controller(raw, expected, role) {
+/** @param {any} [pilot] */
+export function controller(raw, expected, role, pilot = undefined) {
   const build = role === 'BUILD';
   const actual = receipt(raw, expected, role, build ? 'praise-build' : 'praise-decide');
   const { harness, provider, model, effort } = actual;
@@ -92,6 +94,11 @@ export function controller(raw, expected, role) {
     effort === (build ? 'xhigh' : 'high');
   const google = harness === 'acp' && provider === agy &&
     ((model === neon && effort === 'xhigh') || (!build && model === opus && effort === 'high'));
+  if (role === '主控' && harness === 'cc' && provider === 'anthropic' &&
+      model === 'claude-sonnet-5-6' && effort === 'high' && pilot?.host) {
+    verifyPilot758(pilot.host, { ...pilot, lead: expected }, parse(raw));
+    return actual;
+  }
   if (!native && !google) throw new Error('请核实' + role + '实际引擎、来源、型号和强度');
   return actual;
 }

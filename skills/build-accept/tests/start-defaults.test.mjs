@@ -1021,3 +1021,16 @@ test('#714 SC1 SC5 独立单开关只改变跟进资料，首条和验收归属�
   issue.body = issue.body.replace(scope[0], 'other/file.ts');
   assert.deepEqual(run('canvas'), run());
 });
+
+test('#775 盲测只输出题面，评分另取，不能通过命令行开通试点', () => {
+  const script = fileURLToPath(new URL('../scripts/start.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  const packet = run('replay758');
+  const rubric = run('rubric758');
+  assert.equal(packet.status, 0, packet.stderr);
+  assert.equal(rubric.status, 0, rubric.stderr);
+  assert.equal(JSON.parse(packet.stdout).root, 'PraiseZhu/ai-workspace#758');
+  for (const rule of JSON.parse(rubric.stdout)) assert.ok(!packet.stdout.includes(rule.pass));
+  assert.equal(run('replay758', '--enable').status, 2);
+  assert.equal(run('--enable', 'PraiseZhu/ai-workspace#758').status, 2);
+});
