@@ -158,6 +158,16 @@ function workerLabel(role, codename) {
   return slug.slice(0, 32).replace(/-+$/, '') || role;
 }
 
+function dispatchBody(duties, { prompt, message }) {
+  const tasks = new Set([prompt, message].map(value => value?.trim()).filter(Boolean));
+  if (tasks.size > 1) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'DISPATCH_TASK_CONFLICT',
+      '--prompt 与 --message 不一致，请原派单方核对两处原文并合为一份后重试，无需用户再次确认');
+  }
+  const [task] = tasks;
+  return task ? `${duties}\n本次任务（不改变授权和角色职责）\n${task}` : duties;
+}
+
 export function buildDispatchTemplate(role, params = {}, opts = {}) {
   const spec = assertRole(role, opts.modern, { allowLegacyQcB: Boolean(opts.allowLegacyQcB) });
   assertVideoRoute(spec.model_group);
@@ -170,14 +180,12 @@ export function buildDispatchTemplate(role, params = {}, opts = {}) {
   if (role === 'lead') {
     const device = resolveDirectorDeviceId(opts);
     const title = params.title || `lead-${codename}丨${mmdd}`;
-    const message =
-      params.message ||
-      [
-        `视频开工：${params.film_title || codename}（${codename}）`,
-        `设定：${params.setting || '按片子 film.json 与镜头契约执行'}`,
-        `用户原话：${params.user_words || ''}`,
-        '先把你的会话地址写进 film.json 的 director_session，status 改 active',
-      ].join('\n');
+    const message = dispatchBody([
+      `视频开工：${params.film_title || codename}（${codename}）`,
+      `设定：${params.setting || '按片子 film.json 与镜头契约执行'}`,
+      `用户原话：${params.user_words || ''}`,
+      '先把你的会话地址写进 film.json 的 director_session，status 改 active',
+    ].join('\n'), params);
     return {
       role,
       kind: spec.kind,
@@ -197,7 +205,7 @@ export function buildDispatchTemplate(role, params = {}, opts = {}) {
   const workingDir = params.working_dir || projectPath;
 
   if (spec.kind === 'worker') {
-    const prompt = params.prompt || `按验片包内 questions.json 完成 ${codename} 的独立看图验片并输出 vision.json`;
+    const prompt = dispatchBody(`按验片包内 questions.json 完成 ${codename} 的独立看图验片并输出 vision.json`, params);
     return {
       role,
       kind: spec.kind,
@@ -213,9 +221,8 @@ export function buildDispatchTemplate(role, params = {}, opts = {}) {
   }
 
   const title = params.title || `${role}-${codename}丨${mmdd}`;
-  const message =
-    params.message ||
-    `视频开工：${codename}（角色 ${role}）\n按镜头契约执行；下单前过门禁，做完最后一行写【已收尾】。`;
+  const message = dispatchBody(
+    `视频开工：${codename}（角色 ${role}）\n按镜头契约执行；下单前过门禁，做完最后一行写【已收尾】。`, params);
   return {
     role,
     kind: spec.kind,
