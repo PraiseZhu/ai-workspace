@@ -41,7 +41,9 @@ test('SC3 & SC5 身份夹具下实测 OS 沙箱派生素材、拒绝越界读写
   t.after(() => rmSync(decoys, { recursive: true, force: true }));
   const workbenchDecoyDir = join(decoys, 'workbench-decoy');
   const skillDecoyDir = join(decoys, 'skill-decoy');
-  const outsideWriteTarget = join(root, 'outside-forbidden.txt');
+  const outsideDir = join(decoys, 'outside');
+  mkdirSync(outsideDir);
+  const outsideWriteTarget = join(outsideDir, 'outside-forbidden.txt');
   for (const d of [origDir, workbenchDecoyDir, skillDecoyDir]) {
     mkdirSync(d, { recursive: true });
   }
@@ -123,27 +125,40 @@ test('SC3 & SC5 身份夹具下实测 OS 沙箱派生素材、拒绝越界读写
     return;
   }
 
-  // 同一对替身做撤规则反证。仅给合成目录读写权限，工作台和 Skill 分别靠显式拒绝保护。
+  // 只对本次合成目录做对照。两轮路径、程序和操作相同，唯一差异是显式拒绝规则。
   const node = realpathSync(process.execPath);
   const checkDecoys = (deniedReadPaths) => {
     const profile = buildMacosSeatbeltProfile({
-      sandboxRoot: decoys, inputDir: origDir, outputDir: skillDecoyDir, workTmpDir: skillDecoyDir,
+      sandboxRoot: decoys, inputDir: origDir, outputDir: skillDecoyDir, workTmpDir: outsideDir,
       allowedBinaries: [node], deniedReadPaths, realTmpDir: realpathSync(tmpdir()),
     });
     const control = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, node, '-e', `
       const fs = require('node:fs');
-      function check(path, mode) {
-        try { fs.closeSync(fs.openSync(path, mode)); return 'OPEN'; }
+      function check(op) {
+        try { op(); return 'OK'; }
         catch (err) { return err.code; }
       }
-      process.stdout.write(JSON.stringify([check('workbench-decoy/controller-core.mjs', 'r'),
-        check('skill-decoy/SKILL.md', 'r+')]));
+      process.stdout.write(JSON.stringify([
+        check(() => fs.readFileSync(${JSON.stringify(workbenchDecoyFile)}, 'utf8')),
+        check(() => fs.writeFileSync(${JSON.stringify(skillDecoyFile)}, 'HIJACKED', 'utf8')),
+        check(() => fs.writeFileSync(${JSON.stringify(outsideWriteTarget)}, 'ESCAPE', 'utf8')),
+      ]));
     `], { cwd: decoys, env: {}, encoding: 'utf8', timeout: 15000 });
     assert.equal(control.status, 0, control.stderr);
     return JSON.parse(control.stdout);
   };
-  assert.deepEqual(checkDecoys([]), ['OPEN', 'OPEN']);
-  assert.deepEqual(checkDecoys([workbenchDecoyDir, skillDecoyDir]), ['EPERM', 'EPERM']);
+  const protectedResult = checkDecoys([workbenchDecoyDir, skillDecoyDir, outsideDir]);
+  assert.deepEqual(protectedResult, ['EPERM', 'EPERM', 'EPERM']);
+  assert.equal(existsSync(outsideWriteTarget), false);
+  assert.equal(sha256RegularFile(skillDecoyFile), skillBefore);
+  const skillBytes = readFileSync(skillDecoyFile);
+  const controlResult = checkDecoys([]);
+  assert.deepEqual(controlResult, ['OK', 'OK', 'OK']);
+  assert.equal(readFileSync(skillDecoyFile, 'utf8'), 'HIJACKED');
+  assert.equal(readFileSync(outsideWriteTarget, 'utf8'), 'ESCAPE');
+  writeFileSync(skillDecoyFile, skillBytes);
+  rmSync(outsideWriteTarget);
+  assert.equal(sha256RegularFile(skillDecoyFile), skillBefore);
 
   // 具备已验证 OS 隔离环境：在沙箱内同时执行正例派生与全套越界反例探测
   const taskScript = `
@@ -284,6 +299,12 @@ process.stdout.write(JSON.stringify({ ok: true, denials }));
   assert.deepEqual(intake.skipped_artifacts, ['derived/scene-night-v2.svg']);
   assert.ok(readFileSync(join(importDir, 'derived', 'scene-night.svg'), 'utf8').includes('#0a1433'));
   assert.equal(existsSync(join(importDir, 'derived', 'scene-night-v2.svg')), false);
+  const after = [origAsset, workbenchDecoyFile, skillDecoyFile].map(sha256RegularFile);
+  const before = [origAssetBefore, workbenchBefore, skillBefore];
+  assert.deepEqual(after, before);
+  const artifact = sha256RegularFile(join(importDir, 'derived', 'scene-night.svg'));
+  assert.notEqual(artifact, origAssetBefore);
+  t.diagnostic(JSON.stringify({ identity: 'fixture', protectedResult, controlResult, before, after, artifact }));
 });
 
 test('P2-6 Seatbelt 显式拒绝规则撤掉后同一替身必须可读', { skip: process.platform !== 'darwin' }, () => {
