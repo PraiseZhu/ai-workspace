@@ -458,6 +458,17 @@ test('SC3 media-plan accepts matching capability record file and invalidates all
     });
     assert.equal(e2eOk.action, 'reserve');
     assert.deepEqual(e2eOk.differences, []);
+
+    const wrongFee = evaluate({
+      schema: 'media-plan/v1',
+      intent: {...intent, fee: 0},
+      actual: {...actual, fee: 0},
+      capabilityRecord: generated,
+      runtime: {namespace: 'xd', pluginVersion: '1.2.3'},
+      state: {id: 'chat-multi', status: 'new'},
+    });
+    assert.equal(wrongFee.action, 'stop');
+    assert.ok(wrongFee.differences.some(d => d.path === 'capability.fee'));
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

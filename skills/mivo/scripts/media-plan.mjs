@@ -103,7 +103,10 @@ function resolveCapability(plan, request, options, fail) {
   const validRec = record(capRec)
     && capRec.schema === CAPABILITY_SCHEMA
     && record(capRec.capability)
-    && record(capRec.evidence);
+    && record(capRec.evidence)
+    && nonempty(capRec.capability.instance)
+    && (!capRec.capability.instance.startsWith('mivo:')
+      || capRec.capability.instance === 'mivo:' + (capRec.namespace ?? 'root'));
   const nsOk = validRec && validNamespace(capRec.namespace) && record(runtime)
     && validNamespace(runtime.namespace) && capRec.namespace === runtime.namespace;
   const verOk = validRec && nonempty(capRec.pluginVersion) && record(runtime)
@@ -143,6 +146,8 @@ function resolveCapability(plan, request, options, fail) {
   const feeEv = ev.fee;
   if (!(feeEv?.result === true && Number.isSafeInteger(feeEv.value) && feeEv.value >= 0)) {
     fail('capability.fee', feeEv?.result === 'unsupported' ? 'unsupported' : 'unverified');
+  } else if (feeEv.value !== plan.fee) {
+    fail('capability.fee', 'mismatch');
   }
   return {checked: false, cap};
 }

@@ -428,3 +428,79 @@ test('SC2 generator extracts ratios/counts from generation tool params and rejec
     assert.match(rec.evidence.visibility.reason, /contradicts/);
   }
 });
+
+test('SC2 conflicting declarations cannot supply missing proof across sources or tools', async t => {
+  const cases = [
+    ['instance namespace', 'parameters', o => { o.instance = 'mivo:local'; }],
+    ['outer version', 'parameters', o => { o.plugin.runtimeVersion = '0.9'; }],
+    ['nested version', 'parameters', o => { o.plugin.ghost.version = '0.9'; }],
+    ['task override', 'parameters', (o, p, r) => {
+      delete r.capability;
+      o.plugin.ghost.task = 'edit';
+      o.task = 'multi';
+    }],
+    ['wrong ability', 'visibility', (o, p) => {
+      delete p.visibility;
+      o.ability = {result: {id: 'mivo.image.gpt', schema: {request: {parameters: {
+        '/payload/visibility': {enum: ['private']},
+      }}}}};
+    }],
+    ['version enum', 'parameters', (o, p) => { p.version.enum = ['other']; }],
+    ['ratio intersection', 'parameters', (o, p) => { p.ratio.enum = ['1:1']; }],
+    ['count intersection', 'parameters', (o, p) => { p.count.minimum = 2; }],
+    ['body without locks', 'parameters', (o, p) => {
+      o.plugin.ghost.tools[0].name = 'aigc_immediately';
+      delete p.version;
+      delete p.ratio;
+      delete p.count;
+      p.params = {properties: {body: {type: 'object'}}};
+      o.ability = {id: 'mivo.image.nano', request: {parameters: {'/payload/images': {maxItems: 14}}}};
+    }],
+    ['split tools', 'idempotency', (o, p) => {
+      delete p.idempotencyKey;
+      o.plugin.ghost.tools.push({name: 'aigc_immediately', parameters: {properties: {idempotencyKey: {type: 'string'}}}});
+    }],
+    ['visibility declarations', 'visibility', (o, p) => {
+      p.visibility.enum = ['public'];
+      o.ability = {id: 'mivo.image.nano', request: {parameters: {'/visibility': {enum: ['private']}}}};
+    }],
+    ['visibility readback', 'visibility', (o, p, r) => { r.effectiveSettings.visibility = 'public'; }],
+    ['private request returned public', 'visibility', (o, p, r) => {
+      p.visibility.enum = ['private', 'public'];
+      r.request = {visibility: 'private'};
+      r.visibility = 'public';
+    }],
+    ['historical fee only', 'fee', (o, p) => { delete p.fee; }],
+    ['fixed price conflict', 'fee', (o, p) => { p.fee.const = 3; }],
+    ['key mismatch', 'idempotency', (o, p, r) => { r.request = {idempotencyKey: 'different'}; }],
+    ['invalid locator', 'originals', (o, p, r) => {
+      const media = r.result.media[0];
+      delete media.url;
+      delete media.mivoOutput;
+      media.originalUrl = 'invalid';
+    }],
+  ];
+  for (const [name, field, change] of cases) {
+    await t.test(name, () => {
+      const input = {plugin: syntheticFullPlugin(), readback: syntheticFullReadback()};
+      change(input, input.plugin.ghost.tools[0].parameters.properties, input.readback.result);
+      const rec = buildCapabilityRecord(input);
+      assert.notEqual(rec.evidence[field].result, true);
+      assert.ok(rec.evidence[field].reason);
+    });
+  }
+});
+
+test('SC2 a mode limit narrows the general image limit', () => {
+  const plugin = syntheticFullPlugin();
+  const readback = syntheticFullReadback();
+  readback.result.capability = 'mivo.image.midjourney';
+  Object.assign(readback.result.effectiveSettings, {version: '8.2', action: 'imagine'});
+  plugin.ghost.tools[0].parameters.properties.version.enum = ['8.2'];
+  const ability = {id: readback.result.capability, request: {parameters: {
+    '/payload/images': {maxItems: 5, limitsByMode: {imagine: {max: 1}, blend: {max: 5}}},
+  }}};
+  const rec = buildCapabilityRecord({plugin, readback, ability});
+  assert.equal(rec.evidence.maxInputs.value, 1);
+  assert.equal(rec.capability.maxInputs, 1);
+});

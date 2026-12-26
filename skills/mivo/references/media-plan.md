@@ -83,8 +83,10 @@ node skills/mivo/scripts/capability.mjs \
 | `idempotency`（按意图防重） | 核对生成工具声明 `idempotencyKey`/`intentId` 类入参，且回读原样回显该键 | `unverified` | `aigc_run`/`aigc_immediately` 均未声明防重入参，回读也无意图键，按 `capability.idempotency: unverified` 停下 |
 | `visibility`（私有可见） | 核对工具/能力 Schema 声明 `visibility` 枚举（`private`/`team`/`public`），且回读确认可见性 | `unsupported` | 工具与能力 Schema 均无私有可见开关，按 `capability.visibility: unsupported` 停下 |
 | `roles`（逐图角色） | 核对 `resources[].role` 为受约束结构化枚举或能力声明专用角色槽（非自由文本） | `unsupported` | `resources[].role` 为自然语言说明，Nano/Seedream/Midjourney 能力仅暴露平铺 `images` 数组，有参考图时按 `capability.roles: unsupported` 停下 |
-| `maxInputs`（输入张数上限） | 取插件工具 `resources.maxItems` 与能力 Schema `maxItems`/`maxItemsByVersion` 的交集 | `true` | 已核实：`mivo.image.nano` 上限 14（Pro/Flash 10）、`mivo.image.seedream` 10、`mivo.image.gpt` 10、`mivo.image.midjourney` 5 |
+| `maxInputs`（输入张数上限） | 取插件工具 `resources.maxItems` 与能力 Schema `maxItems`、版本及模式上限的交集，模式不明时取最小上限 | `true` | 已核实：`mivo.image.nano` 上限 14（Pro/Flash 10）、`mivo.image.seedream` 10、`mivo.image.gpt` 10、`mivo.image.midjourney` 5 |
 | `fee`（单价） | 核对能力定价字段及已完成回读中的非负整数费用字段（`fee`/`unitPrice`/`cost`/`credits`） | `unsupported` | 插件详情、能力 Schema 与 `aigc_poll` 回读均无单价/扣费字段；走能力记录路径时按 `capability.fee: unsupported` 停下（无法凭实例填合法 `intent.fee` 时另报 `fee: invalid`） |
+
+所有生成参数、绑定和防重声明必须来自同一个生成入口。按 `aigc_run`、`generate`、`aigc_immediately` 的顺序取第一个已声明入口，不能从其他入口补证。插件、工具与对应模型声明的比例、张数和可见性取交集。请求中有防重键或可见性时，已完成任务的回读必须与之相符。历史扣费还需要当前定价声明佐证，核实金额与计划费用不一致时停下。
 
 ### 版本作废规则与产品侧缺口停点
 

@@ -56,9 +56,8 @@ function unwrapAbility(raw, capabilityId) {
   } else if (record(raw.abilities) && capabilityId && record(raw.abilities[capabilityId])) {
     return unwrapAbility(raw.abilities[capabilityId], capabilityId);
   }
-  if (schema && nonempty(capabilityId) && nonempty(schema.id) && schema.id !== capabilityId) {
-    return null;
-  }
+  const ids = [raw.id, raw.result?.id, schema?.id].filter(nonempty);
+  if (!ids.length || !nonempty(capabilityId) || ids.some(id => id !== capabilityId)) return null;
   return schema;
 }
 
@@ -223,13 +222,18 @@ function pickIdempotency(readback, effectiveObj, allowedKeys = null) {
   for (const [prefix, container] of containers) {
     if (!record(container)) continue;
     for (const key of keys) {
-      if (nonempty(container[key])) return {path: `${prefix}.${key}`, key};
+      if (!nonempty(container[key])) continue;
+      const echoes = [readback.request, ...containers.map(([, obj]) => obj)];
+      if (echoes.some(obj => record(obj) && Object.hasOwn(obj, key) && obj[key] !== container[key])) return null;
+      return {path: `${prefix}.${key}`, key};
     }
   }
   return null;
 }
 
 function pickVisibility(readback, effectiveObj) {
+  const values = [readback, effectiveObj, readback.actual, readback.request].filter(obj => record(obj) && Object.hasOwn(obj, 'visibility'));
+  if (values.some(obj => obj.visibility !== values[0].visibility)) return null;
   for (const [prefix, container] of [
     ['readback', readback],
     ['readback:effective', effectiveObj],
@@ -261,40 +265,31 @@ function pickFee(readback, effectiveObj) {
   return null;
 }
 
-const NON_GEN_TOOLS = new Set([
-  'aigc_poll', 'aigc_open', 'aigc_action', 'aigc_asset_query', 'aigc_ability',
-  'canvas_read', 'canvas_write', 'mivo_open',
-]);
-
+// Never combine locks from different submission paths. Prefer the chat entry point.
 function generationTools(tools) {
-  if (!Array.isArray(tools)) return [];
-  const preferred = tools.filter(t => record(t) && ['aigc_run', 'aigc_immediately', 'generate'].includes(t.name));
-  if (preferred.length) return preferred;
-  return tools.filter(t => record(t) && nonempty(t.name) && !NON_GEN_TOOLS.has(t.name));
+  const tool = findTool(tools, ['aigc_run', 'generate', 'aigc_immediately']);
+  return tool ? [tool] : [];
+}
+
+function intersect(lists) {
+  const [first, ...rest] = lists.filter(Array.isArray);
+  return [...new Set(first)].filter(value => rest.every(list => list.includes(value)));
 }
 
 function extractToolVisibilityEnum(tools, ability) {
-  const found = [];
+  const tool = generationTools(tools)[0];
+  const declarations = [];
   const sources = [];
-  for (const tool of generationTools(tools)) {
-    const vis = tool?.parameters?.properties?.visibility;
-    if (Array.isArray(vis?.enum)) {
-      const valid = vis.enum.filter(v => rules.visibility.includes(v));
-      if (valid.length) {
-        found.push(...valid);
-        sources.push(`plugin:tools.${tool.name}.parameters.visibility.enum`);
-      }
-    }
+  const add = (prop, source) => {
+    if (!Array.isArray(prop?.enum)) return;
+    declarations.push(prop.enum);
+    sources.push(source);
+  };
+  if (tool) add(tool.parameters?.properties?.visibility, 'plugin:tools.' + tool.name + '.parameters.visibility.enum');
+  for (const path of ['/payload/visibility', '/visibility']) {
+    if (ability) add(ability.request?.parameters?.[path], 'ability:' + ability.id + '.request.parameters' + path);
   }
-  const abVis = ability?.request?.parameters?.['/payload/visibility'] ?? ability?.request?.parameters?.['/visibility'];
-  if (Array.isArray(abVis?.enum)) {
-    const valid = abVis.enum.filter(v => rules.visibility.includes(v));
-    if (valid.length) {
-      found.push(...valid);
-      sources.push(`ability:${ability.id}.request.parameters.visibility`);
-    }
-  }
-  return {values: [...new Set(found)], sources};
+  return {values: intersect(declarations).filter(v => rules.visibility.includes(v)), sources};
 }
 
 function extractStructuredRoles(tools, ability) {
@@ -326,7 +321,7 @@ function extractStructuredRoles(tools, ability) {
   return {values: [...new Set(roles)], sources, hasFreeTextRole};
 }
 
-function extractMaxInputs(tools, ability, modelVersion) {
+function extractMaxInputs(tools, ability, modelVersion, mode, task) {
   const caps = [];
   for (const tool of generationTools(tools)) {
     const maxItems = tool?.parameters?.properties?.resources?.maxItems;
@@ -340,7 +335,18 @@ function extractMaxInputs(tools, ability, modelVersion) {
         && Number.isSafeInteger(imgParam.maxItemsByVersion[modelVersion])) {
       const v = imgParam.maxItemsByVersion[modelVersion];
       caps.push({value: v, source: `ability:${ability.id}.request.parameters./payload/images.maxItemsByVersion.${modelVersion}(${v})`});
-    } else if (Number.isSafeInteger(imgParam?.maxItems) && imgParam.maxItems >= 0) {
+    }
+    if (record(imgParam?.limitsByMode)) {
+      const limits = Object.entries(imgParam.limitsByMode);
+      const applicable = mode ? limits.filter(([name]) => name === mode) : limits;
+      if (!applicable.length || applicable.some(([, limit]) => !Number.isSafeInteger(limit?.max) || limit.max < 0)) {
+        return {value: null, sources: []};
+      }
+      for (const [, limit] of applicable) {
+        caps.push({value: limit.max, source: 'ability:request.parameters.images.limitsByMode.max'});
+      }
+    }
+    if (Number.isSafeInteger(imgParam?.maxItems) && imgParam.maxItems >= 0) {
       caps.push({value: imgParam.maxItems, source: `ability:${ability.id}.request.parameters./payload/images.maxItems(${imgParam.maxItems})`});
     }
     if (Array.isArray(ability.request.resources)) {
@@ -351,74 +357,38 @@ function extractMaxInputs(tools, ability, modelVersion) {
     }
   }
   if (!caps.length) return {value: null, sources: []};
+  const modeLimits = rules.routes[task]?.chat?.maxByMode;
+  if (record(modeLimits)) {
+    const limit = mode ? modeLimits[mode] : Math.min(...Object.values(modeLimits));
+    if (!Number.isSafeInteger(limit)) return {value: null, sources: []};
+    caps.push({value: limit, source: 'config:chat.maxByMode'});
+  }
   const minVal = Math.min(...caps.map(c => c.value));
   return {value: minVal, sources: caps.map(c => c.source)};
 }
 
-function extractRatios(plugin, ability, modelVersion) {
-  if (Array.isArray(plugin.ratios) && plugin.ratios.length && plugin.ratios.every(nonempty)) {
-    const valid = plugin.ratios.filter(r => rules.ratios.includes(r));
-    if (valid.length) return [...new Set(valid)];
-  }
-  const ratioParam = ability?.request?.parameters?.['/payload/imgRatio'];
-  if (record(ratioParam)) {
-    const byVer = nonempty(modelVersion) && Array.isArray(ratioParam.enumByVersion?.[modelVersion])
-      ? ratioParam.enumByVersion[modelVersion] : null;
-    const list = byVer ?? (Array.isArray(ratioParam.enum) ? ratioParam.enum : null);
-    if (list) {
-      const valid = list.filter(r => rules.ratios.includes(r));
-      if (valid.length) return [...new Set(valid)];
-    }
-  }
-  for (const tool of generationTools(plugin.tools)) {
-    const props = tool?.parameters?.properties;
-    if (!record(props)) continue;
-    for (const key of ['ratio', 'imgRatio', 'aspectRatio']) {
-      if (Array.isArray(props[key]?.enum)) {
-        const valid = props[key].enum.filter(r => rules.ratios.includes(r));
-        if (valid.length) return [...new Set(valid)];
-      }
-    }
-  }
-  return [];
-}
-
-function extractCounts(plugin, ability, modelVersion) {
-  if (Array.isArray(plugin.counts) && plugin.counts.length && plugin.counts.every(n => Number.isSafeInteger(n) && n >= 1)) {
-    return [...new Set(plugin.counts)];
-  }
-  const expandRange = prop => {
-    if (!record(prop)) return null;
-    if (Array.isArray(prop.enum)) {
-      const valid = prop.enum.filter(n => Number.isSafeInteger(n) && n >= 1);
-      if (valid.length) return [...new Set(valid)];
-    }
-    if (Number.isSafeInteger(prop.minimum) && Number.isSafeInteger(prop.maximum)
-        && prop.minimum >= 1 && prop.maximum >= prop.minimum && prop.maximum <= 64) {
-      const out = [];
-      for (let i = prop.minimum; i <= prop.maximum; i++) out.push(i);
-      return out;
-    }
-    return null;
+function parameterLimits(plugin, ability, modelVersion) {
+  const props = generationTools(plugin.tools)[0]?.parameters?.properties ?? {};
+  const params = ability?.request?.parameters ?? {};
+  const choices = prop => {
+    const lists = [prop?.enum];
+    if (record(prop?.enumByVersion)) lists.push(prop.enumByVersion[modelVersion] ?? []);
+    return lists;
   };
-  const nParam = ability?.request?.parameters?.['/payload/n'];
-  if (record(nParam)) {
-    if (nonempty(modelVersion) && Array.isArray(nParam.enumByVersion?.[modelVersion])) {
-      const valid = nParam.enumByVersion[modelVersion].filter(n => Number.isSafeInteger(n) && n >= 1);
-      if (valid.length) return [...new Set(valid)];
-    }
-    const expanded = expandRange(nParam);
-    if (expanded) return expanded;
-  }
-  for (const tool of generationTools(plugin.tools)) {
-    const props = tool?.parameters?.properties;
-    if (!record(props)) continue;
-    for (const key of ['count', 'n']) {
-      const expanded = expandRange(props[key]);
-      if (expanded) return expanded;
+  const versionFields = [props.version, params['/version'], params['/modelFormat/version']];
+  const versions = versionFields.flatMap(choices).filter(Array.isArray);
+  const ratioFields = [props.ratio, props.imgRatio, props.aspectRatio, params['/payload/imgRatio'], params['/payload/ratio']];
+  const ratios = intersect([plugin.ratios, ...ratioFields.flatMap(choices)]).filter(r => rules.ratios.includes(r));
+  const countFields = [props.count, props.n, params['/payload/n'], params['/payload/count']].filter(record);
+  const countLists = [plugin.counts, ...countFields.flatMap(choices)];
+  for (const {minimum, maximum} of countFields) {
+    if (Number.isSafeInteger(minimum) && Number.isSafeInteger(maximum) && minimum >= 1 && maximum >= minimum && maximum <= 64) {
+      countLists.push(Array.from({length: maximum - minimum + 1}, (_, i) => minimum + i));
     }
   }
-  return [];
+  const counts = intersect(countLists).filter(n => Number.isSafeInteger(n) && n > 0
+    && countFields.every(p => n >= (p.minimum ?? 1) && n <= (p.maximum ?? Infinity)));
+  return {ratios, counts, versionAllowed: versions.every(list => list.includes(modelVersion))};
 }
 
 function extractPricingSchema(tools, ability) {
@@ -448,7 +418,11 @@ function hasStructuredParamSchema(tools, ability) {
       sources.push(`plugin:tools.${primary.name}.parameters.{version,ratio,count}`);
     }
     const immediate = findTool(tools, ['aigc_immediately']);
-    if (immediate?.parameters?.properties?.params?.properties?.body && record(ability?.request?.parameters)) {
+    const params = ability?.request?.parameters;
+    if (!primary && immediate?.parameters?.properties?.params?.properties?.body && record(params)
+        && (record(params['/modelFormat/version']) || record(params['/version']))
+        && (record(params['/payload/imgRatio']) || record(params['/payload/ratio']))
+        && (record(params['/payload/n']) || record(params['/payload/count']))) {
       sources.push(`plugin:tools.aigc_immediately.parameters.params.body + ability:${ability.id}.request.parameters`);
     }
   }
@@ -507,7 +481,8 @@ export function buildCapabilityRecord(input) {
     : nonempty(req.ability?.result?.id) ? req.ability.result.id.trim()
     : nonempty(req.ability?.id) ? req.ability.id.trim()
     : null;
-  const ability = unwrapAbility(req.ability ?? plugin.ability ?? plugin.abilities, capabilityId);
+  const rawAbility = req.ability ?? plugin.ability ?? plugin.abilities;
+  const ability = unwrapAbility(rawAbility, capabilityId);
 
   const pluginId = nonempty(plugin.id) ? plugin.id.trim() : 'mivo';
   const {namespace, pluginVersion, conflicts} = resolvePluginIdentity(
@@ -540,6 +515,22 @@ export function buildCapabilityRecord(input) {
   }
   const modelVersion = rbVersion ?? inferModelVersion(req.modelVersion, effObj, ability, plugin);
 
+  if (instance.startsWith(pluginId + ':') && instance !== pluginId + ':' + (namespace ?? 'root')) {
+    conflicts.push('instance');
+  }
+  if (rawAbility && !ability) conflicts.push('ability');
+  for (const source of [req.plugin, plugin, readback]) {
+    if (!record(source)) continue;
+    for (const [key, expected] of Object.entries({namespace, channel, instance, task, model, modelVersion, pluginVersion})) {
+      if (source[key] !== undefined && source[key] !== expected) conflicts.push(key);
+    }
+  }
+  for (const source of [req.plugin, plugin]) {
+    if (!record(source)) continue;
+    for (const version of [source.version, source.runtimeVersion, source.runtime?.version]) {
+      if (nonempty(version) && version.trim() !== pluginVersion) conflicts.push('pluginVersion');
+    }
+  }
   if (conflicts.length > 0) {
     const reason = `conflicting ${[...new Set(conflicts)].join(', ')} between source detail and explicit argument`;
     const invalidatedBool = () => ({result: 'unverified', source: 'plugin:metadata', reason});
@@ -590,7 +581,11 @@ export function buildCapabilityRecord(input) {
   const paramSchema = hasStructuredParamSchema(tools, ability);
   const rbRatio = readbackCompleted ? pickRatio(effObj) : null;
   const rbCount = readbackCompleted ? pickCount(effObj) : null;
+  const {ratios, counts, versionAllowed} = parameterLimits(plugin, ability, modelVersion);
   const paramMissing = [];
+  if (!versionAllowed) paramMissing.push('supported version');
+  if (rbRatio && !ratios.includes(rbRatio)) paramMissing.push('supported ratio');
+  if (rbCount && !counts.includes(rbCount)) paramMissing.push('supported count');
   if (!paramSchema.supported) paramMissing.push('plugin structured parameter schema');
   if (!readbackCompleted) paramMissing.push('completed task readback');
   else {
@@ -660,11 +655,12 @@ export function buildCapabilityRecord(input) {
     );
     const allSha = mediaList.every(m => record(m) && nonempty(m.sha256) && HEX64_RE.test(m.sha256));
     const allBytes = mediaList.every(m => record(m) && Number.isSafeInteger(m.bytes) && m.bytes > 0);
+    const validUrl = value => nonempty(value) && /^(?:cindy-media:\/\/|library:|https:\/\/)\S+$/.test(value);
     const allLocator = mediaList.every(m => record(m) && (
-      (nonempty(m.url) && /^(cindy-media:\/\/|library:|https:\/\/)/.test(m.url))
+      validUrl(m.url)
       || nonempty(m.mivoOutput?.fileId)
       || nonempty(m.fileId)
-      || nonempty(m.originalUrl)
+      || validUrl(m.originalUrl)
     ));
     if (hasBadKind) origMissing.push('original representation (not preview/thumbnail)');
     if (!allSha) origMissing.push('readback.result.media[].sha256');
@@ -783,7 +779,8 @@ export function buildCapabilityRecord(input) {
   }
 
   // 8. maxInputs (输入张数上限)
-  const maxInputsInfo = extractMaxInputs(tools, ability, modelVersion);
+  const mode = effObj?.action ?? effObj?.mode ?? ability?.request?.bodyTemplate?.action;
+  const maxInputsInfo = extractMaxInputs(tools, ability, modelVersion, mode, task);
   const maxInputsEv = maxInputsInfo.value !== null
     ? {
         result: true,
@@ -800,6 +797,9 @@ export function buildCapabilityRecord(input) {
 
   // 9. fee (单价)
   const pricingSchema = extractPricingSchema(tools, ability);
+  const prices = generationTools(tools)[0]?.parameters?.properties;
+  const fixedPrices = [prices?.fee?.const, prices?.unitPrice?.const, prices?.cost?.const,
+    ability?.fee, ability?.unitPrice, ability?.cost].filter(Number.isSafeInteger);
   const rbFee = readbackCompleted ? pickFee(readback, effObj) : null;
   let feeEv;
   if (!pricingSchema.length && !rbFee) {
@@ -809,19 +809,21 @@ export function buildCapabilityRecord(input) {
       source: ability ? `plugin:tools + ability:${ability.id} + readback` : 'plugin:tools + readback',
       reason: 'plugin detail, ability schema, and task readback expose no unit price or fee field',
     };
-  } else if (!rbFee) {
+  } else if (!pricingSchema.length || !rbFee || fixedPrices.some(value => value !== rbFee.value)) {
     feeEv = {
       result: 'unverified',
       value: null,
-      source: pricingSchema.join('; '),
-      reason: !readbackCompleted ? 'missing completed task readback' : 'missing readback.fee',
+      source: pricingSchema.join('; ') || rbFee.path,
+      reason: !pricingSchema.length ? 'missing pricing declaration'
+        : !readbackCompleted ? 'missing completed task readback'
+        : !rbFee ? 'missing readback.fee' : 'fee conflicts with declared price',
     };
   } else {
     feeEv = {
       result: true,
       value: rbFee.value,
       source: pricingSchema.length ? `${pricingSchema.join('; ')} + ${rbFee.path}` : rbFee.path,
-      reason: 'completed task readback exposes non-negative integer fee',
+      reason: 'pricing declaration and completed task readback provide a non-negative integer fee',
     };
   }
 
@@ -837,8 +839,6 @@ export function buildCapabilityRecord(input) {
     fee: feeEv,
   };
 
-  const ratios = extractRatios(plugin, ability, modelVersion);
-  const counts = extractCounts(plugin, ability, modelVersion);
 
   const capability = {
     provider: rules.provider,
