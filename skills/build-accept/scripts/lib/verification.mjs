@@ -893,7 +893,9 @@ export function summarizeByActor(records, citations = []) {
             sumInRunCancelled += cInRunCancelled;
           }
 
-          groupExecuted = Math.min(groupTotal, sumExec);
+          // 各分段可能只声明本段总数，合并后的分母至少包含所有去重实测项。
+          groupTotal = Math.max(groupTotal, sumExec);
+          groupExecuted = sumExec;
           groupPassed = Math.min(groupExecuted, sumPassed);
           const unexecuted = Math.max(0, groupTotal - groupExecuted);
           groupUnverified = Math.min(groupTotal, unexecuted + sumInRunUnv);
@@ -986,6 +988,15 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
   const outcomesByRefActorVer = new Map();
   const outcomesByRefVer = new Map();
 
+  // 一次运行可覆盖多个任务，按编号或按引用查找时都沿用原件校验的任务口径。
+  const taskKey = (item) => {
+    try {
+      return parseIssueRef(item?.task).ref.toLowerCase();
+    } catch {
+      // 无效任务无法匹配合法任务，原件内容仍由后续校验拒绝。
+      return null;
+    }
+  };
   const itemScopeKeys = (item) => {
     const ref = nonEmpty(item?.record_ref) ? item.record_ref.trim() : '';
     if (!ref) return null;
@@ -994,8 +1005,8 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
     const ver = normalizeVersion(item?.version)?.sha ?? '';
     return {
       ref,
-      refActorVer: `${ref}|${scId}|${actor}|${ver}`,
-      refVer: `${ref}|${scId}|${ver}`,
+      refActorVer: JSON.stringify([ref, taskKey(item), scId, actor, ver]),
+      refVer: JSON.stringify([ref, taskKey(item), scId, ver]),
     };
   };
 
@@ -1070,7 +1081,7 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
         const scId = nonEmpty(item.sc_id) ? item.sc_id.trim() : '';
         const actor = normalizeActor(item.actor) ?? '';
         if (scId || actor) {
-          const compKey = `${ref}|${scId}|${actor}`;
+          const compKey = JSON.stringify([ref, taskKey(item), scId, actor]);
           if (byComposite.has(compKey)) ambiguousComposite.add(compKey);
           else byComposite.set(compKey, item);
         }
@@ -1089,7 +1100,7 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
       const scId = nonEmpty(record?.sc_id) ? record.sc_id.trim() : '';
       const actor = normalizeActor(record?.actor) ?? '';
       if (ref && (scId || actor)) {
-        const compKey = `${ref}|${scId}|${actor}`;
+        const compKey = JSON.stringify([ref, taskKey(record), scId, actor]);
         if (ambiguousComposite.has(compKey)) {
           throw new Error(`原件引用 ${ref}（${scId}/${actor}）存在多条冲突原件，拒绝按顺序选取`);
         }

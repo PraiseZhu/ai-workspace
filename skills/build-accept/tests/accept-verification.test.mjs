@@ -1657,3 +1657,41 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
   assert.equal(disjointSkipBundle.by_actor.build.timed_out, 2);
   assert.equal(disjointSkipBundle.by_actor.build.unverified, 2);
 });
+
+function checkExecutorCitation(records, originals, count) {
+  return evaluateVerificationBundle({
+    rootRef: ROOT,
+    mergedPrs: [{ item: records[0].task, ref: PR_REF, head: HEAD_V1 }],
+    scItems: [{ id: 'SC1', text: 'A。验证：contract' }],
+    rows: [{ id: 'SC1', result: '通过', evidence: '引用执行者', claimed_scope: { executed: count, passed: count, total: count }, claim_mode: 'cited', source_actor: 'executor', evidence_records: records }],
+    originals,
+    requireOriginal: true,
+    claimant: 'build',
+  });
+}
+
+test('同一次运行中其他任务失败不影响合法引用，同任务大小写不同仍须拦截冲突', () => {
+  const pass = makeRecord();
+  const fail = makeRecord({
+    id: 'other', task: 'xindong/example#999', outcome: 'failed',
+    scope: { total: 42, executed: 42, passed: 41, failed: 1 },
+  });
+  for (const claim of [pass, { ...pass, id: undefined }]) {
+    const bundle = checkExecutorCitation([claim], [fail, pass], 42);
+    assert.equal(bundle.ok, true, JSON.stringify(bundle.problems));
+  }
+  const conflict = checkExecutorCitation([pass], [pass, { ...fail, task: pass.task.toUpperCase() }], 42);
+  assert.ok(conflict.problems.some((p) => p.code === 'original_read_error'));
+});
+
+test('分段实测以唯一条目为分母下限，不能截成单段数量', () => {
+  const records = [['a1', 'a2'], ['b1', 'b2']].map((items, i) => makeRecord({
+    id: 'segment-' + i, record_ref: 'https://github.com/xindong/example/runs/960' + i,
+    scope: { total: 2, executed: 2, passed: 2, items },
+  }));
+  const bundle = checkExecutorCitation(records, records, 4);
+  assert.equal(bundle.ok, true, JSON.stringify(bundle.problems));
+  const stats = bundle.by_actor.executor;
+  assert.deepEqual([stats.direct_total, stats.direct_executed, stats.direct_passed, stats.complete], [4, 4, 4, true]);
+  assert.equal(checkExecutorCitation(records, records, 2).ok, false);
+});
