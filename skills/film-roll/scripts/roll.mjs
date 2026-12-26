@@ -1,3 +1,4 @@
+import { checkIntents } from '../../video-studio/scripts/lib/intent.mjs';
 import { LEGACY_MIGRATION_MARKER, readLegacyMigration } from '../../video-studio/scripts/lib/film.mjs';
 import { checkedFile } from '../../video-studio/scripts/lib/assets.mjs';
 import { VsError } from '../../video-studio/scripts/lib/paths.mjs';
@@ -6,7 +7,7 @@ function requireRoll(ok, message) {
   if (!ok) throw new VsError(2, 'INVALID_ROLL', message);
 }
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { join, basename, dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { run } from '../../film-board/scripts/lib/flow.mjs';
 import { hash } from '../../film-cast/scripts/lib/trace.mjs';
@@ -68,6 +69,8 @@ export function check(input) {
   if (input.film !== undefined && input.film !== null) {
     checkExistingFilmDir(input.film, input.code);
   }
+  const intents = checkIntents(input.film ?? dirname(resolve(input.board)), 'g0');
+  requireRoll(intents.ok, intents.issues.join('、'));
   return {
     code: input.code,
     revision: basename(input.board),

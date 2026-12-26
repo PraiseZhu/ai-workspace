@@ -57,7 +57,9 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告；`qc pack --stage candidate\|final\|sample`（默认 `final`）定验片阶段，新片只要 `video-qc-b`，旧片候选版只要 `video-qc`，旧片脸部特写的定稿版和样片还要 `video-qc-b`，只过候选版的脸部特写不能下视频单；与 `qc-program` 用同一个 `--attempt` 时，程序检查的看图确认题进包，必需路由都答过就不再记 `needs_human: ["program"]` | 已实现（子 8；`--stage` 子 13；看图题进包子 14），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json`；`exam pack --suite likeness-<系列>` 必须带 `--film <同系列片子目录>`，角色设定从片子设定卡读、和正式验片同源 | 已实现（子 8；`--film` 子 12），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
-| `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 10 项、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
+| `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 11 项（含意图核对 g3）、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9；意图项 #749），见 [docs/accept.md](docs/accept.md) |
+| `intent add\|answer\|list\|check --film <目录> [--gate g0\|g3] [--json]` | 只追加意图清单（`intent/ledger.jsonl`）；`check` 按 `g0`/`g3` 逐条复核答复、片内证据 SHA-256 或用户改口原话与消息号，不通过退出码 `2` | 已实现，见 [docs/intent.md](docs/intent.md) |
+| `budget pre --film <目录> [--json]` | 统计开拍前各版本目录 `receipts.jsonl` 已用生成任务次数（同一任务号去重、明确未受理不计），对比默认上限 60 次加验签加额，超上限退出码 `2` | 已实现 |
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
 | `dispatch <lead\|make\|qc> --film <目录> [--prompt <任务正文>] [--json]`、`dispatch record --film <目录> --role <角色> --receipt <回执>` | 输出该角色的派工模板（只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`）；派完用会话读回登记到 `workers.jsonl`，路由不符或 `managed_by` 为空退出码 `2`，没登记的执行者被视频对账报 `worker_unregistered` | 已实现（子 13），见 [README.md](README.md) |
 
@@ -82,10 +84,12 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 
 ### 导演 lead
 
-1. 每次被叫醒只处理消息点名的一件事；进度永远从片子目录文件现算，不另建进度台账文件。
-2. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符时先停。主控用 scope --decision 记录调整依据，变动定稿才请用户确认。
-3. 不亲手批量出图或出视频，按段派发 `video-make` / `video-qc-b` 执行会话与 Worker。
-4. 涉及 Mivo 出图与视频时只用正式版插件，参考图通过显式绑定传入且不超过 4 张、全部须在设定卡 `bible.json` 登记。
+1. 用户说「视频开工」「定角色」「定分镜」任一句时即由 BUILD 开出该片视频主控；开拍前由主控推进定角色（`film-cast`）和定分镜（`film-board`），确认卡按 [docs/accept.md](docs/accept.md#从本人当前对话送达) 在用户本人私聊送出并按用户原话登记意图清单（`node scripts/vs.mjs intent add` / `intent answer`）。
+2. 开拍前每次出图前先跑 `node scripts/vs.mjs budget pre --film <目录>`（默认上限每片 60 次生成任务，超上限退出码 `2`）；超上限或余量为零时在下一次出图前停下，在用户本人私聊发带画面的加预算卡，用户批准后向 BUILD 发 `[视频] 改范围签字 <片子代号>` 请 BUILD 签名加额（`gate sign --pre-tasks <次数>`）。
+3. 每次被叫醒只处理消息点名的一件事；进度永远从片子目录文件现算，不另建进度台账文件。执行问题（单镜、单图、提示词、补图、分镜衔接等）由主控自己定，不报 BUILD。
+4. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符时先停。主控用 scope --decision 记录调整依据，变动定稿才请用户确认。
+5. 不亲手批量出图或出视频，开拍后按段派发 `video-make` / `video-qc-b` 执行会话与 Worker。
+6. 涉及 Mivo 出图与视频时只用正式版插件，参考图通过显式绑定传入且不超过 4 张、全部须在设定卡 `bible.json` 登记。
 
 ### 执行会话
 
@@ -96,8 +100,9 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 
 ### BUILD 伙伴
 
-1. BUILD 只签开拍 g0 和成片 g3。主控按段验收，预算不设上限，逐单记账。
-2. 开导演会话、关卡卡片、签名、交片终验与云端归档的操作见 `build-accept` 技能的「视频」一节。
+1. 用户说「视频开工」「定角色」「定分镜」任一句时，BUILD 只开该片视频主控（`video-lead`）、置顶并登记（开拍前无制作方），不亲手推进开拍前工作，不转发分段卡。
+2. BUILD 只在开拍（g0）和成片（g3）两处做方向验收：分别按意图核对 `node scripts/vs.mjs intent check --film <目录> --gate g0` 与 `node scripts/vs.mjs intent check --film <目录> --gate g3`（不通过退出码 `2`）逐条核对用户原话要求有答复和证据，不判单镜、单图和执行细节。开拍后按段验收交主控，预算不设上限、逐单记账；开拍前加预算按用户批准签名加额。
+3. 开视频主控、关卡卡片、签名、交片终验与云端归档的操作见 `build-accept` 技能的「视频」一节。
 
 ## 状态目录与本机配置
 
@@ -121,7 +126,16 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 
 ## 主控给 BUILD 发消息
 
-执行层的逐镜判读、验片争议、答卷有效性、分段验收直接找独立验收主控。主控不得下单、出图或收片。单个镜头、单只手这类画面判断由主控自己收口，不报 BUILD：与旁读不一致时先放大重核一次；仍不一致就走 `video-qc-b` 路由另请一位没看过该图的独立验片员复看（与制作错开型号与运行框架，仅单型号可用时用全新会话并在裁定里写明；制作会话不参与、复看者不得看到前两份结论），只问看得见的事实（如哪件东西在前、边缘是否断开），不问结论；事实支持旁读的不能推翻，不用「三份取两份一致」；仍说不清的按正常大小看，看不出问题记观察、看得出改图，结论写进裁定文件（详见 [docs/reconcile.md](docs/reconcile.md#主控单镜画面收口办法与退回主控)）。仅明确写明「复看后仍说不清，且影响范围或名额」时留给 BUILD，其余单镜画面判断发到 BUILD 会自动退回主控。发 BUILD 只用以下入口，在工作台仓根运行。仅限改范围签字（video-scope，同批合成一份）、成片终验（video-final）和事故（video-incident）。改范围正文附 approvals/requests/ 下的 JSON 路径和 64 位十六进制指纹，终验附 acceptance/requests/ 下的 JSON 路径。仅发送成功返回的 message，退出码 2 不发。演练不用判读，不改登记。
+执行层的逐镜判读、验片争议、答卷有效性、分段验收直接找独立验收主控。主控不得下单、出图或收片。单个镜头、单只手这类画面判断由主控自己收口，不报 BUILD：与旁读不一致时先放大重核一次；仍不一致就走 `video-qc-b` 路由另请一位没看过该图的独立验片员复看（与制作错开型号与运行框架，仅单型号可用时用全新会话并在裁定里写明；制作会话不参与、复看者不得看到前两份结论），只问看得见的事实（如哪件东西在前、边缘是否断开），不问结论；事实支持旁读的不能推翻，不用「三份取两份一致」；仍说不清的按正常大小看，看不出问题记观察、看得出改图，结论写进裁定文件（详见 [docs/reconcile.md](docs/reconcile.md#主控单镜画面收口办法与退回主控)）。仅明确写明「复看后仍说不清，且影响范围或名额」时留给 BUILD，其余单镜画面判断发到 BUILD 会自动退回主控。
+
+主控只向 BUILD 发 4 种消息，首行固定为以下格式之一，其余消息由收件箱退回主控并附四种格式：
+
+- `[视频] 改范围签字 <片子代号>`（含加预算、外传；对应 `video-scope`，同批合成一份，正文附 `approvals/requests/` 下的 JSON 路径和 64 位十六进制指纹）
+- `[视频] 开拍交定稿 <片子代号>`（定角色、定分镜定稿并过 `vs.mjs intent check --film <目录> --gate g0` 后交 BUILD 核对并签 g0）
+- `[视频] 成片终验 <片子代号>`（对应 `video-final`，正文附 `acceptance/requests/` 下的 JSON 路径）
+- `[视频] 事故或卡住 <片子代号>`（对应 `video-incident`）
+
+改范围签字、成片终验、事故或卡住三类发 BUILD 只用以下入口，在工作台仓根运行。仅发送成功返回的 message，退出码 2 不发。演练不用判读，不改登记。
 
 ```sh
 node skills/approve-exec/scripts/to-build.mjs --mode video --kind video-scope --ref "$FILM_CODE" --lead "$LEAD" --batch "$BATCH" --topic "$TOPIC" --body "$BODY"

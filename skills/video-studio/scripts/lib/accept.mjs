@@ -1,4 +1,5 @@
-// BUILD 交片终验（vs.mjs accept）：10 项全部从片子目录、批准副本目录和云端记录现算，不信任任何缓存状态。
+import { checkIntents } from './intent.mjs';
+// BUILD 交片终验（vs.mjs accept）：11 项全部从片子目录、批准副本目录和云端记录现算，不信任任何缓存状态。
 // 结论：任一项不过 → fail（exit 2）；否则有未就绪 → not_ready（exit 3）；全部通过 → pass（exit 0）。
 // 细则见 docs/accept.md。
 import {
@@ -39,6 +40,7 @@ export const ACCEPT_ITEMS = Object.freeze([
   { id: 8, key: 'deliverables', title: '母版、交付版、剪辑表都在，指纹写入终验记录' },
   { id: 9, key: 'replica', title: '片子里的每份批准文件和批准副本逐字节相同' },
   { id: 10, key: 'cloud', title: '交付包每个文件都有云端记录，读回 md5 等于本机' },
+  { id: 11, key: 'intent', title: '用户意图逐条有答复和证据' },
 ]);
 
 function rel(dir, abs) {
@@ -162,6 +164,12 @@ function judgeReport(report, g3) {
   if (report.data?.valid === false) return { ok: false, result: result ?? null, detail: `验片报告无效（${report.data?.invalid_reason || 'valid: false'}）` };
   if (result === 'pass') return { ok: true, result };
   return { ok: false, result: result ?? null, detail: `验片结论是 ${result ?? '缺失'}` };
+}
+
+function itemIntent(dir) {
+  const result = checkIntents(dir, 'g3');
+  if (result.ok) return { status: 'pass' };
+  return { status: result.missing ? 'not_ready' : 'fail', detail: result.issues.join('、') };
 }
 
 function itemG3(dir, g3, coverage) {
@@ -425,6 +433,7 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
   }
 
   const results = {
+    intent: itemIntent(dir),
     g3_signature: coverageError ? { status: 'fail', detail: `列不出关卡 3 要覆盖的文件：${coverageError}` } : itemG3(dir, g3, coverage),
     master_qc: itemMasterQc(dir, reports, g3),
     shot_qc: itemShotQc(dir, reports, g3),
