@@ -3097,3 +3097,26 @@ test('#745 合法引用沿用执行者，原件与验收均核实后幂等落待
   assert.match(ledger, /proposal/);
   assert.doesNotMatch(ledger, /batch\.mjs|PraiseZhu|https:/);
 });
+
+test('#745 候选以实测原件定位，申报可省略编号，同一原件事实漂移不得覆盖', async () => {
+  const { knowledgeOriginals } = await import('../scripts/accept.mjs');
+  const { evaluateVerificationBundle } = await import('../scripts/lib/verification.mjs');
+  const task = 'acme/app#11', head = 'a'.repeat(40), ref = 'https://github.com/acme/app/runs/1';
+  const claim = { task, sc_id: 'SC1', version: head, actor: 'executor', method: 'unit',
+    at: '2026-12-26T00:00:00Z', scope: { total: 1, executed: 1, passed: 1 }, record_ref: ref, outcome: 'passed' };
+  const original = { ...claim, id: 'original', task: task.toUpperCase(), facts: [{ path: 'a.js' }] };
+  const reader = knowledgeOriginals({ originals: [original] });
+  const bundle = evaluateVerificationBundle({
+    rootRef: 'acme/app#10', revision: 'b'.repeat(64),
+    mergedPrs: [{ item: task, ref: 'acme/app#12', head }], scItems: [{ id: 'SC1', text: 'test' }],
+    rows: [{ id: 'SC1', result: '通过', claim_mode: 'cited', source_actor: 'executor', evidence_records: [claim] }],
+    claimant: 'build', readOriginal: reader.capture, requireOriginal: true,
+  });
+  assert.equal(bundle.ok, true, JSON.stringify(bundle.problems));
+  const record = bundle.sc_results[0].records[0];
+  assert.equal(record.id, 'original');
+  assert.deepEqual(reader.lookup(ref, record).facts, [{ path: 'a.js' }]);
+  original.facts = [];
+  reader.capture(ref, claim);
+  assert.equal(reader.lookup(ref, record), null);
+});

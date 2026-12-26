@@ -16,6 +16,7 @@ import {
   evaluateVerificationBundle,
   createOriginalReader,
   normalizeVersion,
+  normalizeVerificationRecord,
   formatProvenanceTag,
   formatVerdictCorrectionMarker,
   formatVerdictVerificationMarker,
@@ -921,6 +922,29 @@ export function handoffCloseout(handoff) {
   }
 }
 
+// 验收记录以原件为准。申报可以省略编号，不能据申报编号回查另一份原件。
+export function knowledgeOriginals(options) {
+  const read = createOriginalReader(options);
+  if (!read) return null;
+  const seen = new Map();
+  const key = r => JSON.stringify([r.record_ref, r.id, r.sc_id, r.task.toLowerCase(), r.actor, r.version, r.method]);
+  return {
+    capture(ref, claim) {
+      const raw = read(ref, claim);
+      const original = raw && normalizeVerificationRecord(raw).record;
+      if (original) {
+        const id = key(original);
+        const facts = structuredClone(raw.facts ?? []);
+        const prior = seen.get(id);
+        if (!seen.has(id)) seen.set(id, { facts });
+        else if (prior && hashObject(prior.facts) !== hashObject(facts)) seen.set(id, null);
+      }
+      return raw;
+    },
+    lookup(_ref, record) { return seen.get(key(record)); },
+  };
+}
+
 function writeCandidate(record) {
   const script = fileURLToPath(new URL('../../approve-exec/scripts/evolution-note.mjs', import.meta.url));
   const reply = JSON.parse(execFileSync(process.execPath, [script, 'accepted'], {
@@ -946,7 +970,7 @@ export function recordKnowledge(rows, bundle, receipt, originals, write = writeC
         (r.claim_mode === 'direct_run' ? actor === 'build' : r.claim_mode === 'cited' && r.cited_from === actor));
       const verified = proof?.records.find(r => {
         const v = normalizeVersion(r.version);
-        return r.record_ref === reference && r.task === item && r.actor === actor && v?.sha === head &&
+        return r.record_ref === reference && r.task?.toLowerCase() === item.toLowerCase() && r.actor === actor && v?.sha === head &&
           (!v.pr || v.pr === repo.toLowerCase() + '#' + pr) && r.outcome === 'passed' && r.scope.executed > 0;
       });
       const original = verified && reader?.(reference, verified);
@@ -986,16 +1010,8 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     originals: externalOriginals,
     readOriginal: externalReadOriginal,
   });
-  // 同一引用可对应多个验收项。保留本轮实际核过的原件，不在写候选时二次取证。
-  const originalsSeen = new Map();
-  const proofKey = (ref, r) => JSON.stringify([ref, r.id, r.sc_id, r.task, r.actor, r.version]);
-  const sourceReader = options.knowledgeFile && process.env.APPROVE_EXEC_SPECIALTY
-    ? createOriginalReader({ originals: externalOriginals, readOriginal: externalReadOriginal }) : null;
-  function captureOriginal(ref, record) {
-    const original = sourceReader(ref, record);
-    originalsSeen.set(proofKey(ref, record), { facts: structuredClone(original?.facts) });
-    return original;
-  }
+  const snapshotReader = options.knowledgeFile && process.env.APPROVE_EXEC_SPECIALTY
+    ? knowledgeOriginals({ originals: externalOriginals, readOriginal: externalReadOriginal }) : null;
   let verificationBundle = null;
   if (useVerification) {
     verificationBundle = evaluateVerificationBundle({
@@ -1007,7 +1023,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       claimant: 'build',
       evidenceRecords: input.evidence_records ?? [],
       originals: externalOriginals,
-      readOriginal: sourceReader ? captureOriginal : externalReadOriginal,
+      readOriginal: snapshotReader?.capture ?? externalReadOriginal,
       requireOriginal: true,
       handoffVerification,
       priorVerdicts: report.verdicts,
@@ -1091,7 +1107,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       reply.learning = recordKnowledge(knowledge, verificationBundle, {
         result: comment.result, id: comment.comment.id, login: login(comment.comment),
         state: readIssue(gh, report.root.repo, report.root.number).state,
-      }, (ref, r) => originalsSeen.get(proofKey(ref, r)), options.writeCandidate);
+      }, snapshotReader?.lookup, options.writeCandidate);
     } catch {
       reply.learning = { status: '待核' };
     }

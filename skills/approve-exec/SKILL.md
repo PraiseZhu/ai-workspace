@@ -209,17 +209,13 @@ T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读
 
 ## 自进化
 
-试点默认关闭。仅对显式启用且命中范围的新任务追加专业说明，资料不授权。验收通过后按 [执行规程](references/owner-protocol.md#试点专业说明) 用既有笔记提炼候选，须独立审查并正常合入才生效。异常时取消 `APPROVE_EXEC_SPECIALTY`，保留原归属，不重派。
+试点默认关闭。仅对显式启用且命中范围的新任务追加专业说明，资料不授权。变更、提审、恢复、交接与终验传 `--knowledge-refresh`，缺必读项待核。验收通过后按 [执行规程](references/owner-protocol.md#试点专业说明) 从已核原件提炼候选，须独立审查并正常合入才生效。异常时取消 `APPROVE_EXEC_SPECIALTY`，保留原归属，不重派。
 
 每个 run 收尾、给用户总结之前，把拆错、依赖写错、验收标准写不清、补救不对这类问题记进自进化台账（唯一写通道 `scripts/evolution-note.mjs`）。三档 `by-design` / `proposal` / `auto`；扩权与拿不准永不自动落地。新记录只写本机 `~/.claude/state/approve-exec/evolution/`，不改技能仓（否则仓脏了，全设备同步会跳过这台）；仓里的 `evolution/ledger.json` 是已入库的历史基线，读取时与本机记录合并。本机新记的条目如果基线里也有同名的（另一台电脑先收进了仓库），两条不自动合并：`list` 的 `conflicts` 里列出，`export` 整次拒绝，先用 `resolve --fingerprint <fp> --keep base|local` 选定保留哪条。要把本机记录收进仓库，跑 `export` 写回基线，补齐 open 记录的归属说明后走 PR；不直接推 main。登记进 Cindy「每周自进化 Skills」（`ledger-triage.mjs` `SOURCES`）。
 
 直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。
 
 总单仍由各自的 lead 推进，BUILD 验收总单。
-
-### 任务知识复核
-
-仅已启用的试点按[原派工方的复核步骤](references/owner-protocol.md#试点专业说明)保留开单与派发版本。变更范围、提审、更新上游、恢复、交接和终验带受信记录 `--knowledge-refresh`。缺必读项或版本不明先核实，缺可选提示沿用原入口。只重验受影响材料，不改原验收分工，不重派。
 
 ## PraiseZhu/ai-workspace#758 单次接续
 
