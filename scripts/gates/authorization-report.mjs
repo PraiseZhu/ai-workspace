@@ -13,13 +13,15 @@ function installed(source, relative) {
 const shell = 'shell/gh-body-guard.sh';
 const hook = 'scripts/hooks/gh-body-guard.js';
 const gate = 'skills/approve-exec/scripts/lib/authorization.mjs';
+const execution = 'skills/approve-exec/scripts/lib/authorization-execution.mjs';
 const result = {
   shell: installed(shell, shell),
   claudeHook: installed('claude/' + hook, hook),
   verifier: installed(gate, gate),
+  execution: installed(execution, execution),
   // 字节一致也不代表宿主实际调用。
   invocation: 'unverified',
   cliWithoutReader: checkException({ action: 'admin-merge' }).reason,
 };
 console.log(JSON.stringify(result));
-if (Object.values(result).includes('unknown') || result.cliWithoutReader !== 'source-unavailable') process.exitCode = 1;
+if (Object.values(result).some(value => value === 'unknown' || value === 'different') || result.cliWithoutReader !== 'source-unavailable') process.exitCode = 1;

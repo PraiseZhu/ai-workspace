@@ -51,12 +51,12 @@ build-request 重新读取正式 PR 的分支、唯一任务行与提交。输�
 | 看板、BUILD 直派、总单与接管 | dispatch 仅返回撤销标记，start 原样传递请求，batch 重读任务关系和目标 | 消息和章程副本不证明本人授权 |
 | 合并执行者的管理员合并、无 CI 例外 | 宿主回读原件、当前章程、实际条件与审测版本。build-request 拒绝未核例外 | CLI 无原件适配器。Mivo 仍走专仓伙伴，未改伙伴服务 |
 | Shell 的 gh 包装函数 | 正文、分支及流程门禁拒绝自填跳过开关，受管仓管理员合并无读取器就停 | 未加载函数、第三方仓、直接调用二进制和平台 API 不受此函数约束 |
-| Claude 的 PreToolUse | gh-body-guard.js 检查可识别的命令文本，拒绝静态管理员命令与自填正文豁免 | 无法解析动态拼接。Codex、Pi、Antigravity 和应用调用不推定加载此钩子 |
+| Claude 的 PreToolUse | gh-body-guard.js 检查可识别的命令文本，拦截直接调用、常见命令前缀、重定向及静态子命令中的管理员合并和自填正文豁免 | 仅做静态筛查，不能完整解析 Shell 语法、别名、动态拼接和外部脚本。Codex、Pi、Antigravity 和应用调用不推定加载此钩子 |
 | 改 CI、跳过本地门禁 | to-build 依据独立回读分流，缺证据仅请示，Shell 不接受自填发布分支豁免 | 文件写入、其他工具的跳检参数与仓外权限没有统一拦截 |
 | 部署和发布 | 执行者按仓库既有部署授权和发布审批逐项复核 | 包括 tools/praise-merge/scripts/deploy.sh 在内的独立脚本未接入，只有流程约束 |
 | 付费和不可撤回外发 | 操作者按当次本人明确指令核对对象、金额或收件人 | 本次未发现共用执行器。应用、邮件、消息及第三方服务未强制接入 |
 
-只读运行 `node scripts/gates/authorization-report.mjs` 对比已安装脚本，未知时非零退出。另在当前 zsh 用 `type -w gh` 和 `[[ ${functions[gh]} == *_gh_flow_guard_check* ]]` 核对调用。只有执行回执能证明实际动作。未取到自然样本时单列，不发起真实高影响操作取证。
+只读运行 `node scripts/gates/authorization-report.mjs` 分别对比已安装的 Shell、钩子、原件核验器和执行模块，缺失或不一致时非零退出。另在当前 zsh 用 `type -w gh` 和 `[[ ${functions[gh]} == *_gh_flow_guard_check* ]]` 核对调用。只有执行回执能证明实际动作。未取到自然样本时单列，不发起真实高影响操作取证。
 
 把候选写进一个输入文件，交给脚本预校验、读取 head 并分路：
 

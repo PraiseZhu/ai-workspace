@@ -47,9 +47,34 @@ const MERGE_VALUES = new Set([
   '--match-head-commit', '-t', '--subject', '-R', '--repo',
 ]);
 
-function adminMerge(words) {
+const PREFIX_VALUES = {
+  env: ['-u', '--unset', '-C', '--chdir'],
+  sudo: ['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '-D'],
+  time: ['-f', '--format', '-o', '--output'],
+  command: [],
+  exec: ['-a'],
+};
+
+function adminMerge(words, depth) {
   let i = 0;
-  while (/^(?:[A-Za-z_]\w*=|(?:env|command|exec|then|do|if|!)$)/.test(words[i] ?? '')) i++;
+  while (i < words.length) {
+    if (/^(?:[A-Za-z_]\w*=|(?:then|do|if|!)$)/.test(words[i])) { i++; continue; }
+    const prefix = path.basename(words[i]);
+    if (!Object.hasOwn(PREFIX_VALUES, prefix)) break;
+    i++;
+    while (words[i]?.startsWith('-')) {
+      const option = words[i++];
+      if (option === '--') break;
+      if (prefix === 'command' && /^-[vV]$/.test(option)) return false;
+      if (PREFIX_VALUES[prefix].includes(option)) i++;
+    }
+  }
+  // 只递归分析显式 -c 的静态脚本文本，绝不调用解释器。
+  if (/^(?:ba|z|da|k)?sh$/.test(path.basename(words[i] ?? ''))) {
+    for (i++; words[i]?.startsWith('-'); i++) {
+      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[i])) return hasAdminMerge(words[i + 1] ?? '', depth + 1);
+    }
+  }
   if (!/(?:^|\/)gh$/.test(words[i++] ?? '')) return false;
   for (const verb of ['pr', 'merge']) {
     while (/^(?:-R|--repo(?:=|$))/.test(words[i] ?? '')) {
@@ -67,14 +92,39 @@ function adminMerge(words) {
 }
 
 // 仅检查静态命令。引号内的分隔符与参数文本不产生新命令，不求值变量或脚本。
-function hasAdminMerge(command) {
+function hasAdminMerge(command, depth = 0) {
+  if (depth > 32) return command.includes('--admin');
   const words = [];
-  let word = '', quote = '', started = false;
+  let word = '', quote = '', started = false, redirect = false;
+  function flush() {
+    if (!started) return;
+    if (!redirect) words.push(word);
+    redirect = false;
+    word = '';
+    started = false;
+  }
+  // 保存外层引号与参数，单独分析命令替换内部，避免将引用文字当命令。
+  const frames = [];
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
+    const end = frames.at(-1)?.end;
     if (c === '\\' && quote !== "'" && i + 1 < command.length) {
       const next = command[++i];
       if (next !== '\n') { word += next; started = true; }
+    } else if (!quote && c === end) {
+      flush();
+      if (adminMerge(words, depth)) return true;
+      const outer = frames.pop();
+      words.length = 0;
+      for (const arg of outer.words) words.push(arg);
+      ({ word, quote, redirect, started } = outer);
+    } else if (quote !== "'" && (c === '\x60' || (c === '$' && command[i + 1] === '(') || (!quote && c === '('))) {
+      const substitution = c !== '(';
+      if (c === '$') i++;
+      frames.push({ end: c === '\x60' ? c : ')', words: words.splice(0),
+        word: substitution ? word + '$()' : word, quote, redirect, started: substitution || started });
+      word = quote = '';
+      started = redirect = false;
     } else if (quote) {
       if (c === quote) quote = '';
       else word += c;
@@ -83,21 +133,28 @@ function hasAdminMerge(command) {
       started = true;
     } else if (c === '#' && !started) {
       while (i + 1 < command.length && command[i + 1] !== '\n') i++;
-    } else if (/[\s;&|()<>]/.test(c)) {
-      if (started) words.push(word);
-      word = '';
-      started = false;
-      if (/[;&|()\n]/.test(c)) {
-        if (adminMerge(words)) return true;
+    } else if (c === '>' || c === '<' || (c === '&' && command[i + 1] === '>')) {
+      // 文件描述符、操作符和目标均不属于 gh 参数。2>&1 的 & 不分隔命令。
+      if (/^\d+$/.test(word)) { started = false; word = ''; }
+      flush();
+      if (c === '&') i++;
+      if (command[i + 1] === command[i]) i++;
+      if (['&', '|'].includes(command[i + 1])) i++;
+      redirect = true;
+    } else if (/[\s;&|)\n]/.test(c)) {
+      flush();
+      if (/[;&|)\n]/.test(c)) {
+        if (adminMerge(words, depth)) return true;
         words.length = 0;
+        redirect = false;
       }
     } else {
       word += c;
       started = true;
     }
   }
-  if (started) words.push(word);
-  return adminMerge(words);
+  flush();
+  return adminMerge(words, depth);
 }
 
 /** 返回拒绝原因；没问题返回 null。 */
