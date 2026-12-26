@@ -8,6 +8,8 @@ import {
   VALID_LINEAGE_SOURCES,
   appendOrderRecord,
   buildLineageIndex,
+  loadSpliceLineage,
+  normalizeSpliceRecord,
   readOrders,
   traceLineage,
 } from './audit.mjs';
@@ -1231,18 +1233,1577 @@ function legacyFile(dir, path, label) {
   return file;
 }
 
-function requireLegacy(dir, rows) {
-  const film = readFilm(dir);
-  requireOrder(!film.board && !film.board_dir && !film.board_path &&
-    !rows.some(r => r.type === 'preview' && !r.legacy), '已有定稿分镜，请用 assemble --board');
-  const pending = [dir];
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const CARD_ID_RE = /^[0-9a-f]{12}$/i;
+const LOCAL_ORDER_SENTINELS = new Set(['', '本机渲染', 'local', 'render']);
+
+function normalizeBoardVersion(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return `v${value}`;
+  }
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const vMatch = /^[vV]([1-9]\d*)$/.exec(raw);
+  if (vMatch) return `v${vMatch[1]}`;
+  if (/^[1-9]\d*$/.test(raw)) return `v${raw}`;
+  return raw;
+}
+
+function extractApprovedVersion(filePath, parsed) {
+  const candidates = [
+    parsed?.board_version,
+    parsed?.version,
+    parsed?.script?.version,
+    parsed?.segments?.version,
+    parsed?.frames?.version,
+  ];
+  for (const c of candidates) {
+    const norm = normalizeBoardVersion(c);
+    if (norm) return norm;
+  }
+  const parentName = basename(dirname(filePath));
+  if (/^[vV][1-9]\d*$/.test(parentName)) return normalizeBoardVersion(parentName);
+  return null;
+}
+
+function findApprovedFiles(dir, film = {}) {
+  const found = [];
+  const seen = new Set();
+  const pushFile = (absPath) => {
+    let real;
+    try {
+      real = realpathSync(absPath);
+    } catch {
+      real = resolve(absPath);
+    }
+    if (seen.has(real)) return;
+    seen.add(real);
+    found.push(absPath);
+  };
+
+  const pending = [resolve(dir)];
   while (pending.length) {
     const base = pending.pop();
-    for (const entry of readdirSync(base, {withFileTypes:true})) {
-      requireOrder(entry.name !== 'approved.json', '已有定稿分镜，请用 assemble --board');
-      if (entry.isDirectory() && entry.name !== '.git') pending.push(join(base, entry.name));
+    for (const entry of readdirSync(base, { withFileTypes: true })) {
+      if (entry.name === 'approved.json') {
+        pushFile(join(base, entry.name));
+      } else if (entry.isDirectory() && entry.name !== '.git') {
+        pending.push(join(base, entry.name));
+      }
     }
   }
+
+  for (const field of ['board', 'board_dir', 'board_path']) {
+    const raw = film?.[field];
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const candidate = isAbsolute(raw.trim()) ? resolve(raw.trim()) : resolve(dir, raw.trim());
+    if (!existsSync(candidate)) continue;
+    try {
+      const st = statSync(candidate);
+      if (st.isFile() && basename(candidate) === 'approved.json') {
+        pushFile(candidate);
+      } else if (st.isDirectory()) {
+        const nested = join(candidate, 'approved.json');
+        if (existsSync(nested) && statSync(nested).isFile()) pushFile(nested);
+      }
+    } catch {
+      // ignore stat failure on external pointer
+    }
+  }
+  found.sort();
+  return found;
+}
+
+function getLatestLegacyMap(rows) {
+  return rows.findLast(r => r && r.type === 'legacy_map') ?? null;
+}
+
+function extractBoardSegmentsList(doc) {
+  if (Array.isArray(doc)) return doc;
+  if (Array.isArray(doc?.segments?.data)) return doc.segments.data;
+  if (Array.isArray(doc?.data)) return doc.data;
+  return null;
+}
+
+function buildSegByShot(list) {
+  const segByShot = new Map();
+  const shotsBySeg = new Map();
+  for (let idx = 0; idx < list.length; idx += 1) {
+    const group = list[idx];
+    const segId = String(idx + 1);
+    const ids = Array.isArray(group?.ids) ? group.ids : null;
+    if (!ids || ids.length === 0) return { ok: false, reason: `定稿第 ${segId} 段缺少 ids 数组` };
+    const cleanIds = [];
+    for (const rawId of ids) {
+      const shot = typeof rawId === 'string' ? rawId.trim() : '';
+      if (!shot) return { ok: false, reason: `定稿第 ${segId} 段含空镜号` };
+      if (segByShot.has(shot)) return { ok: false, reason: `定稿镜头 ${shot} 重复出现在多个制作段` };
+      segByShot.set(shot, segId);
+      cleanIds.push(shot);
+    }
+    shotsBySeg.set(segId, cleanIds);
+  }
+  return { ok: true, segByShot, shotsBySeg };
+}
+
+function loadBoardSegments(dir, film, vDir = 'v1') {
+  const approvedFiles = findApprovedFiles(dir, film);
+  let approvedResult = null;
+  for (const ap of approvedFiles) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(ap, 'utf8'));
+    } catch {
+      continue;
+    }
+    const list = Array.isArray(parsed?.segments?.data) ? parsed.segments.data : null;
+    if (!list) continue;
+    const built = buildSegByShot(list);
+    if (!built.ok) return { ok: false, source: toPosixRel(dir, ap), reason: built.reason };
+    if (approvedResult) {
+      const prevSig = JSON.stringify(Array.from(approvedResult.segByShot.entries()));
+      const curSig = JSON.stringify(Array.from(built.segByShot.entries()));
+      if (prevSig !== curSig) {
+        return { ok: false, source: toPosixRel(dir, ap), reason: '多份定稿分镜的分段定义不一致' };
+      }
+    } else {
+      approvedResult = { ok: true, source: 'approved', path: toPosixRel(dir, ap), ...built };
+    }
+  }
+  if (approvedResult) return approvedResult;
+
+  const hintCandidates = [
+    join(dir, 'review', 'film-roll', vDir, 'board', 'segments.json'),
+    join(dir, 'review', 'film-roll', 'v1', 'board', 'segments.json'),
+    join(dir, 'board', 'segments.json'),
+  ];
+  for (const hp of hintCandidates) {
+    if (!existsSync(hp)) continue;
+    try {
+      const doc = JSON.parse(readFileSync(hp, 'utf8'));
+      const list = extractBoardSegmentsList(doc);
+      if (!list) continue;
+      const built = buildSegByShot(list);
+      if (!built.ok) return { ok: false, source: toPosixRel(dir, hp), reason: built.reason };
+      return { ok: true, source: 'board_segments', path: toPosixRel(dir, hp), ...built };
+    } catch {
+      return { ok: false, source: toPosixRel(dir, hp), reason: '分段定义文件解析失败' };
+    }
+  }
+  return null;
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function noteHasExactOrderToken(note, orderId) {
+  if (typeof note !== 'string' || !orderId) return false;
+  const re = new RegExp(`(?<![A-Za-z0-9_.-])${escapeRegExp(orderId)}(?![A-Za-z0-9_.-])`);
+  return re.test(note);
+}
+
+function noteHasExactPathToken(note, relPath) {
+  if (typeof note !== 'string' || !note || typeof relPath !== 'string' || !relPath) return false;
+  const re = new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegExp(relPath)}(?![A-Za-z0-9_./-])`);
+  return re.test(note);
+}
+
+function noteHasShaPrefixToken(note, fullSha) {
+  if (typeof note !== 'string' || !note || !SHA256_HEX_RE.test(String(fullSha || ''))) return false;
+  const target = fullSha.toLowerCase();
+  const re = /(?<![0-9a-fA-F])([0-9a-fA-F]{12,64})(?![0-9a-fA-F])/g;
+  let match;
+  while ((match = re.exec(note)) !== null) {
+    if (target.startsWith(match[1].toLowerCase())) return true;
+  }
+  return false;
+}
+
+function sameRealPath(dir, relOrAbs, targetReal) {
+  if (typeof relOrAbs !== 'string' || !relOrAbs.trim()) return false;
+  try {
+    const abs = resolve(dir, relOrAbs.trim());
+    return existsSync(abs) && realpathSync(abs) === targetReal;
+  } catch {
+    return false;
+  }
+}
+
+function hasBijectiveOwnedMatch(inputShas, ownedSets) {
+  if (
+    !Array.isArray(inputShas) ||
+    !Array.isArray(ownedSets) ||
+    inputShas.length !== ownedSets.length ||
+    inputShas.length === 0
+  ) {
+    return false;
+  }
+  const used = new Array(ownedSets.length).fill(false);
+  function dfs(idx) {
+    if (idx === inputShas.length) return true;
+    const sha = inputShas[idx];
+    for (let j = 0; j < ownedSets.length; j += 1) {
+      if (!used[j] && ownedSets[j]?.has(sha)) {
+        used[j] = true;
+        if (dfs(idx + 1)) return true;
+        used[j] = false;
+      }
+    }
+    return false;
+  }
+  return dfs(0);
+}
+
+function findShotDualSpliceMatch(dir, shot, cutAbs, cutSha, ownedSets, shotRecord = null) {
+  const editDir = join(resolve(dir), 'edit');
+  if (!existsSync(editDir) || !statSync(editDir).isDirectory()) return false;
+  if (!cutAbs || !existsSync(cutAbs) || !SHA256_HEX_RE.test(String(cutSha || ''))) return false;
+  const realDir = realpathSync(dir);
+  const cutReal = realpathSync(cutAbs);
+  if (!isInsideDir(realDir, cutReal) || !statSync(cutReal).isFile()) return false;
+  const entries = readdirSync(editDir, { withFileTypes: true })
+    .filter(e => e.isFile() && e.name.endsWith('.json') && e.name.toLowerCase().includes('splice'))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(join(editDir, entry.name), 'utf8'));
+    } catch {
+      continue;
+    }
+    const normalized = normalizeSpliceRecord(doc);
+    if (!normalized || normalized.shot !== shot) continue;
+
+    // 拼接证据必须声明并存在合法输出文件，且输出路径与指纹能绑定到当前入剪片段。
+    const rawOutPath = normalized.output?.path || '';
+    if (!rawOutPath) continue;
+    const outAbs = resolve(dir, rawOutPath);
+    if (!existsSync(outAbs)) continue;
+    const outReal = realpathSync(outAbs);
+    if (!isInsideDir(realDir, outReal) || !statSync(outReal).isFile()) continue;
+    const actualOutSha = sha256File(outAbs);
+    const rawDeclOutSha = normalized.output?.sha256 || '';
+    if (rawDeclOutSha && (!SHA256_HEX_RE.test(rawDeclOutSha) || rawDeclOutSha !== actualOutSha)) {
+      continue;
+    }
+
+    const directBound = outReal === cutReal && actualOutSha === cutSha && (Boolean(rawDeclOutSha) || Boolean(shotRecord));
+    const outRelPosix = toPosixRel(dir, outAbs);
+    const derivedBound =
+      !directBound &&
+      Boolean(shotRecord) &&
+      noteHasExactPathToken(shotRecord.note, outRelPosix) &&
+      noteHasShaPrefixToken(shotRecord.note, actualOutSha);
+    if (!directBound && !derivedBound) continue;
+
+    const rawParts = normalized.parts;
+    if (rawParts.length !== ownedSets.length) continue;
+    const partShas = [];
+    let ok = true;
+    for (const part of rawParts) {
+      const p = part?.path ?? part?.source;
+      if (typeof p !== 'string' || !p.trim()) { ok = false; break; }
+      const abs = resolve(dir, p.trim());
+      if (!existsSync(abs) || !isInsideDir(realDir, realpathSync(abs)) || !statSync(abs).isFile()) {
+        ok = false;
+        break;
+      }
+      const actualSha = sha256File(abs);
+      if (typeof part?.sha256 === 'string' && part.sha256.trim().toLowerCase() !== actualSha) {
+        ok = false;
+        break;
+      }
+      partShas.push(actualSha);
+    }
+    if (ok && hasBijectiveOwnedMatch(partShas, ownedSets)) return true;
+  }
+  return false;
+}
+
+// 统一核对单镜（单源 / 双源 / 本机镜）的当前入剪文件指纹与来路。
+// buildLegacyMapPlan（干跑/登记）与运行时（reply/upgrade 按已登记快照复核）共用同一判据。
+function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
+  const issues = [];
+  const pushIssue = (code, message, extra = {}) => {
+    issues.push({ code, message, shot, ...extra });
+  };
+  const actualByEntry = new Map();
+
+  for (const entry of shotEntries) {
+    const label = entry._rowLabel || `镜头 ${shot}`;
+    const expectedCutSha = typeof entry.cut_sha256 === 'string' ? entry.cut_sha256.trim().toLowerCase() : '';
+    if (!entry.cut_file || !SHA256_HEX_RE.test(expectedCutSha)) {
+      pushIssue('BAD_CUT_CLIP', `${label} 缺少入剪文件路径或 64 位 SHA-256`);
+      continue;
+    }
+    try {
+      const cutAbs = legacyFile(dir, entry.cut_file, '入剪片段');
+      const actualCutSha = sha256File(cutAbs);
+      const cutReal = realpathSync(cutAbs);
+      actualByEntry.set(entry, { cutAbs, cutReal, actualCutSha });
+      if (actualCutSha !== expectedCutSha) {
+        pushIssue(
+          'CUT_SHA_MISMATCH',
+          `${label} 入剪片段指纹不符（映射 ${expectedCutSha}，实测 ${actualCutSha}）`,
+        );
+      }
+    } catch (err) {
+      pushIssue('CUT_FILE_MISSING', `${label} ${err.message}`);
+    }
+  }
+
+  const draftEntries = shotEntries.filter(e => e.kind === 'draft');
+  if (draftEntries.length === 0) return issues;
+
+  const getOwned = (orderId) => {
+    if (!orderId) return new Set();
+    if (ctx.validDraftOrders && !ctx.validDraftOrders.has(orderId)) return null;
+    if (ctx.ownedShasByOrder.has(orderId)) return ctx.ownedShasByOrder.get(orderId);
+    const owned = collectOrderOwnedShas(dir, rows, orderId, shot);
+    ctx.ownedShasByOrder.set(orderId, owned);
+    return owned;
+  };
+
+  if (draftEntries.length === 1) {
+    const e = draftEntries[0];
+    const info = actualByEntry.get(e);
+    if (e.order_id && info) {
+      const owned = getOwned(e.order_id);
+      if (owned && !owned.has(info.actualCutSha)) {
+        pushIssue(
+          'CUT_ORDER_MISMATCH',
+          `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路`,
+          { order_id: e.order_id },
+        );
+      }
+    }
+    return issues;
+  }
+
+  // 双源镜：入剪片段路径与指纹均须绑定到本镜两份映射原稿的拼接来路
+  const ownedSets = draftEntries.map(e => getOwned(e.order_id) || new Set());
+  const checkedCuts = new Set();
+  for (const e of draftEntries) {
+    const info = actualByEntry.get(e);
+    if (!info) continue;
+    const cutKey = `${info.cutReal}|${info.actualCutSha}`;
+    if (checkedCuts.has(cutKey)) continue;
+    checkedCuts.add(cutKey);
+
+    const spliceNode = ctx.spliceLineage.nodes.get(info.actualCutSha);
+    if (spliceNode && sameRealPath(dir, spliceNode.path, info.cutReal)) {
+      const shotOk = !spliceNode.shot || spliceNode.shot === shot;
+      const bijectionOk = hasBijectiveOwnedMatch(spliceNode.input_shas, ownedSets);
+      if (!shotOk || !bijectionOk) {
+        pushIssue(
+          'CUT_ORDER_MISMATCH',
+          `双源镜 ${shot} 拼接稿的两份原稿必须各自属于本镜对应的两个映射单号`,
+        );
+      }
+      continue;
+    }
+
+    // 未命中哈希拼接节点时，仅接受本镜专属的 import/render 账本记录，且需绑定到有效拼接输出或双单号引用。
+    const shotRecord = rows.find(
+      r =>
+        r &&
+        (r.type === 'import' || r.type === 'render') &&
+        r.shot === shot &&
+        Array.isArray(r.files) &&
+        r.files.some(
+          f =>
+            typeof f?.sha256 === 'string' &&
+            f.sha256.trim().toLowerCase() === info.actualCutSha &&
+            (!f.path || sameRealPath(dir, f.path, info.cutReal)),
+        ),
+    );
+    const hasDualEvidence =
+      findShotDualSpliceMatch(dir, shot, info.cutAbs, info.actualCutSha, ownedSets, shotRecord) ||
+      (Boolean(shotRecord) &&
+        draftEntries.every(item => item.order_id && noteHasExactOrderToken(shotRecord.note, item.order_id)));
+    if (!hasDualEvidence) {
+      pushIssue(
+        'CUT_ORDER_MISMATCH',
+        `双源镜 ${shot} 入剪片段 ${e.cut_file} 不属于本镜两份映射原稿的拼接来路`,
+      );
+    }
+  }
+  return issues;
+}
+
+// 按已登记 legacy_map 快照复核指定镜头集合的当前入剪文件指纹与来路（reply / upgrade 共用，不读外部 CSV）。
+function verifyLegacySnapshotCuts(dir, rows, legacyMap, shots) {
+  const shotSet = new Set((shots || []).filter(Boolean));
+  if (shotSet.size === 0) return;
+  const entriesByShot = new Map();
+  for (const e of legacyMap.entries || []) {
+    if (!e?.shot || !shotSet.has(e.shot)) continue;
+    if (!entriesByShot.has(e.shot)) entriesByShot.set(e.shot, []);
+    entriesByShot.get(e.shot).push(e);
+  }
+  if (entriesByShot.size === 0) return;
+  const baseLineageIndex = buildLineageIndex(rows);
+  const spliceLineage = loadSpliceLineage(dir, baseLineageIndex);
+  const ctx = {
+    spliceLineage,
+    ownedShasByOrder: new Map(),
+  };
+  for (const [shot, shotEntries] of entriesByShot.entries()) {
+    const issues = verifyShotCutLineage(dir, rows, shot, shotEntries, ctx);
+    requireOrder(issues.length === 0, issues.map(i => i.message).join('；'));
+  }
+}
+
+function assertLegacySegmentsMatchBoard(legacyMap, built) {
+  const mapSegByShot = new Map();
+  for (const seg of legacyMap.production_segments || []) {
+    for (const shot of seg.shots || []) {
+      mapSegByShot.set(shot, String(seg.segment));
+    }
+  }
+  for (const e of legacyMap.entries || []) {
+    if (e?.shot && e?.prod_segment !== undefined && e?.prod_segment !== null) {
+      mapSegByShot.set(e.shot, String(e.prod_segment));
+    }
+  }
+  for (const [shot, segId] of built.segByShot.entries()) {
+    requireOrder(
+      mapSegByShot.get(shot) === segId,
+      `定稿分段已变更（镜头 ${shot} 归属第 ${segId} 段，与旧片迁入映射不符），映射已失效`,
+    );
+  }
+  for (const [shot, segId] of mapSegByShot.entries()) {
+    const boardSeg = built.segByShot.get(shot);
+    requireOrder(
+      boardSeg === segId,
+      boardSeg
+        ? `定稿分段已变更（镜头 ${shot} 已改至第 ${boardSeg} 段，原映射为第 ${segId} 段），映射已失效`
+        : `定稿分段已变更（镜头 ${shot} 已从定稿分镜移除），映射已失效`,
+    );
+  }
+}
+
+function collectOrderOwnedShas(dir, rows, orderId, shot) {
+  const owned = new Set();
+  const otherOrderShas = new Set();
+  const shotOrderIds = new Set();
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.type === 'order' && r.shot === shot && r.order_id) {
+      shotOrderIds.add(r.order_id);
+    }
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt || !r.order_id) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (!SHA256_HEX_RE.test(sha)) continue;
+      if (r.order_id === orderId) owned.add(sha);
+      else otherOrderShas.add(sha);
+    }
+  }
+
+  // 检查 edit/ 下显式记录 source_video -> derived_video 的单镜派生文件（如裁切/衍生稿）
+  const editDir = join(resolve(dir), 'edit');
+  if (existsSync(editDir) && statSync(editDir).isDirectory()) {
+    const realDir = realpathSync(dir);
+    for (const entry of readdirSync(editDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      let doc;
+      try {
+        doc = JSON.parse(readFileSync(join(editDir, entry.name), 'utf8'));
+      } catch {
+        continue;
+      }
+      const sv = doc?.source_video;
+      const dv = doc?.derived_video;
+      if (!sv || typeof sv !== 'object' || !dv || typeof dv !== 'object') continue;
+      if (sv.order_id && sv.order_id !== orderId) continue;
+      const svSha = typeof sv.sha256 === 'string' ? sv.sha256.trim().toLowerCase() : '';
+      const dvSha = typeof dv.sha256 === 'string' ? dv.sha256.trim().toLowerCase() : '';
+      if (!owned.has(svSha) || !SHA256_HEX_RE.test(dvSha)) continue;
+      try {
+        const svAbs = resolve(dir, String(sv.path || ''));
+        const dvAbs = resolve(dir, String(dv.path || ''));
+        if (
+          existsSync(svAbs) &&
+          existsSync(dvAbs) &&
+          isInsideDir(realDir, realpathSync(svAbs)) &&
+          isInsideDir(realDir, realpathSync(dvAbs)) &&
+          sha256File(svAbs) === svSha &&
+          sha256File(dvAbs) === dvSha
+        ) {
+          owned.add(dvSha);
+        }
+      } catch {
+        // ignore unverifiable derived record
+      }
+    }
+  }
+
+  // 检查同镜 import 记录：必须有完整无歧义的单号引用（完整 token 边界，且不得同时命中本镜其他单号）
+  for (const r of rows) {
+    if (!r || r.type !== 'import' || r.shot !== shot) continue;
+    if (r.order_id) {
+      if (r.order_id !== orderId) continue;
+    } else {
+      if (!noteHasExactOrderToken(r.note, orderId)) continue;
+      let conflictsOtherOrder = false;
+      for (const otherId of shotOrderIds) {
+        if (otherId !== orderId && noteHasExactOrderToken(r.note, otherId)) {
+          conflictsOtherOrder = true;
+          break;
+        }
+      }
+      if (conflictsOtherOrder) continue;
+    }
+    const files = Array.isArray(r.files) ? r.files : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (SHA256_HEX_RE.test(sha) && !otherOrderShas.has(sha)) owned.add(sha);
+    }
+  }
+
+  return owned;
+}
+
+function verifyLegacyManifestUnchanged(dir, legacyMap) {
+  if (!legacyMap?.manifest_path) return;
+  const manifestAbs = isAbsolute(legacyMap.manifest_path)
+    ? resolve(legacyMap.manifest_path)
+    : resolve(dir, legacyMap.manifest_path);
+  requireOrder(
+    existsSync(manifestAbs) && statSync(manifestAbs).isFile(),
+    '原卡清单文件缺失，旧片迁入映射失效',
+  );
+  requireOrder(
+    sha256File(manifestAbs) === legacyMap.manifest_sha256,
+    '原卡清单已变更（卡已换版），旧片迁入映射失效',
+  );
+}
+
+function resolveLegacyVideo(dir, videoPath, manifestPath) {
+  requireOrder(typeof videoPath === 'string' && videoPath.trim(), '缺少预览视频');
+  const realDir = realpathSync(dir);
+  const candidates = [resolve(dir, videoPath)];
+  if (manifestPath) {
+    const manifestDir = dirname(resolve(manifestPath));
+    candidates.push(resolve(manifestDir, videoPath));
+    candidates.push(resolve(manifestDir, basename(videoPath)));
+  }
+  for (const file of candidates) {
+    if (existsSync(file) && isInsideDir(realDir, realpathSync(file)) && statSync(file).isFile()) {
+      return file;
+    }
+  }
+  requireOrder(false, '预览视频不存在或超出片子目录');
+}
+
+function requireLegacy(dir, rows) {
+  const film = readFilm(dir);
+  const legacyMap = getLatestLegacyMap(rows);
+  const approvedFiles = findApprovedFiles(dir, film);
+  if (!legacyMap) {
+    requireOrder(
+      !film.board &&
+        !film.board_dir &&
+        !film.board_path &&
+        !rows.some(r => r.type === 'preview' && !r.legacy) &&
+        approvedFiles.length === 0,
+      '已有定稿分镜，请用 assemble --board',
+    );
+    return null;
+  }
+  const expectedVersion = normalizeBoardVersion(legacyMap.board_version);
+  requireOrder(Boolean(expectedVersion), '旧片迁入映射缺少分镜版本');
+  for (const approvedPath of approvedFiles) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(approvedPath, 'utf8'));
+    } catch {
+      requireOrder(false, '定稿分镜 approved.json 解析失败');
+    }
+    const actualVersion = extractApprovedVersion(approvedPath, parsed);
+    requireOrder(Boolean(actualVersion), '定稿分镜缺少版本号，无法核对旧片迁入映射');
+    requireOrder(
+      actualVersion === expectedVersion,
+      `分镜已换版（映射版本 ${expectedVersion}，当前分镜 ${actualVersion}），旧片迁入映射已失效`,
+    );
+    if (Array.isArray(parsed?.segments?.data)) {
+      const built = buildSegByShot(parsed.segments.data);
+      requireOrder(built.ok, built.reason || '定稿分镜分段无效');
+      assertLegacySegmentsMatchBoard(legacyMap, built);
+    }
+  }
+  verifyLegacyManifestUnchanged(dir, legacyMap);
+  return legacyMap;
+}
+
+// 统一核对一张旧卡与已登记映射的一致性（reply / upgrade / 跨卡评估共用同一口径）。
+function verifyLegacyCardAgainstMap(
+  dir,
+  rows,
+  legacyMap,
+  previewCard,
+  { now, checkDraftExpiry = false, verifyCuts = false } = {},
+) {
+  verifyLegacyManifestUnchanged(dir, legacyMap);
+  requireOrder(
+    Boolean(previewCard && previewCard.legacy && previewCard.manifest_sha256 === legacyMap.manifest_sha256),
+    '预览卡已换版，旧片映射失效',
+  );
+  const mappedCard = (legacyMap.cards || []).find(
+    c =>
+      c.segment === previewCard.segment &&
+      c.card === previewCard.card &&
+      c.sha256 === previewCard.sha256,
+  );
+  requireOrder(Boolean(mappedCard), '预览卡已换版，旧片映射失效');
+  const latestLegacyPreview = rows.findLast(
+    r => r.type === 'preview' && r.legacy && r.segment === mappedCard.segment,
+  );
+  requireOrder(latestLegacyPreview === previewCard, '旧片确认卡已替换');
+  requireOrder(
+    sha256File(legacyFile(dir, previewCard.video, '预览视频')) === previewCard.sha256,
+    '预览卡文件已变更，卡已换版',
+  );
+  if (checkDraftExpiry) {
+    for (const b of previewCard.bindings || []) {
+      if (b.expires_utc != null) {
+        requireOrder(timestamp(b.expires_utc) > now, `原稿已过期，不能登记通过回复（${b.shot}）`);
+      }
+      legacyDraft(rows, b.platform, b.shot, now);
+    }
+    for (const e of (legacyMap.entries || []).filter(item => item.kind === 'draft' && item.card === previewCard.card)) {
+      if (e.expires_utc != null) {
+        requireOrder(timestamp(e.expires_utc) > now, `原稿已过期，不能登记通过回复（${e.shot}）`);
+      }
+    }
+  }
+  if (verifyCuts) {
+    const cardShots = [
+      ...new Set(
+        (legacyMap.entries || [])
+          .filter(e => e.card === previewCard.card && e.card_segment === previewCard.segment)
+          .map(e => e.shot),
+      ),
+    ];
+    verifyLegacySnapshotCuts(dir, rows, legacyMap, cardShots);
+  }
+  return mappedCard;
+}
+
+// 统一核对单个旧片草稿与已登记映射的一致性（upgrade 入口调用）。
+function verifyLegacyDraftEntry(dir, rows, legacyMap, previewCard, binding, now) {
+  verifyLegacyCardAgainstMap(dir, rows, legacyMap, previewCard, { now, checkDraftExpiry: false });
+  const mappedEntry = (legacyMap.entries || []).find(
+    e =>
+      e.kind === 'draft' &&
+      e.order_id === binding.draft &&
+      e.platform_draft_id === binding.platform &&
+      e.shot === binding.shot &&
+      e.card === previewCard.card &&
+      e.card_segment === previewCard.segment,
+  );
+  requireOrder(Boolean(mappedEntry), '草稿不在旧片迁入映射中');
+  if (mappedEntry.expires_utc) {
+    requireOrder(timestamp(mappedEntry.expires_utc) > now, '原稿已过期，请重出');
+  }
+  const owned = collectOrderOwnedShas(dir, rows, binding.draft, binding.shot);
+  const srcAbs = legacyFile(dir, mappedEntry.source_draft, '原稿文件');
+  const actualSrcSha = sha256File(srcAbs);
+  requireOrder(owned.has(actualSrcSha), '映射原稿不属于该草稿单的收取或裁帧来路');
+  if (mappedEntry.source_sha256) {
+    requireOrder(actualSrcSha === mappedEntry.source_sha256, '映射原稿文件已变更');
+  }
+  verifyLegacySnapshotCuts(dir, rows, legacyMap, [binding.shot]);
+  return mappedEntry;
+}
+
+function parseCsvRows(text) {
+  const clean = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i += 1;
+      row.push(field);
+      if (row.some(cell => cell.trim() !== '')) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    if (row.some(cell => cell.trim() !== '')) rows.push(row);
+  }
+  if (rows.length < 2) return [];
+  const headers = rows[0].map(h => h.trim());
+  return rows.slice(1).map((cols) => {
+    const obj = {};
+    for (let i = 0; i < headers.length; i += 1) {
+      obj[headers[i]] = (cols[i] ?? '').trim();
+    }
+    return obj;
+  });
+}
+
+function pickField(raw, keys) {
+  for (const key of keys) {
+    if (Object.hasOwn(raw, key) && raw[key] !== undefined && raw[key] !== null) {
+      const val = String(raw[key]).trim();
+      if (val !== '') return val;
+    }
+  }
+  return '';
+}
+
+function normalizeMapRow(raw) {
+  const cardSegment = pickField(raw, ['预览卡', 'card_segment', 'preview_card', 'card_name']);
+  const card = pickField(raw, ['卡号', 'card', 'card_id', 'card_hash']).toLowerCase();
+  const prodSegment = pickField(raw, ['制作段', 'prod_segment', 'production_segment', 'segment']);
+  const shot = pickField(raw, ['镜号', 'shot', 'shot_id']);
+  const cutFile = pickField(raw, ['入剪文件', 'cut_file', 'cut_clip', 'clip_file', 'file']);
+  const cutSha = pickField(raw, ['入剪SHA256', 'cut_sha256', 'cut_sha', 'clip_sha256']).toLowerCase();
+  const rawOrderId = pickField(raw, ['账本单号', 'order_id', 'draft_id', 'draft']);
+  const platformDraftId = pickField(raw, ['平台草稿号', 'platform_draft_id', 'platform_id', 'message_id', 'platform']);
+  const legacyPhase = pickField(raw, ['旧阶段', 'legacy_phase', 'phase']);
+  const legacySegment = pickField(raw, ['旧段号', 'legacy_segment']);
+  const expiresUtc = pickField(raw, ['保守截止北京时间', 'expires_utc', 'expires_at', 'deadline']);
+  const sourceDraft = pickField(raw, ['原稿路径', 'source_draft', 'source_path']);
+  const sourceSha = pickField(raw, ['原稿SHA256', 'source_sha256', 'source_sha']).toLowerCase();
+  const explicitKind = pickField(raw, ['kind', '类型']).toLowerCase();
+  const isLocal =
+    explicitKind === 'local' ||
+    (!platformDraftId && LOCAL_ORDER_SENTINELS.has(rawOrderId.toLowerCase()));
+
+  return {
+    kind: isLocal ? 'local' : 'draft',
+    card_segment: cardSegment,
+    card,
+    prod_segment: prodSegment,
+    shot,
+    cut_file: cutFile,
+    cut_sha256: cutSha,
+    order_id: isLocal ? null : rawOrderId,
+    platform_draft_id: isLocal ? null : platformDraftId,
+    source_draft: isLocal ? null : sourceDraft,
+    source_sha256: isLocal ? null : (sourceSha || null),
+    expires_utc: isLocal ? null : (expiresUtc || null),
+    ...(legacyPhase ? { legacy_phase: legacyPhase } : {}),
+    ...(legacySegment ? { legacy_segment: legacySegment } : {}),
+  };
+}
+
+function autoDiscoverLegacyMapPaths(dir, params = {}) {
+  const cliBoardVersion = normalizeBoardVersion(params.boardVersion ?? params['board-version']);
+  const vDir = cliBoardVersion && /^v\d+$/.test(cliBoardVersion) ? cliBoardVersion : 'v1';
+
+  const resolveInput = (raw) => {
+    if (!raw) return null;
+    const fromCwd = resolve(raw);
+    if (existsSync(fromCwd)) return fromCwd;
+    const fromFilm = resolve(dir, raw);
+    if (existsSync(fromFilm)) return fromFilm;
+    return fromCwd;
+  };
+
+  let mapPath = resolveInput(params.map);
+  if (!mapPath) {
+    const candidates = [
+      join(dir, 'review', 'film-roll', vDir, 'check', 'upgrade-map.csv'),
+      join(dir, 'review', 'film-roll', 'v1', 'check', 'upgrade-map.csv'),
+    ];
+    mapPath = candidates.find(p => existsSync(p)) ?? null;
+  }
+
+  let manifestPath = resolveInput(params.manifest);
+  if (!manifestPath) {
+    const candidates = [];
+    if (mapPath) {
+      candidates.push(resolve(dirname(mapPath), '..', 'archive', 'preview-cards.json'));
+      candidates.push(resolve(dirname(mapPath), 'preview-cards.json'));
+    }
+    candidates.push(join(dir, 'review', 'film-roll', vDir, 'archive', 'preview-cards.json'));
+    candidates.push(join(dir, 'review', 'film-roll', 'v1', 'archive', 'preview-cards.json'));
+    manifestPath = candidates.find(p => existsSync(p)) ?? null;
+  }
+
+  let hintBoardVersion = null;
+  const hintCandidates = [
+    join(dir, 'review', 'film-roll', vDir, 'board', 'board.json'),
+    join(dir, 'review', 'film-roll', vDir, 'check', 'readiness.json'),
+    join(dir, 'review', 'film-roll', 'v1', 'board', 'board.json'),
+    join(dir, 'review', 'film-roll', 'v1', 'check', 'readiness.json'),
+  ];
+  for (const hp of hintCandidates) {
+    if (!existsSync(hp)) continue;
+    try {
+      const doc = JSON.parse(readFileSync(hp, 'utf8'));
+      const v = normalizeBoardVersion(doc?.board_version ?? doc?.version);
+      if (v) { hintBoardVersion = v; break; }
+    } catch {
+      // ignore invalid hint file
+    }
+  }
+
+  return { mapPath, manifestPath, cliBoardVersion, hintBoardVersion };
+}
+
+function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
+  const issues = [];
+  const addIssue = (code, message, extra = {}) => {
+    issues.push({ code, message, ...extra });
+  };
+
+  const existingMap = getLatestLegacyMap(rows);
+  const alreadyRegistered = Boolean(existingMap);
+  if (rows.some(r => r.type === 'preview' && !r.legacy)) {
+    addIssue('NON_LEGACY_PREVIEW', '已有新流程预览卡，不可登记旧片迁入映射');
+  }
+
+  const discovered = autoDiscoverLegacyMapPaths(dir, params);
+  let { mapPath, manifestPath, cliBoardVersion, hintBoardVersion } = discovered;
+  let mapDeclaredVersion = null;
+  const declaredManifestSha = (params.manifestSha ?? params['manifest-sha'] ?? '').trim().toLowerCase() || null;
+
+  let rawEntries = [];
+  let mapSha = null;
+  if (!mapPath || !existsSync(mapPath)) {
+    addIssue('MISSING_MAP', '找不到旧片迁入映射文件（请提供 --map 或放在 review/film-roll/v1/check/upgrade-map.csv）');
+  } else {
+    const mapBytes = readFileSync(mapPath);
+    mapSha = createHash('sha256').update(mapBytes).digest('hex');
+    const text = mapBytes.toString('utf8');
+    if (extname(mapPath).toLowerCase() === '.json') {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          rawEntries = parsed;
+        } else if (parsed && typeof parsed === 'object') {
+          if (parsed.board_version !== undefined && parsed.board_version !== null && String(parsed.board_version).trim() !== '') {
+            mapDeclaredVersion = normalizeBoardVersion(parsed.board_version);
+          }
+          if (!manifestPath && typeof parsed.manifest === 'string' && parsed.manifest.trim()) {
+            const mp = isAbsolute(parsed.manifest) ? resolve(parsed.manifest) : resolve(dir, parsed.manifest);
+            if (existsSync(mp)) manifestPath = mp;
+          }
+          rawEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
+        } else {
+          addIssue('INVALID_MAP', '映射 JSON 必须是对象或数组');
+        }
+      } catch (err) {
+        addIssue('INVALID_MAP', `映射 JSON 解析失败：${err.message}`);
+      }
+    } else {
+      rawEntries = parseCsvRows(text);
+    }
+    if (rawEntries.length === 0) {
+      addIssue('EMPTY_MAP', '映射文件没有任何有效条目');
+    }
+  }
+
+  const film = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
+  const approvedFiles = findApprovedFiles(dir, film);
+  const approvedVersions = [];
+  for (const ap of approvedFiles) {
+    try {
+      const parsed = JSON.parse(readFileSync(ap, 'utf8'));
+      const actualVer = extractApprovedVersion(ap, parsed);
+      if (!actualVer) {
+        addIssue('MISSING_APPROVED_VERSION', `定稿分镜缺少版本号：${toPosixRel(dir, ap)}`);
+      } else {
+        approvedVersions.push({ path: toPosixRel(dir, ap), version: actualVer });
+      }
+    } catch {
+      addIssue('INVALID_APPROVED', `定稿分镜解析失败：${toPosixRel(dir, ap)}`);
+    }
+  }
+
+  if (cliBoardVersion && mapDeclaredVersion && cliBoardVersion !== mapDeclaredVersion) {
+    addIssue(
+      'BOARD_VERSION_CONFLICT',
+      `参数分镜版本 ${cliBoardVersion} 与映射声明版本 ${mapDeclaredVersion} 不符`,
+    );
+  }
+  const uniqueApprovedVers = Array.from(new Set(approvedVersions.map(a => a.version)));
+  const boardVersion =
+    cliBoardVersion ||
+    mapDeclaredVersion ||
+    hintBoardVersion ||
+    (uniqueApprovedVers.length === 1 ? uniqueApprovedVers[0] : null);
+
+  if (!boardVersion) {
+    addIssue('MISSING_BOARD_VERSION', '缺少分镜版本号（请提供 --board-version 或确保分镜/approved.json 含版本）');
+  } else {
+    for (const av of approvedVersions) {
+      if (av.version !== boardVersion) {
+        addIssue('BOARD_VERSION_MISMATCH', `分镜已换版（映射版本 ${boardVersion}，当前分镜 ${av.version}）`);
+      }
+    }
+  }
+
+  const vDir = boardVersion && /^v\d+$/.test(boardVersion) ? boardVersion : 'v1';
+  const boardSegments = loadBoardSegments(dir, film, vDir);
+  if (boardSegments && !boardSegments.ok) {
+    addIssue('INVALID_BOARD_SEGMENTS', `定稿分段定义无效（${boardSegments.source}）：${boardSegments.reason}`);
+  }
+
+  let manifestSha = declaredManifestSha;
+  const manifestCardsBySegment = new Map();
+  const manifestDraftsByCardShot = new Map();
+  const manifestDraftShaByKey = new Map();
+  const manifestLocalShots = new Set();
+  const manifestAllDraftKeys = new Set();
+  const cards = [];
+
+  if (!manifestPath || !existsSync(manifestPath)) {
+    addIssue('MISSING_MANIFEST', '找不到原卡清单文件（请提供 --manifest 或放在 review/film-roll/v1/archive/preview-cards.json）');
+  } else {
+    const manifestBytes = readFileSync(manifestPath);
+    const actualManifestSha = createHash('sha256').update(manifestBytes).digest('hex');
+    if (declaredManifestSha && declaredManifestSha !== actualManifestSha) {
+      addIssue('MANIFEST_SHA_MISMATCH', `原卡清单指纹不符（期望 ${declaredManifestSha}，实测 ${actualManifestSha}）`);
+    }
+    manifestSha = actualManifestSha;
+    let manifestDoc;
+    try {
+      manifestDoc = JSON.parse(manifestBytes.toString('utf8'));
+    } catch (err) {
+      addIssue('INVALID_MANIFEST', `原卡清单不是合法 JSON：${err.message}`);
+      manifestDoc = null;
+    }
+    if (manifestDoc === null || typeof manifestDoc !== 'object' || Array.isArray(manifestDoc)) {
+      if (!issues.some(i => i.code === 'INVALID_MANIFEST')) {
+        addIssue('INVALID_MANIFEST', '原卡清单顶层必须是 JSON 对象');
+      }
+      manifestDoc = null;
+    }
+    if (manifestDoc) {
+      if (!Array.isArray(manifestDoc.cards) || manifestDoc.cards.length === 0) {
+        addIssue('EMPTY_MANIFEST', '原卡清单缺少 cards 数组');
+      } else {
+        const seenSegments = new Set();
+        const seenCardIds = new Set();
+        const seenManifestDraftOrders = new Set();
+        const existingPreviewCardIds = new Set(rows.filter(r => r.type === 'preview').map(r => r.card));
+        for (const c of manifestDoc.cards) {
+          const rawSeg = c?.segment;
+          const seg = typeof rawSeg === 'string' && rawSeg.trim() === rawSeg ? rawSeg : '';
+          const rawSha = c?.sha256;
+          if (!seg || seenSegments.has(seg)) {
+            addIssue('BAD_CARD_SEGMENT', `原卡段号缺失、含首尾空白或重复：${String(rawSeg ?? '')}`);
+            continue;
+          }
+          seenSegments.add(seg);
+          // 与 registerLegacy 保持完全一致：清单 sha256 必须为严格小写 64 位十六进制，不做大小写宽容。
+          if (typeof rawSha !== 'string' || !/^[0-9a-f]{64}$/.test(rawSha)) {
+            addIssue('BAD_CARD_SHA', `原卡 ${seg} 缺少合法 64 位小写 SHA-256`);
+            continue;
+          }
+          const sha = rawSha;
+          const cardId = sha.slice(0, 12);
+          if (seenCardIds.has(cardId)) {
+            addIssue('DUPLICATE_CARD_ID', `原卡 12 位卡号重复：${cardId}`);
+            continue;
+          }
+          if (!alreadyRegistered && existingPreviewCardIds.has(cardId)) {
+            addIssue('DUPLICATE_PREVIEW_CARD', `原卡 ${seg}（${cardId}）已在账本中登记`);
+          }
+          seenCardIds.add(cardId);
+          if (c.created_at !== undefined) {
+            try {
+              timestamp(c.created_at);
+            } catch (err) {
+              addIssue('BAD_CARD_CREATED_AT', `原卡 ${seg} created_at 非法：${err.message}`, { segment: seg });
+            }
+          }
+          let resolvedVideoRel = c.video;
+          try {
+            const videoAbs = resolveLegacyVideo(dir, c.video, manifestPath);
+            const actualVideoSha = sha256File(videoAbs);
+            if (actualVideoSha !== sha) {
+              addIssue('CARD_VIDEO_SHA_MISMATCH', `原卡 ${seg} 视频指纹不符（清单 ${sha}，实测 ${actualVideoSha}）`, { segment: seg, card: cardId });
+            }
+            resolvedVideoRel = toPosixRel(dir, videoAbs);
+          } catch (err) {
+            addIssue('CARD_VIDEO_MISSING', `原卡 ${seg} 预览视频不可用：${err.message}`, { segment: seg, card: cardId });
+          }
+
+          if (!Array.isArray(c.shots) || !Array.isArray(c.items) || c.shots.length === 0 || c.shots.length !== c.items.length) {
+            addIssue('BAD_CARD_ITEMS', `原卡 ${seg} 镜头与 items 清单不完整`, { segment: seg });
+            continue;
+          }
+          const cardInfo = {
+            segment: seg,
+            card: cardId,
+            sha256: sha,
+            video: resolvedVideoRel,
+            shots: [...c.shots],
+          };
+          cards.push(cardInfo);
+          manifestCardsBySegment.set(seg, cardInfo);
+
+          for (let i = 0; i < c.items.length; i += 1) {
+            const item = c.items[i];
+            if (!item || typeof item.shot !== 'string' || !item.shot.trim() || item.shot !== c.shots[i] || !Array.isArray(item.mivo_drafts)) {
+              addIssue('BAD_CARD_ITEM', `原卡 ${seg} 第 ${i + 1} 项镜头与草稿清单不符`, { segment: seg });
+              continue;
+            }
+            const key = `${seg}|${item.shot}`;
+            if (item.mivo_drafts.length === 0) {
+              manifestLocalShots.add(key);
+            } else {
+              const idSet = new Set();
+              for (const d of item.mivo_drafts) {
+                const rawMid = d?.message_id;
+                // 与 legacyDraft 保持完全一致：平台号不得含首尾空白。
+                if (typeof rawMid !== 'string' || !rawMid || rawMid.trim() !== rawMid) {
+                  addIssue('BAD_MANIFEST_DRAFT', `原卡 ${seg} 镜头 ${item.shot} 平台草稿号缺失或含首尾空白`);
+                  continue;
+                }
+                const mid = rawMid;
+                let draftSource = null;
+                try {
+                  draftSource = legacyDraft(rows, mid, item.shot, now);
+                  if (seenManifestDraftOrders.has(draftSource.order_id)) {
+                    addIssue('DUPLICATE_MANIFEST_DRAFT', `原卡清单草稿重复：${draftSource.order_id}`, { segment: seg, shot: item.shot });
+                  }
+                  seenManifestDraftOrders.add(draftSource.order_id);
+                } catch (err) {
+                  addIssue('INVALID_MANIFEST_DRAFT', `原卡 ${seg} 镜头 ${item.shot} 清单草稿校验失败：${err.message}`, { segment: seg, shot: item.shot });
+                }
+                let mSrcSha = null;
+                try {
+                  const mSrcAbs = legacyFile(dir, d?.source_draft, '草稿文件');
+                  mSrcSha = sha256File(mSrcAbs);
+                  if (draftSource) {
+                    const owned = collectOrderOwnedShas(dir, rows, draftSource.order_id, item.shot);
+                    if (!owned.has(mSrcSha)) {
+                      addIssue(
+                        'MANIFEST_SOURCE_ORDER_MISMATCH',
+                        `原卡 ${seg} 镜头 ${item.shot} 清单草稿文件不属于账本单号 ${draftSource.order_id}`,
+                        { segment: seg, shot: item.shot, order_id: draftSource.order_id },
+                      );
+                    }
+                  }
+                } catch (err) {
+                  addIssue('MANIFEST_SOURCE_MISSING', `原卡 ${seg} 镜头 ${item.shot} 清单${err.message}`, { segment: seg, shot: item.shot });
+                }
+                if (d?.expires_utc != null) {
+                  try {
+                    if (timestamp(d.expires_utc) <= now) {
+                      addIssue('MANIFEST_DRAFT_EXPIRED', `原卡 ${seg} 镜头 ${item.shot} 清单草稿已过期（截止 ${d.expires_utc}）`, { segment: seg, shot: item.shot });
+                    }
+                  } catch (err) {
+                    addIssue('BAD_MANIFEST_EXPIRES', `原卡 ${seg} 镜头 ${item.shot} 清单截止时间非法：${err.message}`, { segment: seg, shot: item.shot });
+                  }
+                }
+                idSet.add(mid);
+                const draftKey = `${seg}|${item.shot}|${mid}`;
+                manifestAllDraftKeys.add(draftKey);
+                if (mSrcSha) manifestDraftShaByKey.set(draftKey, mSrcSha);
+              }
+              manifestDraftsByCardShot.set(key, idSet);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const entries = [];
+  const seenOrderIds = new Set();
+  const seenPlatformIds = new Set();
+  const coveredCardSegments = new Set();
+  const coveredDraftKeys = new Set();
+  const coveredLocalKeys = new Set();
+  const coveredBoardShots = new Set();
+  const shotDraftEntries = new Map();
+  const shotAllEntries = new Map();
+  const ownedShasByOrder = new Map();
+  const validDraftOrders = new Set();
+  const prodSegMap = new Map();
+
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const entry = normalizeMapRow(rawEntries[i]);
+    const rowLabel = `第 ${i + 1} 行（${entry.shot || '未知镜'}）`;
+
+    if (!entry.card_segment || !CARD_ID_RE.test(entry.card) || !entry.prod_segment || !entry.shot) {
+      addIssue('BAD_MAP_ROW', `${rowLabel} 缺少预览卡、12 位卡号、制作段或镜号`);
+      continue;
+    }
+
+    if (boardSegments?.ok) {
+      const expectedSeg = boardSegments.segByShot.get(entry.shot);
+      if (!expectedSeg) {
+        addIssue('SHOT_NOT_IN_BOARD', `${rowLabel} 镜头 ${entry.shot} 不在定稿分段中`, { shot: entry.shot });
+      } else if (expectedSeg !== entry.prod_segment) {
+        addIssue(
+          'PROD_SEGMENT_MISMATCH',
+          `${rowLabel} 制作段 ${entry.prod_segment} 与定稿分段 ${expectedSeg} 不符`,
+          { shot: entry.shot, expected_segment: expectedSeg, actual_segment: entry.prod_segment },
+        );
+      } else {
+        coveredBoardShots.add(entry.shot);
+      }
+    }
+
+    const cardInfo = manifestCardsBySegment.get(entry.card_segment);
+    if (manifestCardsBySegment.size > 0) {
+      if (!cardInfo) {
+        addIssue('UNKNOWN_CARD_SEGMENT', `${rowLabel} 预览卡 ${entry.card_segment} 不在原卡清单中`);
+      } else {
+        if (cardInfo.card !== entry.card) {
+          addIssue('CARD_ID_MISMATCH', `${rowLabel} 卡号 ${entry.card} 与原卡 ${entry.card_segment} 指纹 ${cardInfo.card} 不符`);
+        }
+        if (!cardInfo.shots.includes(entry.shot)) {
+          addIssue('SHOT_NOT_IN_CARD', `${rowLabel} 镜头 ${entry.shot} 不在原卡 ${entry.card_segment} 清单中`);
+        }
+        coveredCardSegments.add(entry.card_segment);
+      }
+    }
+
+    if (!shotAllEntries.has(entry.shot)) shotAllEntries.set(entry.shot, []);
+    shotAllEntries.get(entry.shot).push({ ...entry, _rowLabel: rowLabel });
+
+    if (entry.kind === 'local') {
+      const localKey = `${entry.card_segment}|${entry.shot}`;
+      if (manifestCardsBySegment.size > 0 && !manifestLocalShots.has(localKey)) {
+        addIssue('LOCAL_SHOT_MISMATCH', `${rowLabel} 标记为本机镜，但原卡清单中存在平台草稿`);
+      }
+      coveredLocalKeys.add(localKey);
+    } else {
+      let validDraftOrder = false;
+      if (!entry.order_id || !entry.platform_draft_id) {
+        addIssue('MISSING_DRAFT_IDS', `${rowLabel} 缺少账本单号或平台草稿号`, { shot: entry.shot });
+      } else {
+        if (seenOrderIds.has(entry.order_id)) {
+          addIssue('DUPLICATE_ORDER_ID', `${rowLabel} 账本单号重复：${entry.order_id}`, { shot: entry.shot });
+        }
+        seenOrderIds.add(entry.order_id);
+        if (seenPlatformIds.has(entry.platform_draft_id)) {
+          addIssue('DUPLICATE_PLATFORM_ID', `${rowLabel} 平台草稿号重复：${entry.platform_draft_id}`, { shot: entry.shot });
+        }
+        seenPlatformIds.add(entry.platform_draft_id);
+
+        try {
+          const source = legacyDraft(rows, entry.platform_draft_id, entry.shot, now);
+          if (source.order_id !== entry.order_id) {
+            addIssue('ORDER_ID_MISMATCH', `${rowLabel} 平台草稿号对应的账本单号为 ${source.order_id}，与映射 ${entry.order_id} 不符`, { shot: entry.shot });
+          } else {
+            validDraftOrder = true;
+          }
+        } catch (err) {
+          addIssue('INVALID_LEGACY_DRAFT', `${rowLabel} ${err.message}`, { shot: entry.shot, order_id: entry.order_id });
+        }
+
+        if (manifestCardsBySegment.size > 0) {
+          const allowedSet = manifestDraftsByCardShot.get(`${entry.card_segment}|${entry.shot}`);
+          if (!allowedSet || !allowedSet.has(entry.platform_draft_id)) {
+            addIssue('DRAFT_NOT_IN_MANIFEST', `${rowLabel} 平台草稿号不在原卡 ${entry.card_segment} 清单中`, { shot: entry.shot });
+          } else {
+            coveredDraftKeys.add(`${entry.card_segment}|${entry.shot}|${entry.platform_draft_id}`);
+          }
+        }
+      }
+
+      const ownedShas = validDraftOrder
+        ? collectOrderOwnedShas(dir, rows, entry.order_id, entry.shot)
+        : new Set();
+      if (validDraftOrder) {
+        validDraftOrders.add(entry.order_id);
+        ownedShasByOrder.set(entry.order_id, ownedShas);
+      }
+
+      if (!entry.source_draft) {
+        addIssue('MISSING_SOURCE_DRAFT', `${rowLabel} 缺少原稿路径`, { shot: entry.shot });
+      } else {
+        try {
+          const srcAbs = legacyFile(dir, entry.source_draft, '原稿文件');
+          const actualSrcSha = sha256File(srcAbs);
+          if (entry.source_sha256) {
+            if (!SHA256_HEX_RE.test(entry.source_sha256)) {
+              addIssue('BAD_SOURCE_SHA', `${rowLabel} 原稿 SHA-256 格式非法`, { shot: entry.shot });
+            } else if (actualSrcSha !== entry.source_sha256) {
+              addIssue('SOURCE_SHA_MISMATCH', `${rowLabel} 原稿指纹不符（映射 ${entry.source_sha256}，实测 ${actualSrcSha}）`, { shot: entry.shot });
+            }
+          } else {
+            entry.source_sha256 = actualSrcSha;
+          }
+          if (validDraftOrder && !ownedShas.has(actualSrcSha)) {
+            addIssue(
+              'SOURCE_ORDER_MISMATCH',
+              `${rowLabel} 原稿 ${entry.source_draft} 不属于账本单号 ${entry.order_id} 的收取/裁帧来路`,
+              { shot: entry.shot, order_id: entry.order_id },
+            );
+          }
+          const manifestDraftSha = manifestDraftShaByKey.get(
+            `${entry.card_segment}|${entry.shot}|${entry.platform_draft_id}`,
+          );
+          if (manifestDraftSha && actualSrcSha !== manifestDraftSha) {
+            addIssue(
+              'MANIFEST_MAP_SOURCE_MISMATCH',
+              `${rowLabel} 映射原稿指纹（${actualSrcSha}）与原卡清单草稿文件指纹（${manifestDraftSha}）不符`,
+              { shot: entry.shot, order_id: entry.order_id },
+            );
+          }
+        } catch (err) {
+          addIssue('SOURCE_FILE_MISSING', `${rowLabel} ${err.message}`, { shot: entry.shot });
+        }
+      }
+
+      if (!entry.expires_utc) {
+        addIssue('MISSING_EXPIRES', `${rowLabel} 缺少原稿截止时间`, { shot: entry.shot });
+      } else {
+        try {
+          if (timestamp(entry.expires_utc) <= now) {
+            addIssue('DRAFT_EXPIRED', `${rowLabel} 原稿已过期（截止 ${entry.expires_utc}）`, { shot: entry.shot });
+          }
+        } catch (err) {
+          addIssue('BAD_EXPIRES', `${rowLabel} 截止时间非法：${err.message}`, { shot: entry.shot });
+        }
+      }
+
+      if (!shotDraftEntries.has(entry.shot)) shotDraftEntries.set(entry.shot, []);
+      shotDraftEntries.get(entry.shot).push(entry);
+    }
+
+    if (!prodSegMap.has(entry.prod_segment)) {
+      prodSegMap.set(entry.prod_segment, {
+        segment: entry.prod_segment,
+        shots: [],
+        cards: [],
+        card_segments: [],
+      });
+    }
+    const segInfo = prodSegMap.get(entry.prod_segment);
+    if (!segInfo.shots.includes(entry.shot)) segInfo.shots.push(entry.shot);
+    if (!segInfo.cards.includes(entry.card)) segInfo.cards.push(entry.card);
+    if (!segInfo.card_segments.includes(entry.card_segment)) segInfo.card_segments.push(entry.card_segment);
+
+    entries.push(entry);
+  }
+
+  // 核对入剪片段指纹与源单号同源（单源/双源/本机镜复用同一核心核验函数）
+  const baseLineageIndex = buildLineageIndex(rows);
+  const spliceLineage = loadSpliceLineage(dir, baseLineageIndex);
+  const cutCheckCtx = { spliceLineage, ownedShasByOrder, validDraftOrders };
+  for (const [shot, list] of shotAllEntries.entries()) {
+    for (const issue of verifyShotCutLineage(dir, rows, shot, list, cutCheckCtx)) {
+      const { code, message, ...extra } = issue;
+      addIssue(code, message, extra);
+    }
+  }
+
+  if (boardSegments?.ok) {
+    for (const [shot, segId] of boardSegments.segByShot.entries()) {
+      if (!coveredBoardShots.has(shot)) {
+        addIssue('UNCOVERED_BOARD_SHOT', `定稿制作段 ${segId} 的镜头 ${shot} 未被映射覆盖`, { shot, segment: segId });
+      }
+    }
+  }
+
+  for (const c of cards) {
+    if (!coveredCardSegments.has(c.segment)) {
+      addIssue('UNCOVERED_CARD', `原卡 ${c.segment}（${c.card}）未被映射覆盖`);
+    }
+  }
+  for (const key of manifestAllDraftKeys) {
+    if (!coveredDraftKeys.has(key)) {
+      const [seg, shot] = key.split('|');
+      addIssue('UNCOVERED_DRAFT', `原卡 ${seg} 镜头 ${shot} 有清单草稿未被映射覆盖`);
+    }
+  }
+  for (const key of manifestLocalShots) {
+    if (!coveredLocalKeys.has(key)) {
+      const [seg, shot] = key.split('|');
+      addIssue('UNCOVERED_LOCAL_SHOT', `原卡 ${seg} 本机镜 ${shot} 未被映射覆盖`);
+    }
+  }
+
+  const productionSegments = Array.from(prodSegMap.values()).map(s => ({
+    ...s,
+    cross_card: s.cards.length > 1,
+  }));
+
+  const dualSourceShots = [];
+  for (const [shot, list] of shotDraftEntries.entries()) {
+    if (list.length > 1) {
+      dualSourceShots.push({
+        shot,
+        order_ids: list.map(e => e.order_id),
+        platform_draft_ids: list.map(e => e.platform_draft_id),
+      });
+    }
+  }
+
+  const nonLatestShots = [];
+  for (const entry of entries) {
+    if (entry.kind !== 'draft' || !entry.order_id) continue;
+    const latestOrder = rows.findLast(
+      r => r.type === 'order' && r.step === 'video' && r.shot === entry.shot && (!r.phase || r.phase === 'draft'),
+    );
+    if (latestOrder && latestOrder.order_id !== entry.order_id && !nonLatestShots.includes(entry.shot)) {
+      nonLatestShots.push(entry.shot);
+    }
+  }
+
+  const uniqueShots = new Set(entries.map(e => e.shot));
+  const draftEntries = entries.filter(e => e.kind === 'draft');
+  const localEntries = entries.filter(e => e.kind === 'local');
+
+  let storedManifestPath = null;
+  if (manifestPath && existsSync(manifestPath)) {
+    const realDir = realpathSync(dir);
+    const realManifest = realpathSync(manifestPath);
+    storedManifestPath = isInsideDir(realDir, realManifest)
+      ? toPosixRel(dir, manifestPath)
+      : resolve(manifestPath);
+  }
+
+  const summary = {
+    total_entries: entries.length,
+    draft_entries: draftEntries.length,
+    local_entries: localEntries.length,
+    unique_shots: uniqueShots.size,
+    cards: cards.length,
+    production_segments: productionSegments.length,
+    cross_card_segments: productionSegments.filter(s => s.cross_card).map(s => s.segment),
+    dual_source_shots: dualSourceShots.map(s => s.shot),
+    non_latest_shots: nonLatestShots,
+    new_orders: 0,
+  };
+
+  return {
+    ok: issues.length === 0,
+    already_registered: alreadyRegistered,
+    board_version: boardVersion,
+    map_path: mapPath ? toPosixRel(dir, mapPath) : null,
+    map_sha256: mapSha,
+    manifest_path: storedManifestPath,
+    manifest_sha256: manifestSha,
+    summary,
+    cards,
+    production_segments: productionSegments,
+    dual_source_shots: dualSourceShots,
+    entries,
+    issues,
+  };
+}
+
+export function legacyMapAction(filmDir, params = {}, now = Date.now()) {
+  const dir = resolve(filmDir);
+  const ledgerPath = join(dir, 'orders.jsonl');
+  const checkOnly = Boolean(params.check);
+  if (checkOnly) {
+    const ledgerShaBefore = existsSync(ledgerPath) ? sha256File(ledgerPath) : null;
+    const rows = readOrders(dir);
+    const ordersBefore = rows.filter(r => r.type === 'order').length;
+    const plan = buildLegacyMapPlan(dir, rows, params, now);
+    const ledgerShaAfter = existsSync(ledgerPath) ? sha256File(ledgerPath) : null;
+    const ordersAfter = readOrders(dir).filter(r => r.type === 'order').length;
+    plan.summary.new_orders = ordersAfter - ordersBefore;
+    return {
+      mode: 'check',
+      ...plan,
+      ledger_sha256_before: ledgerShaBefore,
+      ledger_sha256_after: ledgerShaAfter,
+      ledger_unchanged: ledgerShaBefore === ledgerShaAfter,
+    };
+  }
+  return withOrderLock(dir, () => {
+    const rows = readOrders(dir);
+    const ordersBefore = rows.filter(r => r.type === 'order').length;
+    requireLocalLedger(existsSync(join(dir, 'film.json')) ? readFilm(dir) : {}, rows);
+    requireOrder(!getLatestLegacyMap(rows), '旧片迁入映射已登记，不可重复登记');
+    const plan = buildLegacyMapPlan(dir, rows, params, now);
+    if (!plan.ok) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_LEGACY_MAP',
+        plan.issues.map(i => i.message).join('；'),
+        { issues: plan.issues, summary: plan.summary },
+      );
+    }
+    const record = {
+      type: 'legacy_map',
+      schema: 1,
+      board_version: plan.board_version,
+      manifest_path: plan.manifest_path,
+      manifest_sha256: plan.manifest_sha256,
+      map_sha256: plan.map_sha256,
+      cards: plan.cards,
+      production_segments: plan.production_segments,
+      entries: plan.entries,
+      created_at: new Date(now).toISOString(),
+    };
+    const separator = existsSync(ledgerPath) && !readFileSync(ledgerPath, 'utf8').endsWith('\n') ? '\n' : '';
+    appendFileSync(ledgerPath, `${separator}${JSON.stringify(record)}\n`, 'utf8');
+    const ordersAfter = readOrders(dir).filter(r => r.type === 'order').length;
+    plan.summary.new_orders = ordersAfter - ordersBefore;
+    return {
+      ok: true,
+      mode: 'register',
+      record,
+      summary: plan.summary,
+    };
+  });
+}
+
+function evaluateLegacyProductionSegment(dir, rows, legacyMap, prodSegment) {
+  const segKey = String(prodSegment ?? '').trim();
+  const seg = (legacyMap.production_segments || []).find(s => String(s.segment) === segKey);
+  if (!seg) {
+    return {
+      passed: false,
+      segment: segKey,
+      cross_card: false,
+      covering_cards: [],
+      passed_cards: [],
+      missing_cards: [],
+      invalid_cards: [],
+      reason: `制作段 ${segKey} 不在旧片迁入映射中`,
+    };
+  }
+  const covering = [];
+  const passedCards = [];
+  const missingCards = [];
+  const invalidCards = [];
+
+  try {
+    verifyLegacyManifestUnchanged(dir, legacyMap);
+  } catch (err) {
+    return {
+      passed: false,
+      segment: seg.segment,
+      cross_card: Boolean(seg.cross_card),
+      covering_cards: [],
+      passed_cards: [],
+      missing_cards: [],
+      invalid_cards: [{ segment: seg.segment, card: null, reason: err.message }],
+      reason: err.message,
+    };
+  }
+
+  // 若该制作段已开出新流程确认卡，旧卡不再有效（防止旧卡通过冒充新卡）。
+  const newFlowCard = rows.findLast(r => r.type === 'preview' && !r.legacy && String(r.segment) === segKey);
+  if (newFlowCard) {
+    const reason = `制作段 ${seg.segment} 已进入新流程确认卡（${newFlowCard.card}），旧卡已替换`;
+    return {
+      passed: false,
+      segment: seg.segment,
+      cross_card: Boolean(seg.cross_card),
+      covering_cards: [],
+      passed_cards: [],
+      missing_cards: [],
+      invalid_cards: [{ segment: seg.segment, card: newFlowCard.card, reason }],
+      reason,
+    };
+  }
+
+  for (const cardId of seg.cards) {
+    const mc = (legacyMap.cards || []).find(c => c.card === cardId);
+    if (!mc) {
+      invalidCards.push({ card: cardId, segment: null, reason: '映射缺少对应预览卡' });
+      continue;
+    }
+    covering.push({ segment: mc.segment, card: mc.card });
+    // 旧卡与新流程制作段分开查找：旧卡只按 legacy: true 匹配，不与同名数字新制作段碰撞。
+    const latestPreview = rows.findLast(r => r.type === 'preview' && r.legacy && r.segment === mc.segment);
+    if (
+      !latestPreview ||
+      latestPreview.card !== mc.card ||
+      latestPreview.sha256 !== mc.sha256 ||
+      latestPreview.manifest_sha256 !== legacyMap.manifest_sha256
+    ) {
+      invalidCards.push({
+        segment: mc.segment,
+        card: mc.card,
+        reason: latestPreview ? `预览卡 ${mc.segment} 已换版` : `预览卡 ${mc.segment} 尚未登记`,
+      });
+      continue;
+    }
+    try {
+      verifyLegacyCardAgainstMap(dir, rows, legacyMap, latestPreview, { checkDraftExpiry: false });
+    } catch (err) {
+      invalidCards.push({
+        segment: mc.segment,
+        card: mc.card,
+        reason: err.message,
+      });
+      continue;
+    }
+    const passedReply = rows.some(
+      r => r.type === 'reply' && r.card === mc.card && r.segment === mc.segment && r.decision === '通过',
+    );
+    if (!passedReply) {
+      missingCards.push({ segment: mc.segment, card: mc.card });
+    } else {
+      passedCards.push({ segment: mc.segment, card: mc.card });
+    }
+  }
+
+  const passed = missingCards.length === 0 && invalidCards.length === 0 && covering.length > 0;
+  let reason = null;
+  if (!passed) {
+    if (invalidCards.length > 0) {
+      reason = invalidCards.map(c => c.reason).join('；');
+    } else if (seg.cross_card) {
+      const allLabels = covering.map(c => c.segment).join('、');
+      const missLabels = missingCards.map(c => `${c.segment}（${c.card}）`).join('、');
+      reason = `制作段 ${seg.segment} 跨多张原卡（${allLabels}），仍有覆盖卡未通过：${missLabels}`;
+    } else {
+      const missLabels = missingCards.map(c => `${c.segment}（${c.card}）`).join('、');
+      reason = `制作段 ${seg.segment} 覆盖卡尚未通过：${missLabels}`;
+    }
+  }
+
+  return {
+    passed,
+    segment: seg.segment,
+    cross_card: Boolean(seg.cross_card),
+    covering_cards: covering,
+    passed_cards: passedCards,
+    missing_cards: missingCards,
+    invalid_cards: invalidCards,
+    reason,
+  };
+}
+
+export function checkLegacyProductionSegment(filmDir, prodSegment) {
+  const dir = resolve(filmDir);
+  const rows = readOrders(dir);
+  const legacyMap = requireLegacy(dir, rows);
+  requireOrder(Boolean(legacyMap), '尚未登记旧片迁入映射');
+  return evaluateLegacyProductionSegment(dir, rows, legacyMap, prodSegment);
 }
 
 function legacyDraft(rows, platform, shot, now) {
@@ -1264,10 +2825,14 @@ function legacyDraft(rows, platform, shot, now) {
 }
 
 function registerLegacy(dir, rows, manifest, sha, now) {
-  requireLegacy(dir, rows);
+  const legacyMap = requireLegacy(dir, rows);
   requireOrder(typeof manifest === 'string' && existsSync(manifest), '需要 --manifest 清单');
   const bytes = readFileSync(manifest);
   requireOrder(createHash('sha256').update(bytes).digest('hex') === sha, '清单指纹不符');
+  if (legacyMap) {
+    verifyLegacyManifestUnchanged(dir, legacyMap);
+    requireOrder(sha === legacyMap.manifest_sha256, '原卡清单指纹与旧片迁入映射不符（卡已换版）');
+  }
   let data;
   try { data = JSON.parse(bytes); } catch { requireOrder(false, '清单不是合法 JSON'); }
   requireOrder(Array.isArray(data?.cards) && data.cards.length, '缺少预览卡');
@@ -1277,10 +2842,20 @@ function registerLegacy(dir, rows, manifest, sha, now) {
   const previews = data.cards.map(({segment, shots, items, video, sha256, created_at}) => {
     requireOrder(typeof segment === 'string' && segment.trim() && !segments.has(segment), '段号缺失或重复');
     segments.add(segment);
-    requireOrder(sha256File(legacyFile(dir, video, '预览视频')) === sha256, '视频指纹不符');
+    const resolvedVideoAbs = legacyMap
+      ? resolveLegacyVideo(dir, video, manifest)
+      : legacyFile(dir, video, '预览视频');
+    requireOrder(sha256File(resolvedVideoAbs) === sha256, '视频指纹不符');
+    const storedVideo = existsSync(resolve(dir, video)) ? video : toPosixRel(dir, resolvedVideoAbs);
     const card = sha256.slice(0, 12);
     requireOrder(!cards.has(card), '卡号重复');
     cards.add(card);
+    if (legacyMap) {
+      const mappedCard = (legacyMap.cards || []).find(
+        c => c.segment === segment && c.card === card && c.sha256 === sha256,
+      );
+      requireOrder(Boolean(mappedCard), '预览卡不在旧片迁入映射中或卡已换版');
+    }
     if (created_at !== undefined) timestamp(created_at);
     requireOrder(Array.isArray(items) && items.length && Array.isArray(shots) && shots.length === items.length,
       '镜头清单不完整');
@@ -1291,12 +2866,30 @@ function registerLegacy(dir, rows, manifest, sha, now) {
         const source = legacyDraft(rows, message_id, shot, now);
         requireOrder(!seen.has(source.order_id), '草稿重复');
         seen.add(source.order_id);
-        legacyFile(dir, source_draft, '草稿文件');
+        const srcAbs = legacyFile(dir, source_draft, '草稿文件');
+        const actualSrcSha = sha256File(srcAbs);
         if (expires_utc != null) requireOrder(timestamp(expires_utc) > now, '草稿过期');
+        if (legacyMap) {
+          const owned = collectOrderOwnedShas(dir, rows, source.order_id, shot);
+          requireOrder(owned.has(actualSrcSha), '草稿文件不属于该账本单号的收取或裁帧来路');
+          const mappedEntry = (legacyMap.entries || []).find(
+            e =>
+              e.kind === 'draft' &&
+              e.card === card &&
+              e.card_segment === segment &&
+              e.shot === shot &&
+              e.order_id === source.order_id &&
+              e.platform_draft_id === message_id,
+          );
+          requireOrder(Boolean(mappedEntry), '草稿不在旧片迁入映射中');
+          if (mappedEntry.source_sha256) {
+            requireOrder(actualSrcSha === mappedEntry.source_sha256, '草稿文件指纹与旧片迁入映射不符');
+          }
+        }
         return {shot, draft:source.order_id, platform:message_id, source_draft, expires_utc};
       });
     });
-    return {type:'preview', legacy:true, card, segment, shots, video, sha256, created_at,
+    return {type:'preview', legacy:true, card, segment, shots, video:storedVideo, sha256, created_at,
       manifest_sha256:sha, drafts:bindings.map(b => b.draft), bindings};
   });
   // 全部核对完再在同一把订单锁下追加，保留旧账本的每一个字节。
@@ -1364,13 +2957,53 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     };
     if (action === 'legacy-preview') return registerLegacy(dir, rows, manifest, sha, now);
     if (action === 'reply') {
-      const card = rows.findLast(r => r.type === 'preview' && r.segment === reply?.segment);
+      const legacyMap = getLatestLegacyMap(rows);
+      const latestNewCard = rows.findLast(r => r.type === 'preview' && !r.legacy && r.segment === reply?.segment);
+      const latestLegacyCard = rows.findLast(r => r.type === 'preview' && r.legacy && r.segment === reply?.segment);
+      // 区分旧卡与新流程确认卡：旧卡身份按 legacy 标志 + 映射卡号单独匹配，不与同名数字新制作段碰撞。
+      let card;
+      if (legacyMap) {
+        if (latestNewCard && reply?.card === latestNewCard.card) {
+          card = latestNewCard;
+        } else if (latestLegacyCard && (legacyMap.cards || []).some(c => c.card === reply?.card)) {
+          card = latestLegacyCard;
+        } else {
+          card = latestNewCard ?? latestLegacyCard;
+        }
+      } else {
+        card = rows.findLast(r => r.type === 'preview' && r.segment === reply?.segment);
+      }
+
+      if (legacyMap && (!card || card.legacy)) {
+        requireOrder(
+          typeof reply?.card === 'string' && reply.card.trim(),
+          '本人回复缺少卡号',
+        );
+        const mappedCard = (legacyMap.cards || []).find(c => c.card === reply.card);
+        requireOrder(Boolean(mappedCard), `回复卡号不在旧片迁入映射中：${reply.card}`);
+        verifyLegacyManifestUnchanged(dir, legacyMap);
+        if (card) {
+          requireOrder(
+            card.segment === mappedCard.segment && card.card === mappedCard.card,
+            '预览卡已换版，旧卡回复失效',
+          );
+          verifyLegacyCardAgainstMap(dir, rows, legacyMap, card, { now, checkDraftExpiry: false });
+        }
+      }
       requireOrder(card && reply?.role === 'user' && [reply.message_id, reply.card, reply.segment].every(
         value => typeof value === 'string' && value.trim()) && reply.card === card.card, '无对应确认卡');
       checkReply(rows, card, reply);
       if (card.legacy) {
-        requireLegacy(dir, rows);
+        const activeMap = requireLegacy(dir, rows);
         requireOrder(typeof reply.text === 'string' && reply.text.includes(card.card), '本人回复原文缺少卡号');
+        // 整卡过期与入剪快照校验仅用于已登记迁入映射的片；无映射旧片保持原有按单草稿校验行为。
+        if (activeMap && reply.decision === '通过') {
+          verifyLegacyCardAgainstMap(dir, rows, activeMap, card, {
+            now,
+            checkDraftExpiry: true,
+            verifyCuts: true,
+          });
+        }
       }
       const shots = card.legacy ? card.shots : card.drafts.map(id => latestDraft(rows,id).shot);
       const redo = reply.redo ?? [];
@@ -1380,11 +3013,23 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
         ...(card.legacy ? {text:reply.text} : {}), decision:reply.decision, message_id:reply.message_id, redo,
         ...(reply.sent_at !== undefined ? {sent_at:reply.sent_at} : {})});
     }
-    const preview = rows.findLast(r => r.type === 'preview' && r.legacy && r.drafts.includes(draft));
+    const newPreview = rows.findLast(r => r.type === 'preview' && !r.legacy && r.drafts.includes(draft));
+    const preview = newPreview
+      ? null
+      : rows.findLast(r => r.type === 'preview' && r.legacy && r.drafts.includes(draft));
     const binding = preview?.bindings.find(b => b.draft === draft);
+    const existingLegacyMap = getLatestLegacyMap(rows);
+    let activeLegacyMap = null;
+    let mappedEntry = null;
+    if (!newPreview && !preview && existingLegacyMap) {
+      requireOrder(false, '草稿不在旧片迁入映射或确认卡中');
+    }
     if (preview) {
-      requireLegacy(dir, rows);
-      requireOrder(binding && (!binding.expires_utc || timestamp(binding.expires_utc) > now), '草稿过期或缺少映射');
+      activeLegacyMap = requireLegacy(dir, rows);
+      requireOrder(binding && (!binding.expires_utc || timestamp(binding.expires_utc) > now), '原稿已过期或缺少映射');
+      if (activeLegacyMap) {
+        mappedEntry = verifyLegacyDraftEntry(dir, rows, activeLegacyMap, preview, binding, now);
+      }
     }
     const source = binding ? legacyDraft(rows, binding.platform, binding.shot, now) : latestDraft(rows, draft);
     requireOrder(source.order_id === draft, '草稿映射已变化');
@@ -1402,10 +3047,19 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     }
     requireOrder(action === 'upgrade' && typeof order === 'string' && order.trim() && !rows.some(r => r.order_id === order.trim()), '升档单号缺失或重复');
     const segment = preview?.segment ?? source.segment;
-    const card = rows.findLast(r => r.type === 'preview' && r.segment === segment);
+    const card = preview && activeLegacyMap
+      ? rows.findLast(r => r.type === 'preview' && r.legacy && r.segment === segment)
+      : newPreview
+        ? rows.findLast(r => r.type === 'preview' && !r.legacy && r.segment === segment)
+        : rows.findLast(r => r.type === 'preview' && r.segment === segment);
     requireOrder(!preview || preview === card, '旧片确认卡已替换');
-    requireOrder(card?.drafts.includes(draft) && rows.some(r => r.type === 'reply' && r.card === card.card &&
-      r.segment === segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
+    if (preview && activeLegacyMap && mappedEntry) {
+      const segStatus = evaluateLegacyProductionSegment(dir, rows, activeLegacyMap, mappedEntry.prod_segment);
+      requireOrder(segStatus.passed, segStatus.reason || '跨卡制作段尚有覆盖卡未通过');
+    } else {
+      requireOrder(card?.drafts.includes(draft) && rows.some(r => r.type === 'reply' && r.card === card.card &&
+        r.segment === segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
+    }
     if (binding) checkLegacySlots(dir, upgrades, source, binding.platform, opts);
     else for (const id of card.drafts) latestDraft(rows,id);
     assertScopeCovered(dir, opts);
