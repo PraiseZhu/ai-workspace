@@ -4,6 +4,7 @@
 //   node scripts/render-acceptance-handoff.mjs post --root <总 issue> --round <n> --json <交接证据文件> [--resubmit] [--supplement-url <补证评论链接>]
 //   node scripts/render-acceptance-handoff.mjs cleanup-remote-branches --root <总 issue> [--json <交接证据文件>] [--gh-fixture <夹具>] [--owner <login>]
 import { execFileSync } from 'node:child_process';
+import { mergedKnowledge, knowledgeLines } from './lib/knowledge-refresh.mjs';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { selectCharter, directHistoryEnd } from './charter.mjs';
@@ -228,7 +229,7 @@ const bullets = (items, numbered = false) => {
 };
 
 /** 交接评论正文。调用前先过 validateResult；调用后再查一遍 LOCAL_PATH_RE。带结构化证据归属时保留实际主体并附脱敏标记。 */
-export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now, claimant = 'lead', verificationBundle: precomputedBundle = null }) {
+export function renderAcceptanceHandoff({ knowledge = [], ledger, check, result, scs, n, now, claimant = 'lead', verificationBundle: precomputedBundle = null }) {
   const byId = new Map((result.sc ?? []).map((r) => [r.id, r]));
   const moved = check.rows.filter((r) => r.head_moved).map((r) => `#${r.pr}`);
   const maybeHasProvenance = precomputedBundle !== null
@@ -303,6 +304,7 @@ export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now, cl
     '## 范围核对',
     '',
     ...bullets(result.scope),
+    ...knowledgeLines(knowledge),
     '',
     '## 收尾清单',
     '',
@@ -909,7 +911,7 @@ export function assertMergedEntriesBelongToRoot({ gh, root, charter, merged, end
 }
 
 /** 先做只读自检，全齐后核对归属并清理可删的残留远端分支且回查，以实查结果生成交接评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
-export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null, originals = null, readOriginal = null }) {
+export function postHandoff({ knowledgeFile, gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null, originals = null, readOriginal = null }) {
   const root = parseIssueRef(rootRef);
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
   const path = `repos/${root.repo}/issues/${root.number}/comments`;
@@ -924,6 +926,16 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
     throw new Error(`交接前只读自检不通过，未发交接评论：\n- ${preflight.problems.join('\n- ')}`);
   }
 
+  const knowledge = mergedKnowledge(gh, preflight.merged, knowledgeFile);
+  const firstLine = handoffFirstLine(round);
+  const existing = comments
+    .filter((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine)
+    .at(-1);
+  if (existing && !resubmit && process.env.APPROVE_EXEC_SPECIALTY) {
+    const prior = existing.body.split(/\r?\n/).filter(line => line.startsWith('任务索引 '));
+    if (JSON.stringify(prior.sort()) !== JSON.stringify(knowledgeLines(knowledge).sort()))
+      throw new Error('交接索引已变化，核对后重交');
+  }
   const verifiedSupplementUrl = supplementUrl !== null && supplementUrl !== undefined
     ? validateSupplementUrl(supplementUrl, root, comments, authors)
     : null;
@@ -939,11 +951,8 @@ export function postHandoff({ gh, rootRef, round, check, result, now = nowIso(),
   }
   const effectiveResult = applyRemoteBranchFactsToCloseout(result, remoteBranches);
 
-  const firstLine = handoffFirstLine(round);
-  const existing = comments
-    .filter((c) => authorAllowed(c.user, authors) && c.body?.split(/\r?\n/, 1)[0] === firstLine)
-    .at(-1);
   const body = renderAcceptanceHandoff({
+    knowledge,
     ledger: { root, run_id: '—' },
     check,
     result: effectiveResult,
@@ -1029,6 +1038,7 @@ if (isMain(import.meta.url)) {
       console.log(JSON.stringify(postHandoff({
         gh,
         rootRef: args.root,
+        knowledgeFile: args['knowledge-refresh'],
         round: Number(args.round),
         check,
         result,

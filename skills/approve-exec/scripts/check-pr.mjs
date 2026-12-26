@@ -19,6 +19,7 @@
 // 范围判定（#114）：在子 issue「范围」里或命中仓库卡 always_allowed 的通过；范围外但 PR 正文「范围对照」写了说明且不撞车的自动放行，
 // 可能撞车（兄弟未关闭子 issue 范围 / 同仓其他开着的任务 PR / 仓库卡 hot_files，或读不到数据时）记 judgement 交 lead 判断；没写说明的不过。
 import { execFileSync, spawnSync } from 'node:child_process';
+import { reviewKnowledge } from './lib/knowledge-refresh.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
@@ -302,6 +303,7 @@ export function checkPr({
   acceptedHead = null,
   cardsDir,
   repoDir = null,
+  knowledgeFile,
   governanceApproval = null,
   verifyTimeoutMs,
 }) {
@@ -390,10 +392,25 @@ export function checkPr({
     }
     return result.judgement;
   }
+  function reviewIndex(issue, entries) {
+    if (knowledgeFile === undefined || !process.env.APPROVE_EXEC_SPECIALTY) return;
+    try {
+      const checked = reviewKnowledge({ file: knowledgeFile, ref, author: issue.user.login, role: 'lead',
+        head: actualHead, pr, upstream: p.base.sha, body: issue.body, entries });
+      const latest = gh(['api', `repos/${repo}/pulls/${pr}`]);
+      if (!productAuthor(p.user.login) || p.changed_files !== entries.length || latest.head.sha !== actualHead || latest.base.sha !== p.base.sha)
+        throw new Error('版本变化');
+      add('knowledge', checked.result.ok, JSON.stringify(checked.result));
+    } catch {
+      add('knowledge', false, '范围、版本或权限待核，保留开工基准');
+    }
+  }
   if (stage === 'recheck') {
     const entries = readPrFileEntries(gh, repo, pr);
     checkSelfRecord(gh, ref, repo, pr, p, entries, add);
-    const sections = splitSections(readIssue(gh, repo, number).body ?? '');
+    const issue = readIssue(gh, repo, number);
+    reviewIndex(issue, entries);
+    const sections = splitSections(issue.body ?? '');
     const pending = checkGovernance(entries, sections);
     add('pr_open', p?.state === 'open', `PR 状态 ${p?.state ?? '未知'}`);
     const judgement = recheck({
@@ -441,6 +458,7 @@ export function checkPr({
   if (stage === 'ready') return { ok: out.every((c) => c.ok), stage, ref, pr, head: actualHead, checks: out };
 
   const issue = readIssue(gh, repo, number);
+  reviewIndex(issue, entries);
   const sections = splitSections(issue.body ?? '');
   const { parent, base_ref: declaredBase } = parseHeader(sections, repo);
   const openByRepo = new Map();
@@ -559,6 +577,7 @@ export function main(argv = process.argv.slice(2)) {
     const res = checkPr({
       gh: ghRunner(fixture, { owner: typeof args.owner === 'string' ? args.owner : undefined }),
       checks: ghChecksRunner(fixture),
+      knowledgeFile: args['knowledge-refresh'],
       ref: args.item,
       pr: Number(args.pr),
       head: typeof args.head === 'string' ? args.head : null,
