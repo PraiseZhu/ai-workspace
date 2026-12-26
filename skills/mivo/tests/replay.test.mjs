@@ -127,3 +127,16 @@ test('已占位升档只查原单，失败回执必须停止', () => {
   f.video.receipt.status='failed';
   assert.deepEqual(replay(f),{action:'stop',differences:['upgrade.failed'],submitted:false});
 });
+
+test('样片受理未知仅对账，确认拒单且仅正式能力不符时可交网页配方', () => {
+  const sample=fixture(2);
+  sample.media.state.status='pending';
+  assert.equal(replay(sample).action,'reconcile');
+  const f=fixture(0);
+  const compile=f.iris.compileMediaRecipe;
+  f.iris.compileMediaRecipe=input=>({...compile(input),ok:false,differences:['missing slots']});
+  Object.assign(f.media.state,{status:'rejected',channel:'mivo',confirmedNotAccepted:true});
+  assert.deepEqual(replay(f),{action:'web-recipe',differences:['capability'],submitted:false});
+  f.iris.readback.ratio='1:1';
+  assert.equal(replay(f).action,'stop');
+});

@@ -6,7 +6,9 @@ import {nonempty, record} from './lib/compare.mjs';
 
 // Never echo prompts, filenames, identifiers or tool errors into the report.
 function report(differences, action = 'inspect') {
-  return {action: differences.length && action !== 'reconcile' ? 'stop' : action, differences, submitted:false};
+  const recipeOnly = action === 'web-recipe' && differences.every(field => field === 'capability');
+  const blocked = differences.length && action !== 'reconcile' && !recipeOnly;
+  return {action:blocked ? 'stop' : action, differences, submitted:false};
 }
 
 export function comparePlans(expected, observed) {
@@ -73,6 +75,7 @@ export function replay({media, canvas, iris, video}) {
       : evaluateMediaPlan(media);
     const differences = check.differences.map(d => d.path);
     const {plan,action} = check;
+    if (check.differences.some(d => d.code === 'reconcile-only')) return report(differences, 'reconcile');
     if (action === 'failed') return report(['upgrade.failed']);
     if (['accepted','upgrading'].includes(action)) return report(differences, 'reconcile');
     if (!plan || ['stop','reconcile'].includes(action)) return report(differences, action);
