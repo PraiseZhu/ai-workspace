@@ -826,6 +826,12 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
   }
 
   // 3. P1: inspect 读到同版本交接失败时，BUILD 提交更早的通过记录必须被拦截；晚于失败且有依据的独立复测通过可放行
+  const earlierPass = makeRecord({
+    id: 'rec-exec-earlier-pass',
+    at: '2026-12-26T10:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9099',
+    outcome: 'passed',
+  });
   const handoffMarker = formatHandoffVerificationMarker({
     claimant: 'lead',
     by_actor: {},
@@ -849,9 +855,9 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
         evidence: '引用更早执行者通过记录',
         claim_mode: 'cited',
         source_actor: 'executor',
-        evidence_records: [pass],
+        evidence_records: [earlierPass],
       }],
-    }, fHandoffFail.writer, fHandoffFail.gh, { originals: [pass, fail] }),
+    }, fHandoffFail.writer, fHandoffFail.gh, { originals: [earlierPass, fail] }),
     /交接记录在当前版本存在失败证据/,
   );
 
@@ -1590,4 +1596,64 @@ test('#724 独立单审回归：原件独立绑定任务与 SC、同引用先后
   assert.equal(startedToBundle.by_actor.build.unverified, 2);
   assert.equal(startedToHandoff.sc_results[0].records[0].unverified, 2);
   assert.equal(startedToVerdict.verification.sc_results[0].records[0].unverified, 2);
+
+  // R10-1 P1: 原件库同一 record_ref 同时存在通过与失败（不同 id），只申报通过 id 也必须拦截，禁止择优单报与错误背书
+  for (const origContainer of [
+    [pass, fail],
+    [fail, pass],
+    { [pass.id]: pass, [fail.id]: fail },
+    new Map([[pass.id, pass], [fail.id, fail]]),
+  ]) {
+    const fCherry = makeFixture();
+    assert.throws(
+      () => apply(fCherry.gh, ROOT, {
+        revision: inspect(fCherry.gh, ROOT).revision,
+        closeout_schema: 1,
+        closeout: makeCloseout(),
+        verification_schema: 1,
+        sc: [{
+          id: 'SC1',
+          result: '通过',
+          evidence: '引用执行者',
+          claim_mode: 'cited',
+          source_actor: 'executor',
+          evidence_records: [pass],
+        }],
+      }, fCherry.writer, fCherry.gh, { originals: origContainer }),
+      /相互矛盾的结果|禁止择优单报/,
+    );
+    assert.equal(fCherry.issue.state, 'open');
+  }
+
+  // R10-2 P2: 两段互不相交清单各 skipped=1, timed_out=1 时，summarizeByActor.skipped 必须汇总为 2
+  const disjointSkip1 = normalizeVerificationRecord(makeRecord({
+    id: 'disjoint-skip-1',
+    actor: 'build',
+    at: '2026-12-26T10:00:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9520',
+    outcome: 'timed_out',
+    scope: { total: 4, executed: 2, passed: 0, skipped: 1, timed_out: 1, items: ['a1', 'a2'] },
+  })).record;
+  const disjointSkip2 = normalizeVerificationRecord(makeRecord({
+    id: 'disjoint-skip-2',
+    actor: 'build',
+    at: '2026-12-26T10:01:00Z',
+    record_ref: 'https://github.com/xindong/example/runs/9521',
+    outcome: 'timed_out',
+    scope: { total: 4, executed: 2, passed: 0, skipped: 1, timed_out: 1, items: ['b1', 'b2'] },
+  })).record;
+  const disjointSkipBundle = evaluateVerificationBundle({
+    rootRef: ROOT,
+    mergedPrs: [{ item: disjointSkip1.task, ref: PR_REF, head: HEAD_V1 }],
+    scItems: [{ id: 'SC1', text: 'A。验证：contract' }],
+    rows: [{ id: 'SC1', result: '人工手测', evidence: '超时待核', claim_mode: 'direct_run', evidence_records: [disjointSkip1, disjointSkip2] }],
+    originals: [disjointSkip1, disjointSkip2],
+    requireOriginal: true,
+    claimant: 'build',
+  });
+  assert.equal(disjointSkipBundle.ok, true);
+  assert.equal(disjointSkipBundle.by_actor.build.direct_executed, 4);
+  assert.equal(disjointSkipBundle.by_actor.build.skipped, 2);
+  assert.equal(disjointSkipBundle.by_actor.build.timed_out, 2);
+  assert.equal(disjointSkipBundle.by_actor.build.unverified, 2);
 });

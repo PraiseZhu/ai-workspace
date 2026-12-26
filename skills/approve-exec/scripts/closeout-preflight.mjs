@@ -14,11 +14,11 @@
 //   2 = 参数错误或 GitHub/输入读取失败（fail-closed，stdout 仍输出结构化 JSON 错误）
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditMergedPrEntries, CLOSEOUT_STEPS, mergedPrPassEvidence } from './lib/closeout.mjs';
-import { evaluateVerificationBundle } from '../../build-accept/scripts/lib/verification.mjs';
 import { isMain, nowIso, sha256 } from './lib/common.mjs';
 import { authorAllowed, ghAuthors, ghRunner, isReadOnlyGhRequest, readComments, readIssue } from './lib/github.mjs';
 import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
@@ -38,6 +38,12 @@ import { inspectMergedPrRemoteBranch, LOCAL_PATH_RE, rootScs } from './render-ac
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DEPLOY_TARGETS_PATH = resolve(SCRIPT_DIR, '../../build-accept/deploy-targets.json');
+const requireFromHere = createRequire(import.meta.url);
+let cachedVerification = null;
+function loadVerification() {
+  if (!cachedVerification) cachedVerification = requireFromHere('../../build-accept/scripts/lib/verification.mjs');
+  return cachedVerification;
+}
 
 export const CLOSEOUT_PREFLIGHT_SCHEMA = 'approve-exec/closeout-preflight@1';
 
@@ -1576,6 +1582,7 @@ export function runCloseoutPreflight({
     const rawScRows = candidate && typeof candidate === 'object' && !Array.isArray(candidate) && Array.isArray(candidate.sc)
       ? candidate.sc
       : null;
+    const { evaluateVerificationBundle } = loadVerification();
     const bundle = evaluateVerificationBundle({
       rootRef: parsedRoot.ref,
       mergedPrs: mergedEntries,

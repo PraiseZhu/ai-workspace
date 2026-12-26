@@ -1,16 +1,20 @@
 // @ts-check
 // closeout.mjs — 收尾清单与已合并子 PR 审测记录的共用核对（approve-exec 交接前只读自检与 build-accept/accept.mjs 共用）。
+import { createRequire } from 'node:module';
 import { parseIssueRef } from './issue.mjs';
 import { checkPassRecord, isNewMivoRepo, readNewMivoReviewMachine } from './pass-record.mjs';
-import {
-  CLAIM_MODES,
-  VERIFICATION_ACTORS,
-  VERIFICATION_OUTCOMES,
-  containsLocalPath,
-  normalizeActor,
-  normalizeClaimMode,
-  normalizeOutcome,
-} from '../../../build-accept/scripts/lib/verification.mjs';
+
+const requireFromHere = createRequire(import.meta.url);
+/** @type {typeof import('../../../build-accept/scripts/lib/verification.mjs') | null} */
+let cachedVerification = null;
+function loadVerification() {
+  if (!cachedVerification) {
+    cachedVerification = /** @type {typeof import('../../../build-accept/scripts/lib/verification.mjs')} */ (
+      requireFromHere('../../../build-accept/scripts/lib/verification.mjs')
+    );
+  }
+  return cachedVerification;
+}
 
 /** 收尾清单五步，顺序即 lead / direct 的收尾顺序。 */
 export const CLOSEOUT_STEPS = Object.freeze({
@@ -39,38 +43,54 @@ export function stepProblems(prRef, key, step) {
   if (!nonEmpty(step.checked_at) || Number.isNaN(Date.parse(step.checked_at))) {
     problems.push(`${prRef} 的「${name}」缺查询时间 checked_at（ISO 时间）`);
   }
-  const actor = step.actor !== undefined ? normalizeActor(step.actor) : null;
-  if (step.actor !== undefined && !actor) {
-    problems.push(`${prRef} 的「${name}」actor 无效（仅允许 ${VERIFICATION_ACTORS.join('/')}）`);
-  }
-  const mode = step.mode !== undefined ? normalizeClaimMode(step.mode) : null;
-  if (step.mode !== undefined && !mode) {
-    problems.push(`${prRef} 的「${name}」mode 无效（仅允许 ${CLAIM_MODES.join('/')}）`);
-  }
-  const sourceActor = step.source_actor !== undefined ? normalizeActor(step.source_actor) : null;
-  if (step.source_actor !== undefined && !sourceActor) {
-    problems.push(`${prRef} 的「${name}」source_actor 无效（仅允许 ${VERIFICATION_ACTORS.join('/')}）`);
-  }
-  if (mode === 'cited') {
-    if (!sourceActor) {
-      problems.push(`${prRef} 的「${name}」mode=cited 必须注明合法 source_actor`);
-    } else if (actor && actor === sourceActor) {
-      problems.push(`${prRef} 的「${name}」mode=cited 时 source_actor 不能与 actor 相同`);
+  const hasProvenanceFields = step.actor !== undefined
+    || step.mode !== undefined
+    || step.source_actor !== undefined
+    || step.outcome !== undefined
+    || step.record_ref !== undefined;
+  if (hasProvenanceFields) {
+    const {
+      CLAIM_MODES,
+      VERIFICATION_ACTORS,
+      VERIFICATION_OUTCOMES,
+      containsLocalPath,
+      normalizeActor,
+      normalizeClaimMode,
+      normalizeOutcome,
+    } = loadVerification();
+    const actor = step.actor !== undefined ? normalizeActor(step.actor) : null;
+    if (step.actor !== undefined && !actor) {
+      problems.push(`${prRef} 的「${name}」actor 无效（仅允许 ${VERIFICATION_ACTORS.join('/')}）`);
     }
-  }
-  const outcome = step.outcome !== undefined ? normalizeOutcome(step.outcome) : null;
-  if (step.outcome !== undefined && !outcome) {
-    problems.push(`${prRef} 的「${name}」outcome 无效（仅允许 ${VERIFICATION_OUTCOMES.join('/')}）`);
-  }
-  if (step.record_ref !== undefined && (!nonEmpty(step.record_ref) || containsLocalPath(step.record_ref))) {
-    problems.push(`${prRef} 的「${name}」record_ref 必须是非空且不含本机绝对路径的引用`);
-  }
-  if (step.status !== 'not_needed') {
-    if (mode === 'waived' || mode === 'unverified') {
-      problems.push(`${prRef} 的「${name}」为 ${mode}，不得标为已完成或改写为实测`);
+    const mode = step.mode !== undefined ? normalizeClaimMode(step.mode) : null;
+    if (step.mode !== undefined && !mode) {
+      problems.push(`${prRef} 的「${name}」mode 无效（仅允许 ${CLAIM_MODES.join('/')}）`);
     }
-    if (outcome !== null && outcome !== 'passed') {
-      problems.push(`${prRef} 的「${name}」实际结果为 ${outcome}，不得标为已完成`);
+    const sourceActor = step.source_actor !== undefined ? normalizeActor(step.source_actor) : null;
+    if (step.source_actor !== undefined && !sourceActor) {
+      problems.push(`${prRef} 的「${name}」source_actor 无效（仅允许 ${VERIFICATION_ACTORS.join('/')}）`);
+    }
+    if (mode === 'cited') {
+      if (!sourceActor) {
+        problems.push(`${prRef} 的「${name}」mode=cited 必须注明合法 source_actor`);
+      } else if (actor && actor === sourceActor) {
+        problems.push(`${prRef} 的「${name}」mode=cited 时 source_actor 不能与 actor 相同`);
+      }
+    }
+    const outcome = step.outcome !== undefined ? normalizeOutcome(step.outcome) : null;
+    if (step.outcome !== undefined && !outcome) {
+      problems.push(`${prRef} 的「${name}」outcome 无效（仅允许 ${VERIFICATION_OUTCOMES.join('/')}）`);
+    }
+    if (step.record_ref !== undefined && (!nonEmpty(step.record_ref) || containsLocalPath(step.record_ref))) {
+      problems.push(`${prRef} 的「${name}」record_ref 必须是非空且不含本机绝对路径的引用`);
+    }
+    if (step.status !== 'not_needed') {
+      if (mode === 'waived' || mode === 'unverified') {
+        problems.push(`${prRef} 的「${name}」为 ${mode}，不得标为已完成或改写为实测`);
+      }
+      if (outcome !== null && outcome !== 'passed') {
+        problems.push(`${prRef} 的「${name}」实际结果为 ${outcome}，不得标为已完成`);
+      }
     }
   }
   return problems;
@@ -215,14 +235,20 @@ export function readCloseoutProvenance(closeout, merged = []) {
     const steps = {};
     for (const key of Object.keys(CLOSEOUT_STEPS)) {
       const step = entry?.[key];
-      steps[key] = step && typeof step === 'object' ? {
-        status: step.status ?? 'done',
-        actor: normalizeActor(step.actor) ?? null,
-        mode: normalizeClaimMode(step.mode) ?? null,
-        source_actor: normalizeActor(step.source_actor) ?? null,
-        outcome: normalizeOutcome(step.outcome) ?? null,
-        has_provenance: Boolean(step.actor || step.mode || step.source_actor || step.outcome || step.record_ref),
-      } : null;
+      if (step && typeof step === 'object') {
+        const hasProv = Boolean(step.actor || step.mode || step.source_actor || step.outcome || step.record_ref);
+        const v = hasProv ? loadVerification() : null;
+        steps[key] = {
+          status: step.status ?? 'done',
+          actor: v ? (v.normalizeActor(step.actor) ?? null) : null,
+          mode: v ? (v.normalizeClaimMode(step.mode) ?? null) : null,
+          source_actor: v ? (v.normalizeActor(step.source_actor) ?? null) : null,
+          outcome: v ? (v.normalizeOutcome(step.outcome) ?? null) : null,
+          has_provenance: hasProv,
+        };
+      } else {
+        steps[key] = null;
+      }
     }
     entries.push({ pr: prRef, head, steps });
   }

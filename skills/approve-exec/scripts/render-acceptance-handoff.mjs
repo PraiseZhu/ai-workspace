@@ -5,6 +5,7 @@
 //   node scripts/render-acceptance-handoff.mjs cleanup-remote-branches --root <总 issue> [--json <交接证据文件>] [--gh-fixture <夹具>] [--owner <login>]
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { selectCharter, directHistoryEnd } from './charter.mjs';
 import {
   CLOSEOUT_STEPS,
@@ -20,13 +21,13 @@ import { authorAllowed, ghAuthors, ghRunner, personalGhEnv, readComments, readIs
 import { parseIssueRef, sectionText, splitSections } from './lib/issue.mjs';
 import { selectChildEvents } from './lib/reconcile-rules.mjs';
 import { readFacts } from './reconcile.mjs';
-import {
-  VERIFICATION_VERSION,
-  evaluateVerificationBundle,
-  formatHandoffVerificationMarker,
-  formatProvenanceTag,
-  hasVerificationProvenanceInput,
-} from '../../build-accept/scripts/lib/verification.mjs';
+
+const requireFromHere = createRequire(import.meta.url);
+let cachedVerification = null;
+function loadVerification() {
+  if (!cachedVerification) cachedVerification = requireFromHere('../../build-accept/scripts/lib/verification.mjs');
+  return cachedVerification;
+}
 
 export { CLOSEOUT_STEPS };
 
@@ -97,23 +98,40 @@ export function validateResult({
       if (!c.prs || typeof c.prs !== 'object' || Array.isArray(c.prs)) problems.push('closeout.prs 必须是按 owner/repo#PR号 分的对象');
     }
   }
-  if (result.verification_schema !== undefined && result.verification_schema !== VERIFICATION_VERSION) {
-    problems.push(`不认识的 verification_schema：${result.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
+  const hasProvenance = result.verification_schema !== undefined
+    || originals !== null
+    || typeof readOriginal === 'function'
+    || (Array.isArray(result.evidence_records) && result.evidence_records.length > 0)
+    || rows.some((r) => r && typeof r === 'object' && (
+      r.claim_mode !== undefined
+      || r.source_actor !== undefined
+      || r.claimed_scope !== undefined
+      || (Array.isArray(r.evidence_records) && r.evidence_records.length > 0)
+      || (r.verification && typeof r.verification === 'object')
+    ));
+  if (result.verification_schema !== undefined) {
+    const { VERIFICATION_VERSION } = loadVerification();
+    if (result.verification_schema !== VERIFICATION_VERSION) {
+      problems.push(`不认识的 verification_schema：${result.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
+    }
   }
-  if (checkProvenance && hasVerificationProvenanceInput(result, { originals, readOriginal })) {
-    const bundle = evaluateVerificationBundle({
-      rootRef,
-      mergedPrs,
-      scItems: scs,
-      rows,
-      claimant,
-      evidenceRecords: result.evidence_records ?? [],
-      originals,
-      readOriginal,
-      requireOriginal: true,
-    });
-    for (const p of bundle.problems) {
-      problems.push(p.message);
+  if (checkProvenance && hasProvenance) {
+    const { evaluateVerificationBundle, hasVerificationProvenanceInput } = loadVerification();
+    if (hasVerificationProvenanceInput(result, { originals, readOriginal })) {
+      const bundle = evaluateVerificationBundle({
+        rootRef,
+        mergedPrs,
+        scItems: scs,
+        rows,
+        claimant,
+        evidenceRecords: result.evidence_records ?? [],
+        originals,
+        readOriginal,
+        requireOriginal: true,
+      });
+      for (const p of bundle.problems) {
+        problems.push(p.message);
+      }
     }
   }
   return problems;
@@ -175,7 +193,18 @@ const bullets = (items, numbered = false) => {
 export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now, claimant = 'lead', verificationBundle: precomputedBundle = null }) {
   const byId = new Map((result.sc ?? []).map((r) => [r.id, r]));
   const moved = check.rows.filter((r) => r.head_moved).map((r) => `#${r.pr}`);
-  const hasProvenance = precomputedBundle !== null || hasVerificationProvenanceInput(result);
+  const maybeHasProvenance = precomputedBundle !== null
+    || result?.verification_schema !== undefined
+    || (Array.isArray(result?.evidence_records) && result.evidence_records.length > 0)
+    || (Array.isArray(result?.sc) && result.sc.some((r) => r && typeof r === 'object' && (
+      r.claim_mode !== undefined
+      || r.source_actor !== undefined
+      || r.claimed_scope !== undefined
+      || (Array.isArray(r.evidence_records) && r.evidence_records.length > 0)
+      || (r.verification && typeof r.verification === 'object')
+    )));
+  const verificationMod = maybeHasProvenance ? loadVerification() : null;
+  const hasProvenance = precomputedBundle !== null || Boolean(verificationMod?.hasVerificationProvenanceInput(result));
   const checkMergedPrs = (check?.rows ?? [])
     .filter((r) => r?.ref)
     .map((r) => ({
@@ -184,7 +213,7 @@ export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now, cl
       head: r.current_head ?? r.accepted_head ?? null,
     }));
   const verificationBundle = precomputedBundle ?? (hasProvenance
-    ? evaluateVerificationBundle({
+    ? verificationMod.evaluateVerificationBundle({
         rootRef: ledger?.root?.ref ?? null,
         mergedPrs: checkMergedPrs,
         scItems: scs,
@@ -215,11 +244,11 @@ export function renderAcceptanceHandoff({ ledger, check, result, scs, n, now, cl
     '|---|---|---|---|',
     ...scs.map((s) => {
       const r = byId.get(s.id);
-      const provTag = hasProvenance ? formatProvenanceTag(provBySc.get(s.id)) : '';
+      const provTag = hasProvenance ? verificationMod.formatProvenanceTag(provBySc.get(s.id)) : '';
       const evidenceCell = provTag ? `[${provTag}] ${String(r.evidence ?? '').trim()}` : r.evidence;
       return `| ${s.id} | ${cell(r.result)} | ${cell(evidenceCell)} | ${cell(r.hint)} |`;
     }),
-    ...(verificationBundle ? ['', formatHandoffVerificationMarker(verificationBundle)] : []),
+    ...(verificationBundle ? ['', verificationMod.formatHandoffVerificationMarker(verificationBundle)] : []),
     '',
     '## 请重点查',
     '',
@@ -338,20 +367,34 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
 
   const direct = charter?.mode === 'direct';
   let verificationBundle = null;
-  if (hasVerificationProvenanceInput(result, { originals, readOriginal })) {
-    verificationBundle = evaluateVerificationBundle({
-      rootRef: root.ref,
-      mergedPrs: merged,
-      scItems: scs,
-      rows: Array.isArray(result?.sc) ? result.sc : [],
-      claimant: direct ? 'executor' : 'lead',
-      evidenceRecords: result?.evidence_records ?? [],
-      originals,
-      readOriginal,
-      requireOriginal: true,
-    });
-    for (const p of verificationBundle.problems) {
-      problems.push(p.message);
+  const hasPreflightProv = originals !== null
+    || typeof readOriginal === 'function'
+    || result?.verification_schema !== undefined
+    || (Array.isArray(result?.evidence_records) && result.evidence_records.length > 0)
+    || (Array.isArray(result?.sc) && result.sc.some((r) => r && typeof r === 'object' && (
+      r.claim_mode !== undefined
+      || r.source_actor !== undefined
+      || r.claimed_scope !== undefined
+      || (Array.isArray(r.evidence_records) && r.evidence_records.length > 0)
+      || (r.verification && typeof r.verification === 'object')
+    )));
+  if (hasPreflightProv) {
+    const { evaluateVerificationBundle, hasVerificationProvenanceInput } = loadVerification();
+    if (hasVerificationProvenanceInput(result, { originals, readOriginal })) {
+      verificationBundle = evaluateVerificationBundle({
+        rootRef: root.ref,
+        mergedPrs: merged,
+        scItems: scs,
+        rows: Array.isArray(result?.sc) ? result.sc : [],
+        claimant: direct ? 'executor' : 'lead',
+        evidenceRecords: result?.evidence_records ?? [],
+        originals,
+        readOriginal,
+        requireOriginal: true,
+      });
+      for (const p of verificationBundle.problems) {
+        problems.push(p.message);
+      }
     }
   }
   const end = directHistoryEnd(comments, authors);

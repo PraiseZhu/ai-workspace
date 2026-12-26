@@ -795,7 +795,7 @@ export function summarizeByActor(records, citations = []) {
       let groupFailed = Math.max(...group.map((r) => Number(r.scope?.failed ?? 0)));
       let groupTimedOut = Math.max(...group.map((r) => Number(r.scope?.timed_out ?? 0)));
       let groupCancelled = Math.max(...group.map((r) => Number(r.scope?.cancelled ?? 0)));
-      const groupSkipped = Math.max(...group.map((r) => Number(r.scope?.skipped ?? 0)));
+      let groupSkipped = Math.max(...group.map((r) => Number(r.scope?.skipped ?? 0)));
       if (realGroup.length === 0) {
         groupExecuted = 0;
         groupPassed = 0;
@@ -832,6 +832,7 @@ export function summarizeByActor(records, citations = []) {
           let sumExec = 0;
           let sumPassed = 0;
           let sumFailed = 0;
+          let sumSkipped = 0;
           let sumInRunUnv = 0;
           let sumInRunTimedOut = 0;
           let sumInRunCancelled = 0;
@@ -886,6 +887,7 @@ export function summarizeByActor(records, citations = []) {
             sumExec += cExec;
             sumPassed += cPassed;
             sumFailed += cFailed;
+            sumSkipped += cSkipped;
             sumInRunUnv += cInRunUnv;
             sumInRunTimedOut += cInRunTimedOut;
             sumInRunCancelled += cInRunCancelled;
@@ -896,6 +898,7 @@ export function summarizeByActor(records, citations = []) {
           const unexecuted = Math.max(0, groupTotal - groupExecuted);
           groupUnverified = Math.min(groupTotal, unexecuted + sumInRunUnv);
           groupFailed = Math.min(groupTotal, Math.max(groupFailed, sumFailed));
+          groupSkipped = Math.min(groupTotal, Math.max(groupSkipped, sumSkipped));
           const unexecTimedOut = Math.max(...realGroup.map((r) => {
             const notDone = Math.max(0, Number(r.scope?.executed ?? 0) - Number(r.scope?.passed ?? 0) - Number(r.scope?.failed ?? 0) - Number(r.scope?.skipped ?? 0));
             return Math.max(0, Number(r.scope?.timed_out ?? 0) - notDone);
@@ -972,12 +975,86 @@ export function summarizeByActor(records, citations = []) {
 export function createOriginalReader({ readOriginal = null, originals = null } = {}) {
   if (typeof readOriginal === 'function') return readOriginal;
   if (!originals) return null;
+
+  const allItems = Array.isArray(originals)
+    ? originals
+    : (originals instanceof Map ? [...originals.values()] : (typeof originals === 'object' ? Object.values(originals) : null));
+  if (!allItems) return null;
+
+  const idContentByKey = new Map();
+  const ambiguousIds = new Set();
+  const outcomesByRefActorVer = new Map();
+  const outcomesByRefVer = new Map();
+
+  const itemScopeKeys = (item) => {
+    const ref = nonEmpty(item?.record_ref) ? item.record_ref.trim() : '';
+    if (!ref) return null;
+    const scId = nonEmpty(item?.sc_id) ? item.sc_id.trim() : '';
+    const actor = normalizeActor(item?.actor) ?? '';
+    const ver = normalizeVersion(item?.version)?.sha ?? '';
+    return {
+      ref,
+      refActorVer: `${ref}|${scId}|${actor}|${ver}`,
+      refVer: `${ref}|${scId}|${ver}`,
+    };
+  };
+
+  for (const item of allItems) {
+    if (!item || typeof item !== 'object') continue;
+    if (nonEmpty(item.id)) {
+      const idKey = item.id.trim();
+      const rawSig = hashObject(item);
+      if (idContentByKey.has(idKey)) {
+        if (idContentByKey.get(idKey) !== rawSig) ambiguousIds.add(idKey);
+      } else {
+        idContentByKey.set(idKey, rawSig);
+      }
+    }
+    const keys = itemScopeKeys(item);
+    if (keys) {
+      const normOutcome = normalizeOutcome(item.outcome) ?? '<invalid>';
+      const addOutcome = (map, key, val) => {
+        const set = map.get(key) ?? new Set();
+        set.add(val);
+        map.set(key, set);
+      };
+      addOutcome(outcomesByRefActorVer, keys.refActorVer, normOutcome);
+      addOutcome(outcomesByRefVer, keys.refVer, normOutcome);
+      if (Number(item.scope?.failed ?? 0) > 0 && normOutcome !== 'failed') {
+        addOutcome(outcomesByRefActorVer, keys.refActorVer, 'failed');
+        addOutcome(outcomesByRefVer, keys.refVer, 'failed');
+      }
+    }
+  }
+
+  const checkFound = (found) => {
+    if (!found) return null;
+    if (nonEmpty(found.id) && ambiguousIds.has(found.id.trim())) {
+      throw new Error(`原件编号 ${found.id.trim()} 存在多条冲突原件，拒绝按顺序选取`);
+    }
+    const keys = itemScopeKeys(found);
+    if (keys) {
+      const conflictOutcomes = (outcomesByRefActorVer.get(keys.refActorVer)?.size ?? 0) > 1
+        ? outcomesByRefActorVer.get(keys.refActorVer)
+        : ((outcomesByRefVer.get(keys.refVer)?.size ?? 0) > 1 ? outcomesByRefVer.get(keys.refVer) : null);
+      if (conflictOutcomes) {
+        throw new Error(`同一记录引用 ${keys.ref} 在原件库中存在相互矛盾的结果（${[...conflictOutcomes].join(' 与 ')}），禁止择优单报`);
+      }
+    }
+    return found;
+  };
+
   if (originals instanceof Map) {
-    return (recordRef, record) => (record?.id ? originals.get(record.id) : null) ?? originals.get(recordRef) ?? null;
+    return (recordRef, record) => {
+      if (record?.id && ambiguousIds.has(record.id)) {
+        throw new Error(`原件编号 ${record.id} 存在多条冲突原件，拒绝按顺序选取`);
+      }
+      const found = (record?.id ? originals.get(record.id) : null) ?? originals.get(recordRef) ?? null;
+      return checkFound(found);
+    };
   }
   if (Array.isArray(originals)) {
     const byId = new Map();
-    const ambiguousIds = new Set();
     const byComposite = new Map();
     const ambiguousComposite = new Set();
     const byRef = new Map();
@@ -986,8 +1063,7 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
       if (!item || typeof item !== 'object') continue;
       if (nonEmpty(item.id)) {
         const idKey = item.id.trim();
-        if (byId.has(idKey)) ambiguousIds.add(idKey);
-        else byId.set(idKey, item);
+        if (!byId.has(idKey)) byId.set(idKey, item);
       }
       if (nonEmpty(item.record_ref)) {
         const ref = item.record_ref.trim();
@@ -1002,13 +1078,6 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
         else byRef.set(ref, item);
       }
     }
-    const checkFound = (found) => {
-      if (!found) return null;
-      if (nonEmpty(found.id) && ambiguousIds.has(found.id.trim())) {
-        throw new Error(`原件编号 ${found.id.trim()} 存在多条冲突原件，拒绝按顺序选取`);
-      }
-      return found;
-    };
     return (recordRef, record) => {
       if (record?.id) {
         if (ambiguousIds.has(record.id)) {
@@ -1035,8 +1104,11 @@ export function createOriginalReader({ readOriginal = null, originals = null } =
   }
   if (typeof originals === 'object') {
     return (recordRef, record) => {
-      if (record?.id && Object.hasOwn(originals, record.id)) return originals[record.id];
-      if (Object.hasOwn(originals, recordRef)) return originals[recordRef];
+      if (record?.id && ambiguousIds.has(record.id)) {
+        throw new Error(`原件编号 ${record.id} 存在多条冲突原件，拒绝按顺序选取`);
+      }
+      if (record?.id && Object.hasOwn(originals, record.id)) return checkFound(originals[record.id]);
+      if (Object.hasOwn(originals, recordRef)) return checkFound(originals[recordRef]);
       return null;
     };
   }
