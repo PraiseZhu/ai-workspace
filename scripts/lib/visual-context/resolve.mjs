@@ -94,9 +94,14 @@ function run(input, host, page) {
     const {target,loadAuthority} = host.feedback;
     if (!['image','video'].includes(row.stage) || target?.view?.audience!==host.scope ||
         target.conditions?.stage!==(row.stage==='image' ? 'keyframe' : 'video')) return empty('denied');
+    const result = finish({...empty('ok',row.task,base),generation:m.generation,
+      checks:[...new Set([...input.constraints,...project.delivery_constraints])],trace:[row.output_profile]},
+      input,host,row,project);
+    if (result.missing.length || target.conditions.model!==host.modelVersion) return result;
     const { submissionAdvice } = createRequire(import.meta.url)('../../../skills/video-studio/scripts/lib/director-recall.mjs');
     const check = submissionAdvice(target,loadAuthority,host.packageVersion);
-    return {...empty('ok',row.task,base),checks:check ? [check] : []};
+    if (check) result.checks.push(check);
+    return result;
   }
   const provider = privateRead ? host.privateProvider : host.provider;
   if (!provider && (privateRead || m.mode === 'shadow')) return skip(privateRead ? 'denied' : 'shadow');
@@ -154,7 +159,12 @@ function run(input, host, page) {
         body.items.some((i,n) => !accepted(i.ref,type,generation) || refKey(i.ref) !== refKey(page.refs[n]) || !i.body)) return empty('invalid');
     return {...empty('ok',row.task),generation,view,items:body.items,truncated:body.truncated === true};
   }
-  if (type === 'combo' && locks.length && !result.refs.length) result.missing.push('锁定套装');
+  return finish(result,input,host,row,project);
+}
+
+function finish(result,input,host,row,project) {
+  const m=host.manifest;
+  if (row.read_sets[0] === 'combo' && project?.locked_refs?.length && !result.refs.length) result.missing.push('锁定套装');
   if (row.task === 'film-cast' && !input.terms.length) result.missing.push('角色');
   if (row.task === 'reference') {
     if (!input.terms.length) result.missing.push('参考图');
@@ -167,7 +177,7 @@ function run(input, host, page) {
       /^(unknown|unverified|未知)$/i.test(host.modelVersion.trim()) ||
       !strings(m.models) || !m.models.includes(host.modelVersion))) result.missing.push('modelVersion');
   result.next_allowed = input.intent === 'consult' ? ['advice'] :
-    input.intent === 'draft' || result.missing.length || data.status !== 'ok' || !result.refs.length ?
+    input.intent === 'draft' || result.missing.length || result.status !== 'ok' || !result.refs.length ?
       ['draft'] : ['preflight'];
   return result;
 }

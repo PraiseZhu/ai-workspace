@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync } from 'node:fs';
+import { mkdtempSync,readdirSync,mkdirSync,readFileSync,rmSync,writeFileSync } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { record } from '../../../scripts/visual-feedback.mjs';
 import { resolve as context } from '../../../scripts/visual-context.mjs';
@@ -20,7 +20,7 @@ function setup(t,stage='video') {
   const root=mkdtempSync(resolve('_tmp','recall-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const view={version:'v',audience:'test'};
-  const h={local:mkdtempSync(join(root,'local-')),library:mkdtempSync(join(root,'lib-')),
+  const h={medium:stage==='video'?'video':'image',local:mkdtempSync(join(root,'local-')),library:mkdtempSync(join(root,'lib-')),
     scope:'test',privateScope:'test',role:'coordinator',intent:'execute',allowed:true,mode:'suggest',
     online:true,expires:Date.now()+60000,view,current:view,writer:true,write:true,read:true,atomic:true,
     migrationVerified:true,task:'next',family:'next',revision:'1',origin:'next',sources:{},packageVersion:version};
@@ -90,10 +90,16 @@ for (const stage of ['video','keyframe']) test('SC6–9 '+stage+' 撤销后重�
   writeFileSync(join(artifactRoot,'visual/project.v1.json'),JSON.stringify({schema:1,scope_ref:'test',
     allowed_domains:['visual'],locked_refs:[],private_policy:'read',delivery_constraints:[]}));
   const host={artifactRoot,scope:'test',role:'coordinator',receiver:'r',round:'1',policy:'v',domains:['visual'],
-    manifest:{schema:1,mode:'active',generation:'g'},privateScope:'test',privateEnabled:true,packageVersion:version,
+    modelVersion:'v1',manifest:{schema:1,mode:'active',generation:'g',models:['v1']},privateScope:'test',privateEnabled:true,packageVersion:version,
     feedback:{scope:'test',target,loadAuthority:()=>h},cache:new Map()};
   const query={schema:1,task:'midjourney',stage:'image',intent:'execute',terms:[],constraints:[],need:['private']};
   const deliver=()=>stage==='video'?make():JSON.stringify(context(query,host));
+  if (stage==='keyframe') {
+    const missing=context({...query,need:['private','定稿']},{...host,modelVersion:'unknown'});
+    assert.deepEqual(missing.missing,['定稿','modelVersion']);
+    assert.deepEqual(missing.next_allowed,['draft']);
+    assert.deepEqual(missing.checks,[]);
+  }
   assert.match(deliver(),/接触与反应/);
   assert.doesNotMatch(deliver(),/privateMarker77/);
   for (const bad of [{...core,mergeEvidence:()=>false},{...core,checkView:()=>false}])
@@ -120,4 +126,29 @@ test('SC6/7 反例、本人否定、授权过期、冲突和不可核来源不�
   assert.equal(recallMethod(target,h).status,'paused');
   assert.equal(record({...event,outcome:'denied'},owner,true).reason,'conflict');
   assert.equal(recallMethod(target,h).status,'conflict');
+});
+
+test('SC4/6 无关任务普通失败与取消不等同反例，不得否定可核实的两部来源',t=>{
+  const {h,target,add}=setup(t);
+  add('a',true); add('b');
+  for (const [phase,outcome] of [['blocked','fail'],['completed','fail'],['cancelled','cancelled']]) {
+    assert.equal(record({...event,phase,outcome},{...h,task:'t1',family:'one'},true).reason,'stored');
+    assert.equal(recallMethod(target,h).status,'reusable');
+  }
+});
+
+test('SC5 召回给负责人可追溯的只读结果，新端没有本地记录仍可核验',t=>{
+  const {h,target,add,root}=setup(t);
+  const miss=recallMethod(target,h);
+  assert.equal(miss.method_id,null);
+  assert.deepEqual(miss.evidence_refs,[]);
+  const a=add('a',true), b=add('b');
+  const local=mkdtempSync(join(root,'fresh-'));
+  const result=recallMethod(target,{...h,local,writer:false,atomic:false});
+  assert.equal(result.status,'reusable');
+  assert.equal(result.method_id,'contact');
+  assert.ok(result.method_version && result.reason && result.limits.length);
+  assert.deepEqual(result.evidence_refs,Object.keys(h.sources).sort());
+  assert.equal(a.source.method,b.source.method);
+  assert.deepEqual(readdirSync(local),[]);
 });

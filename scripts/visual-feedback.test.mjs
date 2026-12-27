@@ -40,7 +40,10 @@ test('SC3/8 重试返回原归属，同键证据变化隔离，非授权端不�
   assert.equal(reconcile({...event,method:'timing'},h,true).reason,'unverified');
   assert.equal(record({...event,evidence_refs:['different']},h,true).library_state,'conflict');
   assert.equal(rows(h,'library').length,2);
-  assert.equal(record(event,{...h,writer:false},true).reason,'readonly');
+  const pending=record({...event,method:'timing'},{...h,writer:false},true);
+  assert.equal(pending.local_state,'stored');
+  assert.equal(pending.library_state,'pending');
+  assert.equal(rows(h,'library').length,2);
 });
 
 test('SC3 拒绝链接、未核迁移、越界、只读及损坏目录',t=>{
@@ -53,7 +56,8 @@ test('SC3 拒绝链接、未核迁移、越界、只读及损坏目录',t=>{
   chmodSync(h.library,0o500);
   try { assert.equal(record(event,h,true).library_state,'pending'); } finally { chmodSync(h.library,0o700); }
   assert.equal(reconcile(event,h,true).reason,'stored');
-  const dir=join(h.library,readdirSync(h.library)[0]);
+  const events=join(h.library,'data/director/v1/events');
+  const dir=join(events,readdirSync(events)[0]);
   writeFileSync(join(dir,readdirSync(dir)[0],'event.json'),'bad');
   assert.equal(reconcile(event,h,true).reason,'pending');
 });
@@ -79,4 +83,26 @@ test('SC9 合并或版本函数失败时不可写',t=>{
   for (const api of [{...core,mergeEvidence:()=>false},{...core,checkView:()=>false}])
     assert.equal(record(event,h,true,api).local_state,'none');
   assert.deepEqual(readdirSync(h.local),[]);
+});
+
+test('SC1 比对只需读许可，无写端或原子发布能力时不能提交',t=>{
+  const h=setup(t);
+  assert.equal(record(event,h,true).reason,'stored');
+  const reader={...h,writer:false,write:false,atomic:false};
+  assert.equal(reconcile(event,reader).library_state,'stored');
+  assert.equal(reconcile(event,reader,true).reason,'readonly');
+  assert.equal(reconcile(event,{...reader,read:false}).reason,'denied');
+});
+
+test('SC7 两个均获准的项目共用根目录，但只能回读各自的事件',t=>{
+  const a=setup(t);
+  const view={audience:'other',version:'v'};
+  const b={...a,scope:'other',privateScope:'other',view,current:view};
+  assert.equal(record({...event,evidence_refs:['privateMarker77']},a,true).reason,'stored');
+  assert.equal(record({...event,scope_ref:'other'},b,true).reason,'stored');
+  for (const kind of ['local','library']) {
+    assert.equal(rows(a,kind).length,1);
+    assert.deepEqual(rows(b,kind).map(e=>e.scope_ref),['other']);
+    assert.ok(!JSON.stringify(rows(b,kind)).includes('privateMarker77'));
+  }
 });

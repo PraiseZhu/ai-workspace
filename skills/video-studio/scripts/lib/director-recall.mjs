@@ -32,7 +32,7 @@ function grade(e,s) {
   return {fixed,origin:s.origin,conditions:s.conditions};
 }
 
-export function recallMethod(target,h,api=core) {
+function selectMethod(target,h,api) {
   const none = {status:'off'};
   try {
     if (!authorized(h,api) || !enabled(h) || h.read!==true || target?.decline ||
@@ -41,7 +41,8 @@ export function recallMethod(target,h,api=core) {
     const library = rows(h,'library');
     const data = merge(library,[],api);
     if (data.conflicts.length) return {status:'conflict'};
-    const pending = merge(library,rows(h,'local'),api);
+    const local = Object.create(h,{medium:{value:target.conditions?.stage==='video'?'video':'image'}});
+    const pending = merge(library,rows(local,'local'),api);
     if (pending.conflicts.length || pending.events.length!==library.length) return none;
     const { removed,blocked } = suspended(data.events);
     const groups = new Map();
@@ -53,8 +54,9 @@ export function recallMethod(target,h,api=core) {
       if (source.origin===h.origin || !comparable(source.conditions,target.conditions)) continue;
       const key = JSON.stringify([e.method,Object.entries(source.conditions).sort()]);
       if (!groups.has(key)) groups.set(key,{method:e.method,n:Object.keys(source.conditions).length,
-        films:new Set(),families:new Set(),fixed:false});
+        films:new Set(),families:new Set(),refs:[],fixed:false});
       const group = groups.get(key);
+      group.refs.push(e.event_id);
       group.films.add(source.origin);
       group.families.add(e.artifact_family);
       group.fixed ||= source.fixed;
@@ -65,9 +67,16 @@ export function recallMethod(target,h,api=core) {
     const ready = candidates.filter(g=>g.films.size>=2 && g.families.size>=2);
     if (h.exclusive?.some(pair=>pair.filter(m=>ready.some(g=>g.method===m)).length>1))
       return {status:'conflict'};
-    if (ready.length) return {status:'reusable',check:checks.get(ready[0].method)};
+    if (ready.length) return {status:'reusable',method_id:ready[0].method,method_version:'v1',
+      evidence_refs:ready[0].refs.sort(),limits:['仅供本次制作检查，可拒用'],check:checks.get(ready[0].method)};
     return {status:candidates.length ? 'candidate' : blocked.size ? 'paused' : groups.size ? 'observation' : 'none'};
   } catch { return none; }
+}
+
+// 只有负责人读取结算引用。制作派发只取核准的问题。
+export function recallMethod(target,h,api=core) {
+  const result = selectMethod(target,h,api);
+  return {method_id:null,method_version:null,reason:result.status,limits:[],evidence_refs:[],...result};
 }
 
 export function submissionAdvice(target,load,version) {
