@@ -45,3 +45,9 @@ node scripts/vs.mjs learn prepare --film ./film --shot rain --input ./intent.jso
 落脚前溅水先查剪辑点。locateDeviation 在 seamChecked 后用入剪区间 [cut,end)、源入点 source、成片 fps、源 sourceFps 和变速倍率 speed 重算源帧。裁剪、变速或变帧率后按当前片段重新映射，缺映射就停。源片正确只修接缝，拼接失败不提升为终版。已确认的故意跳切、静默和错位保留。
 
 invalidate 比较两版按入剪顺序排列的镜头。dialogue 只影响对应口型与指令，mix 只复核声音，anchor 沿 depends_on 重核依赖画面。删镜、换序核新接缝和终版。以上范围不免除全片必验项。
+
+### 逐个验收剪辑点
+
+按 `edit/assemble-check.json` 的 `cut_points` 顺序，逐个看 `seam` 的判线依据、数值和 `within`。同场时打开交接窗口包的 `reference-cut-<序号>.png`，按同一序号对照 `report.json` 的 `seams` 各路答案，检查左右两帧主体位置、朝向和动作能否接上。数值在线内但答案说不连续，或缺少数值时，回看前后各半秒核实。换景别或换场只按色差判线，结合导演表核对光线变化是否有意。
+
+同场同景别的切点在线外，若是有意跳切，写明导演表里的设计依据。说不出有意安排的理由，就返修下一镜的首帧图，重出下一镜、重拼并复查该切点。同场连续动作可选「下一镜首帧取上一镜实出末帧」，需等上一镜定稿，会影响并行制作，默认不用。

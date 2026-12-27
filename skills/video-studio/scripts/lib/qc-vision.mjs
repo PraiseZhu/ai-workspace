@@ -781,6 +781,7 @@ export function buildQuestions({
   suspiciousItems = [],
   programQuestions = [],
   endpointFiles = [],
+  seamFiles = [],
   extraRules = [],
   pureBlackNoCharacter = false,
 }) {
@@ -841,6 +842,12 @@ export function buildQuestions({
         question: '本镜纯黑过场与转场衔接是否平滑自然，没有转场破绽或画面跳变？',
       });
     }
+  }
+  for (const { cut, file } of seamFiles) {
+    add({
+      source: 'seams', kind: 'record', cut, file,
+      question: `对照 ${file}（上镜末帧｜下镜首帧），主体位置和动作是否连续？只记录，连续填 true，不连续填 false，items 留空，note 写依据。`,
+    });
   }
   if (endpointFiles.length) {
     add({
@@ -1027,6 +1034,24 @@ export function transitionFrames({ frameCount, fps, cuts = [], windowSec = 0.5 }
     for (let f = c - half; f < c + half; f += 1) if (f >= 0 && f < frameCount) set.add(f);
   }
   return [...set].sort((a, b) => a - b).map((f) => ({ frame: f, reasons: ['transition'], zoom: false }));
+}
+
+function writeSeamImages(stageDir, dir, decoded, inputs, items) {
+  const check = readAssembleCheckForMaster(dir, { inputs, items });
+  const files = [];
+  if (!check.valid || !Array.isArray(check.data.cut_points)) return files;
+  check.data.cut_points.forEach((point, index) => {
+    if (point?.seam?.same_scene !== true || !Number.isInteger(point.frame) ||
+        point.frame < 1 || point.frame >= decoded.frameCount) return;
+    const cut = index + 1;
+    const file = `reference-cut-${cut}.png`;
+    const pair = createImage(decoded.width * 2, decoded.height);
+    pasteImage(pair, frameImage(decoded, point.frame - 1), 0, 0);
+    pasteImage(pair, frameImage(decoded, point.frame), decoded.width, 0);
+    writePng(join(stageDir, file), pair);
+    files.push({ cut, file });
+  });
+  return files;
 }
 
 function endpointTriptych(ref, actual) {
@@ -1335,9 +1360,11 @@ export function buildQcPack({
       suspiciousItems: suspiciousIds,
       programQuestions,
       endpointFiles,
+      seamFiles: kind === 'transition' ? writeSeamImages(stageDir, dir, decodedVideo, inputs, keyItems) : [],
       extraRules: pageRule,
       pureBlackNoCharacter: pureBlackNoChar,
     });
+    const seamQuestions = questions.questions.filter(q => q.kind === 'record' && q.source === 'seams');
     let referenceSha = null;
     if (referenceName) {
       const refPath = join(stageDir, referenceName);
@@ -1367,6 +1394,7 @@ export function buildQcPack({
       canary: { item_id: keyItems.find((k) => k.source === 'canary').id, ...keyItems.find((k) => k.source === 'canary').canary },
       items: keyItems,
       question_ids: questions.questions.map((q) => q.id),
+      ...(seamQuestions.length && { seam_questions: seamQuestions.map(({ id, cut, file }) => ({ id, cut, file })) }),
       ...(endpointFiles.length && { endpoint_question: questions.questions.find(q => q.kind === 'record' && q.source === 'endpoints').id }),
       question_sources: Object.fromEntries(questions.questions.map((q) => [q.id, q.source])),
       // 新包要求答「不过」时写出 items（哪些条目不满足），合成结论时据此去掉只因对照图答「不过」的题
@@ -1486,7 +1514,7 @@ function schemaErrors(report, key) {
       const answered = new Map(report.answers.filter((a) => a && typeof a === 'object').map((a) => [a.id, a]));
       for (const q of qids) {
         const a = answered.get(q);
-        if (q === key.endpoint_question) continue;
+        if (q === key.endpoint_question || key.seam_questions?.some(item => item.id === q)) continue;
         if (!a) errors.push(`缺少题目回答：${q}`);
         else if (typeof a.pass !== 'boolean') errors.push(`题目 ${q} 的 pass 必须是 true/false`);
         else if (key.answer_items) {
@@ -2270,6 +2298,14 @@ export function synthesizeReport({
       }
     }
     for (const a of vision.answers || []) {
+      const seam = k.seam_questions?.find(q => q.id === a?.id);
+      if (seam) {
+        if (r !== voided?.target && typeof a.pass === 'boolean') {
+          (base.seams ??= []).push({ cut: seam.cut, file: seam.file, route: r.route,
+            question: a.id, pass: a.pass, note: a.note || '' });
+        }
+        continue;
+      }
       if (a?.id === k.endpoint_question && k.endpoint_question) {
         if (r !== voided?.target && typeof a.pass === 'boolean') {
           (base.endpoints ??= []).push({ route: r.route, question: a.id, pass: a.pass, note: a.note || '' });
