@@ -10,17 +10,34 @@ const known = values => value => values.includes(value);
 function interpret(raw) {
   const text = raw.trim();
   if (actions.includes(text)) return [text];
-  // Recognize a small local grammar. Quoted commands can never enable an action.
+  // Only accept explicit read-only directions outside a quote. Never treat
+  // quoted controls or their negations as new authorization state.
+  if (/没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/.test(text)) return ['ask'];
+  if (/[「」“”"'‘’《》`：:『』]|引用|转述|提议|据说|工单|写着/.test(text)) {
+    if (/^(?:请)?(?:只验证|仅验证)[，。]/.test(text)) return ['verify', 'read-only'];
+    const outside = text.replace(/「[^」]*」|“[^”]*”|『[^』]*』/g, '');
+    if (!/[「」“”『』]/.test(outside) && /(?:^|[，。])(?:我)?只(?:想|要|需|听).*?(?:分析|建议|讨论)/.test(outside)) {
+      return ['consult'];
+    }
+    return ['ask'];
+  }
+  if (/如果|假如|是否|吗|[？?]/.test(text) && /撤回|取消授权|暂停|开单|记录|验证/.test(text)) return ['ask'];
   if (/撤回|取消授权/.test(text)) return ['withdraw'];
   if (/只开.*单|只记录|仅记录/.test(text)) return ['record', 'hold'];
   if (/暂停|先停|先别动|不要执行/.test(text)) return ['hold'];
+  if (/^(?:请)?(?:只|仅)(?:检查|查看|核对|审查|看|评估)/.test(text)) return ['consult'];
   if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:$|[，。]|一下)/.test(text)) return ['verify', 'read-only'];
   if (/怎么|讨论|分析|咨询|建议|[？?]/.test(text)) return ['consult'];
-  if (/[「」“”"'‘’《》`：:『』]|引用|转述|提议|据说|工单|如果|假如|是否|吗/.test(text)) return ['ask'];
+  if (/如果|假如|是否|吗/.test(text)) return ['ask'];
   const body = text.replace(/(?:还是)?(?:先)?(?:别|不要)(?:发版|上线|发布)/g, '');
   const restrictions = body === text ? [] : ['no-release'];
   if (/不|别|勿|禁止|无需|暂缓|取消|未|没授权|等等|能否|可否|暂时|避免|拒绝|请勿|[;；]|提到|要求|写着|打算|考虑|先看|评估|确认|方案|建议|计划|之后再/.test(body)) return ['ask'];
-  if (/(?:发个?版|发布|上线|发到生产环境)[。！!]*$/.test(body)) return ['release', ...restrictions];
+  // A trailing release verb alone is not an instruction (e.g. a warning).
+  if (/^(?:请)?(?:立即|现在)?(?:发个?版|发布|上线)[。！!]*$/.test(body) ||
+      /^把[\p{L}\d]+版本发到生产环境[。！!]*$/u.test(body) ||
+      /^[\p{L}\d]+(?:修好|修复)后(?:顺手)?(?:发个?版|发布)[。！!]*$/u.test(body)) {
+    return ['release', ...restrictions];
+  }
   if (/^(?:恢复|继续)$|(?:可以|请)继续了?[，。！!]*$/.test(body)) return ['resume', ...restrictions];
   if (/^(?:修复|执行|实施)$|(?:把|帮我).*(?:修好|修了|修一下)(?:就行|呗)?[。！!]*$/.test(body)) return ['execute', ...restrictions];
   if (/^写稿$/.test(body)) return ['write'];
@@ -40,6 +57,15 @@ function latest(input, snapshots) {
   return state;
 }
 
+/**
+ * trustedFacts is a list of full snapshots from the original entry. Each binds
+ * requestId/projectKey to a unique target, targetVersion and operation (stable
+ * deliverable id across sources), owner alias or null, and a receipt status.
+ * current, unique and claimChecked require independent live confirmation.
+ * allowed is this request's scope, never a historical or project default.
+ * The entry must carry forward unresolved restrictions on every revision.
+ * candidate only permits the next preflight. It is neither a claim nor a grant.
+ */
 export function assess(input, trustedFacts = []) {
   const validation = validate(input);
   if (!validation.ok) return validation;
@@ -90,8 +116,9 @@ export function assess(input, trustedFacts = []) {
   if (action === 'execute' && /修/.test(input.intent)) {
     wanted = ['engineering'];
   }
-  if (input.requestedModes?.length && !input.requestedModes.every(m => wanted.includes(m))) {
-    block('mode-conflict');
+  if (input.requestedModes?.length && wanted.length) {
+    if (!input.requestedModes.every(m => wanted.includes(m))) block('mode-conflict');
+    else if (action === 'execute' || action === 'resume') wanted = [...input.requestedModes];
   }
   const plans = wanted.map(output => {
     const reasons = [...restrictions].filter(limit =>
@@ -111,6 +138,7 @@ export function assess(input, trustedFacts = []) {
     ok: true, action, deliveries, operationKey, owner, receipt, restrictions: [...restrictions],
     plans, needsAsk, modes: modes.length ? modes : wanted,
     decision: eligible ? (owner ? 'reuse' : 'candidate') : 'stop',
-    reconcile: receipt === 'unknown' && state?.mayReconcile === true && operationKey !== null,
+    reconcile: receipt === 'unknown' && state?.current === true && bound &&
+      state.mayReconcile === true && operationKey !== null,
   };
 }

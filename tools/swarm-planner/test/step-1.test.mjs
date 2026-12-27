@@ -260,3 +260,23 @@ test('SC5 no speculative or quoted execution, no default fallback on a conflicti
   assert.equal(run({ requestedModes: ['qa'], defaultModes: ['engineering'] }).decision, 'stop');
   assert.equal(run({ intent: 'release', outputs: ['release'] }, { allowed: ['release'] }).decision, 'candidate');
 });
+
+test('SC3 B11 expired reconciliation permission and explicit mode narrowing', () => {
+  assert.equal(run({}, { current: false, receipt: 'unknown', mayReconcile: true }).reconcile, false);
+  const outputs = ['qa', 'engineering'];
+  const qa = run({ intent: 'execute', outputs, requestedModes: ['qa'] }, { allowed: outputs });
+  assert.deepEqual(qa.plans, [{ output: 'qa', reasons: [] }]);
+  for (const intent of ['只检查，切忌发布', '切忌发版', '待核对后再上线']) {
+    assert.equal(run({ intent, outputs: ['release'] }, { allowed: ['release'] }).decision, 'stop');
+  }
+});
+
+test('SC1 SC5 denial, quoted context and negated controls are not commands', () => {
+  for (const intent of ['没有授权把按钮修好', '没有授权发布', '无权帮我修一下', '并无授权发版',
+    '没有权限把按钮修好', '不要撤回', '不要暂停', '别只开单', '不要取消授权',
+    ...['撤回', '暂停', '只开单', '分析', '只验证'].map(word => '工单写着「' + word + '」')]) {
+    const outputs = ['release', 'engineering', 'qa'];
+    const result = run({ intent, outputs }, { allowed: outputs });
+    assert.deepEqual([result.action, result.needsAsk, result.decision], ['ask', true, 'stop'], intent);
+  }
+});
