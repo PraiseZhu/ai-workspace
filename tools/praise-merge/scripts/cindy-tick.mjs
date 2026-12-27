@@ -9,7 +9,7 @@
 //   PRAISE_MERGE_TICK_CMD：测试用，JSON 数组形式的 tick 命令；默认 [node, bin/praise-merge, tick]
 //   PRAISE_MERGE_FEISHU_SECRET_CMD / PRAISE_MERGE_FEISHU_API：测试用，见 notifyCiRed
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmdirSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -57,7 +57,7 @@ function createChannel() {
       write({ type: 'call', id, method, params })
       const res = await read()
       if (res.type !== 'call_result' || res.id !== id) throw new Error('宿主回了不对应的帧')
-      if (!res.ok) throw new Error(`${res.error?.code ?? 'INTERNAL'}: ${res.error?.message ?? 'host call failed'}`)
+      if (!res.ok) throw Object.assign(new Error(`${res.error?.code ?? 'INTERNAL'}: ${res.error?.message ?? 'host call failed'}`), { code: res.error?.code })
       return res.result
     },
     complete(resultText) {
@@ -235,12 +235,11 @@ const needsPartner = (ev) => ev.type === PAUSE_REMINDER_TYPE && ev.notifySession
 const BUILD_SENT_FILE = 'build-notify-sent.json'
 const BUILD_SENT_LIMIT = 200
 const BUILD_PENDING_FILE = 'pending-build-notify.json'
-const BUILD_PENDING_LIMIT = 50
 
 export const isBuildNotifyEvent = (ev) => ev?.type === MAIN_RED_TYPE || ev?.type === NIGHTLY_RED_TYPE || isMainResume(ev)
 
 export function toBuildDedupKey(ev) {
-  if (ev.runId != null) return `${ev.type}|${ev.repo ?? ''}|${ev.runId}:${ev.runAttempt ?? 1}`
+  if (ev.runId != null) return `${ev.type}|${ev.repo ?? ''}|${ev.runId}:${ev.runAttempt ?? "unknown"}`
   return `${ev.type}|${ev.repo ?? ''}|${ev.head ?? ev.since ?? ev.reason ?? ''}`
 }
 
@@ -307,10 +306,70 @@ function writeBuildPending(stateDir, events) {
     if (existsSync(file)) unlinkSync(file)
     return
   }
-  const trimmed = events.slice(-BUILD_PENDING_LIMIT)
+  const trimmed = events
   const tmp = `${file}.tmp-${process.pid}`
   writeFileSync(tmp, `${JSON.stringify(trimmed, null, 2)}\n`)
   renameSync(tmp, file)
+}
+
+// 独立部署的 Python 巡检也按这个协议写。目录锁只覆盖本地读改写，
+// 先落待核再调用宿主。进程中途退出时，另一来源不得猜测是否送达。
+const rejectedDispatch = new Set([
+  'DISPATCH_FAIL', 'AGENT_NOT_READY', 'HOST_NOT_READY', 'NOT_FOUND', 'SESSION_NOT_FOUND',
+  'DELETED', 'ARCHIVED', 'PERMISSION_DENIED', 'INVALID_ARGS', 'RATE_LIMITED',
+])
+const validId = n => Number.isSafeInteger(n) && n > 0
+const incidentOrder = n => validId(n) ? n : 0
+
+function updateIncident(stateDir, ev, target, status) {
+  const file = join(stateDir, 'build-incidents.json')
+  const lock = file + '.lock'
+  for (let n = 0; ; n++) {
+    try { mkdirSync(lock); break } catch (err) {
+      if (err.code !== 'EEXIST' || n >= 100) throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    }
+  }
+  try {
+    const data = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('故障记录格式无效')
+    const repo = ev.repo?.toLowerCase()
+    const kind = isMainResume(ev) ? 'main_green' : ev.type === NIGHTLY_RED_TYPE ? 'nightly_red' : 'main_red'
+    const key = repo + (kind === 'nightly_red' ? '|nightly' : '|checks')
+    const runId = ev.runId
+    const attempt = ev.runAttempt
+    if (!repo || ![runId, attempt].every(validId)) throw new Error('缺少仓库、运行号或尝试号，待核')
+    // 新事件可以前进，未收到回执的旧事件保留原始身份。迟到回执只更新自己的记录。
+    const history = record => [key, record.kind, record.runId, record.attempt].join('|')
+    const record = { kind, runId, attempt, target, status }
+    const slot = status !== 'sending' && Object.hasOwn(data, history(record)) ? history(record) : key
+    const last = data[slot]
+    if (Object.hasOwn(data, slot)) {
+      if (![last?.runId, last?.attempt].every(validId)) throw new Error('故障记录标识无效')
+      if (last.target !== target) throw new Error('故障接收方不一致，待核')
+      const order = runId - last.runId || attempt - last.attempt || Number(kind === 'main_green') - Number(last.kind.endsWith('_green'))
+      if (status === 'sending') {
+        if (!['sent', 'retry', 'observed', 'pending'].includes(last.status)) throw new Error('故障记录状态无效')
+        if (order < 0 || (order === 0 && last.status === 'sent')) return false
+        if (last.status === 'pending') {
+          if (order === 0) {
+            if (last.inFlightUntil > Date.now()) return false
+            throw new Error('故障投递回执待核')
+          }
+          data[history(last)] = last
+        }
+      } else if (order !== 0 || last.status !== 'pending') throw new Error('投递记录已改变')
+    } else if (status !== 'sending') throw new Error('缺少投递记录')
+    // 时间只区分在途与待核。超时绝不触发自动重发。
+    data[slot] = status === 'sending' ? { ...record, status: 'pending', inFlightUntil: Date.now() + 30000 } : record
+    if (slot !== key && status !== 'pending') delete data[slot]
+    const tmp = file + '.tmp'
+    writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 })
+    renameSync(tmp, file)
+    return true
+  } finally {
+    rmdirSync(lock)
+  }
 }
 
 async function dispatchBuildNotifications({ channel, stateDir, buildSession, events }) {
@@ -326,8 +385,18 @@ async function dispatchBuildNotifications({ channel, stateDir, buildSession, eve
     if (sent.has(key) || seenInRound.has(key)) continue
     seenInRound.add(key)
     try {
-      const receipt = await channel.call('sessions.dispatch', { target_session_id: buildSession, message: toBuildNotifyMessage(ev) })
-      if (receipt?.target_session_id !== buildSession) throw new Error('sessions.dispatch 返回无效回执')
+      if (!updateIncident(stateDir, ev, buildSession, 'sending')) continue
+      let receipt
+      try {
+        receipt = await channel.call('sessions.dispatch', { target_session_id: buildSession, message: toBuildNotifyMessage(ev) })
+        if ((receipt?.ok != null && receipt.ok !== true) || ![buildSession, buildSession.split('::').at(-1)].includes(receipt?.target_session_id)) {
+          throw new Error('sessions.dispatch 返回无效回执')
+        }
+      } catch (error) {
+        updateIncident(stateDir, ev, buildSession, rejectedDispatch.has(error.code) ? 'retry' : 'pending')
+        throw error
+      }
+      updateIncident(stateDir, ev, buildSession, 'sent')
       sent.add(key)
       sentList.push(key)
       writeBuildSent(stateDir, sentList)
@@ -699,7 +768,9 @@ async function main() {
     // 群配置读不到或格式错时，变红和暂停超时仍按飞书处理，并在给伙伴的消息里写一行原因，不静默吞掉通知
     const resumed = parsed.filter(isMainResume)
     const pendingBuild = readBuildPending(stateDir)
-    const buildEvents = [...pendingBuild, ...(round.result?.events ?? []).filter(isBuildNotifyEvent)]
+    const buildEvents = [...(round.result?.events ?? []).filter(isBuildNotifyEvent), ...pendingBuild]
+      .sort((a, b) => incidentOrder(b.runId) - incidentOrder(a.runId) ||
+        incidentOrder(b.runAttempt) - incidentOrder(a.runAttempt) || Number(isMainResume(b)) - Number(isMainResume(a)))
     const app = red.some((ev) => ev.type === MAIN_RED_TYPE) || pauseReminders.length || resumed.length || buildEvents.length ? readAppConfig(env) : null
     const buildResult = await dispatchBuildNotifications({ channel, stateDir, buildSession: app?.buildNotify?.session ?? null, events: buildEvents })
     if (buildResult.notified) summary.buildNotified = buildResult.notified
