@@ -1938,7 +1938,7 @@ export function synthesizeReport({
 } = {}) {
   const dir = resolve(filmDir);
   const att = Number(attempt);
-  const lib = libDir || resolveVideoLibraryDir({ env, configPath });
+  const lib = resolveVideoLibraryDir({ libDir, env, configPath });
   const modernProduction = hasProduction(dir, { env, configPath });
   const legacyDualQc = modernProduction && hasLegacyDualQc(dir, { env, configPath });
   const modern = modernProduction && !legacyDualQc;

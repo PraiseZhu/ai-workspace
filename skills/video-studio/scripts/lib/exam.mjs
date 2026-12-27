@@ -364,7 +364,7 @@ export function runProgramExam({ suite, env = process.env, configPath } = {}) {
   const testedAt = new Date().toISOString();
 
   if (suite === 'grain') {
-    const thr = loadThresholds({ env, configPath }).thresholds.grain || {};
+    const thr = loadThresholds({ libDir, env, configPath }).thresholds.grain || {};
     const scored = s.items.map((item) => {
       const res = computeGrainScore(manifestItemPath(libDir, item), {
         targetWidth: thr.target_width ?? 2048,
@@ -424,7 +424,7 @@ export function runProgramExam({ suite, env = process.env, configPath } = {}) {
   const recall = expected > 0 ? found / expected : 1;
   const passed = recall === 1 && fp <= cfg.max_false_positive && eventsFound === eventsExpected;
   const status = passed ? 'trusted' : 'untrusted';
-  const defaults = loadThresholds({ env, configPath }).thresholds;
+  const defaults = loadThresholds({ libDir, env, configPath }).thresholds;
   updateThresholds(libDir, (t) => applyMotionCalibration(t, defaults, { status, testedAt }));
   const entry = setSuiteResult(libDir, suite, cfg, {
     status,

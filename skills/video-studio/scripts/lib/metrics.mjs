@@ -217,7 +217,10 @@ export function computeMetrics(
   if (write && resolvedLib) {
     const metricsFile = join(resolvedLib, 'data', 'metrics.jsonl');
     mkdirSync(dirname(metricsFile), { recursive: true });
-    appendFileSync(metricsFile, `${JSON.stringify(result)}\n`, 'utf8');
+    const previous = env.VIDEO_STUDIO_LIBRARY_MIGRATION?.trim() && existsSync(metricsFile)
+      ? readFileSync(metricsFile) : null;
+    const separator = previous?.length && previous.at(-1) !== 10 ? '\n' : '';
+    appendFileSync(metricsFile, separator + JSON.stringify(result) + '\n', 'utf8');
     result.written_to = metricsFile;
   }
 
