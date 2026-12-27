@@ -199,6 +199,7 @@ export function ghRunner(
     timeout,
     onCoreRemaining,
     owner = process.env.APPROVE_EXEC_OWNER || DEFAULT_OWNER,
+    externalPullReads = false,
     retry = {},
   } = {},
 ) {
@@ -226,7 +227,10 @@ export function ghRunner(
     const includeHeaders = onCoreRemaining && args[0] === 'api';
     const command = includeHeaders ? [...args, '--include'] : args;
     const targetOwner = githubOwner(args, owner);
-    const env = ghAppEnv(targetOwner, { write: writesGitHub(args) });
+    // 只给跨组织的 PR 只读接口使用现有的外仓身份选择，写操作沿用严格 App 身份。
+    const externalPull = externalPullReads && canRetry && targetOwner.toLowerCase() !== owner.toLowerCase()
+      && /^repos\/[\w.-]+\/[\w.-]+\/pulls(?:\?|\/\d+(?:\/files\?|$))/.test(args[1]);
+    const env = externalPull ? ghEnvFor(targetOwner) : ghAppEnv(targetOwner, { write: writesGitHub(args) });
     for (let attempt = 0; ; attempt++) {
       /** @type {import('node:child_process').ExecFileSyncOptionsWithStringEncoding} */
       const options = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 };

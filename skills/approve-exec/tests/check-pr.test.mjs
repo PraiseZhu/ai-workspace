@@ -643,6 +643,7 @@ function repoMergeFixture(repo, {
       body: `任务 issue：${itemRef}`,
       ...pr,
     },
+    [`api repos/${repo}/issues/${issueNum}`]: { body: '> 独立 issue' },
     [`api repos/${repo}/issues/${issueNum}/comments?per_page=100&page=1`]: events.map((e, i) => ({
       id: 200 + i,
       user: { login: LOGIN },

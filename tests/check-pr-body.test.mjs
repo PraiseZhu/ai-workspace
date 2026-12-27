@@ -570,3 +570,42 @@ test('#420 set 拒绝文字、验证层、其他行、编号或证据破坏表�
     assert.equal(result.stdout, '');
   }
 });
+
+test('SC5 当前与上游 PR 都从声明仓读取，没声明时拒绝跨仓刷新', () => {
+  const dir = resolve(scratch, 'cross');
+  mkdirSync(dir);
+  const ref = 'example-org/demo#1';
+  const dep = 'example-org/demo#9';
+  const declaration = 'PR 在 team/product，从 author/product 提，指向 main';
+  const original = readFileSync('templates/examples/price-issue.md','utf8').replace('无，随时可开工',dep+' 先合');
+  const task = original.replace('PR 指向 main',declaration);
+  const mock = `#!/usr/bin/env node
+const [kind,action,num,flag,repo] = process.argv.slice(2);
+const {task,dep,ref,declaration,source} = JSON.parse(process.env.CROSS_FIXTURE);
+const issue = {body:task,createdAt:'2030-01-01T00:00:00Z',lastEditedAt:null,userContentEdits:{nodes:[],totalCount:0}};
+const pull = {number:Number(num),state:'OPEN',body:'任务 issue：'+(num==='9'?dep:ref),baseRefName:'main',
+  headRefOid:'a'.repeat(40),headRepositoryOwner:{login:source},headRepository:{name:'product'},author:{login:'PraiseZhu'}};
+const emit = data => console.log(JSON.stringify(data));
+if (kind==='api' && action==='graphql') emit({data:{repository:{issue}}});
+else if (kind==='issue') emit(num==='1'?issue:{body:'> 独立 issue（'+declaration+'）',state:'OPEN'});
+else if (kind==='api' && action.includes('example-org/demo/issues/9/timeline')) {
+  emit([[{source:{issue:{number:9,pull_request:{url:'pull'},body:'任务 issue：'+dep,repository_url:'https://api.github.com/repos/team/product'}}}]]);
+} else if (kind==='pr' && repo==='team/product') emit(pull);
+else process.exit(2);
+`;
+  writeFileSync(join(dir,'gh'),mock,{mode:0o700});
+  const run = (args,body=task,source='author') => spawnSync('python3',['scripts/gates/pr-body.py','make',ref,...args],
+    {encoding:'utf8',env:{...process.env,PATH:dir+delimiter+process.env.PATH,
+      CROSS_FIXTURE:JSON.stringify({task:body,dep,ref,declaration,source})}});
+  const draft = run([]);
+  assert.equal(draft.status,0,draft.stderr);
+  assert.match(draft.stdout,/team\/product#9/);
+  const file = join(dir,'draft');
+  writeFileSync(file,draft.stdout);
+  const args = ['--refresh',file,'--pr','team/product#77'];
+  const refreshed = run(args);
+  assert.equal(refreshed.status,0,refreshed.stderr);
+  assert.match(refreshed.stdout,/验收版本：/);
+  assert.match(run(args,original).stderr,/--pr 须在线/);
+  assert.match(run(args,task,'other').stderr,/来源仓或作者不符/);
+});

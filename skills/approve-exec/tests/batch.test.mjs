@@ -2485,6 +2485,7 @@ function siblingTargets(a, b, { otherRepo, file = 'README.md' } = {}) {
   const fixture = parentFixture();
   const children = fixture[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
   children.length = 2;
+  for (const repo of ['o/a', 'o/b', 'PraiseZhu/panoptes']) fixture[openPullsKey().replace(REPO, repo)] = [];
   for (const [i, issue] of children.entries()) {
     issue.body = childBody({scope: ['- `'+file+'`：改动']})
       .replace('PR 指向 main', i ? b : a) + '\n## 真实环境\n不涉及：本地\n';

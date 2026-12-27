@@ -4151,3 +4151,19 @@ test('看板只返回撤销状态，不产生高影响授权', async () => {
     assert.deepEqual(checkDispatchAuthorization('## 授权单\n' + JSON.stringify(sheet)), { revoked });
   }
 });
+
+test('SC7 独立单或任一子单的 PR 仓不在授权内时整单排除', () => {
+  for (const repo of ['makecindy/cindy','xindong/mivo-canvas-plugin','other-org/demo',null]) {
+    for (const root of [true,false]) {
+      const body = '> 独立 issue · 对应 1 个 PR（' + (repo ? 'PR 在 '+repo : 'PR 指向 main') + '）';
+      const item = root ? makeBoardItem() : makeBoardItem({title:'独立任务', kind:null, labels:[], body});
+      const result = selectCandidates([item], {
+        readCharter: () => ({ok:true, charter:null}),
+        readBatchStatus: ref => ({ok:true, items:[{ref:root?'PraiseZhu/ai-workspace#501':ref,
+          state:'dispatchable', ...(root && repo ? {pr_repo:repo} : {})}]}),
+      });
+      assert.equal(result.candidates.length, repo ? 0 : 1);
+      if (repo) assert.equal(result.excluded[0].reason, 'repo_excluded');
+    }
+  }
+});

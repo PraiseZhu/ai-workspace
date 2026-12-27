@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { AGY_RULE_HINT } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { checkSplit, splitRow, SPLIT_FROM } from './lib/split-check.mjs';
-import { dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
+import { dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, pullDeclaration, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit } from './event.mjs';
@@ -276,17 +276,21 @@ export function selectBriefDevice({
 }
 
 /** 某仓开着的 PR → { "<ref>": [{number, draft}] }，按正文里「任务 issue：<ref>」一行归到子 issue。 */
-export function selectOpenTaskPrs(gh, repo) {
+export function selectOpenTaskPrs(gh, repo, { external = false } = {}) {
+  // 大型上游可能有数千个开放 PR。分页读完才可判定唯一，达到上限仍拒绝。
+  const maxPages = external ? 100 : OPEN_PR_PAGES;
   const byRef = {};
-  for (let page = 1; page <= OPEN_PR_PAGES; page++) {
+  for (let page = 1; page <= maxPages; page++) {
     const batch = gh(['api', `repos/${repo}/pulls?state=open&per_page=100&page=${page}`]);
     if (!Array.isArray(batch)) reject(`读 ${repo} 开着的 PR 返回的不是数组（第 ${page} 页）`);
     for (const pr of batch) {
+      const refs = taskRefs(pr.body);
       for (const line of String(pr.body ?? '').split('\n')) {
         const m = /^任务 issue：(\S+#\d+)$/.exec(line.trim());
         if (m) {
           const taskPr = { number: pr.number, ...(pr.head?.sha ? { head: pr.head.sha } : {}), draft: pr.draft === true, ...(pr.user ? { author: pr.user.login } : {}) };
           Object.defineProperties(taskPr, {
+            uniqueTask: {value: refs.length === 1 && refs[0] === m[1]},
             sourceRepo: {value:pr.head?.repo?.full_name},
             branch: {value:pr.head?.ref}, base: {value:pr.base?.ref},
           });
@@ -296,7 +300,26 @@ export function selectOpenTaskPrs(gh, repo) {
     }
     if (batch.length < 100) return byRef;
   }
-  reject(`${repo} 开着的 PR 超过 ${OPEN_PR_PAGES * 100} 个，无法确认哪些子 issue 已经有 PR`);
+  reject(`${repo} 开着的 PR 超过 ${maxPages * 100} 个，无法确认哪些子 issue 已经有 PR`);
+}
+
+// 只有声明了 PR 仓才额外核对来源、作者和唯一任务行。
+export function declaredPullMatches(pr, target, ref, login) {
+  const refs = taskRefs(pr.body);
+  return refs.length === 1 && refs[0] === ref && pr.user?.login && authorAllowed(pr.user, login)
+    && pr.head?.repo?.full_name?.toLowerCase() === (target.source_repo ?? target.pr_repo).toLowerCase();
+}
+
+export function taskPulls(ref, issue, openPrsFor, login) {
+  const { repo } = parseIssueRef(ref);
+  const target = pullDeclaration(issue.body);
+  const pullRepo = target.pr_repo ?? repo;
+  const rows = openPrsFor(pullRepo, { external: pullRepo.toLowerCase() !== repo.toLowerCase() })[ref] ?? [];
+  if (!target.pr_repo) return { prs: rows, repo };
+  const source = (target.source_repo ?? pullRepo).toLowerCase();
+  const prs = rows.filter(p => p.uniqueTask && p.author && authorAllowed(p.author, login)
+    && p.sourceRepo?.toLowerCase() === source);
+  return { prs, repo: target.pr_repo, declared: true, mismatch: rows.length > 0 && !prs.length };
 }
 
 // early start
@@ -317,8 +340,10 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
   if (item.unverified_merge) return block('无法核实已声明合入的依赖');
   const ups = [];
   for (const dep of item.waiting_on ?? []) {
-    const { repo } = parseIssueRef(dep);
-    const prs = openPrsFor(repo)[dep] ?? [];
+    const { repo, number } = parseIssueRef(dep);
+    const task = readIssue(gh, repo, number);
+    const { prs, declared, mismatch, repo: pullRepo } = taskPulls(dep, task, openPrsFor, login);
+    if (mismatch) return block(dep + ' PR 来源不明或不同仓');
     if (item.wait_for_merge?.includes(dep)) return block(dep + ' 明确要求等合入后开工');
     if (!prs.length && item.order_only?.includes(dep)) {
       item.reason = dep + ' 没有开放 PR';
@@ -328,18 +353,17 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
     if (prs.length !== 1) return block(dep + ' 有 ' + prs.length + ' 个开放 PR，无法唯一定位');
     const { number: pr, head, author, sourceRepo } = prs[0];
     if (!author || !authorAllowed(author, login)) return block(dep + ' PR 作者不明或不可信');
-    if (sourceRepo?.toLowerCase() !== repo.toLowerCase() || repo.toLowerCase() !== parseIssueRef(item.ref).repo.toLowerCase()) {
+    if (!declared && (sourceRepo?.toLowerCase() !== repo.toLowerCase() || repo.toLowerCase() !== parseIssueRef(item.ref).repo.toLowerCase())) {
       return block(dep + ' PR 来源不明或不同仓');
     }
     if (!item.release && prs[0].base) {
-      const task = readIssue(gh, repo, parseIssueRef(dep).number);
       const expected = parseHeader(splitSections(task.body ?? ''), repo).base_ref ?? 'main';
       if (prs[0].base !== expected || task.state !== 'open') return block(dep + ' 目标分支或任务状态变化');
     }
     if (item.backports?.includes(dep)) {
       if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return block(dep + ' 缺回补提交');
       try {
-        const current = gh(['api', `repos/${repo}/pulls/${pr}`]);
+        const current = gh(['api', `repos/${pullRepo}/pulls/${pr}`]);
         if (current.state !== 'open' || current.head?.sha !== head) return block(dep + ' 回补提交已变化');
       } catch {
         return block(dep + ' 无法核实回补提交');
@@ -382,8 +406,8 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
     const { repo, number } = parseIssueRef(dep);
     const merged = new Set();
     const issue = readIssue(gh, repo, number);
-    const declared = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(String(issue.body ?? '').trim().split(/\r?\n/)[0]);
-    const allowed = [repo, declared?.[1]].filter(Boolean).map(name => name.toLowerCase());
+    const declaration = pullDeclaration(issue.body);
+    const allowed = [(declaration.pr_repo ?? repo).toLowerCase()];
     if (issue.state === 'open' || issue.state_reason === 'not_planned') return {ok:false,head:null};
     if (issue.pull_request) {
       const detail = gh(['api', `repos/${repo}/pulls/${number}`]);
@@ -401,6 +425,7 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
         const source = pr.repository_url.split('/').slice(-2).join('/');
         const detail = gh(['api', `repos/${source}/pulls/${pr.number}`]);
         if (!detail?.merged || !/^[a-f0-9]{40}$/i.test(detail.merge_commit_sha)) return { ok: false, head: null };
+        if (declaration.pr_repo && !declaredPullMatches(detail, declaration, dep, ghAuthors(gh))) continue;
         if (detail.body != null && !taskRefs(detail.body).some(r => r.toLowerCase() === dep.toLowerCase())) continue;
         const target = parseHeader(splitSections(issue.body ?? ''), source).base_ref;
         if (detail.base?.ref && (target ?? 'main') !== detail.base.ref) continue;
@@ -410,7 +435,7 @@ export function upstreamReview(gh, dependencies, events, currentHead = null, prN
       if (page === OPEN_PR_PAGES) reject('无法完整核实上游合入记录');
     }
     if (!merged.size) {
-      if (issue.pull_request || issue.state !== 'closed' || issue.state_reason !== 'completed' ||
+      if (declaration.pr_repo || issue.pull_request || issue.state !== 'closed' || issue.state_reason !== 'completed' ||
           typeof issue.closed_at !== 'string' || !Number.isFinite(Date.parse(issue.closed_at))) {
         return { ok: false, head: null };
       }
@@ -475,7 +500,7 @@ export function selectDepStatus(gh, depRef, openPrsFor, completed) {
   const issue = readIssue(gh, repo, number);
   if (issue.state !== 'closed') return { ref, ok: false, reason: 'open' };
   if (issue.state_reason === 'not_planned') return { ref, ok: false, reason: 'not_planned' };
-  if ((openPrsFor(repo)[ref] ?? []).length) return { ref, ok: false, reason: 'open_pr' };
+  if (taskPulls(ref, issue, openPrsFor, ghAuthors(gh)).prs.length) return { ref, ok: false, reason: 'open_pr' };
   return { ref, ok: true };
 }
 
@@ -485,7 +510,8 @@ export const STATES = ['done', 'in_progress', 'needs_owner', 'dispatchable', 'ne
 export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false, earlyAllowed = false }) {
   const base = { ref, title: issue.title, url: issue.html_url ?? null };
   const { repo, number } = parseIssueRef(ref);
-  const prs = openPrsFor(repo)[ref] ?? [];
+  const { prs, declared, repo: pullRepo } = taskPulls(ref, issue, openPrsFor, login);
+  if (declared) base.pr_repo = pullRepo;
   if (issue.state === 'closed') {
     // issue 关了但 PR 还开着：不算合入，不放行依赖、不归档会话。
     if (prs.length) {
@@ -578,17 +604,23 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false,
   return { ...base, state: 'dispatchable', reason: '依赖都已合入，可以开工' };
 }
 
-export function batchStatus({ gh, issueRef, owner = undefined }) {
+export function batchStatus({ gh, issueRef, owner = undefined, allowPullRepo = null }) {
   const { root, children } = readRoot(gh, issueRef);
   if (!children.length && /^\[总\]/.test(root.issue.title ?? '')) reject(`${root.ref} 是总 issue 却没有挂子 issue：先「开 issue」把子 issue 挂上`);
   videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo);
   const parent = declaredParent(root.issue.body, root.repo);
   const sources = children.length ? children : [{ repo: root.repo, issue: root.issue }];
+  if (allowPullRepo) {
+    for (const { issue } of sources) {
+      const { pr_repo } = pullDeclaration(issue.body);
+      if (pr_repo && !allowPullRepo(pr_repo)) return { items: [{ pr_repo, state: 'repo_excluded' }] };
+    }
+  }
   const login = ghAuthors(gh, owner);
   const openByRepo = new Map();
-  const openPrsFor = (repo) => {
+  const openPrsFor = (repo, options) => {
     const key = repo.toLowerCase();
-    if (!openByRepo.has(key)) openByRepo.set(key, selectOpenTaskPrs(gh, repo));
+    if (!openByRepo.has(key)) openByRepo.set(key, selectOpenTaskPrs(gh, repo, options));
     return openByRepo.get(key);
   };
   const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
@@ -651,7 +683,7 @@ export function batchStatus({ gh, issueRef, owner = undefined }) {
     to_archive: items.flatMap((i) => (i.sessions_to_archive ?? []).map((session) => ({ ref: i.ref, session }))),
     // lead 把自己派出的会话开的 PR 都挂到自己会话顶上；重复 attach 无副作用。
     to_attach: items.filter((i) => ['in_progress', 'needs_owner'].includes(i.state))
-      .flatMap((i) => (i.prs ?? []).map((pr) => ({ repo: parseIssueRef(i.ref).repo, number: pr.number }))),
+      .flatMap((i) => (i.prs ?? []).map((pr) => ({ repo: i.pr_repo ?? parseIssueRef(i.ref).repo, number: pr.number }))),
     all_done: items.every((i) => i.state === 'done'),
     summary: Object.fromEntries(STATES.map((s) => [s, count(s)])),
   };
@@ -775,7 +807,7 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
   }
   const issue = readIssue(gh, repo, number);
   if (issue.state === 'closed') reject(`${ref} 已关闭，不用再派`);
-  const prs = selectOpenTaskPrs(gh, repo)[ref] ?? [];
+  const { prs } = taskPulls(ref, issue, (r, options) => selectOpenTaskPrs(gh, r, options), ghAuthors(gh));
   if (prs.length > 1) reject(`${ref} 有 ${prs.length} 个开着的 PR（${prs.map((p) => `#${p.number}`).join('、')}）：一个子 issue 只能有一个 PR，先关掉多余的再派`);
   const openPr = prs[0]?.number ?? null;
   let header;
@@ -996,9 +1028,13 @@ export function claim({ remoteRunner, requireReceipts = false, takeover = false,
     if (earlyStart && !status.early_allowed) reject('章程未允许预开工');
     early = status.early_dispatchable.includes(ref) || item?.review_required === true;
     if (early && item?.early_upstreams && !item.release && !videoHeader(task.body)) {
-      const byRef = selectOpenTaskPrs(gh, target.repo);
+      const byRepo = new Map();
       drafts = item.early_upstreams.map(up => {
-        const rows = byRef[up.ref] ?? [];
+        const { repo, number } = parseIssueRef(up.ref);
+        const { prs: rows } = taskPulls(up.ref, readIssue(gh, repo, number), (r, options) => {
+          if (!byRepo.has(r)) byRepo.set(r, selectOpenTaskPrs(gh, r, options));
+          return byRepo.get(r);
+        }, login);
         if (rows.length !== 1 || rows[0].number !== up.pr || rows[0].head !== up.head) reject('预开工草稿变化，请重新核实');
         return {ref:up.ref, pr:up.pr, version:draftVersion(rows[0])};
       });
@@ -1313,7 +1349,7 @@ export function markSc({ gh, issueRef, sc }) {
 export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const [cmd] = args._;
-  const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { owner: typeof args.owner === 'string' ? args.owner : undefined });
+  const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { externalPullReads: true, owner: typeof args.owner === 'string' ? args.owner : undefined });
   const now = typeof args.now === 'string' ? args.now : nowIso();
   try {
     let out;

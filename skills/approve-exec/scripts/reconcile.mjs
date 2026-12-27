@@ -23,7 +23,7 @@ import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
 import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
-import { BatchError, draftVersion, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
+import { BatchError, draftVersion, taskPulls, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
 
 export class ReconcileError extends Error {}
 const reject = (msg) => { throw new ReconcileError(msg); };
@@ -292,14 +292,20 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         }
         const pending = [], reviews = [], problems = [], updates = [];
         const open = new Map();
-        const pulls = r => {
-          if (!open.has(r)) open.set(r, selectOpenTaskPrs(memoGh, r));
+        const pulls = (r, options) => {
+          if (!open.has(r)) open.set(r, selectOpenTaskPrs(memoGh, r, options));
           return open.get(r);
         };
         for (const dep of required) {
           const status = selectDepStatus(memoGh, dep, pulls, deps.completed);
           if (!status.ok) {
-            const rows = pulls(parseIssueRef(dep).repo)[dep] ?? [];
+            const upstream = parseIssueRef(dep);
+            const upstreamTask = readIssue(memoGh, upstream.repo, upstream.number);
+            const { prs: rows, declared, mismatch } = taskPulls(dep, upstreamTask, pulls, ghAuthors(memoGh));
+            if (mismatch) {
+              problems.push(dep + ' 草稿来源或分支变化，请核实');
+              continue;
+            }
             const original = assigned.drafts?.find(d => d.ref === dep);
             const [pull] = rows;
             if (status.reason !== 'open' || rows.length > 1 || (original && original.pr !== pull?.number)) {
@@ -310,7 +316,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
               pending.push(dep);
               if (pull && assigned.drafts && draftVersion(pull) !== original?.version) {
                 if (!pull.author || !authorAllowed(pull.author, ghAuthors(memoGh)) ||
-                    pull.sourceRepo?.toLowerCase() !== repo.toLowerCase() || !pull.branch || !pull.head ||
+                    (!declared && pull.sourceRepo?.toLowerCase() !== repo.toLowerCase()) || !pull.branch || !pull.head ||
                     pull.base !== base) problems.push(dep + ' 草稿来源或分支变化，请核实');
                 else updates.push({dep,pr:pull.number,version:draftVersion(pull)});
               }
@@ -782,7 +788,7 @@ export function main(argv = process.argv.slice(2)) {
       for (const installationOwner of installationOwners) {
         let remaining = Infinity;
         const { gh, calls } = countGhCalls(ghRunner(fixture, {
-          timeout,
+          externalPullReads: true, timeout,
           ...(installationOwner ? { owner: installationOwner } : {}),
           onCoreRemaining: (value) => { remaining = value; },
         }));
@@ -851,7 +857,7 @@ export function main(argv = process.argv.slice(2)) {
       const charter = typeof args.charter === 'string' ? toCharter(JSON.parse(readFileSync(args.charter, 'utf8'))) : undefined;
       facts = toFacts(data, args.at, { charter });
     } else if (typeof args.root === 'string') {
-      facts = readFacts({ gh: ghRunner(fixture, { owner: typeof args.owner === 'string' ? args.owner : undefined }), rootRef: args.root, now });
+      facts = readFacts({ gh: ghRunner(fixture, { externalPullReads: true, owner: typeof args.owner === 'string' ? args.owner : undefined }), rootRef: args.root, now });
     } else reject('要填 --root <owner/repo#号>、--replay <回放文件> --at <ISO> 或 --roots-from-search');
     const out = args.report === true ? { ok: true, root: facts.root, markdown: toReport(facts).markdown } : reconcile(facts);
     process.stdout.write(`${JSON.stringify(out)}\n`);
