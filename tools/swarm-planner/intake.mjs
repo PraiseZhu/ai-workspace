@@ -86,11 +86,12 @@ function isWithdrawal(part) {
   // second predicate (撤回授权失败后重新申请).
   const modifier = object[1].trim();
   const name = modifier.slice(modifier.lastIndexOf('的') + 1).trim();
-  if (!name || name === '…') return true;
-  if (/授权|许可|批准|申请|指令|请求/.test(name)) return false;
-  const predicate = /(?:不|未|没|无[需须法]|已|被|遭|获|需要|须|必须|可以|允许|拒绝|失败|取消|成功|正在|并非)/;
-  if (predicate.test(name)) return false;
-  return /^[\p{L}\d_-]+$/u.test(name);
+  if (!name || /^(?:…|该|本次|刚才|上次|之前|这次|原|[a-zA-Z0-9_-]+)$/.test(name)) return true;
+  if (isObject(name)) return true;
+  const task = /^(.*?)(修复|改造|上线|发版|发布|执行|部署|修改|开发|测试|迁移|同步|退款|续费|导入|导出)$/u.exec(name);
+  if (!task) return false;
+  const subject = task[1];
+  return !subject || /^(?:自动|手动|批量|定时|…)$/.test(subject) || isObject(subject);
 }
 
 function isPause(part) {
