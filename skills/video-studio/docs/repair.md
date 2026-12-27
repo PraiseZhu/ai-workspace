@@ -109,3 +109,14 @@ node scripts/vs.mjs plan --film <片子目录> [--lib <资料库目录>] [--json
 负责人承接时登记原任务、作品族、版本与预期镜头。交付照常进行，结算缺口单独列出。恢复时先比对原回执，仅补合法缺项，不重新生成。未登记且没有回执时覆盖情况未知。
 
 发现反例、终版否定、授权变化或来源不可核时，立即暂停相关方法。撤销用新记录指向原事件，保留受影响的引用供局部复核。已有交片保持原样，只复核受影响镜头及相邻接缝。制作前重新读取授权和依据，离线或冲突时去掉建议。拒用建议不计失败。
+
+图片入口为 `node scripts/visual-feedback.mjs preview --stdin --json`（工作台根目录），record 和 reconcile 仅加 --commit 才写。输入示例见 tests/fixtures/director/replay.json 的 event。open 改用 shot=all、expected 镜头数组、outcome=unknown。撤销用 phase=superseded、outcome=withdrawn，supersedes 填被撤事件编号。只允许标识符，不传路径或提示词。
+
+负责人进程用 VISUAL_FEEDBACK_AUTHORITY 指向本人独占可读的授权 JSON。仅从受信宿主提供 scope、task、family、revision、origin、role=coordinator、intent=execute、allowed、online、expires（毫秒）、view 和 current（audience 为项目，version 为授权版本）。local 和 library 是分开的专用绝对目录，禁止放进工程、公开索引或镜头输出。仅确认单写端和文件系统支持排他发布后开启 writer、atomic。私库另需 privateScope、migrationVerified、read 或 write。mode 默认 off，shadow 只比较，suggest 才允许建议。
+
+召回输入含 view、version（本包指纹）和 conditions（见 replay.json）。宿主按包绑定 packageVersion，按结算 event_id 在 sources 提供当前 verified、task、family、revision、origin、method、conditions、receipts 与单变量复核 singleVerified。origin 保持原片身份，拆镜、改名和改画幅不得另编号。由宿主实时重读授权文件，图片走 feedback.target 与 loadAuthority，视频走 shot.recall 与 loadAuthority。禁止缓存上次建议。仅支持接触、连续性、声画和对比度四种检查，未知方法保留观察，不输出参数。
+
+导演附录回归映射（tests 下）：
+- director-evidence.test.mjs、learn.test.mjs、plan.test.mjs 覆盖 01–06、08、13、15、26。
+- director-shot.test.mjs 覆盖 07、09–11、18、22–24、27、29。
+- director-close.test.mjs、director-recall.test.mjs 及工作台 scripts/visual-feedback.test.mjs 覆盖 12–14、16–25、28–30。
