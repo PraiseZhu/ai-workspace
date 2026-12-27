@@ -70,7 +70,7 @@ async function cases() {
     }
   });
 
-  test('SC1 SC4 L02 direct, sole lead and device-specific pin readback', () => {
+  test('SC1 SC2 SC4 L02 direct, sole lead and device-specific pin readback', () => {
     assert.equal(plan(direct).pin_action.pin_new_lead, false);
     assert.equal(plan(lead).request.title, 'lead-调整导出丨0331');
     assert.equal(plan(lead).pin_action.verify_tool, 'get_task_digest');
@@ -91,6 +91,20 @@ async function cases() {
     const binding = { lead: 'parent', leadDevice: device, leadDigest: JSON.stringify(leadDigest), config };
     assert.equal(plan(child, binding).request.project_path, path);
     assert.equal(plan(child, { ...binding, lead: 'other' }).action, 'stop');
+
+    for (const stage of [direct, child]) {
+      const receipt = { ...observed, role: stage.role };
+      const read = observation => plan(stage, { ...binding, createdId: 'new', observation });
+      assert.equal(read(receipt).action, 'claim-ready', stage.role);
+      assert.equal(read({ ...receipt, pinned: true }).action, 'stop', stage.role + ' pinned');
+      delete receipt.pinned;
+      assert.equal(read(receipt).action, 'stop', stage.role + ' missing pin');
+    }
+
+    // Keep the stage and project aligned. Only the builder's selection differs.
+    assert.equal(plan({ ...child, route: config.modelGroups.ui }, binding).action, 'stop', 'child route');
+    const otherDevice = { ...config, executionDevice: 'b'.repeat(64) };
+    assert.equal(plan(child, { ...binding, config: otherDevice }).action, 'stop', 'child device');
   });
 
   test('SC2 SC4 L03 verified project, visibility and worker containment', () => {
