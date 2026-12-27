@@ -16,8 +16,11 @@ function interpret(raw) {
   const parts = outside.replace(/[。！!]+$/, '').split(/[，,。；;]/).map(p => p.trim());
   const limits = [];
   for (const part of parts) {
-    if (/^(?:我|请)?(?:撤回|取消授权)[^？?吗]*$/.test(part)) limits.push('revoked');
-    if (/^(?:且|先)?(?:暂停|先停|先别动|先别跑|暂缓|不要执行)[^？?吗]*$/.test(part)) limits.push('hold');
+    if (/^(?:我|请)?(?:撤回|取消授权)/.test(part) && !ambiguous(part, 0, [part])) limits.push('revoked');
+    // Collect restraints independently: uncertainty in a later clause must
+    // stop execution without losing a request to pause the current work.
+    if (/暂停|先停|先别动|先别跑|暂缓|不要执行/.test(part) &&
+        !/[？?吗]|(?:不要|别|勿)暂停/.test(part)) limits.push('hold');
   }
   const commands = parts.filter(part => {
     if (!/^(?:还是)?(?:先)?(?:别|不要|禁止|不许|不得)(?:发版|上线|发布)$/.test(part)) return true;
@@ -32,11 +35,9 @@ function interpret(raw) {
   if (actions.includes(body)) return result(body);
   if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?$/.test(body)) return result('verify');
   if (/讨论|分析|咨询|建议/.test(body)) return result('consult');
-  const pause = /暂停|先停|先别动|不要执行/.test(body);
-  if (pause && !limits.includes('hold')) limits.push('hold');
   if (/^(?:我|请)?(?:撤回|取消授权)/.test(body)) return result('withdraw');
   if (/(?:只|仅)(?:开|建|提)(?:个|一张)?单|只记录|仅记录/.test(body)) return result('record');
-  if (pause) return result('hold');
+  if (limits.includes('hold')) return result('hold');
   if (/不|勿|别|暂缓|取消|未|无须|并非|没(?!反应)|已|曾|要求|建议|确认|计划|上次|昨天/.test(body)) return result('ask');
 
   // Keep delivery scope with the parsed command. Only grant binding below
@@ -224,7 +225,9 @@ export function assess(input, trustedFacts = []) {
     ok: true, action, deliveries, operationKey, owner, receipt, restrictions: [...restrictions],
     plans, needsAsk, modes: modes.length ? modes : wanted,
     decision: eligible ? (owner ? 'reuse' : 'candidate') : 'stop',
-    reconcile: receipt === 'unknown' && state?.current === true && (action === 'withdraw' || bound) &&
-      state.mayReconcile === true && operationKey !== null,
+    // Only withdrawal from the parsed text can refer back to the original
+    // request. A caller-supplied restriction alone cannot authorize a lookup.
+    reconcile: receipt === 'unknown' && state?.current === true && state.mayReconcile === true &&
+      operationKey !== null && (action === 'withdraw' || inferred.includes('revoked') || bound),
   };
 }

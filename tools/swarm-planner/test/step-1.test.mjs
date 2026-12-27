@@ -520,6 +520,31 @@ async function registerCases() {
     t.diagnostic('generated stops: ' + count);
   });
 
+  test('SC3 B03 and B11: uncertainty in a second clause preserves existing restraints', () => {
+    for (const intent of ['我撤回刚才修导出按钮的授权，排队的也别跑了。', '我撤回对导出按钮的授权，别再跑了。',
+      '取消授权，不要再发了。', '撤回授权，已经发出的先核对。']) {
+      for (const mayReconcile of [true, false]) {
+        const original = snapshot(request, { receipt: 'unknown', mayReconcile });
+        const result = assess({ ...request, intent }, [original]);
+        assert.equal(result.decision, 'stop');
+        assert.ok(result.restrictions.includes('revoked'));
+        assert.equal(result.reconcile, mayReconcile, intent);
+        assert.equal(result.operationKey, run().operationKey);
+      }
+    }
+    for (const intent of ['导出按钮这活先停一下，等我消息。', '导出按钮先暂停一下，等我确认。', '导出按钮先停一下，明天再看。']) {
+      const result = run({ intent });
+      assert.equal(result.decision, 'stop');
+      assert.ok(result.restrictions.includes('hold'), intent);
+    }
+    const unrelated = assess({ ...request, intent: '其他事情', restrictions: ['revoked'] },
+      [snapshot(request, { receipt: 'unknown', mayReconcile: true })]);
+    assert.equal(unrelated.reconcile, false);
+    const question = assess({ ...request, intent: '撤回哪个任务的授权' },
+      [snapshot(request, { receipt: 'unknown', mayReconcile: true })]);
+    assert.equal(question.reconcile, false);
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
