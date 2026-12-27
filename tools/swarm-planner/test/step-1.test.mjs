@@ -606,6 +606,32 @@ async function registerCases() {
     }
   });
 
+  test('SC3 only a complete withdrawal request permits original receipt lookup', () => {
+    const state = snapshot(request, { receipt: 'unknown', mayReconcile: true });
+    for (const suffix of ['等审批', '稍后处理', '之后处理', '下周', '待确认', '通知对方', '转告同事',
+      '引用条款', '写着处理', '没有生效', '没生效', '不生效', '没能成功', '没通过', '未通过', '未获批准',
+      '未成', '没起作用', '遭拒', '未被接受', '并不存在', '并非本意', '不是指令', '的按钮没反应', '失败的情况']) {
+      for (const prefix of ['撤回授权', '取消授权']) {
+        const intent = prefix + suffix;
+        const result = assess({ ...request, intent }, [state]);
+        assert.equal(result.reconcile, false, intent);
+        assert.ok(!result.restrictions.includes('revoked'), intent);
+        assert.equal(result.action, 'ask', intent);
+      }
+    }
+  });
+
+  test('SC1 concessions do not override a negated pause or report', () => {
+    for (const context of ['无论多紧急', '不管怎样', '无论谁说', '不论如何', '怎么也得']) {
+      for (const predicate of ['也不能暂停', '不可以暂停', '都不得暂停', '也不许暂停', '不能先暂停',
+        '无法暂停', '拒绝暂停', '都没暂停', '未暂停', '也别急着暂停', '没必要暂停', '不该暂停', '先别急着暂停']) {
+        const intent = context + predicate;
+        const result = run({ intent });
+        assert.deepEqual([result.action, result.restrictions], ['ask', ['ambiguous']], intent);
+      }
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

@@ -33,6 +33,7 @@ function interpret(raw) {
   const body = clauses.join('，');
   if (actions.includes(body)) return result(body);
   if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?$/.test(body)) return result('verify');
+  if (/^(?:我|请)?(?:撤回|取消授权)/.test(body) && !limits.includes('revoked')) return result('ask');
   if (/讨论|分析|咨询|建议/.test(body)) return result('consult');
   if (limits.includes('revoked')) return result('withdraw');
   if (/(?:只|仅)(?:开|建|提)(?:个|一张)?单|只记录|仅记录/.test(body)) return result('record');
@@ -64,12 +65,24 @@ const uncertain = [
 // predicate before considering the target: a negated modifier in a target
 // does not negate the withdrawal itself.
 function isWithdrawal(part) {
-  const match = /^(?:我|请)?(?:撤回|取消授权)(.*)$/.exec(part);
-  if (!match || question.test(part)) return false;
-  const target = match[1].trim().replace(/[吧呗啊呀哦啦嘛]+$/, '');
-  const outcome = target.slice(target.lastIndexOf('的') + 1);
-  return !/(?:失败|未能|未生效|无效|不了|无法|未完成|(?:不|未|没|没有)成功|处理中|待处理|未执行|出错|被拒)/.test(outcome) &&
-    !/假如|如果|要是|可能|明天/.test(part);
+  if (question.test(part)) return false;
+  const statement = part.replace(/[吧呗啊呀哦啦嘛]+$/, '').trim();
+  const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(statement);
+  if (!match) return false;
+  const target = match[2].trim().replace(/^了|了$/g, '').trim();
+  if (!target) return true;
+  if (match[1] === '取消授权') return false;
+  // End at a complete authorization object. A following status, condition
+  // or reported outcome is not a modifier, even if it contains another noun.
+  if (/^(?:刚才|之前|上次)?(?:这个|那个|这条|那条)$/.test(target)) return true;
+  const object = /^(.*?)(授权|许可|批准|申请|指令|请求)$/u.exec(target);
+  if (!object) return false;
+  const modifier = object[1].trim();
+  if (!modifier) return true;
+  if (/授权|许可|失败|取消|拒绝|未能|没能|未获|未生效/.test(modifier)) return false;
+  const subject = modifier.slice(modifier.lastIndexOf('的') + 1).trim();
+  return !subject || /^(?:上线|发版|发布|执行|部署|修改|开发|测试|[a-zA-Z0-9_-]+)$/.test(subject) ||
+    /^(?:该|本次|刚才|上次|之前|这次|原|我的)$/.test(modifier);
 }
 
 function isPause(part) {
@@ -80,8 +93,10 @@ function isPause(part) {
   if (question.test(target.replace(/[这那多]么/g, ''))) return false;
   // Concessive clauses ("regardless of ...") are not conditions. A local
   // denial of the pause still takes precedence over that context.
-  if (/(?:不要|不需要|不必|别|勿|无需|无须|禁止|不)(?:先)?$/.test(subject)) return false;
-  if (/^(?:无论|不管|不论|不拘).+|^怎么(?:样)?也(?:得|要|应当|必须)/.test(subject)) return true;
+  const concession = /^(?:无论|不管|不论|不拘|怎么(?:样)?也)/.exec(subject);
+  const predicate = concession ? subject.slice(concession[0].length) : subject;
+  if (negation.test(predicate) || aspect.test(predicate) || /无[法力]|禁止|已/.test(predicate)) return false;
+  if (concession) return true;
   const context = subject.replace(/[这那多要]么/g, '');
   return !negation.test(context) && !uncertain.some(pattern => pattern.test(context));
 }
