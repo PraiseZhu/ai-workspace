@@ -82,6 +82,7 @@ test('L08 长期保护归所属方，临时阻塞和未知状态逐项待核', (
   const f = fixture();
   const read = f.session();
   const b = read.before;
+  read.status = 'active';
   function expect(status, reason, owner) {
     const { items: [row], clean } = f.assess();
     assert.equal(row.status, status);
@@ -111,8 +112,10 @@ test('L08 长期保护归所属方，临时阻塞和未知状态逐项待核', (
     expect('pending', /未知/, 'operator');
     b[key] = old;
   }
+  read.status = 'archived';
   f.pass();
   f.protect.push('session');
+  expect('pending', /已归档/, 'operator');
   read.status = 'active';
   expect('retained', /保护清单/, '保护项所有者');
   b.running = true;
@@ -309,7 +312,20 @@ test('L16 正常关单、上线后核、待人工及换机交接', () => {
   f.pass();
   b.managedPinReleased = false;
   f.pending();
+  b.pinned_at = 1;
+  for (const owner of [identity.lead, undefined, 'other', 'user']) {
+    b.pinOwner = owner;
+    f.pending();
+  }
   b.managedPinReleased = true;
+  delete b.pinOwner;
+  f.pending();
+  b.pinOwner = 'user';
+  f.observed.items[0].status = 'active';
+  assert.equal(f.assess().items[0].status, 'retained');
+  b.pinned_at = null;
+  b.pinOwner = identity.lead;
+  f.observed.items[0].status = 'archived';
   f.observed.lead = 'new-gateway';
   f.pending();
 });
@@ -345,6 +361,10 @@ test('L13 工作树与分支长期保护不阻塞收工，临时占用和改动�
       assert.equal(row.status, 'retained');
       assert.match(row.reason, reason);
       assert.equal(row.owner, '仓库维护者');
+      read.status = 'absent';
+      f.pending();
+      assert.match(f.assess().items[0].reason, /不存在/);
+      read.status = 'present';
       for (const [temp, why] of [['occupied', /占用/], ['dirty', /未提交/]]) {
         read.before[temp] = true;
         f.pending();

@@ -20,7 +20,11 @@ const gitKinds = ['worktree', 'localBranch', 'remoteBranch'];
 function protection(item, read, listed, result) {
   const b = read.before;
   const pending = reason => result('pending', reason);
-  const retain = (reason, owner) => result('retained', reason, owner);
+  const retain = (reason, owner) => {
+    if (read.status === 'absent') return pending(reason + '，但执行端回读对象已不存在');
+    if (read.status === 'archived') return pending(reason + '，但执行端回读会话已归档');
+    return result('retained', reason, owner);
+  };
   const session = ['session', 'worker', 'lead'].includes(item.kind);
   const git = gitKinds.includes(item.kind);
   if (item.kind === 'automation' && listed) {
@@ -71,9 +75,12 @@ function protection(item, read, listed, result) {
   for (const [key, [reason]] of Object.entries(protections)) {
     if (typeof b[key] !== 'boolean') return pending(reason + '，状态未知');
   }
+  if (item.kind === 'lead') {
+    if (b.managedPinReleased !== true) return pending('主控受管置顶尚未确认解除');
+    if (b.pinned_at !== null && b.pinOwner !== 'user') return pending('主控置顶归属未知或仍为受管置顶');
+  }
   if (session && b.origin === 'user') return retain('用户自开会话', '用户');
   if (session && b.pinned_at !== null) {
-    if (item.kind === 'lead' && b.pinOwner === item.ref) return pending('主控受管置顶尚未解除');
     return retain('用户置顶', '用户');
   }
   for (const [key, rule] of Object.entries(protections)) {
