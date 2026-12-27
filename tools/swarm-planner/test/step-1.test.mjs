@@ -585,6 +585,27 @@ async function registerCases() {
     }
   });
 
+  test('SC3 withdrawal targets and emphasis do not change the control predicate', () => {
+    const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
+    for (const intent of ['撤回授权吧。', '取消授权吧。', '撤回吧。', '请撤回授权吧', '我撤回授权呗',
+      '撤回授权啊', '撤回授权呀', '撤回授权哦', '撤回授权啦', '撤回授权嘛', '撤回授权吧，别发版',
+      '撤回不合适的授权', '撤回未批准的授权', '撤回不管用的授权', '撤回禁止使用的授权',
+      '撤回 API 授权', '撤回 API-key 的授权', '撤回之前的申请', '撤回刚才那个']) {
+      const result = assess({ ...request, intent }, [original]);
+      assert.deepEqual([result.action, result.decision, result.reconcile], ['withdraw', 'stop', true], intent);
+      assert.ok(result.restrictions.includes('revoked'), intent);
+    }
+  });
+
+  test('SC3 unconditional pauses retain hold without authorizing any positive action', () => {
+    for (const intent of ['无论什么情况先暂停', '不管谁说的先暂停', '怎么也要先暂停', '怎么样也得先暂停',
+      '不管怎样先暂停', '无论谁说先暂停', '无论谁批准先暂停', '不管什么情况先暂停', '不论如何先暂停']) {
+      const result = run({ intent });
+      assert.equal(result.decision, 'stop');
+      assert.ok(result.restrictions.includes('hold'), intent);
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

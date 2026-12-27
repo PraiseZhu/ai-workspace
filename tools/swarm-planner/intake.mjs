@@ -18,19 +18,8 @@ function interpret(raw) {
   // ambiguity elsewhere cannot erase a prior withdrawal or pause.
   const limits = [];
   for (const part of parts) {
-    // A status suffix is not part of a withdrawal target. Do not promote a
-    // failed or pending operation into a restriction or lookup permission.
-    if (withdrawal.test(part) && !question.test(part) && !negation.test(part) &&
-        !/失败|假如|如果|要是|可能|明天/.test(part)) limits.push('revoked');
-    const pause = /暂停|先停|先别动|先别跑|暂缓|不要执行/.exec(part);
-    if (pause) {
-      // Ignore emphasis only when collecting a restraint. The unmodified
-      // clause still goes through the full ambiguity gate below.
-      const subject = part.slice(0, pause.index).replace(/^无论.+的|怎么也得|[这那多要]么/g, '');
-      const target = part.slice(pause.index + pause[0].length).replace(/[这那多]么/g, '');
-      if (!uncertain.some(pattern => pattern.test(subject)) &&
-          !negation.test(subject) && !question.test(target)) limits.push('hold');
-    }
+    if (isWithdrawal(part)) limits.push('revoked');
+    if (isPause(part)) limits.push('hold');
   }
   const commands = parts.filter(part => {
     if (!/^(?:还是)?(?:先)?(?:别|不要|禁止|不许|不得)(?:发版|上线|发布)$/.test(part)) return true;
@@ -61,7 +50,6 @@ function interpret(raw) {
 
 // Only the text outside attributed quotations reaches this grammar. Check
 // every clause before allowing any command, including a one-word command.
-const withdrawal = /^(?:我|请)?(?:撤回(?:了)?(?:[\p{L}\d…]*?(?:授权|许可|批准|指令|请求))?|取消授权)了?$/u;
 const question = /[?？吗么哪谁啥]|为何|何时|何处|多久|几时|能否|是否|可否/;
 const negation = /不|勿|别|无需|无须|未|没|拒绝|禁止/;
 const uncertain = [
@@ -72,6 +60,32 @@ const uncertain = [
   /没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/,
 ];
 
+// Restrictive controls never enter the executable grammar. Identify the
+// predicate before considering the target: a negated modifier in a target
+// does not negate the withdrawal itself.
+function isWithdrawal(part) {
+  const match = /^(?:我|请)?(?:撤回|取消授权)(.*)$/.exec(part);
+  if (!match || question.test(part)) return false;
+  const target = match[1].trim().replace(/[吧呗啊呀哦啦嘛]+$/, '');
+  const outcome = target.slice(target.lastIndexOf('的') + 1);
+  return !/(?:失败|未能|未生效|无效|不了|无法|未完成|(?:不|未|没|没有)成功|处理中|待处理|未执行|出错|被拒)/.test(outcome) &&
+    !/假如|如果|要是|可能|明天/.test(part);
+}
+
+function isPause(part) {
+  const pause = /暂停|先停|先别动|先别跑|暂缓|不要执行/.exec(part);
+  if (!pause) return false;
+  const subject = part.slice(0, pause.index);
+  const target = part.slice(pause.index + pause[0].length);
+  if (question.test(target.replace(/[这那多]么/g, ''))) return false;
+  // Concessive clauses ("regardless of ...") are not conditions. A local
+  // denial of the pause still takes precedence over that context.
+  if (/(?:不要|不需要|不必|别|勿|无需|无须|禁止|不)(?:先)?$/.test(subject)) return false;
+  if (/^(?:无论|不管|不论|不拘).+|^怎么(?:样)?也(?:得|要|应当|必须)/.test(subject)) return true;
+  const context = subject.replace(/[这那多要]么/g, '');
+  return !negation.test(context) && !uncertain.some(pattern => pattern.test(context));
+}
+
 // A change of state in a symptom ("坏了") and explicit present permission
 // ("可以继续了") are separate constructions, not removable verb endings.
 const symptom = /^([\p{L}\d]+)(坏了|异常|失败|报错|白屏|卡住|崩溃|故障|没反应|超时|有问题)$/u;
@@ -79,7 +93,11 @@ const permission = /^([\p{L}\d]+?)(的修复)?可以继续了$/u;
 const aspect = /[了过着呢完中]|正在|已经|成功|结束|完毕/;
 
 function ambiguous(clause, index, clauses) {
-  if (!clause || uncertain.some(pattern => pattern.test(clause))) return true;
+  if (!clause) return true;
+  // A restrictive statement may name a disallowed target. Preserve genuine
+  // uncertainty and aspect, but do not treat the target as a new command.
+  if (isWithdrawal(clause)) return aspect.test(clause) || /…|说|提到/.test(clause);
+  if (uncertain.some(pattern => pattern.test(clause))) return true;
   const subject = index === 0 && clauses.length === 2 ? symptom.exec(clause) : null;
   const clearance = permission.exec(clause);
   return aspect.test(subject?.[1] ?? clearance?.[1] ?? clause);
