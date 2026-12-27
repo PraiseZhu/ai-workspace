@@ -20,7 +20,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - 一个具体问题只要需要执行（包括审查跟进），也按预计 PR 数开单。单 PR 用子单模板写独立单，多个 PR 先建总单，每个子单对应一个有效 PR 和一个执行会话。仅供记录的普通 issue 挂 hold，不填任务优先级、不交接、不派发。
 - 需求里还有没定的决定（包括验收标准和验证层）：先用 `grilling` 的格式把缺的几项问完，再往下走。
 - 有改变用户看到或操作到的东西的决定（含「不做某个视觉提示」），却还没给用户看过稿：先按 `spec` 第 2 节「看得见的决定先出模拟稿」按档位出稿给用户看，再拆 issue。不涉及档不出稿；样式档出静态 HTML 页；交互档用 `qa-hifi-demo` 出可交互 demo；截图不进演示站；每次改稿存新一版。
-- 建样式或交互档的 issue（子 issue、独立 issue）时一起出稿：issue 建好拿到编号后，按 `spec` 第 2 节用 `pr-demos.mjs add --issue <owner/repo#号>` 存稿、发布、`check --issue` 核对，在「界面与交互预期」后面写「界面稿」段。对话里已给用户看过的稿也照样存进演示站，不只写本机路径。
+- 建样式或交互档的 issue（子 issue、独立 issue）时一起出稿：issue 建好拿到编号后，按 `spec` 第 2 节选定 `PR_DEMOS_BIN`，用 `node "$PR_DEMOS_BIN" add --issue <owner/repo#号>` 存稿、发布、`node "$PR_DEMOS_BIN" check --issue <owner/repo#号> --version <N>` 核对本次存稿版本，在「界面与交互预期」后面写「界面稿」段。对话里已给用户看过的稿也照样存进演示站，不只写本机路径。
 - 用户确认按下面的格式记录（与 `spec` 第 2 节同一条）：
 
   确认：issue 评论首行恰好是「确认 v<N>」，作者是 PraiseZhu，且 N 等于「界面稿」段的当前版本才算。用户在 Cindy 或微信里确认时，BUILD 代贴：首行「确认 v<N>」，第二行「由 BUILD 代贴：用户 <YYYY-MM-DD HH:MM> 在 <渠道> 说「<原话>」」。确认后在决策表（总 issue）或「待定问题」的「已定」（子 issue）记一行「确认界面稿 v<N>（评论链接）」。

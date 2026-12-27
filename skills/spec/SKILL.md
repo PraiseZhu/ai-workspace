@@ -37,16 +37,24 @@ description: 触发词“spec”（消息以 spec 开头，或敲 /spec）。聊
 | 样式 | 一页静态 HTML：改前 \| 改后并排，亮、暗两版，颜色和文案取目标仓代码里的真实值并注明出处，写明「HTML 模拟，非实机截图」 |
 | 交互 | 用 `qa-hifi-demo` 按 issue 的形态清单、流程清单出可交互 demo（它的「issue 阶段」一节） |
 
+开单、预览、存稿和定稿沿用同一个工作台检出。按 `tools/pr-demos/README.md` 核实模块检测已就绪、`PR_DEMOS_HOME` 独立存储、`PR_DEMOS_ORIGIN` 唯一来源和 `PR_DEMOS_SITE_URL` 站点根。关联确认稿时核对 `PR_DEMOS_CONFIRM_AUTHOR`。在调用方工作树执行：
+
+```bash
+export PR_DEMOS_BIN="${PR_DEMOS_BIN-$HOME/AI-Agent/Claude/capabilities/source/tools/pr-demos/bin/pr-demos.mjs}"
+```
+
+显式回退只用验证过的绝对路径，检查失败即停。预览用 `node "$PR_DEMOS_BIN" build`，核对发布目录 `version.json` 的程序提交 `toolSha`、内容提交 `sha` 和模板树 `templateSha`。同一次发布前后比对这三项，结果未知先查存稿，避免重复新增。
+
 稿子先在目标仓 `_tmp/<slug>/` 做，目录里必须有 `index.html`。截图不进演示站：只有截图的目录会被拒收，聊天里给用户看的截图也不代替存稿。issue 建好后（还在追问时 issue 已存在就立刻）用演示站命令存进 issue 名下，每次改稿都存新一版，不覆盖旧版：
 
 ```bash
-node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add --issue <owner/repo#号> --demo <demo目录> --task "<任务名>" [--tier style|interaction] [--note "<这版改了什么>"]
+node "$PR_DEMOS_BIN" add --issue <owner/repo#号> --demo <demo目录> --task "<任务名>" [--tier style|interaction] [--note "<这版改了什么>"]
 ```
 
-`--tier` 样式档填 `style`、交互档填 `interaction`；`--demo` 每次都要给，`--task` 第二版起可省。`add --issue` 每跑一次多一版，推送成功后生成发布目录失败时改跑 `build`，不重跑 `add --issue`。然后按 `add` 打印的步骤用 XD Sites 发布，再核对已上线：
+`--tier` 样式档填 `style`、交互档填 `interaction`；`--demo` 每次都要给，`--task` 第二版起可省。`add --issue` 每跑一次多一版，推送成功后生成发布目录失败时改跑 `build`，不重跑 `add --issue`。然后按 qa-hifi-demo P4 用 XD Sites 发布，再核对已上线：
 
 ```bash
-node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" check --issue <owner/repo#号> --version <N>
+node "$PR_DEMOS_BIN" check --issue <owner/repo#号> --version <N>
 ```
 
 核对通过后，在 issue 正文「界面与交互预期」后面写「界面稿」段（`gh issue edit --body-file`）。样式或交互档必填，不涉及档可以不写；每存一版就把「当前版本」改成新版，旧版挪进「历史版本」：

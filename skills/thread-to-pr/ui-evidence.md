@@ -75,14 +75,14 @@
 
 ### 存进 PR demo 总站
 
-demo 存进 PR demo 总站（`PraiseZhu/pr-demos`，站点 `pr-demos`，内网、无需登录）。存放位置和地址全自动，只用总站的一个命令：
+demo 存进 PR demo 总站（`PraiseZhu/pr-demos`，站点 `pr-demos`，内网、无需登录）。沿用 spec 第 2 节与 qa-hifi-demo P4 的 `PR_DEMOS_BIN`，核对程序、内容与模板版本。有确认稿时把确认评论对应的 `meta.issue` 和 `meta.confirmedVersion` 写入 spec，用 `node "$PR_DEMOS_BIN" check --issue <owner/repo#号> --version <N>` 检查固定链接，不能用最新版代替。
 
 1. 在 PR 的 worktree 里跑（自动识别目标仓和 PR 号）：
-   `node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add --demo <demo 目录> --task "<任务名>" --tier interaction [--pr <号>] [--repo <owner/repo>] [--draft]`
+   `node "$PR_DEMOS_BIN" add --demo <demo 目录> --task "<任务名>" --tier interaction [--pr <号>] [--repo <owner/repo>] [--draft]`
    准备阶段还没有 PR，加 `--draft` 存成草稿（`--draft` 与 `--pr` 不能同时给）；提交段开出 PR 后不带 `--draft` 再跑一次，自动转正。cindy 这类从 fork 推、PR 开在上游的，加 `--repo makecindy/cindy`；给了 `--repo` 却查不到 PR 会报错、不写入，所以准备阶段要同时带 `--draft`。它会打印下一步的 XD Sites 发布参数和本 PR 的 demo 页地址。
-   整站发布目录默认生成到「当前仓库根/_tmp/pr-demos-site/」，并打印可直接填的 `proposed.dir`（通常 `_tmp/pr-demos-site`）。XD Sites 只收相对会话工作目录的发布目录，不收绝对路径或 `..`；会话工作目录不是这个仓库时，加 `--out <会话工作目录里的目录>`。`--out` 按真实路径判断，不能指出当前工作目录，也不能指到非空且没有 `.pr-demos-site` 标记的目录（用新目录或之前生成过的发布目录）。
-2. 发布：xd-sites 的 `sites_publish_plan`（`intent: update_existing`，`name: pr-demos`，`publishNow: true`，`proposed: { dir: "<add 打印的 proposed.dir>" }`）→ 输出返回的 `summaryMarkdown` → 按 `execution.steps` 调 `sites_static_deploy`，ghost_call 顶层 `dir` 传发布目录的绝对路径。配置不变时是 `direct_ready`，直接部署；计划要求确认时，把摘要和确认卡发给用户，等确认。计划 30 分钟过期，过期就重新规划。
-3. 确认已上线：`node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" check <owner/repo> <号>`，通过才把地址写进汇报或 PR。
+   默认输出到独立内容仓的 `_tmp/pr-demos-site`。按 P4 核对会话内的相对目录，需要时在受控私有调用仓使用 `--out`。已存稿只需重新生成时用 `node "$PR_DEMOS_BIN" build`。
+2. 发布：xd-sites 的 `sites_publish_plan`（`intent: update_existing`，`name: pr-demos`，`publishNow: true`，`proposed: { dir: "<发布目录相对会话根的路径>" }`）→ 输出返回的 `summaryMarkdown` → 按 `execution.steps` 调 `sites_static_deploy`，ghost_call 顶层 `dir` 传发布目录的绝对路径。配置不变时是 `direct_ready`，直接部署；计划要求确认时，把摘要和确认卡发给用户，等确认。计划 30 分钟过期，过期就重新规划。
+3. 确认已上线：`node "$PR_DEMOS_BIN" check <owner/repo> <号>`，通过才把地址写进汇报或 PR。
 4. 地址：本 PR 自己的 demo 页 `https://<demo-site-host>/#/<owner>/<repo>/pr-<号>`，不是总站首页。准备阶段（草稿）用 `add` 打印的草稿地址。
 
 ### 提交段放进 PR
