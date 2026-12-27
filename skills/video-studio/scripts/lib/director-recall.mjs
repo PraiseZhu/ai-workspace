@@ -20,10 +20,15 @@ function grade(e,s) {
   if (s?.verified !== true || s.task !== e.task_ref || String(s.revision) !== e.revision ||
       s.family !== e.artifact_family || s.method !== e.method || !id(s.origin) ||
       !Array.isArray(s.receipts) || !['video','keyframe'].includes(s.conditions?.stage)) return null;
-  const { eligible } = assessEvidence(s.receipts,{stage:s.conditions.stage});
-  const last = eligible.find(r=>r.scope_ref===e.scope_ref && r.artifact_family===e.artifact_family &&
+  const { eligible, excluded } = assessEvidence(s.receipts,{stage:s.conditions.stage});
+  const matches = r=>r.scope_ref===e.scope_ref && r.artifact_family===e.artifact_family &&
     String(r.revision)===e.revision && r.shot_family===e.shot && r.mode===s.conditions.mode &&
-    r.change===e.change && e.evidence_refs.includes(r.event_id));
+    r.change===e.change && e.evidence_refs.includes(r.event_id);
+  // 已核实但无法归因的结果不参与分级，不能据此否定其他来源。
+  if (['random','multiple','unknown'].includes(e.change) &&
+      excluded.some(({event,reason})=>reason==='unattributed' && matches(event) &&
+        event.intent==='pass' && event.report?.result==='pass')) return {observation:true};
+  const last = eligible.find(matches);
   if (!last || last.outcome!=='pass') return null;
   const first = last.first_event;
   const fixed = e.change==='single' && first.intent==='fail' && first.output_ref!==last.output_ref &&
@@ -51,6 +56,7 @@ function selectMethod(target,h,api) {
           !checks.has(e.method) || e.artifact_family===h.family || e.task_ref===h.task) continue;
       const source = grade(e,h.sources?.[e.event_id]);
       if (!source) { blocked.add(e.method); continue; }
+      if (source.observation) continue;
       if (source.origin===h.origin || !comparable(source.conditions,target.conditions)) continue;
       const key = JSON.stringify([e.method,Object.entries(source.conditions).sort()]);
       if (!groups.has(key)) groups.set(key,{method:e.method,n:Object.keys(source.conditions).length,
