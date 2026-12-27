@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createTempEnv, FIXTURES_DIR } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { appendOrderRecord, readOrders } from '../scripts/lib/audit.mjs';
-import { assertRepairStrategy, draftAction, failOrder } from '../scripts/lib/orders.mjs';
+import { assertRepairStrategy, draftAction, failOrder, legacyMapAction } from '../scripts/lib/orders.mjs';
 
 test('升档按新时间落盘，不继承返修内容，失败后仅允许新单号重试', t => {
   const {root, env, cleanup} = createTempEnv();
@@ -26,6 +26,7 @@ test('升档按新时间落盘，不继承返修内容，失败后仅允许新�
   reply('ok');
   const upgrade = order => draftAction(dir,'upgrade',{draft:'d',order},1000,{env:signing.envVerify,pubPath:signing.pubPath});
   const {order} = upgrade('first');
+  assert.equal(order.codename, 'synth-film');
   assert.equal(order.created_at,new Date(1000).toISOString());
   assert.deepEqual(order,readOrders(dir).at(-1));
   for (const field of ['defect','method','extra']) assert.ok(!(field in order));
@@ -209,4 +210,22 @@ test('回切只带回原单晚到回执，重复回放不追加，风格分叉�
   writeFileSync(join(next,'bible.json'),'{"version":99}');
   assert.throws(() => replayFilmReceipts(next,old), {ruleCode:'FILM_MAPPING_CONFLICT'});
   assert.deepEqual(readOrders(old), [...orders,late]);
+});
+
+
+test('错片账本拒绝本地升档、回复、提醒、旧片登记与失败写入', t => {
+  const {root,cleanup} = createTempEnv();
+  t.after(cleanup);
+  writeFileSync(join(root,'film.json'), JSON.stringify({codename:'current'}));
+  const draft = {type:'order', order_id:'d', phase:'draft', codename:'other'};
+  appendOrderRecord(root,draft);
+  for (const run of [
+    () => failOrder(root,{orderId:'d',reason:'timeout'}),
+    () => legacyMapAction(root),
+    ...['upgrade','reply','remind','legacy-preview'].map(action =>
+      () => draftAction(root,action,{draft:'d',order:'up'})),
+  ]) {
+    assert.throws(run,{ruleCode:'FILM_MAPPING_CONFLICT'});
+    assert.deepEqual(readOrders(root),[draft]);
+  }
 });

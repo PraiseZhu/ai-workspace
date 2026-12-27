@@ -265,7 +265,6 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const step = String(params.step || '').trim();
   requireRunning(dir);
   requireLocalLedger(film, orders);
-  checkOrderMapping(film.codename, orders);
   const modern = hasProduction(dir, opts);
   if (step === 'video' && (modern || params.segment || params.resolution)) {
     if (String(params.resolution ?? '480p').toLowerCase() !== '480p')
@@ -776,7 +775,6 @@ function collectOrderLocked(filmDir, params, opts = {}) {
   const orders = readOrders(dir);
   const filmObj = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
   requireLocalLedger(filmObj, orders);
-  checkOrderMapping(filmObj.codename, orders);
   const orig = orders.find((o) => o.type === 'order' && o.order_id === orderId);
   if (!orig) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
@@ -1075,7 +1073,6 @@ export function trimOrderClip(filmDir, params = {}, opts = {}) {
   const film = readFilm(dir);
   const orders = readOrders(dir);
   requireLocalLedger(film, orders);
-  checkOrderMapping(film.codename, orders);
   const orig = orders.find((o) => o.type === 'order' && o.order_id === orderId);
   if (!orig) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
@@ -3357,6 +3354,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
         'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
       const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
       const record = save({type:'order', ...inherited, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
+        ...(filmForStorage.codename ? {codename:filmForStorage.codename} : {}),
         ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
         draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
       appended = true;
