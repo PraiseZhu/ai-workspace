@@ -4106,3 +4106,34 @@ test('#711 SC1 预开工草稿等待依赖时只探活，依赖齐备才派审',
   c.deps.ready = true;
   assert.match(reconcile(f).due[0].reason, /派审查/);
 });
+
+test('#711 SC5 回放 #777：上游复判已升级但未签收，卡住仍单独叫醒 lead 一次', () => {
+  const reviews = [H1, H2].map(head => ({
+    head, decision: { head, note: '不用改：已核实' }, delivery: { id: head.slice(0, 16), received: false },
+  }));
+  const c = child({
+    deps: { ready: false, pending: [], reviews },
+    events: [ev('dispatch', T('17:00'))],
+    pr: pr({ review_since: T('17:35') }),
+  });
+  const f = facts([c], { at: T('18:10') });
+  c.events.push(ev('blocked', T('17:48'), { id: 'b', note: 'MCP_CONNECTION_CLOSED' }));
+  const escalated = reconcile(f).due;
+  assert.equal(escalated.length, 2);
+  for (const a of escalated) assert.match(a.key, /wake_owner\|review:/);
+  const seen = new Set(escalated.map(a => a.key));
+  function ring(time) {
+    f.at = T(time);
+    const fresh = reconcile(f).due.filter(a => !seen.has(a.key));
+    for (const a of fresh) seen.add(a.key);
+    return fresh;
+  }
+  const due = ring('18:18');
+  assert.deepEqual(due.map(a => a.target), ['lead']);
+  assert.match(due[0].reason, /MCP_CONNECTION_CLOSED.*按会话失联接手/);
+  assert.deepEqual(ring('18:23'), []);
+  c.events.pop();
+  assert.match(ring('18:28')[0].key, /wake_owner\|local-review:/);
+  c.pr.conflict_since = T('18:15');
+  assert.match(ring('18:30')[0].key, /wake_owner\|conflict:/);
+});
