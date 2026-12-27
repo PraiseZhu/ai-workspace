@@ -603,6 +603,63 @@ test('首尾三联图只作参考，两路答不一致不新增缺陷或人工�
   check(3, true);
 });
 
+test('接缝并排图只给同场切点，两路答不连续不改变结论，旧检查仍可验', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const e = setupVisionEnv('vs-seam-pack-', []);
+  t.after(e.cleanup);
+  mkdirSync(join(e.filmDir, 'edit'), { recursive: true });
+  const clip = join(e.filmDir, 'edit', 'transition.mp4');
+  runFfmpegCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+    "nullsrc=s=320x180:r=24,geq=lum='if(eq(N,11),210,40)':cb=128:cr=128",
+    '-frames:v', '48', '-c:v', 'libx264', clip]);
+  function check(attempt, enabled) {
+    const cut_points = [12, 24, 36].map(frame => ({
+      frame, ...(enabled && { seam: { same_scene: frame !== 24, within: false, ssim: 0.12345 } }),
+    }));
+    writeFileSync(join(e.filmDir, 'edit', 'assemble-check.json'), JSON.stringify({
+      schema: 1, type: 'assemble_check', pass: true, fps: 24, cut_points,
+      master: { frames: 48, sha256: sha256File(clip) },
+      checks: { clips_frame_count: true, master_frame_count: true, master_audio_tracks: true, delivery_audio_tracks: null },
+    }));
+    const args = ['--film', e.filmDir, '--shot', 'S06', '--attempt', String(attempt), '--json'];
+    const pack = runVs(['qc', 'pack', ...args, '--kind', 'transition', '--video', clip, '--cuts', '12,24,36'], e.env);
+    assert.equal(pack.status, 0, pack.stderr || pack.stdout);
+    const dir = JSON.parse(pack.stdout).pack_dir;
+    const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', attempt));
+    const questions = readJson(join(dir, 'questions.json'));
+    const records = questions.questions.filter(q => q.kind === 'record');
+    const files = enabled ? ['reference-cut-1.png', 'reference-cut-3.png'] : [];
+    assert.deepEqual(readdirSync(dir).filter(f => f.startsWith('reference-cut-')).sort(), files);
+    assert.equal(records.length, files.length);
+    assert.doesNotMatch(JSON.stringify(questions), /0\.12345|within/);
+    for (const f of readdirSync(dir).filter(f => f.endsWith('.png'))) {
+      assert.deepEqual(pngChunkTypes(readFileSync(join(dir, f))), ['IHDR', 'IDAT', 'IEND']);
+    }
+    if (enabled) {
+      const img = decodePng(readFileSync(join(dir, files[0])));
+      assert.equal(img.width, 1280);
+      assert.ok(img.data[0] > 200 && img.data[640 * 3] < 50);
+      files.forEach((f, i) => assert.ok(records[i].question.includes(f)));
+    }
+    for (const [route, model] of [['video-qc', 'verifier-one'], ['video-qc-b', 'verifier-two']]) {
+      const vision = perfectVision(key);
+      for (const q of records) Object.assign(vision.answers.find(a => a.id === q.id),
+        { pass: false, items: [], note: '不连续' });
+      const file = join(e.root, route + '.json');
+      writeFileSync(file, JSON.stringify(vision));
+      const res = runVs(['qc', 'record', ...args, '--vision', file, '--verifier-model', model, '--route', route], e.env);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+    }
+    return readJson(join(e.filmDir, 'qc', 'S06', 'v' + attempt, 'report.json'));
+  }
+  const baseline = check(1, false);
+  assert.equal(baseline.assemble_check.pass, true);
+  const report = check(2, true);
+  for (const field of ['result', 'defects', 'needs_human']) assert.deepEqual(report[field], baseline[field]);
+  assert.deepEqual(report.seams.map(a => [a.cut, a.route, a.pass, a.note]).sort(),
+    [1, 3].flatMap(cut => ['video-qc', 'video-qc-b'].map(route => [cut, route, false, '不连续'])).sort());
+});
+
 for (const missing of ['targets', 'frames']) {
   test(`旧镜头省略 ${missing} 时按契约默认值量帧和出包`, t => {
     if (skipIfCiMissingFfmpeg(t)) return;

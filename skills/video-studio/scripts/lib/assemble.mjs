@@ -6,10 +6,60 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
-import { loadThresholds } from './qc-program.mjs';
+import { computeRgbStatsFromBuffer, loadThresholds, ssimGray } from './qc-program.mjs';
 import { withStorageReservationAsync, withStorageReservationSync } from './storage-preflight.mjs';
 
 export const ASSEMBLE_CHECK_FILE = 'assemble-check.json';
+
+// 一次解码，只保留硬切两侧的母版帧。相邻的一帧镜头共享同一帧。
+function recordSeams(master, cuts, shots, width, height, limits, source) {
+  if (!cuts.length) return;
+  const frames = [...new Set(cuts.flatMap(c => [c.frame - 1, c.frame]))];
+  const w = 160;
+  const h = Math.max(2, 2 * Math.round(height * w / width / 2));
+  const bytes = w * h * 3;
+  const samples = new Map();
+  try {
+    const select = cuts.map(c => `between(n,${c.frame - 1},${c.frame})`).join('+');
+    const { stdout } = runFfmpegCommand('ffmpeg', [
+      '-v', 'error', '-xerror', '-i', master, '-vf', `select='${select}',scale=${w}:${h}`,
+      '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+    ], { encoding: null });
+    if (stdout.length !== bytes * frames.length) throw new Error('剪辑点抽帧数量不符');
+    frames.forEach((frame, i) => {
+      const rgb = stdout.subarray(i * bytes, (i + 1) * bytes);
+      const pixels = new Uint8Array(w * h);
+      for (let j = 0; j < pixels.length; j++) {
+        const k = j * 3;
+        pixels[j] = Math.round(0.299 * rgb[k] + 0.587 * rgb[k + 1] + 0.114 * rgb[k + 2]);
+      }
+      samples.set(frame, { width: w, height: h, pixels, ...computeRgbStatsFromBuffer(rgb) });
+    });
+  } catch (err) {
+    // 接缝只记证据，抽帧失败不能阻断已通过自检的母版。
+    for (const cut of cuts) cut.seam = { status: 'unavailable', reason: err.ruleCode || err.message, within: null };
+  }
+  for (const cut of cuts) {
+    const prev = shots.get(cut.from_shot);
+    const next = shots.get(cut.to_shot);
+    const sameScene = Boolean(prev?.scene && prev.scene === next?.scene);
+    const sameType = Boolean(prev?.shot_type && prev.shot_type === next?.shot_type);
+    const useStructure = sameScene && sameType;
+    cut.seam = { ...cut.seam, same_scene: sameScene, same_shot_type: sameType,
+      rule: useStructure ? 'ssim_and_color' : 'color', source, thresholds: limits };
+    if (cut.seam.status === 'unavailable') continue;
+    const a = samples.get(cut.frame - 1);
+    const b = samples.get(cut.frame);
+    const ssim = ssimGray(a, b);
+    const luma = Math.abs(b.avg_luma - a.avg_luma) / Math.max(a.avg_luma, 1e-6);
+    const warmth = Math.abs(b.warmth_rb - a.warmth_rb);
+    Object.assign(cut.seam, {
+      ssim, luma_rel_diff: luma, warmth_diff: warmth,
+      within: (!useStructure || ssim >= limits.ssim_min) &&
+        luma <= limits.luma_rel_tolerance && warmth <= limits.warmth_rb_abs_tolerance,
+    });
+  }
+}
 
 function resolveCanonicalPath(p) {
   const abs = resolve(p);
@@ -223,7 +273,7 @@ export function assembleFilm({
     : [];
   const shotMap = new Map(shots.map((s) => [s.id, s]));
 
-  const { thresholds } = loadThresholds({ thresholdsPath, env, configPath });
+  const { thresholds, source } = loadThresholds({ thresholdsPath, env, configPath });
   const maxExtraFrames = thresholds?.spec?.max_extra_frames ?? 1;
   const maxMissingFrames = thresholds?.spec?.max_missing_frames ?? 0;
 
@@ -703,6 +753,7 @@ export function assembleFilm({
       );
     }
 
+    recordSeams(tmpMasterPath, cutPoints, shotMap, outW, outH, thresholds.seams, source);
     masterSha256 = sha256File(tmpMasterPath);
     assembleCheck = {
       schema: 1,
