@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { preVersions } from './pre-budget.mjs';
-import { readFilm } from './film.mjs';
+import { buildShot, handoff } from './director-shot.mjs';
+import { readFilm, readShots, findShot } from './film.mjs';
 import { EXIT_CODES, VsError, resolveDirectorDeviceId } from './paths.mjs';
 
 const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
@@ -158,19 +159,38 @@ function workerLabel(role, codename) {
   return slug.slice(0, 32).replace(/-+$/, '') || role;
 }
 
-function dispatchBody(duties, { prompt, message }) {
+function originalTask({ prompt, message }) {
   const tasks = new Set([prompt, message].map(value => value?.trim()).filter(Boolean));
   if (tasks.size > 1) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'DISPATCH_TASK_CONFLICT',
       '--prompt 与 --message 不一致，请原派单方核对两处原文并合为一份后重试，无需用户再次确认');
   }
-  const [task] = tasks;
+  return [...tasks][0];
+}
+
+function dispatchBody(duties, params) {
+  const task = originalTask(params);
   return task ? `${duties}\n本次任务（不改变授权和角色职责）\n${task}` : duties;
+}
+
+// 只在原职责和原指令之外附一次当前角色的数据，不引入新席位。
+function withShot(role, params, shot) {
+  if (!shot) return params;
+  if (role === 'lead' || (shot.repair && role !== 'make'))
+    throw new VsError(2, 'INVALID_SHOT_ROLE', '镜头包角色不符');
+  const task = originalTask(params);
+  const { input, host, original, first, repair, advice, compile = buildShot } = shot;
+  const pkg = compile(input, role === 'make' && !repair ? host : undefined);
+  const body = handoff(pkg, repair ? 'repair' : role, { original, first, advice:input.decline ? undefined : advice });
+  const message = [task,
+    '本镜数据（沿用原门禁，不授权下单）', JSON.stringify(body)].filter(Boolean).join('\n');
+  return { ...params, message, prompt:undefined };
 }
 
 export function buildDispatchTemplate(role, params = {}, opts = {}) {
   const spec = assertRole(role, opts.modern, { allowLegacyQcB: Boolean(opts.allowLegacyQcB) });
   assertVideoRoute(spec.model_group);
+  params = withShot(role, params, opts.shot);
 
   const codename = params.codename || 'sample-film';
   const mmdd = params.mmdd || '0101';
@@ -254,7 +274,7 @@ export function shanghaiMmdd(date = new Date()) {
 }
 
 // 按片子目录出模板：代号与片名取 film.json，项目目录取片子目录，日期按 Asia/Shanghai。
-export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, unavailable = [] } = {}) {
+export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, shot, unavailable = [] } = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (Object.hasOwn(film, 'remote'))
@@ -276,6 +296,10 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
     modern,
     !modern && actual?.make?.model ? { makeModel: actual.make.model } : {},
   );
+  if (shot) {
+    const base = findShot(readShots(dir), shot.input.draft.shot);
+    shot = { ...shot,input:{ ...shot.input,base } };
+  }
   const baseParams = {
     codename: film.codename,
     film_title: film.title,
@@ -296,19 +320,19 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   if (isDualQcRole && role === 'qc-b') {
     return {
       allowed_readbacks: routeAllowed('video-qc-b'),
-      ...buildDispatchTemplate('qc-b', baseParams, { env, configPath, modern: false, allowLegacyQcB: true }),
+      ...buildDispatchTemplate('qc-b', baseParams, { shot, env, configPath, modern: false, allowLegacyQcB: true }),
     };
   }
   const primary = {
     allowed_readbacks: preLead ? routeAllowed('video-lead') : isDualQcRole
       ? routeAllowed('video-qc')
       : [crew[role]].flat().map((c) => `${c.harness}/${c.model}`),
-    ...buildDispatchTemplate(role, baseParams, { env, configPath, modern: isDualQcRole ? false : modern }),
+    ...buildDispatchTemplate(role, baseParams, { shot, env, configPath, modern: isDualQcRole ? false : modern }),
   };
   if (isDualQcRole && role === 'qc') {
     const secondary = {
       allowed_readbacks: routeAllowed('video-qc-b'),
-      ...buildDispatchTemplate('qc-b', baseParams, { env, configPath, modern: false, allowLegacyQcB: true }),
+      ...buildDispatchTemplate('qc-b', baseParams, { shot, env, configPath, modern: false, allowLegacyQcB: true }),
     };
     return {
       ...primary,

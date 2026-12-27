@@ -1,0 +1,43 @@
+# 从定稿到首偏差
+
+导演只改片内的底稿。分镜到粗片为止，film-roll 只核对定稿、范围和开拍批准并交接。没有获准制作就停在这里。准备包和派发模板都不执行订单。原来的带声难镜试片、本人确认、签名、暂停和返修次数限制继续生效，见 [试片与成片](studio.md) 和 [返修](repair.md)。
+
+## 一份底稿
+
+以 [合成雨夜样例](../tests/fixtures/director/shot.json) 为例，输入文件只需 direction、draft 和 capability。把 draft.base_digest 设为 director-shot.mjs 的 baseDigest(导出镜头)，取完整的 shots.json 镜头，连同 shot、正整数 revision 一起绑定。CLI 以片内实际导出为准。改意图递增 revision，换构图重新核对摘要。明确允许自由发挥的内容列入 free，没有可放开的内容用空数组。未知项待补，不填成自由发挥。
+
+从 video-studio 目录运行，第二条只在需要保存时执行。
+
+```sh
+node scripts/vs.mjs learn prepare --film ./film --shot rain --input ./intent.json --json
+node scripts/vs.mjs learn prepare --film ./film --shot rain --input ./intent.json --commit --json
+```
+
+默认只预览。能力版本未核实留空，needs_evidence 时不发布。只有显式提交才写 director/packages/<版本摘要>.json。同版只核对。director.direction 是全片方向快照，intent 是底稿快照，lock 记录方法、输入、风格、策略、代次和可用引用。make、review、settlement 以同一个 version 串联。结算只给回查键，不声明制作成功。改派生内容无效，重建只读底稿和当前导出。
+
+## 主法按最容易丢失的信息选
+
+|风险|主法|雨夜检查点|
+|---|---|---|
+|构图|精确分镜|鞋和水面在首尾帧的位置|
+|时序|节拍|追赶、停顿、转身的重拍|
+|主体|极简|只突出落脚|
+|接触|物性|触地后才溅水|
+|声画|声音|脚步声与接触点的关系|
+|空间连续|连续长镜|镜头绕过路灯后追逐方向不反转|
+
+可按 risk 自动选，也可在 method 明定一项，reason 记录取舍。最多一条 supplement。JSON 只传递数据。同构图 A/C 只共用意图，C 取导出相机和四段事件，不生成模型提示词。新题材或 decline 拒用推荐可照常走原流程，不加试片，不记失败。
+
+## 按角色重建
+
+受信宿主每片每轮调用一次 createDirector(loadDirection)，将返回的 compile 连同 input、host 放在 buildFilmDispatchTemplate 的 shot 选项里。未提供 shot 沿用原模板。host 由宿主绑定，不能从底稿恢复权限。只经 visual-context.resolve 核对同轮授权，方向或策略变化重建快照。公开引用只发给本轮制作员，不附工程摘要或整库。失效、撤回、无库就移除推荐。宿主可提供 advice(version) 当场核准一条私有建议，失效返回空，不从文件加载回调。模板只供交接，恢复先查原回执和订单，禁止重复派工、下单或换通道。
+
+- 制作员拿本镜动作、边界和适用引用。
+- 独立验片传 original，含 revision、version、picture 和 mix。先正常速度看同版带声片，复述所见所闻，再报第一处偏差及帧号。不给历史方法、候选标签、私有引用或工程台账。
+- 原制作席位返修用 repair=true，传同版 first（version、frame、observed）和 original，只交首偏差和原件。
+
+## 先查剪辑再查源
+
+落脚前溅水先查剪辑点。locateDeviation 在 seamChecked 后用入剪区间 [cut,end)、源入点 source、成片 fps、源 sourceFps 和变速倍率 speed 重算源帧。裁剪、变速或变帧率后按当前片段重新映射，缺映射就停。源片正确只修接缝，拼接失败不提升为终版。已确认的故意跳切、静默和错位保留。
+
+invalidate 比较两版按入剪顺序排列的镜头。dialogue 只影响对应口型与指令，mix 只复核声音，anchor 沿 depends_on 重核依赖画面。删镜、换序核新接缝和终版。以上范围不免除全片必验项。
