@@ -15,6 +15,7 @@ test('SC3 skills/midjourney/SKILL.md 认按片授权、移除只认当次要求�
     '单独核对本次代点授权（用户当次要求，或视频主控出示 `vs.mjs standing check` 通过）',
     '#### 5b. 网页代点（用户当次要求或视频主控出示 `vs.mjs standing check` 通过时使用）',
     '仅在用户当次要求，或视频主控出示 `vs.mjs standing check` 通过时，使用第 4 步返回的完整成功配方。',
+    '每一步都只在用户当次要求，或视频主控出示 `vs.mjs standing check` 通过时才出图，一次一单',
     '用户当次要求或视频主控出示 `vs.mjs standing check` 通过时代点只提交一单',
     '伙伴和定时任务永不出图',
     '一次请求最多提交一单',
@@ -29,6 +30,8 @@ test('SC3 skills/midjourney/SKILL.md 认按片授权、移除只认当次要求�
     '用户当次明确要求网页代点时',
     '提交需要当次授权',
     '仅在用户当次要求时执行',
+    '每一步都只在用户当次要求时才出图',
+    '出图只在用户当次要求时、一次一单',
   ]) {
     assert.equal(doc.includes(forbidden), false, `skills/midjourney/SKILL.md 不应再包含旧句「${forbidden}」`);
   }

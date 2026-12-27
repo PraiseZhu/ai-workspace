@@ -346,3 +346,174 @@ test('边界核对：未签白名单拒绝、篡改按片授权哈希链拒绝�
     assert.equal(over.data.category, '超额');
   }
 });
+
+test('预审回归：撤回后禁复用旧意图、意图改口失效、外传首条命中优先、历史 v1 不覆盖已签预算、原生未闭合订单禁无键放行', (t) => {
+  const assets = ['characters/illustrations/sheet-a.png', 'characters/illustrations/sheet-b.png'];
+
+  // P1-1: standing revoke 后不能用撤回前同一条意图（或撤回前的旧意图）恢复授权；只有撤回后新登意图才可恢复
+  {
+    const { run } = makeStandingFixture(t);
+    const oldIntent = run([
+      'intent', 'add', '--id', 'auth-old-unused',
+      '--quote', '撤回前的另一条旧意图',
+      '--message', 'syn-msg-old',
+      '--at', '2026-12-26T00:00:30.000Z',
+    ]);
+    assert.equal(oldIntent.status, 0, oldIntent.stdout + oldIntent.stderr);
+
+    const rev = run([
+      'standing', 'revoke', '--by', 'tester', '--quote', '暂停按片授权',
+      '--message', 'syn-msg-rev', '--at', '2026-12-26T00:05:00.000Z',
+    ]);
+    assert.equal(rev.status, 0, rev.stdout + rev.stderr);
+
+    const reuseSame = run(['standing', 'record', '--intent', 'auth-1', '--at', '2026-12-26T00:06:00.000Z']);
+    assert.equal(reuseSame.status, 2, reuseSame.stdout + reuseSame.stderr);
+
+    const reusePredating = run(['standing', 'record', '--intent', 'auth-old-unused', '--at', '2026-12-26T00:06:00.000Z']);
+    assert.equal(reusePredating.status, 2, reusePredating.stdout + reusePredating.stderr);
+
+    const stillBlocked = run(['standing', 'check', '--channel', 'mj-web', '--assets', ...assets, '--tasks', '1']);
+    assert.equal(stillBlocked.status, 2, stillBlocked.stdout + stillBlocked.stderr);
+    assert.equal(stillBlocked.data.category, '已撤回');
+
+    // 撤回后新取得的授权意图可重新登记并放行
+    const fresh = run([
+      'intent', 'add', '--id', 'auth-2',
+      '--quote', '恢复按片授权，常规制作由主控核对后自主执行',
+      '--message', 'syn-msg-new',
+      '--at', '2026-12-26T00:10:00.000Z',
+    ]);
+    assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+    const recFresh = run(['standing', 'record', '--intent', 'auth-2', '--at', '2026-12-26T00:11:00.000Z']);
+    assert.equal(recFresh.status, 0, recFresh.stdout + recFresh.stderr);
+    const recovered = run(['standing', 'check', '--channel', 'mj-web', '--assets', ...assets, '--tasks', '1']);
+    assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
+    assert.equal(recovered.data.standing.intent_id, 'auth-2');
+  }
+
+  // P1-2: intent answer「用户改了」使原按片授权失效，且禁止登记已改口意图
+  {
+    const { run } = makeStandingFixture(t);
+    const changed = run([
+      'intent', 'answer', '--id', 'auth-1', '--status', '用户改了',
+      '--quote', '只允许网页，不再使用 Mivo', '--message', 'syn-msg-chg',
+    ]);
+    assert.equal(changed.status, 0, changed.stdout + changed.stderr);
+
+    const blockedMivo = run(['standing', 'check', '--channel', 'mivo', '--assets', ...assets, '--tasks', '1']);
+    assert.equal(blockedMivo.status, 2, blockedMivo.stdout + blockedMivo.stderr);
+    assert.equal(blockedMivo.data.category, '已撤回');
+
+    const reRecord = run(['standing', 'record', '--intent', 'auth-1']);
+    assert.equal(reRecord.status, 2, reRecord.stdout + reRecord.stderr);
+  }
+
+  // P1-3: 外传白名单首条路径命中即裁决（与 film.mjs 一致），不得跳过更具体的限制规则落到后方宽规则
+  {
+    const tmp = createTempEnv('vs-standing-egress-first-');
+    t.after(tmp.cleanup);
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const filmPath = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+    film.style = { ...film.style, kit: SYNTH_KIT };
+    film.egress_allowlist = [
+      { pattern: 'characters/restricted.png', services: ['google-drive'] },
+      { pattern: 'characters/**', services: ['mivo', 'mj-web'] },
+    ];
+    writeFileSync(filmPath, `${JSON.stringify(film, null, 2)}\n`, 'utf8');
+    mkdirSync(join(filmDir, 'characters'), { recursive: true });
+    writeFileSync(join(filmDir, 'characters', 'restricted.png'), 'synthetic-restricted');
+    writeFileSync(join(filmDir, 'characters', 'allowed.png'), 'synthetic-allowed');
+    signGate(signing, filmDir, 'egress', ['film.json']);
+
+    const run = (args) => {
+      const res = signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+      return { status: res.status, data: JSON.parse(res.stdout), stdout: res.stdout, stderr: res.stderr };
+    };
+    assert.equal(run(['intent', 'add', '--id', 'auth-e', '--quote', '授权常规制作', '--message', 'm-e']).status, 0);
+    assert.equal(run(['standing', 'record', '--intent', 'auth-e']).status, 0);
+
+    const denied = run(['standing', 'check', '--channel', 'mivo', '--assets', 'characters/restricted.png', '--tasks', '1']);
+    assert.equal(denied.status, 2, denied.stdout + denied.stderr);
+    assert.equal(denied.data.category, '新外传素材');
+
+    const allowed = run(['standing', 'check', '--channel', 'mivo', '--assets', 'characters/allowed.png', '--tasks', '1']);
+    assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr);
+  }
+
+  // P1-4: 已签生产预算（g1/budget）即使片子目录下存在历史/空 v1/ 目录，也不得退回 60 次开拍前额度
+  {
+    const tmp = createTempEnv('vs-standing-signed-v1-');
+    t.after(tmp.cleanup);
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const filmPath = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+    film.style = { ...film.style, kit: SYNTH_KIT };
+    writeFileSync(filmPath, `${JSON.stringify(film, null, 2)}\n`, 'utf8');
+    grantSignedBudget(filmDir, signing, { gate: 'g1', images: 2 });
+    mkdirSync(join(filmDir, 'v1'), { recursive: true });
+
+    const run = (args) => {
+      const res = signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+      return { status: res.status, data: JSON.parse(res.stdout), stdout: res.stdout, stderr: res.stderr };
+    };
+    assert.equal(run(['intent', 'add', '--id', 'auth-g1', '--quote', '按已签预算执行', '--message', 'm-g1']).status, 0);
+    assert.equal(run(['standing', 'record', '--intent', 'auth-g1']).status, 0);
+
+    const over = run(['standing', 'check', '--channel', 'mivo', '--tasks', '3']);
+    assert.equal(over.status, 2, over.stdout + over.stderr);
+    assert.equal(over.data.category, '超额');
+    assert.equal(over.data.budget.mode, 'signed-budget');
+    assert.equal(over.data.budget.limit, 2);
+
+    const within = run(['standing', 'check', '--channel', 'mivo', '--tasks', '2']);
+    assert.equal(within.status, 0, within.stdout + within.stderr);
+    assert.equal(within.data.budget.mode, 'signed-budget');
+  }
+
+  // P2-5: orders.jsonl 存在无 status 且未 collect/fail 的原生在途单时，省略 --request-key 与同键均返回 2 状态未知；不同键放行；闭合后恢复
+  {
+    const { run, filmDir } = makeStandingFixture(t, { usedTasks: 10 });
+    const ordersPath = join(filmDir, 'orders.jsonl');
+    const openOrder = {
+      type: 'order',
+      order_id: 'ord-open-1',
+      dedupe_key: 'shot-09-key',
+      shot: 'shot-09',
+      step: 'gen',
+      service: 'mivo',
+      at: '2026-12-26T01:00:00.000Z',
+    };
+    writeFileSync(ordersPath, JSON.stringify(openOrder) + '\n', 'utf8');
+
+    const noKey = run(['standing', 'check', '--channel', 'mj-web', '--assets', ...assets, '--tasks', '1']);
+    assert.equal(noKey.status, 2, noKey.stdout + noKey.stderr);
+    assert.equal(noKey.data.category, '状态未知');
+
+    const sameKey = run([
+      'standing', 'check', '--channel', 'mj-web', '--assets', ...assets, '--tasks', '1',
+      '--request-key', 'shot-09-key',
+    ]);
+    assert.equal(sameKey.status, 2, sameKey.stdout + sameKey.stderr);
+    assert.equal(sameKey.data.category, '状态未知');
+
+    const diffKey = run([
+      'standing', 'check', '--channel', 'mj-web', '--assets', ...assets, '--tasks', '1',
+      '--request-key', 'shot-10-key',
+    ]);
+    assert.equal(diffKey.status, 0, diffKey.stdout + diffKey.stderr);
+
+    writeFileSync(
+      ordersPath,
+      JSON.stringify(openOrder) + '\n' + JSON.stringify({ type: 'collect', order_id: 'ord-open-1', at: '2026-12-26T01:05:00.000Z' }) + '\n',
+      'utf8',
+    );
+    const afterClose = run(['standing', 'check', '--channel', 'mj-web', '--assets', ...assets, '--tasks', '1']);
+    assert.equal(afterClose.status, 0, afterClose.stdout + afterClose.stderr);
+  }
+});
