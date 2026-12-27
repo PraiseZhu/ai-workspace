@@ -1839,9 +1839,26 @@ const direct = [path.join(ai, 'Claude/capabilities/source/Review-pr')];
 // review-pr is installed from this clone: a Mac without it gets a fresh public clone.
 const ensureClones = [{ dir: direct[0], url: 'https://github.com/PraiseZhu/Review-PR.git' }];
 const apply = process.env.FLEET_GIT_APPLY === '1';
-const out = { ffUpdated: [], cleanUpToDate: 0, dirtySkipped: [], branchSkipped: [], errors: [], cloned: [] };
-for (const c of ensureClones) {
+const out = { ffUpdated: [], cleanUpToDate: 0, dirtySkipped: [], branchSkipped: [], retiredSkipped: [], missingOrigin: [], errors: [], cloned: [] };
+// Per-machine opt-in: AI-Agent-relative path -> exact origin URL. Never infer retirement from a failed fetch.
+let retired = {};
+try {
+  retired = JSON.parse(fs.readFileSync(path.join(home, '.config/ai-workspace/fleet-retired.json'), 'utf8'));
+  if (!retired || typeof retired !== 'object' || Array.isArray(retired) ||
+      Object.values(retired).some(url => typeof url !== 'string' || !url.trim())) throw Error('invalid retirement map');
+} catch (err) {
+  if (err.code !== 'ENOENT') {
+    out.errors.push({ name: 'fleet-retired.json', reason: 'retirement-read-failed' });
+    retired = null;
+  }
+}
+const isRetired = (dir, url) => retired[path.relative(ai, dir).split(path.sep).join('/')] === url;
+for (const c of retired ? ensureClones : []) {
   if (fs.existsSync(c.dir)) continue;
+  if (isRetired(c.dir, c.url)) {
+    out.retiredSkipped.push(path.basename(c.dir));
+    continue;
+  }
   if (!apply) {
     out.cloned.push({ name: path.basename(c.dir), action: 'would-clone' });
     continue;
@@ -1866,22 +1883,43 @@ for (const r of roots) {
 }
 for (const d of direct) if (fs.existsSync(path.join(d, '.git'))) repos.push(d);
 
-for (const repo of repos) {
+for (const repo of retired ? repos : []) {
   const name = path.basename(repo);
   const git = (args, timeout = 30000) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
   const br = git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
   const branch = (br.stdout || '').trim();
+  if (br.status !== 1 && (br.status !== 0 || !branch)) {
+    out.errors.push({ name, reason: 'branch-read-failed' });
+    continue;
+  }
   if (!['main', 'master'].includes(branch)) {
     out.branchSkipped.push({ name, branch: branch || 'detached' });
     continue;
   }
   const st = git(['status', '--porcelain']);
-  if (st.status !== 0 || (st.stdout || '').trim() !== '') {
+  if (st.status !== 0) {
+    out.errors.push({ name, reason: 'status-failed' });
+    continue;
+  }
+  if (st.stdout.trim() !== '') {
     out.dirtySkipped.push(name);
     continue;
   }
   const rem = git(['remote', 'get-url', 'origin']);
-  if (rem.status !== 0 || !(rem.stdout || '').includes('github.com')) continue;
+  const origin = (rem.stdout || '').trim();
+  if (rem.status === 2) {
+    out.missingOrigin.push(name);
+    continue;
+  }
+  if (rem.status !== 0 || !origin) {
+    out.errors.push({ name, reason: 'origin-read-failed' });
+    continue;
+  }
+  if (isRetired(repo, origin)) {
+    out.retiredSkipped.push(name);
+    continue;
+  }
+  if (!origin.includes('github.com')) continue;
   if (!apply) {
     out.cleanUpToDate += 1;
     continue;
@@ -1891,9 +1929,13 @@ for (const repo of repos) {
     out.errors.push({ name, reason: 'fetch-failed' });
     continue;
   }
-  const before = (git(['rev-parse', 'HEAD']).stdout || '').trim();
-  const target = (git(['rev-parse', 'origin/' + branch]).stdout || '').trim();
-  if (before === target) {
+  const before = git(['rev-parse', 'HEAD']);
+  const target = git(['rev-parse', 'origin/' + branch]);
+  if ([before, target].some(ref => ref.status !== 0 || !ref.stdout.trim())) {
+    out.errors.push({ name, reason: 'rev-parse-failed' });
+    continue;
+  }
+  if (before.stdout.trim() === target.stdout.trim()) {
     out.cleanUpToDate += 1;
     continue;
   }
