@@ -49,7 +49,7 @@ function empty(status, route = null, brief = '') {
   return {schema:1, route, status, generation:null, brief, refs:[], checks:[], missing:[],
     next_allowed:[], trace:[], view:null};
 }
-const unavailable = route => ({...empty('unavailable', route.task), next_allowed:[route.fallback]});
+const unavailable = route => ({...empty('unavailable', route.task), missing:['Iris'], next_allowed:[route.fallback]});
 const refKey = r => JSON.stringify([r.type,r.id,r.revision,r.generation]);
 function accepted(ref, type, generation) {
   return ref && Object.keys(ref).sort().join() === 'generation,id,revision,type' &&
