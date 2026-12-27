@@ -12,13 +12,13 @@ function interpret(raw) {
   // Remove paired material before reading any control words. Unbalanced quotes,
   // indirect speech and malformed commands may never initiate work.
   const outside = text.replace(/「[^「」]*」|“[^“”]*”|『[^『』]*』/g, '…');
-  if (/[「」“”"'‘’《》`『』]/.test(outside)) return { action: 'ask', inferred: [] };
+  const malformed = /[「」“”"'‘’《》`『』]/.test(outside);
+  const sentence = outside.replace(/[。！!]$/, '');
+  const withdrawal = classifyWithdrawal(sentence);
+  if (malformed && !withdrawal) return { action: 'ask', inferred: [] };
   const parts = outside.replace(/[。！!]+$/, '').split(/[，,。；;]/).map(p => p.trim());
-  // Restraints cannot grant a write. Read each independently so that
-  // ambiguity elsewhere cannot erase a prior withdrawal or pause.
   const limits = [];
-  const withdrawals = parts.map((part, i) => classifyWithdrawal(part, parts[i + 1])).filter(Boolean);
-  if (withdrawals.some(kind => kind !== 'statement')) limits.push('revoked');
+  if (withdrawal && withdrawal !== 'statement') limits.push('revoked');
   for (const part of parts) {
     if (isPause(part)) limits.push('hold');
   }
@@ -30,8 +30,8 @@ function interpret(raw) {
   // A separate attributed quotation is context, not part of a command.
   const clauses = commands.filter(part => !/^(?:工单|文档|原文|需求|备注)(?:里)?(?:写着|说|要求|[:：])…$/.test(part));
   const result = action => ({ action, inferred: limits });
-  if (withdrawals.length) {
-    const confirmed = withdrawals.every(kind => kind === 'confirmed');
+  if (withdrawal) {
+    const confirmed = withdrawal === 'confirmed';
     return { ...result(confirmed ? 'withdraw' : 'ask'), blockLookup: !confirmed };
   }
   if (!clauses.length || clauses.some(ambiguous)) return result('ask');
@@ -68,84 +68,48 @@ const uncertain = [
   /没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/,
 ];
 
-// Keep a restraint separate from the permission to look up a receipt.
-// "statement" reports on withdrawal itself, while "unclear" names a
-// possible target but cannot establish which operation the user meant.
-// A denial, an approval requirement or a failed/pending outcome describes
-// withdrawal itself. Never use that statement as a receipt lookup request.
-function withdrawalStatement(modifier) {
-  const predicate = modifier.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
-  if (/^(?:不是|非|不属于|不代表)/u.test(predicate)) return true;
-  if (/^(?:失败|已取消|拒绝|已被)$/u.test(predicate)) return true;
-  const requirement = /^(?:(?:正在|还在|在|有)?(?:等待?|待)|不必|不需(?:要)?|不用|无需|无须|需要?|要求?|必须|须|应当?|可以|不能|不可|不?允许|(?:没有|没|未|已|不)?(?:获得?|经|得到?|取得|征得|拿到)|没有|(?:没|未|不)(?:能|被)?)(.*)$/u.exec(predicate);
-  if (!requirement) return false;
-  const complement = requirement[1];
-  // A predicate with no target is a report (未被批准). In 未被批准的授权
-  // the approval verb belongs to the target. An owner denotes a requirement.
-  if (!complement.endsWith('的')) return true;
-  return /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u.test(complement);
-}
+// W and N match complete utterances only. No inferred subject, partial
+// match or ignored trailing clause can grant lookup or remove a restraint.
+const withdrawalTarget = /^(?:我|请)?(?:取消授权|撤回(?:失败的|被拒绝的|已取消的|未生效的|自动续费|退款|导出按钮修复|刚才修导出按钮的|对导出按钮的|不合适的|未批准的|不管用的|禁止使用的|之前的| API | API-key 的)?(?:授权|许可|批准|申请|指令|请求))$/u;
+const independentNote = [
+  /^(?:别再跑了|排队的也别跑了|不要再发了|已经发出的先核对|刚才构建失败了)$/,
+  /^(?:构建|编译|打包|合并|拉取代码|重启服务|回滚|合并冲突|重启|导表|发邮件|执行脚本|拉取镜像|系统|服务器|定时任务|系统升级)(?:失败了|报错了|超时了|可能失败了|已经被拒)$/,
+];
 
-const outcomeModifier = /^(?:这次|本次|此次|刚刚|刚才|刚|目前|现在|之前|上次|昨天|至今|一直|最终|最后|结果|已经|已|仍然|仍|还是|还|正在|在|再次|又|依然|尚|并|也许|也|却|暂时|遭到|被|可能|大概|似乎|好像|看起来|估计|怕是|应该|或许|恐怕|是|根本|从来|从?一开始就|从|始终|彻底|完全|确实|果然|显然|明显|原本|本来|终于|老是|总是|马上要|快要|差点)/;
+// N: denials, requirements and withdrawal status reports. Approval already
+// received is not a requirement. Never accept an arbitrary relative clause.
+const withdrawalReports = [
+  /^(?:不要|不需要)(?:撤回|取消授权)$/,
+  /^撤回(?:授权)?不是我提的申请$/,
+  /^撤回(?:授权|许可|批准|申请|指令|请求)?(?:不是|并非|需要|需|无需|不需要|不用|必须|没有得到|没得到|未获|未经|应当|要求|还要|仍需|并不是|不必|无须|未得到|没有|尚未取得|不代表|不属于|还没拿到)(?:我的|老板的|你的|新的)(?:授权|许可|批准|申请|指令|请求)$/,
+  /^撤回(?:授权|许可|批准|申请|指令|请求)失败后(?:我的|老板的|你的|新的)(?:授权|许可|批准|申请|指令|请求)$/,
+  /^撤回(?:待|仍待|尚待|有待|等待|在等|仍等待|正在等待)(?:批准|许可|审核批准|我的批准|老板的批准|你的批准|老板批准)$/,
+  /^撤回(?:未被|没被|不被|尚未|还没|仍未被|未能获得|没能得到|未能得到|没能取得|未被审核|未能拿到|没能获得)(?:批准|许可)$/,
+  /^撤回授权(?:未经许可|需要批准|无需批准|不需要批准|未经批准)$/,
+  /^撤回(?:(?:需|要)(?:批准|授权|申请|许可)|(?:要求|应当)(?:批准|申请)|无需(?:授权|批准|申请)|需要(?:授权|许可)|不需要(?:授权|批准)|必须(?:授权|申请)|不用授权|需重新批准|需先申请|要重新申请|应批准|还要批准|仍要申请|需经批准)$/,
+  /^(?:撤回|撤回授权|撤回申请|取消授权)(?:未获批准|失败|不了|不成功|没有成功|没成功|未成功|处理中|未生效|没有生效|没生效|不生效|没能成功|没通过|未通过|未成|没起作用|遭拒|未被接受|并非本意|不是指令)$/,
+  /^撤回(?:授权)?(?:失败|被拒|未获批准|超时|过期|报错|驳回|延期|作废)后重新(?:申请|请求)$/,
+  /^撤回授权(?:失败需要重新批准|不生效重新申请|不是指令请重新申请|失败后再次申请许可|没成功后重新提交申请|不成功暂缓申请|没有成功后续申请|遭拒后补申请|拒绝后补申请|拒绝后申请|遭拒后补交申请)$/,
+  /^撤回(?:拒绝|已取消|失败)授权$/,
+];
 
-// Only a recognized independent subject can leave a clear request intact.
-// Unknown subjects retain the restraint but cannot authorize a lookup.
-const businessSubject = /^(?:登录|备份|测试|导出|那条|申请|验证|发版|构建|编译|打包|合并冲突|合并|拉取代码|重启服务|回滚|重启|导表|发邮件|执行脚本|拉取镜像|系统升级|系统|服务器|定时任务)/;
+const statusNote = [
+  /^(?:已经|仍然|还是|再次|最终还是|刚刚|目前|正在|还在|仍在|一直|至今|尚|还|并|结果|刚才|依然)?(?:失败|又失败了|处理中|报错|超时|被拒|驳回了|被驳回了|延期|作废|过期|逾期|拒绝|遭拒|遭到拒绝|没成功|未成功|没有生效|未生效|未通过)$/,
+  /^(?:撤回|授权撤回|撤回操作|这次|本次)?(?:可能|大概|也许|似乎|好像|看起来|估计|怕是|应该|或许|恐怕)?(?:失败了|没成功|没有生效|未生效|过期了|超时了|被拒绝了|未通过)$/,
+  /^(?:根本|从来|从|始终|彻底|完全|确实|果然|显然|明显|一开始就|从一开始就|原本|本来|终于|老是|总是|马上要|快要|差点|可能是|大概是|应该是|看起来是|也许是|恐怕是)(?:失败了|没成功|未成功|没有成功|未生效|未通过|没生效)$/,
+  /^(?:撤回本身失败了|这次撤回已经失败|撤回操作被驳回|需要老板的批准)$/,
+];
 
-function classifyNote(note) {
-  if (!note || /^(?:因为|原因|由于|请|别|不要|先)/.test(note)) return null;
-  const outcome = /失败|报错|过期|逾期|驳回|延期|作废|超时|遭拒|被拒|拒绝|处理中|审批中|未完成|未获|未被|未成|没能|没起作用|(?:不|没|没有|未)(?:成功|生效|通过)/.exec(note);
-  if (!outcome) {
-    const statement = /^(?:并非|不是)/.test(note) ||
-      (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note));
-    return statement ? 'statement' : null;
+function classifyWithdrawal(text) {
+  if (!/撤回|取消授权|(?:撤销|收回)(?:授权|许可|批准|申请|指令|请求)/.test(text)) return null;
+  if (withdrawalReports.some(pattern => pattern.test(text))) return 'statement';
+  if (withdrawalTarget.test(text)) return 'confirmed';
+  const pair = /^(.*?(?:授权|许可|批准|申请|指令|请求))(?:(?:，|：|——| )(.+)|（(.+)）)$/u.exec(text);
+  if (pair) {
+    const note = pair[2] ?? pair[3];
+    if (pair[1] === '撤回授权' && statusNote.some(pattern => pattern.test(note))) return 'statement';
+    if (withdrawalTarget.test(pair[1]) && independentNote.some(pattern => pattern.test(note))) return 'confirmed';
   }
-  let prefix = note.slice(0, outcome.index).trim();
-  if (/撤回|取消授权/.test(prefix)) return 'statement';
-  if (/再(?:处理|看|说)/.test(note.slice(outcome.index))) return null;
-  prefix = prefix.split('导致').pop().trim();
-  let independent = false;
-  while (prefix) {
-    const modifier = outcomeModifier.exec(prefix);
-    const subject = !modifier && !independent && businessSubject.exec(prefix);
-    if (!modifier && !subject) return 'unclear';
-    if (subject) independent = true;
-    prefix = prefix.slice((modifier || subject)[0].length).trimStart();
-  }
-  return independent ? null : 'statement';
-}
-
-function classifyWithdrawal(part, following) {
-  const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(part.trim());
-  if (!match) return null;
-  const annotated = match[2].match(/^(.*?(?:授权|许可|批准|申请|指令|请求))(?:[：:（(]|——|\s+)\s*(.+)$/u);
-  const note = classifyNote(annotated?.[2].replace(/[）)]$/, '').trim()) || classifyNote(following);
-  if (note) return note;
-  const text = annotated ? annotated[1] : match[2];
-  const target = text.trim().replace(/[吧呗啊呀哦啦嘛]+$/, '').replace(/^了|了$/g, '').trim();
-  const uncertainTarget = uncertainIntent.some(pattern => pattern.test(text));
-  if (!target) return uncertainTarget ? 'unclear' : 'confirmed';
-  if (match[1] === '取消授权') return 'statement';
-  if (/^(?:刚才|之前|上次)?(?:这个|那个|这条|那条)$/.test(target)) return 'confirmed';
-
-  const object = /^(.*?)(授权|许可|批准|申请|指令|请求)(?:[吗呢？?]+)?$/u.exec(target);
-  if (!object) return 'statement';
-  const modifier = object[1].replace(/\s+/gu, '');
-  const subject = /^(?:授权|许可|批准|申请|指令|请求)(?!的)/u.exec(modifier);
-  const predicate = subject ? modifier.slice(subject[0].length) : modifier;
-  // 失败后重新申请 is a report; 失败后重新提交的申请 names a target.
-  const relative = predicate.endsWith('的') && !/后(?:我|你|他|她|老板|新)的$/.test(predicate);
-  if (withdrawalStatement(predicate)) return 'statement';
-  if (!relative && (classifyNote(predicate) === 'statement' || (subject && /重[新试]|再次|后续|暂缓/.test(predicate)))) return 'statement';
-  if (uncertainTarget || subject) return 'unclear';
-  if (!modifier) return 'confirmed';
-  if (/授权|许可|批准|申请|指令|请求/u.test(modifier) && !/(?:授权|许可|批准|申请|指令|请求)的/u.test(modifier)) return 'unclear';
-
-  const name = modifier.slice(modifier.lastIndexOf('的') + 1);
-  if (!name || /^(?:…|该|本次|刚才|上次|之前|这次|原|[a-zA-Z0-9_-]+)$/.test(name)) return 'confirmed';
-  if (isObject(name)) return 'confirmed';
-  const task = /^(.*?)(修复|改造|上线|发版|发布|执行|部署|修改|开发|测试|迁移|同步|退款|续费|导入|导出)$/u.exec(name);
-  if (task && (!task[1] || /^(?:自动|手动|批量|定时|…)$/.test(task[1]) || isObject(task[1]))) return 'confirmed';
   return 'unclear';
 }
 

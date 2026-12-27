@@ -109,7 +109,8 @@ async function registerCases() {
       const result = run({ intent: '撤回' }, { receipt, mayReconcile: true });
       assert.equal(result.decision, 'stop');
       assert.equal(result.receipt, receipt);
-      assert.equal(result.reconcile, receipt === 'unknown');
+      assertFallback(result, '撤回');
+      assert.equal(run({ intent: '撤回授权' }, { receipt, mayReconcile: true }).reconcile, receipt === 'unknown');
       assert.equal(result.operationKey, run().operationKey);
     }
   });
@@ -323,7 +324,8 @@ async function registerCases() {
 
   test('SC3 B03 withdrawal reconciles original operation without authorizing another delivery', () => {
     const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
-    const result = assess({ ...request, intent: '撤回' }, history);
+    assertFallback(assess({ ...request, intent: '撤回' }, history), '撤回');
+    const result = assess({ ...request, intent: '撤回授权' }, history);
     assert.equal(result.reconcile, true);
     assert.equal(result.decision, 'stop');
     assert.equal(result.operationKey, run().operationKey);
@@ -335,7 +337,7 @@ async function registerCases() {
       assert.ok(run({ intent }).restrictions.includes('no-release'), intent);
     }
     const result = run({ intent: '我撤回授权，且暂停，先别发版' });
-    assert.deepEqual(result.restrictions.sort(), ['hold', 'no-release', 'revoked']);
+    assert.deepEqual(result.restrictions.sort(), ['ambiguous', 'hold', 'no-release', 'revoked']);
     const outputs = ['engineering', 'qa', 'release'];
     const resume = run({ intent: '导出按钮的修复可以继续了，还是别上线。', outputs }, { owner: 'original', allowed: outputs });
     assert.equal(resume.decision, 'reuse');
@@ -586,14 +588,20 @@ async function registerCases() {
     }
   });
 
-  test('SC3 withdrawal targets and emphasis do not change the control predicate', () => {
+  function assertFallback(result, intent) {
+    assert.deepEqual([result.action, result.decision, result.restrictions.includes('revoked'), result.reconcile],
+      ['ask', 'stop', true, false], intent);
+  }
+
+  test('SC3 only listed withdrawal targets without extra particles allow lookup', () => {
     const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
     for (const intent of ['撤回授权吧。', '取消授权吧。', '撤回吧。', '请撤回授权吧', '我撤回授权呗',
       '撤回授权啊', '撤回授权呀', '撤回授权哦', '撤回授权啦', '撤回授权嘛', '撤回授权吧，别发版',
       '撤回不合适的授权', '撤回未批准的授权', '撤回不管用的授权', '撤回禁止使用的授权',
       '撤回 API 授权', '撤回 API-key 的授权', '撤回之前的申请', '撤回刚才那个']) {
       const result = assess({ ...request, intent }, [original]);
-      assert.deepEqual([result.action, result.decision, result.reconcile], ['withdraw', 'stop', true], intent);
+      if (/[吧呗啊呀哦啦嘛]|那个/.test(intent)) assertFallback(result, intent);
+      else assert.deepEqual([result.action, result.decision, result.reconcile], ['withdraw', 'stop', true], intent);
       assert.ok(result.restrictions.includes('revoked'), intent);
     }
   });
@@ -616,7 +624,9 @@ async function registerCases() {
         const intent = prefix + suffix;
         const result = assess({ ...request, intent }, [state]);
         assert.equal(result.reconcile, false, intent);
-        assert.ok(!result.restrictions.includes('revoked'), intent);
+        const fallback = ['等审批', '稍后处理', '之后处理', '下周', '待确认', '通知对方', '转告同事',
+          '引用条款', '写着处理', '并不存在', '的按钮没反应', '失败的情况'].includes(suffix);
+        assert.equal(result.restrictions.includes('revoked'), fallback, intent);
         assert.equal(result.action, 'ask', intent);
       }
     }
@@ -658,7 +668,8 @@ async function registerCases() {
       const result = assess({ ...request, intent }, history);
       assert.equal(result.decision, 'stop', intent);
       assert.equal(result.owner, 'original', intent);
-      if (!result.restrictions.includes('revoked') || !result.reconcile) missed.push(intent);
+      if (intent.includes('「')) assertFallback(result, intent);
+      else if (!result.restrictions.includes('revoked') || !result.reconcile) missed.push(intent);
     }
     assert.deepEqual(missed, []);
     for (const intent of ['撤回授权失败', '撤回授权没成功', '撤回授权未获批准', '撤回授权不是指令',
@@ -678,7 +689,8 @@ async function registerCases() {
       '撤回作废后重新申请']) {
       const result = assess({ ...request, intent }, history);
       assert.equal(result.decision, 'stop', intent);
-      assert.ok(!result.restrictions.includes('revoked'), intent);
+      if (/已被批准|已获批准|可以|撤回经/.test(intent)) assertFallback(result, intent);
+      else assert.ok(!result.restrictions.includes('revoked'), intent);
       assert.equal(result.reconcile, false, intent);
     }
   });
@@ -708,7 +720,8 @@ async function registerCases() {
         for (const possessive of ['我的', '老板的', '你的', '新的']) {
           for (const object of objects) {
             const intent = '撤回' + prefix + predicate + possessive + object;
-            assert.ok(isClarification(intent), intent);
+            if (['已获', '已经获得'].includes(predicate)) assertFallback(assess({ ...request, intent }, history), intent);
+            else assert.ok(isClarification(intent), intent);
             count++;
           }
         }
@@ -790,7 +803,7 @@ async function registerCases() {
     for (const note of ['：之前说错了', '：请登记', '（之前点错了）', '(之前点错了)', '——之前说错了', ' 之前说错了']) {
       const intent = '撤回授权' + note;
       const result = assess({ ...request, intent }, [original]);
-      assert.deepEqual([result.action, result.decision, result.reconcile], ['withdraw', 'stop', true], intent);
+      assertFallback(result, intent);
     }
     for (const note of ['：失败', '（未成功）', '——没有生效', ' 需要老板的批准']) {
       const intent = '撤回授权' + note;
@@ -815,14 +828,13 @@ async function registerCases() {
     }
   });
 
-  test('SC3 explanation wording cannot erase an otherwise explicit withdrawal', () => {
+  test('SC3 unlisted explanations retain withdrawal but cannot authorize lookup', () => {
     const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
     for (const reason of ['点错了', '弄错了', '不需要了', '已经点错了', '误操作', '算了', '不用了',
       '已经不需要了', '批准错了', '授权错了', '不想要了', '改主意了', '取消掉', '删掉吧', '已经说过了', '已经告知过了']) {
       for (const note of ['：' + reason, '（' + reason + '）', '——' + reason]) {
         const result = assess({ ...request, intent: '撤回授权' + note }, [original]);
-        assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
-          ['withdraw', true, true], note);
+        assertFallback(result, note);
       }
     }
   });
@@ -864,14 +876,15 @@ async function registerCases() {
         for (const reason of reasons) {
           const intent = target + separator + reason;
           const result = assess({ ...request, intent }, history);
-          assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
-            ['withdraw', true, true], intent);
+          assertFallback(result, intent);
         }
         for (const status of ['撤回本身失败了', '这次撤回已经失败', '撤回操作被驳回', '仍然未生效']) {
           const intent = target + separator + status;
           const result = assess({ ...request, intent }, history);
-          assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
-            ['ask', false, false], intent);
+          if (target === '撤回授权') {
+            assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
+              ['ask', false, false], intent);
+          } else assertFallback(result, intent);
         }
       }
     }
@@ -935,6 +948,55 @@ async function registerCases() {
         }
       }
     }
+  });
+
+  test('SC3 closed withdrawal lists govern the whole utterance, even for a matching grant', t => {
+    const unknown = ['别撤回了', '我没要撤回', '不撤回', '需要老板同意', '目前正在等待批准', '请老板批准',
+      '没撤回成功', '撤不了', '还没完成', '出错了', '已获批准', '已获许可', '已经获得批准', '已得到许可',
+      '已取得批准', '已拿到许可', '明天生效', '明天到期', '下周生效', '如果失败', '如果获批',
+      '万一失败', '万一被拒', '可能失败', '待生效', 'X失败了', '别再跑了，重新发布', '刚才构建失败了？'];
+    const tails = ['', ...unknown];
+    for (const separator of ['，', '：', '——', ' ']) {
+      for (const note of [...unknown, '别再跑了', '刚才构建失败了', '失败']) tails.push(separator + note);
+    }
+    let count = 0;
+    function check(intent, expected) {
+      const result = run({ intent }, { receipt: 'unknown', mayReconcile: true });
+      assert.deepEqual([result.decision, result.action, result.restrictions.includes('revoked'), result.reconcile],
+        ['stop', expected === 'W' ? 'withdraw' : 'ask', expected !== 'N', expected === 'W'], intent);
+      count++;
+    }
+    for (const prefix of ['撤回', '请撤回', '我撤回', '如果撤回']) {
+      for (const modifier of ['', '失败的', '哪个任务的', '明天到期的', '陌生的']) {
+        for (const object of ['授权', '许可', '批准', '申请', '指令', '请求']) {
+          for (const tail of tails) {
+            const clean = prefix !== '如果撤回' && ['', '失败的'].includes(modifier);
+            const allowed = !tail || ['别再跑了', '刚才构建失败了'].includes(tail.replace(/^(?:，|：|——| )/, ''));
+            const report = prefix === '撤回' && !modifier && object === '授权' && /^(?:，|：|——| )失败$/.test(tail);
+            check(prefix + modifier + object + tail, report ? 'N' : clean && allowed ? 'W' : 'fallback');
+          }
+        }
+      }
+    }
+    for (const intent of ['撤回其实还没有拿到老板的批准', '别发版，撤回授权', '撤回授权，别再跑了，执行',
+      '撤销许可', '收回授权', '取消授权明天生效', '如果取消授权', '撤回授权「附注」', '撤回授权，发布', '撤回授权，恢复', '撤回授权，执行']) {
+      check(intent, 'fallback');
+    }
+    for (const predicate of ['需', '要']) {
+      for (const object of ['批准', '授权', '许可', '申请']) {
+        check('撤回' + predicate + object, 'N');
+        check('撤回' + predicate + object + '后再确认', 'fallback');
+      }
+    }
+    for (const prefix of ['撤回', '撤回授权', '撤回申请', '取消授权']) {
+      for (const report of ['未获批准', '失败', '不了', '不成功', '没有成功', '没成功', '未成功', '处理中',
+        '未生效', '没有生效', '没生效', '不生效', '没能成功', '没通过', '未通过', '未成', '没起作用',
+        '遭拒', '未被接受', '并非本意', '不是指令']) {
+        check(prefix + report, 'N');
+        check(prefix + report + '，执行', 'fallback');
+      }
+    }
+    t.diagnostic('withdrawal matrix: ' + count);
   });
 
   // Independently labelled after separating development data. Frozen as a
