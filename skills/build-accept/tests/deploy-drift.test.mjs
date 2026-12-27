@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_TARGETS_PATH,
   createGithubClient,
+  createLiveProbe,
   driftPayload,
   driftTarget,
   acquireLock,
@@ -600,6 +601,155 @@ function loadStaticConfig() {
   }
 }
 
+const workspace = 'PraiseZhu/ai-workspace';
+const repairKey = workspace + ':tools/pr-repair';
+const demoKey = workspace + ':tools/pr-demos';
+const contentKey = 'PraiseZhu/pr-demos';
+const allKeys = [...REQUIRED_TARGETS, repairKey, demoKey];
+
+function checkInventory(targets) {
+  assert.deepEqual(targets.map(targetKey).sort(), [...allKeys].sort());
+}
+
+test('#789 按标识核对迁入路径和旧匹配，等量替换也必须被发现', () => {
+  const { targets } = loadStaticConfig();
+  checkInventory(targets);
+  assert.deepEqual(targets.find(t => targetKey(t) === repairKey).versionSource,
+    { type: 'file', path: '~/pr-repair-runtime/VERSION' });
+  const demo = targets.find(t => targetKey(t) === demoKey);
+  assert.deepEqual(demo.versionSource, {
+    type: 'http-json', url: 'https://<demo-site-host>/version.json', field: 'toolSha',
+  });
+  assert.throws(() => checkInventory([...targets.slice(1), makeTarget()]), assert.AssertionError);
+  const cases = [
+    ['pr-repair/watchers/steward/bin/steward.mjs', repairKey],
+    ['pr-repair/watchers/steward/bin/steward-ack.mjs', repairKey],
+    ['pr-repair/watchers/mivo/bin/mivo-main-red.mjs', repairKey],
+    ['pr-repair/watchers/mivo/bin/mivo-author-nudge-script.py', repairKey],
+    ['pr-demos/bin/pr-demos.mjs', demoKey],
+    ['pr-demos/templates/page.html', demoKey],
+    ['pr-demos/site/assets/app.css', demoKey],
+    ['praise-merge/bin/start.mjs', REQUIRED_TARGETS[0]],
+    ['praise-merge/config/policy.json', REQUIRED_TARGETS[0]],
+    ['praise-merge/src/a.test.js'], ['praise-merge/tests/a.js'],
+    ['lethe/scripts/fleet-sweeper.mjs', workspace],
+    ['lethe/config/a.json', workspace], ['lethe/package.json', workspace],
+    ['lethe/test/a.js'], ['pr-repair/README.md'], ['pr-repair/watchers/mivo/tests/a.py'],
+    ['pr-repair/watchers/steward/bin/a.test.mjs'], ['pr-demos/src/a.spec.js'],
+    ['pr-demos/entries/item.json'], ['pr-demos/demos/a.html'],
+    ['pr-demos/tests/storage.test.mjs'], ['pr-demos-other/bin/a.js'],
+  ];
+  for (const [path, expected] of cases) {
+    const hits = targets.filter(t => t.repo === workspace && isRuntimePath('tools/' + path, t));
+    assert.deepEqual(hits.map(targetKey), expected ? [expected] : [], path);
+  }
+});
+
+test('#789 同一站点的工具、内容分别比对，缺字段不借用其他提交', async () => {
+  const { targets } = loadStaticConfig();
+  const pair = [demoKey, contentKey].map(key => {
+    const t = targets.find(t => targetKey(t) === key);
+    return { ...t, enabled: true, versionSource: { ...t.versionSource, url: 'https://demo.example.invalid/version.json' } };
+  });
+  for (const [toolSha, sha, expected, unrelated] of [
+    [SHA_LIVE, SHA_MAIN_2, ['drift_alert', 'up_to_date']],
+    [SHA_MAIN_1, SHA_LIVE, ['up_to_date', 'drift_alert']],
+    [SHA_LIVE, SHA_LIVE, ['drift_alert', 'drift_alert']],
+    [undefined, SHA_MAIN_2, ['unreachable_skipped', 'up_to_date']],
+    [SHA_MAIN_1, undefined, ['up_to_date', 'unreachable_skipped']],
+    [SHA_LIVE, SHA_MAIN_2, ['non_runtime_only', 'up_to_date'], true],
+  ]) {
+    const github = {
+      getBranchHead: repo => repo === workspace ? SHA_MAIN_1 : SHA_MAIN_2,
+      compareCommits(repo, base, head) {
+        assert.equal(base, SHA_LIVE);
+        const files = unrelated ? ['tools/lethe/scripts/a.mjs'] : repo === workspace ? ['tools/pr-demos/src/site.mjs'] : ['entries/item.json'];
+        return { status: 'ahead', aheadBy: 1, commits: [{ sha: head, date: '2026-01-01T00:00:00Z', files }] };
+      },
+    };
+    const liveReader = t => readLiveVersion(t, {
+      fetchFn: async () => ({ ok: true, json: async () => ({ toolSha, sha }) }),
+    });
+    const result = await evaluateTargets({ targets: pair, nowMs: Date.parse('2026-01-02T00:00:00Z'),
+      probeTarget: createLiveProbe({ github, liveReader }) });
+    assert.deepEqual(result.targets.map(t => t.status), expected);
+  }
+});
+
+test('#789 未启用不探测，启用后缺版本、上游报错与旧目标互不遮蔽，切回保留附加项', async () => {
+  const { targets } = loadStaticConfig();
+  const extra = makeTarget({ repo: 'example/extra' });
+  const installed = [...targets, extra];
+  const calls = [];
+  const probeTarget = createLiveProbe({
+    github: {
+      getBranchHead: () => SHA_MAIN_1,
+      compareCommits: () => { throw new Error('HTTP 503'); },
+    },
+    liveReader(t) {
+      calls.push(targetKey(t));
+      if (targetKey(t) === repairKey) {
+        return readLiveVersion(t, { readFile: () => { throw new Error('ENOENT VERSION'); } });
+      }
+      return { ok: true, sha: targetKey(t) === demoKey ? SHA_LIVE : SHA_MAIN_1 };
+    },
+  });
+  const enabled = installed.map(t => ({ ...t, enabled: true }));
+  const on = await evaluateTargets({ targets: enabled, probeTarget });
+  assert.deepEqual(calls, [...allKeys, extra.repo]);
+  assert.equal(on.ok, false);
+  assert.equal(on.githubErrors, 1);
+  assert.match(on.targets.find(t => t.target === demoKey).error, /503/);
+  assert.match(on.targets.find(t => t.target === repairKey).error, /ENOENT VERSION/);
+  calls.length = 0;
+  const off = await evaluateTargets({ targets: installed, probeTarget, state: on.nextState });
+  assert.deepEqual(calls, [...REQUIRED_TARGETS, extra.repo]);
+  assert.deepEqual(off.targets.map(t => t.target), calls);
+  assert.equal(off.ok, true);
+  assert.equal(off.nextState.repos[repairKey], undefined);
+  assert.equal(off.alerts.length, 0);
+});
+
+test('#789 配置拒绝字符串开关和停用目标重名', () => {
+  const dir = makeTempDir();
+  try {
+    const path = join(dir, 'targets.json');
+    const t = makeTarget({ id: repairKey, repo: workspace, enabled: false });
+    writeFileSync(path, JSON.stringify({ targets: [t, { ...t, enabled: true }] }));
+    assert.throws(() => loadTargetsConfig(path), /部署目标重复/);
+    writeFileSync(path, JSON.stringify({ targets: [{ ...t, enabled: 'false' }] }));
+    assert.throws(() => loadTargetsConfig(path), /enabled/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#789 上游比较或提交详情读取失败不能算作无运行变更', async () => {
+  const { targets } = loadStaticConfig();
+  const demo = targets.find(t => targetKey(t) === demoKey);
+  for (const data of [{}, {
+    status: 'ahead', ahead_by: 2, commits: [{ sha: SHA_MAIN_1 }, { sha: SHA_MAIN_2 }], files: [],
+  }]) {
+    const github = createGithubClient({
+      tokenResolver: () => 'fixture',
+      spawn: (_, args) => {
+        const api = args[1];
+        if (api.includes('/commits/')) return { status: 1, stderr: 'HTTP 503' };
+        const body = api.includes('/compare/') ? data : { object: { sha: SHA_MAIN_2 } };
+        return { status: 0, stdout: JSON.stringify(body) };
+      },
+    });
+    const result = await evaluateTargets({
+      targets: [{ ...demo, enabled: true }, makeTarget()],
+      probeTarget: createLiveProbe({ github, liveReader: t => ({
+        ok: true, sha: targetKey(t) === demoKey ? SHA_LIVE : SHA_MAIN_2,
+      }) }),
+    });
+    assert.deepEqual(result.targets.map(t => t.status), ['github_error', 'up_to_date']);
+    assert.equal(result.ok, false);
+  }
+});
+
 test('#783：按部署标识逐一探测，保留目标返回 404 时仍报错并继续', async () => {
   const { targets, defaults } = loadStaticConfig();
   for (const failingKey of [null, 'PraiseZhu/vigil']) {
@@ -623,13 +773,13 @@ test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL
   const { targets } = loadStaticConfig();
   assert.equal(targets.some((t) => t.repo === 'PraiseZhu/grok-bot-hub'), false);
   const repos = new Set(targets.map((t) => t.repo));
-  // 按部署目标核对：工作台仓有两条目标（扫地僧、合并伙伴），PraiseZhu/ai-workspace#260
+  // 按部署目标核对：工作台仓按模块分别核对，PraiseZhu/ai-workspace#260
   const keys = new Set(targets.map((t) => targetKey(t)));
-  for (const repo of REQUIRED_TARGETS) {
+  for (const repo of allKeys) {
     assert.ok(keys.has(repo), `deploy-targets.json 缺少必查仓 ${repo}`);
   }
-  assert.equal(keys.size, REQUIRED_TARGETS.length, 'deploy-targets.json 数量应与盘点清单严格一致');
-  assert.equal(targets.length, REQUIRED_TARGETS.length, '每条部署目标的状态键都不重复');
+  assert.equal(keys.size, allKeys.length, 'deploy-targets.json 数量应与盘点清单严格一致');
+  assert.equal(targets.length, allKeys.length, '每条部署目标的状态键都不重复');
   assert.equal(repos.has('PraiseZhu/panoptes'), false, 'cindy-cloud 已退役，panoptes 未在 SG-Cindy 部署，不应保留 cindy-cloud 目标');
   assert.equal(readFileSync(DEFAULT_TARGETS_PATH, 'utf8').includes('cindy-cloud'), false, 'deploy-targets.json 不得包含已退役的 cindy-cloud');
   assert.equal(targets.some((t) => /cindy-cloud/i.test(JSON.stringify(t))), false, '解析后的部署目标不得包含 cindy-cloud');
