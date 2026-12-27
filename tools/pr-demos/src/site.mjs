@@ -125,6 +125,8 @@ function writeSite(root, outDir, { sha, toolSha, templateSha }) {
   const entries = inspectSnapshot(root);
 
   mkdirSync(outDir, { recursive: true });
+  // 暂存和最终目录都不应被调用仓收录。
+  writeFileSync(join(outDir, '.gitignore'), '*\n');
   writeFileSync(join(outDir, OUT_MARK), 'pr-demos 生成的发布目录：每次生成时整体删除重建\n');
   writeFileSync(join(outDir, 'index.html'), renderIndex(entries, readFileSync(join(root, 'site/template.html'), 'utf8')));
   cpSync(join(root, 'site/assets'), join(outDir, 'assets'), { recursive: true });
@@ -172,6 +174,7 @@ export function buildSite(root, outDir, versions) {
   const backup = join(stage, 'previous');
   const next = join(stage, 'next');
   try {
+    writeFileSync(join(stage, '.gitignore'), '*\n');
     const result = writeSite(root, next, versions);
     if (existsSync(outDir)) renameSync(outDir, backup);
     try {

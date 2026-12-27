@@ -183,3 +183,41 @@ test('公开远端在取回内容和写入前被拒绝', async t => {
   assert.equal(existsSync(out),false);
   assert.equal(existsSync(join(store,'.worktrees')),false);
 });
+
+test('调用方工作树允许显式输出，拒绝程序仓、嵌套仓、已跟踪路径和公开来源', async t => {
+  const { base, bin, store, origin, program, git, env } = fixture(t);
+  const caller = join(base, 'caller');
+  const work = join(base, 'work');
+  git(base, 'init', '-q', '-b', 'main', caller);
+  put(join(caller, 'tracked/file'), 'keep');
+  git(caller, 'add', '.');
+  git(caller, 'commit', '-qm', 'caller');
+  git(caller, 'worktree', 'add', '--detach', work, 'HEAD');
+  const render = (cwd, out, extra = {}) => run(process.execPath, [
+    bin, 'add', '--issue', 'a/b#1', '--demo', join(store, '_tmp/red'), '--out', out,
+  ], { cwd, env: { ...env, ...extra } });
+  for (const cwd of [caller, work]) {
+    await render(cwd, '_tmp/site');
+    assert.ok(read(join(cwd, '_tmp/site/index.html')).includes('示例'));
+    assert.equal(git(cwd, 'status', '--porcelain'), '');
+  }
+  const before = git(origin, 'rev-parse', 'main');
+  git(work, 'init', '-q', 'nested');
+  await assert.rejects(render(work, 'nested/site'), /其他仓库/);
+  await assert.rejects(render(work, 'tracked'), /受跟踪/);
+  await assert.rejects(render(program, '_tmp/site'), /程序/);
+  git(caller, 'remote', 'add', 'origin', 'https://github.com/example/public.git');
+  put(join(base, 'gh'), '#!/bin/sh\necho \'{"visibility":"PUBLIC","nameWithOwner":"example/public"}\'\n');
+  chmodSync(join(base, 'gh'), 0o700);
+  await assert.rejects(render(work, '_tmp/site', { PATH: base + ':' + env.PATH }), /私有/);
+  assert.equal(git(origin, 'rev-parse', 'main'), before);
+  assert.equal(read(join(work, 'tracked/file')), 'keep');
+  assert.equal(json(join(work, '_tmp/site/version.json')).sha, before);
+  git(caller, 'remote', 'set-url', 'origin', 'https://github.com/example/private.git');
+  put(join(base, 'gh'), `#!/bin/sh
+echo '{"visibility":"PRIVATE","nameWithOwner":"example/private"}'
+`);
+  await render(work, '_tmp/site', { PATH: base + ':' + env.PATH });
+  assert.equal(json(join(work, '_tmp/site/version.json')).sha, git(origin, 'rev-parse', 'main'));
+  assert.equal(git(work, 'ls-files', '--others', '--exclude-standard', '--', '_tmp/site'), '');
+});

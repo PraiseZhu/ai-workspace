@@ -13,7 +13,7 @@
 - `PR_DEMOS_SITE_URL` 填入站点根地址。仅本地裸仓测试可设 `PR_DEMOS_SKIP_ONLINE=1` 省略构建前的在线版本检查。check 始终获取站点条目和演示页面。
 - `PR_DEMOS_CONFIRM_AUTHOR` 由受控配置提供确认人账号。关联已有界面稿时缺失即停止。仅采信该作者首行独立的「确认 vN」且版本存在的评论。可用 `PR_DEMOS_BY` 指定署名，默认不记录设备名称。
 
-内容仓 main 必须已有非空的 entries、对应的 demos、site/template.html 和 site/assets。模板保留原数据占位符 `/*__PR_DEMOS_DATA__*/{}`。默认在内容仓已忽略的 `_tmp/pr-demos-site` 下输出。显式 `--out` 限当前目录内且不得进入其他仓库。外部目录需为空或带原生成标记。仅使用自己控制的目录，不与其他写入程序共享输出。
+内容仓 main 必须已有非空的 entries、对应的 demos、site/template.html 和 site/assets。模板保留原数据占位符 `/*__PR_DEMOS_DATA__*/{}`。默认在内容仓已忽略的 `_tmp/pr-demos-site` 下输出。显式 `--out` 限当前目录内。允许无远端的本地调用仓或唯一读写来源经核实为 GitHub 私有仓的调用工作树。拒绝程序仓、嵌套仓和受跟踪路径，生成目录自带忽略文件。外部目录需为空或带原生成标记。仅使用自己控制的目录，不与其他写入程序共享输出。
 
 ## 命令
 

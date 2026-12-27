@@ -296,16 +296,10 @@ export function selectOutDir({ out, cwd, store }) {
     const top = store;
     picked = { outDir: join(top, '_tmp', 'pr-demos-site'), base: top };
   }
-  validateOutput(picked.outDir, store);
+  validateOutput(picked.outDir, store, picked.base);
   const problem = checkOutDirReusable(picked.outDir);
   if (problem) throw new UserError(problem);
   return picked;
-}
-
-// 发布目录若没被调用方仓库忽略，放一个只忽略自己的 .gitignore，免得被误提交进业务仓
-function keepOutDirUntracked(outDir) {
-  const ignored = run('git', ['check-ignore', '-q', join(outDir, 'index.html')], { cwd: outDir, allowFail: true }) !== null;
-  if (!ignored && run('git', ['rev-parse', '--git-dir'], { cwd: outDir, allowFail: true })) writeFileSync(join(outDir, '.gitignore'), '*\n');
 }
 
 async function buildFrom(wt, { outDir, base }) {
@@ -315,10 +309,9 @@ async function buildFrom(wt, { outDir, base }) {
   if (problem) throw new UserError(problem);
   const sha = git(wt, 'rev-parse', 'HEAD');
   const { store, toolSha } = verifySource();
-  validateOutput(outDir, store);
+  validateOutput(outDir, store, base);
   const templateSha = git(wt, 'rev-parse', 'HEAD:site');
   const { entries } = buildSite(wt, outDir, { sha, toolSha, templateSha });
-  keepOutDirUntracked(outDir);
   return { outDir, base, sha, count: entries.length };
 }
 
@@ -462,6 +455,10 @@ function assertPrivateOrigin(store) {
     }
     return;
   }
+  assertPrivateGitHub(store, origin);
+}
+
+function assertPrivateGitHub(store, origin) {
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(origin);
   if (!match) throw new UserError('无法核实存储来源');
   const info = JSON.parse(run('gh', ['repo', 'view', match[1], '--json', 'visibility,nameWithOwner'], { cwd: store }));
@@ -489,21 +486,32 @@ export function verifySource() {
   return { store: STORE, toolSha };
 }
 
-function validateOutput(dir, store) {
+function validateOutput(dir, store, base) {
   if (toRealPath(dir) !== dir) throw new UserError('输出路径不能经过软链');
   if (dir === store || isInside(dir, store) || isInside(dir, tool)) throw new UserError('不能覆盖存储仓或工具目录');
-  if (isInside(join(store, '_tmp'), dir)) {
-    for (let p = dir; p !== store; p = dirname(p)) {
-      if (existsSync(join(p, '.git'))) throw new UserError('输出目录不能包含仓库');
-    }
-    git(store, 'check-ignore', '-q', join(dir, 'index.html'));
-    if (git(store, 'ls-files', '--', dir)) throw new UserError('输出目录已有受跟踪文件');
-    return;
-  }
+  const caller = gitTry(base, 'rev-parse', '--show-toplevel');
+  const commonDir = cwd => git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir');
   for (let p = dir; ; p = dirname(p)) {
-    if (existsSync(join(p, '.git')) || isLink(p) || p === store || p === tool || p === process.env.PR_DEMOS_ORIGIN) {
-      throw new UserError('禁止向程序目录或其他仓库输出');
+    if (p === tool || p === process.env.PR_DEMOS_ORIGIN || p.endsWith('/.git')
+        || (existsSync(join(p, 'HEAD')) && existsSync(join(p, 'objects')))) {
+      throw new UserError('禁止向程序目录或 Git 管理目录输出');
+    }
+    if (existsSync(join(p, '.git'))) {
+      if (p !== caller) throw new UserError('禁止向其他仓库输出');
+      if (commonDir(p) === commonDir(tool)) throw new UserError('禁止向程序仓输出');
+      if (git(p, '--literal-pathspecs', 'ls-files', '--', dir)) throw new UserError('输出目录已有受跟踪文件');
+      if (commonDir(p) === commonDir(store)) {
+        if (p !== store || !isInside(join(store, '_tmp'), dir)) throw new UserError('内容仓只允许在 _tmp 下输出');
+        git(store, 'check-ignore', '-q', join(dir, 'index.html'));
+      } else if (git(p, 'remote')) {
+        if (git(p, 'remote') !== 'origin') throw new UserError('无法核实调用仓来源');
+        const origin = git(p, 'remote', 'get-url', '--all', 'origin');
+        if (origin !== git(p, 'remote', 'get-url', '--push', '--all', 'origin')) throw new UserError('调用仓读写来源不一致');
+        assertPrivateGitHub(p, origin);
+      }
+      return;
     }
     if (dirname(p) === p) break;
   }
+  if (caller) throw new UserError('输出路径与调用仓不一致');
 }
