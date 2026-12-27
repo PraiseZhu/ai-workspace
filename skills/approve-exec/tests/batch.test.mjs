@@ -2816,7 +2816,15 @@ test('试点从 brief 到 claim 复核本轮回执，竞态不重复登记', () 
     assert.throws(() => claim(pending), /已派给会话/);
   }
   observation = observed;
-  assert.equal(claim(args).pilot.operationId, approved.pilot.operationId);
+  // Keep the actual route consistent with the verified digest. Only the queued
+  // approval differs, so the original author check cannot mask the pilot gate.
+  for (const patch of [{ model: 'other' }, { agent: 'other' }, { route_index: 1 }]) {
+    const changed = () => ({ ...readPilot(), decision: { ...decision, authorRoute: { ...authorRoute, ...patch } } });
+    assert.throws(() => claim({ ...args, route: { ...authorRoute }, readPilot: changed }), /试点暂停：route/);
+  }
+  assert.throws(() => claim({ ...args, route: { ...authorRoute, route_index: 1 } }), /试点暂停：route/);
+  // The same issue can still be claimed exactly once after the rejected attempts.
+  assert.equal(claim({ ...args, route: { ...authorRoute } }).pilot.operationId, approved.pilot.operationId);
   assert.throws(() => claim(args), /已派给会话/);
 });
 

@@ -48,6 +48,9 @@ function check(d, f) {
       stage.projectKey !== identity.projectKey || stage.operationKey !== a.operationKey ||
       !same(d.stage, stage) || !same(d.identity, identity)) return hold('binding');
 
+  // A pilot request cannot gain release scope by falling back to the original entry.
+  const { releases } = f.scope;
+  if (!list(releases) || releases.length || !same(releases, d.scope.releases)) return hold('scope');
   const operationId = prior.operationId;
   if (stage.role !== (root === item ? (stage.count === 1 ? 'direct' : 'lead') : 'child') ||
       prior.item !== item || prior.operationKey !== stage.operationKey) return hold('lineage');
@@ -89,10 +92,10 @@ function check(d, f) {
       !same(d.scope, f.scope) || !same(d.profile, f.profile) ||
       !identifier(f.actor) || f.actor !== d.actor ||
       !same(binding.approved, stage) || d.attempt !== prior.attempt) return hold('approval');
-  const { writes, checks, releases } = f.scope;
-  if (![writes, checks, releases].every(v => list(v)) ||
+  const { writes, checks } = f.scope;
+  if (![writes, checks].every(v => list(v)) ||
       !project.checks.every(c => checks.includes(c)) || !checks.every(c => project.checks.includes(c)) ||
-      releases.length || !['engineering', 'qa'].includes(stage.output)) return hold('scope');
+      !['engineering', 'qa'].includes(stage.output)) return hold('scope');
   const plan = compose(a, f.profile, f.capacity);
   const step = plan.stages.find(s => s.id === d.step);
   if (plan.decision !== 'suggest' || !step?.ready || step.team !== d.team ||

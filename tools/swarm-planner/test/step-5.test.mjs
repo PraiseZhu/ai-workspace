@@ -143,11 +143,24 @@ async function register() {
   });
   test('B25 原渠道逐级对账，交付不代表清场', () => {
     const target = { operationId: 'op1', recipient: 'owner', version: 'v2', channel: 'internal' };
-    for (const state of ['produced', 'delivered', 'confirmed', 'read']) {
+    const created = { run: target.operationId, lead: 'captain', complete: true, items: [], prs: [] };
+    const observed = { ...created, source: 'fixture', checkedAt: '2026-01-02T12:00:00Z',
+      delivery: 'accepted', remoteKnown: true, orphanWorkers: 0, temporaryRemaining: 0 };
+    const inventory = { created, observed, protectedRefs: [] };
+    for (const [state, complete] of Object.entries({ produced: false, delivered: false, confirmed: true, read: true })) {
       const receipt = { ...target, state };
       assert.deepEqual(reconcileDelivery(target, receipt), { delivery: state, complete: false, closeout: null });
-      for (const k of Object.keys(target))
-        assert.equal(reconcileDelivery(target, { ...receipt, [k]: 'wrong' }).delivery, 'unknown');
+      const result = reconcileDelivery(target, receipt, inventory);
+      assert.equal(result.closeout.complete, true);
+      assert.equal(result.delivery, state);
+      assert.equal(result.complete, complete, state);
+      const pending = { ...inventory, observed: { ...observed, temporaryRemaining: 1 } };
+      assert.equal(reconcileDelivery(target, receipt, pending).complete, false);
+      for (const k of Object.keys(target)) {
+        const mismatch = reconcileDelivery(target, { ...receipt, [k]: 'wrong' }, inventory);
+        assert.equal(mismatch.delivery, 'unknown', k);
+        assert.equal(mismatch.complete, false, k);
+      }
     }
     assert.equal(reconcileDelivery(target, target, {}).complete, false);
   });
@@ -170,6 +183,12 @@ async function register() {
     const result = check({}, 'allow');
     assert.deepEqual(result.scope, { writes: ['app/schema'], checks: ['pc', 'mobile'], releases: [] });
     assert.equal(result.actor, 'author');
+    // Keep the approved and current scopes identical so only the release guard can reject.
+    const publishing = { ...scope, releases: ['store'] };
+    for (const profile of [facts.profile, { enabled: false }]) {
+      assert.deepEqual(preflight({ ...decision, scope: publishing }, { ...facts, scope: publishing, profile }),
+        { action: 'hold', reason: 'scope' });
+    }
     const expand = { ...decision, rollout: 'expand' };
     const all = [...passed, ...Array.from({ length: 11 }, (_, i) => 'B' + (i + 15)), 'R05', 'R06', 'R07'];
     const expanded = ids => preflight(expand, { ...facts, rollout: 'expand',
