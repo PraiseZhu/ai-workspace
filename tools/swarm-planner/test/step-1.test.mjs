@@ -827,6 +827,33 @@ async function registerCases() {
     }
   });
 
+  test('SC3 distinguish withdrawal outcomes from relative targets across separators', t => {
+    const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
+    const outcomes = ['失败', '又失败了', '处理中', '报错', '超时', '被拒', '驳回了', '被驳回了', '延期', '作废',
+      '过期', '逾期', '拒绝', '遭拒', '遭到拒绝', '没成功', '未成功', '没有生效', '未生效', '未通过'];
+    let count = 0;
+    for (const prefix of ['', '已经', '仍然', '还是', '再次', '最终还是', '刚刚', '目前', '正在', '还在',
+      '仍在', '一直', '至今', '尚', '还', '并', '结果', '刚才', '依然']) {
+      for (const outcome of outcomes) {
+        const text = prefix + outcome;
+        for (const note of ['：' + text, '（' + text + '）', '——' + text, ' ' + text, '，' + text]) {
+          const result = assess({ ...request, intent: '撤回授权' + note }, [original]);
+          assert.deepEqual([result.action, result.reconcile, result.restrictions.includes('revoked')],
+            ['ask', false, false], note);
+          count++;
+        }
+      }
+    }
+    t.diagnostic('withdrawal outcomes: ' + count);
+    for (const intent of ['撤回遭拒后补的申请', '撤回遭拒后的申请', '撤回被拒后重新提交的申请', '撤回被拒后的申请',
+      '撤回拒绝后补充的申请', '撤回拒绝后的申请', '撤回遭拒后补充的许可', '撤回授权遭拒后补的申请']) {
+      const result = assess({ ...request, intent }, [original]);
+      assert.ok(result.restrictions.includes('revoked'), intent);
+      assert.equal(result.decision, 'stop');
+      assert.equal(result.reconcile, result.action === 'withdraw');
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

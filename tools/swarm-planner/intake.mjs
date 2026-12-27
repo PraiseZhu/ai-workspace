@@ -17,7 +17,7 @@ function interpret(raw) {
   // Restraints cannot grant a write. Read each independently so that
   // ambiguity elsewhere cannot erase a prior withdrawal or pause.
   const limits = [];
-  const withdrawals = parts.map(classifyWithdrawal).filter(Boolean);
+  const withdrawals = parts.map((part, i) => classifyWithdrawal(part, parts[i + 1])).filter(Boolean);
   if (withdrawals.some(kind => kind !== 'statement')) limits.push('revoked');
   for (const part of parts) {
     if (isPause(part)) limits.push('hold');
@@ -76,7 +76,7 @@ const uncertain = [
 function withdrawalStatement(modifier) {
   const predicate = modifier.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
   if (/^(?:不是|非|不属于|不代表)/u.test(predicate)) return true;
-  if (/(?:失败|报错|过期|驳回|延期|作废|超时|遭拒|被拒|拒绝)后|^(?:失败|已取消|拒绝|已被)$/u.test(predicate)) return true;
+  if (/^(?:失败|已取消|拒绝|已被)$/u.test(predicate)) return true;
   const requirement = /^(?:(?:正在|还在|在|有)?(?:等待?|待)|不必|不需(?:要)?|不用|无需|无须|需要?|要求?|必须|须|应当?|可以|不能|不可|不?允许|(?:没有|没|未|已|不)?(?:获得?|经|得到?|取得|征得|拿到)|没有|(?:没|未|不)(?:能|被)?)(.*)$/u.exec(predicate);
   if (!requirement) return false;
   const complement = requirement[1];
@@ -86,21 +86,23 @@ function withdrawalStatement(modifier) {
   return /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u.test(complement);
 }
 
-function classifyWithdrawal(part) {
+// Match the outcome, not its time or aspect prefix. Reasons and follow-up
+// instructions are independent of the withdrawal, regardless of separator.
+function reportsWithdrawal(note) {
+  if (!note || /^(?:因为|原因|由于|请|别|不要|先)/.test(note)) return false;
+  if (/(?:失败|报错|过期|逾期|驳回|延期|作废|超时|遭拒|被拒|拒绝|处理中|审批中|未完成|未获|未被|未成|没能|没起作用|(?:不|没|没有|未)(?:成功|生效|通过))/.test(note)) return true;
+  return /^(?:并非|不是)/.test(note) ||
+    (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note));
+}
+
+function classifyWithdrawal(part, following) {
   const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(part.trim());
   if (!match) return null;
-  // A reason or instruction attached after a complete target does not
-  // change it. Do not discard a status report just because it has punctuation.
   const annotated = match[2].match(/^(.*?(?:授权|许可|批准|申请|指令|请求))(?:[：:（(]|——|\s+)\s*(.+)$/u);
-  let text = match[2];
-  if (annotated) {
-    const note = annotated[2].replace(/[）)]$/, '').trim();
-    // Separator choice and free-form reasons do not change a request.
-    // A denial, failed outcome or approval predicate is still a report.
-    if (/^(?:并非|不是|失败|未成功|被拒|遭拒|处理中|报错|超时|(?:不|没|没有|未)(?:成功|生效|通过))/.test(note) ||
-        (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note))) return 'statement';
-    text = annotated[1];
+  if (reportsWithdrawal(following) || (annotated && reportsWithdrawal(annotated[2].replace(/[）)]$/, '').trim()))) {
+    return 'statement';
   }
+  const text = annotated ? annotated[1] : match[2];
   const target = text.trim().replace(/[吧呗啊呀哦啦嘛]+$/, '').replace(/^了|了$/g, '').trim();
   const uncertainTarget = uncertainIntent.some(pattern => pattern.test(text));
   if (!target) return uncertainTarget ? 'unclear' : 'confirmed';
@@ -112,7 +114,10 @@ function classifyWithdrawal(part) {
   const modifier = object[1].replace(/\s+/gu, '');
   const subject = /^(?:授权|许可|批准|申请|指令|请求)(?!的)/u.exec(modifier);
   const predicate = subject ? modifier.slice(subject[0].length) : modifier;
-  if (withdrawalStatement(predicate) || (subject && /被拒|不生效|未获|重[新试]|再次|后续|暂缓/.test(predicate))) return 'statement';
+  // 失败后重新申请 is a report; 失败后重新提交的申请 names a target.
+  const relative = predicate.endsWith('的') && !/后(?:我|你|他|她|老板|新)的$/.test(predicate);
+  if (withdrawalStatement(predicate)) return 'statement';
+  if (!relative && (reportsWithdrawal(predicate) || (subject && /重[新试]|再次|后续|暂缓/.test(predicate)))) return 'statement';
   if (uncertainTarget || subject) return 'unclear';
   if (!modifier) return 'confirmed';
   if (/授权|许可|批准|申请|指令|请求/u.test(modifier) && !/(?:授权|许可|批准|申请|指令|请求)的/u.test(modifier)) return 'unclear';
