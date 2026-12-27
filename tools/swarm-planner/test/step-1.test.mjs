@@ -329,3 +329,14 @@ test('SC3 B06 controls outside the quotation remain effective', () => {
     assert.ok(result.restrictions.includes(limit), intent);
   }
 });
+
+test('SC1 B10 equivalent instructions preserve a separate release decision', () => {
+  const outputs = ['engineering', 'release'];
+  for (const intent of ['执行', '实施', 'execute', '恢复', '继续', 'resume']) {
+    const result = run({ intent, outputs }, { allowed: outputs, owner: 'first' });
+    assert.deepEqual(result.deliveries, outputs, intent);
+    assert.equal(result.decision, 'stop');
+    assert.ok(result.plans.every(plan => plan.reasons.includes('split-required')));
+  }
+  assert.deepEqual(run({ intent: '修复', outputs }).deliveries, ['engineering']);
+});

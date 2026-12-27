@@ -122,7 +122,9 @@ export function assess(input, trustedFacts = []) {
     wanted = candidates.filter(o => o !== 'release');
     if (!wanted.length) block('ambiguous');
   }
-  if ((action === 'execute' || action === 'resume') && /修/.test(input.intent)) {
+  const generalAction = action === 'execute' || action === 'resume';
+  const repairOnly = generalAction && /修/.test(input.intent);
+  if (repairOnly) {
     wanted = ['engineering'];
   }
   if (input.requestedModes?.length && wanted.length) {
@@ -131,7 +133,7 @@ export function assess(input, trustedFacts = []) {
   }
   // Release needs its own explicit instruction. Mixed video or release work
   // is returned for splitting, never as one executable claim.
-  if (['execute', 'resume'].includes(input.intent.trim()) && candidates.includes('release') &&
+  if (generalAction && !repairOnly && !restrictions.has('no-release') && candidates.includes('release') &&
       !input.requestedModes?.length && wanted.length) wanted = [...wanted, 'release'];
   const split = wanted.length > 1 && (wanted.includes('video') || wanted.includes('release'));
   const plans = wanted.map(output => {
