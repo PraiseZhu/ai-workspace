@@ -1,3 +1,4 @@
+import { protectedPath } from '../../../../scripts/gates/governance-scope.mjs';
 import { parseUiTier } from '../../../approve-exec/scripts/lib/issue.mjs';
 import { DOC_GLOBS, TEST_GLOBS, matchGlob } from '../../../approve-exec/scripts/lib/pr-checks.mjs';
 import { validAuthorization } from '../../../approve-exec/scripts/charter.mjs';
@@ -65,6 +66,14 @@ export function validateInput(plan) {
       fail('不同 owner 不能挂子单，请在对方仓独立建单并反链，把编号登记到 related 关联项，移出 tasks');
     if (t.readOnly !== undefined && (!Array.isArray(t.readOnly) || !t.readOnly.every(path))) fail('readOnly 须填仓内只读路径数组');
     if (record(t.files) && !Object.entries(t.files).every(([p,why])=>path(p) && line(why))) fail('files 请逐行填写仓内路径与改动');
+    if (record(t.files) && typeof t.repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(t.repo)) {
+      const globs = Object.keys(t.files).filter(p=>/[*?\[\]]/.test(p));
+      const card = globs.length ? readRepoCard(t.repo) : null;
+      for (const glob of globs) {
+        if (protectedPath(t.repo,glob.trim().replace(/^\.\//,''),card))
+          fail('受保护路径须写精确文件：'+glob+'，新建文件请写预定文件名');
+      }
+    }
     for (const k of ['kind','ui','mockup','refs','questions']) if (t[k] !== undefined && typeof t[k] !== 'string') fail(k+' 须填文本');
     if (t.wait !== undefined && !Array.isArray(t.wait)) fail('wait 请填数组');
     const seen = new Map();

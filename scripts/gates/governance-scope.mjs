@@ -9,7 +9,7 @@ const installed = new Map([
   [policy, readFileSync(new URL(import.meta.url))],
 ]);
 
-function protectedPath(repo, file, card) {
+export function protectedPath(repo, file, card) {
   // 仓库卡允许顺带更新产品文档，但规则目录内的判据也会约束本次任务。
   const rules = card?.product_rules;
   if (rules && (file === rules.check || file.startsWith(rules.dir + '/'))) return true;
