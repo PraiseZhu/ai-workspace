@@ -560,17 +560,17 @@ const imageCheck = ['standing', 'check', '--channel', 'mivo', '--tasks', '1'];
 for (const status of ['用户不要了', '用户改了']) {
   test('P1-1 已登记的 B ' + status + '，全片旧授权 A 不能复活', t => {
     const { run } = makeStandingFixture(t);
-    const add = (id, minute) => run(['intent', 'add', '--id', id, '--quote', '本片允许自主出图',
+    const add = (id, minute, quote) => run(['intent', 'add', '--id', id, '--quote', quote,
       '--message', 'msg-' + id, '--at', '2026-12-26T00:0' + minute + ':00Z']);
     const record = id => run(['standing', 'record', '--intent', id]);
-    assert.equal(add('B', 2).status, 0);
+    assert.equal(add('B', 2, '本片允许自主出图').status, 0);
     assert.equal(record('B').status, 0);
     assert.equal(run(['intent', 'answer', '--id', 'B', '--status', status,
       '--quote', '取消全片自主出图', '--message', 'stop', '--at', '2026-12-26T00:03:00Z']).status, 0);
     assert.equal(run(imageCheck).status, 2);
     assert.equal(record('auth-1').status, 2);
     assert.equal(run(imageCheck).data.category, '已撤回');
-    assert.equal(add('C', 4).status, 0);
+    assert.equal(add('C', 4, '现在恢复本片自主出图').status, 0);
     assert.equal(record('C').status, 0);
     assert.equal(run(imageCheck).status, 0);
   });
@@ -635,4 +635,68 @@ test('P2-7 自报云盘通道不能放行，交付目录外传必须有 g3', t =
   const result = run([...check, '--assets', 'delivery/sample.png']);
   assert.equal(result.status, 2);
   assert.ok(result.data.issues.some(issue => issue.code === 'REQUIRED_GATE_UNVERIFIED' && issue.missing.includes('g3')));
+});
+
+for (const [status, message, quote] of [
+  ['用户不要了', 'msg-B', '本片允许自主出图'],
+  ['用户改了', 'msg-B', '换了原话'],
+  ['撤回', 'msg-copy', '本片允许自主出图'],
+]) {
+  test('交叉复核：' + status + '后不能换编号复用消息或原话', t => {
+    const { run } = makeStandingFixture(t);
+    const add = (id, msg, words) => run(['intent', 'add', '--id', id, '--message', msg, '--quote', words]);
+    const record = id => run(['standing', 'record', '--intent', id]);
+    assert.equal(add('B', 'msg-B', '本片允许自主出图').status, 0);
+    assert.equal(record('B').status, 0);
+    const stop = status === '撤回' ? ['standing', 'revoke', '--by', 'tester']
+      : ['intent', 'answer', '--id', 'B', '--status', status];
+    assert.equal(run([...stop, '--message', 'stop', '--quote', '取消自主出图']).status, 0);
+    assert.equal(add('Bcopy', message, quote).status, 0);
+    assert.equal(record('Bcopy').status, 2);
+    assert.equal(run(imageCheck).data.category, '已撤回');
+    assert.equal(add('fresh', 'msg-fresh', '现重新授权本片出图').status, 0);
+    assert.equal(record('fresh').status, 0);
+    assert.equal(run(imageCheck).status, 0);
+  });
+}
+
+test('交叉复核：补记撤回后，读取时拒绝此前已经登记的复制授权', t => {
+  const { run } = makeStandingFixture(t);
+  assert.equal(run(['intent', 'add', '--id', 'copy', '--message', 'syn-msg-1',
+    '--quote', '复制旧消息', '--at', '2026-12-26T00:04:00Z']).status, 0);
+  assert.equal(run(['standing', 'record', '--intent', 'copy']).status, 0);
+  assert.equal(run(['intent', 'answer', '--id', 'auth-1', '--status', '用户不要了',
+    '--message', 'stop', '--quote', '取消授权', '--at', '2026-12-26T00:03:00Z']).status, 0);
+  assert.equal(run(imageCheck).data.category, '已撤回');
+});
+
+test('交叉复核：--cast 只能使用片级与组级共同允许的通道', t => {
+  const { run } = makeStandingFixture(t, { filmKit: { ...SYNTH_KIT, channels: ['mivo-9'] } });
+  const check = ['standing', 'check', '--channel', 'mj-web'];
+  assert.equal(run(check).status, 2);
+  const selected = ['--cast', 'cast/hero'];
+  assert.equal(run([...check, ...selected]).status, 2);
+  assert.equal(run([...imageCheck, ...selected]).status, 0);
+});
+
+test('交叉复核：无任务号的拒单不能清除同键下两笔未知任务', t => {
+  const { run, filmDir } = makeStandingFixture(t, { usedTasks: 0 });
+  const rows = ['a', 'b'].map(task_id => ({ task_id, accepted: true, status: 'unknown' }));
+  const save = () => writeFileSync(join(filmDir, 'v1/receipts.jsonl'),
+    rows.map(row => JSON.stringify({ request_key: 'shared', ...row })).join('\n') + '\n');
+  const checkBoth = expected => {
+    save();
+    for (const args of [[], ['--request-key', 'shared']]) {
+      const result = run([...imageCheck, ...args]);
+      assert.equal(result.status, expected, result.stdout);
+      if (expected === 2) assert.equal(result.data.category, '状态未知');
+    }
+  };
+  checkBoth(2);
+  rows.push({ accepted: false });
+  checkBoth(2);
+  rows.push({ task_id: 'a', accepted: false });
+  checkBoth(2);
+  rows.push({ task_id: 'b', status: 'completed' });
+  checkBoth(0);
 });

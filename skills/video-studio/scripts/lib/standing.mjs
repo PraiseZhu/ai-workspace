@@ -107,19 +107,40 @@ function standingIntents(dir, entries) {
   const history = readFileSync(checkedFile(dir, 'intent/ledger.jsonl'), 'utf8');
   const registered = new Set(entries.filter(row => row.type === 'record').map(row => row.intent_id));
   let cutoff = -Infinity;
+  const oldMessages = new Set();
+  const oldQuotes = new Set();
+  const rememberSource = row => {
+    if (filled(row.message)) oldMessages.add(row.message.trim());
+    if (filled(row.quote)) oldQuotes.add(row.quote.trim());
+  };
+  // 显式撤回也要覆盖撤回前登记过的来源，不能只比较可重新指定的意图编号和时间。
+  const lastRevoke = findLatestRevokeIndex(entries);
+  for (let i = 0; i <= lastRevoke; i++) {
+    rememberSource(entries[i]);
+    if (entries[i].type === 'revoke') cutoff = Math.max(cutoff, Date.parse(entries[i].at));
+  }
   const invalidated = new Map();
   for (const line of history.trimEnd().split('\n')) {
     const row = JSON.parse(line);
     if (row.type === 'answer' && ['用户改了', '用户不要了'].includes(row.status)) {
       invalidated.set(row.id, row);
       // 只有曾用作本片授权的意图能撤销整片授权，普通创作意见不影响其他意图。
-      if (registered.has(row.id)) cutoff = Math.max(cutoff, Date.parse(row.at));
+      if (registered.has(row.id)) {
+        cutoff = Math.max(cutoff, Date.parse(row.at));
+        rememberSource(row);
+      }
+    }
+  }
+  for (const item of items) {
+    if (Date.parse(item.at) <= cutoff || invalidated.has(item.id) && registered.has(item.id)) {
+      rememberSource(item);
     }
   }
   return items.map(item => ({
     ...item,
     answer: invalidated.get(item.id) ?? item.answer,
-    predatesWithdrawal: Date.parse(item.at) <= cutoff,
+    staleSource: Date.parse(item.at) <= cutoff ||
+      oldMessages.has(item.message.trim()) || oldQuotes.has(item.quote.trim()),
   }));
 }
 
@@ -151,9 +172,9 @@ export function recordStanding(filmDir, { intent, at = new Date().toISOString() 
         `意图 ${target.id} 已标记「用户改了」，请按新范围重新登记确认后的授权意图`,
       );
     }
-    if (target.predatesWithdrawal) {
+    if (target.staleSource) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'INTENT_PREDATES_REVOKE',
-        '本片授权已撤回或改口，须使用此后新取得的授权意图');
+        '本片授权已撤回或改口，须提供此后的新消息和新授权原话');
     }
     const lastRevokeIdx = findLatestRevokeIndex(entries);
     if (lastRevokeIdx >= 0) {
@@ -277,19 +298,6 @@ function listImmediateRealDirs(parent) {
 
 export function readFilmSuite(filmDir, { castDir = null } = {}) {
   const dir = checkedDirectory(filmDir);
-  if (castDir) {
-    const rel = String(castDir).trim();
-    if (!rel || isAbsolute(rel) || rel.includes('\\') || rel.split('/').includes('..')) {
-      throw new VsError(EXIT_CODES.ERROR, 'BAD_CAST_DIR', '--cast 需要片子目录内的相对路径');
-    }
-    const target = checkedDirectory(join(dir, rel));
-    const snap = readCastSnapshotKit(target);
-    if (!snap || !snap.kit) {
-      return { ok: false, reason: 'MISSING_KIT', kit: null, message: `指定目录 ${rel} 未绑定画风套装` };
-    }
-    return { ok: true, kit: snap.kit, source: rel };
-  }
-
   const kits = [];
   const filmJsonPath = join(dir, 'film.json');
   const filmStat = lstatSync(filmJsonPath, { throwIfNoEntry: false });
@@ -306,6 +314,22 @@ export function readFilmSuite(filmDir, { castDir = null } = {}) {
       }
       kits.push({ kit, source: 'film.json' });
     }
+  }
+
+  if (castDir) {
+    const rel = String(castDir).trim();
+    if (!rel || isAbsolute(rel) || rel.includes('\\') || rel.split('/').includes('..')) {
+      throw new VsError(EXIT_CODES.ERROR, 'BAD_CAST_DIR', '--cast 需要片子目录内的相对路径');
+    }
+    const target = checkedDirectory(join(dir, rel));
+    const snap = readCastSnapshotKit(target);
+    if (!snap || !snap.kit) {
+      return { ok: false, reason: 'MISSING_KIT', kit: null, message: `指定目录 ${rel} 未绑定画风套装` };
+    }
+    const filmKit = kits[0]?.kit;
+    if (!filmKit) return { ok: true, kit: snap.kit, source: rel };
+    const channels = snap.kit.channels.filter(channel => channelAllowedByKit(channel, filmKit));
+    return { ok: true, kit: { ...snap.kit, channels }, source: rel };
   }
 
   const candidates = [dir];
@@ -676,7 +700,7 @@ function checkUnknownOrderState(dir, requestKey) {
         for (const [entryKey, entry] of receiptStates.entries()) {
           if (
             (tId && entry.taskId === tId) ||
-            (rKey && entry.requestKey === rKey && (!tId || !entry.taskId))
+            (!tId && !entry.taskId && rKey && entry.requestKey === rKey)
           ) {
             receiptStates.delete(entryKey);
           }
@@ -874,12 +898,12 @@ export function checkStanding(
             missing: ledger.latest.intent_id,
             message: `意图清单条目 ${ledger.latest.intent_id} 已标记「用户改了」，原按片授权失效，请按变更后范围重新确认并登记新授权意图`,
           });
-        } else if (intentItem.predatesWithdrawal) {
+        } else if (intentItem.staleSource) {
           issues.push({
             category: STANDING_CATEGORIES.REVOKED,
             code: 'STANDING_INTENT_PREDATES_WITHDRAWAL',
             missing: intentItem.id,
-            message: '本片授权已撤回或改口，须使用此后新取得的授权意图',
+            message: '本片授权已撤回或改口，须提供此后的新消息和新授权原话',
           });
         } else {
           const lastRevokeIdx = findLatestRevokeIndex(ledger.entries, ledger.entries.length - 1);
