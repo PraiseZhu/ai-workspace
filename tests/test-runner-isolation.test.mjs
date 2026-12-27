@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -186,4 +186,50 @@ test('this test file itself runs isolated when started through run.mjs', (t) => 
   assert.equal(process.env.HOME, process.env.RUN_MJS_FAKE_HOME);
   assert.notEqual(resolve(process.env.HOME), resolve(userInfo().homedir));
   assert.ok(underTmp(process.env.HOME), 'HOME must be inside the system temp dir');
+});
+
+
+test('Git discovery stops at the temporary root and preserves caller ceilings and checkout access', (t) => {
+  const { dir, pretendHome } = sandbox(t);
+  const caller = realpathSync(dir);
+  const outer = join(caller, 'outer');
+  const temp = join(outer, 'temp');
+  const nested = join(temp, 'uninitialized');
+  mkdirSync(nested, { recursive: true });
+  const probe = join(dir, 'git-probe.mjs');
+  const out = join(dir, 'git.json');
+  writeFileSync(probe, `
+    import { spawnSync } from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+
+    function git(cwd, ...args) {
+      const { status, stdout, stderr, error } = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (error) throw error;
+      return { status, stdout: stdout.trim(), stderr };
+    }
+    // Ignore repository overrides inherited from Git hooks before initializing the fixture.
+    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete process.env[key];
+    const init = git(process.env.OUTER_REPO, 'init', '-q');
+    if (init.status !== 0) throw new Error(init.stderr);
+    const top = cwd => git(cwd, 'rev-parse', '--show-toplevel');
+    writeFileSync(process.env.PROBE_OUT, JSON.stringify({
+      nested: top(join(tmpdir(), 'uninitialized')),
+      checkout: top(process.cwd()),
+      ceilings: process.env.GIT_CEILING_DIRECTORIES,
+    }));
+  `);
+  const res = runRunner([probe], {
+    RUN_MJS_REAL_HOME: pretendHome, PROBE_OUT: out, OUTER_REPO: outer, TMPDIR: temp, TEMP: temp, TMP: temp,
+    GIT_CEILING_DIRECTORIES: caller,
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const { nested: result, checkout, ceilings } = JSON.parse(readFileSync(out, 'utf8'));
+  assert.ok(result.status > 0, JSON.stringify(result));
+  assert.ok(!result.stdout.includes(outer));
+  assert.ok(ceilings.split(delimiter).includes(caller));
+  assert.ok(ceilings.split(delimiter).includes(realpathSync(temp)));
+  assert.equal(checkout.status, 0, checkout.stderr);
+  assert.equal(realpathSync(checkout.stdout), realpathSync(REPO_ROOT));
 });
