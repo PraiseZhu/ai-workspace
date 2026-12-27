@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createTempEnv, FIXTURES_DIR } from './fixtures/helpers.mjs';
+import { createTempEnv, FIXTURES_DIR, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { appendOrderRecord, readOrders } from '../scripts/lib/audit.mjs';
 import { assertRepairStrategy, draftAction, failOrder, legacyMapAction } from '../scripts/lib/orders.mjs';
@@ -227,5 +227,89 @@ test('错片账本拒绝本地升档、回复、提醒、旧片登记与失败�
   ]) {
     assert.throws(run,{ruleCode:'FILM_MAPPING_CONFLICT'});
     assert.deepEqual(readOrders(root),[draft]);
+  }
+});
+
+function videoOrders(t, shot = 'S06') {
+  const {root, env, cleanup} = createTempEnv();
+  t.after(cleanup);
+  const signing = createTestSigningEnv(root, env);
+  const dir = join(root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, {recursive:true});
+  writeFileSync(join(dir, 'orders.jsonl'), '');
+  grantSignedBudget(dir, signing, {gate:'g1', images:40, videos:10, videoSec:50, videoModel:'minimax-h3'});
+  const run = (...args) => {
+    const res = signing.runVs([...args, '--film', dir, '--json']);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    return JSON.parse(res.stdout);
+  };
+  const last = writeSyntheticPng(join(dir, 'end.png'), 320, 180, 'end');
+  const first = writeSyntheticPng(join(dir, 'start.png'), 320, 180, 'start');
+  const input = sha256File(first);
+  appendOrderRecord(dir, {type:'collect', source:'collect', step:'polish_sunburst', sha256:sha256File(last)});
+  appendOrderRecord(dir, {type:'collect', source:'collect', step:'upscale_4k', input_sha:sha256File(last), sha256:input});
+  const qc = join(dir, 'qc', shot, 'v1');
+  mkdirSync(qc, {recursive:true});
+  writeFileSync(join(qc, 'report.json'), JSON.stringify({
+    schema:1, shot, attempt:1, kind:'keyframe', result:'pass', inputs:[{sha256:input}],
+    contract_sha256:run('contract', '--shot', shot).contract_sha256,
+  }));
+  function add(version, ...flags) {
+    const result = run('order', 'add', '--shot', shot, '--step', 'video', '--input', first,
+      '--version', String(version), '--order', 'v'+version, '--maker-model', 'gpt-test',
+      '--video-model', 'minimax-h3', '--capability', 'mivo.video.minimax-h3', ...flags);
+    assert.deepEqual(readOrders(dir).at(-1), result.order);
+    assert.equal(result.order.dedupe_key, [shot, version, 'video', input].join('|'));
+    return result;
+  }
+  return {add, run, dir, last};
+}
+
+test('尾图按文件内容记指纹，有无来路均能下单', t => {
+  const {add, dir, last} = videoOrders(t);
+  const other = writeSyntheticPng(join(dir, 'other.png'), 320, 180, 'other');
+  for (const [version, path, known] of [[1, last, true], [2, other, false]]) {
+    const {order, warnings} = add(version, '--last', path);
+    assert.equal(order.last_sha, sha256File(path));
+    assert.equal(order.last_lineage, known);
+    assert.equal(warnings, undefined);
+  }
+});
+
+test('尾图跳过原因保留原文，缺原因只提示', t => {
+  const {add} = videoOrders(t);
+  const reason = ' 模型不支持尾帧 ';
+  const {order} = add(1, '--last-skip-reason', reason);
+  assert.equal(order.last, null);
+  assert.equal(order.last_skipped_reason, reason);
+  const missing = add(2);
+  assert.equal(missing.order.last_reason_missing, true);
+  assert.deepEqual(missing.warnings, ['LAST_FRAME_REASON_MISSING']);
+  const unreadable = add(3, '--last', 'missing-frame.png', '--last-skip-reason', '   ');
+  assert.equal(unreadable.order.last_reason_missing, true);
+  assert.equal(unreadable.order.last_sha, undefined);
+});
+
+test('尾图原因补在收取行，重复收取不改账', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const {add, run, dir} = videoOrders(t);
+  const {order} = add(1);
+  const file = join(dir, 'clip.mp4');
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=320x180:d=1', file]);
+  const collect = reason => run('order', 'collect', '--order', 'v1', '--file', file, '--last-skip-reason', reason);
+  const reason = '模型不支持尾帧';
+  assert.equal(collect(reason).record.last_skipped_reason, reason);
+  assert.equal(collect('另一个原因').already_collected, true);
+  const rows = readOrders(dir).filter(row => row.order_id === 'v1');
+  assert.deepEqual(rows.map(row => row.type), ['order', 'collect']);
+  assert.deepEqual(rows[0], order);
+  assert.equal(rows[1].last_skipped_reason, reason);
+});
+
+test('尾图参数对仅首帧镜头无影响', t => {
+  const {add, last} = videoOrders(t, 'S07');
+  for (const result of [add(1), add(2, '--last', last, '--last-skip-reason', '忽略')]) {
+    assert.deepEqual(Object.keys(result.order).filter(k => k.startsWith('last')), []);
+    assert.equal(result.warnings, undefined);
   }
 });
