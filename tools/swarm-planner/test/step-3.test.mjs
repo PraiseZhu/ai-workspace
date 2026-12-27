@@ -273,3 +273,21 @@ test('L16 正常关单、上线后核、待人工及换机交接', () => {
   f.observed.lead = 'new-gateway';
   f.pending();
 });
+
+test('L13 托管路径不能自称自管，合并后仍核对静默期与托管回执', () => {
+  const worktreePath = '/fixture/repo/.cindy-worktrees/topic';
+  const wrong = fixture();
+  wrong.tree('worktree', { worktreePath });
+  wrong.pending();
+  const f = fixture();
+  f.pr();
+  const tree = f.tree('worktree', { manager: 'cindy', worktreePath });
+  tree.reclaimedBy = 'cindy';
+  f.pending();
+  tree.before.idleHours = 23;
+  f.pending();
+  tree.before.idleHours = 24;
+  f.pass();
+  delete tree.reclaimedBy;
+  f.pending();
+});

@@ -3,7 +3,7 @@
 // items 包括须保留的关联对象，prs 列出所有挂接 PR。before 是操作前最后一次复查。
 import { CLOSEOUT_STEPS, stepProblems } from '../../skills/approve-exec/scripts/lib/closeout.mjs';
 import { hasCloseoutMarker, toGateDecision } from '../lethe/scripts/archive-gate.mjs';
-import { evaluateSafetyGates } from '../lethe/scripts/lib/branch-equivalence.mjs';
+import { evaluateSafetyGates, isCindyManagedWorktree } from '../lethe/scripts/lib/branch-equivalence.mjs';
 
 const known = value => typeof value === 'string' && value.trim() !== '';
 const same = (a, b, keys) => keys.every(k => known(a?.[k]) && a[k] === b?.[k]);
@@ -67,6 +67,10 @@ function gitProblem(item, read, prs, items) {
       (b.rework !== false && item.creation === 'new') ||
       items.some(x => x !== item && x?.kind === 'worktree' &&
         (x.writeScope === item.writeScope || x.worktreePath === item.worktreePath)))) return '核对隔离写入范围及返工复用';
+  const worktreePath = item.kind === 'worktree' ? item.worktreePath : undefined;
+  if (isCindyManagedWorktree(worktreePath, item.repoRoot) && item.manager !== 'cindy') {
+    return '托管路径与自管声明冲突，复核托管归属';
+  }
   const pr = prs.get(item.pr);
   if (item.pr !== null && (!pr || pr.state !== 'MERGED' || !same(item, pr, ['branch', 'head', 'repoRoot']))) {
     return '等待同仓同提交合并证明';
@@ -77,14 +81,17 @@ function gitProblem(item, read, prs, items) {
   if (b.onDefault !== true && !(same(item, b.backup, ['repoRoot', 'head', 'snapshot']) &&
       b.backup.restored === true && evidence(b.backup))) return '在目标仓保全并复验恢复';
   const gate = evaluateSafetyGates({
-    kind: 'branch', branch: item.branch, repoRoot: item.repoRoot, worktreePath: item.worktreePath,
+    kind: 'branch', branch: item.branch, repoRoot: item.repoRoot, worktreePath,
     defaultBranch: b.defaultBranch, upstreamDefaultBranch: b.upstreamDefaultBranch,
     occupied: b.occupied, dirty: b.dirty, locked: b.locked, isPrimary: b.isPrimary,
     sessionEvidence: { ok: true, active: b.activeSession, terminal: b.sessionArchived === true },
     runtimeReferenced: { ok: true, referenced: b.referenced },
     prLookup: { ok: true, open: false, state: pr?.state, head: pr?.head },
-    archivedSessionOwnership: !pr && b.sessionArchived === true ?
-      { ok: true, matched: true, live: false, allCommitsOnDefault: b.onDefault === true, worktreeCleanForDirectDelete: true } : null,
+    idleHours: Number.isFinite(b.idleHours) ? b.idleHours : 0,
+    archivedSessionOwnership: {
+      ok: true, matched: b.sessionArchived, live: b.activeSession,
+      allCommitsOnDefault: b.onDefault, worktreeCleanForDirectDelete: !b.dirty && !b.untracked,
+    },
   });
   if (gate.decision !== 'reclaim' || (item.manager === 'cindy' && read.reclaimedBy !== 'cindy')) return '原回收规则或托管回执未通过';
   return read.status === 'absent' ? null : '等待执行端确认不存在';
