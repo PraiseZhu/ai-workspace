@@ -115,3 +115,14 @@ test('公开已合入任务离线组包', { skip: !process.env.KNOWLEDGE_REPLAY 
     review: Buffer.byteLength(after.review) - Buffer.byteLength(before.review),
     tester: Buffer.byteLength(after.e2e) - Buffer.byteLength(before.e2e) }));
 });
+
+test('#821 原执行者分发逐字一致，换受众不可回读', () => {
+  const { source, version, text } = delivery(input);
+  assert.equal(text, [
+    '任务知识 executor 来源 ' + source + '（不改变授权、范围和验收）',
+    '查询版本 ' + version + ' 总数1 未列0 冲突0 缺失0 待核0',
+    '按版本和编号或分页向原派工方取片段，无法回读时待核。',
+    '候选 待核 specialty:dispatch@1 specialties/workspace.json 接口：brief、startRequest 的首行与项目归属。风险：回执不明时重发可能产生第二个执行会话',
+  ].join('\n'));
+  assert.equal(fragment({ ...input, role: 'tester' }, { version }).pending, true);
+});
