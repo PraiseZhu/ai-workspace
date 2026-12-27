@@ -14,7 +14,7 @@ const methods = {
   声音: '对齐声源、起音和余音',
   连续长镜: '保持镜头轨迹与动作连续',
 };
-const text = v => typeof v === 'string' && !!v.trim() && !/^(未知|待定|不明|unknown|\?)$/i.test(v.trim());
+const text = v => typeof v === 'string' && !!v.trim() && !/^(未知|待定|不明|unknown|unverified|\?)$/i.test(v.trim());
 const byRisk = { 构图:'精确分镜', 时序:'节拍', 主体:'极简', 接触:'物性', 声画:'声音', 空间连续:'连续长镜' };
 const list = a => Array.isArray(a) && a.every(text);
 function requireData(ok, message) {
@@ -59,7 +59,10 @@ export function buildShot({ base, draft, direction, capability, decline = false 
     list(direction.constraints), '全片方向缺项');
   const intent = { shot,revision,base_digest,goal,risk,before,trigger,response,after,
     must,free,avoid,depends_on,method,reason,...(supplement ? { supplement } : {}) };
-  const known = base.mode === 'C' ? text(base.camera) : text(capability) && (!host || host.modelVersion === capability);
+  const manifest = host?.manifest;
+  const verified = !host || (host.modelVersion === capability && (manifest?.mode !== 'active' ||
+    (list(manifest.models) && manifest.models.includes(capability))));
+  const known = base.mode === 'C' ? text(base.camera) : text(capability) && verified;
   const context = known && base.mode === 'A' && !decline ? reference(direction,host,capability) : {};
   const missing = known ? context.missing ?? [] : ['capability'];
   const lock = { shot,revision,base_digest,method,style:direction.style,generation:direction.generation,

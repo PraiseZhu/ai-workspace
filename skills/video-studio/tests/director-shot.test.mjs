@@ -138,7 +138,7 @@ test('SC6 复用上游真实 resolve，角色、许可与代次变化时不沿�
   const input = sample();
   const compile = createDirector(() => { loads++; return input.direction; });
   const host = { role:'creator',receiver:'maker',scope:'rain',round:'one',domains:['visual'],
-    policy:'v1',modelVersion:input.capability,manifest:{ schema:1,version:'1',mode:'active',generation:'g1' },
+    policy:'v1',modelVersion:input.capability,manifest:{ schema:1,version:'1',mode:'active',generation:'g1',models:[input.capability] },
     provider:{ kind:'query',schema:1,version:'1',generation:'g1',read:() => assert.fail(),
       search({ type }) {
         reads++;
@@ -165,6 +165,10 @@ test('SC6 复用上游真实 resolve，角色、许可与代次变化时不沿�
   host.blocked = ['rain'];
   assert.doesNotMatch(template(),/video_prompt/);
   assert.equal(reads,3);
+  host.manifest.models = [];
+  assert.equal(compile(input,host).status,'needs_evidence');
+  assert.throws(template,/待核/);
+  host.manifest.models = [input.capability];
   host.modelVersion = 'other';
   assert.throws(template,/待核/);
 });
