@@ -71,11 +71,31 @@ const uncertain = [
 // Keep a restraint separate from the permission to look up a receipt.
 // "statement" reports on withdrawal itself, while "unclear" names a
 // possible target but cannot establish which operation the user meant.
+// A denial, an approval requirement or a failed/pending outcome describes
+// withdrawal itself. Never use that statement as a receipt lookup request.
+function withdrawalStatement(modifier) {
+  const predicate = modifier.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
+  if (/^(?:不是|非|不属于|不代表)/u.test(predicate)) return true;
+  if (/(?:失败|报错|过期|驳回|延期|作废|超时)后|^(?:失败|已取消|拒绝|已被)$/u.test(predicate)) return true;
+  const requirement = /^(?:不必|不需(?:要)?|不用|无需|无须|需要?|要求?|必须|须|应当?|可以|不能|不可|不?允许|(?:没有|没|未|已|不)?(?:获得?|经|得到?|取得|征得|拿到)|没有|(?:没|未|不)(?:能|被)?)(.*)$/u.exec(predicate);
+  if (!requirement) return false;
+  const complement = requirement[1];
+  // A predicate with no target is a report (未被批准). In 未被批准的授权
+  // the approval verb belongs to the target. An owner denotes a requirement.
+  if (!complement.endsWith('的')) return true;
+  return /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u.test(complement);
+}
+
 function classifyWithdrawal(part) {
   const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(part.trim());
   if (!match) return null;
-  const target = match[2].trim().replace(/[吧呗啊呀哦啦嘛]+$/, '').replace(/^了|了$/g, '').trim();
-  const uncertainTarget = uncertainIntent.some(pattern => pattern.test(part));
+  // A reason or instruction attached after a complete target does not
+  // change it. Do not discard a status report just because it has punctuation.
+  const annotated = match[2].match(/^(.*?(?:授权|许可|批准|申请|指令|请求))(?:[：:（(]|——|\s+)\s*(.+)$/u);
+  let text = match[2];
+  if (annotated && /^(?:之前|刚才|因为|原因|请|别|不要|先|我)/.test(annotated[2])) text = annotated[1];
+  const target = text.trim().replace(/[吧呗啊呀哦啦嘛]+$/, '').replace(/^了|了$/g, '').trim();
+  const uncertainTarget = uncertainIntent.some(pattern => pattern.test(text));
   if (!target) return uncertainTarget ? 'unclear' : 'confirmed';
   if (match[1] === '取消授权') return 'statement';
   if (/^(?:刚才|之前|上次)?(?:这个|那个|这条|那条)$/.test(target)) return 'confirmed';
@@ -83,25 +103,12 @@ function classifyWithdrawal(part) {
   const object = /^(.*?)(授权|许可|批准|申请|指令|请求)(?:[吗呢？?]+)?$/u.exec(target);
   if (!object) return 'statement';
   const modifier = object[1].replace(/\s+/gu, '');
-  // A completed object followed by a predicate is a status report, not a
-  // second request. A verb immediately before 的 belongs to the target.
-  if (/^(?:授权|许可|批准|申请|指令|请求)(?!的)/u.test(modifier)) return 'statement';
-  if (uncertainTarget) return 'unclear';
+  const subject = /^(?:授权|许可|批准|申请|指令|请求)(?!的)/u.exec(modifier);
+  const predicate = subject ? modifier.slice(subject[0].length) : modifier;
+  if (withdrawalStatement(predicate) || (subject && /被拒|不生效|未获|重[新试]|再次|后续|暂缓/.test(predicate))) return 'statement';
+  if (uncertainTarget || subject) return 'unclear';
   if (!modifier) return 'confirmed';
-
-  const predicate = modifier.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
-  if (/^(?:不是|非|不?属于|不?代表|是)/u.test(predicate)) return 'statement';
-  const requirement = /^(?:不必|不需(?:要)?|不用|无需|无须|需要?|要求?|必须|须|应当?|可以|不能|不可|不?允许|(?:没有|没|未|已|不)?(?:获得?|经|得到?|取得|征得|拿到)|没有)(.*)$/u.exec(predicate);
-  if (requirement) {
-    const complement = requirement[1];
-    // Contrast a possessive approval requirement with a relative clause:
-    // 需要老板的批准 vs 需要续费的授权. Do not infer permission from the latter.
-    const possessive = /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u;
-    if (!complement.endsWith('的') || possessive.test(complement)) return 'statement';
-    return 'unclear';
-  }
-  if (/(?:失败|报错|过期|驳回|延期|作废|超时)后|^(?:失败|已取消|拒绝|已被)$/u.test(modifier)) return 'statement';
-  if (/授权|许可|批准|申请|指令|请求/u.test(modifier) && !/(?:授权|许可|批准|申请|指令|请求)的/u.test(modifier)) return 'statement';
+  if (/授权|许可|批准|申请|指令|请求/u.test(modifier) && !/(?:授权|许可|批准|申请|指令|请求)的/u.test(modifier)) return 'unclear';
 
   const name = modifier.slice(modifier.lastIndexOf('的') + 1);
   if (!name || /^(?:…|该|本次|刚才|上次|之前|这次|原|[a-zA-Z0-9_-]+)$/.test(name)) return 'confirmed';

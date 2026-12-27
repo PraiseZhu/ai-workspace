@@ -761,6 +761,45 @@ async function registerCases() {
     t.diagnostic('withdrawal restraints: ' + count);
   });
 
+  test('SC3 distinguish approval status from a relative clause even with a matching snapshot', () => {
+    for (const phrase of ['未被', '没被', '不被', '尚未', '还没', '仍未被', '未能获得', '没能得到',
+      '未能得到', '没能取得', '未被审核', '未能拿到', '没能获得']) {
+      for (const object of ['批准', '许可']) {
+        const statement = '撤回' + phrase + object;
+        const result = run({ intent: statement }, { receipt: 'unknown', mayReconcile: true });
+        assert.deepEqual([result.action, result.reconcile, result.restrictions.includes('revoked')],
+          ['ask', false, false], statement);
+        const relative = run({ intent: statement + '的授权' });
+        assert.ok(relative.restrictions.includes('revoked'), statement);
+      }
+    }
+  });
+
+  test('SC3 compound and indirect withdrawal targets retain restraints', () => {
+    for (const intent of ['撤回授权申请', '撤回许可申请', '撤回批准申请', '撤回申请授权',
+      '撤回授权明天到期的申请', '撤回授权如果获批的申请', '撤回属于我的授权', '撤回代表团队的授权', '撤回是我的授权']) {
+      const result = run({ intent }, { receipt: 'unknown', mayReconcile: true });
+      assert.equal(result.decision, 'stop', intent);
+      assert.ok(result.restrictions.includes('revoked'), intent);
+      assert.equal(result.reconcile, result.action === 'withdraw', intent);
+    }
+  });
+
+  test('SC3 distinguish an attached explanation from an attached failure outcome', () => {
+    const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
+    for (const note of ['：之前说错了', '：请登记', '（之前点错了）', '(之前点错了)', '——之前说错了', ' 之前说错了']) {
+      const intent = '撤回授权' + note;
+      const result = assess({ ...request, intent }, [original]);
+      assert.deepEqual([result.action, result.decision, result.reconcile], ['withdraw', 'stop', true], intent);
+    }
+    for (const note of ['：失败', '（未成功）', '——没有生效', ' 需要老板的批准']) {
+      const intent = '撤回授权' + note;
+      const result = assess({ ...request, intent }, [original]);
+      assert.deepEqual([result.action, result.reconcile, result.restrictions.includes('revoked')],
+        ['ask', false, false], intent);
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
