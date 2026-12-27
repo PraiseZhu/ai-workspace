@@ -48,11 +48,11 @@ function compact(index, role, source, modules) {
   };
   // 原分发先按加入前的未列数试放，计数跨十位时也沿用这一字节预留。
   const rows = fitKnowledge(index.items, 2046, prefix =>
-    header(Math.max(0, prefix.length - 1)) + prefix.map(line).join(''));
+    header(Math.max(0, prefix.length - 1)) + prefix.map(line).join(''), { monotonic: true });
   if (!rows) throw new RangeError('分发标题超限');
   const body = header(rows.items.length) + rows.items.map(line).join('');
   // 即使下一条正文放不下，仍尝试按原顺序附上较短的提示。
-  return fitKnowledge(alerts, 2046, prefix => [body, ...prefix].join('\n')).text;
+  return fitKnowledge(alerts, 2046, prefix => [body, ...prefix].join('\n'), { monotonic: true }).text;
 }
 
 // 默认不读详情。无工具时由原派工方带同一角色、实时授权和包内版本重取一页。

@@ -27,7 +27,9 @@ export function checkView(expected, current) {
 }
 
 // render 包含标题、分隔和未列提示。首项超限时不跳过它另选后项。
-export function fitKnowledge(items, budget, render) {
+// 仅当调用方能保证每加一项总字节数不减时，才可首次超限即停止。
+// 通用渲染可能移除未列提示，因而要继续检查后续前缀。
+export function fitKnowledge(items, budget, render, { monotonic = false } = {}) {
   if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError('无效字节预算');
   let best = null;
   for (let n = 0; n <= items.length; n++) {
@@ -36,7 +38,7 @@ export function fitKnowledge(items, budget, render) {
     const text = render(prefix, omitted);
     const bytes = Buffer.byteLength(text);
     if (bytes <= budget) best = { items: prefix, text, bytes, omitted };
-    else if (n > 0) break;
+    else if (monotonic) break;
   }
   return best;
 }
