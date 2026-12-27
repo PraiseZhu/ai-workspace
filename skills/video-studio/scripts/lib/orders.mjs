@@ -413,6 +413,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     inputSha = clean;
   }
 
+  let lastEvidence;
   // Video step input gates (SC2)
   if (step === 'video') {
     // 1. Model capability limits
@@ -520,6 +521,9 @@ export function validateOrderGate(filmDir, params, opts = {}) {
         },
       );
     }
+    if (currentContract.frames === 'first_last') {
+      lastEvidence = lastFrameEvidence(dir, params, lineageIndex) ?? { last_reason_missing: true };
+    }
   }
 
   // Dedupe check (when not superseding a timed-out order)
@@ -587,6 +591,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     durationSec: effectiveDurationSec,
     expectMin,
     scopeCoveredBy: scopeCoverage.by,
+    ...(lastEvidence && { lastEvidence }),
   };
 }
 
@@ -636,6 +641,24 @@ function remoteLocked(dir, action, params, now = Date.now()) {
     checkOrderMapping(film.codename, [...rows,row]);
     appendOrderRecord(dir, film.codename ? {...row,codename:film.codename} : row);
   });
+}
+
+function lastFrameEvidence(dir, { lastFile, lastSkipReason }, index) {
+  if (typeof lastFile === 'string' && lastFile.trim()) {
+    const path = lastFile.trim();
+    const local = resolve(dir, path);
+    let sha;
+    try {
+      const file = existsSync(local) ? local : resolve(path);
+      if (statSync(file).isFile()) sha = sha256File(file);
+    } catch {
+      // 尾图不可读时没有指纹，仍可按原因记账。
+    }
+    if (sha) return { last_sha: sha, last_lineage: index.has(sha) };
+  }
+  if (typeof lastSkipReason === 'string' && lastSkipReason.trim()) {
+    return { last: null, last_skipped_reason: lastSkipReason };
+  }
 }
 
 export function addOrder(filmDir, params, opts = {}) {
@@ -708,6 +731,7 @@ function addLocked(filmDir, params, opts) {
       version: gate.version,
       step: String(params.step).trim(),
       input_sha: gate.inputSha,
+      ...gate.lastEvidence,
       ref_shas: gate.refShas,
       maker_model: String(params.makerModel).trim(),
       video_model: params.videoModel ? String(params.videoModel).trim() : null,
@@ -727,7 +751,10 @@ function addLocked(filmDir, params, opts) {
       ownerToken: orderOwnerToken,
       reservationId: acquired.reservation.reservation_id,
     });
-    return { ok: true, order: record };
+    return {
+      ok: true, order: record,
+      ...(record.last_reason_missing && { warnings: ['LAST_FRAME_REASON_MISSING'] }),
+    };
   } catch (err) {
     if (!appended) {
       try {
@@ -879,6 +906,9 @@ function collectOrderLocked(filmDir, params, opts = {}) {
         version: orig.version,
         step: orig.step,
         input_sha: orig.input_sha ?? null,
+        ...(orig.step === 'video' && orig.last_reason_missing === true
+          ? lastFrameEvidence(dir, params, buildLineageIndex(orders))
+          : undefined),
         files: fileEntries,
         route_declared: routeDeclared,
         route_actual: routeActual,
