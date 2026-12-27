@@ -249,3 +249,107 @@ test('仅显式允许 Mivo 改图的套装可在锁定后接收对应补图', t 
   for (const i of [1, 3, 4, 5, 6, 7, 8]) add(i, edit)
   assert.deepEqual(act('sheet').missing, [])
 })
+
+function oldWeb(t, edit = true) {
+  const { dir, act, add } = setup(t)
+  act('start', config)
+  act('choose', choice)
+  const { images: [front] } = add(0)
+  const model = '网页 V9 入口，实测说明保留原文'
+  const prompt = '纸鸟 --v 9'
+  const head = join(dir, 'current')
+  const old = JSON.parse(readFileSync(join(dir, readFileSync(head, 'utf8') + '.json')))
+  delete old.kit
+  Object.assign(old.images[0], { model, prompt, channel: undefined, version: undefined })
+  const data = JSON.stringify(old)
+  const id = createHash('sha256').update(data).digest('hex')
+  const snapshot = join(dir, id + '.json')
+  writeFileSync(snapshot, data)
+  writeFileSync(head, id)
+  const recipe = join(dir, 'recipe.json')
+  const receipt = join(dir, 'accepted.json')
+  const roles = edit ? ['style', 'edit'] : ['style']
+  const paths = roles.map((role, i) => {
+    const file = join(dir, role + '.png')
+    writeFileSync(file, pixel(11 + i))
+    return file
+  })
+  const web = { schema_version: 1, channel: 'mj-web', target: 'mj-web-9', version: '9',
+    ok: true, prompt, preflight: { ok: true, version: 'V9', mode: 'image', submit: true, errors: [] },
+    references: roles.map((role, i) => ({ role, items: [{ image: i + 1 }] })),
+    settings: { edit_model: edit ? '8.2' : null } }
+  const record = { sha: front.sha, channel: web.target, model: 'midjourney', version: edit ? '8.2' : '9' }
+  function prepare(change = {}, patch = {}) {
+    writeFileSync(recipe, JSON.stringify({ ...web, ...patch }))
+    writeFileSync(receipt, JSON.stringify({ ...record, accepted: true, job: 'example',
+      recipeSha: digest(recipe), references: paths.map((file, i) =>
+        ({ image: i + 1, role: roles[i], sha: digest(file) })), ...change }))
+    return { web: { recipe, receipt, paths } }
+  }
+  return { dir, act, add, prepare, record, snapshot, id, model, paths, front, receipt }
+}
+
+test('797 SC1 只读旧快照，网页入口与实际引擎分别核验', t => {
+  for (const edit of [true, false]) {
+    const { act, prepare, record, snapshot, id, model, add } = oldWeb(t, edit)
+    assert.throws(() => act('lock', yes(record.sha)), /绑定/)
+    act('bind', prepare())
+    assert.throws(() => act('lock', yes(record.sha)), /模型/)
+    assert.throws(() => add(0))
+    const state = act('supplement', record)
+    assert.equal(state.images[0].model, model)
+    assert.equal(state.images[0].version, record.version)
+    assert.deepEqual(state.modelChecks, ['符合'])
+    assert.throws(() => act('lock', { sha: record.sha }), /确认/)
+    assert.throws(() => act('lock', yes('另一版')), /确认/)
+    assert.equal(act('lock', yes(record.sha)).lock, record.sha)
+    assert.equal(digest(snapshot), id)
+  }
+})
+
+test('797 SC2 拒绝缺证、混码、错图、错通道和推测版本，失败可重试', t => {
+  const { act, prepare, record, paths, receipt } = oldWeb(t)
+  for (const change of [{ accepted: false }, { job: '' }, { sha: '错图' }, { recipeSha: '错配方' },
+    { references: [] }, { channel: 'mivo-9' }, { model: 'other' }, { version: '9' }, { version: null }])
+    assert.throws(() => act('bind', prepare(change)))
+  for (const change of [{ prompt: '其他' }, { preflight: { ok: false } }, { settings: { edit_model: null } },
+    { references: [{ role: 'style', items: [{ code: '123' }] }] }])
+    assert.throws(() => act('bind', prepare({}, change)))
+  const input = prepare()
+  assert.throws(() => act('bind', { web: { ...input.web, receipt: '' } }))
+  act('bind', input)
+  for (const change of [{ version: '9' }, { channel: 'mivo-9' }, { model: 'other' },
+    { override: { quote: '改口', message: 'm' } }])
+    assert.throws(() => act('supplement', { ...record, ...change }))
+  act('supplement', record)
+  for (const file of [...paths, receipt]) {
+    const original = readFileSync(file)
+    writeFileSync(file, pixel(33))
+    assert.throws(() => act('lock', yes(record.sha)))
+    writeFileSync(file, original)
+  }
+})
+
+test('797 SC3 命令行复验与分镜遵守同一图片配方边界', t => {
+  const { dir, prepare, record, add, front } = oldWeb(t)
+  const cli = fileURLToPath(new URL('../scripts/cast.mjs', import.meta.url))
+  function command(action, input) {
+    const result = spawnSync(process.execPath, [cli, dir, action], { input: JSON.stringify(input), encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const input = prepare()
+  input.web.allowEdit = true
+  command('bind', input)
+  command('supplement', record)
+  command('lock', yes(record.sha))
+  assert.equal(command('status').kit.web.version, '8.2')
+  assert.equal(add(1, { model: 'seedream', version: '5.5', channel: 'mivo-edit' }).modelChecks[1], '符合')
+  writeFileSync(join(dir, front.file), pixel(55))
+  assert.throws(() => command('status'), /原图/)
+  for (const file of ['../SKILL.md', '../../film-board/SKILL.md', '../README.md']) {
+    const doc = readFileSync(new URL(file, import.meta.url), 'utf8')
+    for (const term of ['bind', 'supplement', 'lock', 'status', 'edit_model', '未登记不得生成', '不能代填用户改口'])
+      assert.ok(doc.includes(term), term)
+  }
+})

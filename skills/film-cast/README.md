@@ -67,3 +67,12 @@ label 按实际视角填，标准名称见 [清单](scripts/lib/checklist.mjs)�
 - pending 列出未沿用、未取消的编号。还有方向要挑时，三个方向各加 `"item":"music"` 这样的待定编号。无需再挑方向就省略 directions，直接出正面。已定事项只能作为约束。
 - 每次 `add` 附 `"questions":["music"]`，只列卡上实际要问的待定编号。仅确认新稿或补图时传 `"questions":[]`。重问会报「不可重问已定事项」并引用清单编号、消息号和原话。脚本只核对编号，主控核实卡面与编号一致。
 - `lock` 传 `{"approved":true,"sha":"当前正面图哈希","reply":"确认这一版","message":"new-1"}`。只填用户对当前新稿的实际回复和消息号。oldMessages 中的原签字及历史改口消息号会被拒绝。成功后 confirmation 保存 sha、reply 和 message。脚本不验证聊天来源。
+
+## 旧主图的私有图片配方
+
+仅用于处于「锁定」步骤、未绑套装且未补录的旧生成组。以下文件留在私有目录。命令沿用上文的 `node scripts/cast.mjs 工作目录 动作`，通过标准输入传 JSON。
+
+1. `bind` 输入 `{"web":{"recipe":"web.json","receipt":"accepted.json","paths":["风格.png","编辑主体.png"]}}`。配方用 Iris 网页原始 JSON，含成功的图片提交预检。提示词必须与旧图一致，不能混数字码。按 references 中各组 items 的顺序提供全部 PNG。路径相对执行目录，登记后保留原文件。只有已明确许可锁定后用 Mivo 补视角时才在 web 内加 `"allowEdit":true`。
+2. 受理记录示例为 `{"accepted":true,"job":"example","recipeSha":"配方文件指纹","sha":"主图指纹","channel":"mj-web-9","model":"midjourney","version":"8.2","references":[{"role":"style","image":1,"sha":"风格图指纹"},{"role":"edit","image":2,"sha":"编辑主体指纹"}]}`。指纹均为原文件字节的 SHA-256 小写十六进制。只按原始受理证据登记，缺项停下。离线比对不能证明回执签发人。
+3. `supplement` 输入 `{"sha":"主图指纹","model":"midjourney","channel":"mj-web-9","version":"8.2"}`。V9 网页编辑任务须同时有 edit 参考、配方 edit_model 和受理记录的实际引擎 8.2。普通网页出图无 edit 参考，edit_model 为 null，回执和补录版本均为 "9"。旧 model 原文保留，实际模型另存 actualModel。
+4. 本人确认该版后才用 `lock` 输入 `{"approved":true,"sha":"主图指纹","reply":"本人确认原话"}`。用 `status` 复验，查看 kit.web、modelChecks 和 lock。分镜沿用相同依据，另行验收。未登记不得生成，不能代填用户改口。原回执不授权重新出图或外传。

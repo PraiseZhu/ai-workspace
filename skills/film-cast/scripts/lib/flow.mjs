@@ -1,8 +1,8 @@
 import { mkdirSync, renameSync, lstatSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { plan, missing, requireText } from './checklist.mjs'
-import { hash, save, read, png, modelCheck, verify, collect, legacyImage } from './trace.mjs'
+import { hash, save, read, png, modelCheck, verify, collect, webEvidence, legacyImage } from './trace.mjs'
 import { inherit, question } from './inherit.mjs'
 import { sheet } from './sheet.mjs'
 
@@ -125,13 +125,28 @@ function advance(dir, state, action, input) {
     throw Error('请先绑定画风套装（bind）')
   if (!state.candidates && action === 'bind') {
     if (state.kit) throw Error('已绑定画风套装')
-    state.kit = styleKit(input.kit)
+    if (input.web !== undefined) {
+      if (input.kit || phase !== '锁定' || !images[0] || images[0].channel || images[0].version)
+        throw Error('仅可绑定未补录的旧主图')
+      const { recipe, receipt, paths, allowEdit } = input.web
+      const web = webEvidence(dir, images[0], { recipe: resolve(recipe), receipt: resolve(receipt),
+        paths: paths.map(path => resolve(path)) })
+      state.kit = { id: web.recipeSha, model: web.model, version: '9', channels: [web.channel], web }
+      if (allowEdit === true) state.kit.channels.push('mivo-edit')
+    } else state.kit = styleKit(input.kit)
   } else if (!state.candidates && action === 'supplement' && state.kit) {
     const image = images.find(item => item && item.sha === input.sha)
     if (!image || image.channel || image.version) throw Error('只能补录旧图回执')
     const record = receipt(input)
-    if (record.model !== image.model.trim()) throw Error('不能改写原模型')
-    Object.assign(image, record)
+    if (state.kit.web) {
+      if (image !== images[0] || record.override) throw Error('图片配方只允许原主图回执')
+      image.actualModel = record.model
+      image.channel = record.channel
+      image.version = record.version
+    } else {
+      if (record.model !== image.model.trim()) throw Error('不能改写原模型')
+      Object.assign(image, record)
+    }
     verify(state, image, images.indexOf(image))
   } else if (state.candidates && action === 'choose' && phase === '挑旧图') {
     chooseLegacy(state, input)
@@ -147,6 +162,9 @@ function advance(dir, state, action, input) {
     state.choice = { picks, reply: requireText(input.reply, '用户回复') }
     state.phase = '出正面'
   } else if (action === 'add' && !state.candidates) {
+    if (state.kit.web && (!input.index || input.channel !== 'mivo-edit' ||
+        !state.kit.channels.includes('mivo-edit') || input.override))
+      throw Error('旧主图回执仅支持明确许可的锁定后改图')
     add(dir, state, input)
   } else if (action === 'lock' && phase === '锁定') {
     state.confirmation = confirm(input, images[0].sha)
@@ -206,6 +224,12 @@ export function run(dir, action, input = {}, checkOnly = false) {
     const raw = fresh ? null : read(join(dir, previous + '.json'))
     if (!fresh && hash(raw) !== previous) throw Error('快照校验失败')
     const state = fresh ?? JSON.parse(raw)
+    if (state.kit?.web) {
+      const original = state.kit.web
+      const current = webEvidence(dir, state.images[0], original)
+      if (current.recipeSha !== original.recipeSha || current.receiptSha !== original.receiptSha)
+        throw Error('网页配方或受理回执已变更')
+    }
     if (action !== 'status') {
       state.previous = previous
       state.date = new Date().toISOString()
