@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readObservedLocalArchives, recordLocalArchiveCandidates, toGateDecision, toSessionKind } from './archive-gate.mjs';
 import { lookupBranchPr, lookupCommitPr, lookupNumberPrs, readGitHubNumberedPrState, remoteIdentity } from './cleanup-provider.mjs';
@@ -1382,6 +1382,19 @@ export async function runFleetSweeper({
         continue;
       }
 
+      // Device-local absolute repository roots, never basenames or paths resolved on the hub.
+      const roots = dev.protectedRecoveryRepos === undefined ? [] : dev.protectedRecoveryRepos;
+      const paths = dev.os === 'win32' ? win32 : posix;
+      if (!Array.isArray(roots) || roots.some(root => typeof root !== 'string' || !paths.isAbsolute(root))) {
+        errors.push(`${dev.id}: protectedRecoveryRepos 必须是绝对路径数组，本轮不生成清理计划`);
+        deviceReports[dev.id] = { online: true, error: 'invalid protectedRecoveryRepos' };
+        continue;
+      }
+      const rootKey = root => {
+        const key = paths.resolve(root);
+        return dev.os === 'win32' ? key.toLowerCase() : key;
+      };
+      const protectedRoots = new Set(roots.map(rootKey));
       const inv = res.inventory;
       const minFreeGb = dev.minFreeGb ?? config.thresholds?.defaultMinFreeGb ?? 30;
       const maxRecGb = dev.maxRecoveryGb ?? config.thresholds?.maxRecoveryGb ?? 1.8;
@@ -1414,8 +1427,14 @@ export async function runFleetSweeper({
       };
 
       for (const cand of inv.candidates || []) {
-        const prLookup = resolvePr(cand);
-        const verdict = evaluateSafetyGates({ ...cand, prLookup }, config.policy);
+        // Missing origin is not evidence of delivery, even for an archived session.
+        const protectedRepo = protectedRoots.size && (!cand.repoRoot || protectedRoots.has(rootKey(cand.repoRoot)));
+        const missingOrigin = !cand.originUrl?.trim();
+        const prLookup = protectedRepo || missingOrigin ? null : resolvePr(cand);
+        const gate = evaluateSafetyGates({ ...cand, prLookup }, config.policy);
+        const verdict = gate.decision === 'reclaim' && (protectedRepo || missingOrigin)
+          ? { decision: 'keep', reasons: [protectedRepo ? '已指定保护恢复材料，保留整个仓库' : '缺少 origin，无法确认交付，保留'] }
+          : gate;
         if (verdict.decision === 'reclaim') {
           if (verdict.pathKind === 'PR_CLOSED') closedCandidates.set(`${dev.id}:${cand.id}`, cand);
           const isArchived = verdict.pathKind === 'ARCHIVED_SESSION';
@@ -1480,7 +1499,7 @@ export async function runFleetSweeper({
             reasons: keptReasons.length ? keptReasons : ['保留（未提供具体原因）'],
           });
         }
-        if (verdict.decision !== 'reclaim') {
+        if (!protectedRepo && !missingOrigin && verdict.decision !== 'reclaim') {
           for (const item of toArchiveCandidates({ dev, selfId, candidate: cand, prLookup, sessionFacts: inv.sessionFacts, prStateOf,
             policy: config.policy, archivePolicy: config.archivePolicy, nowMs })) {
             if (!sessionsToArchive.some((s) => s.target === item.target)) sessionsToArchive.push(item);
@@ -1491,7 +1510,9 @@ export async function runFleetSweeper({
       totalPlanned += actions.length;
       totalKept += kept.length;
       totalBlocked += blocked.length;
-      const pruneExpiredRecovery = (inv.expiredRecoveryCount || 0) > 0;
+      // The agent prunes by age even for unrelated actions. Its inventory only gives a device-wide count.
+      const protectRecovery = protectedRoots.size > 0;
+      const pruneExpiredRecovery = !protectRecovery && (inv.expiredRecoveryCount || 0) > 0;
       const isCloudCliReclaim = dev.cliReclaimMode === 'reclaim'
         || (String(dev.profile || '').startsWith('cloud-') && dev.cliReclaimMode !== 'stats' && dev.cliReclaimMode !== 'off');
       const plan = {
@@ -1499,7 +1520,7 @@ export async function runFleetSweeper({
         deviceId: dev.id,
         actions,
         pruneExpiredRecovery,
-        recoveryRetentionDays: dev.recoveryRetentionDays ?? config.thresholds?.recoveryRetentionDays ?? 30,
+        recoveryRetentionDays: protectRecovery ? Number.MAX_SAFE_INTEGER : dev.recoveryRetentionDays ?? config.thresholds?.recoveryRetentionDays ?? 30,
         maxRecoveryBytes: Math.min(DEFAULT_RECOVERY_MAX_BYTES, Math.round(maxRecGb * GB)),
         minFreeBytes: Math.round(minFreeGb * GB),
         ...(mode === 'tick' && isCloudCliReclaim ? {
