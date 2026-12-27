@@ -25,9 +25,10 @@ function interpret(raw) {
     limits.push('no-release');
     return false;
   });
-  const body = commands.join('，');
+  // A separate attributed quotation is context, not part of a command.
+  const body = commands.filter(part => !/^(?:工单|文档|原文|需求|备注)(?:里)?(?:写着|说|要求|[:：])…$/.test(part)).join('，');
   const result = action => [action, ...limits];
-  if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?(?:，工单写着…)?$/.test(body)) return result('verify');
+  if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?$/.test(body)) return result('verify');
   if (/(?:^|，)(?:我)?只(?:想|要|需|听).*?(?:分析|建议|讨论)/.test(body)) return result('consult');
   if (/…|：|:|引用|转述|提议|据说|工单|写着|如果|假如|是否|吗/.test(body)) return result('ask');
   if (/怎么|讨论|分析|咨询|建议|[？?]/.test(body)) return result('consult');
@@ -37,20 +38,38 @@ function interpret(raw) {
   const pause = /暂停|先停|先别动|不要执行/.test(body);
   if (pause && !limits.includes('hold')) limits.push('hold');
   if (/^(?:我|请)?(?:撤回|取消授权)/.test(body)) return result('withdraw');
-  if (/只开(?:个)?单|只记录|仅记录/.test(body)) return result('record');
+  if (/(?:只|仅)(?:开|建|提)(?:个|一张)?单|只记录|仅记录/.test(body)) return result('record');
   if (pause) return result('hold');
   if (/不|勿|别|暂缓|取消|未|无须|并非|没(?!反应)|已|曾|要求|建议|确认|计划|上次|昨天/.test(body)) return result('ask');
 
-  // Use complete instructions, never a verb found somewhere in a statement.
-  if (/^(?:请)?(?:立即|现在)?(?:发个?版|发布|上线)$/.test(body) ||
-      /^把[\p{L}\d]+版本发到生产环境$/u.test(body) ||
-      /^[\p{L}\d]+(?:修好|修复)后(?:顺手)?(?:发个?版|发布)$/u.test(body)) return result('release');
-  if (/^(?:恢复|继续|[\p{L}\d]+的修复可以继续了?)$/u.test(body)) return result('resume');
-  if (/^(?:修复|执行|实施)$/.test(body) ||
-      /^(?:请)?(?:先)?(?:把|帮我把?)[\p{L}\d]+(?:修好|修了|修一下)(?:就行|呗)?$/u.test(body) ||
-      /^[\p{L}\d]+没反应，帮我修一下呗?$/u.test(body)) return result('execute');
-  if (/^写稿$/.test(body)) return result('write');
-  return result('ask');
+  return result(instruction(body));
+}
+
+// Parse a request as optional subject/context + imperative. Do not infer an
+// imperative from an arbitrary final verb, a status update or another speaker.
+function instruction(body) {
+  if (/方案|流程|说明|文档|条件|权限|许可|授权|能否|可以吗|拒绝|避免|无需|之前|过了|打算|考虑|等到|再说|让你|假设|暂时|稍后|等我|再看|完成了|成功了/.test(body)) return 'ask';
+  const clauses = body.split('，');
+  if (clauses.length > 2) return 'ask';
+  if (clauses.length === 2 && !/^[\p{L}\d]+(?:坏了|异常|失败|报错|白屏|卡住|崩溃|故障|没反应|超时|有问题)$/u.test(clauses[0])) return 'ask';
+  const command = clauses.at(-1)
+    .replace(/^(?:麻烦|劳驾|请)?(?:你)?(?:帮我|给我|帮忙)?(?:先|现在|立即|直接|尽快)?/, '')
+    .replace(/(?:就行|吧|呗|啦|啊|哈|哦|了呀)$/, '');
+
+  if (/^(执行|实施|写稿)$/.test(command)) return command === '写稿' ? 'write' : 'execute';
+  if (/^(?:恢复|继续)(?:执行|处理|修复)?$/.test(command) ||
+      /^[\p{L}\d]+(?:可以|请)(?:继续|恢复)了?$/u.test(command)) return 'resume';
+
+  const release = /^(?:发个?版|发布|上线|发到(?:生产环境|线上))$/;
+  const sequence = command.split(/(?:修好|修复|修完|改好)(?:之后|后)/);
+  if (sequence.length === 2 && sequence[0] && release.test(sequence[1].replace(/^(?:顺手|就|再)/, ''))) return 'release';
+  if (/修.*(?:发布|上线|发版)|(?:发布|上线|发版).*修/.test(command)) return 'ask';
+  if (release.test(command) || /^(?:发布|上线)[\p{L}\d]+(?:版本|补丁|更新|服务|应用)$/u.test(command) ||
+      /^(?:把|将)[\p{L}\d]+(?:发到线上|发到生产环境|上线|发布)$/u.test(command)) return 'release';
+  if (/发布|发版|上线|生产|部署|撤回|暂停|删除|提交|推送|然后|顺便|同时|并且|之后/.test(command)) return 'ask';
+  if (/^(?:修复|修理|修一下|修好|修正|修补|修一修)[\p{L}\d]*$/u.test(command) ||
+      /^(?:把|将)[\p{L}\d]+(?:修好|修复|修了|修一下|修正|修一修)$/u.test(command)) return 'execute';
+  return 'ask';
 }
 
 // Latest complete snapshot per request, from the trusted entry only. revision orders
@@ -117,7 +136,7 @@ export function assess(input, trustedFacts = []) {
   let wanted = [];
   if (action === 'verify') wanted = ['qa'];
   if (action === 'write') wanted = ['writing'];
-  if (action === 'release') wanted = /修好后|修复后/.test(input.intent) ? ['engineering', 'release'] : ['release'];
+  if (action === 'release') wanted = /(?:修好|修复|修完|改好)(?:之后|后)/.test(input.intent) ? ['engineering', 'release'] : ['release'];
   if (action === 'execute' || action === 'resume') {
     wanted = candidates.filter(o => o !== 'release');
     if (!wanted.length) block('ambiguous');
