@@ -150,6 +150,8 @@ def task_pull(ref, fields, inputs):
     if not inputs.get("pr_repo"):
         return gh_view("pr", ref, fields)
     pull = gh_view("pr", ref, fields + ",headRepository,headRepositoryOwner,author")
+    if pull.get("state") == "CLOSED":
+        return pull
     owner = (pull.get("headRepositoryOwner") or {}).get("login")
     name = (pull.get("headRepository") or {}).get("name")
     author = (pull.get("author") or {}).get("login", "").lower()

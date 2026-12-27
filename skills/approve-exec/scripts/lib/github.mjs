@@ -188,10 +188,19 @@ export function personalGhEnv(env = process.env) {
   return result;
 }
 
+// 外部仓库只允许读取 PR 及核实其提交所需的差异，不开放任意 API。
+export function isPullRead(args) {
+  if (args.length !== 2 || !isReadOnlyGhRequest(args)) return false;
+  const path = /^repos\/[\w.-]+\/[\w.-]+\/(.+)$/.exec(args[1])?.[1] ?? '';
+  return /^pulls(?:\/\d+(?:\/files)?)?(?:\?.*)?$/.test(path)
+    || /^commits\/[a-f0-9]{40}$/i.test(path)
+    || /^compare\/[\w.%-]+\.\.\.[a-f0-9]{40}$/i.test(path);
+}
+
 /** @typedef {{delaysMs?: number[], budget?: ReturnType<typeof createRetryBudget>, sleep?: (ms:number) => void}} RetryOptions */
 /**
  * @param {string} fixturePath
- * @param {{timeout?: () => number, onCoreRemaining?: (remaining:number) => void, owner?: string, externalPullReads?: boolean, retry?: RetryOptions}} [options]
+ * @param {{timeout?: () => number, onCoreRemaining?: (remaining:number) => void, owner?: string, externalPullReads?: boolean, externalBudget?: boolean, retry?: RetryOptions}} [options]
  */
 export function ghRunner(
   fixturePath,
@@ -200,6 +209,7 @@ export function ghRunner(
     onCoreRemaining,
     owner = process.env.APPROVE_EXEC_OWNER || DEFAULT_OWNER,
     externalPullReads = false,
+    externalBudget = false,
     retry = {},
   } = {},
 ) {
@@ -228,8 +238,12 @@ export function ghRunner(
     const command = includeHeaders ? [...args, '--include'] : args;
     const targetOwner = githubOwner(args, owner);
     // 只给跨组织的 PR 只读接口使用现有的外仓身份选择，写操作沿用严格 App 身份。
-    const externalPull = externalPullReads && canRetry && targetOwner.toLowerCase() !== owner.toLowerCase()
-      && /^repos\/[\w.-]+\/[\w.-]+\/pulls(?:\?|\/\d+(?:\/files\?|$))/.test(args[1]);
+    const externalPull = externalBudget
+      ? (args.length === 2 && args[0] === 'api' && args[1] === 'rate_limit') || isPullRead(args)
+      : externalPullReads && targetOwner.toLowerCase() !== owner.toLowerCase() && isPullRead(args);
+    if (externalBudget && (!externalPull || targetOwner.toLowerCase() !== owner.toLowerCase())) {
+      rejectRun('外仓额度只用于该仓的 PR 只读查询');
+    }
     const env = externalPull ? ghEnvFor(targetOwner) : ghAppEnv(targetOwner, { write: writesGitHub(args) });
     for (let attempt = 0; ; attempt++) {
       /** @type {import('node:child_process').ExecFileSyncOptionsWithStringEncoding} */

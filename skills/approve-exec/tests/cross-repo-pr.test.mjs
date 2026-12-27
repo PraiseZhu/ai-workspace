@@ -112,3 +112,34 @@ test('大型上游翻过第十页，派单排除时不读外仓', () => {
   fixture[openPullsKey(11).replace(REPO,target)] = [pull];
   assert.equal(batchStatus(args).items[0].prs[0].number,8);
 });
+
+test('在线对账只为外部 PR 读取建立独立额度，不能改派已配置但不可用的安装', async () => {
+  const { searchReader } = await import('../scripts/reconcile.mjs');
+  const calls = [];
+  const options = {
+    installationOwner: 'acme', installationOwners: ['acme','second'],
+    budgets: new Map([['acme',{gh:()=> 'local'}]]), failures:new Map([['second','安装不可用']]),
+    externalBudget: owner => ({gh: args => {calls.push(args); return owner;}}),
+  };
+  const read = searchReader(options);
+  assert.equal(read(['api','repos/acme/app/issues/11']), 'local');
+  assert.equal(read(['api','repos/team/product/pulls?state=open']), 'team');
+  assert.equal(read(['api','repos/team/product/pulls/8']), 'team');
+  assert.throws(()=>read(['api','repos/second/app/pulls/8']), /安装不可用/);
+  assert.throws(()=>read(['api','repos/team/product/issues/8']), /未配置/);
+  assert.throws(()=>read(['api','repos/team/product/pulls/8','-X','PATCH']), /未配置/);
+  assert.equal(calls.length,2);
+});
+
+test('外仓复查允许读提交与分支差异，拒绝非 PR 接口和写入', async () => {
+  const { isPullRead } = await import('../scripts/lib/github.mjs');
+  const sha = 'a'.repeat(40);
+  const read = (path,...rest) => isPullRead(['api','repos/team/product/'+path,...rest]);
+  assert.ok(read('commits/'+sha));
+  assert.ok(read('compare/release%2Fv2...'+sha));
+  assert.ok(read('compare/'+sha+'...'+sha));
+  assert.ok(read('pulls/8/files?per_page=100&page=1'));
+  assert.equal(read('commits/'+sha+'/comments'),false);
+  assert.equal(read('compare/main...'+sha,'--method','POST'),false);
+  assert.equal(read('issues/11'),false);
+});

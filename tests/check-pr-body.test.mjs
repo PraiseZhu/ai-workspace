@@ -589,8 +589,9 @@ const emit = data => console.log(JSON.stringify(data));
 if (kind==='api' && action==='graphql') emit({data:{repository:{issue}}});
 else if (kind==='issue') emit(num==='1'?issue:{body:'> 独立 issue（'+declaration+'）',state:'OPEN'});
 else if (kind==='api' && action.includes('example-org/demo/issues/9/timeline')) {
-  emit([[{source:{issue:{number:9,pull_request:{url:'pull'},body:'任务 issue：'+dep,repository_url:'https://api.github.com/repos/team/product'}}}]]);
-} else if (kind==='pr' && repo==='team/product') emit(pull);
+  emit([[8,9].map(number=>({source:{issue:{number,pull_request:{url:'pull'},body:'任务 issue：'+dep,repository_url:'https://api.github.com/repos/team/product'}}}))]);
+} else if (kind==='pr' && repo==='team/product' && num==='8') emit({number:8,state:'CLOSED',headRepository:null});
+else if (kind==='pr' && repo==='team/product') emit(pull);
 else process.exit(2);
 `;
   writeFileSync(join(dir,'gh'),mock,{mode:0o700});

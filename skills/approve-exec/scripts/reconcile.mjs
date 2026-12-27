@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isMain, nowIso, parseArgs, writeJsonAtomic } from './lib/common.mjs';
 import { declaredParent, evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
-import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
+import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, isPullRead, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
@@ -752,6 +752,18 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
 
 // cli
 
+// 搜索只覆盖已配置的安装。外仓只为声明的 PR 查询临时分配额度，不进入搜索列表。
+export function searchReader({ installationOwner, installationOwners, budgets, failures, externalBudget }) {
+  return command => {
+    const target = installationOwner ? githubOwner(command, installationOwner) : null;
+    const match = installationOwners.find(candidate => candidate?.toLowerCase() === target?.toLowerCase());
+    if (target && !match && isPullRead(command)) return externalBudget(target).gh(command);
+    const selected = budgets.get(match ?? target);
+    if (!selected) reject(failures.get(match ?? target) ?? `对账未配置 owner ${target} 的安装额度`);
+    return selected.gh(command);
+  };
+}
+
 export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const fixture = typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null;
@@ -800,19 +812,27 @@ export function main(argv = process.argv.slice(2)) {
         }
       }
       const rateLimits = [];
+      const external = new Map();
+      const externalBudget = owner => {
+        const key = owner.toLowerCase();
+        if (!external.has(key)) {
+          if (performance.now() >= deadline) reject('本轮 GitHub 读取已到 520 秒上限');
+          let remaining = Infinity;
+          const { gh, calls } = countGhCalls(ghRunner(null, {
+            owner, timeout, externalBudget: true, onCoreRemaining: value => { remaining = value; },
+          }));
+          installationCalls.push(calls);
+          external.set(key, installationBudget(gh, calls, deadline, () => remaining));
+        }
+        return external.get(key);
+      };
       for (const [installationOwner, budget] of budgets) {
         if (budget.quota) {
           rateLimits.push(installationOwner ? { owner: installationOwner, ...budget.quota } : budget.quota);
           result.skipped.push({ owner: installationOwner ?? budget.login, reason: `安装额度低于 ${CORE_THRESHOLD}，跳过该安装覆盖的仓` });
           continue;
         }
-        const gh = (command) => {
-          const target = installationOwner ? githubOwner(command, installationOwner) : null;
-          const match = installationOwners.find((candidate) => candidate?.toLowerCase() === target?.toLowerCase());
-          const selected = budgets.get(match ?? target);
-          if (!selected) reject(failures.get(match ?? target) ?? `对账未配置 owner ${target} 的安装额度`);
-          return selected.gh(command);
-        };
+        const gh = searchReader({ installationOwner, installationOwners, budgets, failures, externalBudget });
         try {
           const stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec');
           const run = reconcileSearch({

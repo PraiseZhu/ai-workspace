@@ -24,7 +24,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
 import { isRegressionIssue, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
-import { ghEnvFor, ghAppEnv, ghAuthors, ghRunner, readIssue, readComments, readOpenTaskPrFiles, readPrFileEntries, readSiblingIssues } from './lib/github.mjs';
+import { personalGhEnv, ghAppEnv, ghAuthors, ghRunner, readIssue, readComments, readOpenTaskPrFiles, readPrFileEntries, readSiblingIssues } from './lib/github.mjs';
 export { ciAllVerdict } from './event.mjs';
 import { ciAllVerdict, parseEvents, validSelfCheck } from './event.mjs';
 import * as batch from './batch.mjs';
@@ -52,7 +52,7 @@ export function runBodyReadyCheck(prRef, issueRef) {
   const res = spawnSync('bash', [PR_BODY_CHECK, '--stage', 'ready', prRef, issueRef], {
     encoding: 'utf8',
     timeout: 120_000,
-    env: owner.toLowerCase() === issueRef.split('/')[0].toLowerCase() ? ghAppEnv(owner) : ghEnvFor(owner),
+    env: owner.toLowerCase() === issueRef.split('/')[0].toLowerCase() ? ghAppEnv(owner) : personalGhEnv(),
   });
   const out = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim();
   return { ok: res.status === 0, detail: out.split('\n').slice(0, 6).join(' ') || `check-pr-body.sh 退出码 ${res.status}` };
