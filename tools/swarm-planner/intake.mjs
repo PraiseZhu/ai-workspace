@@ -76,8 +76,8 @@ const uncertain = [
 function withdrawalStatement(modifier) {
   const predicate = modifier.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
   if (/^(?:不是|非|不属于|不代表)/u.test(predicate)) return true;
-  if (/(?:失败|报错|过期|驳回|延期|作废|超时)后|^(?:失败|已取消|拒绝|已被)$/u.test(predicate)) return true;
-  const requirement = /^(?:不必|不需(?:要)?|不用|无需|无须|需要?|要求?|必须|须|应当?|可以|不能|不可|不?允许|(?:没有|没|未|已|不)?(?:获得?|经|得到?|取得|征得|拿到)|没有|(?:没|未|不)(?:能|被)?)(.*)$/u.exec(predicate);
+  if (/(?:失败|报错|过期|驳回|延期|作废|超时|遭拒|被拒|拒绝)后|^(?:失败|已取消|拒绝|已被)$/u.test(predicate)) return true;
+  const requirement = /^(?:(?:正在|还在|在|有)?(?:等待?|待)|不必|不需(?:要)?|不用|无需|无须|需要?|要求?|必须|须|应当?|可以|不能|不可|不?允许|(?:没有|没|未|已|不)?(?:获得?|经|得到?|取得|征得|拿到)|没有|(?:没|未|不)(?:能|被)?)(.*)$/u.exec(predicate);
   if (!requirement) return false;
   const complement = requirement[1];
   // A predicate with no target is a report (未被批准). In 未被批准的授权
@@ -93,7 +93,14 @@ function classifyWithdrawal(part) {
   // change it. Do not discard a status report just because it has punctuation.
   const annotated = match[2].match(/^(.*?(?:授权|许可|批准|申请|指令|请求))(?:[：:（(]|——|\s+)\s*(.+)$/u);
   let text = match[2];
-  if (annotated && /^(?:之前|刚才|因为|原因|请|别|不要|先|我)/.test(annotated[2])) text = annotated[1];
+  if (annotated) {
+    const note = annotated[2].replace(/[）)]$/, '').trim();
+    // Separator choice and free-form reasons do not change a request.
+    // A denial, failed outcome or approval predicate is still a report.
+    if (/^(?:并非|不是|失败|未成功|被拒|遭拒|处理中|报错|超时|(?:不|没|没有|未)(?:成功|生效|通过))/.test(note) ||
+        (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note))) return 'statement';
+    text = annotated[1];
+  }
   const target = text.trim().replace(/[吧呗啊呀哦啦嘛]+$/, '').replace(/^了|了$/g, '').trim();
   const uncertainTarget = uncertainIntent.some(pattern => pattern.test(text));
   if (!target) return uncertainTarget ? 'unclear' : 'confirmed';

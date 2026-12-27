@@ -800,6 +800,33 @@ async function registerCases() {
     }
   });
 
+  test('SC3 approval waits and failed withdrawal follow-ups are statements, not restraints', () => {
+    const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
+    const statements = ['授权遭拒后补申请', '授权拒绝后补申请', '授权拒绝后申请', '授权遭拒后补交申请'];
+    for (const wait of ['待', '仍待', '尚待', '有待', '等待', '在等', '仍等待', '正在等待']) {
+      for (const target of ['批准', '许可', '审核批准', '我的批准', '老板的批准', '你的批准', '老板批准']) {
+        statements.push(wait + target);
+      }
+    }
+    for (const text of statements) {
+      const result = assess({ ...request, intent: '撤回' + text }, [original]);
+      assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
+        ['ask', false, false], text);
+    }
+  });
+
+  test('SC3 explanation wording cannot erase an otherwise explicit withdrawal', () => {
+    const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
+    for (const reason of ['点错了', '弄错了', '不需要了', '已经点错了', '误操作', '算了', '不用了',
+      '已经不需要了', '批准错了', '授权错了', '不想要了', '改主意了', '取消掉', '删掉吧', '已经说过了', '已经告知过了']) {
+      for (const note of ['：' + reason, '（' + reason + '）', '——' + reason]) {
+        const result = assess({ ...request, intent: '撤回授权' + note }, [original]);
+        assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
+          ['withdraw', true, true], note);
+      }
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
