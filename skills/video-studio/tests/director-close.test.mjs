@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join,resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { close,coverage,recover } from '../scripts/lib/director-close.mjs';
 import { record,reconcile } from '../../../scripts/visual-feedback.mjs';
@@ -65,8 +66,9 @@ test('SC3 两个进程同键争写保留冲突，不覆盖首份',async t=>{
   h.medium='video';
   const file=join(h.local,'authority');
   writeFileSync(file,JSON.stringify(h),{mode:0o600});
+  const script=fileURLToPath(new URL('../../../scripts/visual-feedback.mjs',import.meta.url));
   const submit = input=>new Promise((ok,fail)=>{
-    const p=spawn(process.execPath,['scripts/visual-feedback.mjs','record','--stdin','--json','--commit'],
+    const p=spawn(process.execPath,[script,'record','--stdin','--json','--commit'],
       {env:{...process.env,VISUAL_FEEDBACK_AUTHORITY:file}});
     p.on('error',fail);
     p.on('close',code=>code===0?ok():fail(Error(String(code))));
