@@ -629,3 +629,30 @@ test('#691 回归：checkLead 拒绝 Opus 5.6 及别名候选，合法独立主�
 
   assert.deepEqual(checkLead({ candidates: [astraLead], makers, complete: true }), { action: 'use', id: 'lead-astra' });
 });
+
+test('迁入副本按片号保留最长账本，暂停不派发，分叉两侧留待核', async t => {
+  const { collectSnapshot } = await import('../scripts/vs-reconcile.mjs');
+  const a = mkdtempSync(join(tmpdir(), 'film-a-'));
+  const b = mkdtempSync(join(tmpdir(), 'film-b-'));
+  const order = { type:'order', order_id:'old', shot:'s', step:'video', version:1 };
+  for (const dir of [a,b]) {
+    t.after(() => rmSync(dir, {recursive:true, force:true}));
+    writeFileSync(join(dir,'film.json'), JSON.stringify({codename:'same',status:'active'}));
+    writeFileSync(join(dir,'orders.jsonl'), JSON.stringify(order));
+  }
+  const rows = [order, {type:'collect', order_id:'old', platform_order_id:'late'}];
+  writeFileSync(join(b,'orders.jsonl'), rows.map(r => JSON.stringify(r)).join('\n'));
+  writeFileSync(join(b,'pauses.jsonl'), JSON.stringify({action:'pause',by:'test',quote:'stop',at:AT}));
+  for (const films of [[a,b],[b,a]]) {
+    const snapshot = collectSnapshot({films});
+    assert.equal(snapshot.films.length, 1);
+    assert.deepEqual(snapshot.films[0].orders, rows);
+    assert.equal(snapshot.films[0].paused, true);
+    assert.deepEqual(computeDue(snapshot, OPTS).due, []);
+  }
+  writeFileSync(join(a,'orders.jsonl'), JSON.stringify({...order, shot:'other'}));
+  const conflict = collectSnapshot({films:[a,b]});
+  assert.deepEqual(conflict.films, []);
+  assert.equal(conflict.warnings[0].code, 'FILM_MAPPING_CONFLICT');
+  assert.deepEqual(conflict.warnings[0].directories, [a,b]);
+});
