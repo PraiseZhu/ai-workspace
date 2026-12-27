@@ -38,12 +38,13 @@ test('#821 整项计入标题、提示和分隔，装不下首项时不跳项', 
   assert.equal(fitKnowledge(items, 7, render), null);
 });
 
-test('#821 仅允许读取模块自身时仍能独立加载，不授予文件写入权限', async () => {
+test('#821 只读模块与断网脚本时仍能独立加载，不授予文件写入权限', async () => {
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const url = new URL('../scripts/lib/knowledge-core.mjs', import.meta.url);
   const result = spawnSync(process.execPath, ['--permission', '--allow-fs-read=' + fileURLToPath(url),
     '--allow-fs-read=' + fileURLToPath(new URL('../../../scripts/test/no-network.mjs', import.meta.url)),
+    '--allow-fs-read=' + fileURLToPath(new URL('../../../.github/ci/no-network.mjs', import.meta.url)),
     '--input-type=module', '-e', 'import * as core from ' + JSON.stringify(url.href) +
     '; console.log(Object.keys(core).join(","))'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
