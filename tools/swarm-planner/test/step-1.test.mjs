@@ -379,6 +379,82 @@ async function registerCases() {
     assert.equal(combined.decision, 'stop');
   });
 
+  test('SC5 quoted verbs never select deliverables or bypass splitting', () => {
+    const outputs = ['engineering', 'release'];
+    for (const intent of ['执行', '恢复', '发布', '修复', '继续修复', '登录页修好后发版吧']) {
+      for (const owner of [null, 'original']) {
+        const facts = { owner, allowed: outputs };
+        const base = run({ intent, outputs }, facts);
+        for (const prefix of ['工单写着「修复」，', '文档说“修好后发布”，', '备注：『改好后上线』，']) {
+          assert.deepEqual(run({ intent: prefix + intent, outputs }, facts), base, prefix + intent);
+        }
+      }
+    }
+  });
+
+  function expectClarification(examples) {
+    const outputs = ['engineering', 'release'];
+    const failures = [];
+    for (const intent of examples) {
+      const result = run({ intent, outputs }, { owner: 'original', allowed: outputs });
+      if (result.action !== 'ask' || result.decision !== 'stop' || !result.needsAsk || result.plans.length) {
+        failures.push([intent, result.action, result.decision]);
+      }
+    }
+    assert.deepEqual(failures, []);
+  }
+
+  test('SC1 completed work, progress, faults and prerequisites are not directives', () => {
+    expectClarification(['发布了新版本', '上线了呀', '发布前核对版本', '现在修复完了', '直接修复失败了',
+      '发布完成', '发布失败的服务', '上线前检查应用', '上线后检查服务', '修复了呀', '请发布前核对版本',
+      '请修复前先检查日志', '现在修复进度', '现在修复完毕', '直接修复报错', '请修复状态报告']);
+  });
+
+  test('SC1 resume requires a direct instruction, never a question, prediction or quotation', () => {
+    expectClarification(['什么时候修复可以继续', '同事说修复可以继续了', '审批通过后修复可以继续',
+      '未来修复可以继续了', '明天请恢复', '估计修复可以恢复', '同事说导出按钮的修复可以继续了',
+      '审批通过后导出按钮的修复可以继续了', '什么时候导出按钮的修复可以继续了', '也许可以继续',
+      '下周可能恢复', '等审批后请继续', '如果通过就请恢复']);
+  });
+
+  test('SC5 quotation cannot suppress a single authorized delivery', () => {
+    for (const [intent, output] of [['工单写着「不要修改」，执行', 'video'],
+      ['工单写着「修好后上线」，发布', 'release'], ['装修页面可以继续了', 'design']]) {
+      const result = run({ intent, outputs: [output] }, { owner: 'original', allowed: [output], finalized: true });
+      assert.deepEqual([result.decision, result.deliveries], ['reuse', [output]], intent);
+    }
+  });
+
+  test('SC1 development: independent review stop probes under both scopes and owners', () => {
+    const probes = [
+      '发布了呀', '上线了呀', '发版了呀', '修复了呀',
+      '把导出按钮修好了呀', '执行了呀', '实施了呀', '恢复了呀',
+      '继续了呀', '把旧版本上线了呀', '发布了新版本', '上线了新服务',
+      '上线了补丁', '发布了更新', '上线了应用', '发布失败补丁',
+      '上线异常服务', '发布前核对版本', '上线前检查服务', '什么时候可以继续',
+      '为什么可以继续', '啥时候可以恢复', '多久可以恢复', '同事说可以继续了',
+      '别人说可以恢复', '明天可以继续', '下周可以恢复', '审批通过后可以继续',
+      '验收通过后可以继续了', '可能可以继续', '也许可以恢复', '听说可以继续了',
+      '以为可以继续', '现在修复成功', '现在修复完了', '现在修复完啦',
+      '现在修复正常', '现在修复结束', '直接修复成功', '现在修复好啦',
+      '把待审批的版本发布', '把待验收的补丁上线', '把明天的版本发到生产环境', '把待审批的故障修复',
+      '帮我看下这个接口为什么超时', '先登记到需求池，等排期', '暂时搁置这个改动', '撤销我刚才的批准',
+      '领导说先别急着上线', '测试同学说「修好就发版」', '要不要直接发到线上', '能不能把登录页修了',
+      '千万别把测试分支发到生产环境', '之前已经发过版了', '发版之后再看情况', '只是记录一下这个问题，不用修',
+      '如果测试通过就发版', '工单写着「立即上线」', '我可没让你上线', '上线了吗',
+      '修好了没有', '发版流程是什么',
+      '帮我修复完了', '为什么修复可以继续', '听说修复可以继续了', '明天修复可以继续', '可能修复可以继续',
+      '什么时候修复可以继续', '同事说修复可以继续了', '审批通过后修复可以继续',
+    ];
+    for (const outputs of [['engineering'], ['engineering', 'release']]) {
+      for (const owner of [null, 'original']) {
+        const unexpected = probes.filter(intent =>
+          run({ intent, outputs }, { allowed: outputs, owner }).decision !== 'stop');
+        assert.deepEqual(unexpected, []);
+      }
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

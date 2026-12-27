@@ -9,11 +9,11 @@ const known = values => value => values.includes(value);
 
 function interpret(raw) {
   const text = raw.trim();
-  if (actions.includes(text)) return [text];
+  if (actions.includes(text)) return { action: text, inferred: [] };
   // Remove paired material before reading any control words. Unbalanced quotes,
   // indirect speech and malformed commands may never initiate work.
   const outside = text.replace(/「[^「」]*」|“[^“”]*”|『[^『』]*』/g, '…');
-  if (/[「」“”"'‘’《》`『』]/.test(outside)) return ['ask'];
+  if (/[「」“”"'‘’《》`『』]/.test(outside)) return { action: 'ask', inferred: [] };
   const parts = outside.replace(/[。！!]+$/, '').split(/[，,。；;]/).map(p => p.trim());
   const limits = [];
   for (const part of parts) {
@@ -27,7 +27,7 @@ function interpret(raw) {
   });
   // A separate attributed quotation is context, not part of a command.
   const body = commands.filter(part => !/^(?:工单|文档|原文|需求|备注)(?:里)?(?:写着|说|要求|[:：])…$/.test(part)).join('，');
-  const result = action => [action, ...limits];
+  const result = action => ({ action, inferred: limits });
   if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?$/.test(body)) return result('verify');
   if (/(?:^|，)(?:我)?只(?:想|要|需|听).*?(?:分析|建议|讨论)/.test(body)) return result('consult');
   if (/…|：|:|引用|转述|提议|据说|工单|写着|如果|假如|是否|吗/.test(body)) return result('ask');
@@ -42,7 +42,13 @@ function interpret(raw) {
   if (pause) return result('hold');
   if (/不|勿|别|暂缓|取消|未|无须|并非|没(?!反应)|已|曾|要求|建议|确认|计划|上次|昨天/.test(body)) return result('ask');
 
-  return result(instruction(body));
+  // Keep delivery scope with the parsed command. Only grant binding below
+  // may compare the raw intent, which still contains untrusted quotations.
+  const command = instruction(body);
+  if (command === 'repair') return { ...result('execute'), repairOnly: true };
+  if (command === 'resumeRepair') return { ...result('resume'), repairOnly: true };
+  if (command === 'repairRelease') return { ...result('release'), combined: true };
+  return result(command);
 }
 
 // Parse a request as optional subject/context + imperative. Do not infer an
@@ -52,28 +58,44 @@ function instruction(body) {
   const clauses = body.split('，');
   if (clauses.length > 2) return 'ask';
   if (clauses.length === 2 && !/^[\p{L}\d]+(?:坏了|异常|失败|报错|白屏|卡住|崩溃|故障|没反应|超时|有问题)$/u.test(clauses[0])) return 'ask';
-  const directive = /^(?:请|麻烦|劳驾|帮我|给我|帮忙|现在|立即|尽快|直接)/.test(clauses.at(-1));
-  const command = clauses.at(-1)
+  const phrase = clauses.at(-1);
+  // A time adverb is not a request. Retain aspect markers (了、过、着).
+  const directive = /^(?:请|麻烦|劳驾|帮我|给我|帮忙)/.test(phrase);
+  const command = phrase
     .replace(/^(?:麻烦|劳驾|请)?(?:你)?(?:帮我|给我|帮忙)?(?:先|现在|立即|直接|尽快)?/, '')
-    .replace(/(?:就行|吧|呗|啦|啊|哈|哦|了呀)$/, '');
+    .replace(/(?:就行|吧|呗|啦|啊|哈|哦)$/, '');
 
   if (/^(执行|实施|写稿)$/.test(command)) return command === '写稿' ? 'write' : 'execute';
-  if (/^(?:恢复|继续)(?:执行|处理|修复)?$/.test(command) ||
-      /^[\p{L}\d]+(?:可以|请)(?:继续|恢复)了?$/u.test(command)) return 'resume';
+  if (/^(?:恢复|继续)(?:执行|处理)?$/.test(command)) return 'resume';
+  if (/^(?:恢复|继续)修复$/.test(command)) return 'resumeRepair';
+
+  // Reject indirect, conditional, prospective and reported actions before
+  // interpreting a subject. Do not search for a resumable suffix in prose.
+  if (/何时|什么时候|哪天|多久|说|表示|提到|听闻|通知|转告|告诉|认为|等|若|通过后|待|将来|未来|明天|下周|预计|估计|可能|大概|也许|应该|似乎|或许|推测/.test(phrase)) return 'ask';
+  // A short component name may qualify a present-tense clearance. Longer
+  // free-form subjects require clarification. Only an explicit repair noun
+  // narrows the requested work; a character inside a name cannot do that.
+  const clearance = /^(?:[\p{Script=Han}]{2}|[a-zA-Z][a-zA-Z0-9]*)(?:按钮|页面|模块|接口|功能|组件|服务|任务|问题)(的修复)?可以继续了$/u.exec(command);
+  if (clearance) return clearance[1] ? 'resumeRepair' : 'resume';
 
   const release = /^(?:发个?版|发布|上线|发到(?:生产环境|线上))$/;
   const sequence = command.split(/(?:修好|修复|修完|改好)(?:之后|后)/);
-  if (sequence.length === 2 && sequence[0] && release.test(sequence[1].replace(/^(?:顺手|就|再)/, ''))) return 'release';
+  if (sequence.length === 2 && sequence[0] && release.test(sequence[1].replace(/^(?:顺手|就|再)/, ''))) {
+    return 'repairRelease';
+  }
   if (/修.*(?:发布|上线|发版)|(?:发布|上线|发版).*修/.test(command)) return 'ask';
-  if (release.test(command) || /^(?:发布|上线)[\p{L}\d]+(?:版本|补丁|更新|服务|应用)$/u.test(command) ||
+  if (release.test(command)) return 'release';
+
+  // Accept an object only with an explicit request or a 把/将 construction.
+  // A verb followed by aspect, prerequisite or status text is not an object.
+  if (/^(?:发布|上线|修复|修理|修正|修补|修好)(?:了|过|着|完|前|后|中|失败|报错|状态|进度|结果|报告|记录|历史|风险)/.test(command) ||
+      /核对|检查|验证|验收|完毕|成功|完成|结束|正常|进度|汇报|报告|状态|日志|故障|失败|报错|异常/.test(command)) return 'ask';
+  if ((directive && /^(?:发布|上线)[\p{L}\d]+(?:版本|补丁|更新|服务|应用)$/u.test(command)) ||
       /^(?:把|将)[\p{L}\d]+(?:发到线上|发到生产环境|上线|发布)$/u.test(command)) return 'release';
   if (/发布|发版|上线|生产|部署|撤回|暂停|删除|提交|推送|然后|顺便|同时|并且|之后/.test(command)) return 'ask';
-  // A bare repair verb followed by arbitrary text can be a status or a noun.
-  // Require a directive for verb + object, except explicit imperative forms.
-  if (/^(?:修复|修理|修正|修补|修好)(?:了|后|完成|完毕|中|失败|报错|状态|进度|结果|报告|记录|历史|风险)/.test(command)) return 'ask';
   if (/^(?:修复|修一下|修一修)$/.test(command) ||
       (directive && /^(?:修复|修理|修一下|修好|修正|修补|修一修)[\p{L}\d]+$/u.test(command)) ||
-      /^(?:把|将)[\p{L}\d]+(?:修好|修复|修了|修一下|修正|修一修)$/u.test(command)) return 'execute';
+      /^(?:把|将)[\p{L}\d]+(?:修好|修复|修了|修一下|修正|修一修)$/u.test(command)) return 'repair';
   return 'ask';
 }
 
@@ -102,7 +124,7 @@ function latest(input, snapshots) {
 export function assess(input, trustedFacts = []) {
   const validation = validate(input);
   if (!validation.ok) return validation;
-  const [action, ...inferred] = interpret(input.intent);
+  const { action, inferred, repairOnly, combined } = interpret(input.intent);
   const state = latest(input, trustedFacts);
   const restrictions = new Set(inferred);
   const block = reason => restrictions.add(reason);
@@ -141,13 +163,12 @@ export function assess(input, trustedFacts = []) {
   let wanted = [];
   if (action === 'verify') wanted = ['qa'];
   if (action === 'write') wanted = ['writing'];
-  if (action === 'release') wanted = /(?:修好|修复|修完|改好)(?:之后|后)/.test(input.intent) ? ['engineering', 'release'] : ['release'];
+  if (action === 'release') wanted = combined ? ['engineering', 'release'] : ['release'];
   if (action === 'execute' || action === 'resume') {
     wanted = candidates.filter(o => o !== 'release');
     if (!wanted.length) block('ambiguous');
   }
   const generalAction = action === 'execute' || action === 'resume';
-  const repairOnly = generalAction && /修/.test(input.intent);
   if (repairOnly) {
     wanted = ['engineering'];
   }
