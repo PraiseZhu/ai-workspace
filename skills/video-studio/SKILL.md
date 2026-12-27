@@ -66,6 +66,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 11 项（含意图核对 g3）、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9；意图项 #749），见 [docs/accept.md](docs/accept.md) |
 | `intent add\|answer\|list\|check --film <目录> [--gate g0\|g3] [--json]` | 只追加意图清单（`intent/ledger.jsonl`）；`check` 按 `g0`/`g3` 逐条复核答复、片内证据 SHA-256 或用户改口原话与消息号，不通过退出码 `2` | 已实现，见 [docs/intent.md](docs/intent.md) |
 | `budget pre --film <目录> [--json]` | 统计开拍前各版本目录 `receipts.jsonl` 已用生成任务次数（同一任务号去重、明确未受理不计），对比默认上限 60 次加验签加额，超上限退出码 `2` | 已实现 |
+| `standing check\|record\|revoke --film <目录> …` | 按片授权核对与依据登记/撤回：联合核对画风套装通道、已签外传白名单、开拍前额度或已签预算、暂停与撤回、意图清单授权原话及未知在途单，授权内退出码 `0`、授权外退出码 `2` 并写原因类别 | 已实现 |
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
 | `storage check\|reserve\|release\|status\|archive-plan\|archive-verify\|restore\|reclaim-preview\|reclaim-exec` | 工作卷空间峰值预检与并发原子预留、交付包与工程归档区分、独立回读与脱离工作目录恢复索引、验收后工作副本预览与幂等回收 | 已实现（#752），见 [docs/accept.md](docs/accept.md) |
 | `dispatch <lead\|make\|qc> --film <目录> [--prompt <任务正文>] [--json]`、`dispatch record --film <目录> --role <角色> --receipt <回执>` | 输出该角色的派工模板（只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`）；派完用会话读回登记到 `workers.jsonl`，路由不符或 `managed_by` 为空退出码 `2`，没登记的执行者被视频对账报 `worker_unregistered` | 已实现（子 13），见 [README.md](README.md) |
@@ -120,6 +121,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 2. 开拍前每次出图前先跑 `node scripts/vs.mjs budget pre --film <目录>`（默认上限每片 60 次生成任务，超上限退出码 `2`）；超上限或余量为零时在下一次出图前停下，在用户本人私聊发带画面的加预算卡，用户批准后向 BUILD 发 `[视频] 改范围签字 <片子代号>` 请 BUILD 签名加额（`gate sign --pre-tasks <次数>`）。
 3. 每次被叫醒先处理消息点名的事项。进度从片子目录文件现算，不另建进度台账文件。一项阻塞不挂起其他项，继续推进不受影响的任务。
    - 授权内的模型参数、选稿返修和镜头取舍由主控自己定，不报 BUILD。单镜、单图、提示词、补图和分镜衔接也由主控负责。授权内不向 BUILD 请示。
+   - **按片授权**：已授权片子内，主控用 `node scripts/vs.mjs standing record --film <目录> --intent <意图编号>` 登记用户的授权原话依据；按片授权仅限出图与网页图片编辑，视频生成仍须用户当次授权。仅受理、未明确终态或缺键无法排除同单时先查原单。常规制作（含 Mivo 出图与 MJ 网页带图编辑）前先跑 `node scripts/vs.mjs standing check --film <目录> --channel <mivo|mj-web> --assets <文件…> --tasks <次数>`（有未闭合在途单需区分不同单据时附 `--request-key <单据键>`），核对通过（退出码 `0`）由主控自主执行，不再逐单问本人、不向 BUILD 转批。核对不通过（退出码 `2`）时按原因类别停下，属新平台、新外传对象或素材、超额的按 `[视频] 改范围签字 <片子代号>` 走；技术判停照旧走修复、不放宽校验；伙伴和定时任务永不出图。
    - 派出和入队不算完成，以回执和验收证据为准。主控对照每项任务的验收标准逐项核验证据，不达标就返修并复验。只把需要用户本人看的新版成果送到本人私聊。
 4. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符时先停。主控用 scope --decision 记录调整依据，变动定稿才请用户确认。
 5. 不亲手批量出图或出视频，开拍后按段派发 `video-make` / `video-qc-b` 执行会话与 Worker。
