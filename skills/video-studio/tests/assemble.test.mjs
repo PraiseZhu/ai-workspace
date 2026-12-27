@@ -619,7 +619,10 @@ test('#406 SC2 assemble writes assemble-check.json bound to master sha256 and cu
     assert.equal(checkDoc.auto_pass, true);
     assert.equal(checkDoc.master.sha256, sha256File(out.master.path));
     assert.equal(checkDoc.cut_points.length, 1);
-    assert.deepEqual(checkDoc.cut_points[0], { frame: 24, from_shot: 'S01', to_shot: 'S02' });
+    const { seam, ...point } = checkDoc.cut_points[0];
+    assert.equal(seam.same_scene, false);
+    assert.equal(seam.rule, 'color');
+    assert.deepEqual(point, { frame: 24, from_shot: 'S01', to_shot: 'S02' });
     assert.equal(checkDoc.checks.clips_frame_count, true);
     assert.equal(checkDoc.checks.master_frame_count, true);
     assert.equal(checkDoc.checks.master_audio_tracks, true);
@@ -640,4 +643,51 @@ test('#406 SC2 assemble writes assemble-check.json bound to master sha256 and cu
   } finally {
     tmp.cleanup();
   }
+});
+
+test('接缝取硬切两侧帧，同场同景别才按结构判线，线外不改放行', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('vs-seams-');
+  t.after(tmp.cleanup);
+  const dir = join(tmp.root, 'film');
+  mkdirSync(join(dir, 'edit'), { recursive: true });
+  const audio = generateAudioTrack(join(dir, 'score.wav'), { freqHz: 880, durationSec: 3 });
+  const shots = ['A', 'B', 'C'].map((id) => ({ id, scene: id === 'C' ? '2' : '1', shot_type: 'medium' }));
+  writeFileSync(join(dir, 'shots.json'), JSON.stringify(shots));
+  // 首镜只在最后一帧翻转左右灰块，下一镜只在首帧保留接缝画面。
+  function clip(name, x) {
+    const file = join(dir, name + '.mp4');
+    runFfmpegCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      "nullsrc=s=320x180:r=24,geq=lum='if(" + x + ",210,40)':cb=128:cr=128",
+      '-frames:v', '12', '-c:v', 'libx264', '-crf', '0', file]);
+    return file;
+  }
+  const a = clip('a', 'if(eq(N,11),lt(X,160),gte(X,160))');
+  const b = clip('b', 'if(eq(N,0),lt(X,160),gte(X,160))');
+  const other = clip('other', 'gte(X,160)');
+  function assemble(files) {
+    const clips = files.map((file, i) => ({ shot: shots[i].id, file, expected_frames: 12 }));
+    writeFileSync(join(dir, 'edit', 'edl.json'), JSON.stringify({
+      schema: 1, fps: 24, resolution: '320x180', audio_track: audio, clips,
+    }));
+    const res = runVs(['assemble', '--film', dir, '--master-only', '--overwrite', '--json'], tmp.env);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    return JSON.parse(readFileSync(JSON.parse(res.stdout).check_file, 'utf8'));
+  }
+  const good = assemble([a, b]);
+  const bad = assemble([a, other]);
+  assert.equal(good.pass, true);
+  assert.equal(bad.pass, good.pass);
+  assert.deepEqual(bad.checks, good.checks);
+  assert.ok(good.cut_points[0].seam.ssim >= 0.9);
+  assert.equal(good.cut_points[0].seam.within, true);
+  assert.ok(bad.cut_points[0].seam.ssim < 0.8);
+  assert.equal(bad.cut_points[0].seam.within, false);
+  const [first, second] = assemble([a, other, b]).cut_points.map(c => c.seam);
+  assert.equal(first.same_scene, true);
+  assert.equal(first.same_shot_type, true);
+  assert.equal(first.within, false);
+  assert.equal(second.same_scene, false);
+  assert.ok(second.ssim < 0.8);
+  assert.equal(second.within, true);
 });
