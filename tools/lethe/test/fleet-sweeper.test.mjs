@@ -66,13 +66,15 @@ describe('fleet-sweeper orchestration & zero-token hook', () => {
           prStateOf: () => 'UNKNOWN',
         },
       });
-      return { ids: report.devices.sample.actions.map(a => a.id), lookups, plans };
+      return { ids: report.devices.sample.actions.map(a => a.id), lookups, plans, summary: report.devices.sample.archivedSession };
     };
     expect((await run(undefined)).ids).toEqual(['normal', 'backup']);
     const preview = await run(['/b/demo']);
     expect(preview.ids).toEqual(['normal']);
     expect(preview.lookups).toEqual(['normal', 'busy']);
     expect(preview.plans).toEqual([]);
+    expect(preview.summary.kept).toBe(2);
+    expect(preview.summary.keptByReason).toEqual({ '缺少 origin，无法确认交付，保留': 2 });
     // The agent also prunes by age when executing unrelated actions on the same device.
     const { plans } = await run(['/b/demo'], 'tick');
     expect(plans).toHaveLength(1);

@@ -2794,6 +2794,28 @@ test('Mac scan skips only confirmed retired copies and keeps Git failures visibl
   assert.deepEqual(invalid.calls, []);
 });
 
+test('workspace read failures remain visible without alerting on ordinary repositories', () => {
+  for (const reason of ['branch-read-failed', 'status-failed']) {
+    const git = { mac: { errors: [{ name: 'Project ClaudeHome', reason }, { name: 'other', reason }] } };
+    const alerts = collectGitScanAlerts(git);
+    assert.equal(alerts.length, 1);
+    assert.ok(formatBriefingSummary({ git, alerts }).includes('Project ClaudeHome'));
+    assert.ok(alerts[0].includes(reason));
+  }
+  assert.equal(collectGitScanAlerts({ mac: { errors: [{ name: 'fleet-retired.json', reason: 'retirement-read-failed' }] } }).length, 1);
+});
+
+test('a broken checkout cannot discover the parent repository during the Mac scan', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'fleet-parent-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, FLEET_GIT_APPLY: '0', GIT_ALLOW_PROTOCOL: 'file' };
+  execFileSync('git', ['init', '-q', '-b', 'topic', home], { env });
+  mkdirSync(join(home, 'AI-Agent/Claude/projects/broken/.git'), { recursive: true });
+  const result = JSON.parse(execFileSync(process.execPath, ['-e', MAC_GIT_SCAN_SCRIPT], { encoding: 'utf8', env }));
+  assert.deepEqual(result.errors, [{ name: 'broken', reason: 'branch-read-failed' }]);
+  assert.deepEqual(result.branchSkipped, []);
+});
+
 test('the Mac git scan plans a Review-pr clone when it is missing and leaves an existing one alone', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'fleet-mac-clone-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));

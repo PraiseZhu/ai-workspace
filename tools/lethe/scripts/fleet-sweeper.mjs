@@ -1433,7 +1433,7 @@ export async function runFleetSweeper({
         const prLookup = protectedRepo || missingOrigin ? null : resolvePr(cand);
         const gate = evaluateSafetyGates({ ...cand, prLookup }, config.policy);
         const verdict = gate.decision === 'reclaim' && (protectedRepo || missingOrigin)
-          ? { decision: 'keep', reasons: [protectedRepo ? '已指定保护恢复材料，保留整个仓库' : '缺少 origin，无法确认交付，保留'] }
+          ? { decision: 'keep', archivedSession: gate.archivedSession, reasons: [protectedRepo ? '已指定保护恢复材料，保留整个仓库' : '缺少 origin，无法确认交付，保留'] }
           : gate;
         if (verdict.decision === 'reclaim') {
           if (verdict.pathKind === 'PR_CLOSED') closedCandidates.set(`${dev.id}:${cand.id}`, cand);

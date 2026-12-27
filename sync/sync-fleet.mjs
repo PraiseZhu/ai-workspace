@@ -298,6 +298,14 @@ export function collectGitScanAlerts(gitSummary = {}) {
       continue;
     }
     const workspace = 'Project ClaudeHome';
+    const errors = Array.isArray(result.errors) ? result.errors : [];
+    for (const error of errors) {
+      if (error?.reason === 'retirement-read-failed') {
+        alerts.push(`设备 ${devId} 的退役登记读取失败，本轮未扫描 Git 仓库`);
+      } else if (error?.name === workspace && ['branch-read-failed', 'status-failed'].includes(error.reason)) {
+        alerts.push(`设备 ${devId} 的 ${workspace} 读取失败（${error.reason}），本轮没有更新`);
+      }
+    }
     const skipped = Array.isArray(result.branchSkipped)
       ? result.branchSkipped.find((entry) => entry?.name === workspace)
       : undefined;
@@ -1885,7 +1893,9 @@ for (const d of direct) if (fs.existsSync(path.join(d, '.git'))) repos.push(d);
 
 for (const repo of retired ? repos : []) {
   const name = path.basename(repo);
-  const git = (args, timeout = 30000) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+  // A damaged .git must never redirect fetch or merge to an enclosing checkout.
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(repo) };
+  const git = (args, timeout = 30000) => spawnSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
   const br = git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
   const branch = (br.stdout || '').trim();
   if (br.status !== 1 && (br.status !== 0 || !branch)) {
