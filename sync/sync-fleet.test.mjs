@@ -2740,6 +2740,82 @@ test('a missing public repo on Windows is cloned from GitHub; an existing direct
   assert.match(buildWindowsPublicCloneCommand(fresh, repo), /git clone -q -b main 'https:\/\/github\.com\/PraiseZhu\/Review-PR\.git' "\$tmp"/);
 });
 
+test('Mac scan skips only confirmed retired copies and keeps Git failures visible', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'fleet-scan-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, 'AI-Agent/Claude/projects');
+  const origin = 'https://github.com/example/sample.git';
+  const config = join(home, '.config/ai-workspace/fleet-retired.json');
+  mkdirSync(dirname(config), { recursive: true });
+  mkdirSync(join(home, 'AI-Agent/Claude/capabilities/source/Review-pr'), { recursive: true });
+  for (const name of ['old', 'normal', 'changed', 'missing', 'topic', 'dirty', 'broken', 'fetch', 'refs', 'branch', 'remote']) {
+    mkdirSync(join(root, name, '.git'), { recursive: true });
+  }
+  writeFileSync(config, JSON.stringify({ 'Claude/projects/old': origin, 'Claude/projects/changed': origin + '.old' }));
+
+  // Exercise the shipped script, intercepting every Git call in its child process.
+  const stub = `
+    const calls = [];
+    require('child_process').spawnSync = (cmd, [, dir, op, ...args]) => {
+      const name = require('path').basename(dir);
+      calls.push([name, op, ...args]);
+      const failure = { status: 128, stdout: '' };
+      if (op === 'symbolic-ref') return name === 'branch' ? failure : { status: 0, stdout: name === 'topic' ? 'topic' : 'main' };
+      if (op === 'status') return name === 'broken' ? failure : { status: 0, stdout: name === 'dirty' ? '?? notes' : '' };
+      if (op === 'remote') return name === 'missing' ? { status: 2 } : name === 'remote' ? failure : { status: 0, stdout: ${JSON.stringify(origin)} };
+      if (op === 'fetch') return name === 'fetch' ? failure : { status: 0 };
+      if (op === 'rev-parse') return name === 'refs' ? failure : { status: 0, stdout: args[0] };
+      if (op === 'merge') return { status: 0 };
+      throw Error(op);
+    };
+    process.on('exit', () => process.stderr.write(JSON.stringify(calls)));
+  `;
+  const run = () => {
+    const child = spawnSync(process.execPath, ['-e', stub + MAC_GIT_SCAN_SCRIPT], {
+      encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, FLEET_GIT_APPLY: '1' },
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return { report: JSON.parse(child.stdout), calls: JSON.parse(child.stderr) };
+  };
+  const { report, calls } = run();
+  assert.deepEqual(report.retiredSkipped, ['old']);
+  assert.deepEqual(report.missingOrigin, ['missing']);
+  assert.deepEqual(report.dirtySkipped, ['dirty']);
+  assert.deepEqual(report.branchSkipped, [{ name: 'topic', branch: 'topic' }]);
+  assert.deepEqual(Object.fromEntries(report.errors.map(({ name, reason }) => [name, reason])), {
+    broken: 'status-failed', fetch: 'fetch-failed', refs: 'rev-parse-failed', branch: 'branch-read-failed', remote: 'origin-read-failed',
+  });
+  assert.deepEqual(calls.filter(([, op]) => op === 'fetch').map(([name]) => name).sort(), ['changed', 'fetch', 'normal', 'refs']);
+  assert.deepEqual(calls.filter(([, op]) => op === 'merge').map(([name, , ...args]) => [name, ...args]).sort(),
+    [['changed', '--ff-only', 'origin/main'], ['normal', '--ff-only', 'origin/main']]);
+  writeFileSync(config, '{');
+  const invalid = run();
+  assert.equal(invalid.report.errors[0].reason, 'retirement-read-failed');
+  assert.deepEqual(invalid.calls, []);
+});
+
+test('workspace read failures remain visible without alerting on ordinary repositories', () => {
+  for (const reason of ['branch-read-failed', 'status-failed']) {
+    const git = { mac: { errors: [{ name: 'Project ClaudeHome', reason }, { name: 'other', reason }] } };
+    const alerts = collectGitScanAlerts(git);
+    assert.equal(alerts.length, 1);
+    assert.ok(formatBriefingSummary({ git, alerts }).includes('Project ClaudeHome'));
+    assert.ok(alerts[0].includes(reason));
+  }
+  assert.equal(collectGitScanAlerts({ mac: { errors: [{ name: 'fleet-retired.json', reason: 'retirement-read-failed' }] } }).length, 1);
+});
+
+test('a broken checkout cannot discover the parent repository during the Mac scan', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'fleet-parent-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, FLEET_GIT_APPLY: '0', GIT_ALLOW_PROTOCOL: 'file' };
+  execFileSync('git', ['init', '-q', '-b', 'topic', home], { env });
+  mkdirSync(join(home, 'AI-Agent/Claude/projects/broken/.git'), { recursive: true });
+  const result = JSON.parse(execFileSync(process.execPath, ['-e', MAC_GIT_SCAN_SCRIPT], { encoding: 'utf8', env }));
+  assert.deepEqual(result.errors, [{ name: 'broken', reason: 'branch-read-failed' }]);
+  assert.deepEqual(result.branchSkipped, []);
+});
+
 test('the Mac git scan plans a Review-pr clone when it is missing and leaves an existing one alone', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'fleet-mac-clone-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
