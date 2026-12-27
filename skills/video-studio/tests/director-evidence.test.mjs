@@ -65,3 +65,19 @@ test('拼接失败阻止同版单镜提升，不影响另一部片', () => {
   assert.equal(result.excluded_by_reason.assembly_failed, 1);
   assert.deepEqual(result.eligible.map(e => e.artifact_family), ['film-b']);
 });
+
+test('成功、重试、错版和空写在禁止文件写入时仍可完成核算', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const url = new URL('../scripts/lib/director-evidence.mjs', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--permission', '--allow-fs-read=*', '--input-type=module', '-e', `
+    import { assessEvidence } from '${url}';
+    const v = ${JSON.stringify(v)};
+    const rows = [{}, v, v, { ...v, event_id: 'retry', attempt: 2 },
+      { ...v, event_id: 'bad', shot_family: 'bad', revision: 'wrong' }];
+    const result = assessEvidence(rows);
+    console.log(JSON.stringify([result.eligible_count, result.duplicates.length,
+      result.unknown.length, result.excluded.length, result.eligible[0].attempts.length]));
+  `], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), [1, 1, 1, 1, 2]);
+});

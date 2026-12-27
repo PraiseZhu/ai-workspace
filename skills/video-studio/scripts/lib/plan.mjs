@@ -108,7 +108,8 @@ export function summarizeRecipesForShotType(recipes, shotType) {
     eligible_count: result.eligible_count,
     film_count: result.film_count,
     excluded_by_reason: result.excluded_by_reason,
-    verified: rates(result.eligible.map(e => ({ mode: e.first_event.mode, first_pass: e.first_pass }))),
+    failed_count: result.failed.length,
+    verified: rates([...result.eligible, ...result.failed].map(e => ({ mode: e.first_event.mode, first_pass: e.first_pass }))),
   };
 }
 

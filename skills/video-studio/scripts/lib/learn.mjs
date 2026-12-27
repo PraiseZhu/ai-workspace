@@ -252,7 +252,8 @@ export function recordRecipe(
     return { ...facts, mode: resolvedMode, shot_type: type };
   }).filter(Boolean);
   const assessment = assessEvidence(evidence.length ? evidence : [{}]);
-  const source = assessment.eligible.length === 1 ? assessment.eligible[0] : null;
+  const assessed = [...assessment.eligible, ...assessment.failed];
+  const source = assessed.length === 1 ? assessed[0] : null;
   const record = {
     schema: 1,
     series: String(series || film.series || '').trim(),
@@ -277,7 +278,7 @@ export function recordRecipe(
     excluded_by_reason: assessment.excluded_by_reason,
     verified: Boolean(source),
     first_pass: source?.first_pass ?? false,
-    outcome: source?.outcome ?? (reports.length ? resolvedOutcome : 'unknown'),
+    outcome: source?.outcome ?? 'unknown',
     counts: {
       images: explicitImages !== undefined ? explicitImages : orderSummary.counts.images,
       videos: explicitVideos !== undefined ? explicitVideos : orderSummary.counts.videos,

@@ -197,3 +197,15 @@ test('P1-2 regression: plan fails loudly on corrupt local-values.json instead of
     tmp.cleanup();
   }
 });
+
+test('明确首败即使没有终剪仍计入首轮分母，缺报告单列', async () => {
+  const { summarizeRecipesForShotType } = await import('../scripts/lib/plan.mjs');
+  const fail = { ...receipt({ ...valid, first_pass: false }, 7), final_cut: null, acceptance: null };
+  const rows = [valid, fail, { ...valid, event_id: 'missing', shot_family: 'missing', report: null }]
+    .map(event => ({ shot_type: valid.shot_type, evidence: [event] }));
+  const stats = summarizeRecipesForShotType(rows, valid.shot_type);
+  assert.equal(stats.verified.count, 2);
+  assert.equal(stats.verified.first_pass_rate, 0.5);
+  assert.equal(stats.excluded_by_reason.missing_report, 1);
+  assert.equal(stats.film_count, 1);
+});

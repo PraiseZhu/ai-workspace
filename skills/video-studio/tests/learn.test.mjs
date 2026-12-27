@@ -190,6 +190,7 @@ test('P2-1 regression: Mode A shot passing keyframe v1 and video v2 on first try
     assert.equal(out.record.attempts, 1);
     assert.equal(out.record.declaration.first_pass, true);
     assert.equal(out.record.verified, false);
+    assert.equal(out.record.outcome, 'unknown');
     assert.deepEqual(out.record.defects, []);
   } finally {
     tmp.cleanup();
