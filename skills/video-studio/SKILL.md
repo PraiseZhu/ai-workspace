@@ -5,6 +5,8 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 # video-studio — 视频工坊
 
+按 `rules-lib/visual-creative.md` 的只读入口取本轮依据。制作走 video-studio，独立验片走 qc 且不收推荐，仍须原派发与付费门禁。未启用沿用原流程，拒绝即停。
+
 目标见 [PROJECT_GOAL.md](PROJECT_GOAL.md)，目录结构与下单说明见 [README.md](README.md)。模块细节见 [docs/film.md](docs/film.md)、[docs/contract.md](docs/contract.md)、[docs/orders.md](docs/orders.md)。
 
 ## 开工、恢复与局部返修

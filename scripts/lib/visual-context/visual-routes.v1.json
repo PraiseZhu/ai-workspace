@@ -1,0 +1,238 @@
+{
+  "schema": 1,
+  "routes": [
+    {
+      "task": "analysis",
+      "stage": "design",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "advice",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "design",
+      "stage": "design",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "draft",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "midjourney",
+      "stage": "image",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "sref"
+      ],
+      "output_profile": "styles",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "kit",
+      "stage": "image",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "combo"
+      ],
+      "output_profile": "locked",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "reference",
+      "stage": "image",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "images",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "film-cast",
+      "stage": "image",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "character",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "film-board",
+      "stage": "board",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "storyboard",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "prompt",
+      "stage": "image",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "prompt"
+      ],
+      "output_profile": "draft",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "film-roll",
+      "stage": "board",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "handoff",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "video-studio",
+      "stage": "video",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "video_prompt"
+      ],
+      "output_profile": "draft",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "render",
+      "stage": "render",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "technical",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "sound",
+      "stage": "sound",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "audio",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "qc",
+      "stage": "qc",
+      "allowed_role": [
+        "coordinator",
+        "reviewer"
+      ],
+      "read_sets": [],
+      "output_profile": "independent",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "repair",
+      "stage": "board",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "diagnosis",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    },
+    {
+      "task": "feedback",
+      "stage": "feedback",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [],
+      "output_profile": "receipt",
+      "fallback": "legacy",
+      "feedback_policy": "inspect-only"
+    },
+    {
+      "task": "bypass",
+      "stage": "other",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [],
+      "output_profile": "none",
+      "fallback": "legacy",
+      "feedback_policy": "none"
+    }
+  ]
+}

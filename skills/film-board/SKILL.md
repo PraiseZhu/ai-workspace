@@ -6,6 +6,8 @@ trigger: 定分镜
 
 # 定分镜
 
+按 `rules-lib/visual-creative.md` 的只读入口取本轮依据。定分镜走 film-board，止于分镜，保留原开拍确认。未启用沿用原流程，拒绝即停。
+
 只在用户要做「定分镜」时启动。用户说「定分镜」时，BUILD 只为该片开视频主控（`video-lead`）、置顶并登记（开拍前尚无制作方）；定分镜由该片视频主控执行，执行细节由主控自己定，BUILD 不亲手执行也不逐项验收。资料和产物放在用户允许的私有项目新版本目录，不碰旧定稿。用 [操作说明](README.md) 中的脚本推进，只有两次停下来等用户。
 
 **私聊送卡与用户原话记录**：所有确认卡由主控按 `video-studio/docs/accept.md`「从本人当前对话送达」在用户本人私聊送出。用户明确回复后按用户原话记录确认，并同步登记或答复意图清单（`node skills/video-studio/scripts/vs.mjs intent add` / `intent answer`，偏离或取消必须留用户原话和消息号）。

@@ -5,6 +5,8 @@ description: Cindy 对话或画布出图、改图、选稿续作、图生视频�
 
 # 从意图到选稿
 
+按 `rules-lib/visual-creative.md` 的只读入口取本轮依据。图改图走 reference，多图用途不清就停，保留原选稿和下单确认。未启用沿用原流程，拒绝即停。
+
 默认走 Mivo。先读 `rules-lib/mivo.md` 和 `rules-lib/visual-creative.md`。各 Agent 只填原话、图号用途、沿用边界和停点。候选只取 [配置](config/media-routes.json)，建议不写成用户点名。查卡、配方和计划不生成。
 
 1. 对话附件按用户图号绑定原件，核对外层 attachments 与工具 resources 顺序和身份。指定画布、选格、连线、局改或样片走 [画布](references/canvas.md)，不暗换通道。无明确选稿就停。
