@@ -57,6 +57,12 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
 7. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）；这一次（`qc/<镜头>/v<N>/program.json`）的程序检查写了看图确认题（`vision_questions`）时，每道变成一道题（见下文「程序检查的看图确认题」）。规则写明题目只针对本镜条目：每个条目单独对照题目判断，答 `false` 时 `items` 写出不满足的条目编号（至少一个）；同时写明这条只管答题，每个条目的缺陷照常逐个查、写进自己的 `defects`（不写「不属于本镜的只报缺陷」一类的话，#291 实测那样会让验片员不查对照图）。规则不提对照图，也不点明是哪张。另附答卷格式。
 8. **不含答案**：包里只有图片和 `questions.json`。图片只写 IHDR/IDAT/IEND，不带任何文字块；文件名是中性的条目号；编号只印在图上，不出现在任何文字里。
 
+### 首尾帧记录题
+
+视频包按本次程序检查的最佳帧附 `reference-endpoint-first.png` 和 `reference-endpoint-last.png`。只锁首帧或没有尾图时只附首图。每张从左到右为分镜图、出片对应帧、差异热图，越亮表示差异越大。图不印编号，不算条目。若视频或参考图指纹变了，先重跑程序检查，再出包。
+
+在 `questions.json` 找一道 `kind: record` 的构图题。每路独立在 `answers` 填一致与否（`pass`）、按图名写依据（`note`），`items` 留空。合成报告在 `report.json` 的 `endpoints` 按路保留回答。答不一致也不改变 `result`、`defects` 或 `needs_human`。
+
 ### 程序检查的看图确认题
 
 程序检查超出容差（目前只有 `ref_stats` 亮度冷暖）时不直接判不过，而是在 `program.json` 的 `vision_questions` 里写一道看图确认题，顶层 `auto_pass: false`（见 `docs/qc-program.md`）。出包时：

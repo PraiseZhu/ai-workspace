@@ -28,6 +28,10 @@ node scripts/vs.mjs learn prepare --film ./film --shot rain --input ./intent.jso
 
 可按 risk 自动选，也可在 method 明定一项，reason 记录取舍。最多一条 supplement。JSON 只传递数据。同构图 A/C 只共用意图，C 取导出相机和四段事件，不生成模型提示词。新题材或 decline 拒用推荐可照常走原流程，不加试片，不记失败。
 
+### 逐镜验收首尾构图
+
+逐镜打开同一版 `program.json` 的 `endpoints`，对照验片包的首尾三联图和 `report.json` 的 `endpoints` 两路回答。按[首尾帧起步线](qc-program.md#首尾帧对照)核对每个有参考图的端点。数值在线内且回答一致才算达标。缺证据先补齐，回答有分歧就回看实际画面。线外按 `defects.json` 的 `fix_2` 改首尾构图、缩短运动后重出；用户有意要求的偏差写进契约 `intentional` 并附用户原话。用 `order trim` 时参考最佳帧号定入出点，裁完再量一次。
+
 ## 按角色重建
 
 受信宿主每片每轮调用一次 createDirector(loadDirection)，将返回的 compile 连同 input、host 放在 buildFilmDispatchTemplate 的 shot 选项里。未提供 shot 沿用原模板。host 由宿主绑定，不能从底稿恢复权限。只经 visual-context.resolve 核对同轮授权，方向或策略变化重建快照。公开引用只发给本轮制作员，不附工程摘要或整库。失效、撤回、无库就移除推荐。宿主可提供 advice(version) 当场核准一条私有建议，失效返回空，不从文件加载回调。模板只供交接，恢复先查原回执和订单，禁止重复派工、下单或换通道。

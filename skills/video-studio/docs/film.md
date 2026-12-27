@@ -22,12 +22,13 @@
 - 时间与基础信息：`id`、`act`、`scene`、`start_sec`、`end_sec`、`duration_sec`、`title`、`shot_type`、`camera`
 - 契约帧数：`duration_sec` × `film.json.fps` 四舍五入。程序初筛 `qc-program` 的 `spec`、`assemble` 和短镜头裁帧 `order trim` 用同一算法；视频单交回的片段比它长时用 `order trim` 带来路裁到这个帧数（见 `docs/orders.md`「短镜头裁帧」）
 - 制作方式与验片标记：`mode`（仅允许 `A` AI 出片或 `C` three.js 代码渲染）、`frames`（`first` 或 `first_last`）、`hands_visible`、`face_closeup`、`camera_move`
-- 契约补充：`action_by_sec`、`props`、`must_keep`、`never`、`intentional`、`expected_events`（做法 C 镜头）、`targets`（`hero_image`、`avg_luma`、`warmth_rb`（冷暖 R/B 比值）、可选 `warmth_rb_unit`、`warmth_r_minus_b`（拆解清单的 R − B 差值，只作记录）、`palette`）
+- 契约补充：`action_by_sec`、`props`、`must_keep`、`never`、`intentional`、`expected_events`（做法 C 镜头）、`targets`（`hero_image`、可选 `last_image`、`avg_luma`、`warmth_rb`（冷暖 R/B 比值）、可选 `warmth_rb_unit`、`warmth_r_minus_b`（拆解清单的 R − B 差值，只作记录）、`palette`）
 
 ## 校验与接管
 
 - `validate`：校验必填字段、`mode ∈ {A, C}`（`BAD_MODE`）、镜头时间不重叠（`SHOT_OVERLAP`）、镜头总时长与 `film.json.duration_sec` 偏差不超过 ±1 帧（`DURATION_MISMATCH`）以及外传白名单合法性（`BAD_EGRESS`），任一不通过返回退出码 `2`。
 - `adopt`：把已有项目接管为片子。只新增缺失文件与子目录 `.gitignore`，绝不修改已有文件。目标已存在 `film.json` 时返回退出码 `3` 与规则码 `ALREADY_FILM`。
+  - `frames: first_last` 下单时把 `targets.last_image` 作为尾图喂给模型（见 [下单](orders.md)），验片时量尾帧。单图旧契约省略此键。
   - 冷暖口径：契约和 `qc-program` 的 `warmth_rb` 是比值 `mean(R) / mean(B)`。拆解清单的 `warmth_rb` 是 R − B 差值时，`adopt` 把它写进 `targets.warmth_r_minus_b`，`targets.warmth_rb` 留空（`qc-program` 改用参考帧现算的比值）。口径按这个顺序定：每镜的 `warmth_rb_unit`、命令行 `--warmth-unit ratio|diff`、清单顶层的 `warmth_rb_unit`；都没写时只要有一镜的值为负或大于 4，整份按差值，否则按比值。输出 `warmth_unit` 写明这次按哪种口径。
 
 ### 旧片迁入接入（`adopt --legacy-migrate`）

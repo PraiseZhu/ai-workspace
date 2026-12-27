@@ -9,6 +9,16 @@
     "luma_rel_tolerance": 0.15,
     "warmth_rb_abs_tolerance": 0.1
   },
+  "endpoints": {
+    "calibrated": false,
+    "first_ssim": 0.8,
+    "last_ssim": 0.7,
+    "first_max_offset": 2,
+    "last_max_offset": 5,
+    "strict_ssim": 0.98,
+    "luma_rel_tolerance": 0.15,
+    "warmth_rb_abs_tolerance": 0.1
+  },
   "decode": {
     "width": 160,
     "fps_mode": "passthrough"
