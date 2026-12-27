@@ -1,4 +1,5 @@
 // @ts-check
+import { checkView, fitKnowledge } from './knowledge-core.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -156,7 +157,7 @@ function freeze(value) {
 export function query(index, options = {}) {
   const { keys, offset = 0, limit = 64, version } = options;
   check(Number.isSafeInteger(offset) && offset >= 0 && offset <= index.items.length &&
-    Number.isInteger(limit) && limit > 0 && limit <= 256 && (version === undefined || version === index.version));
+    Number.isInteger(limit) && limit > 0 && limit <= 256 && (version === undefined || checkView({ version, audience: index.audience }, index)));
   const { items, ...meta } = index;
   if (keys !== undefined) {
     check(Array.isArray(keys) && keys.length > 0 && keys.length <= 256);
@@ -176,14 +177,10 @@ export function summary(index) {
     '\n总数' + items.length + ' 必读' + required + ' 已列' + n + ' 未列' + (items.length-n) +
     ' 冲突' + conflicts.length + ' 缺失' + missing.length + ' 待核线索' + uncertain.length +
     '\n完整取回 knowledge-index.mjs --json --offset 0 --version ' + index.version + '，按 next 续取；批量 --keys 来源:编号,...';
-  let lines = '', n = 0;
-  for (const item of items) {
-    const line = '\n' + (item.required ? '必读' : '候选') + ' ' + item.mode + ' ' + item.key;
-    if (Buffer.byteLength(header(n+1) + lines + line) > 2047) break;
-    lines += line;
-    n++;
-  }
-  return header(n) + lines;
+  const result = fitKnowledge(items, 2047, prefix => header(prefix.length) +
+    prefix.map(item => '\n' + (item.required ? '必读' : '候选') + ' ' + item.mode + ' ' + item.key).join(''));
+  if (!result) throw new RangeError('摘要标题超限');
+  return result.text;
 }
 
 export function diffIndex(before, after) {

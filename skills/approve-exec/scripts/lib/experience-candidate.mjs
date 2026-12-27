@@ -1,4 +1,5 @@
 // @ts-check
+import { mergeEvidence } from './knowledge-core.mjs';
 // 验收方在原权限范围内核对来源后传入索引。编号指向同一版证据的条目，禁止复制摘要。
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -60,17 +61,12 @@ export function toExperience(candidate, now) {
 export function combineExperience(base, local) {
   if (!base?.events || !local?.events || base.kind !== local.kind ||
       base.moduleId !== local.moduleId || base.tier !== 'proposal' || local.tier !== 'proposal') return null;
-  const events = new Map(base.events.map(e => [e.id, e]));
-  for (const event of local.events) {
-    const prior = events.get(event.id);
-    if (prior) {
-      // 同一事实可在恢复后取得新的验收回执，保留首份归属。
-      if (!isDeepStrictEqual(prior, { ...event, acceptance: prior.acceptance })) return null;
-      continue;
-    }
-    events.set(event.id, event);
-  }
-  const all = [...events.values()];
+  const { events: all, conflicts } = mergeEvidence(base.events, local.events, {
+    key: event => event.id,
+    // 同一事实可在恢复后取得新的验收回执，保留首份归属。
+    equal: (first, next) => isDeepStrictEqual(first, { ...next, acceptance: first.acceptance }),
+  });
+  if (conflicts.length) return null;
   const category = all.some(e => e.category === 'test') ? 'test' : base.kind;
   // 终态优先。两端各自处理且不一致时不可静默覆盖。
   if (base.status !== 'open' && local.status !== 'open' && base.status !== local.status) return null;
