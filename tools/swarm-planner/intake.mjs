@@ -85,6 +85,13 @@ function isWithdrawal(part) {
   // Without 的, require a name or a task, not an outcome followed by a
   // second predicate (撤回授权失败后重新申请).
   const modifier = object[1].trim();
+  // Inspect the entire modifier before discarding the possessive. In
+  // 已经批准的授权 and 未批准的授权, 批准 is a verb, not a second object.
+  const clause = modifier.replace(/\s+/gu, '').replace(/^(?:已经|已|未)批准的/u, '');
+  if (/授权|许可|批准|申请|指令|请求/u.test(clause)) return false;
+  const predicate = clause.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
+  if (/^(?:不?是|非|不?属于|不?代表|不必|不需|不用|无需|无须|需|要|必须|须|应|得|经|可以|不能|不可|不?允许)/u.test(predicate)) return false;
+  if (/^(?:(?:没有|没|未|已|不)?(?:获|经|得|取得|征得|拿到)|没有)/u.test(predicate)) return false;
   const name = modifier.slice(modifier.lastIndexOf('的') + 1).trim();
   if (!name || /^(?:…|该|本次|刚才|上次|之前|这次|原|[a-zA-Z0-9_-]+)$/.test(name)) return true;
   if (isObject(name)) return true;

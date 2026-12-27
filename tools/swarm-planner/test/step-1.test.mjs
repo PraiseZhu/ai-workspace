@@ -682,6 +682,40 @@ async function registerCases() {
     }
   });
 
+  test('SC3 B03 distinguish statements about withdrawal before parsing a possessive', t => {
+    const history = [snapshot(request, { owner: 'original', receipt: 'unknown', current: true, mayReconcile: true })];
+    const reported = [
+      '撤回授权不是我的指令', '撤回授权并非我的指令', '撤回授权不是我提的申请', '撤回授权没有得到我的批准',
+      '撤回授权需要老板的批准', '撤回授权无需你的许可', '撤回授权失败后新的申请',
+      '撤回不是我的指令', '撤回并非我的指令', '撤回不是我提的申请', '撤回没有得到我的批准',
+      '撤回需要老板的批准', '撤回无需你的许可', '撤回不需要我的批准',
+    ];
+    function isClarification(intent) {
+      const result = assess({ ...request, intent }, history);
+      return result.action === 'ask' && result.needsAsk && result.decision === 'stop' &&
+        result.owner === 'original' && !result.restrictions.includes('revoked') && !result.reconcile;
+    }
+    assert.deepEqual(reported.filter(intent => !isClarification(intent)), []);
+
+    const objects = ['授权', '许可', '批准', '申请', '指令', '请求'];
+    const predicates = ['不是', '并非', '需要', '需', '无需', '不需要', '不用', '必须', '没有得到', '没得到',
+      '未获', '未经', '应当', '要求', '还要', '仍需', '并不是', '不必', '无须', '已获', '未得到',
+      '已经获得', '没有', '尚未取得', '不代表', '不属于', '还没拿到'];
+    let count = 0;
+    for (const prefix of ['', ...objects]) {
+      for (const predicate of prefix ? [...predicates, '失败后'] : predicates) {
+        for (const possessive of ['我的', '老板的', '你的', '新的']) {
+          for (const object of objects) {
+            const intent = '撤回' + prefix + predicate + possessive + object;
+            assert.ok(isClarification(intent), intent);
+            count++;
+          }
+        }
+      }
+    }
+    t.diagnostic('withdrawal statements: ' + count);
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
