@@ -81,10 +81,16 @@ function isWithdrawal(part) {
   if (/^(?:刚才|之前|上次)?(?:这个|那个|这条|那条)$/.test(target)) return true;
   const object = /^(.*?)(授权|许可|批准|申请|指令|请求)$/u.exec(target);
   if (!object) return false;
-  // Match the final object, not individual words in its name. Only a
-  // predicate adjacent to that noun (e.g. 未获批准, 不是指令) describes
-  // the outcome instead of naming a target such as 未获批准的授权.
-  return !/(?:未获|没获|没有获|未得到|没得到|未被|未能|没能|并非|不是|不算|无法|不能|未予|未|没|没有|不)$/.test(object[1].trim());
+  // A relative clause modifies the target, even when it describes failure.
+  // Without 的, require a name or a task, not an outcome followed by a
+  // second predicate (撤回授权失败后重新申请).
+  const modifier = object[1].trim();
+  const name = modifier.slice(modifier.lastIndexOf('的') + 1).trim();
+  if (!name || name === '…') return true;
+  if (/授权|许可|批准|申请|指令|请求/.test(name)) return false;
+  const predicate = /(?:不|未|没|无[需须法]|已|被|遭|获|需要|须|必须|可以|允许|拒绝|失败|取消|成功|正在|并非)/;
+  if (predicate.test(name)) return false;
+  return /^[\p{L}\d_-]+$/u.test(name);
 }
 
 function isPause(part) {

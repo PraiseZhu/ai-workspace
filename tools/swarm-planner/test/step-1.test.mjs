@@ -647,7 +647,7 @@ async function registerCases() {
   test('SC3 B03 distinguish a modified withdrawal target from an unsuccessful withdrawal', () => {
     const history = [snapshot(request, { owner: 'original', receipt: 'unknown', mayReconcile: true })];
     const examples = ['撤回失败的授权', '撤回被拒绝的授权', '撤回已取消的授权', '撤回未生效的授权',
-      '撤回导出按钮修复授权', '撤回导出按钮修复许可', '撤回「导出按钮修复」授权', '撤回失败的授权，别再跑了'];
+      '撤回自动续费授权', '撤回退款申请', '撤回导出按钮修复授权', '撤回导出按钮修复许可', '撤回「导出按钮修复」授权', '撤回失败的授权，别再跑了'];
     const objects = ['授权', '许可', '批准', '申请', '指令', '请求'];
     for (const object of objects) {
       examples.push('撤回失败的' + object, '撤回导出按钮修复' + object, '撤回「导出按钮修复」' + object);
@@ -660,7 +660,15 @@ async function registerCases() {
       if (!result.restrictions.includes('revoked') || !result.reconcile) missed.push(intent);
     }
     assert.deepEqual(missed, []);
-    for (const intent of ['撤回授权失败', '撤回授权没成功', '撤回授权未获批准', '撤回授权不是指令']) {
+    for (const intent of ['撤回授权失败', '撤回授权没成功', '撤回授权未获批准', '撤回授权不是指令',
+      '撤回授权失败后重新申请', '撤回授权被拒后重新申请', '撤回授权未获批准后重新申请',
+      '撤回授权失败需要重新批准', '撤回授权不生效重新申请', '撤回授权不是指令请重新申请',
+      '撤回授权失败后重新请求', '撤回授权失败后再次申请许可', '撤回授权没成功后重新提交申请',
+      '撤回授权不成功暂缓申请', '撤回授权没有成功后续申请', '撤回授权未经批准', '撤回授权需要批准',
+      '撤回授权无需批准', '撤回授权不需要批准', '撤回授权已被批准', '撤回授权已获批准', '撤回授权可以申请',
+      '撤回授权未经许可', '撤回无需授权', '撤回需要授权', '撤回不需要授权', '撤回不需要批准', '撤回需要许可',
+      '撤回必须申请', '撤回可以请求', '撤回已被批准', '撤回已获批准', '撤回无需批准', '撤回不用授权',
+      '撤回拒绝授权', '撤回已取消授权', '撤回失败授权', '撤回无需申请', '撤回必须授权']) {
       const result = assess({ ...request, intent }, history);
       assert.equal(result.decision, 'stop', intent);
       assert.ok(!result.restrictions.includes('revoked'), intent);
