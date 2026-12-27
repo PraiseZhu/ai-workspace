@@ -6,6 +6,7 @@ import { buildLineageIndex, readOrders } from './audit.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
 import {
+  runFfmpegCommand,
   decodeFramesRgb,
   decodeImageGrayFloat,
   decodeImageRgb,
@@ -947,6 +948,7 @@ export function runProgramQc({
   expectedAudioOnsetSec,
   expectedFrames,
   thresholdsPath,
+  measureEndpoints = true,
   env = process.env,
   configPath,
 } = {}) {
@@ -1012,6 +1014,7 @@ export function runProgramQc({
   const suspiciousFrameSet = new Set();
   const visionQuestions = [];
   const uncalibratedItems = [];
+  let endpoints;
   let inputInfo = {};
   const kind = videoPath ? 'video' : 'keyframe';
 
@@ -1252,6 +1255,11 @@ export function runProgramQc({
       }
     }
 
+    if (measureEndpoints && shot) {
+      const sample = decoded.width === 160 ? decoded : decodeFramesRgb(absVideo, { width: 160 });
+      endpoints = measureShotEnds(sample, filmDir, shot, thresholds.endpoints, thresholdSource, role);
+    }
+
     // Video ref_stats
     const vidRgbStats = computeRgbStatsFromBuffer(decoded.buffer, decoded.frameCount);
     const refEval = evaluateRefStats(vidRgbStats, refLuma, refWarmth, thresholds.ref_stats, {
@@ -1377,6 +1385,7 @@ export function runProgramQc({
     kind,
     contract_sha256: contract?.contract_sha256 || null,
     input: inputInfo,
+    ...(endpoints && { endpoints }),
     calibration: anyUncalibrated ? 'uncalibrated' : 'calibrated',
     uncalibrated: anyUncalibrated,
     threshold_source: thresholdSource,
@@ -1437,4 +1446,66 @@ export function ssimGray(a, b) {
     }
   }
   return Math.max(0, Math.min(1, total / (width * height)));
+}
+
+// 与出包共用居中裁切口径，先铺满画幅，再去掉超出的两边。
+export function endpointReference(path, width, height) {
+  const filter = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}:exact=1`;
+  const { stdout } = runFfmpegCommand('ffmpeg', [
+    '-v', 'error', '-xerror', '-i', path, '-frames:v', '1', '-vf', filter,
+    '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-',
+  ], { encoding: null });
+  if (stdout.length !== width * height * 3) throw new Error('参考图解码尺寸不符');
+  return { width, height, data: stdout };
+}
+
+function grayFrame(data, width, height) {
+  const pixels = new Uint8Array(width * height);
+  for (let i = 0, j = 0; i < pixels.length; i++, j += 3) {
+    pixels[i] = Math.round(data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114);
+  }
+  return { width, height, pixels };
+}
+
+function measureShotEnds(decoded, dir, shot, limits, source, role) {
+  const { width, height, buffer, frameBytes, frameCount } = decoded;
+  const strict = shot.mode === 'C' || role === 'interpolate';
+  function compare(image, last) {
+    if (!image) return { status: 'no_reference' };
+    const path = resolve(dir, image);
+    let reference, sha256;
+    try {
+      sha256 = sha256File(path);
+      reference = endpointReference(path, width, height).data;
+    } catch {
+      return { status: 'reference_unavailable', image };
+    }
+    const gray = grayFrame(reference, width, height);
+    const ref = computeRgbStatsFromBuffer(reference);
+    let best;
+    // 同分优先离本端最近的一帧。
+    for (let offset = 0; offset < Math.min(12, frameCount); offset++) {
+      const index = last ? frameCount - 1 - offset : offset;
+      const rgb = buffer.subarray(index * frameBytes, (index + 1) * frameBytes);
+      const score = ssimGray(gray, grayFrame(rgb, width, height));
+      if (!best || score > best.ssim) best = { ssim: score, index, offset, rgb };
+    }
+    const actual = computeRgbStatsFromBuffer(best.rgb);
+    const luma = Math.abs(actual.avg_luma - ref.avg_luma) / Math.max(ref.avg_luma, 1e-6);
+    const warmth = Math.abs(actual.warmth_rb - ref.warmth_rb);
+    const minScore = strict ? limits.strict_ssim : last ? limits.last_ssim : limits.first_ssim;
+    const maxOffset = strict ? 0 : last ? limits.last_max_offset : limits.first_max_offset;
+    return {
+      status: 'measured', image, sha256, best_frame: best.index, from_end: frameCount - 1 - best.index,
+      ssim: best.ssim, luma_rel_diff: luma, warmth_diff: warmth,
+      threshold_source: source, threshold: { min_ssim: minScore, max_offset: maxOffset,
+        max_luma_rel_diff: limits.luma_rel_tolerance, max_warmth_diff: limits.warmth_rb_abs_tolerance },
+      within: best.ssim >= minScore && best.offset <= maxOffset &&
+        luma <= limits.luma_rel_tolerance && warmth <= limits.warmth_rb_abs_tolerance,
+    };
+  }
+  return {
+    first: compare(shot.targets.hero_image, false),
+    last: compare(shot.frames === 'first_last' && shot.targets.last_image, true),
+  };
 }

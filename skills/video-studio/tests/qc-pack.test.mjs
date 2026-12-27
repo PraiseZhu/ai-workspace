@@ -1,3 +1,4 @@
+import { runProgramQc } from '../scripts/lib/qc-program.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -14,8 +15,8 @@ import {
 import { sha256File } from '../scripts/lib/film.mjs';
 import { runFfmpegCommand } from '../scripts/lib/frames.mjs';
 import { runVs } from './fixtures/helpers.mjs';
-import { generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
-import { keyPath, readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
+import { makeEndpointClip, generateSmoothClip, skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
+import { perfectVision, keyPath, readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
 
 function packKeyframe(e, extra = []) {
   const res = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json', ...extra], e.env);
@@ -541,4 +542,63 @@ test('#707 转场包沿用剪辑点，不要求单镜程序报告', (t) => {
     '--kind', 'transition', '--video', clip, '--cuts', '12', '--json'], e.env);
   assert.equal(res.status, 0, res.stdout);
   assert.ok(existsSync(JSON.parse(res.stdout).pack_dir));
+});
+
+test('首尾三联图只作参考，两路答不一致不新增缺陷或人工复核', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const clip = makeEndpointClip(e.filmDir, 3);
+  const path = join(e.filmDir, 'shots.json');
+  const shots = readJson(path);
+  const targets = shots.shots[0].targets;
+  targets.hero_image = 'start.png';
+  targets.last_image = 'end.png';
+  function check(attempt, enabled) {
+    writeFileSync(path, JSON.stringify(shots));
+    runProgramQc({ filmDir: e.filmDir, shotId: 'S06', env: e.env, attempt,
+      videoPath: clip.videoPath, measureEndpoints: enabled });
+    const common = ['--film', e.filmDir, '--shot', 'S06', '--attempt', String(attempt), '--json'];
+    const pack = runVs(['qc','pack', ...common, '--kind','video','--video',clip.videoPath], e.env);
+    assert.equal(pack.status, 0, pack.stderr || pack.stdout);
+    const dir = JSON.parse(pack.stdout).pack_dir;
+    const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', attempt));
+    const questions = readJson(join(dir, 'questions.json'));
+    assert.equal(questions.questions.filter(q => q.kind === 'record').length, Number(enabled));
+    const files = readdirSync(dir).filter(f => f.startsWith('reference-endpoint-')).sort();
+    const expected = targets.last_image ? ['first','last'] : ['first'];
+    assert.deepEqual(files, enabled ? expected.map(s => 'reference-endpoint-' + s + '.png') : []);
+    for (const file of files) {
+      assert.ok(!JSON.stringify(questions.items).includes(file));
+      const png = readFileSync(join(dir, file));
+      assert.deepEqual(pngChunkTypes(png), ['IHDR','IDAT','IEND']);
+      const img = decodePng(png);
+      assert.equal(img.width, 3 * 640);
+      assert.equal(img.height, 360);
+      const bright = file.includes('first') ? 120 : 510;
+      for (const x of [bright, 640 - bright]) {
+        const offset = x * 3;
+        assert.equal(img.data[offset] > 200, x === bright);
+        assert.ok(Math.abs(img.data[offset] - img.data[offset + 640 * 3]) <= 4);
+        assert.ok(img.data[offset + 1280 * 3] < 15);
+      }
+    }
+    for (const [route, model] of [['video-qc','verifier-one'],['video-qc-b','verifier-two']]) {
+      const vision = perfectVision(key);
+      if (enabled) Object.assign(vision.answers.find(a => a.id === key.endpoint_question),
+        { pass: false, note: '不一致', items: [] });
+      const file = join(e.root, route + '.json');
+      writeFileSync(file, JSON.stringify(vision));
+      const res = runVs(['qc','record', ...common, '--vision',file,'--verifier-model',model,'--route',route], e.env);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+    }
+    return readJson(join(e.filmDir, 'qc','S06','v' + attempt,'report.json'));
+  }
+  const baseline = check(1, false);
+  const report = check(2, true);
+  assert.deepEqual(report.endpoints.map(a => [a.route,a.pass,a.note]).sort(),
+    [['video-qc',false,'不一致'],['video-qc-b',false,'不一致']]);
+  for (const field of ['result','defects','needs_human']) assert.deepEqual(report[field], baseline[field]);
+  delete targets.last_image;
+  check(3, true);
 });
