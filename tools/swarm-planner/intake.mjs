@@ -81,12 +81,10 @@ function isWithdrawal(part) {
   if (/^(?:刚才|之前|上次)?(?:这个|那个|这条|那条)$/.test(target)) return true;
   const object = /^(.*?)(授权|许可|批准|申请|指令|请求)$/u.exec(target);
   if (!object) return false;
-  const modifier = object[1].trim();
-  if (!modifier) return true;
-  if (/授权|许可|失败|取消|拒绝|未能|没能|未获|未生效/.test(modifier)) return false;
-  const subject = modifier.slice(modifier.lastIndexOf('的') + 1).trim();
-  return !subject || /^(?:上线|发版|发布|执行|部署|修改|开发|测试|[a-zA-Z0-9_-]+)$/.test(subject) ||
-    /^(?:该|本次|刚才|上次|之前|这次|原|我的)$/.test(modifier);
+  // Match the final object, not individual words in its name. Only a
+  // predicate adjacent to that noun (e.g. 未获批准, 不是指令) describes
+  // the outcome instead of naming a target such as 未获批准的授权.
+  return !/(?:未获|没获|没有获|未得到|没得到|未被|未能|没能|并非|不是|不算|无法|不能|未予|未|没|没有|不)$/.test(object[1].trim());
 }
 
 function isPause(part) {

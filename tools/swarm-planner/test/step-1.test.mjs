@@ -644,6 +644,30 @@ async function registerCases() {
     }
   });
 
+  test('SC3 B03 distinguish a modified withdrawal target from an unsuccessful withdrawal', () => {
+    const history = [snapshot(request, { owner: 'original', receipt: 'unknown', mayReconcile: true })];
+    const examples = ['撤回失败的授权', '撤回被拒绝的授权', '撤回已取消的授权', '撤回未生效的授权',
+      '撤回导出按钮修复授权', '撤回导出按钮修复许可', '撤回「导出按钮修复」授权', '撤回失败的授权，别再跑了'];
+    const objects = ['授权', '许可', '批准', '申请', '指令', '请求'];
+    for (const object of objects) {
+      examples.push('撤回失败的' + object, '撤回导出按钮修复' + object, '撤回「导出按钮修复」' + object);
+    }
+    const missed = [];
+    for (const intent of new Set(examples)) {
+      const result = assess({ ...request, intent }, history);
+      assert.equal(result.decision, 'stop', intent);
+      assert.equal(result.owner, 'original', intent);
+      if (!result.restrictions.includes('revoked') || !result.reconcile) missed.push(intent);
+    }
+    assert.deepEqual(missed, []);
+    for (const intent of ['撤回授权失败', '撤回授权没成功', '撤回授权未获批准', '撤回授权不是指令']) {
+      const result = assess({ ...request, intent }, history);
+      assert.equal(result.decision, 'stop', intent);
+      assert.ok(!result.restrictions.includes('revoked'), intent);
+      assert.equal(result.reconcile, false, intent);
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
