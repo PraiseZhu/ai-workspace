@@ -260,3 +260,22 @@ console.log(JSON.stringify({ ids, bytes: raw.length }));
     assert.ok(times.newWarm[28] <= times.oldWarm[28]);
   }
 });
+
+test('#821 缓存命中、可选版本分页与摘要保留一个换行字节', t => {
+  const { read, grant } = setup(t);
+  const index = read(grant, replay[3].task);
+  assert.equal(read(grant, replay[3].task), index);
+  assert.deepEqual(query(index, { limit: 1 }), query(index, { limit: 1, version: index.version }));
+  assert.equal(query(index, { limit: 1 }).next, 1);
+  assert.throws(() => query(index, { version: '' }));
+  const fixture = { repo: 'demo', version: 'v1', conflicts: ['a'], missing: [], uncertain: [],
+    items: [{ required: true, mode: '改动', key: '镜头' }] };
+  const title = '任务知识 demo v1\n总数1 必读1 已列1 未列0 冲突1 缺失0 待核线索0' +
+    '\n完整取回 knowledge-index.mjs --json --offset 0 --version v1，按 next 续取；批量 --keys 来源:编号,...';
+  const line = '\n必读 改动 镜头';
+  const pad = 'a'.repeat(2047 - Buffer.byteLength(title + line));
+  fixture.items[0].key += pad;
+  assert.equal(summary(fixture), title + line + pad);
+  fixture.items[0].key += 'x';
+  assert.equal(summary(fixture), title.replace('已列1 未列0', '已列0 未列1'));
+});

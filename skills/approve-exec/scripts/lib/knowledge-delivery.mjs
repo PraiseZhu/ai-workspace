@@ -1,4 +1,5 @@
 // @ts-check
+import { fitKnowledge } from './knowledge-core.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -29,8 +30,7 @@ const focus = {
 const label = { decision: '决定', interface: '接口', pitfall: '风险', verify: '反例核对' };
 
 function compact(index, role, source, modules) {
-  let listed = 0;
-  const header = () => [
+  const header = listed => [
     '任务知识 ' + role + ' 来源 ' + source + '（不改变授权、范围和验收）',
     '查询版本 ' + index.version + ' 总数' + index.items.length + ' 未列' + (index.items.length - listed)
       + ' 冲突' + index.conflicts.length + ' 缺失' + index.missing.length + ' 待核' + index.uncertain.length,
@@ -40,21 +40,19 @@ function compact(index, role, source, modules) {
     ...index.conflicts.map(id => '冲突 ' + id), ...index.missing.map(id => '缺失 ' + id),
     ...index.uncertain.map(id => '待核 ' + id),
   ];
-  let body = '';
-  for (const item of index.items) {
+  const line = item => {
     const module = modules.get(item.key);
     const detail = module ? focus[role].map(k => label[k] + '：' + module[k]).join('。') : '';
-    const line = '\n' + (item.required ? '必读' : '候选') + ' ' + item.mode + ' ' + item.key
+    return '\n' + (item.required ? '必读' : '候选') + ' ' + item.mode + ' ' + item.key
       + '@' + item.revision + ' ' + item.file + (detail ? ' ' + detail : '');
-    if (Buffer.byteLength(header() + body + line) > 2046) break;
-    listed++;
-    body += line;
-  }
-  for (const alert of alerts) {
-    if (Buffer.byteLength(header() + body + '\n' + alert) > 2046) break;
-    body += '\n' + alert;
-  }
-  return header() + body;
+  };
+  // 原分发先按加入前的未列数试放，计数跨十位时也沿用这一字节预留。
+  const rows = fitKnowledge(index.items, 2046, prefix =>
+    header(Math.max(0, prefix.length - 1)) + prefix.map(line).join(''));
+  if (!rows) throw new RangeError('分发标题超限');
+  const body = header(rows.items.length) + rows.items.map(line).join('');
+  // 即使下一条正文放不下，仍尝试按原顺序附上较短的提示。
+  return fitKnowledge(alerts, 2046, prefix => [body, ...prefix].join('\n')).text;
 }
 
 // 默认不读详情。无工具时由原派工方带同一角色、实时授权和包内版本重取一页。

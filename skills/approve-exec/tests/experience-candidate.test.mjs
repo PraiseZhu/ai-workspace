@@ -57,3 +57,18 @@ test('#743 SC3/4 分类只引用匹配的来源，独立复现优先补测试，
   assert.match(merged.proposal, /回归测试/);
   assert.equal(merged.status, 'open');
 });
+
+test('#821 首次归属、待审和终态冲突保持不变', () => {
+  const [candidate] = extract([fact]);
+  assert.equal(candidate.fingerprint, 'experience-e173d349049ab96ba04f44e72793f7eac1d318ab93ac13ad');
+  const original = toExperience(candidate, '2026-01-01');
+  const retry = { ...original, events: [8, 9, 10, 11, 12].map(ref =>
+    ({ ...candidate.evidence, acceptance: { type: 'build_pass', ref } })) };
+  assert.deepEqual(combineExperience(original, retry), original);
+  assert.equal(original.tier, 'proposal');
+  retry.events[4].impact++;
+  assert.equal(combineExperience(original, retry), null);
+  const closed = { ...original, status: 'rejected' };
+  assert.deepEqual(combineExperience(closed, original), closed);
+  assert.equal(combineExperience(closed, { ...original, status: 'accepted' }), null);
+});
