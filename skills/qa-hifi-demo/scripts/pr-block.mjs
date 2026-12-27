@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // pr-block.mjs — 基于当前输入 hash + report 门统计生成 PR 验收附贴块。
 
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildAssetsManifest, checkDemoNoNodeModules, checkDemoNoSymlinks, failProblems, sameInputHashes, TOOL_VERSION } from './lib/fs-utils.mjs';
 import { validateSpec } from './lib/schema.mjs';
 import { validatePixelForPr, validatePixelReport, validateReportIntegrity } from './lib/report.mjs';
@@ -76,7 +76,19 @@ function parseUrl(raw, name) {
   try { return new URL(raw); } catch { die(`${name} 不是合法 URL:${raw}`, 2); }
 }
 
+const current = resolve(SCRIPT_DIR, '../../../tools/pr-demos/bin/pr-demos.mjs');
+function demoBin() {
+  const bin = process.env.PR_DEMOS_BIN ?? current;
+  if (!isAbsolute(bin) || !statSync(bin, { throwIfNoEntry: false })?.isFile())
+    throw new Error('找不到 pr-demos 命令，请检查 PR_DEMOS_BIN');
+  return realpathSync(bin);
+}
+
 const args = process.argv.slice(2);
+if (args.length === 1 && args[0] === '--print-pr-demos-bin') {
+  try { console.log(demoBin()); } catch (err) { die(err.message, 2); }
+  process.exit(0);
+}
 const demoIdx = args.indexOf('--demo');
 if (demoIdx === -1 || !args[demoIdx + 1]) die('缺 --demo <dir>');
 const demoDir = resolve(args[demoIdx + 1]);
@@ -137,10 +149,10 @@ const problems = [
 ];
 
 /* 存进总站的 demo:是否已登记并上线由总站自己的命令判定(唯一入口,不在这里另写一套拉取比对)。
-   PR_DEMOS_BIN 供测试/换机覆盖;默认是本机 Project PR Demos 的命令。
+   默认使用当前工作台的演示模块；旧命令须显式指定，失败不重试另一入口。
    --require-committed 与 --require-deployed 对总站 PR 页共用这一条检查(demo 只存 PR demo 总站,
    源文件留在宿主项目 _tmp/,不再要求入库目标仓)。 */
-function checkPrDemosHub(label) {
+async function checkPrDemosHub(label) {
   if (!url) {
     problems.push(`${label}: 需要 --url <本 PR 的总站 demo 页>（先 pr-demos.mjs add 存进总站并发布）`);
     return;
@@ -155,18 +167,61 @@ function checkPrDemosHub(label) {
     problems.push(`${label}: --url 还是草稿地址(draft-…)——PR 开出后再跑一次 pr-demos add 自动转正,贴 pr-<号> 的地址再定稿`);
     return;
   }
-  const bin = process.env.PR_DEMOS_BIN || join(homedir(), 'AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs');
-  if (spec.meta?.pr !== undefined && Number(spec.meta.pr) !== hub.pr)
-    problems.push(`${label}: spec.meta.pr=${spec.meta.pr} 与 demo 页地址里的 pr-${hub.pr} 不是同一个 PR`);
-  if (!existsSync(bin)) {
-    problems.push(`${label}: 找不到 pr-demos 命令 ${bin}——先装好 PraiseZhu/pr-demos(或设 PR_DEMOS_BIN)再定稿`);
-  } else {
-    const chk = spawnSync(process.execPath, [bin, 'check', hub.slug, String(hub.pr)], { encoding: 'utf8', timeout: 60000 });
-    if (chk.status !== 0)
-      problems.push(
-        `${label}: pr-demos check ${hub.slug} ${hub.pr} 未通过(exit=${chk.status})——还没上线或线上是旧版,先 pr-demos add + XD Sites 发布`
-        + `\n${String(chk.stdout || chk.stderr || '').trim().split('\n').slice(-6).join('\n')}`,
-      );
+  const { pr, repo, issue, confirmedVersion } = spec.meta ?? {};
+  if (!Number.isSafeInteger(hub.pr) || hub.pr < 1 || (pr !== hub.pr && pr !== String(hub.pr)))
+    return problems.push(`${label}: spec.meta.pr=${pr} 与 demo 页地址里的 pr-${hub.pr} 不是同一个 PR`);
+  if (repo !== undefined && repo !== hub.slug)
+    return problems.push(`${label}: spec.meta.repo 与 demo 页仓库不符`);
+  if (issue !== undefined || confirmedVersion !== undefined) {
+    if (typeof issue !== 'string' || !/^[\w.-]+\/[\w.-]+#[1-9]\d*$/.test(issue)
+        || !Number.isSafeInteger(confirmedVersion) || confirmedVersion < 1)
+      return problems.push(`${label}: 需要完整的 meta.issue 和正整数 meta.confirmedVersion`);
+  }
+
+  try {
+    const bin = demoBin();
+    function checkBinding(entry) {
+      if (entry.confirmedVersion !== confirmedVersion || (issue && entry.issue !== issue))
+        throw new Error('PR 条目的确认稿与指定版本不符');
+    }
+    if (bin === current) {
+      // 与 CLI 的 check 共用实现，直接读取结构化条目，避免二次请求或解析标题。
+      const store = await import(pathToFileURL(resolve(dirname(current), '../src/store.mjs')));
+      store.verifySource();
+      if (new URL(url).origin !== process.env.PR_DEMOS_SITE_URL.replace(/\/+$/, ''))
+        throw new Error('PR_DEMOS_SITE_URL 与 demo 页来源不符');
+      const { entry, url: checked } = await store.checkCommand(hub.slug, hub.pr);
+      if (checked !== url.replace(/\/$/, '')) throw new Error('演示地址不符');
+      checkBinding(entry);
+      if (issue) await store.checkIssueCommand(issue, confirmedVersion);
+      return;
+    }
+
+    // 兼容只有 check 命令的旧工具。指定确认稿时还要核对带版本的完整链接。
+    function check(args, expected) {
+      const chk = spawnSync(process.execPath, [bin, 'check', ...args], { encoding: 'utf8', timeout: 60000 });
+      if (chk.error || chk.status !== 0) throw new Error(`exit=${chk.status} ${chk.stderr.trim().slice(-500)}`);
+      const links = chk.stdout.split(/\r?\n/).filter(line => line.startsWith('演示地址：'));
+      if ((issue || links.length) && (links.length !== 1 || links[0] !== '演示地址：' + expected))
+        throw new Error('演示地址或版本不符');
+    }
+    check([hub.slug, String(hub.pr)], url.replace(/\/$/, ''));
+    if (issue) {
+      // 旧 CLI 只打印链接；两个页面各自存在，并不能证明 PR 关联了这一版。
+      const response = await fetch(new URL(`/entries/${hub.slug}/pr-${hub.pr}.json`, url), {
+        cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(60000),
+      });
+      if (!response.ok) throw new Error('无法核对 PR 条目');
+      const entry = await response.json();
+      if (entry.owner !== hub.owner || entry.repo !== hub.repo || entry.pr !== hub.pr || entry.versions)
+        throw new Error('线上条目对不上');
+      checkBinding(entry);
+      const [slug, num] = issue.split('#');
+      check(['--issue', issue, '--version', String(confirmedVersion)],
+        `${new URL(url).origin}/#/${slug}/issue-${num}/v${confirmedVersion}`);
+    }
+  } catch (err) {
+    problems.push(`${label}: pr-demos check ${hub.slug} ${hub.pr} 未通过(${err.message})`);
   }
 }
 
@@ -174,7 +229,7 @@ function checkPrDemosHub(label) {
 // demo 统一存 PR demo 总站并用 XD Sites 发布;总站 PR 页交给 pr-demos check 判定(不再检查目标仓 git 入库)。
 // 单独传 --require-deployed 且 --url 为非总站部署地址时,仍按线上 HTML + assets 逐字节比对本地。
 if (requireCommitted || (requireDeployed && hub)) {
-  checkPrDemosHub(requireCommitted && !requireDeployed ? 'committed' : 'deployed');
+  await checkPrDemosHub(requireCommitted && !requireDeployed ? 'committed' : 'deployed');
 } else if (requireDeployed) {
   if (!url) {
     problems.push('deployed: --require-deployed 需要 --url <xd-pages 部署地址>——没部署就不能定稿(P4)');

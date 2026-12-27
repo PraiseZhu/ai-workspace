@@ -109,11 +109,12 @@ node scripts/real-compare.mjs --manifest <清单.json> --out <PR 演示目录>
 
 ## 发布
 
-对照页放在 PR 演示目录的 `real/` 子目录，随演示一起用现有命令发布：
+沿用 P4 的 `PR_DEMOS_BIN`，取确认评论指定的 vN 作为比对基准，保留旧版链接。对照页放在 PR 演示目录的 `real/` 子目录，随演示一起用现有命令发布：
 
 ```bash
+node "$PR_DEMOS_BIN" check --issue <owner/repo#号> --version <N>
 node scripts/real-compare.mjs --manifest <清单.json> --out <demo-dir>
-node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add --demo <demo-dir> --task "<任务名>" --pr <号>
+node "$PR_DEMOS_BIN" add --demo <demo-dir> --task "<任务名>" --pr <号>
 ```
 
 再按 SKILL.md「P4 部署 + PR 附贴」的第 2、3 步发布并核对上线。
