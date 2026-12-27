@@ -58,6 +58,11 @@ export function legacyImage(candidate, bytes) {
 export function modelCheck(kit, image, index) {
   if (!image) return '缺图'
   if (!kit) return '未绑定'
+  if (kit.web && index === 0) {
+    const w = kit.web
+    return !image.override && image.sha === w.sha && image.actualModel === w.model &&
+      image.channel === w.channel && image.version === w.version ? '符合' : '模型不符'
+  }
   const text = value => typeof value === 'string' && value.trim()
   if (![image.model, image.version, image.channel].every(text)) return '模型不符'
   // mivo-edit 对应 mivo/config/media-routes.json 的 edit，仅用于锁定后的补图。
@@ -91,4 +96,57 @@ export function collect(dir, state) {
     if (hash(bytes) !== image.sha) throw Error('图片校验失败：' + image.file)
     return bytes
   })
+}
+
+// 原始网页配方内含预检。受理记录独立提供实际引擎、产物及逐图指纹。
+export function webEvidence(dir, image, source) {
+  const { recipe, receipt, paths } = source
+  const raw = read(recipe)
+  const web = JSON.parse(raw)
+  const accepted = read(receipt)
+  const job = JSON.parse(accepted)
+  const pre = web.preflight
+  if (web.schema_version !== 1 || web.channel !== 'mj-web' || web.target !== 'mj-web-9' ||
+      web.version !== '9' || web.ok !== true || web.prompt !== image.prompt ||
+      web.kit != null || web.card != null || web.sref != null || /--sref\b/i.test(web.prompt) ||
+      pre?.ok !== true || pre.mode !== 'image' || pre.version !== 'V9' || pre.submit !== true ||
+      !Array.isArray(pre.errors) || pre.errors.length)
+    throw Error('网页配方或预检不匹配')
+  requireText(image.model, '原模型说明')
+  requireText(image.prompt, '原提示词')
+  requireText(job.job, '受理任务号')
+  if (job.engine != null && job.engine !== job.version) throw Error('回执引擎冲突')
+  const recipeSha = hash(raw)
+  if (job.accepted !== true || job.recipeSha !== recipeSha || job.sha !== image.sha ||
+      hash(png(join(dir, image.file))) !== image.sha ||
+      job.channel !== web.target || job.model !== 'midjourney')
+    throw Error('受理回执与配方、原图或通道不匹配')
+
+  const roles = new Set()
+  const refs = web.references.flatMap(({ role, items }) => {
+    if (!['style', 'edit', 'inspiration'].includes(role) || roles.has(role) ||
+        !Array.isArray(items) || !items.length) throw Error('参考图用途无效')
+    roles.add(role)
+    const seen = new Set()
+    return items.map(({ image, code }) => {
+      if (code != null || !Number.isSafeInteger(image) || image < 1 || seen.has(image))
+        throw Error('需要纯图片参考')
+      seen.add(image)
+      return { role, image }
+    })
+  })
+  if (!roles.has('style') || !Array.isArray(paths) || paths.length !== refs.length ||
+      !Array.isArray(job.references) || job.references.length !== refs.length)
+    throw Error('缺少风格图或逐图受理记录')
+  refs.forEach(({ role, image }, i) => {
+    const ref = job.references[i]
+    if (ref.role !== role || ref.image !== image || ref.sha !== hash(png(paths[i])))
+      throw Error('参考图与受理记录不匹配')
+  })
+  const edit = roles.has('edit')
+  if (web.settings?.edit_model !== (edit ? '8.2' : null) ||
+      job.version !== (edit ? web.settings.edit_model : web.version))
+    throw Error('实际引擎与网页配方不匹配')
+  return { recipe, receipt, paths, recipeSha, receiptSha: hash(accepted), job: job.job,
+    sha: image.sha, model: job.model, version: job.version, channel: job.channel }
 }
