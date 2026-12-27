@@ -52,6 +52,7 @@ function instruction(body) {
   const clauses = body.split('，');
   if (clauses.length > 2) return 'ask';
   if (clauses.length === 2 && !/^[\p{L}\d]+(?:坏了|异常|失败|报错|白屏|卡住|崩溃|故障|没反应|超时|有问题)$/u.test(clauses[0])) return 'ask';
+  const directive = /^(?:请|麻烦|劳驾|帮我|给我|帮忙|现在|立即|尽快|直接)/.test(clauses.at(-1));
   const command = clauses.at(-1)
     .replace(/^(?:麻烦|劳驾|请)?(?:你)?(?:帮我|给我|帮忙)?(?:先|现在|立即|直接|尽快)?/, '')
     .replace(/(?:就行|吧|呗|啦|啊|哈|哦|了呀)$/, '');
@@ -67,7 +68,11 @@ function instruction(body) {
   if (release.test(command) || /^(?:发布|上线)[\p{L}\d]+(?:版本|补丁|更新|服务|应用)$/u.test(command) ||
       /^(?:把|将)[\p{L}\d]+(?:发到线上|发到生产环境|上线|发布)$/u.test(command)) return 'release';
   if (/发布|发版|上线|生产|部署|撤回|暂停|删除|提交|推送|然后|顺便|同时|并且|之后/.test(command)) return 'ask';
-  if (/^(?:修复|修理|修一下|修好|修正|修补|修一修)[\p{L}\d]*$/u.test(command) ||
+  // A bare repair verb followed by arbitrary text can be a status or a noun.
+  // Require a directive for verb + object, except explicit imperative forms.
+  if (/^(?:修复|修理|修正|修补|修好)(?:了|后|完成|完毕|中|失败|报错|状态|进度|结果|报告|记录|历史|风险)/.test(command)) return 'ask';
+  if (/^(?:修复|修一下|修一修)$/.test(command) ||
+      (directive && /^(?:修复|修理|修一下|修好|修正|修补|修一修)[\p{L}\d]+$/u.test(command)) ||
       /^(?:把|将)[\p{L}\d]+(?:修好|修复|修了|修一下|修正|修一修)$/u.test(command)) return 'execute';
   return 'ask';
 }

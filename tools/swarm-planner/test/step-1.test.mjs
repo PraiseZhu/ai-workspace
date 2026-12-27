@@ -420,4 +420,11 @@ async function registerCases() {
     const expected = heldOut.map(([, ...label]) => label);
     score(t, 'holdout', texts, expected, 'original', ['engineering', 'release']);
   });
+
+  test('SC1 status updates and repair nouns do not initiate work', () => {
+    for (const intent of ['修好了', '修复了', '修正了', '修复完成', '修复完毕', '修复中', '修复失败',
+      '修复报错', '修复状态', '修复进度', '修复结果', '修复报告', '修复记录', '修复历史', '修复风险', '修好后通知我']) {
+      assert.equal(run({ intent }).decision, 'stop', intent);
+    }
+  });
 }
