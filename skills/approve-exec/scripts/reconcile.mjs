@@ -736,7 +736,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         // tick 按 run.lead_session 投递非 owner 动作。隔离 BUILD 的收件地址，
         // 保留原执行会话的探活、冲突提醒和失败回退地址。
         if (buildDue.length) {
-          const delivery = { ...run, due: buildDue, lead_session: run.acceptor_session, acceptor_session: null };
+          const delivery = { ...run, due: buildDue.map(item => ({ ...item, owner_session: rawLeadSession })), lead_session: run.acceptor_session, acceptor_session: null };
           if (watch) delivery.watch = [];
           if (buildOnly) runs.pop();
           runs.push(delivery);

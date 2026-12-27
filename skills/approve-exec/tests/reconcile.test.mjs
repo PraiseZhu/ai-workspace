@@ -4157,3 +4157,43 @@ test('#711 SC5 上游结论未明确、要求修改或刚签收时，排队不�
     assert.ok(reconcile(f).due.some(a => a.target === 'lead' && a.key.includes('|blocked:')));
   }
 });
+
+test('#852 卡住满半小时才提醒，类型不参与去重，也不从原因猜测', () => {
+  for (const [blocker, label] of [['tech', '技术卡住'], ['need-user', '要用户点名'], [undefined, '未注明']]) {
+    const c = child({ events: [ev('dispatch', T('00:01')),
+      ev('blocked', T('01:00'), { id: 'b', blocker, note: '缺依赖' })], pr: pr() });
+    const f = facts([c], { at: T('01:29') });
+    assert.deepEqual(reconcile(f).due, []);
+    f.at = T('01:30');
+    const [lead] = reconcile(f).due;
+    assert.equal(lead.target, 'lead');
+    assert.equal(lead.reason, `卡住类型：${label}\n执行会话卡住已满 30 分钟：缺依赖`);
+    f.root = c.ref;
+    f.charter = { ...CHARTER, mode: 'direct' };
+    const [build] = reconcile(f).due;
+    assert.equal(build.target, 'build');
+    assert.equal(build.blocker, blocker);
+    assert.equal(build.reason, lead.reason);
+    assert.equal(build.key, `${c.ref}|wake_lead|blocked:${c.pr.head}:b`);
+  }
+});
+
+test('#852 异机投递保留原执行地址，BUILD 只作为收件人', () => {
+  const { fixture, gh, comments } = stalledRun();
+  const owner = 'a'.repeat(64);
+  const build = 'b'.repeat(64);
+  const charter = { ...CHARTER, mode: 'direct', acceptor_session: build + '::accept' };
+  fixture[searchKey].items = [];
+  fixture[standaloneSearchKey].items = [listedIssue(R, 11)];
+  fixture[`api repos/${R}/issues/11`] = listedIssue(R, 11);
+  fixture[`api repos/${R}/issues/11/sub_issues?per_page=100`] = [];
+  comments.unshift({ ...charterComment, body: `<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->` });
+  const event = ev('blocked', T('01:00'), { id: 'b', blocker: 'tech', note: '缺依赖' });
+  comments.push({ id: 3, user: { login: 'lead-account' }, created_at: event.at,
+    body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
+  const result = reconcileSearch({ gh, login: 'lead-account', now: T('01:31'), selfDevice: build, reconcileDevices: [owner, build] });
+  const [run] = result.runs;
+  assert.equal(run.lead_session, charter.acceptor_session);
+  assert.equal(run.due[0].owner_session, charter.lead_session);
+  assert.equal(run.due[0].blocker, 'tech');
+});

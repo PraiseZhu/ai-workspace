@@ -1,7 +1,9 @@
 // event.mjs：v3 协议事件的唯一写通道（PraiseZhu/approve-exec#104 SC1–SC4，#107 的 prereview 类型）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -443,4 +445,24 @@ test('跨仓完工只查声明的下游仓，任务仓同号 PR 的绿灯不能�
   checks[0].bucket='pass';
   assert.equal(complete().duplicate,false);
   assert.equal(list({gh,itemRef:A}).events.at(-1).pr_repo,other);
+});
+
+test('#852 blocked 只保留明确的类型，省略或误填仍以 0 退出并可读回', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'blocked-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'issue.json');
+  const script = fileURLToPath(new URL('../scripts/event.mjs', import.meta.url));
+  for (const blocker of ['tech', 'need-user', undefined, 'other']) {
+    writeFileSync(fixture, JSON.stringify(eventFixture()));
+    const run = (...args) => {
+      const result = spawnSync(process.execPath, [script, ...args, '--item', A, '--gh-fixture', fixture], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result;
+    };
+    const result = run('emit', '--type', 'blocked', '--note', '预检失败', ...(blocker ? ['--blocker', blocker] : []));
+    if (blocker === 'other') assert.match(result.stderr, /未注明/);
+    const [event] = JSON.parse(run('list').stdout).events;
+    assert.equal(event.note, '预检失败');
+    assert.equal(event.blocker, blocker === 'other' ? undefined : blocker);
+  }
 });

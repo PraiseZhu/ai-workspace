@@ -206,6 +206,17 @@ def iso_utc(ts: float) -> str:
 
 
 def compose(action: dict[str, Any]) -> str:
+    if action.get("target") == "build":
+        kind, _, detail = action["reason"].partition("\n")
+        lines = [
+            f"[批准执行] 事故或卡住 {action['ref']}",
+            f"执行会话：{action.get('owner_session') or '未知'}，{kind}",
+            detail,
+        ]
+        if action.get("blocker") == "need-user":
+            lines.append("按规则执行会话应当场发「需要用户点名」，这次由对账代报")
+        return "\n".join(lines)
+
     return "\n".join([
         f"批准执行对账：{action['ref']} {action['action']}",
         str(action.get("reason") or ""),
@@ -1270,7 +1281,10 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 continue
 
             summary["fresh"] += 1
-            if action.get("target") != "owner":
+            if action.get("target") == "build":
+                # BUILD 按首行识别独立单，不能合并成通用对账摘要。
+                deliver(target, [(key, row, action, None, meta)])
+            elif action.get("target") != "owner":
                 groups.setdefault(target, []).append((key, row, action, None, meta))
             elif mode == "record":
                 groups.setdefault(target, []).append((key, row, action, None, meta))
