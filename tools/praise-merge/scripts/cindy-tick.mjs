@@ -314,6 +314,13 @@ function writeBuildPending(stateDir, events) {
 
 // 独立部署的 Python 巡检也按这个协议写。目录锁只覆盖本地读改写，
 // 先落待核再调用宿主。进程中途退出时，另一来源不得猜测是否送达。
+const rejectedDispatch = new Set([
+  'DISPATCH_FAIL', 'AGENT_NOT_READY', 'HOST_NOT_READY', 'NOT_FOUND', 'SESSION_NOT_FOUND',
+  'DELETED', 'ARCHIVED', 'PERMISSION_DENIED', 'INVALID_ARGS', 'RATE_LIMITED',
+])
+const validId = n => Number.isSafeInteger(n) && n > 0
+const incidentOrder = n => validId(n) ? n : 0
+
 function updateIncident(stateDir, ev, target, status) {
   const file = join(stateDir, 'build-incidents.json')
   const lock = file + '.lock'
@@ -329,21 +336,33 @@ function updateIncident(stateDir, ev, target, status) {
     const repo = ev.repo?.toLowerCase()
     const kind = isMainResume(ev) ? 'main_green' : ev.type === NIGHTLY_RED_TYPE ? 'nightly_red' : 'main_red'
     const key = repo + (kind === 'nightly_red' ? '|nightly' : '|checks')
-    const last = data[key]
     const runId = ev.runId
     const attempt = ev.runAttempt
-    if (!repo || ![runId, attempt].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('缺少仓库、运行号或尝试号，待核')
-    if (Object.hasOwn(data, key)) {
-      if (![last?.runId, last?.attempt].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('故障记录标识无效')
+    if (!repo || ![runId, attempt].every(validId)) throw new Error('缺少仓库、运行号或尝试号，待核')
+    // 新事件可以前进，未收到回执的旧事件保留原始身份。迟到回执只更新自己的记录。
+    const history = record => [key, record.kind, record.runId, record.attempt].join('|')
+    const record = { kind, runId, attempt, target, status }
+    const slot = status !== 'sending' && Object.hasOwn(data, history(record)) ? history(record) : key
+    const last = data[slot]
+    if (Object.hasOwn(data, slot)) {
+      if (![last?.runId, last?.attempt].every(validId)) throw new Error('故障记录标识无效')
       if (last.target !== target) throw new Error('故障接收方不一致，待核')
       const order = runId - last.runId || attempt - last.attempt || Number(kind === 'main_green') - Number(last.kind.endsWith('_green'))
-      if (status === 'pending') {
-        if (last.status === 'pending') throw new Error('故障投递回执待核')
-        if (!['sent', 'retry', 'observed'].includes(last.status)) throw new Error('故障记录状态无效')
+      if (status === 'sending') {
+        if (!['sent', 'retry', 'observed', 'pending'].includes(last.status)) throw new Error('故障记录状态无效')
         if (order < 0 || (order === 0 && last.status === 'sent')) return false
+        if (last.status === 'pending') {
+          if (order === 0) {
+            if (last.inFlightUntil > Date.now()) return false
+            throw new Error('故障投递回执待核')
+          }
+          data[history(last)] = last
+        }
       } else if (order !== 0 || last.status !== 'pending') throw new Error('投递记录已改变')
-    }
-    data[key] = { kind, runId, attempt, target, status }
+    } else if (status !== 'sending') throw new Error('缺少投递记录')
+    // 时间只区分在途与待核。超时绝不触发自动重发。
+    data[slot] = status === 'sending' ? { ...record, status: 'pending', inFlightUntil: Date.now() + 30000 } : record
+    if (slot !== key && status !== 'pending') delete data[slot]
     const tmp = file + '.tmp'
     writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 })
     renameSync(tmp, file)
@@ -353,7 +372,7 @@ function updateIncident(stateDir, ev, target, status) {
   }
 }
 
-async function dispatchBuildNotifications({ channel, stateDir, buildSession, events, replay = false }) {
+async function dispatchBuildNotifications({ channel, stateDir, buildSession, events }) {
   if (!buildSession || !events.length) return { notified: 0, errors: [] }
   const sentList = readBuildSent(stateDir)
   const sent = new Set(sentList)
@@ -366,15 +385,17 @@ async function dispatchBuildNotifications({ channel, stateDir, buildSession, eve
     if (sent.has(key) || seenInRound.has(key)) continue
     seenInRound.add(key)
     try {
-      if (!updateIncident(stateDir, ev, buildSession, 'pending')) continue
+      if (!updateIncident(stateDir, ev, buildSession, 'sending')) continue
       let receipt
       try {
         receipt = await channel.call('sessions.dispatch', { target_session_id: buildSession, message: toBuildNotifyMessage(ev) })
+        if ((receipt?.ok != null && receipt.ok !== true) || ![buildSession, buildSession.split('::').at(-1)].includes(receipt?.target_session_id)) {
+          throw new Error('sessions.dispatch 返回无效回执')
+        }
       } catch (error) {
-        if (error.code === 'DISPATCH_FAIL') updateIncident(stateDir, ev, buildSession, 'retry')
+        updateIncident(stateDir, ev, buildSession, rejectedDispatch.has(error.code) ? 'retry' : 'pending')
         throw error
       }
-      if (receipt?.ok === false || ![buildSession, buildSession.split('::').at(-1)].includes(receipt?.target_session_id)) throw new Error('sessions.dispatch 返回无效回执')
       updateIncident(stateDir, ev, buildSession, 'sent')
       sent.add(key)
       sentList.push(key)
@@ -386,7 +407,7 @@ async function dispatchBuildNotifications({ channel, stateDir, buildSession, eve
       process.stderr.write(`cindy-tick: build_notify dispatch failed: ${err.message}\n`)
     }
   }
-  if (!replay) writeBuildPending(stateDir, failed)
+  writeBuildPending(stateDir, failed)
   return { notified, errors }
 }
 
@@ -700,11 +721,10 @@ export async function replayRedRun({ env = process.env, channel, runId, attempt 
     ...(contextInfo.lastGreenSha ? { lastGreenSha: contextInfo.lastGreenSha } : {}),
     ...(contextInfo.mergedPrs.length ? { mergedPrs: contextInfo.mergedPrs } : {}),
   }
-  const stateDir = selectStateDir(env)
-  mkdirSync(stateDir, { recursive: true })
-  const result = await dispatchBuildNotifications({ channel, stateDir, buildSession, events: [ev], replay: true })
-  if (result.errors.length) throw new Error(result.errors.join(', '))
-  return { replay: true, repo: matchedRepo, runId: ev.runId, attempt: ev.runAttempt, head: ev.head ?? null, dispatched: result.notified > 0, target: buildSession }
+  const message = toBuildNotifyMessage(ev)
+  const receipt = await channel.call('sessions.dispatch', { target_session_id: buildSession, message })
+  if (receipt?.target_session_id !== buildSession) throw new Error('sessions.dispatch 返回无效回执')
+  return { replay: true, repo: matchedRepo, runId: ev.runId, attempt: ev.runAttempt, head: ev.head ?? null, dispatched: true, target: buildSession }
 }
 
 async function main() {
@@ -749,7 +769,8 @@ async function main() {
     const resumed = parsed.filter(isMainResume)
     const pendingBuild = readBuildPending(stateDir)
     const buildEvents = [...(round.result?.events ?? []).filter(isBuildNotifyEvent), ...pendingBuild]
-      .sort((a, b) => b.runId - a.runId || b.runAttempt - a.runAttempt || Number(isMainResume(b)) - Number(isMainResume(a)))
+      .sort((a, b) => incidentOrder(b.runId) - incidentOrder(a.runId) ||
+        incidentOrder(b.runAttempt) - incidentOrder(a.runAttempt) || Number(isMainResume(b)) - Number(isMainResume(a)))
     const app = red.some((ev) => ev.type === MAIN_RED_TYPE) || pauseReminders.length || resumed.length || buildEvents.length ? readAppConfig(env) : null
     const buildResult = await dispatchBuildNotifications({ channel, stateDir, buildSession: app?.buildNotify?.session ?? null, events: buildEvents })
     if (buildResult.notified) summary.buildNotified = buildResult.notified

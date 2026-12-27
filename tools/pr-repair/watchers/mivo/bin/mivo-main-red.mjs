@@ -738,8 +738,8 @@ export function runMainRedCheck({
     if (fs.existsSync(file)) {
       const shared = JSON.parse(fs.readFileSync(file, 'utf8'));
       const last = shared[config.repo.toLowerCase() + '|checks'];
-      if (last?.kind === 'main_red' && last.status === 'sent') state.checks.activeRed = last;
-      if (last?.kind === 'main_green' && last.status === 'sent') state.checks.activeRed = null;
+      if (last?.kind === 'main_red' && ['sent', 'pending'].includes(last.status)) state.checks.activeRed = last;
+      if (last?.kind === 'main_green' && ['sent', 'pending'].includes(last.status)) state.checks.activeRed = null;
     }
   }
   const planned = planAlerts({

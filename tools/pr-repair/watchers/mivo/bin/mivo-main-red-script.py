@@ -155,6 +155,12 @@ def _alert_list(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
+REJECTED_DISPATCH = {
+    "DISPATCH_FAIL", "AGENT_NOT_READY", "HOST_NOT_READY", "NOT_FOUND", "SESSION_NOT_FOUND",
+    "DELETED", "ARCHIVED", "PERMISSION_DENIED", "INVALID_ARGS", "RATE_LIMITED",
+}
+
+
 def _incident(directory, repo, target, alert, status):
     """与 cindy-tick 共用外部目录。只锁本地读写，未知投递停在 pending。"""
     file = directory / "build-incidents.json"
@@ -178,8 +184,13 @@ def _incident(directory, repo, target, alert, status):
         run, attempt = alert["runId"], alert["attempt"]
         if not all(type(x) is int and 0 < x <= 2**53 - 1 for x in (run, attempt)):
             raise ValueError("缺少运行号或尝试号")
-        last = data.get(key)
-        if key in data:
+        def history(item):
+            return f"{key}|{item['kind']}|{item['runId']}|{item['attempt']}"
+
+        record = dict(kind=kind, runId=run, attempt=attempt, target=target, status=status)
+        slot = history(record) if status not in ("sending", "observed") and history(record) in data else key
+        last = data.get(slot)
+        if slot in data:
             if not all(type(last[k]) is int and 0 < last[k] <= 2**53 - 1 for k in ("runId", "attempt")):
                 raise ValueError("故障记录标识无效")
             if last["target"] != target:
@@ -189,14 +200,27 @@ def _incident(directory, repo, target, alert, status):
             if status == "observed":
                 if current <= previous or last["status"] == "pending" or last["kind"] == "main_red" and last["status"] == "sent":
                     return False
-            elif status == "pending":
-                if last["status"] not in ("sent", "retry", "observed"):
-                    raise ValueError("故障投递回执待核")
+            elif status == "sending":
+                if last["status"] not in ("sent", "retry", "observed", "pending"):
+                    raise ValueError("故障记录状态无效")
                 if current < previous or (current == previous and last["status"] == "sent"):
                     return False
+                if last["status"] == "pending":
+                    if current == previous:
+                        if last.get("inFlightUntil", 0) > time.time() * 1000:
+                            return False
+                        raise ValueError("故障投递回执待核")
+                    data[history(last)] = last
             elif current != previous or last["status"] != "pending":
                 raise ValueError("投递记录已改变")
-        data[key] = dict(kind=kind, runId=run, attempt=attempt, target=target, status=status)
+        elif status not in ("sending", "observed"):
+            raise ValueError("缺少投递记录")
+        if status == "sending":
+            # 只用于识别同一事件的在途并发，过期后仍须核实，不能自动重发。
+            record.update(status="pending", inFlightUntil=int(time.time() * 1000) + 30000)
+        data[slot] = record
+        if slot != key and status != "pending":
+            del data[slot]
         tmp = directory / "build-incidents.json.tmp"
         with tmp.open("w", encoding="utf-8") as stream:
             os.fchmod(stream.fileno(), 0o600)
@@ -274,7 +298,7 @@ def run_patrol(client: Any, *, env: dict[str, str] | None = None, checker: Path 
         message = str(alert.get("message") or "")
         claimed = False
         try:
-            if not _incident(directory, plan["repo"], target, alert, "pending"):
+            if not _incident(directory, plan["repo"], target, alert, "sending"):
                 continue
             claimed = True
             receipt = client.call(
@@ -287,8 +311,9 @@ def run_patrol(client: Any, *, env: dict[str, str] | None = None, checker: Path 
             if not _receipt_matches_target(receipt, target):
                 raise RuntimeError("sessions.dispatch receipt did not confirm target session")
         except Exception as error:
-            if claimed and getattr(error, "code", None) == "DISPATCH_FAIL":
-                _incident(directory, plan["repo"], target, alert, "retry")
+            if claimed:
+                status = "retry" if getattr(error, "code", None) in REJECTED_DISPATCH else "pending"
+                _incident(directory, plan["repo"], target, alert, status)
             dispatch_errors.append({"key": alert.get("key"), "error": str(error)})
             continue
 

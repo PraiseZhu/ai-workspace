@@ -46,6 +46,8 @@ esac
             return {"granted": ["sessions.dispatch"]}
         self.assertEqual(method, "sessions.dispatch")
         self.calls.append(params)
+        if isinstance(self.receipt, Exception):
+            raise self.receipt
         return self.receipt
 
     def emit_complete(self, text):
@@ -79,6 +81,26 @@ esac
         self.assertEqual(len(self.calls), 1)
         record = json.loads((self.root / "build-incidents.json").read_text())
         self.assertEqual(record["org/plugin|checks"]["status"], "pending")
+
+    def test_unknown_does_not_block_recovery(self):
+        self.receipt = {"ok": True}
+        with self.assertRaisesRegex(RuntimeError, "dispatch failed"):
+            self.check()
+        self.receipt = {"target_session_id": "receiver"}
+        self.run_data.update(run_attempt=2, conclusion="success")
+        self.assertEqual(self.check()["delivered"], ["checks:green:15:2"])
+        self.run_data.update(id=16, run_attempt=1, conclusion="failure")
+        self.assertEqual(self.check()["delivered"], ["checks:red:16:1"])
+        records = json.loads((self.root / "build-incidents.json").read_text())
+        self.assertTrue(any(r["status"] == "pending" and r["runId"] == 15 for r in records.values()))
+
+    def test_rejected_can_retry(self):
+        self.receipt = RuntimeError("host unavailable")
+        self.receipt.code = "HOST_NOT_READY"
+        with self.assertRaisesRegex(RuntimeError, "dispatch failed"):
+            self.check()
+        self.receipt = {"target_session_id": "receiver"}
+        self.assertEqual(self.check()["delivered"], ["checks:red:15:1"])
 
     def test_unknown_attempt(self):
         del self.run_data["run_attempt"]
