@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {writeFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {create,render,check} from '../scripts/plan.mjs';
@@ -561,4 +561,27 @@ test('旧计划开单直接引用 GitHub 创建版，重跑不把更新时间当
   assert.equal(calls,3);
   delete issues[0].created_at;
   assert.equal(run().version,'待核');
+});
+
+test('开单检查要求受保护的可改路径逐个写出文件名',t=>{
+  const repo='PraiseZhu/ai-workspace';
+  const root=fileURLToPath(new URL('../../../',import.meta.url));
+  mkdirSync(root+'_tmp',{recursive:true});
+  const dir=mkdtempSync(root+'_tmp/plan-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=dir+'/plan.json';
+  const run=scope=>{
+    const task={...plan.tasks[0],repo,files:{[scope]:'计算'},readOnly:['skills/demo/**']};
+    writeFileSync(file,JSON.stringify({...plan,repo,tasks:[task]}));
+    return spawnSync(process.execPath,[root+'skills/open-issue/scripts/plan.mjs','check',file],{encoding:'utf8'});
+  };
+  const rejected=run('skills/demo/scripts/*.mjs');
+  assert.equal(rejected.status,1,rejected.stderr);
+  assert.ok(JSON.parse(rejected.stdout).errors.some(s=>s.includes('受保护路径须写精确文件：skills/demo/scripts/*.mjs') && s.includes('预定文件名')));
+  for (const scope of ['skills/demo/scripts/run.mjs','docs/notes/*.md']) {
+    const accepted=run(scope);
+    assert.equal(accepted.status,0,accepted.stderr || accepted.stdout);
+    assert.deepEqual(JSON.parse(accepted.stdout).errors,[]);
+  }
+  assert.deepEqual(check({...plan,tasks:[{...plan.tasks[0],files:{'src/**/*.mjs':'计算'}}]}).errors,[]);
 });
