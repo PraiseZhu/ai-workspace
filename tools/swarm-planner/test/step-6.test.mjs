@@ -13,7 +13,7 @@ if (!process.env.RUN_MJS_FAKE_HOME) {
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /skipped 0/);
-    assert.match(result.stdout, /pass 11\b/);
+    assert.match(result.stdout, /pass 15\b/);
   });
 } else {
   await register();
@@ -65,9 +65,9 @@ async function register() {
   const expected = { task: root, operationId: 'op1', operation: 'fix', version: 'v2', actor: 'executor',
     head: 'a'.repeat(40), artifact: 'frame', source: 'target', approval: 'approved', cleanupOwner: 'owner',
     since: Date.now() - 10000, maxAge: 60000 };
-  function sample(line, detail) {
+  function sample(line, detail, timing = {}) {
     const diff = { identity, catalog: [card], step: 'fix', inventory, compared: true,
-      changes: [{ kind: 'M', path: 'app/schema' }], expected: { ...expected, line } };
+      changes: [{ kind: 'M', path: 'app/schema' }], expected: { ...expected, ...timing, line } };
     const scope = analyze(diff, profile);
     assert.equal(scope.action, 'verify');
     const receipts = scope.matrix.map((row,i) => ({ ...scope.binding, ...row, physical: true, simulated: false,
@@ -122,6 +122,41 @@ async function register() {
     assert.equal(assess([{ kind: 'M', path: 'app/../private' }]).action, 'hold');
     assert.equal(analyze(diff, { enabled: false }).action, 'original');
   });
+  test('SC2 共享源触发无依赖第三端和项目级检查，不增加写入', () => {
+    const { diff } = sample('handoff', handoff);
+    const targets = [...card.targets, 'web'];
+    const checks = [...card.checks, 'web', 'integration'];
+    const web = { ...inventory[0], id: 'web', paths: ['web'], checks: ['web'], device: 'web', product: 'web' };
+    const result = analyze({ ...diff, inventory: [...inventory, web], catalog: [{ ...card, targets, checks }],
+      changes: [...diff.changes, { kind: 'M', path: 'shared/file' }] }, profile);
+    assert.equal(result.action, 'verify');
+    assert.deepEqual(result.affected, targets);
+    assert.deepEqual(result.checks, checks);
+    assert.deepEqual(result.writes, ['app/schema']);
+    assert.deepEqual(result.releaseCandidates, ['pc', 'mobile']);
+  });
+  test('SC1/SC2 已认领与无归属文件混合时整批暂停，不保留部分写入或发布候选', () => {
+    const { diff } = sample('handoff', handoff);
+    const unknown = { kind: 'M', path: 'other/file' };
+    for (const changes of [[...diff.changes, unknown], [unknown, ...diff.changes]]) {
+      const result = analyze({ ...diff, changes }, profile);
+      assert.equal(result.action, 'hold');
+      assert.deepEqual(result.writes, []);
+      assert.deepEqual(result.releaseCandidates, []);
+    }
+  });
+  const now = Date.parse('2026-01-02T12:00:00Z');
+  for (const [limit, since, maxAge] of [['maxAge', now - 60000, 10000], ['since', now - 10000, 60000]]) {
+    test('SC3 单独核对回执时间边界 ' + limit, t => {
+      t.mock.timers.enable({ apis: ['Date'], now });
+      const { check } = sample('handoff', handoff, { since, maxAge });
+      const boundary = Math.max(since, now - maxAge);
+      assert.equal(check({ at: new Date(boundary).toISOString() }).passed, true);
+      const stale = check({ at: new Date(boundary - 1).toISOString() });
+      assert.equal(stale.status, 'pending');
+      assert.equal(stale.passed, false);
+    });
+  }
   test('SC3 逐项绑定，缺样、冲突、超时和失效均不代签', () => {
     const { check, scope, receipts } = sample('handoff', handoff);
     for (const key of ['actor','head','package','peer','peerPackage','channel','source','targetDevice','version',
@@ -151,9 +186,16 @@ async function register() {
     for (const patch of [{ frame: 'old' }, { userConfirmed: null }, { revision: 'old' }])
       assert.equal(change(patch).status, 'manual');
   });
-  test('B28 独立验证者与初始来源分别核对', () => {
+  test('B28 独立验证者与初始来源分别核对', t => {
+    t.mock.timers.enable({ apis: ['Date'], now });
     const sources = ['one','two'].map(origin => ({ origin, author: origin, claim: 'frame', at: new Date().toISOString(), confirmed: true }));
-    const { change } = sample('research', { sources });
+    const { change } = sample('research', { sources }, { since: now - 10000 });
+    for (const index of [0, 1]) {
+      const later = sources.with(index, { ...sources[index], at: new Date(now + 1).toISOString() });
+      const result = change({ sources: later });
+      assert.equal(result.status, 'pending');
+      assert.equal(result.passed, false);
+    }
     for (const patch of [{ origin: 'one' }, { author: 'one' }, { claim: 'other' }, { confirmed: false }]) {
       const result = change({ sources: [sources[0],{ ...sources[1], ...patch }] });
       assert.equal(result.passed, false);
@@ -177,8 +219,17 @@ async function register() {
       assert.equal(change(patch).passed, false);
   });
   test('B31 渠道可用性逐项核对，旧组合只能保留旧操作', () => {
-    const { change } = sample('channel', r => ({ downloadable: true, installed: true,
+    const { change, scope, receipts } = sample('channel', r => ({ downloadable: true, installed: true,
       enabled: r.behavior === 'new', usable: true, behavior: r.behavior }));
+    for (const behavior of ['legacy', 'new']) {
+      const index = receipts.findIndex(r => r.behavior === behavior);
+      assert.notEqual(index, -1);
+      const row = receipts[index];
+      const mismatch = { ...row, detail: { ...row.detail, enabled: !row.detail.enabled } };
+      const result = assessDelivery(scope, receipts.with(index, mismatch));
+      assert.equal(result.status, 'pending', behavior);
+      assert.equal(result.passed, false, behavior);
+    }
     for (const key of ['downloadable', 'installed']) {
       for (const value of [undefined, null, 'false', 0]) {
         assert.equal(change({ [key]: value }).status, 'pending');
