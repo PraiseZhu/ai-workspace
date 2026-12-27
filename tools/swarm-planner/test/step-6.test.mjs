@@ -89,6 +89,13 @@ async function register() {
       liveFacts: { ...facts, scope, diff, receipts, specialty: 'v1',
         registry: specialtyRegistry(ref => originals.get(ref)), ...patch } }) });
     assert.equal(run().toDispatch.length, 1);
+    let reads = 0;
+    const pair = specialtyRegistry(() => { reads++; }).get('v1');
+    const disabled = pair.analyze(diff, { enabled: false });
+    for (const input of [undefined, receipts]) {
+      assert.deepEqual(pair.assessDelivery(disabled, input), assessDelivery(disabled, input));
+    }
+    assert.equal(reads, 0);
     originals.delete('sample-0');
     assert.equal(run().queued[0].blockedBy[0].reason, 'evidence');
     assert.equal(run({ registry: new Map() }).toDispatch.length, 0);
@@ -172,6 +179,12 @@ async function register() {
   test('B31 渠道可用性逐项核对，旧组合只能保留旧操作', () => {
     const { change } = sample('channel', r => ({ downloadable: true, installed: true,
       enabled: r.behavior === 'new', usable: true, behavior: r.behavior }));
+    for (const key of ['downloadable', 'installed']) {
+      for (const value of [undefined, null, 'false', 0]) {
+        assert.equal(change({ [key]: value }).status, 'pending');
+      }
+    }
+    assert.equal(change({ downloadable: false, installed: null }).status, 'pending');
     assert.equal(change({ downloadable: false }).status, 'post-release');
     assert.equal(change({ installed: false }).status, 'post-release');
     assert.equal(change({ behavior: 'new' }).passed, false);

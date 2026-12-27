@@ -40,7 +40,8 @@ function specialty(r, b, result) {
     case 'channel':
       result.availability = Object.fromEntries(['downloadable','installed','enabled','usable']
         .map(k => [k,typeof x[k] === 'boolean' ? x[k] : null]));
-      return x.downloadable !== true || x.installed !== true ? 'post-release' :
+      if (result.availability.downloadable === null || result.availability.installed === null) return 'pending';
+      return !x.downloadable || !x.installed ? 'post-release' :
         pass(x.enabled === (r.behavior === 'new') && x.usable === true && x.behavior === r.behavior);
     case 'experience':
       return pass(['once','candidate','project','global'].includes(x.level) && x.project === b.projectKey &&
@@ -99,6 +100,7 @@ export function assessDelivery(scope, receipts) {
 
 export function specialtyRegistry(readOriginal) {
   return new Map([['v1', { version: 'v1', analyze, assessDelivery(scope, receipts) {
+    if (scope?.action === 'original') return assessDelivery(scope, receipts);
     try {
       if (!receipts.every(r => identifier(r?.record_ref) && same(readOriginal(r.record_ref), r)))
         return { ...pending };
