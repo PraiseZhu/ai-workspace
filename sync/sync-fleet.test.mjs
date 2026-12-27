@@ -73,7 +73,14 @@ import {
   LOCAL_VALUES_MASTER_DEVICE,
   MAC_GIT_SCAN_SCRIPT,
   buildLocalValuesApplySource,
+  buildWindowsBundleApplyCommand,
   buildWindowsPublicCloneCommand,
+  buildIrisInspectionScript,
+  evaluateFleetIrisVersions,
+  inspectIrisDistribution,
+  IRIS_REPO_REL,
+  WINDOWS_BRANCH_SKIPPED,
+  WINDOWS_CLONE_TARGET_EXISTS,
   distributeLocalValuesAsync,
   distributeLocalValuesToDeviceAsync,
   mergeLocalValues,
@@ -435,6 +442,10 @@ test('all Mac fleet shell steps send the PATH prefix, including the Node delta a
         steps.push(host + ':git-via-node');
         return { ok: true, stdout: '{"errors":[]}' };
       }
+      if (script.includes('FLEET_IRIS_CHECK=1;')) {
+        steps.push(host + ':iris-check');
+        return { ok: true, stdout: '{}' };
+      }
       if (script.includes('apply-harness-live.mjs')) {
         steps.push(host + ':harness');
         return { ok: true, stdout: '{}' };
@@ -454,8 +465,8 @@ test('all Mac fleet shell steps send the PATH prefix, including the Node delta a
   assert.equal(report.status, 'OK');
   assert.equal(report.workspaceDocs.deletedCount, 1);
   assert.deepEqual(steps.sort(), [
-    'm1-max:git-via-node', 'm1-max:harness', 'm1-max:manifest', 'm1-max:probe', 'm1-max:selfcheck',
-    'm3max:delta', 'm3max:git-via-node', 'm3max:harness', 'm3max:manifest', 'm3max:probe', 'm3max:selfcheck',
+    'm1-max:git-via-node', 'm1-max:harness', 'm1-max:iris-check', 'm1-max:manifest', 'm1-max:probe', 'm1-max:selfcheck',
+    'm3max:delta', 'm3max:git-via-node', 'm3max:harness', 'm3max:iris-check', 'm3max:manifest', 'm3max:probe', 'm3max:selfcheck',
   ]);
   for (const script of commands) {
     assert.match(script, /^export PATH="[^"]*\/opt\/homebrew\/bin:[^"]*\/usr\/local\/bin:[^"]*\$PATH";/);
@@ -1444,13 +1455,14 @@ test('applyHarnessLive removes retired Claude agent and hook files', (t) => {
   }
 });
 
-test('WINDOWS_BUNDLE_REPOS distributes ai-workspace, the new Mivo repo and Review-PR, no longer the old skills or lethe repos', () => {
+test('WINDOWS_BUNDLE_REPOS distributes ai-workspace, the new Mivo repo, Review-PR and Project Iris, no longer the old skills or lethe repos', () => {
   assert.deepEqual(
     WINDOWS_BUNDLE_REPOS.map((r) => ({ key: r.key, relPath: r.relPath, repoSlug: r.repoSlug, owner: r.owner, publicClone: r.publicClone })),
     [
       { key: 'ai-workspace', relPath: 'Claude/projects/Project ClaudeHome', repoSlug: 'ai-workspace', owner: undefined, publicClone: undefined },
       { key: 'cindy-mivo-plugin', relPath: 'Claude/projects/Project Cindy-Mivo-Plugin', repoSlug: 'cindy-mivo-plugin', owner: 'xindong', publicClone: undefined },
       { key: 'review-pr', relPath: 'Claude/capabilities/source/Review-pr', repoSlug: 'Review-PR', owner: undefined, publicClone: true },
+      { key: 'project-iris', relPath: 'Claude/projects/Project Iris', repoSlug: 'project-iris', owner: undefined, publicClone: true },
     ],
   );
   assert.equal(WINDOWS_BUNDLE_REPOS.some((r) => r.key === 'lethe' || r.repoSlug === 'lethe'), false);
@@ -1463,6 +1475,7 @@ test('windowsBundleOriginUrl writes the repo owner into a fresh Windows clone (P
       'https://github.com/PraiseZhu/ai-workspace.git',
       'https://github.com/xindong/cindy-mivo-plugin.git',
       'https://github.com/PraiseZhu/Review-PR.git',
+      'https://github.com/PraiseZhu/project-iris.git',
     ],
   );
 });
@@ -3284,4 +3297,241 @@ test('#662 SC6: modelGroupsAlerts and sync reports list drifted and blocked rout
   });
   assert.ok(failBackfill.alerts.some((a) => a.includes('sg-cindy') && a.includes('写入快照失败')), JSON.stringify(failBackfill.alerts));
   assert.ok(failBackfill.alerts.some((a) => a.includes('sg-cindy') && a.includes('praise-extra')), JSON.stringify(failBackfill.alerts));
+});
+
+// ── PraiseZhu/ai-workspace#820 SC1: Iris distribution, version skew, manual clone & legacy fallback ──
+
+test('#820 SC1: Windows bundle apply preserves manual non-git copy, feature branch, dirty tree and unrelated repos', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-iris-win-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const irisRepo = WINDOWS_BUNDLE_REPOS.find((r) => r.key === 'project-iris');
+  assert.ok(irisRepo);
+
+  // Build a source Iris git repo and bundle
+  const src = join(root, 'src-iris');
+  mkdirSync(src, { recursive: true });
+  git(src, 'init', '-q', '-b', 'main');
+  writeFileSync(join(src, 'README.md'), 'v1\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'v1');
+  const v1 = git(src, 'rev-parse', 'HEAD');
+  writeFileSync(join(src, 'README.md'), 'v2\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'v2');
+  const v2 = git(src, 'rev-parse', 'HEAD');
+
+  const makeBundle = (name) => {
+    const p = join(root, name);
+    git(src, 'bundle', 'create', p, 'HEAD', 'main');
+    return p;
+  };
+
+  // 1. Existing non-git manual directory: bundle clone refuses and keeps files untouched
+  const manualDir = join(root, 'manual', 'Project Iris');
+  mkdirSync(manualDir, { recursive: true });
+  writeFileSync(join(manualDir, 'hand.txt'), 'keep\n');
+  const b1 = makeBundle('b1.bundle');
+  const rManual = spawnSync('bash', ['-c', buildWindowsBundleApplyCommand(manualDir, b1, irisRepo, 'MISSING')], { encoding: 'utf8' });
+  assert.equal(rManual.status, 3);
+  assert.match(rManual.stdout, new RegExp(WINDOWS_CLONE_TARGET_EXISTS));
+  assert.equal(readFileSync(join(manualDir, 'hand.txt'), 'utf8'), 'keep\n');
+  assert.equal(existsSync(b1), false, 'bundle cleaned up after guard exit');
+
+  // 2. Existing clone on a feature branch: skipped without switching branch
+  const topicDir = join(root, 'topic', 'Project Iris');
+  mkdirSync(dirname(topicDir), { recursive: true });
+  git(dirname(topicDir), 'clone', '-q', src, topicDir);
+  git(topicDir, 'checkout', '-q', '-b', 'feat/local-work', v1);
+  const b2 = makeBundle('b2.bundle');
+  const rTopic = spawnSync('bash', ['-c', buildWindowsBundleApplyCommand(topicDir, b2, irisRepo, v1)], { encoding: 'utf8' });
+  assert.equal(rTopic.status, 0, rTopic.stderr);
+  assert.match(rTopic.stdout, new RegExp(`${WINDOWS_BRANCH_SKIPPED}:feat/local-work`));
+  assert.equal(git(topicDir, 'symbolic-ref', '--short', 'HEAD'), 'feat/local-work');
+  assert.equal(git(topicDir, 'rev-parse', 'HEAD'), v1);
+  assert.equal(collectGitScanAlerts({ 'praise-playstation': { 'project-iris': { action: 'branch-skipped', branch: 'feat/local-work' } } }).length, 1);
+
+  // 3. Existing dirty clone on main: skipped without overwriting dirty edits
+  const dirtyDir = join(root, 'dirty', 'Project Iris');
+  mkdirSync(dirname(dirtyDir), { recursive: true });
+  git(dirname(dirtyDir), 'clone', '-q', src, dirtyDir);
+  git(dirtyDir, 'reset', '--hard', '-q', v1);
+  writeFileSync(join(dirtyDir, 'README.md'), 'dirty-local\n');
+  const b3 = makeBundle('b3.bundle');
+  const rDirty = spawnSync('bash', ['-c', buildWindowsBundleApplyCommand(dirtyDir, b3, irisRepo, v1)], { encoding: 'utf8' });
+  assert.equal(rDirty.status, 0, rDirty.stderr);
+  assert.match(rDirty.stdout, /DIRTY/);
+  assert.equal(readFileSync(join(dirtyDir, 'README.md'), 'utf8'), 'dirty-local\n');
+
+  // 4. Clean clone on main: fast-forwards to v2; unrelated sibling repo stays untouched
+  const cleanRoot = join(root, 'clean');
+  const cleanDir = join(cleanRoot, 'Project Iris');
+  const unrelatedDir = join(cleanRoot, 'Project Unrelated');
+  mkdirSync(unrelatedDir, { recursive: true });
+  writeFileSync(join(unrelatedDir, 'keep.txt'), 'untouched\n');
+  git(cleanRoot, 'clone', '-q', src, cleanDir);
+  git(cleanDir, 'reset', '--hard', '-q', v1);
+  const b4 = makeBundle('b4.bundle');
+  const rClean = spawnSync('bash', ['-c', buildWindowsBundleApplyCommand(cleanDir, b4, irisRepo, v1)], { encoding: 'utf8' });
+  assert.equal(rClean.status, 0, rClean.stderr);
+  assert.equal(git(cleanDir, 'rev-parse', 'HEAD'), v2);
+  assert.equal(readFileSync(join(unrelatedDir, 'keep.txt'), 'utf8'), 'untouched\n');
+});
+
+test('#820 SC1: fake-root inspectIrisDistribution verifies scope, version skew, old/new fallback and read-only safety', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-iris-inspect-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+
+  function makeFakeAiRoot(name, {
+    withIris = true,
+    irisOrigin = 'https://github.com/PraiseZhu/project-iris.git',
+    irisV1 = true,
+    irisDirty = false,
+    irisBranch = 'main',
+    withVisualContext = true,
+    withKnowledgeCore = true,
+    release = null,
+    omitRelease = false,
+  } = {}) {
+    const ai = join(root, name);
+    const ws = join(ai, 'Claude/projects/Project ClaudeHome');
+    const unrelated = join(ai, 'Claude/projects/Project Other');
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(unrelated, { recursive: true });
+    writeFileSync(join(unrelated, 'note.txt'), 'untouched\n');
+    git(ws, 'init', '-q', '-b', 'main');
+    if (withVisualContext) {
+      mkdirSync(join(ws, 'scripts/lib/visual-context'), { recursive: true });
+      writeFileSync(join(ws, 'scripts/visual-context.mjs'), '// stub\n');
+      if (!omitRelease) {
+        writeFileSync(join(ws, 'scripts/lib/visual-context/release.json'), JSON.stringify(release ?? {
+          schema: 1,
+          release_version: '1.0.0',
+          supported_schemas: [1],
+          min_capabilities: ['doctor'],
+          iris: { supported_schemas: [1], min_capabilities: ['search'] },
+          knowledge_core: { schema: 1, required_exports: ['mergeEvidence', 'checkView', 'fitKnowledge'] },
+          public_mode: 'off',
+          pilot_scopes: [],
+          pilot_verified: false,
+          private_mode: 'off',
+          disabled: false,
+        }));
+      }
+    }
+    if (withKnowledgeCore) {
+      mkdirSync(join(ws, 'skills/approve-exec/scripts/lib'), { recursive: true });
+      writeFileSync(join(ws, 'skills/approve-exec/scripts/lib/knowledge-core.mjs'), '// stub\n');
+    }
+    git(ws, 'add', '.');
+    git(ws, 'commit', '-qm', 'init ws');
+
+    if (withIris) {
+      const iris = join(ai, IRIS_REPO_REL);
+      mkdirSync(join(iris, 'scripts'), { recursive: true });
+      git(iris, 'init', '-q', '-b', 'main');
+      if (irisOrigin) git(iris, 'remote', 'add', 'origin', irisOrigin);
+      writeFileSync(join(iris, 'scripts/query.mjs'), '// legacy\n');
+      if (irisV1) {
+        writeFileSync(join(iris, 'scripts/knowledge.mjs'), '// v1\n');
+        mkdirSync(join(iris, 'data/methods/v1'), { recursive: true });
+        writeFileSync(join(iris, 'data/methods/v1/visual.jsonl'), '{}\n');
+      }
+      git(iris, 'add', '.');
+      git(iris, 'commit', '-qm', 'init iris');
+      if (irisBranch !== 'main') git(iris, 'checkout', '-q', '-b', irisBranch);
+      if (irisDirty) writeFileSync(join(iris, 'dirty.txt'), 'uncommitted\n');
+    }
+    return ai;
+  }
+
+  // Aligned healthy root (both local function and remote probe script agree)
+  const okRoot = makeFakeAiRoot('ok');
+  const ok = inspectIrisDistribution(okRoot);
+  assert.equal(ok.status, 'ok');
+  assert.equal(ok.compatible, true);
+  assert.equal(ok.effective_mode, 'off');
+  assert.equal(ok.fallback, 'legacy');
+  const remoteOk = JSON.parse(execFileSync(process.execPath, ['-e', buildIrisInspectionScript(okRoot)], { encoding: 'utf8' }));
+  assert.equal(remoteOk.status, 'ok');
+  assert.equal(remoteOk.iris.head, ok.iris.head);
+  assert.equal(readFileSync(join(okRoot, 'Claude/projects/Project Other/note.txt'), 'utf8'), 'untouched\n');
+
+  // Missing Iris
+  const missing = inspectIrisDistribution(makeFakeAiRoot('missing', { withIris: false }));
+  assert.equal(missing.status, 'missing');
+  assert.equal(missing.compatible, false);
+  assert.equal(missing.fallback, 'legacy');
+
+  // Manual clone with unrelated origin
+  const wrongOrigin = inspectIrisDistribution(makeFakeAiRoot('wrong-origin', { irisOrigin: 'https://github.com/someone/fork.git' }));
+  assert.equal(wrongOrigin.status, 'origin_mismatch');
+  assert.equal(wrongOrigin.compatible, false);
+
+  // Dirty & non-main branch
+  assert.equal(inspectIrisDistribution(makeFakeAiRoot('dirty', { irisDirty: true })).status, 'dirty');
+  assert.equal(inspectIrisDistribution(makeFakeAiRoot('branch', { irisBranch: 'feat/test' })).status, 'branch_mismatch');
+
+  // Old client (missing visual-context / missing release.json) reading new Iris -> safe legacy fallback
+  const oldClient = inspectIrisDistribution(makeFakeAiRoot('old-client', { withVisualContext: false }));
+  assert.equal(oldClient.status, 'legacy_fallback');
+  assert.equal(oldClient.effective_mode, 'off');
+  assert.equal(oldClient.fallback, 'legacy');
+  const noRelease = inspectIrisDistribution(makeFakeAiRoot('no-release', { omitRelease: true }));
+  assert.equal(noRelease.status, 'legacy_fallback');
+  assert.equal(noRelease.effective_mode, 'off');
+
+  // New client connecting to old Iris (query.mjs only, no knowledge.mjs) -> version_mismatch + legacy fallback
+  const oldIris = inspectIrisDistribution(makeFakeAiRoot('old-iris', { irisV1: false }));
+  assert.equal(oldIris.status, 'version_mismatch');
+  assert.equal(oldIris.iris.hasLegacyEntry, true);
+  assert.equal(oldIris.effective_mode, 'off');
+  assert.equal(oldIris.fallback, 'legacy');
+
+  // Missing knowledge-core -> safe downgrade
+  const noCore = inspectIrisDistribution(makeFakeAiRoot('no-core', { withKnowledgeCore: false }));
+  assert.equal(noCore.status, 'missing_knowledge_core');
+  assert.equal(noCore.compatible, false);
+
+  // Unverified suggest cannot activate
+  const unverifiedSuggest = inspectIrisDistribution(makeFakeAiRoot('unverified-suggest', {
+    release: {
+      schema: 1, release_version: '1.0.0', supported_schemas: [1],
+      iris: { supported_schemas: [1] }, public_mode: 'suggest', pilot_verified: false, disabled: false,
+    },
+  }));
+  assert.equal(unverifiedSuggest.status, 'ok');
+  assert.equal(unverifiedSuggest.effective_mode, 'off');
+  assert.equal(unverifiedSuggest.reason, 'pilot_unverified');
+
+  // Cross-device evaluation: one healthy device never masks missing or skewed peers
+  const headA = 'a'.repeat(40);
+  const headB = 'b'.repeat(40);
+  const aligned = evaluateFleetIrisVersions({
+    'm4-pro': { ...ok, iris: { ...ok.iris, head: headA } },
+    'm1-max': { ...ok, iris: { ...ok.iris, head: headA } },
+    'praise-playstation': { ...ok, iris: { ...ok.iris, head: headA } },
+  });
+  assert.equal(aligned.aligned, true);
+  assert.deepEqual(aligned.alerts, []);
+
+  const skewed = evaluateFleetIrisVersions({
+    'm4-pro': { ...ok, iris: { ...ok.iris, head: headA } },
+    'm1-max': { ...ok, iris: { ...ok.iris, head: headB } },
+    'm2-air': missing,
+  });
+  assert.equal(skewed.aligned, false);
+  assert.equal(skewed.devices['m1-max'].status, 'version_skew');
+  assert.equal(skewed.devices['m1-max'].effective_mode, 'off');
+  assert.equal(skewed.devices['m2-air'].status, 'missing');
+  assert.equal(skewed.alerts.length, 2);
 });

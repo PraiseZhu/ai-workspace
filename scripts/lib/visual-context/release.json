@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "release_version": "1.0.0",
+  "supported_schemas": [1],
+  "min_capabilities": [
+    "doctor",
+    "resolve",
+    "expand",
+    "read_only_fallback"
+  ],
+  "iris": {
+    "repo": "PraiseZhu/project-iris",
+    "rel_path": "Claude/projects/Project Iris",
+    "supported_schemas": [1],
+    "min_capabilities": [
+      "build",
+      "verify",
+      "search",
+      "read",
+      "maintenance"
+    ]
+  },
+  "knowledge_core": {
+    "schema": 1,
+    "required_exports": [
+      "mergeEvidence",
+      "checkView",
+      "fitKnowledge"
+    ]
+  },
+  "public_mode": "off",
+  "pilot_scopes": [],
+  "pilot_verified": false,
+  "private_mode": "off",
+  "disabled": false,
+  "engines": [
+    {
+      "id": "claude",
+      "rule_entry": ".claude/CLAUDE.md",
+      "applicable": true
+    },
+    {
+      "id": "codex",
+      "rule_entry": ".codex/AGENTS.md",
+      "applicable": true
+    },
+    {
+      "id": "pi",
+      "rule_entry": ".pi/agent/AGENTS.md",
+      "applicable": true
+    },
+    {
+      "id": "antigravity",
+      "rule_entry": ".gemini/config/AGENTS.md",
+      "applicable": true
+    }
+  ]
+}

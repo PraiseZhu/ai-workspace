@@ -42,6 +42,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -173,6 +174,10 @@ export const GATEWAY_REPOS = [
   { slug: 'Review-PR', relPath: 'Claude/capabilities/source/Review-pr', optional: true },
 ];
 
+export const IRIS_REPO_REL = 'Claude/projects/Project Iris';
+export const WORKSPACE_REPO_REL = 'Claude/projects/Project ClaudeHome';
+export const IRIS_EXPECTED_ORIGIN_RE = /(?:github\.com[:/])PraiseZhu\/project-iris(?:\.git)?$/i;
+
 export const WINDOWS_BUNDLE_REPOS = [
   {
     key: 'ai-workspace',
@@ -191,6 +196,13 @@ export const WINDOWS_BUNDLE_REPOS = [
     key: 'review-pr',
     relPath: 'Claude/capabilities/source/Review-pr',
     repoSlug: 'Review-PR',
+    publicClone: true,
+  },
+  {
+    // Project Iris visual knowledge base. Public, so a missing clone comes straight from GitHub.
+    key: 'project-iris',
+    relPath: IRIS_REPO_REL,
+    repoSlug: 'project-iris',
     publicClone: true,
   },
 ];
@@ -319,6 +331,11 @@ export function collectGitScanAlerts(gitSummary = {}) {
       const action = String(repoResult.action || '');
       if (action === 'dirty-skipped' && WINDOWS_BUNDLE_REPOS.some((repo) => repo.key === repoKey)) {
         alerts.push(`设备 ${devId} 的 ${repoKey} 有未提交改动，本轮没有更新`);
+        continue;
+      }
+      if (action === 'branch-skipped' && WINDOWS_BUNDLE_REPOS.some((repo) => repo.key === repoKey)) {
+        const branch = String(repoResult.branch || 'non-main').trim();
+        alerts.push(`设备 ${devId} 的 ${repoKey} 当前分支为 ${branch}，本轮没有更新`);
         continue;
       }
       if (action !== 'failed' && !action.endsWith('-failed')) continue;
@@ -1957,6 +1974,7 @@ process.stdout.write(JSON.stringify(out));
 `.trim();
 
 export const WINDOWS_CLONE_TARGET_EXISTS = '__FLEET_CLONE_TARGET_EXISTS__';
+export const WINDOWS_BRANCH_SKIPPED = '__FLEET_BRANCH_SKIPPED__';
 
 /**
  * Fresh clone of a public repo on Windows (Git Bash), printing the new HEAD. Never deletes anything it did not make:
@@ -1972,6 +1990,26 @@ export function buildWindowsPublicCloneCommand(winBashRepoDir, repo) {
     `git clone -q -b main ${shQuote(windowsBundleOriginUrl(repo))} "$tmp" || { rm -rf "$tmp"; exit 1; }`,
     `mv "$tmp" ${dir} || { rm -rf "$tmp"; exit 1; }`,
     `git -C ${dir} rev-parse HEAD`,
+  ].join('\n');
+}
+
+/**
+ * Apply a transferred git bundle on Windows without touching manual non-git directories, dirty checkouts,
+ * or non-main branches.
+ */
+export function buildWindowsBundleApplyCommand(winBashRepoDir, bundleRemotePath, repo, winHead) {
+  const dir = shQuote(winBashRepoDir);
+  const bundle = shQuote(bundleRemotePath);
+  if (winHead === 'MISSING') {
+    return [
+      `if [ -e ${dir} ] || [ -L ${dir} ]; then echo ${WINDOWS_CLONE_TARGET_EXISTS}; rm -f ${bundle}; exit 3; fi`,
+      `mkdir -p "$(dirname ${dir})" && git clone -b main ${bundle} ${dir} && git -C ${dir} remote set-url origin ${shQuote(windowsBundleOriginUrl(repo))} && rm -f ${bundle}`,
+    ].join('\n');
+  }
+  return [
+    `_b=$(git -C ${dir} symbolic-ref --quiet --short HEAD || true)`,
+    `if [ "$_b" != "main" ]; then echo "${WINDOWS_BRANCH_SKIPPED}:\${_b:-detached}"; rm -f ${bundle}; exit 0; fi`,
+    `if [ -z "$(git -C ${dir} status --porcelain)" ]; then git -C ${dir} fetch ${bundle} main:refs/remotes/bundle/main && git -C ${dir} merge --ff-only refs/remotes/bundle/main; else echo DIRTY; fi && rm -f ${bundle}`,
   ].join('\n');
 }
 
@@ -2015,15 +2053,317 @@ async function syncWindowsRepoViaBundleAsync(winDev, localRepoDir, winBashRepoDi
   });
   if (!up.ok) return { action: 'bundle-scp-failed', error: describeScanFailure(up) };
 
-  const applyCommand =
-    winHead === 'MISSING'
-      ? `mkdir -p "$(dirname "${winBashRepoDir}")" && git clone -b main "${winDev.winTmpBashDir}/${repoSlug}.bundle" "${winBashRepoDir}" && git -C "${winBashRepoDir}" remote set-url origin "${windowsBundleOriginUrl(repo)}" && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`
-      : `if [ -z "$(git -C "${winBashRepoDir}" status --porcelain)" ]; then git -C "${winBashRepoDir}" fetch "${winDev.winTmpBashDir}/${repoSlug}.bundle" main:refs/remotes/bundle/main && git -C "${winBashRepoDir}" checkout main && git -C "${winBashRepoDir}" merge --ff-only refs/remotes/bundle/main; else echo DIRTY; fi && rm -f "${winDev.winTmpBashDir}/${repoSlug}.bundle"`;
+  const applyCommand = buildWindowsBundleApplyCommand(
+    winBashRepoDir,
+    `${winDev.winTmpBashDir}/${repoSlug}.bundle`,
+    repo,
+    winHead,
+  );
 
   const applyRes = await winDev.ssh(applyCommand, { timeout: 60_000 });
+  if (applyRes.stdout?.includes(WINDOWS_CLONE_TARGET_EXISTS)) {
+    return { action: 'clone-failed', error: `${winBashRepoDir} 已存在但不是 git 仓，没有克隆也没有删除，请人工处理` };
+  }
   if (!applyRes.ok) return { action: 'bundle-apply-failed', error: describeScanFailure(applyRes) };
+  const branchMatch = applyRes.stdout.match(new RegExp(`^${WINDOWS_BRANCH_SKIPPED}:(.*)$`, 'm'));
+  if (branchMatch) return { action: 'branch-skipped', branch: branchMatch[1].trim() || 'detached' };
   if (applyRes.stdout.includes('DIRTY')) return { action: 'dirty-skipped' };
   return { action: 'bundle-synced', head: localHead };
+}
+
+function readGitCheckoutReadOnly(dir) {
+  const exists = existsSync(dir);
+  if (!exists) return { exists: false, isSymlink: false, isGit: false, head: null, branch: null, dirty: null, origin: null };
+  let isSymlink = false;
+  try { isSymlink = lstatSync(dir).isSymbolicLink(); } catch { isSymlink = false; }
+  if (!existsSync(join(dir, '.git'))) {
+    return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null };
+  }
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(dir) };
+  const git = (args) => spawnSync('git', ['--no-optional-locks', '-C', dir, ...args], {
+    env, encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const top = git(['rev-parse', '--show-toplevel']);
+  const head = git(['rev-parse', 'HEAD']);
+  const branch = git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const status = git(['status', '--porcelain']);
+  const remote = git(['remote', 'get-url', 'origin']);
+  if (top.status !== 0 || head.status !== 0 || status.status !== 0) {
+    return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null };
+  }
+  try {
+    if (realpathSync(top.stdout.trim()) !== realpathSync(dir)) {
+      return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null };
+    }
+  } catch {
+    return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null };
+  }
+  return {
+    exists: true,
+    isSymlink,
+    isGit: true,
+    head: head.stdout.trim(),
+    branch: branch.status === 0 ? branch.stdout.trim() : 'detached',
+    dirty: status.stdout.trim() !== '',
+    origin: remote.status === 0 ? remote.stdout.trim() : null,
+  };
+}
+
+/**
+ * Strictly read-only inspection of Project ClaudeHome + Project Iris presence, release manifest,
+ * version compatibility and legacy fallback under an AI-Agent root (real or fake).
+ * Never mutates checkouts, never builds caches, never touches manual clones or unrelated repos.
+ */
+export function inspectIrisDistribution(aiAgentDir, { releasePath = null } = {}) {
+  const wsDir = join(aiAgentDir, WORKSPACE_REPO_REL);
+  const irisDir = join(aiAgentDir, IRIS_REPO_REL);
+  const wsGit = readGitCheckoutReadOnly(wsDir);
+  const irisGit = readGitCheckoutReadOnly(irisDir);
+
+  const hasVisualContext = existsSync(join(wsDir, 'scripts/visual-context.mjs'));
+  const hasKnowledgeCore = existsSync(join(wsDir, 'skills/approve-exec/scripts/lib/knowledge-core.mjs'));
+  const relFile = releasePath || join(wsDir, 'scripts/lib/visual-context/release.json');
+  let release = {
+    present: false, valid: false, schema: null, release_version: null,
+    supported_schemas: [], iris_supported_schemas: [], public_mode: 'off',
+    pilot_verified: false, private_mode: 'off', disabled: false, reason: 'missing_release',
+  };
+  if (existsSync(relFile)) {
+    release.present = true;
+    try {
+      const raw = JSON.parse(readFileSync(relFile, 'utf8'));
+      const valid = isPlainObject(raw) && raw.schema === 1 &&
+        Array.isArray(raw.supported_schemas) && raw.supported_schemas.every((n) => Number.isSafeInteger(n) && n > 0) &&
+        ['off', 'shadow', 'pilot', 'suggest'].includes(raw.public_mode) &&
+        typeof raw.pilot_verified === 'boolean' &&
+        isPlainObject(raw.iris) && Array.isArray(raw.iris.supported_schemas);
+      if (valid) {
+        release = {
+          present: true,
+          valid: true,
+          schema: raw.schema,
+          release_version: typeof raw.release_version === 'string' ? raw.release_version : null,
+          supported_schemas: [...raw.supported_schemas],
+          iris_supported_schemas: [...raw.iris.supported_schemas],
+          public_mode: raw.public_mode,
+          pilot_verified: raw.pilot_verified,
+          private_mode: raw.private_mode === 'project' ? 'project' : 'off',
+          disabled: raw.disabled === true,
+          reason: null,
+        };
+      } else {
+        release.reason = 'invalid_release';
+      }
+    } catch {
+      release.reason = 'invalid_release';
+    }
+  }
+
+  const hasKnowledgeEntry = existsSync(join(irisDir, 'scripts/knowledge.mjs'));
+  const hasLegacyEntry = existsSync(join(irisDir, 'scripts/query.mjs'));
+  const hasMethodsV1 = existsSync(join(irisDir, 'data/methods/v1/visual.jsonl'));
+  let irisSchema = null;
+  if (hasKnowledgeEntry && hasMethodsV1) irisSchema = 1;
+  else if (hasLegacyEntry) irisSchema = 0;
+  const originValid = typeof irisGit.origin === 'string' && IRIS_EXPECTED_ORIGIN_RE.test(irisGit.origin);
+
+  let status = 'ok';
+  let compatible = false;
+  let effective_mode = 'off';
+  let reason = null;
+
+  if (!irisGit.exists || !irisGit.isGit) {
+    status = 'missing';
+    reason = irisGit.exists ? 'iris_not_git' : 'iris_missing';
+  } else if (irisGit.isSymlink) {
+    status = 'origin_mismatch';
+    reason = 'iris_symlink_rejected';
+  } else if (!originValid) {
+    status = 'origin_mismatch';
+    reason = 'iris_origin_mismatch';
+  } else if (irisGit.dirty) {
+    status = 'dirty';
+    reason = 'iris_dirty';
+  } else if (irisGit.branch !== 'main') {
+    status = 'branch_mismatch';
+    reason = `iris_branch_${irisGit.branch}`;
+  } else if (!hasVisualContext || !release.present || !release.valid) {
+    status = 'legacy_fallback';
+    reason = !hasVisualContext ? 'old_client_missing_visual_context' : release.reason;
+  } else if (!hasKnowledgeCore) {
+    status = 'missing_knowledge_core';
+    reason = 'knowledge_core_missing';
+  } else if (!hasKnowledgeEntry || irisSchema === null || !release.iris_supported_schemas.includes(irisSchema)) {
+    status = 'version_mismatch';
+    reason = 'iris_schema_incompatible';
+  } else {
+    compatible = true;
+    if (release.disabled) {
+      effective_mode = 'off';
+      reason = 'disabled';
+    } else if (release.public_mode === 'suggest' && !release.pilot_verified) {
+      effective_mode = 'off';
+      reason = 'pilot_unverified';
+    } else {
+      effective_mode = release.public_mode;
+    }
+  }
+
+  return {
+    status,
+    compatible,
+    effective_mode,
+    fallback: 'legacy',
+    reason,
+    workspace: { ...wsGit, hasVisualContext, hasKnowledgeCore, release },
+    iris: {
+      ...irisGit,
+      originValid,
+      hasKnowledgeEntry,
+      hasLegacyEntry,
+      hasMethodsV1,
+      schema: irisSchema,
+    },
+  };
+}
+
+/**
+ * Remote read-only probe script for Iris presence and version across Macs and Windows.
+ */
+export function buildIrisInspectionScript(aiAgentDir) {
+  return `
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const ai = ${JSON.stringify(aiAgentDir)};
+const wsDir = path.join(ai, ${JSON.stringify(WORKSPACE_REPO_REL)});
+const irisDir = path.join(ai, ${JSON.stringify(IRIS_REPO_REL)});
+const originRe = ${IRIS_EXPECTED_ORIGIN_RE.toString()};
+function readGit(dir) {
+  if (!fs.existsSync(dir)) return { exists: false, isSymlink: false, isGit: false, head: null, branch: null, dirty: null, origin: null };
+  let isSymlink = false;
+  try { isSymlink = fs.lstatSync(dir).isSymbolicLink(); } catch {}
+  if (!fs.existsSync(path.join(dir, '.git'))) return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null };
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(dir) };
+  const git = (args) => spawnSync('git', ['--no-optional-locks', '-C', dir, ...args], { env, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const top = git(['rev-parse', '--show-toplevel']);
+  const head = git(['rev-parse', 'HEAD']);
+  const branch = git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const status = git(['status', '--porcelain']);
+  const remote = git(['remote', 'get-url', 'origin']);
+  if (top.status !== 0 || head.status !== 0 || status.status !== 0) return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null };
+  try { if (fs.realpathSync(top.stdout.trim()) !== fs.realpathSync(dir)) return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null }; } catch { return { exists: true, isSymlink, isGit: false, head: null, branch: null, dirty: null, origin: null }; }
+  return {
+    exists: true, isSymlink, isGit: true,
+    head: head.stdout.trim(),
+    branch: branch.status === 0 ? branch.stdout.trim() : 'detached',
+    dirty: status.stdout.trim() !== '',
+    origin: remote.status === 0 ? remote.stdout.trim() : null,
+  };
+}
+const wsGit = readGit(wsDir);
+const irisGit = readGit(irisDir);
+const hasVisualContext = fs.existsSync(path.join(wsDir, 'scripts/visual-context.mjs'));
+const hasKnowledgeCore = fs.existsSync(path.join(wsDir, 'skills/approve-exec/scripts/lib/knowledge-core.mjs'));
+const relFile = path.join(wsDir, 'scripts/lib/visual-context/release.json');
+let release = { present: false, valid: false, public_mode: 'off', pilot_verified: false, iris_supported_schemas: [], disabled: false, reason: 'missing_release' };
+if (fs.existsSync(relFile)) {
+  release.present = true;
+  try {
+    const raw = JSON.parse(fs.readFileSync(relFile, 'utf8'));
+    if (raw && typeof raw === 'object' && raw.schema === 1 && ['off', 'shadow', 'pilot', 'suggest'].includes(raw.public_mode) && typeof raw.pilot_verified === 'boolean' && raw.iris && Array.isArray(raw.iris.supported_schemas)) {
+      release = { present: true, valid: true, public_mode: raw.public_mode, pilot_verified: raw.pilot_verified, iris_supported_schemas: raw.iris.supported_schemas, disabled: raw.disabled === true, reason: null };
+    } else release.reason = 'invalid_release';
+  } catch { release.reason = 'invalid_release'; }
+}
+const hasKnowledgeEntry = fs.existsSync(path.join(irisDir, 'scripts/knowledge.mjs'));
+const hasLegacyEntry = fs.existsSync(path.join(irisDir, 'scripts/query.mjs'));
+const hasMethodsV1 = fs.existsSync(path.join(irisDir, 'data/methods/v1/visual.jsonl'));
+const irisSchema = hasKnowledgeEntry && hasMethodsV1 ? 1 : (hasLegacyEntry ? 0 : null);
+const originValid = typeof irisGit.origin === 'string' && originRe.test(irisGit.origin);
+let status = 'ok', compatible = false, effective_mode = 'off', reason = null;
+if (!irisGit.exists || !irisGit.isGit) { status = 'missing'; reason = irisGit.exists ? 'iris_not_git' : 'iris_missing'; }
+else if (irisGit.isSymlink) { status = 'origin_mismatch'; reason = 'iris_symlink_rejected'; }
+else if (!originValid) { status = 'origin_mismatch'; reason = 'iris_origin_mismatch'; }
+else if (irisGit.dirty) { status = 'dirty'; reason = 'iris_dirty'; }
+else if (irisGit.branch !== 'main') { status = 'branch_mismatch'; reason = 'iris_branch_' + irisGit.branch; }
+else if (!hasVisualContext || !release.present || !release.valid) { status = 'legacy_fallback'; reason = !hasVisualContext ? 'old_client_missing_visual_context' : release.reason; }
+else if (!hasKnowledgeCore) { status = 'missing_knowledge_core'; reason = 'knowledge_core_missing'; }
+else if (!hasKnowledgeEntry || irisSchema === null || !release.iris_supported_schemas.includes(irisSchema)) { status = 'version_mismatch'; reason = 'iris_schema_incompatible'; }
+else {
+  compatible = true;
+  effective_mode = release.disabled || (release.public_mode === 'suggest' && !release.pilot_verified) ? 'off' : release.public_mode;
+}
+process.stdout.write(JSON.stringify({ status, compatible, effective_mode, fallback: 'legacy', reason, workspace: { ...wsGit, hasVisualContext, hasKnowledgeCore, release }, iris: { ...irisGit, originValid, hasKnowledgeEntry, hasLegacyEntry, hasMethodsV1, schema: irisSchema } }));
+`.trim();
+}
+
+/**
+ * Evaluate Iris distribution across all devices individually. Never treats one device's success
+ * as proof for any other device.
+ */
+export function evaluateFleetIrisVersions(deviceResults = {}, { expectedIrisHead = null, expectedWorkspaceHead = null } = {}) {
+  const alerts = [];
+  const devices = {};
+  const entries = Object.entries(deviceResults);
+  const refIrisHead = expectedIrisHead ||
+    deviceResults['m4-pro']?.iris?.head ||
+    entries.find(([, r]) => r?.status === 'ok' && typeof r?.iris?.head === 'string')?.[1]?.iris?.head ||
+    null;
+  const refWsHead = expectedWorkspaceHead ||
+    deviceResults['m4-pro']?.workspace?.head ||
+    entries.find(([, r]) => typeof r?.workspace?.head === 'string')?.[1]?.workspace?.head ||
+    null;
+
+  for (const [devId, raw] of entries) {
+    if (!raw || typeof raw !== 'object' || typeof raw.status !== 'string') continue;
+    const item = { ...raw, skew: false };
+    if (item.status === 'ok' && refIrisHead && item.iris?.head && item.iris.head !== refIrisHead) {
+      item.status = 'version_skew';
+      item.compatible = false;
+      item.effective_mode = 'off';
+      item.skew = true;
+      item.reason = `iris_head_mismatch:${item.iris.head.slice(0, 8)}!=${refIrisHead.slice(0, 8)}`;
+    }
+    if (item.status !== 'ok') {
+      alerts.push(`设备 ${devId} 的 Project Iris 校验未就绪（${item.status}${item.reason ? `：${item.reason}` : ''}），保留旧入口回退`);
+    }
+    devices[devId] = item;
+  }
+
+  const evaluated = Object.values(devices);
+  const aligned = evaluated.length > 0 && evaluated.every((d) => d.status === 'ok' && d.compatible === true);
+  return { aligned, expectedIrisHead: refIrisHead, expectedWorkspaceHead: refWsHead, devices, alerts };
+}
+
+async function runFleetIrisVersionCheckAsync(onlineDevs, selfId, alerts) {
+  const rawResults = {};
+  await Promise.all(
+    onlineDevs.map(async (dev) => {
+      try {
+        if (dev.id === selfId) {
+          rawResults[dev.id] = inspectIrisDistribution(dev.aiAgentDir);
+          return;
+        }
+        const b64 = Buffer.from(buildIrisInspectionScript(dev.aiAgentDir), 'utf8').toString('base64');
+        const r = await dev.ssh(`export FLEET_IRIS_CHECK=1; echo '${b64}' | base64 -d | node`, { timeout: 25_000 });
+        if (!r.ok) {
+          rawResults[dev.id] = { status: 'probe_failed', compatible: false, effective_mode: 'off', fallback: 'legacy', reason: describeScanFailure(r) };
+          return;
+        }
+        const parsed = JSON.parse(r.stdout);
+        if (parsed && typeof parsed.status === 'string') {
+          rawResults[dev.id] = parsed;
+        }
+      } catch (err) {
+        rawResults[dev.id] = { status: 'probe_failed', compatible: false, effective_mode: 'off', fallback: 'legacy', reason: String(err.message || err).slice(0, 160) };
+      }
+    }),
+  );
+  if (Object.keys(rawResults).length === 0) return null;
+  const evaluated = evaluateFleetIrisVersions(rawResults);
+  alerts.push(...evaluated.alerts);
+  return evaluated;
 }
 
 export const SKILLS_SOURCES = ['repo', 'legacy'];
@@ -3402,6 +3742,11 @@ export async function runFleetSync({
     alerts.push(...collectGitScanAlerts(gitSummary));
     timingsMs.git = Date.now() - tGit;
 
+    // 2a. Read-only Iris presence and version check across all online personal devices (runs in dry-run too).
+    const tIris = Date.now();
+    const irisVersions = await runFleetIrisVersionCheckAsync(onlineDevs, selfId, alerts);
+    timingsMs.irisVersions = Date.now() - tIris;
+
     // 2b. Local values: merge the master into every personal device's copy before skills read them.
     const tLocalValues = Date.now();
     const localValues = await distributeLocalValuesAsync({
@@ -3693,6 +4038,7 @@ export async function runFleetSync({
       alerts,
       notices,
       git: gitSummary,
+      ...(irisVersions ? { irisVersions } : {}),
       localValues: localValues.summary,
       harness: Object.fromEntries(Object.entries(harnessSummary).map(([k, v]) => [k, harnessReportEntry(v)])),
       healthChecks,

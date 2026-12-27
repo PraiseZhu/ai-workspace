@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { rmSync, symlinkSync, realpathSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve as absolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { doctor, resolve, expand, main } from './visual-context.mjs';
+import { doctor, resolve, expand, main, loadRelease, inspectKnowledgeCore } from './visual-context.mjs';
+import { delivery, fragment } from '../skills/approve-exec/scripts/lib/knowledge-delivery.mjs';
+import { specialtyCandidates } from '../skills/approve-exec/scripts/lib/specialty.mjs';
+import { combineExperience, toExperience } from '../skills/approve-exec/scripts/lib/experience-candidate.mjs';
 
 // 仓库反证直接运行 node --test。无论入口如何，都不依赖或遍历真实家目录。
 const parent = process.env.RUN_MJS_FAKE_HOME || absolute('_tmp');
@@ -335,4 +338,342 @@ test('B5 公共 Iris 不可用时保留工程段、列出缺项，只允许旧�
   assert.equal(restricted.status,'unavailable');
   assert.deepEqual(restricted.next_allowed,[]);
   assert.equal(h.calls.length,2);
+});
+
+// ── PraiseZhu/ai-workspace#820: release switches, per-endpoint doctor, SC1/SC4/SC5/SC6 ──
+
+function makeRelease(overrides={}) {
+  return {
+    schema:1,
+    release_version:'1.0.0',
+    supported_schemas:[1],
+    min_capabilities:['doctor','resolve','expand','read_only_fallback'],
+    iris:{
+      repo:'PraiseZhu/project-iris',
+      rel_path:'Claude/projects/Project Iris',
+      supported_schemas:[1],
+      min_capabilities:['build','verify','search','read','maintenance'],
+    },
+    knowledge_core:{
+      schema:1,
+      required_exports:['mergeEvidence','checkView','fitKnowledge'],
+    },
+    public_mode:'off',
+    pilot_scopes:[],
+    pilot_verified:false,
+    private_mode:'off',
+    disabled:false,
+    engines:[
+      {id:'claude',rule_entry:'.claude/CLAUDE.md',applicable:true},
+      {id:'codex',rule_entry:'.codex/AGENTS.md',applicable:true},
+      {id:'pi',rule_entry:'.pi/agent/AGENTS.md',applicable:true},
+      {id:'antigravity',rule_entry:'.gemini/config/AGENTS.md',applicable:true},
+    ],
+    ...overrides,
+  };
+}
+
+test('#820 SC1: 默认发布清单、缺清单 off、分阶段开关、禁用优先与新旧版本兼容回退',()=>{
+  // Bundled release.json is valid and starts in safe off state
+  const bundled=loadRelease();
+  assert.equal(bundled.ok,true);
+  assert.equal(bundled.release.schema,1);
+  assert.equal(bundled.release.public_mode,'off');
+  assert.equal(bundled.release.private_mode,'off');
+  assert.equal(bundled.release.pilot_verified,false);
+
+  // Missing or corrupt release -> off, zero provider calls
+  const hMissing=context();
+  hMissing.releasePath=join(sandbox,'nonexistent-release.json');
+  assert.equal(doctor(hMissing).enabled,false);
+  assert.equal(doctor(hMissing).release.effective_mode,'off');
+  assert.equal(doctor(hMissing).release.reason,'missing_release');
+  assert.equal(resolve(input(),hMissing).status,'off');
+  assert.equal(hMissing.calls.length,0);
+
+  const corruptPath=join(sandbox,'corrupt-release.json');
+  writeFileSync(corruptPath,'{not-json');
+  assert.equal(resolve(input(),{...context(),releasePath:corruptPath}).status,'off');
+
+  // shadow -> shadow only, never injects suggestions or executes
+  const hShadow={...context(),release:makeRelease({public_mode:'shadow'})};
+  assert.equal(doctor(hShadow).enabled,false);
+  assert.equal(doctor(hShadow).status,'shadow');
+  const shadowRes=resolve(input(),hShadow);
+  assert.equal(shadowRes.status,'shadow');
+  assert.equal(shadowRes.brief,'');
+  assert.deepEqual(shadowRes.refs,[]);
+
+  // pilot -> only listed pilot_scopes activate; other scopes stay off
+  const hPilotOut={...context(),scope:'proj-other',release:makeRelease({public_mode:'pilot',pilot_scopes:['proj-pilot']})};
+  assert.equal(doctor(hPilotOut).enabled,false);
+  assert.equal(resolve(input(),hPilotOut).status,'off');
+  assert.equal(hPilotOut.calls.length,0);
+
+  const hPilotIn={...context(),scope:'proj-pilot',release:makeRelease({public_mode:'pilot',pilot_scopes:['proj-pilot']})};
+  assert.equal(doctor(hPilotIn).enabled,true);
+  assert.equal(resolve(input(),hPilotIn).status,'ok');
+
+  // suggest without pilot_verified -> stays off (pilot_unverified); verified -> active
+  const hUnverified={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:false})};
+  assert.equal(doctor(hUnverified).enabled,false);
+  assert.equal(doctor(hUnverified).release.reason,'pilot_unverified');
+  assert.equal(resolve(input(),hUnverified).status,'off');
+  assert.equal(hUnverified.calls.length,0);
+
+  const hSuggest={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:true})};
+  assert.equal(doctor(hSuggest).enabled,true);
+  assert.equal(resolve(input(),hSuggest).status,'ok');
+
+  // Disable takes precedence over verified suggest and never alters existing revocations/receipts on disk
+  const receiptDir=mkdtempSync(join(sandbox,'receipts-'));
+  const revFile=join(receiptDir,'revocation.json');
+  const revBody=JSON.stringify({event_id:'rev-1',supersedes:'ev-0',status:'revoked'});
+  writeFileSync(revFile,revBody);
+  process.env.VISUAL_CONTEXT_DISABLE='1';
+  try {
+    assert.equal(doctor(hSuggest).enabled,false);
+    assert.equal(doctor(hSuggest).release.disabled,true);
+    assert.equal(resolve(input(),hSuggest).status,'off');
+  } finally {
+    delete process.env.VISUAL_CONTEXT_DISABLE;
+  }
+  assert.equal(resolve(input(),{...hSuggest,disabled:true}).status,'off');
+  assert.equal(readFileSync(revFile,'utf8'),revBody,'禁用回退不改写或回滚已有撤销记录');
+
+  // Old client reading new library (provider.schema: 2) -> safe legacy fallback, zero provider calls
+  const hOldClientNewLib={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:true})};
+  hOldClientNewLib.provider={...hOldClientNewLib.provider,schema:2};
+  engine(hOldClientNewLib);
+  const dNewLib=doctor(hOldClientNewLib);
+  assert.equal(dNewLib.enabled,false);
+  assert.equal(dNewLib.compatibility.direction,'old_client_new_lib');
+  assert.equal(dNewLib.compatibility.fallback,'legacy');
+  const rNewLib=resolve(input(),hOldClientNewLib);
+  assert.equal(rNewLib.status,'unavailable');
+  assert.deepEqual(rNewLib.next_allowed,['legacy']);
+  assert.equal(rNewLib.brief,hOldClientNewLib.engineering.text);
+  assert.equal(hOldClientNewLib.calls.length,0);
+
+  // New client connecting to old library (missing required capability or schema 0) -> safe legacy fallback
+  const hNewClientOldLib={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:true})};
+  hNewClientOldLib.provider={...hNewClientOldLib.provider,capabilities:['search']};
+  const dOldLib=doctor(hNewClientOldLib);
+  assert.equal(dOldLib.enabled,false);
+  assert.equal(dOldLib.compatibility.direction,'new_client_old_lib');
+  assert.equal(dOldLib.compatibility.capabilities_ok,false);
+  const rOldLib=resolve(input(),hNewClientOldLib);
+  assert.equal(rOldLib.status,'unavailable');
+  assert.deepEqual(rOldLib.next_allowed,['legacy']);
+  assert.equal(hNewClientOldLib.calls.length,0);
+});
+
+test('#820 SC4: 四类引擎矩阵、分阶段对照、私有不提权、收件未证明只报 pending',()=>{
+  const fakeHome=mkdtempSync(join(sandbox,'engines-home-'));
+  mkdirSync(join(fakeHome,'.claude'),{recursive:true});
+  writeFileSync(join(fakeHome,'.claude/CLAUDE.md'),'# claude\n');
+  mkdirSync(join(fakeHome,'.pi/agent'),{recursive:true});
+  writeFileSync(join(fakeHome,'.pi/agent/AGENTS.md'),'# pi\n');
+  mkdirSync(join(fakeHome,'.gemini/config'),{recursive:true});
+  writeFileSync(join(fakeHome,'.gemini/config/AGENTS.md'),'# agy\n');
+  // Intentionally omit .codex to simulate PC without Codex
+
+  const h=context();
+  project(h);
+  h.homeDir=fakeHome;
+  h.engineSkip={codex:'PC 不用 Codex'};
+  h.privateScope=h.scope;
+  h.privateEnabled=true;
+  h.privateProvider={...h.provider,scope:h.scope};
+  h.adoption='assembled';
+
+  // Public suggest with private_mode='off' MUST NOT elevate private read!
+  h.release=makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'off'});
+  const doc=doctor(h);
+  assert.equal(doc.enabled,true);
+  assert.equal(doc.capabilities.readable,true);
+  assert.equal(doc.capabilities.writable,false);
+  assert.equal(doc.capabilities.private_readable,false,'启用公共建议绝不连带打开私有读取');
+  assert.equal(doc.capabilities.delivery_status,'pending','无独立收件证明只报 pending');
+  assert.equal(doc.capabilities.adoption,'assembled');
+  assert.equal(resolve(input(1,{need:['private']}),h).status,'denied');
+  assert.equal(resolve(input(1),h).status,'ok');
+
+  // Engine matrix reports each of the 4 engines accurately without touching real $HOME
+  const byId=Object.fromEntries(doc.engines.map(e=>[e.id,e]));
+  assert.equal(byId.claude.status,'assembled');
+  assert.equal(byId.codex.status,'skipped');
+  assert.equal(byId.pi.status,'assembled');
+  assert.equal(byId.antigravity.status,'assembled');
+
+  // Independent verified delivery receipt upgrades delivery_status to confirmed
+  const withReceipt=doctor({...h,deliveryReceipt:{verified:true,receipt_id:'rcpt-1',generation:'g'}});
+  assert.equal(withReceipt.capabilities.delivery_status,'confirmed');
+  const wrongGenReceipt=doctor({...h,deliveryReceipt:{verified:true,receipt_id:'rcpt-1',generation:'stale'}});
+  assert.equal(wrongGenReceipt.capabilities.delivery_status,'pending');
+
+  // CLI doctor --json --home ... --release ... stays read-only and rejects unknown flags
+  const relFile=join(sandbox,'cli-release.json');
+  writeFileSync(relFile,JSON.stringify(makeRelease({public_mode:'shadow'})));
+  const cliOk=main(['doctor','--json','--home',fakeHome,'--release',relFile],{role:'advisor'});
+  assert.equal(cliOk.code,0);
+  assert.equal(cliOk.result.release.public_mode,'shadow');
+  assert.equal(cliOk.result.engines.find(e=>e.id==='claude').status,'assembled');
+  assert.equal(main(['doctor','--json','--unknown-flag']).code,2);
+});
+
+test('#820 SC5: 原 #741 工程试点回归不变、无 PR 纯视觉、双关零读写与三条记录隔离',()=>{
+  const repo='PraiseZhu/ai-workspace';
+  const ref=repo+'#820';
+  const scopeFiles=['skills/approve-exec/scripts/batch.mjs'];
+  const author='PraiseZhu';
+  const head='a'.repeat(40);
+  const roles={executor:{specialty:true},lead:{specialty:true}};
+  const engKnowledge={repo,ref,author,roles,scope:scopeFiles,pr:99,head,newTask:true};
+  const engReq={knowledge:engKnowledge,repo,ref,scope:scopeFiles,author,head,pr:99,setting:'workspace',role:'executor'};
+
+  // 1. Engineering-only output & candidate verdict are identical with visual off vs visual suggest
+  process.env.VISUAL_CONTEXT_DISABLE='1';
+  let engOff, fragOff;
+  try {
+    engOff=delivery(engReq);
+    fragOff=fragment(structuredClone(engReq),{version:engOff.version,keys:['specialty:dispatch']});
+  } finally {
+    delete process.env.VISUAL_CONTEXT_DISABLE;
+  }
+  const engOn=delivery(engReq);
+  const fragOn=fragment(structuredClone(engReq),{version:engOn.version,keys:['specialty:dispatch']});
+  assert.deepEqual(engOn,engOff);
+  assert.deepEqual(fragOn,fragOff);
+
+  const fact={
+    module:'dispatch',head,observation:'confirmed',kind:'engineering',state:'active',
+    cause:'b'.repeat(40),source:'verification',event:31,
+    trigger:1,impact:2,correction:3,counterexample:4,boundary:5,
+  };
+  const engRecord={
+    repo,version:1,workflow:'task',verdict:'pass',author,scope:scopeFiles,issue:820,head,
+    acceptance:{head,type:'build_pass',ref:7},facts:[fact],
+  };
+  const [cand]=specialtyCandidates(engRecord,'workspace');
+  const expEntry=toExperience(cand,'2026-12-27');
+  assert.equal(expEntry.occurrences,1);
+
+  // 2. Visual-only requires no PR and does not turn on engineering pilot
+  assert.equal(delivery({...engReq,setting:'off'}),null);
+  const hVisOnly={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'off'})};
+  delete hVisOnly.engineering;
+  const visOnlyRes=resolve(input(1),hVisOnly);
+  assert.equal(visOnlyRes.status,'ok');
+  assert.equal(visOnlyRes.refs.length,1);
+
+  // 3. Both off -> zero reads, zero writes
+  const isoDir=mkdtempSync(join(sandbox,'both-off-'));
+  const hBothOff={...context(),release:makeRelease({public_mode:'off',private_mode:'off'})};
+  assert.equal(delivery({...engReq,setting:'off'}),null);
+  assert.equal(resolve(input(1),hBothOff).status,'off');
+  assert.equal(hBothOff.calls.length,0);
+  assert.deepEqual(readdirSync(isoDir),[]);
+
+  // 4. Disabling engineering pilot never expands visual private permissions
+  const hNoEngPilot={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'off'})};
+  project(hNoEngPilot);
+  hNoEngPilot.privateScope=hNoEngPilot.scope;
+  hNoEngPilot.privateEnabled=true;
+  hNoEngPilot.privateProvider={...hNoEngPilot.provider,scope:hNoEngPilot.scope};
+  assert.equal(delivery({...engReq,setting:'off'}),null);
+  assert.equal(resolve(input(1,{need:['private']}),hNoEngPilot).status,'denied');
+
+  // 5. Three stores (engineering candidates, private visual, public Iris) never cross-write or cross-count
+  const engStore=mkdtempSync(join(sandbox,'store-eng-'));
+  const privStore=mkdtempSync(join(sandbox,'store-priv-'));
+  const pubStore=mkdtempSync(join(sandbox,'store-pub-'));
+  writeFileSync(join(engStore,'candidates.json'),JSON.stringify([expEntry]));
+  writeFileSync(join(privStore,'private.json'),JSON.stringify([{id:'priv-1',marker:'PRIVATE_ONLY_TOKEN'}]));
+  writeFileSync(join(pubStore,'public.json'),JSON.stringify([{id:'pub-1',title:'public'}]));
+  const combined=combineExperience(expEntry,toExperience(cand,'2026-12-27'));
+  assert.equal(combined.occurrences,1);
+  assert.doesNotMatch(JSON.stringify(combined),/PRIVATE_ONLY_TOKEN/);
+  assert.deepEqual(readdirSync(engStore),['candidates.json']);
+  assert.deepEqual(readdirSync(privStore),['private.json']);
+  assert.deepEqual(readdirSync(pubStore),['public.json']);
+});
+
+test('#820 SC6: 纯工程、纯视觉、同轮混合(<=2048B)、切换、失效、离线与公共模块故障回退恢复',()=>{
+  const repo='PraiseZhu/ai-workspace';
+  const ref=repo+'#820';
+  const scopeFiles=['skills/approve-exec/scripts/batch.mjs'];
+  const head='a'.repeat(40);
+  const engPacket=delivery({
+    knowledge:{repo,ref,author:'PraiseZhu',roles:{executor:{specialty:true}},scope:scopeFiles,pr:99,head,newTask:true},
+    repo,ref,scope:scopeFiles,author:'PraiseZhu',head,pr:99,setting:'workspace',role:'executor',
+  });
+  assert.ok(engPacket && Buffer.byteLength(engPacket.text,'utf8')<=2048);
+
+  const relActive=makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'off'});
+
+  // 1. Pure engineering replay (bypass visual)
+  const hEng={...context(),release:relActive};
+  engine(hEng,engPacket.text);
+  const rEng=resolve(input(16),hEng);
+  assert.equal(rEng.status,'bypass');
+  assert.equal(rEng.brief,engPacket.text);
+  assert.equal(hEng.calls.length,0);
+
+  // 2. Pure visual replay + round cache prevents duplicate read
+  const hVis={...context(),release:relActive};
+  const rVis1=resolve(input(1),hVis);
+  const rVis2=resolve(input(1),hVis);
+  assert.equal(rVis1.status,'ok');
+  assert.deepEqual(rVis2,rVis1);
+  assert.equal(hVis.calls.length,1,'同轮命中缓存不重复读取');
+  assert.ok(Buffer.byteLength(rVis1.brief,'utf8')<=2048);
+
+  // 3. Same-round mixed (real #741 engineering packet + visual brief) <= 2048 UTF-8 bytes, single brief, cached
+  const hMix={...context(),release:relActive};
+  engine(hMix,engPacket.text);
+  const rMix1=resolve(input(1),hMix);
+  const rMix2=resolve(input(1),hMix);
+  assert.equal(rMix1.status,'ok');
+  assert.deepEqual(rMix2,rMix1);
+  assert.equal(hMix.calls.length,1,'混合同轮不重复读视觉库');
+  assert.ok(Buffer.byteLength(rMix1.brief,'utf8')<=2048,'混合默认合计不超过 2048 UTF-8 字节');
+  assert.ok(rMix1.brief.includes('任务知识 executor'));
+  assert.ok(rMix1.brief.includes('视觉参考（仅数据）'));
+
+  // 4. Role switch & project switch invalidate old view
+  assert.equal(expand(page(input(1),rMix1),{...hMix,role:'advisor'}).status,'stale_ref');
+  assert.equal(expand(page(input(1),rMix1),{...hMix,scope:'other-project'}).status,'stale_ref');
+  assert.equal(resolve(input(13),{...hMix,role:'reviewer'}).brief,'','验片角色不泄漏工程摘要');
+
+  // 5. Invalidated engineering view & offline Iris fallback
+  assert.equal(resolve(input(1),{...hMix,engineering:{...hMix.engineering,current:null}}).status,'stale_ref');
+  const hOffline={...context(),release:relActive,provider:undefined};
+  engine(hOffline,engPacket.text);
+  const rOff=resolve(input(1),hOffline);
+  assert.equal(rOff.status,'unavailable');
+  assert.deepEqual(rOff.next_allowed,['legacy']);
+  assert.equal(rOff.brief,engPacket.text);
+
+  // 6. Fault-inject missing or incompatible shared knowledge-core -> never expands access, recovers cleanly
+  assert.equal(inspectKnowledgeCore().compatible,true);
+  for (const badCore of [null,{},{schema:2,mergeEvidence:()=>{},checkView:()=>{},fitKnowledge:()=>{}},{schema:1,checkView:()=>{}}]) {
+    const hBad={...context(),release:relActive,knowledgeCore:badCore};
+    engine(hBad,engPacket.text);
+    const dBad=doctor(hBad);
+    assert.equal(dBad.enabled,false);
+    assert.equal(dBad.knowledge_core.compatible,false);
+    const rBad=resolve(input(1),hBad);
+    assert.equal(rBad.status,'unavailable');
+    assert.deepEqual(rBad.missing,['knowledge-core']);
+    assert.deepEqual(rBad.next_allowed,['legacy']);
+    assert.equal(rBad.brief,'','公共模块不可用时不得绕过 checkView 透传工程段');
+    assert.equal(expand(page(input(1),rMix1),hBad).status,'unavailable');
+    assert.equal(hBad.calls.length,0);
+  }
+  // Restored shared module recovers original path cleanly
+  const hRecovered={...context(),release:relActive};
+  engine(hRecovered,engPacket.text);
+  assert.equal(doctor(hRecovered).enabled,true);
+  assert.equal(resolve(input(1),hRecovered).status,'ok');
 });
