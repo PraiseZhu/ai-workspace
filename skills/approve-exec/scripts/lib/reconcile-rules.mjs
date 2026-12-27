@@ -679,6 +679,9 @@ export function reconcile(facts) {
       }
     }
     const watchDraft = pr && waitingDraft(child, s.stage);
+    const developing = s.stage === 'in_dev' || s.stage === 'revising';
+    let waitingForReview = false;
+    let canRequestReview = !watchDraft;
     if (child.deps) {
       const { reviews, problems, review, versions, decision, deliveryId } = child.deps;
       const reviewAction = direct ? 'wake_owner' : 'wake_lead';
@@ -713,7 +716,14 @@ export function reconcile(facts) {
         add(child.ref, 'wake_owner', 'owner', key,
           `上游复判（${head}）${note}。${received ? '已签收，核实已有进度，只续办缺项' : '原执行会话先签收：'+ack+'。重复通知只核实未完成项'}。同步目标分支，按结论修改并复测，CI 全绿后登记完工：${ack} --pr <本单号> --done-head <实测提交>。前置未齐保持草稿。`);
       }
-      if ((child.deps.ready === false && pr && !watchDraft) || (!reviews && review)) continue;
+      waitingForReview = (child.deps.ready === false && pr && !watchDraft) || (!reviews && review);
+      if (waitingForReview) {
+        if (!pr || !developing) continue;
+        const outstanding = items.filter(item => !item.ok);
+        canRequestReview = !watchDraft && !problems?.length && outstanding.length > 0 &&
+          outstanding.every(item => /^不用改(?:：\S|$)/.test(item.decision?.note ?? '') &&
+            !item.needsChange && !item.delivery?.received);
+      }
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {
@@ -737,15 +747,14 @@ export function reconcile(facts) {
     // 合并伙伴路线（route === 'partner'）在审查中不每推一次就复核，等进入 merge_ready 再复核最终要合入的版本（#319）。
     const isSubIssue = Boolean(facts.root && facts.root.toLowerCase() !== child.ref.toLowerCase());
     const stale = Boolean(s.pass && !s.pass.legacy && s.pass.head && pr && !pr.merged && pr.head && pr.head !== s.pass.head);
-    if (stale && !watchDraft && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
+    if (stale && !waitingForReview && !watchDraft && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
 
     const lastCommit = pr?.commits.at(-1)?.at ?? null;
-    const developing = s.stage === 'in_dev' || s.stage === 'revising';
     if (developing || s.stage === 'in_review' || s.stage === 'accepted_draft' || s.stage === 'merge_ready') {
       const progress = lastProgressAt({ since: stageSince }, child);
       const blockers = developing ? (child.events ?? []).filter(e => e.type === 'blocked' && ms(e.at) >= progress) : [];
       const conflict = pr?.conflict_since && !(ms(lastCommit) > ms(pr.conflict_since));
-      const review = developing && !watchDraft && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
+      const review = developing && canRequestReview && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
       if (blockers.length || conflict || review) {
         if (pr?.pending_checks) continue;
         // 新事件满 30 分钟后接替旧原因，尚未到期时不打断旧事件的去重。
@@ -766,6 +775,8 @@ export function reconcile(facts) {
         continue;
       }
     }
+    // 等上游复判时仍检查卡住、冲突和审查排队，其余推进动作继续等签收。
+    if (waitingForReview) continue;
     const mergeReq = route === 'partner' ? currentMergeRequest(child, pr) : null;
     const autoQueued = !direct && route === 'partner' && s.stage === 'merge_ready' && pr?.auto_queued === true && !pr?.closed_unmerged;
     const mergeQueuedSince = mergeReq && autoQueued
