@@ -61,6 +61,18 @@ test('SC4 单例观察、单变量候选、两片独立复核，缺终验或来�
   assert.equal(recallMethod(target,h).status,'paused');
 });
 
+test('SC4/5 当前片的同源衍生版即使任务和作品族不同也不算第二部',t=>{
+  const {h,target,add}=setup(t);
+  add('independent',true);
+  const copy=add('alternate');
+  assert.equal(recallMethod(target,h).status,'reusable');
+  copy.source.origin=h.origin;
+  const result=recallMethod(target,h);
+  assert.equal(result.status,'candidate');
+  assert.equal(result.method_id,null);
+  assert.equal(result.check,undefined);
+});
+
 test('SC5 逐维条件、当前片、具体性、片数、稳定顺序、拒用、互斥',t=>{
   const {h,target,add}=setup(t);
   add('a',true); add('b');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs';
+import { existsSync, renameSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { preview,record,reconcile } from './visual-feedback.mjs';
@@ -44,6 +44,42 @@ test('SC3/8 重试返回原归属，同键证据变化隔离，非授权端不�
   assert.equal(pending.local_state,'stored');
   assert.equal(pending.library_state,'pending');
   assert.equal(rows(h,'library').length,2);
+});
+
+test('SC3 发布后回读到另一份合法事件时保持 pending',t=>{
+  const h=setup(t);
+  const replica=setup(t);
+  const other=record({...event,method:'timing'},replica,true);
+  assert.equal(other.library_state,'stored');
+  // 只在本次事件发布后切换读视图，模拟回读副本尚未同步。
+  const root=join(h.library,'data/director/v1/events');
+  const result=record(event,{...h,get library(){
+    if (existsSync(root)) {
+      for (const scope of readdirSync(root)) {
+        if (readdirSync(join(root,scope)).some(name=>!name.startsWith('.pending-')))
+          return replica.library;
+      }
+    }
+    return h.library;
+  }},true);
+  assert.equal(result.local_state,'stored');
+  assert.deepEqual(rows(h,'library').map(e=>e.event_id),[result.event_id]);
+  assert.notEqual(other.event_id,result.event_id);
+  assert.equal(result.library_state,'pending');
+  assert.equal(result.reason,'pending');
+  assert.equal(reconcile(event,h).library_state,'stored');
+});
+
+test('SC3 事件内容合法但目录摘要不符时拒绝读取',t=>{
+  const h=setup(t);
+  assert.equal(record(event,h,true).library_state,'stored');
+  assert.equal(rows(h,'library').length,1);
+  const root=join(h.library,'data/director/v1/events');
+  const dir=join(root,readdirSync(root)[0]);
+  const [name]=readdirSync(dir);
+  const wrong=(name[0]==='0'?'1':'0')+name.slice(1);
+  renameSync(join(dir,name),join(dir,wrong));
+  assert.throws(()=>rows(h,'library'),{message:'corrupt'});
 });
 
 test('SC3 拒绝链接、未核迁移、越界、只读及损坏目录',t=>{
