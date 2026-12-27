@@ -581,7 +581,7 @@ test('工具函数：glob、PR 号提取、CLI 参数解析', () => {
   assert.throws(() => parseCliArgs(['--state-dir']));
 });
 
-const REQUIRED_TARGETS = [
+const ORIGINAL_TARGETS = [
   'PraiseZhu/ai-workspace:tools/praise-merge',
   'PraiseZhu/vigil',
   'PraiseZhu/ai-workspace',
@@ -605,11 +605,76 @@ const workspace = 'PraiseZhu/ai-workspace';
 const repairKey = workspace + ':tools/pr-repair';
 const demoKey = workspace + ':tools/pr-demos';
 const contentKey = 'PraiseZhu/pr-demos';
-const allKeys = [...REQUIRED_TARGETS, repairKey, demoKey];
+const REQUIRED_TARGETS = [...ORIGINAL_TARGETS, repairKey];
+const allKeys = [...REQUIRED_TARGETS, demoKey];
 
 function checkInventory(targets) {
   assert.deepEqual(targets.map(targetKey).sort(), [...allKeys].sort());
 }
+
+test('#835 启用修复工具，保留演示站停用和原 vigil 配置', () => {
+  const { targets } = loadStaticConfig();
+  const repair = targets.find(t => targetKey(t) === repairKey);
+  assert.equal(repair.enabled, true);
+  assert.match(repair.deployEntry, /git archive.*tools\/pr-repair.*VERSION.*watchers\/steward\/deploy\.mjs/);
+  assert.equal(targets.find(t => targetKey(t) === demoKey).enabled, false);
+  assert.deepEqual(targets.find(t => t.repo === 'PraiseZhu/vigil'), {
+    'repo': 'PraiseZhu/vigil',
+    'branch': 'main',
+    'host': 'M4 PRO',
+    'versionSource': {
+      'type': 'git-head',
+      'path': '~/AI-Agent/Claude/projects/Project Vigil'
+    },
+    'paths': [
+      'watchers/steward/bin/**',
+      'watchers/steward/deploy.mjs',
+      'watchers/mivo/bin/**',
+      'watchers/cindy/bin/**',
+      'watchers/acceptance/bin/**',
+      'src/**',
+      'scripts/**',
+      'package.json'
+    ],
+    'excludePaths': [
+      '**/*.md',
+      '**/*.test.*',
+      '**/*.spec.*',
+      '**/fixtures/**',
+      '**/tests/**'
+    ],
+    'deployEntry': 'M4 PRO ~/AI-Agent/Claude/projects/Project Vigil: git pull --ff-only origin main && node watchers/steward/deploy.mjs --check',
+    'autoDailyUpdate': false
+  });
+});
+
+test('#835 从模拟 VERSION 比对 main，仅运行文件触发对应 PR 的漂移提醒', async () => {
+  const { targets, defaults } = loadStaticConfig();
+  const repair = targets.find(t => targetKey(t) === repairKey);
+  for (const [name, expected] of [
+    ['steward.mjs', 'drift_alert'],
+    ['README.md', 'non_runtime_only'],
+    ['steward.test.mjs', 'non_runtime_only'],
+  ]) {
+    const github = {
+      getBranchHead: () => SHA_MAIN_1,
+      compareCommits(repo, base, head) {
+        assert.deepEqual([repo, base, head], [workspace, SHA_LIVE, SHA_MAIN_1]);
+        return { status: 'ahead', aheadBy: 1, commits: [{
+          sha: head, date: '2026-01-01T00:00:00Z', prs: [42],
+          files: ['tools/pr-repair/watchers/steward/bin/' + name],
+        }] };
+      },
+    };
+    const liveReader = t => readLiveVersion(t, { readFile: () => SHA_LIVE + '\n' });
+    const result = await evaluateTargets({
+      targets: [repair], defaults, nowMs: Date.parse('2026-01-02T00:00:00Z'),
+      probeTarget: createLiveProbe({ github, liveReader }),
+    });
+    assert.equal(result.targets[0].status, expected, name);
+    assert.deepEqual(result.alerts.map(a => a.prs), expected === 'drift_alert' ? [[42]] : []);
+  }
+});
 
 test('#789 按标识核对迁入路径和旧匹配，等量替换也必须被发现', () => {
   const { targets } = loadStaticConfig();
@@ -702,8 +767,9 @@ test('#789 未启用不探测，启用后缺版本、上游报错与旧目标互
   assert.match(on.targets.find(t => t.target === demoKey).error, /503/);
   assert.match(on.targets.find(t => t.target === repairKey).error, /ENOENT VERSION/);
   calls.length = 0;
-  const off = await evaluateTargets({ targets: installed, probeTarget, state: on.nextState });
-  assert.deepEqual(calls, [...REQUIRED_TARGETS, extra.repo]);
+  const off = await evaluateTargets({ targets: installed.map(t => targetKey(t) === repairKey ? { ...t, enabled: false } : t),
+    probeTarget, state: on.nextState });
+  assert.deepEqual(calls, [...ORIGINAL_TARGETS, extra.repo]);
   assert.deepEqual(off.targets.map(t => t.target), calls);
   assert.equal(off.ok, true);
   assert.equal(off.nextState.repos[repairKey], undefined);
