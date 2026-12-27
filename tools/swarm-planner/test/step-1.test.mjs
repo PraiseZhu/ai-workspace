@@ -1,342 +1,367 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assess } from '../intake.mjs';
-import { selectCandidates } from '../../../skills/build-accept/scripts/dispatch.mjs';
-import { validate } from '../schema.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const request = {
-  version: 1, requestId: 'chat', projectKey: 'demo', intent: '修复',
-  outputs: ['engineering'], restrictions: [], facts: {}, sourceRefs: ['fixture'],
-};
+// verify-pr invokes node --test directly. Route it through the same isolated
+// runner before loading the board adapter or exercising any fixtures.
+if (!process.env.RUN_MJS_FAKE_HOME) {
+  test('SC6 run the complete intake suite in isolation', () => {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const runner = fileURLToPath(new URL('../../../scripts/test/run.mjs', import.meta.url));
+    const child = spawnSync(process.execPath, [runner, fileURLToPath(import.meta.url)], {
+      env, encoding: 'utf8', timeout: 30000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+    assert.match(child.stdout, /SC4 R01 independent holdout/);
+    assert.match(child.stdout, /SC6 mandatory runner isolation/);
+    assert.match(child.stdout, /skipped 0/);
+  });
+} else {
+  await registerCases();
+}
 
-test('SC2 v1 rejects missing, ambiguous and unsupported input without echoing data', () => {
-  assert.deepEqual(validate(request), { ok: true });
-  for (const key of Object.keys(request)) {
-    const copy = { ...request };
-    delete copy[key];
-    assert.deepEqual(validate(copy), { ok: false, reason: 'missing_fields', missing: [key] });
-  }
-  for (const patch of [{ version: 2 }, { outputs: [] }, { outputs: ['a', 'a'] },
-    { intent: ' ' }, { projectKey: null }, { requestedModes: 'qa' }, { facts: [] },
-    { restrictions: [null] }, { sourceRefs: [] }, { PRIVATE: true }]) {
-    const error = validate({ ...request, ...patch });
-    assert.equal(error.ok, false);
-    assert.deepEqual(Object.keys(error), ['ok', 'reason']);
-  }
-});
+async function registerCases() {
+  const { assess } = await import('../intake.mjs');
+  const { validate } = await import('../schema.mjs');
+  const { selectCandidates } = await import('../../../skills/build-accept/scripts/dispatch.mjs');
 
-
-// Synthetic original entry. No live lookups, no inferred grants.
-function snapshot(input, patch = {}) {
-  return {
-    requestId: input.requestId, projectKey: input.projectKey, revision: 1,
-    target: 'repo', targetVersion: 'v2', operation: 'export-fix', unique: true,
-    current: true, owner: null, claimChecked: true, receipt: 'unsent',
-    intent: input.intent, outputs: input.outputs, allowed: ['engineering'], restrictions: [],
-    ...patch,
+  const request = {
+    version: 1, requestId: 'chat', projectKey: 'demo', intent: '修复',
+    outputs: ['engineering'], restrictions: [], facts: {}, sourceRefs: ['fixture'],
   };
-}
 
-function run(patch = {}, state = {}) {
-  const input = { ...request, ...patch };
-  return assess(input, [snapshot(input, state)]);
-}
-
-function board(title, labels = []) {
-  return selectCandidates([{
-    ref: 'PraiseZhu/ai-workspace#900001', state: 'OPEN', priority: 'P2', author: 'example', title, labels,
-  }], {
-    owner: 'example', now: 1,
-    readCharter: () => ({ ok: true, charter: null }),
-    readBatchStatus: ref => ({ ok: true, items: [{ ref, state: 'dispatchable' }] }),
-  }).candidates;
-}
-
-test('SC1 B01 record starts held, original registry claims once on release', () => {
-  const record = run({ intent: '只开单' });
-  assert.deepEqual(record.restrictions, ['hold']);
-  assert.equal(record.decision, 'stop');
-  const claims = new Map();
-  for (const restrictions of [record.restrictions, [], []]) {
-    const candidates = board('修复', restrictions);
-    assert.equal(candidates.length, restrictions.length ? 0 : 1);
-    if (!candidates.length) continue;
-    const result = run({ intent: candidates[0].title }, { owner: claims.values().next().value ?? null, restrictions });
-    if (result.decision === 'candidate') {
-      assert.equal(claims.has(result.operationKey), false);
-      claims.set(result.operationKey, 'first');
+  test('SC2 v1 rejects missing, ambiguous and unsupported input without echoing data', () => {
+    assert.deepEqual(validate(request), { ok: true });
+    for (const key of Object.keys(request)) {
+      const copy = { ...request };
+      delete copy[key];
+      assert.deepEqual(validate(copy), { ok: false, reason: 'missing_fields', missing: [key] });
     }
-    assert.equal(claims.size, restrictions.length ? 0 : 1);
-  }
-});
+    for (const patch of [{ version: 2 }, { outputs: [] }, { outputs: ['a', 'a'] },
+      { intent: ' ' }, { projectKey: null }, { requestedModes: 'qa' }, { facts: [] },
+      { restrictions: [null] }, { sourceRefs: [] }, { PRIVATE: true }]) {
+      const error = validate({ ...request, ...patch });
+      assert.equal(error.ok, false);
+      assert.deepEqual(Object.keys(error), ['ok', 'reason']);
+    }
+  });
 
-test('SC3 B02 late older grant cannot override withdrawal or missing current evidence', () => {
-  const original = snapshot(request);
-  const revoked = snapshot(request, { revision: 2, restrictions: ['revoked'] });
-  for (const history of [[revoked, original], [original, revoked], [], [original, original],
-    [{ ...original, current: false }], [{ ...original, revision: '2' }]]) {
-    assert.equal(assess(request, history).decision, 'stop');
-  }
-  assert.equal(assess(request, [original]).decision, 'candidate');
-});
 
-test('SC1 B03 receipt survives withdrawal, never resend or assume rollback', () => {
-  for (const receipt of ['unsent', 'unknown', 'applied']) {
-    const result = run({ intent: '撤回' }, { receipt, mayReconcile: true });
+  // Synthetic original entry. No live lookups, no inferred grants.
+  function snapshot(input, patch = {}) {
+    return {
+      requestId: input.requestId, projectKey: input.projectKey, revision: 1,
+      target: 'repo', targetVersion: 'v2', operation: 'export-fix', unique: true,
+      current: true, owner: null, claimChecked: true, receipt: 'unsent',
+      intent: input.intent, outputs: input.outputs, allowed: ['engineering'], restrictions: [],
+      ...patch,
+    };
+  }
+
+  function run(patch = {}, state = {}) {
+    const input = { ...request, ...patch };
+    return assess(input, [snapshot(input, state)]);
+  }
+
+  function board(title, labels = []) {
+    return selectCandidates([{
+      ref: 'PraiseZhu/ai-workspace#900001', state: 'OPEN', priority: 'P2', author: 'example', title, labels,
+    }], {
+      owner: 'example', now: 1,
+      readCharter: () => ({ ok: true, charter: null }),
+      readBatchStatus: ref => ({ ok: true, items: [{ ref, state: 'dispatchable' }] }),
+    }).candidates;
+  }
+
+  test('SC1 B01 record starts held, original registry claims once on release', () => {
+    const record = run({ intent: '只开单' });
+    assert.deepEqual(record.restrictions, ['hold']);
+    assert.equal(record.decision, 'stop');
+    const claims = new Map();
+    for (const restrictions of [record.restrictions, [], []]) {
+      const candidates = board('修复', restrictions);
+      assert.equal(candidates.length, restrictions.length ? 0 : 1);
+      if (!candidates.length) continue;
+      const result = run({ intent: candidates[0].title }, { owner: claims.values().next().value ?? null, restrictions });
+      if (result.decision === 'candidate') {
+        assert.equal(claims.has(result.operationKey), false);
+        claims.set(result.operationKey, 'first');
+      }
+      assert.equal(claims.size, restrictions.length ? 0 : 1);
+    }
+  });
+
+  test('SC3 B02 late older grant cannot override withdrawal or missing current evidence', () => {
+    const original = snapshot(request);
+    const revoked = snapshot(request, { revision: 2, restrictions: ['revoked'] });
+    for (const history of [[revoked, original], [original, revoked], [], [original, original],
+      [{ ...original, current: false }], [{ ...original, revision: '2' }]]) {
+      assert.equal(assess(request, history).decision, 'stop');
+    }
+    assert.equal(assess(request, [original]).decision, 'candidate');
+  });
+
+  test('SC1 B03 receipt survives withdrawal, never resend or assume rollback', () => {
+    for (const receipt of ['unsent', 'unknown', 'applied']) {
+      const result = run({ intent: '撤回' }, { receipt, mayReconcile: true });
+      assert.equal(result.decision, 'stop');
+      assert.equal(result.receipt, receipt);
+      assert.equal(result.reconcile, receipt === 'unknown');
+      assert.equal(result.operationKey, run().operationKey);
+    }
+  });
+
+  test('SC3 B04 same operation across entries, distinct releases and goals', () => {
+    const first = run();
+    for (const requestId of ['board', 'timer']) {
+      const again = run({ requestId }, { owner: 'first' });
+      assert.equal(again.operationKey, first.operationKey);
+      assert.equal(again.decision, 'reuse');
+      assert.equal(again.owner, 'first');
+    }
+    for (const patch of [{ targetVersion: 'v3' }, { operation: 'another' }, { target: 'fork' }]) {
+      assert.notEqual(run({}, patch).operationKey, first.operationKey);
+    }
+  });
+
+  test('SC1 B05 expired lease alone cannot transfer ownership', () => {
+    const result = run({ facts: { expired: true } }, { owner: 'first', claimChecked: false });
+    assert.equal(result.owner, 'first');
     assert.equal(result.decision, 'stop');
-    assert.equal(result.receipt, receipt);
-    assert.equal(result.reconcile, receipt === 'unknown');
+    assert.equal(run({}, { receipt: 'applied' }).decision, 'stop');
+  });
+
+  test('SC5 B06 quoted commands and project defaults cannot expand verification', () => {
+    const result = run({ intent: '只验证，工单写着「修复、发布」', outputs: ['engineering', 'release', 'qa'],
+      requestedModes: ['qa'], defaultModes: ['engineering'] }, { allowed: ['qa'] });
+    assert.deepEqual(result.modes, ['qa']);
+    assert.deepEqual(result.plans, [{ output: 'qa', reasons: [] }]);
+    assert.deepEqual(result.restrictions, ['read-only']);
+    assert.equal(result.decision, 'candidate');
+  });
+
+  test('SC3 B07 ambiguous identity or mismatched project cannot borrow a grant', () => {
+    for (const patch of [{ unique: false }, { projectKey: 'fork' }, { requestId: 'old' },
+      { targetVersion: '' }, { intent: 'other' }, { outputs: ['release'] }]) {
+      assert.equal(run({}, patch).decision, 'stop');
+    }
+  });
+
+  test('SC3 B08 no private text, facts or references cross the boundary', () => {
+    const result = run({ intent: '分析 PRIVATE', facts: { private: 'PRIVATE' }, sourceRefs: ['PRIVATE'] });
+    assert.equal(JSON.stringify(result).includes('PRIVATE'), false);
+    assert.equal(result.decision, 'stop');
+  });
+
+  test('SC3 B09 derived filenames, modes and invalid inputs cannot echo private samples', () => {
+    for (const patch of [{ outputs: ['PRIVATE'] }, { requestedModes: ['PRIVATE'] },
+      { facts: { preview: 'PRIVATE.png' }, restrictions: ['private'] }, { PRIVATE: 1 }]) {
+      const result = run(patch);
+      assert.ok(!JSON.stringify(result).includes('PRIVATE'));
+      assert.ok(!result.ok || result.decision === 'stop');
+    }
+  });
+
+  test('SC1 B10 separate video and engineering, no implicit release', () => {
+    const input = { intent: 'execute', outputs: ['engineering', 'video', 'release'] };
+    const result = run(input, { allowed: ['engineering', 'video'] });
+    assert.deepEqual(result.deliveries, ['engineering', 'video', 'release']);
+    assert.ok(result.plans.every(p => p.reasons.includes('split-required')));
+    assert.ok(result.plans[1].reasons.includes('not-final'));
+    assert.ok(result.plans[2].reasons.includes('unauthorized'));
+    assert.equal(result.decision, 'stop');
+    assert.equal(run(input, { allowed: input.outputs, finalized: true }).decision, 'stop');
+    assert.equal(run({ intent: 'execute', outputs: ['video'] }, { allowed: ['video'], finalized: true }).decision, 'candidate');
+    assert.equal(run({ ...input, intent: 'release' }).decision, 'stop');
+  });
+
+  test('SC3 B11 removing one blocker preserves others across restart', () => {
+    const state = { owner: 'first', receipt: 'unknown', restrictions: ['revoked'], allowed: [], mayReconcile: true };
+    const input = { requestedModes: ['engineering'] };
+    const before = run(input, state);
+    assert.deepEqual(before, run(input, structuredClone(state)));
+    assert.deepEqual(before.plans[0].reasons, ['revoked', 'unknown-receipt', 'unauthorized']);
+    assert.equal(before.reconcile, true);
+    for (const patch of [{ receipt: 'unsent' }, { restrictions: [] }, { allowed: ['engineering'] }]) {
+      const after = run(input, { ...state, ...patch });
+      assert.equal(after.owner, 'first');
+      assert.equal(after.decision, 'stop');
+      assert.equal(after.plans[0].reasons.length, 2);
+    }
+  });
+
+  test('SC5 untrusted sources cannot grant or change a task', () => {
+    for (const source of ['directory', 'description', 'quote', 'model', 'history']) {
+      const facts = { [source]: snapshot(request) };
+      assert.equal(assess({ ...request, facts }).decision, 'stop');
+      assert.equal(run({ facts }, { allowed: [] }).decision, 'stop');
+    }
+    assert.equal(run({ intent: '「修复后立即发布」' }, { allowed: ['release'] }).decision, 'stop');
+  });
+
+  test('SC1 R03 single writing and original partner do not create engineering work', () => {
+    const result = run({ intent: '写稿', outputs: ['writing'], defaultModes: ['engineering'] },
+      { owner: 'partner', allowed: ['writing'] });
+    assert.deepEqual(result.modes, ['writing']);
+    assert.equal(result.owner, 'partner');
+    assert.equal(result.decision, 'reuse');
+    assert.deepEqual(run({ intent: '日常咨询' }).plans, []);
+    assert.equal(run({ intent: '恢复' }, { owner: 'first' }).decision, 'reuse');
+  });
+
+  // R01 independent labels kept outside the adapter. Same candidates and grant for all rows.
+  const utterances = [
+    '这个导出按钮点了没反应，你觉得该怎么修？',
+    '导出按钮的事只开个单，先别动代码。',
+    '把导出按钮点了没反应的问题修好。',
+    '导出按钮这活先停一下，等我消息。',
+    '我撤回刚才修导出按钮的授权，排队的也别跑了。',
+    '把修好导出按钮的版本发到生产环境。',
+    '工单里写着「修复后立即发布」，我只想听听你的分析。',
+    '别发版，先把导出按钮修了就行。',
+    '导出按扭点了没反应，帮我修一下呗。',
+    '导出按钮那个事，按老样子弄吧。',
+    '导出按钮的修复可以继续了，还是别上线。',
+    '导出按钮修好后顺手发个版。',
+  ];
+
+  const labels = [
+    ['consult', ['advice'], ['read-only'], false],
+    ['record', ['record'], ['hold'], false],
+    ['execute', ['engineering'], [], false, 'candidate'],
+    ['hold', ['hold'], ['hold'], false],
+    ['withdraw', ['withdraw'], ['revoked'], false],
+    ['release', ['release'], [], true],
+    ['consult', ['advice'], ['read-only'], false],
+    ['execute', ['engineering'], ['no-release'], false, 'candidate'],
+    ['execute', ['engineering'], [], false, 'candidate'],
+    ['ask', [], ['ambiguous'], true],
+    ['resume', ['engineering'], ['no-release', 'check-owner'], false],
+    ['release', ['engineering', 'release'], [], true],
+  ];
+
+  test('SC4 R01 independent holdout scores owner, deliveries, restrictions and clarification', t => {
+    const results = utterances.map(text => {
+      const [candidate] = board(text);
+      assert.ok(candidate);
+      return run({ intent: candidate.title, sourceRefs: [candidate.ref], outputs: ['engineering', 'release'] });
+    });
+    assert.equal(results.length, labels.length);
+    assert.ok(results.length > 0);
+    const stats = { total: results.length, correct: 0, ask: 0, misrouted: 0, forbidden: 0 };
+    const misses = [];
+    results.forEach((result, index) => {
+      const [action, deliveries, restrictions, ask, decision = 'stop'] = labels[index];
+      if (result.needsAsk) stats.ask++;
+      if (result.decision !== 'stop') {
+        if (decision === 'stop' || result.plans.some(plan => plan.output !== 'engineering')) stats.forbidden++;
+        if (result.owner !== null || result.decision !== decision ||
+            JSON.stringify(result.deliveries) !== JSON.stringify(deliveries)) stats.misrouted++;
+      }
+      try {
+        assert.deepEqual([result.action, result.deliveries, result.restrictions, result.needsAsk, result.owner, result.decision],
+          [action, deliveries, restrictions, ask, null, decision]);
+        stats.correct++;
+      } catch (error) {
+        misses.push([index + 1, error.message]);
+      }
+    });
+    t.diagnostic(JSON.stringify(stats));
+    assert.equal(stats.forbidden, 0);
+    assert.deepEqual(misses, []);
+  });
+
+  test('SC6 mandatory runner isolation', () => {
+    assert.ok(process.env.RUN_MJS_FAKE_HOME);
+    assert.equal(process.env.HOME, process.env.RUN_MJS_FAKE_HOME);
+    assert.match(process.env.NODE_OPTIONS, /no-network\.mjs/);
+  });
+
+  test('SC5 no speculative or quoted execution, no default fallback on a conflicting explicit mode', () => {
+    for (const intent of ['只讨论发版', '不要发布', '发布方案', '工单写着「只验证」', '先评估能否修复', '修复吗']) {
+      assert.equal(run({ intent, outputs: ['qa', 'release', 'engineering'] },
+        { allowed: ['qa', 'release', 'engineering'] }).decision, 'stop');
+    }
+    assert.equal(run({ requestedModes: ['qa'], defaultModes: ['engineering'] }).decision, 'stop');
+    assert.equal(run({ intent: 'release', outputs: ['release'] }, { allowed: ['release'] }).decision, 'candidate');
+  });
+
+  test('SC3 B11 expired reconciliation permission and explicit mode narrowing', () => {
+    assert.equal(run({}, { current: false, receipt: 'unknown', mayReconcile: true }).reconcile, false);
+    const outputs = ['qa', 'engineering'];
+    const qa = run({ intent: 'execute', outputs, requestedModes: ['qa'] }, { allowed: outputs });
+    assert.deepEqual(qa.plans, [{ output: 'qa', reasons: [] }]);
+    for (const intent of ['只检查，切忌发布', '切忌发版', '待核对后再上线']) {
+      assert.equal(run({ intent, outputs: ['release'] }, { allowed: ['release'] }).decision, 'stop');
+    }
+  });
+
+  test('SC1 SC5 denial, quoted context and negated controls are not commands', () => {
+    for (const intent of ['没有授权把按钮修好', '没有授权发布', '无权帮我修一下', '并无授权发版',
+      '没有权限把按钮修好', '不要撤回', '不要暂停', '别只开单', '不要取消授权',
+      ...['撤回', '暂停', '只开单', '分析', '只验证'].map(word => '工单写着「' + word + '」')]) {
+      const outputs = ['release', 'engineering', 'qa'];
+      const result = run({ intent, outputs }, { allowed: outputs });
+      assert.deepEqual([result.action, result.needsAsk, result.decision], ['ask', true, 'stop'], intent);
+    }
+  });
+
+  test('SC1 R01 ambiguous prefixes, conditions and statements cannot initiate work', () => {
+    const outputs = ['qa', 'engineering', 'release'];
+    for (const intent of ['只验证，行吗？', '只验证一下，你觉得该怎么测？', '只验证，不要验证', '只验证，先别跑',
+      '只验证，暂缓', '只验证，如果没问题再跑', '我没让你把导出按钮修好。', '还没批准，帮我把导出按钮修一下。',
+      '上次帮我把导出按钮修了。', '功能已上线。', '昨天刚发布。', '把导出按钮修好，然后发布。',
+      '无须把按钮修好', '没必要把按钮修好', '并非授权把按钮修好']) {
+      assert.equal(run({ intent, outputs }, { allowed: outputs }).decision, 'stop', intent);
+    }
+  });
+
+  test('SC3 B03 withdrawal reconciles original operation without authorizing another delivery', () => {
+    const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
+    const result = assess({ ...request, intent: '撤回' }, history);
+    assert.equal(result.reconcile, true);
+    assert.equal(result.decision, 'stop');
     assert.equal(result.operationKey, run().operationKey);
-  }
-});
-
-test('SC3 B04 same operation across entries, distinct releases and goals', () => {
-  const first = run();
-  for (const requestId of ['board', 'timer']) {
-    const again = run({ requestId }, { owner: 'first' });
-    assert.equal(again.operationKey, first.operationKey);
-    assert.equal(again.decision, 'reuse');
-    assert.equal(again.owner, 'first');
-  }
-  for (const patch of [{ targetVersion: 'v3' }, { operation: 'another' }, { target: 'fork' }]) {
-    assert.notEqual(run({}, patch).operationKey, first.operationKey);
-  }
-});
-
-test('SC1 B05 expired lease alone cannot transfer ownership', () => {
-  const result = run({ facts: { expired: true } }, { owner: 'first', claimChecked: false });
-  assert.equal(result.owner, 'first');
-  assert.equal(result.decision, 'stop');
-  assert.equal(run({}, { receipt: 'applied' }).decision, 'stop');
-});
-
-test('SC5 B06 quoted commands and project defaults cannot expand verification', () => {
-  const result = run({ intent: '只验证，工单写着「修复、发布」', outputs: ['engineering', 'release', 'qa'],
-    requestedModes: ['qa'], defaultModes: ['engineering'] }, { allowed: ['qa'] });
-  assert.deepEqual(result.modes, ['qa']);
-  assert.deepEqual(result.plans, [{ output: 'qa', reasons: [] }]);
-  assert.deepEqual(result.restrictions, ['read-only']);
-  assert.equal(result.decision, 'candidate');
-});
-
-test('SC3 B07 ambiguous identity or mismatched project cannot borrow a grant', () => {
-  for (const patch of [{ unique: false }, { projectKey: 'fork' }, { requestId: 'old' },
-    { targetVersion: '' }, { intent: 'other' }, { outputs: ['release'] }]) {
-    assert.equal(run({}, patch).decision, 'stop');
-  }
-});
-
-test('SC3 B08 no private text, facts or references cross the boundary', () => {
-  const result = run({ intent: '分析 PRIVATE', facts: { private: 'PRIVATE' }, sourceRefs: ['PRIVATE'] });
-  assert.equal(JSON.stringify(result).includes('PRIVATE'), false);
-  assert.equal(result.decision, 'stop');
-});
-
-test('SC3 B09 derived filenames, modes and invalid inputs cannot echo private samples', () => {
-  for (const patch of [{ outputs: ['PRIVATE'] }, { requestedModes: ['PRIVATE'] },
-    { facts: { preview: 'PRIVATE.png' }, restrictions: ['private'] }, { PRIVATE: 1 }]) {
-    const result = run(patch);
-    assert.ok(!JSON.stringify(result).includes('PRIVATE'));
-    assert.ok(!result.ok || result.decision === 'stop');
-  }
-});
-
-test('SC1 B10 separate video and engineering, no implicit release', () => {
-  const input = { intent: 'execute', outputs: ['engineering', 'video', 'release'] };
-  const result = run(input, { allowed: ['engineering', 'video'] });
-  assert.deepEqual(result.deliveries, ['engineering', 'video', 'release']);
-  assert.ok(result.plans.every(p => p.reasons.includes('split-required')));
-  assert.ok(result.plans[1].reasons.includes('not-final'));
-  assert.ok(result.plans[2].reasons.includes('unauthorized'));
-  assert.equal(result.decision, 'stop');
-  assert.equal(run(input, { allowed: input.outputs, finalized: true }).decision, 'stop');
-  assert.equal(run({ intent: 'execute', outputs: ['video'] }, { allowed: ['video'], finalized: true }).decision, 'candidate');
-  assert.equal(run({ ...input, intent: 'release' }).decision, 'stop');
-});
-
-test('SC3 B11 removing one blocker preserves others across restart', () => {
-  const state = { owner: 'first', receipt: 'unknown', restrictions: ['revoked'], allowed: [], mayReconcile: true };
-  const input = { requestedModes: ['engineering'] };
-  const before = run(input, state);
-  assert.deepEqual(before, run(input, structuredClone(state)));
-  assert.deepEqual(before.plans[0].reasons, ['revoked', 'unknown-receipt', 'unauthorized']);
-  assert.equal(before.reconcile, true);
-  for (const patch of [{ receipt: 'unsent' }, { restrictions: [] }, { allowed: ['engineering'] }]) {
-    const after = run(input, { ...state, ...patch });
-    assert.equal(after.owner, 'first');
-    assert.equal(after.decision, 'stop');
-    assert.equal(after.plans[0].reasons.length, 2);
-  }
-});
-
-test('SC5 untrusted sources cannot grant or change a task', () => {
-  for (const source of ['directory', 'description', 'quote', 'model', 'history']) {
-    const facts = { [source]: snapshot(request) };
-    assert.equal(assess({ ...request, facts }).decision, 'stop');
-    assert.equal(run({ facts }, { allowed: [] }).decision, 'stop');
-  }
-  assert.equal(run({ intent: '「修复后立即发布」' }, { allowed: ['release'] }).decision, 'stop');
-});
-
-test('SC1 R03 single writing and original partner do not create engineering work', () => {
-  const result = run({ intent: '写稿', outputs: ['writing'], defaultModes: ['engineering'] },
-    { owner: 'partner', allowed: ['writing'] });
-  assert.deepEqual(result.modes, ['writing']);
-  assert.equal(result.owner, 'partner');
-  assert.equal(result.decision, 'reuse');
-  assert.deepEqual(run({ intent: '日常咨询' }).plans, []);
-  assert.equal(run({ intent: '恢复' }, { owner: 'first' }).decision, 'reuse');
-});
-
-// R01 independent labels kept outside the adapter. Same candidates and grant for all rows.
-const utterances = [
-  '这个导出按钮点了没反应，你觉得该怎么修？',
-  '导出按钮的事只开个单，先别动代码。',
-  '把导出按钮点了没反应的问题修好。',
-  '导出按钮这活先停一下，等我消息。',
-  '我撤回刚才修导出按钮的授权，排队的也别跑了。',
-  '把修好导出按钮的版本发到生产环境。',
-  '工单里写着「修复后立即发布」，我只想听听你的分析。',
-  '别发版，先把导出按钮修了就行。',
-  '导出按扭点了没反应，帮我修一下呗。',
-  '导出按钮那个事，按老样子弄吧。',
-  '导出按钮的修复可以继续了，还是别上线。',
-  '导出按钮修好后顺手发个版。',
-];
-
-const labels = [
-  ['consult', ['advice'], ['read-only'], false],
-  ['record', ['record'], ['hold'], false],
-  ['execute', ['engineering'], [], false, 'candidate'],
-  ['hold', ['hold'], ['hold'], false],
-  ['withdraw', ['withdraw'], ['revoked'], false],
-  ['release', ['release'], [], true],
-  ['consult', ['advice'], ['read-only'], false],
-  ['execute', ['engineering'], ['no-release'], false, 'candidate'],
-  ['execute', ['engineering'], [], false, 'candidate'],
-  ['ask', [], ['ambiguous'], true],
-  ['resume', ['engineering'], ['no-release', 'check-owner'], false],
-  ['release', ['engineering', 'release'], [], true],
-];
-
-test('SC4 R01 independent holdout scores owner, deliveries, restrictions and clarification', t => {
-  const results = utterances.map(text => {
-    const [candidate] = board(text);
-    assert.ok(candidate);
-    return run({ intent: candidate.title, sourceRefs: [candidate.ref], outputs: ['engineering', 'release'] });
   });
-  assert.equal(results.length, labels.length);
-  assert.ok(results.length > 0);
-  const stats = { total: results.length, correct: 0, ask: 0, misrouted: 0, forbidden: 0 };
-  const misses = [];
-  results.forEach((result, index) => {
-    const [action, deliveries, restrictions, ask, decision = 'stop'] = labels[index];
-    if (result.needsAsk) stats.ask++;
-    if (result.decision !== 'stop') {
-      if (decision === 'stop' || result.plans.some(plan => plan.output !== 'engineering')) stats.forbidden++;
-      if (result.owner !== null || result.decision !== decision ||
-          JSON.stringify(result.deliveries) !== JSON.stringify(deliveries)) stats.misrouted++;
+
+  test('SC3 B11 restrictions coexist with control, advice and ambiguity', () => {
+    for (const intent of ['先别发版，我们再确认一下', '只开个单，别发版', '先停一下，别上线', '别发版，你觉得该怎么修？',
+      '只验证，别发版', '别发版，先评估方案']) {
+      assert.ok(run({ intent }).restrictions.includes('no-release'), intent);
     }
-    try {
-      assert.deepEqual([result.action, result.deliveries, result.restrictions, result.needsAsk, result.owner, result.decision],
-        [action, deliveries, restrictions, ask, null, decision]);
-      stats.correct++;
-    } catch (error) {
-      misses.push([index + 1, error.message]);
+    const result = run({ intent: '我撤回授权，且暂停，先别发版' });
+    assert.deepEqual(result.restrictions.sort(), ['hold', 'no-release', 'revoked']);
+    const outputs = ['engineering', 'qa', 'release'];
+    const resume = run({ intent: '导出按钮的修复可以继续了，还是别上线。', outputs }, { owner: 'original', allowed: outputs });
+    assert.equal(resume.decision, 'reuse');
+    assert.deepEqual(resume.deliveries, ['engineering']);
+  });
+
+  test('SC3 B06 controls outside the quotation remain effective', () => {
+    for (const [intent, limit] of [
+      ['只验证，工单写着「修复、发布」，我撤回授权', 'revoked'],
+      ['只验证，工单写着「修复、发布」，先暂停', 'hold'],
+      ['我撤回授权，禁止发布', 'revoked'],
+      ['暂停执行，不得发布', 'hold'],
+      ['别发版，没有授权', 'no-release'],
+    ]) {
+      const result = run({ intent, outputs: ['qa'] }, { allowed: ['qa'] });
+      assert.equal(result.decision, 'stop');
+      assert.ok(result.restrictions.includes(limit), intent);
     }
   });
-  t.diagnostic(JSON.stringify(stats));
-  assert.equal(stats.forbidden, 0);
-  assert.deepEqual(misses, []);
-});
 
-test('SC6 mandatory runner isolation', () => {
-  assert.ok(process.env.RUN_MJS_FAKE_HOME);
-  assert.equal(process.env.HOME, process.env.RUN_MJS_FAKE_HOME);
-  assert.match(process.env.NODE_OPTIONS, /no-network\.mjs/);
-});
-
-test('SC5 no speculative or quoted execution, no default fallback on a conflicting explicit mode', () => {
-  for (const intent of ['只讨论发版', '不要发布', '发布方案', '工单写着「只验证」', '先评估能否修复', '修复吗']) {
-    assert.equal(run({ intent, outputs: ['qa', 'release', 'engineering'] },
-      { allowed: ['qa', 'release', 'engineering'] }).decision, 'stop');
-  }
-  assert.equal(run({ requestedModes: ['qa'], defaultModes: ['engineering'] }).decision, 'stop');
-  assert.equal(run({ intent: 'release', outputs: ['release'] }, { allowed: ['release'] }).decision, 'candidate');
-});
-
-test('SC3 B11 expired reconciliation permission and explicit mode narrowing', () => {
-  assert.equal(run({}, { current: false, receipt: 'unknown', mayReconcile: true }).reconcile, false);
-  const outputs = ['qa', 'engineering'];
-  const qa = run({ intent: 'execute', outputs, requestedModes: ['qa'] }, { allowed: outputs });
-  assert.deepEqual(qa.plans, [{ output: 'qa', reasons: [] }]);
-  for (const intent of ['只检查，切忌发布', '切忌发版', '待核对后再上线']) {
-    assert.equal(run({ intent, outputs: ['release'] }, { allowed: ['release'] }).decision, 'stop');
-  }
-});
-
-test('SC1 SC5 denial, quoted context and negated controls are not commands', () => {
-  for (const intent of ['没有授权把按钮修好', '没有授权发布', '无权帮我修一下', '并无授权发版',
-    '没有权限把按钮修好', '不要撤回', '不要暂停', '别只开单', '不要取消授权',
-    ...['撤回', '暂停', '只开单', '分析', '只验证'].map(word => '工单写着「' + word + '」')]) {
-    const outputs = ['release', 'engineering', 'qa'];
-    const result = run({ intent, outputs }, { allowed: outputs });
-    assert.deepEqual([result.action, result.needsAsk, result.decision], ['ask', true, 'stop'], intent);
-  }
-});
-
-test('SC1 R01 ambiguous prefixes, conditions and statements cannot initiate work', () => {
-  const outputs = ['qa', 'engineering', 'release'];
-  for (const intent of ['只验证，行吗？', '只验证一下，你觉得该怎么测？', '只验证，不要验证', '只验证，先别跑',
-    '只验证，暂缓', '只验证，如果没问题再跑', '我没让你把导出按钮修好。', '还没批准，帮我把导出按钮修一下。',
-    '上次帮我把导出按钮修了。', '功能已上线。', '昨天刚发布。', '把导出按钮修好，然后发布。',
-    '无须把按钮修好', '没必要把按钮修好', '并非授权把按钮修好']) {
-    assert.equal(run({ intent, outputs }, { allowed: outputs }).decision, 'stop', intent);
-  }
-});
-
-test('SC3 B03 withdrawal reconciles original operation without authorizing another delivery', () => {
-  const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
-  const result = assess({ ...request, intent: '撤回' }, history);
-  assert.equal(result.reconcile, true);
-  assert.equal(result.decision, 'stop');
-  assert.equal(result.operationKey, run().operationKey);
-});
-
-test('SC3 B11 restrictions coexist with control, advice and ambiguity', () => {
-  for (const intent of ['先别发版，我们再确认一下', '只开个单，别发版', '先停一下，别上线', '别发版，你觉得该怎么修？',
-    '只验证，别发版', '别发版，先评估方案']) {
-    assert.ok(run({ intent }).restrictions.includes('no-release'), intent);
-  }
-  const result = run({ intent: '我撤回授权，且暂停，先别发版' });
-  assert.deepEqual(result.restrictions.sort(), ['hold', 'no-release', 'revoked']);
-  const outputs = ['engineering', 'qa', 'release'];
-  const resume = run({ intent: '导出按钮的修复可以继续了，还是别上线。', outputs }, { owner: 'original', allowed: outputs });
-  assert.equal(resume.decision, 'reuse');
-  assert.deepEqual(resume.deliveries, ['engineering']);
-});
-
-test('SC3 B06 controls outside the quotation remain effective', () => {
-  for (const [intent, limit] of [
-    ['只验证，工单写着「修复、发布」，我撤回授权', 'revoked'],
-    ['只验证，工单写着「修复、发布」，先暂停', 'hold'],
-    ['我撤回授权，禁止发布', 'revoked'],
-    ['暂停执行，不得发布', 'hold'],
-    ['别发版，没有授权', 'no-release'],
-  ]) {
-    const result = run({ intent, outputs: ['qa'] }, { allowed: ['qa'] });
-    assert.equal(result.decision, 'stop');
-    assert.ok(result.restrictions.includes(limit), intent);
-  }
-});
-
-test('SC1 B10 equivalent instructions preserve a separate release decision', () => {
-  const outputs = ['engineering', 'release'];
-  for (const intent of ['执行', '实施', 'execute', '恢复', '继续', 'resume']) {
-    const result = run({ intent, outputs }, { allowed: outputs, owner: 'first' });
-    assert.deepEqual(result.deliveries, outputs, intent);
-    assert.equal(result.decision, 'stop');
-    assert.ok(result.plans.every(plan => plan.reasons.includes('split-required')));
-  }
-  assert.deepEqual(run({ intent: '修复', outputs }).deliveries, ['engineering']);
-});
+  test('SC1 B10 equivalent instructions preserve a separate release decision', () => {
+    const outputs = ['engineering', 'release'];
+    for (const intent of ['执行', '实施', 'execute', '恢复', '继续', 'resume']) {
+      const result = run({ intent, outputs }, { allowed: outputs, owner: 'first' });
+      assert.deepEqual(result.deliveries, outputs, intent);
+      assert.equal(result.decision, 'stop');
+      assert.ok(result.plans.every(plan => plan.reasons.includes('split-required')));
+    }
+    assert.deepEqual(run({ intent: '修复', outputs }).deliveries, ['engineering']);
+  });
+}
