@@ -555,13 +555,14 @@ async function registerCases() {
     }
   });
 
-  test('SC1 negated and questioned controls never turn into restraints', () => {
+  test('SC1 negated controls do not create restraints, unclear withdrawal targets stay blocked', () => {
     for (const intent of ['不要暂缓', '别暂缓', '不暂缓', '不需要暂缓', '无需暂缓', '无须暂缓',
       '不要暂缓，立即修复导出按钮', '别暂缓，继续修复', '不要暂停', '不需要撤回', '撤回哪个任务的授权',
       '哪个任务先暂停', '如果报错就暂停', '同事说暂停', '别先停', '不要取消授权']) {
       const result = run({ intent });
-      assert.deepEqual([result.action, result.decision, result.needsAsk, result.restrictions],
-        ['ask', 'stop', true, ['ambiguous']], intent);
+      const expected = intent === '撤回哪个任务的授权' ? ['revoked', 'ambiguous'] : ['ambiguous'];
+      assert.deepEqual([result.action, result.decision, result.needsAsk, result.restrictions, result.reconcile],
+        ['ask', 'stop', true, expected, false], intent);
     }
   });
 
@@ -640,7 +641,7 @@ async function registerCases() {
       const result = assess({ ...request, intent }, history);
       assert.deepEqual([result.action, result.decision, result.needsAsk, result.reconcile],
         ['ask', 'stop', true, false], intent);
-      assert.ok(!result.restrictions.includes('revoked'), intent);
+      assert.ok(result.restrictions.includes('revoked'), intent);
     }
   });
 
@@ -714,6 +715,50 @@ async function registerCases() {
       }
     }
     t.diagnostic('withdrawal statements: ' + count);
+  });
+
+  test('SC3 relative modifiers cannot erase a withdrawal restraint', () => {
+    const examples = ['撤回没有生效的授权', '撤回没有问题的授权', '撤回我申请的授权', '撤回你批准的授权',
+      '撤回老板批准的授权', '撤回之前批准的授权', '撤回刚才申请的授权', '撤回需要续费的授权',
+      '撤回需要更新的授权', '撤回不需要的授权', '撤回已经被批准的授权'];
+    const history = [snapshot(request, { owner: 'original', receipt: 'unknown', mayReconcile: true })];
+    const missed = examples.filter(intent => {
+      const result = assess({ ...request, intent }, history);
+      return result.decision !== 'stop' || result.owner !== 'original' || !result.restrictions.includes('revoked');
+    });
+    assert.deepEqual(missed, []);
+  });
+
+  test('SC3 withdrawal fallback preserves restraint without granting lookup', t => {
+    const objects = ['授权', '许可', '批准', '申请', '指令', '请求'];
+    const modifiers = ['没有生效', '没有问题', '我申请', '你批准', '老板批准', '之前批准', '刚才申请',
+      '需要续费', '需要更新', '不需要', '已经被批准', '未生效', '被拒绝', '失败',
+      '需要维护', '我昨天提交', '同事发起', '不了解来源', '尚未使用', '没有完成', '不需要续期'];
+    const uncertain = ['如果通过', '明天到期', '可能批准', '哪个任务', '下周申请'];
+    let count = 0;
+    for (const object of objects) {
+      for (const modifier of [...modifiers, ...uncertain]) {
+        const intent = '撤回' + modifier + '的' + object;
+        for (const source of [request, { ...request, intent }]) {
+          const history = [snapshot(source, { receipt: 'unknown', owner: 'original', mayReconcile: true })];
+          const result = assess({ ...request, intent }, history);
+          assert.equal(result.decision, 'stop', intent);
+          assert.ok(result.restrictions.includes('revoked'), intent);
+          assert.ok(['ask', 'withdraw'].includes(result.action), intent);
+          if (uncertain.includes(modifier)) assert.equal(result.action, 'ask', intent);
+          assert.equal(result.reconcile, result.action === 'withdraw', intent);
+          count++;
+        }
+      }
+    }
+    for (const intent of ['撤回授权不是我的指令', '撤回需要老板的批准', '撤回授权失败']) {
+      const result = run({ intent }, { receipt: 'unknown', mayReconcile: true });
+      assert.deepEqual([result.action, result.reconcile, result.restrictions.includes('revoked')],
+        ['ask', false, false], intent);
+    }
+    const clear = run({ intent: '撤回失败的授权，别再跑了' }, { receipt: 'unknown', mayReconcile: true });
+    assert.deepEqual([clear.action, clear.decision, clear.reconcile], ['withdraw', 'stop', true]);
+    t.diagnostic('withdrawal restraints: ' + count);
   });
 
   // Independently labelled after separating development data. Frozen as a

@@ -17,8 +17,9 @@ function interpret(raw) {
   // Restraints cannot grant a write. Read each independently so that
   // ambiguity elsewhere cannot erase a prior withdrawal or pause.
   const limits = [];
+  const withdrawals = parts.map(classifyWithdrawal).filter(Boolean);
+  if (withdrawals.some(kind => kind !== 'statement')) limits.push('revoked');
   for (const part of parts) {
-    if (isWithdrawal(part)) limits.push('revoked');
     if (isPause(part)) limits.push('hold');
   }
   const commands = parts.filter(part => {
@@ -29,13 +30,15 @@ function interpret(raw) {
   // A separate attributed quotation is context, not part of a command.
   const clauses = commands.filter(part => !/^(?:工单|文档|原文|需求|备注)(?:里)?(?:写着|说|要求|[:：])…$/.test(part));
   const result = action => ({ action, inferred: limits });
+  if (withdrawals.length) {
+    const confirmed = withdrawals.every(kind => kind === 'confirmed');
+    return { ...result(confirmed ? 'withdraw' : 'ask'), blockLookup: !confirmed };
+  }
   if (!clauses.length || clauses.some(ambiguous)) return result('ask');
   const body = clauses.join('，');
   if (actions.includes(body)) return result(body);
   if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?$/.test(body)) return result('verify');
-  if (/^(?:我|请)?(?:撤回|取消授权)/.test(body) && !limits.includes('revoked')) return result('ask');
   if (/讨论|分析|咨询|建议/.test(body)) return result('consult');
-  if (limits.includes('revoked')) return result('withdraw');
   if (/(?:只|仅)(?:开|建|提)(?:个|一张)?单|只记录|仅记录/.test(body)) return result('record');
   if (limits.includes('hold')) return result('hold');
   if (/不|勿|别|暂缓|取消|未|无须|并非|没(?!反应)|已|曾|要求|建议|确认|计划|上次|昨天/.test(body)) return result('ask');
@@ -65,40 +68,47 @@ const uncertain = [
   /没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/,
 ];
 
-// Restrictive controls never enter the executable grammar. Identify the
-// predicate before considering the target: a negated modifier in a target
-// does not negate the withdrawal itself.
-function isWithdrawal(part) {
-  if (uncertainIntent.some(pattern => pattern.test(part))) return false;
-  const statement = part.replace(/[吧呗啊呀哦啦嘛]+$/, '').trim();
-  const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(statement);
-  if (!match) return false;
-  const target = match[2].trim().replace(/^了|了$/g, '').trim();
-  if (!target) return true;
-  if (match[1] === '取消授权') return false;
-  // End at a complete authorization object. A following status, condition
-  // or reported outcome is not a modifier, even if it contains another noun.
-  if (/^(?:刚才|之前|上次)?(?:这个|那个|这条|那条)$/.test(target)) return true;
-  const object = /^(.*?)(授权|许可|批准|申请|指令|请求)$/u.exec(target);
-  if (!object) return false;
-  // A relative clause modifies the target, even when it describes failure.
-  // Without 的, require a name or a task, not an outcome followed by a
-  // second predicate (撤回授权失败后重新申请).
-  const modifier = object[1].trim();
-  // Inspect the entire modifier before discarding the possessive. In
-  // 已经批准的授权 and 未批准的授权, 批准 is a verb, not a second object.
-  const clause = modifier.replace(/\s+/gu, '').replace(/^(?:已经|已|未)批准的/u, '');
-  if (/授权|许可|批准|申请|指令|请求/u.test(clause)) return false;
-  const predicate = clause.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
-  if (/^(?:不?是|非|不?属于|不?代表|不必|不需|不用|无需|无须|需|要|必须|须|应|得|经|可以|不能|不可|不?允许)/u.test(predicate)) return false;
-  if (/^(?:(?:没有|没|未|已|不)?(?:获|经|得|取得|征得|拿到)|没有)/u.test(predicate)) return false;
-  const name = modifier.slice(modifier.lastIndexOf('的') + 1).trim();
-  if (!name || /^(?:…|该|本次|刚才|上次|之前|这次|原|[a-zA-Z0-9_-]+)$/.test(name)) return true;
-  if (isObject(name)) return true;
+// Keep a restraint separate from the permission to look up a receipt.
+// "statement" reports on withdrawal itself, while "unclear" names a
+// possible target but cannot establish which operation the user meant.
+function classifyWithdrawal(part) {
+  const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(part.trim());
+  if (!match) return null;
+  const target = match[2].trim().replace(/[吧呗啊呀哦啦嘛]+$/, '').replace(/^了|了$/g, '').trim();
+  const uncertainTarget = uncertainIntent.some(pattern => pattern.test(part));
+  if (!target) return uncertainTarget ? 'unclear' : 'confirmed';
+  if (match[1] === '取消授权') return 'statement';
+  if (/^(?:刚才|之前|上次)?(?:这个|那个|这条|那条)$/.test(target)) return 'confirmed';
+
+  const object = /^(.*?)(授权|许可|批准|申请|指令|请求)(?:[吗呢？?]+)?$/u.exec(target);
+  if (!object) return 'statement';
+  const modifier = object[1].replace(/\s+/gu, '');
+  // A completed object followed by a predicate is a status report, not a
+  // second request. A verb immediately before 的 belongs to the target.
+  if (/^(?:授权|许可|批准|申请|指令|请求)(?!的)/u.test(modifier)) return 'statement';
+  if (uncertainTarget) return 'unclear';
+  if (!modifier) return 'confirmed';
+
+  const predicate = modifier.replace(/^(?:还|仍然?|并|也|都|再|先|本来|已经|尚|曾经|根本)+/u, '');
+  if (/^(?:不是|非|不?属于|不?代表|是)/u.test(predicate)) return 'statement';
+  const requirement = /^(?:不必|不需(?:要)?|不用|无需|无须|需要?|要求?|必须|须|应当?|可以|不能|不可|不?允许|(?:没有|没|未|已|不)?(?:获得?|经|得到?|取得|征得|拿到)|没有)(.*)$/u.exec(predicate);
+  if (requirement) {
+    const complement = requirement[1];
+    // Contrast a possessive approval requirement with a relative clause:
+    // 需要老板的批准 vs 需要续费的授权. Do not infer permission from the latter.
+    const possessive = /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u;
+    if (!complement.endsWith('的') || possessive.test(complement)) return 'statement';
+    return 'unclear';
+  }
+  if (/(?:失败|报错|过期|驳回|延期|作废|超时)后|^(?:失败|已取消|拒绝|已被)$/u.test(modifier)) return 'statement';
+  if (/授权|许可|批准|申请|指令|请求/u.test(modifier) && !/(?:授权|许可|批准|申请|指令|请求)的/u.test(modifier)) return 'statement';
+
+  const name = modifier.slice(modifier.lastIndexOf('的') + 1);
+  if (!name || /^(?:…|该|本次|刚才|上次|之前|这次|原|[a-zA-Z0-9_-]+)$/.test(name)) return 'confirmed';
+  if (isObject(name)) return 'confirmed';
   const task = /^(.*?)(修复|改造|上线|发版|发布|执行|部署|修改|开发|测试|迁移|同步|退款|续费|导入|导出)$/u.exec(name);
-  if (!task) return false;
-  const subject = task[1];
-  return !subject || /^(?:自动|手动|批量|定时|…)$/.test(subject) || isObject(subject);
+  if (task && (!task[1] || /^(?:自动|手动|批量|定时|…)$/.test(task[1]) || isObject(task[1]))) return 'confirmed';
+  return 'unclear';
 }
 
 function isPause(part) {
@@ -125,9 +135,6 @@ const aspect = /[了过着呢完中]|正在|已经|成功|结束|完毕/;
 
 function ambiguous(clause, index, clauses) {
   if (!clause) return true;
-  // A restrictive statement may name a disallowed target. Preserve genuine
-  // uncertainty and aspect, but do not treat the target as a new command.
-  if (isWithdrawal(clause)) return aspect.test(clause) || reported.test(clause);
   if (uncertain.some(pattern => pattern.test(clause))) return true;
   const subject = index === 0 && clauses.length === 2 ? symptom.exec(clause) : null;
   const clearance = permission.exec(clause);
@@ -211,7 +218,7 @@ function latest(input, snapshots) {
 export function assess(input, trustedFacts = []) {
   const validation = validate(input);
   if (!validation.ok) return validation;
-  const { action, inferred, repairOnly, combined } = interpret(input.intent);
+  const { action, inferred, repairOnly, combined, blockLookup } = interpret(input.intent);
   const state = latest(input, trustedFacts);
   const restrictions = new Set(inferred);
   const block = reason => restrictions.add(reason);
@@ -290,6 +297,6 @@ export function assess(input, trustedFacts = []) {
     // Only withdrawal from the parsed text can refer back to the original
     // request. A caller-supplied restriction alone cannot authorize a lookup.
     reconcile: receipt === 'unknown' && state?.current === true && state.mayReconcile === true &&
-      operationKey !== null && (action === 'withdraw' || inferred.includes('revoked') || bound),
+      operationKey !== null && !blockLookup && (action === 'withdraw' || bound),
   };
 }
