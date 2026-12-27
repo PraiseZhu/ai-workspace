@@ -21,7 +21,7 @@ test('SC5 contract outputs required fields, mode C expected_events, deterministi
 
     assert.equal(c1.shot, 'S06');
     assert.equal(typeof c1.contract_sha256, 'string');
-    assert.equal(c1.contract_sha256.length, 64);
+    assert.equal(c1.contract_sha256, 'bf178b559438a186a808c4a1532b8b19dff01f7f48ea64dfd136f9c49c1fed71');
     assert.equal(c1.contract_sha256, c2.contract_sha256);
 
     assert.equal(typeof c1.action_by_sec, 'number');

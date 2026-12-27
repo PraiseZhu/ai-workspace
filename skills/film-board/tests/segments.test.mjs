@@ -49,6 +49,9 @@ test('定稿底稿绑定完整导出，不覆盖 direction 或改写 schema 1', 
   const exported = exportShots(script,frames,3);
   const [base] = exported.shots;
   assert.equal(exported.schema,1);
+  assert.equal('last_image' in base.targets, false);
+  const pair = [{ images:[...frames[0].images, { file:'end.png' }] }];
+  assert.equal(exportShots(script,pair,3).shots[0].targets.last_image, 'end.png');
   assert.deepEqual([base.id,base.mode,base.version,base.targets.hero_image],['rain','C',3,'rain.png']);
   input.draft.base_digest = baseDigest(base);
   assert.equal(buildShot({ ...input,base }).director.make.camera,'track');

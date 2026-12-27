@@ -1,3 +1,4 @@
+import { endpointReference } from './qc-program.mjs';
 import { checkCrew } from './dispatch.mjs';
 import { hasLegacyDualQc, hasProduction } from './approvals.mjs';
 import { validateVoidRuling, evaluateHandCorrection, evaluateSameModelArbiter, loadQcPolicy } from './qc-policy.mjs';
@@ -620,7 +621,7 @@ const BASE_RULES = Object.freeze([
   '每张图上方白边印着 4 位编号，同一个条目的所有图编号相同；逐个条目抄下编号。',
   '每个条目独立判断，不按别的条目推测；有问题的条目数不固定，可能一个都没有。',
   '条目判不过就在 defects 里逐条写出缺陷（type 用下面的缺陷词表），pass 写 false；没有缺陷 defects 写 []、pass 写 true，两者必须一致。',
-  'answers 逐题作答，题目只针对本镜条目：每个条目单独按题目判断。pass 为 true 表示本镜条目都满足这道题的要求、禁止项没出现；为 false 表示有条目不满足，items 写出不满足的条目编号（至少一个），note 写依据。这一条只管 answers：items 里每个条目的缺陷照常逐个查、写进它自己的 defects，一个都不能省。',
+  'answers 逐题作答，除单独说明的记录题外，题目只针对本镜条目：每个条目单独按题目判断。pass 为 true 表示本镜条目都满足这道题的要求、禁止项没出现；为 false 表示有条目不满足，items 写出不满足的条目编号（至少一个），note 写依据。这一条只管 answers：items 里每个条目的缺陷照常逐个查、写进它自己的 defects，一个都不能省。',
   '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录）。',
 ]);
 
@@ -779,6 +780,7 @@ export function buildQuestions({
   shot,
   suspiciousItems = [],
   programQuestions = [],
+  endpointFiles = [],
   extraRules = [],
   pureBlackNoCharacter = false,
 }) {
@@ -839,6 +841,12 @@ export function buildQuestions({
         question: '本镜纯黑过场与转场衔接是否平滑自然，没有转场破绽或画面跳变？',
       });
     }
+  }
+  if (endpointFiles.length) {
+    add({
+      source: 'endpoints', kind: 'record',
+      question: `对照 ${endpointFiles.join('、')}（分镜图｜出片对应帧｜差异热图），构图和主体位置是否一致？只记录，一致填 true，不一致填 false，items 留空，note 按图名写依据。`,
+    });
   }
   return {
     schema: VISION_SCHEMA,
@@ -1019,6 +1027,40 @@ export function transitionFrames({ frameCount, fps, cuts = [], windowSec = 0.5 }
     for (let f = c - half; f < c + half; f += 1) if (f >= 0 && f < frameCount) set.add(f);
   }
   return [...set].sort((a, b) => a - b).map((f) => ({ frame: f, reasons: ['transition'], zoom: false }));
+}
+
+function endpointTriptych(ref, actual) {
+  const { width, height } = actual;
+  const heat = createImage(width, height, 0);
+  for (let i = 0; i < heat.data.length; i += 3) {
+    let delta = 0;
+    for (let c = i; c < i + 3; c++) delta += Math.abs(actual.data[c] - ref.data[c]);
+    heat.data[i] = Math.min(255, delta);
+    heat.data[i + 1] = Math.max(0, Math.min(255, delta - 255));
+  }
+  const strip = createImage(width * 3, height);
+  [ref, actual, heat].forEach((img, i) => pasteImage(strip, img, width * i, 0));
+  return strip;
+}
+
+function writeEndpointImages(stageDir, dir, contract, decoded, program, input) {
+  const files = [];
+  if (program?.input?.sha256 !== input.sha256) return files;
+  for (const side of ['first', 'last']) {
+    const match = program.endpoints?.[side];
+    const image = side === 'first' ? contract.targets?.hero_image
+      : contract.frames === 'first_last' && contract.targets?.last_image;
+    if (!image || match?.image !== image || !Number.isInteger(match.best_frame) ||
+        match.best_frame < 0 || match.best_frame >= decoded.frameCount) continue;
+    const path = resolve(dir, image);
+    if (!existsSync(path) || sha256File(path) !== match.sha256) continue;
+    const actual = frameImage(decoded, match.best_frame);
+    const ref = endpointReference(path, actual.width, actual.height);
+    const name = `reference-endpoint-${side}.png`;
+    writePng(join(stageDir, name), endpointTriptych(ref, actual));
+    files.push(name);
+  }
+  return files;
 }
 
 function frameImage(decoded, f) {
@@ -1283,6 +1325,8 @@ export function buildQcPack({
             '每页 page-XX.png 按从左到右、从上到下放 6 格（slot 1–6），每格一个条目，格子上方白边印该条目的编号；条目按时间顺序排列。',
             '带 <条目>-1 到 -4 的条目另有 2×2 放大图，编号与该格相同。',
           ];
+    const endpointFiles = kind === 'video'
+      ? writeEndpointImages(stageDir, dir, contract, decodedVideo, programReport?.data, inputs[0]) : [];
     const questions = buildQuestions({
       packId,
       kind,
@@ -1291,6 +1335,7 @@ export function buildQcPack({
       shot,
       suspiciousItems: suspiciousIds,
       programQuestions,
+      endpointFiles,
       extraRules: pageRule,
       pureBlackNoCharacter: pureBlackNoChar,
     });
@@ -1323,6 +1368,7 @@ export function buildQcPack({
       canary: { item_id: keyItems.find((k) => k.source === 'canary').id, ...keyItems.find((k) => k.source === 'canary').canary },
       items: keyItems,
       question_ids: questions.questions.map((q) => q.id),
+      ...(endpointFiles.length && { endpoint_question: questions.questions.find(q => q.kind === 'record' && q.source === 'endpoints').id }),
       question_sources: Object.fromEntries(questions.questions.map((q) => [q.id, q.source])),
       // 新包要求答「不过」时写出 items（哪些条目不满足），合成结论时据此去掉只因对照图答「不过」的题
       answer_items: true,
@@ -1441,6 +1487,7 @@ function schemaErrors(report, key) {
       const answered = new Map(report.answers.filter((a) => a && typeof a === 'object').map((a) => [a.id, a]));
       for (const q of qids) {
         const a = answered.get(q);
+        if (q === key.endpoint_question) continue;
         if (!a) errors.push(`缺少题目回答：${q}`);
         else if (typeof a.pass !== 'boolean') errors.push(`题目 ${q} 的 pass 必须是 true/false`);
         else if (key.answer_items) {
@@ -2224,6 +2271,12 @@ export function synthesizeReport({
       }
     }
     for (const a of vision.answers || []) {
+      if (a?.id === k.endpoint_question && k.endpoint_question) {
+        if (r !== voided?.target && typeof a.pass === 'boolean') {
+          (base.endpoints ??= []).push({ route: r.route, question: a.id, pass: a.pass, note: a.note || '' });
+        }
+        continue;
+      }
       if (a?.pass !== false) continue;
       if (!(k.question_ids || []).includes(a.id)) continue;
       // 题目只算本镜条目：答「不过」写了 items 的，只留本镜条目；全是对照图的，这道题不进本镜结论（对照图另由 CANARY_MISSED 判）。

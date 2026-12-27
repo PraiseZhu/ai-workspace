@@ -84,8 +84,11 @@ export function exportShots(script, frames, version) {
     return { act: 1, title: action, shot_type: 'medium', camera: 'static', mode: 'A',
       hands_visible: false, face_closeup: false, camera_move: false, owner: '',
       props: [], must_keep: [], intentional: [], expected_events: [],
-      targets: { hero_image: frames[i].images[0].file, avg_luma: null, warmth_rb: null, palette: [] },
-      ...direction, id, scene, version, frames: frames[i].images.length > 1 ? 'first_last' : 'first',
+      ...direction,
+      targets: { hero_image: frames[i].images[0].file, avg_luma: null, warmth_rb: null, palette: [],
+        ...direction.targets,
+        ...(frames[i].images.length > 1 ? { last_image: frames[i].images.at(-1).file } : {}) },
+      id, scene, version, frames: frames[i].images.length > 1 ? 'first_last' : 'first',
       start_sec: start / 1000, end_sec: cursor / 1000, duration_sec: seconds };
   }) };
 }

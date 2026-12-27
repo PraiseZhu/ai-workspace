@@ -316,3 +316,20 @@ export function writeGrayPng(outPath, width, height, grayBuffer) {
   }
   return abs;
 }
+
+// 灰度图案无色度抽样误差。首尾窗口之间用反色构图隔开。
+export function makeEndpointClip(dir, delay = 0) {
+  const videoPath = ensureParent(resolve(dir, 'ends-' + delay + '.mkv'));
+  const reference = resolve(dir, 'start.png');
+  const last = resolve(dir, 'end.png');
+  const other = resolve(dir, 'other.png');
+  const pattern = 'drawbox=x=0:y=0:w=80:h=90:color=white:t=fill';
+  const source = 'color=black:s=160x90:r=24:d=1';
+  for (const [path, filter] of [[reference, pattern], [last, pattern + ',vflip,hflip'], [other, 'null']]) {
+    runFfmpegCommand('ffmpeg', ['-v','error','-y','-f','lavfi','-i',source,'-vf',filter,'-frames:v','1',path]);
+  }
+  runFfmpegCommand('ffmpeg', ['-v','error','-y','-f','lavfi','-i',source,
+    '-vf', pattern + ":enable='eq(n," + delay + ")',drawbox=x=80:y=0:w=80:h=90:color=white:t=fill:enable='eq(n,21)'",
+    '-c:v','ffv1',videoPath]);
+  return { videoPath, reference, last, other };
+}

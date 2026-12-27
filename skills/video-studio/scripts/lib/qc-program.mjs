@@ -6,6 +6,7 @@ import { buildLineageIndex, readOrders } from './audit.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
 import {
+  runFfmpegCommand,
   decodeFramesRgb,
   decodeImageGrayFloat,
   decodeImageRgb,
@@ -947,6 +948,7 @@ export function runProgramQc({
   expectedAudioOnsetSec,
   expectedFrames,
   thresholdsPath,
+  measureEndpoints = true,
   env = process.env,
   configPath,
 } = {}) {
@@ -1012,6 +1014,7 @@ export function runProgramQc({
   const suspiciousFrameSet = new Set();
   const visionQuestions = [];
   const uncalibratedItems = [];
+  let endpoints;
   let inputInfo = {};
   const kind = videoPath ? 'video' : 'keyframe';
 
@@ -1252,6 +1255,11 @@ export function runProgramQc({
       }
     }
 
+    if (measureEndpoints && shot) {
+      const sample = decoded.width === 160 ? decoded : decodeFramesRgb(absVideo, { width: 160 });
+      endpoints = measureShotEnds(sample, filmDir, contract, thresholds.endpoints, thresholdSource, role);
+    }
+
     // Video ref_stats
     const vidRgbStats = computeRgbStatsFromBuffer(decoded.buffer, decoded.frameCount);
     const refEval = evaluateRefStats(vidRgbStats, refLuma, refWarmth, thresholds.ref_stats, {
@@ -1377,6 +1385,7 @@ export function runProgramQc({
     kind,
     contract_sha256: contract?.contract_sha256 || null,
     input: inputInfo,
+    ...(endpoints && { endpoints }),
     calibration: anyUncalibrated ? 'uncalibrated' : 'calibrated',
     uncalibrated: anyUncalibrated,
     threshold_source: thresholdSource,
@@ -1404,5 +1413,99 @@ export function runProgramQc({
   return {
     report,
     output_path: writtenPath,
+  };
+}
+
+// 8×8 局部窗口，8 位灰度；边缘不足一块时按实际像素数计算。
+export function ssimGray(a, b) {
+  const { width, height } = a;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+      width !== b.width || height !== b.height ||
+      [a, b].some(img => img.pixels.length !== width * height)) {
+    throw new RangeError('SSIM 需要两张同尺寸的灰度图');
+  }
+  const c1 = (255 * 0.01) ** 2;
+  const c2 = (255 * 0.03) ** 2;
+  let total = 0;
+  for (let y = 0; y < height; y += 8) {
+    for (let x = 0; x < width; x += 8) {
+      let n = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
+      for (let j = y; j < Math.min(height, y + 8); j++) {
+        for (let i = x; i < Math.min(width, x + 8); i++) {
+          const k = j * width + i;
+          const u = a.pixels[k], v = b.pixels[k];
+          n++;
+          sx += u; sy += v; xx += u * u; yy += v * v; xy += u * v;
+        }
+      }
+      const mx = sx / n, my = sy / n;
+      const luminance = (2 * mx * my + c1) / (mx * mx + my * my + c1);
+      const structure = (2 * (xy / n - mx * my) + c2) /
+        (xx / n - mx * mx + (yy / n - my * my) + c2);
+      total += n * luminance * structure;
+    }
+  }
+  return Math.max(0, Math.min(1, total / (width * height)));
+}
+
+// 与出包共用居中裁切口径，先铺满画幅，再去掉超出的两边。
+export function endpointReference(path, width, height) {
+  const filter = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}:exact=1`;
+  const { stdout } = runFfmpegCommand('ffmpeg', [
+    '-v', 'error', '-xerror', '-i', path, '-frames:v', '1', '-vf', filter,
+    '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-',
+  ], { encoding: null });
+  if (stdout.length !== width * height * 3) throw new Error('参考图解码尺寸不符');
+  return { width, height, data: stdout };
+}
+
+function grayFrame(data, width, height) {
+  const pixels = new Uint8Array(width * height);
+  for (let i = 0, j = 0; i < pixels.length; i++, j += 3) {
+    pixels[i] = Math.round(data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114);
+  }
+  return { width, height, pixels };
+}
+
+function measureShotEnds(decoded, dir, contract, limits, source, role) {
+  const { width, height, buffer, frameBytes, frameCount } = decoded;
+  const strict = contract.mode === 'C' || role === 'interpolate';
+  function compare(image, last) {
+    if (!image) return { status: 'no_reference' };
+    const path = resolve(dir, image);
+    let reference, sha256;
+    try {
+      sha256 = sha256File(path);
+      reference = endpointReference(path, width, height).data;
+    } catch {
+      return { status: 'reference_unavailable', image };
+    }
+    const gray = grayFrame(reference, width, height);
+    const ref = computeRgbStatsFromBuffer(reference);
+    let best;
+    // 同分优先离本端最近的一帧。
+    for (let offset = 0; offset < Math.min(12, frameCount); offset++) {
+      const index = last ? frameCount - 1 - offset : offset;
+      const rgb = buffer.subarray(index * frameBytes, (index + 1) * frameBytes);
+      const score = ssimGray(gray, grayFrame(rgb, width, height));
+      if (!best || score > best.ssim) best = { ssim: score, index, offset, rgb };
+    }
+    const actual = computeRgbStatsFromBuffer(best.rgb);
+    const luma = Math.abs(actual.avg_luma - ref.avg_luma) / Math.max(ref.avg_luma, 1e-6);
+    const warmth = Math.abs(actual.warmth_rb - ref.warmth_rb);
+    const minScore = strict ? limits.strict_ssim : last ? limits.last_ssim : limits.first_ssim;
+    const maxOffset = strict ? 0 : last ? limits.last_max_offset : limits.first_max_offset;
+    return {
+      status: 'measured', image, sha256, best_frame: best.index, from_end: frameCount - 1 - best.index,
+      ssim: best.ssim, luma_rel_diff: luma, warmth_diff: warmth,
+      threshold_source: source, threshold: { min_ssim: minScore, max_offset: maxOffset,
+        max_luma_rel_diff: limits.luma_rel_tolerance, max_warmth_diff: limits.warmth_rb_abs_tolerance },
+      within: best.ssim >= minScore && best.offset <= maxOffset &&
+        luma <= limits.luma_rel_tolerance && warmth <= limits.warmth_rb_abs_tolerance,
+    };
+  }
+  return {
+    first: compare(contract.targets?.hero_image, false),
+    last: compare(contract.frames === 'first_last' && contract.targets?.last_image, true),
   };
 }

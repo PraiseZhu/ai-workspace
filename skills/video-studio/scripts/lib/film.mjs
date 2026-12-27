@@ -516,6 +516,7 @@ function normalizeAdoptedShot(raw, index, prevEndSec, { warmthUnit = null } = {}
     intentional: Array.isArray(raw.intentional) ? raw.intentional : [],
     targets: {
       hero_image: raw.hero_image ?? raw.targets?.hero_image ?? '',
+      ...(raw.targets?.last_image ? { last_image: raw.targets.last_image } : {}),
       avg_luma: raw.avg_luma ?? raw.targets?.avg_luma ?? null,
       warmth_rb: null,
       palette: Array.isArray(raw.palette)
