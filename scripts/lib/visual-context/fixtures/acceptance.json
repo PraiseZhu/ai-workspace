@@ -1,0 +1,166 @@
+{
+  "regular": [
+    {
+      "id": "R01",
+      "task": "analysis",
+      "stage": "design",
+      "type": "method",
+      "intent": "consult"
+    },
+    {
+      "id": "R02",
+      "task": "design",
+      "stage": "design",
+      "type": "method",
+      "intent": "draft"
+    },
+    {
+      "id": "R03",
+      "task": "midjourney",
+      "stage": "image",
+      "type": "sref",
+      "intent": "draft"
+    },
+    {
+      "id": "R04",
+      "task": "kit",
+      "stage": "image",
+      "type": "combo",
+      "intent": "draft"
+    },
+    {
+      "id": "R05",
+      "task": "reference",
+      "stage": "image",
+      "type": "method",
+      "intent": "draft"
+    },
+    {
+      "id": "R06",
+      "task": "film-cast",
+      "stage": "image",
+      "type": "method",
+      "intent": "draft"
+    },
+    {
+      "id": "R07",
+      "task": "film-board",
+      "stage": "board",
+      "type": "method",
+      "intent": "draft"
+    },
+    {
+      "id": "R08",
+      "task": "prompt",
+      "stage": "image",
+      "type": "prompt",
+      "intent": "draft"
+    },
+    {
+      "id": "R09",
+      "task": "film-roll",
+      "stage": "board",
+      "type": "method",
+      "intent": "execute"
+    },
+    {
+      "id": "R10",
+      "task": "video-studio",
+      "stage": "video",
+      "type": "video_prompt",
+      "intent": "draft"
+    },
+    {
+      "id": "R11",
+      "task": "render",
+      "stage": "render",
+      "type": "method",
+      "intent": "draft"
+    },
+    {
+      "id": "R12",
+      "task": "sound",
+      "stage": "sound",
+      "type": "method",
+      "intent": "draft"
+    },
+    {
+      "id": "R13",
+      "task": "qc",
+      "stage": "qc",
+      "type": "-",
+      "intent": "draft"
+    },
+    {
+      "id": "R14",
+      "task": "repair",
+      "stage": "board",
+      "type": "method",
+      "intent": "draft"
+    },
+    {
+      "id": "R15",
+      "task": "feedback",
+      "stage": "feedback",
+      "type": "-",
+      "intent": "draft"
+    },
+    {
+      "id": "R16",
+      "task": "bypass",
+      "stage": "other",
+      "type": "-",
+      "intent": "draft"
+    }
+  ],
+  "boundary": [
+    {
+      "id": "B1",
+      "scenario": "同代同引用"
+    },
+    {
+      "id": "B2",
+      "scenario": "跨项目拒绝"
+    },
+    {
+      "id": "B3",
+      "scenario": "撤销清空"
+    },
+    {
+      "id": "B4",
+      "scenario": "坏索引"
+    },
+    {
+      "id": "B5",
+      "scenario": "有源无源"
+    },
+    {
+      "id": "B6",
+      "scenario": "未知模型"
+    },
+    {
+      "id": "B7",
+      "scenario": "卡片指令"
+    },
+    {
+      "id": "B8",
+      "scenario": "禁用候选"
+    },
+    {
+      "id": "B9",
+      "scenario": "锁定套装"
+    },
+    {
+      "id": "B10",
+      "scenario": "渲染"
+    },
+    {
+      "id": "B11",
+      "scenario": "咨询开拍"
+    },
+    {
+      "id": "B12",
+      "scenario": "回执重放"
+    }
+  ]
+}
