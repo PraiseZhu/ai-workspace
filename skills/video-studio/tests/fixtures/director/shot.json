@@ -1,0 +1,15 @@
+{
+  "base": {"id":"rain","mode":"A","camera":"low","version":1,"title":"雨夜追逐"},
+  "direction": {"style":"湿地冷光","generation":"g1","constraints":["保留脚步声"],"policy":"v1"},
+  "draft": {
+    "shot":"rain","revision":1,
+    "goal":"观众看清鞋底触地引起水花","risk":"物性",
+    "before":"鞋悬于水面","trigger":"鞋底落地","response":"积水向外溅","after":"涟漪散开",
+    "must":["落脚后才有水花"],"free":["雨滴密度"],"avoid":["水花抢先"],
+    "depends_on":["shoe"],"method":"物性","reason":"最易丢失接触因果"
+  },
+  "capability":"tested-v1",
+  "original":{"revision":1,"picture":"v1.mov","mix":"v1.wav"},
+  "mapping":{"cut":20,"end":80,"source":12,"fps":24,"sourceFps":30,"speed":2},
+  "deviation":{"frame":24,"observed":"落脚前溅水"}
+}

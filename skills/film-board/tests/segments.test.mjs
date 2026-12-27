@@ -37,3 +37,21 @@ test('segments 预览可跨制作段，不允许漏镜、重复、乱序，跨�
   frames[2].images[1].final = false;
   assert.throws(() => validateFrames(segments, frames), /未定稿/);
 });
+
+test('定稿底稿绑定完整导出，不覆盖 direction 或改写 schema 1', async () => {
+  const { exportShots } = await import('../scripts/lib/segments.mjs');
+  const { baseDigest,buildShot } = await import('../../video-studio/scripts/lib/director-shot.mjs');
+  const { readFileSync } = await import('node:fs');
+  const input = JSON.parse(readFileSync(new URL('../../video-studio/tests/fixtures/director/shot.json',import.meta.url)));
+  const script = { shots:[{ id:'rain',scene:'桥',seconds:2,action:'一步',
+    direction:{ mode:'C',camera:'track',id:'other',version:0 } }] };
+  const frames = [{ images:[{ file:'rain.png' }] }];
+  const exported = exportShots(script,frames,3);
+  const [base] = exported.shots;
+  assert.equal(exported.schema,1);
+  assert.deepEqual([base.id,base.mode,base.version,base.targets.hero_image],['rain','C',3,'rain.png']);
+  input.draft.base_digest = baseDigest(base);
+  assert.equal(buildShot({ ...input,base }).director.make.camera,'track');
+  assert.deepEqual(exported,exportShots(script,frames,3));
+  assert.throws(() => buildShot({ ...input,base:exportShots(script,frames,4).shots[0] }),/版本/);
+});
