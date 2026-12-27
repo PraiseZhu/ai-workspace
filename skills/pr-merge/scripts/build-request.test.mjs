@@ -11,8 +11,19 @@ const MIVO_REPO = 'xindong/mivo-canvas-plugin'
 
 // 测试替身 gh：prs 按 "owner/repo#n" 给出 PR 信息；calls 记下每次调用的参数
 function fakeGh({ prs = {} } = {}) {
-  const gh = (args) => {
+  const gh = (args, repo) => {
     gh.calls.push(args)
+    if (args[1] === 'graphql') {
+      assert.match(args.at(-1), /baseRef \{ name target \{ oid/)
+      const number = /pullRequest\(number:(\d+)\)/.exec(args.at(-1))[1]
+      const pr = prs[repo + '#' + number]
+      return JSON.stringify({ data: { repository: { pullRequest: {
+        author: { login: pr.login }, state: pr.state.toUpperCase(), headRefOid: pr.head, baseRefOid: 'b'.repeat(40),
+        baseRefName: pr.base.ref, baseRef: { name: pr.base.ref, target: { oid: pr.base.sha } },
+        body: pr.body, isDraft: args.at(-1).includes('isDraft') ? pr.draft : undefined,
+        merged: pr.merged, mergeCommit: { oid: pr.merge },
+      } } } })
+    }
     const m = args[1].match(/^repos\/(.+)\/pulls\/(\d+)$/)
     if (!m) throw new Error(`unexpected gh ${args.join(' ')}`)
     return JSON.stringify(prs[`${m[1]}#${m[2]}`] ?? { login: 'PraiseZhu', state: 'open', merged: false, head: HEAD })
@@ -443,7 +454,7 @@ test('#192 SC1/SC2 build-request 读取走 Praise Merge；mergeStateStatus/merge
   assert.equal(seen[6].env.GH_TOKEN, 'Praise Merge-PraiseZhu-token')
 })
 
-test('无检查例外仅覆盖同一 PR 当前版本，撤回后不再列入直接合并', () => {
+test('无检查例外即使提交匹配也不能靠自填章程放行', () => {
   const repo = 'example/demo'
   const entry = { action: 'no-ci', repo, target: repo + '#1' }
   const charter = { merge: { auto_request: true, bases: ['main'] }, conflict: { same_file: 'serial' },
@@ -456,8 +467,48 @@ test('无检查例外仅覆盖同一 PR 当前版本，撤回后不再列入直�
     fullTests: true, independentReview: true, e2e: true }
   const run = head => buildRequest(input([{ repo, number: 1,
     exception: { root: repo + '#2', action: entry.action, head, evidence } }]), { gh: fakeGh(), charterGh })
-  assert.match(run(HEAD).direct[0].basis, /第1条/)
+  assert.equal(run(HEAD).direct.length, 0)
   assert.equal(run('b'.repeat(40)).direct.length, 0)
   comments.push({ user: 'test', body: '收回授权' })
   assert.equal(run(HEAD).direct.length, 0)
+})
+
+test('派发和接管后重新读取 PR，换分支、任务或提交均退回', () => {
+  const repo = 'example/demo'
+  const scope = { root: repo + '#3', task: repo + '#2', base: 'main', head: HEAD }
+  const pr = { login: 'PraiseZhu', state: 'open', merged: false, draft: false,
+    head: HEAD, base: 'main', body: '任务 issue：' + scope.task }
+  const run = patch => buildRequest(input([{ repo, number: 1, scope }]), {
+    gh: fakeGh({ prs: { [repo + '#1']: { ...pr, ...patch } } }),
+  })
+  assert.equal(run({}).direct.length, 1)
+  for (const patch of [{ draft: true }, { base: 'release' }, { head: 'b'.repeat(40) },
+    { body: '任务 issue：example/demo#7' }, { body: pr.body + '\n' + pr.body }]) {
+    assert.match(run(patch).returned[0].reason, /重新核实/)
+  }
+})
+
+test('恢复直接请求只引用当前目标的实测记录，不改变授权或伙伴协议', () => {
+  const repo = 'PraiseZhu/ai-workspace'
+  const base = { ref: 'integration/sample', sha: 'b'.repeat(40) }
+  const evidence = { version: 1, repo, pr: 1, head: HEAD, base, tested: { kind: 'head', sha: HEAD } }
+  const review = { evidence, target: base, status: 'completed', conclusion: 'success' }
+  const run = (extra, changes = {}) => buildRequest(input([{ repo, number: 1, ...extra }]), {
+    gh: fakeGh({ prs: { [repo + '#1']: { login: 'PraiseZhu', state: 'open', head: HEAD, base, ...changes } } }),
+  })
+  const scope = { root: repo + '#3', task: repo + '#2', base: base.ref, head: HEAD }
+  const current = { body: '任务 issue：' + scope.task, draft: false }
+  assert.deepEqual(run({ review, scope }, current).direct[0].review.evidence, evidence)
+  for (const patch of [{ draft: true }, { draft: undefined }, { body: '任务 issue：example/demo#7' }, { base: { ...base, ref: 'main' } }]) {
+    assert.match(run({ review, scope }, { ...current, ...patch }).returned[0].reason, /重新核实/)
+  }
+  assert.equal(run({}).direct[0].review, undefined)
+  assert.deepEqual(run({ review }).direct[0].review.evidence, evidence)
+  assert.equal(run({ review }, { base: { ...base, ref: 'main' } }).direct[0].review.evidence, null)
+  assert.equal(run({ review }, { base: { ...base, sha: 'c'.repeat(40) } }).direct[0].review.evidence, null)
+  assert.equal(run({ review: { ...review, conclusion: null } }).direct[0].review.evidence, null)
+  assert.equal(run({ review, lead_verdict: { verdict: '通过', head: HEAD } }, { head: base.sha }).direct.length, 0)
+  assert.equal(run({ review }, { merged: true, merge: base.sha }).returned[0].mergedSha, base.sha)
+  const partner = buildRequest(input([{ repo: MIVO_REPO, number: 1, review }]), { gh: fakeGh() })
+  assert.deepEqual(partner.request.prs, [{ repo: MIVO_REPO, number: 1, head_sha_at_auth: HEAD }])
 })

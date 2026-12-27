@@ -19,6 +19,7 @@
 // 范围判定（#114）：在子 issue「范围」里或命中仓库卡 always_allowed 的通过；范围外但 PR 正文「范围对照」写了说明且不撞车的自动放行，
 // 可能撞车（兄弟未关闭子 issue 范围 / 同仓其他开着的任务 PR / 仓库卡 hot_files，或读不到数据时）记 judgement 交 lead 判断；没写说明的不过。
 import { execFileSync, spawnSync } from 'node:child_process';
+import { reviewKnowledge } from './lib/knowledge-refresh.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
@@ -224,9 +225,13 @@ function formatScopeDetail({ outside, autoAllowed, judgement }, baseOkText) {
 }
 
 /** 判通过后的复核（#104，#114）：只看 PR 自己相对目标分支在 accepted..head 之间的新增改动。 */
-function recheck({ gh, checks, repo, ref, sections, prOwnFiles, pr, acceptedHead, actualHead, baseRef, baseSha, card, prBody, add }) {
+function recheck({ refresh, gh, checks, repo, ref, sections, prOwnFiles, pr, acceptedHead, actualHead, baseRef, baseSha, card, prBody, add }) {
   if (!SHA_RE.test(String(acceptedHead ?? ''))) throw new Error(`--stage recheck 要带 --accepted-head <40 位 sha>（当前：${acceptedHead}）`);
-  if (actualHead === acceptedHead) { add('unchanged', true, `PR 当前版本就是判通过的版本 ${acceptedHead.slice(0, 7)}`); return; }
+  if (actualHead === acceptedHead) {
+    Object.assign(refresh, { reason: '头提交未变', affected: [] });
+    add('unchanged', true, `PR 当前版本就是判通过的版本 ${acceptedHead.slice(0, 7)}`);
+    return;
+  }
   let cmp;
   try { cmp = gh(['api', `repos/${repo}/compare/${acceptedHead}...${actualHead}`]); } catch (err) {
     add('compare', false, `验收时的版本已不在分支上，需要整体重新验收（${String(err.message).slice(0, 80)}）`);
@@ -240,6 +245,14 @@ function recheck({ gh, checks, repo, ref, sections, prOwnFiles, pr, acceptedHead
   const acceptedBaseFiles = readBaseCompareFiles(gh, repo, baseRef, baseSha, acceptedHead);
   const own = filterRecheckOwnFiles({ comparedFiles: cmp.files, prOwnFiles, acceptedBaseFiles });
   const changed = own.files;
+  if (acceptedBaseFiles && cmp.files.length < 300 && acceptedBaseFiles.length < 300) {
+    const paths = f => [f.previous_filename, f.filename].filter(Boolean);
+    const previous = new Set(acceptedBaseFiles.flatMap(paths));
+    const current = new Set(prOwnFiles.flatMap(paths));
+    const withdrawn = cmp.files.filter(f => paths(f).some(path => previous.has(path) && !current.has(path)));
+    refresh.affected = [...new Set([...changed, ...withdrawn].flatMap(paths))];
+    refresh.reason = refresh.affected.length ? '补丁变化，重验关联项及原必测项' : '未发现自身补丁变化，保留原必测项';
+  }
   const syncNote = own.syncedCount > 0 ? `（已排除同步目标分支带进来的 ${own.syncedCount} 个文件）` : '';
 
   const scope = toScope(sectionText(sections, '范围'), ref);
@@ -290,6 +303,7 @@ export function checkPr({
   acceptedHead = null,
   cardsDir,
   repoDir = null,
+  knowledgeFile,
   governanceApproval = null,
   verifyTimeoutMs,
 }) {
@@ -348,6 +362,7 @@ export function checkPr({
       add('product_rules', false, '请修复产品规则或引用路径后复查：' + error.message);
     }
   }
+  const refresh = { reason: '影响未知，沿用完整复核', affected: null, upstream: null };
   // 已判通过的草稿在复查、转正式、合并前仍可能遇到上游补合。
   if (stage !== 'acceptance') {
     const records = selectChildEvents(readComments(gh, commentsPath(ref)), ref, ghAuthors(gh));
@@ -357,6 +372,7 @@ export function checkPr({
       const required = [...deps.hard, ...deps.after];
       const ready = required.every(d => selectDepStatus(gh, d, r => selectOpenTaskPrs(gh, r), deps.completed).ok);
       const review = ready && upstreamReview(gh, required, records, actualHead, pr);
+      if (review?.reviews) refresh.upstream = review.reviews.map(r => ({ versions: r.versions, fingerprint: r.head, ok: r.ok }));
       if (review !== null) add('upstream_review', Boolean(review?.ok), review?.ok ? '已复判' : '上游未合入、缺复判或要求修改后未更新提交并复测');
     }
   }
@@ -376,19 +392,34 @@ export function checkPr({
     }
     return result.judgement;
   }
+  function reviewIndex(issue, entries) {
+    if (knowledgeFile === undefined || !process.env.APPROVE_EXEC_SPECIALTY) return;
+    try {
+      const checked = reviewKnowledge({ file: knowledgeFile, ref, author: issue.user.login, role: 'lead',
+        head: actualHead, pr, upstream: p.base.sha, body: issue.body, entries });
+      const latest = gh(['api', `repos/${repo}/pulls/${pr}`]);
+      if (!productAuthor(p.user.login) || p.changed_files !== entries.length || latest.head.sha !== actualHead || latest.base.sha !== p.base.sha)
+        throw new Error('版本变化');
+      add('knowledge', checked.result.ok, JSON.stringify(checked.result));
+    } catch {
+      add('knowledge', false, '范围、版本或权限待核，保留开工基准');
+    }
+  }
   if (stage === 'recheck') {
     const entries = readPrFileEntries(gh, repo, pr);
     checkSelfRecord(gh, ref, repo, pr, p, entries, add);
-    const sections = splitSections(readIssue(gh, repo, number).body ?? '');
+    const issue = readIssue(gh, repo, number);
+    reviewIndex(issue, entries);
+    const sections = splitSections(issue.body ?? '');
     const pending = checkGovernance(entries, sections);
     add('pr_open', p?.state === 'open', `PR 状态 ${p?.state ?? '未知'}`);
     const judgement = recheck({
-      gh, checks, repo, ref, sections, prOwnFiles: entries, pr, acceptedHead, actualHead,
+      refresh, gh, checks, repo, ref, sections, prOwnFiles: entries, pr, acceptedHead, actualHead,
       baseRef: p?.base?.ref ?? null, baseSha: p?.base?.sha ?? null,
       card, prBody: String(p?.body ?? ''), add,
     }) ?? [];
     judgement.push(...pending);
-    return { ok: out.every((c) => c.ok), stage, ref, pr, head: actualHead, accepted_head: acceptedHead, checks: out, ...(judgement.length ? { judgement } : {}) };
+    return { ok: out.every((c) => c.ok), stage, ref, pr, head: actualHead, accepted_head: acceptedHead, refresh, checks: out, ...(judgement.length ? { judgement } : {}) };
   }
   if (stage === 'merge') {
     const ci = ciAllVerdict(checks, repo, pr);
@@ -427,6 +458,7 @@ export function checkPr({
   if (stage === 'ready') return { ok: out.every((c) => c.ok), stage, ref, pr, head: actualHead, checks: out };
 
   const issue = readIssue(gh, repo, number);
+  reviewIndex(issue, entries);
   const sections = splitSections(issue.body ?? '');
   const { parent, base_ref: declaredBase } = parseHeader(sections, repo);
   const openByRepo = new Map();
@@ -545,6 +577,7 @@ export function main(argv = process.argv.slice(2)) {
     const res = checkPr({
       gh: ghRunner(fixture, { owner: typeof args.owner === 'string' ? args.owner : undefined }),
       checks: ghChecksRunner(fixture),
+      knowledgeFile: args['knowledge-refresh'],
       ref: args.item,
       pr: Number(args.pr),
       head: typeof args.head === 'string' ? args.head : null,

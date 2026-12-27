@@ -7,6 +7,12 @@ description: 视频工坊终版技能：用镜头契约、贵步骤输入门禁�
 
 目标见 [PROJECT_GOAL.md](PROJECT_GOAL.md)，目录结构与下单说明见 [README.md](README.md)。模块细节见 [docs/film.md](docs/film.md)、[docs/contract.md](docs/contract.md)、[docs/orders.md](docs/orders.md)。
 
+## 开工、恢复与局部返修
+
+- 开工沿用原派工消息。导演登记并协调，制作按镜头契约在下单前核对门禁，验片员独立按 questions.json 输出 vision.json。每个收件人只用一个派工入口。用 `--prompt` 或兼容的 `--message` 补充任务，同文只送一次，冲突由原派单方合并后重试。任务文本不增加授权。
+- 恢复沿用派工回执和订单记录，不重复派工、不重复下单。授权和签名仍有效就不重复询问。范围指纹不符、签名失效或用户叫停时按原规则暂停，不能以局部返修绕过整片暂停。
+- 主控按同一镜头、同一版本一次汇总反馈，已结项无新证据不重开。局部返修只复核受影响镜头和前后衔接，其他获准且独立的镜头继续。保留开拍和成片两次方向验收、原签名与全片必验项。复用已有记录，不另发消息、调用模型、付费或上传。
+
 ## 用户叫停和恢复
 
 收到明确叫停，先在原片目录登记，再停止相关会话。只有用户明确恢复才登记恢复。把下面的变量换成实际片子目录、记录人和用户原话。
@@ -62,7 +68,33 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `budget pre --film <目录> [--json]` | 统计开拍前各版本目录 `receipts.jsonl` 已用生成任务次数（同一任务号去重、明确未受理不计），对比默认上限 60 次加验签加额，超上限退出码 `2` | 已实现 |
 | `standing check\|record\|revoke --film <目录> …` | 按片授权核对与依据登记/撤回：联合核对画风套装通道、已签外传白名单、开拍前额度或已签预算、暂停与撤回、意图清单授权原话及未知在途单，授权内退出码 `0`、授权外退出码 `2` 并写原因类别 | 已实现 |
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
+| `storage check\|reserve\|release\|status\|archive-plan\|archive-verify\|restore\|reclaim-preview\|reclaim-exec` | 工作卷空间峰值预检与并发原子预留、交付包与工程归档区分、独立回读与脱离工作目录恢复索引、验收后工作副本预览与幂等回收 | 已实现（#752），见 [docs/accept.md](docs/accept.md) |
 | `dispatch <lead\|make\|qc> --film <目录> [--prompt <任务正文>] [--json]`、`dispatch record --film <目录> --role <角色> --receipt <回执>` | 输出该角色的派工模板（只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`）；派完用会话读回登记到 `workers.jsonl`，路由不符或 `managed_by` 为空退出码 `2`，没登记的执行者被视频对账报 `worker_unregistered` | 已实现（子 13），见 [README.md](README.md) |
+
+## 工作卷空间预检与验收后回收
+
+### 检查顺序
+
+实际写入入口（`init`、`adopt`、`order add|collect|trim|upgrade`、`render`、`assemble`）在写盘或登记付费单前统一执行同一套工作卷预检：
+
+1. **探测实际工作卷与共享容量池**：取卷可用配额与共享容量池（如 APFS 容器）可用空间中的较小者。
+2. **核对并发预留与保底**：扣除其他在途任务未落盘预留和策略保底（`storage-policy.json`、`local-values.json` `storage` 段或 `--min-free-gb` 可配），核对当前峰值写入（素材、并行帧、编码、分卷、校验和恢复临时峰值）是否放得下。
+3. **原子预留与重查**：通过后原子写入预留记录；重试复用同一 `task_key` 但仍重查，阶段扩量前先重查，异常退出须确认写入者已停止才释放。
+
+### 暂停条件
+
+出现以下任一情况立即拦截当前新增写入或下单（退出码 `2` 或 `3`），不中断其他已运行任务、不破坏已有产物：
+
+- 可用空间扣除并发预留与预计峰值后低于保底（`STORAGE_INSUFFICIENT`）
+- 峰值估算缺失或无效（`STORAGE_ESTIMATE_MISSING`）
+- 读盘失败或工作卷/挂载漂移（`STORAGE_PROBE_FAILED`、`STORAGE_VOLUME_DRIFT`）
+- 预留记录损坏或锁忙（`STORAGE_RESERVATION_CORRUPT`、`STORAGE_LOCK_BUSY`）
+
+### 恢复步骤
+
+1. **继续制作**：清理无关大文件、等待在途任务释放预留，或切换到空间足够的工作卷后重跑对应入口命令；已有产物保持原样。
+2. **验收后安全回收**：须先通过 `accept`（`acceptance/accept-<N>.json` `verdict: pass` 且非 `archive: local`），经 `storage archive-verify` 独立回读验证并生成工作目录外的恢复索引，再跑 `storage reclaim-preview` 核对清单，获准后运行 `storage reclaim-exec --approve-reclaim`。中断后重跑自动续接，完成后再跑回收为零。
+3. **从恢复索引回填**：需要取回已回收的素材时，按工作目录外保存的恢复索引运行 `vs.mjs storage restore --index <索引.json> --target <目录> --readback-dir <独立回读目录>`，逐件核对摘要、剪辑表引用与远端未变。
 
 ## 角色与路由约定
 

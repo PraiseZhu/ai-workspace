@@ -155,27 +155,6 @@
       ],
       "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project Iris: git pull --ff-only origin main",
       "autoDailyUpdate": false
-    },
-    {
-      "repo": "PraiseZhu/grok-bot-hub",
-      "branch": "main",
-      "host": "M4 PRO",
-      "versionSource": {
-        "type": "git-head",
-        "path": "~/AI-Agent/Claude/projects/Project GrokBotHub"
-      },
-      "paths": [
-        "Sources/**",
-        "Resources/**",
-        "scripts/**",
-        "Package.swift"
-      ],
-      "excludePaths": [
-        "**/*.md",
-        "**/Tests/**"
-      ],
-      "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project GrokBotHub: git pull --ff-only origin main && scripts/build.sh",
-      "autoDailyUpdate": false
     }
   ]
 }

@@ -20,6 +20,7 @@ import { computeBudgetBalance } from './budget.mjs';
 import { ensureRealDir, latestCloudRecordByFile, listDeliveryPackage, md5File, readCloudRecords, readLocalRecord } from './cloud.mjs';
 import { readFilm, readShots, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
+import { recoveryIndexDir } from './archive-verify.mjs';
 
 export const MASTER_REL = 'edit/master.mov';
 export const EDL_REL = 'edit/edl.json';
@@ -454,6 +455,14 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
   const code = verdict === 'pass' ? 'ACCEPT_PASS' : verdict === 'fail' ? 'ACCEPT_FAIL' : 'ACCEPT_NOT_READY';
   const exitCode = verdict === 'pass' ? EXIT_CODES.OK : verdict === 'fail' ? EXIT_CODES.CHECK_FAILED : EXIT_CODES.RULE_REJECTED;
 
+  const archiveVerification = {
+    archive_mode: g3.ok && g3.archive === 'local' ? 'local' : 'cloud',
+    delivery_verified: results.cloud.status === 'pass',
+    g3_version: g3.ok ? g3.version : null,
+    reclaim_eligible_after_restore_verify: verdict === 'pass' && !(g3.ok && g3.archive === 'local'),
+    recovery_index_dir: g3.ok && g3.archive !== 'local' ? recoveryIndexDir(film.codename, { env }) : null,
+  };
+
   const out = {
     ok: verdict === 'pass',
     code,
@@ -463,6 +472,7 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
     failed: failed.map((i) => i.id),
     not_ready: notReady.map((i) => i.id),
     items,
+    archive_verification: archiveVerification,
     record_file: null,
   };
 
@@ -478,7 +488,8 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
       round: n,
       verdict,
       decided_at: new Date().toISOString(),
-      g3: g3.ok ? { version: g3.version, approval_file: g3.approval_file } : null,
+      g3: g3.ok ? { version: g3.version, approval_file: g3.approval_file, archive: g3.archive || 'cloud' } : null,
+      archive_verification: archiveVerification,
       fingerprints: results.deliverables.fingerprints,
       failed: out.failed,
       items: items.map((i) => ({ id: i.id, key: i.key, status: i.status, ...(i.detail ? { detail: i.detail } : {}) })),

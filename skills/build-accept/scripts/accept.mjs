@@ -1,3 +1,6 @@
+import { fileURLToPath } from 'node:url';
+import { mergedKnowledge, knowledgeLines } from '../../approve-exec/scripts/lib/knowledge-refresh.mjs';
+import { specialtyCandidates } from '../../approve-exec/scripts/lib/specialty.mjs';
 import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.mjs';
 import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { createHash } from 'node:crypto';
@@ -11,6 +14,9 @@ import { judge } from './visual-judge.mjs';
 import {
   VERIFICATION_VERSION,
   evaluateVerificationBundle,
+  createOriginalReader,
+  normalizeVersion,
+  normalizeVerificationRecord,
   formatProvenanceTag,
   formatVerdictCorrectionMarker,
   formatVerdictVerificationMarker,
@@ -18,7 +24,8 @@ import {
   parseHandoffVerification,
   parseVerdictVerification,
 } from './lib/verification.mjs';
-import { directHistoryEnd, decideAuthorization, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
+import { exceptionBasis } from '../../approve-exec/scripts/lib/authorization-execution.mjs';
+import { directHistoryEnd, CHARTER_MARK_RE, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { deviceAliasForId, isRawAddress, parseLeadSessionRef } from '../../approve-exec/scripts/lib/session-ref.mjs';
 import { hashObject, isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { DEFAULT_OWNER, getInstallationToken, MISSING_PERMISSION } from '../../approve-exec/scripts/lib/app-token.mjs';
@@ -30,6 +37,7 @@ import {
   auditMergedPrEntries,
   buildRunWhitelist,
   closeoutProblems,
+  runtimeEvidence,
   mergedPrPassEvidence,
 } from '../../approve-exec/scripts/lib/closeout.mjs';
 import {
@@ -647,7 +655,7 @@ export function drillSteps({ id, text }) {
 }
 
 // 预检和正式写回共用。只把可公开的结论写入评论，原始会话回执留在本地。
-export function acceptanceEvidence(item, row, revision, now, authorization) {
+export function acceptanceEvidence(item, row, revision, now, authorization, context = {}) {
   const { id, text } = item;
   const extra = {};
   if (row.result === '不通过') return extra;
@@ -676,14 +684,22 @@ export function acceptanceEvidence(item, row, revision, now, authorization) {
         d.passed !== true || !nonblank(d.record) || !nonblank(d.observe)) {
       throw new Error(id + ' 需验收当天按原步骤演练并记录通过证据、后台观察方式');
     }
-    const basis = d.request === undefined ? null : decideAuthorization(authorization, d.request);
-    if (d.request !== undefined && !basis) throw new Error(id + ' 演练操作未获授权单覆盖');
+    let basis = null;
+    if (d.request !== undefined) {
+      // 验收证据原件与授权原件各自核验。结果文件不能绑定宿主读取器。
+      const request = d.request;
+      if (authorization && request?.action === 'local-gate' && request.root === context.root &&
+          request.taskVersion === revision) {
+        basis = exceptionBasis(request, context.authorizationHost, authorization);
+      }
+      if (!basis) throw new Error(id + ' 演练操作未获授权单覆盖');
+    }
     extra.drill = { date: d.date, steps, record: d.record, observe: d.observe, basis };
   }
   return extra;
 }
 
-function checkResult(input, report, now) {
+function checkResult(input, report, now, authorizationHost) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
     throw new Error('结果文件需覆盖每条 SC');
@@ -700,7 +716,13 @@ function checkResult(input, report, now) {
         throw new Error(`${item.id}（paid）涉及付费操作，只能填人工手测或不通过`);
       }
     }
-    const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization);
+    const extra = acceptanceEvidence(item, row, report.revision, now, report.authorization,
+      { root: report.root.ref, authorizationHost });
+    if (row.result === '通过' && !extra.drill && !extra.images &&
+        (item.layer === 'github-live' || DEVICE_LAYERS.has(item.layer))) {
+      const negative = /输入(?:数|量)?[：:=为\s]*(?:零|0(?![.\d]))|(?:^|[^\d.])(?:零|0)\s*条(?:真实)?输入|设备离线|仅演练|未运行|^离线/;
+      if (negative.test(row.evidence.trim())) throw new Error(item.id + ' 缺实际运行证据，需按原要求填写上线后核或不通过');
+    }
     const isDeviceAutoPass = DEVICE_LAYERS.has(item.layer) && row.result === '通过' && !extra.images;
     if (isDeviceAutoPass) {
       if (row.evidence_kind !== 'auto' || typeof row.evidence_source !== 'string' || !row.evidence_source.trim()) {
@@ -916,6 +938,91 @@ export function handoffCloseout(handoff) {
   }
 }
 
+// 验收记录以原件为准。申报可以省略编号，不能据申报编号回查另一份原件。
+export function knowledgeOriginals(options) {
+  const read = createOriginalReader(options);
+  if (!read) return null;
+  const seen = new Map();
+  const key = r => JSON.stringify([r.record_ref, r.id, r.sc_id, r.task.toLowerCase(), r.actor, r.version, r.method]);
+  return {
+    capture(ref, claim) {
+      const raw = read(ref, claim);
+      const original = raw && normalizeVerificationRecord(raw).record;
+      if (original) {
+        const id = key(original);
+        const facts = structuredClone(raw.facts ?? []);
+        const prior = seen.get(id);
+        if (!seen.has(id)) seen.set(id, { facts });
+        else if (prior && hashObject(prior.facts) !== hashObject(facts)) seen.set(id, null);
+      }
+      return raw;
+    },
+    lookup(_ref, record) { return seen.get(key(record)); },
+  };
+}
+
+function writeCandidate(record) {
+  const script = fileURLToPath(new URL('../../approve-exec/scripts/evolution-note.mjs', import.meta.url));
+  const reply = JSON.parse(execFileSync(process.execPath, [script, 'accepted'], {
+    input: JSON.stringify(record), encoding: 'utf8', stdio: 'pipe', timeout: 30000,
+  }));
+  if (reply.ok !== true || typeof reply.recorded !== 'boolean') throw new Error('候选回执待核');
+  return reply.recorded;
+}
+
+// 只使用 BUILD 已核原件的通过记录。交接中的摘要不提供事实、主体或授权。
+export function recordKnowledge(rows, bundle, receipt, originals, write = writeCandidate) {
+  const pending = { status: '待核' };
+  if (!rows.length) return {};
+  if (!bundle?.ok || receipt.result !== '通过' || receipt.state !== 'closed' ||
+      !Number.isSafeInteger(receipt.id) || receipt.id < 1 || receipt.login !== BUILD_LOGIN) return pending;
+  const reader = createOriginalReader(typeof originals === 'function' ? { readOriginal: originals } : { originals });
+  const candidates = [];
+  for (const { record, head, author, item, repo, issue, pr, paths, scope } of rows) {
+    if (!record.knowledge.roles.acceptance.specialty || !record.facts?.length) continue;
+    for (const { sc, actor, reference, path, fact } of record.facts) {
+      const proof = bundle.sc_results.find(r => r.sc_id === sc && r.result === '通过' &&
+        r.claimant === 'build' && r.original_verified && r.actual_actor === actor &&
+        (r.claim_mode === 'direct_run' ? actor === 'build' : r.claim_mode === 'cited' && r.cited_from === actor));
+      const verified = proof?.records.find(r => {
+        const v = normalizeVersion(r.version);
+        return r.record_ref === reference && r.task?.toLowerCase() === item.toLowerCase() && r.actor === actor && v?.sha === head &&
+          (!v.pr || v.pr === repo.toLowerCase() + '#' + pr) && r.outcome === 'passed' && r.scope.executed > 0;
+      });
+      const original = verified && reader?.(reference, verified);
+      if (!verified || !scope.includes(path) || !paths.includes(path) || fact?.kind !== 'engineering' ||
+          !original?.facts?.some(f => f.path === path && hashObject(f.fact) === hashObject(fact))) return pending;
+      const entry = { repo, author, issue, head, version: 1, workflow: 'task', scope: [path],
+        verdict: 'pass', acceptance: { type: 'build_pass', ref: receipt.id, head }, facts: [fact] };
+      if (!specialtyCandidates(entry, process.env.APPROVE_EXEC_SPECIALTY).length) return pending;
+      candidates.push(entry);
+    }
+  }
+  return { status: '已核', recorded: candidates.filter(entry => write(entry)).length };
+}
+
+function finalKnowledge(gh, report, file) {
+  const rows = mergedKnowledge(gh, mergedTaskPrs(report), file);
+  const published = (report.handoffs.at(-1)?.comment.body ?? '').split(/\r?\n/).filter(l => l.startsWith('任务索引 '));
+  if (process.env.APPROVE_EXEC_SPECIALTY &&
+      hashObject(published.sort()) !== hashObject(knowledgeLines(rows).sort())) throw new Error('终验索引与交接不符，待核');
+  return rows;
+}
+
+const manualReplay = Symbol('manualReplay');
+
+function referencedRuns(runtime, row) {
+  const known = new Set(runtime.map(r => r.pr.toLowerCase()));
+  const references = text => new Set((text.match(/[\w.-]+\/[\w.-]+#\d+\b/g) ?? []).map(ref => ref.toLowerCase()).filter(ref => known.has(ref)));
+  const targets = references(row.text);
+  const refs = targets.size ? targets : references(row.evidence);
+  return runtime.filter(r => r.status !== '不适用' && (!refs.size || refs.has(r.pr.toLowerCase())));
+}
+
+export function applicableRuns(runtime, row) {
+  return referencedRuns(runtime, row).filter(r => !DEVICE_LAYERS.has(row.layer) || row.layer === 'cindy-' + r.environment);
+}
+
 export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options = {}) {
   const now = Date.now();
   const report = snapshot(gh, ref);
@@ -930,7 +1037,10 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     throw new Error(`不认识的 verification_schema：${input.verification_schema}（只认 ${VERIFICATION_VERSION}）`);
   }
   const authorization = selectCharter(report.comments, TRUSTED_AUTHORS, { resolveRemote: true })?.authorization;
-  const rows = checkResult(input, { ...report, authorization }, now);
+  // 手测可能隔日才确认。只按原轮日期重放已签决定，资料的有效期仍用当前时间。
+  const evidenceTime = options[manualReplay] ? Date.parse(options[manualReplay].createdAt) : now;
+  if (!Number.isFinite(evidenceTime)) throw new Error('原验收时间待核');
+  const rows = checkResult(input, { ...report, authorization }, evidenceTime, options.authorizationHost);
   const merged = mergedTaskPrs(report);
   const eventsFor = childEventsReader(gh, report);
   const handoffVerification = parseHandoffVerification(report.handoffs.at(-1)?.comment?.body);
@@ -941,6 +1051,8 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     originals: externalOriginals,
     readOriginal: externalReadOriginal,
   });
+  const snapshotReader = options.knowledgeFile && process.env.APPROVE_EXEC_SPECIALTY
+    ? knowledgeOriginals({ originals: externalOriginals, readOriginal: externalReadOriginal }) : null;
   let verificationBundle = null;
   if (useVerification) {
     verificationBundle = evaluateVerificationBundle({
@@ -952,7 +1064,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       claimant: 'build',
       evidenceRecords: input.evidence_records ?? [],
       originals: externalOriginals,
-      readOriginal: externalReadOriginal,
+      readOriginal: snapshotReader?.capture ?? externalReadOriginal,
       requireOriginal: true,
       handoffVerification,
       priorVerdicts: report.verdicts,
@@ -972,6 +1084,23 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   }
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
   if (missing.length) throw new Error(`收尾清单不全，不关闭：\n- ${missing.join('\n- ')}\n退回重交说明：${RESUBMIT_INSTRUCTION}`);
+  const entries = new Map(Object.entries(input.closeout.prs).map(([pr, entry]) => [pr.toLowerCase(), entry]));
+  const runtime = merged.map(({ ref, mergeCommit }) => ({
+    pr: ref, merged: true, ...runtimeEvidence(entries.get(ref.toLowerCase()), mergeCommit),
+  }));
+  for (const row of rows) {
+    if (row.result !== '通过' || row.drill || row.images || (row.layer !== 'github-live' && !DEVICE_LAYERS.has(row.layer))) continue;
+    const applicable = applicableRuns(runtime, row);
+    // 老清单只有目标和来源，普通线上核对沿用原判据。已有首轮结果时直接核对，不依赖 SC 措辞。
+    const hasReceipt = referencedRuns(runtime, row).some(r => {
+      const run = entries.get(r.pr.toLowerCase())?.first_run;
+      return run && ['online', 'input_count', 'output_count', 'passed', 'version'].some(key => key in run);
+    });
+    if (!hasReceipt && !/首轮运行|真实运行效果/.test(row.text)) continue;
+    if (!applicable.length || applicable.some(r => !r.effect)) {
+      throw new Error(row.id + ' 首轮运行效果待核，请按原流程注明复查时间、方法和演练办法');
+    }
+  }
   const auditProblems = auditMergedPrs(report, merged, eventsFor, gh);
   const overrides = auditOverrides(input, auditProblems);
   const audit = auditProblems.map(({ pr, problem, evidence }) => {
@@ -1009,21 +1138,49 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
         verification: verificationBundle,
       }
     : (archive ? { sc: scDecision, audit, archive } : audit.length ? { sc: scDecision, audit } : scDecision);
-  const decision = hashObject(decisionPayload);
+  const knowledge = result === '不通过' ? [] : finalKnowledge(gh, report, options.knowledgeFile);
+  const lines = knowledgeLines(knowledge);
+  const decision = hashObject(lines.length ? { decisionPayload, lines } : decisionPayload);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = {
     root: report.root.ref,
     number,
+    runtime,
     result,
     comment_url: retry ? latest.comment.html_url : null,
     ...(verificationBundle ? { verification: verificationBundle } : {}),
   };
+  function finishLearning(manualConfirmed = false) {
+    if (!knowledge.length || !knowledge.some(k => k.record.facts?.length)) return;
+    try {
+      const comment = history(readComments(gh, path + '/comments')).verdicts.at(-1);
+      if (!comment || comment.revision !== report.revision || comment.decision !== decision ||
+          comment.comment.html_url !== reply.comment_url || audit.length ||
+          hashObject(knowledgeLines(mergedKnowledge(gh, merged, options.knowledgeFile))) !== hashObject(lines))
+        throw new Error('回执待核');
+      reply.learning = recordKnowledge(knowledge, verificationBundle, {
+        result: manualConfirmed && comment.result === '待人工手测' ? '通过' : comment.result,
+        id: comment.comment.id, login: login(comment.comment),
+        state: readIssue(gh, report.root.repo, report.root.number).state,
+      }, snapshotReader?.lookup, options.writeCandidate);
+    } catch {
+      reply.learning = { status: '待核' };
+    }
+  }
   if (result === '通过' && rows.some(r => r.images)) reply.visual_summary = true;
   const observations = rows.filter(r => r.drill).map(r => ({ id: r.id, observe: r.drill.observe }));
   if (result === '通过' && observations.length) reply.background_observations = observations;
   const path = issuePath(report.root);
+  if (options[manualReplay]) {
+    if (!retry || result !== '待人工手测' || latest.comment.id !== options[manualReplay].id ||
+        report.revision !== options[manualReplay].revision) throw new Error('手测前的验收记录已变化，须重新验收');
+    return () => {
+      finishLearning(true);
+      return reply.learning;
+    };
+  }
   if (report.root.issue.state === 'closed' && retry && result === '通过') {
     if (archive) reply.archive = archive;
     const checks = new Map(rows.map((row) => [row.id, true]));
@@ -1036,6 +1193,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       const write = writer(report.root.repo.split('/')[0]);
       write('PATCH', path, { body: marked });
     }
+    finishLearning();
     return { ...reply, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
   }
   const canAccept = isOpenForAccept(report) || (retry && canRetryClosedStandalone(report, result, latest));
@@ -1111,6 +1269,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
       ...(stateChanged ? (state === 'closed' ? { state, state_reason: 'completed' } : { state }) : {}),
     });
   }
+  if (result === '通过') finishLearning();
   const shouldCleanupLead = state === 'closed' || result === '待上线后核';
   return { ...reply, state, ...(shouldCleanupLead ? { lead_cleanup: leadCleanupOf(report.lead) } : {}) };
 }
@@ -1124,7 +1283,7 @@ function manualSummary(latest) {
   return reply;
 }
 
-export function confirmManual(gh, ref, writer = appWriter) {
+export function confirmManual(gh, ref, writer = appWriter, options = {}) {
   const report = snapshot(gh, ref);
   if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
@@ -1133,6 +1292,17 @@ export function confirmManual(gh, ref, writer = appWriter) {
   const { postLaunch } = parseVerdictResults(latest.comment.body);
   if (postLaunch.size > 0) {
     throw new Error(`最新验收评论仍有上线后核项（${[...postLaunch].join('、')}），请改用 --apply 重新提交验收结果`);
+  }
+  const knowledge = finalKnowledge(gh, report, options.knowledgeFile);
+  let learn;
+  if (knowledge.some(row => row.record.facts?.length) && !findWaiveComment(report, latest) &&
+      report.root.issue.state_reason !== 'not_planned') {
+    if (options.manualInput?.closeout_schema !== 1) throw new Error('手测确认须用 --manual-evidence 回读原结果文件');
+    // 重算原决定和已核原件，保留人工项的原始状态，不重新发评论。
+    learn = apply(gh, ref, options.manualInput, writer, gh, {
+      ...options, [manualReplay]: { id: latest.comment.id, revision: report.revision, createdAt: latest.comment.created_at },
+    });
+    if (typeof learn !== 'function') throw new Error('手测前的原件待核');
   }
   // 处理上一轮在写评论后中断的重试。待人工手测表示其它项均已通过。
   const reply = { root: report.root.ref, state: 'closed', lead_cleanup: leadCleanupOf(report.lead) };
@@ -1153,10 +1323,17 @@ export function confirmManual(gh, ref, writer = appWriter) {
       const write = writer(report.root.repo.split('/')[0]);
       write('PATCH', issuePath(report.root), { body });
     }
+    if (learn) reply.learning = learn();
     return reply;
+  }
+  if (knowledge.length) {
+    const issue = readIssue(gh, report.root.repo, report.root.number);
+    if (issue.body !== report.root.issue.body || issue.state !== report.root.issue.state)
+      throw new Error('手测确认期间任务已变化');
   }
   const write = writer(report.root.repo.split('/')[0]);
   write('PATCH', issuePath(report.root), { body, state: 'closed', state_reason: 'completed' });
+  if (learn) reply.learning = learn();
   return reply;
 }
 
@@ -1333,7 +1510,7 @@ export function formatWaiveComment({
   return lines.join('\n');
 }
 
-export function waiveManual(gh, ref, { writer = appWriter, decision, now = new Date() } = {}) {
+export function waiveManual(gh, ref, { writer = appWriter, knowledgeFile, decision, now = new Date() } = {}) {
   const report = snapshot(gh, ref);
   if (videoType(report.root.issue.body, report.root.repo)) throw Error('视频须通过 apply 核验成片和发布附件后关单');
   const latest = report.verdicts.at(-1);
@@ -1341,6 +1518,7 @@ export function waiveManual(gh, ref, { writer = appWriter, decision, now = new D
   if (!report.ready || latest.revision !== report.revision) throw new Error('验收依据已变化，需要重新验收后免测关闭');
   if (!latest.comment?.html_url) throw new Error('BUILD 最新验收评论缺少链接');
 
+  finalKnowledge(gh, report, knowledgeFile);
   const { passedItems, manualItems } = verifyWaiveCheckboxes(
     report.root.issue.body,
     report.scope,
@@ -1786,6 +1964,7 @@ export function parseAcceptCliArgs(argv) {
       allowPositionals: true,
       options: {
         apply: { type: 'boolean' },
+        'knowledge-refresh': { type: 'string' },
         'waive-manual': { type: 'boolean' },
         decision: { type: 'string' },
         reason: { type: 'string' },
@@ -1819,6 +1998,7 @@ export function parseAcceptCliArgs(argv) {
     }
     return {
       mode: 'waive',
+      knowledgeFile: values['knowledge-refresh'],
       target: positionals[0],
       decision: rawDecision?.trim(),
       ghFixture: values['gh-fixture']?.trim(),
@@ -1832,6 +2012,8 @@ export function parseAcceptCliArgs(argv) {
     options: {
       apply: { type: 'string' },
       originals: { type: 'string' },
+      'manual-evidence': { type: 'string' },
+      'knowledge-refresh': { type: 'string' },
       'waive-manual': { type: 'boolean' },
       decision: { type: 'string' },
       reason: { type: 'string' },
@@ -1860,7 +2042,9 @@ export function parseAcceptCliArgs(argv) {
     throw new Error(ACCEPT_USAGE);
   }
   if (applyRequested && !values.apply.trim()) throw new Error('--apply 需要非空的结果文件路径');
-  if (values.originals !== undefined && !applyRequested) {
+  if (values['manual-evidence'] !== undefined && (!values['manual-confirmed'] || !values['manual-evidence'].trim()))
+    throw new Error('--manual-evidence 仅供手测确认回读原结果文件');
+  if (values.originals !== undefined && !applyRequested && !values['manual-confirmed']) {
     throw new Error('--originals 只能和 --apply 一起用');
   }
   if (prRequested && !values.pr.trim()) throw new Error('--pr 需要非空的 PR 引用 owner/repo#号');
@@ -1869,6 +2053,8 @@ export function parseAcceptCliArgs(argv) {
     target: positionals[0],
     applyPath: values.apply,
     originalsPath: values.originals?.trim(),
+    manualPath: values['manual-evidence'],
+    knowledgeFile: values['knowledge-refresh'],
     prRef: values.pr?.trim(),
     ghFixture: values['gh-fixture']?.trim(),
     now: undefined,
@@ -1932,16 +2118,21 @@ if (isMain(import.meta.url)) {
           env: ghAppEnv(repo.split('/')[0], { write: args[1] === 'upload', permissions: { contents: args[1] === 'upload' ? 'write' : 'read' } }),
           timeout: 120_000, maxBuffer: 1024 ** 3, stdio: ['ignore', 'pipe', 'pipe'],
         }),
-        originals !== null ? { originals } : {});
+        { originals, knowledgeFile: cli.knowledgeFile, ...(cli.ghFixture ? { writeCandidate: () => { throw new Error('隔离回放'); } } : {}) });
     }
     else if (cli.mode === 'waive') {
       result = waiveManual(gh, ref, {
-        writer,
+        writer, knowledgeFile: cli.knowledgeFile,
         ...(cli.decision !== undefined ? { decision: cli.decision } : {}),
         ...(cli.now !== undefined ? { now: cli.now } : {}),
       });
     }
-    else if (cli.mode === 'manual-confirmed') result = confirmManual(gh, ref, writer);
+    else if (cli.mode === 'manual-confirmed') result = confirmManual(gh, ref, writer, {
+      knowledgeFile: cli.knowledgeFile,
+      originals: cli.originalsPath ? JSON.parse(readFileSync(cli.originalsPath, 'utf8')) : null,
+      manualInput: cli.manualPath ? JSON.parse(readFileSync(cli.manualPath, 'utf8')) : null,
+      ...(cli.ghFixture ? { writeCandidate: () => { throw new Error('隔离回放'); } } : {}),
+    });
     else if (cli.mode === 'pr') result = inspectPr(gh, ref, cli.prRef);
     else result = inspect(gh, ref);
     console.log(JSON.stringify(result, null, 2));

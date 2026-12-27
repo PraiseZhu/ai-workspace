@@ -1,8 +1,9 @@
 import { initFilm } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
+import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
 export const summary = '在视频仓 films 下按 --codename 新建片子，兼容旧单片仓';
-export const usage = 'vs.mjs init --project <目录> --title <片名> [--codename <代号>] [--series <系列>] [--duration <秒>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--json]';
+export const usage = 'vs.mjs init --project <目录> --title <片名> [--codename <代号>] [--series <系列>] [--duration <秒>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]';
 
 export async function run(argv, ctx = {}) {
   const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help'] });
@@ -22,6 +23,7 @@ export async function run(argv, ctx = {}) {
     aspect: flags.aspect || '16:9',
     fps: flags.fps !== undefined ? Number(flags.fps) : 24,
     resolution: flags.resolution || '1920x1080',
+    storage: storageOptionsFromFlags(flags, ctx.env || process.env),
   });
   if (flags.json || ctx.json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

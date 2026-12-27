@@ -431,7 +431,6 @@ for (const [action, required] of Object.entries(conditions)) {
     const entry = { action, repo: REPO, target: 'target' };
     const sheet = { entries: [entry], admin: true, changeCI: true };
     const evidence = { ...safe, ...required };
-    const legacy = ['no-ci', 'local-gate'].includes(action);
     const judge = (f, a = sheet) => {
       const request = { ...entry, evidence: f };
       assert.equal(verifyCharterAuthorization({ authorization: a }, request).reason, 'charter-or-gate');
@@ -439,19 +438,15 @@ for (const [action, required] of Object.entries(conditions)) {
     };
     const request = { ...entry, evidence };
     assert.equal(verifyCharterAuthorization({ authorization: sheet }, request).reason, 'invalid-request');
-    if (!legacy) {
-      assert.equal(decideAuthorization(sheet, request), null);
-      const fixture = parentFixture();
-      const gh = ghFrom(fixture);
-      fixture['api repos/' + REPO + '/issues/10'].body = '## 授权单\n' + JSON.stringify(sheet);
-      write({ gh, rootRef: ROOT, raw: { ...CHARTER, authorization: sheet } });
-      assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, sheet);
-      assert.equal(checkCurrent(ROOT, { ...entry, evidence }, gh), null);
-    } else {
-      assert.match(decideAuthorization(sheet, request), /第1条/);
-      assert.match(decideAuthorization(sheet, { ...entry, repo: REPO.toUpperCase(), evidence }), /第1条/);
-      assert.equal(decideAuthorization(sheet, { ...entry, target: 'TARGET', evidence }), null);
-    }
+    assert.equal(decideAuthorization(sheet, request), null);
+    const fixture = parentFixture();
+    const gh = ghFrom(fixture);
+    fixture['api repos/' + REPO + '/issues/10'].body = '## 授权单\n' + JSON.stringify(sheet);
+    write({ gh, rootRef: ROOT, raw: { ...CHARTER, authorization: sheet } });
+    assert.deepEqual(read({ gh, rootRef: ROOT }).charter.authorization, sheet);
+    assert.equal(checkCurrent(ROOT, { ...entry, evidence }, gh), null);
+    assert.equal(decideAuthorization(sheet, { ...entry, repo: REPO.toUpperCase(), evidence }), null);
+    assert.equal(decideAuthorization(sheet, { ...entry, target: 'TARGET', evidence }), null);
     for (const k of Object.keys(evidence)) assert.equal(judge({ ...evidence, [k]: undefined }), null, k);
     for (const k of Object.keys(safe)) assert.equal(judge({ ...evidence, [k]: true }), null, k);
     assert.equal(judge(evidence, { entries: [{ ...entry, target: 'other' }], admin: true, changeCI: true }), null);
@@ -678,3 +673,28 @@ test('旧版总单完整尾注仍可解析，任意尾随指令仍拒绝', async
   assert.deepEqual(parseBuildStart(old, LEAD), parseBuildStart(START, LEAD));
   assert.throws(() => parseBuildStart(old + '额外指令', LEAD), /修复要求/);
 });
+
+for (const action of ['local-gate', 'no-ci']) {
+  test(action + ' 旧接口拒绝自填清单，独立原件和有效门禁仍放行', () => {
+    const now = Date.now();
+    const context = { root: ROOT, operator: 'executor', taskVersion: 'v1' };
+    const target = action === 'no-ci' ? REPO + '#5' : 'release/demo';
+    const entry = { action, repo: REPO, target };
+    const sheet = { entries: [entry] };
+    const scope = { ...entry, revision: 'a'.repeat(40), conditions: ['checked'] };
+    const grant = { ...context, from: now - 100, until: now + 60000, entries: [scope] };
+    const request = { ...context, ...scope, ref: 'original', requestedAt: now,
+      evidence: { ...safe, ...conditions[action] } };
+    const readOriginal = ref => ({
+      owner: 'owner',
+      original: { ref, author: 'owner', origin: 'human-input', root: ROOT, at: now - 200,
+        kind: 'direct', text: '批准执行例外 ' + JSON.stringify(grant), grant },
+      current: { ...context, requestedAt: now, decisions: [{ ...scope, ref, state: 'active' }] },
+    });
+    assert.equal(decideAuthorization(sheet, request), null);
+    assert.equal(verifyCharterAuthorization({ authorization: sheet }, request).status, 'pending');
+    const result = verifyCharterAuthorization({ authorization: sheet }, request, readOriginal);
+    assert.equal(result.status, 'allow');
+    assert.equal(result.entry, 1);
+  });
+}

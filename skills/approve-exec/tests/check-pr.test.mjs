@@ -1271,3 +1271,14 @@ test('#658 上游无合入 PR 时仅 completed 可登记复判，重新关单使
   task.state_reason = 'not_planned';
   assert.deepEqual(read(), { ok: false, head: null });
 });
+
+test('#745 初检与同 head 复核都不能跳过损坏的受信索引', t => {
+  const old = process.env.APPROVE_EXEC_SPECIALTY;
+  t.after(() => { if (old === undefined) delete process.env.APPROVE_EXEC_SPECIALTY; else process.env.APPROVE_EXEC_SPECIALTY = old; });
+  process.env.APPROVE_EXEC_SPECIALTY = 'workspace';
+  for (const stage of ['acceptance', 'recheck']) {
+    const args = { ...setup(), ref: A, pr: 5, head: HEAD, stage, acceptedHead: HEAD };
+    assert.equal(checkPr(args).ok, true);
+    assert.deepEqual(failed(checkPr({ ...args, knowledgeFile: 'relative.json' })), ['knowledge']);
+  }
+});

@@ -580,33 +580,56 @@ test('工具函数：glob、PR 号提取、CLI 参数解析', () => {
   assert.throws(() => parseCliArgs(['--state-dir']));
 });
 
-test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL.md 包含「收到部署漂移提醒」一节与 --cindy-script 调用说明', () => {
+const REQUIRED_TARGETS = [
+  'PraiseZhu/ai-workspace:tools/praise-merge',
+  'PraiseZhu/vigil',
+  'PraiseZhu/ai-workspace',
+  'PraiseZhu/Review-PR',
+  'PraiseZhu/pr-demos',
+  'PraiseZhu/project-iris',
+];
+
+function loadStaticConfig() {
   const prevLv = process.env.AI_WORKSPACE_LOCAL_VALUES;
   process.env.AI_WORKSPACE_LOCAL_VALUES = join(tmpdir(), 'deploy-drift-nonexistent-local-values.json');
-  let targets;
   try {
-    ({ targets } = loadTargetsConfig(DEFAULT_TARGETS_PATH));
+    return loadTargetsConfig(DEFAULT_TARGETS_PATH);
   } finally {
     if (prevLv === undefined) delete process.env.AI_WORKSPACE_LOCAL_VALUES;
     else process.env.AI_WORKSPACE_LOCAL_VALUES = prevLv;
   }
+}
+
+test('#783：按部署标识逐一探测，保留目标返回 404 时仍报错并继续', async () => {
+  const { targets, defaults } = loadStaticConfig();
+  for (const failingKey of [null, 'PraiseZhu/vigil']) {
+    const calls = [];
+    const result = await evaluateTargets({
+      targets,
+      defaults,
+      probeTarget: async (target) => {
+        calls.push(targetKey(target));
+        if (targetKey(target) === failingKey) throw new Error('HTTP 404');
+        return { mainSha: SHA_LIVE, live: { ok: true, sha: SHA_LIVE } };
+      },
+    });
+    assert.deepEqual(calls, REQUIRED_TARGETS);
+    assert.equal(result.githubErrors, failingKey ? 1 : 0);
+    assert.equal(result.ok, failingKey === null);
+  }
+});
+
+test('SC3/SC5：deploy-targets.json 结构合法且覆盖盘点必查仓；SKILL.md 包含「收到部署漂移提醒」一节与 --cindy-script 调用说明', () => {
+  const { targets } = loadStaticConfig();
+  assert.equal(targets.some((t) => t.repo === 'PraiseZhu/grok-bot-hub'), false);
   const repos = new Set(targets.map((t) => t.repo));
   // 按部署目标核对：工作台仓有两条目标（扫地僧、合并伙伴），PraiseZhu/ai-workspace#260
   const keys = new Set(targets.map((t) => targetKey(t)));
-  const required = [
-    'PraiseZhu/ai-workspace:tools/praise-merge',
-    'PraiseZhu/vigil',
-    'PraiseZhu/ai-workspace',
-    'PraiseZhu/Review-PR',
-    'PraiseZhu/pr-demos',
-    'PraiseZhu/project-iris',
-    'PraiseZhu/grok-bot-hub',
-  ];
-  for (const repo of required) {
+  for (const repo of REQUIRED_TARGETS) {
     assert.ok(keys.has(repo), `deploy-targets.json 缺少必查仓 ${repo}`);
   }
-  assert.equal(keys.size, required.length, 'deploy-targets.json 数量应与盘点清单严格一致');
-  assert.equal(targets.length, required.length, '每条部署目标的状态键都不重复');
+  assert.equal(keys.size, REQUIRED_TARGETS.length, 'deploy-targets.json 数量应与盘点清单严格一致');
+  assert.equal(targets.length, REQUIRED_TARGETS.length, '每条部署目标的状态键都不重复');
   assert.equal(repos.has('PraiseZhu/panoptes'), false, 'cindy-cloud 已退役，panoptes 未在 SG-Cindy 部署，不应保留 cindy-cloud 目标');
   assert.equal(readFileSync(DEFAULT_TARGETS_PATH, 'utf8').includes('cindy-cloud'), false, 'deploy-targets.json 不得包含已退役的 cindy-cloud');
   assert.equal(targets.some((t) => /cindy-cloud/i.test(JSON.stringify(t))), false, '解析后的部署目标不得包含 cindy-cloud');

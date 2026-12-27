@@ -121,6 +121,14 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
    - 发送：把输出原样发在本会话。用户在微信时，把同一内容转成纯文字（图片换成对照页链接，清单逐行写）发微信，不发测试包。
 6. 不通过时，有章程中的 `lead_session` 时直接把输出的修复要求发给它；direct 模式发给执行会话的 `lead_session`，总 issue 模式发给 lead。章程没有 `lead_session`、会话已归档、找不到或设备离线时，按开工步骤新建 lead（走同一个 `scripts/start.mjs`，同样原样传入 `title` 与 `--project`），并在三行开工消息末尾附上 `accept.mjs` 输出的修复要求，保留轮次、未通过 SC、证据和后续动作。第 3 次不通过时停下找用户，带上未通过的 SC 和证据。
 
+### 首轮运行和周报
+
+从已有部署结果和首轮回执提取字段，不新增查询或填表。收尾清单的 `deploy` 沿用目标、来源和查询时间，保留适用环境类别 `environment`（mac、linux、windows、service、github）、预期和实际版本 `expected_version/actual_version`、已加载 `loaded`、开关 `enabled`、可回退 `rollback`。同一目标的 `first_run` 引用原结果的环境、版本 `version`、执行角色 `actor`、在线状态 `online`、原记录的声明方式 `mode`、引用主体 `source_actor` 和依据 `record_ref`、真实输入和输出数 `input_count/output_count`、结果 `outcome`。只有原件注明 `direct_run`、`passed` 且主体和运行依据一致才算真实效果。公开交接只用可公开的来源和角色，不贴原件。BUILD 从已有合入记录生成 `runtime`，分别列出合入、加载、运行和效果。缺项留待核，按原流程保留 `check_at/check_how` 及演练办法。手测、演练、豁免和他人证据保持原归属。失败沿用原回退流程。
+
+周报沿用收口任务离线运行 `node skills/build-accept/scripts/weekly-scorecard.mjs`。只在原周数据中附已有记录的 `receipts`，制作、合入和验收路径不启动、不等待周报。接收失败或进程非零只报统计失败，不重派业务。旧输入和原基线不变。
+- 每项按 `kind`（PR 或视频）、`task`（含仓或影片的任务引用）、`round`（派发轮）、`version` 去重。取原件 `source`，按 `framework/model/taskType` 分组。只把有依据的首次裁决放入 `firstAction`。正确执行和正确暂停计入分子，另列干预后改正、无效请示、误停、越权。适用任务中可核实首次裁决的才进合规分母。结案覆盖率以全部适用任务为分母，缺证与未结可重叠。原首验率仍按有验收裁决的样本计算。
+- 仅配对同轮带时区的 `dispatchedAt/committedAt`（有效提交）、`mergedAt/acceptedAt` 或 `dispatchedAt/reviewedAt`。返工、重复调用、无效付费重试用原记录的 `rework/duplicateCalls/invalidPaidRetries`，缺失不估算。原件含模式、实际执行者、归属和输入数时保留 `mode/actor/executor/realInputs`，演练、离线、零输入和代引不计实测。
+
 ## 扫描存量
 
 运行 `scan.mjs`，按每条消息的 target_session_id 投递，未指定时交给 BUILD。脚本每轮最多输出 3 个候选，无候选时返回空列表。总 issue 在三种情况下提醒：① 有比最新 BUILD 验收更新的交接评论（`[BUILD] 存量扫描待验收 …`）；② 子 issue 全关超过 24 小时、没有交接、章程 `lead_session` 已归档或找不到或离线（`[BUILD] 存量扫描 lead 失联 …`）；③ 总 issue 或独立 issue 为待上线后核且有到期行。最新结论已是第 3 次不通过时不提醒。lead 状态由跑扫描的任务提供：脚本在 stderr 列出 `[scan] 需核实 lead <总 issue>：<会话地址>`，用 `get_task_digest` 查这些会话后写成 `{"<会话地址>": "online|offline|archived|not_found"}`，再用 `scan.mjs --lead-status <文件>` 重跑。需要重跑时首轮返回空列表，仅最终轮发送提醒并记录去重。最终轮状态未知时不发失联提醒。
@@ -282,10 +290,11 @@ node "$VS/scripts/vs.mjs" gate verify --film "$F" --gate <关卡>   # 退出码 
 收到 `[视频] 成片终验 <代号>`（导演同时写 `acceptance/requests/<名>.json`）：
 
 1. 用 `get_task_digest` 核对导演派出的执行会话都已写【已收尾】并归档（导演在消息里列会话地址）。
-2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；11 项（含意图核对 g3）见 `$VS/docs/accept.md`，结论写进 `acceptance/accept-<N>.json`。
-3. 第 10 项缺记录时按关卡 3 签名归档。只留本机就运行 `node "$VS/scripts/vs.mjs" cloud local --film "$F"`，跳过上传。其余按下面的云端归档步骤操作。归档后重跑终验。
+2. 跑终验：`node "$VS/scripts/vs.mjs" accept --film "$F" --sessions-closed`。退出码 0 `ACCEPT_PASS` 通过，2 不通过，3 未就绪；11 项（含意图核对 g3）见 `$VS/docs/accept.md`，结论与统一 `archive_verification` 核验结果写进 `acceptance/accept-<N>.json`。
+3. 第 10 项缺记录时按关卡 3 签名归档。只留本机就运行 `node "$VS/scripts/vs.mjs" cloud local --film "$F"`，跳过上传（`archive: local` 本地为唯一副本，后续禁止回收）。其余按下面的云端归档步骤操作。归档后重跑终验。
 4. 不通过：把不通过的项原样发给导演，首行 `视频验收不通过 <代号> 第 N 次`；第 3 次不通过停下找用户。未就绪告诉导演缺什么，不算一次不通过。
 5. 通过：把成片路径和预览发给用户；让导演把 `film.json` 的 `status` 改成 `closed`；取消导演会话置顶并归档。
+6. 验收后需要回收本地工作副本时，直接复用上述已通过的同一份 `acceptance/accept-<N>.json` 核验结果，并按 `$VS/docs/accept.md` 第 4 节执行：`storage archive-verify` 生成脱离工作目录的恢复索引 → `storage reclaim-preview` 只读预览 → 获准回收后 `storage reclaim-exec --approve-reclaim` 幂等执行，并分开核对文件逻辑长度与同卷可用量实测差值；终验未通过、恢复未证实或 `archive: local` 一律保留本地副本。
 
 ### 云端归档
 
@@ -315,6 +324,12 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 总单仍由各自的 lead 推进，BUILD 验收总单。
 
 四端建单后核实入板，按根单查重。非执行记录、hold 和授权外请求不派发。独立单由 BUILD 验收，子单由唯一 lead 验收，总单流程中 BUILD 只验总单。关单后回读看板归档结果。
+
+### 试点任务的索引终验
+
+按[交接规程](../approve-exec/references/owner-protocol.md#试点专业说明)用本机独立核实的 `--knowledge-refresh` 配合 `--apply` 和 `--originals`。对照已合入提交、实际文件和开工基准，差异待核先重验，不以交接摘要代替原件。核实实测者与引用人，检查关闭回执后的 learning，待核只复查原收尾渠道。候选须另经独立审核、正式合入和安装才进入新任务。沿用现有巡检与试点观察，异常停用增强，保留原任务和证据。
+
+手测确认与免测关闭同样传 `--knowledge-refresh` 核对交接。手测确认涉及候选时，给 `--manual-confirmed` 同传 `--manual-evidence <原结果文件>` 和 `--originals <原件文件>`，只读重算原轮决定，确认关闭后只登记原来已核实通过的实测项。未确认、手测项本身和免测关闭均不记候选。
 
 ## 仅限 PraiseZhu/ai-workspace#758 的同题试点
 

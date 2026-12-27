@@ -86,7 +86,7 @@ test('同时发起四次事故上报，恰有一次生成消息', async t => {
   assert.deepEqual(results.sort(), [[0, true], [2, false], [2, false], [2, false]]);
 });
 
-test('先核对当前授权再问三问，发布分支误拦不生成消息，撤销后恢复询问', t => {
+test('同源章程与自填证据不能免去三问，撤销后仍须询问', t => {
   const stateDir = sandbox(t);
   const entry = { action: 'local-gate', repo: 'test/app', target: 'release/sample' };
   const request = { ...entry, evidence: { weakenTests: false, skipReview: false, failedCheck: false,
@@ -99,9 +99,7 @@ test('先核对当前授权再问三问，发布分支误拦不生成消息，�
   const gh = Object.assign(() => comments, { __login: 'test' });
   const input = { ...base, topic: entry.target, reason: 'skip-gate', request, gh, answers: undefined, stateDir };
   assert.throws(() => toBuild({ ...input, topic: 'other' }), /三问/);
-  const res = toBuild(input);
-  assert.match(res.basis, /照单做.*第1条/);
-  assert.equal(res.message, undefined);
+  assert.throws(() => toBuild(input), /三问/);
   assert.deepEqual(readdirSync(stateDir), []);
   comments.push({ user: 'test', body: '收回授权' });
   assert.throws(() => toBuild(input), /三问/);
@@ -120,4 +118,16 @@ test('视频线按片子和批次合并范围请求，禁止把判读包装成�
   const repeat = { ...args, topic: '片头', kind: 'video-scope' };
   assert.throws(() => toBuild({ ...repeat, now: 1800000 }), /重复/);
   assert.match(toBuild({ ...repeat, now: 1800001 }).message, /改范围签字/);
+});
+
+test('逐项核对授权不得恢复发布分支自填开关或旧请求字段', () => {
+  const readme = readFileSync(join(import.meta.dirname, '../README.md'), 'utf8');
+  const section = readme.split(/^## 逐项核对授权\s*$/m)[1]?.split(/^## /m)[0];
+  assert.ok(section, '缺少逐项核对授权说明');
+  assert.doesNotMatch(section, /GH_RELEASE_EVIDENCE|授权单放行\s+release\//);
+  assert.doesNotMatch(section, /\bevidence\b/i, '请求不得自填门禁证据');
+  for (const field of ['ref', 'operator', 'action', 'repo', 'target', 'revision', 'conditions',
+    'taskVersion', 'requestedAt', 'scope', '--answers']) {
+    assert.ok(section.includes(field), '缺少受管入口字段 ' + field);
+  }
 });
