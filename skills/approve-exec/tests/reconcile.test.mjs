@@ -4205,23 +4205,15 @@ test('#852 公开仓异机直派缺本地映射时还原执行地址，离线不
   const env = {
     AI_WORKSPACE_LOCAL_VALUES: join(dir, 'local-values.json'),
     APPROVE_EXEC_SESSION_REF_STORE: join(dir, 'empty.json'),
-    APPROVE_EXEC_CINDY_DB: '',
+    HOME: dir, PATH: dir, APPROVE_EXEC_STATE_DIR: dir,
     APPROVE_EXEC_SELF_DEVICE: build,
     APPROVE_EXEC_RECONCILE_DEVICES: [owner, build].join(','),
   };
-  for (const [key, value] of Object.entries(env)) {
-    const previous = process.env[key];
-    t.after(() => {
-      if (previous === undefined) delete process.env[key];
-      else process.env[key] = previous;
-    });
-    process.env[key] = value;
-  }
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(env.AI_WORKSPACE_LOCAL_VALUES, JSON.stringify({
     device_ids: { m3max: owner, 'm4-pro': build }, session_ids: { build: 'accept' },
   }));
-  const { fixture, gh, comments } = stalledRun();
+  const { fixture, comments } = stalledRun();
   const charter = { ...CHARTER, mode: 'direct', lead_session: `local:m3max@${ref(11)}`, acceptor_session: 'local:build' };
   fixture[searchKey].items = [];
   fixture[standaloneSearchKey].items = [listedIssue(R, 11)];
@@ -4234,13 +4226,29 @@ test('#852 公开仓异机直派缺本地映射时还原执行地址，离线不
     comments.push({ id: comments.length + 1, user: charterComment.user, created_at: event.at,
       body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
   }
-  for (const source of ['lead', 'child', 'offline']) {
-    const remoteRunner = ({ kind }) => kind === source ? owner + '::exec' : '';
-    const result = reconcileSearch({ gh, login: 'lead-account', now: T('01:31'), selfDevice: build,
-      reconcileDevices: [owner, build], remoteRunner });
+  // 走 CLI 默认的双机分工。只替换 ssh 可执行文件，避免 remoteRunner 改变跳过同伴查询的条件。
+  const file = join(dir, 'fixture.json');
+  writeFileSync(file, JSON.stringify(fixture));
+  writeFileSync(join(dir, 'ssh'), `#!/bin/sh
+case "$*" in
+  *"'lead' '${ref(11)}'"*) [ "$SOURCE" = lead ] && echo '${owner}::exec' ;;
+  *"'child' '${ref(11)}' 'local:1'"*)
+    case "$SOURCE" in
+      child) echo '${owner}::exec' ;;
+      bare) echo exec ;;
+      other) echo '${build}::exec' ;;
+    esac ;;
+esac
+exit 0
+`, { mode: 0o755 });
+  for (const source of ['lead', 'child', 'bare', 'other', 'offline']) {
+    const cli = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('01:31'), '--gh-fixture', file],
+      { encoding: 'utf8', env: { ...env, SOURCE: source } });
+    assert.equal(cli.status, 0, cli.stderr);
+    const result = JSON.parse(cli.stdout);
     assert.deepEqual(result.skipped, []);
     const [run] = result.runs;
     assert.equal(run.lead_session, build + '::accept');
-    assert.equal(run.due[0].owner_session, source === 'offline' ? null : owner + '::exec', source);
+    assert.equal(run.due[0].owner_session, ['other', 'offline'].includes(source) ? null : owner + '::exec', source);
   }
 });

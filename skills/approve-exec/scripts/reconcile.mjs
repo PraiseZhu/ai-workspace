@@ -21,7 +21,7 @@ import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
-import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress, isSafeChildSessionValue } from './lib/session-ref.mjs';
+import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress, isSafeChildSessionValue, lookupRemoteChildSession, parseChildSessionRef } from './lib/session-ref.mjs';
 import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import * as batch from './batch.mjs';
 
@@ -743,7 +743,14 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
           const due = buildDue.map(item => {
             const child = run.children.find(c => c.ref === item.ref);
             const address = [resolved, child?.session].find(usable);
-            return { ...item, owner_session: address ?? null };
+            if (address) return { ...item, owner_session: address };
+            // 常规扫描跳过同伴设备。章程未命中时，只回查本次派发指定的设备和槽位。
+            const slot = parseChildSessionRef(child?.session);
+            const device = slot?.deviceAlias && deviceIdForAlias(slot.deviceAlias);
+            if (!device || device === selfDevice || slot.slot === null) return { ...item, owner_session: null };
+            const hit = lookupRemoteChildSession(slot.deviceAlias, item.ref, slot.sessionToken, { remoteRunner });
+            const full = hit && !isRawAddress(hit) ? `${device}::${hit}` : hit;
+            return { ...item, owner_session: usable(full) && full.startsWith(device + '::') ? full : null };
           });
           const delivery = { ...run, due, lead_session: run.acceptor_session, acceptor_session: null };
           if (watch) delivery.watch = [];
