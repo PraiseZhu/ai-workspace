@@ -53,11 +53,15 @@ function interpret(raw) {
 // every clause before allowing any command, including a one-word command.
 const question = /[?？吗么哪谁啥]|为何|何时|何处|多久|几时|能否|是否|可否/;
 const negation = /不|勿|别|无需|无须|未|没|拒绝|禁止/;
-const uncertain = [
+const uncertainIntent = [
   question,
   /若|如果|假如|假设|要是|万一|只要|除非|一旦|倘|等|待|之后|通过后|审批后|审核后|再看/,
   /明天|后天|下周|下月|将来|未来|稍后|以后|届时|预计|估计|可能|大概|也许|应该|似乎|或许|推测/,
-  /说|表示|提到|听闻|通知|转告|告诉|认为|转述|引用|提议|写着|原文|工单|…|[:：]/,
+];
+const reported = /说|表示|提到|听闻|通知|转告|告诉|认为|转述|引用|提议|写着|原文|工单|…|[:：]/;
+const uncertain = [
+  ...uncertainIntent,
+  reported,
   /没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/,
 ];
 
@@ -65,7 +69,7 @@ const uncertain = [
 // predicate before considering the target: a negated modifier in a target
 // does not negate the withdrawal itself.
 function isWithdrawal(part) {
-  if (question.test(part)) return false;
+  if (uncertainIntent.some(pattern => pattern.test(part))) return false;
   const statement = part.replace(/[吧呗啊呀哦啦嘛]+$/, '').trim();
   const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(statement);
   if (!match) return false;
@@ -111,7 +115,7 @@ function ambiguous(clause, index, clauses) {
   if (!clause) return true;
   // A restrictive statement may name a disallowed target. Preserve genuine
   // uncertainty and aspect, but do not treat the target as a new command.
-  if (isWithdrawal(clause)) return aspect.test(clause) || /…|说|提到/.test(clause);
+  if (isWithdrawal(clause)) return aspect.test(clause) || reported.test(clause);
   if (uncertain.some(pattern => pattern.test(clause))) return true;
   const subject = index === 0 && clauses.length === 2 ? symptom.exec(clause) : null;
   const clearance = permission.exec(clause);

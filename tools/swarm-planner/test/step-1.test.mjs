@@ -632,6 +632,18 @@ async function registerCases() {
     }
   });
 
+  test('SC3 conditions and time inside a withdrawal target cannot authorize receipt lookup', () => {
+    const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
+    for (const modifier of ['如果获批', '假如获批', '要是获批', '可能已批准', '可能未批准', '可能申请',
+      '明天到期', '明天获批', '如果没收到', '如果被拒', '如果要发布', '万一生效', '下周到期', '预计批准']) {
+      const intent = '撤回' + modifier + '的授权';
+      const result = assess({ ...request, intent }, history);
+      assert.deepEqual([result.action, result.decision, result.needsAsk, result.reconcile],
+        ['ask', 'stop', true, false], intent);
+      assert.ok(!result.restrictions.includes('revoked'), intent);
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
