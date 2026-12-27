@@ -47,14 +47,14 @@ async function register() {
   const passed = ['B', 'L', 'R'].flatMap((letter, i) =>
     Array.from({ length: [14, 16, 4][i] }, (_, n) => letter + String(n + 1).padStart(2, '0')));
   const isolatedEvidence = { version: 'rule1', source: 'fixture', passed };
-  const decision = { teamSnapshot: team, root, item: root, identity, operationId: 'op1', operationKey, policyVersion: 'rule1',
+  const decision = { rollout: 'pilot', teamSnapshot: team, root, item: root, identity, operationId: 'op1', operationKey, policyVersion: 'rule1',
     actor: 'author', team: 'one', step: 'fix', stage, attempt: 'first', scope, profile };
   const facts = { context: { phase: 'board', root, item: root }, input, snapshots: [state], identity, catalog: [card],
     binding: { approved: stage, attempt: 'first', owner: null, claimFree: true, observation: null,
       project: { ...identity, exists: true, verified: true, registered: true, hidden: false } },
     record: { root, item: root, operationKey, operationId: 'op1', current: true, owner: null, result: 'free',
       writer: null, transfer: null, parent: root, depth: 0, repairOwner: null, started: false, attempt: 'first' },
-    actor: 'author', policyVersion: 'rule1', stage, scope, profile, authorized: true, isolatedEvidence,
+    actor: 'author', policyVersion: 'rule1', stage, scope, profile, authorized: true, rollout: 'pilot', isolatedEvidence,
     capacity: { teams: [team] } };
   const check = (patch = {}, expected = 'hold') => {
     const result = preflight(decision, { ...facts, ...patch });
@@ -74,13 +74,22 @@ async function register() {
   });
   test('B16 询问与撤回不派，后续按当前授权', () => {
     for (const intent of ['为什么没跑', '暂停', '撤回']) check({ input: { ...input, intent }, snapshots: [{ ...state, intent }] });
+    const request = { title: '修复解析丨0102', message: stage.message, device: stage.device,
+      working_dir: '/repo', project_path: identity.path, model_group: stage.route, use_worktree: false };
+    const direct = { ...stage, workingDir: '/repo', useWorktree: false };
+    const attempt = path => preflight({ ...decision, stage: direct }, { ...facts, stage: direct,
+      binding: { ...facts.binding, approved: direct },
+      context: { ...facts.context, phase: 'session-request', request: { ...request, working_dir: path } } });
+    assert.equal(attempt('/repo').action, 'allow');
+    assert.equal(attempt('/other').action, 'hold');
     check({ authorized: false });
     check({}, 'allow');
   });
   test('B17 预留独立审测，席位恢复再检查', () => {
     const capacity = structuredClone(facts.capacity);
     capacity.teams[0].reviewer = capacity.teams[0].author;
-    check({ capacity });
+    const blocked = preflight({ ...decision, teamSnapshot: capacity.teams[0] }, { ...facts, capacity });
+    assert.deepEqual(blocked, { action: 'hold', reason: 'replan' });
     check({}, 'allow');
   });
   test('B18 同根重试按原编号去重，递归与未知结果暂停', () => {
@@ -138,7 +147,12 @@ async function register() {
   });
   test('R05 无卡退回、能力不明暂停', () => {
     check({ catalog: [], profile: { enabled: false } }, 'original');
-    check({ catalog: [] });
+    for (const catalog of [undefined, [], [{ ...card, projectKey: 'other' }]]) {
+      check({ catalog }, 'original');
+      assert.deepEqual(planDispatch({ candidates: [candidate],
+        readPilot: () => ({ decision, liveFacts: { ...facts, catalog } }) }), planDispatch({ candidates: [candidate] }));
+      check({ catalog, ...record({ started: true }) });
+    }
     check({ catalog: [{ ...card, checks: [] }] });
     for (const k of Object.keys(card)) {
       const copy = { ...card };
@@ -150,16 +164,30 @@ async function register() {
     const result = check({}, 'allow');
     assert.deepEqual(result.scope, { writes: ['app/schema'], checks: ['pc', 'mobile'], releases: [] });
     assert.equal(result.actor, 'author');
+    const expand = { ...decision, rollout: 'expand' };
+    const all = [...passed, ...Array.from({ length: 11 }, (_, i) => 'B' + (i + 15)), 'R05', 'R06', 'R07'];
+    const expanded = ids => preflight(expand, { ...facts, rollout: 'expand',
+      isolatedEvidence: { ...isolatedEvidence, passed: ids } }).action;
+    assert.equal(expanded(all), 'allow');
+    for (const missing of all) assert.equal(expanded(all.filter(id => id !== missing)), 'hold');
     check({ isolatedEvidence: false });
     check({ isolatedEvidence: { ...isolatedEvidence, passed: passed.slice(1) } });
   });
   test('R07 专项缺失或仅模拟证据不放行', () => {
-    const pair = { version: 'v1', analyze: () => scope, assessDelivery: () => ({ passed: false }) };
+    const pair = { version: 'v1', analyze: () => scope, assessDelivery: (_, receipts) => ({ passed: receipts[0]?.accepted }) };
     const registry = new Map([['v1', pair]]);
     assert.equal(selectSpecialty(registry, 'v2'), null);
     const d = { ...decision, specialty: 'v1' };
-    for (const r of [registry, new Map()]) assert.equal(preflight(d,
-      { ...facts, specialty: 'v1', registry: r, receipts: [{ simulated: true }] }).action, 'hold');
+    const receipt = { physical: true, simulated: false, version: 'v2', operationId: 'op1',
+      channel: 'internal', device: identity.device, source: 'fixture', accepted: true };
+    const evaluate = (receipts, entries = registry) =>
+      preflight(d, { ...facts, specialty: 'v1', registry: entries, receipts }).action;
+    assert.equal(evaluate([receipt]), 'allow');
+    assert.equal(evaluate([receipt], new Map()), 'hold');
+    assert.equal(evaluate([]), 'hold');
+    for (const patch of [{ physical: false }, { simulated: true }, { accepted: false },
+      { version: 'old' }, { device: 'other' }, { channel: 'external' }])
+      assert.equal(evaluate([{ ...receipt, ...patch }]), 'hold');
     check({}, 'allow');
   });
 }

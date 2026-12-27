@@ -9,9 +9,12 @@ import { identifier, list } from './schema.mjs';
 const hold = reason => ({ action: 'hold', reason });
 const cases = (letter, count) => Array.from({ length: count }, (_, i) => letter + String(i + 1).padStart(2, '0'));
 const baseline = [...cases('B', 14), ...cases('L', 16), ...cases('R', 4)];
-function verified(evidence, version) {
+const expansion = [...cases('B', 25).slice(14), ...cases('R', 7).slice(4)];
+function verified(evidence, version, rollout) {
   return evidence?.version === version && identifier(evidence.source) && list(evidence.passed) &&
-    baseline.every(id => evidence.passed.includes(id));
+    baseline.every(id => evidence.passed.includes(id)) &&
+    (rollout === 'pilot' || (rollout === 'expand' && expansion.every(id => evidence.passed.includes(id))));
+
 }
 
 const phases = ['board', 'brief', 'session-request', 'claim'];
@@ -65,16 +68,16 @@ function check(d, f) {
   if (binding.existingLead != null && root === item) return hold('existing-lead');
   const project = resolveProject(identity, f.catalog);
   if (project.action === 'hold') return project;
-  if (f.profile.enabled !== false && project.action === 'original' && project.reason !== 'disabled')
-    return hold('missing-capability');
   if (project.action === 'original' || f.profile.enabled === false) {
-    if (phase === 'claim' || prior.started !== false || binding.observation !== null ||
-        binding.createdId != null || binding.archive != null || prior.transfer !== null)
-      return hold('reconcile');
-    return { action: 'original', reason: 'fallback', operationId };
+    // A legacy attempt can complete its original claim after opt-out. An
+    // already-started pilot can only reconcile its own matching receipt.
+    if (prior.transfer !== null || binding.archive != null) return hold('reconcile');
+    if (prior.started === false && binding.observation === null && binding.createdId == null)
+      return { action: 'original', reason: 'fallback', operationId };
+    if (phase !== 'claim' || prior.started !== true) return hold('reconcile');
   }
-  if (phase !== 'board' && stage.role !== 'child') return hold('entry');
-  if (f.authorized !== true || !verified(f.isolatedEvidence, d.policyVersion) ||
+  if (f.authorized !== true || f.rollout !== d.rollout ||
+      !verified(f.isolatedEvidence, d.policyVersion, d.rollout) ||
       !identifier(d.policyVersion) || d.policyVersion !== f.policyVersion ||
       !same(d.teamSnapshot, f.capacity.teams.find(t => t.id === d.team)) ||
       !same(d.scope, f.scope) || !same(d.profile, f.profile) ||
@@ -94,7 +97,11 @@ function check(d, f) {
     const pair = selectSpecialty(f.registry, d.specialty);
     if (!pair || f.specialty !== d.specialty) return hold('specialty');
     const scope = pair.analyze(f.diff, f.profile);
-    if (!same(scope, d.scope) || pair.assessDelivery(scope, f.receipts)?.passed !== true) return hold('evidence');
+    if (!same(scope, d.scope) || !Array.isArray(f.receipts) || !f.receipts.length ||
+        !Array.from(f.receipts).every(r => r?.physical === true && r.simulated === false &&
+          r.channel === identity.channel && r.version === key[2] && r.device === identity.device &&
+          r.operationId === operationId && identifier(r.source)) ||
+        pair.assessDelivery(scope, f.receipts)?.passed !== true) return hold('evidence');
   } else if (d.specialty != null) return hold('specialty');
   // Session metadata is single-line. Compare the approved multiline brief verbatim
   // and encode both copies losslessly only for the existing request validator.
@@ -109,8 +116,17 @@ function check(d, f) {
     if (result.action !== 'claim-ready' || result.session !== session || binding.observation.title !== title ||
         binding.observation.project_path !== f.context.actualProject ||
         f.context.expectedProject !== identity.path || prior.started !== true) return hold('receipt');
-  } else if (result.action !== 'preview' || prior.started !== false ||
-      (phase !== 'board' && !same(result.request, { ...request, message }))) return hold('request');
+  } else {
+    if (result.action !== 'preview' || prior.started !== false) return hold('request');
+    if (phase !== 'board') {
+      // makeRequest checks the project. The original builder also supports a
+      // distinct repository directory and explicit worktree/base options.
+      const expected = { ...result.request, working_dir: stage.workingDir ?? identity.path,
+        use_worktree: stage.useWorktree ?? result.request.use_worktree };
+      if (stage.baseRef != null) expected.base_ref = stage.baseRef;
+      if (!same(expected, { ...request, message })) return hold('request');
+    }
+  }
   return { action: 'allow', reason: 'original-gates', operationId, actor: f.actor,
     version: key[2], scope: structuredClone(f.scope) };
 }
@@ -136,4 +152,21 @@ export function reconcileDelivery(expected, receipt, inventory) {
     inventory.created?.run === expected.operationId && inventory.observed?.run === expected.operationId
     ? assessCloseout(inventory.created, inventory.observed, inventory.protectedRefs) : null;
   return { delivery, closeout, complete: states.indexOf(delivery) >= 2 && closeout?.complete === true };
+}
+
+
+// An authorized launcher may register its existing synchronous reader with
+// Node --import before starting either CLI. No loader paths or grants from
+// issues, repository files, request JSON or environment variables.
+let entryReader;
+export function registerPilotReader(read) {
+  if (entryReader || typeof read !== 'function') throw new TypeError('invalid-reader');
+  entryReader = read;
+}
+
+export function cliReader() {
+  return context => {
+    if (!entryReader) throw new Error('missing-reader');
+    return entryReader(context);
+  };
 }

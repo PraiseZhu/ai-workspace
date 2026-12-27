@@ -797,7 +797,7 @@ function pilotGate(readPilot, context) {
   if (readPilot === undefined) return;
   const { reviewPilot } = requireFromHere('../../../tools/swarm-planner/adapter.mjs');
   const verdict = reviewPilot(readPilot, context);
-  if (verdict.action === 'original' && verdict.reason === 'unselected') return;
+  if (verdict.action === 'original') return;
   if (verdict.action === 'hold' || verdict.action === 'reuse')
     reject('试点暂停：' + verdict.reason);
   return verdict;
@@ -1011,7 +1011,7 @@ export function sessionRequest({
       ...route,
     },
   };
-  const pilot = pilotGate(readPilot, { phase: 'session-request', root: root, item: itemRef, request: output.request });
+  const pilot = pilotGate(readPilot, { phase: 'session-request', root, item: itemRef, request: output.request });
   return pilot ? { ...output, pilot } : output;
 }
 
@@ -1380,6 +1380,10 @@ export function main(argv = process.argv.slice(2), { readPilot } = {}) {
   const now = typeof args.now === 'string' ? args.now : nowIso();
   try {
     let out;
+    if (readPilot === undefined && process.env.SWARM_PILOT === '1' &&
+        ['brief', 'session-request', 'claim'].includes(cmd)) {
+      readPilot = requireFromHere('../../../tools/swarm-planner/adapter.mjs').cliReader();
+    }
     if (args['gh-fixture'] && args['lead-digest'] && JSON.parse(args['lead-digest']).current_route?.model === pilotModel)
       reject('试点身份不能通过夹具启用');
     if (cmd === 'status') out = batchStatus({ gh, issueRef: args.issue });

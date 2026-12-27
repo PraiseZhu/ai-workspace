@@ -1123,7 +1123,7 @@ export function planDispatch({
       if (!blockers.length && readPilot !== undefined) {
         const { reviewPilot } = createRequire(import.meta.url)('../../../tools/swarm-planner/adapter.mjs');
         const verdict = reviewPilot(readPilot, { phase: 'board', root: c.ref, item: c.ref });
-        if (verdict.reason !== 'unselected') {
+        if (verdict.action !== 'original') {
           if (['hold', 'reuse'].includes(verdict.action) || planned.has(verdict.operationId)) {
             blockers.push({ valve: 'pilot', reason: verdict.reason === 'original-gates' ? 'duplicate' : verdict.reason });
           } else {
@@ -2270,7 +2270,10 @@ export async function runDispatchCliAsync(argv = process.argv.slice(2), deps = {
 
 if (isMain(import.meta.url)) {
   try {
-    const code = await runDispatchCliAsync(process.argv.slice(2));
+    const readPilot = process.env.SWARM_PILOT === '1'
+      ? createRequire(import.meta.url)('../../../tools/swarm-planner/adapter.mjs').cliReader()
+      : undefined;
+    const code = await runDispatchCliAsync(process.argv.slice(2), { readPilot });
     if (code) process.exitCode = code;
   } catch (error) {
     process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);

@@ -2754,7 +2754,7 @@ test('试点从 brief 到 claim 复核本轮回执，竞态不重复登记', () 
   const passed = ['B', 'L', 'R'].flatMap((letter, i) =>
     Array.from({ length: [14, 16, 4][i] }, (_, n) => letter + String(n + 1).padStart(2, '0')));
   const isolatedEvidence = { version: 'rule1', source: 'fixture', passed };
-  const decision = { teamSnapshot: team, root: ref(10), item: ref(11), identity, operationId: 'job', operationKey,
+  const decision = { rollout: 'pilot', teamSnapshot: team, root: ref(10), item: ref(11), identity, operationId: 'job', operationKey,
     policyVersion: 'rule1', actor: 'author', team: 'one', step: 'edit', stage, attempt: 'first', scope, profile, authorRoute };
   const session = 'sess-a';
   const observed = { operationKey, repo: REPO, branch: 'topic', pr: null, device: M3_MAX, role: 'child',
@@ -2762,7 +2762,7 @@ test('试点从 brief 到 claim 复核本轮回执，竞态不重复登记', () 
     model_group: stage.route, title: request.title, pinned: false };
   let observation = null;
   const readPilot = () => ({ decision, liveFacts: {
-    input, identity, stage, scope, profile, authorized: true, isolatedEvidence, actor: 'author', policyVersion: 'rule1',
+    input, identity, stage, scope, profile, authorized: true, rollout: 'pilot', isolatedEvidence, actor: 'author', policyVersion: 'rule1',
     snapshots: [{ ...input, revision: 1, target: 'app', targetVersion: 'v1', operation: 'edit', unique: true,
       current: true, owner: null, claimChecked: true, receipt: 'unsent', allowed: input.outputs }],
     catalog: [{ ...identity, enabled: true, schemaVersion: 1, owners: ['owner'], modules: ['app'],
@@ -2775,6 +2775,16 @@ test('试点从 brief 到 claim 复核本轮回执，竞态不重复登记', () 
       writer: null, transfer: null, parent: ref(10), depth: 1, repairOwner: null, started: !!observation, attempt: 'first' },
     capacity: { teams: [team] },
   } });
+  const disabled = () => {
+    const snapshot = readPilot();
+    snapshot.liveFacts.profile = { enabled: false };
+    return snapshot;
+  };
+  assert.deepEqual(briefOf(fixture, { name, readPilot: disabled }), briefOf(fixture, { name }));
+  const fallback = claim({ gh: ghFrom(fixtureWithKind('逻辑')), itemRef: ref(11), session,
+    title: request.title, now: NOW, readPilot: disabled });
+  assert.equal(fallback.ok, true);
+  assert.equal(Object.hasOwn(fallback, 'pilot'), false);
   const approved = briefOf(fixture, { name, readPilot });
   assert.deepEqual(approved.request, request);
   assert.equal(approved.pilot.action, 'allow');
@@ -2785,4 +2795,27 @@ test('试点从 brief 到 claim 复核本轮回执，竞态不重复登记', () 
   observation = observed;
   assert.equal(claim(args).pilot.operationId, approved.pilot.operationId);
   assert.throws(() => claim(args), /已派给会话/);
+});
+
+
+test('命令行试点必须由原入口提供读取器，未选中时原样返回', () => {
+  const { dir } = writeFixture(parentFixture());
+  const preload = join(dir, 'reader.mjs');
+  const url = new URL('../../../tools/swarm-planner/adapter.mjs', import.meta.url).href;
+  writeFileSync(preload, `import { registerPilotReader } from ${JSON.stringify(url)};
+    registerPilotReader(({item}) => item === 'acme/app#11' ? {} : null);`);
+  const run = (item, enabled, imports = []) => spawnSync(process.execPath, [...imports, CLI, 'session-request',
+    '--title', '核对状态丨1107', '--message', '核对', '--project', '/r', '--repo-dir', '/r',
+    '--lead', 'L', '--lead-digest', leadReceipt('L'), '--lead-device', M3_MAX, '--item', item],
+  { env: { ...process.env, SWARM_PILOT: enabled }, encoding: 'utf8', timeout: 15000 });
+  const off = run(ref(12), '0');
+  assert.equal(off.status, 0, off.stderr);
+  const legacy = run(ref(12), '1', ['--import', preload]);
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.equal(legacy.stdout, off.stdout);
+  for (const imports of [[], ['--import', preload]]) {
+    const denied = run(ref(11), '1', imports);
+    assert.equal(denied.status, 2);
+    assert.match(denied.stderr + denied.stdout, /试点暂停/);
+  }
 });
