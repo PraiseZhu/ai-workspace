@@ -681,6 +681,7 @@ export function reconcile(facts) {
     const watchDraft = pr && waitingDraft(child, s.stage);
     const developing = s.stage === 'in_dev' || s.stage === 'revising';
     let waitingForReview = false;
+    let canRequestReview = !watchDraft;
     if (child.deps) {
       const { reviews, problems, review, versions, decision, deliveryId } = child.deps;
       const reviewAction = direct ? 'wake_owner' : 'wake_lead';
@@ -716,7 +717,13 @@ export function reconcile(facts) {
           `上游复判（${head}）${note}。${received ? '已签收，核实已有进度，只续办缺项' : '原执行会话先签收：'+ack+'。重复通知只核实未完成项'}。同步目标分支，按结论修改并复测，CI 全绿后登记完工：${ack} --pr <本单号> --done-head <实测提交>。前置未齐保持草稿。`);
       }
       waitingForReview = (child.deps.ready === false && pr && !watchDraft) || (!reviews && review);
-      if (waitingForReview && !(pr && developing)) continue;
+      if (waitingForReview) {
+        if (!pr || !developing) continue;
+        const outstanding = items.filter(item => !item.ok);
+        canRequestReview = !watchDraft && !problems?.length && outstanding.length > 0 &&
+          outstanding.every(item => /^不用改(?:：\S|$)/.test(item.decision?.note ?? '') &&
+            !item.needsChange && !item.delivery?.received);
+      }
     }
     if (s.stage === 'not_started' && !direct && !parallelFull && !child.ui_confirm
         && charter?.early_start && child.deps?.early_heads?.length) {
@@ -747,7 +754,7 @@ export function reconcile(facts) {
       const progress = lastProgressAt({ since: stageSince }, child);
       const blockers = developing ? (child.events ?? []).filter(e => e.type === 'blocked' && ms(e.at) >= progress) : [];
       const conflict = pr?.conflict_since && !(ms(lastCommit) > ms(pr.conflict_since));
-      const review = developing && !watchDraft && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
+      const review = developing && canRequestReview && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
       if (blockers.length || conflict || review) {
         if (pr?.pending_checks) continue;
         // 新事件满 30 分钟后接替旧原因，尚未到期时不打断旧事件的去重。

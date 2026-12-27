@@ -4137,3 +4137,23 @@ test('#711 SC5 回放 #777：上游复判已升级但未签收，卡住仍单独
   c.pr.conflict_since = T('18:15');
   assert.match(ring('18:30')[0].key, /wake_owner\|conflict:/);
 });
+
+test('#711 SC5 上游结论未明确、要求修改或刚签收时，排队不催派审，卡住仍交 lead', () => {
+  const sent = { head: H1, decision: { head: H1, note: '不用改：已核实' }, delivery: { id: 'a', received: false } };
+  const received = { ...sent, delivery: { id: 'a', received: true, receipt: { at: T('01:55') } } };
+  for (const deps of [
+    { review: H1 },
+    { reviews: [sent, { head: H2 }] },
+    { problems: ['暂时无法核实上游合入记录'] },
+    { problems: ['前置撤回'], reviews: [sent] },
+    { reviews: [{ ...sent, needsChange: true, decision: { head: H1, note: '要改：补测' } }] },
+    { reviews: [received] },
+  ]) {
+    const c = child({ deps: { ...deps, ready: false }, pr: pr({ review_since: T('01:05') }),
+      events: [ev('dispatch', T('00:01'))] });
+    const f = facts([c], { at: T('02:00') });
+    assert.equal(reconcile(f).due.some(a => a.key.includes('|local-review:')), false, JSON.stringify(deps));
+    c.events.push(ev('blocked', T('01:15'), { id: 'b', note: '断连' }));
+    assert.ok(reconcile(f).due.some(a => a.target === 'lead' && a.key.includes('|blocked:')));
+  }
+});
