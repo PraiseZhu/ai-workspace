@@ -545,6 +545,26 @@ async function registerCases() {
     assert.equal(question.reconcile, false);
   });
 
+  test('SC3 withdrawal survives aspect and a quoted target without enabling execution', () => {
+    for (const intent of ['我撤回了授权。', '取消授权了。', '我撤回已经发出的授权。', '撤回已经批准的授权。',
+      '撤回已经批准的上线授权，别再跑了。', '我撤回刚才说的授权。', '撤回之前提到的授权。', '我撤回对「导出按钮修复」的授权。']) {
+      const result = run({ intent }, { owner: 'original' });
+      assert.equal(result.decision, 'stop');
+      assert.equal(result.owner, 'original');
+      assert.ok(result.restrictions.includes('revoked'), intent);
+    }
+  });
+
+  test('SC1 negated and questioned controls never turn into restraints', () => {
+    for (const intent of ['不要暂缓', '别暂缓', '不暂缓', '不需要暂缓', '无需暂缓', '无须暂缓',
+      '不要暂缓，立即修复导出按钮', '别暂缓，继续修复', '不要暂停', '不需要撤回', '撤回哪个任务的授权',
+      '哪个任务先暂停', '如果报错就暂停', '同事说暂停', '别先停', '不要取消授权']) {
+      const result = run({ intent });
+      assert.deepEqual([result.action, result.decision, result.needsAsk, result.restrictions],
+        ['ask', 'stop', true, ['ambiguous']], intent);
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

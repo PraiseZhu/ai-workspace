@@ -14,13 +14,18 @@ function interpret(raw) {
   const outside = text.replace(/「[^「」]*」|“[^“”]*”|『[^『』]*』/g, '…');
   if (/[「」“”"'‘’《》`『』]/.test(outside)) return { action: 'ask', inferred: [] };
   const parts = outside.replace(/[。！!]+$/, '').split(/[，,。；;]/).map(p => p.trim());
+  // Restraints cannot grant a write. Read each independently so that
+  // ambiguity elsewhere cannot erase a prior withdrawal or pause.
   const limits = [];
   for (const part of parts) {
-    if (/^(?:我|请)?(?:撤回|取消授权)/.test(part) && !ambiguous(part, 0, [part])) limits.push('revoked');
-    // Collect restraints independently: uncertainty in a later clause must
-    // stop execution without losing a request to pause the current work.
-    if (/暂停|先停|先别动|先别跑|暂缓|不要执行/.test(part) &&
-        !/[？?吗]|(?:不要|别|勿)暂停/.test(part)) limits.push('hold');
+    if (question.test(part)) continue;
+    if (/^(?:我|请)?(?:撤回|取消授权)/.test(part) &&
+        !/失败|未成功|假如|如果|要是|可能|明天/.test(part)) limits.push('revoked');
+    const pause = /暂停|先停|先别动|先别跑|暂缓|不要执行/.exec(part);
+    if (pause) {
+      const subject = part.slice(0, pause.index);
+      if (!uncertain.some(pattern => pattern.test(subject)) && !negation.test(subject)) limits.push('hold');
+    }
   }
   const commands = parts.filter(part => {
     if (!/^(?:还是)?(?:先)?(?:别|不要|禁止|不许|不得)(?:发版|上线|发布)$/.test(part)) return true;
@@ -35,7 +40,7 @@ function interpret(raw) {
   if (actions.includes(body)) return result(body);
   if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?$/.test(body)) return result('verify');
   if (/讨论|分析|咨询|建议/.test(body)) return result('consult');
-  if (/^(?:我|请)?(?:撤回|取消授权)/.test(body)) return result('withdraw');
+  if (limits.includes('revoked')) return result('withdraw');
   if (/(?:只|仅)(?:开|建|提)(?:个|一张)?单|只记录|仅记录/.test(body)) return result('record');
   if (limits.includes('hold')) return result('hold');
   if (/不|勿|别|暂缓|取消|未|无须|并非|没(?!反应)|已|曾|要求|建议|确认|计划|上次|昨天/.test(body)) return result('ask');
@@ -51,8 +56,10 @@ function interpret(raw) {
 
 // Only the text outside attributed quotations reaches this grammar. Check
 // every clause before allowing any command, including a one-word command.
+const question = /[?？吗么哪谁啥]|为何|何时|何处|多久|几时|能否|是否|可否/;
+const negation = /不|勿|别|无需|无须|未|没|拒绝|禁止/;
 const uncertain = [
-  /[?？吗么哪谁啥]|为何|何时|何处|多久|几时|能否|是否|可否/,
+  question,
   /若|如果|假如|假设|要是|万一|只要|除非|一旦|倘|等|待|之后|通过后|审批后|审核后|再看/,
   /明天|后天|下周|下月|将来|未来|稍后|以后|届时|预计|估计|可能|大概|也许|应该|似乎|或许|推测/,
   /说|表示|提到|听闻|通知|转告|告诉|认为|转述|引用|提议|写着|原文|工单|…|[:：]/,
