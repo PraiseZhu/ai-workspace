@@ -1,0 +1,240 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { baseDigest, buildShot, createDirector, handoff, locateDeviation, invalidate } from '../scripts/lib/director-shot.mjs';
+import { buildDispatchTemplate } from '../scripts/lib/dispatch.mjs';
+
+function sample() {
+  const input = JSON.parse(readFileSync(new URL('./fixtures/director/shot.json',import.meta.url)));
+  input.draft.base_digest = baseDigest(input.base);
+  return input;
+}
+
+test('SC1 只有底稿给出意图，未知值、错镜和旧摘要不能冒充定稿', () => {
+  const input = sample();
+  const { director,version } = buildShot(input);
+  assert.deepEqual(director.intent,input.draft);
+  for (const key of ['make','review','settlement']) assert.equal(director[key].version,version);
+  director.make.events[0] = '改写';
+  assert.equal(director.intent.before,'鞋悬于水面');
+  for (const change of [{ shot:'x' },{ free:null },{ free:['未知'] },{ revision:0 },{ method:'JSON' },
+    { goal:'?' },{ base_digest:'stale' },{ supplement:['a','b'] }]) {
+    assert.throws(() => buildShot({ ...input,draft:{ ...input.draft,...change } }));
+  }
+});
+
+test('SC2 六种主法只选一种，未核能力时不产出可交接任务', () => {
+  const input = sample();
+  const strategies = ['精确分镜','节拍','极简','物性','声音','连续长镜'].map(method =>
+    buildShot({ ...input,draft:{ ...input.draft,method } }).director.make.strategy);
+  assert.equal(new Set(strategies).size,6);
+  assert.equal(buildShot({ ...input,draft:{ ...input.draft,method:undefined,risk:'声画' } }).director.intent.method,'声音');
+  const pending = buildShot({ ...input,capability:'unknown' });
+  assert.equal(pending.status,'needs_evidence');
+  assert.throws(() => handoff(pending,'make'),/待核/);
+});
+
+test('SC2/4 真实 learn prepare 默认停在粗片，显式写入仅发布一份，拒绝链接', t => {
+  const dir = mkdtempSync(join(tmpdir(),'rain-'));
+  t.after(() => rmSync(dir,{ recursive:true,force:true }));
+  const input = sample();
+  const file = join(dir,'intent.json');
+  writeFileSync(join(dir,'shots.json'),JSON.stringify({ schema:1,shots:[input.base] }));
+  writeFileSync(file,JSON.stringify(input));
+  function run(args = [], code = 0) {
+    const r = spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/vs.mjs',import.meta.url)),
+      'learn','prepare','--film',dir,'--shot','rain','--input',file,'--json',...args],{ encoding:'utf8' });
+    assert.equal(r.status,code,r.stderr+r.stdout);
+    return JSON.parse(r.stdout);
+  }
+  const before = readdirSync(dir);
+  assert.equal(run().status,'draft');
+  run(['--commit=false'],1);
+  writeFileSync(file,JSON.stringify({ ...input,capability:null }));
+  assert.equal(run(['--commit']).status,'needs_evidence');
+  assert.deepEqual(readdirSync(dir),before);
+  writeFileSync(file,JSON.stringify(input));
+  const pkg = run(['--commit']);
+  assert.equal(run(['--commit']).file,pkg.file);
+  assert.deepEqual(readdirSync(join(dir,'director','packages')),[pkg.version+'.json']);
+  assert.deepEqual(JSON.parse(readFileSync(pkg.file)),run());
+  writeFileSync(pkg.file,'{}');
+  run(['--commit'],2);
+  assert.deepEqual(readdirSync(dir).sort(),[...before,'director'].sort());
+  rmSync(join(dir,'director'),{ recursive:true });
+  mkdirSync(join(dir,'outside'));
+  symlinkSync(join(dir,'outside'),join(dir,'director'),'junction');
+  run(['--commit'],2);
+  assert.deepEqual(readdirSync(join(dir,'outside')),[]);
+});
+
+test('SC3/6 同版交接只给本镜数据，保留原职责和指令，返修不换席位', () => {
+  const input = sample();
+  const { version } = buildShot(input);
+  const original = { ...input.original,version,ledger:'工程台账' };
+  const first = { ...input.deviation,version };
+  const shot = { input,original,first,advice:() => '获准私有建议' };
+  const params = { prompt:'只交雨夜镜头', message:'只交雨夜镜头' };
+  const make = buildDispatchTemplate('make',params,{ shot });
+  assert.equal(make.message.match(/只交雨夜镜头/g).length,1);
+  assert.match(make.message,/获准私有建议/);
+  assert.match(make.message,/下单前过门禁/);
+  assert.throws(() => buildDispatchTemplate('make',{ ...params,message:'冲突' },{ shot }),/不一致/);
+  const qc = buildDispatchTemplate('qc',params,{ shot }).create_worker.initial_task;
+  assert.match(qc,/正常速度.*复述.*第一处偏差/);
+  assert.doesNotMatch(qc,/工程台账|建议|物性|reason|refs/);
+  assert.throws(() => handoff(buildShot(input),'qc',{ original:{ ...original,version:'old' } }));
+  const repair = buildDispatchTemplate('make',params,{ shot:{ ...shot,repair:true } });
+  assert.equal(repair.model_group,make.model_group);
+  assert.match(repair.message,/落脚前溅水/);
+  assert.doesNotMatch(repair.message,/建议|strategy|goal/);
+  shot.advice = () => null;
+  assert.doesNotMatch(buildDispatchTemplate('make',params,{ shot }).message,/获准私有建议/);
+});
+
+test('SC4 水花抢先先核剪点再查源，缺映射不猜，正确源只修接缝', () => {
+  const { deviation,mapping } = sample();
+  assert.equal(locateDeviation(deviation).action,'check_cut');
+  const checked = { ...deviation,seamChecked:true };
+  assert.equal(locateDeviation(checked).action,'needs_mapping');
+  assert.deepEqual(locateDeviation({ ...checked,mapping }),{ action:'check_source',sourceFrame:22 });
+  for (const [patch,expected] of [[{ speed:1 },17],[{ source:0 },10],[{ fps:30 },20]]) {
+    assert.equal(locateDeviation({ ...checked,mapping:{ ...mapping,...patch } }).sourceFrame,expected);
+  }
+  assert.equal(locateDeviation({ ...checked,mapping,frame:80 }).action,'needs_mapping');
+  assert.deepEqual(locateDeviation({ ...checked,mapping,sourceCorrect:true,spliceFailed:true }),
+    { action:'repair_seam',sourceFrame:22,promote:false,blocked:true });
+  assert.equal(locateDeviation({ ...checked,mapping,sourceCorrect:false }).action,'repair_source');
+  for (const intentional of ['跳切','静默','错位']) assert.equal(locateDeviation({ intentional }).action,'preserve');
+});
+
+test('SC5 局部重核、A/C 同意图分版本、拒用推荐保留原流程', () => {
+  const a = { id:'a',anchor:'old' }, b = { id:'b',depends_on:['a'] }, c = { id:'c' };
+  const old = [a,b,c];
+  assert.deepEqual(invalidate(old,[a,{ ...b,dialogue:'走' },c]),['lip:b','instruction:b']);
+  assert.deepEqual(invalidate(old,[a,{ ...b,mix:'new' },c]),['mix:b']);
+  assert.deepEqual(invalidate(old,[{ ...a,anchor:'new' },b,c]),['picture:a','picture:b']);
+  assert.deepEqual(invalidate(old,[a,c]),['seam:a→c','final']);
+  assert.deepEqual(invalidate(old,[c,a,b]),['seam:c→a','final']);
+  const input = sample();
+  const pkg = buildShot(input);
+  input.base.mode = 'C';
+  input.draft.base_digest = baseDigest(input.base);
+  const other = buildShot({ ...input,capability:null });
+  assert.notEqual(pkg.version,other.version);
+  assert.equal(other.director.make.camera,'low');
+  assert.deepEqual(other.director.make.events,pkg.director.make.events);
+  assert.ok(!('prompt' in other.director.make));
+  assert.equal(buildShot({ ...input,decline:true }).status,'draft');
+  assert.doesNotMatch(buildDispatchTemplate('make').message,/本镜数据/);
+});
+
+test('SC6 复用上游真实 resolve，角色、许可与代次变化时不沿用旧结果', () => {
+  let reads = 0, loads = 0;
+  const input = sample();
+  const compile = createDirector(() => { loads++; return input.direction; });
+  const host = { role:'creator',receiver:'maker',scope:'rain',round:'one',domains:['visual'],
+    policy:'v1',modelVersion:input.capability,manifest:{ schema:1,version:'1',mode:'active',generation:'g1',models:[input.capability] },
+    provider:{ kind:'query',schema:1,version:'1',generation:'g1',read:() => assert.fail(),
+      search({ type }) {
+        reads++;
+        const ref = { type,id:'rain',revision:1,generation:'g1' };
+        return { schema:1,generation:'g1',status:'ok',items:[{ ref,summary:'历史成败',limits:[] }] };
+      } } };
+  const pkg = compile(input,host);
+  assert.equal(pkg.director.lock.refs.length,1);
+  assert.deepEqual(compile(input,host),pkg);
+  assert.equal(reads,1);
+  const shot = { input,compile,host };
+  const template = () => buildDispatchTemplate('make',{}, { shot }).message;
+  assert.equal(template(),template());
+  assert.equal(template().match(/video_prompt/g).length,1);
+  assert.doesNotMatch(template(),/历史成败/);
+  assert.equal(reads,1);
+  assert.equal(loads,1);
+  assert.equal(compile(input,{ ...host,role:'coordinator' }).version,pkg.version);
+  assert.equal(reads,2);
+  assert.deepEqual(compile(input,{ ...host,domains:[] }).director.lock.refs,[]);
+  assert.deepEqual(compile(input,{ ...host,manifest:{ ...host.manifest,generation:'g2' } }).director.lock.refs,[]);
+  assert.deepEqual(compile({ ...input,decline:true },host).director.lock.refs,[]);
+  assert.equal(reads,2);
+  host.blocked = ['rain'];
+  assert.doesNotMatch(template(),/video_prompt/);
+  assert.equal(reads,3);
+  host.manifest.models = [];
+  assert.equal(compile(input,host).status,'needs_evidence');
+  assert.throws(template,/待核/);
+  host.manifest.models = [input.capability];
+  host.modelVersion = 'other';
+  assert.throws(template,/待核/);
+});
+
+test('SC6 公共库离线只撤下引用，旧制作门槛不变，恢复后重新取数', () => {
+  const input = sample();
+  const compile = createDirector(() => input.direction);
+  const host = { role:'creator',receiver:'maker',scope:'rain',round:'offline',domains:['visual'],
+    policy:'v1',modelVersion:input.capability,
+    manifest:{ schema:1,version:'1',mode:'active',generation:'g1',models:[input.capability] } };
+  const template = () => buildDispatchTemplate('make',{ prompt:'原指令' },{ shot:{ input,compile,host } }).message;
+  const legacy = template();
+  assert.match(legacy,/下单前过门禁.*原指令/s);
+  assert.doesNotMatch(legacy,/video_prompt/);
+  let online = false;
+  host.provider = { kind:'query',schema:1,version:'1',generation:'g1',read:() => assert.fail(),
+    search({ type }) {
+      if (!online) return { status:'unavailable' };
+      const ref = { type,id:'rain',revision:1,generation:'g1' };
+      return { schema:1,generation:'g1',status:'ok',items:[{ ref,summary:'雨夜',limits:[] }] };
+    } };
+  assert.equal(template(),legacy);
+  host.manifest.models = [];
+  assert.throws(template,/待核/);
+  host.manifest.models = [input.capability];
+  online = true;
+  assert.match(template(),/video_prompt/);
+});
+
+test('制作包重建、验片与返修交接不改独立报告，重放只计一次有效证据', async t => {
+  const { prepare } = await import('../scripts/lib/director-shot.mjs');
+  const { recordRecipe } = await import('../scripts/lib/learn.mjs');
+  const { readRecipes, summarizeRecipesForShotType } = await import('../scripts/lib/plan.mjs');
+  const { createTempEnv } = await import('./fixtures/helpers.mjs');
+  const tmp = createTempEnv('vs-shot-evidence-');
+  t.after(() => tmp.cleanup());
+  const dir = join(tmp.root,'film'), libDir = join(tmp.root,'lib');
+  const input = sample();
+  const { valid } = JSON.parse(readFileSync(new URL('./fixtures/director/evidence.json',import.meta.url)));
+  const opts = { shot:input.base.id, libDir, shotType:valid.shot_type, env:tmp.env };
+  const report = join(dir,'qc',opts.shot,'v1','report.json');
+  mkdirSync(join(dir,'qc',opts.shot,'v1'),{ recursive:true });
+  writeFileSync(join(dir,'film.json'),JSON.stringify({ schema:1,codename:'rain' }));
+  writeFileSync(join(dir,'shots.json'),JSON.stringify({ schema:1,shots:[input.base] }));
+  const rebuild = () => {
+    const pkg = prepare(dir,opts.shot,input,true);
+    const original = { ...input.original,version:pkg.version };
+    const first = { ...input.deviation,version:pkg.version };
+    handoff(pkg,'qc',{ original });
+    handoff(pkg,'repair',{ original,first });
+    return pkg.file;
+  };
+  const file = rebuild();
+  const saved = readFileSync(file);
+  assert.equal(recordRecipe(dir,opts).record.verified,false);
+  const data = JSON.stringify({ shot:opts.shot,kind:'video',result:'pass',evidence:valid });
+  writeFileSync(report,data);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(rebuild(),file);
+    assert.equal(recordRecipe(dir,opts).record.verified,true);
+  }
+  const stats = summarizeRecipesForShotType(readRecipes(libDir),opts.shotType);
+  assert.equal(stats.raw_count,3);
+  assert.equal(stats.eligible_count,1);
+  assert.equal(stats.verified.count,1);
+  assert.equal(stats.film_count,1);
+  assert.equal(readFileSync(report,'utf8'),data);
+  assert.deepEqual(readFileSync(file),saved);
+});

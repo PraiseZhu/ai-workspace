@@ -1,3 +1,4 @@
+import { checkReceipt } from './remote-receipts.mjs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
@@ -1320,5 +1321,80 @@ export function checkStudioScope(scope, { phase, owner, version, digest, now, af
       !Number.isSafeInteger(scope.at) || scope.at < after || scope.at > now ||
       !Number.isSafeInteger(scope.expiresAt) || scope.expiresAt <= now) {
     throw new Error(phase + ' 缺同版私有授权或授权过期');
+  }
+}
+
+// 路径不能充当片号。换目录时连同制作版本、镜头和本片设定卡一起核对。
+export function filmBinding(dir) {
+  const film = readFilm(dir);
+  const optional = name => existsSync(join(dir,name)) ? readJsonFile(join(dir,name)) : null;
+  return {
+    codename: film.codename,
+    revision: sha256Json({film, shots:optional('shots.json'), bible:optional('bible.json')}),
+  };
+}
+
+export function requireMapping(ok) {
+  if (!ok) throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILM_MAPPING_CONFLICT',
+    '片号、制作版本、订单或外部回执归属冲突，保留原记录待核');
+}
+
+export function checkFilmCopies(copies) {
+  const longest = copies.reduce((a,b) => a.orders.length >= b.orders.length ? a : b);
+  const binding = filmBinding(longest.directory);
+  requireMapping(typeof binding.codename === 'string' && binding.codename.trim());
+  for (const copy of copies) {
+    requireMapping(filmBinding(copy.directory).revision === binding.revision &&
+      copy.orders.every((row,i) => canonicalJson(row) === canonicalJson(longest.orders[i])));
+  }
+  const {remote} = readFilm(longest.directory);
+  if (remote || longest.orders.some(row => row?.type === 'remote-ledger' || row?.type === 'remote-order')) {
+    const [header, ...rows] = longest.orders;
+    requireMapping(remote?.mode === 'simulation' && header?.type === 'remote-ledger' && header.simulation === true &&
+      ['ledger','owner','connection'].every(key => remote[key] && remote[key] === header[key]) &&
+      rows.every(row => row.type === 'remote-order' && remote.orders?.some(request =>
+        canonicalJson(request) === canonicalJson(row.request))));
+  }
+  checkOrderMapping(binding.codename, longest.orders);
+  return longest;
+}
+
+export function checkOrderMapping(codename, rows) {
+  const orders = new Map(), external = new Map(), collected = new Set();
+  for (const row of rows) {
+    const id = row?.order_id;
+    requireMapping(row && (!row.codename || row.codename === codename));
+    if (row.type === 'order' || row.type === 'remote-order') {
+      const remote = row.type === 'remote-order';
+      const prior = orders.get(id);
+      requireMapping(id && (!prior || (remote && prior.type === row.type &&
+        canonicalJson(prior.request) === canonicalJson(row.request) &&
+        canonicalJson(prior.crew) === canonicalJson(row.crew))));
+      if (remote) {
+        const result = checkReceipt({orderId:id, scope:row.request?.scope, receipts:row.receipts, now:0});
+        requireMapping(row.simulation === true && result.blocked.every(reason => reason.startsWith('MISSING:')));
+        if (prior) {
+          requireMapping(!prior.confirmation || canonicalJson(prior.confirmation) === canonicalJson(row.confirmation));
+          requireMapping(prior.receipts.every(old => row.receipts.some(item => item.index === old.index &&
+            item.ref === old.ref && item.expiresAt >= old.expiresAt)));
+        }
+      }
+      orders.set(id,row);
+    }
+    if (row.type === 'collect') {
+      const order = orders.get(id);
+      // 旧片可能只保留草稿回执。它可作历史依据，不能作为回放时的原单。
+      if (!order && !row.codename) continue;
+      requireMapping(order?.type === 'order' && !collected.has(id) &&
+        ['shot','version','step','input_sha'].every(k => row[k] == null || row[k] === order[k]));
+      collected.add(id);
+    }
+    const keys = [codename && row.platform_order_id, row.request?.scope?.instance, row.request?.requestId];
+    if (row.type === 'remote-order') keys.push(...row.receipts.map(item => item.ref));
+    for (const key of keys) {
+      if (!key) continue;
+      requireMapping(id && (!external.has(key) || external.get(key) === id));
+      external.set(key,id);
+    }
   }
 }

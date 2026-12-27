@@ -1,38 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, createReadStream, lstatSync, realpathSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { VsError } from './paths.mjs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { createReadStream, lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { VsError, checkedDirectory, checkedFile } from './paths.mjs';
+import { join } from 'node:path';
 import { media } from '../../templates/repo/media.mjs';
+
+export { checkedDirectory, checkedFile } from './paths.mjs';
 
 function invalid(message) {
   return new VsError(2, 'INVALID_ASSET', message);
-}
-
-// 逐层检查，避免中间目录或悬空链接把读写引向目录外。
-export function checkedDirectory(dir, create = false) {
-  if (typeof dir !== 'string' || !dir.trim()) throw invalid('需要真实目录');
-  const path = resolve(dir);
-  // 仅接受 macOS 指向固定系统位置的目录别名，子目录仍逐层检查。
-  if (process.platform === 'darwin' && ['/var', '/tmp'].includes(path) &&
-      realpathSync(path) === '/private' + path) return checkedDirectory('/private' + path);
-  const parent = dirname(path);
-  if (parent !== path) checkedDirectory(parent, create);
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat && create) mkdirSync(path, { mode: 0o700 });
-  else if (!stat?.isDirectory()) throw invalid('目录不存在或为链接');
-  return path;
-}
-
-export function checkedFile(root, name, { optional = false } = {}) {
-  if (typeof name !== 'string' || !name.trim() || isAbsolute(name) ||
-      name.includes('\\') || name.includes(':') || name.split('/').includes('..'))
-    throw invalid('需要目录内的相对路径');
-  const path = join(checkedDirectory(root), name);
-  checkedDirectory(dirname(path));
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat && optional) return path;
-  if (!stat?.isFile() || stat.nlink !== 1) throw invalid('文件不存在、为链接或类型错误');
-  return path;
 }
 
 async function inventory(root, dir, rows) {
@@ -62,6 +37,10 @@ export async function assets(root, action) {
   const rows = [];
   for (const dir of ['films', 'lab']) await inventory(root, dir, rows);
   if (action === 'record') {
+    if (!rows.length && lstatSync(file, { throwIfNoEntry: false })) {
+      const saved = JSON.parse(readFileSync(checkedFile(root, 'assets.json'), 'utf8'));
+      if (!Array.isArray(saved) || saved.length) throw invalid('空目录不能覆盖已有素材清单');
+    }
     const tmp = file + '.' + randomUUID();
     writeFileSync(tmp, JSON.stringify(rows, null, 2) + '\n', { flag: 'wx' });
     renameSync(tmp, file);

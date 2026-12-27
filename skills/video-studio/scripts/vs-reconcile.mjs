@@ -16,7 +16,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expandHome, parseCliArgs, resolveDirectorDeviceId } from './lib/paths.mjs';
-import { readPauses } from './lib/film.mjs';
+import { checkFilmCopies, readPauses } from './lib/film.mjs';
 import { filmWatch, computeDue, MINUTE } from './lib/reconcile-rules.mjs';
 
 class ReconcileError extends Error {
@@ -246,15 +246,29 @@ export function discoverFilms(roots) {
 
 export function collectSnapshot({ roots = [], films = [], diskFreeGb } = {}) {
   const dirs = [...discoverFilms(roots), ...films.map((f) => resolve(f))];
-  const seen = new Set();
-  const out = [];
-  for (const dir of dirs) {
-    if (seen.has(dir)) continue;
-    seen.add(dir);
-    out.push(collectFilmSnapshot(dir, { diskFreeGb }));
+  const groups = new Map();
+  for (const dir of new Set(dirs)) {
+    const film = collectFilmSnapshot(dir, { diskFreeGb });
+    if (!groups.has(film.codename)) groups.set(film.codename, []);
+    groups.get(film.codename).push(film);
+  }
+  const out = [], warnings = [];
+  for (const [film,copies] of groups) {
+    if (copies.length === 1) {
+      out.push(copies[0]);
+      continue;
+    }
+    try {
+      const latest = checkFilmCopies(copies);
+      out.push({...latest, paused:copies.some(copy => copy.paused)});
+    } catch (error) {
+      if (error.ruleCode !== 'FILM_MAPPING_CONFLICT') throw error;
+      warnings.push({film, code:error.ruleCode, message:error.message,
+        directories:copies.map(copy => copy.directory)});
+    }
   }
   out.sort((a, b) => (a.codename < b.codename ? -1 : a.codename > b.codename ? 1 : 0));
-  return { schema: 1, films: out };
+  return { schema: 1, films: out, ...(warnings.length ? { warnings } : {}) };
 }
 
 function asList(value) {

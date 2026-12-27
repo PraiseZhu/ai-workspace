@@ -1,9 +1,11 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { assessEvidence } from './director-evidence.mjs';
+import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
 import { findShot, readFilm, readShots } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
-import { resolveRequiredLibraryDir } from './plan.mjs';
+import { readRecipes, resolveRequiredLibraryDir } from './plan.mjs';
 import { extractDefectLabel, listShotQcReports } from './repair.mjs';
 
 export function recipesFilePath(libDir) {
@@ -196,7 +198,7 @@ export function recordRecipe(
 
   const latestReport = reports.length > 0 ? reports[reports.length - 1] : null;
   const resolvedOutcome = String(
-    outcome || (latestReport?.data?.result === 'pass' ? 'pass' : latestReport?.data?.result || 'pass'),
+    outcome || (latestReport?.data?.result === 'pass' ? 'pass' : latestReport?.data?.result || 'unknown'),
   ).trim();
 
   const kfReports = reports.filter((r) => r.data?.kind === 'keyframe');
@@ -241,12 +243,23 @@ export function recordRecipe(
   const explicitCredits = parseCreditsOption(credits);
   const explicitDefects = parseDefectsList(defects);
 
+  // 保留原声明。只有与本镜、阶段和结果一致的独立报告能进入证据链。
+  const type = String(shotType || shot.shot_type || '').trim();
+  const evidence = reports.map(({ data }) => {
+    const facts = data?.evidence;
+    if (!facts || data.shot !== shot.id || data.kind !== facts.stage ||
+        data.result !== facts.report?.result) return null;
+    return { ...facts, mode: resolvedMode, shot_type: type };
+  }).filter(Boolean);
+  const assessment = assessEvidence(evidence.length ? evidence : [{}]);
+  const assessed = [...assessment.eligible, ...assessment.failed];
+  const source = assessed.length === 1 ? assessed[0] : null;
   const record = {
     schema: 1,
     series: String(series || film.series || '').trim(),
     film: String(film.codename || '').trim(),
     shot: shot.id,
-    shot_type: String(shotType || shot.shot_type || '').trim(),
+    shot_type: type,
     mode: resolvedMode,
     image_model:
       imageModel !== undefined && imageModel !== ''
@@ -260,8 +273,12 @@ export function recordRecipe(
             ? 'three.js'
             : film?.video?.approved_model || film?.video?.default_model || null),
     attempts: resolvedAttempts,
-    first_pass: resolvedFirstPass,
-    outcome: resolvedOutcome,
+    declaration: { first_pass: resolvedFirstPass, outcome: resolvedOutcome },
+    evidence,
+    excluded_by_reason: assessment.excluded_by_reason,
+    verified: Boolean(source),
+    first_pass: source?.first_pass ?? false,
+    outcome: source?.outcome ?? 'unknown',
     counts: {
       images: explicitImages !== undefined ? explicitImages : orderSummary.counts.images,
       videos: explicitVideos !== undefined ? explicitVideos : orderSummary.counts.videos,
@@ -273,6 +290,22 @@ export function recordRecipe(
   };
 
   const targetFile = recipesFilePath(resolvedLib);
+  if (env.VIDEO_STUDIO_LIBRARY_MIGRATION?.trim()) {
+    // 迁移期间重试同一条学习结果时复用原时间。不同结果仍保留历史。
+    const lock = targetFile + '.lock';
+    mkdirSync(lock);
+    try {
+      const previous = readRecipes(resolvedLib).find(row =>
+        isDeepStrictEqual({ ...row, recorded_at: record.recorded_at }, record));
+      if (previous) return { ok: true, file: targetFile, record: previous };
+      const bytes = readFileSync(targetFile);
+      const separator = bytes.length && bytes.at(-1) !== 10 ? '\n' : '';
+      appendFileSync(targetFile, separator + JSON.stringify(record) + '\n');
+      return { ok: true, file: targetFile, record };
+    } finally {
+      rmdirSync(lock);
+    }
+  }
   mkdirSync(dirname(targetFile), { recursive: true });
   appendFileSync(targetFile, `${JSON.stringify(record)}\n`, 'utf8');
 

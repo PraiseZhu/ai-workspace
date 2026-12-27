@@ -151,3 +151,26 @@ test('SC1 同一账本绑定原版确认卡，缺确认、错卡、换版和重�
   assert.equal(upgrade().reused,true);
   assert.equal(readOrders(dir).length,5);
 });
+
+test('换目录后暂停补收、回切和重放均只保留原请求，错片不写', async t => {
+  const {replayFilmReceipts} = await import('../scripts/lib/orders.mjs');
+  const {dir,add,receipts,remote,config} = fixture(t);
+  const other = createTempEnv();
+  t.after(other.cleanup);
+  const film = {codename:'pilot',remote:config};
+  writeFileSync(join(dir,'film.json'), JSON.stringify(film));
+  add();
+  for (const name of ['film.json','orders.jsonl'])
+    writeFileSync(join(other.root,name),readFileSync(join(dir,name)));
+  writeFileSync(join(other.root,'pauses.jsonl'),JSON.stringify({action:'pause',by:'test',quote:'stop',at:'2025-01-01T00:00:00Z'}));
+  const receive = batch => collectOrder(other.root,{orderId:'one',remote:{...remote,receipts:batch}},{now:2});
+  assert.equal(receive([receipts[1]]).submit,false);
+  assert.equal(receive([receipts[0]]).ok,true);
+  assert.equal(replayFilmReceipts(other.root,dir).appended,2);
+  assert.equal(replayFilmReceipts(other.root,dir).appended,0);
+  assert.deepEqual(readOrders(dir).at(-1).receipts,receipts);
+  assert.throws(add,{ruleCode:'FILM_PAUSED'});
+  writeFileSync(join(other.root,'film.json'),JSON.stringify({...film,codename:'other'}));
+  assert.throws(() => receive(receipts.map(r => ({...r,expiresAt:200}))), {ruleCode:'FILM_MAPPING_CONFLICT'});
+  assert.deepEqual(readOrders(dir),readOrders(other.root));
+});

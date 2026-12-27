@@ -816,25 +816,25 @@ PR 文案只允许承诺「数据层 truth 提取自源码（带 provenance）�
 
 ### P4 部署 + PR 附贴
 
-demo 一律存进 **PR demo 总站**（`PraiseZhu/pr-demos`，站点 `pr-demos`）。存放位置和地址全自动，只用总站那一个命令：
+demo 一律存进 **PR demo 总站**（`PraiseZhu/pr-demos`，站点 `pr-demos`）。沿用 spec 第 2 节已核实的 `PR_DEMOS_BIN`，默认同一工作台的 `tools/pr-demos/bin/pr-demos.mjs`。模块检测就绪后才切换，显式覆盖用已验证的绝对路径。核对 `version.json` 的 `toolSha`、`sha`、`templateSha`。推送结果未知时先查条目，已存稿只重跑 `node "$PR_DEMOS_BIN" build`。
+
+正式稿在验证前填写 `spec.meta.repo`（owner/repo）和 `meta.pr`。有确认稿时同时写 `meta.issue`（owner/repo#号）和 `meta.confirmedVersion`（确认的正整数版号），用 `node "$PR_DEMOS_BIN" check --issue <owner/repo#号> --version <N>` 核对那一版，保留原历史链接。
 
 1. 存进总站（在 PR 的 worktree 里跑，自动识别目标仓和 PR 号）：
    ```bash
-   node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add \
+   node "$PR_DEMOS_BIN" add \
      --demo <demo-dir> --task "<任务名>" --tier interaction [--pr <号>] [--repo <owner/repo>] [--draft]
    ```
-   存到 `demos/<owner>/<repo>/pr-<号>/`，并打印下一步 XD Sites 发布参数和本 PR 的 demo 页地址。
+   存到 `demos/<owner>/<repo>/pr-<号>/`，并打印发布目录和本 PR 的 demo 页地址。
    还没开 PR 时加 `--draft` 明确存成草稿（`--draft` 与 `--pr` 不能同时给）；PR 开出后不带 `--draft` 再跑一次，自动转正。
    PR 开在上游、从 fork 推送（如 cindy）时加 `--repo <上游 owner/repo>`；给了 `--repo` 却查不到 PR 会报错、不写入。
    `--out` 按真实路径判断：必须在当前工作目录之内，且只能是空目录或 pr-demos 生成过的发布目录（带 `.pr-demos-site` 标记），否则报错。
-   整站发布目录默认生成到「当前仓库根/_tmp/pr-demos-site/」，并打印可直接填的 `proposed.dir`（通常是
-   `_tmp/pr-demos-site`）。**XD Sites 只收相对会话工作目录的发布目录**，不收绝对路径或 `..`：
-   会话工作目录不是这个仓库时，加 `--out <会话工作目录里的目录>`。
+   默认输出到独立内容仓的 `_tmp/pr-demos-site`。XD Sites 只收会话内的相对目录。需要另选目录时，在受控私有调用仓内指定 `--out`，不得输出到工作台或受跟踪路径。
 2. 发布：调 Cindy **xd-sites** 插件的 `sites_publish_plan`
-   （`intent: update_existing`，`name: pr-demos`，`publishNow: true`，`proposed: { dir: "<add 打印的 proposed.dir>" }`）
+   （`intent: update_existing`，`name: pr-demos`，`publishNow: true`，`proposed: { dir: "<发布目录相对会话根的路径>" }`）
    → 把返回的 `summaryMarkdown` 输出给用户 → 按 `execution.steps` 调 `sites_static_deploy`，ghost_call 顶层 `dir` 传发布目录的**绝对路径**。
    计划要求确认时把摘要发给用户等确认。
-3. 确认已上线：`node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" check <owner/repo> <号>`。
+3. 确认已上线：`node "$PR_DEMOS_BIN" check <owner/repo> <号>`。
 4. PR 里贴的地址是**本 PR 自己的 demo 页**：`https://<demo-site-host>/#/<owner>/<repo>/pr-<号>`，
    不是总站首页（pr-block 收到首页地址直接拒）。
 5. `node scripts/pr-block.mjs --demo <dir> --url <本 PR 的 demo 页>` 生成 PR 附贴块。
@@ -870,12 +870,12 @@ demo 一律存 PR demo 总站，**不再要求提交进目标仓**；PR 正文�
 2. `verify.mjs` 照常全量跑，阻断门全过才存稿。不跑 `pr-block.mjs`：它只收 PR 页地址。
 3. 存进演示站的 issue 名下，每跑一次多一版（v1、v2…），不覆盖旧版，不用 `--draft`：
    ```bash
-   node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" add --issue <owner/repo#号> --demo <demo目录> --task "<任务名>" [--tier style|interaction] [--note "<这版改了什么>"]
+   node "$PR_DEMOS_BIN" add --issue <owner/repo#号> --demo <demo目录> --task "<任务名>" [--tier style|interaction] [--note "<这版改了什么>"]
    ```
    `--issue` 不能和 `--pr`、`--draft`、`--repo` 同时给；`--demo` 每次都要给，`--task` 第二版起可省。推送成功后生成发布目录失败时改跑 `build`，不重跑 `add --issue`。
-4. 按 `add` 打印的步骤用 XD Sites 发布（同 P4 第 2 步），再核对：
+4. 按 qa-hifi-demo P4 用 XD Sites 发布（同 P4 第 2 步），再核对：
    ```bash
-   node "$HOME/AI-Agent/Claude/projects/Project PR Demos/bin/pr-demos.mjs" check --issue <owner/repo#号> --version <N>
+   node "$PR_DEMOS_BIN" check --issue <owner/repo#号> --version <N>
    ```
 5. 地址 `https://<demo-site-host>/#/<owner>/<repo>/issue-<号>/v<N>` 写进 issue「界面稿」段（格式见 `spec` 第 2 节），等用户回「确认 v<N>」。用户要改就改 demo、重跑 2–4 步存成新一版。
 

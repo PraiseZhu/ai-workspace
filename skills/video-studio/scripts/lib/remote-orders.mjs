@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
+import { checkOrderMapping } from './film.mjs';
 import { checkRemoteCrew } from './dispatch.mjs';
 import { checkReceipt, digest, manifestError, objectId } from './remote-receipts.mjs';
 import { VsError } from './paths.mjs';
@@ -9,6 +10,7 @@ function requireRemote(ok, code = 'REMOTE_DENIED') {
 
 export function requireLocalLedger(film, rows) {
   requireRemote(!Object.hasOwn(film, 'remote') && !rows.some(row => ['remote-order','remote-ledger'].includes(row?.type)), 'REMOTE_REQUIRED');
+  checkOrderMapping(film.codename, rows);
 }
 
 // 仅隔离演练。没有生产接收器时，不能用命令行声明、插件名字或模拟回执开启生产。

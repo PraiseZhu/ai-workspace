@@ -31,6 +31,58 @@ afterEach(() => {
 });
 
 describe('fleet-sweeper orchestration & zero-token hook', () => {
+  it('protects recovery sources and missing origins without widening the cleanup preview', async () => {
+    const base = {
+      kind: 'branch', repoRoot: '/a/demo', repoName: 'demo', originUrl: 'https://github.com/example/demo.git',
+      branch: 'topic', defaultBranch: 'main', headOid: 'e'.repeat(40), idleHours: 100,
+      sessionEvidence: { ok: true, active: false }, runtimeReferenced: { ok: true, referenced: false },
+      equivalence: { kind: 'zero-ahead', ahead: 0 }, dirty: false, occupied: false,
+    };
+    const archived = { ok: true, matched: true, live: false, allCommitsOnDefault: false };
+    const candidates = [
+      { ...base, id: 'normal' },
+      { ...base, id: 'backup', repoRoot: '/b/demo' },
+      { ...base, id: 'dirty', originUrl: null, dirty: true, worktreePath: '/a/w', archivedSessionOwnership: archived },
+      { ...base, id: 'unique', originUrl: null, equivalence: { kind: 'diverged', ahead: 1 }, archivedSessionOwnership: archived },
+      { ...base, id: 'busy', worktreePath: '/a/busy', runtimeReferenced: { ok: true, referenced: true } },
+    ];
+    const run = async (protectedRecoveryRepos, mode = 'preview') => {
+      const lookups = [];
+      const plans = [];
+      const report = await runFleetSweeper({
+        mode, skipCloud: true,
+        configOverride: {
+          stateDir: makeStateDir(), policy: { emptyBranchProtectHours: 72, protectedBranches: ['main'] },
+          thresholds: { defaultMinFreeGb: 1, maxRecoveryGb: 25 },
+          workstations: [{ id: 'sample', os: 'darwin', aiAgentDir: '/a', protectedRecoveryRepos }],
+        },
+        adapters: {
+          selfId: 'sample',
+          collectDevice: async () => ({ online: true, inventory: {
+            candidates, expiredRecoveryCount: 1, freeBytes: 100 * 1024 ** 3, sessionHealth: { ok: true }, errors: [],
+          } }),
+          resolvePr: (cand) => { lookups.push(cand.id); return { ok: true, open: false, state: null }; },
+          executeDevice: async (_dev, _self, plan) => { plans.push(plan); return { ok: true }; },
+          prStateOf: () => 'UNKNOWN',
+        },
+      });
+      return { ids: report.devices.sample.actions.map(a => a.id), lookups, plans, summary: report.devices.sample.archivedSession };
+    };
+    expect((await run(undefined)).ids).toEqual(['normal', 'backup']);
+    const preview = await run(['/b/demo']);
+    expect(preview.ids).toEqual(['normal']);
+    expect(preview.lookups).toEqual(['normal', 'busy']);
+    expect(preview.plans).toEqual([]);
+    expect(preview.summary.kept).toBe(2);
+    expect(preview.summary.keptByReason).toEqual({ '缺少 origin，无法确认交付，保留': 2 });
+    // The agent also prunes by age when executing unrelated actions on the same device.
+    const { plans } = await run(['/b/demo'], 'tick');
+    expect(plans).toHaveLength(1);
+    expect(plans[0].pruneExpiredRecovery).toBe(false);
+    expect(plans[0].recoveryRetentionDays * 86400000).toBeGreaterThan(Date.now());
+    expect(plans[0].actions.map(a => a.id)).toEqual(['normal']);
+  });
+
   it('deduplicates identical GitHub branch lookups across multiple machines', () => {
     let calls = 0;
     const head = 'b'.repeat(40);

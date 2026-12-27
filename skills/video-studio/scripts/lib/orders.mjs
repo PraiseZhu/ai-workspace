@@ -1,6 +1,6 @@
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
 import { probeMedia as inspectClip } from './frames.mjs';
-import { appendFileSync, realpathSync, statSync, mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { lstatSync, writeFileSync, appendFileSync, realpathSync, statSync, mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -19,9 +19,10 @@ import { verifyGate, hasProduction, assertScopeCovered, SUPPORTED_APPROVAL_VIDEO
 import { assertOrderBudgetAndModel, computeBudgetBalance } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
+  canonicalJson, checkFilmCopies, checkOrderMapping, requireMapping,
   parseAspectRatio,
   readFilm,
-  readPauses,
+  readPauses, recordPause,
   readImageDimensions,
   readJsonFile,
   readShots,
@@ -629,8 +630,12 @@ function remoteLocked(dir, action, params, now = Date.now()) {
   if (Object.keys(params).some(key => !['orderId','remote'].includes(key)))
     throw new VsError(2, 'INVALID_ORDER', '云端订单禁止本地文件和参数覆盖');
   const film = readFilm(dir);
-  return remoteAction(film.remote, readOrders(dir), action, params.orderId, params.remote, now,
-    row => appendOrderRecord(dir, row));
+  const rows = readOrders(dir);
+  checkOrderMapping(film.codename, rows);
+  return remoteAction(film.remote, rows, action, params.orderId, params.remote, now, row => {
+    checkOrderMapping(film.codename, [...rows,row]);
+    appendOrderRecord(dir, film.codename ? {...row,codename:film.codename} : row);
+  });
 }
 
 export function addOrder(filmDir, params, opts = {}) {
@@ -693,6 +698,7 @@ function addLocked(filmDir, params, opts) {
   try {
     const record = {
       type: 'order',
+      ...(film.codename ? {codename:film.codename} : {}),
       order_id: orderId,
       service: String(params.service || 'mivo').trim().toLowerCase(),
       capability: params.capability ? String(params.capability).trim() : null,
@@ -774,11 +780,27 @@ function collectOrderLocked(filmDir, params, opts = {}) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
   }
 
+  let receipt = null;
+  if (params.receiptPath) {
+    receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
+  }
+
+  const platformId = [
+    params.platformId, receipt?.platform_order_id, receipt?.platform_message_id,
+    receipt?.messageId, receipt?.message_id, receipt?.task_id, receipt?.taskId,
+  ].find(value => typeof value === 'string' && value.trim())?.trim();
+
+  requireMapping((!receipt?.codename || receipt.codename === filmObj.codename) &&
+    (!receipt?.order_id || receipt.order_id === orderId) &&
+    (!filmObj.codename || !params.platformId || !String(receipt?.platform_order_id ?? '').trim() ||
+      params.platformId.trim() === String(receipt.platform_order_id).trim()) &&
+    (!filmObj.codename || !platformId || !orders.some(row => row.platform_order_id === platformId && row.order_id !== orderId)));
   // Idempotent: if already collected, return existing record without appending.
   const existingCollect = orders.find(
     (o) => (o.type === 'collect' || o.source === 'collect') && o.order_id === orderId,
   );
   if (existingCollect) {
+    requireMapping(!filmObj.codename || !platformId || !existingCollect.platform_order_id || existingCollect.platform_order_id === platformId);
     return { ok: true, already_collected: true, record: existingCollect };
   }
 
@@ -797,16 +819,6 @@ function collectOrderLocked(filmDir, params, opts = {}) {
       estimateContext: { width: 1920, height: 1080, fps: Number(filmObj.fps) || 24, durationSec: Number(orig.duration_sec) || 5 },
     },
     () => {
-      let receipt = null;
-      if (params.receiptPath) {
-        receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
-      }
-
-      const platformId = [
-        params.platformId, receipt?.platform_order_id, receipt?.platform_message_id,
-        receipt?.messageId, receipt?.message_id, receipt?.task_id, receipt?.taskId,
-      ].find(value => typeof value === 'string' && value.trim())?.trim();
-
       const rawFiles =
         Array.isArray(params.files) && params.files.length > 0
           ? params.files
@@ -860,6 +872,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
       const record = {
         type: 'collect',
         source: 'collect',
+        ...(filmObj.codename ? {codename:filmObj.codename} : {}),
         order_id: orderId,
         ...(platformId ? { platform_order_id: platformId } : {}),
         shot: orig.shot,
@@ -3341,6 +3354,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
         'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
       const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
       const record = save({type:'order', ...inherited, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
+        ...(filmForStorage.codename ? {codename:filmForStorage.codename} : {}),
         ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
         draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
       appended = true;
@@ -3375,4 +3389,47 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       throw err;
     }
   });
+}
+
+// 显式回切时调用。只回放已存在订单的回执，不走 add、不覆盖分叉、不自动恢复暂停任务。
+export function replayFilmReceipts(sourceDir, targetDir) {
+  const source = realpathSync(sourceDir), target = realpathSync(targetDir);
+  requireMapping(source !== target);
+  const [first,second] = [source,target].sort();
+  return withOrderLock(first, () => withOrderLock(second, () => {
+    for (const dir of [source,target]) {
+      const stat = lstatSync(join(dir,'orders.jsonl'));
+      requireMapping(stat.isFile() && stat.nlink === 1);
+    }
+    const from = readOrders(source), to = readOrders(target);
+    checkFilmCopies([{directory:source,orders:from}, {directory:target,orders:to}]);
+    const delta = from.slice(to.length);
+    const known = new Set(to.filter(r => ['order','remote-order'].includes(r.type)).map(r => r.order_id));
+    requireMapping(delta.every(row => ['collect','remote-order'].includes(row.type) && known.has(row.order_id) &&
+      (row.type !== 'remote-order' || canonicalJson(row.confirmation ?? null) ===
+        canonicalJson(to.findLast(r => r.order_id === row.order_id)?.confirmation ?? null))));
+    // 暂停优先于回执落盘。中途退出也只会保持暂停，重试不重复写。
+    const pause = readPauses(source).current;
+    if (pause && !readPauses(target).current) {
+      const path = join(target,'pauses.jsonl');
+      const stat = lstatSync(path,{throwIfNoEntry:false});
+      requireMapping(!stat || (stat.isFile() && stat.nlink === 1 &&
+        (!stat.size || readFileSync(path,'utf8').endsWith('\n'))));
+      recordPause(target,'pause',pause,Date.parse(pause.at));
+    }
+    if (delta.length) {
+      const file = join(target,'orders.jsonl');
+      const original = readFileSync(file,'utf8');
+      const separator = original.endsWith('\n') ? '' : '\n';
+      const pending = file + '.' + randomBytes(12).toString('hex');
+      const content = original + separator + delta.map(r => JSON.stringify(r)).join('\n') + '\n';
+      try {
+        writeFileSync(pending, content, {flag:'wx',mode:0o600});
+        renameSync(pending,file);
+      } finally {
+        rmSync(pending,{force:true});
+      }
+    }
+    return {appended:delta.length};
+  }));
 }

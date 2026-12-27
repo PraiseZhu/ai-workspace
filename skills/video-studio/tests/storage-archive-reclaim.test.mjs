@@ -240,6 +240,22 @@ test('SC3 分卷与单文件独立回读校验、不安全分卷拦截、断网/
     assert.equal(okRes.restore_verified, true);
     assert.ok(okRes.detached_index_path && !okRes.detached_index_path.startsWith(f.filmDir), '恢复索引必须落在工作目录外');
 
+    assert.match(okRes.recovery_index.film_revision, /^[a-f0-9]{64}$/);
+    assert.deepEqual(okRes.recovery_index.entries.map(e => [e.path,e.sha256]),
+      manifest.entries.map(e => [e.path,e.sha256]));
+    for (const changed of [
+      {...manifest, entries:[]},
+      {...manifest, film_revision:'0'.repeat(64)},
+      {...manifest, entries:manifest.entries.map(e => ({...e,sha256:'0'.repeat(64)}))},
+    ]) {
+      const rejected = verifyArchiveManifest(f.filmDir, {
+        manifest:changed, readbackDir:store.dir, remoteState:store.state(), env:f.env,
+      });
+      assert.equal(rejected.restore_verified,false);
+      assert.equal(rejected.detached_index_path,null);
+      assert.deepEqual(readFileSync(shotAbs),shotBytes);
+    }
+
     const incomplete = structuredClone(manifest);
     for (const part of incomplete.volumes) delete part.members;
     const missingMembers = verifyArchiveManifest(f.filmDir, {

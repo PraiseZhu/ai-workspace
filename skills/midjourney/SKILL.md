@@ -5,6 +5,8 @@ description: 用户要用 Midjourney、MJ、Niji、Project Iris 查风格、sref
 
 # Midjourney（对接 Project Iris）
 
+按 `rules-lib/visual-creative.md` 的只读入口取本轮依据。找画风或套装走 midjourney 或 kit，锁定套装不替换，仍须预检。未启用沿用原流程，拒绝即停。
+
 使用 Midjourney / Niji 出图、出视频、检索风格码或校验提示词时，按下面 6 步执行；用户要给项目建风格套装时，按文末「建一套风格套装」执行。所有参数规则以资源库 `docs/spec/` 为准，命令和参数以资源库 `AGENTS.md` 为准，不凭记忆编造。
 
 ## 基本事实与红线

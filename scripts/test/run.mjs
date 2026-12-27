@@ -12,7 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const EXIT_REAL_HOME_CHANGED = 3;
@@ -48,6 +48,8 @@ export function buildChildEnv(baseEnv, fakeHome) {
   env.XDG_CACHE_HOME = join(fakeHome, '.cache');
   env.XDG_DATA_HOME = join(fakeHome, '.local', 'share');
   env.RUN_MJS_FAKE_HOME = fakeHome;
+  env.GIT_CEILING_DIRECTORIES = [baseEnv.GIT_CEILING_DIRECTORIES, realpathSync(tmpdir())]
+    .filter(Boolean).join(delimiter);
   // A file URL keeps paths with spaces (e.g. "Project ClaudeHome") intact inside NODE_OPTIONS.
   const importFlag = `--import=${pathToFileURL(NO_NETWORK).href}`;
   env.NODE_OPTIONS = [baseEnv.NODE_OPTIONS, importFlag].filter(Boolean).join(' ');
@@ -58,6 +60,7 @@ const USAGE = `用法：node scripts/test/run.mjs <测试文件...>
 
 在假家目录里、断网跑 node --test：
   - HOME、USERPROFILE、XDG_CONFIG_HOME、XDG_CACHE_HOME、XDG_DATA_HOME 指向系统临时目录下的 cw-test-*
+  - GIT_CEILING_DIRECTORIES 保留原值并追加系统临时目录的真实路径，阻止 Git 从其子目录向上找到外层仓库。
   - Node 连 127.0.0.1、::1、localhost、Unix 套接字以外的地址抛 ERR_TEST_NETWORK_BLOCKED
   - 跑前跑后对真家目录第一层条目名做快照，有差异退出码 3（RUN_MJS_REAL_HOME 可指定别的目录代替真家目录）
 退出码：与 node --test 相同；3 = 真家目录第一层被改动；2 = 用法错误。`;

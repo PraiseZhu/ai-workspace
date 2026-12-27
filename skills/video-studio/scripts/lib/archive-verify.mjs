@@ -36,7 +36,7 @@ import {
   md5File,
   readCloudRecords,
 } from './cloud.mjs';
-import { checkEgress, readFilm, readJsonFile, sha256Buffer, sha256File, toPosixRel } from './film.mjs';
+import { checkEgress, filmBinding, readFilm, readJsonFile, sha256Buffer, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveStateDir } from './paths.mjs';
 import { withStorageLock, withStorageReservationSync } from './storage-preflight.mjs';
 
@@ -631,6 +631,7 @@ export function planArchive(
   return {
     ok: !g3Error,
     archive_kind: kind,
+    film_revision: filmBinding(dir).revision,
     codename: film.codename,
     service: CLOUD_SERVICE,
     target_folder: targetFolder,
@@ -1010,7 +1011,11 @@ export function verifyArchiveManifest(
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSAFE_MANIFEST_ID', '归档清单标识不能包含路径');
   }
 
+  const binding = filmBinding(dir);
   const failures = [];
+  if (loadedManifest.film_revision !== undefined && loadedManifest.film_revision !== binding.revision) {
+    failures.push({scope:'manifest', code:'FILM_REVISION_MISMATCH', reason:'制作记录、镜头或设定卡版本与归档不符'});
+  }
   const verifiedEntries = [];
   const verifiedVolumes = [];
 
@@ -1517,12 +1522,16 @@ export function verifyArchiveManifest(
     },
   );
 
-  const allOk = failures.length === 0 && verifiedEntries.length > 0;
+  if (filmBinding(dir).revision !== binding.revision) {
+    failures.push({scope:'manifest', code:'FILM_REVISION_MISMATCH', reason:'归档回读期间影片版本变化，保留本地副本'});
+  }
+  const allOk = failures.length === 0 && verifiedEntries.length > 0 && verifiedEntries.length === entries.length;
   const verifiedAt = new Date().toISOString();
   const recoveryIndex = {
     schema: RECOVERY_INDEX_SCHEMA,
     manifest_id: manifestId,
     source_root: realpathSync(dir),
+    film_revision: binding.revision,
     codename: film.codename,
     project_version: projectVersion,
     archive_kind: archiveKind,
@@ -1704,6 +1713,9 @@ export function restoreFromRecoveryIndex({
       'RECOVERY_INDEX_UNVERIFIED',
       '恢复索引未通过恢复校验（restore_verified !== true），拒绝执行恢复',
     );
+  }
+  if (!Array.isArray(loaded.entries) || !loaded.entries.length || loaded.failures?.length) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'RECOVERY_INDEX_INCOMPLETE', '缺少逐项通过的恢复清单');
   }
   if (!loaded.source_root || !isAbsolute(loaded.source_root)) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNSAFE_READBACK', '恢复索引缺少原工作目录，无法验证回读独立性');
