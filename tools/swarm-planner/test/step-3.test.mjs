@@ -313,15 +313,20 @@ test('L16 正常关单、上线后核、待人工及换机交接', () => {
   b.managedPinReleased = false;
   f.pending();
   b.pinned_at = 1;
+  f.observed.items[0].status = 'active';
   for (const owner of [identity.lead, undefined, 'other', 'user']) {
     b.pinOwner = owner;
     f.pending();
+    assert.match(f.assess().items[0].reason, /受管置顶尚未确认解除/);
   }
   b.managedPinReleased = true;
-  delete b.pinOwner;
-  f.pending();
+  for (const owner of [identity.lead, undefined, 'other']) {
+    b.pinOwner = owner;
+    f.pending();
+    assert.match(f.assess().items[0].reason, /置顶归属未知或仍为受管置顶/);
+  }
   b.pinOwner = 'user';
-  f.observed.items[0].status = 'active';
+  f.pass();
   assert.equal(f.assess().items[0].status, 'retained');
   b.pinned_at = null;
   b.pinOwner = identity.lead;
