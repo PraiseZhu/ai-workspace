@@ -3401,7 +3401,7 @@ test('#820 SC1: Windows bundle apply preserves manual non-git copy, feature bran
   assert.equal(readFileSync(join(unrelatedDir, 'keep.txt'), 'utf8'), 'untouched\n');
 });
 
-test('#820 SC1: fake-root inspectIrisDistribution verifies scope, version skew, old/new fallback and read-only safety', (t) => {
+test('#820 SC1: fake-root inspectIrisDistribution verifies scope, version skew, old/new fallback and read-only safety', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'fleet-iris-inspect-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (cwd, ...args) => {
@@ -3540,6 +3540,32 @@ test('#820 SC1: fake-root inspectIrisDistribution verifies scope, version skew, 
   assert.equal(unverifiedSuggest.status, 'ok');
   assert.equal(unverifiedSuggest.effective_mode, 'off');
   assert.equal(unverifiedSuggest.reason, 'pilot_unverified');
+
+  const verifiedSuggest = {
+    schema: 1, release_version: '1.0.0', supported_schemas: [1],
+    iris: { supported_schemas: [1] }, public_mode: 'suggest', pilot_verified: true, disabled: false,
+  };
+  await t.test('SC1 禁用优先于已核验的 suggest', () => {
+    const result = inspectIrisDistribution(makeFakeAiRoot('disabled-suggest', {
+      release: { ...verifiedSuggest, disabled: true },
+    }));
+    assert.equal(result.status, 'ok');
+    assert.equal(result.compatible, true);
+    assert.equal(result.effective_mode, 'off');
+    assert.equal(result.reason, 'disabled');
+  });
+
+  await t.test('SC1 查询入口存在但本地 Iris schema 不受支持时回退', () => {
+    const result = inspectIrisDistribution(makeFakeAiRoot('unsupported-schema', {
+      release: { ...verifiedSuggest, iris: { supported_schemas: [2] } },
+    }));
+    assert.equal(result.iris.hasKnowledgeEntry, true);
+    assert.equal(result.iris.schema, 1);
+    assert.equal(result.status, 'version_mismatch');
+    assert.equal(result.compatible, false);
+    assert.equal(result.effective_mode, 'off');
+    assert.equal(result.fallback, 'legacy');
+  });
 
   // Cross-device evaluation: one healthy device never masks missing or skewed peers
   const headA = 'a'.repeat(40);
