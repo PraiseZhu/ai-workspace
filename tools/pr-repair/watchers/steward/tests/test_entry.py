@@ -22,7 +22,7 @@ class EntryTest(unittest.TestCase):
             env = dict(HOME=temp, PATH=os.environ["PATH"], STEWARD_PROFILE=str(profile),
                        CINDY_SCRIPT_PROTOCOL="1", PYTHONDONTWRITEBYTECODE="1")
             fake = root / "gh"
-            fake.write_text("#!/bin/sh\necho called >> \"$HOME/calls\"\nexit 1\n")
+            fake.write_text("#!/bin/sh\necho \"$2\" >> \"$HOME/calls\"\nexit 1\n")
             fake.chmod(0o700)
             env["PATH"] = temp + os.pathsep + env["PATH"]
             order = dict(id="a"*64, head="b"*40, pr="demo/tool#1", type="nudge",
@@ -46,6 +46,10 @@ class EntryTest(unittest.TestCase):
             second = run()
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertIn("投递未知 1", json.loads(second.stdout)["resultText"])
+            self.assertIn("发现错误 0 处", json.loads(second.stdout)["resultText"])
+            calls = root / "calls"
+            if calls.exists():
+                self.assertNotIn("repos/demo/old/", calls.read_text())
             cmd = call["params"]["message"].split("回执命令：")[1].split(" --result")[0].split()
             for _ in range(2):
                 result = subprocess.run(cmd + ["--result", "delivered"], env=env, cwd=root,

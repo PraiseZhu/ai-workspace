@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadProfile } from '../bin/profile.mjs';
 import { discover } from '../bin/discover.mjs';
 
 test('explicit, owner and author results agree after exact exclusions and partial failures', async () => {
@@ -21,4 +25,17 @@ test('explicit, owner and author results agree after exact exclusions and partia
   assert.equal(calls.includes('demo/old'), false);
   assert.deepEqual(result.errors.map(e => e.kind), ['timeout', 'permission', 'other']);
   assert.deepEqual(result.prs.slice(-2).map(p => p.ignored), [['draft'], ['author_not_listed']]);
+});
+
+test('retirement merges exact names with existing exclusions and rejects wildcards', t => {
+  const root = mkdtempSync(join(tmpdir(), 'retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'profile.json');
+  function read(retiredRepos) {
+    writeFileSync(file, JSON.stringify({ authors: ['alice'], repos: ['demo/tool'], stateDir: '.',
+      excludeRepos: ['demo/skip'], retiredRepos }));
+    return loadProfile({ file });
+  }
+  assert.deepEqual(read(['Demo/Old', 'demo/skip']).excludeRepos, ['demo/skip', 'demo/old']);
+  assert.throws(() => read(['demo/*']), /retiredRepos/);
 });

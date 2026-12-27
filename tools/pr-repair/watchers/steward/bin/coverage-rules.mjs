@@ -121,7 +121,7 @@ function retryActions({ orders, receipts, pr, head, now, settings }) {
   const actions = [];
   for (const [root, order] of groups) {
     if (settled.has(root) || order.delivered !== true) continue;
-    const baseStarted = order.payload?.retryStartedAt ?? order.created_at;
+    const baseStarted = order.payload?.retryStartedAt ?? order.delivered_at ?? order.created_at;
     const dueAt = order.type === 'takeover' ? order.payload?.takeover_due_at : null;
     const retryOrigin = dueAt && (timestamp(dueAt) ?? 0) > (timestamp(baseStarted) ?? 0) ? dueAt : baseStarted;
     const elapsed = minutesSince(retryOrigin, now);

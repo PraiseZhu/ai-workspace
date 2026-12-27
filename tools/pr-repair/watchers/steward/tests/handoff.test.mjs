@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, cpSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { atomicJson } from '../bin/state.mjs';
+import { main as resume } from '../bin/steward-resume.mjs';
+import { atomicJson, writePr } from '../bin/state.mjs';
 import { claimOrders, makeOrder, writeOrder, readReceipt, markDelivered } from '../bin/outbox.mjs';
 import { applyAck } from '../bin/steward-ack.mjs';
 import { decideCoverage } from '../bin/coverage-rules.mjs';
@@ -56,8 +57,35 @@ test('staged files, version, policy and receipts checked without installing', as
     github: { mode: 'app', appId: 1, installationId: 2, privateKeyFile: 'unused' },
     policies: { 'demo/tool': { reviewTiers: { none: [], single: [] } } } });
   writeFileSync(join(root, 'VERSION'), head);
-  assert.equal(verify(root, head, file).reviewPolicies, 1);
+  const pending = await writeOrder(root, makeOrder({ type: 'nudge', pr, head, reason: 'pending' }));
+  const done = await writeOrder(root, makeOrder({ type: 'nudge', pr, head, reason: 'done', dedupeKey: 'done' }));
+  const receiptFile = join(root, 'outbox/receipts', done.id + '.json');
+  atomicJson(receiptFile, { id: done.id, result: 'delivered' });
+  assert.deepEqual(verify(root, head, file), { version: head, reviewPolicies: 1, pending: [pending.id] });
+  atomicJson(receiptFile, { id: pending.id, result: 'delivered' });
+  assert.throws(() => verify(root, head, file), /回执编号不符/);
+  atomicJson(receiptFile, { id: done.id, result: 'archived' });
+  assert.throws(() => verify(root, head, file), /unsupported receipt result/);
+  atomicJson(receiptFile, { id: done.id, result: 'delivered' });
   assert.throws(() => verify(root, 'b'.repeat(40), file), /版本/);
   writeFileSync(join(dest, 'protocol.py'), 'bad');
   assert.throws(() => verify(root, head, file), /protocol.py/);
+});
+
+test('a long pause delays the first dispatch, not the receipt clock', async t => {
+  const profile = setup(t);
+  const { stateDir } = profile;
+  const file = join(stateDir, 'profile.json');
+  atomicJson(file, { authors: ['alice'], repos: ['demo/tool'], stateDir });
+  const order = await writeOrder(stateDir, makeOrder({ type: 'nudge', pr, head, reason: 'paused',
+    created_at: new Date(Date.now() - 35 * 60000).toISOString() }));
+  writePr(stateDir, pr, { halted: true });
+  assert.deepEqual(await claimOrders(profile), { orders: [], unresolved: [] });
+  assert.equal(await resume(['--pr', pr], { env: { STEWARD_PROFILE: file }, output() {} }), 0);
+  assert.deepEqual((await claimOrders(profile)).orders.map(item => item.id), [order.id]);
+  assert.deepEqual((await claimOrders(profile)).unresolved, [{ id: order.id, status: 'delivery_unknown' }]);
+  const sent = await markDelivered(stateDir, order.id);
+  const actions = decideCoverage({ fact: { pr, head, classification: '要修' }, orders: [sent] });
+  assert.equal(actions.some(action => action.type === 'notify_human'), false);
+  assert.deepEqual(await claimOrders(profile), { orders: [], unresolved: [{ id: order.id, status: 'awaiting_receipt' }] });
 });

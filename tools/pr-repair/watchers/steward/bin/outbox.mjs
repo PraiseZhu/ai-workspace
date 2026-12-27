@@ -25,7 +25,7 @@ export function isRetiredOrder(order) {
 }
 
 export function archiveDelivery(order, now) {
-  const minutes = (now - Date.parse(order.created_at)) / 60_000;
+  const minutes = (now - Date.parse(order.delivered_at ?? order.created_at)) / 60_000;
   if (minutes >= COVERAGE_DEFAULTS.timeoutMinutes) return 'expired';
   return minutes >= order.attempts * COVERAGE_DEFAULTS.retryMinutes ? 'due' : 'waiting';
 }
@@ -94,7 +94,7 @@ export function markDelivered(directory, id) {
     const order = readOrder(directory, id);
     if (!order || isRetiredOrder(order)) throw new Error('order not found');
     if (readReceipt(directory, id) || order.delivered) return order;
-    const updated = { ...order, dispatch: 'confirmed', attempts: order.attempts + 1, delivered: true };
+    const updated = { ...order, dispatch: 'confirmed', delivered_at: new Date().toISOString(), attempts: order.attempts + 1, delivered: true };
     atomicJson(orderFile(directory, id), updated);
     return updated;
   });
@@ -132,13 +132,15 @@ export async function claimOrders(profile, now = new Date()) {
     await withPrLock(stateDir, item.pr, () => locked(stateDir, item.id, () => {
       const order = readOrder(stateDir, item.id);
       if (!order || readReceipt(stateDir, item.id)) return;
-      const expired = archiveDelivery(order, now) === 'expired';
-      if (order.delivered || order.attempts || order.dispatch !== 'pending' || expired
+      if (order.delivered || order.attempts || order.dispatch !== 'pending'
         || readJson(orderFile(stateDir, item.id, 'deliveries'))) {
+        const expired = archiveDelivery(order, now) === 'expired';
         const status = order.delivered ? (expired ? 'receipt_timeout' : 'awaiting_receipt') : 'delivery_unknown';
         unresolved.push({ id: item.id, status });
         return;
       }
+      // Only archive work has a deadline before its first dispatch.
+      if (order.type === 'archive_follower' && archiveDelivery(order, now) === 'expired') return;
       if (order.type !== 'stop_and_notify' && order.type !== 'archive_follower' && readPr(stateDir, order.pr)?.halted) return;
       atomicJson(orderFile(stateDir, item.id), { ...order, dispatch: 'unknown' });
       orders.push(order);
