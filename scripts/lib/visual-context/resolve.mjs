@@ -1,6 +1,7 @@
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { routeFor, strings } from './routes.mjs';
 import { bytes, checkView, combine, engineering, once } from './brief.mjs';
 
@@ -87,6 +88,21 @@ function run(input, host, page) {
   const privateRead = input.need.includes('private');
   if (privateRead && (!project || project.private_policy !== 'read' || host.privateScope !== host.scope ||
       host.privateEnabled !== true || m.mode !== 'active')) return empty('denied');
+  if (privateRead && host.feedback) {
+    if (page || host.role !== 'coordinator' || input.intent !== 'execute' ||
+        row.task === 'qc' || host.feedback.scope !== host.scope) return empty('denied');
+    const {target,loadAuthority} = host.feedback;
+    if (!['image','video'].includes(row.stage) || target?.view?.audience!==host.scope ||
+        target.conditions?.stage!==(row.stage==='image' ? 'keyframe' : 'video')) return empty('denied');
+    const result = finish({...empty('ok',row.task,base),generation:m.generation,
+      checks:[...new Set([...input.constraints,...project.delivery_constraints])],trace:[row.output_profile]},
+      input,host,row,project);
+    if (result.missing.length || target.conditions.model!==host.modelVersion) return result;
+    const { submissionAdvice } = createRequire(import.meta.url)('../../../skills/video-studio/scripts/lib/director-recall.mjs');
+    const check = submissionAdvice(target,loadAuthority,host.packageVersion);
+    if (check) result.checks.push(check);
+    return result;
+  }
   const provider = privateRead ? host.privateProvider : host.provider;
   if (!provider && (privateRead || m.mode === 'shadow')) return skip(privateRead ? 'denied' : 'shadow');
   if (!provider) return page ? empty('stale_ref') : {...unavailable(row),brief:base};
@@ -107,7 +123,7 @@ function run(input, host, page) {
   const opts = {type,stage:row.stage,query:input.terms.join(' '),facts:host.facts ?? [],budget};
   let data;
   try {
-    data = once(host.cache,provider,digest([view,'search']),() => query(provider,'search',opts));
+    data = once(privateRead ? undefined : host.cache,provider,digest([view,'search']),() => query(provider,'search',opts));
   } catch (error) {
     if (m.mode === 'shadow') return skip('shadow');
     throw error;
@@ -136,14 +152,19 @@ function run(input, host, page) {
     if (!Array.isArray(page.refs) || !page.refs.length || page.refs.length > result.refs.length ||
         !page.refs.every(r => accepted(r,type,generation) && result.refs.some(x => refKey(x) === refKey(r))) ||
         new Set(page.refs.map(refKey)).size !== page.refs.length) return empty('stale_ref');
-    const body = once(host.cache,provider,digest([view,page.refs]),() => query(provider,'read',{refs:page.refs,budget}));
+    const body = once(privateRead ? undefined : host.cache,provider,digest([view,page.refs]),() => query(provider,'read',{refs:page.refs,budget}));
     if (body?.status === 'stale_ref' || body?.status === 'unavailable') return empty(body.status);
     if (body?.schema !== 1 || body.generation !== generation || body.status !== 'ok' || bytes(body)>budget ||
         !Array.isArray(body.items) || (!body.truncated && body.items.length !== page.refs.length) || body.items.length > page.refs.length ||
         body.items.some((i,n) => !accepted(i.ref,type,generation) || refKey(i.ref) !== refKey(page.refs[n]) || !i.body)) return empty('invalid');
     return {...empty('ok',row.task),generation,view,items:body.items,truncated:body.truncated === true};
   }
-  if (type === 'combo' && locks.length && !result.refs.length) result.missing.push('锁定套装');
+  return finish(result,input,host,row,project);
+}
+
+function finish(result,input,host,row,project) {
+  const m=host.manifest;
+  if (row.read_sets[0] === 'combo' && project?.locked_refs?.length && !result.refs.length) result.missing.push('锁定套装');
   if (row.task === 'film-cast' && !input.terms.length) result.missing.push('角色');
   if (row.task === 'reference') {
     if (!input.terms.length) result.missing.push('参考图');
@@ -156,7 +177,7 @@ function run(input, host, page) {
       /^(unknown|unverified|未知)$/i.test(host.modelVersion.trim()) ||
       !strings(m.models) || !m.models.includes(host.modelVersion))) result.missing.push('modelVersion');
   result.next_allowed = input.intent === 'consult' ? ['advice'] :
-    input.intent === 'draft' || result.missing.length || data.status !== 'ok' || !result.refs.length ?
+    input.intent === 'draft' || result.missing.length || result.status !== 'ok' || !result.refs.length ?
       ['draft'] : ['preflight'];
   return result;
 }

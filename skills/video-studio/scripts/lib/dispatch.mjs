@@ -181,7 +181,13 @@ function withShot(role, params, shot) {
   const task = originalTask(params);
   const { input, host, original, first, repair, advice, compile = buildShot } = shot;
   const pkg = compile(input, role === 'make' && !repair ? host : undefined);
-  const body = handoff(pkg, repair ? 'repair' : role, { original, first, advice:input.decline ? undefined : advice });
+  const current = shot.recall ? version => {
+    try {
+      const { submissionAdvice } = createRequire(import.meta.url)('./director-recall.mjs');
+      return submissionAdvice(shot.recall,shot.loadAuthority,version);
+    } catch { return undefined; }
+  } : advice;
+  const body = handoff(pkg, repair ? 'repair' : role, { original, first, advice:input.decline ? undefined : current });
   const message = [task,
     '本镜数据（沿用原门禁，不授权下单）', JSON.stringify(body)].filter(Boolean).join('\n');
   return { ...params, message, prompt:undefined };
