@@ -65,3 +65,17 @@ test('跳过临时媒体并登记大小写混合的参考照片目录', async t 
   assert.equal((await assets(root,'record')).count,1);
   assert.equal(JSON.parse(readFileSync(join(root,'assets.json')))[0].path,'films/demo/Refs/Photos/raw.data');
 });
+
+test('空目录不覆盖已有素材索引', async t => {
+  const { root, cleanup } = createTempEnv();
+  t.after(cleanup);
+  for (const dir of ['films', 'lab']) mkdirSync(join(root, dir));
+  const file = join(root, 'lab/unique.json');
+  writeFileSync(file, 'unique');
+  await assets(root, 'record');
+  const index = join(root, 'assets.json');
+  const before = readFileSync(index);
+  unlinkSync(file);
+  await assert.rejects(assets(root, 'record'), /空目录/);
+  assert.deepEqual(readFileSync(index), before);
+});

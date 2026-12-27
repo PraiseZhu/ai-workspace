@@ -11,7 +11,7 @@ import {
   decodeImageRgb,
   detectAudioOnset,
 } from './frames.mjs';
-import { EXIT_CODES, VsError, expandHome, loadLocalValues } from './paths.mjs';
+import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_THRESHOLDS_PATH = resolve(LIB_DIR, '..', '..', 'config', 'thresholds.default.json');
@@ -44,7 +44,7 @@ function deepMerge(base, override) {
   return out;
 }
 
-export function loadThresholds({ thresholdsPath, env = process.env, configPath } = {}) {
+export function loadThresholds({ thresholdsPath, libDir: requested, env = process.env, configPath } = {}) {
   const defaults = readJsonFile(DEFAULT_THRESHOLDS_PATH, '默认阈值 config/thresholds.default.json');
 
   if (thresholdsPath) {
@@ -64,18 +64,7 @@ export function loadThresholds({ thresholdsPath, env = process.env, configPath }
     };
   }
 
-  let libDir = null;
-  if (env.VIDEO_STUDIO_LIB_DIR && env.VIDEO_STUDIO_LIB_DIR.trim()) {
-    libDir = resolve(expandHome(env.VIDEO_STUDIO_LIB_DIR.trim(), env));
-  } else {
-    // Use loadLocalValues directly so malformed local-values.json throws INVALID_LOCAL_CONFIG
-    // instead of being swallowed as a missing key.
-    const values = loadLocalValues({ env, configPath, required: false });
-    const rawLib = values?.paths?.video_library;
-    if (typeof rawLib === 'string' && rawLib.trim()) {
-      libDir = resolve(expandHome(rawLib.trim(), env));
-    }
-  }
+  const libDir = resolveVideoLibraryDir({ libDir: requested, env, configPath, optional: true });
 
   if (!libDir) {
     return {

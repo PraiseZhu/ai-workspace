@@ -1,9 +1,10 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
 import { findShot, readFilm, readShots } from './film.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
-import { resolveRequiredLibraryDir } from './plan.mjs';
+import { readRecipes, resolveRequiredLibraryDir } from './plan.mjs';
 import { extractDefectLabel, listShotQcReports } from './repair.mjs';
 
 export function recipesFilePath(libDir) {
@@ -273,6 +274,22 @@ export function recordRecipe(
   };
 
   const targetFile = recipesFilePath(resolvedLib);
+  if (env.VIDEO_STUDIO_LIBRARY_MIGRATION?.trim()) {
+    // 迁移期间重试同一条学习结果时复用原时间。不同结果仍保留历史。
+    const lock = targetFile + '.lock';
+    mkdirSync(lock);
+    try {
+      const previous = readRecipes(resolvedLib).find(row =>
+        isDeepStrictEqual({ ...row, recorded_at: record.recorded_at }, record));
+      if (previous) return { ok: true, file: targetFile, record: previous };
+      const bytes = readFileSync(targetFile);
+      const separator = bytes.length && bytes.at(-1) !== 10 ? '\n' : '';
+      appendFileSync(targetFile, separator + JSON.stringify(record) + '\n');
+      return { ok: true, file: targetFile, record };
+    } finally {
+      rmdirSync(lock);
+    }
+  }
   mkdirSync(dirname(targetFile), { recursive: true });
   appendFileSync(targetFile, `${JSON.stringify(record)}\n`, 'utf8');
 

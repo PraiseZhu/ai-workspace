@@ -5,8 +5,6 @@ import {
   EXIT_CODES,
   SKILL_ROOT,
   VsError,
-  expandHome,
-  loadLocalValues,
   resolveVideoLibraryDir,
 } from './paths.mjs';
 
@@ -24,27 +22,12 @@ export function loadPlanWeights(configPath = PLAN_WEIGHTS_PATH) {
   return data;
 }
 
-export function resolveRequiredLibraryDir({ libDir, env = process.env, configPath } = {}) {
-  if (libDir && String(libDir).trim()) {
-    return resolve(expandHome(String(libDir).trim(), env));
-  }
-  return resolveVideoLibraryDir({ env, configPath });
+export function resolveRequiredLibraryDir(options) {
+  return resolveVideoLibraryDir(options);
 }
 
-export function resolveOptionalLibraryDir({ libDir, env = process.env, configPath } = {}) {
-  if (libDir && String(libDir).trim()) {
-    return resolve(expandHome(String(libDir).trim(), env));
-  }
-  if (env.VIDEO_STUDIO_LIB_DIR && env.VIDEO_STUDIO_LIB_DIR.trim()) {
-    return resolve(expandHome(env.VIDEO_STUDIO_LIB_DIR.trim(), env));
-  }
-  // File missing -> {}; corrupt / non-object JSON -> throws INVALID_LOCAL_CONFIG (never swallowed).
-  const values = loadLocalValues({ env, configPath, required: false });
-  const raw = values?.paths?.video_library;
-  if (typeof raw === 'string' && raw.trim()) {
-    return resolve(expandHome(raw.trim(), env));
-  }
-  return null;
+export function resolveOptionalLibraryDir(options) {
+  return resolveVideoLibraryDir({ ...options, optional: true });
 }
 
 export function readRecipes(libDir) {
