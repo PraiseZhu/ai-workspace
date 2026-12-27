@@ -1,10 +1,16 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { symlinkSync, realpathSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { rmSync, symlinkSync, realpathSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve as absolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { doctor, resolve, expand, main } from './visual-context.mjs';
+
+// 仓库反证直接运行 node --test。无论入口如何，都不依赖或遍历真实家目录。
+const parent = process.env.RUN_MJS_FAKE_HOME || absolute('_tmp');
+mkdirSync(parent,{recursive:true});
+const sandbox = mkdtempSync(join(parent,'visual-test-'));
+after(()=>rmSync(sandbox,{recursive:true,force:true}));
+const childEnv = {...process.env,HOME:sandbox,USERPROFILE:sandbox};
 
 const {regular,boundary} = JSON.parse(readFileSync(new URL('./lib/visual-context/fixtures/acceptance.json',import.meta.url)));
 const input = (n=1, changes={}) => {
@@ -32,8 +38,7 @@ function context() {
     cache:new Map(),domains:['visual'],manifest:{schema:1,mode:'active',version:'v',generation:'g'}};
 }
 function project(h,fields={}) {
-  assert.ok(process.env.RUN_MJS_FAKE_HOME);
-  h.artifactRoot = mkdtempSync(join(homedir(),'visual-'));
+  h.artifactRoot = mkdtempSync(join(sandbox,'visual-'));
   mkdirSync(join(h.artifactRoot,'visual'));
   writeFileSync(join(h.artifactRoot,'visual/project.v1.json'),JSON.stringify({
     schema:1,scope_ref:h.scope,allowed_domains:['visual'],locked_refs:[],private_policy:'read',
@@ -53,11 +58,11 @@ test('SC1 三种副本和缺库',()=>{
     assert.equal(resolve(input(),{...h,provider}).refs.length,0);
   }
   assert.deepEqual(h.calls,[]);
-  const before=readdirSync(homedir());
-  const child=spawnSync(process.execPath,['scripts/visual-context.mjs','doctor','--json'],{encoding:'utf8'});
+  const before=readdirSync(sandbox);
+  const child=spawnSync(process.execPath,['scripts/visual-context.mjs','doctor','--json'],{encoding:'utf8',env:childEnv});
   assert.equal(child.status,0,child.stderr);
   assert.equal(JSON.parse(child.stdout).enabled,false);
-  assert.deepEqual(readdirSync(homedir()),before);
+  assert.deepEqual(readdirSync(sandbox),before);
 });
 test('SC2 协议和退出码',()=>{
   const h=context(), i=input();
@@ -244,7 +249,7 @@ test('公开磁盘副本与私有提供方独立绑定',()=>{
   assert.equal(resolve(i,h).status,'denied');
   delete h.privateProvider.root;
   assert.equal(resolve(i,h).status,'ok');
-  h.privateRoot=mkdtempSync(join(homedir(),'private-'));
+  h.privateRoot=mkdtempSync(join(sandbox,'private-'));
   h.privateProvider.root=h.privateRoot;
   assert.equal(resolve(i,h).status,'ok');
   h.privateProvider.root=h.queryRoot;
@@ -282,9 +287,9 @@ test('未知主版本不能借关闭状态通过',()=>{
   assert.equal(resolve(input(),h).status,'denied');
 });
 test('软链调用同样输出 doctor',()=>{
-  const link=join(mkdtempSync(join(homedir(),'cli-')),'entry.mjs');
+  const link=join(mkdtempSync(join(sandbox,'cli-')),'entry.mjs');
   symlinkSync(realpathSync('scripts/visual-context.mjs'),link,'file');
-  const proc=spawnSync(process.execPath,[link,'doctor','--json'],{encoding:'utf8'});
+  const proc=spawnSync(process.execPath,[link,'doctor','--json'],{encoding:'utf8',env:childEnv});
   assert.equal(proc.status,0,proc.stderr);
   assert.equal(JSON.parse(proc.stdout).enabled,false);
 });
@@ -294,7 +299,7 @@ test('空白用途不算已确认',()=>{
 });
 test('尚未创建产物目录只供公共查询',()=>{
   const h=context();
-  h.artifactRoot=join(homedir(),'not-yet-registered');
+  h.artifactRoot=join(sandbox,'not-yet-registered');
   assert.equal(resolve(input(),h).status,'ok');
   assert.equal(resolve(input(1,{need:['private']}),h).status,'denied');
 });
