@@ -144,7 +144,8 @@ test('SC6 learn record appends a structured recipe line to data/recipes.jsonl wi
     assert.equal(rec2.mode, 'C');
     assert.equal(rec2.video_model, 'three.js');
     assert.equal(rec2.attempts, 1);
-    assert.equal(rec2.first_pass, true);
+    assert.equal(rec2.declaration.first_pass, true);
+    assert.equal(rec2.first_pass, false);
     assert.deepEqual(rec2.counts, { images: 0, videos: 1, video_sec: 5 });
     assert.equal(rec2.credits, 0);
     assert.deepEqual(rec2.defects, []);
@@ -153,7 +154,7 @@ test('SC6 learn record appends a structured recipe line to data/recipes.jsonl wi
   }
 });
 
-test('P2-1 regression: Mode A shot passing keyframe v1 and video v2 on first try records attempts=1 and first_pass=true', () => {
+test('P2-1 regression: Mode A shot passing keyframe v1 and video v2 on first try records attempts=1 and declared first_pass=true', () => {
   const tmp = createTempEnv('vs-learn-p2-1-');
   try {
     const filmDir = join(tmp.root, 'film');
@@ -187,7 +188,9 @@ test('P2-1 regression: Mode A shot passing keyframe v1 and video v2 on first try
     assert.equal(res.status, 0, res.stderr);
     const out = JSON.parse(res.stdout);
     assert.equal(out.record.attempts, 1);
-    assert.equal(out.record.first_pass, true);
+    assert.equal(out.record.declaration.first_pass, true);
+    assert.equal(out.record.verified, false);
+    assert.equal(out.record.outcome, 'unknown');
     assert.deepEqual(out.record.defects, []);
   } finally {
     tmp.cleanup();
@@ -326,4 +329,48 @@ test('拒绝层级错误、缺项、同名冲突、换根和链接，不向旧�
   symlinkSync(join(source, 'data/recipes.jsonl'), join(target, 'data/metrics.jsonl'));
   assert.throws(() => computeMetrics(film, { env: active, write: true }));
   assert.equal(readRecipes(source).length, 1);
+});
+
+test('空镜重放五次与手填通过均不能产生已核验证据', async t => {
+  const { recordRecipe } = await import('../scripts/lib/learn.mjs');
+  const tmp = createTempEnv('vs-empty-');
+  t.after(() => tmp.cleanup());
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  const opts = { shot: 'S06', libDir: join(tmp.root, 'lib'), env: tmp.env };
+  const rows = Array.from({ length: 5 }, () => recordRecipe(dir, opts).record);
+  assert.equal(rows.filter(r => r.first_pass).length, 0);
+  for (const r of rows) {
+    assert.equal(r.outcome, 'unknown');
+    assert.equal(r.verified, false);
+    assert.equal(r.credits.value, null);
+  }
+  const manual = recordRecipe(dir, { ...opts, outcome: 'pass', firstPass: true }).record;
+  assert.equal(manual.declaration.first_pass, true);
+  assert.equal(manual.verified, false);
+  assert.equal(manual.first_pass, false);
+});
+
+test('独立验片经 learn 追加五次，plan 只核一份，未写其他库', async t => {
+  const { recordRecipe } = await import('../scripts/lib/learn.mjs');
+  const { readRecipes, summarizeRecipesForShotType } = await import('../scripts/lib/plan.mjs');
+  const { readdirSync } = await import('node:fs');
+  const { valid } = JSON.parse(readFileSync(new URL('./fixtures/director/evidence.json', import.meta.url)));
+  const tmp = createTempEnv('vs-independent-');
+  t.after(() => tmp.cleanup());
+  const dir = join(tmp.root, 'film'), libDir = join(tmp.root, 'lib');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  const qc = join(dir, 'qc', 'S06', 'v1');
+  mkdirSync(qc, { recursive: true });
+  writeFileSync(join(qc, 'report.json'), JSON.stringify({
+    shot: 'S06', kind: 'video', result: 'pass', evidence: valid,
+  }));
+  const opts = { shot: 'S06', libDir, shotType: valid.shot_type, env: tmp.env };
+  for (let i = 0; i < 5; i++) assert.equal(recordRecipe(dir, opts).record.verified, true);
+  const stats = summarizeRecipesForShotType(readRecipes(libDir), valid.shot_type);
+  assert.equal(stats.raw_count, 5);
+  assert.equal(stats.verified.first_pass_count, 1);
+  assert.deepEqual(readdirSync(libDir, { recursive: true }), ['data', join('data', 'recipes.jsonl')]);
+  writeFileSync(join(libDir, 'data', 'recipes.jsonl'), '{}\nnull\n');
+  assert.throws(() => readRecipes(libDir), /第 2 行/);
 });

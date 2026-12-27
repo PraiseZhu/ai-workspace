@@ -1,3 +1,4 @@
+import { assessEvidence } from './director-evidence.mjs';
 import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
@@ -197,7 +198,7 @@ export function recordRecipe(
 
   const latestReport = reports.length > 0 ? reports[reports.length - 1] : null;
   const resolvedOutcome = String(
-    outcome || (latestReport?.data?.result === 'pass' ? 'pass' : latestReport?.data?.result || 'pass'),
+    outcome || (latestReport?.data?.result === 'pass' ? 'pass' : latestReport?.data?.result || 'unknown'),
   ).trim();
 
   const kfReports = reports.filter((r) => r.data?.kind === 'keyframe');
@@ -242,12 +243,23 @@ export function recordRecipe(
   const explicitCredits = parseCreditsOption(credits);
   const explicitDefects = parseDefectsList(defects);
 
+  // 保留原声明。只有与本镜、阶段和结果一致的独立报告能进入证据链。
+  const type = String(shotType || shot.shot_type || '').trim();
+  const evidence = reports.map(({ data }) => {
+    const facts = data?.evidence;
+    if (!facts || data.shot !== shot.id || data.kind !== facts.stage ||
+        data.result !== facts.report?.result) return null;
+    return { ...facts, mode: resolvedMode, shot_type: type };
+  }).filter(Boolean);
+  const assessment = assessEvidence(evidence.length ? evidence : [{}]);
+  const assessed = [...assessment.eligible, ...assessment.failed];
+  const source = assessed.length === 1 ? assessed[0] : null;
   const record = {
     schema: 1,
     series: String(series || film.series || '').trim(),
     film: String(film.codename || '').trim(),
     shot: shot.id,
-    shot_type: String(shotType || shot.shot_type || '').trim(),
+    shot_type: type,
     mode: resolvedMode,
     image_model:
       imageModel !== undefined && imageModel !== ''
@@ -261,8 +273,12 @@ export function recordRecipe(
             ? 'three.js'
             : film?.video?.approved_model || film?.video?.default_model || null),
     attempts: resolvedAttempts,
-    first_pass: resolvedFirstPass,
-    outcome: resolvedOutcome,
+    declaration: { first_pass: resolvedFirstPass, outcome: resolvedOutcome },
+    evidence,
+    excluded_by_reason: assessment.excluded_by_reason,
+    verified: Boolean(source),
+    first_pass: source?.first_pass ?? false,
+    outcome: source?.outcome ?? 'unknown',
     counts: {
       images: explicitImages !== undefined ? explicitImages : orderSummary.counts.images,
       videos: explicitVideos !== undefined ? explicitVideos : orderSummary.counts.videos,

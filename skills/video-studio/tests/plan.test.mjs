@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
+
+const { valid } = JSON.parse(readFileSync(new URL('./fixtures/director/evidence.json', import.meta.url)));
+function receipt(row, i) {
+  const result = row.first_pass ? 'pass' : 'fail';
+  return { ...valid, mode: row.mode, shot_type: row.shot_type, artifact_family: 'film-' + i,
+    event_id: 'event-' + i, intent: result, report: { ...valid.report, result } };
+}
 
 test('SC5 plan computes exact hand-calculated risk scores, marks top 3 samples, recommends C for vehicle/transition, and uses recipe first-pass rate once >= 5 records', () => {
   const tmp = createTempEnv('vs-plan-sc5-');
@@ -128,7 +135,7 @@ test('SC5 plan computes exact hand-calculated risk scores, marks top 3 samples, 
     ];
     writeFileSync(
       join(libDir, 'data', 'recipes.jsonl'),
-      recipes.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      recipes.map((r, i) => JSON.stringify({ ...r, evidence: [receipt(r, i)] })).join('\n') + '\n',
       'utf8',
     );
 
@@ -147,6 +154,25 @@ test('SC5 plan computes exact hand-calculated risk scores, marks top 3 samples, 
     assert.equal(byId.S02.risk_score, 5);
     assert.equal(byId.S02.risk_breakdown.low_recipe_first_pass, 0);
     assert.equal(byId.S02.recommended_mode, 'A');
+    const check = rows => {
+      writeFileSync(join(libDir, 'data', 'recipes.jsonl'), rows.map(r => JSON.stringify(r)).join('\n'));
+      const res = runVs(['plan', '--film', filmDir, '--lib', libDir, '--json'], tmp.env);
+      assert.equal(res.status, 0, res.stderr);
+      return JSON.parse(res.stdout).shots.find(s => s.id === 'S01');
+    };
+    const legacy = check(recipes);
+    assert.equal(legacy.recipe_stats.count, 5);
+    assert.equal(legacy.recipe_stats.eligible_count, 0);
+    assert.equal(legacy.recommended_mode, 'A');
+    assert.equal(legacy.risk_score, 9);
+    const copies = check(Array(5).fill({ ...recipes[3], evidence: [valid] }));
+    assert.equal(copies.recipe_stats.eligible_count, 1);
+    assert.equal(copies.recipe_stats.excluded_by_reason.duplicate, 4);
+    assert.equal(copies.recommended_mode, 'A');
+    const changed = check(recipes.map((r, i) => ({ ...r, first_pass: !r.first_pass, evidence: [receipt(r, i)] })));
+    assert.equal(changed.recipe_stats.verified.first_pass_rate, 0.4);
+    assert.equal(changed.recipe_stats.shadow.verified, 'C');
+    assert.equal(changed.recommended_mode, 'A');
   } finally {
     tmp.cleanup();
   }
@@ -170,4 +196,16 @@ test('P1-2 regression: plan fails loudly on corrupt local-values.json instead of
   } finally {
     tmp.cleanup();
   }
+});
+
+test('明确首败即使没有终剪仍计入首轮分母，缺报告单列', async () => {
+  const { summarizeRecipesForShotType } = await import('../scripts/lib/plan.mjs');
+  const fail = { ...receipt({ ...valid, first_pass: false }, 7), final_cut: null, acceptance: null };
+  const rows = [valid, fail, { ...valid, event_id: 'missing', shot_family: 'missing', report: null }]
+    .map(event => ({ shot_type: valid.shot_type, evidence: [event] }));
+  const stats = summarizeRecipesForShotType(rows, valid.shot_type);
+  assert.equal(stats.verified.count, 2);
+  assert.equal(stats.verified.first_pass_rate, 0.5);
+  assert.equal(stats.excluded_by_reason.missing_report, 1);
+  assert.equal(stats.film_count, 1);
 });
