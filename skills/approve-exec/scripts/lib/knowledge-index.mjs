@@ -178,7 +178,8 @@ export function summary(index) {
     ' 冲突' + conflicts.length + ' 缺失' + missing.length + ' 待核线索' + uncertain.length +
     '\n完整取回 knowledge-index.mjs --json --offset 0 --version ' + index.version + '，按 next 续取；批量 --keys 来源:编号,...';
   const result = fitKnowledge(items, 2047, prefix => header(prefix.length) +
-    prefix.map(item => '\n' + (item.required ? '必读' : '候选') + ' ' + item.mode + ' ' + item.key).join(''));
+    prefix.map(item => '\n' + (item.required ? '必读' : '候选') + ' ' + item.mode + ' ' + item.key).join(''),
+    { monotonic: true });
   if (!result) throw new RangeError('摘要标题超限');
   return result.text;
 }
