@@ -1257,7 +1257,7 @@ export function runProgramQc({
 
     if (measureEndpoints && shot) {
       const sample = decoded.width === 160 ? decoded : decodeFramesRgb(absVideo, { width: 160 });
-      endpoints = measureShotEnds(sample, filmDir, shot, thresholds.endpoints, thresholdSource, role);
+      endpoints = measureShotEnds(sample, filmDir, contract, thresholds.endpoints, thresholdSource, role);
     }
 
     // Video ref_stats
@@ -1467,9 +1467,9 @@ function grayFrame(data, width, height) {
   return { width, height, pixels };
 }
 
-function measureShotEnds(decoded, dir, shot, limits, source, role) {
+function measureShotEnds(decoded, dir, contract, limits, source, role) {
   const { width, height, buffer, frameBytes, frameCount } = decoded;
-  const strict = shot.mode === 'C' || role === 'interpolate';
+  const strict = contract.mode === 'C' || role === 'interpolate';
   function compare(image, last) {
     if (!image) return { status: 'no_reference' };
     const path = resolve(dir, image);
@@ -1505,7 +1505,7 @@ function measureShotEnds(decoded, dir, shot, limits, source, role) {
     };
   }
   return {
-    first: compare(shot.targets.hero_image, false),
-    last: compare(shot.frames === 'first_last' && shot.targets.last_image, true),
+    first: compare(contract.targets?.hero_image, false),
+    last: compare(contract.frames === 'first_last' && contract.targets?.last_image, true),
   };
 }

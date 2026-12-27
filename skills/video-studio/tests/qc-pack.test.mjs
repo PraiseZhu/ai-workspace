@@ -602,3 +602,30 @@ test('首尾三联图只作参考，两路答不一致不新增缺陷或人工�
   delete targets.last_image;
   check(3, true);
 });
+
+for (const missing of ['targets', 'frames']) {
+  test(`旧镜头省略 ${missing} 时按契约默认值量帧和出包`, t => {
+    if (skipIfCiMissingFfmpeg(t)) return;
+    const e = setupVisionEnv();
+    t.after(e.cleanup);
+    const { videoPath } = makeEndpointClip(e.filmDir);
+    const path = join(e.filmDir, 'shots.json');
+    const shots = readJson(path);
+    const shot = shots.shots[0];
+    shot.targets.hero_image = 'start.png';
+    shot.targets.last_image = 'end.png';
+    delete shot[missing];
+    writeFileSync(path, JSON.stringify(shots));
+    const { report } = runProgramQc({ filmDir: e.filmDir, shotId: 'S06', env: e.env, attempt: 1, videoPath });
+    const pack = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1',
+      '--kind', 'video', '--video', videoPath, '--json'], e.env);
+    assert.equal(pack.status, 0, pack.stderr || pack.stdout);
+    const dir = JSON.parse(pack.stdout).pack_dir;
+    const hasImages = missing === 'frames';
+    for (const side of ['first', 'last']) {
+      assert.equal(report.endpoints[side].status, hasImages ? 'measured' : 'no_reference');
+      assert.equal(existsSync(join(dir, `reference-endpoint-${side}.png`)), hasImages);
+    }
+    assert.equal(readJson(join(dir, 'questions.json')).questions.some(q => q.kind === 'record'), hasImages);
+  });
+}

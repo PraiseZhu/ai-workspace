@@ -1043,12 +1043,13 @@ function endpointTriptych(ref, actual) {
   return strip;
 }
 
-function writeEndpointImages(stageDir, dir, shot, decoded, program, input) {
+function writeEndpointImages(stageDir, dir, contract, decoded, program, input) {
   const files = [];
   if (program?.input?.sha256 !== input.sha256) return files;
   for (const side of ['first', 'last']) {
     const match = program.endpoints?.[side];
-    const image = side === 'first' ? shot.targets.hero_image : shot.frames === 'first_last' && shot.targets.last_image;
+    const image = side === 'first' ? contract.targets?.hero_image
+      : contract.frames === 'first_last' && contract.targets?.last_image;
     if (!image || match?.image !== image || !Number.isInteger(match.best_frame) ||
         match.best_frame < 0 || match.best_frame >= decoded.frameCount) continue;
     const path = resolve(dir, image);
@@ -1325,7 +1326,7 @@ export function buildQcPack({
             '带 <条目>-1 到 -4 的条目另有 2×2 放大图，编号与该格相同。',
           ];
     const endpointFiles = kind === 'video'
-      ? writeEndpointImages(stageDir, dir, shot, decodedVideo, programReport?.data, inputs[0]) : [];
+      ? writeEndpointImages(stageDir, dir, contract, decodedVideo, programReport?.data, inputs[0]) : [];
     const questions = buildQuestions({
       packId,
       kind,
