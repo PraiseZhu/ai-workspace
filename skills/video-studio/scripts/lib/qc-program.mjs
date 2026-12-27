@@ -1406,3 +1406,35 @@ export function runProgramQc({
     output_path: writtenPath,
   };
 }
+
+// 8×8 局部窗口，8 位灰度；边缘不足一块时按实际像素数计算。
+export function ssimGray(a, b) {
+  const { width, height } = a;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+      width !== b.width || height !== b.height ||
+      [a, b].some(img => img.pixels.length !== width * height)) {
+    throw new RangeError('SSIM 需要两张同尺寸的灰度图');
+  }
+  const c1 = (255 * 0.01) ** 2;
+  const c2 = (255 * 0.03) ** 2;
+  let total = 0;
+  for (let y = 0; y < height; y += 8) {
+    for (let x = 0; x < width; x += 8) {
+      let n = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
+      for (let j = y; j < Math.min(height, y + 8); j++) {
+        for (let i = x; i < Math.min(width, x + 8); i++) {
+          const k = j * width + i;
+          const u = a.pixels[k], v = b.pixels[k];
+          n++;
+          sx += u; sy += v; xx += u * u; yy += v * v; xy += u * v;
+        }
+      }
+      const mx = sx / n, my = sy / n;
+      const luminance = (2 * mx * my + c1) / (mx * mx + my * my + c1);
+      const structure = (2 * (xy / n - mx * my) + c2) /
+        (xx / n - mx * mx + (yy / n - my * my) + c2);
+      total += n * luminance * structure;
+    }
+  }
+  return Math.max(0, Math.min(1, total / (width * height)));
+}
