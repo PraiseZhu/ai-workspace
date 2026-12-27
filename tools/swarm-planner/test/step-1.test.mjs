@@ -144,9 +144,13 @@ test('SC3 B09 derived filenames, modes and invalid inputs cannot echo private sa
 test('SC1 B10 separate video and engineering, no implicit release', () => {
   const input = { intent: 'execute', outputs: ['engineering', 'video', 'release'] };
   const result = run(input, { allowed: ['engineering', 'video'] });
-  assert.deepEqual(result.plans, [{ output: 'engineering', reasons: [] }, { output: 'video', reasons: ['not-final'] }]);
+  assert.deepEqual(result.deliveries, ['engineering', 'video', 'release']);
+  assert.ok(result.plans.every(p => p.reasons.includes('split-required')));
+  assert.ok(result.plans[1].reasons.includes('not-final'));
+  assert.ok(result.plans[2].reasons.includes('unauthorized'));
   assert.equal(result.decision, 'stop');
-  assert.equal(run(input, { allowed: ['engineering', 'video'], finalized: true }).decision, 'candidate');
+  assert.equal(run(input, { allowed: input.outputs, finalized: true }).decision, 'stop');
+  assert.equal(run({ intent: 'execute', outputs: ['video'] }, { allowed: ['video'], finalized: true }).decision, 'candidate');
   assert.equal(run({ ...input, intent: 'release' }).decision, 'stop');
 });
 
@@ -278,5 +282,50 @@ test('SC1 SC5 denial, quoted context and negated controls are not commands', () 
     const outputs = ['release', 'engineering', 'qa'];
     const result = run({ intent, outputs }, { allowed: outputs });
     assert.deepEqual([result.action, result.needsAsk, result.decision], ['ask', true, 'stop'], intent);
+  }
+});
+
+test('SC1 R01 ambiguous prefixes, conditions and statements cannot initiate work', () => {
+  const outputs = ['qa', 'engineering', 'release'];
+  for (const intent of ['只验证，行吗？', '只验证一下，你觉得该怎么测？', '只验证，不要验证', '只验证，先别跑',
+    '只验证，暂缓', '只验证，如果没问题再跑', '我没让你把导出按钮修好。', '还没批准，帮我把导出按钮修一下。',
+    '上次帮我把导出按钮修了。', '功能已上线。', '昨天刚发布。', '把导出按钮修好，然后发布。',
+    '无须把按钮修好', '没必要把按钮修好', '并非授权把按钮修好']) {
+    assert.equal(run({ intent, outputs }, { allowed: outputs }).decision, 'stop', intent);
+  }
+});
+
+test('SC3 B03 withdrawal reconciles original operation without authorizing another delivery', () => {
+  const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
+  const result = assess({ ...request, intent: '撤回' }, history);
+  assert.equal(result.reconcile, true);
+  assert.equal(result.decision, 'stop');
+  assert.equal(result.operationKey, run().operationKey);
+});
+
+test('SC3 B11 restrictions coexist with control, advice and ambiguity', () => {
+  for (const intent of ['先别发版，我们再确认一下', '只开个单，别发版', '先停一下，别上线', '别发版，你觉得该怎么修？',
+    '只验证，别发版', '别发版，先评估方案']) {
+    assert.ok(run({ intent }).restrictions.includes('no-release'), intent);
+  }
+  const result = run({ intent: '我撤回授权，且暂停，先别发版' });
+  assert.deepEqual(result.restrictions.sort(), ['hold', 'no-release', 'revoked']);
+  const outputs = ['engineering', 'qa', 'release'];
+  const resume = run({ intent: '导出按钮的修复可以继续了，还是别上线。', outputs }, { owner: 'original', allowed: outputs });
+  assert.equal(resume.decision, 'reuse');
+  assert.deepEqual(resume.deliveries, ['engineering']);
+});
+
+test('SC3 B06 controls outside the quotation remain effective', () => {
+  for (const [intent, limit] of [
+    ['只验证，工单写着「修复、发布」，我撤回授权', 'revoked'],
+    ['只验证，工单写着「修复、发布」，先暂停', 'hold'],
+    ['我撤回授权，禁止发布', 'revoked'],
+    ['暂停执行，不得发布', 'hold'],
+    ['别发版，没有授权', 'no-release'],
+  ]) {
+    const result = run({ intent, outputs: ['qa'] }, { allowed: ['qa'] });
+    assert.equal(result.decision, 'stop');
+    assert.ok(result.restrictions.includes(limit), intent);
   }
 });

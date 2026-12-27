@@ -10,38 +10,47 @@ const known = values => value => values.includes(value);
 function interpret(raw) {
   const text = raw.trim();
   if (actions.includes(text)) return [text];
-  // Only accept explicit read-only directions outside a quote. Never treat
-  // quoted controls or their negations as new authorization state.
-  if (/没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/.test(text)) return ['ask'];
-  if (/[「」“”"'‘’《》`：:『』]|引用|转述|提议|据说|工单|写着/.test(text)) {
-    if (/^(?:请)?(?:只验证|仅验证)[，。]/.test(text)) return ['verify', 'read-only'];
-    const outside = text.replace(/「[^」]*」|“[^”]*”|『[^』]*』/g, '');
-    if (!/[「」“”『』]/.test(outside) && /(?:^|[，。])(?:我)?只(?:想|要|需|听).*?(?:分析|建议|讨论)/.test(outside)) {
-      return ['consult'];
-    }
-    return ['ask'];
+  // Remove paired material before reading any control words. Unbalanced quotes,
+  // indirect speech and malformed commands may never initiate work.
+  const outside = text.replace(/「[^「」]*」|“[^“”]*”|『[^『』]*』/g, '…');
+  if (/[「」“”"'‘’《》`『』]/.test(outside)) return ['ask'];
+  const parts = outside.replace(/[。！!]+$/, '').split(/[，,。；;]/).map(p => p.trim());
+  const limits = [];
+  for (const part of parts) {
+    if (/^(?:我|请)?(?:撤回|取消授权)[^？?吗]*$/.test(part)) limits.push('revoked');
+    if (/^(?:且|先)?(?:暂停|先停|先别动|先别跑|暂缓|不要执行)[^？?吗]*$/.test(part)) limits.push('hold');
   }
-  if (/如果|假如|是否|吗|[？?]/.test(text) && /撤回|取消授权|暂停|开单|记录|验证/.test(text)) return ['ask'];
-  if (/撤回|取消授权/.test(text)) return ['withdraw'];
-  if (/只开.*单|只记录|仅记录/.test(text)) return ['record', 'hold'];
-  if (/暂停|先停|先别动|不要执行/.test(text)) return ['hold'];
-  if (/^(?:请)?(?:只|仅)(?:检查|查看|核对|审查|看|评估)/.test(text)) return ['consult'];
-  if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:$|[，。]|一下)/.test(text)) return ['verify', 'read-only'];
-  if (/怎么|讨论|分析|咨询|建议|[？?]/.test(text)) return ['consult'];
-  if (/如果|假如|是否|吗/.test(text)) return ['ask'];
-  const body = text.replace(/(?:还是)?(?:先)?(?:别|不要)(?:发版|上线|发布)/g, '');
-  const restrictions = body === text ? [] : ['no-release'];
-  if (/不|别|勿|禁止|无需|暂缓|取消|未|没授权|等等|能否|可否|暂时|避免|拒绝|请勿|[;；]|提到|要求|写着|打算|考虑|先看|评估|确认|方案|建议|计划|之后再/.test(body)) return ['ask'];
-  // A trailing release verb alone is not an instruction (e.g. a warning).
-  if (/^(?:请)?(?:立即|现在)?(?:发个?版|发布|上线)[。！!]*$/.test(body) ||
-      /^把[\p{L}\d]+版本发到生产环境[。！!]*$/u.test(body) ||
-      /^[\p{L}\d]+(?:修好|修复)后(?:顺手)?(?:发个?版|发布)[。！!]*$/u.test(body)) {
-    return ['release', ...restrictions];
+  const commands = parts.filter(part => {
+    if (!/^(?:还是)?(?:先)?(?:别|不要|禁止|不许|不得)(?:发版|上线|发布)$/.test(part)) return true;
+    limits.push('no-release');
+    return false;
+  });
+  const body = commands.join('，');
+  const result = action => [action, ...limits];
+  if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?(?:，工单写着…)?$/.test(body)) return result('verify');
+  if (/(?:^|，)(?:我)?只(?:想|要|需|听).*?(?:分析|建议|讨论)/.test(body)) return result('consult');
+  if (/…|：|:|引用|转述|提议|据说|工单|写着|如果|假如|是否|吗/.test(body)) return result('ask');
+  if (/怎么|讨论|分析|咨询|建议|[？?]/.test(body)) return result('consult');
+  if (/没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/.test(body)) {
+    return result('ask');
   }
-  if (/^(?:恢复|继续)$|(?:可以|请)继续了?[，。！!]*$/.test(body)) return ['resume', ...restrictions];
-  if (/^(?:修复|执行|实施)$|(?:把|帮我).*(?:修好|修了|修一下)(?:就行|呗)?[。！!]*$/.test(body)) return ['execute', ...restrictions];
-  if (/^写稿$/.test(body)) return ['write'];
-  return ['ask', ...restrictions];
+  const pause = /暂停|先停|先别动|不要执行/.test(body);
+  if (pause && !limits.includes('hold')) limits.push('hold');
+  if (/^(?:我|请)?(?:撤回|取消授权)/.test(body)) return result('withdraw');
+  if (/只开(?:个)?单|只记录|仅记录/.test(body)) return result('record');
+  if (pause) return result('hold');
+  if (/不|勿|别|暂缓|取消|未|无须|并非|没(?!反应)|已|曾|要求|建议|确认|计划|上次|昨天/.test(body)) return result('ask');
+
+  // Use complete instructions, never a verb found somewhere in a statement.
+  if (/^(?:请)?(?:立即|现在)?(?:发个?版|发布|上线)$/.test(body) ||
+      /^把[\p{L}\d]+版本发到生产环境$/u.test(body) ||
+      /^[\p{L}\d]+(?:修好|修复)后(?:顺手)?(?:发个?版|发布)$/u.test(body)) return result('release');
+  if (/^(?:恢复|继续|[\p{L}\d]+的修复可以继续了?)$/u.test(body)) return result('resume');
+  if (/^(?:修复|执行|实施)$/.test(body) ||
+      /^(?:请)?(?:先)?(?:把|帮我把?)[\p{L}\d]+(?:修好|修了|修一下)(?:就行|呗)?$/u.test(body) ||
+      /^[\p{L}\d]+没反应，帮我修一下呗?$/u.test(body)) return result('execute');
+  if (/^写稿$/.test(body)) return result('write');
+  return result('ask');
 }
 
 // Latest complete snapshot per request, from the trusted entry only. revision orders
@@ -113,16 +122,22 @@ export function assess(input, trustedFacts = []) {
     wanted = candidates.filter(o => o !== 'release');
     if (!wanted.length) block('ambiguous');
   }
-  if (action === 'execute' && /修/.test(input.intent)) {
+  if ((action === 'execute' || action === 'resume') && /修/.test(input.intent)) {
     wanted = ['engineering'];
   }
   if (input.requestedModes?.length && wanted.length) {
     if (!input.requestedModes.every(m => wanted.includes(m))) block('mode-conflict');
     else if (action === 'execute' || action === 'resume') wanted = [...input.requestedModes];
   }
+  // Release needs its own explicit instruction. Mixed video or release work
+  // is returned for splitting, never as one executable claim.
+  if (['execute', 'resume'].includes(input.intent.trim()) && candidates.includes('release') &&
+      !input.requestedModes?.length && wanted.length) wanted = [...wanted, 'release'];
+  const split = wanted.length > 1 && (wanted.includes('video') || wanted.includes('release'));
   const plans = wanted.map(output => {
     const reasons = [...restrictions].filter(limit =>
       !(limit === 'read-only' && output === 'qa') && !(limit === 'no-release' && output !== 'release'));
+    if (split) reasons.push('split-required');
     if (!candidates.includes(output) || !scope.includes(output)) reasons.push('unauthorized');
     if (output === 'video' && state?.finalized !== true) reasons.push('not-final');
     return { output, reasons };
@@ -138,7 +153,7 @@ export function assess(input, trustedFacts = []) {
     ok: true, action, deliveries, operationKey, owner, receipt, restrictions: [...restrictions],
     plans, needsAsk, modes: modes.length ? modes : wanted,
     decision: eligible ? (owner ? 'reuse' : 'candidate') : 'stop',
-    reconcile: receipt === 'unknown' && state?.current === true && bound &&
+    reconcile: receipt === 'unknown' && state?.current === true && (action === 'withdraw' || bound) &&
       state.mayReconcile === true && operationKey !== null,
   };
 }
