@@ -684,3 +684,82 @@ test('#80 文档：docs/operations.md 写明提前判红、叫醒 BUILD、nightl
   const msg = toBuildNotifyMessage({ type: 'main_ci_red', repo: MIVO, head: MIVO_MAIN, runId: 1, runAttempt: 1, failedJobs: ['lint'] })
   assert.ok(msg.includes('之间合入：无'))
 })
+
+// 两个运行包独立部署。用真实的 Python 入口与 tick 竞争同一个外部状态目录。
+test('#795 双来源并发只投一次，兜底能接合并端的恢复，迟到的红不再派发', async () => {
+  const stateDir = makeTempDir()
+  const configDir = makeConfigDir({ build_notify: { session: BUILD_SESSION }, cindy_group: GROUP_CFG })
+  const red = { type: 'main_ci_red', repo: MIVO, branch: 'main', head: MIVO_MAIN, runId: 41, runAttempt: 1 }
+  const tick = events => runCindyTick({ events, stateDir, configDir })
+  const count = result => {
+    assert.equal(result.code, 0, result.stderr)
+    return result.dispatches.filter(d => d.target_session_id === BUILD_SESSION).length
+  }
+  const entry = join(root, '../pr-repair/watchers/mivo/bin/mivo-main-red-script.py')
+  const fixture = join(stateDir, 'fixture')
+  writeFileSync(fixture, `#!/bin/sh
+case "$2" in
+  */checks.yml/*) cat "$MIVO_WATCHER_HOME/runs";;
+  */night.yml/*) echo '{"workflow_runs":[]}';;
+  */jobs*) echo '{"jobs":[]}';;
+  *) exit 5;;
+esac
+`, { mode: 0o700 })
+  const fallback = (id, attempt, conclusion) => new Promise((resolve, reject) => {
+    writeFileSync(join(stateDir, 'runs'), JSON.stringify({ workflow_runs: [{
+      id, run_attempt: attempt, head_branch: 'main', event: 'push', head_sha: MIVO_MAIN, status: 'completed', conclusion,
+    }] }))
+    const child = spawn('python3', ['-B', entry], { env: {
+      PATH: process.env.PATH, CINDY_SCRIPT_PROTOCOL: '1', PRAISE_MERGE_STATE: stateDir,
+      PRAISE_MERGE_CONFIG: configDir, MIVO_WATCHER_HOME: stateDir, MIVO_MAIN_RED_REPO: MIVO.toUpperCase(),
+      MIVO_MAIN_RED_BUILD_SESSION: BUILD_SESSION, MIVO_MAIN_RED_NIGHTLY_WORKFLOW: 'night.yml', GH_BIN: fixture,
+    } })
+    const dispatches = []
+    let stderr = ''
+    child.stderr.on('data', chunk => { stderr += chunk })
+    const send = frame => child.stdin.write(JSON.stringify({ protocol: 'cindy-script/1', ...frame }) + '\n')
+    createInterface({ input: child.stdout }).on('line', line => {
+      const frame = JSON.parse(line)
+      if (frame.type !== 'call') return
+      if (frame.method === 'sessions.dispatch') dispatches.push(frame.params)
+      send({ type: 'call_result', id: frame.id, ok: true, result: frame.method === 'host.capabilities'
+        ? { granted: ['sessions.dispatch'] } : { target_session_id: BUILD_SESSION } })
+    })
+    child.on('error', reject)
+    child.on('close', code => resolve({ code, dispatches, stderr }))
+    send({ type: 'start', context: {} })
+  })
+  const both = await Promise.all([fallback(41, 1, 'failure'), tick([red])])
+  assert.equal(count(both[0]) + count(both[1]), 1)
+  assert.equal(count(await tick([red])), 0)
+  assert.equal(count(await tick([{ ...red, runAttempt: 2 }])), 1)
+  assert.equal(count(await fallback(41, 3, 'success')), 1)
+  const green = { ...red, type: 'lane_resumed', alerted: true, reason: 'main_ci_not_success: failed', runAttempt: 3 }
+  assert.equal(count(await tick([green])), 0)
+  assert.equal(count(await fallback(41, 2, 'failure')), 0)
+  assert.equal(count(await tick([{ ...green, runId: 45 }])), 1)
+  assert.equal(count(await tick([{ ...red, runId: 44 }])), 0)
+  assert.equal(count(await tick([{ ...red, type: 'main_nightly_red' }])), 1)
+  assert.equal(count(await tick([{ ...red, repo: 'other/project' }])), 1)
+})
+
+test('#795 缺尝试号或回执待核时留存，不猜测送达、不再次通知', async () => {
+  const stateDir = makeTempDir()
+  const configDir = makeConfigDir({ build_notify: { session: BUILD_SESSION }, cindy_group: GROUP_CFG })
+  const event = { type: 'main_ci_red', repo: MIVO, branch: 'main', head: MIVO_MAIN, runId: 11 }
+  const tick = events => runCindyTick({ events, stateDir, configDir })
+  const missing = await tick([event])
+  assert.equal(missing.code, 0)
+  assert.match(missing.complete.buildNotifyErrors[0], /尝试号/)
+  const pending = () => JSON.parse(readFileSync(join(stateDir, 'pending-build-notify.json'), 'utf8'))
+  assert.deepEqual(pending(), [event])
+  const key = MIVO.toLowerCase() + '|checks'
+  const uncertain = { kind: 'main_red', target: BUILD_SESSION, runId: 11, attempt: 1, status: 'pending' }
+  writeFileSync(join(stateDir, 'build-incidents.json'), JSON.stringify({ [key]: uncertain }))
+  const attempt = { ...event, runAttempt: 1 }
+  const retry = await tick([attempt])
+  assert.equal(retry.code, 0)
+  assert.ok(retry.complete.buildNotifyErrors.some(msg => msg.includes('回执待核')))
+  assert.equal(retry.dispatches.filter(d => d.target_session_id === BUILD_SESSION).length, 0)
+  assert.ok(pending().some(e => e.runAttempt === 1))
+})
