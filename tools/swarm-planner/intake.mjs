@@ -86,20 +86,25 @@ function withdrawalStatement(modifier) {
   return /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u.test(complement);
 }
 
+const outcomeModifier = /^(?:这次|本次|此次|刚刚|刚才|刚|目前|现在|之前|上次|昨天|至今|一直|最终|最后|结果|已经|已|仍然|仍|还是|还|正在|在|再次|又|依然|尚|并|也许|也|却|暂时|遭到|被|可能|大概|似乎|好像|看起来|估计|怕是|应该|或许|恐怕)/;
+
 // An outcome with no subject refers to the withdrawal. If an explanation
 // names another action, its outcome cannot override the original request.
 function reportsWithdrawal(note) {
   if (!note || /^(?:因为|原因|由于|请|别|不要|先)/.test(note)) return false;
   const outcome = /失败|报错|过期|逾期|驳回|延期|作废|超时|遭拒|被拒|拒绝|处理中|审批中|未完成|未获|未被|未成|没能|没起作用|(?:不|没|没有|未)(?:成功|生效|通过)/.exec(note);
   if (outcome) {
-    // Failure is a report by default. Qualifiers and word order are not
-    // evidence of a different subject. Require an explicit other activity.
-    const subject = note.slice(0, outcome.index);
+    // Parse the prefix as a sequence of modifiers, never as a catalog
+    // of business names. A remaining subject identifies a separate event.
+    let subject = note.slice(0, outcome.index).trim();
     if (/撤回|取消授权/.test(subject)) return true;
     if (/再(?:处理|看|说)/.test(note.slice(outcome.index))) return false;
-    const other = /登录|注册|备份|导入|导出|发版|发布|部署|上线|测试|验证|上次申请|那条|另一|其他|别的/;
-    const activity = subject.replace(/^(?:上次|之前|刚才|昨天|这次|刚刚|已经|本次|刚|又)+/, '');
-    return !other.test(subject) && !component.test(activity) && !isObject(activity);
+    while (subject) {
+      const modifier = outcomeModifier.exec(subject);
+      if (!modifier) return false;
+      subject = subject.slice(modifier[0].length).trimStart();
+    }
+    return true;
   }
   return /^(?:并非|不是)/.test(note) ||
     (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note));

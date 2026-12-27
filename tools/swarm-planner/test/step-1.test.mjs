@@ -891,6 +891,21 @@ async function registerCases() {
     }
   });
 
+  test('SC3 an explicitly named business outcome stays independent of the withdrawal', () => {
+    const original = snapshot(request, { receipt: 'unknown', mayReconcile: true });
+    for (const subject of ['构建', '编译', '打包', '合并', '拉取代码', '重启服务', '回滚', '合并冲突',
+      '重启', '导表', '发邮件', '执行脚本', '拉取镜像', '系统', '服务器', '定时任务', '系统升级']) {
+      for (const prefix of ['撤回授权，', '撤回授权：', '撤回失败的授权，']) {
+        for (const outcome of ['失败了', '报错了', '超时了', '可能失败了', '已经被拒']) {
+          const intent = prefix + subject + outcome;
+          const result = assess({ ...request, intent }, [original]);
+          assert.deepEqual([result.action, result.reconcile, result.restrictions.includes('revoked')],
+            ['withdraw', true, true], intent);
+        }
+      }
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
