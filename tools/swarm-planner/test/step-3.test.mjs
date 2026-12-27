@@ -78,22 +78,48 @@ test('L07 普通派单要求末行标记且已接报，追问覆盖旧结论', (
   f.pending();
 });
 
-test('L08 保护条件命中或未知，原会话不动', () => {
+test('L08 长期保护归所属方，临时阻塞和未知状态逐项待核', () => {
   const f = fixture();
-  const b = f.session().before;
-  for (const [key, v] of Object.entries({ running: true, origin: 'user', userTakenOver: true,
-    primary: true, shared: true, pinned_at: 1, queuedMessages: 1, pendingInteraction: true,
-    scheduleBound: true, status: 'unknown', lastTurnErrored: true, pendingUserTurn: true })) {
+  const read = f.session();
+  const b = read.before;
+  function expect(status, reason, owner) {
+    const { items: [row], clean } = f.assess();
+    assert.equal(row.status, status);
+    assert.match(row.reason, reason);
+    assert.equal(row.owner, owner);
+    assert.equal(clean, status === 'retained');
+  }
+  for (const [key, value, reason, owner] of [
+    ['origin', 'user', /用户自开/, '用户'],
+    ['userTakenOver', true, /用户接管/, '用户'],
+    ['primary', true, /主会话/, '用户'],
+    ['shared', true, /共享/, '共享会话所有者'],
+    ['pinned_at', 1, /用户置顶/, '用户'],
+    ['scheduleBound', true, /定时绑定/, '绑定所有者'],
+    ['running', true, /运行中/],
+    ['queuedMessages', 1, /排队/],
+    ['pendingInteraction', true, /审批/],
+    ['pendingUserTurn', true, /用户回合/],
+    ['status', 'unknown', /状态未知/],
+    ['lastTurnErrored', true, /上一回合报错/],
+    ['worktreeDirty', true, /未提交/],
+  ]) {
     const old = b[key];
-    b[key] = v;
-    f.pending();
+    b[key] = value;
+    expect(owner ? 'retained' : 'pending', reason, owner ?? 'operator');
     delete b[key];
-    f.pending();
+    expect('pending', /未知/, 'operator');
     b[key] = old;
   }
   f.pass();
   f.protect.push('session');
-  f.pending();
+  read.status = 'active';
+  expect('retained', /保护清单/, '保护项所有者');
+  b.running = true;
+  expect('pending', /运行中/, 'operator');
+  b.running = false;
+  read.online = false;
+  expect('pending', /回读/, 'operator');
 });
 
 test('L09 逐张核对终态和五步，关闭未合并只满足归档', () => {
@@ -124,10 +150,14 @@ test('L10 所属主控核对远端成员和团队，离线未回不能结案', (
   const worker = f.session('worker', { team: 'team', lead: identity.lead });
   Object.assign(worker.before, { workerArchived: true, reviewedBy: identity.lead, messages: [] });
   f.pass();
+  const teamStatus = () => f.assess().items.find(row => row.ref === team.ref).status;
+  assert.equal(teamStatus(), 'cleared');
   worker.status = 'active';
+  assert.equal(teamStatus(), 'pending');
   f.pending();
   worker.online = false;
   worker.status = 'archived';
+  assert.equal(teamStatus(), 'pending');
   f.pending();
   worker.online = true;
   team.endedBy = 'other';
@@ -149,6 +179,16 @@ test('L11 只核销本轮绑定，保留暂停和共用任务', () => {
   }
   f.pass();
   assert.equal(f.assess().items.filter(r => r.status === 'retained').length, 3);
+  for (const binding of f.observed.items.filter(x => f.protect.includes(x.ref))) {
+    const row = () => f.assess().items.find(x => x.ref === binding.ref);
+    assert.equal(row().owner, '绑定所有者');
+    binding.bindingVerified = false;
+    assert.equal(row().status, 'pending');
+    delete binding.bindingVerified;
+    assert.equal(row().status, 'pending');
+    binding.bindingVerified = true;
+    assert.equal(row().status, 'retained');
+  }
   for (const key of ['session', 'device', 'pr', 'scope']) {
     const old = task[key];
     task[key] = 'other';
@@ -185,7 +225,7 @@ test('L13 锁、占用、托管和目标仓恢复证明', () => {
   tree.reclaimedBy = 'cindy';
   f.pass();
   const b = tree.before;
-  for (const key of ['locked', 'keep', 'occupied', 'activeSession', 'dirty', 'untracked', 'referenced', 'isPrimary', 'protected']) {
+  for (const key of ['occupied', 'activeSession', 'dirty', 'untracked', 'referenced', 'isPrimary']) {
     b[key] = true;
     f.pending();
     b[key] = false;
@@ -290,4 +330,30 @@ test('L13 托管路径不能自称自管，合并后仍核对静默期与托管�
   f.pass();
   delete tree.reclaimedBy;
   f.pending();
+});
+
+test('L13 工作树与分支长期保护不阻塞收工，临时占用和改动仍待核', () => {
+  for (const kind of ['worktree', 'localBranch', 'remoteBranch']) {
+    const f = fixture();
+    f.pr();
+    const read = f.tree(kind);
+    read.status = 'present';
+    for (const [key, reason] of [['locked', /锁定/], ['keep', /保留标记/], ['protected', /保护规则/]]) {
+      read.before[key] = true;
+      f.pass();
+      const [row] = f.assess().items;
+      assert.equal(row.status, 'retained');
+      assert.match(row.reason, reason);
+      assert.equal(row.owner, '仓库维护者');
+      for (const [temp, why] of [['occupied', /占用/], ['dirty', /未提交/]]) {
+        read.before[temp] = true;
+        f.pending();
+        assert.match(f.assess().items[0].reason, why);
+        read.before[temp] = false;
+      }
+      delete read.before[key];
+      f.pending();
+      read.before[key] = false;
+    }
+  }
 });

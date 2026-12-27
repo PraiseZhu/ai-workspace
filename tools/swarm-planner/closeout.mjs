@@ -7,7 +7,6 @@ import { evaluateSafetyGates, isCindyManagedWorktree } from '../lethe/scripts/li
 
 const known = value => typeof value === 'string' && value.trim() !== '';
 const same = (a, b, keys) => keys.every(k => known(a?.[k]) && a[k] === b?.[k]);
-const off = (o, keys) => keys.every(k => o?.[k] === false);
 const list = a => Array.isArray(a) ? Array.from(a) : [];
 const unique = a => Array.isArray(a) && list(a).every(known) && new Set(a).size === a.length;
 const evidence = o => known(o?.source) && known(o.checkedAt) && Number.isFinite(Date.parse(o.checkedAt));
@@ -17,15 +16,76 @@ const matches = (refs, rows) => unique(refs) && Array.isArray(rows) &&
 const terminal = p => ['MERGED', 'CLOSED'].includes(p?.state);
 const gitKinds = ['worktree', 'localBranch', 'remoteBranch'];
 
+// 不确定状态优先于长期保护。只有本轮回读能确认保护归属时，才把责任交还给保护方。
+function protection(item, read, listed, result) {
+  const b = read.before;
+  const pending = reason => result('pending', reason);
+  const retain = (reason, owner) => result('retained', reason, owner);
+  const session = ['session', 'worker', 'lead'].includes(item.kind);
+  const git = gitKinds.includes(item.kind);
+  if (item.kind === 'automation' && listed) {
+    if (['shared', 'user', 'other'].includes(item.scope) && read.scope === item.scope &&
+        read.bindingVerified === true && read.status === 'unchanged') {
+      return retain('共用或他人绑定保持不变', '绑定所有者');
+    }
+    return pending('保护任务的绑定归属或保持状态未核实');
+  }
+  if (!session && !git) return listed ? pending('复查受保护对象的类型与归属') : null;
+  if (!same(item, b, ['owner', 'device', 'ref']) || b.run !== read.run) return pending('操作前回读缺失或归属不符');
+
+  if (session) {
+    if (b.status !== 'active' || !['active', 'archived', 'unchanged'].includes(read.status)) return pending('会话状态未知或异常');
+    if (!['dispatch', 'user'].includes(b.origin)) return pending('会话来源未知');
+    if (!Number.isSafeInteger(b.last_activity_at) || b.last_activity_at <= 0) return pending('最后活动时间未知');
+    if (b.queuedMessages !== 0) return pending(b.queuedMessages > 0 ? '仍有排队消息' : '排队消息数量未知');
+    if (b.active_turn_pid !== null) return pending(b.active_turn_pid > 0 ? '会话运行中' : '运行状态未知');
+    if (b.pinned_at !== null && !(Number.isSafeInteger(b.pinned_at) && b.pinned_at > 0)) return pending('置顶状态未知');
+  } else {
+    const keys = ['repoRoot', 'branch', 'head', 'manager', 'snapshot'];
+    if (item.kind === 'worktree') keys.push('worktreePath', 'writeScope');
+    if (!same(item, b, keys) || !same(item, read, keys) ||
+        !['self', 'cindy'].includes(item.manager) || !/^[a-f0-9]{40}$/.test(item.head) ||
+        !['absent', 'present', 'unchanged'].includes(read.status)) return pending('仓库、路径、托管归属或版本未知或已变化');
+    if (item.kind === 'worktree' && isCindyManagedWorktree(item.worktreePath, item.repoRoot) && item.manager !== 'cindy') {
+      return pending('托管路径与自管声明冲突，复核托管归属');
+    }
+  }
+
+  const transient = session ? {
+    running: '会话运行中', pendingInteraction: '等待审批或交互', pendingUserTurn: '等待用户回合',
+    lastTurnErrored: '上一回合报错', workerBusy: '成员运行中', worktreeDirty: '工作树有未提交改动',
+  } : {
+    occupied: '进程占用', dirty: '有未提交改动', untracked: '有未跟踪内容', activeSession: '关联会话活跃',
+    referenced: '运行依赖占用', orcaLedgerActive: '团队仍在占用', isPrimary: '不得回收主检出',
+  };
+  for (const [key, reason] of Object.entries(transient)) {
+    if (b[key] !== false) return pending(b[key] === true ? reason : reason + '，状态未知');
+  }
+  const protections = session ? {
+    userTakenOver: ['用户接管', '用户'], primary: ['主会话', '用户'],
+    shared: ['共享会话', '共享会话所有者'], scheduleBound: ['定时绑定', '绑定所有者'],
+    botLinked: ['伙伴绑定', '绑定所有者'],
+  } : {
+    locked: ['已锁定', '仓库维护者'], keep: ['有保留标记', '仓库维护者'], protected: ['命中仓库保护规则', '仓库维护者'],
+  };
+  for (const [key, [reason]] of Object.entries(protections)) {
+    if (typeof b[key] !== 'boolean') return pending(reason + '，状态未知');
+  }
+  if (session && b.origin === 'user') return retain('用户自开会话', '用户');
+  if (session && b.pinned_at !== null) {
+    if (item.kind === 'lead' && b.pinOwner === item.ref) return pending('主控受管置顶尚未解除');
+    return retain('用户置顶', '用户');
+  }
+  for (const [key, rule] of Object.entries(protections)) {
+    if (b[key]) return retain(...rule);
+  }
+  return listed ? retain('已核实在保护清单中', '保护项所有者') : null;
+}
+
 function sessionProblem(item, read, prs, lead) {
   const b = read.before;
-  if (!same(item, b, ['owner', 'device', 'ref']) || b.run !== read.run || b.status !== 'active' || b.origin !== 'dispatch' || b.queuedMessages !== 0 ||
-      b.pinned_at !== null || b.running !== false || b.active_turn_pid !== null ||
-      !off(b, ['primary', 'shared', 'scheduleBound', 'botLinked', 'userTakenOver', 'pendingInteraction',
-        'pendingUserTurn', 'lastTurnErrored', 'workerBusy', 'worktreeDirty']) ||
-      !Number.isSafeInteger(b.last_activity_at) || b.last_activity_at <= 0 ||
-      !unique(item.prs) || !unique(b.prs) || !matches(item.prs, b.prs.map(ref => ({ ref }))) ||
-      !item.prs.every(ref => terminal(prs.get(ref)))) return '复查会话保护项、挂接 PR 和活动状态';
+  if (!unique(item.prs) || !unique(b.prs) || !matches(item.prs, b.prs.map(ref => ({ ref }))) ||
+      !item.prs.every(ref => terminal(prs.get(ref)))) return '挂接 PR 未终止或清单不符';
   if (b.received !== true) return '等待派发方确认接报';
   if (item.kind === 'worker') {
     if (item.lead !== lead || b.reviewedBy !== lead || b.workerArchived !== true) return '所属主控复核并归档成员';
@@ -50,16 +110,9 @@ function sessionProblem(item, read, prs, lead) {
 
 function gitProblem(item, read, prs, items) {
   const b = read.before;
-  const keys = ['repoRoot', 'branch', 'head', 'manager', 'snapshot'];
-  if (item.kind === 'worktree') keys.push('worktreePath', 'writeScope');
-  if (!same(item, b, keys) || !same(item, read, keys) ||
-      !['self', 'cindy'].includes(item.manager) || b.authorized !== true ||
+  if (b.authorized !== true ||
       !known(b.defaultBranch) || b.sessionArchived !== true ||
-      !/^[a-f0-9]{40}$/.test(item.head) || ![true, false].includes(b.onDefault) ||
-      !same(item, b, ['owner', 'device', 'ref']) || b.run !== read.run ||
-      ![true, false].includes(b.rework) || !known(b.upstreamDefaultBranch) ||
-      !off(b, ['locked', 'keep', 'occupied', 'isPrimary', 'protected', 'orcaLedgerActive',
-        'dirty', 'untracked', 'activeSession', 'referenced']) ||
+      ![true, false].includes(b.onDefault) || ![true, false].includes(b.rework) || !known(b.upstreamDefaultBranch) ||
       /^(main|master|release\/.*|integration\/.*)$/.test(item.branch)) return '复查归属、路径、提交、内容和占用';
   if (item.kind === 'worktree' && (item.purpose !== 'write' || b.isolated !== true ||
       b.uniqueWriter !== true || !['new', 'reuse', 'extra'].includes(item.creation) ||
@@ -68,9 +121,6 @@ function gitProblem(item, read, prs, items) {
       items.some(x => x !== item && x?.kind === 'worktree' &&
         (x.writeScope === item.writeScope || x.worktreePath === item.worktreePath)))) return '核对隔离写入范围及返工复用';
   const worktreePath = item.kind === 'worktree' ? item.worktreePath : undefined;
-  if (isCindyManagedWorktree(worktreePath, item.repoRoot) && item.manager !== 'cindy') {
-    return '托管路径与自管声明冲突，复核托管归属';
-  }
   const pr = prs.get(item.pr);
   if (item.pr !== null && (!pr || pr.state !== 'MERGED' || !same(item, pr, ['branch', 'head', 'repoRoot']))) {
     return '等待同仓同提交合并证明';
@@ -137,8 +187,8 @@ export function assessCloseout(created, observed, protectedRefs) {
   const ctx = { items, prs, lead: created?.lead, cleared: new Set() };
   function check(item) {
     const read = rows.find(r => r?.ref === item?.ref);
-    const result = (status, reason) => ({
-      ref: item?.ref ?? null, status, reason, owner: item?.owner ?? null,
+    const result = (status, reason, owner = item?.owner ?? null) => ({
+      ref: item?.ref ?? null, status, reason, owner,
       source: read?.source ?? null, checkedAt: read?.checkedAt ?? null,
       recheck: status === 'pending' ? reason : '归属、版本或状态变化时复核',
     });
@@ -147,11 +197,8 @@ export function assessCloseout(created, observed, protectedRefs) {
         !evidence(read) || read.online !== true || rows.filter(r => r?.ref === item.ref).length !== 1) {
       return result('pending', '补齐本轮唯一归属与执行端回读');
     }
-    if (protectedRefs.includes(item.ref)) {
-      if (item.kind === 'automation' && ['shared', 'user', 'other'].includes(item.scope) &&
-          read.scope === item.scope && read.bindingVerified === true && read.status === 'unchanged') return result('retained', '保留共用或他人绑定');
-      return result('pending', '保持保护，等待所属方复核');
-    }
+    const protectedResult = protection(item, read, protectedRefs.includes(item.ref), result);
+    if (protectedResult) return protectedResult;
     if (read.authorized !== true || read.revoked !== false) return result('pending', '复查本轮授权或撤回限制');
     const reason = problem(item, read, ctx);
     if (reason) return result('pending', reason);
