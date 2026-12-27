@@ -5,7 +5,7 @@
 //
 // CLI:
 //   node scripts/event.mjs emit --type <类型> --item <子 issue> [--pr <号>] [--head <40 位 sha>]
-//                               [--session <会话 id>] [--title <会话标题>] [--note <一段话>]
+//                               [--blocker tech|need-user] [--session <会话 id>] [--title <会话标题>] [--note <一段话>]
 //   node scripts/event.mjs list --item <子 issue>
 //   公共：[--now <ISO>] [--gh-fixture <夹具.json>]
 // 输出：stdout 一行 JSON；exit 0 成功 / 2 拒绝（stderr 写原因）。
@@ -179,7 +179,7 @@ export function downstreamTarget(gh, ref) {
   return {targetRepo, reader};
 }
 
-export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, session = null, title = null, note = null, route = null, drafts = undefined, resolves = null, doneHead = null, now = nowIso() }) {
+export function emit({ gh, checks = gh, type, itemRef, blocker, pr = null, head = null, session = null, title = null, note = null, route = null, drafts = undefined, resolves = null, doneHead = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
   const { repo, ref: inputRef } = parseIssueRef(itemRef);
   let ref = inputRef;
@@ -285,7 +285,11 @@ export function emit({ gh, checks = gh, type, itemRef, pr = null, head = null, s
   if (dup && !(type === 'dispatch' && events.some((e) => e.type === 'withdraw' && (e.comment_id ?? 0) > (dup.comment_id ?? 0)))) {
     return { ok: true, duplicate: true, ref, type, id, comment_url: dup.url ?? null };
   }
-  const payload = { type, ref, pr, head, ...(drafts ? { drafts } : {}), ...completion, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
+  const classified = type === 'blocked' && ['tech', 'need-user'].includes(blocker);
+  if (type === 'blocked' && blocker != null && !classified) {
+    console.warn('--blocker 仅支持 tech 或 need-user，本次按未注明记录');
+  }
+  const payload = { type, ...(classified ? { blocker } : {}), ref, pr, head, ...(drafts ? { drafts } : {}), ...completion, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
   const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now, doneHead });
   const middle = text && !['withdraw'].includes(type) ? `\n\n${text}` : '';
   const body = `${headline}${middle}\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
@@ -312,7 +316,7 @@ export function main(argv = process.argv.slice(2)) {
   try {
     let out;
     if (cmd === 'emit') {
-      out = emit({ gh, checks: ghChecksRunner(str('gh-fixture')), type: str('type'), itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), doneHead: str('done-head'), now: str('now') ?? nowIso() });
+      out = emit({ gh, checks: ghChecksRunner(str('gh-fixture')), type: str('type'), blocker: args.blocker, itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), doneHead: str('done-head'), now: str('now') ?? nowIso() });
     } else if (cmd === 'list') out = list({ gh, itemRef: args.item });
     else reject(`子命令只能是 emit / list（当前：${cmd ?? '空'}）`);
     process.stdout.write(`${JSON.stringify(out)}\n`);

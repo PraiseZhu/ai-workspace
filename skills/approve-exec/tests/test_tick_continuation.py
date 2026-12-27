@@ -86,6 +86,28 @@ class TickTest(unittest.TestCase):
         path = self.dir / "due-log.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
+    def test_852_build_and_lead(self):
+        actions = []
+        for index, (kind, label) in enumerate([("need-user", "要用户点名"), ("tech", "技术卡住"), (None, "未注明")]):
+            ref = f"acme/app#{index + 11}"
+            reason = f"卡住类型：{label}\n执行会话卡住已满 30 分钟：预检失败"
+            action = {**due(ref, "wake_lead", "build"), "owner_session": "dev::owner",
+                      "blocker": kind, "reason": reason}
+            actions.append(action)
+            message = tick.compose(action)
+            self.assertEqual(message.splitlines()[0], f"[批准执行] 事故或卡住 {ref}")
+            self.assertIn("dev::owner", message.splitlines()[1])
+            self.assertIn(f"卡住类型：{label}", message.splitlines()[1])
+            self.assertIn("预检失败", message.splitlines()[2])
+            self.assertNotIn("该做的一步见", message)
+            self.assertEqual("按规则执行会话应当场发「需要用户点名」，这次由对账代报" in message, kind == "need-user")
+            lead = tick.compose({**action, "target": "lead"})
+            self.assertTrue(lead.startswith(f"批准执行对账：{ref} wake_lead\n{reason}\n该做的一步见"))
+        _, client = self.run_once(actions, "ring")
+        self.assertEqual([call["message"] for call in client.calls], [tick.compose(a) for a in actions])
+        _, again = self.run_once(actions, "ring", now=NOW + 60)
+        self.assertFalse(again.calls)
+
     def test_record_mode_logs_and_never_dispatches(self):
         summary, client = self.run_once(self.two, "record")
         self.assertEqual(client.calls, [])

@@ -4157,3 +4157,98 @@ test('#711 SC5 上游结论未明确、要求修改或刚签收时，排队不�
     assert.ok(reconcile(f).due.some(a => a.target === 'lead' && a.key.includes('|blocked:')));
   }
 });
+
+test('#852 卡住满半小时才提醒，类型不参与去重，也不从原因猜测', () => {
+  for (const [blocker, label] of [['tech', '技术卡住'], ['need-user', '要用户点名'], [undefined, '未注明']]) {
+    const c = child({ events: [ev('dispatch', T('00:01')),
+      ev('blocked', T('01:00'), { id: 'b', blocker, note: '缺依赖' })], pr: pr() });
+    const f = facts([c], { at: T('01:29') });
+    assert.deepEqual(reconcile(f).due, []);
+    f.at = T('01:30');
+    const [lead] = reconcile(f).due;
+    assert.equal(lead.target, 'lead');
+    assert.equal(lead.reason, `卡住类型：${label}\n执行会话卡住已满 30 分钟：缺依赖`);
+    f.root = c.ref;
+    f.charter = { ...CHARTER, mode: 'direct' };
+    const [build] = reconcile(f).due;
+    assert.equal(build.target, 'build');
+    assert.equal(build.blocker, blocker);
+    assert.equal(build.reason, lead.reason);
+    assert.equal(build.key, `${c.ref}|wake_lead|blocked:${c.pr.head}:b`);
+  }
+});
+
+test('#852 异机投递保留原执行地址，BUILD 只作为收件人', () => {
+  const { fixture, gh, comments } = stalledRun();
+  const owner = 'a'.repeat(64);
+  const build = 'b'.repeat(64);
+  const charter = { ...CHARTER, mode: 'direct', acceptor_session: build + '::accept' };
+  fixture[searchKey].items = [];
+  fixture[standaloneSearchKey].items = [listedIssue(R, 11)];
+  fixture[`api repos/${R}/issues/11`] = listedIssue(R, 11);
+  fixture[`api repos/${R}/issues/11/sub_issues?per_page=100`] = [];
+  comments.unshift({ ...charterComment, body: `<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->` });
+  const event = ev('blocked', T('01:00'), { id: 'b', blocker: 'tech', note: '缺依赖' });
+  comments.push({ id: 3, user: { login: 'lead-account' }, created_at: event.at,
+    body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
+  const result = reconcileSearch({ gh, login: 'lead-account', now: T('01:31'), selfDevice: build, reconcileDevices: [owner, build] });
+  const [run] = result.runs;
+  assert.equal(run.lead_session, charter.acceptor_session);
+  assert.equal(run.due[0].owner_session, charter.lead_session);
+  assert.equal(run.due[0].blocker, 'tech');
+});
+
+test('#852 公开仓异机直派缺本地映射时还原执行地址，离线不发送占位符', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'direct-852-'));
+  const owner = 'a'.repeat(64);
+  const build = 'b'.repeat(64);
+  const env = {
+    AI_WORKSPACE_LOCAL_VALUES: join(dir, 'local-values.json'),
+    APPROVE_EXEC_SESSION_REF_STORE: join(dir, 'empty.json'),
+    HOME: dir, PATH: dir, APPROVE_EXEC_STATE_DIR: dir,
+    APPROVE_EXEC_SELF_DEVICE: build,
+    APPROVE_EXEC_RECONCILE_DEVICES: [owner, build].join(','),
+  };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(env.AI_WORKSPACE_LOCAL_VALUES, JSON.stringify({
+    device_ids: { m3max: owner, 'm4-pro': build }, session_ids: { build: 'accept' },
+  }));
+  const { fixture, comments } = stalledRun();
+  const charter = { ...CHARTER, mode: 'direct', lead_session: `local:m3max@${ref(11)}`, acceptor_session: 'local:build' };
+  fixture[searchKey].items = [];
+  fixture[standaloneSearchKey].items = [listedIssue(R, 11)];
+  fixture[`api repos/${R}/issues/11`] = listedIssue(R, 11);
+  fixture[`api repos/${R}/issues/11/sub_issues?per_page=100`] = [];
+  comments.length = 0;
+  comments.push({ ...charterComment, body: `<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->` });
+  for (const event of [ev('dispatch', T('00:02'), { session: 'local:m3max@local:1' }),
+    ev('blocked', T('01:00'), { id: 'b', blocker: 'tech', note: '缺依赖' })]) {
+    comments.push({ id: comments.length + 1, user: charterComment.user, created_at: event.at,
+      body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
+  }
+  // 走 CLI 默认的双机分工。只替换 ssh 可执行文件，避免 remoteRunner 改变跳过同伴查询的条件。
+  const file = join(dir, 'fixture.json');
+  writeFileSync(file, JSON.stringify(fixture));
+  writeFileSync(join(dir, 'ssh'), `#!/bin/sh
+case "$*" in
+  *"'lead' '${ref(11)}'"*) [ "$SOURCE" = lead ] && echo '${owner}::exec' ;;
+  *"'child' '${ref(11)}' 'local:1'"*)
+    case "$SOURCE" in
+      child) echo '${owner}::exec' ;;
+      bare) echo exec ;;
+      other) echo '${build}::exec' ;;
+    esac ;;
+esac
+exit 0
+`, { mode: 0o755 });
+  for (const source of ['lead', 'child', 'bare', 'other', 'offline']) {
+    const cli = spawnSync(process.execPath, [CLI, '--roots-from-search', '--now', T('01:31'), '--gh-fixture', file],
+      { encoding: 'utf8', env: { ...env, SOURCE: source } });
+    assert.equal(cli.status, 0, cli.stderr);
+    const result = JSON.parse(cli.stdout);
+    assert.deepEqual(result.skipped, []);
+    const [run] = result.runs;
+    assert.equal(run.lead_session, build + '::accept');
+    assert.equal(run.due[0].owner_session, ['other', 'offline'].includes(source) ? null : owner + '::exec', source);
+  }
+});

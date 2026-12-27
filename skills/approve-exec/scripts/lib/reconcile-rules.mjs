@@ -637,7 +637,7 @@ export function reconcile(facts) {
   const { at, charter = null } = facts;
   const children = [];
   const due = [];
-  const add = (ref, action, target, since, reason) => due.push({ key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason });
+  const add = (ref, action, target, since, reason, details) => due.push({ key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason, ...details });
   const { full: parallelFull, slotFreedAt } = parallelSlotState(facts.children, charter, at);
 
   for (const child of facts.children ?? []) {
@@ -760,11 +760,13 @@ export function reconcile(facts) {
         // 新事件满 30 分钟后接替旧原因，尚未到期时不打断旧事件的去重。
         const blocked = blockers.findLast(e => minutesBetween(e.at, at) >= 30);
         if (blocked) {
+          const blocker = blocked.blocker;
+          const label = blocker === 'tech' ? '技术卡住' : blocker === 'need-user' ? '要用户点名' : '未注明';
           const note = blocked.note ?? '';
           const hint = /connection closed|MCP_CONNECTION_CLOSED/i.test(note)
             ? '。原执行会话工具已断，续发消息恢复不了，按会话失联接手' : '';
           add(child.ref, 'wake_lead', direct ? 'build' : 'lead', `blocked:${pr?.head ?? '-'}:${blocked.id ?? blocked.at}`,
-            `执行会话卡住已满 30 分钟：${note}${hint}`);
+            `卡住类型：${label}\n执行会话卡住已满 30 分钟：${note}${hint}`, { blocker });
         }
         // 冲突先于派审，避免同一版本同时催两件互相依赖的事。
         if (conflict && minutesBetween(pr.conflict_since, at) >= 15) {
