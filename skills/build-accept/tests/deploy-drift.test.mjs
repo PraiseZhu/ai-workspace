@@ -617,6 +617,7 @@ test('#835 启用修复工具，保留演示站停用和原 vigil 配置', () =>
   const repair = targets.find(t => targetKey(t) === repairKey);
   assert.equal(repair.enabled, true);
   assert.match(repair.deployEntry, /git archive.*tools\/pr-repair.*VERSION.*watchers\/steward\/deploy\.mjs/);
+  assert.doesNotMatch(repair.deployEntry, /\bmv\s+"\$root"/, '家目录保护禁止移走运行目录');
   assert.equal(targets.find(t => targetKey(t) === demoKey).enabled, false);
   assert.deepEqual(targets.find(t => t.repo === 'PraiseZhu/vigil'), {
     'repo': 'PraiseZhu/vigil',
