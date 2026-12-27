@@ -191,7 +191,7 @@ export function personalGhEnv(env = process.env) {
 /** @typedef {{delaysMs?: number[], budget?: ReturnType<typeof createRetryBudget>, sleep?: (ms:number) => void}} RetryOptions */
 /**
  * @param {string} fixturePath
- * @param {{timeout?: () => number, onCoreRemaining?: (remaining:number) => void, owner?: string, retry?: RetryOptions}} [options]
+ * @param {{timeout?: () => number, onCoreRemaining?: (remaining:number) => void, owner?: string, externalPullReads?: boolean, retry?: RetryOptions}} [options]
  */
 export function ghRunner(
   fixturePath,
