@@ -8,16 +8,19 @@ const digest = data => createHash('sha256').update(JSON.stringify(data)).digest(
 const valid = x => typeof x === 'string' && !!x.trim();
 
 // 路径来自受信宿主的装配结果。纯内存提供方不声明磁盘目录。
-export function queryCopy(host, provider) {
+export function queryCopy(host, provider, privateRead = false) {
   if (provider?.kind !== 'query' || provider.schema !== 1 || !valid(provider.version) ||
       provider.version !== host.manifest?.version || !valid(provider.generation) ||
       provider.generation !== host.manifest?.generation ||
       typeof provider.search !== 'function' || typeof provider.read !== 'function') return false;
-  if (!host.queryRoot && !provider.root) return true;
+  const expected = privateRead ? host.privateRoot : host.queryRoot;
+  if (!expected && !provider.root) return true;
   try {
-    if (!isAbsolute(host.queryRoot) || !isAbsolute(provider.root)) return false;
+    if (!isAbsolute(expected) || !isAbsolute(provider.root)) return false;
     const root = realpathSync(provider.root);
-    if (!lstatSync(root).isDirectory() || realpathSync(host.queryRoot) !== root) return false;
+    if (!lstatSync(root).isDirectory() || realpathSync(expected) !== root) return false;
+    const otherRoot = privateRead ? host.queryRoot ?? host.provider?.root : host.privateRoot ?? host.privateProvider?.root;
+    if (otherRoot && realpathSync(otherRoot) === root) return false;
     return ['daily','review'].every(kind => {
       const other = host.copies?.[kind]?.root;
       return !other || realpathSync(other) !== root;
@@ -27,11 +30,11 @@ export function queryCopy(host, provider) {
 
 function registration(host) {
   if (!host.artifactRoot) return null;
-  if (!isAbsolute(host.artifactRoot) || !lstatSync(host.artifactRoot).isDirectory()) return false;
+  if (!isAbsolute(host.artifactRoot)) return false;
   const dir = join(host.artifactRoot, 'visual');
   const file = join(dir, 'project.v1.json');
   try {
-    if (!lstatSync(dir).isDirectory() || !lstatSync(file).isFile()) return false;
+    if (!lstatSync(host.artifactRoot).isDirectory() || !lstatSync(dir).isDirectory() || !lstatSync(file).isFile()) return false;
     const p = JSON.parse(readFileSync(file, 'utf8'));
     return p.schema === 1 && p.scope_ref === host.scope && valid(p.scope_ref) &&
       [p.allowed_domains,p.locked_refs,p.delivery_constraints].every(strings) &&
@@ -74,8 +77,9 @@ function run(input, host, page) {
   if (row.task === 'bypass') return skip('bypass');
   if (!row.read_sets.length) return skip('ok');
   const m = host.manifest;
+  if (m && m.schema !== 1) return empty('denied');
   if (!m || process.env.VISUAL_CONTEXT_DISABLE === '1' || m.mode === 'off') return skip('off');
-  if (m.schema !== 1 || !['shadow','active'].includes(m.mode) ||
+  if (!['shadow','active'].includes(m.mode) ||
       ![host.receiver,host.round,host.policy,host.scope,m.generation].every(valid) ||
       !strings(host.domains) || !host.domains.includes('visual')) return empty('denied');
   const project = registration(host);
@@ -87,7 +91,7 @@ function run(input, host, page) {
   if (!provider && (privateRead || m.mode === 'shadow')) return skip(privateRead ? 'denied' : 'shadow');
   if (!provider) return page ? empty('stale_ref') : {...unavailable(row),brief:base};
   if (provider.generation !== m.generation) return empty('stale_ref');
-  if (!queryCopy(host,provider) || (privateRead ? provider.scope !== host.scope : provider.scope != null))
+  if (!queryCopy(host,provider,privateRead) || (privateRead ? provider.scope !== host.scope : provider.scope != null))
     return empty('denied');
   const budget = Math.min(2048,provider.budget ?? 2048);
   if (!Number.isSafeInteger(budget) || budget < 1) return empty('invalid');
@@ -143,12 +147,14 @@ function run(input, host, page) {
   if (row.task === 'film-cast' && !input.terms.length) result.missing.push('角色');
   if (row.task === 'reference') {
     if (!input.terms.length) result.missing.push('参考图');
-    for (const term of input.terms) if (!input.constraints.some(c => c.startsWith(term+'=') && c.length>term.length+1))
+    for (const term of input.terms) if (!input.constraints.some(c => c.startsWith(term+'=') && c.slice(term.length+1).trim()))
       result.missing.push('用途:'+term);
   }
   for (const need of new Set([...input.need,...(host.required ?? [])])) if (need !== 'private' && !host.evidence?.includes(need)) result.missing.push(need);
-  if (input.intent === 'execute' && !valid(host.modelVersion) && ['midjourney','video-studio','prompt','reference'].includes(row.task))
-    result.missing.push('modelVersion');
+  const needsModel = ['image','video'].includes(row.stage);
+  if (input.intent === 'execute' && needsModel && (!valid(host.modelVersion) ||
+      /^(unknown|unverified|未知)$/i.test(host.modelVersion.trim()) ||
+      !strings(m.models) || !m.models.includes(host.modelVersion))) result.missing.push('modelVersion');
   result.next_allowed = input.intent === 'consult' ? ['advice'] :
     input.intent === 'draft' || result.missing.length || data.status !== 'ok' || !result.refs.length ?
       ['draft'] : ['preflight'];

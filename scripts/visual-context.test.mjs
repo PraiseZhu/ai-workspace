@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { symlinkSync, realpathSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -231,4 +231,70 @@ test('实际错接审核目录，doctor 与查询均拒绝',()=>{
   assert.equal(doctor(h).enabled,false);
   assert.equal(resolve(input(),h).status,'denied');
   assert.deepEqual(h.calls,[]);
+});
+test('公开磁盘副本与私有提供方独立绑定',()=>{
+  const h=context();
+  project(h);
+  h.queryRoot=join(h.artifactRoot,'visual');
+  h.provider.root=h.queryRoot;
+  h.privateScope=h.scope;
+  h.privateEnabled=true;
+  h.privateProvider={...h.provider,scope:h.scope};
+  const i=input(1,{need:['private']});
+  assert.equal(resolve(i,h).status,'denied');
+  delete h.privateProvider.root;
+  assert.equal(resolve(i,h).status,'ok');
+  h.privateRoot=mkdtempSync(join(homedir(),'private-'));
+  h.privateProvider.root=h.privateRoot;
+  assert.equal(resolve(i,h).status,'ok');
+  h.privateProvider.root=h.queryRoot;
+  assert.equal(resolve(i,h).status,'denied');
+});
+test('未知模型即使有非空字符串也只能草拟',()=>{
+  for (const n of [3,4,5,6,8,10]) {
+    const h=context(), i=input(n,{intent:'execute',constraints:['雨=风格']});
+    for (const v of [undefined,'unknown','unverified']) {
+      h.modelVersion=v;
+      assert.deepEqual(resolve(i,h).next_allowed,['draft']);
+    }
+    h.modelVersion='v1';
+    h.manifest.models=['v1'];
+    assert.deepEqual(resolve(i,h).next_allowed,['preflight']);
+  }
+});
+test('独立验片拒绝推荐路由，核验前不发工程段',()=>{
+  const h=context();
+  h.role='reviewer';
+  engine(h);
+  assert.equal(resolve(input(),h).status,'denied');
+  assert.equal(resolve(input(13),h).brief,'');
+  assert.deepEqual(h.calls,[]);
+});
+test('无收件身份的工程段在旁路同样拒绝',()=>{
+  const h=context();
+  delete h.receiver;
+  engine(h);
+  assert.equal(resolve(input(16),h).status,'stale_ref');
+});
+test('未知主版本不能借关闭状态通过',()=>{
+  const h=context();
+  h.manifest={schema:2,mode:'off'};
+  assert.equal(resolve(input(),h).status,'denied');
+});
+test('软链调用同样输出 doctor',()=>{
+  const link=join(mkdtempSync(join(homedir(),'cli-')),'entry.mjs');
+  symlinkSync(realpathSync('scripts/visual-context.mjs'),link,'file');
+  const proc=spawnSync(process.execPath,[link,'doctor','--json'],{encoding:'utf8'});
+  assert.equal(proc.status,0,proc.stderr);
+  assert.equal(JSON.parse(proc.stdout).enabled,false);
+});
+test('空白用途不算已确认',()=>{
+  const h=context();
+  assert.deepEqual(resolve(input(5,{constraints:['雨=  ']}),h).missing,['用途:雨']);
+});
+test('尚未创建产物目录只供公共查询',()=>{
+  const h=context();
+  h.artifactRoot=join(homedir(),'not-yet-registered');
+  assert.equal(resolve(input(),h).status,'ok');
+  assert.equal(resolve(input(1,{need:['private']}),h).status,'denied');
 });

@@ -1,5 +1,5 @@
 // 只由宿主绑定发布清单、经核验的查询副本和收件人。独立进程没有绑定时保持关闭。
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve, expand, queryCopy } from './lib/visual-context/resolve.mjs';
 export { resolve, expand };
@@ -38,7 +38,12 @@ export function main(args, host = {role:'advisor'}, stdin = () => readFileSync(0
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isEntry() {
+  if (!process.argv[1]) return false;
+  try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; }
+  catch { return false; }
+}
+if (isEntry()) {
   const {code,result} = main(process.argv.slice(2));
   console.log(JSON.stringify(result));
   process.exitCode = code;
