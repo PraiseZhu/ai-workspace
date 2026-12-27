@@ -197,3 +197,44 @@ test('SC6 公共库离线只撤下引用，旧制作门槛不变，恢复后重�
   online = true;
   assert.match(template(),/video_prompt/);
 });
+
+test('制作包重建、验片与返修交接不改独立报告，重放只计一次有效证据', async t => {
+  const { prepare } = await import('../scripts/lib/director-shot.mjs');
+  const { recordRecipe } = await import('../scripts/lib/learn.mjs');
+  const { readRecipes, summarizeRecipesForShotType } = await import('../scripts/lib/plan.mjs');
+  const { createTempEnv } = await import('./fixtures/helpers.mjs');
+  const tmp = createTempEnv('vs-shot-evidence-');
+  t.after(() => tmp.cleanup());
+  const dir = join(tmp.root,'film'), libDir = join(tmp.root,'lib');
+  const input = sample();
+  const { valid } = JSON.parse(readFileSync(new URL('./fixtures/director/evidence.json',import.meta.url)));
+  const opts = { shot:input.base.id, libDir, shotType:valid.shot_type, env:tmp.env };
+  const report = join(dir,'qc',opts.shot,'v1','report.json');
+  mkdirSync(join(dir,'qc',opts.shot,'v1'),{ recursive:true });
+  writeFileSync(join(dir,'film.json'),JSON.stringify({ schema:1,codename:'rain' }));
+  writeFileSync(join(dir,'shots.json'),JSON.stringify({ schema:1,shots:[input.base] }));
+  const rebuild = () => {
+    const pkg = prepare(dir,opts.shot,input,true);
+    const original = { ...input.original,version:pkg.version };
+    const first = { ...input.deviation,version:pkg.version };
+    handoff(pkg,'qc',{ original });
+    handoff(pkg,'repair',{ original,first });
+    return pkg.file;
+  };
+  const file = rebuild();
+  const saved = readFileSync(file);
+  assert.equal(recordRecipe(dir,opts).record.verified,false);
+  const data = JSON.stringify({ shot:opts.shot,kind:'video',result:'pass',evidence:valid });
+  writeFileSync(report,data);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(rebuild(),file);
+    assert.equal(recordRecipe(dir,opts).record.verified,true);
+  }
+  const stats = summarizeRecipesForShotType(readRecipes(libDir),opts.shotType);
+  assert.equal(stats.raw_count,3);
+  assert.equal(stats.eligible_count,1);
+  assert.equal(stats.verified.count,1);
+  assert.equal(stats.film_count,1);
+  assert.equal(readFileSync(report,'utf8'),data);
+  assert.deepEqual(readFileSync(file),saved);
+});
