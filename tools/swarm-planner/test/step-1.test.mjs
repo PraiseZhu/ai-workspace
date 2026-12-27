@@ -455,6 +455,71 @@ async function registerCases() {
     }
   });
 
+  test('SC1 R2 review: aspect after objects, interrogatives, and conditional first clauses', () => {
+    expectClarification([
+      '帮我修复导出按钮了', '帮我修好导出按钮了', '给我修复导出按钮了', '帮我修正这个问题了',
+      '帮我修补漏洞了', '帮我修复导出按钮中', '帮我修理机器呢', '把导出按钮修了啊',
+      '把导出按钮修了哦', '把导出按钮修了啦',
+      '把哪个版本发到线上', '把什么版本发到生产环境', '把哪些补丁上线', '请发布哪个版本',
+      '请上线哪个服务', '帮我发布什么更新', '把哪个按钮修一下', '把什么问题修好',
+      '帮我修复哪个模块', '请修复什么问题', '哪个模块的修复可以继续了', '哪些服务的修复可以继续了',
+      '哪个任务可以继续了', '什么问题可以继续了', '谁的任务可以继续了',
+      '若服务报错，立即上线', '若接口超时，把新版本发到线上', '等接口超时，立即发布',
+      '可能服务异常，立即上线', '明天接口故障，把补丁发到线上', '若登录页白屏，帮我修一下',
+      '若服务报错，执行', '若服务报错，恢复修复', '可能服务异常，继续修复',
+      '要是服务报错，立即发版', '万一登录页崩溃，把旧版本上线',
+      '只要接口可以继续了', '除非任务可以继续了', '万一服务可以继续了',
+      '把后天的版本发到生产环境', '把审批后的版本发布', '请上线审核后的服务',
+    ]);
+  });
+
+  test('SC1 generated: every command and object slot rejects uncertain context', t => {
+    const templates = [
+      ['帮我修复', '导出按钮', '', 'engineering'],
+      ['请修正', '这个问题', '', 'engineering'],
+      ['把', '按钮', '修好', 'engineering'],
+      ['请发布', '新版本', '', 'release'],
+      ['把', '补丁', '上线', 'release'],
+      ['将', '新版本', '发到线上', 'release'],
+      ['', '登录模块', '的修复可以继续了', 'engineering'],
+      ['', '装修页面', '可以继续了', 'design'],
+      ['', '', '执行', 'engineering'],
+      ['', '', '恢复修复', 'engineering'],
+      ['', '', '立即上线', 'release'],
+    ];
+    let count = 0;
+    for (const [prefix, object, suffix, output] of templates) {
+      const command = prefix + object + suffix;
+      const evaluate = intent => run({ intent, outputs: [output] }, { owner: 'original', allowed: [output] });
+      assert.equal(evaluate(command).decision, 'reuse', command);
+      const stop = intent => {
+        const result = evaluate(intent);
+        assert.deepEqual([result.action, result.decision, result.needsAsk], ['ask', 'stop', true], intent);
+        count++;
+      };
+      for (const particle of ['啊', '哦', '啦', '呀', '呢', '嘛', '哈', '吧', '呗']) {
+        stop(command + particle);
+        if (object && suffix) stop(prefix + object + particle + suffix);
+      }
+      for (const marker of ['了', '过', '中', '呢', '完', '好了', '正在', '着']) {
+        for (const ending of ['', '呀', '啊', '哦', '啦', '吧', '呗']) {
+          stop(command + marker + ending);
+          if (object && suffix) stop(prefix + object + marker + suffix + ending);
+        }
+      }
+      for (const question of ['哪个', '哪些', '哪里', '哪儿', '哪项', '哪条', '什么', '啥', '谁', '谁的']) {
+        stop(prefix + question + object + suffix);
+        if (object) stop(prefix + object + question + suffix);
+      }
+      for (const qualifier of ['若', '如果', '假如', '要是', '万一', '只要', '除非', '等', '可能', '也许',
+        '预计', '听说', '同事说', '有人提到', '据传', '对方称', '明天', '后天', '下周', '将来', '下个月', '稍晚']) {
+        stop(qualifier + '服务报错，' + command);
+        stop(qualifier + command);
+      }
+    }
+    t.diagnostic('generated stops: ' + count);
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

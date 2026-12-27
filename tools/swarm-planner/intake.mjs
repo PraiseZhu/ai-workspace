@@ -9,7 +9,6 @@ const known = values => value => values.includes(value);
 
 function interpret(raw) {
   const text = raw.trim();
-  if (actions.includes(text)) return { action: text, inferred: [] };
   // Remove paired material before reading any control words. Unbalanced quotes,
   // indirect speech and malformed commands may never initiate work.
   const outside = text.replace(/「[^「」]*」|“[^“”]*”|『[^『』]*』/g, '…');
@@ -26,15 +25,13 @@ function interpret(raw) {
     return false;
   });
   // A separate attributed quotation is context, not part of a command.
-  const body = commands.filter(part => !/^(?:工单|文档|原文|需求|备注)(?:里)?(?:写着|说|要求|[:：])…$/.test(part)).join('，');
+  const clauses = commands.filter(part => !/^(?:工单|文档|原文|需求|备注)(?:里)?(?:写着|说|要求|[:：])…$/.test(part));
   const result = action => ({ action, inferred: limits });
+  if (!clauses.length || clauses.some(ambiguous)) return result('ask');
+  const body = clauses.join('，');
+  if (actions.includes(body)) return result(body);
   if (/^(?:请)?(?:只验(?:证)?|仅验证)(?:一下)?$/.test(body)) return result('verify');
-  if (/(?:^|，)(?:我)?只(?:想|要|需|听).*?(?:分析|建议|讨论)/.test(body)) return result('consult');
-  if (/…|：|:|引用|转述|提议|据说|工单|写着|如果|假如|是否|吗/.test(body)) return result('ask');
-  if (/怎么|讨论|分析|咨询|建议|[？?]/.test(body)) return result('consult');
-  if (/没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/.test(body)) {
-    return result('ask');
-  }
+  if (/讨论|分析|咨询|建议/.test(body)) return result('consult');
   const pause = /暂停|先停|先别动|不要执行/.test(body);
   if (pause && !limits.includes('hold')) limits.push('hold');
   if (/^(?:我|请)?(?:撤回|取消授权)/.test(body)) return result('withdraw');
@@ -44,58 +41,85 @@ function interpret(raw) {
 
   // Keep delivery scope with the parsed command. Only grant binding below
   // may compare the raw intent, which still contains untrusted quotations.
-  const command = instruction(body);
+  const command = instruction(clauses);
   if (command === 'repair') return { ...result('execute'), repairOnly: true };
   if (command === 'resumeRepair') return { ...result('resume'), repairOnly: true };
   if (command === 'repairRelease') return { ...result('release'), combined: true };
   return result(command);
 }
 
-// Parse a request as optional subject/context + imperative. Do not infer an
-// imperative from an arbitrary final verb, a status update or another speaker.
-function instruction(body) {
-  if (/方案|流程|说明|文档|条件|权限|许可|授权|能否|可以吗|拒绝|避免|无需|之前|过了|打算|考虑|等到|再说|让你|假设|暂时|稍后|等我|再看|完成了|成功了/.test(body)) return 'ask';
-  const clauses = body.split('，');
-  if (clauses.length > 2) return 'ask';
-  if (clauses.length === 2 && !/^[\p{L}\d]+(?:坏了|异常|失败|报错|白屏|卡住|崩溃|故障|没反应|超时|有问题)$/u.test(clauses[0])) return 'ask';
-  const phrase = clauses.at(-1);
-  // A time adverb is not a request. Retain aspect markers (了、过、着).
-  const directive = /^(?:请|麻烦|劳驾|帮我|给我|帮忙)/.test(phrase);
-  const command = phrase
-    .replace(/^(?:麻烦|劳驾|请)?(?:你)?(?:帮我|给我|帮忙)?(?:先|现在|立即|直接|尽快)?/, '')
-    .replace(/(?:就行|吧|呗|啦|啊|哈|哦)$/, '');
+// Only the text outside attributed quotations reaches this grammar. Check
+// every clause before allowing any command, including a one-word command.
+const uncertain = [
+  /[?？吗么哪谁啥]|为何|何时|何处|多久|几时|能否|是否|可否/,
+  /若|如果|假如|假设|要是|万一|只要|除非|一旦|倘|等|待|之后|通过后|审批后|审核后|再看/,
+  /明天|后天|下周|下月|将来|未来|稍后|以后|届时|预计|估计|可能|大概|也许|应该|似乎|或许|推测/,
+  /说|表示|提到|听闻|通知|转告|告诉|认为|转述|引用|提议|写着|原文|工单|…|[:：]/,
+  /没有|没获|没授权|无权|无授权|无许可|未经|禁止|切忌|不得|(?:别|不|勿).*(?:撤回|取消授权|暂停|开单|记录|验证)/,
+];
 
-  if (/^(执行|实施|写稿)$/.test(command)) return command === '写稿' ? 'write' : 'execute';
+// A change of state in a symptom ("坏了") and explicit present permission
+// ("可以继续了") are separate constructions, not removable verb endings.
+const symptom = /^([\p{L}\d]+)(坏了|异常|失败|报错|白屏|卡住|崩溃|故障|没反应|超时|有问题)$/u;
+const permission = /^([\p{L}\d]+?)(的修复)?可以继续了$/u;
+const aspect = /[了过着呢完中]|正在|已经|成功|结束|完毕/;
+
+function ambiguous(clause, index, clauses) {
+  if (!clause || uncertain.some(pattern => pattern.test(clause))) return true;
+  const subject = index === 0 && clauses.length === 2 ? symptom.exec(clause) : null;
+  const clearance = permission.exec(clause);
+  return aspect.test(subject?.[1] ?? clearance?.[1] ?? clause);
+}
+
+// Anchor both the noun and the verb. Never strip a particle and retry the
+// shortened text as another command. Particles are legal only on templates
+// that explicitly include them, outside the object slot.
+// Use the same finite noun grammar for symptoms, permission subjects and
+// objects. A free-text prefix here would turn reported or future events into
+// current symptoms. Unrecognized names must be clarified by the caller.
+const qualifier = /^(?:这(?:个|项|次)?|那(?:个|项)?|当前|最新|新|旧|原有|本次)/;
+const component = /^(?:[A-Za-z][A-Za-z0-9_-]*|登录|注册|搜索|导入|导出|保存|上传|下载|支付|订单|用户|消息|设置|装修|编辑|分享|同步|查询|缓存|网络|数据|文件|列表|详情|首页|返回|刷新|提交|确认|取消|删除|添加|管理|配置|显示|加载|播放|安装|启动|更新|导航|地址|权限|通知|图片|视频|音频)/;
+const noun = /^(?:按钮|页面|模块|接口|功能|组件|服务|任务|问题|缺陷|漏洞|机器|版本|补丁|更新|应用|页|栏|框|键|列表|分页|表单|菜单|窗口|文件|脚本|播放器|阅读器)$/;
+function isObject(value) {
+  let rest = value.replace(qualifier, '');
+  while (!noun.test(rest)) {
+    const token = component.exec(rest);
+    if (!token) return false;
+    rest = rest.slice(token[0].length);
+  }
+  return true;
+}
+
+function instruction(clauses) {
+  if (clauses.length > 2) return 'ask';
+  if (clauses.length === 2) {
+    const context = symptom.exec(clauses[0]);
+    if (!context || !isObject(context[1])) return 'ask';
+  }
+  const phrase = clauses.at(-1);
+  if (/方案|流程|说明|文档|条件|权限|许可|授权|拒绝|避免|无需|打算|考虑|让你|暂时/.test(phrase)) return 'ask';
+
+  const clearance = permission.exec(phrase);
+  if (clearance && isObject(clearance[1])) return clearance[2] ? 'resumeRepair' : 'resume';
+
+  // Request markers are distinct from timing modifiers. Only an explicit
+  // request may introduce a verb followed by an object.
+  const [, request, command] = /^(请|麻烦|劳驾|帮我|给我|帮忙)?(?:先|现在|立即|直接|尽快)?(.+)$/u.exec(phrase) ?? [];
+  if (!command) return 'ask';
+  if (/^(?:执行|实施)$/.test(command)) return 'execute';
+  if (command === '写稿') return 'write';
   if (/^(?:恢复|继续)(?:执行|处理)?$/.test(command)) return 'resume';
   if (/^(?:恢复|继续)修复$/.test(command)) return 'resumeRepair';
+  if (/^(?:发个?版|发布|上线|发到生产环境|发到线上)$/.test(command)) return 'release';
+  if (/^(?:修复|修一下|修一修)(?:吧|呗)?$/.test(command)) return 'repair';
 
-  // Reject indirect, conditional, prospective and reported actions before
-  // interpreting a subject. Do not search for a resumable suffix in prose.
-  if (/何时|什么时候|哪天|多久|说|表示|提到|听闻|通知|转告|告诉|认为|等|若|通过后|待|将来|未来|明天|下周|预计|估计|可能|大概|也许|应该|似乎|或许|推测/.test(phrase)) return 'ask';
-  // A short component name may qualify a present-tense clearance. Longer
-  // free-form subjects require clarification. Only an explicit repair noun
-  // narrows the requested work; a character inside a name cannot do that.
-  const clearance = /^(?:[\p{Script=Han}]{2}|[a-zA-Z][a-zA-Z0-9]*)(?:按钮|页面|模块|接口|功能|组件|服务|任务|问题)(的修复)?可以继续了$/u.exec(command);
-  if (clearance) return clearance[1] ? 'resumeRepair' : 'resume';
+  const compound = /^(.+?)(?:修好|修复|修完|改好)后(?:顺手|就|再)?(?:发个?版|发布|上线)(?:吧)?$/u.exec(command);
+  if (compound && isObject(compound[1])) return 'repairRelease';
 
-  const release = /^(?:发个?版|发布|上线|发到(?:生产环境|线上))$/;
-  const sequence = command.split(/(?:修好|修复|修完|改好)(?:之后|后)/);
-  if (sequence.length === 2 && sequence[0] && release.test(sequence[1].replace(/^(?:顺手|就|再)/, ''))) {
-    return 'repairRelease';
-  }
-  if (/修.*(?:发布|上线|发版)|(?:发布|上线|发版).*修/.test(command)) return 'ask';
-  if (release.test(command)) return 'release';
-
-  // Accept an object only with an explicit request or a 把/将 construction.
-  // A verb followed by aspect, prerequisite or status text is not an object.
-  if (/^(?:发布|上线|修复|修理|修正|修补|修好)(?:了|过|着|完|前|后|中|失败|报错|状态|进度|结果|报告|记录|历史|风险)/.test(command) ||
-      /核对|检查|验证|验收|完毕|成功|完成|结束|正常|进度|汇报|报告|状态|日志|故障|失败|报错|异常/.test(command)) return 'ask';
-  if ((directive && /^(?:发布|上线)[\p{L}\d]+(?:版本|补丁|更新|服务|应用)$/u.test(command)) ||
-      /^(?:把|将)[\p{L}\d]+(?:发到线上|发到生产环境|上线|发布)$/u.test(command)) return 'release';
-  if (/发布|发版|上线|生产|部署|撤回|暂停|删除|提交|推送|然后|顺便|同时|并且|之后/.test(command)) return 'ask';
-  if (/^(?:修复|修一下|修一修)$/.test(command) ||
-      (directive && /^(?:修复|修理|修一下|修好|修正|修补|修一修)[\p{L}\d]+$/u.test(command)) ||
-      /^(?:把|将)[\p{L}\d]+(?:修好|修复|修了|修一下|修正|修一修)$/u.test(command)) return 'repair';
+  const fronted = /^(?:把|将)(.+?)(发到线上|发到生产环境|上线|发布|修好|修复|修一下|修正|修一修)$/u.exec(command);
+  if (fronted && isObject(fronted[1])) return fronted[2].startsWith('修') ? 'repair' : 'release';
+  const direct = /^(发布|上线|修复|修理|修一下|修好|修正|修补|修一修)(.+)$/u.exec(command);
+  if (request && direct && isObject(direct[2])) return direct[1].startsWith('修') ? 'repair' : 'release';
   return 'ask';
 }
 
