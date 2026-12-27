@@ -92,9 +92,14 @@ function reportsWithdrawal(note) {
   if (!note || /^(?:因为|原因|由于|请|别|不要|先)/.test(note)) return false;
   const outcome = /失败|报错|过期|逾期|驳回|延期|作废|超时|遭拒|被拒|拒绝|处理中|审批中|未完成|未获|未被|未成|没能|没起作用|(?:不|没|没有|未)(?:成功|生效|通过)/.exec(note);
   if (outcome) {
-    const subject = note.slice(0, outcome.index)
-      .replace(/已经|仍然|还是|再次|最终|刚刚|刚才|目前|正在|还在|仍在|一直|至今|结果|依然|遭到|现在|之前|上次|昨天|尚|还|仍|并|又|已|被|刚|也|却|暂时|\s/gu, '');
-    return !subject || /^(?:这次|本次|此次)?(?:撤回|取消授权)(?:本身|操作|请求|申请|授权)?$/.test(subject);
+    // Failure is a report by default. Qualifiers and word order are not
+    // evidence of a different subject. Require an explicit other activity.
+    const subject = note.slice(0, outcome.index);
+    if (/撤回|取消授权/.test(subject)) return true;
+    if (/再(?:处理|看|说)/.test(note.slice(outcome.index))) return false;
+    const other = /登录|注册|备份|导入|导出|发版|发布|部署|上线|测试|验证|上次申请|那条|另一|其他|别的/;
+    const activity = subject.replace(/^(?:上次|之前|刚才|昨天|这次|刚刚|已经|本次|刚|又)+/, '');
+    return !other.test(subject) && !component.test(activity) && !isObject(activity);
   }
   return /^(?:并非|不是)/.test(note) ||
     (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note));

@@ -877,6 +877,20 @@ async function registerCases() {
     }
   });
 
+  test('SC3 uncertainty about a withdrawal outcome does not issue a fresh withdrawal', () => {
+    const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
+    for (const subject of ['', '撤回', '授权撤回', '撤回操作', '这次', '本次']) {
+      for (const qualifier of ['', '可能', '大概', '也许', '似乎', '好像', '看起来', '估计', '怕是', '应该', '或许', '恐怕']) {
+        for (const status of ['失败了', '没成功', '没有生效', '未生效', '过期了', '超时了', '被拒绝了', '未通过']) {
+          const intent = '撤回授权：' + subject + qualifier + status;
+          const result = assess({ ...request, intent }, history);
+          assert.deepEqual([result.action, result.reconcile, result.restrictions.includes('revoked')],
+            ['ask', false, false], intent);
+        }
+      }
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
