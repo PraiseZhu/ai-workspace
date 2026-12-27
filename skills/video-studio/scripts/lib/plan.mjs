@@ -1,3 +1,4 @@
+import { assessEvidence } from './director-evidence.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { readFilm, readJsonFile, readShots } from './film.mjs';
@@ -41,12 +42,15 @@ export function readRecipes(libDir) {
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
     try {
-      records.push(JSON.parse(trimmed));
+      const row = JSON.parse(trimmed);
+      if (!row || typeof row !== 'object' || Array.isArray(row) ||
+          (row.evidence !== undefined && !Array.isArray(row.evidence))) throw new Error('配方结构损坏');
+      records.push(row);
     } catch (error) {
       throw new VsError(
         EXIT_CODES.CHECK_FAILED,
         'CORRUPT_RECIPES',
-        `recipes.jsonl 第 ${i + 1} 行不是合法 JSON：${error.message}`,
+        `recipes.jsonl 第 ${i + 1} 行不是合法 JSON 配方：${error.message}`,
       );
     }
   }
@@ -96,16 +100,20 @@ export function isVehicleOrTransitionShot(shot, config) {
 
 export function summarizeRecipesForShotType(recipes, shotType) {
   const target = String(shotType || '').trim().toLowerCase();
-  if (!target) {
-    return { count: 0, first_pass_count: 0, first_pass_rate: null, by_mode: {} };
-  }
-  const matching = recipes.filter(
-    (rec) => String(rec?.shot_type || '').trim().toLowerCase() === target,
-  );
-  if (matching.length === 0) {
-    return { count: 0, first_pass_count: 0, first_pass_rate: null, by_mode: {} };
-  }
+  const matching = recipes.filter(rec => target && String(rec?.shot_type || '').trim().toLowerCase() === target);
+  const result = assessEvidence(matching.flatMap(row => row.evidence?.length ? row.evidence : [{}]));
+  return {
+    ...rates(matching.map(row => ({ mode: row.mode, first_pass: (row.declaration ?? row).first_pass }))),
+    raw_count: matching.length,
+    eligible_count: result.eligible_count,
+    film_count: result.film_count,
+    excluded_by_reason: result.excluded_by_reason,
+    verified: rates(result.eligible.map(e => ({ mode: e.first_event.mode, first_pass: e.first_pass }))),
+  };
+}
 
+function rates(matching) {
+  if (!matching.length) return { count: 0, first_pass_count: 0, first_pass_rate: null, by_mode: {} };
   let firstPassTotal = 0;
   const byModeAcc = new Map();
   for (const rec of matching) {
@@ -156,7 +164,8 @@ export function planFilm(filmDir, { libDir, weightsPath, env = process.env, conf
   const evaluated = shots.map((shot, idx) => {
     const durationSec = getShotDurationSec(shot);
     const charCount = getCharacterCount(shot);
-    const recipeStats = summarizeRecipesForShotType(recipes, shot.shot_type);
+    const stats = summarizeRecipesForShotType(recipes, shot.shot_type);
+    const recipeStats = stats.verified;
 
     const breakdown = {
       hands_visible: shot.hands_visible ? Number(weights.hands_visible || 0) : 0,
@@ -179,7 +188,8 @@ export function planFilm(filmDir, { libDir, weightsPath, env = process.env, conf
     let recommendationSource =
       defaultMode === 'C' ? 'default_vehicle_or_transition' : 'default_character_performance';
 
-    if (recipeStats.count >= recipeMinRecords) {
+    function candidate(recipeStats) {
+      if (recipeStats.count < recipeMinRecords) return defaultMode;
       const candidates = Object.entries(recipeStats.by_mode);
       if (candidates.length > 0) {
         candidates.sort((a, b) => {
@@ -193,9 +203,16 @@ export function planFilm(filmDir, { libDir, weightsPath, env = process.env, conf
           if (b[0] === defaultMode) return 1;
           return a[0].localeCompare(b[0]);
         });
-        recommendedMode = candidates[0][0];
-        recommendationSource = 'recipe_first_pass_rate';
+        return candidates[0][0];
       }
+      return defaultMode;
+    }
+    const legacy = candidate(stats);
+    const verified = candidate(recipeStats);
+    stats.shadow = { legacy, verified, reason: legacy !== verified ? 'different_recommendation' : null };
+    if (recipeStats.count >= recipeMinRecords && legacy === verified) {
+      recommendedMode = verified;
+      recommendationSource = 'recipe_first_pass_rate';
     }
 
     return {
@@ -209,7 +226,7 @@ export function planFilm(filmDir, { libDir, weightsPath, env = process.env, conf
       risk_score: riskScore,
       risk_breakdown: breakdown,
       is_sample: false,
-      recipe_stats: recipeStats,
+      recipe_stats: stats,
     };
   });
 

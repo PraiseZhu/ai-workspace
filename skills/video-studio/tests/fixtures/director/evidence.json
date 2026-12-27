@@ -1,0 +1,15 @@
+{
+  "empty": {},
+  "valid": {
+    "scope_ref": "demo", "artifact_family": "film-a", "shot_family": "source-a",
+    "stage": "video", "revision": "r1", "event_id": "review-1", "attempt": 1,
+    "mode": "C", "shot_type": "hero_action", "change": "single",
+    "output_ref": "clip-a", "intent": "pass",
+    "report": {"ref": "review-a", "independent": true, "stage": "video", "revision": "r1", "output_ref": "clip-a", "result": "pass"},
+    "final_cut": {"ref": "cut-a", "revision": "r1", "result": "pass"},
+    "acceptance": {"ref": "approval-a", "cut_ref": "cut-a", "result": "pass"}
+  },
+  "cancelled": {"status": "cancelled"},
+  "revoked": {"status": "revoked"},
+  "multiple": {"change": "multiple"}
+}
