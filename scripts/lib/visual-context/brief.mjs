@@ -5,7 +5,8 @@ export const bytes = value => Buffer.byteLength(JSON.stringify(value));
 export function engineering(host) {
   const e = host.engineering;
   if (!e || host.role === 'reviewer') return '';
-  if (e.receiver !== host.receiver || e.round !== host.round || e.scope !== host.scope ||
+  if (![host.receiver,host.round,host.scope,host.role].every(x => typeof x === 'string' && x.trim()) ||
+      e.receiver !== host.receiver || e.round !== host.round || e.scope !== host.scope ||
       e.role !== host.role || !checkView(e.view, e.current) ||
       typeof e.text !== 'string' || Buffer.byteLength(e.text) > 2048) return null;
   return e.text;
