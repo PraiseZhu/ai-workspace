@@ -41,6 +41,9 @@ function reference(direction, host, capability) {
   }
   const result = resolve({ schema:1, task:'video-studio', stage:'video', intent:'execute',
     terms:[direction.style], constraints:direction.constraints, need:[] }, host);
+  // 只有公共库明确允许沿用原流程时，Iris 缺项才不阻断制作。
+  if (result.status === 'unavailable' && result.next_allowed.includes('legacy'))
+    return { missing:result.missing.filter(item => item !== 'Iris') };
   if (result.status !== 'ok' || result.generation !== direction.generation || result.missing.length ||
       !result.refs.length || host.modelVersion !== capability) return { missing:result.missing };
   return { refs:result.refs, view:result.view };

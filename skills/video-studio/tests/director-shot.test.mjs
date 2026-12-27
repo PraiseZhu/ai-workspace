@@ -172,3 +172,28 @@ test('SC6 复用上游真实 resolve，角色、许可与代次变化时不沿�
   host.modelVersion = 'other';
   assert.throws(template,/待核/);
 });
+
+test('SC6 公共库离线只撤下引用，旧制作门槛不变，恢复后重新取数', () => {
+  const input = sample();
+  const compile = createDirector(() => input.direction);
+  const host = { role:'creator',receiver:'maker',scope:'rain',round:'offline',domains:['visual'],
+    policy:'v1',modelVersion:input.capability,
+    manifest:{ schema:1,version:'1',mode:'active',generation:'g1',models:[input.capability] } };
+  const template = () => buildDispatchTemplate('make',{ prompt:'原指令' },{ shot:{ input,compile,host } }).message;
+  const legacy = template();
+  assert.match(legacy,/下单前过门禁.*原指令/s);
+  assert.doesNotMatch(legacy,/video_prompt/);
+  let online = false;
+  host.provider = { kind:'query',schema:1,version:'1',generation:'g1',read:() => assert.fail(),
+    search({ type }) {
+      if (!online) return { status:'unavailable' };
+      const ref = { type,id:'rain',revision:1,generation:'g1' };
+      return { schema:1,generation:'g1',status:'ok',items:[{ ref,summary:'雨夜',limits:[] }] };
+    } };
+  assert.equal(template(),legacy);
+  host.manifest.models = [];
+  assert.throws(template,/待核/);
+  host.manifest.models = [input.capability];
+  online = true;
+  assert.match(template(),/video_prompt/);
+});
