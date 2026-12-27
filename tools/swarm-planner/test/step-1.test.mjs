@@ -906,6 +906,37 @@ async function registerCases() {
     }
   });
 
+  test('SC3 emphasis, time and modality do not supply another business subject', () => {
+    const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
+    const modifiers = ['根本', '从来', '从', '始终', '彻底', '完全', '确实', '果然', '显然', '明显',
+      '一开始就', '从一开始就', '原本', '本来', '终于', '老是', '总是', '马上要', '快要', '差点',
+      '可能是', '大概是', '应该是', '看起来是', '也许是', '恐怕是'];
+    for (const modifier of modifiers) {
+      for (const outcome of ['失败了', '没成功', '未成功', '没有成功', '未生效', '未通过', '没生效']) {
+        const intent = '撤回授权：' + modifier + outcome;
+        const result = assess({ ...request, intent }, history);
+        assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
+          ['ask', false, false], intent);
+      }
+    }
+  });
+
+  test('SC3 an unidentified outcome subject blocks lookup without dropping the restraint', () => {
+    for (const subject of ['X', '某项操作', '那边', '未知流程']) {
+      for (const separator of ['，', '：', '——', ' ']) {
+        for (const outcome of ['失败了', '没有成功', '可能未生效']) {
+          const intent = '撤回授权' + separator + subject + outcome;
+          const state = { receipt: 'unknown', mayReconcile: true };
+          for (const original of [request, { ...request, intent }]) {
+            const result = assess({ ...request, intent }, [snapshot(original, state)]);
+            assert.deepEqual([result.action, result.decision, result.restrictions.includes('revoked'), result.reconcile],
+              ['ask', 'stop', true, false], intent);
+          }
+        }
+      }
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

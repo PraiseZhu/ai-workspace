@@ -86,37 +86,41 @@ function withdrawalStatement(modifier) {
   return /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u.test(complement);
 }
 
-const outcomeModifier = /^(?:这次|本次|此次|刚刚|刚才|刚|目前|现在|之前|上次|昨天|至今|一直|最终|最后|结果|已经|已|仍然|仍|还是|还|正在|在|再次|又|依然|尚|并|也许|也|却|暂时|遭到|被|可能|大概|似乎|好像|看起来|估计|怕是|应该|或许|恐怕)/;
+const outcomeModifier = /^(?:这次|本次|此次|刚刚|刚才|刚|目前|现在|之前|上次|昨天|至今|一直|最终|最后|结果|已经|已|仍然|仍|还是|还|正在|在|再次|又|依然|尚|并|也许|也|却|暂时|遭到|被|可能|大概|似乎|好像|看起来|估计|怕是|应该|或许|恐怕|是|根本|从来|从?一开始就|从|始终|彻底|完全|确实|果然|显然|明显|原本|本来|终于|老是|总是|马上要|快要|差点)/;
 
-// An outcome with no subject refers to the withdrawal. If an explanation
-// names another action, its outcome cannot override the original request.
-function reportsWithdrawal(note) {
-  if (!note || /^(?:因为|原因|由于|请|别|不要|先)/.test(note)) return false;
+// Only a recognized independent subject can leave a clear request intact.
+// Unknown subjects retain the restraint but cannot authorize a lookup.
+const businessSubject = /^(?:登录|备份|测试|导出|那条|申请|验证|发版|构建|编译|打包|合并冲突|合并|拉取代码|重启服务|回滚|重启|导表|发邮件|执行脚本|拉取镜像|系统升级|系统|服务器|定时任务)/;
+
+function classifyNote(note) {
+  if (!note || /^(?:因为|原因|由于|请|别|不要|先)/.test(note)) return null;
   const outcome = /失败|报错|过期|逾期|驳回|延期|作废|超时|遭拒|被拒|拒绝|处理中|审批中|未完成|未获|未被|未成|没能|没起作用|(?:不|没|没有|未)(?:成功|生效|通过)/.exec(note);
-  if (outcome) {
-    // Parse the prefix as a sequence of modifiers, never as a catalog
-    // of business names. A remaining subject identifies a separate event.
-    let subject = note.slice(0, outcome.index).trim();
-    if (/撤回|取消授权/.test(subject)) return true;
-    if (/再(?:处理|看|说)/.test(note.slice(outcome.index))) return false;
-    while (subject) {
-      const modifier = outcomeModifier.exec(subject);
-      if (!modifier) return false;
-      subject = subject.slice(modifier[0].length).trimStart();
-    }
-    return true;
+  if (!outcome) {
+    const statement = /^(?:并非|不是)/.test(note) ||
+      (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note));
+    return statement ? 'statement' : null;
   }
-  return /^(?:并非|不是)/.test(note) ||
-    (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note));
+  let prefix = note.slice(0, outcome.index).trim();
+  if (/撤回|取消授权/.test(prefix)) return 'statement';
+  if (/再(?:处理|看|说)/.test(note.slice(outcome.index))) return null;
+  prefix = prefix.split('导致').pop().trim();
+  let independent = false;
+  while (prefix) {
+    const modifier = outcomeModifier.exec(prefix);
+    const subject = !modifier && !independent && businessSubject.exec(prefix);
+    if (!modifier && !subject) return 'unclear';
+    if (subject) independent = true;
+    prefix = prefix.slice((modifier || subject)[0].length).trimStart();
+  }
+  return independent ? null : 'statement';
 }
 
 function classifyWithdrawal(part, following) {
   const match = /^(?:我|请)?(撤回|取消授权)(.*)$/u.exec(part.trim());
   if (!match) return null;
   const annotated = match[2].match(/^(.*?(?:授权|许可|批准|申请|指令|请求))(?:[：:（(]|——|\s+)\s*(.+)$/u);
-  if (reportsWithdrawal(following) || (annotated && reportsWithdrawal(annotated[2].replace(/[）)]$/, '').trim()))) {
-    return 'statement';
-  }
+  const note = classifyNote(annotated?.[2].replace(/[）)]$/, '').trim()) || classifyNote(following);
+  if (note) return note;
   const text = annotated ? annotated[1] : match[2];
   const target = text.trim().replace(/[吧呗啊呀哦啦嘛]+$/, '').replace(/^了|了$/g, '').trim();
   const uncertainTarget = uncertainIntent.some(pattern => pattern.test(text));
@@ -132,7 +136,7 @@ function classifyWithdrawal(part, following) {
   // 失败后重新申请 is a report; 失败后重新提交的申请 names a target.
   const relative = predicate.endsWith('的') && !/后(?:我|你|他|她|老板|新)的$/.test(predicate);
   if (withdrawalStatement(predicate)) return 'statement';
-  if (!relative && (reportsWithdrawal(predicate) || (subject && /重[新试]|再次|后续|暂缓/.test(predicate)))) return 'statement';
+  if (!relative && (classifyNote(predicate) === 'statement' || (subject && /重[新试]|再次|后续|暂缓/.test(predicate)))) return 'statement';
   if (uncertainTarget || subject) return 'unclear';
   if (!modifier) return 'confirmed';
   if (/授权|许可|批准|申请|指令|请求/u.test(modifier) && !/(?:授权|许可|批准|申请|指令|请求)的/u.test(modifier)) return 'unclear';
