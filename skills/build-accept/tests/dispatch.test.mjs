@@ -4167,3 +4167,20 @@ test('SC7 独立单或任一子单的 PR 仓不在授权内时整单排除', () 
     }
   }
 });
+
+test('试点未选中时等价，无法核实时仅暂停命中项目，旧阀门优先', () => {
+  const candidates = [1, 2].map(i => ({ ref: 'demo/app#' + i, repo: 'demo/app',
+    title: '示例', priority: 'P1', createdAt: '2026-10-01', dependencies: [], scopes: ['src/' + i] }));
+  const original = planDispatch({ candidates });
+  assert.equal(original.toDispatch.length, 2);
+  assert.deepEqual(planDispatch({ candidates, readPilot: () => null }), original);
+  const readPilot = ({ root }) => root.endsWith('#1') ? {} : null;
+  const plan = planDispatch({ candidates, readPilot });
+  assert.deepEqual(plan.toDispatch.map(c => c.ref), ['demo/app#2']);
+  assert.equal(plan.queued[0].blockedBy[0].valve, 'pilot');
+  let calls = 0;
+  const closed = planDispatch({ candidates, readPilot: () => { calls++; },
+    globalValves: [{ id: 'closed', open: false }] });
+  assert.equal(calls, 0);
+  assert.equal(closed.toDispatch.length, 0);
+});
