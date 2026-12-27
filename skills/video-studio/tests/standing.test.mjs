@@ -14,7 +14,7 @@ const SYNTH_KIT = {
   channels: ['mivo-9', 'mj-web-9'],
 };
 
-function makeStandingFixture(t, { kit = SYNTH_KIT, usedTasks = 57, bindViaCast = true, requireG3 = false, recordStandingAuth = true } = {}) {
+function makeStandingFixture(t, { kit = SYNTH_KIT, usedTasks = 57, bindViaCast = true, filmKit = null, delivery = false, requireG3 = false, recordStandingAuth = true } = {}) {
   const tmp = createTempEnv('vs-standing-');
   t.after(tmp.cleanup);
   const signing = createTestSigningEnv(tmp.root, tmp.env);
@@ -31,6 +31,12 @@ function makeStandingFixture(t, { kit = SYNTH_KIT, usedTasks = 57, bindViaCast =
     { pattern: 'edit/delivery*', services: ['google-drive'], requires_gate: 'g3' },
   ];
   if (requireG3) film.egress_allowlist[1].requires_gate = 'g3';
+  if (delivery) {
+    film.egress_allowlist.push({ pattern: 'delivery/**', services: ['google-drive'] });
+    mkdirSync(join(filmDir, 'delivery'), { recursive: true });
+    writeFileSync(join(filmDir, 'delivery/sample.png'), 'synthetic');
+  }
+  if (filmKit) film.style = { ...film.style, kit: filmKit };
   if (!bindViaCast && kit) {
     film.style = { ...film.style, kit };
   }
@@ -66,7 +72,7 @@ function makeStandingFixture(t, { kit = SYNTH_KIT, usedTasks = 57, bindViaCast =
   // 开拍前出图已用 usedTasks 次（默认 57 / 60，余 3）
   mkdirSync(join(filmDir, 'v1'), { recursive: true });
   const receipts = Array.from({ length: usedTasks }, (_, i) =>
-    JSON.stringify({ task_id: `syn-task-${i + 1}`, accepted: true }),
+    JSON.stringify({ task_id: `syn-task-${i + 1}`, accepted: true, status: 'completed' }),
   );
   writeFileSync(join(filmDir, 'v1', 'receipts.jsonl'), receipts.length ? receipts.join('\n') + '\n' : '', 'utf8');
 
@@ -547,4 +553,86 @@ test('g3 只批准本机归档，即使签名覆盖素材也不准外传', t => 
   const result = run(['standing', 'check', '--channel', 'mivo', '--assets', asset, '--tasks', '1']);
   assert.equal(result.status, 2, result.stdout);
   assert.equal(result.data.issues[0].code, 'LOCAL_ONLY');
+});
+
+const imageCheck = ['standing', 'check', '--channel', 'mivo', '--tasks', '1'];
+
+for (const status of ['用户不要了', '用户改了']) {
+  test('P1-1 已登记的 B ' + status + '，全片旧授权 A 不能复活', t => {
+    const { run } = makeStandingFixture(t);
+    const add = (id, minute) => run(['intent', 'add', '--id', id, '--quote', '本片允许自主出图',
+      '--message', 'msg-' + id, '--at', '2026-12-26T00:0' + minute + ':00Z']);
+    const record = id => run(['standing', 'record', '--intent', id]);
+    assert.equal(add('B', 2).status, 0);
+    assert.equal(record('B').status, 0);
+    assert.equal(run(['intent', 'answer', '--id', 'B', '--status', status,
+      '--quote', '取消全片自主出图', '--message', 'stop', '--at', '2026-12-26T00:03:00Z']).status, 0);
+    assert.equal(run(imageCheck).status, 2);
+    assert.equal(record('auth-1').status, 2);
+    assert.equal(run(imageCheck).data.category, '已撤回');
+    assert.equal(add('C', 4).status, 0);
+    assert.equal(record('C').status, 0);
+    assert.equal(run(imageCheck).status, 0);
+  });
+}
+
+test('P1-1 当前 A 也受另一条已登记授权 B 的后续撤回约束', t => {
+  const { run } = makeStandingFixture(t);
+  assert.equal(run(['intent', 'add', '--id', 'B', '--quote', '按片授权', '--message', 'B']).status, 0);
+  assert.equal(run(['standing', 'record', '--intent', 'B']).status, 0);
+  assert.equal(run(['standing', 'record', '--intent', 'auth-1']).status, 0);
+  assert.equal(run(['intent', 'answer', '--id', 'B', '--status', '用户不要了',
+    '--quote', '取消全片自主出图', '--message', 'stop']).status, 0);
+  assert.equal(run(imageCheck).data.category, '已撤回');
+});
+
+test('P1-2 默认检查发现 film 与定角色组冲突，不能沿用较宽的 film 通道', t => {
+  const { run } = makeStandingFixture(t, { filmKit: SYNTH_KIT, kit: { ...SYNTH_KIT, channels: ['mivo-9'] } });
+  const check = ['standing', 'check', '--channel', 'mj-web'];
+  assert.equal(run([...check, '--cast', 'cast/hero']).status, 2);
+  assert.equal(run(check).data.issues[0]?.code, 'KIT_CONFLICT');
+});
+
+for (const [name, rows] of [
+  ['P1-3 仅受理不解除结果未知', [{ status: 'unknown' }, { accepted: true }]],
+  ['P2-4 queued', [{ status: 'queued' }]],
+  ['P2-4 submitted', [{ status: 'submitted' }]],
+  ['P2-4 未知状态', [{ status: 'unrecognized' }]],
+  ['P2-5 未知回执只有任务号', [{ status: 'unknown', request_key: null }]],
+]) {
+  test(name + ' 时禁止重提，查明终态后放行', t => {
+    const { run, filmDir } = makeStandingFixture(t, { usedTasks: 0 });
+    const save = () => writeFileSync(join(filmDir, 'v1/receipts.jsonl'),
+      rows.map(row => JSON.stringify({ task_id: 'task', request_key: 'key', ...row })).join('\n') + '\n');
+    save();
+    const check = [...imageCheck, '--request-key', 'key'];
+    const blocked = run(check);
+    assert.equal(blocked.status, 2, blocked.stdout);
+    assert.equal(blocked.data.category, '状态未知');
+    rows.push({ status: 'completed' });
+    save();
+    assert.equal(run(check).status, 0);
+  });
+}
+
+test('P2-5 未闭合订单缺少去重键，任意请求键不能证明是另一单', t => {
+  const { run, filmDir } = makeStandingFixture(t);
+  writeFileSync(join(filmDir, 'orders.jsonl'), JSON.stringify({ type: 'order', order_id: 'legacy' }) + '\n');
+  assert.equal(run([...imageCheck, '--request-key', 'other']).data.category, '状态未知');
+});
+
+test('P2-6 mivo-edit 只允许改图，不能授权 mivo 生成', t => {
+  const { run } = makeStandingFixture(t, { kit: { ...SYNTH_KIT, channels: ['mj-web-9', 'mivo-edit'] } });
+  assert.equal(run(['standing', 'check', '--channel', 'mivo-edit']).status, 0);
+  assert.equal(run(imageCheck).data.category, '新平台');
+});
+
+test('P2-7 自报云盘通道不能放行，交付目录外传必须有 g3', t => {
+  const { run } = makeStandingFixture(t, { bindViaCast: false, delivery: true,
+    kit: { ...SYNTH_KIT, channels: ['google-drive'] } });
+  const check = ['standing', 'check', '--channel', 'google-drive'];
+  assert.equal(run(check).data.category, '新平台');
+  const result = run([...check, '--assets', 'delivery/sample.png']);
+  assert.equal(result.status, 2);
+  assert.ok(result.data.issues.some(issue => issue.code === 'REQUIRED_GATE_UNVERIFIED' && issue.missing.includes('g3')));
 });

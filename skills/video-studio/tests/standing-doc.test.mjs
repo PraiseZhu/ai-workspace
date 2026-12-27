@@ -101,3 +101,11 @@ test('SC3 film-cast 与 film-board 出图通道句子认按片授权，旧句不
     'prompts.md 不应再包含旧句「只有缺网页提交、外传或付费授权时，才请本人当次授权。」',
   );
 });
+
+test('P2-8 网页和 Mivo 的按片授权不含视频', () => {
+  const mj = readDoc('skills/midjourney/SKILL.md');
+  const reserve = readDoc('skills/mivo/SKILL.md').split('\n').find(line => line.startsWith('3. reserve'));
+  assert.equal(mj.includes('### 5. 出图与出视频（用户当次要求或视频主控出示'), false);
+  assert.ok(mj.includes('按片授权仅适用于出图和网页图片编辑，出视频须有用户当次授权'));
+  assert.ok(reserve.includes('按片授权仅适用于出图和网页图片编辑，图生视频等视频操作须有用户当次授权'));
+});

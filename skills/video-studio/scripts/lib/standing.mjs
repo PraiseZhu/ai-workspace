@@ -20,7 +20,6 @@ export const STANDING_CATEGORIES = Object.freeze({
 });
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const UNKNOWN_STATUS_RE = /^(unknown|uncertain|submit_uncertain|pending)$/i;
 const RESOLVED_STATUS_RE = /^(done|completed|succeeded|failed|rejected|cancelled|canceled)$/i;
 
 const filled = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -102,18 +101,26 @@ function wasIntentUsedBeforeIndex(entries, intentId, beforeIndex) {
 }
 
 // listIntents 校验整条链，但只展示最后一次答复。补交证据不能撤销用户的改口。
-function standingIntents(dir) {
+function standingIntents(dir, entries) {
   const items = listIntents(dir);
   if (!items.length) return items;
   const history = readFileSync(checkedFile(dir, 'intent/ledger.jsonl'), 'utf8');
+  const registered = new Set(entries.filter(row => row.type === 'record').map(row => row.intent_id));
+  let cutoff = -Infinity;
   const invalidated = new Map();
   for (const line of history.trimEnd().split('\n')) {
     const row = JSON.parse(line);
     if (row.type === 'answer' && ['用户改了', '用户不要了'].includes(row.status)) {
       invalidated.set(row.id, row);
+      // 只有曾用作本片授权的意图能撤销整片授权，普通创作意见不影响其他意图。
+      if (registered.has(row.id)) cutoff = Math.max(cutoff, Date.parse(row.at));
     }
   }
-  return items.map(item => ({ ...item, answer: invalidated.get(item.id) ?? item.answer }));
+  return items.map(item => ({
+    ...item,
+    answer: invalidated.get(item.id) ?? item.answer,
+    predatesWithdrawal: Date.parse(item.at) <= cutoff,
+  }));
 }
 
 export function recordStanding(filmDir, { intent, at = new Date().toISOString() } = {}) {
@@ -124,26 +131,30 @@ export function recordStanding(filmDir, { intent, at = new Date().toISOString() 
     throw new VsError(EXIT_CODES.ERROR, 'BAD_STANDING_ARGS', '--at 需要有效 ISO 时间');
   }
   const dir = checkedDirectory(filmDir);
-  const items = standingIntents(dir);
-  const target = items.find((item) => item.id === intent.trim());
-  if (!target) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INTENT_NOT_FOUND', `意图清单中找不到编号 ${intent.trim()}`);
-  }
-  if (target.answer?.status === '用户不要了') {
-    throw new VsError(
-      EXIT_CODES.CHECK_FAILED,
-      'INTENT_REVOKED',
-      `意图 ${target.id} 已标记「用户不要了」，不能登记为按片授权依据`,
-    );
-  }
-  if (target.answer?.status === '用户改了') {
-    throw new VsError(
-      EXIT_CODES.CHECK_FAILED,
-      'INTENT_CHANGED',
-      `意图 ${target.id} 已标记「用户改了」，请按新范围重新登记确认后的授权意图`,
-    );
-  }
   const entry = appendStandingRow(dir, ({ entries, prev }) => {
+    const items = standingIntents(dir, entries);
+    const target = items.find((item) => item.id === intent.trim());
+    if (!target) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INTENT_NOT_FOUND', `意图清单中找不到编号 ${intent.trim()}`);
+    }
+    if (target.answer?.status === '用户不要了') {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INTENT_REVOKED',
+        `意图 ${target.id} 已标记「用户不要了」，不能登记为按片授权依据`,
+      );
+    }
+    if (target.answer?.status === '用户改了') {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INTENT_CHANGED',
+        `意图 ${target.id} 已标记「用户改了」，请按新范围重新登记确认后的授权意图`,
+      );
+    }
+    if (target.predatesWithdrawal) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INTENT_PREDATES_REVOKE',
+        '本片授权已撤回或改口，须使用此后新取得的授权意图');
+    }
     const lastRevokeIdx = findLatestRevokeIndex(entries);
     if (lastRevokeIdx >= 0) {
       const lastRevoke = entries[lastRevokeIdx];
@@ -279,6 +290,7 @@ export function readFilmSuite(filmDir, { castDir = null } = {}) {
     return { ok: true, kit: snap.kit, source: rel };
   }
 
+  const kits = [];
   const filmJsonPath = join(dir, 'film.json');
   const filmStat = lstatSync(filmJsonPath, { throwIfNoEntry: false });
   if (filmStat) {
@@ -292,7 +304,7 @@ export function readFilmSuite(filmDir, { castDir = null } = {}) {
       if (!kit) {
         return { ok: false, reason: 'INVALID_KIT', kit: null, message: 'film.json 中的画风套装格式无效' };
       }
-      return { ok: true, kit, source: 'film.json' };
+      kits.push({ kit, source: 'film.json' });
     }
   }
 
@@ -306,7 +318,6 @@ export function readFilmSuite(filmDir, { castDir = null } = {}) {
   }
 
   const seen = new Set();
-  const kits = [];
   for (const cand of candidates) {
     let real;
     try {
@@ -361,14 +372,10 @@ export function channelAllowedByKit(channel, kit) {
   const req = String(channel ?? '').trim().toLowerCase();
   if (!req || !kit || !Array.isArray(kit.channels)) return false;
   const allowed = kit.channels.map((c) => String(c).trim().toLowerCase());
-  if (allowed.includes(req)) return true;
-  if (req === 'mivo') {
-    return allowed.some((c) => c === 'mivo' || /^mivo-(?:[0-9][0-9.]*|edit)$/.test(c));
-  }
-  if (req === 'mj-web') {
-    return allowed.some((c) => c === 'mj-web' || /^mj-web-[0-9][0-9.]*$/.test(c));
-  }
-  return false;
+  if (req === 'mivo-edit') return allowed.includes(req);
+  const match = /^(mivo|mj-web)(?:-([0-9]+(?:\.[0-9]+)*))?$/.exec(req);
+  if (!match || (match[2] && match[2] !== kit.version)) return false;
+  return allowed.includes(match[1] + '-' + kit.version);
 }
 
 function checkStandingEgress(dir, assets, service, { env, configPath, pubPath }) {
@@ -480,7 +487,9 @@ function checkStandingEgress(dir, assets, service, { env, configPath, pubPath })
       });
       continue;
     }
-    const deliveryToCloud = service === 'google-drive' && globMatch('edit/delivery*', lowerAsset);
+    const deliveryToCloud = service === 'google-drive' && [
+      'edit/delivery*', 'edit/delivery*/**', 'delivery/**', 'edit/master*', 'edit/master*/**',
+    ].some(pattern => globMatch(pattern, lowerAsset));
     const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;
     if (requiredGate) {
       try {
@@ -611,7 +620,6 @@ function checkStandingBudget(dir, tasks, { env, configPath, pubPath }) {
 function checkUnknownOrderState(dir, requestKey) {
   const key = filled(requestKey) ? requestKey.trim() : null;
   const receiptStates = new Map();
-  let anonIndex = 0;
 
   const versions = preVersions(dir).sort((a, b) => Number(a.name.slice(1)) - Number(b.name.slice(1)));
   for (const version of versions) {
@@ -647,14 +655,8 @@ function checkUnknownOrderState(dir, requestKey) {
         };
       }
       const status = typeof row?.status === 'string' ? row.status.trim() : '';
-      const isUnknown =
-        row?.accepted === 'unknown' ||
-        row?.accepted === null ||
-        (status !== '' && UNKNOWN_STATUS_RE.test(status));
-      const isResolved =
-        row?.accepted === false ||
-        (row?.accepted === true && (!status || RESOLVED_STATUS_RE.test(status))) ||
-        (status !== '' && RESOLVED_STATUS_RE.test(status));
+      // 只有明确拒单或查到终态才能结束等待。受理本身没有说明生成结果。
+      const isResolved = status ? RESOLVED_STATUS_RE.test(status) : row?.accepted === false;
 
       const rKey = filled(row?.request_key)
         ? row.request_key.trim()
@@ -663,20 +665,18 @@ function checkUnknownOrderState(dir, requestKey) {
           : null;
       const tId =
         filled(row?.task_id) || Number.isSafeInteger(row?.task_id) ? String(row.task_id).trim() : null;
-      const trackId = rKey || tId || `#anon-${++anonIndex}`;
-      if (isUnknown) {
+      const trackId = JSON.stringify([rKey, tId]);
+      if (!isResolved) {
         receiptStates.set(trackId, {
-          trackId,
           requestKey: rKey,
           taskId: tId,
           source: `${version.name}/receipts.jsonl`,
         });
-      } else if (isResolved) {
+      } else {
         for (const [entryKey, entry] of receiptStates.entries()) {
           if (
-            entryKey === trackId ||
             (tId && entry.taskId === tId) ||
-            (rKey && entry.requestKey === rKey)
+            (rKey && entry.requestKey === rKey && (!tId || !entry.taskId))
           ) {
             receiptStates.delete(entryKey);
           }
@@ -690,7 +690,7 @@ function checkUnknownOrderState(dir, requestKey) {
       !key ||
       item.requestKey === key ||
       item.taskId === key ||
-      (!item.requestKey && !item.taskId);
+      !item.requestKey;
     if (matchesKey) {
       const label = item.requestKey || item.taskId || item.source;
       return {
@@ -731,14 +731,14 @@ function checkUnknownOrderState(dir, requestKey) {
       const status = typeof o.status === 'string' ? o.status.trim() : '';
       if (status !== '' && RESOLVED_STATUS_RE.test(status)) continue;
       if (key) {
-        if (o.dedupe_key === key || o.order_id === key) {
+        if (!filled(o.dedupe_key) || o.dedupe_key.trim() === key || o.order_id === key) {
           return {
             ok: false,
             issue: {
               category: STANDING_CATEGORIES.UNKNOWN_ORDER,
               code: 'PENDING_ORDER_EXISTS',
               missing: o.order_id,
-              message: `同一单 ${o.order_id}（去重键 ${o.dedupe_key || key}）仍在途且状态未知，请先查单勿重提`,
+              message: `单据 ${o.order_id}（去重键 ${o.dedupe_key || '缺失'}）仍在途，无法排除重复，请先查单勿重提`,
             },
           };
         }
@@ -834,7 +834,7 @@ export function checkStanding(
     } else {
       let intentItems;
       try {
-        intentItems = standingIntents(dir);
+        intentItems = standingIntents(dir, ledger.entries);
       } catch (err) {
         issues.push({
           category: STANDING_CATEGORIES.MISSING_BASIS,
@@ -873,6 +873,13 @@ export function checkStanding(
             code: 'STANDING_INTENT_CHANGED',
             missing: ledger.latest.intent_id,
             message: `意图清单条目 ${ledger.latest.intent_id} 已标记「用户改了」，原按片授权失效，请按变更后范围重新确认并登记新授权意图`,
+          });
+        } else if (intentItem.predatesWithdrawal) {
+          issues.push({
+            category: STANDING_CATEGORIES.REVOKED,
+            code: 'STANDING_INTENT_PREDATES_WITHDRAWAL',
+            missing: intentItem.id,
+            message: '本片授权已撤回或改口，须使用此后新取得的授权意图',
           });
         } else {
           const lastRevokeIdx = findLatestRevokeIndex(ledger.entries, ledger.entries.length - 1);
