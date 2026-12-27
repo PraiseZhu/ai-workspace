@@ -53,6 +53,75 @@ async function register() {
     x.capacity.receipts = x.profile.paths.map(path => ({ ...path, reviewer, tester, passed: true }));
   }
 
+  test('SC4 SC5 B14 exclude testers sharing the author model or harness during selection', () => {
+    for (const conflict of [{ model: author.model }, { harness: author.harness }]) {
+      const x = sample();
+      const s = x.profile.stages[0];
+      s.confirmedDefault = 'one';
+      assert.equal(plan(x).stages[0].team, 'one');
+      x.capacity.teams[0].tester = { ...tester, ...conflict };
+      assert.equal(plan(x).stages[0].team, 'two');
+      s.requested = 'one';
+      const blocked = plan(x);
+      assert.equal(blocked.decision, 'hold');
+      assert.deepEqual(blocked.missing, ['engineering:requested']);
+    }
+  });
+
+  test('SC4 B12 serialize disjoint stages sharing only a team', () => {
+    const x = sample(['engineering', 'ops']);
+    const [dev, ops] = x.profile.stages;
+    Object.assign(dev, { requested: 'one', writes: ['app'], resources: ['builder'] });
+    Object.assign(ops, { requested: 'two', writes: ['infra'], resources: ['host'] });
+    assert.deepEqual(plan(x).stages.map(s => s.ready), [true, true]);
+    ops.requested = 'one';
+    const result = plan(x);
+    assert.equal(result.decision, 'suggest');
+    assert.deepEqual(result.stages.map(s => s.ready), [true, false]);
+    assert.deepEqual(result.stages[1].dependsOn, ['engineering']);
+    assert.equal(result.stages[1].recheck, true);
+  });
+
+  test('SC4 B12 external occupancy blocks writes until refreshed', () => {
+    const x = sample();
+    x.profile.stages[0].writes = ['app/export'];
+    x.capacity.busy = ['app'];
+    const result = plan(x);
+    assert.equal(result.decision, 'hold');
+    assert.equal(result.stages[0].ready, false);
+    assert.deepEqual(result.missing, ['engineering:refresh']);
+    x.capacity.busy = ['app/import'];
+    assert.equal(plan(x).stages[0].ready, true);
+  });
+
+  test('SC3 B13 missing release target cannot match absent evidence targets', () => {
+    const x = sample(['release']);
+    evidence(x);
+    for (const row of [...x.profile.paths, ...x.capacity.receipts]) {
+      delete row.target;
+    }
+    const result = plan(x);
+    assert.equal(result.decision, 'hold');
+    assert.deepEqual(result.missing, ['release:target']);
+    assert.deepEqual(result.releaseTargets, []);
+    evidence(x);
+    assert.equal(plan(x).decision, 'hold');
+    assert.deepEqual(plan(x).releaseTargets, []);
+    x.profile.stages[0].target = 'store';
+    assert.equal(plan(x).decision, 'suggest');
+    assert.deepEqual(plan(x).releaseTargets, ['store']);
+  });
+
+  test('SC1 R02 reject a plan that drops an authorized delivery', () => {
+    const x = sample(['engineering', 'qa']);
+    assert.equal(plan(x).decision, 'suggest');
+    x.profile.stages.pop();
+    const result = plan(x);
+    assert.equal(result.decision, 'hold');
+    assert.deepEqual(result.reasons, ['scope']);
+    assert.deepEqual(result.stages, []);
+  });
+
   test('SC1 SC4 B12 serialize shared targets only and refresh blocked queues', () => {
     const x = sample(['engineering', 'migration', 'ops']);
     const [dev, move, sync] = x.profile.stages;
