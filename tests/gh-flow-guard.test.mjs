@@ -9,16 +9,42 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { appReadPermissions } from '../skills/approve-exec/scripts/lib/app-token.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const toPosix = (p) => p.replaceAll('\\', '/');
 const GUARD_SCRIPT = toPosix(join(REPO_ROOT, 'shell', 'gh-body-guard.sh'));
 const POSIX_SH = ['', 'bin', 'sh'].join('/');
 const ISSUE_REF = 'PraiseZhu/demo-app#12';
-const ISSUE_BODY = readFileSync(join(REPO_ROOT, 'templates', 'task', 'examples', 'task-issue-example.md'), 'utf8');
+const ISSUE_BODY = readFileSync(join(REPO_ROOT, 'templates', 'task', 'examples', 'task-issue-example.md'), 'utf8')
+  .replaceAll('example-org/demo-app', 'PraiseZhu/demo-app');
 const PR_BODY = readFileSync(join(REPO_ROOT, 'templates', 'task', 'examples', 'pr-body-example.md'), 'utf8')
   .replaceAll('example-org/demo-app#12', ISSUE_REF);
 const SC1_ROW = PR_BODY.split('\n').find((line) => line.startsWith('| SC1 '));
+const OWNER_CHARTER = {
+  schema: 'approve-exec/charter@1',
+  mode: 'lead',
+  merge: { auto_request: true, bases: ['main'] },
+  conflict: { same_file: 'serial' },
+  prereview: 'feature',
+  early_start: true,
+  max_parallel: 4,
+  manual_test: '用户',
+  user_words: '批准执行',
+  lead_session: 'local:m3max@PraiseZhu/demo-app#10',
+  acceptor_session: 'local:build',
+  authorization: { entries: [], admin: false, changeCI: false },
+};
+const OWNER_COMMENTS = [
+  {
+    id: 1,
+    user: { login: 'praisebuild[bot]' },
+    body: `批准执行章程：2026-12-27\n\n<!-- approve-exec:charter v1 ${JSON.stringify(OWNER_CHARTER)} -->`,
+  },
+];
+const issueBodyForRepo = (targetRepo) => (
+  targetRepo ? ISSUE_BODY.replace('· 对应 1 个 PR', `· PR 在 ${targetRepo} · 对应 1 个 PR`) : ISSUE_BODY
+);
 
 function hasShell(shellBin) {
   const res = spawnSync(shellBin, ['-c', 'exit 0'], { encoding: 'utf8' });
@@ -50,7 +76,7 @@ const GREEN_PR = {
   ],
 };
 
-function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu' } = {}) {
+function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu', targetRepo = null, buildOwner = true } = {}) {
   const sandbox = mkdtempSync(join(tmpdir(), 'gh-flow-guard-test-'));
   t.after(() => rmSync(sandbox, { recursive: true, force: true }));
   const fakeHome = join(sandbox, 'home');
@@ -67,14 +93,34 @@ function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu' } =
       writeFileSync(join(gateDir, name), `exec bash ${shq(target)} "$@"\n`, { mode: 0o755 });
     }
   }
+  const stateDir = join(fakeHome, '.claude', 'state', 'approve-exec');
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(stateDir, 'token-praisebuild-praisezhu.json'),
+    JSON.stringify({
+      schemaVersion: 2,
+      app: 'PraiseBuild',
+      owner: 'PraiseZhu',
+      entries: [
+        {
+          permissions: appReadPermissions('PraiseBuild'),
+          token: 'fake-praisebuild-read-token',
+          expiresAt: Date.now() + 3600_000,
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
   const log = join(sandbox, 'gh-calls.log');
   const queries = join(sandbox, 'gh-queries.log');
   const prJson = join(sandbox, 'pr.json');
   const issueJson = join(sandbox, 'issue.json');
   const userJson = join(sandbox, 'user.json');
+  const ownerCommentsJson = join(sandbox, 'owner-comments.json');
   writeFileSync(prJson, JSON.stringify(pr));
-  writeFileSync(issueJson, JSON.stringify({ state: 'OPEN', body: ISSUE_BODY }));
+  writeFileSync(issueJson, JSON.stringify({ state: 'OPEN', body: issueBodyForRepo(targetRepo) }));
   writeFileSync(userJson, JSON.stringify({ login }));
+  writeFileSync(ownerCommentsJson, JSON.stringify(buildOwner ? OWNER_COMMENTS : []));
   writeFileSync(
     join(bin, 'gh'),
     [
@@ -84,6 +130,11 @@ function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu' } =
       `  'pr view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; for a in "$@"; do case "$a" in -*' '*) echo "unknown shorthand flag in $a" >&2; exit 1 ;; esac; done; cat "$FAKE_PR_JSON"; exit 0 ;;`,
       `  'issue view') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_ISSUE_JSON"; if [ "$7" = body ]; then exit "\${FAKE_TARGET_EXIT:-0}"; fi; exit 0 ;;`,
       `  'api user') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_USER_JSON"; exit 0 ;;`,
+      `  'api repos/PraiseZhu/demo-app/issues/12') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; jq '. + {number: 12, state: (.state | ascii_downcase)}' "$FAKE_ISSUE_JSON"; exit 0 ;;`,
+      `  'api repos/PraiseZhu/demo-app/issues/12/sub_issues?per_page=100') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; printf '%s\\n' '[]'; exit 0 ;;`,
+      `  'api repos/PraiseZhu/demo-app/issues/10') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; printf '%s\\n' '{"number":10,"state":"open","body":"> 总 issue\\n"}'; exit 0 ;;`,
+      `  'api repos/PraiseZhu/demo-app/issues/10/sub_issues?per_page=100') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; printf '%s\\n' '[{"number":12,"repository_url":"https://api.github.com/repos/PraiseZhu/demo-app","state":"open","body":""}]'; exit 0 ;;`,
+      `  'api repos/PraiseZhu/demo-app/issues/10/comments?per_page=100&page=1') printf '%s\\n' "$*" >> "$FAKE_GH_QUERIES"; cat "$FAKE_OWNER_COMMENTS_JSON"; exit 0 ;;`,
       `  'api graphql') exit 1 ;;`,
       'esac',
       `for a in "$@"; do printf '%s\\n' "$a"; done >> "$FAKE_GH_LOG"`,
@@ -96,7 +147,7 @@ function createSandbox(t, { gates = true, pr = GREEN_PR, login = 'PraiseZhu' } =
   writeFileSync(join(work, 'body.md'), PR_BODY);
   writeFileSync(join(work, 'no-issue.md'), PR_BODY.replace(`任务 issue：${ISSUE_REF}\n`, ''));
   writeFileSync(join(work, 'not-open.md'), PR_BODY.replace(/## 验收对照[\s\S]*?(?=## 未执行的验证)/, ''));
-  return { sandbox, fakeHome, bin, work, log, queries, prJson, issueJson, userJson };
+  return { sandbox, fakeHome, bin, work, log, queries, prJson, issueJson, userJson, ownerCommentsJson };
 }
 
 function run(shellBin, ctx, scriptBody, extraEnv = {}) {
@@ -109,6 +160,7 @@ function run(shellBin, ctx, scriptBody, extraEnv = {}) {
     FAKE_PR_JSON: ctx.prJson,
     FAKE_ISSUE_JSON: ctx.issueJson,
     FAKE_USER_JSON: ctx.userJson,
+    FAKE_OWNER_COMMENTS_JSON: ctx.ownerCommentsJson,
     ...extraEnv,
   };
   const script = `. "${GUARD_SCRIPT}"\n${scriptBody}`;
@@ -155,10 +207,20 @@ for (const shellBin of getShellsToTest()) {
 
   test(`[${shellBin}] SC1: a Mivo repo PR without --draft is refused`, (t) => {
     for (const repo of ['xindong/cindy-mivo-plugin', 'Xindong/Mivo-Canvas-Plugin']) {
-      expectBlocked(shellBin, createSandbox(t), ['pr', 'create', '-R', repo, '--body-file', 'body.md'], /必须先开 Draft/);
-      expectPassed(shellBin, createSandbox(t), ['pr', 'create', '-R', repo, '-d', '--body-file', 'body.md']);
-      expectPassed(shellBin, createSandbox(t), ['pr', 'create', '-R', repo, '--draft', '--body-file', 'body.md']);
+      expectBlocked(shellBin, createSandbox(t, { targetRepo: repo }), ['pr', 'create', '-R', repo, '--body-file', 'body.md'], /必须先开 Draft/);
+      expectPassed(shellBin, createSandbox(t, { targetRepo: repo }), ['pr', 'create', '-R', repo, '-d', '--body-file', 'body.md']);
+      expectPassed(shellBin, createSandbox(t, { targetRepo: repo }), ['pr', 'create', '-R', repo, '--draft', '--body-file', 'body.md']);
     }
+  });
+
+  test(`[${shellBin}] SC2: gh pr create without BUILD ownership proof is refused`, (t) => {
+    const res = expectBlocked(
+      shellBin,
+      createSandbox(t, { buildOwner: false }),
+      ['pr', 'create', ...R, '--draft', '--title', 't', '--body-file', 'body.md'],
+      /BUILD 归属 PraiseZhu\/demo-app#12 拦截，请接管/,
+    );
+    assert.doesNotMatch(res.stderr, /无法核实任务归属/, 'the fixture must return empty comments instead of failing the gh lookup');
   });
 
   test(`[${shellBin}] SC1: ordinary bases remain restricted to main or integration/issue-<n>`, (t) => {
@@ -172,9 +234,9 @@ for (const shellBin of getShellsToTest()) {
 
   test(`[${shellBin}] SC10: only the exact release line declared on the linked issue is allowed`, (t) => {
     const create = ['pr', 'create', ...R, '--draft', '-F', 'body.md'];
-    const issue = (header) => {
-      const ctx = createSandbox(t);
-      writeFileSync(ctx.issueJson, JSON.stringify({ state: 'OPEN', body: ISSUE_BODY.replace('PR 指向 main', header) }));
+    const issue = (header, targetRepo = null) => {
+      const ctx = createSandbox(t, { targetRepo });
+      writeFileSync(ctx.issueJson, JSON.stringify({ state: 'OPEN', body: issueBodyForRepo(targetRepo).replace('PR 指向 main', header) }));
       return ctx;
     };
     const base = 'release/0.10';
@@ -189,7 +251,7 @@ for (const shellBin of getShellsToTest()) {
       expectBlocked(shellBin, issue(header), [...create, '--base', base], /首行/);
     }
     expectBlocked(shellBin, issue('PR 指向 ' + base), [...create, '--base', base], /读不到/, { FAKE_TARGET_EXIT: '1' });
-    expectBlocked(shellBin, issue('PR 指向 ' + base), ['pr', 'create', '-R', 'xindong/cindy-mivo-plugin',
+    expectBlocked(shellBin, issue('PR 指向 ' + base, 'xindong/cindy-mivo-plugin'), ['pr', 'create', '-R', 'xindong/cindy-mivo-plugin',
       '--base', base, '-F', 'body.md'], /必须先开 Draft/);
     expectBlocked(shellBin, issue('PR 指向 ' + base), ['pr', 'create', ...R, '--base', base, '-F', 'not-open.md'], /没过 check-pr-body/);
   });
@@ -334,7 +396,7 @@ for (const shellBin of getShellsToTest()) {
   test(`[${shellBin}] gh pr new is checked like gh pr create`, (t) => {
     expectBlocked(shellBin, createSandbox(t), ['pr', 'new', ...R, '--title', 't', '--body', 'x'], /必须用 --body-file/);
     expectBlocked(shellBin, createSandbox(t), ['pr', 'new', ...R, '--body-file', 'no-issue.md'], /缺「任务 issue：owner\/repo#号」/);
-    expectBlocked(shellBin, createSandbox(t), ['pr', 'new', '-R', 'xindong/cindy-mivo-plugin', '-F', 'body.md'], /必须先开 Draft/);
+    expectBlocked(shellBin, createSandbox(t, { targetRepo: 'xindong/cindy-mivo-plugin' }), ['pr', 'new', '-R', 'xindong/cindy-mivo-plugin', '-F', 'body.md'], /必须先开 Draft/);
     expectPassed(shellBin, createSandbox(t), ['pr', 'new', ...R, '--draft', '--body-file', 'body.md']);
     const empty = run(shellBin, createSandbox(t), ghLine(['pr', 'new', ...R, '--body', '']));
     assert.equal(empty.status, 1);
@@ -374,7 +436,7 @@ for (const shellBin of getShellsToTest()) {
       ['pr', 'merge', '-sb', 'msg', '34', ...R],
       ['pr', 'merge', '-sdt', 'subject', '34', ...R],
     ]) {
-      expectPassed(shellBin, createSandbox(t), args);
+      expectPassed(shellBin, createSandbox(t, args[1] === 'create' ? { targetRepo: 'xindong/cindy-mivo-plugin' } : {}), args);
     }
     for (const [args, why, login] of [
       [['pr', 'create', ...mivo, '--draft=false', '-F', 'body.md'], /必须先开 Draft/],
@@ -384,7 +446,7 @@ for (const shellBin of getShellsToTest()) {
       [['pr', 'review', '--approve=1', '34', ...R], /不批准别人的 PR/, 'someone-else'],
       [['pr', 'merge', '--admin=1', '34', ...R], /当次授权/],
     ]) {
-      expectBlocked(shellBin, createSandbox(t, { login: login || 'PraiseZhu' }), args, why);
+      expectBlocked(shellBin, createSandbox(t, { login: login || 'PraiseZhu', ...(args[1] === 'create' ? { targetRepo: 'xindong/cindy-mivo-plugin' } : {}) }), args, why);
     }
     const sel = createSandbox(t);
     expectPassed(shellBin, sel, ['pr', 'merge', '-sb', 'msg', '34', ...R]);
@@ -437,7 +499,7 @@ for (const shellBin of getShellsToTest()) {
     const body = ISSUE_BODY.replace('（PR 指向 main）', '');
     writeFileSync(ctx.issueJson, JSON.stringify({ state: 'OPEN', body }));
     writeFileSync(fixture, JSON.stringify({ 'api user': { login: 'test' }, [issue]: { body },
-      ['api repos/example-org/demo-app/issues/10/comments?per_page=100&page=1']: [{ user: 'test', body: '<!-- approve-exec:charter v1 ' + JSON.stringify(charter) + ' -->' }] }));
+      ['api repos/PraiseZhu/demo-app/issues/10/comments?per_page=100&page=1']: [{ user: 'test', body: '<!-- approve-exec:charter v1 ' + JSON.stringify(charter) + ' -->' }] }));
     const module = toPosix(join(REPO_ROOT, 'skills/approve-exec/scripts/charter.mjs'));
     writeFileSync(join(scripts, 'charter.mjs'), 'import {main} from ' + JSON.stringify(module) +
       ';process.exit(main([...process.argv.slice(2),"--gh-fixture",' + JSON.stringify(fixture) + ']));');
