@@ -101,7 +101,7 @@ const statusNote = [
 ];
 
 function classifyWithdrawal(text) {
-  if (!/撤回|取消授权|(?:撤销|收回)(?:授权|许可|批准|申请|指令|请求)/.test(text)) return null;
+  if (!/撤回|取消|撤销|收回|作废/.test(text)) return null;
   if (withdrawalReports.some(pattern => pattern.test(text))) return 'statement';
   if (withdrawalTarget.test(text)) return 'confirmed';
   const pair = /^(.*?(?:授权|许可|批准|申请|指令|请求))(?:(?:，|：|——| )(.+)|（(.+)）)$/u.exec(text);

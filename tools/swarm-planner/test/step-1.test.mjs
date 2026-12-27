@@ -960,8 +960,10 @@ async function registerCases() {
       for (const note of [...unknown, '别再跑了', '刚才构建失败了', '失败']) tails.push(separator + note);
     }
     let count = 0;
-    function check(intent, expected) {
-      const result = run({ intent }, { receipt: 'unknown', mayReconcile: true });
+    function check(intent, expected, bound = true) {
+      const input = { ...request, intent };
+      const original = snapshot(bound ? input : request, { receipt: 'unknown', mayReconcile: true });
+      const result = assess(input, [original]);
       assert.deepEqual([result.decision, result.action, result.restrictions.includes('revoked'), result.reconcile],
         ['stop', expected === 'W' ? 'withdraw' : 'ask', expected !== 'N', expected === 'W'], intent);
       count++;
@@ -995,6 +997,38 @@ async function registerCases() {
         check(prefix + report, 'N');
         check(prefix + report + '，执行', 'fallback');
       }
+    }
+    const permissions = ['授权', '许可', '批准', '申请', '指令', '请求'];
+    for (const verb of ['撤回', '取消', '撤销', '收回', '作废']) {
+      for (const modifier of ['', '这个', '我刚才的', '之前的', '对导出按钮的', '对迁移脚本的',
+        '「导出按钮修复」', '昨天发出的', '尚未确认的']) {
+        for (const object of [...permissions, '表情包迁移任务', '按钮的边框']) {
+          const intent = verb + modifier + object;
+          const allowed = intent === '取消授权' || (verb === '撤回' && permissions.includes(object) &&
+            ['', '之前的', '对导出按钮的'].includes(modifier));
+          for (const bound of [true, false]) {
+            check(intent, allowed ? 'W' : 'fallback', bound);
+            check(intent + '，彻底不做了。', 'fallback', bound);
+          }
+        }
+      }
+      for (const bound of [true, false]) {
+        check(verb, 'fallback', bound);
+        check('上条「修改头像」的指令' + verb, 'fallback', bound);
+        check('请发布，' + verb + '任务', 'fallback', bound);
+        check('继续修复，' + verb + '任务', 'fallback', bound);
+        check('执行，' + verb + '任务', 'fallback', bound);
+      }
+      // An unknown receipt would itself stop dispatch. Probe with no such guard.
+      for (const command of ['执行', '立即发布', '恢复修复']) {
+        for (const owner of [null, 'original']) {
+          const intent = verb + '任务，' + command;
+          const outputs = command === '立即发布' ? ['release'] : ['engineering'];
+          assertFallback(run({ intent, outputs }, { owner, allowed: outputs, receipt: 'unsent' }), intent);
+        }
+      }
+      const quoted = run({ intent: '工单写着「' + verb + '任务」' });
+      assert.ok(!quoted.restrictions.includes('revoked'), verb);
     }
     t.diagnostic('withdrawal matrix: ' + count);
   });
