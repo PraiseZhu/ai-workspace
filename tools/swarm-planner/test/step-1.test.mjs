@@ -565,6 +565,26 @@ async function registerCases() {
     }
   });
 
+  test('SC3 preserve a pause despite emphasis', () => {
+    for (const intent of ['这么紧急先暂停一下', '那么先暂停吧', '先暂停这么重要的任务', '这么复杂的任务先停一下',
+      '先停一下这么重要的任务', '怎么也得先暂停', '要么先暂停', '无论谁说的先暂停']) {
+      const result = run({ intent });
+      assert.equal(result.decision, 'stop');
+      assert.ok(result.restrictions.includes('hold'), intent);
+    }
+  });
+
+  test('SC3 distinguish a withdrawal request from its failure status', () => {
+    for (const intent of ['撤回授权不成功。', '撤回授权没有成功。', '撤回授权没成功。', '撤回不了。', '撤回授权不了。',
+      '撤回授权失败。', '撤回授权未成功。', '取消授权未生效', '撤回申请处理中']) {
+      const result = assess({ ...request, intent }, [snapshot(request, { receipt: 'unknown', mayReconcile: true })]);
+      assert.equal(result.decision, 'stop');
+      assert.equal(result.needsAsk, true, intent);
+      assert.ok(!result.restrictions.includes('revoked'), intent);
+      assert.equal(result.reconcile, false);
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [

@@ -18,13 +18,18 @@ function interpret(raw) {
   // ambiguity elsewhere cannot erase a prior withdrawal or pause.
   const limits = [];
   for (const part of parts) {
-    if (question.test(part)) continue;
-    if (/^(?:我|请)?(?:撤回|取消授权)/.test(part) &&
-        !/失败|未成功|假如|如果|要是|可能|明天/.test(part)) limits.push('revoked');
+    // A status suffix is not part of a withdrawal target. Do not promote a
+    // failed or pending operation into a restriction or lookup permission.
+    if (withdrawal.test(part) && !question.test(part) && !negation.test(part) &&
+        !/失败|假如|如果|要是|可能|明天/.test(part)) limits.push('revoked');
     const pause = /暂停|先停|先别动|先别跑|暂缓|不要执行/.exec(part);
     if (pause) {
-      const subject = part.slice(0, pause.index);
-      if (!uncertain.some(pattern => pattern.test(subject)) && !negation.test(subject)) limits.push('hold');
+      // Ignore emphasis only when collecting a restraint. The unmodified
+      // clause still goes through the full ambiguity gate below.
+      const subject = part.slice(0, pause.index).replace(/^无论.+的|怎么也得|[这那多要]么/g, '');
+      const target = part.slice(pause.index + pause[0].length).replace(/[这那多]么/g, '');
+      if (!uncertain.some(pattern => pattern.test(subject)) &&
+          !negation.test(subject) && !question.test(target)) limits.push('hold');
     }
   }
   const commands = parts.filter(part => {
@@ -56,6 +61,7 @@ function interpret(raw) {
 
 // Only the text outside attributed quotations reaches this grammar. Check
 // every clause before allowing any command, including a one-word command.
+const withdrawal = /^(?:我|请)?(?:撤回(?:了)?(?:[\p{L}\d…]*?(?:授权|许可|批准|指令|请求))?|取消授权)了?$/u;
 const question = /[?？吗么哪谁啥]|为何|何时|何处|多久|几时|能否|是否|可否/;
 const negation = /不|勿|别|无需|无须|未|没|拒绝|禁止/;
 const uncertain = [
