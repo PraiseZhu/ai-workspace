@@ -38,7 +38,7 @@ function titleFor(stage, binding) {
     }
   }
   name = toTaskName(name);
-  if (/^(?:(?:lead|worker|owner|developer|reviewer|tester|主控|执行者|审查员)[-\s])|[【】\[\]()（）#]/iu.test(name)) return null;
+  if (/^(?:lead|worker|owner|developer|reviewer|tester|director|主控|执行者|审查员|导演)(?:$|[\s\p{P}\p{S}])|[【】\[\]()（）#]/iu.test(name)) return null;
   const format = role === 'lead' ? leadSessionTitle : sessionTitle;
   return format({}, new Date(dispatchedAt), { name, pr });
 }
@@ -94,16 +94,16 @@ export function makeRequest(stage, binding) {
   const a = b?.assessment;
   if (!record(stage) || !isDeepStrictEqual(stage, b?.approved) || a?.ok !== true ||
       !text(a.operationKey) || a.operationKey !== stage.operationKey) return stop('unapproved');
-  if (a.receipt === 'unknown') return { action: 'reconcile' };
-  if (a.receipt !== 'unsent' || !['candidate', 'reuse'].includes(a.decision) || a.needsAsk !== false ||
-      !Array.isArray(a.plans) || !a.plans.some(p => p?.output === stage.output) ||
-      !a.plans.every(p => Array.isArray(p?.reasons) && p.reasons.length === 0)) return stop('restricted');
   const { repo, branch, pr, role, device, route, count, operationKey, output } = stage;
   let key;
   try { key = JSON.parse(operationKey); } catch { return stop('identity'); }
   if (!Array.isArray(key) || key.length !== 4 || !key.every(identifier) ||
       key[0] !== stage.projectKey || !text(repo) || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !text(branch) ||
       !(pr === null || positive(pr)) || !Number.isSafeInteger(count) || count < 0) return stop('identity');
+  if (a.receipt === 'unknown' && a.reconcile === true) return { action: 'reconcile' };
+  if (a.receipt !== 'unsent' || !['candidate', 'reuse'].includes(a.decision) || a.needsAsk !== false ||
+      !Array.isArray(a.plans) || !a.plans.some(p => p?.output === stage.output) ||
+      !a.plans.every(p => Array.isArray(p?.reasons) && p.reasons.length === 0)) return stop('restricted');
   if (a.decision === 'reuse') {
     const owner = b.owner;
     if (!text(a.owner) || !matches(owner, { session: a.owner, operationKey, repo, branch, pr,

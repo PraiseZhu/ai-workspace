@@ -121,7 +121,14 @@ async function cases() {
     for (const change of [{ attempt: 'previous' }, { status: 'timeout' }, { ok: false }, { session_id: 'old' }]) {
       assert.equal(result(change).action, 'reconcile');
     }
-    assert.equal(plan(direct, { assessment: intake({ receipt: 'unknown' }) }).action, 'reconcile');
+    const unknown = { receipt: 'unknown', mayReconcile: true };
+    assert.equal(plan(direct, { assessment: intake(unknown) }).action, 'reconcile');
+    for (const patch of [{ mayReconcile: false }, { mayReconcile: undefined }, { current: false },
+      { intent: '无关任务' }]) {
+      const restricted = intake({ ...unknown, ...patch });
+      assert.equal(restricted.reconcile, false);
+      assert.equal(plan(direct, { assessment: restricted }).action, 'stop');
+    }
     const archive = { operationKey, attempt: 'first', session_id: 'new', device, owned: true,
       pending: false, protected: false, archived: true, verified: true };
     for (const key of Object.keys(archive)) {
@@ -133,7 +140,9 @@ async function cases() {
   test('SC3 L05 Shanghai midnight, short names and dedicated director title', () => {
     assert.equal(plan(direct).request.title, '调整导出丨0331');
     assert.equal(plan({ ...direct, dispatchedAt: '2026-03-31T16:00:00Z' }).request.title, '调整导出丨0401');
-    for (const title of ['English', '长'.repeat(15), 'lead-任务', '任务丨0101', '#2-任务', '任务\n标题']) {
+    for (const title of ['主控', '审查员', '主控：调整导出', '执行者：调整导出', 'lead_调整导出',
+      '主控_调整导出', '导演-调整导出', 'director—调整导出', '【回归】主控（补充）',
+      'English', '长'.repeat(15), 'lead-任务', '任务丨0101', '#2-任务', '任务\n标题']) {
       assert.equal(plan({ ...direct, title }).action, 'stop', title);
     }
     const director = { ...direct, output: 'video', role: 'director', route: 'video-lead' };
