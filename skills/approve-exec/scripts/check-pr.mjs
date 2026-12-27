@@ -23,11 +23,12 @@ import { reviewKnowledge } from './lib/knowledge-refresh.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
-import { isRegressionIssue, parseDeps, pullDeclaration, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
+import { isRegressionIssue, parseDeps, parseHeader, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { ghEnvFor, ghAppEnv, ghAuthors, ghRunner, readIssue, readComments, readOpenTaskPrFiles, readPrFileEntries, readSiblingIssues } from './lib/github.mjs';
 export { ciAllVerdict } from './event.mjs';
 import { ciAllVerdict, parseEvents, validSelfCheck } from './event.mjs';
-import { declaredPullMatches, upstreamReview, selectDepStatus, selectOpenTaskPrs } from './batch.mjs';
+import * as batch from './batch.mjs';
+import * as taskIssue from './lib/issue.mjs';
 import { selectCharter } from './charter.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolveRepoDirs } from './closeout-preflight.mjs';
@@ -127,7 +128,7 @@ function collectCollisionContext({ gh, repo, ref, pr, parent, openPrsFor, card }
     try {
       const sibs = readSiblingIssues(gh, parent, { excludeRef: ref });
       for (const s of sibs) {
-        const siblingRepo = pullDeclaration(s.issue.body).pr_repo ?? s.repo;
+        const siblingRepo = taskIssue.pullDeclaration(s.issue.body).pr_repo ?? s.repo;
         if (siblingRepo.toLowerCase() !== repo.toLowerCase()) continue;
         const sScope = toScope(sectionText(splitSections(s.issue.body ?? ''), '范围'), s.ref);
         siblings.push({ ref: s.ref, scope: sScope });
@@ -261,7 +262,7 @@ function recheck({ refresh, gh, checks, repo, ref, sections, prOwnFiles, pr, acc
   const parent = parseHeader(sections, parseIssueRef(ref).repo).parent;
   const openByRepo = new Map();
   const openPrsFor = (r, options = { external: r.toLowerCase() !== parseIssueRef(ref).repo.toLowerCase() }) => {
-    if (!openByRepo.has(r)) openByRepo.set(r, selectOpenTaskPrs(gh, r, options));
+    if (!openByRepo.has(r)) openByRepo.set(r, batch.selectOpenTaskPrs(gh, r, options));
     return openByRepo.get(r);
   };
   const sv = scopeVerdict({
@@ -316,13 +317,13 @@ export function checkPr({
   if (!Number.isInteger(pr) || pr < 1) throw new Error(`--pr 要填 PR 号（当前：${pr}）`);
   const { repo: issueRepo, number, ref } = parseIssueRef(rawRef);
   const issue = readIssue(gh, issueRepo, number);
-  const target = pullDeclaration(issue.body);
+  const target = taskIssue.pullDeclaration(issue.body);
   const repo = target.pr_repo ?? issueRepo;
   const out = [];
   const add = (name, ok, detail) => out.push({ name, ok, detail });
 
   const p = gh(['api', `repos/${repo}/pulls/${pr}`]);
-  if (target.pr_repo && !declaredPullMatches(p, target, ref, ghAuthors(gh))) {
+  if (target.pr_repo && !batch.declaredPullMatches(p, target, ref, ghAuthors(gh))) {
     add('pr_source', false, 'PR 来源仓、作者或任务归属不符');
     return { ok: false, stage, ref, pr, head: null, checks: out };
   }
@@ -381,8 +382,8 @@ export function checkPr({
     if (records.some(e => e.type === 'dispatch' && e.note === '预开工')) {
       const deps = parseDeps(sectionText(splitSections(issue.body), '依赖'), issueRepo, ref);
       const required = [...deps.hard, ...deps.after];
-      const ready = required.every(d => selectDepStatus(gh, d, (r, options) => selectOpenTaskPrs(gh, r, options), deps.completed).ok);
-      const review = ready && upstreamReview(gh, required, records, actualHead, pr);
+      const ready = required.every(d => batch.selectDepStatus(gh, d, (r, options) => batch.selectOpenTaskPrs(gh, r, options), deps.completed).ok);
+      const review = ready && batch.upstreamReview(gh, required, records, actualHead, pr);
       if (review?.reviews) refresh.upstream = review.reviews.map(r => ({ versions: r.versions, fingerprint: r.head, ok: r.ok }));
       if (review !== null) add('upstream_review', Boolean(review?.ok), review?.ok ? '已复判' : '上游未合入、缺复判或要求修改后未更新提交并复测');
     }
@@ -472,7 +473,7 @@ export function checkPr({
   const { parent, base_ref: declaredBase } = parseHeader(sections, issueRepo);
   const openByRepo = new Map();
   const openPrsFor = (r, options = { external: r.toLowerCase() !== parseIssueRef(ref).repo.toLowerCase() }) => {
-    if (!openByRepo.has(r)) openByRepo.set(r, selectOpenTaskPrs(gh, r, options));
+    if (!openByRepo.has(r)) openByRepo.set(r, batch.selectOpenTaskPrs(gh, r, options));
     return openByRepo.get(r);
   };
 
@@ -522,12 +523,12 @@ export function checkPr({
   // 撤回不解除预开工 PR 的上游合入与复判要求。
   const dispatch = records.findLast(e => e.type === 'dispatch');
   const required = release || dispatch?.note === '预开工' ? [...deps.hard, ...deps.after] : deps.hard;
-  const upstream = required.filter((d) => !selectDepStatus(gh, d, openPrsFor, deps.completed).ok);
+  const upstream = required.filter((d) => !batch.selectDepStatus(gh, d, openPrsFor, deps.completed).ok);
   const passed = required.length ? '验收前必须合入的上游均已合入' : '没有验收前必须合入的上游';
   add('upstream_merged', upstream.length === 0, upstream.length ? `上游还没合入或被关成不做：${upstream.join('、')}（预开工的 PR 等上游合入、同步目标分支后再发待验收；上游不做了就发「卡住」）` : passed);
 
   if (!upstream.length && required.length) {
-    const review = upstreamReview(gh, required, records, actualHead, pr);
+    const review = batch.upstreamReview(gh, required, records, actualHead, pr);
     if (review) add('upstream_review', review.ok, review.ok ? 'Lead 已复判' :
       review.head ? '待 Lead 复判 ' + review.head : '缺少实际合入记录');
   }

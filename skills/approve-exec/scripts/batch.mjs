@@ -360,6 +360,7 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
       const expected = parseHeader(splitSections(task.body ?? ''), repo).base_ref ?? 'main';
       if (prs[0].base !== expected || task.state !== 'open') return block(dep + ' 目标分支或任务状态变化');
     }
+    const location = declared ? { pr_repo: pullRepo, source_repo: sourceRepo, branch: prs[0].branch } : {};
     if (item.backports?.includes(dep)) {
       if (!/^[a-f0-9]{40}$/i.test(head ?? '')) return block(dep + ' 缺回补提交');
       try {
@@ -368,10 +369,10 @@ export function selectEarlyUpstreams({ gh, item, login, openPrsFor }) {
       } catch {
         return block(dep + ' 无法核实回补提交');
       }
-      ups.push({ ref: dep, pr, head, backport: true });
+      ups.push({ ref: dep, pr, head, ...location, backport: true });
       continue;
     }
-    ups.push({ ref: dep, pr, head, ...(item.release ? { waitOnly: true } : {}) });
+    ups.push({ ref: dep, pr, head, ...location, ...(item.release ? { waitOnly: true } : {}) });
   }
   return ups.length ? ups : null;
 }
@@ -722,6 +723,10 @@ export function classify({ gh, repo, repoDir, itemRef, bodyFile, ...options }) {
 // brief
 
 /** 开工消息正文：执行会话只靠这条消息开工，要写全边界、做法和给 lead 发消息的格式。 */
+function upstreamLabel(up) {
+  return up.pr_repo ? `PR ${up.pr_repo}#${up.pr}（来源 ${up.source_repo}）` : `PR #${up.pr}`;
+}
+
 export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null, reviewRequired = false }) {
   return [
     `批准执行开工：${ref}「${title}」`,
@@ -737,8 +742,8 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(summary ? ['', summary] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
     ...(reviewRequired ? ['', '预开工：可并行开发，PR 保持 Draft；上游全部合入前不发「待验收」。等主控复判通知，按结论同步目标分支、修改并复测。'] : []),
-    ...(early?.some(u => u.backport || u.waitOnly) ? ['', `预开工：基于上游草稿，从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。全部合入后等主控复判，按结论修改并复测再发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} PR #${u.pr}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
-      early ? ['', `预开工：上游还没合入，先基于上游草稿开发，上游变更后同步。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `PR #${u.pr}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后等 Lead 复判通知，按结论修正并同步目标分支、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
+    ...(early?.some(u => u.backport || u.waitOnly) ? ['', `预开工：基于上游草稿，从发布分支开分支，只取标记回补的上游 PR 差异做临时提交，禁止合入整个 main。上游有新提交就重做临时提交，合入后换成 git cherry-pick -x <合并提交>。全程保持 Draft，上游全部合入前不发「待验收」。全部合入后等主控复判，按结论修改并复测再发「待验收」。其他依赖只等合入，不带入发布分支。上游关闭未合就发「卡住」。上游：${early.map(u => `${u.ref} ${upstreamLabel(u)}（${u.backport ? '回补 ' + u.head : '等待'}）`).join('、')}。`] :
+      early ? ['', `预开工：上游还没合入，先基于上游草稿开发，上游变更后同步。从目标分支开分支后，把每个上游 PR 的分支合进来：${early.map((u) => `${upstreamLabel(u)}（${u.ref}，分支 ${u.branch ?? '用 gh pr view 查'}）`).join('、')}。PR 的目标分支仍是 main 或子 issue 首行写的分支，不指向上游 PR 的分支；PR 保持 Draft；上游 PR 每有新提交就再合一次。上游全部合入前不发「待验收」；全部合入后等 Lead 复判通知，按结论修正并同步目标分支、等 CI 全绿，再走第 5 步。上游 PR 被关掉没合就发「卡住」。`] : []),
     '',
     '用 git + gh。完整步骤读 `~/.claude/skills/approve-exec/references/owner-protocol.md`，要点：',
     '1. 先读子 issue 全文、「参考」里的文件、目标仓的 AGENTS.md / CLAUDE.md 和 PR 模板，以及它们指向的 PR 门禁规则（如 docs/dev-rules/ 下的文件）；PR 正文要逐项满足这些门禁。只改「范围」里的文件，不做「不做」里的事。',
@@ -864,7 +869,8 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
     if (!status.early_dispatchable.includes(ref)) reject(`${ref} 不在 early_dispatchable 里：--early 只用于章程允许预开工、且每个上游都符合预开工条件的子 issue`);
     const item = status.items.find((i) => i.ref === ref);
     upstreams = item.early_upstreams.map((up) => {
-      if (up.backport || up.waitOnly) return up;
+      // 跨仓分支取自已核实的同一份草稿，不能到跟踪仓查同号 PR。
+      if (up.pr_repo || up.backport || up.waitOnly) return up;
       const { ref: dep, pr } = up;
       const d = parseIssueRef(dep);
       let branch = null;
@@ -882,6 +888,7 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
     ok: true,
     ref,
     open_pr: openPr,
+    ...(header.pr_repo ? { pr_repo: header.pr_repo, source_repo: header.source_repo ?? header.pr_repo } : {}),
     exec_kind: execKind,
     ...(!Object.hasOwn(checkedKind, 'kind_hint') && header.exec_kind === null ? { kind_hint: classified.kind, kind_hint_reasons: classified.reasons } : {}),
     ...(checkedKind.kind_hint ? { kind_hint: checkedKind.kind_hint, kind_hint_reasons: checkedKind.kind_hint_reasons } : {}),

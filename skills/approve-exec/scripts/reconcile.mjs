@@ -23,7 +23,7 @@ import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
 import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
-import { BatchError, draftVersion, taskPulls, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
+import * as batch from './batch.mjs';
 
 export class ReconcileError extends Error {}
 const reject = (msg) => { throw new ReconcileError(msg); };
@@ -293,15 +293,15 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         const pending = [], reviews = [], problems = [], updates = [];
         const open = new Map();
         const pulls = (r, options) => {
-          if (!open.has(r)) open.set(r, selectOpenTaskPrs(memoGh, r, options));
+          if (!open.has(r)) open.set(r, batch.selectOpenTaskPrs(memoGh, r, options));
           return open.get(r);
         };
         for (const dep of required) {
-          const status = selectDepStatus(memoGh, dep, pulls, deps.completed);
+          const status = batch.selectDepStatus(memoGh, dep, pulls, deps.completed);
           if (!status.ok) {
             const upstream = parseIssueRef(dep);
             const upstreamTask = readIssue(memoGh, upstream.repo, upstream.number);
-            const { prs: rows, declared, mismatch } = taskPulls(dep, upstreamTask, pulls, ghAuthors(memoGh));
+            const { prs: rows, declared, mismatch } = batch.taskPulls(dep, upstreamTask, pulls, ghAuthors(memoGh));
             if (mismatch) {
               problems.push(dep + ' 草稿来源或分支变化，请核实');
               continue;
@@ -314,16 +314,16 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
               problems.push(dep + ' 原草稿不可用');
             } else {
               pending.push(dep);
-              if (pull && assigned.drafts && draftVersion(pull) !== original?.version) {
+              if (pull && assigned.drafts && batch.draftVersion(pull) !== original?.version) {
                 if (!pull.author || !authorAllowed(pull.author, ghAuthors(memoGh)) ||
                     (!declared && pull.sourceRepo?.toLowerCase() !== repo.toLowerCase()) || !pull.branch || !pull.head ||
                     pull.base !== base) problems.push(dep + ' 草稿来源或分支变化，请核实');
-                else updates.push({dep,pr:pull.number,version:draftVersion(pull)});
+                else updates.push({dep,pr:pull.number,version:batch.draftVersion(pull)});
               }
             }
             continue;
           }
-          const review = upstreamReview(memoGh, [dep], child.events, child.pr?.head, child.pr?.number);
+          const review = batch.upstreamReview(memoGh, [dep], child.events, child.pr?.head, child.pr?.number);
           if (!review?.head) problems.push(dep + ' 无法核实实际合入或当前分支');
           else reviews.push(...review.reviews);
         }
@@ -382,14 +382,14 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         const { hard, after, completed } = parseDeps(sectionText(sections, '依赖'), repo, child.ref);
         const includeAfter = Boolean(facts.charter?.early_start && facts.charter.conflict.same_file === 'serial');
         const required = includeAfter ? [...hard, ...after] : hard;
-        const blockers = mergeDependencyBlockers({
+        const blockers = batch.mergeDependencyBlockers({
           gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter,
         });
         if (blockers.length > 0) {
           child.deps = { ready: false, blockers, last_merged_at: null };
           if (facts.charter?.early_start && !child.ui_confirm) {
             // 检查未完成时 gh pr checks 会非零退出，只影响对应的预开工资格。
-            earlyStatus ??= batchStatus({ gh, issueRef: rootRef, owner: online?.login });
+            earlyStatus ??= batch.batchStatus({ gh, issueRef: rootRef, owner: online?.login });
             const item = earlyStatus.items.find(i => i.ref === child.ref);
             const heads = item?.early_upstreams?.map(u => u.head);
             if (earlyStatus.dispatch_budget > 0 && heads?.length && heads.every(Boolean)) {
@@ -436,7 +436,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         continue;
       }
       const task = readIssue(activeGh, repo, issueNumber);
-      pr.merge_blockers = mergeDependencyBlockers({ gh: memoGh, repo, number: pr.number, body: live.body, taskRef: child.ref, taskBody: task.body, cache: dependencyCache });
+      pr.merge_blockers = batch.mergeDependencyBlockers({ gh: memoGh, repo, number: pr.number, body: live.body, taskRef: child.ref, taskBody: task.body, cache: dependencyCache });
       if (route === 'partner') {
         pr.auto_queued = Boolean(pr.label_at) && isMivoAutoQueued({
           repo, number: pr.number, base: pr.base, body: live.body, author: live.user?.login,
@@ -456,7 +456,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         pr.checks_green = checksGreen(activeGh, repo, pr.head, readCheckRuns);
       }
     } catch (error) {
-      const syntaxError = error instanceof PlanError || (error instanceof BatchError && /合并顺序/.test(error.message));
+      const syntaxError = error instanceof PlanError || (error instanceof batch.BatchError && /合并顺序/.test(error.message));
       if (online && !syntaxError) throw error;
       pr.merge_blockers = [`无法确认合并条件：${error.message}`];
     }
