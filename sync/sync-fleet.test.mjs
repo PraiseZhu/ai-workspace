@@ -444,7 +444,7 @@ test('all Mac fleet shell steps send the PATH prefix, including the Node delta a
       }
       if (script.includes('FLEET_IRIS_CHECK=1;')) {
         steps.push(host + ':iris-check');
-        return { ok: true, stdout: '{}' };
+        return healthyIrisProbe();
       }
       if (script.includes('apply-harness-live.mjs')) {
         steps.push(host + ':harness');
@@ -519,6 +519,7 @@ test('Windows SSH and SCP retry one connection failure and report the outcome', 
           sleep: async (ms) => { waits.push(ms); },
           execFile: async (cmd, args, options) => {
             const probing = cmd === 'ssh' && options.input.endsWith('echo READY\n');
+            if (cmd === 'ssh' && options.input.includes('FLEET_IRIS_CHECK=1;')) return healthyIrisProbe();
             const success = { ok: true, stdout: probing ? 'READY' : '{}' };
             if (cmd !== transport || (cmd === 'ssh' && !probing)) return success;
             attempts.push([cmd, args, options]);
@@ -2042,12 +2043,20 @@ function fakeSelfcheckStdout({
 }
 
 // Fake transport for all 5 personal devices: probes succeed, the selfcheck script gets `answers[deviceId]`.
+function healthyIrisProbe() {
+  const head = '1'.repeat(40);
+  return { ok: true, stdout: JSON.stringify({
+    status: 'ok', compatible: true, effective_mode: 'off', workspace: { head }, iris: { head },
+  }) };
+}
+
 function fakeFleetSelfcheckExec(answers, seen = []) {
   return async (command, args, options = {}) => {
     const windows = command === 'ssh' && options.input !== undefined;
     const script = windows ? options.input : args.at(-1);
     const host = windows ? args.at(-1) : args.at(-2);
     if (windows ? script.endsWith('echo READY\n') : script.endsWith('echo READY')) return { ok: true, stdout: 'READY' };
+    if (script.includes('FLEET_IRIS_CHECK=1;')) return healthyIrisProbe();
     if (script.includes(SELFCHECK_MARK)) {
       const dev = FLEET_DEVICES.find((d) => d.sshHost === host);
       seen.push({ id: dev.id, script });
@@ -3375,6 +3384,16 @@ test('#820 SC1: Windows bundle apply preserves manual non-git copy, feature bran
   writeFileSync(join(unrelatedDir, 'keep.txt'), 'untouched\n');
   git(cleanRoot, 'clone', '-q', src, cleanDir);
   git(cleanDir, 'reset', '--hard', '-q', v1);
+  for (const [name, dir] of [['manual-git', cleanDir], ['link', join(cleanRoot,'linked')]]) {
+    if (name === 'link') {
+      git(cleanDir, 'remote', 'set-url', 'origin', windowsBundleOriginUrl(irisRepo));
+      symlinkSync(cleanDir, dir, 'junction');
+    }
+    const bundle = makeBundle(name+'.bundle');
+    const skipped = spawnSync('bash', ['-c', buildWindowsBundleApplyCommand(dir, bundle, irisRepo, v1)], { encoding:'utf8' });
+    assert.equal(git(cleanDir, 'rev-parse', 'HEAD'), v1, name);
+    assert.notEqual(skipped.status, 0);
+  }
   const b4 = makeBundle('b4.bundle');
   const rClean = spawnSync('bash', ['-c', buildWindowsBundleApplyCommand(cleanDir, b4, irisRepo, v1)], { encoding: 'utf8' });
   assert.equal(rClean.status, 0, rClean.stderr);
@@ -3466,6 +3485,15 @@ test('#820 SC1: fake-root inspectIrisDistribution verifies scope, version skew, 
   assert.equal(remoteOk.iris.head, ok.iris.head);
   assert.equal(readFileSync(join(okRoot, 'Claude/projects/Project Other/note.txt'), 'utf8'), 'untouched\n');
 
+  const ssh = makeFakeAiRoot('ssh', {irisOrigin:'git@github.com:PraiseZhu/project-iris.git'});
+  assert.equal(inspectIrisDistribution(ssh).status,'ok');
+  const other = makeFakeAiRoot('other-host', {irisOrigin:'https://example.invalid/github.com/PraiseZhu/project-iris.git'});
+  for (const probe of [inspectIrisDistribution(other), JSON.parse(execFileSync(process.execPath,['-e',buildIrisInspectionScript(other)],{encoding:'utf8'}))]) {
+    assert.equal(probe.status,'origin_mismatch');
+    assert.doesNotMatch(JSON.stringify(probe),/example[.]invalid/);
+    assert.equal(Object.hasOwn(probe.workspace,'origin'),false);
+    assert.equal(Object.hasOwn(probe.iris,'origin'),false);
+  }
   // Missing Iris
   const missing = inspectIrisDistribution(makeFakeAiRoot('missing', { withIris: false }));
   assert.equal(missing.status, 'missing');
@@ -3534,4 +3562,17 @@ test('#820 SC1: fake-root inspectIrisDistribution verifies scope, version skew, 
   assert.equal(skewed.devices['m1-max'].effective_mode, 'off');
   assert.equal(skewed.devices['m2-air'].status, 'missing');
   assert.equal(skewed.alerts.length, 2);
+});
+
+test('#820 空回读与工作台版本偏差不能报对齐',()=>{
+  const head='a'.repeat(40);
+  const ok={status:'ok',compatible:true,workspace:{head},iris:{head}};
+  const old = {...ok,iris:{head,origin:'old-address'},workspace:{head,origin:'old-address'}};
+  assert.doesNotMatch(JSON.stringify(evaluateFleetIrisVersions({old})),/old-address/);
+  for(const peer of [{},null,{...ok,workspace:{}},{...ok,workspace:{head:'b'.repeat(40)}}]){
+    const result=evaluateFleetIrisVersions({first:ok,peer},{expectedWorkspaceHead:head});
+    assert.equal(result.aligned,false);
+    assert.equal(result.devices.peer.effective_mode,'off');
+    assert.equal(result.alerts.length,1);
+  }
 });

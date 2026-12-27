@@ -6,7 +6,9 @@ import { spawnSync } from 'node:child_process';
 import { doctor, resolve, expand, main, loadRelease, inspectKnowledgeCore } from './visual-context.mjs';
 import { delivery, fragment } from '../skills/approve-exec/scripts/lib/knowledge-delivery.mjs';
 import { specialtyCandidates } from '../skills/approve-exec/scripts/lib/specialty.mjs';
-import { combineExperience, toExperience } from '../skills/approve-exec/scripts/lib/experience-candidate.mjs';
+import { record } from './visual-feedback.mjs';
+import { rows } from './lib/visual-context/events.mjs';
+import { toExperience } from '../skills/approve-exec/scripts/lib/experience-candidate.mjs';
 
 // 仓库反证直接运行 node --test。无论入口如何，都不依赖或遍历真实家目录。
 const parent = process.env.RUN_MJS_FAKE_HOME || absolute('_tmp');
@@ -426,10 +428,9 @@ test('#820 SC1: 默认发布清单、缺清单 off、分阶段开关、禁用优
   assert.equal(resolve(input(),hSuggest).status,'ok');
 
   // Disable takes precedence over verified suggest and never alters existing revocations/receipts on disk
-  const receiptDir=mkdtempSync(join(sandbox,'receipts-'));
-  const revFile=join(receiptDir,'revocation.json');
-  const revBody=JSON.stringify({event_id:'rev-1',supersedes:'ev-0',status:'revoked'});
-  writeFileSync(revFile,revBody);
+  hSuggest.deliveryReceipt={verified:true,receipt_id:'rcpt',generation:'g',receiver:hSuggest.receiver,scope:hSuggest.scope};
+  const before=structuredClone(hSuggest.deliveryReceipt);
+  const callsBefore=hSuggest.calls.length;
   process.env.VISUAL_CONTEXT_DISABLE='1';
   try {
     assert.equal(doctor(hSuggest).enabled,false);
@@ -439,7 +440,10 @@ test('#820 SC1: 默认发布清单、缺清单 off、分阶段开关、禁用优
     delete process.env.VISUAL_CONTEXT_DISABLE;
   }
   assert.equal(resolve(input(),{...hSuggest,disabled:true}).status,'off');
-  assert.equal(readFileSync(revFile,'utf8'),revBody,'禁用回退不改写或回滚已有撤销记录');
+  assert.equal(hSuggest.calls.length,callsBefore);
+  assert.equal(doctor(hSuggest).capabilities.delivery_status,'confirmed');
+  assert.deepEqual(hSuggest.deliveryReceipt,before);
+
 
   // Old client reading new library (provider.schema: 2) -> safe legacy fallback, zero provider calls
   const hOldClientNewLib={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:true})};
@@ -507,9 +511,14 @@ test('#820 SC4: 四类引擎矩阵、分阶段对照、私有不提权、收件�
   assert.equal(byId.antigravity.status,'assembled');
 
   // Independent verified delivery receipt upgrades delivery_status to confirmed
-  const withReceipt=doctor({...h,deliveryReceipt:{verified:true,receipt_id:'rcpt-1',generation:'g'}});
+  const receipt={verified:true,receipt_id:'rcpt-1',generation:'g',receiver:h.receiver,scope:h.scope};
+  for(const change of [{receiver:'other'},{scope:'other'},{scope:undefined},{generation:'old'}]) {
+    assert.equal(doctor({...h,deliveryReceipt:{...receipt,...change}}).capabilities.delivery_status,'pending');
+  }
+  assert.notEqual(doctor({deliveryReceipt:receipt}).capabilities.delivery_status,'confirmed');
+  const withReceipt=doctor({...h,deliveryReceipt:receipt});
   assert.equal(withReceipt.capabilities.delivery_status,'confirmed');
-  const wrongGenReceipt=doctor({...h,deliveryReceipt:{verified:true,receipt_id:'rcpt-1',generation:'stale'}});
+  const wrongGenReceipt=doctor({...h,deliveryReceipt:{...receipt,generation:'stale'}});
   assert.equal(wrongGenReceipt.capabilities.delivery_status,'pending');
 
   // CLI doctor --json --home ... --release ... stays read-only and rejects unknown flags
@@ -520,6 +529,47 @@ test('#820 SC4: 四类引擎矩阵、分阶段对照、私有不提权、收件�
   assert.equal(cliOk.result.release.public_mode,'shadow');
   assert.equal(cliOk.result.engines.find(e=>e.id==='claude').status,'assembled');
   assert.equal(main(['doctor','--json','--unknown-flag']).code,2);
+});
+
+test('#820 doctor 不运行手工副本的脚本',()=>{
+  const root=mkdtempSync(join(sandbox,'manual-'));
+  mkdirSync(join(root,'scripts'));
+  writeFileSync(join(root,'scripts/knowledge.mjs'),"console.log(JSON.stringify({status:'ok',generation:'fake'}))");
+  const {result}=main(['doctor','--json','--iris',root]);
+  assert.equal(result.endpoint.iris.verify_status,'unavailable');
+  assert.equal(result.endpoint.iris.generation,null);
+  const git=(...args)=>{
+    const result=spawnSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=fixture@localhost',...args],
+      {env:childEnv,encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    return result.stdout.trim();
+  };
+  git('init','-q','-b','main');
+  git('add','scripts/knowledge.mjs');
+  git('commit','-qm','fixture');
+  const proof={root:realpathSync(root),head:git('rev-parse','HEAD'),status:'ok',generation:'verified'};
+  const inspect=irisVerification=>doctor({irisRoot:root,irisVerification}).endpoint.iris;
+  assert.equal(inspect(undefined).verify_status,'unavailable');
+  assert.equal(inspect({...proof,head:'old'}).verify_status,'unavailable');
+  assert.equal(inspect(proof).generation,'verified');
+  writeFileSync(join(root,'scripts/knowledge.mjs'),'// changed');
+  assert.equal(inspect(proof).verify_status,'unavailable');
+});
+
+test('#820 私有能力与实际查询共用权限和版本判定',()=>{
+  const h=context();
+  project(h);
+  h.release=makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'project'});
+  h.privateEnabled=true;
+  h.privateScope=h.scope;
+  h.privateProvider={...h.provider,scope:h.scope,capabilities:['search']};
+  assert.equal(resolve(input(1,{need:['private']}),h).status,'unavailable');
+  assert.equal(doctor(h).capabilities.private_readable,false);
+  h.privateProvider.capabilities=h.release.iris.min_capabilities;
+  assert.equal(doctor(h).capabilities.private_readable,true);
+  assert.equal(resolve(input(1,{need:['private']}),h).status,'ok');
+  h.manifest.mode='shadow';
+  assert.equal(doctor(h).capabilities.private_readable,false);
 });
 
 test('#820 SC5: 原 #741 工程试点回归不变、无 PR 纯视觉、双关零读写与三条记录隔离',()=>{
@@ -567,13 +617,27 @@ test('#820 SC5: 原 #741 工程试点回归不变、无 PR 纯视觉、双关零
   assert.equal(visOnlyRes.status,'ok');
   assert.equal(visOnlyRes.refs.length,1);
 
-  // 3. Both off -> zero reads, zero writes
-  const isoDir=mkdtempSync(join(sandbox,'both-off-'));
-  const hBothOff={...context(),release:makeRelease({public_mode:'off',private_mode:'off'})};
+  const engStore=mkdtempSync(join(sandbox,'store-eng-'));
+  const privStore=mkdtempSync(join(sandbox,'store-priv-'));
+  const pubStore=mkdtempSync(join(sandbox,'store-pub-'));
+  const publicFile=join(pubStore,'public.json');
+  const publicBody=JSON.stringify([{id:'one',summary:'公共方法'}]);
+  writeFileSync(publicFile,publicBody);
+  const hBothOff={...context(),queryRoot:pubStore,privateRoot:privStore,
+    release:makeRelease({public_mode:'off',private_mode:'off'})};
+  hBothOff.provider.root=pubStore;
+  hBothOff.privateProvider={...hBothOff.provider,root:privStore,scope:hBothOff.scope};
+  const accepted=setting=>spawnSync(process.execPath,['skills/approve-exec/scripts/evolution-note.mjs','accepted'],{
+    env:{...childEnv,APPROVE_EXEC_SPECIALTY:setting,APPROVE_EXEC_EVOLUTION_DIR:engStore,APPROVE_EXEC_SKILL_ROOT:sandbox},
+    input:JSON.stringify(engRecord),encoding:'utf8'});
+  const off=accepted('off');
+  assert.equal(off.status,0,off.stderr);
   assert.equal(delivery({...engReq,setting:'off'}),null);
   assert.equal(resolve(input(1),hBothOff).status,'off');
   assert.equal(hBothOff.calls.length,0);
-  assert.deepEqual(readdirSync(isoDir),[]);
+  assert.deepEqual(readdirSync(engStore),[]);
+  assert.deepEqual(readdirSync(privStore),[]);
+  assert.equal(readFileSync(publicFile,'utf8'),publicBody);
 
   // 4. Disabling engineering pilot never expands visual private permissions
   const hNoEngPilot={...context(),release:makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'off'})};
@@ -584,19 +648,47 @@ test('#820 SC5: 原 #741 工程试点回归不变、无 PR 纯视觉、双关零
   assert.equal(delivery({...engReq,setting:'off'}),null);
   assert.equal(resolve(input(1,{need:['private']}),hNoEngPilot).status,'denied');
 
-  // 5. Three stores (engineering candidates, private visual, public Iris) never cross-write or cross-count
-  const engStore=mkdtempSync(join(sandbox,'store-eng-'));
-  const privStore=mkdtempSync(join(sandbox,'store-priv-'));
-  const pubStore=mkdtempSync(join(sandbox,'store-pub-'));
-  writeFileSync(join(engStore,'candidates.json'),JSON.stringify([expEntry]));
-  writeFileSync(join(privStore,'private.json'),JSON.stringify([{id:'priv-1',marker:'PRIVATE_ONLY_TOKEN'}]));
-  writeFileSync(join(pubStore,'public.json'),JSON.stringify([{id:'pub-1',title:'public'}]));
-  const combined=combineExperience(expEntry,toExperience(cand,'2026-12-27'));
-  assert.equal(combined.occurrences,1);
-  assert.doesNotMatch(JSON.stringify(combined),/PRIVATE_ONLY_TOKEN/);
-  assert.deepEqual(readdirSync(engStore),['candidates.json']);
-  assert.deepEqual(readdirSync(privStore),['private.json']);
+  // 让三个真实入口使用同一组隔离目录，交错重放后再核对各库。
+  const view={version:'v',audience:'test'};
+  const feedback={local:mkdtempSync(join(sandbox,'local-')),library:privStore,
+    scope:'test',privateScope:'test',role:'coordinator',intent:'execute',allowed:true,mode:'suggest',
+    online:true,expires:Date.now()+60000,view,current:view,writer:true,write:true,read:true,atomic:true,
+    migrationVerified:true,task:'t1',family:'one',revision:'1'};
+  const {event,correction}=JSON.parse(readFileSync(new URL('../skills/video-studio/tests/fixtures/director/replay.json',import.meta.url)));
+  const search=hBothOff.provider.search;
+  hVisOnly.queryRoot=pubStore;
+  hVisOnly.provider={...hBothOff.provider,search(opts){
+    const [card]=JSON.parse(readFileSync(publicFile,'utf8'));
+    const result=search(opts);
+    result.items[0].summary=card.summary;
+    return result;
+  }};
+  for(let i=0;i<2;i++){
+    const on=accepted('workspace');
+    assert.equal(on.status,0,on.stderr);
+    assert.equal(record(event,feedback,true).library_state,'stored');
+    hVisOnly.cache.clear();
+    assert.match(resolve(input(1),hVisOnly).brief,/公共方法/);
+  }
+  const ledger=JSON.parse(readFileSync(join(engStore,'ledger.json'),'utf8'));
+  assert.equal(ledger.entries.length,1);
+  assert.equal(ledger.entries[0].fingerprint,expEntry.fingerprint);
+  assert.equal(ledger.entries[0].occurrences,1);
+  const [saved]=rows(feedback,'library');
+  assert.equal(rows(feedback,'library').length,1);
+  assert.equal(record({...event,...correction,supersedes:[saved.event_id]},feedback,true).library_state,'stored');
+  const snapshot=rows(feedback,'library');
+  assert.equal(snapshot.length,2);
+  const disabled={...hBothOff,scope:'test',privateScope:'test',privateEnabled:true,disabled:true,
+    feedback:{scope:'test',loadAuthority:()=>assert.fail('停用时读取了私库')},
+    release:makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'project'})};
+  project(disabled);
+  assert.equal(resolve(input(1,{need:['private']}),disabled).status,'off');
+  assert.deepEqual(rows(feedback,'library'),snapshot);
+  assert.deepEqual(rows(feedback,'local'),snapshot);
+  assert.deepEqual(JSON.parse(readFileSync(join(engStore,'ledger.json'),'utf8')),ledger);
   assert.deepEqual(readdirSync(pubStore),['public.json']);
+  assert.equal(readFileSync(publicFile,'utf8'),publicBody);
 });
 
 test('#820 SC6: 纯工程、纯视觉、同轮混合(<=2048B)、切换、失效、离线与公共模块故障回退恢复',()=>{

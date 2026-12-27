@@ -330,27 +330,14 @@ export function inspectEndpoint(host = {}) {
     const legacyScript = join(host.irisRoot, 'scripts/query.mjs');
     const has_knowledge = existsSync(knowledgeScript);
     const has_legacy = existsSync(legacyScript);
-    let verify_status = 'unavailable';
-    let generation = null;
-    if (has_knowledge) {
-      const env = { ...process.env };
-      if (isNonEmptyString(host.homeDir)) {
-        env.HOME = host.homeDir;
-        env.USERPROFILE = host.homeDir;
-      }
-      const proc = spawnSync(process.execPath, [knowledgeScript, 'verify', '--json'], {
-        cwd: host.irisRoot, env, encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      if (proc.status === 0) {
-        try {
-          const parsed = JSON.parse(proc.stdout);
-          verify_status = parsed.status || 'unavailable';
-          generation = parsed.generation ?? null;
-        } catch {
-          verify_status = 'unavailable';
-        }
-      }
-    }
+    // --iris 只定位副本。核验结果来自宿主独立运行的 verify，路径本身不能授权执行。
+    const proof = host.irisVerification;
+    const verified = git.is_git && !git.dirty && git.branch === 'main' && has_knowledge &&
+      proof?.status === 'ok' && proof.head === git.head && isNonEmptyString(proof.generation) &&
+      proof.root === realpathSync(host.irisRoot) && !lstatSync(host.irisRoot).isSymbolicLink() &&
+      lstatSync(join(host.irisRoot, 'scripts')).isDirectory() && lstatSync(knowledgeScript).isFile();
+    const verify_status = verified ? 'ok' : 'unavailable';
+    const generation = verified ? proof.generation : null;
     endpoint.iris = { ...git, has_knowledge, has_legacy, verify_status, generation };
   }
   return Object.keys(endpoint).length ? endpoint : null;
@@ -360,12 +347,17 @@ function deliveryStatus(host, readable) {
   const receipt = host.deliveryReceipt;
   if (isPlainObject(receipt) && receipt.verified === true && isNonEmptyString(receipt.receipt_id)) {
     const gen = host.provider?.generation ?? host.manifest?.generation;
-    if (!gen || receipt.generation === gen) return 'confirmed';
+    if ([gen, host.receiver, host.scope].every(isNonEmptyString) &&
+        receipt.generation === gen && receipt.receiver === host.receiver && receipt.scope === host.scope &&
+        (!host.manifest || host.manifest.generation === gen)) return 'confirmed';
   }
   return readable ? 'pending' : 'unavailable';
 }
 
-function privateReadable(host, evalRel, kc, compat) {
+function privateReadable(host, evalRel, kc, release, mode) {
+  if (mode !== 'active' || ![host.receiver,host.round,host.policy].every(isNonEmptyString) ||
+      !strings(host.domains) || !host.domains.includes('visual')) return false;
+  const compat = checkCompatibility(release, host, { privateRead: true });
   if (!evalRel.private_allowed || !kc.compatible || !compat.schema_ok || !compat.capabilities_ok) return false;
   if (host.privateEnabled !== true || !isNonEmptyString(host.scope) || host.privateScope !== host.scope) return false;
   const p = host.privateProvider;
@@ -373,9 +365,11 @@ function privateReadable(host, evalRel, kc, compat) {
   if (!isNonEmptyString(host.artifactRoot) || !isAbsolute(host.artifactRoot)) return false;
   try {
     const file = join(host.artifactRoot, 'visual', 'project.v1.json');
-    if (!lstatSync(file).isFile()) return false;
+    if (!lstatSync(host.artifactRoot).isDirectory() || !lstatSync(dirname(file)).isDirectory() ||
+        !lstatSync(file).isFile()) return false;
     const cfg = JSON.parse(readFileSync(file, 'utf8'));
-    return cfg.schema === 1 && cfg.scope_ref === host.scope && cfg.private_policy === 'read';
+    return cfg.schema === 1 && cfg.scope_ref === host.scope && cfg.private_policy === 'read' &&
+      [cfg.allowed_domains,cfg.locked_refs,cfg.delivery_constraints].every(strings) && cfg.allowed_domains.includes('visual');
   } catch {
     return false;
   }
@@ -444,7 +438,7 @@ export function doctor(host = {}) {
     capabilities: {
       readable: enabled && copies[0].readable,
       writable: false,
-      private_readable: privateReadable(host, evalRel, kc, compat),
+      private_readable: privateReadable(host, evalRel, kc, rel, effectiveMode),
       delivery_status: deliveryStatus(host, enabled && copies[0].readable),
       adoption,
     },
