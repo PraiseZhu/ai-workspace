@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs';
+import { join,resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { preview,record,reconcile } from './visual-feedback.mjs';
+import { rows } from './lib/visual-context/events.mjs';
+import * as core from '../skills/approve-exec/scripts/lib/knowledge-core.mjs';
+const {event} = JSON.parse(readFileSync(new URL('../skills/video-studio/tests/fixtures/director/replay.json',import.meta.url)));
+function setup(t) {
+  const parent=resolve('_tmp');
+  mkdirSync(parent,{recursive:true});
+  const root=mkdtempSync(join(parent,'events-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const view={version:'v',audience:'test'};
+  return {local:mkdtempSync(join(root,'local-')),library:mkdtempSync(join(root,'private-')),
+    scope:'test',privateScope:'test',role:'coordinator',intent:'execute',allowed:true,mode:'suggest',
+    online:true,expires:Date.now()+60000,view,current:view,writer:true,write:true,read:true,atomic:true,
+    migrationVerified:true,task:'t1',family:'one',revision:'1'};
+}
+
+test('SC1 预览、咨询、角色和跨项目拒绝均零写，默认只保留本次',t=>{
+  const h=setup(t);
+  assert.equal(preview(event,h).reason,'preview');
+  assert.equal(record(event,h).reason,'preview');
+  for (const denied of [{intent:'consult'},{role:'reviewer'},{scope:'other'},{expires:1},{current:null}])
+    assert.equal(record(event,{...h,...denied},true).reason,'denied');
+  assert.equal(record({...event,intent:'consult'},h,true).reason,'denied');
+  assert.deepEqual(readdirSync(h.local),[]);
+  assert.equal(record(event,{...h,mode:undefined},true).reason,'local_only');
+  assert.deepEqual(readdirSync(h.library),[]);
+});
+
+test('SC3/8 重试返回原归属，同键证据变化隔离，非授权端不可补账',t=>{
+  const h=setup(t);
+  const a=record(event,h,true);
+  assert.equal(a.library_state,'stored');
+  assert.equal(record({...event,retry:4,time:8},h,true).event_id,a.event_id);
+  assert.equal(rows(h,'library').length,1);
+  assert.equal(reconcile({...event,method:'timing'},h,true).reason,'unverified');
+  assert.equal(record({...event,evidence_refs:['different']},h,true).library_state,'conflict');
+  assert.equal(rows(h,'library').length,2);
+  assert.equal(record(event,{...h,writer:false},true).reason,'readonly');
+});
+
+test('SC3 拒绝链接、未核迁移、越界、只读及损坏目录',t=>{
+  const h=setup(t);
+  const link=h.local+'-link';
+  symlinkSync(h.library,link,'dir');
+  for (const library of [link,h.library+'/../x']) assert.equal(record(event,{...h,library},true).library_state,'pending');
+  assert.equal(record(event,{...h,migrationVerified:false},true).library_state,'none');
+  assert.deepEqual(readdirSync(h.library),[]);
+  chmodSync(h.library,0o500);
+  try { assert.equal(record(event,h,true).library_state,'pending'); } finally { chmodSync(h.library,0o700); }
+  assert.equal(reconcile(event,h,true).reason,'stored');
+  const dir=join(h.library,readdirSync(h.library)[0]);
+  writeFileSync(join(dir,readdirSync(dir)[0],'event.json'),'bad');
+  assert.equal(reconcile(event,h,true).reason,'pending');
+});
+
+test('SC1/7 CLI 不从输入授予权限，私有原文不进入回执和索引',t=>{
+  const h=setup(t);
+  const marker='privateMarker77';
+  const path=join(h.local,'grant');
+  writeFileSync(path,JSON.stringify(h),{mode:0o600});
+  for (const cmd of ['preview','record','reconcile']) {
+    const p=spawnSync(process.execPath,['scripts/visual-feedback.mjs',cmd,'--stdin','--json','--commit'],
+      {env:{...process.env,VISUAL_FEEDBACK_AUTHORITY:path},input:JSON.stringify({...event,prompt:marker}),encoding:'utf8'});
+    assert.equal(p.status,0,p.stderr);
+    assert.equal(JSON.parse(p.stdout).reason,cmd==='preview'?'preview':'stored');
+    assert.ok(!p.stdout.includes(marker));
+  }
+  assert.ok(!JSON.stringify(rows(h,'library')).includes(marker));
+  assert.deepEqual(readdirSync(h.library).length,1);
+});
+
+test('SC9 合并或版本函数失败时不可写',t=>{
+  const h=setup(t);
+  for (const api of [{...core,mergeEvidence:()=>false},{...core,checkView:()=>false}])
+    assert.equal(record(event,h,true,api).local_state,'none');
+  assert.deepEqual(readdirSync(h.local),[]);
+});

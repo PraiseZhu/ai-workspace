@@ -1,6 +1,7 @@
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { routeFor, strings } from './routes.mjs';
 import { bytes, checkView, combine, engineering, once } from './brief.mjs';
 
@@ -87,6 +88,16 @@ function run(input, host, page) {
   const privateRead = input.need.includes('private');
   if (privateRead && (!project || project.private_policy !== 'read' || host.privateScope !== host.scope ||
       host.privateEnabled !== true || m.mode !== 'active')) return empty('denied');
+  if (privateRead && host.feedback) {
+    if (page || host.role !== 'coordinator' || input.intent !== 'execute' ||
+        row.task === 'qc' || host.feedback.scope !== host.scope) return empty('denied');
+    const {target,loadAuthority} = host.feedback;
+    if (!['image','video'].includes(row.stage) || target?.view?.audience!==host.scope ||
+        target.conditions?.stage!==(row.stage==='image' ? 'keyframe' : 'video')) return empty('denied');
+    const { submissionAdvice } = createRequire(import.meta.url)('../../../skills/video-studio/scripts/lib/director-recall.mjs');
+    const check = submissionAdvice(target,loadAuthority,host.packageVersion);
+    return {...empty('ok',row.task,base),checks:check ? [check] : []};
+  }
   const provider = privateRead ? host.privateProvider : host.provider;
   if (!provider && (privateRead || m.mode === 'shadow')) return skip(privateRead ? 'denied' : 'shadow');
   if (!provider) return page ? empty('stale_ref') : {...unavailable(row),brief:base};
@@ -107,7 +118,7 @@ function run(input, host, page) {
   const opts = {type,stage:row.stage,query:input.terms.join(' '),facts:host.facts ?? [],budget};
   let data;
   try {
-    data = once(host.cache,provider,digest([view,'search']),() => query(provider,'search',opts));
+    data = once(privateRead ? undefined : host.cache,provider,digest([view,'search']),() => query(provider,'search',opts));
   } catch (error) {
     if (m.mode === 'shadow') return skip('shadow');
     throw error;
@@ -136,7 +147,7 @@ function run(input, host, page) {
     if (!Array.isArray(page.refs) || !page.refs.length || page.refs.length > result.refs.length ||
         !page.refs.every(r => accepted(r,type,generation) && result.refs.some(x => refKey(x) === refKey(r))) ||
         new Set(page.refs.map(refKey)).size !== page.refs.length) return empty('stale_ref');
-    const body = once(host.cache,provider,digest([view,page.refs]),() => query(provider,'read',{refs:page.refs,budget}));
+    const body = once(privateRead ? undefined : host.cache,provider,digest([view,page.refs]),() => query(provider,'read',{refs:page.refs,budget}));
     if (body?.status === 'stale_ref' || body?.status === 'unavailable') return empty(body.status);
     if (body?.schema !== 1 || body.generation !== generation || body.status !== 'ok' || bytes(body)>budget ||
         !Array.isArray(body.items) || (!body.truncated && body.items.length !== page.refs.length) || body.items.length > page.refs.length ||

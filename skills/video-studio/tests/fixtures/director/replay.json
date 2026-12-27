@@ -1,0 +1,6 @@
+{
+  "event":{"schema":1,"scope_ref":"test","task_ref":"t1","artifact_family":"one","revision":"1","phase":"completed","shot":"rain","method":"contact","change":"single","evidence_refs":["first","last"],"outcome":"pass","supersedes":[]},
+  "conditions":{"goal":"rain","risk":"contact","motivation":"escape","model":"v1","channel":"video","reference":"shoe","style":"cold","timebase":"fps24","mode":"A","stage":"video"},
+  "failure":{"phase":"blocked","outcome":"fail"},
+  "correction":{"phase":"superseded","outcome":"withdrawn"}
+}
