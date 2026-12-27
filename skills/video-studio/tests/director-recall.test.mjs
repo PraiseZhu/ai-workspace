@@ -25,9 +25,9 @@ function setup(t,stage='video') {
     online:true,expires:Date.now()+60000,view,current:view,writer:true,write:true,read:true,atomic:true,
     migrationVerified:true,task:'next',family:'next',revision:'1',origin:'next',sources:{},packageVersion:version};
   const target={conditions:{...conditions,stage},view,version};
-  function add(family,fixed=false,method='contact',facts=target.conditions) {
+  function add(family,fixed=false,method='contact',facts=target.conditions,change=fixed?'single':'none') {
     const owner={...h,task:'t'+family,family};
-    const e={...event,task_ref:owner.task,artifact_family:family,method,change:fixed?'single':'none',
+    const e={...event,task_ref:owner.task,artifact_family:family,method,change,
       evidence_refs:fixed?['first','last']:['last']};
     const result=(stage==='video'?close:record)(e,owner,true);
     assert.equal(result.library_state,'stored');
@@ -40,7 +40,7 @@ function setup(t,stage='video') {
     const receipts=fixed?[receipt(1,'fail','first'),receipt(2,'pass','last')]:[receipt(1,'pass','last')];
     const source=h.sources[result.event_id]={verified:true,singleVerified:true,method,origin:family,
       task:owner.task,family,revision:'1',conditions:facts,receipts,prompt:'privateMarker77'};
-    return {source,owner,e,revoke:()=>record({...e,...correction,supersedes:[result.event_id]},owner,true)};
+    return {source,owner,e,eventId:result.event_id,revoke:()=>record({...e,...correction,supersedes:[result.event_id]},owner,true)};
   }
   return {h,target,add,root};
 }
@@ -151,4 +151,46 @@ test('SC5 召回给负责人可追溯的只读结果，新端没有本地记录�
   assert.deepEqual(result.evidence_refs,Object.keys(h.sources).sort());
   assert.equal(a.source.method,b.source.method);
   assert.deepEqual(readdirSync(local),[]);
+});
+
+for (const change of ['random','multiple','unknown']) test('SC4/6 '+change+' 仅观察，既不凑足两片也不暂停独立依据',t=>{
+  const {h,target,add}=setup(t);
+  const a=add('a',true);
+  const extra=add('extra',false,'contact',target.conditions,change);
+  assert.equal(recallMethod(target,h).status,'candidate');
+  const b=add('b');
+  const result=recallMethod(target,h);
+  assert.equal(result.status,'reusable');
+  assert.deepEqual(result.evidence_refs,[a.eventId,b.eventId].sort());
+  extra.source.verified=false;
+  assert.equal(recallMethod(target,h).status,'paused');
+});
+
+test('SC6/7 撤销事件未填方法时仍按 supersedes 撤回原方法，重放不能复活',t=>{
+  const {h,target,add}=setup(t);
+  const a=add('a',true);
+  add('b');
+  assert.equal(recallMethod(target,h).method_id,'contact');
+  const withdrawal={...a.e,...correction,method:'none',supersedes:[a.eventId]};
+  assert.equal(close(withdrawal,a.owner,true).library_state,'stored');
+  assert.equal(close(a.e,a.owner,true).event_id,a.eventId);
+  assert.equal(recallMethod(target,h).status,'paused');
+  assert.equal(recallMethod(target,h).method_id,null);
+});
+
+test('SC6/9 宿主和授权都已更新，旧制作包不能取得新版建议',t=>{
+  const {h,target,add}=setup(t);
+  add('a',true); add('b');
+  const next=structuredClone(input);
+  next.draft.revision++;
+  const current=buildShot(next).version;
+  assert.notEqual(current,version);
+  h.packageVersion=current;
+  const dispatch=plan=>buildDispatchTemplate('make',{prompt:'保留原指令'},{
+    shot:{input:plan,recall:{...target,version:current},loadAuthority:()=>h}
+  }).message;
+  assert.match(dispatch(next),/接触与反应/);
+  const old=dispatch(input);
+  assert.match(old,/保留原指令/);
+  assert.doesNotMatch(old,/接触与反应/);
 });
