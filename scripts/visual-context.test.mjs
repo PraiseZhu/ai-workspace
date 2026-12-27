@@ -303,3 +303,36 @@ test('尚未创建产物目录只供公共查询',()=>{
   assert.equal(resolve(input(),h).status,'ok');
   assert.equal(resolve(input(1,{need:['private']}),h).status,'denied');
 });
+test('B5 公共 Iris 不可用时保留工程段、列出缺项，只允许旧入口，恢复时重查',()=>{
+  const h=context(), i=input();
+  engine(h);
+  const search=h.provider.search;
+  h.provider.build=()=>assert.fail('普通读取不得建库');
+  h.provider.search=opts=>{
+    h.calls.push(['unavailable',opts]);
+    return {schema:1,generation:null,status:'unavailable',items:[]};
+  };
+  for(const provider of [h.provider,undefined]) {
+    const a=resolve(i,{...h,provider});
+    assert.equal(a.status,'unavailable');
+    assert.deepEqual(a.missing,['Iris']);
+    assert.deepEqual(a.next_allowed,['legacy']);
+    assert.deepEqual(a.refs,[]);
+    assert.equal(a.brief,h.engineering.text);
+  }
+  h.provider.search=search;
+  const a=resolve(i,h);
+  assert.equal(a.refs.length,1);
+  assert.deepEqual(a.missing,[]);
+  assert.deepEqual(h.calls.map(c=>c[0]),['unavailable','search']);
+  h.provider.read=()=>({status:'unavailable'});
+  assert.deepEqual(expand(page(i,a),h).next_allowed,[]);
+  project(h);
+  h.privateEnabled=true;
+  h.privateScope=h.scope;
+  h.privateProvider={...h.provider,scope:h.scope,search:()=>({status:'unavailable'})};
+  const restricted=resolve(input(1,{need:['private']}),h);
+  assert.equal(restricted.status,'unavailable');
+  assert.deepEqual(restricted.next_allowed,[]);
+  assert.equal(h.calls.length,2);
+});
