@@ -356,6 +356,14 @@ export function declaredParent(body, repo) {
 }
 
 /** 首行引用里的「总 issue <owner/repo>#号」「并行组 X」与「PR 指向 <分支>」。 */
+// 正文示例不能改变查询目标。
+export function pullDeclaration(body) {
+  const line = String(body ?? '').trimStart().split(/\r?\n/, 1)[0];
+  const target = /^>\s*.*?\bPR\s+在\s+(\x60?)([\w.-]+\/[\w.-]+)\1(?=$|[\s，,。；;）)·])/i.exec(line);
+  const source = target && /从\s+(\x60?)([\w.-]+\/[\w.-]+)\1\s+提(?=$|[\s，,。；;）)·])/.exec(line.slice(target[0].length));
+  return { pr_repo: target?.[2] ?? null, source_repo: source?.[2] ?? null };
+}
+
 export function parseHeader(sections, repo) {
   const intro = sections[0]?.lines.join('\n') ?? '';
   const parent = declaredParent(intro, repo);
@@ -368,7 +376,7 @@ export function parseHeader(sections, repo) {
   let normalized = null;
   try { if (execKind !== null) normalized = normalizeExecKind(execKind); }
   catch (err) { reject(err.message); }
-  return { parent, group, base_ref: target && target !== 'main' ? target : null, exec_kind: normalized };
+  return { parent, group, ...pullDeclaration(intro), base_ref: target && target !== 'main' ? target : null, exec_kind: normalized };
 }
 
 export function pendingQuestions(text) {
@@ -595,7 +603,9 @@ export function assertRealEnv({ sections, manual, createdAt, ref, cutoff = REAL_
 export function orderInputs(body, ref) {
   const {repo} = parseIssueRef(ref);
   const sections = splitSections(body);
-  if (videoType(body,repo)) return {video:true, upstream:[], base:parseHeader(sections,repo).base_ref ?? 'main'};
+  const { pr_repo, source_repo, base_ref } = parseHeader(sections, repo);
+  const target = { base: base_ref ?? 'main', ...(pr_repo ? { pr_repo, source_repo } : {}) };
+  if (videoType(body,repo)) return {video:true, upstream:[], ...target};
   const deps = sections.filter(s=>s.heading.startsWith('依赖'));
   const text = sectionText(sections,'依赖') || '';
   if (deps.length > 1) reject('重复的依赖段');
@@ -611,5 +621,5 @@ export function orderInputs(body, ref) {
     reject('无依赖不能同时要求等待');
   if ((!upstream.length && (pending || waiting)) || clauses.some(c=>/^\s*(?:[-*]\s*)?待绑定\s*$/.test(c)))
     reject('等待项缺上游 issue 编号');
-  return {base:parseHeader(sections,repo).base_ref ?? 'main', upstream};
+  return {...target, upstream};
 }

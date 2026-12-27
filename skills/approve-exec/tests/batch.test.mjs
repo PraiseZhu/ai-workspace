@@ -546,6 +546,13 @@ test('brief --early：开工消息写明上游 PR 号、分支名、PR 保持 Dr
   const args = { root: ref(10), lead: 'lead-1', leadDevice: M3_MAX, repoDir, project: repoDir, now: NOW };
   const out = brief({ gh: ghFrom(earlyFixture()), itemRef: ref(13), early: true, ...args });
   assert.deepEqual(out.early_upstreams, [{ ref: ref(11), pr: 7, branch: 'feat/status-read' }]);
+  const external = earlyFixture({prs:[]});
+  external['api repos/'+REPO+'/issues/11'].body = childBody().replace('PR 指向 main','PR 在 team/app，从 author/fork 提');
+  external[openPullsKey().replace(REPO,'team/app')] = [{...upstreamPr,
+    head:{...upstreamPr.head, repo:{full_name:'author/fork'}, ref:'external-branch'}}];
+  const cross = brief({gh:ghFrom(external), itemRef:ref(13), early:true, ...args});
+  assert.equal(cross.early_upstreams[0].branch, 'external-branch');
+  assert.ok(cross.request.message.includes('team/app#7（来源 author/fork）'));
   for (const must of ['预开工：', '基于上游草稿', '上游变更后同步', 'PR #7', 'feat/status-read', 'PR 保持 Draft', '上游全部合入前不发「待验收」']) assert.ok(out.request.message.includes(must), must);
   assert.throws(() => brief({ gh: ghFrom(earlyFixture()), itemRef: ref(12), early: true, ...args }), /不在 early_dispatchable 里/);
   assert.throws(() => brief({ gh: ghFrom(earlyFixture({ charter: null })), itemRef: ref(13), early: true, ...args }), /不在 early_dispatchable 里/);
@@ -2485,6 +2492,7 @@ function siblingTargets(a, b, { otherRepo, file = 'README.md' } = {}) {
   const fixture = parentFixture();
   const children = fixture[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
   children.length = 2;
+  for (const repo of ['o/a', 'o/b', 'PraiseZhu/panoptes']) fixture[openPullsKey().replace(REPO, repo)] = [];
   for (const [i, issue] of children.entries()) {
     issue.body = childBody({scope: ['- `'+file+'`：改动']})
       .replace('PR 指向 main', i ? b : a) + '\n## 真实环境\n不涉及：本地\n';

@@ -146,30 +146,48 @@ def task_refs(body):
                                           strip_comments(body), re.M)]
 
 
+def task_pull(ref, fields, inputs):
+    if not inputs.get("pr_repo"):
+        return gh_view("pr", ref, fields)
+    pull = gh_view("pr", ref, fields + ",headRepository,headRepositoryOwner,author")
+    if pull.get("state") == "CLOSED":
+        return pull
+    owner = (pull.get("headRepositoryOwner") or {}).get("login")
+    name = (pull.get("headRepository") or {}).get("name")
+    author = (pull.get("author") or {}).get("login", "").lower()
+    expected = inputs.get("source_repo") or inputs["pr_repo"]
+    trusted = {os.environ.get("APPROVE_EXEC_OWNER", "PraiseZhu").lower(), "praisebuild[bot]", "app/praisebuild"}
+    if not owner or not name or f"{owner}/{name}".lower() != expected.lower() or author not in trusted:
+        fail(f"{ref} 来源仓或作者不符")
+    return pull
+
+
 def resolve_upstream(ref):
     repo, num = parse_ref(ref, "上游")
     issue = gh_view("issue", ref, "body,state,stateReason")
     if issue.get("stateReason") == "NOT_PLANNED":
         fail(f"上游 {ref} 已撤回")
-    base = order_inputs(issue["body"], ref)["base"]
+    inputs = order_inputs(issue["body"], ref)
+    base = inputs["base"]
+    target = inputs.get("pr_repo", repo)
     try:
         raw = run_gh(["api", f"repos/{repo}/issues/{num}/timeline?per_page=100",
                       "--paginate", "--slurp"], check=True).stdout
         events = [event for page in json.loads(raw) for event in page]
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         fail(f"读不到 {ref} 的 PR 关联")
-    # 时间线可能多次引用同一 PR。只认同仓、当前正文明确归属该任务的有效 PR。
+    # 时间线可能多次引用同一 PR。只认目标仓、当前正文明确归属该任务的有效 PR。
     numbers = set()
     for event in events:
         source = (event.get("source") or {}).get("issue") or {}
-        if not source.get("pull_request") or source.get("repository_url", "").lower() != "https://api.github.com/repos/"+repo.lower():
+        if not source.get("pull_request") or source.get("repository_url", "").lower() != "https://api.github.com/repos/"+target.lower():
             continue
         if task_refs(source.get("body") or "") == [ref.lower()]:
             numbers.add(source["number"])
     active = []
     for number in numbers:
-        pr = f"{repo}#{number}"
-        info = gh_view("pr", pr, "number,state,body,baseRefName,headRefOid,mergeCommit")
+        pr = f"{target}#{number}"
+        info = task_pull(pr, "number,state,body,baseRefName,headRefOid,mergeCommit", inputs)
         if info["state"] == "CLOSED":
             continue
         if info["number"] != number or task_refs(info["body"]) != [ref.lower()] or info["baseRefName"] != base:
@@ -560,9 +578,9 @@ def refresh(ref, body_path, evidence_path, issue_file=None, pr_ref=None):
             changed |= reset_order
     if pr_ref:
         repo, number = parse_ref(pr_ref, "当前 PR")
-        if issue_file or repo.lower() != ref.split("#")[0].lower():
+        if issue_file or repo.lower() != inputs.get("pr_repo", ref.split("#")[0]).lower():
             fail("--pr 须在线核对同仓 PR")
-        current = gh_view("pr", pr_ref, "number,body,baseRefName,headRefOid,state")
+        current = task_pull(pr_ref, "number,body,baseRefName,headRefOid,state", inputs)
         if (current.get("state") != "OPEN" or current.get("number") != int(number)
                 or task_refs(current["body"]) != [ref.lower()]
                 or current.get("baseRefName") != order_inputs(issue, ref)["base"]):
@@ -894,15 +912,21 @@ def check(args):
         inputs = order_inputs(issue, issue_ref)
         extended = not inputs.get("video") and (inputs["upstream"] or "## 分工与交接" in issue or needs_order(issue_ref.split("#")[0]))
         fields = "body,createdAt" if stage == "ready" else "body"
+        if src.split("#")[0].lower() != inputs.get("pr_repo", issue_ref.split("#")[0]).lower():
+            fail("当前 PR 的目标仓或目标分支不符")
         if extended and not issue_file:
-            pr_info = {}
-            current_issue, history = revision_history(issue_ref, src, pr_info)
+            if inputs.get("pr_repo"):
+                current_issue, history = revision_history(issue_ref)
+                pr_info = task_pull(src, fields + ",baseRefName,headRefOid,isDraft", inputs)
+            else:
+                pr_info = {}
+                current_issue, history = revision_history(issue_ref, src, pr_info)
             if current_issue.replace("\r\n", "\n") != issue.replace("\r\n", "\n"):
                 fail("读取期间任务正文已变化，请按原流程重新核对")
             _, source = basis_changes(issue_ref, history, select_issue_sc_tokens(issue))
         else:
-            pr_info = gh_view("pr", src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""))
-        if src.split("#")[0].lower() != issue_ref.split("#")[0].lower() or (extended and pr_info.get("baseRefName") != inputs["base"]):
+            pr_info = task_pull(src, fields + (",baseRefName,headRefOid,isDraft" if extended else ""), inputs)
+        if extended and pr_info.get("baseRefName") != inputs["base"]:
             fail("当前 PR 的目标仓或目标分支不符")
         body = (pr_info.get("body") or "").replace("\r\n", "\n")
         # 旧单保留原查询协议。遇到自检戳再取同一份正文和提交，防止两次读取间正文已换。

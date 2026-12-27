@@ -2632,6 +2632,7 @@ test('#233 SC3：check-pr --stage merge 与 accept.mjs auditMergedPrs 对同一�
       const key = args.join(' ');
       if (key === 'api user --jq .login') return 'PraiseZhu';
       if (key === `api repos/${repo}/pulls/${pr}`) return { head: { sha: currentHead }, state: 'open', draft: false, merged: false, body: '' };
+      if (key === `api repos/${repo}/issues/11`) return { body: '> 独立 issue' };
       if (key.startsWith(`api repos/${repo}/issues/11/comments`)) return comments;
       throw new Error(`unexpected gh call: ${key}`);
     };
@@ -2738,6 +2739,7 @@ test('#238 SC2：accept.mjs 事后核查与 check-pr --stage merge 对新 Mivo �
       if (key === `api repos/${tc.repo}/pulls/${pr}`) {
         return { head: { sha: currentHead }, base: { ref: 'main' }, state: 'open', draft: false, merged: false, labels: tc.labels, body: '' };
       }
+      if (key === `api repos/${tc.repo}/issues/11`) return { body: '> 独立 issue' };
       if (key.startsWith(`api repos/${tc.repo}/issues/11/comments`)) return comments;
       if (key === `api repos/${tc.repo}/commits/${currentHead}/check-runs?per_page=100&page=1`) {
         return { total_count: tc.checkRuns.length, check_runs: tc.checkRuns };
