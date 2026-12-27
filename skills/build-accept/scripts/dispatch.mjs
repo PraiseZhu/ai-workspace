@@ -30,7 +30,7 @@ import {
   readPrFileEntries,
   readRoot,
 } from '../../approve-exec/scripts/lib/github.mjs';
-import { declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
+import { pullDeclaration, declaredParent, parseDeps, parseIssueRef, sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { authorizationFromBody, read as readCharterApi, selectCharter } from '../../approve-exec/scripts/charter.mjs';
 import { batchStatus, confirmedMerged } from '../../approve-exec/scripts/batch.mjs';
@@ -548,6 +548,12 @@ export function selectCandidates(
           ? `batch.mjs status 返回失败：${statusRes?.error ?? 'ok=false'}`
           : 'batch.mjs status 缺少 items 数组',
       });
+      continue;
+    }
+    const outside = [pullDeclaration(item.body).pr_repo, ...statusItems.map(it => it?.pr_repo)]
+      .find(target => target && !isAllowedRepo(target));
+    if (outside) {
+      excluded.push({ ref, title, reason: 'repo_excluded', detail: '声明的 PR 仓不在常设授权范围内（' + outside + '）' });
       continue;
     }
     const existing = statusItems.some(it => ['needs_owner', 'in_progress'].includes(it?.state));
@@ -1649,7 +1655,7 @@ export function defaultGhFactory(authorOwner = DEFAULT_OWNER, { retry } = {}) {
   return (targetOwner = authorOwner) => {
     const key = String(targetOwner ?? authorOwner).toLowerCase();
     if (!cache.has(key)) {
-      const gh = ghRunner(null, { owner: targetOwner ?? authorOwner, timeout: () => 30_000, retry });
+      const gh = ghRunner(null, { externalPullReads: true, owner: targetOwner ?? authorOwner, timeout: () => 30_000, retry });
       // 评论可信人类作者始终是任务发起人（如 PraiseZhu），不因组织仓（如 xindong）覆盖 __login。
       gh.__login = authorOwner;
       cache.set(key, gh);
@@ -1742,7 +1748,7 @@ export function runDispatch({
   };
   const readBatchStatusFn = (ref) => {
     const repoOwner = parseIssueRef(ref).repo.split('/')[0];
-    return batchStatus({ gh: ghByOwner(repoOwner), issueRef: ref });
+    return batchStatus({ gh: ghByOwner(repoOwner), issueRef: ref, allowPullRepo: isAllowedRepo });
   };
 
   const explicitlyApproved = new Set();

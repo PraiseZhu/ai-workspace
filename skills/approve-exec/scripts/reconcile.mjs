@@ -16,14 +16,14 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isMain, nowIso, parseArgs, writeJsonAtomic } from './lib/common.mjs';
 import { declaredParent, evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
-import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, readComments, readIssue, readIssueComments } from './lib/github.mjs';
+import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, isPullRead, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
 import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
-import { BatchError, draftVersion, upstreamReview, selectDepStatus, selectOpenTaskPrs, batchStatus, mergeDependencyBlockers } from './batch.mjs';
+import * as batch from './batch.mjs';
 
 export class ReconcileError extends Error {}
 const reject = (msg) => { throw new ReconcileError(msg); };
@@ -292,14 +292,20 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         }
         const pending = [], reviews = [], problems = [], updates = [];
         const open = new Map();
-        const pulls = r => {
-          if (!open.has(r)) open.set(r, selectOpenTaskPrs(memoGh, r));
+        const pulls = (r, options) => {
+          if (!open.has(r)) open.set(r, batch.selectOpenTaskPrs(memoGh, r, options));
           return open.get(r);
         };
         for (const dep of required) {
-          const status = selectDepStatus(memoGh, dep, pulls, deps.completed);
+          const status = batch.selectDepStatus(memoGh, dep, pulls, deps.completed);
           if (!status.ok) {
-            const rows = pulls(parseIssueRef(dep).repo)[dep] ?? [];
+            const upstream = parseIssueRef(dep);
+            const upstreamTask = readIssue(memoGh, upstream.repo, upstream.number);
+            const { prs: rows, declared, mismatch } = batch.taskPulls(dep, upstreamTask, pulls, ghAuthors(memoGh));
+            if (mismatch) {
+              problems.push(dep + ' 草稿来源或分支变化，请核实');
+              continue;
+            }
             const original = assigned.drafts?.find(d => d.ref === dep);
             const [pull] = rows;
             if (status.reason !== 'open' || rows.length > 1 || (original && original.pr !== pull?.number)) {
@@ -308,16 +314,16 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
               problems.push(dep + ' 原草稿不可用');
             } else {
               pending.push(dep);
-              if (pull && assigned.drafts && draftVersion(pull) !== original?.version) {
+              if (pull && assigned.drafts && batch.draftVersion(pull) !== original?.version) {
                 if (!pull.author || !authorAllowed(pull.author, ghAuthors(memoGh)) ||
-                    pull.sourceRepo?.toLowerCase() !== repo.toLowerCase() || !pull.branch || !pull.head ||
+                    (!declared && pull.sourceRepo?.toLowerCase() !== repo.toLowerCase()) || !pull.branch || !pull.head ||
                     pull.base !== base) problems.push(dep + ' 草稿来源或分支变化，请核实');
-                else updates.push({dep,pr:pull.number,version:draftVersion(pull)});
+                else updates.push({dep,pr:pull.number,version:batch.draftVersion(pull)});
               }
             }
             continue;
           }
-          const review = upstreamReview(memoGh, [dep], child.events, child.pr?.head, child.pr?.number);
+          const review = batch.upstreamReview(memoGh, [dep], child.events, child.pr?.head, child.pr?.number);
           if (!review?.head) problems.push(dep + ' 无法核实实际合入或当前分支');
           else reviews.push(...review.reviews);
         }
@@ -376,14 +382,14 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         const { hard, after, completed } = parseDeps(sectionText(sections, '依赖'), repo, child.ref);
         const includeAfter = Boolean(facts.charter?.early_start && facts.charter.conflict.same_file === 'serial');
         const required = includeAfter ? [...hard, ...after] : hard;
-        const blockers = mergeDependencyBlockers({
+        const blockers = batch.mergeDependencyBlockers({
           gh: memoGh, repo, number: issueNumber, body: '', taskRef: child.ref, taskBody, cache: dependencyCache, includeAfter,
         });
         if (blockers.length > 0) {
           child.deps = { ready: false, blockers, last_merged_at: null };
           if (facts.charter?.early_start && !child.ui_confirm) {
             // 检查未完成时 gh pr checks 会非零退出，只影响对应的预开工资格。
-            earlyStatus ??= batchStatus({ gh, issueRef: rootRef, owner: online?.login });
+            earlyStatus ??= batch.batchStatus({ gh, issueRef: rootRef, owner: online?.login });
             const item = earlyStatus.items.find(i => i.ref === child.ref);
             const heads = item?.early_upstreams?.map(u => u.head);
             if (earlyStatus.dispatch_budget > 0 && heads?.length && heads.every(Boolean)) {
@@ -430,7 +436,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         continue;
       }
       const task = readIssue(activeGh, repo, issueNumber);
-      pr.merge_blockers = mergeDependencyBlockers({ gh: memoGh, repo, number: pr.number, body: live.body, taskRef: child.ref, taskBody: task.body, cache: dependencyCache });
+      pr.merge_blockers = batch.mergeDependencyBlockers({ gh: memoGh, repo, number: pr.number, body: live.body, taskRef: child.ref, taskBody: task.body, cache: dependencyCache });
       if (route === 'partner') {
         pr.auto_queued = Boolean(pr.label_at) && isMivoAutoQueued({
           repo, number: pr.number, base: pr.base, body: live.body, author: live.user?.login,
@@ -450,7 +456,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         pr.checks_green = checksGreen(activeGh, repo, pr.head, readCheckRuns);
       }
     } catch (error) {
-      const syntaxError = error instanceof PlanError || (error instanceof BatchError && /合并顺序/.test(error.message));
+      const syntaxError = error instanceof PlanError || (error instanceof batch.BatchError && /合并顺序/.test(error.message));
       if (online && !syntaxError) throw error;
       pr.merge_blockers = [`无法确认合并条件：${error.message}`];
     }
@@ -746,6 +752,18 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
 
 // cli
 
+// 搜索只覆盖已配置的安装。外仓只为声明的 PR 查询临时分配额度，不进入搜索列表。
+export function searchReader({ installationOwner, installationOwners, budgets, failures, externalBudget }) {
+  return command => {
+    const target = installationOwner ? githubOwner(command, installationOwner) : null;
+    const match = installationOwners.find(candidate => candidate?.toLowerCase() === target?.toLowerCase());
+    if (target && !match && isPullRead(command)) return externalBudget(target).gh(command);
+    const selected = budgets.get(match ?? target);
+    if (!selected) reject(failures.get(match ?? target) ?? `对账未配置 owner ${target} 的安装额度`);
+    return selected.gh(command);
+  };
+}
+
 export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const fixture = typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null;
@@ -782,7 +800,7 @@ export function main(argv = process.argv.slice(2)) {
       for (const installationOwner of installationOwners) {
         let remaining = Infinity;
         const { gh, calls } = countGhCalls(ghRunner(fixture, {
-          timeout,
+          externalPullReads: true, timeout,
           ...(installationOwner ? { owner: installationOwner } : {}),
           onCoreRemaining: (value) => { remaining = value; },
         }));
@@ -794,19 +812,27 @@ export function main(argv = process.argv.slice(2)) {
         }
       }
       const rateLimits = [];
+      const external = new Map();
+      const externalBudget = owner => {
+        const key = owner.toLowerCase();
+        if (!external.has(key)) {
+          if (performance.now() >= deadline) reject('本轮 GitHub 读取已到 520 秒上限');
+          let remaining = Infinity;
+          const { gh, calls } = countGhCalls(ghRunner(null, {
+            owner, timeout, externalBudget: true, onCoreRemaining: value => { remaining = value; },
+          }));
+          installationCalls.push(calls);
+          external.set(key, installationBudget(gh, calls, deadline, () => remaining));
+        }
+        return external.get(key);
+      };
       for (const [installationOwner, budget] of budgets) {
         if (budget.quota) {
           rateLimits.push(installationOwner ? { owner: installationOwner, ...budget.quota } : budget.quota);
           result.skipped.push({ owner: installationOwner ?? budget.login, reason: `安装额度低于 ${CORE_THRESHOLD}，跳过该安装覆盖的仓` });
           continue;
         }
-        const gh = (command) => {
-          const target = installationOwner ? githubOwner(command, installationOwner) : null;
-          const match = installationOwners.find((candidate) => candidate?.toLowerCase() === target?.toLowerCase());
-          const selected = budgets.get(match ?? target);
-          if (!selected) reject(failures.get(match ?? target) ?? `对账未配置 owner ${target} 的安装额度`);
-          return selected.gh(command);
-        };
+        const gh = searchReader({ installationOwner, installationOwners, budgets, failures, externalBudget });
         try {
           const stateDir = process.env.APPROVE_EXEC_STATE_DIR || join(homedir(), '.claude', 'state', 'approve-exec');
           const run = reconcileSearch({
@@ -851,7 +877,7 @@ export function main(argv = process.argv.slice(2)) {
       const charter = typeof args.charter === 'string' ? toCharter(JSON.parse(readFileSync(args.charter, 'utf8'))) : undefined;
       facts = toFacts(data, args.at, { charter });
     } else if (typeof args.root === 'string') {
-      facts = readFacts({ gh: ghRunner(fixture, { owner: typeof args.owner === 'string' ? args.owner : undefined }), rootRef: args.root, now });
+      facts = readFacts({ gh: ghRunner(fixture, { externalPullReads: true, owner: typeof args.owner === 'string' ? args.owner : undefined }), rootRef: args.root, now });
     } else reject('要填 --root <owner/repo#号>、--replay <回放文件> --at <ISO> 或 --roots-from-search');
     const out = args.report === true ? { ok: true, root: facts.root, markdown: toReport(facts).markdown } : reconcile(facts);
     process.stdout.write(`${JSON.stringify(out)}\n`);

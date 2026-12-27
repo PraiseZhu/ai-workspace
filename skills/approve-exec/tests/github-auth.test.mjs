@@ -32,6 +32,7 @@ test('ghRunner 给每次 gh 调用注入 App GH_TOKEN 并移除其他令牌环�
     `printf '%s|' "$GH_TOKEN" >> "${seen}"`,
     'case "$1 $2" in',
     '  "pr checks") echo \'[{"name":"ci","bucket":"pass"}]\' ;;',
+    '  "api repos/PraiseZhu/demo/issues/6") echo "{}" ;;',
     '  "api repos/PraiseZhu/demo/issues/6/comments?per_page=100&page=1") echo "[]" ;;',
     '  "api repos/PraiseZhu/demo/pulls/5/files?per_page=100&page=1") echo \'[{"filename":"guide.md"}]\' ;;',
     '  "api repos/PraiseZhu/demo/pulls/5") if [ "$#" -gt 2 ]; then echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; else echo \'{"state":"open","draft":false}\' ; fi ;;',
@@ -57,7 +58,10 @@ test('ghRunner 给每次 gh 调用注入 App GH_TOKEN 并移除其他令牌环�
     assert.equal(check.status, 0, check.stderr || check.stdout);
     const wait = run('../scripts/pr-watch/wait-check.mjs', ['--repo', 'PraiseZhu/demo', '--pr', '5', '--check', 'ci', '--timeout-min', '0']);
     assert.equal(wait.status, 0, wait.stderr);
-    assert.equal(readFileSync(seen, 'utf8'), 'app-token|'.repeat(9));
+    assert.equal(readFileSync(seen, 'utf8'), 'app-token|'.repeat(10));
+    // PR 仓有安装时也不能把它的身份固定给另一组织的任务读取。
+    writeFileSync(join(bin, 'bash'), script.split('\n')[0] + '\ntest -z "${GH_TOKEN+x}" && test -z "${GITHUB_TOKEN+x}"\n');
+    assert.equal(runBodyReadyCheck('PraiseZhu/demo#5','team/tasks#6').ok, true);
   } finally {
     process.env.PATH = old.PATH;
     if (old.GH === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = old.GH;

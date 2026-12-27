@@ -1,7 +1,7 @@
 // @ts-check
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { ghAppEnv } from './github.mjs';
+import { ghAppEnv, ghEnvFor } from './github.mjs';
 
 export const TEST_GLOBS = ['**/*.test.*', '**/__tests__/**', 'tests/**', '**/fixtures/**'];
 export const DOC_GLOBS = ['**/*.md', 'docs/**'];
@@ -126,7 +126,7 @@ export function filterRecheckOwnFiles({ comparedFiles, prOwnFiles, acceptedBaseF
 // github
 
 /** `gh pr checks` 在有失败或进行中时退出码非 0，没有必需检查时退出码 1 且只打印一句话；这里都要拿到原样结果。 */
-export function ghChecksRunner(fixturePath) {
+export function ghChecksRunner(fixturePath, issueOwner = null) {
   if (fixturePath) {
     return (args) => {
       const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
@@ -139,7 +139,8 @@ export function ghChecksRunner(fixturePath) {
     const repoIndex = args.indexOf('--repo');
     const owner = args[repoIndex + 1]?.split('/')[0];
     if (repoIndex < 0 || !owner) throw new Error('PR 检查缺少 --repo owner/repo');
-    const env = ghAppEnv(owner);
+    const external = issueOwner && owner.toLowerCase() !== issueOwner.toLowerCase();
+    const env = external && args[0] === 'pr' && args[1] === 'checks' ? ghEnvFor(owner) : ghAppEnv(owner);
     try {
       return { status: 0, stdout: execFileSync('gh', args, {
         encoding: 'utf8',
