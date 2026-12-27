@@ -14,7 +14,7 @@ const SYNTH_KIT = {
   channels: ['mivo-9', 'mj-web-9'],
 };
 
-function makeStandingFixture(t, { kit = SYNTH_KIT, usedTasks = 57, bindViaCast = true, recordStandingAuth = true } = {}) {
+function makeStandingFixture(t, { kit = SYNTH_KIT, usedTasks = 57, bindViaCast = true, requireG3 = false, recordStandingAuth = true } = {}) {
   const tmp = createTempEnv('vs-standing-');
   t.after(tmp.cleanup);
   const signing = createTestSigningEnv(tmp.root, tmp.env);
@@ -30,6 +30,7 @@ function makeStandingFixture(t, { kit = SYNTH_KIT, usedTasks = 57, bindViaCast =
     { pattern: 'characters/**', services: ['mivo'] },
     { pattern: 'edit/delivery*', services: ['google-drive'], requires_gate: 'g3' },
   ];
+  if (requireG3) film.egress_allowlist[1].requires_gate = 'g3';
   if (!bindViaCast && kit) {
     film.style = { ...film.style, kit };
   }
@@ -516,4 +517,34 @@ test('预审回归：撤回后禁复用旧意图、意图改口失效、外传�
     const afterClose = run(['standing', 'check', '--channel', 'mj-web', '--assets', ...assets, '--tasks', '1']);
     assert.equal(afterClose.status, 0, afterClose.stdout + afterClose.stderr);
   }
+});
+
+for (const status of ['用户改了', '用户不要了']) {
+  test(status + '后补记已做，不能恢复原授权或重新登记旧意图', t => {
+    const { run } = makeStandingFixture(t);
+    const answer = ['intent', 'answer', '--id', 'auth-1', '--status'];
+    assert.equal(run([...answer, status, '--quote', '不再授权', '--message', 'stop']).status, 0);
+    assert.equal(run([...answer, '已做', '--evidence', 'characters/illustrations/sheet-a.png']).status, 0);
+    const result = run(['standing', 'check', '--channel', 'mivo', '--tasks', '1']);
+    assert.equal(result.status, 2, result.stdout);
+    assert.equal(run(['standing', 'record', '--intent', 'auth-1']).status, 2);
+  });
+}
+
+test('g1 签零张不能退回开拍前额度', t => {
+  const { run, filmDir, signing } = makeStandingFixture(t);
+  grantSignedBudget(filmDir, signing, { gate: 'g1', images: 0, videos: 2, videoSec: 10 });
+  const result = run(['standing', 'check', '--channel', 'mivo', '--tasks', '1']);
+  assert.equal(result.status, 2, result.stdout);
+  assert.equal(result.data.category, '超额');
+  assert.equal(result.data.budget.limit, 0);
+});
+
+test('g3 只批准本机归档，即使签名覆盖素材也不准外传', t => {
+  const { run, filmDir, signing } = makeStandingFixture(t, { requireG3: true });
+  const asset = 'characters/illustrations/sheet-a.png';
+  signGate(signing, filmDir, 'g3', [asset, writeFixturePreview(filmDir)], { archive: 'local' });
+  const result = run(['standing', 'check', '--channel', 'mivo', '--assets', asset, '--tasks', '1']);
+  assert.equal(result.status, 2, result.stdout);
+  assert.equal(result.data.issues[0].code, 'LOCAL_ONLY');
 });

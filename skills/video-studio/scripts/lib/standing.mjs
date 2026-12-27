@@ -101,6 +101,21 @@ function wasIntentUsedBeforeIndex(entries, intentId, beforeIndex) {
   return false;
 }
 
+// listIntents 校验整条链，但只展示最后一次答复。补交证据不能撤销用户的改口。
+function standingIntents(dir) {
+  const items = listIntents(dir);
+  if (!items.length) return items;
+  const history = readFileSync(checkedFile(dir, 'intent/ledger.jsonl'), 'utf8');
+  const invalidated = new Map();
+  for (const line of history.trimEnd().split('\n')) {
+    const row = JSON.parse(line);
+    if (row.type === 'answer' && ['用户改了', '用户不要了'].includes(row.status)) {
+      invalidated.set(row.id, row);
+    }
+  }
+  return items.map(item => ({ ...item, answer: invalidated.get(item.id) ?? item.answer }));
+}
+
 export function recordStanding(filmDir, { intent, at = new Date().toISOString() } = {}) {
   if (!filled(intent)) {
     throw new VsError(EXIT_CODES.ERROR, 'BAD_STANDING_ARGS', 'standing record 需要 --intent <意图编号>');
@@ -109,7 +124,7 @@ export function recordStanding(filmDir, { intent, at = new Date().toISOString() 
     throw new VsError(EXIT_CODES.ERROR, 'BAD_STANDING_ARGS', '--at 需要有效 ISO 时间');
   }
   const dir = checkedDirectory(filmDir);
-  const items = listIntents(dir);
+  const items = standingIntents(dir);
   const target = items.find((item) => item.id === intent.trim());
   if (!target) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INTENT_NOT_FOUND', `意图清单中找不到编号 ${intent.trim()}`);
@@ -476,6 +491,15 @@ function checkStandingEgress(dir, assets, service, { env, configPath, pubPath })
           checkScope: requiredGate === 'g3',
         });
         if (requiredGate === 'g3') {
+          if (gateRes.payload.archive === 'local') {
+            issues.push({
+              category: STANDING_CATEGORIES.NEW_EGRESS_ASSET,
+              code: 'LOCAL_ONLY',
+              missing: normAsset,
+              message: '关卡 3 只批准本机归档，未批准外传',
+            });
+            continue;
+          }
           const covered = new Set((gateRes.payload?.files || []).map((f) => f.path));
           if (!covered.has(normAsset)) {
             issues.push({
@@ -529,7 +553,8 @@ function checkStandingBudget(dir, tasks, { env, configPath, pubPath }) {
         issue: null,
       };
     }
-    if (balance.approved.images > 0) {
+    // g1 的零额度也是明确限制。仅追加 pre_tasks 仍按开拍前额度计算。
+    if (balance.approved.images > 0 || balance.verified_approvals.some(item => item.gate === 'g1')) {
       const budget = {
         mode: 'signed-budget',
         used: balance.used.images,
@@ -809,7 +834,7 @@ export function checkStanding(
     } else {
       let intentItems;
       try {
-        intentItems = listIntents(dir);
+        intentItems = standingIntents(dir);
       } catch (err) {
         issues.push({
           category: STANDING_CATEGORIES.MISSING_BASIS,
