@@ -80,6 +80,31 @@ async function register() {
     assert.deepEqual(plan(x).reasons, ['dependency']);
   });
 
+  test('SC2 SC4 B12 reject noncanonical target aliases before scheduling', () => {
+    const x = sample(['migration', 'ops']);
+    const [move, sync] = x.profile.stages;
+    Object.assign(move, { target: 'independent', requested: 'one' });
+    Object.assign(sync, { target: 'prod/api', requested: 'two' });
+    x.capacity.busy = ['prod/api', 'other'];
+    const preview = () => run(['--permission', '--allow-fs-read=*', local('../cli.mjs'),
+      'preview', '--input', '-'], JSON.stringify(x));
+    assert.equal(preview().status, 2);
+    for (const alias of ['prod//api', 'prod/./api', 'prod/../other', 'prod/api/']) {
+      sync.target = alias;
+      const result = preview();
+      assert.equal(result.status, 1, alias + ' ' + result.stdout);
+      assert.equal(result.stdout, '');
+      const release = sample(['release']);
+      release.profile.stages[0].target = 'store';
+      evidence(release);
+      for (const row of [release.profile.paths[0], release.capacity.receipts[0]]) {
+        row.target = alias;
+        assert.throws(() => plan(release), /invalid-input/);
+        row.target = 'store';
+      }
+    }
+  });
+
   test('SC1 B13 only replay changed combinations before release', () => {
     const x = sample(['release']);
     x.profile.stages[0].target = 'store';

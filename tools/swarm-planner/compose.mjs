@@ -5,15 +5,16 @@ import { flows, independent, requireValid, selectTeam, validateTeam } from './pr
 
 const dimensions = ['head', 'client', 'service', 'data', 'channel', 'flags', 'environment'];
 const validScope = value => identifier(value) && value.split('/').every(p => p && p !== '.' && p !== '..');
+const validTarget = row => record(row) && (!('target' in row) || validScope(row.target));
 const overlap = (a, b) => a.some(x => b.some(y => scopesOverlap(x, y)));
 
 function verify(paths, receipts) {
   requireValid(Array.isArray(paths) && Array.isArray(receipts) &&
+    paths.every(validTarget) && receipts.every(validTarget) &&
     list(paths.map(p => p.id)) && list(receipts.map(r => r.id)));
   return paths.map(path => {
     requireValid(dimensions.every(key => identifier(path[key])) && typeof path.physical === 'boolean');
     const receipt = receipts.find(r => r.id === path.id);
-    requireValid(!('target' in path) || identifier(path.target));
     const missing = dimensions.filter(key => receipt?.[key] !== path[key]);
     if (path.target !== receipt?.target) missing.push('target');
     if (receipt?.passed !== true) missing.push('result');
@@ -29,7 +30,7 @@ function prepare(input, capacity, missing) {
   const { id, role, dependsOn, writes, resources, deviceNeeds } = input;
   requireValid(identifier(id) && Object.hasOwn(flows, role) && list(dependsOn) &&
     list(writes, validScope) && list(resources, validScope) && list(deviceNeeds) &&
-    ['requested', 'confirmedDefault', 'target'].every(k => !(k in input) || identifier(input[k])));
+    validTarget(input) && ['requested', 'confirmedDefault'].every(k => !(k in input) || identifier(input[k])));
   requireValid(Object.keys(input).every(k => ['id', 'role', 'dependsOn', 'writes', 'resources',
     'deviceNeeds', 'requested', 'confirmedDefault', 'target'].includes(k)));
   const [team, source] = selectTeam(input, capacity.teams);
