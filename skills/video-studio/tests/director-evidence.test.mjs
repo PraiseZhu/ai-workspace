@@ -28,10 +28,15 @@ test('回调冲突隔离，跨项目编号互不抵消，撤销后重放不复�
 });
 
 test('同源衍生不增加独立片数，首败后过按尝试序号而非回调到达顺序', () => {
-  const variants = ['复制', '改名', '拆镜', '并镜', '裁切', '竖版'].map(event_id => ({ ...v, event_id }));
+  const variants = ['复制', '改名', '拆镜', '并镜', '裁切', '竖版'].map(event_id => ({
+    ...v, event_id, output_ref: 'clip-' + event_id,
+    report: { ...v.report, ref: 'report-' + event_id, output_ref: 'clip-' + event_id },
+  }));
   const result = assessEvidence([v, ...variants, { ...v, event_id: 'b', shot_family: 'b' }]);
   assert.equal(result.eligible_count, 2);
   assert.equal(result.film_count, 1);
+  const opposite = { ...v, event_id: 'opposite', intent: 'fail', report: { ...v.report, result: 'fail' } };
+  assert.equal(assessEvidence([...variants, opposite]).excluded_by_reason.conflict, 1);
   const fail = { ...v, intent: 'fail', report: { ...v.report, result: 'fail' } };
   const retry = { ...v, event_id: 'retry', attempt: 2 };
   const [source] = assessEvidence([retry, fail, retry]).eligible;

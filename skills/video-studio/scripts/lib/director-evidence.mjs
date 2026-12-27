@@ -64,15 +64,19 @@ export function assessEvidence(receipts, { stage = 'video' } = {}) {
       const attempts = events.sort((a, b) => a.attempt - b.attempt);
       const first = attempts[0], last = attempts.at(-1);
       const withdrawn = attempts.find(e => ['revoked', 'cancelled', 'superseded'].includes(e.status));
-      const ambiguous = attempts.some((e, i) => i && e.attempt === attempts[i - 1].attempt &&
-        !isDeepStrictEqual({ ...e, event_id: null }, { ...attempts[i - 1], event_id: null }));
+      // 同一次尝试可有多份裁切产出和各自的报告。逐件核对引用，只比较归因事实。
+      const ambiguous = attempts.some((e, i) => {
+        const prev = attempts[i - 1];
+        return prev && e.attempt === prev.attempt && (e.revision !== prev.revision ||
+          e.mode !== prev.mode || e.intent !== prev.intent || e.report?.result !== prev.report?.result);
+      });
       let reason = withdrawn?.status;
       if (blocked.has(key) || ambiguous) reason = 'conflict';
       if (!reason && first.attempt !== 1) reason = 'missing_first';
       reason ??= attempts.map(e => gap(e, false)).find(Boolean);
       // 首败即使没有获接受的终剪也进入首轮分母，仍不能作为成功来源推广。
       if (!reason && failedCuts.has(JSON.stringify([last.artifact_family, last.revision]))) reason = 'assembly_failed';
-      reason ??= gap(last, true);
+      reason ??= attempts.filter(e => e.attempt === last.attempt).map(e => gap(e, true)).find(Boolean);
       if (reason && ['failed_result', 'assembly_failed', 'final_cut', 'acceptance'].includes(reason) &&
           first.report.result === 'fail') {
         failed.push({ ...last, attempts, first_event: first, verified: true, first_pass: false,
