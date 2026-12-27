@@ -572,6 +572,45 @@ test('#820 私有能力与实际查询共用权限和版本判定',()=>{
   assert.equal(doctor(h).capabilities.private_readable,false);
 });
 
+test('#820 旧宿主的显式私有授权和撤销在诊断与查询中一致',()=>{
+  const h=context();
+  project(h);
+  h.privateScope=h.scope;
+  h.privateProvider={...h.provider,scope:h.scope};
+  const req=input(1,{need:['private']});
+  for(const allowed of [false,true,false]){
+    h.privateEnabled=allowed;
+    assert.equal(doctor(h).capabilities.private_readable,allowed);
+    assert.equal(resolve(req,h).refs.length,Number(allowed));
+  }
+  assert.equal(h.calls.length,1);
+  h.privateEnabled=true;
+  h.release=makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'off'});
+  assert.equal(doctor(h).capabilities.private_readable,false);
+  assert.equal(resolve(req,h).status,'denied');
+  assert.equal(h.calls.length,1);
+});
+
+test('#820 未知模式不继承发布清单的可读状态',()=>{
+  const h=context();
+  project(h);
+  h.privateScope=h.scope;
+  h.privateProvider={...h.provider,scope:h.scope};
+  h.privateEnabled=true;
+  h.release=makeRelease({public_mode:'suggest',pilot_verified:true,private_mode:'project'});
+  for(const mode of ['canary','constructor',null,1]){
+    h.manifest.mode=mode;
+    const report=doctor(h);
+    assert.equal(report.enabled,false);
+    assert.equal(report.release.effective_mode,'off');
+    assert.equal(report.capabilities.readable,false);
+    assert.equal(report.capabilities.private_readable,false);
+    assert.equal(resolve(input(),h).status,'denied');
+    assert.equal(resolve(input(1,{need:['private']}),h).status,'denied');
+  }
+  assert.equal(h.calls.length,0);
+});
+
 test('#820 SC5: 原 #741 工程试点回归不变、无 PR 纯视觉、双关零读写与三条记录隔离',()=>{
   const repo='PraiseZhu/ai-workspace';
   const ref=repo+'#820';

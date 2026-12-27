@@ -250,6 +250,23 @@ function resolveReleaseState(host) {
   return { releaseBound, releaseState };
 }
 
+// 老接口由宿主显式指定模式和私有授权。绑定发布清单后只能收窄宿主权限。
+function hostAccess(host, releaseBound, releaseState) {
+  const release = evaluateRelease(releaseState, host);
+  if (release.disabled || !releaseState.ok) return release;
+  if (!host.manifest) return { ...release, effective_mode: 'off', private_allowed: false };
+  const mode = host.manifest.mode;
+  if (mode === undefined && releaseBound) return release;
+  if (typeof mode !== 'string' || !Object.hasOwn(MODE_RANK, mode)) {
+    return { ...release, effective_mode:'off', private_allowed:false, reason:'invalid_manifest_mode' };
+  }
+  if (!releaseBound) {
+    return { ...release, effective_mode:mode, private_allowed:host.privateEnabled === true };
+  }
+  const rank = Math.min(MODE_RANK[release.effective_mode], MODE_RANK[mode]);
+  return { ...release, effective_mode:RANK_MODE[rank] };
+}
+
 function readGitInfo(dir) {
   if (!isNonEmptyString(dir) || !existsSync(dir)) return { present: false, is_git: false, head: null, branch: null, dirty: null };
   const gitDir = join(dir, '.git');
@@ -379,7 +396,7 @@ export function doctor(host = {}) {
   const { manifest, provider } = host;
   const { releaseBound, releaseState } = resolveReleaseState(host);
   const kc = inspectKnowledgeCore(host.knowledgeCore, releaseState.release);
-  const evalRel = evaluateRelease(releaseState, host);
+  const evalRel = hostAccess(host, releaseBound, releaseState);
   const compat = checkCompatibility(releaseState.release, host);
 
   const copies = ['query', 'daily', 'review'].map(kind => {
@@ -393,11 +410,7 @@ export function doctor(host = {}) {
     return { kind, present, compatible, readable };
   });
 
-  const effectiveMode = releaseBound || !manifest
-    ? (manifest && MODE_RANK[manifest.mode] !== undefined
-      ? RANK_MODE[Math.min(MODE_RANK[evalRel.effective_mode], MODE_RANK[manifest.mode])]
-      : evalRel.effective_mode)
-    : (evalRel.disabled || !releaseState.ok ? 'off' : manifest.mode);
+  const effectiveMode = evalRel.effective_mode;
 
   const enabled = !evalRel.disabled && releaseState.ok && kc.compatible &&
     compat.schema_ok && compat.capabilities_ok &&
@@ -462,10 +475,10 @@ function gateHost(input, host, isExpand) {
 
   const reqForCompat = isExpand ? input?.input : input;
   const privateReadCompat = Array.isArray(reqForCompat?.need) && reqForCompat.need.includes('private');
-  const evalRel = evaluateRelease(releaseState, host);
+  const evalRel = hostAccess(host, releaseBound, releaseState);
   const compat = checkCompatibility(releaseState.release, host, { privateRead: privateReadCompat });
 
-  if (compat.reason === 'incompatible_manifest_schema') {
+  if (compat.reason === 'incompatible_manifest_schema' || evalRel.reason === 'invalid_manifest_mode') {
     return { short: empty('denied') };
   }
 
@@ -486,23 +499,12 @@ function gateHost(input, host, isExpand) {
     if (isExpand || privateRead) {
       return { short: { ...empty('unavailable', isExpand ? null : row.task), missing: ['Iris'], next_allowed: [] } };
     }
-    const mode = releaseBound ? evalRel.effective_mode : host.manifest?.mode;
+    const mode = evalRel.effective_mode;
     if (mode === 'off' || mode === 'shadow') return { short: empty(mode, row.task, base) };
     return { short: { ...empty('unavailable', row.task, base), missing: ['Iris'], next_allowed: [row.fallback] } };
   }
 
-  if (!releaseBound) {
-    return { host };
-  }
-
-  const manifest = host.manifest ? { ...host.manifest } : null;
-  if (manifest) {
-    if (manifest.mode === undefined) {
-      manifest.mode = evalRel.effective_mode;
-    } else if (MODE_RANK[manifest.mode] !== undefined) {
-      manifest.mode = RANK_MODE[Math.min(MODE_RANK[evalRel.effective_mode], MODE_RANK[manifest.mode])];
-    }
-  }
+  const manifest = host.manifest ? { ...host.manifest, mode: evalRel.effective_mode } : null;
   const gated = { ...host, manifest };
   if (!evalRel.private_allowed) gated.privateEnabled = false;
   return { host: gated };
