@@ -155,6 +155,66 @@
       ],
       "deployEntry": "M4 PRO ~/AI-Agent/Claude/projects/Project Iris: git pull --ff-only origin main",
       "autoDailyUpdate": false
+    },
+    {
+      "id": "PraiseZhu/ai-workspace:tools/pr-repair",
+      "repo": "PraiseZhu/ai-workspace",
+      "enabled": false,
+      "branch": "main",
+      "host": "M4 PRO",
+      "versionSource": {
+        "type": "file",
+        "path": "~/pr-repair-runtime/VERSION"
+      },
+      "paths": [
+        "tools/pr-repair/watchers/steward/bin/**",
+        "tools/pr-repair/watchers/steward/deploy.mjs",
+        "tools/pr-repair/watchers/mivo/bin/**",
+        "tools/pr-repair/src/**",
+        "tools/pr-repair/scripts/**",
+        "tools/pr-repair/package.json"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/fixtures/**",
+        "**/tests/**",
+        "**/test/**"
+      ],
+      "deployEntry": "按接管记录核实 tools/pr-repair 运行目录与 VERSION",
+      "autoDailyUpdate": false
+    },
+    {
+      "id": "PraiseZhu/ai-workspace:tools/pr-demos",
+      "repo": "PraiseZhu/ai-workspace",
+      "enabled": false,
+      "branch": "main",
+      "host": "XD Sites",
+      "versionSource": {
+        "type": "http-json",
+        "url": "https://<demo-site-host>/version.json",
+        "field": "toolSha"
+      },
+      "paths": [
+        "tools/pr-demos/bin/**",
+        "tools/pr-demos/src/**",
+        "tools/pr-demos/templates/**",
+        "tools/pr-demos/site/**",
+        "tools/pr-demos/assets/**",
+        "tools/pr-demos/static/**",
+        "tools/pr-demos/package.json"
+      ],
+      "excludePaths": [
+        "**/*.md",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/fixtures/**",
+        "**/tests/**",
+        "**/test/**"
+      ],
+      "deployEntry": "核对 tools/pr-demos 构建及站点发布记录中的 toolSha",
+      "autoDailyUpdate": false
     }
   ]
 }

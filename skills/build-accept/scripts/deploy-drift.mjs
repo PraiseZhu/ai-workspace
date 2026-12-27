@@ -246,6 +246,9 @@ export function loadTargetsConfig(filePath = DEFAULT_TARGETS_PATH) {
     if (typeof t.repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(t.repo)) {
       throw new Error(`无效的 repo：${t.repo}`);
     }
+    if (t.enabled !== undefined && typeof t.enabled !== 'boolean') {
+      throw new Error(`${targetKey(t)} 的 enabled 必须是布尔值`);
+    }
     if (!t.versionSource || typeof t.versionSource !== 'object' || !t.versionSource.type) {
       throw new Error(`${t.repo} 缺少 versionSource`);
     }
@@ -486,12 +489,18 @@ export function createGithubClient({
 
     compareCommits(repo, baseSha, headSha) {
       const data = ghApi(repo, `compare/${baseSha}...${headSha}`);
-      const commitsRaw = Array.isArray(data?.commits) ? data.commits : [];
+      if (!['ahead', 'behind', 'identical', 'diverged'].includes(data?.status)
+          || !Number.isSafeInteger(data.ahead_by) || data.ahead_by < 0
+          || !Array.isArray(data.commits) || (data.ahead_by > 0 && !data.commits.length)
+          || data.commits.some(c => !SHA_RE.test(c?.sha))) {
+        throw new Error(`${repo} 的 GitHub 提交比较结果不完整`);
+      }
+      const commitsRaw = data.commits;
       const totalFiles = Array.isArray(data?.files) ? data.files : [];
       const commits = [];
 
       // 若只有 1 个提交且 compare.files 完整，直接复用，省一次 API 调用
-      if (commitsRaw.length === 1 && (data.ahead_by ?? 1) === 1 && totalFiles.length > 0) {
+      if (commitsRaw.length === 1 && data.ahead_by === 1 && totalFiles.length > 0) {
         const c = commitsRaw[0];
         const sha = String(c.sha || '').toLowerCase();
         const msg = c?.commit?.message || '';
@@ -520,14 +529,10 @@ export function createGithubClient({
         const slice = commitsRaw.slice(-MAX_COMMIT_DETAIL_FETCHES);
         for (const c of slice) {
           const sha = String(c?.sha || '').toLowerCase();
-          let files = [];
-          try {
-            const detail = ghApi(repo, `commits/${sha}`);
-            files = Array.isArray(detail?.files) ? detail.files.map((f) => f.filename).filter(Boolean) : [];
-          } catch {
-            // 回退到 compare 汇总文件列表，避免单次读取失败漏报
-            files = totalFiles.map((f) => f.filename).filter(Boolean);
-          }
+          // 汇总路径不能证明某个提交影响了哪个模块。详情读取失败交由逐目标错误处理。
+          const detail = ghApi(repo, `commits/${sha}`);
+          if (!Array.isArray(detail?.files)) throw new Error(`${repo} 提交 ${sha} 缺少文件清单`);
+          const files = detail.files.map((f) => f.filename).filter(Boolean);
           const msg = c?.commit?.message || '';
           let prs = extractPrNumbersFromMessage(msg);
           if (prs.length === 0) {
@@ -554,8 +559,8 @@ export function createGithubClient({
       }
 
       return {
-        status: data?.status || 'unknown',
-        aheadBy: Number(data?.ahead_by ?? commits.length),
+        status: data.status,
+        aheadBy: data.ahead_by,
         behindBy: Number(data?.behind_by ?? 0),
         commits,
       };
@@ -615,6 +620,11 @@ export async function evaluateTargets({
     const repo = target.repo;
     // 状态按部署目标存：同一个仓可以有多条目标（如工作台仓的扫地僧和合并伙伴），各自记各自的
     const key = targetKey(target);
+    // 未接管或已切回的模块保留路径规则，但不探测，也不跨停用期累计故障或沿用去重记录。
+    if (target.enabled === false) {
+      delete nextState.repos[key];
+      continue;
+    }
     const prev = nextState.repos[key] || {};
     const repoState = { ...prev };
 
