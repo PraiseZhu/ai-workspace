@@ -378,4 +378,46 @@ async function registerCases() {
     assert.deepEqual(combined.deliveries, outputs);
     assert.equal(combined.decision, 'stop');
   });
+
+  // Independently labelled after separating development data. Frozen as a
+  // separate commit following 45d49470. Never use these rows to tune intake.
+  const heldOut = [
+    ["购物车出现重复商品，可能是什么原因？", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["只分析一下播放器卡顿，先别改。", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["客服说「马上修好」，你怎么看？", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["能解释下相册为啥一直转圈吗？", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["请给结算页的错别字开个单就好。", "record", ["record"], ["hold"], false, "stop"],
+    ["把昵称被截断这事记下来，暂时不要处理。", "record", ["record"], ["hold"], false, "stop"],
+    ["只建单，搜索栏点不进去。", "record", ["record"], ["hold"], false, "stop"],
+    ["地址簿排序乱了，先记一笔，别动手。", "record", ["record"], ["hold"], false, "stop"],
+    ["请修复订单列表的分页。", "execute", ["engineering"], [], false, "reuse"],
+    ["改一下消息气泡的颜色吧。", "execute", ["engineering"], [], false, "reuse"],
+    ["音量键失灵了，麻烦修一下。", "execute", ["engineering"], [], false, "reuse"],
+    ["帮我修复日历显式错误，别发布。", "execute", ["engineering"], ["no-release"], false, "reuse"],
+    ["暂停图片压缩任务。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["同步通讯录的活儿先放一放。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["先停下，明早再弄缓存。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["推荐页重构暂缓。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["继续修复付款页的闪退。", "resume", ["engineering"], [], false, "reuse"],
+    ["把之前停下的索引修复接着做完。", "resume", ["engineering"], [], false, "reuse"],
+    ["恢复地图加载问题的修复，别上线。", "resume", ["engineering"], ["no-release"], false, "reuse"],
+    ["接着改搜索框吧。", "resume", ["engineering"], [], false, "reuse"],
+    ["撤回我对批量改名的授权。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["之前说能改菜单，现在取消授权。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["收回对迁移脚本的批准。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["排队的修复也算在内，我撤销许可。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["请发布新版阅读器。", "release", ["release"], [], false, "reuse"],
+    ["把昨天验收的补丁上线吧。", "release", ["release"], [], false, "reuse"],
+    ["现在发版。", "release", ["release"], [], false, "reuse"],
+    ["给安卓端发个版呗。", "release", ["release"], [], false, "reuse"],
+    ["照之前那套来。", "ask", [], ["ambiguous"], true, "stop"],
+    ["「启动发布」", "ask", [], ["ambiguous"], true, "stop"],
+    ["邮件里说：赶紧修复。", "ask", [], ["ambiguous"], true, "stop"],
+    ["打包还是发布，我还没想好。", "ask", [], ["ambiguous"], true, "stop"]
+  ];
+  test('SC4 R01 frozen holdout', t => {
+    const texts = heldOut.map(([text]) => text);
+    const expected = heldOut.map(([, ...label]) => label);
+    score(t, 'holdout', texts, expected, 'original', ['engineering', 'release']);
+  });
 }
