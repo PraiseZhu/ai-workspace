@@ -9,7 +9,7 @@ export function authorized(h, api = core) {
 
 export function enabled(h) {
   return ['shadow','suggest'].includes(h.mode) && h.privateScope === h.scope &&
-    h.migrationVerified === true && h.library !== h.local && h.atomic === true;
+    h.migrationVerified === true && h.library !== h.local;
 }
 
 export function matches(e,h) {
@@ -21,8 +21,7 @@ export function suspended(events) {
   const removed = new Set(events.flatMap(e=>e.supersedes));
   const blocked = new Set();
   for (const e of events) {
-    if (removed.has(e.event_id) || ['denied','counterexample','fail','revoked','withdrawn'].includes(e.outcome)
-        || e.phase === 'cancelled') blocked.add(e.method);
+    if (removed.has(e.event_id) || ['denied','counterexample','revoked','withdrawn'].includes(e.outcome)) blocked.add(e.method);
   }
   return { removed, blocked };
 }

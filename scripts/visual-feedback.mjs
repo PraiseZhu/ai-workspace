@@ -24,7 +24,8 @@ function settle(input,h,commit,repair,api) {
     out.event_id = event.event_id;
     merge([], [event],api);
     if (!commit && !repair) return {...out,reason:'preview'};
-    if (h.writer !== true || h.atomic !== true) return {...out,reason:'readonly'};
+    if (repair && h.read !== true) return {...out,reason:'denied'};
+    if (commit && (h.atomic !== true || (repair && h.writer !== true))) return {...out,reason:'readonly'};
     if (repair) {
       const existing = merge(rows(h,'local'),[event],api);
       if (existing.conflicts.length || !existing.duplicates.length) return {...out,reason:'unverified'};
@@ -32,7 +33,7 @@ function settle(input,h,commit,repair,api) {
     } else {
       out.local_state = publish(h,'local',event,api);
     }
-    if (!enabled(h) || (!commit && h.read!==true)) return {...out,reason:'local_only'};
+    if (!enabled(h)) return {...out,reason:'local_only'};
     out.library_state = 'pending';
     if (!commit) {
       const diff = merge(rows(h,'library'),[event],api);
@@ -40,7 +41,7 @@ function settle(input,h,commit,repair,api) {
       if (diff.duplicates.length) out.library_state='stored';
       return {...out,reason:out.library_state};
     }
-    if (h.write !== true || h.read !== true || !authorized(h,api)) return {...out,reason:'pending'};
+    if (h.writer !== true || h.write !== true || h.read !== true || !authorized(h,api)) return {...out,reason:'pending'};
     out.library_state = publish(h,'library',event,api);
     return {...out,reason:out.library_state};
   } catch { return {...out,reason:'pending'}; }

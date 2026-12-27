@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, renameSync, rmdirSync, openSync, readFileSync, readdirSync,
+import { closeSync, fsyncSync, lstatSync, mkdirSync, renameSync, rmdirSync, openSync, readFileSync, readdirSync,
   statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -42,19 +42,28 @@ function directory(h, kind, create) {
   const root = h[kind];
   if (!isAbsolute(root) || resolve(root) !== root || root === sep) throw Error('root');
   checkedDirectory(root);
-  const dir = join(root,hash(['visual',h.scope]));
+  const parts = kind==='library' ? ['data','director','v1','events'] :
+    [h.medium==='video' ? 'director' : 'visual','close'];
+  let dir=root;
   if (create && !(statSync(root).mode & 0o222)) throw Error('readonly');
-  if (create && !statSync(dir,{throwIfNoEntry:false})) {
-    try { checkedDirectory(dir,true); } catch (err) { if (err.code!=='EEXIST') throw err; }
-    syncDir(root);
+  for (const part of [...parts,hash(['visual',h.scope])]) {
+    const parent=dir;
+    dir=join(parent,part);
+    if (!lstatSync(dir,{throwIfNoEntry:false})) {
+      if (!create && kind==='local') return null;
+      if (!create) throw Error('unavailable');
+      try { mkdirSync(dir,{mode:0o700}); } catch (err) { if (err.code!=='EEXIST') throw err; }
+      syncDir(parent);
+    }
+    checkedDirectory(dir);
+    if (create && !(statSync(dir).mode & 0o222)) throw Error('readonly');
   }
-  checkedDirectory(dir);
-  if (create && !(statSync(dir).mode & 0o222)) throw Error('readonly');
   return dir;
 }
 
 export function rows(h, kind) {
   const dir = directory(h,kind,false);
+  if (!dir) return [];
   return readdirSync(dir).sort().filter(name=>!name.startsWith('.pending-')).map(name=>{
     if (!/^[a-f0-9]{64}$/.test(name)) throw Error('corrupt');
     const value = JSON.parse(readFileSync(checkedFile(join(dir,name),'event.json'),'utf8'));

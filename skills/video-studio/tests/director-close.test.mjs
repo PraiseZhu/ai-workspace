@@ -37,6 +37,7 @@ test('SC2 从未登记、预期镜头、旧回执、卡住、取消、终态和�
 
 for (const kind of ['图片','视频']) test('SC3/9 '+kind+' 片内同步后中断，默认只读，提交补一次',t=>{
   const h=setup(t);
+  h.medium=kind==='视频'?'video':'image';
   let checks=0,merges=0;
   const api={
     checkView(...args){ checks++; return core.checkView(...args); },
@@ -47,6 +48,7 @@ for (const kind of ['图片','视频']) test('SC3/9 '+kind+' 片内同步后中�
   const broken=save(event,{...h,get library(){throw Error('power loss');}},true,api);
   assert.equal(broken.local_state,'stored');
   assert.equal(rows(h,'local').length,1);
+  assert.equal(rows({...h,medium:h.medium==='video'?'image':'video'},'local').length,0);
   assert.notEqual(repair(false).library_state,'stored');
   assert.equal(repair(true).library_state,'stored');
   assert.equal(repair(true).event_id,broken.event_id);
@@ -60,6 +62,7 @@ for (const kind of ['图片','视频']) test('SC3/9 '+kind+' 片内同步后中�
 
 test('SC3 两个进程同键争写保留冲突，不覆盖首份',async t=>{
   const h=setup(t);
+  h.medium='video';
   const file=join(h.local,'authority');
   writeFileSync(file,JSON.stringify(h),{mode:0o600});
   const submit = input=>new Promise((ok,fail)=>{

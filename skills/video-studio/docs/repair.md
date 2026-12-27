@@ -112,9 +112,9 @@ node scripts/vs.mjs plan --film <片子目录> [--lib <资料库目录>] [--json
 
 图片入口为 `node scripts/visual-feedback.mjs preview --stdin --json`（工作台根目录），record 和 reconcile 仅加 --commit 才写。输入示例见 tests/fixtures/director/replay.json 的 event。open 改用 shot=all、expected 镜头数组、outcome=unknown。撤销用 phase=superseded、outcome=withdrawn，supersedes 填被撤事件编号。只允许标识符，不传路径或提示词。
 
-负责人进程用 VISUAL_FEEDBACK_AUTHORITY 指向本人独占可读的授权 JSON。仅从受信宿主提供 scope、task、family、revision、origin、role=coordinator、intent=execute、allowed、online、expires（毫秒）、view 和 current（audience 为项目，version 为授权版本）。local 和 library 是分开的专用绝对目录，禁止放进工程、公开索引或镜头输出。仅确认单写端和文件系统支持排他发布后开启 writer、atomic。私库另需 privateScope、migrationVerified、read 或 write。mode 默认 off，shadow 只比较，suggest 才允许建议。
+负责人进程用 VISUAL_FEEDBACK_AUTHORITY 指向本人独占可读的授权 JSON。仅从受信宿主提供 scope、task、family、revision、origin、role=coordinator、intent=execute、allowed、online、expires（毫秒）、view 和 current（audience 为项目，version 为授权版本）。local 指向获准项目或影片根目录，静态仅用 visual/close，影片仅用 director/close。library 指向已核验的私库根目录，事件仅写入 data/director/v1/events。两者是分开的专用绝对目录，禁止放进工程、公开索引或镜头输出。仅确认单写端和文件系统支持排他发布后开启 writer、atomic。私库另需 privateScope 和 migrationVerified。只读比对仅需 read，提交另需 write、writer、atomic。mode 默认 off，shadow 只比较，suggest 才允许建议。
 
-召回输入含 view、version（本包指纹）和 conditions（见 replay.json）。宿主按包绑定 packageVersion，按结算 event_id 在 sources 提供当前 verified、task、family、revision、origin、method、conditions、receipts 与单变量复核 singleVerified。origin 保持原片身份，拆镜、改名和改画幅不得另编号。由宿主实时重读授权文件，图片走 feedback.target 与 loadAuthority，视频走 shot.recall 与 loadAuthority。禁止缓存上次建议。仅支持接触、连续性、声画和对比度四种检查，未知方法保留观察，不输出参数。
+负责人召回结果含 status、method_id、method_version、reason、limits、evidence_refs，引用指向结算事件，未命中时方法编号为空。召回输入含 view、version（本包指纹）和 conditions（见 replay.json）。宿主按包绑定 packageVersion，按结算 event_id 在 sources 提供当前 verified、task、family、revision、origin、method、conditions、receipts 与单变量复核 singleVerified。origin 保持原片身份，拆镜、改名和改画幅不得另编号。由宿主实时重读授权文件，图片走 feedback.target 与 loadAuthority，视频走 shot.recall 与 loadAuthority。禁止缓存上次建议。仅支持接触、连续性、声画和对比度四种检查，未知方法保留观察，不输出参数。
 
 导演附录回归映射（tests 下）：
 - director-evidence.test.mjs、learn.test.mjs、plan.test.mjs 覆盖 01–06、08、13、15、26。
