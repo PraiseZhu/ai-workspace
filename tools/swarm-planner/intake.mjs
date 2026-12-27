@@ -86,11 +86,16 @@ function withdrawalStatement(modifier) {
   return /(?:我|你|他|她|您|们|老板|主管|领导|负责人)的$|^新的$/u.test(complement);
 }
 
-// Match the outcome, not its time or aspect prefix. Reasons and follow-up
-// instructions are independent of the withdrawal, regardless of separator.
+// An outcome with no subject refers to the withdrawal. If an explanation
+// names another action, its outcome cannot override the original request.
 function reportsWithdrawal(note) {
   if (!note || /^(?:因为|原因|由于|请|别|不要|先)/.test(note)) return false;
-  if (/(?:失败|报错|过期|逾期|驳回|延期|作废|超时|遭拒|被拒|拒绝|处理中|审批中|未完成|未获|未被|未成|没能|没起作用|(?:不|没|没有|未)(?:成功|生效|通过))/.test(note)) return true;
+  const outcome = /失败|报错|过期|逾期|驳回|延期|作废|超时|遭拒|被拒|拒绝|处理中|审批中|未完成|未获|未被|未成|没能|没起作用|(?:不|没|没有|未)(?:成功|生效|通过)/.exec(note);
+  if (outcome) {
+    const subject = note.slice(0, outcome.index)
+      .replace(/已经|仍然|还是|再次|最终|刚刚|刚才|目前|正在|还在|仍在|一直|至今|结果|依然|遭到|现在|之前|上次|昨天|尚|还|仍|并|又|已|被|刚|也|却|暂时|\s/gu, '');
+    return !subject || /^(?:这次|本次|此次)?(?:撤回|取消授权)(?:本身|操作|请求|申请|授权)?$/.test(subject);
+  }
   return /^(?:并非|不是)/.test(note) ||
     (/(?:授权|许可|批准|审批|申请|指令|请求)$/.test(note) && withdrawalStatement(note));
 }

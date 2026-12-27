@@ -854,6 +854,29 @@ async function registerCases() {
     }
   });
 
+  test('SC3 a different subject in an explanation cannot cancel the withdrawal', () => {
+    const history = [snapshot(request, { receipt: 'unknown', mayReconcile: true })];
+    const reasons = ['刚才登录失败了', '上次备份失败了', '之前测试报错了', '昨天导出超时了',
+      '点错了导致登录失败了', '之前那条已经过期了', '上次申请被拒了', '测试一直没通过', '验证还没成功',
+      '之前登录失败了，请登记', '上次发版失败了', '之前发版失败的事先别管', '发版失败后再说', '明天报错再处理'];
+    for (const target of ['撤回授权', '撤回失败的授权']) {
+      for (const separator of ['，', '：', '——', ' ']) {
+        for (const reason of reasons) {
+          const intent = target + separator + reason;
+          const result = assess({ ...request, intent }, history);
+          assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
+            ['withdraw', true, true], intent);
+        }
+        for (const status of ['撤回本身失败了', '这次撤回已经失败', '撤回操作被驳回', '仍然未生效']) {
+          const intent = target + separator + status;
+          const result = assess({ ...request, intent }, history);
+          assert.deepEqual([result.action, result.restrictions.includes('revoked'), result.reconcile],
+            ['ask', false, false], intent);
+        }
+      }
+    }
+  });
+
   // Independently labelled after separating development data. Frozen as a
   // separate commit following 45d49470. Never use these rows to tune intake.
   const heldOut = [
