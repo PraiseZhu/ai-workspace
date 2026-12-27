@@ -700,7 +700,7 @@ test('#795 双来源并发只投一次，兜底能接合并端的恢复，迟到
   writeFileSync(fixture, `#!/bin/sh
 case "$2" in
   */checks.yml/*) cat "$MIVO_WATCHER_HOME/runs";;
-  */night.yml/*) echo '{"workflow_runs":[]}';;
+  */night.yml/*) cat "$MIVO_WATCHER_HOME/night";;
   */jobs*) echo '{"jobs":[]}';;
   *) exit 5;;
 esac
@@ -729,6 +729,7 @@ esac
     child.on('close', code => resolve({ code, dispatches, stderr }))
     send({ type: 'start', context: {} })
   })
+  writeFileSync(join(stateDir, 'night'), '{"workflow_runs":[]}')
   const both = await Promise.all([fallback(41, 1, 'failure'), tick([red])])
   assert.equal(count(both[0]) + count(both[1]), 1)
   assert.equal(count(await tick([red])), 0)
@@ -741,6 +742,13 @@ esac
   assert.equal(count(await tick([{ ...red, runId: 44 }])), 0)
   assert.equal(count(await tick([{ ...red, type: 'main_nightly_red' }])), 1)
   assert.equal(count(await tick([{ ...red, repo: 'other/project' }])), 1)
+  writeFileSync(join(stateDir, 'night'), JSON.stringify({ workflow_runs: [{
+    id: 200, run_attempt: 1, head_branch: 'main', event: 'schedule', head_sha: MIVO_MAIN, status: 'completed', conclusion: 'success',
+  }] }))
+  assert.equal(count(await fallback(100, 1, 'failure')), 1)
+  assert.equal(count(await tick([{ ...red, runId: 100 }])), 0)
+  assert.equal(count(await tick([{ ...green, runId: 100, runAttempt: 2 }])), 1)
+  assert.equal(count(await fallback(100, 2, 'success')), 0)
 })
 
 test('#795 缺尝试号或回执待核时留存，不猜测送达、不再次通知', async () => {

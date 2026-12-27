@@ -25,12 +25,13 @@ class Entry(unittest.TestCase):
         fixture.write_text("""#!/bin/sh
 case "$2" in
   */checks.yml/*) cat "$MIVO_WATCHER_HOME/runs";;
-  */night.yml/*) echo '{"workflow_runs":[]}';;
+  */night.yml/*) cat "$MIVO_WATCHER_HOME/night";;
   */jobs*) echo '{"jobs":[]}';;
   *) exit 5;;
 esac
 """)
         fixture.chmod(0o700)
+        (self.root / "night").write_text('{"workflow_runs":[]}')
         self.calls = []
         self.receipt = {"target_session_id": "receiver"}
         self.run_data = dict(id=15, run_attempt=1, head_branch="main", event="push",
@@ -55,6 +56,19 @@ esac
         self.assertEqual(self.check()["delivered"], [])
         self.run_data.update(run_attempt=2, conclusion="success")
         self.assertEqual(self.check()["delivered"], ["checks:green:15:2"])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_newer_nightly_success_does_not_suppress_main(self):
+        nightly = dict(self.run_data, id=200, event="schedule", conclusion="success")
+        (self.root / "night").write_text(json.dumps({"workflow_runs": [nightly]}))
+        self.run_data["id"] = 100
+        self.assertEqual(self.check()["delivered"], ["checks:red:100:1"])
+        records = json.loads((self.root / "build-incidents.json").read_text())
+        for track, kind, status in [("checks", "main_red", "sent"), ("nightly", "nightly_green", "observed")]:
+            record = records["org/plugin|" + track]
+            self.assertEqual((record["kind"], record["status"]), (kind, status))
+        self.run_data.update(run_attempt=2, conclusion="success")
+        self.assertEqual(self.check()["delivered"], ["checks:green:100:2"])
         self.assertEqual(len(self.calls), 2)
 
     def test_unknown_receipt(self):

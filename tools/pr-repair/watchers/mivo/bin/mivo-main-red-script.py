@@ -172,7 +172,9 @@ def _incident(directory, repo, target, alert, status):
         if not isinstance(data, dict):
             raise ValueError("故障记录格式无效")
         kind = alert["kind"]
-        key = repo.lower() + ("|nightly" if kind == "nightly_red" else "|checks")
+        track = {"main_red": "checks", "main_green": "checks",
+                 "nightly_red": "nightly", "nightly_green": "nightly"}[kind]
+        key = f"{repo.lower()}|{track}"
         run, attempt = alert["runId"], alert["attempt"]
         if not all(type(x) is int and 0 < x <= 2**53 - 1 for x in (run, attempt)):
             raise ValueError("缺少运行号或尝试号")
