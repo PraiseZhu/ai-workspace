@@ -1,0 +1,17 @@
+{
+  "schema": "approve-exec/repo-card@1",
+  "repo": "makecindy/cindy",
+  "always_allowed": [],
+  "hot_files": [],
+  "guards": [
+    { "name": "上游贡献规则", "rule": "先读上游 AGENTS.md 和 CONTRIBUTING.md。改协议前先把方案贴到上游 issue。DCO 签名用 GitHub noreply。" },
+    { "name": "推送前检查", "rule": "推送前跑「cindy 预检」（cindy-pr-preflight）。失败项写进 PR，按任务单的决定处理，不自行改为以 CI 为准。" },
+    { "name": "草稿与转正式（工作台 #867）", "rule": "只开草稿。总单下的子 PR 由 lead 判当前 head 通过后，执行会话再转正式。独立单由执行会话自检通过后转正式。不请求合并，合并走上游维护者流程。" }
+  ],
+  "verify": [],
+  "review_rules": ["AGENTS.md", "CONTRIBUTING.md"],
+  "pitfalls": [
+    "正文、提交说明和评论不写设备名、会话编号、账号和个人邮箱（工作台 #867）。",
+    "代测时不退出、不重启 Cindy（工作台 #867）。"
+  ]
+}

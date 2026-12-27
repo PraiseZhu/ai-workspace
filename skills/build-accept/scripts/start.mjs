@@ -8,7 +8,7 @@ import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scri
 import { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseHeader, parseIssueRef, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
+import { parseHeader, parseIssueRef, pullDeclaration, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
@@ -139,7 +139,7 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
     pin_new_lead: false,
     reason: '独立 issue 执行会话不置顶，后台归档按 BUILD 验收结论保留',
   };
-  const card = standalone ? readRepoCard(repo, cardsDir) : null;
+  const card = standalone ? readRepoCard(pullDeclaration(issue?.body).pr_repo ?? repo, cardsDir) : null;
   let followupMessage = formatRepoCardForDispatch(card);
   const fresh = standalone && !offline && !replaceLead && !logicFailed && !video && followupMessage;
   const packet = fresh ? delivery({ knowledge, repo, ref, role: 'executor',

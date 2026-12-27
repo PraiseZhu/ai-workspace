@@ -660,3 +660,11 @@ test('目标证据只采信同一金额断言的撤修失败与恢复命中，�
     } finally { fixture.cleanup(); }
   }
 });
+
+test('#867 Cindy 上游 PR 不增加仓库卡检查', () => {
+  const repo = 'makecindy/cindy';
+  assert.deepEqual(readRepoCard(repo).verify, []);
+  const result = verifyPr({ repo, pr: 12, head: 'a'.repeat(40) });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.items, []);
+});

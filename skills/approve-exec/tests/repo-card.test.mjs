@@ -261,3 +261,14 @@ test('知识入口复用试点、作者和已批准资料，旧摘要对非适�
   assert.equal(productAuthor('outsider'), false);
   assert.equal(productSummary({ product_rules: {} }, '.', {}, 'demo/repo#1', 'outsider'), '');
 });
+
+test('#867 Cindy 仓库卡写明上游贡献要求和转正式分工', () => {
+  const card = readRepoCard('makecindy/cindy');
+  const text = formatRepoCardForDispatch(card);
+  assert.match(text, /^仓库卡（makecindy\/cindy）/);
+  for (const rule of ['只开草稿', 'lead 判当前 head 通过', '独立单由执行会话自检通过后转正式',
+    '不请求合并', '上游维护者流程', 'AGENTS.md', 'CONTRIBUTING.md', '方案贴到上游 issue',
+    'DCO 签名用 GitHub noreply', '推送前跑「cindy 预检」', '失败项写进 PR', '按任务单的决定处理',
+    '不自行改为以 CI 为准', '正文、提交说明和评论不写设备名、会话编号、账号和个人邮箱',
+    '不退出、不重启 Cindy']) assert.ok(text.includes(rule), rule);
+});
