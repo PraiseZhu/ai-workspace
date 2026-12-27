@@ -1125,7 +1125,8 @@ export function planDispatch({
         const verdict = reviewPilot(readPilot, { phase: 'board', root: c.ref, item: c.ref });
         if (verdict.action !== 'original') {
           if (['hold', 'reuse'].includes(verdict.action) || planned.has(verdict.operationId)) {
-            blockers.push({ valve: 'pilot', reason: verdict.reason === 'original-gates' ? 'duplicate' : verdict.reason });
+            blockers.push({ valve: 'pilot', reason: verdict.action === 'allow' ? 'duplicate' : verdict.reason,
+              ...(verdict.action === 'reuse' ? { pilot: verdict } : {}) });
           } else {
             planned.add(verdict.operationId);
             pilot = verdict;

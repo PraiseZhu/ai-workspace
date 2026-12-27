@@ -798,8 +798,12 @@ function pilotGate(readPilot, context) {
   const { reviewPilot } = requireFromHere('../../../tools/swarm-planner/adapter.mjs');
   const verdict = reviewPilot(readPilot, context);
   if (verdict.action === 'original') return;
-  if (verdict.action === 'hold' || verdict.action === 'reuse')
-    reject('试点暂停：' + verdict.reason);
+  if (verdict.action === 'reuse') {
+    const error = new BatchError('试点暂停：existing-owner');
+    error.pilot = verdict;
+    throw error;
+  }
+  if (verdict.action === 'hold') reject('试点暂停：' + verdict.reason);
   return verdict;
 }
 
@@ -1447,6 +1451,8 @@ export function main(argv = process.argv.slice(2), { readPilot } = {}) {
     process.stdout.write(`${JSON.stringify(out)}\n`);
     return 0;
   } catch (err) {
+    if (err.pilot?.action === 'reuse')
+      process.stdout.write(JSON.stringify({ ok: false, pilot: err.pilot }) + '\n');
     process.stderr.write(`[REJECT] ${err.message}\n`);
     if (['brief', 'session-request', 'claim'].includes(cmd)) process.stderr.write(receiptHelp(cmd) + '\n');
     return 2;

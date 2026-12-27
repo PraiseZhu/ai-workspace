@@ -30,7 +30,7 @@ export function preflight(decision, liveFacts) {
 }
 
 function check(d, f) {
-  const { root, item, phase, request, session, title } = f.context;
+  const { root, item, phase } = f.context;
   const { identity, binding, stage, record: prior } = f;
   if (!phases.includes(phase) || !identifier(root) || !identifier(item) ||
       d.root !== root || d.item !== item || d.root !== prior.root ||
@@ -66,15 +66,21 @@ function check(d, f) {
         t.version !== key[2] || t.to !== identity.device) return hold('preserve');
   }
   if (binding.existingLead != null && root === item) return hold('existing-lead');
-  const project = resolveProject(identity, f.catalog);
+  const project = f.profile?.enabled === false ? { action: 'original' } : resolveProject(identity, f.catalog);
   if (project.action === 'hold') return project;
-  if (project.action === 'original' || f.profile.enabled === false) {
+  if (project.action === 'original') {
     // A legacy attempt can complete its original claim after opt-out. An
     // already-started pilot can only reconcile its own matching receipt.
     if (prior.transfer !== null || binding.archive != null) return hold('reconcile');
     if (prior.started === false && binding.observation === null && binding.createdId == null)
       return { action: 'original', reason: 'fallback', operationId };
-    if (phase !== 'claim' || prior.started !== true) return hold('reconcile');
+    if (phase !== 'claim' || prior.started !== true || !same(binding.approved, stage) ||
+        d.attempt !== prior.attempt || f.authorized !== true || !same(d.scope, f.scope) ||
+        !identifier(d.policyVersion) || d.policyVersion !== f.policyVersion ||
+        !identifier(f.actor) || f.actor !== d.actor) return hold('reconcile');
+    // No new capacity or project capability is consumed to record an already
+    // created session. Still require the same author, scope and exact receipt.
+    return verifyRequest(f, d, a, key[2]);
   }
   if (f.authorized !== true || f.rollout !== d.rollout ||
       !verified(f.isolatedEvidence, d.policyVersion, d.rollout) ||
@@ -103,6 +109,12 @@ function check(d, f) {
           r.operationId === operationId && identifier(r.source)) ||
         pair.assessDelivery(scope, f.receipts)?.passed !== true) return hold('evidence');
   } else if (d.specialty != null) return hold('specialty');
+  return verifyRequest(f, d, a, key[2]);
+}
+
+function verifyRequest(f, d, a, version) {
+  const { phase, request, session, title } = f.context;
+  const { stage, binding, identity, record: prior } = f;
   // Session metadata is single-line. Compare the approved multiline brief verbatim
   // and encode both copies losslessly only for the existing request validator.
   if (typeof stage.message !== 'string' || !stage.message.trim() ||
@@ -127,8 +139,8 @@ function check(d, f) {
       if (!same(expected, { ...request, message })) return hold('request');
     }
   }
-  return { action: 'allow', reason: 'original-gates', operationId, actor: f.actor,
-    version: key[2], scope: structuredClone(f.scope) };
+  return { action: 'allow', reason: 'original-gates', operationId: prior.operationId, actor: f.actor,
+    version, scope: structuredClone(f.scope) };
 }
 
 // The original registry owns serialization. No second reservation or send path.

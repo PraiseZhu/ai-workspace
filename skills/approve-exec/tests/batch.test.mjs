@@ -2785,6 +2785,15 @@ test('试点从 brief 到 claim 复核本轮回执，竞态不重复登记', () 
     title: request.title, now: NOW, readPilot: disabled });
   assert.equal(fallback.ok, true);
   assert.equal(Object.hasOwn(fallback, 'pilot'), false);
+  const owned = () => {
+    const snapshot = readPilot();
+    const live = snapshot.liveFacts;
+    live.record.owner = live.snapshots[0].owner = 'old';
+    live.binding.owner = { ...stage, session: 'old', current: true, project_path: '/r' };
+    return snapshot;
+  };
+  assert.throws(() => briefOf(fixture, { name, readPilot: owned }),
+    error => error.pilot?.owner === 'old' && error.pilot.operationId === 'job');
   const approved = briefOf(fixture, { name, readPilot });
   assert.deepEqual(approved.request, request);
   assert.equal(approved.pilot.action, 'allow');
@@ -2792,6 +2801,20 @@ test('试点从 brief 到 claim 复核本轮回执，竞态不重复登记', () 
     leadDigest: leadReceipt('L'), now: NOW, readPilot, expectedProject: '/r', actualProject: '/r' };
   observation = { ...observed, attempt: 'earlier' };
   assert.throws(() => claim(args), /试点暂停/);
+  const cardOff = () => {
+    const snapshot = readPilot();
+    snapshot.liveFacts.catalog[0].enabled = false;
+    return snapshot;
+  };
+  for (const reader of [disabled, cardOff]) {
+    const pending = { ...args, gh: ghFrom(fixtureWithKind('逻辑')), readPilot: reader };
+    observation = { ...observed, attempt: 'earlier' };
+    assert.throws(() => claim(pending), /试点暂停/);
+    observation = observed;
+    assert.throws(() => briefOf(fixture, { name, readPilot: reader }), /试点暂停/);
+    assert.equal(claim(pending).pilot.operationId, 'job');
+    assert.throws(() => claim(pending), /已派给会话/);
+  }
   observation = observed;
   assert.equal(claim(args).pilot.operationId, approved.pilot.operationId);
   assert.throws(() => claim(args), /已派给会话/);

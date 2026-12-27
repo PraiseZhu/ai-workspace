@@ -69,6 +69,10 @@ async function register() {
     const existing = { snapshots: [{ ...state, owner: 'old' }], ...record({ owner: 'old', writer: 'old' }),
       binding: { ...facts.binding, owner, claimFree: false } };
     assert.equal(check(existing, 'reuse').owner, 'old');
+    const plan = planDispatch({ candidates: [candidate],
+      readPilot: () => ({ decision, liveFacts: { ...facts, ...existing } }) });
+    assert.equal(plan.toDispatch.length, 0);
+    assert.equal(plan.queued[0].blockedBy[0].pilot.owner, 'old');
     check({ scope: { ...scope, releases: ['store'] } });
     assert.equal(check({ ...existing, catalog: [] }, 'reuse').owner, 'old');
   });
@@ -121,6 +125,8 @@ async function register() {
     check({ snapshots: [state, { ...state, revision: 2, allowed: [] }] });
     const disabled = { profile: { enabled: false } };
     check(disabled, 'original');
+    check({ ...disabled, catalog: [card, card] }, 'original');
+    check({ ...disabled, catalog: [{ ...card, checks: [] }] }, 'original');
     check({ ...disabled, ...record({ started: true }) });
     check({ ...disabled, snapshots: [{ ...state, receipt: 'unknown' }] });
   });
