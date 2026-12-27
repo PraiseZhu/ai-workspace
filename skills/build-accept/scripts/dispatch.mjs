@@ -6,6 +6,7 @@
 // 用法：
 //   node skills/build-accept/scripts/dispatch.mjs [--dry-run]
 //                                                 [--state-dir <目录>] [--owner <登录名>] [--project <号>]
+import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs';
@@ -1021,6 +1022,7 @@ export function collectActiveRootOpenPrFiles(ghByOwner, root, children, { linked
  * 纯函数编排：结合排序后的候选、全局阀门、每仓阀门与代码重叠/依赖阀门，产出本轮派单与排队结果。
  */
 export function planDispatch({
+  readPilot,
   candidates = [],
   activeRoots = [],
   globalValves = [],
@@ -1045,6 +1047,7 @@ export function planDispatch({
   }
 
   const toDispatch = [];
+  const planned = new Set();
   const queued = [];
   const candidateValves = {};
   const closedValves = [...closedGlobal];
@@ -1116,6 +1119,20 @@ export function planDispatch({
         dedupedSameFiles.push({ withIssue: pair.withIssue, file: pair.file });
       }
 
+      let pilot;
+      if (!blockers.length && readPilot !== undefined) {
+        const { reviewPilot } = createRequire(import.meta.url)('../../../tools/swarm-planner/adapter.mjs');
+        const verdict = reviewPilot(readPilot, { phase: 'board', root: c.ref, item: c.ref });
+        if (verdict.action !== 'original') {
+          if (['hold', 'reuse'].includes(verdict.action) || planned.has(verdict.operationId)) {
+            blockers.push({ valve: 'pilot', reason: verdict.action === 'allow' ? 'duplicate' : verdict.reason,
+              ...(verdict.action === 'reuse' ? { pilot: verdict } : {}) });
+          } else {
+            planned.add(verdict.operationId);
+            pilot = verdict;
+          }
+        }
+      }
       if (blockers.length > 0) {
         queued.push({
           ref: c.ref,
@@ -1130,6 +1147,7 @@ export function planDispatch({
         }
         const warnings = overlapVerdict.metrics?.warnings ?? [];
         toDispatch.push({
+          ...(pilot ? { pilot } : {}),
           ref: c.ref,
           repo: c.repo,
           title: c.title,
@@ -1716,6 +1734,7 @@ export function scanOwnerPrs(ghByOwner, owner, dispatched, now, takeovers) {
 }
 
 export function runDispatch({
+  readPilot,
   dryRun = false,
   owner = DEFAULT_OWNER,
   projectNumber = DEFAULT_PROJECT_NUMBER,
@@ -2046,6 +2065,7 @@ export function runDispatch({
   ];
 
   const plan = planDispatch({
+    readPilot,
     candidates: enrichedCandidates,
     activeRoots,
     globalValves,
@@ -2087,6 +2107,7 @@ export function runDispatch({
 
 /** 异步入口：先按有界并发预热本轮只读 GitHub 缓存，再调用同步 runDispatch 产出完全同序的结果。 */
 export async function runDispatchAsync({
+  readPilot,
   dryRun = false,
   owner = DEFAULT_OWNER,
   projectNumber = DEFAULT_PROJECT_NUMBER,
@@ -2136,6 +2157,7 @@ export async function runDispatchAsync({
     });
   }
   return runDispatch({
+    readPilot,
     dryRun,
     owner,
     projectNumber,
@@ -2207,6 +2229,7 @@ export function runDispatchCli(argv = process.argv.slice(2), deps = {}) {
 
   const report = (deps.runDispatch ?? runDispatch)({
     dryRun,
+    ...(deps.readPilot === undefined ? {} : { readPilot: deps.readPilot }),
     owner: typeof args.owner === 'string' ? args.owner : DEFAULT_OWNER,
     projectNumber: typeof args.project === 'string' ? Number(args.project) : DEFAULT_PROJECT_NUMBER,
     stateDir,
@@ -2236,6 +2259,7 @@ export async function runDispatchCliAsync(argv = process.argv.slice(2), deps = {
     : (env.BUILD_ACCEPT_STATE_DIR || DEFAULT_STATE_DIR);
   const report = await (deps.runDispatchAsync ?? runDispatchAsync)({
     dryRun,
+    ...(deps.readPilot === undefined ? {} : { readPilot: deps.readPilot }),
     owner: typeof args.owner === 'string' ? args.owner : DEFAULT_OWNER,
     projectNumber: typeof args.project === 'string' ? Number(args.project) : DEFAULT_PROJECT_NUMBER,
     stateDir,
@@ -2247,7 +2271,10 @@ export async function runDispatchCliAsync(argv = process.argv.slice(2), deps = {
 
 if (isMain(import.meta.url)) {
   try {
-    const code = await runDispatchCliAsync(process.argv.slice(2));
+    const readPilot = process.env.SWARM_PILOT === '1'
+      ? createRequire(import.meta.url)('../../../tools/swarm-planner/adapter.mjs').cliReader()
+      : undefined;
+    const code = await runDispatchCliAsync(process.argv.slice(2), { readPilot });
     if (code) process.exitCode = code;
   } catch (error) {
     process.stderr.write(`${error?.stack || error?.message || String(error)}\n`);

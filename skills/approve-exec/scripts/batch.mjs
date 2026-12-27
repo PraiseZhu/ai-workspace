@@ -792,7 +792,22 @@ function assertValidForDispatch(status, ref) {
   if (item?.state === 'invalid') reject(item.reason);
 }
 
-export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
+// Only the original caller can provide the live reader, never issue text or CLI JSON.
+function pilotGate(readPilot, context) {
+  if (readPilot === undefined) return;
+  const { reviewPilot } = requireFromHere('../../../tools/swarm-planner/adapter.mjs');
+  const verdict = reviewPilot(readPilot, context);
+  if (verdict.action === 'original') return;
+  if (verdict.action === 'reuse') {
+    const error = new BatchError('试点暂停：existing-owner');
+    error.pilot = verdict;
+    throw error;
+  }
+  if (verdict.action === 'hold') reject('试点暂停：' + verdict.reason);
+  return verdict;
+}
+
+export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDigest, failure, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
   if (gateway !== undefined || routeIndex !== undefined) reject('--gateway / --route-index 已删除，选路与备选由 Cindy 智能路由处理');
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id（get_current_session_id 的 session_id），当前：${lead}`);
   if (!isAbsolute(String(repoDir ?? ''))) reject(`--repo-dir 要填目标仓主目录的绝对路径，当前：${repoDir}`);
@@ -907,7 +922,7 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
     author: issue.user?.login, setting: specialty, body: issue.body }) : null;
   const replyTo = devicePick.device === leadDevice ? lead : `${leadDevice}::${lead}`;
   if (replyTo !== lead && !ADDRESS_RE.test(replyTo)) reject('跨机回信需要有效的 --lead-device');
-  return {
+  const output = {
     ...baseOut,
     ...(devicePick.machine ? { machine: devicePick.machine } : {}),
     machine_reason: devicePick.reason,
@@ -927,6 +942,8 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
       model_group: route.model_group,
     },
   };
+  const pilot = pilotGate(readPilot, { phase: 'brief', root: rootRef, item: ref, request: output.request });
+  return pilot ? { ...output, pilot } : output;
 }
 
 /**
@@ -934,6 +951,7 @@ export function brief({ knowledge, specialty, remoteRunner, leadDigest, failure,
  * 避免手工新建落到「对话」。
  */
 export function sessionRequest({
+  readPilot,
   gh, root, itemRef,
   lead, leadDigest,
   title,
@@ -984,7 +1002,7 @@ export function sessionRequest({
     }
     route.model_group = dispatchGroup(actual, normalizedKind);
   }
-  return {
+  const output = {
     ok: true,
     exec_kind: normalizedKind,
     request: {
@@ -997,11 +1015,13 @@ export function sessionRequest({
       ...route,
     },
   };
+  const pilot = pilotGate(readPilot, { phase: 'session-request', root, item: itemRef, request: output.request });
+  return pilot ? { ...output, pilot } : output;
 }
 
 // claim / release
 
-export function claim({ remoteRunner, requireReceipts = false, takeover = false, lead, leadDigest, authorDigest, logicFailed, failure, kind, gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
+export function claim({ readPilot, remoteRunner, requireReceipts = false, takeover = false, lead, leadDigest, authorDigest, logicFailed, failure, kind, gh, itemRef, session, title, earlyStart = false, route = null, expectedProject = undefined, actualProject = undefined, now = nowIso() }) {
   const { ref } = parseIssueRef(itemRef);
   const sessionStr = String(session ?? '');
   if (!SESSION_RE.test(sessionStr) && !ADDRESS_RE.test(sessionStr)) reject(`--session 要填 send_to_session 返回的 target_session_id，当前：${session}`);
@@ -1080,8 +1100,12 @@ export function claim({ remoteRunner, requireReceipts = false, takeover = false,
       digestRoute(authorDigest, '制作', session);
     }
   }
+  const pilot = pilotGate(readPilot, { phase: 'claim', root: parent ?? ref, item: ref,
+    session, title, expectedProject, actualProject, route });
+  if (pilot && activeDispatch(readComments(gh, commentsPath(ref)), ref, login))
+    reject('试点暂停：已有认领');
   const posted = emit({ gh, type: 'dispatch', itemRef: ref, session, title, route, drafts, now, note: early ? '预开工' : null });
-  return { ok: true, ref, session, comment_url: posted.comment_url };
+  return { ok: true, ref, session, ...(pilot ? { pilot } : {}), comment_url: posted.comment_url };
 }
 
 export function release({ gh, itemRef, reason, now = nowIso() }) {
@@ -1353,13 +1377,17 @@ export function markSc({ gh, issueRef, sc }) {
   return { ok: true, issue: ref, marked };
 }
 
-export function main(argv = process.argv.slice(2)) {
+export function main(argv = process.argv.slice(2), { readPilot } = {}) {
   const args = parseArgs(argv);
   const [cmd] = args._;
   const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { externalPullReads: true, owner: typeof args.owner === 'string' ? args.owner : undefined });
   const now = typeof args.now === 'string' ? args.now : nowIso();
   try {
     let out;
+    if (readPilot === undefined && process.env.SWARM_PILOT === '1' &&
+        ['brief', 'session-request', 'claim'].includes(cmd)) {
+      readPilot = requireFromHere('../../../tools/swarm-planner/adapter.mjs').cliReader();
+    }
     if (args['gh-fixture'] && args['lead-digest'] && JSON.parse(args['lead-digest']).current_route?.model === pilotModel)
       reject('试点身份不能通过夹具启用');
     if (cmd === 'status') out = batchStatus({ gh, issueRef: args.issue });
@@ -1380,11 +1408,12 @@ export function main(argv = process.argv.slice(2)) {
           reject(`--headroom-fixture ${fixturePath} 内容必须是 JSON 对象`);
         }
       }
-      out = brief({ knowledge: localKnowledge(args.knowledge), specialty: process.env.APPROVE_EXEC_SPECIALTY, failure: args['logic-failure'], leadDigest: args['lead-digest'], logicFailed: args['logic-failed'] === 'yes', gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
+      out = brief({ readPilot, knowledge: localKnowledge(args.knowledge), specialty: process.env.APPROVE_EXEC_SPECIALTY, failure: args['logic-failure'], leadDigest: args['lead-digest'], logicFailed: args['logic-failed'] === 'yes', gh, itemRef: args.item, root: args.root, lead: args.lead, leadDevice: args['lead-device'], repoDir: args['repo-dir'], project: args.project, name: args.name, urgent: args.urgent === true, gateway: args.gateway, routeIndex: args['route-index'], ...(args.kind !== undefined ? { kind: String(args.kind) } : {}), ...(typeof args['user-words'] === 'string' ? { userWords: args['user-words'] } : {}), early: args.early === true, ...(machineHeadroom !== undefined ? { machineHeadroom } : {}), now });
     }
     else if (cmd === 'session-request') {
       if (args['no-worktree'] !== undefined && args['no-worktree'] !== true) reject('--no-worktree 不接受参数值');
       out = sessionRequest({
+        readPilot,
         gh, root: args.root, itemRef: args.item,
         lead: args.lead, leadDigest: args['lead-digest'],
         title: args.title,
@@ -1399,6 +1428,7 @@ export function main(argv = process.argv.slice(2)) {
       });
     }
     else if (cmd === 'claim') out = claim({
+      readPilot,
       requireReceipts: true, takeover: args.takeover === 'yes',
       lead: args.lead ?? null, leadDigest: args['lead-digest'], authorDigest: args['author-digest'],
       kind: args.kind, logicFailed: args['logic-failed'] === 'yes', failure: args['logic-failure'],
@@ -1421,6 +1451,8 @@ export function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(out)}\n`);
     return 0;
   } catch (err) {
+    if (err.pilot?.action === 'reuse')
+      process.stdout.write(JSON.stringify({ ok: false, pilot: err.pilot }) + '\n');
     process.stderr.write(`[REJECT] ${err.message}\n`);
     if (['brief', 'session-request', 'claim'].includes(cmd)) process.stderr.write(receiptHelp(cmd) + '\n');
     return 2;
