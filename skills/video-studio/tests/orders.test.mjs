@@ -188,3 +188,25 @@ test('previewSegment 实拼草稿并将制卡时间写入账本', async t => {
   assert(time >= start && time <= Date.now());
   assert.equal(preview.created_at, new Date(time).toISOString());
 });
+
+test('回切只带回原单晚到回执，重复回放不追加，风格分叉和外部编号冲突均不写', async t => {
+  const { replayFilmReceipts, collectOrder } = await import('../scripts/lib/orders.mjs');
+  const {root,cleanup} = createTempEnv();
+  t.after(cleanup);
+  const old = join(root,'old'), next = join(root,'next');
+  cpSync(join(FIXTURES_DIR,'film-sample'), old, {recursive:true});
+  const orders = ['one','two'].map(order_id => ({type:'order', order_id, step:'gen', shot:order_id, version:1}));
+  writeFileSync(join(old,'orders.jsonl'), orders.map(r => JSON.stringify(r)).join('\n') + '\n');
+  cpSync(old,next,{recursive:true});
+  const late = {type:'collect', order_id:'one', platform_order_id:'external', shot:'one'};
+  appendOrderRecord(next,late);
+  assert.equal(replayFilmReceipts(next,old).appended,1);
+  assert.equal(replayFilmReceipts(next,old).appended,0);
+  assert.deepEqual(readOrders(old), [...orders,late]);
+  assert.throws(() => collectOrder(old,{orderId:'two',platformId:'external'}), {ruleCode:'FILM_MAPPING_CONFLICT'});
+  assert.throws(() => collectOrder(old,{orderId:'one',platformId:'wrong'}), {ruleCode:'FILM_MAPPING_CONFLICT'});
+  appendOrderRecord(next,{...late,order_id:'two',shot:'two',platform_order_id:'second'});
+  writeFileSync(join(next,'bible.json'),'{"version":99}');
+  assert.throws(() => replayFilmReceipts(next,old), {ruleCode:'FILM_MAPPING_CONFLICT'});
+  assert.deepEqual(readOrders(old), [...orders,late]);
+});
