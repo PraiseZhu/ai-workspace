@@ -4106,3 +4106,54 @@ test('#711 SC1 预开工草稿等待依赖时只探活，依赖齐备才派审',
   c.deps.ready = true;
   assert.match(reconcile(f).due[0].reason, /派审查/);
 });
+
+test('#711 SC5 回放 #777：上游复判已升级但未签收，卡住仍单独叫醒 lead 一次', () => {
+  const reviews = [H1, H2].map(head => ({
+    head, decision: { head, note: '不用改：已核实' }, delivery: { id: head.slice(0, 16), received: false },
+  }));
+  const c = child({
+    deps: { ready: false, pending: [], reviews },
+    events: [ev('dispatch', T('17:00'))],
+    pr: pr({ review_since: T('17:35') }),
+  });
+  const f = facts([c], { at: T('18:10') });
+  c.events.push(ev('blocked', T('17:48'), { id: 'b', note: 'MCP_CONNECTION_CLOSED' }));
+  const escalated = reconcile(f).due;
+  assert.equal(escalated.length, 2);
+  for (const a of escalated) assert.match(a.key, /wake_owner\|review:/);
+  const seen = new Set(escalated.map(a => a.key));
+  function ring(time) {
+    f.at = T(time);
+    const fresh = reconcile(f).due.filter(a => !seen.has(a.key));
+    for (const a of fresh) seen.add(a.key);
+    return fresh;
+  }
+  const due = ring('18:18');
+  assert.deepEqual(due.map(a => a.target), ['lead']);
+  assert.match(due[0].reason, /MCP_CONNECTION_CLOSED.*按会话失联接手/);
+  assert.deepEqual(ring('18:23'), []);
+  c.events.pop();
+  assert.match(ring('18:28')[0].key, /wake_owner\|local-review:/);
+  c.pr.conflict_since = T('18:15');
+  assert.match(ring('18:30')[0].key, /wake_owner\|conflict:/);
+});
+
+test('#711 SC5 上游结论未明确、要求修改或刚签收时，排队不催派审，卡住仍交 lead', () => {
+  const sent = { head: H1, decision: { head: H1, note: '不用改：已核实' }, delivery: { id: 'a', received: false } };
+  const received = { ...sent, delivery: { id: 'a', received: true, receipt: { at: T('01:55') } } };
+  for (const deps of [
+    { review: H1 },
+    { reviews: [sent, { head: H2 }] },
+    { problems: ['暂时无法核实上游合入记录'] },
+    { problems: ['前置撤回'], reviews: [sent] },
+    { reviews: [{ ...sent, needsChange: true, decision: { head: H1, note: '要改：补测' } }] },
+    { reviews: [received] },
+  ]) {
+    const c = child({ deps: { ...deps, ready: false }, pr: pr({ review_since: T('01:05') }),
+      events: [ev('dispatch', T('00:01'))] });
+    const f = facts([c], { at: T('02:00') });
+    assert.equal(reconcile(f).due.some(a => a.key.includes('|local-review:')), false, JSON.stringify(deps));
+    c.events.push(ev('blocked', T('01:15'), { id: 'b', note: '断连' }));
+    assert.ok(reconcile(f).due.some(a => a.target === 'lead' && a.key.includes('|blocked:')));
+  }
+});
