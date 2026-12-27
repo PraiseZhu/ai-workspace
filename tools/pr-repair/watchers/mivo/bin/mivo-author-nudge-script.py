@@ -86,7 +86,10 @@ def _run_node_json(
     return parsed
 
 
-REJECTED = {"NOT_FOUND", "ARCHIVED", "DELETED", "AGENT_NOT_READY", "HOST_NOT_READY"}
+REJECTED = {
+    "DISPATCH_FAIL", "AGENT_NOT_READY", "HOST_NOT_READY", "NOT_FOUND", "SESSION_NOT_FOUND",
+    "DELETED", "ARCHIVED", "PERMISSION_DENIED", "INVALID_ARGS", "RATE_LIMITED",
+}
 
 
 class Rejected(RuntimeError):

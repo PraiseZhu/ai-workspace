@@ -91,14 +91,25 @@ console.log(JSON.stringify(process.argv.at(-1).includes('state=open') ? pulls : 
         self.assertFalse(self.entry._receipt_matches_target({"ok": True}, "sender"))
 
     def test_rejection_is_retryable(self):
-        self.reply = {"ok": False, "errorCode": "NOT_FOUND"}
-        with self.assertRaisesRegex(RuntimeError, "failed"):
-            self.patrol()
-        self.assertIn('"failed"', Path(str(self.state) + ".dispatch").read_text())
-        self.reply = {"ok": True, "target_session_id": "sender"}
-        self.patrol()
-        self.assertEqual(len(self.calls), 3)
-        self.assertEqual(self.calls[0], self.calls[-1])
+        for code in ("DISPATCH_FAIL", "AGENT_NOT_READY", "HOST_NOT_READY", "NOT_FOUND", "SESSION_NOT_FOUND",
+                     "DELETED", "ARCHIVED", "PERMISSION_DENIED", "INVALID_ARGS", "RATE_LIMITED"):
+            with self.subTest(code=code):
+                state = self.home / "state" / (code + ".json")
+                self.env["MIVO_AUTHOR_NUDGE_STATE_FILE"] = str(state)
+                self.calls.clear()
+                self.reply = {"ok": False, "errorCode": code}
+                with self.assertRaisesRegex(RuntimeError, "dispatch failed"):
+                    self.patrol()
+                journal = Path(str(state) + ".dispatch")
+                records = json.loads(journal.read_text())
+                nudge = next(key for key in records if key.startswith("nudge:"))
+                self.assertEqual(records[nudge]["status"], "failed")
+                self.assertEqual(records["missing:missing"]["status"], "accepted")
+                self.reply = {"ok": True, "target_session_id": "sender"}
+                self.patrol()
+                self.assertEqual(len(self.calls), 3)
+                self.assertEqual(self.calls[0], self.calls[-1])
+                self.assertEqual(json.loads(journal.read_text())[nudge]["status"], "accepted")
 
     def test_lock_and_same_destination(self):
         lock = Path(str(self.state) + ".lock")
