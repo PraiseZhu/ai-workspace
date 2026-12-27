@@ -867,7 +867,7 @@ export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDiges
     : selectCharter(readComments(gh, commentsPath(checkRoot)), login, { resolveRemote: !video, remoteRunner });
   if (!video && charter && charter.lead_session.split('::').at(-1) !== lead)
     reject('主控回执与已登记章程不符，请先完成接手');
-  const card = readRepoCard(repo, cardsDir);
+  const card = readRepoCard(pullDeclaration(issue.body).pr_repo ?? repo, cardsDir);
   let upstreams = null;
   const status = charter || early || (checkRoot.toLowerCase() !== ref.toLowerCase() && Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)
     ? batchStatus({ gh, issueRef: checkRoot }) : null;

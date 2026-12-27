@@ -40,10 +40,10 @@ function makeSubIssues(count) {
   return Array.from({ length: count }, (_, idx) => ({ number: 100 + idx, state: 'open' }));
 }
 
-function mockGhFor(repo, number, { title = '[总] 画布新能力', subIssues = [] } = {}) {
+function mockGhFor(repo, number, { title = '[总] 画布新能力', body, subIssues = [] } = {}) {
   const calls = [];
   const responses = {
-    [`repos/${repo}/issues/${number}`]: { title, state: 'open' },
+    [`repos/${repo}/issues/${number}`]: { title, body, state: 'open' },
     [`repos/${repo}/issues/${number}/sub_issues?per_page=100`]: subIssues,
   };
   const gh = ([cmd, path]) => {
@@ -1066,4 +1066,16 @@ test('任务知识仅替换新直派跟进中的专业说明，保留首行和�
   assert.deepEqual(run(knowledge), run());
   delete issue.user;
   assert.deepEqual(run(knowledge), run());
+});
+
+test('#867 直派按首行 PR 目标仓取卡，未声明时保留工作台卡', () => {
+  const repo = 'PraiseZhu/ai-workspace';
+  for (const target of ['makecindy/cindy', null]) {
+    const body = '> 独立 issue · 执行类型 逻辑 · 对应 1 个 PR（' +
+      (target ? 'PR 在 makecindy/cindy，' : '') + 'PR 指向 main）';
+    const { gh } = mockGhFor(repo, 867, { title: '派单取卡', body });
+    const request = startRequest({ root: repo + '#867', device: DEVICE, acceptor: DIRECT,
+      userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
+    assert.equal(request.followup_message, formatRepoCardForDispatch(readRepoCard(target ?? repo)));
+  }
 });

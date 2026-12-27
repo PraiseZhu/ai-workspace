@@ -1,3 +1,4 @@
+import { formatRepoCardForDispatch, readRepoCard } from '../scripts/lib/repo-card.mjs';
 import { assertReceiptHelp, bindings, installBindings, source } from './lead-fixture.mjs';
 // batch.mjs：批准执行 2026-11-07 改版——按依赖一次列出能并行开工的子 issue、派发防重、开工消息。
 import { AGY_RULE_HINT } from '../scripts/lib/build-dispatch-footer.mjs';
@@ -2849,4 +2850,15 @@ test('命令行试点必须由原入口提供读取器，未选中时原样返�
     assert.equal(denied.status, 2);
     assert.match(denied.stderr + denied.stdout, /试点暂停/);
   }
+});
+
+test('#867 子单按首行 PR 目标仓取卡，未声明时保留原消息', () => {
+  const fixture = parentFixture();
+  const child = fixture[`api repos/${REPO}/issues/11`];
+  fixture[openPullsKey().replace(REPO, 'makecindy/cindy')] = [];
+  const original = briefOf(fixture).request.message;
+  assert.doesNotMatch(original, /仓库卡（/);
+  child.body = child.body.replace('PR 指向', 'PR 在 makecindy/cindy，PR 指向');
+  const message = briefOf(fixture).request.message;
+  assert.ok(message.includes(formatRepoCardForDispatch(readRepoCard('makecindy/cindy'))));
 });

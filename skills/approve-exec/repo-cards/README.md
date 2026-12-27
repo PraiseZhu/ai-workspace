@@ -1,5 +1,7 @@
 # 仓库卡
 
+独立单和子单派发时优先按任务单首行「PR 在 owner/repo」声明的目标仓取卡，未声明时按任务单所在仓取卡。
+
 每个目标仓一份数据文件，文件名 `<owner>__<repo>.json`（全小写）。批准执行的脚本直接读它：验收时放行 `always_allowed`，开工消息带上 `hot_files`、`guards`、`pitfalls`，预审读 `review_rules`。
 
 | 字段 | 含义 |
