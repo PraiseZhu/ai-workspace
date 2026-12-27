@@ -4197,3 +4197,50 @@ test('#852 异机投递保留原执行地址，BUILD 只作为收件人', () => 
   assert.equal(run.due[0].owner_session, charter.lead_session);
   assert.equal(run.due[0].blocker, 'tech');
 });
+
+test('#852 公开仓异机直派缺本地映射时还原执行地址，离线不发送占位符', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'direct-852-'));
+  const owner = 'a'.repeat(64);
+  const build = 'b'.repeat(64);
+  const env = {
+    AI_WORKSPACE_LOCAL_VALUES: join(dir, 'local-values.json'),
+    APPROVE_EXEC_SESSION_REF_STORE: join(dir, 'empty.json'),
+    APPROVE_EXEC_CINDY_DB: '',
+    APPROVE_EXEC_SELF_DEVICE: build,
+    APPROVE_EXEC_RECONCILE_DEVICES: [owner, build].join(','),
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(env.AI_WORKSPACE_LOCAL_VALUES, JSON.stringify({
+    device_ids: { m3max: owner, 'm4-pro': build }, session_ids: { build: 'accept' },
+  }));
+  const { fixture, gh, comments } = stalledRun();
+  const charter = { ...CHARTER, mode: 'direct', lead_session: `local:m3max@${ref(11)}`, acceptor_session: 'local:build' };
+  fixture[searchKey].items = [];
+  fixture[standaloneSearchKey].items = [listedIssue(R, 11)];
+  fixture[`api repos/${R}/issues/11`] = listedIssue(R, 11);
+  fixture[`api repos/${R}/issues/11/sub_issues?per_page=100`] = [];
+  comments.length = 0;
+  comments.push({ ...charterComment, body: `<!-- approve-exec:charter v1 ${JSON.stringify(charter)} -->` });
+  for (const event of [ev('dispatch', T('00:02'), { session: 'local:m3max@local:1' }),
+    ev('blocked', T('01:00'), { id: 'b', blocker: 'tech', note: '缺依赖' })]) {
+    comments.push({ id: comments.length + 1, user: charterComment.user, created_at: event.at,
+      body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` });
+  }
+  for (const source of ['lead', 'child', 'offline']) {
+    const remoteRunner = ({ kind }) => kind === source ? owner + '::exec' : '';
+    const result = reconcileSearch({ gh, login: 'lead-account', now: T('01:31'), selfDevice: build,
+      reconcileDevices: [owner, build], remoteRunner });
+    assert.deepEqual(result.skipped, []);
+    const [run] = result.runs;
+    assert.equal(run.lead_session, build + '::accept');
+    assert.equal(run.due[0].owner_session, source === 'offline' ? null : owner + '::exec', source);
+  }
+});

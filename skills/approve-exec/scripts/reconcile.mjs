@@ -21,7 +21,7 @@ import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
-import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress } from './lib/session-ref.mjs';
+import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress, isSafeChildSessionValue } from './lib/session-ref.mjs';
 import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import * as batch from './batch.mjs';
 
@@ -736,7 +736,16 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         // tick 按 run.lead_session 投递非 owner 动作。隔离 BUILD 的收件地址，
         // 保留原执行会话的探活、冲突提醒和失败回退地址。
         if (buildDue.length) {
-          const delivery = { ...run, due: buildDue.map(item => ({ ...item, owner_session: rawLeadSession })), lead_session: run.acceptor_session, acceptor_session: null };
+          // 异机扫描可能只拿到路由占位符。只为到期提醒回查，不改变原来的投递目标。
+          const usable = value => isSafeChildSessionValue(value) && !/(^|::)skip-peer-reconcile$/.test(value);
+          const resolved = usable(rawLeadSession) ? rawLeadSession
+            : selectCharter(comments, authors, { resolveRemote: true, remoteRunner })?.lead_session;
+          const due = buildDue.map(item => {
+            const child = run.children.find(c => c.ref === item.ref);
+            const address = [resolved, child?.session].find(usable);
+            return { ...item, owner_session: address ?? null };
+          });
+          const delivery = { ...run, due, lead_session: run.acceptor_session, acceptor_session: null };
           if (watch) delivery.watch = [];
           if (buildOnly) runs.pop();
           runs.push(delivery);
