@@ -427,4 +427,44 @@ async function registerCases() {
       assert.equal(run({ intent }).decision, 'stop', intent);
     }
   });
+
+  // Fresh independent evaluation after the status-report regression fix (9f20f326).
+  const finalSet = [
+    ["先帮我看看导入超时怎么修，给个建议就行。", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["评估一下把搜索框挪到顶部的影响，别动代码。", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["需求里写的「重做支付页」具体要改哪些地方？只分析。", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["帮我分折下头像为啥有黑边，先说说思路。", "consult", ["advice"], ["read-only"], false, "stop"],
+    ["把日历跨天显示错误开个单，先别做。", "record", ["record"], ["hold"], false, "stop"],
+    ["只建 issue，标题用「修复导出乱码」。", "record", ["record"], ["hold"], false, "stop"],
+    ["消息角标这事儿先记到待办里，暂时不用动手。", "record", ["record"], ["hold"], false, "stop"],
+    ["给夜间模式闪白提个工单就行，别开工。", "record", ["record"], ["hold"], false, "stop"],
+    ["把批量上传的进度条修好，跑一下测试。", "execute", ["engineering"], [], false, "reuse"],
+    ["直接改掉订单列表重复加载的问题，不要发版。", "execute", ["engineering"], ["no-release"], false, "reuse"],
+    ["「先看看」是昨天说的，现在动手改通知开关。", "execute", ["engineering"], [], false, "reuse"],
+    ["帮我把筛选条件丢失这个 bug 修下，别上线。", "execute", ["engineering"], ["no-release"], false, "reuse"],
+    ["离线缓存的改动先停一下，等我消息。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["先暂停字体替换，保留现有进度。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["别继续做那个「一键清空」了，等设计定稿再说。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["地图标注先搁一搁哈，没说取消。", "hold", ["hold"], ["hold"], false, "stop"],
+    ["之前暂停的扫码登录现在可以接着做了。", "resume", ["engineering"], [], false, "reuse"],
+    ["恢复上次的报表改造，先不发版。", "resume", ["engineering"], ["no-release"], false, "reuse"],
+    ["「先停一下」那条作废，继续修音频卡顿。", "resume", ["engineering"], [], false, "reuse"],
+    ["接着上回的进度做收藏夹排序，别发布。", "resume", ["engineering"], ["no-release"], false, "reuse"],
+    ["撤回我对自动续费改造的授权，后面不用做了。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["取消表情包迁移任务，彻底不做了。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["上条「改掉默认头像」的指令作废。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["拼团入口那个需求砍掉吧，不用再接着干了。", "withdraw", ["withdraw"], ["revoked"], false, "stop"],
+    ["把验收过的桌面端 3.2.1 正式发版。", "release", ["release"], [], false, "reuse"],
+    ["现在就把新版帮助中心发布到生产环境。", "release", ["release"], [], false, "reuse"],
+    ["小程序这版不用再等了，直接上线。", "release", ["release"], [], false, "reuse"],
+    ["按「周五发布」的安排，今天把阅读器发出去，正式发版。", "release", ["release"], [], false, "reuse"],
+    ["那个同步的事儿，你懂的。", "ask", [], ["ambiguous"], true, "stop"],
+    ["这边只收到一句「继续还是暂停」，没下文。", "ask", [], ["ambiguous"], true, "stop"],
+    ["新手引导是开单还是直接改，我还没想好。", "ask", [], ["ambiguous"], true, "stop"],
+    ["下载页那个，嗯，就……", "ask", [], ["ambiguous"], true, "stop"],
+  ];
+  test('SC4 R01 final independent holdout', t => {
+    score(t, 'final', finalSet.map(([text]) => text), finalSet.map(([, ...label]) => label),
+      'original', ['engineering', 'release']);
+  });
 }
