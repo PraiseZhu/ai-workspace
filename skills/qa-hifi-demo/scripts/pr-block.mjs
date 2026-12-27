@@ -76,7 +76,19 @@ function parseUrl(raw, name) {
   try { return new URL(raw); } catch { die(`${name} 不是合法 URL:${raw}`, 2); }
 }
 
+const current = resolve(SCRIPT_DIR, '../../../tools/pr-demos/bin/pr-demos.mjs');
+function demoBin() {
+  const bin = process.env.PR_DEMOS_BIN ?? current;
+  if (!isAbsolute(bin) || !statSync(bin, { throwIfNoEntry: false })?.isFile())
+    throw new Error('找不到 pr-demos 命令，请检查 PR_DEMOS_BIN');
+  return realpathSync(bin);
+}
+
 const args = process.argv.slice(2);
+if (args.length === 1 && args[0] === '--print-pr-demos-bin') {
+  try { console.log(demoBin()); } catch (err) { die(err.message, 2); }
+  process.exit(0);
+}
 const demoIdx = args.indexOf('--demo');
 if (demoIdx === -1 || !args[demoIdx + 1]) die('缺 --demo <dir>');
 const demoDir = resolve(args[demoIdx + 1]);
@@ -166,16 +178,13 @@ async function checkPrDemosHub(label) {
       return problems.push(`${label}: 需要完整的 meta.issue 和正整数 meta.confirmedVersion`);
   }
 
-  const current = resolve(SCRIPT_DIR, '../../../tools/pr-demos/bin/pr-demos.mjs');
-  const bin = process.env.PR_DEMOS_BIN ?? current;
-  if (!isAbsolute(bin) || !statSync(bin, { throwIfNoEntry: false })?.isFile())
-    return problems.push(`${label}: 找不到 pr-demos 命令，请检查 PR_DEMOS_BIN`);
   try {
+    const bin = demoBin();
     function checkBinding(entry) {
       if (entry.confirmedVersion !== confirmedVersion || (issue && entry.issue !== issue))
         throw new Error('PR 条目的确认稿与指定版本不符');
     }
-    if (realpathSync(bin) === current) {
+    if (bin === current) {
       // 与 CLI 的 check 共用实现，直接读取结构化条目，避免二次请求或解析标题。
       const store = await import(pathToFileURL(resolve(dirname(current), '../src/store.mjs')));
       store.verifySource();

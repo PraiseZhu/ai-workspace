@@ -40,7 +40,8 @@ description: 触发词“spec”（消息以 spec 开头，或敲 /spec）。聊
 开单、预览、存稿和定稿沿用同一个工作台检出。按 `tools/pr-demos/README.md` 核实模块检测已就绪、`PR_DEMOS_HOME` 独立存储、`PR_DEMOS_ORIGIN` 唯一来源和 `PR_DEMOS_SITE_URL` 站点根。关联确认稿时核对 `PR_DEMOS_CONFIRM_AUTHOR`。在调用方工作树执行：
 
 ```bash
-export PR_DEMOS_BIN="${PR_DEMOS_BIN-$HOME/AI-Agent/Claude/capabilities/source/tools/pr-demos/bin/pr-demos.mjs}"
+PR_DEMOS_BIN="$(node "$HOME/.claude/skills/qa-hifi-demo/scripts/pr-block.mjs" --print-pr-demos-bin)" || exit 1
+export PR_DEMOS_BIN
 ```
 
 显式回退只用验证过的绝对路径，检查失败即停。预览用 `node "$PR_DEMOS_BIN" build`，核对发布目录 `version.json` 的程序提交 `toolSha`、内容提交 `sha` 和模板树 `templateSha`。同一次发布前后比对这三项，结果未知先查存稿，避免重复新增。

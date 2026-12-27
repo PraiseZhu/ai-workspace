@@ -4,7 +4,7 @@
 // 撤掉 pr-block.mjs 的修改即失败。
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, realpathSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, symlinkSync, realpathSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -143,6 +143,16 @@ test('没有旧程序时用工作台 check，确认 v1 而非最新 v2，拒绝�
   cpSync(PR_BLOCK, block);
   git('-C', src, 'add', 'tools');
   git('-C', src, '-c', 'user.name=qa', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'tool');
+  // 安装入口是指向工作台的链接，工作台目录名不固定。直接运行开单说明里的命令。
+  const installed = join(base, '.claude/skills');
+  mkdirSync(installed, { recursive: true });
+  symlinkSync(join(src, 'skills/qa-hifi-demo'), join(installed, 'qa-hifi-demo'), 'junction');
+  const doc = readFileSync(resolve(ROOT, '../spec/SKILL.md'), 'utf8');
+  const command = doc.match(/^PR_DEMOS_BIN=.*--print-pr-demos-bin.*$/m)?.[0];
+  assert.ok(command);
+  const selected = execFileSync('bash', ['-c', command + '\necho "$PR_DEMOS_BIN"'], { cwd: base, env, encoding: 'utf8' }).trim();
+  assert.equal(selected, join(src, 'tools/pr-demos/bin/pr-demos.mjs'));
+  assert.match(execFileSync(process.execPath, [selected, 'help'], { env, encoding: 'utf8' }), /check --issue/);
   const demo = join(base, 'demo');
   setupMinimalDemo(demo, 42);
   const specPath = join(demo, 'spec.json');
