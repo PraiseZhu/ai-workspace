@@ -283,7 +283,7 @@ def run_patrol(client: Any, *, env: dict[str, str] | None = None, checker: Path 
                 },
             )
             if not _receipt_matches_target(receipt, target):
-                raise RuntimeError(f"sessions.dispatch receipt did not confirm target session")
+                raise RuntimeError("sessions.dispatch receipt did not confirm target session")
         except Exception as error:
             if claimed and getattr(error, "code", None) == "DISPATCH_FAIL":
                 _incident(directory, plan["repo"], target, alert, "retry")
