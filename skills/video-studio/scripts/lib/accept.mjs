@@ -316,20 +316,15 @@ function itemDeliverables(dir, film, g3, review) {
     if (isPlainFile(abs)) fp[key] = { path: relPath, sha256: sha256File(abs) };
     else missing.push(relPath);
   }
-  let pkg;
   try {
-    pkg = listDeliveryPackage(dir, { film });
-  } catch (err) {
-    return { status: 'fail', detail: err.message, fingerprints: fp };
-  }
-  fp.delivery = pkg.files.map((f) => ({ path: f.path, sha256: sha256File(f.abs), md5: md5File(f.abs) }));
-  if (!pkg.files.some((f) => f.path.startsWith('edit/delivery'))) missing.push('edit/delivery*（交付版）');
-  if (missing.length > 0) return { status: 'fail', detail: `缺：${missing.join('、')}`, fingerprints: fp };
-  try {
-    const { studio, ...edit } = JSON.parse(readFileSync(join(dir, EDL_REL), 'utf8'));
-    // 离线复验仍逐项验签和读回，但不能成为生产通过、送达或回收凭据。
+    // 缺件或列交付包失败也属于本次演练，必须先识别标记。只读已核实的普通文件。
+    const { studio, ...edit } = fp.edl ? JSON.parse(readFileSync(join(dir, EDL_REL), 'utf8')) : {};
     review.simulated ||= edit.cross?.simulated === true ||
       Object.values(studio ?? {}).some(receipt => receipt?.simulated === true);
+    const pkg = listDeliveryPackage(dir, { film });
+    fp.delivery = pkg.files.map((f) => ({ path: f.path, sha256: sha256File(f.abs), md5: md5File(f.abs) }));
+    if (!pkg.files.some((f) => f.path.startsWith('edit/delivery'))) missing.push('edit/delivery*（交付版）');
+    if (missing.length > 0) return { status: 'fail', detail: `缺：${missing.join('、')}`, fingerprints: fp };
     // 旧剪辑表也有可执行的 clips，不能根据镜头形状要求已签批旧片补证。
     const legacy = edit.cross === undefined && studio === undefined && (edit.schema === 1 || edit.schema === undefined);
     if (!legacy) {

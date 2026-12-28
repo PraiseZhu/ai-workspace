@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { run as board } from '../../film-board/scripts/lib/flow.mjs';
 import { mapPerformanceCuts } from '../scripts/lib/performance-plan.mjs';
@@ -265,4 +265,25 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
   const stale = runVs(['qc','report','--film',filmDir,'--cross',updated.ref.plan,'--vision',abs('stale.json'),'--json'],env);
   assert.notEqual(stale.status,0);
   assert.match(stale.stdout+stale.stderr,/同版独立观察/);
+});
+
+test('SC4 缺件演练仍隔离失败记录，不能写进正式账本', t => {
+  const tmp = createTempEnv('vs-rehearsal-');
+  t.after(() => tmp.cleanup());
+  const {filmDir,runVs,env} = makeAcceptReadyFilm(tmp.root,tmp.env,{signG3:false});
+  const file = name => join(filmDir,name);
+  renameSync(file('edit/delivery.mp4'),file('withheld.mp4'));
+  for (const marker of [{cross:{simulated:true}},{studio:{'edit/master.mov':{simulated:true}}}]) {
+    writeFileSync(file('edit/edl.json'),JSON.stringify({schema:3,...marker}));
+    const res = runVs(['accept','--film',filmDir,'--sessions-closed','--json'],env);
+    assert.equal(res.status,2,res.stdout+res.stderr);
+    const result = JSON.parse(res.stdout);
+    assert.equal(result.items[7].status,'fail');
+    assert.match(result.items[7].detail,/交付版/);
+    assert.equal(result.code,'REHEARSAL_FAIL');
+    assert.equal(result.production,false);
+    assert.equal(result.record_file,null);
+    assert.deepEqual(readdirSync(filmDir).includes('acceptance') ?
+      readdirSync(file('acceptance')).filter(f => /^accept-\d+\.json$/.test(f)) : [],[]);
+  }
 });
