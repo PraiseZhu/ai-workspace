@@ -152,3 +152,154 @@ test('等一下：五镜草图按全片帧比较一秒特写，另试删结果�
   assert.ok(showsResult(cut));
   assert.equal(showsResult(cut.filter(s=>s.id!=='S04')),false);
 });
+
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+const boardCli = fileURLToPath(new URL('../scripts/board.mjs', import.meta.url));
+
+test('开灯：CLI 三场带声预演、原案对照、锁定与版本重放', {
+  skip: media ? false : '需要 ffmpeg 和 ffprobe',
+}, t => {
+  mkdirSync('_tmp', { recursive: true });
+  const root = mkdtempSync(resolve('_tmp', 'lamp-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const ff = (...args) => execFileSync('ffmpeg', ['-nostdin', '-v', 'error', ...args]);
+  function cli(dir, command, input) {
+    const args = [boardCli, command, dir];
+    if (input) {
+      const file = join(root, 'input.json');
+      writeFileSync(file, JSON.stringify(input));
+      args.push(file);
+    }
+    return JSON.parse(execFileSync(process.execPath, args, { stdio: 'pipe' }));
+  }
+  // 左边孩子，右边父亲。黄纸灯上的歪星随灯转向，青色方灯从右递入。
+  function picture(name, x, { star = 0, patch = false, tear = false, offer = 0, trace = false } = {}) {
+    const file = join(root, name + '.png');
+    const boxes = [];
+    const box = (a,b,w,h,c) => boxes.push('drawbox=x='+a+':y='+b+':w='+w+':h='+h+':color='+c+':t=fill');
+    function mark(a,b) {
+      for (const [dx,dy] of [[0,-6],[-7,-2],[7,-2],[-4,5],[5,4],[0,0]]) {
+        box(a+dx,b+dy,5,5,'red');
+      }
+    }
+    box(18,55,18,30,'white');
+    box(114,25,19,60,'orange');
+    box(x,33,36,42,'yellow');
+    if (star) mark(x+star,48);
+    if (tear) box(x+6,62,16,4,'black');
+    if (patch) box(x+4,59,20,12,'blue');
+    if (offer) box(offer,40,16,26,'cyan');
+    if (trace) mark(27,23);
+    ff('-f','lavfi','-i','color=c=0x242424:s=160x90','-vf',boxes.join(','),'-frames:v','1',file);
+    return { file, final:true };
+  }
+  const first = picture('star',38,{star:17});
+  const pass = picture('pass',55,{star:17});
+  const held = picture('held',75,{star:17});
+  const torn = picture('tear',75,{star:17,tear:true});
+  const fixed = picture('patched',75,{star:17,patch:true});
+  const offered = picture('offer',75,{patch:true,offer:118});
+  const pushed = picture('push',75,{patch:true,offer:140});
+  const turned = picture('turn',75,{patch:true,star:12,offer:140});
+  const traced = picture('trace',75,{patch:true,star:12,trace:true});
+  function sound(name, frequency, duration) {
+    const file = join(root,name+'.wav');
+    ff('-f','lavfi','-i',`sine=frequency=${frequency}:sample_rate=48000:duration=${duration}`,file);
+    return file;
+  }
+  const voice = sound('voice',500,0.75);
+  const rip = sound('rip',900,0.25);
+  const narration = sound('narration',700,1);
+  const quiet = sound('pause',0,1);
+  const facts = [{id:'star',value:'孩子交给父亲一盏歪星灯'}, {id:'tear',value:'刮破'},
+    {id:'patch',value:'贴蓝补丁'}, {id:'keep',value:'父亲保留旧灯'}];
+  const locked = {speaker:'父亲',text:'我来吧'};
+  function begin(version) {
+    const dir = join(root,'v'+version);
+    cli(dir,'start',['开灯','下雨','回家']);
+    cli(dir,'pick',{choice:1,record:'搬家',locks:{facts,lines:[{id:'A',...locked}]}});
+    return dir;
+  }
+  const action = '父亲推回新灯，转过旧灯，孩子在墙上比画歪星';
+  const original = {shots:[
+    {...shot('A',10,'旧屋'),action:'孩子递出歪星灯，父亲接住',lines:[locked],audio:voice,
+      images:[first,first,first,pass,pass,pass,pass,held,held,held]},
+    {...shot('B',10,'楼梯'),action:'刮破后补灯',audio:rip,images:[torn,fixed]},
+    {...shot('C',10,'新屋'),action:'父亲留下旧灯',lines:[{speaker:'旁白',text:'舍不得它'}],
+      audio:narration,images:[offered,offered,fixed,fixed]},
+  ],storyChoice:{fps:24,changes:[],events:facts.map((f,i)=>({...f,shot:['A','B','B','C'][i],image:[0,0,1,3][i]}))}};
+  const script = structuredClone(original);
+  Object.assign(script.shots[2],{action,lines:[],audio:quiet,images:[offered,pushed,turned,traced]});
+  script.storyChoice.changes = [pushed,turned].map((_,i)=>({fact:'keep',shot:'C',image:i+1,action,
+    originalImage:digest(original.shots[2].images[i+1].file),before:'旁白解释',reason:'用手势呼应开头',loss:'不明说动机'}));
+  const v1 = begin(1);
+  const v2 = begin(2);
+  for (const [mutate, error] of [
+    [s=>{s.shots[2].images=original.shots[2].images;},/分镜图未变/],
+    [s=>{s.shots[0].lines=[];},/锁定台词/],
+    [s=>{s.storyChoice.events[2].shot='A';},/因果顺序/],
+    [s=>{s.storyChoice.events[3].value='父亲拿新灯';},/锁定事实/],
+  ]) {
+    const bad = structuredClone(script);
+    mutate(bad);
+    assert.throws(()=>run('preview',v2,bad),error);
+    assert(!existsSync(join(v2,'board')));
+  }
+  const old = cli(v1,'preview',original);
+  assert.equal(old.wait,'看粗片');
+  const oldApproval = {...approval,movie:old.movie};
+  cli(v1,'approve',oldApproval);
+  const cut = cli(v2,'preview',script);
+  assert.deepEqual(cut.dialogue,[{id:'A',line:1,...locked,seconds:0.75}]);
+  assert.equal(old.dialogue[1].text,'舍不得它');
+  assert.deepEqual(cut.timeline.map(s=>[s.start,s.end]),[[0,240],[240,480],[480,720]]);
+  assert.notEqual(old.movie,cut.movie);
+  assert.throws(()=>run('approve',v2,{...oldApproval,version:2}),/当前预演/);
+  cli(v2,'approve',{...approval,version:2,movie:cut.movie});
+  const result = cli(v2,'check');
+  assert.deepEqual(result.review,{version:2,movie:cut.movie,fps:24,
+    timeline:cut.timeline.map(({id,scene,start,end})=>({id,scene,start,end}))});
+  const approved = JSON.parse(readFileSync(join(v2,'approved.json')));
+  assert.deepEqual(Object.values(approved).map(x=>[x.version,x.approval.movie]),Array(4).fill([2,cut.movie]));
+  const movie = dir => join(dir,'board','preview.mp4');
+  function observe(dir) {
+    const pixels = ff('-i',movie(dir),'-vf',
+      "select='eq(n,0)+eq(n,72)+eq(n,168)+eq(n,240)+eq(n,360)+eq(n,480)+eq(n,540)+eq(n,600)+eq(n,719)',scale=160:90",
+      '-vsync','0','-pix_fmt','rgb24','-f','rawvideo','-');
+    assert.equal(pixels.length,9*160*90*3);
+    const rgb = (i,x,y) => [...pixels.subarray(((i*90+y)*160+x)*3,((i*90+y)*160+x)*3+3)];
+    const red = (i,x,y) => { const [r,g,b]=rgb(i,x,y); return r>150 && g<110 && b<110; };
+    const cyan = (i,x) => { const [r,g,b]=rgb(i,x,50); return r<100 && g>160 && b>160; };
+    return {
+      pass:[57,74,94].map((x,i)=>red(i,x,50)),
+      patch:[2,3,4,5,6,7,8].map(i=>rgb(i,87,65)[2]>150),
+      push:[cyan(5,125),cyan(6,125),cyan(6,147)],
+      turn:[red(6,89,50),red(7,89,50),red(8,29,25)],
+    };
+  }
+  const seen = observe(v2);
+  assert.deepEqual(seen,{pass:[true,true,true],patch:[false,false,true,true,true,true,true],
+    push:[true,false,true],turn:[false,true,true]});
+  const before = observe(v1);
+  assert.notDeepEqual(before.push,seen.push);
+  assert.notDeepEqual(before.turn,seen.turn);
+  function audible(dir,second) {
+    const pcm = ff('-ss',String(second),'-i',movie(dir),'-t','0.1','-ac','1','-ar','8000','-f','s16le','-');
+    assert.equal(pcm.length,1600);
+    return new Int16Array(pcm.buffer,pcm.byteOffset,800).some(x=>Math.abs(x)>500);
+  }
+  assert.deepEqual([0.1,0.64,0.8,10.05,20.2].map(s=>audible(v2,s)),[true,true,false,true,false]);
+  assert(audible(v1,20.2));
+  for (const [name,replacement] of [['image-2-3.png',fixed.file],['audio-2.wav',narration]]) {
+    const asset = join(v2,'board',name);
+    const bytes = readFileSync(asset);
+    writeFileSync(asset,readFileSync(replacement));
+    assert.throws(()=>run('check',v2),/素材已变/);
+    writeFileSync(asset,bytes);
+  }
+  assert.equal(digest(movie(v1)),old.movie);
+  assert(cli(v1,'check').complete && cli(v2,'check').complete);
+});
