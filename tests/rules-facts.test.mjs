@@ -737,3 +737,46 @@ test('#691 回归：global-rules/CLAUDE.md 保留既有红线约束不因压缩�
     'PC 定位保持关闭须保留「放宽或动 ... 须用户当次点名授权」',
   );
 });
+
+test('#878 上游原有失败满足三条由 BUILD 放行、不再找用户：全局规则与批准执行说明口径一致', () => {
+  const claudeDoc = readFileSync(new URL('global-rules/CLAUDE.md', repo), 'utf8');
+  const codexDoc = readFileSync(new URL('global-rules/codex-AGENTS.md', repo), 'utf8');
+  const approveSkill = readFileSync(new URL('skills/approve-exec/SKILL.md', repo), 'utf8');
+  const ownerProtocol = readFileSync(new URL('skills/approve-exec/references/owner-protocol.md', repo), 'utf8');
+  const skipLine = claudeDoc.split(/\r?\n/).find(l => l.includes('**跳过门禁**'));
+  assert.ok(skipLine, 'global-rules/CLAUDE.md 缺少「跳过门禁」行');
+  const beforeBuild = approveSkill.split('## 发给 BUILD 之前')[1]?.split('\n## ')[0] ?? '';
+  assert.ok(beforeBuild, 'skills/approve-exec/SKILL.md 缺少「发给 BUILD 之前」段');
+
+  const sharedThree = ['上游 main 同名复现', '上游必需检查全绿', '没用绕过本地钩子的开关'];
+  for (const clause of sharedThree) {
+    assert.ok(skipLine.includes(clause), `global-rules/CLAUDE.md「跳过门禁」缺少「${clause}」`);
+    assert.ok(beforeBuild.includes(clause), `skills/approve-exec/SKILL.md「发给 BUILD 之前」缺少「${clause}」`);
+  }
+
+  for (const must of [
+    '跳本地/仓门禁（`PREFLIGHT_SKIP=1`/`--no-verify`/`SKIP_*`）须授权',
+    '同时满足三条',
+    '不算跳过门禁',
+    '由 BUILD 放行并事后报、不找用户',
+    '三条缺一或用绕过开关仍须点名',
+  ]) {
+    assert.ok(skipLine.includes(must), `global-rules/CLAUDE.md「跳过门禁」缺少「${must}」`);
+  }
+  assert.equal(skipLine.includes('无关固定失败先报用例与 main 证据等授权'), false, 'global-rules/CLAUDE.md 不应保留旧的无关固定失败等授权说法');
+
+  for (const must of [
+    '同时满足三条',
+    '不算跳过门禁',
+    'lead 或直派执行会话',
+    '视为 BUILD 放行并事后报、不另发点名消息',
+    '三条缺一或用绕过开关仍须点名',
+  ]) {
+    assert.ok(beforeBuild.includes(must), `skills/approve-exec/SKILL.md「发给 BUILD 之前」缺少「${must}」`);
+  }
+  assert.equal(beforeBuild.includes('基线旧测失败与规则内取舍不点名'), false, 'skills/approve-exec/SKILL.md 不应保留旧句');
+  assert.equal(ownerProtocol.includes('要用户点名包括跳过门禁、上游原有失败拦住预检'), false, 'owner-protocol.md 不应保留「上游原有失败拦住预检」旧说法');
+  assert.ok(claudeDoc.includes('GPT 只走用户订阅，Gemini 主力走用户订阅'), 'global-rules/CLAUDE.md 不得因压缩削弱 GPT 只走用户订阅限制');
+  assert.ok(claudeDoc.includes('打包验版') && codexDoc.includes('打包验版'), '全局规则须保留 Mivo 打包验版触发项');
+  assert.ok(codexDoc.includes(skipLine), 'global-rules/codex-AGENTS.md 必须与 global-rules/CLAUDE.md「跳过门禁」行同步');
+});

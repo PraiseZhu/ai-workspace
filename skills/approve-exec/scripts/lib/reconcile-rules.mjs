@@ -474,6 +474,7 @@ export function toFacts(data, at, { charter, childOptions } = {}) {
     at,
     charter: resolvedCharter,
     charter_at: charterAt,
+    root_waiting: selectChildEvents(rootComments, data.root?.ref, login, childOpts).findLast(e => e.type === 'waiting'),
     handoff_at: selectHandoffAt(rootComments, login),
     build_accept_at: buildAccept?.at ?? null,
     ...(buildAcceptSettled ? { build_accept_settled: true } : {}),
@@ -638,6 +639,12 @@ export function reconcile(facts) {
   const children = [];
   const due = [];
   const add = (ref, action, target, since, reason, details) => due.push({ key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason, ...details });
+  // 只包装按停留时间发出的动作，异常、请示、复核等仍走原路径。
+  function onDeadline(wait, job) {
+    if (wait && ms(at) < ms(wait.until)) return;
+    if (wait) job.reason += `。此前等待：${wait.what}，截至 ${wait.until}，凭据：${wait.evidence}`;
+    due.push(job);
+  }
   const { full: parallelFull, slotFreedAt } = parallelSlotState(facts.children, charter, at);
 
   for (const child of facts.children ?? []) {
@@ -733,9 +740,15 @@ export function reconcile(facts) {
     }
     if (!rule || !stageSince) continue;
 
+    const wait = child.events?.findLast(e => e.type === 'waiting');
+    const deadline = (ref, action, target, since, reason) => {
+      const relevant = wait && !pr?.failed_checks && lastProgressAt({ since: stageSince }, child) <= ms(wait.at);
+      onDeadline(relevant && wait, { key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason });
+    };
+
     if (s.stage === 'not_started') {
       if (!direct && !child.ui_confirm && child.deps?.ready === true && waited >= rule.minutes) {
-        add(
+        deadline(
           child.ref, 'wake_lead', 'lead', stageSince,
           `依赖已合入，等待派发已 ${waited} 分钟（期限 ${rule.minutes}）：派执行会话`,
         );
@@ -772,7 +785,7 @@ export function reconcile(facts) {
         if (conflict && minutesBetween(pr.conflict_since, at) >= 15) {
           add(child.ref, 'wake_owner', 'owner', 'conflict:' + pr.head, `PR #${pr.number} 冲突已满 15 分钟，合并 ${pr.base} 解冲突后复测`);
         } else if (!blockers.length && !conflict && review && minutesBetween(pr.review_since, at) >= 30) {
-          add(child.ref, 'wake_owner', 'owner', 'local-review:' + pr.head, `PR #${pr.number} local-review 已等待 30 分钟，请派审查`);
+          deadline(child.ref, 'wake_owner', 'owner', 'local-review:' + pr.head, `PR #${pr.number} local-review 已等待 30 分钟，请派审查`);
         }
         continue;
       }
@@ -794,18 +807,18 @@ export function reconcile(facts) {
           : mergeReq
             ? `PR #${pr.number} 已交合并请求 ${queuedWait} 分钟仍未合入（期限 ${DEADLINES.merge_queued.minutes}）：查合并伙伴队列与车道状态`
             : `PR #${pr.number} 已带 ${mergeReadyLabelForRepo(child.ref.split('#')[0])} 进入合并伙伴队列 ${queuedWait} 分钟仍未合入（期限 ${DEADLINES.merge_queued.minutes}）：查合并伙伴队列与车道状态`;
-        add(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', `merge_queued:${mergeQueuedSince}`, why);
+        deadline(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', `merge_queued:${mergeQueuedSince}`, why);
       }
     } else if (s.stage === 'awaiting_verdict' && waited > rule.minutes) {
-      add(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', s.since, direct ? `自检记录已等 ${waited} 分钟（期限 ${rule.minutes}）：执行会话继续完成审查与 e2e` : `待验收已等 ${waited} 分钟（期限 ${rule.minutes}）`);
+      deadline(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', s.since, direct ? `自检记录已等 ${waited} 分钟（期限 ${rule.minutes}）：执行会话继续完成审查与 e2e` : `待验收已等 ${waited} 分钟（期限 ${rule.minutes}）`);
     } else if (s.stage === 'accepted_draft' && waited > rule.minutes) {
       const held = charter?.conflict?.same_file !== 'parallel' && String(s.pass?.note ?? '').startsWith(HOLD_PREFIX);
-      if (!held) add(child.ref, 'wake_owner', 'owner', s.since, `判通过已 ${waited} 分钟，PR #${pr?.number ?? '?'} 还是 Draft（期限 ${rule.minutes}）`);
+      if (!held) deadline(child.ref, 'wake_owner', 'owner', s.since, `判通过已 ${waited} 分钟，PR #${pr?.number ?? '?'} 还是 Draft（期限 ${rule.minutes}）`);
     } else if (s.stage === 'in_review') {
       const active = latest(s.since, lastCommit, pr.reviews.at(-1)?.at);
       const idle = minutesBetween(active, at);
       if (idle > rule.minutes && !pr.pending_checks) {
-        add(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', active, `PR #${pr.number} 转正式后 ${idle} 分钟没有新提交也没有新的审查结论（期限 ${rule.minutes}）：${direct ? '执行会话继续跟进本 PR' : '查审查机和本 PR 的跟进会话'}`);
+        deadline(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', active, `PR #${pr.number} 转正式后 ${idle} 分钟没有新提交也没有新的审查结论（期限 ${rule.minutes}）：${direct ? '执行会话继续跟进本 PR' : '查审查机和本 PR 的跟进会话'}`);
       }
     } else if (s.stage === 'merge_ready' && (route === 'self' ? waited >= 0 : waited > rule.minutes)) {
       if (pr.merge_blockers?.length) continue;
@@ -830,8 +843,8 @@ export function reconcile(facts) {
         }
       }
       if (!direct && route === 'self' && (!currentPass || !isSubIssue)) lacks.push('章程只授权已判通过的本次子 PR');
-      if (lacks.length === 0) add(child.ref, 'request_merge', direct ? 'owner' : 'lead', s.since, `PR #${pr.number} 审查放行已 ${waited} 分钟，${direct ? '执行会话应自行通过合并门' : '章程已授权：交合并请求'}`);
-      else add(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', s.since, `PR #${pr.number} 审查放行已 ${waited} 分钟还没进合并队列（${lacks.join('；')}）`);
+      if (lacks.length === 0) deadline(child.ref, 'request_merge', direct ? 'owner' : 'lead', s.since, `PR #${pr.number} 审查放行已 ${waited} 分钟，${direct ? '执行会话应自行通过合并门' : '章程已授权：交合并请求'}`);
+      else deadline(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', s.since, `PR #${pr.number} 审查放行已 ${waited} 分钟还没进合并队列（${lacks.join('；')}）`);
     } else if (s.stage === 'in_dev' || s.stage === 'revising') {
       const active = latest(stageSince, lastCommit);
       const lastCheck = pr?.last_check_completed_at ?? null;
@@ -842,7 +855,7 @@ export function reconcile(facts) {
         const idleSince = latest(active, lastCheck);
         const checkIdle = minutesBetween(idleSince, at);
         if (checkIdle >= DEADLINES.in_dev_idle.minutes) {
-          add(
+          deadline(
             child.ref, 'wake_owner', 'owner', idleSince,
             `PR #${pr.number} 检查完成后 ${checkIdle} 分钟没有新提交也没有「待验收」（期限 ${DEADLINES.in_dev_idle.minutes}）：确认执行会话还在推进`,
           );
@@ -850,7 +863,7 @@ export function reconcile(facts) {
       } else {
         const idle = minutesBetween(active, at);
         if (idle > rule.minutes && !pr?.pending_checks) {
-          add(child.ref, 'wake_owner', 'owner', active, `${idle} 分钟没有新提交、没有在跑的检查、也没有「卡住」（期限 ${rule.minutes}）：确认执行会话还在`);
+          deadline(child.ref, 'wake_owner', 'owner', active, `${idle} 分钟没有新提交、没有在跑的检查、也没有「卡住」（期限 ${rule.minutes}）：确认执行会话还在`);
         }
       }
     }
@@ -864,7 +877,7 @@ export function reconcile(facts) {
     if (lastClosedAt && !hasHandoffAfter) {
       const handoffWait = minutesBetween(lastClosedAt, at);
       if (handoffWait >= DEADLINES.root_handoff.minutes) {
-        due.push({
+        onDeadline(facts.root_waiting, {
           key: `${facts.root}|handoff|${lastClosedAt}`,
           ref: facts.root,
           action: 'wake_lead',
@@ -896,7 +909,8 @@ export function reconcile(facts) {
           const reason = issueClosed
             ? `PR 已合并、issue 已关闭，还没交接验收（已 ${handoffWait} 分钟，期限 ${DEADLINES.root_handoff.minutes}）：完成收尾并向 BUILD 发交接验收`
             : `PR #${directChild.pr.number} 已合并，还没交接验收（已 ${handoffWait} 分钟，期限 ${DEADLINES.root_handoff.minutes}）：完成收尾并向 BUILD 发交接验收`;
-          due.push({
+          const wait = directChild?.events?.findLast(e => e.type === 'waiting') ?? facts.root_waiting;
+          onDeadline(wait && ms(wait.at) >= ms(doneAt) ? wait : null, {
             key: `${directRef}|handoff|${doneAt}`,
             ref: directRef,
             action: 'wake_owner',

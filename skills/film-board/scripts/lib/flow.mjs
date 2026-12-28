@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { basename, dirname, extname, join } from 'node:path';
 import { required, timeScript } from './timing.mjs';
 import { split, validateFrames, exportShots } from './segments.mjs';
+import { validateLocks, storyMap, conformPreview } from './story-choice.mjs';
 import { render } from './animatic.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -170,14 +171,20 @@ function preview(dir, selection, script, version) {
       })), audio: snapshot(folder, id, audio, 'audio-' + i, true) };
     });
     validateFrames(segments, frames);
+    const map = storyMap({ ...script, selection }, frames, dialogue);
     render(folder, script.shots, frames);
+    conformPreview(folder, map);
+    const movie = hash(readFileSync(join(folder, 'preview.mp4')));
     const shots = script.shots.map(({ images, audio, ...rest }) => rest);
     const data = { script: { selection, rates: script.rates, shots }, dialogue, frames, segments };
+    if (map) {
+      data.script.storyChoice = script.storyChoice;
+      data.script.preview = { version, movie, ...map };
+    }
     save(join(folder, 'shots.json'), exportShots(data.script, frames, version));
-    save(join(folder, 'board.json'), { version, data,
-      movie: hash(readFileSync(join(folder, 'preview.mp4'))) });
+    save(join(folder, 'board.json'), { version, data, movie });
     renameSync(folder, join(dir, 'board'));
-    return { wait: '看粗片', segments, dialogue };
+    return { wait: '看粗片', segments, dialogue, ...(map && { movie, ...map }) };
   } finally {
     if (existsSync(folder)) rmSync(folder, { recursive: true });
   }
@@ -199,6 +206,11 @@ function delivery(folder, selection, version, approval, { migrated = false } = {
   } else {
     assert.deepEqual(dialogue, timeScript(script));
     assert.deepEqual(segments, split(script.shots));
+    const map = storyMap(script, frames, dialogue);
+    if (map) {
+      assert.deepEqual(script.preview, { version, movie: board.movie, ...map });
+      assert.equal(approval.movie, board.movie, '确认未对应当前预演');
+    }
   }
   assert.deepEqual(frames.map(f => f.id), script.shots.map(s => s.id));
   validateFrames(segments, frames);
@@ -309,7 +321,8 @@ export function run(command, dir, input) {
     assert(!migrated, '迁入版本不走三选一');
     assert([1, 2, 3].includes(input.choice), '请选择一个方向');
     const record = required(input.record, '缺选择记录');
-    save(pick, { story: options[input.choice - 1], record });
+    if (input.locks !== undefined) validateLocks(input.locks);
+    save(pick, { story: options[input.choice - 1], record, locks: input.locks });
     return { wait: null, next: '剧本' };
   }
   const selection = read(pick);
@@ -331,5 +344,11 @@ export function run(command, dir, input) {
   } else assert.equal(command, 'check', '未知操作');
   const result = read(approved);
   assert.deepEqual(result, delivery(folder, selection, version, result.script?.approval, { migrated }));
+  if (!migrated && result.script.data.storyChoice) {
+    const { movie, fps, timeline } = result.script.data.preview;
+    const review = { version, movie, fps, timeline: timeline.map(({ id, scene, start, end }) =>
+      ({ id, scene, start, end })) };
+    return { wait: null, complete: true, version, review };
+  }
   return { wait: null, complete: true, version };
 }
