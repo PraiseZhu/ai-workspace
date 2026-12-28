@@ -48,7 +48,7 @@ BUILD 按根任务查重。收到「请接管」先核授权、原 PR 和会话�
 
 交接验收（handoff）用 `render-acceptance-handoff.mjs post`，内部已经调用生成器，不再调第二次。需要用户点名（need-user）、改总 issue 范围（scope-change）、事故或卡住（incident）先运行 `node skills/approve-exec/scripts/to-build.mjs --mode <lead或direct> --kind <类型> --ref <issue> --topic <稳定主题> --body <正文>`。只发送成功输出的 JSON 中的 `message`。同一 issue 或会话、同类、同主题在本机 30 分钟内去重，退出码 2 不发送，状态异常也停发。主题用问题本身，不加时间或重试序号。
 
-点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。规则内取舍不点名；同时满足三条（上游 main 同名复现、上游必需检查全绿、没用绕过本地钩子的开关）不算跳过门禁，由 BUILD 链路内判这个 PR 的一方（lead 或直派执行会话）按三条核对、写进 PR 正文即视为 BUILD 放行并事后报、不另发点名消息，三条缺一或用绕过开关仍须点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
 
 ## ⓪ issue 入口
 
@@ -205,7 +205,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
 
 ## 保证等级
 
-T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读 GitHub 算状态，派发防重靠子 issue 评论（只认当前 gh 账号，两个 lead 同一时刻派同一个子 issue 时拦不住）；`check-pr.mjs` 只读检查 PR head、Draft、必需 CI、改动范围、PR 正文与待定问题。对账任务负责发现八种情况：请示未答复、待验收没裁决、判通过没转正式、转正式后审查停滞、审查放行没进合并队列、Mivo PR 交了合并或进队列超 30 分钟仍未合入、开发中没动静、判通过后代码变了；它只读 GitHub、不存进度状态，判停滞依据提交、检查、标签、review、已交合并请求和请示事件。它不负责合并、改代码、判断审查意见对不对。对账任务没建、电脑关机、gh 读不了或 run 没有章程时没有任何提醒，仍靠「进展」和用户兜底。事件由 `scripts/event.mjs` 统一写，判通过后的复核由 `check-pr.mjs --stage recheck` 做。本机接线用 `node scripts/selfcheck.mjs --live --lead-device <本机 deviceId>` 检查，本文结构由 `tests/skill-doc.test.mjs` 断言，`scripts/run-tests.mjs` 自动发现 `tests/` 顶层的 `*.test.mjs`（至少 29 个），另须运行 `test_tick_continuation.py`。
+T1：skill 纪律加脚本校验，不是宿主强制隔离。`batch.mjs` 只读 GitHub 算状态，派发防重靠子 issue 评论（只认当前 gh 账号，两个 lead 同一时刻派同一个子 issue 时拦不住）；`check-pr.mjs` 只读检查 PR head、Draft、必需 CI、改动范围、PR 正文与待定问题。对账任务只读 GitHub、不存进度状态（发现情况见上表），不负责合并、改代码或判断审查意见。对账任务没建、电脑关机、gh 读不了或 run 没有章程时没有任何提醒，仍靠「进展」和用户兜底。事件由 `scripts/event.mjs` 统一写，判通过后的复核由 `check-pr.mjs --stage recheck` 做。本机接线用 `node scripts/selfcheck.mjs --live --lead-device <本机 deviceId>` 检查，本文结构由 `tests/skill-doc.test.mjs` 断言，`scripts/run-tests.mjs` 自动发现 `tests/` 顶层的 `*.test.mjs`（至少 29 个），另须运行 `test_tick_continuation.py`。
 
 ## 自进化
 

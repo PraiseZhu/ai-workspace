@@ -198,15 +198,20 @@ test('#208：第 8 步开头的 direct 总规则覆盖加急合并和独立任�
 });
 
 test('#389 五份发送规程各自约束点名、去重、direct 和结案', () => {
+  const baselineReleasePhrase = '规则内取舍不点名；同时满足三条（上游 main 同名复现、上游必需检查全绿、没用绕过本地钩子的开关）不算跳过门禁，由 BUILD 链路内判这个 PR 的一方（lead 或直派执行会话）按三条核对、写进 PR 正文即视为 BUILD 放行并事后报、不另发点名消息，三条缺一或用绕过开关仍须点名。';
   for (const path of ['README.md', 'SKILL.md', 'references/owner-protocol.md', '../build-accept/README.md', '../build-accept/SKILL.md']) {
     const doc = readFileSync(join(root, path), 'utf8');
     const section = doc.split('## 发给 BUILD 之前')[1]?.split('\n## ')[0];
     for (const rule of ['to-build.mjs', '本机 30 分钟内去重', '--reason', 'admin-merge', 'skip-gate', 'change-ci',
-      'user-action', 'visual-confirm', '基线旧测失败与规则内取舍不点名', 'direct 模式禁发「改总 issue 范围」',
+      'user-action', 'visual-confirm', baselineReleasePhrase, 'direct 模式禁发「改总 issue 范围」',
       '禁止发「已答复，结案」通知']) {
       assert.ok(section?.includes(rule), path + ' 缺 ' + rule);
     }
+    assert.equal(section?.includes('基线旧测失败与规则内取舍不点名'), false, path + ' 不应保留旧句');
   }
+  const acceptSec = readFileSync(join(root, '../build-accept/SKILL.md'), 'utf8').split('## 验收总 issue')[1]?.split('\n## ')[0] ?? '';
+  assert.ok(acceptSec.includes('BUILD 验收时复核 PR 正文写明的三样证据') && acceptSec.includes('不符记不通过'),
+    'build-accept/SKILL.md「验收总 issue」须写明 BUILD 验收时复核三样证据、不符记不通过');
   const watch = readFileSync(join(root, '../build-accept/SKILL.md'), 'utf8').split('## 会话看护')[1].split('\n## ')[0];
   assert.match(watch, /修复员.*事故或卡住.*to-build\.mjs --kind incident.*30 分钟去重.*退出码 2 不发送/);
 });

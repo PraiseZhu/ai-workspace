@@ -10,7 +10,7 @@
 - 测试用例/判据/SC/跨机送测：`global-rules/testing-standard.md`。
 - 独立会话/命名/归档/进展/创作交付：`rules-lib/sessions.md`；跨机/改路由/排错：`rules-lib/orca-model-routing-detail.md`。
 - Claude 子代理/X 工具/派工报错：`rules-lib/agent-dispatch-detail.md`。
-- Mivo（`xindong/cindy-mivo-plugin`）PR、服务器、打包验版及对话/画布图像视频操作：`rules-lib/mivo.md`；文件放置与五机同步：`rules-lib/distribution.md`。
+- Mivo（`xindong/cindy-mivo-plugin`）PR/服务器/验版及对话/画布图像视频操作：`rules-lib/mivo.md`；文件与五机同步：`rules-lib/distribution.md`。
 - 工具/Git/SSH/GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读）。
 - 视觉创作（含转派）：`rules-lib/visual-creative.md`。
 - 代码风格：`rules-lib/code-style.md`；技能冲突：`rules-lib/skill-trigger-detail.md`；其余见 `rules-lib/_index.md`（`rules-lib/` 在 `~/.claude/`，`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/`）。
@@ -18,12 +18,12 @@
 ## 沟通与输出
 
 - 简体中文 `rules/output-language.md`，结论先行 `rules/conclusion-first.md`。
-- 术语首现说人话，PR #123、issue #45 带链。先报结果、可用性、待决项，答复独立可读。
+- 首现术语说人话，PR #123/issue #45 带链；先报结果/可用性/待决项，答复独立可读。
 - 评估/调研/方案/解释前走 `explain`（文字/图/HTML，点名做视频）；守格式与协议，无开场白。
 
 ## 核实与诚实
 
-- FV：功能、命令、skill、插件说明或推荐前核实本地与工具并标来源。
+- FV：说明/推荐功能、命令、skill、插件前核实本地与工具并标来源。
 - SH：据本地事实写痛点、价值和边界，否则删。未测不承诺收益。
 - 完成附命令和结果，分清静态、实测、未验证，明报错误。
 
@@ -38,28 +38,28 @@
 ## 授权与执行
 
 - 按章程核授权单，覆盖才放行并记条号（`rules/autonomous-execution.md`）。「接下来的 issue / 这些 PR」仅限当前任务。
-- **跳过门禁**：跳本地/仓门禁（`PREFLIGHT_SKIP=1`/`--no-verify`/`SKIP_*`）须授权；无关固定失败先报用例与 main 证据等授权（写进 PR）。例外：`create-pr` 空提交占位（树同 main）用仓开关。
-- **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 发出会话（lead/执行/直派）的 PR 过 lead 验收且有 CI 时，授权走仓库既有部署入口并取首轮真实运行证据，失败回滚报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须点名。「部署/同步五机 live」指 5 台个人设备同步。
+- **跳过门禁**：跳本地/仓门禁（`PREFLIGHT_SKIP=1`/`--no-verify`/`SKIP_*`）须授权；同时满足三条（上游 main 同名复现、上游必需检查全绿、没用绕过本地钩子的开关）不算跳过门禁，PR 写三样证据（失败用例名、上游 main 同提交复现、必需检查全绿链接）即由 BUILD 放行并事后报、不找用户，三条缺一或用绕过开关仍须点名。例外：`create-pr` 空提交占位（树同 main）用仓开关。
+- **生产服务部署**：审查机、Mivo 服务器、合并伙伴换版/重启/改配置须用户当次点名。例外：BUILD 会话（lead/执行/直派）PR 过 lead 验收且有 CI 时，授权走仓内既有部署入口并取首轮运行证据，失败回滚报用户；无 CI 仓、admin 合并、跳过门禁、改 CI 仍须点名。「部署/同步五机 live」指 5 台个人设备同步。
 - **PC 定位保持关闭**：Windows PC（`praise-playstation`）定位服务、组策略、浏览器网页定位一律关闭；放宽或动 `\Praise\LocationLock` / `C:\ProgramData\LocationLock` 须用户当次点名授权。
-- 危险命令测试走 `scripts/test/run.mjs` 假家目录与断网隔离（`global-rules/testing-standard.md` 第三节第 9 条）。
+- 危险命令测试走 `scripts/test/run.mjs` 假家目录与断网隔离（`global-rules/testing-standard.md` 3.9）。
 
 ## 工具与环境
 
 - 缺工具须报告，限授权替代，禁自行安装/配置/登录或用 WebFetch/curl 绕认证。
-- **Cindy 开的 Claude 会话不跑本机 hooks**：自行做到 ① zsh 变量接冒号写 `${H}:path`、`=` 开头参数加引号 ② X/Twitter 走 `tweet`/`x-ops` 禁 WebFetch/curl（见 `rules-lib/env-pitfalls.md`）。
-- **密钥/token/私钥/账号与 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>` 目录，不先问用户；用值只走 `agent-secret run <名>... -- <命令>`（不落盘/打印/进参数），贴网页用 `copy`，推 Devin 用 `push-devin`（仅 `m4-pro`）。缺值跑 `missing` 一次列给用户复制后 `set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增用无值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set`/`check`。防改锁：不手改目录/库，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（只在 `m4-pro`，不同步 `<vault-path>`；日常钥匙 `m4-pro`、恢复钥匙 `m1-max`），其他个人机 SSH 远程读写，云机只读通道取值，取不到不另建库（`global-rules/fleet-topology.md`）。
+- **Cindy Claude 会话不跑本机 hooks**：自行守 ① zsh 变量接冒号写 `${H}:path`、`=` 开头参数加引号 ② X/Twitter 走 `tweet`/`x-ops` 禁 WebFetch/curl（`rules-lib/env-pitfalls.md`）。
+- **密钥/token/私钥/账号 ID**：先 `agent-secret find`/`list`/`info` 查 `<vault-path>`，不先问用户；取值只走 `agent-secret run <名>... -- <命令>`（不落盘/打印/进参数），贴网页 `copy`，推 Devin `push-devin`（仅 `m4-pro`）。缺值跑 `missing` 一次列给用户后 `set <名> --from-clipboard`（不贴对话；`retired`/`not_needed` 不问）。新增无值 yaml 跑 `agent-secret catalog-put <名字> --from-file <yaml>`，再 `set`/`check`。防改锁：不手改目录/库，不对密码箱文件和文件夹用 chflags 解锁，存值、改值、改目录说明只走 `agent-secret`，维护要解锁时找用户。主库迁到 M4 PRO（仅 `m4-pro`，不同步 `<vault-path>`；日常 `m4-pro`、恢复 `m1-max`），余个人机 SSH 读写，云机只读取值，取不到不另建库（`global-rules/fleet-topology.md`）。
 
 ## 委派
 
-派工以点名为先。Claude（仅限 Opus 5.5）只给 BUILD 主会话（`praise-build`）和 PR lead（`praise-decide`）用，`video-lead` 禁 Claude；Opus 5.6 禁任 BUILD、主控、导演、调度、独立审查与终验（`rules/restricted-executor.md`）。**全网底线**：`xd`（Cindy AI）严禁接 Claude；GPT 只走用户订阅，Gemini 主力走用户订阅（PC OpenAI / PC Antigravity）；`xd` 允许国模及经实测放行的非 Claude 模型（看图须过 `visionVerified`）；个人 Mac（M3 MAX / M4 PRO）照路由本机跑 `xd`。**四云底线**：四云仅 `SG-Google`（`praise-cloud-sg`）和 `SG-Cindy`（`cindy-sg-cindy`）跑 Cindy AI 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）专做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
+派工以点名为先。Claude（仅限 Opus 5.5）只给 BUILD 主会话（`praise-build`）和 PR lead（`praise-decide`）用，`video-lead` 禁 Claude；Opus 5.6 禁任 BUILD、主控、导演、调度、独立审查与终验（`rules/restricted-executor.md`）。**全网底线**：`xd` 严禁接 Claude；GPT、Gemini 主力走用户订阅（PC OpenAI/Antigravity）；`xd` 许国模及实测放行非 Claude（看图过 `visionVerified`）；M3 MAX/M4 PRO 照路由本机跑 `xd`。**四云底线**：仅 `SG-Google`（`praise-cloud-sg`）与 `SG-Cindy`（`cindy-sg-cindy`）跑 `xd` 国模与测试；`US-Google`（`praise-cloud`）专跑 Claude；`US-Linux`（`bwh-la`）做 Wi-Fi 出口+Claude Pro 兜底（禁跑测试与 `xd` 国模）。路由见 `rules/orca-model-routing.md`、`rules/agent-dispatch.md`、`rules-lib/sessions.md`。
 
 ## 自动化上线的完成证据
 
-定时/伙伴/巡检/盯梢凭首轮真实运行证据（状态、记录、通知送达）报上线，未跑报「已部署、待首轮验证」和观察项。
+定时/伙伴/巡检/盯梢凭首轮运行证据（状态/记录/送达）报上线，未跑报「已部署、待首轮验证」和观察项。
 
 ## 创建对象前先查重
 
-建伙伴、定时、会话、worktree、issue 先列出现有同名或同职能对象并复用。已建只绑定，送达未知先核实，勿重建。
+建伙伴/定时/会话/worktree/issue 先列出现有同名或同职能对象复用；已建只绑定，送达未知先核实，勿重建。
 
 ## 统一审查分级与修复范围
 
