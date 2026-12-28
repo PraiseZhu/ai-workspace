@@ -5,6 +5,7 @@ import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 export const summary = '派工模板与登记：dispatch <角色> 出 video-* 模板，dispatch record 登记回执进 workers.jsonl';
 export const usage = [
   `vs.mjs dispatch <${Object.keys(VIDEO_ROLES).join('|')}> --film <目录> [--digests <回执文件>] [--unavailable <模型列表>] [--prompt <任务正文>] [--message <任务正文>] [--json]`,
+  '  make 可加 --plan <片内计划 JSON 文件>，按段输出 templates、blocked、completed、clips。',
   '  --prompt 与 --message 兼容，任务附在角色职责后。同文只写一次，冲突由原派单方合并后重试。',
   '  输出该角色的派工模板（send_to_session / create_worker 参数），只带 model_group，不带 model、agent、模型电脑和 effort。',
   'vs.mjs dispatch record --film <目录> --role <角色> --receipt <回执 JSON 文件或 JSON 文本> [--json]',
@@ -27,6 +28,7 @@ export async function run(argv, ctx = {}) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'dispatch 需要提供 --film <目录>');
   }
 
+  if (flags.plan !== undefined && sub !== 'make') throw new VsError(2, 'INVALID_PLAN_ROLE', '计划仅供 make');
   if (sub === 'record') {
     const res = recordDispatchReceipt(flags.film, { role: flags.role, receipt: flags.receipt });
     if (flags.json || ctx.json) {
@@ -42,6 +44,7 @@ export async function run(argv, ctx = {}) {
 
   const tpl = buildFilmDispatchTemplate(flags.film, sub, {
     env,
+    plan: flags.plan === undefined ? undefined : JSON.parse(readFileSync(flags.plan, 'utf8')),
     digests: flags.digests && JSON.parse(readFileSync(flags.digests, 'utf8')),
     unavailable: flags.unavailable?.split(','),
     prompt: typeof flags.prompt === 'string' ? flags.prompt : undefined,

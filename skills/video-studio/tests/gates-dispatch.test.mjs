@@ -1348,3 +1348,78 @@ test('#763 返修与恢复契约只缩小局部复核，保留全片验收和暂
   assert.match(skill, /范围指纹不符、签名失效或用户叫停时按原规则暂停/);
   assert.match(skill, /不另发消息、调用模型、付费或上传/);
 });
+
+test('实际 dispatch 同轮交付楼梯备料与声音，旧屋实收前不释放尾帧动作', async () => {
+  const { planPilot } = await import('../scripts/lib/pilot.mjs');
+  withFilm('parallel-', f => {
+    const sha = 'a'.repeat(64);
+    const shots = ['灯','楼梯','贴补丁','新屋'].map((id,i)=>({
+      id, segment:['1','2','2','3'][i], scene:['旧屋','楼梯','楼梯','新屋'][i],
+      action:id, first:'p'+i, last:'p'+(i+1), axis:'北', seconds:[10,5,5,10][i],
+      lines:i===0?[{id:'L',speaker:'父亲',visible:true}]:[], listener:i===1?'孩子':null,
+      interaction:i===2, contact:i===2?{frame:400,pose:'按住纸灯'}:null,
+      dependsOn:i===2?['灯']:[],
+    }));
+    const pilot = {shots,version:1,fps:24,clock:{startedAt:0,now:10},
+      capabilities:{audio:true,pixels:true,playback:true},track:{sha256:sha,lines:[
+        {id:'L',shot:'灯',speaker:'父亲',start:60,end:100,phonemes:[{symbol:'a',start:60,end:100}]},
+      ]}};
+    const {timeline,digest} = planPilot(pilot);
+    const board = timeline.map(s=>({...s,version:1,start_sec:s.start/24,end_sec:s.end/24}));
+    writeFileSync(join(f.filmDir,'shots.json'),JSON.stringify(board));
+    const path = join(f.filmDir,'work.json');
+    const tasks = ['video','prepare','video','music'].map((kind,i)=>({
+      kind,id:'t'+i,orderId:'o'+i,shot:shots[i].id,inputSha:sha,dependsOn:[],
+    }));
+    const plan = {codename:'synth-film',pilot,tasks,receipts:[]};
+    function dispatch(change={}, role='make', error) {
+      writeFileSync(path,JSON.stringify({...plan,...change}));
+      const r = runVs(['dispatch',role,'--film',f.filmDir,'--plan',path,'--prompt','只做本轮','--json'],f.env);
+      if (error) {
+        assert.notEqual(r.status,0);
+        assert.match(r.stdout+r.stderr,error);
+        return;
+      }
+      assert.equal(r.status,0,r.stdout+r.stderr);
+      return json(r);
+    }
+    const ids = p=>p.templates.flatMap(t=>JSON.parse(t.send_to_session.message.split('\n').at(-1)).map(w=>w.id));
+    assert.deepEqual(ids(dispatch()),['t1','t3']);
+    pilot.preview = {digest,media:sha,audio:sha,playable:true,at:5};
+    pilot.approval = {digest,media:sha,approved:true,record:'离线'};
+    const order = {type:'order',order_id:'o0',input_sha:sha,shot:'灯',step:'video',version:1};
+    const ledger = join(f.filmDir,'orders.jsonl');
+    writeFileSync(ledger,JSON.stringify(order)+'\n');
+    const pending = dispatch();
+    assert.deepEqual(ids(pending),['t1','t3']);
+    const events = [];
+    const finish = pending.templates.map(t=>{
+      assert.match(t.send_to_session.message,/按镜头契约.*[\s\S]*只做本轮/);
+      events.push(['启动',t.segment,pilot.clock.now]);
+      return ()=>events.push(['结束',t.segment,pilot.clock.now]);
+    });
+    pilot.clock.now++;
+    finish.forEach(fn=>fn());
+    assert.deepEqual(events,[['启动','2',10],['启动','3',10],['结束','2',11],['结束','3',11]]);
+    assert.match(dispatch({seats:2}).blocked.find(b=>b.id==='t3').reason,/席位/);
+    dispatch({seats:5},'make',/席位/);
+    dispatch({},'lead',/make/);
+    dispatch({pilot:{...pilot,version:2}},'make',/版本/);
+    tasks[1].dependsOn=['missing'];
+    dispatch({},'make',/缺依赖/);
+    tasks[1].dependsOn=['t3'];
+    tasks[3].dependsOn=['t1'];
+    dispatch({},'make',/成环/);
+    tasks[1].dependsOn=tasks[3].dependsOn=[];
+    const done = i=>({...tasks[i],version:1,status:'received',verified:true});
+    plan.receipts=[done(1),done(3),{...done(0),sha256:sha,frames:240,cuts:[0,240]}];
+    writeFileSync(ledger,JSON.stringify(order)+'\n'+JSON.stringify({type:'collect',order_id:'o0',files:[{sha256:sha}]})+'\n');
+    pilot.clock.now++;
+    assert.deepEqual(ids(dispatch()),['t2']);
+    pilot.clock.pauses=[{start:12}];
+    assert.deepEqual(ids(dispatch()),[]);
+    pilot.clock.pauses=[];
+    plan.receipts.push({...done(2),status:'unknown'});
+    assert.deepEqual(ids(dispatch()),[]);
+  });
+});

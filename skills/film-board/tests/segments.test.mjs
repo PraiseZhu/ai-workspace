@@ -58,3 +58,24 @@ test('定稿底稿绑定完整导出，不覆盖 direction 或改写 schema 1', 
   assert.deepEqual(exported,exportShots(script,frames,3));
   assert.throws(() => buildShot({ ...input,base:exportShots(script,frames,4).shots[0] }),/版本/);
 });
+
+test('签前连演沿用首镜，签后、跨段或能力不明保留原镜号', async () => {
+  const { planPerformances, exportShots } = await import('../scripts/lib/segments.mjs');
+  const draft = [3,4,3].map((seconds,i) => ({ id:'S'+i, seconds, scene:'旧屋', action:'举灯',
+    performance:'递灯', axis:'东', cast:'父子', first:'p'+i, last:'p'+(i+1), model:'sample' }));
+  const cap = { fps:24, model:'sample', maxFrames:240 };
+  const grouped = planPerformances(draft,cap);
+  assert.equal(grouped.length,1);
+  const output = exportShots({shots:grouped},[{images:[{file:'灯'}]}],1);
+  assert.deepEqual(output.shots[0].beats.map(b=>[b.sourceShot,b.start,b.end]),
+    [['S0',0,72],['S1',72,168],['S2',168,240]]);
+  assert.deepEqual(split(grouped)[0].performances[0].beats, output.shots[0].beats);
+  for (const patch of [{segment:'2'},{complexContact:true},{requiresTail:true},{version:1},
+    {axis:'西'},{cast:'父亲'},{first:'未知',last:'未知'},{model:'other'}]) {
+    assert.deepEqual(planPerformances(draft.map((s,i)=>i===1?{...s,...patch}:s),cap),draft.map((s,i)=>i===1?{...s,...patch}:s));
+  }
+  assert.deepEqual(planPerformances(draft),draft);
+  assert.equal(planPerformances(draft,{...cap,maxFrames:239}).length,2);
+  grouped[0].beats[2].end++;
+  assert.throws(()=>exportShots({shots:grouped},[],1),/节拍/);
+});
