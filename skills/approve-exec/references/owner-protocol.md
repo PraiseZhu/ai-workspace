@@ -8,7 +8,7 @@
 
 需要用户本人操作时，先核对授权，再按实际情况填写三问（已批、真跳过、仅本人）。例如在仓库根目录运行 `node skills/approve-exec/scripts/to-build.mjs --mode lead --kind need-user --ref acme/app#11 --topic 确认登录 --body 请本人确认登录 --reason user-action --answers '{"approved":false,"skipped":false,"userOnly":true}'`。替换示例中的模式、任务、主题、正文、原因和答案后再用。
 
-点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。基线旧测失败与规则内取舍不点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
+点名必须加 `--reason`，只允许 `admin-merge`（管理员合并）、`skip-gate`（跳过门禁）、`change-ci`（修改 CI）、`user-action`（用户本人操作）、`visual-confirm`（用户看画面确认）。规则内取舍不点名；同时满足三条（上游 main 同名复现、上游必需检查全绿、没用绕过本地钩子的开关）不算跳过门禁，由 BUILD 链路内判这个 PR 的一方（lead 或直派执行会话）按三条核对、写进 PR 正文即视为 BUILD 放行并事后报、不另发点名消息，三条缺一或用绕过开关仍须点名。direct 模式禁发「改总 issue 范围」。禁止发「已答复，结案」通知，答复写回原 issue。
 
 ## direct 模式（独立 issue）
 
@@ -120,7 +120,7 @@ PR 正文需要「合并顺序」行时（Mivo PR 交合并伙伴，或章程同
 - 判通过后还没转正式：按第 7 步转正式并发「已转正式」；lead 写了「暂缓转正式」就回一句还在等。
 - 很久没有新提交：接着做；确实卡住时按下列标准选类型，用 `event.mjs emit --type blocked --item <子 issue> --blocker tech --note "<脱敏原因>"` 记录技术卡住，需要用户点名时换成 `--blocker need-user`。记录后立即按下表上报，不等 30 分钟对账。未标或误填类型仍按「未注明」投递，不按关键词猜测。
   - 技术卡住包括环境异常、缺依赖、工具断连、缺权限。附脱敏报错原文、复现命令和已试过的办法。
-  - 要用户点名包括跳过门禁、上游原有失败拦住预检、admin 合并、改 CI。附所属类别、涉及的检查或用例、main 上同样失败的证据或要做的具体操作，以及推荐选项。拿到授权前暂停对应操作。
+  - 要用户点名包括跳过门禁（含用 `PREFLIGHT_SKIP`/`--no-verify`/`SKIP_*` 绕过本地钩子，或未同时满足「上游 main 同名复现、上游必需检查全绿、没用绕过本地钩子的开关」三条的失败）、admin 合并、改 CI。附所属类别、涉及的检查或用例、main 上同样失败的证据或要做的具体操作，以及推荐选项。拿到授权前暂停对应操作。
 - 兄弟会话记了笔记：`note.mjs list --root <总 issue>` 读一遍，和你有关就照着调整。
 
 ## 给 lead 发消息
