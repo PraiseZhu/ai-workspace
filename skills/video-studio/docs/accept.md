@@ -128,3 +128,15 @@ vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --rea
 新片按实际视频流识别交付包中的附加版本，不能只看后缀。即使主交付版合规，另附的 TS 视频也要有自己的终检记录和解码摘要。字幕、说明文档等非视频附件仍验签和归档，无需混音记录。
 
 原第 8 项核对签批覆盖、实际文件和剪辑版本，逐件解码比对，缺轨、解码失败、换混音或错版须回到对应导出或复核步骤。摘要仅验证与所看版本相同，不能判断听感或把有意静默判成故障。无 schema 或 schema 为 1 且没有 studio 的旧片（包括带源路径的剪辑表）沿用原检查，不声称已做混音回读。11 项及 g3 签批不减。内容通过后仍要逐项核对送达卡、本人回复、批准和独立的归档回读，模拟回执不能证明真实送达。
+
+## 三版复核
+
+新流程在 edit/edl.json 用 schema 3。第 8 项同时重读三版，旧版沿用原检查。cross.preview 指定片内版本目录 folder 和 approved.json 文件摘要 approved。cross.candidate 及 cross.finals[文件路径] 各存复核计划路径 plan、原对照 comparison 和 qc report 结果的 sha256Json 摘要 digest。candidate.current 指向 assemble 生成的 candidates/current.json，终验重新读取其完整性、用途、版本、媒体、解码混音及 edl.json，核对每条入剪来源与帧区间。候选 versions.candidate.edl 使用该剪辑表的文件摘要。计划写入同一 approved，精修另带 cut（实际 clips 的 sha256Json）。观察方法见 [跨场验片](qc-vision.md#跨场验片与首看首听)。
+
+母版与各交付版的 studio 回执分别记录 versions（preview、candidate、delivery），每版用自身的 picture、mix 和 version。预演带 approved，后两版用各自验片的 original。必须写 fullReplay=true 和空 pending，复核所有锁定事实及原片台词。任何核心未决项先退原导演。整片复看不能代替 g3，g3 不能代替送达或归档，离线夹具只证明演练链路。
+
+把 mapPerformanceCuts 输出逐拍保留在 clips，一拍一行。另填实际入剪的 file 及 expected_frames，先按源起止帧与速度准备好对应片段，再让 assemble 读取成片混音 audio_track 和这份剪辑表。复核 rows 逐行带入 id（制作镜 shot，可重复）、sourceShot（该拍对应的原镜）、start、end、sha256（原素材），连演组也核对镜内切点。装配后才补 cross 与逐文件 studio 回执，签批覆盖最终剪辑表。完整演练见 tests/film-director-cut.test.mjs。
+
+修订时，把本次拟采用的锁定事实与对白清单放入 cross.revision.locks，和分镜定稿的 script.data.selection.locks 对照。原导演可自行处理不改变锁定内容的剪点、表演或混音。拟更换已确认的结局或台词时，第 8 项拒绝交付，confirmation 返回 film-board，回原分镜确认流程，不额外加卡。只发现成片有偏差时先由导演按定稿返修。
+
+离线回执沿用 simulated=true，片子、cross 或任一 studio 回执带此标记，整次终验只算演练。通过时返回 REHEARSAL_PASS、rehearsal_pass 和 production=false。仍运行原 11 项，结果不写入正式 accept-<N>.json，不证明真实送达，也不提供回收资格。

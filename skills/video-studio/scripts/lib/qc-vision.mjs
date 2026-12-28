@@ -12,6 +12,7 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -33,11 +34,16 @@ import {
   readFilm,
   readJsonFile,
   readShots,
+  sha256Json,
   sha256Buffer,
   sha256File,
   toPosixRel,
 } from './film.mjs';
-import { decodeFramesRgb, probeMedia, runFfmpegCommand } from './frames.mjs';
+import { subjectWindows, compareSubjects } from './continuity.mjs';
+import { firstListen, judgeLine } from './studio-review.mjs';
+import { ensureRealDir } from './cloud.mjs';
+import { decodeMix } from './accept.mjs';
+import { countPassthroughFrames, decodeFramesRgb, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { resolveDefect } from './repair.mjs';
 import {
@@ -2548,4 +2554,116 @@ export function reviewContinuity(check, observation, makers) {
   if (!visible && r.mouth === undefined) return insufficient('未核对画外音对应画面');
   if (r.mouth !== (visible ? speaker : null) || (visible && !r.synced)) return fail('口型或同步错误');
   return { ...pass, lipSync: visible ? 'pass' : 'not_applicable' };
+}
+
+export function reviewFile(dir, path) {
+  const file = resolve(dir,path);
+  if (!isInsidePath(file,dir) || !lstatSync(file).isFile()) throw new Error('复核只读片内原件');
+  return file;
+}
+
+function extractComparison(movie, root, fps, frame, frames) {
+  const start = Math.max(0,frame-fps);
+  const end = Math.min(frames,frame+fps);
+  const image = join(root,frame+'.png');
+  const zoom = join(root,frame+'-zoom.png');
+  const clip = join(root,frame+'.mp4');
+  const ff = (...args) => runFfmpegCommand('ffmpeg',['-nostdin','-v','error','-xerror','-n',...args]);
+  ff('-i',movie,'-vf','select=eq(n\\,'+frame+')','-frames:v','1',image);
+  ff('-i',image,'-vf','crop=iw/2:ih/2,scale=iw*2:ih*2',zoom);
+  ff('-i',movie,'-ss',String(start/fps),'-t',String((end-start)/fps),'-map','0:v:0','-map','0:a:0',clip);
+  return { frame,start,end,image:sha256File(image),zoom:sha256File(zoom),clip:sha256File(clip) };
+}
+
+// 只把 blind 目录交给首看者。原话独占写入，后续对照不能覆盖。
+export function crossReview(sub, dir, planPath, input) {
+  const plan = readJsonFile(reviewFile(dir,planPath));
+  const { usage, version, rows, lines, fps, movie } = plan;
+  const file = reviewFile(dir,movie);
+  const { frameCount, probe } = countPassthroughFrames(file);
+  if (!['pilot','candidate','delivery'].includes(usage) || !Number.isSafeInteger(version) || version < 1 ||
+      !Number.isSafeInteger(fps) || probe.video.fps !== fps || rows.at(-1)?.end !== frameCount ||
+      !Array.isArray(lines) || lines.some(l => !Number.isSafeInteger(l.start) || !Number.isSafeInteger(l.end) ||
+        l.start < 0 || l.end <= l.start || l.end > frameCount)) throw new Error('复核时间线不符');
+  const windows = subjectWindows(rows);
+  const boundaries = rows.slice(1).map(r => r.start);
+  const prompts = rows.map(({start,end}) => ({start,end}));
+  const original = { usage, version, picture:sha256File(file), mix:decodeMix(file), edit:sha256Json(plan) };
+  const key = sha256Json(original);
+  const views = lines.map(l => firstListen(original,l));
+  const folder = 'qc/cross/'+key;
+  const root = ensureRealDir(dir,folder,{ create:sub === 'pack' });
+  if (!root) throw new Error('缺同版验片包');
+  const record = join(root,'first.json');
+  const pack = join(root,'pack.json');
+  // 完整写好才发布。两次收卷同时到达时，仅首个链接成功，失败方不覆盖原件。
+  function save(path,data) {
+    const staging = join(root,newPackId()+'.partial');
+    const bytes = JSON.stringify(data);
+    try {
+      writeFileSync(staging,bytes,{flag:'wx'});
+      linkSync(staging,path);
+    } finally {
+      rmSync(staging,{force:true});
+    }
+  }
+  const frames = [...new Set(windows.map(w => w.frame))];
+  if (sub === 'pack' && !existsSync(pack)) {
+    const temp = join(root,newPackId());
+    mkdirSync(temp);
+    try {
+      mkdirSync(join(temp,'blind'));
+      copyFileSync(file,join(temp,'blind','movie'+extname(file)));
+      save(join(temp,'blind','questions.json'),{ original,views,prompts });
+      const samples = frames.map(f => extractComparison(file,temp,fps,f,frameCount));
+      if (sha256File(file) !== original.picture) throw new Error('抽帧期间原件变化');
+      save(pack,{ id:basename(temp),samples });
+    } catch (error) {
+      rmSync(temp,{ recursive:true,force:true });
+      throw error;
+    }
+  }
+  const { id,samples } = readJsonFile(reviewFile(dir,pack));
+  const folderPath = join(root,safeSegment(id,'复核包'));
+  if (sha256Json(readJsonFile(reviewFile(dir,join(folderPath,'blind','questions.json')))) !==
+      sha256Json({original,views,prompts}) ||
+      sha256File(reviewFile(dir,join(folderPath,'blind','movie'+extname(file)))) !== original.picture ||
+      samples.length !== frames.length || samples.some((s,i) => s.frame !== frames[i] ||
+        ['.png','-zoom.png','.mp4'].some((suffix,j) =>
+          sha256File(reviewFile(dir,join(folderPath,s.frame+suffix))) !== s[['image','zoom','clip'][j]])))
+    throw new Error('复核声画已变');
+  if (sub === 'pack') return { ok:true,key,blind:join(folderPath,'blind'),original,views };
+  function validateFirst(input) {
+    if (rows.some(r => r.maker && r.maker === input.listener) || input.key !== key || input.seenAnswer !== false || input.speed !== 1 ||
+        !input.words?.trim() || !input.listener?.trim() || input.listened !== true ||
+        input.start !== 0 || input.end !== frameCount || input.lines?.length !== lines.length ||
+        views.some((v,i) => input.lines[i]?.listener !== input.listener ||
+          !judgeLine(v,lines[i],input.lines[i]).evidence))
+      throw new Error('缺独立原速全片首看首听');
+  }
+  if (sub === 'record') {
+    validateFirst(input);
+    save(record,input);
+    return { ok:true,key,locked:sha256File(record),folderPath,samples,windows,boundaries };
+  }
+  const first = readJsonFile(reviewFile(dir,record));
+  validateFirst(first);
+  if (input.locked !== sha256File(record) || first.key !== key || input.key !== key ||
+      input.reviewer === first.listener || !input.reviewer?.trim() || !Array.isArray(input.pending))
+    throw new Error('缺同版独立观察与未决项');
+  const states = compareSubjects(windows,input.observations);
+  const performances = views.map((v,i) => judgeLine(v,lines[i],first.lines[i],input.lines?.[i]));
+  const seams = boundaries.map(frame => {
+    const found = input.seams?.filter(s => s.frame === frame) ?? [];
+    const s = found[0];
+    if (found.length !== 1 || !s.picture?.trim() || !s.sound?.trim() || typeof s.matches !== 'boolean')
+      return { frame,status:'waiting' };
+    return { frame,picture:s.picture,sound:s.sound,status:s.matches ? 'pass' : 'fail' };
+  });
+  const checks = [...states,...performances,...seams];
+  const failed = checks.filter(x => x.status === 'fail')
+    .sort((a,b) => (a.frame ?? a.start)-(b.frame ?? b.start));
+  return { key,original,states,performances,seams,samples,first:failed[0],pending:input.pending,
+    ok:!input.pending.length && checks.every(x => x.status === 'pass'),
+    replay:{ start:first.start,end:first.end,speed:first.speed,words:first.words,locked:input.locked } };
 }

@@ -1,3 +1,4 @@
+import { crossReview, reviewFile } from './qc-vision.mjs';
 import { spawnSync } from 'node:child_process';
 import { probeMedia, runFfmpegCommand } from './frames.mjs';
 import { checkIntents } from './intent.mjs';
@@ -15,7 +16,7 @@ import {
   renameSync,
   writeSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { listAllApprovalFilesInDir, listGateFilesInDir, verifyGate } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
 import { computeBudgetBalance } from './budget.mjs';
@@ -307,7 +308,7 @@ function hasVideoStream(file) {
     Number(stream.nb_frames) > 1);
 }
 
-function itemDeliverables(dir, film, g3) {
+function itemDeliverables(dir, film, g3, review) {
   const missing = [];
   const fp = { master: null, edl: null, delivery: [] };
   for (const [key, relPath] of [['master', MASTER_REL], ['edl', EDL_REL]]) {
@@ -315,39 +316,41 @@ function itemDeliverables(dir, film, g3) {
     if (isPlainFile(abs)) fp[key] = { path: relPath, sha256: sha256File(abs) };
     else missing.push(relPath);
   }
-  let pkg;
   try {
-    pkg = listDeliveryPackage(dir, { film });
-  } catch (err) {
-    return { status: 'fail', detail: err.message, fingerprints: fp };
-  }
-  fp.delivery = pkg.files.map((f) => ({ path: f.path, sha256: sha256File(f.abs), md5: md5File(f.abs) }));
-  if (!pkg.files.some((f) => f.path.startsWith('edit/delivery'))) missing.push('edit/delivery*（交付版）');
-  if (missing.length > 0) return { status: 'fail', detail: `缺：${missing.join('、')}`, fingerprints: fp };
-  try {
-    const { studio, ...edit } = JSON.parse(readFileSync(join(dir, EDL_REL), 'utf8'));
+    // 缺件或列交付包失败也属于本次演练，必须先识别标记。只读已核实的普通文件。
+    const { studio, ...edit } = fp.edl ? JSON.parse(readFileSync(join(dir, EDL_REL), 'utf8')) : {};
+    review.simulated ||= edit.cross?.simulated === true ||
+      Object.values(studio ?? {}).some(receipt => receipt?.simulated === true);
+    const pkg = listDeliveryPackage(dir, { film });
+    fp.delivery = pkg.files.map((f) => ({ path: f.path, sha256: sha256File(f.abs), md5: md5File(f.abs) }));
+    if (!pkg.files.some((f) => f.path.startsWith('edit/delivery'))) missing.push('edit/delivery*（交付版）');
+    if (missing.length > 0) return { status: 'fail', detail: `缺：${missing.join('、')}`, fingerprints: fp };
     // 旧剪辑表也有可执行的 clips，不能根据镜头形状要求已签批旧片补证。
-    const legacy = studio === undefined && (edit.schema === 1 || edit.schema === undefined);
+    const legacy = edit.cross === undefined && studio === undefined && (edit.schema === 1 || edit.schema === undefined);
     if (!legacy) {
       if (!g3.ok || g3.covered.get(EDL_REL) !== fp.edl.sha256) throw new Error('剪辑表缺当前 g3 批准');
       const videos = fp.delivery.filter(f => Object.hasOwn(studio ?? {}, f.path) ||
         hasVideoStream(join(dir, f.path)));
       if (!videos.some(f => f.path.startsWith('edit/delivery')))
         throw new Error('缺可读的交付视频');
+      const cross = edit.schema === 3 || edit.cross !== undefined ? readVersions(dir,edit) : null;
       for (const file of [fp.master, ...videos]) {
         const verdict = studio?.[file.path];
         if (g3.covered.get(file.path) !== file.sha256) throw new Error(file.path + ' 不是批准版');
         const abs = join(dir, file.path);
         const mix = decodeMix(abs);
         checkStudioContent(verdict, { version: g3.version, sha256: file.sha256, edit: sha256Json(edit),
-          mix, after: 1, now: Date.now() });
+          mix, after: 1, now: Date.now(),
+          versions:cross && readFinal(dir,edit,file,cross) });
+        if (cross) file.versions = verdict.versions;
         file.mix = mix;
       }
       if ([fp.edl, fp.master, ...fp.delivery].some(f => sha256File(join(dir, f.path)) !== f.sha256))
         throw new Error('回读期间剪辑表或成片发生变化');
     }
   } catch (error) {
-    return { status: 'fail', detail: error.message, fingerprints: fp };
+    return { status: 'fail', detail: error.message, fingerprints: fp,
+      ...(error.confirmation ? { confirmation:error.confirmation } : {}) };
   }
   return { status: 'pass', fingerprints: fp };
 }
@@ -481,6 +484,7 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
     coverageError = err.message;
   }
 
+  const review = { simulated:film.simulated === true };
   const results = {
     intent: itemIntent(dir),
     g3_signature: coverageError ? { status: 'fail', detail: `列不出关卡 3 要覆盖的文件：${coverageError}` } : itemG3(dir, g3, coverage),
@@ -490,7 +494,7 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
     pending_orders: itemPendingOrders(dir),
     running_renders: itemRunningRenders(dir),
     sessions_closed: itemSessions(sessionsClosed),
-    deliverables: itemDeliverables(dir, film, g3),
+    deliverables: itemDeliverables(dir, film, g3, review),
     replica: itemReplica(dir, film, { env, configPath }),
     cloud: g3.archive === 'local'
       ? { title: '交付包与本机归档记录一致', ...itemLocal(dir, film, g3) }
@@ -523,6 +527,13 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
     archive_verification: archiveVerification,
     record_file: null,
   };
+
+  if (review.simulated) {
+    return { ...out, simulated:true, production:false,
+      code:code.replace('ACCEPT_', 'REHEARSAL_'), verdict:'rehearsal_'+verdict,
+      archive_verification:{ ...archiveVerification, delivery_verified:false,
+        reclaim_eligible_after_restore_verify:false, recovery_index_dir:null } };
+  }
 
   // 通过或不通过都是一次结论，写 acceptance/accept-<N>.json（视频对账按 decided_at 认「已有结果」）；未就绪不写。
   if (write && verdict !== 'not_ready') {
@@ -616,7 +627,16 @@ export function writeWaiver(filmDir, { shot, attempt, words } = {}) {
 }
 
 // 内容终检不依赖将来才产生的送达、正式批准或归档记录。
-export function checkStudioContent(verdict, { version, sha256, edit, after, now, mix }) {
+export function checkStudioContent(verdict, { version, sha256, edit, after, now, mix, versions }) {
+  if ((verdict?.pending !== undefined && (!Array.isArray(verdict.pending) || verdict.pending.length)) ||
+      verdict?.fullReplay === false) throw new Error('未决项或完整重播未完成');
+  if (versions || verdict?.versions !== undefined) {
+    if (!versions || sha256Json(verdict?.versions ?? null) !== sha256Json(versions) ||
+        versions.delivery.picture !== sha256 || versions.delivery.mix !== mix ||
+        versions.delivery.version !== version || versions.delivery.usage !== 'delivery' ||
+        !Array.isArray(verdict.pending) || verdict.pending.length || verdict.fullReplay !== true)
+      throw new Error('三版、未决项或完整重播与当前交片不符');
+  }
   if (mix !== undefined && verdict?.mix !== mix) throw new Error('实际混音与同版终检不符');
   if (verdict?.role !== 'BUILD' || verdict.result !== 'pass' || verdict.usage !== 'delivery' ||
       verdict.version !== version || verdict.sha256 !== sha256 || verdict.edit !== edit ||
@@ -646,4 +666,82 @@ export function decodeMix(file) {
   if (!mix)
     throw new Error('未解出混音');
   return mix;
+}
+
+// 先重放分镜定稿与粗剪，再逐份重放交付件。只有引用写进签批剪辑表，观察原件仍留在片内。
+function readReview(dir,ref) {
+  const plan = JSON.parse(readFileSync(reviewFile(dir,ref.plan)));
+  const report = crossReview('report',dir,ref.plan,ref.comparison);
+  if (!report.ok || ref.digest !== sha256Json(report))
+    throw new Error('缺当前用途完整复看或仍有未决项');
+  return { plan,original:report.original };
+}
+
+function readVersions(dir,edit) {
+  const { preview,candidate } = edit.cross;
+  const approved = reviewFile(dir,join(preview.folder,'approved.json'));
+  const bundle = JSON.parse(readFileSync(approved));
+  const review = bundle.script.data.preview;
+  const locks = bundle.script.data.selection.locks;
+  const board = JSON.parse(readFileSync(reviewFile(dir,join(preview.folder,'board','board.json'))));
+  for (const part of ['script','dialogue','frames','segments']) {
+    const item = bundle[part];
+    if (item.version !== review.version || item.approval?.approved !== true ||
+        item.approval.version !== review.version || item.approval.movie !== review.movie ||
+        sha256Json(item.data) !== sha256Json(board.data[part])) throw new Error('预演四份定稿不一致');
+  }
+  if (!review || preview.approved !== sha256File(approved) || review.fps !== edit.fps)
+    throw new Error('预演或定稿不符');
+  // 剪点、表演、混音由原导演处理。只有修订要求更换已锁定的事实或对白才退回原确认。
+  const revision = edit.cross.revision;
+  if (revision !== undefined && sha256Json(revision?.locks ?? null) !== sha256Json(locks))
+    throw Object.assign(new Error('修订超出锁定事实或对白，回原分镜确认'), { confirmation:'film-board' });
+  const rough = readReview(dir,candidate);
+  if (rough.original.usage !== 'candidate') throw new Error('复看用途不是动态粗剪');
+  const current = reviewFile(dir,candidate.current);
+  const result = JSON.parse(readFileSync(current));
+  const source = result.review;
+  const ledger = reviewFile(dir,join(dirname(current),result.edl));
+  if (!result.complete || source.usage !== 'candidate' || source.version !== rough.original.version ||
+      source.sha256 !== rough.original.picture || source.mix !== rough.original.mix ||
+      source.fps !== review.fps || source.edit !== sha256File(ledger) ||
+      reviewFile(dir,rough.plan.movie) !== reviewFile(dir,join(dirname(current),result.key,'candidate.mp4')))
+    throw new Error('动态粗剪与当前入剪版本不符');
+  const length = review.timeline.at(-1).end;
+  const checkPlan = (plan,comparison,clips) => {
+    if (!Array.isArray(clips) || clips.length !== plan.rows.length || clips.some((clip,i) => {
+      const row = plan.rows[i];
+      return row.id !== clip.shot || row.start !== clip.start || row.end !== clip.end ||
+        row.sha256 !== clip.sha256 || clip.fps !== plan.fps ||
+        (row.sourceShot ?? row.id) !== clip.sourceShot;
+    })) throw new Error('复核与实际剪辑表的镜号、帧或来源不符');
+    const observed = comparison.facts;
+    if (!Array.isArray(observed) || locks.facts.some(f => {
+      const event = bundle.script.data.storyChoice.events.find(e => e.id === f.id);
+      const where = plan.rows.filter(r => r.id === event?.shot || r.sourceShot === event?.shot);
+      const entries = observed.filter(o => o.id === f.id);
+      const entry = entries[0];
+      return entries.length !== 1 || entry.matches !== true || !entry.evidence?.trim() ||
+        !Number.isSafeInteger(entry.frame) || !where.some(r => entry.frame >= r.start && entry.frame < r.end);
+    })) throw new Error('锁定事实缺对照或仍有偏差');
+    if (plan.approved !== preview.approved || plan.fps !== edit.fps || plan.rows.at(-1).end !== length ||
+        locks.lines.some(l => !plan.lines.some(c => c.id === l.id && c.speaker === l.speaker && c.text === l.text)))
+      throw new Error('复核漏掉定稿或锁定台词');
+  };
+  checkPlan(rough.plan,candidate.comparison,JSON.parse(readFileSync(ledger)));
+  const movie = reviewFile(dir,join(preview.folder,'board','preview.mp4'));
+  if (review.movie !== sha256File(movie) || review.movie === rough.original.picture)
+    throw new Error('预演不能顶替粗剪');
+  return { preview:{ version:review.version,picture:review.movie,mix:decodeMix(movie),approved:preview.approved },
+    candidate:{ ...rough.original,edl:source.edit },checkPlan };
+}
+
+function readFinal(dir,edit,file,{ preview,candidate,checkPlan }) {
+  const ref = edit.cross.finals[file.path];
+  const { plan,original } = readReview(dir,ref);
+  if (original.usage !== 'delivery') throw new Error('精修不能使用候选用途的复看');
+  checkPlan(plan,ref.comparison,edit.clips);
+  if (plan.movie !== file.path || original.picture === preview.picture || original.picture === candidate.picture ||
+      plan.cut !== sha256Json(edit.clips)) throw new Error('精修须独立核对实际入剪表和交付件');
+  return { preview,candidate,delivery:original };
 }

@@ -228,3 +228,21 @@ vs.mjs escape add --film <目录> --shot <镜头号> --file <图或视频> [--fr
 给没读过答案的验片人播放同版无标题原片和混音，正常尺寸、原速一次看完。只问「发生了什么？」「你什么时候改变了预期？」「你看到或听到了什么，才这样判断？」允许没有变化或记不清。按版本、画面和混音摘要保存未经提示的原话及可定位的声画依据，再由主控打开意图对照。不给标题寓意、推荐记录、导演理由、候选答案或目标帧。读过答案的人可复核，不能再算新盲看。
 
 以下只供主控对照，不能随片发出。《等一下》中只复述系鞋，选择尚未证实，追问最早能确认的动作。说大人代系，回看手和鞋带是否接触。说孩子再次捏住鞋带，大人在结打好前就松手退回膝上，核心成立。至于犹豫源于担心还是尊重，可以留白。只剩偏好就停止返修。统计异常只引导回看，不能把主动停手当卡帧。记下首处偏差的帧与实际所见，原试片、手脸细查和终验照做。
+
+## 跨场验片与首看首听
+
+三个动作都用片内相对路径指定计划。试片先听最能辨别角色的一句，完整粗剪和精修分别从头原速带声复看。原有单镜考卷、双人复核与相邻切点检查照常执行。
+
+```sh
+node scripts/vs.mjs qc pack --film "$F" --cross review.json --json
+node scripts/vs.mjs qc record --film "$F" --cross review.json --vision first.json --json
+node scripts/vs.mjs qc report --film "$F" --cross review.json --vision comparison.json --json
+```
+
+计划从当前入剪表带入 movie、usage（pilot、candidate 或 delivery）、version、fps、rows 和 lines。rows 用全片帧 [start,end)，带入镜号 id 与源 sha256。把镜头契约 props 或 must_keep 中要复查的对象按 subject 串起来，首次出现给出 state（例如服饰、人物自身的 side、破口、场景光源），后续沿用。expected_events 和 intentional 中写 subject、frame、reason 和变化后的 state 字段。换装和换光须能追到已批设定。闪回用 flashback 引用原状态帧。先核定稿关键帧，再选实际入剪清晰帧 frame，默认取中间帧。lines 用 id、speaker、text、start、end 和导演的 intent。
+
+只把 blind 子目录给未见答案的首看者。先独立复述，再谈意图。first.json 带出包 key、listener、seenAnswer=false、listened=true、speed=1、完整 start/end、复述 words 和逐句 lines。每句引用对应问题的 original、start/end，单独记录 listener、seenAnswer、listened、speed、听出的 speaker、words、attitude 及停顿或重音 accent 的 frame。没有听到就报未核，不能以波形、转写或音高充数。
+
+锁定原话后再给导演对照。comparison.json 填 key、locked、另一位 reviewer、未决清单 pending、锁定事实 facts（id、frame、matches、evidence）、逐切点 seams（frame、picture、sound、matches）和 observations（subject、frame、visible、state、evidence）。以人物自身左右为准，反打不换侧，仅记录反射像侧别时标 mirrored。遮挡时 visible=false，另找清晰画面。按 samples 的帧号查看整帧、中心放大和原速短片，偏离中心时看整帧。对照 previous 检查首次偏差，先排机位和剪点，再查首帧和源动作。
+
+逐句对照 lines 写 matches 和 basis。听感有多种合理解释时保留有依据的 ambiguity。误读先听同词另一版和对白单轨，记录 alternativeEvidence、soloEvidence、soloMatches。仅混音遮蔽就修混音，单轨也演错只返修该句。改动后重新出包并核对远端同物、两侧剪点、相关声音与全片，不能把旧通过记录复制过来。
