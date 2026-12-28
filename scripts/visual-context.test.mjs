@@ -808,3 +808,45 @@ test('#820 SC6: 纯工程、纯视觉、同轮混合(<=2048B)、切换、失效�
   assert.equal(doctor(hRecovered).enabled,true);
   assert.equal(resolve(input(1),hRecovered).status,'ok');
 });
+
+test('等一下：分镜按当前意图展开，撤回、关闭、过期和越权不复用本轮引用',()=>{
+  for (const [query,fact,id,action] of [
+    ['改变决定','新刺激触发','choice-reversal','接触前松开手指'],
+    ['呈现取舍','同框关系','shared-frame-choice','同框保留两双手']
+  ]) {
+    const h=context();
+    h.facts=[fact];
+    const req=input(1,{task:'film-board',stage:'board',intent:'draft',terms:[query],constraints:[]});
+    const ref={type:'method',id,revision:1,generation:'g'};
+    h.provider.search=opts=>{
+      h.calls.push(['search',opts]);
+      return response([{ref,summary:action,limits:[fact]}]);
+    };
+    h.provider.read=opts=>{
+      h.calls.push(['read',opts]);
+      return response([{ref,body:{action}}]);
+    };
+    const hit=resolve(req,h);
+    assert.deepEqual(hit.refs,[ref]);
+    assert.deepEqual(h.calls[0][1],{type:'method',stage:'board',query,facts:[fact],budget:2048});
+    const request=page(req,hit);
+    assert.equal(expand(request,h).items[0].body.action,action);
+    assert.deepEqual(h.calls[1][1].refs,[ref]);
+    assert.deepEqual(resolve(req,h),hit);
+    assert.equal(expand(request,h).items[0].body.action,action);
+    const denied=resolve(req,{...h,role:'reviewer'});
+    assert.equal(denied.status,'denied');
+    assert.deepEqual(denied.next_allowed,[]);
+    const off={...h,manifest:{...h.manifest,mode:'off'}};
+    assert.equal(resolve(req,off).status,'off');
+    for (const changed of [off,{...h,blocked:[id]},{...h,round:'next'},
+      {...h,manifest:{...h.manifest,generation:'new'}}]) {
+      assert.equal(expand(request,changed).status,'stale_ref');
+    }
+    assert.deepEqual(h.calls.map(([op])=>op),['search','read']);
+    const withdrawn=resolve(req,{...h,blocked:[id]});
+    assert.deepEqual(withdrawn.refs,[]);
+    assert.equal(withdrawn.brief,'');
+    assert.deepEqual(withdrawn.next_allowed,['draft']);
+  }
+});

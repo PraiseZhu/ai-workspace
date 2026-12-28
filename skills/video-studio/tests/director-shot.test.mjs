@@ -238,3 +238,52 @@ test('制作包重建、验片与返修交接不改独立报告，重放只计�
   assert.equal(readFileSync(report,'utf8'),data);
   assert.deepEqual(readFileSync(file),saved);
 });
+
+test('等一下：导出镜头经 prepare 交给制作员，旧包和新包的盲验都不带答案', async t => {
+  const { exportShots } = await import('../../film-board/scripts/lib/segments.mjs');
+  const { prepare } = await import('../scripts/lib/director-shot.mjs');
+  const dir = mkdtempSync(join(tmpdir(),'choice-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const script = readFileSync(new URL('../../film-board/references/script.md',import.meta.url),'utf8');
+  const shots = [...script.matchAll(/^([1-5])\. (.+)$/gm)].map(([,n,action],i) => ({
+    id:'S0'+n,scene:'entry',action,lines:[],seconds:[3,2.5,6.5,2.5,3.5][i],
+    direction:{hands_visible:i===2}
+  }));
+  const exported = exportShots({shots},shots.map(s=>({images:[{file:s.id+'.png'}]})),1);
+  writeFileSync(join(dir,'shots.json'),JSON.stringify(exported));
+  const base = exported.shots[2];
+  assert.equal(base.start_sec*24,132);
+  const doc = readFileSync(new URL('../docs/director.md',import.meta.url),'utf8');
+  const scene = JSON.parse(doc.split('## 《等一下》')[1].split('```json')[1].split('```')[0]);
+  const draft = {...scene,shot:base.id,revision:1,base_digest:baseDigest(base)};
+  const input = {draft,direction:{style:'晨光',generation:'g',policy:'v',constraints:[]},capability:'tested'};
+  const pkg = prepare(dir,base.id,input);
+  assert.deepEqual(pkg,buildShot({...input,base}));
+  assert.throws(()=>prepare(dir,base.id,{...input,draft:{...draft,base_digest:'old'}}),/版本/);
+  const make = handoff(pkg,'make');
+  assert.deepEqual(make.events,[draft.before,draft.trigger,draft.response,draft.after]);
+  for (const key of ['must','free','avoid','supplement']) assert.deepEqual(make[key],draft[key]);
+  assert.doesNotMatch(JSON.stringify(make),/reason|结局未知|S02/);
+  const original = {revision:1,version:pkg.version,picture:'scene.mov',mix:'scene.wav'};
+  for (const role of ['qc','qc-b']) {
+    const blind = handoff(pkg,role,{original});
+    assert.match(blind.questions.join(' '),/正常速度.*复述.*第一处偏差/);
+    assert.doesNotMatch(JSON.stringify(blind),/goal|reason|衣褶|同框|鞋带|承重|代系|催促|等待/);
+    assert.throws(()=>handoff(pkg,role,{original:{...original,revision:2}}),/同版/);
+    assert.throws(()=>handoff(pkg,role,{original:{...original,version:'old'}}),/同版/);
+  }
+  const message = buildDispatchTemplate('qc',{}, {shot:{input:{...input,base},original}}).create_worker.initial_task;
+  assert.doesNotMatch(message,/结局未知|大手的新落点|再试后才撤手/);
+});
+
+test('同一镜只改变撤回时间或两手投影，分别核对制作包里的先后和空隙', () => {
+  const pose = {retry:166,withdraw:218,father:[12,38],child:[42,60]};
+  function deviation({retry,withdraw,father,child}) {
+    if (Math.max(father[0],child[0]) <= Math.min(father[1],child[1])) return '构图';
+    if (withdraw <= retry) return '时序';
+    return null;
+  }
+  assert.equal(deviation(pose),null);
+  assert.equal(deviation({...pose,withdraw:160}),'时序');
+  assert.equal(deviation({...pose,father:[22,48]}),'构图');
+});
