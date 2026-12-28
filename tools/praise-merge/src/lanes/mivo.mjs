@@ -459,7 +459,7 @@ const SUITES_QUERY = `query CheckSuites($owner:String!, $name:String!, $sha:GitO
     object(oid:$sha) { ... on Commit {
       checkSuites(first:100, after:$cursor) {
         totalCount pageInfo { hasNextPage endCursor }
-        nodes { databaseId app { slug } workflowRun { event } checkRuns { totalCount } }
+        nodes { databaseId workflowRun { event } checkRuns { totalCount } }
       }
     } }
   }
@@ -486,7 +486,8 @@ async function readScopedChecks(client, repo, sha, runsPath) {
       if (!id || seen.has(id)) throw new Error('check suite 编号缺失或重复')
       seen.add(id)
       const event = suite.workflowRun?.event
-      if (suite.app?.slug === ACTIONS_APP_SLUG && event && event !== 'push' && event !== 'dynamic') continue
+      // workflowRun 只关联 Actions。第三方套件没有运行；避免展开 app，空套件也可能触发第三方组织的访问限制。
+      if (event && event !== 'push' && event !== 'dynamic') continue
       if (suite.checkRuns.totalCount !== 0) {
         selected.add(id)
         nonempty.add(id)

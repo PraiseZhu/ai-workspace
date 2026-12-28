@@ -58,6 +58,7 @@ export function createFakeGitHub(world) {
     if (method === 'POST' && pathname === '/graphql') {
       const { owner, name, number } = body.variables
       if (body.query.includes('checkSuites(')) {
+        if (/\bapp\s*\{/.test(body.query)) return reply(403, { message: '第三方组织不允许读取 App' })
         const { sha, cursor } = body.variables
         const suites = world.repos[`${owner}/${name}`.toLowerCase()].suites[sha]
         const start = Number(cursor)
