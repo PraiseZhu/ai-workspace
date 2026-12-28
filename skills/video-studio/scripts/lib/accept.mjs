@@ -15,7 +15,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { listAllApprovalFilesInDir, verifyGate } from './approvals.mjs';
+import { listAllApprovalFilesInDir, listGateFilesInDir, verifyGate } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
 import { computeBudgetBalance } from './budget.mjs';
 import { ensureRealDir, latestCloudRecordByFile, listDeliveryPackage, md5File, readCloudRecords, readLocalRecord } from './cloud.mjs';
@@ -304,9 +304,8 @@ function itemDeliverables(dir, film, g3) {
   if (missing.length > 0) return { status: 'fail', detail: `缺：${missing.join('、')}`, fingerprints: fp };
   try {
     const { studio, ...edit } = JSON.parse(readFileSync(join(dir, EDL_REL), 'utf8'));
-    // 旧片只有镜号索引，没有可执行的入剪表。不得把这种记录标为已解码。
-    const legacy = studio === undefined && Array.isArray(edit.clips) && edit.clips.length > 0 &&
-      edit.clips.every(c => typeof c?.shot === 'string' && c.shot.trim() && Object.keys(c).length === 1);
+    // 旧剪辑表也有可执行的 clips，不能根据镜头形状要求已签批旧片补证。
+    const legacy = studio === undefined && (edit.schema === 1 || edit.schema === undefined);
     if (!legacy) {
       if (!g3.ok || g3.covered.get(EDL_REL) !== fp.edl.sha256) throw new Error('剪辑表缺当前 g3 批准');
       const videos = fp.delivery.filter(f => f.path.startsWith('edit/delivery') ||
@@ -600,6 +599,16 @@ export function checkStudioContent(verdict, { version, sha256, edit, after, now,
       !Number.isSafeInteger(verdict.at) || verdict.at < after || verdict.at > now) {
     throw new Error('等待当前剪辑的 BUILD 内容终检');
   }
+}
+
+// 与 gate request 的分配规则一致。这里只预读，不占用版本，也不改变已签批文件。
+export function nextStudioVersion(dir) {
+  let version = 0;
+  for (const folder of ['approvals', 'approvals/requests']) {
+    for (const entry of listGateFilesInDir(join(dir, folder), 'g3', { includeLoose: true }))
+      version = Math.max(version, entry.version);
+  }
+  return version + 1;
 }
 
 // 对每份编码后的成片单独取 PCM 摘要，避免把有损压缩与母版按字节比较。

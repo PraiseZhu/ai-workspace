@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rollingCut } from '../scripts/lib/assemble.mjs';
 import { checkPrivateCard, checkPrivateReply } from '../scripts/lib/deliver.mjs';
-import { checkStudioContent, decodeMix, listG3CoverageFiles } from '../scripts/lib/accept.mjs';
+import { checkStudioContent, decodeMix, nextStudioVersion, listG3CoverageFiles } from '../scripts/lib/accept.mjs';
 import { checkStudioArchive } from '../../build-accept/scripts/accept.mjs';
 
 import { execFileSync } from 'node:child_process';
@@ -79,12 +79,12 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
   writeFileSync(report, JSON.stringify(qc));
   recordIntent(filmDir, 'add', { id: 'a', quote: '保留片尾', message: 'm1' });
   recordIntent(filmDir, 'answer', { id: 'a', status: '已做', evidence: master });
-  const edit = { fps: 24, clips: [{ shot: 'S06', file: 'clip.mov' }], audio_track: 'score.wav' };
+  const edit = { schema: 2, fps: 24, clips: [{ shot: 'S06', file: 'clip.mov' }], audio_track: 'score.wav' };
   const mixes = { [master]: decodeMix(abs(master)), [delivery]: decodeMix(abs(delivery)) };
   assert.notEqual(mixes[master], mixes[delivery]);
-  let version = 0;
+
   function verify(change = () => {}) {
-    version++;
+    const version = nextStudioVersion(filmDir);
     const studio = {};
     for (const path of [master, delivery]) studio[path] = { role: 'BUILD', usage: 'delivery', result: 'pass',
       at: Date.now(), version, edit: sha256Json(edit), sha256: sha256File(abs(path)), mix: mixes[path] };
@@ -92,6 +92,7 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
     change(edl);
     writeFileSync(abs('edit/edl.json'), JSON.stringify(edl));
     signGate(signing, filmDir, 'g3', listG3CoverageFiles(filmDir));
+    assert.equal(nextStudioVersion(filmDir), version + 1);
     const run = runVs(['accept', '--film', filmDir, '--sessions-closed', '--json'], env);
     const result = JSON.parse(run.stdout);
     assert.equal(run.status, result.exit_code);
@@ -109,6 +110,9 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
   assert.equal(good.verdict, 'pass', JSON.stringify(good.items));
   assert.equal(good.items[7].fingerprints.master.mix, mixes[master]);
   assert.equal(good.items[7].fingerprints.delivery[0].mix, mixes[delivery]);
+  const old = verify(e => { e.schema = 1; delete e.studio; });
+  assert.equal(old.verdict, 'pass');
+  assert.equal(old.items[7].fingerprints.master.mix, undefined);
   for (const change of [
     e => { delete e.studio; },
     e => { e.studio[delivery].mix = mixes[master]; },
