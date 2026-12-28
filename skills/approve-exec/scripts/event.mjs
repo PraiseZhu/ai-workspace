@@ -27,7 +27,7 @@ import {
 export class EventError extends Error {}
 const reject = (msg) => { throw new EventError(msg); };
 
-export const EVENT_TYPES = ['dispatch', 'upstream_review', 'upstream_retry', 'upstream_ack', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'self_check', 'ask_lead', 'merge_requested'];
+export const EVENT_TYPES = ['dispatch', 'upstream_review', 'upstream_retry', 'upstream_ack', 'ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'blocked', 'withdraw', 'archived', 'prereview', 'self_check', 'ask_lead', 'merge_requested', 'waiting'];
 const NEEDS_PR_HEAD = ['ready_for_verdict', 'verdict_pass', 'verdict_revise', 'ready', 'prereview', 'self_check', 'merge_requested'];
 const NEEDS_SESSION = ['dispatch', 'archived'];
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -38,6 +38,14 @@ const commentsPath = (ref) => { const { repo, number } = parseIssueRef(ref); ret
 const dateOf = (now) => String(now).slice(0, 10);
 
 // helpers
+
+function validWaiting({ what, until, evidence }, at) {
+  if (![what, until, evidence].every(v => typeof v === 'string' && v.trim() && !/-->|[\r\n]/.test(v))) return false;
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(until)) return false;
+  const duration = Date.parse(until) - Date.parse(at);
+  return duration > 0 && duration <= 7 * 86400000
+    && new Date(until.slice(0, 10)).toISOString().startsWith(until.slice(0, 10));
+}
 
 /** 事件的第一行人话。派发、撤回、归档沿用 batch.mjs 旧正则认的文案，公开仓用「本地会话 #<序号>」避免暴露会话编号。 */
 export function toHeadline({ type, ref, pr, head, session, title, note, resolves, at, doneHead = null }) {
@@ -67,14 +75,16 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
   if (type === 'self_check') return `批准执行自查 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'prereview') return `批准执行预审 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'merge_requested') return `批准执行已交合并请求 ${ref} PR #${pr}（head ${head}）`;
+  if (type === 'waiting') return `批准执行登记等待 ${ref}`;
   if (type === 'ask_lead') return `批准执行${resolves ? '请示已答' : '请示'} ${ref}`;
   return `批准执行卡住 ${ref}`;
 }
 
 /** 同一事件的去重键：类型、子 issue、代码版本、会话；要改和卡住再带上说明（同一版本可以有不同的要改内容）。 */
-export function toEventId({ type, ref, head, session, note, resolves, doneHead = null, pr = null }) {
+export function toEventId({ type, ref, head, session, note, resolves, what, until, evidence, doneHead = null, pr = null }) {
   const extra = ['upstream_ack', 'upstream_retry', 'upstream_review', 'verdict_revise', 'blocked', 'withdraw', 'prereview', 'self_check', 'ready'].includes(type) ? String(note ?? '') : '';
   const key = [type, ref, head ?? '', session ?? '', extra];
+  if (type === 'waiting') key.push(JSON.stringify([what, until, evidence]));
   if (doneHead) key.push(String(pr), doneHead);
   if (type === 'ask_lead') key.push(String(resolves ?? ''), String(note ?? ''));
   return sha256(key.join('|')).slice(0, 16);
@@ -94,6 +104,7 @@ export function parseEvents(comments, login, options = {}) {
     if (!payload || !EVENT_TYPES.includes(payload.type) || typeof payload.ref !== 'string') { skipped += 1; continue; }
     // 必填的代码版本缺了或不是 40 位 sha：按坏标记处理，不采信。
     if (NEEDS_PR_HEAD.includes(payload.type) && !SHA_RE.test(String(payload.head ?? ''))) { skipped += 1; continue; }
+    if (payload.type === 'waiting' && !validWaiting(payload, payload.at ?? c.created_at)) { skipped += 1; continue; }
     const rawSession = payload.session;
     const resolvedSession = isChildSessionRef(rawSession)
       ? resolveChildSession(payload.ref, rawSession, options)
@@ -177,7 +188,7 @@ export function downstreamTarget(gh, ref, pullReader = gh) {
   return { targetRepo, reader: external ? pullReader : gh, external };
 }
 
-export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker, pr = null, head = null, session = null, title = null, note = null, route = null, drafts = undefined, resolves = null, doneHead = null, now = nowIso() }) {
+export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker, what, until, evidence, pr = null, head = null, session = null, title = null, note = null, route = null, drafts = undefined, resolves = null, doneHead = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
   const { repo, ref: inputRef } = parseIssueRef(itemRef);
   let ref = inputRef;
@@ -188,7 +199,11 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
   const sessionStr = String(session ?? '');
   if (NEEDS_SESSION.includes(type) && !SESSION_RE.test(sessionStr) && !isRawAddress(sessionStr) && !isChildSessionRef(sessionStr)) reject(`${type} 事件要带 --session <会话 id>（当前：${session}）`);
   if (type === 'withdraw' && !String(note ?? '').trim()) reject('withdraw 事件要用 --note 写撤回原因');
-  const text = note == null ? null : String(note).trim();
+  const waiting = type === 'waiting' ? { what, until, evidence } : null;
+  if (waiting && !validWaiting(waiting, now)) {
+    reject('waiting 须带 --what、--until（未来 7 天内的带时区时间）、--evidence（提醒编号或链接）');
+  }
+  const text = waiting ? `等待：${what}，截至 ${until}，凭据：${evidence}` : note == null ? null : String(note).trim();
   if (type === 'upstream_review' && (!SHA_RE.test(head ?? '') || !/^(不用改(?:：\S.*)?|要改：\S.*)$/.test(text ?? ''))) {
     reject('上游复判须带 --head 合入记录指纹，--note 填「不用改：依据」或「要改：差异和受影响验收项」');
   }
@@ -243,7 +258,7 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
     ? events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review' && e.head === head) : null;
   // 签收和重试沿用复判记录里的仓名写法，换大小写重放得到同一 id，读端也按同一 ref 归档。
   if (decision) ref = decision.ref;
-  const id = toEventId({ type, ref, head, session: wireSession, note: text, resolves, doneHead, pr });
+  const id = toEventId({ type, ref, head, ...waiting, session: wireSession, note: text, resolves, doneHead, pr });
   let completion;
   if (type === 'upstream_retry' || type === 'upstream_ack') {
     const delivery = reviewDelivery(events, decision);
@@ -288,11 +303,11 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
   if (type === 'blocked' && blocker != null && !classified) {
     console.warn('--blocker 仅支持 tech 或 need-user，本次按未注明记录');
   }
-  const payload = { type, ...(classified ? { blocker } : {}), ref, pr, head, ...(drafts ? { drafts } : {}), ...completion, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
+  const payload = { type, ...waiting, ...(classified ? { blocker } : {}), ref, pr, head, ...(drafts ? { drafts } : {}), ...completion, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
   const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now, doneHead });
   const middle = text && !['withdraw'].includes(type) ? `\n\n${text}` : '';
   const body = `${headline}${middle}\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
-  if (publicRepo && ['dispatch', 'archived', 'withdraw', 'self_check', 'upstream_review', 'upstream_ack', 'upstream_retry'].includes(type)) {
+  if (publicRepo && ['waiting', 'dispatch', 'archived', 'withdraw', 'self_check', 'upstream_review', 'upstream_ack', 'upstream_retry'].includes(type)) {
     assertNoSensitiveIds(body, `公开仓 ${type} 事件评论`);
   }
   const posted = gh(['api', '-X', 'POST', commentsPath(ref), '-f', `body=${body}`]);
@@ -318,7 +333,7 @@ export function main(argv = process.argv.slice(2)) {
     if (cmd === 'emit') {
       const issueOwner = parseIssueRef(args.item).repo.split('/')[0];
       const pullReader = ghRunner(fixture, { owner: issueOwner, externalPullReads: true });
-      out = emit({ gh, pullReader, checks: ghChecksRunner(fixture, issueOwner), type: str('type'), blocker: args.blocker, itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), doneHead: str('done-head'), now: str('now') ?? nowIso() });
+      out = emit({ gh, pullReader, checks: ghChecksRunner(fixture, issueOwner), type: str('type'), blocker: args.blocker, what: str('what'), until: str('until'), evidence: str('evidence'), itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), doneHead: str('done-head'), now: str('now') ?? nowIso() });
     } else if (cmd === 'list') out = list({ gh, itemRef: args.item });
     else reject(`子命令只能是 emit / list（当前：${cmd ?? '空'}）`);
     process.stdout.write(`${JSON.stringify(out)}\n`);

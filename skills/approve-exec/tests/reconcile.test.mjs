@@ -4252,3 +4252,37 @@ exit 0
     assert.equal(run.due[0].owner_session, ['other', 'offline'].includes(source) ? null : owner + '::exec', source);
   }
 });
+
+const waiting = ev('waiting', T('11:00'), { what: '等上游合入', until: T('13:00'), evidence: 'reminder-42' });
+
+test('#879 子单到点前不催，过点沿用原期限并附等待原文', () => {
+  const c = child({ pr: pr(), events: [waiting] });
+  assert.deepEqual(dueOf(facts([c])), []);
+  const [job] = reconcile(facts([c], { at: T('13:01') })).due;
+  assert.equal(job.action, 'wake_owner');
+  for (const field of ['what', 'until', 'evidence']) assert.ok(job.reason.includes(waiting[field]));
+  c.pr.commits.push({ sha: H2, at: T('12:59') });
+  assert.deepEqual(dueOf(facts([c], { at: T('13:01') })), []);
+});
+
+test('#879 回放总单等到当地 11 点，11 点半仍未交接叫醒 lead', () => {
+  const at = '2026-12-28T09:00:00+08:00';
+  const event = { ...waiting, ref: ref(10), at, until: '2026-12-28T11:00:00+08:00' };
+  const comment = { id: 9, user: 'owner', created_at: at, body: '<!-- approve-exec:event v1 ' + JSON.stringify(event) + ' -->' };
+  const data = { login: 'owner', root: { ref: ref(10), comments: [comment] },
+    children: [{ ref: ref(11), closed_at: at, comments: [] }] };
+  const replay = time => toFacts(data, '2026-12-28T' + time + ':00+08:00');
+  assert.deepEqual(dueOf(replay('10:59')), []);
+  assert.deepEqual(dueOf(replay('11:30')), ['wake_lead@10']);
+  assert.ok(reconcile(replay('11:30')).due[0].reason.includes(event.evidence));
+});
+
+test('#879 等待不压住冲突、检查失败、卡住和请示', () => {
+  const c = child({ pr: pr({ conflict_since: T('11:45') }), events: [waiting] });
+  assert.match(reconcile(facts([c])).due[0].reason, /冲突/);
+  c.pr = pr({ failed_checks: true });
+  c.deps = { ready: false, pending: ['upstream'] };
+  assert.match(reconcile(facts([c])).due[0].reason, /检查失败/);
+  c.events.push(ev('blocked', T('11:30')), ev('ask_lead', T('11:01'), { id: 'ask' }));
+  assert.deepEqual(dueOf(facts([c])), ['wake_lead@11', 'wake_lead@11']);
+});
