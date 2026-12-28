@@ -52,7 +52,7 @@ LAYERS = {"static", "unit", "contract", "browser-fixture", "cindy-mac", "cindy-w
 LAYER_RE = re.compile(r"(?<!\w)验证[：:]\s*([^（(，,。;；|]*)")
 DECISION_ITEMS = {
     "issue「待定问题」里定的": "<列出已写回 issue 的决定，没有写「无」>",
-    "写代码时自己定的": "<列出 issue 没写到的默认值、兜底做法或取舍，最多 3 条，每条一句话写原因。没有写「无」>",
+    "写代码时自己定的": "<列出 issue 没写到的关键取舍，最多 3 条，写明选择、影响和依据。有实际考虑过的备选就写舍弃原因，未试注明。没有写「无」>",
 }
 UNRUN_HINT = "另写 1 条：检查全绿也覆盖不到、最可能出事的场景。"
 ROLLOUT_REPO = "PraiseZhu/ai-workspace"
