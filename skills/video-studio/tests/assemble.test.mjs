@@ -691,3 +691,13 @@ test('接缝取硬切两侧帧，同场同景别才按结构判线，线外不�
   assert.ok(second.ssim < 0.8);
   assert.equal(second.within, true);
 });
+
+test('候选不能混用段卡、交付输出或覆盖参数', t => {
+  const tmp = createTempEnv();
+  t.after(tmp.cleanup);
+  for (const flags of [['--segment','1'],['--master','master.mov'],['--overwrite'],['--audio','music.wav']]) {
+    const res = runVs(['assemble','--film',tmp.root,'--candidate','input.json',...flags],tmp.env);
+    assert.equal(res.status,2,res.stderr);
+    assert.match(res.stderr,/INVALID_CANDIDATE|--candidate/);
+  }
+});

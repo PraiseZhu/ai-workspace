@@ -190,3 +190,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 ```sh
 node skills/approve-exec/scripts/to-build.mjs --mode video --kind video-scope --ref "$FILM_CODE" --lead "$LEAD" --batch "$BATCH" --topic "$TOPIC" --body "$BODY"
 ```
+
+### 制作中滚动粗剪
+
+导演用带声分镜预演定戏。收片人核实每份动态稿的版本、用途、实出动作和切点后，剪辑人按[私有粗剪](docs/studio.md#收到一镜就更新私有粗剪)运行 `vs.mjs assemble --film <片目录> --candidate input.json --json`。缺件看局部，齐套后导演在原看样节点用本版 review 原速连看带声全片，先修剪点与混音。候选仅供私审，不写段批准、最终签批或送达。精修版仍走原母版、交付、全片复核和独立终验。
