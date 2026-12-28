@@ -268,11 +268,26 @@ test('等一下：导出镜头经 prepare 交给制作员，旧包和新包的�
   for (const role of ['qc','qc-b']) {
     const blind = handoff(pkg,role,{original});
     assert.match(blind.questions.join(' '),/正常速度.*复述.*第一处偏差/);
-    assert.doesNotMatch(JSON.stringify(blind),/goal|reason|衣褶|同框|鞋带|承重|代系|催促|等待/);
+    assert.deepEqual(Object.keys(blind).sort(),['goal','original','questions','shot','version']);
+    assert.equal(blind.goal,'按原速独立复述所见所闻');
+    assert.deepEqual(blind.original,{version:pkg.version,picture:original.picture,mix:original.mix});
+    assert.doesNotMatch(JSON.stringify(blind),/reason|衣褶|同框|鞋带|承重|代系|催促|等待/);
     assert.throws(()=>handoff(pkg,role,{original:{...original,revision:2}}),/同版/);
     assert.throws(()=>handoff(pkg,role,{original:{...original,version:'old'}}),/同版/);
   }
-  const message = buildDispatchTemplate('qc',{}, {shot:{input:{...input,base},original}}).create_worker.initial_task;
+  const shot = {input:{...input,base},original};
+  const message = buildDispatchTemplate('qc',{}, {shot}).create_worker.initial_task;
+  const makeTemplate = () => buildDispatchTemplate('make',{}, {shot}).message;
+  const baseline = makeTemplate();
+  assert.equal(baseline.match(/本镜数据/g).length,1);
+  assert.equal(baseline.match(/孩子再试后才撤手/g).length,1);
+  assert.doesNotMatch(baseline,/结局未知/);
+  shot.host = {role:'creator',policy:'v',modelVersion:'tested',manifest:{schema:1,generation:'g',mode:'off'},
+    provider:{search:()=>assert.fail('关闭时不查库')}};
+  assert.equal(makeTemplate(),baseline);
+  shot.input.decline = true;
+  shot.advice = () => assert.fail('拒用后不再取建议');
+  assert.equal(makeTemplate(),baseline);
   assert.doesNotMatch(message,/结局未知|大手的新落点|再试后才撤手/);
 });
 

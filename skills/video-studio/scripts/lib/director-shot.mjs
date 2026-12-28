@@ -99,7 +99,7 @@ export function handoff(pkg, role, { original, first, advice } = {}) {
   const source = { version:pkg.version,picture:original.picture,mix:original.mix };
   // 旧包的 review 也含导演目标和逐条答案，只向盲验交接中性问题。
   if (role === 'qc' || role === 'qc-b')
-    return { shot:intent.shot, version:pkg.version, questions:[...blindQuestions], original:source };
+    return { shot:intent.shot, version:pkg.version, goal:'按原速独立复述所见所闻', questions:[...blindQuestions], original:source };
   requireData(role === 'repair' && first?.version === pkg.version && Number.isSafeInteger(first.frame) &&
     first.frame >= 0 && text(first.observed), '返修需要同版首偏差');
   return { original:source, first:{ frame:first.frame,observed:first.observed } };
