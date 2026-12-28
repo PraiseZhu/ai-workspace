@@ -47,13 +47,31 @@ function recovery(task, group, receipts, rows) {
       rows.some(r => r.type === 'order' && r.order_id === task.orderId &&
         (r.version !== group.version || r.shot !== task.shot || r.step !== 'video' || task.kind !== 'video')))
     return { wait:'订单版本过期或归属不符' };
-  const records = receipts.filter(r => (r.id === task.id || r.orderId === task.orderId) && r.version === group.version);
-  if (records.some(r => r.id !== task.id || r.shot !== group.id))
-    return { wait:'回执归属不一致，先查原单' };
   const orders = rows.filter(r => r.type === 'order' && r.shot === task.shot &&
     r.version === group.version && r.step === 'video' && task.kind === 'video');
   const collected = orders.flatMap(o => rows.filter(r => r.type === 'collect' && r.order_id === o.order_id));
-  const live = orders.filter(o => !rows.some(r => r.type === 'fail' && r.order_id === o.order_id));
+  // 只排除当前单明确引用的前序订单。并列的未知单仍须先查，不能按时间猜最新一单。
+  const byOrder = new Map(orders.map(o => [o.order_id,o]));
+  const ancestors = new Set();
+  let active = byOrder.get(task.orderId);
+  const current = active;
+  while (active) {
+    const upgrade = active.phase === 'upgrade';
+    const parentId = upgrade ? active.draft_id : active.supersedes;
+    if (!upgrade && !parentId) break;
+    const parent = byOrder.get(parentId);
+    if (!parent || ancestors.has(parentId) || parentId === task.orderId ||
+        (upgrade && (parent.phase !== 'draft' || parent.input_sha !== active.input_sha ||
+          !collected.some(c => c.order_id === parentId))))
+      return { wait:'升档或返修来路不明，先查原单' };
+    ancestors.add(parentId);
+    active = parent;
+  }
+  const records = receipts.filter(r => (r.id === task.id || r.orderId === task.orderId) &&
+    r.version === group.version && !ancestors.has(r.orderId));
+  if (records.some(r => r.id !== task.id || r.shot !== group.id))
+    return { wait:'回执归属不一致，先查原单' };
+  const live = orders.filter(o => !ancestors.has(o.order_id) && !rows.some(r => r.type === 'fail' && r.order_id === o.order_id));
   if (records.some(r => r.inputSha !== task.inputSha || r.orderId !== task.orderId) ||
       live.some(o => o.input_sha !== task.inputSha || o.order_id !== task.orderId))
     return { wait:'订单或输入摘要变更，先查原单' };
@@ -61,10 +79,11 @@ function recovery(task, group, receipts, rows) {
   if (done.length) {
     if (task.kind !== 'video') return { done:true };
     const r = done[0];
-    if (done.some(d => d.sha256 !== r.sha256 || !isDeepStrictEqual(d.cuts,r.cuts)) ||
+    if (!live.includes(current) || done.some(d => d.sha256 !== r.sha256 || !isDeepStrictEqual(d.cuts,r.cuts)) ||
         !collected.some(c => c.order_id === task.orderId && c.files.some(f => f.sha256 === r.sha256)))
       return { wait:'实收源不一致，先查原单' };
-    return { done:true, clips:mapPerformanceCuts(group,r) };
+    const clips = mapPerformanceCuts(group,r);
+    return { done:true, clips:clips.map(c => ({ ...c, phase:current.phase ?? 'video' })) };
   }
   if (collected.length || live.length || records.some(r => r.status !== 'failed' || r.verified !== true))
     return { wait:'在途或结果未知，先查原单' };

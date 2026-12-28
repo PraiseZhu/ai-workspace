@@ -60,4 +60,20 @@ test('同版实收、重复和晚到回放不重派，未知和摘要冲突先�
     assert.deepEqual(context.rows,original);
   }
   assert.match(performancePlan({...plan,receipts:[{...received,inputSha:'b'.repeat(64)}]},context).blocked[0].reason,/摘要/);
+
+  for (const link of [{phase:'upgrade',draft_id:'O'},{supersedes:'O'}]) {
+    const prior = {...original[0],phase:'draft'};
+    const next = {...original[0],order_id:'N',...link};
+    const later = {...received,orderId:'N',cuts:[0,72,180,240]};
+    const updated = {...plan,tasks:[{...task,orderId:'N'}],receipts:[later,received,unknown]};
+    const rows = [prior,original[1],next];
+    assert.equal(performancePlan(updated,{...context,rows}).clips.length,0);
+    rows.push({...original[1],order_id:'N'});
+    const replay = performancePlan(updated,{...context,rows});
+    assert.deepEqual(replay.completed,['A']);
+    assert.equal(replay.clips[2].sourceStart,180);
+    assert.ok(replay.clips.every(c=>c.orderId==='N'));
+    assert.deepEqual(performancePlan({...plan,receipts:[received]},{...context,rows}).completed,[]);
+    assert.equal(performancePlan(updated,{...context,rows:[...rows,{...prior,order_id:'other'}]}).clips.length,0);
+  }
 });
