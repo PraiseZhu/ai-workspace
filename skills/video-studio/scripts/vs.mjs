@@ -28,7 +28,8 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
 
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
     const list = ['pause', 'resume'].map(name => ({
-      name, summary: (name === 'pause' ? '暂停' : '恢复') + ' --film 片子目录 --by 记录人 --quote 用户原话',
+      name, summary: (name === 'pause' ? '暂停' : '恢复') + ' --film 片子目录 --by 记录人 --quote 用户原话'
+        + (name === 'resume' ? ' [--scope preproduction 只恢复开拍前静态出图]' : ''),
     }));
     for (const [name, filePath] of commands.entries()) {
       let summary = '';
