@@ -26,3 +26,13 @@
 按 24 fps 原速、正常尺寸看完 432 帧，再回到 F72 拉带、F132 袖口入画、F288 撤离、F348 起步。切前的力和切后的方向是否接得上？同光下比肤色，调色后仍能看清鞋带。底噪连续，衣料跟着撤手响，孩子脚步在先。先看剪法产生的效果，自动边界只作线索。故意的静默、跳切和声画错位按意图保留。
 
 在 `studio-review.mjs` 用 `firstRepair` 从首处偏差回查。F204 手消失，先查插入特写有无遮住动作，再听脚步和检查源片。镜 03 的成片区间为 [132,288)，源入点 12，同帧率原速落到源 F84。按源入点加上向下取整的「成片帧差 × 倍速 × 源帧率 ÷ 成片帧率」重算，缺映射停止。遮挡只修剪点，画面和剪点正确但脚步抢先只修混音，源片缺动作才修 03。交给返修人的只有同版原件和首偏差。用 `recheck` 比较前后剪辑表，复核改变的镜头、依赖及相邻接缝。局部复核不抵全片原速带声复看和终验。结算留适用条件、反例与证据，合成回放不代表观众实测。
+
+## 收到一镜就更新私有粗剪
+
+在片目录准备相对路径 `input.json`，运行 `node scripts/vs.mjs assemble --film <片目录> --candidate input.json --json`。每次用当前全量时间线和累计已收回执重建。禁止把候选参数与段卡、覆盖、母版或交付输出参数混用。
+
+- `usage` 固定为 `candidate`。填入制作版本 `version`、整数帧率 `fps`、全片帧数 `frames`、偶数画幅 `width,height`。`timeline` 沿用制作计划的完整镜序，每镜含 id、version、fps、segment（正整数字符串）、start、end、dependsOn、cues 和分镜已有的 beats。时间为全片左闭右开帧，beats 相对镜头起点。对照片内 film.json 和 shots.json；批准的静帧或黑场在分镜标 kind 为 still 或 black，仍须有同帧率、足长的实收视频。
+- `receipts` 只放已获准私审的草稿。每项为实测切点回执，例如 `{"usage":"candidate","version":1,"shot":"S1","orderId":"O1","frames":240,"cuts":[0,72,168,240],"verified":true,"sha256":"实收文件的完整摘要"}`。由收片人核实动作和用途，剪辑侧重查 orders.jsonl 最新草稿订单及收取或裁切文件。引用段卡时带 card，旧卡不能代替新稿。未齐不填占位。
+- `tracks` 放从零起、48 kHz、全片等长的对齐声轨，每项含 kind、片内相对 path、sha256。默认 dialogue、ambience、foley、music 各一条。按创作意图可用 requiredTracks 明列所需种类，有对白必须含 dialogue。整句只放一次，声音先入后出靠轨内位置。每轨等权，预先调平相对电平。也可只给 kind 为 mix 的获准混音，附 approved 为 true、version、usage 和按意图排序的 includes，并以 approvedMix 指定获准文件摘要。已知预混 PCM 摘要可填 expectedMix。silence 数组用 start、end 指定全片静默窗。剪辑人仍须听辨内容和表演，标记和摘要只核技术事实。
+
+读取 `candidates/current.json`。先看 blocked 与 gaps，parts 的 video 和带声 preview 相对 candidates，按 start 定位，不跨缺口挤片。缺声只看画面。只有 complete 为真时才有相对片目录的 file 和 review。版本目录保存逐段 segment-N.json、全片 edl.json、audio.json、mix.wav（有混音时）及读回结果 result.json。完整 MP4 用 H.264 与无损 ALAC，按实解帧数、帧率、时长、一条声轨及解码 PCM 摘要回读。重复运行同一命令可复核，保留旧版本目录供未变镜头复用。changed 标出帧区间，checks 给出接缝、声音和下游复核项。先看剪点，再听混音，最后才考虑重做源片。原速整片复看与独立终验仍按交付流程执行。

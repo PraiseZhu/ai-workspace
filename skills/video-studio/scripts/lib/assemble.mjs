@@ -1,3 +1,4 @@
+import { buildCandidate } from './candidate-cut.mjs';
 import { checkedFile } from './assets.mjs';
 import { readOrders, appendOrderRecord } from './audit.mjs';
 import { randomBytes } from 'node:crypto';
@@ -995,4 +996,16 @@ export function rollingCut(timeline, clips, fps, verify) {
     }
   }
   return { segments, timeline: [...available.values()], seconds: frames / fps, ready, blocked };
+}
+
+export function assembleCandidate(dir, input, storage = {}) {
+  const plan = readJsonFile(checkedFile(dir, input));
+  const { width, height, fps, frames } = plan;
+  if (![width, height, fps, frames].every(n => Number.isSafeInteger(n) && n > 0) || width % 2 || height % 2)
+    throw new VsError(2, 'INVALID_CANDIDATE', '请核对候选尺寸、帧率和总帧数');
+  return withStorageReservationSync(dir, {
+    ...storage, env: storage.env || process.env, filmDir: dir, operation: 'preview',
+    taskKey: 'candidate:' + resolve(dir),
+    estimateContext: { width, height, fps, durationSec: frames / fps },
+  }, () => buildCandidate(dir, input, plan, rollingCut));
 }
