@@ -7,7 +7,9 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { preVersions } from './pre-budget.mjs';
 import { buildShot, handoff } from './director-shot.mjs';
-import { readFilm, readShots, findShot } from './film.mjs';
+import { performancePlan } from './performance-plan.mjs';
+import { readOrders } from './audit.mjs';
+import { readPauses, checkOrderMapping, readFilm, readShots, findShot } from './film.mjs';
 import { EXIT_CODES, VsError, resolveDirectorDeviceId } from './paths.mjs';
 
 const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
@@ -280,7 +282,7 @@ export function shanghaiMmdd(date = new Date()) {
 }
 
 // 按片子目录出模板：代号与片名取 film.json，项目目录取片子目录，日期按 Asia/Shanghai。
-export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, shot, unavailable = [] } = {}) {
+export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, shot, plan, unavailable = [] } = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (Object.hasOwn(film, 'remote'))
@@ -323,11 +325,33 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
     if (!cands.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
     return cands.map((c) => `${c.harness}/${c.model}`);
   };
+  if (plan !== undefined && role !== 'make') throw new VsError(2, 'INVALID_PLAN_ROLE', '计划仅供 make');
   if (isDualQcRole && role === 'qc-b') {
     return {
       allowed_readbacks: routeAllowed('video-qc-b'),
       ...buildDispatchTemplate('qc-b', baseParams, { shot, env, configPath, modern: false, allowLegacyQcB: true }),
     };
+  }
+  if (plan !== undefined) {
+    if (shot || !plan)
+      throw new VsError(2, 'INVALID_PLAN_ROLE', '制作计划仅供 make 单独使用');
+    const rows = readOrders(dir);
+    checkOrderMapping(film.codename, rows);
+    if (rows.some(r => r.type === 'remote-order' || r.type === 'remote-ledger'))
+      throw new VsError(2, 'REMOTE_REQUIRED', '远程回执不能回退本地派发');
+    const { batches, ...progress } = performancePlan(plan, {
+      film, board:readShots(dir), rows, paused:readPauses(dir).current || film.status === 'paused',
+    });
+    const task = originalTask(baseParams);
+    const templates = batches.map(work => {
+      const segment = work[0].group.segment;
+      const message = [task, '仅做本段所列工作，准备不下单，量产仍须通过原门禁。', JSON.stringify(work)]
+        .filter(Boolean).join('\n');
+      return { segment, allowed_readbacks:[crew.make].flat().map(c => c.harness + '/' + c.model),
+        ...buildDispatchTemplate(role, { ...baseParams, prompt:undefined, message,
+          title:'make-' + film.codename + '-' + segment + '丨' + baseParams.mmdd }, { modern }) };
+    });
+    return { ...progress, templates };
   }
   const primary = {
     allowed_readbacks: preLead ? routeAllowed('video-lead') : isDualQcRole

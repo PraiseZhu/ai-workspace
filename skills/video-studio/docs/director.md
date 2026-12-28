@@ -81,3 +81,13 @@ invalidate 比较两版按入剪顺序排列的镜头。dialogue 只影响对应
 拿到本镜后，若难点是落膝后如何承重，在摆姿势前用本轮已授权的 creator 宿主调用 visual-context 的 resolve。请求用 schema=1、task=video-method、stage=video、intent=consult、terms=["表现承重"]、constraints=[]、need=[]。由宿主在 facts 放入已确认的“支撑接触”，有“失重”或“刻意悬空”也如实带上，不为命中补条件。已拒用就不查。
 
 只在命中时用同一宿主和原请求、refs、view 调 expand，核对 weight-settle 的版本与动作，按本镜 must 先稳住掌根再移重心。无命中、关闭或库不可用沿用原制作包。撤回、换版或过期就弃用旧引用，拒绝即停止取用。只在本席位核对姿势，不把正文或引用写回底稿、发给盲验或另派一次任务。原 video-studio 的 video_prompt 仍按原路径查询。
+
+### 一次表演，多处入剪
+
+签名前把候选镜交给 film-board 的 `planPerformances(shots,{fps,model,maxFrames})`，用返回的镜表继续原 preview 和确认。只有同场同段、同 performance、同 model、同 cast（人物约束标识）、同听者、轴线及首尾状态连续才连演。模型能力未知、复杂接触、等待实出尾帧或已有签名就单拍。先排镜再定图与整句时码，确认合镜后的首尾图和原镜号来源。未合镜的新计划可在首镜标 performancePlan:true 导出段号。旧片不重排。
+
+导演在片内保存工作快照，用 `vs.mjs dispatch make --film <片目录> --plan <工作快照.json> --prompt <本次指令> --json`。目录、版本、原声和分镜先按原流程核准。快照含以下内容。
+
+- codename、pilot（原 pilot 输入，沿用已确认镜表的 id、segment、beats 和 performanceInput 内字段，时码为全片帧）、tasks、receipts、seats（最多 4）和 occupied（其他在途制作段号字符串数组）。每项任务含 id、shot、kind、orderId（准备工作用稳定关联号）、inputSha 和 dependsOn（任务号数组）。同镜同类只排一次。依赖实出尾帧的制作镜在 pilot 的 dependsOn 写前镜号，requiresTail 设为 true。
+- 每轮串行核对原登记和订单，再按 templates 每段发给唯一制作会话，已有会话续派。不同段同时开工；同段独立工作在同一份指令并行做。prepare、dialogue、ambience、music、edit 只准本地备料，不付费、不升档。video 还需试片通过，模板本身不代表授权。沿用定稿、意图、分段确认、预算、签批、订单去重、收单和终验。暂停不派。blocked 说明等待原因。
+- 派出后立刻登记，下一轮带回任务的 id、shot、version、orderId、inputSha 与 status（unknown 先查、received 已收、failed 已失败），核实后才记 verified:true。失败先查原单再局部重排。视频实收还需原账本 collect 对应的 sha256、frames 和逐拍实测源边界 cuts。核对动作后才填，不能复制计划。completed 和 clips 只供恢复及剪辑，不写订单。源帧 sourceStart/sourceEnd 和全片帧 start/end 均左闭右开，speed 为源长除以成片长。按句号去重 cues，声音可跨画面切点，保留说话人、嘴型和整句时码。

@@ -1,5 +1,68 @@
 import assert from 'node:assert/strict';
 
+const named = s => typeof s === 'string' && s.trim().length > 0;
+
+// 只对签名前明确标记为同一表演的草案做折叠。原镜号留在节拍中。
+export function planPerformances(shots, { fps, maxFrames, model } = {}) {
+  if (shots.some(s => s.signed || s.version != null || s.beats !== undefined)) return shots;
+  const segments = split(shots);
+  const result = [];
+  let i = 0;
+  for (const [index, segment] of segments.entries()) {
+    const limit = i + segment.ids.length;
+    while (i < limit) {
+      const first = shots[i++];
+      const eligible = s => Number.isSafeInteger(fps) && fps > 0 && Number.isSafeInteger(maxFrames) &&
+        named(model) && s.model === model && named(s.performance) && named(s.axis) &&
+        named(s.first) && named(s.last) && named(s.cast) && !s.interaction && !s.contact &&
+        !s.complexContact && !s.requiresTail && !s.dependsOn?.length &&
+        Number.isSafeInteger(s.seconds * fps);
+      const group = [first];
+      let length = first.seconds * fps;
+      while (eligible(first) && i < limit) {
+        const s = shots[i];
+        if (!eligible(s) || (s.segment != null && s.segment !== String(index+1)) || s.performance !== first.performance || s.axis !== first.axis ||
+            s.cast !== first.cast || s.first !== group.at(-1).last ||
+            s.segment !== first.segment || s.listener !== first.listener ||
+            length + s.seconds * fps > maxFrames) break;
+        length += s.seconds * fps;
+        group.push(s);
+        i++;
+      }
+      if (group.length === 1) { result.push(first); continue; }
+      let end = 0;
+      const beats = group.map(s => {
+        const start = end;
+        end += s.seconds * fps;
+        return { id:s.id, sourceShot:s.id, start, end, action:s.action, first:s.first, last:s.last };
+      });
+      result.push({ ...first, beats, fps, segment:String(index + 1), seconds:length / fps,
+        action:group.map(s => s.action).join('，'), last:group.at(-1).last,
+        lines:group.flatMap(s => s.lines ?? []) });
+    }
+  }
+  const aliases = new Map(result.flatMap(s => (s.beats ?? []).map(b => [b.sourceShot, s.id])));
+  return result.map(s => s.dependsOn?.length
+    ? { ...s, dependsOn:[...new Set(s.dependsOn.map(id => aliases.get(id) ?? id))] } : s);
+}
+
+function beatFields(shot, segment) {
+  const { beats, fps } = shot;
+  if (beats === undefined) return {};
+  assert(Array.isArray(beats) && beats.length && Number.isSafeInteger(fps) && fps > 0 &&
+    (shot.segment == null || shot.segment === segment), '节拍分段或帧率错误');
+  const seen = new Set();
+  let end = 0;
+  for (const b of beats) {
+    assert(named(b.id) && !seen.has(b.id) && named(b.sourceShot) && b.start === end &&
+      Number.isSafeInteger(b.end) && b.end > end, '节拍缺失、重复或越界');
+    seen.add(b.id);
+    end = b.end;
+  }
+  assert(end === Math.round(shot.seconds * fps), '节拍越界或未覆盖镜长');
+  return { beats, fps, segment };
+}
+
 // 从尾部找可行切点，避免贪心切出不足十秒的尾段。
 export function split(shots) {
   const ids = new Set();
@@ -29,7 +92,10 @@ export function split(shots) {
     const group = shots.slice(i, next.get(i));
     const start = cursor;
     for (const shot of group) cursor += Math.round(shot.seconds * 1000);
+    const performances = group.filter(s => s.beats !== undefined)
+      .map(s => ({ id:s.id, ...beatFields(s, String(result.length + 1)) }));
     result.push({
+      ...(performances.length ? { performances } : {}),
       ...(cursor - start < 10000 ? { shortSceneReason: group[0].shortSceneReason } : {}),
       scene: group[0].scene, ids: group.map(s => s.id),
       start_sec: start / 1000, end_sec: cursor / 1000, duration_sec: (cursor - start) / 1000 });
@@ -78,6 +144,13 @@ export function validateFrames(segments, frames) {
 
 export function exportShots(script, frames, version) {
   let cursor = 0;
+  const performances = new Map();
+  if (script.shots.some(s => s.beats !== undefined || s.performancePlan === true)) {
+    for (const [index, segment] of split(script.shots).entries()) {
+      for (const id of segment.ids) performances.set(id, { segment:String(index+1) });
+      for (const p of segment.performances ?? []) performances.set(p.id, p);
+    }
+  }
   return { schema: 1, shots: script.shots.map(({ id, scene, seconds, action, direction = {} }, i) => {
     const start = cursor;
     cursor += Math.round(seconds * 1000);
@@ -85,6 +158,10 @@ export function exportShots(script, frames, version) {
       hands_visible: false, face_closeup: false, camera_move: false, owner: '',
       props: [], must_keep: [], intentional: [], expected_events: [],
       ...direction,
+      ...(performances.has(id) ? { ...performances.get(id),
+        performanceInput: Object.fromEntries(['action','lines','axis','first','last','listener','interaction',
+          'contact','dependsOn','cast','requiresTail'].filter(k => Object.hasOwn(script.shots[i], k))
+          .map(k => [k, script.shots[i][k]])) } : {}),
       targets: { hero_image: frames[i].images[0].file, avg_luma: null, warmth_rb: null, palette: [],
         ...direction.targets,
         ...(frames[i].images.length > 1 ? { last_image: frames[i].images.at(-1).file } : {}) },
