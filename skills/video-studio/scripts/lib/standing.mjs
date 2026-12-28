@@ -557,9 +557,9 @@ function checkStandingEgress(dir, assets, service, { env, configPath, pubPath })
   return { ok: issues.length === 0, assets: normAssets, issues };
 }
 
-function checkStandingBudget(dir, tasks, { env, configPath, pubPath }) {
+function checkStandingBudget(dir, tasks, { env, configPath, pubPath, preOnly }) {
   const hasFilm = Boolean(lstatSync(join(dir, 'film.json'), { throwIfNoEntry: false }));
-  if (hasFilm) {
+  if (hasFilm && !preOnly) {
     const balance = computeBudgetBalance(dir, { env, configPath, pubPath });
     if (balance.reconciliation_errors.length > 0) {
       const first = balance.reconciliation_errors[0];
@@ -806,9 +806,11 @@ export function checkStanding(
   const issues = [];
 
   // 1. 暂停检查
+  let preOnly = false;
   try {
     const pauses = readPauses(dir);
-    if (pauses.current) {
+    preOnly = pauses.preproduction_resumed;
+    if (pauses.current && !preOnly) {
       issues.push({
         category: STANDING_CATEGORIES.PAUSED,
         code: 'FILM_PAUSED',
@@ -974,7 +976,7 @@ export function checkStanding(
   }
 
   // 6. 开拍前出图额度或已签预算余量
-  const budgetCheck = checkStandingBudget(dir, taskCount, { env, configPath, pubPath });
+  const budgetCheck = checkStandingBudget(dir, taskCount, { env, configPath, pubPath, preOnly });
   if (!budgetCheck.ok && budgetCheck.issue) {
     issues.push(budgetCheck.issue);
   }

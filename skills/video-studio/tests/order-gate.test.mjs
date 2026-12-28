@@ -950,3 +950,30 @@ test('订单锁拒绝并发写入，持有者被强杀后可继续且保留原�
   assert.equal(reply().type, 'reply');
   assert.deepEqual(readFileSync(ledger).subarray(0, before.length), before);
 });
+
+test('仅恢复开拍前仍拦截订单核对、付费下单和升档', t => {
+  const tmp = createTempEnv('vs-order-scope-');
+  t.after(tmp.cleanup);
+  const signing = createTestSigningEnv(tmp.root, tmp.env);
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  writeFileSync(join(dir, 'orders.jsonl'), '');
+  grantSignedBudget(dir, signing, { gate: 'g1', images: 10 });
+  const run = args => signing.runVs([...args, '--film', dir], signing.envVerify);
+  const control = (action, ...args) => run([action, '--by', '导演', '--quote', action, ...args]);
+  const check = ['order', 'check', '--ledger', 'mivo', '--est', '1'];
+  const add = ['order', 'add', '--order', 'scope-test', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'gpt-test'];
+  assert.equal(control('pause').status, 0);
+  assert.equal(control('resume', '--scope', 'preproduction').status, 0);
+  for (const args of [check, add]) {
+    const result = run(args);
+    assert.equal(result.status, 3, result.stderr);
+    assert.match(result.stderr, /FILM_PAUSED/);
+  }
+  assert.throws(() => draftAction(dir, 'upgrade', { draft: 'demo' }), e => e.ruleCode === 'FILM_PAUSED');
+  assert.equal(control('resume').status, 0);
+  for (const args of [check, add]) {
+    const result = run(args);
+    assert.equal(result.status, 0, result.stderr);
+  }
+});

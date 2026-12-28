@@ -92,6 +92,7 @@ export function readPauses(dir) {
     text = '';
   }
   let current = null;
+  let preproductionResumed = false;
   const intervals = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -101,28 +102,42 @@ export function readPauses(dir) {
         ![row.by, row.quote].every(v => typeof v === 'string' && v.trim())) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PAUSE', '暂停记录损坏，请核对后再继续');
     }
+    if (row.scope !== undefined) {
+      if (row.action !== 'resume' || row.scope !== 'preproduction' || !current || preproductionResumed) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PAUSE', '开拍前恢复记录无效，请核对后再继续');
+      }
+      preproductionResumed = true;
+      continue;
+    }
+    preproductionResumed = false;
     if (row.action === 'pause') current ??= row;
     else if (current) {
       intervals.push([Date.parse(current.at), time]);
       current = null;
     }
   }
-  return { current, intervals };
+  return { current, intervals, preproduction_resumed: preproductionResumed };
 }
 
-export function recordPause(dir, action, { by, quote }, now = Date.now()) {
+export function recordPause(dir, action, { by, quote, scope }, now = Date.now()) {
   if (!['pause', 'resume'].includes(action) ||
       ![dir, by, quote].every(v => typeof v === 'string' && v.trim())) {
     throw new VsError(EXIT_CODES.ERROR, 'BAD_PAUSE', '需要 --film 片子目录 --by 记录人 --quote 用户原话');
   }
   readFilm(dir);
-  const { current } = readPauses(dir);
-  if (Boolean(current) === (action === 'pause')) {
+  if (scope !== undefined && (action !== 'resume' || scope !== 'preproduction')) {
+    throw new VsError(EXIT_CODES.ERROR, 'BAD_PAUSE', '仅 resume 支持 --scope preproduction');
+  }
+  const { current, preproduction_resumed: limited } = readPauses(dir);
+  if (limited && scope) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'PAUSE_STATE', '已恢复开拍前静态出图');
+  }
+  if (action === 'pause' ? current && !limited : !current) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'PAUSE_STATE', current ? '已经暂停' : '当前未暂停');
   }
   const at = new Date(now).toISOString();
-  appendFileSync(join(dir, 'pauses.jsonl'), JSON.stringify({ action, at, by, quote }) + '\n', { mode: 0o600 });
-  return { ok: true, action, at, by };
+  appendFileSync(join(dir, 'pauses.jsonl'), JSON.stringify({ action, at, by, quote, scope }) + '\n', { mode: 0o600 });
+  return { ok: true, action, at, by, ...(scope && { scope }) };
 }
 
 export function readShots(filmDir) {
