@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { probeMedia, runFfmpegCommand } from './frames.mjs';
 import { checkIntents } from './intent.mjs';
 // BUILD 交片终验（vs.mjs accept）：11 项全部从片子目录、批准副本目录和云端记录现算，不信任任何缓存状态。
@@ -285,6 +286,22 @@ function itemSessions(sessionsClosed) {
   };
 }
 
+// V 排除封面和缩略图。文档可能没有可识别的媒体格式，只有明确的
+// AVERROR_INVALIDDATA 可按非媒体处理，不能吞掉读文件、启动或解析错误。
+function hasVideoStream(file) {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file',
+    '-select_streams', 'V', '-show_entries', 'stream=index:format=format_name',
+    '-show_error', '-of', 'json', file], { encoding: 'utf8' });
+  if (probe.error) throw probe.error;
+  if (probe.signal) throw new Error('交付件探测中断');
+  const result = JSON.parse(probe.stdout);
+  if (probe.status !== 0 && result.error?.code === -1094995529) return false;
+  if (probe.status !== 0 || result.error || !Array.isArray(result.streams))
+    throw new Error('无法探测交付件的视频流');
+  // 单张海报在 ffprobe 中也会表示为视频流。
+  return result.streams.length > 0 && !/^(image2|image2pipe|[a-z0-9]+_pipe)$/.test(result.format?.format_name);
+}
+
 function itemDeliverables(dir, film, g3) {
   const missing = [];
   const fp = { master: null, edl: null, delivery: [] };
@@ -308,8 +325,10 @@ function itemDeliverables(dir, film, g3) {
     const legacy = studio === undefined && (edit.schema === 1 || edit.schema === undefined);
     if (!legacy) {
       if (!g3.ok || g3.covered.get(EDL_REL) !== fp.edl.sha256) throw new Error('剪辑表缺当前 g3 批准');
-      const videos = fp.delivery.filter(f => f.path.startsWith('edit/delivery') ||
-        /\.(mov|mp4|m4v|mkv|webm|avi)$/i.test(f.path));
+      const videos = fp.delivery.filter(f => Object.hasOwn(studio ?? {}, f.path) ||
+        hasVideoStream(join(dir, f.path)));
+      if (!videos.some(f => f.path.startsWith('edit/delivery')))
+        throw new Error('缺可读的交付视频');
       for (const file of [fp.master, ...videos]) {
         const verdict = studio?.[file.path];
         if (g3.covered.get(file.path) !== file.sha256) throw new Error(file.path + ' 不是批准版');
@@ -319,7 +338,7 @@ function itemDeliverables(dir, film, g3) {
           mix, after: 1, now: Date.now() });
         file.mix = mix;
       }
-      if ([fp.edl, fp.master, ...videos].some(f => sha256File(join(dir, f.path)) !== f.sha256))
+      if ([fp.edl, fp.master, ...fp.delivery].some(f => sha256File(join(dir, f.path)) !== f.sha256))
         throw new Error('回读期间剪辑表或成片发生变化');
     }
   } catch (error) {

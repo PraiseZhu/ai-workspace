@@ -7,7 +7,7 @@ import { checkStudioArchive } from '../../build-accept/scripts/accept.mjs';
 
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm, md5Of, signGate } from './fixtures/accept/make-film.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -103,9 +103,12 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
   const pending = verify();
   assert.equal(pending.items[9].status, 'not_ready', JSON.stringify(pending.items[9]));
   assert.notEqual(pending.verdict, 'pass');
-  const cloud = runVs(['cloud', 'record', '--film', filmDir, '--file', delivery,
-    '--drive-id', 'fake-drive-id-1', '--md5', md5Of(abs(delivery))], env);
-  assert.equal(cloud.status, 0, cloud.stderr);
+  function archive(path, id) {
+    const cloud = runVs(['cloud', 'record', '--film', filmDir, '--file', path,
+      '--drive-id', 'fake-drive-id-' + id, '--md5', md5Of(abs(path))], env);
+    assert.equal(cloud.status, 0, cloud.stderr);
+  }
+  archive(delivery, 1);
   const good = verify();
   assert.equal(good.verdict, 'pass', JSON.stringify(good.items));
   assert.equal(good.items[7].fingerprints.master.mix, mixes[master]);
@@ -120,6 +123,29 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
     e => { e.studio[delivery].sha256 = e.studio[master].sha256; },
     e => { e.fps = 25; },
   ]) assert.deepEqual(verify(change).failed, [8]);
+  // 附件也签批和归档，避免其他项失败掩盖第 8 项漏检。
+  mkdirSync(abs('delivery'), { recursive: true });
+  writeFileSync(abs('delivery/notes.txt'), '对白说明');
+  writeFileSync(abs('delivery/sub.srt'), '1\n00:00:00,000 --> 00:00:00,900\n早上好\n');
+  assert.equal(verify().items[7].status, 'pass');
+  archive('delivery/notes.txt', 2);
+  archive('delivery/sub.srt', 3);
+  assert.equal(verify().verdict, 'pass');
+
+  const extra = 'delivery/final.ts';
+  render(extra, 'aac');
+  const extraMix = decodeMix(abs(extra));
+  const legacy = verify(e => { delete e.schema; delete e.studio; });
+  assert.equal(legacy.items[7].status, 'pass');
+  archive(extra, 4);
+  assert.deepEqual(verify().failed, [8], '无同版记录的 TS 必须阻断终验');
+  const withExtra = mix => verify(e => {
+    e.studio[extra] = { ...e.studio[delivery], sha256: sha256File(abs(extra)), mix };
+  });
+  assert.deepEqual(withExtra(mixes[master]).failed, [8]);
+  const complete = withExtra(extraMix);
+  assert.equal(complete.verdict, 'pass');
+  assert.equal(complete.items[7].fingerprints.delivery.find(f => f.path === extra).mix, extraMix);
   render(delivery, null);
-  assert.match(verify().items[7].detail, /混音轨/);
+  assert.match(withExtra(extraMix).items[7].detail, /混音轨/);
 });

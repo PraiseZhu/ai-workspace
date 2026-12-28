@@ -50,6 +50,7 @@ test('五镜 432 帧，先查剪点，F204 三因分流，缺映射不猜', () =
   assert.deepEqual(replay({ sourceCorrect: false }), { action: 'repair_source', sourceFrame: 84, promote: false });
   assert.equal(replay({ mapping: { ...mapping, speed: 1.25 } }).sourceFrame, 102);
   assert.equal(replay({ mapping: { ...mapping, source: 24 } }).sourceFrame, 96);
+  assert.equal(replay({ mapping: { ...mapping, cut: 144 } }).sourceFrame, 72);
   for (const patch of [{ mapping: null }, { mapping: { ...mapping, fps: undefined } }, { frame: 288 }])
     assert.equal(replay(patch).action, 'needs_mapping');
   for (const intentional of ['静默', '错位', '跳切']) assert.equal(replay({ intentional }).action, 'preserve');
