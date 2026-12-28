@@ -742,8 +742,7 @@ export function reconcile(facts) {
 
     const wait = child.events?.findLast(e => e.type === 'waiting');
     const deadline = (ref, action, target, since, reason) => {
-      const relevant = wait && !pr?.failed_checks && (ms(at) < ms(wait.until)
-        || lastProgressAt({ since: stageSince }, child) <= ms(wait.at));
+      const relevant = wait && !pr?.failed_checks && lastProgressAt({ since: stageSince }, child) <= ms(wait.at);
       onDeadline(relevant && wait, { key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason });
     };
 
@@ -910,7 +909,8 @@ export function reconcile(facts) {
           const reason = issueClosed
             ? `PR 已合并、issue 已关闭，还没交接验收（已 ${handoffWait} 分钟，期限 ${DEADLINES.root_handoff.minutes}）：完成收尾并向 BUILD 发交接验收`
             : `PR #${directChild.pr.number} 已合并，还没交接验收（已 ${handoffWait} 分钟，期限 ${DEADLINES.root_handoff.minutes}）：完成收尾并向 BUILD 发交接验收`;
-          onDeadline(directChild?.events?.findLast(e => e.type === 'waiting') ?? facts.root_waiting, {
+          const wait = directChild?.events?.findLast(e => e.type === 'waiting') ?? facts.root_waiting;
+          onDeadline(wait && ms(wait.at) >= ms(doneAt) ? wait : null, {
             key: `${directRef}|handoff|${doneAt}`,
             ref: directRef,
             action: 'wake_owner',

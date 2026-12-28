@@ -4286,3 +4286,73 @@ test('#879 等待不压住冲突、检查失败、卡住和请示', () => {
   c.events.push(ev('blocked', T('11:30')), ev('ask_lead', T('11:01'), { id: 'ask' }));
   assert.deepEqual(dueOf(facts([c])), ['wake_lead@11', 'wake_lead@11']);
 });
+
+test('#879 新提交、转阶段或完成合入后，开发期等待不再压住后续动作', () => {
+  const old = { ...waiting, at: T('02:00') };
+  const cases = [
+    child({ pr: pr({ commits: [{ at: T('03:00'), sha: H2 }] }), events: [ev('dispatch', T('01:00'))] }),
+    child({ pr: pr(), events: [ev('ready_for_verdict', T('03:00'))] }),
+    child({ ref: partnerRepo + '#11', pr: pr({ draft: false, ready_at: T('04:00'), label_at: T('05:00') }),
+      events: [ev('verdict_pass', T('03:00'))] }),
+  ];
+  for (const c of cases) {
+    const f = facts([c], { charter: CHARTER });
+    const expected = reconcile(f).due;
+    assert.equal(expected.length, 1);
+    if (c === cases[2]) assert.equal(expected[0].action, 'request_merge');
+    c.events.push(old);
+    assert.deepEqual(reconcile(f).due, expected);
+  }
+});
+
+test('#879 直派合入后不沿用开发期等待', () => {
+  const c = child({ events: [waiting], pr: pr({ merged: true, merged_at: T('11:20') }) });
+  const f = facts([c], { root: c.ref, charter: { ...CHARTER, mode: 'direct' } });
+  assert.deepEqual(dueOf(f), ['wake_owner@11']);
+});
+
+test('#879 直派闭单等待跨过截止时间，缓存不能漏掉交接提醒', t => {
+  const { fixture, run, lead, direct } = rootRounds(t);
+  const event = { ...waiting, ref: ref(10), at: T('09:05'), until: T('11:00') };
+  fixture[closedSearchKey].items = [listedIssue(R, 10, { state: 'closed', closed_at: T('09:00'), updated_at: event.at })];
+  fixture[commentsKey(R, 10)] = [direct, { id: 2, user: direct.user, created_at: event.at,
+    body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` }];
+  assert.deepEqual(run(lead, T('09:35')).runs, []);
+  const after = run(lead, T('11:30'));
+  assert.deepEqual(after.runs.flatMap(r => r.due.map(d => d.action)), ['wake_owner']);
+  assert.ok(after.runs[0].due[0].reason.includes(event.evidence));
+});
+
+test('#879 普通闭单仍复用已交接缓存，满七天后不追加读取', t => {
+  const { fixture, run, lead, direct, calls } = rootRounds(t);
+  const issue = listedIssue(R, 10, { state: 'closed', closed_at: '2026-11-07T11:30:00Z', updated_at: T('09:10') });
+  fixture[closedSearchKey].items = [issue];
+  fixture[commentsKey(R, 10)] = [direct, { ...direct, id: 2, created_at: issue.updated_at,
+    body: '[批准执行] 交接验收 ' + ref(10) }];
+  assert.deepEqual(run(lead, T('10:00')).runs, []);
+  assert.equal(run(lead, T('11:00')).cache_hits, 1);
+  assert.deepEqual(calls, [searchKey, standaloneSearchKey, closedSearchKey]);
+  assert.deepEqual(run(lead, T('12:00')).runs, []);
+  assert.deepEqual(calls, [searchKey, standaloneSearchKey, closedSearchKey]);
+});
+
+test('#879 闭单等待跨越七天搜索窗口，复查失败要重试，成功后不再追加查询', t => {
+  const { fixture, run, lead, direct, calls } = rootRounds(t);
+  const event = { ...waiting, ref: ref(10), at: T('09:05'), until: T('11:00') };
+  const issue = listedIssue(R, 10, { state: 'closed', closed_at: '2026-11-07T10:00:00Z', updated_at: event.at });
+  fixture[closedSearchKey].items = [issue];
+  fixture[commentsKey(R, 10)] = [direct, { id: 2, user: direct.user, created_at: event.at,
+    body: `<!-- approve-exec:event v1 ${JSON.stringify(event)} -->` }];
+  assert.deepEqual(run(lead, T('09:35')).runs, []);
+  fixture[closedSearchKey].items = [];
+  const lookup = 'api repos/' + R + '/issues/10';
+  fixture[lookup] = issue;
+  assert.deepEqual(run(lead, T('10:30')).runs, []);
+  assert.ok(calls.includes(lookup));
+  delete fixture[lookup];
+  assert.equal(run(lead, T('11:05')).skipped.length, 1);
+  fixture[lookup] = issue;
+  assert.deepEqual(run(lead, T('11:30')).runs.flatMap(r => r.due.map(d => d.action)), ['wake_owner']);
+  assert.deepEqual(run(lead, T('11:45')).runs, []);
+  assert.ok(!calls.includes(lookup));
+});
