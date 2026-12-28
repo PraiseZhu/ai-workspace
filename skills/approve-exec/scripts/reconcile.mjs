@@ -592,19 +592,32 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
   const dependencyCache = new Map();
   const timelineCache = new Map();
   const depMergedAtCache = new Map();
-  for (const { ref, issue, fromCharterSearch, fromClosedCharterSearch } of searchRoots(gh, login, installationOwner, now)) {
-    if (isParked(issue.labels)) {
-      parked += 1;
-      continue;
-    }
+  const roots = searchRoots(gh, login, installationOwner, now);
+  // 只补查曾实际读到等待的闭单。到期前不扩大全局搜索，读取失败保留下一轮重试。
+  const found = new Set(roots.map(root => root.ref.toLowerCase()));
+  for (const [ref, entry] of Object.entries(cache.previous)) {
+    if (!entry?.waiting_until || found.has(ref.toLowerCase())) continue;
+    const age = Date.parse(now) - Date.parse(entry.closed_at);
+    if (!Number.isFinite(age) || age > 2 * CLOSED_LOOKBACK_MS) continue;
+    // 等待可能改期，复查时以最新评论为准。
+    roots.push({ ref, fromClosedCharterSearch: true });
+  }
+  for (const { ref, issue: listed, fromCharterSearch, fromClosedCharterSearch } of roots) {
+    const old = cache.previous[ref];
     try {
       const { repo, number } = parseIssueRef(ref);
+      const issue = listed ?? gh(['api', `repos/${repo}/issues/${number}`]);
+      if (!listed && (issue.state !== 'closed' || issue.closed_at !== old.closed_at)) continue;
+      if (isParked(issue.labels)) {
+        if (old?.waiting_until) cache.entries[ref] = old;
+        parked += 1;
+        continue;
+      }
       const updated = issue.updated_at;
       const cacheable = typeof updated === 'string' && Number.isFinite(Date.parse(updated));
       // 闭单即使没有新评论，跨过交接期限也必须重新判断。
       const overdue = Date.parse(now) - Date.parse(issue.closed_at) >= DEADLINES.root_handoff.minutes * 60_000;
       const kind = fromClosedCharterSearch ? (overdue ? 'closed-due' : 'closed') : fromCharterSearch ? 'single' : 'group';
-      const old = cache.previous[ref];
       function skip(decision) {
         if (cacheable) cache.entries[ref] = { updated_at: updated, kind, decision };
         if (decision === 'other') otherDeviceRoots.push(ref);
@@ -703,9 +716,14 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
       if (facts.charter) {
         if (Object.keys(observations).length) cache.entries[ref] = { observations };
         const reconciled = reconcile(facts);
-        if (fromClosedCharterSearch && reconciled.due.length === 0) {
-          skip('closed');
-          continue;
+        if (fromClosedCharterSearch) {
+          const wait = facts.root_waiting;
+          if (wait && Date.parse(wait.at) >= Date.parse(issue.closed_at) && Date.parse(now) < Date.parse(wait.until)) {
+            cache.entries[ref] = { closed_at: issue.closed_at, waiting_until: wait.until };
+          } else if (reconciled.due.length === 0) {
+            skip('closed');
+          }
+          if (reconciled.due.length === 0) continue;
         }
         const buildHere = !selfDevice || !reconcileDevices.length || facts.charter.acceptor_session?.startsWith(selfDevice + '::');
         const buildDue = reconciled.due.filter(item => item.target === 'build' && buildHere);
@@ -759,6 +777,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
         }
       } else if (fromCharterSearch) skipped.push({ root: ref, reason: '评论中未读到有效运行章程' });
     } catch (error) {
+      if (old?.waiting_until) cache.entries[ref] = old;
       skipped.push({ root: ref, reason: error.message });
     }
   }
