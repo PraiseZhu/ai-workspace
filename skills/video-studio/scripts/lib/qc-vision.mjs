@@ -12,6 +12,7 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -2595,7 +2596,17 @@ export function crossReview(sub, dir, planPath, input) {
   if (!root) throw new Error('缺同版验片包');
   const record = join(root,'first.json');
   const pack = join(root,'pack.json');
-  const save = (path,data) => writeFileSync(path,JSON.stringify(data),{ flag:'wx' });
+  // 完整写好才发布。两次收卷同时到达时，仅首个链接成功，失败方不覆盖原件。
+  function save(path,data) {
+    const staging = join(root,newPackId()+'.partial');
+    const bytes = JSON.stringify(data);
+    try {
+      writeFileSync(staging,bytes,{flag:'wx'});
+      linkSync(staging,path);
+    } finally {
+      rmSync(staging,{force:true});
+    }
+  }
   const frames = [...new Set(windows.map(w => w.frame))];
   if (sub === 'pack' && !existsSync(pack)) {
     const temp = join(root,newPackId());
@@ -2623,7 +2634,7 @@ export function crossReview(sub, dir, planPath, input) {
     throw new Error('复核声画已变');
   if (sub === 'pack') return { ok:true,key,blind:join(folderPath,'blind'),original,views };
   function validateFirst(input) {
-    if (input.key !== key || input.seenAnswer !== false || input.speed !== 1 ||
+    if (rows.some(r => r.maker && r.maker === input.listener) || input.key !== key || input.seenAnswer !== false || input.speed !== 1 ||
         !input.words?.trim() || !input.listener?.trim() || input.listened !== true ||
         input.start !== 0 || input.end !== frameCount || input.lines?.length !== lines.length ||
         views.some((v,i) => input.lines[i]?.listener !== input.listener ||

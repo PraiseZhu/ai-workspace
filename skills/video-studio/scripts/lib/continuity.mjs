@@ -170,7 +170,7 @@ export function subjectWindows(rows) {
         const base = s.flashback === undefined ? prior.at(-1) : prior.find(w => w.frame === s.flashback);
         if (s.flashback !== undefined && !base) throw new Error('闪回缺原帧');
         const state = { ...base?.state };
-        for (const [k,v] of Object.entries(s.state ?? {})) {
+        for (const [k,v] of Object.entries(f === Math.min(...times) ? s.state ?? {} : {})) {
           if (Object.hasOwn(state,k) && state[k] !== v) throw new Error('改变锁定状态需要事件');
           state[k] = v;
         }
@@ -178,7 +178,8 @@ export function subjectWindows(rows) {
           if (!label(e.reason) || !Object.keys(e.state ?? {}).length) throw new Error('状态变化缺依据');
           Object.assign(state,e.state);
         }
-        if (!Object.keys(state).length) throw new Error('主体缺锁定状态');
+        if (!Object.keys(state).length || Object.values(state).some(v => v == null || typeof v === 'object'))
+          throw new Error('主体缺锁定状态');
         const w = { shot:shot.id, subject:s.subject, frame:f, state, previous:base?.frame };
         windows.push(w);
         if (s.flashback === undefined) prior.push(w);
@@ -206,6 +207,11 @@ export function compareSubjects(windows, observations) {
       else if (actual !== value) wrong.push(key);
     }
     const status = wrong.length ? 'fail' : missing.length ? 'waiting' : 'pass';
-    return { ...point, status, wrong, missing, evidence:o.evidence };
+    const result = { ...point, status, wrong, missing, evidence:o.evidence };
+    if (wrong.length) {
+      result.action = o.cameraExplains ? 'check_camera' : o.spliceFailed ? 'repair_seam' :
+        o.firstFrameWrong ? 'repair_keyframe' : o.sourceWrong ? 'repair_source' : 'compare_source';
+    }
+    return result;
   });
 }

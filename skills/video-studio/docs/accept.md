@@ -131,6 +131,6 @@ vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --rea
 
 ## 三版复核
 
-新流程在 edit/edl.json 用 schema 3。第 8 项同时重读三版，旧版沿用原检查。cross.preview 指定片内版本目录 folder 和 approved.json 文件摘要 approved。cross.candidate 及 cross.finals[文件路径] 各存复核计划路径 plan、原对照 comparison 和 qc report 结果的 sha256Json 摘要 digest。计划写入同一 approved，精修另带 cut（实际 clips 的 sha256Json）。观察方法见 [跨场验片](qc-vision.md#跨场验片与首看首听)。
+新流程在 edit/edl.json 用 schema 3。第 8 项同时重读三版，旧版沿用原检查。cross.preview 指定片内版本目录 folder 和 approved.json 文件摘要 approved。cross.candidate 及 cross.finals[文件路径] 各存复核计划路径 plan、原对照 comparison 和 qc report 结果的 sha256Json 摘要 digest。candidate.current 指向 assemble 生成的 candidates/current.json，终验重新读取其完整性、用途、版本、媒体、解码混音及 edl.json，核对每条入剪来源与帧区间。候选 versions.candidate.edl 使用该剪辑表的文件摘要。计划写入同一 approved，精修另带 cut（实际 clips 的 sha256Json）。观察方法见 [跨场验片](qc-vision.md#跨场验片与首看首听)。
 
 母版与各交付版的 studio 回执分别记录 versions（preview、candidate、delivery），每版用自身的 picture、mix 和 version。预演带 approved，后两版用各自验片的 original。必须写 fullReplay=true 和空 pending，复核所有锁定事实及原片台词。任何核心未决项先退原导演。整片复看不能代替 g3，g3 不能代替送达或归档，离线夹具只证明演练链路。

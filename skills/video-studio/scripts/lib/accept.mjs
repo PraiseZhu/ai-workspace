@@ -16,7 +16,7 @@ import {
   renameSync,
   writeSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { listAllApprovalFilesInDir, listGateFilesInDir, verifyGate } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
 import { computeBudgetBalance } from './budget.mjs';
@@ -686,8 +686,23 @@ function readVersions(dir,edit) {
   if (!review || preview.approved !== sha256File(approved) || review.fps !== edit.fps)
     throw new Error('预演或定稿不符');
   const rough = readReview(dir,candidate,'candidate');
+  const current = reviewFile(dir,candidate.current);
+  const result = JSON.parse(readFileSync(current));
+  const source = result.review;
+  const ledger = reviewFile(dir,join(dirname(current),result.edl));
+  if (!result.complete || source.usage !== 'candidate' || source.version !== rough.original.version ||
+      source.sha256 !== rough.original.picture || source.mix !== rough.original.mix ||
+      source.fps !== review.fps || source.edit !== sha256File(ledger) ||
+      reviewFile(dir,rough.plan.movie) !== reviewFile(dir,join(dirname(current),result.key,'candidate.mp4')))
+    throw new Error('动态粗剪与当前入剪版本不符');
   const length = review.timeline.at(-1).end;
-  const checkPlan = (plan,comparison) => {
+  const checkPlan = (plan,comparison,clips) => {
+    if (!Array.isArray(clips) || clips.length !== plan.rows.length || clips.some((clip,i) => {
+      const row = plan.rows[i];
+      return row.id !== clip.shot || row.start !== clip.start || row.end !== clip.end ||
+        row.sha256 !== clip.sha256 || clip.fps !== plan.fps ||
+        (row.sourceShot ?? row.id) !== clip.sourceShot;
+    })) throw new Error('复核与实际剪辑表的镜号、帧或来源不符');
     const observed = comparison.facts;
     if (!Array.isArray(observed) || locks.facts.some(f => {
       const event = bundle.script.data.storyChoice.events.find(e => e.id === f.id);
@@ -701,18 +716,18 @@ function readVersions(dir,edit) {
         locks.lines.some(l => !plan.lines.some(c => c.id === l.id && c.speaker === l.speaker && c.text === l.text)))
       throw new Error('复核漏掉定稿或锁定台词');
   };
-  checkPlan(rough.plan,candidate.comparison);
+  checkPlan(rough.plan,candidate.comparison,JSON.parse(readFileSync(ledger)));
   const movie = reviewFile(dir,join(preview.folder,'board','preview.mp4'));
   if (review.movie !== sha256File(movie) || review.movie === rough.original.picture)
     throw new Error('预演不能顶替粗剪');
   return { preview:{ version:review.version,picture:review.movie,mix:decodeMix(movie),approved:preview.approved },
-    candidate:rough.original,checkPlan };
+    candidate:{ ...rough.original,edl:source.edit },checkPlan };
 }
 
 function readFinal(dir,edit,file,{ preview,candidate,checkPlan }) {
   const ref = edit.cross.finals[file.path];
   const { plan,original } = readReview(dir,ref,'delivery');
-  checkPlan(plan,ref.comparison);
+  checkPlan(plan,ref.comparison,edit.clips);
   if (plan.movie !== file.path || original.picture === preview.picture || original.picture === candidate.picture ||
       plan.cut !== sha256Json(edit.clips)) throw new Error('精修须独立核对实际入剪表和交付件');
   return { preview,candidate,delivery:original };

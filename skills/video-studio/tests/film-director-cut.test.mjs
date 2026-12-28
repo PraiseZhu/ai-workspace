@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { run as board } from '../../film-board/scripts/lib/flow.mjs';
 import { mapPerformanceCuts } from '../scripts/lib/performance-plan.mjs';
@@ -33,9 +33,10 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
   const dir = abs('v1');
   board('start',dir,['开灯','下雨','回家']);
   board('pick',dir,{choice:1,record:'离线选择',locks:{facts,lines:[{id:'A',...line}]}});
-  const clips = [];
+  const clips = [],timeline = [],receipts = [],orders = [];
+  mkdirSync(abs('production'));
   const shots = ids.map((id,i) => {
-    const source = abs(id+'.mp4');
+    const source = abs('production/'+id+'.mp4');
     const audio = abs(id+'.wav');
     const image = abs(id+'.png');
     const bg = ['gray','brown','navy'][i];
@@ -54,9 +55,15 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
       images.push({file:abs('patch.png'),final:true});
     }
     if (images.length === 1) images.push(images[0]);
-    clips.push(...mapPerformanceCuts({id,version:1,fps:24,segment:String(i+1),start:i*240,end:(i+1)*240,
-      beats:[{id:'beat',start:0,end:240,sourceShot:id}],dependsOn:[],cues:i?[]:[{id:'A',start:0,end:18,...line}]},
-    {shot:id,verified:true,frames:240,cuts:[0,240],orderId:'fixture'+i,version:1,sha256:sha256File(source)}));
+    const shot = {id,version:1,fps:24,segment:String(i+1),start:i*240,end:(i+1)*240,
+      beats:[{id:'beat',start:0,end:240,sourceShot:id}],dependsOn:[],cues:i?[]:[{id:'A',shot:id,start:0,end:18,...line}]};
+    const receipt = {shot:id,usage:'candidate',verified:true,frames:240,cuts:[0,240],
+      orderId:'fixture'+i,version:1,sha256:sha256File(source)};
+    timeline.push(shot);
+    receipts.push(receipt);
+    orders.push({type:'order',phase:'draft',step:'video',order_id:receipt.orderId,shot:id,segment:shot.segment,version:1},
+      {type:'collect',order_id:receipt.orderId,files:[{path:id+'.mp4',sha256:receipt.sha256}]});
+    clips.push(...mapPerformanceCuts(shot,receipt));
     return {id,scene:scenes[i],seconds:10,action:['孩子递灯','灯破后补好','父亲保留旧灯'][i],
       images,audio,lines:i?[]:[line]};
   });
@@ -68,9 +75,27 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
   const approved = sha256File(abs('v1/approved.json'));
   const preview = {folder:'v1',approved};
   const master = 'edit/master.mov', delivery = 'edit/delivery.mp4';
-  const rough = 'rough.mp4';
-  ff(...ids.flatMap(id => ['-i',abs(id+'.mp4')]),'-f','lavfi','-i','sine=frequency=380:duration=30',
-    '-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]','-map','[v]','-map','3:a','-c:v','libx264',abs(rough));
+  save('production/film.json',{fps:24});
+  save('production/shots.json',timeline.map(s => ({...s,start_sec:s.start/24,end_sec:s.end/24})));
+  writeFileSync(abs('production/orders.jsonl'),orders.map(o => JSON.stringify(o)).join('\n'));
+  const tracks = ['dialogue','ambience','foley','music'].map((kind,i) => {
+    const path = kind+'.wav';
+    const file = abs('production/'+path);
+    ff('-f','lavfi','-i','sine=r=48000:f='+(440+i*90)+':d='+(i?30:0.75),'-af','apad=whole_dur=30',file);
+    return {kind,path,sha256:sha256File(file)};
+  });
+  save('production/input.json',{usage:'candidate',version:1,fps:24,width:144,height:90,frames:720,
+    timeline,receipts,tracks});
+  const assemble = () => runVs(['assemble','--film',abs('production'),'--candidate','input.json',
+    '--min-free-bytes','1','--json'],env);
+  const assembled = assemble();
+  assert.equal(assembled.status,0,assembled.stdout+assembled.stderr);
+  const output = JSON.parse(assembled.stdout);
+  assert.equal(output.complete,true);
+  const rough = 'production/'+output.file;
+  assert.equal(output.review.sha256,sha256File(abs(rough)));
+  assert.equal(output.review.mix,decodeMix(abs(rough)));
+  assert.deepEqual(read('production/candidates/'+output.edl).map(({path,...c}) => c),clips);
   ff('-i',abs(rough),'-vf','eq=brightness=0.03','-c:a','pcm_s16le',abs(master));
   ff('-i',abs(master),'-c:v','libx264','-c:a','aac',abs(delivery));
   const version = nextStudioVersion(filmDir);
@@ -92,6 +117,11 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
     const first = {key,listener:'独立观察',listened:true,seenAnswer:false,speed:1,words:'父亲留下旧灯',start:0,end:720};
     const heard = {...first,original,words:'我来吧',speaker:'父亲',attitude:'关心',frame:7,accent:'来字轻声',end:18};
     const {locked,samples,folderPath} = qc('record',{...first,lines:[heard]});
+    if (usage==='candidate') {
+      const repeat = runVs(['qc','record','--film',filmDir,'--cross',plan,'--vision',abs('observation.json'),'--json'],env);
+      assert.notEqual(repeat.status,0);
+      assert.match(repeat.stdout+repeat.stderr,/EEXIST/);
+    }
     assert.deepEqual(samples.map(s => s.frame),[120,240,360,600]);
     assert.equal(new Set(samples.map(s => s.image)).size,4);
     for (const s of samples) assert.equal(s.image,sha256File(join(folderPath,s.frame+'.png')));
@@ -114,13 +144,14 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
     return {ref:{plan,comparison,digest:sha256Json(report)},original};
   }
   const candidate = inspect(rough,'candidate');
+  candidate.ref.current = 'production/candidates/current.json';
   const finals = {}, studio = {};
   const edit = {schema:3,fps:24,clips,cross:{preview,candidate:candidate.ref,finals}};
   for (const path of [master,delivery]) {
     const final = inspect(path,'delivery');
     finals[path] = final.ref;
     studio[path] = {role:'BUILD',usage:'delivery',result:'pass',version,sha256:final.original.picture,
-      mix:final.original.mix,at:Date.now(),pending:[],fullReplay:true,versions:{candidate:candidate.original,
+      mix:final.original.mix,at:Date.now(),pending:[],fullReplay:true,versions:{candidate:{...candidate.original,edl:output.review.edit},
         preview:{approved,version:1,picture:review.movie,mix:decodeMix(abs('v1/board/preview.mp4'))},delivery:final.original}};
   }
   for (const verdict of Object.values(studio)) verdict.edit = sha256Json(edit);
@@ -136,6 +167,31 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
   assert.equal(result.items.length,11);
   assert.equal(result.verdict,'pass');
   t.diagnostic(JSON.stringify(result.items[7].fingerprints.delivery[0].versions));
-  writeFileSync(abs(rough),'stale');
+  const active = read(candidate.ref.current);
+  save(candidate.ref.current,{...active,complete:false});
   assert.ok(cli(['accept','--sessions-closed'],2).failed.includes(8));
+  save(candidate.ref.current,active);
+  // 只换楼梯，旧屋和新屋仍引用原素材。新包必须重新交回两侧剪点、远端状态及实际听评。
+  ff('-i',abs('production/B.mp4'),'-vf','eq=brightness=0.05',abs('production/revised.mp4'));
+  const sha256 = sha256File(abs('production/revised.mp4'));
+  const input = read('production/input.json');
+  Object.assign(input.receipts[1],{orderId:'replacement',sha256});
+  orders.push({...orders[2],order_id:'replacement'},
+    {type:'collect',order_id:'replacement',files:[{path:'revised.mp4',sha256}]});
+  writeFileSync(abs('production/orders.jsonl'),orders.map(o => JSON.stringify(o)).join('\n'));
+  save('production/input.json',input);
+  const again = assemble();
+  assert.equal(again.status,0,again.stdout+again.stderr);
+  const changed = JSON.parse(again.stdout);
+  assert.deepEqual(changed.reused,['A','C']);
+  assert.ok(changed.checks.includes('seam:A→B') && changed.checks.includes('seam:B→C'));
+  assert.ok(cli(['accept','--sessions-closed'],2).failed.includes(8));
+  rows[1].sha256 = sha256;
+  clips[1].sha256 = sha256;
+  const updated = inspect('production/'+changed.file,'candidate');
+  assert.notEqual(updated.ref.digest,candidate.ref.digest);
+  save('stale.json',candidate.ref.comparison);
+  const stale = runVs(['qc','report','--film',filmDir,'--cross',updated.ref.plan,'--vision',abs('stale.json'),'--json'],env);
+  assert.notEqual(stale.status,0);
+  assert.match(stale.stdout+stale.stderr,/同版独立观察/);
 });

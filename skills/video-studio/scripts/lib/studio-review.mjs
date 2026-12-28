@@ -80,10 +80,6 @@ export function recheck(previous, next) {
       checks.add('picture:' + shot.id);
   }
   const affected = s => ['mix', 'picture', 'lip'].some(kind => checks.has(kind + ':' + s.id));
-  next.slice(1).forEach((right, i) => {
-    const left = next[i];
-    if (affected(left) || affected(right)) checks.add('seam:' + left.id + '→' + right.id);
-  });
   for (const shot of [...previous, ...next]) {
     const before = old.get(shot.id);
     const current = next.find(s => s.id === shot.id);
