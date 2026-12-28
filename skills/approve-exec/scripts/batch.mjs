@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { AGY_RULE_HINT } from './lib/build-dispatch-footer.mjs';
 import { isMain, nowIso, parseArgs } from './lib/common.mjs';
 import { checkSplit, splitRow, SPLIT_FROM } from './lib/split-check.mjs';
-import { dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, pullDeclaration, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
+import { CHOICE_HINT, hasChoiceScope, dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, pullDeclaration, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit } from './event.mjs';
@@ -727,7 +727,7 @@ function upstreamLabel(up) {
   return up.pr_repo ? `PR ${up.pr_repo}#${up.pr}（来源 ${up.source_repo}）` : `PR #${up.pr}`;
 }
 
-export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null, reviewRequired = false }) {
+export function toOwnerMessage({ choiceScope = false, ref, title, url, lead, parent = null, openPr = null, urgent = false, userWords = null, charter = undefined, card = null, summary = null, early = null, reviewRequired = false }) {
   return [
     `批准执行开工：${ref}「${title}」`,
     ...(url ? [url] : []),
@@ -738,6 +738,7 @@ export function toOwnerMessage({ ref, title, url, lead, parent = null, openPr = 
     ...(openPr ? ['', `接手：这个子 issue 已经有开着的 PR #${openPr}（上一个会话没做完）。接着这个 PR 做，不开新 PR。`] : []),
     ...(userWords ? ['', '用户原话（lead 原样转来，和子 issue 冲突时按子 issue 做并发「卡住」说明）：', String(userWords)] : []),
     ...(charter === undefined ? [] : ['', charter ? `运行章程：同文件冲突 ${charter.conflict.same_file === 'parallel' ? '不串行（各自转正式，按 PR 正文「合并顺序」排先后）' : '串行'}；预审 ${charter.prereview}；预开工 ${charter.early_start ? '允许' : '不允许'}。` : '运行章程：无章程。']),
+    ...(choiceScope && !openPr && !String(userWords).includes(CHOICE_HINT) ? ['', CHOICE_HINT] : []),
     ...(card ? ['', formatRepoCardForDispatch(card)] : []),
     ...(summary ? ['', summary] : []),
     ...(parent ? ['', `运行笔记：开工前读一遍兄弟会话记的决定和坑 \`node ~/.claude/skills/approve-exec/scripts/note.mjs list --root ${parent}\`；你做了会影响兄弟子 issue 的决定、或踩了别人也会踩的坑，用 \`note.mjs add --root ${parent} --from ${ref} --kind <decision|pitfall> --text "…" [--broadcast]\` 记下来。`] : []),
@@ -932,6 +933,7 @@ export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDiges
       message: execKind === '视频'
         ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。\n${AGY_RULE_HINT}`
         : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead: replyTo, parent, openPr, urgent, userWords, charter, card, early: upstreams, reviewRequired: candidate?.review_required,
+        choiceScope: fresh && !video && knowledge?.newTask !== false && hasChoiceScope(issue.body),
         summary: packet?.text ?? productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),
       }) + (fresh && !packet
         ? specialtySuffix({ repo, ref, body: issue.body, cardsDir, setting: specialty }) : ''),

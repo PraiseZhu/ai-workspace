@@ -585,3 +585,21 @@ test('开单检查要求受保护的可改路径逐个写出文件名',t=>{
   }
   assert.deepEqual(check({...plan,tasks:[{...plan.tasks[0],files:{'src/**/*.mjs':'计算'}}]}).errors,[]);
 });
+
+test('取舍范围只改变参考，既定要求保留来源', () => {
+  const scope = '取舍范围〔restore〕 在不覆盖原文件的前提下选择恢复条件';
+  for (const count of [1, 3]) {
+    const input = structuredClone(plan);
+    input.tasks.length = count;
+    input.decisions = [{ date: '2026-12-27', decision: '不覆盖原件', type: '产品', who: '用户', basis: '确认稿' }];
+    const old = render(input);
+    if (count > 1) assert.match(old.body, /不覆盖原件 \| 产品 \| 用户 \| 确认稿/);
+    input.tasks[0].refs = scope;
+    assert.deepEqual(check(input).errors, []);
+    const next = render(input);
+    const task = next.children[0] ?? next;
+    assert.ok(task.body.includes('## 参考\n\n' + scope + '\n\n## 待定问题\n\n无'));
+    task.body = task.body.replace(scope, '无');
+    assert.deepEqual(next, old);
+  }
+});

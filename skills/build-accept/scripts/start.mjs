@@ -8,7 +8,7 @@ import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scri
 import { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseHeader, parseIssueRef, pullDeclaration, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
+import { CHOICE_HINT, hasChoiceScope, parseHeader, parseIssueRef, pullDeclaration, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
@@ -141,7 +141,8 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
   };
   const card = standalone ? readRepoCard(pullDeclaration(issue?.body).pr_repo ?? repo, cardsDir) : null;
   let followupMessage = formatRepoCardForDispatch(card);
-  const fresh = standalone && !offline && !replaceLead && !logicFailed && !video && followupMessage;
+  const newDirect = standalone && !offline && !replaceLead && !logicFailed && !video;
+  const fresh = newDirect && followupMessage;
   const packet = fresh ? delivery({ knowledge, repo, ref, role: 'executor',
     author: issue.user?.login, setting: specialty, body: issue.body }) : null;
   if (packet) followupMessage += '\n\n' + packet.text;
@@ -154,6 +155,11 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
   }
   if (authorization?.entries.length || authorization?.admin || authorization?.changeCI) {
     followupMessage = [followupMessage, '章程条目仅为请求范围。例外执行前须由受信宿主回读 ' + ref + ' 对应的本人原件及撤销状态，无法核验就暂停该项。'].filter(Boolean).join('\n');
+  }
+  // 首条消息的尾注之外只允许修复要求，普通说明走已有跟进字段。
+  if (newDirect && knowledge?.newTask !== false && !userWords.includes(CHOICE_HINT)
+      && !followupMessage?.includes(CHOICE_HINT) && hasChoiceScope(issue?.body)) {
+    followupMessage = [followupMessage, CHOICE_HINT].filter(Boolean).join('\n');
   }
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
