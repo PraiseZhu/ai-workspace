@@ -700,3 +700,27 @@ test('交叉复核：无任务号的拒单不能清除同键下两笔未知任�
   rows.push({ task_id: 'b', status: 'completed' });
   checkBoth(0);
 });
+
+test('仅恢复开拍前只用开拍前余量，再暂停和完整恢复仍生效', t => {
+  const { run, filmDir, signing } = makeStandingFixture(t);
+  const check = n => run(['standing', 'check', '--channel', 'mj-web', '--tasks', String(n)]);
+  const control = (action, ...args) => run([action, '--by', 'tester', '--quote', action, ...args]);
+  assert.equal(control('pause').status, 0);
+  assert.equal(control('resume', '--scope', 'preproduction').status, 0);
+  const initial = check(1);
+  assert.equal(initial.status, 0, initial.stdout);
+  assert.equal(initial.data.budget.mode, 'pre');
+  grantSignedBudget(filmDir, signing, { gate: 'g1', images: 10 });
+  const allowed = check(3);
+  assert.equal(allowed.status, 0, allowed.stdout);
+  assert.equal(allowed.data.budget.mode, 'pre');
+  assert.equal(allowed.data.budget.remaining, 3);
+  const over = check(4);
+  assert.equal(over.status, 2);
+  assert.equal(over.data.issues[0].code, 'PRE_BUDGET_EXCEEDED');
+  assert.equal(control('pause').status, 0);
+  assert.equal(check(1).data.issues[0].code, 'FILM_PAUSED');
+  assert.equal(control('resume', '--scope', 'preproduction').status, 0);
+  assert.equal(control('resume').status, 0);
+  assert.equal(check(4).data.budget.mode, 'signed-budget');
+});

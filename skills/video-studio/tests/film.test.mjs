@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sha256File } from '../scripts/lib/film.mjs';
+import { readPauses, sha256File } from '../scripts/lib/film.mjs';
 import { FIXTURES_DIR, SKILL_ROOT, VS_BIN, createTempEnv, runVs } from './fixtures/helpers.mjs';
 
 test('init creates film template in git project and rejects non-git directory', () => {
@@ -368,4 +368,27 @@ test('暂停和恢复只追加记录，已签批准保持有效', () => {
     const rows = readFileSync(join(dir, 'pauses.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert.deepEqual(rows.map(r => r.quote), ['pause', 'resume']);
   } finally { tmp.cleanup(); }
+});
+
+test('仅恢复开拍前要求有效暂停，保留整段暂停区间', t => {
+  const tmp = createTempEnv('pause-scope-');
+  t.after(tmp.cleanup);
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  const control = (action, ...args) => runVs([action, '--film', dir, '--by', '导演', '--quote', action, ...args], tmp.env);
+  const limited = () => control('resume', '--scope', 'preproduction');
+  assert.equal(limited().status, 3);
+  assert.equal(control('pause').status, 0);
+  const start = readPauses(dir).current;
+  for (const scope of ['video', '']) assert.notEqual(control('resume', '--scope', scope).status, 0);
+  assert.equal(limited().status, 0);
+  assert.equal(limited().status, 3);
+  assert.deepEqual(readPauses(dir), { current: start, intervals: [], preproduction_resumed: true });
+  assert.equal(control('pause').status, 0);
+  assert.equal(readPauses(dir).preproduction_resumed, false);
+  assert.equal(limited().status, 0);
+  const end = JSON.parse(control('resume').stdout);
+  assert.deepEqual(readPauses(dir), {
+    current: null, intervals: [[Date.parse(start.at), Date.parse(end.at)]], preproduction_resumed: false,
+  });
 });
