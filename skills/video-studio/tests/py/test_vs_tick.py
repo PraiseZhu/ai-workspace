@@ -505,6 +505,28 @@ class WatchTest(TickTestBase):
         self.assertNotIn("alert", json.loads(path.read_text())["s"])
         self.assertIn("next", second["message"])
 
+    def test_old_batch_respects_preproduction_resume(self):
+        job = dict(address="s", device="here", role="make", build="build", ref="demo",
+                   expected=True, directory=str(self.tmp))
+        vs_tick.watch_sessions(FakeClient(), [job], self.tmp, T0, "here")
+        path = self.tmp / "session-health.json"
+        before = json.loads(path.read_text())
+        item = before["s"]
+        self.assertFalse(item.get("pending"))
+        digest = dict(session_id="s", ok=True, phase="errored", queued_count=0, queue_paused=False)
+        pauses = self.tmp / "pauses.jsonl"
+        for resume in (None, {"action": "resume", "scope": "preproduction"}, {"action": "resume"}):
+            with self.subTest(resume=resume):
+                pauses.write_text('{"action":"pause"}\n' + (json.dumps(resume) if resume else ""))
+                paused = not resume or "scope" in resume
+                self.assertEqual(vs_tick.paused_since_dispatch(item["job"]), paused)
+                plans = vs_tick.health_reply(self.tmp, item["batch"], {"s": digest}, T0+1)
+                if paused:
+                    self.assertEqual(plans, [])
+                    self.assertEqual(json.loads(path.read_text()), before)
+                else:
+                    self.assertEqual(plans[0]["action"], "resume")
+
     def test_pause_blocks_pending_probe_and_old_alerts_until_resume(self):
         client = FakeClient()
         job = dict(address="s", device="here", role="make", build="build", ref="demo",

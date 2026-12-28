@@ -529,7 +529,7 @@ def paused_since_dispatch(job):
         except FileNotFoundError:
             continue
         events = [json.loads(row) for row in rows if row.strip()]
-        if events and events[-1]["action"] != "resume":
+        if events and (events[-1]["action"] != "resume" or events[-1].get("scope") == "preproduction"):
             return True
     return False
 
