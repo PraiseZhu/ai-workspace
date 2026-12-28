@@ -776,5 +776,7 @@ test('#878 上游原有失败满足三条由 BUILD 放行、不再找用户：�
   }
   assert.equal(beforeBuild.includes('基线旧测失败与规则内取舍不点名'), false, 'skills/approve-exec/SKILL.md 不应保留旧句');
   assert.equal(ownerProtocol.includes('要用户点名包括跳过门禁、上游原有失败拦住预检'), false, 'owner-protocol.md 不应保留「上游原有失败拦住预检」旧说法');
+  assert.ok(claudeDoc.includes('GPT 只走用户订阅，Gemini 主力走用户订阅'), 'global-rules/CLAUDE.md 不得因压缩削弱 GPT 只走用户订阅限制');
+  assert.ok(claudeDoc.includes('打包验版') && codexDoc.includes('打包验版'), '全局规则须保留 Mivo 打包验版触发项');
   assert.ok(codexDoc.includes(skipLine), 'global-rules/codex-AGENTS.md 必须与 global-rules/CLAUDE.md「跳过门禁」行同步');
 });
