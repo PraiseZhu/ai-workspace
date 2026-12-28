@@ -156,6 +156,11 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
   if (authorization?.entries.length || authorization?.admin || authorization?.changeCI) {
     followupMessage = [followupMessage, '章程条目仅为请求范围。例外执行前须由受信宿主回读 ' + ref + ' 对应的本人原件及撤销状态，无法核验就暂停该项。'].filter(Boolean).join('\n');
   }
+  // 首条消息的尾注之外只允许修复要求，普通说明走已有跟进字段。
+  if (newDirect && knowledge?.newTask !== false && !userWords.includes(CHOICE_HINT)
+      && !followupMessage?.includes(CHOICE_HINT) && hasChoiceScope(issue?.body)) {
+    followupMessage = [followupMessage, CHOICE_HINT].filter(Boolean).join('\n');
+  }
   return {
     // local = BUILD 本机新建：不带 device，本机新建带路由各版本都支持
     ...(device === 'local' ? {} : { device }),
@@ -166,8 +171,6 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
-      ...(newDirect && knowledge?.newTask !== false && !userWords.includes(CHOICE_HINT)
-        && hasChoiceScope(issue?.body) ? [CHOICE_HINT] : []),
       ...(video ? [VIDEO_START_NOTE] : []),
       AGY_RULE_HINT,
       BUILD_DISPATCH_FOOTER,
