@@ -351,23 +351,41 @@ function extractWorkflowRunId(detailsUrl, repo) {
 // 读取失败或分页读不全按不绿处理，不拿读到的部分当全部。失败的排在未完成的前面，各自按名字排序，原因不随接口返回顺序变。
 // failed 已结束且不算绿的检查、失败的 commit status；unfinished 还在跑的；unknown 来源未知的、合并状态说不清的；
 // readError 读取失败或读不全；empty 一个算数的 check run 都没有；events 只进日志的事件（如 check_suite_resolved）
-async function toCheckVerdict({ client, repo, sha, roundCache = createRoundLookupCache(), budgetKey = 'other' }) {
+export async function toCheckVerdict({ client: github, repo, sha, roundCache = createRoundLookupCache(), budgetKey = 'other' }) {
   const verdict = { failed: [], unfinished: [], unknown: [], greenNames: new Set(), readError: null, empty: false, events: [] }
+  // 按本次判定计数，包含首屏、状态和来源补查。仅触顶时随巡检写日志，不触发通知。
+  const reads = { type: 'push_checks_read', repo, sha: sha.slice(0, 8), rest: 0, graphql: 0 }
+  const client = {
+    request(method, path, ...args) {
+      if (path === '/graphql') reads.graphql++
+      else reads.rest++
+      return github.request(method, path, ...args)
+    },
+  }
   let checkRuns
   let workflowRuns
   let combined
   try {
-    checkRuns = await readAllPages(client, `/repos/${repo}/commits/${sha}/check-runs`, 'check_runs')
-    if (checkRuns.missing) return { ...verdict, readError: `check run 读不全：${checkRuns.missing}` }
-    workflowRuns = await readAllPages(client, `/repos/${repo}/actions/runs?head_sha=${sha}&exclude_pull_requests=true`, 'workflow_runs')
-    if (workflowRuns.missing) return { ...verdict, readError: `workflow run 读不全：${workflowRuns.missing}` }
+    const checksPath = `/repos/${repo}/commits/${sha}/check-runs`
+    const runsPath = `/repos/${repo}/actions/runs?head_sha=${sha}&exclude_pull_requests=true`
+    const checks = await readPage(client, checksPath, 1)
+    const runs = await readPage(client, runsPath, 1)
+    if (checks.total_count >= 1000 || runs.total_count >= 1000) {
+      verdict.events.push(reads)
+      const scoped = await readScopedChecks(client, repo, sha, runsPath)
+      checkRuns = scoped.checkRuns
+      workflowRuns = scoped.workflowRuns
+    } else {
+      checkRuns = await readAllPages(client, checksPath, 'check_runs', checks)
+      workflowRuns = await readAllPages(client, runsPath, 'workflow_runs', runs)
+    }
     combined = await client.request('GET', `/repos/${repo}/commits/${sha}/status?per_page=100`)
   } catch (err) {
-    return { ...verdict, readError: `检查读取失败（${err.message}）` }
+    return { ...verdict, readError: err instanceof IncompleteList ? err.message : `检查读取失败（${err.message}）` }
   }
-  const bySuite = new Map(workflowRuns.items.filter((wr) => wr.check_suite_id != null).map((wr) => [wr.check_suite_id, wr]))
+  const bySuite = new Map(workflowRuns.filter((wr) => wr.check_suite_id != null).map((wr) => [wr.check_suite_id, wr]))
   const lookupCountKey = budgetKey === 'main' ? 'mainLookups' : 'otherLookups'
-  for (const run of checkRuns.items) {
+  for (const run of checkRuns) {
     if (run.app?.slug !== ACTIONS_APP_SLUG) continue
     const suiteId = run.check_suite?.id
     if (suiteId == null || bySuite.has(suiteId)) continue
@@ -403,7 +421,7 @@ async function toCheckVerdict({ client, repo, sha, roundCache = createRoundLooku
   }
   const latest = new Map()
   const unknown = new Set()
-  for (const run of checkRuns.items) {
+  for (const run of checkRuns) {
     if (run.app?.slug === ACTIONS_APP_SLUG) {
       const wr = bySuite.get(run.check_suite?.id)
       if (!wr) {
@@ -446,18 +464,85 @@ const toListText = (all) => (all.length > MAX_LISTED_CHECKS ? `${all.slice(0, MA
 
 const isPushTriggered = (wr) => wr.event === 'push' || (wr.event === 'dynamic' && DYNAMIC_PUSH_NAME.test(wr.name ?? ''))
 
-// 按 total_count 读完全部分页（每页 100，最多 10 页）；读不全时 missing 写明共几个、读到几个
-async function readAllPages(client, path, field) {
+// 提交级 REST 列表触顶时，按事件找推送，再用游标遍历套件。只排除能确认来源的非推送，
+// 其他 App 和没有 workflowRun 的套件都要取检查，后者仍走 details_url 补查。
+const SUITES_QUERY = `query CheckSuites($owner:String!, $name:String!, $sha:GitObjectID!, $cursor:String) {
+  repository(owner:$owner, name:$name) {
+    object(oid:$sha) { ... on Commit {
+      checkSuites(first:100, after:$cursor) {
+        totalCount pageInfo { hasNextPage endCursor }
+        nodes { databaseId workflowRun { event } checkRuns { totalCount } }
+      }
+    } }
+  }
+}`
+
+async function readScopedChecks(client, repo, sha, runsPath) {
+  const workflows = []
+  for (const event of ['push', 'dynamic']) {
+    const page = await readAllPages(client, `${runsPath}&event=${event}`, 'workflow_runs')
+    if (page.some((wr) => wr.event !== event || !wr.check_suite_id)) throw new Error('workflow run 来源不明')
+    workflows.push(...page)
+  }
+  const selected = new Set(workflows.filter(isPushTriggered).map((wr) => wr.check_suite_id))
+  const [owner, name] = repo.split('/')
+  const seen = new Set()
+  const nonempty = new Set()
+  let cursor = null
+  let suites
+  do {
+    // #53 回溯限时由 ci-watch 包装在 request 上，graphql 快捷方法不会继承它。
+    const result = await client.request('POST', '/graphql', { query: SUITES_QUERY, variables: { owner, name, sha, cursor } })
+    if (result.errors?.length) throw new Error('check suite 查询返回错误')
+    suites = result.data.repository.object.checkSuites
+    for (const suite of suites.nodes) {
+      const id = suite.databaseId
+      if (!id || seen.has(id)) throw new Error('check suite 编号缺失或重复')
+      seen.add(id)
+      const event = suite.workflowRun?.event
+      // workflowRun 只关联 Actions。第三方套件没有运行；避免展开 app，空套件也可能触发第三方组织的访问限制。
+      if (event && event !== 'push' && event !== 'dynamic') continue
+      if (suite.checkRuns.totalCount !== 0) {
+        selected.add(id)
+        nonempty.add(id)
+      }
+    }
+    cursor = suites.pageInfo.endCursor
+    if (suites.pageInfo.hasNextPage && (!cursor || !suites.nodes.length)) throw new Error('check suite 分页中断')
+  } while (suites.pageInfo.hasNextPage)
+  if (seen.size !== suites.totalCount) throw new Error('check suite 读不全')
+  const checks = []
+  for (const id of selected) {
+    const page = await readAllPages(client, `/repos/${repo}/check-suites/${id}/check-runs`, 'check_runs')
+    if ((!page.length && nonempty.has(id)) || page.some((run) => run.check_suite?.id !== id || !run.app?.slug)) {
+      throw new Error(`check suite ${id} 的检查缺失或来源不符`)
+    }
+    checks.push(...page)
+  }
+  return { checkRuns: checks, workflowRuns: workflows }
+}
+
+class IncompleteList extends Error {}
+
+function readPage(client, path, page) {
+  return client.request('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`)
+}
+
+async function readAllPages(client, path, field, first = null) {
   const items = []
+  const label = field === 'check_runs' ? 'check run' : 'workflow run'
   let total = 0
   for (let page = 1; page <= 10; page++) {
-    const data = await client.request('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`)
-    const batch = data[field] ?? []
+    const data = page === 1 && first ? first : await readPage(client, path, page)
+    const batch = data[field]
+    if (!Array.isArray(batch) || !Number.isInteger(data.total_count)) throw new Error(`${label} 分页无效`)
     items.push(...batch)
-    total = data.total_count ?? items.length
+    total = Math.max(total, data.total_count)
     if (batch.length < 100 || items.length >= total) break
   }
-  return { items, missing: items.length < total ? `共 ${total} 个，只读到 ${items.length} 个` : null }
+  if (items.length !== total) throw new IncompleteList(`${label} 读不全：共 ${total} 个，只读到 ${items.length} 个`)
+  if (new Set(items.map((item) => item.id)).size !== total) throw new Error(`${label} 分页重复`)
+  return items
 }
 
 // 写请求之前不走 facts 缓存重读 PR：从快照到写之间（要读规则、分支头、CI、检查），PR 可能被改到别的分支或换了 head，
