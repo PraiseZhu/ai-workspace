@@ -351,8 +351,20 @@ function extractWorkflowRunId(detailsUrl, repo) {
 // 读取失败或分页读不全按不绿处理，不拿读到的部分当全部。失败的排在未完成的前面，各自按名字排序，原因不随接口返回顺序变。
 // failed 已结束且不算绿的检查、失败的 commit status；unfinished 还在跑的；unknown 来源未知的、合并状态说不清的；
 // readError 读取失败或读不全；empty 一个算数的 check run 都没有；events 只进日志的事件（如 check_suite_resolved）
-export async function toCheckVerdict({ client, repo, sha, roundCache = createRoundLookupCache(), budgetKey = 'other' }) {
+export async function toCheckVerdict({ client: github, repo, sha, roundCache = createRoundLookupCache(), budgetKey = 'other' }) {
   const verdict = { failed: [], unfinished: [], unknown: [], greenNames: new Set(), readError: null, empty: false, events: [] }
+  // 按本次判定计数，包含首屏、状态和来源补查。仅触顶时随巡检写日志，不触发通知。
+  const reads = { type: 'push_checks_read', repo, sha: sha.slice(0, 8), rest: 0, graphql: 0 }
+  const client = {
+    request(...args) {
+      reads.rest++
+      return github.request(...args)
+    },
+    graphql(...args) {
+      reads.graphql++
+      return github.graphql(...args)
+    },
+  }
   let checkRuns
   let workflowRuns
   let combined
@@ -362,7 +374,10 @@ export async function toCheckVerdict({ client, repo, sha, roundCache = createRou
     const checks = await readPage(client, checksPath, 1)
     const runs = await readPage(client, runsPath, 1)
     if (checks.total_count >= 1000 || runs.total_count >= 1000) {
-      ;({ checkRuns, workflowRuns } = await readScopedChecks(client, repo, sha, runsPath))
+      verdict.events.push(reads)
+      const scoped = await readScopedChecks(client, repo, sha, runsPath)
+      checkRuns = scoped.checkRuns
+      workflowRuns = scoped.workflowRuns
     } else {
       checkRuns = await readAllPages(client, checksPath, 'check_runs', checks)
       workflowRuns = await readAllPages(client, runsPath, 'workflow_runs', runs)

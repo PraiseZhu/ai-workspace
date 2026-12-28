@@ -411,3 +411,14 @@ test('#876 末页缺少套件时不允许拿部分结果判绿', async () => {
   }
   assert.match((await busy.verdict()).readError, /check suite 读不全/)
 })
+
+test('#876 SC5 大提交判定记录实际读取次数，含状态查询和分页，不触发写入', async () => {
+  const busy = busyCommit()
+  const verdict = await busy.verdict()
+  const rest = busy.fake.calls.filter((c) => c.method === 'GET').length
+  const graphql = busy.fake.calls.filter((c) => c.path === '/graphql').length
+  assert.equal(graphql, 11)
+  assert.equal(rest, 10)
+  assert.deepEqual(verdict.events, [{ type: 'push_checks_read', repo: REPO, sha: HEAD.slice(0, 8), rest, graphql }])
+  assert.deepEqual(busy.fake.writes(), [])
+})
