@@ -86,7 +86,13 @@ test('SC2 协议和退出码',()=>{
   h.provider.search=()=>{throw Error('I/O')};
   assert.equal(cli(i).code,1);
 });
-assert.equal(regular.length,16);
+const {routes}=JSON.parse(readFileSync(new URL('./lib/visual-context/visual-routes.v1.json',import.meta.url)));
+assert.equal(routes.length,17);
+assert.equal(regular.length,16); // 原夹具逐条保留，新增读取路径另测。
+assert.deepEqual(routes.find(r=>r.task==='video-method'),{
+  task:'video-method',stage:'video',allowed_role:['coordinator','advisor','creator'],
+  read_sets:['method'],output_profile:'advice',fallback:'legacy',feedback_policy:'none'
+});
 for(const [n,row] of regular.entries()) test(row.id+' '+row.task,()=>{
   const h=context();
   if(row.task==='qc') h.role='reviewer';
@@ -807,4 +813,84 @@ test('#820 SC6: 纯工程、纯视觉、同轮混合(<=2048B)、切换、失效�
   engine(hRecovered,engPacket.text);
   assert.equal(doctor(hRecovered).enabled,true);
   assert.equal(resolve(input(1),hRecovered).status,'ok');
+});
+
+test('等一下：分镜和制作按当前意图展开，撤回、关闭、过期和越权不复用本轮引用',()=>{
+  for (const [query,fact,id,action] of [
+    ['改变决定','新刺激触发','choice-reversal','接触前松开手指'],
+    ['呈现取舍','同框关系','shared-frame-choice','同框保留两双手'],
+    ['表现承重','支撑接触','weight-settle','掌根落膝后肩部放松']
+  ]) {
+    const h=context();
+    h.facts=[fact];
+    const video=id==='weight-settle';
+    const stage=video?'video':'board';
+    h.role=video?'creator':'coordinator';
+    const req=input(1,{task:video?'video-method':'film-board',stage,intent:'consult',terms:[query],constraints:[]});
+    const ref={type:'method',id,revision:1,generation:'g'};
+    h.provider.search=opts=>{
+      h.calls.push(['search',opts]);
+      return response([{ref,summary:action,limits:[fact]}]);
+    };
+    h.provider.read=opts=>{
+      h.calls.push(['read',opts]);
+      return response([{ref,body:{action}}]);
+    };
+    const hit=resolve(req,h);
+    assert.deepEqual(hit.refs,[ref]);
+    assert.deepEqual(h.calls[0][1],{type:'method',stage,query,facts:[fact],budget:2048});
+    const request=page(req,hit);
+    assert.equal(expand(request,h).items[0].body.action,action);
+    assert.deepEqual(h.calls[1][1].refs,[ref]);
+    assert.deepEqual(resolve(req,h),hit);
+    assert.equal(expand(request,h).items[0].body.action,action);
+    const denied=resolve(req,{...h,role:'reviewer'});
+    assert.equal(denied.status,'denied');
+    assert.deepEqual(denied.next_allowed,[]);
+    const off={...h,manifest:{...h.manifest,mode:'off'}};
+    assert.equal(resolve(req,off).status,'off');
+    for (const changed of [off,{...h,blocked:[id]},{...h,round:'next'},
+      {...h,manifest:{...h.manifest,generation:'new'}}]) {
+      assert.equal(expand(request,changed).status,'stale_ref');
+    }
+    assert.deepEqual(h.calls.map(([op])=>op),['search','read']);
+    const withdrawn=resolve(req,{...h,blocked:[id]});
+    assert.deepEqual(withdrawn.refs,[]);
+    assert.equal(withdrawn.brief,'');
+    assert.deepEqual(withdrawn.next_allowed,['advice']);
+  }
+});
+
+test('制作席位只读方法不替换提示词，不额外生成派工',async()=>{
+  const {buildDispatchTemplate}=await import('../skills/video-studio/scripts/lib/dispatch.mjs');
+  const {baseDigest}=await import('../skills/video-studio/scripts/lib/director-shot.mjs');
+  const source=new URL('../skills/video-studio/tests/fixtures/director/shot.json',import.meta.url);
+  const film=JSON.parse(readFileSync(source));
+  film.draft.base_digest=baseDigest(film.base);
+  const h=context();
+  h.role='creator';
+  h.policy=film.direction.policy;
+  film.direction.generation=h.manifest.generation;
+  h.modelVersion=film.capability;
+  h.manifest.models=[film.capability];
+  h.facts=['支撑接触'];
+  const original=h.provider.search;
+  h.provider.search=opts=>{
+    const result=original(opts);
+    if(opts.type==='method') result.items[0].ref.id='weight-settle';
+    return result;
+  };
+  const make=()=>buildDispatchTemplate('make',{}, {shot:{input:film,host:h}});
+  const before=make();
+  assert.equal(before.message.match(/video_prompt/g).length,1);
+  const req=input(10,{task:'video-method',terms:['表现承重'],intent:'consult',constraints:[]});
+  const hit=resolve(req,h);
+  assert.equal(hit.refs[0].id,'weight-settle');
+  assert.equal(hit.refs[0].type,'method');
+  assert.deepEqual(hit.next_allowed,['advice']);
+  assert.deepEqual(make(),before);
+  assert.deepEqual(h.calls.map(([,o])=>o.type),['video_prompt','method']);
+  assert.equal(resolve({...req,stage:'board'},h).status,'denied');
+  assert.deepEqual(resolve(req,{...h,provider:undefined}).next_allowed,['legacy']);
+  assert.equal(h.calls.length,2);
 });

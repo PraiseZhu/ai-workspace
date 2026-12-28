@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { probeMedia, runFfmpegCommand } from './frames.mjs';
 import { checkIntents } from './intent.mjs';
 // BUILD 交片终验（vs.mjs accept）：11 项全部从片子目录、批准副本目录和云端记录现算，不信任任何缓存状态。
 // 结论：任一项不过 → fail（exit 2）；否则有未就绪 → not_ready（exit 3）；全部通过 → pass（exit 0）。
@@ -14,11 +16,11 @@ import {
   writeSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { listAllApprovalFilesInDir, verifyGate } from './approvals.mjs';
+import { listAllApprovalFilesInDir, listGateFilesInDir, verifyGate } from './approvals.mjs';
 import { readOrders } from './audit.mjs';
 import { computeBudgetBalance } from './budget.mjs';
 import { ensureRealDir, latestCloudRecordByFile, listDeliveryPackage, md5File, readCloudRecords, readLocalRecord } from './cloud.mjs';
-import { readFilm, readShots, sha256File, toPosixRel } from './film.mjs';
+import { readFilm, readShots, sha256File, sha256Json, toPosixRel } from './film.mjs';
 import { EXIT_CODES, VsError, resolveVideoApprovalsDir } from './paths.mjs';
 import { recoveryIndexDir } from './archive-verify.mjs';
 
@@ -284,7 +286,28 @@ function itemSessions(sessionsClosed) {
   };
 }
 
-function itemDeliverables(dir, film) {
+// V 排除封面和缩略图。文档可能没有可识别的媒体格式，只有明确的
+// AVERROR_INVALIDDATA 可按非媒体处理，不能吞掉读文件、启动或解析错误。
+function hasVideoStream(file) {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file',
+    '-select_streams', 'V', '-read_intervals', '%+#2', '-count_packets',
+    '-show_entries', 'stream=index,nb_frames,nb_read_packets:format=format_name:format_tags=major_brand',
+    '-show_error', '-of', 'json', file], { encoding: 'utf8' });
+  if (probe.error) throw probe.error;
+  if (probe.signal) throw new Error('交付件探测中断');
+  const result = JSON.parse(probe.stdout);
+  if (probe.status !== 0 && result.error?.code === -1094995529) return false;
+  if (probe.status !== 0 || result.error || !Array.isArray(result.streams))
+    throw new Error('无法探测交付件的视频流');
+  // 图片容器也能装动画。只对已确认单帧的图片免检，不按帧数豁免短视频。
+  // AVIF、HEIF 与 MP4 共用解封装器，从容器标识区分图片和单帧视频。
+  const image = /^(image2|image2pipe|[a-z0-9]+_pipe|gif|apng|ico)$/.test(result.format?.format_name) ||
+    /^(avif|avis|mif1|msf1|heic|heix|heim|heis|hevc|hevx|hevm|hevs)$/.test(result.format?.tags?.major_brand);
+  return result.streams.some(stream => !image || Number(stream.nb_read_packets) !== 1 ||
+    Number(stream.nb_frames) > 1);
+}
+
+function itemDeliverables(dir, film, g3) {
   const missing = [];
   const fp = { master: null, edl: null, delivery: [] };
   for (const [key, relPath] of [['master', MASTER_REL], ['edl', EDL_REL]]) {
@@ -301,6 +324,31 @@ function itemDeliverables(dir, film) {
   fp.delivery = pkg.files.map((f) => ({ path: f.path, sha256: sha256File(f.abs), md5: md5File(f.abs) }));
   if (!pkg.files.some((f) => f.path.startsWith('edit/delivery'))) missing.push('edit/delivery*（交付版）');
   if (missing.length > 0) return { status: 'fail', detail: `缺：${missing.join('、')}`, fingerprints: fp };
+  try {
+    const { studio, ...edit } = JSON.parse(readFileSync(join(dir, EDL_REL), 'utf8'));
+    // 旧剪辑表也有可执行的 clips，不能根据镜头形状要求已签批旧片补证。
+    const legacy = studio === undefined && (edit.schema === 1 || edit.schema === undefined);
+    if (!legacy) {
+      if (!g3.ok || g3.covered.get(EDL_REL) !== fp.edl.sha256) throw new Error('剪辑表缺当前 g3 批准');
+      const videos = fp.delivery.filter(f => Object.hasOwn(studio ?? {}, f.path) ||
+        hasVideoStream(join(dir, f.path)));
+      if (!videos.some(f => f.path.startsWith('edit/delivery')))
+        throw new Error('缺可读的交付视频');
+      for (const file of [fp.master, ...videos]) {
+        const verdict = studio?.[file.path];
+        if (g3.covered.get(file.path) !== file.sha256) throw new Error(file.path + ' 不是批准版');
+        const abs = join(dir, file.path);
+        const mix = decodeMix(abs);
+        checkStudioContent(verdict, { version: g3.version, sha256: file.sha256, edit: sha256Json(edit),
+          mix, after: 1, now: Date.now() });
+        file.mix = mix;
+      }
+      if ([fp.edl, fp.master, ...fp.delivery].some(f => sha256File(join(dir, f.path)) !== f.sha256))
+        throw new Error('回读期间剪辑表或成片发生变化');
+    }
+  } catch (error) {
+    return { status: 'fail', detail: error.message, fingerprints: fp };
+  }
   return { status: 'pass', fingerprints: fp };
 }
 
@@ -442,7 +490,7 @@ export function runAccept(filmDir, { env = process.env, configPath, sessionsClos
     pending_orders: itemPendingOrders(dir),
     running_renders: itemRunningRenders(dir),
     sessions_closed: itemSessions(sessionsClosed),
-    deliverables: itemDeliverables(dir, film),
+    deliverables: itemDeliverables(dir, film, g3),
     replica: itemReplica(dir, film, { env, configPath }),
     cloud: g3.archive === 'local'
       ? { title: '交付包与本机归档记录一致', ...itemLocal(dir, film, g3) }
@@ -568,10 +616,34 @@ export function writeWaiver(filmDir, { shot, attempt, words } = {}) {
 }
 
 // 内容终检不依赖将来才产生的送达、正式批准或归档记录。
-export function checkStudioContent(verdict, { version, sha256, edit, after, now }) {
+export function checkStudioContent(verdict, { version, sha256, edit, after, now, mix }) {
+  if (mix !== undefined && verdict?.mix !== mix) throw new Error('实际混音与同版终检不符');
   if (verdict?.role !== 'BUILD' || verdict.result !== 'pass' || verdict.usage !== 'delivery' ||
       verdict.version !== version || verdict.sha256 !== sha256 || verdict.edit !== edit ||
       !Number.isSafeInteger(verdict.at) || verdict.at < after || verdict.at > now) {
     throw new Error('等待当前剪辑的 BUILD 内容终检');
   }
+}
+
+// 与 gate request 的分配规则一致。这里只预读，不占用版本，也不改变已签批文件。
+export function nextStudioVersion(dir) {
+  let version = 0;
+  for (const folder of ['approvals', 'approvals/requests']) {
+    for (const entry of listGateFilesInDir(join(dir, folder), 'g3', { includeLoose: true }))
+      version = Math.max(version, entry.version);
+  }
+  return version + 1;
+}
+
+// 对每份编码后的成片单独取 PCM 摘要，避免把有损压缩与母版按字节比较。
+export function decodeMix(file) {
+  const media = probeMedia(file);
+  if (!media.video || media.audio_tracks !== 1) throw new Error('成片需要画面和一条混音轨');
+  const { stdout } = runFfmpegCommand('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output_stream', '-i', file,
+    '-map', '0:v:0', '-f', 'null', '-', '-map', '0:a:0', '-c:a', 'pcm_s16le',
+    '-f', 'hash', '-hash', 'sha256', '-']);
+  const mix = /^SHA256=([a-f0-9]{64})$/.exec(stdout.trim())?.[1];
+  if (!mix)
+    throw new Error('未解出混音');
+  return mix;
 }

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { run } from '../scripts/lib/flow.mjs';
 import { timeScript } from '../scripts/lib/timing.mjs';
-import { split, validateFrames } from '../scripts/lib/segments.mjs';
+import { split, validateFrames, exportShots } from '../scripts/lib/segments.mjs';
 
 const line = text => ({ speaker: 'A', text });
 const shot = (id, seconds, scene = 'A') => ({ id, scene, action: '色块移动', seconds, lines: [] });
@@ -117,4 +117,38 @@ test('SC1/4/5 实拼两段，核对时长和四项交付，禁止覆盖', {
   assert(run('check', dir).complete);
   writeFileSync(join(folder, 'image-0-0.png'), 'changed');
   assert.throws(() => run('check', dir), /素材已变/);
+});
+
+test('等一下：五镜草图按全片帧比较一秒特写，另试删结果镜', () => {
+  const page = readFileSync(new URL('../references/script.md',import.meta.url),'utf8');
+  const actions = [...page.split('## 把选择写成动作')[1].matchAll(/^([1-5])\. (.+)$/gm)];
+  const shots = actions.map(([,n,action],i) => ({
+    ...shot('S0'+n,[3,2.5,6.5,2.5,3.5][i]),
+    action:action.replace(/担心迟到|决定|耐心|克制|犹豫/g,''),
+    direction:{shot_type:i===0 || i===4 ? 'wide' : 'medium',camera:'static'}
+  }));
+  assert.deepEqual(timeScript({shots}),[]);
+  assert.equal(split(shots)[0].duration_sec,18);
+  const frames = shots.map(s=>({images:[{file:s.id+'.png'}]}));
+  const cut = exportShots({shots},frames,1).shots;
+  assert.deepEqual(cut.map(s=>[24*s.start_sec,24*s.end_sec]),
+    [[0,72],[72,132],[132,288],[288,348],[348,432]]);
+  assert.match(cut.map(s=>s.title).join(''),/回头等.*结散开.*伸向.*重新捏起.*减速.*碰到鞋带前停住.*松开.*撤回.*落到自己膝上.*肩才沉下.*自己拉紧.*先迈出门.*跟上/);
+
+  // 每条标注只在相应主体入画时可读。两版共用动作和时钟，只换取景。
+  const beats = [[166,'小手','再试'],[178,'大手','减速'],[196,'大手','接触前停住'],
+    [212,'大手','松指'],[218,'大手','撤回'],[252,'大手','落膝'],[268,'肩','承重']];
+  const original = cut.flatMap(s=>Array.from({length:s.duration_sec*24},()=>s.id));
+  const insert = original.slice();
+  insert.splice(196,24,...Array(24).fill('鞋带特写'));
+  assert.equal(insert.length,432);
+  assert.deepEqual(insert.slice(0,196),original.slice(0,196));
+  assert.deepEqual(insert.slice(220),original.slice(220));
+  const visible = {S03:['小手','大手','鞋带','肩'],鞋带特写:['鞋带']};
+  const seen = timeline => beats.filter(([f,subject])=>visible[timeline[f]].includes(subject)).map(b=>b[2]);
+  assert.deepEqual(seen(original),['再试','减速','接触前停住','松指','撤回','落膝','承重']);
+  assert.deepEqual(seen(original).filter(x=>!seen(insert).includes(x)),['接触前停住','松指','撤回']);
+  const showsResult = list => list.some(s=>s.title.includes('自己拉紧'));
+  assert.ok(showsResult(cut));
+  assert.equal(showsResult(cut.filter(s=>s.id!=='S04')),false);
 });

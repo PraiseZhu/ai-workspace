@@ -168,18 +168,16 @@ export function reviewDelivery(events, decision) {
 }
 
 // 复判、同步比较和完工检查必须使用任务首行指定的同一张 PR。
-export function downstreamTarget(gh, ref) {
+export function downstreamTarget(gh, ref, pullReader = gh) {
   const { repo } = parseIssueRef(ref);
   const task = gh(['api', `repos/${repo}/issues/${parseIssueRef(ref).number}`]);
   const header = String(task.body ?? '').trim().split(/\r?\n/)[0];
   const targetRepo = /^>\s*.*?\bPR\s+在\s+`?([\w.-]+\/[\w.-]+)`?(?=$|[\s，,。；;）)·])/i.exec(header)?.[1] ?? repo;
-  const targetOwner = targetRepo.split('/')[0];
-  const reader = targetOwner.toLowerCase() === repo.split('/')[0].toLowerCase()
-    ? gh : ghRunner(null, { owner: targetOwner });
-  return {targetRepo, reader};
+  const external = targetRepo.split('/')[0].toLowerCase() !== repo.split('/')[0].toLowerCase();
+  return { targetRepo, reader: external ? pullReader : gh, external };
 }
 
-export function emit({ gh, checks = gh, type, itemRef, blocker, pr = null, head = null, session = null, title = null, note = null, route = null, drafts = undefined, resolves = null, doneHead = null, now = nowIso() }) {
+export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker, pr = null, head = null, session = null, title = null, note = null, route = null, drafts = undefined, resolves = null, doneHead = null, now = nowIso() }) {
   if (!EVENT_TYPES.includes(type)) reject(`--type 只能是 ${EVENT_TYPES.join(' / ')}（当前：${type ?? '空'}）`);
   const { repo, ref: inputRef } = parseIssueRef(itemRef);
   let ref = inputRef;
@@ -197,7 +195,7 @@ export function emit({ gh, checks = gh, type, itemRef, blocker, pr = null, head 
   let downstream;
   if (type === 'upstream_review' && text.startsWith('要改：')) {
     if (!Number.isInteger(pr) || pr < 1) reject('要求修改须带 --pr 下游 PR 号');
-    const { targetRepo, reader } = downstreamTarget(gh, ref);
+    const { targetRepo, reader } = downstreamTarget(gh, ref, pullReader);
     const target = reader(['api', `repos/${targetRepo}/pulls/${pr}`]);
     downstream = target?.head?.sha;
     if (!SHA_RE.test(downstream ?? '') || !target.body?.split(/\r?\n/).some(line => line.trim() === '任务 issue：' + ref)) reject('无法绑定下游提交');
@@ -218,10 +216,11 @@ export function emit({ gh, checks = gh, type, itemRef, blocker, pr = null, head 
     reject('自查须按 self-check.md 写四行：类别|文件:行号|具体结论');
   }
   if (['self_check', 'prereview', 'verdict_pass'].includes(type)) {
-    const current = () => gh(['api', `repos/${repo}/pulls/${pr}`])?.head?.sha;
+    const { targetRepo, reader, external } = downstreamTarget(gh, ref, pullReader);
+    const current = () => reader(['api', `repos/${targetRepo}/pulls/${pr}`])?.head?.sha;
     if (current() !== head) reject('PR head 已变，请对当前提交重做');
-    if (type !== 'self_check') {
-      const ci = ciAllVerdict(checks, repo, pr);
+    if (type !== 'self_check' || external) {
+      const ci = ciAllVerdict(checks, targetRepo, pr);
       if (!ci.ok) reject(`CI 未通过，不登记审查或 e2e：${ci.detail}`);
       if (current() !== head) reject('检查期间 PR head 已变，请重新派审查和 e2e');
     }
@@ -256,7 +255,7 @@ export function emit({ gh, checks = gh, type, itemRef, blocker, pr = null, head 
     if (doneHead) {
       if (!delivery.received || delivery.id !== text || !assignment?.id) reject('先签收当前通知再登记完工');
       if (decision.note.startsWith('要改：') && (decision.pr !== pr || decision.downstream === doneHead)) reject('要求修改后须提交新版本');
-      const { targetRepo, reader } = downstreamTarget(gh, ref);
+      const { targetRepo, reader } = downstreamTarget(gh, ref, pullReader);
       const pull = () => reader(['api', `repos/${targetRepo}/pulls/${pr}`]);
       const target = pull();
       const branch = target?.head?.ref;
@@ -311,12 +310,15 @@ export function list({ gh, itemRef }) {
 export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const [cmd] = args._;
-  const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, { owner: typeof args.owner === 'string' ? args.owner : undefined });
   const str = (k) => (typeof args[k] === 'string' ? args[k] : null);
   try {
+    const fixture = str('gh-fixture');
+    const gh = ghRunner(fixture, { owner: str('owner') ?? undefined });
     let out;
     if (cmd === 'emit') {
-      out = emit({ gh, checks: ghChecksRunner(str('gh-fixture')), type: str('type'), blocker: args.blocker, itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), doneHead: str('done-head'), now: str('now') ?? nowIso() });
+      const issueOwner = parseIssueRef(args.item).repo.split('/')[0];
+      const pullReader = ghRunner(fixture, { owner: issueOwner, externalPullReads: true });
+      out = emit({ gh, pullReader, checks: ghChecksRunner(fixture, issueOwner), type: str('type'), blocker: args.blocker, itemRef: args.item, pr: args.pr === undefined ? null : Number(args.pr), head: str('head'), session: str('session'), title: str('title'), note: str('note'), resolves: str('resolves'), doneHead: str('done-head'), now: str('now') ?? nowIso() });
     } else if (cmd === 'list') out = list({ gh, itemRef: args.item });
     else reject(`子命令只能是 emit / list（当前：${cmd ?? '空'}）`);
     process.stdout.write(`${JSON.stringify(out)}\n`);

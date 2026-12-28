@@ -233,6 +233,21 @@
       "output_profile": "none",
       "fallback": "legacy",
       "feedback_policy": "none"
+    },
+    {
+      "task": "video-method",
+      "stage": "video",
+      "allowed_role": [
+        "coordinator",
+        "advisor",
+        "creator"
+      ],
+      "read_sets": [
+        "method"
+      ],
+      "output_profile": "advice",
+      "fallback": "legacy",
+      "feedback_policy": "none"
     }
   ]
 }

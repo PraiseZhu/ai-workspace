@@ -282,7 +282,7 @@ function makeFixture252(opts = {}) {
   return { fixture, payload, root, prRef };
 }
 
-function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', stateDir, localValues, extraArgs = [] } = {}) {
+function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', stateDir, localValues, nodeArgs = [], extraArgs = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'handoff-252-'));
   try {
     const fixturePath = join(dir, 'gh.json');
@@ -293,7 +293,7 @@ function runPostCli(fixture, payload, { root = 'acme/app#10', round = '1', state
     writeFileSync(jsonPath, JSON.stringify(payload));
     const res = spawnSync(
       process.execPath,
-      [SCRIPT_PATH, 'post', '--root', root, '--round', String(round), '--json', jsonPath, '--gh-fixture', fixturePath, ...extraArgs],
+      [...nodeArgs, SCRIPT_PATH, 'post', '--root', root, '--round', String(round), '--json', jsonPath, '--gh-fixture', fixturePath, ...extraArgs],
       { encoding: 'utf8', env: { ...process.env, AI_WORKSPACE_LOCAL_VALUES: config, APPROVE_EXEC_STATE_DIR: stateDir ?? dir } },
     );
     return { ...res, fixtureAfter: JSON.parse(readFileSync(fixturePath, 'utf8')) };
@@ -1174,4 +1174,43 @@ test('#745 重放交接只展示基准和差异指纹，不传原件与内部路
   assert.equal(render(), body);
   row.record.facts = [];
   assert.notEqual(render(), body);
+});
+
+test('#869 post 用任务仓身份配置外仓 PR 只读查询，交接写回根任务', () => {
+  const { fixture, payload, root } = makeFixture252({ closeout: makeCloseout252('makecindy/cindy#5') });
+  payload.check.rows[0].pr_repo = 'makecindy/cindy';
+  fixture['api repos/makecindy/cindy/pulls/5'] = fixture['api repos/acme/app/pulls/5'];
+  delete fixture['api repos/acme/app/pulls/5'];
+  // 文件夹具不做身份选择，另在 CLI 创建读取器时检查传入的选项。
+  const preload = `
+    import { registerHooks } from 'node:module';
+    globalThis.checkedRead = (gh, opts, args) => {
+      const upstream = args[1] === 'repos/makecindy/cindy/pulls/5';
+      if (upstream ? !(opts?.externalPullReads && opts.owner === 'acme') : opts?.externalPullReads)
+        throw Error('任务仓与外仓读取器混用');
+      return gh(args);
+    };
+    registerHooks({ resolve(spec, context, next) {
+      if (spec !== './lib/github.mjs' || !context.parentURL.endsWith('/render-acceptance-handoff.mjs'))
+        return next(spec, context);
+      const source = JSON.stringify(next(spec, context).url);
+      const wrapper = 'export * from ' + source + '; import {ghRunner as run} from ' + source +
+        '; export function ghRunner(file, opts) { const gh = run(file, opts); return Object.assign(args => globalThis.checkedRead(gh, opts, args), gh); }';
+      return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(wrapper) };
+    } });
+  `;
+  fixture['api repos/acme/app/issues/10/sub_issues?per_page=100'] = [{ number: 11 }];
+  for (const source of ['makecindy/cindy', 'acme/fork']) {
+    const pull = fixture['api repos/makecindy/cindy/pulls/5'];
+    pull.head = { sha: HEAD_252, ref: 'fix/topic', repo: { full_name: source } };
+    pull.base = { ref: 'main', repo: { full_name: 'makecindy/cindy', default_branch: 'main' } };
+    const res = runPostCli(fixture, payload, { root, nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.match(out.message, /acme\/app\/issues\/10.*#issuecomment-/);
+    assert.equal(out.remote_branches[0].status, 'external_repo');
+    assert.equal(out.remote_branches[0].deleted, false);
+    const posted = res.fixtureAfter['api repos/acme/app/issues/10/comments?per_page=100&page=1'].at(-1);
+    assert.match(posted.body, /远端分支 fix\/topic：.*未删/);
+  }
 });

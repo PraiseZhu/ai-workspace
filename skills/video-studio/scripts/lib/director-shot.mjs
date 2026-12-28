@@ -6,6 +6,8 @@ import { sha256Json, readShots, findShot } from './film.mjs';
 import { VsError } from './paths.mjs';
 
 export const baseDigest = sha256Json;
+const blindQuestions = ['先以正常速度观看同版带声片','复述看到和听到的经过',
+  '定位第一处偏差，记录帧号与所见'];
 const methods = {
   精确分镜: '按画面位置核对起止构图',
   节拍: '按节拍依次标出转折',
@@ -78,15 +80,14 @@ export function buildShot({ base, draft, direction, capability, decline = false 
     ...(context.refs?.length && host.role === 'creator' ? { refs:context.refs } : {}),
     constraints:direction.constraints, strategy:methods[method], ...(supplement ? { supplement } : {}),
     ...(base.mode === 'C' ? { camera:base.camera } : {}) };
-  const questions = ['先以正常速度观看同版带声片','复述看到和听到的经过',
-    '定位第一处偏差，记录帧号与所见',...must.map(x => '是否做到：'+x),...avoid.map(x => '是否避免：'+x)];
+  const questions = [...blindQuestions,...must.map(x => '是否做到：'+x),...avoid.map(x => '是否避免：'+x)];
   return structuredClone({ status:missing.length ? 'needs_evidence' : 'draft', missing, version,
     director:{ direction, intent, lock, make, review:{ shot,version,goal,questions },
       settlement:{ shot,revision,version } } });
 }
 
 export function handoff(pkg, role, { original, first, advice } = {}) {
-  const { intent,make,review } = pkg.director;
+  const { intent,make } = pkg.director;
   requireData(pkg.status === 'draft', '能力待核，仅留草稿');
   if (role === 'make') {
     // 建议由受信方按本版、当前接收人重新授权，不采信输入文件里的建议。
@@ -96,7 +97,9 @@ export function handoff(pkg, role, { original, first, advice } = {}) {
   requireData(original?.revision === intent.revision && original.version === pkg.version &&
     text(original.picture) && text(original.mix), '需要同版画面和混音');
   const source = { version:pkg.version,picture:original.picture,mix:original.mix };
-  if (role === 'qc' || role === 'qc-b') return { ...review, original:source };
+  // 旧包的 review 也含导演目标和逐条答案，只向盲验交接中性问题。
+  if (role === 'qc' || role === 'qc-b')
+    return { shot:intent.shot, version:pkg.version, goal:'按原速独立复述所见所闻', questions:[...blindQuestions], original:source };
   requireData(role === 'repair' && first?.version === pkg.version && Number.isSafeInteger(first.frame) &&
     first.frame >= 0 && text(first.observed), '返修需要同版首偏差');
   return { original:source, first:{ frame:first.frame,observed:first.observed } };
