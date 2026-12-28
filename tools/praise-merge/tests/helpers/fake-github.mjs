@@ -57,6 +57,15 @@ export function createFakeGitHub(world) {
     }
     if (method === 'POST' && pathname === '/graphql') {
       const { owner, name, number } = body.variables
+      if (body.query.includes('checkSuites(')) {
+        const { sha, cursor } = body.variables
+        const suites = world.repos[`${owner}/${name}`.toLowerCase()].suites[sha]
+        const start = Number(cursor)
+        const end = start + 100
+        const pageInfo = { hasNextPage: end < suites.length, endCursor: String(end) }
+        const checkSuites = { totalCount: suites.length, nodes: suites.slice(start, end), pageInfo }
+        return reply(200, { data: { repository: { object: { checkSuites } } } })
+      }
       const threads = world.repos[`${owner}/${name}`.toLowerCase()]?.threads?.[number] ?? []
       return reply(200, { data: { repository: { pullRequest: { reviewThreads: { totalCount: threads.length, nodes: threads } } } } })
     }
@@ -84,12 +93,21 @@ export function createFakeGitHub(world) {
       return reply(200, { sha: repo.mergeSha ?? 'm'.repeat(40), merged: true })
     }
     if ((r = rest.match(/^\/pulls\/(\d+)\/update-branch$/)) && method === 'PUT') return reply(202, { message: 'Updating pull request branch.' })
+    const pageOf = (field, all) => {
+      const size = Math.min(Number(searchParams.get('per_page') ?? 30), 100)
+      const start = (Number(searchParams.get('page') ?? 1) - 1) * size
+      return reply(200, { total_count: all.length, [field]: all.slice(start, Math.min(start + size, 1000)) })
+    }
+    if (method === 'GET' && rest === '/actions/runs') {
+      const runs = repo.workflows[searchParams.get('head_sha')]
+      const event = searchParams.get('event')
+      return pageOf('workflow_runs', runs.filter((wr) => !event || wr.event === event))
+    }
+    if ((r = rest.match(/^\/check-suites\/(\d+)\/check-runs$/)) && method === 'GET') {
+      return pageOf('check_runs', Object.values(repo.checks).flat().filter((run) => run.check_suite.id === Number(r[1])))
+    }
     if ((r = rest.match(/^\/commits\/([^/]+)\/check-runs$/)) && method === 'GET') {
-      // 和 GitHub 一样分页（per_page 最多 100），带 total_count
-      const all = repo.checks?.[r[1]] ?? []
-      const perPage = Math.min(Number(searchParams.get('per_page') ?? 30), 100)
-      const page = Number(searchParams.get('page') ?? 1)
-      return reply(200, { total_count: all.length, check_runs: all.slice((page - 1) * perPage, page * perPage) })
+      return pageOf('check_runs', repo.checks?.[r[1]] ?? [])
     }
     // world.statuses[sha] 是这个提交上写过的全部 status（逐条列表接口的形状，带 creator）
     if ((r = rest.match(/^\/commits\/([^/]+)\/status$/)) && method === 'GET') {

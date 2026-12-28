@@ -6,6 +6,10 @@ import { isBuildNotifyEvent } from '../scripts/cindy-tick.mjs'
 import { isMainResume } from '../src/group-notice.mjs'
 import { makeMivoEnv, makeMivoWorld, makeIntegrationWorld, seedMivoItem, greenBranchChecks, MIVO, MIVO_MAIN, MIVO_HEAD, MIVO_INT, MIVO_INT_SHA } from './helpers/fake-mivo.mjs'
 
+import { createFakeGitHub, HEAD, REPO } from './helpers/fake-github.mjs'
+import { createClient } from '../src/github.mjs'
+import { toCheckVerdict } from '../src/lanes/mivo.mjs'
+
 const tick = (env) => runTick({ ...env, now: Date.now() })
 const item = (env, n = 1) => env.store.loadQueue().items.find((it) => it.number === n)
 const lane = (env) => env.store.loadLanes()[MIVO]
@@ -312,4 +316,98 @@ test('main 报红后换提交再等超过 30 分钟，恢复只报群和 BUILD �
   const events = [...await eventsAt(33), ...await eventsAt(34)]
   assert.equal(events.filter(isMainResume).length, 1)
   assert.equal(events.filter(isBuildNotifyEvent).length, 1)
+})
+
+function busyCommit(count = 1011) {
+  const app = { id: 15368, slug: 'github-actions' }
+  const runs = []
+  const checks = []
+  const suites = []
+  function add(event, status = 'completed', conclusion = 'success', writer = app) {
+    const id = suites.length + 1
+    if (event) runs.push({ id, check_suite_id: id, event, name: 'Push on main' })
+    suites.push({ databaseId: id, app: writer, workflowRun: event ? { event } : null, checkRuns: { totalCount: 1 } })
+    checks.push({ ...run(id, 'job-' + id, status, conclusion), app: writer, check_suite: { id } })
+  }
+  for (let i = 0; i < count; i++) add(['schedule', 'workflow_run', 'issues', 'workflow_dispatch'][i % 4], 'completed', 'failure')
+  for (const event of ['push', 'push', 'push', 'dynamic', 'dynamic']) add(event)
+  const repo = { workflows: { [HEAD]: runs }, checks: { [HEAD]: checks }, suites: { [HEAD]: suites } }
+  const fake = createFakeGitHub({ repos: { [REPO]: repo } })
+  const client = createClient({ getToken: async () => 'fake', fetchImpl: fake.fetchImpl })
+  return { add, fake, client, runs, checks, suites, verdict: () => toCheckVerdict({ client, repo: REPO, sha: HEAD }) }
+}
+
+test('#876 SC1 1016 次运行，只取 3 次 push 和 2 次 dynamic 的检查', async () => {
+  const busy = busyCommit()
+  busy.checks.splice(0, 360)
+  for (const suite of busy.suites.slice(0, 360)) suite.checkRuns.totalCount = 0
+  const v = await busy.verdict()
+  assert.equal(v.readError, null)
+  assert.deepEqual([v.failed, v.unfinished, v.unknown, v.empty], [[], [], [], false])
+  assert.equal(v.greenNames.size, 5)
+  assert.deepEqual(busy.fake.calls.filter((c) => c.query.event).map((c) => c.query.event), ['push', 'dynamic'])
+  assert.deepEqual(busy.fake.writes(), [])
+})
+
+test('#876 SC2 检查与套件均超过千条，工作流不足千条，末页 push 仍全绿', async () => {
+  const busy = busyCommit(997)
+  // 一个工作流可以生成多个检查；另有空套件。
+  busy.runs.splice(0, 6)
+  for (const suite of busy.suites.slice(0, 6)) {
+    suite.workflowRun = null
+    suite.checkRuns.totalCount = 0
+  }
+  for (const check of busy.checks.slice(0, 6)) check.check_suite.id = 7
+  busy.suites[6].checkRuns.totalCount = 7
+  const v = await busy.verdict()
+  assert.equal(v.readError, null)
+  assert.equal(v.greenNames.size, 5)
+  assert.deepEqual([v.failed, v.unfinished, v.unknown], [[], [], []])
+})
+
+for (const [kind, args] of [
+  ['failed', ['push', 'completed', 'failure']],
+  ['unfinished', ['push', 'in_progress', null]],
+  ['unknown', [null]],
+  ['failed', [null, 'completed', 'failure', { id: 7, slug: 'external' }]],
+]) {
+  test(`#876 SC3 ${args[0] ?? args[3]?.slug ?? '来源不明'} 的 ${kind} 不漏判`, async () => {
+    const busy = busyCommit()
+    busy.add(...args)
+    const v = await busy.verdict()
+    assert.equal(v.readError, null)
+    assert.equal(v[kind].length, 1)
+    assert.match(v[kind][0], /^job-1017=/)
+  })
+}
+
+for (const event of ['push', 'dynamic']) {
+  test(`#876 SC3 ${event} 自身超过千条，读不全时仍暂停`, async () => {
+    const busy = busyCommit(0)
+    for (let i = 0; i < 1000; i++) busy.add(event)
+    assert.match((await busy.verdict()).readError, /workflow run 读不全/)
+  })
+}
+
+test('#876 非推送 dynamic 的失败不算，第三方检查列表读不全仍报错', async () => {
+  const busy = busyCommit()
+  busy.add('dynamic', 'completed', 'failure')
+  busy.runs.at(-1).name = 'Scheduled scan'
+  const v = await busy.verdict()
+  assert.equal(v.readError, null)
+  assert.deepEqual(v.failed, [])
+  busy.add(null, 'completed', 'failure', { id: 7, slug: 'external' })
+  busy.checks.pop()
+  assert.match((await busy.verdict()).readError, /检查缺失/)
+})
+
+test('#876 末页缺少套件时不允许拿部分结果判绿', async () => {
+  const busy = busyCommit()
+  const graphql = busy.client.graphql
+  busy.client.graphql = async (...args) => {
+    const data = await graphql(...args)
+    data.repository.object.checkSuites.totalCount++
+    return data
+  }
+  assert.match((await busy.verdict()).readError, /check suite 读不全/)
 })
