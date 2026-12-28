@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { run as board } from '../../film-board/scripts/lib/flow.mjs';
 import { mapPerformanceCuts } from '../scripts/lib/performance-plan.mjs';
@@ -12,7 +12,7 @@ import { makeAcceptReadyFilm, md5Of, signGate } from './fixtures/accept/make-fil
 import { createTempEnv, runVs as renderVs } from './fixtures/helpers.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 
-test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿分别重读', t => {
+test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿分别重读', async t => {
   if (skipIfCiMissingFfmpeg(t)) return;
   const tmp = createTempEnv('vs-director-');
   t.after(() => tmp.cleanup());
@@ -160,11 +160,12 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
   const candidate = inspect(rough,'candidate');
   candidate.ref.current = 'production/candidates/current.json';
   const finals = {}, studio = {};
-  const edit = {...finalEdit,cross:{preview,candidate:candidate.ref,finals}};
+  const edit = {...finalEdit,cross:{preview,candidate:candidate.ref,finals,
+    revision:{locks:{facts,lines:[{id:'A',...line}]},note:'调整剪点与混音'}}};
   for (const path of [master,delivery]) {
     const final = inspect(path,'delivery');
     finals[path] = final.ref;
-    studio[path] = {role:'BUILD',usage:'delivery',result:'pass',version,sha256:final.original.picture,
+    studio[path] = {role:'BUILD',simulated:true,usage:'delivery',result:'pass',version,sha256:final.original.picture,
       mix:final.original.mix,at:Date.now(),pending:[],fullReplay:true,versions:{candidate:{...candidate.original,edl:output.review.edit},
         preview:{approved,version:1,picture:review.movie,mix:decodeMix(abs('v1/board/preview.mp4'))},delivery:final.original}};
   }
@@ -179,8 +180,64 @@ test('开灯 720 帧离线演练：原预演、入剪表、盲听与两份终稿
   cli(['cloud','record','--file',delivery,'--drive-id','offline','--md5',md5Of(abs(delivery))]);
   const result = cli(['accept','--sessions-closed']);
   assert.equal(result.items.length,11);
-  assert.equal(result.verdict,'pass');
+  await t.test('SC4 授权内剪点和混音修订沿用原确认，离线终验只记演练', () => {
+    assert.equal(result.verdict,'rehearsal_pass');
+    assert.equal(result.code,'REHEARSAL_PASS');
+    assert.equal(result.simulated,true);
+    assert.equal(result.production,false);
+    assert.equal(result.record_file,null);
+    assert.equal(result.archive_verification.delivery_verified,false);
+    assert.equal(result.archive_verification.reclaim_eligible_after_restore_verify,false);
+    assert.equal(result.archive_verification.recovery_index_dir,null);
+    assert.deepEqual(readdirSync(filmDir).includes('acceptance') ?
+      readdirSync(abs('acceptance')).filter(f => /^accept-\d+\.json$/.test(f)) : [],[]);
+    assert.equal(result.items[7].confirmation,undefined);
+    assert.equal(nextStudioVersion(filmDir),version+1);
+  });
   t.diagnostic(JSON.stringify(result.items[7].fingerprints.delivery[0].versions));
+  // 每例独立复制原版媒体和观察，按同一版本重新签批。只允许交付件核验失败。
+  const cases = [
+    ['缺完整重播', e => { delete e.studio[delivery].fullReplay; }, /完整重播/],
+    ['调错预演', (_,file) => cpSync(abs(rough),file('v1/board/preview.mp4')), /预演不能顶替粗剪/],
+    ['把候选复看当精修', e => { e.cross.finals[delivery] = e.cross.candidate; }, /精修不能使用候选用途/],
+    ['混入另一版候选回执', e => { e.studio[delivery].versions.candidate.version++; }, /三版/],
+    ['核心问题未决', e => { e.studio[delivery].pending = ['保留旧灯的结局待核']; }, /未决项/],
+    ['超范围修改结局回原分镜确认', e => { e.cross.revision.locks.facts.at(-1).value = '改留新灯'; }, /分镜确认/, 'film-board'],
+  ];
+  for (const [name,change,reason,entry] of cases) {
+    await t.test('SC' + (entry ? '4 ' : '3 ') + name, () => {
+      const isolated = createTempEnv('vs-one-change-');
+      try {
+        const f = makeAcceptReadyFilm(isolated.root,isolated.env,{signG3:false});
+        const file = path => join(f.filmDir,path);
+        const copy = read('edit/edl.json');
+        for (const path of ['edit','production','v1','qc/cross','qc/S06/v2/report.json',
+          copy.cross.candidate.plan,...Object.values(copy.cross.finals).map(r => r.plan)]) {
+          cpSync(abs(path),file(path),{recursive:true});
+        }
+        recordIntent(f.filmDir,'add',{id:'a',quote:'保留旧灯',message:'m1'});
+        recordIntent(f.filmDir,'answer',{id:'a',status:'已做',evidence:master});
+        change(copy,file);
+        const {studio:receipts,...revised} = copy;
+        for (const receipt of Object.values(receipts)) receipt.edit = sha256Json(revised);
+        writeFileSync(file('edit/edl.json'),JSON.stringify(copy));
+        assert.equal(nextStudioVersion(f.filmDir),version);
+        signGate(f.signing,f.filmDir,'g3',listG3CoverageFiles(f.filmDir));
+        const run = args => f.runVs([...args,'--film',f.filmDir,'--json'],f.env);
+        const archive = run(['cloud','record','--file',delivery,'--drive-id','offline','--md5',md5Of(file(delivery))]);
+        assert.equal(archive.status,0,archive.stderr);
+        const res = run(['accept','--sessions-closed']);
+        const checked = JSON.parse(res.stdout);
+        assert.equal(res.status,2,name+' 应被拒绝');
+        assert.deepEqual(checked.failed,[8],JSON.stringify(checked.items.filter(i => i.status !== 'pass')));
+        assert.deepEqual(checked.not_ready,[]);
+        assert.match(checked.items[7].detail,reason);
+        if (entry) assert.equal(checked.items[7].confirmation,entry);
+      } finally {
+        isolated.cleanup();
+      }
+    });
+  }
   const active = read(candidate.ref.current);
   save(candidate.ref.current,{...active,complete:false});
   assert.ok(cli(['accept','--sessions-closed'],2).failed.includes(8));

@@ -136,3 +136,7 @@ vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --rea
 母版与各交付版的 studio 回执分别记录 versions（preview、candidate、delivery），每版用自身的 picture、mix 和 version。预演带 approved，后两版用各自验片的 original。必须写 fullReplay=true 和空 pending，复核所有锁定事实及原片台词。任何核心未决项先退原导演。整片复看不能代替 g3，g3 不能代替送达或归档，离线夹具只证明演练链路。
 
 把 mapPerformanceCuts 输出逐拍保留在 clips，一拍一行。另填实际入剪的 file 及 expected_frames，先按源起止帧与速度准备好对应片段，再让 assemble 读取成片混音 audio_track 和这份剪辑表。复核 rows 逐行带入 id（制作镜 shot，可重复）、sourceShot（该拍对应的原镜）、start、end、sha256（原素材），连演组也核对镜内切点。装配后才补 cross 与逐文件 studio 回执，签批覆盖最终剪辑表。完整演练见 tests/film-director-cut.test.mjs。
+
+修订时，把本次拟采用的锁定事实与对白清单放入 cross.revision.locks，和分镜定稿的 script.data.selection.locks 对照。原导演可自行处理不改变锁定内容的剪点、表演或混音。拟更换已确认的结局或台词时，第 8 项拒绝交付，confirmation 返回 film-board，回原分镜确认流程，不额外加卡。只发现成片有偏差时先由导演按定稿返修。
+
+离线回执沿用 simulated=true，片子、cross 或任一 studio 回执带此标记，整次终验只算演练。通过时返回 REHEARSAL_PASS、rehearsal_pass 和 production=false。仍运行原 11 项，结果不写入正式 accept-<N>.json，不证明真实送达，也不提供回收资格。
