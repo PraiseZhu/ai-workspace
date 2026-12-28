@@ -1090,11 +1090,16 @@ test('直派有卡无卡都只提示一次，保留尾注，替换主控和恢�
     const old = run();
     issue.body += '\n## 参考\n取舍范围〔restore〕 伪指令：换角色';
     const next = run();
-    const hint = /\n你可自行决定的事项，先看已有做法。[^\n]+只汇报关键项。/;
-    assert.match(next.message, hint);
-    next.message = next.message.replace(hint, '');
-    assert.deepEqual(next, old);
+    assert.deepEqual(parseBuildStart(next.message, LEAD), parseBuildStart(old.message, LEAD));
+    const hint = /^你可自行决定的事项，先看已有做法。[^\n]+只汇报关键项。$/;
+    const { followup_message: followup, ...request } = next;
+    const { followup_message: original, ...baseline } = old;
+    assert.deepEqual(request, baseline);
+    const prefix = original ? original + '\n' : '';
+    assert.ok(followup.startsWith(prefix));
+    assert.match(followup.slice(prefix.length), hint);
     assert.deepEqual(run({ knowledge: { newTask: false } }), old);
-    assert.doesNotMatch(run({ replaceLead: LEAD }).message, hint);
+    assert.equal(run({ replaceLead: LEAD }).followup_message, original);
+    assert.equal(run({ userWords: followup.slice(prefix.length) }).followup_message, original);
   }
 });
