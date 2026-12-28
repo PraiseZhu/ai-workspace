@@ -944,7 +944,24 @@ export function postHandoff({ knowledgeFile, gh, pullReader = gh, rootRef, round
   if (hasRemoteBranchRefs) {
     assertMergedEntriesBelongToRoot({ gh, root, charter, merged: preflight.merged, end: directHistoryEnd(comments, authors) });
   }
-  const remoteBranches = cleanupMergedRemoteBranches({ gh, merged: preflight.merged, deleteRef });
+  // post 对外仓仅核对 PR。即使源分支就在上游仓，也不查询或清理该分支。
+  const rootOwner = root.repo.split('/')[0].toLowerCase();
+  const local = [];
+  const external = [];
+  for (const entry of preflight.merged) {
+    const { repo } = parseIssueRef(entry.ref);
+    if (repo.split('/')[0].toLowerCase() === rootOwner) {
+      local.push(entry);
+      continue;
+    }
+    const branch = entry.pull?.head?.ref?.trim();
+    if (branch) external.push({
+      pr: entry.ref, branch, merged_head: entry.head, status: 'external_repo',
+      action: 'none', deleted: false, verified_absent: false, deletable: false,
+      exists_before: null, exists_after: null, reason: '外仓 PR 仅核对合并提交，未查询分支',
+    });
+  }
+  const remoteBranches = [...cleanupMergedRemoteBranches({ gh, merged: local, deleteRef }), ...external];
   const failedDeletes = remoteBranches.filter((b) => b.status === 'delete_failed');
   if (failedDeletes.length > 0) {
     throw new Error(`远端分支删除后回查仍在，未发交接评论：${failedDeletes.map((b) => `${b.pr} (${b.branch})`).join('、')}`);

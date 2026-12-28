@@ -1199,7 +1199,18 @@ test('#869 post 用任务仓身份配置外仓 PR 只读查询，交接写回根
       return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(wrapper) };
     } });
   `;
-  const res = runPostCli(fixture, payload, { root, nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] });
-  assert.equal(res.status, 0, res.stderr);
-  assert.match(JSON.parse(res.stdout).message, /acme\/app\/issues\/10.*#issuecomment-/);
+  fixture['api repos/acme/app/issues/10/sub_issues?per_page=100'] = [{ number: 11 }];
+  for (const source of ['makecindy/cindy', 'acme/fork']) {
+    const pull = fixture['api repos/makecindy/cindy/pulls/5'];
+    pull.head = { sha: HEAD_252, ref: 'fix/topic', repo: { full_name: source } };
+    pull.base = { ref: 'main', repo: { full_name: 'makecindy/cindy', default_branch: 'main' } };
+    const res = runPostCli(fixture, payload, { root, nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.match(out.message, /acme\/app\/issues\/10.*#issuecomment-/);
+    assert.equal(out.remote_branches[0].status, 'external_repo');
+    assert.equal(out.remote_branches[0].deleted, false);
+    const posted = res.fixtureAfter['api repos/acme/app/issues/10/comments?per_page=100&page=1'].at(-1);
+    assert.match(posted.body, /远端分支 fix\/topic：.*未删/);
+  }
 });
