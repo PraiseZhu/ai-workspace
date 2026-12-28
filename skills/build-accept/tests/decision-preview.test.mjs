@@ -45,3 +45,30 @@ test('完整候选限额按 UTF-8 计入元数据与省略数', () => {
   assert.equal(result.items.length + result.omitted, 20);
   assert.deepEqual(collect(entry('字'.repeat(900))).items, []);
 });
+
+test('同名键按任务隔离，单项后改不污染其余摘要，解析失败不吞其他 PR', () => {
+  const a = entry('〔save〕按版本\n  - 〔restore〕保留原稿');
+  const b = entry('〔save〕按时间', 4);
+  b.task = 'team/app#5';
+  b.pull.body = b.pull.body.replace('app#2', 'app#5');
+  const before = collect(a, b);
+  assert.equal(before.items.length, 3);
+  a.pull.body = a.pull.body.replace('按版本', '按序号');
+  const after = collect(a, b, entry('无\n~~~', 6));
+  assert.equal(after.state, 'partial');
+  assert.notEqual(after.items[0].bodyDigest, before.items[0].bodyDigest);
+  assert.deepEqual(after.items.slice(1), before.items.slice(1));
+});
+
+test('交付口径按可核根任务去重，静默、追问和未交付不计采纳', async () => {
+  const { readFileSync } = await import('node:fs');
+  const guide = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8').split('## 验收总 issue')[1].split('\n1. ')[0];
+  assert.match(guide, /每根合计选零至三项/);
+  assert.match(guide, /紧急事项立即走原通道/);
+  assert.match(guide, /原样回填、静默任务、签名卡不加内容或消息/);
+  assert.match(guide, /沉默与追问不计采纳/);
+  assert.match(guide, /撤销优先/);
+  const delivered = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+  const corrected = new Set([1, 1, 4].filter(root => delivered.has(root)));
+  assert.ok(guide.includes('计 ' + corrected.size + '/' + delivered.size));
+});

@@ -1,3 +1,4 @@
+// @ts-check
 import { createHash } from 'node:crypto';
 import { checkView, fitKnowledge, mergeEvidence } from '../../../approve-exec/scripts/lib/knowledge-core.mjs';
 
@@ -57,7 +58,9 @@ export function extractChoices(body) {
   try { return parse(visibleLines(body)); } catch { return []; }
 }
 
-export function collectChoices(entries, { repo, audience, authors } = {}) {
+/** @param {{ repo?: string, audience?: string, authors?: Set<string> }} [context] */
+export function collectChoices(entries, context = {}) {
+  const { repo, audience, authors } = context;
   const candidates = [];
   let partial = false;
   for (const { pr, task, head, pull, view } of entries) {
