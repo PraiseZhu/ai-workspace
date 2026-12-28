@@ -120,3 +120,9 @@ vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --rea
 再次核对最新输入设备未变。草稿卡由主控发，成片卡由 BUILD 发。两者都必须在原私聊原样发出 `deliver prepare` 返回的 `cindy_ui` 字符串内容（含起止围栏），禁止回落成纯文字按钮行。发完回读已发消息，确认有「通过」「要改」两个 `button` 节点，逐个核对 `props.send` 与对应 `card.buttons` 的 `send` 原文完全一致，才算发卡成功。无法回读、缺按钮或文字不符都要停止并说明原因。
 
 手机只送压缩版，电脑还将 original 复制到 target.device 的本人目录，禁止换设备。收件侧读回 SHA-256，保存 ok、device、user、sha256 和电脑 original_sha256，运行 `vs.mjs deliver verify <计划.json> <回执.json>`。失败说明原因，仅在同一私聊提供可播放的压缩版，不能记送达。
+
+## 实际交付件的同版回读
+
+基础 assemble 只铺配乐。先逐件播放母版和每份压缩件，核对声音、剪辑、混音与导出效果。BUILD 在关卡 3 签批前把各自的内容终检记录放入 `edit/edl.json` 的 `studio` 对象，以片内相对路径为键（如 `edit/master.mov`、`edit/delivery.mp4`）。每条记录使用 role 为 BUILD、usage 为 delivery、result 为 pass、version 为本次 g3 版本、at 为终检毫秒时间戳、sha256 为该文件摘要、edit 为去掉 studio 后剪辑表的 `sha256Json`、mix 为对该文件调用 `decodeMix` 得到的 PCM 摘要。须来自审过的版本，不能在终验时从待验件补填。
+
+原第 8 项核对签批覆盖、实际文件和剪辑版本，逐件解码比对，缺轨、解码失败、换混音或错版须回到对应导出或复核步骤。摘要仅验证与所看版本相同，不能判断听感或把有意静默判成故障。仅有镜号索引、没有 studio 的旧片沿用原检查，不声称已做混音回读。11 项及 g3 签批不减。内容通过后仍要逐项核对送达卡、本人回复、批准和独立的归档回读，模拟回执不能证明真实送达。
