@@ -1,13 +1,14 @@
-import { assembleFilm, previewSegment } from '../lib/assemble.mjs';
+import { assembleCandidate, assembleFilm, previewSegment } from '../lib/assemble.mjs';
 import { EXIT_CODES, VsError, parseCliArgs, expandHome } from '../lib/paths.mjs';
 import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
 export const summary = '按剪辑表拼接 ProRes 422 HQ 母版与 H.264 交付版（只用配乐轨，按契约裁帧）';
 export const usage =
+  'vs.mjs assemble --film <目录> --candidate <片内计划.json> [--json]\n' +
   'vs.mjs assemble [--film <目录>] [--edl <剪辑表.json>] [--audio <配乐>] [--master <母版.mov>] [--delivery <交付版.mp4>] [--master-only] [--overwrite] [--transitions-dir <目录>] [--thresholds <配置>] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]\n' +
   'vs.mjs assemble --film <目录> --board <分镜目录> --segment <段号> [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]';
 
-const VALUE_FLAGS = ['film', 'edl', 'audio', 'master', 'delivery', 'transitions-dir', 'thresholds', 'board', 'segment', 'storage-policy', 'est-gb', 'est-bytes', 'min-free-gb', 'min-free-bytes'];
+const VALUE_FLAGS = ['candidate', 'film', 'edl', 'audio', 'master', 'delivery', 'transitions-dir', 'thresholds', 'board', 'segment', 'storage-policy', 'est-gb', 'est-bytes', 'min-free-gb', 'min-free-bytes'];
 
 export async function run(argv, ctx = {}) {
   const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help', 'master-only', 'overwrite'] });
@@ -26,6 +27,12 @@ export async function run(argv, ctx = {}) {
 
   const env = ctx.env || process.env;
   const storage = storageOptionsFromFlags(flags, env);
+  if (flags.candidate) {
+    const allowed = ['candidate', 'film', 'json', 'storage-policy', 'est-gb', 'est-bytes', 'min-free-gb', 'min-free-bytes'];
+    if (!flags.film || Object.keys(flags).some(k => !allowed.includes(k))) throw new VsError(2, 'INVALID_CANDIDATE', usage);
+    console.log(JSON.stringify(assembleCandidate(expandHome(flags.film, env), flags.candidate, storage)));
+    return EXIT_CODES.OK;
+  }
   if (flags.segment || flags.board) {
     if (!flags.film || !flags.board || !flags.segment) throw new VsError(2, 'INVALID_PREVIEW', usage);
     console.log(JSON.stringify(await previewSegment(expandHome(flags.film, env), expandHome(flags.board, env), flags.segment, { storage })));
