@@ -1,5 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { installBindings, source } from './lead-fixture.mjs';
+import { REPO, parentFixture } from './fixtures/issues/build.mjs';
 import { tmpdir } from 'node:os';
 import { classifyGhArgs, ownerRepo } from '../scripts/lib/gh-classify.mjs';
 
@@ -165,4 +171,53 @@ test('#201 SC3：完整 api.github.com URL 归一化为身份判定、App 路由
     ownerRepo(['api', 'https://api.github.com/user'], { env: {}, cwd: tmpdir() }),
     '',
   );
+});
+
+test('大仓的 classify 和 brief 读取同一份超过 1 MiB 的 Git 清单', async t => {
+  installBindings(t);
+  const scratch = fileURLToPath(new URL('../_tmp/', import.meta.url));
+  const dir = mkdtempSync(join(scratch, 'repo-files-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[key];
+  const git = (args, input) => execFileSync('git', args, { cwd: repo, env, input });
+  git(['init', '-q']);
+  // 只填索引，避免在磁盘创建两万个文件。
+  const blob = git(['hash-object', '-w', '--stdin'], '').toString().trim();
+  const rows = Array.from({ length: 20000 }, (_, i) =>
+    `100644 ${blob}\tsrc/${'a'.repeat(48)}/${i}.ts\n`);
+  git(['update-index', '--index-info'], rows.join(''));
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: repo, env, maxBuffer: 2 * 1024 * 1024 });
+  assert.ok(files.length > 1024 * 1024);
+
+  const fixture = join(dir, 'issues.json');
+  const capacity = join(dir, 'capacity.json');
+  writeFileSync(fixture, JSON.stringify(parentFixture()));
+  writeFileSync(capacity, JSON.stringify({
+    ok: true, m3max: { ok: true, freeMemPercent: 50, load1m: 4 }, m4pro: { ok: true, freeMemPercent: 60 },
+  }));
+  const cli = fileURLToPath(new URL('../scripts/batch.mjs', import.meta.url));
+  const run = (cmd, cwd, ...args) => spawnSync(process.execPath, [cli, cmd, '--item', REPO + '#11',
+    '--repo-dir', cwd, '--gh-fixture', fixture, ...args], { encoding: 'utf8', env });
+  await t.test('classify 返回执行类型', () => {
+    const result = run('classify', repo, '--repo', REPO);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).kind, '混合');
+  });
+  await t.test('brief 输出派单说明', () => {
+    const lead = JSON.stringify({ ok: true, session_id: 'L', current_route: {
+      ...source('cc'), harness: 'cc', model: 'claude-opus-5-5', provider_id: 'anthropic', effort: 'high',
+    } });
+    const result = run('brief', repo, '--root', REPO + '#10', '--project', repo, '--lead', 'L',
+      '--lead-digest', lead, '--lead-device', 'a'.repeat(64), '--headroom-fixture', capacity);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(JSON.parse(result.stdout).request.message, /任务 issue：acme\/app#11/);
+  });
+  await t.test('非仓库目录保留 Git 退出码', () => {
+    const result = run('classify', dir, '--repo', REPO);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /无法读取 --repo-dir .*git ls-files.*128/);
+  });
 });
