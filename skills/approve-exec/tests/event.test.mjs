@@ -29,6 +29,7 @@ function eventFixture() {
   return fixture;
 }
 const ARGS = {
+  waiting: { what: '等决定', until: '2026-11-21T10:00:00+08:00', evidence: 'reminder-11' },
   upstream_review: { head: HEAD, note: '不用改' },
   upstream_retry: { head: HEAD, note: toEventId({ type: 'upstream_review', ref: A, head: HEAD, note: '不用改' }) },
   upstream_ack: { session:'s11', head: HEAD, note: toEventId({ type: 'upstream_retry', ref: A, head: HEAD,
@@ -554,4 +555,28 @@ test('#869 上游 head 错误、检查失败或未完成均以 2 退出且不写
       assert.deepEqual(cli.comments, []);
     }
   }
+});
+
+test('#879 等待必须有事由、凭据和未来七天内的带时区时间，拒绝时不写评论', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'waiting-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'issue.json');
+  writeFileSync(fixture, JSON.stringify(eventFixture()));
+  const script = fileURLToPath(new URL('../scripts/event.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [script, ...args, '--item', A, '--gh-fixture', fixture], { encoding: 'utf8' });
+  const register = fields => run('emit', '--type', 'waiting', '--now', NOW,
+    ...Object.entries(fields).flatMap(([k, v]) => v == null ? [] : ['--' + k, v]));
+  const read = () => JSON.parse(run('list').stdout).events;
+  for (const bad of [{ what: null }, { until: null }, { evidence: null }, { what: ' ' },
+    { until: NOW }, { until: '2026-11-13T01:00Z' }, { until: '2026-11-15T02:00' },
+    { until: '2026-11-21T02:00:01Z' }]) {
+    assert.notEqual(register({ ...ARGS.waiting, ...bad }).status, 0);
+  }
+  assert.deepEqual(read(), []);
+  for (const until of [ARGS.waiting.until, ARGS.waiting.until, '2026-11-16T10:00Z']) {
+    const result = register({ ...ARGS.waiting, until });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(read().map(({ what, until, evidence }) => ({ what, until, evidence })),
+    [ARGS.waiting, { ...ARGS.waiting, until: '2026-11-16T10:00Z' }]);
 });
