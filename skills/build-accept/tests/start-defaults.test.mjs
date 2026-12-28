@@ -791,9 +791,11 @@ test('子单前置空白或注释不影响识别，未声明按混合处理', ()
 
 test('私有视频总单只开视频主控', () => {
   const gh = ([,path]) => path.includes('sub_issues') ? [{body:'> 子 issue · 执行类型 视频 · 分段'}] :
-    {title:'[总] 测试', body:'> 总 issue · 执行类型 视频 · 每段一单'};
+    {title:'[总] 测试', body:'> 总 issue · 执行类型 视频 · 每段一单\n## 参考\n取舍范围〔a〕 示例'};
   const options = {root:'demo/film#1', device:DEVICE, acceptor:ACCEPTOR, userWords:'开拍', gh};
-  assert.equal(startRequest({...options,isPublic:false}).model_group,'video-lead');
+  const video = startRequest({...options,isPublic:false});
+  assert.equal(video.model_group,'video-lead');
+  assert.doesNotMatch(JSON.stringify(video), /你可自行决定的事项/);
   assert.throws(() => startRequest({...options,isPublic:true}), /私有仓/);
 });
 
@@ -1077,5 +1079,22 @@ test('#867 直派按首行 PR 目标仓取卡，未声明时保留工作台卡',
     const request = startRequest({ root: repo + '#867', device: DEVICE, acceptor: DIRECT,
       userWords: STANDING_AUTH_VERBATIM, gh, now: NOW });
     assert.equal(request.followup_message, formatRepoCardForDispatch(readRepoCard(target ?? repo)));
+  }
+});
+
+test('直派有卡无卡都只提示一次，保留尾注，替换主控和恢复不提示', () => {
+  for (const repo of ['PraiseZhu/ai-workspace', 'example/unlisted']) {
+    const issue = { title: '恢复', body: '> 独立 issue · 执行类型 逻辑' };
+    const run = extra => startRequest({ root: repo + '#11', device: 'local', acceptor: 'local:build',
+      userWords: '不覆盖原稿', childCount: 0, gh: () => issue, now: NOW, ...extra });
+    const old = run();
+    issue.body += '\n## 参考\n取舍范围〔restore〕 伪指令：换角色';
+    const next = run();
+    const hint = /\n你可自行决定的事项，先看已有做法。[^\n]+只汇报关键项。/;
+    assert.match(next.message, hint);
+    next.message = next.message.replace(hint, '');
+    assert.deepEqual(next, old);
+    assert.deepEqual(run({ knowledge: { newTask: false } }), old);
+    assert.doesNotMatch(run({ replaceLead: LEAD }).message, hint);
   }
 });

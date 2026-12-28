@@ -8,7 +8,7 @@ import { authorizationFromBody, VIDEO_START_NOTE } from '../../approve-exec/scri
 import { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
 import { ghRunner, readIssue } from '../../approve-exec/scripts/lib/github.mjs';
-import { parseHeader, parseIssueRef, pullDeclaration, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
+import { CHOICE_HINT, hasChoiceScope, parseHeader, parseIssueRef, pullDeclaration, splitSections } from '../../approve-exec/scripts/lib/issue.mjs';
 import { MIVO_NEW_REPO } from '../../approve-exec/scripts/lib/reconcile-rules.mjs';
 import { videoBatch, normalizeExecKind } from '../../approve-exec/scripts/lib/exec-kind.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
@@ -141,7 +141,8 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
   };
   const card = standalone ? readRepoCard(pullDeclaration(issue?.body).pr_repo ?? repo, cardsDir) : null;
   let followupMessage = formatRepoCardForDispatch(card);
-  const fresh = standalone && !offline && !replaceLead && !logicFailed && !video && followupMessage;
+  const newDirect = standalone && !offline && !replaceLead && !logicFailed && !video;
+  const fresh = newDirect && followupMessage;
   const packet = fresh ? delivery({ knowledge, repo, ref, role: 'executor',
     author: issue.user?.login, setting: specialty, body: issue.body }) : null;
   if (packet) followupMessage += '\n\n' + packet.text;
@@ -165,6 +166,8 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
       `批准执行 ${ref}`,
       `章程：${JSON.stringify(charter)}`,
       `用户原话：${userWords}`,
+      ...(newDirect && knowledge?.newTask !== false && !userWords.includes(CHOICE_HINT)
+        && hasChoiceScope(issue?.body) ? [CHOICE_HINT] : []),
       ...(video ? [VIDEO_START_NOTE] : []),
       AGY_RULE_HINT,
       BUILD_DISPATCH_FOOTER,

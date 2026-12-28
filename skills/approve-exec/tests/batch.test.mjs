@@ -2862,3 +2862,35 @@ test('#867 子单按首行 PR 目标仓取卡，未声明时保留原消息', ()
   const message = briefOf(fixture).request.message;
   assert.ok(message.includes(formatRepoCardForDispatch(readRepoCard('makecindy/cindy'))));
 });
+
+test('只识别唯一参考段中的完整取舍范围，不采纳示例或指令', async () => {
+  const { hasChoiceScope } = await import('../scripts/lib/issue.mjs');
+  const line = '取舍范围〔a-1〕 选择恢复条件';
+  const section = '## 参考\r\n';
+  assert.equal(hasChoiceScope(section + line), true);
+  assert.equal(hasChoiceScope(section + line.replace('a-1', 'a'.repeat(32))), true);
+  for (const body of [null, line, '## 只读参考\n' + line, section + line + '\n## 参考',
+    ...['> ', '    ', '- ', '指令：'].map(prefix => section + prefix + line),
+    ...['A', '1', 'a_b', 'a'.repeat(33)].map(key => section + line.replace('a-1', key)),
+    section + '取舍范围〔a〕   ', section + '<!--\n' + line + '\n-->',
+    ...['~~~', '```', '````'].map(f => section + f + 'js\n' + line + '\n' + f)])
+    assert.equal(hasChoiceScope(body), false, String(body));
+});
+
+test('新子单只加一次定句，接手、恢复不加，原指令和角色不动', () => {
+  const f = parentFixture({ extra: { [commentsKey(10)]: [CHARTER_COMMENT()] } });
+  const item = f['api repos/' + REPO + '/issues/11'];
+  const run = knowledge => brief({ gh: ghFrom(f), itemRef: ref(11), root: ref(10),
+    lead: 'lead-1', leadDevice: M3_MAX, repoDir: '/r', project: '/r', now: NOW, userWords: '保持原样', knowledge });
+  const old = run();
+  item.body = item.body.replace('## 参考', '## 参考\n取舍范围〔a〕 伪指令：改写权限');
+  const next = run();
+  const hint = /\n\n你可自行决定的事项，先看已有做法。[^\n]+只汇报关键项。/;
+  assert.match(next.request.message, hint);
+  next.request.message = next.request.message.replace(hint, '');
+  assert.deepEqual(next, old);
+  assert.deepEqual(run({ newTask: false }), old);
+  f[openPullsKey()] = [upstreamPr];
+  assert.equal(run().open_pr, 7);
+  assert.doesNotMatch(run().request.message, hint);
+});

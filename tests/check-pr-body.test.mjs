@@ -610,3 +610,66 @@ else process.exit(2);
   assert.match(run(args,original).stderr,/--pr 须在线/);
   assert.match(run(args,task,'other').stderr,/来源仓或作者不符/);
 });
+
+test('通用草稿与模板的自主决定提示一致，目标模板保持原样', () => {
+  const line = /^- 写代码时自己定的：(.+)$/gm;
+  const hints = text => [...text.matchAll(line)].map(m => m[1]);
+  const generated = hints(generate());
+  assert.deepEqual(generated, hints(readFileSync('templates/task/pr-body.md', 'utf8')));
+  assert.equal(generated.length, 1);
+  assert.match(generated[0], /^<列出 issue 没写到的.*最多 3 条.*选择、影响和依据.*备选.*舍弃原因.*未试.*无/);
+  for (const value of [generated[0], '<列出 issue 没写到的默认值、兜底做法或取舍，最多 3 条，每条一句话写原因。没有写「无」>']) {
+    const file = save('hint.md', withAgentDecisions(value));
+    assert.equal(check('ready', file).status, 1);
+  }
+  for (const suffix of ['', '\n## 决定\n保留原稿']) {
+    const template = '## 说明\n自有格式' + suffix;
+    const made = spawnSync('bash', ['scripts/gates/make-pr-body.sh', issue, '--issue-file', issueFile,
+      '--repo-template', save('repo.md', template)], { encoding: 'utf8' });
+    assert.equal(made.status, 0, made.stderr);
+    assert.ok(made.stdout.includes(template));
+    assert.match(made.stdout, /### 验收对照/);
+    assert.deepEqual(hints(made.stdout), []);
+  }
+});
+
+test('刷新两次并重复 set 保留一次原决定和无关证据', () => {
+  for (const value of ['〔restore〕比较版本，保留两份。', '\n  - 按版本恢复。\n  - 时间回拨未试。']) {
+    const file = save('refresh-choice.md', withAgentDecisions(value));
+    let otherRow;
+    for (let i = 0; i < 2; i++) {
+      for (const args of [['make', issue, '--refresh', file], ['set', issue, file, 'SC1', '通过', '离线回放']]) {
+        const result = spawnSync('python3', ['scripts/gates/pr-body.py', ...args, '--issue-file', issueFile], { encoding: 'utf8' });
+        assert.equal(result.status, 0, result.stderr);
+        // 首次刷新补交接段会使示例证据待复测。set 必须保留刷新后的其他行。
+        otherRow ??= result.stdout.match(/^\| SC2 .*$/m)[0];
+        assert.ok(otherRow.includes('npm run test:unit -- filter-store'));
+        assert.ok(result.stdout.includes(otherRow));
+        writeFileSync(file, result.stdout);
+      }
+      const text = readFileSync(file, 'utf8');
+      assert.equal(text.split(value).length, 2);
+      assert.equal(text.split('离线回放').length, 2);
+      assert.match(text, /^\| SC1 .*\| 通过 \| 离线回放 \|$/m);
+    }
+  }
+});
+
+test('回放机械改动、已定稿、实际比较和未试建议，扩权仍须先停', () => {
+  const owner = readFileSync('skills/approve-exec/references/owner-protocol.md', 'utf8');
+  const target = readFileSync('skills/thread-to-pr/SKILL.md', 'utf8');
+  assert.match(owner, /另建链路须说明现有缺口、维护责任和成本/);
+  assert.match(owner, /扩权、付费、改 CI.*先停对应动作/);
+  assert.match(owner, /确实考虑过的最强备选和舍弃原因/);
+  assert.match(owner, /事后想到的仅作未试建议/);
+  assert.match(owner, /用户已定稿按原来源归属，机械改动在必填栏写无/);
+  assert.match(target, /目标仓模板优先.*没有合适位置就省略.*不另发评论/);
+  for (const [name, choice] of [
+    ['move', '无'], ['approved-design', '无'],
+    ['compare', '〔restore〕同一草稿回放，仅比较版本能保留未完成稿件，代价是保存版本号。'],
+    ['suggest', '事后建议，未试。可考虑另一种布局。'],
+  ]) {
+    const result = check('ready', save(name + '.md', withAgentDecisions(choice)));
+    assert.equal(result.status, 0, result.stderr);
+  }
+});

@@ -118,6 +118,32 @@ export function splitSections(body) {
   return sections;
 }
 
+export const CHOICE_HINT = '你可自行决定的事项，先看已有做法。遇到会改变用户体验、兼容性、可靠性或维护负担的选择，在现有草稿写选择、影响和实际考虑过的备选，未试注明。只汇报关键项。';
+
+// 保留行边界，避免注释把两段文字拼成标记。围栏内的标题和示例一起忽略。
+export function hasChoiceScope(body) {
+  if (typeof body !== 'string') return false;
+  let fence = null;
+  let comment = false;
+  const visible = body.split(/\r?\n/).filter(line => {
+    if (fence) {
+      if (fence.test(line)) fence = null;
+      return false;
+    }
+    const marker = !comment && line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (marker) {
+      fence = new RegExp('^ {0,3}' + marker[1][0] + '{' + marker[1].length + ',}\\s*$');
+      return false;
+    }
+    if (!comment && !line.includes('<!--')) return true;
+    for (const token of line.matchAll(/<!--|-->/g)) comment = token[0] === '<!--';
+    return false;
+  });
+  const refs = splitSections(visible.join('\n')).filter(s => s.heading === '参考');
+  return refs.length === 1 && refs[0].lines.some(line =>
+    /^取舍范围〔[a-z][a-z0-9-]{0,31}〕[ \t]+\S.*$/.test(line));
+}
+
 export function sectionText(sections, prefix) {
   const hit = sections.find((s) => s.heading.startsWith(prefix));
   return hit ? hit.lines.join('\n').trim() : null;
