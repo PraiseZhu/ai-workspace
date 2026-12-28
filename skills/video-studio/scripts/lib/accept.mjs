@@ -291,7 +291,7 @@ function itemSessions(sessionsClosed) {
 function hasVideoStream(file) {
   const probe = spawnSync('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file',
     '-select_streams', 'V', '-read_intervals', '%+#2', '-count_packets',
-    '-show_entries', 'stream=index,nb_read_packets:format=format_name',
+    '-show_entries', 'stream=index,nb_frames,nb_read_packets:format=format_name:format_tags=major_brand',
     '-show_error', '-of', 'json', file], { encoding: 'utf8' });
   if (probe.error) throw probe.error;
   if (probe.signal) throw new Error('交付件探测中断');
@@ -300,8 +300,11 @@ function hasVideoStream(file) {
   if (probe.status !== 0 || result.error || !Array.isArray(result.streams))
     throw new Error('无法探测交付件的视频流');
   // 图片容器也能装动画。只对已确认单帧的图片免检，不按帧数豁免短视频。
-  const image = /^(image2|image2pipe|[a-z0-9]+_pipe|gif|apng|ico)$/.test(result.format?.format_name);
-  return result.streams.some(stream => !image || Number(stream.nb_read_packets) !== 1);
+  // AVIF、HEIF 与 MP4 共用解封装器，从容器标识区分图片和单帧视频。
+  const image = /^(image2|image2pipe|[a-z0-9]+_pipe|gif|apng|ico)$/.test(result.format?.format_name) ||
+    /^(avif|avis|mif1|msf1|heic|heix|heim|heis|hevc|hevx|hevm|hevs)$/.test(result.format?.tags?.major_brand);
+  return result.streams.some(stream => !image || Number(stream.nb_read_packets) !== 1 ||
+    Number(stream.nb_frames) > 1);
 }
 
 function itemDeliverables(dir, film, g3) {

@@ -132,10 +132,19 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
       '-frames:v', String(frames), abs(path)]);
   }
   gif('delivery/poster.gif', 1);
+  // 64×64 黑色单帧，ffmpeg -f lavfi -i color=size=64x64 -frames:v 1 -c:v libsvtav1。
+  // 固定样本让没有 AV1 编码器的环境也能测试与 MP4 共用容器的静态图。
+  writeFileSync(abs('delivery/poster.avif'), Buffer.from(
+    'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAA' +
+    'AAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEA' +
+    'AAAdAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNw' +
+    'ZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lw' +
+    'bWEAAAAAAAAAAQABBAECgwQAAAAlbWRhdAoKAAAAAq//iV8gCDIPEACsAgUUIIEAAAMk/8yA', 'base64'));
   assert.equal(verify().items[7].status, 'pass');
   archive('delivery/notes.txt', 2);
   archive('delivery/sub.srt', 3);
   archive('delivery/poster.gif', 5);
+  archive('delivery/poster.avif', 6);
   assert.equal(verify().verdict, 'pass');
 
   const extra = 'delivery/final.ts';
@@ -155,6 +164,11 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
   gif('delivery/motion.gif', 2);
   assert.match(withExtra(extraMix).items[7].detail, /混音轨/);
   unlinkSync(abs('delivery/motion.gif'));
+  const short = 'delivery/one.mp4';
+  execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=64x64',
+    '-frames:v', '1', '-c:v', 'mpeg4', abs(short)]);
+  assert.match(withExtra(extraMix).items[7].detail, /混音轨/);
+  unlinkSync(abs(short));
   render(delivery, null);
   assert.match(withExtra(extraMix).items[7].detail, /混音轨/);
 });
