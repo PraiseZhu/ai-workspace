@@ -466,3 +466,42 @@ test('#852 blocked 只保留明确的类型，省略或误填仍以 0 退出并�
     assert.equal(event.blocker, blocker === 'other' ? undefined : blocker);
   }
 });
+
+test('#869 三种登记只核对首行指定的 PR，评论留在任务单', () => {
+  for (const type of ['self_check', 'prereview', 'verdict_pass']) {
+    for (const repo of ['makecindy/cindy', REPO]) {
+      const fixture = eventFixture();
+      fixture[`api repos/${REPO}/issues/11`].body = repo === REPO
+        ? '普通任务\n> PR 在 makecindy/cindy' : `> 独立 issue · PR 在 ${repo}`;
+      const pull = `api repos/${repo}/pulls/5`;
+      const ci = `pr checks 5 --repo ${repo} --json name,bucket`;
+      fixture[pull] = { head: { sha: HEAD } };
+      fixture[ci] = [{ name: 'unit', bucket: 'pass' }];
+      const calls = [];
+      const run = ghFrom(fixture);
+      const gh = Object.assign(args => {
+        calls.push(args.join(' '));
+        return run(args);
+      }, run);
+      emit({ gh, type, itemRef: A, ...ARGS[type] });
+      const checks = type !== 'self_check' || repo !== REPO;
+      assert.deepEqual(calls.filter(c => c.includes('/pulls/') || c.startsWith('pr checks')),
+        checks ? [pull, ci, pull] : [pull]);
+      assert.equal(fixture[commentsKey(11)].length, 1);
+    }
+  }
+});
+
+test('#869 上游 head 错误、检查失败或未完成均不写事件，即使任务仓同号 PR 全绿', () => {
+  for (const type of ['prereview', 'verdict_pass']) {
+    for (const bucket of ['fail', 'pending', 'pass']) {
+      const fixture = eventFixture();
+      fixture[`api repos/${REPO}/issues/11`].body = '> PR 在 makecindy/cindy';
+      fixture['api repos/makecindy/cindy/pulls/5'] = { head: { sha: bucket === 'pass' ? 'b'.repeat(40) : HEAD } };
+      fixture['pr checks 5 --repo makecindy/cindy --json name,bucket'] = [{ name: 'unit', bucket }];
+      assert.throws(() => emit({ gh: ghFrom(fixture), type, itemRef: A, ...ARGS[type] }),
+        bucket === 'pass' ? /head/ : /CI/);
+      assert.equal(fixture[commentsKey(11)].length, 0);
+    }
+  }
+});

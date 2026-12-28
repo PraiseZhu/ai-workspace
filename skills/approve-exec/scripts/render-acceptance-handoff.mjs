@@ -1034,7 +1034,10 @@ if (isMain(import.meta.url)) {
         originals = JSON.parse(readFileSync(args.originals, 'utf8'));
       }
       const { check, result } = JSON.parse(readFileSync(args.json, 'utf8'));
-      const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null);
+      const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, {
+        owner: parseIssueRef(args.root).repo.split('/')[0],
+        externalPullReads: true,
+      });
       console.log(JSON.stringify(postHandoff({
         gh,
         rootRef: args.root,
