@@ -60,3 +60,32 @@ test('五镜 432 帧，先查剪点，F204 三因分流，缺映射不猜', () =
   }
   assert.deepEqual(recheck(shots, shots), ['final']);
 });
+
+import { firstListen, judgeLine } from '../scripts/lib/studio-review.mjs';
+
+test('同词不同表演，独立听评区分单轨误导、遮蔽与多义', () => {
+  const line = {id:'l',start:12,end:54,text:'我来吧',speaker:'父亲',intent:'体谅'};
+  const original = {version:1,usage:'pilot',picture:'a',mix:'b',edit:'c'};
+  const view = firstListen({...original,answer:line.intent},line);
+  assert.doesNotMatch(JSON.stringify(view),/父亲|我来吧|体谅|不耐烦/);
+  const first = {original,listener:'甲',start:12,end:54,frame:28,words:line.text,speaker:'父亲',
+    attitude:'不耐烦',accent:'来字重读',listened:true,speed:1,seenAnswer:false};
+  const compare = {basis:'催促孩子',matches:false,soloEvidence:'尾音急促',alternativeEvidence:'另版停了半拍',soloMatches:false};
+  const judge = (patch,change) => judgeLine(view,line,{...first,...patch},{...compare,...change});
+  assert.equal(judge().action,'repair_line');
+  assert.equal(judge({},{soloMatches:true,soloEvidence:'停顿被配乐盖住'}).action,'repair_mix');
+  assert.equal(judge({attitude:'既急又关心',accent:'来字前停顿'},{matches:true,ambiguity:true,basis:'关心成立'}).status,'pass');
+  for (const patch of [{original:{...original,mix:'d'}},{seenAnswer:true},{listened:false},{accent:''},{frame:54},{speed:2}])
+    assert.equal(judge(patch).status,'waiting');
+  assert.equal(judgeLine(view,line,{words:line.text},compare).status,'waiting');
+});
+
+test('中段换源重查所有同物、两处剪点和声音，远端只复核不重下单', () => {
+  const before = shots.map(s => ({...s,props:[{subject:s.id === '02' ? '门' : '灯'}],sha256:'a'}));
+  const next = structuredClone(before);
+  next[2].sha256 = 'b';
+  const changes = recheck(before,next);
+  for (const id of ['state:01:灯','state:05:灯','seam:02→03','seam:03→04','mix:03','final'])
+    assert.ok(changes.includes(id),id);
+  assert.ok(!changes.includes('picture:01') && !changes.includes('state:02:门'));
+});

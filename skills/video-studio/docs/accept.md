@@ -128,3 +128,9 @@ vs.mjs storage restore --index <恢复索引.json> --target <目标目录> --rea
 新片按实际视频流识别交付包中的附加版本，不能只看后缀。即使主交付版合规，另附的 TS 视频也要有自己的终检记录和解码摘要。字幕、说明文档等非视频附件仍验签和归档，无需混音记录。
 
 原第 8 项核对签批覆盖、实际文件和剪辑版本，逐件解码比对，缺轨、解码失败、换混音或错版须回到对应导出或复核步骤。摘要仅验证与所看版本相同，不能判断听感或把有意静默判成故障。无 schema 或 schema 为 1 且没有 studio 的旧片（包括带源路径的剪辑表）沿用原检查，不声称已做混音回读。11 项及 g3 签批不减。内容通过后仍要逐项核对送达卡、本人回复、批准和独立的归档回读，模拟回执不能证明真实送达。
+
+## 三版复核
+
+新流程在 edit/edl.json 用 schema 3。第 8 项同时重读三版，旧版沿用原检查。cross.preview 指定片内版本目录 folder 和 approved.json 文件摘要 approved。cross.candidate 及 cross.finals[文件路径] 各存复核计划路径 plan、原对照 comparison 和 qc report 结果的 sha256Json 摘要 digest。计划写入同一 approved，精修另带 cut（实际 clips 的 sha256Json）。观察方法见 [跨场验片](qc-vision.md#跨场验片与首看首听)。
+
+母版与各交付版的 studio 回执分别记录 versions（preview、candidate、delivery），每版用自身的 picture、mix 和 version。预演带 approved，后两版用各自验片的 original。必须写 fullReplay=true 和空 pending，复核所有锁定事实及原片台词。任何核心未决项先退原导演。整片复看不能代替 g3，g3 不能代替送达或归档，离线夹具只证明演练链路。

@@ -84,6 +84,56 @@ export function recheck(previous, next) {
     const left = next[i];
     if (affected(left) || affected(right)) checks.add('seam:' + left.id + '→' + right.id);
   });
+  for (const shot of [...previous, ...next]) {
+    const before = old.get(shot.id);
+    const current = next.find(s => s.id === shot.id);
+    if (!current || !before || affected(shot) ||
+        ['sha256','start','expected_events','intentional','props','must_keep'].some(k =>
+          JSON.stringify(before[k]) !== JSON.stringify(current[k]))) {
+      if (!shot.props && !shot.must_keep) continue;
+      checks.add('picture:' + shot.id);
+      checks.add('mix:' + shot.id);
+      for (const subject of [...(shot.props ?? []), ...(shot.must_keep ?? [])].map(s => s.subject).filter(Boolean)) {
+        for (const other of next) {
+          if ([...(other.props ?? []), ...(other.must_keep ?? [])].some(s => s.subject === subject))
+            checks.add('state:' + other.id + ':' + subject);
+        }
+      }
+    }
+  }
+  for (const [i,right] of next.entries()) {
+    if (i && (affected(right) || affected(next[i-1]))) checks.add('seam:' + next[i-1].id + '→' + right.id);
+  }
   checks.add('final');
   return [...checks];
+}
+
+const stated = v => typeof v === 'string' && v.trim().length > 0;
+
+// 只允许中性引用进入首听包。导演判读单独提供，不能改写已经收下的原话。
+export function firstListen({ usage, version, picture, mix, edit }, { start, end }) {
+  return { original:{ usage, version, picture, mix, edit }, start, end,
+    questions:['谁在说话？','你听出了什么？','哪个瞬间让你有这种感觉？'] };
+}
+
+export function judgeLine(view, line, record, comparison) {
+  const { start, end } = view;
+  const point = { start, end, line:line.id };
+  if (!Object.entries(view.original).every(([k,v]) => v != null && record?.original?.[k] === v) ||
+      record.seenAnswer !== false || record.listened !== true || record.speed !== 1 ||
+      record.start !== start || record.end !== end || !Number.isSafeInteger(record.frame) ||
+      record.frame < start || record.frame >= end ||
+      ![record.listener,record.speaker,record.words,record.attitude,record.accent].every(stated))
+    return { ...point, status:'waiting' };
+  const evidence = { frame:record.frame, words:record.words, accent:record.accent, attitude:record.attitude };
+  if (!stated(comparison?.basis) || !stated(line.intent)) return { ...point, evidence, status:'waiting' };
+  const result = { ...point, evidence, basis:comparison.basis };
+  if (record.words !== line.text) return { ...result, status:'fail', action:'check_dialogue' };
+  if (comparison.matches === true && record.speaker === line.speaker)
+    return { ...result, status:'pass', ambiguity:comparison.ambiguity === true };
+  if (comparison.matches !== false || !stated(comparison.soloEvidence) ||
+      !stated(comparison.alternativeEvidence) || typeof comparison.soloMatches !== 'boolean')
+    return { ...result, status:'waiting' };
+  return { ...result, status:'fail', action:comparison.soloMatches ? 'repair_mix' : 'repair_line',
+    solo:comparison.soloEvidence, alternative:comparison.alternativeEvidence };
 }

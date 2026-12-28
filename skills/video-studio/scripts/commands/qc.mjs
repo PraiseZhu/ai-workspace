@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
-import { buildQcPack, recordVision, synthesizeReport } from '../lib/qc-vision.mjs';
+import { crossReview, buildQcPack, recordVision, synthesizeReport } from '../lib/qc-vision.mjs';
 
 export const summary = '看图验片：出验片包（白边编号、放大图、对照图）、收报告判有效性、合成 report.json';
 export const usage = [
+  'vs.mjs qc pack|record|report --film <目录> --cross <片内复核计划> [--vision <观察或对照>] --json',
   'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--stage candidate|final|sample] [--no-program <原因>] [--force] [--json]',
   '  （--stage：candidate 候选版只要 video-qc；final 定稿版、sample 样片的主角脸部特写另要 video-qc-b 双人复核；不写按 final）',
   'vs.mjs qc record --digests <回执> --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
@@ -49,6 +50,14 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
   const env = ctx.env || process.env;
+
+  if (flags.cross !== undefined && ['pack','record','report'].includes(sub)) {
+    need(flags, sub === 'pack' ? ['film','cross'] : ['film','cross','vision'], sub);
+    const res = crossReview(sub, flags.film, flags.cross,
+      sub === 'pack' ? undefined : JSON.parse(readFileSync(flags.vision,'utf8')));
+    out(ctx, flags, res, JSON.stringify(res));
+    return res.ok ? EXIT_CODES.OK : EXIT_CODES.RULE_REJECTED;
+  }
 
   if (sub === 'pack') {
     need(flags, ['film', 'shot', 'attempt', 'kind'], sub);

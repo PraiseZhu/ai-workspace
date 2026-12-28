@@ -217,3 +217,33 @@ test('continuity-av 有对白镜头无音轨或只有起音，抽帧全对也不
     assert.ok(final.needs_human.includes('dialogue'));
   }
 });
+
+import { subjectWindows, compareSubjects } from '../scripts/lib/continuity.mjs';
+
+test('隔场状态以事件为界，反射、遮挡、换装和闪回不改变后续因果', () => {
+  const props = [{ subject:'灯' }];
+  const rows = [
+    { id:'a',start:0,end:240,props:[{subject:'灯',state:{star:true,side:'左',衣:'白',光:'暖'}}] },
+    { id:'b',start:240,end:480,props,expected_events:[
+      {frame:260,subject:'灯',state:{tear:5},reason:'刮破'},
+      {frame:360,subject:'灯',state:{patch:'蓝'},reason:'贴补丁'}] },
+    { id:'空镜',start:480,end:500 },
+    { id:'回忆',start:500,end:520,props:[{subject:'灯',flashback:120}] },
+    { id:'c',start:520,end:720,props,intentional:[{frame:520,subject:'灯',state:{衣:'黑'},reason:'批准换装'}] },
+  ];
+  const checks = subjectWindows(rows);
+  assert.equal(checks.find(c => c.shot === '回忆').state.patch,undefined);
+  const obs = checks.map(c => ({ ...c,visible:true,evidence:'特写' }));
+  obs[0] = { ...obs[0],mirrored:true,state:{...obs[0].state,side:'右'} };
+  assert.ok(compareSubjects(checks,obs).every(o => o.status === 'pass'));
+  const last = obs.at(-1);
+  assert.equal(last.state.衣,'黑');
+  for (const [k,v] of Object.entries({patch:false,tear:2,side:'右',衣:'白',光:'冷'})) {
+    const changed = [...obs.slice(0,-1),{...last,state:{...last.state,[k]:v}}];
+    const failure = compareSubjects(checks,changed).find(c => c.status === 'fail');
+    assert.deepEqual(failure.wrong,[k]);
+    assert.equal(failure.frame,620);
+  }
+  last.visible = false;
+  assert.equal(compareSubjects(checks,obs).at(-1).status,'waiting');
+});
