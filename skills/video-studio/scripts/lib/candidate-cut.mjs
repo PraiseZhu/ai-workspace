@@ -93,9 +93,10 @@ function render(path, cuts, plan, output) {
     '-video_track_timescale',String(fps*1000),output);
 }
 
-function pcm(path, start, end, fps) {
+// 多解一个采样即可区分恰好齐尾与超长，探测长度不依赖画面帧率。
+function pcm(path, count) {
   return runFfmpegCommand('ffmpeg',['-nostdin','-v','error','-xerror','-i',path,'-map','0:a:0',
-    '-af','aresample=48000,atrim=start_sample='+samples(start,fps)+':end_sample='+samples(end,fps),
+    '-af','aresample=48000,atrim=end_sample='+(count+1),
     '-ac','2','-f','s16le','-'],{encoding:null}).stdout;
 }
 
@@ -117,8 +118,8 @@ function mixAudio(dir, plan, stage) {
   const count = samples(frames,fps);
   const paths = tracks.map(t => {
     const path = source(dir,t);
-    const data = pcm(path,0,frames+1,fps);
-    assert(data.length >= count*4 && data.length < (count+1024)*4, '音轨未按全片时码对齐');
+    const data = pcm(path,count);
+    assert(data.length === count*4, '音轨未按全片时码对齐');
     if (premix || t.kind === 'dialogue') for (const c of cues)
       assert(data.subarray(samples(c.start,fps)*4,samples(c.end,fps)*4).some(Boolean), '整句缺声');
     return path;
@@ -127,7 +128,7 @@ function mixAudio(dir, plan, stage) {
   const inputs = paths.map((_,i) => '['+i+':a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a'+i+']');
   inputs.push(paths.map((_,i) => '[a'+i+']').join('')+'amix=inputs='+paths.length+':duration=shortest,atrim=end_sample='+count+'[out]');
   ff(...paths.flatMap(path => ['-i',path]),'-filter_complex',inputs.join(';'),'-map','[out]','-c:a','pcm_s16le',output);
-  const data = pcm(output,0,frames+1,fps);
+  const data = pcm(output,count);
   assert(data.length === count*4 && data.some(Boolean), '全片混音缺失');
   for (const {start,end} of silence) assert(Number.isInteger(start) && Number.isInteger(end) && start >= 0 &&
     end > start && end <= frames && !data.subarray(samples(start,fps)*4,samples(end,fps)*4).some(Boolean), '静默区间不符');

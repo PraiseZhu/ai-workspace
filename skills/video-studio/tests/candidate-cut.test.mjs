@@ -101,3 +101,37 @@ test('《开灯》按实收乱序滚剪、跨节拍听音、替换与失败恢�
   assert.equal(read('candidates/current.json').key,remixed.key);
   assert.equal(sha256File(movie),all.review.sha256);
 });
+
+test('60 fps 的两秒候选不能把十秒混音截短后报完整', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const { root,env,cleanup } = createTempEnv();
+  t.after(cleanup);
+  const file = name => join(root,name);
+  const json = (name,data) => writeFileSync(file(name),JSON.stringify(data));
+  const shot = { id:'S',segment:'1',version:1,fps:60,start:0,end:120,cues:[],dependsOn:[] };
+  json('film.json',{fps:60});
+  json('shots.json',[{...shot,start_sec:0,end_sec:2}]);
+  runFfmpegCommand('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=60:duration=2',file('source.mp4')]);
+  const sha256 = sha256File(file('source.mp4'));
+  writeFileSync(file('orders.jsonl'),[
+    {type:'order',phase:'draft',step:'video',order_id:'O',shot:'S',segment:'1',version:1},
+    {type:'collect',order_id:'O',files:[{path:'source.mp4',sha256}]},
+  ].map(row => JSON.stringify(row)).join('\n'));
+  for (const seconds of [2,10]) {
+    const path = seconds+'.wav';
+    runFfmpegCommand('ffmpeg',['-v','error','-f','lavfi','-i','sine=r=48000:d='+seconds,file(path)]);
+    const approvedMix = sha256File(file(path));
+    json('plan.json',{usage:'candidate',version:1,fps:60,frames:120,width:160,height:90,timeline:[shot],
+      receipts:[{usage:'candidate',version:1,shot:'S',orderId:'O',cuts:[0,120],frames:120,sha256,verified:true}],
+      approvedMix,requiredTracks:['ambience'],tracks:[{kind:'mix',approved:true,version:1,usage:'candidate',
+        includes:['ambience'],path,sha256:approvedMix}]});
+    const r = runVs(['assemble','--film',root,'--candidate','plan.json','--min-free-bytes','1','--json'],env);
+    if (seconds === 2) {
+      assert.equal(r.status,0,r.stderr);
+      assert.equal(JSON.parse(r.stdout).complete,true);
+    } else {
+      assert.notEqual(r.status,0);
+      assert.match(r.stderr+r.stdout,/音轨未按全片时码对齐/);
+    }
+  }
+});
