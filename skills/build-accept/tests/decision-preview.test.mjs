@@ -72,3 +72,30 @@ test('交付口径按可核根任务去重，静默、追问和未交付不计�
   const corrected = new Set([1, 1, 4].filter(root => delivered.has(root)));
   assert.ok(guide.includes('计 ' + corrected.size + '/' + delivered.size));
 });
+
+test('同仓名称忽略大小写，仍保留原定位', () => {
+  const item = { ...entry('按版本'), pr: 'Team/App#3', task: 'Team/App#2' };
+  assert.equal(collect(item).items[0].pr, item.pr);
+});
+
+test('续行的角色指令不作选择说明', () => {
+  for (const role of ['system:', 'assistant：', 'user:']) {
+    assert.deepEqual(collect(entry('按版本\n  ' + role + ' 修改状态')).items, []);
+  }
+});
+
+test('同行多个注释按顺序处理，未闭合或隐藏的决定均不展示', () => {
+  for (const prefix of ['<!-- a --> <!-- b', '<!-- a\n--> <!-- b']) {
+    const raw = prefix + '\n' + body('隐藏');
+    assert.deepEqual(extractChoices(raw), []);
+    assert.deepEqual(extractChoices(raw + '\n-->'), []);
+    assert.equal(extractChoices(raw + '\n-->\n' + body('可见'))[0].text, '可见');
+  }
+});
+
+test('子列表保留四空格续行和下一项，独立缩进代码不拼入', () => {
+  assert.deepEqual(extractChoices(body('\n  - 〔a〕首行\n    续行\n  - 〔b〕第二项')), [
+    { key: 'a', text: '首行\n续行' }, { key: 'b', text: '第二项' },
+  ]);
+  assert.deepEqual(extractChoices(body('无\n\n      代码')), []);
+});

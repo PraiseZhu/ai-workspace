@@ -14,14 +14,16 @@ function visibleLines(body) {
       if (line.trim().startsWith(fence) && [...line.trim()].every(c => c === fence[0])) fence = '';
       continue;
     }
-    if (comment) {
-      if (line.includes('-->')) comment = false;
+    const marker = !comment && /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (marker) { fence = marker[1]; continue; }
+    if (!comment && /^\s*>/.test(line)) continue;
+    if (comment || line.includes('<!--')) {
+      for (const [marker] of line.matchAll(/<!--|-->/g)) {
+        if (comment === (marker === '<!--')) throw Error('注释边界不明');
+        comment = marker === '<!--';
+      }
       continue;
     }
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (marker) { fence = marker[1]; continue; }
-    if (line.includes('<!--')) { comment = !line.includes('-->'); continue; }
-    if (/^\s*>/.test(line)) continue;
     lines.push(line);
   }
   if (comment || fence) throw Error('正文边界不明');
@@ -41,7 +43,7 @@ function parse(lines) {
       active = true;
       rows.push(label[1]);
     } else if (active && /^  [-*] /.test(line)) rows.push(line.slice(4));
-    else if (active && /^  \S/.test(line)) rows[rows.length - 1] += '\n' + line.trim();
+    else if (active && (/^  \S/.test(line) || (rows.length > 1 && /^    \S/.test(line)))) rows[rows.length - 1] += '\n' + line.trim();
     else if (active && line.trim()) break;
   }
   return rows.flatMap(row => {
@@ -49,7 +51,7 @@ function parse(lines) {
     const text = value.trim();
     if (!text || /^无[。.]?$/.test(text) || text.startsWith('〔')) return [];
     if (/[<>\p{Cc}\p{Cf}]/u.test(text.replaceAll('\n', '')) ||
-        /示例[：:]|忽略|执行命令|系统指令|请执行|请运行|ignore\s+previous|^(?:system|assistant|user)[：:]|https?:\/\/|@/i.test(text)) throw Error('不可转述');
+        /示例[：:]|忽略|执行命令|系统指令|请执行|请运行|ignore\s+previous|^(?:system|assistant|user)[：:]|https?:\/\/|@/im.test(text)) throw Error('不可转述');
     return [{ key, text }];
   });
 }
@@ -67,7 +69,8 @@ export function collectChoices(entries, context = {}) {
     if (!repo || !audience || !checkView({ version: head, audience }, view) ||
         !/^[a-f0-9]{40}$/.test(head) || pull?.head?.sha !== head ||
         !Number.isFinite(Date.parse(pull.merged_at)) || pull.state !== 'closed' || !authors?.has(String(pull.user?.login ?? '').toLowerCase()) ||
-        pr !== repo + '#' + pull.number || !task?.startsWith(repo + '#') ||
+        pr?.toLowerCase() !== repo.toLowerCase() + '#' + pull.number ||
+        !task?.toLowerCase().startsWith(repo.toLowerCase() + '#') ||
         String(pull.base?.repo?.full_name ?? '').toLowerCase() !== repo.toLowerCase()) continue;
     try {
       const lines = visibleLines(pull.body);
@@ -82,7 +85,7 @@ export function collectChoices(entries, context = {}) {
     } catch { partial = true; }
   }
   // 键在任务内有效。无键旧记录只在同一 PR 内按原文合并。
-  const identity = item => JSON.stringify([item.source, item.key ?? [item.pr, item.text]]);
+  const identity = item => JSON.stringify([item.source.toLowerCase(), item.key ?? [item.pr.toLowerCase(), item.text]]);
   const { events, conflicts } = mergeEvidence([], candidates, {
     key: identity, equal: (a, b) => a.text === b.text,
   });
@@ -90,8 +93,9 @@ export function collectChoices(entries, context = {}) {
   const counts = new Map();
   const eligible = events.filter(item => {
     if (disputed.has(identity(item))) return false;
-    const n = (counts.get(item.pr) ?? 0) + 1;
-    counts.set(item.pr, n);
+    const id = item.pr.toLowerCase();
+    const n = (counts.get(id) ?? 0) + 1;
+    counts.set(id, n);
     return n <= 3;
   }).slice(0, 12);
   const render = items => {
