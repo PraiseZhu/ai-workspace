@@ -3197,3 +3197,69 @@ test('#745 手测确认只学习同轮已通过的实测项，重试保留原回
   assert.equal(confirmManual(gh, target, writer, opts).learning.recorded, 0);
   assert.deepEqual([...refs], [21]);
 });
+
+test('取舍预览复用原请求，正文变化只影响当轮候选，旧验收失败照常抛出', t => {
+  const run = (text, decisionPreview, overrides = {}) => {
+    const pr = { ...merged, number: 12, user, base: { repo: { full_name: 'xindong/example' } },
+      body: '任务 issue：xindong/example#11\n## 定下的决定\n- 写代码时自己定的：' + text, ...overrides };
+    const f = github({ pr, comments: [note(1, renderHandoff())] });
+    const fixture = {};
+    const calls = [];
+    const out = inspect(args => {
+      calls.push(args);
+      const response = f.gh(args);
+      fixture[args.join(' ')] = response;
+      return response;
+    }, root, { decisionPreview });
+    const { decision_preview, ...original } = out;
+    return { original, decision_preview, calls, fixture };
+  };
+  const baseline = run('无', false);
+  assert.equal(baseline.decision_preview, undefined);
+  const empty = run('无', true);
+  assert.deepEqual(empty.decision_preview.items, []);
+  const chosen = run('〔save〕按版本判断', true);
+  assert.equal(chosen.decision_preview.items[0].text, '按版本判断');
+  assert.equal(chosen.decision_preview.items[0].verified, false);
+  for (const sample of [empty, chosen, run('按时间判断', false)]) {
+    assert.deepEqual(sample.original, baseline.original);
+    assert.deepEqual(sample.calls, baseline.calls);
+  }
+  assert.equal(run('无', true, { body: {} }).decision_preview.state, 'partial');
+  assert.deepEqual(run('选择', true, { user: { login: 'unknown' } }).decision_preview, empty.decision_preview);
+  assert.throws(() => inspect(() => { throw Error('原读取失败'); }, root, { decisionPreview: true }), /原读取失败/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'inspect-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'fixture.json');
+  const input = JSON.stringify(chosen.fixture);
+  writeFileSync(path, input);
+  const script = fileURLToPath(new URL('../scripts/accept.mjs', import.meta.url));
+  const cli = (...args) => spawnSync(process.execPath, [script, root, '--decision-preview', '--gh-fixture', path, ...args], { encoding: 'utf8' });
+  const result = cli();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).decision_preview, chosen.decision_preview);
+  for (const args of [['--apply', 'missing'], ['--manual-confirmed'], ['--pr', root], ['--apply', '--waive-manual']]) {
+    const fail = cli(...args);
+    assert.notEqual(fail.status, 0);
+    assert.match(fail.stderr, /decision-preview/);
+  }
+  assert.equal(readFileSync(path, 'utf8'), input);
+});
+
+test('合并核查的最新正文覆盖旧候选，提交变化或授权依据缺失则不返回', () => {
+  const read = (patch, childComments) => {
+    const pr = { ...merged, number: 12, user, base: { repo: { full_name: 'xindong/example' } },
+      body: '任务 issue：#11\n## 定下的决定\n- 写代码时自己定的：旧稿' };
+    const f = github({ pr, childComments });
+    let n = 0;
+    return inspect(args => {
+      const response = f.gh(args);
+      if (args[1] === pullPath && ++n === 2) Object.assign(response, patch);
+      return response;
+    }, root, { decisionPreview: true }).decision_preview.items;
+  };
+  assert.equal(read({ body: '任务 issue：#11\n## 定下的决定\n- 写代码时自己定的：新稿' })[0].text, '新稿');
+  assert.deepEqual(read({ head: { sha: 'a'.repeat(40) } }), []);
+  assert.deepEqual(read({}, []), []);
+});

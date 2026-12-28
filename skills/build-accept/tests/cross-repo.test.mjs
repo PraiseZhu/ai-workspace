@@ -68,3 +68,14 @@ test('跨仓按时间线节点读取合并版本，节点不匹配或不可读�
   assert.throws(() => read(null), /无法核对跨仓 PR/);
   assert.throws(() => read({ ...pr, number: 2 }), /无法核对跨仓 PR/);
 });
+
+test('原关联照常返回，候选回调仅见同仓 PR，不补读跨仓', () => {
+  const entry = { ...child, issue: { body: declaration } };
+  const calls = [], observed = [];
+  const read = args => { calls.push(args); return gh(args); };
+  const before = linkedPulls(read, entry);
+  const expected = calls.splice(0);
+  assert.deepEqual(linkedPulls(read, entry, (ref, task) => observed.push([ref, task])), before);
+  assert.deepEqual(calls, expected);
+  assert.deepEqual(observed, [['team/tasks#6', child.ref]]);
+});

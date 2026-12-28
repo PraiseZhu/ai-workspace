@@ -1,3 +1,4 @@
+import { collectChoices } from './lib/decision-preview.mjs';
 import { fileURLToPath } from 'node:url';
 import { mergedKnowledge, knowledgeLines } from '../../approve-exec/scripts/lib/knowledge-refresh.mjs';
 import { specialtyCandidates } from '../../approve-exec/scripts/lib/specialty.mjs';
@@ -234,7 +235,7 @@ function readCrossRepoPull(gh, id, ref) {
   return toGraphqlPull(ref, pr);
 }
 
-export function linkedPulls(gh, child) {
+export function linkedPulls(gh, child, onPull) {
   const path = issuePath(child);
   const references = readComments(gh, `${path}/timeline`);
   const repos = pullRepos(child);
@@ -256,6 +257,7 @@ export function linkedPulls(gh, child) {
       continue;
     }
     const pr = gh(['api', `repos/${repo}/pulls/${number}`]);
+    if (repo.toLowerCase() === child.repo.toLowerCase()) onPull?.(ref, child.ref, pr);
     prs.push({ ref, ...(pr.user ? { author: pr.user.login } : {}), state: pr.state, merged: Boolean(pr.merged_at), head: pr.head?.sha, mergeCommit: pr.merge_commit_sha ?? undefined, url: pr.html_url });
   }
   return prs.sort((a, b) => a.ref.localeCompare(b.ref));
@@ -362,15 +364,15 @@ export function computeRevision(ref, rawBody, subIssues, handoffs, rootPrs = nul
   return { scope, revision };
 }
 
-function buildState(gh, root, children, comments, standalone = false) {
+function buildState(gh, root, children, comments, standalone = false, onPull) {
   const { verdicts, handoffs } = history(comments);
   const subIssues = children.map(({ repo, issue }) => {
     const child = { repo, issue, number: issue.number, ref: `${repo}#${issue.number}` };
-    return { ref: child.ref, state: issue.state, reason: issue.state_reason, prs: linkedPulls(gh, child) };
+    return { ref: child.ref, state: issue.state, reason: issue.state_reason, prs: linkedPulls(gh, child, onPull) };
   }).sort((a, b) => a.ref.localeCompare(b.ref));
   // 原直派单拆分后，保留根单的交付历史和版本指纹。
   const upgraded = !standalone && comments.some(c => selectCharter([c], TRUSTED_AUTHORS)?.mode === 'direct');
-  const rootPrs = standalone || upgraded ? linkedPulls(gh, root) : null;
+  const rootPrs = standalone || upgraded ? linkedPulls(gh, root, onPull) : null;
   const { scope, revision } = computeRevision(root.ref, root.issue.body, subIssues, handoffs, rootPrs);
   return { scope, verdicts, handoffs, subIssues, rootPrs, revision };
 }
@@ -482,7 +484,7 @@ function canRetryClosedStandalone(report, result, latest) {
   return false;
 }
 
-function snapshot(gh, ref) {
+function snapshot(gh, ref, onPull) {
   const { root, children } = readRoot(gh, ref);
   if (root.issue.pull_request) throw new Error(`${ref} 需要是 [总] issue`);
   const isParentTitle = /^\[总\]/.test(root.issue.title ?? '');
@@ -494,7 +496,7 @@ function snapshot(gh, ref) {
   const buildRoot = !isParentTitle && Boolean(rawCharter?.acceptor_session || rawCharter?.mode === 'direct');
   if (!isParentTitle && !buildRoot) throw new Error(`${ref} 需要是 [总] issue`);
   const standalone = buildRoot && children.length === 0;
-  const { scope, verdicts, handoffs, subIssues, rootPrs, revision } = buildState(gh, root, children, comments, buildRoot);
+  const { scope, verdicts, handoffs, subIssues, rootPrs, revision } = buildState(gh, root, children, comments, buildRoot, onPull);
   const linkedRefs = new Set(subIssues.map(({ ref: childRef }) => childRef.toLowerCase()));
   const unlinkedChildren = findUnlinkedChildren(gh, root, linkedRefs);
   const rootPrsClosed = !rootPrs || rootPrs.every((pr) => pr.state === 'closed');
@@ -554,8 +556,12 @@ function checkProductMain(repo, card, ref, body) {
   });
 }
 
-export function inspect(gh, ref) {
-  const report = snapshot(gh, ref);
+export function inspect(gh, ref, { decisionPreview = false } = {}) {
+  // 仅受信调用者显式指定的根单及其私有回执。正文不参与开关判定。
+  const sources = decisionPreview === true ? new Map() : null;
+  const report = snapshot(gh, ref, sources && ((pr, task, pull) => {
+    sources.set(pr, { task, pull });
+  }));
   checkProductDecisions(report);
   const childByRef = new Map(
     report.children.map((entry) => [`${entry.repo}#${entry.issue.number}`.toLowerCase(), entry]),
@@ -594,7 +600,17 @@ export function inspect(gh, ref) {
       });
     }
   }
-  return {
+  // 合并核查本身会再读 PR。沿用原请求次序，以最后一次成功核对的正文为准。
+  const auditGh = !sources ? gh : args => {
+    const match = /^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(args[1]);
+    const source = match && sources.get(match[1] + '#' + match[2]);
+    if (source) source.pull = null;
+    const response = gh(args);
+    if (source) source.pull = response;
+    return response;
+  };
+  const audit = merged.length ? mergedPrPassEvidence({ merged, gh: auditGh, eventsFor }) : null;
+  const result = {
     root: report.root.ref,
     ...(report.standalone ? { standalone: true } : {}),
     ...(standaloneUiMockup ? { ui_mockup: standaloneUiMockup } : {}),
@@ -613,11 +629,21 @@ export function inspect(gh, ref) {
     latest_verdict: report.verdicts.at(-1)?.result ?? null,
     closeout: handoffCloseout(report.handoffs.at(-1)),
     lead: report.lead,
-    ...(merged.length ? { merged_pr_audit: mergedPrPassEvidence({ merged, gh, eventsFor }) } : {}),
+    ...(audit ? { merged_pr_audit: audit } : {}),
     ...(handoffVerification ? { handoff_verification: handoffVerification } : {}),
     ...(verificationHistory.length ? { verification_history: verificationHistory } : {}),
     ...(corrections.length ? { corrections } : {}),
   };
+  if (sources) {
+    const audience = report.root.ref;
+    const entries = (audit ?? []).flatMap(({ pr, head, ok }) => {
+      const source = sources.get(pr);
+      if (!ok || !source?.pull) return [];
+      return [{ pr, head, ...source, view: { audience, version: source.pull.head?.sha } }];
+    });
+    result.decision_preview = collectChoices(entries, { repo: report.root.repo, audience, authors: TRUSTED_AUTHORS });
+  }
+  return result;
 }
 
 export function postLaunchProblem(id, row, now = Date.now()) {
@@ -1949,7 +1975,7 @@ export function inspectPr(gh, rootRef, prRef) {
   };
 }
 
-const ACCEPT_USAGE = '用法：accept.mjs owner/repo#号 [--apply <结果.json> | --apply --waive-manual [--decision <说明>] | --manual-confirmed | --pr <owner/repo#PR号>]';
+const ACCEPT_USAGE = '用法：accept.mjs owner/repo#号 [--decision-preview | --apply <结果.json> | --apply --waive-manual [--decision <说明>] | --manual-confirmed | --pr <owner/repo#PR号>]';
 
 export function parseAcceptCliArgs(argv) {
   const sepIndex = argv.indexOf('--');
@@ -2010,6 +2036,7 @@ export function parseAcceptCliArgs(argv) {
     args: argv,
     allowPositionals: true,
     options: {
+      'decision-preview': { type: 'boolean' },
       apply: { type: 'string' },
       originals: { type: 'string' },
       'manual-evidence': { type: 'string' },
@@ -2038,7 +2065,7 @@ export function parseAcceptCliArgs(argv) {
   const applyRequested = values.apply !== undefined;
   const prRequested = values.pr !== undefined;
   const modeCount = Number(applyRequested) + Number(Boolean(values['manual-confirmed'])) + Number(prRequested);
-  if (positionals.length !== 1 || modeCount > 1) {
+  if (positionals.length !== 1 || modeCount + Number(Boolean(values['decision-preview'])) > 1) {
     throw new Error(ACCEPT_USAGE);
   }
   if (applyRequested && !values.apply.trim()) throw new Error('--apply 需要非空的结果文件路径');
@@ -2049,6 +2076,7 @@ export function parseAcceptCliArgs(argv) {
   }
   if (prRequested && !values.pr.trim()) throw new Error('--pr 需要非空的 PR 引用 owner/repo#号');
   return {
+    ...(values['decision-preview'] ? { decisionPreview: true } : {}),
     mode: applyRequested ? 'apply' : values['manual-confirmed'] ? 'manual-confirmed' : prRequested ? 'pr' : 'inspect',
     target: positionals[0],
     applyPath: values.apply,
@@ -2134,7 +2162,7 @@ if (isMain(import.meta.url)) {
       ...(cli.ghFixture ? { writeCandidate: () => { throw new Error('隔离回放'); } } : {}),
     });
     else if (cli.mode === 'pr') result = inspectPr(gh, ref, cli.prRef);
-    else result = inspect(gh, ref);
+    else result = inspect(gh, ref, { decisionPreview: cli.decisionPreview });
     console.log(JSON.stringify(result, null, 2));
     // 旧格式结果只给迁移提示：未关闭，退出码 3 让调用方知道这次没有记结论。
     if (result?.migration_required) process.exitCode = 3;
