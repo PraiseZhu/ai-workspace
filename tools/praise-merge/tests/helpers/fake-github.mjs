@@ -94,10 +94,12 @@ export function createFakeGitHub(world) {
       return reply(200, { sha: repo.mergeSha ?? 'm'.repeat(40), merged: true })
     }
     if ((r = rest.match(/^\/pulls\/(\d+)\/update-branch$/)) && method === 'PUT') return reply(202, { message: 'Updating pull request branch.' })
+    // 在选取本页前修改源列表，模拟两次请求之间的新运行。
+    const totalOverride = repo.beforePage?.(rest, Object.fromEntries(searchParams))
     const pageOf = (field, all) => {
       const size = Math.min(Number(searchParams.get('per_page') ?? 30), 100)
       const start = (Number(searchParams.get('page') ?? 1) - 1) * size
-      return reply(200, { total_count: all.length, [field]: all.slice(start, Math.min(start + size, 1000)) })
+      return reply(200, { total_count: totalOverride ?? all.length, [field]: all.slice(start, Math.min(start + size, 1000)) })
     }
     if (method === 'GET' && rest === '/actions/runs') {
       const runs = repo.workflows[searchParams.get('head_sha')]
