@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -467,41 +467,91 @@ test('#852 blocked 只保留明确的类型，省略或误填仍以 0 退出并�
   }
 });
 
-test('#869 三种登记只核对首行指定的 PR，评论留在任务单', () => {
-  for (const type of ['self_check', 'prereview', 'verdict_pass']) {
+// d8dcf901 在固定时间、提交和说明下的登记结果。只允许在原调用前增加一次任务正文读取。
+const baseline869 = {
+  self_check: ['自查', '77d8fa7de5dff604'],
+  prereview: ['预审', 'c3dc76ea9fb480a8'],
+  verdict_pass: ['通过', '3e342bc9bd053b6a'],
+};
+
+// 夹具本身不区分身份。只在 CLI 进程里记录两个工厂收到的路由选项和实际调用。
+const trace869 = `
+  import { registerHooks } from 'node:module';
+  globalThis.traceRunner = (run, options) => Object.assign(args => {
+    console.error(JSON.stringify([options, ...args]));
+    return run(args);
+  }, run);
+  registerHooks({ resolve(spec, context, next) {
+    const name = spec === './lib/github.mjs' ? 'ghRunner'
+      : spec === './lib/pr-checks.mjs' ? 'ghChecksRunner' : null;
+    if (!name || !context.parentURL?.endsWith('/event.mjs')) return next(spec, context);
+    const source = JSON.stringify(next(spec, context).url);
+    const wrapper = 'export * from ' + source + '; import {' + name + ' as factory} from ' + source +
+      '; export const ' + name + ' = (file, opts) => globalThis.traceRunner(factory(file, opts), opts);';
+    return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(wrapper) };
+  } });
+`;
+
+function runEvent869(t, fixture, type) {
+  const dir = mkdtempSync(join(tmpdir(), 'event-869-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'gh.json');
+  writeFileSync(file, JSON.stringify(fixture));
+  const script = fileURLToPath(new URL('../scripts/event.mjs', import.meta.url));
+  const res = spawnSync(process.execPath, [
+    '--import', 'data:text/javascript,' + encodeURIComponent(trace869),
+    script, 'emit', '--type', type, '--item', A,
+    '--pr', '5', '--head', HEAD, '--note', ARGS[type].note, '--now', NOW, '--gh-fixture', file],
+  { encoding: 'utf8' });
+  return { ...res, comments: JSON.parse(readFileSync(file, 'utf8'))[commentsKey(11)] };
+}
+
+test('#869 三种登记按首行核对 PR，未声明时仅多一次任务仓读取', t => {
+  for (const [type, [label, id]] of Object.entries(baseline869)) {
     for (const repo of ['makecindy/cindy', REPO]) {
       const fixture = eventFixture();
-      fixture[`api repos/${REPO}/issues/11`].body = repo === REPO
-        ? '普通任务\n> PR 在 makecindy/cindy' : `> 独立 issue · PR 在 ${repo}`;
-      const pull = `api repos/${repo}/pulls/5`;
-      const ci = `pr checks 5 --repo ${repo} --json name,bucket`;
-      fixture[pull] = { head: { sha: HEAD } };
-      fixture[ci] = [{ name: 'unit', bucket: 'pass' }];
-      const calls = [];
-      const run = ghFrom(fixture);
-      const gh = Object.assign(args => {
-        calls.push(args.join(' '));
-        return run(args);
-      }, run);
-      emit({ gh, type, itemRef: A, ...ARGS[type] });
-      const checks = type !== 'self_check' || repo !== REPO;
-      assert.deepEqual(calls.filter(c => c.includes('/pulls/') || c.startsWith('pr checks')),
-        checks ? [pull, ci, pull] : [pull]);
-      assert.equal(fixture[commentsKey(11)].length, 1);
+      const issue = `repos/${REPO}/issues/11`;
+      const external = repo !== REPO;
+      fixture[`api ${issue}`].body = external
+        ? `> 独立 issue · PR 在 ${repo}` : '普通任务\n> PR 在 makecindy/cindy';
+      fixture[`api repos/${repo}/pulls/5`] = { head: { sha: HEAD } };
+      fixture[`pr checks 5 --repo ${repo} --json name,bucket`] = [{ name: 'unit', bucket: 'pass' }];
+      const note = ARGS[type].note;
+      const event = { type, ref: A, pr: 5, head: HEAD, session: null, at: NOW, id, note };
+      const body = `批准执行${label} ${A} PR #5（head ${HEAD}）\n\n${note}\n\n<!-- approve-exec:event v1 ${JSON.stringify(event)} -->`;
+      const expected = { ok: true, duplicate: false, ref: A, type, id,
+        comment_url: `https://github.com/${REPO}/issues/11/comments#issuecomment-1001` };
+      const cli = runEvent869(t, fixture, type);
+      assert.equal(cli.status, 0, cli.stderr);
+      assert.deepEqual(JSON.parse(cli.stdout), expected);
+      assert.deepEqual(cli.comments.map(c => c.body), [body]);
+
+      const calls = cli.stderr.trim().split(/\r?\n/).map(line => JSON.parse(line));
+      const task = {};
+      const pull = [external ? { owner: 'acme', externalPullReads: true } : task, 'api', `repos/${repo}/pulls/5`];
+      const ci = ['acme', 'pr', 'checks', '5', '--repo', repo, '--json', 'name,bucket'];
+      assert.deepEqual(calls, [
+        [task, 'api', issue], pull,
+        ...(type === 'self_check' && !external ? [] : [ci, pull]),
+        [task, 'api', `${issue}/comments?per_page=100&page=1`],
+        [task, 'api', `repos/${REPO}`],
+        [task, 'api', '-X', 'POST', `${issue}/comments`, '-f', `body=${body}`],
+      ]);
     }
   }
 });
 
-test('#869 上游 head 错误、检查失败或未完成均不写事件，即使任务仓同号 PR 全绿', () => {
+test('#869 上游 head 错误、检查失败或未完成均以 2 退出且不写事件，即使任务仓同号 PR 全绿', t => {
   for (const type of ['prereview', 'verdict_pass']) {
     for (const bucket of ['fail', 'pending', 'pass']) {
       const fixture = eventFixture();
       fixture[`api repos/${REPO}/issues/11`].body = '> PR 在 makecindy/cindy';
       fixture['api repos/makecindy/cindy/pulls/5'] = { head: { sha: bucket === 'pass' ? 'b'.repeat(40) : HEAD } };
       fixture['pr checks 5 --repo makecindy/cindy --json name,bucket'] = [{ name: 'unit', bucket }];
-      assert.throws(() => emit({ gh: ghFrom(fixture), type, itemRef: A, ...ARGS[type] }),
-        bucket === 'pass' ? /head/ : /CI/);
-      assert.equal(fixture[commentsKey(11)].length, 0);
+      const cli = runEvent869(t, fixture, type);
+      assert.equal(cli.status, 2);
+      assert.match(cli.stderr, bucket === 'pass' ? /head/ : /CI/);
+      assert.deepEqual(cli.comments, []);
     }
   }
 });

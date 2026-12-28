@@ -1184,12 +1184,18 @@ test('#869 post 用任务仓身份配置外仓 PR 只读查询，交接写回根
   // 文件夹具不做身份选择，另在 CLI 创建读取器时检查传入的选项。
   const preload = `
     import { registerHooks } from 'node:module';
+    globalThis.checkedRead = (gh, opts, args) => {
+      const upstream = args[1] === 'repos/makecindy/cindy/pulls/5';
+      if (upstream ? !(opts?.externalPullReads && opts.owner === 'acme') : opts?.externalPullReads)
+        throw Error('任务仓与外仓读取器混用');
+      return gh(args);
+    };
     registerHooks({ resolve(spec, context, next) {
       if (spec !== './lib/github.mjs' || !context.parentURL.endsWith('/render-acceptance-handoff.mjs'))
         return next(spec, context);
       const source = JSON.stringify(next(spec, context).url);
       const wrapper = 'export * from ' + source + '; import {ghRunner as run} from ' + source +
-        '; export function ghRunner(file, opts) { if (!opts?.externalPullReads || opts.owner !== "acme") throw Error("缺外仓只读配置"); return run(file, opts); }';
+        '; export function ghRunner(file, opts) { const gh = run(file, opts); return Object.assign(args => globalThis.checkedRead(gh, opts, args), gh); }';
       return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(wrapper) };
     } });
   `;

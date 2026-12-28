@@ -345,7 +345,7 @@ function validateSupplementUrl(supplementUrl, root, comments, authors) {
  * 核对总 issue SC、子 PR 合并状态与审测记录、收尾清单、自动化删除清单及无本机路径。
  * 任一 GitHub 读取失败或任一缺项都返回错误，绝不放行。
  */
-export function preflightHandoff({ gh, root, comments, authors, charter, check, result, originals = null, readOriginal = null }) {
+export function preflightHandoff({ gh, pullReader = gh, root, comments, authors, charter, check, result, originals = null, readOriginal = null }) {
   const issue = readGithubOrThrow(`总 issue ${root.ref}`, () => readIssue(gh, root.repo, root.number));
   if (!issue || typeof issue !== 'object' || typeof issue.body !== 'string') {
     throw new Error(`读不到总 issue ${root.ref} 正文`);
@@ -388,7 +388,7 @@ export function preflightHandoff({ gh, root, comments, authors, charter, check, 
     }
     const prRepo = typeof row?.pr_repo === 'string' && row.pr_repo.trim() ? row.pr_repo.trim() : item.repo;
     const prRef = `${prRepo}#${prNumber}`;
-    const pull = readGithubOrThrow(`PR ${prRef}`, () => gh(['api', `repos/${prRepo}/pulls/${prNumber}`]));
+    const pull = readGithubOrThrow(`PR ${prRef}`, () => pullReader(['api', `repos/${prRepo}/pulls/${prNumber}`]));
     if (!pull || typeof pull !== 'object' || Array.isArray(pull)) {
       throw new Error(`读不到 PR ${prRef} 详情`);
     }
@@ -911,7 +911,7 @@ export function assertMergedEntriesBelongToRoot({ gh, root, charter, merged, end
 }
 
 /** 先做只读自检，全齐后核对归属并清理可删的残留远端分支且回查，以实查结果生成交接评论，再返回可原样发送的 BUILD 消息。同一轮重试复用已发的交接。 */
-export function postHandoff({ knowledgeFile, gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null, originals = null, readOriginal = null }) {
+export function postHandoff({ knowledgeFile, gh, pullReader = gh, rootRef, round, check, result, now = nowIso(), stateDir, resubmit = false, supplementUrl = null, deleteRef = null, originals = null, readOriginal = null }) {
   const root = parseIssueRef(rootRef);
   if (!Number.isSafeInteger(round) || round < 1) throw new Error('--round 要填正整数');
   const path = `repos/${root.repo}/issues/${root.number}/comments`;
@@ -921,7 +921,7 @@ export function postHandoff({ knowledgeFile, gh, rootRef, round, check, result, 
   if (charter?.mode === 'direct') directAcceptor(charter.acceptor_session);
   if (!charter?.acceptor_session) return { ok: true, root: root.ref };
 
-  const preflight = preflightHandoff({ gh, root, comments, authors, charter, check, result, originals, readOriginal });
+  const preflight = preflightHandoff({ gh, pullReader, root, comments, authors, charter, check, result, originals, readOriginal });
   if (preflight.problems.length) {
     throw new Error(`交接前只读自检不通过，未发交接评论：\n- ${preflight.problems.join('\n- ')}`);
   }
@@ -1034,12 +1034,10 @@ if (isMain(import.meta.url)) {
         originals = JSON.parse(readFileSync(args.originals, 'utf8'));
       }
       const { check, result } = JSON.parse(readFileSync(args.json, 'utf8'));
-      const gh = ghRunner(typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null, {
-        owner: parseIssueRef(args.root).repo.split('/')[0],
-        externalPullReads: true,
-      });
+      const fixture = typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null;
       console.log(JSON.stringify(postHandoff({
-        gh,
+        gh: ghRunner(fixture),
+        pullReader: ghRunner(fixture, { owner: parseIssueRef(args.root).repo.split('/')[0], externalPullReads: true }),
         rootRef: args.root,
         knowledgeFile: args['knowledge-refresh'],
         round: Number(args.round),
