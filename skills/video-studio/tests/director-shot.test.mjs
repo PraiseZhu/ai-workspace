@@ -239,7 +239,7 @@ test('制作包重建、验片与返修交接不改独立报告，重放只计�
   assert.deepEqual(readFileSync(file),saved);
 });
 
-test('等一下：导出镜头经 prepare 交给制作员，旧包和新包的盲验都不带答案', async t => {
+async function choiceScene(t) {
   const { exportShots } = await import('../../film-board/scripts/lib/segments.mjs');
   const { prepare } = await import('../scripts/lib/director-shot.mjs');
   const dir = mkdtempSync(join(tmpdir(),'choice-'));
@@ -257,6 +257,11 @@ test('等一下：导出镜头经 prepare 交给制作员，旧包和新包的�
   const scene = JSON.parse(doc.split('## 《等一下》')[1].split('```json')[1].split('```')[0]);
   const draft = {...scene,shot:base.id,revision:1,base_digest:baseDigest(base)};
   const input = {draft,direction:{style:'晨光',generation:'g',policy:'v',constraints:[]},capability:'tested'};
+  return {dir,base,input,draft,prepare};
+}
+
+test('等一下：导出镜头经 prepare 交给制作员，旧包和新包的盲验都不带答案', async t => {
+  const {dir,base,input,draft,prepare} = await choiceScene(t);
   const pkg = prepare(dir,base.id,input);
   assert.deepEqual(pkg,buildShot({...input,base}));
   assert.throws(()=>prepare(dir,base.id,{...input,draft:{...draft,base_digest:'old'}}),/版本/);
@@ -291,14 +296,40 @@ test('等一下：导出镜头经 prepare 交给制作员，旧包和新包的�
   assert.doesNotMatch(message,/结局未知|大手的新落点|再试后才撤手/);
 });
 
-test('同一镜只改变撤回时间或两手投影，分别核对制作包里的先后和空隙', () => {
-  const pose = {retry:166,withdraw:218,father:[12,38],child:[42,60]};
-  function deviation({retry,withdraw,father,child}) {
-    if (Math.max(father[0],child[0]) <= Math.min(father[1],child[1])) return '构图';
-    if (withdraw <= retry) return '时序';
-    return null;
+test('等一下：提前撤回核对时序，手部重叠核对构图，返修只发同版首偏差', async t => {
+  const {dir,base,input,draft,prepare} = await choiceScene(t);
+  const pkg = prepare(dir,base.id,input);
+  const make = handoff(pkg,'make');
+  const original = {revision:draft.revision,version:pkg.version,picture:'scene.mov',mix:'scene.wav'};
+  // 首看记录由人提供。主控对照本镜合同选风险，不把画面判断交给自动分类器。
+  for (const {frame,observed,risk,method,strategy} of [
+    {frame:160,observed:'大手已经撤回，孩子到 F166 才再试',risk:'时序',
+      method:'节拍',strategy:'按节拍依次标出转折'},
+    {frame:196,observed:'两手重叠，看不出指尖与鞋带之间的空隙',risk:'构图',
+      method:'精确分镜',strategy:'按画面位置核对起止构图'}
+  ]) {
+    const first = {version:pkg.version,frame,observed};
+    const repair = handoff(pkg,'repair',{original,first});
+    assert.deepEqual(repair.first,{frame,observed});
+    assert.deepEqual(repair.original,{version:pkg.version,picture:'scene.mov',mix:'scene.wav'});
+    const message = buildDispatchTemplate('make',{},{
+      shot:{input:{...input,base},original,first,repair:true}
+    }).message;
+    assert.ok(message.includes(JSON.stringify(repair)));
+    assert.doesNotMatch(message,/strategy|结局未知|reason/);
+
+    // 从真实交接包核对被破坏的约束。独立试排下一版，不能覆盖原版返修凭据。
+    if (risk === '时序') {
+      assert.match(make.must.join(' '),/孩子再试后才撤手/);
+      assert.match(make.events[1],/孩子重新捏住鞋带/);
+      assert.match(make.events[2],/减速.*停住.*撤回/);
+    } else {
+      assert.match(make.goal,/两双手之间的空隙/);
+      assert.match(make.supplement,/父左孩右.*鞋带、指尖、膝盖分离/);
+    }
+    const next = prepare(dir,base.id,{...input,draft:{...draft,revision:2,risk,method:undefined}});
+    assert.equal(next.director.intent.method,method);
+    assert.equal(handoff(next,'make').strategy,strategy);
+    assert.throws(()=>handoff(next,'repair',{original:{...original,revision:2,version:next.version},first}),/同版首偏差/);
   }
-  assert.equal(deviation(pose),null);
-  assert.equal(deviation({...pose,withdraw:160}),'时序');
-  assert.equal(deviation({...pose,father:[22,48]}),'构图');
 });
