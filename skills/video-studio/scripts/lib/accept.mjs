@@ -290,7 +290,8 @@ function itemSessions(sessionsClosed) {
 // AVERROR_INVALIDDATA 可按非媒体处理，不能吞掉读文件、启动或解析错误。
 function hasVideoStream(file) {
   const probe = spawnSync('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file',
-    '-select_streams', 'V', '-show_entries', 'stream=index:format=format_name',
+    '-select_streams', 'V', '-read_intervals', '%+#2', '-count_packets',
+    '-show_entries', 'stream=index,nb_read_packets:format=format_name',
     '-show_error', '-of', 'json', file], { encoding: 'utf8' });
   if (probe.error) throw probe.error;
   if (probe.signal) throw new Error('交付件探测中断');
@@ -298,8 +299,9 @@ function hasVideoStream(file) {
   if (probe.status !== 0 && result.error?.code === -1094995529) return false;
   if (probe.status !== 0 || result.error || !Array.isArray(result.streams))
     throw new Error('无法探测交付件的视频流');
-  // 单张海报在 ffprobe 中也会表示为视频流。
-  return result.streams.length > 0 && !/^(image2|image2pipe|[a-z0-9]+_pipe)$/.test(result.format?.format_name);
+  // 图片容器也能装动画。只对已确认单帧的图片免检，不按帧数豁免短视频。
+  const image = /^(image2|image2pipe|[a-z0-9]+_pipe|gif|apng|ico)$/.test(result.format?.format_name);
+  return result.streams.some(stream => !image || Number(stream.nb_read_packets) !== 1);
 }
 
 function itemDeliverables(dir, film, g3) {

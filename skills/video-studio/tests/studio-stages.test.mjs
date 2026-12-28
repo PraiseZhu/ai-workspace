@@ -7,7 +7,7 @@ import { checkStudioArchive } from '../../build-accept/scripts/accept.mjs';
 
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { makeAcceptReadyFilm, md5Of, signGate } from './fixtures/accept/make-film.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -127,9 +127,15 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
   mkdirSync(abs('delivery'), { recursive: true });
   writeFileSync(abs('delivery/notes.txt'), '对白说明');
   writeFileSync(abs('delivery/sub.srt'), '1\n00:00:00,000 --> 00:00:00,900\n早上好\n');
+  function gif(path, frames) {
+    execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=64x64:rate=24',
+      '-frames:v', String(frames), abs(path)]);
+  }
+  gif('delivery/poster.gif', 1);
   assert.equal(verify().items[7].status, 'pass');
   archive('delivery/notes.txt', 2);
   archive('delivery/sub.srt', 3);
+  archive('delivery/poster.gif', 5);
   assert.equal(verify().verdict, 'pass');
 
   const extra = 'delivery/final.ts';
@@ -146,6 +152,9 @@ test('原 11 项终验独立解码母版与压缩件，逐版签批后反证', t
   const complete = withExtra(extraMix);
   assert.equal(complete.verdict, 'pass');
   assert.equal(complete.items[7].fingerprints.delivery.find(f => f.path === extra).mix, extraMix);
+  gif('delivery/motion.gif', 2);
+  assert.match(withExtra(extraMix).items[7].detail, /混音轨/);
+  unlinkSync(abs('delivery/motion.gif'));
   render(delivery, null);
   assert.match(withExtra(extraMix).items[7].detail, /混音轨/);
 });
