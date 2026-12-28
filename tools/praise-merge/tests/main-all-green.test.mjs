@@ -8,6 +8,7 @@ import { makeMivoEnv, makeMivoWorld, makeIntegrationWorld, seedMivoItem, greenBr
 
 import { createFakeGitHub, HEAD, REPO } from './helpers/fake-github.mjs'
 import { createClient } from '../src/github.mjs'
+import { WAKE_TYPES } from '../src/events.mjs'
 import { toCheckVerdict } from '../src/lanes/mivo.mjs'
 
 const tick = (env) => runTick({ ...env, now: Date.now() })
@@ -334,7 +335,7 @@ function busyCommit(count = 1011) {
   const repo = { workflows: { [HEAD]: runs }, checks: { [HEAD]: checks }, suites: { [HEAD]: suites } }
   const fake = createFakeGitHub({ repos: { [REPO]: repo } })
   const client = createClient({ getToken: async () => 'fake', fetchImpl: fake.fetchImpl })
-  return { add, fake, client, runs, checks, suites, verdict: () => toCheckVerdict({ client, repo: REPO, sha: HEAD }) }
+  return { repo, add, fake, client, runs, checks, suites, verdict: () => toCheckVerdict({ client, repo: REPO, sha: HEAD, retryDelayMs: 0 }) }
 }
 
 test('#876 SC1 1016 次运行，只取 3 次 push 和 2 次 dynamic 的检查', async () => {
@@ -453,4 +454,82 @@ test('#876 GraphQL 即使返回了完整数据，附带错误也不能放行', a
     return result
   }
   assert.match((await busy.verdict()).readError, /check suite 查询返回错误/)
+})
+
+function movingChecks({ rounds = 1, status = 'completed', conclusion = 'success', stale = false } = {}) {
+  const busy = busyCommit(0)
+  while (busy.checks.length < 110) busy.add('push')
+  const pages = []
+  busy.repo.beforePage = (path, { page }) => {
+    if (!path.endsWith('/check-runs')) return
+    pages.push(Number(page))
+    if (page !== '2' || rounds <= 0) return
+    rounds--
+    const total = busy.checks.length
+    busy.checks.unshift({ ...busy.checks[0], id: total + 1, name: 'new-' + total, status, conclusion })
+    if (stale) return total
+  }
+  return { ...busy, pages }
+}
+
+for (const [expected, options] of [
+  ['green', {}],
+  ['failed', { conclusion: 'failure' }],
+  ['unfinished', { status: 'in_progress', conclusion: null }],
+  ['failed', { stale: true, conclusion: 'failure' }],
+]) {
+  test(`#895 检查跨页新增，重读后 ${expected}，旧总数 ${!!options.stale}`, async () => {
+    const busy = movingChecks(options)
+    const v = await busy.verdict()
+    assert.equal(v.readError, null)
+    assert.deepEqual(busy.pages, [1, 2, 1, 2])
+    assert.equal(v.greenNames.size, expected === 'green' ? 111 : 110)
+    assert.deepEqual(v.unknown, [])
+    if (expected !== 'green') assert.match(v[expected][0], /^new-110=/)
+    assert.deepEqual(v.events, [{ type: 'check_list_retried', repo: REPO, sha: HEAD.slice(0, 8), list: 'check run', retries: 1 }])
+  })
+}
+
+test('#895 持续重复只重读两次，读不全不重读', async () => {
+  const busy = movingChecks({ rounds: 3 })
+  const v = await busy.verdict()
+  assert.match(v.readError, /分页重复.*重读 2 次/)
+  assert.deepEqual(busy.pages, [1, 2, 1, 2, 1, 2])
+  assert.deepEqual(v.events, [])
+  const short = movingChecks({ rounds: 0 })
+  const record = short.repo.beforePage
+  short.repo.beforePage = (...args) => { record(...args); return 111 }
+  assert.match((await short.verdict()).readError, /读不全/)
+  assert.deepEqual(short.pages, [1, 2])
+})
+
+for (const scoped of [false, true]) {
+  test(`#895 工作流跨页新增失败的 push，重读只记日志，按事件查询 ${scoped}`, async () => {
+    const busy = busyCommit(scoped ? 1011 : 0)
+    for (let i = 0; i < 107; i++) busy.add('push')
+    busy.add('push', 'completed', 'failure')
+    const inserted = busy.runs.pop()
+    const pages = []
+    busy.repo.beforePage = (path, { page, event }) => {
+      if (path !== '/actions/runs' || event !== (scoped ? 'push' : undefined)) return
+      pages.push(Number(page))
+      if (pages.length === 2) busy.runs.unshift(inserted)
+    }
+    const v = await busy.verdict()
+    assert.equal(v.readError, null)
+    assert.deepEqual(pages, [1, 2, 1, 2])
+    assert.equal(v.failed.length, 1)
+    assert.ok(v.failed[0].startsWith('job-' + inserted.id + '='))
+    const retries = v.events.filter((e) => e.type === 'check_list_retried')
+    assert.equal(retries.length, 1)
+    assert.equal(retries[0].retries, 1)
+    assert.equal(WAKE_TYPES.has(retries[0].type), false)
+  })
+}
+
+test('#895 重读两次仍重复，车道暂停且不写入', async () => {
+  const checks = Array.from({ length: 110 }, (_, i) => run(i === 100 ? 100 : i + 1, 'check-' + i))
+  const world = noQueue()
+  world.branchChecks[MIVO_MAIN] = checks
+  assertPaused(await pausedEnv(world), /分页重复.*重读 2 次/)
 })

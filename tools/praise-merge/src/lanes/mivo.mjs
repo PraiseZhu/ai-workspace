@@ -351,7 +351,7 @@ function extractWorkflowRunId(detailsUrl, repo) {
 // 读取失败或分页读不全按不绿处理，不拿读到的部分当全部。失败的排在未完成的前面，各自按名字排序，原因不随接口返回顺序变。
 // failed 已结束且不算绿的检查、失败的 commit status；unfinished 还在跑的；unknown 来源未知的、合并状态说不清的；
 // readError 读取失败或读不全；empty 一个算数的 check run 都没有；events 只进日志的事件（如 check_suite_resolved）
-export async function toCheckVerdict({ client: github, repo, sha, roundCache = createRoundLookupCache(), budgetKey = 'other' }) {
+export async function toCheckVerdict({ client: github, repo, sha, roundCache = createRoundLookupCache(), budgetKey = 'other', retryDelayMs = 250 }) {
   const verdict = { failed: [], unfinished: [], unknown: [], greenNames: new Set(), readError: null, empty: false, events: [] }
   // 按本次判定计数，包含首屏、状态和来源补查。仅触顶时随巡检写日志，不触发通知。
   const reads = { type: 'push_checks_read', repo, sha: sha.slice(0, 8), rest: 0, graphql: 0 }
@@ -362,6 +362,9 @@ export async function toCheckVerdict({ client: github, repo, sha, roundCache = c
       return github.request(method, path, ...args)
     },
   }
+  const readList = (path, field, first) => readAllPages(client, path, field, first, retryDelayMs, (list, retries) => {
+    verdict.events.push({ type: 'check_list_retried', repo, sha: sha.slice(0, 8), list, retries })
+  })
   let checkRuns
   let workflowRuns
   let combined
@@ -372,12 +375,12 @@ export async function toCheckVerdict({ client: github, repo, sha, roundCache = c
     const runs = await readPage(client, runsPath, 1)
     if (checks.total_count >= 1000 || runs.total_count >= 1000) {
       verdict.events.push(reads)
-      const scoped = await readScopedChecks(client, repo, sha, runsPath)
+      const scoped = await readScopedChecks(client, repo, sha, runsPath, readList)
       checkRuns = scoped.checkRuns
       workflowRuns = scoped.workflowRuns
     } else {
-      checkRuns = await readAllPages(client, checksPath, 'check_runs', checks)
-      workflowRuns = await readAllPages(client, runsPath, 'workflow_runs', runs)
+      checkRuns = await readList(checksPath, 'check_runs', checks)
+      workflowRuns = await readList(runsPath, 'workflow_runs', runs)
     }
     combined = await client.request('GET', `/repos/${repo}/commits/${sha}/status?per_page=100`)
   } catch (err) {
@@ -477,10 +480,10 @@ const SUITES_QUERY = `query CheckSuites($owner:String!, $name:String!, $sha:GitO
   }
 }`
 
-async function readScopedChecks(client, repo, sha, runsPath) {
+async function readScopedChecks(client, repo, sha, runsPath, readList) {
   const workflows = []
   for (const event of ['push', 'dynamic']) {
-    const page = await readAllPages(client, `${runsPath}&event=${event}`, 'workflow_runs')
+    const page = await readList(`${runsPath}&event=${event}`, 'workflow_runs')
     if (page.some((wr) => wr.event !== event || !wr.check_suite_id)) throw new Error('workflow run 来源不明')
     workflows.push(...page)
   }
@@ -513,7 +516,7 @@ async function readScopedChecks(client, repo, sha, runsPath) {
   if (seen.size !== suites.totalCount) throw new Error('check suite 读不全')
   const checks = []
   for (const id of selected) {
-    const page = await readAllPages(client, `/repos/${repo}/check-suites/${id}/check-runs`, 'check_runs')
+    const page = await readList(`/repos/${repo}/check-suites/${id}/check-runs`, 'check_runs')
     if ((!page.length && nonempty.has(id)) || page.some((run) => run.check_suite?.id !== id || !run.app?.slug)) {
       throw new Error(`check suite ${id} 的检查缺失或来源不符`)
     }
@@ -528,9 +531,22 @@ function readPage(client, path, page) {
   return client.request('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`)
 }
 
-async function readAllPages(client, path, field, first = null) {
-  const items = []
+async function readAllPages(client, path, field, first, retryDelayMs, onRetrySuccess) {
   const label = field === 'check_runs' ? 'check run' : 'workflow run'
+  for (let retries = 0; ; retries++) {
+    // 列表头部新增时，去重仍可能漏掉最新的失败检查。每轮都从空列表开始。
+    const items = await readSnapshot(client, path, field, label, retries === 0 ? first : null)
+    if (items) {
+      if (retries) onRetrySuccess(label, retries)
+      return items
+    }
+    if (retries === 2) throw new Error(`${label} 分页重复（已重读 ${retries} 次）`)
+    if (retryDelayMs) await new Promise((resolve) => setTimeout(resolve, retryDelayMs))
+  }
+}
+
+async function readSnapshot(client, path, field, label, first) {
+  const items = []
   let total = 0
   for (let page = 1; page <= 10; page++) {
     const data = page === 1 && first ? first : await readPage(client, path, page)
@@ -540,8 +556,8 @@ async function readAllPages(client, path, field, first = null) {
     total = Math.max(total, data.total_count)
     if (batch.length < 100 || items.length >= total) break
   }
-  if (items.length !== total) throw new IncompleteList(`${label} 读不全：共 ${total} 个，只读到 ${items.length} 个`)
-  if (new Set(items.map((item) => item.id)).size !== total) throw new Error(`${label} 分页重复`)
+  if (items.length < total) throw new IncompleteList(`${label} 读不全：共 ${total} 个，只读到 ${items.length} 个`)
+  if (items.length > total || new Set(items.map((item) => item.id)).size !== total) return null
   return items
 }
 
