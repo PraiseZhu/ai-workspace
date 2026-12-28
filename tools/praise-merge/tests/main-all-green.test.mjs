@@ -403,11 +403,11 @@ test('#876 非推送 dynamic 的失败不算，第三方检查列表读不全仍
 
 test('#876 末页缺少套件时不允许拿部分结果判绿', async () => {
   const busy = busyCommit()
-  const graphql = busy.client.graphql
-  busy.client.graphql = async (...args) => {
-    const data = await graphql(...args)
-    data.repository.object.checkSuites.totalCount++
-    return data
+  const request = busy.client.request
+  busy.client.request = async (method, path, body) => {
+    const result = await request(method, path, body)
+    if (path === '/graphql') result.data.repository.object.checkSuites.totalCount++
+    return result
   }
   assert.match((await busy.verdict()).readError, /check suite 读不全/)
 })
@@ -421,4 +421,36 @@ test('#876 SC5 大提交判定记录实际读取次数，含状态查询和分�
   assert.equal(rest, 10)
   assert.deepEqual(verdict.events, [{ type: 'push_checks_read', repo: REPO, sha: HEAD.slice(0, 8), rest, graphql }])
   assert.deepEqual(busy.fake.writes(), [])
+})
+
+test('#876 回溯大提交时套件查询也服从 #53 的请求中止信号', async () => {
+  const busy = busyCommit()
+  const controller = new AbortController()
+  let observed
+  const github = createClient({
+    getToken: async () => 'fake',
+    fetchImpl(url, init) {
+      if (new URL(url).pathname !== '/graphql') return busy.fake.fetchImpl(url, init)
+      observed = init.signal
+      controller.abort(new Error('回溯限时已到'))
+      init.signal?.throwIfAborted()
+      throw new Error('未收到回溯限时')
+    },
+  })
+  // ci-watch 的 withSignal 只包装 request，graphql 自身闭包中的 request 不带限时。
+  const client = { ...github, request: (method, path, body) => github.request(method, path, body, { signal: controller.signal }) }
+  const verdict = await toCheckVerdict({ client, repo: REPO, sha: HEAD })
+  assert.equal(observed, controller.signal)
+  assert.match(verdict.readError, /回溯限时已到/)
+})
+
+test('#876 GraphQL 即使返回了完整数据，附带错误也不能放行', async () => {
+  const busy = busyCommit()
+  const request = busy.client.request
+  busy.client.request = async (method, path, body) => {
+    const result = await request(method, path, body)
+    if (path === '/graphql') result.errors = [{ message: 'partial response' }]
+    return result
+  }
+  assert.match((await busy.verdict()).readError, /check suite 查询返回错误/)
 })

@@ -356,13 +356,10 @@ export async function toCheckVerdict({ client: github, repo, sha, roundCache = c
   // 按本次判定计数，包含首屏、状态和来源补查。仅触顶时随巡检写日志，不触发通知。
   const reads = { type: 'push_checks_read', repo, sha: sha.slice(0, 8), rest: 0, graphql: 0 }
   const client = {
-    request(...args) {
-      reads.rest++
-      return github.request(...args)
-    },
-    graphql(...args) {
-      reads.graphql++
-      return github.graphql(...args)
+    request(method, path, ...args) {
+      if (path === '/graphql') reads.graphql++
+      else reads.rest++
+      return github.request(method, path, ...args)
     },
   }
   let checkRuns
@@ -494,8 +491,10 @@ async function readScopedChecks(client, repo, sha, runsPath) {
   let cursor = null
   let suites
   do {
-    const data = await client.graphql(SUITES_QUERY, { owner, name, sha, cursor })
-    suites = data.repository.object.checkSuites
+    // #53 回溯限时由 ci-watch 包装在 request 上，graphql 快捷方法不会继承它。
+    const result = await client.request('POST', '/graphql', { query: SUITES_QUERY, variables: { owner, name, sha, cursor } })
+    if (result.errors?.length) throw new Error('check suite 查询返回错误')
+    suites = result.data.repository.object.checkSuites
     for (const suite of suites.nodes) {
       const id = suite.databaseId
       if (!id || seen.has(id)) throw new Error('check suite 编号缺失或重复')
