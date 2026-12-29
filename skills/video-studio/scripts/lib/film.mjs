@@ -1041,6 +1041,12 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
   if (!isPlainObject(manifest)) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', 'manifest.json 顶层必须是 JSON 对象');
   }
+  assertNotExplicitlyRejected(manifest, '定角色定稿清单', 'INVALID_CAST_MANIFEST');
+  for (const subKey of ['confirmation', 'approval']) {
+    if (isPlainObject(manifest[subKey])) {
+      assertNotExplicitlyRejected(manifest[subKey], `定角色定稿清单 ${subKey}`, 'INVALID_CAST_MANIFEST');
+    }
+  }
   if (!allowMinimal || manifest.kind !== undefined) {
     if (manifest.kind !== '角色') {
       throw new VsError(
@@ -1078,6 +1084,7 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
     if (!isPlainObject(manifest.preview) || typeof manifest.preview.file !== 'string' || !manifest.preview.file.trim()) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单缺少预览总图（preview）');
     }
+    assertNotExplicitlyRejected(manifest.preview, '定角色预览总图 preview', 'INVALID_CAST_MANIFEST');
     const previewDeclaredSha = assertSha256Hex(manifest.preview.sha, 'preview.sha', 'INVALID_CAST_MANIFEST');
     const previewPath = resolveContainedFile(castDir, manifest.preview.file, '定角色预览总图');
     previewActualSha = sha256File(previewPath);
@@ -1116,6 +1123,12 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
     const img = manifest.images[i];
     if (!isPlainObject(img)) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿清单第 ${i + 1} 张图条目无效`);
+    }
+    assertNotExplicitlyRejected(img, `定角色定稿清单第 ${i + 1} 张图`, 'INVALID_CAST_MANIFEST');
+    for (const subKey of ['confirmation', 'acceptance', 'approval']) {
+      if (isPlainObject(img[subKey])) {
+        assertNotExplicitlyRejected(img[subKey], `定角色定稿清单第 ${i + 1} 张图 ${subKey}`, 'INVALID_CAST_MANIFEST');
+      }
     }
     const labelRaw = typeof img.label === 'string' && img.label.trim()
       ? img.label.trim()
@@ -1474,8 +1487,20 @@ function extractChangeShaField(rawVal, label) {
 }
 
 function isPathInsideDir(rootDir, absPath) {
-  const rel = relative(resolve(rootDir), resolve(absPath));
-  return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+  const cleanRoot = resolve(rootDir);
+  const cleanAbs = resolve(absPath);
+  const rel = relative(cleanRoot, cleanAbs);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return false;
+  let cur = cleanRoot;
+  for (const part of rel.split(/[\\/]/).filter(Boolean)) {
+    cur = join(cur, part);
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (st && st.isSymbolicLink()) return false;
+  }
+  const realRoot = canonicalExistingPath(cleanRoot);
+  const realAbs = canonicalExistingPath(cleanAbs);
+  const realRel = relative(realRoot, realAbs);
+  return Boolean(realRel) && !realRel.startsWith('..') && !isAbsolute(realRel);
 }
 
 function resolveRefDir(rawDir, primaryDir, fallbackDir, label) {
@@ -1584,41 +1609,44 @@ function readAndVerifyCharacterMap({
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', '显式角色对应表缺少 characters 条目');
   }
 
-  // Optional fallback manifest when --cast is provided alongside --character-map (preserve explicitId!)
+  // Optional fallback manifest when --cast is provided alongside --character-map (preserve explicitId & expand parent dirs!)
   let defaultManifestPath = null;
   let defaultManifestExplicitId = null;
   const explicitDefaultByChar = new Map();
   const explicitIdByManifestPath = new Map();
+  const expandedDefaultManifests = [];
   for (const rawSpec of defaultCastDirs) {
     const parsed = parseCastSpec(rawSpec);
     const st = lstatSync(parsed.dirPath, { throwIfNoEntry: false });
-    let resolvedM = null;
-    if (st && !st.isSymbolicLink() && st.isDirectory() && existsSync(join(parsed.dirPath, 'manifest.json'))) {
-      resolvedM = join(parsed.dirPath, 'manifest.json');
-    } else if (st && !st.isSymbolicLink() && st.isFile() && basename(parsed.dirPath) === 'manifest.json') {
-      resolvedM = parsed.dirPath;
+    if (st && !st.isSymbolicLink() && st.isFile() && basename(parsed.dirPath) === 'manifest.json') {
+      expandedDefaultManifests.push({ explicitId: parsed.explicitId, manifestPath: parsed.dirPath });
+    } else {
+      const expanded = expandCastTargets([rawSpec]);
+      for (const t of expanded) {
+        expandedDefaultManifests.push({ explicitId: t.explicitId, manifestPath: join(t.dir, 'manifest.json') });
+      }
     }
-    if (resolvedM) {
-      const canonM = canonicalExistingPath(resolvedM);
-      if (parsed.explicitId) {
-        if (explicitDefaultByChar.has(parsed.explicitId)) {
-          throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `重复指定默认 --cast 角色编号：${parsed.explicitId}`);
-        }
-        const prevBoundId = explicitIdByManifestPath.get(canonM);
-        if (prevBoundId && prevBoundId !== parsed.explicitId) {
-          throw new VsError(
-            EXIT_CODES.CHECK_FAILED,
-            'CHARACTER_ID_CHANGED',
-            `命令行 --cast 对同一份定稿清单绑定了冲突的角色编号（${prevBoundId} 与 ${parsed.explicitId}）`,
-          );
-        }
-        explicitDefaultByChar.set(parsed.explicitId, resolvedM);
-        explicitIdByManifestPath.set(canonM, parsed.explicitId);
+  }
+  for (const item of expandedDefaultManifests) {
+    const canonM = canonicalExistingPath(item.manifestPath);
+    if (item.explicitId) {
+      if (explicitDefaultByChar.has(item.explicitId)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `重复指定默认 --cast 角色编号：${item.explicitId}`);
       }
-      if (defaultCastDirs.length === 1) {
-        defaultManifestPath = resolvedM;
-        defaultManifestExplicitId = parsed.explicitId;
+      const prevBoundId = explicitIdByManifestPath.get(canonM);
+      if (prevBoundId && prevBoundId !== item.explicitId) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CHARACTER_ID_CHANGED',
+          `命令行 --cast 对同一份定稿清单绑定了冲突的角色编号（${prevBoundId} 与 ${item.explicitId}）`,
+        );
       }
+      explicitDefaultByChar.set(item.explicitId, item.manifestPath);
+      explicitIdByManifestPath.set(canonM, item.explicitId);
+    }
+    if (expandedDefaultManifests.length === 1) {
+      defaultManifestPath = item.manifestPath;
+      defaultManifestExplicitId = item.explicitId;
     }
   }
 
@@ -1816,6 +1844,14 @@ function readAndVerifyCharacterMap({
     }
 
     // 3. Verify optional post-confirmation setting change record file (never mutate it)
+    assertDeclaredCharIdsMatch(
+      [
+        ['fields.id', entry.fields?.id],
+        ['character.id', entry.character?.id],
+      ],
+      charId,
+      '显式角色对应表',
+    );
     const profile = {};
     extractProfileFromObj(entry, profile, `角色 ${charId} 显式对应表`);
     let effectiveImages = mappedManifestImages;
@@ -2253,6 +2289,28 @@ function relFromAbsInsideFilm(filmDir, absPath, label) {
       `${label}不在片子目录内（${cleanAbs}），拒绝写入不存在的片内路径`,
     );
   }
+  let cur = cleanFilm;
+  for (const part of rel.split(/[\\/]/).filter(Boolean)) {
+    cur = join(cur, part);
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (st && st.isSymbolicLink()) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'SYMLINK_FORBIDDEN',
+        `${label}路径包含符号链接段：${cur}`,
+      );
+    }
+  }
+  const realFilm = canonicalExistingPath(cleanFilm);
+  const realAbs = canonicalExistingPath(cleanAbs);
+  const realRel = relative(realFilm, realAbs);
+  if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'OUTSIDE_FILM_DIR',
+      `${label}真实路径越出片子目录（${realAbs}）`,
+    );
+  }
   return rel.replace(/\\/g, '/');
 }
 
@@ -2457,7 +2515,71 @@ function readAndVerifyBoardApproved(boardInput) {
     }
     let framesMode = null;
     const shotImageShas = [];
+    const verifiedBoardImages = [];
     if (Array.isArray(f.images) && f.images.length > 0) {
+      for (let imgIdx = 0; imgIdx < f.images.length; imgIdx += 1) {
+        const img = f.images[imgIdx];
+        if (!isPlainObject(img)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_BOARD_APPROVED',
+            `approved.json 镜头 ${s.id} 的 frames.images[${imgIdx}] 条目无效`,
+          );
+        }
+        const imgFile = typeof img.file === 'string' && img.file.trim() ? img.file.trim() : null;
+        const rawSha = img.sha256 ?? img.sha;
+        if (verifyBoardAssets) {
+          if (!imgFile) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'INVALID_BOARD_APPROVED',
+              `approved.json 镜头 ${s.id} 的 frames.images[${imgIdx}] 缺少 file`,
+            );
+          }
+          if (rawSha === undefined) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'INVALID_BOARD_APPROVED',
+              `approved.json 镜头 ${s.id} 的 frames.images[${imgIdx}] 缺少 sha256`,
+            );
+          }
+        } else if (!imgFile && rawSha === undefined) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_BOARD_APPROVED',
+            `approved.json 镜头 ${s.id} 的 frames.images[${imgIdx}] 缺少 file 与 sha256`,
+          );
+        }
+        let declared = null;
+        let verifiedAbsImg = null;
+        if (rawSha !== undefined) {
+          declared = assertSha256Hex(rawSha, `分镜 ${s.id} 素材 sha256`, 'BOARD_ASSET_HASH_MISMATCH');
+          shotImageShas.push(declared);
+        }
+        if (verifyBoardAssets && imgFile) {
+          const absImg = resolveContainedFile(siblingBoardDir, imgFile, `分镜 ${s.id} 素材`);
+          boardInputFiles.push(absImg);
+          const actual = sha256File(absImg);
+          if (actual !== declared) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'BOARD_ASSET_HASH_MISMATCH',
+              `分镜素材指纹不符：${s.id}/${imgFile}（清单 ${declared}，实际 ${actual}）`,
+            );
+          }
+          verifiedAbsImg = absImg;
+          verifiedBoardImages.push({ file: imgFile, abs_path: absImg, sha256: declared });
+        }
+        if (declared !== null) {
+          if (!boardImagesBySha.has(declared) || (!boardImagesBySha.get(declared).abs_path && verifiedAbsImg)) {
+            boardImagesBySha.set(declared, {
+              shot_id: s.id,
+              file: imgFile,
+              abs_path: verifiedAbsImg,
+            });
+          }
+        }
+      }
       framesMode = f.images.length > 1 ? 'first_last' : 'first';
       if (f.frames !== undefined && f.frames !== framesMode) {
         throw new VsError(
@@ -2465,35 +2587,6 @@ function readAndVerifyBoardApproved(boardInput) {
           'INVALID_BOARD_APPROVED',
           `approved.json 镜头 ${s.id} 的 frames（${f.frames}）与图片张数（${f.images.length}）冲突`,
         );
-      }
-      for (const img of f.images) {
-        if (!isPlainObject(img)) continue;
-        const rawSha = img.sha256 ?? img.sha;
-        if (rawSha !== undefined) {
-          const declared = assertSha256Hex(rawSha, `分镜 ${s.id} 素材 sha256`, 'BOARD_ASSET_HASH_MISMATCH');
-          shotImageShas.push(declared);
-          let verifiedAbsImg = null;
-          if (verifyBoardAssets && typeof img.file === 'string' && img.file.trim()) {
-            const absImg = resolveContainedFile(siblingBoardDir, img.file, `分镜 ${s.id} 素材`);
-            boardInputFiles.push(absImg);
-            const actual = sha256File(absImg);
-            if (actual !== declared) {
-              throw new VsError(
-                EXIT_CODES.CHECK_FAILED,
-                'BOARD_ASSET_HASH_MISMATCH',
-                `分镜素材指纹不符：${s.id}/${img.file}（清单 ${declared}，实际 ${actual}）`,
-              );
-            }
-            verifiedAbsImg = absImg;
-          }
-          if (!boardImagesBySha.has(declared) || (!boardImagesBySha.get(declared).abs_path && verifiedAbsImg)) {
-            boardImagesBySha.set(declared, {
-              shot_id: s.id,
-              file: typeof img.file === 'string' && img.file.trim() ? img.file.trim() : null,
-              abs_path: verifiedAbsImg,
-            });
-          }
-        }
       }
     } else if (f.frames === 'first' || f.frames === 'first_last') {
       framesMode = f.frames;
@@ -2561,6 +2654,7 @@ function readAndVerifyBoardApproved(boardInput) {
       duration_sec: rawDuration,
       frames: framesMode,
       image_sha256s: shotImageShas,
+      verified_board_images: verifiedBoardImages,
       ...(boardCharacters !== undefined ? { characters: boardCharacters } : {}),
     });
   }
@@ -3276,6 +3370,35 @@ export function rebaseLegacyProject({
         }
       }
 
+      // 同步可推导的片内已核验首尾图（与 film-board/segments.mjs 和 qc-program.mjs 一致）
+      const inFilmBoardImages = (bShot.verified_board_images || []).filter(
+        (img) => img.abs_path && isPathInsideDir(dir, img.abs_path),
+      );
+      const oldHero = isPlainObject(oldShot.targets) ? (oldShot.targets.hero_image ?? null) : null;
+      const oldLast = isPlainObject(oldShot.targets) ? (oldShot.targets.last_image ?? null) : null;
+      let targetsUpdated = false;
+      if (inFilmBoardImages.length > 0) {
+        const heroRel = relFromAbsInsideFilm(dir, inFilmBoardImages[0].abs_path, `镜头 ${bShot.id} 首帧图`);
+        const nextTargets = isPlainObject(updatedShot.targets) ? { ...updatedShot.targets } : {};
+        nextTargets.hero_image = heroRel;
+        if (bShot.frames === 'first_last' && inFilmBoardImages.length > 1) {
+          nextTargets.last_image = relFromAbsInsideFilm(
+            dir,
+            inFilmBoardImages.at(-1).abs_path,
+            `镜头 ${bShot.id} 尾帧图`,
+          );
+        } else if (bShot.frames === 'first') {
+          delete nextTargets.last_image;
+        }
+        updatedShot.targets = nextTargets;
+        targetsUpdated = true;
+      } else if (bShot.frames === 'first' && isPlainObject(updatedShot.targets) && Object.hasOwn(updatedShot.targets, 'last_image')) {
+        delete updatedShot.targets.last_image;
+        targetsUpdated = true;
+      }
+      const nextHero = isPlainObject(updatedShot.targets) ? (updatedShot.targets.hero_image ?? null) : null;
+      const nextLast = isPlainObject(updatedShot.targets) ? (updatedShot.targets.last_image ?? null) : null;
+
       nextShots.push(updatedShot);
 
       const charRefInfo = detectShotCharacterReferences(oldShot, characterMatchers);
@@ -3289,6 +3412,14 @@ export function rebaseLegacyProject({
           after: bShot.duration_sec,
           changed: oldShot.duration_sec !== bShot.duration_sec,
         },
+        ...(targetsUpdated || oldHero !== nextHero || oldLast !== nextLast
+          ? {
+              targets: {
+                hero_image: { before: oldHero, after: nextHero, changed: oldHero !== nextHero },
+                last_image: { before: oldLast, after: nextLast, changed: oldLast !== nextLast },
+              },
+            }
+          : {}),
         characters: bShot.characters !== undefined
           ? [...new Set([...bShot.characters, ...charRefInfo.characters])]
           : charRefInfo.characters,
@@ -3296,6 +3427,19 @@ export function rebaseLegacyProject({
         character_references: charRefInfo.references,
         preserved_fields: preservedFields,
       });
+    }
+
+    // 校验更新后的镜头总时长与 film.json.duration_sec 偏差不超过 ±1 帧（与 validateFilm 一致，不静默修改 duration_sec）
+    if (typeof film.duration_sec === 'number' && Number.isFinite(film.duration_sec) && film.duration_sec > 0) {
+      const fps = Number(film.fps) || 24;
+      const frameTolerance = 1 / fps + 1e-6;
+      if (Math.abs(cursor - film.duration_sec) > frameTolerance) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'DURATION_MISMATCH',
+          `更新后镜头总时长 ${cursor}s 与 film.json.duration_sec ${film.duration_sec}s 偏差超过 1 帧（±${(1 / fps).toFixed(4)}s）；adopt rebase 不修改整片时长，请先核对整片时长范围`,
+        );
+      }
     }
 
     boardSource = {

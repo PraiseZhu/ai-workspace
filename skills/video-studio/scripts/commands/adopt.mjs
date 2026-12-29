@@ -73,7 +73,23 @@ export async function run(argv, ctx = {}) {
       process.stdout.write(`${usage}\n`);
       return EXIT_CODES.OK;
     }
-    const projectDir = flags.project || flags.film;
+    const requireSingleString = (flagName) => {
+      const val = flags[flagName];
+      if (val === undefined) return null;
+      if (Array.isArray(val)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_OPTION', `参数 --${flagName} 只能指定一次，不允许重复传入`);
+      }
+      if (typeof val !== 'string' || !val.trim()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_OPTION', `参数 --${flagName} 必须提供非空值`);
+      }
+      return val;
+    };
+    const projectFlag = requireSingleString('project');
+    const filmFlag = requireSingleString('film');
+    if (projectFlag && filmFlag) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_OPTION', '参数 --project 与 --film 不能同时重复传入');
+    }
+    const projectDir = projectFlag || filmFlag;
     if (!projectDir) {
       throw new VsError(EXIT_CODES.ERROR, 'MISSING_PROJECT', 'adopt rebase 需要提供 --project <目录>');
     }
@@ -82,17 +98,20 @@ export async function run(argv, ctx = {}) {
       : flags.cast
         ? [flags.cast]
         : [];
-    const characterMapPath = typeof flags['character-map'] === 'string'
-      ? flags['character-map']
-      : typeof flags.map === 'string'
-        ? flags.map
-        : null;
+    const charMapFlag = requireSingleString('character-map');
+    const mapFlag = requireSingleString('map');
+    if (charMapFlag && mapFlag) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_OPTION', '参数 --character-map 与 --map 不能同时重复传入');
+    }
+    const characterMapPath = charMapFlag || mapFlag;
+    const boardDir = requireSingleString('board');
+    const reason = requireSingleString('reason') || '';
     const res = rebaseLegacyProject({
       projectDir,
       castDirs,
       characterMapPath,
-      boardDir: typeof flags.board === 'string' ? flags.board : null,
-      reason: typeof flags.reason === 'string' ? flags.reason : '',
+      boardDir,
+      reason,
       dryRun: Boolean(flags['dry-run']),
       env: ctx.env || process.env,
     });
