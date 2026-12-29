@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { checkReceipt } from './remote-receipts.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -11,6 +12,8 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
+  truncateSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -772,6 +775,7 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
         `${LEGACY_MIGRATION_MARKER} 的原始 film_sha256 格式无效，修订链无法衔接`,
       );
     }
+    let director;
     for (let i = 0; i < revisions.length; i += 1) {
       const rev = revisions[i];
       if (!isPlainObject(rev)) {
@@ -804,8 +808,22 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
           `迁入标记第 ${i + 1} 条修订缺少有效时间（at）`,
         );
       }
-      validateRevisionSources(rev.sources, i);
+      if (rev.type === 'director-replace') {
+        if ((director !== undefined && director !== rev.from_director) ||
+            !directorAddress(rev.from_director) || !directorAddress(rev.to_director) ||
+            bareSession(rev.from_director) === bareSession(rev.to_director) || fromSha === toSha ||
+            !isPlainObject(rev.sources) || Object.keys(rev.sources).length !== 1) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_REVISION_CHAIN', '换导演修订的地址或依据无效');
+        }
+        assertSha256Hex(rev.sources.director_digest_sha256, '换导演回执指纹');
+        director = rev.to_director;
+      } else {
+        validateRevisionSources(rev.sources, i);
+      }
       expectedFilmSha = toSha;
+    }
+    if (director !== undefined && director !== filmDoc.director_session) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_REVISION_CHAIN', '换导演修订与当前导演不一致');
     }
   }
   const actualFilmSha = sha256File(filmPath);
@@ -2854,6 +2872,143 @@ function assertNoInputOutputOverlap(inputPaths, outputTargets) {
         `依据输入路径与待写入输出文件重合（${hit}），拒绝覆盖依据文件自身`,
       );
     }
+  }
+}
+
+function requireDirector(condition, message) {
+  if (!condition) throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_DIRECTOR', message);
+}
+
+const directorAddress = value => typeof value === 'string' && /^(?:[\w-]+::)?[\w-]+$/.test(value);
+const bareSession = value => value.split('::').at(-1);
+
+function directorRecords(text, from, to, route, digestSha, at, film) {
+  const latest = new Map();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { /* 下方统一拒绝 */ }
+    const key = row?.worker_id || row?.session_id;
+    requireDirector(typeof key === 'string' && key.trim(), '派工登记缺少有效身份');
+    latest.set(key, row);
+  }
+  const active = [...latest.values()].filter(w => !w.archived &&
+    !['archived', 'closed', 'replaced', 'inactive', 'released', 'finished', 'removed'].includes(w.status));
+  const leads = active.filter(w => ['lead', 'director'].includes(w.role) ||
+    ['video-director', 'video-lead'].includes(w.model_group));
+  requireDirector(leads.length === 1 && [from, bareSession(from)].includes(leads[0].session_id),
+    '在册导演与旧主控不一致');
+  for (const w of active) {
+    if (w === leads[0]) continue;
+    requireDirector(![w.session_id, w.worker_id].some(id => typeof id === 'string' && bareSession(id) === bareSession(to)),
+      '新导演已有其他在册职责');
+    if (['qc', 'qc-b'].includes(w.role) || ['video-qc', 'video-qc-b'].includes(w.model_group)) continue;
+    const model = w.current_route?.model ?? w.model;
+    const name = typeof model === 'string' && model.trim().toLowerCase() !== 'n/a' && model.trim().toLowerCase().split('/').at(-1);
+    requireDirector(name && !['unknown', 'auto', 'default', 'n/a', '-', 'null', 'undefined'].includes(name)
+      && name !== route.model, '制作方型号缺失或与新导演相同');
+  }
+  return [
+    { ...leads[0], status: 'replaced', replaced_by: to, recorded_at: at },
+    { type: 'worker', role: 'lead', model_group: 'video-lead', session_id: to, status: 'active',
+      current_route: route, receipt_sha256: digestSha, recorded_at: at, film: film.codename },
+  ];
+}
+
+export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false }) {
+  requireDirector([filmDir, toDigest].every(s => typeof s === 'string' && s.trim()) &&
+    directorAddress(from) && directorAddress(to) && bareSession(from) !== bareSession(to),
+    '请指定片子目录、不同的新旧主控地址和新主控回执');
+  const dir = resolve(filmDir);
+  requireDirector(lstatSync(dir).isDirectory(), '片子目录不能是链接');
+  const filmPath = join(dir, 'film.json');
+  const markerPath = join(dir, LEGACY_MIGRATION_MARKER);
+  const workersPath = join(dir, 'workers.jsonl');
+  const lock = join(dir, '.roll-ledger.lock');
+  const ledger = join(dir, 'roll-ledger.jsonl');
+  function checkStage() {
+    if (lstatSync(ledger, { throwIfNoEntry: false })) {
+      assertRegularFile(ledger, '开拍账本');
+      requireDirector(!readFileSync(ledger, 'utf8').trim(), '已有开拍记录，不能换导演');
+    }
+  }
+  requireDirector(!lstatSync(lock, { throwIfNoEntry: false }), '开拍或换导演操作进行中');
+  checkStage();
+  assertRegularFile(filmPath, 'film.json');
+  const migration = readLegacyMigration(dir, { required: true });
+  const original = readFileSync(filmPath, 'utf8');
+  const markerRaw = readFileSync(markerPath, 'utf8');
+  const hash = raw => sha256Buffer(Buffer.from(raw, 'utf8'));
+  requireDirector(hash(original) === migration.film_sha256 && hash(markerRaw) === migration.sha256,
+    '迁入材料已变更，请重新核对');
+  const film = JSON.parse(original);
+  requireDirector(film.director_session === from && ['draft', 'active'].includes(film.status),
+    '请核对当前导演和片子状态');
+  assertRegularFile(toDigest, '新主控回执');
+  const raw = readFileSync(toDigest, 'utf8');
+  const { digestRoute, isOpus56 } = createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
+  let route;
+  try {
+    const doc = JSON.parse(raw);
+    if (doc?.archived || doc?.closed || doc?.producing || ['archived', 'closed', 'deleted'].includes(doc?.status) ||
+        isOpus56(doc)) throw new Error();
+    route = digestRoute(raw, '导演', to);
+  } catch {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_DIRECTOR_RECEIPT', '需要新导演可用且型号合规的会话回执');
+  }
+  assertRegularFile(workersPath, 'workers.jsonl');
+  const workers = readFileSync(workersPath, 'utf8');
+  const at = new Date().toISOString();
+  const records = directorRecords(workers, from, to, route, hash(raw), at, film);
+  const next = JSON.stringify({ ...film, director_session: to }, null, 2) + '\n';
+  const revision = {
+    type: 'director-replace', from_director: from, to_director: to,
+    from_film_sha256: migration.film_sha256, to_film_sha256: hash(next),
+    reason: '迁入片开拍前更换导演', at, sources: { director_digest_sha256: hash(raw) },
+  };
+  const result = { ok: true, dry_run: dryRun, revision, records };
+  if (dryRun) return result;
+
+  // 原始标记的 film_sha256 是链头，不能用 readLegacyMigration 返回的当前指纹覆盖。
+  const marker = JSON.parse(markerRaw);
+  marker.revisions = [...(marker.revisions ?? []), revision];
+  const writes = [
+    { rel: 'film.json', abs: filmPath, before: original, after: next },
+    { rel: LEGACY_MIGRATION_MARKER, abs: markerPath, before: markerRaw, after: JSON.stringify(marker, null, 2) + '\n' },
+  ];
+  try { mkdirSync(lock, { mode: 0o700 }); } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    requireDirector(false, '开拍或换导演操作进行中');
+  }
+  try {
+    checkStage();
+    const unchanged = () => {
+      assertRegularFile(workersPath, 'workers.jsonl');
+      requireDirector(readFileSync(workersPath, 'utf8') === workers, '派工登记已变化，请重试');
+    };
+    unchanged();
+    for (const item of writes) {
+      assertRegularFile(item.abs, item.rel);
+      requireDirector(readFileSync(item.abs, 'utf8') === item.before, '迁入材料已变化，请重试');
+    }
+    const { cleanup_errors } = commitRebaseWrites(writes, () => {
+      readLegacyMigration(dir, { required: true });
+      unchanged();
+      const suffix = (workers.endsWith('\n') ? '' : '\n') + records.map(r => JSON.stringify(r) + '\n').join('');
+      try {
+        appendFileSync(workersPath, suffix);
+      } catch (error) {
+        const current = readFileSync(workersPath);
+        if (current.length > Buffer.byteLength(workers) &&
+            Buffer.from(workers + suffix).subarray(0, current.length).equals(current)) {
+          truncateSync(workersPath, Buffer.byteLength(workers));
+        }
+        throw error;
+      }
+    });
+    return { ...result, cleanup_errors };
+  } finally {
+    rmdirSync(lock);
   }
 }
 
