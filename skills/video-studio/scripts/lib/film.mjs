@@ -3190,7 +3190,8 @@ function directorRecords(text, from, to, route, digestSha, at, film, proofs) {
     !['archived', 'closed', 'replaced', 'inactive', 'released', 'finished', 'removed'].includes(w.status));
   const leads = active.filter(w => ['lead', 'director'].includes(w.role) ||
     ['video-director', 'video-lead'].includes(w.model_group));
-  requireDirector(leads.length === 1 && [from, bareSession(from)].includes(leads[0].session_id),
+  requireDirector(leads.length === 1 && directorAddress(leads[0].session_id) &&
+    bareSession(leads[0].session_id) === bareSession(from),
     '在册导演与旧主控不一致');
   for (const w of active) {
     if (w === leads[0]) continue;
@@ -3252,7 +3253,9 @@ export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false, e
   requireDirector(hash(original) === migration.film_sha256 && hash(markerRaw) === migration.sha256,
     '迁入材料已变更，请重新核对');
   const film = JSON.parse(original);
-  requireDirector(film.director_session === from && ['draft', 'active'].includes(film.status),
+  requireDirector(directorAddress(film.director_session) &&
+    bareSession(film.director_session) === bareSession(from) &&
+    ['draft', 'active'].includes(film.status),
     '请核对当前导演和片子状态');
   assertRegularFile(toDigest, '新主控回执');
   const raw = readFileSync(toDigest, 'utf8');
@@ -3280,7 +3283,7 @@ export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false, e
   const records = directorRecords(workers, from, to, route, hash(raw), at, film, proofs);
   const next = JSON.stringify({ ...film, director_session: to }, null, 2) + '\n';
   const revision = {
-    type: 'director-replace', from_director: from, to_director: to,
+    type: 'director-replace', from_director: film.director_session, to_director: to,
     from_film_sha256: migration.film_sha256, to_film_sha256: hash(next),
     reason: '迁入片开拍前更换导演', at, sources: { director_digest_sha256: hash(raw) },
   };
