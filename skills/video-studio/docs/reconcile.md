@@ -16,6 +16,7 @@
 - `film.json`：`codename`、`status`、`director_session`（导演会话）。
 - `shots.json`：每镜的 `owner`（负责的执行会话）。
 - `workers.jsonl`：派工登记（`vs.mjs dispatch record` 写），每行认 `session_id`、`worker_id`。没有这个文件视为一条登记都没有。
+- `next.jsonl`：本版下一步登记（`vs.mjs next set|done` 只追加写入），每行记 `version`、`step`、`owner`、`due_at`、`receipts`、`status`。没有这个文件视为没有待接续的下一步。
 - `orders.jsonl`：下单 `order`、收取 `collect`、失败 `fail`、手工导入 `import`、代码渲染 `render`，以及可选的进度行 `progress`（`{"type":"progress","order_id":…,"state":"queued|running|done","progress":0-100,"at":…}`；有 `running`、`done` 或进度大于 0 的单不算排队）。
 - `qc/<镜头>/v<N>/report.json`：`kind`、`result`、时间（`recorded_at`、`created_at` 或 `at`，都没有时用文件修改时间）。`result` 为 `invalid` 或 `valid: false` 的报告算无效报告，原因读 `invalid_reason`；无效报告不算通过。「最新一份」取时间最晚的，时间相同取版本号大的。
 - `approvals/requests/<关卡>-v<N>.json` 的 `created_at`；`approvals/<关卡>-v<N>.json` 存在即算这一版请求有了结果（不论过没过）。预算提醒读批准文件里的 `budget`，口径同 `budget.mjs`（`budget` 关卡各版累加，其他关卡只看最新版本号那一份，它不是 `pass` 或不带预算就不计），只用于提醒，不验签；下单时真正的门禁仍是 `order add` 的 `NO_BUDGET`。
@@ -37,7 +38,7 @@
 
 ## 2. 期限表
 
-上一版工作流方案附 A.6 共 12 行。按本版方案 Step 6 第 2 点删 2 行：Colab 残留（Colab 不做），渲染心跳（做法 C 改为本机 three.js 同步渲染，没有心跳文件，见附 E）；加 2 行：关卡 0 裁定、验片报告无效；再按附 D.1 加「排队超时」一行；#338 再加「干活的会话没登记」一行，再加会话断线一行，共 15 行。「磁盘」一行从 M3 MAX 改为本机（附 E.4）。
+上一版工作流方案附 A.6 共 12 行。按本版方案 Step 6 第 2 点删 2 行：Colab 残留（Colab 不做），渲染心跳（做法 C 改为本机 three.js 同步渲染，没有心跳文件，见附 E）；加 2 行：关卡 0 裁定、验片报告无效；再按附 D.1 加「排队超时」一行；#338 再加「干活的会话没登记」一行，加会话断线一行，#907 再加「本版下一步到期」一行，共 16 行。「磁盘」一行从 M3 MAX 改为本机（附 E.4）。
 
 | 规则 | 等待 | 叫醒谁 | 期限 | 动作 |
 |---|---|---|---|---|
@@ -56,6 +57,7 @@
 | `g0_ruling_pending` | 关卡 0 定画风卡 24 小时没回复（#338 起设定矛盾由导演自己定，关卡 0 只剩定画风卡；规则 id 沿用） | 导演 | 24 小时，只 1 次 | 经 BUILD 提醒用户 1 次 |
 | `qc_report_invalid` | 验片报告无效后 30 分钟没有新报告 | 导演 | 30 分钟 | 换候选重验 |
 | `worker_unregistered` | 还在进行的对象的 `owner` 不在 `workers.jsonl` 里（按会话号比，`<设备号>::` 前缀不影响）：只查 `orders.jsonl` 里还没收货、也没失败的单，和 `shots.json` 里最新视频验片还没 pass 的镜头（候选版只过单路、带 `final_review_required` 的不算 pass）；已收货或已失败的单、已定稿的镜头不查，`orders.jsonl` 只能追加，历史单上旧的 `owner` 不会反复叫醒导演 | 导演 | 立即，之后每 30 分钟 | 补登记（`vs.mjs dispatch record`）；登记被拒（不是该角色的 `video-*` 路由，或 `managed_by` 为空）就按 `vs.mjs dispatch <角色>` 的模板重派 |
+| `next_step_due` | 片子 `status` 为 `active`、`next.jsonl` 里有开着（`status: "open"`）的下一步且已过 `due_at`（即使尚未下单也生效） | 记录里的 `owner`（与导演同会话时 `role` 记 `director`，否则记 `owner`；缺失回落导演） | 到 `due_at` 即触发（升级沿用 20/40 分钟疏通、上报） | 按本版下一步接续：正文带 `version`、`step` 和已登记 `receipts`，要求**先查回执、已送出的不重发**；不代替开拍、签名、意图答复或任何确认，完成后用 `vs.mjs next done` 结项 |
 
 「下单的执行会话」取订单的 `owner`，没写就回落到导演并在动作里标 `fallback: NO_OWNER_SESSION`。「产出它的会话」取片段对应订单的 `owner`，再取镜头的 `owner`。
 

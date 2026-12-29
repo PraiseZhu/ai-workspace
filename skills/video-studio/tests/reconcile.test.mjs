@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -16,7 +17,7 @@ import {
   SUPERSEDE_POLICY,
 } from '../scripts/lib/reconcile-rules.mjs';
 import { collectFilmSnapshot } from '../scripts/vs-reconcile.mjs';
-import { FIXTURES_DIR, SKILL_ROOT } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, SKILL_ROOT, VS_BIN } from './fixtures/helpers.mjs';
 
 const RECONCILE = join(SKILL_ROOT, 'scripts', 'vs-reconcile.mjs');
 const FIX = join(FIXTURES_DIR, 'reconcile');
@@ -87,10 +88,11 @@ test('SC1 vs-reconcile 不改快照对象（纯计算）', () => {
 });
 
 // ---------------------------------------------------------------- 期限表
-test('期限表共 14 行：上一版 12 行删 2 行（Colab、渲染心跳）、加 2 行、再加排队超时和没登记的会话（#338）', () => {
-  assert.equal(DEADLINE_TABLE.length, 14);
+test('期限表共 15 行：上一版 12 行删 2 行（Colab、渲染心跳）、加 2 行、再加排队超时、没登记的会话（#338）和本版下一步到期（#907）', () => {
+  assert.equal(DEADLINE_TABLE.length, 15);
   const ids = DEADLINE_TABLE.map((r) => r.id);
-  assert.equal(new Set(ids).size, 14);
+  assert.equal(new Set(ids).size, 15);
+  assert.ok(ids.includes('next_step_due'));
   assert.ok(!ids.some((id) => /colab|render_heartbeat/.test(id)));
   for (const rule of DEADLINE_TABLE) {
     assert.ok(['owner', 'producer', 'director', 'build'].includes(rule.role), rule.id);
@@ -232,10 +234,13 @@ test('SC3 原单晚到另存：和补单同路径或同指纹 → 立即叫导�
 });
 
 // ---------------------------------------------------------------- 其他行
-test('回放夹具覆盖期限表的每条规则（除只在子 9 起用的以外）且目标正确', () => {
+test('回放夹具覆盖期限表的每条规则（除只在子 9 起用和 #907 新增的以外）且目标正确', () => {
   const m = dueByKey(computeDue(replaySnapshot(), OPTS));
   const rulesHit = new Set([...m.values()].map((a) => a.rule));
-  for (const rule of DEADLINE_TABLE) assert.ok(rulesHit.has(rule.id), `夹具没有覆盖 ${rule.id}`);
+  for (const rule of DEADLINE_TABLE) {
+    if (rule.id === 'next_step_due') continue; // 旧回放快照不含 next_steps（保持旧快照输出逐字不变），由专用用例覆盖
+    assert.ok(rulesHit.has(rule.id), `夹具没有覆盖 ${rule.id}`);
+  }
 
   assert.equal(m.get('fixture-3shots|image_uncollected|ord-img-1').target, 'sess-exec-a');
   assert.equal(m.get('fixture-3shots|image_uncollected|ord-img-1').target_device, 'dev-local', '只写会话号 → 导演电脑');
@@ -655,4 +660,412 @@ test('迁入副本按片号保留最长账本，暂停不派发，分叉两侧�
   assert.deepEqual(conflict.films, []);
   assert.equal(conflict.warnings[0].code, 'FILM_MAPPING_CONFLICT');
   assert.deepEqual(conflict.warnings[0].directories, [a,b]);
+});
+
+// ---------------------------------------------------------------- #907：next_step_due
+test('#907 SC2 next_step_due：active 无订单且过 due_at 输出 1 条叫醒 owner，未到期/已 done/非 active 为 0 条，同输入含 --at 输出逐字相同', (t) => {
+  const openStep = {
+    version: 'v2',
+    step: 'wait_start',
+    owner: 'dev-local::sess-director',
+    due_at: '2026-12-16T12:00:00.000Z',
+    receipts: ['card-101', 'msg-102'],
+    status: 'open',
+    recorded_at: '2026-12-16T11:00:00.000Z',
+  };
+
+  // 到期（at === due_at）：无订单 active 片子输出 1 条，owner 为导演时 role=director、upper_role=build
+  const due = computeDue({ films: [film({ next_steps: [openStep] })] }, OPTS);
+  const nextDue = due.due.filter((a) => a.rule === 'next_step_due');
+  assert.equal(nextDue.length, 1);
+  const [act] = nextDue;
+  assert.equal(act.key, 'unit|next_step_due|v2/wait_start@dev-local::sess-director');
+  assert.equal(act.role, 'director');
+  assert.equal(act.target, 'sess-director');
+  assert.equal(act.target_device, 'dev-local');
+  assert.equal(act.upper_role, 'build');
+  assert.equal(act.upper, 'sess-build');
+  assert.equal(act.due_at, '2026-12-16T12:00:00.000Z');
+  assert.deepEqual(act.details, {
+    version: 'v2',
+    step: 'wait_start',
+    receipts: ['card-101', 'msg-102'],
+    due_at: '2026-12-16T12:00:00.000Z',
+  });
+  assert.match(act.reason, /v2/);
+  assert.match(act.reason, /wait_start/);
+  assert.match(act.reason, /card-101/);
+  assert.match(act.reason, /msg-102/);
+  assert.match(act.reason, /先查回执.*不重发/);
+
+  // owner 为非导演会话时 role=owner、upper_role=director
+  const workerDue = computeDue(
+    { films: [film({ next_steps: [{ ...openStep, owner: 'dev-local::sess-worker' }] })] },
+    OPTS,
+  ).due.filter((a) => a.rule === 'next_step_due');
+  assert.equal(workerDue.length, 1);
+  assert.equal(workerDue[0].role, 'owner');
+  assert.equal(workerDue[0].target, 'sess-worker');
+  assert.equal(workerDue[0].upper_role, 'director');
+  assert.equal(workerDue[0].upper, 'sess-director');
+
+  // 未到期：0 条
+  assert.equal(
+    computeDue({ films: [film({ next_steps: [openStep] })] }, { ...OPTS, at: '2026-12-16T11:59:59.000Z' }).due.length,
+    0,
+  );
+
+  // 已 done：0 条
+  const doneRows = [openStep, { ...openStep, status: 'done', recorded_at: '2026-12-16T11:30:00.000Z' }];
+  assert.equal(computeDue({ films: [film({ next_steps: doneRows })] }, OPTS).due.length, 0);
+
+  // 片子非 active（draft / delivered / closed）或已暂停：0 条
+  for (const status of ['draft', 'delivered', 'closed']) {
+    assert.equal(computeDue({ films: [film({ status, next_steps: [openStep] })] }, OPTS).due.length, 0, status);
+  }
+  assert.equal(computeDue({ films: [film({ paused: true, next_steps: [openStep] })] }, OPTS).due.length, 0);
+
+  // 真实片子目录经 vs.mjs next set 登记后，vs-reconcile.mjs 只读跑：到期前 0 条、到期后 1 条、同输入跑两次逐字相同且不改目录文件
+  const dir = mkdtempSync(join(tmpdir(), 'vs-next-reconcile-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, 'film.json'),
+    JSON.stringify({ codename: 'pre-roll', status: 'active', director_session: 'dev-local::sess-lead' }, null, 2) + '\n',
+  );
+  const setRes = spawnSync(
+    process.execPath,
+    [
+      VS_BIN, 'next', 'set',
+      '--film', dir,
+      '--version', 'v3',
+      '--step', 'confirm_cards',
+      '--owner', 'dev-local::sess-lead',
+      '--due-at', '2026-12-16T12:00:00Z',
+      '--receipt', 'card-907',
+      '--at', '2026-12-16T11:00:00Z',
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(setRes.status, 0, setRes.stderr);
+
+  const hashDir = () => readdirSync(dir).sort().map((name) => `${name}:${createHash('sha256').update(readFileSync(join(dir, name))).digest('hex')}`);
+  const hashesBefore = hashDir();
+
+  const beforeRun = runCli(['--film', dir, '--at', '2026-12-16T11:59:59Z', '--director-device', 'dev-local', '--build-session', 'sess-build']);
+  assert.equal(beforeRun.status, 0, beforeRun.stderr);
+  assert.equal(JSON.parse(beforeRun.stdout).due.filter((a) => a.rule === 'next_step_due').length, 0);
+
+  const afterArgs = ['--film', dir, '--at', '2026-12-16T12:00:01Z', '--director-device', 'dev-local', '--build-session', 'sess-build'];
+  const after1 = runCli(afterArgs);
+  const after2 = runCli(afterArgs);
+  assert.equal(after1.status, 0, after1.stderr);
+  assert.equal(after2.status, 0, after2.stderr);
+  assert.equal(after1.stdout, after2.stdout, '同输入含 --at 两次输出逐字相同');
+  const parsedAfter = JSON.parse(after1.stdout);
+  const afterNext = parsedAfter.due.filter((a) => a.rule === 'next_step_due');
+  assert.equal(afterNext.length, 1);
+  assert.equal(afterNext[0].target, 'sess-lead');
+  assert.equal(afterNext[0].role, 'director');
+  assert.deepEqual(afterNext[0].details.receipts, ['card-907']);
+  assert.deepEqual(hashDir(), hashesBefore, 'vs-reconcile.mjs 只读不改片子目录');
+
+  // 损坏的 next.jsonl 判失败（退出码 1），不输出半截结果
+  writeFileSync(join(dir, 'next.jsonl'), '{"version":"v3"\n');
+  const bad = runCli(afterArgs);
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout, '');
+  assert.match(bad.stderr, /BAD_JSON/);
+});
+
+test('#907 SC3 owner 已归档按现有升级只上报一次且 24h 内不重复；同动作 key 已叫醒不重复叫醒；done 后不再叫醒', (t) => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'vs-next-tick-'));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const filmDir = join(tmpRoot, 'film');
+  const stateArchivedLead = join(tmpRoot, 'state-archived-lead');
+  const stateArchivedWorker = join(tmpRoot, 'state-archived-worker');
+  const stateActive = join(tmpRoot, 'state-active');
+  cpSync(join(FIX, 'films', 'fixture-disk'), filmDir, { recursive: true });
+  // 清空旧片订单/关卡，只保留无订单的 active 片子
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify({ codename: 'wake-film', status: 'active', director_session: 'dev-local::sess-lead' }) + '\n');
+  writeFileSync(join(filmDir, 'orders.jsonl'), '');
+  rmSync(join(filmDir, 'approvals'), { recursive: true, force: true });
+  rmSync(join(filmDir, 'acceptance'), { recursive: true, force: true });
+  rmSync(join(filmDir, 'qc'), { recursive: true, force: true });
+  rmSync(join(filmDir, 'shots.json'), { force: true });
+
+  const setOk = spawnSync(
+    process.execPath,
+    [
+      VS_BIN, 'next', 'set',
+      '--film', filmDir,
+      '--version', 'v4',
+      '--step', 'await_roll',
+      '--owner', 'dev-local::sess-lead',
+      '--due-at', '2026-12-16T12:00:00Z',
+      '--receipt', 'card-keep-1',
+      '--at', '2026-12-16T11:30:00Z',
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(setOk.status, 0, setOk.stderr);
+
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const pyScript = `
+import importlib.util, json, os, sys
+from pathlib import Path
+
+skill_root = Path(sys.argv[1])
+film_dir = sys.argv[2]
+state_lead = Path(sys.argv[3])
+state_worker = Path(sys.argv[4])
+state_active = Path(sys.argv[5])
+
+spec = importlib.util.spec_from_file_location("vs_tick", skill_root / "scripts" / "vs-tick.py")
+vs_tick = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vs_tick)
+
+T0 = 1_797_422_400.0  # 2026-12-16T12:00:00Z
+
+class FakeClient:
+    def __init__(self, errors=None):
+        self.calls = []
+        self.errors = errors or {}
+    def call(self, method, params):
+        self.calls.append((method, params))
+        target = params.get("target_session_id")
+        if target in self.errors:
+            raise vs_tick.RpcError(self.errors[target], "fake")
+        return {"ok": True, "target_session_id": target or "sess-new-fixer"}
+
+base_env = {
+    **os.environ,
+    "VIDEO_STUDIO_SELF_DEVICE": "dev-local",
+    "VIDEO_STUDIO_DIRECTOR_DEVICE": "dev-local",
+    "VIDEO_STUDIO_FIXER_SESSION": "dev-local::sess-fixer",
+    "VIDEO_STUDIO_BUILD_SESSION": "",
+    "VIDEO_STUDIO_FILMS_ROOT": "",
+}
+def run_real_reconcile(at_iso, env):
+    import subprocess
+    res = subprocess.run(
+        ["node", str(skill_root / "scripts" / "vs-reconcile.mjs"),
+         "--film", film_dir, "--at", at_iso,
+         "--director-device", "dev-local", "--build-session", "dev-local::sess-build"],
+        capture_output=True, text=True, check=True, env=env,
+    )
+    return json.loads(res.stdout)
+
+# 1) owner(主控) 已归档：首轮尝试叫醒失败后立即经修复员上报 BUILD 1 次；24h 内多轮不重复上报
+c1 = FakeClient(errors={"sess-lead": "ARCHIVED"})
+for delta in (0, 300, 1800, 3600, 23 * 3600):
+    vs_tick.run_once(client=c1, reconcile=run_real_reconcile, mode="ring", now=T0 + delta, directory=state_lead, env=base_env)
+lead_dispatches = [(p.get("target_session_id"), p.get("message", "")) for m, p in c1.calls if m == "sessions.dispatch"]
+
+# 2) owner(非导演执行会话) 已归档：立即上报给导演 1 次；24h 内不重复上报
+c2 = FakeClient(errors={"sess-worker": "ARCHIVED"})
+def worker_reconcile(at_iso, env):
+    data = run_real_reconcile(at_iso, env)
+    for a in data["due"]:
+        a["role"] = "owner"
+        a["target"] = "sess-worker"
+        a["upper_role"] = "director"
+        a["upper"] = "sess-lead"
+    return data
+for delta in (0, 300, 1800, 12 * 3600):
+    vs_tick.run_once(client=c2, reconcile=worker_reconcile, mode="ring", now=T0 + delta, directory=state_worker, env=base_env)
+worker_dispatches = [(p.get("target_session_id"), p.get("message", "")) for m, p in c2.calls if m == "sessions.dispatch"]
+
+# 3) owner 正常在线：首轮叫醒 1 次（带 receipts 且要求先查回执不重发）；同 key 在 5m/15m 不重复叫醒；20m 疏通、40m 上报
+c3 = FakeClient()
+for delta in (0, 300, 900):
+    vs_tick.run_once(client=c3, reconcile=run_real_reconcile, mode="ring", now=T0 + delta, directory=state_active, env=base_env)
+active_before_escalate = [(p.get("target_session_id"), p.get("message", "")) for m, p in c3.calls if m == "sessions.dispatch"]
+vs_tick.run_once(client=c3, reconcile=run_real_reconcile, mode="ring", now=T0 + 21 * 60, directory=state_active, env=base_env)
+vs_tick.run_once(client=c3, reconcile=run_real_reconcile, mode="ring", now=T0 + 41 * 60, directory=state_active, env=base_env)
+active_after_escalate = [(p.get("target_session_id"), p.get("message", "")) for m, p in c3.calls if m == "sessions.dispatch"]
+
+# 4) next done 之后再跑对账：0 到期、0 投递
+import subprocess
+subprocess.run(
+    ["node", str(skill_root / "scripts" / "vs.mjs"), "next", "done",
+     "--film", film_dir, "--version", "v4", "--step", "await_roll"],
+    check=True, capture_output=True, text=True,
+)
+before_done_count = len(c3.calls)
+s_done = vs_tick.run_once(client=c3, reconcile=run_real_reconcile, mode="ring", now=T0 + 46 * 60, directory=state_active, env=base_env)
+
+print(json.dumps({
+    "lead_dispatches": lead_dispatches,
+    "worker_dispatches": worker_dispatches,
+    "active_before_escalate": active_before_escalate,
+    "active_after_escalate": active_after_escalate,
+    "after_done_new_calls": len(c3.calls) - before_done_count,
+    "after_done_due": s_done["due"],
+}, ensure_ascii=False))
+`;
+
+  const pyRes = spawnSync(
+    python,
+    ['-c', pyScript, SKILL_ROOT, filmDir, stateArchivedLead, stateArchivedWorker, stateActive],
+    { encoding: 'utf8' },
+  );
+  assert.equal(pyRes.status, 0, pyRes.stderr);
+  const out = JSON.parse(pyRes.stdout);
+
+  // 1) 主控归档：仅尝试叫醒 sess-lead（失败）+ 经修复员 sess-fixer 上报 BUILD 1 次，24h 内无重复
+  assert.deepEqual(out.lead_dispatches.map(([target]) => target), ['sess-lead', 'sess-fixer']);
+  assert.match(out.lead_dispatches[1][1], /视频对账：上报 dev-local::sess-build/);
+  assert.match(out.lead_dispatches[1][1], /ARCHIVED/);
+  assert.match(out.lead_dispatches[1][1], /card-keep-1/);
+
+  // 2) 非导演 owner 归档：尝试叫醒 sess-worker（失败）+ 上报给导演 sess-lead 1 次，24h 内无重复
+  assert.deepEqual(out.worker_dispatches.map(([target]) => target), ['sess-worker', 'sess-lead']);
+  assert.match(out.worker_dispatches[1][1], /ARCHIVED/);
+
+  // 3) 正常在线：同动作 key 在 0/5/15 分钟只叫醒 1 次，正文带 version/step/receipts 且要求不重发；20/40m 沿用现有疏通和上报
+  assert.equal(out.active_before_escalate.length, 1);
+  assert.equal(out.active_before_escalate[0][0], 'sess-lead');
+  assert.match(out.active_before_escalate[0][1], /v4/);
+  assert.match(out.active_before_escalate[0][1], /await_roll/);
+  assert.match(out.active_before_escalate[0][1], /card-keep-1/);
+  assert.match(out.active_before_escalate[0][1], /先查回执.*不重发/);
+  assert.deepEqual(out.active_after_escalate.map(([target]) => target), ['sess-lead', 'sess-fixer', 'sess-fixer']);
+  assert.match(out.active_after_escalate[1][1], /视频对账：疏通/);
+  assert.match(out.active_after_escalate[2][1], /视频对账：上报/);
+
+  // 4) next done 之后对账不再叫醒
+  assert.equal(out.after_done_due, 0);
+  assert.equal(out.after_done_new_calls, 0);
+});
+
+test('#907 预审回归：旧片目录别名不中断整轮对账、同片副本按前缀取最长 next 台账、换人后新 owner 收到首次叫醒', async (t) => {
+  const { collectSnapshot } = await import('../scripts/vs-reconcile.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'vs-next-reg-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  // 1) 目录软链传入的无 next.jsonl 旧片不影响整轮对账；软链 next.jsonl 本身仍被拒
+  const realA = join(root, 'real-a');
+  const realB = join(root, 'real-b');
+  const aliasA = join(root, 'alias-a');
+  cpSync(join(FIX, 'films', 'fixture-disk'), realA, { recursive: true });
+  cpSync(join(FIX, 'films', 'fixture-disk'), realB, { recursive: true });
+  writeFileSync(
+    join(realB, 'film.json'),
+    JSON.stringify({ ...JSON.parse(readFileSync(join(realB, 'film.json'), 'utf8')), codename: 'fixture-disk-b' }, null, 2) + '\n',
+  );
+  symlinkSync(realA, aliasA);
+
+  const realRun = runCli(['--film', realA, '--film', realB, '--at', AT, '--director-device', 'dev-local', '--build-session', 'sess-build']);
+  const aliasRun = runCli(['--film', aliasA, '--film', realB, '--at', AT, '--director-device', 'dev-local', '--build-session', 'sess-build']);
+  assert.equal(realRun.status, 0, realRun.stderr);
+  assert.equal(aliasRun.status, 0, aliasRun.stderr);
+  assert.deepEqual(JSON.parse(aliasRun.stdout).due, JSON.parse(realRun.stdout).due);
+
+  const outsideNext = join(root, 'outside.jsonl');
+  writeFileSync(outsideNext, '');
+  symlinkSync(outsideNext, join(realA, 'next.jsonl'));
+  const badLink = runCli(['--film', realA, '--at', AT, '--director-device', 'dev-local']);
+  assert.equal(badLink.status, 1);
+  assert.match(badLink.stderr, /INVALID_ASSET/);
+  rmSync(join(realA, 'next.jsonl'));
+
+  // 2) 同片副本无订单时，按共同前缀独立选取最长 next 台账，顺序无关；分叉报 FILM_MAPPING_CONFLICT
+  const copyA = join(root, 'copy-a');
+  const copyB = join(root, 'copy-b');
+  for (const dir of [copyA, copyB]) {
+    cpSync(join(FIX, 'films', 'fixture-disk'), dir, { recursive: true });
+    writeFileSync(join(dir, 'film.json'), JSON.stringify({ codename: 'twin', status: 'active', director_session: 'dev-local::sess-lead' }) + '\n');
+    writeFileSync(join(dir, 'orders.jsonl'), '');
+    rmSync(join(dir, 'approvals'), { recursive: true, force: true });
+    rmSync(join(dir, 'acceptance'), { recursive: true, force: true });
+    rmSync(join(dir, 'qc'), { recursive: true, force: true });
+    rmSync(join(dir, 'shots.json'), { force: true });
+  }
+  const openRow = {
+    version: 'v1', step: 'wait_start', owner: 'dev-local::sess-lead',
+    due_at: '2026-12-16T12:00:00.000Z', receipts: ['c1'], status: 'open', recorded_at: '2026-12-16T11:00:00.000Z',
+  };
+  const doneRow = { ...openRow, status: 'done', recorded_at: '2026-12-16T11:30:00.000Z' };
+
+  // 仅 B 有过期步骤：[A,B] 与 [B,A] 均输出 1 条 next_step_due
+  writeFileSync(join(copyB, 'next.jsonl'), `${JSON.stringify(openRow)}\n`);
+  for (const pair of [[copyA, copyB], [copyB, copyA]]) {
+    const snap = collectSnapshot({ films: pair, diskFreeGb: () => 500 });
+    assert.equal(snap.films.length, 1);
+    assert.equal(computeDue(snap, OPTS).due.filter((a) => a.rule === 'next_step_due').length, 1);
+  }
+  // A 有 open，B 在相同行后追加 done：[A,B] 与 [B,A] 均输出 0 条
+  writeFileSync(join(copyA, 'next.jsonl'), `${JSON.stringify(openRow)}\n`);
+  writeFileSync(join(copyB, 'next.jsonl'), `${JSON.stringify(openRow)}\n${JSON.stringify(doneRow)}\n`);
+  for (const pair of [[copyA, copyB], [copyB, copyA]]) {
+    const snap = collectSnapshot({ films: pair, diskFreeGb: () => 500 });
+    assert.equal(snap.films.length, 1);
+    assert.equal(computeDue(snap, OPTS).due.filter((a) => a.rule === 'next_step_due').length, 0);
+  }
+  // A 与 B 分叉：两种顺序都报 FILM_MAPPING_CONFLICT 且不输出片子
+  writeFileSync(join(copyB, 'next.jsonl'), `${JSON.stringify({ ...openRow, step: 'diverged' })}\n`);
+  for (const pair of [[copyA, copyB], [copyB, copyA]]) {
+    const snap = collectSnapshot({ films: pair, diskFreeGb: () => 500 });
+    assert.equal(snap.films.length, 0);
+    assert.equal(snap.warnings[0].code, 'FILM_MAPPING_CONFLICT');
+  }
+
+  // 3) 已到期步骤改派新 owner 后，新 owner 立即收到首次叫醒，且对同一新 owner 后续去重
+  const reassignDir = join(root, 'reassign-film');
+  const stateDir = join(root, 'state-reassign');
+  cpSync(copyA, reassignDir, { recursive: true });
+  rmSync(join(reassignDir, 'next.jsonl'), { force: true });
+  assert.equal(
+    spawnSync(process.execPath, [
+      VS_BIN, 'next', 'set', '--film', reassignDir, '--version', 'v5', '--step', 'handoff',
+      '--owner', 'dev-local::sess-a', '--due-at', '2026-12-16T12:00:00Z', '--receipt', 'rcpt-1',
+    ], { encoding: 'utf8' }).status,
+    0,
+  );
+
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const pyReassign = `
+import importlib.util, json, os, subprocess, sys
+from pathlib import Path
+
+skill_root, film_dir, state_dir = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("vs_tick", skill_root / "scripts" / "vs-tick.py")
+vs_tick = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vs_tick)
+
+T0 = 1_797_422_400.0
+class FakeClient:
+    def __init__(self):
+        self.calls = []
+    def call(self, method, params):
+        self.calls.append((method, params))
+        return {"ok": True, "target_session_id": params.get("target_session_id") or "sess-fixer"}
+
+env = {**os.environ, "VIDEO_STUDIO_SELF_DEVICE": "dev-local", "VIDEO_STUDIO_DIRECTOR_DEVICE": "dev-local", "VIDEO_STUDIO_BUILD_SESSION": ""}
+def rec(at_iso, _env):
+    r = subprocess.run(
+        ["node", str(skill_root / "scripts" / "vs-reconcile.mjs"), "--film", film_dir, "--at", at_iso,
+         "--director-device", "dev-local", "--build-session", "dev-local::sess-build"],
+        capture_output=True, text=True, check=True, env=env,
+    )
+    return json.loads(r.stdout)
+
+c = FakeClient()
+# 12:00 叫醒 A
+vs_tick.run_once(client=c, reconcile=rec, mode="ring", now=T0, directory=state_dir, env=env)
+# 12:02 改派给 B
+subprocess.run(
+    ["node", str(skill_root / "scripts" / "vs.mjs"), "next", "set", "--film", film_dir,
+     "--version", "v5", "--step", "handoff", "--owner", "dev-local::sess-b",
+     "--due-at", "2026-12-16T12:00:00Z", "--receipt", "rcpt-1"],
+    check=True, capture_output=True, text=True,
+)
+# 12:05 立即叫醒新 owner B；12:10 对 B 去重不重复叫醒
+vs_tick.run_once(client=c, reconcile=rec, mode="ring", now=T0 + 300, directory=state_dir, env=env)
+vs_tick.run_once(client=c, reconcile=rec, mode="ring", now=T0 + 600, directory=state_dir, env=env)
+print(json.dumps([p.get("target_session_id") for m, p in c.calls if m == "sessions.dispatch"]))
+`;
+  const pyOut = spawnSync(python, ['-c', pyReassign, SKILL_ROOT, reassignDir, stateDir], { encoding: 'utf8' });
+  assert.equal(pyOut.status, 0, pyOut.stderr);
+  assert.deepEqual(JSON.parse(pyOut.stdout), ['sess-a', 'sess-b']);
 });

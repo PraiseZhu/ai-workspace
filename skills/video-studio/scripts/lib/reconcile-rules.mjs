@@ -3,6 +3,7 @@
 // 输入是 vs-reconcile.mjs 采集的「片子快照」，输出是按 key 排序的到期动作列表。
 // 同一份快照 + 同一组选项（含 at）永远得到逐字节相同的输出。
 import { createRequire } from 'node:module';
+import { foldNextSteps } from './next-step.mjs';
 
 const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
 const FALLBACK_OPUS_56_RE = /(?:^|[^a-z0-9])(?:claude[-_.\s/]*)?opus[-_.\s/]*5[-_.\s]?6(?=$|[^0-9])|(?:^|[^a-z0-9])claude[-_.\s/]*5[-_.\s]?6[-_.\s/]*opus(?=$|[^0-9])/i;
@@ -24,7 +25,7 @@ const STARTED_STATES = new Set(['running', 'started', 'generating', 'done']);
 
 // 期限表：上一版工作流方案附 A.6 的 12 行，按方案 Step 6 第 2 点删 2 行（Colab 残留、渲染心跳：
 // 做法 C 改为本机 three.js 同步渲染，没有心跳文件）、加 2 行（关卡 0 裁定、验片报告无效），
-// 再加方案附 D.1「排队超时」一行，再加 #338「干活的会话没登记」一行，共 14 行。顺序即文档顺序。
+// 再加方案附 D.1「排队超时」、#338「干活的会话没登记」、#907「本版下一步到期」，共 15 行。顺序即文档顺序。
 export const DEADLINE_TABLE = Object.freeze([
   {
     id: 'image_uncollected',
@@ -157,6 +158,15 @@ export const DEADLINE_TABLE = Object.freeze([
     action: 'register_worker',
     action_zh: '补登记或重派（vs.mjs dispatch record；登记被拒就按 vs.mjs dispatch <角色> 的模板重派）',
     origin: '#338',
+  },
+  {
+    id: 'next_step_due',
+    wait: '片子有开着的下一步记录（next.jsonl）且已过 due_at',
+    role: 'owner',
+    deadline_sec: 0,
+    action: 'continue_next_step',
+    action_zh: '按本版下一步接续（先查回执，已送出的不重发）',
+    origin: '#907',
   },
 ]);
 
@@ -371,12 +381,12 @@ export function budgetUsage(film) {
 function makeAction(ctx, rule, fields) {
   const { film, at, directorDevice, buildSession } = ctx;
   let address = null;
-  let role = rule.role;
+  let role = fields.role ?? rule.role;
   let fallback = null;
   if (role === 'build') {
     address = resolveAddress(buildSession, directorDevice);
   } else if (role === 'director') {
-    address = resolveAddress(film.director_session, directorDevice);
+    address = resolveAddress(fields.owner ?? film.director_session, directorDevice);
   } else {
     address = resolveAddress(fields.owner, directorDevice);
     if (!address) {
@@ -407,7 +417,11 @@ function makeAction(ctx, rule, fields) {
     subject: fields.subject,
     shot: fields.shot ?? null,
     since: fields.since != null ? iso(fields.since) : null,
-    due_at: fields.since != null ? iso(at + (rule.deadline_sec - elapsedSec(ctx, fields.since)) * 1000) : iso(at),
+    due_at: fields.due_at != null
+      ? iso(fields.due_at)
+      : fields.since != null
+        ? iso(at + (rule.deadline_sec - elapsedSec(ctx, fields.since)) * 1000)
+        : iso(at),
     once: Boolean(rule.once),
     repeat_sec: rule.repeat_sec ?? null,
     reason: fields.reason,
@@ -764,6 +778,57 @@ function evaluateWorkers(ctx, index, passed, push) {
   }
 }
 
+function evaluateNextSteps(ctx, push) {
+  const { film, at, directorDevice } = ctx;
+  if (!Array.isArray(film.next_steps) || film.next_steps.length === 0) return;
+  const folded = foldNextSteps(film.next_steps, { strict: false });
+  const openItems = [...folded.values()]
+    .filter((item) => item.status === 'open')
+    .sort((a, b) => (a.version !== b.version ? (a.version < b.version ? -1 : 1) : (a.step < b.step ? -1 : a.step > b.step ? 1 : 0)));
+  if (openItems.length === 0) return;
+
+  const rule = ruleById('next_step_due');
+  const dirAddr = resolveAddress(film.director_session, directorDevice);
+  for (const item of openItems) {
+    const dueMs = parseTime(item.due_at);
+    const baseSubject = `${item.version}/${item.step}`;
+    if (dueMs == null) {
+      ctx.warnings.push({ film: film.codename, code: 'NO_TIMESTAMP', subject: baseSubject });
+      continue;
+    }
+    if (at < dueMs) continue;
+    const ownerAddr = resolveAddress(item.owner, directorDevice);
+    const isDirector = Boolean(
+      ownerAddr &&
+      dirAddr &&
+      ownerAddr.session === dirAddr.session &&
+      (!ownerAddr.device || !dirAddr.device || ownerAddr.device === dirAddr.device),
+    );
+    const targetAddr = ownerAddr || dirAddr;
+    const targetTag = targetAddr
+      ? (targetAddr.device ? `${targetAddr.device}::${targetAddr.session}` : targetAddr.session)
+      : 'unassigned';
+    const subject = `${baseSubject}@${targetTag}`;
+    const receipts = Array.isArray(item.receipts) ? [...item.receipts] : [];
+    const receiptsText = receipts.length > 0 ? receipts.join('、') : '无';
+    const reason = `版本 ${item.version} 下一步「${item.step}」已到期（${iso(dueMs)}）；已登记回执：${receiptsText}。请先查回执，已送出的不重发，确认后接续推进。`;
+    push(makeAction(ctx, rule, {
+      role: isDirector ? 'director' : 'owner',
+      owner: item.owner,
+      subject,
+      since: parseTime(item.recorded_at),
+      due_at: dueMs,
+      reason,
+      details: {
+        version: item.version,
+        step: item.step,
+        receipts,
+        due_at: iso(dueMs),
+      },
+    }));
+  }
+}
+
 function fmtAge(ctx, since) {
   const sec = Math.max(0, Math.floor(elapsedSec(ctx, since)));
   if (sec >= HOUR) return `${Math.floor(sec / HOUR)} 小时 ${Math.floor((sec % HOUR) / MINUTE)} 分钟`;
@@ -797,6 +862,7 @@ export function computeDue(snapshot, options = {}) {
     evaluateDisk(ctx, push);
     evaluateAcceptance(ctx, push);
     evaluateWorkers(ctx, index, passed, push);
+    evaluateNextSteps(ctx, push);
   }
   actions.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const seen = new Set();
