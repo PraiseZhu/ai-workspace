@@ -133,7 +133,9 @@ function validateMigratedDialogue(script, dialogue) {
   }
 }
 
-function validateProductionSegments(shots, segments) {
+function validateProductionSegments(shots, segments, mapped = false) {
+  // 无对应表的迁入和旧档复查保留原秒数运算，避免改变浮点边界判定。
+  const toleranceMs = mapped ? TIMECODE_TOLERANCE_MS : 2;
   assert(Array.isArray(segments) && segments.length > 0, '缺分段表');
   const byId = new Map(shots.map(s => [s.id, s]));
   const segScenes = segments.map((seg) => {
@@ -150,8 +152,10 @@ function validateProductionSegments(shots, segments) {
     assert(Number.isFinite(seg.start_sec) && Number.isFinite(seg.end_sec) && Number.isFinite(seg.duration_sec),
       '分段时长无效');
     assert(seg.start_sec >= 0 && seg.duration_sec > 0 &&
-      Math.abs((seg.end_sec - seg.start_sec) * 1000 - seg.duration_sec * 1000) <= TIMECODE_TOLERANCE_MS, '分段起止时间不一致');
-    assert(Math.abs(seg.start_sec * 1000 - cursorMs) <= TIMECODE_TOLERANCE_MS, '分段起止时间不连续');
+      (mapped
+        ? Math.abs((seg.end_sec - seg.start_sec) * 1000 - seg.duration_sec * 1000) <= toleranceMs
+        : Math.abs((seg.end_sec - seg.start_sec) - seg.duration_sec) <= 0.002), '分段起止时间不一致');
+    assert(Math.abs(seg.start_sec * 1000 - cursorMs) <= toleranceMs, '分段起止时间不连续');
     let segMs = 0;
     for (const id of seg.ids) {
       const shot = byId.get(id);
@@ -160,7 +164,7 @@ function validateProductionSegments(shots, segments) {
       segMs += Math.round(shot.seconds * 1000);
       listed.push(id);
     }
-    assert(Math.abs(seg.duration_sec * 1000 - segMs) <= TIMECODE_TOLERANCE_MS, '分段时长与镜头总时长不符');
+    assert(Math.abs(seg.duration_sec * 1000 - segMs) <= toleranceMs, '分段时长与镜头总时长不符');
     assert(segMs <= 30000, '分段时长不得超过 30 秒');
     if (segMs < 10000) {
       const independent = typeof seg.shortSceneReason === 'string' && seg.shortSceneReason.trim() &&
@@ -236,12 +240,12 @@ export function validateMigratedSegments(shots, segments, options = {}) {
     const entryId = required(entry.preview_segment, '对应表缺预览分段编号');
     assert.equal(entryId, entry.preview_segment, '对应表预览分段编号含首尾空格');
     assert.equal(entryId, previewId, `对应表预览分段编号不符：期望 ${previewId}，实际 ${entryId}`);
-    assert(Array.isArray(entry.groups) && entry.groups.length > 0, `对应表预览分段 ${previewId} 缺镜头组`);
+    assert(Array.isArray(entry.groups), `对应表预览分段 ${previewId} 缺镜头组`);
 
     const mappedIds = [];
     for (const group of entry.groups) {
       assert(group && typeof group === 'object' && !Array.isArray(group), `对应表预览分段 ${previewId} 镜头组无效`);
-      assert(Array.isArray(group.ids) && group.ids.length > 0, `对应表预览分段 ${previewId} 镜头组缺镜头`);
+      assert(Array.isArray(group.ids), `对应表预览分段 ${previewId} 镜头组缺镜头`);
       for (const id of group.ids) {
         assert(typeof id === 'string' && id.trim() === id && id.length > 0, '对应表含无效镜号');
         assert(byId.has(id), `对应表含未知镜头 ${id}`);
@@ -265,6 +269,7 @@ export function validateMigratedSegments(shots, segments, options = {}) {
     }
 
     for (const group of entry.groups) {
+      assert(group.ids.length > 0, `对应表预览分段 ${previewId} 镜头组缺镜头`);
       const gScene = required(group.scene, `对应表预览分段 ${previewId} 镜头组缺场景`);
       assert.equal(gScene, group.scene, '对应表镜头组场景含首尾空格');
       let groupMs = 0;
@@ -310,11 +315,11 @@ export function validateMigratedSegments(shots, segments, options = {}) {
       `对应表预览分段 ${previewId} 结束时码与原预览不一致`);
   }
 
-  validateProductionSegments(shots, productionSegments);
+  validateProductionSegments(shots, productionSegments, true);
   return productionSegments;
 }
 
-function validateTailCardMeta(shots, tailCard) {
+function validateTailCardMeta(shots, segments, tailCard) {
   assert(tailCard && typeof tailCard === 'object' && !Array.isArray(tailCard), '品牌尾卡格式无效');
   assert(tailCard.before_shot === undefined, '品牌尾卡只能放在最后一镜之后，不能放在镜头之前');
   if (tailCard.id !== undefined) {
@@ -340,6 +345,8 @@ function validateTailCardMeta(shots, tailCard) {
   }
   const startSec = tailCard.start_sec !== undefined ? tailCard.start_sec : storyMs / 1000;
 
+  assert(startSec >= storyMs / 1000 && startSec >= segments.at(-1).end_sec,
+    '品牌尾卡只能在最后一镜之后，不得与末段重叠');
   if (tailCard.duration_sec !== undefined) {
     assert(Number.isFinite(tailCard.duration_sec) && tailCard.duration_sec > 0, '品牌尾卡时长无效');
     assert(Math.abs(tailCard.duration_sec * 1000 - expectedMs) <= TIMECODE_TOLERANCE_MS,
@@ -379,8 +386,18 @@ function parseRate(value) {
   return den > 0 ? Number(match[1]) / den : NaN;
 }
 
-function snapshotTailCard(folder, shots, tailCard, { dryRun = false } = {}) {
-  const meta = validateTailCardMeta(shots, tailCard);
+function validateTailImage(bytes) {
+  assert(isImageMagic(bytes), '品牌尾卡不是有效图片文件');
+  const decoded = spawnSync('ffmpeg', [
+    '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-protocol_whitelist', 'pipe',
+    '-f', 'image2pipe', '-i', 'pipe:0', '-frames:v', '1', '-f', 'null', '-',
+  ], { input: bytes, timeout: 30000 });
+  if (decoded.error) throw new Error('无法解码品牌尾卡：' + decoded.error.message);
+  assert(decoded.status === 0 && !decoded.stderr.length, '品牌尾卡不是有效图片文件');
+}
+
+function snapshotTailCard(folder, shots, segments, tailCard, { dryRun = false } = {}) {
+  const meta = validateTailCardMeta(shots, segments, tailCard);
   required(tailCard.file, '缺品牌尾卡文件');
   const suffix = extname(tailCard.file).toLowerCase();
   const isVideo = MOVIE_EXTS.includes(suffix);
@@ -426,7 +443,7 @@ function snapshotTailCard(folder, shots, tailCard, { dryRun = false } = {}) {
     assert(Math.abs(actualDuration * 1000 - meta.expectedMs) <= TIMECODE_TOLERANCE_MS,
       `品牌尾卡帧数与时长不符：${meta.frames} 帧 @ ${meta.fps} fps 应为 ${Math.round(meta.expectedMs) / 1000} 秒，文件实际 ${actualDuration} 秒`);
   } else {
-    assert(isImageMagic(bytes), '品牌尾卡不是有效图片文件');
+    validateTailImage(bytes);
   }
 
   const name = 'tail-card' + suffix;
@@ -505,16 +522,18 @@ function delivery(folder, selection, version, approval, { migrated = false } = {
   if (migrated) {
     validateMigratedShots(script.shots);
     validateMigratedDialogue(script, dialogue);
-    validateMigratedSegments(script.shots, segments);
+    validateProductionSegments(script.shots, segments, board.mapped === true);
     if (tailCard !== undefined) {
-      const meta = validateTailCardMeta(script.shots, tailCard);
+      const meta = validateTailCardMeta(script.shots, segments, tailCard);
       required(tailCard.file, '缺品牌尾卡文件');
       assert.equal(basename(tailCard.file), tailCard.file, '品牌尾卡文件名无效');
       const tailPath = join(folder, tailCard.file);
       let stat;
       try { stat = lstatSync(tailPath); } catch { throw new Error('品牌尾卡素材缺失'); }
       assert(!stat.isSymbolicLink() && stat.isFile(), '品牌尾卡素材无效');
-      assert.equal(hash(readFileSync(tailPath)), meta.declaredSha, '品牌尾卡素材已变');
+      const bytes = readFileSync(tailPath);
+      assert.equal(hash(bytes), meta.declaredSha, '品牌尾卡素材已变');
+      if (IMAGE_EXTS.includes(extname(tailPath).toLowerCase())) validateTailImage(bytes);
     }
   } else {
     assert.equal(tailCard, undefined, '非迁入版本不得含品牌尾卡');
@@ -585,7 +604,7 @@ function migrate(dir, input, version, { dryRun = false } = {}) {
   assert.deepEqual(rawFrames.map(f => f?.id), rawShots.map(s => s.id), '关键分镜镜号与剧本不一致');
 
   if (input.tailCard !== undefined) {
-    validateTailCardMeta(cleanShots, input.tailCard);
+    validateTailCardMeta(cleanShots, segments, input.tailCard);
   }
 
   const movieFile = input.movie ?? input.animatic ?? input.preview;
@@ -602,7 +621,7 @@ function migrate(dir, input, version, { dryRun = false } = {}) {
     validateFrames(segments, frames);
     const movieSha = snapshotMovie(null, movieFile, { dryRun: true });
     const tailCardData = input.tailCard !== undefined
-      ? snapshotTailCard(null, cleanShots, input.tailCard, { dryRun: true })
+      ? snapshotTailCard(null, cleanShots, segments, input.tailCard, { dryRun: true })
       : undefined;
     exportShots(scriptObj, frames, version);
     const data = {
@@ -642,7 +661,7 @@ function migrate(dir, input, version, { dryRun = false } = {}) {
     validateFrames(segments, frames);
     const movieSha = snapshotMovie(boardFolder, movieFile);
     const tailCardData = input.tailCard !== undefined
-      ? snapshotTailCard(boardFolder, cleanShots, input.tailCard)
+      ? snapshotTailCard(boardFolder, cleanShots, segments, input.tailCard)
       : undefined;
     const data = {
       script: scriptObj,
@@ -652,7 +671,10 @@ function migrate(dir, input, version, { dryRun = false } = {}) {
       ...(tailCardData !== undefined ? { tail_card: tailCardData } : {}),
     };
     save(join(boardFolder, 'shots.json'), exportShots(scriptObj, frames, version));
-    save(join(boardFolder, 'board.json'), { version, source: MIGRATE_SOURCE, data, movie: movieSha });
+    save(join(boardFolder, 'board.json'), {
+      version, source: MIGRATE_SOURCE, data, movie: movieSha,
+      ...(input.segmentMap !== undefined ? { mapped: true } : {}),
+    });
     save(join(staging, 'choices.json'), choicesData);
     save(join(staging, 'pick.json'), selection);
     const approvedData = delivery(boardFolder, selection, version, approval, { migrated: true });

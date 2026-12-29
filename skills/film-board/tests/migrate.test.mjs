@@ -792,3 +792,42 @@ test('SC4 --dry-run 前后目录逐文件 SHA-256 不变且无 .migrating-，摘
   }
   assert.deepEqual(rollOut.segments, approved.segments.data);
 });
+
+test('迁入边界回归', { skip: !media }, async (t) => {
+  const root = makeTemp(t);
+  const assets = makeMediaAssets(root);
+  const base = makeCrossSceneFixture(root, assets);
+  const tail = { file: assets.img1, sha256: sha256File(assets.img1), frames: 48, fps: 24 };
+  function reject(input, pattern) {
+    const dir = join(root, 'reject', 'v1');
+    for (const dryRun of [true, false]) {
+      assert.throws(() => run('migrate', dir, input, { dryRun }), pattern);
+      assert.equal(existsSync(dir), false);
+    }
+  }
+  await t.test('无对应表保留原秒数判定', () => {
+    const input = structuredClone(base);
+    input.segments = input.segmentMap.flatMap(entry => entry.groups.map(group => ({ ...group, duration_sec: 10 })));
+    delete input.segmentMap;
+    input.segments[0].end_sec = 10.002;
+    reject(input, /分段起止时间不一致/);
+  });
+  await t.test('空镜头组也指出漏镜号', () => {
+    const input = structuredClone(base);
+    input.segmentMap[1].groups[1].ids = [];
+    reject(input, /漏镜 S05/);
+  });
+  await t.test('尾卡不能提前进入末镜', () => {
+    reject({ ...base, tailCard: { ...tail, start_sec: 39.998 } }, /最后一镜之后/);
+  });
+  await t.test('尾卡不能与末段实际终点重叠', () => {
+    const input = structuredClone(base);
+    input.segmentMap[2].groups[0].end_sec = 40.002;
+    reject({ ...input, tailCard: { ...tail, start_sec: 40 } }, /最后一镜之后/);
+  });
+  await t.test('截断 PNG 即使哈希匹配也拒绝', () => {
+    const file = join(root, 'broken.png');
+    writeFileSync(file, readFileSync(assets.img1).subarray(0, 8));
+    reject({ ...base, tailCard: { ...tail, file, sha256: sha256File(file) } }, /有效图片/);
+  });
+});
