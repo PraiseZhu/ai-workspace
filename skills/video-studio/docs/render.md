@@ -102,3 +102,20 @@ node scripts/vs.mjs render --film <片子目录> --shot <镜头号> [--frames 0,
 | 1 | `MISSING_DEPS`、`MISSING_CHROME`、`MISSING_FFMPEG`、`CHROME_LAUNCH_FAILED`、`BAD_FRAMES` 等 | 没装依赖、缺工具、参数不对 |
 | 2 | `SHOT_NOT_FOUND`、`SCENE_SYMLINK`、`SCENE_SYNTAX`、`READY_TIMEOUT`、`CLOCK_USED`、`SCENE_ERROR`、`FRAME_CHECK_FAILED`、`ENCODE_CHECK_FAILED`、`MISSING_SCENE` | 场景或产物没过检查 |
 | 3 | `NOT_CODE_SHOT` | 镜头 `mode` 不是 `C` |
+
+## 迁入旧片换场景
+
+如果同一版本已有不同产物，渲染会报 `RENDER_CONFLICT`。在片子目录用迁入命令给做法 C 的镜头升版，保留旧目录。不要手改 `shots.json`，否则旧签批无法核对修改记录。以下以 S35 从 v1 升到 v2 为例，`vs` 指向本技能的 `scripts/vs.mjs`。
+
+```sh
+node "$vs" adopt shot-version --project . --shot S35 --reason "更换场景" --dry-run
+# 确认镜号和版本后执行一次
+node "$vs" adopt shot-version --project . --shot S35 --reason "更换场景"
+```
+
+试跑不写文件。正式执行只给该镜的版本加一，同时在迁入标记中记录原因和镜头清单改前、改后的指纹。每执行一次就会再升一版。
+
+- 还没签开拍关卡（g0）时，升版后按正常流程签 g0。
+- 已经签过 g0 时，升版会使旧 g0 失效。重新申请并签署更高版本的 g0，再做下单和外传检查。旧 scope、g1、egress 签批沿修订链核对。
+
+把新场景放在 `shots/S35/scene/`，确认检查通过后执行 `node "$vs" render --film . --shot S35`。新片写入 `shots/S35/v2/S35-render.mov`，保留 v1 原文件。再用 `assemble --segment` 重新生成该镜头所在段的预览。

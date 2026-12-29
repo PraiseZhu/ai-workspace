@@ -776,6 +776,7 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
       );
     }
     let director;
+    let lastShots;
     for (let i = 0; i < revisions.length; i += 1) {
       const rev = revisions[i];
       if (!isPlainObject(rev)) {
@@ -808,7 +809,19 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
           `迁入标记第 ${i + 1} 条修订缺少有效时间（at）`,
         );
       }
-      if (rev.type === 'director-replace') {
+      if (rev.type === 'shot-version') {
+        const onlyShots = files => isPlainObject(files) && Object.keys(files).length === 3 &&
+          files.film_sha256 === null && files.bible_sha256 === null &&
+          typeof files.shots_sha256 === 'string' && SHA256_HEX_RE.test(files.shots_sha256);
+        if (fromSha !== toSha || typeof rev.shot !== 'string' || !rev.shot.trim() ||
+            !Number.isSafeInteger(rev.from_version) || rev.from_version < 1 ||
+            !Number.isSafeInteger(rev.to_version) || rev.to_version !== rev.from_version + 1 ||
+            !onlyShots(rev.previous_files) || !onlyShots(rev.updated_files) ||
+            rev.previous_files.shots_sha256 === rev.updated_files.shots_sha256 ||
+            (lastShots && lastShots !== rev.previous_files.shots_sha256)) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_REVISION_CHAIN', '镜头升版修订无效或指纹不衔接');
+        }
+      } else if (rev.type === 'director-replace') {
         if ((director !== undefined && director !== rev.from_director) ||
             !directorAddress(rev.from_director) || !directorAddress(rev.to_director) ||
             bareSession(rev.from_director) === bareSession(rev.to_director) || fromSha === toSha ||
@@ -820,6 +833,7 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
       } else {
         validateRevisionSources(rev.sources, i);
       }
+      lastShots = rev.updated_files?.shots_sha256 ?? lastShots;
       expectedFilmSha = toSha;
     }
     if (director !== undefined && director !== filmDoc.director_session) {
@@ -3330,6 +3344,74 @@ export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false, e
     return { ...result, cleanup_errors };
   } finally {
     rmdirSync(lock);
+  }
+}
+
+export function bumpLegacyShotVersion({ projectDir, shot, reason, dryRun = false }) {
+  const reject = message => { throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOT_VERSION', message); };
+  if (![projectDir, shot, reason].every(v => typeof v === 'string' && v.trim())) {
+    reject('请指定片子目录、镜号和升版原因');
+  }
+  const dir = resolve(projectDir);
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) reject('片子目录无效或为链接');
+  const lock = join(dir, '.roll-ledger.lock');
+  if (!dryRun) {
+    try { mkdirSync(lock, { mode: 0o700 }); } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      reject('片子有其他操作进行中，请稍后重试');
+    }
+  }
+  try {
+    const migration = readLegacyMigration(dir, { required: true });
+    const markerPath = join(dir, LEGACY_MIGRATION_MARKER);
+    const markerRaw = readFileSync(markerPath, 'utf8');
+    const hash = raw => sha256Buffer(Buffer.from(raw, 'utf8'));
+    if (hash(markerRaw) !== migration.sha256) reject('迁入标记已变化，请重试');
+    const path = join(dir, 'shots.json');
+    assertRegularFile(path, 'shots.json');
+    const before = readFileSync(path, 'utf8');
+    const previous = hash(before);
+    let expected;
+    for (const rev of migration.revisions ?? []) {
+      if (rev.updated_files?.shots_sha256 == null) continue;
+      if (expected && rev.previous_files?.shots_sha256 !== expected) reject('镜头修订链不衔接');
+      expected = rev.updated_files.shots_sha256;
+    }
+    if (expected && previous !== expected) reject('shots.json 与迁入修订不符');
+    let doc;
+    try { doc = JSON.parse(before); } catch { reject('shots.json 不是合法 JSON'); }
+    const shots = Array.isArray(doc) ? doc : doc?.shots;
+    if (!Array.isArray(shots)) reject('shots.json 缺少镜头清单');
+    const target = findShot(shots, shot);
+    if (target.mode !== 'C') reject('只有做法 C 本机渲染镜可以升版');
+    const from = Number(target.version ?? 1);
+    if (!Number.isSafeInteger(from) || from < 1 || from === Number.MAX_SAFE_INTEGER) reject('镜头版本无效');
+    target.version = from + 1;
+    const after = JSON.stringify(doc, null, 2) + '\n';
+    const revision = {
+      type: 'shot-version', shot, from_version: from, to_version: target.version,
+      reason: reason.trim(), at: new Date().toISOString(),
+      from_film_sha256: migration.film_sha256, to_film_sha256: migration.film_sha256,
+      // traceRevisions 只将显式 null 视为未改动。
+      previous_files: { film_sha256: null, bible_sha256: null, shots_sha256: previous },
+      updated_files: { film_sha256: null, bible_sha256: null, shots_sha256: hash(after) },
+    };
+    const result = { ok: true, dry_run: dryRun, revision };
+    if (dryRun) return result;
+    const marker = JSON.parse(markerRaw);
+    marker.revisions = [...(marker.revisions ?? []), revision];
+    const writes = [
+      { rel: 'shots.json', abs: path, before, after },
+      { rel: LEGACY_MIGRATION_MARKER, abs: markerPath, before: markerRaw, after: JSON.stringify(marker, null, 2) + '\n' },
+    ];
+    for (const item of writes) {
+      assertRegularFile(item.abs, item.rel);
+      if (readFileSync(item.abs, 'utf8') !== item.before) reject('迁入材料已变化，请重试');
+    }
+    const { cleanup_errors } = commitRebaseWrites(writes, () => readLegacyMigration(dir, { required: true }));
+    return { ...result, cleanup_errors };
+  } finally {
+    if (!dryRun) rmdirSync(lock);
   }
 }
 

@@ -1,4 +1,4 @@
-import { adoptProject, rebaseLegacyProject } from '../lib/film.mjs';
+import { adoptProject, bumpLegacyShotVersion, rebaseLegacyProject } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
@@ -6,6 +6,7 @@ export const summary = '把已有项目接管为片子，或将已有 film.json 
 export const usage = [
   'vs.mjs adopt --project <目录> --asset-list <清单.json> [--title <片名>] [--codename <代号>] [--series <系列>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--warmth-unit ratio|diff] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
   'vs.mjs adopt --project <目录> --legacy-migrate [--check] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
+  'vs.mjs adopt shot-version --project <目录> --shot <镜号> --reason <原因> [--dry-run] [--json]',
   'vs.mjs adopt rebase --project <目录> [--cast <[角色ID=]定稿目录> ...] [--character-map <对应表.json>] [--board <分镜版本目录>] [--reason <原因>] [--dry-run] [--json]',
 ].join('\n');
 // 冷暖口径：拆解清单的 warmth_rb 是 R/B 比值还是 R − B 差值。不写按清单的 warmth_rb_unit 或数值自动判；差值不写进 targets.warmth_rb。
@@ -85,6 +86,24 @@ function formatRebaseText(res) {
 }
 
 export async function run(argv, ctx = {}) {
+  if (argv[0] === 'shot-version') {
+    const { flags, positionals } = parseCliArgs(argv.slice(1), { booleanFlags: ['json', 'help', 'dry-run'] });
+    if (flags.help) {
+      process.stdout.write(usage + '\n');
+      return EXIT_CODES.OK;
+    }
+    if (positionals.length || Object.keys(flags).some(k => !['project', 'shot', 'reason', 'dry-run', 'json'].includes(k)) ||
+        (flags['dry-run'] !== undefined && flags['dry-run'] !== true)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_OPTION', '请核对升版参数，试跑使用 --dry-run');
+    }
+    const result = bumpLegacyShotVersion({
+      projectDir: flags.project, shot: flags.shot, reason: flags.reason, dryRun: flags['dry-run'] === true,
+    });
+    const rev = result.revision;
+    process.stdout.write((flags.json || ctx.json ? JSON.stringify(result, null, 2) :
+      `${result.dry_run ? '试跑' : '已升版'} ${rev.shot} v${rev.from_version} → v${rev.to_version}`) + '\n');
+    return EXIT_CODES.OK;
+  }
   if (argv[0] === 'rebase') {
     const { flags } = parseCliArgs(argv.slice(1), {
       booleanFlags: ['json', 'help', 'dry-run'],
