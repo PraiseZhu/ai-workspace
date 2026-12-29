@@ -30,7 +30,7 @@ import {
   toPosixRel,
 } from './film.mjs';
 import { countPassthroughFrames, runFfmpegCommand } from './frames.mjs';
-import { EXIT_CODES, VsError } from './paths.mjs';
+import { EXIT_CODES, VsError, checkedFile } from './paths.mjs';
 import {
   acquireStorageReservation,
   markOrderReservationRecorded,
@@ -1364,6 +1364,67 @@ function latestDraft(rows, id) {
   requireOrder(draft && rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === draft.shot) === draft, '草稿不存在或已替换');
   requireOrder(rows.some(r => r.type === 'collect' && r.order_id === id), '草稿未收取');
   return draft;
+}
+
+function isFullRenderRow(row, shot) {
+  return Boolean(
+    row &&
+    row.type === 'render' &&
+    row.shot === shot &&
+    !row.preview &&
+    row.step !== 'render_preview' &&
+    (row.step === undefined || row.step === 'render') &&
+    (row.source === undefined || row.source === 'render'),
+  );
+}
+
+function latestRender(dir, rows, shotsById, ref) {
+  requireOrder(ref && typeof ref === 'object' && typeof ref.shot === 'string' && ref.shot.trim(), '渲染记录引用无效');
+  const shot = ref.shot.trim();
+  const latest = rows.findLast(r => isFullRenderRow(r, shot));
+  const file = Array.isArray(latest?.files) && latest.files.length === 1 ? latest.files[0] : null;
+  requireOrder(
+    latest &&
+    file &&
+    typeof file.path === 'string' && file.path.trim() &&
+    typeof file.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(file.sha256) &&
+    file.sha256.toLowerCase() === String(ref.sha256 || '').toLowerCase() &&
+    (ref.version === undefined || Number(latest.version) === Number(ref.version)) &&
+    (ref.frame_count === undefined || Number(latest.frame_count) === Number(ref.frame_count)),
+    '本机渲染记录不存在或已替换 ' + shot,
+  );
+  const contractShot = shotsById.get(shot);
+  requireOrder(Boolean(contractShot), '镜头契约缺失或已移除 ' + shot);
+  requireOrder(
+    String(contractShot.mode || '').trim().toUpperCase() === 'C',
+    '镜头契约已不再是做法 C ' + shot,
+  );
+  const expectedVersion =
+    contractShot.version === undefined || contractShot.version === null
+      ? 1
+      : Number(contractShot.version);
+  requireOrder(
+    Number.isSafeInteger(expectedVersion) && expectedVersion > 0 && Number(latest.version) === expectedVersion,
+    '本机渲染记录版本与镜头契约不一致 ' + shot,
+  );
+  const absPath = checkedFile(dir, file.path, { optional: true });
+  requireOrder(existsSync(absPath), '本机渲染产物不存在 ' + shot);
+  requireOrder(sha256File(absPath) === file.sha256.toLowerCase(), '本机渲染产物指纹不符 ' + shot);
+  const expectedFrames = Number(latest.frame_count);
+  requireOrder(Number.isSafeInteger(expectedFrames) && expectedFrames > 0, '本机渲染记录缺少有效帧数 ' + shot);
+  const { frameCount } = countPassthroughFrames(absPath);
+  requireOrder(frameCount === expectedFrames, '本机渲染实测帧数与记录不符 ' + shot);
+  return latest;
+}
+
+function loadShotsMapIfPresent(dir) {
+  const map = new Map();
+  const shotsPath = checkedFile(dir, 'shots.json', { optional: true });
+  if (!existsSync(shotsPath)) return map;
+  for (const s of readShots(dir)) {
+    if (s && typeof s.id === 'string') map.set(s.id, s);
+  }
+  return map;
 }
 
 function requireOrder(ok, message) {
@@ -3297,18 +3358,38 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
           });
         }
       }
-      const shots = card.legacy ? card.shots : card.drafts.map(id => latestDraft(rows,id).shot);
+      const draftList = Array.isArray(card.drafts) ? card.drafts : [];
+      const renderList = Array.isArray(card.renders) ? card.renders : [];
+      const shotsById = renderList.length ? loadShotsMapIfPresent(dir) : new Map();
+      const shots = card.legacy
+        ? card.shots
+        : [...draftList.map(id => latestDraft(rows, id).shot), ...renderList.map(ref => latestRender(dir, rows, shotsById, ref).shot)];
       const redo = reply.redo ?? [];
       requireOrder(Array.isArray(redo) && (reply.decision === '通过' ? !redo.length :
         reply.decision === '要改' && redo.length && redo.every(id => shots.includes(id))), '需明确通过或点名本段镜头');
-      return save({type:'reply', card:card.card, segment:card.segment, drafts:card.drafts,
+      return save({type:'reply', card:card.card, segment:card.segment, drafts:draftList,
+        ...(renderList.length ? {renders:renderList} : {}),
         ...(card.legacy ? {text:reply.text} : {}), decision:reply.decision, message_id:reply.message_id, redo,
         ...(reply.sent_at !== undefined ? {sent_at:reply.sent_at} : {})});
     }
-    const newPreview = rows.findLast(r => r.type === 'preview' && !r.legacy && r.drafts.includes(draft));
+    const shotsById = loadShotsMapIfPresent(dir);
+    const hasDraftOrder = rows.some(r => r.type === 'order' && r.order_id === draft && r.phase === 'draft');
+    if (action === 'upgrade' && !hasDraftOrder) {
+      const target = typeof draft === 'string' ? draft.trim() : '';
+      const isModeCTarget = Boolean(
+        target && (
+          String(shotsById.get(target)?.mode || '').trim().toUpperCase() === 'C' ||
+          rows.some(r => r.type === 'preview' && Array.isArray(r.renders) &&
+            r.renders.some(item => item?.shot === target || item?.sha256 === target || item?.path === target)) ||
+          rows.some(r => isFullRenderRow(r, target))
+        ),
+      );
+      requireOrder(!isModeCTarget, '本机渲染镜不产生升档单：' + target);
+    }
+    const newPreview = rows.findLast(r => r.type === 'preview' && !r.legacy && Array.isArray(r.drafts) && r.drafts.includes(draft));
     const preview = newPreview
       ? null
-      : rows.findLast(r => r.type === 'preview' && r.legacy && r.drafts.includes(draft));
+      : rows.findLast(r => r.type === 'preview' && r.legacy && Array.isArray(r.drafts) && r.drafts.includes(draft));
     const binding = preview?.bindings.find(b => b.draft === draft);
     const existingLegacyMap = getLatestLegacyMap(rows);
     let activeLegacyMap = null;
@@ -3325,6 +3406,12 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     }
     const source = binding ? legacyDraft(rows, binding.platform, binding.shot, now) : latestDraft(rows, draft);
     requireOrder(source.order_id === draft, '草稿映射已变化');
+    if (action === 'upgrade' && !binding) {
+      requireOrder(
+        String(shotsById.get(source.shot)?.mode || '').trim().toUpperCase() !== 'C',
+        '本机渲染镜不产生升档单：' + source.shot,
+      );
+    }
     const age = (now - Date.parse(source.created_at)) / 86400000;
     requireOrder(age >= 0 && age < 14, '草稿过期或时间异常，请重出');
     const failed = new Set(rows.filter(r => r.type === 'fail').map(r => r.order_id));
@@ -3353,7 +3440,10 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
         r.segment === segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
     }
     if (binding) checkLegacySlots(dir, upgrades, source, binding.platform, opts);
-    else for (const id of card.drafts) latestDraft(rows,id);
+    else {
+      for (const id of card.drafts ?? []) latestDraft(rows, id);
+      for (const ref of card.renders ?? []) latestRender(dir, rows, shotsById, ref);
+    }
     assertScopeCovered(dir, opts);
     assertOrderBudgetAndModel(dir, {
       step:'video', shot:source.shot, service:source.service, capability:source.capability,
