@@ -38,6 +38,20 @@
 - 只读检查：`vs.mjs adopt --project <片子目录> --legacy-migrate --check [--json]`。校验 `film.json` 存在且非软链，列出缺失目录（`missing_dirs`）与 `legacy-migration.json` 状态，不创建目录、不写入任何文件，`film.json` 与 `approvals/` 前后字节不变。
 - 正式迁入：`vs.mjs adopt --project <片子目录> --legacy-migrate [--json]`。仅创建缺失的新流程目录（含 `board`、`cast` 等）并写入 `legacy-migration.json` 迁入标记（记录 `codename` 与原 `film.json` 的 SHA-256），绝不改写已有 `film.json`、已有目录或 `approvals/`，也不写入 `canary_version`。
 - 不带 `--legacy-migrate` 对已有 `film.json` 的目录执行 `adopt`，仍按原规则返回退出码 `3`（`ALREADY_FILM`）；`--check` 仅配合 `--legacy-migrate` 使用。
+
+### 迁入片开拍前按新定稿更新（`adopt rebase`）
+
+- **时机**：仅用于已迁入新流程（已有有效 `legacy-migration.json`）且**尚未签出有效新版 `g0` 开拍批准**的旧片。片根尚无 `legacy-migration.json` 时退出码 `2` 并提示先跑 `vs.mjs adopt --legacy-migrate`（本子命令不创建迁入标记）；已有有效新版 `g0` 时拒绝运行（退出码 `2`，`ACTIVE_PRODUCTION_G0`），避免开拍后篡改锁定定稿。
+- **依据**：
+  - 定角色定稿目录（`--cast <[角色ID=]定稿目录>`，可重复）：校验 `manifest.json`（`kind: "角色"`、`phase: "已定稿"`、本人确认 `acceptance.reply`）、预览总图与逐张原图 SHA-256，以及角色编号与 `film.json` / `bible.json` 一致且不变。
+  - 显式角色对应表（`--character-map <对应表.json>`）：当定稿清单只含 `images` / `label` / `sha` / `derivedFrom` / `acceptance`（无结构化角色字段或角色编号）时，由主控提供显式对应表写明角色编号到清单图片条目及指纹、`board_images` 分镜图片指纹和可选的本人确认后设定变更记录文件（`change_record`）。若设定变更记录为 `changes: [{ group, number, id, before, after, range }]` 且无顶层 `images`，对应表按 `group` 与 `number` 定位原条目（不接受手填 `before`/`after`），工具实读并核对 `before`（旧图指纹）、`after`（分镜 `approved.json` 新图指纹）和变更记录文件指纹，三项都对上才只替换该角色条目，未改动角色逐字段不变；任一不符、找不到或命中多条返回退出码 `2` 且不写文件。绝不改动定稿清单与变更记录文件，也不补造批准字段。
+  - 迁入后分镜版本目录（`--board <分镜版本目录>`）：校验 `approved.json` 的 `script` / `frames` / `segments` 确认状态、镜头集合与 `shots.json` 一致（缺镜或多镜均拒绝，退出码 `2`）；若同级存在 `board/` 目录则一并核对分镜素材指纹。镜头角色列表优先读顶层 `characters`/`cast`，剧本提供 `shots[].direction.characters` 数组时，跳过顶层空数组和空白字符串，两个顶层字段均缺失或为空时使用剧本列表。非空顶层列表与剧本列表冲突时拒绝写入。
+- **差异核对与写入**：
+  - 先跑 `vs.mjs adopt rebase --project <片子目录> --cast <定稿目录> [--character-map <对应表.json>] --board <分镜版本目录> --dry-run [--json]`：逐项输出角色字段差异、每镜顺序/首尾帧做法/时长差异、镜头角色列表的改名与新增出镜人物、镜头对角色（含旧设定）的引用位置以及无法从 `approved.json` 推出的保留字段，不写任何文件。
+  - 正式运行去掉 `--dry-run`（可附 `--reason "<原因>"`）：仅更新 `film.json` 的 `characters`、`bible.json` 对应角色（若存在 `bible.json`）、`shots.json` 镜头契约，并在 `legacy-migration.json` 的 `revisions` 数组末尾追加一条修订记录（含旧/新 `film.json` 指纹、依据文件指纹、原因与时间）。从 `approved.json` 推出的镜头顺序、时长（`duration_sec`）、首尾帧做法（`frames`）及镜头角色列表（含 `shots[].direction.characters`）逐位照抄、不做取整；推不出的字段保留原值。
+  - 更新后 `readLegacyMigration` 沿 `film_sha256 -> revisions[0] -> ... -> revisions[n-1]` 逐条校验修订链并认最新 `film.json` 指纹，随后的 `gate request --gate g0` 自动在 `production` 中锁入更新后的 `characters` 与最新 `film.json` / 标记指纹；旧标记无修订记录时行为与改动前完全一致。
+- **不做**：不手改或重写原始 `film_sha256`；不删标记重迁；不修改角色编号；不改写定稿清单或变更记录、不补造批准字段；不改动 `approvals/` 下任何已有签字文件；不放宽 `preserve_legacy_rules`（旧名额、旧外传、双路验片保护不变）；不用于非迁入新片。
+
 - `scope --check`：核对当前范围指纹有没有被有效批准覆盖（最新的带范围批准验签通过、签的就是当前指纹）（规则见 `docs/approvals.md`「范围核对」），没被覆盖返回退出码 `2`（`SCOPE_MISMATCH`）。
 - `scope`：仅对镜头顺序/时长/模式、画幅、预算与外传白名单计算 `scope_sha256`，修改提示词或重做镜头不会改变范围指纹。
 - `status`：纯只读，从 `shots.json`、`orders.jsonl` 与 `qc/` 现算各镜头阶段。`order trim` 裁出的派生片段记在原视频单下、不算新单，镜头阶段仍按视频单的收取和视频验片结论算。
