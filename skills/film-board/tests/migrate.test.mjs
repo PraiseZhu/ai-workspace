@@ -864,3 +864,47 @@ test('尾卡从实际末段终点计时，干跑、写入和复查一致', { ski
     });
   }
 });
+
+test('D8 相邻预览段同场，次段开头 6 秒即使注明原因也不能作为独立短场迁入', {
+  skip: media ? false : '缺 ffmpeg 或 ffprobe，须在有工具的环境补跑',
+}, (t) => {
+  const root = makeTemp(t);
+  const assets = makeMediaAssets(root);
+  const shots = [
+    { id: 'S01', scene: 'A', seconds: 10, action: '入场', lines: [] },
+    { id: 'S02', scene: 'A', seconds: 6, action: '继续行走', lines: [] },
+    { id: 'S03', scene: 'B', seconds: 10, action: '抵达', lines: [] },
+  ];
+  const input = {
+    source: '合成审阅边界',
+    script: { shots },
+    frames: shots.map(({ id }) => ({
+      id, images: [{ file: assets.img1, final: true }, { file: assets.img2, final: true }],
+    })),
+    segments: [
+      { id: 'P1', scene: 'A', ids: ['S01'], start_sec: 0, end_sec: 10, duration_sec: 10 },
+      { id: 'P2', scene: 'A', ids: ['S02', 'S03'], start_sec: 10, end_sec: 26, duration_sec: 16 },
+    ],
+    segmentMap: [
+      { preview_segment: 'P1', groups: [{ scene: 'A', ids: ['S01'], start_sec: 0, end_sec: 10 }] },
+      { preview_segment: 'P2', groups: [
+        { scene: 'A', ids: ['S02'], start_sec: 10, end_sec: 16, shortSceneReason: '保留第 10 秒审阅切点，不能向前并段' },
+        { scene: 'B', ids: ['S03'], start_sec: 16, end_sec: 26 },
+      ] },
+    ],
+    tailCard: {
+      file: assets.img1, sha256: sha256File(assets.img1), frames: 48, fps: 24,
+      after_shot: 'S03', start_sec: 26, end_sec: 28,
+    },
+    movie: assets.movie,
+    approval: { approved: true, version: 1, record: '合成夹具确认' },
+  };
+  const before = structuredClone(input);
+  const dir = join(root, 'v1');
+  const hashes = snapshotTreeHashes(root);
+  for (const dryRun of [true, false]) {
+    assert.throws(() => run('migrate', dir, input, { dryRun }), /不足 10 秒的分段仅允许独立短场并提供 shortSceneReason/);
+    assert.deepEqual(input, before);
+    assert.deepEqual(snapshotTreeHashes(root), hashes);
+  }
+});
