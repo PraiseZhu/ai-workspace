@@ -1418,9 +1418,17 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
         });
         throw new VsError(2, 'ROLL_FINALIZE_FAILED', '更新总单失败：' + (err?.message || err));
       }
-    } else {
-      reverifyLiveCommand();
+      appendRollLedger(ledger.filePath, {
+        ...baseRow,
+        type: 'parent_finalized',
+        parent_number: parent.number,
+        parent_id: parent.id,
+        children: ids,
+        at: nowIso(),
+      });
     }
+
+    reverifyLiveCommand();
 
     appendRollLedger(ledger.filePath, {
       ...baseRow,

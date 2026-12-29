@@ -1925,4 +1925,62 @@ test('二轮复审回归：重投查挂载期撤回、恢复期脱挂与改标�
     assert.equal(readFileSync(keepFile, 'utf8'), 'preserve-me');
     assert.equal(mock.stats.createIssue, 0);
   }
+
+  // 6) P1-2c：首次开单最后一次 PATCH 期间原件撤回 -> 保留 parent_finalized 写入证据、不写 completed、不返回「批准执行」，且禁止重开同版
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourceRecords = [
+      {
+        message_id: 'syn-r3-patch-retract',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+      {
+        message_id: 'syn-r3-other',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认开拍',
+        at: '2026-12-29T08:05:00Z',
+        target,
+      },
+    ];
+    const sourcePath = makePrivateSource(dir, sourceRecords, 'src-r3-patch-retract.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-r3-patch-retract', target });
+    const opts = trustedOpts(sourcePath);
+    const mock = makeStatefulMockGh(input.repo, {
+      onPatch: () => {
+        writeFileSync(sourcePath, JSON.stringify([
+          ...sourceRecords,
+          { type: 'retract', target_message_id: 'syn-r3-patch-retract', at: '2026-12-29T08:02:00Z' },
+        ]), 'utf8');
+      },
+    });
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RETRACTED');
+    assert.equal(mock.stats.patchIssue, 1);
+
+    // 账本保留已发生的远端写入证据（parent_finalized），但绝无 completed 行
+    const ledgerLines = readFileSync(join(dir, 'roll-ledger.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    assert.equal(ledgerLines.some(row => row.type === 'parent_finalized'), true);
+    assert.equal(ledgerLines.some(row => row.type === 'completed'), false);
+
+    // 同一消息重投仍报 ROLL_RETRACTED（零新增 gh 写入），换消息或独立开拍仍报 DUPLICATE_ROLL（不盲目重开同版）
+    const writesBefore = mock.stats.createIssue + mock.stats.linkSubIssue + mock.stats.patchIssue;
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RETRACTED');
+    const otherPayload = makeCommandInput(input, sourcePath, { text: '确认开拍', message_id: 'syn-r3-other', target });
+    assert.throws(() => open(otherPayload, mock.gh, opts), (err) => err.ruleCode === 'DUPLICATE_ROLL');
+    assert.throws(() => open({ ...input, text: '开拍' }, mock.gh), (err) => err.ruleCode === 'DUPLICATE_ROLL');
+    assert.equal(mock.stats.createIssue + mock.stats.linkSubIssue + mock.stats.patchIssue, writesBefore);
+  }
 });
