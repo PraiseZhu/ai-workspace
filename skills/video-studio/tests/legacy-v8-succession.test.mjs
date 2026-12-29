@@ -8,7 +8,7 @@ import { createTempEnv } from './fixtures/helpers.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { runStep, snapshot } from './fixtures/legacy-v8/harness.mjs';
 import { serializeApprovalDoc, signingInput, verifyGate } from '../scripts/lib/approvals.mjs';
-import { sha256File, sha256Json } from '../scripts/lib/film.mjs';
+import { readLegacyMigration, sha256File, sha256Json } from '../scripts/lib/film.mjs';
 
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const asset = 'refs/approved/ref-01.png';
@@ -165,6 +165,22 @@ test('SC2 换导演时旧指纹与上一条修订不符', t => {
   const fx = rebase(t, 'after');
   open(fx);
   changeMarker(fx, ([, director]) => { director.from_film_sha256 = sha256Json('错误前序'); });
+  assert.throws(() => readLegacyMigration(fx.filmDir), { ruleCode: 'INVALID_REVISION_CHAIN' });
+  denied(fx, 'g1', 'film.json');
+});
+
+test('SC2 换导演链头与旧 g1 不符，即使新 g0 锁定自洽的标记也拒绝', t => {
+  const fx = rebase(t, 'before');
+  const doc = read(marker(fx));
+  const director = doc.revisions[0];
+  assert.equal(director.type, 'director-replace');
+  assert.equal(director.from_film_sha256, doc.film_sha256);
+  // 同时替换链头与第一条输入，保持迁入标记内部连续，只有旧签批能识别差异。
+  doc.film_sha256 = director.from_film_sha256 = sha256Json('另一份未签批的片子配置');
+  writeFileSync(marker(fx), JSON.stringify(doc));
+  open(fx);
+  assert.equal(verify(fx, 'g0').decision, 'pass');
+  assert.equal(verify(fx, 'egress').decision, 'pass');
   denied(fx, 'g1', 'film.json');
 });
 
