@@ -55,6 +55,17 @@ function formatRebaseText(res) {
         `  targets.last_image: ${shot.targets.last_image.before ?? 'none'} -> ${shot.targets.last_image.after ?? 'none'}`,
       );
     }
+    if (Array.isArray(shot.contract_changes) && shot.contract_changes.length > 0) {
+      lines.push(`  contract_changed_count: ${shot.contract_changed_count}`);
+      for (const diff of shot.contract_changes) {
+        lines.push(`  contract.${diff.field}: ${JSON.stringify(diff.before)} -> ${JSON.stringify(diff.after)}`);
+      }
+    }
+    if (Array.isArray(shot.preserved_direction_diffs) && shot.preserved_direction_diffs.length > 0) {
+      for (const diff of shot.preserved_direction_diffs) {
+        lines.push(`  preserved_diff.${diff.field}: kept=${JSON.stringify(diff.kept)} board=${JSON.stringify(diff.board)}`);
+      }
+    }
     if (shot.character_references.length > 0) {
       const refSummary = shot.character_references
         .map((r) => `${r.character_id}@${r.field}`)

@@ -21,7 +21,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
 import { hasProduction, verifyGate } from './approvals.mjs';
-import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath } from './paths.mjs';
+import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
 import { withStorageReservationSync } from './storage-preflight.mjs';
 
 export const VALID_MODES = Object.freeze(['A', 'C']);
@@ -2422,6 +2422,295 @@ function applyCharacterUpdate(oldEntry, castInfo, filmDir, { keepId = true } = {
   return { nextEntry, changes, preservedFields };
 }
 
+const BOARD_DIRECTION_CONTRACT_FIELDS = Object.freeze([
+  { key: 'title', kind: 'string' },
+  { key: 'shot_type', kind: 'string' },
+  { key: 'camera', kind: 'string' },
+  { key: 'hands_visible', kind: 'boolean' },
+  { key: 'face_closeup', kind: 'boolean' },
+  { key: 'camera_move', kind: 'boolean' },
+  { key: 'props', kind: 'string_array' },
+  { key: 'must_keep', kind: 'string_array' },
+  { key: 'intentional', kind: 'string_array' },
+  { key: 'never', kind: 'string_array' },
+  { key: 'beat_offsets', kind: 'number_array' },
+]);
+
+const BOARD_DIRECTION_OBSERVED_FIELDS = Object.freeze([
+  'act',
+  'mode',
+  'owner',
+  'source_nodes',
+  'request_sec',
+  'sample',
+]);
+
+function extractBoardDirectionFields(shot) {
+  if (Object.hasOwn(shot, 'direction') && shot.direction !== undefined && !isPlainObject(shot.direction)) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_BOARD_APPROVED',
+      `approved.json 镜头 ${shot.id} direction 字段类型无效：期望对象`,
+      { shot_id: shot.id, field: 'direction' },
+    );
+  }
+  if (!isPlainObject(shot.direction)) {
+    return { contract: {}, observed: {} };
+  }
+  const contract = {};
+  for (const { key, kind } of BOARD_DIRECTION_CONTRACT_FIELDS) {
+    if (!Object.hasOwn(shot.direction, key) || shot.direction[key] === undefined) continue;
+    const value = shot.direction[key];
+    if (kind === 'string') {
+      if (typeof value !== 'string') {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_BOARD_APPROVED',
+          `approved.json 镜头 ${shot.id} 字段 ${key} 类型无效：期望字符串`,
+          { shot_id: shot.id, field: key },
+        );
+      }
+      contract[key] = value;
+    } else if (kind === 'boolean') {
+      if (typeof value !== 'boolean') {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_BOARD_APPROVED',
+          `approved.json 镜头 ${shot.id} 字段 ${key} 类型无效：期望布尔值`,
+          { shot_id: shot.id, field: key },
+        );
+      }
+      contract[key] = value;
+    } else if (kind === 'string_array') {
+      if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_BOARD_APPROVED',
+          `approved.json 镜头 ${shot.id} 字段 ${key} 类型无效：期望字符串数组`,
+          { shot_id: shot.id, field: key },
+        );
+      }
+      contract[key] = [...value];
+    } else if (kind === 'number_array') {
+      if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_BOARD_APPROVED',
+          `approved.json 镜头 ${shot.id} 字段 ${key} 类型无效：期望有限数字数组`,
+          { shot_id: shot.id, field: key },
+        );
+      }
+      contract[key] = [...value];
+    }
+  }
+  const observed = {};
+  for (const key of BOARD_DIRECTION_OBSERVED_FIELDS) {
+    if (Object.hasOwn(shot.direction, key) && shot.direction[key] !== undefined) {
+      observed[key] = structuredClone(shot.direction[key]);
+    }
+  }
+  return { contract, observed };
+}
+
+function mergeShotNever(boardNever, oldNever) {
+  const merged = [...boardNever];
+  const boardStrings = new Set(boardNever);
+  const appendedFromOld = [];
+  if (Array.isArray(oldNever)) {
+    for (const entry of oldNever) {
+      if (typeof entry === 'string') {
+        if (!boardStrings.has(entry)) {
+          merged.push(entry);
+          appendedFromOld.push(entry);
+        }
+      } else if (entry !== undefined && entry !== null) {
+        const cloned = structuredClone(entry);
+        merged.push(cloned);
+        appendedFromOld.push(cloned);
+      }
+    }
+  } else if (typeof oldNever === 'string' && oldNever.trim() && !boardStrings.has(oldNever)) {
+    merged.push(oldNever);
+    appendedFromOld.push(oldNever);
+  }
+  return { merged, appendedFromOld };
+}
+
+function normalizeContractCheckItem(raw, fallbackId, defaultKind = 'must', defaultDetector = 'vision') {
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (!text) return null;
+    return {
+      id: fallbackId,
+      kind: defaultKind,
+      detector: defaultDetector,
+      text,
+      question:
+        defaultKind === 'never'
+          ? `画面是否存在以下禁止项：${text}？`
+          : `画面是否满足以下要求：${text}？`,
+    };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || fallbackId).trim();
+  const kind = raw.kind === 'never' ? 'never' : 'must';
+  const detector = raw.detector === 'program' ? 'program' : 'vision';
+  const text = String(raw.text || raw.rule || raw.question || id).trim();
+  const question = String(
+    raw.question ||
+      (kind === 'never' ? `画面是否存在以下禁止项：${text}？` : `画面是否满足以下要求：${text}？`),
+  ).trim();
+  return { id, kind, detector, text, question };
+}
+
+function collectContractSourceIds(list, prefix, defaultKind, defaultDetector, source, out) {
+  if (!Array.isArray(list)) return;
+  for (let idx = 0; idx < list.length; idx += 1) {
+    const item = normalizeContractCheckItem(list[idx], `${prefix}.${idx + 1}`, defaultKind, defaultDetector);
+    if (item && item.id) {
+      out.push({
+        id: item.id,
+        source,
+        kind: item.kind,
+        detector: item.detector,
+        text: item.text,
+        question: item.question,
+      });
+    }
+  }
+}
+
+function collectShotContractItems(shot, filmDoc, bibleDoc) {
+  const out = [];
+  if (bibleDoc) {
+    collectContractSourceIds(bibleDoc.items, 'bible.item', 'must', 'vision', 'bible.items', out);
+    collectContractSourceIds(bibleDoc.rules, 'bible.rule', 'must', 'vision', 'bible.rules', out);
+    collectContractSourceIds(bibleDoc.traits, 'bible.trait', 'must', 'vision', 'bible.traits', out);
+    collectContractSourceIds(bibleDoc.never, 'bible.never', 'never', 'vision', 'bible.never', out);
+    if (Array.isArray(bibleDoc.characters)) {
+      bibleDoc.characters.forEach((char, cIdx) => {
+        if (!char || typeof char !== 'object') return;
+        const prefix = `bible.${char.id || `char${cIdx + 1}`}`;
+        collectContractSourceIds(char.traits, prefix, 'must', 'vision', 'bible.char.traits', out);
+        collectContractSourceIds(char.iron_rules, `${prefix}.rule`, 'must', 'vision', 'bible.char.iron_rules', out);
+        collectContractSourceIds(char.never, `${prefix}.never`, 'never', 'vision', 'bible.char.never', out);
+      });
+    }
+  }
+  collectContractSourceIds(filmDoc?.style?.iron_rules, 'film.iron_rule', 'must', 'vision', 'film.style.iron_rules', out);
+  collectContractSourceIds(filmDoc?.style?.must, 'film.must', 'must', 'vision', 'film.style.must', out);
+  collectContractSourceIds(filmDoc?.style?.never, 'film.never', 'never', 'vision', 'film.style.never', out);
+  if (Array.isArray(filmDoc?.characters)) {
+    filmDoc.characters.forEach((char, cIdx) => {
+      if (!char || typeof char !== 'object') return;
+      const prefix = `film.char.${char.id || char.name || cIdx + 1}`;
+      collectContractSourceIds(char.iron_rules, prefix, 'must', 'vision', 'film.char.iron_rules', out);
+    });
+  }
+  collectContractSourceIds(shot.must_keep, `shot.${shot.id}.must`, 'must', 'vision', 'shot.must_keep', out);
+  collectContractSourceIds(shot.never, `shot.${shot.id}.never`, 'never', 'vision', 'shot.never', out);
+  if (shot.hands_visible) {
+    out.push({
+      id: 'hands.count',
+      source: 'shot.hands_visible',
+      kind: 'never',
+      detector: 'vision',
+      text: '不得出现多余、缺失或畸形手指',
+      question: '逐只数手指，写出位置和根数；是否存在多余、缺失或畸形手指？',
+    });
+  }
+  if (shot.face_closeup) {
+    out.push({
+      id: 'face.closeup',
+      source: 'shot.face_closeup',
+      kind: 'must',
+      detector: 'vision',
+      text: '主角脸部特写须与设定卡一致并通过双人复核',
+      question: '主角脸部特写的五官、脸型与年龄感是否与设定卡逐条一致？',
+    });
+  }
+  const props = Array.isArray(shot.props) ? shot.props : [];
+  if (props.length > 0) {
+    const propsText = props
+      .map((p) => (typeof p === 'string' ? p : p && typeof p === 'object' ? `${p.name || ''}${p.detail ? `(${p.detail})` : ''}` : ''))
+      .filter(Boolean)
+      .join('、');
+    out.push({
+      id: 'props.continuity',
+      source: 'shot.props',
+      kind: 'must',
+      detector: 'vision',
+      text: `服饰与道具保持连续：${propsText}`,
+      question: `画面中的服饰与道具是否与契约列表一致（${propsText}）？`,
+    });
+  }
+  if (shot.targets && typeof shot.targets === 'object' && (shot.targets.hero_image || shot.targets.avg_luma !== null || shot.targets.warmth_rb !== null)) {
+    out.push({
+      id: 'ref_stats',
+      source: 'shot.targets',
+      kind: 'must',
+      detector: 'program',
+      text: '平均亮度与冷暖 R/B 比在参考帧容差范围内',
+      question: '画面平均亮度与冷暖 R/B 比是否落在参考帧容差内？',
+    });
+  }
+  const requiredChain = Array.isArray(filmDoc?.required_chain) ? filmDoc.required_chain : [];
+  if (requiredChain.length > 0) {
+    out.push({
+      id: 'chain.required',
+      source: 'film.required_chain',
+      kind: 'must',
+      detector: 'program',
+      text: `必做后期链路完整：${requiredChain.join(' → ')}`,
+      question: `输入关键帧是否已完成必做后期链路（${requiredChain.join(' → ')}）？`,
+    });
+  }
+  return out;
+}
+
+function contractItemContentSig(entry) {
+  return canonicalJson({
+    kind: entry.kind,
+    detector: entry.detector,
+    text: entry.text,
+    question: entry.question,
+  });
+}
+
+function assertNoNewShotContractIdConflict(oldShot, updatedShot, oldFilm, nextFilm, oldBible, nextBible) {
+  const oldById = new Map();
+  for (const item of collectShotContractItems(oldShot, oldFilm, oldBible)) {
+    const arr = oldById.get(item.id) || [];
+    arr.push(item);
+    oldById.set(item.id, arr);
+  }
+  const nextById = new Map();
+  for (const item of collectShotContractItems(updatedShot, nextFilm, nextBible)) {
+    const arr = nextById.get(item.id) || [];
+    arr.push(item);
+    nextById.set(item.id, arr);
+  }
+  for (const [itemId, nextEntries] of nextById.entries()) {
+    if (nextEntries.length <= 1) continue;
+    if (!nextEntries.some((entry) => entry.source.startsWith('shot.'))) continue;
+    const winnerSig = contractItemContentSig(nextEntries[nextEntries.length - 1]);
+    const hasDistinctOverwrite = nextEntries
+      .slice(0, -1)
+      .some((entry) => contractItemContentSig(entry) !== winnerSig);
+    if (!hasDistinctOverwrite) continue;
+    const oldEntries = oldById.get(itemId) || [];
+    if (canonicalJson(oldEntries) !== canonicalJson(nextEntries)) {
+      const sources = nextEntries.map((entry) => entry.source);
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'SHOT_CONTRACT_ID_CONFLICT',
+        `镜头 ${updatedShot.id} 更新后验片项编号冲突（${itemId}，来源：${sources.join('、')}），拒绝写入以防必保或禁止项被覆盖`,
+        { shot_id: updatedShot.id, item_id: itemId, sources },
+      );
+    }
+  }
+}
+
 function readAndVerifyBoardApproved(boardInput) {
   const absInput = resolve(String(boardInput ?? '').trim());
   const st = lstatSync(absInput, { throwIfNoEntry: false });
@@ -2689,6 +2978,7 @@ function readAndVerifyBoardApproved(boardInput) {
       );
     }
     const boardCharacters = topCharacters !== undefined ? topCharacters : dirCharacters;
+    const dirFields = extractBoardDirectionFields(s);
 
     derivedShots.push({
       id: s.id,
@@ -2696,6 +2986,8 @@ function readAndVerifyBoardApproved(boardInput) {
       frames: framesMode,
       image_sha256s: shotImageShas,
       verified_board_images: verifiedBoardImages,
+      direction_contract: dirFields.contract,
+      direction_observed: dirFields.observed,
       ...(boardCharacters !== undefined ? { characters: boardCharacters } : {}),
     });
   }
@@ -3506,11 +3798,33 @@ export function rebaseLegacyProject({
     }
   }
 
+  let effectiveOldBible = bible;
+  let effectiveNextBible = nextBible;
+  if (!bibleExists && film?.series) {
+    try {
+      const seriesBiblePath = resolveSeriesBiblePath(film.series, { env, configPath });
+      if (existsSync(seriesBiblePath)) {
+        const seriesBible = readJsonFile(seriesBiblePath, '系列设定卡 bible.json');
+        if (isPlainObject(seriesBible)) {
+          effectiveOldBible = seriesBible;
+          effectiveNextBible = seriesBible;
+        }
+      }
+    } catch {
+      // 与 contract.mjs:loadBible 一致，找不到系列设定卡路径时回退为 null
+    }
+  }
+
   // 5. 校验并准备镜头契约更新（shots.json）
   let nextShots = structuredClone(oldShots);
   let boardSource = null;
   const shotDiffs = [];
   const shotCharChangeSummary = { renamed: [], added: [], removed: [] };
+  const shotContractChangeSummary = {
+    changed_shots: 0,
+    changed_fields_total: 0,
+    by_field: Object.fromEntries(BOARD_DIRECTION_CONTRACT_FIELDS.map(({ key }) => [key, 0])),
+  };
 
   if (hasBoard) {
     const oldById = new Map();
@@ -3631,6 +3945,85 @@ export function rebaseLegacyProject({
       const nextHero = isPlainObject(updatedShot.targets) ? (updatedShot.targets.hero_image ?? null) : null;
       const nextLast = isPlainObject(updatedShot.targets) ? (updatedShot.targets.last_image ?? null) : null;
 
+      // 照抄分镜 direction 中的 11 个镜头契约字段；分镜缺失则保留原值；never 只增不减
+      const boardContract = bShot.direction_contract || {};
+      const boardObserved = bShot.direction_observed || {};
+      const contractChanges = [];
+      const contractFields = {};
+      for (const { key } of BOARD_DIRECTION_CONTRACT_FIELDS) {
+        const hasOld = Object.hasOwn(oldShot, key) && oldShot[key] !== undefined;
+        const oldVal = hasOld ? oldShot[key] : undefined;
+        if (Object.hasOwn(boardContract, key)) {
+          let afterVal;
+          let appendedFromOld = [];
+          if (key === 'never') {
+            const mergedNever = mergeShotNever(boardContract.never, oldVal);
+            afterVal = mergedNever.merged;
+            appendedFromOld = mergedNever.appendedFromOld;
+          } else {
+            afterVal = structuredClone(boardContract[key]);
+          }
+          updatedShot[key] = afterVal;
+          derivedKeys.add(key);
+          const changed = !hasOld || canonicalJson(oldVal) !== canonicalJson(afterVal);
+          const beforeOut = hasOld ? structuredClone(oldVal) : null;
+          const afterOut = structuredClone(afterVal);
+          if (changed) {
+            contractChanges.push({
+              field: key,
+              before: beforeOut,
+              after: afterOut,
+              ...(key === 'never' && appendedFromOld.length > 0 ? { appended_from_old: appendedFromOld } : {}),
+            });
+            shotContractChangeSummary.by_field[key] += 1;
+            shotContractChangeSummary.changed_fields_total += 1;
+          }
+          contractFields[key] = {
+            status: changed ? 'updated' : 'unchanged',
+            before: beforeOut,
+            after: afterOut,
+            changed,
+            ...(key === 'never' && appendedFromOld.length > 0 ? { appended_from_old: appendedFromOld } : {}),
+          };
+        } else if (hasOld) {
+          const keptOut = structuredClone(oldVal);
+          contractFields[key] = {
+            status: 'preserved',
+            before: keptOut,
+            after: structuredClone(oldVal),
+            changed: false,
+          };
+        } else {
+          contractFields[key] = {
+            status: 'absent',
+            before: null,
+            after: null,
+            changed: false,
+          };
+        }
+      }
+      if (contractChanges.length > 0) {
+        shotContractChangeSummary.changed_shots += 1;
+      }
+
+      const preservedDirectionDiffs = [];
+      for (const key of BOARD_DIRECTION_OBSERVED_FIELDS) {
+        if (!Object.hasOwn(boardObserved, key)) continue;
+        const hasOld = Object.hasOwn(oldShot, key) && oldShot[key] !== undefined;
+        const oldVal = hasOld ? oldShot[key] : undefined;
+        const boardVal = boardObserved[key];
+        if (!hasOld || canonicalJson(oldVal) !== canonicalJson(boardVal)) {
+          preservedDirectionDiffs.push({
+            field: key,
+            before: hasOld ? structuredClone(oldVal) : null,
+            board: structuredClone(boardVal),
+            kept: hasOld ? structuredClone(oldVal) : null,
+          });
+        }
+      }
+
+      assertNoNewShotContractIdConflict(oldShot, updatedShot, film, nextFilm, effectiveOldBible, effectiveNextBible);
+
       nextShots.push(updatedShot);
 
       const charRefInfo = detectShotCharacterReferences(oldShot, characterMatchers);
@@ -3664,6 +4057,10 @@ export function rebaseLegacyProject({
           : charRefInfo.characters,
         character_changes: characterChanges,
         character_references: charRefInfo.references,
+        contract_changes: contractChanges,
+        contract_changed_count: contractChanges.length,
+        contract_fields: contractFields,
+        preserved_direction_diffs: preservedDirectionDiffs,
         preserved_fields: preservedFields,
       });
     }
@@ -3691,6 +4088,23 @@ export function rebaseLegacyProject({
       const oldShot = oldShots[idx];
       const oldCharsList = normalizeShotCharList(oldShot.characters);
       const charRefInfo = detectShotCharacterReferences(oldShot, characterMatchers);
+      const contractFields = {};
+      for (const { key } of BOARD_DIRECTION_CONTRACT_FIELDS) {
+        const hasOld = Object.hasOwn(oldShot, key) && oldShot[key] !== undefined;
+        contractFields[key] = hasOld
+          ? {
+              status: 'preserved',
+              before: structuredClone(oldShot[key]),
+              after: structuredClone(oldShot[key]),
+              changed: false,
+            }
+          : {
+              status: 'absent',
+              before: null,
+              after: null,
+              changed: false,
+            };
+      }
       shotDiffs.push({
         id: oldShot.id,
         order: { before: idx, after: idx, changed: false },
@@ -3706,6 +4120,10 @@ export function rebaseLegacyProject({
           removed: [],
         },
         character_references: charRefInfo.references,
+        contract_changes: [],
+        contract_changed_count: 0,
+        contract_fields: contractFields,
+        preserved_direction_diffs: [],
         preserved_fields: Object.keys(oldShot).filter((k) => k !== 'id'),
       });
     }
@@ -3768,6 +4186,7 @@ export function rebaseLegacyProject({
       shots: shotDiffs,
       shot_character_references: shotCharacterReferences,
       shot_character_changes: shotCharChangeSummary,
+      shot_contract_changes: shotContractChangeSummary,
       revision,
       updated_files: [],
     };
@@ -3807,6 +4226,7 @@ export function rebaseLegacyProject({
     shots: shotDiffs,
     shot_character_references: shotCharacterReferences,
     shot_character_changes: shotCharChangeSummary,
+    shot_contract_changes: shotContractChangeSummary,
     revision,
     updated_files: writes.map((w) => w.rel),
     cleanup_errors: cleanupErrors,

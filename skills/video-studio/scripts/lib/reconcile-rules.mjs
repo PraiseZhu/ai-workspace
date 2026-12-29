@@ -848,11 +848,16 @@ export function computeDue(snapshot, options = {}) {
   const actions = [];
   const films = [];
   for (const film of snapshot.films || []) {
-    if (!film || film.paused || film.status !== 'active') continue;
+    if (!film || film.status !== 'active') continue;
+    if (film.paused && film.preproduction_resumed !== true) continue;
     films.push(film.codename);
     const ctx = { film, at, directorDevice, buildSession, queueTimeoutSec, warnings };
-    const index = indexOrders(film.orders || []);
     const push = (a) => actions.push(a);
+    if (film.paused) {
+      evaluateNextSteps(ctx, push);
+      continue;
+    }
+    const index = indexOrders(film.orders || []);
     evaluateOrders(ctx, index, push);
     evaluateQc(ctx, index, push);
     const passed = evaluateOwners(ctx, index, push);

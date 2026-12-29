@@ -58,7 +58,7 @@ forward 不读材料、不判卷。PR 子单按章程找 lead，视频按 video-
 
 return（退回主控）**不看图、不判**。取宿主原消息号，查 `$HOME/.local/state/video-studio/inbox.json` 的 claims 中 `return:<原消息号>`：`status` 为 `confirmed` 时只记「已退回主控」，不看图、不判、不重复退；`pending`、`unknown` 或 `failed` 查收发回执，未核实保持原处且不重复退。BUILD 空闲时直接收到归为 `return` 且未退过的单镜画面判断，同样不看图、不判，按 `video-studio/docs/reconcile.md`「主控单镜画面收口办法」直接退回主控，附收口办法并请主控撤回排队副本，核对主控收到回执；同一条只退一次。演练首行和正文保留「演练，不用判读」，禁止操作片子。
 
-BUILD 开主控或接手旧片必须按 video-studio/docs/reconcile.md 的登记步骤用 `node skills/build-accept/scripts/inbox.mjs --register` 登记主控和全部制作方（含外机）。未登记先查全会话，不按标题猜。
+BUILD 开主控或接手旧片必须按 video-studio/docs/reconcile.md 的登记步骤用 `node skills/build-accept/scripts/inbox.mjs --register` 登记主控和全部制作方（含外机）。未登记先查全会话，不按标题猜。开拍前换主控时，在 `--register` 的标准输入 JSON 中传新主控 `lead`、旧主控会话 ID `replace`、`makers: []`，并在 `endedMakers` 数组逐个附上旧制作方的 `get_task_digest` 成功回执（`archived: true`，或 `phase: "finished"` 且 `queued_count: 0`，同时没有运行中、工具执行中、队列阻塞或暂停标记）。
 
 视频线主控只向 BUILD 发 4 种消息：`[视频] 改范围签字 <片子代号>`（含加预算、外传）、`[视频] 开拍交定稿 <片子代号>`、`[视频] 成片终验 <片子代号>`、`[视频] 事故或卡住 <片子代号>`；其余由收件箱退回主控并附四种格式。旧片「需要你确认」「交片验收」及正文带 approvals/requests/ 申请文件或 acceptance/requests/ 请求文件的消息由 BUILD 保留办理，不确定的签字请求不转走。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
 

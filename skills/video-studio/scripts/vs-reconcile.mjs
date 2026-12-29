@@ -244,9 +244,10 @@ export function collectFilmSnapshot(filmDir, { diskFreeGb = defaultDiskFreeGb } 
       throw new ReconcileError('READ_FAILED', `读取磁盘余量失败（${dir}）：${error.message}`);
     }
   }
-  const { current, intervals } = readPauses(dir);
+  const { current, intervals, preproduction_resumed } = readPauses(dir);
   return {
     paused: Boolean(current),
+    preproduction_resumed,
     intervals,
     directory: resolve(dir),
     codename: firstString(film.codename) ?? basename(dir),
@@ -293,7 +294,13 @@ export function collectSnapshot({ roots = [], films = [], diskFreeGb } = {}) {
     try {
       const latest = checkFilmCopies(copies);
       const nextSteps = mergeCopyNextSteps(copies);
-      out.push({...latest, next_steps: nextSteps, paused:copies.some(copy => copy.paused)});
+      const pausedCopies = copies.filter(copy => copy.paused);
+      out.push({
+        ...latest,
+        next_steps: nextSteps,
+        paused: pausedCopies.length > 0,
+        preproduction_resumed: pausedCopies.length > 0 && pausedCopies.every(copy => copy.preproduction_resumed),
+      });
     } catch (error) {
       if (error.ruleCode !== 'FILM_MAPPING_CONFLICT') throw error;
       warnings.push({film, code:error.ruleCode, message:error.message,
