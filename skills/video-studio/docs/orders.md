@@ -20,6 +20,8 @@ node scripts/vs.mjs resume --film "$film" --scope preproduction --by "$recorder"
 
 旧 g1 或 scope 覆盖的 `edit/edl.json` 改动后，仍须有上述有效迁入标记、修订记录和晚于旧签批且锁定标记的新 g0。剪辑表另由晚于旧签批的有效 g3，或新 g0 之后签的更高版本 g0，直接覆盖当前文件指纹。验签结果列出承接的签批文件。没有符合条件的签批时，预算检查仍报 `FINGERPRINT_MISMATCH`，返修下单也不例外。
 
+迁入片需要补拍或重新下单时，先完成下单和收取，再改写剪辑表。改写后才发现需要补拍，先签出覆盖当前剪辑表的 g3，或把剪辑表恢复到旧签批覆盖的版本，再下单。
+
 批准对账无误且已核验的 g0 含 `production` 时，`unlimited` 才为 `true`，`remaining` 中的图片数、视频数和视频秒数均为 `null`。对账出错时，`unlimited` 为 `false`，批准额度按零计。不限额时仍记录用量并核对批准副本和模型。下单前查同一单号和去重键。返修用 `order add --defect <问题> --method <做法>`，同一镜头同一问题连续两次未解决须改做法或换模型。以下有限额度规则仅用于旧批准。
 
 模块文件：`scripts/lib/orders.mjs`、`scripts/lib/audit.mjs`、`scripts/commands/{order,audit,import}.mjs`。
