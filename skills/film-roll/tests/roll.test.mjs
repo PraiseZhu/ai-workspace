@@ -679,3 +679,63 @@ test('preflight SC4 同一夹具 check 与 open 输出与改前逐字相同', { 
     JSON.stringify({ message: '批准执行 demo/film#10', children: [11] }),
   );
 });
+
+test('preflight 回归：推导目录损坏迁入标记阻断 ready、非法路径不抛 ENOTDIR、候选图缺损记 missing', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const metaDir = mkdtempSync(resolve('_tmp', 'roll-preflight-reg-'));
+  t.after(() => rmSync(metaDir, { recursive: true, force: true }));
+  const ghTrap = makeGhTrap(metaDir);
+
+  // 1) 省略 film 时推导目录中损坏的 legacy-migration.json 也必须阻断 ready
+  writeFileSync(join(dir, 'legacy-migration.json'), '{bad');
+  const inferredBroken = preflight({ ...input, text: '' });
+  assert.equal(inferredBroken.ready, false);
+  assert.equal(inferredBroken.items.find((x) => x.label === '片子目录')?.state, 'missing');
+  rmSync(join(dir, 'legacy-migration.json'));
+
+  // 2) film/board 为普通文件路径或含空字节时，CLI 仍退出 0 并输出完整 JSON（不抛 ENOTDIR/ERR_INVALID_ARG_VALUE）
+  const plainFile = join(dir, 'not-a-dir.txt');
+  writeFileSync(plainFile, 'hello');
+  for (const badInput of [
+    { ...input, text: '', film: plainFile },
+    { ...input, text: '', board: join(plainFile, 'v1') },
+    { ...input, text: '', board: 'v1\0bad' },
+  ]) {
+    const cli = runPreflightCli(metaDir, badInput, ghTrap.env);
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    const out = JSON.parse(cli.stdout);
+    assert.equal(out.ready, false);
+    assert.ok(out.counts.missing > 0);
+  }
+  assert.equal(ghTrap.calls(), 0);
+
+  // 3) 非定稿设定声明了 candidates[].file/sha 时：素材完好记 need_user，缺失或指纹不符记 missing
+  const candManifest = join(input.character, 'manifest.json');
+  const validSha = hash('demo');
+  writeFileSync(candManifest, JSON.stringify({
+    kind: '角色',
+    phase: '挑旧图',
+    labels: [],
+    images: [],
+    candidates: [{ file: 'asset', sha: validSha, label: '正面' }],
+  }));
+  assert.equal(preflight({ ...input, text: '' }).items.find((x) => x.label === '角色图')?.state, 'need_user');
+
+  writeFileSync(candManifest, JSON.stringify({
+    kind: '角色',
+    phase: '挑旧图',
+    labels: [],
+    images: [],
+    candidates: [{ file: 'absent.png', sha: validSha, label: '正面' }],
+  }));
+  assert.equal(preflight({ ...input, text: '' }).items.find((x) => x.label === '角色图')?.state, 'missing');
+
+  writeFileSync(candManifest, JSON.stringify({
+    kind: '角色',
+    phase: '挑旧图',
+    labels: [],
+    images: [],
+    candidates: [{ file: 'asset', sha: hash('tampered'), label: '正面' }],
+  }));
+  assert.equal(preflight({ ...input, text: '' }).items.find((x) => x.label === '角色图')?.state, 'missing');
+});

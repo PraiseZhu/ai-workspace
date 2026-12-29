@@ -56,6 +56,42 @@ function hasValidSample(sample) {
   return !st.isSymbolicLink() && st.isFile() && st.size > 0;
 }
 
+function safeLstat(target) {
+  try {
+    return { stat: lstatSync(target, { throwIfNoEntry: false }), error: null };
+  } catch (error) {
+    return { stat: null, error };
+  }
+}
+
+function verifyDeclaredCastAssets(dir, m) {
+  if (m.preview !== undefined) {
+    if (!m.preview || typeof m.preview !== 'object' || typeof m.preview.file !== 'string' || !m.preview.file.trim()) {
+      return '预览总图记录无效';
+    }
+    const bytes = readFileSync(checkedFile(dir, m.preview.file));
+    if (m.preview.sha !== undefined && hash(bytes) !== m.preview.sha) {
+      return '预览总图指纹不符';
+    }
+  }
+  for (const [field, allowNull] of [['candidates', false], ['images', true]]) {
+    if (m[field] === undefined) continue;
+    if (!Array.isArray(m[field])) return `${field} 格式无效`;
+    for (const entry of m[field]) {
+      if (entry === null && allowNull) continue;
+      if (!entry || typeof entry !== 'object') return `${field} 条目无效`;
+      if (entry.file !== undefined) {
+        if (typeof entry.file !== 'string' || !entry.file.trim()) return `${field} 文件路径无效`;
+        const bytes = readFileSync(checkedFile(dir, entry.file));
+        if (entry.sha !== undefined && hash(bytes) !== entry.sha) {
+          return `${field} 素材指纹不符：${entry.file}`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function inspectCast(dir, kind, label) {
   let m;
   try {
@@ -75,9 +111,10 @@ function inspectCast(dir, kind, label) {
   }
   if (typeof m.phase === 'string' && m.phase.trim() && m.phase !== '已定稿') {
     try {
-      if (m.preview?.file !== undefined) checkedFile(dir, m.preview.file);
+      const assetErr = verifyDeclaredCastAssets(dir, m);
+      if (assetErr) return { label, state: 'missing', detail: `${label}${assetErr}` };
     } catch (err) {
-      return { label, state: 'missing', detail: err?.message || `${label}预览文件无效` };
+      return { label, state: 'missing', detail: err?.message || `${label}素材缺失或无效` };
     }
     return { label, state: 'need_user', detail: `当前阶段为「${m.phase}」，尚未定稿，需本人确认` };
   }
@@ -102,8 +139,11 @@ function inspectCast(dir, kind, label) {
 
 function inspectLegacyMarker(filmDir, code) {
   if (!filmDir) return { state: 'none', error: null };
-  const markerPath = join(filmDir, LEGACY_MIGRATION_MARKER);
-  if (!lstatSync(markerPath, { throwIfNoEntry: false })) {
+  const { stat, error } = safeLstat(join(filmDir, LEGACY_MIGRATION_MARKER));
+  if (error) {
+    return { state: 'invalid', error: error.message || '片子目录路径无效' };
+  }
+  if (!stat) {
     return { state: 'none', error: null };
   }
   try {
@@ -143,6 +183,8 @@ export function preflight(input) {
     } catch (err) {
       filmDirError = err?.message || '已有片子目录无效';
     }
+  } else if (legacy.state === 'invalid') {
+    filmDirError = `片子目录的迁入标记无效：${legacy.error}`;
   }
 
   // 1. 分镜四份
@@ -151,12 +193,16 @@ export function preflight(input) {
       items.push({ label, state: 'missing', detail: '缺少有效的分镜版本目录' });
     }
   } else {
-    const boardStat = lstatSync(data.board, { throwIfNoEntry: false });
-    if (boardStat && (boardStat.isSymbolicLink() || !boardStat.isDirectory())) {
+    const { stat: boardStat, error: boardStatErr } = safeLstat(data.board);
+    const { stat: approvedStat, error: approvedStatErr } = boardStatErr
+      ? { stat: null, error: boardStatErr }
+      : safeLstat(join(data.board, 'approved.json'));
+    if (boardStatErr || approvedStatErr || (boardStat && (boardStat.isSymbolicLink() || !boardStat.isDirectory()))) {
+      const detail = (boardStatErr || approvedStatErr)?.message || '分镜版本目录无效或为链接';
       for (const [, label] of BOARD_ITEMS) {
-        items.push({ label, state: 'missing', detail: '分镜版本目录无效或为链接' });
+        items.push({ label, state: 'missing', detail });
       }
-    } else if (!lstatSync(join(data.board, 'approved.json'), { throwIfNoEntry: false })) {
+    } else if (!approvedStat) {
       for (const [, label] of BOARD_ITEMS) {
         if (legacy.state === 'valid') {
           items.push({ label, state: 'convert', detail: '旧片已标记迁入且分镜目录缺 approved.json，待转档' });
@@ -299,13 +345,15 @@ export function check(input) {
   }
   let board;
   try { board = read(join(input.board, 'approved.json')); } catch {}
-  for (const [key, label] of BOARD_ITEMS) {
-    need(label, () => isValidBoardEntry(board, key));
+  for (const [key, label] of Object.entries({script:'故事脚本', dialogue:'台词', frames:'关键分镜', segments:'分段表'})) {
+    need(label, () => board[key].approval?.approved === true && (key === 'script' ? board[key].data.shots.length :
+      Array.isArray(board[key].data) && (key === 'dialogue' || board[key].data.length)));
   }
   need('角色图', () => cast(input.character, '角色'));
   need('道具和场景图', () => cast(input.props, '道具') && cast(input.scene, '场景'));
-  need('规格', () => hasValidSpec(input));
-  if (needsSample(input)) {
+  need('规格', () => input.spec.model.trim() && /^[1-9]\d*:[1-9]\d*$/.test(input.spec.aspect) &&
+    [input.newModel, input.newStyle].every(v => typeof v === 'boolean'));
+  if (input.newModel !== false || input.newStyle !== false) {
     need('动态试片', () => statSync(input.sample).isFile() && statSync(input.sample).size);
   }
   requireRoll(!missing.length, '缺少或无效：' + missing.join('、'));
