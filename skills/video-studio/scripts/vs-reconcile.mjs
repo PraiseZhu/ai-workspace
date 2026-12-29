@@ -11,13 +11,13 @@
 // 环境变量：VIDEO_STUDIO_FILMS_ROOT（逗号分隔，未传 --films-root/--film 时用）、
 // VIDEO_STUDIO_DIRECTOR_DEVICE（未传 --director-device 时用；再缺省读本机配置 device_ids["m4-pro"]）、
 // VIDEO_STUDIO_BUILD_SESSION（未传 --build-session 时用）。
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, statfsSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, statfsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expandHome, parseCliArgs, resolveDirectorDeviceId } from './lib/paths.mjs';
-import { checkFilmCopies, readPauses } from './lib/film.mjs';
-import { readNextStepRows } from './lib/next-step.mjs';
+import { canonicalJson, checkFilmCopies, readPauses, requireMapping } from './lib/film.mjs';
+import { parseNextStepText } from './lib/next-step.mjs';
 import { filmWatch, computeDue, MINUTE } from './lib/reconcile-rules.mjs';
 
 class ReconcileError extends Error {
@@ -189,12 +189,33 @@ function collectWorkers(dir) {
 }
 
 function collectNextSteps(dir) {
+  const nextPath = join(dir, 'next.jsonl');
+  const stat = lstatSync(nextPath, { throwIfNoEntry: false });
+  if (!stat) return [];
+  if (!stat.isFile() || stat.nlink !== 1) {
+    throw new ReconcileError('INVALID_ASSET', `读取 next.jsonl 失败（${nextPath}）：文件为链接或类型错误`);
+  }
+  let text;
   try {
-    return readNextStepRows(dir);
+    text = readFileSync(nextPath, 'utf8');
+  } catch (error) {
+    throw new ReconcileError('READ_FAILED', `读取 next.jsonl 失败（${nextPath}）：${error.message}`);
+  }
+  try {
+    return parseNextStepText(text);
   } catch (error) {
     const code = error?.ruleCode === 'INVALID_JSON' ? 'BAD_JSON' : error?.ruleCode || 'READ_FAILED';
-    throw new ReconcileError(code, `读取 next.jsonl 失败（${join(dir, 'next.jsonl')}）：${error.message}`);
+    throw new ReconcileError(code, `读取 next.jsonl 失败（${nextPath}）：${error.message}`);
   }
+}
+
+function mergeCopyNextSteps(copies) {
+  const lists = copies.map((copy) => (Array.isArray(copy.next_steps) ? copy.next_steps : []));
+  const longest = lists.reduce((a, b) => (b.length > a.length ? b : a), []);
+  for (const list of lists) {
+    requireMapping(list.every((row, i) => canonicalJson(row) === canonicalJson(longest[i])));
+  }
+  return longest;
 }
 
 function collectMaster(dir) {
@@ -271,7 +292,8 @@ export function collectSnapshot({ roots = [], films = [], diskFreeGb } = {}) {
     }
     try {
       const latest = checkFilmCopies(copies);
-      out.push({...latest, paused:copies.some(copy => copy.paused)});
+      const nextSteps = mergeCopyNextSteps(copies);
+      out.push({...latest, next_steps: nextSteps, paused:copies.some(copy => copy.paused)});
     } catch (error) {
       if (error.ruleCode !== 'FILM_MAPPING_CONFLICT') throw error;
       warnings.push({film, code:error.ruleCode, message:error.message,
