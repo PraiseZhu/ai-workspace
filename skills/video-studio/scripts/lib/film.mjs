@@ -2598,13 +2598,21 @@ function readAndVerifyBoardApproved(boardInput) {
       );
     }
 
+    // 迁入剧本可能保留空占位。没有嵌套清单时，顶层 [] 仍表示清空出镜角色。
+    const hasDirectionList = Array.isArray(s.direction?.characters);
+    const hasTopList = (value) => {
+      if (value == null) return false;
+      if (!hasDirectionList) return true;
+      if (Array.isArray(value)) return value.length > 0;
+      return typeof value !== 'string' || value.trim() !== '';
+    };
     let topCharacters;
-    if (s.characters !== undefined && s.characters !== null) {
+    if (hasTopList(s.characters)) {
       if (!Array.isArray(s.characters)) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜头 ${s.id} characters 必须为数组`);
       }
       topCharacters = normalizeBoardCharList(s.characters, s.id, 'characters');
-    } else if (s.cast !== undefined && s.cast !== null) {
+    } else if (hasTopList(s.cast)) {
       if (Array.isArray(s.cast)) {
         topCharacters = normalizeBoardCharList(s.cast, s.id, 'cast');
       } else if (typeof s.cast === 'string' && s.cast.trim()) {

@@ -1803,7 +1803,11 @@ test('审查二轮回归（P1 #1–#3、P2 #4–#6）：显式否决拦截、默
   }
 });
 
-test('SC9 分镜镜头角色只写在剧本 shots[].direction.characters（顶层无 characters/cast）：dry-run 列出 3 改名 + 2 新增，正式运行 5 镜全部更新无一沿用旧角色', () => {
+test('SC9 分镜镜头角色只写在剧本 shots[].direction.characters（顶层无 characters/cast）：dry-run 列出 3 改名 + 2 新增，正式运行 5 镜全部更新无一沿用旧角色', () => checkDirectionCharacters(false));
+
+test('SC9 顶层空数组和空白占位不遮蔽分镜角色，非空冲突仍拒绝', () => checkDirectionCharacters(true));
+
+function checkDirectionCharacters(placeholders) {
   const tmp = createTempEnv('vs-legacy-rebase-sc9-');
   try {
     const fx = buildLegacyRebaseFixture(tmp.root, { durationSec: 30 });
@@ -1872,6 +1876,16 @@ test('SC9 分镜镜头角色只写在剧本 shots[].direction.characters（顶�
         ],
       },
     };
+    if (placeholders) {
+      const shots = approvedDoc.script.data.shots;
+      shots[0].characters = [];
+      shots[0].cast = [];
+      shots[1].characters = '';
+      shots[2].cast = '  ';
+      shots[3].cast = [];
+      shots[4].characters = null;
+      shots[4].cast = '';
+    }
     writeFileSync(join(boardDir, 'approved.json'), `${JSON.stringify(approvedDoc, null, 2)}\n`, 'utf8');
 
     // --dry-run：3 处改名 + 2 处新增全部列出，零写入
@@ -1913,7 +1927,7 @@ test('SC9 分镜镜头角色只写在剧本 shots[].direction.characters（顶�
     const conflictBoardDir = join(fx.filmDir, 'board', 'v2-conflict');
     mkdirSync(conflictBoardDir, { recursive: true });
     const conflictDoc = structuredClone(approvedDoc);
-    conflictDoc.script.data.shots[0].characters = ['冲突角色'];
+    conflictDoc.script.data.shots[0][placeholders ? 'cast' : 'characters'] = ['冲突角色'];
     writeFileSync(join(conflictBoardDir, 'approved.json'), `${JSON.stringify(conflictDoc, null, 2)}\n`, 'utf8');
     const beforeConflict = snapshotDirHashes(fx.filmDir);
     const rConflict = runVs(
@@ -1926,7 +1940,7 @@ test('SC9 分镜镜头角色只写在剧本 shots[].direction.characters（顶�
   } finally {
     tmp.cleanup();
   }
-});
+}
 
 test('SC10 设定变更记录为 changes:[{group,number,id,before,after,range}]（无顶层 images）：实核 before/after/文件指纹只替换对应角色，未改动角色逐字段不变；不符/找不到/多条/手填均退出码 2 零写', () => {
   const tmp = createTempEnv('vs-legacy-rebase-sc10-');

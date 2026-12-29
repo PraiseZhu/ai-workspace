@@ -45,7 +45,7 @@
 - **依据**：
   - 定角色定稿目录（`--cast <[角色ID=]定稿目录>`，可重复）：校验 `manifest.json`（`kind: "角色"`、`phase: "已定稿"`、本人确认 `acceptance.reply`）、预览总图与逐张原图 SHA-256，以及角色编号与 `film.json` / `bible.json` 一致且不变。
   - 显式角色对应表（`--character-map <对应表.json>`）：当定稿清单只含 `images` / `label` / `sha` / `derivedFrom` / `acceptance`（无结构化角色字段或角色编号）时，由主控提供显式对应表写明角色编号到清单图片条目及指纹、`board_images` 分镜图片指纹和可选的本人确认后设定变更记录文件（`change_record`）。若设定变更记录为 `changes: [{ group, number, id, before, after, range }]` 且无顶层 `images`，对应表按 `group` 与 `number` 定位原条目（不接受手填 `before`/`after`），工具实读并核对 `before`（旧图指纹）、`after`（分镜 `approved.json` 新图指纹）和变更记录文件指纹，三项都对上才只替换该角色条目，未改动角色逐字段不变；任一不符、找不到或命中多条返回退出码 `2` 且不写文件。绝不改动定稿清单与变更记录文件，也不补造批准字段。
-  - 迁入后分镜版本目录（`--board <分镜版本目录>`）：校验 `approved.json` 的 `script` / `frames` / `segments` 确认状态、镜头集合与 `shots.json` 一致（缺镜或多镜均拒绝，退出码 `2`）；若同级存在 `board/` 目录则一并核对分镜素材指纹。镜头角色列表优先读顶层 `characters`/`cast`，两者都没有时改读剧本 `shots[].direction.characters`。
+  - 迁入后分镜版本目录（`--board <分镜版本目录>`）：校验 `approved.json` 的 `script` / `frames` / `segments` 确认状态、镜头集合与 `shots.json` 一致（缺镜或多镜均拒绝，退出码 `2`）；若同级存在 `board/` 目录则一并核对分镜素材指纹。镜头角色列表优先读顶层 `characters`/`cast`，剧本提供 `shots[].direction.characters` 数组时，跳过顶层空数组和空白字符串，两个顶层字段均缺失或为空时使用剧本列表。非空顶层列表与剧本列表冲突时拒绝写入。
 - **差异核对与写入**：
   - 先跑 `vs.mjs adopt rebase --project <片子目录> --cast <定稿目录> [--character-map <对应表.json>] --board <分镜版本目录> --dry-run [--json]`：逐项输出角色字段差异、每镜顺序/首尾帧做法/时长差异、镜头角色列表的改名与新增出镜人物、镜头对角色（含旧设定）的引用位置以及无法从 `approved.json` 推出的保留字段，不写任何文件。
   - 正式运行去掉 `--dry-run`（可附 `--reason "<原因>"`）：仅更新 `film.json` 的 `characters`、`bible.json` 对应角色（若存在 `bible.json`）、`shots.json` 镜头契约，并在 `legacy-migration.json` 的 `revisions` 数组末尾追加一条修订记录（含旧/新 `film.json` 指纹、依据文件指纹、原因与时间）。从 `approved.json` 推出的镜头顺序、时长（`duration_sec`）、首尾帧做法（`frames`）及镜头角色列表（含 `shots[].direction.characters`）逐位照抄、不做取整；推不出的字段保留原值。
