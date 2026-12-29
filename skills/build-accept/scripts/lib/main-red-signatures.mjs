@@ -4,6 +4,8 @@
 
 export const AGGREGATOR_JOB_NAMES = Object.freeze(new Set(['mivo-verify']));
 
+export const JOB_TIMEOUT_MESSAGE = /has exceeded the maximum execution time\b/i;
+
 /** @typedef {{id: string, description: string, draftReason: string, pattern?: RegExp, matchJob?: (job: object) => boolean, matchRun?: (run: object) => boolean}} FlakySignature */
 /** @type {readonly FlakySignature[]} */
 export const FLAKY_SIGNATURES = Object.freeze([
@@ -44,11 +46,12 @@ export const FLAKY_SIGNATURES = Object.freeze([
     description: 'GitHub Actions 作业跑满最大执行时限被平台强制中止',
     draftReason: 'GitHub 运行机作业偶发跑满时限中止',
     matchJob: (job) => {
-      if (job?.conclusion !== 'timed_out') return false;
+      if (job?.conclusion !== 'timed_out' && job?.conclusion !== 'cancelled') return false;
+      if (job.timeout_annotation) return true;
       const logText = typeof job?.log_text === 'string'
         ? job.log_text
         : (Array.isArray(job?.log_tail) ? job.log_tail.join('\n') : '');
-      return /has exceeded the maximum execution time/i.test(logText);
+      return JOB_TIMEOUT_MESSAGE.test(logText);
     },
     pattern: /^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+)?(?:##\[error\]\s*)?The job running on runner [^\r\n]+ has exceeded the maximum execution time\b/im,
   }),

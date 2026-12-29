@@ -56,6 +56,7 @@ function makeFakeGithub({
   runsByAttempt = {},
   jobsByAttempt = {},
   logsByJob = {},
+  annotationsByJob = {},
   workflowRuns = [],
   compareBySpec = {},
   pullsByCommit = {},
@@ -90,6 +91,12 @@ function makeFakeGithub({
         return;
       }
       return sendJson(rerunStatus, null);
+    }
+
+    const annotations = /^\/check-runs\/(\d+)\/annotations$/.exec(sub);
+    if (annotations) {
+      const messages = annotationsByJob[annotations[1]];
+      return messages ? sendJson(200, messages) : sendJson(503, { message: 'unavailable' });
     }
 
     const jobsMatch = /^\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/.exec(sub);
@@ -1069,3 +1076,36 @@ test('#706 SC4：作业日志含 has exceeded the maximum execution time 命中 
   assert.equal(timestampedTimeout.flaky, true);
   assert.equal(timestampedTimeout.signature, 'job_timeout');
 });
+
+const timeoutAnnotation = { message: 'The job has exceeded the maximum execution time of 35m0s' };
+for (const [scenario, annotations, realFailure, expected] of [
+  ['SC1 平台超时取消', [timeoutAnnotation], false, true],
+  ['SC2 手动取消', [{ message: 'The operation was canceled.' }], false, false],
+  ['SC3 同时存在真实失败', [timeoutAnnotation], true, false],
+  ['SC4 注解接口不可用', null, false, false],
+]) {
+  test(`#902 facts：${scenario}`, async (t) => {
+    const stateDir = makeTempStateDir();
+    t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+    const jobs = [
+      { id: 11, name: 'tests', conclusion: 'cancelled' },
+      { id: 12, name: 'mivo-verify', conclusion: 'failure' },
+    ];
+    if (realFailure) jobs.push({ id: 13, name: 'typecheck', conclusion: 'failure' });
+    const gh = await makeFakeGithub({
+      runsByAttempt: { '49100000201:1': FIXTURE_1210.run },
+      jobsByAttempt: { '49100000201:1': { jobs } },
+      annotationsByJob: { 11: annotations },
+      logsByJob: { 11: 'The operation was canceled.', 12: 'tests: cancelled', 13: LOG_TYPECHECK },
+    });
+    t.after(() => gh.close());
+    const facts = await collectFacts({
+      runId: 49100000201, attempt: 1, stateDir, apiBase: gh.apiBase, nowMs: NOW,
+      getToken: () => FAKE_QA_TOKEN,
+    });
+    assert.equal(facts.flaky, expected);
+    assert.equal(facts.signature, expected ? 'job_timeout' : null);
+    assert.equal(facts.failed_jobs.some(job => job.id === 11), annotations?.includes(timeoutAnnotation) ?? false);
+    assert.ok(gh.requests.some(req => req.path.endsWith('/check-runs/11/annotations')));
+  });
+}

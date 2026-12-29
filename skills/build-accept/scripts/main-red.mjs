@@ -24,7 +24,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { getInstallationToken } from '../../approve-exec/scripts/lib/app-token.mjs';
 import { BUILD_DISPATCH_FOOTER } from '../../approve-exec/scripts/lib/build-dispatch-footer.mjs';
-import { classifyFlaky, draftReasonForSignature } from './lib/main-red-signatures.mjs';
+import { AGGREGATOR_JOB_NAMES, JOB_TIMEOUT_MESSAGE, classifyFlaky, draftReasonForSignature } from './lib/main-red-signatures.mjs';
 
 export const DEFAULT_REPO = 'xindong/cindy-mivo-plugin';
 export const DEFAULT_API_BASE = 'https://api.github.com';
@@ -653,7 +653,7 @@ export async function collectFacts({
   const token = resolveQaToken(
     owner,
     parsedRepo,
-    { actions: 'read', contents: 'read', metadata: 'read', pull_requests: 'read' },
+    { actions: 'read', checks: 'read', contents: 'read', metadata: 'read', pull_requests: 'read' },
     { getToken, env, apiBase },
   );
 
@@ -673,11 +673,29 @@ export async function collectFacts({
     fetchImpl,
   });
 
-  const failedRaw = jobs.filter((job) => FAILED_JOB_CONCLUSIONS.has(String(job?.conclusion ?? '')));
   const failedJobsForClassify = [];
   const failedJobsOutput = [];
 
-  for (const job of failedRaw) {
+  for (const job of jobs) {
+    let timeoutAnnotation = false;
+    if (job?.conclusion === 'cancelled' && !AGGREGATOR_JOB_NAMES.has(job.name)) {
+      // 只有平台明确报告超时才纳入取消作业。注解不可用时沿用原判定。
+      try {
+        for (let page = 1; ; page += 1) {
+          const { data } = await githubRequest({
+            apiBase, token, fetchImpl,
+            path: `/repos/${parsedRepo}/check-runs/${job.id}/annotations?per_page=100&page=${page}`,
+          });
+          if (!Array.isArray(data)) break;
+          timeoutAnnotation = data.some(entry => JOB_TIMEOUT_MESSAGE.test(entry?.message ?? ''));
+          if (timeoutAnnotation || data.length < 100) break;
+        }
+      } catch {
+        continue;
+      }
+    }
+    if (!timeoutAnnotation && !FAILED_JOB_CONCLUSIONS.has(job?.conclusion)) continue;
+
     const logRes = await githubRequest({
       apiBase,
       path: `/repos/${parsedRepo}/actions/jobs/${job.id}/logs`,
@@ -692,6 +710,7 @@ export async function collectFacts({
       id: job.id,
       name: job.name,
       conclusion: job.conclusion,
+      timeout_annotation: timeoutAnnotation,
       log_text: fullLogText,
       log_tail: logTail,
     });
