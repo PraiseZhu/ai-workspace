@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { mapPerformanceCuts } from '../scripts/lib/performance-plan.mjs';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
@@ -16,12 +17,20 @@ function rebased(t) {
   const { filmDir, boardDir, characterMapPath } = fx;
   const original = read(filmDir, 'shots.json').shots;
   const run = (...args) => runStep(fx, 'vs.mjs', [...args, '--json']);
-  const result = run('adopt', 'rebase', '--project', filmDir, '--character-map', characterMapPath,
-    '--board', boardDir, '--reason', '迁入结构回归');
-  assert.equal(result.status, 0, result.stderr + result.stdout);
+  function rebase(...sources) {
+    const result = run('adopt', 'rebase', '--project', filmDir, ...sources, '--reason', '迁入结构回归');
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return read(filmDir, 'legacy-migration.json').revisions.at(-1);
+  }
+  const hashes = () => Object.fromEntries(['film', 'bible', 'shots'].map(name => [
+    name + '_sha256', createHash('sha256').update(readFileSync(join(filmDir, name + '.json'))).digest('hex'),
+  ]));
+  const before = hashes();
+  const sources = ['--character-map', characterMapPath, '--board', boardDir];
+  const first = rebase(...sources);
   const approved = read(boardDir, 'approved.json');
   const segments = new Map(approved.segments.data.flatMap((g, i) => g.ids.map(id => [id, String(i + 1)])));
-  return { run, filmDir, original, approved, segments, shots: read(filmDir, 'shots.json').shots, film: read(filmDir, 'film.json') };
+  return { run, first, before, hashes, rebase, sources, boardDir, filmDir, original, approved, segments, shots: read(filmDir, 'shots.json').shots, film: read(filmDir, 'film.json') };
 }
 
 test('迁入后按制作段编号，逐镜沿用定稿秒数与顺序', t => {
@@ -88,4 +97,17 @@ test('候选粗剪逐镜保留跨段整句的连续时码，错段报镜号和�
   assert.equal(bad.status, 2);
   assert.deepEqual(read(filmDir, 'candidates/current.json'), current);
   assert.match(bad.stderr + bad.stdout, /S03.*segment/);
+});
+
+test('修订链逐次记录原文件指纹，仅更新分镜时另外两项前后均为 null', t => {
+  const { first, before, hashes, rebase, sources, boardDir, filmDir } = rebased(t);
+  assert.deepEqual(first.previous_files, before);
+  assert.deepEqual(first.updated_files, hashes());
+  const second = rebase(...sources);
+  assert.deepEqual(second.previous_files, first.updated_files);
+  assert.deepEqual(second.updated_files, hashes());
+  const third = rebase('--board', boardDir);
+  assert.deepEqual(third.previous_files, { film_sha256: null, bible_sha256: null, shots_sha256: second.updated_files.shots_sha256 });
+  assert.deepEqual(third.updated_files, { film_sha256: null, bible_sha256: null, shots_sha256: hashes().shots_sha256 });
+  assert.deepEqual(read(filmDir, 'legacy-migration.json').revisions, [first, second, third]);
 });
