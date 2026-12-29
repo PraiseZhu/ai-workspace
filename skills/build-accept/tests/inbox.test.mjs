@@ -538,6 +538,7 @@ test('#929 SC2 回执不全、未结束或主控不合规时拒绝且不写登�
   for (const patch of [
     { endedMakers: [archived] }, { endedMakers: [archived, archived] },
     ...[{ phase: 'running' }, { queued_count: 1 }, { queued_count: undefined }, { ok: false },
+      { tool_in_flight: true }, { running: true }, { queue_block: true }, { queue_paused: true },
       { session_id: 'unknown' }].map(change => ({ endedMakers: [archived, { ...finished, ...change }] })),
     { replace: 'wrong' }, { replace: undefined }, { lead: { ...input.lead, session_id: 'old' } },
     ...['claude-opus-5-6', 'gemini-4-neon'].map(model => ({
