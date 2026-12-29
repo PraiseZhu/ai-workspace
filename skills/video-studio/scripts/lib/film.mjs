@@ -4175,8 +4175,13 @@ export function rebaseLegacyProject({
       ...(castSources.length > 0 ? { cast: castSources } : {}),
       ...(boardSource ? { board: boardSource } : {}),
     },
+    previous_files: {
+      film_sha256: hasCast ? beforeFilmSha : null,
+      bible_sha256: nextBibleRaw !== null ? sha256Buffer(Buffer.from(originalBibleRaw, 'utf8')) : null,
+      shots_sha256: nextShotsRaw !== null ? sha256Buffer(Buffer.from(originalShotsRaw, 'utf8')) : null,
+    },
     updated_files: {
-      film_sha256: toFilmSha,
+      film_sha256: hasCast ? toFilmSha : null,
       bible_sha256: nextBibleRaw !== null ? sha256Buffer(Buffer.from(nextBibleRaw, 'utf8')) : null,
       shots_sha256: nextShotsRaw !== null ? sha256Buffer(Buffer.from(nextShotsRaw, 'utf8')) : null,
     },
