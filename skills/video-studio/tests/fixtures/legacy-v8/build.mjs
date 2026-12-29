@@ -651,6 +651,8 @@ if (cleanPath === 'repos/' + st.repo + '/issues' && method === 'POST') {
     title: body?.title || '',
     body: body?.body || '',
     state: 'open',
+    created_at: '2026-12-29T00:00:00Z',
+    updated_at: '2026-12-29T00:00:00Z',
     labels: Array.isArray(body?.labels) ? body.labels.map((name) => (typeof name === 'string' ? { name } : name)) : [],
     user: { login: st.login },
     repository_url: 'https://api.github.com/repos/' + st.repo,
@@ -980,14 +982,14 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
       const auxRel = `shots/${m.sId}/v1/${m.oid}-aux.png`;
       files.push(makeAsset(auxRel, 'png', `col-nv-aux-${i}`));
     }
-    const isNullInput = i === 140;
-    const hasPlatformId = (i >= 114 && i < 132) || isNullInput;
-    const nullRoute = i >= 132 && i < 140;
+    const isNullInput = i === 70;
+    const hasPlatformId = isNullInput || (i >= 115 && i < 133);
+    const nullRoute = i >= 133 && i < 141;
     rows.push({
       collected_at: isoAt(seq++ * 10),
       credits: '1',
       files,
-      input_sha: isNullInput ? null : (m.inSha ?? synthHex(`col-in-${i}`)),
+      input_sha: m.inSha,
       order_id: m.oid,
       ...(hasPlatformId ? { platform_order_id: `syn-plat-nv-${pad2(i + 1)}` } : {}),
       route_actual: nullRoute ? null : 'mivo.image',
@@ -1513,6 +1515,25 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
 
     const rootHeroRel = `shots/${sId}/v1/hero.png`;
     writeFileSafe(join(filmDir, rootHeroRel), makeValidPng(16, 16, `root-hero-${sId}`));
+    if (isC) {
+      const sceneSource = [
+        `// Synthetic Mode C scene source for ${sId} (offline test fixture only).`,
+        'const vs = window.__vs;',
+        'const canvas = document.createElement(\'canvas\');',
+        'canvas.width = vs.width;',
+        'canvas.height = vs.height;',
+        'document.body.append(canvas);',
+        'const ctx = canvas.getContext(\'2d\');',
+        'vs.frame = (frameIndex) => {',
+        '  const hue = (frameIndex * 11) % 360;',
+        '  ctx.fillStyle = `hsl(${hue} 45% 42%)`;',
+        '  ctx.fillRect(0, 0, canvas.width, canvas.height);',
+        '};',
+        'vs.ready = true;',
+        '',
+      ].join('\n');
+      writeFileSafe(join(filmDir, 'shots', sId, 'scene', 'scene.js'), sceneSource);
+    }
 
     const oldPropsCount = rootPropsCountByOrdinal.get(ord);
     const oldProps = Array.from({ length: oldPropsCount }, (_, idx) =>
