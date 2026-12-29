@@ -320,6 +320,39 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
     assert.equal(typeof af.path, 'string');
   }
 
+  // Every collect row's input_sha must match its paired order row's input_sha (0 mismatches; 1 keyframe pair with null)
+  const orderById = new Map(orderOnly.map((o) => [o.order_id, o]));
+  let nullInputPairs = 0;
+  for (const col of collectOnly) {
+    const ord = orderById.get(col.order_id);
+    assert.ok(ord, `collect ${col.order_id} must reference an existing order`);
+    assert.equal(col.input_sha, ord.input_sha, `collect ${col.order_id} input_sha must match order input_sha`);
+    assert.equal(col.step, ord.step, `collect ${col.order_id} step must match order step`);
+    assert.equal(col.shot, ord.shot, `collect ${col.order_id} shot must match order shot`);
+    if (col.input_sha === null) {
+      assert.equal(col.step, 'keyframe', 'null input_sha collect must be keyframe step');
+      nullInputPairs += 1;
+    }
+  }
+  assert.equal(nullInputPairs, 1, 'exact 1 keyframe order+collect pair has input_sha: null');
+
+  // Mode C shots carry synthetic scene/scene.js source files (exact 3 files, non-Mode-C shots have none)
+  const modeCShotList = spec.counts.modeCOrdinals.map((o) => `S${String(o).padStart(2, '0')}`);
+  let sceneFileCount = 0;
+  for (let ord = 1; ord <= spec.counts.shots; ord += 1) {
+    const sid = `S${String(ord).padStart(2, '0')}`;
+    const scenePath = join(fx.filmDir, 'shots', sid, 'scene', 'scene.js');
+    if (modeCShotList.includes(sid)) {
+      assert.equal(existsSync(scenePath), true, `Mode C shot ${sid} must have synthetic scene/scene.js`);
+      const checkSyntax = spawnSync(process.execPath, ['--check', scenePath], { encoding: 'utf8' });
+      assert.equal(checkSyntax.status, 0, `scene.js syntax check failed for ${sid}: ${checkSyntax.stderr}`);
+      sceneFileCount += 1;
+    } else {
+      assert.equal(existsSync(scenePath), false, `Mode A shot ${sid} must not have scene/scene.js`);
+    }
+  }
+  assert.equal(sceneFileCount, spec.counts.modeCSceneFiles);
+
   // Every file referenced by collect/import/render/trim exists on disk with matching SHA-256
   for (const row of orders) {
     if (!Array.isArray(row.files)) continue;
@@ -510,6 +543,10 @@ test('SC2 夹具在 main 现有工具上跑通 rebase --dry-run / rebase / valid
 
   const ghState = fx.fakeGh.readState();
   assert.equal(ghState.issues.length, 21, 'must create exactly 1 parent + 20 child issues');
+  assert.ok(
+    ghState.issues.every((item) => typeof item.created_at === 'string' && Date.parse(item.created_at) >= Date.parse('2026-12-26T00:00:00Z')),
+    'fake gh issues must carry created_at >= 2026-12-26 for batch status/brief rules',
+  );
   assert.equal(ghState.subIssues.length, 20, 'must link all 20 child issues to parent');
   const calls = fx.fakeGh.readCalls();
   assert.ok(calls.length > 0, 'fake gh must intercept calls');
@@ -522,11 +559,29 @@ test('SC2 夹具在 main 现有工具上跑通 rebase --dry-run / rebase / valid
   assert.equal(batchRes.status, 0, `batch.mjs status failed: ${batchRes.stderr}\n${batchRes.stdout}`);
   assert.ok(batchRes.json && typeof batchRes.json === 'object');
 
-  // 8. Sandboxed vs.mjs resolves sibling skills (film-board) & decodable local render media (P2 ① & P2 ②)
+  // 8. Sandboxed vs.mjs resolves sibling film-board without import errors, and synthetic media decodes cleanly via ffprobe.
+  //    (Do NOT assert assemble exits 0 under legacy render records — downstream #937 intentionally blocks legacy render provenance.)
   const seg14Res = runStep(fx, 'vs.mjs', [
     'assemble', '--film', fx.filmDir, '--board', fx.boardDir, '--segment', '14', '--min-free-bytes', '1',
   ]);
-  assert.equal(seg14Res.status, 0, `assemble segment 14 failed: ${seg14Res.stderr}\n${seg14Res.stdout}`);
+  const seg14Out = `${seg14Res.stdout}\n${seg14Res.stderr}`;
+  assert.doesNotMatch(seg14Out, /ERR_MODULE_NOT_FOUND/, `sandboxed vs.mjs failed sibling module resolution: ${seg14Out}`);
+  assert.doesNotMatch(seg14Out, /flow\.mjs/, `sandboxed vs.mjs failed to import film-board/flow.mjs: ${seg14Out}`);
+  const s35Probe = JSON.parse(execFileSync(
+    'ffprobe',
+    ['-v', 'error', '-select_streams', 'v:0', '-count_frames', '-show_entries', 'stream=codec_name,nb_read_frames,r_frame_rate', '-of', 'json', join(fx.filmDir, 'shots', 'S35', 'v1', 'S35-render.mov')],
+    { encoding: 'utf8' },
+  ));
+  assert.equal(s35Probe.streams?.[0]?.codec_name, 'h264');
+  assert.equal(Number(s35Probe.streams?.[0]?.nb_read_frames), 114);
+  assert.equal(s35Probe.streams?.[0]?.r_frame_rate, '24/1');
+  const previewProbe = JSON.parse(execFileSync(
+    'ffprobe',
+    ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name', '-of', 'json', join(fx.boardDir, 'board', 'preview.mp4')],
+    { encoding: 'utf8' },
+  ));
+  const previewTypes = new Set((previewProbe.streams || []).map((s) => s.codec_type));
+  assert.equal(previewTypes.has('video') && previewTypes.has('audio'), true, 'preview.mp4 must have decodable video+audio streams');
 
   // 9. Negative checks for fake-gh isolation & realNetworkCalls counter (P2 ⑤ — non-tautological!)
   const extUrlAttempt = spawnSync('gh', ['api', 'https://example.invalid/test'], {
