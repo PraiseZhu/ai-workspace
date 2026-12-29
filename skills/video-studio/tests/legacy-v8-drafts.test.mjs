@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -16,9 +16,7 @@ const iso = time => new Date(time).toISOString();
 function recordCurrentRender(dir, spec, render) {
   const shot = spec.id;
   const scene = join(dir, 'shots', shot, 'scene');
-  const entry = join(scene, 'scene.js');
-  mkdirSync(scene, { recursive: true });
-  if (!existsSync(entry)) writeFileSync(entry, '// sample');
+  assert.ok(existsSync(join(scene, 'scene.js')), shot);
   appendRenderRecord(dir, {
     shot, version: spec.version, files: [render.files[0].path], frameCount: render.frame_count,
     sceneSha256: sceneSourceSha256(scene).sha256, chromeVersion: '1', threeVersion: '1',
@@ -37,9 +35,6 @@ function fixture(t) {
   const now = Date.now();
   // 夹具日期固定，初始化时把订单移到有效期内，保留原有的缺省阶段和旧镜号。
   for (const row of rows) {
-    if (row.type === 'collect' && row.step === 'keyframe' && row.input_sha) {
-      row.input_sha = rows.find(o=>o.type==='order' && o.order_id===row.order_id).input_sha;
-    }
     if (row.type === 'order') row.created_at = iso(now-day);
   }
   writeFileSync(join(dir,'orders.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
