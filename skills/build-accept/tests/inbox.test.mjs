@@ -503,3 +503,48 @@ test('#750 开拍前可单独登记主控，仅四种首行归 BUILD，补制作
   assert.equal(classify({ ...row, sender: 'make' }, [updated]), 'forward');
   assert.throws(() => register(input, directory), /不能省略/);
 });
+
+function legacyFilm(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'replace-inbox-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const lead = { ok: true, session_id: 'old', producing: false,
+    current_route: { harness: 'codex', model: 'gpt-6.3-astra' } };
+  const makers = ['first', 'second'].map(session_id => ({ ok: true, session_id,
+    current_route: { harness: 'acp', model: 'gemini-4-neon' } }));
+  register({ ref: 'other', lead }, directory);
+  register({ ref: 'demo', lead, makers }, directory);
+  const read = () => readFileSync(join(directory, 'film-seats.json'), 'utf8');
+  const input = { ref: 'demo', lead: { ...lead, session_id: 'new' }, replace: 'old', makers: [],
+    endedMakers: [{ ...makers[1], archived: true }, { ...makers[0], phase: 'finished', queued_count: 0 }] };
+  return { directory, read, input };
+}
+
+test('#929 SC1 逐个核实结束与归档回执后换主控，其他片登记原样保留', t => {
+  const { directory, read, input } = legacyFilm(t);
+  const before = read();
+  assert.equal(register(input, directory).preproduction, true);
+  const after = read();
+  const { demo } = JSON.parse(after);
+  assert.equal(demo.lead.id, 'new');
+  assert.equal(demo.preproduction, true);
+  assert.deepEqual(demo.makers, []);
+  assert.equal(after.replace(JSON.stringify(demo), ''), before.replace(JSON.stringify(JSON.parse(before).demo), ''));
+});
+
+test('#929 SC2 回执不全、未结束或主控不合规时拒绝且不写登记', t => {
+  const { directory, read, input } = legacyFilm(t);
+  const before = read();
+  const [archived, finished] = input.endedMakers;
+  for (const patch of [
+    { endedMakers: [archived] }, { endedMakers: [archived, archived] },
+    ...[{ phase: 'running' }, { queued_count: 1 }, { queued_count: undefined }, { ok: false },
+      { session_id: 'unknown' }].map(change => ({ endedMakers: [archived, { ...finished, ...change }] })),
+    { replace: 'wrong' }, { replace: undefined }, { lead: { ...input.lead, session_id: 'old' } },
+    ...['claude-opus-5-6', 'gemini-4-neon'].map(model => ({
+      lead: { ...input.lead, current_route: { harness: 'codex', model } }
+    }))
+  ]) {
+    assert.throws(() => register({ ...input, ...patch }, directory), /制作方|主控/, JSON.stringify(patch));
+    assert.equal(read(), before);
+  }
+});

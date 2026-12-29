@@ -200,7 +200,7 @@ function registry(directory) {
   }
 }
 
-export function register({ ref, lead, makers = [], replace }, directory = stateDir()) {
+export function register({ ref, lead, makers = [], replace, endedMakers }, directory = stateDir()) {
   function fromDigest(digest) {
     const id = digest?.session_id;
     if (!digest?.ok || typeof id !== 'string' || !bare(id) || /\s/.test(id) || digest.archived || digest.closed) {
@@ -223,7 +223,23 @@ export function register({ ref, lead, makers = [], replace }, directory = stateD
     const old = Object.hasOwn(entries, ref) && entries[ref].lead.id;
     if (old && old !== candidate.id && old !== replace) throw new Error('已有主控，需核实旧登记');
     const preproduction = production.length === 0;
-    if (preproduction && old && entries[ref].makers?.length) throw new Error('已有制作方，不能省略制作方回执');
+    if (preproduction && old && entries[ref].makers?.length) {
+      const previous = entries[ref].makers;
+      const pending = new Set(previous.map(m => m.id));
+      if (replace !== old || bare(candidate.id) === bare(old) || !Array.isArray(endedMakers)) {
+        throw new Error('已有制作方，不能省略制作方回执');
+      }
+      for (const digest of endedMakers) {
+        if (digest?.ok !== true || !pending.delete(digest.session_id) ||
+            !(digest.archived === true || (digest.phase === 'finished' && digest.queued_count === 0))) {
+          throw new Error('旧制作方回执不匹配或会话未结束');
+        }
+      }
+      if (pending.size) throw new Error('缺旧制作方结束回执');
+      if (checkLead({ candidates: [candidate], makers: previous, complete: true }).action !== 'use') {
+        throw new Error('新主控与旧制作方未错开');
+      }
+    }
     const fourTitles = preproduction || Boolean(old && entries[ref].fourTitles);
     const next = { ...entries, [ref]: { lead: candidate, makers: production, preproduction, fourTitles } };
     const temp = path + '.' + process.pid;
