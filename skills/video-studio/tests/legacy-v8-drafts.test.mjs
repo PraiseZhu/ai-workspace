@@ -41,7 +41,7 @@ function fixture(t) {
       const render = rows.findLast(r=>r.shot===shot && r.step==='render');
       const file = (local ? render : receipt).files[0];
       const draft = local ? null : {message_id:receipt.platform_order_id ?? receipt.order_id,
-        source_draft:file.path, expires_utc:iso(now+5*day)};
+        source_draft:file.path, expires_utc:iso(now+(shot==='S02' ? 8 : 5)*day)};
       items.push({shot,mivo_drafts:local ? [] : [draft]});
       entries.push({shot,prod_segment:String(index+1),card_segment:'old',card:sha256.slice(0,12),
         cut_file:file.path,cut_sha256:file.sha256,...(local ? {kind:'local'} : {
@@ -61,7 +61,7 @@ function fixture(t) {
   writeFileSync(map,JSON.stringify({entries}));
   writeFileSync(manifest,JSON.stringify({cards:[{segment:'old',sha256,video:relative(dir,clip),shots:items.map(i=>i.shot),items}]}));
   const run = (...args)=>runStep(fx,'vs.mjs',[...args,'--film',dir,'--json']);
-  return {dir,entries,run,register:()=>run('order','legacy-map','--map',map,'--manifest',manifest),
+  return {dir,entries,run,opts:{env:fx.env,pubPath:fx.signing.pubPath},register:()=>run('order','legacy-map','--map',map,'--manifest',manifest),
     preview:n=>run('assemble','--board',boardDir,'--segment',String(n),'--min-free-bytes','1')};
 }
 
@@ -90,6 +90,9 @@ test('SC1 按登记的入剪片段取稿，未通过的新卡不能升档', t=>{
   assert.equal(upgraded.segment,'1');
   assert.equal(upgraded.resolution,'1080p');
   assert.equal(upgraded.platform_draft_id,f.entries[0].platform_draft_id);
+  const other = f.entries[1].order_id;
+  const later = draftAction(f.dir,'upgrade',{draft:other,order:'up2'},Date.now()+6*day,f.opts);
+  assert.equal(later.order.draft_id,other);
   writeFileSync(join(f.dir,f.entries[0].cut_file),'changed');
   expectExit(f.preview(1),2);
 });
@@ -145,5 +148,29 @@ test('SC3 平台提前截止时提前一天提醒，其他仍为第十天，重�
     assert.equal(remind(due-1),null);
     assert.equal(remind(due).draft_id,'d');
     assert.equal(remind(due+1),null);
+  }
+});
+
+test('迁入片的新流程草稿可独立出卡，局部返工只替换指定镜头', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  for (const withMap of [false,true]) {
+    const f = fixture(t);
+    if (withMap) {
+      expectExit(f.register(),0);
+      expectExit(f.preview(1),0);
+      const card = readOrders(f.dir).findLast(r=>r.type==='preview').card;
+      draftAction(f.dir,'reply',{reply:{role:'user',segment:'1',message_id:'redo',card,decision:'要改',redo:['S01']}});
+    }
+    for (const entry of f.entries.slice(0,withMap ? 1 : 2)) {
+      const {shot,cut_file,cut_sha256} = entry;
+      const order_id = 'new-' + shot;
+      appendOrderRecord(f.dir,{type:'order',order_id,shot,phase:'draft',segment:'1',step:'video',created_at:iso(Date.now())});
+      appendOrderRecord(f.dir,{type:'collect',order_id,shot,files:[{path:cut_file,sha256:cut_sha256}]});
+    }
+    expectExit(f.preview(1),0);
+    const {card,drafts} = readOrders(f.dir).findLast(r=>r.type==='preview');
+    assert.deepEqual(drafts,['new-S01',withMap ? f.entries[1].order_id : 'new-S02']);
+    const reply = {role:'user',segment:'1',message_id:'current',card,decision:'通过'};
+    assert.equal(draftAction(f.dir,'reply',{reply}).card,card);
   }
 });

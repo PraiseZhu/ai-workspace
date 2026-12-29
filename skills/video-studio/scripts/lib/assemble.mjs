@@ -984,9 +984,8 @@ async function previewSegmentBody(dir, board, segment) {
         frame_count: expectedFrames,
         ...(typeof latestRender.rendered_at === 'string' ? { rendered_at: latestRender.rendered_at } : {}),
       });
-    } else if (migrated) {
+    } else if (mapped.some(e => e.shot === shot)) {
       const sources = mapped.filter(e => e.shot === shot);
-      requirePreview(sources.length, '缺少本段草稿 ' + shot);
       const cut = sources[0];
       requirePreview(sources.every(e => e.cut_sha256 === cut.cut_sha256), '映射入剪片段不唯一 ' + shot);
       path = checkedFile(dir, cut.cut_file);

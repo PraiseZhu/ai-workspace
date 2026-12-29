@@ -3167,17 +3167,23 @@ export function checkLegacyProductionSegment(filmDir, prodSegment) {
 
 // 新卡生成前没有旧卡通过记录。与 checkLegacyProductionSegment 共用分段和快照校验，
 // 只取登记的入剪片段（双源镜只播放一次），用户确认仍由当前卡单独判定。
-export function legacySegmentDrafts(dir, rows, segment, now = Date.now()) {
+export function legacySegmentDrafts(dir, rows, segment, now = Date.now(), target = null) {
   if (!getLatestLegacyMap(rows)) return [];
   const map = requireLegacy(dir, rows);
   const group = legacyProductionGroup(map, segment);
   requireOrder(group, '制作段不在旧片迁入映射中 ' + segment);
-  const entries = map.entries.filter(e => e.kind === 'draft' && String(e.prod_segment) === String(segment));
+  // 登记前允许主控明确选用非最新稿。登记后的本段返工单则取代该镜全部旧源。
+  const replaced = new Set(rows.slice(rows.lastIndexOf(map) + 1)
+    .filter(r => r.type === 'order' && r.phase === 'draft' && r.segment === segment)
+    .map(r => r.shot));
+  const entries = map.entries.filter(e => e.kind === 'draft' &&
+    String(e.prod_segment) === String(segment) && !replaced.has(e.shot));
   verifyLegacySnapshotCuts(dir, rows, map, entries.map(e => e.shot));
   for (const e of entries) {
-    const source = legacyDraft(rows, e.platform_draft_id, e.shot, now);
+    const checkTime = target === null || target === e.order_id ? now : null;
+    const source = legacyDraft(rows, e.platform_draft_id, e.shot, checkTime);
     requireOrder(source.order_id === e.order_id && group.shots.includes(e.shot), '草稿映射已变化 ' + e.shot);
-    requireOrder(timestamp(e.expires_utc) > now, '原稿已过期 ' + e.shot);
+    if (checkTime !== null) requireOrder(timestamp(e.expires_utc) > checkTime, '原稿已过期 ' + e.shot);
     const sha = sha256File(legacyFile(dir, e.source_draft, '原稿文件'));
     requireOrder(sha === e.source_sha256 && collectOrderOwnedShas(dir, rows, e.order_id, e.shot).has(sha),
       '映射原稿文件已变更 ' + e.shot);
@@ -3185,13 +3191,17 @@ export function legacySegmentDrafts(dir, rows, segment, now = Date.now()) {
   return entries;
 }
 
-function mappedCardEntries(dir, rows, card, now) {
+function mappedCardEntries(dir, rows, card, now, target = null) {
   if (!card?.legacy_map_sha256) return null;
   requireOrder(getLatestLegacyMap(rows)?.map_sha256 === card.legacy_map_sha256, '预览卡旧稿映射已变化');
-  const entries = legacySegmentDrafts(dir, rows, card.segment, now);
-  const ids = entries.map(e => e.order_id);
-  requireOrder(ids.length && ids.length === card.drafts.length && ids.every(id => card.drafts.includes(id)),
-    '预览卡草稿与本段映射不符');
+  const entries = legacySegmentDrafts(dir, rows, card.segment, now, target);
+  const byId = new Map(entries.map(e => [e.order_id, e]));
+  requireOrder(entries.every(e => card.drafts.includes(e.order_id)), '预览卡草稿与本段映射不符');
+  for (const id of card.drafts) {
+    if (byId.has(id)) continue;
+    const current = latestDraft(rows, id);
+    requireOrder(current.segment === card.segment, '返工草稿与本段不符');
+  }
   return entries;
 }
 
@@ -3208,6 +3218,7 @@ function legacyDraft(rows, platform, shot, now) {
     (!source.resolution || source.resolution === '480p') &&
     rows.filter(r => r.type === 'collect' && r.order_id === source.order_id).length === 1,
     '草稿单不唯一或不是该镜视频草稿');
+  if (now === null) return source;
   const age = now - timestamp(source.created_at);
   requireOrder(age >= 0 && age < 14 * 86400000, '草稿过期或时间异常，请重出');
   return source;
@@ -3397,10 +3408,10 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       const draftList = Array.isArray(card.drafts) ? card.drafts : [];
       const renderList = Array.isArray(card.renders) ? card.renders : [];
       const shotsById = renderList.length ? loadShotsMapIfPresent(dir) : new Map();
-      const mapped = mappedCardEntries(dir, rows, card, now);
+      const mapped = mappedCardEntries(dir, rows, card, reply.decision === '通过' ? now : null);
       const shots = card.legacy
         ? card.shots
-        : [...(mapped ?? draftList.map(id => latestDraft(rows, id))).map(item => item.shot), ...renderList.map(ref => latestRender(dir, rows, shotsById, ref).shot)];
+        : [...draftList.map(id => (mapped?.find(e => e.order_id === id) ?? latestDraft(rows, id)).shot), ...renderList.map(ref => latestRender(dir, rows, shotsById, ref).shot)];
       const redo = reply.redo ?? [];
       requireOrder(Array.isArray(redo) && (reply.decision === '通过' ? !redo.length :
         reply.decision === '要改' && redo.length && redo.every(id => shots.includes(id))), '需明确通过或点名本段镜头');
@@ -3431,7 +3442,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     // 提醒不依赖同段其他草稿仍在有效期，也无需先出卡。
     const mapped = action === 'remind' && !preview
       ? existingLegacyMap?.entries.find(e => e.kind === 'draft' && e.order_id === draft)
-      : mappedCardEntries(dir, rows, newPreview, now)?.find(e => e.order_id === draft);
+      : mappedCardEntries(dir, rows, newPreview, now, draft)?.find(e => e.order_id === draft);
     const binding = mapped ? {platform:mapped.platform_draft_id, shot:mapped.shot}
       : preview?.bindings.find(b => b.draft === draft);
     let activeLegacyMap = null;
@@ -3492,7 +3503,9 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     }
     if (binding) checkLegacySlots(dir, upgrades, source, binding.platform, opts);
     if (!preview) {
-      if (!mapped) for (const id of card.drafts ?? []) latestDraft(rows, id);
+      if (!card.legacy_map_sha256) {
+        for (const id of card.drafts ?? []) latestDraft(rows, id);
+      }
       for (const ref of card.renders ?? []) latestRender(dir, rows, shotsById, ref);
     }
     assertScopeCovered(dir, opts);

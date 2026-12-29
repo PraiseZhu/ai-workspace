@@ -833,8 +833,9 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
   const puppeteer = await loadPuppeteer();
 
   const paths = renderTmpPaths(plan.filmDir, plan.shot);
-  const shotFramesDir = join(plan.preview ? paths.preview : paths.frames, paths.runId);
-  const encodeDir = join(paths.encode, paths.runId);
+  // 与上层写入预留同粒度。同版复跑只保留最近一次截图，不累积整套帧。
+  const shotFramesDir = join(plan.preview ? paths.preview : paths.frames, `v${plan.version}`);
+  const encodeDir = join(paths.encode, `v${plan.version}`);
   rmSync(shotFramesDir, { recursive: true, force: true });
   rmSync(paths.chromeProfile, { recursive: true, force: true });
   rmSync(paths.chromeTmp, { recursive: true, force: true });
@@ -985,21 +986,25 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
     }
   } else {
     mkdirSync(encodeDir, { recursive: true });
-    const tmpMov = join(encodeDir, `${plan.shot}-render.mov`);
-    probe = encodeProRes({
-      framesDir: shotFramesDir,
-      outPath: tmpMov,
-      fps: plan.fps,
-      frameCount: plan.frameCount,
-      width: plan.width,
-      height: plan.height,
-      tmpDir: encodeDir,
-      env,
-    });
-    mkdirSync(versionDir, { recursive: true });
-    const dest = join(versionDir, `${plan.shot}-render.mov`);
-    publishRenderFile(tmpMov, dest);
-    outputs.push(dest);
+    try {
+      const tmpMov = join(encodeDir, `${plan.shot}-render.mov`);
+      probe = encodeProRes({
+        framesDir: shotFramesDir,
+        outPath: tmpMov,
+        fps: plan.fps,
+        frameCount: plan.frameCount,
+        width: plan.width,
+        height: plan.height,
+        tmpDir: encodeDir,
+        env,
+      });
+      mkdirSync(versionDir, { recursive: true });
+      const dest = join(versionDir, `${plan.shot}-render.mov`);
+      publishRenderFile(tmpMov, dest);
+      outputs.push(dest);
+    } finally {
+      rmSync(encodeDir, { recursive: true, force: true });
+    }
   }
 
   const record = appendRenderRecord(plan.filmDir, {
