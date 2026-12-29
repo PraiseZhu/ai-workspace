@@ -19,13 +19,35 @@ test('独立开拍，缺定稿不能访问 GitHub，只有新画风或新模型�
 });
 test('按模板渲染总单和分段，看板只认首行视频声明', () => {
   const segment = {ids:['A'],start_sec:0,end_sec:10};
-  const {root,children} = render({repo:'sample/demo',code:'sample',revision:'v1',segments:[segment]},1,[2]);
+  const {root,children} = render({repo:'sample/demo',code:'sample',revision:'v1',segments:[segment],shots:[{id:'A',mode:'A'}]},1,[2]);
   const kind = body => mapProjectItemNode({content:{body,url:'example'}}).exec_kind;
   assert.equal(kind(root),'视频');
   assert.equal(kind(children[0]),'视频');
   assert.equal(kind('> 总 issue · 示例\n'+root),undefined);
   assert(!root.includes('{{'));
 });
+test('SC7 正式分段正文只保留适用的验收条款，混合段按视频镜验收', () => {
+  const segments = [['A1'], ['C1','A2'], ['C2','C3']].map((ids, i) => ({
+    ids, start_sec: i * 10, end_sec: (i + 1) * 10,
+  }));
+  const shots = segments.flatMap(s => s.ids.map(id => ({ id, mode: id[0] })));
+  const plan = {repo:'sample/demo', code:'sample', revision:'v1', segments, shots};
+  const { children } = render(plan, 1, [2,3,4]);
+  assert.equal(children.length, 3);
+  for (const [i, body] of children.entries()) {
+    assert.equal(body.match(/^- \[ \] SC1 /gm)?.length, 1);
+    assert.doesNotMatch(body, /^>.*SC1|二选一|用下条替换/m);
+    if (i === 2) {
+      assert.match(body, /^- \[ \] SC1 核对当前版本本机渲染记录.*双路验片.*本人确认/m);
+      assert.doesNotMatch(body, /升 1080P|两次订单/);
+    } else {
+      assert.match(body, /^- \[ \] SC1 .*升 1080P.*两次订单/m);
+      assert.doesNotMatch(body, /核对当前版本本机渲染记录/);
+    }
+  }
+  assert.throws(() => render({...plan, shots:shots.slice(0,-1)}, 1), /C3/);
+});
+
 test('合并门禁逐项拒绝缺失、串段、同模型或同执行器', () => {
   const head = 'a'.repeat(40);
   const input = {head,segment:'1',card:'a',maker:{model:'m',harness:'codex'},
@@ -63,7 +85,7 @@ import { prepare } from '../../video-studio/scripts/lib/deliver.mjs';
 import { sha256File } from '../../video-studio/scripts/lib/film.mjs';
 
 const noVideo = ['ffmpeg','ffprobe'].some(cmd => spawnSync(cmd,['-version']).status !== 0);
-function fixture(t, count = 1) {
+function fixture(t, count = 1, direction) {
   mkdirSync('_tmp',{recursive:true});
   const dir = mkdtempSync(resolve('_tmp','roll-'));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
@@ -79,7 +101,7 @@ function fixture(t, count = 1) {
     return {file,final:true};
   });
   run('preview',board,{shots:Array.from({length:count}, (_, i) => ({
-    id:'S0' + (i+1), scene:'A', action:'色块移动', seconds:10/count, lines:[], images, audio,
+    id:'S0' + (i+1), scene:'A', action:'色块移动', seconds:10/count, lines:[], images, audio, ...(direction && {direction}),
   }))});
   run('approve',board,{approved:true,record:'模拟确认',version:1});
   const manifest = (kind, labels = ['正面']) => {
@@ -2058,4 +2080,61 @@ test('F1/F2 回归：独立开拍保留首尾换行/纵向空白兼容，私有�
     const forgedPayload = makeCommandInput(input, forgedLineJsonl, { text: '确认 开拍', message_id: 'syn-jsonl-1', target });
     assert.throws(() => check(forgedPayload, trustedOpts(forgedLineJsonl)), (err) => err.ruleCode === 'UNTRUSTED_ROLL_SOURCE');
   }
+});
+
+test('SC7 open 在视频镜之后缺镜时退出 2，建单前核完契约', { skip: noVideo }, t => {
+  const {input, dir} = fixture(t, 2);
+  const file = join(dir, 'shots.json');
+  writeFileSync(file, JSON.stringify({shots:[{id:'S01',mode:'A'}]}));
+  const trap = makeGhTrap(dir);
+  const request = join(dir, 'request.json');
+  writeFileSync(request, JSON.stringify(input));
+  const cli = spawnSync(process.execPath, [ROLL_CLI, 'open', request], {encoding:'utf8', env:trap.env});
+  assert.equal(cli.status, 2, cli.stderr);
+  assert.match(cli.stderr, /S02/);
+  assert.equal(trap.calls(), 0);
+
+  writeFileSync(file, JSON.stringify({shots:[{id:'S01',mode:'C'}, {id:'S02',mode:'C'}]}));
+  const bodies = [];
+  open(input, (path, data, mode) => {
+    if (!data) return mode === 'pages' ? [[]] : {private:true,full_name:input.repo};
+    if (data.body) bodies.push(data.body);
+    return {number:bodies.length,id:bodies.length};
+  });
+  assert.equal(bodies.length, 3);
+  assert.match(bodies[1], /^- \[ \] SC1 核对当前版本本机渲染记录/m);
+  assert.doesNotMatch(bodies[1], /升 1080P|两次订单|^>.*SC1/m);
+});
+
+test('SC7 绑定开拍指令时后段缺镜不能先建总单，补全后可用原指令开单', { skip: noVideo }, t => {
+  const {input, dir} = twoSegmentFixture(t);
+  const target = {code:input.code, revision:'v1', content_sha256:boardContentDigest(input.board)};
+  const source = makePrivateSource(dir, [{
+    message_id:'syn-msg-001', role:'user', sender:'syn-owner', private:true, kind:'direct',
+    text:'确认 开拍', at:'2026-12-29T08:00:00Z', target,
+  }]);
+  const payload = makeCommandInput({...input, film:dir}, source, {target});
+  writeFileSync(join(dir, 'film.json'), JSON.stringify({codename:input.code}));
+  const mock = makeStatefulMockGh(input.repo);
+  const start = () => open(payload, mock.gh, trustedOpts(source));
+  assert.throws(start, e => e.exitCode === 2 && /shots.json/.test(e.message));
+  const shots = [{id:'S01',mode:'A'}];
+  writeFileSync(join(dir, 'shots.json'), JSON.stringify(shots));
+  assert.throws(start, e => e.exitCode === 2 && /S02/.test(e.message));
+  assert.equal(mock.stats.createIssue, 0);
+  shots.push({id:'S02',mode:'C'});
+  writeFileSync(join(dir, 'shots.json'), JSON.stringify(shots));
+  const {children} = start();
+  assert.deepEqual(children, [11,12]);
+  assert.match(mock.issues[1].body, /升 1080P/);
+  assert.doesNotMatch(mock.issues[2].body, /升 1080P|两次订单/);
+  assert.match(mock.issues[2].body, /^- \[ \] SC1 核对当前版本本机渲染记录/m);
+});
+
+test('SC7 新片按已确认的分镜契约选条款，不把尚未初始化的纯渲染段当视频段', { skip: noVideo }, t => {
+  const { input } = fixture(t, 1, {mode:'C'});
+  const mock = makeStatefulMockGh(input.repo);
+  open(input, mock.gh);
+  assert.match(mock.issues[1].body, /^- \[ \] SC1 核对当前版本本机渲染记录/m);
+  assert.doesNotMatch(mock.issues[1].body, /升 1080P|两次订单/);
 });
