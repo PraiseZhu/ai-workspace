@@ -739,3 +739,700 @@ test('preflight 回归：推导目录损坏迁入标记阻断 ready、非法路�
   }));
   assert.equal(preflight({ ...input, text: '' }).items.find((x) => x.label === '角色图')?.state, 'missing');
 });
+
+import { spawn } from 'node:child_process';
+import { classifyTrigger, boardContentDigest } from '../scripts/roll.mjs';
+
+function makePrivateSource(dir, records, filename = 'private-source.json') {
+  const filePath = join(dir, filename);
+  writeFileSync(filePath, JSON.stringify(records, null, 2), 'utf8');
+  return filePath;
+}
+
+function makeCommandInput(input, sourcePath, {
+  text = '确认 开拍',
+  message_id = 'syn-msg-001',
+  owner = 'syn-owner',
+  target = null,
+} = {}) {
+  const resolvedTarget = target ?? {
+    code: input.code,
+    revision: 'v1',
+    content_sha256: boardContentDigest(input.board),
+  };
+  return {
+    ...input,
+    text,
+    command: {
+      message_id,
+      owner,
+      source: sourcePath,
+      target: resolvedTarget,
+    },
+  };
+}
+
+function twoSegmentFixture(t) {
+  const base = fixture(t, 1);
+  const { dir, board, input } = base;
+  rmSync(board, { recursive: true, force: true });
+  run('start', board, ['甲', '乙', '丙']);
+  run('pick', board, { choice: 1, record: '模拟选择' });
+  const audio = join(dir, 'tone.wav');
+  const images = ['red', 'blue'].map(c => ({ file: join(dir, c + '.png'), final: true }));
+  run('preview', board, {
+    shots: [
+      { id: 'S01', scene: 'A', action: '第一段动作', seconds: 10, lines: [], images, audio },
+      { id: 'S02', scene: 'B', action: '第二段动作', seconds: 10, lines: [], images, audio },
+    ],
+  });
+  run('approve', board, { approved: true, record: '模拟两段确认', version: 1 });
+  return { ...base, input };
+}
+
+function makeStatefulMockGh(repo, hooks = {}) {
+  const issues = [];
+  const links = [];
+  const stats = { getRepo: 0, listIssues: 0, createIssue: 0, linkSubIssue: 0, patchIssue: 0 };
+  let nextNumber = 10;
+
+  const gh = (path, data, mode) => {
+    if (path === 'repos/' + repo && !data) {
+      stats.getRepo += 1;
+      return { private: true, full_name: repo };
+    }
+    if (path.startsWith('repos/' + repo + '/issues?') && !data && mode === 'pages') {
+      stats.listIssues += 1;
+      if (hooks.onList) hooks.onList({ stats, issues });
+      return [issues.map(item => ({ ...item }))];
+    }
+    if (path === 'repos/' + repo + '/issues' && data && (!mode || mode === 'POST')) {
+      stats.createIssue += 1;
+      if (hooks.beforeCreate) hooks.beforeCreate({ data, stats, issues });
+      const number = nextNumber++;
+      const created = { number, id: number * 100, title: data.title, body: data.body };
+      issues.push(created);
+      if (hooks.afterCreate) hooks.afterCreate({ created, data, stats, issues });
+      return { number: created.number, id: created.id };
+    }
+    if (path.endsWith('/sub_issues') && data) {
+      stats.linkSubIssue += 1;
+      if (hooks.onLink) hooks.onLink({ path, data, stats, links });
+      links.push({ path, sub_issue_id: data.sub_issue_id });
+      return { ok: true };
+    }
+    if (mode === 'PATCH' && data) {
+      stats.patchIssue += 1;
+      const number = Number(path.split('/').at(-1));
+      if (hooks.onPatch) hooks.onPatch({ number, data, stats, issues });
+      const found = issues.find(item => item.number === number);
+      if (found) {
+        found.title = data.title;
+        found.body = data.body;
+      }
+      return { number, title: data.title };
+    }
+    throw new Error(`unexpected gh call: ${path} ${mode || ''}`);
+  };
+
+  return { gh, issues, links, stats };
+}
+
+test('SC1 保留独立开拍与原有标点，合成确认与开拍无间隔/半角/全角空格组合均命中且原文不变', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const verb = '开拍';
+  const confirm = '确认';
+  const puncts = ['', '！', '!', '。'];
+  const spaces = ['', ' ', '  ', '\u3000', '\t'];
+
+  for (const p of puncts) {
+    const standalone = verb + p;
+    assert.equal(triggered(standalone), true, `独立口令应命中：${standalone}`);
+    assert.equal(classifyTrigger(standalone), 'standalone');
+  }
+
+  for (const sp of spaces) {
+    for (const p of puncts) {
+      const combined = confirm + sp + verb + p;
+      assert.equal(triggered(combined), true, `合成肯定命令应命中：${JSON.stringify(combined)}`);
+      assert.equal(classifyTrigger(combined), 'combined');
+    }
+  }
+
+  // 核对使用未经改写的全文，输入原文保持不变，且改写冒充按钮会被拒绝
+  const rawCombined = confirm + '\u3000' + verb + '！';
+  const digest = boardContentDigest(input.board);
+  const sourcePath = makePrivateSource(dir, [
+    {
+      message_id: 'syn-sc1-01',
+      role: 'user',
+      sender: 'syn-owner',
+      private: true,
+      kind: 'direct',
+      text: rawCombined,
+      at: '2026-12-29T08:00:00Z',
+      target: { code: input.code, revision: 'v1', content_sha256: digest },
+    },
+  ]);
+  const payload = makeCommandInput(input, sourcePath, { text: rawCombined, message_id: 'syn-sc1-01' });
+  const checked = check(payload);
+  assert.equal(payload.text, rawCombined);
+  assert.equal(checked.command?.kind, 'combined');
+  assert.equal(checked.command?.message_id, 'syn-sc1-01');
+
+  // 改写原话冒充独立口令必须拒绝
+  assert.throws(
+    () => check({ ...payload, text: verb }),
+    (err) => err.ruleCode === 'INVALID_ROLL_COMMAND' && /原件全文不符/.test(err.message),
+  );
+});
+
+test('SC2 单纯确认、否定、疑问反问、引述、条件句、提及开拍讨论、混杂他句均不命中，check 拒绝且 open 零外部调用', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const metaDir = mkdtempSync(resolve('_tmp', 'roll-sc2-'));
+  t.after(() => rmSync(metaDir, { recursive: true, force: true }));
+  const ghTrap = makeGhTrap(metaDir);
+
+  const negativeGroups = {
+    单纯确认: ['确认', '确认！', '确认。', '好的'],
+    否定: ['不开拍', '不要开拍', '暂不开拍', '不确认开拍'],
+    疑问和反问: ['开拍？', '确认开拍？', '确认开拍吗', '怎么还没开拍？', '不是已经确认开拍了吗？'],
+    引述: ['「开拍」', '「确认 开拍」', '"确认开拍"', '他说确认开拍', '> 确认 开拍'],
+    条件句: ['如果没问题就开拍', '补齐后确认开拍', '若无异议则开拍'],
+    提及开拍的讨论: ['什么时候开拍', '开拍前', '讨论确认开拍规则', '开工'],
+    混杂其他句子: ['确认开拍，顺便换背景', '确认。开拍。', '确认\n开拍', '先看分镜 确认开拍'],
+  };
+
+  const before = snapshotTree(dir);
+  for (const [category, samples] of Object.entries(negativeGroups)) {
+    for (const sample of samples) {
+      assert.equal(triggered(sample), false, `[${category}] 不应命中：${JSON.stringify(sample)}`);
+      assert.throws(
+        () => check({ ...input, text: sample }),
+        (err) => err.exitCode === 2 && /仅明确的开拍指令可开单/.test(err.message),
+        `[${category}] check 应拒绝：${JSON.stringify(sample)}`,
+      );
+      let ghCalls = 0;
+      assert.throws(
+        () => open({ ...input, text: sample }, () => {
+          ghCalls += 1;
+          throw new Error('should not call gh');
+        }),
+        /仅明确的开拍指令可开单/,
+      );
+      assert.equal(ghCalls, 0, `[${category}] open 不得发起外部调用：${JSON.stringify(sample)}`);
+    }
+  }
+
+  // CLI 入口同样拒绝且零 gh 调用、目录零写入
+  const cliFile = join(metaDir, 'sc2-neg.json');
+  writeFileSync(cliFile, JSON.stringify({ ...input, text: '不是已经确认开拍了吗？' }), 'utf8');
+  const cli = spawnSync(process.execPath, [ROLL_CLI, 'open', cliFile], { encoding: 'utf8', env: ghTrap.env });
+  assert.notEqual(cli.status, 0);
+  assert.equal(ghTrap.calls(), 0);
+  assert.deepEqual(snapshotTree(dir), before);
+});
+
+test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒非本人、来源不明、撤回、原文不符、换版、同版换内容、仅确认与定时唤醒', { skip: noVideo }, (t) => {
+  const { input, dir, ff } = fixture(t);
+  const digest = boardContentDigest(input.board);
+  const revFileRel = 'adopted-rev.json';
+  writeFileSync(join(dir, revFileRel), JSON.stringify({ note: '已采纳修订' }), 'utf8');
+  const revSha = sha256File(join(dir, revFileRel));
+
+  const validTarget = {
+    code: input.code,
+    revision: 'v1',
+    content_sha256: digest,
+    adopted_revision: { file: revFileRel, sha256: revSha },
+  };
+  const baseRecord = {
+    message_id: 'syn-sc3-ok',
+    role: 'user',
+    sender: 'syn-owner',
+    private: true,
+    kind: 'direct',
+    text: '确认 开拍',
+    at: '2026-12-29T08:00:00Z',
+    retracted: false,
+    target: validTarget,
+  };
+
+  const before = snapshotTree(dir);
+
+  // 1) 正例：本人私有原件 + 已采纳修订匹配 -> check 通过且只读；按钮原口令同样有效
+  const okSource = makePrivateSource(dir, [
+    baseRecord,
+    { ...baseRecord, message_id: 'syn-sc3-btn', kind: 'button', text: '开拍' },
+  ], 'src-ok.json');
+  const okPayload = makeCommandInput(input, okSource, {
+    text: '确认 开拍',
+    message_id: 'syn-sc3-ok',
+    target: validTarget,
+  });
+  assert.equal(check(okPayload).command?.message_id, 'syn-sc3-ok');
+  const btnPayload = makeCommandInput(input, okSource, {
+    text: '开拍',
+    message_id: 'syn-sc3-btn',
+    target: validTarget,
+  });
+  assert.equal(check(btnPayload).command?.kind, 'standalone');
+  assert.deepEqual(snapshotTree(dir), [...before, ['src-ok.json', 'file', sha256File(okSource)]].sort((a, b) => a[0].localeCompare(b[0])));
+
+  // 2) 缺少原件 / 自填标志 -> 拒绝
+  assert.throws(() => check({ ...input, text: '确认 开拍' }), /私有原件/);
+  assert.throws(() => check({ ...input, text: '确认 开拍', command: { verified: true, isSelf: true } }), /消息号/);
+
+  // 3) 来源不明（消息号不存在 / 原件路径为软链） -> 拒绝
+  assert.throws(() => check(makeCommandInput(input, okSource, { text: '确认 开拍', message_id: 'syn-missing', target: validTarget })), /找不到对应消息号/);
+  const linkSource = join(dir, 'src-link.json');
+  symlinkSync(okSource, linkSource);
+  assert.throws(() => check(makeCommandInput(input, linkSource, { text: '确认 开拍', message_id: 'syn-sc3-ok', target: validTarget })), { ruleCode: 'INVALID_ASSET' });
+
+  // 4) 非本人（sender 不符 / role 非 user / 非私聊） -> 拒绝
+  const badActorSource = makePrivateSource(dir, [
+    { ...baseRecord, message_id: 'm-other-sender', sender: 'other-person' },
+    { ...baseRecord, message_id: 'm-assistant', role: 'assistant' },
+    { ...baseRecord, message_id: 'm-public', private: false },
+  ], 'src-actor.json');
+  for (const id of ['m-other-sender', 'm-assistant', 'm-public']) {
+    assert.throws(() => open(makeCommandInput(input, badActorSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail));
+  }
+
+  // 5) 已撤回（字段标记 & 独立撤回事件，撤回优先） -> 拒绝
+  const retractSource = makePrivateSource(dir, [
+    { ...baseRecord, message_id: 'm-ret-flag', retracted: true },
+    { ...baseRecord, message_id: 'm-ret-status', status: 'retracted' },
+    { ...baseRecord, message_id: 'm-ret-evt' },
+    { type: 'retract', target_message_id: 'm-ret-evt', at: '2026-12-29T08:01:00Z' },
+  ], 'src-retract.json');
+  for (const id of ['m-ret-flag', 'm-ret-status', 'm-ret-evt']) {
+    assert.throws(
+      () => open(makeCommandInput(input, retractSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail),
+      (err) => err.ruleCode === 'ROLL_RETRACTED',
+    );
+  }
+
+  // 6) 原文不符 / 按钮伪造组合句 / 仅确认 / 定时唤醒与系统提醒与引述 -> 拒绝
+  const badKindSource = makePrivateSource(dir, [
+    { ...baseRecord, message_id: 'm-mismatch', text: '确认开拍' },
+    { ...baseRecord, message_id: 'm-btn-combo', kind: 'button', text: '确认 开拍' },
+    { ...baseRecord, message_id: 'm-confirm-only', text: '确认' },
+    { ...baseRecord, message_id: 'm-timer', kind: 'timer', text: '开拍' },
+    { ...baseRecord, message_id: 'm-reconcile', kind: 'reconcile', text: '确认 开拍' },
+    { ...baseRecord, message_id: 'm-wake-flag', wake: true, text: '确认 开拍' },
+    { ...baseRecord, message_id: 'm-quote-flag', quoted: true, text: '确认 开拍' },
+    { ...baseRecord, message_id: 'm-forward-flag', forwarded: true, text: '确认 开拍' },
+  ], 'src-kind.json');
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: 'm-mismatch', target: validTarget })), /原件全文不符/);
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: 'm-btn-combo', target: validTarget })), /按钮输入仅允许/);
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认', message_id: 'm-confirm-only', target: validTarget })), /仅明确的开拍指令可开单/);
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '开拍', message_id: 'm-timer', target: validTarget })), /来源类型无效/);
+  for (const id of ['m-reconcile', 'm-wake-flag', 'm-quote-flag', 'm-forward-flag']) {
+    assert.throws(() => open(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail));
+  }
+
+  // 7) 同消息换版（v1 -> v2）与跨片（换 code） -> 拒绝
+  const v2Board = join(dir, 'v2');
+  run('start', v2Board, ['甲', '乙', '丙']);
+  run('pick', v2Board, { choice: 1, record: '模拟选择' });
+  const v2Audio = join(dir, 'tone.wav');
+  const v2Imgs = ['red', 'blue'].map(c => ({ file: join(dir, c + '.png'), final: true }));
+  run('preview', v2Board, { shots: [{ id: 'S01', scene: 'A', action: '色块移动', seconds: 10, lines: [], images: v2Imgs, audio: v2Audio }] });
+  run('approve', v2Board, { approved: true, record: '模拟确认v2', version: 2 });
+  assert.throws(
+    () => open(makeCommandInput({ ...input, board: v2Board }, okSource, {
+      text: '确认 开拍',
+      message_id: 'syn-sc3-ok',
+      target: { ...validTarget, revision: 'v2', content_sha256: boardContentDigest(v2Board) },
+    }), assert.fail),
+    /目标绑定与私有原件记录不符|跨版复用/,
+  );
+  assert.throws(
+    () => open(makeCommandInput({ ...input, board: v2Board }, okSource, {
+      text: '确认 开拍',
+      message_id: 'syn-sc3-ok',
+      target: validTarget,
+    }), assert.fail),
+    /目标版本与当前版本不符|跨版复用/,
+  );
+  assert.throws(
+    () => open(makeCommandInput({ ...input, code: 'other-film' }, okSource, {
+      text: '确认 开拍',
+      message_id: 'syn-sc3-ok',
+      target: validTarget,
+    }), assert.fail),
+    /片子代号与当前片子不符|跨片复用/,
+  );
+
+  // 8) 篡改已采纳修订文件（追认未确认改动） -> 拒绝
+  writeFileSync(join(dir, revFileRel), JSON.stringify({ note: '未经确认的额外改动' }), 'utf8');
+  assert.throws(() => open(okPayload, assert.fail), /已采纳修订已变更/);
+  writeFileSync(join(dir, revFileRel), JSON.stringify({ note: '已采纳修订' }), 'utf8');
+  assert.equal(check(okPayload).command?.message_id, 'syn-sc3-ok');
+
+  // 9) 同版换掉已确认内容（目录名仍为 v1，但内容重新定稿） -> 拒绝
+  rmSync(input.board, { recursive: true, force: true });
+  run('start', input.board, ['甲', '乙', '丙']);
+  run('pick', input.board, { choice: 1, record: '模拟选择' });
+  const altImg = join(dir, 'green.png');
+  ff('color=c=green:s=64x64', '-frames:v', '1', altImg);
+  run('preview', input.board, {
+    shots: [{
+      id: 'S01',
+      scene: 'A',
+      action: '替换后的新动作',
+      seconds: 10,
+      lines: [],
+      images: [{ file: altImg, final: true }, { file: altImg, final: true }],
+      audio: v2Audio,
+    }],
+  });
+  run('approve', input.board, { approved: true, record: '替换后的同版v1', version: 1 });
+  assert.notEqual(boardContentDigest(input.board), digest);
+  assert.throws(() => open(okPayload, assert.fail), /同版已确认内容已变更/);
+});
+
+test('SC4a 缺资料受阻不写入不消耗原指令，补齐后同消息接续；重复投递先核实回执且零写入，换消息或去原件不得重开同版', { skip: noVideo }, (t) => {
+  const { input, dir, manifest } = twoSegmentFixture(t);
+  const digest = boardContentDigest(input.board);
+  const target = { code: input.code, revision: 'v1', content_sha256: digest };
+  const sourcePath = makePrivateSource(dir, [
+    {
+      message_id: 'syn-sc4-m1',
+      role: 'user',
+      sender: 'syn-owner',
+      private: true,
+      kind: 'direct',
+      text: '确认 开拍',
+      at: '2026-12-29T08:00:00Z',
+      target,
+    },
+    {
+      message_id: 'syn-sc4-m2',
+      role: 'user',
+      sender: 'syn-owner',
+      private: true,
+      kind: 'direct',
+      text: '确认开拍',
+      at: '2026-12-29T08:10:00Z',
+      target,
+    },
+  ]);
+
+  // 1) 缺资料（props 未定稿）：进入材料核对报缺项，零写入、零 gh 调用、不消耗原指令
+  writeFileSync(join(input.props, 'manifest.json'), JSON.stringify({ kind: '道具', phase: '候选', labels: [], images: [] }), 'utf8');
+  const blockedPayload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-sc4-m1', target });
+  const beforeBlocked = snapshotTree(dir);
+  const mock = makeStatefulMockGh(input.repo);
+  assert.throws(() => check(blockedPayload), /缺少或无效：.*道具和场景图/);
+  assert.throws(() => open(blockedPayload, mock.gh), /缺少或无效：.*道具和场景图/);
+  assert.deepEqual(snapshotTree(dir), beforeBlocked);
+  assert.equal(mock.stats.getRepo + mock.stats.listIssues + mock.stats.createIssue + mock.stats.linkSubIssue + mock.stats.patchIssue, 0);
+
+  // 2) 补齐资料后用同一消息接续：只建 1 总单 + 2 子单
+  manifest('道具');
+  const first = open(blockedPayload, mock.gh);
+  assert.equal(first.message, '批准执行 demo/film#10');
+  assert.deepEqual(first.children, [11, 12]);
+  assert.equal(mock.stats.createIssue, 3);
+  assert.equal(mock.stats.linkSubIssue, 2);
+  assert.equal(mock.stats.patchIssue, 1);
+
+  // 3) 重复投递同一消息：先核实远端回执（listIssues +1），零写入并返回同一组单号
+  const listBeforeRedelivery = mock.stats.listIssues;
+  const second = open(blockedPayload, mock.gh);
+  assert.deepEqual(second, first);
+  assert.equal(mock.stats.listIssues, listBeforeRedelivery + 1);
+  assert.equal(mock.stats.createIssue, 3);
+  assert.equal(mock.stats.linkSubIssue, 2);
+  assert.equal(mock.stats.patchIssue, 1);
+
+  // 4) 换消息也不得重开同版（零写入）
+  const otherMsgPayload = makeCommandInput(input, sourcePath, { text: '确认开拍', message_id: 'syn-sc4-m2', target });
+  assert.throws(() => open(otherMsgPayload, mock.gh), (err) => err.ruleCode === 'DUPLICATE_ROLL');
+  assert.equal(mock.stats.createIssue, 3);
+
+  // 5) 去掉原件用独立「开拍」也不得重开同版（零写入）
+  assert.throws(() => open({ ...input, text: '开拍' }, mock.gh), (err) => err.ruleCode === 'DUPLICATE_ROLL');
+  assert.equal(mock.stats.createIssue, 3);
+
+  // 6) 已有回执与远端不一致时停手（不盲目新建）
+  const brokenMock = makeStatefulMockGh(input.repo);
+  assert.throws(() => open(blockedPayload, brokenMock.gh), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
+  assert.equal(brokenMock.stats.createIssue, 0);
+});
+
+test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目重试', { skip: noVideo }, (t) => {
+  // 场景 1：第 2 段子单远端实际已建好但回执丢包中断 -> 重试核实并采纳已建子单，总计仅 1 总 + 2 子
+  {
+    const { input, dir } = twoSegmentFixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-sc4b-drop',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ]);
+    const payload = makeCommandInput(input, sourcePath, { text: '确认开拍', message_id: 'syn-sc4b-drop', target });
+    let droppedOnce = false;
+    const mock = makeStatefulMockGh(input.repo, {
+      afterCreate: ({ stats }) => {
+        if (stats.createIssue === 3 && !droppedOnce) {
+          droppedOnce = true;
+          throw new Error('simulated response drop after child 2 created');
+        }
+      },
+    });
+    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
+    assert.equal(mock.issues.length, 3);
+
+    // 同消息重试：核对远端找到已建第 2 段子单，补挂载并切换 [总]，不新建第 4 张单
+    const recovered = open(payload, mock.gh);
+    assert.equal(recovered.message, '批准执行 demo/film#10');
+    assert.deepEqual(recovered.children, [11, 12]);
+    assert.equal(mock.stats.createIssue, 3);
+    assert.equal(mock.issues.length, 3);
+    assert.equal(mock.issues[0].title, '[总] 视频开拍：long-demo-name v1');
+  }
+
+  // 场景 2：PATCH 切换 [总] 中断 -> 重试只补 PATCH，总计仍仅 1 总 + 2 子
+  {
+    const { input, dir } = twoSegmentFixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-sc4b-patch',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认　开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ]);
+    const payload = makeCommandInput(input, sourcePath, { text: '确认　开拍', message_id: 'syn-sc4b-patch', target });
+    let failedPatch = false;
+    const mock = makeStatefulMockGh(input.repo, {
+      onPatch: () => {
+        if (!failedPatch) {
+          failedPatch = true;
+          throw new Error('simulated patch timeout');
+        }
+      },
+    });
+    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_FINALIZE_FAILED');
+    const recovered = open(payload, mock.gh);
+    assert.equal(recovered.message, '批准执行 demo/film#10');
+    assert.deepEqual(recovered.children, [11, 12]);
+    assert.equal(mock.stats.createIssue, 3);
+    assert.equal(mock.stats.linkSubIssue, 2);
+    assert.equal(mock.stats.patchIssue, 2);
+  }
+
+  // 场景 3：创建总单前网络报错且远端未见对应单据（结果不明） -> 重试禁止盲目再次 POST
+  {
+    const { input, dir } = fixture(t, 1);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-sc4b-uncertain',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ]);
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-sc4b-uncertain', target });
+    let failedOnce = false;
+    const mock = makeStatefulMockGh(input.repo, {
+      beforeCreate: () => {
+        if (!failedOnce) {
+          failedOnce = true;
+          throw new Error('simulated ECONNRESET before response');
+        }
+      },
+    });
+    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
+    assert.equal(mock.stats.createIssue, 1);
+    assert.equal(mock.issues.length, 0);
+
+    // 再次重试：核实远端仍无对应绑定单据 -> 结果不明不盲重试，createIssue 维持 1（零新写入）
+    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
+    assert.equal(mock.stats.createIssue, 1);
+    assert.equal(mock.issues.length, 0);
+
+    // 远端查询本身失败时同样不盲重试
+    const failingListMock = makeStatefulMockGh(input.repo, {
+      onList: () => { throw new Error('simulated gh list network error'); },
+    });
+    assert.throws(() => open(payload, failingListMock.gh), (err) => err.ruleCode === 'ROLL_REMOTE_UNVERIFIED');
+    assert.equal(failingListMock.stats.createIssue, 0);
+  }
+});
+
+test('SC4c 并发双进程调用 roll.mjs open 只得一组总子单', { skip: noVideo }, async (t) => {
+  const { input, dir } = twoSegmentFixture(t);
+  const digest = boardContentDigest(input.board);
+  const target = { code: input.code, revision: 'v1', content_sha256: digest };
+  const sourcePath = makePrivateSource(dir, [
+    {
+      message_id: 'syn-sc4c-race',
+      role: 'user',
+      sender: 'syn-owner',
+      private: true,
+      kind: 'direct',
+      text: '确认 开拍',
+      at: '2026-12-29T08:00:00Z',
+      target,
+    },
+  ]);
+  const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-sc4c-race', target });
+  const inputFile = join(dir, 'race-input.json');
+  writeFileSync(inputFile, JSON.stringify(payload), 'utf8');
+
+  const fakeBin = join(dir, '.race-bin');
+  const stateFile = join(dir, '.race-gh-state.json');
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(stateFile, JSON.stringify({ nextNumber: 10, issues: [], links: [], writes: 0 }), 'utf8');
+
+  const fakeGhScript = join(fakeBin, 'gh');
+  writeFileSync(fakeGhScript, `#!/usr/bin/env node
+const fs = require('node:fs');
+const stateFile = ${JSON.stringify(stateFile)};
+const args = process.argv.slice(2);
+const path = args[1];
+const xIdx = args.indexOf('-X');
+const method = xIdx !== -1 ? args[xIdx + 1] : null;
+const isPages = args.includes('--paginate');
+const stdin = args.includes('--input') ? fs.readFileSync(0, 'utf8') : '';
+const data = stdin ? JSON.parse(stdin) : null;
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+if (path === 'repos/demo/film' && !data) {
+  process.stdout.write(JSON.stringify({ private: true, full_name: 'demo/film' }));
+  process.exit(0);
+}
+const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+if (isPages && !data) {
+  process.stdout.write(JSON.stringify([state.issues]));
+  process.exit(0);
+}
+Atomics.wait(sleepBuf, 0, 0, 40);
+state.writes += 1;
+if (path === 'repos/demo/film/issues' && (!method || method === 'POST')) {
+  const number = state.nextNumber++;
+  const issue = { number, id: number * 100, title: data.title, body: data.body };
+  state.issues.push(issue);
+  fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
+  process.stdout.write(JSON.stringify({ number: issue.number, id: issue.id }));
+  process.exit(0);
+}
+if (path.endsWith('/sub_issues')) {
+  state.links.push({ path, sub_issue_id: data.sub_issue_id });
+  fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
+  process.stdout.write(JSON.stringify({ ok: true }));
+  process.exit(0);
+}
+if (method === 'PATCH') {
+  const num = Number(path.split('/').at(-1));
+  const found = state.issues.find(i => i.number === num);
+  if (found) { found.title = data.title; found.body = data.body; }
+  fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
+  process.stdout.write(JSON.stringify({ number: num }));
+  process.exit(0);
+}
+process.exit(2);
+`, 'utf8');
+  chmodSync(fakeGhScript, 0o755);
+
+  const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH || ''}` };
+  const runProc = () => new Promise((resolveProc) => {
+    const child = spawn(process.execPath, [ROLL_CLI, 'open', inputFile], { env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    child.on('close', code => resolveProc({ code, stdout, stderr }));
+  });
+
+  const [r1, r2] = await Promise.all([runProc(), runProc()]);
+  assert.equal(r1.code, 0, r1.stderr + r1.stdout);
+  assert.equal(r2.code, 0, r2.stderr + r2.stdout);
+  assert.deepEqual(JSON.parse(r1.stdout), { message: '批准执行 demo/film#10', children: [11, 12] });
+  assert.deepEqual(JSON.parse(r2.stdout), { message: '批准执行 demo/film#10', children: [11, 12] });
+
+  const finalState = JSON.parse(readFileSync(stateFile, 'utf8'));
+  assert.equal(finalState.issues.length, 3, '并发调用只能创建 1 总 + 2 子共 3 张单');
+  assert.equal(finalState.links.length, 2);
+  assert.equal(finalState.writes, 6);
+  assert.equal(fs.existsSync(join(dir, '.roll-ledger.lock')), false, '锁目录须在结束后释放');
+});
+
+test('SC5 只读回放契约与技能文档核对：首条组合指令进材料检查、后续追问不触发、目录零变更', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const digest = boardContentDigest(input.board);
+  const target = { code: input.code, revision: 'v1', content_sha256: digest };
+  const sourcePath = makePrivateSource(dir, [
+    {
+      message_id: 'syn-replay-1',
+      role: 'user',
+      sender: 'syn-owner',
+      private: true,
+      kind: 'direct',
+      text: '确认 开拍',
+      at: '2026-12-29T08:00:00Z',
+      target,
+    },
+    {
+      message_id: 'syn-replay-2',
+      role: 'user',
+      sender: 'syn-owner',
+      private: true,
+      kind: 'direct',
+      text: '怎么还没开拍？',
+      at: '2026-12-29T08:05:00Z',
+      target,
+    },
+  ]);
+
+  // 故意缺动态试片，验证首条指令通过触发与原件核验并进入材料核对，后续追问在触发阶段被拒
+  const before = snapshotTree(dir);
+  const firstPayload = makeCommandInput({ ...input, newModel: true }, sourcePath, {
+    text: '确认 开拍',
+    message_id: 'syn-replay-1',
+    target,
+  });
+  const secondPayload = makeCommandInput({ ...input, newModel: true }, sourcePath, {
+    text: '怎么还没开拍？',
+    message_id: 'syn-replay-2',
+    target,
+  });
+
+  assert.throws(() => check(firstPayload), /缺少或无效：.*动态试片/);
+  assert.throws(() => check(secondPayload), /仅明确的开拍指令可开单/);
+  assert.deepEqual(snapshotTree(dir), before);
+
+  // 核对 film-roll/SKILL.md 与 film-board/SKILL.md 关键口径
+  const rollSkill = readFileSync(fileURLToPath(new URL('../SKILL.md', import.meta.url)), 'utf8');
+  for (const must of ['私有原件核验', '撤回优先', '不消耗原指令', '结果不明', '换用其他消息']) {
+    assert.ok(rollSkill.includes(must), `film-roll/SKILL.md 缺少「${must}」`);
+  }
+  const boardSkill = readFileSync(fileURLToPath(new URL('../../film-board/SKILL.md', import.meta.url)), 'utf8');
+  for (const must of ['只写 `开拍` 两字', '同样有效', '不再向本人重复索要', '撤回优先']) {
+    assert.ok(boardSkill.includes(must), `film-board/SKILL.md 缺少「${must}」`);
+  }
+});
