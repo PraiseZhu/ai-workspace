@@ -1441,9 +1441,27 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     cuesByAnchor.get(c.anchorShot).push(c);
   }
 
-  // Exact distributions for root shots.json must_keep (43 entries) and props (43 entries)
+  // Exact distributions for root shots.json must_keep (43 entries) and props (43 entries):
+  // Non-changing props shots keep row.propCount verbatim; remaining props histogram goes to ruleSets.props (14 shots).
   const rootMustKeepSchedule = expandSizeSchedule(counts.rootMustKeepSizes);
-  const rootPropsSchedule = expandSizeSchedule(counts.rootPropsSizes);
+  const remainingPropsHist = { ...counts.rootPropsSizes };
+  for (const r of shotRows) {
+    if (!ruleSets.props.has(r.ordinal)) {
+      const key = String(r.propCount);
+      remainingPropsHist[key] = (remainingPropsHist[key] || 0) - 1;
+      if (remainingPropsHist[key] <= 0) delete remainingPropsHist[key];
+    }
+  }
+  const changedPropsCounts = expandSizeSchedule(remainingPropsHist);
+  const rootPropsCountByOrdinal = new Map();
+  let changedPropsCursor = 0;
+  for (const r of shotRows) {
+    if (ruleSets.props.has(r.ordinal)) {
+      rootPropsCountByOrdinal.set(r.ordinal, changedPropsCounts[changedPropsCursor++]);
+    } else {
+      rootPropsCountByOrdinal.set(r.ordinal, r.propCount);
+    }
+  }
 
   const rootShots = [];
   const boardDir = join(filmDir, 'board', 'v8');
@@ -1496,7 +1514,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     const rootHeroRel = `shots/${sId}/v1/hero.png`;
     writeFileSafe(join(filmDir, rootHeroRel), makeValidPng(16, 16, `root-hero-${sId}`));
 
-    const oldPropsCount = rootPropsSchedule[i];
+    const oldPropsCount = rootPropsCountByOrdinal.get(ord);
     const oldProps = Array.from({ length: oldPropsCount }, (_, idx) =>
       ruleSets.props.has(ord) && idx === 0 ? `旧道具-${sId}-01` : `道具-${sId}-${pad2(idx + 1)}`,
     );
