@@ -171,7 +171,7 @@ function getCachedVideoTemplate({ frames, fps = 24, ext = 'mp4', withAudio = fal
       '-nostdin',
       '-v', 'error',
       '-f', 'lavfi',
-      '-i', `color=c=0x26466d:s=64x32:r=${fps}:d=${durationSec}`,
+      '-i', `testsrc2=s=64x32:r=${fps}:d=${durationSec}`,
     ];
     if (withAudio) {
       args.push('-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=44100:duration=${durationSec}`);
@@ -180,7 +180,6 @@ function getCachedVideoTemplate({ frames, fps = 24, ext = 'mp4', withAudio = fal
       '-frames:v', String(frames),
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
-      '-tune', 'stillimage',
       '-pix_fmt', 'yuv420p',
     );
     if (withAudio) {
