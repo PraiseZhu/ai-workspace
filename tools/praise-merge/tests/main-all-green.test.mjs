@@ -535,7 +535,7 @@ test('#895 重读两次仍重复，车道暂停且不写入', async () => {
 })
 
 // 每隔 4 秒新增一批，首尾相距 20 秒。REST 新记录排在最前，套件按游标向后读。
-function burstCommit(failingPush) {
+function burstCommit(pushBatch, event = 'push') {
   const busy = busyCommit(234)
   busy.add('push')
   const request = busy.client.request.bind(busy.client)
@@ -548,8 +548,8 @@ function burstCommit(failingPush) {
         busy.add('workflow_run', 'in_progress', null)
         added++
       }
-      const withPush = failingPush && added === 5
-      if (withPush) busy.add('push', 'completed', 'failure')
+      const withPush = added === pushBatch * 5
+      if (withPush) busy.add(event, 'completed', 'failure')
       for (const list of [busy.runs, busy.checks]) list.unshift(...list.splice(withPush ? -6 : -5))
     }
     return request(...args)
@@ -557,21 +557,22 @@ function burstCommit(failingPush) {
   return busy
 }
 
-for (const failingPush of [false, true]) {
-  test(`#895 20 秒内分批新增 30 次非推送运行和检查，同期失败推送 ${failingPush}`, async () => {
-    const busy = burstCommit(failingPush)
+for (const pushBatch of [0, 1, 6]) {
+  test(`#895 20 秒内分批新增 30 次非推送运行和检查，失败推送批次 ${pushBatch || "无"}`, async () => {
+    const busy = burstCommit(pushBatch)
     const v = await busy.verdict()
-    assert.equal(v.readError, null)
-    assert.equal(busy.runs.length, failingPush ? 271 : 270)
+    if (pushBatch === 6) assert.match(v.readError, /推送运行已变化/)
+    else assert.equal(v.readError, null)
+    assert.equal(busy.runs.length, pushBatch ? 271 : 270)
     assert.equal(busy.checks.length, busy.runs.length)
     assert.deepEqual(v.unknown, [])
     assert.equal(v.greenNames.size, 6)
-    assert.equal(v.failed.length, Number(failingPush))
+    assert.equal(v.failed.length, Number(pushBatch === 1))
     assert.deepEqual(v.unfinished, [])
-    assert.deepEqual(v.events, [{ type: 'push_checks_read', repo: REPO, sha: HEAD.slice(0, 8), rest: failingPush ? 12 : 11, graphql: 3 }])
+    assert.deepEqual(v.events, [{ type: 'push_checks_read', repo: REPO, sha: HEAD.slice(0, 8), rest: pushBatch === 1 ? 12 : 13, graphql: 3 }])
     const env = await makeMivoEnv({ world: noQueue() })
     seedMivoItem(env.store)
-    const live = burstCommit(failingPush)
+    const live = burstCommit(pushBatch)
     const request = env.client.request.bind(env.client)
     env.client.request = (method, path, body) => {
       if (path === '/graphql' && body.query.includes('checkSuites(')) {
@@ -584,7 +585,8 @@ for (const failingPush of [false, true]) {
       return request(method, path, body)
     }
     const { events } = await tick(env)
-    if (failingPush) assertPaused({ env, events }, /job-246=failure/)
+    if (pushBatch === 6) assertPaused({ env, events }, /推送运行已变化/)
+    else if (pushBatch === 1) assertPaused({ env, events }, /job-246=failure/)
     else {
       assert.equal(events.some((e) => e.type === 'lane_paused'), false)
       assert.equal(item(env).status, 'merged')
@@ -606,3 +608,14 @@ test('#895 仅运行跨页，首次错页后按来源重读，仍识别新增失
   assert.deepEqual(v.failed, ['job-156=failure'])
   assert.equal(v.events.find((e) => e.type === 'check_list_retried')?.retries, 1)
 })
+
+for (const event of ['push', 'dynamic']) {
+  for (const batch of [2, 3, 4, 5, 6]) {
+    test(`#895 第 ${batch} 批出现失败的 ${event} 推送，不放行旧快照`, async () => {
+      const busy = burstCommit(batch, event)
+      const v = await busy.verdict()
+      assert.equal(busy.runs.length, 271)
+      assert.ok(v.failed.length || v.unknown.length || v.readError?.includes('推送运行已变化'))
+    })
+  }
+}
