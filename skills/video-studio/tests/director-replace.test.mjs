@@ -216,3 +216,84 @@ test('没有开拍账本但新版 g0 已签时，干跑与正式操作均拒绝�
     verify();
   }
 });
+
+test('#946 SC1 真实形态：film.json 不带前缀而 workers.jsonl 带设备前缀时，--from 两种写法均通过且各自沿用原地址写法', t => {
+  const prefixedOld = 'dev-a::' + old.session_id;
+  for (const fromArg of [old.session_id, prefixedOld]) {
+    const f = fixture(t);
+    writeFileSync(f.workers, [{ ...old, session_id: prefixedOld }, maker].map(x => JSON.stringify(x)).join('\r\n') + '\r\n');
+    const before = hashes(f.dir);
+    const original = readFilm(f.dir);
+    const prefix = read(f.workers);
+    const migration = JSON.parse(read(f.marker));
+    const runWithFrom = (...extra) => runVs(['director', 'replace', '--film', f.dir, '--from', fromArg,
+      '--to', digest.session_id, '--to-digest', f.receipt, '--json', ...extra]);
+
+    const preview = success(runWithFrom('--dry-run'));
+    assert.equal(preview.revision.from_director, old.session_id);
+    assert.equal(preview.revision.to_director, digest.session_id);
+    assert.equal(preview.records[0].session_id, prefixedOld);
+    assert.deepEqual(hashes(f.dir), before);
+
+    success(runWithFrom());
+    assert.deepEqual(readFilm(f.dir), { ...original, director_session: digest.session_id });
+    const verified = readLegacyMigration(f.dir, { required: true });
+    assert.equal(verified.revisions.length, 1);
+    const [rev] = verified.revisions;
+    assert.equal(rev.from_director, old.session_id);
+    assert.equal(rev.to_director, digest.session_id);
+    assert.equal(rev.from_film_sha256, before[f.film]);
+    assert.equal(rev.to_film_sha256, sha256File(f.film));
+    assert.deepEqual(JSON.parse(read(f.marker)), { ...migration, revisions: [rev] });
+    assert.ok(read(f.workers).startsWith(prefix));
+    const rows = read(f.workers).slice(prefix.length).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.map(r => [r.session_id, r.status]), [[prefixedOld, 'replaced'], [digest.session_id, 'active']]);
+
+    // 二次替换时传入带前缀的 --from，修订链仍沿用 film.json 原地址并校验通过
+    save(f.receipt, { ...digest, session_id: 'third-lead' });
+    filmApi.replaceDirector({ filmDir: f.dir, from: 'dev-a::' + digest.session_id, to: 'third-lead', toDigest: f.receipt });
+    const chained = readLegacyMigration(f.dir, { required: true });
+    assert.equal(chained.revisions.length, 2);
+    assert.equal(chained.revisions[1].from_director, digest.session_id);
+    assert.equal(chained.revisions[1].to_director, 'third-lead');
+  }
+
+  // 反向形态：film.json 带设备前缀、workers.jsonl 不带前缀，且 --to 带 64 位设备前缀时同样通过
+  const devHex = 'a'.repeat(64);
+  const f = fixture(t);
+  save(f.film, { ...readFilm(f.dir), director_session: `${devHex}::${old.session_id}` });
+  save(f.marker, { ...JSON.parse(read(f.marker)), film_sha256: sha256File(f.film) });
+  const prefix = read(f.workers);
+  const prefixedTo = `${devHex}::${digest.session_id}`;
+  const res = success(runVs(['director', 'replace', '--film', f.dir, '--from', old.session_id,
+    '--to', prefixedTo, '--to-digest', f.receipt, '--json']));
+  assert.equal(res.revision.from_director, `${devHex}::${old.session_id}`);
+  assert.equal(res.revision.to_director, prefixedTo);
+  assert.equal(readFilm(f.dir).director_session, prefixedTo);
+  assert.equal(readLegacyMigration(f.dir, { required: true }).revisions.length, 1);
+  assert.ok(read(f.workers).startsWith(prefix));
+  const rows = read(f.workers).slice(prefix.length).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map(r => [r.session_id, r.status]), [[old.session_id, 'replaced'], [prefixedTo, 'active']]);
+});
+
+test('#946 SC2 另一个会话 id（带或不带设备前缀）仍拒绝且零写入', t => {
+  const f = fixture(t);
+  const prefixedOld = 'dev-a::' + old.session_id;
+  writeFileSync(f.workers, [{ ...old, session_id: prefixedOld }, maker].map(x => JSON.stringify(x)).join('\r\n') + '\r\n');
+  const before = hashes(f.dir);
+  for (const wrongFrom of ['other-lead', 'dev-a::other-lead']) {
+    const result = runVs(['director', 'replace', '--film', f.dir, '--from', wrongFrom,
+      '--to', digest.session_id, '--to-digest', f.receipt, '--json']);
+    assert.equal(result.status, 2, result.stderr + result.stdout);
+    assert.match(result.stderr + result.stdout, /导演|旧主控/);
+    assert.deepEqual(hashes(f.dir), before);
+  }
+  // film.json 与 --from 一致但 workers.jsonl 在册导演为另一会话时同样拒绝
+  writeFileSync(f.workers, [{ ...old, session_id: 'dev-a::another-lead' }, maker].map(x => JSON.stringify(x)).join('\r\n') + '\r\n');
+  const beforeMismatch = hashes(f.dir);
+  const mismatch = runVs(['director', 'replace', '--film', f.dir, '--from', old.session_id,
+    '--to', digest.session_id, '--to-digest', f.receipt, '--json']);
+  assert.equal(mismatch.status, 2, mismatch.stderr + mismatch.stdout);
+  assert.match(mismatch.stderr + mismatch.stdout, /在册导演与旧主控不一致/);
+  assert.deepEqual(hashes(f.dir), beforeMismatch);
+});
