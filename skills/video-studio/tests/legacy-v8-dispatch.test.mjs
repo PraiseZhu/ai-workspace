@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { runStep } from './fixtures/legacy-v8/harness.mjs';
+import { SPLIT_FROM } from '../../approve-exec/scripts/lib/split-check.mjs';
 import { classify } from '../../approve-exec/scripts/batch.mjs';
 import { sectionText, splitSections, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
@@ -35,14 +36,6 @@ import(${JSON.stringify(moduleUrl.href)}).then(({decodePng}) => {
     '--board', fx.boardDir, '--reason', '合成分段派工', '--json']);
   const opened = run('roll.mjs', ['open', fx.rollInputPath]);
   const root = opened.message.split(' ').at(-1);
-  // 假 gh 未提供创建时间时，补足新单时间，否则范围重叠只会提示。
-  const mirror = JSON.parse(readFileSync(fx.fakeGh.batchFixturePath));
-  for (const value of Object.values(mirror)) {
-    for (const issue of Array.isArray(value) ? value : [value]) {
-      if (issue.number && issue.body) issue.created_at ??= '2026-12-29T00:00:00Z';
-    }
-  }
-  writeFileSync(fx.fakeGh.batchFixturePath, JSON.stringify(mirror));
   const status = run('batch.mjs', ['status', '--issue', root]);
   assert.deepEqual(status.items.filter(item => item.state === 'invalid').map(item => item.ref), []);
   assert.equal(status.dispatchable.length, 20);
@@ -54,6 +47,7 @@ import(${JSON.stringify(moduleUrl.href)}).then(({decodePng}) => {
   const repoFiles = paths.flat().map(path => path + '/render.mjs');
   assert.equal(children.length, 20);
   for (const [i, child] of children.entries()) {
+    assert.ok(Date.parse(child.created_at) >= SPLIT_FROM, '新单须命中范围重叠判定');
     const itemRef = fx.repo + '#' + child.number;
     assert.ok(status.dispatchable.includes(itemRef));
     const scope = sectionText(splitSections(child.body), '范围');
