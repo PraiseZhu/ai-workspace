@@ -3,6 +3,7 @@ import {
   LEGACY_MIGRATION_MARKER,
   readLegacyMigration,
   readPauses,
+  readShots,
   sha256Buffer,
   sha256File,
   sha256Json,
@@ -1007,7 +1008,44 @@ export function check(input, options = {}) {
   };
 }
 
-export function render({repo, code, revision, segments}, parent, numbers = []) {
+function contractShots(dir) {
+  try {
+    checkedFile(dir, 'shots.json');
+    return readShots(dir);
+  } catch (err) {
+    throw new VsError(2, 'INVALID_SEGMENT', '无法读取镜头契约 shots.json：' + err.message);
+  }
+}
+
+function segmentTemplates(segments, shots) {
+  const template = readFileSync(new URL('../../video-studio/templates/task/film-segment.md', import.meta.url), 'utf8');
+  const section = template.match(/^## 验收标准\r?\n([\s\S]*?)(?=^## )/m);
+  const video = section?.[1].match(/^- \[ \] SC1 .+$/m)?.[0];
+  const local = section?.[1].match(/^> (- \[ \] SC1 .+)$/m)?.[1];
+  requireRoll(video && local, '分段模板缺少验收条款', 'INVALID_SEGMENT');
+  const modes = new Map();
+  for (const shot of shots ?? []) {
+    requireRoll(shot?.id && !modes.has(shot.id), '镜头契约编号缺失或重复', 'INVALID_SEGMENT');
+    modes.set(shot.id, shot.mode);
+  }
+  return segments.map(({ids}) => {
+    requireRoll(Array.isArray(ids) && ids.length, '分段缺少镜头', 'INVALID_SEGMENT');
+    // 新片尚未初始化时沿用视频条款。有契约时须核完每镜，不能遇到视频镜就短路。
+    const allLocal = shots != null && ids.map(id => {
+      const mode = modes.get(id);
+      requireRoll(mode === 'A' || mode === 'C', '镜头契约缺失或做法无效：' + id, 'INVALID_SEGMENT');
+      return mode;
+    }).every(mode => mode === 'C');
+    return template.replace(section[0], '## 验收标准\n\n' + (allLocal ? local : video) + '\n\n');
+  });
+}
+
+export function render(plan, parent, numbers = []) {
+  const shots = plan.shots ?? (plan.film ? contractShots(plan.film) : null);
+  return renderPrepared({...plan, bodies:segmentTemplates(plan.segments, shots)}, parent, numbers);
+}
+
+function renderPrepared({repo, code, revision, segments, bodies}, parent, numbers = []) {
   const fields = {repo, code, revision, parent, priority:'P2', reason:'开拍', destination:'当前用户设备',
     references: code + '/' + revision, duration: segments.at(-1).end_sec};
   const template = name => readFileSync(new URL('../../video-studio/templates/task/film-' + name + '.md', import.meta.url), 'utf8');
@@ -1018,7 +1056,7 @@ export function render({repo, code, revision, segments}, parent, numbers = []) {
   });
   const rows = numbers.map((n, i) => '| #' + n + ' | 第 ' + (i+1) + ' 段 | ' + repo + ' | A | 无 |');
   const root = fill(template('parent').replace(/^\| #{{segmentIssue}}.*\n\| #{{cutIssue}}.*$/m, rows.join('\n')));
-  const children = parent ? segments.map((s, i) => fill(template('segment'), {
+  const children = parent ? segments.map((s, i) => fill(bodies[i], {
     segment: String(i+1), interval: s.start_sec + '–' + s.end_sec + ' 秒，镜头 ' + s.ids.join('、'),
   })) : [];
   return { root: root + '\n## 授权单\n\n{"entries":[],"admin":false,"changeCI":false,"revoked":false}\n', children };
@@ -1034,14 +1072,14 @@ function openLegacy(plan, gh) {
   const duplicate = existing.flat().some(issue => matchesFilmVersionTitle(issue, name));
   requireRoll(!duplicate, '已开单，核对原单后继续，禁止重复开单');
   // 最后才把标题切到总单，避免并行派单读到不完整的依赖关系。
-  const parent = gh(api, { title: '[筹备] 视频开拍：' + name, body: render(plan).root });
+  const parent = gh(api, { title: '[筹备] 视频开拍：' + name, body: renderPrepared(plan).root });
   const route = api + '/' + parent.number;
-  const ids = render(plan, parent.number).children.map((body, i) => {
+  const ids = renderPrepared(plan, parent.number).children.map((body, i) => {
     const child = gh(api, {title: '[子' + (i+1) + '/' + plan.segments.length + '] 第' + (i+1) + '段：' + name, body});
     gh(route + '/sub_issues', {sub_issue_id: child.id});
     return child.number;
   });
-  gh(route, {title:'[总] 视频开拍：' + name, body:render(plan, parent.number, ids).root}, 'PATCH');
+  gh(route, {title:'[总] 视频开拍：' + name, body:renderPrepared(plan, parent.number, ids).root}, 'PATCH');
   return { message:'批准执行 ' + repo + '#' + parent.number, children:ids };
 }
 
@@ -1237,7 +1275,7 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
       try {
         created = gh(api, {
           title: draftTitle,
-          body: render(plan).root + '\n' + parentTag + '\n',
+          body: renderPrepared(plan).root + '\n' + parentTag + '\n',
         });
       } catch (err) {
         appendRollLedger(ledger.filePath, {
@@ -1271,7 +1309,7 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
 
     // 5. 逐段恢复或创建子单并挂载 sub_issues
     const route = api + '/' + parent.number;
-    const childBodies = render(plan, parent.number).children;
+    const childBodies = renderPrepared(plan, parent.number).children;
     const hasLinkedInLedger = Boolean(state) && [...state.children.values()].some(item => item?.linked === true);
     const existingSubIssues = hasLinkedInLedger ? fetchParentSubIssues(gh, route) : null;
     const ids = [];
@@ -1425,7 +1463,7 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
       try {
         gh(route, {
           title: finalTitle,
-          body: render(plan, parent.number, ids).root + '\n' + parentTag + '\n',
+          body: renderPrepared(plan, parent.number, ids).root + '\n' + parentTag + '\n',
         }, 'PATCH');
       } catch (err) {
         appendRollLedger(ledger.filePath, {
@@ -1466,6 +1504,10 @@ export function open(input, gh, options = {}) {
   const { repo, code, revision } = plan;
   requireRoll(typeof repo === 'string' && /^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo), '仓库名无效');
   const filmDir = plan.film ?? dirname(resolve(input.board));
+  // 两条开单路径共用同一份契约快照，先校验所有段再访问 GitHub。
+  const hasContract = plan.film || lstatSync(join(filmDir, 'shots.json'), {throwIfNoEntry:false}) ||
+    existsSync(join(filmDir, 'film.json'));
+  plan.bodies = segmentTemplates(plan.segments, hasContract ? contractShots(filmDir) : null);
   if (!plan.command) {
     return withRollLock(filmDir, dir => {
       if (lstatSync(join(dir, ROLL_LEDGER_FILENAME), { throwIfNoEntry: false })) {
@@ -1494,6 +1536,12 @@ if (isMain(import.meta.url)) {
     const gh = (path, data, mode) => JSON.parse(execFileSync('gh', ['api', path,
       ...(data ? ['-X', mode || 'POST', '--input', '-'] : mode === 'pages' ? ['--paginate','--slurp'] : [])],
       {input:JSON.stringify(data), encoding:'utf8'}));
-    console.log(JSON.stringify(command === 'check' ? check(read(file), cliOptions) : open(read(file), gh, cliOptions)));
+    try {
+      console.log(JSON.stringify(command === 'check' ? check(read(file), cliOptions) : open(read(file), gh, cliOptions)));
+    } catch (error) {
+      if (error.ruleCode !== 'INVALID_SEGMENT') throw error;
+      console.error(error.message);
+      process.exitCode = error.exitCode;
+    }
   }
 }
