@@ -56,7 +56,8 @@ function setup(t, legacy, authorized = true) {
   ok('intent','add','--id','auth-961','--quote','本片在已签范围内由主控直接推进，不再逐单询问','--message','test-961');
   ok('standing','record','--intent','auth-961');
   writeFileSync(file('request.txt'),'申请单镜增补');
-  for (const rel of ['one.png','two.png']) cpSync(file(asset),file(rel));
+  cpSync(file(asset), file('one.png'));
+  writeSyntheticPng(file('two.png'), 256, 256, 'second');
   const verify = gate => verifyGate(dir,gate,options);
   const add = (path, ...args) => ['egress','allowlist-add','--pattern',path,'--services','mj-web,mivo,mj-web',
     '--reason','单镜修订','--insert-before',film.egress_allowlist[0].pattern,...args];
