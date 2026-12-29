@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { checkedDirectory, checkedFile } from './paths.mjs';
 import { readFilm, readShots, sha256Buffer, readJsonFile, sha256File, sha256Json } from './film.mjs';
 import { readOrders } from './audit.mjs';
-import { mapPerformanceCuts } from './performance-plan.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { checkShotFields, mapPerformanceCuts } from './performance-plan.mjs';
 import { runFfmpegCommand, countPassthroughFrames } from './frames.mjs';
 import { withStorageLock } from './storage-preflight.mjs';
 import { decodeMix } from './accept.mjs';
@@ -36,25 +37,38 @@ function checkPlan(dir, plan) {
   const { timeline, receipts, fps, version, frames, usage } = plan;
   for (const file of ['film.json','shots.json','orders.jsonl']) checkedFile(dir, file);
   const board = readShots(dir);
-  assert(usage === 'candidate' && readFilm(dir).fps === fps && timeline.length === board.length, '用途、帧率或镜数不符');
+  checkShotFields('全片', { usage: usage === 'candidate', fps: readFilm(dir).fps === fps,
+    timeline: Array.isArray(timeline) && timeline.length === board.length });
   const ids = new Set();
+  const segments = new Set();
   let cursor = 0;
   for (const [i,s] of timeline.entries()) {
     const b = board[i];
-    assert(b.id === s.id && !ids.has(s.id) && b.version === version && s.version === version &&
-      s.fps === fps && s.start === cursor && Number.isSafeInteger(s.end) && s.end > cursor &&
-      b.segment === s.segment && Math.round(b.start_sec*fps) === cursor && Math.round(b.end_sec*fps) === s.end &&
-      s.dependsOn.every(id => ids.has(id)), '制作镜版本、依赖或时间线不符');
-    assert.deepEqual(s.beats,b.beats,'节拍已变更');
-    for (const key of ['lines','dependsOn']) if (b.performanceInput?.[key]) assert.deepEqual(s[key],b.performanceInput[key]);
-    if (s.lines) assert.deepEqual(s.lines.map(l => [l.id,l.speaker]),s.cues.map(c => [c.id,c.speaker]));
-    for (const cue of s.cues) assert(Number.isSafeInteger(cue.start) && Number.isSafeInteger(cue.end) &&
-      cue.start >= s.start && cue.start < cue.end && cue.end <= s.end, '整句时码越界');
+    checkShotFields(b.id, { id: b.id === s?.id && !ids.has(s.id) });
+    checkShotFields(b.id, {
+      version: b.version === version && s.version === version, fps: s.fps === fps,
+      start: s.start === cursor && Math.round(b.start_sec * fps) === cursor,
+      end: Number.isSafeInteger(s.end) && s.end > cursor && Math.round(b.end_sec * fps) === s.end,
+      segment: b.segment === s.segment && typeof s.segment === 'string' && /^[1-9]\d*$/.test(s.segment) &&
+        (!segments.has(s.segment) || timeline[i - 1].segment === s.segment),
+      dependsOn: Array.isArray(s.dependsOn) && s.dependsOn.every(id => ids.has(id)),
+      beats: isDeepStrictEqual(s.beats, b.beats), cues: Array.isArray(s.cues),
+    });
+    segments.add(s.segment);
+    for (const key of ['lines','dependsOn']) if (b.performanceInput?.[key])
+      checkShotFields(b.id, { [key]: isDeepStrictEqual(s[key], b.performanceInput[key]) });
+    if (s.lines) checkShotFields(b.id, { lines: Array.isArray(s.lines) && s.lines.length === s.cues.length &&
+      s.lines.every((l, j) => l && l.id === s.cues[j]?.id && l.speaker === s.cues[j]?.speaker) });
+    for (const cue of s.cues) checkShotFields(b.id, {
+      'cues.start': Number.isSafeInteger(cue?.start) && cue.start >= s.start,
+      'cues.end': Number.isSafeInteger(cue?.end) && cue.start < cue.end && cue.end <= s.end,
+    });
     cursor = s.end;
     ids.add(s.id);
   }
-  assert(cursor === frames && new Set(receipts.map(r => r.shot)).size === receipts.length &&
-    receipts.every(r => ids.has(r.shot) && r.usage === usage), '回执或全片范围错误');
+  checkShotFields(board.at(-1)?.id, { frames: cursor === frames,
+    receipts: Array.isArray(receipts) && new Set(receipts.map(r => r?.shot)).size === receipts.length &&
+      receipts.every(r => ids.has(r?.shot) && r.usage === usage) });
   return board;
 }
 
