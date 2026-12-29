@@ -104,10 +104,15 @@ function collect(dir, plan, board, rows) {
       );
       assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
       path = source(dir, file);
+      const expectedRenderRef = `render:${s.id}:v${s.version}`;
+      assert(
+        r.orderId == null || r.orderId === '' || r.orderId === expectedRenderRef,
+        '做法 C 本机渲染镜不应绑定外部视频订单号 ' + s.id,
+      );
       const cutReceipt = {
         ...r,
         sha256: file.sha256.toLowerCase(),
-        orderId: typeof r.orderId === 'string' && r.orderId.trim() ? r.orderId : `render:${s.id}:v${s.version}`,
+        orderId: expectedRenderRef,
       };
       cuts = mapPerformanceCuts(s, cutReceipt);
       const { frameCount, probe } = countPassthroughFrames(path);

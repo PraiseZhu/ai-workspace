@@ -241,7 +241,8 @@ test('SC3 四种本机渲染异常各自退出码 2 并指出镜号；A1 缺草�
     writeFileSync(abs, bytes);
     const res = runVs(['assemble', '--film', filmDir, '--board', boardDir, '--segment', '1', '--min-free-bytes', '1'], tmp.env);
     assert.equal(res.status, 2, res.stdout || res.stderr);
-    assert.match(res.stderr + res.stdout, /C1/);
+    assert.match(res.stderr + res.stdout, /指纹不符 C1/);
+    assert.doesNotMatch(res.stderr + res.stdout, /缺少本段草稿/);
   }
 
   // 2) 实测帧数与记录 frame_count 不符
@@ -256,7 +257,8 @@ test('SC3 四种本机渲染异常各自退出码 2 并指出镜号；A1 缺草�
     });
     const res = runVs(['assemble', '--film', filmDir, '--board', boardDir, '--segment', '1', '--min-free-bytes', '1'], tmp.env);
     assert.equal(res.status, 2, res.stdout || res.stderr);
-    assert.match(res.stderr + res.stdout, /C1/);
+    assert.match(res.stderr + res.stdout, /实测帧数与记录不符 C1/);
+    assert.doesNotMatch(res.stderr + res.stdout, /缺少本段草稿/);
   }
 
   // 3) 渲染记录版本低于镜头契约当前版本
@@ -269,7 +271,8 @@ test('SC3 四种本机渲染异常各自退出码 2 并指出镜号；A1 缺草�
     writeFileSync(join(filmDir, 'shots.json'), `${JSON.stringify(doc, null, 2)}\n`);
     const res = runVs(['assemble', '--film', filmDir, '--board', boardDir, '--segment', '1', '--min-free-bytes', '1'], tmp.env);
     assert.equal(res.status, 2, res.stdout || res.stderr);
-    assert.match(res.stderr + res.stdout, /C1/);
+    assert.match(res.stderr + res.stdout, /版本与镜头契约不一致 C1/);
+    assert.doesNotMatch(res.stderr + res.stdout, /缺少本段草稿/);
   }
 
   // 4) C1 没有渲染记录
@@ -281,7 +284,8 @@ test('SC3 四种本机渲染异常各自退出码 2 并指出镜号；A1 缺草�
     writeFileSync(join(filmDir, 'orders.jsonl'), `${filtered.map((r) => JSON.stringify(r)).join('\n')}\n`);
     const res = runVs(['assemble', '--film', filmDir, '--board', boardDir, '--segment', '1', '--min-free-bytes', '1'], tmp.env);
     assert.equal(res.status, 2, res.stdout || res.stderr);
-    assert.match(res.stderr + res.stdout, /C1/);
+    assert.match(res.stderr + res.stdout, /缺少本机渲染记录 C1/);
+    assert.doesNotMatch(res.stderr + res.stdout, /缺少本段草稿/);
   }
 
   // 5) A1 缺草稿时仍报「缺少本段草稿 A1」（即便账本中存在伪造的 A1 render 行也不能绕过）
@@ -458,6 +462,16 @@ test('候选粗剪按原顺序接纳做法 C 本机渲染镜并核对指纹、�
   assert.equal(out.frames, 72);
   assert.deepEqual(out.parts.map((p) => p.id), ['A1', 'C1', 'A2']);
 
+  // C1 误传外部视频订单号时拒绝，防止 EDL 错记来源
+  const badOrderPlan = {
+    ...plan,
+    receipts: plan.receipts.map((item) => (item.shot === 'C1' ? { ...item, orderId: 'o-A1' } : item)),
+  };
+  json('plan-bad-order.json', badOrderPlan);
+  const badOrderRes = runVs(['assemble', '--film', dir, '--candidate', 'plan-bad-order.json', '--min-free-bytes', '1', '--json'], tmp.env);
+  assert.notEqual(badOrderRes.status, 0);
+  assert.match(badOrderRes.stderr + badOrderRes.stdout, /C1/);
+
   // C1 渲染记录帧数不符时候选粗剪拒绝
   appendRenderRecord(dir, {
     shot: 'C1', version: 1, files: ['C1.mov'],
@@ -467,4 +481,50 @@ test('候选粗剪按原顺序接纳做法 C 本机渲染镜并核对指纹、�
   const badRes = runVs(['assemble', '--film', dir, '--candidate', 'plan.json', '--min-free-bytes', '1', '--json'], tmp.env);
   assert.notEqual(badRes.status, 0);
   assert.match(badRes.stderr + badRes.stdout, /C1/);
+});
+
+test('审测回归：混合段出卡后 C1 换版或渲染文件篡改，旧卡禁止登记通过和启动升档', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  for (const mode of ['bump_version', 'tamper_file']) {
+    const tmp = createTempEnv(`vs-seg-render-stale-${mode}-`);
+    t.after(tmp.cleanup);
+    const { filmDir, boardDir, signing, paths } = createSegmentFixture(tmp.root, tmp.env);
+    const runSigned = (args) => signing.runVs(args, signing.envVerify);
+
+    const p1Res = runVs(['assemble', '--film', filmDir, '--board', boardDir, '--segment', '1', '--min-free-bytes', '1'], signing.envVerify);
+    assert.equal(p1Res.status, 0, p1Res.stderr || p1Res.stdout);
+    const card1 = JSON.parse(p1Res.stdout);
+
+    if (mode === 'bump_version') {
+      const doc = JSON.parse(readFileSync(join(filmDir, 'shots.json'), 'utf8'));
+      doc.shots.find((s) => s.id === 'C1').version = 2;
+      writeFileSync(join(filmDir, 'shots.json'), `${JSON.stringify(doc, null, 2)}\n`);
+    } else {
+      const abs = join(filmDir, paths.c1Rel);
+      const bytes = readFileSync(abs);
+      bytes[bytes.length - 1] ^= 0xff;
+      writeFileSync(abs, bytes);
+    }
+
+    const beforeLedger = readFileSync(join(filmDir, 'orders.jsonl'), 'utf8');
+    const replyFile = join(tmp.root, 'reply.json');
+    writeFileSync(replyFile, JSON.stringify({
+      role: 'user', segment: '1', card: card1.card, message_id: `msg-${mode}`, decision: '通过',
+    }));
+    const rReply = runSigned(['order', 'reply', '--film', filmDir, '--reply', replyFile]);
+    assert.equal(rReply.status, 2, rReply.stdout || rReply.stderr);
+    assert.match(rReply.stderr + rReply.stdout, /C1/);
+    assert.equal(readFileSync(join(filmDir, 'orders.jsonl'), 'utf8'), beforeLedger);
+
+    // 即便旧卡已先登记通过，之后 C1 换版或文件被篡改，启动 A1 升档也必须拒绝
+    appendOrderRecord(filmDir, {
+      type: 'reply', card: card1.card, segment: '1', drafts: card1.drafts, renders: card1.renders,
+      decision: '通过', message_id: `pre-${mode}`, redo: [], created_at: new Date().toISOString(),
+    });
+    const beforeUp = readFileSync(join(filmDir, 'orders.jsonl'), 'utf8');
+    const rUp = runSigned(['order', 'upgrade', '--film', filmDir, '--draft', 'draft-A1', '--order', `up-${mode}`, '--min-free-bytes', '1']);
+    assert.equal(rUp.status, 2, rUp.stdout || rUp.stderr);
+    assert.match(rUp.stderr + rUp.stdout, /C1/);
+    assert.equal(readFileSync(join(filmDir, 'orders.jsonl'), 'utf8'), beforeUp);
+  }
 });

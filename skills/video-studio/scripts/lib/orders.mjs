@@ -30,7 +30,7 @@ import {
   toPosixRel,
 } from './film.mjs';
 import { countPassthroughFrames, runFfmpegCommand } from './frames.mjs';
-import { EXIT_CODES, VsError } from './paths.mjs';
+import { EXIT_CODES, VsError, checkedFile } from './paths.mjs';
 import {
   acquireStorageReservation,
   markOrderReservationRecorded,
@@ -1378,20 +1378,43 @@ function isFullRenderRow(row, shot) {
   );
 }
 
-function latestRender(rows, ref) {
+function latestRender(dir, rows, shotsById, ref) {
   requireOrder(ref && typeof ref === 'object' && typeof ref.shot === 'string' && ref.shot.trim(), '渲染记录引用无效');
   const shot = ref.shot.trim();
   const latest = rows.findLast(r => isFullRenderRow(r, shot));
-  const file = Array.isArray(latest?.files) ? latest.files[0] : null;
+  const file = Array.isArray(latest?.files) && latest.files.length === 1 ? latest.files[0] : null;
   requireOrder(
     latest &&
     file &&
-    typeof file.sha256 === 'string' &&
+    typeof file.path === 'string' && file.path.trim() &&
+    typeof file.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(file.sha256) &&
     file.sha256.toLowerCase() === String(ref.sha256 || '').toLowerCase() &&
     (ref.version === undefined || Number(latest.version) === Number(ref.version)) &&
     (ref.frame_count === undefined || Number(latest.frame_count) === Number(ref.frame_count)),
     '本机渲染记录不存在或已替换 ' + shot,
   );
+  const contractShot = shotsById.get(shot);
+  if (contractShot) {
+    requireOrder(
+      String(contractShot.mode || '').trim().toUpperCase() === 'C',
+      '镜头契约已不再是做法 C ' + shot,
+    );
+    const expectedVersion =
+      contractShot.version === undefined || contractShot.version === null
+        ? 1
+        : Number(contractShot.version);
+    requireOrder(
+      Number.isSafeInteger(expectedVersion) && expectedVersion > 0 && Number(latest.version) === expectedVersion,
+      '本机渲染记录版本与镜头契约不一致 ' + shot,
+    );
+  }
+  const absPath = checkedFile(dir, file.path, { optional: true });
+  requireOrder(existsSync(absPath), '本机渲染产物不存在 ' + shot);
+  requireOrder(sha256File(absPath) === file.sha256.toLowerCase(), '本机渲染产物指纹不符 ' + shot);
+  const expectedFrames = Number(latest.frame_count);
+  requireOrder(Number.isSafeInteger(expectedFrames) && expectedFrames > 0, '本机渲染记录缺少有效帧数 ' + shot);
+  const { frameCount } = countPassthroughFrames(absPath);
+  requireOrder(frameCount === expectedFrames, '本机渲染实测帧数与记录不符 ' + shot);
   return latest;
 }
 
@@ -3337,9 +3360,10 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       }
       const draftList = Array.isArray(card.drafts) ? card.drafts : [];
       const renderList = Array.isArray(card.renders) ? card.renders : [];
+      const shotsById = renderList.length ? loadShotsMapIfPresent(dir) : new Map();
       const shots = card.legacy
         ? card.shots
-        : [...draftList.map(id => latestDraft(rows, id).shot), ...renderList.map(ref => latestRender(rows, ref).shot)];
+        : [...draftList.map(id => latestDraft(rows, id).shot), ...renderList.map(ref => latestRender(dir, rows, shotsById, ref).shot)];
       const redo = reply.redo ?? [];
       requireOrder(Array.isArray(redo) && (reply.decision === '通过' ? !redo.length :
         reply.decision === '要改' && redo.length && redo.every(id => shots.includes(id))), '需明确通过或点名本段镜头');
@@ -3418,7 +3442,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     if (binding) checkLegacySlots(dir, upgrades, source, binding.platform, opts);
     else {
       for (const id of card.drafts ?? []) latestDraft(rows, id);
-      for (const ref of card.renders ?? []) latestRender(rows, ref);
+      for (const ref of card.renders ?? []) latestRender(dir, rows, shotsById, ref);
     }
     assertScopeCovered(dir, opts);
     assertOrderBudgetAndModel(dir, {
