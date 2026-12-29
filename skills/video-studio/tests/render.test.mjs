@@ -21,6 +21,7 @@ import {
   findProcessesUsing,
   frameFileName,
   parseFramesArg,
+  publishRenderFile,
   renderTmpPaths,
   resolveRenderPlan,
   resolveServedFile,
@@ -33,6 +34,7 @@ import {
   normalizeChromeVersion,
   sceneSourceSha256,
 } from '../scripts/lib/render-record.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
 import { readOrders } from '../scripts/lib/orders.mjs';
 import { FIXTURES_DIR, SKILL_ROOT, createTempEnv, runVs } from './fixtures/helpers.mjs';
 
@@ -662,4 +664,21 @@ test('SC3 场景加载后主线程卡死：仍在超时内退出码 2、报 READ
   } finally {
     tmp.cleanup();
   }
+});
+
+test('SC4 同版渲染遇到不同指纹退出码 2，保留原件，相同内容可复用', t => {
+  const tmp = createTempEnv('vs-render-publish-');
+  t.after(tmp.cleanup);
+  const dest = join(tmp.root, 'R01-render.mov');
+  const staged = join(tmp.root, 'new.mov');
+  writeFileSync(staged, 'original');
+  publishRenderFile(staged, dest);
+  const before = sha256File(dest);
+  writeFileSync(staged, 'changed');
+  assert.throws(() => publishRenderFile(staged, dest),
+    e => e.exitCode === 2 && e.ruleCode === 'RENDER_CONFLICT');
+  assert.equal(sha256File(dest), before);
+  writeFileSync(staged, 'original');
+  publishRenderFile(staged, dest);
+  assert.equal(sha256File(dest), before);
 });

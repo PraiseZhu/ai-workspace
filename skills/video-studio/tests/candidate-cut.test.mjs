@@ -135,3 +135,18 @@ test('60 fps 的两秒候选不能把十秒混音截短后报完整', t => {
     }
   }
 });
+
+test('候选计划与制作镜段号不一致时退出 2 并定位镜号', t => {
+  const { root, env, cleanup } = createTempEnv();
+  t.after(cleanup);
+  const save = (file, value) => writeFileSync(join(root, file), JSON.stringify(value));
+  const shot = { id: 'S07', version: 1, segment: '1', start_sec: 0, end_sec: 1 };
+  save('film.json', { fps: 24 });
+  save('shots.json', [shot]);
+  writeFileSync(join(root, 'orders.jsonl'), '');
+  save('plan.json', { usage: 'candidate', width: 160, height: 90, fps: 24, version: 1, frames: 24, receipts: [],
+    timeline: [{ ...shot, segment: '2', fps: 24, start: 0, end: 24, dependsOn: [], cues: [] }] });
+  const result = runVs(['assemble', '--film', root, '--candidate', 'plan.json', '--min-free-bytes', '1', '--json'], env);
+  assert.equal(result.status, 2, result.stderr + result.stdout);
+  assert.match(result.stderr + result.stdout, /S07.*segment/);
+});

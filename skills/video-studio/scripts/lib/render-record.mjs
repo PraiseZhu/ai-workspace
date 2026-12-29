@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { sha256File, toPosixRel } from './film.mjs';
+import { buildShotContract } from './contract.mjs';
 import { appendOrderRecord } from './orders.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
@@ -69,6 +70,7 @@ export function buildRenderRecord(filmDir, {
   version = 1,
   files,
   sceneSha256,
+  contractSha256,
   chromeVersion,
   threeVersion,
   frameCount,
@@ -112,6 +114,8 @@ export function buildRenderRecord(filmDir, {
     preview: Boolean(preview),
     files: fileEntries,
     scene_sha256: sceneSha256,
+    scene_present: existsSync(join(dir, 'shots', shot, 'scene')),
+    contract_sha256: contractSha256 ?? buildShotContract(dir, shot).contract_sha256,
     chrome_version: chromeVersion,
     three_version: threeVersion,
     frame_count: frameCount ?? null,

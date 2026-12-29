@@ -813,6 +813,34 @@ function pilotGate(readPilot, context) {
   return verdict;
 }
 
+function videoInstructions(body, ref) {
+  const sections = splitSections(body);
+  const scope = toScope(sectionText(sections, '范围'), ref);
+  const codes = new Set(scope.map(path => /^films\/([\w-]+)\/shots\/[^/]+\/\*\*$/.exec(path)?.[1]));
+  if (codes.size !== 1 || codes.has(undefined)) reject('视频段范围须为同一片子的镜号目录，请主控核对');
+  const [code] = codes;
+  const { sc, manual } = toScList(sectionText(sections, '验收标准'), ref);
+  const criterion = [...sc, ...manual].find(item => item.id === 'SC1')?.text ?? '';
+  let workflow;
+  if (criterion.startsWith('SC1 480P 草稿')) workflow = '先做 480P，主控取得本段确认后才升档';
+  else if (criterion.startsWith('SC1 核对当前版本本机渲染记录')) workflow = '只做本机渲染、双路验片和分段预览，取得本段确认';
+  else reject('无法从视频段 SC1 判定制作方式，请主控核对');
+
+  // 沿用对账工具的登记根目录，只认 film.json 明示的代号，不按文件夹名推断。
+  const { discoverFilms } = requireFromHere('../../video-studio/scripts/vs-reconcile.mjs');
+  const { expandHome } = requireFromHere('../../video-studio/scripts/lib/paths.mjs');
+  const roots = (process.env.VIDEO_STUDIO_FILMS_ROOT ?? '').split(',').map(s => s.trim()).filter(Boolean);
+  let matches;
+  try {
+    const dirs = new Set(discoverFilms(roots.map(root => expandHome(root))));
+    matches = [...dirs].filter(dir => JSON.parse(readFileSync(join(dir, 'film.json'), 'utf8')).codename === code);
+  } catch {
+    reject('无法读取片子登记，请主控核对片子根目录与 film.json');
+  }
+  if (matches.length !== 1) reject(`片子 ${code} 的登记匹配到 ${matches.length} 个目录，请主控核对后再派发`);
+  return `${workflow}。制作和验收运行 vs.mjs 一律用 --film 指向片子工作目录 ${JSON.stringify(matches[0])}。私有仓工作树只提交本段镜号目录，共享账本和素材清单由主控串行汇入`;
+}
+
 export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDigest, failure, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
   if (gateway !== undefined || routeIndex !== undefined) reject('--gateway / --route-index 已删除，选路与备选由 Cindy 智能路由处理');
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id（get_current_session_id 的 session_id），当前：${lead}`);
@@ -936,7 +964,7 @@ export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDiges
     request: {
       title,
       message: execKind === '视频'
-        ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，先做 480P，主控取得本段确认后才升档。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。\n${AGY_RULE_HINT}`
+        ? `视频分段制作 ${ref}，总单 ${rootRef}，主控 ${lead}。读子单和 film-roll、video-studio。一段一会话一 PR，${videoInstructions(issue.body, ref)}。新片验片交 video-qc-b，旧片按原阵容。已有 PR：${openPr ?? '无'}。\n${AGY_RULE_HINT}`
         : toOwnerMessage({ ref, title: issue.title, url: issue.html_url ?? null, lead: replyTo, parent, openPr, urgent, userWords, charter, card, early: upstreams, reviewRequired: candidate?.review_required,
         choiceScope: fresh && !video && knowledge?.newTask !== false && hasChoiceScope(issue.body),
         summary: packet?.text ?? productSummary(card, repoDir, issue, ref, openPr ? prs[0].author ?? null : issue.user?.login),

@@ -2182,13 +2182,74 @@ test('主控必须有绑定当前会话的完整来源和强度，不能沿用�
   ]) assert.throws(() => briefOf(parentFixture(), { leadDigest }), /主控/);
 });
 
-test('视频四段可并行，等待确认保留会话并释放名额，普通单不可改派视频', () => {
+function segmentBody(id, criterion = '480P 草稿随本段预览卡获确认后升 1080P') {
+  return childBody({ scope: ['- `films/sample/shots/S' + id + '/**`：制作记录'],
+    scs: ['- [ ] SC1 ' + criterion + '。验证：github-live'] })
+    .replace('并行组', '执行类型 视频 · 并行组');
+}
+
+function registerSample(t) {
+  const {dir} = writeFixture({});
+  const film = join(dir, '工作 目录');
+  mkdirSync(film);
+  writeFileSync(join(film, 'film.json'), JSON.stringify({codename:'sample'}));
+  const before = process.env.VIDEO_STUDIO_FILMS_ROOT;
+  process.env.VIDEO_STUDIO_FILMS_ROOT = dir;
+  t.after(() => {
+    if (before === undefined) delete process.env.VIDEO_STUDIO_FILMS_ROOT;
+    else process.env.VIDEO_STUDIO_FILMS_ROOT = before;
+  });
+  return film;
+}
+
+test('视频 brief 按 SC1 区分制作流程，缺登记或同名多份不发请求', t => {
+  const film = registerSample(t);
+  const run = (criterion, roots = process.env.VIDEO_STUDIO_FILMS_ROOT) => {
+    const f = fixtureWithKind('视频');
+    const base = 'api repos/' + REPO + '/issues/';
+    f[base + '10'].body = '> 总 issue · 执行类型 视频';
+    const child = f[base + '11'];
+    child.body = segmentBody(11, criterion) + '\n## 真实环境\n\n涉及：私有仓和外部服务。\n';
+    child.created_at = '2026-12-29T00:00:00Z';
+    f[base + '10/sub_issues?per_page=100'] = [child];
+    const {repoDir, ghPath, headroomPath} = writeFixture(f);
+    return spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10),
+      '--lead', 'L', '--lead-digest', leadReceipt('L', 'codex', 'gpt-6.3-astra'), '--lead-device', M3_MAX,
+      '--repo-dir', repoDir, '--project', repoDir, '--gh-fixture', ghPath, '--headroom-fixture', headroomPath],
+    {encoding:'utf8', env:{...process.env, VIDEO_STUDIO_FILMS_ROOT:roots}});
+  };
+  const message = criterion => {
+    const r = run(criterion);
+    assert.equal(r.status, 0, r.stderr);
+    const text = JSON.parse(r.stdout).request.message;
+    assert.ok(text.includes(film));
+    assert.match(text, /vs\.mjs.*--film/);
+    assert.match(text, /私有仓工作树只提交本段镜号目录/);
+    return text;
+  };
+  const local = message('核对当前版本本机渲染记录、产物文件指纹和实测帧数');
+  assert.match(local, /本机渲染.*验片.*分段预览/);
+  assert.doesNotMatch(local, /480P|升档/);
+  assert.match(message(), /先做 480P.*本段确认后才升档/);
+  const other = join(process.env.VIDEO_STUDIO_FILMS_ROOT, 'other');
+  mkdirSync(other);
+  writeFileSync(join(other,'film.json'), JSON.stringify({codename:'sample'}));
+  for (const roots of ['', other, process.env.VIDEO_STUDIO_FILMS_ROOT]) {
+    const r = run(undefined, roots);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /登记.*主控/);
+  }
+});
+
+test('视频四段可并行，等待确认保留会话并释放名额，普通单不可改派视频', t => {
+  registerSample(t);
   const f = fixtureWithKind('视频');
   const base = 'api repos/' + REPO + '/issues/';
   f[base + '10'].body = '> 总 issue · 执行类型 视频 · 每段一单';
   const children = f[base + '10/sub_issues?per_page=100'];
   for (const c of children) {
-    c.body = f[base + '11'].body;
+    c.body = segmentBody(c.number);
     f[base + c.number].body = c.body;
   }
   f[commentsKey(10)] = [CHARTER_COMMENT({max_parallel:4})];
@@ -2238,11 +2299,12 @@ for (const malformed of ['总单冒充分段', '第二行隐藏视频']) {
   });
 }
 
-test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模派发', () => {
+test('视频段接手单个 PR，父单忽略大小写，Neon 主控不能同模派发', t => {
+  registerSample(t);
   const fixture = earlyFixture();
   fixture[commentsKey(11)] = [];
   const child = fixture['api repos/' + REPO + '/issues/11'];
-  child.body = childBody().replace('并行组', '执行类型 视频 · 并行组').replace(REPO, REPO.toUpperCase());
+  child.body = segmentBody(11).replace(REPO, REPO.toUpperCase());
   const run = ghFrom(fixture);
   const gh = Object.assign(args => run(args.map(arg => arg.replace(REPO.toUpperCase(), REPO))), run);
   const { repoDir } = writeFixture({});

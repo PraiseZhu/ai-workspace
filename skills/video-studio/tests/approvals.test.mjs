@@ -4,8 +4,9 @@ import { cpSync, linkSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, wri
 import { join } from 'node:path';
 import { createTempEnv, FIXTURES_DIR, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
+import { verifyGate } from '../scripts/lib/approvals.mjs';
 
-test('开拍后读写审批记录都拒绝链接和损坏的 JSONL', t => {
+function signedFilm(t) {
   const {root, env, cleanup} = createTempEnv();
   t.after(cleanup);
   const signing = createTestSigningEnv(root, env);
@@ -19,6 +20,22 @@ test('开拍后读写审批记录都拒绝链接和损坏的 JSONL', t => {
   const ok = r => { assert.equal(r.status,0,r.stdout+r.stderr); return JSON.parse(r.stdout); };
   const req = ok(run('gate','request','--gate','g0','--pack',pack,'--video-model','minimax-h3'));
   ok(signing.runVs(['gate','sign','--request',req.request_path,'--decision','pass','--words','同意开拍','--json'],signing.envSign));
+  return { root, dir, run, signing, pack };
+}
+
+test('非迁入片的签名覆盖文件变动仍返回原错误码和完整文案', t => {
+  const { dir, signing, pack } = signedFilm(t);
+  const verify = () => verifyGate(dir, 'g0', { env: signing.envVerify, pubPath: signing.pubPath });
+  assert.equal(verify().gate, 'g0');
+  writeSyntheticPng(join(pack, 'board.png'), 1920, 1080, 'changed');
+  assert.throws(verify, {
+    ruleCode: 'NOT_APPROVED',
+    message: '未通过批准校验（FINGERPRINT_MISMATCH）：签名覆盖的文件指纹不一致：review/pack/board.png',
+  });
+});
+
+test('开拍后读写审批记录都拒绝链接和损坏的 JSONL', t => {
+  const { root, dir, run } = signedFilm(t);
   const shots = join(dir,'shots.json');
   const data = JSON.parse(readFileSync(shots));
   data.shots[0].duration_sec += 1;
