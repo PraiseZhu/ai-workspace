@@ -5,7 +5,7 @@ import { runProgramQc } from '../lib/qc-program.mjs';
 
 export const summary = '逐帧程序检查与颗粒分数（输出 program.json，不跑母版和录屏）';
 export const usage =
-  'vs.mjs qc-program [--film <目录> --shot <镜头号>] [--video <原始片段>] [--image <关键帧>] [--attempt <N>] [--out <program.json>] [--cuts <帧号,…>] [--expected-events <JSON或文件>] [--expected-audio-onset <秒>] [--expected-frames <帧数>] [--thresholds <阈值.json>] [--json]';
+  'vs.mjs qc-program [--film <目录> --shot <镜头号>] [--video <原始片段>] [--endpoint first|last] [--image <关键帧>] [--attempt <N>] [--out <program.json>] [--cuts <帧号,…>] [--expected-events <JSON或文件>] [--expected-audio-onset <秒>] [--expected-frames <帧数>] [--thresholds <阈值.json>] [--json]';
 
 function assertNoEmptyValueFlags(flags, valueFlags) {
   for (const name of valueFlags) {
@@ -111,6 +111,7 @@ export async function run(argv, ctx = {}) {
     shotId: flags.shot,
     videoPath: flags.video,
     imagePath: flags.image,
+    endpoint: flags.endpoint,
     role: flags.role,
     attempt,
     outPath: flags.out,

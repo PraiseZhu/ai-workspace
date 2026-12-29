@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, extname, isAbsolute, sep, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildLineageIndex, readOrders } from './audit.mjs';
+import { VALID_LINEAGE_SOURCES, buildLineageIndex, readOrders } from './audit.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
 import {
@@ -935,11 +935,102 @@ export function evaluateRefStats(rgbStats, targetLuma, targetWarmthRb, refThresh
   };
 }
 
+export function checkEndpointOption(endpoint, kind) {
+  if (endpoint !== undefined && (kind !== 'keyframe' || !['first', 'last'].includes(endpoint))) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_ENDPOINT', '只有静帧可用 --endpoint first|last');
+  }
+}
+
+export function hasLastReference(shot) {
+  return shot?.frames === 'first_last' && Boolean(shot.targets?.last_image?.trim());
+}
+
+// 同一指纹的收取、导入记录都要核对。后来的改名不能抹掉原槽位。
+export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, ordering = false }) {
+  const byId = new Map(orders.filter(r => r?.type === 'order').map(r => [r.order_id, r]));
+  const signals = new Set();
+  const mismatch = () => {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '静帧端点、镜号或下单槽位不一致');
+  };
+  function signal(value) {
+    if (value === 'first' || value === 'last') signals.add(value);
+  }
+  function filename(path) {
+    if (path) signal(basename(path, extname(path)));
+  }
+  signal(endpoint);
+  for (const input of inputs) {
+    filename(input.file);
+    for (const row of orders) {
+      if (!VALID_LINEAGE_SOURCES.includes(row?.source)) continue;
+      for (const file of row.files ?? [row]) {
+        if (!input.sha256 || file?.sha256?.toLowerCase() !== input.sha256) continue;
+        const order = row.order_id && byId.get(row.order_id);
+        for (const entry of [order, row, file]) {
+          if (entry?.shot && entry.shot !== shotId) mismatch();
+          signal(entry?.slot);
+        }
+        filename(file.path);
+      }
+    }
+  }
+  if (!ordering && !dual && signals.has('last')) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'NO_LAST_REFERENCE', '镜头未配置尾帧参考');
+  }
+  if (signals.size > 1) mismatch();
+  if (!signals.size && dual) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_UNKNOWN', '双端静帧来源不明，请指定 --endpoint');
+  }
+  return signals.has('last') ? 'last' : 'first';
+}
+
+export function frameReference(dir, shot, endpoint, { optional = false } = {}) {
+  const source = shot?.targets?.[endpoint === 'last' ? 'last_image' : 'hero_image'];
+  const reject = () => {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'REFERENCE_SHA_MISMATCH', '契约参考图或分镜定稿清单无法核验');
+  };
+  if (!source || !dir) return optional ? null : reject();
+  const root = realpathSync(dir);
+  function verify(path) {
+    const rel = relative(root, realpathSync(path));
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep) || !statSync(path).isFile()) reject();
+    return sha256File(path);
+  }
+  try {
+    const image = resolve(dir, source);
+    const approved = join(dirname(dirname(image)), 'approved.json');
+    const migration = join(dir, 'legacy-migration.json');
+    let pinned;
+    if (lstatSync(migration, { throwIfNoEntry:false })) {
+      verify(migration);
+      const marker = JSON.parse(readFileSync(migration, 'utf8'));
+      const revision = marker.revisions?.findLast(r => r.sources?.board);
+      pinned = (revision ?? marker).sources?.board?.approved_sha256;
+    }
+    const signed = basename(dirname(image)) === 'board' && lstatSync(approved, { throwIfNoEntry:false });
+    if (optional && !signed && !pinned && !lstatSync(image, { throwIfNoEntry:false })) return null;
+    const ref = { endpoint, source, sha256:verify(image) };
+    if (signed || pinned) {
+      ref.approved_file = relative(dir, approved).split(sep).join('/');
+      ref.approved_sha256 = verify(approved);
+      if (pinned && pinned !== ref.approved_sha256) reject();
+      const data = JSON.parse(readFileSync(approved, 'utf8')).frames.data;
+      const images = data.find(row => row.id === (shot.id ?? shot.shot))?.images;
+      const entry = images?.find(img => resolve(dirname(image), img.file) === image);
+      if (!entry || (entry.sha256 ?? entry.sha) !== ref.sha256) reject();
+    }
+    return ref;
+  } catch {
+    reject();
+  }
+}
+
 export function runProgramQc({
   filmDir,
   shotId,
   videoPath,
   imagePath,
+  endpoint,
   role,
   attempt,
   outPath,
@@ -952,6 +1043,7 @@ export function runProgramQc({
   env = process.env,
   configPath,
 } = {}) {
+  checkEndpointOption(endpoint, imagePath && !videoPath ? 'keyframe' : 'video');
   if (!videoPath && !imagePath) {
     throw new VsError(
       EXIT_CODES.ERROR,
@@ -995,16 +1087,37 @@ export function runProgramQc({
   let refWarmth = targetWarmthRb;
   // 参考帧现算的冷暖是比值口径
   let refWarmthUnit = targetWarmthRb !== null ? targetWarmthUnit : 'ratio';
-  if ((refLuma === null || refWarmth === null) && filmDir && shot?.targets?.hero_image) {
-    const heroAbs = resolve(filmDir, shot.targets.hero_image);
-    if (existsSync(heroAbs)) {
-      const heroRgb = decodeImageRgb(heroAbs, { width: thresholds?.decode?.width ?? 160 });
-      const heroStats = computeRgbStatsFromBuffer(heroRgb.buffer, 1);
-      if (refLuma === null) refLuma = heroStats.avg_luma;
-      if (refWarmth === null) {
-        refWarmth = heroStats.warmth_rb;
+  const dual = hasLastReference(shot);
+  const binding = {};
+  const measure = ref => {
+    const decoded = decodeImageRgb(resolve(filmDir, ref.source), { width: thresholds?.decode?.width ?? 160 });
+    return computeRgbStatsFromBuffer(decoded.buffer, 1);
+  };
+  let range;
+  if (!videoPath) {
+    binding.endpoint = resolveFrameEndpoint({
+      orders: filmDir ? readOrders(filmDir) : [], shotId, endpoint, dual,
+      inputs: [{ file:imagePath, sha256:existsSync(imagePath) ? sha256File(imagePath) : null }],
+    });
+    const ref = frameReference(filmDir, shot, binding.endpoint, { optional:!dual });
+    if (ref) binding.reference = ref;
+    if (ref && (binding.endpoint === 'last' || refLuma === null || refWarmth === null)) {
+      const stats = measure(ref);
+      if (binding.endpoint === 'last' || refLuma === null) refLuma = stats.avg_luma;
+      if (binding.endpoint === 'last' || refWarmth === null) {
+        refWarmth = stats.warmth_rb;
         refWarmthUnit = 'ratio';
       }
+    }
+  } else if (dual && shot.targets.hero_image) {
+    binding.references = ['first', 'last'].map(side => frameReference(filmDir, shot, side));
+    range = binding.references.map(measure);
+  } else if (shot?.targets?.hero_image && (refLuma === null || refWarmth === null)) {
+    const ref = frameReference(filmDir, shot, 'first', { optional:true });
+    if (ref) {
+      const stats = measure(ref);
+      refLuma ??= stats.avg_luma;
+      refWarmth ??= stats.warmth_rb;
     }
   }
 
@@ -1262,9 +1375,20 @@ export function runProgramQc({
 
     // Video ref_stats
     const vidRgbStats = computeRgbStatsFromBuffer(decoded.buffer, decoded.frameCount);
+    if (range) {
+      // 对每项取区间内最近值，沿用原容差和出题逻辑。
+      const nearest = key => {
+        const values = range.map(stats => stats[key]);
+        return Math.max(Math.min(...values), Math.min(vidRgbStats[key], Math.max(...values)));
+      };
+      refLuma = nearest('avg_luma');
+      refWarmth = nearest('warmth_rb');
+      refWarmthUnit = 'ratio';
+    }
     const refEval = evaluateRefStats(vidRgbStats, refLuma, refWarmth, thresholds.ref_stats, {
       targetWarmthUnit: refWarmthUnit,
     });
+    if (range) Object.assign(refEval, { mode:'dual_endpoint_range', references:binding.references });
     checks.ref_stats = markCalibration('ref_stats', refEval);
     visionQuestions.push(...refEval.vision_questions);
   }
@@ -1329,7 +1453,7 @@ export function runProgramQc({
       const refEval = evaluateRefStats(imgStats, refLuma, refWarmth, thresholds.ref_stats, {
         targetWarmthUnit: refWarmthUnit,
       });
-      checks.ref_stats = markCalibration('ref_stats', refEval);
+      checks.ref_stats = markCalibration('ref_stats', { ...refEval, ...binding });
       visionQuestions.push(...refEval.vision_questions);
     }
   } else {
@@ -1385,6 +1509,7 @@ export function runProgramQc({
     kind,
     contract_sha256: contract?.contract_sha256 || null,
     input: inputInfo,
+    ...binding,
     ...(endpoints && { endpoints }),
     calibration: anyUncalibrated ? 'uncalibrated' : 'calibrated',
     uncalibrated: anyUncalibrated,
