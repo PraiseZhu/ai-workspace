@@ -860,7 +860,19 @@ export function assembleFilm({
   }
 }
 
-// 分段预览只从当前草稿回执取片，按已定分镜顺序拼接。
+// 分段预览按已定分镜顺序拼接：视频镜取当前草稿回执，做法 C 本机渲染镜取当前版本最新有效 render 记录。
+function isFullRenderRecord(row, shot) {
+  return Boolean(
+    row &&
+    row.type === 'render' &&
+    row.shot === shot &&
+    !row.preview &&
+    row.step !== 'render_preview' &&
+    (row.step === undefined || row.step === 'render') &&
+    (row.source === undefined || row.source === 'render'),
+  );
+}
+
 export async function previewSegment(dir, board, segment, { storage = null } = {}) {
   return withStorageReservationAsync(
     dir,
@@ -891,40 +903,103 @@ async function previewSegmentBody(dir, board, segment) {
   const approved = readJsonFile(join(board, 'approved.json'));
   const group = approved.segments.data[Number(segment) - 1];
   requirePreview(group && /^[1-9]\d*$/.test(segment), '分段编号无效');
+  const shotsById = new Map();
+  const shotsPath = checkedFile(dir, 'shots.json', { optional: true });
+  if (existsSync(shotsPath)) {
+    for (const item of readShots(dir)) {
+      if (item && typeof item.id === 'string') shotsById.set(item.id, item);
+    }
+  }
   const rows = readOrders(dir);
   const images = [];
   const drafts = [];
+  const renders = [];
   const inputs = [];
   const filters = [];
   let size;
   for (const shot of group.ids) {
-    const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
-    requirePreview(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
-    const receipt = rows.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim' && r.order_id === draft.order_id)
-      ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
-    const file = receipt?.files?.[0];
-    const path = checkedFile(dir, file?.path);
-    requirePreview(sha256File(path) === file.sha256, '草稿未收取或已变更');
+    const contractShot = shotsById.get(shot);
+    const isModeC = String(contractShot?.mode || '').trim().toUpperCase() === 'C';
+    let path;
+    let videoInfo;
+    if (isModeC) {
+      const expectedVersion =
+        contractShot.version === undefined || contractShot.version === null
+          ? 1
+          : Number(contractShot.version);
+      requirePreview(
+        Number.isSafeInteger(expectedVersion) && expectedVersion > 0,
+        '镜头契约版本无效 ' + shot,
+      );
+      const latestRender = rows.findLast(r => isFullRenderRecord(r, shot));
+      requirePreview(Boolean(latestRender), '缺少本机渲染记录 ' + shot);
+      const recVersion = Number(latestRender.version);
+      requirePreview(
+        Number.isSafeInteger(recVersion) && recVersion === expectedVersion,
+        `本机渲染记录版本与镜头契约不一致 ${shot}（记录 v${latestRender.version}，契约 v${expectedVersion}）`,
+      );
+      const file = Array.isArray(latestRender.files) && latestRender.files.length === 1
+        ? latestRender.files[0]
+        : null;
+      requirePreview(
+        Boolean(file && typeof file.path === 'string' && file.path.trim() &&
+          typeof file.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(file.sha256)),
+        '本机渲染记录缺少有效产物 ' + shot,
+      );
+      path = checkedFile(dir, file.path, { optional: true });
+      requirePreview(existsSync(path), '本机渲染产物不存在 ' + shot);
+      const expectedSha = file.sha256.toLowerCase();
+      requirePreview(sha256File(path) === expectedSha, '本机渲染产物指纹不符 ' + shot);
+      const expectedFrames = Number(latestRender.frame_count);
+      requirePreview(
+        Number.isSafeInteger(expectedFrames) && expectedFrames > 0,
+        '本机渲染记录缺少有效帧数 ' + shot,
+      );
+      const { frameCount, probe } = countPassthroughFrames(path);
+      requirePreview(
+        frameCount === expectedFrames,
+        `本机渲染实测帧数与记录不符 ${shot}（实测 ${frameCount}，记录 ${expectedFrames}）`,
+      );
+      videoInfo = probe?.video;
+      requirePreview(videoInfo?.display_width && videoInfo.display_height, '本机渲染产物缺视频轨 ' + shot);
+      renders.push({
+        shot,
+        version: expectedVersion,
+        path: file.path,
+        sha256: expectedSha,
+        frame_count: expectedFrames,
+        ...(typeof latestRender.rendered_at === 'string' ? { rendered_at: latestRender.rendered_at } : {}),
+      });
+    } else {
+      const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
+      requirePreview(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
+      const receipt = rows.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim' && r.order_id === draft.order_id)
+        ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
+      const file = receipt?.files?.[0];
+      path = checkedFile(dir, file?.path);
+      requirePreview(sha256File(path) === file.sha256, '草稿未收取或已变更');
+      drafts.push(draft.order_id);
+    }
     if (!size) {
-      const { video } = probeMedia(path);
+      const video = videoInfo ?? probeMedia(path).video;
       requirePreview(video?.display_width && video.display_height, '草稿缺视频轨');
       size = [video.display_width, video.display_height].map(n => Math.ceil(n / 2) * 2);
     }
     inputs.push('-i', path);
-    const index = drafts.length;
+    const index = filters.length;
     // 按显示比例（含像素宽高比）缩放，转为方形像素后再补边。
     const [w, h] = size;
     const width = `max(2,round(min(${w},${h}*dar)/2)*2)`;
     const height = `max(2,round(min(${h},${w}/dar)/2)*2)`;
     filters.push(`[${index}:v:0]setpts=PTS-STARTPTS,scale='${width}':'${height}',setsar=1,` +
-      `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black[v${index}]`);
-    drafts.push(draft.order_id);
+      `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p[v${index}]`);
     const frame = approved.frames.data.find(f => f.id === shot);
     images.push(...frame.images);
   }
+  requirePreview(filters.length > 0, '分段缺少镜头');
   const card = randomBytes(16).toString('hex');
   const video = checkedFile(dir, 'preview-' + card + '.mp4', { optional: true });
-  const concat = drafts.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + drafts.length + ':v=1:a=0[out]';
+  const concat = filters.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + filters.length + ':v=1:a=0[out]';
   // 编码和复制都可能先写出半个文件再失败。只把校验过的文件发布到片子目录。
   const staging = mkdtempSync(join(dir, '.preview-'));
   const created = [];
@@ -932,7 +1007,9 @@ async function previewSegmentBody(dir, board, segment) {
     const stagedVideo = join(staging, basename(video));
     runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
       '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',stagedVideo]);
-    const preview = {type:'preview', card, segment, drafts, video:basename(video), sha256:sha256File(stagedVideo),
+    const preview = {type:'preview', card, segment, drafts,
+      ...(renders.length ? { renders } : {}),
+      video:basename(video), sha256:sha256File(stagedVideo),
       images:images.map((image, index) => {
         const source = checkedFile(join(board, 'board'), image.file);
         const file = 'preview-' + card + '-' + index + extname(image.file);

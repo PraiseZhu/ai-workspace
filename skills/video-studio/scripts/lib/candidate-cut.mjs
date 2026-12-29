@@ -16,8 +16,20 @@ const samples = (frame, fps) => Math.round(frame * 48000 / fps);
 
 function source(dir, file) {
   const path = checkedFile(dir, file.path);
-  assert.equal(sha256File(path), file.sha256, '素材摘要已变化');
+  assert.equal(sha256File(path), String(file.sha256 || '').toLowerCase(), '素材摘要已变化');
   return path;
+}
+
+function isFullRenderRow(row, shot) {
+  return Boolean(
+    row &&
+    row.type === 'render' &&
+    row.shot === shot &&
+    !row.preview &&
+    row.step !== 'render_preview' &&
+    (row.step === undefined || row.step === 'render') &&
+    (row.source === undefined || row.source === 'render'),
+  );
 }
 
 function checkPlan(dir, plan) {
@@ -52,23 +64,76 @@ function collect(dir, plan, board, rows) {
   for (const r of plan.receipts) {
     const i = plan.timeline.findIndex(s => s.id === r.shot);
     const s = plan.timeline[i];
-    const order = rows.findLast(o => o.type === 'order' && o.shot === s.id && o.phase === 'draft' && o.step === 'video');
-    assert(order && order.order_id === r.orderId && order.segment === s.segment && order.version === s.version &&
-      rows.filter(o => o.type === 'order' && o.order_id === r.orderId).length === 1, '缺当前分段的同版草稿订单');
-    const records = rows.slice(rows.indexOf(order)+1).filter(o => o.order_id === r.orderId);
-    const received = records.findLast(o => o.type === 'collect' || o.type === 'trim');
-    const file = received?.files?.[0];
-    assert(records.some(o => o.type === 'collect'), '缺收取记录');
-    assert(file && file.sha256 === r.sha256 && !records.some(o => o.type === 'fail'), '缺实收来源或订单失败');
-    const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment);
-    if (r.card != null) assert(card && card.card === r.card && card.drafts.includes(r.orderId) &&
-      rows.indexOf(card) > rows.indexOf(received) && source(dir,{path:card.video,sha256:card.sha256}), '段卡已过期');
-    const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment && o.drafts?.includes(r.orderId));
-    assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
-    const path = source(dir,file);
-    const cuts = mapPerformanceCuts(s,r);
-    const { frameCount, probe } = countPassthroughFrames(path);
-    assert(frameCount === r.frames && probe.video.fps === plan.fps, '实收帧数或帧率不符');
+    const isModeC = String(board[i]?.mode || '').trim().toUpperCase() === 'C';
+    let file;
+    let path;
+    let cuts;
+    if (isModeC) {
+      const renderRec = rows.findLast(o => isFullRenderRow(o, s.id));
+      assert(renderRec, '缺少本机渲染记录 ' + s.id);
+      assert(
+        Number.isSafeInteger(Number(renderRec.version)) && Number(renderRec.version) === s.version,
+        '本机渲染记录版本与镜头契约不一致 ' + s.id,
+      );
+      file = Array.isArray(renderRec.files) && renderRec.files.length === 1 ? renderRec.files[0] : null;
+      assert(
+        file && typeof file.path === 'string' && typeof file.sha256 === 'string' &&
+          file.sha256.toLowerCase() === String(r.sha256 || '').toLowerCase(),
+        '本机渲染产物指纹不符 ' + s.id,
+      );
+      const expectedFrames = Number(renderRec.frame_count);
+      assert(Number.isSafeInteger(expectedFrames) && expectedFrames > 0, '本机渲染记录缺少有效帧数 ' + s.id);
+      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment);
+      if (r.card != null) {
+        assert(
+          card &&
+          card.card === r.card &&
+          Array.isArray(card.renders) &&
+          card.renders.some(item => item?.shot === s.id && String(item.sha256 || '').toLowerCase() === file.sha256.toLowerCase()) &&
+          rows.indexOf(card) > rows.indexOf(renderRec) &&
+          source(dir, { path: card.video, sha256: card.sha256 }),
+          '段卡已过期',
+        );
+      }
+      const reply = rows.findLast(o =>
+        o.type === 'reply' &&
+        o.segment === s.segment &&
+        (Array.isArray(o.renders)
+          ? o.renders.some(item => item?.shot === s.id && String(item.sha256 || '').toLowerCase() === file.sha256.toLowerCase())
+          : Boolean(card && o.card === card.card && rows.indexOf(card) > rows.indexOf(renderRec))),
+      );
+      assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
+      path = source(dir, file);
+      const cutReceipt = {
+        ...r,
+        sha256: file.sha256.toLowerCase(),
+        orderId: typeof r.orderId === 'string' && r.orderId.trim() ? r.orderId : `render:${s.id}:v${s.version}`,
+      };
+      cuts = mapPerformanceCuts(s, cutReceipt);
+      const { frameCount, probe } = countPassthroughFrames(path);
+      assert(
+        frameCount === expectedFrames && frameCount === r.frames && probe.video.fps === plan.fps,
+        '本机渲染实测帧数或帧率不符 ' + s.id,
+      );
+    } else {
+      const order = rows.findLast(o => o.type === 'order' && o.shot === s.id && o.phase === 'draft' && o.step === 'video');
+      assert(order && order.order_id === r.orderId && order.segment === s.segment && order.version === s.version &&
+        rows.filter(o => o.type === 'order' && o.order_id === r.orderId).length === 1, '缺当前分段的同版草稿订单');
+      const records = rows.slice(rows.indexOf(order)+1).filter(o => o.order_id === r.orderId);
+      const received = records.findLast(o => o.type === 'collect' || o.type === 'trim');
+      file = received?.files?.[0];
+      assert(records.some(o => o.type === 'collect'), '缺收取记录');
+      assert(file && file.sha256 === r.sha256 && !records.some(o => o.type === 'fail'), '缺实收来源或订单失败');
+      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment);
+      if (r.card != null) assert(card && card.card === r.card && card.drafts.includes(r.orderId) &&
+        rows.indexOf(card) > rows.indexOf(received) && source(dir,{path:card.video,sha256:card.sha256}), '段卡已过期');
+      const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment && o.drafts?.includes(r.orderId));
+      assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
+      path = source(dir,file);
+      cuts = mapPerformanceCuts(s,r);
+      const { frameCount, probe } = countPassthroughFrames(path);
+      assert(frameCount === r.frames && probe.video.fps === plan.fps, '实收帧数或帧率不符');
+    }
     if (!['still','black'].includes(board[i].kind)) {
       const hashes = ff('-i',path,'-map','0:v:0','-vf','scale=64:36','-f','framemd5','-').stdout
         .split('\n').filter(l => /^0,/.test(l)).map(l => l.split(',').at(-1));
