@@ -4,7 +4,7 @@
 
 ## 目标
 
-按定稿 {{revision}} 制作 {{duration}} 秒视频，交付到 {{destination}}。
+按定稿 {{revision}} 制作 {{durationText}}，交付到 {{destination}}。
 
 ## 背景与证据
 

@@ -2,7 +2,7 @@
 
 ## 目标
 
-按 {{revision}} 制作 {{segment}} 段，时间范围 {{interval}}。
+按 {{revision}} 制作 {{segment}} 段，时间范围 {{interval}}。制作和验收运行 vs.mjs 时一律用 --film 指向片子工作目录。共享订单账本和素材清单只经 vs.mjs 追加写入，由主控串行汇入。
 
 ## 原因
 
@@ -10,9 +10,7 @@
 
 ## 范围（可改）
 
-- `films/{{code}}/shots/{{segment}}/**`：制作记录
-- `films/{{code}}/orders.jsonl`：订单账本
-- `assets.json`：媒体清单
+{{shotScope}}
 
 ## 不做
 

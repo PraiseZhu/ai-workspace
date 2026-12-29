@@ -997,6 +997,7 @@ export function check(input, options = {}) {
     code: input.code,
     revision: basename(input.board),
     segments: board.segments.data,
+    ...(board.tail_card?.data ? { tailCard: board.tail_card.data } : {}),
     ...(input.film !== undefined && input.film !== null ? { film: input.film } : {}),
     ...(verifiedCommand ? {
       command: {
@@ -1055,9 +1056,13 @@ export function render(plan, parent, numbers = []) {
   return renderPrepared({...plan, bodies:segmentTemplates(plan.segments, shots)}, parent, numbers);
 }
 
-function renderPrepared({repo, code, revision, segments, bodies}, parent, numbers = []) {
+function renderPrepared({repo, code, revision, segments, bodies, tailCard}, parent, numbers = []) {
+  const story = segments.at(-1).end_sec;
+  const durationText = tailCard
+    ? `视频，剧情 ${story} 秒、尾卡 ${tailCard.duration_sec} 秒、含尾合计 ${tailCard.end_sec} 秒`
+    : `${story} 秒视频`;
   const fields = {repo, code, revision, parent, priority:'P2', reason:'开拍', destination:'当前用户设备',
-    references: code + '/' + revision, duration: segments.at(-1).end_sec};
+    references: code + '/' + revision, durationText};
   const template = name => readFileSync(new URL('../../video-studio/templates/task/film-' + name + '.md', import.meta.url), 'utf8');
   const fill = (body, extra) => body.replace(/{{(\w+)}}/g, (_, k) => {
     const v = {...fields, ...extra}[k];
@@ -1067,6 +1072,7 @@ function renderPrepared({repo, code, revision, segments, bodies}, parent, number
   const rows = numbers.map((n, i) => '| #' + n + ' | 第 ' + (i+1) + ' 段 | ' + repo + ' | A | 无 |');
   const root = fill(template('parent').replace(/^\| #{{segmentIssue}}.*\n\| #{{cutIssue}}.*$/m, rows.join('\n')));
   const children = parent ? segments.map((s, i) => fill(bodies[i], {
+    shotScope: s.ids.map(id => '- `films/' + code + '/shots/' + id + '/**`：制作记录').join('\n'),
     segment: String(i+1), interval: s.start_sec + '–' + s.end_sec + ' 秒，镜头 ' + s.ids.join('、'),
   })) : [];
   return { root: root + '\n## 授权单\n\n{"entries":[],"admin":false,"changeCI":false,"revoked":false}\n', children };
