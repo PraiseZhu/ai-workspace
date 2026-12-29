@@ -272,8 +272,9 @@ test('开拍拒绝路径穿越、软链、空白确认、无效比例与仓库�
 });
 
 import { fileURLToPath } from 'node:url';
-import { check } from '../scripts/roll.mjs';
-import { adoptProject } from '../../video-studio/scripts/lib/film.mjs';
+import { chmodSync, lstatSync } from 'node:fs';
+import { check, preflight } from '../scripts/roll.mjs';
+import { adoptProject, recordPause } from '../../video-studio/scripts/lib/film.mjs';
 
 const ROLL_CLI = fileURLToPath(new URL('../scripts/roll.mjs', import.meta.url));
 
@@ -401,4 +402,340 @@ test('SC4 roll check 接受迁入版分镜和已有片子目录；触发词「�
   assert.match(staleMarkerCli.stderr, /迁入标记无效|指纹/);
   writeFileSync(markerPath, origMarker);
   assert.equal(runCli(validInput).status, 0);
+});
+
+function snapshotTree(rootDir) {
+  const entries = [];
+  const walk = (dir, prefix = '') => {
+    for (const name of readdirSync(dir).sort()) {
+      const full = join(dir, name);
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        entries.push([rel, 'symlink', null]);
+      } else if (st.isDirectory()) {
+        entries.push([rel, 'dir', null]);
+        walk(full, rel);
+      } else {
+        entries.push([rel, 'file', sha256File(full)]);
+      }
+    }
+  };
+  walk(rootDir);
+  return entries;
+}
+
+function makeGhTrap(rootDir) {
+  const binDir = join(rootDir, '.fake-bin');
+  const logFile = join(rootDir, '.gh-calls.log');
+  mkdirSync(binDir, { recursive: true });
+  const ghPath = join(binDir, 'gh');
+  writeFileSync(ghPath, `#!/bin/sh\necho "$@" >> "${logFile}"\nexit 99\n`, 'utf8');
+  chmodSync(ghPath, 0o755);
+  return {
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH || ''}` },
+    calls: () => (fs.existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).length : 0),
+  };
+}
+
+function runPreflightCli(rootDir, payload, env) {
+  const file = join(rootDir, `preflight-${Math.random().toString(36).slice(2)}.json`);
+  writeFileSync(file, JSON.stringify(payload), 'utf8');
+  return spawnSync(process.execPath, [ROLL_CLI, 'preflight', file], { encoding: 'utf8', env });
+}
+
+test('preflight SC1 全部齐备且 text 为空时退出码 0、ready 为 true、全项 confirmed，同一夹具 check 仍退出码 2 并报仅明确的开拍指令可开单', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const metaDir = mkdtempSync(resolve('_tmp', 'roll-preflight-meta-'));
+  t.after(() => rmSync(metaDir, { recursive: true, force: true }));
+  const ghTrap = makeGhTrap(metaDir);
+  const emptyTextInput = { ...input, text: '' };
+
+  const before = snapshotTree(dir);
+  const cli = runPreflightCli(metaDir, emptyTextInput, ghTrap.env);
+  assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+  const report = JSON.parse(cli.stdout);
+  assert.equal(report.ready, true);
+  assert.ok(Array.isArray(report.items) && report.items.length > 0);
+  for (const label of ['故事脚本', '台词', '关键分镜', '分段表', '角色图', '道具图', '场景图', '规格', '动态试片', '意图核对', '暂停范围']) {
+    const item = report.items.find((x) => x.label === label);
+    assert.ok(item, `缺少预检项：${label}`);
+    assert.equal(item.state, 'confirmed', `${label} 应为 confirmed，实际 ${JSON.stringify(item)}`);
+    assert.equal(typeof item.detail, 'string');
+  }
+  assert.equal(report.items.every((x) => x.state === 'confirmed'), true);
+  assert.deepEqual(snapshotTree(dir), before);
+  assert.equal(ghTrap.calls(), 0);
+
+  // 同一夹具 check 仍抛 exitCode=2 且报「仅明确的开拍指令可开单」
+  assert.throws(
+    () => check(emptyTextInput),
+    (err) => err.exitCode === 2 && err.message === '仅明确的开拍指令可开单',
+  );
+
+  // 启用新模型缺试片时动态试片为 missing、ready 为 false；补齐非空试片后恢复 confirmed
+  const needSample = preflight({ ...emptyTextInput, newModel: true });
+  assert.equal(needSample.ready, false);
+  assert.equal(needSample.items.find((x) => x.label === '动态试片')?.state, 'missing');
+  const sampleFile = join(metaDir, 'sample.mp4');
+  writeFileSync(sampleFile, 'demo-sample');
+  const withSample = preflight({ ...emptyTextInput, newModel: true, sample: sampleFile });
+  assert.equal(withSample.ready, true);
+  assert.equal(withSample.items.find((x) => x.label === '动态试片')?.state, 'confirmed');
+});
+
+test('preflight SC2 旧片待转档、设定为候选或缺少本人回复、规格缺 aspect，前后目录逐文件 SHA-256 不变且 gh 调用 0 次', { skip: noVideo }, (t) => {
+  mkdirSync('_tmp', { recursive: true });
+  const root = mkdtempSync(resolve('_tmp', 'roll-preflight-legacy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ghTrap = makeGhTrap(root);
+
+  const filmDir = join(root, 'legacy-film');
+  mkdirSync(filmDir, { recursive: true });
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify({
+    schema: 1,
+    title: 'Legacy Preflight Demo',
+    codename: 'legacy-preflight',
+    duration_sec: 10,
+    aspect: '16:9',
+    fps: 24,
+    resolution: '1920x1080',
+    egress_allowlist: [{ pattern: 'refs/photos/**', services: ['mivo'] }],
+    status: 'active',
+  }, null, 2));
+  adoptProject({ projectDir: filmDir, legacyMigrate: true });
+
+  // 意图核对 g0 通过
+  writeFileSync(join(filmDir, 'note.txt'), 'intent evidence');
+  recordIntent(filmDir, 'add', { id: 'i1', quote: '保留原景别', message: 'm1' });
+  recordIntent(filmDir, 'answer', { id: 'i1', status: '已做', evidence: 'note.txt' });
+
+  // 分镜目录缺 approved.json
+  const boardDir = join(filmDir, 'board', 'v1');
+  mkdirSync(boardDir, { recursive: true });
+
+  // 角色为候选（phase: '候选'）；道具已定稿但缺本人回复；场景完整已定稿
+  const charDir = join(filmDir, 'cast', '角色');
+  mkdirSync(charDir, { recursive: true });
+  writeFileSync(join(charDir, 'manifest.json'), JSON.stringify({
+    kind: '角色',
+    phase: '候选',
+    labels: [],
+    images: [],
+  }));
+
+  const propsDir = join(filmDir, 'cast', '道具');
+  mkdirSync(propsDir, { recursive: true });
+  writeFileSync(join(propsDir, 'asset.png'), 'demo-props');
+  const propsSha = hash('demo-props');
+  writeFileSync(join(propsDir, 'manifest.json'), JSON.stringify({
+    kind: '道具',
+    phase: '已定稿',
+    labels: ['主视图'],
+    acceptance: { reply: '   ', sha: propsSha },
+    preview: { file: 'asset.png' },
+    images: [{ file: 'asset.png', sha: propsSha }],
+  }));
+
+  const sceneDir = join(filmDir, 'cast', '场景');
+  mkdirSync(sceneDir, { recursive: true });
+  writeFileSync(join(sceneDir, 'asset.png'), 'demo-scene');
+  const sceneSha = hash('demo-scene');
+  writeFileSync(join(sceneDir, 'manifest.json'), JSON.stringify({
+    kind: '场景',
+    phase: '已定稿',
+    labels: ['全景'],
+    acceptance: { reply: '通过', sha: sceneSha },
+    preview: { file: 'asset.png' },
+    images: [{ file: 'asset.png', sha: sceneSha }],
+  }));
+
+  const payload = {
+    text: '',
+    repo: 'demo/legacy-film',
+    film: filmDir,
+    board: boardDir,
+    code: 'legacy-preflight',
+    spec: { model: 'minimax-h3', aspect: '' },
+    newModel: false,
+    newStyle: false,
+    character: charDir,
+    props: propsDir,
+    scene: sceneDir,
+  };
+
+  const before = snapshotTree(filmDir);
+  const cli = runPreflightCli(root, payload, ghTrap.env);
+  assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+  const report = JSON.parse(cli.stdout);
+  assert.equal(report.ready, false);
+  for (const label of ['故事脚本', '台词', '关键分镜', '分段表']) {
+    assert.equal(report.items.find((x) => x.label === label)?.state, 'convert', `${label} 应为 convert`);
+  }
+  assert.equal(report.items.find((x) => x.label === '角色图')?.state, 'need_user');
+  assert.equal(report.items.find((x) => x.label === '道具图')?.state, 'need_user');
+  assert.equal(report.items.find((x) => x.label === '场景图')?.state, 'confirmed');
+  assert.equal(report.items.find((x) => x.label === '规格')?.state, 'missing');
+  assert.equal(report.items.find((x) => x.label === '意图核对')?.state, 'confirmed');
+  assert.equal(report.items.find((x) => x.label === '暂停范围')?.state, 'confirmed');
+  assert.deepEqual(snapshotTree(filmDir), before);
+  assert.equal(ghTrap.calls(), 0);
+
+  // 旧签字（acceptance.sha 与总图指纹不符）绝不能记成 confirmed
+  const staleScene = JSON.parse(readFileSync(join(sceneDir, 'manifest.json'), 'utf8'));
+  staleScene.acceptance.sha = '0'.repeat(64);
+  writeFileSync(join(sceneDir, 'manifest.json'), JSON.stringify(staleScene));
+  const staleReport = preflight(payload);
+  assert.equal(staleReport.items.find((x) => x.label === '场景图')?.state, 'missing');
+
+  // 迁入标记损坏时，缺 approved.json 不能记成 convert，必须记为 missing
+  const markerPath = join(filmDir, 'legacy-migration.json');
+  const origMarker = readFileSync(markerPath);
+  const brokenMarker = JSON.parse(origMarker.toString('utf8'));
+  brokenMarker.film_sha256 = '0'.repeat(64);
+  writeFileSync(markerPath, JSON.stringify(brokenMarker));
+  const brokenReport = preflight(payload);
+  for (const label of ['故事脚本', '台词', '关键分镜', '分段表']) {
+    assert.equal(brokenReport.items.find((x) => x.label === label)?.state, 'missing');
+  }
+  writeFileSync(markerPath, origMarker);
+});
+
+test('preflight SC3 整片暂停记 need_user，仅恢复开拍前记 confirmed 并注明正式下单待开拍后完整恢复', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const metaDir = mkdtempSync(resolve('_tmp', 'roll-preflight-pause-'));
+  t.after(() => rmSync(metaDir, { recursive: true, force: true }));
+  const ghTrap = makeGhTrap(metaDir);
+
+  writeFileSync(join(dir, 'film.json'), JSON.stringify({
+    schema: 1,
+    title: 'Pause Demo',
+    codename: input.code,
+    duration_sec: 10,
+    aspect: '1:1',
+    fps: 24,
+    resolution: '64x64',
+    egress_allowlist: [{ pattern: 'refs/photos/**', services: ['mivo'] }],
+    status: 'active',
+  }, null, 2));
+
+  const payload = { ...input, text: '', film: dir };
+
+  // 1) 整片暂停 -> need_user, ready: false
+  recordPause(dir, 'pause', { by: 'lead', quote: '先暂停' }, Date.parse('2026-12-29T01:00:00Z'));
+  const beforePaused = snapshotTree(dir);
+  const pausedCli = runPreflightCli(metaDir, payload, ghTrap.env);
+  assert.equal(pausedCli.status, 0, pausedCli.stderr + pausedCli.stdout);
+  const paused = JSON.parse(pausedCli.stdout);
+  assert.equal(paused.ready, false);
+  assert.equal(paused.items.find((x) => x.label === '暂停范围')?.state, 'need_user');
+  assert.deepEqual(snapshotTree(dir), beforePaused);
+  assert.equal(ghTrap.calls(), 0);
+
+  // 2) pause 后有 resume --scope preproduction -> confirmed 且 detail 含「正式下单待开拍后完整恢复」
+  recordPause(dir, 'resume', { by: 'lead', quote: '开拍前继续', scope: 'preproduction' }, Date.parse('2026-12-29T02:00:00Z'));
+  const beforePre = snapshotTree(dir);
+  const preCli = runPreflightCli(metaDir, payload, ghTrap.env);
+  assert.equal(preCli.status, 0, preCli.stderr + preCli.stdout);
+  const preResumed = JSON.parse(preCli.stdout);
+  assert.equal(preResumed.ready, true);
+  const prePauseItem = preResumed.items.find((x) => x.label === '暂停范围');
+  assert.equal(prePauseItem?.state, 'confirmed');
+  assert.match(prePauseItem?.detail ?? '', /正式下单待开拍后完整恢复/);
+  assert.deepEqual(snapshotTree(dir), beforePre);
+  assert.equal(ghTrap.calls(), 0);
+
+  // 3) 完整恢复 -> confirmed 且不再带开拍前限定说明
+  recordPause(dir, 'resume', { by: 'lead', quote: '完整恢复' }, Date.parse('2026-12-29T03:00:00Z'));
+  const fullResumed = preflight(payload);
+  assert.equal(fullResumed.ready, true);
+  const fullPauseItem = fullResumed.items.find((x) => x.label === '暂停范围');
+  assert.equal(fullPauseItem?.state, 'confirmed');
+  assert.doesNotMatch(fullPauseItem?.detail ?? '', /正式下单待开拍后完整恢复/);
+});
+
+test('preflight SC4 同一夹具 check 与 open 输出与改前逐字相同', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const before = snapshotTree(dir);
+  const pre = preflight({ ...input, text: '' });
+  assert.equal(pre.ready, true);
+  assert.deepEqual(snapshotTree(dir), before);
+
+  const expectedSegments = JSON.parse(readFileSync(join(input.board, 'approved.json'), 'utf8')).segments.data;
+  const checkOut = check(input);
+  assert.equal(
+    JSON.stringify(checkOut),
+    JSON.stringify({ code: 'long-demo-name', revision: 'v1', segments: expectedSegments }),
+  );
+
+  let nextNum = 10;
+  const openOut = open(input, (path, data, mode) => {
+    if (!data) return mode === 'pages' ? [[]] : { private: true, full_name: input.repo };
+    const n = nextNum++;
+    return { number: n, id: n * 100 };
+  });
+  assert.equal(
+    JSON.stringify(openOut),
+    JSON.stringify({ message: '批准执行 demo/film#10', children: [11] }),
+  );
+});
+
+test('preflight 回归：推导目录损坏迁入标记阻断 ready、非法路径不抛 ENOTDIR、候选图缺损记 missing', { skip: noVideo }, (t) => {
+  const { input, dir } = fixture(t);
+  const metaDir = mkdtempSync(resolve('_tmp', 'roll-preflight-reg-'));
+  t.after(() => rmSync(metaDir, { recursive: true, force: true }));
+  const ghTrap = makeGhTrap(metaDir);
+
+  // 1) 省略 film 时推导目录中损坏的 legacy-migration.json 也必须阻断 ready
+  writeFileSync(join(dir, 'legacy-migration.json'), '{bad');
+  const inferredBroken = preflight({ ...input, text: '' });
+  assert.equal(inferredBroken.ready, false);
+  assert.equal(inferredBroken.items.find((x) => x.label === '片子目录')?.state, 'missing');
+  rmSync(join(dir, 'legacy-migration.json'));
+
+  // 2) film/board 为普通文件路径或含空字节时，CLI 仍退出 0 并输出完整 JSON（不抛 ENOTDIR/ERR_INVALID_ARG_VALUE）
+  const plainFile = join(dir, 'not-a-dir.txt');
+  writeFileSync(plainFile, 'hello');
+  for (const badInput of [
+    { ...input, text: '', film: plainFile },
+    { ...input, text: '', board: join(plainFile, 'v1') },
+    { ...input, text: '', board: 'v1\0bad' },
+  ]) {
+    const cli = runPreflightCli(metaDir, badInput, ghTrap.env);
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    const out = JSON.parse(cli.stdout);
+    assert.equal(out.ready, false);
+    assert.ok(out.counts.missing > 0);
+  }
+  assert.equal(ghTrap.calls(), 0);
+
+  // 3) 非定稿设定声明了 candidates[].file/sha 时：素材完好记 need_user，缺失或指纹不符记 missing
+  const candManifest = join(input.character, 'manifest.json');
+  const validSha = hash('demo');
+  writeFileSync(candManifest, JSON.stringify({
+    kind: '角色',
+    phase: '挑旧图',
+    labels: [],
+    images: [],
+    candidates: [{ file: 'asset', sha: validSha, label: '正面' }],
+  }));
+  assert.equal(preflight({ ...input, text: '' }).items.find((x) => x.label === '角色图')?.state, 'need_user');
+
+  writeFileSync(candManifest, JSON.stringify({
+    kind: '角色',
+    phase: '挑旧图',
+    labels: [],
+    images: [],
+    candidates: [{ file: 'absent.png', sha: validSha, label: '正面' }],
+  }));
+  assert.equal(preflight({ ...input, text: '' }).items.find((x) => x.label === '角色图')?.state, 'missing');
+
+  writeFileSync(candManifest, JSON.stringify({
+    kind: '角色',
+    phase: '挑旧图',
+    labels: [],
+    images: [],
+    candidates: [{ file: 'asset', sha: hash('tampered'), label: '正面' }],
+  }));
+  assert.equal(preflight({ ...input, text: '' }).items.find((x) => x.label === '角色图')?.state, 'missing');
 });
