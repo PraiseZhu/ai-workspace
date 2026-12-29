@@ -107,6 +107,17 @@ function legacyFilm(t, name) {
     props: writeCast(filmDir, '道具', { reply: '  ' }),
     scene: writeCast(filmDir, '场景', { reply: '  ' }),
   };
+  const board = join(filmDir, 'board', 'v1');
+  const input = { text: '', repo: 'demo/replay-film', film: filmDir, board, code: 'replay-demo',
+    spec: { model: 'sample', aspect: '16:9' }, newModel: false, newStyle: false, ...cast };
+  return { root, filmDir, board, input, trap: makeGhTrap(root) };
+}
+
+const missingMedia = ['ffmpeg', 'ffprobe'].filter(tool =>
+  spawnSync(tool, ['-version']).error?.code === 'ENOENT');
+const mediaTest = { skip: missingMedia.length ? `缺 ${missingMedia.join('、')}，须在有工具的环境补跑` : false };
+
+function makeMigration(root) {
   const media = join(root, 'media');
   mkdirSync(media);
   const img1 = join(media, 'a.png'); const img2 = join(media, 'b.png'); const movie = join(media, 'rough.mp4');
@@ -144,18 +155,16 @@ function legacyFilm(t, name) {
   };
   const migrateFile = join(root, 'migrate.json');
   writeFileSync(migrateFile, JSON.stringify(migrate, null, 2));
-  const board = join(filmDir, 'board', 'v1');
-  const input = { text: '', repo: 'demo/replay-film', film: filmDir, board, code: 'replay-demo',
-    spec: { model: 'sample', aspect: '16:9' }, newModel: false, newStyle: false, ...cast };
-  return { root, filmDir, board, migrateFile, input, trap: makeGhTrap(root) };
+  return migrateFile;
 }
 
 const runJson = (args, opts = {}) => spawnSync(process.execPath, args, { encoding: 'utf8', ...opts });
 const writeJson = (dir, name, data) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(data)); return f; };
 function migrateAndConfirm(f) {
-  const dry = runJson([BOARD_CLI, 'migrate', '--dry-run', f.board, f.migrateFile], { env: f.trap.env });
+  const migrateFile = makeMigration(f.root);
+  const dry = runJson([BOARD_CLI, 'migrate', '--dry-run', f.board, migrateFile], { env: f.trap.env });
   assert.equal(dry.status, 0, dry.stderr);
-  const real = runJson([BOARD_CLI, 'migrate', f.board, f.migrateFile], { env: f.trap.env });
+  const real = runJson([BOARD_CLI, 'migrate', f.board, migrateFile], { env: f.trap.env });
   assert.equal(real.status, 0, real.stderr);
   assert.equal(f.trap.calls(), 0);
   // 补齐本人选择（合成）
@@ -165,7 +174,7 @@ function migrateAndConfirm(f) {
 
 const DUE = '2026-12-29T12:00:00Z';
 
-test('同一旧片从预检、到期对账、转档开拍到完成后停止叫醒', (t) => {
+test('同一旧片从预检、到期对账、转档开拍到完成后停止叫醒', async (t) => {
   // SC1 预检不写入，记录下一步后到期一次
   const chain = legacyFilm(t, 'chain');
   const { trap } = chain;
@@ -203,13 +212,23 @@ test('同一旧片从预检、到期对账、转档开拍到完成后停止叫�
   assert.equal(due[0].target, 'sess-lead');
   assert.equal(due[0].role, 'director');
   assert.deepEqual(due[0].details.receipts, ['card-final-v1']);
-  // SC2 保留预览切点及独立尾卡，拒绝非开拍指令
-  const m = migrateAndConfirm(chain);
-  assert.equal(m.real.summary.segments.length, 3);
-  assert.ok(m.real.summary.tail_card);
-  assert.deepEqual(m.real.summary.segments.map(s => [s.scene, s.start_sec, s.end_sec]),
-    [['A', 0, 10], ['A', 10, 16], ['B', 16, 26]]);
-  assert.equal(m.real.summary.tail_card.frames, 48);
+  await t.test('按对应表转档并保留独立尾卡，只创建一组单据', mediaTest, () => {
+    const m = migrateAndConfirm(chain);
+    assert.equal(m.real.summary.segments.length, 3);
+    assert.ok(m.real.summary.tail_card);
+    assert.deepEqual(m.real.summary.segments.map(s => [s.scene, s.start_sec, s.end_sec]),
+      [['A', 0, 10], ['A', 10, 16], ['B', 16, 26]]);
+    assert.equal(m.real.summary.tail_card.frames, 48);
+    const ok = runJson([ROLL_CLI, 'check', writeJson(chain.root, 'ok.json', { ...chain.input, text: '开拍' })], { env: trap.env });
+    assert.equal(ok.status, 0, ok.stderr);
+    const checked = JSON.parse(ok.stdout);
+    assert.equal(checked.segments.length, 3);
+    assert.equal(trap.calls(), 0);
+    const g = mockGh(chain.input.repo);
+    open({ ...chain.input, text: '开拍' }, g.gh);
+    assert.equal(g.stats.createIssue, 1 + checked.segments.length, '一张总单 + 每段一张子单');
+  });
+
   for (const text of ['开工', '可以开拍了吗']) {
     const r = runJson([ROLL_CLI, 'check', writeJson(chain.root, 'neg.json', { ...chain.input, text })], { env: trap.env });
     assert.equal(r.status, 2, text);
@@ -217,14 +236,6 @@ test('同一旧片从预检、到期对账、转档开拍到完成后停止叫�
     assert.throws(() => open({ ...chain.input, text }, g.gh));
     assert.equal(g.stats.calls, 0, text + ' open 外部调用应为 0');
   }
-  const ok = runJson([ROLL_CLI, 'check', writeJson(chain.root, 'ok.json', { ...chain.input, text: '开拍' })], { env: trap.env });
-  assert.equal(ok.status, 0, ok.stderr);
-  const checked = JSON.parse(ok.stdout);
-  assert.equal(checked.segments.length, 3);
-  assert.equal(trap.calls(), 0);
-  const g = mockGh(chain.input.repo);
-  open({ ...chain.input, text: '开拍' }, g.gh);
-  assert.equal(g.stats.createIssue, 1 + checked.segments.length, '一张总单 + 每段一张子单');
   // SC3 主控归档只上报一次，回执不重发
   const py = `
 import importlib.util, json, os, sys, subprocess
@@ -272,7 +283,7 @@ print(json.dumps({"archived": archived, "active": active, "after_done": after_do
   assert.equal(out.after_done.length, 0, 'next done 后不再叫醒');
 });
 
-test('SC5 合成整句肯定开拍：缺材料中止 → 补齐同一原消息接续只建一组；重复交付零新建；各类非开拍不启动', (t) => {
+test('SC5 合成整句肯定开拍：缺材料中止 → 补齐同一原消息接续只建一组；重复交付零新建；各类非开拍不启动', mediaTest, (t) => {
   const f = legacyFilm(t, 'sc5');
   migrateAndConfirm(f);
   writeCast(f.filmDir, '道具', { phase: '候选' }); // 材料不齐
