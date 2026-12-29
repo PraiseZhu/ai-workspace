@@ -831,3 +831,36 @@ test('迁入边界回归', { skip: !media }, async (t) => {
     reject({ ...base, tailCard: { ...tail, file, sha256: sha256File(file) } }, /有效图片/);
   });
 });
+
+test('尾卡从实际末段终点计时，干跑、写入和复查一致', { skip: !media }, async (t) => {
+  const root = makeTemp(t);
+  const assets = makeMediaAssets(root);
+  const cases = [
+    ['50 帧向下取整', { frames: 50, fps: 24, start_sec: 40.002 }, 42.085],
+    ['非整数帧率', { frames: 48, fps: 23.976, start_sec: 40.002 }, 42.004],
+    ['显式终点向上取整', { frames: 49, fps: 24, start_sec: 40.002, end_sec: 42.044 }, 42.044],
+    ['对应表缺省起点', { frames: 48, fps: 24 }, 42.002],
+    ['无表缺省起点', { frames: 48, fps: 24 }, 42.001, true],
+  ];
+  for (const [label, timing, expectedEnd, legacy] of cases) {
+    await t.test(label, () => {
+      const input = makeCrossSceneFixture(root, assets);
+      const start = legacy ? 40.001 : 40.002;
+      if (legacy) {
+        input.segments = input.segmentMap.flatMap(entry => entry.groups.map(group => ({ ...group, duration_sec: 10 })));
+        delete input.segmentMap;
+        input.segments.at(-1).end_sec = start;
+      } else {
+        input.segmentMap.at(-1).groups[0].end_sec = start;
+      }
+      input.tailCard = { file: assets.img1, sha256: sha256File(assets.img1), ...timing };
+      const dir = join(root, label, 'v1');
+      const dry = run('migrate', dir, input, { dryRun: true });
+      const written = run('migrate', dir, input);
+      assert.deepEqual(dry.summary, written.summary);
+      assert.equal(written.summary.tail_card.start_sec, start);
+      assert.equal(written.summary.tail_card.end_sec, expectedEnd);
+      assert.equal(run('check', dir).complete, true);
+    });
+  }
+});

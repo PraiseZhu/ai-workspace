@@ -338,29 +338,21 @@ function validateTailCardMeta(shots, segments, tailCard) {
     assert.equal(after, tailCard.after_shot, '品牌尾卡 after_shot 含首尾空格');
     assert.equal(after, lastShotId, `品牌尾卡只能放在最后一镜（${lastShotId}）之后，不能放在 ${after} 之后`);
   }
-  if (tailCard.start_sec !== undefined) {
-    assert(Number.isFinite(tailCard.start_sec) && tailCard.start_sec >= 0, '品牌尾卡起始时码无效');
-    assert(Math.abs(tailCard.start_sec * 1000 - storyMs) <= TIMECODE_TOLERANCE_MS,
-      `品牌尾卡只能在最后一镜之后（期望起始时码 ${storyMs / 1000} 秒，实际 ${tailCard.start_sec} 秒）`);
-  }
-  const startSec = tailCard.start_sec !== undefined ? tailCard.start_sec : storyMs / 1000;
+  // 先补齐时码再校验，干跑与落盘复查使用同一组值。尾卡时长从实际起点算。
+  const earliestStart = Math.max(storyMs / 1000, segments.at(-1).end_sec);
+  const startSec = tailCard.start_sec === undefined ? earliestStart : tailCard.start_sec;
+  assert(Number.isFinite(startSec) && startSec >= 0, '品牌尾卡起始时码无效');
+  assert(startSec >= earliestStart && startSec * 1000 - storyMs <= TIMECODE_TOLERANCE_MS,
+    '品牌尾卡只能在最后一镜之后，不得与末段重叠或偏离剧情终点超过 2 毫秒');
 
-  assert(startSec >= storyMs / 1000 && startSec >= segments.at(-1).end_sec,
-    '品牌尾卡只能在最后一镜之后，不得与末段重叠');
-  if (tailCard.duration_sec !== undefined) {
-    assert(Number.isFinite(tailCard.duration_sec) && tailCard.duration_sec > 0, '品牌尾卡时长无效');
-    assert(Math.abs(tailCard.duration_sec * 1000 - expectedMs) <= TIMECODE_TOLERANCE_MS,
-      `品牌尾卡帧数与时长不符：${tailCard.frames} 帧 @ ${tailCard.fps} fps 应为 ${Math.round(expectedMs) / 1000} 秒，声明 ${tailCard.duration_sec} 秒`);
-  }
-  if (tailCard.end_sec !== undefined) {
-    assert(Number.isFinite(tailCard.end_sec) && tailCard.end_sec > startSec, '品牌尾卡结束时码无效');
-    assert(Math.abs((tailCard.end_sec - startSec) * 1000 - expectedMs) <= TIMECODE_TOLERANCE_MS,
-      `品牌尾卡帧数与时长不符：起止时码差与 ${tailCard.frames} 帧 @ ${tailCard.fps} fps 不一致`);
-    assert(Math.abs(tailCard.end_sec * 1000 - (storyMs + expectedMs)) <= TIMECODE_TOLERANCE_MS,
-      '品牌尾卡结束时码与总时长不符');
-  }
-  const durationSec = tailCard.duration_sec !== undefined ? tailCard.duration_sec : Math.round(expectedMs) / 1000;
-  const endSec = tailCard.end_sec !== undefined ? tailCard.end_sec : Math.round(storyMs + expectedMs) / 1000;
+  const durationSec = tailCard.duration_sec === undefined ? Math.round(expectedMs) / 1000 : tailCard.duration_sec;
+  assert(Number.isFinite(durationSec) && durationSec > 0, '品牌尾卡时长无效');
+  assert(Math.abs(durationSec * 1000 - expectedMs) <= TIMECODE_TOLERANCE_MS,
+    `品牌尾卡帧数与时长不符：${tailCard.frames} 帧 @ ${tailCard.fps} fps 应为 ${Math.round(expectedMs) / 1000} 秒，声明 ${durationSec} 秒`);
+  const endSec = tailCard.end_sec === undefined ? Math.round(startSec * 1000 + expectedMs) / 1000 : tailCard.end_sec;
+  assert(Number.isFinite(endSec) && endSec > startSec, '品牌尾卡结束时码无效');
+  assert(Math.abs((endSec - startSec) * 1000 - expectedMs) <= TIMECODE_TOLERANCE_MS,
+    `品牌尾卡帧数与时长不符：起止时码差与 ${tailCard.frames} 帧 @ ${tailCard.fps} fps 不一致`);
   assert(Math.abs((endSec - startSec) * 1000 - durationSec * 1000) <= TIMECODE_TOLERANCE_MS, '品牌尾卡起止时码与时长不一致');
 
   const declaredSha = required(tailCard.sha256, '缺品牌尾卡 sha256');
