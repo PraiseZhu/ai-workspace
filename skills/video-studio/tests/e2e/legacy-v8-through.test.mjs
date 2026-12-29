@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   existsSync,
@@ -12,15 +12,15 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { buildLegacyV8Fixture, makeDecodableVideo } from '../fixtures/legacy-v8/build.mjs';
+import { buildLegacyV8Fixture } from '../fixtures/legacy-v8/build.mjs';
 import { diffSnapshots, runStep, snapshot } from '../fixtures/legacy-v8/harness.mjs';
 import { skipIfCiMissingFfmpeg } from '../fixtures/qc/make-fixtures.mjs';
 import { verifyGate } from '../../scripts/lib/approvals.mjs';
-import { readApprovedPreview } from '../../scripts/lib/accept.mjs';
+import { decodeMix, nextStudioVersion } from '../../scripts/lib/accept.mjs';
 import { buildShotContract } from '../../scripts/lib/contract.mjs';
-import { readFilm, readShots, sha256File } from '../../scripts/lib/film.mjs';
+import { readFilm, readShots, sha256File, sha256Json } from '../../scripts/lib/film.mjs';
+import { countPassthroughFrames } from '../../scripts/lib/frames.mjs';
 import { readOrders } from '../../scripts/lib/orders.mjs';
-import { mapPerformanceCuts } from '../../scripts/lib/performance-plan.mjs';
 import { publishRenderFile } from '../../scripts/lib/render.mjs';
 import { appendRenderRecord, sceneSourceSha256 } from '../../scripts/lib/render-record.mjs';
 import { SPLIT_FROM } from '../../../approve-exec/scripts/lib/split-check.mjs';
@@ -47,6 +47,10 @@ function writeJson(filePath, value) {
   mkdirSync(dirname(filePath), { recursive: true });
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
   return filePath;
+}
+
+function runFfmpeg(args) {
+  execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { stdio: 'pipe' });
 }
 
 function hashCoreFiles(filmDir) {
@@ -136,6 +140,7 @@ function buildLegacyMapInputs(fx, inputDir) {
         card: clipSha.slice(0, 12),
         cut_file: file.path,
         cut_sha256: file.sha256,
+        frame_count: isLocal ? render.frame_count : (receipt.actual_files?.[0]?.frames ?? 121),
         ...(isLocal
           ? { kind: 'local' }
           : {
@@ -183,6 +188,128 @@ function makePassReport(shot, attempt, kind, contractSha256, inputs) {
   };
 }
 
+function buildAudioTracks(filmDir, frames, fps) {
+  const durationSec = (frames / fps).toFixed(6);
+  const trackSpecs = [
+    ['dialogue', 440],
+    ['ambience', 520],
+    ['foley', 660],
+    ['music', 880],
+  ];
+  return trackSpecs.map(([kind, freq]) => {
+    const relPath = `audio/candidate-${kind}.wav`;
+    const absPath = join(filmDir, relPath);
+    mkdirSync(dirname(absPath), { recursive: true });
+    runFfmpeg([
+      '-f', 'lavfi',
+      '-i', `sine=frequency=${freq}:sample_rate=48000:duration=${durationSec}`,
+      '-ac', '2',
+      '-c:a', 'pcm_s16le',
+      absPath,
+    ]);
+    return { kind, path: relPath, sha256: sha256File(absPath) };
+  });
+}
+
+function runCrossReviewFlow(fx, { movieRel, usage, version, fps, storyFrames, approvedSha, rows, lines, cutSha }) {
+  const safeTag = `${usage}-${movieRel.replace(/[^a-z0-9]+/gi, '-')}`;
+  const planRel = `qc/cross-plan-${safeTag}.json`;
+  writeJson(join(fx.filmDir, planRel), {
+    movie: movieRel,
+    usage,
+    version,
+    fps,
+    rows,
+    approved: approvedSha,
+    cut: cutSha,
+    lines,
+  });
+
+  const packed = mustStep(fx, 'vs.mjs', [
+    'qc', 'pack',
+    '--film', fx.filmDir,
+    '--cross', planRel,
+    '--json',
+  ]).json;
+  assert.equal(packed.ok, true);
+  assert.equal(packed.original.picture, sha256File(join(fx.filmDir, movieRel)));
+
+  const firstPath = join(fx.filmDir, `qc/cross-first-${safeTag}.json`);
+  const firstPayload = {
+    key: packed.key,
+    listener: '独立首听员',
+    listened: true,
+    seenAnswer: false,
+    speed: 1,
+    words: '离线全片原速首看首听记录',
+    start: 0,
+    end: storyFrames,
+    lines: lines.map((line) => ({
+      key: packed.key,
+      original: packed.original,
+      listener: '独立首听员',
+      listened: true,
+      seenAnswer: false,
+      speed: 1,
+      start: line.start,
+      end: line.end,
+      frame: line.start,
+      speaker: line.speaker,
+      words: line.text,
+      attitude: '贴合情境',
+      accent: '吐字清晰',
+    })),
+  };
+  writeJson(firstPath, firstPayload);
+
+  const recorded = mustStep(fx, 'vs.mjs', [
+    'qc', 'record',
+    '--film', fx.filmDir,
+    '--cross', planRel,
+    '--vision', firstPath,
+    '--json',
+  ]).json;
+  assert.equal(recorded.ok, true);
+  assert.ok(recorded.samples.length >= 2);
+
+  const comparison = {
+    key: packed.key,
+    locked: recorded.locked,
+    reviewer: '独立对照员',
+    pending: [],
+    observations: recorded.windows.map((w) => ({
+      frame: w.frame,
+      subject: w.subject,
+      visible: true,
+      evidence: `离线帧 ${w.frame} 主体核对一致`,
+      state: w.state,
+    })),
+    seams: recorded.boundaries.map((frame) => ({
+      frame,
+      picture: '转场衔接自然',
+      sound: '台词与混音连续',
+      matches: true,
+    })),
+    lines: lines.map(() => ({ matches: true, basis: '台词与声线一致' })),
+  };
+  const compPath = join(fx.filmDir, `qc/cross-compare-${safeTag}.json`);
+  writeJson(compPath, comparison);
+
+  const report = mustStep(fx, 'vs.mjs', [
+    'qc', 'report',
+    '--film', fx.filmDir,
+    '--cross', planRel,
+    '--vision', compPath,
+    '--json',
+  ]).json;
+  assert.equal(report.ok, true, JSON.stringify(report.first || report));
+
+  return {
+    ref: { plan: planRel, comparison, digest: sha256Json(report) },
+    original: packed.original,
+  };
+}
+
 function withFixture(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -213,7 +340,9 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
   assert.deepEqual(marker.revisions.at(-1).previous_files, preRebaseHashes);
   assert.deepEqual(marker.revisions.at(-1).updated_files, hashCoreFiles(fx.filmDir));
 
-  const approved = readJson(join(fx.boardDir, 'approved.json'));
+  const approvedPath = join(fx.boardDir, 'approved.json');
+  const approved = readJson(approvedPath);
+  const approvedSha = sha256File(approvedPath);
   const segments = approved.segments.data;
   assert.equal(segments.length, 20);
   const segByShot = new Map(segments.flatMap((g, i) => g.ids.map((id) => [id, String(i + 1)])));
@@ -381,6 +510,7 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
 
   // 13. 20 段分段预览
   const registeredMapSha = legacyMapRes.json.record.map_sha256;
+  const previewCardBySegment = new Map();
   for (let seg = 1; seg <= 20; seg += 1) {
     const segStr = String(seg);
     mustStep(fx, 'vs.mjs', [
@@ -393,6 +523,7 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
     ]);
     const previewRow = readOrders(fx.filmDir).findLast((r) => r.type === 'preview');
     assert.equal(previewRow.segment, segStr);
+    previewCardBySegment.set(segStr, previewRow.card);
     const segEntries = entries.filter((e) => e.prod_segment === segStr);
     const expectedDraftIds = segEntries.filter((e) => e.order_id).map((e) => e.order_id);
     const expectedLocalIds = segEntries.filter((e) => e.kind === 'local').map((e) => e.shot);
@@ -409,7 +540,7 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
     }
   }
 
-  // 14. 候选粗剪
+  // 14. 候选粗剪（全部 43 镜实收入剪 + 四轨音频 → complete=true、7902 剧情帧）
   const film = readFilm(fx.filmDir);
   const fps = film.fps;
   const toFrame = (sec) => Math.round(sec * fps);
@@ -440,15 +571,35 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
   assert.equal(storyFrames, 7902);
   assert.equal(storyFrames + tail.frames, 7950);
 
+  const receipts = shots.map((s) => {
+    const entry = entries.find((e) => e.shot === s.id);
+    assert.ok(entry, `${s.id} 缺少映射记录`);
+    const segCard = previewCardBySegment.get(s.segment);
+    assert.ok(segCard, `第 ${s.segment} 段缺少预览卡`);
+    const base = {
+      shot: s.id,
+      usage: 'candidate',
+      version: s.version,
+      verified: true,
+      frames: entry.frame_count,
+      cuts: [0, entry.frame_count],
+      sha256: entry.cut_sha256,
+      card: segCard,
+    };
+    return s.mode === 'C' ? base : { ...base, orderId: entry.order_id };
+  });
+  const tracks = buildAudioTracks(fx.filmDir, storyFrames, fps);
+
   const candidatePlan = {
     usage: 'candidate',
-    width: 160,
-    height: 90,
+    width: 64,
+    height: 32,
     version: shots[0].version,
     fps,
     timeline,
     frames: storyFrames,
-    receipts: [],
+    receipts,
+    tracks,
   };
   writeJson(join(fx.filmDir, 'candidate-plan.json'), candidatePlan);
   const candRes = mustStep(fx, 'vs.mjs', [
@@ -457,53 +608,40 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
     '--candidate', 'candidate-plan.json',
     '--min-free-bytes', '1',
     '--json',
-  ]);
+  ], { timeoutMs: 180_000 });
   assert.equal(candRes.json.usage, 'candidate');
-  assert.equal(candRes.json.gaps.length, 43);
-  const currentCand = readJson(join(fx.filmDir, 'candidates', 'current.json'));
-  assert.equal(currentCand.gaps.length, 43);
-  assert.equal(currentCand.gaps.at(-1).end, 7902);
+  assert.equal(candRes.json.complete, true);
+  assert.equal(candRes.json.gaps.length, 0);
+  assert.equal(candRes.json.frames, 7902);
+  assert.ok(candRes.json.file && existsSync(join(fx.filmDir, candRes.json.file)));
+  assert.equal(candRes.json.review.sha256, sha256File(join(fx.filmDir, candRes.json.file)));
+  assert.equal(candRes.json.review.mix, decodeMix(join(fx.filmDir, candRes.json.file)));
 
-  // 核对跨镜跨段台词在候选切点下保持整句连续
-  const sliced = timeline.flatMap((s) =>
-    mapPerformanceCuts(s, {
-      verified: true,
-      shot: s.id,
-      version: s.version,
-      orderId: `syn-cand-${s.id}`,
-      sha256: 'a'.repeat(64),
-      frames: s.end - s.start,
-      cuts: [0, s.end - s.start],
-    }),
-  );
-  assert.equal(sliced.flatMap((s) => s.cues).length, 84);
+  const currentCand = readJson(join(fx.filmDir, 'candidates', 'current.json'));
+  assert.equal(currentCand.complete, true);
+  assert.equal(currentCand.frames, 7902);
+  assert.equal(currentCand.parts.length, 43);
+
+  const candEdlClips = readJson(join(fx.filmDir, 'candidates', currentCand.edl));
+  assert.equal(candEdlClips.length, 43);
+  assert.equal(candEdlClips.flatMap((c) => c.cues).length, 84);
   let crossSegCueCount = 0;
   for (const d of approved.dialogue.data) {
-    const pieces = sliced.flatMap((s) =>
-      s.cues.filter((c) => c.id === String(d.cue)).map((c) => ({ ...c, shot: s.shot })),
+    const pieces = candEdlClips.flatMap((c) =>
+      c.cues.filter((q) => q.id === String(d.cue)).map((q) => ({ ...q, shot: c.shot })),
     );
-    assert.deepEqual(pieces.map((c) => c.shot), d.shots);
+    assert.deepEqual(pieces.map((q) => q.shot), d.shots);
     if (new Set(d.shots.map((id) => segByShot.get(id))).size > 1) crossSegCueCount += 1;
     let cursor = toFrame(d.start_sec);
-    for (const c of pieces) {
-      assert.equal(c.start, cursor);
-      cursor = c.end;
+    for (const q of pieces) {
+      assert.equal(q.start, cursor);
+      cursor = q.end;
     }
     assert.equal(cursor, toFrame(d.end_sec));
   }
   assert.equal(crossSegCueCount, 6);
 
-  // 核对 accept 迁入预演结构读取（migration_preview、无 selection.locks、7902 剧情帧）
-  const approvedPath = join(fx.boardDir, 'approved.json');
-  const migratedPreview = readApprovedPreview(fx.filmDir, {
-    fps,
-    cross: { preview: { folder: fx.boardDir, approved: sha256File(approvedPath) } },
-  });
-  assert.equal(migratedPreview.length, 7902);
-  assert.equal(migratedPreview.locks, undefined);
-  assert.equal(migratedPreview.review.segments.length, 18);
-
-  // 15. 测试钥签成片关卡（先按真实 CLI 结清夹具内 1 条未收取旧单，生成成片与验片报告，再签 g3 与本机归档）
+  // 15. 基于完整候选粗剪产出 7902 帧母版与交付版、执行跨场验片、写 schema 3 剪辑表、测试钥签 g3
   const failPendingRes = mustStep(fx, 'vs.mjs', [
     'order', 'fail',
     '--film', fx.filmDir,
@@ -513,18 +651,144 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
   ]);
   assert.equal(failPendingRes.json.ok, true);
 
-  const masterAbs = join(fx.filmDir, 'edit', 'master.mov');
-  const deliveryAbs = join(fx.filmDir, 'edit', 'delivery.mp4');
+  const candMovieAbs = join(fx.filmDir, candRes.json.file);
+  const masterRel = 'edit/master.mov';
+  const deliveryRel = 'edit/delivery.mp4';
+  const masterAbs = join(fx.filmDir, masterRel);
+  const deliveryAbs = join(fx.filmDir, deliveryRel);
   mkdirSync(dirname(masterAbs), { recursive: true });
-  writeFileSync(
-    masterAbs,
-    makeDecodableVideo({ frames: 24, fps: 24, ext: 'mov', withAudio: true, tag: 'master-v1' }),
-  );
-  writeFileSync(
-    deliveryAbs,
-    makeDecodableVideo({ frames: 24, fps: 24, ext: 'mp4', withAudio: true, tag: 'delivery-v1' }),
-  );
+  runFfmpeg(['-i', candMovieAbs, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'pcm_s16le', masterAbs]);
+  runFfmpeg(['-i', candMovieAbs, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', deliveryAbs]);
+
+  const masterProbe = countPassthroughFrames(masterAbs);
+  const deliveryProbe = countPassthroughFrames(deliveryAbs);
+  assert.equal(masterProbe.frameCount, 7902);
+  assert.equal(masterProbe.probe.video.fps, 24);
+  assert.equal(deliveryProbe.frameCount, 7902);
+  assert.equal(deliveryProbe.probe.video.fps, 24);
+  assert.equal(masterProbe.frameCount + tail.frames, 7950);
+  assert.equal(deliveryProbe.frameCount + tail.frames, 7950);
   const masterSha = sha256File(masterAbs);
+  const deliverySha = sha256File(deliveryAbs);
+  assert.notEqual(masterSha, candRes.json.review.sha256);
+  assert.notEqual(deliverySha, candRes.json.review.sha256);
+  assert.notEqual(masterSha, deliverySha);
+
+  const g3Version = nextStudioVersion(fx.filmDir);
+  const boardRel = relative(fx.filmDir, fx.boardDir).split('\\').join('/');
+  const boardPreviewAbs = join(fx.boardDir, 'board', 'preview.mp4');
+  const previewVersionInfo = {
+    approved: approvedSha,
+    version: approved.script.data.migration_preview.version,
+    picture: approved.script.data.migration_preview.movie,
+    mix: decodeMix(boardPreviewAbs),
+  };
+
+  const finalClips = candEdlClips.map(({ path: clipPath, ...rest }) => ({
+    ...rest,
+    file: clipPath,
+    expected_frames: rest.end - rest.start,
+  }));
+  assert.equal(
+    finalClips.reduce((sum, clip) => sum + clip.expected_frames, 0),
+    7902,
+  );
+  const crossRows = candEdlClips.map((c, idx) => ({
+    id: c.shot,
+    sourceShot: c.sourceShot,
+    start: c.start,
+    end: c.end,
+    sha256: c.sha256,
+    props: idx === 0 || idx === candEdlClips.length - 1
+      ? [{ subject: '合成主道具', state: { intact: true } }]
+      : [],
+    expected_events: [],
+  }));
+  const crossLines = approved.dialogue.data.map((d) => ({
+    id: String(d.cue),
+    speaker: d.speaker,
+    text: d.text,
+    intent: '对齐迁入定稿整句台词',
+    start: toFrame(d.start_sec),
+    end: toFrame(d.end_sec),
+  }));
+
+  const candCross = runCrossReviewFlow(fx, {
+    movieRel: candRes.json.file,
+    usage: 'candidate',
+    version: shots[0].version,
+    fps,
+    storyFrames,
+    approvedSha,
+    rows: crossRows,
+    lines: crossLines,
+    cutSha: sha256Json(candEdlClips),
+  });
+  candCross.ref.current = 'candidates/current.json';
+
+  const finals = {};
+  const studio = {};
+  for (const movieRel of [masterRel, deliveryRel]) {
+    const finalCross = runCrossReviewFlow(fx, {
+      movieRel,
+      usage: 'delivery',
+      version: g3Version,
+      fps,
+      storyFrames,
+      approvedSha,
+      rows: crossRows,
+      lines: crossLines,
+      cutSha: sha256Json(finalClips),
+    });
+    finals[movieRel] = finalCross.ref;
+    studio[movieRel] = {
+      role: 'BUILD',
+      usage: 'delivery',
+      result: 'pass',
+      version: g3Version,
+      sha256: finalCross.original.picture,
+      mix: finalCross.original.mix,
+      at: Date.now(),
+      pending: [],
+      fullReplay: true,
+      versions: {
+        preview: previewVersionInfo,
+        candidate: { ...candCross.original, edl: currentCand.review.edit },
+        delivery: finalCross.original,
+      },
+    };
+  }
+
+  const editWithoutStudio = {
+    schema: 3,
+    fps,
+    resolution: '64x32',
+    audio_track: `candidates/${currentCand.key}/mix.wav`,
+    clips: finalClips,
+    tail_card: {
+      frames: tail.frames,
+      fps: tail.fps,
+      duration_sec: tail.duration_sec,
+      start_sec: tail.start_sec,
+      end_sec: tail.end_sec,
+      after_shot: tail.after_shot,
+    },
+    cross: {
+      preview: { folder: boardRel, approved: approvedSha },
+      candidate: candCross.ref,
+      finals,
+    },
+  };
+  const editDigest = sha256Json(editWithoutStudio);
+  for (const verdict of Object.values(studio)) {
+    verdict.edit = editDigest;
+  }
+  writeJson(join(fx.filmDir, 'edit', 'edl.json'), { ...editWithoutStudio, studio });
+
+  // 改写剪辑表后、签 g3 覆盖当前剪辑表前，预算核验仍应拒绝
+  const preG3OrderCheck = runStep(fx, 'vs.mjs', ['order', 'check', '--film', fx.filmDir, '--est-videos', '1']);
+  assert.equal(preG3OrderCheck.status, 3, preG3OrderCheck.stdout + preG3OrderCheck.stderr);
+  assert.match(preG3OrderCheck.stdout + preG3OrderCheck.stderr, /FINGERPRINT_MISMATCH/);
 
   for (const s of shots) {
     const contractSha = buildShotContract(fx.filmDir, s.id).contract_sha256;
@@ -539,16 +803,16 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
   writeJson(
     join(fx.filmDir, 'qc', 'S01', 'v2', 'report.json'),
     makePassReport('S01', 2, 'transition', s01Contract.contract_sha256, [
-      { file: 'edit/master.mov', sha256: masterSha },
+      { file: masterRel, sha256: masterSha },
     ]),
   );
 
   const acceptFilesRes = mustStep(fx, 'vs.mjs', ['accept', 'files', '--film', fx.filmDir, '--csv']);
   const g3FilesCsv = acceptFilesRes.stdout.trim();
   const g3FilesList = g3FilesCsv.split(',');
-  assert.equal(g3FilesList.includes('edit/master.mov'), true);
+  assert.equal(g3FilesList.includes(masterRel), true);
   assert.equal(g3FilesList.includes('edit/edl.json'), true);
-  assert.equal(g3FilesList.includes('edit/delivery.mp4'), true);
+  assert.equal(g3FilesList.includes(deliveryRel), true);
   assert.equal(g3FilesList.filter((f) => f.endsWith('/report.json')).length, 44);
 
   const g3Req = mustStep(fx, 'vs.mjs', [
@@ -576,7 +840,7 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
   const cloudLocalRes = mustStep(fx, 'vs.mjs', ['cloud', 'local', '--film', fx.filmDir, '--json']);
   assert.equal(cloudLocalRes.json.ok, true);
 
-  // 16. accept（未带 --sessions-closed 先返回未就绪且不落盘，带 --sessions-closed 后正式通过）
+  // 16. accept（未带 --sessions-closed 先返回未就绪且不落盘，带 --sessions-closed 后 schema 3 终验通过）
   const acceptNotReady = runStep(fx, 'vs.mjs', ['accept', '--film', fx.filmDir, '--json']);
   assert.equal(acceptNotReady.status, 3, acceptNotReady.stdout + acceptNotReady.stderr);
   assert.equal(acceptNotReady.json.code, 'ACCEPT_NOT_READY');
@@ -600,10 +864,16 @@ test('SC1 真实结构夹具按正式顺序从 rebase 贯通到 accept（假 gh�
   );
   assert.equal(acceptRes.json.record_file, 'acceptance/accept-1.json');
 
+  // 核对 accept 第 8 项真正走了 schema 3 三版复核（preview + candidate + delivery）
+  const deliverablesItem = acceptRes.json.items.find((item) => item.key === 'deliverables');
+  assert.equal(deliverablesItem.fingerprints.master.versions.preview.approved, approvedSha);
+  assert.equal(deliverablesItem.fingerprints.master.versions.candidate.edl, currentCand.review.edit);
+  assert.equal(deliverablesItem.fingerprints.delivery[0].versions.delivery.picture, deliverySha);
+
   const acceptRecord = readJson(join(fx.filmDir, acceptRes.json.record_file));
   assert.equal(acceptRecord.verdict, 'pass');
   assert.equal(acceptRecord.fingerprints.master.sha256, masterSha);
-  assert.equal(acceptRecord.fingerprints.delivery[0].path, 'edit/delivery.mp4');
+  assert.equal(acceptRecord.fingerprints.delivery[0].path, deliveryRel);
   assert.equal(Number((film.duration_sec + tail.duration_sec).toFixed(6)), 331.235011);
   assert.equal(tail.frames, 48);
   assert.equal(fx.fakeGh.realNetworkCalls(), 0);
