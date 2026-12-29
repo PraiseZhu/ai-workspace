@@ -243,6 +243,7 @@ export function selectRepairAction({
   shot = null,
   approvedModel = DEFAULT_APPROVED_VIDEO_MODEL,
   fallbackModel = DEFAULT_FALLBACK_VIDEO_MODEL,
+  exhaustionDetails,
   h3FailedExplicitly = false,
   failReason = '',
 }) {
@@ -364,6 +365,7 @@ export function selectRepairAction({
         occurrence: occ,
         max_attempts: maxPaid,
         step_code: 'escalate_to_human',
+        ...exhaustionDetails,
       },
     );
   }
@@ -401,6 +403,7 @@ export function selectRepairAction({
         occurrence: occ,
         max_attempts: defect.max_attempts,
         step_code: 'escalate_to_human',
+        ...exhaustionDetails,
       },
     );
   }
@@ -425,6 +428,28 @@ export function selectRepairAction({
     single_change_rule: true,
     change_budget: 1,
   };
+}
+
+function reportScope(data) {
+  const normalize = value => typeof value === 'string' ? value.trim() || null : null;
+  const kind = normalize(data?.kind);
+  const endpoint = kind === 'keyframe' && ['first', 'last'].includes(data?.endpoint)
+    ? data.endpoint : null;
+  return { contract_sha256: normalize(data?.contract_sha256), kind, endpoint };
+}
+
+function exclusionReason(target, data) {
+  if (data?.valid === false || data?.result === 'invalid') return 'invalid_report';
+  const prior = reportScope(data);
+  if (target.contract_sha256 !== prior.contract_sha256) {
+    return prior.contract_sha256 ? 'different_contract' : 'missing_contract';
+  }
+  if (target.kind && target.kind !== prior.kind) return 'different_kind';
+  // 旧关键帧报告没有端点，沿用首帧语义。
+  if (target.kind === 'keyframe' && (target.endpoint === 'last') !== (prior.endpoint === 'last')) {
+    return 'different_endpoint';
+  }
+  return null;
 }
 
 export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
@@ -490,24 +515,17 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
     );
   }
 
-  const rawDefects = Array.isArray(targetReport.data?.defects) ? targetReport.data.defects : [];
-  if (rawDefects.length === 0) {
-    return {
-      ok: true,
-      film_dir: dir,
-      shot: shotId,
-      report_path: targetReport.path,
-      attempt: targetReport.attempt,
-      status: 'no_defects',
-      primary_action: null,
-      actions: [],
-    };
-  }
-
-  // Count historical occurrences per defect id across reports up to targetReport
+  const scope = reportScope(targetReport.data);
+  const countingScope = { ...scope, counted_attempts: [], excluded_attempts: [] };
   const historicalReports = reports.filter((r) => r.path !== targetReport.path && r.attempt < targetReport.attempt);
   const priorCountByDefectId = new Map();
   for (const rep of historicalReports) {
+    const reason = exclusionReason(scope, rep.data);
+    if (reason) {
+      countingScope.excluded_attempts.push({ attempt: rep.attempt, reason });
+      continue;
+    }
+    countingScope.counted_attempts.push(rep.attempt);
     const repDefects = Array.isArray(rep.data?.defects) ? rep.data.defects : [];
     const seenInThisReport = new Set();
     for (const raw of repDefects) {
@@ -517,6 +535,27 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
         priorCountByDefectId.set(def.id, (priorCountByDefectId.get(def.id) || 0) + 1);
       }
     }
+  }
+
+  const metadata = {
+    contract_sha256: scope.contract_sha256,
+    kind: scope.kind,
+    ...(scope.endpoint && { endpoint: scope.endpoint }),
+    counting_scope: countingScope,
+  };
+  const rawDefects = Array.isArray(targetReport.data?.defects) ? targetReport.data.defects : [];
+  if (rawDefects.length === 0) {
+    return {
+      ok: true,
+      film_dir: dir,
+      shot: shotId,
+      report_path: targetReport.path,
+      attempt: targetReport.attempt,
+      ...metadata,
+      status: 'no_defects',
+      primary_action: null,
+      actions: [],
+    };
   }
 
   const actions = [];
@@ -548,6 +587,10 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
     const action = selectRepairAction({
       defect,
       occurrence,
+      exhaustionDetails: {
+        contract_sha256: scope.contract_sha256,
+        counted_attempts: countingScope.counted_attempts,
+      },
       shotId,
       shot,
       approvedModel,
@@ -562,6 +605,7 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
     shot: shotId,
     report_path: targetReport.path,
     attempt: targetReport.attempt,
+    ...metadata,
     approved_video_model: approvedModel,
     fallback_video_model: fallbackModel,
     single_change_rule: config.single_change_rule,
