@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -598,6 +599,22 @@ const CHARACTER_PROFILE_FIELDS = Object.freeze([
   'outfits',
   'details',
 ]);
+const CHARACTER_PROFILE_FIELD_SET = new Set(CHARACTER_PROFILE_FIELDS);
+const FORBIDDEN_PROFILE_KEYS = new Set([
+  'crops',
+  'refs',
+  'approved_refs',
+  'sha256',
+  'ref_sha256',
+  'hash',
+  'anchor_image',
+  'anchor_sha256',
+  'sheet',
+  'preview',
+  'approval',
+  'approved',
+  'signature',
+]);
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -1037,6 +1054,7 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
   }
 
   let previewFile = null;
+  let previewAbsPath = null;
   let previewActualSha = null;
   if (!allowMinimal || manifest.preview !== undefined) {
     const acceptSha = assertSha256Hex(manifest.acceptance.sha, 'acceptance.sha', 'INVALID_CAST_MANIFEST');
@@ -1054,6 +1072,7 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
       );
     }
     previewFile = manifest.preview.file;
+    previewAbsPath = previewPath;
   } else if (manifest.acceptance.sha !== undefined) {
     assertSha256Hex(manifest.acceptance.sha, 'acceptance.sha', 'INVALID_CAST_MANIFEST');
   }
@@ -1095,6 +1114,7 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
       'CAST_IMAGE_HASH_MISMATCH',
     );
     let fileRel = null;
+    let absPath = null;
     if (img.file !== undefined && img.file !== null && String(img.file).trim() !== '') {
       if (typeof img.file !== 'string' || !img.file.trim()) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿清单第 ${i + 1} 张图 file 无效`);
@@ -1109,6 +1129,7 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
         );
       }
       fileRel = img.file;
+      absPath = imgPath;
     } else if (!allowMinimal) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿清单第 ${i + 1} 张图缺少 file`);
     }
@@ -1116,6 +1137,7 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
       index: i,
       label: labelRaw,
       file: fileRel,
+      abs_path: absPath,
       sha256: declaredSha,
       derivedFrom: typeof img.derivedFrom === 'string' ? img.derivedFrom : null,
       prompt: typeof img.prompt === 'string' && img.prompt.trim() ? img.prompt.trim() : null,
@@ -1138,17 +1160,13 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
     cast_dir: castDir,
     manifest_sha256: sha256File(manifestPath),
     preview_file: previewFile,
+    preview_abs_path: previewAbsPath,
     preview_sha256: previewActualSha,
     images: verifiedImages,
   };
 }
 
-function readAndVerifyCastFinal(castDir, explicitId, filmCharIds) {
-  const manifestPath = resolveContainedFile(castDir, 'manifest.json', '定角色定稿清单');
-  const parsed = readAndVerifyCastManifestFile(manifestPath, { allowMinimal: false });
-  const { manifest } = parsed;
-
-  // Reject explicit character ID rename fields
+function extractManifestDeclaredId(manifest) {
   if (
     manifest.rename_from !== undefined ||
     manifest.previous_id !== undefined ||
@@ -1157,7 +1175,6 @@ function readAndVerifyCastFinal(castDir, explicitId, filmCharIds) {
   ) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', '迁入片定稿更新不允许修改角色编号');
   }
-
   const declaredIds = [];
   if (isPlainObject(manifest.character) && manifest.character.id !== undefined) {
     if (typeof manifest.character.id !== 'string' || !manifest.character.id.trim()) {
@@ -1185,7 +1202,37 @@ function readAndVerifyCastFinal(castDir, explicitId, filmCharIds) {
       `定稿清单内部角色编号冲突：${uniqueDeclaredIds.join(' / ')}`,
     );
   }
-  const manifestId = uniqueDeclaredIds[0] || null;
+  return uniqueDeclaredIds[0] || null;
+}
+
+function copyStrictProfileFields(sourceObj, target, label) {
+  if (!isPlainObject(sourceObj)) return;
+  for (const [key, value] of Object.entries(sourceObj)) {
+    if (key === 'id' || value === undefined) continue;
+    if (FORBIDDEN_PROFILE_KEYS.has(key)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'FORBIDDEN_CHARACTER_FIELD',
+        `${label}不允许直接写入字段 ${key}（参考图与批准字段仅由已核验清单自动生成）`,
+      );
+    }
+    if (!CHARACTER_PROFILE_FIELD_SET.has(key)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'FORBIDDEN_CHARACTER_FIELD',
+        `${label}包含不支持的角色资料字段：${key}`,
+      );
+    }
+    target[key] = structuredClone(value);
+  }
+}
+
+function readAndVerifyCastFinal(castDir, explicitId, filmCharIds) {
+  const manifestPath = resolveContainedFile(castDir, 'manifest.json', '定角色定稿清单');
+  const parsed = readAndVerifyCastManifestFile(manifestPath, { allowMinimal: false });
+  const { manifest } = parsed;
+
+  const manifestId = extractManifestDeclaredId(manifest);
   if (explicitId && manifestId && explicitId !== manifestId) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
@@ -1210,10 +1257,7 @@ function readAndVerifyCastFinal(castDir, explicitId, filmCharIds) {
 
   const profile = {};
   if (isPlainObject(manifest.character)) {
-    for (const [key, value] of Object.entries(manifest.character)) {
-      if (key === 'id') continue;
-      profile[key] = structuredClone(value);
-    }
+    copyStrictProfileFields(manifest.character, profile, `角色 ${charId} manifest.character`);
   }
   for (const field of CHARACTER_PROFILE_FIELDS) {
     if (!Object.hasOwn(profile, field) && Object.hasOwn(manifest, field) && manifest[field] !== undefined) {
@@ -1221,17 +1265,25 @@ function readAndVerifyCastFinal(castDir, explicitId, filmCharIds) {
     }
   }
 
+  const inputFiles = [parsed.manifest_path];
+  if (parsed.preview_abs_path) inputFiles.push(parsed.preview_abs_path);
+  for (const img of parsed.images) {
+    if (img.abs_path) inputFiles.push(img.abs_path);
+  }
+
   return {
     character_id: charId,
     cast_dir: parsed.cast_dir,
     manifest_sha256: parsed.manifest_sha256,
     preview_file: parsed.preview_file,
+    preview_abs_path: parsed.preview_abs_path,
     preview_sha256: parsed.preview_sha256,
     images: parsed.images,
     profile,
     source_image_sha256s: parsed.images.map((img) => img.sha256),
     change_record_sha256: null,
     change_record_image_sha256s: null,
+    input_files: inputFiles,
   };
 }
 
@@ -1240,38 +1292,95 @@ function resolveRefPath(rawPath, primaryDir, fallbackDir, label) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PATH', `${label}路径不能为空`);
   }
   const trimmed = rawPath.trim();
+  const allowedRoots = [resolve(primaryDir)];
+  if (fallbackDir && resolve(fallbackDir) !== allowedRoots[0]) {
+    allowedRoots.push(resolve(fallbackDir));
+  }
   if (isAbsolute(trimmed)) {
-    assertRegularFile(trimmed, label);
-    return resolve(trimmed);
+    const absTarget = resolve(trimmed);
+    const matchedRoot = allowedRoots.find((r) => {
+      const rel = relative(r, absTarget);
+      return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+    });
+    if (matchedRoot) {
+      return resolveContainedFile(matchedRoot, relative(matchedRoot, absTarget), label);
+    }
+    assertRegularFile(absTarget, label);
+    let cur = dirname(absTarget);
+    while (cur && cur !== dirname(cur)) {
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (st && st.isSymbolicLink()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}路径包含符号链接目录：${cur}`);
+      }
+      cur = dirname(cur);
+    }
+    return absTarget;
   }
-  const candidateA = resolve(primaryDir, trimmed);
-  if (lstatSync(candidateA, { throwIfNoEntry: false })) {
-    assertRegularFile(candidateA, label);
-    return candidateA;
-  }
-  if (fallbackDir && resolve(fallbackDir) !== resolve(primaryDir)) {
-    const candidateB = resolve(fallbackDir, trimmed);
-    if (lstatSync(candidateB, { throwIfNoEntry: false })) {
-      assertRegularFile(candidateB, label);
-      return candidateB;
+  for (const root of allowedRoots) {
+    const candidate = resolve(root, trimmed);
+    const rel = relative(root, candidate);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+      continue;
+    }
+    const parts = rel.split(/[\\/]/).filter(Boolean);
+    let cur = root;
+    let missing = false;
+    for (let i = 0; i < parts.length; i += 1) {
+      cur = join(cur, parts[i]);
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (!st) {
+        missing = true;
+        break;
+      }
+      if (st.isSymbolicLink()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}包含符号链接：${trimmed}`);
+      }
+      if (i < parts.length - 1 && !st.isDirectory()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PATH', `${label}父路径非目录：${trimmed}`);
+      }
+      if (i === parts.length - 1 && (!st.isFile() || st.nlink !== 1)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}必须为普通文件：${trimmed}`);
+      }
+    }
+    if (!missing) {
+      return candidate;
     }
   }
   throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到${label}：${trimmed}`);
 }
 
-function extractProfileFromObj(obj, target) {
+function extractProfileFromObj(obj, target, label = '角色资料') {
   if (!isPlainObject(obj)) return;
   const sub = isPlainObject(obj.fields) ? obj.fields : isPlainObject(obj.character) ? obj.character : null;
   if (sub) {
-    for (const [key, value] of Object.entries(sub)) {
-      if (key === 'id') continue;
-      target[key] = structuredClone(value);
-    }
+    copyStrictProfileFields(sub, target, label);
   }
   for (const field of CHARACTER_PROFILE_FIELDS) {
     if (Object.hasOwn(obj, field) && obj[field] !== undefined) {
       target[field] = structuredClone(obj[field]);
     }
+  }
+}
+
+function assertValidChangeRecordConfirmation(crDoc, charId) {
+  const conf = isPlainObject(crDoc.confirmation) ? crDoc.confirmation : null;
+  const acc = isPlainObject(crDoc.acceptance) ? crDoc.acceptance : null;
+  const hasConfReply =
+    conf !== null &&
+    [conf.reply, conf.record, conf.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
+  const hasAccReply =
+    acc !== null &&
+    [acc.reply, acc.record, acc.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
+  const hasDirectConfirm =
+    typeof crDoc.confirmed_by === 'string' &&
+    crDoc.confirmed_by.trim().length > 0 &&
+    [crDoc.reply, crDoc.quote, crDoc.record].some((v) => typeof v === 'string' && v.trim().length > 0);
+  if (!hasConfReply && !hasAccReply && !hasDirectConfirm) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_CHANGE_RECORD',
+      `角色 ${charId} 设定变更记录缺少本人确认依据（confirmation.reply / acceptance.reply）`,
+    );
   }
 }
 
@@ -1294,9 +1403,21 @@ function readAndVerifyCharacterMap({
   if (Array.isArray(doc.characters)) {
     rawEntries = doc.characters;
   } else if (isPlainObject(doc.characters)) {
-    rawEntries = Object.entries(doc.characters).map(([id, val]) =>
-      isPlainObject(val) ? { id, ...val } : null,
-    );
+    rawEntries = [];
+    for (const [key, val] of Object.entries(doc.characters)) {
+      if (!isPlainObject(val)) {
+        rawEntries.push(null);
+        continue;
+      }
+      if (Object.hasOwn(val, 'id') && String(val.id ?? '').trim() !== key.trim()) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CHARACTER_ID_CHANGED',
+          `显式角色对应表键（${key}）与内层 id（${String(val.id)}）不一致`,
+        );
+      }
+      rawEntries.push({ ...val, id: key });
+    }
   }
   if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', '显式角色对应表缺少 characters 条目');
@@ -1365,6 +1486,14 @@ function readAndVerifyCharacterMap({
       );
     }
     const parsedManifest = loadManifest(manifestPath);
+    const manifestDeclaredId = extractManifestDeclaredId(parsedManifest.manifest);
+    if (manifestDeclaredId && manifestDeclaredId !== charId) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CHARACTER_ID_CHANGED',
+        `角色 ${charId} 显式对应表与定稿清单声明的角色编号（${manifestDeclaredId}）不一致`,
+      );
+    }
     if (entry.manifest_sha256 !== undefined) {
       const expectedManifestSha = assertSha256Hex(
         entry.manifest_sha256,
@@ -1479,36 +1608,46 @@ function readAndVerifyCharacterMap({
 
     // 3. Verify optional post-confirmation setting change record file (never mutate it)
     const profile = {};
-    extractProfileFromObj(entry, profile);
+    extractProfileFromObj(entry, profile, `角色 ${charId} 显式对应表`);
     let effectiveImages = mappedManifestImages;
     let effectiveBaseDir = parsedManifest.cast_dir;
     let changeRecordSha = null;
     let changeRecordImageShas = null;
+    const entryInputFiles = [absMap, parsedManifest.manifest_path];
+    if (parsedManifest.preview_abs_path) entryInputFiles.push(parsedManifest.preview_abs_path);
+    for (const img of mappedManifestImages) {
+      if (img.abs_path) entryInputFiles.push(img.abs_path);
+    }
 
     if (entry.change_record !== undefined && entry.change_record !== null) {
-      const crSpec = isPlainObject(entry.change_record)
-        ? entry.change_record
-        : { file: String(entry.change_record) };
-      const crPath = resolveRefPath(crSpec.file, filmDir, mapDir, `角色 ${charId} 设定变更记录`);
-      changeRecordSha = sha256File(crPath);
-      if (crSpec.sha256 !== undefined || crSpec.sha !== undefined) {
-        const expectedCrSha = assertSha256Hex(
-          crSpec.sha256 ?? crSpec.sha,
-          `角色 ${charId} change_record.sha256`,
-          'CHANGE_RECORD_HASH_MISMATCH',
+      if (!isPlainObject(entry.change_record)) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_CHANGE_RECORD',
+          `角色 ${charId} 的 change_record 必须为包含 file 与 sha256 的对象`,
         );
-        if (changeRecordSha !== expectedCrSha) {
-          throw new VsError(
-            EXIT_CODES.CHECK_FAILED,
-            'CHANGE_RECORD_HASH_MISMATCH',
-            `角色 ${charId} 设定变更记录文件指纹不符（对应表 ${expectedCrSha}，实际 ${changeRecordSha}）`,
-          );
-        }
+      }
+      const crSpec = entry.change_record;
+      const expectedCrSha = assertSha256Hex(
+        crSpec.sha256 ?? crSpec.sha,
+        `角色 ${charId} change_record.sha256`,
+        'CHANGE_RECORD_HASH_MISMATCH',
+      );
+      const crPath = resolveRefPath(crSpec.file, filmDir, mapDir, `角色 ${charId} 设定变更记录`);
+      entryInputFiles.push(crPath);
+      changeRecordSha = sha256File(crPath);
+      if (changeRecordSha !== expectedCrSha) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CHANGE_RECORD_HASH_MISMATCH',
+          `角色 ${charId} 设定变更记录文件指纹不符（对应表 ${expectedCrSha}，实际 ${changeRecordSha}）`,
+        );
       }
       const crDoc = readJsonFile(crPath, `角色 ${charId} 设定变更记录`);
       if (!isPlainObject(crDoc)) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录顶层必须是 JSON 对象`);
       }
+      assertValidChangeRecordConfirmation(crDoc, charId);
       const crDeclaredId = crDoc.character_id ?? crDoc.character?.id ?? crDoc.id;
       if (crDeclaredId !== undefined && String(crDeclaredId).trim() !== charId) {
         throw new VsError(
@@ -1538,8 +1677,10 @@ function readAndVerifyCharacterMap({
           }
           const ciSha = assertSha256Hex(ci.sha ?? ci.sha256, `角色 ${charId} 变更记录 images[${k}].sha`, 'CHANGE_RECORD_HASH_MISMATCH');
           let ciFile = null;
+          let ciAbsPath = null;
           if (typeof ci.file === 'string' && ci.file.trim()) {
             const absImg = resolveRefPath(ci.file, crDir, filmDir, `角色 ${charId} 变更记录图片 ${ci.file}`);
+            entryInputFiles.push(absImg);
             const actualImgSha = sha256File(absImg);
             if (actualImgSha !== ciSha) {
               throw new VsError(
@@ -1549,10 +1690,12 @@ function readAndVerifyCharacterMap({
               );
             }
             ciFile = ci.file;
+            ciAbsPath = absImg;
           }
           verifiedCrImages.push({
             label: typeof ci.label === 'string' && ci.label.trim() ? ci.label.trim() : `变更图${k + 1}`,
             file: ciFile,
+            abs_path: ciAbsPath,
             sha256: ciSha,
             prompt: typeof ci.prompt === 'string' && ci.prompt.trim() ? ci.prompt.trim() : null,
           });
@@ -1592,7 +1735,7 @@ function readAndVerifyCharacterMap({
       }
 
       // Overlay change record profile fields onto character profile
-      extractProfileFromObj(crDoc, profile);
+      extractProfileFromObj(crDoc, profile, `角色 ${charId} 设定变更记录`);
       if (verifiedCrImages.length > 0) {
         effectiveImages = verifiedCrImages;
         effectiveBaseDir = crDir;
@@ -1605,12 +1748,14 @@ function readAndVerifyCharacterMap({
       cast_dir: effectiveBaseDir,
       manifest_sha256: parsedManifest.manifest_sha256,
       preview_file: parsedManifest.preview_file,
+      preview_abs_path: parsedManifest.preview_abs_path,
       preview_sha256: parsedManifest.preview_sha256,
       images: effectiveImages,
       profile,
       source_image_sha256s: mappedManifestImages.map((img) => img.sha256),
       change_record_sha256: changeRecordSha,
       change_record_image_sha256s: changeRecordImageShas,
+      input_files: entryInputFiles,
     });
   }
 
@@ -1630,17 +1775,36 @@ const RESERVED_CAST_DERIVED_KEYS = new Set([
   'preview',
 ]);
 
+function relFromAbsOrFile(filmDir, absPath, fallbackName) {
+  if (absPath) {
+    const rel = relative(resolve(filmDir), resolve(absPath));
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+      return rel.replace(/\\/g, '/');
+    }
+  }
+  return fallbackName ? String(fallbackName).replace(/\\/g, '/') : null;
+}
+
 function applyCharacterUpdate(oldEntry, castInfo, filmDir, { keepId = true } = {}) {
   const nextEntry = structuredClone(oldEntry);
-  const refs = castInfo.images.map((img) => ({
-    label: img.label,
-    ...(img.file ? { file: relFromFilmOrFile(filmDir, castInfo.cast_dir, img.file) } : {}),
-    sha256: img.sha256,
-    ...(img.derivedFrom ? { derivedFrom: img.derivedFrom } : {}),
-  }));
-  const previewRel = castInfo.preview_file
-    ? relFromFilmOrFile(filmDir, castInfo.cast_dir, castInfo.preview_file)
-    : null;
+  const refs = castInfo.images.map((img) => {
+    const resolvedFile = img.abs_path
+      ? relFromAbsOrFile(filmDir, img.abs_path, img.file)
+      : img.file
+        ? relFromFilmOrFile(filmDir, castInfo.cast_dir, img.file)
+        : null;
+    return {
+      label: img.label,
+      ...(resolvedFile ? { file: resolvedFile } : {}),
+      sha256: img.sha256,
+      ...(img.derivedFrom ? { derivedFrom: img.derivedFrom } : {}),
+    };
+  });
+  const previewRel = castInfo.preview_abs_path
+    ? relFromAbsOrFile(filmDir, castInfo.preview_abs_path, castInfo.preview_file)
+    : castInfo.preview_file
+      ? relFromFilmOrFile(filmDir, castInfo.cast_dir, castInfo.preview_file)
+      : null;
   const updatedKeys = new Set();
 
   for (const [key, value] of Object.entries(castInfo.profile)) {
@@ -1714,21 +1878,49 @@ function readAndVerifyBoardApproved(boardInput) {
   }
 
   const requiredSections = ['script', 'frames', 'segments'];
-  for (const key of requiredSections) {
+  const sectionsToCheck = approved.dialogue !== undefined
+    ? [...requiredSections, 'dialogue']
+    : requiredSections;
+  let canonicalVersion = null;
+  let canonicalRecord = null;
+  for (const key of sectionsToCheck) {
     const section = approved[key];
     if (!isPlainObject(section) || !isPlainObject(section.approval) || section.approval.approved !== true) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 的 ${key} 未确认通过`);
     }
-    if (
-      section.approval.record !== undefined &&
-      (typeof section.approval.record !== 'string' || !section.approval.record.trim())
-    ) {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 的 ${key} 缺少有效用户确认记录`);
+    if (typeof section.approval.record !== 'string' || !section.approval.record.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 的 ${key} 缺少有效用户确认记录（approval.record）`);
     }
-  }
-  if (approved.dialogue !== undefined) {
-    if (!isPlainObject(approved.dialogue) || approved.dialogue.approval?.approved !== true) {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 的 dialogue 未确认通过');
+    const secVersion = section.version;
+    const appVersion = section.approval.version;
+    if (
+      !Number.isSafeInteger(secVersion) ||
+      secVersion < 1 ||
+      !Number.isSafeInteger(appVersion) ||
+      appVersion !== secVersion
+    ) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 的 ${key} 版本号（${String(secVersion)}）与批准版本（${String(appVersion)}）无效或不一致`,
+      );
+    }
+    const normRecord = section.approval.record.trim();
+    if (canonicalVersion === null) {
+      canonicalVersion = secVersion;
+      canonicalRecord = normRecord;
+    } else if (secVersion !== canonicalVersion) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 各节版本号不一致（${key} 为 v${secVersion}，script 为 v${canonicalVersion}）`,
+      );
+    } else if (normRecord !== canonicalRecord) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 各节确认记录不一致（${key} 与 script 不同）`,
+      );
     }
   }
 
@@ -1755,6 +1947,7 @@ function readAndVerifyBoardApproved(boardInput) {
 
   const seenIds = new Set();
   const derivedShots = [];
+  const boardInputFiles = [approvedPath];
   for (let i = 0; i < rawShots.length; i += 1) {
     const s = rawShots[i];
     const f = rawFrames[i];
@@ -1799,6 +1992,7 @@ function readAndVerifyBoardApproved(boardInput) {
           shotImageShas.push(declared);
           if (verifyBoardAssets && typeof img.file === 'string' && img.file.trim()) {
             const absImg = resolveContainedFile(siblingBoardDir, img.file, `分镜 ${s.id} 素材`);
+            boardInputFiles.push(absImg);
             const actual = sha256File(absImg);
             if (actual !== declared) {
               throw new VsError(
@@ -1860,8 +2054,9 @@ function readAndVerifyBoardApproved(boardInput) {
   return {
     approved_path: approvedPath,
     approved_sha256: approvedSha,
-    version: approved.script?.version ?? null,
+    version: canonicalVersion,
     shots: derivedShots,
+    input_files: boardInputFiles,
   };
 }
 
@@ -1991,18 +2186,131 @@ function detectShotCharacterReferences(shot, matchers) {
   };
 }
 
-function writeFileAtomic(filePath, content) {
-  const tmpPath = join(dirname(filePath), `.${basename(filePath)}.tmp.${process.pid}.${randomUUID()}`);
-  writeFileSync(tmpPath, content, 'utf8');
+function safeRealPath(filePath) {
   try {
-    renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup failure
+    return realpathSync(filePath);
+  } catch {
+    return resolve(filePath);
+  }
+}
+
+function assertNoInputOutputOverlap(inputPaths, outputTargets) {
+  const outputMap = new Map();
+  for (const out of outputTargets) {
+    outputMap.set(safeRealPath(out.abs), out.rel);
+    outputMap.set(resolve(out.abs), out.rel);
+  }
+  for (const inp of inputPaths) {
+    if (!inp) continue;
+    const hit = outputMap.get(safeRealPath(inp)) || outputMap.get(resolve(inp));
+    if (hit) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INPUT_OUTPUT_OVERLAP',
+        `依据输入路径与待写入输出文件重合（${hit}），拒绝覆盖依据文件自身`,
+      );
     }
-    throw err;
+  }
+}
+
+function commitRebaseWrites(writes, verifyFn, fsOps = null) {
+  const writeFn = fsOps?.writeFileSync || writeFileSync;
+  const renameFn = fsOps?.renameSync || renameSync;
+  const unlinkFn = fsOps?.unlinkSync || unlinkSync;
+
+  const staged = [];
+  const swapped = [];
+  const cleanupErrors = [];
+  const rollbackErrors = [];
+
+  try {
+    // 阶段 1：先将全部目标文件的新内容完整写入同目录暂存文件，此时未触碰任何正式文件。
+    for (const item of writes) {
+      const token = `${process.pid}.${randomUUID()}`;
+      const stagedPath = join(dirname(item.abs), `.${basename(item.abs)}.rebase-new.${token}`);
+      const backupPath = join(dirname(item.abs), `.${basename(item.abs)}.rebase-bak.${token}`);
+      const entry = { ...item, stagedPath, backupPath };
+      staged.push(entry);
+      writeFn(stagedPath, item.after, 'utf8');
+    }
+
+    // 阶段 2：原件 rename 为备份（零数据块分配，ENOSPC 也可回退），再把暂存 rename 为正式文件。
+    for (const item of staged) {
+      renameFn(item.abs, item.backupPath);
+      try {
+        renameFn(item.stagedPath, item.abs);
+      } catch (swapErr) {
+        try {
+          renameFn(item.backupPath, item.abs);
+        } catch (rbErr) {
+          rollbackErrors.push({ file: item.rel, error: rbErr.message });
+        }
+        throw swapErr;
+      }
+      swapped.push(item);
+    }
+
+    const verified = verifyFn();
+
+    // 阶段 3：验证通过后删除备份原件。
+    for (const item of swapped) {
+      try {
+        unlinkFn(item.backupPath);
+      } catch (err) {
+        cleanupErrors.push({ file: item.backupPath, error: err.message });
+      }
+    }
+    return { verified, cleanup_errors: cleanupErrors };
+  } catch (err) {
+    // 清理尚未切换的暂存文件（含阶段 1 失败项与阶段 2 剩余项）
+    const swappedSet = new Set(swapped);
+    for (const item of staged) {
+      if (!swappedSet.has(item)) {
+        try {
+          unlinkFn(item.stagedPath);
+        } catch (uErr) {
+          if (uErr?.code !== 'ENOENT') {
+            cleanupErrors.push({ file: item.stagedPath, error: uErr.message });
+          }
+        }
+      }
+    }
+    // 仅用 rename 将已切换的正式文件还原为备份原件（不分配新数据块）
+    for (let i = swapped.length - 1; i >= 0; i -= 1) {
+      const item = swapped[i];
+      try {
+        renameFn(item.backupPath, item.abs);
+      } catch (rbErr) {
+        rollbackErrors.push({ file: item.rel, error: rbErr.message });
+      }
+    }
+    if (rollbackErrors.length > 0) {
+      throw new VsError(
+        EXIT_CODES.ERROR,
+        'REBASE_ROLLBACK_FAILED',
+        `写入失败且部分文件回滚失败（原始错误：${err.message}；回滚失败：${rollbackErrors.map((e) => `${e.file}:${e.error}`).join(', ')}）`,
+        {
+          cause_message: err.message,
+          rollback_ok: false,
+          rollback_errors: rollbackErrors,
+          cleanup_errors: cleanupErrors,
+        },
+      );
+    }
+    if (err instanceof VsError) {
+      err.details = { ...(err.details || {}), rollback_ok: true, cleanup_errors: cleanupErrors };
+      throw err;
+    }
+    throw new VsError(
+      EXIT_CODES.ERROR,
+      'REBASE_WRITE_FAILED',
+      `写入更新失败，已完整回滚原文件：${err.message}`,
+      {
+        cause_code: err.code || null,
+        rollback_ok: true,
+        cleanup_errors: cleanupErrors,
+      },
+    );
   }
 }
 
@@ -2035,7 +2343,8 @@ function diffShotCharacters(oldChars, newChars, knownRenames) {
   const usedRem = new Set();
   const usedAdd = new Set();
 
-  // 1. Explicit known renames (e.g., old character name -> new character name)
+  // 仅当存在同角色编号明确对应关系（如该角色 name 变更或显式声明别名）时才归类为改名；
+  // 其余差异按实际退场（removed）与新增出镜（added）分列，不把不同角色误判为改名。
   for (let rIdx = 0; rIdx < remPool.length; rIdx += 1) {
     const from = remPool[rIdx];
     const target = knownRenames.get(from);
@@ -2048,15 +2357,8 @@ function diffShotCharacters(oldChars, newChars, knownRenames) {
     }
   }
 
-  // 2. Pair any remaining removed + added slots as renames
-  const leftoverRem = remPool.filter((_, idx) => !usedRem.has(idx));
-  const leftoverAdd = addPool.filter((_, idx) => !usedAdd.has(idx));
-  const pairCount = Math.min(leftoverRem.length, leftoverAdd.length);
-  for (let i = 0; i < pairCount; i += 1) {
-    renamed.push({ from: leftoverRem[i], to: leftoverAdd[i] });
-  }
-  const removed = leftoverRem.slice(pairCount);
-  const added = leftoverAdd.slice(pairCount);
+  const removed = remPool.filter((_, idx) => !usedRem.has(idx));
+  const added = addPool.filter((_, idx) => !usedAdd.has(idx));
 
   return { before, after, changed: true, renamed, added, removed };
 }
@@ -2071,6 +2373,7 @@ export function rebaseLegacyProject({
   env = process.env,
   configPath,
   pubPath,
+  _fsOps = null,
 }) {
   const dir = resolve(projectDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
@@ -2168,6 +2471,7 @@ export function rebaseLegacyProject({
 
   // 3.5 先校验分镜 approved.json（若提供），便于角色对应表核对分镜图片指纹
   const boardInfo = hasBoard ? readAndVerifyBoardApproved(boardDir) : null;
+  const allInputFiles = [...(boardInfo?.input_files || [])];
 
   // 4. 校验并准备角色更新（film.json & bible.json，角色编号严格不变）
   const nextFilm = structuredClone(film);
@@ -2194,6 +2498,45 @@ export function rebaseLegacyProject({
       filmCharMap.set(c.id, i);
     }
 
+    // 预检 bible.json.characters 的编号合法性（拒绝重复 id 或对象键与内层 id 冲突）
+    const bibleArrayIndexMap = new Map();
+    if (bibleExists) {
+      if (Array.isArray(bible.characters)) {
+        for (let i = 0; i < bible.characters.length; i += 1) {
+          const bc = bible.characters[i];
+          if (!isPlainObject(bc) || typeof bc.id !== 'string' || !bc.id.trim()) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `bible.json.characters[${i}] 缺少合法 id`);
+          }
+          if (bibleArrayIndexMap.has(bc.id)) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `bible.json.characters 角色编号重复：${bc.id}`);
+          }
+          bibleArrayIndexMap.set(bc.id, i);
+        }
+      } else if (isPlainObject(bible.characters)) {
+        const seenBibleInnerIds = new Set();
+        for (const [bKey, bVal] of Object.entries(bible.characters)) {
+          if (!isPlainObject(bVal)) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `bible.json.characters.${bKey} 格式无效`);
+          }
+          if (Object.hasOwn(bVal, 'id')) {
+            if (typeof bVal.id !== 'string' || bVal.id.trim() !== bKey) {
+              throw new VsError(
+                EXIT_CODES.CHECK_FAILED,
+                'CHARACTER_ID_CHANGED',
+                `bible.json.characters.${bKey} 的内层 id（${String(bVal.id)}）与键名不一致`,
+              );
+            }
+            if (seenBibleInnerIds.has(bVal.id)) {
+              throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `bible.json.characters 角色编号重复：${bVal.id}`);
+            }
+            seenBibleInnerIds.add(bVal.id);
+          }
+        }
+      } else {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', 'bible.json 缺少 characters，无法保持角色编号一致');
+      }
+    }
+
     const filmCharIds = new Set(filmCharMap.keys());
     const verifiedCastEntries = [];
     if (hasCharacterMap) {
@@ -2214,6 +2557,7 @@ export function rebaseLegacyProject({
 
     const seenCastIds = new Set();
     for (const castInfo of verifiedCastEntries) {
+      for (const fPath of castInfo.input_files || []) allInputFiles.push(fPath);
       const charId = castInfo.character_id;
       if (seenCastIds.has(charId)) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `重复指定角色 ${charId} 的定稿目录`);
@@ -2247,18 +2591,18 @@ export function rebaseLegacyProject({
       let bibleRes = { changes: [], preservedFields: [] };
       if (bibleExists) {
         if (Array.isArray(bible.characters)) {
-          const bIdx = bible.characters.findIndex((c) => isPlainObject(c) && c.id === charId);
-          if (bIdx === -1) {
+          if (!bibleArrayIndexMap.has(charId)) {
             throw new VsError(
               EXIT_CODES.CHECK_FAILED,
               'CHARACTER_ID_CHANGED',
               `角色编号 ${charId} 不在 bible.json.characters 中（角色编号必须与 film.json 一致）`,
             );
           }
+          const bIdx = bibleArrayIndexMap.get(charId);
           oldBibleChar = bible.characters[bIdx];
           bibleRes = applyCharacterUpdate(oldBibleChar, castInfo, dir, { keepId: true });
           nextBible.characters[bIdx] = bibleRes.nextEntry;
-        } else if (isPlainObject(bible.characters)) {
+        } else {
           if (!Object.hasOwn(bible.characters, charId) || !isPlainObject(bible.characters[charId])) {
             throw new VsError(
               EXIT_CODES.CHECK_FAILED,
@@ -2269,12 +2613,15 @@ export function rebaseLegacyProject({
           oldBibleChar = bible.characters[charId];
           bibleRes = applyCharacterUpdate(oldBibleChar, castInfo, dir, { keepId: Object.hasOwn(oldBibleChar, 'id') });
           nextBible.characters[charId] = bibleRes.nextEntry;
-        } else {
-          throw new VsError(
-            EXIT_CODES.CHECK_FAILED,
-            'CHARACTER_ID_CHANGED',
-            `bible.json 缺少 characters，无法更新角色 ${charId}`,
-          );
+        }
+        if (
+          typeof oldBibleChar?.name === 'string' &&
+          oldBibleChar.name.trim() &&
+          typeof bibleRes.nextEntry?.name === 'string' &&
+          bibleRes.nextEntry.name.trim() &&
+          oldBibleChar.name.trim() !== bibleRes.nextEntry.name.trim()
+        ) {
+          knownCharRenames.set(oldBibleChar.name.trim(), bibleRes.nextEntry.name.trim());
         }
       }
 
@@ -2357,14 +2704,18 @@ export function rebaseLegacyProject({
       updatedShot.duration_sec = bShot.duration_sec;
       updatedShot.frames = bShot.frames;
       const derivedKeys = new Set(['id', 'duration_sec', 'frames']);
-      if (recomputeTimeline && (Object.hasOwn(oldShot, 'start_sec') || Object.hasOwn(oldShot, 'end_sec'))) {
-        const startSec = cursor;
-        const endSec = addDecimalExact(cursor, bShot.duration_sec);
-        updatedShot.start_sec = startSec;
-        updatedShot.end_sec = endSec;
-        cursor = endSec;
-        derivedKeys.add('start_sec');
-        derivedKeys.add('end_sec');
+      const startSec = cursor;
+      const endSec = addDecimalExact(cursor, bShot.duration_sec);
+      cursor = endSec;
+      if (recomputeTimeline) {
+        if (Object.hasOwn(oldShot, 'start_sec')) {
+          updatedShot.start_sec = startSec;
+          derivedKeys.add('start_sec');
+        }
+        if (Object.hasOwn(oldShot, 'end_sec')) {
+          updatedShot.end_sec = endSec;
+          derivedKeys.add('end_sec');
+        }
       }
 
       const oldCharsList = normalizeShotCharList(oldShot.characters);
@@ -2478,6 +2829,14 @@ export function rebaseLegacyProject({
     },
   };
 
+  const outputTargets = [
+    { rel: 'film.json', abs: filmPath },
+    ...(bibleExists ? [{ rel: 'bible.json', abs: biblePath }] : []),
+    ...(shotsStat ? [{ rel: 'shots.json', abs: shotsPath }] : []),
+    { rel: LEGACY_MIGRATION_MARKER, abs: markerPath },
+  ];
+  assertNoInputOutputOverlap(allInputFiles, outputTargets);
+
   if (dryRun) {
     return {
       ok: true,
@@ -2508,43 +2867,31 @@ export function rebaseLegacyProject({
   if (hasBoard) writes.push({ rel: 'shots.json', abs: shotsPath, before: originalShotsRaw, after: nextShotsRaw });
   writes.push({ rel: LEGACY_MIGRATION_MARKER, abs: markerPath, before: originalMarkerRaw, after: nextMarkerRaw });
 
-  const applied = [];
-  try {
-    for (const item of writes) {
-      writeFileAtomic(item.abs, item.after);
-      applied.push(item);
-    }
-    const verified = readLegacyMigration(dir, { required: true });
-    return {
-      ok: true,
-      mode: 'legacy-rebase',
-      dry_run: false,
-      film_dir: dir,
-      codename: film.codename,
-      from_film_sha256: beforeFilmSha,
-      to_film_sha256: verified.film_sha256,
-      film_sha256: verified.film_sha256,
-      marker_file: LEGACY_MIGRATION_MARKER,
-      marker_sha256: verified.sha256,
-      revision_count: verified.revisions.length,
-      preserve_legacy_rules: verified.preserve_legacy_rules,
-      characters: characterDiffs,
-      shots: shotDiffs,
-      shot_character_references: shotCharacterReferences,
-      shot_character_changes: shotCharChangeSummary,
-      revision,
-      updated_files: writes.map((w) => w.rel),
-    };
-  } catch (err) {
-    for (let i = applied.length - 1; i >= 0; i -= 1) {
-      try {
-        writeFileAtomic(applied[i].abs, applied[i].before);
-      } catch {
-        // best-effort rollback
-      }
-    }
-    throw err;
-  }
+  const { verified } = commitRebaseWrites(
+    writes,
+    () => readLegacyMigration(dir, { required: true }),
+    _fsOps,
+  );
+  return {
+    ok: true,
+    mode: 'legacy-rebase',
+    dry_run: false,
+    film_dir: dir,
+    codename: film.codename,
+    from_film_sha256: beforeFilmSha,
+    to_film_sha256: verified.film_sha256,
+    film_sha256: verified.film_sha256,
+    marker_file: LEGACY_MIGRATION_MARKER,
+    marker_sha256: verified.sha256,
+    revision_count: verified.revisions.length,
+    preserve_legacy_rules: verified.preserve_legacy_rules,
+    characters: characterDiffs,
+    shots: shotDiffs,
+    shot_character_references: shotCharacterReferences,
+    shot_character_changes: shotCharChangeSummary,
+    revision,
+    updated_files: writes.map((w) => w.rel),
+  };
 }
 
 export function migrateLegacyProject({ projectDir, check = false, storage = null }) {
