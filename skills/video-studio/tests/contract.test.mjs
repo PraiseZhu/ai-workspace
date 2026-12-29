@@ -95,7 +95,14 @@ test('迁入后逐镜拆开五项禁止，伙伴例外限于本镜写明的个�
       assert.ok(item.id.startsWith('bible.never.1.'));
       assert.equal(item.kind, 'never');
       assert.equal(item.detector, 'vision');
-      if (item.text === '额外伙伴' && partners[shot]) {
+      if (item.text === '额外伙伴' && !partners[shot]) {
+        if (items.some(entry => entry.id.startsWith(`shot.${shot}.must.`))) {
+          assert.match(item.question, /额外伙伴.*未写明伙伴时不豁免/);
+        } else {
+          assert.equal(item.question, '画面是否存在以下禁止项：额外伙伴？');
+        }
+        assert.doesNotMatch(item.question, /合成白羽鸟|合成微光球/);
+      } else if (item.text === '额外伙伴') {
         assert.ok(item.question.includes(partners[shot]));
         assert.match(item.question, /之外.*额外伙伴/);
         assert.match(item.question, /新个体.*重复/);
@@ -129,4 +136,23 @@ test('片级与角色禁止逐项保留来源，自定义编号不被覆盖，�
   assert.deepEqual(items.find(item => item.id === single.id), single);
   assert.equal(items.find(item => item.id === 'film.never.2').question, '画面是否存在以下禁止项：禁止蓝框。？');
   assert.equal(items.find(item => item.id === 'bible.A.1').text, '红衣、蓝鞋');
+});
+
+test('本镜必保项无需特定称呼，镜头自定义编号不能覆盖拆项', (t) => {
+  const tmp = createTempEnv('vs-contract-shot-');
+  t.after(() => tmp.cleanup());
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  const shots = JSON.parse(readFileSync(join(dir, 'shots.json'), 'utf8'));
+  const shot = shots.shots.find(row => row.id === 'S06');
+  shot.must_keep = [{ id: 'bible.never.1.1', text: '小鹿只在左侧' }, '小鸟停在枝头'];
+  shot.never = [{ id: 'bible.never.1.2', kind: 'never', text: '字幕、标记' }];
+  writeFileSync(join(dir, 'shots.json'), JSON.stringify(shots));
+  writeFileSync(join(dir, 'bible.json'), JSON.stringify({ never: ['禁止公众人物肖像、出现额外伙伴。'] }));
+  const { items } = buildShotContract(dir, shot.id);
+  const rules = items.filter(item => item.source === 'bible.never.1');
+  assert.deepEqual(rules.map(item => item.text), ['公众人物肖像', '出现额外伙伴']);
+  assert.match(rules[1].question, /小鹿只在左侧.*小鸟停在枝头.*之外.*额外伙伴/);
+  assert.equal(items.find(item => item.id === 'bible.never.1.2').text, '字幕、标记');
+  assert.equal(items.find(item => item.id === 'bible.never.1.1').text, '小鹿只在左侧');
 });
