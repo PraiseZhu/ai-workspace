@@ -1792,3 +1792,423 @@ test('审查二轮回归（P1 #1–#3、P2 #4–#6）：显式否决拦截、默
     tmp.cleanup();
   }
 });
+
+test('SC9 分镜镜头角色只写在剧本 shots[].direction.characters（顶层无 characters/cast）：dry-run 列出 3 改名 + 2 新增，正式运行 5 镜全部更新无一沿用旧角色', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc9-');
+  try {
+    const fx = buildLegacyRebaseFixture(tmp.root);
+    const baseShots = readShots(fx.filmDir);
+    const makeShot = (id, start, dur, chars) => ({
+      ...structuredClone(baseShots[0]),
+      id,
+      scene: start < 15 ? 'SC01' : 'SC02',
+      start_sec: start,
+      end_sec: start + dur,
+      duration_sec: dur,
+      mode: 'A',
+      frames: 'first',
+      characters: chars,
+    });
+    const shotsDoc = {
+      schema: 1,
+      shots: [
+        makeShot('S01', 0, 5, ['旧角色甲']),
+        makeShot('S02', 5, 5, ['旧角色甲', '配角乙']),
+        makeShot('S03', 10, 5, ['旧角色甲']),
+        makeShot('S04', 15, 5, ['新版角色甲']),
+        makeShot('S05', 20, 5, []),
+        makeShot('S06', 25, 5, ['配角乙']),
+      ],
+    };
+    writeFileSync(join(fx.filmDir, 'shots.json'), `${JSON.stringify(shotsDoc, null, 2)}\n`, 'utf8');
+
+    // #906 迁入后真实结构：顶层既无 characters 也无 cast，角色列表在 direction.characters
+    const boardDir = join(fx.filmDir, 'board', 'v2-dir');
+    mkdirSync(boardDir, { recursive: true });
+    const approval = { approved: true, version: 2, record: '本人确认分镜 v2' };
+    const approvedDoc = {
+      script: {
+        version: 2,
+        approval,
+        data: {
+          shots: [
+            { id: 'S01', scene: 'SC01', action: '镜1', seconds: 5, direction: { shot_type: 'closeup', characters: ['新版角色甲'] } },
+            { id: 'S02', scene: 'SC01', action: '镜2', seconds: 5, direction: { shot_type: 'medium', characters: ['新版角色甲', '配角乙'] } },
+            { id: 'S03', scene: 'SC01', action: '镜3', seconds: 5, direction: { shot_type: 'wide', characters: ['新版角色甲'] } },
+            { id: 'S04', scene: 'SC02', action: '镜4', seconds: 5, direction: { shot_type: 'medium', characters: ['新版角色甲', '配角乙'] } },
+            { id: 'S05', scene: 'SC02', action: '镜5', seconds: 5, direction: { shot_type: 'wide', characters: ['新人物丙'] } },
+            { id: 'S06', scene: 'SC02', action: '镜6', seconds: 5, direction: { shot_type: 'wide', characters: ['配角乙'] } },
+          ],
+        },
+      },
+      frames: {
+        version: 2,
+        approval,
+        data: [
+          { id: 'S01', frames: 'first' },
+          { id: 'S02', frames: 'first_last' },
+          { id: 'S03', frames: 'first' },
+          { id: 'S04', frames: 'first' },
+          { id: 'S05', frames: 'first' },
+          { id: 'S06', frames: 'first' },
+        ],
+      },
+      segments: {
+        version: 2,
+        approval,
+        data: [
+          { scene: 'SC01', ids: ['S01', 'S02', 'S03'], start_sec: 0, end_sec: 15, duration_sec: 15 },
+          { scene: 'SC02', ids: ['S04', 'S05', 'S06'], start_sec: 15, end_sec: 30, duration_sec: 15 },
+        ],
+      },
+    };
+    writeFileSync(join(boardDir, 'approved.json'), `${JSON.stringify(approvedDoc, null, 2)}\n`, 'utf8');
+
+    // --dry-run：3 处改名 + 2 处新增全部列出，零写入
+    const beforeDry = snapshotDirHashes(fx.filmDir);
+    const rDry = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', boardDir, '--dry-run', '--json'],
+      tmp.env,
+    );
+    assert.equal(rDry.status, 0, rDry.stderr + rDry.stdout);
+    const dryOut = JSON.parse(rDry.stdout);
+    assert.deepEqual(dryOut.shot_character_changes.renamed, [
+      { shot_id: 'S01', from: '旧角色甲', to: '新版角色甲' },
+      { shot_id: 'S02', from: '旧角色甲', to: '新版角色甲' },
+      { shot_id: 'S03', from: '旧角色甲', to: '新版角色甲' },
+    ]);
+    assert.deepEqual(dryOut.shot_character_changes.added, [
+      { shot_id: 'S04', character: '配角乙' },
+      { shot_id: 'S05', character: '新人物丙' },
+    ]);
+    assert.deepEqual(dryOut.shot_character_changes.removed, []);
+    assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeDry);
+
+    // 正式运行：5 镜角色列表与分镜 direction.characters 完全一致，没有一镜沿用旧角色
+    const rRun = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', boardDir, '--json'],
+      tmp.env,
+    );
+    assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+    const afterShots = readShots(fx.filmDir);
+    assert.deepEqual(afterShots.find((s) => s.id === 'S01').characters, ['新版角色甲']);
+    assert.deepEqual(afterShots.find((s) => s.id === 'S02').characters, ['新版角色甲', '配角乙']);
+    assert.deepEqual(afterShots.find((s) => s.id === 'S03').characters, ['新版角色甲']);
+    assert.deepEqual(afterShots.find((s) => s.id === 'S04').characters, ['新版角色甲', '配角乙']);
+    assert.deepEqual(afterShots.find((s) => s.id === 'S05').characters, ['新人物丙']);
+    assert.deepEqual(afterShots.find((s) => s.id === 'S06').characters, ['配角乙']);
+    assert.equal(afterShots.some((s) => (s.characters || []).includes('旧角色甲')), false);
+
+    // 顶层 characters 与 direction.characters 同时存在且冲突时必须退出码 2 零写
+    const conflictBoardDir = join(fx.filmDir, 'board', 'v2-conflict');
+    mkdirSync(conflictBoardDir, { recursive: true });
+    const conflictDoc = structuredClone(approvedDoc);
+    conflictDoc.script.data.shots[0].characters = ['冲突角色'];
+    writeFileSync(join(conflictBoardDir, 'approved.json'), `${JSON.stringify(conflictDoc, null, 2)}\n`, 'utf8');
+    const beforeConflict = snapshotDirHashes(fx.filmDir);
+    const rConflict = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--board', conflictBoardDir],
+      tmp.env,
+    );
+    assert.equal(rConflict.status, 2);
+    assert.match(rConflict.stderr, /INVALID_BOARD_APPROVED/);
+    assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeConflict);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC10 设定变更记录为 changes:[{group,number,id,before,after,range}]（无顶层 images）：实核 before/after/文件指纹只替换对应角色，未改动角色逐字段不变；不符/找不到/多条/手填均退出码 2 零写', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc10-');
+  try {
+    const buildSc10Case = (caseName) => {
+      const caseRoot = join(tmp.root, caseName);
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+
+      // 极简定稿清单（只有 images/label/sha/derivedFrom/acceptance）
+      const minimalCastDir = join(fx.filmDir, 'cast', 'minimal-sc10');
+      mkdirSync(minimalCastDir, { recursive: true });
+      const vOrigSha = '1'.repeat(64);
+      const vSideSha = '3'.repeat(64);
+      const wOrigSha = '2'.repeat(64);
+      const manifestPath = join(minimalCastDir, 'manifest.json');
+      writeFileSync(
+        manifestPath,
+        `${JSON.stringify({
+          images: [
+            { label: '角色V-正面', sha: vOrigSha, derivedFrom: '旧正稿' },
+            { label: '角色V-侧面', sha: vSideSha, derivedFrom: '旧侧稿' },
+            { label: '角色W-正面', sha: wOrigSha, derivedFrom: '配角稿' },
+          ],
+          acceptance: { reply: '本人确认定稿清单' },
+        }, null, 2)}\n`,
+        'utf8',
+      );
+      const manifestShaBefore = sha256File(manifestPath);
+
+      // 分镜 approved.json 与 board/ 实体图：含角色 V 变更后的新图指纹
+      const boardDir = join(fx.filmDir, 'board', 'v3-sc10');
+      const boardAssetDir = join(boardDir, 'board');
+      cpSync(join(fx.boardDir, 'board'), boardAssetDir, { recursive: true });
+      const vNewBoardImg = join(boardAssetDir, 'image-0-0.png');
+      writeSyntheticPng(vNewBoardImg, 64, 64, 'sc10-v-new-board');
+      const vNewBoardSha = sha256File(vNewBoardImg);
+      const otherShotImg = join(boardAssetDir, 'image-1-0.png');
+      writeSyntheticPng(otherShotImg, 64, 64, 'sc10-other-shot');
+      const otherShotSha = sha256File(otherShotImg);
+
+      const approvedDoc = JSON.parse(readFileSync(join(fx.boardDir, 'approved.json'), 'utf8'));
+      approvedDoc.frames.data[0] = { id: 'S01', images: [{ file: 'image-0-0.png', sha256: vNewBoardSha, final: true }] };
+      approvedDoc.frames.data[1] = { id: 'S02', images: [{ file: 'image-1-0.png', sha256: otherShotSha, final: true }] };
+      writeFileSync(join(boardDir, 'approved.json'), `${JSON.stringify(approvedDoc, null, 2)}\n`, 'utf8');
+
+      // 真实格式设定变更记录：只有 changes:[{group,number,id,before,after,range}]，无顶层 images，不补造批准字段
+      const crDir = join(fx.filmDir, 'cast', 'changes');
+      mkdirSync(crDir, { recursive: true });
+      const crPath = join(crDir, 'changes-log.json');
+      const crDoc = {
+        changes: [
+          {
+            group: 'characters',
+            number: 1,
+            id: 'chg-v-01',
+            before: vOrigSha,
+            after: vNewBoardSha,
+            range: 'S01-S04',
+          },
+          {
+            group: 'characters',
+            number: 2,
+            id: 'chg-w-02',
+            before: wOrigSha,
+            after: otherShotSha,
+            range: 'S02',
+          },
+        ],
+      };
+      writeFileSync(crPath, `${JSON.stringify(crDoc, null, 2)}\n`, 'utf8');
+      const crShaBefore = sha256File(crPath);
+
+      // 显式角色对应表：只映射角色 V 并按 group + number 指到 changes[0]，不手填 before/after
+      const mapPath = join(fx.filmDir, 'cast', 'character-map-sc10.json');
+      const mapDoc = {
+        schema: 1,
+        characters: [
+          {
+            id: 'V',
+            cast_manifest: 'cast/minimal-sc10/manifest.json',
+            images: [
+              { label: '角色V-正面', sha: vOrigSha },
+              { label: '角色V-侧面', sha: vSideSha },
+            ],
+            change_record: {
+              file: 'cast/changes/changes-log.json',
+              sha256: crShaBefore,
+              group: 'characters',
+              number: 1,
+            },
+          },
+        ],
+      };
+      writeFileSync(mapPath, `${JSON.stringify(mapDoc, null, 2)}\n`, 'utf8');
+
+      return {
+        fx,
+        filmDir: fx.filmDir,
+        boardDir,
+        manifestPath,
+        manifestShaBefore,
+        crPath,
+        crDoc,
+        crShaBefore,
+        mapPath,
+        mapDoc,
+        vOrigSha,
+        vSideSha,
+        vNewBoardSha,
+        wOrigSha,
+        otherShotSha,
+      };
+    };
+
+    // 10.1 正常路径：dry-run + 正式运行只替换角色 V 对应图，未改动的角色 W 逐字段不变，原清单与变更记录原封不动
+    {
+      const sc10 = buildSc10Case('sc10-happy');
+      const beforeFilmW = structuredClone(readFilm(sc10.filmDir).characters.find((c) => c.id === 'W'));
+      const beforeBibleW = structuredClone(
+        JSON.parse(readFileSync(join(sc10.filmDir, 'bible.json'), 'utf8')).characters.find((c) => c.id === 'W'),
+      );
+
+      const beforeDry = snapshotDirHashes(sc10.filmDir);
+      const rDry = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir, '--dry-run', '--json'],
+        tmp.env,
+      );
+      assert.equal(rDry.status, 0, rDry.stderr + rDry.stdout);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), beforeDry);
+
+      const rRun = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir, '--json'],
+        tmp.env,
+      );
+      assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+
+      const afterFilm = readFilm(sc10.filmDir);
+      const afterFilmV = afterFilm.characters.find((c) => c.id === 'V');
+      const afterFilmW = afterFilm.characters.find((c) => c.id === 'W');
+      assert.deepEqual(
+        afterFilmV.refs.map((r) => ({ label: r.label, sha256: r.sha256 })),
+        [
+          { label: '角色V-正面', sha256: sc10.vNewBoardSha },
+          { label: '角色V-侧面', sha256: sc10.vSideSha },
+        ],
+      );
+      assert.equal(afterFilmV.refs[0].file, 'board/v3-sc10/board/image-0-0.png');
+      assert.deepEqual(afterFilmW, beforeFilmW);
+
+      const afterBible = JSON.parse(readFileSync(join(sc10.filmDir, 'bible.json'), 'utf8'));
+      const afterBibleV = afterBible.characters.find((c) => c.id === 'V');
+      const afterBibleW = afterBible.characters.find((c) => c.id === 'W');
+      assert.deepEqual(
+        afterBibleV.refs.map((r) => r.sha256),
+        [sc10.vNewBoardSha, sc10.vSideSha],
+      );
+      assert.deepEqual(afterBibleW, beforeBibleW);
+
+      // 定稿清单与变更记录逐字节不变，不补造批准字段
+      assert.equal(sha256File(sc10.manifestPath), sc10.manifestShaBefore);
+      assert.equal(sha256File(sc10.crPath), sc10.crShaBefore);
+      const rawMarker = JSON.parse(readFileSync(join(sc10.filmDir, LEGACY_MIGRATION_MARKER), 'utf8'));
+      assert.deepEqual(rawMarker.revisions[0].sources.cast[0].change_record_selector, {
+        group: 'characters',
+        number: 1,
+        id: 'chg-v-01',
+      });
+      assert.equal(readLegacyMigration(sc10.filmDir, { required: true }).revisions.length, 1);
+    }
+
+    // 10.2 before 与旧图指纹不符 -> 退出码 2 零写
+    {
+      const sc10 = buildSc10Case('sc10-bad-before');
+      sc10.crDoc.changes[0].before = 'a'.repeat(64);
+      writeFileSync(sc10.crPath, `${JSON.stringify(sc10.crDoc, null, 2)}\n`, 'utf8');
+      sc10.mapDoc.characters[0].change_record.sha256 = sha256File(sc10.crPath);
+      writeFileSync(sc10.mapPath, `${JSON.stringify(sc10.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc10.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /CHANGE_RECORD_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), before);
+    }
+
+    // 10.3 after 与分镜 approved.json 新图指纹不符 -> 退出码 2 零写
+    {
+      const sc10 = buildSc10Case('sc10-bad-after');
+      sc10.crDoc.changes[0].after = 'b'.repeat(64);
+      writeFileSync(sc10.crPath, `${JSON.stringify(sc10.crDoc, null, 2)}\n`, 'utf8');
+      sc10.mapDoc.characters[0].change_record.sha256 = sha256File(sc10.crPath);
+      writeFileSync(sc10.mapPath, `${JSON.stringify(sc10.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc10.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /BOARD_IMAGE_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), before);
+    }
+
+    // 10.4 变更记录文件指纹与对应表所写不符 -> 退出码 2 零写
+    {
+      const sc10 = buildSc10Case('sc10-bad-cr-sha');
+      sc10.mapDoc.characters[0].change_record.sha256 = 'c'.repeat(64);
+      writeFileSync(sc10.mapPath, `${JSON.stringify(sc10.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc10.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /CHANGE_RECORD_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), before);
+    }
+
+    // 10.5 group 与 number 找不到 -> 退出码 2 零写
+    {
+      const sc10 = buildSc10Case('sc10-not-found');
+      sc10.mapDoc.characters[0].change_record.number = 99;
+      writeFileSync(sc10.mapPath, `${JSON.stringify(sc10.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc10.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /CHANGE_RECORD_ENTRY_NOT_FOUND/);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), before);
+    }
+
+    // 10.6 group 与 number 命中多条 -> 退出码 2 零写
+    {
+      const sc10 = buildSc10Case('sc10-ambiguous');
+      sc10.crDoc.changes.push({
+        group: 'characters',
+        number: 1,
+        id: 'chg-v-dup',
+        before: sc10.vOrigSha,
+        after: sc10.vNewBoardSha,
+        range: 'S01',
+      });
+      writeFileSync(sc10.crPath, `${JSON.stringify(sc10.crDoc, null, 2)}\n`, 'utf8');
+      sc10.mapDoc.characters[0].change_record.sha256 = sha256File(sc10.crPath);
+      writeFileSync(sc10.mapPath, `${JSON.stringify(sc10.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc10.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /CHANGE_RECORD_ENTRY_AMBIGUOUS/);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), before);
+    }
+
+    // 10.7 拒绝主控在对应表手填 before/after -> 退出码 2 零写
+    {
+      const sc10 = buildSc10Case('sc10-handfilled-rejected');
+      sc10.mapDoc.characters[0].change_record.before = sc10.vOrigSha;
+      sc10.mapDoc.characters[0].change_record.after = sc10.vNewBoardSha;
+      writeFileSync(sc10.mapPath, `${JSON.stringify(sc10.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc10.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /INVALID_CHANGE_RECORD/);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), before);
+    }
+
+    // 10.8 变更条目本身显式否决（approved: false）-> 退出码 2 零写
+    {
+      const sc10 = buildSc10Case('sc10-item-veto');
+      sc10.crDoc.changes[0].approved = false;
+      writeFileSync(sc10.crPath, `${JSON.stringify(sc10.crDoc, null, 2)}\n`, 'utf8');
+      sc10.mapDoc.characters[0].change_record.sha256 = sha256File(sc10.crPath);
+      writeFileSync(sc10.mapPath, `${JSON.stringify(sc10.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc10.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc10.filmDir, '--character-map', sc10.mapPath, '--board', sc10.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /INVALID_CHANGE_RECORD/);
+      assert.deepEqual(snapshotDirHashes(sc10.filmDir), before);
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});

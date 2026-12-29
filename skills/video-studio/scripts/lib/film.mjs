@@ -1379,29 +1379,76 @@ function extractProfileFromObj(obj, target, label = '角色资料') {
   }
 }
 
-function assertValidChangeRecordConfirmation(crDoc, charId) {
+function hasProfileFieldsInObj(obj) {
+  if (!isPlainObject(obj)) return false;
+  if (isPlainObject(obj.fields) && Object.keys(obj.fields).length > 0) return true;
+  if (isPlainObject(obj.character) && Object.keys(obj.character).length > 0) return true;
+  return CHARACTER_PROFILE_FIELDS.some((field) => Object.hasOwn(obj, field) && obj[field] !== undefined);
+}
+
+function assertValidChangeRecordConfirmation(crDoc, charId, matchedChange = null) {
   assertNotExplicitlyRejected(crDoc, `角色 ${charId} 设定变更记录`, 'INVALID_CHANGE_RECORD');
-  const conf = isPlainObject(crDoc.confirmation) ? crDoc.confirmation : null;
-  const acc = isPlainObject(crDoc.acceptance) ? crDoc.acceptance : null;
-  if (conf) assertNotExplicitlyRejected(conf, `角色 ${charId} 设定变更记录 confirmation`, 'INVALID_CHANGE_RECORD');
-  if (acc) assertNotExplicitlyRejected(acc, `角色 ${charId} 设定变更记录 acceptance`, 'INVALID_CHANGE_RECORD');
-  const hasConfReply =
-    conf !== null &&
-    [conf.reply, conf.record, conf.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
-  const hasAccReply =
-    acc !== null &&
-    [acc.reply, acc.record, acc.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
-  const hasDirectConfirm =
-    typeof crDoc.confirmed_by === 'string' &&
-    crDoc.confirmed_by.trim().length > 0 &&
-    [crDoc.reply, crDoc.quote, crDoc.record].some((v) => typeof v === 'string' && v.trim().length > 0);
-  if (!hasConfReply && !hasAccReply && !hasDirectConfirm) {
+  const targets = [crDoc];
+  if (isPlainObject(matchedChange)) {
+    assertNotExplicitlyRejected(matchedChange, `角色 ${charId} 设定变更条目`, 'INVALID_CHANGE_RECORD');
+    targets.push(matchedChange);
+  }
+  let hasValidConfirm = false;
+  for (const target of targets) {
+    const conf = isPlainObject(target.confirmation) ? target.confirmation : null;
+    const acc = isPlainObject(target.acceptance) ? target.acceptance : null;
+    const app = isPlainObject(target.approval) ? target.approval : null;
+    if (conf) assertNotExplicitlyRejected(conf, `角色 ${charId} 设定变更记录 confirmation`, 'INVALID_CHANGE_RECORD');
+    if (acc) assertNotExplicitlyRejected(acc, `角色 ${charId} 设定变更记录 acceptance`, 'INVALID_CHANGE_RECORD');
+    if (app) assertNotExplicitlyRejected(app, `角色 ${charId} 设定变更记录 approval`, 'INVALID_CHANGE_RECORD');
+    const hasConfReply =
+      conf !== null &&
+      [conf.reply, conf.record, conf.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
+    const hasAccReply =
+      acc !== null &&
+      [acc.reply, acc.record, acc.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
+    const hasAppRecord =
+      app !== null &&
+      app.approved === true &&
+      [app.record, app.reply, app.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
+    const hasDirectConfirm =
+      typeof target.confirmed_by === 'string' &&
+      target.confirmed_by.trim().length > 0 &&
+      [target.reply, target.quote, target.record].some((v) => typeof v === 'string' && v.trim().length > 0);
+    if (hasConfReply || hasAccReply || hasAppRecord || hasDirectConfirm) {
+      hasValidConfirm = true;
+    }
+  }
+  if (!hasValidConfirm) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'INVALID_CHANGE_RECORD',
-      `角色 ${charId} 设定变更记录缺少本人确认依据（confirmation.reply / acceptance.reply）`,
+      `角色 ${charId} 设定变更记录缺少本人确认依据（confirmation.reply / acceptance.reply / approval.record）`,
     );
   }
+}
+
+function extractChangeShaField(rawVal, label) {
+  if (typeof rawVal === 'string') {
+    return {
+      sha256: assertSha256Hex(rawVal, label, 'CHANGE_RECORD_HASH_MISMATCH'),
+      file: null,
+      label: null,
+    };
+  }
+  if (isPlainObject(rawVal)) {
+    return {
+      sha256: assertSha256Hex(rawVal.sha256 ?? rawVal.sha, label, 'CHANGE_RECORD_HASH_MISMATCH'),
+      file: typeof rawVal.file === 'string' && rawVal.file.trim() ? rawVal.file.trim() : null,
+      label: typeof rawVal.label === 'string' && rawVal.label.trim() ? rawVal.label.trim() : null,
+    };
+  }
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `${label} 缺少合法 SHA-256 指纹`);
+}
+
+function isPathInsideDir(rootDir, absPath) {
+  const rel = relative(resolve(rootDir), resolve(absPath));
+  return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
 function resolveRefDir(rawDir, primaryDir, fallbackDir, label) {
@@ -1549,6 +1596,7 @@ function readAndVerifyCharacterMap({
   // Pre-index board image shas if boardInfo is provided
   const boardAllImageShas = new Set();
   const boardShotImageShas = new Map();
+  const boardImagesBySha = boardInfo?.images_by_sha instanceof Map ? boardInfo.images_by_sha : new Map();
   if (boardInfo) {
     for (const shot of boardInfo.shots) {
       const sSet = new Set();
@@ -1563,13 +1611,13 @@ function readAndVerifyCharacterMap({
   const results = [];
   for (let i = 0; i < rawEntries.length; i += 1) {
     const entry = rawEntries[i];
-    if (!isPlainObject(entry) || typeof entry.id !== 'string' || !entry.id.trim()) {
-      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', `显式角色对应表第 ${i + 1} 项缺少合法 id`);
+    if (!isPlainObject(entry) || typeof entry.id !== 'string' || !entry.id.trim() || entry.id !== entry.id.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `显式角色对应表第 ${i + 1} 项缺少合法 id 或含首尾空白`);
     }
     if (entry.rename_from !== undefined || entry.previous_id !== undefined) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', '显式角色对应表不允许修改角色编号');
     }
-    const charId = entry.id.trim();
+    const charId = entry.id;
 
     // 1. Resolve and verify cast manifest + mapped image entries
     let manifestPath = null;
@@ -1724,6 +1772,7 @@ function readAndVerifyCharacterMap({
     let effectiveBaseDir = parsedManifest.cast_dir;
     let changeRecordSha = null;
     let changeRecordImageShas = null;
+    let changeRecordSelector = null;
     const entryInputFiles = [absMap, parsedManifest.manifest_path];
     if (parsedManifest.preview_abs_path) entryInputFiles.push(parsedManifest.preview_abs_path);
     for (const img of mappedManifestImages) {
@@ -1758,99 +1807,343 @@ function readAndVerifyCharacterMap({
       if (!isPlainObject(crDoc)) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录顶层必须是 JSON 对象`);
       }
-      assertValidChangeRecordConfirmation(crDoc, charId);
-      const crDeclaredId = crDoc.character_id ?? crDoc.character?.id ?? crDoc.id;
-      if (crDeclaredId !== undefined && String(crDeclaredId).trim() !== charId) {
+      if (crDoc.images !== undefined && !Array.isArray(crDoc.images)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录 images 必须为数组`);
+      }
+      if (crDoc.changes !== undefined && !Array.isArray(crDoc.changes)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录 changes 必须为数组`);
+      }
+
+      const crDir = dirname(crPath);
+      const hasSelectorInMap =
+        crSpec.group !== undefined || crSpec.number !== undefined || crSpec.selector !== undefined;
+      const isChangesArrayRecord = Array.isArray(crDoc.changes) && !Array.isArray(crDoc.images);
+
+      if (hasSelectorInMap && !Array.isArray(crDoc.changes)) {
         throw new VsError(
           EXIT_CODES.CHECK_FAILED,
-          'CHARACTER_ID_CHANGED',
-          `角色 ${charId} 设定变更记录的角色编号（${String(crDeclaredId)}）不符`,
+          'INVALID_CHANGE_RECORD',
+          `角色 ${charId} 对应表指定了 group/number，但设定变更记录缺少 changes 数组`,
         );
       }
-      const crBaseSha = crDoc.base_sha ?? crDoc.from_sha ?? crDoc.supersedes_sha;
-      if (crBaseSha !== undefined) {
-        const normBase = assertSha256Hex(crBaseSha, `角色 ${charId} 设定变更记录 base_sha`, 'CHANGE_RECORD_HASH_MISMATCH');
-        if (!mappedManifestShaSet.has(normBase)) {
+
+      if (isChangesArrayRecord) {
+        // SC10: 设定变更记录为 changes:[{group,number,id,before,after,range}]（无顶层 images）
+        // 拒绝在对应表手填 before/after，必须从原记录实读并核对
+        if (
+          Object.hasOwn(crSpec, 'before') ||
+          Object.hasOwn(crSpec, 'after') ||
+          (isPlainObject(crSpec.selector) &&
+            (Object.hasOwn(crSpec.selector, 'before') || Object.hasOwn(crSpec.selector, 'after')))
+        ) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_CHANGE_RECORD',
+            `角色 ${charId} 对应表禁止手填 change_record.before/after，必须由工具从设定变更记录原文件实读核对`,
+          );
+        }
+        const selObj = isPlainObject(crSpec.selector) ? crSpec.selector : null;
+        if (crSpec.selector !== undefined && !selObj) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} change_record.selector 必须为对象`);
+        }
+        if (crSpec.group !== undefined && selObj?.group !== undefined && crSpec.group !== selObj.group) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} change_record.group 与 selector.group 冲突`);
+        }
+        if (crSpec.number !== undefined && selObj?.number !== undefined && crSpec.number !== selObj.number) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} change_record.number 与 selector.number 冲突`);
+        }
+        const wantedGroup = crSpec.group !== undefined ? crSpec.group : selObj?.group;
+        const wantedNumber = crSpec.number !== undefined ? crSpec.number : selObj?.number;
+        if (typeof wantedGroup !== 'string' || !wantedGroup || wantedGroup !== wantedGroup.trim()) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_CHANGE_RECORD',
+            `角色 ${charId} 设定变更记录使用 changes 数组，对应表必须提供合法的非空字符串 group`,
+          );
+        }
+        const validWantedNumber =
+          (typeof wantedNumber === 'number' && Number.isFinite(wantedNumber)) ||
+          (typeof wantedNumber === 'string' && wantedNumber.length > 0 && wantedNumber === wantedNumber.trim());
+        if (!validWantedNumber) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_CHANGE_RECORD',
+            `角色 ${charId} 设定变更记录使用 changes 数组，对应表必须提供合法的 number`,
+          );
+        }
+
+        const matchedEntries = [];
+        for (let cIdx = 0; cIdx < crDoc.changes.length; cIdx += 1) {
+          const item = crDoc.changes[cIdx];
+          if (!isPlainObject(item)) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'INVALID_CHANGE_RECORD',
+              `角色 ${charId} 设定变更记录 changes[${cIdx}] 必须为对象`,
+            );
+          }
+          if (item.group === wantedGroup && item.number === wantedNumber) {
+            matchedEntries.push(item);
+          }
+        }
+        if (matchedEntries.length === 0) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHANGE_RECORD_ENTRY_NOT_FOUND',
+            `角色 ${charId} 设定变更记录中找不到 group=${JSON.stringify(wantedGroup)} 且 number=${JSON.stringify(wantedNumber)} 的条目`,
+          );
+        }
+        if (matchedEntries.length > 1) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHANGE_RECORD_ENTRY_AMBIGUOUS',
+            `角色 ${charId} 设定变更记录中 group=${JSON.stringify(wantedGroup)} 且 number=${JSON.stringify(wantedNumber)} 命中 ${matchedEntries.length} 条，无法唯一确定`,
+          );
+        }
+        const matchedChange = matchedEntries[0];
+
+        // 显式否决在任意层级都必须拦截
+        assertNotExplicitlyRejected(crDoc, `角色 ${charId} 设定变更记录`, 'INVALID_CHANGE_RECORD');
+        for (const subKey of ['confirmation', 'acceptance', 'approval']) {
+          if (isPlainObject(crDoc[subKey])) {
+            assertNotExplicitlyRejected(crDoc[subKey], `角色 ${charId} 设定变更记录 ${subKey}`, 'INVALID_CHANGE_RECORD');
+          }
+          if (isPlainObject(matchedChange[subKey])) {
+            assertNotExplicitlyRejected(matchedChange[subKey], `角色 ${charId} 设定变更条目 ${subKey}`, 'INVALID_CHANGE_RECORD');
+          }
+        }
+        assertNotExplicitlyRejected(matchedChange, `角色 ${charId} 设定变更条目`, 'INVALID_CHANGE_RECORD');
+
+        // 核对可选声明的角色编号与条目 id（不把文档顶层 id 当作角色编号）
+        const crDeclaredCharId = crDoc.character_id ?? crDoc.character?.id;
+        if (crDeclaredCharId !== undefined && crDeclaredCharId !== charId) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHARACTER_ID_CHANGED',
+            `角色 ${charId} 设定变更记录声明的角色编号（${JSON.stringify(crDeclaredCharId)}）不符`,
+          );
+        }
+        if (matchedChange.character_id !== undefined && matchedChange.character_id !== charId) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHARACTER_ID_CHANGED',
+            `角色 ${charId} 设定变更条目的 character_id（${JSON.stringify(matchedChange.character_id)}）不符`,
+          );
+        }
+        if (crSpec.id !== undefined && matchedChange.id !== crSpec.id) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHANGE_RECORD_ENTRY_NOT_FOUND',
+            `角色 ${charId} 设定变更条目 id（${JSON.stringify(matchedChange.id)}）与对应表（${JSON.stringify(crSpec.id)}）不符`,
+          );
+        }
+
+        const beforeSpec = extractChangeShaField(matchedChange.before, `角色 ${charId} 设定变更条目 before`);
+        const afterSpec = extractChangeShaField(matchedChange.after, `角色 ${charId} 设定变更条目 after`);
+
+        // 1. 实核 before 等于旧图指纹（已验证定稿清单中对应角色的旧图）
+        if (!mappedManifestShaSet.has(beforeSpec.sha256)) {
           throw new VsError(
             EXIT_CODES.CHECK_FAILED,
             'CHANGE_RECORD_HASH_MISMATCH',
-            `角色 ${charId} 设定变更记录引用的原图指纹（${normBase}）与定稿清单不符`,
+            `角色 ${charId} 设定变更条目 before（${beforeSpec.sha256}）与旧图指纹不符`,
           );
         }
-      }
-      const crDir = dirname(crPath);
-      const verifiedCrImages = [];
-      if (Array.isArray(crDoc.images)) {
-        for (let k = 0; k < crDoc.images.length; k += 1) {
-          const ci = crDoc.images[k];
-          if (!isPlainObject(ci)) {
-            throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录 images[${k}] 无效`);
-          }
-          const ciSha = assertSha256Hex(ci.sha ?? ci.sha256, `角色 ${charId} 变更记录 images[${k}].sha`, 'CHANGE_RECORD_HASH_MISMATCH');
-          let ciFile = null;
-          let ciAbsPath = null;
-          if (typeof ci.file === 'string' && ci.file.trim()) {
-            const absImg = resolveRefPath(ci.file, crDir, filmDir, `角色 ${charId} 变更记录图片 ${ci.file}`);
-            entryInputFiles.push(absImg);
-            const actualImgSha = sha256File(absImg);
-            if (actualImgSha !== ciSha) {
-              throw new VsError(
-                EXIT_CODES.CHECK_FAILED,
-                'CHANGE_RECORD_HASH_MISMATCH',
-                `角色 ${charId} 设定变更记录图片指纹不符：${ci.file}（记录 ${ciSha}，实际 ${actualImgSha}）`,
-              );
-            }
-            ciFile = ci.file;
-            ciAbsPath = absImg;
-          }
-          verifiedCrImages.push({
-            label: typeof ci.label === 'string' && ci.label.trim() ? ci.label.trim() : `变更图${k + 1}`,
-            file: ciFile,
-            abs_path: ciAbsPath,
-            sha256: ciSha,
-            prompt: typeof ci.prompt === 'string' && ci.prompt.trim() ? ci.prompt.trim() : null,
-          });
-        }
-      }
-      // Cross-check image fingerprints declared on map entry's change_record against change record's verified images
-      const expectedCrImageSpecs = Array.isArray(crSpec.images)
-        ? crSpec.images
-        : Array.isArray(crSpec.image_sha256s)
-          ? crSpec.image_sha256s
-          : crSpec.image_sha256 !== undefined
-            ? [crSpec.image_sha256]
-            : [];
-      if (expectedCrImageSpecs.length > 0) {
-        const crShaSet = new Set(verifiedCrImages.map((img) => img.sha256));
-        for (let k = 0; k < expectedCrImageSpecs.length; k += 1) {
-          const spec = expectedCrImageSpecs[k];
-          const wantedSha = assertSha256Hex(
-            isPlainObject(spec) ? (spec.sha ?? spec.sha256) : spec,
-            `角色 ${charId} change_record 期望图片指纹[${k}]`,
-            'CHANGE_RECORD_HASH_MISMATCH',
+        // 2. 实核 after 等于已确认分镜 approved.json 里的新图指纹
+        if (!boardInfo) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'BOARD_IMAGE_HASH_MISMATCH',
+            `角色 ${charId} 设定变更条目需要核对分镜新图指纹（after），但未提供 --board 分镜版本目录`,
           );
-          const wantedLabel = isPlainObject(spec) && typeof spec.label === 'string' && spec.label.trim()
-            ? spec.label.trim()
-            : null;
-          const hit = wantedLabel
-            ? verifiedCrImages.find((img) => img.label === wantedLabel && img.sha256 === wantedSha)
-            : crShaSet.has(wantedSha);
-          if (!hit) {
+        }
+        if (!boardAllImageShas.has(afterSpec.sha256)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'BOARD_IMAGE_HASH_MISMATCH',
+            `角色 ${charId} 设定变更条目 after（${afterSpec.sha256}）与分镜 approved.json 新图指纹不符`,
+          );
+        }
+
+        let resolvedAfterFile = null;
+        let resolvedAfterAbsPath = null;
+        if (afterSpec.file) {
+          const absImg = resolveRefPath(afterSpec.file, crDir, filmDir, `角色 ${charId} 变更记录新图 ${afterSpec.file}`);
+          entryInputFiles.push(absImg);
+          const actualImgSha = sha256File(absImg);
+          if (actualImgSha !== afterSpec.sha256) {
             throw new VsError(
               EXIT_CODES.CHECK_FAILED,
               'CHANGE_RECORD_HASH_MISMATCH',
-              `角色 ${charId} 对应表引用的设定变更图片指纹与变更记录不符（${wantedSha}）`,
+              `角色 ${charId} 设定变更条目新图文件指纹不符：${afterSpec.file}（记录 ${afterSpec.sha256}，实际 ${actualImgSha}）`,
+            );
+          }
+          resolvedAfterFile = afterSpec.file;
+          resolvedAfterAbsPath = absImg;
+        } else {
+          const boardImgMeta = boardImagesBySha.get(afterSpec.sha256);
+          if (boardImgMeta?.abs_path && isPathInsideDir(filmDir, boardImgMeta.abs_path)) {
+            resolvedAfterFile = boardImgMeta.file;
+            resolvedAfterAbsPath = boardImgMeta.abs_path;
+          }
+        }
+
+        const verifiedCrImages = [];
+        const replacedImages = mappedManifestImages.map((img) => {
+          if (img.sha256 !== beforeSpec.sha256) return img;
+          const nextImg = {
+            label: afterSpec.label || img.label,
+            file: resolvedAfterFile,
+            abs_path: resolvedAfterAbsPath,
+            sha256: afterSpec.sha256,
+            prompt: img.prompt ?? null,
+            ...(img.derivedFrom ? { derivedFrom: img.derivedFrom } : {}),
+          };
+          verifiedCrImages.push(nextImg);
+          return nextImg;
+        });
+
+        // 若对应表另声明了期望新图指纹，同样与实读的 after 交叉核对
+        const expectedCrImageSpecs = Array.isArray(crSpec.images)
+          ? crSpec.images
+          : Array.isArray(crSpec.image_sha256s)
+            ? crSpec.image_sha256s
+            : crSpec.image_sha256 !== undefined
+              ? [crSpec.image_sha256]
+              : [];
+        if (expectedCrImageSpecs.length > 0) {
+          const crShaSet = new Set(verifiedCrImages.map((img) => img.sha256));
+          for (let k = 0; k < expectedCrImageSpecs.length; k += 1) {
+            const spec = expectedCrImageSpecs[k];
+            const wantedSha = assertSha256Hex(
+              isPlainObject(spec) ? (spec.sha ?? spec.sha256) : spec,
+              `角色 ${charId} change_record 期望图片指纹[${k}]`,
+              'CHANGE_RECORD_HASH_MISMATCH',
+            );
+            const wantedLabel = isPlainObject(spec) && typeof spec.label === 'string' && spec.label.trim()
+              ? spec.label.trim()
+              : null;
+            const hit = wantedLabel
+              ? verifiedCrImages.find((img) => img.label === wantedLabel && img.sha256 === wantedSha)
+              : crShaSet.has(wantedSha);
+            if (!hit) {
+              throw new VsError(
+                EXIT_CODES.CHECK_FAILED,
+                'CHANGE_RECORD_HASH_MISMATCH',
+                `角色 ${charId} 对应表引用的设定变更图片指纹与变更条目 after 不符（${wantedSha}）`,
+              );
+            }
+          }
+        }
+
+        // 若变更记录或命中条目还带文本角色字段，必须有显式本人确认依据才允许覆写
+        if (hasProfileFieldsInObj(crDoc) || hasProfileFieldsInObj(matchedChange)) {
+          assertValidChangeRecordConfirmation(crDoc, charId, matchedChange);
+          extractProfileFromObj(crDoc, profile, `角色 ${charId} 设定变更记录`);
+          extractProfileFromObj(matchedChange, profile, `角色 ${charId} 设定变更条目`);
+        }
+
+        effectiveImages = replacedImages;
+        changeRecordImageShas = [afterSpec.sha256];
+        changeRecordSelector = {
+          group: wantedGroup,
+          number: wantedNumber,
+          ...(matchedChange.id !== undefined ? { id: matchedChange.id } : {}),
+        };
+      } else {
+        assertValidChangeRecordConfirmation(crDoc, charId);
+        const crDeclaredId = crDoc.character_id ?? crDoc.character?.id ?? crDoc.id;
+        if (crDeclaredId !== undefined && crDeclaredId !== charId) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHARACTER_ID_CHANGED',
+            `角色 ${charId} 设定变更记录的角色编号（${String(crDeclaredId)}）不符`,
+          );
+        }
+        const crBaseSha = crDoc.base_sha ?? crDoc.from_sha ?? crDoc.supersedes_sha;
+        if (crBaseSha !== undefined) {
+          const normBase = assertSha256Hex(crBaseSha, `角色 ${charId} 设定变更记录 base_sha`, 'CHANGE_RECORD_HASH_MISMATCH');
+          if (!mappedManifestShaSet.has(normBase)) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'CHANGE_RECORD_HASH_MISMATCH',
+              `角色 ${charId} 设定变更记录引用的原图指纹（${normBase}）与定稿清单不符`,
             );
           }
         }
-      }
+        const verifiedCrImages = [];
+        if (Array.isArray(crDoc.images)) {
+          for (let k = 0; k < crDoc.images.length; k += 1) {
+            const ci = crDoc.images[k];
+            if (!isPlainObject(ci)) {
+              throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录 images[${k}] 无效`);
+            }
+            const ciSha = assertSha256Hex(ci.sha ?? ci.sha256, `角色 ${charId} 变更记录 images[${k}].sha`, 'CHANGE_RECORD_HASH_MISMATCH');
+            let ciFile = null;
+            let ciAbsPath = null;
+            if (typeof ci.file === 'string' && ci.file.trim()) {
+              const absImg = resolveRefPath(ci.file, crDir, filmDir, `角色 ${charId} 变更记录图片 ${ci.file}`);
+              entryInputFiles.push(absImg);
+              const actualImgSha = sha256File(absImg);
+              if (actualImgSha !== ciSha) {
+                throw new VsError(
+                  EXIT_CODES.CHECK_FAILED,
+                  'CHANGE_RECORD_HASH_MISMATCH',
+                  `角色 ${charId} 设定变更记录图片指纹不符：${ci.file}（记录 ${ciSha}，实际 ${actualImgSha}）`,
+                );
+              }
+              ciFile = ci.file;
+              ciAbsPath = absImg;
+            }
+            verifiedCrImages.push({
+              label: typeof ci.label === 'string' && ci.label.trim() ? ci.label.trim() : `变更图${k + 1}`,
+              file: ciFile,
+              abs_path: ciAbsPath,
+              sha256: ciSha,
+              prompt: typeof ci.prompt === 'string' && ci.prompt.trim() ? ci.prompt.trim() : null,
+            });
+          }
+        }
+        // Cross-check image fingerprints declared on map entry's change_record against change record's verified images
+        const expectedCrImageSpecs = Array.isArray(crSpec.images)
+          ? crSpec.images
+          : Array.isArray(crSpec.image_sha256s)
+            ? crSpec.image_sha256s
+            : crSpec.image_sha256 !== undefined
+              ? [crSpec.image_sha256]
+              : [];
+        if (expectedCrImageSpecs.length > 0) {
+          const crShaSet = new Set(verifiedCrImages.map((img) => img.sha256));
+          for (let k = 0; k < expectedCrImageSpecs.length; k += 1) {
+            const spec = expectedCrImageSpecs[k];
+            const wantedSha = assertSha256Hex(
+              isPlainObject(spec) ? (spec.sha ?? spec.sha256) : spec,
+              `角色 ${charId} change_record 期望图片指纹[${k}]`,
+              'CHANGE_RECORD_HASH_MISMATCH',
+            );
+            const wantedLabel = isPlainObject(spec) && typeof spec.label === 'string' && spec.label.trim()
+              ? spec.label.trim()
+              : null;
+            const hit = wantedLabel
+              ? verifiedCrImages.find((img) => img.label === wantedLabel && img.sha256 === wantedSha)
+              : crShaSet.has(wantedSha);
+            if (!hit) {
+              throw new VsError(
+                EXIT_CODES.CHECK_FAILED,
+                'CHANGE_RECORD_HASH_MISMATCH',
+                `角色 ${charId} 对应表引用的设定变更图片指纹与变更记录不符（${wantedSha}）`,
+              );
+            }
+          }
+        }
 
-      // Overlay change record profile fields onto character profile
-      extractProfileFromObj(crDoc, profile, `角色 ${charId} 设定变更记录`);
-      if (verifiedCrImages.length > 0) {
-        effectiveImages = verifiedCrImages;
-        effectiveBaseDir = crDir;
-        changeRecordImageShas = verifiedCrImages.map((img) => img.sha256);
+        // Overlay change record profile fields onto character profile
+        extractProfileFromObj(crDoc, profile, `角色 ${charId} 设定变更记录`);
+        if (verifiedCrImages.length > 0) {
+          effectiveImages = verifiedCrImages;
+          effectiveBaseDir = crDir;
+          changeRecordImageShas = verifiedCrImages.map((img) => img.sha256);
+        }
       }
     }
 
@@ -1866,6 +2159,7 @@ function readAndVerifyCharacterMap({
       source_image_sha256s: mappedManifestImages.map((img) => img.sha256),
       change_record_sha256: changeRecordSha,
       change_record_image_sha256s: changeRecordImageShas,
+      change_record_selector: changeRecordSelector,
       input_files: entryInputFiles,
     });
   }
@@ -2063,6 +2357,17 @@ function readAndVerifyBoardApproved(boardInput) {
   const seenIds = new Set();
   const derivedShots = [];
   const boardInputFiles = [approvedPath];
+  const boardImagesBySha = new Map();
+  const normalizeBoardCharList = (rawList, shotId, fieldLabel) =>
+    rawList.map((entry) => {
+      if (typeof entry === 'string' && entry.trim()) return entry.trim();
+      if (isPlainObject(entry) && typeof entry.id === 'string' && entry.id.trim()) return entry.id.trim();
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 镜头 ${shotId} ${fieldLabel} 条目无效`,
+      );
+    });
   for (let i = 0; i < rawShots.length; i += 1) {
     const s = rawShots[i];
     const f = rawFrames[i];
@@ -2105,6 +2410,7 @@ function readAndVerifyBoardApproved(boardInput) {
         if (rawSha !== undefined) {
           const declared = assertSha256Hex(rawSha, `分镜 ${s.id} 素材 sha256`, 'BOARD_ASSET_HASH_MISMATCH');
           shotImageShas.push(declared);
+          let verifiedAbsImg = null;
           if (verifyBoardAssets && typeof img.file === 'string' && img.file.trim()) {
             const absImg = resolveContainedFile(siblingBoardDir, img.file, `分镜 ${s.id} 素材`);
             boardInputFiles.push(absImg);
@@ -2116,6 +2422,14 @@ function readAndVerifyBoardApproved(boardInput) {
                 `分镜素材指纹不符：${s.id}/${img.file}（清单 ${declared}，实际 ${actual}）`,
               );
             }
+            verifiedAbsImg = absImg;
+          }
+          if (!boardImagesBySha.has(declared) || (!boardImagesBySha.get(declared).abs_path && verifiedAbsImg)) {
+            boardImagesBySha.set(declared, {
+              shot_id: s.id,
+              file: typeof img.file === 'string' && img.file.trim() ? img.file.trim() : null,
+              abs_path: verifiedAbsImg,
+            });
           }
         }
       }
@@ -2129,21 +2443,56 @@ function readAndVerifyBoardApproved(boardInput) {
       );
     }
 
-    let boardCharacters;
-    if (Array.isArray(s.characters)) {
-      boardCharacters = s.characters.map((entry) => {
-        if (typeof entry === 'string' && entry.trim()) return entry.trim();
-        if (isPlainObject(entry) && typeof entry.id === 'string' && entry.id.trim()) return entry.id.trim();
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜头 ${s.id} characters 条目无效`);
-      });
-    } else if (Array.isArray(s.cast)) {
-      boardCharacters = s.cast.map((entry) => {
-        if (typeof entry === 'string' && entry.trim()) return entry.trim();
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜头 ${s.id} cast 条目无效`);
-      });
-    } else if (typeof s.cast === 'string' && s.cast.trim()) {
-      boardCharacters = [s.cast.trim()];
+    let topCharacters;
+    if (s.characters !== undefined && s.characters !== null) {
+      if (!Array.isArray(s.characters)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜头 ${s.id} characters 必须为数组`);
+      }
+      topCharacters = normalizeBoardCharList(s.characters, s.id, 'characters');
+    } else if (s.cast !== undefined && s.cast !== null) {
+      if (Array.isArray(s.cast)) {
+        topCharacters = normalizeBoardCharList(s.cast, s.id, 'cast');
+      } else if (typeof s.cast === 'string' && s.cast.trim()) {
+        topCharacters = [s.cast.trim()];
+      } else {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜头 ${s.id} cast 格式无效`);
+      }
     }
+
+    let dirCharacters;
+    if (isPlainObject(s.direction)) {
+      if (s.direction.characters !== undefined && s.direction.characters !== null) {
+        if (!Array.isArray(s.direction.characters)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_BOARD_APPROVED',
+            `approved.json 镜头 ${s.id} direction.characters 必须为数组`,
+          );
+        }
+        dirCharacters = normalizeBoardCharList(s.direction.characters, s.id, 'direction.characters');
+      } else if (s.direction.cast !== undefined && s.direction.cast !== null) {
+        if (Array.isArray(s.direction.cast)) {
+          dirCharacters = normalizeBoardCharList(s.direction.cast, s.id, 'direction.cast');
+        } else if (typeof s.direction.cast === 'string' && s.direction.cast.trim()) {
+          dirCharacters = [s.direction.cast.trim()];
+        } else {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_BOARD_APPROVED',
+            `approved.json 镜头 ${s.id} direction.cast 格式无效`,
+          );
+        }
+      }
+    }
+
+    if (topCharacters !== undefined && dirCharacters !== undefined && canonicalJson(topCharacters) !== canonicalJson(dirCharacters)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 镜头 ${s.id} 顶层角色列表与 direction.characters 不一致`,
+      );
+    }
+    const boardCharacters = topCharacters !== undefined ? topCharacters : dirCharacters;
 
     derivedShots.push({
       id: s.id,
@@ -2171,6 +2520,7 @@ function readAndVerifyBoardApproved(boardInput) {
     approved_sha256: approvedSha,
     version: canonicalVersion,
     shots: derivedShots,
+    images_by_sha: boardImagesBySha,
     input_files: boardInputFiles,
   };
 }
@@ -2767,6 +3117,7 @@ export function rebaseLegacyProject({
         image_sha256s: castInfo.source_image_sha256s || castInfo.images.map((img) => img.sha256),
         ...(castInfo.change_record_sha256 ? { change_record_sha256: castInfo.change_record_sha256 } : {}),
         ...(castInfo.change_record_image_sha256s ? { change_record_image_sha256s: castInfo.change_record_image_sha256s } : {}),
+        ...(castInfo.change_record_selector ? { change_record_selector: castInfo.change_record_selector } : {}),
       });
     }
   } else if (Array.isArray(film.characters)) {
