@@ -1,7 +1,7 @@
 import { assertReceiptHelp, bindings, installBindings, source, startReceiptArgs } from '../../approve-exec/tests/lead-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1101,5 +1101,72 @@ test('直派有卡无卡都只提示一次，保留尾注，替换主控和恢�
     assert.deepEqual(run({ knowledge: { newTask: false } }), old);
     assert.equal(run({ replaceLead: LEAD }).followup_message, original);
     assert.equal(run({ userWords: followup.slice(prefix.length) }).followup_message, original);
+  }
+});
+
+test('#921 SC1/SC3：统一尾注追加自定与点名范围句，start/文档逐字一致且其余代码不硬编码', () => {
+  const newSentence = '按章程、决策表和已有先例能定的事自己定并写进 issue，不发给 BUILD（例如换电脑重开会话、选测试账号或样本位置、照已定先例放行、作者被切换模型后新建与作者不同模型的审查和测试助手）；需要用户点名只用于 admin 合并、跳过门禁、改 CI、用户本人操作、用户看画面。';
+  const legacyParts = [
+    '发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。',
+    '发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。',
+    '直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。',
+  ];
+  assert.equal(BUILD_DISPATCH_FOOTER, legacyParts.join('') + newSentence);
+
+  // SC1：start.mjs 为总 issue 和独立 issue 生成的开工消息末尾尾注逐字等于新版 BUILD_DISPATCH_FOOTER
+  const parentReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#9210',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: mockGhFor('PraiseZhu/ai-workspace', 9210, { title: '[总] 尾注自定测试', subIssues: makeSubIssues(2) }).gh,
+    now: NOW,
+  });
+  const directReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#9211',
+    device: DEVICE,
+    acceptor: DIRECT,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '混合',
+    gh: mockGhFor('PraiseZhu/ai-workspace', 9211, { title: '独立尾注自定测试', subIssues: [] }).gh,
+    now: NOW,
+  });
+  assert.equal(parentReq.message.split('\n').at(-1), BUILD_DISPATCH_FOOTER);
+  assert.equal(directReq.message.split('\n').at(-1), BUILD_DISPATCH_FOOTER);
+
+  // SC3：SKILL.md（两处）与 README.md 照抄的尾注与 BUILD_DISPATCH_FOOTER 逐字一致，无旧版残留
+  const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.ok(skill.includes(`> ${BUILD_DISPATCH_FOOTER}`), 'SKILL.md 统一尾注段应逐字一致');
+  assert.ok(skill.includes(`\`${BUILD_DISPATCH_FOOTER}\``), 'SKILL.md 修复派单模板应逐字一致');
+  assert.ok(readme.includes(`\`${BUILD_DISPATCH_FOOTER}\``), 'README.md 统一尾注应逐字一致');
+  for (const [label, doc] of [['SKILL.md', skill], ['README.md', readme]]) {
+    const lines = doc.split('\n').filter(line => line.includes('发给 BUILD 的消息约束：'));
+    assert.ok(lines.length >= 1, `${label} 应包含统一尾注`);
+    for (const line of lines) {
+      assert.ok(line.includes(BUILD_DISPATCH_FOOTER), `${label} 存在未同步的旧尾注：${line}`);
+    }
+  }
+
+  // SC3：其余代码文件不硬编码尾注
+  const walkMjs = (dir) => {
+    const found = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) found.push(...walkMjs(full));
+      else if (entry.name.endsWith('.mjs')) found.push(full);
+    }
+    return found;
+  };
+  const singleSource = fileURLToPath(new URL('../../approve-exec/scripts/lib/build-dispatch-footer.mjs', import.meta.url));
+  const scriptRoots = [
+    fileURLToPath(new URL('../scripts', import.meta.url)),
+    fileURLToPath(new URL('../../approve-exec/scripts', import.meta.url)),
+  ];
+  for (const file of scriptRoots.flatMap(walkMjs)) {
+    if (file === singleSource) continue;
+    const src = readFileSync(file, 'utf8');
+    assert.equal(src.includes('发给 BUILD 的消息约束：'), false, `${file} 不得硬编码尾注前缀`);
+    assert.equal(src.includes(newSentence), false, `${file} 不得硬编码尾注正文`);
   }
 });

@@ -667,11 +667,55 @@ test('D11 与 #675 SC8：build-owner 门禁只放行验收人为 BUILD 的章程
   });
 });
 
-test('旧版总单完整尾注仍可解析，任意尾随指令仍拒绝', async () => {
-  const { BUILD_DISPATCH_FOOTER } = await import('../scripts/lib/build-dispatch-footer.mjs');
-  const old = START + '\n' + BUILD_DISPATCH_FOOTER + '独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。';
-  assert.deepEqual(parseBuildStart(old, LEAD), parseBuildStart(START, LEAD));
-  assert.throws(() => parseBuildStart(old + '额外指令', LEAD), /修复要求/);
+test('#921 SC2：parse-start 剥离新版、改前与更早各版完整尾注，保留修复要求，改一字即拒绝', async () => {
+  const { AGY_RULE_HINT, BUILD_DISPATCH_FOOTER, BUILD_DISPATCH_FOOTER_PREFIX } = await import('../scripts/lib/build-dispatch-footer.mjs');
+  const legacy = `${BUILD_DISPATCH_FOOTER_PREFIX}只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`;
+  const previous = legacy + '发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。';
+  const split = previous + '直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。';
+  const retired = split + '独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。';
+  const [header, charterLine, userLine] = START.split('\n');
+  const baseThree = [header, charterLine, userLine].join('\n');
+  const expected = parseBuildStart(START, LEAD);
+
+  // 新版、改前版与更早三版尾注均可被剥离，带修复要求时修复行照常解析
+  for (const footer of [BUILD_DISPATCH_FOOTER, split, retired, previous, legacy]) {
+    assert.deepEqual(parseBuildStart(`${baseThree}\n${AGY_RULE_HINT}\n${footer}`, LEAD), expected);
+    assert.deepEqual(parseBuildStart(`${baseThree}\n${footer}`, LEAD), expected);
+    const withRepair = parseBuildStart(`${baseThree}\n${REPAIR}\n${AGY_RULE_HINT}\n${footer}`, LEAD);
+    assert.deepEqual(withRepair.charter, expected.charter);
+    assert.deepEqual(withRepair.repair, parseRepairRequest(REPAIR));
+  }
+
+  // CLI parse-start 与函数一致（验证新版与改前尾注）
+  const dir = mkdtempSync(join(tmpdir(), 'charter-parse-start-921-'));
+  try {
+    const script = fileURLToPath(new URL('../scripts/charter.mjs', import.meta.url));
+    for (const [name, msg] of [
+      ['current.txt', `${baseThree}\n${REPAIR}\n${AGY_RULE_HINT}\n${BUILD_DISPATCH_FOOTER}`],
+      ['split.txt', `${baseThree}\n${AGY_RULE_HINT}\n${split}`],
+    ]) {
+      const file = join(dir, name);
+      writeFileSync(file, msg, 'utf8');
+      const res = spawnSync(process.execPath, [script, 'parse-start', '--message', file, '--lead-session', LEAD], { encoding: 'utf8' });
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      const parsed = JSON.parse(res.stdout);
+      assert.deepEqual(parsed.charter, expected.charter);
+      assert.deepEqual(parsed.repair, name === 'current.txt' ? parseRepairRequest(REPAIR) : null);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 改动任一字或追加额外字符均不被剥离、按原规则报错
+  for (const mutated of [
+    BUILD_DISPATCH_FOOTER.replace('画面。', '画面！'),
+    BUILD_DISPATCH_FOOTER.replace('自己定', '自行定'),
+    BUILD_DISPATCH_FOOTER + '。',
+    split.replace('PR。', 'PR！'),
+    retired + '额外指令',
+  ]) {
+    assert.throws(() => parseBuildStart(`${baseThree}\n${AGY_RULE_HINT}\n${mutated}`, LEAD), /修复要求/);
+  }
 });
 
 for (const action of ['local-gate', 'no-ci']) {
