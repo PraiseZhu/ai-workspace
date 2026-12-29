@@ -14,7 +14,7 @@ test('四份视频模板通过任务解析及开单、转正式检查', t => {
   const repo = 'example/sample';
   const data = {
     repo, code: 'T01', parent: 1, issue: 3, segmentIssue: 2, cutIssue: 3,
-    segment: 'S01', priority: 'P2', duration: 5, status: '通过',
+    segment: 'S01', priority: 'P2', durationText: '5 秒视频', shotScope: '- `films/T01/shots/S01/**`：制作记录', status: '通过',
     checks: 'node scripts/vs.mjs assets check --project . → exit 0',
     evidence: 'https://example.org/checks/1，附件校验一致', criterion: '核对交付', unrun: '无',
   };
@@ -33,7 +33,11 @@ test('四份视频模板通过任务解析及开单、转正式检查', t => {
     const { manual, sc } = toScList(part('验收标准'), ref);
     assert.equal(sc.length + manual.length, 1);
     assertRealEnv({ sections, manual, createdAt: '2027-01-01', ref });
-    toScope(part('范围'), ref);
+    const scope = toScope(part('范围'), ref);
+    if (name === 'film-segment') {
+      assert.deepEqual(scope, ['films/T01/shots/S01/**']);
+      assert.match(part('目标'), /vs.mjs.*--film.*片子工作目录/);
+    }
     parseDeps(part('依赖'), repo, ref);
     assert.match(body, /执行类型 视频/);
     const header = parseHeader(splitSections(body), repo);

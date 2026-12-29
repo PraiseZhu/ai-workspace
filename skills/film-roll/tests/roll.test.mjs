@@ -25,6 +25,14 @@ test('按模板渲染总单和分段，看板只认首行视频声明', () => {
   assert.equal(kind(children[0]),'视频');
   assert.equal(kind('> 总 issue · 示例\n'+root),undefined);
   assert(!root.includes('{{'));
+  assert.match(root, /^按定稿 v1 制作 10 秒视频，交付到 当前用户设备。$/m);
+});
+test('独立尾卡不计入剧情时长，保留定稿的完整精度', () => {
+  const plan = {repo:'sample/demo', code:'sample', revision:'v8', shots:[{id:'A',mode:'A'}],
+    segments:[{ids:['A'],start_sec:0,end_sec:329.235011}]};
+  const {root} = render({...plan, tailCard:{duration_sec:2,end_sec:331.235011}});
+  assert.equal(root, render(plan).root.replace('329.235011 秒视频',
+    '视频，剧情 329.235011 秒、尾卡 2 秒、含尾合计 331.235011 秒'));
 });
 test('SC7 正式分段正文只保留适用的验收条款，混合段按视频镜验收', () => {
   const segments = [['A1'], ['C1','A2'], ['C2','C3']].map((ids, i) => ({
@@ -37,6 +45,8 @@ test('SC7 正式分段正文只保留适用的验收条款，混合段按视频�
   for (const [i, body] of children.entries()) {
     assert.equal(body.match(/^- \[ \] SC1 /gm)?.length, 1);
     assert.doesNotMatch(body, /^>.*SC1|二选一|用下条替换/m);
+    const scope = body.split('## 范围（可改）')[1].split('## 不做')[0].trim();
+    assert.deepEqual(scope.split('\n'), segments[i].ids.map(id => '- `films/sample/shots/' + id + '/**`：制作记录'));
     if (i === 2) {
       assert.match(body, /^- \[ \] SC1 核对当前版本本机渲染记录.*双路验片.*本人确认/m);
       assert.doesNotMatch(body, /升 1080P|两次订单/);
