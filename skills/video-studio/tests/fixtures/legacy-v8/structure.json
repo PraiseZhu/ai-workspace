@@ -97,6 +97,33 @@
     "trimSteps": {
       "trim": 69
     },
+    "collectFilesSizes": {
+      "1": 207,
+      "2": 2
+    },
+    "orderRefShasSizes": {
+      "0": 156,
+      "1": 14,
+      "2": 35,
+      "4": 5
+    },
+    "rootMustKeepSizes": {
+      "1": 4,
+      "2": 8,
+      "3": 5,
+      "5": 1,
+      "6": 4,
+      "7": 13,
+      "8": 7,
+      "9": 1
+    },
+    "rootPropsSizes": {
+      "1": 3,
+      "2": 28,
+      "3": 9,
+      "4": 2,
+      "5": 1
+    },
     "ordersDraftShape": {
       "draftRows": 27,
       "noExplicitSegment": 183,
@@ -133,6 +160,16 @@
       "g1": 4,
       "scope": 28,
       "egress": 16
+    },
+    "historyCounts": {
+      "g1": { "requests": 4, "copies": 4 },
+      "scope": { "requests": 28, "copies": 27 },
+      "egress": { "requests": 16, "copies": 16 }
+    },
+    "requestMediaCounts": {
+      "g1": 0,
+      "scope": 30,
+      "egress": 35
     },
     "coveredFileCounts": {
       "g1": 4,

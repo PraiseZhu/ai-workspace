@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { verifyApprovalFile } from '../scripts/lib/approvals.mjs';
-import { SKILL_ROOT } from '../scripts/lib/paths.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { resolveVideoApprovalsDir, resolveVideoLibraryDir, SKILL_ROOT } from '../scripts/lib/paths.mjs';
 import { buildLegacyV8Fixture, loadStructure } from './fixtures/legacy-v8/build.mjs';
 import { diffSnapshots, runStep, snapshot } from './fixtures/legacy-v8/harness.mjs';
 
@@ -19,7 +20,7 @@ const TRACKED_NEW_FILES = [
   join(HERE, 'legacy-v8-fixture.test.mjs'),
 ];
 
-const HAS_FFMPEG = spawnSync('ffmpeg', ['-version']).status === 0;
+const HAS_FFMPEG = spawnSync('ffmpeg', ['-version']).status === 0 && spawnSync('ffprobe', ['-version']).status === 0;
 
 function withFixture(t) {
   const tmpDir = mkdtempSync(join(tmpdir(), 'legacy-v8-fx-'));
@@ -27,7 +28,16 @@ function withFixture(t) {
   return buildLegacyV8Fixture(tmpDir);
 }
 
-test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台词、分段、签批锁定、账本、清单、暂停、尾卡）', (t) => {
+function sizeHistogram(arrays) {
+  const counts = {};
+  for (const arr of arrays) {
+    const key = String(arr.length);
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
+
+test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台词、分段、签批锁定与历史、账本、清单、暂停、尾卡）', (t) => {
   const fx = withFixture(t);
   const spec = loadStructure();
 
@@ -62,7 +72,7 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.equal(bible.never.length, spec.counts.bibleNeverCount);
   assert.equal(bible.rules.length, spec.counts.bibleRulesCount);
 
-  // 2. Root shots.json: 43 shots (40 Mode A with 29 keys, 3 Mode C with 30 keys), no segment/beats
+  // 2. Root shots.json: 43 shots (40 Mode A with 29 keys, 3 Mode C with 30 keys), no segment/beats, exact distributions
   const rootShotsDoc = JSON.parse(readFileSync(join(fx.filmDir, 'shots.json'), 'utf8'));
   assert.equal(rootShotsDoc.shots.length, spec.counts.shots);
   let modeACount = 0;
@@ -89,6 +99,23 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.equal(modeCCount, spec.counts.modeCShots);
   assert.equal(totalBeats, spec.counts.beats);
   assert.equal(rootShotsDoc.shots.at(-1).duration_sec, spec.specs.lastShotOriginalSec);
+  assert.deepEqual(
+    sizeHistogram(rootShotsDoc.shots.map((s) => s.must_keep)),
+    spec.counts.rootMustKeepSizes,
+  );
+  assert.deepEqual(
+    sizeHistogram(rootShotsDoc.shots.map((s) => s.props)),
+    spec.counts.rootPropsSizes,
+  );
+
+  // Retired character wording ('角色05') appears ONLY in the 3 designated rename shots [S28, S29, S31]
+  const retiredShotsBefore = rootShotsDoc.shots
+    .filter((s) => s.characters.includes('角色05'))
+    .map((s) => s.id);
+  assert.deepEqual(
+    retiredShotsBefore,
+    spec.boundaries.oldGroupsWithRetiredWording.map((o) => `S${String(o).padStart(2, '0')}`),
+  );
 
   // 3. board/v8/approved.json & exported shots.json
   const approved = JSON.parse(readFileSync(join(fx.boardDir, 'approved.json'), 'utf8'));
@@ -97,7 +124,6 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.equal(approved.script.data.shots.length, spec.counts.shots);
   assert.equal(exported.shots.length, spec.counts.shots);
 
-  // Direction key shapes: 40 Mode A = 21 keys, 3 Mode C = 22 keys; exported = 30 keys on all 43
   let dirA = 0;
   let dirC = 0;
   let firstLastDiffs = 0;
@@ -121,7 +147,7 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.equal(firstLastDiffs, spec.boundaries.firstLastDifferences);
   assert.equal(approved.script.data.shots.at(-1).seconds, spec.specs.lastShotApprovedSec);
 
-  // Frames & images & audios
+  // Frames, images, audios
   const totalImages = approved.frames.data.reduce((sum, f) => sum + f.images.length, 0);
   const totalAudios = approved.frames.data.filter((f) => Boolean(f.audio)).length;
   assert.equal(totalImages, spec.counts.boardImages);
@@ -164,13 +190,15 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.equal(tail.after_shot, 'S43');
   assert.equal(approved.script.data.shots.some((s) => s.id === 'END'), false);
 
-  // 4. Legacy marker, cast manifests, setting changes, character map
+  // 4. Legacy marker, cast manifests (including choice.picks string type), setting changes, character map
   const marker = JSON.parse(readFileSync(join(fx.filmDir, 'legacy-migration.json'), 'utf8'));
   assert.equal(Object.keys(marker).length, spec.keyShapes.legacyMarkerKeys);
   for (const [dirName, expectedCount] of Object.entries(spec.counts.selectedGroupCounts)) {
     const m = JSON.parse(readFileSync(join(fx.filmDir, 'cast', dirName, 'manifest.json'), 'utf8'));
     assert.equal(Object.keys(m).length, spec.keyShapes.castManifestKeys);
     assert.equal(m.images.length, expectedCount);
+    assert.equal(m.choice.picks.length, expectedCount);
+    assert.ok(m.choice.picks.every((p) => typeof p === 'string' && p.length > 0), `${dirName} choice.picks must be strings`);
   }
   const settingChanges = JSON.parse(readFileSync(fx.settingChangesPath, 'utf8'));
   assert.equal(Object.keys(settingChanges).length, spec.keyShapes.settingChangesKeys);
@@ -179,7 +207,20 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.equal(Object.keys(charMap).length, spec.keyShapes.characterMapKeys);
   assert.equal(charMap.characters.length, 1);
 
-  // 5. Approvals: 5 rebase-touched locks + exact covered counts and intersections + signed with test key (NOT real key)
+  // 5. Approvals: history counts, request media counts, 5 rebase-touched locks, exact covered counts & intersections
+  const approvalFilesInFilm = readdirSync(join(fx.filmDir, 'approvals')).filter((n) => n.endsWith('.json'));
+  const requestFilesInFilm = readdirSync(join(fx.filmDir, 'approvals', 'requests')).filter((n) => n.endsWith('.request.json'));
+  for (const [gate, hc] of Object.entries(spec.approvals.historyCounts)) {
+    const copies = approvalFilesInFilm.filter((n) => n.startsWith(`${gate}-v`));
+    const reqs = requestFilesInFilm.filter((n) => n.startsWith(`${gate}-v`));
+    assert.equal(copies.length, hc.copies, `${gate} approval copy count`);
+    assert.equal(reqs.length, hc.requests, `${gate} request count`);
+  }
+  for (const [gate, expectedMediaCount] of Object.entries(spec.approvals.requestMediaCounts)) {
+    const reqDoc = JSON.parse(readFileSync(fx.approvals[gate].requestPath, 'utf8'));
+    assert.equal(reqDoc.media.length, expectedMediaCount, `${gate} active request media count`);
+  }
+
   const activeDocs = {
     g1: JSON.parse(readFileSync(fx.approvals.g1.filmApprovalPath, 'utf8')),
     scope: JSON.parse(readFileSync(fx.approvals.scope.filmApprovalPath, 'utf8')),
@@ -241,7 +282,7 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
     }
   }
 
-  // 6. orders.jsonl: 524 rows, exact type counts, segmented draft rows have segment === shot, 0 video orders for Mode C
+  // 6. orders.jsonl: 524 rows, exact distributions, actual_files 4-key shape, materialized files, segment === shot
   const orderLines = readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8').trim().split('\n');
   assert.equal(orderLines.length, spec.counts.ordersTotal);
   const orders = orderLines.map((l) => JSON.parse(l));
@@ -250,6 +291,32 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.deepEqual(byType, spec.counts.ordersByType);
 
   const orderOnly = orders.filter((r) => r.type === 'order');
+  const collectOnly = orders.filter((r) => r.type === 'collect');
+  assert.deepEqual(sizeHistogram(orderOnly.map((r) => r.ref_shas)), spec.counts.orderRefShasSizes);
+  assert.deepEqual(sizeHistogram(collectOnly.map((r) => r.files)), spec.counts.collectFilesSizes);
+
+  const videoCollects = collectOnly.filter((r) => r.step === 'video');
+  assert.equal(videoCollects.length, spec.counts.collectSteps.video);
+  for (const vc of videoCollects) {
+    assert.equal(vc.actual_files.length, 1);
+    const af = vc.actual_files[0];
+    assert.deepEqual(Object.keys(af).sort(), ['duration_sec', 'fps', 'frames', 'path']);
+    assert.equal(typeof af.duration_sec, 'number');
+    assert.equal(Number.isInteger(af.fps) && af.fps === 24, true);
+    assert.equal(Number.isInteger(af.frames) && af.frames === 121, true);
+    assert.equal(typeof af.path, 'string');
+  }
+
+  // Every file referenced by collect/import/render/trim exists on disk with matching SHA-256
+  for (const row of orders) {
+    if (!Array.isArray(row.files)) continue;
+    for (const f of row.files) {
+      const abs = join(fx.filmDir, f.path);
+      assert.equal(existsSync(abs), true, `referenced ledger file must exist: ${f.path}`);
+      assert.equal(sha256File(abs), f.sha256, `referenced ledger file sha256 mismatch: ${f.path}`);
+    }
+  }
+
   const segmentedOrders = orderOnly.filter((r) => typeof r.segment === 'string');
   const unsegmentedOrders = orderOnly.filter((r) => r.segment === undefined);
   const legacyVideoNoPhase = orderOnly.filter((r) => r.step === 'video' && r.phase === undefined);
@@ -299,12 +366,59 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
     pauses.map((p) => ({ action: p.action, scope: p.scope ?? null })),
     spec.pausesSequence,
   );
+
+  // 9. When ffmpeg/ffprobe are present, verify synthetic MOV/MP4 media are actually decodable with exact frame counts
+  if (HAS_FFMPEG) {
+    const probeFrames = (relPath) => {
+      const out = execFileSync(
+        'ffprobe',
+        ['-v', 'error', '-select_streams', 'v:0', '-count_frames', '-show_entries', 'stream=nb_read_frames,r_frame_rate', '-of', 'json', join(fx.filmDir, relPath)],
+        { encoding: 'utf8' },
+      );
+      const stream = JSON.parse(out).streams[0];
+      return { frames: Number(stream.nb_read_frames), rate: stream.r_frame_rate };
+    };
+    assert.deepEqual(probeFrames('shots/S18/v1/S18-render.mov'), { frames: 240, rate: '24/1' });
+    assert.deepEqual(probeFrames('shots/S35/v1/S35-render.mov'), { frames: 114, rate: '24/1' });
+    assert.deepEqual(probeFrames('shots/S43/v1/S43-render.mov'), { frames: 240, rate: '24/1' });
+    assert.deepEqual(probeFrames(videoCollects[0].files[0].path), { frames: 121, rate: '24/1' });
+    const firstTrim = orders.find((r) => r.type === 'trim');
+    assert.deepEqual(probeFrames(firstTrim.files[0].path), { frames: 120, rate: '24/1' });
+  }
 });
 
-test('SC2 夹具在 main 现有工具上跑通 rebase --dry-run / rebase / validate / preflight / check / open（假 gh）', {
-  skip: HAS_FFMPEG ? false : '缺 ffmpeg，无法通过 film-board 尾卡图片解码检查',
+test('SC2 夹具在 main 现有工具上跑通 rebase --dry-run / rebase / validate / preflight / check / open（假 gh）与沙盒隔离', {
+  skip: HAS_FFMPEG ? false : '缺 ffmpeg/ffprobe，无法执行媒体解码与分段预览检查',
 }, (t) => {
-  const fx = withFixture(t);
+  // Verify sandbox env completely blocks host VIDEO_STUDIO_APPROVALS_DIR / VIDEO_STUDIO_LIB_DIR overrides (P1 ①)
+  const sentinelRoot = mkdtempSync(join(tmpdir(), 'legacy-v8-sentinel-'));
+  t.after(() => rmSync(sentinelRoot, { recursive: true, force: true }));
+  const prevApprovals = process.env.VIDEO_STUDIO_APPROVALS_DIR;
+  const prevLib = process.env.VIDEO_STUDIO_LIB_DIR;
+  const prevMigration = process.env.VIDEO_STUDIO_LIBRARY_MIGRATION;
+  process.env.VIDEO_STUDIO_APPROVALS_DIR = join(sentinelRoot, 'host-approvals');
+  process.env.VIDEO_STUDIO_LIB_DIR = join(sentinelRoot, 'host-lib');
+  process.env.VIDEO_STUDIO_LIBRARY_MIGRATION = 'sentinel-override';
+
+  let fx;
+  try {
+    fx = withFixture(t);
+  } finally {
+    if (prevApprovals === undefined) delete process.env.VIDEO_STUDIO_APPROVALS_DIR;
+    else process.env.VIDEO_STUDIO_APPROVALS_DIR = prevApprovals;
+    if (prevLib === undefined) delete process.env.VIDEO_STUDIO_LIB_DIR;
+    else process.env.VIDEO_STUDIO_LIB_DIR = prevLib;
+    if (prevMigration === undefined) delete process.env.VIDEO_STUDIO_LIBRARY_MIGRATION;
+    else process.env.VIDEO_STUDIO_LIBRARY_MIGRATION = prevMigration;
+  }
+
+  assert.equal(resolveVideoApprovalsDir({ env: fx.env }), fx.approvalsDir);
+  assert.equal(resolveVideoApprovalsDir({ env: fx.envSign }), fx.approvalsDir);
+  assert.equal(resolveVideoLibraryDir({ env: fx.env }), fx.videoLibraryDir);
+  assert.equal(resolveVideoLibraryDir({ env: fx.envSign }), fx.videoLibraryDir);
+  assert.equal(fx.env.VIDEO_STUDIO_LIBRARY_MIGRATION, undefined);
+  assert.equal(fx.envSign.VIDEO_STUDIO_LIBRARY_MIGRATION, undefined);
+  assert.equal(fx.signing.runVs(['validate', '--film', fx.filmDir, '--json']).status, 0);
 
   // 1. adopt rebase --dry-run (exit 0 + zero file modifications)
   const beforeDry = snapshot(fx.filmDir);
@@ -324,7 +438,7 @@ test('SC2 夹具在 main 现有工具上跑通 rebase --dry-run / rebase / valid
   const dryDiff = diffSnapshots(beforeDry, afterDry);
   assert.equal(dryDiff.identical, true, `dry-run modified filmDir: ${JSON.stringify(dryDiff)}`);
 
-  // 2. Formal adopt rebase (exit 0 + updates CH05 while keeping other 6 characters unchanged)
+  // 2. Formal adopt rebase (exit 0 + updates CH05 while keeping other 6 characters unchanged & clearing retired wording)
   const beforeChars = JSON.parse(readFileSync(join(fx.filmDir, 'film.json'), 'utf8')).characters;
   const rebaseRes = runStep(fx, 'vs.mjs', [
     'adopt', 'rebase',
@@ -349,6 +463,14 @@ test('SC2 夹具在 main 现有工具上跑通 rebase --dry-run / rebase / valid
   assert.equal(afterChars[4].design, '合成角色05-修订外观设定');
   for (const idx of [0, 1, 2, 3, 5, 6]) {
     assert.deepEqual(afterChars[idx], beforeChars[idx], `character index ${idx} must remain unchanged`);
+  }
+  const validCharNames = new Set(afterChars.map((c) => c.name));
+  const afterShots = JSON.parse(readFileSync(join(fx.filmDir, 'shots.json'), 'utf8')).shots;
+  for (const s of afterShots) {
+    assert.equal(s.characters.includes('角色05'), false, `${s.id} must not retain retired character name after rebase`);
+    for (const name of s.characters) {
+      assert.equal(validCharNames.has(name), true, `${s.id} character ${name} must exist in updated film.characters`);
+    }
   }
 
   // 3. vs.mjs validate (exit 0)
@@ -380,12 +502,38 @@ test('SC2 夹具在 main 现有工具上跑通 rebase --dry-run / rebase / valid
   assert.ok(calls.length > 0, 'fake gh must intercept calls');
   assert.equal(fx.fakeGh.realNetworkCalls(), 0, '0 calls may go to real GitHub');
 
-  // 7. Harness also runs batch.mjs cleanly against fake gh state
+  // 7. Harness runs batch.mjs cleanly against fake gh mirror
   const parentMatch = /#(\d+)$/.exec(openRes.json.message);
   assert.ok(parentMatch);
   const batchRes = runStep(fx, 'batch.mjs', ['status', '--issue', `${fx.repo}#${parentMatch[1]}`]);
   assert.equal(batchRes.status, 0, `batch.mjs status failed: ${batchRes.stderr}\n${batchRes.stdout}`);
   assert.ok(batchRes.json && typeof batchRes.json === 'object');
+
+  // 8. Sandboxed vs.mjs resolves sibling skills (film-board) & decodable local render media (P2 ① & P2 ②)
+  const seg14Res = runStep(fx, 'vs.mjs', [
+    'assemble', '--film', fx.filmDir, '--board', fx.boardDir, '--segment', '14', '--min-free-bytes', '1',
+  ]);
+  assert.equal(seg14Res.status, 0, `assemble segment 14 failed: ${seg14Res.stderr}\n${seg14Res.stdout}`);
+
+  // 9. Negative checks for fake-gh isolation & realNetworkCalls counter (P2 ⑤ — non-tautological!)
+  const extUrlAttempt = spawnSync('gh', ['api', 'https://example.invalid/test'], {
+    env: fx.env,
+    encoding: 'utf8',
+  });
+  assert.notEqual(extUrlAttempt.status, 0, 'external URL attempt must be blocked');
+  assert.equal(fx.fakeGh.realNetworkCalls(), 1, 'external URL attempt must increment realNetworkCalls');
+
+  const otherRepoAttempt = spawnSync('gh', ['api', 'repos/other-org/other-repo/issues'], {
+    env: fx.env,
+    encoding: 'utf8',
+  });
+  assert.notEqual(otherRepoAttempt.status, 0, 'non-fixture repo attempt must be blocked');
+  assert.equal(fx.fakeGh.realNetworkCalls(), 2, 'non-fixture repo attempt must increment realNetworkCalls');
+
+  // Removing shim fails closed (isolated PATH has NO fallback to host gh)
+  unlinkSync(fx.fakeGh.ghPath);
+  const missingShim = spawnSync('gh', ['--version'], { env: fx.env, encoding: 'utf8' });
+  assert.equal(missingShim.error?.code, 'ENOENT', 'missing fake-gh shim must fail closed with ENOENT');
 });
 
 test('SC3 全仓扫描新增文件不含真实摘要值、私钥或用户家目录路径', (t) => {
