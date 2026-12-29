@@ -4,10 +4,12 @@ import {cpSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {appendOrderRecord, draftAction, failOrder} from '../scripts/lib/orders.mjs';
 import {sha256File} from '../scripts/lib/film.mjs';
-import {createTempEnv, FIXTURES_DIR} from './fixtures/helpers.mjs';
+import {spawnSync} from 'node:child_process';
+import {collectFilmSnapshot} from '../scripts/vs-reconcile.mjs';
+import {createTempEnv, FIXTURES_DIR, SKILL_ROOT} from './fixtures/helpers.mjs';
 import {createTestSigningEnv, grantSignedBudget} from './fixtures/approvals/signing-helpers.mjs';
 
-function fixture(t, split = false) {
+function fixture(t, split = false, owner) {
   const tmp = createTempEnv('legacy-upgrade-');
   t.after(() => tmp.cleanup());
   const dir = join(tmp.root,'film');
@@ -25,7 +27,7 @@ function fixture(t, split = false) {
     const mivo_drafts = [];
     for (const id of split && i===1 ? ['1','6'] : [String(i)]) {
       const order_id = id==='1' ? 'p1' : 'd'+id;
-      appendOrderRecord(dir,{type:'order',order_id,shot,step:'video',service:'mivo',duration_sec:1,
+      appendOrderRecord(dir,{type:'order',order_id,shot,owner,step:'video',service:'mivo',duration_sec:1,
         video_model:'minimax-h3',input_sha:'input'+id,created_at:new Date(now-5000).toISOString(),
         ...(id==='1'?{}:{phase:'draft',segment:String(i)})});
       appendOrderRecord(dir,{type:'collect',shot,order_id,files:[{path:video,sha256:sha256File(join(dir,video))}],
@@ -48,6 +50,47 @@ function fixture(t, split = false) {
   const budget = () => grantSignedBudget(dir,signing,{videoModel:'minimax-h3',videos:30,videoSec:100});
   return {dir,signing,now,opts,ledger,manifest,cards,register,reply,upgrade,budget};
 }
+
+test('换导演后升档只追加现任导演的订单，对账交给现任导演收取', t => {
+  const f = fixture(t, false, 'former-director');
+  const filmPath = join(f.dir, 'film.json');
+  const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+  film.director_session = 'current-director';
+  writeFileSync(filmPath, JSON.stringify(film));
+  writeFileSync(join(f.dir, 'workers.jsonl'), JSON.stringify({
+    type:'worker', role:'lead', session_id:film.director_session, model_group:'video-lead',
+    managed_by:'model-group', film:film.codename, recorded_at:new Date(f.now).toISOString(),
+  }) + '\n');
+  f.budget();
+  f.register();
+  const upgrade = () => f.signing.runVs(['order','upgrade','--film',f.dir,'--draft','p1',
+    '--order','up-p1','--min-free-bytes','1','--json']);
+  const unsigned = readFileSync(f.ledger);
+  const denied = upgrade();
+  assert.equal(denied.status, 2, denied.stdout + denied.stderr);
+  assert.match(denied.stdout + denied.stderr, /通过/);
+  assert.deepEqual(readFileSync(f.ledger), unsigned);
+
+  f.reply(0);
+  const before = readFileSync(f.ledger);
+  const result = upgrade();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const after = readFileSync(f.ledger);
+  assert.deepEqual(after.subarray(0, before.length), before);
+  const order = JSON.parse(after.subarray(before.length).toString());
+  assert.equal(order.owner, film.director_session);
+  const snapshot = collectFilmSnapshot(f.dir);
+  assert.equal(snapshot.orders.find(row => row.order_id === 'p1').owner, 'former-director');
+  const replay = join(f.dir, 'replay.json');
+  writeFileSync(replay, JSON.stringify({films:[snapshot]}));
+  const at = new Date(Date.parse(order.created_at) + 3600000).toISOString();
+  const run = spawnSync(process.execPath, [join(SKILL_ROOT,'scripts','vs-reconcile.mjs'),
+    '--replay',replay,'--at',at,'--director-device','test-device'], {encoding:'utf8', env:f.opts.env});
+  assert.equal(run.status, 0, run.stderr);
+  const {due} = JSON.parse(run.stdout);
+  assert.equal(due.find(a => a.action === 'collect' && a.subject === 'up-p1')?.target, film.director_session);
+  assert.ok(!due.some(a => a.rule === 'worker_unregistered'));
+});
 
 test('SC1 五段从命令行登记，原消息逐段绑定，升档保留输入和平台号',t => {
   const f = fixture(t);

@@ -3535,9 +3535,9 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     let appended = false;
     try {
       const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
-        'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
+        'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min'];
       const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
-      const record = save({type:'order', ...inherited, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
+      const record = save({type:'order', ...inherited, owner:filmForStorage.director_session, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
         ...(filmForStorage.codename ? {codename:filmForStorage.codename} : {}),
         ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
         draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
