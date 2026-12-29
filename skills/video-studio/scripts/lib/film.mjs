@@ -2494,34 +2494,52 @@ function extractBoardDirectionFields(shot) {
   return { contract, observed };
 }
 
-function mergeShotNever(boardNever, oldNever) {
+function mergeShotNever(shotId, boardNever, oldNever) {
   const merged = [...boardNever];
-  const seenStrings = new Set(boardNever);
-  const seenNonString = new Set();
+  const boardStrings = new Set(boardNever);
   const appendedFromOld = [];
   if (Array.isArray(oldNever)) {
     for (const entry of oldNever) {
       if (typeof entry === 'string') {
-        if (!seenStrings.has(entry)) {
-          seenStrings.add(entry);
+        if (!boardStrings.has(entry)) {
           merged.push(entry);
           appendedFromOld.push(entry);
         }
       } else if (entry !== undefined && entry !== null) {
-        const sig = canonicalJson(entry);
-        if (!seenNonString.has(sig)) {
-          seenNonString.add(sig);
-          const cloned = structuredClone(entry);
-          merged.push(cloned);
-          appendedFromOld.push(cloned);
-        }
+        const cloned = structuredClone(entry);
+        merged.push(cloned);
+        appendedFromOld.push(cloned);
       }
     }
-  } else if (typeof oldNever === 'string' && oldNever.trim() && !seenStrings.has(oldNever)) {
-    seenStrings.add(oldNever);
+  } else if (typeof oldNever === 'string' && oldNever.trim() && !boardStrings.has(oldNever)) {
     merged.push(oldNever);
     appendedFromOld.push(oldNever);
   }
+
+  // 与 contract.mjs:addItemsFromSource 一致，校验合并后所有 never 条目的验片项编号不会互相覆盖导致旧禁止项消失
+  const prefix = `shot.${shotId}.never`;
+  const seenItemIds = new Set();
+  for (let idx = 0; idx < merged.length; idx += 1) {
+    const raw = merged[idx];
+    const fallbackId = `${prefix}.${idx + 1}`;
+    let itemId = null;
+    if (typeof raw === 'string') {
+      if (raw.trim()) itemId = fallbackId;
+    } else if (raw && typeof raw === 'object') {
+      itemId = String(raw.id || fallbackId).trim();
+    }
+    if (!itemId) continue;
+    if (seenItemIds.has(itemId)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'NEVER_CONTRACT_ID_CONFLICT',
+        `镜头 ${shotId} 合并 never 后验片项编号冲突（${itemId}），拒绝写入以防旧禁止项被覆盖`,
+        { shot_id: shotId, field: 'never', item_id: itemId },
+      );
+    }
+    seenItemIds.add(itemId);
+  }
+
   return { merged, appendedFromOld };
 }
 
@@ -3593,7 +3611,7 @@ export function rebaseLegacyProject({
           let afterVal;
           let appendedFromOld = [];
           if (key === 'never') {
-            const mergedNever = mergeShotNever(boardContract.never, oldVal);
+            const mergedNever = mergeShotNever(bShot.id, boardContract.never, oldVal);
             afterVal = mergedNever.merged;
             appendedFromOld = mergedNever.appendedFromOld;
           } else {

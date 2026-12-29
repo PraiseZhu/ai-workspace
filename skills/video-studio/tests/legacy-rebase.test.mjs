@@ -3210,6 +3210,52 @@ test('Issue #924 SC4 分镜字段类型无效在 dry-run 和正式运行均退�
       assert.deepEqual(afterShots[1].never, ['穿帮话筒']);
       assert.equal(afterShots[2].owner, 'lead-a');
     }
+
+    // 审查首轮回归 #1：旧 never 含显式 id 对象且重排后与字符串按位编号冲突时，dry-run 与正式运行均退出码 2 零写；不冲突时 buildShotContract 完整保留全部禁止项
+    {
+      const caseRoot = join(tmp.root, 'review-r1-never-id-conflict');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      // board S01 never 有 2 条（位置 1、2），old-A 排到位置 3（shot.S01.never.3），与 old-B 显式 id 冲突
+      sDoc.shots[0].never = ['old-A', { id: 'shot.S01.never.3', kind: 'never', text: 'old-B' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+        assert.equal(r.status, 2, `never id conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /NEVER_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /shot\.S01\.never\.3/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+      }
+
+      // 换成不冲突的显式 id 后，正式运行成功且 buildShotContract 保留 old-A 与 old-B
+      sDoc.shots[0].never = ['old-A', { id: 'shot.S01.never.custom', kind: 'never', text: 'old-B' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const rOk = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'], tmp.env);
+      assert.equal(rOk.status, 0, rOk.stderr + rOk.stdout);
+      const contract = buildShotContract(fx.filmDir, 'S01');
+      const neverTexts = contract.items.filter((item) => item.id.startsWith('shot.S01.never')).map((item) => item.text);
+      assert.deepEqual(neverTexts, ['穿蓝外套', '画面过曝', 'old-A', 'old-B']);
+    }
+
+    // 审查首轮回归 #2：旧 never 中分镜没有的重复条目按原顺序与次数逐项保留
+    {
+      const caseRoot = join(tmp.root, 'review-r1-never-dup-old');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[1].never = ['a', 'b', 'a'];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const rOk = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'], tmp.env);
+      assert.equal(rOk.status, 0, rOk.stderr + rOk.stdout);
+      const afterShots = readShots(fx.filmDir);
+      assert.deepEqual(afterShots[1].never, ['穿帮话筒', 'a', 'b', 'a']);
+    }
   } finally {
     tmp.cleanup();
   }
