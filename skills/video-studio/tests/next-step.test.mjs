@@ -205,18 +205,18 @@ test('多版本与多步骤独立跟踪、禁止重开已 done 项、坏参数�
 test('vs.mjs 自动发现 next 子命令，文档写清 next、next_step_due 与定稿卡开拍按钮', () => {
   const help = spawnSync(process.execPath, [VS_BIN, '--help'], { encoding: 'utf8' });
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /\bnext\b/);
+  assert.equal(/\bnext\b/.test(help.stdout), true, 'vs.mjs --help 应包含 next 子命令');
 
   const vsSkill = readFileSync(join(SKILL_ROOT, 'SKILL.md'), 'utf8');
-  assert.match(vsSkill, /next set\\?\|done\\?\|list --film <目录>/);
+  assert.equal(/next set\\?\|done\\?\|list --film <目录>/.test(vsSkill), true, 'video-studio/SKILL.md 应包含 next 命令表行');
 
   const reconcileDoc = readFileSync(join(SKILL_ROOT, 'docs', 'reconcile.md'), 'utf8');
-  assert.match(reconcileDoc, /`next_step_due`/);
-  assert.match(reconcileDoc, /先查回执.*不重发/);
+  assert.equal(/`next_step_due`/.test(reconcileDoc), true, 'docs/reconcile.md 应包含 next_step_due');
+  assert.equal(/先查回执.*不重发/.test(reconcileDoc), true, 'docs/reconcile.md 应写明先查回执不重发');
 
   const boardSkill = readFileSync(join(SKILL_ROOT, '..', 'film-board', 'SKILL.md'), 'utf8');
-  assert.match(boardSkill, /## 确认后收口/);
-  assert.match(boardSkill, /roll\.mjs preflight/);
-  assert.match(boardSkill, /点了才算本人开拍，不点不会开始/);
-  assert.match(boardSkill, /vs\.mjs next set/);
+  assert.equal(/## 确认后收口/.test(boardSkill), true, 'film-board/SKILL.md 应包含 确认后收口');
+  assert.equal(/roll\.mjs preflight/.test(boardSkill), true, 'film-board/SKILL.md 应引用 roll.mjs preflight');
+  assert.equal(/点了才算本人开拍，不点不会开始/.test(boardSkill), true, 'film-board/SKILL.md 应写明不点不会开始');
+  assert.equal(/vs\.mjs next set/.test(boardSkill), true, 'film-board/SKILL.md 应引用 vs.mjs next set');
 });
