@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
@@ -12,6 +12,20 @@ test('迁入开单后 20 段全部可派，每段只命中自己的镜号目录'
   const dir = mkdtempSync(join(tmpdir(), 'legacy-dispatch-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fx = buildLegacyV8Fixture(dir);
+  // 无 ffmpeg 的 CI 也执行完整开单。只适配本夹具的 PNG 管道解码，其他调用一律失败。
+  const decoder = join(fx.safeBinDir, 'ffmpeg');
+  if (!existsSync(decoder)) {
+    const moduleUrl = new URL('../scripts/lib/qc-vision.mjs', import.meta.url);
+    writeFileSync(decoder, `#!/usr/bin/env node
+const assert = require('node:assert/strict');
+assert.ok(process.argv.includes('image2pipe') && process.argv.includes('pipe:0'));
+const bytes = require('node:fs').readFileSync(0);
+import(${JSON.stringify(moduleUrl.href)}).then(({decodePng}) => {
+  const {width, height, data} = decodePng(bytes);
+  assert.ok(width > 0 && height > 0 && data.length === width * height * 3);
+});
+`, {mode: 0o755, flag: 'wx'});
+  }
   const run = (command, args) => {
     const result = runStep(fx, command, args);
     assert.equal(result.status, 0, result.stderr + result.stdout);
