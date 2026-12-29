@@ -147,6 +147,19 @@ test('SC1 生成的夹具与 structure.json 逐项一致（镜头、节拍、台
   assert.equal(firstLastDiffs, spec.boundaries.firstLastDifferences);
   assert.equal(approved.script.data.shots.at(-1).seconds, spec.specs.lastShotApprovedSec);
 
+  // Exact shot-by-shot alignment for all 11 ruleChangeShotOrdinals fields between root shots.json and board direction
+  for (const [field, expectedOrdinals] of Object.entries(spec.boundaries.ruleChangeShotOrdinals)) {
+    const actualOrdinals = [];
+    for (let i = 0; i < rootShotsDoc.shots.length; i += 1) {
+      const rootVal = rootShotsDoc.shots[i][field];
+      const dirVal = approved.script.data.shots[i].direction[field];
+      if (JSON.stringify(rootVal) !== JSON.stringify(dirVal)) {
+        actualOrdinals.push(i + 1);
+      }
+    }
+    assert.deepEqual(actualOrdinals, expectedOrdinals, `ruleChangeShotOrdinals.${field} mismatch`);
+  }
+
   // Frames, images, audios
   const totalImages = approved.frames.data.reduce((sum, f) => sum + f.images.length, 0);
   const totalAudios = approved.frames.data.filter((f) => Boolean(f.audio)).length;
