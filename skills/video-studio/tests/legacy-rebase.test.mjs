@@ -3348,6 +3348,26 @@ test('Issue #924 SC4 分镜字段类型无效在 dry-run 和正式运行均退�
       }
     }
 
+    // 审查四轮回归：旧 shots.json 含 null 道具占位时，合法分镜 props 在 dry-run 与正式运行均可正常覆盖不抛错
+    {
+      const caseRoot = join(tmp.root, 'review-r4-null-old-props');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[0].props = [null, '旧道具'];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const beforeDry = snapshotDirHashes(fx.filmDir);
+
+      const rDry = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--dry-run', '--json'], tmp.env);
+      assert.equal(rDry.status, 0, rDry.stderr + rDry.stdout);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeDry);
+
+      const rRun = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'], tmp.env);
+      assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+      assert.deepEqual(readShots(fx.filmDir)[0].props, ['红围巾', '铜钥匙']);
+    }
+
     // 审查首轮回归 #2：旧 never 中分镜没有的重复条目按原顺序与次数逐项保留
     {
       const caseRoot = join(tmp.root, 'review-r1-never-dup-old');

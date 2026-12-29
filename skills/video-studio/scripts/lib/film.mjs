@@ -2571,6 +2571,7 @@ function collectShotContractItems(shot, filmDoc, bibleDoc) {
     collectContractSourceIds(bibleDoc.never, 'bible.never', 'never', 'vision', 'bible.never', out);
     if (Array.isArray(bibleDoc.characters)) {
       bibleDoc.characters.forEach((char, cIdx) => {
+        if (!char || typeof char !== 'object') return;
         const prefix = `bible.${char.id || `char${cIdx + 1}`}`;
         collectContractSourceIds(char.traits, prefix, 'must', 'vision', 'bible.char.traits', out);
         collectContractSourceIds(char.iron_rules, `${prefix}.rule`, 'must', 'vision', 'bible.char.iron_rules', out);
@@ -2583,6 +2584,7 @@ function collectShotContractItems(shot, filmDoc, bibleDoc) {
   collectContractSourceIds(filmDoc?.style?.never, 'film.never', 'never', 'vision', 'film.style.never', out);
   if (Array.isArray(filmDoc?.characters)) {
     filmDoc.characters.forEach((char, cIdx) => {
+      if (!char || typeof char !== 'object') return;
       const prefix = `film.char.${char.id || char.name || cIdx + 1}`;
       collectContractSourceIds(char.iron_rules, prefix, 'must', 'vision', 'film.char.iron_rules', out);
     });
@@ -2612,7 +2614,7 @@ function collectShotContractItems(shot, filmDoc, bibleDoc) {
   const props = Array.isArray(shot.props) ? shot.props : [];
   if (props.length > 0) {
     const propsText = props
-      .map((p) => (typeof p === 'string' ? p : `${p.name || ''}${p.detail ? `(${p.detail})` : ''}`))
+      .map((p) => (typeof p === 'string' ? p : p && typeof p === 'object' ? `${p.name || ''}${p.detail ? `(${p.detail})` : ''}` : ''))
       .filter(Boolean)
       .join('、');
     out.push({
@@ -2624,7 +2626,7 @@ function collectShotContractItems(shot, filmDoc, bibleDoc) {
       question: `画面中的服饰与道具是否与契约列表一致（${propsText}）？`,
     });
   }
-  if (shot.targets && (shot.targets.hero_image || shot.targets.avg_luma !== null || shot.targets.warmth_rb !== null)) {
+  if (shot.targets && typeof shot.targets === 'object' && (shot.targets.hero_image || shot.targets.avg_luma !== null || shot.targets.warmth_rb !== null)) {
     out.push({
       id: 'ref_stats',
       source: 'shot.targets',
