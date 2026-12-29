@@ -655,6 +655,13 @@ test('迁入副本按片号保留最长账本，暂停不派发，分叉两侧�
     assert.equal(snapshot.films[0].paused, true);
     assert.deepEqual(computeDue(snapshot, OPTS).due, []);
   }
+  const limited = [ { action: 'pause', by: 'test', quote: 'stop', at: AT },
+    { action: 'resume', scope: 'preproduction', by: 'test', quote: 'resume', at: AT } ];
+  writeFileSync(join(a, 'pauses.jsonl'), JSON.stringify(limited[0]));
+  writeFileSync(join(b, 'pauses.jsonl'), limited.map(row => JSON.stringify(row)).join('\n'));
+  for (const films of [[a, b], [b, a]]) {
+    assert.equal(collectSnapshot({ films }).films[0].preproduction_resumed, false);
+  }
   writeFileSync(join(a,'orders.jsonl'), JSON.stringify({...order, shot:'other'}));
   const conflict = collectSnapshot({films:[a,b]});
   assert.deepEqual(conflict.films, []);
@@ -1068,4 +1075,61 @@ print(json.dumps([p.get("target_session_id") for m, p in c.calls if m == "sessio
   const pyOut = spawnSync(python, ['-c', pyReassign, SKILL_ROOT, reassignDir, stateDir], { encoding: 'utf8' });
   assert.equal(pyOut.status, 0, pyOut.stderr);
   assert.deepEqual(JSON.parse(pyOut.stdout), ['sess-a', 'sess-b']);
+});
+
+test('#926 SC1 仅恢复开拍前只叫醒到期的下一步，完全暂停和旧快照不叫醒', () => {
+  const source = replaySnapshot().films.find(f => f.codename === 'fixture-3shots');
+  const step = { version: 'v1', step: 'await_roll', owner: 'dev-local::owner', due_at: AT, status: 'open' };
+  const f = { ...source, next_steps: [step] };
+  const due = (at) => computeDue({ films: [f] }, { ...OPTS, at }).due;
+  const after = '2026-12-16T12:00:01Z';
+  const rules = due(after).map(a => a.rule);
+  for (const rule of ['media_uncollected', 'qc_report_invalid', 'budget_80']) assert.ok(rules.includes(rule), rule);
+  f.paused = true;
+  assert.deepEqual(due(after), []);
+  for (const value of [false, null, 'true', 1]) {
+    f.preproduction_resumed = value;
+    assert.deepEqual(due(after), []);
+  }
+  f.preproduction_resumed = true;
+  assert.deepEqual(due('2026-12-16T11:59:59Z'), []);
+  assert.deepEqual(due(after).map(a => [a.rule, a.target]), [['next_step_due', 'owner']]);
+  f.status = 'closed';
+  assert.deepEqual(due(after), []);
+});
+
+test('#926 SC2 暂停目录仅恢复开拍前后，现场对账与快照回放一致且只读', t => {
+  const root = mkdtempSync(join(tmpdir(), 'vs-resume-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = mkdtempSync(join(root, 'film-'));
+  const owner = 'dev-local::sess-lead';
+  writeFileSync(join(dir, 'film.json'), JSON.stringify(film({ director_session: owner })));
+  const vs = (...args) => {
+    const r = spawnSync(process.execPath, [VS_BIN, ...args, '--film', dir], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  const read = (...args) => {
+    const r = runCli([...args, '--at', '2026-12-16T12:00:01Z', '--director-device', 'dev-local']);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const hashes = () => readdirSync(dir, { recursive: true }).sort().map(name =>
+    [name, createHash('sha256').update(readFileSync(join(dir, name))).digest('hex')]);
+  vs('pause', '--by', 'tester', '--quote', '暂停');
+  vs('next', 'set', '--version', 'v1', '--step', 'await_roll', '--owner', owner,
+    '--due-at', AT, '--at', '2026-12-16T11:00:00Z');
+  const paused = hashes();
+  assert.deepEqual(read('--film', dir).due, []);
+  assert.deepEqual(hashes(), paused);
+  vs('resume', '--scope', 'preproduction', '--by', 'tester', '--quote', '只恢复开拍前');
+  const before = hashes();
+  const snap = read('--film', dir, '--dump-snapshot');
+  assert.equal(snap.films[0].paused, true);
+  assert.equal(snap.films[0].preproduction_resumed, true);
+  const path = join(root, 'snapshot.json');
+  writeFileSync(path, JSON.stringify(snap));
+  const live = read('--film', dir);
+  assert.deepEqual(live.due.map(a => [a.rule, a.target, a.role]), [['next_step_due', 'sess-lead', 'director']]);
+  assert.deepEqual(read('--replay', path), live);
+  assert.deepEqual(hashes(), before);
 });
