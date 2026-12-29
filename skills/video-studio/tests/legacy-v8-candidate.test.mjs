@@ -99,4 +99,22 @@ test('SC1/2 登记旧稿后按制作段剪入动态片段，完整输出全片',
   const rejected = candidate();
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr + rejected.stdout, /该稿待改/);
+
+  // 同段另一镜旧单过期，不能挡住只含返工新稿的滚剪，也不能混入完整候选。
+  const updated = readOrders(dir);
+  updated.find(r => r.type === 'order' && r.order_id === entries[1].order_id).created_at =
+    new Date(now - 15 * day).toISOString();
+  const first = entries[0];
+  updated.push({ type: 'order', order_id: 'redo-1', phase: 'draft', step: 'video', segment: '1',
+    shot: first.shot, version: receipts[0].version, created_at: new Date().toISOString() },
+  { type: 'collect', order_id: 'redo-1', shot: first.shot, files: [{ path: first.cut_file, sha256: first.cut_sha256 }] });
+  writeFileSync(file('orders.jsonl'), updated.map(r => JSON.stringify(r)).join('\n') + '\n');
+  plan.receipts = [{ ...receipts[0], orderId: 'redo-1' }];
+  save('candidate.json', plan);
+  assert.equal(success(candidate()).parts.length, 1);
+  plan.receipts.push(receipts[1]);
+  save('candidate.json', plan);
+  const expired = candidate();
+  assert.equal(expired.status, 2);
+  assert.match(expired.stderr + expired.stdout, /草稿过期/);
 });

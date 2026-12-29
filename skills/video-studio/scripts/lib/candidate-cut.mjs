@@ -76,7 +76,7 @@ function checkPlan(dir, plan) {
 function collect(dir, plan, board, rows) {
   const clips = Object.create(null);
   const legacyMap = existsSync(join(dir, LEGACY_MIGRATION_MARKER)) && rows.findLast(o => o.type === 'legacy_map');
-  const bySegment = new Map();
+  const now = Date.now();
   let motion = false;
   for (const r of plan.receipts) {
     const i = plan.timeline.findIndex(s => s.id === r.shot);
@@ -138,16 +138,17 @@ function collect(dir, plan, board, rows) {
         '本机渲染实测帧数或帧率不符 ' + s.id,
       );
     } else {
-      if (legacyMap && !bySegment.has(s.segment)) {
-        bySegment.set(s.segment, legacySegmentDrafts(dir, rows, s.segment));
-      }
-      const mapped = bySegment.get(s.segment)?.filter(e => e.shot === s.id);
+      // 滚剪可只收本段部分镜头，过期检查仅覆盖实际入剪的来源。
+      const mapped = legacyMap
+        ? legacySegmentDrafts(dir, rows, s.segment, now, r.orderId).filter(e => e.shot === s.id)
+        : [];
       let received;
-      if (mapped?.length) {
+      if (mapped.length) {
         const cut = mapped.find(e => e.order_id === r.orderId);
         assert(cut && mapped.every(e => e.cut_sha256 === cut.cut_sha256), '缺当前分段的同版草稿订单');
         // 双源拼接片的每笔来源都必须已收取且未失败，不能只核回执指定的那一笔。
         for (const entry of mapped) {
+          if (entry !== cut) legacySegmentDrafts(dir, rows, s.segment, now, entry.order_id);
           const order = rows.find(o => o.type === 'order' && o.order_id === entry.order_id);
           const records = rows.slice(rows.indexOf(order)+1).filter(o => o.order_id === entry.order_id);
           assert(order && records.some(o => o.type === 'collect'), '缺收取记录');
@@ -169,7 +170,7 @@ function collect(dir, plan, board, rows) {
       }
       const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment);
       if (r.card != null) assert(card && card.card === r.card && card.drafts.includes(r.orderId) &&
-        (!mapped?.length || (card.legacy_map_sha256 === legacyMap.map_sha256 &&
+        (!mapped.length || (card.legacy_map_sha256 === legacyMap.map_sha256 &&
           mapped.every(e => card.drafts.includes(e.order_id)))) &&
         rows.indexOf(card) > rows.indexOf(received) && source(dir,{path:card.video,sha256:card.sha256}), '段卡已过期');
       const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment && o.drafts?.includes(r.orderId));
