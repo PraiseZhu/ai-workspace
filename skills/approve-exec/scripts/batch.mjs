@@ -693,8 +693,13 @@ export function batchStatus({ gh, issueRef, owner = undefined, allowPullRepo = n
 // classify：只读 issue、仓库卡及 git 文件清单，不发请求。
 function readRepoFiles(repoDir) {
   if (!isAbsolute(String(repoDir ?? ''))) reject('--repo-dir 要填目标仓主目录的绝对路径');
-  try { return execFileSync('git', ['ls-files', '-z'], { cwd: repoDir, encoding: 'utf8' }).split('\0').filter(Boolean); }
-  catch { reject(`无法读取 --repo-dir ${repoDir} 的 git ls-files`); }
+  try {
+    return execFileSync('git', ['ls-files', '-z'], {
+      cwd: repoDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    }).split('\0').filter(Boolean);
+  } catch (err) {
+    reject(`无法读取 --repo-dir ${repoDir} 的 git ls-files（${err.code ?? err.status ?? err.signal ?? '未知错误'}）`);
+  }
 }
 
 export function classifyBody({ body, repo, repoDir, repoFiles, cardsDir, ref = `${repo} 的分类输入` }) {
