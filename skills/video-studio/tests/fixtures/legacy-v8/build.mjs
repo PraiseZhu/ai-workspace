@@ -1,15 +1,28 @@
-import { createHash, createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  sign as cryptoSign,
+} from 'node:crypto';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import {
+  collectRequestMedia,
   serializeApprovalDoc,
   signingInput,
 } from '../../../scripts/lib/approvals.mjs';
@@ -22,9 +35,10 @@ import {
 import { recordIntent } from '../../../scripts/lib/intent.mjs';
 import { exportShots } from '../../../../film-board/scripts/lib/segments.mjs';
 import { boardContentDigest } from '../../../../film-roll/scripts/roll.mjs';
-import { createTestSigningEnv } from '../approvals/signing-helpers.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const VIDEO_STUDIO_ROOT = resolve(HERE, '..', '..', '..');
+const REPO_ROOT = resolve(VIDEO_STUDIO_ROOT, '..', '..');
 export const STRUCTURE_PATH = join(HERE, 'structure.json');
 
 export function loadStructure() {
@@ -61,7 +75,6 @@ function pngChunk(type, data) {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
-// Cache compressed RGB IDAT for 16x16 solid color to make writing 200+ PNGs instantaneous.
 const BASE_IDAT_CACHE = new Map();
 function getSolidIdat(width, height, r, g, b) {
   const key = `${width}x${height}:${r},${g},${b}`;
@@ -89,15 +102,14 @@ export function makeValidPng(width, height, tag = '', rgb = [48, 84, 128]) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   const txt = tag ? pngChunk('tEXt', Buffer.from(`Tag\0${tag}`, 'utf8')) : Buffer.alloc(0);
   const idat = getSolidIdat(width, height, rgb[0], rgb[1], rgb[2]);
   const iend = pngChunk('IEND', Buffer.alloc(0));
   return Buffer.concat([sig, pngChunk('IHDR', ihdr), txt, idat, iend]);
 }
 
-// Pure-Node minimal PCM WAV (16-bit mono, 8000 Hz, short deterministic payload).
 export function makeValidWav(tag = '', sampleCount = 80) {
   const dataBytes = sampleCount * 2;
   const buf = Buffer.alloc(44 + dataBytes);
@@ -105,13 +117,13 @@ export function makeValidWav(tag = '', sampleCount = 80) {
   buf.writeUInt32LE(36 + dataBytes, 4);
   buf.write('WAVE', 8, 4, 'ascii');
   buf.write('fmt ', 12, 4, 'ascii');
-  buf.writeUInt32LE(16, 16); // PCM chunk size
-  buf.writeUInt16LE(1, 20); // PCM format
-  buf.writeUInt16LE(1, 22); // mono
-  buf.writeUInt32LE(8000, 24); // sample rate
-  buf.writeUInt32LE(16000, 28); // byte rate
-  buf.writeUInt16LE(2, 32); // block align
-  buf.writeUInt16LE(16, 34); // bits per sample
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(8000, 24);
+  buf.writeUInt32LE(16000, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
   buf.write('data', 36, 4, 'ascii');
   buf.writeUInt32LE(dataBytes, 40);
   const seed = createHash('sha256').update(String(tag)).digest();
@@ -122,7 +134,6 @@ export function makeValidWav(tag = '', sampleCount = 80) {
   return buf;
 }
 
-// Synthetic MP4/MOV fallback container bytes (with valid ftyp header).
 export function makeSyntheticVideoBytes(tag = '') {
   return Buffer.concat([
     Buffer.from([0x00, 0x00, 0x00, 0x18]),
@@ -131,6 +142,75 @@ export function makeSyntheticVideoBytes(tag = '') {
     Buffer.from('isommp42', 'latin1'),
     Buffer.from(`synthetic-video:${tag}\n`, 'utf8'),
   ]);
+}
+
+// Cache real lightweight H.264 MP4/MOV templates in-process and stamp unique ISO BMFF `free` atoms
+// so every file is decodable by ffmpeg/ffprobe with exact frame count and fps while staying unique & fast.
+let FFMPEG_BIN_CACHE = undefined;
+function resolveFfmpegBin() {
+  if (FFMPEG_BIN_CACHE !== undefined) return FFMPEG_BIN_CACHE;
+  const probe = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' });
+  FFMPEG_BIN_CACHE = probe.status === 0 ? 'ffmpeg' : null;
+  return FFMPEG_BIN_CACHE;
+}
+
+const VIDEO_TEMPLATE_CACHE = new Map();
+function getCachedVideoTemplate({ frames, fps = 24, ext = 'mp4', withAudio = false }) {
+  const key = `${ext}:${frames}:${fps}:${withAudio ? 'av' : 'v'}`;
+  let cached = VIDEO_TEMPLATE_CACHE.get(key);
+  if (cached) return cached;
+
+  const ffmpeg = resolveFfmpegBin();
+  if (!ffmpeg) return null;
+
+  const scratch = mkdtempSync(join(tmpdir(), 'legacy-v8-vid-'));
+  try {
+    const outPath = join(scratch, `tpl.${ext}`);
+    const durationSec = (frames / fps).toFixed(6);
+    const args = [
+      '-nostdin',
+      '-v', 'error',
+      '-f', 'lavfi',
+      '-i', `color=c=0x26466d:s=64x32:r=${fps}:d=${durationSec}`,
+    ];
+    if (withAudio) {
+      args.push('-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=44100:duration=${durationSec}`);
+    }
+    args.push(
+      '-frames:v', String(frames),
+      '-c:v', 'libx264',
+      '-preset', 'ultrafast',
+      '-tune', 'stillimage',
+      '-pix_fmt', 'yuv420p',
+    );
+    if (withAudio) {
+      args.push('-c:a', 'aac', '-b:a', '32k', '-shortest');
+    } else {
+      args.push('-an');
+    }
+    args.push('-movflags', '+faststart', '-y', outPath);
+    execFileSync(ffmpeg, args, { stdio: 'pipe' });
+    cached = readFileSync(outPath);
+    VIDEO_TEMPLATE_CACHE.set(key, cached);
+    return cached;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function appendFreeAtom(baseBuf, tag) {
+  const payload = Buffer.from(`syn-legacy-v8:${tag}`, 'utf8');
+  const box = Buffer.alloc(8 + payload.length);
+  box.writeUInt32BE(8 + payload.length, 0);
+  box.write('free', 4, 4, 'ascii');
+  payload.copy(box, 8);
+  return Buffer.concat([baseBuf, box]);
+}
+
+export function makeDecodableVideo({ frames = 24, fps = 24, ext = 'mp4', withAudio = false, tag = '' }) {
+  const base = getCachedVideoTemplate({ frames, fps, ext, withAudio });
+  if (!base) return makeSyntheticVideoBytes(`${ext}:${frames}:${tag}`);
+  return appendFreeAtom(base, tag);
 }
 
 function writeFileSafe(absPath, content) {
@@ -203,40 +283,205 @@ function buildDialogueCues(structure) {
   });
 }
 
-// Compute deterministic character lists for root shots.json and board v8 direction,
-// respecting oldRoleCount, roleCount, shotRoleRenames (28, 29, 31), and shotsWithAddedRoles (27, 30).
+// Compute deterministic character lists for root shots.json and board v8 direction:
+// Retired wording ('角色05') appears ONLY in shotRoleRenames ([28, 29, 31]);
+// non-rename shots draw exclusively from the 6 retained characters so post-rebase has 0 retired references.
 function buildShotCharacterLists(row, boundaries) {
   const ord = row.ordinal;
   const renameSet = new Set(boundaries.shotRoleRenames);
-  const oldPool = ['角色01', '角色02', '角色03', '角色04', '角色05', '角色06', '角色07'];
-  const newPool = ['角色01', '角色02', '角色03', '角色04', '角色05-修订', '角色06', '角色07'];
+  const retainedPool = ['角色01', '角色02', '角色03', '角色04', '角色06', '角色07'];
 
-  const pickFrom = (pool, count, forceUpdated) => {
-    if (count === 0) return [];
-    const list = [];
-    if (forceUpdated) {
-      list.push(pool[4]); // ordinal 5 (index 4)
-    }
-    for (let i = 0; list.length < count && i < pool.length; i += 1) {
-      const candidate = pool[(ord + i) % pool.length];
+  const pickRetained = (count, offset = 0, initial = []) => {
+    const list = [...initial];
+    for (let i = 0; list.length < count && i < retainedPool.length; i += 1) {
+      const candidate = retainedPool[(ord + offset + i) % retainedPool.length];
       if (!list.includes(candidate)) list.push(candidate);
     }
     return list;
   };
 
   if (renameSet.has(ord)) {
-    const oldList = pickFrom(oldPool, row.oldRoleCount, true);
+    const oldList = pickRetained(row.oldRoleCount, 0, ['角色05']);
     const newList = oldList.map((name) => (name === '角色05' ? '角色05-修订' : name));
     return { oldChars: oldList, newChars: newList };
   }
 
-  const oldList = pickFrom(oldPool, row.oldRoleCount, false);
-  const newList = [...oldList];
-  for (let i = 0; newList.length < row.roleCount && i < newPool.length; i += 1) {
-    const candidate = newPool[(ord + i + 2) % newPool.length];
-    if (!newList.includes(candidate)) newList.push(candidate);
-  }
+  const oldList = pickRetained(row.oldRoleCount, 0);
+  const newList = pickRetained(row.roleCount, 2, oldList);
   return { oldChars: oldList, newChars: newList };
+}
+
+// Expand a { countStr: frequency } map into a deterministic array of length sum(frequencies).
+function expandSizeSchedule(sizeMap) {
+  const out = [];
+  for (const [sizeKey, freq] of Object.entries(sizeMap).sort((a, b) => Number(a[0]) - Number(b[0]))) {
+    const size = Number(sizeKey);
+    for (let i = 0; i < freq; i += 1) out.push(size);
+  }
+  return out;
+}
+
+// Build a clean allowlisted host environment (scrubbing all VIDEO_STUDIO_*, GH_*, AI_WORKSPACE_*, FILM_ROLL_*).
+function buildCleanHostEnv(sourceEnv = process.env) {
+  const allow = [
+    'LANG',
+    'LC_ALL',
+    'LC_CTYPE',
+    'TZ',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'TERM',
+    'NO_COLOR',
+    'CI',
+    'NODE_OPTIONS',
+    'SYSTEMROOT',
+    'COMSPEC',
+    'PATHEXT',
+    'WINDIR',
+  ];
+  const clean = {};
+  for (const key of allow) {
+    if (sourceEnv[key] !== undefined) clean[key] = sourceEnv[key];
+  }
+  return clean;
+}
+
+// Build an isolated safe-bin directory exposing only explicitly allowed local tools (NEVER gh/curl/wget).
+function buildSafeBinDir(safeBinDir, hostPath = process.env.PATH || '') {
+  mkdirSync(safeBinDir, { recursive: true });
+  const allowedTools = [
+    'node',
+    'ffmpeg',
+    'ffprobe',
+    'sh',
+    'env',
+    'python3',
+    'dirname',
+    'basename',
+    'cat',
+    'mkdir',
+    'rm',
+    'cp',
+    'mv',
+    'chmod',
+    'tr',
+    'sed',
+    'awk',
+    'head',
+    'tail',
+    'wc',
+    'sort',
+    'uniq',
+    'grep',
+    'find',
+    'df',
+    'stat',
+    'uname',
+    'git',
+  ];
+  const searchDirs = String(hostPath).split(delimiter).filter(Boolean);
+  const findExecutable = (name) => {
+    if (name === 'node') return process.execPath;
+    for (const dir of searchDirs) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+  for (const name of allowedTools) {
+    const target = findExecutable(name);
+    if (!target) continue;
+    const linkPath = join(safeBinDir, name);
+    if (!existsSync(linkPath)) {
+      try {
+        symlinkSync(target, linkPath);
+      } catch {
+        // Ignore if link already exists or platform disallows symlink
+      }
+    }
+  }
+  return safeBinDir;
+}
+
+// Stage an isolated repo-shaped sandbox so vs.mjs runs with a test config/approval.pub
+// while retaining working relative imports to sibling skills (film-board, approve-exec, film-roll, etc.)
+// and top-level scripts/sync.
+function createFullTestSigningSandbox(root, { approvalsDir, videoLibraryDir, rollSourcePath, owner, keyEntryName = 'TEST_VS_SIGN_KEY' }) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+  const repoSandbox = join(root, 'repo-sandbox');
+  const skillsSandbox = join(repoSandbox, 'skills');
+  const vsSandbox = join(skillsSandbox, 'video-studio');
+  mkdirSync(join(vsSandbox, 'config'), { recursive: true });
+  cpSync(join(VIDEO_STUDIO_ROOT, 'scripts'), join(vsSandbox, 'scripts'), { recursive: true });
+  if (existsSync(join(VIDEO_STUDIO_ROOT, 'templates'))) {
+    cpSync(join(VIDEO_STUDIO_ROOT, 'templates'), join(vsSandbox, 'templates'), { recursive: true });
+  }
+  cpSync(join(VIDEO_STUDIO_ROOT, 'config', 'budget.default.json'), join(vsSandbox, 'config', 'budget.default.json'));
+
+  const pubPath = join(vsSandbox, 'config', 'approval.pub');
+  writeFileSync(pubPath, pubPem, 'utf8');
+  const vsBin = join(vsSandbox, 'scripts', 'vs.mjs');
+
+  // Link sibling skills and top-level repo modules so cross-skill imports inside vs.mjs resolve cleanly.
+  const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  for (const sibling of ['film-board', 'film-roll', 'approve-exec', 'build-accept', 'film-cast']) {
+    const src = join(REPO_ROOT, 'skills', sibling);
+    const dst = join(skillsSandbox, sibling);
+    if (existsSync(src) && !existsSync(dst)) {
+      symlinkSync(src, dst, dirLinkType);
+    }
+  }
+  for (const topDir of ['scripts', 'sync']) {
+    const src = join(REPO_ROOT, topDir);
+    const dst = join(repoSandbox, topDir);
+    if (existsSync(src) && !existsSync(dst)) {
+      symlinkSync(src, dst, dirLinkType);
+    }
+  }
+
+  mkdirSync(approvalsDir, { recursive: true });
+
+  const localValuesPath = join(root, 'local-values.json');
+  writeJsonSafe(localValuesPath, {
+    paths: {
+      video_approvals: approvalsDir,
+      video_library: videoLibraryDir,
+      roll_private_source: rollSourcePath,
+    },
+    secret_names: {
+      video_studio_approval_key: keyEntryName,
+    },
+    video: {
+      owner,
+    },
+    device_ids: {
+      'm4-pro': 'syn-dev-01',
+    },
+  });
+
+  const privKeyObj = createPrivateKey({ key: privPem, format: 'pem' });
+  const pubKeyObj = createPublicKey({ key: pubPem, format: 'pem' });
+  const keyFingerprint = createHash('sha256')
+    .update(pubKeyObj.export({ type: 'spki', format: 'der' }))
+    .digest('hex');
+
+  return {
+    repoSandbox,
+    sandboxRoot: vsSandbox,
+    vsBin,
+    pubPath,
+    approvalsDir,
+    localValuesPath,
+    keyEntryName,
+    pubPem,
+    privPem,
+    privKeyObj,
+    keyFingerprint,
+  };
 }
 
 function buildBatchFixtureMap(st) {
@@ -308,9 +553,8 @@ function saveState(st) {
   }
 }
 function logCall(entry) {
-  appendFileSync(callsPath, JSON.stringify({ ts: new Date().toISOString(), remote: false, ...entry }) + '\\n', 'utf8');
+  appendFileSync(callsPath, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\\n', 'utf8');
 }
-
 function readStdin() {
   try {
     return readFileSync(0, 'utf8');
@@ -319,14 +563,23 @@ function readStdin() {
   }
 }
 
+const st = loadState();
+
+// Detect any attempt to reach a real/external URL, foreign host, or non-fixture repository.
+const hasUrlArg = args.some((a) => /^(?:https?:)?\\/\\//i.test(String(a)) || String(a).startsWith('--hostname'));
+if (hasUrlArg) {
+  logCall({ args, method: 'BLOCKED', path: args.find((a) => /^(?:https?:)?\\/\\//i.test(String(a))) || null, ok: false, remote: true, remoteAttempt: true, blocked: true, error: 'EXTERNAL_URL_FORBIDDEN' });
+  process.stderr.write('fake-gh blocked external URL/hostname attempt\\n');
+  process.exit(2);
+}
+
 if (args[0] !== 'api') {
-  logCall({ args, method: 'UNSUPPORTED', path: null, ok: false });
-  process.stderr.write('fake-gh only supports "gh api" calls, got: ' + args.join(' ') + '\\n');
-  process.exit(1);
+  logCall({ args, method: 'UNSUPPORTED', path: null, ok: false, remote: true, remoteAttempt: true, blocked: true, error: 'NON_API_COMMAND' });
+  process.stderr.write('fake-gh only supports local "gh api" calls, blocked: ' + args.join(' ') + '\\n');
+  process.exit(2);
 }
 
 let method = 'GET';
-let paginate = false;
 let slurp = false;
 let hasInput = false;
 let apiPath = null;
@@ -337,7 +590,7 @@ for (let i = 1; i < args.length; i += 1) {
   if (a === '-X' || a === '--method') {
     method = String(args[++i] || 'GET').toUpperCase();
   } else if (a === '--paginate') {
-    paginate = true;
+    // handled via slurp
   } else if (a === '--slurp') {
     slurp = true;
   } else if (a === '--input') {
@@ -361,11 +614,18 @@ if (hasInput) {
 }
 if (body && method === 'GET') method = 'POST';
 
-const st = loadState();
 const cleanPath = String(apiPath || '').split('?')[0];
 
+// Reject any repository outside the synthetic fixture repo as an out-of-bounds remote attempt.
+const repoPathMatch = /^repos\\/([^/]+\\/[^/]+)(?:\\/|$)/.exec(cleanPath);
+if (repoPathMatch && repoPathMatch[1] !== st.repo) {
+  logCall({ args, method, path: apiPath, ok: false, remote: true, remoteAttempt: true, blocked: true, error: 'NON_FIXTURE_REPO' });
+  process.stderr.write('fake-gh blocked non-fixture repo: ' + repoPathMatch[1] + '\\n');
+  process.exit(2);
+}
+
 function respond(value) {
-  logCall({ args, method, path: apiPath, ok: true });
+  logCall({ args, method, path: apiPath, ok: true, remote: false, remoteAttempt: false, blocked: false });
   process.stdout.write(JSON.stringify(value) + '\\n');
   process.exit(0);
 }
@@ -401,12 +661,13 @@ if (cleanPath === 'repos/' + st.repo + '/issues' && method === 'POST') {
   respond(issue);
 }
 
-const singleIssueMatch = new RegExp('^repos/' + st.repo.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&') + '/issues/(\\\\d+)$').exec(cleanPath);
+const escapedRepo = st.repo.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+const singleIssueMatch = new RegExp('^repos/' + escapedRepo + '/issues/(\\\\d+)$').exec(cleanPath);
 if (singleIssueMatch) {
   const num = Number(singleIssueMatch[1]);
   const issue = st.issues.find((item) => item.number === num);
   if (!issue) {
-    logCall({ args, method, path: apiPath, ok: false, error: 'NOT_FOUND' });
+    logCall({ args, method, path: apiPath, ok: false, remote: false, remoteAttempt: false, blocked: false, error: 'NOT_FOUND' });
     process.stderr.write('Issue not found: ' + num + '\\n');
     process.exit(1);
   }
@@ -422,7 +683,7 @@ if (singleIssueMatch) {
   }
 }
 
-const subIssuesMatch = new RegExp('^repos/' + st.repo.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&') + '/issues/(\\\\d+)/sub_issues$').exec(cleanPath);
+const subIssuesMatch = new RegExp('^repos/' + escapedRepo + '/issues/(\\\\d+)/sub_issues$').exec(cleanPath);
 if (subIssuesMatch) {
   const parentNum = Number(subIssuesMatch[1]);
   if (method === 'GET') {
@@ -443,7 +704,7 @@ if (subIssuesMatch) {
   }
 }
 
-const commentsMatch = new RegExp('^repos/' + st.repo.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&') + '/issues/(\\\\d+)/comments$').exec(cleanPath);
+const commentsMatch = new RegExp('^repos/' + escapedRepo + '/issues/(\\\\d+)/comments$').exec(cleanPath);
 if (commentsMatch) {
   const num = String(commentsMatch[1]);
   if (method === 'GET') {
@@ -469,9 +730,9 @@ if (cleanPath === 'repos/' + st.repo + '/pulls' && method === 'GET') {
   respond(slurp ? [st.pulls] : st.pulls);
 }
 
-logCall({ args, method, path: apiPath, ok: false, error: 'UNHANDLED_ROUTE' });
-process.stderr.write('fake-gh unhandled route: ' + method + ' ' + apiPath + '\\n');
-process.exit(1);
+logCall({ args, method, path: apiPath, ok: false, remote: true, remoteAttempt: true, blocked: true, error: 'UNHANDLED_ROUTE' });
+process.stderr.write('fake-gh blocked unhandled route: ' + method + ' ' + apiPath + '\\n');
+process.exit(2);
 `;
 
   const ghPath = join(fakeBinDir, 'gh');
@@ -499,7 +760,7 @@ process.exit(1);
       return raw.split('\n').filter(Boolean).map((line) => JSON.parse(line));
     },
     realNetworkCalls() {
-      return this.readCalls().filter((c) => c.remote === true).length;
+      return this.readCalls().filter((c) => c.remote === true || c.remoteAttempt === true).length;
     },
   };
 }
@@ -514,11 +775,24 @@ function signSyntheticApproval({
   approvalPayload,
   privateKeyObj,
   keyFingerprint,
+  writeApproval = true,
 }) {
   const reqRel = `approvals/requests/${gate}-v${version}.request.json`;
   const reqAbs = join(filmDir, reqRel);
   writeJsonSafe(reqAbs, requestPayload);
   const reqSha = sha256File(reqAbs);
+
+  if (!writeApproval) {
+    return {
+      gate,
+      version,
+      filename: null,
+      filmApprovalPath: null,
+      replicaApprovalPath: null,
+      requestPath: reqAbs,
+      payload: null,
+    };
+  }
 
   const fullPayload = {
     ...approvalPayload,
@@ -565,14 +839,22 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
   let seq = 0;
   const isoAt = (offsetSec) => new Date(baseTs + offsetSec * 1000).toISOString();
 
-  // Helper to materialize a synthetic file and return { path, sha256 }
-  const makeAsset = (relPath, kind, tag) => {
+  const makeAsset = (relPath, kind, tag, videoOpts = null) => {
     const abs = join(filmDir, relPath);
     if (!existsSync(abs)) {
       if (kind === 'png') {
         writeFileSafe(abs, makeValidPng(16, 16, tag));
       } else if (kind === 'video') {
-        writeFileSafe(abs, makeSyntheticVideoBytes(tag));
+        writeFileSafe(
+          abs,
+          makeDecodableVideo({
+            frames: videoOpts?.frames ?? 24,
+            fps: videoOpts?.fps ?? 24,
+            ext: videoOpts?.ext ?? 'mp4',
+            withAudio: Boolean(videoOpts?.withAudio),
+            tag,
+          }),
+        );
       } else {
         writeFileSafe(abs, `synthetic:${tag}\n`);
       }
@@ -580,12 +862,20 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
     return { path: relPath, sha256: sha256File(abs) };
   };
 
-  // Track order IDs so collect/trim/fail reference real order records.
+  // Exact ref_shas size distribution across 210 order rows: 0:156, 1:14, 2:35, 4:5 (total 104).
+  const refShaSchedule = expandSizeSchedule(structure.counts.orderRefShasSizes);
+  let orderIdx = 0;
+  const nextRefShas = (prefix) => {
+    const count = refShaSchedule[orderIdx] ?? 0;
+    orderIdx += 1;
+    return Array.from({ length: count }, (_, k) => synthHex(`${prefix}-ref-${k}`));
+  };
+
   const keyframeOrderIds = [];
   const polishOrderIds = [];
   const videoOrderMeta = [];
 
-  // 1. 71 keyframe orders (1 with input_sha: null, 70 standard) -> all 71 without segment
+  // 1. 71 keyframe orders (1 with input_sha: null, 70 standard)
   for (let i = 0; i < 71; i += 1) {
     const sId = modeAShots[i % modeAShots.length];
     const oid = `syn-ord-kf-${String(i + 1).padStart(3, '0')}`;
@@ -600,7 +890,7 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
       maker_model: 'syn-image-v1',
       order_id: oid,
       owner: 'syn-maker',
-      ref_shas: [synthHex(`kf-ref-${i}`)],
+      ref_shas: nextRefShas(oid),
       route_declared: 'mivo.image',
       service: 'mivo',
       shot: sId,
@@ -613,7 +903,7 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
     keyframeOrderIds.push({ oid, sId, inSha });
   }
 
-  // 2. 71 polish orders (1 with supersedes string, 70 standard) -> all 71 without segment
+  // 2. 71 polish orders (1 with supersedes string, 70 standard)
   for (let i = 0; i < 71; i += 1) {
     const sId = modeAShots[i % modeAShots.length];
     const oid = `syn-ord-pl-${String(i + 1).padStart(3, '0')}`;
@@ -628,7 +918,7 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
       maker_model: 'syn-image-v1',
       order_id: oid,
       owner: 'syn-maker',
-      ref_shas: [synthHex(`pl-ref-${i}`)],
+      ref_shas: nextRefShas(oid),
       route_declared: 'mivo.image',
       service: 'mivo',
       shot: sId,
@@ -642,13 +932,13 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
   }
 
   // 3. 68 video orders (41 legacy without phase/segment + 27 draft with phase="draft", resolution="480p", segment === shot)
-  // Zero video orders on mode-C shots (strictly mode-A shots only).
+  //    Zero video orders on Mode-C shots.
   for (let i = 0; i < 68; i += 1) {
     const sId = modeAShots[i % modeAShots.length];
     const oid = `syn-ord-vid-${String(i + 1).padStart(3, '0')}`;
     const inSha = synthHex(`vid-in-${i}`);
-    const isDraftSegmented = i >= 41; // 27 rows: indices 41..67
-    const rec = {
+    const isDraftSegmented = i >= 41;
+    rows.push({
       capability: 'video.generate',
       created_at: isoAt(seq++ * 10),
       dedupe_key: `dk-${oid}`,
@@ -659,7 +949,7 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
       order_id: oid,
       owner: 'syn-maker',
       ...(isDraftSegmented ? { phase: 'draft' } : {}),
-      ref_shas: [synthHex(`vid-ref-${i}`)],
+      ref_shas: nextRefShas(oid),
       ...(isDraftSegmented ? { resolution: '480p' } : {}),
       route_declared: 'mivo.video',
       ...(isDraftSegmented ? { segment: sId } : {}),
@@ -670,17 +960,13 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
       type: 'order',
       version: 1,
       video_model: 'minimax-h3',
-    };
-    rows.push(rec);
+    });
     videoOrderMeta.push({ oid, sId, inSha, isDraftSegmented, idx: i });
   }
 
-  // 4. 209 collect rows matching exact step counts (keyframe: 71, polish: 70, video: 68)
-  //    and exact 8 recordType shapes:
-  //    - non-video (141 rows = 71 kf + 70 pl):
-  //      114 basic (12 keys), 18 with platform_order_id (13 keys), 8 with route_actual: null (12 keys), 1 with input_sha: null + platform_order_id (13 keys) -> 114+18+8+1 = 141
-  //    - video (68 rows, all with actual_duration_sec/actual_files/actual_frames):
-  //      40 basic (15 keys), 10 with platform_order_id (16 keys), 10 with platform_order_id + route_actual: null (16 keys), 8 with route_actual: null (15 keys) -> 40+10+10+8 = 68
+  // 4. 209 collect rows (all referenced files materialized on disk):
+  //    - 141 non-video (71 keyframe + 70 polish); indices 0 and 1 have 2 files -> 207 single-file + 2 dual-file = 211 file items.
+  //    - 68 video collects with real decodable 121-frame @ 24fps MP4s and 4-key actual_files ({ path, duration_sec, fps, frames }).
   const nonVideoCollects = [
     ...keyframeOrderIds.map((m, idx) => ({ ...m, step: 'keyframe', idx })),
     ...polishOrderIds.slice(0, 70).map((m, idx) => ({ ...m, step: 'polish', idx: 71 + idx })),
@@ -688,14 +974,19 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
   for (let i = 0; i < nonVideoCollects.length; i += 1) {
     const m = nonVideoCollects[i];
     const rel = `shots/${m.sId}/v1/${m.oid}.png`;
-    const fileEntry = { path: rel, sha256: synthHex(`col-nv-${i}`) };
+    const primaryFile = makeAsset(rel, 'png', `col-nv-${i}`);
+    const files = [primaryFile];
+    if (i < 2) {
+      const auxRel = `shots/${m.sId}/v1/${m.oid}-aux.png`;
+      files.push(makeAsset(auxRel, 'png', `col-nv-aux-${i}`));
+    }
     const isNullInput = i === 140;
     const hasPlatformId = (i >= 114 && i < 132) || isNullInput;
     const nullRoute = i >= 132 && i < 140;
     rows.push({
       collected_at: isoAt(seq++ * 10),
       credits: '1',
-      files: [fileEntry],
+      files,
       input_sha: isNullInput ? null : (m.inSha ?? synthHex(`col-in-${i}`)),
       order_id: m.oid,
       ...(hasPlatformId ? { platform_order_id: `syn-plat-nv-${pad2(i + 1)}` } : {}),
@@ -713,12 +1004,19 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
   for (let i = 0; i < videoOrderMeta.length; i += 1) {
     const m = videoOrderMeta[i];
     const rel = `shots/${m.sId}/v1/${m.oid}.mp4`;
-    const asset = makeAsset(rel, 'video', m.oid);
+    const asset = makeAsset(rel, 'video', m.oid, { frames: 121, fps: 24, ext: 'mp4' });
     const hasPlatformId = i >= 40 && i < 60;
     const nullRoute = i >= 50;
     rows.push({
       actual_duration_sec: 5.0417,
-      actual_files: [asset],
+      actual_files: [
+        {
+          duration_sec: 5.0417,
+          fps: 24,
+          frames: 121,
+          path: asset.path,
+        },
+      ],
       actual_frames: 121,
       collected_at: isoAt(seq++ * 10),
       credits: '5',
@@ -751,7 +1049,7 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
     });
   }
 
-  // 6. 24 import rows (polish: 18, post_black: 1, video: 5)
+  // 6. 24 import rows (polish: 18, post_black: 1, video: 5) — all files materialized on disk
   const importSteps = [
     ...Array(18).fill('polish'),
     'post_black',
@@ -760,11 +1058,15 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
   for (let i = 0; i < importSteps.length; i += 1) {
     const step = importSteps[i];
     const sId = modeAShots[i % modeAShots.length];
-    const ext = step === 'polish' ? 'png' : 'mp4';
+    const isPng = step === 'polish';
+    const ext = isPng ? 'png' : 'mp4';
     const rel = `shots/${sId}/v1/import-${pad2(i + 1)}.${ext}`;
+    const impAsset = isPng
+      ? makeAsset(rel, 'png', `imp-${i}`)
+      : makeAsset(rel, 'video', `imp-${i}`, { frames: 24, fps: 24, ext: 'mp4' });
     rows.push({
       credits: 0,
-      files: [{ path: rel, sha256: synthHex(`imp-${i}`) }],
+      files: [impAsset],
       import_source: 'legacy-archive',
       imported_at: isoAt(seq++ * 10),
       note: `synthetic-import-${pad2(i + 1)}`,
@@ -776,8 +1078,7 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
     });
   }
 
-  // 7. 8 render rows (4 render_preview with frames arrays of sizes [3,5,7,8], 4 full render with frames: null)
-  //    Mode C shots: S18 (240 frames), S35 (114 frames), S43 (240 frames); S43 gets 1 earlier + 1 latest full render -> 4 full renders total.
+  // 7. 8 render rows (4 preview + 4 full) with REAL decodable MOVs matching exact frame_count & 24 fps
   const previewFrameLists = [
     [0, 60, 120],
     [0, 30, 60, 90, 113],
@@ -786,13 +1087,13 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
   ];
   const renderPlan = [
     { shotRow: modeCShots[0], version: 1, frameCount: 240, preview: true, frames: previewFrameLists[0] },
-    { shotRow: modeCShots[0], version: 1, frameCount: 240, preview: false, frames: null },
+    { shotRow: modeCShots[0], version: 1, frameCount: 240, preview: false, frames: null, outName: 'S18-render.mov' },
     { shotRow: modeCShots[1], version: 1, frameCount: 114, preview: true, frames: previewFrameLists[1] },
-    { shotRow: modeCShots[1], version: 1, frameCount: 114, preview: false, frames: null },
+    { shotRow: modeCShots[1], version: 1, frameCount: 114, preview: false, frames: null, outName: 'S35-render.mov' },
     { shotRow: modeCShots[2], version: 1, frameCount: 240, preview: true, frames: previewFrameLists[2] },
-    { shotRow: modeCShots[2], version: 1, frameCount: 240, preview: false, frames: null },
+    { shotRow: modeCShots[2], version: 1, frameCount: 240, preview: false, frames: null, outName: 'S43-render-r1.mov' },
     { shotRow: modeCShots[2], version: 1, frameCount: 240, preview: true, frames: previewFrameLists[3] },
-    { shotRow: modeCShots[2], version: 1, frameCount: 240, preview: false, frames: null },
+    { shotRow: modeCShots[2], version: 1, frameCount: 240, preview: false, frames: null, outName: 'S43-render.mov' },
   ];
   for (let i = 0; i < renderPlan.length; i += 1) {
     const rp = renderPlan[i];
@@ -804,8 +1105,14 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
         return makeAsset(rel, 'png', `render-prev-${sId}-${f}`);
       });
     } else {
-      const rel = `shots/${sId}/v${rp.version}/${sId}-render.mov`;
-      files = [makeAsset(rel, 'video', `render-full-${sId}-${i}`)];
+      const rel = `shots/${sId}/v${rp.version}/${rp.outName}`;
+      files = [
+        makeAsset(rel, 'video', `render-full-${sId}-${i}`, {
+          frames: rp.frameCount,
+          fps: 24,
+          ext: 'mov',
+        }),
+      ];
     }
     rows.push({
       chrome_version: '132.0.0.0',
@@ -828,11 +1135,15 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
     });
   }
 
-  // 8. 69 trim rows (11 keys each, trim object has 9 keys)
+  // 8. 69 trim rows with real decodable 120-frame @ 24fps MP4s
   for (let i = 0; i < 69; i += 1) {
     const vc = videoCollectFiles[i % videoCollectFiles.length];
     const rel = `shots/${vc.sId}/v1/${vc.oid}-trim-${pad2(i + 1)}.mp4`;
-    const trimAsset = makeAsset(rel, 'video', `trim-${i + 1}`);
+    const trimAsset = makeAsset(rel, 'video', `trim-${i + 1}`, {
+      frames: 120,
+      fps: 24,
+      ext: 'mp4',
+    });
     rows.push({
       credits: 0,
       files: [trimAsset],
@@ -862,11 +1173,11 @@ function buildOrdersJsonl(structure, filmDir, shotRows) {
 }
 
 function buildAssetsManifest(structure, codename) {
-  const total = structure.counts.assetsTotal; // 1132
-  const inFilm = structure.counts.assetsForFilmUnderFilms; // 477
-  const distinctNames = structure.counts.assetsDistinctNames; // 295
-  const distinctDigests = structure.counts.assetsDistinctDigests; // 1081
-  const [minSize, maxSize] = structure.counts.assetsByteSizeRange; // [0, 759974156]
+  const total = structure.counts.assetsTotal;
+  const inFilm = structure.counts.assetsForFilmUnderFilms;
+  const distinctNames = structure.counts.assetsDistinctNames;
+  const distinctDigests = structure.counts.assetsDistinctDigests;
+  const [minSize, maxSize] = structure.counts.assetsByteSizeRange;
 
   const items = [];
   for (let i = 0; i < total; i += 1) {
@@ -912,7 +1223,7 @@ function buildCastGroup(filmDir, { dirName, kind, count, prefix }) {
     };
     images.push(entry);
     candidates.push({ ...entry });
-    picks.push(i);
+    picks.push(file); // choice.picks are strings matching schema
   }
 
   // Exact 15 keys matching cast manifest schema
@@ -959,27 +1270,30 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   const filmDir = join(root, 'film');
   const stateDir = join(root, 'state');
   const fakeHome = join(root, 'home');
+  const approvalsDir = join(root, 'video-approvals');
   const videoLibraryDir = join(root, 'video-library');
   const privateRepoDir = join(root, 'private-repo');
   const fakeBinDir = join(root, 'fake-bin');
+  const safeBinDir = join(root, 'safe-bin');
+  const rollSourcePath = join(root, 'roll-source.json');
+
   mkdirSync(filmDir, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
   mkdirSync(fakeHome, { recursive: true });
+  mkdirSync(approvalsDir, { recursive: true });
   mkdirSync(videoLibraryDir, { recursive: true });
   mkdirSync(join(privateRepoDir, 'films', codename), { recursive: true });
 
-  // Isolated signing sandbox + test Ed25519 key pair (NEVER real key).
-  const signing = createTestSigningEnv(root, process.env);
+  // Isolated repo-shaped sandbox with test Ed25519 key pair (NEVER real key, NEVER touches host approvals/library).
+  const signing = createFullTestSigningSandbox(root, {
+    approvalsDir,
+    videoLibraryDir,
+    rollSourcePath,
+    owner,
+  });
 
-  // Enhance local-values.json with video_library, roll_private_source, video.owner & device_ids
-  // while keeping test approvals dir & key name.
-  const rollSourcePath = join(root, 'roll-source.json');
-  const localValues = JSON.parse(readFileSync(signing.localValuesPath, 'utf8'));
-  localValues.paths.video_library = videoLibraryDir;
-  localValues.paths.roll_private_source = rollSourcePath;
-  localValues.video = { owner };
-  localValues.device_ids = { 'm4-pro': 'syn-dev-01' };
-  writeJsonSafe(signing.localValuesPath, localValues);
+  // Safe local PATH (fake-bin first, safe-bin second; NO host PATH fallback -> real gh/curl/wget unreachable).
+  buildSafeBinDir(safeBinDir, process.env.PATH || '');
 
   // Fake gh CLI shim + state + log + batch.mjs --gh-fixture mirror.
   const ghStatePath = join(root, 'gh-state.json');
@@ -992,7 +1306,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   const prodSegRows = buildProductionSegments(structure);
   const dialogueRows = buildDialogueCues(structure);
 
-  // 1. Style images, samples, bible approved_refs (real synthetic files)
+  // 1. Style images, samples, bible approved_refs
   writeFileSafe(join(filmDir, 'refs', 'style-anchor.png'), makeValidPng(32, 16, 'style-anchor'));
   writeFileSafe(join(filmDir, 'refs', 'style-overload.png'), makeValidPng(32, 16, 'style-overload'));
   const samplePaths = ['refs/sample-01.png', 'refs/sample-02.png', 'refs/sample-03.png'];
@@ -1101,8 +1415,8 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   };
   writeJsonSafe(join(filmDir, 'bible.json'), bibleDoc);
 
-  // 6. Build root shots.json (43 shots: 40 mode A with 29 keys, 3 mode C with 30 keys; no segment, no beats)
-  //    AND build board/v8/ data simultaneously so differences align exactly with structure.json.
+  // 6. Build root shots.json (exact rootMustKeepSizes & rootPropsSizes distributions,
+  //    exact 29/30 key counts, retired wording ONLY in [28, 29, 31]) and board/v8/ data.
   const ruleSets = Object.fromEntries(
     Object.entries(boundaries.ruleChangeShotOrdinals).map(([k, arr]) => [k, new Set(arr)]),
   );
@@ -1114,7 +1428,6 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     }
   }
 
-  // Determine the exact 27 shots that have first/last difference vs board v8.
   const firstLastDiffOrdinals = new Set();
   for (const r of shotRows) {
     if (!singleImgSet.has(r.ordinal) && firstLastDiffOrdinals.size < boundaries.firstLastDifferences) {
@@ -1122,18 +1435,15 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     }
   }
 
-  // Group dialogue cues by anchor shot
   const cuesByAnchor = new Map();
   for (const c of dialogueRows) {
     if (!cuesByAnchor.has(c.anchorShot)) cuesByAnchor.set(c.anchorShot, []);
     cuesByAnchor.get(c.anchorShot).push(c);
   }
 
-  // Root must_keep distribution: 1:4, 2:8, 3:5, 5:1, 6:4, 7:13, 8:7, 9:1 (min 1 on all 43)
-  const rootMustKeepCount = (row) => {
-    if (row.mustKeepCount === 0) return 1;
-    return Math.min(row.mustKeepCount, 9);
-  };
+  // Exact distributions for root shots.json must_keep (43 entries) and props (43 entries)
+  const rootMustKeepSchedule = expandSizeSchedule(counts.rootMustKeepSizes);
+  const rootPropsSchedule = expandSizeSchedule(counts.rootPropsSizes);
 
   const rootShots = [];
   const boardDir = join(filmDir, 'board', 'v8');
@@ -1142,7 +1452,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
 
   const boardScriptShots = [];
   const boardFrames = [];
-  const boardImageShaMatrix = []; // [shotIdx][imgIdx] = sha256
+  const boardImageShaMatrix = [];
 
   let rootCursor = 0;
   for (let i = 0; i < shotRows.length; i += 1) {
@@ -1154,7 +1464,6 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     const act = ord <= 14 ? 1 : ord <= 31 ? 2 : 3;
     const { oldChars, newChars } = buildShotCharacterLists(row, boundaries);
 
-    // Materialize board v8 images & audio for this shot
     const frameImages = [];
     const imgShas = [];
     for (let j = 0; j < row.images; j += 1) {
@@ -1180,21 +1489,21 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
       images: frameImages,
     });
 
-    // Root shot timeline
     const startSec = Math.round(rootCursor * 1e6) / 1e6;
     const endSec = Math.round((rootCursor + row.rootSec) * 1e6) / 1e6;
     rootCursor = endSec;
 
-    // Root hero image file (synthetic ref)
     const rootHeroRel = `shots/${sId}/v1/hero.png`;
     writeFileSafe(join(filmDir, rootHeroRel), makeValidPng(16, 16, `root-hero-${sId}`));
 
-    const oldProps = Array.from({ length: Math.max(1, row.propCount) }, (_, idx) =>
+    const oldPropsCount = rootPropsSchedule[i];
+    const oldProps = Array.from({ length: oldPropsCount }, (_, idx) =>
       ruleSets.props.has(ord) && idx === 0 ? `旧道具-${sId}-01` : `道具-${sId}-${pad2(idx + 1)}`,
     );
     const newProps = Array.from({ length: row.propCount }, (_, idx) => `道具-${sId}-${pad2(idx + 1)}`);
 
-    const oldMustKeep = Array.from({ length: rootMustKeepCount(row) }, (_, idx) => `旧必保-${sId}-${pad2(idx + 1)}`);
+    const oldMustKeepCount = rootMustKeepSchedule[i];
+    const oldMustKeep = Array.from({ length: oldMustKeepCount }, (_, idx) => `旧必保-${sId}-${pad2(idx + 1)}`);
     const newMustKeep = Array.from({ length: row.mustKeepCount }, (_, idx) => {
       if (ord === 1 && idx === 0) return '已登记既有伙伴：合成白羽鸟（仅限本镜原位）';
       if (ord === 3 && idx === 0) return '已登记既有伙伴：合成微光球（仅限右上角）';
@@ -1293,9 +1602,12 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
 
   writeJsonSafe(join(filmDir, 'shots.json'), { schema: 1, shots: rootShots });
 
-  // 7. Complete board/v8/ (preview.mp4, tail-card.png, shots.json, board.json, choices.json, pick.json, approved.json)
+  // 7. Complete board/v8/ with real decodable preview.mp4 (video+audio) and tail-card.png
   const previewMp4Path = join(boardAssetsDir, 'preview.mp4');
-  writeFileSafe(previewMp4Path, makeSyntheticVideoBytes('board-v8-preview'));
+  writeFileSafe(
+    previewMp4Path,
+    makeDecodableVideo({ frames: 24, fps: 24, ext: 'mp4', withAudio: true, tag: 'board-v8-preview' }),
+  );
   const previewMovieSha = sha256File(previewMp4Path);
 
   const tailCardPath = join(boardAssetsDir, 'tail-card.png');
@@ -1423,24 +1735,24 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   const settingChangesDoc = {
     changes: [
       {
-        after: boardImageShaMatrix[27][0], // S28 image 0
-        before: castCharacter.images[12].sha, // character ordinal 13 (0-based index 12)
+        after: boardImageShaMatrix[27][0],
+        before: castCharacter.images[12].sha,
         group: 'character',
         id: 'chg-char-13',
         number: 13,
         range: boundaries.changedSelection[0].range,
       },
       {
-        after: boardImageShaMatrix[1][0], // S02 image 0
-        before: castCharacter.images[15].sha, // character ordinal 16 (index 15)
+        after: boardImageShaMatrix[1][0],
+        before: castCharacter.images[15].sha,
         group: 'character',
         id: 'chg-char-16',
         number: 16,
         range: boundaries.changedSelection[1].range,
       },
       {
-        after: boardImageShaMatrix[26][3], // S27 image 3
-        before: castScene.images[16].sha, // scene ordinal 17 (index 16)
+        after: boardImageShaMatrix[26][3],
+        before: castScene.images[16].sha,
         group: 'scene',
         id: 'chg-scene-17',
         number: 17,
@@ -1487,7 +1799,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   };
   const characterMapPath = writeJsonSafe(join(filmDir, 'cast', 'character-map.json'), characterMapDoc);
 
-  // 10. legacy-migration.json (exact 7 keys, film_sha256 === pre-rebase film.json sha256)
+  // 10. legacy-migration.json (exact 7 keys)
   const legacyMarkerDoc = {
     codename,
     created_dirs: ['board', 'cast'],
@@ -1504,7 +1816,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   };
   writeJsonSafe(join(filmDir, 'legacy-migration.json'), legacyMarkerDoc);
 
-  // 11. pauses.jsonl (exact 2 rows: pause, then resume with scope="preproduction")
+  // 11. pauses.jsonl (exact 2 rows)
   const pausesRows = [
     {
       action: 'pause',
@@ -1525,7 +1837,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     `${pausesRows.map((r) => JSON.stringify(r)).join('\n')}\n`,
   );
 
-  // 12. intent/ledger.jsonl (valid hash-chained g0 intent ledger)
+  // 12. intent/ledger.jsonl
   recordIntent(filmDir, 'add', {
     id: 'syn-intent-01',
     at: '2026-12-26T11:00:00.000Z',
@@ -1539,7 +1851,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     evidence: 'refs/style-anchor.png',
   });
 
-  // 13. orders.jsonl (exact 524 rows)
+  // 13. orders.jsonl (exact 524 rows, all referenced files materialized)
   const orderRows = buildOrdersJsonl(structure, filmDir, shotRows);
   writeFileSafe(
     join(filmDir, 'orders.jsonl'),
@@ -1551,8 +1863,6 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   const assetsPath = writeJsonSafe(join(privateRepoDir, 'assets.json'), assetsItems);
 
   // 15. Covered files for active approvals: g1-v4 (4), scope-v28 (168), egress-v16 (67)
-  //     Intersections: g1+scope+egress=1 (shots.json), g1+scope=3 (bible.json, edit/edl.json, edit/edl.md),
-  //     scope+egress=2, scope-only=162 (including qc/policy.json), egress-only=64.
   const ensureCovered = (rel, content) => {
     const abs = join(filmDir, rel);
     if (!existsSync(abs)) writeFileSafe(abs, content);
@@ -1576,13 +1886,11 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   const shotsEntry = { path: 'shots.json', sha256: sha256File(join(filmDir, 'shots.json')) };
   const bibleEntry = { path: 'bible.json', sha256: sha256File(join(filmDir, 'bible.json')) };
 
-  // 2 files in scope+egress
   const scopeEgressShared = [
     ensureCovered('review/shared-se/note-01.md', '# 共同审阅记录\n'),
     ensureCovered('review/egress-shared/shot-shared-01.png', makeValidPng(16, 16, 'shared-se-png')),
   ];
 
-  // 161 more scope-only files (+ qc/policy.json = 162 scope-only)
   const scopeOnly = [qcPolicyEntry];
   const scopeBreakdown = [
     ['edit/rec-md', 'md', 2],
@@ -1604,7 +1912,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
       const content = ext === 'png'
         ? makeValidPng(16, 16, rel)
         : (ext === 'mp4' || ext === 'mov')
-          ? makeSyntheticVideoBytes(rel)
+          ? makeDecodableVideo({ frames: 24, fps: 24, ext, tag: rel })
           : ext === 'json'
             ? `${JSON.stringify({ synthetic: rel })}\n`
             : `synthetic:${rel}\n`;
@@ -1612,7 +1920,6 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     }
   }
 
-  // 64 egress-only files (matching pairClassBreakdown.egress)
   const egressOnly = [];
   const egressBreakdown = [
     ['refs/egress-char', 'png', 2],
@@ -1639,26 +1946,80 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   const scopeFiles = [bibleEntry, shotsEntry, edlJsonEntry, edlMdEntry, ...scopeEgressShared, ...scopeOnly]; // 168
   const egressFiles = [shotsEntry, ...scopeEgressShared, ...egressOnly]; // 67
 
-  // Sign active g1-v4, scope-v28, egress-v16 with our ephemeral test Ed25519 key pair.
+  const scopeMedia = collectRequestMedia(filmDir, scopeFiles); // 30 media items
+  const egressMedia = collectRequestMedia(filmDir, egressFiles); // 35 media items
+
   const preScopeSha = computeScope(filmDir).scope_sha256;
   const egressSha = sha256Json(egressRules(filmDoc));
-  const privKeyObj = createPrivateKey({ key: signing.privPem, format: 'pem' });
-  const pubKeyObj = createPublicKey({ key: signing.pubPem, format: 'pem' });
-  const keyFingerprint = createHash('sha256')
-    .update(pubKeyObj.export({ type: 'spki', format: 'der' }))
-    .digest('hex');
-
   const g1Budget = { images: 220, videos: 180, video_sec: 1200 };
+
+  // Write historical approval requests & signed copies matching exact counts:
+  // g1: 4 requests, 4 copies; scope: 28 requests, 27 copies (v1 unsigned request only); egress: 16 requests, 16 copies.
+  const g1ActiveVer = structure.approvals.activeVersions.g1;
+  const scopeActiveVer = structure.approvals.activeVersions.scope;
+  const egressActiveVer = structure.approvals.activeVersions.egress;
+
+  for (let v = 1; v < g1ActiveVer; v += 1) {
+    const histFiles = [bibleEntry, shotsEntry];
+    signSyntheticApproval({
+      filmDir,
+      approvalsDir,
+      codename,
+      gate: 'g1',
+      version: v,
+      requestPayload: {
+        schema: 1,
+        gate: 'g1',
+        version: v,
+        film_codename: codename,
+        created_at: `2026-12-1${v}T09:00:00.000Z`,
+        scope_sha256: preScopeSha,
+        budget: g1Budget,
+        default_limits: {
+          shots: 43,
+          images: 220,
+          images_per_shot: 6,
+          videos: 180,
+          video_sec: 1200,
+          required_chain_steps: 0,
+          video_model: 'minimax-h3',
+          fallback_models: [],
+        },
+        fallback_models: [],
+        files: histFiles,
+        manifest_sha256: sha256Json(histFiles),
+        media: [],
+        needs_user: false,
+        needs_user_reasons: [],
+        note: `synthetic-g1-v${v}`,
+        pack_dir: null,
+      },
+      approvalPayload: {
+        decision: 'pass',
+        words: `合成历史批准 g1-v${v}`,
+        scope_sha256: preScopeSha,
+        fallback_models: [],
+        pack_dir: null,
+        files: histFiles,
+        manifest_sha256: sha256Json(histFiles),
+        budget: g1Budget,
+        signed_at: `2026-12-1${v}T09:05:00.000Z`,
+      },
+      privateKeyObj: signing.privKeyObj,
+      keyFingerprint: signing.keyFingerprint,
+    });
+  }
+
   const g1Approval = signSyntheticApproval({
     filmDir,
-    approvalsDir: signing.approvalsDir,
+    approvalsDir,
     codename,
     gate: 'g1',
-    version: structure.approvals.activeVersions.g1,
+    version: g1ActiveVer,
     requestPayload: {
       schema: 1,
       gate: 'g1',
-      version: structure.approvals.activeVersions.g1,
+      version: g1ActiveVer,
       film_codename: codename,
       created_at: '2026-12-20T09:00:00.000Z',
       scope_sha256: preScopeSha,
@@ -1693,20 +2054,61 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
       budget: g1Budget,
       signed_at: '2026-12-20T09:05:00.000Z',
     },
-    privateKeyObj: privKeyObj,
-    keyFingerprint,
+    privateKeyObj: signing.privKeyObj,
+    keyFingerprint: signing.keyFingerprint,
   });
+
+  for (let v = 1; v < scopeActiveVer; v += 1) {
+    const histFiles = [bibleEntry, shotsEntry];
+    const tsBase = Date.parse('2026-12-20T10:00:00.000Z') + v * 3600_000;
+    signSyntheticApproval({
+      filmDir,
+      approvalsDir,
+      codename,
+      gate: 'scope',
+      version: v,
+      requestPayload: {
+        schema: 1,
+        gate: 'scope',
+        version: v,
+        film_codename: codename,
+        created_at: new Date(tsBase).toISOString(),
+        scope_sha256: preScopeSha,
+        budget: g1Budget,
+        video_model: 'minimax-h3',
+        files: histFiles,
+        manifest_sha256: sha256Json(histFiles),
+        media: [],
+        note: `synthetic-scope-v${v}`,
+        pack_dir: null,
+      },
+      approvalPayload: {
+        decision: 'pass',
+        words: `合成历史批准 scope-v${v}`,
+        scope_sha256: preScopeSha,
+        pack_dir: null,
+        files: histFiles,
+        manifest_sha256: sha256Json(histFiles),
+        budget: g1Budget,
+        video_model: 'minimax-h3',
+        signed_at: new Date(tsBase + 60_000).toISOString(),
+      },
+      privateKeyObj: signing.privKeyObj,
+      keyFingerprint: signing.keyFingerprint,
+      writeApproval: v !== 1, // 28 requests, 27 approval copies in film
+    });
+  }
 
   const scopeApproval = signSyntheticApproval({
     filmDir,
-    approvalsDir: signing.approvalsDir,
+    approvalsDir,
     codename,
     gate: 'scope',
-    version: structure.approvals.activeVersions.scope,
+    version: scopeActiveVer,
     requestPayload: {
       schema: 1,
       gate: 'scope',
-      version: structure.approvals.activeVersions.scope,
+      version: scopeActiveVer,
       film_codename: codename,
       created_at: '2026-12-22T09:00:00.000Z',
       scope_sha256: preScopeSha,
@@ -1714,7 +2116,7 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
       video_model: 'minimax-h3',
       files: scopeFiles,
       manifest_sha256: sha256Json(scopeFiles),
-      media: [],
+      media: scopeMedia,
       note: 'synthetic-scope-v28',
       pack_dir: null,
     },
@@ -1729,27 +2131,64 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
       video_model: 'minimax-h3',
       signed_at: '2026-12-22T09:05:00.000Z',
     },
-    privateKeyObj: privKeyObj,
-    keyFingerprint,
+    privateKeyObj: signing.privKeyObj,
+    keyFingerprint: signing.keyFingerprint,
   });
+
+  for (let v = 1; v < egressActiveVer; v += 1) {
+    const histFiles = [shotsEntry];
+    const tsBase = Date.parse('2026-12-21T10:00:00.000Z') + v * 3600_000;
+    signSyntheticApproval({
+      filmDir,
+      approvalsDir,
+      codename,
+      gate: 'egress',
+      version: v,
+      requestPayload: {
+        schema: 1,
+        gate: 'egress',
+        version: v,
+        film_codename: codename,
+        created_at: new Date(tsBase).toISOString(),
+        scope_sha256: preScopeSha,
+        egress_sha256: egressSha,
+        files: histFiles,
+        manifest_sha256: sha256Json(histFiles),
+        media: [],
+        pack_dir: null,
+      },
+      approvalPayload: {
+        decision: 'pass',
+        words: `合成历史批准 egress-v${v}`,
+        scope_sha256: preScopeSha,
+        egress_sha256: egressSha,
+        pack_dir: null,
+        files: histFiles,
+        manifest_sha256: sha256Json(histFiles),
+        signed_at: new Date(tsBase + 60_000).toISOString(),
+      },
+      privateKeyObj: signing.privKeyObj,
+      keyFingerprint: signing.keyFingerprint,
+    });
+  }
 
   const egressApproval = signSyntheticApproval({
     filmDir,
-    approvalsDir: signing.approvalsDir,
+    approvalsDir,
     codename,
     gate: 'egress',
-    version: structure.approvals.activeVersions.egress,
+    version: egressActiveVer,
     requestPayload: {
       schema: 1,
       gate: 'egress',
-      version: structure.approvals.activeVersions.egress,
+      version: egressActiveVer,
       film_codename: codename,
       created_at: '2026-12-23T09:00:00.000Z',
       scope_sha256: preScopeSha,
       egress_sha256: egressSha,
       files: egressFiles,
       manifest_sha256: sha256Json(egressFiles),
-      media: [],
+      media: egressMedia,
       pack_dir: null,
     },
     approvalPayload: {
@@ -1762,8 +2201,8 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
       manifest_sha256: sha256Json(egressFiles),
       signed_at: '2026-12-23T09:05:00.000Z',
     },
-    privateKeyObj: privKeyObj,
-    keyFingerprint,
+    privateKeyObj: signing.privKeyObj,
+    keyFingerprint: signing.keyFingerprint,
   });
 
   // 16. Prepare roll.mjs input JSON and verified original user command source (outside filmDir).
@@ -1812,12 +2251,17 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
   };
   writeJsonSafe(rollInputPath, rollInput);
 
-  // 17. Isolated process env for all commands (verify mode has NO signing private key).
+  // 17. Strictly scrubbed, allowlisted isolated environments (NEVER leaks host approvals/library/gh/tokens).
+  const cleanHost = buildCleanHostEnv(process.env);
+  const isolatedPath = `${fakeBinDir}${delimiter}${safeBinDir}`;
   const baseEnv = {
-    ...signing.envVerify,
+    ...cleanHost,
     HOME: fakeHome,
-    PATH: `${fakeBinDir}${delimiter}${process.env.PATH || ''}`,
+    PATH: isolatedPath,
+    AI_WORKSPACE_LOCAL_VALUES: signing.localValuesPath,
     VIDEO_STUDIO_STATE_DIR: stateDir,
+    VIDEO_STUDIO_APPROVALS_DIR: approvalsDir,
+    VIDEO_STUDIO_LIB_DIR: videoLibraryDir,
     VIDEO_STUDIO_FILMS_ROOT: root,
     FILM_ROLL_OWNER: owner,
     FILM_ROLL_SOURCE: rollSourcePath,
@@ -1831,6 +2275,14 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     [signing.keyEntryName]: signing.privPem,
   };
 
+  function runSandboxVs(args, env = baseEnv) {
+    return spawnSync(process.execPath, [signing.vsBin, ...args], {
+      cwd: signing.sandboxRoot,
+      env,
+      encoding: 'utf8',
+    });
+  }
+
   return {
     root,
     codename,
@@ -1842,17 +2294,19 @@ export function buildLegacyV8Fixture(tmpDir, options = {}) {
     settingChangesPath,
     stateDir,
     fakeHome,
+    approvalsDir,
     videoLibraryDir,
     privateRepoDir,
     assetsPath,
     rollInputPath,
     rollSourcePath,
     rollInput,
+    safeBinDir,
     signing: {
       ...signing,
-      keyFingerprint,
       envVerify: baseEnv,
       envSign: signEnv,
+      runVs: runSandboxVs,
     },
     approvals: {
       g1: g1Approval,
