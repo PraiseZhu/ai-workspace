@@ -18,7 +18,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
 import { hasProduction, verifyGate } from './approvals.mjs';
-import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath } from './paths.mjs';
+import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
 import { withStorageReservationSync } from './storage-preflight.mjs';
 
 export const VALID_MODES = Object.freeze(['A', 'C']);
@@ -2518,19 +2518,46 @@ function mergeShotNever(boardNever, oldNever) {
   return { merged, appendedFromOld };
 }
 
-function collectContractSourceIds(list, prefix, source, out) {
+function normalizeContractCheckItem(raw, fallbackId, defaultKind = 'must', defaultDetector = 'vision') {
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (!text) return null;
+    return {
+      id: fallbackId,
+      kind: defaultKind,
+      detector: defaultDetector,
+      text,
+      question:
+        defaultKind === 'never'
+          ? `画面是否存在以下禁止项：${text}？`
+          : `画面是否满足以下要求：${text}？`,
+    };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || fallbackId).trim();
+  const kind = raw.kind === 'never' ? 'never' : 'must';
+  const detector = raw.detector === 'program' ? 'program' : 'vision';
+  const text = String(raw.text || raw.rule || raw.question || id).trim();
+  const question = String(
+    raw.question ||
+      (kind === 'never' ? `画面是否存在以下禁止项：${text}？` : `画面是否满足以下要求：${text}？`),
+  ).trim();
+  return { id, kind, detector, text, question };
+}
+
+function collectContractSourceIds(list, prefix, defaultKind, defaultDetector, source, out) {
   if (!Array.isArray(list)) return;
   for (let idx = 0; idx < list.length; idx += 1) {
-    const raw = list[idx];
-    const fallbackId = `${prefix}.${idx + 1}`;
-    let itemId = null;
-    if (typeof raw === 'string') {
-      if (raw.trim()) itemId = fallbackId;
-    } else if (raw && typeof raw === 'object') {
-      itemId = String(raw.id || fallbackId).trim();
-    }
-    if (itemId) {
-      out.push({ id: itemId, source });
+    const item = normalizeContractCheckItem(list[idx], `${prefix}.${idx + 1}`, defaultKind, defaultDetector);
+    if (item && item.id) {
+      out.push({
+        id: item.id,
+        source,
+        kind: item.kind,
+        detector: item.detector,
+        text: item.text,
+        question: item.question,
+      });
     }
   }
 }
@@ -2538,71 +2565,127 @@ function collectContractSourceIds(list, prefix, source, out) {
 function collectShotContractItems(shot, filmDoc, bibleDoc) {
   const out = [];
   if (bibleDoc) {
-    collectContractSourceIds(bibleDoc.items, 'bible.item', 'bible.items', out);
-    collectContractSourceIds(bibleDoc.rules, 'bible.rule', 'bible.rules', out);
-    collectContractSourceIds(bibleDoc.traits, 'bible.trait', 'bible.traits', out);
-    collectContractSourceIds(bibleDoc.never, 'bible.never', 'bible.never', out);
+    collectContractSourceIds(bibleDoc.items, 'bible.item', 'must', 'vision', 'bible.items', out);
+    collectContractSourceIds(bibleDoc.rules, 'bible.rule', 'must', 'vision', 'bible.rules', out);
+    collectContractSourceIds(bibleDoc.traits, 'bible.trait', 'must', 'vision', 'bible.traits', out);
+    collectContractSourceIds(bibleDoc.never, 'bible.never', 'never', 'vision', 'bible.never', out);
     if (Array.isArray(bibleDoc.characters)) {
       bibleDoc.characters.forEach((char, cIdx) => {
         const prefix = `bible.${char.id || `char${cIdx + 1}`}`;
-        collectContractSourceIds(char.traits, prefix, 'bible.char.traits', out);
-        collectContractSourceIds(char.iron_rules, `${prefix}.rule`, 'bible.char.iron_rules', out);
-        collectContractSourceIds(char.never, `${prefix}.never`, 'bible.char.never', out);
+        collectContractSourceIds(char.traits, prefix, 'must', 'vision', 'bible.char.traits', out);
+        collectContractSourceIds(char.iron_rules, `${prefix}.rule`, 'must', 'vision', 'bible.char.iron_rules', out);
+        collectContractSourceIds(char.never, `${prefix}.never`, 'never', 'vision', 'bible.char.never', out);
       });
     }
   }
-  collectContractSourceIds(filmDoc?.style?.iron_rules, 'film.iron_rule', 'film.style.iron_rules', out);
-  collectContractSourceIds(filmDoc?.style?.must, 'film.must', 'film.style.must', out);
-  collectContractSourceIds(filmDoc?.style?.never, 'film.never', 'film.style.never', out);
+  collectContractSourceIds(filmDoc?.style?.iron_rules, 'film.iron_rule', 'must', 'vision', 'film.style.iron_rules', out);
+  collectContractSourceIds(filmDoc?.style?.must, 'film.must', 'must', 'vision', 'film.style.must', out);
+  collectContractSourceIds(filmDoc?.style?.never, 'film.never', 'never', 'vision', 'film.style.never', out);
   if (Array.isArray(filmDoc?.characters)) {
     filmDoc.characters.forEach((char, cIdx) => {
       const prefix = `film.char.${char.id || char.name || cIdx + 1}`;
-      collectContractSourceIds(char.iron_rules, prefix, 'film.char.iron_rules', out);
+      collectContractSourceIds(char.iron_rules, prefix, 'must', 'vision', 'film.char.iron_rules', out);
     });
   }
-  collectContractSourceIds(shot.must_keep, `shot.${shot.id}.must`, 'shot.must_keep', out);
-  collectContractSourceIds(shot.never, `shot.${shot.id}.never`, 'shot.never', out);
+  collectContractSourceIds(shot.must_keep, `shot.${shot.id}.must`, 'must', 'vision', 'shot.must_keep', out);
+  collectContractSourceIds(shot.never, `shot.${shot.id}.never`, 'never', 'vision', 'shot.never', out);
   if (shot.hands_visible) {
-    out.push({ id: 'hands.count', source: 'shot.hands_visible' });
+    out.push({
+      id: 'hands.count',
+      source: 'shot.hands_visible',
+      kind: 'never',
+      detector: 'vision',
+      text: '不得出现多余、缺失或畸形手指',
+      question: '逐只数手指，写出位置和根数；是否存在多余、缺失或畸形手指？',
+    });
   }
   if (shot.face_closeup) {
-    out.push({ id: 'face.closeup', source: 'shot.face_closeup' });
+    out.push({
+      id: 'face.closeup',
+      source: 'shot.face_closeup',
+      kind: 'must',
+      detector: 'vision',
+      text: '主角脸部特写须与设定卡一致并通过双人复核',
+      question: '主角脸部特写的五官、脸型与年龄感是否与设定卡逐条一致？',
+    });
   }
-  if (Array.isArray(shot.props) && shot.props.length > 0) {
-    out.push({ id: 'props.continuity', source: 'shot.props' });
+  const props = Array.isArray(shot.props) ? shot.props : [];
+  if (props.length > 0) {
+    const propsText = props
+      .map((p) => (typeof p === 'string' ? p : `${p.name || ''}${p.detail ? `(${p.detail})` : ''}`))
+      .filter(Boolean)
+      .join('、');
+    out.push({
+      id: 'props.continuity',
+      source: 'shot.props',
+      kind: 'must',
+      detector: 'vision',
+      text: `服饰与道具保持连续：${propsText}`,
+      question: `画面中的服饰与道具是否与契约列表一致（${propsText}）？`,
+    });
   }
   if (shot.targets && (shot.targets.hero_image || shot.targets.avg_luma !== null || shot.targets.warmth_rb !== null)) {
-    out.push({ id: 'ref_stats', source: 'shot.targets' });
+    out.push({
+      id: 'ref_stats',
+      source: 'shot.targets',
+      kind: 'must',
+      detector: 'program',
+      text: '平均亮度与冷暖 R/B 比在参考帧容差范围内',
+      question: '画面平均亮度与冷暖 R/B 比是否落在参考帧容差内？',
+    });
   }
-  if (Array.isArray(filmDoc?.required_chain) && filmDoc.required_chain.length > 0) {
-    out.push({ id: 'chain.required', source: 'film.required_chain' });
+  const requiredChain = Array.isArray(filmDoc?.required_chain) ? filmDoc.required_chain : [];
+  if (requiredChain.length > 0) {
+    out.push({
+      id: 'chain.required',
+      source: 'film.required_chain',
+      kind: 'must',
+      detector: 'program',
+      text: `必做后期链路完整：${requiredChain.join(' → ')}`,
+      question: `输入关键帧是否已完成必做后期链路（${requiredChain.join(' → ')}）？`,
+    });
   }
   return out;
+}
+
+function contractItemContentSig(entry) {
+  return canonicalJson({
+    kind: entry.kind,
+    detector: entry.detector,
+    text: entry.text,
+    question: entry.question,
+  });
 }
 
 function assertNoNewShotContractIdConflict(oldShot, updatedShot, oldFilm, nextFilm, oldBible, nextBible) {
   const oldById = new Map();
   for (const item of collectShotContractItems(oldShot, oldFilm, oldBible)) {
     const arr = oldById.get(item.id) || [];
-    arr.push(item.source);
+    arr.push(item);
     oldById.set(item.id, arr);
   }
   const nextById = new Map();
   for (const item of collectShotContractItems(updatedShot, nextFilm, nextBible)) {
     const arr = nextById.get(item.id) || [];
-    arr.push(item.source);
+    arr.push(item);
     nextById.set(item.id, arr);
   }
-  for (const [itemId, nextSources] of nextById.entries()) {
-    if (nextSources.length <= 1) continue;
-    if (!nextSources.some((src) => src.startsWith('shot.'))) continue;
-    const oldSources = oldById.get(itemId) || [];
-    if (oldSources.length < nextSources.length || canonicalJson(oldSources) !== canonicalJson(nextSources)) {
+  for (const [itemId, nextEntries] of nextById.entries()) {
+    if (nextEntries.length <= 1) continue;
+    if (!nextEntries.some((entry) => entry.source.startsWith('shot.'))) continue;
+    const winnerSig = contractItemContentSig(nextEntries[nextEntries.length - 1]);
+    const hasDistinctOverwrite = nextEntries
+      .slice(0, -1)
+      .some((entry) => contractItemContentSig(entry) !== winnerSig);
+    if (!hasDistinctOverwrite) continue;
+    const oldEntries = oldById.get(itemId) || [];
+    if (canonicalJson(oldEntries) !== canonicalJson(nextEntries)) {
+      const sources = nextEntries.map((entry) => entry.source);
       throw new VsError(
         EXIT_CODES.CHECK_FAILED,
         'SHOT_CONTRACT_ID_CONFLICT',
-        `镜头 ${updatedShot.id} 更新后验片项编号冲突（${itemId}，来源：${nextSources.join('、')}），拒绝写入以防必保或禁止项被覆盖`,
-        { shot_id: updatedShot.id, item_id: itemId, sources: nextSources },
+        `镜头 ${updatedShot.id} 更新后验片项编号冲突（${itemId}，来源：${sources.join('、')}），拒绝写入以防必保或禁止项被覆盖`,
+        { shot_id: updatedShot.id, item_id: itemId, sources },
       );
     }
   }
@@ -3534,6 +3617,23 @@ export function rebaseLegacyProject({
     }
   }
 
+  let effectiveOldBible = bible;
+  let effectiveNextBible = nextBible;
+  if (!bibleExists && film?.series) {
+    try {
+      const seriesBiblePath = resolveSeriesBiblePath(film.series, { env, configPath });
+      if (existsSync(seriesBiblePath)) {
+        const seriesBible = readJsonFile(seriesBiblePath, '系列设定卡 bible.json');
+        if (isPlainObject(seriesBible)) {
+          effectiveOldBible = seriesBible;
+          effectiveNextBible = seriesBible;
+        }
+      }
+    } catch {
+      // 与 contract.mjs:loadBible 一致，找不到系列设定卡路径时回退为 null
+    }
+  }
+
   // 5. 校验并准备镜头契约更新（shots.json）
   let nextShots = structuredClone(oldShots);
   let boardSource = null;
@@ -3741,7 +3841,7 @@ export function rebaseLegacyProject({
         }
       }
 
-      assertNoNewShotContractIdConflict(oldShot, updatedShot, film, nextFilm, bible, nextBible);
+      assertNoNewShotContractIdConflict(oldShot, updatedShot, film, nextFilm, effectiveOldBible, effectiveNextBible);
 
       nextShots.push(updatedShot);
 

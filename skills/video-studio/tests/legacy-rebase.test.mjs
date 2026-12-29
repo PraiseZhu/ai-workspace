@@ -3291,6 +3291,63 @@ test('Issue #924 SC4 分镜字段类型无效在 dry-run 和正式运行均退�
       }
     }
 
+    // 审查三轮回归 #1：无片内 bible.json 时按 contract.mjs 顺序回退读取系列设定卡，新增 hands_visible 撞系列 never 的 hands.count 时双模式退出码 2 零写且不动系列设定卡
+    {
+      const caseRoot = join(tmp.root, 'review-r3-series-bible-conflict');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      unlinkSync(join(fx.filmDir, 'bible.json'));
+      const filmPath = join(fx.filmDir, 'film.json');
+      const filmDoc = JSON.parse(readFileSync(filmPath, 'utf8'));
+      filmDoc.series = 'synth-r3-series';
+      writeFileSync(filmPath, `${JSON.stringify(filmDoc, null, 2)}\n`, 'utf8');
+      // 重新迁入让 legacy-migration.json 绑定更新后的 film.json
+      unlinkSync(join(fx.filmDir, LEGACY_MIGRATION_MARKER));
+      adoptProject({ projectDir: fx.filmDir, legacyMigrate: true });
+
+      const libDir = join(caseRoot, 'video-library');
+      const seriesDir = join(libDir, 'data', 'series', 'synth-r3-series');
+      mkdirSync(seriesDir, { recursive: true });
+      const seriesBiblePath = join(seriesDir, 'bible.json');
+      writeFileSync(
+        seriesBiblePath,
+        `${JSON.stringify({ schema: 1, never: [{ id: 'hands.count', kind: 'never', text: '不得出现手持锐器' }] }, null, 2)}\n`,
+        'utf8',
+      );
+      const seriesEnv = { ...tmp.env, VIDEO_STUDIO_LIB_DIR: libDir };
+      const beforeFilm = snapshotDirHashes(fx.filmDir);
+      const beforeSeriesSha = sha256File(seriesBiblePath);
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], seriesEnv);
+        assert.equal(r.status, 2, `series bible hands.count conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /hands\.count/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeFilm);
+        assert.equal(sha256File(seriesBiblePath), beforeSeriesSha);
+      }
+    }
+
+    // 审查三轮回归 #2：旧 never 已有同号冗余项，分镜前置两条后改为覆盖另一条规则（old-A）时双模式退出码 2 零写
+    {
+      const caseRoot = join(tmp.root, 'review-r3-shifted-same-id');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[0].never = ['old-A', 'old-B', 'old-C', { id: 'shot.S01.never.3', kind: 'never', text: 'old-C' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+        assert.equal(r.status, 2, `shifted same-id conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /shot\.S01\.never\.3/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+      }
+    }
+
     // 审查首轮回归 #2：旧 never 中分镜没有的重复条目按原顺序与次数逐项保留
     {
       const caseRoot = join(tmp.root, 'review-r1-never-dup-old');
