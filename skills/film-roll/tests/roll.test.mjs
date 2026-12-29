@@ -1748,3 +1748,181 @@ process.exit(1);
     assert.equal(fs.existsSync(join(dir, '.roll-ledger.lock')), false, '回收并完成后不应遗留锁目录');
   }
 });
+
+test('二轮复审回归：重投查挂载期撤回、恢复期脱挂与改标题、同号异 ID 误认挂载、非空残锁不误删', { skip: noVideo }, (t) => {
+  // 1) P1-2b：已完成重投在 fetchParentSubIssues 期间原件撤回 -> 禁止返回「批准执行」，必须抛 ROLL_RETRACTED
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourceRecords = [
+      {
+        message_id: 'syn-r2-retract',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ];
+    const sourcePath = makePrivateSource(dir, sourceRecords, 'src-r2-retract.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-r2-retract', target });
+    const opts = trustedOpts(sourcePath);
+    let retractOnSubList = false;
+    const mock = makeStatefulMockGh(input.repo, {
+      onListSubIssues: () => {
+        if (retractOnSubList) {
+          retractOnSubList = false;
+          writeFileSync(sourcePath, JSON.stringify([
+            ...sourceRecords,
+            { type: 'retract', target_message_id: 'syn-r2-retract', at: '2026-12-29T08:02:00Z' },
+          ]), 'utf8');
+        }
+      },
+    });
+    const first = open(payload, mock.gh, opts);
+    assert.equal(first.message, '批准执行 demo/film#10');
+
+    retractOnSubList = true;
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RETRACTED');
+  }
+
+  // 2) P1-4b-1：child_linked 后 PATCH 失败，恢复前远端摘除父子挂载 -> 必须抛 ROLL_RECEIPT_MISMATCH 且不得 PATCH 成 [总]
+  {
+    const { input, dir } = twoSegmentFixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-r2-unlinked',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ], 'src-r2-unlinked.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-r2-unlinked', target });
+    const opts = trustedOpts(sourcePath);
+    let failPatchOnce = true;
+    const mock = makeStatefulMockGh(input.repo, {
+      onPatch: () => {
+        if (failPatchOnce) {
+          failPatchOnce = false;
+          throw new Error('simulated patch timeout');
+        }
+      },
+    });
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_FINALIZE_FAILED');
+    assert.equal(mock.stats.patchIssue, 1);
+
+    // 远端摘除挂载后再重试：应核查远端 sub_issues 发现脱挂并停手，不补 PATCH
+    mock.links.splice(0);
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
+    assert.equal(mock.stats.patchIssue, 1);
+    assert.equal(mock.issues[0].title, '[筹备] 视频开拍：long-demo-name v1');
+  }
+
+  // 3) P1-4b-2：create_child 回执丢包后远端绑定子单标题被篡改 -> 采纳前必须校验标题并抛 ROLL_RECEIPT_MISMATCH
+  {
+    const { input, dir } = twoSegmentFixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-r2-tampered-title',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ], 'src-r2-tampered-title.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-r2-tampered-title', target });
+    const opts = trustedOpts(sourcePath);
+    let dropOnce = true;
+    const mock = makeStatefulMockGh(input.repo, {
+      afterCreate: ({ stats }) => {
+        if (stats.createIssue === 3 && dropOnce) {
+          dropOnce = false;
+          throw new Error('simulated drop after child 2 created');
+        }
+      },
+    });
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
+    mock.issues[2].title = '[子2/2] 被篡改的远端标题';
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
+    assert.equal(mock.stats.patchIssue, 0);
+  }
+
+  // 4) P1-4c：挂载报错后 sub_issues 返回同号异 ID（外仓 issue） -> 不得误认已挂载，必须抛 ROLL_LINK_FAILED
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-r2-foreign-id',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ], 'src-r2-foreign-id.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-r2-foreign-id', target });
+    const opts = trustedOpts(sourcePath);
+    const mock = makeStatefulMockGh(input.repo, {
+      onLink: () => {
+        throw new Error('Already a sub-issue of another parent');
+      },
+      onListSubIssues: ({ attached }) => {
+        // 塞入同 number=11 但不同全局 id=999999 的异仓子单
+        attached.push({ number: 11, id: 999999, title: '[子1/1] 异仓同号单' });
+      },
+    });
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_LINK_FAILED');
+    assert.equal(mock.stats.patchIssue, 0);
+  }
+
+  // 5) P2-5b：.roll-ledger.lock 目录下存在非 owner.json 未知文件且超过宽限期 -> 绝不递归误删，保留文件并报 ROLL_LOCK_BUSY
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-r2-nonempty-lock',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ], 'src-r2-nonempty-lock.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-r2-nonempty-lock', target });
+    const opts = trustedOpts(sourcePath);
+    const lockDir = join(dir, '.roll-ledger.lock');
+    const keepFile = join(lockDir, 'unrelated.txt');
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(keepFile, 'preserve-me', 'utf8');
+    const oldTime = new Date(Date.now() - 10_000);
+    fs.utimesSync(lockDir, oldTime, oldTime);
+
+    const mock = makeStatefulMockGh(input.repo);
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_LOCK_BUSY');
+    assert.equal(fs.existsSync(keepFile), true, '非空锁目录内的未知文件不得被误删');
+    assert.equal(readFileSync(keepFile, 'utf8'), 'preserve-me');
+    assert.equal(mock.stats.createIssue, 0);
+  }
+});

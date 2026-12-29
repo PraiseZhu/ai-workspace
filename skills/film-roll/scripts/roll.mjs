@@ -19,10 +19,10 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmdirSync,
-  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -371,13 +371,27 @@ function readLockOwner(lockPath) {
   }
 }
 
+function isOnlyLockOwnerFile(dirPath) {
+  const entries = readdirSync(dirPath);
+  if (entries.length !== 1 || entries[0] !== ROLL_LOCK_OWNER_FILE) return false;
+  const st = lstatSync(join(dirPath, ROLL_LOCK_OWNER_FILE), { throwIfNoEntry: false });
+  return Boolean(st) && !st.isSymbolicLink() && st.isFile();
+}
+
 function tryReclaimStaleLock(dir, lockPath) {
   const lockStat = lstatSync(lockPath, { throwIfNoEntry: false });
   if (!lockStat || lockStat.isSymbolicLink() || !lockStat.isDirectory()) return false;
+  let entries;
+  try {
+    entries = readdirSync(lockPath);
+  } catch {
+    return false;
+  }
   const info = readLockOwner(lockPath);
   const ageMs = Date.now() - lockStat.mtimeMs;
   if (info.state === 'valid') {
     if (info.owner.host !== hostname() || isPidAlive(info.owner.pid)) return false;
+    if (!isOnlyLockOwnerFile(lockPath)) return false;
     const reclaimPath = join(dir, `${ROLL_LOCK_DIRNAME}.reclaim-${randomUUID()}`);
     try {
       renameSync(lockPath, reclaimPath);
@@ -385,27 +399,34 @@ function tryReclaimStaleLock(dir, lockPath) {
       return false;
     }
     const movedInfo = readLockOwner(reclaimPath);
-    if (movedInfo.state === 'valid' && movedInfo.owner.token === info.owner.token && !isPidAlive(movedInfo.owner.pid)) {
-      rmSync(reclaimPath, { recursive: true, force: true });
+    if (
+      isOnlyLockOwnerFile(reclaimPath) &&
+      movedInfo.state === 'valid' &&
+      movedInfo.owner.token === info.owner.token &&
+      !isPidAlive(movedInfo.owner.pid)
+    ) {
+      unlinkSync(join(reclaimPath, ROLL_LOCK_OWNER_FILE));
+      rmdirSync(reclaimPath);
       return true;
     }
     try { renameSync(reclaimPath, lockPath); } catch {}
     return false;
   }
-  if (ageMs < ROLL_LOCK_EMPTY_GRACE_MS) return false;
+  if (entries.length !== 0 || ageMs < ROLL_LOCK_EMPTY_GRACE_MS) return false;
   const reclaimPath = join(dir, `${ROLL_LOCK_DIRNAME}.reclaim-${randomUUID()}`);
   try {
     renameSync(lockPath, reclaimPath);
   } catch {
     return false;
   }
-  const movedInfo = readLockOwner(reclaimPath);
-  if (movedInfo.state === 'valid' && movedInfo.owner.host === hostname() && isPidAlive(movedInfo.owner.pid)) {
-    try { renameSync(reclaimPath, lockPath); } catch {}
-    return false;
-  }
-  rmSync(reclaimPath, { recursive: true, force: true });
-  return true;
+  try {
+    if (readdirSync(reclaimPath).length === 0) {
+      rmdirSync(reclaimPath);
+      return true;
+    }
+  } catch {}
+  try { renameSync(reclaimPath, lockPath); } catch {}
+  return false;
 }
 
 function withRollLock(filmDir, fn) {
@@ -593,9 +614,13 @@ function fetchParentSubIssues(gh, route) {
 }
 
 function hasSubIssue(subIssues, child) {
-  return subIssues.some(item =>
-    (Number.isInteger(item.number) && item.number === child.number) ||
-    (child.id != null && item.id === child.id));
+  return subIssues.some(item => {
+    if (child.id != null) {
+      if (item.id !== child.id) return false;
+      return !Number.isInteger(child.number) || item.number === undefined || item.number === child.number;
+    }
+    return Number.isInteger(item.number) && item.number === child.number;
+  });
 }
 function cast(dir, kind) {
   const m = read(checkedFile(dir, 'manifest.json'));
@@ -1095,9 +1120,13 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
         });
       requireRoll(parentOk && childrenOk, '已有开单回执与远端总子单或绑定不一致，停止重试', 'ROLL_RECEIPT_MISMATCH');
       const subIssues = fetchParentSubIssues(gh, api + '/' + state.completed.parent_number);
-      const linksOk = state.completed.children.every((num, idx) =>
-        hasSubIssue(subIssues, { number: num, id: state.children.get(idx + 1)?.id }));
+      const linksOk = state.completed.children.every((num, idx) => {
+        const remoteChild = remoteIssues.find(issue => issue.number === num);
+        const expectedId = state.children.get(idx + 1)?.id ?? remoteChild?.id;
+        return hasSubIssue(subIssues, { number: num, id: expectedId });
+      });
       requireRoll(linksOk, '已有开单回执与远端父子挂载关系不一致，停止重试', 'ROLL_RECEIPT_MISMATCH');
+      reverifyLiveCommand();
       return { message: '批准执行 ' + repo + '#' + state.completed.parent_number, children: [...state.completed.children] };
     }
 
@@ -1132,18 +1161,29 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
     const boundParents = findIssuesByBinding(remoteIssues, parentTag);
     requireRoll(boundParents.length <= 1, '远端存在多条同绑定总单，停止重试', 'AMBIGUOUS_ROLL_STATE');
 
+    const draftTitle = '[筹备] 视频开拍：' + name;
+    const isExpectedParentTitle = title => title === draftTitle || title === finalTitle;
     let parent = state?.parent ?? null;
     if (parent) {
       const remoteParent = remoteIssues.find(issue => issue.number === parent.number);
       requireRoll(
-        Boolean(remoteParent) && typeof remoteParent.body === 'string' && remoteParent.body.includes(parentTag),
-        '本地回执记录的总单在远端不存在或绑定不符，停止重试',
+        Boolean(remoteParent) &&
+          isExpectedParentTitle(remoteParent.title) &&
+          (parent.id == null || remoteParent.id == null || remoteParent.id === parent.id) &&
+          typeof remoteParent.body === 'string' &&
+          remoteParent.body.includes(parentTag),
+        '本地回执记录的总单在远端不存在或标题/绑定不符，停止重试',
         'ROLL_RECEIPT_MISMATCH',
       );
       requireRoll(boundParents.length === 0 || boundParents[0].number === parent.number,
         '远端总单与本地回执不一致，停止重试', 'AMBIGUOUS_ROLL_STATE');
     } else if (state?.uncertain?.op === 'create_parent') {
       if (boundParents.length === 1) {
+        requireRoll(
+          isExpectedParentTitle(boundParents[0].title),
+          '远端绑定总单标题与预期不符，停止重试',
+          'ROLL_RECEIPT_MISMATCH',
+        );
         parent = { number: boundParents[0].number, id: boundParents[0].id };
         appendRollLedger(ledger.filePath, {
           ...baseRow,
@@ -1157,6 +1197,11 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
         requireRoll(false, '上次创建总单结果不明且远端未确认，禁止盲目重试', 'ROLL_WRITE_UNCERTAIN');
       }
     } else if (boundParents.length === 1) {
+      requireRoll(
+        isExpectedParentTitle(boundParents[0].title),
+        '远端绑定总单标题与预期不符，停止重试',
+        'ROLL_RECEIPT_MISMATCH',
+      );
       parent = { number: boundParents[0].number, id: boundParents[0].id };
       appendRollLedger(ledger.filePath, {
         ...baseRow,
@@ -1172,7 +1217,7 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
       let created;
       try {
         created = gh(api, {
-          title: '[筹备] 视频开拍：' + name,
+          title: draftTitle,
           body: render(plan).root + '\n' + parentTag + '\n',
         });
       } catch (err) {
@@ -1208,6 +1253,8 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
     // 5. 逐段恢复或创建子单并挂载 sub_issues
     const route = api + '/' + parent.number;
     const childBodies = render(plan, parent.number).children;
+    const hasLinkedInLedger = Boolean(state) && [...state.children.values()].some(item => item?.linked === true);
+    const existingSubIssues = hasLinkedInLedger ? fetchParentSubIssues(gh, route) : null;
     const ids = [];
     for (let i = 0; i < plan.segments.length; i += 1) {
       const seg = i + 1;
@@ -1227,8 +1274,20 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
         );
         requireRoll(boundChildren.length === 0 || boundChildren[0].number === child.number,
           `远端第 ${seg} 段子单与本地回执不一致，停止重试`, 'AMBIGUOUS_ROLL_STATE');
+        if (child.linked) {
+          requireRoll(
+            Array.isArray(existingSubIssues) && hasSubIssue(existingSubIssues, child),
+            `本地回执记录的第 ${seg} 段子单在远端已脱离总单挂载，停止重试`,
+            'ROLL_RECEIPT_MISMATCH',
+          );
+        }
       } else if (state?.uncertain?.op === 'create_child' && state?.uncertain?.segment === seg) {
         if (boundChildren.length === 1) {
+          requireRoll(
+            boundChildren[0].title === titleForSeg,
+            `远端第 ${seg} 段绑定子单标题与预期不符，停止重试`,
+            'ROLL_RECEIPT_MISMATCH',
+          );
           child = { number: boundChildren[0].number, id: boundChildren[0].id, linked: false };
           appendRollLedger(ledger.filePath, {
             ...baseRow,
@@ -1243,6 +1302,11 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
           requireRoll(false, `上次创建第 ${seg} 段子单结果不明且远端未确认，禁止盲目重试`, 'ROLL_WRITE_UNCERTAIN');
         }
       } else if (boundChildren.length === 1) {
+        requireRoll(
+          boundChildren[0].title === titleForSeg,
+          `远端第 ${seg} 段绑定子单标题与预期不符，停止重试`,
+          'ROLL_RECEIPT_MISMATCH',
+        );
         child = { number: boundChildren[0].number, id: boundChildren[0].id, linked: false };
         appendRollLedger(ledger.filePath, {
           ...baseRow,
@@ -1354,6 +1418,8 @@ function openWithCommand(input, plan, filmDir, gh, options = {}) {
         });
         throw new VsError(2, 'ROLL_FINALIZE_FAILED', '更新总单失败：' + (err?.message || err));
       }
+    } else {
+      reverifyLiveCommand();
     }
 
     appendRollLedger(ledger.filePath, {
