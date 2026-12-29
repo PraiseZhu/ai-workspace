@@ -49,7 +49,7 @@ test('SC1/2 登记旧稿后按制作段剪入动态片段，完整输出全片',
     const draft = { message_id: row.platform_order_id ?? row.order_id, source_draft: media.path,
       expires_utc: new Date(now + 5 * day).toISOString() };
     items.push({ shot, mivo_drafts: local ? [] : [draft] });
-    entries.push({ shot, prod_segment: segment, card_segment: 'old', card: sha256.slice(0, 12),
+    entries.push({ shot, prod_segment: segment, card_segment: '1', card: sha256.slice(0, 12),
       cut_file: media.path, cut_sha256: media.sha256, ...(local ? { kind: 'local' } : {
         order_id: row.order_id, platform_draft_id: draft.message_id,
         source_draft: media.path, expires_utc: draft.expires_utc }) });
@@ -80,9 +80,11 @@ test('SC1/2 登记旧稿后按制作段剪入动态片段，完整输出全片',
   assert.equal(missing.status, 1, missing.stderr + missing.stdout);
   assert.match(missing.stderr + missing.stdout, /缺当前分段的同版草稿订单/);
   save('map.json', { entries });
-  save('manifest.json', { cards: [{ segment: 'old', sha256, video: relative(dir, clip),
+  save('manifest.json', { cards: [{ segment: '1', sha256, video: relative(dir, clip),
     shots: items.map(i => i.shot), items }] });
   success(run('order', 'legacy-map', '--map', file('map.json'), '--manifest', file('manifest.json')));
+  const manifest = file('manifest.json');
+  draftAction(dir, 'legacy-preview', { manifest, 'manifest-sha': sha256File(manifest) });
   success(run('assemble', '--board', boardDir, '--segment', '1', '--min-free-bytes', '1'));
   const { card } = readOrders(dir).findLast(r => r.type === 'preview' && r.segment === '1');
   const plan = JSON.parse(readFileSync(file('candidate.json')));
@@ -96,7 +98,29 @@ test('SC1/2 登记旧稿后按制作段剪入动态片段，完整输出全片',
     entries.filter(e => e.order_id).map(e => [e.shot, e.prod_segment, e.order_id, e.cut_file]));
   draftAction(dir, 'reply', { reply: { role: 'user', segment: '1', card, message_id: 'redo',
     decision: '要改', redo: [entries[0].shot] } });
+  // 同名数字旧卡的历史通过记录不能覆盖制作段要求重做的回复。
+  const oldCard = sha256.slice(0, 12);
+  draftAction(dir, 'reply', { reply: { role: 'user', segment: '1', card: oldCard,
+    message_id: 'historical', decision: '通过', text: oldCard + ' 通过' } });
   const rejected = candidate();
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr + rejected.stdout, /该稿待改/);
+
+  // 同段另一镜旧单过期，不能挡住只含返工新稿的滚剪，也不能混入完整候选。
+  const updated = readOrders(dir);
+  updated.find(r => r.type === 'order' && r.order_id === entries[1].order_id).created_at =
+    new Date(now - 15 * day).toISOString();
+  const first = entries[0];
+  updated.push({ type: 'order', order_id: 'redo-1', phase: 'draft', step: 'video', segment: '1',
+    shot: first.shot, version: receipts[0].version, created_at: new Date().toISOString() },
+  { type: 'collect', order_id: 'redo-1', shot: first.shot, files: [{ path: first.cut_file, sha256: first.cut_sha256 }] });
+  writeFileSync(file('orders.jsonl'), updated.map(r => JSON.stringify(r)).join('\n') + '\n');
+  plan.receipts = [{ ...receipts[0], orderId: 'redo-1' }];
+  save('candidate.json', plan);
+  assert.equal(success(candidate()).parts.length, 1);
+  plan.receipts.push(receipts[1]);
+  save('candidate.json', plan);
+  const expired = candidate();
+  assert.equal(expired.status, 2);
+  assert.match(expired.stderr + expired.stdout, /草稿过期/);
 });
