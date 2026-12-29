@@ -53,3 +53,33 @@ test('开拍后读写审批记录都拒绝链接和损坏的 JSONL', t => {
     unlinkSync(file);
   }
 });
+
+test('非迁入片的旧 g1 剪辑表即使有后签 g3 仍报原指纹错误', t => {
+  const { root, env, cleanup } = createTempEnv();
+  t.after(cleanup);
+  const signing = createTestSigningEnv(root, env);
+  const dir = join(root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  mkdirSync(join(dir, 'edit'), { recursive: true });
+  writeSyntheticPng(join(dir, 'preview.png'), 1920, 1080, 'preview');
+  const approve = gate => {
+    const request = signing.runVs(['gate', 'request', '--film', dir, '--gate', gate,
+      '--file', 'preview.png,edit/edl.json', '--json']);
+    assert.equal(request.status, 0, request.stdout + request.stderr);
+    const result = signing.runVs(['gate', 'sign', '--request', JSON.parse(request.stdout).request_path,
+      '--decision', 'pass', '--words', '同意当前版本', '--json'], signing.envSign);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  };
+  const file = join(dir, 'edit/edl.json');
+  writeFileSync(file, '{"schema":1}');
+  approve('g1');
+  const verify = gate => verifyGate(dir, gate, { env: signing.envVerify, pubPath: signing.pubPath });
+  assert.equal(verify('g1').decision, 'pass');
+  writeFileSync(file, '{"schema":3}');
+  approve('g3');
+  assert.equal(verify('g3').decision, 'pass');
+  assert.throws(() => verify('g1'), {
+    ruleCode: 'NOT_APPROVED',
+    message: '未通过批准校验（FINGERPRINT_MISMATCH）：签名覆盖的文件指纹不一致：edit/edl.json',
+  });
+});

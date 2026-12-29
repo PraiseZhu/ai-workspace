@@ -752,6 +752,11 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
     const signed = verifyApprovalFile(dir, file.path, { ...options, allowNonPass: true, checkCoveredFiles: false });
     if (!signed.payload.production) continue;
     state.modern = true;
+    // 保留更早的已签开拍记录，用于区分首次开拍和剪辑后重签。
+    if (strict && !state.previousOpening && state.active && signed.decision === 'pass' && signed.payload.production.legacy_migrate &&
+        signed.payload.production.marker_sha256 === state.active.payload.production.marker_sha256 &&
+        signed.version < state.active.version && Date.parse(signed.payload.signed_at) < Date.parse(state.active.payload.signed_at))
+      state.previousOpening = signed;
     if (!state.active && signed.decision === 'pass')
       state.active = strict ? verifyApprovalFile(dir, file.path, options) : signed;
   }
@@ -993,15 +998,34 @@ function successionProof(dir, payload, options) {
   try {
     const migration = readLegacyMigration(dir);
     if (!migration?.revisions?.length) return null;
-    const { active } = openingHistory(dir, { ...options, strict: true });
+    const { active, previousOpening } = openingHistory(dir, { ...options, strict: true });
     if (!active?.payload.production.legacy_migrate ||
         active.payload.production.marker_sha256 !== migration.sha256 ||
         !(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at))) return null;
-    return { revisions: migration.revisions, opening: active.approval_file };
+    return { revisions: migration.revisions, opening: active.approval_file, active, previousOpening };
   } catch {
     // 无法证明承接时，调用方仍报告原覆盖文件错误。
     return null;
   }
+}
+
+function editSuccession(dir, proof, payload, item, actualSha, options) {
+  if (!proof) return null;
+  const later = approval => Date.parse(approval.payload.signed_at) > Date.parse(payload.signed_at);
+  const covers = approval => approval.payload.files.some(file =>
+    file.path === item.path && file.sha256.toLowerCase() === actualSha);
+  try {
+    // 当前开拍批准已由 successionProof 严格验过。首次开拍本身不能兼作重签。
+    if (proof.previousOpening && later(proof.previousOpening) && covers(proof.active)) {
+      return { path: item.path, opening: proof.previousOpening.approval_file, approval: proof.opening };
+    }
+    const final = verifyGate(dir, 'g3', options);
+    if (later(final) && covers(final))
+      return { path: item.path, opening: proof.opening, approval: final.approval_file };
+  } catch {
+    // 后签缺失或无效时保留旧签批原来的指纹错误。
+  }
+  return null;
 }
 
 const revisionFields = new Map([
@@ -1743,9 +1767,13 @@ export function verifyApprovalFile(
     }
     let proof;
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null, (item, actualSha) => {
-      if (!revisionFields.has(item.path)) return false;
+      const edit = item.path === 'edit/edl.json' && ['g1', 'scope'].includes(effectiveGate);
+      if (!edit && !revisionFields.has(item.path)) return false;
       if (proof === undefined) proof = successionProof(dir, payload, { env, configPath, pubPath });
-      const source = traceRevisions(proof, item, actualSha);
+      // 与终验同样核对 g3 范围。查找范围批准的内层遍历不再递归。
+      const source = edit
+        ? editSuccession(dir, proof, payload, item, actualSha, { env, configPath, pubPath, checkScope: scopeCoverage })
+        : traceRevisions(proof, item, actualSha);
       if (!source) return false;
       succession.push(source);
       return true;

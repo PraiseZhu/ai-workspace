@@ -338,3 +338,80 @@ test('SC3 新 g0 后不再允许申请中间关卡', t => {
     assert.match(result.stdout, /LEAD_DECISION/, gate + result.stdout);
   }
 });
+
+const edl = 'edit/edl.json';
+
+function signEdit(fx, gate = 'g3', files = [asset, edl]) {
+  const req = check(runStep(fx, 'vs', ['gate', 'request', '--film', fx.filmDir,
+    '--gate', gate, '--file', files.join(','), '--json',
+    ...(gate === 'g0' ? ['--video-model', 'minimax-h3'] : [])]));
+  check(runStep(fx, 'vs', ['gate', 'sign', '--request', req.request_path,
+    '--decision', 'pass', '--words', '同意当前版本', '--json'], { sign: true }));
+}
+
+function editFixture(t) {
+  const fx = rebase(t);
+  open(fx);
+  resume(fx);
+  const file = join(fx.filmDir, edl);
+  writeFileSync(file, JSON.stringify({ ...read(file), schema: 3, cross: {}, studio: {} }));
+  return fx;
+}
+
+test('SC1 剪辑表由后签 g3 承接，订单和终验预算通过', t => {
+  const fx = editFixture(t);
+  for (const gate of ['g1', 'scope']) denied(fx, gate, edl);
+  signEdit(fx);
+  check(runStep(fx, 'vs', ['order', 'check', '--film', fx.filmDir, '--est-videos', '1']));
+  for (const gate of ['g1', 'scope']) {
+    assert.deepEqual(verify(fx, gate).succession.find(s => s.path === edl),
+      { path: edl, opening: 'approvals/g0-v1.json', approval: 'approvals/g3-v1.json' });
+  }
+  // 在测试公钥所在的沙盒内跑完整验收，只断言本单负责的第 4 项。
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runAccept } from './lib/accept.mjs';
+    const item = runAccept(process.argv[1], { write: false }).items.find(i => i.id === 4);
+    console.log(JSON.stringify(item));
+    if (item.status !== 'pass') process.exitCode = 1;
+  `, fx.filmDir], { cwd: join(fx.signing.vsBin, '..'), env: fx.env, encoding: 'utf8' });
+  check(result);
+  assert.equal(JSON.parse(result.stdout).key, 'budget');
+});
+
+test('SC2 剪辑表拒绝覆盖缺失、签批过早、签名损坏和签后改动', t => {
+  const fx = editFixture(t);
+  signEdit(fx, 'g3', [asset]);
+  denied(fx, 'g1', edl);
+  signEdit(fx);
+  const name = 'g3-v2.json';
+  const original = read(join(fx.filmDir, 'approvals', name));
+  editApproval(fx, name, doc => {
+    doc.payload.signed_at = '2026-12-01T00:00:00.000Z';
+    doc.payload_sha256 = sha256Json(doc.payload);
+    doc.signature.value = sign(null, signingInput(doc.payload), fx.signing.privPem).toString('base64');
+  });
+  assert.equal(verify(fx, 'g3').decision, 'pass');
+  denied(fx, 'g1', edl);
+  editApproval(fx, name, doc => {
+    Object.assign(doc, structuredClone(original));
+    doc.signature.value = Buffer.alloc(64).toString('base64');
+  });
+  denied(fx, 'scope', edl);
+  editApproval(fx, name, doc => Object.assign(doc, original));
+  appendFileSync(join(fx.filmDir, edl), ' ');
+  denied(fx, 'scope', edl);
+});
+
+test('SC1 剪辑表可由更高版本的开拍批准承接', t => {
+  const fx = editFixture(t);
+  signEdit(fx, 'g0');
+  assert.equal(verify(fx, 'g1').succession.find(s => s.path === edl).approval, 'approvals/g0-v2.json');
+});
+
+test('SC2 首次开拍即使覆盖改写后的剪辑表也不能充当重签', t => {
+  const fx = rebase(t);
+  writeFileSync(join(fx.filmDir, edl), JSON.stringify({ schema: 3 }));
+  signEdit(fx, 'g0');
+  assert.equal(verify(fx, 'g0').decision, 'pass');
+  denied(fx, 'g1', edl);
+});
