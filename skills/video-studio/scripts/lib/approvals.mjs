@@ -987,7 +987,55 @@ export function createGateRequest(
   };
 }
 
-function verifyFilesMatchDisk(filmDir, files, packDirRel) {
+// 只在旧签批已验签、验副本且文件确实变化时调用。新开拍批准本身必须逐文件匹配。
+function successionProof(dir, payload, options) {
+  if (payload.production) return null;
+  try {
+    const migration = readLegacyMigration(dir);
+    if (!migration?.revisions?.length) return null;
+    const { active } = openingHistory(dir, { ...options, strict: true });
+    if (!active?.payload.production.legacy_migrate ||
+        active.payload.production.marker_sha256 !== migration.sha256 ||
+        !(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at))) return null;
+    return { revisions: migration.revisions, opening: active.approval_file };
+  } catch {
+    // 无法证明承接时，调用方仍报告原覆盖文件错误。
+    return null;
+  }
+}
+
+const revisionFields = new Map([
+  ['film.json', 'film_sha256'],
+  ['bible.json', 'bible_sha256'],
+  ['shots.json', 'shots_sha256'],
+]);
+
+function traceRevisions(proof, item, actualSha) {
+  const key = revisionFields.get(item.path);
+  if (!proof || !key) return null;
+  let expected = item.sha256.toLowerCase();
+  const revisions = [];
+  for (const [index, revision] of proof.revisions.entries()) {
+    const before = revision.previous_files?.[key];
+    const after = revision.updated_files?.[key];
+    if (revision.type === 'director-replace' && key !== 'film_sha256') {
+      if (before != null || after != null) return null;
+      continue;
+    }
+    // 旧格式的 null 也表示这一条没有写该文件，无需前指纹。
+    if (after === null && before == null) continue;
+    if (before !== expected || typeof after !== 'string' || !/^[a-f0-9]{64}$/.test(after)) return null;
+    if (key === 'film_sha256' &&
+        (before !== revision.from_film_sha256 || after !== revision.to_film_sha256)) return null;
+    revisions.push(index + 1);
+    expected = after;
+  }
+  return expected === actualSha && revisions.length
+    ? { path: item.path, revisions, opening: proof.opening }
+    : null;
+}
+
+function verifyFilesMatchDisk(filmDir, files, packDirRel, acceptRevision = null) {
   const dir = resolve(filmDir);
   if (!Array.isArray(files)) {
     return { ok: false, detail: '批准文件缺少 files 清单' };
@@ -1006,7 +1054,7 @@ function verifyFilesMatchDisk(filmDir, files, packDirRel) {
       return { ok: false, detail: `签名覆盖的文件已缺失：${item.path}` };
     }
     const actualSha = sha256File(abs);
-    if (actualSha !== item.sha256.toLowerCase()) {
+    if (actualSha !== item.sha256.toLowerCase() && !acceptRevision?.(item, actualSha)) {
       return { ok: false, detail: `签名覆盖的文件指纹不一致：${item.path}` };
     }
   }
@@ -1650,6 +1698,7 @@ export function verifyApprovalFile(
     : {};
 
   // 10. Covered file fingerprints and preview pack check.
+  const succession = [];
   if (checkCoveredFiles) {
     if (payload.manifest_sha256 && sha256Json(Array.isArray(payload.files) ? payload.files : []) !== payload.manifest_sha256) {
       throw notApproved('FINGERPRINT_MISMATCH', '批准文件 manifest_sha256 与 files 列表不匹配', {
@@ -1681,7 +1730,15 @@ export function verifyApprovalFile(
         payload.egress_sha256 !== sha256Json(egressRules(readFilm(dir)))) {
       throw notApproved('FINGERPRINT_MISMATCH', '外传规则已变化，请重新批准', { gate: effectiveGate });
     }
-    const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null);
+    let proof;
+    const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null, (item, actualSha) => {
+      if (!revisionFields.has(item.path)) return false;
+      if (proof === undefined) proof = successionProof(dir, payload, { env, configPath, pubPath });
+      const source = traceRevisions(proof, item, actualSha);
+      if (!source) return false;
+      succession.push(source);
+      return true;
+    });
     if (!filesCheck.ok) {
       throw notApproved('FINGERPRINT_MISMATCH', filesCheck.detail, {
         ...localArchive,
@@ -1719,6 +1776,7 @@ export function verifyApprovalFile(
     manifest_sha256: payload.manifest_sha256,
     key_fingerprint: keyFingerprint,
     decision: payload.decision,
+    ...(succession.length ? { succession } : {}),
     ...(scopeCoveredBy ? { scope_covered_by: scopeCoveredBy } : {}),
     payload,
   };
