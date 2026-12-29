@@ -278,7 +278,49 @@ import { adoptProject, recordPause } from '../../video-studio/scripts/lib/film.m
 
 const ROLL_CLI = fileURLToPath(new URL('../scripts/roll.mjs', import.meta.url));
 
-test('SC4 roll check 接受迁入版分镜和已有片子目录；触发词「开工」或代号与 film.json 不一致时退出 1', { skip: noVideo }, (t) => {
+test('开拍命令行区分规则拒绝与意外错误，拒绝时只写一行标准错误', (t) => {
+  mkdirSync('_tmp', { recursive: true });
+  const root = mkdtempSync(resolve('_tmp', 'roll-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const trap = makeGhTrap(root);
+  const file = join(root, 'input.json');
+  const cli = (command, options = []) => spawnSync(process.execPath, [...options, ROLL_CLI, command, file],
+    { encoding: 'utf8', env: trap.env });
+  const missing = cli('check');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /ENOENT/);
+  for (const text of ['开工', '可以开拍了吗']) {
+    writeFileSync(file, JSON.stringify({ text }));
+    for (const command of ['check', 'open']) {
+      const result = cli(command);
+      assert.equal(result.status, 2, command + text);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, '[INVALID_ROLL] 仅明确的开拍指令可开单\n');
+    }
+  }
+  assert.equal(trap.calls(), 0);
+
+  // 预检将缺项作为正常报告返回。在子进程读取输入时注入规则错误，验证入口保留非 2 的错误码。
+  const preload = join(root, 'reject.mjs');
+  const paths = new URL('../../video-studio/scripts/lib/paths.mjs', import.meta.url);
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { VsError } from '${paths.href}';
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => {
+      if (path === process.argv[3]) throw new VsError(7, 'TEST_RULE', '第一行\\n第二行');
+      return read(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const rejected = cli('preflight', ['--import', preload]);
+  assert.equal(rejected.status, 7, rejected.stderr);
+  assert.equal(rejected.stdout, '');
+  assert.equal(rejected.stderr, '[TEST_RULE] 第一行 第二行\n');
+});
+
+test('SC4 roll check 接受迁入版分镜和已有片子目录；触发词「开工」或代号与 film.json 不一致时退出 2', { skip: noVideo }, (t) => {
   mkdirSync('_tmp', { recursive: true });
   const root = mkdtempSync(resolve('_tmp', 'roll-migrate-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -378,27 +420,27 @@ test('SC4 roll check 接受迁入版分镜和已有片子目录；触发词「�
   assert.equal(parsed.film, filmDir);
   assert.equal(parsed.segments.length, 1);
 
-  // 触发词是「开工」时退出 1
+  // 触发词是「开工」时退出 2
   const wrongTrigger = runCli({ ...validInput, text: '开工' });
-  assert.equal(wrongTrigger.status, 1);
+  assert.equal(wrongTrigger.status, 2);
 
-  // 代号与 film.json 不一致时退出 1
+  // 代号与 film.json 不一致时退出 2
   const wrongCode = runCli({ ...validInput, code: 'other-film' });
-  assert.equal(wrongCode.status, 1);
+  assert.equal(wrongCode.status, 2);
 
   // 已有片子目录缺少 film.json 时拒绝
   const emptyDir = join(root, 'no-film-json');
   mkdirSync(emptyDir);
   assert.throws(() => check({ ...validInput, film: emptyDir }), /film\.json/);
 
-  // 迁入标记 film_sha256 与 film.json 不一致（例如全零）时退出 1
+  // 迁入标记 film_sha256 与 film.json 不一致（例如全零）时退出 2
   const markerPath = join(filmDir, 'legacy-migration.json');
   const origMarker = readFileSync(markerPath);
   const badMarker = JSON.parse(origMarker.toString('utf8'));
   badMarker.film_sha256 = '0'.repeat(64);
   writeFileSync(markerPath, JSON.stringify(badMarker, null, 2), 'utf8');
   const staleMarkerCli = runCli(validInput);
-  assert.equal(staleMarkerCli.status, 1);
+  assert.equal(staleMarkerCli.status, 2);
   assert.match(staleMarkerCli.stderr, /迁入标记无效|指纹/);
   writeFileSync(markerPath, origMarker);
   assert.equal(runCli(validInput).status, 0);

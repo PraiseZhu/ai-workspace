@@ -1480,20 +1480,27 @@ export function open(input, gh, options = {}) {
 }
 
 if (isMain(import.meta.url)) {
-  const { flags, positionals } = parseCliArgs(process.argv.slice(2));
-  const [command, file] = positionals;
-  requireRoll(['check', 'open', 'preflight'].includes(command), '需要 check、open 或 preflight');
-  if (command === 'preflight') {
-    console.log(JSON.stringify(preflight(read(file))));
-  } else {
-    const cliOptions = {
-      inputFile: file,
-      ...(typeof flags.source === 'string' && flags.source ? { source: flags.source } : {}),
-      ...(typeof flags.owner === 'string' && flags.owner ? { owner: flags.owner } : {}),
-    };
-    const gh = (path, data, mode) => JSON.parse(execFileSync('gh', ['api', path,
-      ...(data ? ['-X', mode || 'POST', '--input', '-'] : mode === 'pages' ? ['--paginate','--slurp'] : [])],
-      {input:JSON.stringify(data), encoding:'utf8'}));
-    console.log(JSON.stringify(command === 'check' ? check(read(file), cliOptions) : open(read(file), gh, cliOptions)));
+  try {
+    const { flags, positionals } = parseCliArgs(process.argv.slice(2));
+    const [command, file] = positionals;
+    requireRoll(['check', 'open', 'preflight'].includes(command), '需要 check、open 或 preflight');
+    if (command === 'preflight') {
+      console.log(JSON.stringify(preflight(read(file))));
+    } else {
+      const cliOptions = {
+        inputFile: file,
+        ...(typeof flags.source === 'string' && flags.source ? { source: flags.source } : {}),
+        ...(typeof flags.owner === 'string' && flags.owner ? { owner: flags.owner } : {}),
+      };
+      const gh = (path, data, mode) => JSON.parse(execFileSync('gh', ['api', path,
+        ...(data ? ['-X', mode || 'POST', '--input', '-'] : mode === 'pages' ? ['--paginate','--slurp'] : [])],
+        { input: JSON.stringify(data), encoding: 'utf8', stdio: 'pipe' }));
+      console.log(JSON.stringify(command === 'check' ? check(read(file), cliOptions) : open(read(file), gh, cliOptions)));
+    }
+  } catch (error) {
+    const rule = error instanceof VsError;
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[${rule ? error.ruleCode : 'INTERNAL_ERROR'}] ${message.replace(/[\r\n]+/g, ' ')}`);
+    process.exitCode = rule ? error.exitCode : 1;
   }
 }
