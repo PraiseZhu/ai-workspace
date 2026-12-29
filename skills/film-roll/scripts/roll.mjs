@@ -42,7 +42,6 @@ const BOARD_ITEMS = [
   ['segments', '分段表'],
 ];
 const PREFLIGHT_STATES = ['confirmed', 'convert', 'need_user', 'missing'];
-const HORIZONTAL_TRIM_RE = /^[ \t\u00A0\u3000]+|[ \t\u00A0\u3000]+$/g;
 const STANDALONE_ROLL_RE = /^开拍[！!。]?$/;
 const COMBINED_ROLL_RE = /^确认[ \t\u00A0\u3000]*开拍[！!。]?$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -61,7 +60,7 @@ const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 export function classifyTrigger(text) {
   if (typeof text !== 'string') return null;
-  const normalized = text.replace(HORIZONTAL_TRIM_RE, '');
+  const normalized = text.trim();
   if (STANDALONE_ROLL_RE.test(normalized)) return 'standalone';
   if (COMBINED_ROLL_RE.test(normalized)) return 'combined';
   return null;
@@ -135,16 +134,27 @@ function readPrivateSource(sourcePath, { inputFile = null } = {}) {
   requireRoll(trimmed.length > 0, '私有原件来源为空', 'INVALID_ROLL_SOURCE');
   let records;
   let extraRetractions = [];
-  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+  if (trimmed.startsWith('[')) {
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch {
       requireRoll(false, '私有原件来源 JSON 解析失败', 'INVALID_ROLL_SOURCE');
     }
-    if (Array.isArray(parsed)) {
-      records = parsed;
-    } else if (isPlainObject(parsed) && Array.isArray(parsed.messages)) {
+    requireRoll(Array.isArray(parsed), '私有原件来源格式无效', 'INVALID_ROLL_SOURCE');
+    records = parsed;
+  } else {
+    let parsed = null;
+    let parsedWholeJson = false;
+    if (trimmed.startsWith('{')) {
+      try {
+        parsed = JSON.parse(raw);
+        parsedWholeJson = true;
+      } catch {
+        parsedWholeJson = false;
+      }
+    }
+    if (parsedWholeJson && isPlainObject(parsed) && Array.isArray(parsed.messages)) {
       for (const forbidden of FORBIDDEN_SOURCE_ENVELOPE_KEYS) {
         requireRoll(!Object.prototype.hasOwnProperty.call(parsed, forbidden),
           `私有原件来源不得包含开拍输入字段（${forbidden}），禁止自填证明`, 'UNTRUSTED_ROLL_SOURCE');
@@ -154,18 +164,27 @@ function readPrivateSource(sourcePath, { inputFile = null } = {}) {
         requireRoll(Array.isArray(parsed.retractions), '私有原件撤回列表格式无效', 'INVALID_ROLL_SOURCE');
         extraRetractions = parsed.retractions;
       }
+    } else if (parsedWholeJson && isPlainObject(parsed) &&
+      FORBIDDEN_SOURCE_ENVELOPE_KEYS.some(key => Object.prototype.hasOwnProperty.call(parsed, key))) {
+      const forbidden = FORBIDDEN_SOURCE_ENVELOPE_KEYS.find(key => Object.prototype.hasOwnProperty.call(parsed, key));
+      requireRoll(false, `私有原件来源不得包含开拍输入字段（${forbidden}），禁止自填证明`, 'UNTRUSTED_ROLL_SOURCE');
     } else {
-      requireRoll(false, '私有原件来源格式无效', 'INVALID_ROLL_SOURCE');
-    }
-  } else {
-    requireRoll(raw.endsWith('\n'), '私有原件来源末行不完整', 'INVALID_ROLL_SOURCE');
-    records = [];
-    for (const line of raw.split('\n').slice(0, -1)) {
-      if (!line.trim()) continue;
-      try {
-        records.push(JSON.parse(line));
-      } catch {
-        requireRoll(false, '私有原件来源 JSONL 解析失败', 'INVALID_ROLL_SOURCE');
+      requireRoll(raw.endsWith('\n'), '私有原件来源末行不完整', 'INVALID_ROLL_SOURCE');
+      records = [];
+      for (const line of raw.split('\n').slice(0, -1)) {
+        if (!line.trim()) continue;
+        let row;
+        try {
+          row = JSON.parse(line);
+        } catch {
+          requireRoll(false, '私有原件来源 JSONL 解析失败', 'INVALID_ROLL_SOURCE');
+        }
+        requireRoll(isPlainObject(row), '私有原件记录必须是 JSON 对象', 'INVALID_ROLL_SOURCE');
+        for (const forbidden of FORBIDDEN_SOURCE_ENVELOPE_KEYS) {
+          requireRoll(!Object.prototype.hasOwnProperty.call(row, forbidden),
+            `私有原件来源不得包含开拍输入字段（${forbidden}），禁止自填证明`, 'UNTRUSTED_ROLL_SOURCE');
+        }
+        records.push(row);
       }
     }
   }

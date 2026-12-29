@@ -1984,3 +1984,78 @@ test('二轮复审回归：重投查挂载期撤回、恢复期脱挂与改标�
     assert.equal(mock.stats.createIssue + mock.stats.linkSubIssue + mock.stats.patchIssue, writesBefore);
   }
 });
+
+test('F1/F2 回归：独立开拍保留首尾换行/纵向空白兼容，私有原件支持单行与多行 JSONL 并校验末行完整与坏行', { skip: noVideo }, (t) => {
+  // F1: 首尾换行与 \u2028 纵向空白保持与旧版一致；句内换行仍被拒绝
+  {
+    const { input } = fixture(t);
+    for (const raw of ['开拍\n', '\n开拍\n', '\u2028开拍！\u2028']) {
+      assert.equal(triggered(raw), true, `独立开拍含首尾空白应保持兼容：${JSON.stringify(raw)}`);
+      assert.equal(classifyTrigger(raw), 'standalone');
+      const checked = check({ ...input, text: raw });
+      assert.equal(checked.code, input.code);
+    }
+    assert.equal(triggered('确认 开拍\n'), true);
+    assert.equal(classifyTrigger('确认 开拍\n'), 'combined');
+    assert.equal(triggered('确认\n开拍'), false);
+    assert.equal(triggered('开\n拍'), false);
+  }
+
+  // F2: 单行 JSONL、多行 JSONL（含撤回事件）、末行缺换行、坏行与混入输入字段
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const rec = {
+      message_id: 'syn-jsonl-1',
+      role: 'user',
+      sender: 'syn-owner',
+      private: true,
+      kind: 'direct',
+      text: '确认 开拍',
+      at: '2026-12-29T08:00:00Z',
+      target,
+    };
+
+    // 单行合法 JSONL（带末尾换行）
+    const singleJsonl = join(dir, 'single.jsonl');
+    writeFileSync(singleJsonl, `${JSON.stringify(rec)}\n`, 'utf8');
+    const singlePayload = makeCommandInput(input, singleJsonl, { text: '确认 开拍', message_id: 'syn-jsonl-1', target });
+    const checked = check(singlePayload, trustedOpts(singleJsonl));
+    assert.equal(checked.command?.message_id, 'syn-jsonl-1');
+
+    // 多行合法 JSONL（含撤回行 -> 撤回优先拒收）
+    const multiJsonl = join(dir, 'multi.jsonl');
+    writeFileSync(
+      multiJsonl,
+      `${JSON.stringify(rec)}\n${JSON.stringify({ type: 'retract', target_message_id: 'syn-jsonl-1', at: '2026-12-29T08:01:00Z' })}\n`,
+      'utf8',
+    );
+    const multiPayload = makeCommandInput(input, multiJsonl, { text: '确认 开拍', message_id: 'syn-jsonl-1', target });
+    assert.throws(() => check(multiPayload, trustedOpts(multiJsonl)), (err) => err.ruleCode === 'ROLL_RETRACTED');
+
+    // 末行缺换行 -> INVALID_ROLL_SOURCE
+    const noEolJsonl = join(dir, 'noeol.jsonl');
+    writeFileSync(noEolJsonl, `${JSON.stringify(rec)}\n${JSON.stringify({ type: 'retract', target_message_id: 'other' })}`, 'utf8');
+    const noEolPayload = makeCommandInput(input, noEolJsonl, { text: '确认 开拍', message_id: 'syn-jsonl-1', target });
+    assert.throws(() => check(noEolPayload, trustedOpts(noEolJsonl)), (err) => err.ruleCode === 'INVALID_ROLL_SOURCE' && /末行不完整/.test(err.message));
+
+    // 单行无换行 -> 同样按末行不完整拒收
+    const singleNoEol = join(dir, 'single-noeol.jsonl');
+    writeFileSync(singleNoEol, JSON.stringify(rec), 'utf8');
+    const singleNoEolPayload = makeCommandInput(input, singleNoEol, { text: '确认 开拍', message_id: 'syn-jsonl-1', target });
+    assert.throws(() => check(singleNoEolPayload, trustedOpts(singleNoEol)), (err) => err.ruleCode === 'INVALID_ROLL_SOURCE' && /末行不完整/.test(err.message));
+
+    // JSONL 坏行 -> INVALID_ROLL_SOURCE
+    const badLineJsonl = join(dir, 'badline.jsonl');
+    writeFileSync(badLineJsonl, `${JSON.stringify(rec)}\n{broken\n`, 'utf8');
+    const badLinePayload = makeCommandInput(input, badLineJsonl, { text: '确认 开拍', message_id: 'syn-jsonl-1', target });
+    assert.throws(() => check(badLinePayload, trustedOpts(badLineJsonl)), (err) => err.ruleCode === 'INVALID_ROLL_SOURCE' && /JSONL 解析失败/.test(err.message));
+
+    // JSONL 行中混入开拍输入字段 -> UNTRUSTED_ROLL_SOURCE
+    const forgedLineJsonl = join(dir, 'forged.jsonl');
+    writeFileSync(forgedLineJsonl, `${JSON.stringify({ ...rec, repo: input.repo })}\n`, 'utf8');
+    const forgedPayload = makeCommandInput(input, forgedLineJsonl, { text: '确认 开拍', message_id: 'syn-jsonl-1', target });
+    assert.throws(() => check(forgedPayload, trustedOpts(forgedLineJsonl)), (err) => err.ruleCode === 'UNTRUSTED_ROLL_SOURCE');
+  }
+});
