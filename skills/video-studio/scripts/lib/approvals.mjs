@@ -27,6 +27,8 @@ import {
   canonicalJson,
   computeScope,
   egressRules,
+  insertEgressRule,
+  sha256Buffer,
   readFilm,
   readJsonFile,
   readLegacyMigration,
@@ -763,7 +765,108 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
   return state;
 }
 
-function legacyDualQcFromActive(dir, active) {
+const filmBytesHash = obj => sha256Buffer(Buffer.from(JSON.stringify(obj, null, 2) + '\n'));
+const changedOpening = () => notApproved('FINGERPRINT_MISMATCH', '外传增补与原开拍批准不一致', { gate: 'g0' });
+
+function requireOpening(condition) {
+  if (!condition) throw changedOpening();
+}
+
+// 从原签名锁定的标记前缀向后重放，不能只信修订里自报的首尾指纹。
+function replayAdditions(dir, original, migration, production) {
+  const marker = readJsonFile(join(dir, LEGACY_MIGRATION_MARKER), '迁入标记');
+  requireOpening(filmBytesHash(marker) === migration.sha256);
+  const revisions = marker.revisions ?? [];
+  let film = original;
+  let start = revisions.length;
+  while (start >= 0) {
+    const prefix = { ...marker, revisions: revisions.slice(0, start) };
+    if (filmBytesHash(prefix) === production.marker_sha256) break;
+    if (!start) {
+      delete prefix.revisions;
+      requireOpening(filmBytesHash(prefix) === production.marker_sha256);
+      break;
+    }
+    requireOpening(revisions[--start].type === 'egress-allowlist');
+  }
+  for (const rev of revisions.slice(start)) {
+    requireOpening(rev.from_film_sha256 === filmBytesHash(film) &&
+      rev.from_egress_sha256 === sha256Json(egressRules(film)));
+    film = insertEgressRule(dir, film, rev.rule, rev.insert_before);
+    requireOpening(rev.to_film_sha256 === filmBytesHash(film) &&
+      rev.to_egress_sha256 === sha256Json(egressRules(film)));
+  }
+  requireOpening(filmBytesHash(film) === migration.film_sha256);
+}
+
+function revisionBinding(dir, opening) {
+  const { payload, approval_file } = opening;
+  const prod = payload.production;
+  const film = readFilm(dir);
+  const migration = readLegacyMigration(dir, { required: !!prod.legacy_migrate });
+  const original = { ...film, ...prod.egress };
+  const filmHash = sha256File(join(dir, 'film.json'));
+  requireOpening(!!migration === !!prod.legacy_migrate && filmHash === filmBytesHash(film) &&
+    sha256Json(lockedDraft(original)) === sha256Json({style:prod.style, characters:prod.characters, egress:prod.egress}));
+  const photos = film.egress_allowlist.filter(r => r.pattern === 'refs/photos/**');
+  requireOpening(photos.length === 1 && canonicalJson(photos[0].services) === '["mivo"]');
+  const base = prod.film_sha256 ?? payload.opening_film_sha256 ?? payload.files.find(f => f.path === 'film.json')?.sha256;
+  if (base) requireOpening(filmBytesHash(original) === base);
+  else requireOpening(film.video?.approved_model === payload.video_model &&
+    canonicalJson(film.video?.fallback_models ?? []) === canonicalJson(payload.fallback_models ?? []));
+  if (payload.scope_sha256) requireOpening(computeScope(dir, original).scope_sha256 === payload.scope_sha256);
+  if (migration) {
+    replayAdditions(dir, original, migration, prod);
+    for (const name of ['shots', 'bible']) {
+      const key = name + '_sha256';
+      const last = migration.revisions?.findLast(rev => rev.updated_files?.[key]);
+      if (last) requireOpening(sha256File(join(dir, name + '.json')) === last.updated_files[key]);
+    }
+  } else {
+    // 新片没有迁入标记。原规则必须保持顺序、内容不变，新增项逐条过同一入口。
+    let cursor = 0;
+    let replay = original;
+    for (const rule of film.egress_allowlist) {
+      const next = original.egress_allowlist[cursor];
+      if (next && canonicalJson(rule) === canonicalJson(next)) cursor++;
+      else replay = insertEgressRule(dir, replay, rule, next?.pattern);
+    }
+    requireOpening(cursor === original.egress_allowlist.length && filmBytesHash(replay) === filmHash);
+  }
+  requireOpening(sha256Json(payload.files) === payload.manifest_sha256 &&
+    verifyFilesMatchDisk(dir, payload.files, payload.pack_dir, item =>
+      (item.path === 'film.json' && item.sha256 === base) ||
+      (item.path === LEGACY_MIGRATION_MARKER && item.sha256 === prod.marker_sha256)).ok);
+  return { opening_file: approval_file, opening_payload_sha256: sha256Json(payload),
+    from_egress_sha256: sha256Json(prod.egress), to_egress_sha256: sha256Json(egressRules(film)),
+    film_sha256: filmHash, ...(migration ? {marker_sha256:migration.sha256} : {}) };
+}
+
+function requestBinding(dir, gate, options) {
+  if (gate !== 'egress') return null;
+  const {active} = openingHistory(dir, options);
+  if (!active) return null;
+  try { return revisionBinding(dir, active); }
+  catch (err) { throw new VsError(EXIT_CODES.RULE_REJECTED, 'DRAFT_CHANGED', err.message); }
+}
+
+// 只检查签名、副本和磁盘，不从外传批准递归查找旧签批承接链。
+function verifyAddition(dir, opening, options, signed = null) {
+  try {
+    const binding = revisionBinding(dir, opening);
+    if (!signed) {
+      const latest = listGateFilesInDir(join(dir, 'approvals'), 'egress').at(-1);
+      requireOpening(latest);
+      signed = verifyApprovalFile(dir, latest.path, { ...options, gate:'egress', checkCoveredFiles:false, scopeCoverage:false }).payload;
+    }
+    requireOpening(signed.decision === 'pass' && Date.parse(signed.signed_at) > Date.parse(opening.payload.signed_at) &&
+      signed.egress_sha256 === binding.to_egress_sha256 && canonicalJson(signed.egress_revision) === canonicalJson(binding) &&
+      signed.manifest_sha256 === sha256Json(signed.files) && verifyFilesMatchDisk(dir, signed.files, signed.pack_dir).ok);
+    return binding;
+  } catch { throw changedOpening(); }
+}
+
+function legacyDualQcFromActive(dir, active, options) {
   if (!active?.payload?.production?.legacy_migrate) return false;
   let migration;
   try {
@@ -772,28 +875,29 @@ function legacyDualQcFromActive(dir, active) {
     throw notApproved('FINGERPRINT_MISMATCH', `迁入标记校验失败：${err.message}`, { gate: 'g0' });
   }
   if (active.payload.production.marker_sha256 && migration.sha256 !== active.payload.production.marker_sha256) {
-    throw notApproved('FINGERPRINT_MISMATCH', '迁入标记指纹已变化，请重新确认', { gate: 'g0' });
+    verifyAddition(dir, active, options);
   }
   return true;
 }
 
 export function hasLegacyDualQc(dir, options) {
-  return legacyDualQcFromActive(dir, openingHistory(dir, options).active);
+  return legacyDualQcFromActive(dir, openingHistory(dir, options).active, options);
 }
 
 export function hasProduction(dir, options) {
   const active = openingHistory(dir, options).active;
   if (!active) return false;
-  if (options?.preserveLegacyDualQc && legacyDualQcFromActive(dir, active)) {
+  if (options?.preserveLegacyDualQc && legacyDualQcFromActive(dir, active, options)) {
     return false;
   }
   return true;
 }
 
 function productionGate(dir, film, gate, options) {
-  const modern = openingHistory(dir, options).modern ||
+  const history = openingHistory(dir, options);
+  const modern = history.modern ||
     (film.status === 'draft' && film.video?.approved_model === null && !listAllApprovalFiles(dir).length);
-  if (modern && !['g0', 'g3'].includes(gate))
+  if (modern && !['g0', 'g3'].includes(gate) && !(gate === 'egress' && history.active))
     throw new VsError(2, 'LEAD_DECISION', '只签开拍和成片，中间决定请用 scope --decision 记录');
   return modern;
 }
@@ -857,6 +961,7 @@ export function createGateRequest(
   const film = readFilm(dir);
   const codename = assertSafeCodename(film.codename);
 
+  const binding = requestBinding(dir, cleanGate, {env, configPath, pubPath});
   const migration = readLegacyMigration(dir, { film });
   const isLegacyOpening = Boolean(migration) && cleanGate === 'g0';
 
@@ -951,6 +1056,7 @@ export function createGateRequest(
     scope_sha256: scopeSha,
     ...models,
     ...(opening ? { production: lockedDraft(film, isLegacyOpening ? migration : null) } : {}),
+    ...(binding ? { egress_revision: binding } : {}),
     ...(cleanGate === 'egress' ? { egress_sha256: sha256Json(egressRules(film)) } : {}),
     pack_dir: covered.packDirRel,
     files: covered.files,
@@ -1000,7 +1106,7 @@ function successionProof(dir, payload, options) {
     if (!migration?.revisions?.length) return null;
     const { active, previousOpening } = openingHistory(dir, { ...options, strict: true });
     if (!active?.payload.production.legacy_migrate ||
-        active.payload.production.marker_sha256 !== migration.sha256 ||
+        !legacyDualQcFromActive(dir, active, options) ||
         !(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at))) return null;
     return { revisions: migration.revisions, opening: active.approval_file, active, previousOpening };
   } catch {
@@ -1049,8 +1155,8 @@ function traceRevisions(proof, item, actualSha) {
   for (const [index, revision] of proof.revisions.entries()) {
     let before = revision.previous_files?.[key];
     let after = revision.updated_files?.[key];
-    if (revision.type === 'director-replace') {
-      // 换导演只写 film.json。即使本签批没覆盖夹带的文件，也不能使用这条修订。
+    if (['director-replace', 'egress-allowlist'].includes(revision.type)) {
+      // 换导演及外传增补只写 film.json。即使本签批没覆盖夹带的文件，也不能使用这条修订。
       if (!directorFilesMatch(revision.previous_files, revision.from_film_sha256) ||
           !directorFilesMatch(revision.updated_files, revision.to_film_sha256)) return null;
       if (key !== 'film_sha256') continue;
@@ -1260,9 +1366,14 @@ export function signGateRequest(
   if (cleanGate === 'shotmodel' && mergedVideoModel !== request.video_model) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SHOT_MODEL', '单镜头签名必须与请求的模型一致');
   }
+  const binding = requestBinding(dir, cleanGate, {env, configPath, pubPath});
   const migration = readLegacyMigration(dir, { film });
   const isLegacyOpening = Boolean(migration) && cleanGate === 'g0';
   const modern = productionGate(dir, film, cleanGate, { env, configPath, pubPath });
+  if (cleanGate === 'egress' && (canonicalJson(binding) !== canonicalJson(request.egress_revision ?? null) ||
+      (binding && (mergedVideoModel || request.scope_sha256 !== computeScope(dir).scope_sha256)))) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'STALE_REQUEST', '开拍批准或外传申请范围已变');
+  }
   const expectedDraft = lockedDraft(film, request.production?.legacy_migrate || isLegacyOpening ? migration : null);
   if (((modern || isLegacyOpening) && cleanGate === 'g0' && !request.production) ||
       (isLegacyOpening && (!request.production?.legacy_migrate ||
@@ -1343,6 +1454,7 @@ export function signGateRequest(
     scope_sha256: cleanGate === 'shotmodel' ? null : request.scope_sha256 ?? null,
     ...models,
     ...(request.production ? { production: request.production } : {}),
+    ...(binding ? { egress_revision: binding } : {}),
     ...(cleanGate === 'egress' ? { egress_sha256: request.egress_sha256 } : {}),
     pack_dir: request.pack_dir ?? null,
     files: requestFiles,
@@ -1352,6 +1464,15 @@ export function signGateRequest(
     signed_at: new Date().toISOString(),
   };
 
+  const updateModel = !migration && cleanDecision === 'pass' && cleanGate !== 'shotmodel' &&
+    mergedVideoModel && !requestFiles.some(f => f.path === 'film.json');
+  const updatedFilm = updateModel ? {
+    ...film,
+    video: film.video && typeof film.video === 'object'
+      ? { ...film.video, approved_model: mergedVideoModel }
+      : { approved_model: mergedVideoModel, default_model: 'minimax-h3', fallback_model: 'seedance-2.5' },
+  } : null;
+  if (request.production && updatedFilm) payload.opening_film_sha256 = filmBytesHash(updatedFilm);
   const payloadSha = sha256Json(payload);
   const signatureBytes = cryptoSign(null, signingInput(payload), privateKey);
 
@@ -1382,19 +1503,7 @@ export function signGateRequest(
   // If signing passes with an explicit video_model and film.json itself is not locked in payload.files,
   // persist film.json.video.approved_model so film.json reflects the signed decision.
   let filmModelUpdated = false;
-  if (
-    !migration &&
-    cleanDecision === 'pass' &&
-    cleanGate !== 'shotmodel' && mergedVideoModel &&
-    !requestFiles.some((f) => f.path === 'film.json')
-  ) {
-    const updatedFilm = {
-      ...film,
-      video:
-        film.video && typeof film.video === 'object'
-          ? { ...film.video, approved_model: mergedVideoModel }
-          : { approved_model: mergedVideoModel, default_model: 'minimax-h3', fallback_model: 'seedance-2.5' },
-    };
+  if (updatedFilm) {
     writeExistingFileNoFollow(filmJsonPath, `${JSON.stringify(updatedFilm, null, 2)}\n`);
     filmModelUpdated = true;
   }
@@ -1742,6 +1851,7 @@ export function verifyApprovalFile(
         approval_file: relApproval,
       });
     }
+    let carried = null;
     if (payload.production) {
       let expectedMigration = null;
       if (payload.production.legacy_migrate) {
@@ -1758,8 +1868,22 @@ export function verifyApprovalFile(
           throw notApproved('FINGERPRINT_MISMATCH', `迁入标记校验失败：${err.message}`, { gate: effectiveGate });
         }
       }
-      if (sha256Json(payload.production) !== sha256Json(lockedDraft(film, expectedMigration)))
-        throw notApproved('FINGERPRINT_MISMATCH', '开拍定稿变动，请用户重新确认', { gate: effectiveGate });
+      if (sha256Json(payload.production) !== sha256Json(lockedDraft(film, expectedMigration))) {
+        const {active} = openingHistory(dir, {env, configPath, pubPath});
+        requireOpening(active?.payload_sha256 === doc.payload_sha256);
+        carried = verifyAddition(dir, active, {env, configPath, pubPath});
+      }
+    }
+    if (effectiveGate === 'egress' && payload.egress_revision) {
+      const {active} = openingHistory(dir, {env, configPath, pubPath});
+      requireOpening(active);
+      if (active.payload_sha256 === payload.egress_revision.opening_payload_sha256) {
+        verifyAddition(dir, active, {env, configPath, pubPath}, payload);
+      } else {
+        requireOpening(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at) &&
+          sha256Json(active.payload.production) === sha256Json(lockedDraft(film, readLegacyMigration(dir))) &&
+          verifyFilesMatchDisk(dir, active.payload.files, active.payload.pack_dir).ok);
+      }
     }
     if (effectiveGate === 'egress' && payload.egress_sha256 !== undefined &&
         payload.egress_sha256 !== sha256Json(egressRules(readFilm(dir)))) {
@@ -1767,6 +1891,9 @@ export function verifyApprovalFile(
     }
     let proof;
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null, (item, actualSha) => {
+      if (carried && ((item.path === 'film.json' && actualSha === carried.film_sha256) ||
+          (item.path === LEGACY_MIGRATION_MARKER && actualSha === carried.marker_sha256))) return true;
+      if (payload.egress_revision) return false;
       const edit = item.path === 'edit/edl.json' && ['g1', 'scope'].includes(effectiveGate);
       if (!edit && !revisionFields.has(item.path)) return false;
       if (proof === undefined) proof = successionProof(dir, payload, { env, configPath, pubPath });

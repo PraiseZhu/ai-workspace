@@ -121,3 +121,19 @@ BUILD 用 `gate request --gate g0 --video-model <首选> --fallback-models <备�
 
 新 `egress` 请求即使指定 `--file film.json`，也只提取有序的 `egress_allowlist`（含路径、服务与关卡要求）计算指纹。其他显式附件仍逐文件验签。换导演和修改视频配置不影响外传。规则变动后，待签请求的 `gate status` 会列出 `film.json`，须重新请求与签名，已有外传批准的片子在 `egress check` 时也核对此指纹。旧签名仍核对原清单，重新申请后使用新口径。真人照片仍只允许发往 Mivo。
 - **`INVALID_RENDER_ORDER`**：不满足本地免费做法 C 条件的 `--step render` 禁止通过 `order add` 伪装本地渲染下单。
+
+## 开拍后增补外传白名单
+
+已签带 `production` 的 `g0` 后，单文件增补由 BUILD 单独签署 `egress`。原开拍卡仍锁定画风、角色、模型和定稿材料。其他中间关卡（`g1`、`g2`、`budget`、`scope`、`shotmodel`）仍由主控记录决定。
+
+1. 准备片内申请，注明文件、服务和原因。先试算，核对返回的 `before`、`after` 三项指纹及插入位置。以下路径和已有规则按片子实际情况替换。
+
+   ```sh
+   node scripts/vs.mjs egress allowlist-add --film "$film" --pattern shots/S01/v1/frame.png \
+     --services mj-web --insert-before 'shots/**' --request requests/S01.txt \
+     --reason '单镜局部编辑' --dry-run --json
+   ```
+
+2. 核对后去掉 `--dry-run` 执行。只允许片内已有普通文件，禁止通配、链接、真人照片、交付包和批准目录。服务仅限 `mivo`、`mj-web`。后者要求画风套装已授权或已有对应服务规则，并强制使用 `egress`。首条匹配规则生效。迁入片必须提供申请，工具同步追加含申请指纹的 `egress-allowlist` 修订。
+3. 暂停相关下单和外传。用 `gate request --film "$film" --gate egress --file shots/S01/v1/frame.png` 申请，重复传入 `--file` 列全需延续的材料。BUILD 核对申请、原开拍批准与当前指纹后，用 `gate sign --request "$request" --decision pass --words "$approval"` 签署。每次增补都须重新申请。签前材料漂移应重新核对，禁止手改迁入标记。
+4. 分别运行 `gate verify --film "$film" --gate g0` 和 `gate verify --film "$film" --gate egress`，再核对按片授权、外传和下单检查。只有晚于开拍批准的有效签名、外部副本、覆盖材料与修订链都匹配才承接。退回、缺失批准或定稿漂移时保持暂停。旧片的双路验片要求继续有效。

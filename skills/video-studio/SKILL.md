@@ -54,6 +54,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜>] [--start <帧>] [--end <帧>] [--out <shots/ 下路径>]` | 把视频单交回的片段带来路裁到契约帧数（帧号从 0 起，`--end` 默认按契约帧数算），派生片段记在原单号下、`credits: 0`，原片段只读不动；之后用派生片段跑 `qc-program`、验片和合成 | 已实现（子 14），见 [docs/orders.md](docs/orders.md) |
 | `audit --film <目录> [--sha <sha或文件>]` | 列出镜头目录查不到来路的文件，或打印完整来路链 | 已实现（子 1） |
 | `import --film <目录> --shot <镜> --file <文件> --source flow\|manual` | 登记手工片段，来路记 `import`、积分记 `0` | 已实现（子 1） |
+| `egress allowlist-add --film <目录> --pattern <单文件> --services <服务列表> --reason <原因> [--requires-gate egress] [--insert-before <已有规则>] [--request <片内申请>] [--dry-run] [--json]` | 开拍后增补白名单。迁入片必须附申请。增补后暂停外传，按 [签批流程](docs/approvals.md#开拍后增补外传白名单) 由 BUILD 签发新版 `egress` 并验签 | 已实现 |
 | `egress check --film <目录> --asset <路径> --service <服务>` | 检查素材是否允许发往目标服务；要求的关卡批准走 `gate verify` 同一套验签 | 已实现（子 1；子 9 改走验签） |
 | `gate request\|sign\|verify\|status` | 关卡请求、BUILD Ed25519 签名、验签与关卡状态现算；`g0`/`g2`/`g3`/`budget` 请求的 `--file` 或 `--pack` 覆盖的文件里必须有图片或视频（请求记 `media`，签名时按文件重算，对不上报 `MEDIA_MISMATCH`，没有报 `NO_MEDIA`）；关卡 1 在 `config/budget.default.json` 默认上限内由 BUILD 直接签 | 已实现（子 3；画面与关卡 1 上限子 13），见 [docs/approvals.md](docs/approvals.md) |
 | `qc-program --film <目录> --shot <镜> [--video <片段>\|--image <图>] [--attempt <N>]` | 逐帧程序检查（帧数、闪白、突变/回跳、停帧、短时事件、音画差、颗粒分数、参考帧统计）；输入是 `order trim` 派生片段时记 `input.trimmed_from`；参考帧统计超容差写看图确认题 `vision_questions` | 已实现（子 4；裁帧与看图题子 14），见 [docs/qc-program.md](docs/qc-program.md) |
