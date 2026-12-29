@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, lstatSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, lstatSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adoptProject } from '../../video-studio/scripts/lib/film.mjs';
@@ -167,6 +167,8 @@ function migrateAndConfirm(f) {
   const real = runJson([BOARD_CLI, 'migrate', f.board, migrateFile], { env: f.trap.env });
   assert.equal(real.status, 0, real.stderr);
   assert.equal(f.trap.calls(), 0);
+  // 旧片开单读取片子根目录的镜头契约，使用本次转档导出的同版文件。
+  copyFileSync(join(f.board, 'board', 'shots.json'), join(f.filmDir, 'shots.json'));
   // 补齐本人选择（合成）
   writeCast(f.filmDir, '角色'); writeCast(f.filmDir, '道具'); writeCast(f.filmDir, '场景');
   return { dry: JSON.parse(dry.stdout), real: JSON.parse(real.stdout) };

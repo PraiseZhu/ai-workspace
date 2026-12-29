@@ -353,7 +353,7 @@ function extractWorkflowRunId(detailsUrl, repo) {
 // readError 读取失败或读不全；empty 一个算数的 check run 都没有；events 只进日志的事件（如 check_suite_resolved）
 export async function toCheckVerdict({ client: github, repo, sha, roundCache = createRoundLookupCache(), budgetKey = 'other', retryDelayMs = 250 }) {
   const verdict = { failed: [], unfinished: [], unknown: [], greenNames: new Set(), readError: null, empty: false, events: [] }
-  // 按本次判定计数，包含首屏、状态和来源补查。仅触顶时随巡检写日志，不触发通知。
+  // 按本次判定计数，包含首屏、状态和来源补查。按来源读取时随巡检写日志，不触发通知。
   const reads = { type: 'push_checks_read', repo, sha: sha.slice(0, 8), rest: 0, graphql: 0 }
   const client = {
     request(method, path, ...args) {
@@ -368,19 +368,35 @@ export async function toCheckVerdict({ client: github, repo, sha, roundCache = c
   let checkRuns
   let workflowRuns
   let combined
+  let verifyPushRuns
   try {
     const checksPath = `/repos/${repo}/commits/${sha}/check-runs`
     const runsPath = `/repos/${repo}/actions/runs?head_sha=${sha}&exclude_pull_requests=true`
     const checks = await readPage(client, checksPath, 1)
     const runs = await readPage(client, runsPath, 1)
-    if (checks.total_count >= 1000 || runs.total_count >= 1000) {
+    // 单页直接用首屏。跨页时，非推送运行的持续插入会同时挤动两份列表，
+    // 只用首屏选择读取方式，判定时从头按事件和套件读取。
+    const capped = checks.total_count >= 1000 || runs.total_count >= 1000
+    const mixed = runs.workflow_runs.some((wr) => !isPushTriggered(wr))
+    // 只有运行跨页时，先保留完整性检查。若已错页，改按来源整份重读。
+    let snapshot
+    if (!capped && mixed && checks.total_count <= 100 && runs.total_count > 100) {
+      snapshot = await readSnapshot(client, runsPath, 'workflow_runs', 'workflow run', runs)
+    }
+    if (capped || (mixed && checks.total_count > 100) || snapshot === null) {
       verdict.events.push(reads)
       const scoped = await readScopedChecks(client, repo, sha, runsPath, readList)
       checkRuns = scoped.checkRuns
       workflowRuns = scoped.workflowRuns
+      if (!capped) verifyPushRuns = async () => {
+        // 套件游标读完后仍可能新增推送。最后复核两种来源，变化时交下一轮重新判定。
+        const current = await readPushWorkflows(runsPath, readList)
+        if (pushSnapshot(current) !== pushSnapshot(workflowRuns)) throw new Error('推送运行已变化')
+      }
+      if (snapshot === null) verdict.events.push({ type: 'check_list_retried', repo, sha: sha.slice(0, 8), list: 'workflow run', retries: 1 })
     } else {
       checkRuns = await readList(checksPath, 'check_runs', checks)
-      workflowRuns = await readList(runsPath, 'workflow_runs', runs)
+      workflowRuns = snapshot ?? await readList(runsPath, 'workflow_runs', runs)
     }
     combined = await client.request('GET', `/repos/${repo}/commits/${sha}/status?per_page=100`)
   } catch (err) {
@@ -452,6 +468,13 @@ export async function toCheckVerdict({ client: github, repo, sha, roundCache = c
     // 看得见的不成功条目都是 pending、聚合却是 failure / error：失败项在后面的页。只给 CI 红灯监视用（hiddenFailed），暂停原因文字不变
     if (bad.length > 0 && bad.every((st) => st.state === 'pending') && ['failure', 'error'].includes(combined.state)) verdict.hiddenFailed = [`commit_status=${combined.state}`]
   }
+  if (verifyPushRuns && !toNotGreenText(verdict)) {
+    try {
+      await verifyPushRuns()
+    } catch (err) {
+      verdict.readError = `检查读取失败（${err.message}）`
+    }
+  }
   return verdict
 }
 
@@ -467,7 +490,7 @@ const toListText = (all) => (all.length > MAX_LISTED_CHECKS ? `${all.slice(0, MA
 
 const isPushTriggered = (wr) => wr.event === 'push' || (wr.event === 'dynamic' && DYNAMIC_PUSH_NAME.test(wr.name ?? ''))
 
-// 提交级 REST 列表触顶时，按事件找推送，再用游标遍历套件。只排除能确认来源的非推送，
+// 提交级 REST 列表触顶或跨页混有其他事件时，按事件找推送，再用游标遍历套件。只排除能确认来源的非推送，
 // 其他 App 和没有 workflowRun 的套件都要取检查，后者仍走 details_url 补查。
 const SUITES_QUERY = `query CheckSuites($owner:String!, $name:String!, $sha:GitObjectID!, $cursor:String) {
   repository(owner:$owner, name:$name) {
@@ -480,13 +503,22 @@ const SUITES_QUERY = `query CheckSuites($owner:String!, $name:String!, $sha:GitO
   }
 }`
 
-async function readScopedChecks(client, repo, sha, runsPath, readList) {
+function pushSnapshot(workflows) {
+  return JSON.stringify(workflows.filter(isPushTriggered).map((wr) => [wr.id, wr.check_suite_id, wr.run_attempt]))
+}
+
+async function readPushWorkflows(runsPath, readList) {
   const workflows = []
   for (const event of ['push', 'dynamic']) {
     const page = await readList(`${runsPath}&event=${event}`, 'workflow_runs')
     if (page.some((wr) => wr.event !== event || !wr.check_suite_id)) throw new Error('workflow run 来源不明')
     workflows.push(...page)
   }
+  return workflows
+}
+
+async function readScopedChecks(client, repo, sha, runsPath, readList) {
+  const workflows = await readPushWorkflows(runsPath, readList)
   const selected = new Set(workflows.filter(isPushTriggered).map((wr) => wr.check_suite_id))
   const [owner, name] = repo.split('/')
   const seen = new Set()
