@@ -23,7 +23,7 @@ function fixture(t, { bind = true, signed = true, production = true } = {}) {
   const film = JSON.parse(readFileSync(filmPath));
   film.required_chain = ['keyframe'];
   film.egress_allowlist = [
-    { pattern: 'characters/ai/**', services: ['mivo', 'mj-web'], requires_gate: 'g0' },
+    { pattern: 'characters/ai/**', services: ['mivo', 'mj-web'], requires_gate: production ? 'g0' : 'g1' },
     { pattern: 'characters/**', services: ['mivo'] },
     { pattern: 'refs/photos/**', services: ['mivo'] },
   ];
