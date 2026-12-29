@@ -142,13 +142,7 @@ export function foldNextSteps(rows, { strict = true } = {}) {
   return byKey;
 }
 
-export function readNextStepRows(filmDir, { requireTrailingNewline = false } = {}) {
-  const dir = checkedDirectory(filmDir);
-  const filePath = checkedFile(dir, NEXT_STEPS_FILENAME, { optional: true });
-  if (!lstatSync(filePath, { throwIfNoEntry: false })) {
-    return [];
-  }
-  const text = readFileSync(filePath, 'utf8');
+export function parseNextStepText(text, { requireTrailingNewline = false } = {}) {
   if (requireTrailingNewline && text.length > 0 && !text.endsWith('\n')) {
     throw invalid('next.jsonl 末行不完整，拒绝追加');
   }
@@ -164,6 +158,15 @@ export function readNextStepRows(filmDir, { requireTrailingNewline = false } = {
     rows.push(normalizeNextStepRow(parsed, idx + 1));
   });
   return rows;
+}
+
+export function readNextStepRows(filmDir, { requireTrailingNewline = false } = {}) {
+  const dir = checkedDirectory(filmDir);
+  const filePath = checkedFile(dir, NEXT_STEPS_FILENAME, { optional: true });
+  if (!lstatSync(filePath, { throwIfNoEntry: false })) {
+    return [];
+  }
+  return parseNextStepText(readFileSync(filePath, 'utf8'), { requireTrailingNewline });
 }
 
 function sleepSync(ms) {

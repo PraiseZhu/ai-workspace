@@ -791,9 +791,9 @@ function evaluateNextSteps(ctx, push) {
   const dirAddr = resolveAddress(film.director_session, directorDevice);
   for (const item of openItems) {
     const dueMs = parseTime(item.due_at);
-    const subject = `${item.version}/${item.step}`;
+    const baseSubject = `${item.version}/${item.step}`;
     if (dueMs == null) {
-      ctx.warnings.push({ film: film.codename, code: 'NO_TIMESTAMP', subject });
+      ctx.warnings.push({ film: film.codename, code: 'NO_TIMESTAMP', subject: baseSubject });
       continue;
     }
     if (at < dueMs) continue;
@@ -804,6 +804,11 @@ function evaluateNextSteps(ctx, push) {
       ownerAddr.session === dirAddr.session &&
       (!ownerAddr.device || !dirAddr.device || ownerAddr.device === dirAddr.device),
     );
+    const targetAddr = ownerAddr || dirAddr;
+    const targetTag = targetAddr
+      ? (targetAddr.device ? `${targetAddr.device}::${targetAddr.session}` : targetAddr.session)
+      : 'unassigned';
+    const subject = `${baseSubject}@${targetTag}`;
     const receipts = Array.isArray(item.receipts) ? [...item.receipts] : [];
     const receiptsText = receipts.length > 0 ? receipts.join('、') : '无';
     const reason = `版本 ${item.version} 下一步「${item.step}」已到期（${iso(dueMs)}）；已登记回执：${receiptsText}。请先查回执，已送出的不重发，确认后接续推进。`;
