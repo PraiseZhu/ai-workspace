@@ -4,12 +4,13 @@
 // → 等 window.__vs.ready → 逐帧调 window.__vs.frame(i) 并截图 → 帧校验 → 编 ProRes 中间片
 // → 往 orders.jsonl 记来路 → 关浏览器、关服务。
 import { spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, linkSync, unlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { extname, join, relative, resolve, sep } from 'node:path';
+import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { installVsBootstrap } from '../render/bootstrap.mjs';
+import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readShots, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
 import {
@@ -808,16 +809,32 @@ export async function renderShot(filmDir, shotId, { frames, env = process.env, s
   );
 }
 
+// 同一文件系统内原子发布，竞争写入时也不会替换已存在的文件。
+export function publishRenderFile(source, dest) {
+  try {
+    linkSync(source, dest);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (!lstatSync(dest).isFile() || sha256File(source) !== sha256File(dest)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'RENDER_CONFLICT',
+        '同版已有不同的渲染产物，请更新镜头版本后重渲：' + basename(dest));
+    }
+  }
+  unlinkSync(source);
+}
+
 async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) {
   const threeDir = resolveThreeDir();
   const threeVersion = readThreeVersion(join(threeDir, 'package.json'));
   const chromePath = resolveChromePath(env);
   const readyTimeoutMs = resolveReadyTimeoutMs(env);
   const scene = sceneSourceSha256(plan.sceneDir);
+  const contractSha256 = buildShotContract(plan.filmDir, plan.shot).contract_sha256;
   const puppeteer = await loadPuppeteer();
 
   const paths = renderTmpPaths(plan.filmDir, plan.shot);
-  const shotFramesDir = plan.preview ? paths.preview : paths.frames;
+  const shotFramesDir = join(plan.preview ? paths.preview : paths.frames, paths.runId);
+  const encodeDir = join(paths.encode, paths.runId);
   rmSync(shotFramesDir, { recursive: true, force: true });
   rmSync(paths.chromeProfile, { recursive: true, force: true });
   rmSync(paths.chromeTmp, { recursive: true, force: true });
@@ -950,6 +967,10 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
     );
   }
 
+  if (scene.sha256 !== sceneSourceSha256(plan.sceneDir).sha256 ||
+      contractSha256 !== buildShotContract(plan.filmDir, plan.shot).contract_sha256) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'RENDER_CHANGED', '渲染期间场景或契约已变化 ' + plan.shot);
+  }
   const versionDir = join(plan.filmDir, 'shots', plan.shot, `v${plan.version}`);
   const outputs = [];
   let probe = null;
@@ -958,13 +979,13 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
     mkdirSync(previewDir, { recursive: true });
     for (const f of check.frames) {
       const dest = join(previewDir, frameFileName(f.index));
-      writeFileSync(dest, readFileSync(f.path));
+      publishRenderFile(f.path, dest);
+      f.path = dest;
       outputs.push(dest);
     }
   } else {
-    rmSync(paths.encode, { recursive: true, force: true });
-    mkdirSync(paths.encode, { recursive: true });
-    const tmpMov = join(paths.encode, `${plan.shot}-render.mov`);
+    mkdirSync(encodeDir, { recursive: true });
+    const tmpMov = join(encodeDir, `${plan.shot}-render.mov`);
     probe = encodeProRes({
       framesDir: shotFramesDir,
       outPath: tmpMov,
@@ -972,12 +993,12 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
       frameCount: plan.frameCount,
       width: plan.width,
       height: plan.height,
-      tmpDir: paths.encode,
+      tmpDir: encodeDir,
       env,
     });
     mkdirSync(versionDir, { recursive: true });
     const dest = join(versionDir, `${plan.shot}-render.mov`);
-    renameSync(tmpMov, dest);
+    publishRenderFile(tmpMov, dest);
     outputs.push(dest);
   }
 
@@ -986,6 +1007,7 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
     version: plan.version,
     files: outputs,
     sceneSha256: scene.sha256,
+    contractSha256,
     chromeVersion,
     threeVersion,
     frameCount: plan.frameCount,

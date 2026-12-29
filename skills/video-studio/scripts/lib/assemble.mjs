@@ -1,10 +1,13 @@
+import { legacySegmentDrafts } from './orders.mjs';
+import { sceneSourceSha256 } from './render-record.mjs';
+import { buildShotContract } from './contract.mjs';
 import { buildCandidate } from './candidate-cut.mjs';
 import { checkedFile } from './assets.mjs';
 import { readOrders, appendOrderRecord } from './audit.mjs';
 import { randomBytes } from 'node:crypto';
 import { constants, copyFileSync, existsSync, readdirSync, linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './film.mjs';
+import { LEGACY_MIGRATION_MARKER, readFilm, readJsonFile, readShots, sha256File, toPosixRel } from './film.mjs';
 import { countPassthroughFrames, probeMedia, runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import { computeRgbStatsFromBuffer, loadThresholds, ssimGray } from './qc-program.mjs';
@@ -912,6 +915,10 @@ async function previewSegmentBody(dir, board, segment) {
   }
   const rows = readOrders(dir);
   const images = [];
+  const migrated = existsSync(join(dir, LEGACY_MIGRATION_MARKER));
+  const map = migrated && rows.findLast(r => r.type === 'legacy_map');
+  const mapped = map && group.ids.some(id => shotsById.get(id)?.mode !== 'C')
+    ? legacySegmentDrafts(dir, rows, segment) : [];
   const drafts = [];
   const renders = [];
   const inputs = [];
@@ -938,6 +945,13 @@ async function previewSegmentBody(dir, board, segment) {
         Number.isSafeInteger(recVersion) && recVersion === expectedVersion,
         `本机渲染记录版本与镜头契约不一致 ${shot}（记录 v${latestRender.version}，契约 v${expectedVersion}）`,
       );
+      const scene = join(dir, 'shots', shot, 'scene');
+      if (migrated || existsSync(scene) || latestRender.scene_present) {
+        requirePreview(existsSync(scene) && !lstatSync(scene).isSymbolicLink() &&
+          sceneSourceSha256(scene).sha256 === latestRender.scene_sha256, '本机渲染场景源已变化 ' + shot);
+      }
+      requirePreview(buildShotContract(dir, shot).contract_sha256 === latestRender.contract_sha256,
+        '本机渲染镜头契约已变化 ' + shot);
       const file = Array.isArray(latestRender.files) && latestRender.files.length === 1
         ? latestRender.files[0]
         : null;
@@ -970,6 +984,14 @@ async function previewSegmentBody(dir, board, segment) {
         frame_count: expectedFrames,
         ...(typeof latestRender.rendered_at === 'string' ? { rendered_at: latestRender.rendered_at } : {}),
       });
+    } else if (migrated) {
+      const sources = mapped.filter(e => e.shot === shot);
+      requirePreview(sources.length, '缺少本段草稿 ' + shot);
+      const cut = sources[0];
+      requirePreview(sources.every(e => e.cut_sha256 === cut.cut_sha256), '映射入剪片段不唯一 ' + shot);
+      path = checkedFile(dir, cut.cut_file);
+      requirePreview(sha256File(path) === cut.cut_sha256, '映射入剪片段已变更 ' + shot);
+      drafts.push(...sources.map(e => e.order_id));
     } else {
       const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
       requirePreview(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
@@ -1008,6 +1030,7 @@ async function previewSegmentBody(dir, board, segment) {
     runFfmpegCommand('ffmpeg', ['-v','error','-n',...inputs,'-filter_complex',[...filters,concat].join(';'),
       '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',stagedVideo]);
     const preview = {type:'preview', card, segment, drafts,
+      ...(mapped.length ? {legacy_map_sha256:map.map_sha256} : {}),
       ...(renders.length ? { renders } : {}),
       video:basename(video), sha256:sha256File(stagedVideo),
       images:images.map((image, index) => {
