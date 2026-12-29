@@ -1030,8 +1030,8 @@ function segmentTemplates(segments, shots) {
   }
   return segments.map(({ids}) => {
     requireRoll(Array.isArray(ids) && ids.length, '分段缺少镜头', 'INVALID_SEGMENT');
-    // 新片尚未初始化时沿用视频条款。有契约时须核完每镜，不能遇到视频镜就短路。
-    const allLocal = shots != null && ids.map(id => {
+    // 须核完每镜，不能遇到视频镜就短路。
+    const allLocal = ids.map(id => {
       const mode = modes.get(id);
       requireRoll(mode === 'A' || mode === 'C', '镜头契约缺失或做法无效：' + id, 'INVALID_SEGMENT');
       return mode;
@@ -1040,8 +1040,18 @@ function segmentTemplates(segments, shots) {
   });
 }
 
+function rollShots(film, board) {
+  if (film) return contractShots(film);
+  requireRoll(Boolean(board), '缺少镜头契约', 'INVALID_SEGMENT');
+  const dir = dirname(resolve(board));
+  // 新片使用已定稿分镜导出的契约，已有片子禁止回退到分镜旧版。
+  const existing = lstatSync(join(dir, 'shots.json'), {throwIfNoEntry:false}) ||
+    existsSync(join(dir, 'film.json'));
+  return contractShots(existing ? dir : join(board, 'board'));
+}
+
 export function render(plan, parent, numbers = []) {
-  const shots = plan.shots ?? (plan.film ? contractShots(plan.film) : null);
+  const shots = plan.shots ?? rollShots(plan.film, plan.board);
   return renderPrepared({...plan, bodies:segmentTemplates(plan.segments, shots)}, parent, numbers);
 }
 
@@ -1505,9 +1515,7 @@ export function open(input, gh, options = {}) {
   requireRoll(typeof repo === 'string' && /^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo), '仓库名无效');
   const filmDir = plan.film ?? dirname(resolve(input.board));
   // 两条开单路径共用同一份契约快照，先校验所有段再访问 GitHub。
-  const hasContract = plan.film || lstatSync(join(filmDir, 'shots.json'), {throwIfNoEntry:false}) ||
-    existsSync(join(filmDir, 'film.json'));
-  plan.bodies = segmentTemplates(plan.segments, hasContract ? contractShots(filmDir) : null);
+  plan.bodies = segmentTemplates(plan.segments, rollShots(plan.film, input.board));
   if (!plan.command) {
     return withRollLock(filmDir, dir => {
       if (lstatSync(join(dir, ROLL_LEDGER_FILENAME), { throwIfNoEntry: false })) {
