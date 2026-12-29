@@ -790,10 +790,14 @@ function twoSegmentFixture(t) {
   return { ...base, input };
 }
 
+function trustedOpts(sourcePath, owner = 'syn-owner', extra = {}) {
+  return { source: sourcePath, owner, ...extra };
+}
+
 function makeStatefulMockGh(repo, hooks = {}) {
   const issues = [];
   const links = [];
-  const stats = { getRepo: 0, listIssues: 0, createIssue: 0, linkSubIssue: 0, patchIssue: 0 };
+  const stats = { getRepo: 0, listIssues: 0, listSubIssues: 0, createIssue: 0, linkSubIssue: 0, patchIssue: 0 };
   let nextNumber = 10;
 
   const gh = (path, data, mode) => {
@@ -805,6 +809,17 @@ function makeStatefulMockGh(repo, hooks = {}) {
       stats.listIssues += 1;
       if (hooks.onList) hooks.onList({ stats, issues });
       return [issues.map(item => ({ ...item }))];
+    }
+    if (/^repos\/[^/]+\/[^/]+\/issues\/\d+\/sub_issues\?/.test(path) && !data && mode === 'pages') {
+      stats.listSubIssues += 1;
+      const routePrefix = path.split('?')[0];
+      const attached = links
+        .filter(item => item.path === routePrefix)
+        .map(item => issues.find(issue => issue.id === item.sub_issue_id))
+        .filter(Boolean)
+        .map(item => ({ id: item.id, number: item.number, title: item.title }));
+      if (hooks.onListSubIssues) hooks.onListSubIssues({ path, stats, attached, links });
+      return [attached];
     }
     if (path === 'repos/' + repo + '/issues' && data && (!mode || mode === 'POST')) {
       stats.createIssue += 1;
@@ -875,14 +890,15 @@ test('SC1 保留独立开拍与原有标点，合成确认与开拍无间隔/半
     },
   ]);
   const payload = makeCommandInput(input, sourcePath, { text: rawCombined, message_id: 'syn-sc1-01' });
-  const checked = check(payload);
+  const opts = trustedOpts(sourcePath);
+  const checked = check(payload, opts);
   assert.equal(payload.text, rawCombined);
   assert.equal(checked.command?.kind, 'combined');
   assert.equal(checked.command?.message_id, 'syn-sc1-01');
 
   // 改写原话冒充独立口令必须拒绝
   assert.throws(
-    () => check({ ...payload, text: verb }),
+    () => check({ ...payload, text: verb }, opts),
     (err) => err.ruleCode === 'INVALID_ROLL_COMMAND' && /原件全文不符/.test(err.message),
   );
 });
@@ -965,29 +981,31 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
     baseRecord,
     { ...baseRecord, message_id: 'syn-sc3-btn', kind: 'button', text: '开拍' },
   ], 'src-ok.json');
+  const okOpts = trustedOpts(okSource);
   const okPayload = makeCommandInput(input, okSource, {
     text: '确认 开拍',
     message_id: 'syn-sc3-ok',
     target: validTarget,
   });
-  assert.equal(check(okPayload).command?.message_id, 'syn-sc3-ok');
+  assert.equal(check(okPayload, okOpts).command?.message_id, 'syn-sc3-ok');
   const btnPayload = makeCommandInput(input, okSource, {
     text: '开拍',
     message_id: 'syn-sc3-btn',
     target: validTarget,
   });
-  assert.equal(check(btnPayload).command?.kind, 'standalone');
+  assert.equal(check(btnPayload, okOpts).command?.kind, 'standalone');
   assert.deepEqual(snapshotTree(dir), [...before, ['src-ok.json', 'file', sha256File(okSource)]].sort((a, b) => a[0].localeCompare(b[0])));
 
-  // 2) 缺少原件 / 自填标志 -> 拒绝
+  // 2) 缺少原件 / 自填标志 / 缺少独立可信来源 -> 拒绝
   assert.throws(() => check({ ...input, text: '确认 开拍' }), /私有原件/);
   assert.throws(() => check({ ...input, text: '确认 开拍', command: { verified: true, isSelf: true } }), /消息号/);
+  assert.throws(() => check(okPayload), (err) => err.ruleCode === 'UNTRUSTED_ROLL_SOURCE');
 
   // 3) 来源不明（消息号不存在 / 原件路径为软链） -> 拒绝
-  assert.throws(() => check(makeCommandInput(input, okSource, { text: '确认 开拍', message_id: 'syn-missing', target: validTarget })), /找不到对应消息号/);
+  assert.throws(() => check(makeCommandInput(input, okSource, { text: '确认 开拍', message_id: 'syn-missing', target: validTarget }), okOpts), /找不到对应消息号/);
   const linkSource = join(dir, 'src-link.json');
   symlinkSync(okSource, linkSource);
-  assert.throws(() => check(makeCommandInput(input, linkSource, { text: '确认 开拍', message_id: 'syn-sc3-ok', target: validTarget })), { ruleCode: 'INVALID_ASSET' });
+  assert.throws(() => check(makeCommandInput(input, linkSource, { text: '确认 开拍', message_id: 'syn-sc3-ok', target: validTarget }), trustedOpts(linkSource)), { ruleCode: 'INVALID_ASSET' });
 
   // 4) 非本人（sender 不符 / role 非 user / 非私聊） -> 拒绝
   const badActorSource = makePrivateSource(dir, [
@@ -996,7 +1014,7 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
     { ...baseRecord, message_id: 'm-public', private: false },
   ], 'src-actor.json');
   for (const id of ['m-other-sender', 'm-assistant', 'm-public']) {
-    assert.throws(() => open(makeCommandInput(input, badActorSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail));
+    assert.throws(() => open(makeCommandInput(input, badActorSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail, trustedOpts(badActorSource)));
   }
 
   // 5) 已撤回（字段标记 & 独立撤回事件，撤回优先） -> 拒绝
@@ -1008,7 +1026,7 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
   ], 'src-retract.json');
   for (const id of ['m-ret-flag', 'm-ret-status', 'm-ret-evt']) {
     assert.throws(
-      () => open(makeCommandInput(input, retractSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail),
+      () => open(makeCommandInput(input, retractSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail, trustedOpts(retractSource)),
       (err) => err.ruleCode === 'ROLL_RETRACTED',
     );
   }
@@ -1024,12 +1042,13 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
     { ...baseRecord, message_id: 'm-quote-flag', quoted: true, text: '确认 开拍' },
     { ...baseRecord, message_id: 'm-forward-flag', forwarded: true, text: '确认 开拍' },
   ], 'src-kind.json');
-  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: 'm-mismatch', target: validTarget })), /原件全文不符/);
-  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: 'm-btn-combo', target: validTarget })), /按钮输入仅允许/);
-  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认', message_id: 'm-confirm-only', target: validTarget })), /仅明确的开拍指令可开单/);
-  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '开拍', message_id: 'm-timer', target: validTarget })), /来源类型无效/);
+  const badKindOpts = trustedOpts(badKindSource);
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: 'm-mismatch', target: validTarget }), badKindOpts), /原件全文不符/);
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: 'm-btn-combo', target: validTarget }), badKindOpts), /按钮输入仅允许/);
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '确认', message_id: 'm-confirm-only', target: validTarget }), badKindOpts), /仅明确的开拍指令可开单/);
+  assert.throws(() => check(makeCommandInput(input, badKindSource, { text: '开拍', message_id: 'm-timer', target: validTarget }), badKindOpts), /来源类型无效/);
   for (const id of ['m-reconcile', 'm-wake-flag', 'm-quote-flag', 'm-forward-flag']) {
-    assert.throws(() => open(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail));
+    assert.throws(() => open(makeCommandInput(input, badKindSource, { text: '确认 开拍', message_id: id, target: validTarget }), assert.fail, badKindOpts));
   }
 
   // 7) 同消息换版（v1 -> v2）与跨片（换 code） -> 拒绝
@@ -1045,7 +1064,7 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
       text: '确认 开拍',
       message_id: 'syn-sc3-ok',
       target: { ...validTarget, revision: 'v2', content_sha256: boardContentDigest(v2Board) },
-    }), assert.fail),
+    }), assert.fail, okOpts),
     /目标绑定与私有原件记录不符|跨版复用/,
   );
   assert.throws(
@@ -1053,7 +1072,7 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
       text: '确认 开拍',
       message_id: 'syn-sc3-ok',
       target: validTarget,
-    }), assert.fail),
+    }), assert.fail, okOpts),
     /目标版本与当前版本不符|跨版复用/,
   );
   assert.throws(
@@ -1061,15 +1080,15 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
       text: '确认 开拍',
       message_id: 'syn-sc3-ok',
       target: validTarget,
-    }), assert.fail),
+    }), assert.fail, okOpts),
     /片子代号与当前片子不符|跨片复用/,
   );
 
   // 8) 篡改已采纳修订文件（追认未确认改动） -> 拒绝
   writeFileSync(join(dir, revFileRel), JSON.stringify({ note: '未经确认的额外改动' }), 'utf8');
-  assert.throws(() => open(okPayload, assert.fail), /已采纳修订已变更/);
+  assert.throws(() => open(okPayload, assert.fail, okOpts), /已采纳修订已变更/);
   writeFileSync(join(dir, revFileRel), JSON.stringify({ note: '已采纳修订' }), 'utf8');
-  assert.equal(check(okPayload).command?.message_id, 'syn-sc3-ok');
+  assert.equal(check(okPayload, okOpts).command?.message_id, 'syn-sc3-ok');
 
   // 9) 同版换掉已确认内容（目录名仍为 v1，但内容重新定稿） -> 拒绝
   rmSync(input.board, { recursive: true, force: true });
@@ -1090,7 +1109,7 @@ test('SC3 组合指令核对本人私有原件、消息号与目标版本，拒�
   });
   run('approve', input.board, { approved: true, record: '替换后的同版v1', version: 1 });
   assert.notEqual(boardContentDigest(input.board), digest);
-  assert.throws(() => open(okPayload, assert.fail), /同版已确认内容已变更/);
+  assert.throws(() => open(okPayload, assert.fail, okOpts), /同版已确认内容已变更/);
 });
 
 test('SC4a 缺资料受阻不写入不消耗原指令，补齐后同消息接续；重复投递先核实回执且零写入，换消息或去原件不得重开同版', { skip: noVideo }, (t) => {
@@ -1119,38 +1138,41 @@ test('SC4a 缺资料受阻不写入不消耗原指令，补齐后同消息接续
       target,
     },
   ]);
+  const opts = trustedOpts(sourcePath);
 
   // 1) 缺资料（props 未定稿）：进入材料核对报缺项，零写入、零 gh 调用、不消耗原指令
   writeFileSync(join(input.props, 'manifest.json'), JSON.stringify({ kind: '道具', phase: '候选', labels: [], images: [] }), 'utf8');
   const blockedPayload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-sc4-m1', target });
   const beforeBlocked = snapshotTree(dir);
   const mock = makeStatefulMockGh(input.repo);
-  assert.throws(() => check(blockedPayload), /缺少或无效：.*道具和场景图/);
-  assert.throws(() => open(blockedPayload, mock.gh), /缺少或无效：.*道具和场景图/);
+  assert.throws(() => check(blockedPayload, opts), /缺少或无效：.*道具和场景图/);
+  assert.throws(() => open(blockedPayload, mock.gh, opts), /缺少或无效：.*道具和场景图/);
   assert.deepEqual(snapshotTree(dir), beforeBlocked);
   assert.equal(mock.stats.getRepo + mock.stats.listIssues + mock.stats.createIssue + mock.stats.linkSubIssue + mock.stats.patchIssue, 0);
 
   // 2) 补齐资料后用同一消息接续：只建 1 总单 + 2 子单
   manifest('道具');
-  const first = open(blockedPayload, mock.gh);
+  const first = open(blockedPayload, mock.gh, opts);
   assert.equal(first.message, '批准执行 demo/film#10');
   assert.deepEqual(first.children, [11, 12]);
   assert.equal(mock.stats.createIssue, 3);
   assert.equal(mock.stats.linkSubIssue, 2);
   assert.equal(mock.stats.patchIssue, 1);
 
-  // 3) 重复投递同一消息：先核实远端回执（listIssues +1），零写入并返回同一组单号
+  // 3) 重复投递同一消息：先核实远端回执（listIssues +1 且核实 sub_issues），零写入并返回同一组单号
   const listBeforeRedelivery = mock.stats.listIssues;
-  const second = open(blockedPayload, mock.gh);
+  const subListBefore = mock.stats.listSubIssues;
+  const second = open(blockedPayload, mock.gh, opts);
   assert.deepEqual(second, first);
   assert.equal(mock.stats.listIssues, listBeforeRedelivery + 1);
+  assert.equal(mock.stats.listSubIssues, subListBefore + 1);
   assert.equal(mock.stats.createIssue, 3);
   assert.equal(mock.stats.linkSubIssue, 2);
   assert.equal(mock.stats.patchIssue, 1);
 
   // 4) 换消息也不得重开同版（零写入）
   const otherMsgPayload = makeCommandInput(input, sourcePath, { text: '确认开拍', message_id: 'syn-sc4-m2', target });
-  assert.throws(() => open(otherMsgPayload, mock.gh), (err) => err.ruleCode === 'DUPLICATE_ROLL');
+  assert.throws(() => open(otherMsgPayload, mock.gh, opts), (err) => err.ruleCode === 'DUPLICATE_ROLL');
   assert.equal(mock.stats.createIssue, 3);
 
   // 5) 去掉原件用独立「开拍」也不得重开同版（零写入）
@@ -1159,7 +1181,7 @@ test('SC4a 缺资料受阻不写入不消耗原指令，补齐后同消息接续
 
   // 6) 已有回执与远端不一致时停手（不盲目新建）
   const brokenMock = makeStatefulMockGh(input.repo);
-  assert.throws(() => open(blockedPayload, brokenMock.gh), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
+  assert.throws(() => open(blockedPayload, brokenMock.gh, opts), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
   assert.equal(brokenMock.stats.createIssue, 0);
 });
 
@@ -1181,6 +1203,7 @@ test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目
         target,
       },
     ]);
+    const opts = trustedOpts(sourcePath);
     const payload = makeCommandInput(input, sourcePath, { text: '确认开拍', message_id: 'syn-sc4b-drop', target });
     let droppedOnce = false;
     const mock = makeStatefulMockGh(input.repo, {
@@ -1191,11 +1214,11 @@ test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目
         }
       },
     });
-    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
     assert.equal(mock.issues.length, 3);
 
     // 同消息重试：核对远端找到已建第 2 段子单，补挂载并切换 [总]，不新建第 4 张单
-    const recovered = open(payload, mock.gh);
+    const recovered = open(payload, mock.gh, opts);
     assert.equal(recovered.message, '批准执行 demo/film#10');
     assert.deepEqual(recovered.children, [11, 12]);
     assert.equal(mock.stats.createIssue, 3);
@@ -1220,6 +1243,7 @@ test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目
         target,
       },
     ]);
+    const opts = trustedOpts(sourcePath);
     const payload = makeCommandInput(input, sourcePath, { text: '确认　开拍', message_id: 'syn-sc4b-patch', target });
     let failedPatch = false;
     const mock = makeStatefulMockGh(input.repo, {
@@ -1230,8 +1254,8 @@ test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目
         }
       },
     });
-    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_FINALIZE_FAILED');
-    const recovered = open(payload, mock.gh);
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_FINALIZE_FAILED');
+    const recovered = open(payload, mock.gh, opts);
     assert.equal(recovered.message, '批准执行 demo/film#10');
     assert.deepEqual(recovered.children, [11, 12]);
     assert.equal(mock.stats.createIssue, 3);
@@ -1256,6 +1280,7 @@ test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目
         target,
       },
     ]);
+    const opts = trustedOpts(sourcePath);
     const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-sc4b-uncertain', target });
     let failedOnce = false;
     const mock = makeStatefulMockGh(input.repo, {
@@ -1266,12 +1291,12 @@ test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目
         }
       },
     });
-    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
     assert.equal(mock.stats.createIssue, 1);
     assert.equal(mock.issues.length, 0);
 
     // 再次重试：核实远端仍无对应绑定单据 -> 结果不明不盲重试，createIssue 维持 1（零新写入）
-    assert.throws(() => open(payload, mock.gh), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_WRITE_UNCERTAIN');
     assert.equal(mock.stats.createIssue, 1);
     assert.equal(mock.issues.length, 0);
 
@@ -1279,7 +1304,7 @@ test('SC4b 中断再试只得一组总子单，写入结果不明时拒绝盲目
     const failingListMock = makeStatefulMockGh(input.repo, {
       onList: () => { throw new Error('simulated gh list network error'); },
     });
-    assert.throws(() => open(payload, failingListMock.gh), (err) => err.ruleCode === 'ROLL_REMOTE_UNVERIFIED');
+    assert.throws(() => open(payload, failingListMock.gh, opts), (err) => err.ruleCode === 'ROLL_REMOTE_UNVERIFIED');
     assert.equal(failingListMock.stats.createIssue, 0);
   }
 });
@@ -1328,6 +1353,16 @@ if (path === 'repos/demo/film' && !data) {
 }
 const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 if (isPages && !data) {
+  if (/\\/sub_issues\\?/.test(path)) {
+    const routePrefix = path.split('?')[0];
+    const attached = state.links
+      .filter(l => l.path === routePrefix)
+      .map(l => state.issues.find(i => i.id === l.sub_issue_id))
+      .filter(Boolean)
+      .map(i => ({ id: i.id, number: i.number, title: i.title }));
+    process.stdout.write(JSON.stringify([attached]));
+    process.exit(0);
+  }
   process.stdout.write(JSON.stringify([state.issues]));
   process.exit(0);
 }
@@ -1361,7 +1396,7 @@ process.exit(2);
 
   const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH || ''}` };
   const runProc = () => new Promise((resolveProc) => {
-    const child = spawn(process.execPath, [ROLL_CLI, 'open', inputFile], { env });
+    const child = spawn(process.execPath, [ROLL_CLI, 'open', inputFile, '--source', sourcePath, '--owner', 'syn-owner'], { env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', d => { stdout += d; });
@@ -1408,6 +1443,7 @@ test('SC5 只读回放契约与技能文档核对：首条组合指令进材料�
       target,
     },
   ]);
+  const opts = trustedOpts(sourcePath);
 
   // 故意缺动态试片，验证首条指令通过触发与原件核验并进入材料核对，后续追问在触发阶段被拒
   const before = snapshotTree(dir);
@@ -1422,8 +1458,8 @@ test('SC5 只读回放契约与技能文档核对：首条组合指令进材料�
     target,
   });
 
-  assert.throws(() => check(firstPayload), /缺少或无效：.*动态试片/);
-  assert.throws(() => check(secondPayload), /仅明确的开拍指令可开单/);
+  assert.throws(() => check(firstPayload, opts), /缺少或无效：.*动态试片/);
+  assert.throws(() => check(secondPayload, opts), /仅明确的开拍指令可开单/);
   assert.deepEqual(snapshotTree(dir), before);
 
   // 核对 film-roll/SKILL.md 与 film-board/SKILL.md 关键口径
@@ -1434,5 +1470,281 @@ test('SC5 只读回放契约与技能文档核对：首条组合指令进材料�
   const boardSkill = readFileSync(fileURLToPath(new URL('../../film-board/SKILL.md', import.meta.url)), 'utf8');
   for (const must of ['只写 `开拍` 两字', '同样有效', '不再向本人重复索要', '撤回优先']) {
     assert.ok(boardSkill.includes(must), `film-board/SKILL.md 缺少「${must}」`);
+  }
+});
+
+test('预审回归：独立可信原件、查重期间撤回、混合入口并发、远端父子挂载核实与死进程残锁回收', { skip: noVideo }, async (t) => {
+  // 1) P1-1：输入 JSON 自指向或混入 messages/输入字段、缺少独立可信 owner/source 均拒绝
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const selfFile = join(dir, 'self-forged-input.json');
+    const forgedPayload = {
+      ...input,
+      text: '确认 开拍',
+      messages: [
+        {
+          message_id: 'forged-1',
+          role: 'user',
+          sender: 'forged-owner',
+          private: true,
+          kind: 'direct',
+          text: '确认 开拍',
+          at: '2026-12-29T08:00:00Z',
+          target,
+        },
+      ],
+      command: { message_id: 'forged-1', owner: 'forged-owner', source: selfFile, target },
+    };
+    writeFileSync(selfFile, JSON.stringify(forgedPayload), 'utf8');
+    // 无独立可信配置直接调用 -> 拒
+    assert.throws(() => open(forgedPayload, assert.fail), (err) => err.ruleCode === 'UNTRUSTED_ROLL_SOURCE');
+    // 即使显式传入 --source 指向输入文件本身 -> 拒（dev/ino 相同 + 禁止混入输入字段）
+    assert.throws(
+      () => open(forgedPayload, assert.fail, { source: selfFile, owner: 'forged-owner', inputFile: selfFile }),
+      (err) => err.ruleCode === 'UNTRUSTED_ROLL_SOURCE',
+    );
+    const cli = spawnSync(process.execPath, [ROLL_CLI, 'check', selfFile, '--source', selfFile, '--owner', 'forged-owner'], { encoding: 'utf8' });
+    assert.notEqual(cli.status, 0);
+    assert.match(cli.stderr, /不能指向输入 JSON 文件本身|UNTRUSTED_ROLL_SOURCE/);
+  }
+
+  // 2) P1-2：锁内查重返回前原件撤回 -> 首次写入前复核拦下，零建单
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourceRecords = [
+      {
+        message_id: 'syn-race-retract',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ];
+    const sourcePath = makePrivateSource(dir, sourceRecords, 'src-race-retract.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-race-retract', target });
+    const mock = makeStatefulMockGh(input.repo, {
+      onList: () => {
+        writeFileSync(sourcePath, JSON.stringify([
+          ...sourceRecords,
+          { type: 'retract', target_message_id: 'syn-race-retract', at: '2026-12-29T08:01:00Z' },
+        ]), 'utf8');
+      },
+    });
+    assert.throws(
+      () => open(payload, mock.gh, trustedOpts(sourcePath)),
+      (err) => err.ruleCode === 'ROLL_RETRACTED',
+    );
+    assert.equal(mock.stats.createIssue, 0);
+    assert.equal(mock.issues.length, 0);
+  }
+
+  // 3) P1-3：混合入口并发（无原件独立「开拍」与组合「确认 开拍」同时跑）只建一组总子单
+  {
+    const { input, dir } = twoSegmentFixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-mixed-1',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ], 'src-mixed.json');
+    const comboFile = join(dir, 'mixed-combo.json');
+    const legacyFile = join(dir, 'mixed-legacy.json');
+    writeFileSync(comboFile, JSON.stringify(makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-mixed-1', target })), 'utf8');
+    writeFileSync(legacyFile, JSON.stringify({ ...input, text: '开拍' }), 'utf8');
+
+    const fakeBin = join(dir, '.mixed-bin');
+    const stateFile = join(dir, '.mixed-gh-state.json');
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(stateFile, JSON.stringify({ nextNumber: 10, issues: [], links: [] }), 'utf8');
+    const fakeGh = join(fakeBin, 'gh');
+    writeFileSync(fakeGh, `#!/usr/bin/env node
+const fs = require('node:fs');
+const stateFile = ${JSON.stringify(stateFile)};
+const args = process.argv.slice(2);
+const path = args[1];
+const xIdx = args.indexOf('-X');
+const method = xIdx !== -1 ? args[xIdx + 1] : null;
+const isPages = args.includes('--paginate');
+const stdin = args.includes('--input') ? fs.readFileSync(0, 'utf8') : '';
+const data = stdin ? JSON.parse(stdin) : null;
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+if (path === 'repos/demo/film' && !data) {
+  process.stdout.write(JSON.stringify({ private: true, full_name: 'demo/film' }));
+  process.exit(0);
+}
+const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+if (isPages && !data) {
+  Atomics.wait(sleepBuf, 0, 0, 50);
+  if (/\\/sub_issues\\?/.test(path)) {
+    const routePrefix = path.split('?')[0];
+    const attached = state.links.filter(l => l.path === routePrefix)
+      .map(l => state.issues.find(i => i.id === l.sub_issue_id)).filter(Boolean);
+    process.stdout.write(JSON.stringify([attached]));
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify([state.issues]));
+  process.exit(0);
+}
+Atomics.wait(sleepBuf, 0, 0, 40);
+if (path === 'repos/demo/film/issues' && (!method || method === 'POST')) {
+  const number = state.nextNumber++;
+  const issue = { number, id: number * 100, title: data.title, body: data.body };
+  state.issues.push(issue);
+  fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
+  process.stdout.write(JSON.stringify({ number: issue.number, id: issue.id }));
+  process.exit(0);
+}
+if (path.endsWith('/sub_issues')) {
+  state.links.push({ path, sub_issue_id: data.sub_issue_id });
+  fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
+  process.stdout.write(JSON.stringify({ ok: true }));
+  process.exit(0);
+}
+if (method === 'PATCH') {
+  const num = Number(path.split('/').at(-1));
+  const found = state.issues.find(i => i.number === num);
+  if (found) { found.title = data.title; found.body = data.body; }
+  fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
+  process.stdout.write(JSON.stringify({ number: num }));
+  process.exit(0);
+}
+process.exit(2);
+`, 'utf8');
+    chmodSync(fakeGh, 0o755);
+    const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH || ''}` };
+    const runCmd = (cliArgs) => new Promise((done) => {
+      const child = spawn(process.execPath, [ROLL_CLI, ...cliArgs], { env });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', d => { stdout += d; });
+      child.stderr.on('data', d => { stderr += d; });
+      child.on('close', code => done({ code, stdout, stderr }));
+    });
+    const [rLegacy, rCombo] = await Promise.all([
+      runCmd(['open', legacyFile]),
+      runCmd(['open', comboFile, '--source', sourcePath, '--owner', 'syn-owner']),
+    ]);
+    const okCount = [rLegacy, rCombo].filter(r => r.code === 0).length;
+    assert.equal(okCount, 1, `混合入口并发只能有一个成功，实际 legacy=${rLegacy.code} combo=${rCombo.code}`);
+    const finalState = JSON.parse(readFileSync(stateFile, 'utf8'));
+    assert.equal(finalState.issues.length, 3, '混合入口并发只能创建 1 总 + 2 子共 3 张单');
+  }
+
+  // 4) P1-4：挂载报 "Already a sub-issue of another parent" 不得假装成功；已完成回执若远端掉挂载或改子单正文/标题必须拒绝
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-link-check',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ], 'src-link-check.json');
+    const opts = trustedOpts(sourcePath);
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-link-check', target });
+    let rejectLink = true;
+    const mock = makeStatefulMockGh(input.repo, {
+      onLink: () => {
+        if (rejectLink) throw new Error('Already a sub-issue of another parent');
+      },
+    });
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_LINK_FAILED');
+    assert.equal(mock.links.length, 0);
+    assert.equal(mock.stats.patchIssue, 0);
+
+    // 放行挂载后重试完成
+    rejectLink = false;
+    const okOut = open(payload, mock.gh, opts);
+    assert.equal(okOut.message, '批准执行 demo/film#10');
+    assert.equal(mock.links.length, 1);
+
+    // 篡改远端：移除父子挂载 -> 重投必须拒绝
+    const savedLinks = mock.links.splice(0);
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
+    mock.links.push(...savedLinks);
+
+    // 篡改远端：改子单标题 -> 重投必须拒绝
+    const origChildTitle = mock.issues[1].title;
+    mock.issues[1].title = '[子1/1] 被改标题';
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
+    mock.issues[1].title = origChildTitle;
+
+    // 篡改远端：清除子单绑定标签 -> 重投必须拒绝
+    const origChildBody = mock.issues[1].body;
+    mock.issues[1].body = 'tampered body without binding';
+    assert.throws(() => open(payload, mock.gh, opts), (err) => err.ruleCode === 'ROLL_RECEIPT_MISMATCH');
+    mock.issues[1].body = origChildBody;
+
+    // 恢复一致后重投正常幂等返回
+    assert.deepEqual(open(payload, mock.gh, opts), okOut);
+  }
+
+  // 5) P2-5：持锁子进程在远端读取阶段异常退出（finally 未运行）遗留锁目录 -> 后续重试安全回收残锁并完成开单
+  {
+    const { input, dir } = fixture(t);
+    const digest = boardContentDigest(input.board);
+    const target = { code: input.code, revision: 'v1', content_sha256: digest };
+    const sourcePath = makePrivateSource(dir, [
+      {
+        message_id: 'syn-stale-lock',
+        role: 'user',
+        sender: 'syn-owner',
+        private: true,
+        kind: 'direct',
+        text: '确认 开拍',
+        at: '2026-12-29T08:00:00Z',
+        target,
+      },
+    ], 'src-stale.json');
+    const payload = makeCommandInput(input, sourcePath, { text: '确认 开拍', message_id: 'syn-stale-lock', target });
+    const inputFile = join(dir, 'stale-input.json');
+    writeFileSync(inputFile, JSON.stringify(payload), 'utf8');
+
+    const killBin = join(dir, '.kill-bin');
+    mkdirSync(killBin, { recursive: true });
+    const killGh = join(killBin, 'gh');
+    // 模拟在首次远端读取时向父进程（即持锁的 roll.mjs）发 SIGKILL，令 finally 不执行
+    writeFileSync(killGh, `#!/usr/bin/env node
+try { process.kill(process.ppid, 'SIGKILL'); } catch {}
+process.exit(1);
+`, 'utf8');
+    chmodSync(killGh, 0o755);
+
+    const killed = spawnSync(
+      process.execPath,
+      [ROLL_CLI, 'open', inputFile, '--source', sourcePath, '--owner', 'syn-owner'],
+      { env: { ...process.env, PATH: `${killBin}:${process.env.PATH || ''}` }, encoding: 'utf8' },
+    );
+    assert.notEqual(killed.status, 0);
+    assert.equal(fs.existsSync(join(dir, '.roll-ledger.lock')), true, 'SIGKILL 后应遗留残锁目录');
+
+    // 紧接着重试：识别持锁 PID 已死并安全回收残锁，完成开单且无残锁遗留
+    const mock = makeStatefulMockGh(input.repo);
+    const recovered = open(payload, mock.gh, trustedOpts(sourcePath));
+    assert.equal(recovered.message, '批准执行 demo/film#10');
+    assert.deepEqual(recovered.children, [11]);
+    assert.equal(fs.existsSync(join(dir, '.roll-ledger.lock')), false, '回收并完成后不应遗留锁目录');
   }
 });

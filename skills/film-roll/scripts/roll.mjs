@@ -8,12 +8,26 @@ import {
   sha256Json,
 } from '../../video-studio/scripts/lib/film.mjs';
 import { checkedDirectory, checkedFile } from '../../video-studio/scripts/lib/assets.mjs';
-import { VsError } from '../../video-studio/scripts/lib/paths.mjs';
+import { VsError, loadLocalValues, parseCliArgs } from '../../video-studio/scripts/lib/paths.mjs';
 
 function requireRoll(ok, message, ruleCode = 'INVALID_ROLL') {
   if (!ok) throw new VsError(2, ruleCode, message);
 }
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { hostname } from 'node:os';
 import { join, basename, dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { run } from '../../film-board/scripts/lib/flow.mjs';
@@ -36,8 +50,11 @@ const CONTROL_CHAR_RE = /[\0\r\n]/;
 const ALLOWED_COMMAND_KINDS = new Set(['direct', 'button']);
 const RETRACTION_TYPES = new Set(['retract', 'revoke', 'delete', 'cancel']);
 const ACTIVE_STATUSES = new Set(['active', 'sent']);
+const FORBIDDEN_SOURCE_ENVELOPE_KEYS = ['repo', 'board', 'character', 'props', 'scene', 'spec', 'command'];
 const ROLL_LEDGER_FILENAME = 'roll-ledger.jsonl';
 const ROLL_LOCK_DIRNAME = '.roll-ledger.lock';
+const ROLL_LOCK_OWNER_FILE = 'owner.json';
+const ROLL_LOCK_EMPTY_GRACE_MS = 2000;
 const ROLL_LOCK_RETRIES = 100;
 const ROLL_LOCK_WAIT_MS = 50;
 const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
@@ -70,10 +87,49 @@ function isValidTimestamp(value) {
     (Number.isSafeInteger(value) && value > 0);
 }
 
-function readPrivateSource(sourcePath) {
+function sameFileIdentity(pathA, pathB) {
+  const a = lstatSync(pathA, { bigint: true });
+  const b = lstatSync(pathB, { bigint: true });
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function resolveTrustedOrigin(options = {}) {
+  const opts = isPlainObject(options) ? options : {};
+  const env = isPlainObject(opts.env) ? opts.env : process.env;
+  let local = null;
+  const getLocal = () => {
+    if (local === null) {
+      try {
+        local = loadLocalValues({ env, configPath: opts.configPath, required: false });
+      } catch {
+        local = {};
+      }
+    }
+    return local;
+  };
+  const pickString = (...candidates) => {
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
+    }
+    return null;
+  };
+  const trustedOwner = pickString(opts.owner, env.FILM_ROLL_OWNER, getLocal()?.video?.owner);
+  const trustedSource = pickString(opts.source, env.FILM_ROLL_SOURCE, getLocal()?.paths?.roll_private_source);
+  const inputFile = pickString(opts.inputFile);
+  return { trustedOwner, trustedSource, inputFile };
+}
+
+function readPrivateSource(sourcePath, { inputFile = null } = {}) {
   const cleanPath = requireNonEmptyLine(sourcePath, '缺少有效的私有原件来源路径', 'INVALID_ROLL_SOURCE');
   const absPath = resolve(cleanPath);
   const safePath = checkedFile(dirname(absPath), basename(absPath));
+  if (inputFile) {
+    const absInput = resolve(inputFile);
+    if (lstatSync(absInput, { throwIfNoEntry: false })) {
+      requireRoll(!sameFileIdentity(safePath, absInput),
+        '私有原件来源不能指向输入 JSON 文件本身，禁止自填证明', 'UNTRUSTED_ROLL_SOURCE');
+    }
+  }
   const raw = readFileSync(safePath, 'utf8');
   const trimmed = raw.trim();
   requireRoll(trimmed.length > 0, '私有原件来源为空', 'INVALID_ROLL_SOURCE');
@@ -89,6 +145,10 @@ function readPrivateSource(sourcePath) {
     if (Array.isArray(parsed)) {
       records = parsed;
     } else if (isPlainObject(parsed) && Array.isArray(parsed.messages)) {
+      for (const forbidden of FORBIDDEN_SOURCE_ENVELOPE_KEYS) {
+        requireRoll(!Object.prototype.hasOwnProperty.call(parsed, forbidden),
+          `私有原件来源不得包含开拍输入字段（${forbidden}），禁止自填证明`, 'UNTRUSTED_ROLL_SOURCE');
+      }
       records = parsed.messages;
       if (parsed.retractions !== undefined) {
         requireRoll(Array.isArray(parsed.retractions), '私有原件撤回列表格式无效', 'INVALID_ROLL_SOURCE');
@@ -165,15 +225,32 @@ function validateTargetBinding(target, label) {
   return { code, revision, content_sha256: target.content_sha256, ...(adopted_revision ? { adopted_revision } : {}) };
 }
 
-function verifyRollCommand(input, triggerKind) {
+function verifyRollCommand(input, triggerKind, options = {}) {
   if (triggerKind === 'standalone' && input.command === undefined) {
     return null;
   }
   requireRoll(isPlainObject(input.command), '新增组合开拍指令必须提供可核验的本人私有原件与目标版本绑定', 'INVALID_ROLL_COMMAND');
   const { command } = input;
   const messageId = requireNonEmptyLine(command.message_id, '缺少原消息号', 'INVALID_ROLL_COMMAND');
-  const owner = requireNonEmptyLine(command.owner, '缺少本人标识', 'INVALID_ROLL_COMMAND');
-  const source = readPrivateSource(command.source);
+  const { trustedOwner, trustedSource, inputFile } = resolveTrustedOrigin(options);
+  requireRoll(
+    Boolean(trustedOwner) && Boolean(trustedSource),
+    '缺少独立可信的本人标识与私有原件来源（须通过 --owner/--source、环境变量或本机配置提供），禁止仅凭输入 JSON 自填证明',
+    'UNTRUSTED_ROLL_SOURCE',
+  );
+  const owner = requireNonEmptyLine(trustedOwner, '缺少有效的本人标识', 'UNTRUSTED_ROLL_SOURCE');
+  if (command.owner !== undefined) {
+    const claimedOwner = requireNonEmptyLine(command.owner, '输入中的本人标识无效', 'INVALID_ROLL_COMMAND');
+    requireRoll(claimedOwner === owner, '输入中的本人标识与独立可信配置不符', 'UNTRUSTED_ROLL_SOURCE');
+  }
+  const source = readPrivateSource(trustedSource, { inputFile });
+  if (command.source !== undefined) {
+    const claimedPath = requireNonEmptyLine(command.source, '输入中的原件路径无效', 'INVALID_ROLL_SOURCE');
+    const claimedAbs = resolve(claimedPath);
+    const claimedSafe = checkedFile(dirname(claimedAbs), basename(claimedAbs));
+    requireRoll(sameFileIdentity(claimedSafe, source.absPath),
+      '输入中的原件路径与独立可信来源不一致', 'UNTRUSTED_ROLL_SOURCE');
+  }
   requireRoll(!source.conflicts.has(messageId), '私有原件中存在冲突的重复消息号，拒绝复用', 'INVALID_ROLL_COMMAND');
   requireRoll(!source.retractedIds.has(messageId), '原开拍指令已撤回，撤回优先，拒绝执行', 'ROLL_RETRACTED');
   const original = source.byId.get(messageId);
@@ -270,17 +347,91 @@ function sleepSync(ms) {
   Atomics.wait(LOCK_SLEEP_BUF, 0, 0, ms);
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ESRCH';
+  }
+}
+
+function readLockOwner(lockPath) {
+  const ownerPath = join(lockPath, ROLL_LOCK_OWNER_FILE);
+  try {
+    const parsed = JSON.parse(readFileSync(ownerPath, 'utf8'));
+    if (isPlainObject(parsed) && Number.isInteger(parsed.pid) && typeof parsed.token === 'string' && typeof parsed.host === 'string') {
+      return { state: 'valid', owner: parsed };
+    }
+    return { state: 'invalid', owner: null };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { state: 'absent', owner: null };
+    return { state: 'invalid', owner: null };
+  }
+}
+
+function tryReclaimStaleLock(dir, lockPath) {
+  const lockStat = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!lockStat || lockStat.isSymbolicLink() || !lockStat.isDirectory()) return false;
+  const info = readLockOwner(lockPath);
+  const ageMs = Date.now() - lockStat.mtimeMs;
+  if (info.state === 'valid') {
+    if (info.owner.host !== hostname() || isPidAlive(info.owner.pid)) return false;
+    const reclaimPath = join(dir, `${ROLL_LOCK_DIRNAME}.reclaim-${randomUUID()}`);
+    try {
+      renameSync(lockPath, reclaimPath);
+    } catch {
+      return false;
+    }
+    const movedInfo = readLockOwner(reclaimPath);
+    if (movedInfo.state === 'valid' && movedInfo.owner.token === info.owner.token && !isPidAlive(movedInfo.owner.pid)) {
+      rmSync(reclaimPath, { recursive: true, force: true });
+      return true;
+    }
+    try { renameSync(reclaimPath, lockPath); } catch {}
+    return false;
+  }
+  if (ageMs < ROLL_LOCK_EMPTY_GRACE_MS) return false;
+  const reclaimPath = join(dir, `${ROLL_LOCK_DIRNAME}.reclaim-${randomUUID()}`);
+  try {
+    renameSync(lockPath, reclaimPath);
+  } catch {
+    return false;
+  }
+  const movedInfo = readLockOwner(reclaimPath);
+  if (movedInfo.state === 'valid' && movedInfo.owner.host === hostname() && isPidAlive(movedInfo.owner.pid)) {
+    try { renameSync(reclaimPath, lockPath); } catch {}
+    return false;
+  }
+  rmSync(reclaimPath, { recursive: true, force: true });
+  return true;
+}
+
 function withRollLock(filmDir, fn) {
   const dir = checkedDirectory(filmDir);
   const lockPath = join(dir, ROLL_LOCK_DIRNAME);
+  const ownerPath = join(lockPath, ROLL_LOCK_OWNER_FILE);
+  const token = randomUUID();
   let acquired = false;
   for (let attempt = 0; attempt < ROLL_LOCK_RETRIES; attempt += 1) {
     try {
       mkdirSync(lockPath, { mode: 0o700 });
+      try {
+        writeFileSync(
+          ownerPath,
+          JSON.stringify({ pid: process.pid, token, host: hostname(), acquired_at: Date.now() }),
+          { flag: 'wx', mode: 0o600 },
+        );
+      } catch (writeErr) {
+        try { rmdirSync(lockPath); } catch {}
+        throw writeErr;
+      }
       acquired = true;
       break;
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
+      if (tryReclaimStaleLock(dir, lockPath)) continue;
       sleepSync(ROLL_LOCK_WAIT_MS);
     }
   }
@@ -288,7 +439,11 @@ function withRollLock(filmDir, fn) {
   try {
     return fn(dir);
   } finally {
-    rmdirSync(lockPath);
+    const current = readLockOwner(lockPath);
+    if (current.state === 'valid' && current.owner.token === token) {
+      try { unlinkSync(ownerPath); } catch {}
+      try { rmdirSync(lockPath); } catch {}
+    }
   }
 }
 
@@ -426,9 +581,21 @@ function findIssuesByBinding(issues, tag) {
   return issues.filter(issue => !issue.pull_request && typeof issue.body === 'string' && issue.body.includes(tag));
 }
 
-function isAlreadyLinkedError(err) {
-  const msg = String(err?.message ?? err ?? '');
-  return /already\b.*sub[-_ ]?issue|duplicate.*sub[-_ ]?issue|已挂载/i.test(msg);
+function fetchParentSubIssues(gh, route) {
+  try {
+    const pages = gh(route + '/sub_issues?per_page=100', undefined, 'pages');
+    requireRoll(Array.isArray(pages), '远端挂载列表格式无效', 'ROLL_REMOTE_UNVERIFIED');
+    return pages.flat().filter(isPlainObject);
+  } catch (err) {
+    if (err instanceof VsError) throw err;
+    throw new VsError(2, 'ROLL_REMOTE_UNVERIFIED', '无法核实远端父子挂载关系，禁止盲目认定成功：' + (err?.message || err));
+  }
+}
+
+function hasSubIssue(subIssues, child) {
+  return subIssues.some(item =>
+    (Number.isInteger(item.number) && item.number === child.number) ||
+    (child.id != null && item.id === child.id));
 }
 function cast(dir, kind) {
   const m = read(checkedFile(dir, 'manifest.json'));
@@ -744,11 +911,11 @@ function checkExistingFilmDir(filmDir, code) {
   }
 }
 
-export function check(input) {
+export function check(input, options = {}) {
   requireRoll(isPlainObject(input), '输入必须是 JSON 对象');
   const triggerKind = classifyTrigger(input.text);
   requireRoll(triggerKind !== null, '仅明确的开拍指令可开单');
-  const verifiedCommand = verifyRollCommand(input, triggerKind);
+  const verifiedCommand = verifyRollCommand(input, triggerKind, options);
   const missing = [];
   function need(label, test) {
     try { if (test()) return; } catch {}
@@ -834,7 +1001,7 @@ function openLegacy(plan, gh) {
   return { message:'批准执行 ' + repo + '#' + parent.number, children:ids };
 }
 
-function openWithCommand(input, plan, filmDir, gh) {
+function openWithCommand(input, plan, filmDir, gh, options = {}) {
   const { repo, code, revision, command } = plan;
   const { message_id: messageId, content_sha256: contentSha } = command;
   const textSha = sha256Buffer(input.text);
@@ -850,8 +1017,24 @@ function openWithCommand(input, plan, filmDir, gh) {
     text_sha256: textSha,
     segments_count: plan.segments.length,
   };
+  const reverifyLiveCommand = () => {
+    const liveTrigger = classifyTrigger(input.text);
+    requireRoll(liveTrigger !== null, '仅明确的开拍指令可开单');
+    const liveVerified = verifyRollCommand(input, liveTrigger, options);
+    requireRoll(
+      Boolean(liveVerified) &&
+        liveVerified.message_id === messageId &&
+        liveVerified.target.code === code &&
+        liveVerified.target.revision === revision &&
+        liveVerified.target.content_sha256 === contentSha &&
+        boardContentDigest(input.board) === contentSha,
+      '写入前复核私有原件或同版已确认内容已变更，拒绝继续开单',
+      'INVALID_ROLL_COMMAND',
+    );
+  };
 
   return withRollLock(filmDir, dir => {
+    reverifyLiveCommand();
     const repoMeta = gh('repos/' + repo);
     requireRoll(repoMeta?.private === true && repoMeta.full_name === repo, '只允许私有仓');
 
@@ -888,23 +1071,35 @@ function openWithCommand(input, plan, filmDir, gh) {
     }
 
     const finalTitle = '[总] 视频开拍：' + name;
-
-    // 1. 已有完成回执：先核实远端总子单，一致则幂等返回、零写入；不一致则停手
-    if (state?.completed) {
-      const remoteParent = remoteIssues.find(issue => issue.number === state.completed.parent_number);
-      const childrenOk = state.completed.children.length === plan.segments.length &&
-        state.completed.children.every(num => remoteIssues.some(issue => issue.number === num));
-      requireRoll(
-        Boolean(remoteParent) && remoteParent.title === finalTitle && childrenOk,
-        '已有开单回执与远端单据不一致，停止重试',
-        'ROLL_RECEIPT_MISMATCH',
-      );
-      return { message: '批准执行 ' + repo + '#' + state.completed.parent_number, children: [...state.completed.children] };
-    }
-
+    const expectedChildTitle = seg => '[子' + seg + '/' + plan.segments.length + '] 第' + seg + '段：' + name;
     const parentTag = rollBindingTag({ repo, code, revision, message_id: messageId, content_sha256: contentSha, role: 'parent' });
     const childTags = plan.segments.map((_, idx) =>
       rollBindingTag({ repo, code, revision, message_id: messageId, content_sha256: contentSha, role: 'child', segment: idx + 1 }));
+
+    // 1. 已有完成回执：先核实最新原件与远端总子单标题、绑定标签和实际父子挂载关系，一致才幂等返回
+    if (state?.completed) {
+      reverifyLiveCommand();
+      const remoteParent = remoteIssues.find(issue => issue.number === state.completed.parent_number);
+      const parentOk = Boolean(remoteParent) &&
+        remoteParent.title === finalTitle &&
+        typeof remoteParent.body === 'string' &&
+        remoteParent.body.includes(parentTag) &&
+        state.completed.children.every(num => remoteParent.body.includes('#' + num));
+      const childrenOk = state.completed.children.length === plan.segments.length &&
+        state.completed.children.every((num, idx) => {
+          const remoteChild = remoteIssues.find(issue => issue.number === num);
+          return Boolean(remoteChild) &&
+            remoteChild.title === expectedChildTitle(idx + 1) &&
+            typeof remoteChild.body === 'string' &&
+            remoteChild.body.includes(childTags[idx]);
+        });
+      requireRoll(parentOk && childrenOk, '已有开单回执与远端总子单或绑定不一致，停止重试', 'ROLL_RECEIPT_MISMATCH');
+      const subIssues = fetchParentSubIssues(gh, api + '/' + state.completed.parent_number);
+      const linksOk = state.completed.children.every((num, idx) =>
+        hasSubIssue(subIssues, { number: num, id: state.children.get(idx + 1)?.id }));
+      requireRoll(linksOk, '已有开单回执与远端父子挂载关系不一致，停止重试', 'ROLL_RECEIPT_MISMATCH');
+      return { message: '批准执行 ' + repo + '#' + state.completed.parent_number, children: [...state.completed.children] };
+    }
 
     // 2. 无本地状态时，远端已有同片同版单据则直接拒绝（避免换消息或历史单重复开单）
     if (!state) {
@@ -928,6 +1123,9 @@ function openWithCommand(input, plan, filmDir, gh) {
       }
     }
 
+    // 锁内、远端查询后、任何对外写入前再次复核原件与目标版本，防止查重期间原件撤回或换内容
+    reverifyLiveCommand();
+
     const nowIso = () => new Date().toISOString();
 
     // 4. 恢复或创建总单（先写 write_intent；若上次写入结果不明，核实远端后再决定采纳或停手）
@@ -937,7 +1135,11 @@ function openWithCommand(input, plan, filmDir, gh) {
     let parent = state?.parent ?? null;
     if (parent) {
       const remoteParent = remoteIssues.find(issue => issue.number === parent.number);
-      requireRoll(Boolean(remoteParent), '本地回执记录的总单在远端不存在，停止重试', 'ROLL_RECEIPT_MISMATCH');
+      requireRoll(
+        Boolean(remoteParent) && typeof remoteParent.body === 'string' && remoteParent.body.includes(parentTag),
+        '本地回执记录的总单在远端不存在或绑定不符，停止重试',
+        'ROLL_RECEIPT_MISMATCH',
+      );
       requireRoll(boundParents.length === 0 || boundParents[0].number === parent.number,
         '远端总单与本地回执不一致，停止重试', 'AMBIGUOUS_ROLL_STATE');
     } else if (state?.uncertain?.op === 'create_parent') {
@@ -965,6 +1167,7 @@ function openWithCommand(input, plan, filmDir, gh) {
       });
     } else {
       requireRoll(!state?.uncertain, '上次开单存在结果不明的写入，禁止盲目重试', 'ROLL_WRITE_UNCERTAIN');
+      reverifyLiveCommand();
       appendRollLedger(ledger.filePath, { ...baseRow, type: 'write_intent', op: 'create_parent', at: nowIso() });
       let created;
       try {
@@ -1009,13 +1212,19 @@ function openWithCommand(input, plan, filmDir, gh) {
     for (let i = 0; i < plan.segments.length; i += 1) {
       const seg = i + 1;
       const tag = childTags[i];
+      const titleForSeg = expectedChildTitle(seg);
       const boundChildren = findIssuesByBinding(remoteIssues, tag);
       requireRoll(boundChildren.length <= 1, `远端存在多条第 ${seg} 段同绑定子单，停止重试`, 'AMBIGUOUS_ROLL_STATE');
 
       let child = state?.children?.get(seg) ?? null;
       if (child) {
         const remoteChild = remoteIssues.find(issue => issue.number === child.number);
-        requireRoll(Boolean(remoteChild), `本地回执记录的第 ${seg} 段子单在远端不存在，停止重试`, 'ROLL_RECEIPT_MISMATCH');
+        requireRoll(
+          Boolean(remoteChild) && remoteChild.title === titleForSeg &&
+            typeof remoteChild.body === 'string' && remoteChild.body.includes(tag),
+          `本地回执记录的第 ${seg} 段子单在远端不存在或标题/绑定不符，停止重试`,
+          'ROLL_RECEIPT_MISMATCH',
+        );
         requireRoll(boundChildren.length === 0 || boundChildren[0].number === child.number,
           `远端第 ${seg} 段子单与本地回执不一致，停止重试`, 'AMBIGUOUS_ROLL_STATE');
       } else if (state?.uncertain?.op === 'create_child' && state?.uncertain?.segment === seg) {
@@ -1045,11 +1254,12 @@ function openWithCommand(input, plan, filmDir, gh) {
         });
       } else {
         requireRoll(!state?.uncertain, '上次开单存在结果不明的写入，禁止盲目重试', 'ROLL_WRITE_UNCERTAIN');
+        reverifyLiveCommand();
         appendRollLedger(ledger.filePath, { ...baseRow, type: 'write_intent', op: 'create_child', segment: seg, at: nowIso() });
         let createdChild;
         try {
           createdChild = gh(api, {
-            title: '[子' + seg + '/' + plan.segments.length + '] 第' + seg + '段：' + name,
+            title: titleForSeg,
             body: childBodies[i] + '\n' + tag + '\n',
           });
         } catch (err) {
@@ -1086,10 +1296,18 @@ function openWithCommand(input, plan, filmDir, gh) {
       }
 
       if (!child.linked) {
+        reverifyLiveCommand();
         try {
           gh(route + '/sub_issues', { sub_issue_id: child.id });
         } catch (err) {
-          if (!isAlreadyLinkedError(err)) {
+          let verifiedLinked = false;
+          try {
+            const subIssues = fetchParentSubIssues(gh, route);
+            verifiedLinked = hasSubIssue(subIssues, child);
+          } catch {
+            verifiedLinked = false;
+          }
+          if (!verifiedLinked) {
             appendRollLedger(ledger.filePath, {
               ...baseRow,
               type: 'link_failed',
@@ -1098,7 +1316,7 @@ function openWithCommand(input, plan, filmDir, gh) {
               error: String(err?.message ?? err),
               at: nowIso(),
             });
-            throw new VsError(2, 'ROLL_LINK_FAILED', `挂载第 ${seg} 段子单失败：` + (err?.message || err));
+            throw new VsError(2, 'ROLL_LINK_FAILED', `挂载第 ${seg} 段子单失败且远端未核实已挂载到本总单：` + (err?.message || err));
           }
         }
         appendRollLedger(ledger.filePath, {
@@ -1117,8 +1335,10 @@ function openWithCommand(input, plan, filmDir, gh) {
     const remoteParentNow = remoteIssues.find(issue => issue.number === parent.number);
     const parentAlreadyFinalized = remoteParentNow?.title === finalTitle &&
       typeof remoteParentNow?.body === 'string' &&
+      remoteParentNow.body.includes(parentTag) &&
       ids.every(id => remoteParentNow.body.includes('#' + id));
     if (!parentAlreadyFinalized) {
+      reverifyLiveCommand();
       try {
         gh(route, {
           title: finalTitle,
@@ -1148,35 +1368,39 @@ function openWithCommand(input, plan, filmDir, gh) {
   });
 }
 
-export function open(input, gh) {
-  const plan = { ...check(input), repo: input.repo };
+export function open(input, gh, options = {}) {
+  const plan = { ...check(input, options), repo: input.repo };
   const { repo, code, revision } = plan;
   requireRoll(typeof repo === 'string' && /^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo), '仓库名无效');
   const filmDir = plan.film ?? dirname(resolve(input.board));
   if (!plan.command) {
-    const ledgerExists = Boolean(lstatSync(join(filmDir, ROLL_LEDGER_FILENAME), { throwIfNoEntry: false }));
-    const lockExists = Boolean(lstatSync(join(filmDir, ROLL_LOCK_DIRNAME), { throwIfNoEntry: false }));
-    if (ledgerExists || lockExists) {
-      withRollLock(filmDir, dir => {
+    return withRollLock(filmDir, dir => {
+      if (lstatSync(join(dir, ROLL_LEDGER_FILENAME), { throwIfNoEntry: false })) {
         const { byVersion } = foldRollLedger(readRollLedger(dir).rows);
         requireRoll(!byVersion.has(rollVersionKey(code, revision)),
           '该片该版本已有开单记录，换消息或无原件不得重开同版', 'DUPLICATE_ROLL');
-      });
-    }
-    return openLegacy(plan, gh);
+      }
+      return openLegacy(plan, gh);
+    });
   }
-  return openWithCommand(input, plan, filmDir, gh);
+  return openWithCommand(input, plan, filmDir, gh, options);
 }
 
 if (isMain(import.meta.url)) {
-  const [, , command, file] = process.argv;
+  const { flags, positionals } = parseCliArgs(process.argv.slice(2));
+  const [command, file] = positionals;
   requireRoll(['check', 'open', 'preflight'].includes(command), '需要 check、open 或 preflight');
   if (command === 'preflight') {
     console.log(JSON.stringify(preflight(read(file))));
   } else {
+    const cliOptions = {
+      inputFile: file,
+      ...(typeof flags.source === 'string' && flags.source ? { source: flags.source } : {}),
+      ...(typeof flags.owner === 'string' && flags.owner ? { owner: flags.owner } : {}),
+    };
     const gh = (path, data, mode) => JSON.parse(execFileSync('gh', ['api', path,
       ...(data ? ['-X', mode || 'POST', '--input', '-'] : mode === 'pages' ? ['--paginate','--slurp'] : [])],
       {input:JSON.stringify(data), encoding:'utf8'}));
-    console.log(JSON.stringify(command === 'check' ? check(read(file)) : open(read(file), gh)));
+    console.log(JSON.stringify(command === 'check' ? check(read(file), cliOptions) : open(read(file), gh, cliOptions)));
   }
 }
