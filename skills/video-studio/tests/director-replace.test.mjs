@@ -8,7 +8,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as filmApi from '../scripts/lib/film.mjs';
 import { adoptProject, readFilm, readLegacyMigration, sha256File } from '../scripts/lib/film.mjs';
-import { runVs } from './fixtures/helpers.mjs';
+import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
+import { runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 
 const read = file => readFileSync(file, 'utf8');
 const save = (file, data) => writeFileSync(file, JSON.stringify(data) + '\n');
@@ -191,4 +192,27 @@ test('dispatch record 只记路由组时，按会话核实制作回执，不拿�
   save(f.receipt, { ...digest, maker_digests: [proof] });
   success(f.replace());
   assert.equal(readFilm(f.dir).director_session, digest.session_id);
+});
+
+test('没有开拍账本但新版 g0 已签时，干跑与正式操作均拒绝，原批准仍有效', t => {
+  const f = fixture(t);
+  const signing = createTestSigningEnv(f.root);
+  const pack = join(f.dir, 'review', 'pack');
+  mkdirSync(pack, { recursive: true });
+  writeSyntheticPng(join(pack, 'board.png'), 64, 64, 'director');
+  const request = success(signing.runVs(['gate', 'request', '--film', f.dir, '--gate', 'g0',
+    '--pack', pack, '--video-model', 'minimax-h3', '--json']));
+  assert.equal(request.request.production.legacy_migrate, true);
+  success(signing.runVs(['gate', 'sign', '--request', request.request_path, '--decision', 'pass',
+    '--words', '合成片开拍', '--json'], signing.envSign));
+  const verify = () => success(signing.runVs(['gate', 'verify', '--film', f.dir, '--gate', 'g0', '--json']));
+  verify();
+  const before = hashes(f.dir);
+  for (const dryRun of [false, true]) {
+    assert.throws(() => filmApi.replaceDirector({ filmDir: f.dir, from: old.session_id, to: digest.session_id,
+      toDigest: f.receipt, dryRun, env: signing.envVerify, pubPath: signing.pubPath }),
+    { ruleCode: 'ACTIVE_PRODUCTION_G0' });
+    assert.deepEqual(hashes(f.dir), before);
+    verify();
+  }
 });

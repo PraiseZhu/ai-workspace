@@ -2928,7 +2928,7 @@ function directorRecords(text, from, to, route, digestSha, at, film, proofs) {
   ];
 }
 
-export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false }) {
+export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false, env, configPath, pubPath }) {
   requireDirector([filmDir, toDigest].every(s => typeof s === 'string' && s.trim()) &&
     directorAddress(from) && directorAddress(to) && bareSession(from) !== bareSession(to),
     '请指定片子目录、不同的新旧主控地址和新主控回执');
@@ -2940,15 +2940,18 @@ export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false })
   const lock = join(dir, '.roll-ledger.lock');
   const ledger = join(dir, 'roll-ledger.jsonl');
   function checkStage() {
+    if (hasProduction(dir, { env, configPath, pubPath })) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'ACTIVE_PRODUCTION_G0', '已有有效新版 g0 开拍批准，不能换导演');
+    }
     if (lstatSync(ledger, { throwIfNoEntry: false })) {
       assertRegularFile(ledger, '开拍账本');
       requireDirector(!readFileSync(ledger, 'utf8').trim(), '已有开拍记录，不能换导演');
     }
   }
   requireDirector(!lstatSync(lock, { throwIfNoEntry: false }), '开拍或换导演操作进行中');
-  checkStage();
   assertRegularFile(filmPath, 'film.json');
   const migration = readLegacyMigration(dir, { required: true });
+  checkStage();
   const original = readFileSync(filmPath, 'utf8');
   const markerRaw = readFileSync(markerPath, 'utf8');
   const hash = raw => sha256Buffer(Buffer.from(raw, 'utf8'));
