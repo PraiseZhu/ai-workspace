@@ -541,11 +541,39 @@ test('#929 SC2 回执不全、未结束或主控不合规时拒绝且不写登�
       { tool_in_flight: true }, { running: true }, { queue_block: true }, { queue_paused: true },
       { session_id: 'unknown' }].map(change => ({ endedMakers: [archived, { ...finished, ...change }] })),
     { replace: 'wrong' }, { replace: undefined }, { lead: { ...input.lead, session_id: 'old' } },
-    ...['claude-opus-5-6', 'gemini-4-neon'].map(model => ({
-      lead: { ...input.lead, current_route: { harness: 'codex', model } }
-    }))
+    { lead: { ...input.lead, session_id: 'first' } },
+    { lead: { ...input.lead, current_route: { harness: 'codex', model: 'claude-opus-5-6' } } },
   ]) {
     assert.throws(() => register({ ...input, ...patch }, directory), /制作方|主控/, JSON.stringify(patch));
     assert.equal(read(), before);
   }
+});
+
+test('#946 SC3 已结束旧制作方与新主控同型号时允许登记，其余门禁仍拒绝且不改登记文件', t => {
+  const { directory, read, input } = legacyFilm(t);
+  const before = read();
+  const [archived, finished] = input.endedMakers;
+  const sameAsOldMakers = { ...input.lead, current_route: { harness: 'acp', model: 'gemini-4-neon' } };
+
+  // 仍在运行、有排队、Opus 5.6、本次登记的制作方与新主控同型号：全部拒绝且文件不变
+  for (const patch of [
+    { lead: sameAsOldMakers, endedMakers: [archived, { ...finished, phase: 'running' }] },
+    { lead: sameAsOldMakers, endedMakers: [archived, { ...finished, queued_count: 1 }] },
+    { lead: { ...input.lead, current_route: { harness: 'cc', model: 'claude-opus-5-6' } } },
+    { lead: sameAsOldMakers, makers: [{ ok: true, session_id: 'new-maker', current_route: { harness: 'codex', model: 'gemini-4-neon' } }] },
+    { lead: sameAsOldMakers, makers: [{ ok: true, session_id: 'new-maker', current_route: { harness: 'acp', model: 'gpt-6.3-astra' } }] },
+  ]) {
+    assert.throws(() => register({ ...input, ...patch }, directory), /制作方|主控/, JSON.stringify(patch));
+    assert.equal(read(), before);
+  }
+
+  // 两个旧制作方均给出已结束/已归档回执，且型号（及 harness）与新主控相同：允许登记，preproduction 为 true
+  const res = register({ ...input, lead: sameAsOldMakers }, directory);
+  assert.deepEqual(res, { ok: true, registered: true, preproduction: true });
+  const { demo, other } = JSON.parse(read());
+  assert.equal(demo.lead.id, 'new');
+  assert.deepEqual(demo.lead.current_route, { harness: 'acp', model: 'gemini-4-neon' });
+  assert.equal(demo.preproduction, true);
+  assert.deepEqual(demo.makers, []);
+  assert.deepEqual(other, JSON.parse(before).other);
 });

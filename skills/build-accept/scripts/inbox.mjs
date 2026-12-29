@@ -238,8 +238,8 @@ export function register({ ref, lead, makers = [], replace, endedMakers }, direc
         }
       }
       if (pending.size) throw new Error('缺旧制作方结束回执');
-      if (checkLead({ candidates: [candidate], makers: previous, complete: true }).action !== 'use') {
-        throw new Error('新主控与旧制作方未错开');
+      if (previous.some(m => bare(m.id) === bare(candidate.id))) {
+        throw new Error('新主控不能是旧制作方会话');
       }
     }
     const fourTitles = preproduction || Boolean(old && entries[ref].fourTitles);
