@@ -1853,7 +1853,22 @@ function readAndVerifyCharacterMap({
       '显式角色对应表',
     );
     const profile = {};
-    extractProfileFromObj(entry, profile, `角色 ${charId} 显式对应表`);
+    // design 仅由显式对应表提供，不扩大定稿清单或变更记录的字段权限。
+    let profileEntry = entry;
+    if (isPlainObject(entry.fields) && Object.hasOwn(entry.fields, 'design')) {
+      const { design, ...fields } = entry.fields;
+      for (const key of FORBIDDEN_PROFILE_KEYS) {
+        if (Object.hasOwn(entry, key) || Object.hasOwn(entry.character ?? {}, key)) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'FORBIDDEN_CHARACTER_FIELD', `角色 ${charId} 不允许直接写入字段 ${key}`);
+        }
+      }
+      if (typeof design !== 'string') {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'FORBIDDEN_CHARACTER_FIELD', `角色 ${charId} 的 fields.design 必须是字符串`);
+      }
+      profile.design = design;
+      profileEntry = { ...entry, fields };
+    }
+    extractProfileFromObj(profileEntry, profile, `角色 ${charId} 显式对应表`);
     let effectiveImages = mappedManifestImages;
     let effectiveBaseDir = parsedManifest.cast_dir;
     let changeRecordSha = null;
@@ -3217,6 +3232,18 @@ export function rebaseLegacyProject({
 
       const filmIdx = filmCharMap.get(charId);
       const oldFilmChar = film.characters[filmIdx];
+      if (Object.hasOwn(castInfo.profile, 'design')) {
+        const originalBibleChar = Array.isArray(bible?.characters)
+          ? bible.characters[bibleArrayIndexMap.get(charId)]
+          : bible?.characters?.[charId];
+        if (typeof oldFilmChar.design !== 'string' || typeof originalBibleChar?.design !== 'string') {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'FORBIDDEN_CHARACTER_FIELD',
+            `角色 ${charId} 仅能更新 film.json 和 bible.json 中均已存在的字符串 design`,
+          );
+        }
+      }
       const filmRes = applyCharacterUpdate(oldFilmChar, castInfo, dir, { keepId: true });
       nextFilm.characters[filmIdx] = filmRes.nextEntry;
 

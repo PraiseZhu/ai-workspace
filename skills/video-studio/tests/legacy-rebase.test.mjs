@@ -41,7 +41,7 @@ function snapshotDirHashes(rootDir) {
   return result;
 }
 
-function buildLegacyRebaseFixture(tmpRoot, { withOldSignedG0 = false, signing = null, durationSec = 25 } = {}) {
+function buildLegacyRebaseFixture(tmpRoot, { withOldSignedG0 = false, signing = null, durationSec = 25, filmCast, bibleCast } = {}) {
   const filmDir = join(tmpRoot, 'legacy-rebase-film');
   cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
 
@@ -50,7 +50,7 @@ function buildLegacyRebaseFixture(tmpRoot, { withOldSignedG0 = false, signing = 
   const film = JSON.parse(readFileSync(filmPath, 'utf8'));
   film.codename = 'synth-rebase-film';
   film.duration_sec = durationSec;
-  film.characters = [
+  film.characters = filmCast ?? [
     {
       id: 'V',
       name: '旧角色甲',
@@ -73,7 +73,7 @@ function buildLegacyRebaseFixture(tmpRoot, { withOldSignedG0 = false, signing = 
 
   const biblePath = join(filmDir, 'bible.json');
   const bible = JSON.parse(readFileSync(biblePath, 'utf8'));
-  bible.characters = [
+  bible.characters = bibleCast ?? [
     {
       id: 'V',
       name: '旧角色甲',
@@ -2580,6 +2580,71 @@ test('审查四轮回归（P1 #1–#2、P2 #3–#7）：对应表内层 id 与�
       assert.equal(r.status, 2);
       assert.match(r.stderr, /INVALID_OPTION/);
       assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC11 显式对应表只更新两份角色表中已有的设定文字，其他六人不变', () => {
+  const tmp = createTempEnv('vs-rebase-design-');
+  try {
+    const cast = ['V', 'W', 'A', 'B', 'C', 'D', 'E'].map((id) => ({
+      id, name: `旧名${id}`, design: `旧设定${id}`,
+    }));
+    const fields = { name: '新名', design: '红围巾，长发' };
+    function fixture(label, filmV = cast[0], bibleV = cast[0], patch = fields, extra = {}) {
+      const filmCast = [filmV, ...cast.slice(1)];
+      const bibleCast = [...cast.slice(1), bibleV];
+      const fx = buildLegacyRebaseFixture(join(tmp.root, label), { filmCast, bibleCast });
+      const map = join(fx.filmDir, 'cast', 'map.json');
+      writeFileSync(map, JSON.stringify({ characters: [{
+        id: 'V', fields: patch, ...extra, cast_manifest: 'cast/V/final-001/manifest.json',
+        images: [{ label: '正面全身', sha: fx.frontSha }],
+      }] }));
+      const run = (...extra) => runVs([
+        'adopt', 'rebase', '--project', fx.filmDir, '--character-map', map, '--json', ...extra,
+      ], tmp.env);
+      return { run, dir: fx.filmDir, before: snapshotDirHashes(fx.filmDir) };
+    }
+
+    const ok = fixture('ok');
+    const dry = ok.run('--dry-run');
+    assert.equal(dry.status, 0, dry.stderr + dry.stdout);
+    const [diff] = JSON.parse(dry.stdout).characters;
+    for (const changes of [diff.film_changes, diff.bible_changes]) {
+      for (const [field, after] of Object.entries(fields)) {
+        assert.deepEqual(changes.find((c) => c.field === field), { field, before: cast[0][field], after });
+      }
+    }
+    assert.deepEqual(snapshotDirHashes(ok.dir), ok.before);
+    const applied = ok.run();
+    assert.equal(applied.status, 0, applied.stderr + applied.stdout);
+    for (const file of ['film.json', 'bible.json']) {
+      const { characters } = JSON.parse(readFileSync(join(ok.dir, file), 'utf8'));
+      assert.deepEqual(characters.filter((c) => c.id !== 'V'), cast.slice(1));
+      const { id, name, design } = characters.find((c) => c.id === 'V');
+      assert.deepEqual({ id, name, design }, { id: 'V', ...fields });
+    }
+
+    const missing = { id: 'V', name: '旧名V' };
+    const invalid = { ...missing, design: null };
+    for (const [label, filmV, bibleV, patch, extra] of [
+      ['film-missing', missing], ['bible-missing', undefined, missing],
+      ['film-type', invalid], ['bible-type', undefined, invalid],
+      ['input-type', undefined, undefined, { ...fields, design: ['长发'] }],
+      ['refs', undefined, undefined, { ...fields, refs: [] }],
+      ['approval', undefined, undefined, { ...fields, approved: true }],
+      ['direct-refs', undefined, undefined, fields, { refs: [] }],
+      ['nested-approval', undefined, undefined, fields, { character: { approval: true } }],
+    ]) {
+      const bad = fixture(label, filmV, bibleV, patch, extra);
+      for (const flags of [['--dry-run'], []]) {
+        const result = bad.run(...flags);
+        assert.equal(result.status, 2, label + result.stderr + result.stdout);
+        assert.match(result.stderr + result.stdout, /FORBIDDEN_CHARACTER_FIELD/);
+        assert.deepEqual(snapshotDirHashes(bad.dir), bad.before);
+      }
     }
   } finally {
     tmp.cleanup();
