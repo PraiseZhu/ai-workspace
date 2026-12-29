@@ -214,6 +214,17 @@ test('同一旧片从预检、到期对账、转档开拍到完成后停止叫�
   assert.equal(due[0].target, 'sess-lead');
   assert.equal(due[0].role, 'director');
   assert.deepEqual(due[0].details.receipts, ['card-final-v1']);
+  const control = (action, ...args) => {
+    const r = runJson([VS_BIN, action, '--film', chain.filmDir, '--by', 'tester', '--quote', action, ...args], { env: trap.env });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  control('pause');
+  assert.deepEqual(rec('2026-12-29T12:00:01Z'), []);
+  control('resume', '--scope', 'preproduction');
+  assert.deepEqual(rec('2026-12-29T11:59:59Z'), []);
+  assert.deepEqual(rec('2026-12-29T12:00:01Z'), due);
+  control('resume');
+
   await t.test('按对应表转档并保留独立尾卡，只创建一组单据', mediaTest, () => {
     const m = migrateAndConfirm(chain);
     assert.equal(m.real.summary.segments.length, 3);
