@@ -150,3 +150,37 @@ test('候选计划与制作镜段号不一致时退出 2 并定位镜号', t => 
   assert.equal(result.status, 2, result.stderr + result.stdout);
   assert.match(result.stderr + result.stdout, /S07.*segment/);
 });
+
+test('非迁入片只取本段同版订单，真静帧即使实收也不能入剪', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const { root, env, cleanup } = createTempEnv();
+  t.after(cleanup);
+  const save = (name, data) => writeFileSync(join(root, name), JSON.stringify(data));
+  const shot = { id: 'S01', segment: '1', version: 1, fps: 24, start: 0, end: 24, dependsOn: [], cues: [] };
+  save('film.json', { fps: 24 });
+  save('shots.json', [{ ...shot, start_sec: 0, end_sec: 1 }]);
+  function run(input, segment, version) {
+    const path = input + '.mp4';
+    runFfmpegCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', input + '=s=160x90:r=24:d=1',
+      '-y', join(root, path)]);
+    const sha256 = sha256File(join(root, path));
+    writeFileSync(join(root, 'orders.jsonl'), [
+      { type: 'order', phase: 'draft', step: 'video', order_id: 'O', shot: shot.id, segment, version },
+      { type: 'collect', order_id: 'O', files: [{ path, sha256 }] },
+    ].map(row => JSON.stringify(row)).join('\n'));
+    save('plan.json', { usage: 'candidate', version: 1, fps: 24, frames: 24, width: 160, height: 90,
+      timeline: [shot], receipts: [{ usage: 'candidate', version: 1, shot: shot.id, orderId: 'O',
+        cuts: [0, 24], frames: 24, sha256, verified: true }] });
+    return runVs(['assemble', '--film', root, '--candidate', 'plan.json', '--min-free-bytes', '1', '--json'], env);
+  }
+  const good = run('testsrc2', '1', 1);
+  assert.equal(good.status, 0, good.stderr);
+  assert.equal(JSON.parse(good.stdout).frames, 24);
+  for (const result of [run('testsrc2', '2', 1), run('testsrc2', '1', 2)]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr + result.stdout, /缺当前分段的同版草稿订单/);
+  }
+  const still = run('color', '1', 1);
+  assert.equal(still.status, 1);
+  assert.match(still.stderr + still.stdout, /静帧不能冒充动态稿/);
+});
