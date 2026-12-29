@@ -133,7 +133,7 @@ function validateMigratedDialogue(script, dialogue) {
   }
 }
 
-function validateProductionSegments(shots, segments, mapped = false) {
+function validateProductionSegments(shots, segments, mapped = false, cuts = new Set()) {
   // 无对应表的迁入和旧档复查保留原秒数运算，避免改变浮点边界判定。
   const toleranceMs = mapped ? TIMECODE_TOLERANCE_MS : 2;
   assert(Array.isArray(segments) && segments.length > 0, '缺分段表');
@@ -167,10 +167,12 @@ function validateProductionSegments(shots, segments, mapped = false) {
     assert(Math.abs(seg.duration_sec * 1000 - segMs) <= toleranceMs, '分段时长与镜头总时长不符');
     assert(segMs <= 30000, '分段时长不得超过 30 秒');
     if (segMs < 10000) {
-      const independent = typeof seg.shortSceneReason === 'string' && seg.shortSceneReason.trim() &&
-        (segIdx === 0 || segScenes[segIdx - 1] !== segScene) &&
-        (segIdx + 1 === segments.length || segScenes[segIdx + 1] !== segScene);
-      assert(independent, '不足 10 秒的分段仅允许独立短场并提供 shortSceneReason');
+      const allowed = typeof seg.shortSceneReason === 'string' && seg.shortSceneReason.trim() &&
+        (segIdx === 0 || segScenes[segIdx - 1] !== segScene || cuts.has(segIdx)) &&
+        (segIdx + 1 === segments.length || segScenes[segIdx + 1] !== segScene || cuts.has(segIdx + 1));
+      assert(allowed, mapped
+        ? '不足 10 秒的分段须提供 shortSceneReason，同场相邻处须逐一核实原预览切点'
+        : '不足 10 秒的分段仅允许独立短场并提供 shortSceneReason');
     }
     cursorMs += segMs;
   }
@@ -231,6 +233,7 @@ export function validateMigratedSegments(shots, segments, options = {}) {
 
   const seenGlobal = new Set();
   const productionSegments = [];
+  const cuts = new Set();
   let prodCursorMs = 0;
 
   for (let i = 0; i < parsedPreviews.length; i++) {
@@ -266,6 +269,18 @@ export function validateMigratedSegments(shots, segments, options = {}) {
     }
     for (let k = 0; k < origIds.length; k++) {
       assert.equal(mappedIds[k], origIds[k], `对应表预览分段 ${previewId} 镜头顺序不符：期望 ${origIds[k]}，实际 ${mappedIds[k]}`);
+    }
+
+    // 逐镜核对归属以后，只有相邻原预览段的交界能作为短段依据。
+    // 两个原时码、两个生产时码与镜长累计值须落在同一个 2ms 窗口内。
+    if (i > 0) {
+      const times = [
+        parsedPreviews[i - 1].seg.end_sec, previewSeg.start_sec,
+        productionSegments.at(-1).end_sec, entry.groups[0].start_sec, prodCursorMs / 1000,
+      ];
+      if (times.every(Number.isFinite) && (Math.max(...times) - Math.min(...times)) * 1000 <= TIMECODE_TOLERANCE_MS) {
+        cuts.add(productionSegments.length);
+      }
     }
 
     for (const group of entry.groups) {
@@ -315,7 +330,7 @@ export function validateMigratedSegments(shots, segments, options = {}) {
       `对应表预览分段 ${previewId} 结束时码与原预览不一致`);
   }
 
-  validateProductionSegments(shots, productionSegments, true);
+  validateProductionSegments(shots, productionSegments, true, cuts);
   return productionSegments;
 }
 
@@ -502,6 +517,34 @@ function preview(dir, selection, script, version) {
   }
 }
 
+function migratedScript(script, input, version, movie) {
+  if (input.segmentMap === undefined) return script;
+  const segments = input.segments.map((seg, index) => ({
+    id: previewSegmentId(seg, index), ids: seg.ids,
+    start_sec: seg.start_sec, end_sec: seg.end_sec, duration_sec: seg.duration_sec,
+  }));
+  return { ...script, migration_preview: { version, movie, segments } };
+}
+
+function recheckMigratedSegments(board) {
+  const { script, segments } = board.data;
+  const preview = script.migration_preview;
+  if (board.mapped !== true || preview === undefined) {
+    validateProductionSegments(script.shots, segments, board.mapped === true);
+    return;
+  }
+  assert(preview.version === board.version && preview.movie === board.movie, '原预览版本或粗片指纹不符');
+  const segmentMap = [];
+  for (const group of segments) {
+    if (!segmentMap.length || segmentMap.at(-1).preview_segment !== group.preview_segment) {
+      segmentMap.push({ preview_segment: group.preview_segment, groups: [] });
+    }
+    segmentMap.at(-1).groups.push(group);
+  }
+  const rebuilt = validateMigratedSegments(script.shots, preview.segments, { segmentMap });
+  assert.deepEqual(rebuilt, segments, '生产段与原预览对应表不符');
+}
+
 function delivery(folder, selection, version, approval, { migrated = false } = {}) {
   assert(approval?.approved === true && approval.version === version, '未确认当前版本');
   required(approval.record, '缺用户点头记录');
@@ -514,7 +557,7 @@ function delivery(folder, selection, version, approval, { migrated = false } = {
   if (migrated) {
     validateMigratedShots(script.shots);
     validateMigratedDialogue(script, dialogue);
-    validateProductionSegments(script.shots, segments, board.mapped === true);
+    recheckMigratedSegments(board);
     if (tailCard !== undefined) {
       const meta = validateTailCardMeta(script.shots, segments, tailCard);
       required(tailCard.file, '缺品牌尾卡文件');
@@ -617,7 +660,7 @@ function migrate(dir, input, version, { dryRun = false } = {}) {
       : undefined;
     exportShots(scriptObj, frames, version);
     const data = {
-      script: scriptObj,
+      script: migratedScript(scriptObj, input, version, movieSha),
       dialogue,
       frames,
       segments,
@@ -656,7 +699,7 @@ function migrate(dir, input, version, { dryRun = false } = {}) {
       ? snapshotTailCard(boardFolder, cleanShots, segments, input.tailCard)
       : undefined;
     const data = {
-      script: scriptObj,
+      script: migratedScript(scriptObj, input, version, movieSha),
       dialogue,
       frames,
       segments,

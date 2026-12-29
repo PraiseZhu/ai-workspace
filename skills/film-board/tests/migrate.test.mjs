@@ -865,7 +865,7 @@ test('尾卡从实际末段终点计时，干跑、写入和复查一致', { ski
   }
 });
 
-test('D8 相邻预览段同场，次段开头 6 秒即使注明原因也不能作为独立短场迁入', {
+test('SC7 D9 同场短段保留原切点，干跑、隔离迁入与重读核对尾卡和原预览', {
   skip: media ? false : '缺 ffmpeg 或 ffprobe，须在有工具的环境补跑',
 }, (t) => {
   const root = makeTemp(t);
@@ -899,12 +899,90 @@ test('D8 相邻预览段同场，次段开头 6 秒即使注明原因也不能�
     movie: assets.movie,
     approval: { approved: true, version: 1, record: '合成夹具确认' },
   };
-  const before = structuredClone(input);
-  const dir = join(root, 'v1');
-  const hashes = snapshotTreeHashes(root);
-  for (const dryRun of [true, false]) {
-    assert.throws(() => run('migrate', dir, input, { dryRun }), /不足 10 秒的分段仅允许独立短场并提供 shortSceneReason/);
-    assert.deepEqual(input, before);
-    assert.deepEqual(snapshotTreeHashes(root), hashes);
+  function reject(change, pattern) {
+    const bad = structuredClone(input);
+    change(bad);
+    const before = snapshotTreeHashes(root);
+    for (const dryRun of [true, false]) {
+      assert.throws(() => run('migrate', join(root, 'v1'), bad, { dryRun }), pattern);
+      assert.deepEqual(snapshotTreeHashes(root), before);
+    }
+  }
+  const short = /不足 10 秒/;
+  reject(bad => {
+    bad.segments = bad.segmentMap.flatMap(entry => entry.groups.map(group => ({
+      ...group, preview_segment: entry.preview_segment, duration_sec: group.end_sec - group.start_sec,
+    })));
+    delete bad.segmentMap;
+  }, short);
+  reject(bad => {
+    bad.segments = [{ id: 'P1', ids: ['S01', 'S02', 'S03'], start_sec: 0, end_sec: 26, duration_sec: 26 }];
+    bad.segmentMap = [{ preview_segment: 'P1', groups: bad.segmentMap.flatMap(entry => entry.groups) }];
+  }, short);
+  reject(bad => { bad.segmentMap[1].preview_segment = 'P3'; }, /编号不符/);
+  reject(bad => { delete bad.segmentMap[1].groups[0].shortSceneReason; }, short);
+  reject(bad => { bad.segmentMap[1].groups[0].shortSceneReason = '  '; }, short);
+  reject(bad => { bad.segmentMap[1].groups[0].start_sec = 10.003; }, /时码/);
+  reject(bad => {
+    bad.segments[0].end_sec = 9.998;
+    bad.segments[1].start_sec = 10.002;
+  }, short);
+  reject(bad => { bad.segmentMap[1].groups[0].scene = 'X'; }, /S02/);
+  reject(bad => {
+    bad.script.shots.push({ ...bad.script.shots[2], id: 'S04', seconds: 21 });
+    bad.frames.push({ ...bad.frames[2], id: 'S04' });
+    bad.segments[1].ids.push('S04');
+    bad.segmentMap[1].groups[1].ids.push('S04');
+    bad.tailCard.after_shot = 'S04';
+    bad.segments[1].end_sec = bad.segmentMap[1].groups[1].end_sec = 47;
+    bad.segments[1].duration_sec = 37;
+    bad.tailCard.start_sec = 47;
+    bad.tailCard.end_sec = 49;
+  }, /不得超过 30 秒/);
+  reject(bad => { bad.tailCard.sha256 = '0'.repeat(64); }, /尾卡文件 sha256/);
+  const sameScene = bad => {
+    bad.script.shots[2].scene = bad.segmentMap[1].groups[1].scene = 'A';
+  };
+  reject(sameScene, short);
+  const both = structuredClone(input);
+  sameScene(both);
+  both.segments[1].ids = ['S02'];
+  both.segments[1].end_sec = 16;
+  both.segments[1].duration_sec = 6;
+  both.segments.push({ id: 'P3', scene: 'A', ids: ['S03'], start_sec: 16, end_sec: 26, duration_sec: 10 });
+  both.segmentMap.push({ preview_segment: 'P3', groups: [both.segmentMap[1].groups.pop()] });
+
+  for (const [name, fixture] of [['one', input], ['both', both]]) {
+    const dir = join(root, name, 'v1');
+    const before = snapshotTreeHashes(root);
+    const dry = run('migrate', dir, fixture, { dryRun: true });
+    assert.deepEqual(snapshotTreeHashes(root), before);
+    const written = run('migrate', dir, fixture);
+    assert.deepEqual(written.summary, dry.summary);
+    const { segments, tail_card: tail } = dry.summary;
+    assert.deepEqual(segments.map(s => [s.preview_segment, s.scene, s.ids, s.start_sec, s.end_sec]), [
+      ['P1', 'A', ['S01'], 0, 10], ['P2', 'A', ['S02'], 10, 16],
+      name === 'one' ? ['P2', 'B', ['S03'], 16, 26] : ['P3', 'A', ['S03'], 16, 26],
+    ]);
+    assert.equal(segments[1].shortSceneReason, fixture.segmentMap[1].groups[0].shortSceneReason);
+    assert.deepEqual([tail.frames, tail.fps, tail.start_sec, tail.end_sec, tail.sha256], [48, 24, 26, 28, input.tailCard.sha256]);
+    assert.equal(sha256File(join(dir, 'approved.json')), dry.summary.approved_sha256);
+    assert.equal(run('check', dir).complete, true);
+    const path = join(dir, 'board', 'board.json');
+    const original = readFileSync(path, 'utf8');
+    for (const mutate of [
+      board => { delete board.data.script.migration_preview; },
+      board => { board.data.script.migration_preview.version++; },
+      board => { board.data.script.migration_preview.movie = 'wrong'; },
+      board => { board.data.script.migration_preview.segments[0].end_sec = 9; },
+      board => { board.data.segments[1].preview_segment = 'P1'; },
+    ]) {
+      const board = JSON.parse(original);
+      mutate(board);
+      writeFileSync(path, JSON.stringify(board));
+      assert.throws(() => run('check', dir), /不足 10 秒|原预览|分段起止时间|混入非本段镜头|对应表条目数与预览分段数不一致/);
+    }
+    writeFileSync(path, original);
+    assert.equal(run('check', dir).complete, true);
   }
 });
