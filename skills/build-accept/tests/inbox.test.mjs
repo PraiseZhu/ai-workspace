@@ -555,10 +555,16 @@ test('#946 SC3 已结束旧制作方与新主控同型号时允许登记，其�
   const [archived, finished] = input.endedMakers;
   const sameAsOldMakers = { ...input.lead, current_route: { harness: 'acp', model: 'gemini-4-neon' } };
 
-  // 仍在运行、有排队、Opus 5.6、本次登记的制作方与新主控同型号：全部拒绝且文件不变
+  // 仍在运行、有排队（含同时带 archived:true 的矛盾回执）、Opus 5.6、本次登记的制作方与新主控同型号：全部拒绝且文件不变
   for (const patch of [
     { lead: sameAsOldMakers, endedMakers: [archived, { ...finished, phase: 'running' }] },
     { lead: sameAsOldMakers, endedMakers: [archived, { ...finished, queued_count: 1 }] },
+    { lead: sameAsOldMakers, endedMakers: [{ ...archived, phase: 'running' }, finished] },
+    { lead: sameAsOldMakers, endedMakers: [{ ...archived, queued_count: 1 }, finished] },
+    { lead: sameAsOldMakers, endedMakers: [{ ...archived, running: true }, finished] },
+    { lead: sameAsOldMakers, endedMakers: [{ ...archived, tool_in_flight: true }, finished] },
+    { lead: sameAsOldMakers, endedMakers: [{ ...archived, queue_block: true }, finished] },
+    { lead: sameAsOldMakers, endedMakers: [{ ...archived, queue_paused: true }, finished] },
     { lead: { ...input.lead, current_route: { harness: 'cc', model: 'claude-opus-5-6' } } },
     { lead: sameAsOldMakers, makers: [{ ok: true, session_id: 'new-maker', current_route: { harness: 'codex', model: 'gemini-4-neon' } }] },
     { lead: sameAsOldMakers, makers: [{ ok: true, session_id: 'new-maker', current_route: { harness: 'acp', model: 'gpt-6.3-astra' } }] },

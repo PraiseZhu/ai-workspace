@@ -230,9 +230,11 @@ export function register({ ref, lead, makers = [], replace, endedMakers }, direc
         throw new Error('已有制作方，不能省略制作方回执');
       }
       for (const digest of endedMakers) {
-        const finished = digest?.phase === 'finished' && digest.queued_count === 0 &&
-          !digest.running && !digest.tool_in_flight && !digest.queue_block && !digest.queue_paused;
-        if (digest?.ok !== true || !pending.delete(digest.session_id) ||
+        const busy = ['running', 'provisioning'].includes(digest?.phase) ||
+          (digest?.queued_count != null && digest.queued_count !== 0) ||
+          Boolean(digest?.running || digest?.tool_in_flight || digest?.queue_block || digest?.queue_paused);
+        const finished = digest?.phase === 'finished' && digest.queued_count === 0 && !busy;
+        if (digest?.ok !== true || !pending.delete(digest.session_id) || busy ||
             (digest.archived !== true && !finished)) {
           throw new Error('旧制作方回执不匹配或会话未结束');
         }
