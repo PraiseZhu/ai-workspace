@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { adoptProject, replaceDirector, readFilm, readLegacyMigration, sha256File } from '../scripts/lib/film.mjs';
+import * as filmApi from '../scripts/lib/film.mjs';
+import { adoptProject, readFilm, readLegacyMigration, sha256File } from '../scripts/lib/film.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 
 const read = file => readFileSync(file, 'utf8');
@@ -102,8 +103,9 @@ test('SC2 同片目录队列超时及快照缺 owner 的下一步均改投新导
       [...disk.due, ...replay.due].filter(a => a.target === old.session_id).length];
   }
   assert.deepEqual(targets().slice(0, 2), [['old-lead'], ['old-lead']]);
-  success(replace());
+  const result = replace();
   assert.deepEqual(targets(), [['new-lead'], ['new-lead'], 0]);
+  success(result);
 });
 
 for (const [label, change] of Object.entries({
@@ -137,7 +139,7 @@ test('再次换导演保留链头和既有修订，损坏回执指纹后拒绝�
   success(f.replace());
   const first = JSON.parse(read(f.marker));
   save(f.receipt, { ...digest, session_id: 'third' });
-  replaceDirector({ filmDir: f.dir, from: 'new-lead', to: 'third', toDigest: f.receipt });
+  filmApi.replaceDirector({ filmDir: f.dir, from: 'new-lead', to: 'third', toDigest: f.receipt });
   const second = JSON.parse(read(f.marker));
   assert.equal(second.film_sha256, first.film_sha256);
   assert.deepEqual(second.revisions[0], first.revisions[0]);
@@ -159,7 +161,7 @@ test('登记写入一半失败，回滚两个文件和追加的半行并释放�
   };
   syncBuiltinESMExports();
   try {
-    assert.throws(() => replaceDirector({ filmDir: f.dir, from: old.session_id, to: digest.session_id, toDigest: f.receipt }),
+    assert.throws(() => filmApi.replaceDirector({ filmDir: f.dir, from: old.session_id, to: digest.session_id, toDigest: f.receipt }),
       /模拟空间不足/);
   } finally {
     fs.appendFileSync = append;
@@ -167,4 +169,26 @@ test('登记写入一半失败，回滚两个文件和追加的半行并释放�
   }
   assert.deepEqual(hashes(f.dir), before);
   success(f.replace());
+});
+
+test('dispatch record 只记路由组时，按会话核实制作回执，不拿组名当实际型号', t => {
+  const f = fixture(t);
+  writeFileSync(f.workers, '');
+  for (const [role, session_id] of [['lead', old.session_id], ['make', maker.session_id]]) {
+    const receipt = { ok: true, session_id, route_source: { managed_by: 'model-group', model_group: 'video-' + role } };
+    const result = success(runVs(['dispatch', 'record', '--film', f.dir, '--role', role,
+      '--receipt', JSON.stringify(receipt), '--json']));
+    assert.equal(result.record.model, undefined);
+  }
+  const before = hashes(f.dir);
+  const proof = { ok: true, session_id: maker.session_id, current_route: maker.current_route };
+  for (const invalid of [[], [{ ...proof, session_id: 'other' }], [{ ...proof, ok: false }],
+    [{ ...proof, current_route: digest.current_route }], [proof, proof]]) {
+    save(f.receipt, { ...digest, maker_digests: invalid });
+    assert.equal(f.replace().status, 2);
+    assert.deepEqual(hashes(f.dir), before);
+  }
+  save(f.receipt, { ...digest, maker_digests: [proof] });
+  success(f.replace());
+  assert.equal(readFilm(f.dir).director_session, digest.session_id);
 });

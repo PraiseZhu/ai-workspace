@@ -74,7 +74,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `cloud plan\|record` | 关卡 3 批准后云端归档清单与回读 md5 校验 | 已实现（子 9），见 [docs/accept.md](docs/accept.md) |
 | `storage check\|reserve\|release\|status\|archive-plan\|archive-verify\|restore\|reclaim-preview\|reclaim-exec` | 工作卷空间峰值预检与并发原子预留、交付包与工程归档区分、独立回读与脱离工作目录恢复索引、验收后工作副本预览与幂等回收 | 已实现（#752），见 [docs/accept.md](docs/accept.md) |
 | `dispatch <lead\|make\|qc> --film <目录> [--prompt <任务正文>] [--json]`、`dispatch record --film <目录> --role <角色> --receipt <回执>` | 输出该角色的派工模板（只带 `video-*` 的 `model_group`，不带 `model`、`agent`、模型所在电脑和 `effort`）；派完用会话读回登记到 `workers.jsonl`，路由不符或 `managed_by` 为空退出码 `2`，没登记的执行者被视频对账报 `worker_unregistered` | 已实现（子 13），见 [README.md](README.md) |
-| `director replace --film <目录> --from <旧主控地址> --to <新主控地址> --to-digest <新主控回执文件> [--dry-run]` | 迁入片开拍前更换导演，核对会话回执，追加迁入修订和派工登记。先用 `--dry-run` 预览 | 回执取自 `get_task_digest` |
+| `director replace --film <目录> --from <旧主控地址> --to <新主控地址> --to-digest <新主控回执文件> [--dry-run]` | 迁入片开拍前更换导演，核对会话回执，追加迁入修订和派工登记。先用 `--dry-run` 预览 | 新导演回执取自 `get_task_digest`。在册制作方缺型号时，在同一 JSON 顶层附 `maker_digests` 数组，每项为对应制作会话的 `get_task_digest` 回执 |
 | `next set\|done\|list --film <目录>` | 在片子目录只追加 `next.jsonl`，登记/完结/查看本版下一步（`version`、`step`、`owner`、`due_at`、`receipts`、`status`），同版同 step 重复 `set` 幂等；到期由视频对账 `next_step_due` 叫醒 `owner` 接续并要求先查回执、已送出的不重发，不代替开拍、签名或任何确认 | 已实现（#907），见 [docs/reconcile.md](docs/reconcile.md) |
 
 ## 工作卷空间预检与验收后回收

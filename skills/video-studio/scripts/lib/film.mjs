@@ -2882,7 +2882,7 @@ function requireDirector(condition, message) {
 const directorAddress = value => typeof value === 'string' && /^(?:[\w-]+::)?[\w-]+$/.test(value);
 const bareSession = value => value.split('::').at(-1);
 
-function directorRecords(text, from, to, route, digestSha, at, film) {
+function directorRecords(text, from, to, route, digestSha, at, film, proofs) {
   const latest = new Map();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -2903,11 +2903,24 @@ function directorRecords(text, from, to, route, digestSha, at, film) {
     requireDirector(![w.session_id, w.worker_id].some(id => typeof id === 'string' && bareSession(id) === bareSession(to)),
       '新导演已有其他在册职责');
     if (['qc', 'qc-b'].includes(w.role) || ['video-qc', 'video-qc-b'].includes(w.model_group)) continue;
-    const model = w.current_route?.model ?? w.model;
-    const name = typeof model === 'string' && model.trim().toLowerCase() !== 'n/a' && model.trim().toLowerCase().split('/').at(-1);
-    requireDirector(name && !['unknown', 'auto', 'default', 'n/a', '-', 'null', 'undefined'].includes(name)
-      && name !== route.model, '制作方型号缺失或与新导演相同');
+    // dispatch record 保留会话与路由组，但组内有多个候选，只有实际回执能补齐型号。
+    const models = [w.current_route?.model, w.model].filter(m => m !== undefined);
+    const id = w.session_id || w.worker_id;
+    const proof = proofs.get(bareSession(id));
+    if (proof) {
+      requireDirector(proof.session_id === id || proof.session_id === bareSession(id), '制作回执地址不一致');
+      models.push(proof.model);
+      proofs.delete(bareSession(id));
+    }
+    requireDirector(models.length > 0, '缺少制作方实际型号，请在回执文件附 maker_digests');
+    for (const model of models) {
+      const raw = typeof model === 'string' && model.trim().toLowerCase();
+      const name = raw && raw.split('/').at(-1);
+      requireDirector(name && raw !== 'n/a' && !['unknown', 'auto', 'default', '-', 'null', 'undefined'].includes(name)
+        && name !== route.model, '制作方型号缺失或与新导演相同');
+    }
   }
+  requireDirector(!proofs.size, '制作回执未匹配在册制作方');
   return [
     { ...leads[0], status: 'replaced', replaced_by: to, recorded_at: at },
     { type: 'worker', role: 'lead', model_group: 'video-lead', session_id: to, status: 'active',
@@ -2948,18 +2961,26 @@ export function replaceDirector({ filmDir, from, to, toDigest, dryRun = false })
   const raw = readFileSync(toDigest, 'utf8');
   const { digestRoute, isOpus56 } = createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
   let route;
+  const proofs = new Map();
   try {
     const doc = JSON.parse(raw);
     if (doc?.archived || doc?.closed || doc?.producing || ['archived', 'closed', 'deleted'].includes(doc?.status) ||
         isOpus56(doc)) throw new Error();
     route = digestRoute(raw, '导演', to);
+    if (doc.maker_digests !== undefined && !Array.isArray(doc.maker_digests)) throw new Error();
+    for (const proof of doc.maker_digests ?? []) {
+      const actual = digestRoute(JSON.stringify(proof), '制作');
+      const id = bareSession(proof.session_id);
+      if (!directorAddress(proof.session_id) || proofs.has(id)) throw new Error();
+      proofs.set(id, { session_id: proof.session_id, model: actual.model });
+    }
   } catch {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_DIRECTOR_RECEIPT', '需要新导演可用且型号合规的会话回执');
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_DIRECTOR_RECEIPT', '请核对新导演与制作方的会话回执和实际型号');
   }
   assertRegularFile(workersPath, 'workers.jsonl');
   const workers = readFileSync(workersPath, 'utf8');
   const at = new Date().toISOString();
-  const records = directorRecords(workers, from, to, route, hash(raw), at, film);
+  const records = directorRecords(workers, from, to, route, hash(raw), at, film, proofs);
   const next = JSON.stringify({ ...film, director_session: to }, null, 2) + '\n';
   const revision = {
     type: 'director-replace', from_director: from, to_director: to,
