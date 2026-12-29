@@ -57,7 +57,7 @@
 | `g0_ruling_pending` | 关卡 0 定画风卡 24 小时没回复（#338 起设定矛盾由导演自己定，关卡 0 只剩定画风卡；规则 id 沿用） | 导演 | 24 小时，只 1 次 | 经 BUILD 提醒用户 1 次 |
 | `qc_report_invalid` | 验片报告无效后 30 分钟没有新报告 | 导演 | 30 分钟 | 换候选重验 |
 | `worker_unregistered` | 还在进行的对象的 `owner` 不在 `workers.jsonl` 里（按会话号比，`<设备号>::` 前缀不影响）：只查 `orders.jsonl` 里还没收货、也没失败的单，和 `shots.json` 里最新视频验片还没 pass 的镜头（候选版只过单路、带 `final_review_required` 的不算 pass）；已收货或已失败的单、已定稿的镜头不查，`orders.jsonl` 只能追加，历史单上旧的 `owner` 不会反复叫醒导演 | 导演 | 立即，之后每 30 分钟 | 补登记（`vs.mjs dispatch record`）；登记被拒（不是该角色的 `video-*` 路由，或 `managed_by` 为空）就按 `vs.mjs dispatch <角色>` 的模板重派 |
-| `next_step_due` | 片子 `status` 为 `active`、`next.jsonl` 里有开着（`status: "open"`）的下一步且已过 `due_at`（即使尚未下单也生效） | 记录里的 `owner`（与导演同会话时 `role` 记 `director`，否则记 `owner`；缺失回落导演） | 到 `due_at` 即触发（升级沿用 20/40 分钟疏通、上报） | 按本版下一步接续：正文带 `version`、`step` 和已登记 `receipts`，要求**先查回执、已送出的不重发**；不代替开拍、签名、意图答复或任何确认，完成后用 `vs.mjs next done` 结项 |
+| `next_step_due` | 片子 `status` 为 `active`、`next.jsonl` 里有开着（`status: "open"`）的下一步且已过 `due_at`（即使尚未下单也生效，仅恢复开拍前也评估，此时只评估本条规则） | 记录里的 `owner`（与导演同会话时 `role` 记 `director`，否则记 `owner`；缺失回落导演） | 到 `due_at` 即触发（升级沿用 20/40 分钟疏通、上报） | 按本版下一步接续：正文带 `version`、`step` 和已登记 `receipts`，要求**先查回执、已送出的不重发**；不代替开拍、签名、意图答复或任何确认，完成后用 `vs.mjs next done` 结项 |
 
 「下单的执行会话」取订单的 `owner`，没写就回落到导演并在动作里标 `fallback: NO_OWNER_SESSION`。「产出它的会话」取片段对应订单的 `owner`，再取镜头的 `owner`。
 
