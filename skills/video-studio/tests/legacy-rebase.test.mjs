@@ -3018,7 +3018,10 @@ test('Issue #924 SC1/SC2/SC3 真实结构夹具（22 键 direction / 29 键 shot
       signing.envVerify,
     );
     assert.equal(rDryText.status, 0, rDryText.stderr + rDryText.stdout);
-    assert.match(rDryText.stdout, /LEGACY_REBASE_DRY_RUN/);
+    assert.match(rDryText.stdout, /contract_changed_count: 11/);
+    assert.match(rDryText.stdout, /contract\.camera: "中景推近旧角色甲正面" -> "特写跟拍新版角色甲红围巾"/);
+    assert.match(rDryText.stdout, /contract\.title: "旧标题走廊" -> "新标题走廊对话"/);
+    assert.match(rDryText.stdout, /contract\.hands_visible: false -> true/);
     assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeAll);
 
     // SC2: 正式运行
@@ -3194,7 +3197,7 @@ test('Issue #924 SC4 分镜字段类型无效在 dry-run 和正式运行均退�
         tmp.env,
       );
       assert.equal(rDryText.status, 0, rDryText.stderr);
-      assert.match(rDryText.stdout, /LEGACY_REBASE_DRY_RUN/);
+      assert.match(rDryText.stdout, /preserved_diff\.owner: kept="lead-a" board="other-owner"/);
 
       const rRun = runVs(
         ['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'],
