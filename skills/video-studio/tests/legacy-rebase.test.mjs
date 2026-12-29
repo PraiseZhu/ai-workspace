@@ -2495,6 +2495,78 @@ test('审查四轮回归（P1 #1–#2、P2 #3–#7）：对应表内层 id 与�
       assert.match(r.stderr, /DUPLICATE_OPTION/);
       assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
     }
+
+    // 8. 审查五轮回归 #1：--dry-run 改写首尾图时，JSON preserved_fields 不把 targets 整项标为保留（只列未改子键），文本预览明确列出前后路径
+    {
+      const caseRoot = join(tmp.root, 'r5-p2-1-targets-preview');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      // 给 S02 预设旧 last_image，验证切到 first 时同样不报 targets 保留且文本展示删除变化
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[1].targets.last_image = 'refs/keyframes/S02-last.png';
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+
+      const rJson = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--dry-run', '--json'],
+        tmp.env,
+      );
+      assert.equal(rJson.status, 0, rJson.stderr + rJson.stdout);
+      const out = JSON.parse(rJson.stdout);
+      const s01 = out.shots.find((s) => s.id === 'S01');
+      assert.equal(s01.targets.hero_image.changed, true);
+      assert.equal(s01.targets.last_image.changed, true);
+      assert.equal(s01.preserved_fields.includes('targets'), false);
+      assert.equal(s01.preserved_fields.includes('targets.avg_luma'), true);
+      const s02 = out.shots.find((s) => s.id === 'S02');
+      assert.equal(s02.targets.last_image.before, 'refs/keyframes/S02-last.png');
+      assert.equal(s02.targets.last_image.after, null);
+      assert.equal(s02.targets.last_image.changed, true);
+      assert.equal(s02.preserved_fields.includes('targets'), false);
+
+      const rText = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--dry-run'],
+        tmp.env,
+      );
+      assert.equal(rText.status, 0, rText.stderr + rText.stdout);
+      assert.match(rText.stdout, /targets\.hero_image: refs\/keyframes\/S01\.png -> board\/v1\/board\/s01-a\.png/);
+      assert.match(rText.stdout, /targets\.last_image: none -> board\/v1\/board\/s01-b\.png/);
+      assert.match(rText.stdout, /targets\.last_image: refs\/keyframes\/S02-last\.png -> none/);
+    }
+
+    // 9. 审查五轮回归 #2：film.duration_sec 为数字字符串 "25" 时与 validateFilm 共用 Number 解析，超 1 帧同样报 DURATION_MISMATCH 零写
+    {
+      const caseRoot = join(tmp.root, 'r5-p2-2-string-duration');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot, { durationSec: '25' });
+      const appPath = join(fx.boardDir, 'approved.json');
+      const appDoc = JSON.parse(readFileSync(appPath, 'utf8'));
+      appDoc.script.data.shots[2].seconds = 5.5;
+      writeFileSync(appPath, `${JSON.stringify(appDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /DURATION_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+
+    // 10. 审查五轮回归 #3：--cast 缺值搭配 --board 时报 INVALID_OPTION 退出 2 零写（不静默跳过角色更新）
+    {
+      const caseRoot = join(tmp.root, 'r5-p2-3-empty-cast-flag');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /INVALID_OPTION/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
   } finally {
     tmp.cleanup();
   }

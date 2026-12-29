@@ -3041,9 +3041,17 @@ export function rebaseLegacyProject({
     );
   }
 
-  const castInputs = (Array.isArray(castDirs) ? castDirs : castDirs ? [castDirs] : [])
-    .map((v) => String(v ?? '').trim())
-    .filter(Boolean);
+  const rawCastInputs = castDirs === undefined || castDirs === null
+    ? []
+    : Array.isArray(castDirs)
+      ? castDirs
+      : [castDirs];
+  const castInputs = rawCastInputs.map((v) => {
+    if (typeof v !== 'string' || !v.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_OPTION', '参数 --cast 必须提供非空目录路径');
+    }
+    return v.trim();
+  });
   const hasCharacterMap = Boolean(characterMapPath && String(characterMapPath).trim());
   const hasCast = castInputs.length > 0 || hasCharacterMap;
   const hasBoard = Boolean(boardDir && String(boardDir).trim());
@@ -3376,25 +3384,35 @@ export function rebaseLegacyProject({
       );
       const oldHero = isPlainObject(oldShot.targets) ? (oldShot.targets.hero_image ?? null) : null;
       const oldLast = isPlainObject(oldShot.targets) ? (oldShot.targets.last_image ?? null) : null;
+      const derivedTargetKeys = new Set();
       let targetsUpdated = false;
       if (inFilmBoardImages.length > 0) {
         const heroRel = relFromAbsInsideFilm(dir, inFilmBoardImages[0].abs_path, `镜头 ${bShot.id} 首帧图`);
         const nextTargets = isPlainObject(updatedShot.targets) ? { ...updatedShot.targets } : {};
         nextTargets.hero_image = heroRel;
+        derivedTargetKeys.add('hero_image');
         if (bShot.frames === 'first_last' && inFilmBoardImages.length > 1) {
           nextTargets.last_image = relFromAbsInsideFilm(
             dir,
             inFilmBoardImages.at(-1).abs_path,
             `镜头 ${bShot.id} 尾帧图`,
           );
+          derivedTargetKeys.add('last_image');
         } else if (bShot.frames === 'first') {
+          if (Object.hasOwn(nextTargets, 'last_image')) {
+            derivedTargetKeys.add('last_image');
+          }
           delete nextTargets.last_image;
         }
         updatedShot.targets = nextTargets;
         targetsUpdated = true;
       } else if (bShot.frames === 'first' && isPlainObject(updatedShot.targets) && Object.hasOwn(updatedShot.targets, 'last_image')) {
         delete updatedShot.targets.last_image;
+        derivedTargetKeys.add('last_image');
         targetsUpdated = true;
+      }
+      if (targetsUpdated) {
+        derivedKeys.add('targets');
       }
       const nextHero = isPlainObject(updatedShot.targets) ? (updatedShot.targets.hero_image ?? null) : null;
       const nextLast = isPlainObject(updatedShot.targets) ? (updatedShot.targets.last_image ?? null) : null;
@@ -3403,6 +3421,13 @@ export function rebaseLegacyProject({
 
       const charRefInfo = detectShotCharacterReferences(oldShot, characterMatchers);
       const preservedFields = Object.keys(oldShot).filter((k) => !derivedKeys.has(k));
+      if (targetsUpdated && isPlainObject(oldShot.targets)) {
+        for (const tKey of Object.keys(oldShot.targets)) {
+          if (!derivedTargetKeys.has(tKey)) {
+            preservedFields.push(`targets.${tKey}`);
+          }
+        }
+      }
       shotDiffs.push({
         id: bShot.id,
         order: { before: oldIdx, after: newIdx, changed: oldIdx !== newIdx },
@@ -3429,15 +3454,16 @@ export function rebaseLegacyProject({
       });
     }
 
-    // 校验更新后的镜头总时长与 film.json.duration_sec 偏差不超过 ±1 帧（与 validateFilm 一致，不静默修改 duration_sec）
-    if (typeof film.duration_sec === 'number' && Number.isFinite(film.duration_sec) && film.duration_sec > 0) {
+    // 校验更新后的镜头总时长与 film.json.duration_sec 偏差不超过 ±1 帧（与 validateFilm 共用 Number 解析和容差判据，不静默修改 duration_sec）
+    const declaredDuration = Number(film.duration_sec);
+    if (Number.isFinite(declaredDuration) && declaredDuration > 0) {
       const fps = Number(film.fps) || 24;
       const frameTolerance = 1 / fps + 1e-6;
-      if (Math.abs(cursor - film.duration_sec) > frameTolerance) {
+      if (Math.abs(cursor - declaredDuration) > frameTolerance) {
         throw new VsError(
           EXIT_CODES.CHECK_FAILED,
           'DURATION_MISMATCH',
-          `更新后镜头总时长 ${cursor}s 与 film.json.duration_sec ${film.duration_sec}s 偏差超过 1 帧（±${(1 / fps).toFixed(4)}s）；adopt rebase 不修改整片时长，请先核对整片时长范围`,
+          `更新后镜头总时长 ${cursor}s 与 film.json.duration_sec ${declaredDuration}s 偏差超过 1 帧（±${(1 / fps).toFixed(4)}s）；adopt rebase 不修改整片时长，请先核对整片时长范围`,
         );
       }
     }

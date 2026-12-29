@@ -45,6 +45,16 @@ function formatRebaseText(res) {
     if (shot.character_changes?.removed?.length > 0) {
       lines.push(`  chars_removed: ${shot.character_changes.removed.join(', ')}`);
     }
+    if (shot.targets?.hero_image?.changed) {
+      lines.push(
+        `  targets.hero_image: ${shot.targets.hero_image.before ?? 'none'} -> ${shot.targets.hero_image.after ?? 'none'}`,
+      );
+    }
+    if (shot.targets?.last_image?.changed) {
+      lines.push(
+        `  targets.last_image: ${shot.targets.last_image.before ?? 'none'} -> ${shot.targets.last_image.after ?? 'none'}`,
+      );
+    }
     if (shot.character_references.length > 0) {
       const refSummary = shot.character_references
         .map((r) => `${r.character_id}@${r.field}`)
@@ -93,11 +103,17 @@ export async function run(argv, ctx = {}) {
     if (!projectDir) {
       throw new VsError(EXIT_CODES.ERROR, 'MISSING_PROJECT', 'adopt rebase 需要提供 --project <目录>');
     }
-    const castDirs = Array.isArray(flags.cast)
-      ? flags.cast
-      : flags.cast
-        ? [flags.cast]
-        : [];
+    const rawCastList = flags.cast === undefined
+      ? []
+      : Array.isArray(flags.cast)
+        ? flags.cast
+        : [flags.cast];
+    const castDirs = rawCastList.map((item) => {
+      if (typeof item !== 'string' || !item.trim()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_OPTION', '参数 --cast 必须提供非空目录路径');
+      }
+      return item;
+    });
     const charMapFlag = requireSingleString('character-map');
     const mapFlag = requireSingleString('map');
     if (charMapFlag && mapFlag) {
