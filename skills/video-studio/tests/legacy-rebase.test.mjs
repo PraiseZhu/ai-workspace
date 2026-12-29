@@ -3226,7 +3226,7 @@ test('Issue #924 SC4 分镜字段类型无效在 dry-run 和正式运行均退�
       for (const extra of [['--dry-run'], []]) {
         const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
         assert.equal(r.status, 2, `never id conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
-        assert.match(r.stderr, /NEVER_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
         assert.match(r.stderr, /S01/);
         assert.match(r.stderr, /shot\.S01\.never\.3/);
         assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
@@ -3240,6 +3240,55 @@ test('Issue #924 SC4 分镜字段类型无效在 dry-run 和正式运行均退�
       const contract = buildShotContract(fx.filmDir, 'S01');
       const neverTexts = contract.items.filter((item) => item.id.startsWith('shot.S01.never')).map((item) => item.text);
       assert.deepEqual(neverTexts, ['穿蓝外套', '画面过曝', 'old-A', 'old-B']);
+    }
+
+    // 审查二轮回归：跨来源验片项 ID 冲突（hands.count 含分镜缺 never 路径、must_keep 扩展撞旧 never 对象 ID）均双模式退出码 2 零写
+    {
+      // 1) hands_visible: false -> true 与旧 never.id="hands.count" 冲突（含分镜提供 never 与分镜缺 never 两种路径）
+      for (const omitBoardNever of [false, true]) {
+        const caseRoot = join(tmp.root, `review-r2-hands-conflict-${omitBoardNever ? 'missing' : 'present'}`);
+        mkdirSync(caseRoot, { recursive: true });
+        const fx = buildRealisticContractRebaseFixture(caseRoot);
+        const shotsPath = join(fx.filmDir, 'shots.json');
+        const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+        sDoc.shots[0].hands_visible = false;
+        sDoc.shots[0].never = [{ id: 'hands.count', kind: 'never', text: '不得出现手持锐器' }];
+        writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+        if (omitBoardNever) {
+          const appPath = join(fx.boardDir, 'approved.json');
+          const appDoc = JSON.parse(readFileSync(appPath, 'utf8'));
+          delete appDoc.script.data.shots[0].direction.never;
+          writeFileSync(appPath, `${JSON.stringify(appDoc, null, 2)}\n`, 'utf8');
+        }
+        const before = snapshotDirHashes(fx.filmDir);
+        for (const extra of [['--dry-run'], []]) {
+          const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+          assert.equal(r.status, 2, `hands.count conflict (${omitBoardNever}/${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+          assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+          assert.match(r.stderr, /S01/);
+          assert.match(r.stderr, /hands\.count/);
+          assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+        }
+      }
+
+      // 2) must_keep 从 1 条扩为 2 条时撞旧 never 对象 ID "shot.S01.must.2"
+      const caseRoot = join(tmp.root, 'review-r2-must-conflict');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[0].must_keep = ['旧单条必保'];
+      sDoc.shots[0].never = [{ id: 'shot.S01.must.2', kind: 'never', text: '不得遮挡红围巾' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+        assert.equal(r.status, 2, `must.2 conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /shot\.S01\.must\.2/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+      }
     }
 
     // 审查首轮回归 #2：旧 never 中分镜没有的重复条目按原顺序与次数逐项保留

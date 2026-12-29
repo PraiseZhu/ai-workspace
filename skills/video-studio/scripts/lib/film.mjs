@@ -2494,7 +2494,7 @@ function extractBoardDirectionFields(shot) {
   return { contract, observed };
 }
 
-function mergeShotNever(shotId, boardNever, oldNever) {
+function mergeShotNever(boardNever, oldNever) {
   const merged = [...boardNever];
   const boardStrings = new Set(boardNever);
   const appendedFromOld = [];
@@ -2515,12 +2515,13 @@ function mergeShotNever(shotId, boardNever, oldNever) {
     merged.push(oldNever);
     appendedFromOld.push(oldNever);
   }
+  return { merged, appendedFromOld };
+}
 
-  // 与 contract.mjs:addItemsFromSource 一致，校验合并后所有 never 条目的验片项编号不会互相覆盖导致旧禁止项消失
-  const prefix = `shot.${shotId}.never`;
-  const seenItemIds = new Set();
-  for (let idx = 0; idx < merged.length; idx += 1) {
-    const raw = merged[idx];
+function collectContractSourceIds(list, prefix, source, out) {
+  if (!Array.isArray(list)) return;
+  for (let idx = 0; idx < list.length; idx += 1) {
+    const raw = list[idx];
     const fallbackId = `${prefix}.${idx + 1}`;
     let itemId = null;
     if (typeof raw === 'string') {
@@ -2528,19 +2529,83 @@ function mergeShotNever(shotId, boardNever, oldNever) {
     } else if (raw && typeof raw === 'object') {
       itemId = String(raw.id || fallbackId).trim();
     }
-    if (!itemId) continue;
-    if (seenItemIds.has(itemId)) {
+    if (itemId) {
+      out.push({ id: itemId, source });
+    }
+  }
+}
+
+function collectShotContractItems(shot, filmDoc, bibleDoc) {
+  const out = [];
+  if (bibleDoc) {
+    collectContractSourceIds(bibleDoc.items, 'bible.item', 'bible.items', out);
+    collectContractSourceIds(bibleDoc.rules, 'bible.rule', 'bible.rules', out);
+    collectContractSourceIds(bibleDoc.traits, 'bible.trait', 'bible.traits', out);
+    collectContractSourceIds(bibleDoc.never, 'bible.never', 'bible.never', out);
+    if (Array.isArray(bibleDoc.characters)) {
+      bibleDoc.characters.forEach((char, cIdx) => {
+        const prefix = `bible.${char.id || `char${cIdx + 1}`}`;
+        collectContractSourceIds(char.traits, prefix, 'bible.char.traits', out);
+        collectContractSourceIds(char.iron_rules, `${prefix}.rule`, 'bible.char.iron_rules', out);
+        collectContractSourceIds(char.never, `${prefix}.never`, 'bible.char.never', out);
+      });
+    }
+  }
+  collectContractSourceIds(filmDoc?.style?.iron_rules, 'film.iron_rule', 'film.style.iron_rules', out);
+  collectContractSourceIds(filmDoc?.style?.must, 'film.must', 'film.style.must', out);
+  collectContractSourceIds(filmDoc?.style?.never, 'film.never', 'film.style.never', out);
+  if (Array.isArray(filmDoc?.characters)) {
+    filmDoc.characters.forEach((char, cIdx) => {
+      const prefix = `film.char.${char.id || char.name || cIdx + 1}`;
+      collectContractSourceIds(char.iron_rules, prefix, 'film.char.iron_rules', out);
+    });
+  }
+  collectContractSourceIds(shot.must_keep, `shot.${shot.id}.must`, 'shot.must_keep', out);
+  collectContractSourceIds(shot.never, `shot.${shot.id}.never`, 'shot.never', out);
+  if (shot.hands_visible) {
+    out.push({ id: 'hands.count', source: 'shot.hands_visible' });
+  }
+  if (shot.face_closeup) {
+    out.push({ id: 'face.closeup', source: 'shot.face_closeup' });
+  }
+  if (Array.isArray(shot.props) && shot.props.length > 0) {
+    out.push({ id: 'props.continuity', source: 'shot.props' });
+  }
+  if (shot.targets && (shot.targets.hero_image || shot.targets.avg_luma !== null || shot.targets.warmth_rb !== null)) {
+    out.push({ id: 'ref_stats', source: 'shot.targets' });
+  }
+  if (Array.isArray(filmDoc?.required_chain) && filmDoc.required_chain.length > 0) {
+    out.push({ id: 'chain.required', source: 'film.required_chain' });
+  }
+  return out;
+}
+
+function assertNoNewShotContractIdConflict(oldShot, updatedShot, oldFilm, nextFilm, oldBible, nextBible) {
+  const oldById = new Map();
+  for (const item of collectShotContractItems(oldShot, oldFilm, oldBible)) {
+    const arr = oldById.get(item.id) || [];
+    arr.push(item.source);
+    oldById.set(item.id, arr);
+  }
+  const nextById = new Map();
+  for (const item of collectShotContractItems(updatedShot, nextFilm, nextBible)) {
+    const arr = nextById.get(item.id) || [];
+    arr.push(item.source);
+    nextById.set(item.id, arr);
+  }
+  for (const [itemId, nextSources] of nextById.entries()) {
+    if (nextSources.length <= 1) continue;
+    if (!nextSources.some((src) => src.startsWith('shot.'))) continue;
+    const oldSources = oldById.get(itemId) || [];
+    if (oldSources.length < nextSources.length || canonicalJson(oldSources) !== canonicalJson(nextSources)) {
       throw new VsError(
         EXIT_CODES.CHECK_FAILED,
-        'NEVER_CONTRACT_ID_CONFLICT',
-        `镜头 ${shotId} 合并 never 后验片项编号冲突（${itemId}），拒绝写入以防旧禁止项被覆盖`,
-        { shot_id: shotId, field: 'never', item_id: itemId },
+        'SHOT_CONTRACT_ID_CONFLICT',
+        `镜头 ${updatedShot.id} 更新后验片项编号冲突（${itemId}，来源：${nextSources.join('、')}），拒绝写入以防必保或禁止项被覆盖`,
+        { shot_id: updatedShot.id, item_id: itemId, sources: nextSources },
       );
     }
-    seenItemIds.add(itemId);
   }
-
-  return { merged, appendedFromOld };
 }
 
 function readAndVerifyBoardApproved(boardInput) {
@@ -3611,7 +3676,7 @@ export function rebaseLegacyProject({
           let afterVal;
           let appendedFromOld = [];
           if (key === 'never') {
-            const mergedNever = mergeShotNever(bShot.id, boardContract.never, oldVal);
+            const mergedNever = mergeShotNever(boardContract.never, oldVal);
             afterVal = mergedNever.merged;
             appendedFromOld = mergedNever.appendedFromOld;
           } else {
@@ -3675,6 +3740,8 @@ export function rebaseLegacyProject({
           });
         }
       }
+
+      assertNoNewShotContractIdConflict(oldShot, updatedShot, film, nextFilm, bible, nextBible);
 
       nextShots.push(updatedShot);
 
