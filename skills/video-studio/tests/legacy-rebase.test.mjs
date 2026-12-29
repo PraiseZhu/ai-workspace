@@ -1,0 +1,1210 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import {
+  LEGACY_MIGRATION_MARKER,
+  adoptProject,
+  computeScope,
+  readFilm,
+  readLegacyMigration,
+  readShots,
+  sha256File,
+} from '../scripts/lib/film.mjs';
+import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+
+function snapshotDirHashes(rootDir) {
+  const result = {};
+  const walk = (cur, prefix = '') => {
+    if (!existsSync(cur)) return;
+    for (const entry of readdirSync(cur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const abs = join(cur, entry.name);
+      if (entry.isDirectory()) walk(abs, rel);
+      else if (entry.isFile()) result[rel] = sha256File(abs);
+    }
+  };
+  walk(rootDir);
+  return result;
+}
+
+function buildLegacyRebaseFixture(tmpRoot, { withOldSignedG0 = false, signing = null } = {}) {
+  const filmDir = join(tmpRoot, 'legacy-rebase-film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+
+  // 合成旧版角色 V（含 film.json 和 bible.json）+ 另一位未改动角色 W
+  const filmPath = join(filmDir, 'film.json');
+  const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+  film.codename = 'synth-rebase-film';
+  film.duration_sec = 25;
+  film.characters = [
+    {
+      id: 'V',
+      name: '旧角色甲',
+      description: '旧设定：短发、蓝外套',
+      traits: ['短发', '蓝外套'],
+      iron_rules: ['外套固定蓝色'],
+      never: ['戴草帽'],
+      legacy_note: '保留的旧备注',
+      anchor_image: 'characters/V/old-front.png',
+      refs: [{ label: '正面全身', file: 'characters/V/old-front.png', sha256: 'a'.repeat(64) }],
+    },
+    {
+      id: 'W',
+      name: '配角乙',
+      traits: ['灰色风衣'],
+      iron_rules: ['风衣系腰带'],
+    },
+  ];
+  writeFileSync(filmPath, `${JSON.stringify(film, null, 2)}\n`, 'utf8');
+
+  const biblePath = join(filmDir, 'bible.json');
+  const bible = JSON.parse(readFileSync(biblePath, 'utf8'));
+  bible.characters = [
+    {
+      id: 'V',
+      name: '旧角色甲',
+      description: '旧设定：短发、蓝外套',
+      traits: ['短发', '蓝外套'],
+      iron_rules: ['外套固定蓝色'],
+      never: ['戴草帽'],
+      approved_refs: [{ label: '正面全身', file: 'characters/V/old-front.png', sha256: 'a'.repeat(64) }],
+      refs: [{ label: '正面全身', file: 'characters/V/old-front.png', sha256: 'a'.repeat(64) }],
+    },
+    {
+      id: 'W',
+      name: '配角乙',
+      traits: ['灰色风衣'],
+      iron_rules: ['风衣系腰带'],
+    },
+  ];
+  writeFileSync(biblePath, `${JSON.stringify(bible, null, 2)}\n`, 'utf8');
+
+  // 合成 4 镜，其中 3 镜（S01、S02、S04）引用旧版角色 V，1 镜（S03）无角色引用
+  const shotsPath = join(filmDir, 'shots.json');
+  const shotsDoc = {
+    schema: 1,
+    shots: [
+      {
+        id: 'S01',
+        act: 1,
+        scene: 'SC01',
+        start_sec: 0,
+        end_sec: 9.985,
+        duration_sec: 9.985,
+        title: '角色 V 开场特写',
+        shot_type: 'closeup',
+        camera: 'static',
+        mode: 'A',
+        frames: 'first',
+        hands_visible: true,
+        face_closeup: true,
+        camera_move: false,
+        version: 1,
+        owner: '',
+        characters: ['V'],
+        props: [{ name: 'coat', detail: '蓝外套' }],
+        must_keep: ['旧角色甲正面神情稳定'],
+        intentional: [],
+        targets: { hero_image: 'refs/keyframes/S01.png', avg_luma: 130, warmth_rb: 1.05, palette: [] },
+      },
+      {
+        id: 'S02',
+        act: 1,
+        scene: 'SC01',
+        start_sec: 9.985,
+        end_sec: 14.985,
+        duration_sec: 5,
+        title: '走廊对话',
+        shot_type: 'medium',
+        camera: 'pan',
+        mode: 'A',
+        frames: 'first_last',
+        hands_visible: false,
+        face_closeup: false,
+        camera_move: true,
+        version: 1,
+        owner: '',
+        characters: ['V', 'W'],
+        props: [],
+        must_keep: ['外套固定蓝色'],
+        intentional: [],
+        targets: { hero_image: 'refs/keyframes/S02.png', avg_luma: 120, warmth_rb: 1.0, palette: [] },
+      },
+      {
+        id: 'S03',
+        act: 1,
+        scene: 'SC02',
+        start_sec: 14.985,
+        end_sec: 19.985,
+        duration_sec: 5,
+        title: '空镜过场',
+        shot_type: 'wide',
+        camera: 'static',
+        mode: 'C',
+        frames: 'first',
+        hands_visible: false,
+        face_closeup: false,
+        camera_move: false,
+        version: 1,
+        owner: '',
+        props: [],
+        must_keep: ['转场流畅'],
+        intentional: [],
+        expected_events: [{ start_frame: 10, end_frame: 20, label: 'fade' }],
+        targets: { hero_image: 'refs/keyframes/S03.png', avg_luma: 90, warmth_rb: 0.95, palette: [] },
+      },
+      {
+        id: 'S04',
+        act: 1,
+        scene: 'SC02',
+        start_sec: 19.985,
+        end_sec: 24.985,
+        duration_sec: 5,
+        title: '尾景背影',
+        shot_type: 'wide',
+        camera: 'tilt',
+        mode: 'A',
+        frames: 'first_last',
+        hands_visible: false,
+        face_closeup: false,
+        camera_move: false,
+        version: 1,
+        owner: '',
+        props: [],
+        must_keep: ['保持角色背影一致'],
+        intentional: [],
+        targets: { hero_image: 'characters/V/old-front.png', avg_luma: 110, warmth_rb: 1.02, palette: [] },
+      },
+    ],
+  };
+  writeFileSync(shotsPath, `${JSON.stringify(shotsDoc, null, 2)}\n`, 'utf8');
+
+  // 既有 approvals/ 文件（旧批准/普通记录）
+  mkdirSync(join(filmDir, 'approvals', 'requests'), { recursive: true });
+  writeFileSync(join(filmDir, 'approvals', 'legacy-note.txt'), 'keep-approvals-intact\n', 'utf8');
+
+  if (withOldSignedG0 && signing) {
+    grantSignedBudget(filmDir, signing, { gate: 'g0', images: null, videos: null, videoSec: null, words: '旧流程开拍' });
+    grantSignedBudget(filmDir, signing, { gate: 'g1', videoModel: 'minimax-h3', words: '旧流程预算' });
+  }
+
+  // 正式迁入生成 legacy-migration.json
+  adoptProject({ projectDir: filmDir, legacyMigrate: true });
+
+  // 准备定角色新版定稿清单（角色 V，编号保持 V）
+  const castFinalDir = join(filmDir, 'cast', 'V', 'final-001');
+  mkdirSync(castFinalDir, { recursive: true });
+  const frontPng = join(castFinalDir, 'front.png');
+  const sidePng = join(castFinalDir, 'side.png');
+  writeSyntheticPng(frontPng, 64, 64, 'char-v-new-front');
+  writeSyntheticPng(sidePng, 64, 64, 'char-v-new-side');
+  const frontSha = sha256File(frontPng);
+  const sideSha = sha256File(sidePng);
+  const previewSvg = join(castFinalDir, 'sheet.svg');
+  writeFileSync(previewSvg, '<svg xmlns="http://www.w3.org/2000/svg"><text>V-final</text></svg>\n', 'utf8');
+  const previewSha = sha256File(previewSvg);
+  const manifest = {
+    kind: '角色',
+    phase: '已定稿',
+    character: {
+      id: 'V',
+      name: '新版角色甲',
+      description: '新设定：长发、红围巾',
+      traits: ['长发', '红围巾'],
+      iron_rules: ['红围巾固定绕颈两圈'],
+      never: ['穿蓝外套'],
+    },
+    labels: ['正面全身', '侧面'],
+    images: [
+      { file: 'front.png', sha: frontSha, prompt: '正面全身，长发红围巾', model: 'midjourney', version: '9', channel: 'mivo-9', anchor: frontSha },
+      { file: 'side.png', sha: sideSha, prompt: '侧面，长发红围巾', model: 'seedream', version: '5.5', channel: 'mivo-edit', anchor: frontSha },
+    ],
+    lock: frontSha,
+    preview: { file: 'sheet.svg', sha: previewSha },
+    acceptance: { sha: previewSha, reply: '本人确认新版角色 V 定稿' },
+  };
+  writeFileSync(join(castFinalDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+
+  // 准备迁入后分镜版本 approved.json：
+  // - S01 时长为精确 9.985011 秒（绝不可取整成 9.985），首尾帧做法由 first 改为 first_last
+  // - S02 由 first_last 改为 first
+  // - S04 调到 S03 之前（顺序调整：S01, S02, S04, S03）
+  const boardDir = join(filmDir, 'board', 'v1');
+  const boardAssetsDir = join(boardDir, 'board');
+  mkdirSync(boardAssetsDir, { recursive: true });
+  const imgPaths = ['s01-a.png', 's01-b.png', 's02-a.png', 's04-a.png', 's04-b.png', 's03-a.png'];
+  const imgShas = {};
+  for (const name of imgPaths) {
+    const abs = join(boardAssetsDir, name);
+    writeSyntheticPng(abs, 32, 32, `board-${name}`);
+    imgShas[name] = sha256File(abs);
+  }
+  const approval = { approved: true, version: 1, record: '本人确认迁入后分镜 v1' };
+  const approvedDoc = {
+    script: {
+      version: 1,
+      approval,
+      data: {
+        shots: [
+          { id: 'S01', scene: 'SC01', action: '开场特写', seconds: 9.985011, lines: [] },
+          { id: 'S02', scene: 'SC01', action: '走廊对话', seconds: 5, lines: [] },
+          { id: 'S04', scene: 'SC02', action: '尾景背影', seconds: 5.5, lines: [] },
+          { id: 'S03', scene: 'SC02', action: '空镜过场', seconds: 5, lines: [] },
+        ],
+      },
+    },
+    frames: {
+      version: 1,
+      approval,
+      data: [
+        { id: 'S01', images: [{ file: 's01-a.png', sha256: imgShas['s01-a.png'] }, { file: 's01-b.png', sha256: imgShas['s01-b.png'] }] },
+        { id: 'S02', images: [{ file: 's02-a.png', sha256: imgShas['s02-a.png'] }] },
+        { id: 'S04', images: [{ file: 's04-a.png', sha256: imgShas['s04-a.png'] }, { file: 's04-b.png', sha256: imgShas['s04-b.png'] }] },
+        { id: 'S03', images: [{ file: 's03-a.png', sha256: imgShas['s03-a.png'] }] },
+      ],
+    },
+    segments: {
+      version: 1,
+      approval,
+      data: [
+        { scene: 'SC01', ids: ['S01', 'S02'], start_sec: 0, end_sec: 14.985, duration_sec: 14.985 },
+        { scene: 'SC02', ids: ['S04', 'S03'], start_sec: 14.985, end_sec: 25.485, duration_sec: 10.5 },
+      ],
+    },
+  };
+  writeFileSync(join(boardDir, 'approved.json'), `${JSON.stringify(approvedDoc, null, 2)}\n`, 'utf8');
+
+  return {
+    filmDir,
+    castFinalDir,
+    boardDir,
+    frontSha,
+    sideSha,
+    previewSha,
+    manifest,
+  };
+}
+
+test('SC1 adopt rebase --dry-run 只输出角色字段、每镜首尾帧/时长、3 镜角色引用和保留字段，夹具逐文件 SHA-256 不变', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc1-');
+  try {
+    const fx = buildLegacyRebaseFixture(tmp.root);
+    const beforeAll = snapshotDirHashes(fx.filmDir);
+
+    const rJson = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--dry-run', '--json'],
+      tmp.env,
+    );
+    assert.equal(rJson.status, 0, rJson.stderr + rJson.stdout);
+    const out = JSON.parse(rJson.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.dry_run, true);
+    assert.deepEqual(out.updated_files, []);
+
+    // 角色 V 字段差异
+    assert.equal(out.characters.length, 1);
+    const charV = out.characters[0];
+    assert.equal(charV.id, 'V');
+    const filmChangedFields = new Set(charV.film_changes.map((c) => c.field));
+    assert.ok(filmChangedFields.has('name'));
+    assert.ok(filmChangedFields.has('description'));
+    assert.ok(filmChangedFields.has('traits'));
+    assert.ok(filmChangedFields.has('iron_rules'));
+    assert.ok(filmChangedFields.has('never'));
+    assert.ok(filmChangedFields.has('refs'));
+    assert.ok(charV.preserved_fields.film.includes('legacy_note'));
+
+    const bibleChangedFields = new Set(charV.bible_changes.map((c) => c.field));
+    assert.ok(bibleChangedFields.has('name'));
+    assert.ok(bibleChangedFields.has('traits'));
+    assert.ok(bibleChangedFields.has('approved_refs'));
+
+    // 每镜首尾帧做法与时长差异（9.985011 不取整）
+    const s01 = out.shots.find((s) => s.id === 'S01');
+    const s02 = out.shots.find((s) => s.id === 'S02');
+    const s04 = out.shots.find((s) => s.id === 'S04');
+    const s03 = out.shots.find((s) => s.id === 'S03');
+    assert.deepEqual(out.shots.map((s) => s.id), ['S01', 'S02', 'S04', 'S03']);
+    assert.equal(s01.frames.before, 'first');
+    assert.equal(s01.frames.after, 'first_last');
+    assert.equal(s01.duration_sec.before, 9.985);
+    assert.equal(s01.duration_sec.after, 9.985011);
+    assert.equal(s02.frames.before, 'first_last');
+    assert.equal(s02.frames.after, 'first');
+    assert.equal(s04.order.before, 3);
+    assert.equal(s04.order.after, 2);
+    assert.ok(s01.preserved_fields.includes('mode'));
+    assert.ok(s01.preserved_fields.includes('must_keep'));
+    assert.ok(s03.preserved_fields.includes('expected_events'));
+
+    // 恰好 3 镜（S01、S02、S04）引用角色 V / 旧设定
+    const refShotIds = out.shot_character_references.map((r) => r.shot_id).sort();
+    assert.deepEqual(refShotIds, ['S01', 'S02', 'S04']);
+    assert.ok(s01.characters.includes('V'));
+    assert.ok(s02.characters.includes('V'));
+    assert.ok(s04.characters.includes('V'));
+    assert.deepEqual(s03.characters, []);
+
+    // 文本模式同样输出差异且不写文件
+    const rText = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--dry-run'],
+      tmp.env,
+    );
+    assert.equal(rText.status, 0, rText.stderr + rText.stdout);
+    assert.match(rText.stdout, /LEGACY_REBASE_DRY_RUN/);
+    assert.match(rText.stdout, /CHAR V film\.description:/);
+    assert.match(rText.stdout, /SHOT S01 .*frames=first->first_last duration_sec=9\.985->9\.985011/);
+    assert.match(rText.stdout, /SHOT S04 .*characters=V/);
+
+    // 夹具逐文件 SHA-256 严格不变
+    assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeAll);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC2 正式运行只写三份文件和标记修订，逐位照抄 9.985011、保留编号 V、不改 approvals/ 与 preserve_legacy_rules', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc2-');
+  try {
+    const fx = buildLegacyRebaseFixture(tmp.root);
+    const initialFilmSha = sha256File(join(fx.filmDir, 'film.json'));
+    const beforeApprovals = snapshotDirHashes(join(fx.filmDir, 'approvals'));
+    const beforeCast = snapshotDirHashes(join(fx.filmDir, 'cast'));
+    const beforeBoard = snapshotDirHashes(join(fx.filmDir, 'board'));
+    const castManifestSha = sha256File(join(fx.castFinalDir, 'manifest.json'));
+    const boardApprovedSha = sha256File(join(fx.boardDir, 'approved.json'));
+
+    const rRun = runVs(
+      [
+        'adopt',
+        'rebase',
+        '--project',
+        fx.filmDir,
+        '--cast',
+        fx.castFinalDir,
+        '--board',
+        fx.boardDir,
+        '--reason',
+        '签新版 g0 前同步新版角色 V 与分镜 v1',
+        '--json',
+      ],
+      tmp.env,
+    );
+    assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+    const out = JSON.parse(rRun.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.dry_run, false);
+    assert.deepEqual(out.updated_files, ['film.json', 'bible.json', 'shots.json', LEGACY_MIGRATION_MARKER]);
+
+    // film.json 与 bible.json 角色 V 等于定稿清单、编号仍为 V，未改动角色 W 保持原样
+    const newFilm = readFilm(fx.filmDir);
+    assert.deepEqual(newFilm.characters.map((c) => c.id), ['V', 'W']);
+    const filmV = newFilm.characters.find((c) => c.id === 'V');
+    assert.equal(filmV.id, 'V');
+    assert.equal(filmV.name, '新版角色甲');
+    assert.equal(filmV.description, '新设定：长发、红围巾');
+    assert.deepEqual(filmV.traits, ['长发', '红围巾']);
+    assert.deepEqual(filmV.iron_rules, ['红围巾固定绕颈两圈']);
+    assert.deepEqual(filmV.never, ['穿蓝外套']);
+    assert.equal(filmV.legacy_note, '保留的旧备注');
+    assert.deepEqual(filmV.refs.map((r) => r.sha256), [fx.frontSha, fx.sideSha]);
+    assert.equal(newFilm.characters.find((c) => c.id === 'W').name, '配角乙');
+
+    const newBible = JSON.parse(readFileSync(join(fx.filmDir, 'bible.json'), 'utf8'));
+    assert.deepEqual(newBible.characters.map((c) => c.id), ['V', 'W']);
+    const bibleV = newBible.characters.find((c) => c.id === 'V');
+    assert.equal(bibleV.id, 'V');
+    assert.equal(bibleV.name, '新版角色甲');
+    assert.equal(bibleV.description, '新设定：长发、红围巾');
+    assert.deepEqual(bibleV.traits, ['长发', '红围巾']);
+    assert.deepEqual(bibleV.iron_rules, ['红围巾固定绕颈两圈']);
+    assert.deepEqual(bibleV.never, ['穿蓝外套']);
+    assert.deepEqual(bibleV.refs.map((r) => r.sha256), [fx.frontSha, fx.sideSha]);
+    assert.deepEqual(bibleV.approved_refs.map((r) => r.sha256), [fx.frontSha, fx.sideSha]);
+
+    // shots.json 顺序、首尾帧做法一致，时长与 approved.json 逐位相等（9.985011 不被改成 9.985）
+    const newShots = readShots(fx.filmDir);
+    assert.deepEqual(newShots.map((s) => s.id), ['S01', 'S02', 'S04', 'S03']);
+    assert.equal(newShots[0].duration_sec, 9.985011);
+    assert.equal(String(newShots[0].duration_sec), '9.985011');
+    assert.equal(newShots[0].frames, 'first_last');
+    assert.equal(newShots[1].duration_sec, 5);
+    assert.equal(newShots[1].frames, 'first');
+    assert.equal(newShots[2].duration_sec, 5.5);
+    assert.equal(newShots[2].frames, 'first_last');
+    assert.equal(newShots[3].duration_sec, 5);
+    assert.equal(newShots[3].frames, 'first');
+    // 推不出的字段保留原值
+    assert.equal(newShots[0].mode, 'A');
+    assert.deepEqual(newShots[0].must_keep, ['旧角色甲正面神情稳定']);
+    assert.equal(newShots[3].mode, 'C');
+    assert.deepEqual(newShots[3].expected_events, [{ start_frame: 10, end_frame: 20, label: 'fade' }]);
+    // scope 指纹锁入精确 9.985011
+    assert.equal(computeScope(fx.filmDir).payload.shots[0].duration_sec, 9.985011);
+
+    // 迁入标记新增 1 条修订，原始 film_sha256 保持不变，preserve_legacy_rules 不变
+    const newFilmSha = sha256File(join(fx.filmDir, 'film.json'));
+    const rawMarker = JSON.parse(readFileSync(join(fx.filmDir, LEGACY_MIGRATION_MARKER), 'utf8'));
+    assert.equal(rawMarker.film_sha256, initialFilmSha);
+    assert.equal(rawMarker.revisions.length, 1);
+    const rev = rawMarker.revisions[0];
+    assert.equal(rev.from_film_sha256, initialFilmSha);
+    assert.equal(rev.to_film_sha256, newFilmSha);
+    assert.equal(rev.reason, '签新版 g0 前同步新版角色 V 与分镜 v1');
+    assert.ok(Number.isFinite(Date.parse(rev.at)));
+    assert.equal(rev.sources.cast[0].character_id, 'V');
+    assert.equal(rev.sources.cast[0].manifest_sha256, castManifestSha);
+    assert.equal(rev.sources.cast[0].preview_sha256, fx.previewSha);
+    assert.deepEqual(rev.sources.cast[0].image_sha256s, [fx.frontSha, fx.sideSha]);
+    assert.equal(rev.sources.board.approved_sha256, boardApprovedSha);
+    assert.deepEqual(rawMarker.preserve_legacy_rules, {
+      canary_version: false,
+      legacy_slots: true,
+      legacy_egress: true,
+      legacy_dual_qc: true,
+    });
+
+    // readLegacyMigration 认最新修订并返回最新 film_sha256
+    const migration = readLegacyMigration(fx.filmDir, { required: true });
+    assert.equal(migration.initial_film_sha256, initialFilmSha);
+    assert.equal(migration.film_sha256, newFilmSha);
+    assert.deepEqual(migration.preserve_legacy_rules, rawMarker.preserve_legacy_rules);
+
+    // approvals/、cast/、board/ 逐文件 SHA-256 严格不变
+    assert.deepEqual(snapshotDirHashes(join(fx.filmDir, 'approvals')), beforeApprovals);
+    assert.deepEqual(snapshotDirHashes(join(fx.filmDir, 'cast')), beforeCast);
+    assert.deepEqual(snapshotDirHashes(join(fx.filmDir, 'board')), beforeBoard);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC3 rebase 后 gate request --gate g0 锁入新 characters 与最新 film.json 指纹；无修订记录的旧标记行为不变', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc3-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const fx = buildLegacyRebaseFixture(tmp.root, { withOldSignedG0: true, signing });
+    const beforeApprovals = snapshotDirHashes(join(fx.filmDir, 'approvals'));
+
+    // 1. 已有旧流程 g0（无 production）时允许 rebase，且 approvals/ 不变
+    const rRebase = signing.runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rRebase.status, 0, rRebase.stderr + rRebase.stdout);
+    assert.deepEqual(snapshotDirHashes(join(fx.filmDir, 'approvals')), beforeApprovals);
+
+    const newFilmSha = sha256File(join(fx.filmDir, 'film.json'));
+    const newMarkerSha = sha256File(join(fx.filmDir, LEGACY_MIGRATION_MARKER));
+
+    // 2. 调 vs.mjs gate request --gate g0：production 锁入更新后的 characters、最新 film.json 与标记指纹
+    const packDir = join(fx.filmDir, 'review', 'g0-pack');
+    mkdirSync(packDir, { recursive: true });
+    writeSyntheticPng(join(packDir, 'board.png'), 64, 64, 'g0-pack-board');
+
+    const rReq = signing.runVs(
+      ['gate', 'request', '--film', fx.filmDir, '--gate', 'g0', '--pack', packDir, '--video-model', 'minimax-h3', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rReq.status, 0, rReq.stderr + rReq.stdout);
+    const reqOut = JSON.parse(rReq.stdout);
+    assert.equal(reqOut.request.production.legacy_migrate, true);
+    assert.equal(reqOut.request.production.film_sha256, newFilmSha);
+    assert.equal(reqOut.request.production.marker_sha256, newMarkerSha);
+    const lockedV = reqOut.request.production.characters.find((c) => c.id === 'V');
+    assert.equal(lockedV.name, '新版角色甲');
+    assert.deepEqual(lockedV.traits, ['长发', '红围巾']);
+    assert.ok(reqOut.request.files.some((f) => f.path === 'film.json' && f.sha256 === newFilmSha));
+    assert.ok(reqOut.request.files.some((f) => f.path === LEGACY_MIGRATION_MARKER && f.sha256 === newMarkerSha));
+
+    // 签发新版 g0 并验签通过
+    const rSign = signing.runVs(
+      ['gate', 'sign', '--request', reqOut.request_path, '--decision', 'pass', '--words', '同意新版开拍', '--json'],
+      signing.envSign,
+    );
+    assert.equal(rSign.status, 0, rSign.stderr + rSign.stdout);
+    const rVerify = signing.runVs(['gate', 'verify', '--film', fx.filmDir, '--gate', 'g0', '--json'], signing.envVerify);
+    assert.equal(rVerify.status, 0, rVerify.stderr + rVerify.stdout);
+
+    // 3. 没有修订记录的旧标记夹具：readLegacyMigration 与 gate request 与改动前一致
+    const plainDir = join(tmp.root, 'plain-legacy-film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), plainDir, { recursive: true });
+    adoptProject({ projectDir: plainDir, legacyMigrate: true });
+    const plainFilmSha = sha256File(join(plainDir, 'film.json'));
+    const plainMarkerSha = sha256File(join(plainDir, LEGACY_MIGRATION_MARKER));
+    const plainMigration = readLegacyMigration(plainDir, { required: true });
+    assert.equal(plainMigration.film_sha256, plainFilmSha);
+    assert.equal(plainMigration.sha256, plainMarkerSha);
+    assert.equal(Object.hasOwn(plainMigration, 'initial_film_sha256'), false);
+    assert.equal(Object.hasOwn(plainMigration, 'revisions'), false);
+
+    const plainPack = join(plainDir, 'review', 'plain-g0');
+    mkdirSync(plainPack, { recursive: true });
+    writeSyntheticPng(join(plainPack, 'board.png'), 64, 64, 'plain-board');
+    const rPlainReq = signing.runVs(
+      ['gate', 'request', '--film', plainDir, '--gate', 'g0', '--pack', plainPack, '--video-model', 'minimax-h3', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rPlainReq.status, 0, rPlainReq.stderr + rPlainReq.stdout);
+    const plainReqOut = JSON.parse(rPlainReq.stdout);
+    assert.equal(plainReqOut.request.production.legacy_migrate, true);
+    assert.equal(plainReqOut.request.production.film_sha256, plainFilmSha);
+    assert.equal(plainReqOut.request.production.marker_sha256, plainMarkerSha);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC4 六类异常各自退出码 2 且不写文件：图指纹不符、缺镜/多镜、改编号、已有有效新版 g0、手改 film.json、修订链篡改', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc4-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+
+    // 4.1 定稿清单图片指纹不符 -> exit 2 且不写文件
+    {
+      const caseRoot = join(tmp.root, 'case-bad-img');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      writeSyntheticPng(join(fx.castFinalDir, 'front.png'), 64, 64, 'tampered-image');
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /CAST_IMAGE_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+
+    // 4.2a approved.json 缺镜 -> exit 2 且不写文件
+    {
+      const caseRoot = join(tmp.root, 'case-missing-shot');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      const approvedPath = join(fx.boardDir, 'approved.json');
+      const doc = JSON.parse(readFileSync(approvedPath, 'utf8'));
+      doc.script.data.shots.pop();
+      doc.frames.data.pop();
+      doc.segments.data[1].ids = ['S04'];
+      writeFileSync(approvedPath, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /BOARD_SHOT_SET_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+
+    // 4.2b approved.json 多镜 -> exit 2 且不写文件
+    {
+      const caseRoot = join(tmp.root, 'case-extra-shot');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      const approvedPath = join(fx.boardDir, 'approved.json');
+      const doc = JSON.parse(readFileSync(approvedPath, 'utf8'));
+      doc.script.data.shots.push({ id: 'S99', scene: 'SC02', action: '多出的镜', seconds: 3, lines: [] });
+      doc.frames.data.push({ id: 'S99', frames: 'first' });
+      doc.segments.data[1].ids.push('S99');
+      writeFileSync(approvedPath, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /BOARD_SHOT_SET_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+
+    // 4.3 角色编号被改 -> exit 2 且不写文件
+    {
+      const caseRoot = join(tmp.root, 'case-char-id-changed');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      const manifestPath = join(fx.castFinalDir, 'manifest.json');
+      const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      m.character.id = 'V_NEW';
+      writeFileSync(manifestPath, `${JSON.stringify(m, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /CHARACTER_ID_CHANGED/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+
+    // 4.4 已有有效新版 g0 -> exit 2 且不写文件
+    {
+      const caseRoot = join(tmp.root, 'case-active-g0');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      const packDir = join(fx.filmDir, 'review', 'g0-active');
+      mkdirSync(packDir, { recursive: true });
+      writeSyntheticPng(join(packDir, 'board.png'), 64, 64, 'active-g0');
+      const rReq = signing.runVs(
+        ['gate', 'request', '--film', fx.filmDir, '--gate', 'g0', '--pack', packDir, '--video-model', 'minimax-h3', '--json'],
+        signing.envVerify,
+      );
+      assert.equal(rReq.status, 0, rReq.stderr);
+      const reqOut = JSON.parse(rReq.stdout);
+      const rSign = signing.runVs(
+        ['gate', 'sign', '--request', reqOut.request_path, '--decision', 'pass', '--words', '已签新版开拍', '--json'],
+        signing.envSign,
+      );
+      assert.equal(rSign.status, 0, rSign.stderr);
+
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = signing.runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        signing.envVerify,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /ACTIVE_PRODUCTION_G0/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+
+    // 4.5 不经子命令手改 film.json -> readLegacyMigration 与 adopt rebase 均报 FILM_HASH_MISMATCH（exit 2）
+    {
+      const caseRoot = join(tmp.root, 'case-hand-edit');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      // 先合法 rebase 一次，再手改 film.json
+      const rOk = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(rOk.status, 0, rOk.stderr);
+
+      const filmPath = join(fx.filmDir, 'film.json');
+      const handEdited = JSON.parse(readFileSync(filmPath, 'utf8'));
+      handEdited.title = 'Hand Edited Title';
+      writeFileSync(filmPath, `${JSON.stringify(handEdited, null, 2)}\n`, 'utf8');
+
+      assert.throws(
+        () => readLegacyMigration(fx.filmDir, { required: true }),
+        (err) => err.exitCode === 2 && err.ruleCode === 'FILM_HASH_MISMATCH',
+      );
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /FILM_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+
+    // 4.6 修订链被篡改（旧指纹接不上）-> readLegacyMigration 与 adopt rebase 均报错（exit 2）
+    {
+      const caseRoot = join(tmp.root, 'case-broken-chain');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+      const rOk = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(rOk.status, 0, rOk.stderr);
+
+      const markerPath = join(fx.filmDir, LEGACY_MIGRATION_MARKER);
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+      marker.revisions[0].from_film_sha256 = 'f'.repeat(64);
+      writeFileSync(markerPath, `${JSON.stringify(marker, null, 2)}\n`, 'utf8');
+
+      assert.throws(
+        () => readLegacyMigration(fx.filmDir, { required: true }),
+        (err) => err.exitCode === 2 && err.ruleCode === 'INVALID_REVISION_CHAIN',
+      );
+      const before = snapshotDirHashes(fx.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /INVALID_REVISION_CHAIN/);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('支持连续两次修订形成多步修订链，且非迁入新片拒绝运行 adopt rebase', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-chain-');
+  try {
+    const fx = buildLegacyRebaseFixture(tmp.root);
+    const initialSha = sha256File(join(fx.filmDir, 'film.json'));
+
+    const r1 = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--reason', '第一次更新', '--json'],
+      tmp.env,
+    );
+    assert.equal(r1.status, 0, r1.stderr);
+    const out1 = JSON.parse(r1.stdout);
+
+    // 修改角色 V 新定稿进行第二次 rebase
+    const castFinal2 = join(fx.filmDir, 'cast', 'V', 'final-002');
+    mkdirSync(castFinal2, { recursive: true });
+    const f2 = join(castFinal2, 'front2.png');
+    writeSyntheticPng(f2, 64, 64, 'char-v-rev2');
+    const f2Sha = sha256File(f2);
+    const svg2 = join(castFinal2, 'sheet2.svg');
+    writeFileSync(svg2, '<svg xmlns="http://www.w3.org/2000/svg"><text>V-rev2</text></svg>\n', 'utf8');
+    const svg2Sha = sha256File(svg2);
+    writeFileSync(
+      join(castFinal2, 'manifest.json'),
+      `${JSON.stringify({
+        kind: '角色',
+        phase: '已定稿',
+        character: { id: 'V', name: '二版角色甲', traits: ['长发', '深红围巾'] },
+        labels: ['正面全身'],
+        images: [{ file: 'front2.png', sha: f2Sha }],
+        lock: f2Sha,
+        preview: { file: 'sheet2.svg', sha: svg2Sha },
+        acceptance: { sha: svg2Sha, reply: '确认二版' },
+      }, null, 2)}\n`,
+      'utf8',
+    );
+
+    const r2 = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', castFinal2, '--reason', '第二次更新', '--json'],
+      tmp.env,
+    );
+    assert.equal(r2.status, 0, r2.stderr);
+    const out2 = JSON.parse(r2.stdout);
+    assert.equal(out2.revision_count, 2);
+
+    const rawMarker = JSON.parse(readFileSync(join(fx.filmDir, LEGACY_MIGRATION_MARKER), 'utf8'));
+    assert.equal(rawMarker.film_sha256, initialSha);
+    assert.equal(rawMarker.revisions[0].from_film_sha256, initialSha);
+    assert.equal(rawMarker.revisions[0].to_film_sha256, out1.film_sha256);
+    assert.equal(rawMarker.revisions[1].from_film_sha256, out1.film_sha256);
+    assert.equal(rawMarker.revisions[1].to_film_sha256, out2.film_sha256);
+    assert.equal(readLegacyMigration(fx.filmDir, { required: true }).film_sha256, out2.film_sha256);
+
+    // 破坏中间衔接（把第 1 条 to 改成别的值）-> 报错
+    rawMarker.revisions[0].to_film_sha256 = '1'.repeat(64);
+    writeFileSync(join(fx.filmDir, LEGACY_MIGRATION_MARKER), `${JSON.stringify(rawMarker, null, 2)}\n`, 'utf8');
+    assert.throws(
+      () => readLegacyMigration(fx.filmDir, { required: true }),
+      (err) => err.exitCode === 2 && err.ruleCode === 'INVALID_REVISION_CHAIN',
+    );
+
+    // 非迁入新片拒绝运行 adopt rebase
+    const nonLegacyDir = join(tmp.root, 'non-legacy-film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), nonLegacyDir, { recursive: true });
+    const rNonLegacy = runVs(
+      ['adopt', 'rebase', '--project', nonLegacyDir, '--cast', castFinal2],
+      tmp.env,
+    );
+    assert.equal(rNonLegacy.status, 2);
+    assert.match(rNonLegacy.stderr, /LEGACY_MIGRATION_MISSING/);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('兼容纯 film-cast 定稿清单（无 character 子对象，按 V=<目录> 匹配）并校验连续时间轴与参数编号冲突', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-pure-cast-');
+  try {
+    const fx = buildLegacyRebaseFixture(tmp.root);
+    const pureDir = join(tmp.root, 'external-final-cast');
+    mkdirSync(pureDir, { recursive: true });
+    const p1 = join(pureDir, 'front.png');
+    writeSyntheticPng(p1, 64, 64, 'pure-cast-front');
+    const p1Sha = sha256File(p1);
+    const svg = join(pureDir, 'preview.svg');
+    writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg"><text>pure</text></svg>\n', 'utf8');
+    const svgSha = sha256File(svg);
+    writeFileSync(
+      join(pureDir, 'manifest.json'),
+      `${JSON.stringify({
+        kind: '角色',
+        phase: '已定稿',
+        labels: ['正面全身'],
+        images: [{ file: 'front.png', sha: p1Sha, prompt: '纯定稿清单提示词' }],
+        lock: p1Sha,
+        preview: { file: 'preview.svg', sha: svgSha },
+        acceptance: { sha: svgSha, reply: '确认纯定稿清单' },
+      }, null, 2)}\n`,
+      'utf8',
+    );
+
+    // 传错误的显式编号 -> exit 2 且不写文件
+    const before = snapshotDirHashes(fx.filmDir);
+    const rWrongId = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', `WRONG=${pureDir}`],
+      tmp.env,
+    );
+    assert.equal(rWrongId.status, 2);
+    assert.match(rWrongId.stderr, /CHARACTER_ID_CHANGED/);
+    assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+
+    // 显式 V=<目录> + --board 正常运行，时间轴连续且 9.985011 精确不漂移
+    const rOk = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', `V=${pureDir}`, '--board', fx.boardDir, '--json'],
+      tmp.env,
+    );
+    assert.equal(rOk.status, 0, rOk.stderr + rOk.stdout);
+    const shots = readShots(fx.filmDir);
+    assert.equal(shots[0].start_sec, 0);
+    assert.equal(shots[0].end_sec, 9.985011);
+    assert.equal(shots[1].start_sec, 9.985011);
+    assert.equal(shots[1].end_sec, 14.985011);
+    assert.equal(shots[2].start_sec, 14.985011);
+    assert.equal(shots[2].end_sec, 20.485011);
+    assert.equal(shots[3].start_sec, 20.485011);
+    assert.equal(shots[3].end_sec, 25.485011);
+    const filmV = readFilm(fx.filmDir).characters.find((c) => c.id === 'V');
+    assert.deepEqual(filmV.refs.map((r) => r.sha256), [p1Sha]);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC7 极简定稿清单 + 显式角色对应表 + 设定变更记录：按对应表和变更记录更新且原文件不变；三处指纹任一不符退出码 2 且不写文件', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc7-');
+  try {
+    const buildSc7Case = (caseName) => {
+      const caseRoot = join(tmp.root, caseName);
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildLegacyRebaseFixture(caseRoot);
+
+      // 1. 极简定稿清单：只有 images（label、sha、derivedFrom）和 acceptance 字段
+      const minimalCastDir = join(fx.filmDir, 'cast', 'minimal-final');
+      mkdirSync(minimalCastDir, { recursive: true });
+      const vOrigSha = '1'.repeat(64);
+      const wOrigSha = '2'.repeat(64);
+      const minimalManifestPath = join(minimalCastDir, 'manifest.json');
+      const minimalManifest = {
+        images: [
+          { label: '角色V-正面', sha: vOrigSha, derivedFrom: '原稿' },
+          { label: '角色W-正面', sha: wOrigSha, derivedFrom: '旧稿' },
+        ],
+        acceptance: { reply: '本人确认旧定稿清单' },
+      };
+      writeFileSync(minimalManifestPath, `${JSON.stringify(minimalManifest, null, 2)}\n`, 'utf8');
+
+      // 2. 角色 V 在本人确认后又改过设定：独立设定变更记录文件（含变更后图片与字段）
+      const changeDir = join(fx.filmDir, 'cast', 'changes');
+      mkdirSync(changeDir, { recursive: true });
+      const vNewPng = join(changeDir, 'v-revised.png');
+      writeSyntheticPng(vNewPng, 64, 64, 'v-revised-after-confirm');
+      const vNewSha = sha256File(vNewPng);
+      const changeRecordPath = join(changeDir, 'V-change.json');
+      const changeRecord = {
+        character_id: 'V',
+        base_sha: vOrigSha,
+        confirmation: { reply: '本人确认角色 V 改为长发红围巾' },
+        fields: {
+          name: '变更后角色甲',
+          description: '变更后设定：长发、红围巾',
+          traits: ['长发', '红围巾'],
+          iron_rules: ['红围巾固定绕颈两圈'],
+          never: ['穿蓝外套'],
+        },
+        images: [
+          { label: '正面全身', file: 'v-revised.png', sha: vNewSha },
+        ],
+      };
+      writeFileSync(changeRecordPath, `${JSON.stringify(changeRecord, null, 2)}\n`, 'utf8');
+      const changeRecordSha = sha256File(changeRecordPath);
+
+      // 读取分镜 S01 首帧指纹供对应表交叉核对
+      const approved = JSON.parse(readFileSync(join(fx.boardDir, 'approved.json'), 'utf8'));
+      const s01BoardSha = approved.frames.data[0].images[0].sha256;
+
+      // 3. 显式角色对应表
+      const mapPath = join(fx.filmDir, 'cast', 'character-map.json');
+      const mapDoc = {
+        schema: 1,
+        characters: [
+          {
+            id: 'V',
+            cast_manifest: 'cast/minimal-final/manifest.json',
+            images: [{ label: '角色V-正面', sha: vOrigSha }],
+            board_images: [{ shot: 'S01', sha: s01BoardSha }],
+            change_record: {
+              file: 'cast/changes/V-change.json',
+              sha256: changeRecordSha,
+              images: [{ label: '正面全身', sha: vNewSha }],
+            },
+          },
+          {
+            id: 'W',
+            cast_manifest: 'cast/minimal-final/manifest.json',
+            images: [{ label: '角色W-正面', sha: wOrigSha }],
+            fields: {
+              name: '更新配角乙',
+              traits: ['深灰风衣'],
+            },
+          },
+        ],
+      };
+      writeFileSync(mapPath, `${JSON.stringify(mapDoc, null, 2)}\n`, 'utf8');
+
+      return {
+        ...fx,
+        minimalManifestPath,
+        changeRecordPath,
+        mapPath,
+        mapDoc,
+        vOrigSha,
+        wOrigSha,
+        vNewSha,
+        changeRecordSha,
+        s01BoardSha,
+      };
+    };
+
+    // 7.1 正常场景：--dry-run 与正式运行都按对应表和变更记录更新角色 V 与 W，原定稿清单与变更记录 SHA-256 不变且无新增批准字段
+    {
+      const sc7 = buildSc7Case('sc7-ok');
+      const beforeAll = snapshotDirHashes(sc7.filmDir);
+      const manifestShaBefore = sha256File(sc7.minimalManifestPath);
+      const changeShaBefore = sha256File(sc7.changeRecordPath);
+
+      const rDry = runVs(
+        ['adopt', 'rebase', '--project', sc7.filmDir, '--character-map', sc7.mapPath, '--board', sc7.boardDir, '--dry-run', '--json'],
+        tmp.env,
+      );
+      assert.equal(rDry.status, 0, rDry.stderr + rDry.stdout);
+      const dryOut = JSON.parse(rDry.stdout);
+      assert.equal(dryOut.dry_run, true);
+      assert.deepEqual(dryOut.characters.map((c) => c.id), ['V', 'W']);
+      const dryV = dryOut.characters.find((c) => c.id === 'V');
+      assert.equal(dryV.change_record_sha256, sc7.changeRecordSha);
+      assert.ok(dryV.film_changes.some((c) => c.field === 'name' && c.after === '变更后角色甲'));
+      assert.deepEqual(snapshotDirHashes(sc7.filmDir), beforeAll);
+
+      const rRun = runVs(
+        ['adopt', 'rebase', '--project', sc7.filmDir, '--character-map', sc7.mapPath, '--board', sc7.boardDir, '--json'],
+        tmp.env,
+      );
+      assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+      const runOut = JSON.parse(rRun.stdout);
+      assert.equal(runOut.ok, true);
+
+      const newFilm = readFilm(sc7.filmDir);
+      const filmV = newFilm.characters.find((c) => c.id === 'V');
+      const filmW = newFilm.characters.find((c) => c.id === 'W');
+      assert.equal(filmV.name, '变更后角色甲');
+      assert.deepEqual(filmV.traits, ['长发', '红围巾']);
+      assert.deepEqual(filmV.refs.map((r) => r.sha256), [sc7.vNewSha]);
+      assert.equal(Object.hasOwn(filmV, 'approval'), false);
+      assert.equal(Object.hasOwn(filmV, 'approved'), false);
+      assert.equal(filmW.name, '更新配角乙');
+      assert.deepEqual(filmW.refs.map((r) => r.sha256), [sc7.wOrigSha]);
+
+      const newBible = JSON.parse(readFileSync(join(sc7.filmDir, 'bible.json'), 'utf8'));
+      const bibleV = newBible.characters.find((c) => c.id === 'V');
+      assert.equal(bibleV.name, '变更后角色甲');
+      assert.deepEqual(bibleV.refs.map((r) => r.sha256), [sc7.vNewSha]);
+      assert.equal(Object.hasOwn(bibleV, 'approval'), false);
+
+      // 定稿清单与变更记录文件 SHA-256 严格不变，且未新增任何批准字段
+      assert.equal(sha256File(sc7.minimalManifestPath), manifestShaBefore);
+      assert.equal(sha256File(sc7.changeRecordPath), changeShaBefore);
+      assert.deepEqual(
+        Object.keys(JSON.parse(readFileSync(sc7.minimalManifestPath, 'utf8'))).sort(),
+        ['acceptance', 'images'],
+      );
+      assert.equal(readLegacyMigration(sc7.filmDir, { required: true }).film_sha256, runOut.film_sha256);
+    }
+
+    // 7.2 对应表图片指纹与定稿清单不符 -> exit 2 且不写文件
+    {
+      const sc7 = buildSc7Case('sc7-bad-manifest-sha');
+      sc7.mapDoc.characters[0].images[0].sha = '9'.repeat(64);
+      writeFileSync(sc7.mapPath, `${JSON.stringify(sc7.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc7.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc7.filmDir, '--character-map', sc7.mapPath, '--board', sc7.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /CAST_IMAGE_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(sc7.filmDir), before);
+    }
+
+    // 7.3 对应表图片指纹与分镜 approved.json 不符 -> exit 2 且不写文件
+    {
+      const sc7 = buildSc7Case('sc7-bad-board-sha');
+      sc7.mapDoc.characters[0].board_images[0].sha = '8'.repeat(64);
+      writeFileSync(sc7.mapPath, `${JSON.stringify(sc7.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc7.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc7.filmDir, '--character-map', sc7.mapPath, '--board', sc7.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /BOARD_IMAGE_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(sc7.filmDir), before);
+    }
+
+    // 7.4 对应表图片指纹与设定变更记录不符 -> exit 2 且不写文件
+    {
+      const sc7 = buildSc7Case('sc7-bad-change-record-sha');
+      sc7.mapDoc.characters[0].change_record.images[0].sha = '7'.repeat(64);
+      writeFileSync(sc7.mapPath, `${JSON.stringify(sc7.mapDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(sc7.filmDir);
+      const r = runVs(
+        ['adopt', 'rebase', '--project', sc7.filmDir, '--character-map', sc7.mapPath, '--board', sc7.boardDir],
+        tmp.env,
+      );
+      assert.equal(r.status, 2, r.stderr + r.stdout);
+      assert.match(r.stderr, /CHANGE_RECORD_HASH_MISMATCH/);
+      assert.deepEqual(snapshotDirHashes(sc7.filmDir), before);
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('SC8 3 镜角色改名 + 2 镜新增出镜人物：差异分别列出改名和新增，正式运行与分镜一致；无迁入标记退出码 2 并提示先跑 adopt --legacy-migrate', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-sc8-');
+  try {
+    const fx = buildLegacyRebaseFixture(tmp.root);
+
+    // 扩展为 6 镜：
+    // - S01/S02/S03：角色改名（旧角色甲 -> 新版角色甲）
+    // - S04/S05：新增出镜人物（分别新增 配角乙、新人物丙）
+    // - S06：无变化
+    const baseShots = readShots(fx.filmDir);
+    const makeShot = (id, start, dur, chars, mode = 'A') => ({
+      ...structuredClone(baseShots[0]),
+      id,
+      scene: start < 15 ? 'SC01' : 'SC02',
+      start_sec: start,
+      end_sec: start + dur,
+      duration_sec: dur,
+      mode,
+      frames: 'first',
+      characters: chars,
+    });
+    const shotsDoc = {
+      schema: 1,
+      shots: [
+        makeShot('S01', 0, 5, ['旧角色甲']),
+        makeShot('S02', 5, 5, ['旧角色甲', '配角乙']),
+        makeShot('S03', 10, 5, ['旧角色甲']),
+        makeShot('S04', 15, 5, ['新版角色甲']),
+        makeShot('S05', 20, 5, []),
+        makeShot('S06', 25, 5, ['配角乙']),
+      ],
+    };
+    writeFileSync(join(fx.filmDir, 'shots.json'), `${JSON.stringify(shotsDoc, null, 2)}\n`, 'utf8');
+
+    // 分镜 approved.json：S01-S03 改名，S04-S05 新增出镜人物，S06 不变
+    const boardDir = join(fx.filmDir, 'board', 'v2');
+    mkdirSync(boardDir, { recursive: true });
+    const approval = { approved: true, version: 2, record: '本人确认分镜 v2' };
+    const approvedDoc = {
+      script: {
+        version: 2,
+        approval,
+        data: {
+          shots: [
+            { id: 'S01', scene: 'SC01', action: '镜1', seconds: 5, characters: ['新版角色甲'] },
+            { id: 'S02', scene: 'SC01', action: '镜2', seconds: 5, characters: ['新版角色甲', '配角乙'] },
+            { id: 'S03', scene: 'SC01', action: '镜3', seconds: 5, characters: ['新版角色甲'] },
+            { id: 'S04', scene: 'SC02', action: '镜4', seconds: 5, characters: ['新版角色甲', '配角乙'] },
+            { id: 'S05', scene: 'SC02', action: '镜5', seconds: 5, characters: ['新人物丙'] },
+            { id: 'S06', scene: 'SC02', action: '镜6', seconds: 5, characters: ['配角乙'] },
+          ],
+        },
+      },
+      frames: {
+        version: 2,
+        approval,
+        data: [
+          { id: 'S01', frames: 'first' },
+          { id: 'S02', frames: 'first_last' },
+          { id: 'S03', frames: 'first' },
+          { id: 'S04', frames: 'first' },
+          { id: 'S05', frames: 'first' },
+          { id: 'S06', frames: 'first' },
+        ],
+      },
+      segments: {
+        version: 2,
+        approval,
+        data: [
+          { scene: 'SC01', ids: ['S01', 'S02', 'S03'], start_sec: 0, end_sec: 15, duration_sec: 15 },
+          { scene: 'SC02', ids: ['S04', 'S05', 'S06'], start_sec: 15, end_sec: 30, duration_sec: 15 },
+        ],
+      },
+    };
+    writeFileSync(join(boardDir, 'approved.json'), `${JSON.stringify(approvedDoc, null, 2)}\n`, 'utf8');
+
+    // --dry-run 差异分别列出 3 镜改名和 2 镜新增
+    const beforeDry = snapshotDirHashes(fx.filmDir);
+    const rDry = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', boardDir, '--dry-run', '--json'],
+      tmp.env,
+    );
+    assert.equal(rDry.status, 0, rDry.stderr + rDry.stdout);
+    const dryOut = JSON.parse(rDry.stdout);
+    assert.deepEqual(dryOut.shot_character_changes.renamed, [
+      { shot_id: 'S01', from: '旧角色甲', to: '新版角色甲' },
+      { shot_id: 'S02', from: '旧角色甲', to: '新版角色甲' },
+      { shot_id: 'S03', from: '旧角色甲', to: '新版角色甲' },
+    ]);
+    assert.deepEqual(dryOut.shot_character_changes.added, [
+      { shot_id: 'S04', character: '配角乙' },
+      { shot_id: 'S05', character: '新人物丙' },
+    ]);
+    assert.deepEqual(dryOut.shot_character_changes.removed, []);
+    assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeDry);
+
+    const rDryText = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', boardDir, '--dry-run'],
+      tmp.env,
+    );
+    assert.equal(rDryText.status, 0, rDryText.stderr);
+    assert.match(rDryText.stdout, /chars_renamed: 旧角色甲->新版角色甲/);
+    assert.match(rDryText.stdout, /chars_added: 配角乙/);
+    assert.match(rDryText.stdout, /chars_added: 新人物丙/);
+
+    // 正式运行后这 5 镜的角色列表与分镜一致
+    const rRun = runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', boardDir, '--json'],
+      tmp.env,
+    );
+    assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+    const afterShots = readShots(fx.filmDir);
+    assert.deepEqual(
+      afterShots.map((s) => ({ id: s.id, characters: s.characters })),
+      approvedDoc.script.data.shots.map((s) => ({ id: s.id, characters: s.characters })),
+    );
+
+    // 片根没有迁入标记时：退出码 2、提示先跑 vs.mjs adopt --legacy-migrate，且不写文件
+    const unmigratedDir = join(tmp.root, 'unmigrated-film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), unmigratedDir, { recursive: true });
+    assert.equal(existsSync(join(unmigratedDir, LEGACY_MIGRATION_MARKER)), false);
+    const beforeUnmigrated = snapshotDirHashes(unmigratedDir);
+    const rNoMarker = runVs(
+      ['adopt', 'rebase', '--project', unmigratedDir, '--cast', fx.castFinalDir, '--board', boardDir],
+      tmp.env,
+    );
+    assert.equal(rNoMarker.status, 2, rNoMarker.stderr + rNoMarker.stdout);
+    assert.match(rNoMarker.stderr, /LEGACY_MIGRATION_MISSING/);
+    assert.match(rNoMarker.stderr, /vs\.mjs adopt --legacy-migrate/);
+    assert.equal(existsSync(join(unmigratedDir, LEGACY_MIGRATION_MARKER)), false);
+    assert.deepEqual(snapshotDirHashes(unmigratedDir), beforeUnmigrated);
+  } finally {
+    tmp.cleanup();
+  }
+});

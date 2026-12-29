@@ -1,15 +1,104 @@
-import { adoptProject } from '../lib/film.mjs';
+import { adoptProject, rebaseLegacyProject } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
-export const summary = '把已有项目接管为片子，或将已有 film.json 的旧片迁入新流程（只新增缺失目录和迁入标记，不改动已有文件）';
+export const summary = '把已有项目接管为片子，或将已有 film.json 的旧片迁入新流程（只新增缺失目录和迁入标记，不改动已有文件），或在迁入片开拍前按新定稿更新角色、设定卡和镜头契约';
 export const usage = [
   'vs.mjs adopt --project <目录> --asset-list <清单.json> [--title <片名>] [--codename <代号>] [--series <系列>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--warmth-unit ratio|diff] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
   'vs.mjs adopt --project <目录> --legacy-migrate [--check] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
+  'vs.mjs adopt rebase --project <目录> [--cast <[角色ID=]定稿目录> ...] [--character-map <对应表.json>] [--board <分镜版本目录>] [--reason <原因>] [--dry-run] [--json]',
 ].join('\n');
 // 冷暖口径：拆解清单的 warmth_rb 是 R/B 比值还是 R − B 差值。不写按清单的 warmth_rb_unit 或数值自动判；差值不写进 targets.warmth_rb。
 
+function formatRebaseText(res) {
+  const lines = [];
+  const prefix = res.dry_run ? 'LEGACY_REBASE_DRY_RUN' : 'LEGACY_REBASE_OK';
+  lines.push(
+    `${prefix} ${res.film_dir} film_sha=${res.from_film_sha256.slice(0, 12)}->${res.to_film_sha256.slice(0, 12)} characters=${res.characters.length} shots=${res.shots.length} referenced_shots=${res.shot_character_references.length}`,
+  );
+  for (const ch of res.characters) {
+    for (const diff of ch.film_changes) {
+      lines.push(`CHAR ${ch.id} film.${diff.field}: ${JSON.stringify(diff.before)} -> ${JSON.stringify(diff.after)}`);
+    }
+    for (const diff of ch.bible_changes) {
+      lines.push(`CHAR ${ch.id} bible.${diff.field}: ${JSON.stringify(diff.before)} -> ${JSON.stringify(diff.after)}`);
+    }
+    if (ch.preserved_fields.film.length > 0 || ch.preserved_fields.bible.length > 0) {
+      lines.push(
+        `CHAR ${ch.id} preserved: film=[${ch.preserved_fields.film.join(',')}] bible=[${ch.preserved_fields.bible.join(',')}]`,
+      );
+    }
+  }
+  for (const shot of res.shots) {
+    const charsLabel = shot.characters.length ? shot.characters.join(',') : 'none';
+    lines.push(
+      `SHOT ${shot.id} order=${shot.order.before}->${shot.order.after} frames=${shot.frames.before}->${shot.frames.after} duration_sec=${shot.duration_sec.before}->${shot.duration_sec.after} characters=${charsLabel}`,
+    );
+    if (shot.character_changes?.renamed?.length > 0) {
+      lines.push(
+        `  chars_renamed: ${shot.character_changes.renamed.map((r) => `${r.from}->${r.to}`).join(', ')}`,
+      );
+    }
+    if (shot.character_changes?.added?.length > 0) {
+      lines.push(`  chars_added: ${shot.character_changes.added.join(', ')}`);
+    }
+    if (shot.character_changes?.removed?.length > 0) {
+      lines.push(`  chars_removed: ${shot.character_changes.removed.join(', ')}`);
+    }
+    if (shot.character_references.length > 0) {
+      const refSummary = shot.character_references
+        .map((r) => `${r.character_id}@${r.field}`)
+        .join(', ');
+      lines.push(`  refs: ${refSummary}`);
+    }
+    if (shot.preserved_fields.length > 0) {
+      lines.push(`  preserved: ${shot.preserved_fields.join(',')}`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 export async function run(argv, ctx = {}) {
+  if (argv[0] === 'rebase') {
+    const { flags } = parseCliArgs(argv.slice(1), {
+      booleanFlags: ['json', 'help', 'dry-run'],
+      arrayFlags: ['cast'],
+    });
+    if (flags.help) {
+      process.stdout.write(`${usage}\n`);
+      return EXIT_CODES.OK;
+    }
+    const projectDir = flags.project || flags.film;
+    if (!projectDir) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_PROJECT', 'adopt rebase 需要提供 --project <目录>');
+    }
+    const castDirs = Array.isArray(flags.cast)
+      ? flags.cast
+      : flags.cast
+        ? [flags.cast]
+        : [];
+    const characterMapPath = typeof flags['character-map'] === 'string'
+      ? flags['character-map']
+      : typeof flags.map === 'string'
+        ? flags.map
+        : null;
+    const res = rebaseLegacyProject({
+      projectDir,
+      castDirs,
+      characterMapPath,
+      boardDir: typeof flags.board === 'string' ? flags.board : null,
+      reason: typeof flags.reason === 'string' ? flags.reason : '',
+      dryRun: Boolean(flags['dry-run']),
+      env: ctx.env || process.env,
+    });
+    if (flags.json || ctx.json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(formatRebaseText(res));
+    }
+    return EXIT_CODES.OK;
+  }
+
   const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help', 'legacy-migrate', 'check'] });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);

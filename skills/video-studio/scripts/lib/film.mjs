@@ -1,5 +1,5 @@
 import { checkReceipt } from './remote-receipts.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -9,7 +9,9 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -581,6 +583,113 @@ export const LEGACY_MIGRATE_DIRS = Object.freeze([
   'cast',
 ]);
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const CHARACTER_PROFILE_FIELDS = Object.freeze([
+  'name',
+  'role',
+  'description',
+  'appearance',
+  'prompt',
+  'prompt_zh',
+  'prompt_en',
+  'traits',
+  'iron_rules',
+  'never',
+  'outfits',
+  'details',
+]);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function assertSha256Hex(value, label, code = 'INVALID_REVISION_CHAIN') {
+  if (typeof value !== 'string' || !SHA256_HEX_RE.test(value)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${label} 必须是 64 位十六进制 SHA-256 指纹`);
+  }
+  return value.toLowerCase();
+}
+
+function validateRevisionSources(sources, index) {
+  if (!isPlainObject(sources)) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_REVISION_CHAIN',
+      `迁入标记第 ${index + 1} 条修订缺少依据文件指纹（sources）`,
+    );
+  }
+  let hasAnySource = false;
+  if (sources.character_map_sha256 !== undefined) {
+    assertSha256Hex(sources.character_map_sha256, `第 ${index + 1} 条修订 character_map_sha256`);
+  }
+  if (sources.cast !== undefined) {
+    if (!Array.isArray(sources.cast) || sources.cast.length === 0) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_REVISION_CHAIN',
+        `迁入标记第 ${index + 1} 条修订的 sources.cast 格式无效`,
+      );
+    }
+    for (const entry of sources.cast) {
+      if (!isPlainObject(entry) || typeof entry.character_id !== 'string' || !entry.character_id.trim()) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_REVISION_CHAIN',
+          `迁入标记第 ${index + 1} 条修订的 sources.cast 条目无效`,
+        );
+      }
+      assertSha256Hex(entry.manifest_sha256, `第 ${index + 1} 条修订 cast.manifest_sha256`);
+      if (entry.preview_sha256 !== undefined && entry.preview_sha256 !== null) {
+        assertSha256Hex(entry.preview_sha256, `第 ${index + 1} 条修订 cast.preview_sha256`);
+      }
+      if (!Array.isArray(entry.image_sha256s) || entry.image_sha256s.length === 0) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_REVISION_CHAIN',
+          `迁入标记第 ${index + 1} 条修订的 cast.image_sha256s 无效`,
+        );
+      }
+      entry.image_sha256s.forEach((sha, imgIdx) => {
+        assertSha256Hex(sha, `第 ${index + 1} 条修订 cast.image_sha256s[${imgIdx}]`);
+      });
+      if (entry.change_record_sha256 !== undefined && entry.change_record_sha256 !== null) {
+        assertSha256Hex(entry.change_record_sha256, `第 ${index + 1} 条修订 cast.change_record_sha256`);
+      }
+      if (entry.change_record_image_sha256s !== undefined) {
+        if (!Array.isArray(entry.change_record_image_sha256s)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_REVISION_CHAIN',
+            `迁入标记第 ${index + 1} 条修订的 cast.change_record_image_sha256s 无效`,
+          );
+        }
+        entry.change_record_image_sha256s.forEach((sha, imgIdx) => {
+          assertSha256Hex(sha, `第 ${index + 1} 条修订 cast.change_record_image_sha256s[${imgIdx}]`);
+        });
+      }
+    }
+    hasAnySource = true;
+  }
+  if (sources.board !== undefined) {
+    if (!isPlainObject(sources.board)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_REVISION_CHAIN',
+        `迁入标记第 ${index + 1} 条修订的 sources.board 格式无效`,
+      );
+    }
+    assertSha256Hex(sources.board.approved_sha256, `第 ${index + 1} 条修订 board.approved_sha256`);
+    hasAnySource = true;
+  }
+  if (!hasAnySource) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_REVISION_CHAIN',
+      `迁入标记第 ${index + 1} 条修订的 sources 至少需包含 cast 或 board 依据指纹`,
+    );
+  }
+}
+
 export function readLegacyMigration(filmDir, { film = null, required = false } = {}) {
   const dir = resolve(filmDir);
   const markerPath = join(dir, LEGACY_MIGRATION_MARKER);
@@ -627,12 +736,67 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
       `${LEGACY_MIGRATION_MARKER} 的代号（${String(doc.codename)}）与 film.json（${String(filmDoc.codename)}）不一致`,
     );
   }
+  const hasRevisionsProp = Object.hasOwn(doc, 'revisions');
+  if (hasRevisionsProp && !Array.isArray(doc.revisions)) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_LEGACY_MIGRATION',
+      `${LEGACY_MIGRATION_MARKER} 的 revisions 必须为数组`,
+    );
+  }
+  const revisions = hasRevisionsProp ? doc.revisions : [];
+  const initialFilmSha = typeof doc.film_sha256 === 'string' ? doc.film_sha256.toLowerCase() : '';
+  let expectedFilmSha = initialFilmSha;
+  if (revisions.length > 0) {
+    if (!SHA256_HEX_RE.test(initialFilmSha)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_REVISION_CHAIN',
+        `${LEGACY_MIGRATION_MARKER} 的原始 film_sha256 格式无效，修订链无法衔接`,
+      );
+    }
+    for (let i = 0; i < revisions.length; i += 1) {
+      const rev = revisions[i];
+      if (!isPlainObject(rev)) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_REVISION_CHAIN',
+          `迁入标记第 ${i + 1} 条修订格式无效`,
+        );
+      }
+      const fromSha = assertSha256Hex(rev.from_film_sha256, `第 ${i + 1} 条修订 from_film_sha256`);
+      const toSha = assertSha256Hex(rev.to_film_sha256, `第 ${i + 1} 条修订 to_film_sha256`);
+      if (fromSha !== expectedFilmSha) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_REVISION_CHAIN',
+          `迁入标记第 ${i + 1} 条修订的旧指纹（${fromSha}）与前序指纹（${expectedFilmSha}）不衔接`,
+        );
+      }
+      if (typeof rev.reason !== 'string' || !rev.reason.trim()) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_REVISION_CHAIN',
+          `迁入标记第 ${i + 1} 条修订缺少原因（reason）`,
+        );
+      }
+      if (typeof rev.at !== 'string' || !Number.isFinite(Date.parse(rev.at))) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_REVISION_CHAIN',
+          `迁入标记第 ${i + 1} 条修订缺少有效时间（at）`,
+        );
+      }
+      validateRevisionSources(rev.sources, i);
+      expectedFilmSha = toSha;
+    }
+  }
   const actualFilmSha = sha256File(filmPath);
-  if (typeof doc.film_sha256 !== 'string' || doc.film_sha256.toLowerCase() !== actualFilmSha) {
+  if (!expectedFilmSha || expectedFilmSha !== actualFilmSha) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'FILM_HASH_MISMATCH',
-      `film.json 指纹与迁入标记不一致（标记 ${String(doc.film_sha256)}，当前 ${actualFilmSha}）`,
+      `film.json 指纹与迁入标记不一致（标记 ${expectedFilmSha || String(doc.film_sha256)}，当前 ${actualFilmSha}）`,
     );
   }
   const rules = doc.preserve_legacy_rules;
@@ -650,11 +814,1737 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
       `${LEGACY_MIGRATION_MARKER} 不得关闭旧名额、外传或双路验片保护（preserve_legacy_rules 必须保持 legacy_slots/legacy_egress/legacy_dual_qc=true 且 canary_version=false）`,
     );
   }
+  if (revisions.length > 0) {
+    return {
+      ...doc,
+      initial_film_sha256: initialFilmSha,
+      film_sha256: expectedFilmSha,
+      path: markerPath,
+      sha256: sha256File(markerPath),
+    };
+  }
   return {
     ...doc,
     path: markerPath,
     sha256: sha256File(markerPath),
   };
+}
+
+function assertRegularFile(filePath, label, exitCode = EXIT_CODES.CHECK_FAILED) {
+  const st = lstatSync(filePath, { throwIfNoEntry: false });
+  if (!st) {
+    throw new VsError(exitCode, 'FILE_NOT_FOUND', `找不到${label}：${filePath}`);
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+    throw new VsError(
+      exitCode,
+      'SYMLINK_FORBIDDEN',
+      `${label}不允许为符号链接、硬链接或非普通文件：${filePath}`,
+    );
+  }
+  return st;
+}
+
+function resolveContainedFile(rootDir, relPath, label) {
+  if (typeof relPath !== 'string' || !relPath.trim() || isAbsolute(relPath)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PATH', `${label}路径无效：${String(relPath)}`);
+  }
+  const cleanRoot = resolve(rootDir);
+  const abs = resolve(cleanRoot, relPath);
+  const rel = relative(cleanRoot, abs);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PATH_ESCAPE', `${label}路径越界：${relPath}`);
+  }
+  // Check intermediate segments for symlinks
+  const parts = rel.split(/[\\/]/).filter(Boolean);
+  let cur = cleanRoot;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = join(cur, parts[i]);
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (!st) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到${label}：${relPath}`);
+    }
+    if (st.isSymbolicLink()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}包含符号链接：${relPath}`);
+    }
+    if (i < parts.length - 1 && !st.isDirectory()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PATH', `${label}父路径非目录：${relPath}`);
+    }
+    if (i === parts.length - 1 && (!st.isFile() || st.nlink !== 1)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}必须为普通文件：${relPath}`);
+    }
+  }
+  return abs;
+}
+
+function relFromFilmOrFile(filmDir, baseDir, fileName) {
+  const abs = resolve(baseDir, fileName);
+  const rel = relative(resolve(filmDir), abs);
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+    return rel.replace(/\\/g, '/');
+  }
+  return String(fileName).replace(/\\/g, '/');
+}
+
+function decimalToScaledBigInt(num) {
+  const str = typeof num === 'number' ? num.toString() : String(num);
+  if (/e/i.test(str)) {
+    const [mantissa, expPart] = str.toLowerCase().split('e');
+    const exp = Number(expPart);
+    const neg = mantissa.startsWith('-');
+    const unsigned = neg ? mantissa.slice(1) : mantissa;
+    const [intPart, fracPart = ''] = unsigned.split('.');
+    const digits = BigInt(intPart + fracPart || '0');
+    const scale = fracPart.length - exp;
+    if (scale >= 0) return { value: neg ? -digits : digits, scale };
+    return { value: (neg ? -digits : digits) * 10n ** BigInt(-scale), scale: 0 };
+  }
+  const neg = str.startsWith('-');
+  const unsigned = neg ? str.slice(1) : str;
+  const [intPart, fracPart = ''] = unsigned.split('.');
+  const digits = BigInt(intPart + fracPart || '0');
+  return { value: neg ? -digits : digits, scale: fracPart.length };
+}
+
+function addDecimalExact(a, b) {
+  const da = decimalToScaledBigInt(a);
+  const db = decimalToScaledBigInt(b);
+  const scale = Math.max(da.scale, db.scale);
+  const va = da.value * 10n ** BigInt(scale - da.scale);
+  const vb = db.value * 10n ** BigInt(scale - db.scale);
+  const sum = va + vb;
+  if (scale === 0) return Number(sum);
+  const neg = sum < 0n;
+  const absStr = (neg ? -sum : sum).toString().padStart(scale + 1, '0');
+  const intPart = absStr.slice(0, absStr.length - scale);
+  const fracPart = absStr.slice(absStr.length - scale).replace(/0+$/, '');
+  return Number(`${neg ? '-' : ''}${intPart}${fracPart ? `.${fracPart}` : ''}`);
+}
+
+function parseCastSpec(rawSpec) {
+  const text = String(rawSpec ?? '').trim();
+  if (!text) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_DIR', '定角色定稿目录不能为空');
+  }
+  const eqMatch = /^([^=\\/]+)=(.+)$/.exec(text);
+  if (eqMatch) {
+    const explicitId = eqMatch[1].trim();
+    const dirPath = eqMatch[2].trim();
+    if (!explicitId || !dirPath) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_DIR', `定角色参数格式无效：${text}`);
+    }
+    return { explicitId, dirPath: resolve(dirPath) };
+  }
+  return { explicitId: null, dirPath: resolve(text) };
+}
+
+function expandCastTargets(castSpecs) {
+  const targets = [];
+  for (const raw of castSpecs) {
+    const { explicitId, dirPath } = parseCastSpec(raw);
+    const st = lstatSync(dirPath, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_DIR', `定角色定稿目录不存在或为符号链接：${dirPath}`);
+    }
+    const directManifest = lstatSync(join(dirPath, 'manifest.json'), { throwIfNoEntry: false });
+    if (directManifest) {
+      targets.push({ explicitId, dir: dirPath });
+      continue;
+    }
+    if (explicitId) {
+      const finals = readdirSync(dirPath, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && e.name.startsWith('final-') && existsSync(join(dirPath, e.name, 'manifest.json')))
+        .map((e) => e.name)
+        .sort();
+      if (finals.length === 1) {
+        targets.push({ explicitId, dir: join(dirPath, finals[0]) });
+        continue;
+      }
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_CAST_MANIFEST',
+        finals.length > 1
+          ? `角色 ${explicitId} 存在多个 final-* 定稿目录，请明确指定其中一个：${dirPath}`
+          : `定角色定稿目录缺少 manifest.json：${dirPath}`,
+      );
+    }
+    const entries = readdirSync(dirPath, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const found = [];
+    for (const entry of entries) {
+      const subDir = join(dirPath, entry.name);
+      if (existsSync(join(subDir, 'manifest.json'))) {
+        found.push({ explicitId: null, dir: subDir });
+      } else {
+        const finals = readdirSync(subDir, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && e.name.startsWith('final-') && existsSync(join(subDir, e.name, 'manifest.json')))
+          .map((e) => e.name)
+          .sort();
+        if (finals.length > 1) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'INVALID_CAST_MANIFEST',
+            `目录 ${subDir} 存在多个 final-* 定稿目录，请明确指定其中一个`,
+          );
+        }
+        if (finals.length === 1) {
+          found.push({ explicitId: null, dir: join(subDir, finals[0]) });
+        }
+      }
+    }
+    if (found.length === 0) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿目录缺少 manifest.json：${dirPath}`);
+    }
+    targets.push(...found);
+  }
+  return targets;
+}
+
+function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = {}) {
+  assertRegularFile(manifestPath, '定角色定稿清单');
+  const castDir = dirname(manifestPath);
+  const manifest = readJsonFile(manifestPath, '定角色定稿清单 manifest.json');
+  if (!isPlainObject(manifest)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', 'manifest.json 顶层必须是 JSON 对象');
+  }
+  if (!allowMinimal || manifest.kind !== undefined) {
+    if (manifest.kind !== '角色') {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_CAST_MANIFEST',
+        `定角色定稿清单 kind 必须为「角色」（当前：${String(manifest.kind)}）`,
+      );
+    }
+  }
+  if (!allowMinimal || manifest.phase !== undefined) {
+    if (manifest.phase !== '已定稿') {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_CAST_MANIFEST',
+        `定角色定稿清单尚未定稿（当前阶段：${String(manifest.phase)}）`,
+      );
+    }
+  }
+  if (!isPlainObject(manifest.acceptance)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单缺少验收记录（acceptance）');
+  }
+  const acceptReply = manifest.acceptance.reply ?? manifest.acceptance.record;
+  const hasAcceptReply = typeof acceptReply === 'string' && acceptReply.trim().length > 0;
+  const hasAcceptApproved = manifest.acceptance.approved === true;
+  if (!hasAcceptReply && !(allowMinimal && hasAcceptApproved)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单缺少本人确认记录（acceptance.reply）');
+  }
+
+  let previewFile = null;
+  let previewActualSha = null;
+  if (!allowMinimal || manifest.preview !== undefined) {
+    const acceptSha = assertSha256Hex(manifest.acceptance.sha, 'acceptance.sha', 'INVALID_CAST_MANIFEST');
+    if (!isPlainObject(manifest.preview) || typeof manifest.preview.file !== 'string' || !manifest.preview.file.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单缺少预览总图（preview）');
+    }
+    const previewDeclaredSha = assertSha256Hex(manifest.preview.sha, 'preview.sha', 'INVALID_CAST_MANIFEST');
+    const previewPath = resolveContainedFile(castDir, manifest.preview.file, '定角色预览总图');
+    previewActualSha = sha256File(previewPath);
+    if (previewActualSha !== previewDeclaredSha || acceptSha !== previewActualSha) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CAST_IMAGE_HASH_MISMATCH',
+        `定角色预览总图指纹不符（文件 ${manifest.preview.file}：清单 ${previewDeclaredSha}，确认 ${acceptSha}，实际 ${previewActualSha}）`,
+      );
+    }
+    previewFile = manifest.preview.file;
+  } else if (manifest.acceptance.sha !== undefined) {
+    assertSha256Hex(manifest.acceptance.sha, 'acceptance.sha', 'INVALID_CAST_MANIFEST');
+  }
+
+  const hasTopLabels = manifest.labels !== undefined;
+  if (!allowMinimal || hasTopLabels) {
+    if (
+      !Array.isArray(manifest.labels) ||
+      manifest.labels.length === 0 ||
+      manifest.labels.some((l) => typeof l !== 'string' || !l.trim())
+    ) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单缺少合法的 labels 数组');
+    }
+  }
+  if (!Array.isArray(manifest.images) || manifest.images.length === 0) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单缺少 images 数组');
+  }
+  if (hasTopLabels && manifest.images.length !== manifest.labels.length) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单 images 数量与 labels 不一致');
+  }
+
+  const verifiedImages = [];
+  for (let i = 0; i < manifest.images.length; i += 1) {
+    const img = manifest.images[i];
+    if (!isPlainObject(img)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿清单第 ${i + 1} 张图条目无效`);
+    }
+    const labelRaw = typeof img.label === 'string' && img.label.trim()
+      ? img.label.trim()
+      : hasTopLabels
+        ? manifest.labels[i].trim()
+        : '';
+    if (!labelRaw) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿清单第 ${i + 1} 张图缺少 label`);
+    }
+    const declaredSha = assertSha256Hex(
+      img.sha ?? img.sha256,
+      `images[${i}].sha`,
+      'CAST_IMAGE_HASH_MISMATCH',
+    );
+    let fileRel = null;
+    if (img.file !== undefined && img.file !== null && String(img.file).trim() !== '') {
+      if (typeof img.file !== 'string' || !img.file.trim()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿清单第 ${i + 1} 张图 file 无效`);
+      }
+      const imgPath = resolveContainedFile(castDir, img.file, `定角色定稿图 ${img.file}`);
+      const actualSha = sha256File(imgPath);
+      if (actualSha !== declaredSha) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CAST_IMAGE_HASH_MISMATCH',
+          `定稿清单图片指纹不符：${img.file}（清单 ${declaredSha}，实际 ${actualSha}）`,
+        );
+      }
+      fileRel = img.file;
+    } else if (!allowMinimal) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', `定角色定稿清单第 ${i + 1} 张图缺少 file`);
+    }
+    verifiedImages.push({
+      index: i,
+      label: labelRaw,
+      file: fileRel,
+      sha256: declaredSha,
+      derivedFrom: typeof img.derivedFrom === 'string' ? img.derivedFrom : null,
+      prompt: typeof img.prompt === 'string' && img.prompt.trim() ? img.prompt.trim() : null,
+    });
+  }
+  if (manifest.lock !== undefined) {
+    const lockSha = assertSha256Hex(manifest.lock, 'manifest.lock', 'CAST_IMAGE_HASH_MISMATCH');
+    if (lockSha !== verifiedImages[0].sha256) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CAST_IMAGE_HASH_MISMATCH',
+        `定稿清单主图锁定指纹不符（lock ${lockSha}，主图 ${verifiedImages[0].sha256}）`,
+      );
+    }
+  }
+
+  return {
+    manifest,
+    manifest_path: manifestPath,
+    cast_dir: castDir,
+    manifest_sha256: sha256File(manifestPath),
+    preview_file: previewFile,
+    preview_sha256: previewActualSha,
+    images: verifiedImages,
+  };
+}
+
+function readAndVerifyCastFinal(castDir, explicitId, filmCharIds) {
+  const manifestPath = resolveContainedFile(castDir, 'manifest.json', '定角色定稿清单');
+  const parsed = readAndVerifyCastManifestFile(manifestPath, { allowMinimal: false });
+  const { manifest } = parsed;
+
+  // Reject explicit character ID rename fields
+  if (
+    manifest.rename_from !== undefined ||
+    manifest.previous_id !== undefined ||
+    (isPlainObject(manifest.character) &&
+      (manifest.character.rename_from !== undefined || manifest.character.previous_id !== undefined))
+  ) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', '迁入片定稿更新不允许修改角色编号');
+  }
+
+  const declaredIds = [];
+  if (isPlainObject(manifest.character) && manifest.character.id !== undefined) {
+    if (typeof manifest.character.id !== 'string' || !manifest.character.id.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', '定稿清单 character.id 无效');
+    }
+    declaredIds.push(manifest.character.id.trim());
+  }
+  if (manifest.character_id !== undefined) {
+    if (typeof manifest.character_id !== 'string' || !manifest.character_id.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', '定稿清单 character_id 无效');
+    }
+    declaredIds.push(manifest.character_id.trim());
+  }
+  if (manifest.id !== undefined) {
+    if (typeof manifest.id !== 'string' || !manifest.id.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', '定稿清单 id 无效');
+    }
+    declaredIds.push(manifest.id.trim());
+  }
+  const uniqueDeclaredIds = [...new Set(declaredIds)];
+  if (uniqueDeclaredIds.length > 1) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'CHARACTER_ID_CHANGED',
+      `定稿清单内部角色编号冲突：${uniqueDeclaredIds.join(' / ')}`,
+    );
+  }
+  const manifestId = uniqueDeclaredIds[0] || null;
+  if (explicitId && manifestId && explicitId !== manifestId) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'CHARACTER_ID_CHANGED',
+      `角色编号不一致：命令行指定 ${explicitId}，定稿清单为 ${manifestId}`,
+    );
+  }
+  let charId = explicitId || manifestId;
+  if (!charId) {
+    const dirName = basename(castDir);
+    const parentName = basename(dirname(castDir));
+    if (filmCharIds.has(dirName)) charId = dirName;
+    else if (filmCharIds.has(parentName)) charId = parentName;
+  }
+  if (!charId) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'CHARACTER_ID_MISSING',
+      `无法确定定角色定稿对应的角色编号（请在 manifest.json 中写明 character.id 或使用 --cast <角色编号>=<目录>）：${castDir}`,
+    );
+  }
+
+  const profile = {};
+  if (isPlainObject(manifest.character)) {
+    for (const [key, value] of Object.entries(manifest.character)) {
+      if (key === 'id') continue;
+      profile[key] = structuredClone(value);
+    }
+  }
+  for (const field of CHARACTER_PROFILE_FIELDS) {
+    if (!Object.hasOwn(profile, field) && Object.hasOwn(manifest, field) && manifest[field] !== undefined) {
+      profile[field] = structuredClone(manifest[field]);
+    }
+  }
+
+  return {
+    character_id: charId,
+    cast_dir: parsed.cast_dir,
+    manifest_sha256: parsed.manifest_sha256,
+    preview_file: parsed.preview_file,
+    preview_sha256: parsed.preview_sha256,
+    images: parsed.images,
+    profile,
+    source_image_sha256s: parsed.images.map((img) => img.sha256),
+    change_record_sha256: null,
+    change_record_image_sha256s: null,
+  };
+}
+
+function resolveRefPath(rawPath, primaryDir, fallbackDir, label) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PATH', `${label}路径不能为空`);
+  }
+  const trimmed = rawPath.trim();
+  if (isAbsolute(trimmed)) {
+    assertRegularFile(trimmed, label);
+    return resolve(trimmed);
+  }
+  const candidateA = resolve(primaryDir, trimmed);
+  if (lstatSync(candidateA, { throwIfNoEntry: false })) {
+    assertRegularFile(candidateA, label);
+    return candidateA;
+  }
+  if (fallbackDir && resolve(fallbackDir) !== resolve(primaryDir)) {
+    const candidateB = resolve(fallbackDir, trimmed);
+    if (lstatSync(candidateB, { throwIfNoEntry: false })) {
+      assertRegularFile(candidateB, label);
+      return candidateB;
+    }
+  }
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到${label}：${trimmed}`);
+}
+
+function extractProfileFromObj(obj, target) {
+  if (!isPlainObject(obj)) return;
+  const sub = isPlainObject(obj.fields) ? obj.fields : isPlainObject(obj.character) ? obj.character : null;
+  if (sub) {
+    for (const [key, value] of Object.entries(sub)) {
+      if (key === 'id') continue;
+      target[key] = structuredClone(value);
+    }
+  }
+  for (const field of CHARACTER_PROFILE_FIELDS) {
+    if (Object.hasOwn(obj, field) && obj[field] !== undefined) {
+      target[field] = structuredClone(obj[field]);
+    }
+  }
+}
+
+function readAndVerifyCharacterMap({
+  mapPath,
+  filmDir,
+  defaultCastDirs = [],
+  boardInfo = null,
+}) {
+  const absMap = resolve(String(mapPath).trim());
+  assertRegularFile(absMap, '显式角色对应表');
+  const mapDir = dirname(absMap);
+  const mapSha = sha256File(absMap);
+  const doc = readJsonFile(absMap, '显式角色对应表');
+  if (!isPlainObject(doc)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', '显式角色对应表顶层必须是 JSON 对象');
+  }
+
+  let rawEntries = null;
+  if (Array.isArray(doc.characters)) {
+    rawEntries = doc.characters;
+  } else if (isPlainObject(doc.characters)) {
+    rawEntries = Object.entries(doc.characters).map(([id, val]) =>
+      isPlainObject(val) ? { id, ...val } : null,
+    );
+  }
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', '显式角色对应表缺少 characters 条目');
+  }
+
+  // Optional single fallback manifest when --cast is provided once
+  let defaultManifestPath = null;
+  if (defaultCastDirs.length === 1) {
+    const parsed = parseCastSpec(defaultCastDirs[0]);
+    const st = lstatSync(parsed.dirPath, { throwIfNoEntry: false });
+    if (st && !st.isSymbolicLink() && st.isDirectory() && existsSync(join(parsed.dirPath, 'manifest.json'))) {
+      defaultManifestPath = join(parsed.dirPath, 'manifest.json');
+    } else if (st && !st.isSymbolicLink() && st.isFile() && basename(parsed.dirPath) === 'manifest.json') {
+      defaultManifestPath = parsed.dirPath;
+    }
+  }
+
+  const manifestCache = new Map();
+  const loadManifest = (mPath) => {
+    const key = resolve(mPath);
+    if (!manifestCache.has(key)) {
+      manifestCache.set(key, readAndVerifyCastManifestFile(key, { allowMinimal: true }));
+    }
+    return manifestCache.get(key);
+  };
+
+  // Pre-index board image shas if boardInfo is provided
+  const boardAllImageShas = new Set();
+  const boardShotImageShas = new Map();
+  if (boardInfo) {
+    for (const shot of boardInfo.shots) {
+      const sSet = new Set();
+      for (const sha of shot.image_sha256s || []) {
+        sSet.add(sha);
+        boardAllImageShas.add(sha);
+      }
+      boardShotImageShas.set(shot.id, sSet);
+    }
+  }
+
+  const results = [];
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const entry = rawEntries[i];
+    if (!isPlainObject(entry) || typeof entry.id !== 'string' || !entry.id.trim()) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', `显式角色对应表第 ${i + 1} 项缺少合法 id`);
+    }
+    if (entry.rename_from !== undefined || entry.previous_id !== undefined) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', '显式角色对应表不允许修改角色编号');
+    }
+    const charId = entry.id.trim();
+
+    // 1. Resolve and verify cast manifest + mapped image entries
+    let manifestPath = null;
+    if (entry.cast_manifest !== undefined) {
+      manifestPath = resolveRefPath(entry.cast_manifest, filmDir, mapDir, `角色 ${charId} 定稿清单`);
+    } else if (entry.cast_dir !== undefined) {
+      const cDir = isAbsolute(entry.cast_dir) ? resolve(entry.cast_dir) : resolve(filmDir, entry.cast_dir);
+      manifestPath = resolveContainedFile(cDir, 'manifest.json', `角色 ${charId} 定稿清单`);
+    } else if (defaultManifestPath) {
+      manifestPath = defaultManifestPath;
+    } else {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_CHARACTER_MAP',
+        `角色 ${charId} 缺少 cast_manifest 或默认 --cast 定稿清单路径`,
+      );
+    }
+    const parsedManifest = loadManifest(manifestPath);
+    if (entry.manifest_sha256 !== undefined) {
+      const expectedManifestSha = assertSha256Hex(
+        entry.manifest_sha256,
+        `角色 ${charId} manifest_sha256`,
+        'CAST_IMAGE_HASH_MISMATCH',
+      );
+      if (parsedManifest.manifest_sha256 !== expectedManifestSha) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CAST_IMAGE_HASH_MISMATCH',
+          `角色 ${charId} 定稿清单指纹不符（对应表 ${expectedManifestSha}，实际 ${parsedManifest.manifest_sha256}）`,
+        );
+      }
+    }
+
+    if (!Array.isArray(entry.images) || entry.images.length === 0) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_CHARACTER_MAP',
+        `角色 ${charId} 在显式角色对应表中缺少 images 映射条目`,
+      );
+    }
+
+    const mappedManifestImages = [];
+    const mappedManifestShaSet = new Set();
+    for (let j = 0; j < entry.images.length; j += 1) {
+      const mImg = entry.images[j];
+      if (!isPlainObject(mImg)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', `角色 ${charId} images[${j}] 格式无效`);
+      }
+      const expectedSha = assertSha256Hex(
+        mImg.sha ?? mImg.sha256,
+        `角色 ${charId} images[${j}].sha`,
+        'CAST_IMAGE_HASH_MISMATCH',
+      );
+      const wantedLabel = typeof mImg.label === 'string' && mImg.label.trim() ? mImg.label.trim() : null;
+      let matched = null;
+      if (Number.isInteger(mImg.index)) {
+        const candidate = parsedManifest.images[mImg.index];
+        if (!candidate || (wantedLabel && candidate.label !== wantedLabel)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CAST_IMAGE_HASH_MISMATCH',
+            `角色 ${charId} 对应表图片 index=${mImg.index} 在定稿清单中不存在或标签不符`,
+          );
+        }
+        matched = candidate;
+      } else if (wantedLabel) {
+        const labelMatches = parsedManifest.images.filter((img) => img.label === wantedLabel);
+        if (labelMatches.length === 0) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CAST_IMAGE_HASH_MISMATCH',
+            `角色 ${charId} 对应表标签「${wantedLabel}」在定稿清单中不存在`,
+          );
+        }
+        matched = labelMatches.find((img) => img.sha256 === expectedSha) || labelMatches[0];
+      } else {
+        matched = parsedManifest.images.find((img) => img.sha256 === expectedSha) || null;
+      }
+      if (!matched || matched.sha256 !== expectedSha) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CAST_IMAGE_HASH_MISMATCH',
+          `角色 ${charId} 对应表图片指纹与定稿清单不符（标签 ${wantedLabel || `#${j}`}：对应表 ${expectedSha}，清单 ${matched?.sha256 || '无匹配'}）`,
+        );
+      }
+      mappedManifestImages.push(matched);
+      mappedManifestShaSet.add(matched.sha256);
+    }
+
+    // 2. Verify optional board image fingerprints against approved.json
+    if (entry.board_images !== undefined) {
+      if (!Array.isArray(entry.board_images)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', `角色 ${charId} board_images 必须为数组`);
+      }
+      if (entry.board_images.length > 0 && !boardInfo) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'BOARD_IMAGE_HASH_MISMATCH',
+          `角色 ${charId} 对应表声明了 board_images，但未提供 --board 分镜版本目录`,
+        );
+      }
+      for (let bIdx = 0; bIdx < entry.board_images.length; bIdx += 1) {
+        const bImg = entry.board_images[bIdx];
+        const declaredSha = assertSha256Hex(
+          isPlainObject(bImg) ? (bImg.sha ?? bImg.sha256) : bImg,
+          `角色 ${charId} board_images[${bIdx}].sha`,
+          'BOARD_IMAGE_HASH_MISMATCH',
+        );
+        const shotId = isPlainObject(bImg) && typeof bImg.shot === 'string' && bImg.shot.trim()
+          ? bImg.shot.trim()
+          : null;
+        if (shotId) {
+          const shotSet = boardShotImageShas.get(shotId);
+          if (!shotSet || !shotSet.has(declaredSha)) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'BOARD_IMAGE_HASH_MISMATCH',
+              `角色 ${charId} 对应表引用的分镜图片指纹与 approved.json 镜头 ${shotId} 不符（${declaredSha}）`,
+            );
+          }
+        } else if (!boardAllImageShas.has(declaredSha)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'BOARD_IMAGE_HASH_MISMATCH',
+            `角色 ${charId} 对应表引用的分镜图片指纹不在 approved.json 中（${declaredSha}）`,
+          );
+        }
+      }
+    }
+
+    // 3. Verify optional post-confirmation setting change record file (never mutate it)
+    const profile = {};
+    extractProfileFromObj(entry, profile);
+    let effectiveImages = mappedManifestImages;
+    let effectiveBaseDir = parsedManifest.cast_dir;
+    let changeRecordSha = null;
+    let changeRecordImageShas = null;
+
+    if (entry.change_record !== undefined && entry.change_record !== null) {
+      const crSpec = isPlainObject(entry.change_record)
+        ? entry.change_record
+        : { file: String(entry.change_record) };
+      const crPath = resolveRefPath(crSpec.file, filmDir, mapDir, `角色 ${charId} 设定变更记录`);
+      changeRecordSha = sha256File(crPath);
+      if (crSpec.sha256 !== undefined || crSpec.sha !== undefined) {
+        const expectedCrSha = assertSha256Hex(
+          crSpec.sha256 ?? crSpec.sha,
+          `角色 ${charId} change_record.sha256`,
+          'CHANGE_RECORD_HASH_MISMATCH',
+        );
+        if (changeRecordSha !== expectedCrSha) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHANGE_RECORD_HASH_MISMATCH',
+            `角色 ${charId} 设定变更记录文件指纹不符（对应表 ${expectedCrSha}，实际 ${changeRecordSha}）`,
+          );
+        }
+      }
+      const crDoc = readJsonFile(crPath, `角色 ${charId} 设定变更记录`);
+      if (!isPlainObject(crDoc)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录顶层必须是 JSON 对象`);
+      }
+      const crDeclaredId = crDoc.character_id ?? crDoc.character?.id ?? crDoc.id;
+      if (crDeclaredId !== undefined && String(crDeclaredId).trim() !== charId) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CHARACTER_ID_CHANGED',
+          `角色 ${charId} 设定变更记录的角色编号（${String(crDeclaredId)}）不符`,
+        );
+      }
+      const crBaseSha = crDoc.base_sha ?? crDoc.from_sha ?? crDoc.supersedes_sha;
+      if (crBaseSha !== undefined) {
+        const normBase = assertSha256Hex(crBaseSha, `角色 ${charId} 设定变更记录 base_sha`, 'CHANGE_RECORD_HASH_MISMATCH');
+        if (!mappedManifestShaSet.has(normBase)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHANGE_RECORD_HASH_MISMATCH',
+            `角色 ${charId} 设定变更记录引用的原图指纹（${normBase}）与定稿清单不符`,
+          );
+        }
+      }
+      const crDir = dirname(crPath);
+      const verifiedCrImages = [];
+      if (Array.isArray(crDoc.images)) {
+        for (let k = 0; k < crDoc.images.length; k += 1) {
+          const ci = crDoc.images[k];
+          if (!isPlainObject(ci)) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录 images[${k}] 无效`);
+          }
+          const ciSha = assertSha256Hex(ci.sha ?? ci.sha256, `角色 ${charId} 变更记录 images[${k}].sha`, 'CHANGE_RECORD_HASH_MISMATCH');
+          let ciFile = null;
+          if (typeof ci.file === 'string' && ci.file.trim()) {
+            const absImg = resolveRefPath(ci.file, crDir, filmDir, `角色 ${charId} 变更记录图片 ${ci.file}`);
+            const actualImgSha = sha256File(absImg);
+            if (actualImgSha !== ciSha) {
+              throw new VsError(
+                EXIT_CODES.CHECK_FAILED,
+                'CHANGE_RECORD_HASH_MISMATCH',
+                `角色 ${charId} 设定变更记录图片指纹不符：${ci.file}（记录 ${ciSha}，实际 ${actualImgSha}）`,
+              );
+            }
+            ciFile = ci.file;
+          }
+          verifiedCrImages.push({
+            label: typeof ci.label === 'string' && ci.label.trim() ? ci.label.trim() : `变更图${k + 1}`,
+            file: ciFile,
+            sha256: ciSha,
+            prompt: typeof ci.prompt === 'string' && ci.prompt.trim() ? ci.prompt.trim() : null,
+          });
+        }
+      }
+      // Cross-check image fingerprints declared on map entry's change_record against change record's verified images
+      const expectedCrImageSpecs = Array.isArray(crSpec.images)
+        ? crSpec.images
+        : Array.isArray(crSpec.image_sha256s)
+          ? crSpec.image_sha256s
+          : crSpec.image_sha256 !== undefined
+            ? [crSpec.image_sha256]
+            : [];
+      if (expectedCrImageSpecs.length > 0) {
+        const crShaSet = new Set(verifiedCrImages.map((img) => img.sha256));
+        for (let k = 0; k < expectedCrImageSpecs.length; k += 1) {
+          const spec = expectedCrImageSpecs[k];
+          const wantedSha = assertSha256Hex(
+            isPlainObject(spec) ? (spec.sha ?? spec.sha256) : spec,
+            `角色 ${charId} change_record 期望图片指纹[${k}]`,
+            'CHANGE_RECORD_HASH_MISMATCH',
+          );
+          const wantedLabel = isPlainObject(spec) && typeof spec.label === 'string' && spec.label.trim()
+            ? spec.label.trim()
+            : null;
+          const hit = wantedLabel
+            ? verifiedCrImages.find((img) => img.label === wantedLabel && img.sha256 === wantedSha)
+            : crShaSet.has(wantedSha);
+          if (!hit) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'CHANGE_RECORD_HASH_MISMATCH',
+              `角色 ${charId} 对应表引用的设定变更图片指纹与变更记录不符（${wantedSha}）`,
+            );
+          }
+        }
+      }
+
+      // Overlay change record profile fields onto character profile
+      extractProfileFromObj(crDoc, profile);
+      if (verifiedCrImages.length > 0) {
+        effectiveImages = verifiedCrImages;
+        effectiveBaseDir = crDir;
+        changeRecordImageShas = verifiedCrImages.map((img) => img.sha256);
+      }
+    }
+
+    results.push({
+      character_id: charId,
+      cast_dir: effectiveBaseDir,
+      manifest_sha256: parsedManifest.manifest_sha256,
+      preview_file: parsedManifest.preview_file,
+      preview_sha256: parsedManifest.preview_sha256,
+      images: effectiveImages,
+      profile,
+      source_image_sha256s: mappedManifestImages.map((img) => img.sha256),
+      change_record_sha256: changeRecordSha,
+      change_record_image_sha256s: changeRecordImageShas,
+    });
+  }
+
+  return {
+    map_sha256: mapSha,
+    entries: results,
+  };
+}
+
+const RESERVED_CAST_DERIVED_KEYS = new Set([
+  'id',
+  'refs',
+  'approved_refs',
+  'anchor_image',
+  'anchor_sha256',
+  'sheet',
+  'preview',
+]);
+
+function applyCharacterUpdate(oldEntry, castInfo, filmDir, { keepId = true } = {}) {
+  const nextEntry = structuredClone(oldEntry);
+  const refs = castInfo.images.map((img) => ({
+    label: img.label,
+    ...(img.file ? { file: relFromFilmOrFile(filmDir, castInfo.cast_dir, img.file) } : {}),
+    sha256: img.sha256,
+    ...(img.derivedFrom ? { derivedFrom: img.derivedFrom } : {}),
+  }));
+  const previewRel = castInfo.preview_file
+    ? relFromFilmOrFile(filmDir, castInfo.cast_dir, castInfo.preview_file)
+    : null;
+  const updatedKeys = new Set();
+
+  for (const [key, value] of Object.entries(castInfo.profile)) {
+    if (RESERVED_CAST_DERIVED_KEYS.has(key)) continue;
+    nextEntry[key] = structuredClone(value);
+    updatedKeys.add(key);
+  }
+  if (!updatedKeys.has('prompt') && Object.hasOwn(oldEntry, 'prompt') && castInfo.images[0]?.prompt) {
+    nextEntry.prompt = castInfo.images[0].prompt;
+    updatedKeys.add('prompt');
+  }
+  nextEntry.refs = refs;
+  updatedKeys.add('refs');
+  if (Object.hasOwn(oldEntry, 'approved_refs')) {
+    nextEntry.approved_refs = structuredClone(refs);
+    updatedKeys.add('approved_refs');
+  }
+  if (Object.hasOwn(oldEntry, 'anchor_image') && refs[0]?.file) {
+    nextEntry.anchor_image = refs[0].file;
+    updatedKeys.add('anchor_image');
+  }
+  if (Object.hasOwn(oldEntry, 'anchor_sha256') && refs[0]?.sha256) {
+    nextEntry.anchor_sha256 = refs[0].sha256;
+    updatedKeys.add('anchor_sha256');
+  }
+  if (Object.hasOwn(oldEntry, 'sheet') && previewRel) {
+    nextEntry.sheet = typeof oldEntry.sheet === 'string'
+      ? previewRel
+      : { file: previewRel, sha256: castInfo.preview_sha256 };
+    updatedKeys.add('sheet');
+  }
+  if (Object.hasOwn(oldEntry, 'preview') && previewRel) {
+    nextEntry.preview = { file: previewRel, sha256: castInfo.preview_sha256 };
+    updatedKeys.add('preview');
+  }
+  if (keepId) {
+    nextEntry.id = castInfo.character_id;
+  }
+
+  const changes = [];
+  const allKeys = [...new Set([...Object.keys(oldEntry), ...Object.keys(nextEntry)])];
+  for (const key of allKeys) {
+    if (key === 'id') continue;
+    if (canonicalJson(oldEntry[key] ?? null) !== canonicalJson(nextEntry[key] ?? null)) {
+      changes.push({
+        field: key,
+        before: Object.hasOwn(oldEntry, key) ? structuredClone(oldEntry[key]) : null,
+        after: Object.hasOwn(nextEntry, key) ? structuredClone(nextEntry[key]) : null,
+      });
+    }
+  }
+  const preservedFields = Object.keys(oldEntry).filter((key) => key !== 'id' && !updatedKeys.has(key));
+  return { nextEntry, changes, preservedFields };
+}
+
+function readAndVerifyBoardApproved(boardInput) {
+  const absInput = resolve(String(boardInput ?? '').trim());
+  const st = lstatSync(absInput, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_DIR', `分镜版本路径不存在或为符号链接：${absInput}`);
+  }
+  const approvedPath = st.isDirectory() ? join(absInput, 'approved.json') : absInput;
+  if (!st.isDirectory() && basename(approvedPath) !== 'approved.json') {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_DIR', `分镜依据必须是版本目录或 approved.json：${absInput}`);
+  }
+  assertRegularFile(approvedPath, '分镜定稿 approved.json');
+  const approvedSha = sha256File(approvedPath);
+  const approved = readJsonFile(approvedPath, '分镜定稿 approved.json');
+  if (!isPlainObject(approved)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 顶层必须是 JSON 对象');
+  }
+
+  const requiredSections = ['script', 'frames', 'segments'];
+  for (const key of requiredSections) {
+    const section = approved[key];
+    if (!isPlainObject(section) || !isPlainObject(section.approval) || section.approval.approved !== true) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 的 ${key} 未确认通过`);
+    }
+    if (
+      section.approval.record !== undefined &&
+      (typeof section.approval.record !== 'string' || !section.approval.record.trim())
+    ) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 的 ${key} 缺少有效用户确认记录`);
+    }
+  }
+  if (approved.dialogue !== undefined) {
+    if (!isPlainObject(approved.dialogue) || approved.dialogue.approval?.approved !== true) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 的 dialogue 未确认通过');
+    }
+  }
+
+  const rawShots = approved.script?.data?.shots;
+  const rawFrames = approved.frames?.data;
+  const rawSegments = approved.segments?.data;
+  if (!Array.isArray(rawShots) || rawShots.length === 0) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 缺少 script.data.shots');
+  }
+  if (!Array.isArray(rawFrames) || rawFrames.length !== rawShots.length) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 的 frames.data 与镜头数量不一致');
+  }
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 缺少 segments.data');
+  }
+
+  const versionDir = dirname(approvedPath);
+  const siblingBoardDir = join(versionDir, 'board');
+  const siblingStat = lstatSync(siblingBoardDir, { throwIfNoEntry: false });
+  if (siblingStat && siblingStat.isSymbolicLink()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `分镜素材目录不允许为符号链接：${siblingBoardDir}`);
+  }
+  const verifyBoardAssets = Boolean(siblingStat && siblingStat.isDirectory());
+
+  const seenIds = new Set();
+  const derivedShots = [];
+  for (let i = 0; i < rawShots.length; i += 1) {
+    const s = rawShots[i];
+    const f = rawFrames[i];
+    if (!isPlainObject(s) || typeof s.id !== 'string' || !s.id.trim() || s.id.trim() !== s.id) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 第 ${i + 1} 镜镜号无效`);
+    }
+    if (seenIds.has(s.id)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜号重复：${s.id}`);
+    }
+    seenIds.add(s.id);
+    const rawDuration = Object.hasOwn(s, 'seconds') ? s.seconds : s.duration_sec;
+    if (typeof rawDuration !== 'number' || !Number.isFinite(rawDuration) || rawDuration <= 0) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 镜头 ${s.id} 缺少合法正数时长`,
+      );
+    }
+    if (!isPlainObject(f) || f.id !== s.id) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 第 ${i + 1} 镜的 frames.data 镜号（${String(f?.id)}）与剧本（${s.id}）不一致`,
+      );
+    }
+    let framesMode = null;
+    const shotImageShas = [];
+    if (Array.isArray(f.images) && f.images.length > 0) {
+      framesMode = f.images.length > 1 ? 'first_last' : 'first';
+      if (f.frames !== undefined && f.frames !== framesMode) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'INVALID_BOARD_APPROVED',
+          `approved.json 镜头 ${s.id} 的 frames（${f.frames}）与图片张数（${f.images.length}）冲突`,
+        );
+      }
+      for (const img of f.images) {
+        if (!isPlainObject(img)) continue;
+        const rawSha = img.sha256 ?? img.sha;
+        if (rawSha !== undefined) {
+          const declared = assertSha256Hex(rawSha, `分镜 ${s.id} 素材 sha256`, 'BOARD_ASSET_HASH_MISMATCH');
+          shotImageShas.push(declared);
+          if (verifyBoardAssets && typeof img.file === 'string' && img.file.trim()) {
+            const absImg = resolveContainedFile(siblingBoardDir, img.file, `分镜 ${s.id} 素材`);
+            const actual = sha256File(absImg);
+            if (actual !== declared) {
+              throw new VsError(
+                EXIT_CODES.CHECK_FAILED,
+                'BOARD_ASSET_HASH_MISMATCH',
+                `分镜素材指纹不符：${s.id}/${img.file}（清单 ${declared}，实际 ${actual}）`,
+              );
+            }
+          }
+        }
+      }
+    } else if (f.frames === 'first' || f.frames === 'first_last') {
+      framesMode = f.frames;
+    } else {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_BOARD_APPROVED',
+        `approved.json 镜头 ${s.id} 无法推出首尾帧做法（缺少 images 或 frames）`,
+      );
+    }
+
+    let boardCharacters;
+    if (Array.isArray(s.characters)) {
+      boardCharacters = s.characters.map((entry) => {
+        if (typeof entry === 'string' && entry.trim()) return entry.trim();
+        if (isPlainObject(entry) && typeof entry.id === 'string' && entry.id.trim()) return entry.id.trim();
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜头 ${s.id} characters 条目无效`);
+      });
+    } else if (Array.isArray(s.cast)) {
+      boardCharacters = s.cast.map((entry) => {
+        if (typeof entry === 'string' && entry.trim()) return entry.trim();
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', `approved.json 镜头 ${s.id} cast 条目无效`);
+      });
+    } else if (typeof s.cast === 'string' && s.cast.trim()) {
+      boardCharacters = [s.cast.trim()];
+    }
+
+    derivedShots.push({
+      id: s.id,
+      duration_sec: rawDuration,
+      frames: framesMode,
+      image_sha256s: shotImageShas,
+      ...(boardCharacters !== undefined ? { characters: boardCharacters } : {}),
+    });
+  }
+
+  const segIds = [];
+  for (const seg of rawSegments) {
+    if (!isPlainObject(seg) || !Array.isArray(seg.ids) || seg.ids.length === 0) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 分段条目缺少 ids');
+    }
+    segIds.push(...seg.ids);
+  }
+  const boardIds = derivedShots.map((s) => s.id);
+  if (segIds.length !== boardIds.length || segIds.some((id, idx) => id !== boardIds[idx])) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_BOARD_APPROVED', 'approved.json 分段表镜号与剧本不一致');
+  }
+
+  return {
+    approved_path: approvedPath,
+    approved_sha256: approvedSha,
+    version: approved.script?.version ?? null,
+    shots: derivedShots,
+  };
+}
+
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildCharacterMatchTerms(charId, oldFilmChar, oldBibleChar, newChar) {
+  const idRegex = /^[A-Za-z0-9_.-]+$/.test(charId)
+    ? new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(charId)}(?![A-Za-z0-9_])`)
+    : null;
+  const phrases = new Set();
+  const collectChar = (entry) => {
+    if (!isPlainObject(entry)) return;
+    if (typeof entry.name === 'string' && entry.name.trim().length >= 2) phrases.add(entry.name.trim());
+    if (typeof entry.anchor_image === 'string' && entry.anchor_image.trim()) {
+      phrases.add(entry.anchor_image.trim());
+      const base = basename(entry.anchor_image.trim());
+      if (base.length >= 3) phrases.add(base);
+    }
+    for (const arrField of ['traits', 'iron_rules']) {
+      if (Array.isArray(entry[arrField])) {
+        for (const item of entry[arrField]) {
+          if (typeof item === 'string' && item.trim().length >= 2) phrases.add(item.trim());
+        }
+      }
+    }
+    for (const refField of ['refs', 'approved_refs']) {
+      if (Array.isArray(entry[refField])) {
+        for (const ref of entry[refField]) {
+          if (typeof ref === 'string' && ref.trim().length >= 4) {
+            phrases.add(ref.trim());
+          } else if (isPlainObject(ref)) {
+            if (typeof ref.file === 'string' && ref.file.trim()) {
+              phrases.add(ref.file.trim());
+              const base = basename(ref.file.trim());
+              if (base.length >= 3) phrases.add(base);
+            }
+            if (typeof ref.sha256 === 'string' && ref.sha256.trim()) phrases.add(ref.sha256.trim().toLowerCase());
+          }
+        }
+      }
+    }
+  };
+  collectChar(oldFilmChar);
+  collectChar(oldBibleChar);
+  collectChar(newChar);
+  return { id: charId, idRegex, phrases: [...phrases] };
+}
+
+function collectTextLeaves(value, fieldPath, out) {
+  if (typeof value === 'string') {
+    if (value.trim()) out.push({ field: fieldPath, text: value });
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => collectTextLeaves(item, `${fieldPath}[${idx}]`, out));
+    return;
+  }
+  if (isPlainObject(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      collectTextLeaves(v, fieldPath ? `${fieldPath}.${k}` : k, out);
+    }
+  }
+}
+
+function detectShotCharacterReferences(shot, matchers) {
+  const charIds = new Set();
+  const refs = [];
+  const seenRefKey = new Set();
+  const addRef = (characterId, field, value) => {
+    const key = `${characterId}|${field}|${value}`;
+    if (seenRefKey.has(key)) return;
+    seenRefKey.add(key);
+    charIds.add(characterId);
+    refs.push({ character_id: characterId, field, value });
+  };
+
+  if (Array.isArray(shot.characters)) {
+    shot.characters.forEach((entry, idx) => {
+      const id = typeof entry === 'string' ? entry.trim() : isPlainObject(entry) && typeof entry.id === 'string' ? entry.id.trim() : '';
+      if (id) addRef(id, `characters[${idx}]`, id);
+    });
+  }
+
+  const scanFields = [
+    'character_refs',
+    'refs',
+    'must_keep',
+    'never',
+    'props',
+    'title',
+    'prompt',
+    'action',
+    'description',
+    'targets',
+  ];
+  const leaves = [];
+  for (const field of scanFields) {
+    if (Object.hasOwn(shot, field) && shot[field] !== undefined) {
+      collectTextLeaves(shot[field], field, leaves);
+    }
+  }
+
+  for (const matcher of matchers) {
+    for (const leaf of leaves) {
+      const matchedId = matcher.idRegex
+        ? matcher.idRegex.test(leaf.text)
+        : leaf.text.includes(matcher.id);
+      if (matchedId) {
+        addRef(matcher.id, leaf.field, leaf.text);
+        continue;
+      }
+      const lowerText = leaf.text.toLowerCase();
+      for (const phrase of matcher.phrases) {
+        if (leaf.text.includes(phrase) || (SHA256_HEX_RE.test(phrase) && lowerText.includes(phrase))) {
+          addRef(matcher.id, leaf.field, leaf.text);
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    characters: [...charIds],
+    references: refs,
+  };
+}
+
+function writeFileAtomic(filePath, content) {
+  const tmpPath = join(dirname(filePath), `.${basename(filePath)}.tmp.${process.pid}.${randomUUID()}`);
+  writeFileSync(tmpPath, content, 'utf8');
+  try {
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+function normalizeShotCharList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) =>
+      typeof entry === 'string'
+        ? entry.trim()
+        : isPlainObject(entry) && typeof entry.id === 'string'
+          ? entry.id.trim()
+          : '',
+    )
+    .filter(Boolean);
+}
+
+function diffShotCharacters(oldChars, newChars, knownRenames) {
+  const before = [...oldChars];
+  const after = [...newChars];
+  const changed = before.length !== after.length || before.some((v, idx) => v !== after[idx]);
+  if (!changed) {
+    return { before, after, changed: false, renamed: [], added: [], removed: [] };
+  }
+  const afterSet = new Set(after);
+  const beforeSet = new Set(before);
+  const remPool = before.filter((c) => !afterSet.has(c));
+  const addPool = after.filter((c) => !beforeSet.has(c));
+
+  const renamed = [];
+  const usedRem = new Set();
+  const usedAdd = new Set();
+
+  // 1. Explicit known renames (e.g., old character name -> new character name)
+  for (let rIdx = 0; rIdx < remPool.length; rIdx += 1) {
+    const from = remPool[rIdx];
+    const target = knownRenames.get(from);
+    if (!target) continue;
+    const aIdx = addPool.findIndex((c, idx) => !usedAdd.has(idx) && c === target);
+    if (aIdx !== -1) {
+      renamed.push({ from, to: addPool[aIdx] });
+      usedRem.add(rIdx);
+      usedAdd.add(aIdx);
+    }
+  }
+
+  // 2. Pair any remaining removed + added slots as renames
+  const leftoverRem = remPool.filter((_, idx) => !usedRem.has(idx));
+  const leftoverAdd = addPool.filter((_, idx) => !usedAdd.has(idx));
+  const pairCount = Math.min(leftoverRem.length, leftoverAdd.length);
+  for (let i = 0; i < pairCount; i += 1) {
+    renamed.push({ from: leftoverRem[i], to: leftoverAdd[i] });
+  }
+  const removed = leftoverRem.slice(pairCount);
+  const added = leftoverAdd.slice(pairCount);
+
+  return { before, after, changed: true, renamed, added, removed };
+}
+
+export function rebaseLegacyProject({
+  projectDir,
+  castDirs = [],
+  characterMapPath = null,
+  boardDir = null,
+  reason = '',
+  dryRun = false,
+  env = process.env,
+  configPath,
+  pubPath,
+}) {
+  const dir = resolve(projectDir);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'NOT_A_PROJECT', `目标目录不存在：${dir}`);
+  }
+
+  const filmPath = join(dir, 'film.json');
+  assertRegularFile(filmPath, 'film.json');
+  const originalFilmRaw = readFileSync(filmPath, 'utf8');
+  const film = readFilm(dir);
+
+  // 1. 校验迁入标记、修订链和当前 film.json 指纹（无标记时提示先跑 vs.mjs adopt --legacy-migrate）
+  const migration = readLegacyMigration(dir, { film, required: false });
+  if (!migration) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'LEGACY_MIGRATION_MISSING',
+      `片子根目录缺少旧片迁入标记（${LEGACY_MIGRATION_MARKER}），请先跑 vs.mjs adopt --legacy-migrate 完成迁入，再执行更新`,
+    );
+  }
+  const markerPath = migration.path;
+  const originalMarkerRaw = readFileSync(markerPath, 'utf8');
+  const markerDoc = readJsonFile(markerPath, LEGACY_MIGRATION_MARKER);
+  const beforeFilmSha = migration.film_sha256;
+
+  // 2. 已有有效新版 g0 时拒绝运行（开拍后不得改写）
+  let activeProduction = false;
+  try {
+    activeProduction = hasProduction(dir, { env, configPath, pubPath });
+  } catch (err) {
+    if (err instanceof VsError) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, err.ruleCode, `校验新版 g0 状态失败：${err.message}`, err.details);
+    }
+    throw err;
+  }
+  if (activeProduction) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'ACTIVE_PRODUCTION_G0',
+      '已有有效新版 g0 开拍批准，拒绝更新 film.json、bible.json、shots.json 或追加迁入修订',
+    );
+  }
+
+  const castInputs = (Array.isArray(castDirs) ? castDirs : castDirs ? [castDirs] : [])
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+  const hasCharacterMap = Boolean(characterMapPath && String(characterMapPath).trim());
+  const hasCast = castInputs.length > 0 || hasCharacterMap;
+  const hasBoard = Boolean(boardDir && String(boardDir).trim());
+  if (!hasCast && !hasBoard) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'MISSING_REBASE_INPUT',
+      'adopt rebase 至少需要提供 --cast <定角色定稿目录>、--character-map <角色对应表.json> 或 --board <分镜版本目录>',
+    );
+  }
+
+  // 3. 读取 bible.json（若存在）与 shots.json
+  const biblePath = join(dir, 'bible.json');
+  const bibleStat = lstatSync(biblePath, { throwIfNoEntry: false });
+  let bibleExists = false;
+  let originalBibleRaw = null;
+  let bible = null;
+  if (bibleStat) {
+    assertRegularFile(biblePath, 'bible.json');
+    bibleExists = true;
+    originalBibleRaw = readFileSync(biblePath, 'utf8');
+    bible = readJsonFile(biblePath, 'bible.json');
+    if (!isPlainObject(bible)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_JSON', 'bible.json 顶层必须是 JSON 对象');
+    }
+  }
+
+  const shotsPath = join(dir, 'shots.json');
+  const shotsStat = lstatSync(shotsPath, { throwIfNoEntry: false });
+  let originalShotsRaw = null;
+  let shotsWrapper = null;
+  let oldShots = [];
+  if (shotsStat) {
+    assertRegularFile(shotsPath, 'shots.json');
+    originalShotsRaw = readFileSync(shotsPath, 'utf8');
+    const parsedShots = readJsonFile(shotsPath, 'shots.json');
+    if (Array.isArray(parsedShots)) {
+      shotsWrapper = null;
+      oldShots = parsedShots;
+    } else if (isPlainObject(parsedShots) && Array.isArray(parsedShots.shots)) {
+      shotsWrapper = parsedShots;
+      oldShots = parsedShots.shots;
+    } else {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', 'shots.json 缺少 shots 数组');
+    }
+  } else if (hasBoard) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到 shots.json：${shotsPath}`);
+  }
+
+  // 3.5 先校验分镜 approved.json（若提供），便于角色对应表核对分镜图片指纹
+  const boardInfo = hasBoard ? readAndVerifyBoardApproved(boardDir) : null;
+
+  // 4. 校验并准备角色更新（film.json & bible.json，角色编号严格不变）
+  const nextFilm = structuredClone(film);
+  const nextBible = bible ? structuredClone(bible) : null;
+  const characterDiffs = [];
+  const castSources = [];
+  const characterMatchers = [];
+  const knownCharRenames = new Map();
+  let characterMapSha = null;
+
+  if (hasCast) {
+    if (!Array.isArray(film.characters)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_FILM_CHARACTERS', 'film.json 缺少 characters 数组');
+    }
+    const filmCharMap = new Map();
+    for (let i = 0; i < film.characters.length; i += 1) {
+      const c = film.characters[i];
+      if (!isPlainObject(c) || typeof c.id !== 'string' || !c.id.trim()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_FILM_CHARACTERS', `film.json.characters[${i}] 缺少合法 id`);
+      }
+      if (filmCharMap.has(c.id)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `film.json.characters 角色编号重复：${c.id}`);
+      }
+      filmCharMap.set(c.id, i);
+    }
+
+    const filmCharIds = new Set(filmCharMap.keys());
+    const verifiedCastEntries = [];
+    if (hasCharacterMap) {
+      const mapRes = readAndVerifyCharacterMap({
+        mapPath: characterMapPath,
+        filmDir: dir,
+        defaultCastDirs: castInputs,
+        boardInfo,
+      });
+      characterMapSha = mapRes.map_sha256;
+      verifiedCastEntries.push(...mapRes.entries);
+    } else {
+      const castTargets = expandCastTargets(castInputs);
+      for (const target of castTargets) {
+        verifiedCastEntries.push(readAndVerifyCastFinal(target.dir, target.explicitId, filmCharIds));
+      }
+    }
+
+    const seenCastIds = new Set();
+    for (const castInfo of verifiedCastEntries) {
+      const charId = castInfo.character_id;
+      if (seenCastIds.has(charId)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `重复指定角色 ${charId} 的定稿目录`);
+      }
+      seenCastIds.add(charId);
+
+      if (!filmCharMap.has(charId)) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CHARACTER_ID_CHANGED',
+          `角色编号 ${charId} 不在 film.json.characters 中（迁入片更新禁止更改或新增角色编号）`,
+        );
+      }
+
+      const filmIdx = filmCharMap.get(charId);
+      const oldFilmChar = film.characters[filmIdx];
+      const filmRes = applyCharacterUpdate(oldFilmChar, castInfo, dir, { keepId: true });
+      nextFilm.characters[filmIdx] = filmRes.nextEntry;
+
+      if (
+        typeof oldFilmChar.name === 'string' &&
+        oldFilmChar.name.trim() &&
+        typeof filmRes.nextEntry.name === 'string' &&
+        filmRes.nextEntry.name.trim() &&
+        oldFilmChar.name.trim() !== filmRes.nextEntry.name.trim()
+      ) {
+        knownCharRenames.set(oldFilmChar.name.trim(), filmRes.nextEntry.name.trim());
+      }
+
+      let oldBibleChar = null;
+      let bibleRes = { changes: [], preservedFields: [] };
+      if (bibleExists) {
+        if (Array.isArray(bible.characters)) {
+          const bIdx = bible.characters.findIndex((c) => isPlainObject(c) && c.id === charId);
+          if (bIdx === -1) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'CHARACTER_ID_CHANGED',
+              `角色编号 ${charId} 不在 bible.json.characters 中（角色编号必须与 film.json 一致）`,
+            );
+          }
+          oldBibleChar = bible.characters[bIdx];
+          bibleRes = applyCharacterUpdate(oldBibleChar, castInfo, dir, { keepId: true });
+          nextBible.characters[bIdx] = bibleRes.nextEntry;
+        } else if (isPlainObject(bible.characters)) {
+          if (!Object.hasOwn(bible.characters, charId) || !isPlainObject(bible.characters[charId])) {
+            throw new VsError(
+              EXIT_CODES.CHECK_FAILED,
+              'CHARACTER_ID_CHANGED',
+              `角色编号 ${charId} 不在 bible.json.characters 中（角色编号必须与 film.json 一致）`,
+            );
+          }
+          oldBibleChar = bible.characters[charId];
+          bibleRes = applyCharacterUpdate(oldBibleChar, castInfo, dir, { keepId: Object.hasOwn(oldBibleChar, 'id') });
+          nextBible.characters[charId] = bibleRes.nextEntry;
+        } else {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHARACTER_ID_CHANGED',
+            `bible.json 缺少 characters，无法更新角色 ${charId}`,
+          );
+        }
+      }
+
+      characterMatchers.push(buildCharacterMatchTerms(charId, oldFilmChar, oldBibleChar, filmRes.nextEntry));
+      characterDiffs.push({
+        id: charId,
+        film_changes: filmRes.changes,
+        bible_changes: bibleRes.changes,
+        preserved_fields: {
+          film: filmRes.preservedFields,
+          bible: bibleRes.preservedFields,
+        },
+        manifest_sha256: castInfo.manifest_sha256,
+        ...(castInfo.preview_sha256 ? { preview_sha256: castInfo.preview_sha256 } : {}),
+        ...(castInfo.change_record_sha256 ? { change_record_sha256: castInfo.change_record_sha256 } : {}),
+        image_count: castInfo.images.length,
+      });
+      castSources.push({
+        character_id: charId,
+        manifest_sha256: castInfo.manifest_sha256,
+        ...(castInfo.preview_sha256 ? { preview_sha256: castInfo.preview_sha256 } : {}),
+        image_sha256s: castInfo.source_image_sha256s || castInfo.images.map((img) => img.sha256),
+        ...(castInfo.change_record_sha256 ? { change_record_sha256: castInfo.change_record_sha256 } : {}),
+        ...(castInfo.change_record_image_sha256s ? { change_record_image_sha256s: castInfo.change_record_image_sha256s } : {}),
+      });
+    }
+  } else if (Array.isArray(film.characters)) {
+    for (const c of film.characters) {
+      if (isPlainObject(c) && typeof c.id === 'string' && c.id.trim()) {
+        characterMatchers.push(buildCharacterMatchTerms(c.id.trim(), c, null, c));
+      }
+    }
+  }
+
+  // 5. 校验并准备镜头契约更新（shots.json）
+  let nextShots = structuredClone(oldShots);
+  let boardSource = null;
+  const shotDiffs = [];
+  const shotCharChangeSummary = { renamed: [], added: [], removed: [] };
+
+  if (hasBoard) {
+    const oldById = new Map();
+    const oldIndexById = new Map();
+    for (let i = 0; i < oldShots.length; i += 1) {
+      const s = oldShots[i];
+      if (!isPlainObject(s) || typeof s.id !== 'string' || !s.id.trim()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', `shots.json 第 ${i + 1} 镜缺少合法 id`);
+      }
+      if (oldById.has(s.id)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_SHOT', `shots.json 镜号重复：${s.id}`);
+      }
+      oldById.set(s.id, s);
+      oldIndexById.set(s.id, i);
+    }
+
+    const boardIdSet = new Set(boardInfo.shots.map((s) => s.id));
+    const missingInBoard = oldShots.map((s) => s.id).filter((id) => !boardIdSet.has(id));
+    const extraInBoard = boardInfo.shots.map((s) => s.id).filter((id) => !oldById.has(id));
+    if (missingInBoard.length > 0 || extraInBoard.length > 0) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'BOARD_SHOT_SET_MISMATCH',
+        `approved.json 镜头集合与 shots.json 不一致（缺镜：${missingInBoard.join(',') || '无'}；多镜：${extraInBoard.join(',') || '无'}）`,
+        { missing: missingInBoard, extra: extraInBoard },
+      );
+    }
+
+    const orderChanged = boardInfo.shots.some((b, idx) => oldShots[idx]?.id !== b.id);
+    const anyDurationChanged = boardInfo.shots.some((b) => oldById.get(b.id).duration_sec !== b.duration_sec);
+    const recomputeTimeline = orderChanged || anyDurationChanged;
+
+    nextShots = [];
+    let cursor = 0;
+    for (let newIdx = 0; newIdx < boardInfo.shots.length; newIdx += 1) {
+      const bShot = boardInfo.shots[newIdx];
+      const oldShot = oldById.get(bShot.id);
+      const oldIdx = oldIndexById.get(bShot.id);
+      const updatedShot = structuredClone(oldShot);
+      // 逐位照抄分镜时长与首尾帧做法，不做任何取整
+      updatedShot.duration_sec = bShot.duration_sec;
+      updatedShot.frames = bShot.frames;
+      const derivedKeys = new Set(['id', 'duration_sec', 'frames']);
+      if (recomputeTimeline && (Object.hasOwn(oldShot, 'start_sec') || Object.hasOwn(oldShot, 'end_sec'))) {
+        const startSec = cursor;
+        const endSec = addDecimalExact(cursor, bShot.duration_sec);
+        updatedShot.start_sec = startSec;
+        updatedShot.end_sec = endSec;
+        cursor = endSec;
+        derivedKeys.add('start_sec');
+        derivedKeys.add('end_sec');
+      }
+
+      const oldCharsList = normalizeShotCharList(oldShot.characters);
+      let characterChanges = {
+        before: oldCharsList,
+        after: oldCharsList,
+        changed: false,
+        renamed: [],
+        added: [],
+        removed: [],
+      };
+      if (bShot.characters !== undefined) {
+        updatedShot.characters = [...bShot.characters];
+        derivedKeys.add('characters');
+        characterChanges = diffShotCharacters(oldCharsList, bShot.characters, knownCharRenames);
+        for (const r of characterChanges.renamed) {
+          shotCharChangeSummary.renamed.push({ shot_id: bShot.id, from: r.from, to: r.to });
+        }
+        for (const a of characterChanges.added) {
+          shotCharChangeSummary.added.push({ shot_id: bShot.id, character: a });
+        }
+        for (const rem of characterChanges.removed) {
+          shotCharChangeSummary.removed.push({ shot_id: bShot.id, character: rem });
+        }
+      }
+
+      nextShots.push(updatedShot);
+
+      const charRefInfo = detectShotCharacterReferences(oldShot, characterMatchers);
+      const preservedFields = Object.keys(oldShot).filter((k) => !derivedKeys.has(k));
+      shotDiffs.push({
+        id: bShot.id,
+        order: { before: oldIdx, after: newIdx, changed: oldIdx !== newIdx },
+        frames: { before: oldShot.frames ?? null, after: bShot.frames, changed: (oldShot.frames ?? null) !== bShot.frames },
+        duration_sec: {
+          before: oldShot.duration_sec ?? null,
+          after: bShot.duration_sec,
+          changed: oldShot.duration_sec !== bShot.duration_sec,
+        },
+        characters: bShot.characters !== undefined
+          ? [...new Set([...bShot.characters, ...charRefInfo.characters])]
+          : charRefInfo.characters,
+        character_changes: characterChanges,
+        character_references: charRefInfo.references,
+        preserved_fields: preservedFields,
+      });
+    }
+
+    boardSource = {
+      approved_sha256: boardInfo.approved_sha256,
+      ...(boardInfo.version !== null ? { version: boardInfo.version } : {}),
+    };
+  } else {
+    for (let idx = 0; idx < oldShots.length; idx += 1) {
+      const oldShot = oldShots[idx];
+      const oldCharsList = normalizeShotCharList(oldShot.characters);
+      const charRefInfo = detectShotCharacterReferences(oldShot, characterMatchers);
+      shotDiffs.push({
+        id: oldShot.id,
+        order: { before: idx, after: idx, changed: false },
+        frames: { before: oldShot.frames ?? null, after: oldShot.frames ?? null, changed: false },
+        duration_sec: { before: oldShot.duration_sec ?? null, after: oldShot.duration_sec ?? null, changed: false },
+        characters: charRefInfo.characters,
+        character_changes: {
+          before: oldCharsList,
+          after: oldCharsList,
+          changed: false,
+          renamed: [],
+          added: [],
+          removed: [],
+        },
+        character_references: charRefInfo.references,
+        preserved_fields: Object.keys(oldShot).filter((k) => k !== 'id'),
+      });
+    }
+  }
+
+  const shotCharacterReferences = shotDiffs
+    .filter((s) => s.characters.length > 0 || s.character_references.length > 0)
+    .map((s) => ({
+      shot_id: s.id,
+      characters: s.characters,
+      references: s.character_references,
+    }));
+
+  // 6. 准备写出内容与迁入标记修订记录
+  const nextFilmRaw = hasCast ? `${JSON.stringify(nextFilm, null, 2)}\n` : originalFilmRaw;
+  const toFilmSha = sha256Buffer(Buffer.from(nextFilmRaw, 'utf8'));
+  const nextBibleRaw = hasCast && bibleExists ? `${JSON.stringify(nextBible, null, 2)}\n` : null;
+  const nextShotsPayload = hasBoard
+    ? shotsWrapper
+      ? { ...shotsWrapper, shots: nextShots }
+      : nextShots
+    : null;
+  const nextShotsRaw = hasBoard ? `${JSON.stringify(nextShotsPayload, null, 2)}\n` : null;
+
+  const revision = {
+    from_film_sha256: beforeFilmSha,
+    to_film_sha256: toFilmSha,
+    reason: String(reason || '').trim() || '开拍前按新定稿更新角色、设定卡和镜头契约',
+    at: new Date().toISOString(),
+    sources: {
+      ...(characterMapSha ? { character_map_sha256: characterMapSha } : {}),
+      ...(castSources.length > 0 ? { cast: castSources } : {}),
+      ...(boardSource ? { board: boardSource } : {}),
+    },
+    updated_files: {
+      film_sha256: toFilmSha,
+      bible_sha256: nextBibleRaw !== null ? sha256Buffer(Buffer.from(nextBibleRaw, 'utf8')) : null,
+      shots_sha256: nextShotsRaw !== null ? sha256Buffer(Buffer.from(nextShotsRaw, 'utf8')) : null,
+    },
+  };
+
+  if (dryRun) {
+    return {
+      ok: true,
+      mode: 'legacy-rebase',
+      dry_run: true,
+      film_dir: dir,
+      codename: film.codename,
+      from_film_sha256: beforeFilmSha,
+      to_film_sha256: toFilmSha,
+      characters: characterDiffs,
+      shots: shotDiffs,
+      shot_character_references: shotCharacterReferences,
+      shot_character_changes: shotCharChangeSummary,
+      revision,
+      updated_files: [],
+    };
+  }
+
+  const nextMarkerDoc = {
+    ...markerDoc,
+    revisions: [...(Array.isArray(markerDoc.revisions) ? markerDoc.revisions : []), revision],
+  };
+  const nextMarkerRaw = `${JSON.stringify(nextMarkerDoc, null, 2)}\n`;
+
+  const writes = [];
+  if (hasCast) writes.push({ rel: 'film.json', abs: filmPath, before: originalFilmRaw, after: nextFilmRaw });
+  if (hasCast && bibleExists) writes.push({ rel: 'bible.json', abs: biblePath, before: originalBibleRaw, after: nextBibleRaw });
+  if (hasBoard) writes.push({ rel: 'shots.json', abs: shotsPath, before: originalShotsRaw, after: nextShotsRaw });
+  writes.push({ rel: LEGACY_MIGRATION_MARKER, abs: markerPath, before: originalMarkerRaw, after: nextMarkerRaw });
+
+  const applied = [];
+  try {
+    for (const item of writes) {
+      writeFileAtomic(item.abs, item.after);
+      applied.push(item);
+    }
+    const verified = readLegacyMigration(dir, { required: true });
+    return {
+      ok: true,
+      mode: 'legacy-rebase',
+      dry_run: false,
+      film_dir: dir,
+      codename: film.codename,
+      from_film_sha256: beforeFilmSha,
+      to_film_sha256: verified.film_sha256,
+      film_sha256: verified.film_sha256,
+      marker_file: LEGACY_MIGRATION_MARKER,
+      marker_sha256: verified.sha256,
+      revision_count: verified.revisions.length,
+      preserve_legacy_rules: verified.preserve_legacy_rules,
+      characters: characterDiffs,
+      shots: shotDiffs,
+      shot_character_references: shotCharacterReferences,
+      shot_character_changes: shotCharChangeSummary,
+      revision,
+      updated_files: writes.map((w) => w.rel),
+    };
+  } catch (err) {
+    for (let i = applied.length - 1; i >= 0; i -= 1) {
+      try {
+        writeFileAtomic(applied[i].abs, applied[i].before);
+      } catch {
+        // best-effort rollback
+      }
+    }
+    throw err;
+  }
 }
 
 export function migrateLegacyProject({ projectDir, check = false, storage = null }) {
