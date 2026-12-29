@@ -107,13 +107,12 @@ function changeMarker(fx, edit) {
 function splitShots(fx) {
   changeMarker(fx, revisions => {
     const first = revisions[0];
-    first.previous_files = fx.before;
     const last = first.updated_files.shots_sha256;
     const middle = structuredClone(first);
     const end = structuredClone(first);
     for (const rev of [middle, end]) {
       rev.from_film_sha256 = rev.to_film_sha256;
-      rev.previous_files.film_sha256 = rev.to_film_sha256;
+      rev.previous_files.film_sha256 = rev.updated_files.film_sha256 = null;
       rev.previous_files.bible_sha256 = rev.updated_files.bible_sha256 = null;
     }
     first.updated_files.shots_sha256 = middle.previous_files.shots_sha256 = sha256Json('中间稿一');
