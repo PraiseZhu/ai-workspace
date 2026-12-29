@@ -55,6 +55,11 @@ function formatRebaseText(res) {
       lines.push(`  preserved: ${shot.preserved_fields.join(',')}`);
     }
   }
+  if (Array.isArray(res.cleanup_errors) && res.cleanup_errors.length > 0) {
+    for (const err of res.cleanup_errors) {
+      lines.push(`WARN cleanup_failed: ${err.file} (${err.error})`);
+    }
+  }
   return `${lines.join('\n')}\n`;
 }
 

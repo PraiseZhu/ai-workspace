@@ -894,15 +894,6 @@ function resolveContainedFile(rootDir, relPath, label) {
   return abs;
 }
 
-function relFromFilmOrFile(filmDir, baseDir, fileName) {
-  const abs = resolve(baseDir, fileName);
-  const rel = relative(resolve(filmDir), abs);
-  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-    return rel.replace(/\\/g, '/');
-  }
-  return String(fileName).replace(/\\/g, '/');
-}
-
 function decimalToScaledBigInt(num) {
   const str = typeof num === 'number' ? num.toString() : String(num);
   if (/e/i.test(str)) {
@@ -1018,6 +1009,31 @@ function expandCastTargets(castSpecs) {
   return targets;
 }
 
+function assertNotExplicitlyRejected(record, label, code) {
+  if (!isPlainObject(record)) return;
+  if (Object.hasOwn(record, 'approved') && record.approved !== true) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${label} 明确标记为未批准（approved=${String(record.approved)}）`);
+  }
+  if (Object.hasOwn(record, 'confirmed') && record.confirmed !== true) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${label} 明确标记为未确认（confirmed=${String(record.confirmed)}）`);
+  }
+  if (record.rejected === true || record.denied === true || record.revoked === true) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${label} 明确标记为已退回或拒绝`);
+  }
+  if (record.decision !== undefined) {
+    const d = String(record.decision).trim().toLowerCase();
+    if (!['pass', 'approve', 'approved'].includes(d)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${label} 的 decision（${String(record.decision)}）不是通过`);
+    }
+  }
+  if (record.status !== undefined) {
+    const s = String(record.status).trim().toLowerCase();
+    if (!['approved', 'confirmed', 'accepted', 'pass', 'passed', 'final', 'finalized', '已定稿', '已确认', '通过'].includes(s)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, code, `${label} 的 status（${String(record.status)}）不是已确认通过`);
+    }
+  }
+}
+
 function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = {}) {
   assertRegularFile(manifestPath, '定角色定稿清单');
   const castDir = dirname(manifestPath);
@@ -1046,6 +1062,7 @@ function readAndVerifyCastManifestFile(manifestPath, { allowMinimal = false } = 
   if (!isPlainObject(manifest.acceptance)) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CAST_MANIFEST', '定角色定稿清单缺少验收记录（acceptance）');
   }
+  assertNotExplicitlyRejected(manifest.acceptance, '定角色定稿清单 acceptance', 'INVALID_CAST_MANIFEST');
   const acceptReply = manifest.acceptance.reply ?? manifest.acceptance.record;
   const hasAcceptReply = typeof acceptReply === 'string' && acceptReply.trim().length > 0;
   const hasAcceptApproved = manifest.acceptance.approved === true;
@@ -1363,8 +1380,11 @@ function extractProfileFromObj(obj, target, label = '角色资料') {
 }
 
 function assertValidChangeRecordConfirmation(crDoc, charId) {
+  assertNotExplicitlyRejected(crDoc, `角色 ${charId} 设定变更记录`, 'INVALID_CHANGE_RECORD');
   const conf = isPlainObject(crDoc.confirmation) ? crDoc.confirmation : null;
   const acc = isPlainObject(crDoc.acceptance) ? crDoc.acceptance : null;
+  if (conf) assertNotExplicitlyRejected(conf, `角色 ${charId} 设定变更记录 confirmation`, 'INVALID_CHANGE_RECORD');
+  if (acc) assertNotExplicitlyRejected(acc, `角色 ${charId} 设定变更记录 acceptance`, 'INVALID_CHANGE_RECORD');
   const hasConfReply =
     conf !== null &&
     [conf.reply, conf.record, conf.quote].some((v) => typeof v === 'string' && v.trim().length > 0);
@@ -1382,6 +1402,70 @@ function assertValidChangeRecordConfirmation(crDoc, charId) {
       `角色 ${charId} 设定变更记录缺少本人确认依据（confirmation.reply / acceptance.reply）`,
     );
   }
+}
+
+function resolveRefDir(rawDir, primaryDir, fallbackDir, label) {
+  if (typeof rawDir !== 'string' || !rawDir.trim()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_PATH', `${label}目录不能为空`);
+  }
+  const trimmed = rawDir.trim();
+  const allowedRoots = [resolve(primaryDir)];
+  if (fallbackDir && resolve(fallbackDir) !== allowedRoots[0]) {
+    allowedRoots.push(resolve(fallbackDir));
+  }
+  if (isAbsolute(trimmed)) {
+    const absTarget = resolve(trimmed);
+    const matchedRoot = allowedRoots.find((r) => {
+      const rel = relative(r, absTarget);
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    });
+    if (!matchedRoot) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'OUTSIDE_FILM_DIR', `${label}不在允许目录内：${trimmed}`);
+    }
+    const rel = relative(matchedRoot, absTarget);
+    if (!rel) {
+      const st = lstatSync(matchedRoot, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}无效或为符号链接：${trimmed}`);
+      }
+      return matchedRoot;
+    }
+    let cur = matchedRoot;
+    for (const part of rel.split(/[\\/]/).filter(Boolean)) {
+      cur = join(cur, part);
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (!st) throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到${label}：${trimmed}`);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}包含符号链接或非目录：${trimmed}`);
+      }
+    }
+    return absTarget;
+  }
+  for (const root of allowedRoots) {
+    const candidate = resolve(root, trimmed);
+    const rel = relative(root, candidate);
+    if (rel.startsWith('..') || isAbsolute(rel)) {
+      continue;
+    }
+    let cur = root;
+    let missing = false;
+    for (const part of rel.split(/[\\/]/).filter(Boolean)) {
+      cur = join(cur, part);
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (!st) {
+        missing = true;
+        break;
+      }
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}包含符号链接或非目录：${trimmed}`);
+      }
+    }
+    if (!missing) {
+      const st = lstatSync(candidate, { throwIfNoEntry: false });
+      if (st && !st.isSymbolicLink() && st.isDirectory()) return candidate;
+    }
+  }
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'OUTSIDE_FILM_DIR', `${label}不存在或越出允许目录：${trimmed}`);
 }
 
 function readAndVerifyCharacterMap({
@@ -1409,7 +1493,10 @@ function readAndVerifyCharacterMap({
         rawEntries.push(null);
         continue;
       }
-      if (Object.hasOwn(val, 'id') && String(val.id ?? '').trim() !== key.trim()) {
+      if (key.trim() !== key || !key) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `显式角色对应表键名含非法空白：${JSON.stringify(key)}`);
+      }
+      if (Object.hasOwn(val, 'id') && val.id !== key) {
         throw new VsError(
           EXIT_CODES.CHECK_FAILED,
           'CHARACTER_ID_CHANGED',
@@ -1423,15 +1510,30 @@ function readAndVerifyCharacterMap({
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', '显式角色对应表缺少 characters 条目');
   }
 
-  // Optional single fallback manifest when --cast is provided once
+  // Optional fallback manifest when --cast is provided alongside --character-map (preserve explicitId!)
   let defaultManifestPath = null;
-  if (defaultCastDirs.length === 1) {
-    const parsed = parseCastSpec(defaultCastDirs[0]);
+  let defaultManifestExplicitId = null;
+  const explicitDefaultByChar = new Map();
+  for (const rawSpec of defaultCastDirs) {
+    const parsed = parseCastSpec(rawSpec);
     const st = lstatSync(parsed.dirPath, { throwIfNoEntry: false });
+    let resolvedM = null;
     if (st && !st.isSymbolicLink() && st.isDirectory() && existsSync(join(parsed.dirPath, 'manifest.json'))) {
-      defaultManifestPath = join(parsed.dirPath, 'manifest.json');
+      resolvedM = join(parsed.dirPath, 'manifest.json');
     } else if (st && !st.isSymbolicLink() && st.isFile() && basename(parsed.dirPath) === 'manifest.json') {
-      defaultManifestPath = parsed.dirPath;
+      resolvedM = parsed.dirPath;
+    }
+    if (resolvedM) {
+      if (parsed.explicitId) {
+        if (explicitDefaultByChar.has(parsed.explicitId)) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `重复指定默认 --cast 角色编号：${parsed.explicitId}`);
+        }
+        explicitDefaultByChar.set(parsed.explicitId, resolvedM);
+      }
+      if (defaultCastDirs.length === 1) {
+        defaultManifestPath = resolvedM;
+        defaultManifestExplicitId = parsed.explicitId;
+      }
     }
   }
 
@@ -1474,9 +1576,18 @@ function readAndVerifyCharacterMap({
     if (entry.cast_manifest !== undefined) {
       manifestPath = resolveRefPath(entry.cast_manifest, filmDir, mapDir, `角色 ${charId} 定稿清单`);
     } else if (entry.cast_dir !== undefined) {
-      const cDir = isAbsolute(entry.cast_dir) ? resolve(entry.cast_dir) : resolve(filmDir, entry.cast_dir);
+      const cDir = resolveRefDir(entry.cast_dir, filmDir, mapDir, `角色 ${charId} 定稿目录`);
       manifestPath = resolveContainedFile(cDir, 'manifest.json', `角色 ${charId} 定稿清单`);
+    } else if (explicitDefaultByChar.has(charId)) {
+      manifestPath = explicitDefaultByChar.get(charId);
     } else if (defaultManifestPath) {
+      if (defaultManifestExplicitId && defaultManifestExplicitId !== charId) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CHARACTER_ID_CHANGED',
+          `默认 --cast 显式绑定的角色编号（${defaultManifestExplicitId}）与对应表角色编号（${charId}）不一致`,
+        );
+      }
       manifestPath = defaultManifestPath;
     } else {
       throw new VsError(
@@ -1775,23 +1886,27 @@ const RESERVED_CAST_DERIVED_KEYS = new Set([
   'preview',
 ]);
 
-function relFromAbsOrFile(filmDir, absPath, fallbackName) {
-  if (absPath) {
-    const rel = relative(resolve(filmDir), resolve(absPath));
-    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-      return rel.replace(/\\/g, '/');
-    }
+function relFromAbsInsideFilm(filmDir, absPath, label) {
+  const cleanFilm = resolve(filmDir);
+  const cleanAbs = resolve(absPath);
+  const rel = relative(cleanFilm, cleanAbs);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'OUTSIDE_FILM_DIR',
+      `${label}不在片子目录内（${cleanAbs}），拒绝写入不存在的片内路径`,
+    );
   }
-  return fallbackName ? String(fallbackName).replace(/\\/g, '/') : null;
+  return rel.replace(/\\/g, '/');
 }
 
 function applyCharacterUpdate(oldEntry, castInfo, filmDir, { keepId = true } = {}) {
   const nextEntry = structuredClone(oldEntry);
   const refs = castInfo.images.map((img) => {
     const resolvedFile = img.abs_path
-      ? relFromAbsOrFile(filmDir, img.abs_path, img.file)
+      ? relFromAbsInsideFilm(filmDir, img.abs_path, `角色 ${castInfo.character_id} 参考图 ${img.label}`)
       : img.file
-        ? relFromFilmOrFile(filmDir, castInfo.cast_dir, img.file)
+        ? relFromAbsInsideFilm(filmDir, resolve(castInfo.cast_dir, img.file), `角色 ${castInfo.character_id} 参考图 ${img.label}`)
         : null;
     return {
       label: img.label,
@@ -1801,9 +1916,9 @@ function applyCharacterUpdate(oldEntry, castInfo, filmDir, { keepId = true } = {
     };
   });
   const previewRel = castInfo.preview_abs_path
-    ? relFromAbsOrFile(filmDir, castInfo.preview_abs_path, castInfo.preview_file)
+    ? relFromAbsInsideFilm(filmDir, castInfo.preview_abs_path, `角色 ${castInfo.character_id} 预览总图`)
     : castInfo.preview_file
-      ? relFromFilmOrFile(filmDir, castInfo.cast_dir, castInfo.preview_file)
+      ? relFromAbsInsideFilm(filmDir, resolve(castInfo.cast_dir, castInfo.preview_file), `角色 ${castInfo.character_id} 预览总图`)
       : null;
   const updatedKeys = new Set();
 
@@ -2224,46 +2339,51 @@ function commitRebaseWrites(writes, verifyFn, fsOps = null) {
   const rollbackErrors = [];
 
   try {
-    // 阶段 1：先将全部目标文件的新内容完整写入同目录暂存文件，此时未触碰任何正式文件。
+    // 阶段 1：在正式文件保持原位、nlink=1 且不缺文件的前提下，先把全部备份原件与新内容写进同目录暂存文件。
+    // 若此时发生 ENOSPC 等写错误，所有正式文件均未被触碰，直接清理暂存即可。
     for (const item of writes) {
       const token = `${process.pid}.${randomUUID()}`;
       const stagedPath = join(dirname(item.abs), `.${basename(item.abs)}.rebase-new.${token}`);
       const backupPath = join(dirname(item.abs), `.${basename(item.abs)}.rebase-bak.${token}`);
-      const entry = { ...item, stagedPath, backupPath };
+      const entry = { ...item, stagedPath, backupPath, backupWritten: false, stagedWritten: false };
       staged.push(entry);
+      writeFn(backupPath, item.before, 'utf8');
+      entry.backupWritten = true;
       writeFn(stagedPath, item.after, 'utf8');
+      entry.stagedWritten = true;
     }
 
-    // 阶段 2：原件 rename 为备份（零数据块分配，ENOSPC 也可回退），再把暂存 rename 为正式文件。
+    // 阶段 2：直接用单次原子 rename 把暂存新文件覆盖到正式路径，期间绝无“文件短暂消失”窗口。
     for (const item of staged) {
-      renameFn(item.abs, item.backupPath);
-      try {
-        renameFn(item.stagedPath, item.abs);
-      } catch (swapErr) {
-        try {
-          renameFn(item.backupPath, item.abs);
-        } catch (rbErr) {
-          rollbackErrors.push({ file: item.rel, error: rbErr.message });
-        }
-        throw swapErr;
-      }
+      renameFn(item.stagedPath, item.abs);
       swapped.push(item);
     }
 
     const verified = verifyFn();
 
-    // 阶段 3：验证通过后删除备份原件。
+    // 阶段 3：验证通过后删除备份文件，若删除失败记录并上报 cleanup_errors。
     for (const item of swapped) {
       try {
         unlinkFn(item.backupPath);
       } catch (err) {
-        cleanupErrors.push({ file: item.backupPath, error: err.message });
+        if (err?.code !== 'ENOENT') {
+          cleanupErrors.push({ file: item.backupPath, error: err.message });
+        }
       }
     }
     return { verified, cleanup_errors: cleanupErrors };
   } catch (err) {
-    // 清理尚未切换的暂存文件（含阶段 1 失败项与阶段 2 剩余项）
     const swappedSet = new Set(swapped);
+    // 仅用单次原子 rename 将已覆盖的正式文件回滚为备份原件（零数据块分配、无缺文件窗口）
+    for (let i = swapped.length - 1; i >= 0; i -= 1) {
+      const item = swapped[i];
+      try {
+        renameFn(item.backupPath, item.abs);
+      } catch (rbErr) {
+        rollbackErrors.push({ file: item.rel, error: rbErr.message });
+      }
+    }
+    // 清理未切换的暂存文件与备份文件
     for (const item of staged) {
       if (!swappedSet.has(item)) {
         try {
@@ -2273,15 +2393,13 @@ function commitRebaseWrites(writes, verifyFn, fsOps = null) {
             cleanupErrors.push({ file: item.stagedPath, error: uErr.message });
           }
         }
-      }
-    }
-    // 仅用 rename 将已切换的正式文件还原为备份原件（不分配新数据块）
-    for (let i = swapped.length - 1; i >= 0; i -= 1) {
-      const item = swapped[i];
-      try {
-        renameFn(item.backupPath, item.abs);
-      } catch (rbErr) {
-        rollbackErrors.push({ file: item.rel, error: rbErr.message });
+        try {
+          unlinkFn(item.backupPath);
+        } catch (uErr) {
+          if (uErr?.code !== 'ENOENT') {
+            cleanupErrors.push({ file: item.backupPath, error: uErr.message });
+          }
+        }
       }
     }
     if (rollbackErrors.length > 0) {
@@ -2489,8 +2607,8 @@ export function rebaseLegacyProject({
     const filmCharMap = new Map();
     for (let i = 0; i < film.characters.length; i += 1) {
       const c = film.characters[i];
-      if (!isPlainObject(c) || typeof c.id !== 'string' || !c.id.trim()) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_FILM_CHARACTERS', `film.json.characters[${i}] 缺少合法 id`);
+      if (!isPlainObject(c) || typeof c.id !== 'string' || !c.id.trim() || c.id !== c.id.trim()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_FILM_CHARACTERS', `film.json.characters[${i}] 缺少合法 id 或含首尾空白`);
       }
       if (filmCharMap.has(c.id)) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `film.json.characters 角色编号重复：${c.id}`);
@@ -2498,14 +2616,14 @@ export function rebaseLegacyProject({
       filmCharMap.set(c.id, i);
     }
 
-    // 预检 bible.json.characters 的编号合法性（拒绝重复 id 或对象键与内层 id 冲突）
+    // 预检 bible.json.characters 的编号合法性（严格相等比较，拒绝首尾空白、重复 id 或对象键与内层 id 冲突）
     const bibleArrayIndexMap = new Map();
     if (bibleExists) {
       if (Array.isArray(bible.characters)) {
         for (let i = 0; i < bible.characters.length; i += 1) {
           const bc = bible.characters[i];
-          if (!isPlainObject(bc) || typeof bc.id !== 'string' || !bc.id.trim()) {
-            throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `bible.json.characters[${i}] 缺少合法 id`);
+          if (!isPlainObject(bc) || typeof bc.id !== 'string' || !bc.id.trim() || bc.id !== bc.id.trim()) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `bible.json.characters[${i}] 缺少合法 id 或含首尾空白`);
           }
           if (bibleArrayIndexMap.has(bc.id)) {
             throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `bible.json.characters 角色编号重复：${bc.id}`);
@@ -2515,15 +2633,18 @@ export function rebaseLegacyProject({
       } else if (isPlainObject(bible.characters)) {
         const seenBibleInnerIds = new Set();
         for (const [bKey, bVal] of Object.entries(bible.characters)) {
+          if (!bKey || bKey !== bKey.trim()) {
+            throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `bible.json.characters 键名含非法空白：${JSON.stringify(bKey)}`);
+          }
           if (!isPlainObject(bVal)) {
             throw new VsError(EXIT_CODES.CHECK_FAILED, 'CHARACTER_ID_CHANGED', `bible.json.characters.${bKey} 格式无效`);
           }
           if (Object.hasOwn(bVal, 'id')) {
-            if (typeof bVal.id !== 'string' || bVal.id.trim() !== bKey) {
+            if (typeof bVal.id !== 'string' || bVal.id !== bKey) {
               throw new VsError(
                 EXIT_CODES.CHECK_FAILED,
                 'CHARACTER_ID_CHANGED',
-                `bible.json.characters.${bKey} 的内层 id（${String(bVal.id)}）与键名不一致`,
+                `bible.json.characters.${bKey} 的内层 id（${JSON.stringify(bVal.id)}）与键名不完全一致`,
               );
             }
             if (seenBibleInnerIds.has(bVal.id)) {
@@ -2867,7 +2988,7 @@ export function rebaseLegacyProject({
   if (hasBoard) writes.push({ rel: 'shots.json', abs: shotsPath, before: originalShotsRaw, after: nextShotsRaw });
   writes.push({ rel: LEGACY_MIGRATION_MARKER, abs: markerPath, before: originalMarkerRaw, after: nextMarkerRaw });
 
-  const { verified } = commitRebaseWrites(
+  const { verified, cleanup_errors: cleanupErrors } = commitRebaseWrites(
     writes,
     () => readLegacyMigration(dir, { required: true }),
     _fsOps,
@@ -2891,6 +3012,7 @@ export function rebaseLegacyProject({
     shot_character_changes: shotCharChangeSummary,
     revision,
     updated_files: writes.map((w) => w.rel),
+    cleanup_errors: cleanupErrors,
   };
 }
 
