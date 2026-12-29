@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
+import { buildShotContract } from '../scripts/lib/contract.mjs';
+import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
+import { runStep, snapshot } from './fixtures/legacy-v8/harness.mjs';
 
 test('SC5 contract outputs required fields, mode C expected_events, deterministic sha256, and reacts to 1-char iron_rule edit', () => {
   const tmp = createTempEnv('vs-contract-');
@@ -11,6 +15,11 @@ test('SC5 contract outputs required fields, mode C expected_events, deterministi
     cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
 
     // Run twice on S06 (mode A)
+    // 单项设定的完整序列化结果（包括字段顺序）与改前一致。
+    const serialized = JSON.stringify(buildShotContract(filmDir, 'S06'));
+    assert.equal(createHash('sha256').update(serialized).digest('hex'),
+      '2fc6820f28d4877bd84dd2c3e779dd0a051c24b1662f70602cf05359624ceb72');
+
     const r1 = runVs(['contract', '--film', filmDir, '--shot', 'S06', '--json'], tmp.env);
     assert.equal(r1.status, 0, r1.stderr);
     const c1 = JSON.parse(r1.stdout);
@@ -62,4 +71,62 @@ test('SC5 contract outputs required fields, mode C expected_events, deterministi
   } finally {
     tmp.cleanup();
   }
+});
+
+test('迁入后逐镜拆开五项禁止，伙伴例外限于本镜写明的个体', (t) => {
+  const tmp = createTempEnv('vs-contract-legacy-');
+  t.after(() => tmp.cleanup());
+  const fx = buildLegacyV8Fixture(tmp.root);
+  const result = runStep(fx, 'vs.mjs', [
+    'adopt', 'rebase', '--project', fx.filmDir, '--character-map', fx.characterMapPath,
+    '--board', fx.boardDir, '--reason', '合成契约测试', '--json',
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  const before = snapshot(fx.filmDir);
+  const bans = ['照片质感', '公众人物肖像', '真人照片', '额外伙伴', '外部水印'];
+  const partners = { S01: '合成白羽鸟（仅限本镜原位）', S03: '合成微光球（仅限右上角）' };
+  for (let i = 1; i <= 43; i++) {
+    const shot = 'S' + String(i).padStart(2, '0');
+    const { items } = buildShotContract(fx.filmDir, shot);
+    const rules = items.filter(item => item.source === 'bible.never.1');
+    assert.deepEqual(rules.map(item => item.text), bans, shot);
+    assert.equal(new Set(rules.map(item => item.id)).size, 5);
+    for (const item of rules) {
+      assert.ok(item.id.startsWith('bible.never.1.'));
+      assert.equal(item.kind, 'never');
+      assert.equal(item.detector, 'vision');
+      if (item.text === '额外伙伴' && partners[shot]) {
+        assert.ok(item.question.includes(partners[shot]));
+        assert.match(item.question, /之外.*额外伙伴/);
+        assert.match(item.question, /新个体.*重复/);
+        assert.ok(!item.question.includes(partners[shot === 'S01' ? 'S03' : 'S01']));
+      } else {
+        assert.equal(item.question, `画面是否存在以下禁止项：${item.text}？`);
+      }
+    }
+  }
+  assert.deepEqual(snapshot(fx.filmDir), before);
+});
+
+test('片级与角色禁止逐项保留来源，自定义编号不被覆盖，单项与必保项不拆', (t) => {
+  const tmp = createTempEnv('vs-contract-bans-');
+  t.after(() => tmp.cleanup());
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  const film = JSON.parse(readFileSync(join(dir, 'film.json'), 'utf8'));
+  film.style.never = ['禁止红框、绿框。', '禁止蓝框。'];
+  writeFileSync(join(dir, 'film.json'), JSON.stringify(film));
+  const single = { id: 'custom.1', kind: 'never', detector: 'vision', text: '边框', question: '是否有边框？' };
+  writeFileSync(join(dir, 'bible.json'), JSON.stringify({
+    items: [{ id: 'custom', kind: 'never', text: '甲、乙' }, single],
+    characters: [{ id: 'A', never: ['黑帽、白帽'], traits: ['红衣、蓝鞋'] }],
+  }));
+  const { items } = buildShotContract(dir, 'S06');
+  const parts = source => items.filter(item => item.source === source).map(item => item.text);
+  assert.deepEqual(parts('film.never.1'), ['红框', '绿框']);
+  assert.deepEqual(parts('bible.A.never.1'), ['黑帽', '白帽']);
+  assert.deepEqual(parts('custom'), ['甲', '乙']);
+  assert.deepEqual(items.find(item => item.id === single.id), single);
+  assert.equal(items.find(item => item.id === 'film.never.2').question, '画面是否存在以下禁止项：禁止蓝框。？');
+  assert.equal(items.find(item => item.id === 'bible.A.1').text, '红衣、蓝鞋');
 });

@@ -110,9 +110,43 @@ function addItemsFromSource(list, prefix, defaultKind, defaultDetector, itemMap)
   });
 }
 
+// 只在设定层展开并列禁止项。先保留全部自定义编号，避免拆项覆盖另一条原规则。
+function expandSettingBans(itemMap, mustKeep) {
+  const ids = new Set(itemMap.keys());
+  const items = [...itemMap.values()];
+  itemMap.clear();
+  for (const item of items) {
+    if (item.kind !== 'never' || !item.text.includes('、')) {
+      itemMap.set(item.id, item);
+      continue;
+    }
+    const parts = item.text.replace(/。$/, '').split('、')
+      .map(part => part.trim().replace(/^禁止[：:]?\s*/, ''));
+    if (parts.some(part => !part)) {
+      itemMap.set(item.id, item);
+      continue;
+    }
+    parts.forEach((text, index) => {
+      let id = `${item.id}.${index + 1}`;
+      while (ids.has(id)) id += '.part';
+      ids.add(id);
+      const part = normalizeContractItem(text, id, 'never', item.detector);
+      if (text === '额外伙伴' && Array.isArray(mustKeep)) {
+        const listed = mustKeep.map(raw => normalizeContractItem(raw, ''))
+          .filter(entry => entry?.kind === 'must' && /伙伴|角色/.test(entry.text))
+          .map(entry => entry.text);
+        if (listed.length) {
+          part.question = `本镜必保项写明的角色和伙伴（${listed.join('；')}）之外，画面是否出现额外伙伴？其他镜头的伙伴、新个体或重复出现均算额外伙伴。`;
+        }
+      }
+      itemMap.set(id, { ...part, source: item.id });
+    });
+  }
+}
+
 // 角色设定条目：来自设定卡（bible.json）和片子级画风、角色铁律，和具体镜头无关。
 // 正式验片（buildShotContract → qc pack）和「像本人」考卷（exam pack）都调这一个函数，两边条目逐条相同。
-function addCharacterSettingItems(film, bible, itemMap) {
+function addCharacterSettingItems(film, bible, itemMap, mustKeep) {
   // 1. Series bible rules / traits
   if (bible) {
     addItemsFromSource(bible.items, 'bible.item', 'must', 'vision', itemMap);
@@ -141,6 +175,7 @@ function addCharacterSettingItems(film, bible, itemMap) {
       addItemsFromSource(char.iron_rules, prefix, 'must', 'vision', itemMap);
     });
   }
+  expandSettingBans(itemMap, mustKeep);
   return ironRules;
 }
 
@@ -181,7 +216,7 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
   const itemMap = new Map();
 
   // 1–2. 角色设定条目（设定卡 + 片子级铁律）
-  const ironRules = addCharacterSettingItems(film, bible, itemMap);
+  const ironRules = addCharacterSettingItems(film, bible, itemMap, shot.must_keep);
 
   // 3. Shot-level rules & derived detectors
   addItemsFromSource(shot.must_keep, `shot.${shot.id}.must`, 'must', 'vision', itemMap);
