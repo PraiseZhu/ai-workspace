@@ -94,7 +94,10 @@ function recovery(task, group, receipts, rows) {
 
 export function checkShotFields(shot, checks) {
   const field = Object.keys(checks).find(key => !checks[key]);
-  if (field) throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_TIMELINE', `镜头 ${shot} 的 ${field} 不符`);
+  if (!field) return;
+  const label = { version: '版本', segment: '制作段', beats: '节拍', fps: '帧率' }[field];
+  const detail = label ? `${label}（${field}）` : field;
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_TIMELINE', `镜头 ${shot} 的 ${detail} 不符`);
 }
 
 // 只生成当前轮的制作数据，不持有发单、计费、升档或写回执的能力。
