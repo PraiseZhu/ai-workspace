@@ -3009,6 +3009,8 @@ function readAndVerifyBoardApproved(boardInput) {
     approved_sha256: approvedSha,
     version: canonicalVersion,
     shots: derivedShots,
+    productionSegments: rawSegments,
+    mapped: approved.script.data.migration_preview !== undefined,
     images_by_sha: boardImagesBySha,
     input_files: boardInputFiles,
   };
@@ -3854,6 +3856,20 @@ export function rebaseLegacyProject({
     }
 
     const orderChanged = boardInfo.shots.some((b, idx) => oldShots[idx]?.id !== b.id);
+    let index = 0;
+    for (const [i, group] of boardInfo.productionSegments.entries()) {
+      const members = boardInfo.shots.slice(index, index + group.ids.length);
+      index += members.length;
+      for (const shot of members) shot.segment = String(i + 1);
+      // 迁入剧本可能只记到毫秒。仅当原镜逐一对应且合计精确命中定稿切点时保留尾数。
+      if (!boardInfo.mapped || !Number.isFinite(group.start_sec) || !Number.isFinite(group.end_sec)) continue;
+      const original = members.map(s => oldById.get(s.id).duration_sec);
+      if (original.every((sec, j) => Number.isFinite(sec) && sec > 0 &&
+          (sec === members[j].duration_sec || Math.round(sec * 1000) / 1000 === members[j].duration_sec)) &&
+          original.reduce(addDecimalExact, group.start_sec) === group.end_sec) {
+        members.forEach((shot, j) => { shot.duration_sec = original[j]; });
+      }
+    }
     const anyDurationChanged = boardInfo.shots.some((b) => oldById.get(b.id).duration_sec !== b.duration_sec);
     const recomputeTimeline = orderChanged || anyDurationChanged;
 
@@ -3867,7 +3883,8 @@ export function rebaseLegacyProject({
       // 逐位照抄分镜时长与首尾帧做法，不做任何取整
       updatedShot.duration_sec = bShot.duration_sec;
       updatedShot.frames = bShot.frames;
-      const derivedKeys = new Set(['id', 'duration_sec', 'frames']);
+      updatedShot.segment = bShot.segment;
+      const derivedKeys = new Set(['id', 'duration_sec', 'frames', 'segment']);
       const startSec = cursor;
       const endSec = addDecimalExact(cursor, bShot.duration_sec);
       cursor = endSec;

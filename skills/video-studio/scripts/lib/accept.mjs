@@ -677,25 +677,63 @@ function readReview(dir,ref) {
   return { plan,original:report.original };
 }
 
-function readVersions(dir,edit) {
-  const { preview,candidate } = edit.cross;
+// 迁入版沿用原预演的分段和影片指纹，制作段可比原预演分得更细。
+function migratedLength(dir, board, review, fps) {
+  const { script, segments } = board.data;
+  if (board.source !== 'legacy-migrate' || board.mapped !== true || script.selection?.source !== board.source ||
+      board.version !== review.version || board.movie !== review.movie || readFilm(dir).fps !== fps ||
+      !Array.isArray(review.segments) || !review.segments.length || !Array.isArray(segments))
+    throw new Error('迁入预演版本、指纹或帧率不符');
+  let index = 0;
+  let cursor = 0;
+  const ids = [];
+  for (const part of review.segments) {
+    const group = [];
+    if (part.start_sec !== cursor) throw new Error('迁入预演切点不连续');
+    while (index < segments.length && segments[index].preview_segment === part.id) {
+      const segment = segments[index++];
+      if (segment.start_sec !== cursor || !(segment.end_sec > cursor) || !Array.isArray(segment.ids))
+        throw new Error('迁入制作段切点不连续');
+      group.push(...segment.ids);
+      cursor = segment.end_sec;
+    }
+    if (!group.length || cursor !== part.end_sec || sha256Json(group) !== sha256Json(part.ids))
+      throw new Error('迁入预演与制作段不符');
+    ids.push(...group);
+  }
+  if (index !== segments.length || sha256Json(ids) !== sha256Json(script.shots.map(s => s.id)))
+    throw new Error('迁入预演与定稿镜号不符');
+  return Math.round(cursor * fps);
+}
+
+export function readApprovedPreview(dir, edit) {
+  const { preview } = edit.cross;
   const approved = reviewFile(dir,join(preview.folder,'approved.json'));
   const bundle = JSON.parse(readFileSync(approved));
-  const review = bundle.script.data.preview;
-  const locks = bundle.script.data.selection.locks;
+  const script = bundle.script.data;
   const board = JSON.parse(readFileSync(reviewFile(dir,join(preview.folder,'board','board.json'))));
+  const migrated = board.source === 'legacy-migrate' && script.migration_preview !== undefined;
+  const review = migrated ? script.migration_preview : script.preview;
+  const locks = script.selection?.locks;
+  if (!review || preview.approved !== sha256File(approved) || (!migrated && (!locks || review.fps !== edit.fps)))
+    throw new Error('预演或定稿不符');
   for (const part of ['script','dialogue','frames','segments']) {
     const item = bundle[part];
     if (item.version !== review.version || item.approval?.approved !== true ||
-        item.approval.version !== review.version || item.approval.movie !== review.movie ||
+        item.approval.version !== review.version ||
+        ((!migrated || item.approval.movie !== undefined) && item.approval.movie !== review.movie) ||
         sha256Json(item.data) !== sha256Json(board.data[part])) throw new Error('预演四份定稿不一致');
   }
-  if (!review || preview.approved !== sha256File(approved) || review.fps !== edit.fps)
-    throw new Error('预演或定稿不符');
-  // 剪点、表演、混音由原导演处理。只有修订要求更换已锁定的事实或对白才退回原确认。
+  const length = migrated ? migratedLength(dir, board, review, edit.fps) : review.timeline.at(-1).end;
   const revision = edit.cross.revision;
-  if (revision !== undefined && sha256Json(revision?.locks ?? null) !== sha256Json(locks))
+  if (revision !== undefined && sha256Json(revision?.locks ?? null) !== sha256Json(locks ?? null))
     throw Object.assign(new Error('修订超出锁定事实或对白，回原分镜确认'), { confirmation:'film-board' });
+  return { bundle, review, locks, length };
+}
+
+function readVersions(dir,edit) {
+  const { preview,candidate } = edit.cross;
+  const { bundle, review, locks, length } = readApprovedPreview(dir, edit);
   const rough = readReview(dir,candidate);
   if (rough.original.usage !== 'candidate') throw new Error('复看用途不是动态粗剪');
   const current = reviewFile(dir,candidate.current);
@@ -704,10 +742,9 @@ function readVersions(dir,edit) {
   const ledger = reviewFile(dir,join(dirname(current),result.edl));
   if (!result.complete || source.usage !== 'candidate' || source.version !== rough.original.version ||
       source.sha256 !== rough.original.picture || source.mix !== rough.original.mix ||
-      source.fps !== review.fps || source.edit !== sha256File(ledger) ||
+      source.fps !== edit.fps || source.edit !== sha256File(ledger) ||
       reviewFile(dir,rough.plan.movie) !== reviewFile(dir,join(dirname(current),result.key,'candidate.mp4')))
     throw new Error('动态粗剪与当前入剪版本不符');
-  const length = review.timeline.at(-1).end;
   const checkPlan = (plan,comparison,clips) => {
     if (!Array.isArray(clips) || clips.length !== plan.rows.length || clips.some((clip,i) => {
       const row = plan.rows[i];
@@ -716,16 +753,21 @@ function readVersions(dir,edit) {
         (row.sourceShot ?? row.id) !== clip.sourceShot;
     })) throw new Error('复核与实际剪辑表的镜号、帧或来源不符');
     const observed = comparison.facts;
-    if (!Array.isArray(observed) || locks.facts.some(f => {
+    if (locks && (!Array.isArray(observed) || locks.facts.some(f => {
       const event = bundle.script.data.storyChoice.events.find(e => e.id === f.id);
       const where = plan.rows.filter(r => r.id === event?.shot || r.sourceShot === event?.shot);
       const entries = observed.filter(o => o.id === f.id);
       const entry = entries[0];
       return entries.length !== 1 || entry.matches !== true || !entry.evidence?.trim() ||
         !Number.isSafeInteger(entry.frame) || !where.some(r => entry.frame >= r.start && entry.frame < r.end);
-    })) throw new Error('锁定事实缺对照或仍有偏差');
+    }))) throw new Error('锁定事实缺对照或仍有偏差');
+    // 没有选稿锁的迁入版直接对照定稿整句，重复台词也要逐次核对。
+    const dialogueMatches = locks
+      ? locks.lines.every(l => plan.lines.some(c => c.id === l.id && c.speaker === l.speaker && c.text === l.text))
+      : bundle.dialogue.data.length === plan.lines.length && bundle.dialogue.data.every((line, i) =>
+          line.speaker === plan.lines[i].speaker && line.text === plan.lines[i].text);
     if (plan.approved !== preview.approved || plan.fps !== edit.fps || plan.rows.at(-1).end !== length ||
-        locks.lines.some(l => !plan.lines.some(c => c.id === l.id && c.speaker === l.speaker && c.text === l.text)))
+        !dialogueMatches)
       throw new Error('复核漏掉定稿或锁定台词');
   };
   checkPlan(rough.plan,candidate.comparison,JSON.parse(readFileSync(ledger)));

@@ -387,3 +387,30 @@ test('g3 旧片提示补登，未答复失败，补答后原十项不变', () =>
     assert.deepEqual(after.data.items.slice(0, 10), before.data.items.slice(0, 10));
   });
 });
+
+test('迁入预演按定稿的原预览段核对制作段，不补造 preview 或 locks', async t => {
+  const { readApprovedPreview } = await import('../scripts/lib/accept.mjs');
+  const { sha256File, readFilm } = await import('../scripts/lib/film.mjs');
+  const { buildLegacyV8Fixture } = await import('./fixtures/legacy-v8/build.mjs');
+  const { root, cleanup } = createTempEnv();
+  t.after(cleanup);
+  const { filmDir, boardDir } = buildLegacyV8Fixture(root);
+  const approved = join(boardDir, 'approved.json');
+  const file = join(boardDir, 'board/board.json');
+  const board = JSON.parse(readFileSync(file));
+  const preview = { folder: boardDir, approved: sha256File(approved) };
+  const film = readFilm(filmDir);
+  const edit = { fps: film.fps, cross: { preview } };
+  const result = readApprovedPreview(filmDir, edit);
+  assert.deepEqual(result.review, board.data.script.migration_preview);
+  assert.equal(result.length, Math.round(film.duration_sec * film.fps));
+  assert.equal(result.locks, undefined);
+  assert.equal(Object.hasOwn(result.bundle.script.data, 'preview'), false);
+  assert.equal(sha256File(approved), preview.approved);
+  assert.throws(() => readApprovedPreview(filmDir, { ...edit, fps: 1 }), /帧率/);
+  writeFileSync(file, JSON.stringify({ ...board, movie: 'changed' }));
+  assert.throws(() => readApprovedPreview(filmDir, edit), /指纹/);
+  board.data.segments[0].ids.reverse();
+  writeFileSync(file, JSON.stringify(board));
+  assert.throws(() => readApprovedPreview(filmDir, edit), /四份定稿/);
+});

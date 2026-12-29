@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
+import { EXIT_CODES, VsError } from './paths.mjs';
 import { planPilot } from './pilot.mjs';
 
 const named = s => typeof s === 'string' && s.trim().length > 0;
@@ -91,6 +92,11 @@ function recovery(task, group, receipts, rows) {
   return {};
 }
 
+export function checkShotFields(shot, checks) {
+  const field = Object.keys(checks).find(key => !checks[key]);
+  if (field) throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_TIMELINE', `镜头 ${shot} 的 ${field} 不符`);
+}
+
 // 只生成当前轮的制作数据，不持有发单、计费、升档或写回执的能力。
 export function performancePlan(plan, { film, board, rows, paused }) {
   const { pilot, tasks, receipts = [], seats = 4, occupied = [] } = plan;
@@ -107,16 +113,18 @@ export function performancePlan(plan, { film, board, rows, paused }) {
   for (const [i,s] of result.timeline.entries()) {
     const base = board[i];
     if (s.segment !== previous) {
-      assert(!segments.has(s.segment), '分段归属不连续');
+      checkShotFields(base.id, { segment: !segments.has(s.segment) });
       segments.add(s.segment);
       previous = s.segment;
     }
-    assert(base.id === s.id && base.version === version && base.scene === s.scene &&
-      Math.round(base.start_sec*fps) === s.start && Math.round(base.end_sec*fps) === s.end &&
-      base.segment === s.segment && isDeepStrictEqual(base.beats,s.beats) &&
-      (!s.beats || base.fps === fps), '分镜版本过期、分段或节拍不符');
+    checkShotFields(base.id, {
+      id: base.id === s.id, version: base.version === version, scene: base.scene === s.scene,
+      start: Math.round(base.start_sec * fps) === s.start, end: Math.round(base.end_sec * fps) === s.end,
+      segment: base.segment === s.segment, beats: isDeepStrictEqual(base.beats, s.beats),
+      fps: !s.beats || base.fps === fps,
+    });
     for (const [key,value] of Object.entries(base.performanceInput ?? {}))
-      assert(isDeepStrictEqual(value,s[key]), '签前表演或台词已变更 ' + key);
+      checkShotFields(base.id, { [key]: isDeepStrictEqual(value, s[key]) });
     const { id, scene, action, segment, start, end, beats, first, last, axis, cast, listener,
       interaction, contact, lines, cues, audio, dependsOn, requiresTail } = s;
     const group = { id, scene, action, segment, start, end, beats, first, last, axis, cast, listener,
