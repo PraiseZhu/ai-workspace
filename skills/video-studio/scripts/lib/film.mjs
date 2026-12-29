@@ -1428,6 +1428,27 @@ function assertValidChangeRecordConfirmation(crDoc, charId, matchedChange = null
   }
 }
 
+function canonicalExistingPath(p) {
+  const abs = resolve(p);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function assertDeclaredCharIdsMatch(pairs, charId, contextLabel) {
+  for (const [fieldName, value] of pairs) {
+    if (value !== undefined && value !== charId) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CHARACTER_ID_CHANGED',
+        `角色 ${charId} ${contextLabel}的 ${fieldName}（${JSON.stringify(value)}）与目标角色编号不一致`,
+      );
+    }
+  }
+}
+
 function extractChangeShaField(rawVal, label) {
   if (typeof rawVal === 'string') {
     return {
@@ -1437,6 +1458,12 @@ function extractChangeShaField(rawVal, label) {
     };
   }
   if (isPlainObject(rawVal)) {
+    assertNotExplicitlyRejected(rawVal, label, 'INVALID_CHANGE_RECORD');
+    for (const subKey of ['confirmation', 'acceptance', 'approval']) {
+      if (isPlainObject(rawVal[subKey])) {
+        assertNotExplicitlyRejected(rawVal[subKey], `${label} ${subKey}`, 'INVALID_CHANGE_RECORD');
+      }
+    }
     return {
       sha256: assertSha256Hex(rawVal.sha256 ?? rawVal.sha, label, 'CHANGE_RECORD_HASH_MISMATCH'),
       file: typeof rawVal.file === 'string' && rawVal.file.trim() ? rawVal.file.trim() : null,
@@ -1561,6 +1588,7 @@ function readAndVerifyCharacterMap({
   let defaultManifestPath = null;
   let defaultManifestExplicitId = null;
   const explicitDefaultByChar = new Map();
+  const explicitIdByManifestPath = new Map();
   for (const rawSpec of defaultCastDirs) {
     const parsed = parseCastSpec(rawSpec);
     const st = lstatSync(parsed.dirPath, { throwIfNoEntry: false });
@@ -1571,11 +1599,21 @@ function readAndVerifyCharacterMap({
       resolvedM = parsed.dirPath;
     }
     if (resolvedM) {
+      const canonM = canonicalExistingPath(resolvedM);
       if (parsed.explicitId) {
         if (explicitDefaultByChar.has(parsed.explicitId)) {
           throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_CHARACTER_ID', `重复指定默认 --cast 角色编号：${parsed.explicitId}`);
         }
+        const prevBoundId = explicitIdByManifestPath.get(canonM);
+        if (prevBoundId && prevBoundId !== parsed.explicitId) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'CHARACTER_ID_CHANGED',
+            `命令行 --cast 对同一份定稿清单绑定了冲突的角色编号（${prevBoundId} 与 ${parsed.explicitId}）`,
+          );
+        }
         explicitDefaultByChar.set(parsed.explicitId, resolvedM);
+        explicitIdByManifestPath.set(canonM, parsed.explicitId);
       }
       if (defaultCastDirs.length === 1) {
         defaultManifestPath = resolvedM;
@@ -1642,6 +1680,15 @@ function readAndVerifyCharacterMap({
         EXIT_CODES.CHECK_FAILED,
         'INVALID_CHARACTER_MAP',
         `角色 ${charId} 缺少 cast_manifest 或默认 --cast 定稿清单路径`,
+      );
+    }
+    // 无论通过 cast_manifest、cast_dir 还是默认 --cast 解析清单，都按真实路径统一核对命令行显式绑定编号
+    const boundCliId = explicitIdByManifestPath.get(canonicalExistingPath(manifestPath));
+    if (boundCliId && boundCliId !== charId) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CHARACTER_ID_CHANGED',
+        `命令行 --cast 显式绑定的角色编号（${boundCliId}）与对应表角色编号（${charId}）不一致`,
       );
     }
     const parsedManifest = loadManifest(manifestPath);
@@ -1725,7 +1772,9 @@ function readAndVerifyCharacterMap({
     }
 
     // 2. Verify optional board image fingerprints against approved.json
-    if (entry.board_images !== undefined) {
+    const hasDeclaredBoardImages = entry.board_images !== undefined;
+    const entryVerifiedBoardShas = new Set();
+    if (hasDeclaredBoardImages) {
       if (!Array.isArray(entry.board_images)) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHARACTER_MAP', `角色 ${charId} board_images 必须为数组`);
       }
@@ -1762,6 +1811,7 @@ function readAndVerifyCharacterMap({
             `角色 ${charId} 对应表引用的分镜图片指纹不在 approved.json 中（${declaredSha}）`,
           );
         }
+        entryVerifiedBoardShas.add(declaredSha);
       }
     }
 
@@ -1914,22 +1964,19 @@ function readAndVerifyCharacterMap({
         }
         assertNotExplicitlyRejected(matchedChange, `角色 ${charId} 设定变更条目`, 'INVALID_CHANGE_RECORD');
 
-        // 核对可选声明的角色编号与条目 id（不把文档顶层 id 当作角色编号）
-        const crDeclaredCharId = crDoc.character_id ?? crDoc.character?.id;
-        if (crDeclaredCharId !== undefined && crDeclaredCharId !== charId) {
-          throw new VsError(
-            EXIT_CODES.CHECK_FAILED,
-            'CHARACTER_ID_CHANGED',
-            `角色 ${charId} 设定变更记录声明的角色编号（${JSON.stringify(crDeclaredCharId)}）不符`,
-          );
-        }
-        if (matchedChange.character_id !== undefined && matchedChange.character_id !== charId) {
-          throw new VsError(
-            EXIT_CODES.CHECK_FAILED,
-            'CHARACTER_ID_CHANGED',
-            `角色 ${charId} 设定变更条目的 character_id（${JSON.stringify(matchedChange.character_id)}）不符`,
-          );
-        }
+        // 逐一核对所有声明的角色编号（区分文档顶层 id 与变更条目 id）
+        assertDeclaredCharIdsMatch(
+          [
+            ['character_id', crDoc.character_id],
+            ['character.id', crDoc.character?.id],
+            ['fields.id', crDoc.fields?.id],
+            ['matched.character_id', matchedChange.character_id],
+            ['matched.character.id', matchedChange.character?.id],
+            ['matched.fields.id', matchedChange.fields?.id],
+          ],
+          charId,
+          '设定变更记录',
+        );
         if (crSpec.id !== undefined && matchedChange.id !== crSpec.id) {
           throw new VsError(
             EXIT_CODES.CHECK_FAILED,
@@ -1949,7 +1996,7 @@ function readAndVerifyCharacterMap({
             `角色 ${charId} 设定变更条目 before（${beforeSpec.sha256}）与旧图指纹不符`,
           );
         }
-        // 2. 实核 after 等于已确认分镜 approved.json 里的新图指纹
+        // 2. 实核 after 等于已确认分镜 approved.json 里的新图指纹（若对应表声明了 board_images，还须落在该角色已验证映射集合内）
         if (!boardInfo) {
           throw new VsError(
             EXIT_CODES.CHECK_FAILED,
@@ -1962,6 +2009,13 @@ function readAndVerifyCharacterMap({
             EXIT_CODES.CHECK_FAILED,
             'BOARD_IMAGE_HASH_MISMATCH',
             `角色 ${charId} 设定变更条目 after（${afterSpec.sha256}）与分镜 approved.json 新图指纹不符`,
+          );
+        }
+        if (hasDeclaredBoardImages && !entryVerifiedBoardShas.has(afterSpec.sha256)) {
+          throw new VsError(
+            EXIT_CODES.CHECK_FAILED,
+            'BOARD_IMAGE_HASH_MISMATCH',
+            `角色 ${charId} 设定变更条目 after（${afterSpec.sha256}）不在对应表声明的 board_images 集合内`,
           );
         }
 
@@ -2052,14 +2106,16 @@ function readAndVerifyCharacterMap({
         };
       } else {
         assertValidChangeRecordConfirmation(crDoc, charId);
-        const crDeclaredId = crDoc.character_id ?? crDoc.character?.id ?? crDoc.id;
-        if (crDeclaredId !== undefined && crDeclaredId !== charId) {
-          throw new VsError(
-            EXIT_CODES.CHECK_FAILED,
-            'CHARACTER_ID_CHANGED',
-            `角色 ${charId} 设定变更记录的角色编号（${String(crDeclaredId)}）不符`,
-          );
-        }
+        assertDeclaredCharIdsMatch(
+          [
+            ['character_id', crDoc.character_id],
+            ['character.id', crDoc.character?.id],
+            ['fields.id', crDoc.fields?.id],
+            ['id', crDoc.id],
+          ],
+          charId,
+          '设定变更记录',
+        );
         const crBaseSha = crDoc.base_sha ?? crDoc.from_sha ?? crDoc.supersedes_sha;
         if (crBaseSha !== undefined) {
           const normBase = assertSha256Hex(crBaseSha, `角色 ${charId} 设定变更记录 base_sha`, 'CHANGE_RECORD_HASH_MISMATCH');
@@ -2077,6 +2133,12 @@ function readAndVerifyCharacterMap({
             const ci = crDoc.images[k];
             if (!isPlainObject(ci)) {
               throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_CHANGE_RECORD', `角色 ${charId} 设定变更记录 images[${k}] 无效`);
+            }
+            assertNotExplicitlyRejected(ci, `角色 ${charId} 设定变更记录 images[${k}]`, 'INVALID_CHANGE_RECORD');
+            for (const subKey of ['confirmation', 'acceptance', 'approval']) {
+              if (isPlainObject(ci[subKey])) {
+                assertNotExplicitlyRejected(ci[subKey], `角色 ${charId} 设定变更记录 images[${k}].${subKey}`, 'INVALID_CHANGE_RECORD');
+              }
             }
             const ciSha = assertSha256Hex(ci.sha ?? ci.sha256, `角色 ${charId} 变更记录 images[${k}].sha`, 'CHANGE_RECORD_HASH_MISMATCH');
             let ciFile = null;
