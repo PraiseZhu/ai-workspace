@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkedDirectory, checkedFile } from './paths.mjs';
-import { readFilm, readShots, sha256Buffer, readJsonFile, sha256File, sha256Json } from './film.mjs';
+import { legacySegmentDrafts } from './orders.mjs';
+import { LEGACY_MIGRATION_MARKER, readFilm, readShots, sha256Buffer, readJsonFile, sha256File, sha256Json } from './film.mjs';
 import { readOrders } from './audit.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { checkShotFields, mapPerformanceCuts } from './performance-plan.mjs';
@@ -74,6 +75,10 @@ function checkPlan(dir, plan) {
 
 function collect(dir, plan, board, rows) {
   const clips = Object.create(null);
+  const legacyMap = existsSync(join(dir, LEGACY_MIGRATION_MARKER)) && rows.findLast(o => o.type === 'legacy_map');
+  // 旧卡段号可能与制作段同名，补录的旧卡回复也要按卡号排除。
+  const legacyCards = new Set(legacyMap ? rows.filter(o => o.type === 'preview' && o.legacy).map(o => o.card) : []);
+  const now = Date.now();
   let motion = false;
   for (const r of plan.receipts) {
     const i = plan.timeline.findIndex(s => s.id === r.shot);
@@ -135,18 +140,43 @@ function collect(dir, plan, board, rows) {
         '本机渲染实测帧数或帧率不符 ' + s.id,
       );
     } else {
-      const order = rows.findLast(o => o.type === 'order' && o.shot === s.id && o.phase === 'draft' && o.step === 'video');
-      assert(order && order.order_id === r.orderId && order.segment === s.segment && order.version === s.version &&
-        rows.filter(o => o.type === 'order' && o.order_id === r.orderId).length === 1, '缺当前分段的同版草稿订单');
-      const records = rows.slice(rows.indexOf(order)+1).filter(o => o.order_id === r.orderId);
-      const received = records.findLast(o => o.type === 'collect' || o.type === 'trim');
-      file = received?.files?.[0];
-      assert(records.some(o => o.type === 'collect'), '缺收取记录');
-      assert(file && file.sha256 === r.sha256 && !records.some(o => o.type === 'fail'), '缺实收来源或订单失败');
-      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment);
+      // 滚剪可只收本段部分镜头，过期检查仅覆盖实际入剪的来源。
+      const mapped = legacyMap
+        ? legacySegmentDrafts(dir, rows, s.segment, now, r.orderId).filter(e => e.shot === s.id)
+        : [];
+      let received;
+      if (mapped.length) {
+        const cut = mapped.find(e => e.order_id === r.orderId);
+        assert(cut && mapped.every(e => e.cut_sha256 === cut.cut_sha256), '缺当前分段的同版草稿订单');
+        // 双源拼接片的每笔来源都必须已收取且未失败，不能只核回执指定的那一笔。
+        for (const entry of mapped) {
+          if (entry !== cut) legacySegmentDrafts(dir, rows, s.segment, now, entry.order_id);
+          const order = rows.find(o => o.type === 'order' && o.order_id === entry.order_id);
+          const records = rows.slice(rows.indexOf(order)+1).filter(o => o.order_id === entry.order_id);
+          assert(order && records.some(o => o.type === 'collect'), '缺收取记录');
+          assert(!records.some(o => o.type === 'fail'), '缺实收来源或订单失败');
+          const last = records.findLast(o => o.type === 'collect' || o.type === 'trim');
+          if (!received || rows.indexOf(last) > rows.indexOf(received)) received = last;
+        }
+        file = { path:cut.cut_file, sha256:cut.cut_sha256 };
+        assert(file.sha256 === r.sha256, '缺实收来源或订单失败');
+      } else {
+        const order = rows.findLast(o => o.type === 'order' && o.shot === s.id && o.phase === 'draft' && o.step === 'video');
+        assert(order && order.order_id === r.orderId && order.segment === s.segment && order.version === s.version &&
+          rows.filter(o => o.type === 'order' && o.order_id === r.orderId).length === 1, '缺当前分段的同版草稿订单');
+        const records = rows.slice(rows.indexOf(order)+1).filter(o => o.order_id === r.orderId);
+        received = records.findLast(o => o.type === 'collect' || o.type === 'trim');
+        file = received?.files?.[0];
+        assert(records.some(o => o.type === 'collect'), '缺收取记录');
+        assert(file && file.sha256 === r.sha256 && !records.some(o => o.type === 'fail'), '缺实收来源或订单失败');
+      }
+      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment && (!legacyMap || !o.legacy));
       if (r.card != null) assert(card && card.card === r.card && card.drafts.includes(r.orderId) &&
+        (!mapped.length || (card.legacy_map_sha256 === legacyMap.map_sha256 &&
+          mapped.every(e => card.drafts.includes(e.order_id)))) &&
         rows.indexOf(card) > rows.indexOf(received) && source(dir,{path:card.video,sha256:card.sha256}), '段卡已过期');
-      const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment && o.drafts?.includes(r.orderId));
+      const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment &&
+        !legacyCards.has(o.card) && o.drafts?.includes(r.orderId));
       assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
       path = source(dir,file);
       cuts = mapPerformanceCuts(s,r);
