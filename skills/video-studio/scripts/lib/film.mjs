@@ -20,6 +20,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
+import { readOrders, checkReviewCopy } from './audit.mjs';
 import { hasProduction, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
 import { withStorageReservationSync } from './storage-preflight.mjs';
@@ -4735,6 +4736,8 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     );
   }
 
+  checkReviewCopy(filmDir, normAsset, { env, configPath });
+
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
     const rules = film.egress_allowlist?.filter(rule => rule?.pattern === 'refs/photos/**');
@@ -4809,13 +4812,6 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   };
 }
 
-function readOrdersRaw(filmDir) {
-  const p = join(resolve(filmDir), 'orders.jsonl');
-  if (!existsSync(p)) return [];
-  const lines = readFileSync(p, 'utf8').split(/\r?\n/).filter((l) => l.trim());
-  return lines.map((line) => JSON.parse(line));
-}
-
 function listShotQcReports(filmDir, shotId) {
   const shotQcDir = join(resolve(filmDir), 'qc', shotId);
   if (!existsSync(shotQcDir)) return [];
@@ -4841,7 +4837,7 @@ export function computeStatus(filmDir) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   const shots = readShots(dir);
-  const orders = readOrdersRaw(dir);
+  const orders = readOrders(dir);
 
   const collectedIds = new Set(
     orders.filter((o) => o.type === 'collect' || o.source === 'collect').map((o) => o.order_id),

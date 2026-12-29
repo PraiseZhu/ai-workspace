@@ -66,3 +66,21 @@ test('SC7 import --source manual records source=import, credits=0, and passes au
     tmp.cleanup();
   }
 });
+
+test('SC2 import 按内容拦截审阅图副本，不写账本', () => {
+  const tmp = createTempEnv('vs-import-review-');
+  try {
+    const dir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+    const src = writeSyntheticPng(join(dir, 'review/pack/a.png'), 32, 32, 'review');
+    const file = join(dir, 'shots/S06/v2/first.png');
+    cpSync(src, file);
+    const ledger = join(dir, 'orders.jsonl');
+    writeFileSync(ledger, '');
+    const res = runVs(['import', '--film', dir, '--shot', 'S06', '--source', 'manual', '--file', file, '--json'], tmp.env);
+    assert.equal(res.status, 3, res.stdout);
+    assert.match(res.stdout, /REVIEW_COPY_FORBIDDEN/);
+    assert.match(res.stdout, /review\/pack\/a.png/);
+    assert.equal(readFileSync(ledger, 'utf8'), '');
+  } finally { tmp.cleanup(); }
+});

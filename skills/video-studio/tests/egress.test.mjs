@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FIXTURES_DIR, createTempEnv, makeSyntheticVideo } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, createTempEnv, writeSyntheticPng, makeSyntheticVideo } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
 import { signGate } from './fixtures/accept/make-film.mjs';
 
@@ -283,4 +284,41 @@ test('#707 同片并发等锁后重新查重，不同素材分别放行，相同
   const entries = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(entries.length, 6);
   assert.equal(new Set(entries.map(row => row.sha256)).size, 6);
+});
+
+test('SC2 审阅包批准不覆盖副本，精确批准或生产回执才可继续原检查', () => {
+  withTmp('vs-review-copy-', tmp => {
+    const { signing, filmDir } = setup(tmp.root, tmp.env);
+    const asset = 'shots/S06/v2/first.png';
+    const review = 'review/pack/frame.png';
+    const filmPath = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(filmPath));
+    film.egress_allowlist.push({ pattern: 'shots/*/*/first.png', services: ['mivo'] });
+    writeFileSync(filmPath, JSON.stringify(film));
+    cpSync(writeSyntheticPng(join(filmDir, review), 32, 32, 'review'), join(filmDir, asset));
+    const run = args => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const check = () => run(['egress', 'check', '--asset', asset, '--service', 'mivo', '--again', '复验']);
+    const register = () => run(['import', '--shot', 'S06', '--file', asset, '--source', 'manual']);
+    const ledger = join(filmDir, 'orders.jsonl');
+    writeFileSync(ledger, '');
+    signGate(signing, filmDir, 'g1', [review]);
+    for (const res of [check(), register()]) {
+      assert.equal(res.status, 3, res.stdout + res.stderr);
+      assert.match(res.stdout, /REVIEW_COPY_FORBIDDEN/);
+      assert.match(res.stdout, /review\/pack\/frame.png/);
+    }
+    assert.equal(readFileSync(ledger, 'utf8'), '');
+    const files = [{ path: asset, sha256: createHash('sha256').update(readFileSync(join(filmDir, asset))).digest('hex') }];
+    for (const type of ['import', 'order', 'collect']) {
+      writeFileSync(ledger, JSON.stringify({ type, source: type, files, order_id: 'V1', step: 'video' }) + '\n');
+      assert.equal(check().status, 3);
+    }
+    for (const type of ['render', 'collect']) {
+      writeFileSync(ledger, JSON.stringify({ type, source: type, files, order_id: 'K1', step: 'keyframe' }) + '\n');
+      for (const res of [check(), register()]) assert.equal(res.status, 0, res.stdout + res.stderr);
+    }
+    writeFileSync(ledger, '');
+    signGate(signing, filmDir, 'g1', [asset]);
+    for (const res of [check(), register()]) assert.equal(res.status, 0, res.stdout + res.stderr);
+  });
 });

@@ -34,10 +34,22 @@ node scripts/vs.mjs resume --film "$film" --scope preproduction --by "$recorder"
 
 - `collect`：由 `vs.mjs order collect` 收取的外部生成产物
 - `import`：由 `vs.mjs import --source flow|manual` 登记的手工或外部导入产物（`credits: 0`）
+- `import_void`：用 `import_line` 标记原始行号，`import_index` 标记跳过空行后的记录序号，均从 1 开始。另存 `shot`、`path`、`sha256`、`reason` 和 `voided_at`。
 - `render`：由做法 C 代码渲染登记的本机渲染产物（`credits: 0`）
 - `trim`：由 `vs.mjs order trim` 从视频单交回的片段按契约帧数裁出的派生片段（`credits: 0`，记在原视频单号下，`input_sha` 指向原片段，见下文「短镜头裁帧」）
 
 其他任意 `source` 值在来路索引中均不被认可。
+
+### 误登记和审阅图副本
+
+主控确认误登记后手动运行 `vs.mjs import-void --film <目录> --shot <镜头号> --sha256 <文件摘要> --reason <原因>`。每次只追加一条，按账本顺序处理该镜头、该摘要的第一条有效导入。文件已删除也能作废。全部作废后重跑返回 0 并提示已作废过。没有匹配导入时返回 3。原始行保留，来路、剪辑、进度、统计和对账忽略已作废导入。
+
+`import` 和 `egress check` 按大小初筛，再比较 SHA-256。与 `review/` 内文件相同时返回 3，提示 `REVIEW_COPY_FORBIDDEN` 和命中路径。以下两种情况可继续原检查。
+
+- 账本已有该摘要的出图回执或本机渲染记录。
+- 验签通过的批准清单明确列出目标文件的同一路径、同一摘要，且目标在 `review/` 外。只批准审阅包、证据包或原图不能放行副本。
+
+外传白名单、真人照片限制和关卡仍照常执行。
 
 ## 下单必填字段与去重
 
