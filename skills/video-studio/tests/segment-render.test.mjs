@@ -483,9 +483,9 @@ test('候选粗剪按原顺序接纳做法 C 本机渲染镜并核对指纹、�
   assert.match(badRes.stderr + badRes.stdout, /C1/);
 });
 
-test('审测回归：混合段出卡后 C1 换版或渲染文件篡改，旧卡禁止登记通过和启动升档', (t) => {
+test('审测回归：混合段或纯渲染段出卡后 C 镜换版、文件篡改或从契约移除，旧卡禁止登记通过和启动升档', (t) => {
   if (skipIfCiMissingFfmpeg(t)) return;
-  for (const mode of ['bump_version', 'tamper_file']) {
+  for (const mode of ['bump_version', 'tamper_file', 'remove_shot']) {
     const tmp = createTempEnv(`vs-seg-render-stale-${mode}-`);
     t.after(tmp.cleanup);
     const { filmDir, boardDir, signing, paths } = createSegmentFixture(tmp.root, tmp.env);
@@ -495,15 +495,25 @@ test('审测回归：混合段出卡后 C1 换版或渲染文件篡改，旧卡�
     assert.equal(p1Res.status, 0, p1Res.stderr || p1Res.stdout);
     const card1 = JSON.parse(p1Res.stdout);
 
+    const p2Res = runVs(['assemble', '--film', filmDir, '--board', boardDir, '--segment', '2', '--min-free-bytes', '1'], signing.envVerify);
+    assert.equal(p2Res.status, 0, p2Res.stderr || p2Res.stdout);
+    const card2 = JSON.parse(p2Res.stdout);
+
     if (mode === 'bump_version') {
       const doc = JSON.parse(readFileSync(join(filmDir, 'shots.json'), 'utf8'));
       doc.shots.find((s) => s.id === 'C1').version = 2;
       writeFileSync(join(filmDir, 'shots.json'), `${JSON.stringify(doc, null, 2)}\n`);
-    } else {
+    } else if (mode === 'tamper_file') {
       const abs = join(filmDir, paths.c1Rel);
       const bytes = readFileSync(abs);
       bytes[bytes.length - 1] ^= 0xff;
       writeFileSync(abs, bytes);
+    } else {
+      const doc = JSON.parse(readFileSync(join(filmDir, 'shots.json'), 'utf8'));
+      doc.shots = doc.shots.filter((s) => s.id !== 'C1' && s.id !== 'C2');
+      writeFileSync(join(filmDir, 'shots.json'), `${JSON.stringify(doc, null, 2)}\n`);
+      // 重签变更后的范围，模拟合法变更后仍尝试复用旧卡
+      grantSignedBudget(filmDir, signing, { gate: 'g1', images: 20, videos: 10, videoSec: 60, videoModel: 'minimax-h3' });
     }
 
     const beforeLedger = readFileSync(join(filmDir, 'orders.jsonl'), 'utf8');
@@ -516,7 +526,18 @@ test('审测回归：混合段出卡后 C1 换版或渲染文件篡改，旧卡�
     assert.match(rReply.stderr + rReply.stdout, /C1/);
     assert.equal(readFileSync(join(filmDir, 'orders.jsonl'), 'utf8'), beforeLedger);
 
-    // 即便旧卡已先登记通过，之后 C1 换版或文件被篡改，启动 A1 升档也必须拒绝
+    if (mode === 'remove_shot') {
+      const reply2File = join(tmp.root, 'reply-seg2.json');
+      writeFileSync(reply2File, JSON.stringify({
+        role: 'user', segment: '2', card: card2.card, message_id: 'msg-seg2-removed', decision: '通过',
+      }));
+      const rReply2 = runSigned(['order', 'reply', '--film', filmDir, '--reply', reply2File]);
+      assert.equal(rReply2.status, 2, rReply2.stdout || rReply2.stderr);
+      assert.match(rReply2.stderr + rReply2.stdout, /C2/);
+      assert.equal(readFileSync(join(filmDir, 'orders.jsonl'), 'utf8'), beforeLedger);
+    }
+
+    // 即便旧卡已先登记通过，之后 C1 换版、文件被篡改或移除并重签范围，启动 A1 升档也必须拒绝
     appendOrderRecord(filmDir, {
       type: 'reply', card: card1.card, segment: '1', drafts: card1.drafts, renders: card1.renders,
       decision: '通过', message_id: `pre-${mode}`, redo: [], created_at: new Date().toISOString(),

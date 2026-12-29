@@ -1394,20 +1394,19 @@ function latestRender(dir, rows, shotsById, ref) {
     '本机渲染记录不存在或已替换 ' + shot,
   );
   const contractShot = shotsById.get(shot);
-  if (contractShot) {
-    requireOrder(
-      String(contractShot.mode || '').trim().toUpperCase() === 'C',
-      '镜头契约已不再是做法 C ' + shot,
-    );
-    const expectedVersion =
-      contractShot.version === undefined || contractShot.version === null
-        ? 1
-        : Number(contractShot.version);
-    requireOrder(
-      Number.isSafeInteger(expectedVersion) && expectedVersion > 0 && Number(latest.version) === expectedVersion,
-      '本机渲染记录版本与镜头契约不一致 ' + shot,
-    );
-  }
+  requireOrder(Boolean(contractShot), '镜头契约缺失或已移除 ' + shot);
+  requireOrder(
+    String(contractShot.mode || '').trim().toUpperCase() === 'C',
+    '镜头契约已不再是做法 C ' + shot,
+  );
+  const expectedVersion =
+    contractShot.version === undefined || contractShot.version === null
+      ? 1
+      : Number(contractShot.version);
+  requireOrder(
+    Number.isSafeInteger(expectedVersion) && expectedVersion > 0 && Number(latest.version) === expectedVersion,
+    '本机渲染记录版本与镜头契约不一致 ' + shot,
+  );
   const absPath = checkedFile(dir, file.path, { optional: true });
   requireOrder(existsSync(absPath), '本机渲染产物不存在 ' + shot);
   requireOrder(sha256File(absPath) === file.sha256.toLowerCase(), '本机渲染产物指纹不符 ' + shot);
@@ -1420,7 +1419,8 @@ function latestRender(dir, rows, shotsById, ref) {
 
 function loadShotsMapIfPresent(dir) {
   const map = new Map();
-  if (!existsSync(join(dir, 'shots.json'))) return map;
+  const shotsPath = checkedFile(dir, 'shots.json', { optional: true });
+  if (!existsSync(shotsPath)) return map;
   for (const s of readShots(dir)) {
     if (s && typeof s.id === 'string') map.set(s.id, s);
   }
