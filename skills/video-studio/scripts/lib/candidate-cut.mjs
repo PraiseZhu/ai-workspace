@@ -76,6 +76,8 @@ function checkPlan(dir, plan) {
 function collect(dir, plan, board, rows) {
   const clips = Object.create(null);
   const legacyMap = existsSync(join(dir, LEGACY_MIGRATION_MARKER)) && rows.findLast(o => o.type === 'legacy_map');
+  // 旧卡段号可能与制作段同名，补录的旧卡回复也要按卡号排除。
+  const legacyCards = new Set(legacyMap ? rows.filter(o => o.type === 'preview' && o.legacy).map(o => o.card) : []);
   const now = Date.now();
   let motion = false;
   for (const r of plan.receipts) {
@@ -168,12 +170,13 @@ function collect(dir, plan, board, rows) {
         assert(records.some(o => o.type === 'collect'), '缺收取记录');
         assert(file && file.sha256 === r.sha256 && !records.some(o => o.type === 'fail'), '缺实收来源或订单失败');
       }
-      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment);
+      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment && (!legacyMap || !o.legacy));
       if (r.card != null) assert(card && card.card === r.card && card.drafts.includes(r.orderId) &&
         (!mapped.length || (card.legacy_map_sha256 === legacyMap.map_sha256 &&
           mapped.every(e => card.drafts.includes(e.order_id)))) &&
         rows.indexOf(card) > rows.indexOf(received) && source(dir,{path:card.video,sha256:card.sha256}), '段卡已过期');
-      const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment && o.drafts?.includes(r.orderId));
+      const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment &&
+        !legacyCards.has(o.card) && o.drafts?.includes(r.orderId));
       assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
       path = source(dir,file);
       cuts = mapPerformanceCuts(s,r);
