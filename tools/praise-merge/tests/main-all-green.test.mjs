@@ -533,3 +533,76 @@ test('#895 重读两次仍重复，车道暂停且不写入', async () => {
   world.branchChecks[MIVO_MAIN] = checks
   assertPaused(await pausedEnv(world), /分页重复.*重读 2 次/)
 })
+
+// 每隔 4 秒新增一批，首尾相距 20 秒。REST 新记录排在最前，套件按游标向后读。
+function burstCommit(failingPush) {
+  const busy = busyCommit(234)
+  busy.add('push')
+  const request = busy.client.request.bind(busy.client)
+  let elapsed = 0
+  let added = 0
+  busy.client.request = async (...args) => {
+    elapsed += 2000
+    if (elapsed % 4000 === 0 && added < 30) {
+      for (let i = 0; i < 5; i++) {
+        busy.add('workflow_run', 'in_progress', null)
+        added++
+      }
+      const withPush = failingPush && added === 5
+      if (withPush) busy.add('push', 'completed', 'failure')
+      for (const list of [busy.runs, busy.checks]) list.unshift(...list.splice(withPush ? -6 : -5))
+    }
+    return request(...args)
+  }
+  return busy
+}
+
+for (const failingPush of [false, true]) {
+  test(`#895 20 秒内分批新增 30 次非推送运行和检查，同期失败推送 ${failingPush}`, async () => {
+    const busy = burstCommit(failingPush)
+    const v = await busy.verdict()
+    assert.equal(v.readError, null)
+    assert.equal(busy.runs.length, failingPush ? 271 : 270)
+    assert.equal(busy.checks.length, busy.runs.length)
+    assert.deepEqual(v.unknown, [])
+    assert.equal(v.greenNames.size, 6)
+    assert.equal(v.failed.length, Number(failingPush))
+    assert.deepEqual(v.unfinished, [])
+    assert.deepEqual(v.events, [{ type: 'push_checks_read', repo: REPO, sha: HEAD.slice(0, 8), rest: failingPush ? 12 : 11, graphql: 3 }])
+    const env = await makeMivoEnv({ world: noQueue() })
+    seedMivoItem(env.store)
+    const live = burstCommit(failingPush)
+    const request = env.client.request.bind(env.client)
+    env.client.request = (method, path, body) => {
+      if (path === '/graphql' && body.query.includes('checkSuites(')) {
+        const [owner, name] = REPO.split('/')
+        return live.client.request(method, path, { ...body, variables: { ...body.variables, owner, name } })
+      }
+      if (path.includes('/actions/runs?head_sha=') || path.includes('/check-suites/') || path.includes('/commits/' + MIVO_MAIN + '/')) {
+        return live.client.request(method, path.replace(MIVO, REPO), body)
+      }
+      return request(method, path, body)
+    }
+    const { events } = await tick(env)
+    if (failingPush) assertPaused({ env, events }, /job-246=failure/)
+    else {
+      assert.equal(events.some((e) => e.type === 'lane_paused'), false)
+      assert.equal(item(env).status, 'merged')
+    }
+  })
+}
+
+test('#895 仅运行跨页，首次错页后按来源重读，仍识别新增失败推送', async () => {
+  const busy = busyCommit(150)
+  busy.checks.splice(0, 150)
+  for (const suite of busy.suites.slice(0, 150)) suite.checkRuns.totalCount = 0
+  busy.repo.beforePage = (path, { page, event }) => {
+    if (path !== '/actions/runs' || page !== '2' || event) return
+    busy.add('push', 'completed', 'failure')
+    busy.runs.unshift(busy.runs.pop())
+  }
+  const v = await busy.verdict()
+  assert.equal(v.readError, null)
+  assert.deepEqual(v.failed, ['job-156=failure'])
+  assert.equal(v.events.find((e) => e.type === 'check_list_retried')?.retries, 1)
+})
