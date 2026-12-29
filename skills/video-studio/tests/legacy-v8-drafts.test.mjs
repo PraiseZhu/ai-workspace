@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -12,6 +12,19 @@ import { appendRenderRecord, sceneSourceSha256 } from '../scripts/lib/render-rec
 
 const day = 86400000;
 const iso = time => new Date(time).toISOString();
+
+function recordCurrentRender(dir, spec, render) {
+  const shot = spec.id;
+  const scene = join(dir, 'shots', shot, 'scene');
+  const entry = join(scene, 'scene.js');
+  mkdirSync(scene, { recursive: true });
+  if (!existsSync(entry)) writeFileSync(entry, '// sample');
+  appendRenderRecord(dir, {
+    shot, version: spec.version, files: [render.files[0].path], frameCount: render.frame_count,
+    sceneSha256: sceneSourceSha256(scene).sha256, chromeVersion: '1', threeVersion: '1',
+  });
+}
+
 function fixture(t) {
   const tmp = createTempEnv('vs-drafts-');
   t.after(tmp.cleanup);
@@ -47,13 +60,7 @@ function fixture(t) {
         cut_file:file.path,cut_sha256:file.sha256,...(local ? {kind:'local'} : {
           order_id:receipt.order_id,platform_draft_id:draft.message_id,
           source_draft:file.path,expires_utc:draft.expires_utc})});
-      if (local) {
-        const scene = join(dir,'shots',shot,'scene');
-        mkdirSync(scene,{recursive:true});
-        writeFileSync(join(scene,'scene.js'),'// sample');
-        appendRenderRecord(dir,{shot,version:spec.version,files:[file.path],frameCount:render.frame_count,
-          sceneSha256:sceneSourceSha256(scene).sha256,chromeVersion:'1',threeVersion:'1'});
-      }
+      if (local) recordCurrentRender(dir, spec, render);
     }
   }
   const map = join(dir,'map.json');
@@ -121,6 +128,32 @@ test('SC2 映射视频段已有新卡时拒绝登记', t=>{
   const f = fixture(t);
   appendOrderRecord(f.dir,{type:'preview',segment:'1',card:'new',drafts:[]});
   assert.match(expectExit(f.register(),2),/NON_LEGACY_PREVIEW/);
+});
+
+test('SC4 第 14 段拒绝原始旧记录，追加本版渲染记录后才能出卡', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const tmp = createTempEnv('vs-old-render-');
+  t.after(tmp.cleanup);
+  const fx = buildLegacyV8Fixture(tmp.root);
+  const { filmDir: dir, boardDir } = fx;
+  const preview = () => runStep(fx, 'vs.mjs', [
+    'assemble', '--film', dir, '--board', boardDir, '--segment', '14', '--min-free-bytes', '1', '--json',
+  ]);
+  const ledger = join(dir, 'orders.jsonl');
+  const before = readFileSync(ledger, 'utf8');
+  const old = readOrders(dir).findLast(r => r.shot === 'S35' && r.step === 'render');
+  assert.equal(old.contract_sha256, undefined);
+  const rejected = preview();
+  assert.match(expectExit(rejected, 2), /S35/);
+  assert.equal(rejected.json.code, 'INVALID_PREVIEW');
+  assert.equal(readFileSync(ledger, 'utf8'), before);
+
+  recordCurrentRender(dir, readShots(dir).find(s => s.id === 'S35'), old);
+  expectExit(preview(), 0);
+  assert.ok(readFileSync(ledger, 'utf8').startsWith(before));
+  const card = readOrders(dir).findLast(r => r.type === 'preview');
+  assert.equal(card.segment, '14');
+  assert.deepEqual(card.renders.map(r => r.shot), ['S35']);
 });
 
 test('SC4 同版场景或镜头契约变化均拒绝旧渲染', t=>{
