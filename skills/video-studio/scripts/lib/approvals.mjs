@@ -1010,17 +1010,28 @@ const revisionFields = new Map([
   ['shots.json', 'shots_sha256'],
 ]);
 
+function directorFilesMatch(files, filmSha) {
+  if (files == null) return true;
+  return typeof files === 'object' && !Array.isArray(files) &&
+    Object.entries(files).every(([field, sha]) =>
+      field === 'film_sha256' ? sha === filmSha : sha === null);
+}
+
 function traceRevisions(proof, item, actualSha) {
   const key = revisionFields.get(item.path);
   if (!proof || !key) return null;
   let expected = item.sha256.toLowerCase();
   const revisions = [];
   for (const [index, revision] of proof.revisions.entries()) {
-    const before = revision.previous_files?.[key];
-    const after = revision.updated_files?.[key];
-    if (revision.type === 'director-replace' && key !== 'film_sha256') {
-      if (before != null || after != null) return null;
-      continue;
+    let before = revision.previous_files?.[key];
+    let after = revision.updated_files?.[key];
+    if (revision.type === 'director-replace') {
+      // 换导演只写 film.json。即使本签批没覆盖夹带的文件，也不能使用这条修订。
+      if (!directorFilesMatch(revision.previous_files, revision.from_film_sha256) ||
+          !directorFilesMatch(revision.updated_files, revision.to_film_sha256)) return null;
+      if (key !== 'film_sha256') continue;
+      before = revision.from_film_sha256;
+      after = revision.to_film_sha256;
     }
     // 旧格式的 null 也表示这一条没有写该文件，无需前指纹。
     if (after === null && before == null) continue;

@@ -19,14 +19,17 @@ function check(result, status = 0) {
   return result.json;
 }
 
-function rebase(t) {
+function rebase(t, director = null) {
   const { root, cleanup } = createTempEnv();
   t.after(cleanup);
   const fx = buildLegacyV8Fixture(root);
+  if (director) coverFilm(fx);
+  if (director === 'before') replaceDirector(fx);
   fx.before = Object.fromEntries(['film', 'bible', 'shots'].map(name =>
     [name + '_sha256', sha256File(join(fx.filmDir, name + '.json'))]));
   check(runStep(fx, 'vs', ['adopt', 'rebase', '--project', fx.filmDir,
     '--character-map', fx.characterMapPath, '--board', fx.boardDir, '--reason', '更新合成定稿', '--json']));
+  if (director === 'after') replaceDirector(fx);
   return fx;
 }
 
@@ -96,6 +99,88 @@ test('SC1 新 g0 锁定迁入修订后可下单、外传和读取双路验片策
     { path: 'shots.json', revisions: [1], opening: 'approvals/g0-v1.json' },
   ]);
 });
+
+// 仅扩展合成旧 g1 的覆盖清单，同步请求、测试签名及外部副本。
+function coverFilm(fx) {
+  const { filename, requestPath } = fx.approvals.g1;
+  const request = read(requestPath);
+  request.files.unshift({ path: 'film.json', sha256: sha256File(join(fx.filmDir, 'film.json')) });
+  request.manifest_sha256 = sha256Json(request.files);
+  writeFileSync(requestPath, JSON.stringify(request));
+  editApproval(fx, filename, doc => {
+    doc.payload.files = request.files;
+    doc.payload.manifest_sha256 = request.manifest_sha256;
+    doc.payload.request_sha256 = sha256File(requestPath);
+    doc.payload_sha256 = sha256Json(doc.payload);
+    doc.signature.value = sign(null, signingInput(doc.payload), fx.signing.privPem).toString('base64');
+  });
+  assert.equal(verify(fx, 'g1').decision, 'pass');
+}
+
+function replaceDirector(fx) {
+  const from = read(join(fx.filmDir, 'film.json')).director_session;
+  const to = 'synthetic-new-director';
+  const receipt = join(fx.root, 'director-receipt.json');
+  writeFileSync(receipt, JSON.stringify({
+    ok: true, session_id: to, current_route: { harness: 'codex', model: 'gpt-6.3-astra' },
+  }));
+  writeFileSync(join(fx.filmDir, 'workers.jsonl'), JSON.stringify({
+    type: 'worker', role: 'lead', model_group: 'video-lead', session_id: from,
+  }) + '\n');
+  check(runStep(fx, 'vs', ['director', 'replace', '--film', fx.filmDir,
+    '--from', from, '--to', to, '--to-digest', receipt, '--json']));
+}
+
+for (const timing of ['before', 'after']) {
+  test('SC1 旧 g1 覆盖 film.json，' + (timing === 'before' ? '先换导演再 rebase' : '先 rebase 再换导演'), t => {
+    const fx = rebase(t, timing);
+    open(fx);
+    resume(fx);
+    channels(fx, true);
+    const sources = verify(fx, 'g1').succession;
+    assert.deepEqual(sources.map(s => [s.path, s.revisions]), [
+      ['film.json', [1, 2]],
+      ['bible.json', [timing === 'before' ? 2 : 1]],
+      ['shots.json', [timing === 'before' ? 2 : 1]],
+    ]);
+  });
+}
+
+test('SC2 换导演后 rebase 缺少 film.json 前指纹，不能沿用换导演的例外', t => {
+  const fx = rebase(t, 'before');
+  changeMarker(fx, ([, revision]) => { delete revision.previous_files.film_sha256; });
+  open(fx);
+  assert.equal(verify(fx, 'g0').decision, 'pass');
+  denied(fx, 'g1', 'film.json');
+});
+
+test('SC2 换导演后手改 film.json 一个字节', t => {
+  const fx = rebase(t, 'before');
+  open(fx);
+  appendFileSync(join(fx.filmDir, 'film.json'), ' ');
+  denied(fx, 'g1', 'film.json');
+});
+
+test('SC2 换导演时旧指纹与上一条修订不符', t => {
+  const fx = rebase(t, 'after');
+  open(fx);
+  changeMarker(fx, ([, director]) => { director.from_film_sha256 = sha256Json('错误前序'); });
+  denied(fx, 'g1', 'film.json');
+});
+
+for (const field of ['bible_sha256', 'shots_sha256']) {
+  test('SC2 换导演修订混入其他文件更新，拒绝整条承接链 ' + field, t => {
+    const fx = rebase(t, 'before');
+    changeMarker(fx, ([director]) => {
+      director.previous_files = { [field]: sha256Json('夹带输入') };
+      director.updated_files = { [field]: fx.before[field] };
+    });
+    open(fx);
+    assert.equal(verify(fx, 'g0').decision, 'pass');
+    denied(fx, 'g1', 'film.json');
+    denied(fx);
+  });
+}
 
 function changeMarker(fx, edit) {
   const doc = read(marker(fx));

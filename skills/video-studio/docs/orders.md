@@ -16,7 +16,7 @@ node scripts/vs.mjs resume --film "$film" --scope preproduction --by "$recorder"
 
 ## 开拍后按单记账
 
-迁入旧片仍须核验旧签批的签名和副本。覆盖文件指纹变化时，只有迁入标记有效、修订记录能从签批指纹逐条连到当前文件，且晚于旧签批的有效新 g0 在 `production` 中锁定了当前迁入标记指纹，才能承接。缺少任一条件，仍按原错误拒绝。新 g0 后只允许签 g0 和 g3。
+迁入旧片仍须核验旧签批的签名和副本。覆盖文件指纹变化时，只有迁入标记有效、修订记录能从签批指纹逐条连到当前文件，且晚于旧签批的有效新 g0 在 `production` 中锁定了当前迁入标记指纹，才能承接。rebase 必须提供写入前的 `previous_files` 和写入后的 `updated_files` 指纹。换导演只按 `from_film_sha256` 和 `to_film_sha256` 承接 `film.json`，夹带其他文件更新时整条链不予承接。缺少任一条件，仍按原错误拒绝。新 g0 后只允许签 g0 和 g3。
 
 批准对账无误且已核验的 g0 含 `production` 时，`unlimited` 才为 `true`，`remaining` 中的图片数、视频数和视频秒数均为 `null`。对账出错时，`unlimited` 为 `false`，批准额度按零计。不限额时仍记录用量并核对批准副本和模型。下单前查同一单号和去重键。返修用 `order add --defect <问题> --method <做法>`，同一镜头同一问题连续两次未解决须改做法或换模型。以下有限额度规则仅用于旧批准。
 
