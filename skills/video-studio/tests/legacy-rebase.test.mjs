@@ -22,7 +22,7 @@ import {
   rebaseLegacyProject,
   sha256File,
 } from '../scripts/lib/film.mjs';
-import { extractBibleRefShas } from '../scripts/lib/contract.mjs';
+import { buildShotContract, extractBibleRefShas } from '../scripts/lib/contract.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 
@@ -2645,6 +2645,742 @@ test('SC11 显式对应表只更新两份角色表中已有的设定文字，其
         assert.match(result.stderr + result.stdout, /FORBIDDEN_CHARACTER_FIELD/);
         assert.deepEqual(snapshotDirHashes(bad.dir), bad.before);
       }
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+function buildRealisticContractRebaseFixture(tmpRoot, { withOldSignedG0 = false, signing = null } = {}) {
+  const fx = buildLegacyRebaseFixture(tmpRoot, { withOldSignedG0, signing, durationSec: 25 });
+  const makeOldShot = (overrides) => {
+    const base = {
+      id: 'S01',
+      act: 1,
+      scene: 'SC01',
+      version: 3,
+      start_sec: 0,
+      end_sec: 9.985011,
+      duration_sec: 9.985011,
+      frames: 'first',
+      mode: 'A',
+      owner: 'lead-a',
+      characters: ['V'],
+      targets: {
+        hero_image: 'refs/keyframes/S01.png',
+        avg_luma: 128,
+        warmth_rb: 1.04,
+        palette: ['#112233', '#cc8844'],
+        custom_note: 'keep-target-meta',
+      },
+      title: '旧标题开场',
+      shot_type: 'medium',
+      camera: '中景推近旧角色甲正面',
+      hands_visible: false,
+      face_closeup: false,
+      camera_move: false,
+      props: ['蓝外套', '铜钥匙'],
+      must_keep: ['旧角色甲正面神情稳定', '保留蓝外套质感'],
+      intentional: ['轻微眩光'],
+      never: ['画面过曝', '旧安全限制：禁止出现尖锐反光'],
+      beat_offsets: [0, 3.5],
+      source_nodes: ['node-1'],
+      request_sec: 10,
+      sample: 'sample-a',
+      expected_events: [],
+      action_by_sec: [{ sec: 0, action: '入画' }],
+      legacy_note: 'preserve-me',
+    };
+    const merged = { ...base, ...overrides };
+    assert.equal(Object.keys(merged).length, 29, `oldShot ${merged.id} 必须为 29 键真实结构`);
+    return merged;
+  };
+
+  const makeDirection = (overrides) => {
+    const base = {
+      title: '新标题开场',
+      shot_type: 'closeup',
+      camera: '特写跟拍新版角色甲红围巾',
+      hands_visible: true,
+      face_closeup: true,
+      camera_move: true,
+      props: ['红围巾', '铜钥匙'],
+      must_keep: ['新版角色甲长发自然垂落', '红围巾固定绕颈两圈'],
+      intentional: ['胶片颗粒', '轻微眩光'],
+      never: ['穿蓝外套', '画面过曝'],
+      beat_offsets: [0, 2.5, 6.25],
+      act: 1,
+      mode: 'A',
+      owner: 'lead-a',
+      source_nodes: ['node-1'],
+      request_sec: 10,
+      sample: 'sample-a',
+      characters: ['V'],
+      targets: { hero_image: 'board/v1/board/s01-a.png' },
+      expected_events: [],
+      action_by_sec: [{ sec: 0, action: '入画' }],
+      style_tag: 'warm-film',
+    };
+    const merged = { ...base, ...overrides };
+    assert.equal(Object.keys(merged).length, 22, 'direction 必须为 22 键真实结构');
+    return merged;
+  };
+
+  const oldShots = [
+    makeOldShot({
+      id: 'S01',
+      scene: 'SC01',
+      version: 3,
+      start_sec: 0,
+      end_sec: 9.985011,
+      duration_sec: 9.985011,
+      frames: 'first',
+      characters: ['V'],
+    }),
+    makeOldShot({
+      id: 'S02',
+      scene: 'SC01',
+      version: 4,
+      start_sec: 9.985011,
+      end_sec: 14.985011,
+      duration_sec: 5,
+      frames: 'first_last',
+      characters: ['V', 'W'],
+      targets: {
+        hero_image: 'refs/keyframes/S02.png',
+        last_image: 'refs/keyframes/S02-last.png',
+        avg_luma: 118,
+        warmth_rb: 1.01,
+        palette: ['#223344'],
+        custom_note: 'keep-s02',
+      },
+      title: '旧标题走廊',
+      shot_type: 'medium',
+      camera: '固定中景对话',
+      hands_visible: false,
+      face_closeup: false,
+      camera_move: false,
+      props: ['木杯'],
+      must_keep: ['双人视线对齐'],
+      intentional: [],
+      never: ['穿帮话筒'],
+      beat_offsets: [0, 2],
+    }),
+    makeOldShot({
+      id: 'S03',
+      scene: 'SC02',
+      version: 5,
+      start_sec: 14.985011,
+      end_sec: 19.995011,
+      duration_sec: 5.01,
+      frames: 'first',
+      mode: 'C',
+      characters: [],
+      targets: {
+        hero_image: 'refs/keyframes/S03.png',
+        avg_luma: 92,
+        warmth_rb: 0.96,
+        palette: ['#0a0b0c'],
+        custom_note: 'keep-s03',
+      },
+      title: '桌面特写',
+      shot_type: 'closeup',
+      camera: '俯拍桌面',
+      hands_visible: false,
+      face_closeup: false,
+      camera_move: false,
+      props: ['信封'],
+      must_keep: ['信封居中'],
+      intentional: ['阴影拉长'],
+      never: ['文字模糊'],
+      beat_offsets: [1.25],
+    }),
+    makeOldShot({
+      id: 'S04',
+      scene: 'SC02',
+      version: 6,
+      start_sec: 19.995011,
+      end_sec: 24.995011,
+      duration_sec: 5,
+      frames: 'first_last',
+      characters: ['W'],
+      targets: {
+        hero_image: 'refs/keyframes/S04.png',
+        avg_luma: 112,
+        warmth_rb: 1.02,
+        palette: ['#334455'],
+        custom_note: 'keep-s04',
+      },
+      title: '尾景背影',
+      shot_type: 'wide',
+      camera: '缓推远景',
+      hands_visible: false,
+      face_closeup: false,
+      camera_move: true,
+      props: ['灰色风衣'],
+      must_keep: ['背影完整'],
+      intentional: ['逆光轮廓'],
+      never: ['人物出画'],
+      beat_offsets: [0, 4.5],
+    }),
+  ];
+  writeFileSync(join(fx.filmDir, 'shots.json'), `${JSON.stringify({ schema: 1, shots: oldShots }, null, 2)}\n`, 'utf8');
+
+  const boardAssetsDir = join(fx.boardDir, 'board');
+  const imgShas = {};
+  for (const name of ['s01-a.png', 's01-b.png', 's02-a.png', 's03-a.png', 's04-a.png', 's04-b.png']) {
+    imgShas[name] = sha256File(join(boardAssetsDir, name));
+  }
+  const approval = { approved: true, version: 1, record: '本人确认迁入后分镜 v1（含 22 键 direction）' };
+  const approvedDoc = {
+    script: {
+      version: 1,
+      approval,
+      data: {
+        shots: [
+          {
+            id: 'S01',
+            scene: 'SC01',
+            action: '新开场特写',
+            seconds: 9.985011,
+            lines: [],
+            direction: makeDirection({
+              title: '新标题开场',
+              shot_type: 'closeup',
+              camera: '特写跟拍新版角色甲红围巾',
+              hands_visible: true,
+              face_closeup: true,
+              camera_move: true,
+              props: ['红围巾', '铜钥匙'],
+              must_keep: ['新版角色甲长发自然垂落', '红围巾固定绕颈两圈'],
+              intentional: ['胶片颗粒', '轻微眩光'],
+              never: ['穿蓝外套', '画面过曝'],
+              beat_offsets: [0, 2.5, 6.25],
+              characters: ['V'],
+            }),
+          },
+          {
+            id: 'S02',
+            scene: 'SC01',
+            action: '走廊对话',
+            seconds: 5,
+            lines: [],
+            direction: makeDirection({
+              title: '新标题走廊对话',
+              shot_type: 'medium',
+              camera: '固定中景对话',
+              hands_visible: false,
+              face_closeup: false,
+              camera_move: false,
+              props: ['木杯'],
+              must_keep: ['双人视线对齐'],
+              intentional: [],
+              never: ['穿帮话筒'],
+              beat_offsets: [0, 2],
+              characters: ['V', 'W'],
+            }),
+          },
+          {
+            id: 'S03',
+            scene: 'SC02',
+            action: '桌面特写',
+            seconds: 5.01,
+            lines: [],
+            direction: makeDirection({
+              title: '桌面特写',
+              shot_type: 'closeup',
+              camera: '俯拍桌面',
+              hands_visible: true,
+              face_closeup: false,
+              camera_move: false,
+              props: ['信封'],
+              must_keep: ['信封居中'],
+              intentional: ['阴影拉长'],
+              never: ['文字模糊'],
+              beat_offsets: [1.25],
+              mode: 'C',
+              characters: [],
+            }),
+          },
+          {
+            id: 'S04',
+            scene: 'SC02',
+            action: '尾景背影',
+            seconds: 5,
+            lines: [],
+            direction: makeDirection({
+              title: '尾景背影',
+              shot_type: 'wide',
+              camera: '缓推远景',
+              hands_visible: false,
+              face_closeup: false,
+              camera_move: true,
+              props: ['灰色风衣'],
+              must_keep: ['背影完整'],
+              intentional: ['逆光轮廓'],
+              never: ['人物出画'],
+              beat_offsets: [0, 4.5],
+              characters: ['W'],
+            }),
+          },
+        ],
+      },
+    },
+    frames: {
+      version: 1,
+      approval,
+      data: [
+        { id: 'S01', images: [{ file: 's01-a.png', sha256: imgShas['s01-a.png'] }, { file: 's01-b.png', sha256: imgShas['s01-b.png'] }] },
+        { id: 'S02', images: [{ file: 's02-a.png', sha256: imgShas['s02-a.png'] }] },
+        { id: 'S03', images: [{ file: 's03-a.png', sha256: imgShas['s03-a.png'] }] },
+        { id: 'S04', images: [{ file: 's04-a.png', sha256: imgShas['s04-a.png'] }, { file: 's04-b.png', sha256: imgShas['s04-b.png'] }] },
+      ],
+    },
+    segments: {
+      version: 1,
+      approval,
+      data: [
+        { scene: 'SC01', ids: ['S01', 'S02'], start_sec: 0, end_sec: 14.985, duration_sec: 14.985 },
+        { scene: 'SC02', ids: ['S03', 'S04'], start_sec: 14.985, end_sec: 24.995, duration_sec: 10.01 },
+      ],
+    },
+  };
+  writeFileSync(join(fx.boardDir, 'approved.json'), `${JSON.stringify(approvedDoc, null, 2)}\n`, 'utf8');
+  return { ...fx, oldShots, approvedDoc };
+}
+
+test('Issue #924 SC1/SC2/SC3 真实结构夹具（22 键 direction / 29 键 shots.json）：dry-run 逐镜逐字段前后差异与计数、正式运行照抄 11 字段且 never 只增不减、contract 验片项不含旧设定且 g0 请求退出 0', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-924-sc123-');
+  try {
+    const signing = createTestSigningEnv(tmp.root, tmp.env);
+    const fx = buildRealisticContractRebaseFixture(tmp.root, { withOldSignedG0: true, signing });
+    const beforeAll = snapshotDirHashes(fx.filmDir);
+    const beforeApprovals = snapshotDirHashes(join(fx.filmDir, 'approvals'));
+    const initialFilmSha = sha256File(join(fx.filmDir, 'film.json'));
+
+    // SC1: --dry-run (JSON + text) 逐镜列出 3 镜不同字段前后值与计数，夹具逐文件 SHA-256 不变
+    const rDryJson = signing.runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--dry-run', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rDryJson.status, 0, rDryJson.stderr + rDryJson.stdout);
+    const dryOut = JSON.parse(rDryJson.stdout);
+    assert.equal(dryOut.dry_run, true);
+    assert.equal(dryOut.shot_contract_changes.changed_shots, 3);
+    assert.equal(dryOut.shot_contract_changes.changed_fields_total, 13);
+    assert.equal(dryOut.shot_contract_changes.by_field.title, 2);
+    assert.equal(dryOut.shot_contract_changes.by_field.hands_visible, 2);
+    assert.equal(dryOut.shot_contract_changes.by_field.camera, 1);
+    assert.equal(dryOut.shot_contract_changes.by_field.must_keep, 1);
+    assert.equal(dryOut.shot_contract_changes.by_field.props, 1);
+    assert.equal(dryOut.shot_contract_changes.by_field.never, 1);
+
+    const dryS01 = dryOut.shots.find((s) => s.id === 'S01');
+    const dryS02 = dryOut.shots.find((s) => s.id === 'S02');
+    const dryS03 = dryOut.shots.find((s) => s.id === 'S03');
+    const dryS04 = dryOut.shots.find((s) => s.id === 'S04');
+    assert.equal(dryS01.contract_changed_count, 11);
+    assert.equal(dryS02.contract_changed_count, 1);
+    assert.deepEqual(dryS02.contract_changes, [{ field: 'title', before: '旧标题走廊', after: '新标题走廊对话' }]);
+    assert.equal(dryS03.contract_changed_count, 1);
+    assert.deepEqual(dryS03.contract_changes, [{ field: 'hands_visible', before: false, after: true }]);
+    assert.equal(dryS04.contract_changed_count, 0);
+    assert.deepEqual(dryS04.contract_changes, []);
+
+    assert.deepEqual(dryS01.contract_fields.camera, {
+      status: 'updated',
+      before: '中景推近旧角色甲正面',
+      after: '特写跟拍新版角色甲红围巾',
+      changed: true,
+    });
+    assert.deepEqual(dryS01.contract_fields.must_keep, {
+      status: 'updated',
+      before: ['旧角色甲正面神情稳定', '保留蓝外套质感'],
+      after: ['新版角色甲长发自然垂落', '红围巾固定绕颈两圈'],
+      changed: true,
+    });
+    assert.deepEqual(dryS01.contract_fields.never, {
+      status: 'updated',
+      before: ['画面过曝', '旧安全限制：禁止出现尖锐反光'],
+      after: ['穿蓝外套', '画面过曝', '旧安全限制：禁止出现尖锐反光'],
+      changed: true,
+      appended_from_old: ['旧安全限制：禁止出现尖锐反光'],
+    });
+    for (const k of ['title', 'shot_type', 'camera', 'hands_visible', 'face_closeup', 'camera_move', 'props', 'must_keep', 'intentional', 'never', 'beat_offsets']) {
+      assert.equal(dryS01.preserved_fields.includes(k), false, `已照抄字段 ${k} 不应出现在 preserved_fields`);
+    }
+    assert.equal(dryS01.preserved_fields.includes('scene'), true);
+    assert.equal(dryS01.preserved_fields.includes('version'), true);
+    assert.equal(dryS01.preserved_fields.includes('targets.avg_luma'), true);
+
+    const rDryText = signing.runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--dry-run'],
+      signing.envVerify,
+    );
+    assert.equal(rDryText.status, 0, rDryText.stderr + rDryText.stdout);
+    assert.match(rDryText.stdout, /contract_changed_count: 11/);
+    assert.match(rDryText.stdout, /contract\.camera: "中景推近旧角色甲正面" -> "特写跟拍新版角色甲红围巾"/);
+    assert.match(rDryText.stdout, /contract\.title: "旧标题走廊" -> "新标题走廊对话"/);
+    assert.match(rDryText.stdout, /contract\.hands_visible: false -> true/);
+    assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeAll);
+
+    // SC2: 正式运行
+    const rRun = signing.runVs(
+      ['adopt', 'rebase', '--project', fx.filmDir, '--cast', fx.castFinalDir, '--board', fx.boardDir, '--reason', '同步 11 个镜头契约字段', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+    const runOut = JSON.parse(rRun.stdout);
+    assert.equal(runOut.dry_run, false);
+    assert.equal(runOut.revision_count, 1);
+
+    const afterShots = readShots(fx.filmDir);
+    const boardShots = fx.approvedDoc.script.data.shots;
+    for (let i = 0; i < boardShots.length; i += 1) {
+      const bDir = boardShots[i].direction;
+      const oldShot = fx.oldShots[i];
+      const nextShot = afterShots[i];
+      assert.equal(nextShot.id, oldShot.id);
+      for (const k of ['title', 'shot_type', 'camera', 'hands_visible', 'face_closeup', 'camera_move', 'props', 'must_keep', 'intentional', 'beat_offsets']) {
+        assert.deepEqual(nextShot[k], bDir[k], `${nextShot.id}.${k} 应逐项等于分镜 direction 原值`);
+      }
+      // 其余保留字段不变
+      assert.equal(nextShot.scene, oldShot.scene);
+      assert.equal(nextShot.version, oldShot.version);
+      assert.equal(nextShot.start_sec, oldShot.start_sec);
+      assert.equal(nextShot.end_sec, oldShot.end_sec);
+      assert.equal(nextShot.act, oldShot.act);
+      assert.equal(nextShot.mode, oldShot.mode);
+      assert.equal(nextShot.owner, oldShot.owner);
+      assert.deepEqual(nextShot.source_nodes, oldShot.source_nodes);
+      assert.equal(nextShot.request_sec, oldShot.request_sec);
+      assert.equal(nextShot.sample, oldShot.sample);
+      assert.equal(nextShot.legacy_note, oldShot.legacy_note);
+      // targets 中未同步的键逐字段不变
+      assert.equal(nextShot.targets.avg_luma, oldShot.targets.avg_luma);
+      assert.equal(nextShot.targets.warmth_rb, oldShot.targets.warmth_rb);
+      assert.deepEqual(nextShot.targets.palette, oldShot.targets.palette);
+      assert.equal(nextShot.targets.custom_note, oldShot.targets.custom_note);
+    }
+
+    // never 只增不减：分镜原文在前，旧值里分镜没有的条目按原顺序追加
+    assert.deepEqual(afterShots[0].never, ['穿蓝外套', '画面过曝', '旧安全限制：禁止出现尖锐反光']);
+    assert.deepEqual(afterShots[1].never, ['穿帮话筒']);
+    assert.deepEqual(afterShots[2].never, ['文字模糊']);
+    assert.deepEqual(afterShots[3].never, ['人物出画']);
+
+    // #914 角色、时长、首尾帧和修订链保持正确，approvals/ 逐文件 SHA-256 不变
+    const afterFilm = readFilm(fx.filmDir);
+    assert.equal(afterFilm.characters.find((c) => c.id === 'V').name, '新版角色甲');
+    assert.equal(afterShots[0].duration_sec, 9.985011);
+    assert.equal(afterShots[0].frames, 'first_last');
+    assert.equal(afterShots[1].frames, 'first');
+    assert.equal(Object.hasOwn(afterShots[1].targets, 'last_image'), false);
+    const mig = readLegacyMigration(fx.filmDir, { required: true });
+    assert.equal(mig.initial_film_sha256, initialFilmSha);
+    assert.equal(mig.revisions.length, 1);
+    assert.deepEqual(snapshotDirHashes(join(fx.filmDir, 'approvals')), beforeApprovals);
+
+    // SC3: contract.mjs 为 S01 生成验片项：必保项全部来自分镜新 must_keep，不含角色 V 旧名或旧道具
+    const s01Contract = buildShotContract(fx.filmDir, 'S01');
+    const shotMustItems = s01Contract.items.filter((item) => item.id.startsWith('shot.S01.must'));
+    assert.deepEqual(
+      shotMustItems.map((item) => item.text),
+      ['新版角色甲长发自然垂落', '红围巾固定绕颈两圈'],
+    );
+    for (const item of shotMustItems) {
+      assert.equal(item.text.includes('旧角色甲'), false);
+      assert.equal(item.text.includes('蓝外套'), false);
+    }
+    const propsItem = s01Contract.items.find((item) => item.id === 'props.continuity');
+    assert.ok(propsItem);
+    assert.equal(propsItem.text.includes('蓝外套'), false);
+    assert.equal(propsItem.text.includes('红围巾'), true);
+    const shotNeverItems = s01Contract.items.filter((item) => item.id.startsWith('shot.S01.never'));
+    assert.deepEqual(
+      shotNeverItems.map((item) => item.text),
+      ['穿蓝外套', '画面过曝', '旧安全限制：禁止出现尖锐反光'],
+    );
+
+    // gate request --gate g0 退出码 0
+    const packDir = join(fx.filmDir, 'review', 'g0-pack');
+    mkdirSync(packDir, { recursive: true });
+    writeSyntheticPng(join(packDir, 'board.png'), 64, 64, 'g0-pack-board-924');
+    const rReq = signing.runVs(
+      ['gate', 'request', '--film', fx.filmDir, '--gate', 'g0', '--pack', packDir, '--video-model', 'minimax-h3', '--json'],
+      signing.envVerify,
+    );
+    assert.equal(rReq.status, 0, rReq.stderr + rReq.stdout);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Issue #924 SC4 分镜字段类型无效在 dry-run 和正式运行均退出码 2 报镜号与字段名且零写；分镜缺字段保留旧值并列为保留；未照抄的 6 个字段不等时如实列在差异里且不覆盖', () => {
+  const tmp = createTempEnv('vs-legacy-rebase-924-sc4-');
+  try {
+    const invalidCases = [
+      { label: 'hands_visible-string', shotIdx: 0, shotId: 'S01', field: 'hands_visible', value: 'true' },
+      { label: 'must_keep-string', shotIdx: 1, shotId: 'S02', field: 'must_keep', value: '单条字符串' },
+      { label: 'props-non-string-elem', shotIdx: 0, shotId: 'S01', field: 'props', value: ['红围巾', 123] },
+      { label: 'never-non-string-elem', shotIdx: 2, shotId: 'S03', field: 'never', value: ['合法', null] },
+      { label: 'intentional-object', shotIdx: 0, shotId: 'S01', field: 'intentional', value: { note: 'bad' } },
+      { label: 'beat_offsets-string-elem', shotIdx: 3, shotId: 'S04', field: 'beat_offsets', value: [0, '2.5'] },
+      { label: 'title-number', shotIdx: 1, shotId: 'S02', field: 'title', value: 42 },
+      { label: 'camera-null', shotIdx: 2, shotId: 'S03', field: 'camera', value: null },
+      { label: 'direction-non-object', shotIdx: 0, shotId: 'S01', field: 'direction', value: 'not-an-object', replaceDirection: true },
+    ];
+
+    for (const tc of invalidCases) {
+      const caseRoot = join(tmp.root, `invalid-${tc.label}`);
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const appPath = join(fx.boardDir, 'approved.json');
+      const appDoc = JSON.parse(readFileSync(appPath, 'utf8'));
+      if (tc.replaceDirection) {
+        appDoc.script.data.shots[tc.shotIdx].direction = tc.value;
+      } else {
+        appDoc.script.data.shots[tc.shotIdx].direction[tc.field] = tc.value;
+      }
+      writeFileSync(appPath, `${JSON.stringify(appDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(
+          ['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra],
+          tmp.env,
+        );
+        assert.equal(r.status, 2, `${tc.label} (${extra.join(' ')}) 期望退出码 2，实际 ${r.status}: ${r.stderr}`);
+        assert.match(r.stderr, new RegExp(tc.shotId), `${tc.label} 报错应含镜号 ${tc.shotId}`);
+        assert.match(r.stderr, new RegExp(tc.field), `${tc.label} 报错应含字段名 ${tc.field}`);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), before, `${tc.label} 不得写入任何文件`);
+      }
+    }
+
+    // 缺失字段保留旧值，差异列为保留，退出码 0；同时验证 6 个不改处理的字段不等时在差异中如实列出且不覆盖
+    {
+      const caseRoot = join(tmp.root, 'missing-and-observed');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const appPath = join(fx.boardDir, 'approved.json');
+      const appDoc = JSON.parse(readFileSync(appPath, 'utf8'));
+      delete appDoc.script.data.shots[1].direction.props;
+      delete appDoc.script.data.shots[1].direction.beat_offsets;
+      delete appDoc.script.data.shots[1].direction.never;
+      appDoc.script.data.shots[2].direction.owner = 'other-owner';
+      writeFileSync(appPath, `${JSON.stringify(appDoc, null, 2)}\n`, 'utf8');
+
+      const beforeDry = snapshotDirHashes(fx.filmDir);
+      const rDry = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--dry-run', '--json'],
+        tmp.env,
+      );
+      assert.equal(rDry.status, 0, rDry.stderr + rDry.stdout);
+      const dryOut = JSON.parse(rDry.stdout);
+      const dryS02 = dryOut.shots.find((s) => s.id === 'S02');
+      assert.equal(dryS02.contract_fields.props.status, 'preserved');
+      assert.deepEqual(dryS02.contract_fields.props.before, ['木杯']);
+      assert.equal(dryS02.contract_fields.beat_offsets.status, 'preserved');
+      assert.equal(dryS02.contract_fields.never.status, 'preserved');
+      assert.equal(dryS02.preserved_fields.includes('props'), true);
+      assert.equal(dryS02.preserved_fields.includes('beat_offsets'), true);
+      assert.equal(dryS02.preserved_fields.includes('never'), true);
+
+      const dryS03 = dryOut.shots.find((s) => s.id === 'S03');
+      assert.deepEqual(dryS03.preserved_direction_diffs, [
+        { field: 'owner', before: 'lead-a', board: 'other-owner', kept: 'lead-a' },
+      ]);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeDry);
+
+      const rDryText = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--dry-run'],
+        tmp.env,
+      );
+      assert.equal(rDryText.status, 0, rDryText.stderr);
+      assert.match(rDryText.stdout, /preserved_diff\.owner: kept="lead-a" board="other-owner"/);
+
+      const rRun = runVs(
+        ['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'],
+        tmp.env,
+      );
+      assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+      const afterShots = readShots(fx.filmDir);
+      assert.deepEqual(afterShots[1].props, ['木杯']);
+      assert.deepEqual(afterShots[1].beat_offsets, [0, 2]);
+      assert.deepEqual(afterShots[1].never, ['穿帮话筒']);
+      assert.equal(afterShots[2].owner, 'lead-a');
+    }
+
+    // 审查首轮回归 #1：旧 never 含显式 id 对象且重排后与字符串按位编号冲突时，dry-run 与正式运行均退出码 2 零写；不冲突时 buildShotContract 完整保留全部禁止项
+    {
+      const caseRoot = join(tmp.root, 'review-r1-never-id-conflict');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      // board S01 never 有 2 条（位置 1、2），old-A 排到位置 3（shot.S01.never.3），与 old-B 显式 id 冲突
+      sDoc.shots[0].never = ['old-A', { id: 'shot.S01.never.3', kind: 'never', text: 'old-B' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+        assert.equal(r.status, 2, `never id conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /shot\.S01\.never\.3/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+      }
+
+      // 换成不冲突的显式 id 后，正式运行成功且 buildShotContract 保留 old-A 与 old-B
+      sDoc.shots[0].never = ['old-A', { id: 'shot.S01.never.custom', kind: 'never', text: 'old-B' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const rOk = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'], tmp.env);
+      assert.equal(rOk.status, 0, rOk.stderr + rOk.stdout);
+      const contract = buildShotContract(fx.filmDir, 'S01');
+      const neverTexts = contract.items.filter((item) => item.id.startsWith('shot.S01.never')).map((item) => item.text);
+      assert.deepEqual(neverTexts, ['穿蓝外套', '画面过曝', 'old-A', 'old-B']);
+    }
+
+    // 审查二轮回归：跨来源验片项 ID 冲突（hands.count 含分镜缺 never 路径、must_keep 扩展撞旧 never 对象 ID）均双模式退出码 2 零写
+    {
+      // 1) hands_visible: false -> true 与旧 never.id="hands.count" 冲突（含分镜提供 never 与分镜缺 never 两种路径）
+      for (const omitBoardNever of [false, true]) {
+        const caseRoot = join(tmp.root, `review-r2-hands-conflict-${omitBoardNever ? 'missing' : 'present'}`);
+        mkdirSync(caseRoot, { recursive: true });
+        const fx = buildRealisticContractRebaseFixture(caseRoot);
+        const shotsPath = join(fx.filmDir, 'shots.json');
+        const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+        sDoc.shots[0].hands_visible = false;
+        sDoc.shots[0].never = [{ id: 'hands.count', kind: 'never', text: '不得出现手持锐器' }];
+        writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+        if (omitBoardNever) {
+          const appPath = join(fx.boardDir, 'approved.json');
+          const appDoc = JSON.parse(readFileSync(appPath, 'utf8'));
+          delete appDoc.script.data.shots[0].direction.never;
+          writeFileSync(appPath, `${JSON.stringify(appDoc, null, 2)}\n`, 'utf8');
+        }
+        const before = snapshotDirHashes(fx.filmDir);
+        for (const extra of [['--dry-run'], []]) {
+          const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+          assert.equal(r.status, 2, `hands.count conflict (${omitBoardNever}/${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+          assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+          assert.match(r.stderr, /S01/);
+          assert.match(r.stderr, /hands\.count/);
+          assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+        }
+      }
+
+      // 2) must_keep 从 1 条扩为 2 条时撞旧 never 对象 ID "shot.S01.must.2"
+      const caseRoot = join(tmp.root, 'review-r2-must-conflict');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[0].must_keep = ['旧单条必保'];
+      sDoc.shots[0].never = [{ id: 'shot.S01.must.2', kind: 'never', text: '不得遮挡红围巾' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+        assert.equal(r.status, 2, `must.2 conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /shot\.S01\.must\.2/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+      }
+    }
+
+    // 审查三轮回归 #1：无片内 bible.json 时按 contract.mjs 顺序回退读取系列设定卡，新增 hands_visible 撞系列 never 的 hands.count 时双模式退出码 2 零写且不动系列设定卡
+    {
+      const caseRoot = join(tmp.root, 'review-r3-series-bible-conflict');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      unlinkSync(join(fx.filmDir, 'bible.json'));
+      const filmPath = join(fx.filmDir, 'film.json');
+      const filmDoc = JSON.parse(readFileSync(filmPath, 'utf8'));
+      filmDoc.series = 'synth-r3-series';
+      writeFileSync(filmPath, `${JSON.stringify(filmDoc, null, 2)}\n`, 'utf8');
+      // 重新迁入让 legacy-migration.json 绑定更新后的 film.json
+      unlinkSync(join(fx.filmDir, LEGACY_MIGRATION_MARKER));
+      adoptProject({ projectDir: fx.filmDir, legacyMigrate: true });
+
+      const libDir = join(caseRoot, 'video-library');
+      const seriesDir = join(libDir, 'data', 'series', 'synth-r3-series');
+      mkdirSync(seriesDir, { recursive: true });
+      const seriesBiblePath = join(seriesDir, 'bible.json');
+      writeFileSync(
+        seriesBiblePath,
+        `${JSON.stringify({ schema: 1, never: [{ id: 'hands.count', kind: 'never', text: '不得出现手持锐器' }] }, null, 2)}\n`,
+        'utf8',
+      );
+      const seriesEnv = { ...tmp.env, VIDEO_STUDIO_LIB_DIR: libDir };
+      const beforeFilm = snapshotDirHashes(fx.filmDir);
+      const beforeSeriesSha = sha256File(seriesBiblePath);
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], seriesEnv);
+        assert.equal(r.status, 2, `series bible hands.count conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /hands\.count/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeFilm);
+        assert.equal(sha256File(seriesBiblePath), beforeSeriesSha);
+      }
+    }
+
+    // 审查三轮回归 #2：旧 never 已有同号冗余项，分镜前置两条后改为覆盖另一条规则（old-A）时双模式退出码 2 零写
+    {
+      const caseRoot = join(tmp.root, 'review-r3-shifted-same-id');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[0].never = ['old-A', 'old-B', 'old-C', { id: 'shot.S01.never.3', kind: 'never', text: 'old-C' }];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const before = snapshotDirHashes(fx.filmDir);
+      for (const extra of [['--dry-run'], []]) {
+        const r = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, ...extra], tmp.env);
+        assert.equal(r.status, 2, `shifted same-id conflict (${extra.join(' ')}) 期望退出码 2: ${r.stderr}`);
+        assert.match(r.stderr, /SHOT_CONTRACT_ID_CONFLICT/);
+        assert.match(r.stderr, /S01/);
+        assert.match(r.stderr, /shot\.S01\.never\.3/);
+        assert.deepEqual(snapshotDirHashes(fx.filmDir), before);
+      }
+    }
+
+    // 审查四轮回归：旧 shots.json 含 null 道具占位时，合法分镜 props 在 dry-run 与正式运行均可正常覆盖不抛错
+    {
+      const caseRoot = join(tmp.root, 'review-r4-null-old-props');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[0].props = [null, '旧道具'];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const beforeDry = snapshotDirHashes(fx.filmDir);
+
+      const rDry = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--dry-run', '--json'], tmp.env);
+      assert.equal(rDry.status, 0, rDry.stderr + rDry.stdout);
+      assert.deepEqual(snapshotDirHashes(fx.filmDir), beforeDry);
+
+      const rRun = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'], tmp.env);
+      assert.equal(rRun.status, 0, rRun.stderr + rRun.stdout);
+      assert.deepEqual(readShots(fx.filmDir)[0].props, ['红围巾', '铜钥匙']);
+    }
+
+    // 审查首轮回归 #2：旧 never 中分镜没有的重复条目按原顺序与次数逐项保留
+    {
+      const caseRoot = join(tmp.root, 'review-r1-never-dup-old');
+      mkdirSync(caseRoot, { recursive: true });
+      const fx = buildRealisticContractRebaseFixture(caseRoot);
+      const shotsPath = join(fx.filmDir, 'shots.json');
+      const sDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+      sDoc.shots[1].never = ['a', 'b', 'a'];
+      writeFileSync(shotsPath, `${JSON.stringify(sDoc, null, 2)}\n`, 'utf8');
+      const rOk = runVs(['adopt', 'rebase', '--project', fx.filmDir, '--board', fx.boardDir, '--json'], tmp.env);
+      assert.equal(rOk.status, 0, rOk.stderr + rOk.stdout);
+      const afterShots = readShots(fx.filmDir);
+      assert.deepEqual(afterShots[1].never, ['穿帮话筒', 'a', 'b', 'a']);
     }
   } finally {
     tmp.cleanup();
