@@ -18,12 +18,15 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import {
   findShot,
+  LEGACY_MIGRATION_MARKER,
+  readLegacyMigration,
   readFilm,
   readJsonFile,
   readShots,
   sha256Buffer,
   sha256Json,
 } from './film.mjs';
+import { openingCharacters } from './approvals.mjs';
 import { EXIT_CODES, VsError, resolveSeriesBiblePath } from './paths.mjs';
 
 export function loadBible(filmDir, film, { biblePath, env = process.env, configPath, requireBible = false } = {}) {
@@ -1027,6 +1030,36 @@ function addShotIntentItems(shot, itemMap, { strictIntentIds = false } = {}) {
   return added;
 }
 
+// 补登图供验片对照，不能使已有渲染、验片和返修记录失效。只替换用于生成
+// 契约条目的 refs；角色文字、设定卡和镜头仍读取当前内容，出包仍使用完整登记。
+function contractFilm(dir, film, opts) {
+  if (!Array.isArray(film.characters) || !film.characters.some(c => c.refs?.length)) return film;
+  const path = join(dir, LEGACY_MIGRATION_MARKER);
+  const marker = lstatSync(path, {throwIfNoEntry:false});
+  let initial;
+  if (marker) {
+    // 演练副本会写入模拟角色。没有补登修订时不引入新的整片指纹依赖。
+    if (!marker.isFile() || marker.nlink !== 1) return film;
+    const { revisions } = readJsonFile(path, LEGACY_MIGRATION_MARKER);
+    if (!Array.isArray(revisions) || !revisions.some(rev => rev?.type === 'character-refs')) return film;
+    const migration = readLegacyMigration(dir, {film, required:true});
+    initial = migration.revisions.find(rev => rev.type === 'character-refs').previous_film.characters;
+  } else {
+    initial = openingCharacters(dir, opts);
+  }
+  if (!Array.isArray(initial)) return film;
+  const byId = new Map(initial.map(c => [c.id, c]));
+  const characters = film.characters.map(c => {
+    const original = c.id && byId.get(c.id);
+    const refs = original?.refs ?? [];
+    // 只忽略末尾补登。删除、改写或重排原图仍需反映在契约中。
+    if (!original || !Array.isArray(c.refs) || !Array.isArray(refs) || c.refs.length <= refs.length ||
+        sha256Json(c.refs.slice(0,refs.length)) !== sha256Json(refs)) return c;
+    return {...c, refs};
+  });
+  return {...film, characters};
+}
+
 export function buildShotContract(filmDir, shotId, opts = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
@@ -1038,7 +1071,7 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
   const itemMap = new Map();
 
   // 1–2. 角色设定条目（设定卡 + 片子级铁律）
-  const ironRules = addCharacterSettingItems(film, bible, itemMap);
+  const ironRules = addCharacterSettingItems(contractFilm(dir, film, opts), bible, itemMap);
 
   // 3. Shot-level rules & derived detectors
   const shotItems = new Map();
