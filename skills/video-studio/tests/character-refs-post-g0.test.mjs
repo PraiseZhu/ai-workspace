@@ -1,3 +1,4 @@
+import { hasFfmpegTools } from './fixtures/qc/make-fixtures.mjs';
 import { setupVisionEnv } from './fixtures/vision/make-vision.mjs';
 import test from 'node:test';
 import { createImage, writePng } from '../scripts/lib/qc-vision.mjs';
@@ -246,7 +247,7 @@ for (const prior of [false,true]) {
   });
 }
 
-test('SC4 补登不改变含角色或无关镜头的契约，旧渲染仍可预览，验片包使用新图', t => {
+test('SC4 补登不改变含角色或无关镜头的契约，旧渲染仍匹配，验片包使用新图', t => {
   const {dir,file,options,ok,request,sign,id,add,shot,boardDir} = setup(t,true);
   const shots = read(file('shots.json')).shots;
   const character = read(file('film.json')).characters.find(c => c.id === id);
@@ -255,21 +256,33 @@ test('SC4 补登不改变含角色或无关镜头的契约，旧渲染仍可预�
   assert.ok(unrelated);
   const render = readOrders(dir).findLast(row => row.shot === 'S35' && row.step === 'render');
   const spec = shots.find(s => s.id === 'S35');
-  appendRenderRecord(dir, {
+  const recorded = appendRenderRecord(dir, {
     shot:spec.id, version:spec.version, files:[render.files[0].path], frameCount:render.frame_count,
     sceneSha256:sceneSourceSha256(file('shots/S35/scene')).sha256, chromeVersion:'1', threeVersion:'1',
   });
   const preview = () => ok('assemble','--board',boardDir,'--segment','14','--min-free-bytes','1');
   const hashes = () => [shot,unrelated,spec].map(s => buildShotContract(dir,s.id,options).contract_sha256);
   const before = hashes();
-  preview();
+  // 无媒体工具的 CI 仍核对原有渲染记录和实际契约，不把缺少解码器当成预览成功。
+  const canPreview = process.env.GITHUB_ACTIONS !== 'true' || hasFfmpegTools();
+  const checkRender = () => {
+    const current = readOrders(dir).findLast(row => row.shot === spec.id && row.step === 'render');
+    assert.deepEqual(current,recorded);
+    assert.equal(current.contract_sha256,buildShotContract(dir,spec.id).contract_sha256);
+    assert.equal(current.files[0].sha256,sha256File(file(render.files[0].path)));
+    if (canPreview) {
+      preview();
+      const card = readOrders(dir).findLast(row => row.type === 'preview');
+      assert.equal(card.renders[0].sha256,current.files[0].sha256);
+    }
+  };
+  t.diagnostic(canPreview ? '实跑补登前后分段预览' : 'CI 缺少媒体工具，仅核对渲染记录、契约与验片包，未合成预览');
+  checkRender();
   assert.equal(add().status,0);
   assert.deepEqual(hashes(),before);
   sign(request('g0','--video-model','minimax-h3'));
   assert.deepEqual(hashes(),before);
-  preview();
-  const card = readOrders(dir).findLast(row => row.type === 'preview');
-  assert.equal(card.renders[0].sha256,sha256File(file(render.files[0].path)));
+  checkRender();
   writePng(file('sample.png'),createImage(160,90,184));
   const pack = ok('qc','pack','--shot',shot.id,'--attempt','1','--kind','keyframe',
     '--endpoint','first','--image',file('sample.png'),'--no-program','夹具');
