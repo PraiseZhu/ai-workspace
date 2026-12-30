@@ -7,8 +7,17 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { hasExactMivoRule, imageReceiptSteps, sha256File, toPosixRel } from './film.mjs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import {
+  egressRules,
+  hasExactMivoRule,
+  hasExactServiceRule,
+  imageReceiptSteps,
+  readFilm,
+  sha256File,
+  sha256Json,
+  toPosixRel,
+} from './film.mjs';
 import { VALID_GATES, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
@@ -1424,6 +1433,164 @@ function openingCoversCharacter(payload, path) {
   return SHA256_RE.test(fingerprint) && hasExactMivoRule(production.egress, path);
 }
 
+const FINAL_DIR_RE = /^final-[A-Za-z0-9._-]+$/;
+const PASS_DECISIONS = new Set(['pass', 'approve', 'approved']);
+const PASS_STATUSES = new Set([
+  'approved', 'confirmed', 'accepted', 'pass', 'passed', 'final', 'finalized', '已定稿', '已确认', '通过',
+]);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isRejectedRecord(record) {
+  if (!isPlainObject(record)) return false;
+  if (Object.hasOwn(record, 'approved') && record.approved !== true) return true;
+  if (Object.hasOwn(record, 'confirmed') && record.confirmed !== true) return true;
+  if (record.rejected === true || record.denied === true || record.revoked === true) return true;
+  if (record.decision !== undefined && !PASS_DECISIONS.has(String(record.decision).trim().toLowerCase())) return true;
+  if (record.status !== undefined && !PASS_STATUSES.has(String(record.status).trim().toLowerCase())) return true;
+  return false;
+}
+
+function hasSymlinkSegment(dir, relPath) {
+  const parts = String(relPath ?? '').split('/').filter(Boolean);
+  if (!parts.length || parts.some(p => p === '.' || p === '..')) return true;
+  let cur = resolve(dir);
+  for (const part of parts) {
+    cur = join(cur, part);
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+function hasCharacterRef(characters, path, sha) {
+  if (!Array.isArray(characters)) return false;
+  const expected = String(sha ?? '').toLowerCase();
+  if (!SHA256_RE.test(expected)) return false;
+  return characters.some(character =>
+    Array.isArray(character?.refs) && character.refs.some(ref =>
+      isPlainObject(ref) && ref.file === path &&
+      typeof ref.sha256 === 'string' && ref.sha256.toLowerCase() === expected));
+}
+
+function isCastFinalManifest(dir, path, fileSha) {
+  if (hasSymlinkSegment(dir, path)) return false;
+  const abs = resolve(dir, path);
+  const absStat = lstatSync(abs, { throwIfNoEntry: false });
+  if (!absStat || absStat.isSymbolicLink() || !absStat.isFile()) return false;
+  let dirReal;
+  let absReal;
+  try {
+    dirReal = realpathSync(dir);
+    absReal = realpathSync(abs);
+  } catch {
+    return false;
+  }
+  if (!isInsideDir(dirReal, absReal)) return false;
+  const castDir = dirname(abs);
+  const finalDirName = basename(castDir);
+  const fileName = basename(abs);
+  if (!FINAL_DIR_RE.test(finalDirName)) return false;
+  const manifestPath = join(castDir, 'manifest.json');
+  const manifestStat = lstatSync(manifestPath, { throwIfNoEntry: false });
+  if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) return false;
+  let manifestReal;
+  let castDirReal;
+  try {
+    manifestReal = realpathSync(manifestPath);
+    castDirReal = realpathSync(castDir);
+  } catch {
+    return false;
+  }
+  if (!isInsideDir(dirReal, manifestReal)) return false;
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(manifest) || isRejectedRecord(manifest)) return false;
+  if (isRejectedRecord(manifest.confirmation) || isRejectedRecord(manifest.approval)) return false;
+  if (manifest.kind !== '角色' || manifest.phase !== '已定稿' || manifest.final !== finalDirName) return false;
+  if (!isPlainObject(manifest.acceptance) || isRejectedRecord(manifest.acceptance)) return false;
+  const reply = manifest.acceptance.reply;
+  if (typeof reply !== 'string' || !reply.trim()) return false;
+  const acceptSha = manifest.acceptance.sha;
+  if (typeof acceptSha !== 'string' || !SHA256_RE.test(acceptSha)) return false;
+  if (manifest.preview !== undefined) {
+    if (!isPlainObject(manifest.preview) || isRejectedRecord(manifest.preview)) return false;
+    const previewFile = manifest.preview.file;
+    const previewSha = manifest.preview.sha;
+    if (
+      typeof previewFile !== 'string' ||
+      previewFile.trim() !== previewFile ||
+      basename(previewFile) !== previewFile ||
+      previewFile === '.' ||
+      previewFile === '..' ||
+      typeof previewSha !== 'string' ||
+      !SHA256_RE.test(previewSha) ||
+      previewSha.toLowerCase() !== acceptSha.toLowerCase()
+    ) return false;
+    const previewPath = join(castDir, previewFile);
+    const previewStat = lstatSync(previewPath, { throwIfNoEntry: false });
+    if (!previewStat || previewStat.isSymbolicLink() || !previewStat.isFile()) return false;
+    try {
+      if (!isInsideDir(castDirReal, realpathSync(previewPath))) return false;
+      if (sha256File(previewPath) !== previewSha.toLowerCase()) return false;
+    } catch {
+      return false;
+    }
+  } else if (acceptSha.toLowerCase() !== fileSha) {
+    return false;
+  }
+  if (!Array.isArray(manifest.images)) return false;
+  return manifest.images.some(img => {
+    if (!isPlainObject(img) || isRejectedRecord(img) || img.file !== fileName) return false;
+    if (img.sha !== undefined && img.sha256 !== undefined &&
+        String(img.sha).toLowerCase() !== String(img.sha256).toLowerCase()) return false;
+    const declared = typeof img.sha === 'string' ? img.sha : typeof img.sha256 === 'string' ? img.sha256 : null;
+    return Boolean(declared && SHA256_RE.test(declared) && declared.toLowerCase() === fileSha);
+  });
+}
+
+// 仅限 egress check：已登记为角色参考图的定角色 final 原件，须同时满足开拍覆盖、定稿 manifest 与逐字精确已签外传。
+function isApprovedCastFinalRef(dir, path, sha, options) {
+  if (options.exactEgressRule !== true) return false;
+  const service = typeof options.service === 'string' ? options.service.trim().toLowerCase() : '';
+  if (!service || /(^|\/)refs\/photos(\/|$)/i.test(path)) return false;
+  const fileSha = String(sha ?? '').toLowerCase();
+  if (!SHA256_RE.test(fileSha)) return false;
+  let film;
+  try {
+    film = readFilm(dir);
+  } catch (error) {
+    if (!(error instanceof VsError)) throw error;
+    return false;
+  }
+  if (!hasExactServiceRule(film, path, service)) return false;
+  if (!hasCharacterRef(film.characters, path, fileSha)) return false;
+  if (!isCastFinalManifest(dir, path, fileSha)) return false;
+  try {
+    const g0 = verifyGate(dir, 'g0', options);
+    const g0CoversRef = g0.payload.production
+      ? hasCharacterRef(g0.payload.production.characters, path, fileSha)
+      : Boolean(g0.payload.files?.some(f => f?.path === 'film.json' && f.sha256 === sha256File(join(dir, 'film.json'))));
+    if (!g0CoversRef) return false;
+    const egress = verifyGate(dir, 'egress', options);
+    const expectedEgress = sha256Json(egressRules(film));
+    return egress.payload.egress_sha256 === expectedEgress ||
+      (egress.payload.egress_sha256 === undefined && (
+        Boolean(g0.payload.production && sha256Json(g0.payload.production.egress) === expectedEgress) ||
+        Boolean(egress.payload.files?.some(f => f?.path === 'film.json' && f.sha256 === sha256File(join(dir, 'film.json'))))
+      ));
+  } catch (error) {
+    if (!(error instanceof VsError)) throw error;
+    return false;
+  }
+}
+
 export function checkReviewCopy(dir, path, options = {}, sha) {
   const abs = resolve(dir, path);
   const stat = statSync(abs, { throwIfNoEntry: false });
@@ -1449,6 +1616,7 @@ export function checkReviewCopy(dir, path, options = {}, sha) {
       }
     }
   }
+  if (isApprovedCastFinalRef(dir, path, sha, options)) return;
   throw new VsError(EXIT_CODES.RULE_REJECTED, 'REVIEW_COPY_FORBIDDEN',
     '素材与审阅文件内容相同：' + toPosixRel(dir, match));
 }

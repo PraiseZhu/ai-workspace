@@ -4796,11 +4796,16 @@ function exactPath(path) {
     !path.split('/').some(part => !part || part === '.' || part === '..');
 }
 
-export function hasExactMivoRule(film, path) {
+export function hasExactServiceRule(film, path, service) {
+  const svc = String(service ?? '').trim().toLowerCase();
   const rules = film?.egress_allowlist;
-  return exactPath(path) && Array.isArray(rules) && rules.some(rule =>
+  return Boolean(svc) && exactPath(path) && Array.isArray(rules) && rules.some(rule =>
     rule?.pattern === path && Array.isArray(rule.services) &&
-    rule.services.some(service => String(service).trim().toLowerCase() === 'mivo'));
+    rule.services.some(item => String(item).trim().toLowerCase() === svc));
+}
+
+export function hasExactMivoRule(film, path) {
+  return hasExactServiceRule(film, path, 'mivo');
 }
 
 function validAddition(rule) {
@@ -5133,7 +5138,10 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
 
   const exactMivoCharacter = svc === 'mivo' && /^characters\//i.test(normAsset) &&
     hasExactMivoRule(film, normAsset);
-  checkReviewCopy(filmDir, normAsset, { env, configPath, pubPath, exactMivoCharacter });
+  const exactEgressRule = hasExactServiceRule(film, normAsset, svc);
+  checkReviewCopy(filmDir, normAsset, {
+    env, configPath, pubPath, exactMivoCharacter, service: svc, exactEgressRule,
+  });
 
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
