@@ -4370,7 +4370,11 @@ test('#997 答复后不再叫醒，新的卡住独立计满 30 分钟', () => {
   assert.equal(wakes('01:40').length, 1);
   send('ask_lead', '01:05', { resolves: first.id, note: '跑对照测试' });
   assert.deepEqual(wakes('01:40'), []);
-  const next = send('blocked', '01:50', { note: '对照组失败' });
+  const next = send('blocked', '01:50', { note: '测试超时' });
+  assert.notEqual(next.id, first.id);
+  const retry = send('blocked', '01:51', { note: '测试超时' });
+  assert.equal(retry.id, next.id);
+  assert.equal(retry.duplicate, true);
   assert.deepEqual(wakes('02:19'), []);
   assert.equal(wakes('02:20').length, 1);
   send('ask_lead', '01:50', { resolves: next.id, note: '改用备用样本' });

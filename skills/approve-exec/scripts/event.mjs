@@ -259,7 +259,12 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
     ? events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review' && e.head === head) : null;
   // 签收和重试沿用复判记录里的仓名写法，换大小写重放得到同一 id，读端也按同一 ref 归档。
   if (decision) ref = decision.ref;
-  const id = toEventId({ type, ref, head, ...waiting, session: wireSession, note: text, resolves, doneHead, pr });
+  let id = toEventId({ type, ref, head, ...waiting, session: wireSession, note: text, resolves, doneHead, pr });
+  if (type === 'blocked') {
+    // 同一说明在答复后才算新一轮。重试沿用当前轮的编号，不重置提醒时间。
+    const answered = new Set(events.filter(e => e.ref === ref && e.type === 'ask_lead' && e.resolves).map(e => e.resolves));
+    while (answered.delete(id)) id = sha256('blocked:after:' + id).slice(0, 16);
+  }
   let completion;
   if (type === 'upstream_retry' || type === 'upstream_ack') {
     const delivery = reviewDelivery(events, decision);
