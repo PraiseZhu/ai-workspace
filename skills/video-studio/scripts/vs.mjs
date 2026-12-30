@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { recordPause } from './lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from './lib/paths.mjs';
+import { runRehearseCli } from './lib/rehearse.mjs';
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const COMMANDS_DIR = join(SCRIPTS_DIR, 'commands');
@@ -27,10 +28,13 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
   const wantJson = argv.includes('--json');
 
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
-    const list = ['pause', 'resume'].map(name => ({
-      name, summary: (name === 'pause' ? '暂停' : '恢复') + ' --film 片子目录 --by 记录人 --quote 用户原话'
-        + (name === 'resume' ? ' [--scope preproduction 只恢复开拍前静态出图]' : ''),
-    }));
+    const list = [
+      ...['pause', 'resume'].map(name => ({
+        name, summary: (name === 'pause' ? '暂停' : '恢复') + ' --film 片子目录 --by 记录人 --quote 用户原话'
+          + (name === 'resume' ? ' [--scope preproduction 只恢复开拍前静态出图]' : ''),
+      })),
+      { name: 'rehearse', summary: '开拍前制作段演练与核对：rehearse run|verify --film <片子目录> [--segment <段号>]' },
+    ];
     for (const [name, filePath] of commands.entries()) {
       let summary = '';
       try {
@@ -57,7 +61,8 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
   const [cmdName, ...rest] = argv;
   const cmdFile = commands.get(cmdName);
   const control = ['pause', 'resume'].includes(cmdName);
-  if (!cmdFile && !control) {
+  const isRehearse = cmdName === 'rehearse';
+  if (!cmdFile && !control && !isRehearse) {
     const msg = `未知子命令：${cmdName}（可用：${Array.from(commands.keys()).join(', ')}）`;
     if (wantJson) {
       process.stdout.write(`${JSON.stringify({ ok: false, code: 'UNKNOWN_COMMAND', message: msg })}\n`);
@@ -68,6 +73,9 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
   }
 
   try {
+    if (isRehearse) {
+      return runRehearseCli(rest, { json: wantJson, env: process.env });
+    }
     if (control) {
       const { flags } = parseCliArgs(rest, { booleanFlags: ['json'] });
       const result = recordPause(flags.film, cmdName, flags);
