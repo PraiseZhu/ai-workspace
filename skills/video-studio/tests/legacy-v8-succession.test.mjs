@@ -331,7 +331,7 @@ test('SC2 首条输入与签批不同，即使后续修订连续也拒绝', t =>
 test('SC3 新 g0 后不再允许申请中间关卡', t => {
   const fx = rebase(t);
   open(fx);
-  for (const gate of ['egress', 'scope', 'budget', 'g1', 'shotmodel']) {
+  for (const gate of ['scope', 'budget', 'g1', 'shotmodel']) {
     const result = runStep(fx, 'vs', ['gate', 'request', '--film', fx.filmDir,
       '--gate', gate, '--file', asset, '--images', '1', '--json']);
     check(result, 2);

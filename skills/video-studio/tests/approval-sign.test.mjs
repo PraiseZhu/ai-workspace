@@ -704,7 +704,7 @@ test('#478 开拍后只签成片，旧签字共存，主控留证，无上限仍
     assert.deepEqual(req.request.fallback_models, ['seedance-2.5']);
     ok(signing.runVs(['gate', 'sign', '--request', req.request_path, '--decision', 'pass', '--words', '同意开拍', '--json'], signing.envSign));
     for (const gate of ['g0', 'g1']) ok(run('gate', 'verify', '--gate', gate));
-    for (const gate of ['g1', 'g2', 'budget', 'scope', 'shotmodel', 'egress'])
+    for (const gate of ['g1', 'g2', 'budget', 'scope', 'shotmodel'])
       assert.match(run('gate', 'request', '--gate', gate, '--pack', packDir).stdout, /LEAD_DECISION/);
     for (const decision of ['shotmodel', 'repair', 'image', 'scope']) {
       const row = ok(run('scope', '--decision', decision, '--actor', 'lead', '--basis', '按已定分镜'));

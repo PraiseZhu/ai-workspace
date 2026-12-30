@@ -1,5 +1,6 @@
 import { checkStanding, STANDING_CATEGORIES } from './standing.mjs';
 import { createRequire } from 'node:module';
+import { readFilmSuite, channelAllowedByKit } from './standing.mjs';
 import { checkReceipt } from './remote-receipts.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -22,7 +23,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
 import { readOrders, checkReviewCopy } from './audit.mjs';
-import { hasProduction, verifyGate } from './approvals.mjs';
+import { assertEgressBaseline, hasProduction, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError, checkedFile, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
 import { withStorageReservationSync } from './storage-preflight.mjs';
 
@@ -834,7 +835,17 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
           `迁入标记第 ${i + 1} 条修订缺少有效时间（at）`,
         );
       }
-      if (rev.type === 'shot-version') {
+      if (rev.type === 'egress-allowlist') {
+        const only = (obj, key, value) => isPlainObject(obj) && Object.keys(obj).length === 1 && obj[key] === value;
+        const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+        if (fromSha === toSha || !hash(rev.from_egress_sha256) || !hash(rev.to_egress_sha256) ||
+            rev.from_egress_sha256 === rev.to_egress_sha256 ||
+            !only(rev.previous_files, 'film_sha256', fromSha) || !only(rev.updated_files, 'film_sha256', toSha) ||
+            !hash(rev.sources?.egress_request_sha256) || !only(rev.sources, 'egress_request_sha256', rev.sources.egress_request_sha256) ||
+            !validAddition(rev.rule) || ('insert_before' in rev && !nonemptyText(rev.insert_before))) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_REVISION_CHAIN', '外传修订的文件、规则或依据无效');
+        }
+      } else if (rev.type === 'shot-version') {
         const onlyShots = files => isPlainObject(files) && Object.keys(files).length === 3 &&
           files.film_sha256 === null && files.bible_sha256 === null &&
           typeof files.shots_sha256 === 'string' && SHA256_HEX_RE.test(files.shots_sha256);
@@ -4747,8 +4758,113 @@ export function egressRules(film) {
   return { egress_allowlist: film.egress_allowlist ?? [] };
 }
 
-export function computeScope(filmDir) {
-  const film = readFilm(filmDir);
+const nonemptyText = value => typeof value === 'string' && !!value.trim();
+const serializeFilm = film => JSON.stringify(film, null, 2) + '\n';
+
+function exactPath(path) {
+  return nonemptyText(path) && path.trim() === path && !/[:\\*?\[\x00-\x1f]/.test(path) &&
+    !path.split('/').some(part => !part || part === '.' || part === '..');
+}
+
+function validAddition(rule) {
+  const { pattern, services, requires_gate: gate } = rule ?? {};
+  return isPlainObject(rule) && Object.keys(rule).every(k => ['pattern', 'services', 'requires_gate'].includes(k)) &&
+    exactPath(pattern) && !/(^|\/)refs\/photos(\/|$)|^(delivery|approvals)(\/|$)|^edit\/(delivery|master)|^(film|legacy-migration)\.json$/i.test(pattern) &&
+    Array.isArray(services) && services.length && new Set(services).size === services.length &&
+    services.every(s => ['mj-web', 'mivo'].includes(s)) &&
+    (gate === undefined || ['g0','g1','g2','g3','egress','scope','budget','shotmodel'].includes(gate)) &&
+    (!services.includes('mj-web') || gate === 'egress');
+}
+
+function requireAddition(ok, message) {
+  if (!ok) throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EGRESS_ADDITION', message);
+}
+
+function additionFile(dir, path) {
+  requireAddition(exactPath(path), '请提供片内精确相对路径');
+  let current = dir;
+  for (const part of path.split('/')) {
+    current = join(current, part);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    requireAddition(stat && !stat.isSymbolicLink(), '路径不存在或含软链');
+  }
+  assertRegularFile(current, path, EXIT_CODES.RULE_REJECTED);
+  return current;
+}
+
+export function insertEgressRule(dir, film, rule, before) {
+  const list = film.egress_allowlist;
+  requireAddition(validAddition(rule) && Array.isArray(list), '外传路径、服务或关卡不合法');
+  additionFile(dir, rule.pattern);
+  requireAddition(!list.some(r => r.pattern === rule.pattern), '已存在同路径规则');
+  if (rule.services.includes('mj-web') && !list.some(r => Array.isArray(r.services) && r.services.includes('mj-web'))) {
+    const suite = readFilmSuite(dir);
+    requireAddition(suite.ok && channelAllowedByKit('mj-web', suite.kit), '画风套装未授权 mj-web');
+  }
+  const index = before === undefined ? list.length : list.findIndex(r => r.pattern === before);
+  requireAddition(index >= 0, '找不到插入位置');
+  return { ...film, egress_allowlist: [...list.slice(0, index), rule, ...list.slice(index)] };
+}
+
+export function addEgressAllowlistRule({ filmDir, pattern, services, requiresGate, insertBefore, request, reason, dryRun = false, env, configPath, pubPath }) {
+  const dir = resolve(filmDir);
+  const lock = join(dir, '.roll-ledger.lock');
+  requireAddition(nonemptyText(reason) && nonemptyText(services) && lstatSync(dir, {throwIfNoEntry:false})?.isDirectory(),
+    '需要有效片子目录、服务和增补原因');
+  const normalized = [...new Set(services.split(',').map(x => x.trim().toLowerCase()))];
+  const gate = requiresGate ?? (normalized.includes('mj-web') ? 'egress' : undefined);
+  const rule = { pattern, services: normalized, ...(gate !== undefined ? { requires_gate: gate } : {}) };
+  const filmPath = additionFile(dir, 'film.json');
+  const markerPath = join(dir, LEGACY_MIGRATION_MARKER);
+  const migrated = !!lstatSync(markerPath, {throwIfNoEntry:false});
+  if (migrated) readLegacyMigration(dir, {required:true});
+  requireAddition(!migrated || nonemptyText(request), '迁入片须提供 --request');
+  const source = request === undefined ? null : sha256File(additionFile(dir, request));
+  const original = readFileSync(filmPath, 'utf8');
+  const film = JSON.parse(original);
+  const updated = insertEgressRule(dir, film, rule, insertBefore);
+  if (!migrated) assertEgressBaseline(dir, { env, configPath, pubPath });
+  const next = serializeFilm(updated);
+  const fingerprints = (doc, raw) => ({
+    film_sha256: sha256Buffer(Buffer.from(raw)), egress_sha256: sha256Json(egressRules(doc)),
+    scope_sha256: computeScope(dir, doc).scope_sha256,
+  });
+  const before = fingerprints(film, original);
+  const after = fingerprints(updated, next);
+  const revision = {
+    type: 'egress-allowlist', from_film_sha256: before.film_sha256, to_film_sha256: after.film_sha256,
+    from_egress_sha256: before.egress_sha256, to_egress_sha256: after.egress_sha256,
+    previous_files: { film_sha256: before.film_sha256 }, updated_files: { film_sha256: after.film_sha256 },
+    rule, ...(insertBefore !== undefined ? { insert_before: insertBefore } : {}),
+    reason: reason.trim(), at: new Date().toISOString(), ...(source ? {sources:{egress_request_sha256:source}} : {}),
+  };
+  const result = { ok:true, dry_run:dryRun, before, after, revision };
+  if (dryRun) return result;
+  const writes = [{ rel:'film.json', abs:filmPath, before:original, after:next }];
+  if (migrated) {
+    const raw = readFileSync(markerPath, 'utf8');
+    const marker = JSON.parse(raw);
+    marker.revisions = [...(marker.revisions ?? []), revision];
+    writes.push({rel:LEGACY_MIGRATION_MARKER, abs:markerPath, before:raw, after:serializeFilm(marker)});
+  }
+  try { mkdirSync(lock, {mode:0o700}); } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    requireAddition(false, '片子正在修改');
+  }
+  try {
+    for (const item of writes) {
+      requireAddition(readFileSync(additionFile(dir, item.rel), 'utf8') === item.before, '材料已变，请重试');
+    }
+    requireAddition(!!readLegacyMigration(dir) === migrated, '迁入状态已变');
+    if (source) requireAddition(sha256File(additionFile(dir, request)) === source, '申请已变');
+    additionFile(dir, pattern);
+    return { ...result, ...commitRebaseWrites(writes, () => {
+      if (migrated) readLegacyMigration(dir, {required:true});
+    }) };
+  } finally { rmdirSync(lock); }
+}
+
+export function computeScope(filmDir, film = readFilm(filmDir)) {
   const shots = readShots(filmDir);
   const payload = {
     aspect: film.aspect,
