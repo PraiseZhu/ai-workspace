@@ -309,12 +309,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     for (const asset of assets) {
       if (typeof asset !== 'string' || asset !== asset.trim() || /^[a-f0-9]{64}$/i.test(asset))
         throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 素材须提供片内路径');
-      const checked = checkEgress(dir, { asset, service, env: opts.env, configPath: opts.configPath });
-      try {
-        checkedFile(dir, checked.asset);
-      } catch (err) {
-        throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', err.message);
-      }
+      checkEgress(dir, { asset, service, env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath });
     }
   }
   requireRunning(dir);
@@ -742,20 +737,26 @@ function lastFrameEvidence(dir, { lastFile, lastSkipReason }, index) {
 
 export function listOrders(filmDir, { orderId, shot, service, pending } = {}) {
   const rows = readOrders(filmDir);
+  const filterService = String(service ?? '').trim().toLowerCase();
   const receipts = new Map();
   for (const row of rows) {
-    if (row.type === 'collect' || row.source === 'collect' || row.type === 'fail')
+    // 与去重和预算一致，收取凭据优先于失败记录。
+    if (row.type === 'collect' || row.source === 'collect' ||
+        (row.type === 'fail' && !receipts.has(row.order_id))) {
       receipts.set(row.order_id, row);
+    }
   }
   const orders = [];
   for (const row of rows) {
     if (row.type !== 'order' || (orderId && row.order_id !== orderId) ||
-        (shot && row.shot !== shot) || (service && (row.service || 'mivo') !== service)) continue;
+        (shot && row.shot !== shot)) continue;
+    const rowService = String(row.service || 'mivo').trim().toLowerCase();
+    if (filterService && rowService !== filterService) continue;
     const end = receipts.get(row.order_id);
     if (pending && end) continue;
     orders.push({
       order_id: row.order_id, state: !end ? 'pending' : end.type === 'fail' ? 'failed' : 'collected',
-      service: row.service || 'mivo', shot: row.shot, version: row.version, step: row.step,
+      service: rowService, shot: row.shot, version: row.version, step: row.step,
       slot: row.slot ?? null, dedupe_key: row.dedupe_key ?? null,
       platform_order_id: end?.platform_order_id ?? row.platform_order_id ?? null, files: end?.files ?? [],
       created_at: row.created_at ?? null, collected_at: end?.collected_at ?? null, failed_at: end?.failed_at ?? null,

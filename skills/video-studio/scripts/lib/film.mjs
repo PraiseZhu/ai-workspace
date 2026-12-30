@@ -22,7 +22,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
 import { hasProduction, verifyGate } from './approvals.mjs';
-import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
+import { EXIT_CODES, SKILL_ROOT, VsError, checkedFile, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
 import { withStorageReservationSync } from './storage-preflight.mjs';
 
 export const VALID_MODES = Object.freeze(['A', 'C']);
@@ -4745,9 +4745,9 @@ export function computeScope(filmDir) {
 // 外传要求的关卡只认 BUILD 签名、验签通过的批准（和 gate verify 同一套）；
 // 文件缺失、未签名、签名不对、副本不一致或指纹变了，都按「没有批准」处理。
 // 关卡 3 另核批准范围指纹（签后改 shots.json、外传白名单等都算没批）。
-function verifyRequiredGate(filmDir, gate, { env, configPath }) {
+function verifyRequiredGate(filmDir, gate, { env, configPath, pubPath }) {
   try {
-    const res = verifyGate(filmDir, gate, { env, configPath, checkScope: gate === 'g3' });
+    const res = verifyGate(filmDir, gate, { env, configPath, pubPath, checkScope: gate === 'g3' });
     if (gate === 'g3' && res.payload.archive === 'local') {
       return { ok: false, reason: 'LOCAL_ONLY', message: '关卡 3 只批准本机归档，未批准外传' };
     }
@@ -4801,7 +4801,7 @@ export function requireMjEgress(dir, film, opts) {
   return approval;
 }
 
-export function checkEgress(filmDir, { asset, service, env = process.env, configPath } = {}) {
+export function checkEgress(filmDir, { asset, service, env = process.env, configPath, pubPath } = {}) {
   if (!asset || !String(asset).trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ASSET', 'egress check 需要提供 --asset');
   }
@@ -4821,8 +4821,16 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   const mj = svc === 'mj-web';
   if (mj && (normAsset.startsWith('../') || String(asset).includes('\\') || String(asset).split('/').includes('..')))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 仅允许片内素材');
-  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath });
-  hasProduction(filmDir, { env, configPath, strict: true });
+  // 外传检查与下单共用同一文件边界，拒绝多重链接和非普通文件。
+  if (mj) {
+    try {
+      checkedFile(filmDir, normAsset);
+    } catch (err) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', err.message);
+    }
+  }
+  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath, pubPath });
+  hasProduction(filmDir, { env, configPath, pubPath, strict: true });
   // 路径上任一段是软链都不放行：软链能把白名单外的文件（含真人照片）伪装成交付文件。
   const symlinkHop = firstSymlinkComponent(filmDir, normAsset);
   if (symlinkHop) {
@@ -4868,7 +4876,7 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;
 
   // 模板允许未发起外传批准的片子使用内置规则。已有批准时，即使规则没写 requires_gate 也要验。
-  const egress = mjApproval || verifyRequiredGate(filmDir, 'egress', { env, configPath });
+  const egress = mjApproval || verifyRequiredGate(filmDir, 'egress', { env, configPath, pubPath });
   if (!egress.ok && egress.reason !== 'APPROVAL_FILE_MISSING') {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED',
       `外传批准失效：${egress.message}`, { asset: normAsset, service: svc, reason: egress.reason });
@@ -4876,7 +4884,7 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
 
   let gateApproval = null;
   if (requiredGate) {
-    const verdict = verifyRequiredGate(filmDir, requiredGate, { env, configPath });
+    const verdict = verifyRequiredGate(filmDir, requiredGate, { env, configPath, pubPath });
     if (!verdict.ok) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
