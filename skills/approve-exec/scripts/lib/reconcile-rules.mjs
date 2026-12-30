@@ -674,9 +674,9 @@ export function reconcile(facts) {
       ...(pr?.merge_ready_label_reason ? { merge_ready_label_reason: pr.merge_ready_label_reason } : {}),
     });
     if (facts.root_closed || videoWaiting(child)) continue;
+    const requests = (child.events ?? []).filter((event) => event.type === 'ask_lead');
+    const answered = new Set(requests.filter((event) => event.resolves).map((event) => event.resolves));
     if (s.stage !== 'closed' && s.stage !== 'merged') {
-      const requests = (child.events ?? []).filter((event) => event.type === 'ask_lead');
-      const answered = new Set(requests.filter((event) => event.resolves).map((event) => event.resolves));
       for (const request of requests) {
         if (request.resolves || answered.has(request.id)) continue;
         const requestWait = minutesBetween(request.at, at);
@@ -765,7 +765,7 @@ export function reconcile(facts) {
     const lastCommit = pr?.commits.at(-1)?.at ?? null;
     if (developing || s.stage === 'in_review' || s.stage === 'accepted_draft' || s.stage === 'merge_ready') {
       const progress = lastProgressAt({ since: stageSince }, child);
-      const blockers = developing ? (child.events ?? []).filter(e => e.type === 'blocked' && ms(e.at) >= progress) : [];
+      const blockers = developing ? (child.events ?? []).filter(e => e.type === 'blocked' && !answered.has(e.id) && ms(e.at) >= progress) : [];
       const conflict = pr?.conflict_since && !(ms(lastCommit) > ms(pr.conflict_since));
       const review = developing && canRequestReview && pr?.review_since && !(ms(lastCommit) > ms(pr.review_since));
       if (blockers.length || conflict || review) {
