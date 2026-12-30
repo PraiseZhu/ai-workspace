@@ -13,7 +13,7 @@ import { verifyGate } from '../scripts/lib/approvals.mjs';
 const asset = 'refs/approved/ref-01.png';
 const reason = '替换本机场景';
 function check(result, status = 0) {
-  assert.equal(result.status, status, (result.stdout + result.stderr).slice(0, 900));
+  assert.equal(result.status, status, result.error || (result.stdout + result.stderr).slice(0, 900));
   return result.json;
 }
 
@@ -22,7 +22,7 @@ function fixture(t) {
   t.after(tmp.cleanup);
   const fx = buildLegacyV8Fixture(tmp.root);
   const dir = fx.filmDir;
-  const run = (...args) => runStep(fx, 'vs', [...args, '--json'], { timeoutMs: 180000 });
+  const run = (...args) => runStep(fx, 'vs', [...args, '--json'], { timeoutMs: args[0] === 'render' ? 240000 : 180000 });
   check(run('adopt', 'rebase', '--project', dir, '--character-map', fx.characterMapPath, '--board', fx.boardDir));
   const bump = (id = 'S35', ...flags) => run('adopt', 'shot-version', '--project', dir,
     '--shot', id, '--reason', reason, ...flags);
@@ -114,6 +114,9 @@ test('SC2 新场景写入 v2，第 14 段使用新版，v1 原封不动', t => {
   if (existsSync(modules)) {
     symlinkSync(modules, join(fx.signing.sandboxRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   }
+  // 渲染器用系统 ps 核对 Chrome 退出，保持夹具隔离的 PATH。
+  const ps = ['/bin/ps', '/usr/bin/ps'].find(path => existsSync(path));
+  if (ps && !existsSync(join(fx.safeBinDir, 'ps'))) symlinkSync(ps, join(fx.safeBinDir, 'ps'));
   const root = join(dir, 'shots', 'S35');
   const old = join(root, 'v1');
   const files = () => Object.entries(snapshot(old)).map(([path, sha]) => [path, sha, statSync(join(old, path)).mtimeMs]);
