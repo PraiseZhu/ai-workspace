@@ -18,6 +18,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import {
   findShot,
+  LEGACY_MIGRATION_MARKER,
   readLegacyMigration,
   readFilm,
   readJsonFile,
@@ -1033,10 +1034,19 @@ function addShotIntentItems(shot, itemMap, { strictIntentIds = false } = {}) {
 // 契约条目的 refs；角色文字、设定卡和镜头仍读取当前内容，出包仍使用完整登记。
 function contractFilm(dir, film, opts) {
   if (!Array.isArray(film.characters) || !film.characters.some(c => c.refs?.length)) return film;
-  const migration = readLegacyMigration(dir, {film});
-  const initial = migration
-    ? migration.revisions?.find(rev => rev.type === 'character-refs')?.previous_film.characters
-    : openingCharacters(dir, opts);
+  const path = join(dir, LEGACY_MIGRATION_MARKER);
+  const marker = lstatSync(path, {throwIfNoEntry:false});
+  let initial;
+  if (marker) {
+    // 演练副本会写入模拟角色。没有补登修订时不引入新的整片指纹依赖。
+    if (!marker.isFile() || marker.nlink !== 1) return film;
+    const { revisions } = readJsonFile(path, LEGACY_MIGRATION_MARKER);
+    if (!Array.isArray(revisions) || !revisions.some(rev => rev?.type === 'character-refs')) return film;
+    const migration = readLegacyMigration(dir, {film, required:true});
+    initial = migration.revisions.find(rev => rev.type === 'character-refs').previous_film.characters;
+  } else {
+    initial = openingCharacters(dir, opts);
+  }
   if (!Array.isArray(initial)) return film;
   const byId = new Map(initial.map(c => [c.id, c]));
   const characters = film.characters.map(c => {
