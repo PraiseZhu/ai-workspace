@@ -27,7 +27,15 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { deflateSync, inflateSync } from 'node:zlib';
 import { ASSEMBLE_CHECK_FILE } from './assemble.mjs';
 import { buildLineageIndex, readOrders, traceLineage } from './audit.mjs';
-import { buildShotContract } from './contract.mjs';
+import {
+  CHARACTER_REF_RULE,
+  buildShotContract,
+  loadBible,
+  resolveCharacterReferencesBatch,
+  resolveFilmCharacter,
+  rewriteDesignItemsForPack,
+  writeCharacterReferenceFiles,
+} from './contract.mjs';
 import {
   canonicalJson,
   findShot,
@@ -48,6 +56,7 @@ import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { resolveDefect } from './repair.mjs';
 import {
   activeItems, qualifiedRoutes, normalizeSuiteName,
+  collectExamExclusions,
   manifestItemPath,
   likenessSuiteForFilm,
   readManifest,
@@ -790,6 +799,12 @@ export function buildQuestions({
   seamFiles = [],
   extraRules = [],
   pureBlackNoCharacter = false,
+  targetCharacters = [],
+  characterReferences = [],
+  packRefFilesByCharId = null,
+  allPackRefFiles = [],
+  film = null,
+  bible = null,
 }) {
   const questions = [];
   let n = 0;
@@ -798,7 +813,10 @@ export function buildQuestions({
     questions.push({ id: `Q${String(n).padStart(2, '0')}`, ...q });
   };
   const shotRuleIds = pureBlackNoCharacter ? collectShotRuleIds(shot) : new Set();
-  for (const q of contractVisionQuestions(contract?.items || [])) {
+  const contractItems = packRefFilesByCharId
+    ? rewriteDesignItemsForPack(contract?.items || [], film, bible, packRefFilesByCharId, allPackRefFiles)
+    : (contract?.items || []);
+  for (const q of contractVisionQuestions(contractItems)) {
     if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q, shotRuleIds)) continue;
     add(q);
   }
@@ -867,6 +885,8 @@ export function buildQuestions({
     kind,
     rules: [...BASE_RULES, ...extraRules],
     defect_types: defectVocabulary(),
+    ...(targetCharacters.length ? { target_characters: targetCharacters } : {}),
+    ...(characterReferences.length ? { character_references: characterReferences } : {}),
     items: items.map((it) => ({ id: it.id, files: it.files, ...(it.page ? { page: it.page } : {}) })),
     questions,
     answer_format: {
@@ -1297,6 +1317,52 @@ export function buildQcPack({
 
   // 对照图：从考卷「有问题」的看图题里抽 1 张，插在随机位置，包里不标是哪张。
   const film = readFilm(dir);
+  const bible = loadBible(dir, film, { env, configPath })?.data || null;
+  const targetCharacters = [];
+  const resolvedFaceRefs = [];
+  if (!pureBlackNoChar && kind !== 'transition') {
+    const rawShotChars = Array.isArray(shot.characters) ? shot.characters : null;
+    if (rawShotChars && rawShotChars.length > 0) {
+      const seenCharIds = new Set();
+      for (const rawChar of rawShotChars) {
+        const resolvedChar = resolveFilmCharacter(dir, rawChar, { film, bible, env, configPath });
+        if (seenCharIds.has(resolvedChar.id)) continue;
+        seenCharIds.add(resolvedChar.id);
+        targetCharacters.push(resolvedChar);
+      }
+      if (shot.face_closeup) {
+        // 与像本人考卷使用同一组独立对照图：按同系列考卷的活跃考题剔除同源图，确保同名对照图在考卷和正式验片指向同一张图。
+        const likenessSuite = likenessSuiteForFilm(film);
+        const manifestSuite = readManifest(libDir).suites?.[likenessSuite];
+        const { excludeShas, excludeFiles } = manifestSuite
+          ? collectExamExclusions(libDir, activeItems(manifestSuite))
+          : { excludeShas: [], excludeFiles: [] };
+        const batchResolved = resolveCharacterReferencesBatch(
+          dir,
+          targetCharacters.map((c) => c.id),
+          { film, bible, env, configPath, excludeShas, excludeFiles },
+        );
+        resolvedFaceRefs.push(...batchResolved);
+        const missing = resolvedFaceRefs.filter((entry) => entry.refs.length === 0).map((entry) => entry.character);
+        if (missing.length > 0) {
+          const labels = missing.map((c) => (c.name && c.name !== c.id ? `${c.id}（${c.name}）` : c.id));
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'NO_CHARACTER_REFERENCE',
+            `脸部特写镜头 ${shot.id} 的目标角色缺少已登记参考图：${labels.join('、')}`,
+            { shot: shot.id, characters: missing },
+          );
+        }
+      }
+    } else if (shot.face_closeup && rawShotChars && rawShotChars.length === 0) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'NO_CHARACTER_REFERENCE',
+        `脸部特写镜头 ${shot.id} 未指定目标角色，缺少角色对照图`,
+        { shot: shot.id, characters: [] },
+      );
+    }
+  }
   const strict = Object.hasOwn(film, 'canary_version');
   const suite = strict ? shotSuite(shot, film, pureBlackNoChar)
     : canarySuite || (kind === 'keyframe' ? 'hands' : undefined);
@@ -1402,6 +1468,9 @@ export function buildQcPack({
             '每页 page-XX.png 按从左到右、从上到下放 6 格（slot 1–6），每格一个条目，格子上方白边印该条目的编号；条目按时间顺序排列。',
             '带 <条目>-1 到 -4 的条目另有 2×2 放大图，编号与该格相同。',
           ];
+    const writtenCharRefs = resolvedFaceRefs.length
+      ? writeCharacterReferenceFiles(stageDir, resolvedFaceRefs)
+      : null;
     const endpointFiles = kind === 'video'
       ? writeEndpointImages(stageDir, dir, contract, decodedVideo, programReport?.data, inputs[0]) : [];
     const questions = buildQuestions({
@@ -1414,8 +1483,14 @@ export function buildQcPack({
       programQuestions,
       endpointFiles,
       seamFiles: kind === 'transition' ? writeSeamImages(stageDir, dir, decodedVideo, inputs, keyItems) : [],
-      extraRules: pageRule,
+      extraRules: writtenCharRefs ? [...pageRule, CHARACTER_REF_RULE] : pageRule,
       pureBlackNoCharacter: pureBlackNoChar,
+      targetCharacters,
+      characterReferences: writtenCharRefs?.packEntries || [],
+      packRefFilesByCharId: writtenCharRefs?.byCharacterId || null,
+      allPackRefFiles: writtenCharRefs?.allFiles || [],
+      film,
+      bible,
     });
     const seamQuestions = questions.questions.filter(q => q.kind === 'record' && q.source === 'seams');
     let referenceSha = null;
@@ -1441,6 +1516,8 @@ export function buildQcPack({
       stage,
       required_routes: packModern ? ['video-qc-b'] : requiredQcRoutes(shot, stage, packPolicy),
       ...(pureBlackNoChar ? { pure_black_transition: true } : {}),
+      ...(targetCharacters.length ? { target_characters: targetCharacters } : {}),
+      ...(writtenCharRefs?.keyEntries?.length ? { character_references: writtenCharRefs.keyEntries } : {}),
       created_at: new Date().toISOString(),
       pack_dir: relative(dir, packDir).split(sep).join('/'),
       contract_sha256: contract.contract_sha256,
@@ -1496,6 +1573,8 @@ export function buildQcPack({
     shot: shotId,
     attempt: att,
     items: key.items.length,
+    ...(targetCharacters.length ? { target_characters: targetCharacters } : {}),
+    ...(key.character_references ? { character_references: key.character_references.map(({ character, files }) => ({ character, files: files.map((f) => f.file) })) } : {}),
     files: listPackFiles(packDir),
   };
 }
