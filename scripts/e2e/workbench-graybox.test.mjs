@@ -1425,6 +1425,43 @@ test('G3 desktop.security.enforcement (#145 SC7): the "history was unavailable" 
   assert.equal(otherId.status, 'fail');
 });
 
+test('G3 (#971): codex-cli 0.167.1 Gatekeeper diagnostics warning is runtime-only for the exact check and summary', () => {
+  const id = 'desktop.security.enforcement';
+  const check = {
+    id,
+    status: 'warning',
+    summary: 'the desktop security assessment was unavailable',
+    details: {},
+    remediation: 'check access to macos gatekeeper diagnostics',
+  };
+  const judge = (overrides = {}) => evaluateCodexDoctorOutput({
+    overallStatus: 'warning',
+    checks: {
+      'config.load': { id: 'config.load', status: 'ok', summary: 'config loaded' },
+      [overrides.id ?? id]: { ...check, ...overrides },
+    },
+  }, { configTomlText: 'model = "gpt-6.2-sol"\n', expectedModel: 'gpt-6.2-sol' });
+
+  const allowed = judge();
+  assert.equal(allowed.status, 'pass', allowed.reason);
+  assert.deepEqual(allowed.issues, []);
+  assert.deepEqual(allowed.ignoredRuntimeChecks, [{ id, status: 'warning', summary: check.summary }]);
+  assert.match(allowed.reason, /本机运行态告警不判失败: desktop\.security\.enforcement/);
+
+  for (const overrides of [
+    { status: 'fail' },
+    { status: 'error' },
+    { summary: ' ' + check.summary },
+    { summary: check.summary + ' ' },
+    { id: 'desktop.other' },
+  ]) {
+    const rejected = judge(overrides);
+    assert.equal(rejected.status, 'fail', JSON.stringify(overrides));
+    assert.deepEqual(rejected.ignoredRuntimeChecks, []);
+    assert.ok(rejected.issues.some((issue) => issue.startsWith((overrides.id ?? id) + ': ')));
+  }
+});
+
 test('G3 isolated-HOME env checks (#152): ignores auth.credentials / installation / updates.status temp-HOME fails and records them; real config errors and real-HOME mode still fail', () => {
   const validToml = 'model = "gpt-6.2-sol"\napproval_policy = "never"\n';
   const m4ProTempHomeDoctor = {

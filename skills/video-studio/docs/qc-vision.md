@@ -153,6 +153,7 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 
 ```text
 vs.mjs exam run    --suite grain|motion
+vs.mjs exam add    --suite likeness-<系列> --film <目录> --file <片内图> --has-defect true|false --id <题号> --basis <依据> [--crop x,y,w,h] [--character <角色>] [--note <说明>] [--json]
 vs.mjs exam pack   --suite hands|likeness-<系列> [--film <同系列片子目录>] [--out <空目录>]
 vs.mjs exam grade  --suite <考卷> --vision <答卷或包目录> --verifier-model <读回值> --route video-qc|video-qc-b [--pack <包号>]
 vs.mjs exam status --suite <考卷> [--json]
@@ -167,6 +168,17 @@ vs.mjs exam status --suite <考卷> [--json]
 - **`hands` / `likeness-<系列>`（看图题）**：`exam pack` 照正式验片的版式出包（不混对照图），题序和编号每次随机，答案只写进 `data/qc-keys/exam/<考卷>/<包号>.json`。由运行考试的会话派验片 Worker（`model_group` 用 `video-qc`、`video-qc-b`，工作目录只给考题包），收回答卷后 `exam grade` 判卷：编号抄错或格式不对，这次考试按无效处理。每条路由单独记 `by_route.<路由>`，含读回的模型、recall、误报、考到的题。
 
 ### 「像本人」考卷（`likeness-<系列>`）
+
+导演签完 g0 后，只能用 `exam add` 建本系列考卷，再用 `exam pack --film <同系列片子目录>` 出卷、`exam grade` 登记两路实际答卷。禁止手改 `$LIB/data/*.json`，禁止将 `VIDEO_STUDIO_LIB_DIR` 指向片内目录另建影子库，禁止修改其他系列或通用考卷，也不要在资料库仓自行 `git commit`。
+
+以下路径相对片子目录。正例需有签批覆盖，负例要给出裁定文件、决策编号或明确说明。裁剪框按原图左上角起算，依次是横坐标、纵坐标、宽、高。省略时保留原图。题号和活跃图片内容都不能重复。
+
+```sh
+vs.mjs exam add --suite "likeness-示例 系列" --film "$FILM" --file g0-pack/person.png --has-defect false --id face --basis G0 --crop 1,2,8,9
+vs.mjs exam add --suite "likeness-示例 系列" --film "$FILM" --file refs/sample-01.png --has-defect true --id drift --basis decision.md
+vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
+```
+
 
 - **角色设定从哪来**：出包必须带 `--film <同系列片子目录>`（缺了报 `MISSING_FILM`；片子的系列对应的考卷不是这一份报 `SERIES_MISMATCH`；片子找不到设定卡报 `NO_CHARACTER_SETTINGS`）。考题包的 `questions.json` 多一个 `character_settings`：从这部片子的设定卡 `bible.json`（设定卡条目、角色的脸型画风特征、铁律、禁止项）和 `film.json` 的画风与角色铁律生成，再加脸部特写那一条 `face.closeup`。生成方式和正式验片给脸部特写镜头出的题相同（同一个函数，来源、类型、题面、顺序逐条一样），所以考试和正式验片是同样的条件。验片 Worker 的任务正文只给考题包和答卷格式，不另写角色设定。
 - **考题包里没有什么**：没有答案、考题号、考题出处，也不提示哪张像、哪张不像。答案只在 `data/qc-keys/exam/<考卷>/<包号>.json`，那里另记 `character_settings_from`（片子代号、设定卡指纹、条目数）。

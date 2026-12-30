@@ -34,6 +34,14 @@
 2. **用满上限停下找人**：同一缺陷超过 `max_attempts` 时，`vs.mjs repair plan` 返回退出码 `3` 与规则码 `REPAIR_EXHAUSTED`，交由导演上报用户决定，不再盲目重出。
 3. **遇到未知缺陷停下确认**：验片报告里出现缺陷表之外的类型时，`vs.mjs repair plan` 返回退出码 `3` 与规则码 `NEW_DEFECT_TYPE`，由导演请用户确认并提议后续经 PR 新增到 `config/defects.json`。
 
+### 返修次数怎么算
+
+运行 `vs.mjs repair plan --film <目录> --shot <镜头号> --json` 时，只统计目标报告之前、同一镜头且契约指纹（`contract_sha256`）相同的有效报告。没有指纹的旧报告只与同样没有指纹的目标匹配。目标指定了阶段（`kind`）时，历史报告也须处于同一阶段。关键帧的首帧（`first`，含未标端点的旧报告）与尾帧（`last`）分开计次。
+
+`valid: false` 或 `result: "invalid"` 的报告不计入。每份入选报告中，同一缺陷 ID 最多计一次。中途通过（`pass`）不会清零。规划只读历史报告和订单账本，所有 `max_attempts` 上限保持不变。
+
+`counting_scope.counted_attempts` 列出范围内的历史报告号，包括无缺陷的通过报告。`excluded_attempts` 逐条说明排除原因。超限时可从错误中的 `contract_sha256` 和 `counted_attempts` 核对历史范围。
+
 ### 视频类缺陷固定顺序
 
 凡 `video_ladder: true` 的视频类缺陷（远近变形/转场破绽/手被切、白闪/黑闪、回跳、动作里角色走样/手出错），修法顺序固定为：
