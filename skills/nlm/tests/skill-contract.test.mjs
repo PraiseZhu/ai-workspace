@@ -351,8 +351,10 @@ test('#1017 SC1：按原请求和目标查重、请求键与版本匹配、五�
     assert.ok(visibleClause.includes(token), `#1017 SC1 visible clause missing: ${token}`);
   }
 
-  // 防回归（P2 #1）：归档必须核验「会话最后一条消息」本身是带收尾标记的助手回复且标记后无新用户消息。
+  // 防回归（P2 #1 / #4）：归档前须先完成「实际可见」核验（不得仅凭受控定位或 queued 跳过），且核验「会话最后一条消息」本身是带收尾标记的助手回复且标记后无新用户消息。
   for (const token of [
+    '已完成「实际可见」核验',
+    '不得仅凭受控定位或 `queued` 回执跳过回读核验提前归档',
     '会话最后一条消息是末尾非空行为纯文本 `【已收尾】` 的助手回复',
     '标记之后无新的用户消息',
     'archive_sessions',
@@ -360,6 +362,7 @@ test('#1017 SC1：按原请求和目标查重、请求键与版本匹配、五�
     assert.ok(archiveClause.includes(token), `#1017 SC1 archive clause missing: ${token}`);
   }
   assert.doesNotMatch(archiveClause, /且最后一条助手消息/, '#1017 SC1 archive clause must check session last message, not last assistant message');
+  assert.doesNotMatch(archiveClause, /或明确记录受控定位/, '#1017 SC1 archive clause must not allow locator-only archiving');
 });
 
 test('#1017 SC2：新请求至多建 1 本、旧本续问保父本关联零写入、结果未知只对账且不宣称自动恢复或值守', () => {
