@@ -27,6 +27,7 @@ import {
   canonicalJson,
   computeScope,
   egressRules,
+  appendCharacterRef,
   insertEgressRule,
   sha256Buffer,
   readFilm,
@@ -759,6 +760,7 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
         signed.payload.production.marker_sha256 === state.active.payload.production.marker_sha256 &&
         signed.version < state.active.version && Date.parse(signed.payload.signed_at) < Date.parse(state.active.payload.signed_at))
       state.previousOpening = signed;
+    if (state.active && !state.priorPass && signed.decision === 'pass') state.priorPass = signed;
     if (!state.active && signed.decision === 'pass')
       state.active = strict ? verifyApprovalFile(dir, file.path, options) : signed;
   }
@@ -773,11 +775,10 @@ function requireOpening(condition) {
 }
 
 // 从原签名锁定的标记前缀向后重放，不能只信修订里自报的首尾指纹。
-function replayAdditions(dir, original, migration, production) {
+function additionsSinceOpening(dir, migration, production, type) {
   const marker = readJsonFile(join(dir, LEGACY_MIGRATION_MARKER), '迁入标记');
   requireOpening(filmBytesHash(marker) === migration.sha256);
   const revisions = marker.revisions ?? [];
-  let film = original;
   let start = revisions.length;
   while (start >= 0) {
     const prefix = { ...marker, revisions: revisions.slice(0, start) };
@@ -787,9 +788,14 @@ function replayAdditions(dir, original, migration, production) {
       requireOpening(filmBytesHash(prefix) === production.marker_sha256);
       break;
     }
-    requireOpening(revisions[--start].type === 'egress-allowlist');
+    requireOpening(revisions[--start].type === type);
   }
-  for (const rev of revisions.slice(start)) {
+  return revisions.slice(start);
+}
+
+function replayAdditions(dir, original, migration, production) {
+  let film = original;
+  for (const rev of additionsSinceOpening(dir, migration, production, 'egress-allowlist')) {
     requireOpening(rev.from_film_sha256 === filmBytesHash(film) &&
       rev.from_egress_sha256 === sha256Json(egressRules(film)));
     film = insertEgressRule(dir, film, rev.rule, rev.insert_before);
@@ -798,6 +804,60 @@ function replayAdditions(dir, original, migration, production) {
   }
   requireOpening(filmBytesHash(film) === migration.film_sha256);
 }
+
+// 从上一张签过的开拍批准恢复原片，任何一处无法证明都保留用户确认。
+function onlyCharacterRefs(dir, film, request, options, requestPath = null) {
+  try {
+    const {active, priorPass} = openingHistory(dir, options);
+    let payload = active?.payload;
+    // 状态查询在签发后仍按同一申请的原基线重放。仅凭请求内自报的版本不能回退基线。
+    if (requestPath && payload?.request_file === toPosixRel(dir, requestPath)) {
+      if (payload.request_sha256 !== sha256File(requestPath)) return false;
+      payload = priorPass?.payload;
+    }
+    if (!payload || !request.production || request.video_model !== payload.video_model ||
+        sha256Json(request.fallback_models ?? []) !== sha256Json(payload.fallback_models ?? []) ||
+        request.scope_sha256 !== payload.scope_sha256 || request.budget || request.animatic || request.samples) return false;
+    const prod = payload.production;
+    const migration = readLegacyMigration(dir);
+    const original = {...film, characters:prod.characters};
+    if (!!migration !== !!prod.legacy_migrate || filmBytesHash(original) !== openingFilmHash(payload) ||
+        sha256Json(request.production) !== sha256Json(lockedDraft(film,migration)) ||
+        filmBytesHash(film) !== sha256File(join(dir,'film.json'))) return false;
+    let replay = original;
+    if (migration) {
+      const additions = additionsSinceOpening(dir,migration,prod,'character-refs');
+      if (!additions.length) return false;
+      // 只信开拍签名覆盖的材料或其锁定的修订前缀。不能让首条补登自证原始指纹。
+      const prefix = migration.revisions.slice(0, -additions.length);
+      for (const name of ['bible', 'shots']) {
+        const key = name + '_sha256';
+        const signed = payload.files.find(item => item.path === name + '.json')?.sha256;
+        const baseline = signed ?? prefix.findLast(rev => rev.updated_files?.[key])?.updated_files[key];
+        if (!baseline || baseline !== additions[0].previous_files[key]) return false;
+      }
+      for (const rev of additions) {
+        if (rev.from_film_sha256 !== filmBytesHash(replay) ||
+            ['bible','shots'].some(n => rev.updated_files[n+'_sha256'] !== sha256File(join(dir,n+'.json')))) return false;
+        replay = appendCharacterRef(dir,replay,rev.sources.character,rev.ref);
+      }
+    } else {
+      for (const [index,c] of prod.characters.entries()) {
+        for (const ref of (film.characters[index].refs ?? []).slice(c.refs?.length ?? 0)) {
+          replay = appendCharacterRef(dir,replay,c.id,ref);
+        }
+      }
+    }
+    if (replay === original || filmBytesHash(replay) !== filmBytesHash(film)) return false;
+    const materials = list => list.filter(f => !['film.json',LEGACY_MIGRATION_MARKER].includes(f.path));
+    return sha256Json(materials(request.files)) === sha256Json(materials(payload.files)) &&
+      verifyFilesMatchDisk(dir,request.files,request.pack_dir).ok;
+  } catch {
+    return false;
+  }
+}
+
+const refReason = '仅补登角色参考图，由 BUILD 核对定稿来源后签发开拍批准';
 
 function openingFilmHash(payload) {
   return payload.production.film_sha256 ?? payload.opening_film_sha256 ??
@@ -1134,6 +1194,10 @@ export function createGateRequest(
     created_at: new Date().toISOString(),
   };
 
+  if (cleanGate === 'g0' && onlyCharacterRefs(dir,film,request,{env,configPath,pubPath})) {
+    userCheck.needs_user = request.needs_user = false;
+    userCheck.reasons = request.needs_user_reasons = [refReason];
+  }
   const reqDir = join(dir, 'approvals', 'requests');
   mkdirSync(reqDir, { recursive: true });
   const reqPath = join(reqDir, `${cleanGate}-v${version}.json`);
@@ -2554,7 +2618,10 @@ export function computeGateStatus(
   let needsUser = null;
   let needsUserReasons = [];
   if (requestData) {
-    if (USER_GATES.includes(cleanGate)) {
+    if (cleanGate === 'g0' && onlyCharacterRefs(dir,film,requestData,{env,configPath,pubPath},latestReqEntry.path)) {
+      needsUser = false;
+      needsUserReasons = [refReason];
+    } else if (USER_GATES.includes(cleanGate)) {
       needsUser = true;
       needsUserReasons = ['用户拍板关卡：发带画面的卡'];
     } else if (cleanGate === 'g1') {
