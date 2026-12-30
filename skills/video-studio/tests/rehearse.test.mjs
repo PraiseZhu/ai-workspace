@@ -27,6 +27,10 @@ const SKILL_ROOT = resolve(HERE, '..');
 const REPO_ROOT = resolve(SKILL_ROOT, '..', '..');
 const VS_BIN = join(SKILL_ROOT, 'scripts', 'vs.mjs');
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const missingMediaTools = ['ffmpeg', 'ffprobe'].filter(
+  tool => spawnSync(tool, ['-version'], { stdio: 'ignore', timeout: 5000 }).status !== 0,
+);
+const mediaSkip = missingMediaTools.length ? '缺少或无法运行 ' + missingMediaTools.join('、') : false;
 
 function runCli(args, env = process.env) {
   const res = spawnSync(process.execPath, [VS_BIN, ...args], {
@@ -84,7 +88,7 @@ function initTempGitRepo(rootDir) {
   return { repoDir, scriptsDir, git, c1 };
 }
 
-test('SC1 legacy-v8 夹具片跑 rehearse run：七步全过、报告指纹齐全、原片零改动、复制品隔离并已删、零网络调用，随后 verify 退出 0', (t) => {
+test('SC1 legacy-v8 夹具片跑 rehearse run：七步全过、报告指纹齐全、原片零改动、复制品隔离并已删、零网络调用，随后 verify 退出 0', { skip: mediaSkip }, (t) => {
   const { fx } = withLegacyFixture(t, 'vs-rehearse-sc1-');
   const beforeReal = snapshot(fx.filmDir);
 
@@ -148,7 +152,7 @@ test('SC1 legacy-v8 夹具片跑 rehearse run：七步全过、报告指纹齐�
   assert.equal(verifyRes.json?.status, 'verified');
 });
 
-test('SC1 含本机渲染镜（Mode C，第 14 段 S35）的段也能完整跑通七步且原片零改动', (t) => {
+test('SC1 含本机渲染镜（Mode C，第 14 段 S35）的段也能完整跑通七步且原片零改动', { skip: mediaSkip }, (t) => {
   const { fx } = withLegacyFixture(t, 'vs-rehearse-modec-');
   const shots = join(fx.filmDir, 'shots.json');
   const doc = JSON.parse(readFileSync(shots));
@@ -171,7 +175,7 @@ test('SC2 七步里任一步失败时：该步记失败、整体不通过、后�
 
   await Promise.all(
     REHEARSE_STEPS.map((stepDef, i) =>
-      t.test(`第 ${i + 1} 步 ${stepDef.id}（${stepDef.name}）失败即停`, () => {
+      t.test(`第 ${i + 1} 步 ${stepDef.id}（${stepDef.name}）失败即停`, { skip: stepDef.id === 'fake_generate' ? false : mediaSkip }, () => {
         const subStateDir = join(dir, `state-${stepDef.id}`);
         mkdirSync(subStateDir, { recursive: true });
         const subEnv = { ...fx.env, VIDEO_STUDIO_STATE_DIR: subStateDir };
@@ -208,7 +212,7 @@ test('SC2 七步里任一步失败时：该步记失败、整体不通过、后�
   );
 });
 
-test('SC2 rehearse verify 各类正反判定：缺报告/film.json 变更/脚本提交前进/非迁入新片免重演', (t) => {
+test('SC2 rehearse verify 各类正反判定：缺报告/film.json 变更/脚本提交前进/非迁入新片免重演', { skip: mediaSkip }, (t) => {
   const { dir, fx } = withLegacyFixture(t, 'vs-rehearse-verify-');
   const mock = initTempGitRepo(dir);
 
@@ -436,13 +440,17 @@ test('SC2 同系列卷存在时，损坏、缺题、摘要改变均不可退回�
   assert.throws(prepare, /ENOENT/);
 });
 
-test('SC2 演练进程与实际启动的子命令联网均被拦截并记入报告', (t) => {
-  const { dir, fx } = withLegacyFixture(t, 'vs-offline-');
+test('SC2 演练主进程联网被拦截并记入报告', (t) => {
+  const { fx } = withLegacyFixture(t, 'vs-offline-');
   const parent = runRehearsal(fx.filmDir, { env: fx.env, fakeGenerator: {
     generateShotAssets() { return fetch('https://example.invalid/'); },
   } });
   assert.equal(parent.report.failed_step, 'fake_generate');
   assert.equal(parent.report.blocked_network_attempts, 1);
+});
+
+test('SC2 生成片段后实际启动的导入子命令联网被拦截并记入报告', { skip: mediaSkip }, (t) => {
+  const { dir, fx } = withLegacyFixture(t, 'vs-offline-child-');
   const probe = join(dir, 'probe.mjs');
   writeFileSync(probe, `
     import net from 'node:net';
