@@ -1,9 +1,10 @@
-import { addExamItem, generateExam, relabelExam, buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
+import { addExamItem, retireExamItem, generateExam, relabelExam, buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '考卷：程序题开考、看图题出卷与判卷、读可信表 trust.json';
 export const usage = [
   'vs.mjs exam add --suite likeness-<系列> --film <目录> --file <片内图片> --has-defect true|false --id <题号> --basis <依据> [--crop x,y,w,h] [--character <角色>] [--note <说明>] [--json]',
+  'vs.mjs exam retire --suite likeness-<系列> --item <题号> --reason <原因> --basis <依据文件> [--json]',
   'vs.mjs exam generate --suite typography|props|spatial [--json]',
   'vs.mjs exam relabel --suite <考卷> --item <题号> --reviews <文件> [--json]',
   'vs.mjs exam run --suite grain|motion [--json]',
@@ -50,6 +51,22 @@ export async function run(argv, ctx = {}) {
     emit(ctx, flags, res, `EXAM_ADD suite=${res.suite} item=${res.id} -> ${res.file}`);
     return EXIT_CODES.OK;
   }
+  if (sub === 'retire') {
+    const res = retireExamItem({
+      suite: flags.suite,
+      item: flags.item,
+      reason: flags.reason,
+      basis: flags.basis,
+      env,
+    });
+    emit(
+      ctx,
+      flags,
+      res,
+      `EXAM_RETIRE suite=${res.suite} item=${res.item} status=${res.status} suite_status=${res.suite_status} basis_sha256=${res.retired.basis_sha256}`,
+    );
+    return EXIT_CODES.OK;
+  }
   if (sub === 'generate' || sub === 'relabel') {
     need(flags, sub === 'generate' ? ['suite'] : ['suite', 'item', 'reviews'], sub);
     const res = sub === 'generate' ? generateExam({ suite: flags.suite, env })
@@ -92,8 +109,14 @@ export async function run(argv, ctx = {}) {
   if (sub === 'status') {
     need(flags, ['suite'], sub);
     const res = examStatus({ suite: flags.suite, env });
-    emit(ctx, flags, res, `EXAM_STATUS suite=${res.suite} status=${res.status} recall=${res.recall} false_positive=${res.false_positive}`);
+    const lines = [`EXAM_STATUS suite=${res.suite} status=${res.status} recall=${res.recall} false_positive=${res.false_positive}`];
+    if (res.retired_items?.length) {
+      for (const r of res.retired_items) {
+        lines.push(`RETIRED item=${r.id} reason=${r.reason} basis=${r.basis} basis_sha256=${r.basis_sha256} at=${r.at}`);
+      }
+    }
+    emit(ctx, flags, res, lines.join('\n'));
     return EXIT_CODES.OK;
   }
-  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `exam 不支持子动作：${sub}（add|generate|relabel|run|pack|grade|status）`);
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `exam 不支持子动作：${sub}（add|retire|generate|relabel|run|pack|grade|status）`);
 }

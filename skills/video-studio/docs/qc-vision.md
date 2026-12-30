@@ -154,6 +154,7 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 ```text
 vs.mjs exam run    --suite grain|motion
 vs.mjs exam add    --suite likeness-<系列> --film <目录> --file <片内图> --has-defect true|false --id <题号> --basis <依据> [--crop x,y,w,h] [--character <角色>] [--note <说明>] [--json]
+vs.mjs exam retire --suite likeness-<系列> --item <题号> --reason <原因> --basis <依据文件> [--json]
 vs.mjs exam pack   --suite hands|likeness-<系列> [--film <同系列片子目录>] [--out <空目录>]
 vs.mjs exam grade  --suite <考卷> --vision <答卷或包目录> --verifier-model <读回值> --route video-qc|video-qc-b [--pack <包号>]
 vs.mjs exam status --suite <考卷> [--json]
@@ -169,7 +170,7 @@ vs.mjs exam status --suite <考卷> [--json]
 
 ### 「像本人」考卷（`likeness-<系列>`）
 
-导演签完 g0 后，只能用 `exam add` 建本系列考卷，再用 `exam pack --film <同系列片子目录>` 出卷、`exam grade` 登记两路实际答卷。禁止手改 `$LIB/data/*.json`，禁止将 `VIDEO_STUDIO_LIB_DIR` 指向片内目录另建影子库，禁止修改其他系列或通用考卷，也不要在资料库仓自行 `git commit`。
+导演签完 g0 后，只能用 `exam add` 建本系列考卷，必要时用 `exam retire` 撤下改作对照的考题，再用 `exam pack --film <同系列片子目录>` 出卷、`exam grade` 登记两路实际答卷。禁止手改 `$LIB/data/*.json`，禁止将 `VIDEO_STUDIO_LIB_DIR` 指向片内目录另建影子库，禁止修改其他系列或通用考卷，也不要在资料库仓自行 `git commit`。
 
 以下路径相对片子目录。正例需有签批覆盖，负例要给出裁定文件、决策编号或明确说明。裁剪框按原图左上角起算，依次是横坐标、纵坐标、宽、高。省略时保留原图。题号和活跃图片内容都不能重复。
 
@@ -190,17 +191,27 @@ vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
 - **考题包里没有什么**：没有答案、考题号、考题出处、来源路径、剔除原因或片外参考图路径，也不提示哪张像、哪张不像。答案只在 `data/qc-keys/exam/<考卷>/<包号>.json`，那里另记 `character_settings_from`（片子代号、设定卡指纹、条目数）与 `character_references`（对照图包内文件名、来源与指纹）。
 - **谁建、什么时候建**：片子的导演会话在关卡 0 签好、出第一张脸部特写关键帧之前建好这一系列的考卷，并让两条验片路由都考过；没有考卷时脸部特写的 `likeness` 只能判「待你看」（`exam status` 返回 `NO_EXAM_RESULT`）。BUILD 签完关卡 0 会提醒导演建考卷。
 - **像和走样的答案从哪来**：「像」题只用用户已签关卡 0 的设定图裁出的单人局部；「走样」题用口径确定的走样图（例如画风或脸型偏离已签设定的旧图）。每题的 `answer.has_defect` 按用户已签的关卡 0 口径定，口径要补充时由 lead 按总 issue 决策表定、写明出处，不凭验片员的判断改答案。混龄整图不出题，按年龄裁单人局部。
-- **重考**：考卷加了新题时 `exam status` 会变成 `pending_retest`；设定卡改了工具不会自动发现，导演改完设定卡要自己用新包让两条路由重考（答案目录里的 `character_settings_from.bible_sha256` 可以对照是哪一版设定）。
+- **撤下考题改作对照（`exam retire`）**：
+  - **适用情形**：某角色的已签定稿（或与其同底图修改链的图）被出成了考题，导致该角色剩下的独立对照图看不全五官，且已确定保留原定稿并改作对照图时，撤下对应考题、另从已签分镜补同类题并重考。与 `exam relabel` 不同：`relabel` 封存（`quarantined`）只用于答案有争议的复标，撤题（`retired`）只追加撤下记录、不改答案也不复用封存。
+  - **写法**：
+    ```sh
+    vs.mjs exam retire --suite "likeness-示例 系列" --item face --reason "原定稿改作对照图" --basis ruling.md [--json]
+    ```
+  - **效果与限制**：
+    - 仅支持 `likeness-<系列>` 考卷，不删题、不改原题文件、答案和来源，只在该题追加 `status: "retired"` 与 `retired` 记录（`at` 时间、`reason` 原因、`basis` 依据路径、`basis_sha256` 依据指纹）；题号不存在、已撤下、已由复标封存、非 `likeness` 考卷、缺原因或依据文件不存在（或非可读常规文件）时退出码 `3` 且不写盘。
+    - 撤下的题保留在清单里，已撤下的题号不能再用 `exam add` 加回；不再进入 `exam pack`，也不计入 `collectExamExclusions`（原来只因该题被剔除的角色已登记参考图重新进包作对照，与仍在用的任一考题同指纹或同来源的图仍按原隔离规则剔除）。
+    - 撤题后考卷立即回到 `pending_retest`，原有各路判卷结果作废，必须重新出包并由所需路由按原及格线（recall 1、误报不超过 1）和可信判据重考通过才回到 `trusted`；可信核对只要求覆盖仍在用的考题。`trust.json` 与 `exam status` 持续列出 `retired_items`（题号、时间、原因、依据与指纹）。
+- **重考**：考卷加了新题或撤下考题时 `exam status` 会变成 `pending_retest`；设定卡改了工具不会自动发现，导演改完设定卡要自己用新包让两条路由重考（答案目录里的 `character_settings_from.bible_sha256` 可以对照是哪一版设定）。
 
 达标线（`trust.json` 写 `trusted`，正式验片才自动放行这一项）：
 
 | 考卷 | 达标线 |
 |---|---|
-| `hands`、`likeness-<系列>` | 每条必考路由（`video-qc`、`video-qc-b`）都 recall 1、误报不超过 1、读得回模型，并且考到了考卷里的全部题目 |
+| `hands`、`likeness-<系列>` | 每条必考路由（`video-qc`、`video-qc-b`）都 recall 1、误报不超过 1、读得回模型，并且考到了考卷里的全部在用题目 |
 | `grain` | recall 1、误报 0、`margin_ratio` 不少于 0.1，且没有待定答案的题 |
 | `motion` | recall 1、误报 0，提示事件全部找到 |
 
-没达标写 `untrusted`；考卷加了新题还没重考写 `pending_retest`。两者在正式验片里都按没考过处理。`exam status` 输出 `status`、`recall`、`false_positive`、`margin_ratio`、`events_found`、`tested_at`，看图题另给每条路由读回的模型；没考过的考卷退出码 `2`（`NO_EXAM_RESULT`）。
+没达标写 `untrusted`；考卷加了新题或撤题后还没重考写 `pending_retest`。两者在正式验片里都按没考过处理。`exam status` 输出 `status`、`recall`、`false_positive`、`margin_ratio`、`events_found`、`tested_at`，看图题另给每条路由读回的模型，有撤题记录时附 `retired_items`（题号、时间、原因、依据与指纹）；没考过的考卷退出码 `2`（`NO_EXAM_RESULT`）。
 
 ## 漏检回灌（`escape add`）
 

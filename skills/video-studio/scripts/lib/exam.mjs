@@ -210,7 +210,7 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback, moder
   if (suite.kind !== 'vision') return { status: 'trusted', reason: null };
   const slot = route === 'video-qc' && readbackName(modelReadback) === 'muse-ember-1.1' ? 'video-qc-b' : route;
   const byRoute = suite.by_route?.[slot];
-  if (!byRoute || byRoute.status !== 'trusted') {
+  if (!byRoute || byRoute.status !== 'trusted' || byRoute.stale_after_retire) {
     return { status: 'untrusted', reason: `路由 ${route} 没考过 ${check}` };
   }
   if (!isReadbackKnown(modelReadback)) {
@@ -751,12 +751,18 @@ function resolveVisionFile(visionPath) {
   return abs;
 }
 
-function recomputeVisionSuiteStatus(entry, cfg, manifestIds) {
+function recomputeVisionSuiteStatus(entry, cfg, manifestIds, retiredIds = []) {
   const routes = cfg.required_routes || ['video-qc'];
   const byRoute = entry.by_route || {};
   const graded = Object.values(byRoute);
   const missing = routes.filter((r) => !byRoute[r]);
-  const stale = graded.filter((g) => manifestIds.some((id) => !(g.covered_items || []).includes(id)));
+  const retiredSet = new Set(retiredIds);
+  const isRouteRetiredStale = (g) =>
+    Boolean(g?.stale_after_retire) ||
+    (retiredSet.size > 0 && (g.covered_items || []).some((id) => retiredSet.has(id)));
+  const stale = graded.filter(
+    (g) => isRouteRetiredStale(g) || manifestIds.some((id) => !(g.covered_items || []).includes(id)),
+  );
   let status = 'trusted';
   let reason = null;
   if (graded.length === 0) {
@@ -770,7 +776,7 @@ function recomputeVisionSuiteStatus(entry, cfg, manifestIds) {
     reason = `还缺路由 ${missing.join(', ')} 的考试`;
   } else if (stale.length > 0) {
     status = 'pending_retest';
-    reason = '考卷有新题（漏检回灌），要重考';
+    reason = stale.some(isRouteRetiredStale) ? '考卷有变动（撤下题目），要重考' : '考卷有新题（漏检回灌），要重考';
   }
   const recall = graded.length ? Math.min(...graded.map((g) => g.recall ?? 0)) : null;
   const fp = graded.length ? Math.max(...graded.map((g) => g.false_positive ?? 0)) : null;
@@ -865,7 +871,15 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
       false_positive: Math.max(...grades.map(g => g.false_positive)),
     };
   }
-  const agg = recomputeVisionSuiteStatus(entry, { ...cfg, required_routes: routes }, active.map(i => i.id));
+  const retired = summarizeRetiredItems(s);
+  if (retired.length) entry.retired_items = retired;
+  else delete entry.retired_items;
+  const agg = recomputeVisionSuiteStatus(
+    entry,
+    { ...cfg, required_routes: routes },
+    active.map(i => i.id),
+    retired.map(i => i.id),
+  );
   if (agg.status === 'trusted' && !qualifiedRoutes(entry, s, active)) {
     agg.status = 'untrusted';
     agg.reason = '双路模型必须独立且通过同一版本的所有分集';
@@ -888,6 +902,11 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
   if (!entry) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'NO_EXAM_RESULT', `考卷 ${suite} 还没有考试结果`);
   }
+  const manifest = readManifest(libDir);
+  const manifestRetired = summarizeRetiredItems(manifest.suites?.[suite]);
+  const retiredItems = manifestRetired.length
+    ? manifestRetired
+    : (Array.isArray(entry.retired_items) ? entry.retired_items : []);
   const models = entry.by_route
     ? Object.fromEntries(Object.entries(entry.by_route).map(([r, v]) => [r, v.model_readback]))
     : undefined;
@@ -902,6 +921,7 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
     tested_at: entry.tested_at ?? null,
     ...(entry.retest_reason ? { reason: entry.retest_reason } : {}),
     ...(entry.pending_items?.length ? { pending_items: entry.pending_items } : {}),
+    ...(retiredItems.length ? { retired_items: retiredItems } : {}),
     ...(entry.threshold !== undefined ? { threshold: entry.threshold } : {}),
     ...(models ? { models, by_route: entry.by_route } : {}),
   };
@@ -1276,7 +1296,7 @@ export function escapeAdd({ filmDir, shotId, file, frame, character, defect, wor
   const contentSha = sha256Buffer(buf);
   const suiteEntry = existing || { kind: cfg.kind, defect: cfg.defect, ...(cfg.required_routes ? { required_routes: cfg.required_routes } : {}), items: [] };
   if (!Array.isArray(suiteEntry.items)) suiteEntry.items = [];
-  const already = suiteEntry.items.find((i) => String(i.sha256 || '').toLowerCase() === contentSha);
+  const already = suiteEntry.items.find((i) => !isItemRetired(i) && String(i.sha256 || '').toLowerCase() === contentSha);
   const sourceInfo = {
     type: 'escape',
     film: film.codename || basename(dir),
@@ -1472,14 +1492,153 @@ function independent(a, b) {
   return ids.every(isReadbackKnown) && normalizeModel(ids[0]) !== normalizeModel(ids[1]);
 }
 
+export function isItemRetired(item) {
+  return item?.status === 'retired' || Boolean(item?.retired);
+}
+
+function summarizeRetiredItems(suite) {
+  const items = Array.isArray(suite?.items) ? suite.items : [];
+  return items
+    .filter((i) => isItemRetired(i))
+    .map((i) => ({
+      id: i.id,
+      at: i.retired?.at ?? null,
+      reason: i.retired?.reason ?? null,
+      basis: i.retired?.basis ?? null,
+      basis_sha256: i.retired?.basis_sha256 ?? null,
+    }));
+}
+
+export function retireExamItem({ suite: raw, item, reason, basis, env = process.env, configPath } = {}) {
+  if (typeof raw !== 'string' || !/^likeness-.+/s.test(raw.trim())) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNSUPPORTED_EXAM_RETIRE_SUITE', 'exam retire 仅支持 likeness-<系列>');
+  }
+  const suite = normalizeSuiteName(raw);
+  const itemId = typeof item === 'string' ? item.trim() : '';
+  if (!itemId) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_RETIRE_ITEM', 'exam retire 需要 --item <题号>');
+  }
+  const reasonText = typeof reason === 'string' ? reason.trim() : '';
+  if (!reasonText) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_RETIRE_REASON', 'exam retire 需要非空 --reason <原因>');
+  }
+  const basisRaw = typeof basis === 'string' ? basis.trim() : '';
+  if (!basisRaw) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_RETIRE_BASIS', 'exam retire 需要 --basis <依据文件>');
+  }
+  const basisAbs = resolve(basisRaw);
+  const basisStat = lstatOrNull(basisAbs);
+  if (!basisStat || basisStat.isSymbolicLink() || !basisStat.isFile()) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RETIRE_BASIS_NOT_FOUND', `撤题依据文件不存在或不是常规文件：${basisRaw}`);
+  }
+  let basisBytes;
+  try {
+    basisBytes = readFileSync(basisAbs);
+  } catch (error) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'RETIRE_BASIS_UNREADABLE', `撤题依据文件不可读：${basisRaw}（${error.message}）`);
+  }
+  const basisSha = sha256Buffer(basisBytes);
+
+  const libDir = resolveVideoLibraryDir({ env, configPath });
+  const paths = libPaths(libDir);
+  for (const path of [paths.manifest, paths.trust]) checkExamPath(libDir, path, 'target');
+  if (!existsSync(paths.manifest)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'EXAM_ITEM_NOT_FOUND', `考卷清单里没有考卷：${suite}`);
+  }
+
+  const data = join(libDir, 'data');
+  const lock = join(data, '.exam-add.lock');
+  mkdirSync(lock);
+  try {
+    const manifest = readManifest(libDir);
+    const s = manifest.suites?.[suite];
+    if (!s || !Array.isArray(s.items) || s.items.length === 0) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EXAM_ITEM_NOT_FOUND', `考卷清单里没有考卷：${suite}`);
+    }
+    const target = s.items.find((i) => i.id === itemId);
+    if (!target) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EXAM_ITEM_NOT_FOUND', `考卷 ${suite} 中不存在题号：${itemId}`);
+    }
+    if (isItemRetired(target)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EXAM_ITEM_ALREADY_RETIRED', `考题 ${itemId} 已经撤下，不能重复撤下`);
+    }
+    if (target.status === 'quarantined') {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EXAM_ITEM_QUARANTINED', `考题 ${itemId} 已由复标封存，不能按撤题处理`);
+    }
+
+    const retiredAt = new Date().toISOString();
+    const retiredRecord = {
+      at: retiredAt,
+      reason: reasonText,
+      basis: basisRaw,
+      basis_sha256: basisSha,
+    };
+    target.status = 'retired';
+    target.retired = retiredRecord;
+
+    const cfg = suiteConfig(suite, s);
+    const trust = readTrust(libDir);
+    const prev = trust.suites[suite] || { kind: cfg.kind };
+    const byRoute = prev.by_route
+      ? Object.fromEntries(
+          Object.entries(prev.by_route).map(([r, v]) => [r, { ...v, stale_after_retire: true }]),
+        )
+      : undefined;
+    const retiredItems = summarizeRetiredItems(s);
+    trust.suites[suite] = {
+      ...prev,
+      kind: prev.kind || cfg.kind,
+      ...(byRoute ? { by_route: byRoute } : {}),
+      status: 'pending_retest',
+      retest_reason: `考卷撤下题目（${itemId}），要重考`,
+      pending_since: retiredAt,
+      retired_items: retiredItems,
+    };
+
+    const nextManifest = join(lock, 'manifest');
+    const nextTrust = join(lock, 'trust');
+    const backupTrust = join(lock, 'previous');
+    const trustExisted = existsSync(paths.trust);
+    if (trustExisted) writeFileSync(backupTrust, readFileSync(paths.trust));
+    writeJson(nextTrust, { ...trust, schema: 1, updated_at: retiredAt });
+    writeJson(nextManifest, manifest);
+
+    let changedTrust = false;
+    try {
+      renameSync(nextTrust, paths.trust);
+      changedTrust = true;
+      renameSync(nextManifest, paths.manifest);
+    } catch (error) {
+      if (changedTrust) {
+        if (trustExisted) renameSync(backupTrust, paths.trust);
+        else rmSync(paths.trust, { force: true });
+      }
+      throw error;
+    }
+
+    return {
+      ok: true,
+      suite,
+      item: itemId,
+      status: 'retired',
+      retired: retiredRecord,
+      suite_status: 'pending_retest',
+      active_items: activeItems(s).length,
+      retired_items: retiredItems,
+    };
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 export function relabelExam({ suite: suiteArg, item, reviews, env }) {
   const suite = normalizeSuiteName(suiteArg);
   const lib = resolveVideoLibraryDir({ env });
   const manifest = readManifest(lib);
   const s = getSuite(manifest, suite);
   const target = s.items.find(i => i.id === item);
-  if (!target || target.status === 'quarantined' || !target.sha256)
-    throw new VsError(3, 'BAD_REVIEW_TARGET', '题目不存在、已封存或没有指纹');
+  if (!target || target.status === 'quarantined' || isItemRetired(target) || !target.sha256)
+    throw new VsError(3, 'BAD_REVIEW_TARGET', '题目不存在、已封存、已撤下或没有指纹');
   verifyItemFiles(lib, suite, { items: [target] });
   const labels = readJsonFile(reviews, '双路复标记录');
   if (!Array.isArray(labels) || labels.length !== 2 ||
@@ -1498,9 +1657,9 @@ export function relabelExam({ suite: suiteArg, item, reviews, env }) {
 }
 
 export function activeItems(s) {
-  const items = s.items.filter(i => i.status !== 'quarantined');
+  const items = s.items.filter(i => i.status !== 'quarantined' && !isItemRetired(i));
   if (!s.pair_version) return items;
-  const paused = new Set(s.items.filter(i => i.status === 'quarantined').map(i => i.pair));
+  const paused = new Set(s.items.filter(i => i.status === 'quarantined' || isItemRetired(i)).map(i => i.pair));
   const active = items.filter(i => !paused.has(i.pair));
   const pairs = new Map();
   const hashes = new Set();
@@ -1526,9 +1685,12 @@ function bankHash(active) {
 }
 
 export function qualifiedRoutes(entry, s, active, { modern = false } = {}) {
+  if (!active.length) return false;
+  const retiredIds = new Set((s?.items || []).filter(isItemRetired).map(i => i.id));
   const grades = (modern ? ['video-qc-b'] : routes).map(r => entry?.by_route?.[r]);
-  return grades.every(g => g?.status === 'trusted' && g.recall === 1 && g.false_positive <= 1 &&
+  return grades.every(g => g?.status === 'trusted' && !g.stale_after_retire && g.recall === 1 && g.false_positive <= 1 &&
     active.every(i => g.covered_items?.includes(i.id)) &&
+    !(g.covered_items || []).some(id => retiredIds.has(id)) &&
     (!s.pair_version || (g.bank === bankHash(active) && splits.every(p => g.splits?.[p]?.status === 'trusted')))) &&
     (modern ? active.length > 0 && readbackName(grades[0].model_readback) === 'muse-ember-1.1'
       : independent(...grades.map(g => g.model_readback)));
