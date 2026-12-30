@@ -9,10 +9,10 @@
 //   node scripts/verify-pr.mjs --repo <owner/repo> --pr <PR 号> [--head <40 位 sha>] [--base <base sha 或分支>]
 //     [--repo-dir <本机仓库目录>] [--cards-dir <目录>] [--gh-fixture <夹具>] [--timeout-sec <秒，默认 300>] [--regression] [--target <验收对照 JSON>]
 // 输出：一行 JSON；verify 硬检查全通过 exit 0，否则 exit 2。
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { realpathSync, statSync, rmdirSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { dirname, basename, extname, join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
 import { ghRunner } from './lib/github.mjs';
 import { DOC_GLOBS, TEST_GLOBS, ghChecksRunner, matchGlob } from './lib/pr-checks.mjs';
@@ -254,6 +254,10 @@ const child = spawn('sh', ['-c', '--', cmd], {
   detached: true,
   stdio: ['ignore', 'pipe', 'pipe'],
 });
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
+  killGroup(child.pid);
+  process.exit(signal === 'SIGINT' ? 130 : 143);
+});
 child.stdout.on('data', append);
 child.stderr.on('data', append);
 const finish = (code) => {
@@ -350,7 +354,7 @@ function targetEvidence(before, after, target, head, base) {
   return { ...evidence, status: 'proven' };
 }
 
-function runShellCommand(command, cwd, timeoutMs) {
+function* runShellCommand(command, cwd, timeoutMs) {
   const start = Date.now();
   const env = { ...process.env };
   // 防止在 node --test 子进程中嵌套执行 `node --test` 时触发递归跳过而假绿。
@@ -359,14 +363,14 @@ function runShellCommand(command, cwd, timeoutMs) {
   const resultFile = join(resultDir, 'result.json');
   try {
     // `--` 阻断 node 自身的参数解析，确保以 `-` 开头的命令原样传给 sh。
-    const res = spawnSync(process.execPath, ['-e', GROUP_RUNNER_SOURCE, '--', command, String(timeoutMs), resultFile], {
+    const res = yield [process.execPath, ['-e', GROUP_RUNNER_SOURCE, '--', command, String(timeoutMs), resultFile], {
       cwd,
       env,
       encoding: 'utf8',
       timeout: timeoutMs + 5000,
       killSignal: 'SIGKILL',
       maxBuffer: 16 * 1024 * 1024,
-    });
+    }];
     const fallbackDuration = Date.now() - start;
     const outerTimedOut = res.error?.code === 'ETIMEDOUT' || (res.status === null && res.signal === 'SIGKILL');
 
@@ -450,7 +454,88 @@ function restoreCodeFiles(worktreeDir, headSha, codeFiles) {
  * - `card` 可由调用方直接传入（或按 `repo` + `cardsDir` 读取）。
  * - `checks` 用于读 CI 检查结果（`ghChecksRunner`）。
  */
-export function verifyPr({
+// 只接管本仓登记、位于指定临时根下一层的专用 detached 检出。
+export function temporaryKind(path, root = tmpdir()) {
+  try {
+    const parent = dirname(path);
+    if (dirname(parent) !== realpathSync(root) || realpathSync(path) !== path) return null;
+    if (basename(parent).startsWith('approve-exec-verify-') && basename(path) === 'wt') return 'verify';
+    if (basename(parent).startsWith('local-review-') && basename(path) === 'head') return 'review';
+  } catch { /* 目录已消失或无法确认归属 */ }
+  return null;
+}
+
+export function idleCheckout(path) {
+  const probe = spawnSync('lsof', ['-Fp', '+D', path], { encoding: 'utf8', timeout: 10000 });
+  return probe.status === 1 && !probe.stderr && !probe.stdout && !probe.error;
+}
+
+export function sweepTemporary(repoDir, kind, root = tmpdir(), env = process.env) {
+  if (!repoDir) return;
+  const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], {
+    env, encoding: 'utf8', stdio: 'pipe', timeout: 15000,
+  });
+  let list;
+  try { list = git('worktree', 'list', '--porcelain', '-z'); } catch { return; }
+  for (const record of list.split('\0\0').slice(1)) {
+    const [entry, oid, ...flags] = record.split('\0');
+    const path = entry.slice('worktree '.length);
+    if (!flags.includes('detached') || flags.some(f => f.startsWith('locked'))) continue;
+    if (temporaryKind(path, root) !== kind) continue;
+    try {
+      if (Date.now() - statSync(path).mtimeMs <= 7200000 || !idleCheckout(path)) continue;
+      if (git('-C', path, 'status', '--porcelain') ||
+          git('-C', path, 'rev-parse', 'HEAD').trim() !== oid.slice(5) ||
+          git('-C', path, 'rev-parse', '--abbrev-ref', 'HEAD').trim() !== 'HEAD') continue;
+      git('worktree', 'remove', '--', path);
+      rmdirSync(dirname(path)); // 只移除空父目录
+    } catch { /* 锁、并发使用、读状态失败均保留 */ }
+  }
+}
+
+// 命令行等待子进程时保持事件循环可用，收到信号后先停止子进程，再退出检出。
+export function interruptibleExec(file, args, options) {
+  return new Promise(resolve => {
+    let interrupted = null;
+    const child = execFile(file, args, options, (error, stdout, stderr) => {
+      for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop);
+      // 与 spawnSync 一致，正常退出的非零状态属于命令结果，不是启动错误。
+      const exited = Number.isInteger(error?.code) && !error.killed && !error.signal;
+      resolve({ stdout, stderr, error: exited ? null : error, status: error ? error.code : 0,
+        signal: error?.signal, interrupted });
+    });
+    function stop(signal) {
+      interrupted ??= signal === 'SIGINT' ? 130 : 143;
+      child.kill(signal);
+    }
+    for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop);
+  });
+}
+
+// check-pr 仍使用同步接口，两种入口共用同一套判定与 finally。
+export function verifyPr(options) {
+  const steps = verificationSteps(options);
+  try {
+    let step = steps.next();
+    while (!step.done) step = steps.next(spawnSync(...step.value));
+    return step.value;
+  } finally { steps.return(); }
+}
+
+export async function verifyPrAsync(options) {
+  const steps = verificationSteps(options);
+  try {
+    let step = steps.next();
+    while (!step.done) {
+      const result = await interruptibleExec(...step.value);
+      if (result.interrupted) return { ok: false, interrupted: result.interrupted };
+      step = steps.next(result);
+    }
+    return step.value;
+  } finally { steps.return(); }
+}
+
+function* verificationSteps({
   repo,
   pr = null,
   head = null,
@@ -468,6 +553,7 @@ export function verifyPr({
   if (typeof repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
     throw new Error(`--repo 要是 owner/repo（当前：${repo}）`);
   }
+  sweepTemporary(repoDir, 'verify', tmpBaseDir);
   const resolvedCard = card === undefined ? readRepoCard(repo, cardsDir) : card;
   if (!resolvedCard) {
     return {
@@ -615,6 +701,10 @@ export function verifyPr({
     if (needWorktree) {
       const tmpParent = mkdtempSync(join(tmpBaseDir, 'approve-exec-verify-'));
       const worktreeDir = join(tmpParent, 'wt');
+      const cleanup = () => {
+        runGit(repoDir, ['worktree', 'remove', '--force', worktreeDir], { allowFail: true });
+        try { rmdirSync(tmpParent); } catch { /* 非空时保留 */ }
+      };
       try {
         const wtRes = runGit(repoDir, ['worktree', 'add', '--detach', worktreeDir, headSha], { allowFail: true });
         if (!wtRes.ok) {
@@ -632,7 +722,7 @@ export function verifyPr({
           let setupFailed = null;
           let setupDurationMs = 0;
           if (resolvedCard.setup) {
-            const s = runShellCommand(resolvedCard.setup, worktreeDir, timeoutMs);
+            const s = yield* runShellCommand(resolvedCard.setup, worktreeDir, timeoutMs);
             setupDurationMs = s.duration_ms;
             if (s.timed_out || s.exit_code !== 0) {
               setupFailed = s.timed_out
@@ -667,7 +757,7 @@ export function verifyPr({
             }
           } else {
             for (const entry of localEntries) {
-              const r = runShellCommand(entry.command, worktreeDir, timeoutMs);
+              const r = yield* runShellCommand(entry.command, worktreeDir, timeoutMs);
               const ok = !r.timed_out && r.exit_code === 0;
               localResults.push({
                 name: entry.name,
@@ -690,7 +780,7 @@ export function verifyPr({
               const removedFiles = diffInfo.codeFiles.filter((f) => f.status === 'A').map((f) => f.file);
               try {
                 revertCodeFiles(worktreeDir, mergeBase, diffInfo.codeFiles);
-                const before = runShellCommand(cmd, worktreeDir, timeoutMs);
+                const before = yield* runShellCommand(cmd, worktreeDir, timeoutMs);
                 restoreCodeFiles(worktreeDir, headSha, diffInfo.codeFiles);
 
                 let after;
@@ -710,7 +800,7 @@ export function verifyPr({
                   };
                   judgement.push({ kind: 'counterexample', status: 'error', detail: counterexample.detail });
                 } else {
-                  after = runShellCommand(cmd, worktreeDir, timeoutMs);
+                  after = yield* runShellCommand(cmd, worktreeDir, timeoutMs);
                   const totalMs = setupDurationMs + before.duration_ms + after.duration_ms;
 
                   if (after.timed_out || after.exit_code !== 0) {
@@ -783,9 +873,7 @@ export function verifyPr({
           }
         }
       } finally {
-        runGit(repoDir, ['worktree', 'remove', '--force', worktreeDir], { allowFail: true });
-        rmSync(tmpParent, { recursive: true, force: true });
-        runGit(repoDir, ['worktree', 'prune'], { allowFail: true });
+        cleanup();
       }
     }
   }
@@ -838,7 +926,7 @@ export function verifyPr({
   };
 }
 
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const fixture = typeof args['gh-fixture'] === 'string' ? args['gh-fixture'] : null;
   const pr = args.pr !== undefined ? Number(args.pr) : null;
@@ -852,7 +940,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   try {
-    const res = verifyPr({
+    const res = await verifyPrAsync({
       repo: args.repo,
       target: typeof args.target === 'string' ? JSON.parse(args.target) : null,
       regression: args.regression === true,
@@ -866,11 +954,12 @@ export function main(argv = process.argv.slice(2)) {
       timeoutMs: Math.round(timeoutSec * 1000),
     });
     process.stdout.write(`${JSON.stringify(res)}\n`);
-    return res.ok ? 0 : 2;
+    return res.interrupted ?? (res.ok ? 0 : 2);
   } catch (err) {
     process.stderr.write(`[REJECT] ${err.message}\n`);
     return 2;
   }
 }
 
-if (isMain(import.meta.url)) process.exit(main());
+// 工作台同步加载依赖图，模块顶层不能使用 await。
+if (isMain(import.meta.url)) main().then(code => { process.exitCode = code; });

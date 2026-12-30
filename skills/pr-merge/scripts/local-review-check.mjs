@@ -1,5 +1,6 @@
 import { hasCompletedReport, verifySource, workerAddress } from './local-review-check-source.mjs'
 import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
+import { interruptibleExec, sweepTemporary } from '../../approve-exec/scripts/verify-pr.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { execFileSync } from 'node:child_process'
@@ -737,21 +738,26 @@ async function readCeAck(get, issueRef, id, head, pr) {
   throw new Error(`未找到与当前 head ${head} 匹配的 --ce-ack 事件 ${id}`)
 }
 
-function runChecks({ head, repo, pr, tester, regression = false, ceAck = null }, base, repoDir, verifyScript) {
+export async function runChecks({ head, repo, pr, tester, regression = false, ceAck = null }, base, repoDir, verifyScript) {
   // 子进程不继承写检查用的 App 凭据和调用方的 Git 工作树设置。
   const env = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'TMPDIR', 'TEMP', 'TMP']
     .filter(k => process.env[k]).map(k => [k, process.env[k]]))
   const options = { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000, maxBuffer: 8 << 20 }
   const git = (...args) => execFileSync('git', args, { ...options, cwd: repoDir }).trim()
+  sweepTemporary(repoDir, 'review', tmpdir(), env)
   const parent = mkdtempSync(join(tmpdir(), 'local-review-'))
   const cwd = join(parent, 'head')
   const commands = []
-  function run(script, args, launcher = []) {
+  async function run(script, args, launcher = []) {
     let result
     let exitCode = 0
     try {
-      result = JSON.parse(execFileSync(process.execPath, [...launcher, script, ...args], { ...options, cwd }))
+      const out = await interruptibleExec(process.execPath, [...launcher, script, ...args], { ...options, cwd })
+      if (out.interrupted) throw Object.assign(new Error('验证中断'), { interrupted: out.interrupted })
+      if (out.error || out.status !== 0) throw out
+      result = JSON.parse(out.stdout)
     } catch (error) {
+      if (error.interrupted) throw error
       exitCode = error.status ?? '未知或输出无效'
       try { result = JSON.parse(String(error.stdout ?? '')) } catch {
         throw new Error(`${basename(script)} 验证失败（exit ${exitCode}）`)
@@ -763,6 +769,10 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
     return result
   }
   let added = false
+  const cleanup = () => {
+    if (added) git('worktree', 'remove', '--force', cwd)
+    rmSync(parent, { recursive: true, force: true })
+  }
   try {
     git('worktree', 'add', '--detach', cwd, head)
     added = true
@@ -771,7 +781,7 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
     }
     const verifyArgs = ['--repo', repo, '--pr', pr, '--head', head, '--base', base, '--repo-dir', cwd]
     if (regression) verifyArgs.push('--regression')
-    const result = run(verifyScript, verifyArgs)
+    const result = await run(verifyScript, verifyArgs)
     const counterexample = result.counterexample?.status
     if (counterexample === 'error') {
       if (!ceAck) throw new Error(`反证执行出错：${result.counterexample.detail ?? '未知原因'}。请由 lead（direct 模式为执行会话）用 event.mjs emit --type blocked --item <任务 issue> --pr ${pr} --head ${head} --note "反证环境错误，lead 判定重跑" 登记，再带 --ce-ack <事件 id> 重跑`)
@@ -786,14 +796,13 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
       throw new Error('白名单验证或反证缺失、未通过或提交不匹配')
     }
     if (tester && repo.toLowerCase() === 'praisezhu/ai-workspace') {
-      const gray = run('scripts/e2e/workbench-graybox.mjs', ['--repo-dir', cwd, '--kind', 'ai-workspace', '--base', base, '--json'],
+      const gray = await run('scripts/e2e/workbench-graybox.mjs', ['--repo-dir', cwd, '--kind', 'ai-workspace', '--base', base, '--json'],
         [fileURLToPath(new URL('./run-graybox.mjs', import.meta.url))])
       if (gray.ok !== true || gray.summary?.fail !== 0 || !Number.isSafeInteger(gray.summary.pass) || gray.summary.pass <= 0) throw new Error('灰盒结果无效')
     }
     return commands
   } finally {
-    if (added) git('worktree', 'remove', '--force', cwd)
-    rmSync(parent, { recursive: true, force: true })
+    cleanup()
   }
 }
 
@@ -895,7 +904,7 @@ export async function main(argv = process.argv.slice(2), {
   }
   const routeContext = { sources: new Map(), expectedReviewRoute: routeInfo.review_route, userOverride }
   checkWorkers(args, dbDirs, routeContext)
-  const commands = runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
+  const commands = await runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
   const workerRoutes = checkWorkers(args, dbDirs, routeContext)
   const final = await latestCheck(getWithApp, repoPath, head)
   const last = await assertHead()
@@ -932,6 +941,6 @@ if (isMain(import.meta.url)) {
       next = 'gh pr list --json number,headRefOid'
     }
     process.stderr.write(`local-review-check: ${String(error.message).replace(/[\r\n\u0085\u2028\u2029]/g, ' ')}\n下一步：${next}\n`)
-    process.exitCode = 2
+    process.exitCode = error.interrupted ?? 2
   }
 }

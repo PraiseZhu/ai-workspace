@@ -249,6 +249,7 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   'rev-parse',
   'remote',
   'merge-base',
+  'rev-list',
   'symbolic-ref',
 ]);
 
@@ -415,6 +416,7 @@ export function parseWorktreePorcelain(stdout) {
     } else if (current) {
       if (line.startsWith('HEAD ')) current.head = line.slice('HEAD '.length).trim();
       else if (line.startsWith('branch ')) current.branch = line.slice('branch '.length).trim().replace(/^refs\/heads\//, '');
+      else if (/^locked( |$)/.test(line)) current.locked = true;
       else if (line === 'detached') current.detached = true;
       else if (line === 'bare') current.bare = true;
       else if (line === 'prunable' || line.startsWith('prunable ')) current.prunable = true;
@@ -437,6 +439,8 @@ function parsePorcelainStatus(stdout) {
 
 export function inspectLocalRepo(repo, repoDir, {
   mergedHeads = [],
+  baseCommit = null,
+  bases = new Map(),
   exec = spawnSync,
   homeDir = homedir(),
 } = {}) {
@@ -494,6 +498,47 @@ export function inspectLocalRepo(repo, repoDir, {
   const attachedBranches = new Set();
   const errors = [];
 
+  const baseCandidates = ['refs/heads/main', 'refs/heads/master', 'refs/remotes/origin/main', 'refs/remotes/origin/master'];
+  let baseRef = null;
+  let mainHead = null;
+  for (const cand of baseCandidates) {
+    const rev = runReadOnlyGit(repoDir, ['rev-parse', '--verify', cand], { exec });
+    if (rev.ok && SHA40_RE.test(rev.stdout.trim())) {
+      baseRef = cand;
+      mainHead = rev.stdout.trim();
+      break;
+    }
+  }
+  if (!mainHead) {
+    const headRev = runReadOnlyGit(repoDir, ['rev-parse', 'HEAD'], { exec });
+    if (headRev.ok && SHA40_RE.test(headRev.stdout.trim())) mainHead = headRev.stdout.trim();
+  }
+
+  const branchRes = runReadOnlyGit(repoDir, ['for-each-ref', '--format=%(refname:strip=2)\t%(objectname)', 'refs/heads'], { exec });
+  if (!branchRes.ok) {
+    errors.push(`读取 ${repo} 本地分支失败（${branchRes.stderr.trim() || `exit ${branchRes.status ?? 'null'}`}）`);
+  }
+
+  // 新克隆可能没有压缩合并前的提交。没有待分类的本地对象时无需读取其历史。
+  const hasCandidates = rawWorktrees.length > 1 || branchRes.stdout.split(/\r?\n/).some(line => {
+    const name = line.split('\t')[0];
+    return name && name !== 'main' && name !== 'master';
+  });
+  // 压缩合并后，基线可达的历史不属于本次 PR。精确 head 兼容普通合并。
+  const commits = new Set(headSet);
+  for (const head of hasCandidates ? headSet : []) {
+    const baseline = bases.get(head) ?? baseCommit ?? baseRef;
+    if (!baseline || !SHA40_RE.test(head)) continue;
+    const fork = runReadOnlyGit(repoDir, ['merge-base', baseline, head], { exec });
+    if (!fork.ok || !SHA40_RE.test(fork.stdout.trim())) {
+      if (bases.has(head) || baseCommit) errors.push('缺少 PR 基线或提交，请先同步仓库历史');
+      continue;
+    }
+    const range = runReadOnlyGit(repoDir, ['rev-list', head, '--not', baseline], { exec });
+    if (!range.ok) errors.push('无法读取 PR 提交范围');
+    else for (const oid of range.stdout.trim().split(/\s+/)) if (SHA40_RE.test(oid)) commits.add(oid);
+  }
+
   for (let i = 0; i < rawWorktrees.length; i += 1) {
     const wt = rawWorktrees[i];
     const isMainWt = i === 0;
@@ -511,7 +556,7 @@ export function inspectLocalRepo(repo, repoDir, {
           total_changes: 0,
           status_error: st.stderr.trim() || `git status exit ${st.status ?? 'null'}`,
         };
-        errors.push(`工作树 ${sanitizePath(wt.path, { repoDir: mainWtPath, homeDir })} 状态读取失败`);
+        if (isMainWt || commits.has(wt.head)) errors.push(`工作树 ${sanitizePath(wt.path, { repoDir: mainWtPath, homeDir })} 状态读取失败`);
       } else {
         statusInfo = { ...parsePorcelainStatus(st.stdout), status_error: null };
       }
@@ -526,33 +571,15 @@ export function inspectLocalRepo(repo, repoDir, {
       dirty: statusInfo.dirty,
       modified_count: statusInfo.modified_count,
       untracked_count: statusInfo.untracked_count,
-      matches_run_pr: Boolean(wt.head && headSet.has(wt.head.toLowerCase())),
+      locked: Boolean(wt.locked),
+      this_run: !isMainWt && commits.has(wt.head),
+      matches_run_pr: commits.has(wt.head),
       ...(statusInfo.status_error ? { status_error: statusInfo.status_error } : {}),
     });
   }
 
-  const baseCandidates = ['refs/heads/main', 'refs/heads/master', 'refs/remotes/origin/main', 'refs/remotes/origin/master'];
-  let baseRef = null;
-  let mainHead = null;
-  for (const cand of baseCandidates) {
-    const rev = runReadOnlyGit(repoDir, ['rev-parse', '--verify', cand], { exec });
-    if (rev.ok && SHA40_RE.test(rev.stdout.trim())) {
-      baseRef = cand;
-      mainHead = rev.stdout.trim();
-      break;
-    }
-  }
-  if (!mainHead) {
-    const headRev = runReadOnlyGit(repoDir, ['rev-parse', 'HEAD'], { exec });
-    if (headRev.ok && SHA40_RE.test(headRev.stdout.trim())) mainHead = headRev.stdout.trim();
-  }
-
-  const branchRes = runReadOnlyGit(repoDir, ['for-each-ref', '--format=%(refname:short)\t%(objectname)', 'refs/heads'], { exec });
-  if (!branchRes.ok) {
-    errors.push(`读取 ${repo} 本地分支失败（${branchRes.stderr.trim() || `exit ${branchRes.status ?? 'null'}`}）`);
-  }
-
   const residualBranches = [];
+  const otherBranches = [];
   if (branchRes.ok) {
     for (const line of branchRes.stdout.split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -563,21 +590,20 @@ export function inspectLocalRepo(repo, repoDir, {
         const anc = runReadOnlyGit(repoDir, ['merge-base', '--is-ancestor', sha, baseRef], { exec });
         if (anc.status === 0 && !anc.stderr) mergedIntoBase = true;
       }
-      const matchesRunPr = Boolean(sha && headSet.has(sha.toLowerCase()));
+      const matchesRunPr = commits.has(sha);
       const attachedWorktree = attachedBranches.has(name);
-      if (mergedIntoBase || matchesRunPr || attachedWorktree || name.startsWith('cindy/')) {
-        residualBranches.push({
-          name,
-          head: sha || null,
-          merged_into_base: mergedIntoBase,
-          matches_run_pr: matchesRunPr,
-          attached_worktree: attachedWorktree,
-        });
-      }
+      (matchesRunPr ? residualBranches : otherBranches).push({
+        this_run: matchesRunPr,
+        name,
+        head: sha || null,
+        merged_into_base: mergedIntoBase,
+        matches_run_pr: matchesRunPr,
+        attached_worktree: attachedWorktree,
+      });
     }
   }
 
-  const linkedWorktrees = worktrees.filter((wt) => !wt.is_main);
+  const linkedWorktrees = worktrees.filter((wt) => wt.this_run);
   const dirtyLinkedWorktrees = linkedWorktrees.filter((wt) => wt.dirty || wt.status_error);
   const mainDirty = Boolean(worktrees[0]?.dirty);
 
@@ -594,6 +620,8 @@ export function inspectLocalRepo(repo, repoDir, {
     main_head: mainHead,
     main_dirty: mainDirty,
     worktrees,
+    other_branches: otherBranches,
+    other_worktrees: worktrees.filter(w => !w.is_main && !w.this_run),
     linked_worktrees: linkedWorktrees,
     dirty_worktrees: dirtyLinkedWorktrees,
     residual_branches: residualBranches,
@@ -617,10 +645,17 @@ export function inspectLocalRepos(repos, {
 
   for (const repo of uniqueRepos) {
     const entry = repoDirMap.get(repo.toLowerCase()) ?? null;
-    const heads = mergedPrs
-      .filter((pr) => pr.repo?.toLowerCase() === repo.toLowerCase() && pr.head)
-      .map((pr) => pr.head);
-    const info = inspectLocalRepo(repo, entry?.dir ?? null, { mergedHeads: heads, exec, homeDir });
+    const prs = mergedPrs.filter(pr => pr.repo?.toLowerCase() === repo.toLowerCase() && pr.head);
+    const heads = prs.map(pr => pr.head);
+    const bases = new Map();
+    for (const pr of prs) {
+      // BUILD 的记录只有合入提交。普通合并和压缩合并的第一父提交都是合入前的目标分支。
+      if (SHA40_RE.test(pr.base_sha)) bases.set(pr.head.toLowerCase(), pr.base_sha);
+      else if (SHA40_RE.test(pr.merge_commit_sha) && pr.merge_commit_sha !== pr.head) {
+        bases.set(pr.head.toLowerCase(), pr.merge_commit_sha + '^1');
+      }
+    }
+    const info = inspectLocalRepo(repo, entry?.dir ?? null, { mergedHeads: heads, bases, exec, homeDir });
     byRepo.push(info);
     if (!info.exists) {
       missingRepos.push(repo);
@@ -1440,6 +1475,7 @@ export function runCloseoutPreflight({
         merged: pr.merged === true,
         merged_at: pr.merged_at ?? null,
         head: pr.head ?? null,
+        base_sha: prDetailsByRef.get(prRef.toLowerCase())?.base?.sha ?? null,
         merge_commit_sha: mergeCommitSha,
         accepted_head: latestPass?.head ?? null,
         head_moved: Boolean(latestPass?.head && pr.head && latestPass.head !== pr.head),

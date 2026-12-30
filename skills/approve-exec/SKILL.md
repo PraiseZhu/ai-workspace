@@ -130,9 +130,9 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
      - 其余命中的逐条 `schedule_delete`（带 `device`），删完在两台电脑用同一条件回查为零；把**自动化删除清单**（逐条 `id` + 名称 + 设备；无命中时显式写「已核查 M3 MAX / M4 PRO，本 run 无残留自动化（0 条）」）追加写进运行报告和交接 BUILD 的消息。
      - 推进过程中不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责；本步只清理仍残留的本 run 自动化（含执行会话 GitHub PR 跟进留下的任务）。
    - **清工作树（放在「清自动化」之后、交接之前）**：
-     - 在执行会话所在电脑对本 run 涉及的目标仓跑 `git worktree list` 与 `git branch`，按已合并 PR 的分支名和合并 head 核查残留工作树与本地分支（含主仓 `.worktrees/<名>` 与 `.cindy-worktrees/<名>`）。
-     - 删工作树前先看 `git -C <路径> status --porcelain`：工作树干净时直接 `git worktree remove <路径>`；非干净时先备份到目标仓主目录 `_tmp/worktree-backup/<名>/`（未跟踪文件原样复制，已跟踪文件的未提交改动用 `git -C <路径> diff --binary HEAD` 存为 `tracked.patch`），确认备份已落盘后再用 `git worktree remove --force <路径>` 移除（`--force` 会丢弃未提交改动，不得跳过备份），并在交接记下备份相对路径与文件数；本地分支仅在末端提交等于已合并 PR 的合并 head 时才删除，按 cleanup-branch 自动删除同仓、非默认且非受保护、SHA 与合并 head 一致的远端分支，平台已删记「平台已删」。
-     - 清理完复跑 `git worktree list` 与 `git branch`，先去掉或替换本机绝对路径前缀（仅保留相对仓库根的路径或工作树名、HEAD 与分支名，避免命中 `render-acceptance-handoff.mjs` 的本机绝对路径校验），再将脱敏后的两条命令输出写入交接评论的「清工作树」一栏；`result.closeout.prs[pr].worktree_cleaned` 填 `{target, source, checked_at}` 对象（`target` 写脱敏后的工作树/分支核对输出及备份相对路径，`source` 写 `git worktree list; git branch`，`checked_at` 写核对时间）。
+     - 在执行电脑各目标仓清理前后跑 `git worktree list` 与 `git branch`（含 `.worktrees/<名>`、`.cindy-worktrees/<名>`）。先跑 `node ~/.agents/skills/approve-exec/scripts/closeout-clean.mjs --pr <号> --dry-run`，核对后换 `--apply`。本地分支末端是已合 PR 的提交（合并 head 或同一 PR 更早的提交）且未挂载才删。cleanup-branch 只删同仓非默认、非受保护且 SHA 与合并 head 一致的远端分支，平台已删记「平台已删」。
+     - 用 `git -C <路径> status --porcelain` 复核，自动清理只移除本 PR 闲置的干净临时检出。其他会话占用的检出保留。本会话工作树退出占用后，干净时用 `git worktree remove <路径>`。脏树备份到主仓 `_tmp/worktree-backup/<名>/`，原样复制未跟踪文件，`git -C <路径> diff --binary HEAD` 存为 `tracked.patch`，核实落盘后仅对本会话已备份工作树用 `git worktree remove --force <路径>`，交接记录备份后复跑清理。
+     - 交接「清工作树」与 `result.closeout.prs[pr].worktree_cleaned` 填 `{target, source, checked_at}`：两条输出去掉本机绝对路径，附备份相对路径与文件数、`git worktree list; git branch` 和核对时间。
 
    再跑 `node scripts/reconcile.mjs --root <总 issue> --report`，把输出的运行报告（含本 run 会话 ID、PR 链接与上面的「自动化删除清单」）贴到总 issue（各阶段用时、审查轮数、判通过后新增提交数，用来和以前的 run 对比）。运行报告的「类型」「模型」取最近一次派发事件的实际 `route`；旧事件没有路线时写「未记录」，不按当前默认路线倒推。有 `acceptor_session` 的总 issue 按下面「交接给 BUILD」送交验收，由 BUILD 验收和关闭。缺这个字段时，照旧向用户报告全部合入及验证情况。执行会话 PR 合并前不归档；PR 合并后由 lead 按 `to_archive` 归档（第 4 步，收工时在完成自动化清理后再确认全部执行会话已归档）。全设备只有一个扫地僧，跑在 M4 PRO 上，经 SSH 清理各台电脑。遗漏的会话按 M4 PRO 扫地僧的归档规则（见 [ai-workspace PR #71](https://github.com/PraiseZhu/ai-workspace/pull/71)）兜底归档（扫地僧只留作会话归档兜底，分支和工作树由 lead 在本步按磁盘核对自行清理）。
 
