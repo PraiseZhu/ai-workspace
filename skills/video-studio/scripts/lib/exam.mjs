@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { buildCharacterSettingItems } from './contract.mjs';
 import { verifyGate } from './approvals.mjs';
 import { computeScope, findShot, readFilm, readJsonFile, readShots, sha256Buffer, sha256File } from './film.mjs';
@@ -893,12 +893,11 @@ function signedReference(dir, payload, file, sha) {
   const bibleHash = hashOf('bible.json') ??
     revisions.findLast(r => r.updated_files?.bible_sha256)?.updated_files.bible_sha256;
   if (hasRef(lockedJson('bible.json', bibleHash))) return true;
-  const board = revisions.findLast(r => r.sources?.board)?.sources.board;
-  if (!Number.isInteger(board?.version)) return false;
-  const base = 'board/v' + board.version;
-  const approved = lockedJson(base + '/approved.json', board.approved_sha256);
+  const board = (revisions.findLast(r => r.sources?.board) ?? marker)?.sources?.board;
+  if (!board?.approved_sha256 || basename(dirname(file)) !== 'board') return false;
+  const approved = lockedJson(join(dirname(dirname(file)), 'approved.json'), board.approved_sha256);
   return approved?.frames?.data?.some(frame => frame.images?.some(image =>
-    image.final === true && image.sha256 === sha && file === base + '/board/' + image.file));
+    image.final === true && image.sha256 === sha && image.file === basename(file)));
 }
 
 function examImage(abs, crop) {
@@ -993,6 +992,9 @@ export function addExamItem({ suite: raw, filmDir, file, id, hasDefect, basis, c
   }
   const dir = resolve(filmDir);
   const abs = resolve(dir, file);
+  if (hasDefect === 'false' && basename(dirname(abs)) === 'board' && !isInsidePath(abs, dir)) {
+    throw new VsError(3, 'UNAPPROVED_POSITIVE_SOURCE', '定稿分镜须在片子目录内');
+  }
   const rel = checkExamPath(dir, abs);
   if (!lstatOrNull(abs)?.isFile()) throw new VsError(2, 'INVALID_IMAGE', '来源须为常规文件');
   const film = readFilm(dir);
