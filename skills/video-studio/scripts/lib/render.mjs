@@ -11,7 +11,7 @@ import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { installVsBootstrap } from '../render/bootstrap.mjs';
 import { buildShotContract } from './contract.mjs';
-import { findShot, readFilm, readShots, sha256File, toPosixRel } from './film.mjs';
+import { findShot, LEGACY_MIGRATION_MARKER, readFilm, readShots, sha256File, toPosixRel } from './film.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
 import {
   appendRenderRecord,
@@ -810,14 +810,17 @@ export async function renderShot(filmDir, shotId, { frames, env = process.env, s
 }
 
 // 同一文件系统内原子发布，竞争写入时也不会替换已存在的文件。
-export function publishRenderFile(source, dest) {
+export function publishRenderFile(source, dest, plan) {
   try {
     linkSync(source, dest);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     if (!lstatSync(dest).isFile() || sha256File(source) !== sha256File(dest)) {
+      const hint = plan && existsSync(join(plan.filmDir, LEGACY_MIGRATION_MARKER))
+        ? `。在片子目录运行 vs.mjs adopt shot-version --project . --shot ${plan.shot} --reason "更换场景" --dry-run，核对后去掉 --dry-run 执行`
+        : '';
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'RENDER_CONFLICT',
-        '同版已有不同的渲染产物，请更新镜头版本后重渲：' + basename(dest));
+        '同版已有不同的渲染产物，请更新镜头版本后重渲：' + basename(dest) + hint);
     }
   }
   unlinkSync(source);
@@ -980,7 +983,7 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
     mkdirSync(previewDir, { recursive: true });
     for (const f of check.frames) {
       const dest = join(previewDir, frameFileName(f.index));
-      publishRenderFile(f.path, dest);
+      publishRenderFile(f.path, dest, plan);
       f.path = dest;
       outputs.push(dest);
     }
@@ -1000,7 +1003,7 @@ async function renderShotBody(plan, { env = process.env, log = () => {} } = {}) 
       });
       mkdirSync(versionDir, { recursive: true });
       const dest = join(versionDir, `${plan.shot}-render.mov`);
-      publishRenderFile(tmpMov, dest);
+      publishRenderFile(tmpMov, dest, plan);
       outputs.push(dest);
     } finally {
       rmSync(encodeDir, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import { endpointReference } from './qc-program.mjs';
+import { checkEndpointOption, endpointReference, frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
 import { checkCrew } from './dispatch.mjs';
 import { hasLegacyDualQc, hasProduction } from './approvals.mjs';
 import { validateVoidRuling, evaluateHandCorrection, evaluateSameModelArbiter, loadQcPolicy } from './qc-policy.mjs';
@@ -1126,12 +1126,56 @@ function supersedeAttemptRecords(aDir, oldPackId) {
   return { dir: relative(aDir, target).split(sep).join('/'), files: names.sort() };
 }
 
+function verifyReference(expected, recorded) {
+  if (!recorded || ['endpoint', 'source', 'sha256', 'approved_file', 'approved_sha256']
+    .some(field => recorded[field] !== expected?.[field])) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'REFERENCE_MISMATCH', '程序检查参考图指纹与当前契约不一致');
+  }
+}
+
+function packBinding(dir, shot, kind, endpoint, inputs, program) {
+  const dual = hasLastReference(shot);
+  if (kind === 'keyframe') {
+    const side = resolveFrameEndpoint({ orders:readOrders(dir), shotId:shot.id, endpoint, inputs, dual });
+    const stats = program?.checks?.ref_stats;
+    if ((dual && program && !program.endpoint) || [program, stats].some(r => r && 'endpoint' in r && r.endpoint !== side)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '程序检查与盲包端点不一致');
+    }
+    if (program?.input && 'sha256' in program.input && inputs.some(i => i.sha256 !== program.input.sha256)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'PROGRAM_INPUT_MISMATCH', '输入图与程序检查不一致');
+    }
+    const ref = frameReference(dir, shot, side, { optional:!dual });
+    if (program && (dual || 'reference' in program)) verifyReference(ref, program.reference);
+    if (stats && 'reference' in stats) verifyReference(ref, stats.reference);
+    return { endpoint:side, ...(ref && { reference:{ endpoint:side, source:ref.source, source_sha256:ref.sha256 } }) };
+  }
+  if (kind === 'video' && dual && shot.targets.hero_image) {
+    const references = ['first','last'].map(side => frameReference(dir, shot, side));
+    if (!program) return { references };
+    references.forEach((ref, i) => {
+      verifyReference(ref, program.checks?.ref_stats?.references?.[i]);
+      if (program?.references) verifyReference(ref, program.references[i]);
+    });
+    return { references };
+  }
+  return {};
+}
+
+function referencePair(dir, references) {
+  const [a, b] = references.map(ref => fitLong(loadImage(resolve(dir, ref.source))));
+  const pair = createImage(a.width + b.width, Math.max(a.height, b.height));
+  pasteImage(pair, a, 0, 0);
+  pasteImage(pair, b, a.width, 0);
+  return pair;
+}
+
 export function buildQcPack({
   filmDir,
   shotId,
   attempt,
   kind,
   images = [],
+  endpoint,
   video,
   cuts = [],
   canarySuite,
@@ -1141,6 +1185,7 @@ export function buildQcPack({
   env = process.env,
   configPath,
 } = {}) {
+  checkEndpointOption(endpoint, kind);
   if (!filmDir) throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'qc pack 需要 --film');
   if (!QC_STAGES.includes(stage)) {
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_STAGE', `--stage 只能是 ${QC_STAGES.join('|')}`);
@@ -1240,7 +1285,8 @@ export function buildQcPack({
     inputImages: entries.map((e) => e.img),
     decodedVideo: kind === 'video' ? decodedVideo : null,
   });
-  const heroRel = String(shot?.targets?.hero_image || '').trim();
+  const binding = packBinding(dir, shot, kind, endpoint, inputs, programReport?.data);
+  const heroRel = binding.reference?.source ?? (kind === 'video' ? shot.targets?.hero_image : null);
   const heroAbs = heroRel ? resolve(dir, heroRel) : null;
   const hasRefStatsQuestion =
     !pureBlackNoChar && (programReport?.data?.vision_questions || []).some((q) => q?.id === 'ref_stats');
@@ -1375,8 +1421,9 @@ export function buildQcPack({
     let referenceSha = null;
     if (referenceName) {
       const refPath = join(stageDir, referenceName);
-      writePng(refPath, fitLong(loadImage(heroAbs)));
+      writePng(refPath, binding.references ? referencePair(dir, binding.references) : fitLong(loadImage(heroAbs)));
       referenceSha = sha256File(refPath);
+      if (binding.reference) Object.assign(binding.reference, { pack_file:referenceName, pack_sha256:referenceSha });
     }
     const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
     writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
@@ -1385,6 +1432,7 @@ export function buildQcPack({
     key = {
       schema: 1,
       type: 'qc',
+      ...binding,
       pack_id: packId,
       film: filmKey(dir),
       shot: shotId,
@@ -1408,6 +1456,8 @@ export function buildQcPack({
       answer_items: true,
       // 程序检查的看图确认题：题号 → program.json 的 vision_questions[].id；合成结论时据此判断这些题是否都已进包作答
       ...exception,
+      ...(programReport?.data?.endpoint || programReport?.data?.reference || binding.references
+        ? { program_bound:true } : {}),
       program_sha256: programReport ? sha256File(programReport.path) : null,
       program_questions: questions.questions
         .filter((q) => String(q.source || '').startsWith(PROGRAM_VISION_SOURCE_PREFIX))
@@ -1416,7 +1466,7 @@ export function buildQcPack({
           return {
             question_id: q.id,
             program_question_id: pq.program_question_id,
-            ...(pq.reference ? { reference: { file: pq.reference, source: heroRel, sha256: referenceSha } } : {}),
+            ...(pq.reference ? { reference: { file: pq.reference, ...(binding.references ? { sources:binding.references } : { source:heroRel }), sha256: referenceSha } } : {}),
           };
         }),
       questions_sha256: sha256Buffer(questionsBuf),
@@ -2057,6 +2107,9 @@ export function synthesizeReport({
     shot: shotId,
     attempt: att,
     kind: k.kind,
+    ...(k.endpoint && { endpoint:k.endpoint }),
+    ...(k.reference && { reference:k.reference }),
+    ...(k.references && { references:k.references }),
     stage,
     required_routes: required,
     ...(finalReviewRequired ? { final_review_required: true } : {}),
@@ -2463,6 +2516,11 @@ export function synthesizeReport({
     } else {
       needsHuman.push({ item: 'program', label: '待你看', reason: '这一镜还没有程序检查结果 program.json', crops: [] });
     }
+  } else if (k.no_program_reason && (k.references || hasLastReference(shot))) {
+    needsHuman.push({ item:'program', label:'待你看', reason:'双端镜头先出包后须用程序报告重新核对参考图', crops:[] });
+  } else if ((k.program_bound || program.data.endpoint || program.data.reference) &&
+    k.program_sha256 && sha256File(program.path) !== k.program_sha256) {
+    needsHuman.push({ item:'program', label:'待你看', reason:'出包后程序检查报告发生变化', crops:[] });
   } else if (
     program.data.auto_pass !== true &&
     !defects.some((d) => d.source === 'program') &&
