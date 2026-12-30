@@ -1,3 +1,4 @@
+import { deflateSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,7 +50,7 @@ export function makeSyntheticPng(width, height, tag = '') {
   ihdr[11] = 0;
   ihdr[12] = 0;
   const textChunk = tag ? pngChunk('tEXt', Buffer.from(`Tag\0${tag}`, 'utf8')) : Buffer.alloc(0);
-  const idat = pngChunk('IDAT', Buffer.from([0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01]));
+  const idat = pngChunk('IDAT', deflateSync(Buffer.alloc((1 + width * 3) * height), { level: 1 }));
   const iend = pngChunk('IEND', Buffer.alloc(0));
   return Buffer.concat([sig, pngChunk('IHDR', ihdr), textChunk, idat, iend]);
 }

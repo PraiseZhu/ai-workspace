@@ -4,7 +4,7 @@ import {
   listOrders,
   draftAction,
   checkBudgetLedger,
-  collectOrder,
+  collectOrder, recollectOrder,
   failOrder,
   legacyMapAction,
   trimOrderClip,
@@ -12,13 +12,14 @@ import {
 import { EXIT_CODES, VsError, parseCliArgs, expandHome } from '../lib/paths.mjs';
 import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
-export const summary = '管理付费下单：check / list / add / collect / trim / fail / upgrade / remind / reply / legacy-preview / legacy-map（orders.jsonl 只追加）';
+export const summary = '管理付费下单：check / list / add / collect / recollect / trim / fail / upgrade / remind / reply / legacy-preview / legacy-map（orders.jsonl 只追加）';
 export const usage = [
   'vs.mjs order add|collect|reply|upgrade --film <隔离目录> --order <订单号> --remote <模拟回执.json> [--json]',
   'vs.mjs order list --film <目录> [--order <号>] [--shot <镜>] [--service <服务>] [--pending] [--json]',
   'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
   'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--segment <段号>] [--resolution 480p] [--defect <问题>] [--method <方法>] [--service <服务>] [--slot <帧位>] [--input-size <尺寸>] [--lip-sync] [--extend-video] [--audio-input] [--source-video <视频>] [--video-model <视频模型>] [--input <图>] [--last <图>] [--last-skip-reason <原因>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
   'vs.mjs order collect --film <目录> --order <任务号> [--last <图>] [--last-skip-reason <原因>] [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--platform-id <平台单号>] [--receipt <回执.json>] [--cost <数>] [--json]',
+  'vs.mjs order recollect --film <目录> --order <原单号> --platform-order <平台任务号> --file <新图> ... --reason <原因> [--evidence <证据>] [--dry-run] [--json]',
   'vs.mjs order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜头号>] [--start <起始帧，默认 0>] [--end <结束帧，含>] [--out <shots/ 下输出路径>] [--json]',
   'vs.mjs order upgrade --film <目录> --draft <草稿单号> --order <升档单号> [--json]',
   'vs.mjs order remind --film <目录> --draft <草稿单号> [--json]',
@@ -52,7 +53,7 @@ export async function run(argv, ctx = {}) {
   }
 
   const { flags } = parseCliArgs(rest, {
-    booleanFlags: ['pending', 'json', 'help', 'check', 'with-audio', 'edit-video', 'lip-sync', 'extend-video', 'audio-input'],
+    booleanFlags: ['dry-run', 'pending', 'json', 'help', 'check', 'with-audio', 'edit-video', 'lip-sync', 'extend-video', 'audio-input'],
     arrayFlags: ['ref', 'refs', 'file', 'files'],
   });
   if (flags.help) {
@@ -210,6 +211,20 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
+  if (sub === 'recollect') {
+    const allowed = ['film','order','platform-order','file','reason','evidence','dry-run','json'];
+    if (Object.keys(flags).some(k => !allowed.includes(k))) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CORRECTION', '更正不允许覆盖原单字段');
+    }
+    const result = recollectOrder(flags.film, {
+      orderId: flags.order, platformId: flags['platform-order'], files: flags.file,
+      reason: flags.reason, evidence: flags.evidence, dryRun: flags['dry-run'],
+    });
+    console.log(asJson ? JSON.stringify(result) :
+      [result.dry_run ? 'DRY_RUN' : result.already_corrected ? 'ALREADY_CORRECTED' : 'ORDER_RECOLLECTED', flags.order].join(' '));
+    return EXIT_CODES.OK;
+  }
+
   if (sub === 'collect') {
     const files = collectList(flags.file, flags.files);
     const env = ctx.env || process.env;
@@ -289,5 +304,5 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|list|add|collect|trim|fail|upgrade|remind|reply|legacy-preview|legacy-map）`);
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|list|add|collect|recollect|trim|fail|upgrade|remind|reply|legacy-preview|legacy-map）`);
 }

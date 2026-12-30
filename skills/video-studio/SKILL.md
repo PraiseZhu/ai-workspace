@@ -51,7 +51,8 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `order add --service mj-web --film <目录> --order <号> --shot <镜> --step keyframe --maker-model <模型> [--slot first或last] [--refs <片内路径>]` | 已绑套装、按片授权与外传签批核验后登记静态图占位。视频仍只走 Mivo | 已实现 |
 | `order list --film <目录> [--order <号>] [--shot <镜>] [--service <服务>] [--pending] [--json]` | 只读查询在途单、收取回执和失败记录 | 已实现 |
 | `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁与范围门（同 `scope --check`，含本地 render 单）校验后追加下单记录到 `orders.jsonl` | 已实现（子 1；范围门子 12） |
-| `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true`；视频单逐个解码记实出帧数与 `actual_duration_sec`，预算已用秒数按请求与实出取大 | 已实现（子 1；实出记账子 14），见 [docs/orders.md](docs/orders.md) |
+| `order recollect --film <目录> --order <原单号> --platform-order <原平台任务号> --file <新图> ... --reason <原因> [--evidence <片内证据>] [--dry-run] [--json]` | 从同一任务重新取回整批原图后，只追加更正，旧图作废，不重计额度。见 [收图更正](docs/orders.md#静图收取与更正) | 已实现 |
+| `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 静图逐张完整解码通过后整批入账，收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true`；视频单逐个解码记实出帧数与 `actual_duration_sec`，预算已用秒数按请求与实出取大 | 已实现（子 1；实出记账子 14），见 [docs/orders.md](docs/orders.md) |
 | `order fail --film <目录> --order <号> --reason <原因>` | 外部服务明确失败时记录失败 | 已实现（子 1） |
 | `order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜>] [--start <帧>] [--end <帧>] [--out <shots/ 下路径>]` | 把视频单交回的片段带来路裁到契约帧数（帧号从 0 起，`--end` 默认按契约帧数算），派生片段记在原单号下、`credits: 0`，原片段只读不动；之后用派生片段跑 `qc-program`、验片和合成 | 已实现（子 14），见 [docs/orders.md](docs/orders.md) |
 | `audit --film <目录> [--sha <sha或文件>]` | 列出镜头目录查不到来路的文件，或打印完整来路链 | 已实现（子 1） |
