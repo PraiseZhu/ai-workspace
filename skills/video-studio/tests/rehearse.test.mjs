@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   cpSync,
+  symlinkSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,8 +15,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { libPaths } from '../scripts/lib/exam.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
-import { REHEARSE_STEPS } from '../scripts/lib/rehearse.mjs';
+import { REHEARSE_STEPS, runRehearsal, prepareLikenessSuiteInSandbox, endpointRecordPassed } from '../scripts/lib/rehearse.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { diffSnapshots, snapshot } from './fixtures/legacy-v8/harness.mjs';
 import { FIXTURES_DIR } from './fixtures/helpers.mjs';
@@ -96,6 +98,7 @@ test('SC1 legacy-v8 夹具片跑 rehearse run：七步全过、报告指纹齐�
   const report = runRes.json.report;
   assert.equal(report.passed, true);
   assert.equal(report.failed_step, null);
+  assert.equal(report.steps[2].details.qc_result, 'pass');
   assert.equal(report.network_calls, 0);
   assert.equal(fx.fakeGh.realNetworkCalls(), 0);
 
@@ -147,6 +150,9 @@ test('SC1 legacy-v8 夹具片跑 rehearse run：七步全过、报告指纹齐�
 
 test('SC1 含本机渲染镜（Mode C，第 14 段 S35）的段也能完整跑通七步且原片零改动', (t) => {
   const { fx } = withLegacyFixture(t, 'vs-rehearse-modec-');
+  const shots = join(fx.filmDir, 'shots.json');
+  const doc = JSON.parse(readFileSync(shots));
+  writeFileSync(shots, JSON.stringify(doc.shots ?? doc));
   const beforeReal = snapshot(fx.filmDir);
 
   const runRes = runCli(['rehearse', 'run', '--film', fx.filmDir, '--segment', '14', '--json'], fx.env);
@@ -276,6 +282,50 @@ test('SC2 rehearse verify 各类正反判定：缺报告/film.json 变更/脚本
   );
   assert.equal(restoredRes.status, 0, restoredRes.stdout);
 
+  // 5b) 篡改报告（少一步 / 非零网络调用 / 原片快照不一致）→ verify 一律退出 2
+  const tamperedReportPath = join(dir, 'tampered-report.json');
+  const baseReport = JSON.parse(readFileSync(runRes.json.report_path, 'utf8'));
+  const check = () => runCli(['rehearse', 'verify', '--film', fx.filmDir, '--repo-root', mock.repoDir,
+    '--report', tamperedReportPath, '--json'], fx.env);
+  writeFileSync(tamperedReportPath, 'null');
+  assert.equal(check().json?.status, 'invalid_report');
+  writeFileSync(tamperedReportPath, JSON.stringify(baseReport));
+  assert.equal(check().status, 0);
+  for (const mutate of [
+    (r) => { delete r.scripts.tree_sha256; },
+    (r) => { r.steps[2].details.qc_result = 'needs_human'; },
+    (r) => { r.steps = r.steps.slice(0, 6); },
+    (r) => { r.network_calls = 1; },
+    (r) => { r.real_film_snapshot.identical = false; },
+    (r) => { r.copy.cleaned_up = false; },
+  ]) {
+    const copy = structuredClone(baseReport);
+    mutate(copy);
+    writeFileSync(tamperedReportPath, `${JSON.stringify(copy, null, 2)}\n`, 'utf8');
+    const badRes = runCli(
+      ['rehearse', 'verify', '--film', fx.filmDir, '--repo-root', mock.repoDir, '--report', tamperedReportPath, '--json'],
+      fx.env,
+    );
+    assert.equal(badRes.status, 2, badRes.stdout);
+    assert.equal(badRes.json?.ok, false);
+  }
+
+  const index = join(fx.env.VIDEO_STUDIO_STATE_DIR, 'rehearse', 'last-passed.json');
+  const saved = readFileSync(index, 'utf8');
+  const incomplete = JSON.parse(saved);
+  delete incomplete.scripts_tree_sha256;
+  writeFileSync(index, JSON.stringify(incomplete));
+  const verifyFresh = () => runCli(['rehearse', 'verify', '--film', freshFilmDir, '--repo-root', mock.repoDir, '--json'], fx.env);
+  assert.equal(verifyFresh().status, 2);
+  writeFileSync(index, saved);
+  const freshName = JSON.parse(readFileSync(join(freshFilmDir, 'film.json'))).codename;
+  const freshDir = join(fx.env.VIDEO_STUDIO_STATE_DIR, 'rehearse', 'films', freshName);
+  mkdirSync(freshDir, { recursive: true });
+  const stale = join(freshDir, 'latest.json');
+  writeFileSync(stale, JSON.stringify(baseReport));
+  assert.equal(verifyFresh().json?.status, 'not_required');
+  rmSync(stale);
+
   // 6) skills/video-studio/scripts 在报告提交之后有新提交 → 旧片与新片 verify 都退出 2
   writeFileSync(join(mock.scriptsDir, 'vs.mjs'), '// v2 change\n', 'utf8');
   mock.git('add', 'skills/video-studio/scripts/vs.mjs');
@@ -296,28 +346,7 @@ test('SC2 rehearse verify 各类正反判定：缺报告/film.json 变更/脚本
   assert.equal(staleScriptsFresh.json?.required, true);
   assert.equal(staleScriptsFresh.json?.status, 'missing_report');
 
-  // 7) 篡改报告（少一步 / 非零网络调用 / 原片快照不一致）→ verify 一律退出 2
-  const tamperedReportPath = join(dir, 'tampered-report.json');
-  const baseReport = JSON.parse(readFileSync(runRes.json.report_path, 'utf8'));
-  const latestCommit = mock.git('rev-parse', 'HEAD');
-  baseReport.scripts.commit = latestCommit;
-  delete baseReport.scripts.tree_sha256;
-  for (const mutate of [
-    (r) => { r.steps = r.steps.slice(0, 6); },
-    (r) => { r.network_calls = 1; },
-    (r) => { r.real_film_snapshot.identical = false; },
-    (r) => { r.copy.cleaned_up = false; },
-  ]) {
-    const copy = structuredClone(baseReport);
-    mutate(copy);
-    writeFileSync(tamperedReportPath, `${JSON.stringify(copy, null, 2)}\n`, 'utf8');
-    const badRes = runCli(
-      ['rehearse', 'verify', '--film', fx.filmDir, '--repo-root', mock.repoDir, '--report', tamperedReportPath, '--json'],
-      fx.env,
-    );
-    assert.equal(badRes.status, 2, badRes.stdout);
-    assert.equal(badRes.json?.ok, false);
-  }
+
 });
 
 test('SC3 build-accept/SKILL.md、film-roll/SKILL.md 与 docs/rehearse.md 覆盖开拍前演练与核验口径', () => {
@@ -355,4 +384,76 @@ test('SC3 build-accept/SKILL.md、film-roll/SKILL.md 与 docs/rehearse.md 覆盖
   ]) {
     assert.ok(doc.includes(must), `docs/rehearse.md 缺少「${must}」`);
   }
+});
+
+test('SC2 拒绝覆盖原片、链接别名、批准目录和资料库，拒绝越界镜头号', (t) => {
+  const { dir, fx } = withLegacyFixture(t, 'vs-safe-output-');
+  const link = join(dir, 'alias');
+  symlinkSync(fx.filmDir, link, 'junction');
+  const before = snapshot(fx.filmDir);
+  const run = (args, extra = {}) => runCli(['rehearse', 'run', '--film', fx.filmDir, '--json', ...args],
+    { ...fx.env, VIDEO_STUDIO_REHEARSE_FAIL_STEP: 'fake_generate', ...extra });
+  for (const root of [fx.filmDir, link, fx.env.VIDEO_STUDIO_APPROVALS_DIR, fx.env.VIDEO_STUDIO_LIB_DIR]) {
+    const result = run(['--report', join(root, 'orders.jsonl')]);
+    assert.match(result.stdout + result.stderr, /UNSAFE_REPORT/);
+  }
+  assert.match(run([], { VIDEO_STUDIO_STATE_DIR: link }).stdout, /UNSAFE_REPORT/);
+  assert.deepEqual(snapshot(fx.filmDir), before);
+  const path = join(fx.filmDir, 'shots.json');
+  const doc = JSON.parse(readFileSync(path));
+  (doc.shots ?? doc).push({ id: '../outside' });
+  writeFileSync(path, JSON.stringify(doc));
+  assert.match(run([]).stdout, /INVALID_ID/);
+});
+
+test('SC2 有效记账还须验片通过', () => {
+  for (const result of ['fail', 'needs_human', 'pending', undefined, 'pass']) {
+    assert.equal(endpointRecordPassed({ status: 0, json: { ok: true, result } }), result === 'pass');
+  }
+  assert.equal(endpointRecordPassed({ status: null, json: { ok: true, result: 'pass' } }), false);
+});
+
+test('SC2 同系列卷存在时，损坏、缺题、摘要改变均不可退回合成卷', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'vs-exam-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const realLibDir = join(dir, 'source');
+  const sandboxLibDir = join(dir, 'sandbox');
+  const manifest = libPaths(realLibDir).manifest;
+  mkdirSync(dirname(manifest), { recursive: true });
+  const suite = 'likeness-example';
+  const prepare = () => prepareLikenessSuiteInSandbox({ realLibDir, sandboxLibDir, suite, copyFilmDir: dir });
+  writeFileSync(manifest, '{');
+  assert.throws(prepare);
+  const file = 'example.png';
+  const source = join(realLibDir, file);
+  writeFileSync(source, 'original');
+  const item = { file, sha256: sha256File(source) };
+  writeFileSync(manifest, JSON.stringify({ suites: { [suite]: { items: [item] } } }));
+  assert.equal(prepare().source, 'library');
+  writeFileSync(source, 'changed');
+  assert.throws(prepare, /指纹/);
+  rmSync(source);
+  assert.throws(prepare, /ENOENT/);
+});
+
+test('SC2 演练进程与实际启动的子命令联网均被拦截并记入报告', (t) => {
+  const { dir, fx } = withLegacyFixture(t, 'vs-offline-');
+  const parent = runRehearsal(fx.filmDir, { env: fx.env, fakeGenerator: {
+    generateShotAssets() { return fetch('https://example.invalid/'); },
+  } });
+  assert.equal(parent.report.failed_step, 'fake_generate');
+  assert.equal(parent.report.blocked_network_attempts, 1);
+  const probe = join(dir, 'probe.mjs');
+  writeFileSync(probe, `
+    import net from 'node:net';
+    try { net.connect(443, 'example.invalid'); } catch (error) {
+      console.log(JSON.stringify({ message: error.code }));
+      process.exitCode = 2;
+    }
+  `);
+  const child = runRehearsal(fx.filmDir, { env: fx.env, vsBin: probe });
+  assert.equal(child.report.failed_step, 'import');
+  assert.equal(child.report.blocked_network_attempts, 1);
+  assert.equal(child.report.network_calls, 1);
+  assert.equal(child.report.passed, false);
 });

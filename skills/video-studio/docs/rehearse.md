@@ -16,7 +16,7 @@
 ### 1. 主控执行演练
 
 ```sh
-node skills/video-studio/scripts/vs.mjs rehearse run --film <片子目录> [--segment <段号>] [--board <分镜目录>] [--json]
+node skills/video-studio/scripts/vs.mjs rehearse run --film <片子目录> [--segment <段号>] [--board <分镜目录>] [--report <报告路径>] [--json]
 ```
 
 - 按 `film.json` 与分镜分段表（默认选第 1 段，也可用 `--segment <段号>` 指定）选取一段，在复制品上依次执行 7 步。
@@ -45,9 +45,9 @@ node skills/video-studio/scripts/vs.mjs rehearse verify --film <片子目录> [-
 |---|---|---|---|
 | 1 | `fake_generate` | 假生成服务出图 | 本地离线假生成服务生成目标镜头首帧 PNG、尾帧 PNG、首尾帧对齐的可解码 MP4 片段与回执 JSON；退出码 `0`，所有产物非空且带 64 位 SHA-256，`network_calls === 0`。 |
 | 2 | `import` | 导入 | 在复制品上调用 `vs.mjs import` 依次登记首帧（`--step gen`）、尾帧（`--step gen`）与视频片段（`--step video`）；全部退出码 `0`，来路积分记 `0`，产物与复制品 `orders.jsonl` 指纹入报告。 |
-| 3 | `endpoint_qc` | 首尾帧验片 | 在复制品 `shots.json` 绑定首尾帧参考，依次调用 `vs.mjs qc-program`、`vs.mjs qc pack --kind video` 与 `vs.mjs qc record`；要求退出码 `0`，`endpoints.first` 与 `endpoints.last` 均 `status === "measured"` 且 `within === true`，验片包产出 `reference-endpoint-first.png` 与 `reference-endpoint-last.png`，`report.json` 有效。 |
+| 3 | `endpoint_qc` | 首尾帧验片 | 在复制品 `shots.json` 绑定首尾帧参考，依次调用 `vs.mjs qc-program`、`vs.mjs qc pack --kind video` 与 `vs.mjs qc record`；要求退出码 `0`，`endpoints.first` 与 `endpoints.last` 均 `status === "measured"` 且 `within === true`，验片包产出 `reference-endpoint-first.png` 与 `reference-endpoint-last.png`，且记录有效、最终结论为 `pass`。沙盒用默认数值模拟校准，按镜头需要模拟验片员资格并记入 `simulated_prerequisites`，记账后即删除模拟资格，`fail`、`needs_human` 和其他未通过状态均立即停止。 |
 | 4 | `repair` | 返修 | 对复制品关键帧走 `vs.mjs qc-program` → `qc pack --kind keyframe` → `qc record` 生成带已知缺陷的失败报告，调用 `vs.mjs repair plan --report <report.json>` 产出非空对症返修方案（退出码 `0`），再用假生成服务产出修补帧并经 `vs.mjs import --step polish` 导入。 |
-| 5 | `likeness_exam` | 像本人考试 | 在隔离资料库沙盒中加载同系列 `likeness-<系列>` 考卷（优先只读复制本机资料库已有同系列卷，沙盒无卷时基于复制品 `bible.json` 种子出题，不写本机资料库），调用 `vs.mjs exam pack --role qc --suite <卷名> --film <复制品>`、`vs.mjs exam grade`（双路）与 `vs.mjs exam status`；要求全部退出码 `0` 且考卷状态 `trusted`（`recall === 1`、`false_positive <= 1`）。 |
+| 5 | `likeness_exam` | 像本人考试 | 在隔离资料库沙盒中加载同系列 `likeness-<系列>` 考卷（优先只读复制本机资料库已有同系列卷，逐题比对原始 SHA-256，清单损坏、缺题或指纹不符时停止，仅确无同系列卷时用合成图和可用的复制品参考图出题，不写本机资料库），调用 `vs.mjs exam pack --role qc --suite <卷名> --film <复制品>`、`vs.mjs exam grade`（双路）与 `vs.mjs exam status`；要求全部退出码 `0` 且考卷状态 `trusted`（`recall === 1`、`false_positive <= 1`）。`exam_source` 区分资料库卷与种子卷，`simulated_answers: true` 表示模拟答题，成绩只用于验证流程，不能证明正式验片员通过考试。 |
 | 6 | `segment_preview` | 分段预览 | 在复制品中补齐本段本机渲染或草稿来路后调用 `vs.mjs assemble --film <复制品> --board <分镜> --segment <段号>`；退出码 `0`，产出 `preview-<card>.mp4` 且文件 SHA-256 与返回一致。 |
 | 7 | `assemble` | 合成 | 为本段生成演练剪辑表 `edl.json` 与合成配乐轨，调用 `vs.mjs assemble --film <复制品> --edl <edl.json> --master <母版.mov> --delivery <交付版.mp4>`；退出码 `0`，母版、交付版与 `assemble-check.json` 全部落盘且指纹入报告。 |
 
@@ -55,18 +55,19 @@ node skills/video-studio/scripts/vs.mjs rehearse verify --film <片子目录> [-
 
 - **禁止目录**：演练开始前收集所有禁止路径——真实片子目录及其父目录、`VIDEO_STUDIO_FILMS_ROOT` 中全部路径、默认视频根目录（`~/Movies`、`~/Videos` 及本机配置里的片子根目录）——确保临时复制品根目录 `vs-rehearse-*` 位于全部禁止目录之外，避免与真实片子同代号双登记。
 - **离线沙盒**：所有子命令的 `VIDEO_STUDIO_LIB_DIR`、`VIDEO_STUDIO_STATE_DIR`、`VIDEO_STUDIO_APPROVALS_DIR` 与 `AI_WORKSPACE_LOCAL_VALUES` 全部指向临时目录内部，并剥离代理与 API 凭据环境变量，绝不写真实资料库或产生付费单。
+- 演练开始前逐个检查镜头号。报告、归档与索引禁止写入真实片子、资料库、批准目录及其链接别名。写入时用同目录临时文件原子替换。
 - **自动清理**：整个演练包在 `try / finally` 中执行，无论通过还是失败都会删除复制品临时目录，并在报告中记录 `copy.cleaned_up: true`；同时在演练前后对真实片子目录逐文件求 SHA-256，确认 `real_film_snapshot.identical === true`。
 
 ## 报告位置与字段
 
 - **默认存放路径**：`<VIDEO_STUDIO_STATE_DIR>/rehearse/films/<片子代号>/latest.json`（默认 `~/.local/state/video-studio/rehearse/films/<片子代号>/latest.json`），同目录保留 `run-<run_id>.json` 历史副本；不写入真实片子目录。
-- **全局最近通过索引**：`<VIDEO_STUDIO_STATE_DIR>/rehearse/last-passed.json`，用于判定新片开拍前 `skills/video-studio/scripts` 是否有新改动。
+- **全局最近通过索引**：`<VIDEO_STUDIO_STATE_DIR>/rehearse/last-passed.json`，用于判定新片开拍前 `skills/video-studio/scripts` 是否有新改动。索引缺少脚本树指纹时需要演练。需要核验的报告缺少该指纹时退出 `2`。
 - **核心字段**：
   - `schema`、`run_id`、`created_at`、`completed_at`、`passed`、`failed_step`、`failure_reason`
   - `film`：`codename`、`series`、`film_dir`、`film_json_sha256`、`legacy_migrated`、`migration_source`
   - `scripts`：`path`（`skills/video-studio/scripts`）、`commit`（40 位提交哈希）、`tree_sha256`、`file_count`
   - `selection`：`segment`、`shots`、`primary_shot`、`board_source`、`has_mode_c`
   - `copy`：`path`、`outside_films_root`、`forbidden_roots_checked`、`cleaned_up`
-  - `network_calls`：真实网络调用次数（必须为 `0`）
+  - `network_calls`：生成器上报的调用与被拦截的联网尝试合计，必须为 `0`。`blocked_network_attempts` 单列演练进程和 Node 子命令中被拦截的连接、DNS 查询、UDP 发送和 fetch 请求。该计数不观测 Git、FFmpeg 等外部程序的系统调用。
   - `real_film_snapshot`：`before_file_count`、`after_file_count`、`before_manifest_sha256`、`after_manifest_sha256`、`identical`、`diff`、`files_before`、`files_after`
   - `steps[]`：每步含 `index`、`id`、`name`、`status`、`command`、`exit_code`、`duration_ms`、`artifacts[]`（`role`、`path`、`sha256`）、`details`（失败时含 `error`）

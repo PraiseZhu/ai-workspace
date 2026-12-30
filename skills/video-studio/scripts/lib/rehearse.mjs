@@ -1,3 +1,4 @@
+import { blockRehearsalNetwork } from './rehearse-offline.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -10,6 +11,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -43,7 +45,7 @@ import {
   resolveStateDir,
   resolveVideoLibraryDir,
 } from './paths.mjs';
-import { createImage, filmKey, isInsidePath, qcKeysDir, writePng } from './qc-vision.mjs';
+import { createImage, filmKey, safeSegment, qcKeysDir, writePng } from './qc-vision.mjs';
 import { appendRenderRecord, sceneSourceSha256 } from './render-record.mjs';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -440,6 +442,9 @@ function buildOfflineEnv(copyRoot, baseEnv = process.env) {
   env.VIDEO_STUDIO_STATE_DIR = stateDir;
   env.VIDEO_STUDIO_APPROVALS_DIR = approvalsDir;
   env.VIDEO_STUDIO_REHEARSE_OFFLINE = '1';
+  env.VIDEO_STUDIO_NETWORK_COUNTER = join(copyRoot, 'blocked-network');
+  const preload = new URL('./rehearse-offline.mjs?preload', import.meta.url).href;
+  env.NODE_OPTIONS = ((env.NODE_OPTIONS || '') + ' --import=' + preload).trim();
   env.AI_WORKSPACE_LOCAL_VALUES = localValuesPath;
   env.NO_PROXY = '*';
   delete env.VIDEO_STUDIO_FILMS_ROOT;
@@ -467,7 +472,7 @@ function runVsSubprocess(vsBin, args, env, cwd) {
     }
   }
   return {
-    status: res.status ?? (res.error ? 1 : 0),
+    status: res.status ?? EXIT_CODES.ERROR,
     stdout: res.stdout ?? '',
     stderr: res.stderr ?? '',
     json: parsed,
@@ -861,35 +866,38 @@ function seedHandsCanaryInSandboxLib(sandboxLibDir) {
   writeJsonFile(libPaths(sandboxLibDir).manifest, manifest);
 }
 
-function prepareLikenessSuiteInSandbox({ sandboxLibDir, realLibDir, copyFilmDir, suite, width, height }) {
+export function endpointRecordPassed(record) {
+  return record.status === 0 && record.json?.ok === true && record.json.result === 'pass';
+}
+
+export function prepareLikenessSuiteInSandbox({ sandboxLibDir, realLibDir, copyFilmDir, suite, width, height }) {
   const sandboxManifest = readManifest(sandboxLibDir);
 
-  if (realLibDir && existsSync(libPaths(realLibDir).manifest)) {
-    try {
-      const realManifest = readManifest(realLibDir);
-      const existing = realManifest.suites?.[suite];
-      if (existing && Array.isArray(existing.items) && existing.items.length > 0) {
-        const copiedItems = [];
-        let allCopied = true;
-        for (const item of existing.items) {
-          const srcAbs = resolve(realLibDir, String(item.file || ''));
-          if (!item.file || !isInsidePath(srcAbs, realLibDir) || !existsSync(srcAbs)) {
-            allCopied = false;
-            break;
-          }
-          const dstAbs = resolve(sandboxLibDir, item.file);
-          mkdirSync(dirname(dstAbs), { recursive: true });
-          copyFileSync(srcAbs, dstAbs);
-          copiedItems.push({ ...item, sha256: sha256File(dstAbs) });
+  if (realLibDir) {
+    const manifest = readManifest(realLibDir);
+    if (Array.isArray(manifest.suites)) throw new VsError(2, 'BAD_MANIFEST', '考卷清单格式错误');
+    if (Object.hasOwn(manifest.suites, suite)) {
+      const existing = manifest.suites[suite];
+      if (!Array.isArray(existing?.items) || !existing.items.length) {
+        throw new VsError(2, 'BAD_MANIFEST', '同系列考卷缺题');
+      }
+      for (const item of existing.items) {
+        const file = item?.file;
+        if (typeof file !== 'string' || !file || isAbsolute(file) ||
+            !isSameOrInside(resolve(realLibDir, file), realLibDir) ||
+            !isSameOrInside(resolve(sandboxLibDir, file), sandboxLibDir)) {
+          throw new VsError(2, 'BAD_MANIFEST', '题目路径无效');
         }
-        if (allCopied) {
-          sandboxManifest.suites[suite] = { ...existing, items: copiedItems };
-          writeJsonFile(libPaths(sandboxLibDir).manifest, sandboxManifest);
-          return { source: 'library', itemCount: copiedItems.length, suiteConfig: existing };
+        const dst = resolve(sandboxLibDir, file);
+        mkdirSync(dirname(dst), { recursive: true });
+        copyFileSync(resolve(realLibDir, file), dst);
+        if (sha256File(dst) !== String(item.sha256).toLowerCase()) {
+          throw new VsError(2, 'EXAM_FILE_CHANGED', '题目文件与清单指纹不一致');
         }
       }
-    } catch {
-      // 真实资料库不可读或无本系列卷时退回沙盒种子，绝不写真实资料库。
+      sandboxManifest.suites[suite] = existing;
+      writeJsonFile(libPaths(sandboxLibDir).manifest, sandboxManifest);
+      return { source: 'library', itemCount: existing.items.length, suiteConfig: existing };
     }
   }
 
@@ -1135,7 +1143,48 @@ export function runRehearsal(
     );
   }
 
-  const forbiddenRoots = collectForbiddenRoots(realFilmDir, env, configPath);
+  const statePaths = rehearseStatePaths(realFilmDir, film.codename, env);
+  const targetReportPath = reportPath ? resolve(expandHome(reportPath, env)) : statePaths.latestReportPath;
+  const realLibDir = resolveVideoLibraryDir({ env, configPath, optional: true });
+  const paths = loadLocalValues({ env, configPath })?.paths;
+  const protectedRoots = [realFilmDir, realLibDir, env.VIDEO_STUDIO_LIB_DIR, paths?.video_library,
+    paths?.video_approvals, env.VIDEO_STUDIO_APPROVALS_DIR].filter(Boolean).map(p => expandHome(p, env));
+  const runId = randomBytes(8).toString('hex');
+  const archivePath = join(statePaths.filmStateDir, `run-${runId}.json`);
+  const outputs = [targetReportPath, statePaths.lastPassedPath];
+  if (!reportPath) outputs.push(archivePath);
+  function checkOutput(path) {
+    // 逐级检查，不能让尚未创建目标的软链穿过边界。
+    for (let part = path; ; part = dirname(part)) {
+      const st = lstatSync(part, { throwIfNoEntry: false });
+      if (st) {
+        if (!st.isSymbolicLink() || existsSync(part)) break;
+        throw new VsError(2, 'UNSAFE_REPORT', '报告路径含失效链接');
+      }
+      if (part === dirname(part)) break;
+    }
+    const parent = dirname(path);
+    if (protectedRoots.some(root => isSameOrInside(path, root) ||
+        isSameOrInside(parent, root)) || lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new VsError(2, 'UNSAFE_REPORT', '报告不可写入原片、资料库、批准目录或链接');
+    }
+  }
+  outputs.forEach(checkOutput);
+  if (canonicalOrResolve(targetReportPath) === canonicalOrResolve(statePaths.lastPassedPath)) {
+    throw new VsError(2, 'UNSAFE_REPORT', '报告与索引不能共用路径');
+  }
+  function saveReport(path, data) {
+    checkOutput(path);
+    mkdirSync(dirname(path), { recursive: true });
+    const temp = join(dirname(path), '.report-' + randomBytes(12).toString('hex'));
+    writeFileSync(temp, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    try {
+      renameSync(temp, path);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+  const forbiddenRoots = [...collectForbiddenRoots(realFilmDir, env, configPath), ...protectedRoots];
   const copyRoot = createIsolatedCopyRoot(forbiddenRoots, env);
   const outsideFilmsRoot = !forbiddenRoots.some((root) => isSameOrInside(copyRoot, root));
   if (!outsideFilmsRoot) {
@@ -1143,20 +1192,16 @@ export function runRehearsal(
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'COPY_ROOT_FORBIDDEN', '演练复制品路径落入禁止根目录内');
   }
 
-  const runId = randomBytes(8).toString('hex');
   const createdAt = new Date().toISOString();
   const steps = [];
   let failedStep = null;
   let failureReason = null;
   let selectionSummary = null;
+  const counter = join(copyRoot, 'blocked-network');
+  const attempts = () => existsSync(counter) ? statSync(counter).size : 0;
+  let blocked = 0;
+  const restoreNetwork = blockRehearsalNetwork(counter);
   const fakeGen = fakeGenerator || createDefaultFakeGenerator({ failStep: requestedFailStep });
-  let realLibDir = null;
-  try {
-    realLibDir = resolveVideoLibraryDir({ env, configPath, optional: true });
-  } catch {
-    realLibDir = null;
-  }
-
   try {
     const copyFilmDir = join(copyRoot, 'film');
     copyDirectorySafe(realFilmDir, copyFilmDir);
@@ -1168,6 +1213,9 @@ export function runRehearsal(
 
     const copyFilm = readFilm(copyFilmDir);
     const copyShots = readShots(copyFilmDir);
+    for (const shot of copyShots) {
+      if (safeSegment(shot?.id, '镜头号') !== shot.id) throw new VsError(2, 'INVALID_ID', '镜头号格式错误');
+    }
     const selection = selectRehearsalSegment(copyFilmDir, copyRoot, copyFilm, copyShots, {
       segment,
       board,
@@ -1197,7 +1245,7 @@ export function runRehearsal(
       try {
         const res = fn();
         const durationMs = Date.now() - started;
-        if (typeof fakeGen.getNetworkCalls === 'function' && fakeGen.getNetworkCalls() > 0) {
+        if (attempts() || fakeGen.getNetworkCalls?.() > 0) {
           steps.push({
             index: stepIndex,
             id: def.id,
@@ -1207,11 +1255,11 @@ export function runRehearsal(
             exit_code: EXIT_CODES.RULE_REJECTED,
             duration_ms: durationMs,
             artifacts: res.artifacts || [],
-            error: `演练检测到真实网络调用（count=${fakeGen.getNetworkCalls()}）`,
+            error: `演练检测到联网尝试（count=${attempts() + (fakeGen.getNetworkCalls?.() ?? 0)}）`,
             details: res.details || {},
           });
           failedStep = def.id;
-          failureReason = `步骤 ${def.id} 产生真实网络调用`;
+          failureReason = `步骤 ${def.id} 发现联网尝试`;
           return false;
         }
         const ok = Boolean(res.ok) && res.exitCode === 0;
@@ -1359,7 +1407,7 @@ export function runRehearsal(
       // 在复制品的 shots.json 里绑定首尾帧参考，核验首尾两端的程序 SSIM 与验片包对照图。
       const shotsPath = join(copyFilmDir, 'shots.json');
       const shotsDoc = readJsonFile(shotsPath, '复制品 shots.json');
-      const target = shotsDoc.shots.find((s) => s.id === primaryShot.id);
+      const target = (Array.isArray(shotsDoc) ? shotsDoc : shotsDoc.shots).find((s) => s.id === primaryShot.id);
       target.frames = 'first_last';
       target.targets = {
         ...(target.targets || {}),
@@ -1368,6 +1416,22 @@ export function runRehearsal(
       };
       writeJsonFile(shotsPath, shotsDoc);
 
+      // 离线夹具只模拟运动校准前提，沿用默认数值，不修改程序或验片结论。
+      const sandboxPaths = libPaths(sandboxLibDir);
+      const thresholds = readJsonFile(join(SKILL_ROOT, 'config', 'thresholds.default.json'), '默认阈值');
+      for (const key of ['flash', 'spike', 'jump', 'cut', 'hold', 'event', 'av', 'endpoints', 'spec', 'ref_stats']) {
+        if (thresholds[key]) thresholds[key].calibrated = true;
+      }
+      writeJsonFile(sandboxPaths.thresholds, thresholds);
+      // 第三步的模拟验片员只在该步有效，第五步必须从空成绩表重新答题。
+      const suites = { motion: { kind: 'program', status: 'trusted' } };
+      const visionFixture = {
+        kind: 'vision', status: 'trusted',
+        by_route: { 'video-qc': { status: 'trusted', model_readback: 'gemini-helium' } },
+      };
+      if (target.hands_visible) suites.hands = visionFixture;
+      if (target.face_closeup) suites[likenessSuiteForFilm(copyFilm)] = visionFixture;
+      writeJsonFile(sandboxPaths.trust, { schema: 1, suites });
       const attempt = 901;
       const clipAbs = join(copyFilmDir, clipRel);
       const progRes = runVsSubprocess(
@@ -1467,13 +1531,15 @@ export function runRehearsal(
         copyRoot,
       );
       commands.push(recRes.command);
-      if (recRes.status !== 0 || !recRes.json?.ok) {
+      rmSync(sandboxPaths.trust);
+      if (!endpointRecordPassed(recRes)) {
         return {
           ok: false,
           exitCode: recRes.status || EXIT_CODES.CHECK_FAILED,
           command: commands.join(' && '),
           artifacts: [],
-          error: recRes.json?.message || recRes.json?.reason || recRes.stderr.trim() || '首尾帧验片记账失败',
+          details: { qc_result: recRes.json?.result, pending: recRes.json?.report?.needs_human, uncalibrated: progRes.json?.uncalibrated_items },
+          error: recRes.json?.message || recRes.json?.reason || recRes.stderr.trim() || '首尾帧验片未通过',
         };
       }
 
@@ -1490,6 +1556,7 @@ export function runRehearsal(
         ],
         details: {
           shot: primaryShot.id,
+          simulated_prerequisites: Object.keys(suites),
           first_ssim: first.ssim,
           last_ssim: last.ssim,
           qc_result: recRes.json.result,
@@ -1781,6 +1848,7 @@ export function runRehearsal(
         details: {
           suite,
           exam_source: prepared.source,
+          simulated_answers: true,
           status: statusRes.json.status,
           recall: statusRes.json.recall,
           false_positive: statusRes.json.false_positive,
@@ -1925,13 +1993,15 @@ export function runRehearsal(
       };
     });
   } finally {
+    restoreNetwork();
+    blocked = attempts();
     rmSync(copyRoot, { recursive: true, force: true });
   }
 
   const cleanedUp = !existsSync(copyRoot);
   const afterSnapshot = snapshotDirectory(realFilmDir);
   const realDiff = diffDirectorySnapshots(beforeSnapshot, afterSnapshot);
-  const networkCalls = typeof fakeGen.getNetworkCalls === 'function' ? fakeGen.getNetworkCalls() : 0;
+  const networkCalls = blocked + (fakeGen.getNetworkCalls?.() ?? 0);
 
   let passed =
     !failedStep &&
@@ -1952,7 +2022,7 @@ export function runRehearsal(
   }
   if (networkCalls > 0) {
     passed = false;
-    failureReason = failureReason || `演练产生真实网络调用：${networkCalls}`;
+    failureReason = failureReason || `演练发现联网尝试：${networkCalls}`;
   }
 
   const report = {
@@ -1985,6 +2055,7 @@ export function runRehearsal(
       cleaned_up: cleanedUp,
     },
     network_calls: networkCalls,
+    blocked_network_attempts: blocked,
     real_film_snapshot: {
       before_file_count: beforeSnapshot.file_count,
       after_file_count: afterSnapshot.file_count,
@@ -2002,20 +2073,12 @@ export function runRehearsal(
     steps,
   };
 
-  const statePaths = rehearseStatePaths(realFilmDir, film.codename, env);
-  const targetReportPath = reportPath ? resolve(expandHome(reportPath, env)) : statePaths.latestReportPath;
-  mkdirSync(dirname(targetReportPath), { recursive: true });
-  writeJsonFile(targetReportPath, report);
+  saveReport(targetReportPath, report);
   const reportSha = sha256File(targetReportPath);
-
-  if (!reportPath) {
-    const archivePath = join(statePaths.filmStateDir, `run-${runId}.json`);
-    writeJsonFile(archivePath, report);
-  }
+  if (!reportPath) saveReport(archivePath, report);
 
   if (passed) {
-    mkdirSync(dirname(statePaths.lastPassedPath), { recursive: true });
-    writeJsonFile(statePaths.lastPassedPath, {
+    saveReport(statePaths.lastPassedPath, {
       schema: 1,
       updated_at: report.completed_at,
       codename: film.codename,
@@ -2056,6 +2119,7 @@ function validatePassedReportStructure(report) {
         issues.push(`第 ${i + 1} 步缺失或顺序不符（应为 ${expected.id}）`);
         continue;
       }
+      if (expected.id === 'endpoint_qc' && actual.details?.qc_result !== 'pass') issues.push('首尾帧验片未通过');
       if (actual.status !== 'pass' || actual.exit_code !== 0) {
         issues.push(`步骤 ${expected.id}（${expected.name}）未通过（status=${actual.status}, exit_code=${actual.exit_code}）`);
       }
@@ -2078,6 +2142,7 @@ function validatePassedReportStructure(report) {
   if (report.copy?.cleaned_up !== true) {
     issues.push('演练复制品未清理');
   }
+  if (report.blocked_network_attempts !== 0) issues.push('缺少离线核验记录或发现联网尝试');
   if (report.network_calls !== 0) {
     issues.push(`演练报告记录了非零网络调用（${report.network_calls}）`);
   }
@@ -2114,7 +2179,7 @@ export function verifyRehearsal(
   let scriptsChangedSinceLastPassed = true;
   if (lastPassed) {
     const commitSame = lastPassed.scripts_commit === scriptsInfo.commit;
-    const treeSame = !lastPassed.scripts_tree_sha256 || lastPassed.scripts_tree_sha256 === scriptsInfo.tree_sha256;
+    const treeSame = lastPassed.scripts_tree_sha256 === scriptsInfo.tree_sha256;
     const gitAdvanced = hasScriptsCommitsSince(scriptsInfo.repo_root, lastPassed.scripts_commit, scriptsInfo.path);
     scriptsChangedSinceLastPassed = !(commitSame && treeSame && gitAdvanced !== true);
   }
@@ -2123,8 +2188,8 @@ export function verifyRehearsal(
   const reportExists = existsSync(targetReportPath);
 
   // 既非迁入旧片，且 skills/video-studio/scripts 自最近一次通过的演练报告以来无改动：
-  // 若本片没有显式报告或未曾失败，直接退出 0 并说明不需要演练。
-  if (!required && !reportPath && !reportExists) {
+  // 若没有显式指定报告，直接退出 0 并说明不需要演练。
+  if (!required && !reportPath) {
     return {
       ok: true,
       exitCode: EXIT_CODES.OK,
@@ -2179,6 +2244,7 @@ export function verifyRehearsal(
   let report;
   try {
     report = readJsonFile(targetReportPath, '演练报告');
+    if (!report || typeof report !== 'object' || Array.isArray(report)) throw new Error('报告须为对象');
   } catch (error) {
     const reason = `演练报告无法解析：${error.message}`;
     return {
@@ -2218,7 +2284,7 @@ export function verifyRehearsal(
     reasons.push(
       `skills/video-studio/scripts 在报告提交（${reportCommit || '无'}）之后有改动（当前提交：${scriptsInfo.commit}）`,
     );
-  } else if (report.scripts?.tree_sha256 && report.scripts.tree_sha256 !== scriptsInfo.tree_sha256) {
+  } else if (report.scripts?.tree_sha256 !== scriptsInfo.tree_sha256) {
     reasons.push('skills/video-studio/scripts 工作树内容在演练报告之后有改动');
   }
 
