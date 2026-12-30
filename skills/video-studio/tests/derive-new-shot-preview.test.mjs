@@ -1101,6 +1101,18 @@ test('深审第 2 轮回归 P2：前缀相似镜号与旧 derived_video 不误�
     assert.equal(res.status, 2);
     assert.match(`${res.stdout}\n${res.stderr}`, /edit\/ 目录非法/);
     assert.deepEqual(listPreviewArtifacts(fx.filmDir), []);
+
+    // 目标移走使 edit 成为悬空软链：同样必须以 INVALID_PREVIEW 拒绝，绝不回退旧草稿或留预览文件
+    rmSync(altEdit, { recursive: true, force: true });
+    const ledgerBeforeDangling = readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8');
+    const danglingRes = runVs(
+      ['assemble', '--film', fx.filmDir, '--board', fx.boardDir, '--segment', '1', '--min-free-bytes', '1'],
+      tmp.env,
+    );
+    assert.equal(danglingRes.status, 2);
+    assert.match(`${danglingRes.stdout}\n${danglingRes.stderr}`, /INVALID_PREVIEW|edit\/ 目录非法/);
+    assert.deepEqual(listPreviewArtifacts(fx.filmDir), []);
+    assert.equal(readFileSync(join(fx.filmDir, 'orders.jsonl'), 'utf8'), ledgerBeforeDangling);
   }
 
   // 3. P2-3：以可复现命令出卡后，将同一派生记录改为无脚本手修（源稿与输出字节不变），reply 必须拒绝

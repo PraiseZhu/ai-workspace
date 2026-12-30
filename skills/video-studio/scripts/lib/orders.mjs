@@ -2244,10 +2244,10 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
   const resolvedDir = resolve(dir);
   const realDir = realpathSync(resolvedDir);
   const editDir = join(resolvedDir, 'edit');
-  if (!existsSync(editDir)) return { found: false };
+  const editLstat = lstatSync(editDir, { throwIfNoEntry: false });
+  if (!editLstat) return { found: false };
 
   const canonicalLower = `${String(shot).toLowerCase()}-derive.json`;
-  const editLstat = lstatSync(editDir);
   if (editLstat.isSymbolicLink() || !editLstat.isDirectory() || !isInsideDir(realDir, realpathSync(editDir))) {
     return {
       found: true,
