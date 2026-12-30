@@ -1,5 +1,24 @@
 # 下单门禁、只追加账本与来路审计
 
+## MJ 网页静态图
+
+`mj-web` 只登记静态图，支持 `gen`、`keyframe`、`polish`、`polish_sunburst`、`upscale` 和 `upscale_4k`。视频仍只走 Mivo。以下命令只检查和记账，不向平台发请求。
+
+片子必须有有效的按片授权、允许该通道的画风套装和与当前白名单一致的外传签批。纯文字单也要满足这些条件并通过范围和预算检查。参考图还须在设定卡中登记。`--refs` 和 `--input` 使用片内文件路径，不能传裸指纹、软链或真人照片。逐个核对要外传的素材，确认白名单中要求的关卡已签批。
+
+```sh
+node scripts/vs.mjs standing check --film "$film" --channel mj-web
+node scripts/vs.mjs egress check --film "$film" --service mj-web --asset "$ref"
+node scripts/vs.mjs order add --film "$film" --service mj-web --shot S06 --step keyframe --maker-model "$model" --order frame-a --slot first --refs "$ref"
+node scripts/vs.mjs order list --film "$film" --service mj-web --pending --json
+```
+
+同镜同版首尾帧使用不同单号和 `--slot first`、`--slot last`。帧位只用小写字母、数字、短横线或下划线。未传时保留 `shot|version|step|inputSha`，传入后追加 `|slot`。同键在途报 `CHECK_ORDER_FIRST`，先查原单，不能换槽重投。已收取报 `DUPLICATE_ORDER`，复用单号报 `DUPLICATE_ORDER_ID`。
+
+成功后执行 `order collect --film "$film" --order frame-a --platform-id "$platformId" --file "$output"`，用 `audit --film "$film" --sha "$sha"` 追溯来路。关键帧验片通过后才可作为视频输入。只有确认失败才执行 `order fail --film "$film" --order frame-a --reason "$reason"`，随后可换新单号重试。
+
+`order list` 只读原账本，可按 `--order`、`--shot`、`--service` 组合筛选。JSON 的 `orders` 列表显示 `pending`、`collected` 或 `failed`，保留帧位、平台单号、文件指纹与时间。旧单缺服务名时按 `mivo` 读取。
+
 ## 用户暂停期间
 
 付费下单前用 `order check` 提交本次预计用量，遇到 `FILM_PAUSED` 立即停下，核对错误中的记录人和叫停时间。暂停期间禁止付费下单和升档，可继续查单、收取已有结果。只有用户明确恢复并登记 `resume` 后才能继续下单。

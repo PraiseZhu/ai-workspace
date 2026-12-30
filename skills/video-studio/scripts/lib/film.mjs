@@ -1,3 +1,4 @@
+import { checkStanding, STANDING_CATEGORIES } from './standing.mjs';
 import { createRequire } from 'node:module';
 import { checkReceipt } from './remote-receipts.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -4670,7 +4671,7 @@ function verifyRequiredGate(filmDir, gate, { env, configPath }) {
       return { ok: false, reason: 'LOCAL_ONLY', message: '关卡 3 只批准本机归档，未批准外传' };
     }
     const covered = new Set((res.payload?.files || []).map((f) => f.path));
-    return { ok: true, version: res.version, approval_file: res.approval_file, covered };
+    return { ok: true, version: res.version, approval_file: res.approval_file, covered, payload: res.payload };
   } catch (err) {
     if (err instanceof VsError) {
       return { ok: false, reason: err.details?.reason || err.ruleCode, message: err.message };
@@ -4707,6 +4708,18 @@ function isDeliveryAsset(lowerAsset) {
   );
 }
 
+export function requireMjEgress(dir, film, opts) {
+  const approval = verifyRequiredGate(dir, 'egress', opts);
+  if (!approval.ok || approval.payload.egress_sha256 !== sha256Json(egressRules(film)))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 需要与当前白名单一致的有效外传签批');
+  // 按片授权和套装由 standing 统一核对。占位时才有去重键，才能区分首尾帧。
+  const verdict = checkStanding(dir, { ...opts, channel: 'mj-web' });
+  const denied = verdict.issues.find(issue => issue.category !== STANDING_CATEGORIES.UNKNOWN_ORDER &&
+    issue.category !== STANDING_CATEGORIES.OVER_BUDGET);
+  if (denied) throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', denied.message);
+  return approval;
+}
+
 export function checkEgress(filmDir, { asset, service, env = process.env, configPath } = {}) {
   if (!asset || !String(asset).trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ASSET', 'egress check 需要提供 --asset');
@@ -4722,8 +4735,12 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   // 真人照片和交付包的判定一律按小写路径做，只会更严，不会放宽。
   const lowerAsset = normAsset.toLowerCase();
 
-  if (!['mivo', 'google-drive'].includes(svc))
+  if (!['mivo', 'google-drive', 'mj-web'].includes(svc))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '未开放的外部服务');
+  const mj = svc === 'mj-web';
+  if (mj && (normAsset.startsWith('../') || String(asset).includes('\\') || String(asset).split('/').includes('..')))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 仅允许片内素材');
+  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath });
   hasProduction(filmDir, { env, configPath, strict: true });
   // 路径上任一段是软链都不放行：软链能把白名单外的文件（含真人照片）伪装成交付文件。
   const symlinkHop = firstSymlinkComponent(filmDir, normAsset);
@@ -4772,7 +4789,7 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;
 
   // 模板允许未发起外传批准的片子使用内置规则。已有批准时，即使规则没写 requires_gate 也要验。
-  const egress = verifyRequiredGate(filmDir, 'egress', { env, configPath });
+  const egress = mjApproval || verifyRequiredGate(filmDir, 'egress', { env, configPath });
   if (!egress.ok && egress.reason !== 'APPROVAL_FILE_MISSING') {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED',
       `外传批准失效：${egress.message}`, { asset: normAsset, service: svc, reason: egress.reason });
