@@ -4759,7 +4759,29 @@ export function validateFilm(filmDir) {
       { errors },
     );
   }
-  return { ok: true, film_dir: resolve(filmDir), shot_count: shots.length, total_duration_sec: sumDuration };
+  const shared = new Map();
+  for (const c of Array.isArray(film.characters) ? film.characters : []) {
+    for (const ref of Array.isArray(c?.refs) ? c.refs : []) {
+      if (ref?.region !== undefined) {
+        const candidate = {characters:[{id:c.id,refs:[ref]}]};
+        requireRef(resolveCharacterReferences(filmDir,c.id,{film:candidate,bible:null}).refs.length === 1,
+          '人物框缺少有效参考图');
+      }
+      const sha = ref?.sha256?.toLowerCase?.();
+      if (!sha || !c.id) continue;
+      if (!shared.has(sha)) shared.set(sha,new Map());
+      shared.get(sha).set(c.id,ref.region !== undefined);
+    }
+  }
+  const warnings = [];
+  for (const group of shared.values()) {
+    if (group.size > 1 && [...group.values()].includes(false)) {
+      warnings.push(`角色 ${[...group.keys()].join('、')} 共用参考图，请为缺少人物框的角色补登 --region`);
+    }
+  }
+  for (const message of warnings) process.stderr.write(message + '\n');
+  return { ok: true, film_dir: resolve(filmDir), shot_count: shots.length, total_duration_sec: sumDuration,
+    ...(warnings.length ? {warnings} : {}) };
 }
 
 export function egressRules(film) {
@@ -4833,12 +4855,19 @@ export function appendCharacterRef(dir, film, id, ref) {
   requireRef(isPlainObject(ref) && nonemptyText(ref.label) && exactPath(ref.file) &&
     !/^refs\/photos\//i.test(ref.file) && /^[a-f0-9]{64}$/.test(ref.sha256) &&
     (!Object.hasOwn(ref,'derivedFrom') || nonemptyText(ref.derivedFrom)) &&
-    Object.keys(ref).every(k => ['file','sha256','label','derivedFrom'].includes(k)), '参考图字段或路径不合法');
+    Object.keys(ref).every(k => ['file','sha256','label','derivedFrom','region'].includes(k)), '参考图字段或路径不合法');
   additionFile(dir, ref.file);
   const candidate = { characters: [{ id, refs: [ref] }] };
   const resolved = resolveCharacterReferences(dir, id, { film: candidate, bible: null });
   requireRef(resolved.refs.length === 1, '参考图未通过验片校验');
   const refs = character.refs === undefined ? [] : character.refs;
+  const existing = Array.isArray(refs) && refs.find(r => r?.file === ref.file);
+  if (existing && ref.region !== undefined) {
+    requireRef(existing.sha256 === ref.sha256 && sha256Json(existing.region ?? null) !== sha256Json(ref.region),
+      '已登记文件的指纹不符或人物框没有变化');
+    const updated = refs.map(r => r === existing ? {...r,region:ref.region} : r);
+    return {...film, characters:film.characters.map(c => c === character ? {...c,refs:updated} : c)};
+  }
   const registered = [...(Array.isArray(refs) ? refs : []), ...(character.approved_refs ?? [])];
   requireRef(Array.isArray(refs) && registered.every(old =>
     String(old?.sha256 ?? old?.ref_sha256 ?? old?.hash).trim().toLowerCase() !== ref.sha256),
@@ -4867,7 +4896,7 @@ function validateRefRevision(dir, rev, lastShots, lastBible) {
   throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_REVISION_CHAIN', '角色补登修订无法重放或夹带其他变化');
 }
 
-export function addCharacterRef({ project, character, ref, label, derivedFrom, reason, dryRun, env, configPath, pubPath }) {
+export function addCharacterRef({ project, character, ref, label, derivedFrom, region, reason, dryRun, env, configPath, pubPath }) {
   requireRef(nonemptyText(project) && nonemptyText(reason), '需要片子目录和补登原因');
   const dir = resolve(project);
   requireRef(lstatSync(dir,{throwIfNoEntry:false})?.isDirectory(), '片子目录无效');
@@ -4886,11 +4915,13 @@ export function addCharacterRef({ project, character, ref, label, derivedFrom, r
     requireRef(hasProduction(dir,{env,configPath,pubPath}), '须先签发带 production 的开拍批准');
     requireRef(raw === serializeFilm(film), 'film.json 非标准格式，不能保证其他字节不变');
     const entry = {label,file:ref,sha256:sha256File(additionFile(dir,ref)),
+      ...(region !== undefined ? {region} : {}),
       ...(derivedFrom !== undefined ? {derivedFrom} : {})};
     const updated = appendCharacterRef(dir,film,character,entry);
     // 正式验片还会合并设定卡的登记图，异名副本也不能重复补登。
     const known = resolveCharacterReferences(dir, character, {film, env, configPath});
-    requireRef(!known.refs.some(old => old.sha256 === entry.sha256), '该角色已登记相同图片');
+    requireRef(!known.refs.some(old => old.sha256 === entry.sha256) ||
+      (region !== undefined && film.characters.find(c => c.id === character).refs?.some(r => r.file === ref && r.sha256 === entry.sha256)), '该角色已登记相同图片');
     const before = {film_sha256:refFilmHash(film)};
     const after = {film_sha256:refFilmHash(updated)};
     const writes = [{rel:'film.json',abs:path,before:raw,after:serializeFilm(updated)}];

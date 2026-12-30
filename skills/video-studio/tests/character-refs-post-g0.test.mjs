@@ -306,3 +306,34 @@ test('SC4 新片连续补登后保留原图，角色设定文字变化仍使契�
   write(file('film.json'),film);
   assert.notEqual(contract().contract_sha256,initial.contract_sha256);
 });
+
+test('人物框补登只增加修订，重签保留原镜头契约', t => {
+  const {dir,file,options,request,sign,marker,id,add} = setup(t,true);
+  const contracts = () => read(file('shots.json')).shots.map(s => buildShotContract(dir,s.id,options).contract_sha256);
+  const original = contracts();
+  const fixed = () => ['bible.json','shots.json'].map(n => sha256File(file(n)));
+  const hashes = fixed();
+  const before = snapshot(dir);
+  for (const invalid of ['1,0,90,80','0,1,90,80','0,0,0,1','0,0,1,0','0.5,0,2,2','-1,0,1,1']) {
+    const bad = add(undefined,id,'--region',invalid);
+    assert.equal(bad.status,3,bad.stdout + bad.stderr);
+    assert.deepEqual(snapshot(dir),before);
+  }
+  const first = add();
+  assert.equal(first.status,0,first.stdout + first.stderr);
+  sign(request('g0','--video-model','minimax-h3'));
+  const count = read(marker).revisions.length;
+  const result = add(undefined,id,'--region','1,2,89,78');
+  assert.equal(result.status,0,result.stdout + result.stderr);
+  const refs = read(file('film.json')).characters.find(c => c.id === id).refs.filter(r => r.file === 'sheet.png');
+  assert.equal(refs.length,1);
+  assert.deepEqual(refs[0].region,{x:1,y:2,w:89,h:78});
+  assert.equal(read(marker).revisions.length,count+1);
+  assert.deepEqual(read(marker).revisions.at(-1).ref.region,refs[0].region);
+  const req = request('g0','--video-model','minimax-h3');
+  assert.equal(req.needs_user,false);
+  sign(req);
+  for (const gate of ['g0','g1','egress','scope']) assert.equal(verifyGate(dir,gate,options).decision,'pass');
+  assert.deepEqual(contracts(),original);
+  assert.deepEqual(fixed(),hashes);
+});

@@ -209,7 +209,7 @@ function buildCharacterCatalog(film, bible) {
         if (typeof file !== 'string' || !file.trim()) continue;
         const rawSha = ref.sha256 ?? ref.ref_sha256 ?? ref.hash;
         if (rawSha === undefined || rawSha === null) continue;
-        entry.rawRefs.push({ file: file.trim(), sha256: String(rawSha).trim() });
+        entry.rawRefs.push({ file: file.trim(), sha256: String(rawSha).trim(), region: ref.region });
       }
     }
   };
@@ -556,6 +556,24 @@ function validateRefImageBytes(bytes, rawFile, relPosix, excludedFileSet) {
   decodeStaticImageWithFfmpeg(bytes, ext, rawFile);
 }
 
+// ffmpeg 的 crop 会自动挪动越界起点，越界时将输出尺寸置零，让解码器拒绝该框。
+function cropCharacterRef(bytes, region) {
+  const invalid = () => new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CHARACTER_REGION',
+    '人物框须为图内整数像素区域，宽高大于零');
+  if (!region || Array.isArray(region) || Object.keys(region).length !== 4) throw invalid();
+  const {x,y,w,h} = region;
+  if (![x,y,w,h].every(Number.isSafeInteger) || x < 0 || y < 0 || w <= 0 || h <= 0) throw invalid();
+  const filter = `format=rgba,crop='if(gte(iw,${x+w}),${w},0)':'if(gte(ih,${y+h}),${h},0)':${x}:${y}:exact=1`;
+  const result = spawnSync('ffmpeg', [
+    '-nostdin','-v','error','-xerror','-noautorotate','-i','pipe:0','-frames:v','1',
+    '-map_metadata','-1','-vf',filter,'-c:v','png','-f','image2pipe','pipe:1',
+  ], {input:bytes, maxBuffer:256*1024*1024});
+  const png = result.stdout;
+  if (result.status !== 0 || !png || png.length < 24 ||
+      png.readUInt32BE(16) !== w || png.readUInt32BE(20) !== h) throw invalid();
+  return png;
+}
+
 function readVerifiedFilmRef(filmDir, rawFile, rawSha, excludedFileSet = new Set()) {
   if (!SHA256_RE.test(rawSha)) {
     throw new VsError(
@@ -762,7 +780,10 @@ export function resolveCharacterReferencesBatch(
   // 第一阶段：校验每个目标角色的全部登记图，若某图命中来源路径则将其 sha256 加入全局剔除集。
   const verifiedByEntry = new Map();
   for (const entry of orderedEntries) {
-    const verified = entry.rawRefs.map((ref) => readVerifiedFilmRef(dir, ref.file, ref.sha256, excludedFileSet));
+    const verified = entry.rawRefs.map(({file,sha256,region}) => {
+      const ref = readVerifiedFilmRef(dir, file, sha256, excludedFileSet);
+      return region === undefined ? ref : {...ref, region};
+    });
     for (const ref of verified) {
       if (excludedFileSet.has(ref.file)) {
         excludedShaSet.add(ref.sha256);
@@ -777,11 +798,14 @@ export function resolveCharacterReferencesBatch(
     const uniqueAllShas = new Set(verified.map((r) => r.sha256));
     const kept = [];
     const seenShas = new Set();
+    // 同图也在设定卡登记时，优先使用 film.json 中已签的人物框，保留原排序。
+    const framed = new Map(verified.filter(r => r.region !== undefined).map(r => [r.sha256,r]));
     for (const ref of verified) {
       if (excludedShaSet.has(ref.sha256) || excludedFileSet.has(ref.file)) continue;
       if (seenShas.has(ref.sha256)) continue;
       seenShas.add(ref.sha256);
-      kept.push(ref);
+      const target = framed.get(ref.sha256);
+      kept.push(target ? {...target, bytes:cropCharacterRef(target.bytes,target.region)} : ref);
     }
     return {
       character: { id: entry.id, name: entry.name },
@@ -805,7 +829,7 @@ export function characterRefPackFilename(charId, index) {
   return `ref-${safeId}-${String(index).padStart(2, '0')}.png`;
 }
 
-// 考卷与正式验片共用同一套对照图复制函数：原字节落盘，不印编号，sha256 与登记完全一致。
+// 考卷与正式验片共用同一套对照图复制函数：只有答案键记录原图和裁图的对应关系。
 export function writeCharacterReferenceFiles(packDir, resolvedEntries = []) {
   const packEntries = [];
   const keyEntries = [];
@@ -830,7 +854,8 @@ export function writeCharacterReferenceFiles(packDir, resolvedEntries = []) {
         closeSync(fd);
       }
       files.push(packFile);
-      keyFiles.push({ file: packFile, source: ref.file, sha256: ref.sha256 });
+      keyFiles.push({ file: packFile, source: ref.file, sha256: ref.sha256,
+        ...(ref.region ? {region:ref.region, crop_sha256:sha256Buffer(ref.bytes)} : {}) });
     }
     packEntries.push({ character: { id: character.id, name: character.name }, files });
     keyEntries.push({ character: { id: character.id, name: character.name }, files: keyFiles });
@@ -1048,13 +1073,14 @@ function contractFilm(dir, film, opts) {
     initial = openingCharacters(dir, opts);
   }
   if (!Array.isArray(initial)) return film;
+  const withoutRegion = ({region, ...ref}) => ref;
   const byId = new Map(initial.map(c => [c.id, c]));
   const characters = film.characters.map(c => {
     const original = c.id && byId.get(c.id);
     const refs = original?.refs ?? [];
     // 只忽略末尾补登。删除、改写或重排原图仍需反映在契约中。
     if (!original || !Array.isArray(c.refs) || !Array.isArray(refs) || c.refs.length <= refs.length ||
-        sha256Json(c.refs.slice(0,refs.length)) !== sha256Json(refs)) return c;
+        sha256Json(c.refs.slice(0,refs.length).map(withoutRegion)) !== sha256Json(refs.map(withoutRegion))) return c;
     return {...c, refs};
   });
   return {...film, characters};

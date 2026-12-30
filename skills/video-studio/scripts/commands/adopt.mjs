@@ -6,7 +6,7 @@ export const summary = '把已有项目接管为片子，或将已有 film.json 
 export const usage = [
   'vs.mjs adopt --project <目录> --asset-list <清单.json> [--title <片名>] [--codename <代号>] [--series <系列>] [--aspect 16:9] [--fps 24] [--resolution 1920x1080] [--warmth-unit ratio|diff] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
   'vs.mjs adopt --project <目录> --legacy-migrate [--check] [--storage-policy <文件>] [--est-gb <GB>] [--min-free-gb <GB>] [--json]',
-  'vs.mjs adopt character-refs --project <目录> --character <id> --ref <片内图> --label <说明> [--derived-from <来源>] --reason <原因> [--dry-run] [--json]',
+  'vs.mjs adopt character-refs --project <目录> --character <id> --ref <片内图> --label <说明> [--derived-from <来源>] [--region <x,y,w,h>] --reason <原因> [--dry-run] [--json]',
   'vs.mjs adopt shot-version --project <目录> --shot <镜号> --reason <原因> [--dry-run] [--json]',
   'vs.mjs adopt rebase --project <目录> [--cast <[角色ID=]定稿目录> ...] [--character-map <对应表.json>] [--board <分镜版本目录>] [--reason <原因>] [--dry-run] [--json]',
 ].join('\n');
@@ -93,10 +93,17 @@ export async function run(argv, ctx = {}) {
       process.stdout.write(usage + '\n');
       return EXIT_CODES.OK;
     }
-    const allowed = ['project','character','ref','label','derived-from','reason','dry-run','json'];
+    const allowed = ['project','character','ref','label','derived-from','region','reason','dry-run','json'];
     if (positionals.length || Object.keys(flags).some(k => !allowed.includes(k)) ||
         ('dry-run' in flags && flags['dry-run'] !== true)) {
       throw new VsError(EXIT_CODES.RULE_REJECTED,'INVALID_OPTION','请核对补登参数');
+    }
+    if (flags.region !== undefined) {
+      if (typeof flags.region !== 'string' || !/^\d+,\d+,\d+,\d+$/.test(flags.region)) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED,'INVALID_CHARACTER_REGION','人物框格式为 x,y,w,h 四个整数');
+      }
+      const [x,y,w,h] = flags.region.split(',').map(Number);
+      flags.region = {x,y,w,h};
     }
     const result = addCharacterRef({...flags, derivedFrom:flags['derived-from'], dryRun:flags['dry-run'] === true});
     process.stdout.write((flags.json || ctx.json ? JSON.stringify(result,null,2) :
