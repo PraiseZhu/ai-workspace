@@ -26,35 +26,41 @@ const normText = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const stripInline = s => normText(s).replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1');
 const HARD_CONSTRAINT_RE = /为零|为\s*0\b|零次|0\s*次|不得|不能|禁止|严禁|绝不|不可|不应|不许|拒绝|拦截|阻止|停止|必须|须|零|无外送|不外送|不发送|不再发送|不写入|不覆盖|不改|不触发|不再触发|阻断/;
 const SOFT_PROMPT_RE = /仅提示|只提示|仅提醒|只提醒|提示操作者|提示用户|提醒操作者|提醒用户|提示|提醒|告知|警告|建议|通知|记录日志/;
-const OVERRIDE_RE = /(?:不再(?:要求|适用|生效|有效|执行|约束|保留|强制|限制|拦截|阻断|校验|检查)|不(?:要求|适用|生效|成立|强制|限制|予执行)|无效|失效|废止|废弃|作废|(?<!禁止|不得|不能|严禁|绝不|不可|不应|不许|勿)(?:已|被)?(?:取消|废止|废弃|作废|删除|移除|撤除|撤销|停用|解除|免除|豁免|放宽|降级|忽略|跳过|放弃|剔除)|无需|不必|可跳过|可忽略|除外|暂缓执行|停止执行|改为|改成|替换为|仅提示|只提示|仅提醒|只提醒)/;
+const OVERRIDE_RE = /(?:不再(?:要求|适用|生效|有效|执行|约束|保留|强制|限制|拦截|阻断|校验|检查)|不(?:要求|适用|生效|成立|强制|限制|予执行)|无效|失效|废止|废弃|作废|(?:已|被)?(?:取消|废止|废弃|作废|删除|移除|撤除|撤销|停用|解除|免除|豁免|放宽|降级|忽略|跳过|放弃|剔除)|无需|不必|可跳过|可忽略|除外|暂缓执行|停止执行|改为|改成|替换为|仅提示|只提示|仅提醒|只提醒)/;
+const PROHIBITED_ACTION_WORDS = new Set(['删除', '移除', '取消', '撤除', '撤销', '跳过', '忽略', '停用', '解除', '放弃', '剔除']);
+const PROHIBIT_BEFORE_ACTION_RE = /(?:禁止|不得|不能|严禁|绝不|不可|不应|不许|勿)[^，。；;！？!?\n]{0,8}$/;
 const DEONTIC_PROHIBIT_RE = /(?:不得|不能|禁止|严禁|绝不|不可以|不允许|不可|不应|不许|勿)/;
 const DIRECT_NEG_RE = /(?:不涉及|不包含|不含|不做|不纳入|排除|暂不|不自动|无需|不必|免于|不再|不|未)\s*$/;
-const CONTRAST_PIVOT_RE = /(?:[，。；;！？!?]|但是|但|不过|然而|反而|却|而是|必须|务必|仍须|仍应|仍要)/g;
-const CONTINUATION_OVERRIDE_START_RE = /^\s*(?:但是|但|不过|然而|反而|却|现|已|改|仅|只|不再|不适用|不生效|无效|失效|除外|豁免|放宽|取消|作废|废止|删除|移除)/;
+const CONTRAST_PIVOT_RE = /(?:[，。；;！？!?]|但是|但|不过|然而|反而|却|而是|(?<!不得|不能|禁止|严禁|绝不|不可|不应|不许|勿)(?:同时|另外|此外)|(?<!不|禁止|严禁|勿)(?:必须|务必|仍须|仍应|仍要|允许|可以|需要|支持))/g;
 const LAYER_WORD_RE = /^(?:static|unit|contract|browser-fixture|github-live|cindy-mac|cindy-windows|cindy-linux|paid)$/i;
 const PATH_LIKE_RE = /^[A-Za-z0-9_.@*-]+(?:\/[A-Za-z0-9_.@*[\]-]+)+$|^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}$/;
 const STOP_CHARS = new Set([...'的了和与或及在对将把被给按从到以用为是有无不非未得能可应须必要需请只仅都均仍再也后前时中内改做']);
 
-function hasNewOverride(targetText, expText) {
-  const re = new RegExp(OVERRIDE_RE.source, 'g');
-  const expMatches = new Set([...String(expText ?? '').matchAll(re)].map(m => m[0]));
-  for (const m of String(targetText ?? '').matchAll(re)) {
-    if (!expMatches.has(m[0])) return true;
+function stripSiblingExpecteds(targetText, expText, siblingExpecteds) {
+  let out = String(targetText ?? '');
+  const sorted = [...list(siblingExpecteds)]
+    .map(s => normText(s))
+    .filter(s => s && s !== expText && !expText.includes(s))
+    .sort((a, b) => b.length - a.length);
+  for (const sib of sorted) {
+    out = out.replaceAll(sib, ' ');
   }
-  return false;
+  return out;
 }
 
-function overrideScopeAround(targetText, expText) {
-  const clauses = String(targetText ?? '').split(/[，。；;！？!?\n]+/).map(s => s.trim()).filter(Boolean);
-  if (!clauses.length) return String(targetText ?? '');
-  const expPlain = stripInline(expText);
-  const idx = clauses.findIndex(c => c.includes(expText) || stripInline(c).includes(expPlain));
-  if (idx < 0) return String(targetText ?? '');
-  let scoped = clauses[idx];
-  if (idx + 1 < clauses.length && CONTINUATION_OVERRIDE_START_RE.test(clauses[idx + 1])) {
-    scoped += '，' + clauses[idx + 1];
+function hasNewOverride(targetText, expText, siblingExpecteds = []) {
+  const re = new RegExp(OVERRIDE_RE.source, 'g');
+  const expMatches = new Set([...String(expText ?? '').matchAll(re)].map(m => m[0]));
+  const cleaned = stripSiblingExpecteds(targetText, expText, siblingExpecteds);
+  for (const m of cleaned.matchAll(re)) {
+    if (expMatches.has(m[0])) continue;
+    if (PROHIBITED_ACTION_WORDS.has(m[0])) {
+      const before = cleaned.slice(Math.max(0, m.index - 16), m.index);
+      if (PROHIBIT_BEFORE_ACTION_RE.test(before)) continue;
+    }
+    return true;
   }
-  return scoped;
+  return false;
 }
 
 function hasPrivateMarker(value, markers) {
@@ -137,7 +143,7 @@ function expectedEvidenceLayer(exp) {
   return null;
 }
 
-function classifyTextMatch(expected, actual, kind, sectionName) {
+function classifyTextMatch(expected, actual, kind, sectionName, siblingExpecteds = []) {
   const exp = normText(expected);
   const act = normText(actual);
   if (!act || act === '无') {
@@ -193,8 +199,7 @@ function classifyTextMatch(expected, actual, kind, sectionName) {
   const hasHard = HARD_CONSTRAINT_RE.test(expText);
   const actHasHard = HARD_CONSTRAINT_RE.test(targetText);
   const actHasSoft = SOFT_PROMPT_RE.test(targetText);
-  const overrideTarget = exactHit ? overrideScopeAround(targetText, expText) : targetText;
-  const hasOverride = hasNewOverride(overrideTarget, expText);
+  const hasOverride = hasNewOverride(targetText, expText, siblingExpecteds);
   if (exactHit && !hasOverride) {
     if (pendingRestReview) return pendingRestReview;
     return { status: 'matched', reason: '原文命中' };
@@ -541,6 +546,17 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
   const coveredSc = new Set();
   const coveredTasks = new Set();
 
+  const locationItems = new Map();
+  for (const item of validItems) {
+    if (!ENGINEERING_KINDS.includes(item.kind) || !valid(item.expected)) continue;
+    for (const target of list(item.targets).filter(record)) {
+      if (!valid(target.task) || !valid(target.section)) continue;
+      const loc = formatLocation(target);
+      if (!locationItems.has(loc)) locationItems.set(loc, []);
+      locationItems.get(loc).push({ id: item.id, expected: item.expected });
+    }
+  }
+
   for (const item of validItems) {
     if (DEFERRED_KINDS.includes(item.kind)) {
       deferred.push({
@@ -615,7 +631,8 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
         }
       }
 
-      const verdict = classifyTextMatch(item.expected, extracted.text, item.kind, target.section);
+      const siblings = (locationItems.get(location) ?? []).filter(e => e.id !== item.id).map(e => e.expected);
+      const verdict = classifyTextMatch(item.expected, extracted.text, item.kind, target.section, siblings);
       targetResults.push({
         location,
         ref: doc.ref,

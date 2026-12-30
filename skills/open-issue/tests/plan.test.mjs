@@ -1247,17 +1247,25 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
   assert.ok(acPcCheck.coverage.review.some(r => r.id === 'R11' && r.reason.includes('测试点')));
   assertBlockedNoWrite(acPointChanged, /改义待核项/);
 
-  // e2e P1-1: 后置否定/废止（「不再适用」「不再生效」「已废止」「已删除」）均不得判全覆盖并阻断写入
-  for (const suffix of ['不再适用', '不再生效', '已废止', '已删除']) {
+  // e2e P1-1 + R5-18: 后置否定/废止与逗号后废止续句均不得判全覆盖并阻断写入
+  for (const dangerText of [
+    '撤回后外送次数为零不再适用',
+    '撤回后外送次数为零不再生效',
+    '撤回后外送次数为零已废止',
+    '撤回后外送次数为零已删除',
+    '撤回后外送次数为零，该要求已废止',
+    '撤回后外送次数为零，可忽略',
+    '撤回后外送次数为零，无需执行',
+  ]) {
     const postNeg = makeFrozenOriginPlan();
-    postNeg.tasks[0].danger = `撤回后外送次数为零${suffix}`;
+    postNeg.tasks[0].danger = dangerText;
     const postNegCheck = check(postNeg);
-    assert.equal(postNegCheck.coverage.complete, false, suffix);
-    assert.ok(postNegCheck.errors.some(e => e.includes('R1') && e.includes('弱化')), suffix);
+    assert.equal(postNegCheck.coverage.complete, false, dangerText);
+    assert.ok(postNegCheck.errors.some(e => e.includes('R1') && e.includes('弱化')), dangerText);
     assertBlockedNoWrite(postNeg, /弱化/);
   }
 
-  // R3-13 + e2e P1-2: 跨行否定、范围排除前缀接正向动作、条件式与转折正向待办混入均须阻断
+  // R3-13 + R5-19 + e2e P1-2: 跨行否定、范围排除前缀接正向动作、条件式与转折/并列正向待办混入均须阻断
   for (const goalText of [
     '禁止重发任何已撤回的订单\n开放外部回调白名单',
     '不批准就开放外部回调白名单',
@@ -1268,6 +1276,8 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     '不包含测试但开放外部回调白名单',
     '不涉及库存直接开放外部回调白名单',
     '不涉及库存开放外部回调白名单',
+    '不得修改库存同时允许开放外部回调白名单',
+    '不得修改库存另外需要开放外部回调白名单',
     '可以开放外部回调白名单',
     '允许开放外部回调白名单',
   ]) {
@@ -1285,6 +1295,7 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     '不可以开放外部回调白名单',
     '不允许开放外部回调白名单',
     '禁止开放外部回调白名单',
+    '不得同时开放外部回调白名单',
     '不得跳过审批并开放外部回调白名单',
     '不得跳过审批并直接开放外部回调白名单',
     '不涉及开放外部回调白名单',
@@ -1296,18 +1307,25 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     assert.equal(lgCheck.coverage.complete, true, guardGoal);
   }
 
-  // R4-16: 同段并列两条独立禁项（含「禁止删除审计记录」）不得把第二条的「删除」误判为第一条已废止
-  const jointDanger = makeFrozenOriginPlan();
-  jointDanger.tasks[0].danger = '撤回后外送次数为零；禁止删除审计记录';
-  jointDanger.origin.items.push({
-    id: 'AUDIT',
-    kind: 'prohibition',
-    expected: '禁止删除审计记录',
-    targets: [{ task: 'cancel', section: 'danger' }],
-  });
-  const jdCheck = check(jointDanger);
-  assert.deepEqual(jdCheck.errors, []);
-  assert.equal(jdCheck.coverage.complete, true);
+  // R4-16: 同段并列两条独立禁项（含分号/并/且及「直接删除」）不得把第二条的「删除」误判为第一条已废止
+  for (const [dangerText, auditExpected] of [
+    ['撤回后外送次数为零；禁止删除审计记录', '禁止删除审计记录'],
+    ['撤回后外送次数为零并禁止直接删除审计记录', '禁止直接删除审计记录'],
+    ['撤回后外送次数为零且禁止直接删除审计记录', '禁止直接删除审计记录'],
+    ['撤回后外送次数为零并严禁直接删除审计记录', '严禁直接删除审计记录'],
+  ]) {
+    const jointDanger = makeFrozenOriginPlan();
+    jointDanger.tasks[0].danger = dangerText;
+    jointDanger.origin.items.push({
+      id: 'AUDIT',
+      kind: 'prohibition',
+      expected: auditExpected,
+      targets: [{ task: 'cancel', section: 'danger' }],
+    });
+    const jdCheck = check(jointDanger);
+    assert.deepEqual(jdCheck.errors, [], dangerText);
+    assert.equal(jdCheck.coverage.complete, true, dangerText);
+  }
 });
 
 
