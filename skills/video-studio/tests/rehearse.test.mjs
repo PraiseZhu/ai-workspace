@@ -465,3 +465,55 @@ test('SC2 生成片段后实际启动的导入子命令联网被拦截并记入�
   assert.equal(child.report.network_calls, 1);
   assert.equal(child.report.passed, false);
 });
+
+for (const withHistory of [false, true]) {
+  test('SC1 init 新片演练 ' + (withHistory ? '已有开拍记录、系列设定卡、全段对白与手部专项' : '默认模板与空间专项'), { skip: mediaSkip }, (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'rehearse-init-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const film = join(root, 'project');
+    mkdirSync(join(film, '.git'), { recursive: true });
+    const env = {
+      ...process.env, HOME: root, USERPROFILE: root,
+      VIDEO_STUDIO_LIB_DIR: join(root, 'library'),
+      VIDEO_STUDIO_STATE_DIR: join(root, 'state'),
+      VIDEO_STUDIO_APPROVALS_DIR: join(root, 'approvals'),
+      AI_WORKSPACE_LOCAL_VALUES: join(root, 'settings.json'),
+    };
+    delete env.VIDEO_STUDIO_LIBRARY_MIGRATION;
+    const init = runCli(['init', '--project', film, '--title', 'Demo', '--json'], env);
+    assert.equal(init.status, 0, init.stdout + init.stderr);
+    const config = JSON.parse(readFileSync(join(film, 'film.json')));
+    assert.equal(config.canary_version, 1);
+    if (withHistory) {
+      config.series = 'demo-series';
+      writeFileSync(join(film, 'film.json'), JSON.stringify(config));
+      const series = join(env.VIDEO_STUDIO_LIB_DIR, 'data', 'series', config.series);
+      mkdirSync(series, { recursive: true });
+      writeFileSync(join(series, 'bible.json'), JSON.stringify({ characters: [{ id: 'hero', traits: ['蓝色帽子'] }] }));
+      for (const dir of [join(film, 'approvals'), join(env.VIDEO_STUDIO_APPROVALS_DIR, config.codename)]) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'g0-v1.json'), JSON.stringify({ signature: 'fixture-only' }));
+      }
+      const shots = JSON.parse(readFileSync(join(film, 'shots.json')));
+      for (const shot of shots.shots) {
+        shot.lines = [{ text: '你好' }];
+        shot.hands_visible = true;
+      }
+      writeFileSync(join(film, 'shots.json'), JSON.stringify(shots));
+    }
+    const before = snapshot(film);
+    const args = ['--film', film, '--json'];
+    assert.equal(runCli(['rehearse', 'verify', ...args], env).status, 2);
+    const result = runCli(['rehearse', 'run', ...args], env);
+    const report = result.json?.report;
+    assert.equal(result.status, 0, report?.failure_reason || result.stderr || result.stdout.slice(0, 300));
+    assert.equal(report.steps.length, 7);
+    assert.equal(report.steps[2].details.qc_result, 'pass');
+    assert.ok(report.steps[2].details.simulated_prerequisites.includes(withHistory ? 'hands' : 'spatial'));
+    assert.equal(report.steps[2].details.dialogue_excluded, withHistory);
+    assert.equal(report.steps[4].details.bible_source, withHistory ? 'series' : 'sandbox_seeded');
+    assert.equal(report.selection.excluded_g0_count, withHistory ? 1 : 0);
+    assert.deepEqual(snapshot(film), before);
+    assert.equal(runCli(['rehearse', 'verify', ...args, '--report', result.json.report_path], env).status, 0);
+  });
+}

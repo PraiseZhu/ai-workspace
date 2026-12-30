@@ -16,10 +16,12 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { likenessSuiteForFilm, libPaths, readManifest } from './exam.mjs';
+import { listGateFilesInDir } from './approvals.mjs';
+import { likenessSuiteForFilm, libPaths, readManifest, suiteConfig } from './exam.mjs';
 import {
   LEGACY_MIGRATION_MARKER,
   findShot,
@@ -45,7 +47,7 @@ import {
   resolveStateDir,
   resolveVideoLibraryDir,
 } from './paths.mjs';
-import { createImage, filmKey, safeSegment, qcKeysDir, writePng } from './qc-vision.mjs';
+import { createImage, filmKey, safeSegment, shotSuite, qcKeysDir, writePng } from './qc-vision.mjs';
 import { appendRenderRecord, sceneSourceSha256 } from './render-record.mjs';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -683,64 +685,31 @@ function findLatestBoardDir(filmDir) {
   return valid[0] || null;
 }
 
-function buildSyntheticBoardInCopy(copyRoot, film, shots, selectedShots, segment) {
-  const boardDir = join(copyRoot, 'synthetic-board');
-  const assetsDir = join(boardDir, 'board');
-  mkdirSync(assetsDir, { recursive: true });
-
+// 没有分镜版本的新片也必须通过 film-board 自己的完整性检查。
+// 仅在第六步生成这一段，模拟记录随复制品销毁，不作为正式分镜批准。
+function buildSyntheticBoardInCopy(copyRoot, film, selectedShots) {
+  const { run } = createRequire(import.meta.url)('../../../film-board/scripts/lib/flow.mjs');
+  const dir = join(copyRoot, 'v1');
+  const record = '离线演练模拟记录，无正式审批效力';
+  run('start', dir, ['演练分镜', '备选一', '备选二']);
+  run('pick', dir, { choice: 1, record });
   const { width, height } = computeRehearseSize(film);
-  const frames = [];
-  const scriptShots = [];
-  let cursor = 0;
-
-  for (let i = 0; i < selectedShots.length; i += 1) {
-    const s = selectedShots[i];
-    const dur = Number(s.duration_sec) || 2;
-    const imgName = `${s.id}-0.png`;
-    const imgPath = join(assetsDir, imgName);
-    writePng(imgPath, drawSyntheticScene(i + 1, width, height, 0));
-    const imgSha = sha256File(imgPath);
-    frames.push({
-      id: s.id,
-      images: [{ file: imgName, sha256: imgSha }],
+  const shots = selectedShots.map((shot, index) => {
+    const seconds = Number(shot.duration_sec) || 2;
+    const audio = join(dir, shot.id + '.wav');
+    generateAudioWav(audio, seconds);
+    const images = [0, 1].map(variant => {
+      const file = join(dir, `${shot.id}-${variant}.png`);
+      writePng(file, drawSyntheticScene(index + 1, width, height, variant));
+      return { file };
     });
-    scriptShots.push({
-      id: s.id,
-      duration_sec: dur,
-      start_sec: cursor,
-      end_sec: cursor + dur,
-    });
-    cursor += dur;
-  }
-
-  const segIndex = Number(segment);
-  const segmentsData = [];
-  for (let i = 1; i <= segIndex; i += 1) {
-    segmentsData.push({
-      ids: i === segIndex ? selectedShots.map((s) => s.id) : [selectedShots[0].id],
-      preview_segment: String(i),
-      duration_sec: cursor,
-    });
-  }
-
-  const dataBundle = {
-    script: { shots: scriptShots },
-    frames,
-    segments: segmentsData,
-  };
-
-  writeJsonFile(join(assetsDir, 'board.json'), { version: 1, data: dataBundle });
-  writeJsonFile(join(boardDir, 'pick.json'), { version: 1, pick: 'rehearse' });
-  const approved = Object.fromEntries(
-    Object.entries(dataBundle).map(([k, data]) => [k, { version: 1, data }]),
-  );
-  writeJsonFile(join(boardDir, 'approved.json'), approved);
-  return {
-    dir: boardDir,
-    source: 'synthetic-rehearse-board',
-    approved,
-    synthetic: true,
-  };
+    return { id: shot.id, scene: 'rehearsal', action: '合成首尾帧过渡', lines: [],
+      shortSceneReason: '仅演练选定镜头', seconds, images, audio };
+  });
+  const preview = run('preview', dir, { shots });
+  if (preview.segments.length !== 1) throw new VsError(2, 'INVALID_SEGMENT', '合成分镜超出单段长度');
+  run('approve', dir, { approved: true, version: 1, record });
+  return dir;
 }
 
 function selectRehearsalSegment(copyFilmDir, copyRoot, film, shots, { segment: requestedSegment, board: requestedBoard } = {}) {
@@ -814,8 +783,7 @@ function selectRehearsalSegment(copyFilmDir, copyRoot, film, shots, { segment: r
       selectedSegment = firstKey;
       segmentShotIds = (bySeg.get(firstKey) || shots.map((s) => s.id)).slice(0, 2);
     }
-    const segShots = segmentShotIds.map((id) => shotMap.get(id)).filter(Boolean);
-    boardInfo = buildSyntheticBoardInCopy(copyRoot, film, shots, segShots, selectedSegment);
+    boardInfo = { source: 'synthetic-rehearse-board', synthetic: true };
   }
 
   const segmentShots = segmentShotIds.map((id) => findShot(shots, id));
@@ -823,8 +791,9 @@ function selectRehearsalSegment(copyFilmDir, copyRoot, film, shots, { segment: r
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'EMPTY_SEGMENT', `第 ${selectedSegment} 段没有可用镜头`);
   }
 
-  const primaryShot =
-    segmentShots.find((s) => String(s.mode || '').toUpperCase() !== 'C') || segmentShots[0];
+  const videoShots = segmentShots.filter(s => String(s.mode || '').toUpperCase() !== 'C');
+  const primaryShot = videoShots.find(s => !s.lines?.length) ?? videoShots[0] ??
+    segmentShots.find(s => !s.lines?.length) ?? segmentShots[0];
 
   return {
     segment: selectedSegment,
@@ -864,6 +833,62 @@ function seedHandsCanaryInSandboxLib(sandboxLibDir) {
     }),
   };
   writeJsonFile(libPaths(sandboxLibDir).manifest, manifest);
+}
+
+// 只给离线合成图提供出包所需的模拟资格。真实题库和第五步考试不继承这些成绩。
+function seedQcPrerequisites(lib, shot, film) {
+  const manifest = readManifest(lib);
+  const suites = { motion: { kind: 'program', status: 'trusted' } };
+  const names = new Set();
+  if (film.canary_version === 1) names.add(shotSuite(shot, film, false));
+  if (shot.hands_visible) names.add('hands');
+  if (shot.face_closeup) names.add(likenessSuiteForFilm(film));
+  for (const name of names) {
+    if (!manifest.suites[name]) {
+      const file = `assets/exam/rehearse/${name}.png`;
+      const image = join(lib, file);
+      mkdirSync(dirname(image), { recursive: true });
+      writePng(image, drawSyntheticScene(73, 240, 180, 1));
+      manifest.suites[name] = {
+        ...suiteConfig(name),
+        items: [{ id: 'rehearse-' + name, file, sha256: sha256File(image), answer: { has_defect: true } }],
+      };
+    }
+    const covered = manifest.suites[name].items.map(item => item.id);
+    const grade = model => ({
+      status: 'trusted', model_readback: model, recall: 1, false_positive: 0, covered_items: covered,
+    });
+    suites[name] = {
+      kind: 'vision', status: 'trusted',
+      by_route: { 'video-qc': grade('gemini-helium'), 'video-qc-b': grade('muse-ember-1.1') },
+    };
+  }
+  writeJsonFile(libPaths(lib).manifest, manifest);
+  writeJsonFile(libPaths(lib).trust, { schema: 1, suites });
+  return Object.keys(suites);
+}
+
+function prepareSandboxBible(dir, film, library, sandbox) {
+  const local = join(dir, 'bible.json');
+  if (existsSync(local)) return 'film';
+  const series = film.series?.trim();
+  if (series) {
+    if (/[\\/]/.test(series) || series === '.' || series === '..') {
+      throw new VsError(2, 'INVALID_SERIES', '系列设定卡路径必须位于系列目录内');
+    }
+    if (!library) return 'missing';
+    const rel = join('data', 'series', series, 'bible.json');
+    const src = join(library, rel);
+    if (!existsSync(src)) return 'missing';
+    if (!isSameOrInside(src, library)) throw new VsError(2, 'INVALID_SERIES', '系列设定卡越出资料库');
+    const dst = join(sandbox, rel);
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(src, dst);
+    return 'series';
+  }
+  // init 空模板没有独立设定卡，演练以片内角色设定建临时卡。
+  writeJsonFile(local, { schema: 1, characters: film.characters ?? [] });
+  return 'sandbox_seeded';
 }
 
 export function endpointRecordPassed(record) {
@@ -1207,11 +1232,15 @@ export function runRehearsal(
     copyDirectorySafe(realFilmDir, copyFilmDir);
     // 复制品离线演练不持有签名私钥且会改动复制品 shots.json 绑定假首尾帧，移除复制品里的旧片策略豁免文件以走完整默认验片门禁。
     rmSync(join(copyFilmDir, 'qc', 'policy.json'), { force: true });
+    // 模拟签开拍前状态，旧签名只属于原片，不能授权修改后的复制品。
+    const openings = listGateFilesInDir(join(copyFilmDir, 'approvals'), 'g0', { includeLoose: true });
+    for (const file of openings) rmSync(file.path);
 
     const { env: offlineEnv, libDir: sandboxLibDir } = buildOfflineEnv(copyRoot, env);
     seedHandsCanaryInSandboxLib(sandboxLibDir);
 
     const copyFilm = readFilm(copyFilmDir);
+    const bibleSource = prepareSandboxBible(copyFilmDir, copyFilm, realLibDir, sandboxLibDir);
     const copyShots = readShots(copyFilmDir);
     for (const shot of copyShots) {
       if (safeSegment(shot?.id, '镜头号') !== shot.id) throw new VsError(2, 'INVALID_ID', '镜头号格式错误');
@@ -1224,6 +1253,7 @@ export function runRehearsal(
       segment: selection.segment,
       shots: selection.shotIds,
       primary_shot: selection.primaryShot.id,
+      excluded_g0_count: openings.length,
       board_source: selection.board.source,
       has_mode_c: selection.hasModeC,
     };
@@ -1408,6 +1438,9 @@ export function runRehearsal(
       const shotsPath = join(copyFilmDir, 'shots.json');
       const shotsDoc = readJsonFile(shotsPath, '复制品 shots.json');
       const target = (Array.isArray(shotsDoc) ? shotsDoc : shotsDoc.shots).find((s) => s.id === primaryShot.id);
+      // 合成视频不含对白。只对复制品执行画面验片，不替代成片视听复核。
+      const dialogueExcluded = Boolean(target.lines?.length);
+      if (dialogueExcluded) target.lines = [];
       target.frames = 'first_last';
       target.targets = {
         ...(target.targets || {}),
@@ -1423,15 +1456,7 @@ export function runRehearsal(
         if (thresholds[key]) thresholds[key].calibrated = true;
       }
       writeJsonFile(sandboxPaths.thresholds, thresholds);
-      // 第三步的模拟验片员只在该步有效，第五步必须从空成绩表重新答题。
-      const suites = { motion: { kind: 'program', status: 'trusted' } };
-      const visionFixture = {
-        kind: 'vision', status: 'trusted',
-        by_route: { 'video-qc': { status: 'trusted', model_readback: 'gemini-helium' } },
-      };
-      if (target.hands_visible) suites.hands = visionFixture;
-      if (target.face_closeup) suites[likenessSuiteForFilm(copyFilm)] = visionFixture;
-      writeJsonFile(sandboxPaths.trust, { schema: 1, suites });
+      const prerequisites = seedQcPrerequisites(sandboxLibDir, target, copyFilm);
       const attempt = 901;
       const clipAbs = join(copyFilmDir, clipRel);
       const progRes = runVsSubprocess(
@@ -1531,7 +1556,6 @@ export function runRehearsal(
         copyRoot,
       );
       commands.push(recRes.command);
-      rmSync(sandboxPaths.trust);
       if (!endpointRecordPassed(recRes)) {
         return {
           ok: false,
@@ -1556,7 +1580,8 @@ export function runRehearsal(
         ],
         details: {
           shot: primaryShot.id,
-          simulated_prerequisites: Object.keys(suites),
+          simulated_prerequisites: prerequisites,
+          dialogue_excluded: dialogueExcluded,
           first_ssim: first.ssim,
           last_ssim: last.ssim,
           qc_result: recRes.json.result,
@@ -1738,6 +1763,7 @@ export function runRehearsal(
 
     // 第 5 步：像本人考试
     executeStep(5, REHEARSE_STEPS[4], () => {
+      rmSync(libPaths(sandboxLibDir).trust);
       const suite = likenessSuiteForFilm(copyFilm);
       const prepared = prepareLikenessSuiteInSandbox({
         sandboxLibDir,
@@ -1848,6 +1874,7 @@ export function runRehearsal(
         details: {
           suite,
           exam_source: prepared.source,
+          bible_source: bibleSource,
           simulated_answers: true,
           status: statusRes.json.status,
           recall: statusRes.json.recall,
@@ -1858,23 +1885,27 @@ export function runRehearsal(
 
     // 第 6 步：分段预览
     executeStep(6, REHEARSE_STEPS[5], () => {
+      const boardDir = selection.board.synthetic
+        ? buildSyntheticBoardInCopy(copyRoot, copyFilm, selection.shots)
+        : selection.board.dir;
+      const previewSegment = selection.board.synthetic ? '1' : selection.segment;
       clipByShot = ensureSegmentPreviewInputsInCopy({
         copyFilmDir,
         copyRoot,
         film: copyFilm,
-        selection,
+        selection: { ...selection, segment: previewSegment },
         fakeGen,
         primaryClipRel: clipRel,
         size,
       });
 
-      const segArg = requestedFailStep === 'segment_preview' ? '9999' : selection.segment;
+      const segArg = requestedFailStep === 'segment_preview' ? '9999' : previewSegment;
       const previewRes = runVsSubprocess(
         vsBin,
         [
           'assemble',
           '--film', copyFilmDir,
-          '--board', selection.board.dir,
+          '--board', boardDir,
           '--segment', segArg,
           '--min-free-bytes', '1',
           '--json',
