@@ -958,4 +958,5 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (isMain(import.meta.url)) process.exit(await main());
+// 工作台同步加载依赖图，模块顶层不能使用 await。
+if (isMain(import.meta.url)) main().then(code => { process.exitCode = code; });
