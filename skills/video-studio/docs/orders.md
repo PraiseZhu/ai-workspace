@@ -117,6 +117,23 @@ node scripts/vs.mjs resume --film "$film" --scope preproduction --by "$recorder"
 
 `order add` 在其余门禁都过了之后，核对当前范围指纹（镜头、时长、做法、画幅、预算、外传白名单）有没有被有效批准覆盖（最新的带范围批准验签通过、签的就是当前指纹），规则同 `docs/approvals.md`「范围核对」。签后改了 `shots.json` 又没有重签，或片子还没有任何带范围的签名批准，就拒绝下单（`NOT_APPROVED`，`reason: SCOPE_MISMATCH`），不写账本。本地免费的代码渲染单也要过这道门；关卡 1 签名后外传关卡合法重签改了范围，外传批准是最新的、签的是当前指纹，照常下单；退回更早批准签过的范围不行。
 
+## 静图收取与更正
+
+`order collect` 对出图步骤及图片扩展名的文件逐张完整解码（常规 PNG 校验区块后用验片解码器还原像素，隔行 PNG 等不支持的格式以及其他图片由 FFmpeg 解码），并核对指纹。任一张失败，整批退出 3，列出失败路径和原因，不追加收取记录。视频仍按原流程核对实出帧数和时长。
+
+已有收取记录误收坏图时，从同一平台任务重新下载整批原图到片内新路径，保留旧文件。先预检，核对原单、平台任务和文件列表后去掉 `--dry-run` 执行。示例为原单两张图的情况。
+
+```sh
+node scripts/vs.mjs order recollect --film "$film" --order "$order" \
+  --platform-order "$platformId" --file shots/S06/v1/retry-a.png \
+  --file shots/S06/v1/retry-b.png --reason "原下载损坏，同任务重新取回" \
+  --evidence review/download-proof.json --dry-run --json
+```
+
+每张图各传一次 `--file`。张数须与原收取相同，路径未登记且互不重复，不能是链接，指纹不能与本单当前或已作废的图相同。镜头、版本、槽位和出图步骤沿用原单。可选的 `--evidence` 指向片内证据，制作方负责核对原平台任务和下载内容。
+
+正式执行只追加一条 `collect_correction`，记录 `order_id`、`platform_order_id`、原单身份、`replaced_files` 和 `files` 中的路径与 SHA-256、`reason`、可选的 `evidence` 路径与指纹及 `corrected_at`。重复相同更正不追加。再次更正以当前有效文件为准，不新增订单或占用额度。`audit --json` 的 `voided` 列出作废文件，新图仍追溯到原单。旧指纹不能再用于验片、下单输入、参考图或分段预览。
+
 ## 通道漂移检测（`order collect`）
 
 `order collect` 从 `--route` 或 `--receipt` 读取回执实际通道，并与 `order add` 声明的通道对比：

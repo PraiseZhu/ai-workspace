@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, sep, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VALID_LINEAGE_SOURCES, buildLineageIndex, readOrders } from './audit.mjs';
+import { rejectVoidedImage, VALID_LINEAGE_SOURCES, buildLineageIndex, readOrders } from './audit.mjs';
 import { resolveDeriveProvenance } from './orders.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
@@ -961,6 +961,7 @@ export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, o
   }
   signal(endpoint);
   for (const input of inputs) {
+    rejectVoidedImage(orders, input.sha256);
     filename(input.file);
     for (const row of orders) {
       if (!VALID_LINEAGE_SOURCES.includes(row?.source)) continue;
