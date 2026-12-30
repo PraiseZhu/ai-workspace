@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const read = (rel) => readFileSync(resolve(ROOT, rel), 'utf8');
+
+const nlmSkill = read('skills/nlm/SKILL.md');
+const deepResearchSkill = read('skills/deep-research/SKILL.md');
+
+function frontmatterOf(doc) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(doc);
+  assert.ok(match, 'missing YAML frontmatter');
+  return match[1];
+}
+
+function parseFrontmatterDescription(doc) {
+  const lines = frontmatterOf(doc).split(/\r?\n/);
+  const idx = lines.findIndex((line) => /^description:\s*/.test(line));
+  assert.ok(idx >= 0, 'missing description in frontmatter');
+  const first = lines[idx].replace(/^description:\s*/, '').trim();
+  if (first && !/^[>|][-+]?$/.test(first)) {
+    return first.replace(/^(['"])(.*)\1$/, '$2');
+  }
+  const block = [];
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      block.push('');
+      continue;
+    }
+    if (!/^[ \t]+/.test(line)) break;
+    block.push(line.trim());
+  }
+  const folded = first.startsWith('|')
+    ? block.join('\n')
+    : block.join(' ').replace(/\s+/g, ' ');
+  return first.endsWith('-') ? folded.trim() : folded;
+}
+
+function sectionOf(doc, heading, level = 2) {
+  const hashes = '#'.repeat(level);
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stop = level === 2 ? '^## ' : `^#{2,${level}} `;
+  const match = new RegExp(`^${hashes} ${escaped}[\\s\\S]*?(?=${stop}|(?![\\s\\S]))`, 'm').exec(doc);
+  assert.ok(match, `missing section: ${hashes} ${heading}`);
+  return match[0];
+}
+
+test('frontmatter 有效且完整多行说明长度在 300 字以内，不含硬编码真实设备或用户路径', () => {
+  // 自检：确保第 3 行加长到超过 300 字时多行解析器能完整读出并拒绝（防 P2 ④ 回归）。
+  const overlongFixture = [
+    '---',
+    'name: demo',
+    'description: >-',
+    '  line1',
+    '  line2',
+    `  ${'长'.repeat(305)}`,
+    '---',
+    '',
+  ].join('\n');
+  assert.ok(parseFrontmatterDescription(overlongFixture).length > 300, 'multiline parser must include later lines');
+
+  for (const [label, doc] of [
+    ['skills/nlm/SKILL.md', nlmSkill],
+    ['skills/deep-research/SKILL.md', deepResearchSkill],
+  ]) {
+    const fm = frontmatterOf(doc);
+    assert.match(fm, /^name:\s+\S+/m, `${label}: missing name`);
+    const desc = parseFrontmatterDescription(doc);
+    assert.ok(desc.length > 0 && desc.length <= 300, `${label}: description length ${desc.length} > 300`);
+    assert.doesNotMatch(doc, /\/(?:Users|home)\/[A-Za-z0-9_.-]+\//, `${label}: machine-specific home path`);
+    assert.doesNotMatch(doc, /\b[0-9a-f]{64}\b/, `${label}: raw 64-hex deviceId literal`);
+    assert.doesNotMatch(doc, /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, `${label}: raw UUID literal`);
+  }
+});
+
+test('SC1：已授权公开专项预检、两步无题建会再实核送题、换源重核与独立复核底线', () => {
+  const entry = sectionOf(nlmSkill, '1. 入口边界、互斥与分支停用');
+  const preflight = sectionOf(nlmSkill, '2. 预检、实核与选执行宿主');
+  const fallback = sectionOf(preflight, 'B. 跨机兜底', 4);
+
+  for (const token of ['INSIGHT', '脱敏公开题面', '主判断不换档', '不额外付费', '不扩成长期权限']) {
+    assert.ok(entry.includes(token), `SC1 entry missing: ${token}`);
+  }
+  for (const token of [
+    '建前核对',
+    '发起者',
+    '可用项目',
+    '目标',
+    '路由',
+    '送题前实核',
+    '实际归属',
+    '来源',
+    '引擎',
+    '型号',
+    '档位',
+    '外送 0 次',
+    '换源后重核',
+    '首轮与换源后分别取证',
+    '模型和引擎任一相同或任一不明，均不计独立复核',
+    '任何情况下都不转派',
+    '不降级',
+  ]) {
+    assert.ok(preflight.includes(token), `SC1 preflight missing: ${token}`);
+  }
+  // P2 ①：公开专项跨机派单必须无题建会（标题与正文均不含题）、实核五项后再向同一会话送题，不符时含题标题与消息均为 0 次。
+  for (const token of [
+    '两步建会送题',
+    '无题建会话',
+    'nlm-专项预检丨<MMDD>',
+    '禁止在首步标题里写入题面或题面简称',
+    '只发准备与预检指令（不含公开题面、不含续问问题、不含材料）',
+    '实核后再送题',
+    'send_to_session(target_session_id=<已核会话>)',
+    '含题标题、含题消息与 NotebookLM 外送均为 0 次',
+  ]) {
+    assert.ok(fallback.includes(token), `SC1 two-step dispatch missing: ${token}`);
+  }
+  const step1 = fallback.slice(fallback.indexOf('第 1 步（无题建会话）'), fallback.indexOf('第 2 步（实核后再送题）'));
+  assert.doesNotMatch(step1, /nlm-<简短中文主题/, 'SC1 step-1 create must not embed topic in title');
+  // P2 ⑤：专项第 2 步必须显式传递入口来源与研究模式（fast/deep/max/followup），不得由 effort 替代。
+  const step2 = fallback.slice(fallback.indexOf('第 2 步（实核后再送题）'), fallback.indexOf('本人直接指令'));
+  for (const token of [
+    '入口来源（`INSIGHT 公开专项`）',
+    '明确研究模式（`fast` / `deep` / `max` / `followup`',
+    '不得由模型推理 `effort` 替代',
+  ]) {
+    assert.ok(step2.includes(token), `SC1/SC3 step-2 dispatch missing: ${token}`);
+  }
+});
+
+test('SC2：新请求至多建 1 本、指定旧本续问零写入且双核验、结果未知只对账且不宣称自动恢复或值守', () => {
+  const exec = sectionOf(nlmSkill, '3. 按档位执行研究、旧本续问与防重');
+  const followup = sectionOf(exec, 'D. 指定旧本续问（`followup`）', 3);
+
+  for (const token of [
+    '至多建 1 本',
+    '建本、搜索、导入均为 0',
+    '结果未知只对账、不重复写入',
+    '不启用额外进度恢复程序',
+    '不设失联定时或到点核对',
+    '不得以人工对账宣称自动恢复或持续值守',
+    '严禁把旧轮结果、空报告、自查输出或排队/进行中状态',
+  ]) {
+    assert.ok(exec.includes(token), `SC2 exec missing: ${token}`);
+  }
+  for (const token of [
+    '同时提供已核 `notebook_id` 与 `<本次续问问题>`',
+    '旧本过期、不存在或无权访问时立即停止',
+    '建本、搜索、导入均为 **0**',
+    '补资料须由发起方另提新请求',
+  ]) {
+    assert.ok(followup.includes(token), `SC2 followup missing: ${token}`);
+  }
+  // 总单 D5：本单与下游恢复单均不引入 research-state.mjs 入口。
+  assert.doesNotMatch(nlmSkill, /research-state\.mjs/);
+});
+
+test('SC3：三档（fast/deep/max）与旧本续问 D 节问答核引文链路、降级边界、原文核实与报告六要素', () => {
+  const preflight = sectionOf(nlmSkill, '2. 预检、实核与选执行宿主');
+  const exec = sectionOf(nlmSkill, '3. 按档位执行研究、旧本续问与防重');
+  const followup = sectionOf(exec, 'D. 指定旧本续问（`followup`）', 3);
+  const delivery = sectionOf(nlmSkill, '4. 交付、受控定位与回传退出');
+
+  // P2 ②：派单与接收端对旧本续问必须同时保留 notebook_id 与续问问题。
+  assert.ok(
+    preflight.includes('同时保留已核 `notebook_id` 与本次续问问题'),
+    'SC3 dispatch receiver must retain both notebook_id and question',
+  );
+  assert.ok(
+    preflight.includes('同时发送已核 `notebook_id` 与脱敏续问问题'),
+    'SC3 public specialty dispatch must send both notebook_id and question',
+  );
+
+  for (const token of [
+    '--mode fast',
+    '--mode deep',
+    '--mode deep --force',
+    'r1_task_id',
+    'r2_task_id',
+    'r1_total',
+    '查漏补反方',
+    'Briefing Doc',
+    'Create Your Own',
+    '购买行为、标价、自述、反例与未知',
+    '未实跑的档位分别列为「待核」',
+  ]) {
+    assert.ok(exec.includes(token), `SC3 exec missing: ${token}`);
+  }
+  // P2 ③：限定在 D 节内校验旧本续问必须带本次续问问题执行 query 并核引文，撤掉问答必红。
+  for (const token of [
+    'nlm notebook query <notebook_id> "问题：<本次续问问题>',
+    'nlm source list <notebook_id> --json',
+    '核验引文编号与可点击来源链接',
+  ]) {
+    assert.ok(followup.includes(token), `SC3 followup D section missing: ${token}`);
+  }
+  for (const token of [
+    '核心结论',
+    '完整报告定位',
+    '来源',
+    '轮次',
+    '来源数',
+    '适用边界',
+    '补到关键遗漏',
+    '核到反例',
+    '降低不确定性',
+    '行动有无变化',
+  ]) {
+    assert.ok(delivery.includes(token), `SC3 delivery missing: ${token}`);
+  }
+});
+
+test('SC4：本人直接指令与已核专项互斥、deep-research 双向互斥、反例拦截与单次受控交付', () => {
+  const entry = sectionOf(nlmSkill, '1. 入口边界、互斥与分支停用');
+  const delivery = sectionOf(nlmSkill, '4. 交付、受控定位与回传退出');
+
+  for (const token of [
+    '两条入口互斥',
+    '普通讨论',
+    '引用',
+    '否定',
+    '无主题',
+    '已撤回',
+    '未确认发起方',
+    '无权材料',
+    '不构成执行或派单指令',
+    '不加载、不并跑、不回退',
+    '不借其他入口补跑',
+  ]) {
+    assert.ok(entry.includes(token), `SC4 entry missing: ${token}`);
+  }
+  for (const token of ['只综合交付一次', '受控原件定位', '不泄露原文']) {
+    assert.ok(delivery.includes(token), `SC4 delivery missing: ${token}`);
+  }
+
+  for (const token of [
+    '直接指令',
+    '指定旧本续问',
+    'INSIGHT NotebookLM 公开专项',
+    '同一问题只运行一条研究路径',
+    '不并跑本流程',
+    '也不回退或借本流程补跑',
+  ]) {
+    assert.ok(deepResearchSkill.includes(token), `SC4 deep-research mutual exclusion missing: ${token}`);
+  }
+});
+
+test('SC5：分支独立停用、停用后三零边界与在途/迟到回退保护', () => {
+  const entry = sectionOf(nlmSkill, '1. 入口边界、互斥与分支停用');
+
+  for (const token of [
+    '分别单独停用',
+    '额外对外写入为 **0**',
+    '例行新增调用为 **0**',
+    '混入原试点的样本为 **0**',
+    '旧任务按原版本继续',
+    '在途任务只按原归属核对原任务与实际回执',
+    '不盲目重建、不盲目删除、不盲目重发',
+    '不把迟到首轮当次轮',
+    '不覆写已交付结果',
+    '不用取消替代通过',
+  ]) {
+    assert.ok(entry.includes(token), `SC5 entry missing: ${token}`);
+  }
+});
