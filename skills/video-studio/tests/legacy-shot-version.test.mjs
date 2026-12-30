@@ -6,7 +6,7 @@ import { createTempEnv, FIXTURES_DIR, SKILL_ROOT } from './fixtures/helpers.mjs'
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { runStep, snapshot } from './fixtures/legacy-v8/harness.mjs';
 import { readLegacyMigration, readShots, sha256File } from '../scripts/lib/film.mjs';
-import { publishRenderFile } from '../scripts/lib/render.mjs';
+import { DEFAULT_CHROME_PATH, publishRenderFile } from '../scripts/lib/render.mjs';
 import { readOrders } from '../scripts/lib/audit.mjs';
 import { verifyGate } from '../scripts/lib/approvals.mjs';
 
@@ -96,32 +96,49 @@ test('SC3 不存在、视频镜、非迁入片均拒绝且无写入', t => {
   assert.deepEqual(snapshot(dir), ordinary);
 });
 
-test('SC2 先升版再开拍，旧签批继续有效', t => {
+function oldRenderFiles(dir) {
+  const old = join(dir, 'shots', 'S35', 'v1');
+  const files = Object.entries(snapshot(old)).map(([path, sha]) => [path, sha, statSync(join(old, path)).mtimeMs]);
+  assert.ok(files.length);
+  return files;
+}
+
+test('SC2 先升版再开拍，旧签批继续有效，v1 文件内容和修改时间不变', t => {
   const { dir, fx, bump, open, resume, order, egress } = fixture(t);
+  const before = oldRenderFiles(dir);
   check(bump());
   open();
   resume();
   check(order());
   check(egress());
+  assert.deepEqual(oldRenderFiles(dir), before);
   const g1 = verifyGate(dir, 'g1', { env: fx.env, pubPath: fx.signing.pubPath });
   assert.deepEqual(g1.succession.find(item => item.path === 'shots.json').revisions, [1, 2]);
 });
 
-test('SC2 新场景写入 v2，第 14 段使用新版，v1 原封不动', t => {
+const HAS_DEPS =
+  existsSync(join(SKILL_ROOT, 'node_modules', 'three', 'package.json')) &&
+  existsSync(join(SKILL_ROOT, 'node_modules', 'puppeteer-core', 'package.json'));
+const CHROME_PATH = (process.env.VIDEO_STUDIO_CHROME || '').trim() || DEFAULT_CHROME_PATH;
+const HAS_CHROME = existsSync(CHROME_PATH);
+
+const BROWSER_SKIP = !HAS_DEPS
+  ? '跳过：技能目录缺 node_modules（在 skills/video-studio 运行 npm ci 后再跑）'
+  : !HAS_CHROME
+    ? `跳过：找不到 Chrome（${CHROME_PATH}，可用 VIDEO_STUDIO_CHROME 指定）`
+    : false;
+
+test('SC2 新场景写入 v2，第 14 段使用新版，v1 原封不动', { skip: BROWSER_SKIP }, t => {
   const { dir, fx, run, bump, open, resume, order, egress } = fixture(t);
   // 签批沙盒只复制脚本，渲染仍需使用本技能锁定的本机依赖。
   const modules = join(SKILL_ROOT, 'node_modules');
-  if (existsSync(modules)) {
-    symlinkSync(modules, join(fx.signing.sandboxRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-  }
+  symlinkSync(modules, join(fx.signing.sandboxRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  fx.env.VIDEO_STUDIO_CHROME = CHROME_PATH;
   // 渲染器用系统 ps 核对 Chrome 退出，保持夹具隔离的 PATH。
   const ps = ['/bin/ps', '/usr/bin/ps'].find(path => existsSync(path));
   if (ps && !existsSync(join(fx.safeBinDir, 'ps'))) symlinkSync(ps, join(fx.safeBinDir, 'ps'));
   const root = join(dir, 'shots', 'S35');
-  const old = join(root, 'v1');
-  const files = () => Object.entries(snapshot(old)).map(([path, sha]) => [path, sha, statSync(join(old, path)).mtimeMs]);
-  const before = files();
-  assert.ok(before.length);
+  const before = oldRenderFiles(dir);
   cpSync(join(FIXTURES_DIR, 'render', 'film', 'shots', 'R01', 'scene'), join(root, 'scene'), { recursive: true });
   check(bump());
   open();
@@ -137,7 +154,7 @@ test('SC2 新场景写入 v2，第 14 段使用新版，v1 原封不动', t => {
   assert.equal(preview.renders[0].version, 2);
   assert.equal(preview.renders[0].path, path);
   assert.equal(preview.renders[0].sha256, sha);
-  assert.deepEqual(files(), before);
+  assert.deepEqual(oldRenderFiles(dir), before);
 });
 
 test('SC4 同版冲突指向迁入片升版入口', t => {
