@@ -828,6 +828,29 @@ test('#1008 SC2：总单独验、拆成多条、共同承接、歧义不编造�
   assert.doesNotMatch(JSON.stringify({ exCheck, exRender, exCreate }), /SYNTH-PRIVATE-DOC-REF|SYNTH-PRIVATE-MARKER|仅本机核对用/);
 });
 
+test('#1016 开单示例把必写的验收文件列到责任子单，已有文件只读复用时不扩权', () => {
+  const doc = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const plan = JSON.parse(doc.match(/```json\n([\s\S]*?)\n```/)[1]);
+  const path = 'tests/cancel.test.js';
+  const child = input => render(input).children.find(row => row.id === 'cancel').body;
+  const scope = input => child(input).split('## 范围（可改）\n')[1].split('\n## ')[0];
+  assert.ok(scope(plan).includes('`' + path + '`'), '责任子单范围缺少必写的验收文件');
+
+  const task = plan.tasks.find(row => row.id === 'cancel');
+  delete task.files[path];
+  task.files['src/cancel.js'] += '，同步修改 ' + path;
+  task.readOnly = [path];
+  assert.ok(check(plan).errors.some(error => error.includes(path) && error.includes('精确路径')));
+  assert.throws(() => create(plan, { apply: false }), /精确路径/);
+
+  // 另一份原件只要求运行现有测试，未要求修改它。
+  plan.origin.items = plan.origin.items.filter(item => item.expected !== path);
+  task.files['src/cancel.js'] = '拦截外送';
+  assert.deepEqual(check(plan).errors, []);
+  assert.ok(!scope(plan).includes(path));
+  assert.ok(child(plan).includes(path));
+});
+
 test('#1008 SC3：同一冻结样本演练完整、删除禁项、弱化成仅提示、错版、错误归属、重复编号、缺依赖、新增无依据要求、同义改写与仅放参考段', () => {
   const noWrite = () => assert.fail('负例或改义待核不得发起外部写入');
 
