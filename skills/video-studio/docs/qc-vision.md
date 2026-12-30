@@ -58,7 +58,7 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
    - 每张并排图对应一道 `kind: record` 题。主体位置和动作连续填 `pass: true`，不连续填 `false`，`items` 留空，`note` 写依据。在 `report.json` 的 `seams` 按切点、图名和验片路线查答案。记录题不参与 `result`、`defects` 或 `needs_human`。
 5. **纯黑无角色过场出题**：单镜头（`kind` 为 `keyframe` 或 `video`）为做法 C（`mode: "C"`）、契约/镜头没有角色（无 `characters`、`character_count <= 0` 且 `hands_visible`、`face_closeup` 均为假），且全部输入画面纯黑（视频检查已解码全片所有帧，关键帧检查全部入包图，每帧平均亮度 ≤ 12 且非黑像素占比 ≤ 1%）时，`qc pack` 过滤掉人物、画风、暖光类题目（含 `bible.*` / `film.*` 角色画风铁律与 `program.vision.ref_stats` 及参考帧），保留镜头自写非人物/画风/暖光条款（含自定义 `id`）与闪帧/转场题，并确保白闪、黑闪与转场三类检查均覆盖，同时在 `key.json` 记 `pure_black_transition: true`。镜头只要包含角色或任意一帧非纯黑，原有全部题目照常出。
 6. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（未标记旧片的关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
-7. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）；这一次（`qc/<镜头>/v<N>/program.json`）的程序检查写了看图确认题（`vision_questions`）时，每道变成一道题（见下文「程序检查的看图确认题」）。规则写明题目只针对本镜条目：每个条目单独对照题目判断，答 `false` 时 `items` 写出不满足的条目编号（至少一个）；同时写明这条只管答题，每个条目的缺陷照常逐个查、写进自己的 `defects`（不写「不属于本镜的只报缺陷」一类的话，#291 实测那样会让验片员不查对照图）。规则不提对照图，也不点明是哪张。另附答卷格式。
+7. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题；`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）；这一次（`qc/<镜头>/v<N>/program.json`）的程序检查写了看图确认题（`vision_questions`）时，每道变成一道题（见下文「程序检查的看图确认题」）。有角色的镜头（`shots.json` 写了非空 `characters`）在 `questions.json` 写明 `target_characters`（每个角色的 `id` 与 `name`）；非特写镜头照常出包、只写目标角色；脸部特写镜头（`face_closeup: true`）另把目标角色在设定卡与 `film.json`（`refs`、`approved_refs`）里已登记、指纹相符的片内普通文件复制进包作 `ref-<角色 id>-<序号>.png`（原字节落盘、不印编号，与考卷共用同一套函数、文件名与 `CHARACTER_REF_RULE` 规则措辞，非条目不作答），并在 `character_references` 与 `face.closeup` 题面指明对照图文件；目标角色缺已登记参考图（或显式 `characters: []`）时退出码 `3` 报 `NO_CHARACTER_REFERENCE`，参考图为软链、片外路径、缺失或指纹不符时退出码 `3` 拒出。规则写明题目只针对本镜条目：每个条目单独对照题目判断，答 `false` 时 `items` 写出不满足的条目编号（至少一个）；同时写明这条只管答题，每个条目的缺陷照常逐个查、写进自己的 `defects`（不写「不属于本镜的只报缺陷」一类的话，#291 实测那样会让验片员不查对照图）。规则不提对照图，也不点明是哪张。另附答卷格式。
 8. **不含答案**：包里只有图片和 `questions.json`。图片只写 IHDR/IDAT/IEND，不带任何文字块；文件名是中性的条目号；编号只印在图上，不出现在任何文字里。
 
 ### 首尾帧记录题
@@ -181,7 +181,11 @@ vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
 
 
 - **角色设定从哪来**：出包必须带 `--film <同系列片子目录>`（缺了报 `MISSING_FILM`；片子的系列对应的考卷不是这一份报 `SERIES_MISMATCH`；片子找不到设定卡报 `NO_CHARACTER_SETTINGS`）。考题包的 `questions.json` 多一个 `character_settings`：从这部片子的设定卡 `bible.json`（设定卡条目、角色的脸型画风特征、铁律、禁止项）和 `film.json` 的画风与角色铁律生成，再加脸部特写那一条 `face.closeup`。生成方式和正式验片给脸部特写镜头出的题相同（同一个函数，来源、类型、题面、顺序逐条一样），所以考试和正式验片是同样的条件。验片 Worker 的任务正文只给考题包和答卷格式，不另写角色设定。
-- **考题包里没有什么**：没有答案、考题号、考题出处，也不提示哪张像、哪张不像。答案只在 `data/qc-keys/exam/<考卷>/<包号>.json`，那里另记 `character_settings_from`（片子代号、设定卡指纹、条目数）。
+- **目标角色、包内对照图与题源隔离**：
+  - 每道「像本人」考题必须在清单的 `source.character` 标明目标角色（角色 `id` 或名字），出包时映射到片子设定卡与 `film.json` 中的规范 `{ id, name }` 写进 `questions.json` 每题的 `target_character` 与 `reference_files`；缺目标角色（`MISSING_ITEM_CHARACTER`）或认不出角色（`UNKNOWN_CHARACTER`）时退出码 `3` 拒出。
+  - 每个目标角色使用一套固定对照图：从设定卡与 `film.json` 该角色的 `refs`、`approved_refs` 取片内普通文件，逐个校验非软链、片内路径与 `sha256` 一致（违规退出码 `3`），再剔除与本包任一考题同 `sha256`、同来源文件（`source.file`）或同来源 `sha256`（`source.sha256` / `source.source_sha256`）的登记图；同一角色在包内所有题目看到完全相同的一套对照图，不按题换图。任一目标角色剔完为空时，列出缺独立对照图的角色并退出码 `3` 报 `NO_INDEPENDENT_REFERENCE`，不留考题包目录和答案文件。
+  - 对照图原字节复制到包内写成 `ref-<角色 id>-<序号>.png`（指纹与登记一致、不印 4 位编号），与正式验片共用同一套复制函数、文件名、`character_references` 字段与 `CHARACTER_REF_RULE` 规则措辞，题面明确对照图不是条目、不用抄编号、不用作答。
+- **考题包里没有什么**：没有答案、考题号、考题出处、来源路径、剔除原因或片外参考图路径，也不提示哪张像、哪张不像。答案只在 `data/qc-keys/exam/<考卷>/<包号>.json`，那里另记 `character_settings_from`（片子代号、设定卡指纹、条目数）与 `character_references`（对照图包内文件名、来源与指纹）。
 - **谁建、什么时候建**：片子的导演会话在关卡 0 签好、出第一张脸部特写关键帧之前建好这一系列的考卷，并让两条验片路由都考过；没有考卷时脸部特写的 `likeness` 只能判「待你看」（`exam status` 返回 `NO_EXAM_RESULT`）。BUILD 签完关卡 0 会提醒导演建考卷。
 - **像和走样的答案从哪来**：「像」题只用用户已签关卡 0 的设定图裁出的单人局部；「走样」题用口径确定的走样图（例如画风或脸型偏离已签设定的旧图）。每题的 `answer.has_defect` 按用户已签的关卡 0 口径定，口径要补充时由 lead 按总 issue 决策表定、写明出处，不凭验片员的判断改答案。混龄整图不出题，按年龄裁单人局部。
 - **重考**：考卷加了新题时 `exam status` 会变成 `pending_retest`；设定卡改了工具不会自动发现，导演改完设定卡要自己用新包让两条路由重考（答案目录里的 `character_settings_from.bible_sha256` 可以对照是哪一版设定）。

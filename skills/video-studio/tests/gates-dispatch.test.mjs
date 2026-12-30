@@ -1002,9 +1002,18 @@ test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核
   assert.deepEqual(tpl.allowed_readbacks, ['pi/muse-ember-1.1']);
   assert.equal(tpl.create_worker.model_group, 'video-qc-b');
   const qc = (sub, ...args) => run('qc', sub, '--shot', 'S06', '--attempt', '1', ...args);
+  const heroRefPath = join(e.filmDir, 'refs', 'hero-ref.png');
+  writeSyntheticPng(heroRefPath, 64, 64, 'hero-ref');
+  const filmJsonPath = join(e.filmDir, 'film.json');
+  const filmObj = readJson(filmJsonPath);
+  filmObj.characters[0].refs = [{ file: 'refs/hero-ref.png', sha256: sha256(heroRefPath) }];
+  writeFileSync(filmJsonPath, JSON.stringify(filmObj));
   const manifestPath = join(e.libDir, 'data/exam-manifest.json');
   const manifest = readJson(manifestPath);
-  manifest.suites['likeness-synth-series'] = { defect: 'character_drift', items: manifest.suites.hands.items };
+  manifest.suites['likeness-synth-series'] = {
+    defect: 'character_drift',
+    items: manifest.suites.hands.items.map((it) => ({ ...it, source: { ...it.source, character: 'hero' } })),
+  };
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const trustPath = join(e.libDir, 'data/trust.json');
   writeFileSync(trustPath, JSON.stringify({ schema: 1, suites: { grain: { kind: 'program', status: 'trusted' } } }));

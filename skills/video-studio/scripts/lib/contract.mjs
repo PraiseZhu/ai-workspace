@@ -1,10 +1,23 @@
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   findShot,
   readFilm,
   readJsonFile,
   readShots,
+  sha256Buffer,
   sha256Json,
 } from './film.mjs';
 import { EXIT_CODES, VsError, resolveSeriesBiblePath } from './paths.mjs';
@@ -139,8 +152,364 @@ function expandSettingBans(itemMap, shotItems = new Map(), mustKeep = []) {
   }
 }
 
-// 迁入片常在两份文件中重复同一角色。设定卡优先，片子补足缺失的描述和参考图。
-function addCharacterDesigns(film, bible, itemMap) {
+const SHA256_RE = /^[a-f0-9]{64}$/i;
+const SAFE_CHAR_ID_RE = /^[A-Za-z0-9._-]+$/;
+
+// 正式验片和「像本人」考卷共用同一句对照图规则：考试测的就是正式验片能力。
+export const CHARACTER_REF_RULE =
+  '包内 ref-<角色id>-<序号>.png 是已登记的角色对照图（不印编号），只作对照，不是条目，不用抄编号、不用作答，也不算缺陷。判断目标角色是否像本人时，对照该角色的对照图与角色设定逐项核对五官、脸型与年龄感。';
+
+function normalizeRelPosix(p) {
+  return String(p ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+/g, '/');
+}
+
+function iterateCharacterEntries(rawChars) {
+  if (Array.isArray(rawChars)) {
+    return rawChars
+      .filter((char) => char && typeof char === 'object')
+      .map((char, index) => ({ index, mapKey: null, char }));
+  }
+  if (rawChars && typeof rawChars === 'object') {
+    return Object.entries(rawChars)
+      .filter(([, char]) => char && typeof char === 'object')
+      .map(([mapKey, char], index) => ({ index, mapKey, char }));
+  }
+  return [];
+}
+
+function buildCharacterCatalog(film, bible) {
+  const entries = [];
+  const byId = new Map();
+  const byName = new Map();
+
+  const registerName = (name, entry) => {
+    if (!name) return;
+    const list = byName.get(name) || [];
+    if (!list.includes(entry)) list.push(entry);
+    byName.set(name, list);
+  };
+
+  for (const rawChars of [bible?.characters, film?.characters]) {
+    for (const { mapKey, char } of iterateCharacterEntries(rawChars)) {
+      const rawId = typeof char.id === 'string' && char.id.trim()
+        ? char.id.trim()
+        : (typeof mapKey === 'string' && mapKey.trim() ? mapKey.trim() : '');
+      const rawName = typeof char.name === 'string' && char.name.trim() ? char.name.trim() : '';
+      if (!rawId && !rawName) continue;
+
+      let entry = rawId ? byId.get(rawId) : null;
+      if (!entry && !rawId && rawName) {
+        const matches = byName.get(rawName) || [];
+        if (matches.length === 1) entry = matches[0];
+      }
+      if (!entry) {
+        entry = {
+          id: rawId || rawName,
+          name: rawName || rawId,
+          explicitName: Boolean(rawName),
+          rawRefs: [],
+        };
+        entries.push(entry);
+      } else {
+        if (rawId && entry.id !== rawId && !byId.has(rawId)) {
+          entry.id = rawId;
+        }
+        if (rawName && !entry.explicitName) {
+          entry.name = rawName;
+          entry.explicitName = true;
+        }
+      }
+      if (rawId) byId.set(rawId, entry);
+      if (entry.id) byId.set(entry.id, entry);
+      if (rawName) registerName(rawName, entry);
+
+      for (const refs of [char.refs, char.approved_refs]) {
+        if (!Array.isArray(refs)) continue;
+        for (const ref of refs) {
+          if (!ref || typeof ref !== 'object') continue;
+          const file = ref.file ?? ref.path;
+          if (typeof file !== 'string' || !file.trim()) continue;
+          const rawSha = ref.sha256 ?? ref.ref_sha256 ?? ref.hash;
+          if (rawSha === undefined || rawSha === null) continue;
+          entry.rawRefs.push({ file: file.trim(), sha256: String(rawSha).trim() });
+        }
+      }
+    }
+  }
+
+  return { entries, byId, byName };
+}
+
+function lookupCharacterInCatalog(catalog, query) {
+  const raw = typeof query === 'string'
+    ? query.trim()
+    : (query && typeof query === 'object' ? String(query.id ?? query.name ?? '').trim() : '');
+  if (!raw) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_CHARACTER', '目标角色不能为空');
+  }
+  const byIdHit = catalog.byId.get(raw);
+  if (byIdHit) return byIdHit;
+  const nameHits = catalog.byName.get(raw) || [];
+  if (nameHits.length === 1) return nameHits[0];
+  if (nameHits.length > 1) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'AMBIGUOUS_CHARACTER',
+      `角色名不唯一，请改用角色 id：${raw}`,
+      { character: raw, candidates: nameHits.map((e) => e.id) },
+    );
+  }
+  throw new VsError(
+    EXIT_CODES.RULE_REJECTED,
+    'UNKNOWN_CHARACTER',
+    `片子设定卡与 film.json 中找不到角色：${raw}`,
+    { character: raw },
+  );
+}
+
+function readVerifiedFilmRef(filmDir, rawFile, rawSha) {
+  if (!SHA256_RE.test(rawSha)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'CHARACTER_REF_SHA_MISMATCH',
+      `角色参考图 sha256 格式无效：${rawFile}`,
+      { file: rawFile },
+    );
+  }
+  const expectedSha = rawSha.toLowerCase();
+  if (isAbsolute(rawFile)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'CHARACTER_REF_OUTSIDE',
+      `角色参考图必须为片内相对路径：${rawFile}`,
+      { file: rawFile },
+    );
+  }
+  const dir = resolve(filmDir);
+  const abs = resolve(dir, rawFile);
+  const rel = relative(dir, abs);
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'CHARACTER_REF_OUTSIDE',
+      `角色参考图必须在片子目录内：${rawFile}`,
+      { file: rawFile },
+    );
+  }
+  let cur = dir;
+  for (const segment of rel.split(sep)) {
+    cur = join(cur, segment);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'CHARACTER_REF_MISSING',
+          `找不到已登记的角色参考图：${rawFile}`,
+          { file: rawFile },
+        );
+      }
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'CHARACTER_REF_SYMLINK',
+        `角色参考图路径不能包含软链：${rawFile}`,
+        { file: rawFile },
+      );
+    }
+  }
+  let fd;
+  let bytes;
+  try {
+    fd = openSync(abs, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'CHARACTER_REF_INVALID',
+        `角色参考图必须是普通文件：${rawFile}`,
+        { file: rawFile },
+      );
+    }
+    bytes = readFileSync(fd);
+  } catch (error) {
+    if (error instanceof VsError) throw error;
+    if (error?.code === 'ELOOP') {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'CHARACTER_REF_SYMLINK',
+        `角色参考图路径不能包含软链：${rawFile}`,
+        { file: rawFile },
+      );
+    }
+    if (error?.code === 'ENOENT') {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'CHARACTER_REF_MISSING',
+        `找不到已登记的角色参考图：${rawFile}`,
+        { file: rawFile },
+      );
+    }
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  const realDir = realpathSync(dir);
+  const realAbs = realpathSync(abs);
+  const realRel = relative(realDir, realAbs);
+  if (!realRel || realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'CHARACTER_REF_OUTSIDE',
+      `角色参考图真实路径不在片子目录内：${rawFile}`,
+      { file: rawFile },
+    );
+  }
+  const actualSha = sha256Buffer(bytes);
+  if (actualSha !== expectedSha) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'CHARACTER_REF_SHA_MISMATCH',
+      `角色参考图指纹与登记不符：${rawFile}`,
+      { file: rawFile, expected_sha256: expectedSha, actual_sha256: actualSha },
+    );
+  }
+  return {
+    file: normalizeRelPosix(rel),
+    abs,
+    sha256: actualSha,
+    bytes,
+  };
+}
+
+export function resolveFilmCharacter(filmDir, characterQuery, opts = {}) {
+  const dir = resolve(filmDir);
+  const film = opts.film ?? readFilm(dir);
+  const bible = opts.bible !== undefined ? opts.bible : (loadBible(dir, film, opts)?.data || null);
+  const catalog = buildCharacterCatalog(film, bible);
+  const entry = lookupCharacterInCatalog(catalog, characterQuery);
+  return { id: entry.id, name: entry.name };
+}
+
+// 按角色 id 或名字从设定卡与 film.json 的 refs、approved_refs 取片内普通文件，校验 sha256 并按需剔除指定 sha256 与来源文件。
+export function resolveCharacterReferences(
+  filmDir,
+  characterQuery,
+  {
+    film: filmOpt,
+    bible: bibleOpt,
+    biblePath,
+    env = process.env,
+    configPath,
+    excludeShas = [],
+    excludeFiles = [],
+  } = {},
+) {
+  const dir = resolve(filmDir);
+  const film = filmOpt ?? readFilm(dir);
+  const bible = bibleOpt !== undefined
+    ? bibleOpt
+    : (loadBible(dir, film, { biblePath, env, configPath })?.data || null);
+  const catalog = buildCharacterCatalog(film, bible);
+  const entry = lookupCharacterInCatalog(catalog, characterQuery);
+
+  const verified = entry.rawRefs.map((ref) => readVerifiedFilmRef(dir, ref.file, ref.sha256));
+
+  const excludedShaSet = new Set(
+    [...excludeShas]
+      .filter((s) => typeof s === 'string' && SHA256_RE.test(s.trim()))
+      .map((s) => s.trim().toLowerCase()),
+  );
+  const excludedFileSet = new Set(
+    [...excludeFiles]
+      .filter((f) => typeof f === 'string' && f.trim())
+      .map((f) => normalizeRelPosix(f)),
+  );
+  // 若某张参考图与考题同来源文件，同字节副本（相同 sha256）一并剔除。
+  for (const ref of verified) {
+    if (excludedFileSet.has(ref.file)) {
+      excludedShaSet.add(ref.sha256);
+    }
+  }
+
+  const uniqueAllShas = new Set(verified.map((r) => r.sha256));
+  const kept = [];
+  const seenShas = new Set();
+  for (const ref of verified) {
+    if (excludedShaSet.has(ref.sha256) || excludedFileSet.has(ref.file)) continue;
+    if (seenShas.has(ref.sha256)) continue;
+    seenShas.add(ref.sha256);
+    kept.push(ref);
+  }
+
+  return {
+    character: { id: entry.id, name: entry.name },
+    refs: kept,
+    total_registered: uniqueAllShas.size,
+    excluded_count: uniqueAllShas.size - kept.length,
+  };
+}
+
+export function characterRefPackFilename(charId, index) {
+  const raw = String(charId ?? '').trim();
+  const safeId = raw && SAFE_CHAR_ID_RE.test(raw) && raw !== '.' && raw !== '..' && !raw.includes('..')
+    ? raw
+    : `${raw.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'char'}-${createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 8)}`;
+  return `ref-${safeId}-${String(index).padStart(2, '0')}.png`;
+}
+
+// 考卷与正式验片共用同一套对照图复制函数：原字节落盘，不印编号，sha256 与登记完全一致。
+export function writeCharacterReferenceFiles(packDir, resolvedEntries = []) {
+  const packEntries = [];
+  const keyEntries = [];
+  const byCharacterId = new Map();
+  const allFiles = [];
+
+  for (const entry of resolvedEntries) {
+    const { character, refs } = entry;
+    const files = [];
+    const keyFiles = [];
+    for (const [idx, ref] of (refs || []).entries()) {
+      const packFile = characterRefPackFilename(character.id, idx + 1);
+      const dest = join(packDir, packFile);
+      const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+      const fd = openSync(dest, flags, 0o644);
+      try {
+        writeFileSync(fd, ref.bytes);
+      } catch (error) {
+        rmSync(dest, { force: true });
+        throw error;
+      } finally {
+        closeSync(fd);
+      }
+      files.push(packFile);
+      keyFiles.push({ file: packFile, source: ref.file, sha256: ref.sha256 });
+    }
+    packEntries.push({ character: { id: character.id, name: character.name }, files });
+    keyEntries.push({ character: { id: character.id, name: character.name }, files: keyFiles });
+    byCharacterId.set(character.id, files);
+    allFiles.push(...files);
+  }
+
+  return { packEntries, keyEntries, byCharacterId, allFiles };
+}
+
+export function formatFaceCloseupQuestion(refFiles = []) {
+  if (!Array.isArray(refFiles) || refFiles.length === 0) {
+    return FACE_CLOSEUP_ITEM.question;
+  }
+  return `主角脸部特写的五官、脸型与年龄感是否与设定卡及包内对照图（${refFiles.join('、')}）逐条一致？`;
+}
+
+function collectCharacterDesignEntries(film, bible) {
   const characters = new Map();
   for (const [source, list] of [['bible', bible?.characters], ['film.char', film?.characters]]) {
     if (!Array.isArray(list)) continue;
@@ -164,11 +533,46 @@ function addCharacterDesigns(film, bible, itemMap) {
       characters.set(key, entry);
     }
   }
+  return characters;
+}
+
+// 迁入片常在两份文件中重复同一角色。设定卡优先，片子补足缺失的描述和参考图。
+function addCharacterDesigns(film, bible, itemMap) {
+  const characters = collectCharacterDesignEntries(film, bible);
   for (const [key, { name, id, design, refs }] of characters) {
     if (!design) continue;
     const text = (name || key) + '：' + design + (refs.size ? '。参考图：' + [...refs].join('、') : '');
     itemMap.set(id, normalizeContractItem(text, id));
   }
+}
+
+// 把包内对照图文件名同步到角色外形条目和 face.closeup 题面，避免在考题包或验片包中写出片外路径或被剔除的参考图路径。
+export function rewriteDesignItemsForPack(items, film, bible, packRefFilesByCharId, allPackRefFiles = []) {
+  if (!packRefFilesByCharId) return items;
+  const catalog = buildCharacterCatalog(film, bible);
+  const designs = collectCharacterDesignEntries(film, bible);
+  const designByItemId = new Map();
+  for (const [key, entry] of designs) {
+    if (!entry.design || !entry.id) continue;
+    let canonicalId = key;
+    try {
+      canonicalId = lookupCharacterInCatalog(catalog, key).id;
+    } catch {
+      // 无法映射到目录时保留原 key
+    }
+    designByItemId.set(entry.id, { key, canonicalId, name: entry.name, design: entry.design });
+  }
+  return items.map((item) => {
+    if (!item) return item;
+    if (item.id === FACE_CLOSEUP_ITEM.id) {
+      return { ...item, question: formatFaceCloseupQuestion(allPackRefFiles) };
+    }
+    const meta = designByItemId.get(item.id);
+    if (!meta) return item;
+    const packFiles = packRefFilesByCharId.get(meta.canonicalId) || packRefFilesByCharId.get(meta.key) || [];
+    const text = (meta.name || meta.key) + '：' + meta.design + (packFiles.length ? '。参考图：' + packFiles.join('、') : '');
+    return normalizeContractItem(text, item.id);
+  });
 }
 
 // 角色设定条目：来自设定卡（bible.json）和片子级画风、角色铁律，和具体镜头无关。
@@ -227,6 +631,7 @@ export function buildCharacterSettingItems(filmDir, opts = {}) {
   itemMap.set(FACE_CLOSEUP_ITEM.id, { ...FACE_CLOSEUP_ITEM });
   return {
     film,
+    bible,
     bible_path: loadedBible?.path || null,
     bible_sha256: bible ? sha256Json(bible) : null,
     items: Array.from(itemMap.values()).filter((item) => item.detector === 'vision'),

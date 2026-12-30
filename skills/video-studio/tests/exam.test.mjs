@@ -418,9 +418,16 @@ test('#487 双路复标封存、独立分集核验与五类真实出包', t => {
   assert.deepEqual(archived.answer, target.answer);
   assert.equal(sha256File(trust), hash);
   const likeness = 'likeness-synth-series';
-  m.suites[likeness] = { defect: 'character_drift', items: m.suites.hands.items.slice(1) };
+  const heroRefAbs = join(e.filmDir, 'refs', 'hero-ref.png');
+  writePng(heroRefAbs, syntheticScene(42));
+  const filmDoc = readJson(film);
+  filmDoc.characters[0].refs = [{ file: 'refs/hero-ref.png', sha256: sha256File(heroRefAbs) }];
+  m.suites[likeness] = {
+    defect: 'character_drift',
+    items: m.suites.hands.items.slice(1).map((it) => ({ ...it, source: { ...it.source, character: 'hero' } })),
+  };
   writeFileSync(manifest, JSON.stringify(m));
-  writeFileSync(film, JSON.stringify({ ...readJson(film), canary_version: 1 }));
+  writeFileSync(film, JSON.stringify({ ...filmDoc, canary_version: 1 }));
   const clip = join(e.root, 'sample.mp4');
   if (skipIfCiMissingFfmpeg(t)) return;
   generateSmoothClip(clip, { frames: 24, audioFreqHz: null });

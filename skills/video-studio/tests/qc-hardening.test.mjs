@@ -115,13 +115,24 @@ test('P1-2 escape add：系列名带「../」时文件只写进 assets/exam/<安
 test('P1-2 中文系列名：escape add 进的考卷能出包，正式验片报告的 trust 用同一个考卷名', () => {
   const e = setupVisionEnv();
   try {
-    setFilm(e, { series: '星河 传说' });
+    const heroRefAbs = join(e.filmDir, 'refs', 'hero-ref.png');
+    writePng(heroRefAbs, syntheticHand(5, { bg: [99, 88, 77] }));
+    const heroSha = createHash('sha256').update(readFileSync(heroRefAbs)).digest('hex');
+    const filmOrig = readJson(join(e.filmDir, 'film.json'));
+    setFilm(e, {
+      series: '星河 传说',
+      characters: [{ ...filmOrig.characters[0], refs: [{ file: 'refs/hero-ref.png', sha256: heroSha }] }],
+    });
     const src = join(e.root, 'face.png');
     writePng(src, syntheticHand(5, { bg: [4, 5, 6] }));
     const add = runVs(['escape', 'add', '--film', e.filmDir, '--shot', 'S06', '--file', src, '--defect', 'likeness', '--words', '脸不像', '--json'], e.env);
     assert.equal(add.status, 0, text(add));
     const suite = JSON.parse(add.stdout).suite;
     assert.equal(suite, likenessSuiteName('星河 传说'));
+    const mPath = join(e.libDir, 'data', 'exam-manifest.json');
+    const mDoc = readJson(mPath);
+    mDoc.suites[suite].items[0].source.character = 'hero';
+    writeFileSync(mPath, JSON.stringify(mDoc, null, 2));
     const pack = runVs(['exam', 'pack', '--suite', 'likeness-星河 传说', '--film', e.filmDir, '--json'], e.env);
     assert.equal(pack.status, 0, text(pack));
     assert.equal(JSON.parse(pack.stdout).suite, suite);
