@@ -829,7 +829,7 @@ function videoInstructions(body, ref) {
   // 沿用对账工具的登记根目录，只认 film.json 明示的代号，不按文件夹名推断。
   const { discoverFilms } = requireFromHere('../../video-studio/scripts/vs-reconcile.mjs');
   const { expandHome } = requireFromHere('../../video-studio/scripts/lib/paths.mjs');
-  const roots = (process.env.VIDEO_STUDIO_FILMS_ROOT ?? '').split(',').map(s => s.trim()).filter(Boolean);
+  const roots = (process.env.VIDEO_STUDIO_FILMS_ROOT ?? '~/AI-Agent/Claude/projects').split(',').map(s => s.trim()).filter(Boolean);
   let matches;
   try {
     const dirs = new Set(discoverFilms(roots.map(root => expandHome(root))));
@@ -837,8 +837,12 @@ function videoInstructions(body, ref) {
   } catch {
     reject('无法读取片子登记，请主控核对片子根目录与 film.json');
   }
+  if (matches.length === 0) reject(`片子 ${code} 的登记匹配到 0 个目录，请主控核对片子代号或设置 VIDEO_STUDIO_FILMS_ROOT 指定片子根目录`);
   if (matches.length !== 1) reject(`片子 ${code} 的登记匹配到 ${matches.length} 个目录，请主控核对后再派发`);
-  return `${workflow}。制作和验收运行 vs.mjs 一律用 --film 指向片子工作目录 ${JSON.stringify(matches[0])}。私有仓工作树只提交本段镜号目录，共享账本和素材清单由主控串行汇入`;
+  return `${workflow}。制作和验收运行 vs.mjs 一律用 --film 指向片子工作目录 ${JSON.stringify(matches[0])}。私有仓工作树只提交本段镜号目录，共享账本和素材清单由主控串行汇入。
+
+输入来路与账本分工
+输入只用本段镜头契约、当前版本目录和本段自己的出图回执或本机渲染产物；不得把 review/ 下的审阅图、联系表或别段文件复制进 shots/，也不得对它们跑 import 或 egress check，要用旧图先报主控。账本只经 vs.mjs 写入：本段的本机渲染、下单和回执登记由本会话做；import、import-void 和升档登记只由主控做`;
 }
 
 export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDigest, failure, logicFailed = false, gh, itemRef, root, lead, leadDevice, config, repoDir, project, name, urgent = false, gateway, routeIndex, kind, userWords = null, early = false, cardsDir, repoFiles, machineHeadroom, collectHeadroom, now = nowIso() }) {
