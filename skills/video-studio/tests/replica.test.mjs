@@ -757,8 +757,9 @@ test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状�
     `校验文件为符号链接时应报错，实际：${JSON.stringify(symlinkSidecarRes.json.reasons)}`,
   );
 
-  // 异常输入（orders.jsonl 为目录）提前失败时，不得在 TMPDIR 残留空临时目录
-  const badOrdersFilm = join(dir, 'bad-orders-film');
+  // 异常输入（orders.jsonl 为目录）提前失败时，不得在可用 TMPDIR 残留空临时目录
+  // badOrdersFilm 放在 dir/films/ 下，使 dirname(badOrdersFilm)=dir/films 不包含 dir/isolated-tmp，确保 isolatedTmp 在禁止根之外
+  const badOrdersFilm = join(dir, 'films', 'bad-orders-film');
   mkdirSync(join(badOrdersFilm, 'orders.jsonl'), { recursive: true });
   copyFileSync(join(fx.filmDir, 'film.json'), join(badOrdersFilm, 'film.json'));
   const isolatedTmp = join(dir, 'isolated-tmp');
@@ -767,6 +768,7 @@ test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状�
     ['replica', 'run', '--film', badOrdersFilm, '--plan', safePlan, '--json'],
     { ...env, TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp },
   );
-  assert.notEqual(badOrdersRes.status, 0);
-  assert.deepEqual(readdirSync(isolatedTmp), [], '提前抛错不得残留空临时目录');
+  assert.equal(badOrdersRes.status, 1, `${badOrdersRes.stderr}\n${badOrdersRes.stdout}`);
+  assert.match(String(badOrdersRes.json?.message || badOrdersRes.stderr), /EISDIR/i, '应明确报出 orders.jsonl 目录读取错误');
+  assert.deepEqual(readdirSync(isolatedTmp), [], '提前抛错不得在可用 TMPDIR 残留空临时目录');
 });
