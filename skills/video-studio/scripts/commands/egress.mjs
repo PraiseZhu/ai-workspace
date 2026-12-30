@@ -24,7 +24,7 @@ export async function run(argv, ctx = {}) {
   }
   if (sub === 'allowlist-add') {
     const result = addEgressAllowlistRule({
-      filmDir: flags.film, pattern: flags.pattern, services: flags.services, reason: flags.reason,
+      filmDir: flags.film, env: ctx.env || process.env, pattern: flags.pattern, services: flags.services, reason: flags.reason,
       requiresGate: flags['requires-gate'], insertBefore: flags['insert-before'],
       request: flags.request, dryRun: flags['dry-run'],
     });

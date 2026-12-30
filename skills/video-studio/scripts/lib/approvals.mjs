@@ -799,6 +799,20 @@ function replayAdditions(dir, original, migration, production) {
   requireOpening(filmBytesHash(film) === migration.film_sha256);
 }
 
+function openingFilmHash(payload) {
+  return payload.production.film_sha256 ?? payload.opening_film_sha256 ??
+    payload.files.find(f => f.path === 'film.json')?.sha256;
+}
+
+// 旧版开拍卡可以继续按原签名验签，但缺少原件指纹时不能证明只改了外传规则。
+export function assertEgressBaseline(dir, options) {
+  const { active } = openingHistory(dir, options);
+  if (active && !openingFilmHash(active.payload)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'DRAFT_CHANGED',
+      '原开拍批准未绑定 film.json，无法核对增补范围，请先确认完整开拍材料');
+  }
+}
+
 function revisionBinding(dir, opening) {
   const { payload, approval_file } = opening;
   const prod = payload.production;
@@ -810,10 +824,8 @@ function revisionBinding(dir, opening) {
     sha256Json(lockedDraft(original)) === sha256Json({style:prod.style, characters:prod.characters, egress:prod.egress}));
   const photos = film.egress_allowlist.filter(r => r.pattern === 'refs/photos/**');
   requireOpening(photos.length === 1 && canonicalJson(photos[0].services) === '["mivo"]');
-  const base = prod.film_sha256 ?? payload.opening_film_sha256 ?? payload.files.find(f => f.path === 'film.json')?.sha256;
-  if (base) requireOpening(filmBytesHash(original) === base);
-  else requireOpening(film.video?.approved_model === payload.video_model &&
-    canonicalJson(film.video?.fallback_models ?? []) === canonicalJson(payload.fallback_models ?? []));
+  const base = openingFilmHash(payload);
+  requireOpening(base && filmBytesHash(original) === base);
   if (payload.scope_sha256) requireOpening(computeScope(dir, original).scope_sha256 === payload.scope_sha256);
   if (migration) {
     replayAdditions(dir, original, migration, prod);
@@ -1872,6 +1884,8 @@ export function verifyApprovalFile(
         const {active} = openingHistory(dir, {env, configPath, pubPath});
         requireOpening(active?.payload_sha256 === doc.payload_sha256);
         carried = verifyAddition(dir, active, {env, configPath, pubPath});
+      } else if (payload.opening_film_sha256) {
+        requireOpening(sha256File(join(dir, 'film.json')) === payload.opening_film_sha256);
       }
     }
     if (effectiveGate === 'egress' && payload.egress_revision) {
@@ -1881,9 +1895,14 @@ export function verifyApprovalFile(
         verifyAddition(dir, active, {env, configPath, pubPath}, payload);
       } else {
         requireOpening(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at) &&
+          openingFilmHash(active.payload) === sha256File(join(dir, 'film.json')) &&
           sha256Json(active.payload.production) === sha256Json(lockedDraft(film, readLegacyMigration(dir))) &&
           verifyFilesMatchDisk(dir, active.payload.files, active.payload.pack_dir).ok);
       }
+    }
+    if (effectiveGate === 'egress' && payload.egress_sha256 === undefined) {
+      const {active} = openingHistory(dir, {env, configPath, pubPath});
+      if (active) requireOpening(sha256Json(active.payload.production.egress) === sha256Json(egressRules(film)));
     }
     if (effectiveGate === 'egress' && payload.egress_sha256 !== undefined &&
         payload.egress_sha256 !== sha256Json(egressRules(readFilm(dir)))) {

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { sign as signFixture } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { cpSync, readFileSync, writeFileSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { FIXTURES_DIR, createTempEnv, writeSyntheticPng } from './fixtures/helpe
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { snapshot } from './fixtures/legacy-v8/harness.mjs';
-import { verifyGate, hasLegacyDualQc } from '../scripts/lib/approvals.mjs';
+import { verifyGate, hasLegacyDualQc, signingInput, serializeApprovalDoc } from '../scripts/lib/approvals.mjs';
 import { sha256File, sha256Json, computeScope, egressRules } from '../scripts/lib/film.mjs';
 import { loadQcPolicy } from '../scripts/lib/qc-policy.mjs';
 
@@ -62,7 +63,7 @@ function setup(t, legacy, authorized = true) {
   const add = (path, ...args) => ['egress','allowlist-add','--pattern',path,'--services','mj-web,mivo,mj-web',
     '--reason','单镜修订','--insert-before',film.egress_allowlist[0].pattern,...args];
   const addition = path => add(path,'--request','request.txt');
-  return {dir,file,options,ok,run,verify,request,sign,open,add,addition,marker,asset};
+  return {dir,file,options,ok,run,verify,request,sign,open,add,addition,marker,asset,signing};
 }
 
 for (const legacy of [true,false]) test(legacy ? 'SC1 迁入片连续增补与重签' : 'SC2 新片开拍后增补', t => {
@@ -163,4 +164,40 @@ test('SC3 退回、篡改、陈旧申请和删除本地批准均不能承接', t
   tamper(file(asset),path=>writeFileSync(path,'changed'));
   unlinkSync(file(signed.approval_file));
   for (const gate of ['egress','g0']) assert.throws(()=>verify(gate));
+});
+
+test('SC3 旧开拍卡无片子指纹时保留原验签，禁止外传增补洗白导演变更', t => {
+  const {file,dir,run,verify,signing,addition} = setup(t,false);
+  const opening = verify('g0');
+  const doc = read(file(opening.approval_file));
+  delete doc.payload.opening_film_sha256;
+  doc.payload_sha256 = sha256Json(doc.payload);
+  doc.signature.value = signFixture(null, signingInput(doc.payload), signing.privPem).toString('base64');
+  const original = serializeApprovalDoc(doc);
+  writeFileSync(file(opening.approval_file),original);
+  writeFileSync(join(signing.approvalsDir,opening.replica_file),original);
+  assert.equal(verify('g0').decision,'pass');
+  const before = snapshot(dir);
+  const result = run(...addition('one.png'));
+  const path = file('film.json');
+  const film = read(path);
+  assert.equal(result.status,3);
+  assert.deepEqual(snapshot(dir),before);
+  film.egress_allowlist.unshift({pattern:'one.png',services:['mj-web','mivo'],requires_gate:'egress'});
+  film.director_session = 'changed';
+  write(path,film);
+  const req = run('gate','request','--gate','egress','--file','one.png');
+  assert.match(req.stdout,/DRAFT_CHANGED/);
+});
+
+test('SC3 重签开拍卡后仍拒绝导演字段漂移', t => {
+  const {file,ok,verify,request,sign,open,addition} = setup(t,false);
+  ok(...addition('one.png'));
+  sign(request('egress','--file','one.png'));
+  open();
+  verify('g0');
+  verify('egress');
+  const path = file('film.json');
+  write(path,{...read(path),director_session:'changed'});
+  for (const gate of ['g0','egress']) assert.throws(()=>verify(gate),/FINGERPRINT_MISMATCH/);
 });

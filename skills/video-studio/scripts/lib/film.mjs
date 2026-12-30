@@ -21,7 +21,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
-import { hasProduction, verifyGate } from './approvals.mjs';
+import { assertEgressBaseline, hasProduction, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
 import { withStorageReservationSync } from './storage-preflight.mjs';
 
@@ -4699,7 +4699,7 @@ export function insertEgressRule(dir, film, rule, before) {
   return { ...film, egress_allowlist: [...list.slice(0, index), rule, ...list.slice(index)] };
 }
 
-export function addEgressAllowlistRule({ filmDir, pattern, services, requiresGate, insertBefore, request, reason, dryRun = false }) {
+export function addEgressAllowlistRule({ filmDir, pattern, services, requiresGate, insertBefore, request, reason, dryRun = false, env, configPath, pubPath }) {
   const dir = resolve(filmDir);
   const lock = join(dir, '.roll-ledger.lock');
   requireAddition(nonemptyText(reason) && nonemptyText(services) && lstatSync(dir, {throwIfNoEntry:false})?.isDirectory(),
@@ -4716,6 +4716,7 @@ export function addEgressAllowlistRule({ filmDir, pattern, services, requiresGat
   const original = readFileSync(filmPath, 'utf8');
   const film = JSON.parse(original);
   const updated = insertEgressRule(dir, film, rule, insertBefore);
+  if (!migrated) assertEgressBaseline(dir, { env, configPath, pubPath });
   const next = serializeFilm(updated);
   const fingerprints = (doc, raw) => ({
     film_sha256: sha256Buffer(Buffer.from(raw)), egress_sha256: sha256Json(egressRules(doc)),
