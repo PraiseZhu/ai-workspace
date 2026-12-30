@@ -2,6 +2,7 @@
 //
 // 输入是 vs-reconcile.mjs 采集的「片子快照」，输出是按 key 排序的到期动作列表。
 // 同一份快照 + 同一组选项（含 at）永远得到逐字节相同的输出。
+import { effectiveOrders } from './audit.mjs';
 import { createRequire } from 'node:module';
 import { foldNextSteps } from './next-step.mjs';
 
@@ -246,6 +247,7 @@ function isPaidStep(step) {
 
 // 把 orders.jsonl 的行整理成按单号的视图。
 export function indexOrders(lines) {
+  lines = effectiveOrders(lines);
   const orders = new Map();
   const collects = new Map();
   const fails = new Map();
@@ -618,7 +620,7 @@ function evaluateOwners(ctx, index, push) {
   const shotOf = new Map((film.shots || []).map((s) => [s.id, s.owner || '']));
   for (const [owner, shots] of [...owners.entries()].sort()) {
     let last = null;
-    for (const line of film.orders || []) {
+    for (const line of effectiveOrders(film.orders || [])) {
       const who = orderOwner(line) || shotOf.get(line.shot) || '';
       if (who !== owner) continue;
       const t = orderTime(line);
@@ -885,7 +887,7 @@ export function computeDue(snapshot, options = {}) {
 // 只看已登记会话。订单 owner 可能只是旧版自由文本，不能当宿主地址。
 export function filmWatch(film, device, build) {
   if (film.paused || film.status !== 'active') return [];
-  const lines = film.orders || [];
+  const lines = effectiveOrders(film.orders || []);
   const previews = new Map();
   for (const line of lines) {
     if (line.type === 'preview') previews.set(line.segment, line);

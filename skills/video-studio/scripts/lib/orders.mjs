@@ -15,6 +15,7 @@ import {
   loadSpliceLineage,
   normalizeSpliceRecord,
   readOrders,
+  readOrderHistory,
   traceLineage,
 } from './audit.mjs';
 import { verifyGate, hasProduction, assertScopeCovered, SUPPORTED_APPROVAL_VIDEO_MODELS } from './approvals.mjs';
@@ -23,6 +24,7 @@ import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mj
 import {
   canonicalJson, checkEgress, requireMjEgress, checkFilmCopies, checkOrderMapping, requireMapping,
   parseAspectRatio,
+  STATIC_STEPS, REMOVED_STEPS,
   readFilm,
   readPauses, recordPause,
   readImageDimensions,
@@ -42,21 +44,13 @@ import {
 
 export { VALID_LINEAGE_SOURCES, appendOrderRecord, readOrders };
 
-const STATIC_STEPS = Object.freeze([
-  'gen',
-  'keyframe',
-  'polish',
-  'polish_sunburst',
-  'upscale',
-  'upscale_4k',
-]);
 export const BASE_VALID_STEPS = Object.freeze([
   ...STATIC_STEPS,
   'video',
   'render',
 ]);
 
-export const REMOVED_STEPS = Object.freeze(['tts', 'asr']);
+export { REMOVED_STEPS };
 
 export const SUPPORTED_VIDEO_MODELS = SUPPORTED_APPROVAL_VIDEO_MODELS;
 
@@ -669,7 +663,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   };
 }
 
-function withOrderLock(dir, fn) {
+export function withOrderLock(dir, fn) {
   const lock = join(dir, '.video-order-lock');
   const host = createHash('sha256').update(hostname()).digest('hex').slice(0, 16);
   const unknown = '无法确认订单锁的持有者，请稍后重试。若仍被锁定，请核对所有下单进程和在途订单后人工解除锁';
@@ -3692,7 +3686,7 @@ export function replayFilmReceipts(sourceDir, targetDir) {
       const stat = lstatSync(join(dir,'orders.jsonl'));
       requireMapping(stat.isFile() && stat.nlink === 1);
     }
-    const from = readOrders(source), to = readOrders(target);
+    const from = readOrderHistory(source), to = readOrderHistory(target);
     checkFilmCopies([{directory:source,orders:from}, {directory:target,orders:to}]);
     const delta = from.slice(to.length);
     const known = new Set(to.filter(r => ['order','remote-order'].includes(r.type)).map(r => r.order_id));

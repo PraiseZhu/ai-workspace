@@ -8,7 +8,8 @@ import {
   statSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { sha256File, toPosixRel } from './film.mjs';
+import { imageReceiptSteps, sha256File, toPosixRel } from './film.mjs';
+import { VALID_GATES, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
 // trim：视频单交回的片段按契约帧数裁出的派生片段（order trim），记在原视频单下，input_sha 指向原片段。
@@ -1322,7 +1323,101 @@ export function ordersFilePath(filmDir) {
   return join(resolve(filmDir), 'orders.jsonl');
 }
 
+// 行号供人工复核，序号用于已经跳过空行的对账快照。两者都从 1 开始。
+function voidedImports(rows) {
+  const voids = new Map();
+  for (const [i, row] of rows.entries()) {
+    if (row?.type !== 'import_void') continue;
+    const index = (row.import_index ?? row.import_line) - 1;
+    const target = rows[index];
+    if (index >= i || target?.type !== 'import' || target.shot !== row.shot) continue;
+    if (target.files?.some(f => f.path === row.path && f.sha256 === row.sha256)) voids.set(index, row);
+  }
+  return voids;
+}
+
+export function effectiveOrders(rows) {
+  const voids = voidedImports(rows);
+  return rows.filter((r, i) => r?.type !== 'import_void' && !voids.has(i));
+}
+
 export function readOrders(filmDir) {
+  return effectiveOrders(readOrderHistory(filmDir));
+}
+
+export function voidImport(filmDir, { shot, sha256, reason }) {
+  const sha = String(sha256 ?? '').trim().toLowerCase();
+  if (!shot?.trim() || !SHA256_RE.test(sha) || !reason?.trim()) {
+    throw new VsError(EXIT_CODES.ERROR, 'BAD_IMPORT_VOID', '需要镜头号、64 位 sha256 和作废原因');
+  }
+  const lines = [];
+  const rows = readOrderHistory(filmDir, lines);
+  const voids = voidedImports(rows);
+  let prior;
+  for (const [i, row] of rows.entries()) {
+    if (row?.type !== 'import' || row.shot !== shot.trim()) continue;
+    const file = row.files?.find(f => f.sha256 === sha);
+    if (!file) continue;
+    if (voids.has(i)) {
+      prior = voids.get(i);
+      continue;
+    }
+    const record = {
+      type: 'import_void', import_line: lines[i], import_index: i + 1,
+      shot: row.shot, path: file.path, sha256: sha,
+      reason: reason.trim(), voided_at: new Date().toISOString(),
+    };
+    const path = ordersFilePath(filmDir);
+    const separator = readFileSync(path, 'utf8').endsWith('\n') ? '' : '\n';
+    appendFileSync(path, separator + JSON.stringify(record) + '\n', 'utf8');
+    return { ok: true, already_voided: false, record };
+  }
+  if (prior) return { ok: true, already_voided: true, record: prior };
+  throw new VsError(EXIT_CODES.RULE_REJECTED, 'IMPORT_NOT_FOUND', '该镜头没有此文件的 import 记录');
+}
+
+function findReviewCopy(root, size, digest) {
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) {
+      const found = findReviewCopy(path, size, digest);
+      if (found) return found;
+    } else if (entry.isFile() && statSync(path).size === size && sha256File(path) === digest()) {
+      return path;
+    }
+  }
+}
+
+export function checkReviewCopy(dir, path, options = {}, sha) {
+  const abs = resolve(dir, path);
+  const stat = statSync(abs, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return;
+  const match = findReviewCopy(join(dir, 'review'), stat.size, () => sha ??= sha256File(abs));
+  if (!match) return;
+  const imageSteps = imageReceiptSteps(dir);
+  const receipt = readOrders(dir).some(row => {
+    if (!row || row.source !== row.type || !Array.isArray(row.files)) return false;
+    const image = row.type === 'collect' && row.order_id && imageSteps.has(row.step);
+    return (image || row.type === 'render') && row.files.some(f => f?.sha256 === sha);
+  });
+  if (receipt) return;
+  if (!/^review\//i.test(path)) {
+    for (const gate of VALID_GATES) {
+      try {
+        const { payload } = verifyGate(dir, gate, options);
+        if (payload.files?.some(f => f.path === path && f.sha256 === sha)) return;
+      } catch (error) {
+        if (!(error instanceof VsError)) throw error;
+        // 缺少批准或验签失败均不构成例外。
+      }
+    }
+  }
+  throw new VsError(EXIT_CODES.RULE_REJECTED, 'REVIEW_COPY_FORBIDDEN',
+    '素材与审阅文件内容相同：' + toPosixRel(dir, match));
+}
+
+export function readOrderHistory(filmDir, linesOut) {
   const filePath = ordersFilePath(filmDir);
   if (!existsSync(filePath)) return [];
   const raw = readFileSync(filePath, 'utf8');
@@ -1333,6 +1428,7 @@ export function readOrders(filmDir) {
     if (!trimmed) continue;
     try {
       records.push(JSON.parse(trimmed));
+      linesOut?.push(i + 1);
     } catch (error) {
       throw new VsError(
         EXIT_CODES.CHECK_FAILED,
@@ -1938,6 +2034,7 @@ export function importAsset(
 
   const fileSha = sha256File(absFile);
   const relPath = toPosixRel(dir, absFile);
+  checkReviewCopy(dir, relPath, {}, fileSha);
   const record = {
     type: 'import',
     source: 'import',

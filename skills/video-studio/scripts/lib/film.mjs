@@ -22,6 +22,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 // 循环引用安全：approvals.mjs 也引用本文件，但两边都只在函数里用对方的导出，模块顶层不调用。
+import { readOrders, checkReviewCopy } from './audit.mjs';
 import { assertEgressBaseline, hasProduction, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, SKILL_ROOT, VsError, checkedFile, newFilmPath, resolveSeriesBiblePath } from './paths.mjs';
 import { withStorageReservationSync } from './storage-preflight.mjs';
@@ -83,6 +84,29 @@ export function readJsonFile(filePath, label = 'JSON 文件') {
 export function writeJsonFile(filePath, data) {
   mkdirSync(dirname(filePath), { recursive: true });
   writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+export const STATIC_STEPS = Object.freeze([
+  'gen',
+  'keyframe',
+  'polish',
+  'polish_sunburst',
+  'upscale',
+  'upscale_4k',
+]);
+export const REMOVED_STEPS = Object.freeze(['tts', 'asr']);
+
+// 自定义后期沿用下单时的片级配置，视频、渲染与已移除步骤不能充当出图回执。
+export function imageReceiptSteps(filmDir) {
+  const steps = new Set(STATIC_STEPS);
+  if (!existsSync(join(filmDir, 'film.json'))) return steps;
+  const chain = readFilm(filmDir).required_chain;
+  if (!Array.isArray(chain)) return steps;
+  for (const step of chain) {
+    if (typeof step !== 'string' || !step.trim() || REMOVED_STEPS.includes(step)) continue;
+    if (!['video', 'render', 'render_preview'].includes(step)) steps.add(step);
+  }
+  return steps;
 }
 
 export function readFilm(filmDir) {
@@ -4958,6 +4982,8 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     );
   }
 
+  checkReviewCopy(filmDir, normAsset, { env, configPath, pubPath });
+
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
     const rules = film.egress_allowlist?.filter(rule => rule?.pattern === 'refs/photos/**');
@@ -5032,13 +5058,6 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   };
 }
 
-function readOrdersRaw(filmDir) {
-  const p = join(resolve(filmDir), 'orders.jsonl');
-  if (!existsSync(p)) return [];
-  const lines = readFileSync(p, 'utf8').split(/\r?\n/).filter((l) => l.trim());
-  return lines.map((line) => JSON.parse(line));
-}
-
 function listShotQcReports(filmDir, shotId) {
   const shotQcDir = join(resolve(filmDir), 'qc', shotId);
   if (!existsSync(shotQcDir)) return [];
@@ -5064,7 +5083,7 @@ export function computeStatus(filmDir) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   const shots = readShots(dir);
-  const orders = readOrdersRaw(dir);
+  const orders = readOrders(dir);
 
   const collectedIds = new Set(
     orders.filter((o) => o.type === 'collect' || o.source === 'collect').map((o) => o.order_id),
