@@ -48,7 +48,7 @@ function validWaiting({ what, until, evidence }, at) {
 }
 
 /** 事件的第一行人话。派发、撤回、归档沿用 batch.mjs 旧正则认的文案，公开仓用「本地会话 #<序号>」避免暴露会话编号。 */
-export function toHeadline({ type, ref, pr, head, session, title, note, resolves, at, doneHead = null }) {
+export function toHeadline({ type, ref, pr, head, session, title, note, resolves, resolvedType, at, doneHead = null }) {
   const day = dateOf(at);
   const parsed = parseChildSessionRef(session);
   const slot = parsed?.slot ?? null;
@@ -76,6 +76,7 @@ export function toHeadline({ type, ref, pr, head, session, title, note, resolves
   if (type === 'prereview') return `批准执行预审 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'merge_requested') return `批准执行已交合并请求 ${ref} PR #${pr}（head ${head}）`;
   if (type === 'waiting') return `批准执行登记等待 ${ref}`;
+  if (type === 'ask_lead' && resolvedType === 'blocked') return `批准执行卡住已答 ${ref}`;
   if (type === 'ask_lead') return `批准执行${resolves ? '请示已答' : '请示'} ${ref}`;
   return `批准执行卡住 ${ref}`;
 }
@@ -216,7 +217,7 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
     if (!SHA_RE.test(downstream ?? '') || !target.body?.split(/\r?\n/).some(line => line.trim() === '任务 issue：' + ref)) reject('无法绑定下游提交');
   }
   if (type === 'ask_lead' && !text) reject('ask_lead 事件要用 --note 写问题或结论');
-  if (resolves !== null && (type !== 'ask_lead' || !/^[a-f0-9]{16}$/.test(resolves))) reject('--resolves 必须是 ask_lead 的事件 id');
+  if (resolves !== null && (type !== 'ask_lead' || !/^[a-f0-9]{16}$/.test(resolves))) reject('--resolves 仅用于 ask_lead，须提供请示或卡住的事件 id');
   if (text && text.includes('-->')) reject('--note 里不能有「-->」');
   if (route !== null) {
     if (type !== 'dispatch' || !route || typeof route !== 'object' || Array.isArray(route)
@@ -258,7 +259,12 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
     ? events.findLast(e => sameRef(e.ref, ref) && e.type === 'upstream_review' && e.head === head) : null;
   // 签收和重试沿用复判记录里的仓名写法，换大小写重放得到同一 id，读端也按同一 ref 归档。
   if (decision) ref = decision.ref;
-  const id = toEventId({ type, ref, head, ...waiting, session: wireSession, note: text, resolves, doneHead, pr });
+  let id = toEventId({ type, ref, head, ...waiting, session: wireSession, note: text, resolves, doneHead, pr });
+  if (type === 'blocked') {
+    // 同一说明在答复后才算新一轮。重试沿用当前轮的编号，不重置提醒时间。
+    const answered = new Set(events.filter(e => e.ref === ref && e.type === 'ask_lead' && e.resolves).map(e => e.resolves));
+    while (answered.delete(id)) id = sha256('blocked:after:' + id).slice(0, 16);
+  }
   let completion;
   if (type === 'upstream_retry' || type === 'upstream_ack') {
     const delivery = reviewDelivery(events, decision);
@@ -291,8 +297,12 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
     }
     if (type === 'upstream_retry' && delivery.received && delivery.id === text) reject('执行会话已收到复判');
   }
-  if (resolves && !events.some((event) => event.type === 'ask_lead' && event.ref === ref && event.id === resolves && !event.resolves)) {
-    reject(`${ref} 没有可答复的请示 ${resolves}`);
+  const target = resolves && events.find(e => e.ref === ref && e.id === resolves && !e.resolves);
+  if (resolves && !['ask_lead', 'blocked'].includes(target?.type)) {
+    reject(`${ref} 没有可答复的请示或卡住 ${resolves}`);
+  }
+  if (target?.type === 'blocked' && events.some(e => e.ref === ref && e.type === 'ask_lead' && e.resolves === resolves)) {
+    reject(`${ref} 卡住 ${resolves} 已答复`);
   }
   // 派发可以在撤回后对同一会话重发（极少见），其余类型同 id 一律视为重复。
   const dup = events.find((e) => e.id === id);
@@ -304,7 +314,7 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
     console.warn('--blocker 仅支持 tech 或 need-user，本次按未注明记录');
   }
   const payload = { type, ...waiting, ...(classified ? { blocker } : {}), ref, pr, head, ...(drafts ? { drafts } : {}), ...completion, ...(downstream ? {downstream} : {}), session: wireSession, at: now, id, ...(text ? { note: text } : {}), ...(route ? { route } : {}), ...(resolves ? { resolves } : {}) };
-  const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, at: now, doneHead });
+  const headline = toHeadline({ type, ref, pr, head, session: wireSession, title, note: text, resolves, resolvedType: target?.type, at: now, doneHead });
   const middle = text && !['withdraw'].includes(type) ? `\n\n${text}` : '';
   const body = `${headline}${middle}\n\n<!-- approve-exec:event v1 ${JSON.stringify(payload)} -->`;
   if (publicRepo && ['waiting', 'dispatch', 'archived', 'withdraw', 'self_check', 'upstream_review', 'upstream_ack', 'upstream_retry'].includes(type)) {

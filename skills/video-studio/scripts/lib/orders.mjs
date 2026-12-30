@@ -28,6 +28,7 @@ import {
   canonicalJson, checkEgress, requireMjEgress, checkFilmCopies, checkOrderMapping, requireMapping,
   parseAspectRatio,
   STATIC_STEPS, REMOVED_STEPS, imageReceiptSteps,
+  LEGACY_MIGRATION_MARKER,
   readFilm,
   readPauses, recordPause,
   readImageDimensions,
@@ -2385,6 +2386,40 @@ export function loadSingleDraftDeriveContext(dir, rows, ctx = {}) {
   return { baseLineageIndex, spliceLineage };
 }
 
+// 只排除能按迁入快照完整复核的旧合成。校验失败时保留候选，沿用新稿的拒绝原因。
+function isSupersededLegacyDerive(dir, rows, shot, segment, node, ctx) {
+  if (node.shot !== shot || !existsSync(join(dir, LEGACY_MIGRATION_MARKER))) return false;
+  // 与 assemble 的无派生分支选择同一笔草稿和同一份文件。
+  const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
+  if (!draft?.order_id || draft.segment !== segment || (draft.step && draft.step !== 'video')) return false;
+  const map = rows.findLast(r => r.type === 'legacy_map' && r.entries?.some(e =>
+    e.shot === shot && e.kind === 'draft' && String(e.prod_segment) === String(segment) &&
+    ctx.spliceLineage.nodes.get(e.cut_sha256) === node));
+  if (!map || rows.indexOf(draft) <= rows.indexOf(map)) return false;
+  const entries = map.entries.filter(e => e.shot === shot);
+  if (entries.length !== 1) return false;
+  const [entry] = entries;
+  if (entry.order_id === draft.order_id || entry.source_sha256 !== node.input_sha) return false;
+
+  const receipt = rows.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim' && r.order_id === draft.order_id)
+    ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
+  const file = receipt?.files?.[0];
+  if (!file || rows.indexOf(receipt) <= rows.indexOf(draft) || (receipt.shot && receipt.shot !== shot)) return false;
+  try {
+    if (sha256File(checkedFile(dir, file.path)) !== file.sha256) return false;
+    const original = legacyDraft(rows, entry.platform_draft_id, shot, null);
+    if (original.order_id !== entry.order_id || rows.indexOf(original) >= rows.indexOf(map)) return false;
+    const source = checkedFile(dir, entry.source_draft);
+    const cut = checkedFile(dir, entry.cut_file);
+    if (sha256File(source) !== entry.source_sha256 || sha256File(cut) !== entry.cut_sha256) return false;
+    const lineage = resolveDeriveProvenance(dir, rows, cut, { shot, ...ctx });
+    return lineage?.order_id === entry.order_id && lineage.derive_record === node.derive_record &&
+      sameRealPath(dir, lineage.source_file, realpathSync(source));
+  } catch {
+    return false;
+  }
+}
+
 // 读取并校验新制镜在 edit/ 下的单稿派生记录，复用 loadSpliceLineage 与 verifySingleDraftDeriveCut 规则。
 // 返回：{ found: false } | { found: true, ok: false, record, message } | { found: true, ok: true, ... }
 export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
@@ -2456,7 +2491,7 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
     if (recPath) nodeByRecordLower.set(recPath.toLowerCase(), node);
   }
 
-  const matchingNodes = [];
+  const allNodes = [];
   const seenNodeRecords = new Set();
   for (const cand of candidates) {
     const node = nodeByRecordLower.get(cand.relLower);
@@ -2477,7 +2512,7 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
       };
     }
     seenNodeRecords.add(cand.relLower);
-    matchingNodes.push(node);
+    allNodes.push(node);
   }
 
   for (const node of spliceLineage.nodes.values()) {
@@ -2485,11 +2520,13 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
       const recLower = String(node.derive_record || '').toLowerCase();
       if (!seenNodeRecords.has(recLower)) {
         seenNodeRecords.add(recLower);
-        matchingNodes.push(node);
+        allNodes.push(node);
       }
     }
   }
 
+  const matchingNodes = allNodes.filter(node =>
+    !isSupersededLegacyDerive(resolvedDir, rows, shot, segment, node, { baseLineageIndex, spliceLineage }));
   if (matchingNodes.length === 0) return { found: false };
   if (matchingNodes.length > 1) {
     const recs = matchingNodes.map((n) => n.derive_record).join('、');

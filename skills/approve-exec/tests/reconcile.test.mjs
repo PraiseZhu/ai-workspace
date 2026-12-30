@@ -4356,3 +4356,27 @@ test('#879 闭单等待跨越七天搜索窗口，复查失败要重试，成功
   assert.deepEqual(run(lead, T('11:45')).runs, []);
   assert.ok(!calls.includes(lookup));
 });
+
+test('#997 答复后不再叫醒，新的卡住独立计满 30 分钟', () => {
+  const gh = ghFrom(parentFixture());
+  const itemRef = ref(11);
+  const send = (type, at, fields) => emit({ gh, itemRef, type, now: T(at), ...fields });
+  const wakes = at => {
+    const events = list({ gh, itemRef }).events;
+    return reconcile(facts([child({ events })], { at: T(at) })).due.filter(d => d.action === 'wake_lead');
+  };
+  send('dispatch', '00:00', { session: 's11' });
+  const first = send('blocked', '01:00', { note: '测试超时' });
+  assert.equal(wakes('01:40').length, 1);
+  send('ask_lead', '01:05', { resolves: first.id, note: '跑对照测试' });
+  assert.deepEqual(wakes('01:40'), []);
+  const next = send('blocked', '01:50', { note: '测试超时' });
+  assert.notEqual(next.id, first.id);
+  const retry = send('blocked', '01:51', { note: '测试超时' });
+  assert.equal(retry.id, next.id);
+  assert.equal(retry.duplicate, true);
+  assert.deepEqual(wakes('02:19'), []);
+  assert.equal(wakes('02:20').length, 1);
+  send('ask_lead', '01:50', { resolves: next.id, note: '改用备用样本' });
+  assert.deepEqual(wakes('02:30'), []);
+});

@@ -580,3 +580,31 @@ test('#879 等待必须有事由、凭据和未来七天内的带时区时间，
   assert.deepEqual(read().map(({ what, until, evidence }) => ({ what, until, evidence })),
     [ARGS.waiting, { ...ARGS.waiting, until: '2026-11-16T10:00Z' }]);
 });
+
+test('#997 只答复同单未答的卡住，重复、跨单和未知 id 不写评论', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'reply-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'issue.json');
+  writeFileSync(fixture, JSON.stringify(eventFixture()));
+  const script = fileURLToPath(new URL('../scripts/event.mjs', import.meta.url));
+  const run = (item, type, note, ...args) => spawnSync(process.execPath,
+    [script, 'emit', '--gh-fixture', fixture, '--item', item, '--type', type, '--note', note, ...args], { encoding: 'utf8' });
+  function posted(result) {
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).id;
+  }
+  const id = posted(run(A, 'blocked', '测试超时', '--blocker', 'tech'));
+  const other = posted(run(REPO + '#12', 'blocked', '等待结论'));
+  const reply = (target, note = '跑对照测试') => run(A, 'ask_lead', note, '--resolves', target);
+  posted(reply(id));
+  const before = readFileSync(fixture, 'utf8');
+  const comments = JSON.parse(before)[commentsKey(11)];
+  assert.match(comments.at(-1).body.split('\n')[0], /卡住已答/);
+  for (const result of [reply(id), reply(id, '另一结论'), reply(other), reply('0'.repeat(16))]) {
+    assert.ok(result.status > 0, result.stderr);
+    assert.equal(readFileSync(fixture, 'utf8'), before);
+  }
+  const question = posted(run(A, 'ask_lead', '选哪组？'));
+  posted(reply(question));
+  assert.match(JSON.parse(readFileSync(fixture, 'utf8'))[commentsKey(11)].at(-1).body, /^批准执行请示已答/);
+});
