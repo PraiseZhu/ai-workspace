@@ -14,6 +14,7 @@ import { assertRealEnv, parseIssueRef, sectionText, splitSections, toScList, toS
 const valid = value => typeof value === 'string' && !!value.trim();
 const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
 const list = value => Array.isArray(value) ? value : [];
+const record = x => x && typeof x === 'object' && !Array.isArray(x);
 const held = issue => list(issue?.labels).some(label => String(label?.name ?? label).toLowerCase() === 'hold');
 const scope = row => Object.entries(row.files ?? {}).map(([path,why]) => '- `'+path+'`：'+why).join('\n');
 // 与派单共用范围展开规则，包含测试通配符授予的夹具写入权限。
@@ -25,7 +26,42 @@ const normText = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const stripInline = s => normText(s).replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1');
 const HARD_CONSTRAINT_RE = /为零|为\s*0\b|零次|0\s*次|不得|不能|禁止|严禁|绝不|不可|不应|不许|拒绝|拦截|阻止|停止|必须|须|零|无外送|不外送|不发送|不再发送|不写入|不覆盖|不改|不触发|不再触发|阻断/;
 const SOFT_PROMPT_RE = /仅提示|只提示|仅提醒|只提醒|提示操作者|提示用户|提醒操作者|提醒用户|提示|提醒|告知|警告|建议|通知|记录日志/;
+const OVERRIDE_RE = /不再要求|不要求|不再适用|不适用|不再执行|不再约束|不再有效|已取消|已移除|已作废|取消|作废|失效|不生效|不成立|无需|不必|豁免|放宽|可跳过|可忽略|除外|暂缓执行|降级为|改为|改成|替换为|仅提示|只提示|仅提醒|只提醒/;
+const STRONG_PROHIBIT_RE = /(?:不得|不能|禁止|严禁|绝不|不可|不应|不许|勿|排除|暂不|不自动|不包含|不含|不涉及|不纳入|不做)/;
+const DIRECT_NEG_RE = /(?:不|不再|未|无需|不必|暂不|不自动|免于)\s*$/;
+const LAYER_WORD_RE = /^(?:static|unit|contract|browser-fixture|github-live|cindy-mac|cindy-windows|cindy-linux|paid)$/i;
+const PATH_LIKE_RE = /^[A-Za-z0-9_.@*-]+(?:\/[A-Za-z0-9_.@*[\]-]+)+$|^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}$/;
 const STOP_CHARS = new Set([...'的了和与或及在对将把被给按从到以用为是有无不非未得能可应须必要需请只仅都均仍再也后前时中内改做']);
+
+function hasPrivateMarker(value, markers) {
+  if (!markers.length || value === null || value === undefined) return false;
+  if (typeof value === 'string') return markers.some(m => value.includes(m));
+  if (Array.isArray(value)) return value.some(item => hasPrivateMarker(item, markers));
+  if (record(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      if (hasPrivateMarker(k, markers) || hasPrivateMarker(v, markers)) return true;
+    }
+  }
+  return false;
+}
+
+function redactString(text, markers) {
+  let out = String(text ?? '');
+  for (const marker of markers) out = out.replaceAll(marker, '[已脱敏]');
+  return out;
+}
+
+function redactDeep(value, markers) {
+  if (!markers.length) return value;
+  if (typeof value === 'string') return redactString(value, markers);
+  if (Array.isArray(value)) return value.map(item => redactDeep(item, markers));
+  if (record(value)) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = redactDeep(v, markers);
+    return out;
+  }
+  return value;
+}
 
 function contentTokens(text) {
   const cleaned = stripInline(text)
@@ -42,18 +78,100 @@ function contentTokens(text) {
   return tokens;
 }
 
-function classifyTextMatch(expected, actual, kind) {
+function extractScopePaths(text) {
+  const paths = new Set();
+  try {
+    for (const p of toScope(text, 'scope')) paths.add(p.replace(/^\.\//, ''));
+  } catch {
+    for (const m of String(text ?? '').matchAll(/`([^`]+)`/g)) {
+      const p = m[1].trim().replace(/^\.\//, '');
+      if (p) paths.add(p);
+    }
+  }
+  return paths;
+}
+
+function parseScParts(scText) {
+  const raw = normText(scText).replace(/^SC\d+\s+/, '');
+  const m = /[。.;；]?\s*验证[：:]\s*([A-Za-z][A-Za-z0-9-]*)/.exec(raw);
+  if (!m) return { body: raw.trim(), layer: null, rest: '' };
+  return {
+    body: raw.slice(0, m.index).trim(),
+    layer: m[1].toLowerCase(),
+    rest: raw.slice(m.index + m[0].length).trim(),
+  };
+}
+
+function scAssertionBody(scText) {
+  return parseScParts(scText).body;
+}
+
+function expectedEvidenceLayer(exp) {
+  const explicit = /验证[：:]\s*([A-Za-z][A-Za-z0-9-]*)/.exec(exp);
+  if (explicit) return explicit[1].toLowerCase();
+  if (LAYER_WORD_RE.test(exp)) return exp.toLowerCase();
+  return null;
+}
+
+function classifyTextMatch(expected, actual, kind, sectionName) {
   const exp = normText(expected);
   const act = normText(actual);
   if (!act || act === '无') {
     return { status: 'missing', reason: '承接段落为空' };
   }
-  if (act.includes(exp) || stripInline(act).includes(stripInline(exp))) {
+  if (kind === 'scope' && PATH_LIKE_RE.test(exp)) {
+    const targetPath = exp.replace(/^\.\//, '');
+    const declaredPaths = extractScopePaths(actual);
+    if (declaredPaths.has(targetPath)) {
+      return { status: 'matched', reason: '精确路径命中' };
+    }
+    return { status: 'missing', reason: `范围未包含精确路径 ${targetPath}` };
+  }
+  let expText = exp;
+  let targetText = act;
+  if (sectionName === 'sc') {
+    const expParts = parseScParts(exp);
+    const actParts = parseScParts(act);
+    if (kind === 'evidence') {
+      const expLayer = expectedEvidenceLayer(exp);
+      if (expLayer) {
+        if (actParts.layer !== expLayer) {
+          return { status: 'missing', reason: `证据层级不符（预期 ${expLayer}，实际 ${actParts.layer ?? '缺失'}）` };
+        }
+        if (!expParts.body || LAYER_WORD_RE.test(exp)) {
+          return { status: 'matched', reason: '验证层精确命中' };
+        }
+        expText = expParts.body;
+        targetText = actParts.body;
+      }
+    } else {
+      if (expParts.layer && actParts.layer !== expParts.layer) {
+        return { status: 'weakened', reason: `验收层级变更（预期 ${expParts.layer}，实际 ${actParts.layer ?? '缺失'}）` };
+      }
+      expText = expParts.body || exp;
+      targetText = actParts.body;
+    }
+  }
+  if (!targetText) {
+    return { status: 'missing', reason: '验收正文为空' };
+  }
+  const exactHit = targetText.includes(expText) || stripInline(targetText).includes(stripInline(expText));
+  const hasHard = HARD_CONSTRAINT_RE.test(expText);
+  const actHasHard = HARD_CONSTRAINT_RE.test(targetText);
+  const actHasSoft = SOFT_PROMPT_RE.test(targetText);
+  const hasOverride = OVERRIDE_RE.test(targetText) && !OVERRIDE_RE.test(expText);
+  if (exactHit && !hasOverride) {
     return { status: 'matched', reason: '原文命中' };
   }
-  const hasHard = HARD_CONSTRAINT_RE.test(exp);
-  const actHasHard = HARD_CONSTRAINT_RE.test(act);
-  const actHasSoft = SOFT_PROMPT_RE.test(act);
+  if (hasOverride) {
+    if (hasHard && actHasSoft) {
+      return { status: 'weakened', reason: '原硬约束/禁项被覆盖或弱化为仅提示，不能自动通过' };
+    }
+    if (kind === 'prohibition' || kind === 'stop' || hasHard) {
+      return { status: 'weakened', reason: '禁项/硬约束被附加否定或改写，须恢复或由原件持有人核定' };
+    }
+    return { status: 'needs_review', reason: '正文包含变更/豁免措辞，须原件持有人复核语义是否等价' };
+  }
   if (hasHard && !actHasHard && actHasSoft) {
     return { status: 'weakened', reason: '原硬约束/禁项弱化为仅提示，不能自动通过' };
   }
@@ -63,8 +181,8 @@ function classifyTextMatch(expected, actual, kind) {
   if (kind === 'scope' || kind === 'evidence') {
     return { status: 'missing', reason: kind === 'scope' ? '范围未包含原件约定路径/对象' : '证据层级或验证要求未命中' };
   }
-  const expTokens = contentTokens(exp);
-  const actTokens = contentTokens(act);
+  const expTokens = contentTokens(expText);
+  const actTokens = contentTokens(targetText);
   let overlap = 0;
   for (const tok of expTokens) {
     if (actTokens.has(tok)) overlap += 1;
@@ -77,10 +195,11 @@ function classifyTextMatch(expected, actual, kind) {
 }
 
 function originParentLinks(origin, taskId, scNum) {
-  if (!origin || !Array.isArray(origin.items)) return null;
+  if (!record(origin) || !Array.isArray(origin.items)) return null;
   const matchedItems = origin.items.filter(item =>
-    ENGINEERING_KINDS.includes(item?.kind)
-    && list(item.targets).some(t => t?.task === taskId && t?.section === 'sc' && t?.sc === scNum)
+    record(item)
+    && ENGINEERING_KINDS.includes(item.kind)
+    && list(item.targets).some(t => record(t) && t.task === taskId && t.section === 'sc' && t.sc === scNum)
   );
   if (!matchedItems.length) return null;
   const parentScs = new Set();
@@ -90,7 +209,7 @@ function originParentLinks(origin, taskId, scNum) {
   for (const item of matchedItems) {
     ids.push(item.id);
     for (const target of list(item.targets)) {
-      if (target?.section !== 'sc') continue;
+      if (!record(target) || target.section !== 'sc') continue;
       if (target.task === 'root' && Number.isInteger(target.sc)) parentScs.add(target.sc);
       else if (typeof target.task === 'string' && target.task) {
         sharedTasks.add(target.task);
@@ -109,14 +228,14 @@ function originParentLinks(origin, taskId, scNum) {
 }
 
 function parentOnlyItems(origin) {
-  if (!origin || !Array.isArray(origin.items)) return [];
+  if (!record(origin) || !Array.isArray(origin.items)) return [];
   const entries = [];
   for (const item of origin.items) {
-    if (!ENGINEERING_KINDS.includes(item?.kind)) continue;
-    const targets = list(item.targets);
+    if (!record(item) || !ENGINEERING_KINDS.includes(item.kind)) continue;
+    const targets = list(item.targets).filter(record);
     if (!targets.length) continue;
-    const scTargets = targets.filter(t => t?.task === 'root' && t?.section === 'sc' && Number.isInteger(t.sc));
-    if (scTargets.length && targets.every(t => t?.task === 'root')) {
+    const scTargets = targets.filter(t => t.task === 'root' && t.section === 'sc' && Number.isInteger(t.sc));
+    if (scTargets.length && targets.every(t => t.task === 'root')) {
       entries.push({ id: item.id, scs: [...new Set(scTargets.map(t => t.sc))].sort((a, b) => a - b) });
     }
   }
@@ -168,12 +287,13 @@ function delivery(t, tasks, refs, overall, origin) {
     const item = use ? use.name+' 的输出 '+use.output : t.goal+' 的合入版';
     return other.id+'（'+other.repo+'）接收 '+item;
   });
+  const hasOrigin = origin !== undefined;
   const mapping = t.sc.map((sc,i)=>{
     const scNum = i + 1;
     let total = '';
-    const linked = tasks.length > 1 ? originParentLinks(origin, t.id, scNum) : null;
-    if (linked) {
-      if (!linked.ambiguous && linked.parentScs.length === 1) {
+    if (hasOrigin) {
+      const linked = tasks.length > 1 ? originParentLinks(origin, t.id, scNum) : null;
+      if (linked && !linked.ambiguous && linked.parentScs.length === 1) {
         const pSc = linked.parentScs[0];
         const meta = linked.sharedTasks.length > 1
           ? `（原要求 ${linked.ids.join('/')}，共同承接：${linked.sharedTasks.join('、')}）`
@@ -337,6 +457,32 @@ function formatLocation(target) {
   return target.section === 'sc' ? `${target.task}.sc#${target.sc}` : `${target.task}.${target.section}`;
 }
 
+function containsPositivePhrase(text, phrase) {
+  const hay = stripInline(text);
+  const needle = stripInline(phrase);
+  if (!hay || !needle) return false;
+  let pos = hay.indexOf(needle);
+  while (pos >= 0) {
+    const prefixAll = hay.slice(0, pos);
+    const lastSep = Math.max(
+      prefixAll.lastIndexOf('，'),
+      prefixAll.lastIndexOf('。'),
+      prefixAll.lastIndexOf('；'),
+      prefixAll.lastIndexOf(';'),
+      prefixAll.lastIndexOf('\n'),
+      prefixAll.lastIndexOf('！'),
+      prefixAll.lastIndexOf('？'),
+      prefixAll.lastIndexOf('!'),
+      prefixAll.lastIndexOf('?'),
+    );
+    const clauseBefore = prefixAll.slice(lastSep + 1);
+    const negated = DIRECT_NEG_RE.test(clauseBefore) || STRONG_PROHIBIT_RE.test(clauseBefore);
+    if (!negated) return true;
+    pos = hay.indexOf(needle, pos + needle.length);
+  }
+  return false;
+}
+
 function verifyOriginCoverage(plan, preview, parent, refs) {
   const origin = plan.origin;
   const errors = [];
@@ -354,13 +500,15 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
     after: edges(t).filter(valid),
   }));
   const taskAncestors = ancestors(depRows, false);
-  const itemsById = new Map(list(origin.items).filter(x => valid(x?.id)).map(x => [x.id.toLowerCase(), x]));
-  const changedSet = Array.isArray(origin.changed) ? new Set(origin.changed.map(x => x.toLowerCase())) : null;
+  const validItems = list(origin.items).filter(record);
+  const itemsById = new Map(validItems.filter(x => valid(x.id)).map(x => [x.id.toLowerCase(), x]));
+  const changedList = Array.isArray(origin.changed) ? origin.changed.filter(valid) : [];
+  const changedSet = Array.isArray(origin.changed) ? new Set(changedList.map(x => x.toLowerCase())) : null;
 
   const coveredSc = new Set();
   const coveredTasks = new Set();
 
-  for (const item of list(origin.items)) {
+  for (const item of validItems) {
     if (DEFERRED_KINDS.includes(item.kind)) {
       deferred.push({
         id: item.id,
@@ -371,15 +519,36 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
         trigger: item.trigger,
         destination: item.destination,
       });
+      if (valid(item.expected)) {
+        if (plan.tasks.length > 1 && containsPositivePhrase(plan.title, item.expected)) {
+          errors.push(`原要求 ${item.id}（${item.kind}）不得建成可执行任务：总单标题包含待办内容（错误归属）`);
+        }
+        for (const t of plan.tasks) {
+          const checkFields = [
+            ...(plan.tasks.length === 1 ? [['独立单标题', preview.title]] : []),
+            ['标题', t.title],
+            ['目标', t.goal],
+            ['范围', Object.entries(t.files ?? {}).map(([p, w]) => `${p} ${w}`).join('；')],
+            ...list(t.sc).map((s, idx) => [`验收 SC${idx + 1}`, scAssertionBody(s)]),
+          ];
+          for (const [fieldName, text] of checkFields) {
+            if (containsPositivePhrase(text, item.expected)) {
+              errors.push(`原要求 ${item.id}（${item.kind}）不得建成可执行任务：任务 ${t.id} 的${fieldName}包含待办内容（错误归属）`);
+            }
+          }
+        }
+      }
       itemResults.push({ id: item.id, kind: item.kind, status: 'deferred', targets: [] });
       continue;
     }
+    if (!ENGINEERING_KINDS.includes(item.kind)) continue;
 
-    const inScope = !changedSet || changedSet.has(item.id.toLowerCase());
+    const inScope = !changedSet || (valid(item.id) && changedSet.has(item.id.toLowerCase()));
     const targetResults = [];
     let itemStatus = inScope ? 'matched' : 'unchanged';
 
-    for (const target of list(item.targets)) {
+    for (const target of list(item.targets).filter(record)) {
+      if (!valid(target.task) || !valid(target.section)) continue;
       const location = formatLocation(target);
       const doc = docs.get(target.task);
       if (!doc) {
@@ -413,7 +582,7 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
         }
       }
 
-      const verdict = classifyTextMatch(item.expected, extracted.text, item.kind);
+      const verdict = classifyTextMatch(item.expected, extracted.text, item.kind, target.section);
       targetResults.push({
         location,
         ref: doc.ref,
@@ -452,7 +621,7 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
       }
     }
 
-    for (const depId of list(item.dependsOn)) {
+    for (const depId of list(item.dependsOn).filter(valid)) {
       const depItem = itemsById.get(depId.toLowerCase());
       if (!depItem) continue;
       if (DEFERRED_KINDS.includes(depItem.kind)) {
@@ -460,8 +629,8 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
         itemStatus = 'missing';
         continue;
       }
-      const myTasks = [...new Set(list(item.targets).map(t => t.task).filter(t => t && t !== 'root'))];
-      const depTasks = [...new Set(list(depItem.targets).map(t => t.task).filter(t => t && t !== 'root'))];
+      const myTasks = [...new Set(list(item.targets).filter(record).map(t => t.task).filter(t => valid(t) && t !== 'root'))];
+      const depTasks = [...new Set(list(depItem.targets).filter(record).map(t => t.task).filter(t => valid(t) && t !== 'root'))];
       for (const tb of myTasks) {
         const docB = docs.get(tb);
         const depsText = docB ? sectionText(docB.sections, '依赖') : '';
@@ -480,7 +649,8 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
     itemResults.push({ id: item.id, kind: item.kind, status: itemStatus, targets: targetResults });
   }
 
-  for (const add of list(origin.additions)) {
+  for (const add of list(origin.additions).filter(record)) {
+    if (!valid(add.task) || !valid(add.section)) continue;
     const location = formatLocation(add);
     const doc = docs.get(add.task);
     if (!doc) continue;
@@ -518,7 +688,7 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
     version: origin.version,
     planVersion: origin.planVersion ?? origin.version,
     mode: changedSet ? 'incremental' : 'full',
-    ...(changedSet ? { changed: [...origin.changed], previousVersion: origin.previousVersion ?? null } : {}),
+    ...(changedSet ? { changed: [...changedList], previousVersion: origin.previousVersion ?? null } : {}),
     complete: errors.length === 0 && review.length === 0 && unbacked.length === 0,
     status: errors.length > 0 ? 'failed' : review.length > 0 ? 'needs_review' : 'complete',
     items: itemResults,
@@ -528,44 +698,50 @@ function verifyOriginCoverage(plan, preview, parent, refs) {
     unbacked,
   };
 
-  // 隐私标记泄露检查：不让原件私有标记进入公开标题、正文、提示或核对输出，且报错不回显原标记值。
-  const markers = originPrivateMarkers(origin);
-  if (markers.length) {
-    const publicBlobs = [
-      preview.title,
-      preview.body,
-      ...preview.children.flatMap(c => [c.title, c.body]),
-      ...hints,
-      JSON.stringify(coverage),
-    ];
-    const leaked = markers.some(marker => publicBlobs.some(blob => String(blob ?? '').includes(marker)));
-    if (leaked) {
-      const redact = text => {
-        let out = String(text ?? '');
-        for (const marker of markers) out = out.replaceAll(marker, '[已脱敏]');
-        return out;
-      };
-      for (let i = 0; i < errors.length; i++) errors[i] = redact(errors[i]);
-      for (let i = 0; i < hints.length; i++) hints[i] = redact(hints[i]);
-      for (const r of coverage.review) {
-        r.original = redact(r.original);
-        r.actual = redact(r.actual);
-      }
-      for (const d of coverage.deferred) {
-        d.expected = redact(d.expected);
-        d.reason = redact(d.reason);
-        d.owner = redact(d.owner);
-        d.trigger = redact(d.trigger);
-        d.destination = redact(d.destination);
-      }
-      for (const u of coverage.unbacked) u.text = redact(u.text);
-      errors.push('检测到原件私有标记进入公开内容，已阻止生成与写入（请脱敏后重试）');
-      coverage.complete = false;
-      coverage.status = 'failed';
-    }
-  }
-
   return { errors, hints, coverage };
+}
+
+function scanAndRedactPublicLeak(plan, preview, out) {
+  const markers = originPrivateMarkers(plan?.origin);
+  if (!markers.length) return;
+  const publicPlan = record(plan) ? { ...plan } : null;
+  if (publicPlan) {
+    delete publicPlan.source;
+    delete publicPlan.origin;
+  }
+  const publicOrigin = record(plan?.origin) ? {
+    version: plan.origin.version,
+    planVersion: plan.origin.planVersion,
+    previousVersion: plan.origin.previousVersion,
+    changed: plan.origin.changed,
+    items: list(plan.origin.items).map(x => record(x) ? {
+      id: x.id, version: x.version, kind: x.kind, expected: x.expected,
+      reason: x.reason, owner: x.owner, trigger: x.trigger, destination: x.destination,
+    } : x),
+    additions: plan.origin.additions,
+  } : null;
+  const splitMarks = valid(plan?.key)
+    ? ['<!-- split:' + plan.key + ':root -->', ...list(plan?.tasks).map(t => '<!-- split:' + plan.key + ':child-' + t?.id + ' -->')]
+    : [];
+  const targets = [
+    publicPlan,
+    publicOrigin,
+    splitMarks,
+    preview ? { title: preview.title, body: preview.body, children: preview.children } : null,
+    out.errors,
+    out.hints,
+    out.coverage ?? null,
+  ];
+  const leaked = targets.some(target => hasPrivateMarker(target, markers));
+  if (!leaked) return;
+  out.errors = redactDeep(out.errors, markers);
+  out.hints = redactDeep(out.hints, markers);
+  if (out.coverage) out.coverage = redactDeep(out.coverage, markers);
+  out.errors.push('检测到原件私有标记进入公开内容，已阻止生成与写入（请脱敏后重试）');
+  if (out.coverage) {
+    out.coverage.complete = false;
+    out.coverage.status = 'failed';
+  }
 }
 
 function evaluate(plan, parent, refs) {
@@ -652,7 +828,7 @@ function evaluate(plan, parent, refs) {
     } catch (error) {
       errors.push(error.message);
     }
-  } else if (plan.origin !== undefined && !splitErrors.length && tasks.length && tasks.every(t => valid(t.id) && valid(t.repo) && valid(t.base) && valid(t.goal) && valid(t.reason) && valid(t.exclude) && valid(t.env) && valid(t.danger) && Array.isArray(t.sc) && t.sc.length && t.sc.every(valid) && t.files && typeof t.files === 'object' && !Array.isArray(t.files)) && (tasks.length === 1 || (valid(plan.title) && valid(plan.goal) && valid(plan.reason) && valid(plan.exclude) && Array.isArray(plan.sc) && plan.sc.length && plan.sc.every(valid)))) {
+  } else if (plan.origin !== undefined && !splitErrors.length && tasks.length && tasks.every(t => valid(t.id) && valid(t.repo) && valid(t.base) && valid(t.goal) && valid(t.reason) && valid(t.exclude) && valid(t.env) && valid(t.danger) && Array.isArray(t.sc) && t.sc.length && t.sc.every(valid) && record(t.files)) && (tasks.length === 1 || (valid(plan.title) && valid(plan.goal) && valid(plan.reason) && valid(plan.exclude) && Array.isArray(plan.sc) && plan.sc.length && plan.sc.every(valid)))) {
     try {
       preview = buildPreview(plan, effectiveParent, effectiveRefs);
     } catch {
@@ -662,36 +838,28 @@ function evaluate(plan, parent, refs) {
 
   let coverage;
   if (plan.origin !== undefined) {
-    if (preview && plan.origin && typeof plan.origin === 'object' && !Array.isArray(plan.origin) && Array.isArray(plan.origin.items)) {
-      const checked = verifyOriginCoverage(plan, preview, effectiveParent, effectiveRefs);
-      errors.push(...checked.errors);
-      hints.push(...checked.hints);
-      coverage = checked.coverage;
-      if (errors.length) {
-        coverage.complete = false;
-        coverage.status = 'failed';
+    if (preview && record(plan.origin) && Array.isArray(plan.origin.items)) {
+      try {
+        const checked = verifyOriginCoverage(plan, preview, effectiveParent, effectiveRefs);
+        errors.push(...checked.errors);
+        hints.push(...checked.hints);
+        coverage = checked.coverage;
+      } catch (e) {
+        errors.push('原方案覆盖核对失败：' + (e?.message ?? String(e)));
+        coverage = {
+          version: typeof plan.origin?.version === 'string' ? plan.origin.version : null,
+          planVersion: typeof plan.origin?.planVersion === 'string' ? plan.origin.planVersion : (typeof plan.origin?.version === 'string' ? plan.origin.version : null),
+          mode: Array.isArray(plan.origin?.changed) ? 'incremental' : 'full',
+          complete: false,
+          status: 'failed',
+          items: [],
+          review: [],
+          deferred: [],
+          additions: [],
+          unbacked: [],
+        };
       }
     } else {
-      const markers = originPrivateMarkers(plan.origin);
-      if (markers.length) {
-        const publicPlan = { ...plan };
-        delete publicPlan.source;
-        delete publicPlan.origin;
-        const publicOrigin = plan.origin && typeof plan.origin === 'object' ? {
-          items: list(plan.origin.items).map(x => x && typeof x === 'object' ? { id: x.id, expected: x.expected, reason: x.reason, owner: x.owner, trigger: x.trigger, destination: x.destination } : x),
-          additions: plan.origin.additions,
-        } : null;
-        const blob = JSON.stringify({ publicPlan, publicOrigin, hints });
-        if (markers.some(marker => blob.includes(marker))) {
-          for (let i = 0; i < errors.length; i++) {
-            for (const marker of markers) errors[i] = errors[i].replaceAll(marker, '[已脱敏]');
-          }
-          for (let i = 0; i < hints.length; i++) {
-            for (const marker of markers) hints[i] = hints[i].replaceAll(marker, '[已脱敏]');
-          }
-          errors.push('检测到原件私有标记进入公开内容，已阻止生成与写入（请脱敏后重试）');
-        }
-      }
       coverage = {
         version: typeof plan.origin?.version === 'string' ? plan.origin.version : null,
         planVersion: typeof plan.origin?.planVersion === 'string' ? plan.origin.planVersion : (typeof plan.origin?.version === 'string' ? plan.origin.version : null),
@@ -707,12 +875,13 @@ function evaluate(plan, parent, refs) {
     }
   }
 
-  const allErrors = errors.concat(splitErrors);
-  if (coverage && allErrors.length) {
-    coverage.complete = false;
-    coverage.status = 'failed';
+  const out = { errors: errors.concat(splitErrors), hints, preview, ...(coverage !== undefined ? { coverage } : {}) };
+  scanAndRedactPublicLeak(plan, preview, out);
+  if (out.coverage && out.errors.length) {
+    out.coverage.complete = false;
+    out.coverage.status = 'failed';
   }
-  return { errors: allErrors, hints, preview, ...(coverage !== undefined ? { coverage } : {}) };
+  return out;
 }
 
 export function check(plan) {
@@ -780,6 +949,16 @@ export function create(plan,{knowledge,specialty,apply=false,request=api,status=
   if (preview.coverage?.review?.length) {
     throw Error('存在改义待核项，须原件持有人复核后才能写入：' + preview.coverage.review.map(r => `${r.id}@${r.location}`).join('、'));
   }
+  if (preview.coverage && preview.coverage.complete !== true) {
+    throw Error('原方案覆盖核对未通过，已阻止外部写入（status=' + (preview.coverage.status ?? 'failed') + '）');
+  }
+  const privateMarkers = originPrivateMarkers(plan.origin);
+  const assertNoPrivatePayload = payload => {
+    if (!privateMarkers.length) return;
+    if (hasPrivateMarker(payload, privateMarkers)) {
+      throw Error('检测到原件私有标记进入写入载荷，已阻止外部写入（请脱敏后重试）');
+    }
+  };
   const pending = '建单中，待挂接完成。';
   const repos = new Map();
   // Only locators leave the issue. A retry can see a later body, never use it as the creation version.
@@ -811,7 +990,9 @@ export function create(plan,{knowledge,specialty,apply=false,request=api,status=
       if (id !== 'root' || !preview.children.length) remember(repo,found,id);
       return found;
     }
-    const made = request(path,{title,body:body+'\n\n'+mark,labels:[label,plan.hold && 'hold'].filter(Boolean)});
+    const payload = {title,body:body+'\n\n'+mark,labels:[label,plan.hold && 'hold'].filter(Boolean)};
+    assertNoPrivatePayload(payload);
+    const made = request(path,payload);
     if (id !== 'root' || !preview.children.length) remember(repo,made,id);
     issues.push(made);
     return made;
@@ -847,6 +1028,7 @@ export function create(plan,{knowledge,specialty,apply=false,request=api,status=
     const current = request('repos/'+plan.repo+'/issues?state=all&per_page=100').find(x=>x.number===root.number);
     if (current?.state !== 'open' || current.title !== root.title || current.body !== pending+'\n\n<!-- split:'+plan.key+':root -->')
       throw Error('总单已有变动，停止覆盖 '+parent);
+    assertNoPrivatePayload({body});
     request(path,{body},'PATCH');
   }
   const result = status(parent);
