@@ -933,9 +933,14 @@ function decodeStill(file) {
       if (error.ruleCode !== 'UNSUPPORTED_PNG') throw error;
     }
   }
+  // 按内容探测。HEIF 和视频共用容器，只有静图品牌可走 mov 解复用器。
+  const formats = ['gif', 'png_pipe', 'apng', 'jpeg_pipe', 'webp_pipe', 'bmp_pipe', 'tiff_pipe'];
+  if (/^ftyp(heic|heix|mif1|avif)$/.test(bytes.toString('latin1', 4, 12))) formats.push('mov');
+  const tiff = ['49492a00', '4d4d002a'].includes(bytes.toString('hex', 0, 4));
   runFfmpegCommand('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
-    '-err_detect', 'explode', '-f', 'image2', '-pattern_type', 'none', '-i', file,
-    '-map', '0:v:0', '-f', 'null', '-']);
+    '-format_whitelist', formats.join(','),
+    // TIFF 的方向、分辨率单位等可选元数据不影响像素解码。
+    ...(tiff ? [] : ['-err_detect', 'explode']), '-i', file, '-map', '0:v:0', '-f', 'null', '-']);
 }
 
 function verifyImages(dir, entries) {
