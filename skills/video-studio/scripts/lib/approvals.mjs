@@ -755,6 +755,8 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
     const signed = verifyApprovalFile(dir, file.path, { ...options, allowNonPass: true, checkCoveredFiles: false });
     if (!signed.payload.production) continue;
     state.modern = true;
+    // 从新到旧遍历，保留最初开拍时的参考图，补图重签不能改写旧镜头契约。
+    if (signed.decision === 'pass') state.firstCharacters = signed.payload.production.characters;
     // 保留更早的已签开拍记录，用于区分首次开拍和剪辑后重签。
     if (strict && !state.previousOpening && state.active && signed.decision === 'pass' && signed.payload.production.legacy_migrate &&
         signed.payload.production.marker_sha256 === state.active.payload.production.marker_sha256 &&
@@ -765,6 +767,11 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
       state.active = strict ? verifyApprovalFile(dir, file.path, options) : signed;
   }
   return state;
+}
+
+export function openingCharacters(dir, {env, configPath, pubPath} = {}) {
+  if (!listGateFilesInDir(join(dir, 'approvals'), 'g0').length) return undefined;
+  return openingHistory(dir, {env, configPath, pubPath}).firstCharacters;
 }
 
 const filmBytesHash = obj => sha256Buffer(Buffer.from(JSON.stringify(obj, null, 2) + '\n'));
