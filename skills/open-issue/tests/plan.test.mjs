@@ -1,9 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {writeFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {writeFileSync,readFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {create,render,check} from '../scripts/plan.mjs';
+import {validateInput} from '../scripts/lib/plan-input.mjs';
 import {batchStatus} from '../../approve-exec/scripts/batch.mjs';
 import {REPO,ghFrom,parentFixture} from '../../approve-exec/tests/fixtures/issues/build.mjs';
 
@@ -218,6 +219,7 @@ test('三个入口对错误计划给出同一诊断，正式模式也不发请�
 
 test('按可写文件和验收层分类，旧计划给出迁移提示，单 PR 保留关联和上线安排',()=>{
   const p=structuredClone({...plan,tasks:[plan.tasks[0]],related:['other/app#1'],live:'上线后由作者核对首轮运行'});
+  delete p.sc;
   const [t]=p.tasks;
   t.readOnly=['ui/view.tsx'];
   assert.match(check(p).hints.join(),/kind/);
@@ -336,6 +338,7 @@ test('明确后缀的代码通配参与分类，测试、夹具和文档不改�
 test('沿用派单的界面档位语法，验收层前的数字不是验证层',()=>{
   const t={...plan.tasks[0],kind:'逻辑'};
   const p={...plan,tasks:[t]};
+  delete p.sc;
   for(const ui of ['档位：不涉及（纯逻辑）','**不涉及**：逻辑改动','none']) {
     t.ui=ui;
     assert.deepEqual(check(p).errors,[]);
@@ -603,3 +606,776 @@ test('取舍范围只改变参考，既定要求保留来源', () => {
     assert.deepEqual(next, old);
   }
 });
+
+test('#1008 SC1：独立单外层重复且一致兼容，外层独有或冲突指出去向，外层决策无损保留', () => {
+  const { title, ...task } = plan.tasks[0];
+  const sameOuter = { ...plan, title, tasks: [{ ...task }] };
+  assert.deepEqual(validateInput(sameOuter), []);
+  assert.deepEqual(check(sameOuter).errors, []);
+
+  // 外层决策在独立单正文无损保留（数组与纯文本两种格式）
+  const withDecisions = {
+    key: 'one-dec', repo: REPO, title, priority: plan.priority,
+    decisions: [{ date: '2026-12-30', decision: '保留原件不覆盖', type: '产品', who: '用户', basis: '确认稿' }],
+    tasks: [{ ...task }],
+  };
+  assert.deepEqual(check(withDecisions).errors, []);
+  assert.match(render(withDecisions).body, /## 决策\n\n\| 编号 \| 日期 \| 决策 \| 类型 \| 谁定 \| 依据 \|\n\|---\|---\|---\|---\|---\|---\|\n\| D1 \| 2026-12-30 \| 保留原件不覆盖 \| 产品 \| 用户 \| 确认稿 \|/);
+  const withTextDecision = { ...withDecisions, decisions: '保留原定边界' };
+  assert.match(render(withTextDecision).body, /## 决策\n\n保留原定边界/);
+
+  // 外层独有或冲突的 goal / reason / exclude / sc 不得静默吞掉
+  for (const [field, mutate] of [
+    ['goal', p => { p.goal = '外层独有目标'; }],
+    ['reason', p => { p.reason = '外层独有原因'; }],
+    ['exclude', p => { p.exclude = '不改库存；不改账务'; }],
+    ['sc', p => { p.sc = [...p.sc, '外层新增验收。验证：unit（测试点：extra）']; }],
+    ['goal', p => { delete p.tasks[0].goal; p.goal = '只写在外层的目标'; }],
+    ['sc', p => { delete p.tasks[0].sc; p.sc = ['只写在外层的验收。验证：unit（测试点：outer）']; }],
+  ]) {
+    const bad = structuredClone(sameOuter);
+    mutate(bad);
+    const inputErrors = validateInput(bad);
+    assert.ok(inputErrors.some(e => e.includes('plan.' + field) && e.includes('tasks[0].' + field)), JSON.stringify(inputErrors));
+    const checkErrors = check(bad).errors;
+    assert.ok(checkErrors.some(e => e.includes('plan.' + field) && e.includes('tasks[0].' + field)), JSON.stringify(checkErrors));
+    assert.throws(() => render(bad), new RegExp(`plan\\.${field}.*tasks\\[0\\]\\.${field}`));
+    assert.throws(() => create(bad, { apply: true, request: () => assert.fail('冲突时不得写 GitHub') }), new RegExp(`plan\\.${field}`));
+  }
+});
+
+function makeFrozenOriginPlan() {
+  return {
+    key: 'frozen-withdraw',
+    repo: 'acme/dispatch',
+    title: '撤回后停止外送',
+    priority: 'P1（依据：防误外送）',
+    hold: true,
+    goal: '撤回后停止外送并阻断下游继续发送',
+    reason: '避免已撤回单据继续外送',
+    exclude: '不改库存',
+    sc: [
+      '撤回后全链路外送次数为零。验证：contract（测试点：e2e）',
+      '撤回后外送次数为零且下游读取撤回状态后停止外送。验证：contract（测试点：relay）',
+    ],
+    tasks: [
+      {
+        id: 'cancel',
+        repo: 'acme/dispatch',
+        title: '撤回状态落库并归零外送',
+        base: 'main',
+        kind: '逻辑',
+        goal: '记录撤回状态并禁止再次外送',
+        reason: '为下游提供撤回状态',
+        exclude: '不改库存',
+        files: { 'src/cancel.js': '写入撤回状态并拦截外送' },
+        danger: '撤回后外送次数为零',
+        env: '不涉及：本地契约测试',
+        sc: [
+          '撤回后外送次数为零。验证：contract（测试点：cancel）',
+        ],
+      },
+      {
+        id: 'relay',
+        repo: 'acme/dispatch',
+        title: '下游读取撤回状态后停止外送',
+        base: 'main',
+        kind: '逻辑',
+        goal: '下游读取撤回状态后停止外送',
+        reason: '避免下游队列继续转发',
+        exclude: '不改库存',
+        files: { 'src/relay.js': '消费撤回状态并停发' },
+        uses: [{ from: 'cancel', name: 'cancelState', input: '单号', output: '撤回状态' }],
+        danger: '不得在已撤回时继续转发',
+        env: '不涉及：本地契约测试',
+        sc: [
+          '下游读取撤回状态后停止外送。验证：contract（测试点：relay）',
+        ],
+      },
+    ],
+    origin: {
+      version: 'v1',
+      planVersion: 'v1',
+      privateRef: 'SYNTH-PRIVATE-DOC-REF-1008',
+      privateMarkers: ['SYNTH-PRIVATE-MARKER-1008'],
+      items: [
+        {
+          id: 'R1',
+          kind: 'prohibition',
+          expected: '撤回后外送次数为零',
+          targets: [
+            { task: 'cancel', section: 'danger' },
+            { task: 'cancel', section: 'sc', sc: 1 },
+            { task: 'root', section: 'sc', sc: 2 },
+          ],
+          privateNote: 'SYNTH-PRIVATE-NOTE-1008 仅本机对照',
+        },
+        {
+          id: 'R2',
+          kind: 'scope',
+          expected: 'src/cancel.js',
+          targets: [{ task: 'cancel', section: 'scope', repo: 'acme/dispatch' }],
+        },
+        {
+          id: 'R3',
+          kind: 'acceptance',
+          expected: '下游读取撤回状态后停止外送',
+          dependsOn: ['R1'],
+          targets: [
+            { task: 'relay', section: 'sc', sc: 1 },
+            { task: 'root', section: 'sc', sc: 2 },
+          ],
+        },
+        {
+          id: 'R4',
+          kind: 'prohibition',
+          expected: '不改库存',
+          targets: [
+            { task: 'root', section: 'exclude' },
+            { task: 'cancel', section: 'exclude' },
+            { task: 'relay', section: 'exclude' },
+          ],
+        },
+        {
+          id: 'R5',
+          kind: 'acceptance',
+          expected: '撤回后全链路外送次数为零',
+          targets: [{ task: 'root', section: 'sc', sc: 1 }],
+        },
+        {
+          id: 'R6',
+          kind: 'needs_approval',
+          expected: '开放外部回调白名单',
+          reason: '需安全评审另行审批',
+          owner: '安全负责人',
+          trigger: '取得书面审批记录',
+          destination: '安全审批工单（不建工程任务）',
+        },
+      ],
+    },
+  };
+}
+
+test('#1008 SC2：总单独验、拆成多条、共同承接、歧义不编造、非工程/待批项校验与 SKILL 示例往返', () => {
+  const base = makeFrozenOriginPlan();
+  // 共同承接（cancel 与 relay 同指向 root SC2，且 R5 仅总单独验 root SC1）
+  base.origin.items[0].targets.push({ task: 'relay', section: 'sc', sc: 1 });
+  base.tasks[1].sc[0] = '下游读取撤回状态后停止外送且撤回后外送次数为零。验证：contract（测试点：relay）';
+  const renderedJoint = render(base);
+  assert.equal(renderedJoint.coverage.complete, true);
+  assert.match(renderedJoint.body, /总单独验：总单 SC1（原要求 R5）/);
+  assert.match(renderedJoint.children[0].body, /SC1 → 本单 PR SC1 → 总单 SC2（原要求 R1，共同承接：cancel、relay）/);
+  assert.match(renderedJoint.children[1].body, /SC1 → 本单 PR SC1 → 总单 SC2（原要求 R1\/R3，共同承接：cancel、relay）/);
+
+  // 拆成多条（同一原要求拆到单任务多条 SC）
+  const splitPlan = makeFrozenOriginPlan();
+  splitPlan.tasks[0].sc.push('撤回后外送次数为零且写入审计日志。验证：unit（测试点：cancelAudit）');
+  splitPlan.origin.items[0].targets.push({ task: 'cancel', section: 'sc', sc: 2 });
+  const renderedSplit = render(splitPlan);
+  assert.equal(renderedSplit.coverage.complete, true);
+  assert.match(renderedSplit.children[0].body, /SC1 → 本单 PR SC1 → 总单 SC2（原要求 R1，拆分为 2 条）/);
+  assert.match(renderedSplit.children[0].body, /SC2 → 本单 PR SC2 → 总单 SC2（原要求 R1，拆分为 2 条）/);
+
+  // 无法唯一判定时不编造关联（同一原要求指向两个总单 SC）
+  const ambiguous = makeFrozenOriginPlan();
+  ambiguous.origin.items[0].targets.push({ task: 'root', section: 'sc', sc: 1 });
+  ambiguous.sc[0] = '撤回后全链路外送次数为零且撤回后外送次数为零。验证：contract（测试点：e2e）';
+  const renderedAmb = render(ambiguous);
+  assert.equal(renderedAmb.coverage.complete, true);
+  assert.doesNotMatch(renderedAmb.children[0].body, /SC1 → 本单 PR SC1 → 总单 SC/);
+
+  // 非工程、条件未满足、待另批项缺字段或误挂 targets 必须拒绝
+  for (const kind of ['non_engineering', 'unmet_condition', 'needs_approval']) {
+    const pMissing = makeFrozenOriginPlan();
+    pMissing.origin.items[5] = { id: 'R6', kind, expected: '待办项', reason: '原因' };
+    assert.ok(check(pMissing).errors.some(e => e.includes('R6') && e.includes('owner')));
+
+    const pTasked = makeFrozenOriginPlan();
+    pTasked.origin.items[5] = {
+      id: 'R6', kind, expected: '待办项',
+      reason: '条件未满足', owner: '运维', trigger: '工单批准', destination: '运维队列',
+      targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+    };
+    assert.ok(check(pTasked).errors.some(e => e.includes('不能自动建成任务')));
+  }
+
+  // 增量修订：previousVersion + changed
+  const inc = makeFrozenOriginPlan();
+  inc.origin.version = 'v2';
+  inc.origin.planVersion = 'v2';
+  inc.origin.previousVersion = 'v1';
+  inc.origin.changed = ['R1'];
+  const incOut = check(inc);
+  assert.deepEqual(incOut.errors, []);
+  assert.equal(incOut.coverage.mode, 'incremental');
+  assert.deepEqual(incOut.coverage.changed, ['R1']);
+  assert.equal(incOut.coverage.previousVersion, 'v1');
+
+  // SKILL.md 脱敏示例往返验证
+  const skillText = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const match = skillText.match(/```json\n([\s\S]*?)\n```/);
+  assert.ok(match, 'SKILL.md 应包含可复跑的 JSON 示例');
+  const example = JSON.parse(match[1]);
+  const exCheck = check(example);
+  assert.deepEqual(exCheck.errors, []);
+  assert.equal(exCheck.coverage.complete, true);
+  assert.equal(exCheck.coverage.deferred.length, 1);
+  assert.equal(exCheck.coverage.additions.length, 1);
+  const exRender = render(example);
+  const exCreate = create(example, { apply: false });
+  assert.deepEqual(exCreate, exRender);
+  assert.deepEqual(exCheck.coverage, exRender.coverage);
+  assert.doesNotMatch(JSON.stringify({ exCheck, exRender, exCreate }), /SYNTH-PRIVATE-DOC-REF|SYNTH-PRIVATE-MARKER|仅本机核对用/);
+});
+
+test('#1008 SC3：同一冻结样本演练完整、删除禁项、弱化成仅提示、错版、错误归属、重复编号、缺依赖、新增无依据要求、同义改写与仅放参考段', () => {
+  const noWrite = () => assert.fail('负例或改义待核不得发起外部写入');
+
+  // 1. 完整
+  const full = makeFrozenOriginPlan();
+  const fullCheck = check(full);
+  assert.deepEqual(fullCheck.errors, []);
+  assert.equal(fullCheck.coverage.complete, true);
+  assert.equal(fullCheck.coverage.status, 'complete');
+  assert.deepEqual(fullCheck.coverage.review, []);
+
+  // 2. 删除禁项（从 danger 和 sc 删去「撤回后外送次数为零」）
+  const deletedDanger = makeFrozenOriginPlan();
+  deletedDanger.tasks[0].danger = '不能丢失精度';
+  const delCheck = check(deletedDanger);
+  assert.ok(delCheck.errors.some(e => e.includes('R1') && e.includes('cancel.danger') && e.includes('遗漏')));
+  assert.equal(delCheck.coverage.complete, false);
+  assert.throws(() => create(deletedDanger, { apply: true, request: noWrite }), /R1.*cancel\.danger/);
+
+  // 3. 弱化成仅提示（「撤回后外送次数为零」→「撤回后提示操作者」）
+  const weakened = makeFrozenOriginPlan();
+  weakened.tasks[0].danger = '撤回后提示操作者';
+  weakened.tasks[0].sc[0] = '撤回后提示操作者。验证：contract（测试点：cancel）';
+  const weakCheck = check(weakened);
+  assert.ok(weakCheck.errors.some(e => e.includes('R1') && e.includes('弱化')));
+  assert.equal(weakCheck.coverage.complete, false);
+  assert.ok(weakCheck.coverage.review.some(r => r.id === 'R1' && r.status === 'weakened' && r.original === '撤回后外送次数为零' && r.actual.includes('撤回后提示操作者')));
+  assert.throws(() => create(weakened, { apply: true, request: noWrite }), /弱化/);
+
+  // 4. 错版（外层 planVersion 错版 & 单项 version 错版）
+  const wrongPlanVer = makeFrozenOriginPlan();
+  wrongPlanVer.origin.planVersion = 'v0';
+  assert.ok(check(wrongPlanVer).errors.some(e => e.includes('错版')));
+  assert.throws(() => create(wrongPlanVer, { apply: true, request: noWrite }), /错版/);
+
+  const wrongItemVer = makeFrozenOriginPlan();
+  wrongItemVer.origin.items[0].version = 'v0';
+  assert.ok(check(wrongItemVer).errors.some(e => e.includes('R1') && e.includes('错版')));
+  assert.throws(() => create(wrongItemVer, { apply: true, request: noWrite }), /错版/);
+
+  // 5. 错误归属（不存在任务、错误仓、禁项放到 goal、子单填 live、总单填 danger、独立单填 root）
+  const badOwnerCases = [
+    p => { p.origin.items[0].targets[0].task = 'ghost'; },
+    p => { p.origin.items[1].targets[0].repo = 'acme/other'; },
+    p => { p.origin.items[0].targets[0].section = 'goal'; },
+    p => { p.origin.items[2].targets[0] = { task: 'relay', section: 'live' }; },
+    p => { p.origin.items[0].targets[0] = { task: 'root', section: 'danger' }; },
+  ];
+  for (const mutate of badOwnerCases) {
+    const p = makeFrozenOriginPlan();
+    mutate(p);
+    assert.ok(check(p).errors.some(e => e.includes('错误归属')), JSON.stringify(check(p).errors));
+    assert.throws(() => create(p, { apply: true, request: noWrite }), /错误归属/);
+  }
+  const singleRootBad = makeFrozenOriginPlan();
+  singleRootBad.tasks = [singleRootBad.tasks[0]];
+  delete singleRootBad.goal; delete singleRootBad.reason; delete singleRootBad.exclude; delete singleRootBad.sc;
+  singleRootBad.origin.items = [
+    { id: 'R1', kind: 'prohibition', expected: '撤回后外送次数为零', targets: [{ task: 'root', section: 'sc', sc: 1 }] },
+  ];
+  assert.ok(check(singleRootBad).errors.some(e => e.includes('独立单无单独总单') && e.includes('错误归属')));
+
+  // 6. 重复编号（大小写不敏感）
+  const dupId = makeFrozenOriginPlan();
+  dupId.origin.items.push({ ...structuredClone(dupId.origin.items[0]), id: 'r1' });
+  assert.ok(check(dupId).errors.some(e => e.includes('重复编号')));
+  assert.throws(() => create(dupId, { apply: true, request: noWrite }), /重复编号/);
+
+  // 7. 缺依赖（跨任务依赖未写入 uses/wait/after；以及工程项依赖待另批项）
+  const missingDep = makeFrozenOriginPlan();
+  delete missingDep.tasks[1].uses;
+  assert.ok(check(missingDep).errors.some(e => e.includes('R3') && e.includes('缺依赖')));
+  assert.throws(() => create(missingDep, { apply: true, request: noWrite }), /缺依赖/);
+
+  const depOnDeferred = makeFrozenOriginPlan();
+  depOnDeferred.origin.items[2].dependsOn = ['R1', 'R6'];
+  assert.ok(check(depOnDeferred).errors.some(e => e.includes('R6') && e.includes('缺依赖')));
+
+  // 8. 新增无依据要求（子单多出无对应 SC；补 origin.additions 后通过）
+  const unbacked = makeFrozenOriginPlan();
+  unbacked.tasks[1].sc.push('顺手重构日志格式。验证：unit（测试点：logFmt）');
+  const unbackedCheck = check(unbacked);
+  assert.ok(unbackedCheck.errors.some(e => e.includes('新增无依据要求') && e.includes('relay.sc#2')));
+  assert.equal(unbackedCheck.coverage.unbacked.length, 1);
+  assert.throws(() => create(unbacked, { apply: true, request: noWrite }), /新增无依据要求/);
+
+  unbacked.origin.additions = [{ task: 'relay', section: 'sc', sc: 2, basis: '拆单后补齐日志格式兼容回归' }];
+  assert.deepEqual(check(unbacked).errors, []);
+  assert.equal(check(unbacked).coverage.complete, true);
+
+  // 9. 同义改写（语义相近但原文不一致：列出前后原文供原件持有人复核，不误报全覆盖且阻止写入）
+  const paraphrase = makeFrozenOriginPlan();
+  paraphrase.tasks[0].danger = '撤回后不再触发任何外送';
+  const paraCheck = check(paraphrase);
+  assert.deepEqual(paraCheck.errors, []);
+  assert.equal(paraCheck.coverage.complete, false);
+  assert.equal(paraCheck.coverage.status, 'needs_review');
+  assert.equal(paraCheck.coverage.review.length, 1);
+  assert.equal(paraCheck.coverage.review[0].id, 'R1');
+  assert.equal(paraCheck.coverage.review[0].status, 'needs_review');
+  assert.equal(paraCheck.coverage.review[0].original, '撤回后外送次数为零');
+  assert.match(paraCheck.coverage.review[0].actual, /撤回后不再触发任何外送/);
+  assert.ok(paraCheck.hints.some(h => h.includes('改义待核') && h.includes('R1')));
+  const paraRender = render(paraphrase);
+  assert.deepEqual(paraRender.coverage, paraCheck.coverage);
+  assert.deepEqual(paraRender.hints, paraCheck.hints);
+  assert.deepEqual(create(paraphrase, { apply: false }), paraRender);
+  assert.throws(() => create(paraphrase, { apply: true, request: noWrite }), /改义待核/);
+
+  // 10. 只把编号和文字放入参考段（refs）不算满足
+  const refsOnlyText = makeFrozenOriginPlan();
+  refsOnlyText.tasks[0].danger = '不能超时';
+  refsOnlyText.tasks[0].refs = 'R1 撤回后外送次数为零';
+  assert.ok(check(refsOnlyText).errors.some(e => e.includes('R1') && e.includes('cancel.danger')));
+  assert.equal(check(refsOnlyText).coverage.complete, false);
+
+  const refsTarget = makeFrozenOriginPlan();
+  refsTarget.origin.items[0].targets[0] = { task: 'cancel', section: 'refs' };
+  assert.ok(check(refsTarget).errors.some(e => e.includes('参考段') && e.includes('不算满足')));
+});
+
+test('#1008 SC4：私有标记不进公开输出且泄露即拦截；三入口一致；模拟写入重试核首版、父子、编号、权限、hold 与一次入板且不覆盖', () => {
+  // 1. 正常带私有标记的计划：私有标记绝不出现在标题、正文、提示、coverage、请求载荷或返回结果中
+  const p = makeFrozenOriginPlan();
+  p.authorization = { entries: [{ action: 'local-gate', repo: 'acme/dispatch', target: 'smoke' }], admin: false, changeCI: false };
+  p.tasks[0].authorization = structuredClone(p.authorization);
+
+  const chk = check(p);
+  const rnd = render(p);
+  const prv = create(p, { apply: false });
+  assert.deepEqual(chk.errors, []);
+  assert.deepEqual(chk.hints, rnd.hints);
+  assert.deepEqual(chk.coverage, rnd.coverage);
+  assert.deepEqual(prv, rnd);
+
+  const secretRe = /SYNTH-PRIVATE-DOC-REF-1008|SYNTH-PRIVATE-MARKER-1008|SYNTH-PRIVATE-NOTE-1008/;
+  assert.doesNotMatch(JSON.stringify({ chk, rnd, prv }), secretRe);
+
+  // 2. 私有标记意外混入公开字段：拦截且报错与输出均不回显标记本身
+  const leaked = makeFrozenOriginPlan();
+  leaked.tasks[0].refs = '误抄了 SYNTH-PRIVATE-MARKER-1008';
+  const leakCheck = check(leaked);
+  assert.ok(leakCheck.errors.some(e => e.includes('私有标记进入公开内容')));
+  assert.doesNotMatch(JSON.stringify(leakCheck), secretRe);
+  assert.throws(() => render(leaked), err => err.message.includes('私有标记进入公开内容') && !secretRe.test(err.message));
+  assert.throws(() => create(leaked, { apply: true, request: () => assert.fail('泄露不得写 GitHub') }), err => !secretRe.test(err.message));
+
+  // 3. 模拟写入及中断重试：核首个有效正文、父子挂接、实际编号、权限、hold、一次入板，以及原件不符不覆盖
+  const issues = [];
+  const linked = [];
+  const writes = [];
+  const request = (path, data, method) => {
+    if (!data) return structuredClone(path.includes('sub_issues') ? linked : issues);
+    writes.push({ path, data, method });
+    if (method === 'PATCH') return Object.assign(issues[0], data);
+    if (data.sub_issue_id) {
+      const child = issues.find(x => x.id === data.sub_issue_id);
+      linked.push(child);
+      return child;
+    }
+    const item = {
+      repository_url: 'https://api.github.com/repos/acme/dispatch',
+      ...data,
+      labels: (data.labels ?? []).map(name => ({ name })),
+      number: 200 + issues.length,
+      id: 2000 + issues.length,
+      state: 'open',
+      created_at: '2030-02-01T00:00:00Z',
+    };
+    issues.push(item);
+    if (issues.length === 2) throw Error('网络中断');
+    return structuredClone(item);
+  };
+  const status = issueRef => {
+    const f = parentFixture();
+    f['api repos/acme/dispatch/pulls?state=open&per_page=100&page=1'] = [];
+    for (const issue of issues) {
+      f['api repos/acme/dispatch/issues/' + issue.number] = issue;
+      f['api repos/acme/dispatch/issues/' + issue.number + '/comments?per_page=100&page=1'] = [];
+      f['api repos/acme/dispatch/issues/' + issue.number + '/timeline?per_page=100&page=1'] = [];
+    }
+    f['api repos/acme/dispatch/issues/200/sub_issues?per_page=100'] = linked;
+    return batchStatus({ gh: ghFrom(f), issueRef });
+  };
+  const registered = [];
+  const register = ref => {
+    registered.push(ref);
+    return { ref, status: 'registered', archived: false, parent: null };
+  };
+
+  assert.throws(() => create(p, { apply: true, request, status, register }), /网络中断/);
+  assert.equal(registered.length, 0);
+
+  const done = create(p, { apply: true, request, status, register });
+  assert.equal(issues.length, 3);
+  assert.equal(linked.length, 2);
+  assert.deepEqual(registered, ['acme/dispatch#201', 'acme/dispatch#202', 'acme/dispatch#200']);
+  assert.equal(done.items[0].basis.version, '2030-02-01T00:00:00Z');
+  assert.match(issues[0].body, /- \[ \] acme\/dispatch#201\n- \[ \] acme\/dispatch#202/);
+  assert.match(issues[0].body, /"action":"local-gate"/);
+  assert.match(issues[1].body, /"action":"local-gate"/);
+  assert.match(issues[2].body, /基于 acme\/dispatch#201 的草稿开工/);
+  assert.doesNotMatch(JSON.stringify({ issues, writes, done }), secretRe);
+
+  // 远端被修改（updated_at 变且正文变动）时重跑拒绝覆盖
+  issues[1].updated_at = '2030-02-02T00:00:00Z';
+  issues[1].body = issues[1].body.replace('撤回后外送次数为零', '被篡改的正文');
+  const writesBefore = writes.length;
+  assert.throws(() => create(p, { apply: true, request, status, register }), /子单有变动/);
+  assert.equal(writes.length, writesBefore);
+});
+
+test('#1008 复审回归：否定改写、测试点绕过、路径前缀、待办混入任务、私有键与异常输入均阻断且零回显', () => {
+  const noWrite = () => assert.fail('复审负例不得写入 GitHub');
+  const secretRe = /SYNTH-PRIVATE-DOC-REF-1008|SYNTH-PRIVATE-MARKER-1008|SYNTH-PRIVATE-NOTE-1008/;
+
+  // 1. P1: 私有标记放到 plan.key（会进 split 注释）须在首次写入前拦截且不回显
+  const privatePlan = makeFrozenOriginPlan();
+  privatePlan.key = privatePlan.origin.privateMarkers[0];
+  const pkCheck = check(privatePlan);
+  assert.ok(pkCheck.errors.some(e => e.includes('私有标记进入公开内容')));
+  assert.doesNotMatch(JSON.stringify(pkCheck), secretRe);
+  assert.throws(() => create(privatePlan, { apply: true, request: noWrite }), err => !secretRe.test(err.message));
+
+  // 2. P1: 附加否定「不再要求...只提示」不得被 includes 误判全覆盖
+  const negation = makeFrozenOriginPlan();
+  negation.tasks[0].danger = '不再要求撤回后外送次数为零，只提示操作者';
+  const negCheck = check(negation);
+  assert.equal(negCheck.coverage.complete, false);
+  assert.ok(negCheck.errors.some(e => e.includes('R1') && e.includes('弱化')));
+  assert.throws(() => create(negation, { apply: true, request: noWrite }), /弱化/);
+
+  // 3. P1: 仅在测试点括号里塞原文、正文改成仅提示不得误判通过
+  const weakSc = makeFrozenOriginPlan();
+  weakSc.tasks[0].sc[0] = '撤回后仅提示操作者。验证：contract（测试点：撤回后外送次数为零）';
+  const weakScCheck = check(weakSc);
+  assert.equal(weakScCheck.coverage.complete, false);
+  assert.ok(weakScCheck.errors.some(e => e.includes('R1') && e.includes('弱化')));
+  assert.throws(() => create(weakSc, { apply: true, request: noWrite }), /弱化/);
+
+  // 4. P1: scope 精确路径匹配（src/cancel.json 不得冒充 src/cancel.js）
+  const wrongScope = makeFrozenOriginPlan();
+  wrongScope.tasks[0].files = { 'src/cancel.json': '写入撤回状态并拦截外送' };
+  const scopeCheck = check(wrongScope);
+  assert.equal(scopeCheck.coverage.complete, false);
+  assert.ok(scopeCheck.errors.some(e => e.includes('R2') && e.includes('精确路径')));
+  assert.throws(() => create(wrongScope, { apply: true, request: noWrite }), /R2/);
+
+  // 5. P1: 待另批/非工程项内容混入可执行任务目标、标题或文件改动必须阻断
+  const smuggled = makeFrozenOriginPlan();
+  smuggled.tasks[0].title = '开放外部回调白名单';
+  smuggled.tasks[0].goal = '开放外部回调白名单';
+  smuggled.tasks[0].files['src/callback.js'] = '开放外部回调白名单';
+  const smugCheck = check(smuggled);
+  assert.equal(smugCheck.coverage.complete, false);
+  assert.ok(smugCheck.errors.some(e => e.includes('R6') && e.includes('不得建成可执行任务')));
+  assert.throws(() => create(smuggled, { apply: true, request: noWrite }), /R6/);
+
+  // 6. P2: 私有标记误填入 expected 或 additions.basis，全部出口（check/render/create）均脱敏不回显
+  for (const mutate of [
+    p => { p.origin.items[0].expected = 'SYNTH-PRIVATE-MARKER-1008'; },
+    p => {
+      p.tasks[1].sc.push('补回归。验证：unit（测试点：extra）');
+      p.origin.additions = [{ task: 'relay', section: 'sc', sc: 2, basis: 'SYNTH-PRIVATE-MARKER-1008' }];
+    },
+  ]) {
+    const p = makeFrozenOriginPlan();
+    mutate(p);
+    const c = check(p);
+    assert.ok(c.errors.some(e => e.includes('私有标记进入公开内容')));
+    assert.doesNotMatch(JSON.stringify(c), secretRe);
+    assert.throws(() => create(p, { apply: true, request: noWrite }), err => !secretRe.test(err.message));
+  }
+
+  // 7. P2: 有 origin 时以显式承接为准，子单 additions 与总单独验同文时不编造「→ 总单 SC」
+  const soloNoConflict = makeFrozenOriginPlan();
+  soloNoConflict.tasks[1].sc.push(soloNoConflict.sc[0]);
+  soloNoConflict.origin.additions = [{ task: 'relay', section: 'sc', sc: 2, basis: '补本地回归' }];
+  const soloRendered = render(soloNoConflict);
+  assert.match(soloRendered.body, /总单独验：总单 SC1（原要求 R5）/);
+  assert.doesNotMatch(soloRendered.children[1].body, /SC2 → 本单 PR SC2 → 总单 SC/);
+
+  // 8. P2: 畸形 origin / 缺验证层 SC 不抛 TypeError，返回结构化 errors
+  for (const mutate of [
+    p => { p.origin.changed = [1]; },
+    p => { p.origin.items.push(null); },
+    p => { p.origin.items[0].targets.push(null); },
+    p => { p.tasks[1].sc[0] = '缺少验证层'; },
+  ]) {
+    const p = makeFrozenOriginPlan();
+    mutate(p);
+    const res = check(p);
+    assert.ok(Array.isArray(res.errors) && res.errors.length > 0);
+    assert.equal(res.coverage.complete, false);
+  }
+});
+
+test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻断、后置否定、条件式绕过、长否定放行与多文件/完整SC匹配', () => {
+  const containsRaw = (value, needle) => {
+    if (typeof value === 'string') return value.includes(needle);
+    if (Array.isArray(value)) return value.some(x => containsRaw(x, needle));
+    if (value && typeof value === 'object') {
+      return Object.entries(value).some(([k, v]) => containsRaw(k, needle) || containsRaw(v, needle));
+    }
+    return false;
+  };
+  const assertBlockedNoWrite = (plan, expectedRe) => {
+    let writes = 0;
+    const spy = () => {
+      writes += 1;
+      throw new Error('MOCK_UNEXPECTED_WRITE');
+    };
+    assert.throws(() => create(plan, { apply: true, request: spy }), expectedRe);
+    assert.equal(writes, 0);
+  };
+
+  // 07 P1: Windows 反斜杠私有路径进入公开标题须拦截且零回显（查原始字符串与转义形态）
+  const winPath = 'X:\\synthetic\\example.md';
+  const winEscaped = JSON.stringify(winPath).slice(1, -1);
+  const winPlan = makeFrozenOriginPlan();
+  winPlan.origin.privateRef = winPath;
+  winPlan.title = `计划：${winPath}`;
+  const winCheck = check(winPlan);
+  assert.ok(winCheck.errors.some(e => e.includes('私有标记进入公开内容')));
+  assert.equal(winCheck.coverage.complete, false);
+  assert.equal(containsRaw(winCheck, winPath), false);
+  assert.equal(JSON.stringify(winCheck).includes(winEscaped), false);
+  assertBlockedNoWrite(winPlan, /私有标记进入公开内容/);
+
+  // 08 P1: 正文混入同名二级标题导致覆盖解析异常时须写入 errors 并阻断 create --apply（零写入）
+  const badHdr = makeFrozenOriginPlan();
+  badHdr.reason += '\n\n## 整体验收说明\n见下文';
+  badHdr.tasks[0].danger = '撤回后提示操作者';
+  const hdrCheck = check(badHdr);
+  assert.ok(hdrCheck.errors.some(e => e.includes('原方案覆盖核对失败')));
+  assert.equal(hdrCheck.coverage.complete, false);
+  assertBlockedNoWrite(badHdr, /原方案覆盖核对失败/);
+
+  // 09 P2: 独立单外层 title 混入待批项必须拦截
+  const deferSingle = makeFrozenOriginPlan();
+  deferSingle.title = deferSingle.origin.items.at(-1).expected;
+  deferSingle.tasks = [deferSingle.tasks[0]];
+  for (const k of ['goal', 'reason', 'exclude', 'sc']) delete deferSingle[k];
+  deferSingle.origin.items = [
+    { ...deferSingle.origin.items[0], targets: deferSingle.origin.items[0].targets.filter(t => t.task === 'cancel') },
+    deferSingle.origin.items[1],
+    deferSingle.origin.items.at(-1),
+  ];
+  const deferSingleCheck = check(deferSingle);
+  assert.equal(deferSingleCheck.coverage.complete, false);
+  assert.ok(deferSingleCheck.errors.some(e => e.includes('R6') && e.includes('独立单标题')));
+  assertBlockedNoWrite(deferSingle, /R6/);
+
+  // 10 P2: kind=evidence 按解析出的验证层核对，禁止用测试点括号冒充层级
+  const spoofProof = makeFrozenOriginPlan();
+  spoofProof.origin.items.push({
+    id: 'R7',
+    kind: 'evidence',
+    expected: '验证：contract',
+    targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+  });
+  spoofProof.tasks[0].sc[0] = '撤回后外送次数为零。验证：unit（测试点：验证：contract）';
+  const proofCheck = check(spoofProof);
+  assert.equal(proofCheck.coverage.complete, false);
+  assert.ok(proofCheck.errors.some(e => e.includes('R7') && e.includes('证据层级不符')));
+  assertBlockedNoWrite(spoofProof, /R7/);
+
+  // 11 P2: scope 多文件（含第二项根目录文件 README.md）保留换行后精确命中
+  const multiFiles = makeFrozenOriginPlan();
+  multiFiles.tasks[0].files['README.md'] = '补充撤回使用说明';
+  multiFiles.origin.items.push({
+    id: 'R8',
+    kind: 'scope',
+    expected: 'README.md',
+    targets: [{ task: 'cancel', section: 'scope' }],
+  });
+  const mfCheck = check(multiFiles);
+  assert.deepEqual(mfCheck.errors, []);
+  assert.equal(mfCheck.coverage.complete, true);
+
+  // 12 P2: kind=acceptance 的 expected 逐字复制完整 SC（含验证层与测试点）应直接命中
+  const fullSc = makeFrozenOriginPlan();
+  fullSc.origin.items.push({
+    id: 'R9',
+    kind: 'acceptance',
+    expected: fullSc.tasks[0].sc[0],
+    targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+  });
+  const fullScCheck = check(fullSc);
+  assert.deepEqual(fullScCheck.errors, []);
+  assert.equal(fullScCheck.coverage.complete, true);
+
+  // R3-14 P2: 指定测试点变化时 evidence 报缺失、acceptance 进待核，均零写入
+  const evPointChanged = makeFrozenOriginPlan();
+  evPointChanged.origin.items.push({
+    id: 'R10',
+    kind: 'evidence',
+    expected: '验证：contract（测试点：授权撤回后不再发送）',
+    targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+  });
+  const evPcCheck = check(evPointChanged);
+  assert.equal(evPcCheck.coverage.complete, false);
+  assert.ok(evPcCheck.errors.some(e => e.includes('R10') && e.includes('测试点')));
+  assertBlockedNoWrite(evPointChanged, /R10/);
+
+  const acPointChanged = makeFrozenOriginPlan();
+  acPointChanged.origin.items.push({
+    id: 'R11',
+    kind: 'acceptance',
+    expected: acPointChanged.tasks[0].sc[0],
+    targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+  });
+  acPointChanged.tasks[0].sc[0] = acPointChanged.tasks[0].sc[0].replace('（测试点：cancel）', '（测试点：日志格式）');
+  const acPcCheck = check(acPointChanged);
+  assert.equal(acPcCheck.coverage.complete, false);
+  assert.equal(acPcCheck.coverage.status, 'needs_review');
+  assert.ok(acPcCheck.coverage.review.some(r => r.id === 'R11' && r.reason.includes('测试点')));
+  assertBlockedNoWrite(acPointChanged, /改义待核项/);
+
+  // e2e P1-1 + R5-18: 后置否定/废止与逗号后废止续句均不得判全覆盖并阻断写入
+  for (const dangerText of [
+    '撤回后外送次数为零不再适用',
+    '撤回后外送次数为零不再生效',
+    '撤回后外送次数为零已废止',
+    '撤回后外送次数为零已删除',
+    '撤回后外送次数为零，该要求已废止',
+    '撤回后外送次数为零，可忽略',
+    '撤回后外送次数为零，无需执行',
+  ]) {
+    const postNeg = makeFrozenOriginPlan();
+    postNeg.tasks[0].danger = dangerText;
+    const postNegCheck = check(postNeg);
+    assert.equal(postNegCheck.coverage.complete, false, dangerText);
+    assert.ok(postNegCheck.errors.some(e => e.includes('R1') && e.includes('弱化')), dangerText);
+    assertBlockedNoWrite(postNeg, /弱化/);
+  }
+
+  // R3-13 + R5-19 + e2e P1-2: 跨行否定、范围排除前缀接正向动作、条件式与转折/并列正向待办混入均须阻断
+  for (const goalText of [
+    '禁止重发任何已撤回的订单\n开放外部回调白名单',
+    '不批准就开放外部回调白名单',
+    '不等待审批直接开放外部回调白名单',
+    '无需审批直接开放外部回调白名单',
+    '不涉及库存但必须开放外部回调白名单',
+    '不做库存改动并开放外部回调白名单',
+    '不包含测试但开放外部回调白名单',
+    '不涉及库存直接开放外部回调白名单',
+    '不涉及库存开放外部回调白名单',
+    '不得修改库存同时允许开放外部回调白名单',
+    '不得修改库存另外需要开放外部回调白名单',
+    '不得修改库存同时开放外部回调白名单',
+    '不得未经审批修改库存同时开放外部回调白名单',
+    '不得未经审批就修改库存同时开放外部回调白名单',
+    '不得在未取得审批前修改库存同时开放外部回调白名单',
+    '无需审批同时开放外部回调白名单',
+    '无需审批就同时开放外部回调白名单',
+    '不批准就同时开放外部回调白名单',
+    '不得不同时开放外部回调白名单',
+    '允许同时开放外部回调白名单',
+    '可以另外开放外部回调白名单',
+    '可以开放外部回调白名单',
+    '允许开放外部回调白名单',
+  ]) {
+    const bypass = makeFrozenOriginPlan();
+    bypass.tasks[0].goal = goalText;
+    const bpCheck = check(bypass);
+    assert.equal(bpCheck.coverage.complete, false, goalText);
+    assert.ok(bpCheck.errors.some(e => e.includes('R6') && e.includes('不得建成可执行任务')), goalText);
+    assertBlockedNoWrite(bypass, /R6/);
+  }
+
+  // R4-17 + R6-21 + e2e R6-20 + e2e P2-1 + R7-22 + R8-23 并列禁止守卫：带主语/时间/条件修饰的合法禁止守卫句均须放行
+  for (const guardGoal of [
+    '执行撤回状态落库，不得在未取得安全评审书面审批前开放外部回调白名单',
+    '不得在未取得安全评审书面审批前允许开放外部回调白名单',
+    '不得在未取得安全评审书面审批前同时开放外部回调白名单',
+    '不得允许开放外部回调白名单',
+    '不得允许同时开放外部回调白名单',
+    '不得允许另外开放外部回调白名单',
+    '不得允许擅自同时开放外部回调白名单',
+    '不得允许直接同时开放外部回调白名单',
+    '不得允许未经审批同时开放外部回调白名单',
+    '不得允许在未取得安全评审书面审批前同时开放外部回调白名单',
+    '不得未经审批就同时开放外部回调白名单',
+    '不得未获批准便同时开放外部回调白名单',
+    '不得未经审批就直接同时开放外部回调白名单',
+    '不得允许在未取得安全评审书面审批前就擅自直接同时开放外部回调白名单',
+    '严禁不经安全评审授权便擅自同时开放外部回调白名单',
+    '禁止未完成安全评估就另外开放外部回调白名单',
+    '本次不得同时开放外部回调白名单',
+    '系统不得同时开放外部回调白名单',
+    '本次不允许另外开放外部回调白名单',
+    '本次不得允许在未取得安全评审书面审批前擅自同时开放外部回调白名单',
+    '不可以开放外部回调白名单',
+    '不允许开放外部回调白名单',
+    '不可以同时开放外部回调白名单',
+    '不允许同时开放外部回调白名单',
+    '禁止开放外部回调白名单',
+    '不得同时开放外部回调白名单',
+    '无需同时开放外部回调白名单',
+    '暂不同时开放外部回调白名单',
+    '不得跳过审批并开放外部回调白名单',
+    '不得跳过审批并直接开放外部回调白名单',
+    '不涉及开放外部回调白名单',
+  ]) {
+    const longGuard = makeFrozenOriginPlan();
+    longGuard.tasks[0].goal = guardGoal;
+    const lgCheck = check(longGuard);
+    assert.deepEqual(lgCheck.errors, [], guardGoal);
+    assert.equal(lgCheck.coverage.complete, true, guardGoal);
+  }
+
+  // R4-16 + R6-20: 同段/同 SC 并列两条独立要求（含带验证层的完整 SC 与「失效」）不得互判废止
+  for (const [dangerText, auditExpected] of [
+    ['撤回后外送次数为零；禁止删除审计记录', '禁止删除审计记录'],
+    ['撤回后外送次数为零并禁止直接删除审计记录', '禁止直接删除审计记录'],
+    ['撤回后外送次数为零且禁止直接删除审计记录', '禁止直接删除审计记录'],
+    ['撤回后外送次数为零并严禁直接删除审计记录', '严禁直接删除审计记录'],
+  ]) {
+    const jointDanger = makeFrozenOriginPlan();
+    jointDanger.tasks[0].danger = dangerText;
+    jointDanger.origin.items.push({
+      id: 'AUDIT',
+      kind: 'prohibition',
+      expected: auditExpected,
+      targets: [{ task: 'cancel', section: 'danger' }],
+    });
+    const jdCheck = check(jointDanger);
+    assert.deepEqual(jdCheck.errors, [], dangerText);
+    assert.equal(jdCheck.coverage.complete, true, dangerText);
+  }
+
+  for (const expireExpected of [
+    '过期链接失效。验证：contract（测试点：cancel）',
+    '撤回后外送次数为零；过期链接失效。验证：contract（测试点：cancel）',
+  ]) {
+    const jointSc = makeFrozenOriginPlan();
+    jointSc.tasks[0].sc[0] = '撤回后外送次数为零；过期链接失效。验证：contract（测试点：cancel）';
+    jointSc.origin.items.push({
+      id: 'EXPIRE',
+      kind: 'acceptance',
+      expected: expireExpected,
+      targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+    });
+    const jscCheck = check(jointSc);
+    assert.deepEqual(jscCheck.errors, [], expireExpected);
+    assert.equal(jscCheck.coverage.complete, true, expireExpected);
+  }
+});
+
+
