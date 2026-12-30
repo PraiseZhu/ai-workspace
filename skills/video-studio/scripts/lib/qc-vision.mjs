@@ -27,7 +27,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { deflateSync, inflateSync } from 'node:zlib';
 import { ASSEMBLE_CHECK_FILE } from './assemble.mjs';
 import { buildLineageIndex, readOrders, traceLineage } from './audit.mjs';
-import { buildShotContract } from './contract.mjs';
+import { SHOT_INTENT_ITEM, buildShotContract } from './contract.mjs';
 import {
   canonicalJson,
   findShot,
@@ -621,8 +621,10 @@ export function assertPackOutsideKeys(packDir, libDir) {
 export const ZOOM_RULE =
   '可以自己再放大、裁剪本目录里的图来看（只读，不改动原图；临时图只放 out/zoom/，交卷前删掉）；判断只靠看图，不写程序判图。';
 
-export const SHOT_INTENT_RULE =
-  '分镜意图条目（source 为 shot.<镜>.intentional.<序号> 或 shot.<镜>.camera）明确要求的效果（例如干扰、收黑、截断）不算其他题的缺陷，也不算条目缺陷；条目没写到的变化、错字、过早缺字、多出或缺少的字照常判缺陷。';
+function formatShotIntentRule(shotIntentIds = []) {
+  const scope = shotIntentIds.length > 0 ? `仅限本包 ${shotIntentIds.join('、')}` : '本包无';
+  return `分镜意图条目（${scope}）明确要求的效果（例如干扰、收黑、截断）不算其他题的缺陷，也不算条目缺陷；条目没写到的变化、错字、过早缺字、多出或缺少的字照常判缺陷。`;
+}
 
 const BASE_RULES = Object.freeze([
   '只看本目录里的图，不读本目录以外的文件，不联网，不调用任何出图、修图服务，不改动图片。',
@@ -631,7 +633,6 @@ const BASE_RULES = Object.freeze([
   '每个条目独立判断，不按别的条目推测；有问题的条目数不固定，可能一个都没有。',
   '条目判不过就在 defects 里逐条写出缺陷（type 用下面的缺陷词表），pass 写 false；没有缺陷 defects 写 []、pass 写 true，两者必须一致。',
   'answers 逐题作答，除单独说明的记录题外，题目只针对本镜条目：每个条目单独按题目判断。pass 为 true 表示本镜条目都满足这道题的要求、禁止项没出现；为 false 表示有条目不满足，items 写出不满足的条目编号（至少一个），note 写依据。这一条只管 answers：items 里每个条目的缺陷照常逐个查、写进它自己的 defects，一个都不能省。',
-  SHOT_INTENT_RULE,
   '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录）。',
 ]);
 
@@ -782,17 +783,6 @@ function shouldDropForPureBlackTransition(q, shotRuleIds = new Set()) {
   return true;
 }
 
-function isShotIntentQuestion(q, shotId = '') {
-  if (!q || q.kind !== 'must') return false;
-  const src = String(q.source || '').trim();
-  if (shotId) {
-    if (src === `shot.${shotId}.camera`) return true;
-    const prefix = `shot.${shotId}.intentional.`;
-    return src.startsWith(prefix) && /^\d+$/.test(src.slice(prefix.length));
-  }
-  return /^shot\.[^.]+\.(?:camera|intentional\.\d+)$/.test(src);
-}
-
 export function buildQuestions({
   packId,
   kind,
@@ -810,16 +800,21 @@ export function buildQuestions({
   let n = 0;
   const add = (q) => {
     n += 1;
-    questions.push({ id: `Q${String(n).padStart(2, '0')}`, ...q });
+    const entry = { id: `Q${String(n).padStart(2, '0')}`, ...q };
+    questions.push(entry);
+    return entry;
   };
-  const shotId = String(shot?.id || '').trim();
   const shotRuleIds = pureBlackNoCharacter ? collectShotRuleIds(shot) : new Set();
-  const shotIntentQuestions = [];
-  for (const q of contractVisionQuestions(contract?.items || [])) {
-    if (isShotIntentQuestion(q, shotId)) {
-      shotIntentQuestions.push(q);
-      continue;
+  const baseContractItems = [];
+  const intentContractItems = [];
+  for (const item of contract?.items || []) {
+    if (item && item[SHOT_INTENT_ITEM] === true) {
+      intentContractItems.push(item);
+    } else {
+      baseContractItems.push(item);
     }
+  }
+  for (const q of contractVisionQuestions(baseContractItems)) {
     if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q, shotRuleIds)) continue;
     add(q);
   }
@@ -871,8 +866,9 @@ export function buildQuestions({
     }
   }
   // 本镜分镜意图（intentional、做法 C camera）独立加入，既不被纯黑过滤误删，也不顶替既有白闪/黑闪/转场检查
-  for (const q of shotIntentQuestions) {
-    add(q);
+  const shotIntentIds = [];
+  for (const q of contractVisionQuestions(intentContractItems)) {
+    shotIntentIds.push(add(q).id);
   }
   for (const { cut, file } of seamFiles) {
     add({
@@ -886,11 +882,12 @@ export function buildQuestions({
       question: `对照 ${endpointFiles.join('、')}（分镜图｜出片对应帧｜差异热图），构图和主体位置是否一致？只记录，一致填 true，不一致填 false，items 留空，note 按图名写依据。`,
     });
   }
+  const rules = [...BASE_RULES.slice(0, -1), formatShotIntentRule(shotIntentIds), BASE_RULES.at(-1), ...extraRules];
   return {
     schema: VISION_SCHEMA,
     pack_id: packId,
     kind,
-    rules: [...BASE_RULES, ...extraRules],
+    rules,
     defect_types: defectVocabulary(),
     items: items.map((it) => ({ id: it.id, files: it.files, ...(it.page ? { page: it.page } : {}) })),
     questions,
@@ -1226,7 +1223,7 @@ export function buildQcPack({
   const dir = resolve(filmDir);
   const shot = findShot(readShots(dir), safeSegment(shotId, '镜头号'));
   const libDir = resolveVideoLibraryDir({ env, configPath });
-  const contract = buildShotContract(dir, shotId, { env, configPath });
+  const contract = buildShotContract(dir, shotId, { env, configPath, strictIntentIds: true });
 
   const packDir = join(dir, 'qc', shotId, `v${att}`, 'pack');
   const keyDir = shotKeyDir(libDir, dir, shotId, att);

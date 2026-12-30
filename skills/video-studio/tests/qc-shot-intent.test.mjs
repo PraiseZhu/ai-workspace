@@ -109,10 +109,11 @@ test('SC1 intentional 字符串与对象（text/reason）进正式验片题，�
   assert.equal(qs.some((q) => q.source === 'shot.S06.camera'), false, '做法 A camera 不得进题');
   assert.equal(JSON.stringify(qDoc).includes('缓慢推镜切近景'), false, '做法 A camera 文案不得进包');
 
-  // 规则包含有意效果豁免与真实缺陷照常判定的边界，不含「分镜写到的都算有意」
+  // 规则包含有意效果豁免与真实缺陷照常判定的边界，精准限定本包生成的意图题号，不含「分镜写到的都算有意」
   const intentRule = qDoc.rules.find((r) => r.includes('分镜意图条目'));
   assert.ok(intentRule, 'SC1.rules.shot_intent');
   t.diagnostic('SC1.rules.shot_intent');
+  assert.ok(intentRule.includes(`仅限本包 ${q1.id}、${q2.id}`), `规则应限定本包生成的意图题号：${intentRule}`);
   assert.match(intentRule, /明确要求的效果.*不算其他题的缺陷/);
   assert.match(intentRule, /条目没写到的变化、错字、过早缺字、多出或缺少的字照常判缺陷/);
   assert.doesNotMatch(qDoc.rules.join('\n'), /分镜写到的都算有意/);
@@ -481,8 +482,9 @@ test('SC2 旧记录兼容：本单上线前按旧契约写入的验片记录、�
   assert.match(orderStale.stderr + orderStale.stdout, /CONTRACT_CHANGED/);
 });
 
-test('回归：自定义规则与分镜意图 id 冲突时拒绝覆盖；纯黑无角色做法 C 镜头保留闪帧、转场与 camera 题', (t) => {
-  // P2-1 回归：bible.items 与 shot.never 中自定义 id 撞上 shot.<镜>.intentional.1 或 shot.<镜>.camera 时报错拒绝，不得静默覆盖
+test('回归：自定义规则与分镜意图 id 冲突时旧下单兼容而新出包拒绝；空意图同形自定义 id 不被误当意图；纯黑过场保底且保留真实意图', (t) => {
+  // R2 P2-1 回归：旧记录存在自定义 never id=shot.S06.intentional.1 与 intentional 碰撞时，
+  // 已有旧报告的视频下单（只核指纹）照常 exit 0，而新出验片包 qc pack 报 CONTRACT_ID_CONFLICT（exit 2）拒绝覆盖
   const e1 = setupVisionEnv('vs-intent-collision-');
   t.after(e1.cleanup);
 
@@ -505,21 +507,97 @@ test('回归：自定义规则与分镜意图 id 冲突时拒绝覆盖；纯黑�
     s07.never = [{ id: 'shot.S07.camera', text: '不得出现字幕' }];
   });
 
-  const conflictS06 = runVs(['contract', '--film', e1.filmDir, '--shot', 'S06', '--json'], e1.env);
-  assert.equal(conflictS06.status, 2, `P2-1: bible.items 冲突不得静默覆盖：${conflictS06.stdout} ${conflictS06.stderr}`);
-  assert.equal(JSON.parse(conflictS06.stdout || conflictS06.stderr).code, 'CONTRACT_ID_CONFLICT');
+  // 默认 buildShotContract（供 orders.mjs / assemble.mjs 核验指纹）不抛错且保留原 never 规则
+  const legacyContractS06 = buildShotContract(e1.filmDir, 'S06');
+  assert.equal(legacyContractS06.items.find((i) => i.id === 'shot.S06.intentional.1')?.kind, 'never');
 
-  const conflictS07 = runVs(['contract', '--film', e1.filmDir, '--shot', 'S07', '--json'], e1.env);
-  assert.equal(conflictS07.status, 2, `P2-1: shot.never 冲突不得静默覆盖：${conflictS07.stdout} ${conflictS07.stderr}`);
-  assert.equal(JSON.parse(conflictS07.stdout || conflictS07.stderr).code, 'CONTRACT_ID_CONFLICT');
+  // 合规旧报告在碰撞夹具上走真实 order add --step video 照常 exit 0
+  const collOrderTmp = createTempEnv('vs-intent-coll-order-');
+  t.after(collOrderTmp.cleanup);
+  const collSigning = createTestSigningEnv(collOrderTmp.root, collOrderTmp.env);
+  const collEnv = { ...collOrderTmp.env, ...collSigning.envVerify };
+  const collFilmDir = join(collOrderTmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), collFilmDir, { recursive: true });
+  writeFileSync(join(collFilmDir, 'orders.jsonl'), '', 'utf8');
+  const collRefs = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const p = writeSyntheticPng(join(collFilmDir, 'characters', `ref-${i}.png`), 1024, 1024, `coll-ref-${i}`);
+    collRefs.push({ path: p, sha256: sha256File(p) });
+  }
+  const collBiblePath = join(collFilmDir, 'bible.json');
+  const collBible = readJson(collBiblePath);
+  collBible.approved_refs = collRefs.map((r) => ({ sha256: r.sha256 }));
+  writeFileSync(collBiblePath, `${JSON.stringify(collBible, null, 2)}\n`, 'utf8');
+  updateShots(collFilmDir, (shots) => {
+    const s06 = shots.find((s) => s.id === 'S06');
+    s06.never = [{ id: 'shot.S06.intentional.1', text: '不得出现额外角色' }];
+    s06.intentional = [];
+  });
+  const legacyCollSha = buildShotContract(collFilmDir, 'S06').contract_sha256;
+  updateShots(collFilmDir, (shots) => {
+    const s06 = shots.find((s) => s.id === 'S06');
+    s06.intentional = ['耳后安装细节'];
+  });
+  grantSignedBudget(collFilmDir, collSigning, {
+    gate: 'g1', images: 40, videos: 10, videoSec: 50, videoModel: 'minimax-h3',
+  });
+  const cGen = writeSyntheticPng(join(collFilmDir, 'shots', 'S06', 'v1', 'kf_gen.png'), 1920, 1080, 'cgen');
+  const cPol = writeSyntheticPng(join(collFilmDir, 'shots', 'S06', 'v1', 'kf_polish.png'), 1920, 1080, 'cpol');
+  const c4k = writeSyntheticPng(join(collFilmDir, 'shots', 'S06', 'v1', 'kf_4k.png'), 3840, 2160, 'c4k');
+  assert.equal(collSigning.runVs(['order', 'add', '--film', collFilmDir, '--order', 'c-gen', '--shot', 'S06', '--step', 'gen', '--maker-model', 'gpt-test', '--capability', 'mivo.image.gen'], collEnv).status, 0);
+  assert.equal(collSigning.runVs(['order', 'collect', '--film', collFilmDir, '--order', 'c-gen', '--files', cGen, '--route', 'mivo.image.gen'], collEnv).status, 0);
+  assert.equal(collSigning.runVs(['order', 'add', '--film', collFilmDir, '--order', 'c-pol', '--shot', 'S06', '--step', 'polish_sunburst', '--maker-model', 'gpt-test', '--input', cGen], collEnv).status, 0);
+  assert.equal(collSigning.runVs(['order', 'collect', '--film', collFilmDir, '--order', 'c-pol', '--files', cPol], collEnv).status, 0);
+  assert.equal(collSigning.runVs(['order', 'add', '--film', collFilmDir, '--order', 'c-4k', '--shot', 'S06', '--step', 'upscale_4k', '--maker-model', 'gpt-test', '--input', cPol], collEnv).status, 0);
+  assert.equal(collSigning.runVs(['order', 'collect', '--film', collFilmDir, '--order', 'c-4k', '--files', c4k], collEnv).status, 0);
+  mkdirSync(join(collFilmDir, 'qc', 'S06', 'v1'), { recursive: true });
+  writeFileSync(
+    join(collFilmDir, 'qc', 'S06', 'v1', 'report.json'),
+    JSON.stringify({
+      schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', stage: 'final',
+      contract_sha256: legacyCollSha,
+      inputs: [{ sha256: sha256File(c4k), lineage: ['gen', 'polish_sunburst', 'upscale_4k'] }],
+      result: 'pass', defects: [], needs_human: [],
+    }),
+    'utf8',
+  );
+  const collOrderRes = collSigning.runVs(
+    [
+      'order', 'add', '--film', collFilmDir, '--order', 'c-vid', '--shot', 'S06', '--step', 'video',
+      '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--capability', 'mivo.video.gen',
+      '--input', c4k, '--refs', collRefs.map((r) => r.path).join(','), '--json',
+    ],
+    collEnv,
+  );
+  assert.equal(collOrderRes.status, 0, `碰撞夹具下已有旧报告下单门禁仍应通过：${collOrderRes.stdout} ${collOrderRes.stderr}`);
 
-  // P2-2 回归：纯黑无角色做法 C 镜头，camera 含「过场」不得挤掉 motion_distortion，含「角色」也不得把 camera 题误删
+  // 新出验片包 qc pack 遇到编号碰撞直接报 CONTRACT_ID_CONFLICT（exit 2）拒绝覆盖
+  const packConflictS06 = runVs(
+    ['qc', 'pack', '--film', e1.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'],
+    e1.env,
+  );
+  assert.equal(packConflictS06.status, 2, `P2-1: bible.items 冲突出包应拒绝：${packConflictS06.stdout} ${packConflictS06.stderr}`);
+  assert.equal(JSON.parse(packConflictS06.stdout || packConflictS06.stderr).code, 'CONTRACT_ID_CONFLICT');
+
+  const imgS07Coll = join(e1.filmDir, 'shots', 'S07', 'keyframes', 'S07_coll.png');
+  writePng(imgS07Coll, syntheticScene(9));
+  writeProgram(e1.filmDir, 'S07', 1, 'keyframe');
+  const packConflictS07 = runVs(
+    ['qc', 'pack', '--film', e1.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', imgS07Coll, '--json'],
+    e1.env,
+  );
+  assert.equal(packConflictS07.status, 2, `P2-1: shot.never 冲突出包应拒绝：${packConflictS07.stdout} ${packConflictS07.stderr}`);
+  assert.equal(JSON.parse(packConflictS07.stdout || packConflictS07.stderr).code, 'CONTRACT_ID_CONFLICT');
+
+  // R2 P2-2 回归：空意图镜头若有同形自定义 must（id=shot.<镜>.intentional.1），
+  // 纯黑无角色做法 C 仍正常过滤该人物题，做法 A 仍保留其原题位，且规则标明「本包无」
   const e2 = setupVisionEnv('vs-intent-pureblack-');
   t.after(e2.cleanup);
   const blackImg = join(e2.filmDir, 'shots', 'S07', 'keyframes', 'S07_black.png');
   writePng(blackImg, createImage(320, 180, 0));
   writeProgram(e2.filmDir, 'S07', 1, 'keyframe');
   writeProgram(e2.filmDir, 'S07', 2, 'keyframe');
+  writeProgram(e2.filmDir, 'S07', 3, 'keyframe');
 
   updateShots(e2.filmDir, (shots) => {
     const s07 = shots.find((s) => s.id === 'S07');
@@ -528,9 +606,51 @@ test('回归：自定义规则与分镜意图 id 冲突时拒绝覆盖；纯黑�
     s07.hands_visible = false;
     s07.face_closeup = false;
     s07.props = [];
-    s07.must_keep = [];
+    s07.must_keep = [{ id: 'shot.S07.intentional.1', text: '主角五官与画风一致' }];
     s07.never = [];
     s07.intentional = [];
+    s07.camera = '';
+  });
+  const resCustomPureBlack = runVs(
+    ['qc', 'pack', '--film', e2.filmDir, '--shot', 'S07', '--attempt', '3', '--kind', 'keyframe', '--image', blackImg, '--json'],
+    e2.env,
+  );
+  assert.equal(resCustomPureBlack.status, 0, resCustomPureBlack.stderr || resCustomPureBlack.stdout);
+  const docCustomPureBlack = readJson(join(JSON.parse(resCustomPureBlack.stdout).pack_dir, 'questions.json'));
+  assert.deepEqual(
+    docCustomPureBlack.questions.map((q) => q.source),
+    ['flash', 'motion_distortion'],
+    `空意图的同形自定义人物题必须被纯黑过滤掉：${JSON.stringify(docCustomPureBlack.questions)}`,
+  );
+  assert.ok(
+    docCustomPureBlack.rules.some((r) => r.includes('分镜意图条目（本包无）')),
+    `空意图包规则应写「本包无」：${JSON.stringify(docCustomPureBlack.rules)}`,
+  );
+
+  // 做法 A 空意图镜头带同名 bible.items 自定义 must 时，原题位不变（仍在 Q03）且规则写「本包无」
+  const e2BiblePath = join(e2.filmDir, 'bible.json');
+  const e2Bible = readJson(e2BiblePath);
+  e2Bible.items.push({
+    id: 'shot.S06.intentional.1',
+    kind: 'must',
+    detector: 'vision',
+    text: '背景暖色木门完整',
+    question: '背景暖色木门是否完整？',
+  });
+  writeFileSync(e2BiblePath, `${JSON.stringify(e2Bible, null, 2)}\n`, 'utf8');
+  const resCustomPos = runVs(
+    ['qc', 'pack', '--film', e2.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'],
+    e2.env,
+  );
+  assert.equal(resCustomPos.status, 0, resCustomPos.stderr || resCustomPos.stdout);
+  const docCustomPos = readJson(join(JSON.parse(resCustomPos.stdout).pack_dir, 'questions.json'));
+  assert.equal(docCustomPos.questions[2]?.source, 'shot.S06.intentional.1', '空意图时同形自定义 bible 题必须留在原第 3 位');
+  assert.ok(docCustomPos.rules.some((r) => r.includes('分镜意图条目（本包无）')));
+
+  // P2-2 回归：纯黑无角色做法 C 镜头，真实 camera 含「过场」不得挤掉 motion_distortion，含「角色」也不得把 camera 题误删
+  updateShots(e2.filmDir, (shots) => {
+    const s07 = shots.find((s) => s.id === 'S07');
+    s07.must_keep = [];
     s07.camera = '纯黑过场，停留两秒';
   });
 
@@ -539,13 +659,13 @@ test('回归：自定义规则与分镜意图 id 冲突时拒绝覆盖；纯黑�
     e2.env,
   );
   assert.equal(res1.status, 0, res1.stderr || res1.stdout);
-  const qs1 = readJson(join(JSON.parse(res1.stdout).pack_dir, 'questions.json')).questions;
+  const doc1 = readJson(join(JSON.parse(res1.stdout).pack_dir, 'questions.json'));
+  const qs1 = doc1.questions;
   assert.ok(qs1.some((q) => q.source === 'flash'), `纯黑过场应保留 flash 检查：${JSON.stringify(qs1)}`);
   assert.ok(qs1.some((q) => q.source === 'motion_distortion'), `camera 含「过场」不得挤掉 motion_distortion 检查：${JSON.stringify(qs1)}`);
-  assert.ok(
-    qs1.some((q) => q.source === 'shot.S07.camera' && q.question === '画面是否满足以下要求：纯黑过场，停留两秒？'),
-    `纯黑过场应保留 camera 题：${JSON.stringify(qs1)}`,
-  );
+  const cam1 = qs1.find((q) => q.source === 'shot.S07.camera');
+  assert.ok(cam1 && cam1.question === '画面是否满足以下要求：纯黑过场，停留两秒？', `纯黑过场应保留 camera 题：${JSON.stringify(qs1)}`);
+  assert.ok(doc1.rules.some((r) => r.includes(`仅限本包 ${cam1.id}`)));
 
   // camera 含「角色」字样也不得被纯黑过滤误删
   updateShots(e2.filmDir, (shots) => {
