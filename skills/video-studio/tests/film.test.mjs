@@ -296,7 +296,7 @@ test('P0-1 regression: vs.mjs and run-tests.mjs execute properly when invoked vi
     assert.equal(parsed.ok, true);
     assert.deepEqual(
       parsed.commands.map((c) => c.name).sort(),
-      [...listCommandFiles(), 'pause', 'resume', 'rehearse'].sort(),
+      [...listCommandFiles(), 'pause', 'resume', 'rehearse', 'replica'].sort(),
     );
 
     const vsFailViaLink = spawnSync(
@@ -325,7 +325,7 @@ test('vs.mjs auto-registers all scripts/commands/*.mjs commands including the 10
     assert.equal(res.status, 0);
     const data = JSON.parse(res.stdout);
     const names = data.commands.map((c) => c.name).sort();
-    const expected = [...listCommandFiles(), 'pause', 'resume', 'rehearse'].sort();
+    const expected = [...listCommandFiles(), 'pause', 'resume', 'rehearse', 'replica'].sort();
     assert.deepEqual(names, expected);
     for (const baseCmd of BASE_COMMANDS) {
       assert.ok(names.includes(baseCmd), `missing base command: ${baseCmd}`);

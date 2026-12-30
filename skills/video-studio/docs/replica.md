@@ -1,0 +1,122 @@
+# 隔离复制品自测（replica）
+
+用于视频工具单在片子所在电脑上对真实片子做只读隔离自测：把真实片子、批准库、素材库和状态目录复制到隔离临时目录，在复制品片子根下按步骤文件逐条跑 `vs.mjs` 子命令，全程断网、替身 `gh` 与 `agent-secret`、可选一次性测试钥重签复制品批准；跑前跑后对四个真实目录做逐文件 SHA-256 清单比对并输出带 SHA-256 的报告，跑完删除复制品和测试钥。合入并同步后，执行会话用 `replica run` 自测并把报告路径和 SHA-256 作为首轮运行证据；BUILD 验收先用 `replica verify` 复核，按需再抽跑一步。
+
+## 命令用法
+
+### 1. 执行复制品自测
+
+```sh
+node skills/video-studio/scripts/vs.mjs replica run \
+  --film <真实片子目录> \
+  --plan <步骤文件.json> \
+  [--test-key] \
+  [--report <报告路径>] \
+  [--repo-root <仓库目录>] \
+  [--json]
+```
+
+- **复制品隔离**：把片子、批准库、素材库、状态目录复制到 `collectForbiddenRoots` 与四个真实目录之外的临时根目录（不在片子根、默认视频根、真实批准库、素材库、状态目录下）；写临时 `local-values.json` 覆盖 `paths.video_approvals`、`paths.video_library` 与片子根目录，并把 `VIDEO_STUDIO_STATE_DIR`、`VIDEO_STUDIO_APPROVALS_DIR`、`VIDEO_STUDIO_LIB_DIR`、`VIDEO_STUDIO_FILMS_ROOT` 全部指向复制品。
+- **断网与外部命令替身**：通过 `rehearse-offline.mjs` 预加载拦截子进程联网并计数（`network_calls > 0` 整体不通过）；`PATH` 前置替身 `gh` 与 `agent-secret`，任何调用都被拦截并记进报告。
+- **`--test-key`（可选）**：仅在复制品内生成一次性 Ed25519 密钥对，用测试公钥替换复制品临时沙盒里的 `config/approval.pub`，重签复制品里的现有批准文件（片子侧与批准库副本侧同步重签），测试私钥仅注入复制品子进程环境、不调 `agent-secret`、不碰真实批准库；跑完 `finally` 删除整个复制品临时目录与测试钥。
+- **退出码**：`0` 全部步骤符合期望、无联网与 `agent-secret` 调用、复制品与测试钥已清理、四个真实目录前后清单一致；`2` 任一步与期望退出码不符、有联网调用或真实目录前后存在差异；`1` 参数或步骤文件错误；`3` 复制品路径落入禁止根目录。
+
+### 2. 复核报告（BUILD 验收与自检）
+
+```sh
+node skills/video-studio/scripts/vs.mjs replica verify \
+  [--film <真实片子目录>] \
+  [--report <报告路径>] \
+  [--sha256 <期望报告 SHA-256>] \
+  [--repo-root <仓库目录>] \
+  [--json]
+```
+
+- `--film` 和 `--report` 至少传一个；只传 `--film` 时默认校验 `<VIDEO_STUDIO_STATE_DIR>/replica/films/<代号>/latest.json`。
+- **退出码 `0`**：报告通过、原始字节与 `content_sha256` 及 `.sha256` 校验文件一致（指定 `--sha256` 时亦一致）、复制品与测试钥已清理、网络调用和 `agent-secret` 调用为 `0`、四个真实目录前后一致，且 `skills/video-studio/scripts` 自报告提交以来无新提交也无工作树改动。
+- **退出码 `2`**：报告缺失、未通过、改动哪怕一个字节，或 `skills/video-studio/scripts` 在报告记录的提交之后有改动，均退出 `2` 并写明全部原因。
+
+## 步骤文件格式（`--plan`）
+
+JSON 对象（包含 `steps` 数组）或直接为步骤数组：
+
+```json
+{
+  "name": "SC5 在制迁入片复制品自测",
+  "steps": [
+    {
+      "id": "rehearse-run",
+      "name": "演练单段",
+      "argv": ["rehearse", "run", "--film", ".", "--segment", "1", "--json"],
+      "expect_exit": 0
+    },
+    {
+      "id": "rehearse-verify",
+      "name": "核验演练报告",
+      "argv": ["rehearse", "verify", "--film", ".", "--json"],
+      "expect_exit": 0
+    },
+    {
+      "id": "adopt-dry-run",
+      "name": "角色参考图预检",
+      "argv": ["adopt", "character-refs", "--project", ".", "--character", "<角色ID>", "--ref", "<片内相对图路径>", "--label", "replica-check", "--reason", "replica自测", "--dry-run", "--json"],
+      "expect_exit": 0
+    },
+    {
+      "id": "gate-verify-g0",
+      "name": "核验 g0 批准",
+      "argv": ["gate", "verify", "--film", ".", "--gate", "g0", "--json"],
+      "expect_exit": 0
+    },
+    {
+      "id": "order-check",
+      "name": "下单前检查",
+      "argv": ["order", "check", "--film", ".", "--ledger", "mivo", "--json"],
+      "expect_exit": 0
+    }
+  ]
+}
+```
+
+每步字段：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `argv` | 是 | 传给 `vs.mjs` 的参数数组；子进程以复制品片子根为当前工作目录（`cwd`）执行 |
+| `expect_exit` | 否 | 期望退出码（0–255 整数，默认 `0`，也兼容别名 `expected_exit_code`） |
+| `id` | 否 | 步骤标识（默认 `step-<序号>`） |
+| `name` | 否 | 步骤名称（默认取 `argv` 前两项） |
+| `timeout_ms` | 否 | 单步超时毫秒（1000–1800000，默认 `300000`） |
+
+## 报告位置与字段
+
+- **默认存放路径**：`<VIDEO_STUDIO_STATE_DIR>/replica/films/<片子代号>/latest.json`（默认 `~/.local/state/video-studio/replica/films/<代号>/latest.json`），同目录保存历史副本 `run-<run_id>.json` 与校验文件 `*.sha256`；禁止写入真实片子目录、批准库或素材库。
+- **核心字段**：
+  - `schema`（`video-studio/replica-report@1`）、`run_id`、`created_at`、`completed_at`、`passed`、`failure_reasons`
+  - `film`：`codename`、`film_dir`、`film_json_sha256`、`legacy_migrated`、`orders_before_lines`、`orders_after_lines`、`orders_added_lines`
+  - `scripts`：`path`（`skills/video-studio/scripts`）、`commit`（40 位提交哈希）、`tree_sha256`、`file_count`
+  - `plan`：`name`、`path`、`sha256`、`step_count`
+  - `copy`：`path`、`outside_forbidden_roots`、`forbidden_roots_checked`、`cleaned_up`
+  - `test_key`：`enabled`、`key_fingerprint`、`pub_path`、`resigned_count`、`resigned_files`、`cleaned_up`
+  - `isolation`：`network_calls`、`blocked_network_attempts`、`gh_calls`、`gh_invocations`、`agent_secret_calls`
+  - `real_snapshots`：`film`、`approvals`、`library`、`state` 四个真实目录跑前跑后的文件数、清单 SHA-256、`identical` 与逐文件 `diff`（`added`、`removed`、`changed`）
+  - `real_dir_diffs`：四个真实目录差异的扁平逐条清单（不吞同时段外部或导演的并发写入，也不把外部并发写入直接算成复制品写入）
+  - `steps[]`：每步含 `index`、`id`、`name`、`argv`、`cwd`、`expected_exit_code`、`exit_code`、`passed`、`duration_ms`、`stdout_bytes`、`stdout_sha256`、`stderr_bytes`、`stderr_sha256`、`json_summary`、`network_calls`、`gh_calls`、`agent_secret_calls`
+  - `content_sha256`：报告正文规范 JSON 的 SHA-256，与原始文件字节格式校验配合，检出任何 1 字节改动
+
+## 实测避坑（三个坑）
+
+1. **相对路径按当前目录解析**：很多 `vs.mjs` 子命令里的相对路径（如 `--film .`、镜头或参考图相对路径）依赖当前工作目录。`replica run` 固定以复制品片子根作为每步子进程的 `cwd`，步骤文件里传相对路径都会落到复制品片子根，不会落到仓库根目录或真实片子目录。
+2. **`qc pack` 需要同一 attempt 的 `qc-program`**：在步骤文件里测验片链路时，必须先对目标镜头与同一 attempt 跑 `qc-program`，再紧接着跑 `qc pack`；不要跳过 `qc-program` 或复用不同 attempt 的程序文件，否则会因 attempt 不一致失败。
+3. **首轮证据要晚于部署核对且版本是本 PR 合并提交**：执行会话必须在 PR 合入 `main` 且五机同步部署完成后，再在片子所在电脑用已部署版本跑 `replica run`。报告里的 `scripts.commit` 必须与当前部署提交一致，报告生成时间晚于部署核对时间，这样 `replica verify` 才会通过且可作为 PR 首轮运行证据。
+
+## 和 `rehearse` 的区别
+
+| 维度 | `vs.mjs rehearse` | `vs.mjs replica` |
+|---|---|---|
+| 用途 | 开拍前（签 `g0` 前）制作段 7 步标准演练 | 视频工具单合入部署后的隔离复制品通用自测与复核 |
+| 执行步骤 | 固定 7 步制作流程（出图、导入、首尾帧验片、返修、考试、预览、合成） | 由 `--plan` 步骤文件按本次改动自由组合任意 `vs.mjs` 子命令与期望退出码 |
+| 隔离与复制范围 | 复制片子与所需系列资料，状态/批准目录为空沙盒 | 复制真实片子、真实批准库、真实素材库和状态目录四份环境，并支持 `--test-key` 重签复制品批准 |
+| 目录比对 | 比对真实片子目录前后清单 | 跑前跑后逐文件比对真实片子、批准库、素材库、状态目录四份清单，差异逐条列出 |
+| 报告存放 | `<STATE_DIR>/rehearse/films/<代号>/` | `<STATE_DIR>/replica/films/<代号>/` |
+| 关系 | 互不替代；`replica` 的步骤文件里可以直接调用 `rehearse run` 与 `rehearse verify` | BUILD 验收视频工具单时先跑 `replica verify`，不改 `rehearse` 行为 |
