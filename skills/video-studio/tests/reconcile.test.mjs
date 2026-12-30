@@ -1162,11 +1162,21 @@ test('#980 SC1 收图后返修不报晚到；同路径或同指纹撞车照旧 2
     mkOrder('ord-v8', '2026-12-16T02:34:46.000Z', { supersedes: 'ord-v7' }),
     mkCollect('ord-v8', '2026-12-16T02:40:00.000Z', 'shots/P19/v8/frame.png', 'sha-v8'),
   ];
+  assert.deepEqual(lateActions(reworkClean), []);
   const reworkClassified = classifyLateOriginals(indexOrders(reworkClean));
   assert.equal(reworkClassified.length, 1);
   assert.equal(reworkClassified[0].classification, 'rework_after_collect');
   assert.deepEqual(reworkClassified[0].clashes, []);
-  assert.deepEqual(lateActions(reworkClean), []);
+
+  // 合法闰日同样正常判为收图后返修
+  const reworkLeapDay = [
+    mkOrder('ord-leap-a', '2024-02-29T02:05:00Z'),
+    mkCollect('ord-leap-a', '2024-02-29T02:11:26Z', 'shots/P19/leap-a.png', 'sha-la'),
+    mkOrder('ord-leap-b', '2024-02-29T02:34:46Z', { supersedes: 'ord-leap-a' }),
+    mkCollect('ord-leap-b', '2024-02-29T02:40:00Z', 'shots/P19/leap-b.png', 'sha-lb'),
+  ];
+  assert.deepEqual(lateActions(reworkLeapDay), []);
+  assert.equal(classifyLateOriginals(indexOrders(reworkLeapDay))[0].classification, 'rework_after_collect');
 
   // 2) 同样先后（先收后补），但原单与补单链结果同路径或同指纹：照旧生成撞车告警并带 20 分钟重提
   const reworkSamePath = [
@@ -1233,12 +1243,18 @@ test('#980 SC1 收图后返修不报晚到；同路径或同指纹撞车照旧 2
   assert.equal(classifyLateOriginals(indexOrders(multiDirectOneMissing))[0].classification, 'late');
   assert.deepEqual(lateActions(multiDirectOneMissing).map((a) => a.key), ['unit|queue_timeout|ord-a>late']);
 
-  // 5) 任一方时间缺失或读不出：照旧生成晚到提醒
+  // 5) 任一方时间缺失、非法日历日期（如 2 月 30 日 / 非闰年 2 月 29 日 / 4 月 31 日）、缺时区或纯日期：照旧生成晚到提醒
   const missingTimeCases = [
     [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', undefined, 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-12-16T02:30:00.000Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
     [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', 'not-a-date', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-12-16T02:30:00.000Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
     [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', '2026-12-16T02:10:00.000Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', undefined, { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
     [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', '2026-12-16T02:10:00.000Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-99-99T00:00:00Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-02-26T02:00:00Z'), mkCollect('ord-a', '2026-02-30T02:11:26Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-03-03T02:34:46Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-03-03T02:45:00Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-02-26T02:00:00Z'), mkCollect('ord-a', '2026-02-28T02:11:26Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-02-30T02:34:46Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-03-03T02:45:00Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-02-26T02:00:00Z'), mkCollect('ord-a', '2026-02-29T02:11:26Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-03-02T02:34:46Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-03-02T02:45:00Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-04-29T02:00:00Z'), mkCollect('ord-a', '2026-04-30T02:11:26Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-04-31T02:34:46Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-05-02T02:45:00Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-12-16T02:00:00Z'), mkCollect('ord-a', '2026-12-16', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-12-16T02:34:46Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:45:00Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-12-16T02:00:00Z'), mkCollect('ord-a', '2026-12-16T02:11:26', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-12-16T02:34:46Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:45:00Z', 'shots/P19/b.png', 'sha-b')],
   ];
   for (const orders of missingTimeCases) {
     assert.equal(classifyLateOriginals(indexOrders(orders))[0].classification, 'late');

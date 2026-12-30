@@ -307,11 +307,27 @@ function hasStarted(progressLines) {
   });
 }
 
+const STRICT_ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+// 仅用于原单与直接补单的先后比较：拒绝缺时区、纯日期与不存在的日历日期（避免 Date.parse 把 2 月 30 日滚到 3 月 2 日而漏报晚到）。
+function parseStrictIsoTime(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = STRICT_ISO_TS_RE.exec(trimmed);
+  if (!match) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  const datePart = match[1];
+  const calendar = new Date(`${datePart}T00:00:00.000Z`);
+  if (!Number.isFinite(calendar.getTime()) || !calendar.toISOString().startsWith(datePart)) return null;
+  return ms;
+}
+
 function earliestDirectSupersedeTime(index, direct) {
   if (!Array.isArray(direct) || direct.length === 0) return null;
   let earliest = Infinity;
   for (const id of direct) {
-    const ms = parseTime(index.orders.get(id)?.created_at);
+    const ms = parseStrictIsoTime(index.orders.get(id)?.created_at);
     if (ms === null) return null;
     if (ms < earliest) earliest = ms;
   }
@@ -340,7 +356,7 @@ export function classifyLateOriginals(index) {
       if (f.path && supPaths.has(f.path)) clashes.push({ path: f.path, kind: 'same_path' });
       else if (f.sha256 && supShas.has(f.sha256)) clashes.push({ path: f.path || null, kind: 'same_sha256' });
     }
-    const origCollectedMs = parseTime(origCollect.collected_at);
+    const origCollectedMs = parseStrictIsoTime(origCollect.collected_at);
     const earliestSupersededMs = earliestDirectSupersedeTime(index, direct);
     const classification = origCollectedMs !== null && earliestSupersededMs !== null && origCollectedMs < earliestSupersededMs
       ? 'rework_after_collect'
