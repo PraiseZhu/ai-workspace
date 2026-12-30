@@ -87,7 +87,7 @@ node scripts/vs.mjs resume --film "$film" --scope preproduction --by "$recorder"
 分镜用 `frames: first_last` 定了起点和落点。只看出片无法确定下单时有没有带尾图，所以要在实际请求和本地账本中逐镜核对。
 
 1. 向视频服务同时提交首图和尾图，在本地 `order add` 用 `--input 首图.png --last 尾图.png` 记录同一对图。Kling 类服务首帧必填，不能只传尾帧。两图画幅要一致，按 `|尾图宽高比 / 首图宽高比 − 1|` 算，偏差 ≤ 1%（**起步线，待校准**；仅作核对参考，不作拦单或退出码条件）。
-2. 在 `orders.jsonl` 的下单行核对尾图 SHA-256（`last_sha`）和来路（`last_lineage`）。查不到来路记 `false`，仍可下单。这些字段只记录本地申报，无法证明服务端收到了尾图。
+2. 在 `orders.jsonl` 的下单行核对尾图 SHA-256（`last_sha`）和来路（`last_lineage`）。只有未配置尾图参考的双端镜头可在查不到来路时记 `false` 继续。视频单 `--input` 只接受首端，兼容没有端点字段的历史首帧报告。有 `targets.last_image` 时，`--last` 必须可读、有来路，最新尾端报告须通过且无需最终复核。两端按各自槽位核对账本、契约与参考图摘要，错端或参考图变化时拒收，不追加下单行。这些字段只记录本地申报，无法证明服务端收到了尾图。
 3. 没带尾图时给 `order add` 加 `--last-skip-reason "模型不支持尾帧"`，按实际情况填写。账本记 `last: null` 和原文 `last_skipped_reason`。两样都没填时记 `last_reason_missing: true`，`--json` 的 `warnings` 提示 `LAST_FRAME_REASON_MISSING`，不拦单。漏写原因就在首次 `order collect` 时用同一参数补记，保留原下单行。
 4. 验收时按单号对照下单行和收取行。每张 `first_last` 视频单要么有与分镜尾图相符的 `last_sha`，要么有非空 `last_skipped_reason`，才算达标。`frames: first` 不要求尾图，也不记这些字段。
 

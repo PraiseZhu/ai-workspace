@@ -13,6 +13,14 @@
 - **只查原始片段**：`qc-program` 仅用于每段生成片的原始视频和关键帧图片；母版、交付版和原片录屏禁止跑逐帧检查（传入 `--role master|delivery|screenrec` 或片子 `edit/`、`delivery/` 下路径时以退出码 `3` `RAW_CLIP_ONLY` 拒绝；路径判断会同时检查词法路径与软链解析后的真实路径，经软链指向 `edit/`、`delivery/` 一律拒绝）。
 - **母版只抽交接窗口**：`assemble` 拼完母版后不跑逐帧检查；如需给看图验片提供镜头交接检查素材，传入 `--transitions-dir <目录>` 抽取每个剪辑点前后各 0.5 秒的帧。交接目录名会对镜头号做安全字符过滤并校验最终真实路径严格位于 `--transitions-dir` 之内（防止 `../` 或软链越界），且通过切换工作目录仅传文件名模板避免目录中的 `%` 被 FFmpeg 误展开。
 
+## 静帧端点与整段参考
+
+静帧用 `qc-program --image last.png --endpoint last`。仅静帧接受 `--endpoint first|last`。双端镜头须有明确依据，参数、同一文件指纹的收取或导入记录、文件名主干（精确的 `first` 或 `last`）须一致。无依据报 `ENDPOINT_UNKNOWN`，冲突报 `ENDPOINT_MISMATCH`。单端省略时取首帧，指定尾帧报 `NO_LAST_REFERENCE`。
+
+首端取 `targets.hero_image`，尾端只用 `targets.last_image` 现算。程序报告顶层和 `checks.ref_stats` 记录端点和参考原图 SHA-256。分镜有 `approved.json` 时核对所属镜头、文件和摘要，迁入记录有清单摘要时一并核对。
+
+跨场景双端视频按 `dual_endpoint_range` 记录两端参考。整段平均亮度取两端亮度区间，向下、向上分别按对应边界的原相对容差扩展。冷暖比区间两边各扩展原绝对容差。越界仍出看图确认题。
+
 ## 逐帧解码约定
 
 - 解码固定使用 `ffmpeg -v error -xerror -i <file> -fps_mode passthrough -vf scale=160:-2 -f rawvideo -pix_fmt rgb24 -`。

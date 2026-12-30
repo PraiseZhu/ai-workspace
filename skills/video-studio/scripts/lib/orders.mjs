@@ -1,3 +1,4 @@
+import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
 import { checkStanding, STANDING_CATEGORIES } from './standing.mjs';
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
 import { probeMedia as inspectClip } from './frames.mjs';
@@ -165,6 +166,29 @@ function findLatestKeyframeQcReport(filmDir, shotId, inputSha) {
   return null;
 }
 
+function checkOrderReference(dir, contract, report, endpoint) {
+  const ref = report?.reference;
+  if (!ref && endpoint === 'first') return;
+  let current;
+  try {
+    current = frameReference(dir, contract, endpoint);
+  } catch {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'REFERENCE_CHANGED', '验片参考图无法核验');
+  }
+  if (ref?.endpoint !== endpoint || ref.source !== current.source || ref.source_sha256 !== current.sha256) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'REFERENCE_CHANGED', '验片参考图与当前契约不一致');
+  }
+}
+
+function checkOrderSlot(dir, orders, shotId, file, sha256, endpoint) {
+  resolveFrameEndpoint({ orders, shotId, inputs:[{ file, sha256 }], endpoint, ordering:true });
+  const qc = findLatestKeyframeQcReport(dir, shotId, sha256);
+  if (qc?.data.endpoint && qc.data.endpoint !== endpoint) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '验片报告与视频输入槽位不一致');
+  }
+  return qc;
+}
+
 function parseInputSize(sizeStr) {
   if (!sizeStr) return null;
   const [w, h] = String(sizeStr).split(/[x×]/i).map(Number);
@@ -279,12 +303,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     for (const asset of assets) {
       if (typeof asset !== 'string' || asset !== asset.trim() || /^[a-f0-9]{64}$/i.test(asset))
         throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 素材须提供片内路径');
-      const checked = checkEgress(dir, { asset, service, env: opts.env, configPath: opts.configPath });
-      try {
-        checkedFile(dir, checked.asset);
-      } catch (err) {
-        throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', err.message);
-      }
+      checkEgress(dir, { asset, service, env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath });
     }
   }
   requireRunning(dir);
@@ -453,6 +472,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
         '视频单必须提供可追溯来路的输入图（--input 或 --input-sha）',
       );
     }
+    const latestQc = checkOrderSlot(dir, orders, params.shot, params.inputFile, inputSha, 'first');
     const lineage = traceLineage(orders, inputSha);
     if (!lineage.found) {
       throw new VsError(
@@ -510,7 +530,6 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     }
 
     // 5. Latest QC must be pass (INPUT_NOT_PASSED); candidate-stage face_closeup pass requires final double-QC first.
-    const latestQc = findLatestKeyframeQcReport(dir, params.shot, inputSha);
     if (!latestQc || latestQc.data?.result !== 'pass' || latestQc.data?.final_review_required === true) {
       const reason =
         latestQc?.data?.final_review_required === true
@@ -540,8 +559,28 @@ export function validateOrderGate(filmDir, params, opts = {}) {
         },
       );
     }
+    checkOrderReference(dir, currentContract, latestQc.data, 'first');
     if (currentContract.frames === 'first_last') {
       lastEvidence = lastFrameEvidence(dir, params, lineageIndex) ?? { last_reason_missing: true };
+      if (params.lastFile) {
+        const sha = lastEvidence.last_sha;
+        const tail = checkOrderSlot(dir, orders, params.shot, params.lastFile, sha, 'last')?.data;
+        if (hasLastReference(currentContract)) {
+          if (!sha || !lastEvidence.last_lineage) {
+            throw new VsError(EXIT_CODES.RULE_REJECTED, 'NO_LINEAGE', '尾帧不可读或缺少合法来路');
+          }
+          if (sha === inputSha || (tail && tail.endpoint !== 'last')) {
+            throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '尾帧须有独立的尾端验片记录');
+          }
+          if (tail?.result !== 'pass' || tail.final_review_required) {
+            throw new VsError(EXIT_CODES.RULE_REJECTED, 'INPUT_NOT_PASSED', '尾帧最新验片未通过');
+          }
+          if (tail.contract_sha256 !== currentContract.contract_sha256) {
+            throw new VsError(EXIT_CODES.RULE_REJECTED, 'CONTRACT_CHANGED', '尾帧契约发生变化');
+          }
+          checkOrderReference(dir, currentContract, tail, 'last');
+        }
+      }
     }
   }
 
@@ -692,20 +731,26 @@ function lastFrameEvidence(dir, { lastFile, lastSkipReason }, index) {
 
 export function listOrders(filmDir, { orderId, shot, service, pending } = {}) {
   const rows = readOrders(filmDir);
+  const filterService = String(service ?? '').trim().toLowerCase();
   const receipts = new Map();
   for (const row of rows) {
-    if (row.type === 'collect' || row.source === 'collect' || row.type === 'fail')
+    // 与去重和预算一致，收取凭据优先于失败记录。
+    if (row.type === 'collect' || row.source === 'collect' ||
+        (row.type === 'fail' && !receipts.has(row.order_id))) {
       receipts.set(row.order_id, row);
+    }
   }
   const orders = [];
   for (const row of rows) {
     if (row.type !== 'order' || (orderId && row.order_id !== orderId) ||
-        (shot && row.shot !== shot) || (service && (row.service || 'mivo') !== service)) continue;
+        (shot && row.shot !== shot)) continue;
+    const rowService = String(row.service || 'mivo').trim().toLowerCase();
+    if (filterService && rowService !== filterService) continue;
     const end = receipts.get(row.order_id);
     if (pending && end) continue;
     orders.push({
       order_id: row.order_id, state: !end ? 'pending' : end.type === 'fail' ? 'failed' : 'collected',
-      service: row.service || 'mivo', shot: row.shot, version: row.version, step: row.step,
+      service: rowService, shot: row.shot, version: row.version, step: row.step,
       slot: row.slot ?? null, dedupe_key: row.dedupe_key ?? null,
       platform_order_id: end?.platform_order_id ?? row.platform_order_id ?? null, files: end?.files ?? [],
       created_at: row.created_at ?? null, collected_at: end?.collected_at ?? null, failed_at: end?.failed_at ?? null,
@@ -3591,9 +3636,9 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     let appended = false;
     try {
       const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
-        'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min', 'owner'];
+        'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min'];
       const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
-      const record = save({type:'order', ...inherited, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
+      const record = save({type:'order', ...inherited, owner:filmForStorage.director_session, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
         ...(filmForStorage.codename ? {codename:filmForStorage.codename} : {}),
         ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
         draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});

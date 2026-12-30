@@ -341,6 +341,9 @@ test('SC2 审阅包批准不覆盖副本，精确批准或生产回执才可继�
     }
     writeFileSync(ledger, '');
     signGate(signing, filmDir, 'g1', [asset]);
+    assert.equal(checkEgress(filmDir, {
+      asset, service: 'mivo', env: signing.envVerify, pubPath: signing.pubPath,
+    }).allowed, true);
     for (const res of [check(), register()]) assert.equal(res.status, 0, res.stdout + res.stderr);
   });
 });
