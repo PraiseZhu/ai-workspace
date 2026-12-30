@@ -620,4 +620,14 @@ test('SC4 分段预览合成分镜保留第 2 段及其真实草稿派生来路'
   assert.equal(invalid.status, 2);
   assert.equal(invalid.json.report.failed_step, 'segment_preview');
   assert.match(invalid.json.report.failure_reason, /不属于当前分段 2/);
+
+  // 在制片的第 7 段需要跨过多个前序位置，不能跨段复用未定稿图。
+  doc.shots[1].segment = rows[0].segment = '7';
+  writeFileSync(shotsPath, JSON.stringify(doc));
+  writeFileSync(join(film, 'orders.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  const seventh = runCli(['rehearse', 'run', '--film', film, '--segment', '7', '--json'], env);
+  assert.equal(seventh.status, 0, seventh.json?.report?.failure_reason ?? seventh.stderr);
+  const preview = seventh.json.report.steps[5];
+  assert.equal(preview.details.segment, '7');
+  assert.equal(preview.details.derives[0].output_sha256, output.sha256);
 });

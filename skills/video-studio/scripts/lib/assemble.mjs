@@ -904,24 +904,14 @@ async function previewSegmentBody(dir, board, segment) {
     if (!ok) throw new VsError(2, 'INVALID_PREVIEW', message);
   }
   const approved = readJsonFile(join(board, 'approved.json'));
-  const groups = approved.segments.data;
-  requirePreview(/^[1-9]\d*$/.test(segment), '分段编号无效');
+  const group = approved.segments.data[Number(segment) - 1];
+  requirePreview(group && /^[1-9]\d*$/.test(segment), '分段编号无效');
   const shotsById = new Map();
   const shotsPath = checkedFile(dir, 'shots.json', { optional: true });
   if (existsSync(shotsPath)) {
     for (const item of readShots(dir)) {
       if (item && typeof item.id === 'string') shotsById.set(item.id, item);
     }
-  }
-  // 离线合成板只收录选中段。板内下标仅用于取镜头，草稿、派生和回执仍使用原片段号。
-  const synthetic = process.env.VIDEO_STUDIO_REHEARSE_OFFLINE === '1' &&
-    resolve(dir) === resolve('film') && resolve(board) === resolve('v1') &&
-    groups.length === 1 && groups[0].scene === `rehearsal-${segment}`;
-  const group = synthetic ? groups[0] : groups[Number(segment) - 1];
-  requirePreview(group, '分段编号无效');
-  if (synthetic) {
-    requirePreview(group.ids.every(id => shotsById.has(id) &&
-      String(shotsById.get(id).segment || '1') === segment), '合成分镜与镜头所属分段不符');
   }
   const rows = readOrders(dir);
   const images = [];

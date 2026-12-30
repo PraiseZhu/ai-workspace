@@ -686,7 +686,7 @@ function findLatestBoardDir(filmDir) {
 }
 
 // 没有分镜版本的新片也必须通过 film-board 自己的完整性检查。
-// 仅在第六步生成这一段，模拟记录随复制品销毁，不作为正式分镜批准。
+// 仅在第六步生成临时分镜，模拟记录随复制品销毁，不作为正式分镜批准。
 function buildSyntheticBoardInCopy(copyRoot, film, selectedShots, segment) {
   const { run } = createRequire(import.meta.url)('../../../film-board/scripts/lib/flow.mjs');
   const dir = join(copyRoot, 'v1');
@@ -694,6 +694,29 @@ function buildSyntheticBoardInCopy(copyRoot, film, selectedShots, segment) {
   run('start', dir, ['演练分镜', '备选一', '备选二']);
   run('pick', dir, { choice: 1, record });
   const { width, height } = computeRehearseSize(film);
+  // assemble 按分段表下标取段。前面的段仅用于定位，不生成订单或派生记录。
+  // 每段都会占用 ffmpeg 的多个输入，避免异常段号导致无界展开。
+  const position = Number(segment);
+  if (!Number.isSafeInteger(position) || position < 1 || position > 256) {
+    throw new VsError(2, 'INVALID_SEGMENT', '临时分镜支持第 1 至 256 段');
+  }
+  const prefix = [];
+  const ids = new Set(selectedShots.map(shot => shot.id));
+  for (let n = 1; n < position; n++) {
+    let id = 'RehearsalPad' + n;
+    while (ids.has(id)) id += 'X';
+    const audio = join(copyRoot, 'pad.wav');
+    if (n === 1) generateAudioWav(audio, 0.5);
+    const images = [0, 1].map(variant => {
+      const file = join(copyRoot, 'pad-' + n + '-' + variant + '.png');
+      const img = createImage(64, 64, 0);
+      fillRect(img, 0, 0, 64, 64, [n, variant * 160, 60]);
+      writePng(file, img);
+      return { file };
+    });
+    prefix.push({ id, scene: 'pad-' + n, action: '演练段号定位', lines: [],
+      shortSceneReason: '仅用于保留原片段号', seconds: 0.5, images, audio });
+  }
   const shots = selectedShots.map((shot, index) => {
     const seconds = Number(shot.duration_sec) || 2;
     const audio = join(dir, shot.id + '.wav');
@@ -706,8 +729,8 @@ function buildSyntheticBoardInCopy(copyRoot, film, selectedShots, segment) {
     return { id: shot.id, scene: `rehearsal-${segment}`, action: '合成首尾帧过渡', lines: [],
       shortSceneReason: '仅演练选定镜头', seconds, images, audio };
   });
-  const preview = run('preview', dir, { shots });
-  if (preview.segments.length !== 1) throw new VsError(2, 'INVALID_SEGMENT', '合成分镜超出单段长度');
+  const preview = run('preview', dir, { shots: [...prefix, ...shots] });
+  if (preview.segments.length !== position) throw new VsError(2, 'INVALID_SEGMENT', '合成分镜超出单段长度');
   run('approve', dir, { approved: true, version: 1, record });
   return dir;
 }
