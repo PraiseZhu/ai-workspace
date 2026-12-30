@@ -28,6 +28,8 @@
 
 ## 正式验片包（`qc pack`）
 
+`qc pack --kind keyframe --image last.png --endpoint last` 与 `qc-program` 共用静帧端点规则。双端静帧的程序报告必须包含端点和参考指纹。缺报告时仍可按下文用 `--no-program <原因>` 先出包，双端镜头会先绑定磁盘参考，完成程序检查后须重新出包核对。出包时核对输入和参考原图，单端仍兼容旧的最小报告。`key.json` 和 `report.json` 保留 `endpoint` 与 `reference.source_sha256`，附图时另记 `pack_file` 和 `pack_sha256`。双端视频核对并保留 `references`。出包后程序报告有变化须人工核查。复验请使用新的尝试号，保留原报告。
+
 视频和关键帧出包前先运行 `qc-program`。缺少本镜本次的 `qc/<镜头>/v<次数>/program.json` 时，命令返回 `MISSING_PROGRAM`，不创建验片包。确需先出包时传 `--no-program <原因>`，原因记在私有 `key.json` 和命令结果的 `no_program_reason` 中。例外只允许出包，程序检查仍待完成。转场包沿用原流程。
 
 ```text
@@ -71,7 +73,7 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
 
 - 先跑 `qc-program --film <片> --shot <镜> --attempt <N>`，再 `qc pack --attempt <N>`；两者同一个 `<N>`，包才读得到这次的题。
 - 每道题变成 `questions.json` 里的一道题，来源记 `program.vision.<题 id>`（如 `program.vision.ref_stats`）。答案 `key.json` 另记 `program_questions`（题号 → 程序检查题 id、参考图）和 `program_sha256`（出包时 `program.json` 的指纹），题号由此追到程序检查。
-- 亮度冷暖题附本镜参考帧（契约 `targets.hero_image`）作对照，写成包里的 `reference-ref_stats.png`（不是条目、不印编号、不用作答），题面问「本镜条目的整体亮度和冷暖，和参考图是否一致」；没有参考帧文件时问「是否符合本镜契约要的光线」。
+- 亮度冷暖题附同端参考帧（首端 `targets.hero_image`，尾端 `targets.last_image`，双端视频左首右尾）作对照，写成包里的 `reference-ref_stats.png`（不是条目、不印编号、不用作答），题面问「本镜条目的整体亮度和冷暖，和参考图是否一致」；没有参考帧文件时问「是否符合本镜契约要的光线」。
 - 题面只写中性问题：不写程序测出的亮度、冷暖数值和容差，不写程序的判断，不点明程序觉得偏了。
 
 合成结论时，程序检查只因看图确认题没有自动放行、且这些题都进了这次的包，就交给看图结论：所有必需路由（`required_routes`：候选版只要 `video-qc`，脸部特写的定稿版和样片再加 `video-qc-b`）都答「过」，`report.json` 不再因此记 `needs_human: ["program"]`，另写 `program_vision_resolved: true`；任一路答「不过」且 `items` 有本镜条目，照常记缺陷，类型 `style_drift`（缺陷表里画风跑偏的程序检测就是亮度冷暖差），结论 `fail`。以下情况照旧记 `needs_human: ["program"]`：程序检查有未校准项、判不过或有缺陷；包是改动前出的旧包（`key.json` 没有 `program_questions`）；出包后 `program.json` 变了（指纹对不上）；`program.json` 里有题没进包。`report.json` 的 `program.vision_questions` 列出题号和对应的程序检查题。
