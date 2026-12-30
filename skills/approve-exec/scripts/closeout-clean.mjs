@@ -50,7 +50,7 @@ export function cleanLocal(dir, { head, base, defaultBranch, apply = false, root
       const current = list().find(w => w.path === path);
       if (!current?.detached || current.locked || current.head !== wt.head ||
           git(path, 'rev-parse', 'HEAD') !== wt.head) return 'changed';
-      if (git(path, 'status', '--porcelain', '--ignored')) return 'dirty';
+      if (git(path, 'status', '--porcelain')) return 'dirty';
     }, () => git(dir, 'worktree', 'remove', '--', path));
   }
   for (const b of [...info.residual_branches, ...info.other_branches]) {
@@ -78,6 +78,14 @@ if (isMain(import.meta.url)) {
         !origin.endsWith(':' + repo.nameWithOwner.toLowerCase())) throw Error();
     const pr = gh('pr', 'view', values.pr, '--repo', repo.nameWithOwner, '--json', 'state,headRefOid,baseRefOid,baseRefName');
     if (pr.state !== 'MERGED' || pr.baseRefName !== repo.defaultBranchRef.name) throw Error();
+    for (const oid of [pr.baseRefOid, pr.headRefOid]) {
+      if (!/^[0-9a-f]{40}$/.test(oid)) throw Error();
+      try { git(dir, 'rev-parse', '--verify', oid + '^{commit}'); }
+      catch {
+        console.error('本地缺少 PR 基线或末端提交，请先 git fetch origin 并取回该 PR 的 head 后重试');
+        throw Error();
+      }
+    }
     const result = cleanLocal(dir, { head: pr.headRefOid, base: pr.baseRefOid,
       defaultBranch: repo.defaultBranchRef.name, apply: values.apply });
     console.log(JSON.stringify(result));

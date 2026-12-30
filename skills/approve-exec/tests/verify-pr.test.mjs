@@ -678,6 +678,8 @@ test('SC3 启动只清理过期、空闲、干净的验证检出，SIGTERM 后�
   const paths = ['approve-exec-verify-old/wt', 'approve-exec-verify-new/wt',
     'approve-exec-verify-dirty/wt', 'local-review-other/head', 'approve-exec-verify-busy/wt'].map(p => join(root, p));
   for (const path of paths) f.git(['worktree', 'add', '--detach', path, f.headSha]);
+  writeFileSync(join(f.dir, '.git', 'info', 'exclude'), 'build-output\n');
+  writeFileSync(join(paths[0], 'build-output'), 'ignored');
   writeFileSync(join(paths[2], 'keep'), 'dirty');
   for (const path of paths.filter(p => p !== paths[1])) utimesSync(path, 1, 1);
   const args = { repo: REPO, repoDir: f.dir, head: f.headSha, base: f.baseSha, pr: 1, tmpBaseDir: root };
@@ -691,11 +693,11 @@ test('SC3 启动只清理过期、空闲、干净的验证检出，SIGTERM 后�
   const before = f.git(['worktree', 'list', '--porcelain']);
   const script = new URL('../scripts/verify-pr.mjs', import.meta.url);
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { verifyPr } from '${script}';
-    const result = verifyPr({ ...${JSON.stringify(args)}, card: { ...${JSON.stringify(BASE_CARD)},
-      verify: [{ name: 'term', command: 'kill -TERM ' + process.pid + ' && echo sent' }] } });
-    if (!result.items[0]?.ok) process.exit(5);
-  `], { encoding: 'utf8', timeout: 20000 });
-  assert.ok(child.status === 143 || child.signal === 'SIGTERM' || child.status === 0, child.stderr);
+    import { verifyPrAsync } from '${script}';
+    const result = await verifyPrAsync({ ...${JSON.stringify(args)}, card: { ...${JSON.stringify(BASE_CARD)},
+      verify: [{ name: 'term', command: 'kill -TERM ' + process.pid + ' && sleep 12' }] } });
+    process.exit(result.interrupted ?? 5);
+  `], { encoding: 'utf8', timeout: 8000 });
+  assert.equal(child.status, 143, child.stderr);
   assert.equal(f.git(['worktree', 'list', '--porcelain']), before);
 });

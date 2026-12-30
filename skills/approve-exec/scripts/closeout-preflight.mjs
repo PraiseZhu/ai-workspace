@@ -440,6 +440,7 @@ function parsePorcelainStatus(stdout) {
 export function inspectLocalRepo(repo, repoDir, {
   mergedHeads = [],
   baseCommit = null,
+  bases = new Map(),
   exec = spawnSync,
   homeDir = homedir(),
 } = {}) {
@@ -515,11 +516,14 @@ export function inspectLocalRepo(repo, repoDir, {
 
   // 压缩合并后，基线可达的历史不属于本次 PR。精确 head 兼容普通合并。
   const commits = new Set(headSet);
-  const baseline = baseCommit ?? baseRef;
   for (const head of headSet) {
+    const baseline = bases.get(head) ?? baseCommit ?? baseRef;
     if (!baseline || !SHA40_RE.test(head)) continue;
     const fork = runReadOnlyGit(repoDir, ['merge-base', baseline, head], { exec });
-    if (!fork.ok || !SHA40_RE.test(fork.stdout.trim())) continue;
+    if (!fork.ok || !SHA40_RE.test(fork.stdout.trim())) {
+      if (bases.has(head) || baseCommit) errors.push('缺少 PR 基线或提交，请先同步仓库历史');
+      continue;
+    }
     const range = runReadOnlyGit(repoDir, ['rev-list', head, '--not', baseline], { exec });
     if (!range.ok) errors.push('无法读取 PR 提交范围');
     else for (const oid of range.stdout.trim().split(/\s+/)) if (SHA40_RE.test(oid)) commits.add(oid);
@@ -636,10 +640,10 @@ export function inspectLocalRepos(repos, {
 
   for (const repo of uniqueRepos) {
     const entry = repoDirMap.get(repo.toLowerCase()) ?? null;
-    const heads = mergedPrs
-      .filter((pr) => pr.repo?.toLowerCase() === repo.toLowerCase() && pr.head)
-      .map((pr) => pr.head);
-    const info = inspectLocalRepo(repo, entry?.dir ?? null, { mergedHeads: heads, exec, homeDir });
+    const prs = mergedPrs.filter(pr => pr.repo?.toLowerCase() === repo.toLowerCase() && pr.head);
+    const heads = prs.map(pr => pr.head);
+    const bases = new Map(prs.filter(pr => SHA40_RE.test(pr.base_sha)).map(pr => [pr.head.toLowerCase(), pr.base_sha]));
+    const info = inspectLocalRepo(repo, entry?.dir ?? null, { mergedHeads: heads, bases, exec, homeDir });
     byRepo.push(info);
     if (!info.exists) {
       missingRepos.push(repo);
@@ -1459,6 +1463,7 @@ export function runCloseoutPreflight({
         merged: pr.merged === true,
         merged_at: pr.merged_at ?? null,
         head: pr.head ?? null,
+        base_sha: prDetailsByRef.get(prRef.toLowerCase())?.base?.sha ?? null,
         merge_commit_sha: mergeCommitSha,
         accepted_head: latestPass?.head ?? null,
         head_moved: Boolean(latestPass?.head && pr.head && latestPass.head !== pr.head),

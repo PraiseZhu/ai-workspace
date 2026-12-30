@@ -1526,13 +1526,14 @@ test('SC3 启动清理过期审查检出，保留新、脏及其他前缀检出�
   const verifier = join(root, 'term.mjs')
   writeFileSync(verifier, `import {writeFileSync} from 'node:fs'
     writeFileSync(${JSON.stringify(join(root, 'sent'))}, process.cwd())
-    process.kill(process.ppid, 'SIGTERM')`)
+    process.kill(process.ppid, 'SIGTERM')
+    setTimeout(() => {}, 12000)`)
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { runChecks } from '${new URL('./local-review-check.mjs', import.meta.url)}'
-    try { runChecks({ head: '${head}', repo: 'demo/app', pr: '1' }, '${head}', process.cwd(), ${JSON.stringify(verifier)}) }
-    catch (e) { if (!e.message.includes('验证失败')) throw e }
-  `], { cwd: root, env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root }, encoding: 'utf8', timeout: 20000 })
-  assert.ok(child.status === 143 || child.signal === 'SIGTERM' || child.status === 0, child.stderr)
+    try { await runChecks({ head: '${head}', repo: 'demo/app', pr: '1' }, '${head}', process.cwd(), ${JSON.stringify(verifier)}) }
+    catch (e) { process.exit(e.interrupted ?? 5) }
+  `], { cwd: root, env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root }, encoding: 'utf8', timeout: 8000 })
+  assert.equal(child.status, 143, child.stderr)
   assert.deepEqual(paths.map(existsSync), [false, true, true, true])
   const current = readFileSync(join(root, 'sent'), 'utf8')
   assert.equal(existsSync(current), false)

@@ -131,7 +131,7 @@ direct 模式的执行会话标题使用会话标题函数生成的 `<人话任�
      - 推进过程中不建等待类定时任务（等合入、到点复查、自查），等待由对账任务负责；本步只清理仍残留的本 run 自动化（含执行会话 GitHub PR 跟进留下的任务）。
    - **清工作树（放在「清自动化」之后、交接之前）**：
      - 在执行电脑各目标仓清理前后跑 `git worktree list` 与 `git branch`（含 `.worktrees/<名>`、`.cindy-worktrees/<名>`）。先跑 `node ~/.agents/skills/approve-exec/scripts/closeout-clean.mjs --pr <号> --dry-run`，核对后换 `--apply`。本地分支末端是已合 PR 的提交（合并 head 或同一 PR 更早的提交）且未挂载才删。cleanup-branch 只删同仓非默认、非受保护且 SHA 与合并 head 一致的远端分支，平台已删记「平台已删」。
-     - 用 `git -C <路径> status --porcelain` 复核，只移除本 PR 闲置的干净临时检出。保留会话和脏检出，禁用 `git worktree remove --force`。脏树备份到主仓 `_tmp/worktree-backup/<名>/`，原样复制未跟踪文件，`git -C <路径> diff --binary HEAD` 存为 `tracked.patch`，核实落盘。
+     - 用 `git -C <路径> status --porcelain` 复核，自动清理只移除本 PR 闲置的干净临时检出。其他会话占用的检出保留。本会话工作树退出占用后，干净时用 `git worktree remove <路径>`。脏树备份到主仓 `_tmp/worktree-backup/<名>/`，原样复制未跟踪文件，`git -C <路径> diff --binary HEAD` 存为 `tracked.patch`，核实落盘后仅对本会话已备份工作树用 `git worktree remove --force <路径>`，交接记录备份后复跑清理。
      - 交接「清工作树」与 `result.closeout.prs[pr].worktree_cleaned` 填 `{target, source, checked_at}`：两条输出去掉本机绝对路径，附备份相对路径与文件数、`git worktree list; git branch` 和核对时间。
 
    再跑 `node scripts/reconcile.mjs --root <总 issue> --report`，把输出的运行报告（含本 run 会话 ID、PR 链接与上面的「自动化删除清单」）贴到总 issue（各阶段用时、审查轮数、判通过后新增提交数，用来和以前的 run 对比）。运行报告的「类型」「模型」取最近一次派发事件的实际 `route`；旧事件没有路线时写「未记录」，不按当前默认路线倒推。有 `acceptor_session` 的总 issue 按下面「交接给 BUILD」送交验收，由 BUILD 验收和关闭。缺这个字段时，照旧向用户报告全部合入及验证情况。执行会话 PR 合并前不归档；PR 合并后由 lead 按 `to_archive` 归档（第 4 步，收工时在完成自动化清理后再确认全部执行会话已归档）。全设备只有一个扫地僧，跑在 M4 PRO 上，经 SSH 清理各台电脑。遗漏的会话按 M4 PRO 扫地僧的归档规则（见 [ai-workspace PR #71](https://github.com/PraiseZhu/ai-workspace/pull/71)）兜底归档（扫地僧只留作会话归档兜底，分支和工作树由 lead 在本步按磁盘核对自行清理）。

@@ -991,3 +991,30 @@ test('SC1 压缩合并后只计算本 PR 的提交，其他检出不挡收尾', 
   git('branch', '-D', ...helpers);
   assert.equal(inspect().ok, true);
 });
+
+test('预检使用各 PR 的真实基线，不受 main 落后或普通合并影响', async t => {
+  const { inspectLocalRepos } = await import('../scripts/closeout-preflight.mjs');
+  const { repoDir } = makeTempGitRepo(t);
+  const git = (...args) => gitNoSign(repoDir, args);
+  git('switch', '-c', 'topic');
+  const commit = msg => {
+    git('commit', '--allow-empty', '-m', msg);
+    return git('rev-parse', 'HEAD');
+  };
+  const base = commit('upstream');
+  git('branch', 'baseline');
+  commit('early');
+  git('branch', 'helper');
+  const head = commit('latest');
+  git('switch', 'main');
+  const repo = 'demo/app';
+  const inspect = () => inspectLocalRepos([repo], {
+    repoDirMap: new Map([[repo, { repo, dir: repoDir }]]),
+    mergedPrs: [{ repo, head, base_sha: base }],
+  }).repos[0];
+  for (const merged of [false, true]) {
+    if (merged) git('merge', '--no-ff', 'topic', '-m', 'merged');
+    assert.deepEqual(inspect().residual_branches.map(b => b.name), ['helper', 'topic']);
+    assert.deepEqual(inspect().other_branches.map(b => b.name), ['baseline']);
+  }
+});

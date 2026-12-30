@@ -30,6 +30,8 @@ test('SC2 先预演，再复核归属与占用，保留变动分支、脏检出�
   const dirs = ['approve-exec-verify-a/wt', 'local-review-b/head', 'local-review-dirty/head',
     'local-review-other/head', 'session'].map(p => join(root, p));
   for (const dir of dirs) git('worktree', 'add', '--detach', dir, dir === dirs[3] ? future : early);
+  writeFileSync(join(root, '.git', 'info', 'exclude'), 'build-output\n');
+  writeFileSync(join(dirs[0], 'build-output'), 'ignored');
   writeFileSync(join(dirs[2], 'untracked'), 'keep');
   const options = { base, head, defaultBranch: 'main', root };
   const before = git('show-ref');
