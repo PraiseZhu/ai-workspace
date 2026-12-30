@@ -233,6 +233,47 @@ export function buildCharacterSettingItems(filmDir, opts = {}) {
   };
 }
 
+function extractIntentionalText(raw) {
+  if (typeof raw === 'string') return raw.trim();
+  if (!raw || typeof raw !== 'object') return '';
+  if (typeof raw.text === 'string' && raw.text.trim()) return raw.text.trim();
+  if (typeof raw.reason === 'string' && raw.reason.trim()) return raw.reason.trim();
+  return '';
+}
+
+function addShotIntentItems(shot, itemMap) {
+  if (Array.isArray(shot.intentional)) {
+    let seq = 0;
+    for (const raw of shot.intentional) {
+      const text = extractIntentionalText(raw);
+      if (!text) continue;
+      seq += 1;
+      const id = `shot.${shot.id}.intentional.${seq}`;
+      itemMap.set(id, {
+        id,
+        kind: 'must',
+        detector: 'vision',
+        text,
+        question: `画面是否满足以下要求：${text}？`,
+      });
+    }
+  }
+  const mode = String(shot.mode || '').trim().toUpperCase();
+  if (mode === 'C' && typeof shot.camera === 'string') {
+    const cameraText = shot.camera.trim();
+    if (cameraText) {
+      const id = `shot.${shot.id}.camera`;
+      itemMap.set(id, {
+        id,
+        kind: 'must',
+        detector: 'vision',
+        text: cameraText,
+        question: `画面是否满足以下要求：${cameraText}？`,
+      });
+    }
+  }
+}
+
 export function buildShotContract(filmDir, shotId, opts = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
@@ -316,6 +357,10 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
     });
   }
 
+  // 本单上线前已写入的验片记录、契约指纹与返修计次按既有条目集合核验；
+  // 新增的分镜意图（intentional、做法 C camera）仅用于新出验片包出题，不使旧记录失效或重置返修计次。
+  const fingerprintItems = Array.from(itemMap.values());
+  addShotIntentItems(shot, itemMap);
   const items = Array.from(itemMap.values());
   const durationSec = Number(shot.duration_sec || 0);
   const actionBySec =
@@ -342,7 +387,7 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
     payload.expected_events = Array.isArray(shot.expected_events) ? shot.expected_events : [];
   }
 
-  const contractSha256 = sha256Json(payload);
+  const contractSha256 = sha256Json({ ...payload, items: fingerprintItems });
   return {
     ...payload,
     contract_sha256: contractSha256,

@@ -621,6 +621,9 @@ export function assertPackOutsideKeys(packDir, libDir) {
 export const ZOOM_RULE =
   '可以自己再放大、裁剪本目录里的图来看（只读，不改动原图；临时图只放 out/zoom/，交卷前删掉）；判断只靠看图，不写程序判图。';
 
+export const SHOT_INTENT_RULE =
+  '分镜意图条目（source 为 shot.<镜>.intentional.<序号> 或 shot.<镜>.camera）明确要求的效果（例如干扰、收黑、截断）不算其他题的缺陷，也不算条目缺陷；条目没写到的变化、错字、过早缺字、多出或缺少的字照常判缺陷。';
+
 const BASE_RULES = Object.freeze([
   '只看本目录里的图，不读本目录以外的文件，不联网，不调用任何出图、修图服务，不改动图片。',
   ZOOM_RULE,
@@ -628,6 +631,7 @@ const BASE_RULES = Object.freeze([
   '每个条目独立判断，不按别的条目推测；有问题的条目数不固定，可能一个都没有。',
   '条目判不过就在 defects 里逐条写出缺陷（type 用下面的缺陷词表），pass 写 false；没有缺陷 defects 写 []、pass 写 true，两者必须一致。',
   'answers 逐题作答，除单独说明的记录题外，题目只针对本镜条目：每个条目单独按题目判断。pass 为 true 表示本镜条目都满足这道题的要求、禁止项没出现；为 false 表示有条目不满足，items 写出不满足的条目编号（至少一个），note 写依据。这一条只管 answers：items 里每个条目的缺陷照常逐个查、写进它自己的 defects，一个都不能省。',
+  SHOT_INTENT_RULE,
   '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录）。',
 ]);
 
