@@ -122,32 +122,63 @@ function copyFileFast(src, dst) {
   }
 }
 
-function copyDirectorySafe(srcDir, dstDir, { skipNames = new Set(), visited = new Set() } = {}) {
+function copyDirectorySafe(srcDir, dstDir, { skipNames = new Set(), ancestors = new Set() } = {}) {
   const realSrc = canonicalOrResolve(srcDir);
-  if (visited.has(realSrc)) return;
-  visited.add(realSrc);
-  mkdirSync(dstDir, { recursive: true });
-  const entries = readdirSync(srcDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  for (const name of entries) {
-    if (skipNames.has(name)) continue;
-    const src = join(srcDir, name);
-    const dst = join(dstDir, name);
-    const st = lstatSync(src);
-    if (st.isSymbolicLink()) {
-      // 复制品里不留回指原目录的符号链接；目标存在则按普通文件/目录复制。
-      if (!existsSync(src)) continue;
-      const targetSt = statSync(src);
-      if (targetSt.isDirectory()) {
-        copyDirectorySafe(src, dst, { skipNames, visited });
-      } else if (targetSt.isFile()) {
+  if (ancestors.has(realSrc)) return;
+  ancestors.add(realSrc);
+  try {
+    mkdirSync(dstDir, { recursive: true });
+    const entries = readdirSync(srcDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const name of entries) {
+      if (skipNames.has(name)) continue;
+      const src = join(srcDir, name);
+      const dst = join(dstDir, name);
+      const st = lstatSync(src);
+      if (st.isSymbolicLink()) {
+        // 复制品里不留回指原目录的符号链接；目标存在则按普通文件/目录复制。
+        if (!existsSync(src)) continue;
+        const targetSt = statSync(src);
+        if (targetSt.isDirectory()) {
+          copyDirectorySafe(src, dst, { skipNames, ancestors });
+        } else if (targetSt.isFile()) {
+          copyFileFast(src, dst);
+        }
+      } else if (st.isDirectory()) {
+        copyDirectorySafe(src, dst, { skipNames, ancestors });
+      } else if (st.isFile()) {
         copyFileFast(src, dst);
       }
-    } else if (st.isDirectory()) {
-      copyDirectorySafe(src, dst, { skipNames, visited });
-    } else if (st.isFile()) {
-      copyFileFast(src, dst);
+    }
+  } finally {
+    ancestors.delete(realSrc);
+  }
+}
+
+function resolveValidatedRepoRoot(repoRoot, env = process.env) {
+  if (!repoRoot || !String(repoRoot).trim()) return undefined;
+  const resolved = resolve(expandHome(String(repoRoot).trim(), env));
+  const scriptsSubdir = join(resolved, 'skills', 'video-studio', 'scripts');
+  if (!existsSync(scriptsSubdir) || !statSync(scriptsSubdir).isDirectory()) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'INVALID_REPO_ROOT',
+      `--repo-root 必须指向包含 skills/video-studio/scripts 的仓库根目录：${repoRoot}`,
+      { repo_root: resolved, expected_scripts_dir: scriptsSubdir },
+    );
+  }
+  const topRes = runGit(resolved, ['rev-parse', '--show-toplevel']);
+  if (topRes.status === 0 && topRes.stdout.trim()) {
+    const gitTop = canonicalOrResolve(topRes.stdout.trim());
+    if (gitTop !== canonicalOrResolve(resolved)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INVALID_REPO_ROOT',
+        `--repo-root 必须是 Git 仓库根目录（当前传入子目录 ${resolved}，仓库根为 ${gitTop}）`,
+        { repo_root: resolved, git_toplevel: gitTop },
+      );
     }
   }
+  return resolved;
 }
 
 function resolveRealRootDir(rawDir, label, { required = false } = {}) {
@@ -753,9 +784,10 @@ export function runReplica(
   const film = readFilm(realFilmDir);
   const filmJsonSha = sha256File(join(realFilmDir, 'film.json'));
   const migration = detectLegacyMigration(realFilmDir, film);
+  const validatedRepoRoot = resolveValidatedRepoRoot(repoRoot, env);
   const actualScriptsInfo = resolveScriptsState({ scriptsDir, env });
-  const scriptsInfo = resolveScriptsState({ repoRoot, scriptsDir, env, scriptsCommit });
-  if (repoRoot && !scriptsCommit && scriptsInfo.tree_sha256 !== actualScriptsInfo.tree_sha256) {
+  const scriptsInfo = resolveScriptsState({ repoRoot: validatedRepoRoot, scriptsDir, env, scriptsCommit });
+  if (validatedRepoRoot && !scriptsCommit && scriptsInfo.tree_sha256 !== actualScriptsInfo.tree_sha256) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'SCRIPTS_TREE_MISMATCH',
@@ -1246,7 +1278,8 @@ export function verifyReplica({
     );
   }
 
-  const scriptsInfo = resolveScriptsState({ repoRoot, scriptsDir, env, scriptsCommit });
+  const validatedRepoRoot = resolveValidatedRepoRoot(repoRoot, env);
+  const scriptsInfo = resolveScriptsState({ repoRoot: validatedRepoRoot, scriptsDir, env, scriptsCommit });
 
   const failResult = (status, reasons, reportSha = null, report = null) => ({
     ok: false,

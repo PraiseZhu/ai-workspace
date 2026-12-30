@@ -654,4 +654,35 @@ test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状�
   );
   assert.equal(brokenRes.status, 2, `${brokenRes.stderr}\n${brokenRes.stdout}`);
   assert.equal(brokenRes.json?.code, 'BROKEN_ROOT_SYMLINK');
+
+  // R2-P2-1: --repo-root 误传仓库子目录（不含 skills/video-studio/scripts）时 run 和 verify 均拒绝
+  const { repoDir: validRepo } = initTempGitRepo(dir, { copyRealScripts: true });
+  const subdirPath = join(validRepo, 'skills', 'video-studio');
+  const subdirRunRes = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--test-key', '--repo-root', subdirPath, '--json'],
+    env,
+  );
+  assert.equal(subdirRunRes.status, 2, `${subdirRunRes.stderr}\n${subdirRunRes.stdout}`);
+  assert.equal(subdirRunRes.json?.code, 'INVALID_REPO_ROOT');
+
+  const validRunForSubdir = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--test-key', '--repo-root', validRepo, '--json'],
+    env,
+  );
+  assert.equal(validRunForSubdir.status, 0, `${validRunForSubdir.stderr}\n${validRunForSubdir.stdout}`);
+  const subdirVerifyRes = runCli(
+    ['replica', 'verify', '--report', validRunForSubdir.json.report_path, '--repo-root', subdirPath, '--json'],
+    env,
+  );
+  assert.equal(subdirVerifyRes.status, 2, `${subdirVerifyRes.stderr}\n${subdirVerifyRes.stdout}`);
+  assert.equal(subdirVerifyRes.json?.code, 'INVALID_REPO_ROOT');
+
+  // R2-P2-2: 片内存在指向 approvals 的同名目录别名（字典序排在 approvals 之前）时，approvals 仍完整复制且 gate verify 通过
+  const aliasPath = join(fx.filmDir, 'alias-approvals');
+  symlinkSync(join(fx.filmDir, 'approvals'), aliasPath, process.platform === 'win32' ? 'junction' : 'dir');
+  t.after(() => rmSync(aliasPath, { force: true }));
+  const aliasRes = runCli(['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--test-key', '--json'], env);
+  assert.equal(aliasRes.status, 0, `${aliasRes.stderr}\n${aliasRes.stdout}`);
+  assert.equal(aliasRes.json.ok, true);
+  assert.equal(aliasRes.json.report.steps[0].exit_code, 0);
 });
