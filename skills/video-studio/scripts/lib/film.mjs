@@ -4989,9 +4989,9 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     );
   }
 
-  const character = svc === 'mivo' && /^characters\//i.test(normAsset)
-    ? { exact: hasExactMivoRule(film, normAsset) } : null;
-  checkReviewCopy(filmDir, normAsset, { env, configPath, pubPath, character });
+  const exactMivoCharacter = svc === 'mivo' && /^characters\//i.test(normAsset) &&
+    hasExactMivoRule(film, normAsset);
+  checkReviewCopy(filmDir, normAsset, { env, configPath, pubPath, exactMivoCharacter });
 
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {

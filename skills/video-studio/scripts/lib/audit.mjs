@@ -1411,12 +1411,12 @@ export function checkReviewCopy(dir, path, options = {}, sha) {
     return (image || row.type === 'render') && row.files.some(f => f?.sha256 === sha);
   });
   if (receipt) return;
-  if (!/^review\//i.test(path) && options.character?.exact !== false) {
+  if (!/^review\//i.test(path)) {
     for (const gate of VALID_GATES) {
       try {
         const { payload } = verifyGate(dir, gate, options);
         if (payload.files?.some(f => f.path === path && f.sha256 === sha)) return;
-        if (gate === 'g0' && options.character?.exact && openingCoversCharacter(payload, path)) return;
+        if (gate === 'g0' && options.exactMivoCharacter && openingCoversCharacter(payload, path)) return;
       } catch (error) {
         if (!(error instanceof VsError)) throw error;
         // 缺少批准或验签失败均不构成例外。

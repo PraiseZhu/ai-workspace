@@ -392,6 +392,7 @@ for (const migrated of [true, false]) test(
     const original = 'review/film-roll/cast-v2/role.png';
     const selected = 'characters/role-turnaround.png';
     const renamed = 'characters/renamed.png';
+    const approved = 'characters/approved.png';
     const shot = 'shots/P01/v2/first.png';
     const film = JSON.parse(readFileSync(file('film.json')));
     if (!migrated) {
@@ -399,7 +400,7 @@ for (const migrated of [true, false]) test(
       film.video.approved_model = null;
       writeFileSync(file('orders.jsonl'), '');
     }
-    film.egress_allowlist.unshift(...[selected, shot, 'characters/*.png'].map(pattern => ({
+    film.egress_allowlist.unshift(...[selected, shot, 'characters/**'].map(pattern => ({
       pattern, services: ['mivo'],
     })));
     writeFileSync(file('film.json'), JSON.stringify(film, null, 2) + '\n');
@@ -412,6 +413,8 @@ for (const migrated of [true, false]) test(
     }
     writeSyntheticPng(file(original), 128, 128, 'selected-cast');
     for (const path of [selected, renamed, shot]) cpSync(file(original), file(path));
+    // 逐文件签批用另一张同样被审阅包收录的图片，避免按内容查重干扰开拍例外。
+    cpSync(writeSyntheticPng(file('review/film-roll/cast-v2/other.png'), 128, 128, 'other-cast'), file(approved));
     const send = path => ['egress', 'check', '--asset', path, '--service', 'mivo'];
     const rejected = (...args) => {
       const result = run(...args);
@@ -419,38 +422,40 @@ for (const migrated of [true, false]) test(
       assert.equal(JSON.parse(result.stdout).code, 'REVIEW_COPY_FORBIDDEN');
     };
     if (!migrated) rejected(...send(selected));
-    // 新片还明确签了别名文件，但外传只有通配规则，不能当作选定的角色路径。
-    const request = ok('gate', 'request', '--gate', 'g0', '--file', migrated ? original : [original, renamed].join(','),
+    // 逐文件批准只覆盖清单中的目标，不授权字节相同的其他名字。
+    const request = ok('gate', 'request', '--gate', 'g0', '--file', migrated ? original : [original, approved].join(','),
       '--video-model', 'minimax-h3');
     ok('gate', 'sign', '--request', request.request_path, '--decision', 'pass', '--words', '同意开拍');
     const { payload } = ok('gate', 'verify', '--gate', 'g0');
     assert.ok(payload.production.film_sha256 || payload.opening_film_sha256);
     assert.ok(!payload.files.some(f => f.path === selected));
-    if (!migrated) assert.ok(payload.files.some(f => f.path === renamed));
+    assert.ok(!payload.files.some(f => f.path === renamed));
+    if (!migrated) assert.ok(payload.files.some(f => f.path === approved));
     rejected(...send(shot));
     rejected(...send(renamed));
     rejected('import', '--file', selected, '--source', 'manual', '--shot', 'P01');
     if (migrated) {
-      // 模拟开拍后的外传增补。重签只覆盖原图，不能把开拍时的角色授权转给别名。
+      // 模拟开拍后的外传增补。重签覆盖原图和独立批准的目标，不能授权未签的别名。
       writeFileSync(file('request.txt'), '单文件规则增补');
       ok('egress', 'allowlist-add', '--pattern', renamed, '--services', 'mivo',
-        '--insert-before', 'characters/*.png', '--reason', '增补', '--request', 'request.txt');
-      signGate(signing, filmDir, 'egress', [original]);
+        '--insert-before', 'characters/**', '--reason', '增补', '--request', 'request.txt');
+      signGate(signing, filmDir, 'egress', [original, approved]);
       ok('gate', 'verify', '--gate', 'g0');
       rejected(...send(renamed));
     }
+    assert.equal(ok(...send(approved)).allowed, true);
     assert.equal(ok(...send(selected)).allowed, true);
   },
 );
 
-test('SC4 旧式开拍批准未绑定片子指纹，精确白名单仍须有目标文件签批', () => {
+test('SC4 旧式开拍批准无片子指纹，通配白名单下仍认逐文件签批', () => {
   withTmp('vs-cast-old-', tmp => {
     const { filmDir, signing } = setup(tmp.root, tmp.env);
     const asset = 'characters/role.png';
     const original = 'review/pack/role.png';
     const path = join(filmDir, 'film.json');
     const film = JSON.parse(readFileSync(path));
-    film.egress_allowlist.push({ pattern: asset, services: ['mivo'] });
+    film.egress_allowlist.push({ pattern: 'characters/**', services: ['mivo'] });
     writeFileSync(path, JSON.stringify(film));
     cpSync(writeSyntheticPng(join(filmDir, original), 128, 128, 'role'), join(filmDir, asset));
     const run = args => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
