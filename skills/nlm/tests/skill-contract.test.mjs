@@ -106,16 +106,29 @@ test('SC1：已授权公开专项预检、两步无题建会再实核送题、�
   ]) {
     assert.ok(preflight.includes(token), `SC1 preflight missing: ${token}`);
   }
-  // P2 ①：公开专项跨机派单必须无题建会、实核五项后再向同一会话送题，不符时含题消息为 0 次。
+  // P2 ①：公开专项跨机派单必须无题建会（标题与正文均不含题）、实核五项后再向同一会话送题，不符时含题标题与消息均为 0 次。
   for (const token of [
     '两步建会送题',
     '无题建会话',
+    'nlm-专项预检丨<MMDD>',
+    '禁止在首步标题里写入题面或题面简称',
     '只发准备与预检指令（不含公开题面、不含续问问题、不含材料）',
     '实核后再送题',
     'send_to_session(target_session_id=<已核会话>)',
-    '含题消息为 0 次、NotebookLM 外送为 0 次',
+    '含题标题、含题消息与 NotebookLM 外送均为 0 次',
   ]) {
     assert.ok(fallback.includes(token), `SC1 two-step dispatch missing: ${token}`);
+  }
+  const step1 = fallback.slice(fallback.indexOf('第 1 步（无题建会话）'), fallback.indexOf('第 2 步（实核后再送题）'));
+  assert.doesNotMatch(step1, /nlm-<简短中文主题/, 'SC1 step-1 create must not embed topic in title');
+  // P2 ⑤：专项第 2 步必须显式传递入口来源与研究模式（fast/deep/max/followup），不得由 effort 替代。
+  const step2 = fallback.slice(fallback.indexOf('第 2 步（实核后再送题）'), fallback.indexOf('本人直接指令'));
+  for (const token of [
+    '入口来源（`INSIGHT 公开专项`）',
+    '明确研究模式（`fast` / `deep` / `max` / `followup`',
+    '不得由模型推理 `effort` 替代',
+  ]) {
+    assert.ok(step2.includes(token), `SC1/SC3 step-2 dispatch missing: ${token}`);
   }
 });
 
