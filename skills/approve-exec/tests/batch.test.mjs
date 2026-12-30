@@ -227,6 +227,7 @@ test('brief：开工消息保留原协议，请求只携带智能路由和执行
   assert.equal(out.request.title, '同步状态读取丨1107');
   assert.equal(out.request.use_worktree, true);
   const m = out.request.message;
+  assert.doesNotMatch(m, /输入来路与账本分工/);
   for (const must of ['推到正式 PR', 'lead-sess-1', `批准执行待验收 ${ref(11)} PR #<号> head`, `批准执行已转正式 ${ref(11)} PR #<号>`, `批准执行卡住 ${ref(11)}`, `批准执行请示 ${ref(11)}`,
     'timeout 540 gh pr checks', '不直接问用户', 'references/owner-protocol.md', `任务 issue：${ref(11)}`, '`manage_session_prs`（action=attach', '其余命名不变',
     '总 issue：acme/app#10', '不要 git checkout -b 另开分支', 'git push origin HEAD:<PR 分支名>', '不算越界', '全部检查都跑完且通过', `check-pr-body.sh --stage ready <owner/repo#PR号> ${ref(11)}`,
@@ -2202,22 +2203,58 @@ function registerSample(t) {
   return film;
 }
 
+function videoBrief(criterion, roots, home) {
+  const env = {...process.env, HOME:home, USERPROFILE:home};
+  if (roots === undefined) delete env.VIDEO_STUDIO_FILMS_ROOT;
+  else env.VIDEO_STUDIO_FILMS_ROOT = roots;
+  const f = fixtureWithKind('视频');
+  const base = 'api repos/' + REPO + '/issues/';
+  f[base + '10'].body = '> 总 issue · 执行类型 视频';
+  const child = f[base + '11'];
+  child.body = segmentBody(11, criterion) + '\n## 真实环境\n\n涉及：私有仓和外部服务。\n';
+  child.created_at = '2026-12-29T00:00:00Z';
+  f[base + '10/sub_issues?per_page=100'] = [child];
+  const {repoDir, ghPath, headroomPath} = writeFixture(f);
+  return spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10),
+    '--lead', 'L', '--lead-digest', leadReceipt('L', 'codex', 'gpt-6.3-astra'), '--lead-device', M3_MAX,
+    '--repo-dir', repoDir, '--project', repoDir, '--gh-fixture', ghPath, '--headroom-fixture', headroomPath],
+  {encoding:'utf8', env});
+}
+
+test('视频 brief 未设置变量时用默认根目录，显式根目录独占，登记必须唯一', () => {
+  const {dir:home} = writeFixture({});
+  const root = join(home, 'AI-Agent', 'Claude', 'projects');
+  const register = dir => {
+    mkdirSync(dir, {recursive:true});
+    writeFileSync(join(dir, 'film.json'), JSON.stringify({codename:'sample'}));
+  };
+  const film = join(root, '工作目录');
+  register(film);
+  const run = roots => videoBrief(undefined, roots, home);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(JSON.parse(result.stdout).request.message.includes(film));
+  const custom = join(home, 'custom');
+  mkdirSync(custom);
+  const missing = run(custom);
+  assert.equal(missing.status, 2);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /登记匹配到 0 个目录.*VIDEO_STUDIO_FILMS_ROOT/);
+  register(join(custom, 'other'));
+  const explicit = run(custom);
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.ok(JSON.parse(explicit.stdout).request.message.includes(join(custom, 'other')));
+  register(join(root, 'second'));
+  const duplicate = run();
+  assert.equal(duplicate.status, 2);
+  assert.equal(duplicate.stdout, '');
+  assert.match(duplicate.stderr, /登记匹配到 2 个目录/);
+});
+
 test('视频 brief 按 SC1 区分制作流程，缺登记或同名多份不发请求', t => {
   const film = registerSample(t);
-  const run = (criterion, roots = process.env.VIDEO_STUDIO_FILMS_ROOT) => {
-    const f = fixtureWithKind('视频');
-    const base = 'api repos/' + REPO + '/issues/';
-    f[base + '10'].body = '> 总 issue · 执行类型 视频';
-    const child = f[base + '11'];
-    child.body = segmentBody(11, criterion) + '\n## 真实环境\n\n涉及：私有仓和外部服务。\n';
-    child.created_at = '2026-12-29T00:00:00Z';
-    f[base + '10/sub_issues?per_page=100'] = [child];
-    const {repoDir, ghPath, headroomPath} = writeFixture(f);
-    return spawnSync(process.execPath, [CLI, 'brief', '--item', ref(11), '--root', ref(10),
-      '--lead', 'L', '--lead-digest', leadReceipt('L', 'codex', 'gpt-6.3-astra'), '--lead-device', M3_MAX,
-      '--repo-dir', repoDir, '--project', repoDir, '--gh-fixture', ghPath, '--headroom-fixture', headroomPath],
-    {encoding:'utf8', env:{...process.env, VIDEO_STUDIO_FILMS_ROOT:roots}});
-  };
+  const {dir:home} = writeFixture({});
+  const run = (criterion, roots = process.env.VIDEO_STUDIO_FILMS_ROOT) => videoBrief(criterion, roots, home);
   const message = criterion => {
     const r = run(criterion);
     assert.equal(r.status, 0, r.stderr);
@@ -2225,7 +2262,11 @@ test('视频 brief 按 SC1 区分制作流程，缺登记或同名多份不发�
     assert.ok(text.includes(film));
     assert.match(text, /vs\.mjs.*--film/);
     assert.match(text, /私有仓工作树只提交本段镜号目录/);
-    return text;
+    const [workflow, rules] = text.split('输入来路与账本分工');
+    assert.ok(rules);
+    assert.match(rules, /不得把 review\/.*复制进 shots\/.*不得.*import.*egress check.*旧图先报主控/);
+    assert.match(rules, /只经 vs\.mjs 写入.*本机渲染、下单和回执登记由本会话做.*import、import-void 和升档登记只由主控做/);
+    return workflow;
   };
   const local = message('核对当前版本本机渲染记录、产物文件指纹和实测帧数');
   assert.match(local, /本机渲染.*验片.*分段预览/);

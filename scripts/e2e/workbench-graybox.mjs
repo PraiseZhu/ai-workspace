@@ -430,15 +430,18 @@ export function extractTomlTopLevelString(tomlText, keyName) {
 }
 
 const CODEX_UPDATES_LOCAL_OK_SUMMARY = 'update configuration is locally consistent';
-// #145 SC7: on macOS `codex doctor` sometimes cannot read the unified security log and reports this exact warning;
-// seconds later the same check is ok. It is a local runtime state, not a config problem, so it is recorded, not failed.
 const WINDOWS_HOST_NOTICES = new Map([
   ['git.worktree.dev_drive', 'this worktree is not on a Windows Dev Drive; moving it to a trusted Dev Drive can significantly improve repository and filesystem performance'],
   ['security.endpoint', 'endpoint protection detected; Codex exclusions are unverified'],
 ]);
 
+// #145 SC7: the macOS unified security log may be unavailable at runtime.
+// codex-cli 0.167.1 also reports unavailable Gatekeeper diagnostics (#971).
 const CODEX_RUNTIME_ONLY_WARNINGS = new Map([
-  ['desktop.security.enforcement', 'recent macos security enforcement history was unavailable'],
+  ['desktop.security.enforcement', new Set([
+    'recent macos security enforcement history was unavailable',
+    'the desktop security assessment was unavailable',
+  ])],
 ]);
 
 // #152: G3 runs `codex doctor --json` under an isolated temporary HOME (`prHome`) without copying real
@@ -584,7 +587,7 @@ export function evaluateCodexDoctorOutput(input, options = {}) {
       ignoredUpdateProbes.push({ id, probe: ignoredProbe });
       continue;
     }
-    if (status === 'warning' && (CODEX_RUNTIME_ONLY_WARNINGS.get(id) === summary ||
+    if (status === 'warning' && (CODEX_RUNTIME_ONLY_WARNINGS.get(id)?.has(summary) ||
         (windowsFixture && WINDOWS_HOST_NOTICES.get(id) === summary))) {
       ignoredRuntimeChecks.push({ id, status, summary });
       continue;
