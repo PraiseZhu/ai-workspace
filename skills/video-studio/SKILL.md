@@ -67,6 +67,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `render --film <目录> --shot <镜> [--frames <帧号,…>]` | 做法 C：本机 three.js + 无头 Chrome 确定性逐帧渲染 | 已实现（子 6），见 [docs/render.md](docs/render.md) |
 | `vs-reconcile.mjs` / `vs-tick.py` | 视频对账纯计算与 M4 本机脚本模式定时叫醒 | 已实现（子 7），见 [docs/reconcile.md](docs/reconcile.md) |
 | `qc pack\|record\|report` | 生成看图验片包（白边编号、2×2 放大、对照图）与校验验片报告；`qc pack --stage candidate\|final\|sample`（默认 `final`）定验片阶段，新片只要 `video-qc-b`，旧片候选版只要 `video-qc`，旧片脸部特写的定稿版和样片还要 `video-qc-b`，只过候选版的脸部特写不能下视频单；与 `qc-program` 用同一个 `--attempt` 时，程序检查的看图确认题进包，必需路由都答过就不再记 `needs_human: ["program"]` | 已实现（子 8；`--stage` 子 13；看图题进包子 14），见 [docs/qc-vision.md](docs/qc-vision.md) |
+| `exam add --suite likeness-<系列> --film <目录> --file <图> --has-defect true\|false --id <题号> --basis <依据> [--crop x,y,w,h]` | 导演签完 g0 后，只能经 add、pack、grade 维护本系列。禁止手改库内 JSON、在片内另设库、改其他考卷或自行提交资料库 | [建卷与重考](docs/qc-vision.md) |
 | `exam run\|pack\|grade\|status` | 考卷运行、出卷、判分与可信表 `trust.json`；`exam pack --suite likeness-<系列>` 必须带 `--film <同系列片子目录>`，角色设定从片子设定卡读、和正式验片同源 | 已实现（子 8；`--film` 子 12），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `escape add --film <目录> --shot <镜> --file <文件> --defect <类> --words "<原话>"` | 漏检回灌：把用户发现的漏检收入考卷并标记待重考 | 已实现（子 8），见 [docs/qc-vision.md](docs/qc-vision.md) |
 | `accept --film <目录> [--sessions-closed]`、`accept files\|waive` | BUILD 交片终验 11 项（含意图核对 g3）、关卡 3 覆盖清单、签名免检记录 | 已实现（子 9；意图项 #749），见 [docs/accept.md](docs/accept.md) |

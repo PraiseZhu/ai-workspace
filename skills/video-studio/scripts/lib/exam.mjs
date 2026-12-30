@@ -16,14 +16,15 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
-  writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { buildCharacterSettingItems } from './contract.mjs';
-import { findShot, readFilm, readJsonFile, readShots, sha256Buffer, sha256File } from './film.mjs';
+import { verifyGate } from './approvals.mjs';
+import { computeScope, findShot, readFilm, readJsonFile, readShots, sha256Buffer, sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { computeGrainScore, loadThresholds, runProgramQc } from './qc-program.mjs';
@@ -815,7 +816,10 @@ function writeExclusive(destAbs, buf) {
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
   const fd = openSync(destAbs, flags, 0o644);
   try {
-    writeSync(fd, buf);
+    writeFileSync(fd, buf);
+  } catch (error) {
+    rmSync(destAbs, { force: true });
+    throw error;
   } finally {
     closeSync(fd);
   }
@@ -835,6 +839,205 @@ function assertExamTarget(destAbs, suiteDir, libDir) {
   if (!isInsidePath(suiteDir, libDir) || !isInsidePath(destAbs, suiteDir)) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'ESCAPE_TARGET_OUTSIDE', `回灌文件必须写在资料库 assets/exam/<考卷>/ 里：${destAbs}`);
   }
+}
+
+// 先逐层检查，不让 realpath 把片内或库内的软链悄悄折叠。
+function checkExamPath(root, path, kind = 'source') {
+  const rel = relative(root, path);
+  if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
+    throw new VsError(3, 'EXAM_SOURCE_OUTSIDE', '来源须在片子目录内');
+  }
+  if (kind === 'source' && /^qc(?:[\\/]|$)/i.test(rel)) {
+    throw new VsError(3, 'EXAM_SOURCE_FORBIDDEN', '不能从验片包取证');
+  }
+  let part = root;
+  for (const name of ['', ...rel.split(sep)]) {
+    part = join(part, name);
+    if (lstatOrNull(part)?.isSymbolicLink()) {
+      throw new VsError(3, kind === 'target' ? 'EXAM_TARGET_SYMLINK' : 'EXAM_SOURCE_SYMLINK', '考题路径不能经过软链');
+    }
+  }
+  return rel.split(sep).join('/');
+}
+
+function signedReference(dir, payload, file, sha) {
+  function lockedJson(path, hash) {
+    if (!path || !hash) return null;
+    const abs = resolve(dir, path);
+    checkExamPath(dir, abs);
+    if (!lstatOrNull(abs)?.isFile()) return null;
+    const bytes = readFileSync(abs);
+    return sha256Buffer(bytes) === hash ? JSON.parse(bytes) : null;
+  }
+  const files = payload.files ?? lockedJson(payload.request_file, payload.request_sha256)?.files ?? [];
+  const hashOf = path => files.find(f => f.path === path)?.sha256;
+  const matches = ref => (ref?.file ?? ref?.path) === file && ref.sha256 === sha;
+  const hasRef = doc => doc?.approved_refs?.some(matches) ||
+    doc?.characters?.some(c => c.refs?.some(matches) || c.approved_refs?.some(matches));
+  if (hashOf(file)) return hashOf(file) === sha;
+  const production = payload.production;
+  if (hasRef(production)) return true;
+  const style = production?.style;
+  if (style && (hashOf('film.json') || (payload.scope_sha256 && computeScope(dir).scope_sha256 === payload.scope_sha256))) {
+    for (const key of ['anchor', 'overload']) {
+      const image = style[key + '_image'];
+      if (matches(image)) return true;
+      if (image === file) {
+        const hash = style[key + '_sha256'] ?? style[key + '_image_sha256'];
+        if (hash) return hash === sha;
+      }
+    }
+  }
+  const marker = lockedJson('legacy-migration.json', hashOf('legacy-migration.json'));
+  const revisions = marker?.revisions ?? [];
+  const bibleHash = hashOf('bible.json') ??
+    revisions.findLast(r => r.updated_files?.bible_sha256)?.updated_files.bible_sha256;
+  if (hasRef(lockedJson('bible.json', bibleHash))) return true;
+  const board = revisions.findLast(r => r.sources?.board)?.sources.board;
+  if (!Number.isInteger(board?.version)) return false;
+  const base = 'board/v' + board.version;
+  const approved = lockedJson(base + '/approved.json', board.approved_sha256);
+  return approved?.frames?.data?.some(frame => frame.images?.some(image =>
+    image.final === true && image.sha256 === sha && file === base + '/board/' + image.file));
+}
+
+function examImage(abs, crop) {
+  const bytes = readFileSync(abs);
+  // loadImage 也能取视频首帧。只接受静态图像容器，避免把视频原样入库。
+  const header = bytes.toString('latin1', 0, 12);
+  if (!/^(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|RIFF[\s\S]{4}WEBP|GIF8|BM|II\x2a\x00|MM\x00\x2a)/.test(header)) {
+    throw new VsError(2, 'INVALID_IMAGE', '需要可解码的图片');
+  }
+  let image;
+  try {
+    image = loadImage(abs);
+  } catch {
+    throw new VsError(2, 'INVALID_IMAGE', '图片解码失败');
+  }
+  const sha256 = sha256Buffer(bytes);
+  if (crop === undefined) return { bytes, sha256 };
+  const box = typeof crop === 'string' && /^\d+,\d+,\d+,\d+$/.test(crop) ? crop.split(',').map(Number) : [];
+  const [x, y, w, h] = box;
+  if (!w || !h || x + w > image.width || y + h > image.height) {
+    throw new VsError(2, 'INVALID_CROP', '裁剪框须为图内 x,y,w,h，宽高为正整数');
+  }
+  const cropped = encodePng(loadImage(abs, { crop: { x, y, w, h } }));
+  if (sha256File(abs) !== sha256) throw new VsError(3, 'EXAM_SOURCE_CHANGED', '裁剪期间原图已变化');
+  return { bytes: cropped, sha256, crop: box };
+}
+
+function storeExamItem(libDir, suite, item, bytes) {
+  const paths = libPaths(libDir);
+  const dest = join(libDir, item.file);
+  const suiteDir = join(paths.examAssets, suite);
+  for (const path of [paths.manifest, paths.trust, dest]) checkExamPath(libDir, path, 'target');
+  assertExamTarget(dest, suiteDir, libDir);
+  const data = join(libDir, 'data');
+  mkdirSync(data, { recursive: true });
+  const lock = join(data, '.exam-add.lock');
+  mkdirSync(lock);
+  try {
+    const manifest = readManifest(libDir);
+    const entry = manifest.suites[suite] ??= { ...suiteConfig(suite), items: [] };
+    if (entry.items.some(i => i.id === item.id) || lstatOrNull(dest)) {
+      throw new VsError(3, 'EXAM_ITEM_EXISTS', '题号或文件已存在');
+    }
+    if (activeItems(entry).some(i => i.sha256 === item.sha256)) {
+      throw new VsError(3, 'EXAM_DUPLICATE_CONTENT', '同考卷已有相同内容');
+    }
+    entry.items.push(item);
+    const trust = readTrust(libDir);
+    const previous = trust.suites[suite];
+    const nextManifest = join(lock, 'manifest');
+    const nextTrust = join(lock, 'trust');
+    writeJson(nextManifest, manifest);
+    const backupTrust = join(lock, 'previous');
+    if (previous) {
+      writeFileSync(backupTrust, readFileSync(paths.trust));
+      Object.assign(previous, { status: 'pending_retest', retest_reason: '考卷新增题目，要重考', pending_since: item.source.added_at });
+      writeJson(nextTrust, trust);
+    }
+    mkdirSync(suiteDir, { recursive: true });
+    checkExamPath(libDir, dest, 'target');
+    assertExamTarget(dest, suiteDir, libDir);
+    writeExclusive(dest, bytes);
+    // 先撤销旧成绩，最后发布清单。中断时不能让旧成绩覆盖新题。
+    let changedTrust = false;
+    try {
+      if (previous) {
+        renameSync(nextTrust, paths.trust);
+        changedTrust = true;
+      }
+      renameSync(nextManifest, paths.manifest);
+    } catch (error) {
+      rmSync(dest);
+      if (changedTrust) renameSync(backupTrust, paths.trust);
+      throw error;
+    }
+  } finally {
+    rmSync(lock, { recursive: true });
+  }
+}
+
+export function addExamItem({ suite: raw, filmDir, file, id, hasDefect, basis, crop, character, note, env = process.env, configPath }) {
+  if (typeof raw !== 'string' || !/^likeness-.+/s.test(raw.trim())) {
+    throw new VsError(3, 'UNSUPPORTED_EXAM_ADD_SUITE', '仅支持 likeness-<系列>');
+  }
+  const suite = normalizeSuiteName(raw);
+  if (!['true', 'false'].includes(hasDefect)) throw new VsError(2, 'INVALID_HAS_DEFECT', '标签须为 true 或 false');
+  if (typeof id !== 'string' || !SAFE_NAME.test(id) || id === '.' || id.includes('..')) {
+    throw new VsError(2, 'INVALID_ID', '请提供安全的单层题号');
+  }
+  if (![filmDir, file, basis].every(v => typeof v === 'string' && v.trim())) {
+    throw new VsError(2, 'MISSING_FLAG_VALUE', '须提供片子、图片和依据');
+  }
+  const dir = resolve(filmDir);
+  const abs = resolve(dir, file);
+  const rel = checkExamPath(dir, abs);
+  if (!lstatOrNull(abs)?.isFile()) throw new VsError(2, 'INVALID_IMAGE', '来源须为常规文件');
+  const film = readFilm(dir);
+  if (likenessSuiteForFilm(film) !== suite) throw new VsError(3, 'SERIES_MISMATCH', '考卷与片子系列不符');
+  const libDir = resolveVideoLibraryDir({ env, configPath });
+  if (isInsidePath(libDir, dir)) throw new VsError(3, 'EXAM_LIBRARY_IN_FILM', '不能在片内建考卷库');
+  const drift = hasDefect === 'true';
+  let gate;
+  try {
+    gate = verifyGate(dir, 'g0', { env, configPath });
+  } catch (error) {
+    if (!drift && error.details?.reason === 'FINGERPRINT_MISMATCH' && error.message.endsWith('：' + rel)) {
+      throw new VsError(3, 'UNAPPROVED_POSITIVE_SOURCE', '已签设定图指纹不符');
+    }
+    throw new VsError(3, 'G0_NOT_APPROVED', '关卡 0 未通过验签');
+  }
+  if (gate.decision !== 'pass') throw new VsError(3, 'G0_NOT_APPROVED', '关卡 0 未通过');
+  const image = examImage(abs, crop);
+  const source = {
+    type: drift ? 'ruling_drift' : 'g0_reference', film: film.codename, file: rel, sha256: image.sha256,
+    basis, character, note, crop: image.crop, added_at: new Date().toISOString(),
+  };
+  if (!drift) {
+    if (!signedReference(dir, gate.payload, rel, image.sha256)) {
+      throw new VsError(3, 'UNAPPROVED_POSITIVE_SOURCE', '图片路径和指纹须匹配已签设定');
+    }
+    source.approval = gate.approval_file;
+    source.approval_sha256 = sha256File(resolve(dir, gate.approval_file));
+  } else {
+    // 裁定编号也可能含斜杠或版本号。已有文件或明确的文件路径才按文件取证。
+    const path = resolve(dir, basis);
+    checkExamPath(dir, path, 'basis');
+    const stat = lstatOrNull(path);
+    if (stat || isAbsolute(basis) || /^\.{1,2}[\\/]|\.(?:md|txt|jsonl?|ya?ml|csv|pdf|html?)$/i.test(basis)) {
+      if (!stat?.isFile()) throw new VsError(2, 'INVALID_BASIS', '依据须为可读片内文件');
+      source.basis_sha256 = sha256File(path);
+    }
+  }
+  const ext = image.crop ? '.png' : safeExt(abs, '.png');
+  const item = {
+    id, file: 'assets/exam/' + suite + '/' + id + ext, sha256: sha256Buffer(image.bytes),
+    answer: { has_defect: drift, defect: 'character_drift' }, source,
+  };
+  storeExamItem(libDir, suite, item, image.bytes);
+  return { ok: true, suite, ...item };
 }
 
 function readEscapeContent(src, suite, frameNo) {

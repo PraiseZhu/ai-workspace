@@ -1,8 +1,9 @@
-import { generateExam, relabelExam, buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
+import { addExamItem, generateExam, relabelExam, buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '考卷：程序题开考、看图题出卷与判卷、读可信表 trust.json';
 export const usage = [
+  'vs.mjs exam add --suite likeness-<系列> --film <目录> --file <片内图片> --has-defect true|false --id <题号> --basis <依据> [--crop x,y,w,h] [--character <角色>] [--note <说明>] [--json]',
   'vs.mjs exam generate --suite typography|props|spatial [--json]',
   'vs.mjs exam relabel --suite <考卷> --item <题号> --reviews <文件> [--json]',
   'vs.mjs exam run --suite grain|motion [--json]',
@@ -39,6 +40,16 @@ export async function run(argv, ctx = {}) {
   }
   const env = ctx.env || process.env;
 
+  if (sub === 'add') {
+    need(flags, ['suite', 'film', 'file', 'id'], sub);
+    const res = addExamItem({
+      suite: flags.suite, filmDir: flags.film, file: flags.file, id: flags.id,
+      hasDefect: flags['has-defect'], basis: flags.basis, crop: flags.crop,
+      character: flags.character, note: flags.note, env,
+    });
+    emit(ctx, flags, res, `EXAM_ADD suite=${res.suite} item=${res.id} -> ${res.file}`);
+    return EXIT_CODES.OK;
+  }
   if (sub === 'generate' || sub === 'relabel') {
     need(flags, sub === 'generate' ? ['suite'] : ['suite', 'item', 'reviews'], sub);
     const res = sub === 'generate' ? generateExam({ suite: flags.suite, env })
@@ -84,5 +95,5 @@ export async function run(argv, ctx = {}) {
     emit(ctx, flags, res, `EXAM_STATUS suite=${res.suite} status=${res.status} recall=${res.recall} false_positive=${res.false_positive}`);
     return EXIT_CODES.OK;
   }
-  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `exam 不支持子动作：${sub}（run|pack|grade|status）`);
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `exam 不支持子动作：${sub}（add|generate|relabel|run|pack|grade|status）`);
 }
