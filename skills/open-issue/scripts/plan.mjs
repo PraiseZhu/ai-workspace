@@ -1,15 +1,15 @@
 import { delivery as knowledgeDelivery, localKnowledge } from '../../approve-exec/scripts/lib/knowledge-delivery.mjs';
 import { registerSource, validateSource } from '../../build-accept/scripts/backfill.mjs';
-import { taskKind, validateInput } from './lib/plan-input.mjs';
+import { DEFERRED_KINDS, ENGINEERING_KINDS, originPrivateMarkers, taskKind, validateInput } from './lib/plan-input.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { syncBoardIssue } from '../../build-accept/scripts/board-sync.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
-import { checkSplit, splitRow } from '../../approve-exec/scripts/lib/split-check.mjs';
+import { ancestors, checkSplit, splitRow } from '../../approve-exec/scripts/lib/split-check.mjs';
 import { readRepoCard } from '../../approve-exec/scripts/lib/repo-card.mjs';
-import { assertRealEnv, parseIssueRef, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
+import { assertRealEnv, parseIssueRef, sectionText, splitSections, toScList, toScope } from '../../approve-exec/scripts/lib/issue.mjs';
 
 const valid = value => typeof value === 'string' && !!value.trim();
 const parentTitle = title => title.trim().replace(/^(?:\[总\]\s*)+/, '');
@@ -21,7 +21,554 @@ const writes = row => toScope(scope(row),row.id);
 const criteria = row => list(row.sc).map((line,i) => '- [ ] SC'+(i+1)+' '+line).join('\n');
 const edges = (row, hardOnly=false) => [...list(row.wait).map(w=>w?.from), ...list(row.uses).filter(u=>!hardOnly || !u?.parallel).map(u=>u?.from), ...(hardOnly ? [] : list(row.after)), ...row.backport ? [row.backport] : []];
 
-export function check(plan) {
+const normText = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+const stripInline = s => normText(s).replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1');
+const HARD_CONSTRAINT_RE = /为零|为\s*0\b|零次|0\s*次|不得|不能|禁止|严禁|绝不|不可|不应|不许|拒绝|拦截|阻止|停止|必须|须|零|无外送|不外送|不发送|不再发送|不写入|不覆盖|不改|不触发|不再触发|阻断/;
+const SOFT_PROMPT_RE = /仅提示|只提示|仅提醒|只提醒|提示操作者|提示用户|提醒操作者|提醒用户|提示|提醒|告知|警告|建议|通知|记录日志/;
+const STOP_CHARS = new Set([...'的了和与或及在对将把被给按从到以用为是有无不非未得能可应须必要需请只仅都均仍再也后前时中内改做']);
+
+function contentTokens(text) {
+  const cleaned = stripInline(text)
+    .replace(/验证[：:][^。\n]*/g, ' ')
+    .replace(/（测试点[：:][^）]*）/g, ' ')
+    .replace(/\(测试点[：:][^)]*\)/g, ' ');
+  const tokens = new Set();
+  for (const m of cleaned.matchAll(/[A-Za-z0-9_./-]+/g)) {
+    if (m[0].length >= 2) tokens.add(m[0].toLowerCase());
+  }
+  for (const ch of cleaned) {
+    if (/[\u4e00-\u9fff]/.test(ch) && !STOP_CHARS.has(ch)) tokens.add(ch);
+  }
+  return tokens;
+}
+
+function classifyTextMatch(expected, actual, kind) {
+  const exp = normText(expected);
+  const act = normText(actual);
+  if (!act || act === '无') {
+    return { status: 'missing', reason: '承接段落为空' };
+  }
+  if (act.includes(exp) || stripInline(act).includes(stripInline(exp))) {
+    return { status: 'matched', reason: '原文命中' };
+  }
+  const hasHard = HARD_CONSTRAINT_RE.test(exp);
+  const actHasHard = HARD_CONSTRAINT_RE.test(act);
+  const actHasSoft = SOFT_PROMPT_RE.test(act);
+  if (hasHard && !actHasHard && actHasSoft) {
+    return { status: 'weakened', reason: '原硬约束/禁项弱化为仅提示，不能自动通过' };
+  }
+  if (kind === 'prohibition' && hasHard && !actHasHard) {
+    return { status: 'weakened', reason: '禁项失去硬性禁止/零次约束，须恢复或由原件持有人复核' };
+  }
+  if (kind === 'scope' || kind === 'evidence') {
+    return { status: 'missing', reason: kind === 'scope' ? '范围未包含原件约定路径/对象' : '证据层级或验证要求未命中' };
+  }
+  const expTokens = contentTokens(exp);
+  const actTokens = contentTokens(act);
+  let overlap = 0;
+  for (const tok of expTokens) {
+    if (actTokens.has(tok)) overlap += 1;
+  }
+  const ratio = expTokens.size ? overlap / expTokens.size : 0;
+  if (overlap < 2 || ratio < 0.25) {
+    return { status: 'missing', reason: '承接位置未找到对应要求（疑似删除或遗漏）' };
+  }
+  return { status: 'needs_review', reason: '与原件可公开预期措辞不一致，须原件持有人复核语义是否等价' };
+}
+
+function originParentLinks(origin, taskId, scNum) {
+  if (!origin || !Array.isArray(origin.items)) return null;
+  const matchedItems = origin.items.filter(item =>
+    ENGINEERING_KINDS.includes(item?.kind)
+    && list(item.targets).some(t => t?.task === taskId && t?.section === 'sc' && t?.sc === scNum)
+  );
+  if (!matchedItems.length) return null;
+  const parentScs = new Set();
+  const sharedTasks = new Set();
+  const selfScs = new Set();
+  const ids = [];
+  for (const item of matchedItems) {
+    ids.push(item.id);
+    for (const target of list(item.targets)) {
+      if (target?.section !== 'sc') continue;
+      if (target.task === 'root' && Number.isInteger(target.sc)) parentScs.add(target.sc);
+      else if (typeof target.task === 'string' && target.task) {
+        sharedTasks.add(target.task);
+        if (target.task === taskId && Number.isInteger(target.sc)) selfScs.add(target.sc);
+      }
+    }
+  }
+  const listParent = [...parentScs].sort((a, b) => a - b);
+  return {
+    ids,
+    parentScs: listParent,
+    ambiguous: listParent.length > 1,
+    sharedTasks: [...sharedTasks],
+    splitCount: selfScs.size,
+  };
+}
+
+function parentOnlyItems(origin) {
+  if (!origin || !Array.isArray(origin.items)) return [];
+  const entries = [];
+  for (const item of origin.items) {
+    if (!ENGINEERING_KINDS.includes(item?.kind)) continue;
+    const targets = list(item.targets);
+    if (!targets.length) continue;
+    const scTargets = targets.filter(t => t?.task === 'root' && t?.section === 'sc' && Number.isInteger(t.sc));
+    if (scTargets.length && targets.every(t => t?.task === 'root')) {
+      entries.push({ id: item.id, scs: [...new Set(scTargets.map(t => t.sc))].sort((a, b) => a - b) });
+    }
+  }
+  return entries;
+}
+
+function schedule(tasks, hardOnly) {
+  const levels = new Map();
+  while (levels.size < tasks.length) {
+    const ready = tasks.filter(t=>!levels.has(t.id) && edges(t,hardOnly).every(k=>levels.has(k)));
+    if (!ready.length) throw Error('依赖无法排序');
+    const level = levels.size ? Math.max(...levels.values())+1 : 0;
+    for (const t of ready) levels.set(t.id,level);
+  }
+  return levels;
+}
+
+const section = (title,text) => '\n\n## '+title+'\n\n'+(text || '无');
+const auth = row => section('授权单', JSON.stringify(row.authorization ?? {entries:[],admin:false,changeCI:false}));
+function dependencies(row, refs) {
+  return [
+    ...list(row.wait).map(w=>'等 '+refs.get(w.from)+' 合入（'+w.reason+'）'),
+    ...list(row.uses).map(u=>(u.parallel ? refs.get(u.from)+' 先合（`' : '基于 '+refs.get(u.from)+' 的草稿开工（`')+u.name+'` 接收'+u.input+'，返回'+u.output+'）'),
+    ...list(row.after).map(id=>refs.get(id)+' 先合'),
+    ...row.backport ? ['等 '+refs.get(row.backport)+' 合入（回补：'+refs.get(row.backport)+'）'] : []
+  ].join('\n') || '无，随时可开工';
+}
+
+function milestones(t,refs) {
+  const waits = list(t.wait).map(w=>refs.get(w.from)+' 合入');
+  const drafts = list(t.uses).filter(u=>!u.parallel).map(u=>refs.get(u.from)+' 有唯一可用草稿');
+  const early = [...waits,...drafts];
+  const start = early.length ? early.join('、')+'（上游已合入则用合入版）'
+    : list(t.uses).length ? '按约定接口并行' : '可立即开始';
+  const upstream = edges(t).map(id=>refs.get(id)).join('、');
+  const source = refs.get(t.backport);
+  return [
+    '开草稿：'+(source ? source+' 检查通过后可先开 Draft' : start),
+    '开发：'+(source ? source+' 合入 main 后只回补原改动' : start),
+    '最终验收：'+(upstream ? upstream+' 全部合入，主控复判后原会话同步复测' : '完成开发并通过检查'),
+    '合入：'+(upstream ? upstream+' 先合，' : '')+'验收通过且检查全绿后合入 '+t.base,
+  ].join('\n');
+}
+
+function delivery(t, tasks, refs, overall, origin) {
+  const input = list(t.uses).map(u=>refs.get(u.from)+' 提供 '+u.name+'，输入 '+u.input+'，输出 '+u.output);
+  const output = tasks.filter(other=>edges(other).includes(t.id)).map(other=>{
+    const use = list(other.uses).find(u=>u.from===t.id);
+    const item = use ? use.name+' 的输出 '+use.output : t.goal+' 的合入版';
+    return other.id+'（'+other.repo+'）接收 '+item;
+  });
+  const mapping = t.sc.map((sc,i)=>{
+    const scNum = i + 1;
+    let total = '';
+    const linked = tasks.length > 1 ? originParentLinks(origin, t.id, scNum) : null;
+    if (linked) {
+      if (!linked.ambiguous && linked.parentScs.length === 1) {
+        const pSc = linked.parentScs[0];
+        const meta = linked.sharedTasks.length > 1
+          ? `（原要求 ${linked.ids.join('/')}，共同承接：${linked.sharedTasks.join('、')}）`
+          : linked.splitCount > 1
+            ? `（原要求 ${linked.ids.join('/')}，拆分为 ${linked.splitCount} 条）`
+            : `（原要求 ${linked.ids.join('/')}）`;
+        total = ` → 总单 SC${pSc}${meta}`;
+      }
+    } else {
+      const match = overall.indexOf(sc);
+      total = match>=0 && overall.lastIndexOf(sc)===match ? ' → 总单 SC'+(match+1) : '';
+    }
+    return 'SC'+scNum+' → 本单 PR SC'+scNum+total;
+  });
+  return [
+    '分工：'+t.repo+' 执行会话 负责 '+t.goal,
+    '上游输入输出：'+(input.join('、') || '无接口依赖'),
+    '下游接收：'+(output.join('、') || '无接口交接'),
+    '验收映射：'+mapping.join('、'),
+    '风险：'+t.danger,
+    '回滚：'+'在 '+t.base+' 撤销本 PR，复测本单验收项',
+  ].join('\n');
+}
+
+function rationale(t) {
+  const parallel = edges(t,true).length ? '开发须满足上游条件' : '开发不等待上游合入';
+  const reasons = [
+    ...t.backport ? ['原样回补须以主线为准'] : [],
+    ...list(t.wait).map(w=>w.reason),
+    ...list(t.uses).map(u=>'先交付约定接口 '+u.name),
+    ...list(t.after).length ? ['按发布先后合入'] : [],
+  ];
+  return parallel+'，合并依据：'+(reasons.join('、') || '无前置');
+}
+
+function childBody(t,parent,group,deps,refs=new Map(),tasks=[],overall=[],origin=undefined) {
+  const ui = t.ui?.replace(/^(\s*(?:档位\s*[：:]\s*)?)\*\*(不涉及|样式|交互)\*\*/, '$1$2');
+  const kind = taskKind({...t,ui},writes(t));
+  const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
+  return header+' · 执行类型 '+kind+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
+      + (parent ? '' : '\n\n优先级：'+t.priority)
+      + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
+      + section('只读参考',list(t.readOnly).map(p=>'- `'+p+'`').join('\n'))
+      + section('不做',t.exclude)+section('依赖',deps)+section('四个时点',milestones(t,refs))
+      + section('分工与交接',delivery(t,tasks,refs,overall,origin))
+      + section('界面与交互预期',ui || (kind === '界面' ? '待补充界面与交互预期' : '不涉及：无可见变化'))+section('界面稿',t.mockup || (kind === '界面' ? '待补充界面稿' : '不涉及'))
+      + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
+      + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
+}
+
+function decisionTable(value) {
+  if (!Array.isArray(value)) return value;
+  const rows = value.map(({date,decision,type,who,basis},i)=>{
+    const cells = [date,decision,type,who,basis].map(text=>text.replaceAll('|','&#124;'));
+    return '| D'+(i+1)+' | '+cells.join(' | ')+' |';
+  });
+  return ['| 编号 | 日期 | 决策 | 类型 | 谁定 | 依据 |','|---|---|---|---|---|---|',...rows].join('\n');
+}
+
+function related(plan) {
+  return plan.related?.length ? section('关联项',plan.related.join('\n')) : '';
+}
+
+function independentBody(plan) {
+  const [task] = plan.tasks;
+  const single = {...task,priority:plan.priority,authorization:task.authorization ?? plan.authorization};
+  return childBody(single,null,null,'无，随时可开工',new Map(),[single],[],plan.origin)
+    + related(plan)
+    + (plan.decisions !== undefined ? section('决策', decisionTable(plan.decisions)) : '')
+    + (plan.live ? section('上线后验证',plan.live) : '');
+}
+
+function buildPreview(plan, parent, refs) {
+  if (plan.tasks.length === 1) {
+    return { title: plan.title.trim(), body: independentBody(plan), children: [] };
+  }
+  parent ??= plan.repo+'#1';
+  refs ??= new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]));
+  const groups = schedule(plan.tasks,true);
+  const order = schedule(plan.tasks,false);
+  const children = [...order.keys()].map((id,i)=>{
+    const t = plan.tasks.find(t=>t.id===id);
+    const group = 'G'+(groups.get(id)+1);
+    const deps = dependencies(t,refs);
+    const body = childBody(t,parent,group,deps,refs,plan.tasks,plan.sc,plan.origin);
+    return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
+  });
+  const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
+    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps].map(x=>x.replaceAll('\n','、').replaceAll('|','&#124;')).join(' | '))];
+  const parentSolo = parentOnlyItems(plan.origin);
+  const handoffBlocks = children.map(c=>c.ref+'（'+c.id+'）\n'+delivery(plan.tasks.find(t=>t.id===c.id),plan.tasks,refs,plan.sc,plan.origin));
+  if (parentSolo.length) {
+    handoffBlocks.push('总单独验：'+parentSolo.map(e=>e.scs.map(n=>'总单 SC'+n).join('、')+'（原要求 '+e.id+'）').join('；'));
+  }
+  const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
+    +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
+    +section('分工与交接',handoffBlocks.join('\n\n'))
+    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n')+'\n\n勾选清单：\n'+children.map(c=>'- [ ] '+c.ref).join('\n'))
+    +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+rationale(plan.tasks.find(t=>t.id===c.id))+'，'+c.deps.replaceAll('\n','、')).join('\n'))
+    +related(plan)+section('决策',decisionTable(plan.decisions))+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
+  return { title: '[总] '+parentTitle(plan.title), body, children };
+}
+
+function orderedSc(scList) {
+  return [...scList.sc, ...scList.manual]
+    .sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2)));
+}
+
+function parsePreviewDocs(plan, preview, parent) {
+  const docs = new Map();
+  const isSingle = plan.tasks.length === 1;
+  if (isSingle) {
+    const taskId = plan.tasks[0].id;
+    const sections = splitSections(preview.body);
+    const scList = toScList(sectionText(sections, '验收标准'), taskId);
+    docs.set(taskId, { ref: plan.repo+'#1', sections, sc: orderedSc(scList), isParent: false });
+    return docs;
+  }
+  const rootSections = splitSections(preview.body);
+  const rootSc = toScList(sectionText(rootSections, '整体验收'), parent ?? (plan.repo+'#1'));
+  docs.set('root', { ref: parent ?? (plan.repo+'#1'), sections: rootSections, sc: orderedSc(rootSc), isParent: true });
+  for (const child of preview.children) {
+    const sections = splitSections(child.body);
+    const scList = toScList(sectionText(sections, '验收标准'), child.ref);
+    docs.set(child.id, { ref: child.ref, sections, sc: orderedSc(scList), isParent: false });
+  }
+  return docs;
+}
+
+function extractRenderedTarget(doc, target) {
+  const { sections, sc, isParent } = doc;
+  switch (target.section) {
+    case 'goal': return { ok: true, text: sectionText(sections, '目标') };
+    case 'scope': {
+      const raw = sectionText(sections, isParent ? '范围' : '范围（可改）');
+      return { ok: true, text: isParent ? raw.replace(/(?:^|\n)不做[：:][\s\S]*$/, '').trim() : raw };
+    }
+    case 'exclude': {
+      if (!isParent) return { ok: true, text: sectionText(sections, '不做') };
+      const raw = sectionText(sections, '范围');
+      const m = /(?:^|\n)不做[：:]\s*([\s\S]*)$/.exec(raw);
+      return { ok: true, text: m ? m[1].trim() : '' };
+    }
+    case 'danger': return { ok: true, text: sectionText(sections, '绝不能发生的事') };
+    case 'deps': return { ok: true, text: sectionText(sections, '依赖') };
+    case 'env': return { ok: true, text: sectionText(sections, '真实环境') };
+    case 'live': return { ok: true, text: sectionText(sections, '上线后验证') };
+    case 'decisions': return { ok: true, text: sectionText(sections, '决策') };
+    case 'sc': {
+      const idx = target.sc - 1;
+      if (idx < 0 || idx >= sc.length) {
+        return { ok: false, text: '', reason: `验收项 SC${target.sc} 不存在（实际共 ${sc.length} 条）` };
+      }
+      return { ok: true, text: sc[idx].text };
+    }
+    default: return { ok: false, text: '', reason: `不支持的段落 ${target.section}` };
+  }
+}
+
+function formatLocation(target) {
+  return target.section === 'sc' ? `${target.task}.sc#${target.sc}` : `${target.task}.${target.section}`;
+}
+
+function verifyOriginCoverage(plan, preview, parent, refs) {
+  const origin = plan.origin;
+  const errors = [];
+  const hints = [];
+  const review = [];
+  const deferred = [];
+  const unbacked = [];
+  const itemResults = [];
+  const additionResults = [];
+  const docs = parsePreviewDocs(plan, preview, parent);
+
+  const depRows = plan.tasks.map(t => ({
+    ref: t.id,
+    hard: edges(t, true).filter(valid),
+    after: edges(t).filter(valid),
+  }));
+  const taskAncestors = ancestors(depRows, false);
+  const itemsById = new Map(list(origin.items).filter(x => valid(x?.id)).map(x => [x.id.toLowerCase(), x]));
+  const changedSet = Array.isArray(origin.changed) ? new Set(origin.changed.map(x => x.toLowerCase())) : null;
+
+  const coveredSc = new Set();
+  const coveredTasks = new Set();
+
+  for (const item of list(origin.items)) {
+    if (DEFERRED_KINDS.includes(item.kind)) {
+      deferred.push({
+        id: item.id,
+        kind: item.kind,
+        expected: item.expected,
+        reason: item.reason,
+        owner: item.owner,
+        trigger: item.trigger,
+        destination: item.destination,
+      });
+      itemResults.push({ id: item.id, kind: item.kind, status: 'deferred', targets: [] });
+      continue;
+    }
+
+    const inScope = !changedSet || changedSet.has(item.id.toLowerCase());
+    const targetResults = [];
+    let itemStatus = inScope ? 'matched' : 'unchanged';
+
+    for (const target of list(item.targets)) {
+      const location = formatLocation(target);
+      const doc = docs.get(target.task);
+      if (!doc) {
+        errors.push(`原要求 ${item.id} 承接位置 ${location} 不存在（遗漏）`);
+        targetResults.push({ location, ref: null, section: target.section, ...(target.sc ? { sc: target.sc } : {}), status: 'missing' });
+        itemStatus = 'missing';
+        continue;
+      }
+      if (target.task !== 'root') coveredTasks.add(target.task);
+      if (target.section === 'sc' && Number.isInteger(target.sc)) {
+        coveredSc.add(`${target.task}#${target.sc}`);
+      }
+
+      const extracted = extractRenderedTarget(doc, target);
+      if (!extracted.ok) {
+        errors.push(`原要求 ${item.id} 承接位置 ${location} 遗漏：${extracted.reason}`);
+        targetResults.push({ location, ref: doc.ref, section: target.section, ...(target.sc ? { sc: target.sc } : {}), status: 'missing' });
+        itemStatus = 'missing';
+        continue;
+      }
+
+      if (target.section === 'deps' && target.requires) {
+        const upRef = refs?.get(target.requires);
+        const hasEdge = taskAncestors.get(target.task)?.has(target.requires);
+        const inBody = !upRef || extracted.text.includes(upRef);
+        if (!hasEdge || !inBody) {
+          errors.push(`原要求 ${item.id}（${location}）缺少对 ${target.requires} 的依赖（缺依赖）`);
+          targetResults.push({ location, ref: doc.ref, section: target.section, status: 'missing_dep' });
+          itemStatus = 'missing';
+          continue;
+        }
+      }
+
+      const verdict = classifyTextMatch(item.expected, extracted.text, item.kind);
+      targetResults.push({
+        location,
+        ref: doc.ref,
+        section: target.section,
+        ...(target.sc ? { sc: target.sc } : {}),
+        status: verdict.status,
+      });
+
+      if (verdict.status === 'missing') {
+        errors.push(`原要求 ${item.id} 在 ${location} 遗漏：${verdict.reason}（预期：「${item.expected}」）`);
+        itemStatus = 'missing';
+      } else if (verdict.status === 'weakened') {
+        review.push({
+          id: item.id,
+          kind: item.kind,
+          status: 'weakened',
+          location,
+          original: item.expected,
+          actual: extracted.text,
+          reason: verdict.reason,
+        });
+        errors.push(`原要求 ${item.id} 在 ${location} 弱化：${verdict.reason}（原：「${item.expected}」→ 现：「${extracted.text}」）`);
+        if (itemStatus !== 'missing') itemStatus = 'weakened';
+      } else if (verdict.status === 'needs_review') {
+        review.push({
+          id: item.id,
+          kind: item.kind,
+          status: 'needs_review',
+          location,
+          original: item.expected,
+          actual: extracted.text,
+          reason: verdict.reason,
+        });
+        hints.push(`改义待核 ${item.id}@${location}：原「${item.expected}」→ 现「${extracted.text}」（须原件持有人复核）`);
+        if (itemStatus === 'matched' || itemStatus === 'unchanged') itemStatus = 'needs_review';
+      }
+    }
+
+    for (const depId of list(item.dependsOn)) {
+      const depItem = itemsById.get(depId.toLowerCase());
+      if (!depItem) continue;
+      if (DEFERRED_KINDS.includes(depItem.kind)) {
+        errors.push(`原要求 ${item.id} 依赖未就绪项 ${depItem.id}（${depItem.kind}），不得自动建成可执行任务（缺依赖）`);
+        itemStatus = 'missing';
+        continue;
+      }
+      const myTasks = [...new Set(list(item.targets).map(t => t.task).filter(t => t && t !== 'root'))];
+      const depTasks = [...new Set(list(depItem.targets).map(t => t.task).filter(t => t && t !== 'root'))];
+      for (const tb of myTasks) {
+        const docB = docs.get(tb);
+        const depsText = docB ? sectionText(docB.sections, '依赖') : '';
+        for (const ta of depTasks) {
+          if (ta === tb) continue;
+          const hasEdge = taskAncestors.get(tb)?.has(ta);
+          const upRef = refs?.get(ta);
+          if (!hasEdge || (upRef && !depsText.includes(upRef))) {
+            errors.push(`原要求 ${item.id}（任务 ${tb}）缺少对原要求 ${depItem.id}（任务 ${ta}）的前置依赖（缺依赖）`);
+            itemStatus = 'missing';
+          }
+        }
+      }
+    }
+
+    itemResults.push({ id: item.id, kind: item.kind, status: itemStatus, targets: targetResults });
+  }
+
+  for (const add of list(origin.additions)) {
+    const location = formatLocation(add);
+    const doc = docs.get(add.task);
+    if (!doc) continue;
+    const extracted = extractRenderedTarget(doc, add);
+    if (!extracted.ok) {
+      errors.push(`新增依据 ${location} 指向不存在的条目：${extracted.reason}`);
+      continue;
+    }
+    if (add.task !== 'root') coveredTasks.add(add.task);
+    if (add.section === 'sc' && Number.isInteger(add.sc)) {
+      coveredSc.add(`${add.task}#${add.sc}`);
+    }
+    additionResults.push({ location, basis: add.basis });
+  }
+
+  // 反向核对：实际预览里的每条验收项与每个任务都必须有原要求或 additions 依据。
+  for (const [taskKey, doc] of docs.entries()) {
+    for (const [idx, scItem] of doc.sc.entries()) {
+      const scNum = idx + 1;
+      if (!coveredSc.has(`${taskKey}#${scNum}`)) {
+        const location = `${taskKey}.sc#${scNum}`;
+        unbacked.push({ location, text: scItem.text });
+        errors.push(`新增无依据要求：${location} 未对应任何原要求，且未在 origin.additions 说明依据`);
+      }
+    }
+  }
+  for (const t of plan.tasks) {
+    if (!coveredTasks.has(t.id)) {
+      unbacked.push({ location: t.id, text: t.goal });
+      errors.push(`新增无依据任务：${t.id} 未对应任何原要求或追加依据`);
+    }
+  }
+
+  const coverage = {
+    version: origin.version,
+    planVersion: origin.planVersion ?? origin.version,
+    mode: changedSet ? 'incremental' : 'full',
+    ...(changedSet ? { changed: [...origin.changed], previousVersion: origin.previousVersion ?? null } : {}),
+    complete: errors.length === 0 && review.length === 0 && unbacked.length === 0,
+    status: errors.length > 0 ? 'failed' : review.length > 0 ? 'needs_review' : 'complete',
+    items: itemResults,
+    review,
+    deferred,
+    additions: additionResults,
+    unbacked,
+  };
+
+  // 隐私标记泄露检查：不让原件私有标记进入公开标题、正文、提示或核对输出，且报错不回显原标记值。
+  const markers = originPrivateMarkers(origin);
+  if (markers.length) {
+    const publicBlobs = [
+      preview.title,
+      preview.body,
+      ...preview.children.flatMap(c => [c.title, c.body]),
+      ...hints,
+      JSON.stringify(coverage),
+    ];
+    const leaked = markers.some(marker => publicBlobs.some(blob => String(blob ?? '').includes(marker)));
+    if (leaked) {
+      const redact = text => {
+        let out = String(text ?? '');
+        for (const marker of markers) out = out.replaceAll(marker, '[已脱敏]');
+        return out;
+      };
+      for (let i = 0; i < errors.length; i++) errors[i] = redact(errors[i]);
+      for (let i = 0; i < hints.length; i++) hints[i] = redact(hints[i]);
+      for (const r of coverage.review) {
+        r.original = redact(r.original);
+        r.actual = redact(r.actual);
+      }
+      for (const d of coverage.deferred) {
+        d.expected = redact(d.expected);
+        d.reason = redact(d.reason);
+        d.owner = redact(d.owner);
+        d.trigger = redact(d.trigger);
+        d.destination = redact(d.destination);
+      }
+      for (const u of coverage.unbacked) u.text = redact(u.text);
+      errors.push('检测到原件私有标记进入公开内容，已阻止生成与写入（请脱敏后重试）');
+      coverage.complete = false;
+      coverage.status = 'failed';
+    }
+  }
+
+  return { errors, hints, coverage };
+}
+
+function evaluate(plan, parent, refs) {
   const input = plan && typeof plan === 'object' && !Array.isArray(plan) ? {...plan} : plan;
   if (input && typeof input === 'object') delete input.source;
   const errors = validateInput(input);
@@ -80,161 +627,103 @@ export function check(plan) {
       allowed:/^[\w.-]+\/[\w.-]+$/.test(row.repo) ? readRepoCard(row.repo)?.always_allowed ?? [] : [],
       hard:edges(row,true).filter(valid), after:edges(row).filter(valid) });
   }
-  if (!errors.length) {
-    const refs = new Map(tasks.map((t,i)=>[t.id,t.repo+'#'+(i+2)]));
-    for (const t of tasks) {
-      try {
-        const result = splitRow(refs.get(t.id),t.repo,tasks.length===1 ? independentBody(plan) : childBody(t,plan.repo+'#1','G1',dependencies(t,refs),refs));
+  const findings = checkSplit(rows);
+  const splitErrors = findings.map(f=>f.reason+'（表内用 after 指定先合项）');
+  if (Array.isArray(plan.related) && plan.related.length)
+    hints.push('关联项 '+plan.related.join('、')+'，写入前核对反链「关联计划：'+plan.repo+':'+plan.key+'」或已有根单编号');
+  for (const t of tasks.filter(t=>t.backport)) hints.push(t.id+' 写入前核实发布分支 '+t.repo+' '+t.base);
+
+  const effectiveParent = parent ?? (plan.repo+'#1');
+  const effectiveRefs = refs ?? new Map(tasks.map((t,i)=>[t.id,t.repo+'#'+(i+2)]));
+  let preview = null;
+  if (!errors.length && !splitErrors.length) {
+    try {
+      preview = buildPreview(plan, effectiveParent, effectiveRefs);
+      for (const t of tasks) {
+        const body = tasks.length === 1 ? preview.body : preview.children.find(c=>c.id===t.id).body;
+        const result = splitRow(effectiveRefs.get(t.id), t.repo, body);
         const hard = edges(t,true);
-        const expected = ids => ids.map(id=>refs.get(id)).sort();
+        const expected = listIds => listIds.map(id=>effectiveRefs.get(id)).sort();
         if (!isDeepStrictEqual(result.hard.sort(),expected(hard)) ||
             !isDeepStrictEqual(result.after.sort(),expected(edges(t).filter(id=>!hard.includes(id)))))
           errors.push(t.id+' 依赖正文与计划不一致，请核对接口和等待原因');
         for (const message of result.problems) errors.push(t.id+' '+message);
-      } catch (error) {
-        errors.push(t.id+' '+error.message);
       }
+    } catch (error) {
+      errors.push(error.message);
+    }
+  } else if (plan.origin !== undefined && !splitErrors.length && tasks.length && tasks.every(t => valid(t.id) && valid(t.repo) && valid(t.base) && valid(t.goal) && valid(t.reason) && valid(t.exclude) && valid(t.env) && valid(t.danger) && Array.isArray(t.sc) && t.sc.length && t.sc.every(valid) && t.files && typeof t.files === 'object' && !Array.isArray(t.files)) && (tasks.length === 1 || (valid(plan.title) && valid(plan.goal) && valid(plan.reason) && valid(plan.exclude) && Array.isArray(plan.sc) && plan.sc.length && plan.sc.every(valid)))) {
+    try {
+      preview = buildPreview(plan, effectiveParent, effectiveRefs);
+    } catch {
+      preview = null;
     }
   }
-  if (Array.isArray(plan.related) && plan.related.length)
-    hints.push('关联项 '+plan.related.join('、')+'，写入前核对反链「关联计划：'+plan.repo+':'+plan.key+'」或已有根单编号');
-  for (const t of tasks.filter(t=>t.backport)) hints.push(t.id+' 写入前核实发布分支 '+t.repo+' '+t.base);
-  const findings = checkSplit(rows);
-  return { errors: errors.concat(findings.map(f=>f.reason+'（表内用 after 指定先合项）')),
-    hints };
-}
 
-function schedule(tasks, hardOnly) {
-  const levels = new Map();
-  while (levels.size < tasks.length) {
-    const ready = tasks.filter(t=>!levels.has(t.id) && edges(t,hardOnly).every(k=>levels.has(k)));
-    if (!ready.length) throw Error('依赖无法排序');
-    const level = levels.size ? Math.max(...levels.values())+1 : 0;
-    for (const t of ready) levels.set(t.id,level);
+  let coverage;
+  if (plan.origin !== undefined) {
+    if (preview && plan.origin && typeof plan.origin === 'object' && !Array.isArray(plan.origin) && Array.isArray(plan.origin.items)) {
+      const checked = verifyOriginCoverage(plan, preview, effectiveParent, effectiveRefs);
+      errors.push(...checked.errors);
+      hints.push(...checked.hints);
+      coverage = checked.coverage;
+      if (errors.length) {
+        coverage.complete = false;
+        coverage.status = 'failed';
+      }
+    } else {
+      const markers = originPrivateMarkers(plan.origin);
+      if (markers.length) {
+        const publicPlan = { ...plan };
+        delete publicPlan.source;
+        delete publicPlan.origin;
+        const publicOrigin = plan.origin && typeof plan.origin === 'object' ? {
+          items: list(plan.origin.items).map(x => x && typeof x === 'object' ? { id: x.id, expected: x.expected, reason: x.reason, owner: x.owner, trigger: x.trigger, destination: x.destination } : x),
+          additions: plan.origin.additions,
+        } : null;
+        const blob = JSON.stringify({ publicPlan, publicOrigin, hints });
+        if (markers.some(marker => blob.includes(marker))) {
+          for (let i = 0; i < errors.length; i++) {
+            for (const marker of markers) errors[i] = errors[i].replaceAll(marker, '[已脱敏]');
+          }
+          for (let i = 0; i < hints.length; i++) {
+            for (const marker of markers) hints[i] = hints[i].replaceAll(marker, '[已脱敏]');
+          }
+          errors.push('检测到原件私有标记进入公开内容，已阻止生成与写入（请脱敏后重试）');
+        }
+      }
+      coverage = {
+        version: typeof plan.origin?.version === 'string' ? plan.origin.version : null,
+        planVersion: typeof plan.origin?.planVersion === 'string' ? plan.origin.planVersion : (typeof plan.origin?.version === 'string' ? plan.origin.version : null),
+        mode: Array.isArray(plan.origin?.changed) ? 'incremental' : 'full',
+        complete: false,
+        status: 'failed',
+        items: [],
+        review: [],
+        deferred: [],
+        additions: [],
+        unbacked: [],
+      };
+    }
   }
-  return levels;
+
+  const allErrors = errors.concat(splitErrors);
+  if (coverage && allErrors.length) {
+    coverage.complete = false;
+    coverage.status = 'failed';
+  }
+  return { errors: allErrors, hints, preview, ...(coverage !== undefined ? { coverage } : {}) };
 }
 
-const section = (title,text) => '\n\n## '+title+'\n\n'+(text || '无');
-const auth = row => section('授权单', JSON.stringify(row.authorization ?? {entries:[],admin:false,changeCI:false}));
-function dependencies(row, refs) {
-  return [
-    ...list(row.wait).map(w=>'等 '+refs.get(w.from)+' 合入（'+w.reason+'）'),
-    ...list(row.uses).map(u=>(u.parallel ? refs.get(u.from)+' 先合（`' : '基于 '+refs.get(u.from)+' 的草稿开工（`')+u.name+'` 接收'+u.input+'，返回'+u.output+'）'),
-    ...list(row.after).map(id=>refs.get(id)+' 先合'),
-    ...row.backport ? ['等 '+refs.get(row.backport)+' 合入（回补：'+refs.get(row.backport)+'）'] : []
-  ].join('\n') || '无，随时可开工';
-}
-
-function milestones(t,refs) {
-  const waits = list(t.wait).map(w=>refs.get(w.from)+' 合入');
-  const drafts = list(t.uses).filter(u=>!u.parallel).map(u=>refs.get(u.from)+' 有唯一可用草稿');
-  const early = [...waits,...drafts];
-  const start = early.length ? early.join('、')+'（上游已合入则用合入版）'
-    : list(t.uses).length ? '按约定接口并行' : '可立即开始';
-  const upstream = edges(t).map(id=>refs.get(id)).join('、');
-  const source = refs.get(t.backport);
-  return [
-    '开草稿：'+(source ? source+' 检查通过后可先开 Draft' : start),
-    '开发：'+(source ? source+' 合入 main 后只回补原改动' : start),
-    '最终验收：'+(upstream ? upstream+' 全部合入，主控复判后原会话同步复测' : '完成开发并通过检查'),
-    '合入：'+(upstream ? upstream+' 先合，' : '')+'验收通过且检查全绿后合入 '+t.base,
-  ].join('\n');
-}
-
-function delivery(t, tasks, refs, overall) {
-  const input = list(t.uses).map(u=>refs.get(u.from)+' 提供 '+u.name+'，输入 '+u.input+'，输出 '+u.output);
-  const output = tasks.filter(other=>edges(other).includes(t.id)).map(other=>{
-    const use = list(other.uses).find(u=>u.from===t.id);
-    const item = use ? use.name+' 的输出 '+use.output : t.goal+' 的合入版';
-    return other.id+'（'+other.repo+'）接收 '+item;
-  });
-  const mapping = t.sc.map((sc,i)=>{
-    const match = overall.indexOf(sc);
-    const total = match>=0 && overall.lastIndexOf(sc)===match ? ' → 总单 SC'+(match+1) : '';
-    return 'SC'+(i+1)+' → 本单 PR SC'+(i+1)+total;
-  });
-  return [
-    '分工：'+t.repo+' 执行会话 负责 '+t.goal,
-    '上游输入输出：'+(input.join('、') || '无接口依赖'),
-    '下游接收：'+(output.join('、') || '无接口交接'),
-    '验收映射：'+mapping.join('、'),
-    '风险：'+t.danger,
-    '回滚：'+'在 '+t.base+' 撤销本 PR，复测本单验收项',
-  ].join('\n');
-}
-
-function rationale(t) {
-  const parallel = edges(t,true).length ? '开发须满足上游条件' : '开发不等待上游合入';
-  const reasons = [
-    ...t.backport ? ['原样回补须以主线为准'] : [],
-    ...list(t.wait).map(w=>w.reason),
-    ...list(t.uses).map(u=>'先交付约定接口 '+u.name),
-    ...list(t.after).length ? ['按发布先后合入'] : [],
-  ];
-  return parallel+'，合并依据：'+(reasons.join('、') || '无前置');
-}
-
-function childBody(t,parent,group,deps,refs=new Map(),tasks=[],overall=[]) {
-  const ui = t.ui?.replace(/^(\s*(?:档位\s*[：:]\s*)?)\*\*(不涉及|样式|交互)\*\*/, '$1$2');
-  const kind = taskKind({...t,ui},writes(t));
-  const header = parent ? '> 子 issue · 总 issue '+parent+' · 并行组 '+group : '> 独立 issue';
-  return header+' · 执行类型 '+kind+' · 对应 1 个 PR（PR 指向 '+t.base+'）'
-      + (parent ? '' : '\n\n优先级：'+t.priority)
-      + auth(t) + section('目标',t.goal)+section('原因',t.reason)+section('范围（可改）',scope(t))
-      + section('只读参考',list(t.readOnly).map(p=>'- `'+p+'`').join('\n'))
-      + section('不做',t.exclude)+section('依赖',deps)+section('四个时点',milestones(t,refs))
-      + section('分工与交接',delivery(t,tasks,refs,overall))
-      + section('界面与交互预期',ui || (kind === '界面' ? '待补充界面与交互预期' : '不涉及：无可见变化'))+section('界面稿',t.mockup || (kind === '界面' ? '待补充界面稿' : '不涉及'))
-      + section('绝不能发生的事','- '+t.danger)+section('真实环境',t.env)
-      + section('验收标准',criteria(t))+section('参考',t.refs)+section('待定问题',t.questions);
-}
-
-function decisionTable(value) {
-  if (!Array.isArray(value)) return value;
-  const rows = value.map(({date,decision,type,who,basis},i)=>{
-    const cells = [date,decision,type,who,basis].map(text=>text.replaceAll('|','&#124;'));
-    return '| D'+(i+1)+' | '+cells.join(' | ')+' |';
-  });
-  return ['| 编号 | 日期 | 决策 | 类型 | 谁定 | 依据 |','|---|---|---|---|---|---|',...rows].join('\n');
-}
-
-function related(plan) {
-  return plan.related?.length ? section('关联项',plan.related.join('\n')) : '';
-}
-
-function independentBody(plan) {
-  const [task] = plan.tasks;
-  const single = {...task,priority:plan.priority,authorization:task.authorization ?? plan.authorization};
-  return childBody(single,null,null,'无，随时可开工')+related(plan)+(plan.live ? section('上线后验证',plan.live) : '');
+export function check(plan) {
+  const { errors, hints, coverage } = evaluate(plan);
+  return coverage !== undefined ? { errors, hints, coverage } : { errors, hints };
 }
 
 export function render(plan, parent, refs) {
-  const { errors, hints } = check(plan);
+  const { errors, hints, preview, coverage } = evaluate(plan, parent, refs);
   if (errors.length) throw Error(errors.join('\n'));
-  if (plan.tasks.length === 1) {
-    return {title:plan.title.trim(),body:independentBody(plan),children:[],hints};
-  }
-  parent ??= plan.repo+'#1';
-  refs ??= new Map(plan.tasks.map((r,i)=>[r.id,r.repo+'#'+(i+2)]));
-  const groups = schedule(plan.tasks,true);
-  const order = schedule(plan.tasks,false);
-  const children = [...order.keys()].map((id,i)=>{
-    const t = plan.tasks.find(t=>t.id===id);
-    const group = 'G'+(groups.get(id)+1);
-    const deps = dependencies(t,refs);
-    const body = childBody(t,parent,group,deps,refs,plan.tasks,plan.sc);
-    return {id,repo:t.repo,ref:refs.get(id),title:'[子'+(i+1)+'/'+order.size+'] '+t.title,group,deps,body};
-  });
-  const table = ['| 子 issue | 内容 | 仓 | 并行组 | 依赖 / 合并顺序 |','|---|---|---|---|---|',
-    ...children.map(c=>[c.ref,c.title,c.repo,c.group,c.deps].map(x=>x.replaceAll('\n','、').replaceAll('|','&#124;')).join(' | '))];
-  const body = '> 总 issue · 子 issue 每个对应一个 PR\n\n优先级：'+plan.priority+auth(plan)
-    +section('目标',plan.goal)+section('背景与证据',plan.reason)+section('范围',plan.tasks.map(scope).join('\n')+'\n不做：'+plan.exclude)
-    +section('分工与交接',children.map(c=>c.ref+'（'+c.id+'）\n'+delivery(plan.tasks.find(t=>t.id===c.id),plan.tasks,refs,plan.sc)).join('\n\n'))
-    +section('整体验收',criteria(plan))+section('子 issue',table.join('\n')+'\n\n勾选清单：\n'+children.map(c=>'- [ ] '+c.ref).join('\n'))
-    +section('并行 / 串行原则',children.map(c=>c.ref+' 开工组 '+c.group+'，合并批次 '+(order.get(c.id)+1)+'，'+rationale(plan.tasks.find(t=>t.id===c.id))+'，'+c.deps.replaceAll('\n','、')).join('\n'))
-    +related(plan)+section('决策',decisionTable(plan.decisions))+section('上线后验证',plan.live)+section('分支与工作树')+section('变更记录','首次创建');
-  return {title:'[总] '+parentTitle(plan.title),body,children,hints};
+  return coverage !== undefined ? { ...preview, hints, coverage } : { ...preview, hints };
 }
 
 function api(path, data, method='POST') {
@@ -287,6 +776,9 @@ export function create(plan,{knowledge,specialty,apply=false,request=api,status=
       if (packet) preview.hints.push(task.id + ' ' + packet.text);
     }
     return preview;
+  }
+  if (preview.coverage?.review?.length) {
+    throw Error('存在改义待核项，须原件持有人复核后才能写入：' + preview.coverage.review.map(r => `${r.id}@${r.location}`).join('、'));
   }
   const pending = '建单中，待挂接完成。';
   const repos = new Map();

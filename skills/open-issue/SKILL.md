@@ -67,7 +67,137 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - 需要上游代码时填 `"uses":[{"from":"供方id","name":"quote","input":"商品号","output":"金额"}]`，脚本写出基于草稿开工的接口约定。跨仓也写清接口。只按协议开发时加 `"parallel":true` 到该接口，供方先合。
 - 仅上线先后填 `"after":["先合项id"]`，两边可并行开工。回补填 `"backport":"来源id"` 和发布分支 base。无关的项不填依赖。撞文件可合成一项，或明确先合项。
 - 在技能目录运行 `node scripts/plan.mjs check 表.json`，逐条修完后用 `render` 预览。分别核对开草稿、开发、最终验收和合入条件。上游合入后由主控复判，原会话同步复测。总单 decisions 写决策，涉及 github-live 时外层 live 须写明谁在何时怎样验。旧表缺 kind 时按文件和验收层推断，无法展开的写入范围保守按混合处理，核对后再补 kind。未知字段按报错位置改名，布尔只填 true 或 false，重试沿用原 key。
+- 独立单按 `tasks[0]` 取值：外层 `goal`、`reason`、`exclude`、`sc` 与任务项一致时兼容，外层独有或冲突时拒绝并指出字段与正确去向（`tasks[0].<字段>`），不得静默吞掉；外层 `decisions` 无损保留在独立单正文的「决策」段。
 - 修改拆单规则后重考 tests/exam 三题。每题每引擎开全新会话，只给题目和本技能，Claude Code 用非 Claude 模型。允许据 check 错误改两次。用 `node tests/exam/grade.mjs 题号 答卷.json` 判最终卷，记录引擎、模型和改表次数。未通过先改说明再重考该引擎，最多两轮。
+
+### 原方案对照与建前双向核对（复杂计划）
+
+复杂方案拆成独立单或总子单前，**先对照已确认原件，再拆分任务**，绝不用生成后的 issue 正文反推原方案、自填授权或自动采纳建议。在本机私有的 `plan.json` 顶层填写可选的 `origin` 字段（只供本机核对，不复用回填渠道 `source`，不提交入仓）：
+
+- **版本与稳定编号**：`origin.version` 填已确认原件版本，`origin.planVersion`（可选）填拆单所依据版本，版本不符即判错版。`origin.items` 按原件逐条使用稳定唯一编号（`id`，大小写不敏感去重），区分 `kind`：工程承接项取 `scope`、`prohibition`、`acceptance`、`evidence`、`precondition`、`stop` 或 `requirement`；待办项取 `non_engineering`（非工程）、`unmet_condition`（条件未满足）或 `needs_approval`（待另批）。后续实质修改可填 `previousVersion` 与 `changed` 只复核变化范围，未变项仍保持结构与承接位置有效。
+- **私有材料边界**：原件私有定位、私有备注和敏感标记只放 `origin.privateRef`、`origin.privateMarkers` 和 `items[].privateNote`，不进公开标题、正文、评论或可外发输出。一旦在公开内容中检测到私有标记，脚本立即阻止生成与写入且报错不回显原标记值。
+- **条件项与非工程项**：`non_engineering`、`unmet_condition`、`needs_approval` 必须写明 `reason`（待办理由）、`owner`（负责人）、`trigger`（触发条件）与 `destination`（去向），严禁配置 `targets` 或自动建成工程任务，也不允许可执行工程项通过 `dependsOn` 静默依赖未就绪项。
+- **独立单与总子单承接**：工程项通过 `targets`（`{task, section, sc?, repo?, requires?}`）定位到实际生成正文的具体段落（`goal`、`scope`、`exclude`、`danger`、`sc`、`deps`、`env`、`live`、`decisions`）。独立单的 `task` 填 `tasks[0].id`；总子单可用 `root` 表达总单独验、用多条目标表达拆成多条或共同承接，无法唯一判定时不编造总单映射。**只把编号放入参考段（`refs`）不算满足**。
+- **正向核对、改义待核与反向核对**：`check`、`render` 与 `create` 复用同一套实际渲染预览，逐条核对段落、验收项、依赖和分工。删除禁项、弱化成仅提示、错版、错误归属、重复编号、缺依赖、无依据扩项在首次外部写入前定位并阻断；同义改写等语义差异明确列出前后原文进入 `coverage.review` 供原件持有人复核，不误报全覆盖且阻止 `--apply` 写入。反向核对要求预览中的每条验收项和每个任务都有对应原要求，或通过 `origin.additions`（`{task, section, sc?, basis}`）写明依据。
+- **建后回读**：`create --apply` 与中断重试核对首个有效正文（`created_at`）、父子挂接、实际编号、授权单、`hold` 标签和一次入板，远端正文或原件不符时停止覆盖。
+
+可复跑的脱敏示例（保存为本机临时 JSON，在 `skills/open-issue/` 下依次运行 `node scripts/plan.mjs check <表.json>`、`node scripts/plan.mjs render <表.json>`、`node scripts/plan.mjs create <表.json>` 做无写入预演）：
+
+```json
+{
+  "key": "demo-origin-coverage",
+  "repo": "acme/dispatch",
+  "title": "撤回后停止外送",
+  "priority": "P2（依据：防误发送）",
+  "goal": "撤回后停止外送并阻断下游转发",
+  "reason": "避免已撤回任务继续触发外部通知",
+  "exclude": "不改库存；不自动开放外部白名单",
+  "sc": [
+    "撤回后全链路外送次数为零。验证：contract（测试点：e2e）",
+    "撤回后外送次数为零且下游读取撤回状态后停止外送。验证：contract（测试点：relay）"
+  ],
+  "tasks": [
+    {
+      "id": "cancel",
+      "repo": "acme/dispatch",
+      "title": "撤回状态落库并归零外送",
+      "base": "main",
+      "kind": "逻辑",
+      "goal": "记录撤回状态并禁止再次外送",
+      "reason": "作为下游停发依据",
+      "exclude": "不改库存",
+      "files": { "src/cancel.js": "写入撤回状态并拦截外送" },
+      "danger": "撤回后外送次数为零",
+      "env": "不涉及：本地契约测试",
+      "sc": [
+        "撤回后外送次数为零。验证：contract（测试点：cancel）"
+      ]
+    },
+    {
+      "id": "relay",
+      "repo": "acme/dispatch",
+      "title": "下游读取撤回状态后停止外送",
+      "base": "main",
+      "kind": "逻辑",
+      "goal": "下游读取撤回状态后停止外送",
+      "reason": "避免下游队列继续转发",
+      "exclude": "不改库存",
+      "files": { "src/relay.js": "消费撤回状态并停发" },
+      "uses": [{ "from": "cancel", "name": "cancelState", "input": "单号", "output": "撤回状态" }],
+      "danger": "不得在已撤回时继续转发",
+      "env": "不涉及：本地契约测试",
+      "sc": [
+        "下游读取撤回状态后停止外送。验证：contract（测试点：relay）",
+        "接口契约回归覆盖空单号输入。验证：unit（测试点：relayGuard）"
+      ]
+    }
+  ],
+  "origin": {
+    "version": "v1",
+    "planVersion": "v1",
+    "privateRef": "SYNTH-PRIVATE-DOC-REF",
+    "privateMarkers": ["SYNTH-PRIVATE-MARKER"],
+    "items": [
+      {
+        "id": "R1",
+        "kind": "prohibition",
+        "expected": "撤回后外送次数为零",
+        "targets": [
+          { "task": "cancel", "section": "danger" },
+          { "task": "cancel", "section": "sc", "sc": 1 },
+          { "task": "root", "section": "sc", "sc": 2 }
+        ],
+        "privateNote": "仅本机核对用，不进入公开正文"
+      },
+      {
+        "id": "R2",
+        "kind": "prohibition",
+        "expected": "不改库存",
+        "targets": [
+          { "task": "root", "section": "exclude" },
+          { "task": "cancel", "section": "exclude" },
+          { "task": "relay", "section": "exclude" }
+        ]
+      },
+      {
+        "id": "R3",
+        "kind": "acceptance",
+        "expected": "下游读取撤回状态后停止外送",
+        "dependsOn": ["R1"],
+        "targets": [
+          { "task": "relay", "section": "sc", "sc": 1 },
+          { "task": "root", "section": "sc", "sc": 2 }
+        ]
+      },
+      {
+        "id": "R4",
+        "kind": "acceptance",
+        "expected": "撤回后全链路外送次数为零",
+        "targets": [
+          { "task": "root", "section": "sc", "sc": 1 }
+        ]
+      },
+      {
+        "id": "R5",
+        "kind": "needs_approval",
+        "expected": "开放外部回调白名单",
+        "reason": "需安全评审另行审批",
+        "owner": "安全负责人",
+        "trigger": "取得书面审批记录",
+        "destination": "安全审批工单（不建工程任务）"
+      }
+    ],
+    "additions": [
+      {
+        "task": "relay",
+        "section": "sc",
+        "sc": 2,
+        "basis": "拆单后补齐接口空单号边界回归"
+      }
+    ]
+  }
+}
+```
 
 | 依赖类型 | 处理 |
 |---|---|
