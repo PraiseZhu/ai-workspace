@@ -19,6 +19,8 @@
 node skills/video-studio/scripts/vs.mjs rehearse run --film <片子目录> [--segment <段号>] [--board <分镜目录>] [--report <报告路径>] [--json]
 ```
 
+- `--board` 指向 `v1`、`v8` 等分镜版本目录。复制时保留版本目录名，预览前照常核对分镜和批准记录。
+- 无分镜时只为选中段生成临时分镜。即便板内只有一组镜头，草稿单、派生记录和预览回执仍按原片段号核对。
 - 按 `film.json` 与分镜分段表（默认选第 1 段，也可用 `--segment <段号>` 指定）选取一段，在复制品上依次执行 7 步。
 - 退出码：`0` 全部通过且真实片子目录零改动；`2` 任一步失败或隔离校验未通过（后续步骤不再执行）；`1` 参数或程序错误；`3` 复制品路径落入禁止目录等规则拒绝。
 - 发送 `[视频] 开拍交定稿 <片子代号>` 给 BUILD 时，主控在正文附上输出的本机报告路径和报告 SHA-256。
@@ -48,7 +50,7 @@ node skills/video-studio/scripts/vs.mjs rehearse verify --film <片子目录> [-
 | 3 | `endpoint_qc` | 首尾帧验片 | 在复制品 `shots.json` 绑定首尾帧参考，依次调用 `vs.mjs qc-program`、`vs.mjs qc pack --kind video` 与 `vs.mjs qc record`；要求退出码 `0`，`endpoints.first` 与 `endpoints.last` 均 `status === "measured"` 且 `within === true`，验片包产出 `reference-endpoint-first.png` 与 `reference-endpoint-last.png`，且记录有效、最终结论为 `pass`。沙盒用默认数值模拟校准，按镜头需要模拟验片员资格并记入 `simulated_prerequisites`，按镜头类别为第三、四步提供对照题和双路模拟资格，第五步开始前移除模拟成绩，`fail`、`needs_human` 和其他未通过状态均立即停止。 |
 | 4 | `repair` | 返修 | 对复制品关键帧走 `vs.mjs qc-program` → `qc pack --kind keyframe` → `qc record` 生成带已知缺陷的失败报告，调用 `vs.mjs repair plan --report <report.json>` 产出非空对症返修方案（退出码 `0`），再用假生成服务产出修补帧并经 `vs.mjs import --step polish` 导入。 |
 | 5 | `likeness_exam` | 像本人考试 | 在隔离资料库沙盒中加载同系列 `likeness-<系列>` 考卷（优先只读复制本机资料库已有同系列卷，逐题比对原始 SHA-256，清单损坏、缺题或指纹不符时停止，仅确无同系列卷时在复制品中登记模拟角色，逐题指定该角色，并单独生成与三张题图不同的对照图，不写本机资料库），调用 `vs.mjs exam pack --role qc --suite <卷名> --film <复制品>`、`vs.mjs exam grade`（双路）与 `vs.mjs exam status`；要求全部退出码 `0` 且考卷状态 `trusted`（`recall === 1`、`false_positive <= 1`）。`exam_source` 区分资料库卷与种子卷，`simulated_answers: true` 表示模拟答题，成绩只用于验证流程，不能证明正式验片员通过考试。 |
-| 6 | `segment_preview` | 分段预览 | 在复制品中补齐本段本机渲染或草稿来路后调用 `vs.mjs assemble --film <复制品> --board <分镜> --segment <段号>`；退出码 `0`，产出 `preview-<card>.mp4` 且文件 SHA-256 与返回一致。 |
+| 6 | `segment_preview` | 分段预览 | 在复制品中补齐本段本机渲染或草稿来路后调用 `vs.mjs assemble --film <复制品> --board <分镜> --segment <段号>`；退出码 `0`，产出 `preview-<card>.mp4` 且文件 SHA-256 与返回一致。回执段号必须与选段一致；`details.derives` 记录派生镜头、源订单和输出摘要。 |
 | 7 | `assemble` | 合成 | 为本段生成演练剪辑表 `edl.json` 与合成配乐轨，调用 `vs.mjs assemble --film <复制品> --edl <edl.json> --master <母版.mov> --delivery <交付版.mp4>`；退出码 `0`，母版、交付版与 `assemble-check.json` 全部落盘且指纹入报告。 |
 
 ### 演练与正式验片的区别

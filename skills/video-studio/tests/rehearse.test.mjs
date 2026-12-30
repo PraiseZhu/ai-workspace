@@ -545,3 +545,79 @@ test('SC2 合成卷逐题绑定模拟角色，对照图与所有考题独立，�
     assert.notEqual(item.sha256, sha256File(original));
   }
 });
+
+test('SC4 分段预览显式指定片内 v8 分镜时保持版本目录', { skip: mediaSkip }, t => {
+  const { fx } = withLegacyFixture(t, 'vs-rehearse-board-');
+  const before = snapshot(fx.filmDir);
+  const result = runCli(['rehearse', 'run', '--film', fx.filmDir, '--board', fx.boardDir,
+    '--segment', '1', '--json'], fx.env);
+  const report = result.json?.report;
+  assert.equal(result.status, 0, report?.failure_reason ?? result.stderr);
+  assert.equal(report.selection.board_source, 'v8');
+  const step = report.steps[5];
+  assert.equal(step.id, 'segment_preview');
+  assert.equal(step.exit_code, 0);
+  assert.match(step.command, /[/\\]v8 --segment 1\b/);
+  assert.deepEqual(snapshot(fx.filmDir), before);
+});
+
+test('SC4 分段预览合成分镜保留第 2 段及其真实草稿派生来路', { skip: mediaSkip }, t => {
+  const root = mkdtempSync(join(tmpdir(), 'vs-rehearse-derive-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const film = join(root, 'film');
+  mkdirSync(join(film, '.git'), { recursive: true });
+  const env = {
+    ...process.env, HOME: root, USERPROFILE: root, AI_WORKSPACE_LOCAL_VALUES: join(root, 'settings.json'),
+    VIDEO_STUDIO_STATE_DIR: join(root, 'state'), VIDEO_STUDIO_LIB_DIR: join(root, 'library'),
+    VIDEO_STUDIO_APPROVALS_DIR: join(root, 'approvals'),
+  };
+  delete env.VIDEO_STUDIO_LIBRARY_MIGRATION;
+  const init = runCli(['init', '--project', film, '--title', 'Preview', '--json'], env);
+  assert.equal(init.status, 0, init.stderr);
+  const shotsPath = join(film, 'shots.json');
+  const doc = JSON.parse(readFileSync(shotsPath));
+  doc.shots[0].segment = '1';
+  Object.assign(doc.shots[1], { id: 'P19', segment: '2', mode: 'A', frames: 'first_last' });
+  writeFileSync(shotsPath, JSON.stringify(doc));
+  mkdirSync(join(film, 'shots', 'P19', 'v1'), { recursive: true });
+  const buildClip = (name, color) => {
+    const path = 'shots/P19/v1/' + name + '.mp4';
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=' + color + ':s=160x90:r=24',
+      '-frames:v', '120', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(film, path)]);
+    return { path, sha256: sha256File(join(film, path)) };
+  };
+  const source = buildClip('draft', 'blue');
+  const derivedPath = 'shots/P19/v1/derived.mp4';
+  const command = ['-i', source.path, '-vf', 'negate', '-c:v', 'libx264', derivedPath];
+  execFileSync('ffmpeg', ['-v', 'error', ...command], { cwd: film });
+  const output = { path: derivedPath, sha256: sha256File(join(film, derivedPath)) };
+  const order = { order_id: 'second-draft', shot: 'P19', step: 'video', version: 1 };
+  const rows = [
+    { ...order, type: 'order', phase: 'draft', segment: '2', service: 'mivo', duration_sec: 5 },
+    { ...order, type: 'collect', source: 'collect', files: [source] },
+  ];
+  writeFileSync(join(film, 'orders.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  writeFileSync(join(film, 'edit', 'P19-derive.json'), JSON.stringify({
+    type: 'derive', shot: 'P19', source, output, process: { command: 'ffmpeg ' + command.join(' ') },
+  }));
+  const before = snapshot(film);
+  const result = runCli(['rehearse', 'run', '--film', film, '--segment', '2', '--json'], env);
+  const report = result.json?.report;
+  assert.equal(result.status, 0, report?.failure_reason ?? result.stderr);
+  const step = report.steps[5];
+  assert.equal(step.id, 'segment_preview');
+  assert.equal(step.exit_code, 0);
+  assert.match(step.command, /--segment 2\b/);
+  assert.equal(step.details.segment, '2');
+  assert.deepEqual(step.details.drafts, ['second-draft']);
+  assert.equal(step.details.derives[0].output_sha256, output.sha256);
+  assert.deepEqual(snapshot(film), before);
+
+  // 只把源稿改到第一段，不能靠改写订单或回退普通草稿使错误派生通过。
+  rows[0].segment = '1';
+  writeFileSync(join(film, 'orders.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  const invalid = runCli(['rehearse', 'run', '--film', film, '--segment', '2', '--json'], env);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.json.report.failed_step, 'segment_preview');
+  assert.match(invalid.json.report.failure_reason, /不属于当前分段 2/);
+});

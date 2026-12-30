@@ -687,7 +687,7 @@ function findLatestBoardDir(filmDir) {
 
 // 没有分镜版本的新片也必须通过 film-board 自己的完整性检查。
 // 仅在第六步生成这一段，模拟记录随复制品销毁，不作为正式分镜批准。
-function buildSyntheticBoardInCopy(copyRoot, film, selectedShots) {
+function buildSyntheticBoardInCopy(copyRoot, film, selectedShots, segment) {
   const { run } = createRequire(import.meta.url)('../../../film-board/scripts/lib/flow.mjs');
   const dir = join(copyRoot, 'v1');
   const record = '离线演练模拟记录，无正式审批效力';
@@ -703,7 +703,7 @@ function buildSyntheticBoardInCopy(copyRoot, film, selectedShots) {
       writePng(file, drawSyntheticScene(index + 1, width, height, variant));
       return { file };
     });
-    return { id: shot.id, scene: 'rehearsal', action: '合成首尾帧过渡', lines: [],
+    return { id: shot.id, scene: `rehearsal-${segment}`, action: '合成首尾帧过渡', lines: [],
       shortSceneReason: '仅演练选定镜头', seconds, images, audio };
   });
   const preview = run('preview', dir, { shots });
@@ -718,11 +718,15 @@ function selectRehearsalSegment(copyFilmDir, copyRoot, film, shots, { segment: r
 
   if (requestedBoard) {
     const resolvedBoard = resolve(requestedBoard);
-    const copyBoardDir = join(copyRoot, 'external-board');
+    const version = basename(resolvedBoard);
+    if (!/^v[1-9]\d*$/.test(version)) {
+      throw new VsError(2, 'INVALID_BOARD', '分镜目录须为 v1、v2 等版本目录');
+    }
+    const copyBoardDir = join(copyRoot, 'external-board', version);
     copyDirectorySafe(resolvedBoard, copyBoardDir);
     boardInfo = {
       dir: copyBoardDir,
-      source: basename(resolvedBoard),
+      source: version,
       approved: readJsonFile(join(copyBoardDir, 'approved.json'), '分镜 approved.json'),
       synthetic: false,
     };
@@ -1900,20 +1904,19 @@ export function runRehearsal(
     // 第 6 步：分段预览
     executeStep(6, REHEARSE_STEPS[5], () => {
       const boardDir = selection.board.synthetic
-        ? buildSyntheticBoardInCopy(copyRoot, copyFilm, selection.shots)
+        ? buildSyntheticBoardInCopy(copyRoot, copyFilm, selection.shots, selection.segment)
         : selection.board.dir;
-      const previewSegment = selection.board.synthetic ? '1' : selection.segment;
       clipByShot = ensureSegmentPreviewInputsInCopy({
         copyFilmDir,
         copyRoot,
         film: copyFilm,
-        selection: { ...selection, segment: previewSegment },
+        selection,
         fakeGen,
         primaryClipRel: clipRel,
         size,
       });
 
-      const segArg = requestedFailStep === 'segment_preview' ? '9999' : previewSegment;
+      const segArg = requestedFailStep === 'segment_preview' ? '0' : selection.segment;
       const previewRes = runVsSubprocess(
         vsBin,
         [
@@ -1927,13 +1930,15 @@ export function runRehearsal(
         offlineEnv,
         copyRoot,
       );
-      if (previewRes.status !== 0 || !previewRes.json?.video || !previewRes.json?.sha256) {
+      if (previewRes.status !== 0 || !previewRes.json?.video || !previewRes.json?.sha256 ||
+          previewRes.json.segment !== selection.segment) {
         return {
           ok: false,
           exitCode: previewRes.status || EXIT_CODES.CHECK_FAILED,
           command: previewRes.command,
           artifacts: [],
-          error: previewRes.json?.message || previewRes.stderr.trim() || '分段预览失败',
+          error: previewRes.json?.message || previewRes.stderr.trim() ||
+            `分段预览回执无效（应为第 ${selection.segment} 段，收到 ${previewRes.json?.segment ?? '无段号'}）`,
         };
       }
       const previewAbs = join(copyFilmDir, previewRes.json.video);
@@ -1952,7 +1957,9 @@ export function runRehearsal(
         command: previewRes.command,
         artifacts: [{ role: 'segment_preview', path: previewRes.json.video, sha256: previewRes.json.sha256 }],
         details: {
-          segment: selection.segment,
+          segment: previewRes.json.segment,
+          derives: (previewRes.json.derives ?? []).map(({ shot, source_order_id, output_sha256 }) =>
+            ({ shot, source_order_id, output_sha256 })),
           card: previewRes.json.card,
           drafts: previewRes.json.drafts || [],
           renders: (previewRes.json.renders || []).map((r) => r.shot),
