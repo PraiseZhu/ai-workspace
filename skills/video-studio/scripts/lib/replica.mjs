@@ -305,6 +305,81 @@ function hasScriptsCommitsSince(repoRoot, fromCommit, scriptsRelPath = 'skills/v
   return Number.isInteger(count) ? count > 0 : null;
 }
 
+function hashCommittedScriptsTree(repoRoot, commit, scriptsRelPath = 'skills/video-studio/scripts') {
+  if (!repoRoot || !commit || !/^[0-9a-f]{40}$/i.test(commit)) {
+    return { ok: false, reason: '缺少有效的仓库根目录或 40 位提交哈希' };
+  }
+  const normalizedPrefix = `${scriptsRelPath.replace(/\\/g, '/').replace(/\/+$/, '')}/`;
+  const lsRes = spawnSync(
+    'git',
+    ['-C', repoRoot, 'ls-tree', '-r', '-z', commit, '--', scriptsRelPath],
+    { encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (lsRes.status !== 0) {
+    return { ok: false, reason: `无法读取提交 ${commit} 的 ${scriptsRelPath} 目录树` };
+  }
+  const entries = [];
+  for (const record of lsRes.stdout.split('\0')) {
+    if (!record) continue;
+    const tabIdx = record.indexOf('\t');
+    if (tabIdx <= 0) continue;
+    const meta = record.slice(0, tabIdx).split(' ');
+    const mode = meta[0];
+    const type = meta[1];
+    const oid = meta[2];
+    const gitPath = record.slice(tabIdx + 1).replace(/\\/g, '/');
+    if (type !== 'blob' || mode === '120000') continue;
+    if (!gitPath.startsWith(normalizedPrefix)) continue;
+    const rel = gitPath.slice(normalizedPrefix.length);
+    const segments = rel.split('/');
+    if (segments.some((seg) => seg === '__pycache__' || seg === '.DS_Store')) continue;
+    entries.push({ rel, oid });
+  }
+  entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  if (entries.length === 0) {
+    return { ok: false, reason: `提交 ${commit} 中不包含 ${scriptsRelPath} 下的脚本文件` };
+  }
+  const batchInput = Buffer.from(`${entries.map((e) => e.oid).join('\n')}\n`, 'utf8');
+  const catRes = spawnSync(
+    'git',
+    ['-C', repoRoot, 'cat-file', '--batch'],
+    { input: batchInput, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (catRes.status !== 0 || !Buffer.isBuffer(catRes.stdout)) {
+    return { ok: false, reason: `无法读取提交 ${commit} 的脚本内容` };
+  }
+  const buf = catRes.stdout;
+  const files = {};
+  let offset = 0;
+  for (const entry of entries) {
+    const nl = buf.indexOf(0x0a, offset);
+    if (nl === -1) {
+      return { ok: false, reason: `解析提交 ${commit} 的脚本内容失败` };
+    }
+    const header = buf.subarray(offset, nl).toString('utf8');
+    const parts = header.split(' ');
+    if (parts.length < 3 || parts[1] !== 'blob') {
+      return { ok: false, reason: `提交 ${commit} 中对象 ${entry.oid} 不是有效 blob` };
+    }
+    const size = Number(parts[2]);
+    if (!Number.isInteger(size) || size < 0) {
+      return { ok: false, reason: `提交 ${commit} 中对象 ${entry.oid} 大小无效` };
+    }
+    const dataStart = nl + 1;
+    const dataEnd = dataStart + size;
+    if (dataEnd > buf.length) {
+      return { ok: false, reason: `提交 ${commit} 中对象 ${entry.oid} 内容被截断` };
+    }
+    files[entry.rel] = sha256Buffer(buf.subarray(dataStart, dataEnd));
+    offset = dataEnd + 1;
+  }
+  return {
+    ok: true,
+    file_count: entries.length,
+    tree_sha256: sha256Json(files),
+  };
+}
+
 function publicKeyFingerprint(publicKeyObj) {
   const der = publicKeyObj.export({ type: 'spki', format: 'der' });
   return createHash('sha256').update(der).digest('hex');
@@ -847,6 +922,15 @@ export function runReplica(
     ]),
   ].sort();
 
+  // 跑前先对真实片子、批准库、素材库、状态目录逐文件做快照（先于创建临时目录，避免异常输入提前抛错残留空目录）
+  const beforeSnapshots = {
+    film: snapshotOptionalDir(filmRootInfo),
+    approvals: snapshotOptionalDir(approvalsRootInfo),
+    library: snapshotOptionalDir(libRootInfo),
+    state: snapshotOptionalDir(stateRootInfo),
+  };
+  const ordersBeforeLines = countOrderLines(realFilmDir);
+
   const copyRoot = createIsolatedCopyRoot(forbiddenRoots, env);
   const outsideForbiddenRoots = !forbiddenRoots.some((root) => isSameOrInside(copyRoot, root));
   if (!outsideForbiddenRoots) {
@@ -868,15 +952,6 @@ export function runReplica(
     rmSync(copyRoot, { recursive: true, force: true });
     throw error;
   }
-
-  // 跑前对真实片子、批准库、素材库、状态目录逐文件做快照
-  const beforeSnapshots = {
-    film: snapshotOptionalDir(filmRootInfo),
-    approvals: snapshotOptionalDir(approvalsRootInfo),
-    library: snapshotOptionalDir(libRootInfo),
-    state: snapshotOptionalDir(stateRootInfo),
-  };
-  const ordersBeforeLines = countOrderLines(realFilmDir);
 
   const createdAt = new Date().toISOString();
   const networkCounterPath = join(copyRoot, 'blocked-network');
@@ -1104,6 +1179,11 @@ export function runReplica(
   const passed = failureReasons.length === 0;
   const completedAt = new Date().toISOString();
 
+  const committedTreeForRun =
+    scriptsInfo.repo_root && /^[0-9a-f]{40}$/i.test(String(scriptsInfo.commit || ''))
+      ? hashCommittedScriptsTree(scriptsInfo.repo_root, scriptsInfo.commit, scriptsInfo.path)
+      : null;
+
   const reportBody = {
     schema: REPLICA_REPORT_SCHEMA,
     run_id: runId,
@@ -1124,6 +1204,8 @@ export function runReplica(
       path: scriptsInfo.path,
       commit: scriptsInfo.commit,
       tree_sha256: scriptsInfo.tree_sha256,
+      committed_tree_sha256: committedTreeForRun?.ok ? committedTreeForRun.tree_sha256 : null,
+      matches_commit: committedTreeForRun?.ok ? scriptsInfo.tree_sha256 === committedTreeForRun.tree_sha256 : false,
       file_count: scriptsInfo.file_count,
     },
     plan: {
@@ -1343,7 +1425,12 @@ export function verifyReplica({
   }
 
   const sidecarPath = `${targetReportPath}.sha256`;
-  if (existsSync(sidecarPath) && lstatSync(sidecarPath).isFile()) {
+  const sidecarSt = lstatSync(sidecarPath, { throwIfNoEntry: false });
+  if (!sidecarSt) {
+    reasons.push(`缺少报告校验文件：${sidecarPath}`);
+  } else if (sidecarSt.isSymbolicLink() || !sidecarSt.isFile()) {
+    reasons.push(`报告校验文件不是普通文件：${sidecarPath}`);
+  } else {
     const sidecarToken = readFileSync(sidecarPath, 'utf8').trim().split(/\s+/)[0]?.toLowerCase() || '';
     if (!SHA256_RE.test(sidecarToken) || reportSha !== sidecarToken) {
       reasons.push(`报告文件 SHA-256（${reportSha}）与校验文件（${sidecarPath}）不符`);
@@ -1360,7 +1447,7 @@ export function verifyReplica({
     );
   }
 
-  // 4. 校验 skills/video-studio/scripts 提交与工作树指纹和当前一致
+  // 4. 校验 skills/video-studio/scripts 提交与工作树指纹和当前一致，且工作树严格属于所报提交（含未跟踪文件）
   const reportCommit = report.scripts?.commit;
   if (!/^[0-9a-f]{40}$/i.test(String(scriptsInfo.commit || ''))) {
     reasons.push(`无法获取当前仓库 skills/video-studio/scripts 的有效提交哈希（当前：${String(scriptsInfo.commit)}）`);
@@ -1374,6 +1461,22 @@ export function verifyReplica({
       );
     } else if (report.scripts?.tree_sha256 !== scriptsInfo.tree_sha256) {
       reasons.push('skills/video-studio/scripts 工作树内容在复制品自测报告之后有改动');
+    } else {
+      const committedTree = hashCommittedScriptsTree(scriptsInfo.repo_root, reportCommit, scriptsInfo.path);
+      if (!committedTree.ok) {
+        reasons.push(`无法核对提交 ${reportCommit} 的 skills/video-studio/scripts 脚本树：${committedTree.reason}`);
+      } else {
+        if (report.scripts?.tree_sha256 !== committedTree.tree_sha256) {
+          reasons.push(
+            `报告记录的 skills/video-studio/scripts 指纹与提交 ${reportCommit} 不一致（存在未提交或未跟踪改动）`,
+          );
+        }
+        if (scriptsInfo.tree_sha256 !== committedTree.tree_sha256) {
+          reasons.push(
+            `当前仓库 skills/video-studio/scripts 工作树与提交 ${scriptsInfo.commit} 不一致（存在未提交或未跟踪改动）`,
+          );
+        }
+      }
     }
   }
 

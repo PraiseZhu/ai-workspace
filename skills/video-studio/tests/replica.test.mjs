@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -685,4 +686,87 @@ test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状�
   assert.equal(aliasRes.status, 0, `${aliasRes.stderr}\n${aliasRes.stdout}`);
   assert.equal(aliasRes.json.ok, true);
   assert.equal(aliasRes.json.report.steps[0].exit_code, 0);
+
+  // R3-P2-1: 未提交/未跟踪的脚本文件不得以当前 HEAD 提交号通过 replica verify
+  const dirtyRepoParent = join(dir, 'dirty-repo-parent');
+  mkdirSync(dirtyRepoParent, { recursive: true });
+  const { repoDir: dirtyRepo } = initTempGitRepo(dirtyRepoParent, { copyRealScripts: true });
+  cpSync(join(SKILL_ROOT, 'templates'), join(dirtyRepo, 'skills', 'video-studio', 'templates'), { recursive: true });
+  cpSync(join(SKILL_ROOT, 'config'), join(dirtyRepo, 'skills', 'video-studio', 'config'), { recursive: true });
+  const extraCmdSrc = join(dirtyRepo, 'skills', 'video-studio', 'scripts', 'commands', 'status.mjs');
+  const extraCmdDst = join(dirtyRepo, 'skills', 'video-studio', 'scripts', 'commands', 'extra-status.mjs');
+  copyFileSync(extraCmdSrc, extraCmdDst);
+  const dirtyVsBin = join(dirtyRepo, 'skills', 'video-studio', 'scripts', 'vs.mjs');
+  const extraPlan = join(dir, 'extra-cmd-plan.json');
+  writeFileSync(
+    extraPlan,
+    JSON.stringify({ steps: [{ id: 'extra', argv: ['extra-status', '--help'], expect_exit: 0 }] }, null, 2),
+    'utf8',
+  );
+  const dirtyRunRaw = spawnSync(
+    process.execPath,
+    [dirtyVsBin, 'replica', 'run', '--film', fx.filmDir, '--plan', extraPlan, '--repo-root', dirtyRepo, '--json'],
+    { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120_000 },
+  );
+  assert.equal(dirtyRunRaw.status, 0, `${dirtyRunRaw.stderr}\n${dirtyRunRaw.stdout}`);
+  const dirtyRunJson = JSON.parse(dirtyRunRaw.stdout);
+  assert.equal(dirtyRunJson.report.scripts.matches_commit, false, '存在未跟踪脚本时应标记 matches_commit=false');
+  const dirtyVerifyRaw = spawnSync(
+    process.execPath,
+    [
+      dirtyVsBin,
+      'replica',
+      'verify',
+      '--report',
+      dirtyRunJson.report_path,
+      '--repo-root',
+      dirtyRepo,
+      '--json',
+    ],
+    { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120_000 },
+  );
+  assert.equal(dirtyVerifyRaw.status, 2, `${dirtyVerifyRaw.stderr}\n${dirtyVerifyRaw.stdout}`);
+  const dirtyVerifyJson = JSON.parse(dirtyVerifyRaw.stdout);
+  assert.ok(
+    dirtyVerifyJson.reasons.some((r) => r.includes('未提交或未跟踪改动')),
+    `应说明未提交或未跟踪改动，实际：${JSON.stringify(dirtyVerifyJson.reasons)}`,
+  );
+
+  // R3-P2-2: 移交报告缺少 .sha256 校验文件或校验文件是符号链接时，replica verify 必须退出 2
+  const detachedReport = join(dir, 'detached-report.json');
+  copyFileSync(validRunForSubdir.json.report_path, detachedReport);
+  const missingSidecarRes = runCli(
+    ['replica', 'verify', '--report', detachedReport, '--repo-root', validRepo, '--json'],
+    env,
+  );
+  assert.equal(missingSidecarRes.status, 2, `${missingSidecarRes.stderr}\n${missingSidecarRes.stdout}`);
+  assert.ok(
+    missingSidecarRes.json.reasons.some((r) => r.includes('缺少报告校验文件')),
+    `缺少校验文件时应报错，实际：${JSON.stringify(missingSidecarRes.json.reasons)}`,
+  );
+
+  const symlinkSidecar = `${detachedReport}.sha256`;
+  symlinkSync(`${validRunForSubdir.json.report_path}.sha256`, symlinkSidecar);
+  const symlinkSidecarRes = runCli(
+    ['replica', 'verify', '--report', detachedReport, '--repo-root', validRepo, '--json'],
+    env,
+  );
+  assert.equal(symlinkSidecarRes.status, 2, `${symlinkSidecarRes.stderr}\n${symlinkSidecarRes.stdout}`);
+  assert.ok(
+    symlinkSidecarRes.json.reasons.some((r) => r.includes('不是普通文件')),
+    `校验文件为符号链接时应报错，实际：${JSON.stringify(symlinkSidecarRes.json.reasons)}`,
+  );
+
+  // 异常输入（orders.jsonl 为目录）提前失败时，不得在 TMPDIR 残留空临时目录
+  const badOrdersFilm = join(dir, 'bad-orders-film');
+  mkdirSync(join(badOrdersFilm, 'orders.jsonl'), { recursive: true });
+  copyFileSync(join(fx.filmDir, 'film.json'), join(badOrdersFilm, 'film.json'));
+  const isolatedTmp = join(dir, 'isolated-tmp');
+  mkdirSync(isolatedTmp, { recursive: true });
+  const badOrdersRes = runCli(
+    ['replica', 'run', '--film', badOrdersFilm, '--plan', safePlan, '--json'],
+    { ...env, TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp },
+  );
+  assert.notEqual(badOrdersRes.status, 0);
+  assert.deepEqual(readdirSync(isolatedTmp), [], '提前抛错不得残留空临时目录');
 });
