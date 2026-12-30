@@ -179,3 +179,57 @@ test('SC2 缺开拍镜头指纹时不能凭补登时的磁盘内容免用户确�
   assert.equal(add().status,0);
   assert.equal(request('g0','--video-model','minimax-h3').needs_user,true);
 });
+
+function extendEgress(fx, asset, approved) {
+  const {ok,file,request,sign} = fx;
+  writePng(file(asset),createImage(120,80,163));
+  writeFileSync(file('egress.txt'),'只增补本次外传');
+  ok('egress','allowlist-add','--pattern',asset,'--services','mj-web,mivo',
+    '--request','egress.txt','--reason','补充单镜素材',
+    '--insert-before',read(file('film.json')).egress_allowlist[0].pattern);
+  if (approved) sign(request('egress','--file',asset));
+}
+
+test('SC4 已签外传增补后补登，重签前后均免用户确认并承接原批准', t => {
+  const fx = setup(t,true);
+  const {file,marker,ok,request,sign,add,dir,options} = fx;
+  const opening = verifyGate(dir,'g0',options).payload;
+  extendEgress(fx,'extra.png',true);
+  const egress = verifyGate(dir,'egress',options).payload;
+  assert.notEqual(egress.scope_sha256,opening.scope_sha256);
+  assert.equal(egress.egress_revision.marker_sha256,sha256File(marker));
+  assert.equal(add().status,0);
+  assert.deepEqual(read(marker).revisions.slice(-2).map(r=>r.type),['egress-allowlist','character-refs']);
+  assert.throws(()=>verifyGate(dir,'g0',options));
+  const renew = () => request('g0','--video-model','minimax-h3');
+  const raw = readFileSync(marker);
+  const changed = read(marker);
+  changed.revisions.at(-2).reason = '改动已签外传修订';
+  write(marker,changed);
+  assert.equal(renew().needs_user,true);
+  writeFileSync(marker,raw);
+  const req = renew();
+  assert.equal(req.scope_sha256,egress.scope_sha256);
+  assert.equal(req.needs_user,false);
+  assert.match(req.needs_user_reasons.join(''),/参考图/);
+  const status = () => ok('gate','status','--gate','g0').request.needs_user;
+  assert.equal(status(),false);
+  const image = readFileSync(file('extra.png'));
+  writePng(file('extra.png'),createImage(60,50,100));
+  assert.equal(status(),true);
+  writeFileSync(file('extra.png'),image);
+  sign(req);
+  assert.equal(status(),false);
+  for (const gate of ['g0','g1','egress','scope']) assert.equal(verifyGate(dir,gate,options).decision,'pass');
+  ok('order','check','--est-videos','1');
+});
+
+for (const prior of [false,true]) {
+  test('SC4 未签的外传增补不能免用户确认，已有外传签批 '+prior,t=>{
+    const fx = setup(t,true);
+    if (prior) extendEgress(fx,'first.png',true);
+    extendEgress(fx,'pending.png',false);
+    assert.equal(fx.add().status,0);
+    assert.equal(fx.request('g0','--video-model','minimax-h3').needs_user,true);
+  });
+}
