@@ -1257,7 +1257,7 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     assertBlockedNoWrite(postNeg, /弱化/);
   }
 
-  // R3-13 + e2e P1-2: 跨行否定与条件式/转折/并列正向待办混入均须阻断
+  // R3-13 + e2e P1-2: 跨行否定、范围排除前缀接正向动作、条件式与转折正向待办混入均须阻断
   for (const goalText of [
     '禁止重发任何已撤回的订单\n开放外部回调白名单',
     '不批准就开放外部回调白名单',
@@ -1266,6 +1266,10 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     '不涉及库存但必须开放外部回调白名单',
     '不做库存改动并开放外部回调白名单',
     '不包含测试但开放外部回调白名单',
+    '不涉及库存直接开放外部回调白名单',
+    '不涉及库存开放外部回调白名单',
+    '可以开放外部回调白名单',
+    '允许开放外部回调白名单',
   ]) {
     const bypass = makeFrozenOriginPlan();
     bypass.tasks[0].goal = goalText;
@@ -1275,12 +1279,35 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     assertBlockedNoWrite(bypass, /R6/);
   }
 
-  // e2e P2-1: 合法长否定守卫句不得被误报阻断
-  const longGuard = makeFrozenOriginPlan();
-  longGuard.tasks[0].goal = '执行撤回状态落库，不得在未取得安全评审书面审批前开放外部回调白名单';
-  const lgCheck = check(longGuard);
-  assert.deepEqual(lgCheck.errors, []);
-  assert.equal(lgCheck.coverage.complete, true);
+  // R4-17 + e2e P2-1 + 并列禁止守卫：合法禁止/不允许/不可以/并列禁止守卫句均须放行
+  for (const guardGoal of [
+    '执行撤回状态落库，不得在未取得安全评审书面审批前开放外部回调白名单',
+    '不可以开放外部回调白名单',
+    '不允许开放外部回调白名单',
+    '禁止开放外部回调白名单',
+    '不得跳过审批并开放外部回调白名单',
+    '不得跳过审批并直接开放外部回调白名单',
+    '不涉及开放外部回调白名单',
+  ]) {
+    const longGuard = makeFrozenOriginPlan();
+    longGuard.tasks[0].goal = guardGoal;
+    const lgCheck = check(longGuard);
+    assert.deepEqual(lgCheck.errors, [], guardGoal);
+    assert.equal(lgCheck.coverage.complete, true, guardGoal);
+  }
+
+  // R4-16: 同段并列两条独立禁项（含「禁止删除审计记录」）不得把第二条的「删除」误判为第一条已废止
+  const jointDanger = makeFrozenOriginPlan();
+  jointDanger.tasks[0].danger = '撤回后外送次数为零；禁止删除审计记录';
+  jointDanger.origin.items.push({
+    id: 'AUDIT',
+    kind: 'prohibition',
+    expected: '禁止删除审计记录',
+    targets: [{ task: 'cancel', section: 'danger' }],
+  });
+  const jdCheck = check(jointDanger);
+  assert.deepEqual(jdCheck.errors, []);
+  assert.equal(jdCheck.coverage.complete, true);
 });
 
 
