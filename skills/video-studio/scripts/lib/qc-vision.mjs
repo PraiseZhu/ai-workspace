@@ -29,6 +29,7 @@ import { ASSEMBLE_CHECK_FILE } from './assemble.mjs';
 import { buildLineageIndex, readOrders, traceLineage } from './audit.mjs';
 import {
   CHARACTER_REF_RULE,
+  SHOT_INTENT_ITEM,
   buildShotContract,
   loadBible,
   resolveCharacterReferencesBatch,
@@ -630,6 +631,11 @@ export function assertPackOutsideKeys(packDir, libDir) {
 export const ZOOM_RULE =
   '可以自己再放大、裁剪本目录里的图来看（只读，不改动原图；临时图只放 out/zoom/，交卷前删掉）；判断只靠看图，不写程序判图。';
 
+function formatShotIntentRule(shotIntentIds = []) {
+  const scope = shotIntentIds.length > 0 ? `仅限本包 ${shotIntentIds.join('、')}` : '本包无';
+  return `分镜意图条目（${scope}）明确要求的效果（例如干扰、收黑、截断）不算其他题的缺陷，也不算条目缺陷；条目没写到的变化、错字、过早缺字、多出或缺少的字照常判缺陷。`;
+}
+
 const BASE_RULES = Object.freeze([
   '只看本目录里的图，不读本目录以外的文件，不联网，不调用任何出图、修图服务，不改动图片。',
   ZOOM_RULE,
@@ -810,12 +816,23 @@ export function buildQuestions({
   let n = 0;
   const add = (q) => {
     n += 1;
-    questions.push({ id: `Q${String(n).padStart(2, '0')}`, ...q });
+    const entry = { id: `Q${String(n).padStart(2, '0')}`, ...q };
+    questions.push(entry);
+    return entry;
   };
   const shotRuleIds = pureBlackNoCharacter ? collectShotRuleIds(shot) : new Set();
+  const baseContractItems = [];
+  const intentContractItems = [];
+  for (const item of contract?.items || []) {
+    if (item && item[SHOT_INTENT_ITEM] === true) {
+      intentContractItems.push(item);
+    } else {
+      baseContractItems.push(item);
+    }
+  }
   const contractItems = packRefFilesByCharId
-    ? rewriteDesignItemsForPack(contract?.items || [], film, bible, packRefFilesByCharId, allPackRefFiles)
-    : (contract?.items || []);
+    ? rewriteDesignItemsForPack(baseContractItems, film, bible, packRefFilesByCharId, allPackRefFiles)
+    : baseContractItems;
   for (const q of contractVisionQuestions(contractItems)) {
     if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q, shotRuleIds)) continue;
     add(q);
@@ -867,6 +884,11 @@ export function buildQuestions({
       });
     }
   }
+  // 本镜分镜意图（intentional、做法 C camera）独立加入，既不被纯黑过滤误删，也不顶替既有白闪/黑闪/转场检查
+  const shotIntentIds = [];
+  for (const q of contractVisionQuestions(intentContractItems)) {
+    shotIntentIds.push(add(q).id);
+  }
   for (const { cut, file } of seamFiles) {
     add({
       source: 'seams', kind: 'record', cut, file,
@@ -879,11 +901,12 @@ export function buildQuestions({
       question: `对照 ${endpointFiles.join('、')}（分镜图｜出片对应帧｜差异热图），构图和主体位置是否一致？只记录，一致填 true，不一致填 false，items 留空，note 按图名写依据。`,
     });
   }
+  const rules = [...BASE_RULES.slice(0, -1), formatShotIntentRule(shotIntentIds), BASE_RULES.at(-1), ...extraRules];
   return {
     schema: VISION_SCHEMA,
     pack_id: packId,
     kind,
-    rules: [...BASE_RULES, ...extraRules],
+    rules,
     defect_types: defectVocabulary(),
     ...(targetCharacters.length ? { target_characters: targetCharacters } : {}),
     ...(characterReferences.length ? { character_references: characterReferences } : {}),
@@ -1221,7 +1244,7 @@ export function buildQcPack({
   const dir = resolve(filmDir);
   const shot = findShot(readShots(dir), safeSegment(shotId, '镜头号'));
   const libDir = resolveVideoLibraryDir({ env, configPath });
-  const contract = buildShotContract(dir, shotId, { env, configPath });
+  const contract = buildShotContract(dir, shotId, { env, configPath, strictIntentIds: true });
 
   const packDir = join(dir, 'qc', shotId, `v${att}`, 'pack');
   const keyDir = shotKeyDir(libDir, dir, shotId, att);

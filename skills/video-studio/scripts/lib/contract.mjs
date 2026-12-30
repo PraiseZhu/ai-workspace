@@ -974,6 +974,59 @@ export function buildCharacterSettingItems(filmDir, opts = {}) {
   };
 }
 
+export const SHOT_INTENT_ITEM = Symbol.for('video-studio.shot-intent-item');
+
+function extractIntentionalText(raw) {
+  if (typeof raw === 'string') return raw.trim();
+  if (!raw || typeof raw !== 'object') return '';
+  if (typeof raw.text === 'string' && raw.text.trim()) return raw.text.trim();
+  if (typeof raw.reason === 'string' && raw.reason.trim()) return raw.reason.trim();
+  return '';
+}
+
+function addShotIntentItems(shot, itemMap, { strictIntentIds = false } = {}) {
+  const added = [];
+  const pushIntentItem = (id, text) => {
+    if (itemMap.has(id)) {
+      if (strictIntentIds) {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'CONTRACT_ID_CONFLICT',
+          `镜头 ${shot.id} 的分镜意图条目编号 ${id} 与已有契约规则冲突，请调整自定义规则 id`,
+          { shot: shot.id, id },
+        );
+      }
+      return;
+    }
+    const item = {
+      id,
+      kind: 'must',
+      detector: 'vision',
+      text,
+      question: `画面是否满足以下要求：${text}？`,
+    };
+    Object.defineProperty(item, SHOT_INTENT_ITEM, { value: true });
+    added.push(item);
+  };
+  if (Array.isArray(shot.intentional)) {
+    let seq = 0;
+    for (const raw of shot.intentional) {
+      const text = extractIntentionalText(raw);
+      if (!text) continue;
+      seq += 1;
+      pushIntentItem(`shot.${shot.id}.intentional.${seq}`, text);
+    }
+  }
+  const mode = String(shot.mode || '').trim().toUpperCase();
+  if (mode === 'C' && typeof shot.camera === 'string') {
+    const cameraText = shot.camera.trim();
+    if (cameraText) {
+      pushIntentItem(`shot.${shot.id}.camera`, cameraText);
+    }
+  }
+  return added;
+}
+
 export function buildShotContract(filmDir, shotId, opts = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
@@ -1057,7 +1110,11 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
     });
   }
 
-  const items = Array.from(itemMap.values());
+  // 本单上线前已写入的验片记录、契约指纹与返修计次按既有条目集合核验；
+  // 新增的分镜意图（intentional、做法 C camera）仅用于新出验片包出题，不使旧记录失效或重置返修计次。
+  const fingerprintItems = Array.from(itemMap.values());
+  const intentItems = addShotIntentItems(shot, itemMap, { strictIntentIds: opts.strictIntentIds === true });
+  const items = [...fingerprintItems, ...intentItems];
   const durationSec = Number(shot.duration_sec || 0);
   const actionBySec =
     typeof shot.action_by_sec === 'number' && Number.isFinite(shot.action_by_sec)
@@ -1083,7 +1140,7 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
     payload.expected_events = Array.isArray(shot.expected_events) ? shot.expected_events : [];
   }
 
-  const contractSha256 = sha256Json(payload);
+  const contractSha256 = sha256Json({ ...payload, items: fingerprintItems });
   return {
     ...payload,
     contract_sha256: contractSha256,
