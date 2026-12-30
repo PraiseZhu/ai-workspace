@@ -1214,3 +1214,24 @@ test('#869 post 用任务仓身份配置外仓 PR 只读查询，交接写回根
     assert.match(posted.body, /远端分支 fix\/topic：.*未删/);
   }
 });
+
+test('多环境首轮分行显示，公开标记能读回，空数组与旧格式一致', async () => {
+  const { handoffCloseout } = await import('../../build-accept/scripts/accept.mjs');
+  const closeout = makeCloseout252('acme/app#5');
+  const entry = closeout.prs['acme/app#5'];
+  const version = 'a'.repeat(40);
+  Object.assign(entry.deploy, { environment: 'mac', expected_version: version, actual_version: version, enabled: true, loaded: true });
+  Object.assign(entry.first_run, { environment: 'mac', version, actor: 'executor', mode: 'direct_run',
+    online: true, outcome: 'passed', input_count: 1, output_count: 0 });
+  const render = () => renderAcceptanceHandoff({ ledger: LEDGER, check: CHECK, result: { ...RESULT, closeout },
+    scs: SCS, n: 1, now: '2026-10-30T08:02:00Z' });
+  const legacy = render();
+  const win = { ...entry.first_run, environment: 'windows', input_count: 4, source: '另一份报告' };
+  entry.first_run.additional = [];
+  assert.equal(render(), legacy);
+  entry.first_run.additional.push({ ...win, raw: 'private-payload' });
+  const body = render();
+  assert.doesNotMatch(body, /private-payload/);
+  assert.match(body, /（mac）效果已核实.*输入 1.*\n\n- .*（windows）效果已核实.*输入 4/);
+  assert.deepEqual(handoffCloseout({ comment: { body } }).closeout.prs['acme/app#5'].first_run.additional, [win]);
+});

@@ -38,7 +38,7 @@ import {
   auditMergedPrEntries,
   buildRunWhitelist,
   closeoutProblems,
-  runtimeEvidence,
+  runtimeRows,
   mergedPrPassEvidence,
 } from '../../approve-exec/scripts/lib/closeout.mjs';
 import {
@@ -1111,16 +1111,15 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   const missing = closeoutProblems(input.closeout, merged, runWhitelist(report, merged, eventsFor));
   if (missing.length) throw new Error(`收尾清单不全，不关闭：\n- ${missing.join('\n- ')}\n退回重交说明：${RESUBMIT_INSTRUCTION}`);
   const entries = new Map(Object.entries(input.closeout.prs).map(([pr, entry]) => [pr.toLowerCase(), entry]));
-  const runtime = merged.map(({ ref, mergeCommit }) => ({
-    pr: ref, merged: true, ...runtimeEvidence(entries.get(ref.toLowerCase()), mergeCommit),
-  }));
+  const runtime = merged.flatMap(({ ref, mergeCommit }) =>
+    runtimeRows(entries.get(ref.toLowerCase()), mergeCommit).map(run => ({ pr: ref, merged: true, ...run })));
   for (const row of rows) {
     if (row.result !== '通过' || row.drill || row.images || (row.layer !== 'github-live' && !DEVICE_LAYERS.has(row.layer))) continue;
     const applicable = applicableRuns(runtime, row);
     // 老清单只有目标和来源，普通线上核对沿用原判据。已有首轮结果时直接核对，不依赖 SC 措辞。
     const hasReceipt = referencedRuns(runtime, row).some(r => {
       const run = entries.get(r.pr.toLowerCase())?.first_run;
-      return run && ['online', 'input_count', 'output_count', 'passed', 'version'].some(key => key in run);
+      return run && (run.additional?.length || ['online', 'input_count', 'output_count', 'passed', 'version'].some(key => key in run));
     });
     if (!hasReceipt && !/首轮运行|真实运行效果/.test(row.text)) continue;
     if (!applicable.length || applicable.some(r => !r.effect)) {
@@ -1270,6 +1269,8 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
     const body = [
       `[BUILD] 总 issue 验收 · 第 ${number} 次：${result}`,
       ...rows.map(formatResultLine),
+      ...runtime.filter(r => entries.get(r.pr.toLowerCase())?.first_run?.additional?.length)
+        .map(r => `- ${r.pr}（${r.environment}）${r.status}`),
       ...(archive ? ['视频归档 tag=' + archive.tag + ' asset=' + archive.asset + ' SHA256=' + archive.sha256] : []),
       ...audit.map((row) => row.override
         ? formatAuditOverride({ pr: row.override_pr, reason: row.override_reason, evidence: row.override_evidence })

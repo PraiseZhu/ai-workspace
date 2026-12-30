@@ -30,25 +30,37 @@ export const RESUBMIT_INSTRUCTION = '补证写进 issue 评论，再只发一条
 
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 
+// 部署版本、开关和时间来自同一次发布，各环境用自己的回执证明该版本已加载并运行。
+export function runtimeRows(entry, mergeCommit) {
+  const primary = runtimeEvidence(entry, mergeCommit);
+  const extra = entry?.first_run?.additional;
+  if (!Array.isArray(extra) || !extra.length) return [primary];
+  return [primary, ...extra.map(run => runtimeEvidence(entry, mergeCommit, run))];
+}
+
 // 只读组合部署与首轮。旧清单仍按原协议校验，缺少运行信息不推断成功。
-export function runtimeEvidence(entry, mergeCommit) {
+export function runtimeEvidence(entry, mergeCommit, additionalRun = null) {
   const deploy = entry?.deploy ?? {};
-  const run = entry?.first_run ?? {};
+  const run = additionalRun ?? entry?.first_run ?? {};
   const expected = deploy.expected_version ?? mergeCommit;
   const actual = deploy.actual_version;
   const isSha = value => nonEmpty(value) && /^[a-f0-9]{7,40}$/i.test(value);
   const matches = value => {
     if (!nonEmpty(value) || !nonEmpty(expected)) return false;
+    if (entry?.first_run?.additional?.length && mergeCommit && !isSha(expected)) return false;
     if (!isSha(expected)) return /^v?\d+(?:\.\d+){1,3}$/.test(expected) && value === expected;
     const full = mergeCommit ?? expected;
     return isSha(full) && isSha(value) && full.toLowerCase().startsWith(expected.toLowerCase()) &&
       full.toLowerCase().startsWith(value.toLowerCase());
   };
-  const loaded = deploy.status === 'done' && deploy.loaded === true &&
-    matches(actual) && nonEmpty(deploy.source);
-  const sameTarget = nonEmpty(deploy.environment) && run.environment === deploy.environment;
-  const current = loaded && sameTarget && matches(run.version) && run.status === 'done' &&
+  const target = additionalRun ? run.environment : deploy.environment;
+  const sameTarget = nonEmpty(target) && run.environment === target;
+  const receiptMatches = sameTarget && matches(run.version) && run.status === 'done' &&
     Date.parse(run.checked_at) >= Date.parse(deploy.checked_at) && nonEmpty(run.source);
+  const loaded = deploy.status === 'done' && deploy.loaded === true &&
+    matches(actual) && nonEmpty(deploy.source) && (!additionalRun || (receiptMatches &&
+      deploy.environment === entry.first_run.environment && nonEmpty(deploy.environment)));
+  const current = loaded && receiptMatches;
   const { normalizeActor, normalizeClaimMode, normalizeOutcome } = loadVerification();
   const mode = normalizeClaimMode(run.mode);
   const actor = normalizeActor(run.actor);
@@ -59,7 +71,7 @@ export function runtimeEvidence(entry, mergeCommit) {
     Number.isSafeInteger(run.input_count) && run.input_count > 0;
   const effect = ran && Number.isSafeInteger(run.output_count) && run.output_count >= 0 && (run.passed === undefined || run.passed === true);
   return {
-    environment: deploy.environment ?? null, expected_version: expected ?? null,
+    environment: target ?? null, expected_version: expected ?? null,
     actual_version: actual ?? null, enabled: deploy.enabled ?? null,
     loaded, ran, effect, input_count: run.input_count ?? null, output_count: run.output_count ?? null,
     actor, mode, outcome, source_actor: sourceActor, record_ref: run.record_ref ?? null,
@@ -76,6 +88,25 @@ export function stepProblems(prRef, key, step) {
   const name = CLOSEOUT_STEPS[key];
   if (!step || typeof step !== 'object' || Array.isArray(step)) return [`${prRef} 缺「${name}」（closeout.prs["${prRef}"].${key}）`];
   const problems = [];
+  if (key === 'first_run' && step.additional !== undefined) {
+    if (!Array.isArray(step.additional)) return [prRef + ' 的首轮 additional 必须是数组'];
+    const seen = new Set([step.environment]);
+    const devices = ['mac', 'windows', 'linux'];
+    if (step.additional.length && !devices.includes(step.environment)) {
+      problems.push(prRef + ' 的首条记录需要 mac、windows 或 linux 环境');
+    }
+    for (const run of step.additional) {
+      if (!devices.includes(run?.environment)) {
+        problems.push(prRef + ' 的多环境首轮记录需要 mac、windows 或 linux 环境');
+      } else if (seen.has(run.environment)) {
+        problems.push(prRef + ' 首轮环境重复：' + run.environment);
+      } else {
+        seen.add(run.environment);
+      }
+      if (run?.additional !== undefined) problems.push(prRef + ' 的首轮记录不能嵌套 additional');
+      else problems.push(...stepProblems(prRef, key, run));
+    }
+  }
   if (step.status !== undefined && !['done', 'not_needed'].includes(step.status)) {
     problems.push(`${prRef} 的「${name}」status 只能是 done 或 not_needed`);
   }

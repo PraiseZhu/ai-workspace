@@ -13,7 +13,7 @@ import {
   auditMergedPrEntries,
   buildRunWhitelist,
   closeoutProblems,
-  runtimeEvidence,
+  runtimeRows,
   normalizeAutomationCleanup,
 } from './lib/closeout.mjs';
 import { directAcceptor } from './lib/session-ref.mjs';
@@ -150,8 +150,11 @@ function publicCloseout(closeout) {
   const safe = structuredClone(closeout);
   for (const entry of Object.values(safe.prs ?? {})) {
     const deploy = entry?.deploy;
-    const run = entry?.first_run;
-    for (const step of [deploy, run]) {
+    const first = entry?.first_run;
+    const additional = first?.additional ?? [];
+    if (!Array.isArray(additional)) throw new Error('首轮 additional 必须是数组');
+    if (first && !additional.length) delete first.additional;
+    for (const step of [deploy, first, ...additional]) {
       if (!step || typeof step !== 'object') continue;
       if ('environment' in step && !['mac', 'linux', 'windows', 'service', 'github'].includes(step.environment)) {
         delete step.environment;
@@ -161,12 +164,15 @@ function publicCloseout(closeout) {
       }
     }
     if (deploy && typeof deploy === 'object' && 'rollback' in deploy) deploy.rollback = deploy.rollback === true;
-    if (!run || typeof run !== 'object') continue;
-    for (const field of ['actor', 'source_actor']) {
-      if (field in run && !loadVerification().normalizeActor(run[field])) delete run[field];
+    for (const run of [first, ...additional]) {
+      if (!run || typeof run !== 'object') continue;
+      if (run !== first && 'additional' in run) throw new Error('首轮记录不能嵌套 additional');
+      for (const field of ['actor', 'source_actor']) {
+        if (field in run && !loadVerification().normalizeActor(run[field])) delete run[field];
+      }
+      delete run.output;
+      delete run.raw;
     }
-    delete run.output;
-    delete run.raw;
   }
   return safe;
 }
@@ -188,16 +194,15 @@ function closeoutLines(closeout, automationCleanup = null) {
     `| 子 PR | ${Object.values(CLOSEOUT_STEPS).join(' | ')} |`,
     `|---|${Object.keys(CLOSEOUT_STEPS).map(() => '---').join('|')}|`,
     ...rows,
-    ...Object.entries(closeout.prs ?? {}).map(([pr, entry]) => {
-      const r = runtimeEvidence(entry);
+    ...Object.entries(closeout.prs ?? {}).flatMap(([pr, entry]) => runtimeRows(entry).map((r, index) => {
       return '\n- ' + cell(pr) + '（' + (r.environment ?? '环境待核') + '）' + r.status +
         '，版本 ' + (r.expected_version ?? '未知') + ' → ' + (r.actual_version ?? '未知') +
         '，开关 ' + (r.enabled === true ? '开' : r.enabled === false ? '关' : '未知') +
         '，输入 ' + (Number.isSafeInteger(r.input_count) ? r.input_count : '未知') +
         '，输出 ' + (Number.isSafeInteger(r.output_count) ? r.output_count : '未知') +
         '，执行者 ' + ((r.mode === 'cited' ? r.source_actor : r.actor) ?? '未知') +
-        (r.mode === 'cited' ? '（引用）' : '') + '，来源见首轮证据栏';
-    }),
+        (r.mode === 'cited' ? '（引用）' : '') + (index ? '，' + stepCell(entry.first_run.additional[index - 1]) : '，来源见首轮证据栏');
+    })),
     '',
     `本 run 残留定时任务：${closeout.residual_schedules} 个`,
     ...(cleanup ? ['', `自动化删除清单：${cleanup}`] : []),
