@@ -48,6 +48,7 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - 要先整理代码才好改的，整理单独作为第一个子 issue。
 - 大范围机械改动（改名、改共享类型）按“先加新的 → 分批迁移 → 删旧的”拆，每批单独合进 main 都不坏。除下方新 Mivo 仓多人协作整合外，默认不开集成分支。
 - 新 Mivo 仓（`xindong/cindy-mivo-plugin`）子 PR 默认直接进 `main`。只有明确的多人协作同一功能、需要先在独立分支整合完善时，才可选阶段集成分支 `integration/issue-<总 issue 号>`（阶段 PR 收口写法见 `approve-exec/SKILL.md`「阶段 PR 收口授权」）。此时每个子 issue 首行写「PR 指向 `integration/issue-<总 issue 号>`」，总 issue「并行 / 串行原则」写明子 PR 合进该集成分支，每天把最新 `main` 同步进集成分支，全部子 PR 合齐后最后用 1 个阶段 PR 把它合进 `main` 并交合并伙伴。不得按子 issue 数量自动启用集成分支。
+- 填范围前，对照首次有效要求、当时适用的仓库规则和每条验收方式，逐项核实还要写哪些配套文件。例如新增界面文件是否必须更新登记表，验收是否要新写用例。只把已触发、已授权的写入逐个列进责任子单的 `files`，用仓根起的路径或准确的 glob，不能把另一个文件藏在“及同目录样式”等描述里。用 `origin` 对照时，从原要求独立登记这些路径为 `scope`，指向该子单的范围，再核对预览。只运行已有用例不授予写权限，需查阅时列入 `readOnly`。依据不清先核实，后续评审新增要求按变更处理。
 - 范围写到文件或模块：审查机按它对照 PR 改动。`spec` 期间改过的 `GLOSSARY.md`、ADR 放进第一个子 issue 的范围，随那个 PR 提交。
 - 范围每一行都写成「- `<文件路径或 glob>`：<改什么>」，路径放冒号前；测试也写 glob（如 `tests/**/*.test.mjs`）。「批准执行」按范围核对改动：只写「相关测试」或只写功能点的行会被标成 invalid、不派；范围外文件若在 PR 正文「范围对照」写了原因且不撞车（不在同一总 issue 未关闭兄弟子 issue 范围、同仓其他开着的任务 PR 或仓库卡 `hot_files` 里），脚本直接放行，可能撞车的进 `judgement` 交 lead 判，没写说明的仍直接判不过（原技能仓 #114）。
 - 首行写执行类型（2026-11-15 用户定，PraiseZhu/approve-exec#110 改版，取代 11-14 的按目录判）：`执行类型 界面`、`执行类型 逻辑` 或 `执行类型 混合`。不凭目录猜：先把子 issue 正文写成文件，跑 `node ~/.claude/skills/approve-exec/scripts/batch.mjs classify --repo <owner/repo> --repo-dir <目标仓主目录> --body-file <正文文件>`，首行写它给的 `kind`；只许改得更保守（逻辑→混合），不许反向。判定只看两样：范围展开后碰没碰界面文件（仓库卡 `ui_globs`，没写时用通用表 tsx/jsx/vue/css/scss/html/locales/i18n）、碰没碰逻辑代码；验收标准有没有要看画面的验证层（browser-fixture、cindy-mac、cindy-windows、cindy-linux）。测试和文档不计。只有「只碰逻辑代码、验收不看画面」才是逻辑，其余是界面或混合，拿不准写混合。完整标准见 `orca-fanout/references/task-kinds.md`。逻辑走 `praise-write-logic`，界面和混合走 `praise-write-ui`。范围写具体文件、不写整个目录，逻辑活才不会被判成混合。判出混合、且逻辑部分自己有 ≥2 条 unit/contract 层验收标准、对外接口能在 issue 里写定时，拆成逻辑子 issue（先合）和界面子 issue（依赖它）。旧写法「前端」「后端」仍被认（前端→界面，后端→逻辑），新 issue 不再用。
@@ -81,6 +82,8 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
 - **正向核对、改义待核与反向核对**：`check`、`render` 与 `create` 复用同一套实际渲染预览，逐条核对段落、验收项、依赖和分工。删除禁项、弱化成仅提示、错版、错误归属、重复编号、缺依赖、无依据扩项在首次外部写入前定位并阻断；同义改写等语义差异明确列出前后原文进入 `coverage.review` 供原件持有人复核，不误报全覆盖且阻止 `--apply` 写入。反向核对要求预览中的每条验收项和每个任务都有对应原要求，或通过 `origin.additions`（`{task, section, sc?, basis}`）写明依据。
 - **建后回读**：`create --apply` 与中断重试核对首个有效正文（`created_at`）、父子挂接、实际编号、授权单、`hold` 标签和一次入板，远端正文或原件不符时停止覆盖。
 
+下例假设原要求已明确要改 `tests/cancel.test.js`。保留 R6、只删掉 `cancel.files` 中的测试路径，预演应指出缺项。
+
 可复跑的脱敏示例（保存为本机临时 JSON，在 `skills/open-issue/` 下依次运行 `node scripts/plan.mjs check <表.json>`、`node scripts/plan.mjs render <表.json>`、`node scripts/plan.mjs create <表.json>` 做无写入预演）：
 
 ```json
@@ -106,7 +109,10 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
       "goal": "记录撤回状态并禁止再次外送",
       "reason": "作为下游停发依据",
       "exclude": "不改库存",
-      "files": { "src/cancel.js": "写入撤回状态并拦截外送" },
+      "files": {
+        "src/cancel.js": "写入撤回状态并拦截外送",
+        "tests/cancel.test.js": "验证撤回后外送次数为零"
+      },
       "danger": "撤回后外送次数为零",
       "env": "不涉及：本地契约测试",
       "sc": [
@@ -185,6 +191,12 @@ Claude Code、Codex、Pi、Antigravity 和伙伴都可以讨论、调研、写�
         "owner": "安全负责人",
         "trigger": "取得书面审批记录",
         "destination": "安全审批工单（不建工程任务）"
+      },
+      {
+        "id": "R6",
+        "kind": "scope",
+        "expected": "tests/cancel.test.js",
+        "targets": [{ "task": "cancel", "section": "scope" }]
       }
     ],
     "additions": [
