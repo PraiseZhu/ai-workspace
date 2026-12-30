@@ -15,7 +15,7 @@ import {
   resolveCharacterReferences,
 } from '../scripts/lib/contract.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
-import { writePng } from '../scripts/lib/qc-vision.mjs';
+import { decodePng, writePng } from '../scripts/lib/qc-vision.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 import {
   keyPath,
@@ -629,4 +629,75 @@ test('复审回归：跨角色同源副本、缺 item.sha256、PNG 元数据泄�
   const rEscMulti = runVs(['escape', 'add', '--film', fx.filmDir, '--shot', 'S06', '--file', escSrc2, '--defect', 'likeness', '--words', '脸不像', '--json'], fx.env);
   assert.equal(rEscMulti.status, 3, rEscMulti.stdout + rEscMulti.stderr);
   assert.equal(JSON.parse(rEscMulti.stdout).code, 'MISSING_ITEM_CHARACTER');
+});
+
+function sharedPortrait(t) {
+  const fx = setupLikenessFilm(t);
+  const path = name => join(fx.filmDir,name+'.json');
+  const bible = readJson(path('bible'));
+  for (const c of bible.characters) {
+    delete c.refs;
+    delete c.approved_refs;
+  }
+  writeJson(path('bible'),bible);
+  const shots = readJson(path('shots'));
+  shots.shots[0].characters = ['E','F'];
+  writeJson(path('shots'),shots);
+  const film = readJson(path('film'));
+  const {file,sha256} = fx.refs.refEIndep;
+  film.characters = film.characters.slice(0,2).map(({id,name}) =>
+    ({id,name,refs:[{file,sha256,label:'私有方位'}]}));
+  const run = (...args) => {
+    writeJson(path('film'),film);
+    const res = runVs([...args,'--film',fx.filmDir,'--json'],fx.env);
+    assert.equal(res.status,0,res.stdout+res.stderr);
+    return JSON.parse(res.stdout);
+  };
+  return {fx,film,run,file,sha256};
+}
+
+test('人物框缺失时提示共用原图的角色，不改变 validate 退出码', t => {
+  const {film,run} = sharedPortrait(t);
+  assert.match(JSON.stringify(run('validate').warnings),/E.*F/);
+  for (const [i,c] of film.characters.entries()) c.refs[0].region = {x:i*48,y:0,w:48,h:96};
+  assert.deepEqual(run('validate').warnings ?? [],[]);
+});
+
+test('人物框在考卷与正式包独立裁图，原图隔离，裁图信息只进答案键', t => {
+  const {fx,film,run,file,sha256} = sharedPortrait(t);
+  const regions = [{x:0,y:1,w:45,h:91},{x:48,y:0,w:48,h:96}];
+  const items = film.characters.map(({id,refs},i) => {
+    refs[0].region = regions[i];
+    const asset = writeExamAsset(fx.libDir,id+'.png',i+71);
+    return {id,file:asset.file,sha256:asset.sha256,answer:{has_defect:false},
+      source:{type:'g0_reference',file:'questions/'+id+'.png',sha256:asset.sha256,character:id}};
+  });
+  writeLikenessManifest(fx.libDir,items);
+  const qc = run('qc','pack','--shot','S06','--attempt','1','--kind','keyframe');
+  const excluded = writeRefImage(fx.filmDir,'refs/from-question.png',71);
+  film.characters[0].refs.push({file:excluded.file,sha256:excluded.sha256,region:regions[0]});
+  const exam = run('exam','pack','--suite',SUITE);
+  for (const [pack,key] of [[qc,keyPath(fx.libDir,'synth-film','S06',1)],
+    [exam,join(fx.libDir,'data','qc-keys','exam',SUITE,exam.pack_id+'.json')]]) {
+    const doc = readJson(join(pack.pack_dir,'questions.json'));
+    assert.doesNotMatch(JSON.stringify(doc),/私有方位|e-sheet\.png|region|crop_sha256/);
+    const entries = readJson(key).character_references;
+    assert.equal(entries.length,2);
+    const original = decodePng(readFileSync(join(fx.filmDir,file)));
+    const hashes = entries.map(({files},i) => {
+      assert.equal(files.length,1);
+      const dest = join(pack.pack_dir,files[0].file);
+      const bytes = readFileSync(dest);
+      assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],[regions[i].w,regions[i].h]);
+      const {x,y,w,h} = regions[i];
+      const crop = decodePng(bytes);
+      for (let row=0; row<h; row++) {
+        const start = ((row+y)*original.width+x)*3;
+        assert.deepEqual(crop.data.subarray(row*w*3,(row+1)*w*3),original.data.subarray(start,start+w*3));
+      }
+      assert.deepEqual(files[0],{file:files[0].file,source:file,sha256,region:regions[i],crop_sha256:sha256File(dest)});
+      return sha256File(dest);
+    });
+    assert.notEqual(...hashes);
+  }
 });

@@ -56,6 +56,7 @@ import {
   validateVisionReport,
   writePng,
   ZOOM_RULE,
+  cropReferencePng,
 } from './qc-vision.mjs';
 
 export const SUITE_DEFAULTS = Object.freeze({
@@ -636,7 +637,7 @@ export function buildExamPack({ role, split, suite: suiteArg, out, filmDir, env 
   const packDirExisted = existsSync(packDir);
   mkdirSync(packDir, { recursive: true });
   try {
-    const writtenCharRefs = likeness ? writeCharacterReferenceFiles(packDir, likeness.orderedCharRefs) : null;
+    const writtenCharRefs = likeness ? writeCharacterReferenceFiles(packDir, likeness.orderedCharRefs, cropReferencePng) : null;
     const settings = likeness
       ? contractVisionQuestions(
           rewriteDesignItemsForPack(
