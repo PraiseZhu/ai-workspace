@@ -26,12 +26,22 @@ const normText = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const stripInline = s => normText(s).replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1');
 const HARD_CONSTRAINT_RE = /为零|为\s*0\b|零次|0\s*次|不得|不能|禁止|严禁|绝不|不可|不应|不许|拒绝|拦截|阻止|停止|必须|须|零|无外送|不外送|不发送|不再发送|不写入|不覆盖|不改|不触发|不再触发|阻断/;
 const SOFT_PROMPT_RE = /仅提示|只提示|仅提醒|只提醒|提示操作者|提示用户|提醒操作者|提醒用户|提示|提醒|告知|警告|建议|通知|记录日志/;
-const OVERRIDE_RE = /不再要求|不要求|不再适用|不适用|不再执行|不再约束|不再有效|已取消|已移除|已作废|取消|作废|失效|不生效|不成立|无需|不必|豁免|放宽|可跳过|可忽略|除外|暂缓执行|降级为|改为|改成|替换为|仅提示|只提示|仅提醒|只提醒/;
+const OVERRIDE_RE = /(?:不再(?:要求|适用|生效|有效|执行|约束|保留|强制|限制|拦截|阻断|校验|检查)|不(?:要求|适用|生效|成立|强制|限制|予执行)|无效|失效|废止|废弃|作废|(?:已|被)?(?:取消|废止|废弃|作废|删除|移除|撤除|撤销|停用|解除|免除|豁免|放宽|降级|忽略|跳过|放弃|剔除)|无需|不必|可跳过|可忽略|除外|暂缓执行|停止执行|改为|改成|替换为|仅提示|只提示|仅提醒|只提醒)/;
 const STRONG_PROHIBIT_RE = /(?:不得|不能|禁止|严禁|绝不|不可|不应|不许|勿|排除|暂不|不自动|不包含|不含|不涉及|不纳入|不做)/;
 const DIRECT_NEG_RE = /(?:不|不再|未|无需|不必|暂不|不自动|免于)\s*$/;
+const CLAUSE_PIVOT_RE = /(?:[，。；;！？!?]|但是|但|不过|然而|反而|却|并且|并|而且|以及|同时|另外|此外|且|而是|而|必须|务必|需要|允许|可以|支持)/g;
 const LAYER_WORD_RE = /^(?:static|unit|contract|browser-fixture|github-live|cindy-mac|cindy-windows|cindy-linux|paid)$/i;
 const PATH_LIKE_RE = /^[A-Za-z0-9_.@*-]+(?:\/[A-Za-z0-9_.@*[\]-]+)+$|^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}$/;
 const STOP_CHARS = new Set([...'的了和与或及在对将把被给按从到以用为是有无不非未得能可应须必要需请只仅都均仍再也后前时中内改做']);
+
+function hasNewOverride(targetText, expText) {
+  const re = new RegExp(OVERRIDE_RE.source, 'g');
+  const expMatches = new Set([...String(expText ?? '').matchAll(re)].map(m => m[0]));
+  for (const m of String(targetText ?? '').matchAll(re)) {
+    if (!expMatches.has(m[0])) return true;
+  }
+  return false;
+}
 
 function hasPrivateMarker(value, markers) {
   if (!markers.length || value === null || value === undefined) return false;
@@ -129,14 +139,21 @@ function classifyTextMatch(expected, actual, kind, sectionName) {
   }
   let expText = exp;
   let targetText = act;
+  let pendingRestReview = null;
   if (sectionName === 'sc') {
     const expParts = parseScParts(exp);
     const actParts = parseScParts(act);
+    const expRest = stripInline(expParts.rest);
+    const actRest = stripInline(actParts.rest);
+    const restChanged = !!expRest && !actRest.includes(expRest);
     if (kind === 'evidence') {
       const expLayer = expectedEvidenceLayer(exp);
       if (expLayer) {
         if (actParts.layer !== expLayer) {
           return { status: 'missing', reason: `证据层级不符（预期 ${expLayer}，实际 ${actParts.layer ?? '缺失'}）` };
+        }
+        if (restChanged) {
+          return { status: 'missing', reason: `证据测试点/说明未命中（预期 ${expParts.rest}，实际 ${actParts.rest || '缺失'}）` };
         }
         if (!expParts.body || LAYER_WORD_RE.test(exp)) {
           return { status: 'matched', reason: '验证层精确命中' };
@@ -147,6 +164,9 @@ function classifyTextMatch(expected, actual, kind, sectionName) {
     } else {
       if (expParts.layer && actParts.layer !== expParts.layer) {
         return { status: 'weakened', reason: `验收层级变更（预期 ${expParts.layer}，实际 ${actParts.layer ?? '缺失'}）` };
+      }
+      if (restChanged) {
+        pendingRestReview = { status: 'needs_review', reason: `验收测试点/说明变更（预期 ${expParts.rest}，实际 ${actParts.rest || '缺失'}），须原件持有人复核` };
       }
       expText = expParts.body || exp;
       targetText = actParts.body;
@@ -159,8 +179,9 @@ function classifyTextMatch(expected, actual, kind, sectionName) {
   const hasHard = HARD_CONSTRAINT_RE.test(expText);
   const actHasHard = HARD_CONSTRAINT_RE.test(targetText);
   const actHasSoft = SOFT_PROMPT_RE.test(targetText);
-  const hasOverride = OVERRIDE_RE.test(targetText) && !OVERRIDE_RE.test(expText);
+  const hasOverride = hasNewOverride(targetText, expText);
   if (exactHit && !hasOverride) {
+    if (pendingRestReview) return pendingRestReview;
     return { status: 'matched', reason: '原文命中' };
   }
   if (hasOverride) {
@@ -458,27 +479,24 @@ function formatLocation(target) {
 }
 
 function containsPositivePhrase(text, phrase) {
-  const hay = stripInline(text);
   const needle = stripInline(phrase);
-  if (!hay || !needle) return false;
-  let pos = hay.indexOf(needle);
-  while (pos >= 0) {
-    const prefixAll = hay.slice(0, pos);
-    const lastSep = Math.max(
-      prefixAll.lastIndexOf('，'),
-      prefixAll.lastIndexOf('。'),
-      prefixAll.lastIndexOf('；'),
-      prefixAll.lastIndexOf(';'),
-      prefixAll.lastIndexOf('\n'),
-      prefixAll.lastIndexOf('！'),
-      prefixAll.lastIndexOf('？'),
-      prefixAll.lastIndexOf('!'),
-      prefixAll.lastIndexOf('?'),
-    );
-    const clauseBefore = prefixAll.slice(lastSep + 1);
-    const negated = DIRECT_NEG_RE.test(clauseBefore) || STRONG_PROHIBIT_RE.test(clauseBefore);
-    if (!negated) return true;
-    pos = hay.indexOf(needle, pos + needle.length);
+  if (!needle) return false;
+  for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+    const hay = stripInline(rawLine);
+    if (!hay) continue;
+    let pos = hay.indexOf(needle);
+    while (pos >= 0) {
+      const prefixAll = hay.slice(0, pos);
+      let clauseStart = 0;
+      const pivotRe = new RegExp(CLAUSE_PIVOT_RE.source, 'g');
+      for (const m of prefixAll.matchAll(pivotRe)) {
+        clauseStart = m.index + m[0].length;
+      }
+      const clauseBefore = prefixAll.slice(clauseStart);
+      const negated = DIRECT_NEG_RE.test(clauseBefore) || STRONG_PROHIBIT_RE.test(clauseBefore);
+      if (!negated) return true;
+      pos = hay.indexOf(needle, pos + needle.length);
+    }
   }
   return false;
 }

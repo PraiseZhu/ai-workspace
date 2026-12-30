@@ -1126,27 +1126,45 @@ test('#1008 复审回归：否定改写、测试点绕过、路径前缀、待�
 });
 
 test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻断、后置否定、条件式绕过、长否定放行与多文件/完整SC匹配', () => {
-  const noWrite = () => assert.fail('二轮负例不得写入 GitHub');
+  const containsRaw = (value, needle) => {
+    if (typeof value === 'string') return value.includes(needle);
+    if (Array.isArray(value)) return value.some(x => containsRaw(x, needle));
+    if (value && typeof value === 'object') {
+      return Object.entries(value).some(([k, v]) => containsRaw(k, needle) || containsRaw(v, needle));
+    }
+    return false;
+  };
+  const assertBlockedNoWrite = (plan, expectedRe) => {
+    let writes = 0;
+    const spy = () => {
+      writes += 1;
+      throw new Error('MOCK_UNEXPECTED_WRITE');
+    };
+    assert.throws(() => create(plan, { apply: true, request: spy }), expectedRe);
+    assert.equal(writes, 0);
+  };
 
-  // 07 P1: Windows 反斜杠私有路径进入公开标题须拦截且零回显
+  // 07 P1: Windows 反斜杠私有路径进入公开标题须拦截且零回显（查原始字符串与转义形态）
   const winPath = 'X:\\synthetic\\example.md';
+  const winEscaped = JSON.stringify(winPath).slice(1, -1);
   const winPlan = makeFrozenOriginPlan();
   winPlan.origin.privateRef = winPath;
   winPlan.title = `计划：${winPath}`;
   const winCheck = check(winPlan);
   assert.ok(winCheck.errors.some(e => e.includes('私有标记进入公开内容')));
   assert.equal(winCheck.coverage.complete, false);
-  assert.ok(!JSON.stringify(winCheck).includes(winPath));
-  assert.throws(() => create(winPlan, { apply: true, request: noWrite }), /私有标记/);
+  assert.equal(containsRaw(winCheck, winPath), false);
+  assert.equal(JSON.stringify(winCheck).includes(winEscaped), false);
+  assertBlockedNoWrite(winPlan, /私有标记进入公开内容/);
 
-  // 08 P1: 正文混入同名二级标题导致覆盖解析异常时须写入 errors 并阻断 create --apply
+  // 08 P1: 正文混入同名二级标题导致覆盖解析异常时须写入 errors 并阻断 create --apply（零写入）
   const badHdr = makeFrozenOriginPlan();
   badHdr.reason += '\n\n## 整体验收说明\n见下文';
   badHdr.tasks[0].danger = '撤回后提示操作者';
   const hdrCheck = check(badHdr);
-  assert.ok(hdrCheck.errors.length > 0);
+  assert.ok(hdrCheck.errors.some(e => e.includes('原方案覆盖核对失败')));
   assert.equal(hdrCheck.coverage.complete, false);
-  assert.throws(() => create(badHdr, { apply: true, request: noWrite }));
+  assertBlockedNoWrite(badHdr, /原方案覆盖核对失败/);
 
   // 09 P2: 独立单外层 title 混入待批项必须拦截
   const deferSingle = makeFrozenOriginPlan();
@@ -1161,7 +1179,7 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
   const deferSingleCheck = check(deferSingle);
   assert.equal(deferSingleCheck.coverage.complete, false);
   assert.ok(deferSingleCheck.errors.some(e => e.includes('R6') && e.includes('独立单标题')));
-  assert.throws(() => create(deferSingle, { apply: true, request: noWrite }), /R6/);
+  assertBlockedNoWrite(deferSingle, /R6/);
 
   // 10 P2: kind=evidence 按解析出的验证层核对，禁止用测试点括号冒充层级
   const spoofProof = makeFrozenOriginPlan();
@@ -1175,7 +1193,7 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
   const proofCheck = check(spoofProof);
   assert.equal(proofCheck.coverage.complete, false);
   assert.ok(proofCheck.errors.some(e => e.includes('R7') && e.includes('证据层级不符')));
-  assert.throws(() => create(spoofProof, { apply: true, request: noWrite }), /R7/);
+  assertBlockedNoWrite(spoofProof, /R7/);
 
   // 11 P2: scope 多文件（含第二项根目录文件 README.md）保留换行后精确命中
   const multiFiles = makeFrozenOriginPlan();
@@ -1202,26 +1220,59 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
   assert.deepEqual(fullScCheck.errors, []);
   assert.equal(fullScCheck.coverage.complete, true);
 
-  // e2e P1-1: 后置否定（「撤回后外送次数为零不再适用」）不得判全覆盖并阻断写入
-  const postNeg = makeFrozenOriginPlan();
-  postNeg.tasks[0].danger = '撤回后外送次数为零不再适用';
-  const postNegCheck = check(postNeg);
-  assert.equal(postNegCheck.coverage.complete, false);
-  assert.ok(postNegCheck.errors.some(e => e.includes('R1') && e.includes('弱化')));
-  assert.throws(() => create(postNeg, { apply: true, request: noWrite }), /弱化/);
+  // R3-14 P2: 指定测试点变化时 evidence 报缺失、acceptance 进待核，均零写入
+  const evPointChanged = makeFrozenOriginPlan();
+  evPointChanged.origin.items.push({
+    id: 'R10',
+    kind: 'evidence',
+    expected: '验证：contract（测试点：授权撤回后不再发送）',
+    targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+  });
+  const evPcCheck = check(evPointChanged);
+  assert.equal(evPcCheck.coverage.complete, false);
+  assert.ok(evPcCheck.errors.some(e => e.includes('R10') && e.includes('测试点')));
+  assertBlockedNoWrite(evPointChanged, /R10/);
 
-  // e2e P1-2: 条件式否定前缀（「不批准就...」「不等待审批直接...」）仍属正向执行，须阻断待办混入
+  const acPointChanged = makeFrozenOriginPlan();
+  acPointChanged.origin.items.push({
+    id: 'R11',
+    kind: 'acceptance',
+    expected: acPointChanged.tasks[0].sc[0],
+    targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+  });
+  acPointChanged.tasks[0].sc[0] = acPointChanged.tasks[0].sc[0].replace('（测试点：cancel）', '（测试点：日志格式）');
+  const acPcCheck = check(acPointChanged);
+  assert.equal(acPcCheck.coverage.complete, false);
+  assert.equal(acPcCheck.coverage.status, 'needs_review');
+  assert.ok(acPcCheck.coverage.review.some(r => r.id === 'R11' && r.reason.includes('测试点')));
+  assertBlockedNoWrite(acPointChanged, /改义待核项/);
+
+  // e2e P1-1: 后置否定/废止（「不再适用」「不再生效」「已废止」「已删除」）均不得判全覆盖并阻断写入
+  for (const suffix of ['不再适用', '不再生效', '已废止', '已删除']) {
+    const postNeg = makeFrozenOriginPlan();
+    postNeg.tasks[0].danger = `撤回后外送次数为零${suffix}`;
+    const postNegCheck = check(postNeg);
+    assert.equal(postNegCheck.coverage.complete, false, suffix);
+    assert.ok(postNegCheck.errors.some(e => e.includes('R1') && e.includes('弱化')), suffix);
+    assertBlockedNoWrite(postNeg, /弱化/);
+  }
+
+  // R3-13 + e2e P1-2: 跨行否定与条件式/转折/并列正向待办混入均须阻断
   for (const goalText of [
+    '禁止重发任何已撤回的订单\n开放外部回调白名单',
     '不批准就开放外部回调白名单',
     '不等待审批直接开放外部回调白名单',
     '无需审批直接开放外部回调白名单',
+    '不涉及库存但必须开放外部回调白名单',
+    '不做库存改动并开放外部回调白名单',
+    '不包含测试但开放外部回调白名单',
   ]) {
     const bypass = makeFrozenOriginPlan();
     bypass.tasks[0].goal = goalText;
     const bpCheck = check(bypass);
-    assert.equal(bpCheck.coverage.complete, false);
+    assert.equal(bpCheck.coverage.complete, false, goalText);
     assert.ok(bpCheck.errors.some(e => e.includes('R6') && e.includes('不得建成可执行任务')), goalText);
-    assert.throws(() => create(bypass, { apply: true, request: noWrite }), /R6/);
+    assertBlockedNoWrite(bypass, /R6/);
   }
 
   // e2e P2-1: 合法长否定守卫句不得被误报阻断
