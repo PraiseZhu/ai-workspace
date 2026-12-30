@@ -3,6 +3,7 @@ import { existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, 
 import { basename, extname, isAbsolute, sep, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VALID_LINEAGE_SOURCES, buildLineageIndex, readOrders } from './audit.mjs';
+import { resolveDeriveProvenance } from './orders.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
 import {
@@ -1171,9 +1172,11 @@ export function runProgramQc({
       audio_tracks: decoded.probe.audio_tracks,
       timestamps_source: decoded.timestamps_source,
     };
-    // 输入是 order trim 裁出的派生片段时，把来路（原视频单、裁剪区间、原片段 sha256）记进 program.json
+    // 输入是 order trim 裁出的派生片段或本机单稿派生输出时，把来路记进 program.json
     if (filmDir) {
-      const node = buildLineageIndex(readOrders(filmDir)).get(inputInfo.sha256);
+      const orders = readOrders(filmDir);
+      const baseIndex = buildLineageIndex(orders);
+      const node = baseIndex.get(inputInfo.sha256);
       if (node && node.source === 'trim' && node.record?.trim) {
         const t = node.record.trim;
         inputInfo.trimmed_from = {
@@ -1183,6 +1186,14 @@ export function runProgramQc({
           start_frame: t.start_frame,
           end_frame: t.end_frame,
         };
+      } else {
+        const derivedFrom = resolveDeriveProvenance(filmDir, orders, absVideo, {
+          shot: shotId || null,
+          baseLineageIndex: baseIndex,
+        });
+        if (derivedFrom) {
+          inputInfo.derived_from = derivedFrom;
+        }
       }
     }
 

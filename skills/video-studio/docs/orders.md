@@ -288,6 +288,8 @@ node scripts/vs.mjs order legacy-map --film "$film" --map "$map_csv" --manifest 
 - `vs.mjs audit`：核验 `shot` 非空、源稿/辅助源稿/参数文件/蒙版/输出路径均为片子内相对路径、全部文件实际 SHA-256 与记录一致、主源稿与全部辅助源稿在 `orders.jsonl` 有合法来路且辅助源稿不属本镜单号、`process` 满足上述可复现或无脚本手修要求；全部通过后补齐每份源稿到派生稿的来路链，手修镜单独列出；任一不符或重复声明同一输出文件时以退出码 `2`（`DERIVE_MISMATCH`）报错。
 - `order legacy-map`、`reply` 与 `upgrade`：单源镜入剪文件不在映射单号直接收取/裁帧来路中时，仅当命中上述有效派生记录、输出路径绑定到当前入剪文件、`shot` 与本镜一致、主源稿属于本镜映射单号的收取或裁帧来路、辅助源稿各有合法来路且不属于本镜单号（手修记录标记与清单齐全）时放行；升档只按主源稿单号与平台草稿号走。任一不符（主源稿/辅助源稿/输出/脚本/参数文件/任一蒙版哈希不符、主源稿不属于本镜映射单号、辅助源稿无账本来路或属于本镜单号、蒙版清单缺文件或多文件、手修标记缺失、处理方式为空、写 `part_a`/`part_b` 或 `sources`、记录被删或损坏）照旧报 `CUT_ORDER_MISMATCH` 并给出原因。
 - 两份原稿的拼接记录与派生记录互不顶替：派生记录写 `part_a`/`part_b`、`sources` 等扁平多源写法，或用辅助源稿指向本镜另一单号时一律拒绝；双源镜不能用派生记录（含多源派生记录）放行，单源镜也不能用双源拼接记录放行。
+- 新制镜分段预览（`vs.mjs assemble --segment`）：对非映射、非本机渲染的新制镜，优先查找 `edit/` 下本镜的单稿派生记录（如 `edit/<镜号>-derive.json`），沿用 `orders.mjs` 既有单稿派生校验核对主源稿属于本镜本段某笔草稿单的收取（`collect`）或裁帧（`trim`）产物、输出位于片子目录内且实测指纹相符、实测帧数严格等于契约帧数（`Math.round(duration_sec × fps)`）。通过后采用派生输出并在 `orders.jsonl` 的 `preview` 记录 `derives` 中写明 `derive_record`、源稿单号（`source_order_id`）、源稿路径与指纹（`source_path` / `source_sha256`）、输出路径与指纹、帧数及手修不可复现标记（`manual_no_script` / `reproducible`，手修时附 `category: "手修、不可复现"`）；`preview.drafts` 记源稿草稿单号，全程零新增订单、不扣额度。派生记录存在但不合法（指向他镜、他段或账本外源稿、输出指纹不符、实测帧数不等于契约、记录损坏、多份冲突、手修材料缺失或非普通文件等）时以退出码 `2`（`INVALID_PREVIEW`）拒绝出预览并写明原因，不回退到旧草稿，片子目录不留预览文件；无派生记录的新制镜、映射入剪镜与本机渲染镜行为不变。
+- 验片程序（`vs.mjs qc-program` / `qc pack`）：以合法单稿派生记录的输出作为 `--video` 输入时，`program.json` 的 `input.derived_from` 写明派生记录路径（`derive_record`）、源稿单号（`order_id`）、源稿路径与指纹（`source_file` / `source_sha256`）及是否手修（`manual_no_script` / `reproducible`，手修时附 `category: "手修、不可复现"`）；以裁帧片段为输入时仍写 `input.trimmed_from`；非法或损坏的派生记录不写 `derived_from`。
 
 #### 不能做的事
 

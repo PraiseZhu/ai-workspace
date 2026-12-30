@@ -13,6 +13,7 @@ import {
   collectOrderOwnedShas,
   collectShotOwnedOrderBySha,
   loadSpliceLineage,
+  normalizeDeriveRecord,
   normalizeSpliceRecord,
   readOrders,
   readOrderHistory,
@@ -1467,6 +1468,46 @@ function latestDraft(rows, id) {
   return draft;
 }
 
+// 派生预览卡专用源单复核：不放开 latestDraft，仅当当前最新预览卡的 derives 明确绑定该源单时，
+// 核对源草稿已收取、出卡后本镜未再下新草稿且派生记录与输出指纹未变更。
+function latestDerivedDraft(dir, rows, card, id) {
+  const deriveRef = Array.isArray(card?.derives)
+    ? card.derives.find(d => d && d.source_order_id === id)
+    : null;
+  if (!deriveRef) return null;
+  requireOrder(
+    rows.findLast(r => r && r.type === 'preview' && !r.legacy && String(r.segment) === String(card.segment)) === card,
+    '预览卡已替换',
+  );
+  const draft = rows.find(r => r && r.type === 'order' && r.order_id === id && r.phase === 'draft');
+  requireOrder(
+    draft && draft.shot === deriveRef.shot && String(draft.segment) === String(card.segment),
+    '派生源稿草稿单无效或与分段不符',
+  );
+  requireOrder(rows.some(r => r && r.type === 'collect' && r.order_id === id), '草稿未收取');
+  const cardIdx = rows.lastIndexOf(card);
+  requireOrder(
+    cardIdx >= 0 && !rows.slice(cardIdx + 1).some(r => r && r.type === 'order' && r.phase === 'draft' && r.shot === draft.shot),
+    '出卡后该镜已有新草稿，预览卡已失效',
+  );
+  const current = readNewShotDerive(dir, rows, deriveRef.shot, card.segment);
+  requireOrder(
+    current.found &&
+      current.ok &&
+      current.derive_record === deriveRef.derive_record &&
+      Boolean(deriveRef.derive_record_sha256) &&
+      current.derive_record_sha256 === deriveRef.derive_record_sha256 &&
+      current.source_order_id === id &&
+      current.source_path === deriveRef.source_path &&
+      current.source_sha256 === deriveRef.source_sha256 &&
+      current.output_path === deriveRef.output_path &&
+      current.output_sha256 === deriveRef.output_sha256 &&
+      current.manual_no_script === Boolean(deriveRef.manual_no_script),
+    '预览卡派生记录或输出已变更 ' + draft.shot,
+  );
+  return draft;
+}
+
 function isFullRenderRow(row, shot) {
   return Boolean(
     row &&
@@ -2014,6 +2055,460 @@ export function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
   }
 
   return { ok: true, node };
+}
+
+function normalizedDeriveSourcePath(dir, node, baseIndex) {
+  const normalizedDoc = normalizeDeriveRecord(node?.record);
+  const rawSrcPath = normalizedDoc?.source?.path || baseIndex?.get(node?.input_sha)?.path || '';
+  if (!rawSrcPath) return '';
+  try {
+    return toPosixRel(dir, resolve(dir, rawSrcPath));
+  } catch {
+    return String(rawSrcPath).replace(/\\/g, '/');
+  }
+}
+
+function collectDirectReceiptMatchesBySha(dir, rows, targetSha, sourcePath) {
+  const byOrderId = new Map();
+  if (!SHA256_HEX_RE.test(String(targetSha || ''))) return byOrderId;
+  const target = targetSha.toLowerCase();
+  const srcAbs = sourcePath ? resolve(dir, sourcePath) : null;
+  let srcReal = null;
+  if (srcAbs && existsSync(srcAbs)) {
+    try {
+      srcReal = realpathSync(srcAbs);
+    } catch {
+      srcReal = null;
+    }
+  }
+  for (const r of rows) {
+    if (!r || typeof r !== 'object' || !r.order_id) continue;
+    const isReceipt =
+      r.type === 'collect' || r.type === 'trim' || r.source === 'collect' || r.source === 'trim';
+    if (!isReceipt) continue;
+    const files = Array.isArray(r.files)
+      ? r.files
+      : typeof r.sha256 === 'string'
+        ? [{ path: r.path || '', sha256: r.sha256 }]
+        : [];
+    for (const f of files) {
+      const sha = typeof f?.sha256 === 'string' ? f.sha256.trim().toLowerCase() : '';
+      if (sha !== target) continue;
+      let receiptPosix = '';
+      if (typeof f?.path === 'string' && f.path.trim()) {
+        try {
+          receiptPosix = toPosixRel(dir, resolve(dir, f.path.trim()));
+        } catch {
+          receiptPosix = f.path.trim().replace(/\\/g, '/');
+        }
+      }
+      const pathMatches = Boolean(
+        (srcReal && f?.path && sameRealPath(dir, f.path, srcReal)) ||
+        (sourcePath && receiptPosix && receiptPosix === sourcePath),
+      );
+      const prev = byOrderId.get(r.order_id) || { order_id: r.order_id, pathMatches: false };
+      if (pathMatches) prev.pathMatches = true;
+      byOrderId.set(r.order_id, prev);
+    }
+  }
+  return byOrderId;
+}
+
+function resolveDeriveSourceOrder(dir, rows, targetSha, sourcePath, { shot, segment = null, allowLegacyNoPhase = false }) {
+  const byOrderId = collectDirectReceiptMatchesBySha(dir, rows, targetSha, sourcePath);
+  const allIds = [...byOrderId.keys()];
+  if (allIds.length === 0) return { ok: false, reason: 'NO_RECEIPT', orders: [] };
+
+  const pathMatchedIds = allIds.filter((id) => byOrderId.get(id).pathMatches);
+  let effectiveIds;
+  if (pathMatchedIds.length > 0) {
+    effectiveIds = pathMatchedIds;
+  } else if (allIds.length === 1) {
+    effectiveIds = allIds;
+  } else {
+    return { ok: false, reason: 'AMBIGUOUS_SHA', orderIds: allIds, orders: [] };
+  }
+
+  const effectiveOrders = effectiveIds
+    .map((id) => rows.find((r) => r && r.type === 'order' && r.order_id === id))
+    .filter(Boolean);
+
+  if (segment !== null) {
+    const segStr = String(segment);
+    const matched = effectiveOrders.filter(
+      (o) =>
+        o.phase === 'draft' &&
+        (o.step === 'video' || !o.step) &&
+        o.shot === shot &&
+        String(o.segment) === segStr,
+    );
+    if (matched.length === 1) return { ok: true, order: matched[0] };
+    if (matched.length > 1) {
+      return { ok: false, reason: 'AMBIGUOUS_ORDER', orderIds: matched.map((o) => o.order_id), orders: matched };
+    }
+    return { ok: false, reason: 'MISMATCH', orders: effectiveOrders };
+  }
+
+  // 与 legacyDraft（orders.mjs）同口径：无 phase 旧单仅限视频单（step === 'video'），排除静态图单（如 step === 'keyframe'）与非草稿单（如 phase === 'upgrade'）
+  const eligible = effectiveOrders.filter(
+    (o) =>
+      o.shot === shot &&
+      ((o.phase === 'draft' && (o.step === 'video' || !o.step)) ||
+        (allowLegacyNoPhase && !o.phase && o.step === 'video')),
+  );
+  const draftMatched = eligible.filter((o) => o.phase === 'draft');
+  const pool = draftMatched.length > 0 ? draftMatched : eligible;
+  if (pool.length === 1) return { ok: true, order: pool[0] };
+  return { ok: false, reason: pool.length > 1 ? 'AMBIGUOUS_ORDER' : 'MISMATCH', orders: effectiveOrders };
+}
+
+function isLegacyDerivedVideoDoc(doc) {
+  return (
+    Boolean(doc && typeof doc === 'object' && !Array.isArray(doc)) &&
+    doc.type !== 'derive' &&
+    doc.kind !== 'derive' &&
+    Boolean(doc.source_video && typeof doc.source_video === 'object' && !Array.isArray(doc.source_video)) &&
+    Boolean(doc.derived_video && typeof doc.derived_video === 'object' && !Array.isArray(doc.derived_video)) &&
+    !Object.hasOwn(doc, 'source') &&
+    !Object.hasOwn(doc, 'primary_source') &&
+    !Object.hasOwn(doc, 'auxiliary_sources') &&
+    !Object.hasOwn(doc, 'output') &&
+    !Object.hasOwn(doc, 'output_sha256')
+  );
+}
+
+function isShotDeriveFileCandidate(editDir, realDir, entry, shot, canonicalLower, shotTokenRe) {
+  const lower = entry.name.toLowerCase();
+  if (lower === 'edl.json' || lower === 'assemble-check.json') return false;
+  // 本镜标准名 edit/<镜号>-derive.json 始终强校验
+  if (lower === canonicalLower) return true;
+  if (!lower.endsWith('.json')) return false;
+
+  const isDeriveNamedForShot = lower.includes('derive') && !lower.includes('splice') && shotTokenRe.test(lower);
+  const abs = join(editDir, entry.name);
+  let st;
+  try {
+    st = lstatSync(abs);
+  } catch {
+    return isDeriveNamedForShot;
+  }
+  if (!st.isFile() || !isInsideDir(realDir, realpathSync(abs))) {
+    return isDeriveNamedForShot;
+  }
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(abs, 'utf8'));
+  } catch {
+    // 损坏 JSON 按文件名兜底拦截
+    return isDeriveNamedForShot;
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    // 非对象 JSON（如 null / []）按文件名兜底拦截
+    return isDeriveNamedForShot;
+  }
+  // 明确旧格式（source_video / derived_video）不作为新式单稿派生记录拦截，与 audit.mjs 一致
+  if (isLegacyDerivedVideoDoc(doc)) return false;
+
+  const docShot = typeof doc.shot === 'string' && doc.shot.trim() ? doc.shot.trim() : null;
+  if (docShot && docShot !== shot) {
+    // 非标准名文件已明确声明属于其他镜头（如 P19-A-derive.json），不得误判为本镜（P19）
+    return false;
+  }
+  if (docShot === shot) {
+    if (doc.type === 'derive' || doc.kind === 'derive') return true;
+    if (lower.includes('derive') && !lower.includes('splice')) return true;
+    if (
+      (Object.hasOwn(doc, 'source') ||
+        Object.hasOwn(doc, 'primary_source') ||
+        Object.hasOwn(doc, 'auxiliary_sources')) &&
+      (Object.hasOwn(doc, 'output') || Object.hasOwn(doc, 'output_sha256'))
+    ) {
+      return true;
+    }
+    return false;
+  }
+  // 无 shot 字段的对象按文件名兜底拦截
+  return isDeriveNamedForShot;
+}
+
+export function loadSingleDraftDeriveContext(dir, rows, ctx = {}) {
+  const resolvedDir = resolve(dir);
+  const baseLineageIndex = ctx.baseLineageIndex || buildLineageIndex(rows);
+  const spliceLineage = ctx.spliceLineage || loadSpliceLineage(resolvedDir, baseLineageIndex);
+  return { baseLineageIndex, spliceLineage };
+}
+
+// 读取并校验新制镜在 edit/ 下的单稿派生记录，复用 loadSpliceLineage 与 verifySingleDraftDeriveCut 规则。
+// 返回：{ found: false } | { found: true, ok: false, record, message } | { found: true, ok: true, ... }
+export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
+  const resolvedDir = resolve(dir);
+  const realDir = realpathSync(resolvedDir);
+  const editDir = join(resolvedDir, 'edit');
+  const editLstat = lstatSync(editDir, { throwIfNoEntry: false });
+  if (!editLstat) return { found: false };
+
+  const canonicalLower = `${String(shot).toLowerCase()}-derive.json`;
+  if (editLstat.isSymbolicLink() || !editLstat.isDirectory() || !isInsideDir(realDir, realpathSync(editDir))) {
+    return {
+      found: true,
+      ok: false,
+      record: 'edit',
+      message: `镜头 ${shot} 无法核验派生记录：片子 edit/ 目录非法（符号链接或非片子目录内普通目录）`,
+    };
+  }
+
+  const entries = readdirSync(editDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const shotTokenRe = new RegExp(`(?<![a-z0-9])${escapeRegExp(String(shot).toLowerCase())}(?![a-z0-9])`);
+  const candidates = [];
+  for (const entry of entries) {
+    if (isShotDeriveFileCandidate(editDir, realDir, entry, shot, canonicalLower, shotTokenRe)) {
+      candidates.push({ entry, rel: `edit/${entry.name}`, relLower: `edit/${entry.name.toLowerCase()}` });
+    }
+  }
+
+  for (const cand of candidates) {
+    const st = lstatSync(join(editDir, cand.entry.name));
+    if (!st.isFile() || st.nlink !== 1) {
+      return {
+        found: true,
+        ok: false,
+        record: cand.rel,
+        message: `镜头 ${shot} 派生记录（${cand.rel}）不是片子目录内的普通文件`,
+      };
+    }
+  }
+
+  const { baseLineageIndex, spliceLineage } = loadSingleDraftDeriveContext(resolvedDir, rows, ctx);
+  const candidateRelLowers = new Set(candidates.map((c) => c.relLower));
+
+  // 检查与本镜或任一候选派生记录相关的审计错误（含冲突报错中只以对方文件作 err.record、原因里点名本镜文件的情况）
+  for (const err of spliceLineage.errors || []) {
+    const recLower = typeof err.record === 'string' ? err.record.toLowerCase() : '';
+    const directCandidate = candidateRelLowers.has(recLower);
+    const conflictCandidate =
+      Boolean(err.conflict) && typeof err.reason === 'string'
+        ? candidates.find((c) => err.reason.includes(c.rel))
+        : null;
+    const shotDeriveErr =
+      err.kind === 'derive' &&
+      (err.shot === shot || (!err.shot && recLower && shotTokenRe.test(basename(recLower))));
+    if (directCandidate || conflictCandidate || shotDeriveErr) {
+      const recLabel = conflictCandidate ? conflictCandidate.rel : err.record || candidates[0]?.rel || `edit/${shot}-derive.json`;
+      return {
+        found: true,
+        ok: false,
+        record: recLabel,
+        message: `镜头 ${shot} 派生记录（${recLabel}）无效：${err.reason}`,
+      };
+    }
+  }
+
+  const nodeByRecordLower = new Map();
+  for (const node of spliceLineage.nodes.values()) {
+    const recPath = node.derive_record || node.splice_record || '';
+    if (recPath) nodeByRecordLower.set(recPath.toLowerCase(), node);
+  }
+
+  const matchingNodes = [];
+  const seenNodeRecords = new Set();
+  for (const cand of candidates) {
+    const node = nodeByRecordLower.get(cand.relLower);
+    if (!node) {
+      return {
+        found: true,
+        ok: false,
+        record: cand.rel,
+        message: `镜头 ${shot} 派生记录（${cand.rel}）格式无效、内容为空或不是单稿派生记录`,
+      };
+    }
+    if (node.source !== 'derive') {
+      return {
+        found: true,
+        ok: false,
+        record: cand.rel,
+        message: `镜头 ${shot} 派生记录（${cand.rel}）为拼接记录而非单稿派生记录`,
+      };
+    }
+    seenNodeRecords.add(cand.relLower);
+    matchingNodes.push(node);
+  }
+
+  for (const node of spliceLineage.nodes.values()) {
+    if (node.source === 'derive' && node.shot === shot) {
+      const recLower = String(node.derive_record || '').toLowerCase();
+      if (!seenNodeRecords.has(recLower)) {
+        seenNodeRecords.add(recLower);
+        matchingNodes.push(node);
+      }
+    }
+  }
+
+  if (matchingNodes.length === 0) return { found: false };
+  if (matchingNodes.length > 1) {
+    const recs = matchingNodes.map((n) => n.derive_record).join('、');
+    return {
+      found: true,
+      ok: false,
+      record: matchingNodes[0].derive_record,
+      message: `镜头 ${shot} 存在多份派生记录（${recs}），无法唯一确定预览输入`,
+    };
+  }
+
+  const node = matchingNodes[0];
+  if (!node.shot || node.shot !== shot) {
+    return {
+      found: true,
+      ok: false,
+      record: node.derive_record,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）记录的镜头（${node.shot || '缺省'}）与本镜不符`,
+    };
+  }
+
+  let recordAbs;
+  try {
+    recordAbs = checkedFile(resolvedDir, node.derive_record);
+  } catch (err) {
+    return {
+      found: true,
+      ok: false,
+      record: node.derive_record,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）无效：${err.message}`,
+    };
+  }
+  const deriveRecordSha = sha256File(recordAbs);
+
+  let outputAbs;
+  try {
+    outputAbs = checkedFile(resolvedDir, node.path);
+  } catch (err) {
+    return {
+      found: true,
+      ok: false,
+      record: node.derive_record,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）输出文件无效：${err.message}`,
+    };
+  }
+  const actualCutSha = sha256File(outputAbs);
+  const cutReal = realpathSync(outputAbs);
+
+  const sourcePath = normalizedDeriveSourcePath(resolvedDir, node, baseLineageIndex);
+  const segStr = String(segment);
+  const srcMatch = resolveDeriveSourceOrder(resolvedDir, rows, node.input_sha, sourcePath, {
+    shot,
+    segment: segStr,
+    allowLegacyNoPhase: false,
+  });
+  if (!srcMatch.ok) {
+    let detail;
+    if (srcMatch.reason === 'AMBIGUOUS_SHA' || srcMatch.reason === 'AMBIGUOUS_ORDER') {
+      detail = `源稿指纹同时对应多笔账本订单（${srcMatch.orderIds.join('、')}），且无法按实际收取/裁帧路径唯一确定本镜本段源稿草稿单`;
+    } else {
+      const directOrder = srcMatch.orders?.[0] || null;
+      if (directOrder && directOrder.shot && directOrder.shot !== shot) {
+        detail = `源稿属于其他镜头（${directOrder.shot}，单号 ${directOrder.order_id}），不属于本镜本段草稿`;
+      } else if (directOrder && directOrder.phase === 'draft' && String(directOrder.segment) !== segStr) {
+        detail = `源稿属于分段 ${directOrder.segment} 草稿单（${directOrder.order_id}），不属于当前分段 ${segStr}`;
+      } else if (directOrder && directOrder.phase !== 'draft') {
+        detail = `源稿属于非草稿单（${directOrder.order_id}，phase=${directOrder.phase || '未知'}），必须是本镜本段草稿单的收取或裁帧产物`;
+      } else {
+        detail = '源稿不属于本镜本段任何草稿单的收取或裁帧产物';
+      }
+    }
+    return {
+      found: true,
+      ok: false,
+      record: node.derive_record,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）无效：${detail}`,
+    };
+  }
+
+  const matchedDraft = srcMatch.order;
+  const check = verifySingleDraftDeriveCut(
+    resolvedDir,
+    rows,
+    shot,
+    { order_id: matchedDraft.order_id, cut_file: node.path },
+    { cutReal, actualCutSha },
+    { baseLineageIndex, spliceLineage },
+  );
+  if (!check.ok) {
+    return { found: true, ok: false, record: node.derive_record, message: check.message };
+  }
+
+  return {
+    found: true,
+    ok: true,
+    node,
+    derive_record: node.derive_record,
+    derive_record_sha256: deriveRecordSha,
+    output_path: node.path,
+    output_abs: outputAbs,
+    output_sha256: actualCutSha,
+    source_order_id: matchedDraft.order_id,
+    source_path: sourcePath,
+    source_sha256: node.input_sha,
+    manual_no_script: Boolean(node.manual_no_script),
+    reproducible: !node.manual_no_script,
+  };
+}
+
+// 供 qc-program 复用：当输入视频文件是片子 edit/ 下合法单稿派生记录的输出时返回 derived_from 来路。
+export function resolveDeriveProvenance(dir, rows, videoPath, { shot = null, baseLineageIndex, spliceLineage } = {}) {
+  const resolvedDir = resolve(dir);
+  const absVideo = resolve(videoPath);
+  if (!existsSync(absVideo)) return null;
+  const st = lstatSync(absVideo);
+  if (!st.isFile() || st.nlink !== 1) return null;
+  const realDir = realpathSync(resolvedDir);
+  const absReal = realpathSync(absVideo);
+  if (!isInsideDir(realDir, absReal)) return null;
+
+  const actualCutSha = sha256File(absVideo);
+  const ctx = loadSingleDraftDeriveContext(resolvedDir, rows, { baseLineageIndex, spliceLineage });
+  const node = ctx.spliceLineage.nodes.get(actualCutSha);
+  if (!node || node.source !== 'derive') return null;
+  if (!sameRealPath(resolvedDir, node.path, absReal)) return null;
+
+  // 与预览口径一致：派生记录与输出文件都必须是片子目录内普通文件（拒绝软链与硬链）
+  try {
+    checkedFile(resolvedDir, node.derive_record);
+    checkedFile(resolvedDir, node.path);
+  } catch {
+    return null;
+  }
+
+  const targetShot = shot || node.shot;
+  if (!targetShot || node.shot !== targetShot) return null;
+
+  const sourcePath = normalizedDeriveSourcePath(resolvedDir, node, ctx.baseLineageIndex);
+  const srcMatch = resolveDeriveSourceOrder(resolvedDir, rows, node.input_sha, sourcePath, {
+    shot: targetShot,
+    segment: null,
+    allowLegacyNoPhase: true,
+  });
+  if (!srcMatch.ok) return null;
+  const matchedOrder = srcMatch.order;
+
+  const check = verifySingleDraftDeriveCut(
+    resolvedDir,
+    rows,
+    targetShot,
+    { order_id: matchedOrder.order_id, cut_file: node.path },
+    { cutReal: absReal, actualCutSha },
+    ctx,
+  );
+  if (!check.ok) return null;
+
+  const manual = Boolean(node.manual_no_script);
+  return {
+    derive_record: node.derive_record,
+    order_id: matchedOrder.order_id,
+    source_file: sourcePath,
+    source_sha256: node.input_sha,
+    manual_no_script: manual,
+    reproducible: !manual,
+    ...(manual ? { category: '手修、不可复现' } : {}),
+  };
 }
 
 // 统一核对单镜（单源 / 双源 / 本机镜）的当前入剪文件指纹与来路。
@@ -3300,7 +3795,7 @@ function mappedCardEntries(dir, rows, card, now, target = null) {
   requireOrder(entries.every(e => card.drafts.includes(e.order_id)), '预览卡草稿与本段映射不符');
   for (const id of card.drafts) {
     if (byId.has(id)) continue;
-    const current = latestDraft(rows, id);
+    const current = latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id);
     requireOrder(current.segment === card.segment, '返工草稿与本段不符');
   }
   return entries;
@@ -3512,7 +4007,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       const mapped = mappedCardEntries(dir, rows, card, reply.decision === '通过' ? now : null);
       const shots = card.legacy
         ? card.shots
-        : [...draftList.map(id => (mapped?.find(e => e.order_id === id) ?? latestDraft(rows, id)).shot), ...renderList.map(ref => latestRender(dir, rows, shotsById, ref).shot)];
+        : [...draftList.map(id => (mapped?.find(e => e.order_id === id) ?? latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id)).shot), ...renderList.map(ref => latestRender(dir, rows, shotsById, ref).shot)];
       const redo = reply.redo ?? [];
       requireOrder(Array.isArray(redo) && (reply.decision === '通过' ? !redo.length :
         reply.decision === '要改' && redo.length && redo.every(id => shots.includes(id))), '需明确通过或点名本段镜头');
@@ -3558,7 +4053,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
         mappedEntry = verifyLegacyDraftEntry(dir, rows, activeLegacyMap, preview, binding, now);
       }
     }
-    const source = binding ? legacyDraft(rows, binding.platform, binding.shot, now) : latestDraft(rows, draft);
+    const source = binding ? legacyDraft(rows, binding.platform, binding.shot, now) : (latestDerivedDraft(dir, rows, newPreview, draft) ?? latestDraft(rows, draft));
     requireOrder(source.order_id === draft, '草稿映射已变化');
     if (action === 'upgrade' && !binding) {
       requireOrder(
@@ -3605,7 +4100,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     if (binding) checkLegacySlots(dir, upgrades, source, binding.platform, opts);
     if (!preview) {
       if (!card.legacy_map_sha256) {
-        for (const id of card.drafts ?? []) latestDraft(rows, id);
+        for (const id of card.drafts ?? []) (latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id));
       }
       for (const ref of card.renders ?? []) latestRender(dir, rows, shotsById, ref);
     }
