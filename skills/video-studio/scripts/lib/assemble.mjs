@@ -1034,6 +1034,7 @@ async function previewSegmentBody(dir, board, segment) {
         derives.push({
           shot,
           derive_record: derived.derive_record,
+          derive_record_sha256: derived.derive_record_sha256,
           source_order_id: derived.source_order_id,
           source_path: derived.source_path,
           source_sha256: derived.source_sha256,

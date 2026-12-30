@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -272,6 +273,7 @@ test('SC1 合法单稿派生记录（裁帧源稿、可复现命令）进分段�
   assert.deepEqual(preview.derives[0], {
     shot: 'P19',
     derive_record: 'edit/P19-derive.json',
+    derive_record_sha256: sha256File(join(fx.filmDir, 'edit', 'P19-derive.json')),
     source_order_id: 'draft-P19-v3',
     source_path: fx.p19TrimRel,
     source_sha256: fx.p19TrimSha,
@@ -1021,5 +1023,209 @@ test('深审回归 P1/P2：早先草稿派生卡支持回复与升档、出卡�
     runVs(['qc-program', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--video', dOutAbs, '--json'], e.env);
     const hlProgram = JSON.parse(readFileSync(join(e.filmDir, 'qc', 'S06', 'v2', 'program.json'), 'utf8'));
     assert.equal(hlProgram.input.derived_from, undefined, '硬链派生记录不得记入 derived_from');
+  }
+});
+
+test('深审第 2 轮回归 P2：前缀相似镜号与旧 derived_video 不误伤、edit 软链不回退、出卡后手修切换失效、QC 排除静态图单且兼容无 phase 视频单', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+
+  // 1. P2-1：P19 与 P19-A 并存，仅给 P19-A 写合法派生记录，或仅有旧式 source_video/derived_video 记录时，P19 预览不误报
+  {
+    const tmp = createTempEnv('vs-derive-r2-prefix-');
+    t.after(tmp.cleanup);
+    const fx = createDerivePreviewFixture(tmp.root, tmp.env);
+    const p19aSrcRel = 'shots/P19-A/v1/p19a-src.mp4';
+    const p19aSrcAbs = makeSolidClip(join(fx.filmDir, p19aSrcRel), { color: 'cyan', frames: 24, fps: 24 });
+    const p19aSrcSha = sha256File(p19aSrcAbs);
+    appendOrderRecord(fx.filmDir, {
+      type: 'order', phase: 'draft', step: 'video', service: 'mivo', video_model: 'minimax-h3',
+      shot: 'P19-A', segment: '2', version: 1, resolution: '480p', order_id: 'draft-P19A-v1', duration_sec: 1,
+      created_at: new Date().toISOString(),
+    });
+    appendOrderRecord(fx.filmDir, {
+      type: 'collect', source: 'collect', order_id: 'draft-P19A-v1', shot: 'P19-A', step: 'video',
+      files: [{ path: p19aSrcRel, sha256: p19aSrcSha }],
+    });
+    const p19aOutRel = 'shots/P19-A/v1/p19a-derived.mp4';
+    const p19aOutAbs = makeSolidClip(join(fx.filmDir, p19aOutRel), { color: 'blue', frames: 24, fps: 24 });
+    writeDeriveJson(fx.filmDir, 'edit/P19-A-derive.json', {
+      type: 'derive',
+      shot: 'P19-A',
+      source: { path: p19aSrcRel, sha256: p19aSrcSha },
+      output: { path: p19aOutRel, sha256: sha256File(p19aOutAbs) },
+      process: { command: 'ffmpeg -i in.mp4 out.mp4' },
+    });
+
+    // 同时放一份旧式 source_video / derived_video 记录（不含 type/source/output）
+    writeDeriveJson(fx.filmDir, 'edit/P19-derived-video.json', {
+      shot: 'P19',
+      source_video: { path: fx.p19TrimRel, sha256: fx.p19TrimSha },
+      derived_video: { path: fx.p19V1Rel, sha256: fx.p19V1Sha },
+    });
+
+    const res = runVs(
+      ['assemble', '--film', fx.filmDir, '--board', fx.boardDir, '--segment', '1', '--min-free-bytes', '1'],
+      tmp.env,
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const preview = JSON.parse(res.stdout);
+    assert.equal(preview.derives, undefined);
+    const [r, g, b] = sampleFrameRgb(join(fx.filmDir, preview.video), 4);
+    assert.ok(r > 200 && g < 40 && b < 40, `P19 无派生时应照旧用原裁帧红色，实际 rgb=${[r, g, b]}`);
+  }
+
+  // 2. P2-2：edit 是指向片内另一目录的软链，含非标准名 P19-repair-derive.json 时直接拒绝，绝不回退旧草稿
+  {
+    const tmp = createTempEnv('vs-derive-r2-editsym-');
+    t.after(tmp.cleanup);
+    const fx = createDerivePreviewFixture(tmp.root, tmp.env);
+    const altEdit = join(fx.filmDir, 'alt-edit');
+    mkdirSync(altEdit, { recursive: true });
+    const outRel = 'shots/P19/v3/P19-sym.mp4';
+    const outAbs = makeSolidClip(join(fx.filmDir, outRel), { color: 'blue', frames: 24, fps: 24 });
+    writeFileSync(
+      join(altEdit, 'P19-repair-derive.json'),
+      JSON.stringify({
+        type: 'derive',
+        shot: 'P19',
+        source: { path: fx.p19TrimRel, sha256: fx.p19TrimSha },
+        output: { path: outRel, sha256: sha256File(outAbs) },
+        process: { command: 'ffmpeg -i in.mp4 out.mp4' },
+      }),
+    );
+    symlinkSync('alt-edit', join(fx.filmDir, 'edit'));
+    const res = runVs(
+      ['assemble', '--film', fx.filmDir, '--board', fx.boardDir, '--segment', '1', '--min-free-bytes', '1'],
+      tmp.env,
+    );
+    assert.equal(res.status, 2);
+    assert.match(`${res.stdout}\n${res.stderr}`, /edit\/ 目录非法/);
+    assert.deepEqual(listPreviewArtifacts(fx.filmDir), []);
+  }
+
+  // 3. P2-3：以可复现命令出卡后，将同一派生记录改为无脚本手修（源稿与输出字节不变），reply 必须拒绝
+  {
+    const tmp = createTempEnv('vs-derive-r2-flipmanual-');
+    t.after(tmp.cleanup);
+    const fx = createDerivePreviewFixture(tmp.root, tmp.env);
+    const derivedRel = 'shots/P19/v1/P19-flip.mp4';
+    const derivedAbs = makeSolidClip(join(fx.filmDir, derivedRel), { color: 'blue', frames: 24, fps: 24 });
+    const derivedSha = sha256File(derivedAbs);
+    writeDeriveJson(fx.filmDir, 'edit/P19-derive.json', {
+      type: 'derive',
+      shot: 'P19',
+      source: { path: fx.p19V1Rel, sha256: fx.p19V1Sha },
+      output: { path: derivedRel, sha256: derivedSha },
+      process: { command: 'ffmpeg -i in.mp4 out.mp4' },
+    });
+    const prevRes = runVs(
+      ['assemble', '--film', fx.filmDir, '--board', fx.boardDir, '--segment', '1', '--min-free-bytes', '1'],
+      tmp.env,
+    );
+    assert.equal(prevRes.status, 0, prevRes.stderr || prevRes.stdout);
+    const preview = JSON.parse(prevRes.stdout);
+    assert.equal(preview.derives[0].reproducible, true);
+
+    // 源稿与输出字节完全不变，但把 edit/P19-derive.json 改写为合法无脚本手修
+    const paramsRel = 'edit/p19-flip-params.json';
+    writeFileSync(join(fx.filmDir, paramsRel), JSON.stringify({ blend: 1 }) + '\n');
+    const maskRel = 'edit/masks-flip/m1.png';
+    mkdirSync(join(fx.filmDir, 'edit', 'masks-flip'), { recursive: true });
+    writeFileSync(join(fx.filmDir, maskRel), Buffer.from('flip-mask'));
+    writeDeriveJson(fx.filmDir, 'edit/P19-derive.json', {
+      type: 'derive',
+      shot: 'P19',
+      source: { path: fx.p19V1Rel, sha256: fx.p19V1Sha },
+      output: { path: derivedRel, sha256: derivedSha },
+      process: {
+        manual_no_script: true,
+        params_file: { path: paramsRel, sha256: sha256File(join(fx.filmDir, paramsRel)) },
+        masks: {
+          dir: 'edit/masks-flip',
+          count: 1,
+          files: [{ path: maskRel, sha256: sha256File(join(fx.filmDir, maskRel)) }],
+        },
+      },
+    });
+    assert.throws(
+      () => draftAction(fx.filmDir, 'reply', {
+        reply: {
+          role: 'user',
+          segment: '1',
+          card: preview.card,
+          message_id: 'msg-after-flip',
+          decision: '通过',
+          redo: [],
+        },
+      }, Date.now(), { env: fx.signing.envVerify, pubPath: fx.signing.pubPath }),
+      /预览卡派生记录或输出已变更/,
+    );
+  }
+
+  // 4. P2-4：qc-program 排除无 phase 的静态图单（step=keyframe），保留无 phase 的旧视频单（step=video）
+  {
+    const e = setupVisionEnv('vs-derive-r2-step-');
+    t.after(e.cleanup);
+    const filmDoc = JSON.parse(readFileSync(join(e.filmDir, 'film.json'), 'utf8'));
+    const s06 = JSON.parse(readFileSync(join(e.filmDir, 'shots.json'), 'utf8')).shots.find((s) => s.id === 'S06');
+    const contractFrames = Math.round(Number(s06.duration_sec) * Number(filmDoc.fps));
+
+    // (a) 静态图单（无 phase，step=keyframe）：不得记入 derived_from
+    const kfRel = 'shots/S06/kf/s06-kf.png';
+    mkdirSync(join(e.filmDir, 'shots', 'S06', 'kf'), { recursive: true });
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=white:s=64x64', '-frames:v', '1', join(e.filmDir, kfRel)]);
+    const kfSha = sha256File(join(e.filmDir, kfRel));
+    appendOrderRecord(e.filmDir, {
+      type: 'order', step: 'keyframe', service: 'mivo', shot: 'S06', order_id: 'kf-S06-1',
+      created_at: new Date().toISOString(),
+    });
+    appendOrderRecord(e.filmDir, {
+      type: 'collect', source: 'collect', order_id: 'kf-S06-1', shot: 'S06', step: 'keyframe',
+      files: [{ path: kfRel, sha256: kfSha }],
+    });
+    const fromKfRel = 'shots/S06/v1/from-kf.mp4';
+    const fromKfAbs = makeSolidClip(join(e.filmDir, fromKfRel), { color: 'blue', frames: contractFrames, fps: filmDoc.fps });
+    writeDeriveJson(e.filmDir, 'edit/S06-derive.json', {
+      type: 'derive',
+      shot: 'S06',
+      source: { path: kfRel, sha256: kfSha },
+      output: { path: fromKfRel, sha256: sha256File(fromKfAbs) },
+      process: { command: 'ffmpeg -loop 1 -i kf.png out.mp4' },
+    });
+    runVs(['qc-program', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--video', fromKfAbs, '--json'], e.env);
+    const kfProgram = JSON.parse(readFileSync(join(e.filmDir, 'qc', 'S06', 'v1', 'program.json'), 'utf8'));
+    assert.equal(kfProgram.input.derived_from, undefined, '静态图单（step=keyframe）不得记入 derived_from');
+
+    // (b) 无 phase 旧视频单（step=video）：应正常记入 derived_from
+    const legSrcRel = 'shots/S06/v2/legacy-video.mp4';
+    const legSrcAbs = makeSolidClip(join(e.filmDir, legSrcRel), { color: 'red', frames: contractFrames, fps: filmDoc.fps });
+    const legSrcSha = sha256File(legSrcAbs);
+    appendOrderRecord(e.filmDir, {
+      type: 'order', step: 'video', service: 'mivo', shot: 'S06', order_id: 'legacy-vid-S06',
+      created_at: new Date().toISOString(),
+    });
+    appendOrderRecord(e.filmDir, {
+      type: 'collect', source: 'collect', order_id: 'legacy-vid-S06', shot: 'S06', step: 'video',
+      files: [{ path: legSrcRel, sha256: legSrcSha }],
+    });
+    const legOutRel = 'shots/S06/v2/legacy-derived.mp4';
+    const legOutAbs = makeSolidClip(join(e.filmDir, legOutRel), { color: 'navy', frames: contractFrames, fps: filmDoc.fps });
+    writeDeriveJson(e.filmDir, 'edit/S06-derive.json', {
+      type: 'derive',
+      shot: 'S06',
+      source: { path: legSrcRel, sha256: legSrcSha },
+      output: { path: legOutRel, sha256: sha256File(legOutAbs) },
+      process: { command: 'ffmpeg -i legacy.mp4 out.mp4' },
+    });
+    runVs(['qc-program', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--video', legOutAbs, '--json'], e.env);
+    const legProgram = JSON.parse(readFileSync(join(e.filmDir, 'qc', 'S06', 'v2', 'program.json'), 'utf8'));
+    assert.deepEqual(legProgram.input.derived_from, {
+      derive_record: 'edit/S06-derive.json',
+      order_id: 'legacy-vid-S06',
+      source_file: legSrcRel,
+      source_sha256: legSrcSha,
+      manual_no_script: false,
+      reproducible: true,
+    });
   }
 });

@@ -1495,9 +1495,14 @@ function latestDerivedDraft(dir, rows, card, id) {
     current.found &&
       current.ok &&
       current.derive_record === deriveRef.derive_record &&
+      Boolean(deriveRef.derive_record_sha256) &&
+      current.derive_record_sha256 === deriveRef.derive_record_sha256 &&
       current.source_order_id === id &&
+      current.source_path === deriveRef.source_path &&
       current.source_sha256 === deriveRef.source_sha256 &&
-      current.output_sha256 === deriveRef.output_sha256,
+      current.output_path === deriveRef.output_path &&
+      current.output_sha256 === deriveRef.output_sha256 &&
+      current.manual_no_script === Boolean(deriveRef.manual_no_script),
     '预览卡派生记录或输出已变更 ' + draft.shot,
   );
   return draft;
@@ -2131,7 +2136,11 @@ function resolveDeriveSourceOrder(dir, rows, targetSha, sourcePath, { shot, segm
   if (segment !== null) {
     const segStr = String(segment);
     const matched = effectiveOrders.filter(
-      (o) => o.phase === 'draft' && o.shot === shot && String(o.segment) === segStr,
+      (o) =>
+        o.phase === 'draft' &&
+        (o.step === 'video' || !o.step) &&
+        o.shot === shot &&
+        String(o.segment) === segStr,
     );
     if (matched.length === 1) return { ok: true, order: matched[0] };
     if (matched.length > 1) {
@@ -2140,8 +2149,12 @@ function resolveDeriveSourceOrder(dir, rows, targetSha, sourcePath, { shot, segm
     return { ok: false, reason: 'MISMATCH', orders: effectiveOrders };
   }
 
+  // 与 legacyDraft（orders.mjs）同口径：无 phase 旧单仅限视频单（step === 'video'），排除静态图单（如 step === 'keyframe'）与非草稿单（如 phase === 'upgrade'）
   const eligible = effectiveOrders.filter(
-    (o) => o.shot === shot && (o.phase === 'draft' || (allowLegacyNoPhase && !o.phase)),
+    (o) =>
+      o.shot === shot &&
+      ((o.phase === 'draft' && (o.step === 'video' || !o.step)) ||
+        (allowLegacyNoPhase && !o.phase && o.step === 'video')),
   );
   const draftMatched = eligible.filter((o) => o.phase === 'draft');
   const pool = draftMatched.length > 0 ? draftMatched : eligible;
@@ -2149,21 +2162,61 @@ function resolveDeriveSourceOrder(dir, rows, targetSha, sourcePath, { shot, segm
   return { ok: false, reason: pool.length > 1 ? 'AMBIGUOUS_ORDER' : 'MISMATCH', orders: effectiveOrders };
 }
 
+function isLegacyDerivedVideoDoc(doc) {
+  return (
+    Boolean(doc && typeof doc === 'object' && !Array.isArray(doc)) &&
+    doc.type !== 'derive' &&
+    doc.kind !== 'derive' &&
+    Boolean(doc.source_video && typeof doc.source_video === 'object' && !Array.isArray(doc.source_video)) &&
+    Boolean(doc.derived_video && typeof doc.derived_video === 'object' && !Array.isArray(doc.derived_video)) &&
+    !Object.hasOwn(doc, 'source') &&
+    !Object.hasOwn(doc, 'primary_source') &&
+    !Object.hasOwn(doc, 'auxiliary_sources') &&
+    !Object.hasOwn(doc, 'output') &&
+    !Object.hasOwn(doc, 'output_sha256')
+  );
+}
+
 function isShotDeriveFileCandidate(editDir, realDir, entry, shot, canonicalLower, shotTokenRe) {
   const lower = entry.name.toLowerCase();
   if (lower === 'edl.json' || lower === 'assemble-check.json') return false;
+  // 本镜标准名 edit/<镜号>-derive.json 始终强校验
   if (lower === canonicalLower) return true;
   if (!lower.endsWith('.json')) return false;
-  if (lower.includes('derive') && !lower.includes('splice') && shotTokenRe.test(lower)) return true;
 
+  const isDeriveNamedForShot = lower.includes('derive') && !lower.includes('splice') && shotTokenRe.test(lower);
   const abs = join(editDir, entry.name);
+  let st;
   try {
-    const st = lstatSync(abs);
-    if (!st.isFile() || !isInsideDir(realDir, realpathSync(abs))) return false;
-    const doc = JSON.parse(readFileSync(abs, 'utf8'));
-    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
-    if (typeof doc.shot !== 'string' || doc.shot.trim() !== shot) return false;
+    st = lstatSync(abs);
+  } catch {
+    return isDeriveNamedForShot;
+  }
+  if (!st.isFile() || !isInsideDir(realDir, realpathSync(abs))) {
+    return isDeriveNamedForShot;
+  }
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(abs, 'utf8'));
+  } catch {
+    // 损坏 JSON 按文件名兜底拦截
+    return isDeriveNamedForShot;
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    // 非对象 JSON（如 null / []）按文件名兜底拦截
+    return isDeriveNamedForShot;
+  }
+  // 明确旧格式（source_video / derived_video）不作为新式单稿派生记录拦截，与 audit.mjs 一致
+  if (isLegacyDerivedVideoDoc(doc)) return false;
+
+  const docShot = typeof doc.shot === 'string' && doc.shot.trim() ? doc.shot.trim() : null;
+  if (docShot && docShot !== shot) {
+    // 非标准名文件已明确声明属于其他镜头（如 P19-A-derive.json），不得误判为本镜（P19）
+    return false;
+  }
+  if (docShot === shot) {
     if (doc.type === 'derive' || doc.kind === 'derive') return true;
+    if (lower.includes('derive') && !lower.includes('splice')) return true;
     if (
       (Object.hasOwn(doc, 'source') ||
         Object.hasOwn(doc, 'primary_source') ||
@@ -2172,10 +2225,10 @@ function isShotDeriveFileCandidate(editDir, realDir, entry, shot, canonicalLower
     ) {
       return true;
     }
-  } catch {
     return false;
   }
-  return false;
+  // 无 shot 字段的对象按文件名兜底拦截
+  return isDeriveNamedForShot;
 }
 
 export function loadSingleDraftDeriveContext(dir, rows, ctx = {}) {
@@ -2196,16 +2249,12 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
   const canonicalLower = `${String(shot).toLowerCase()}-derive.json`;
   const editLstat = lstatSync(editDir);
   if (editLstat.isSymbolicLink() || !editLstat.isDirectory() || !isInsideDir(realDir, realpathSync(editDir))) {
-    const rawCanonical = join(editDir, `${shot}-derive.json`);
-    if (existsSync(rawCanonical)) {
-      return {
-        found: true,
-        ok: false,
-        record: `edit/${shot}-derive.json`,
-        message: `镜头 ${shot} 派生记录所在 edit/ 目录非法（非片子目录内普通目录）`,
-      };
-    }
-    return { found: false };
+    return {
+      found: true,
+      ok: false,
+      record: 'edit',
+      message: `镜头 ${shot} 无法核验派生记录：片子 edit/ 目录非法（符号链接或非片子目录内普通目录）`,
+    };
   }
 
   const entries = readdirSync(editDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -2315,8 +2364,9 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
     };
   }
 
+  let recordAbs;
   try {
-    checkedFile(resolvedDir, node.derive_record);
+    recordAbs = checkedFile(resolvedDir, node.derive_record);
   } catch (err) {
     return {
       found: true,
@@ -2325,6 +2375,7 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
       message: `镜头 ${shot} 派生记录（${node.derive_record}）无效：${err.message}`,
     };
   }
+  const deriveRecordSha = sha256File(recordAbs);
 
   let outputAbs;
   try {
@@ -2389,6 +2440,7 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
     ok: true,
     node,
     derive_record: node.derive_record,
+    derive_record_sha256: deriveRecordSha,
     output_path: node.path,
     output_abs: outputAbs,
     output_sha256: actualCutSha,
