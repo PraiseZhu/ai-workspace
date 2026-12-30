@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { recordPause } from './lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from './lib/paths.mjs';
 import { runRehearseCli } from './lib/rehearse.mjs';
+import { runReplicaCli } from './lib/replica.mjs';
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const COMMANDS_DIR = join(SCRIPTS_DIR, 'commands');
@@ -34,6 +35,7 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
           + (name === 'resume' ? ' [--scope preproduction 只恢复开拍前静态出图]' : ''),
       })),
       { name: 'rehearse', summary: '开拍前制作段演练与核对：rehearse run|verify --film <片子目录> [--segment <段号>]' },
+      { name: 'replica', summary: '隔离复制品自测与报告核验：replica run|verify --film <片子目录> [--plan <步骤文件>] [--test-key]' },
     ];
     for (const [name, filePath] of commands.entries()) {
       let summary = '';
@@ -62,7 +64,8 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
   const cmdFile = commands.get(cmdName);
   const control = ['pause', 'resume'].includes(cmdName);
   const isRehearse = cmdName === 'rehearse';
-  if (!cmdFile && !control && !isRehearse) {
+  const isReplica = cmdName === 'replica';
+  if (!cmdFile && !control && !isRehearse && !isReplica) {
     const msg = `未知子命令：${cmdName}（可用：${Array.from(commands.keys()).join(', ')}）`;
     if (wantJson) {
       process.stdout.write(`${JSON.stringify({ ok: false, code: 'UNKNOWN_COMMAND', message: msg })}\n`);
@@ -75,6 +78,9 @@ export async function runCli(argv = process.argv.slice(2), { commandsDir = COMMA
   try {
     if (isRehearse) {
       return runRehearseCli(rest, { json: wantJson, env: process.env });
+    }
+    if (isReplica) {
+      return runReplicaCli(rest, { json: wantJson, env: process.env });
     }
     if (control) {
       const { flags } = parseCliArgs(rest, { booleanFlags: ['json'] });
