@@ -217,3 +217,38 @@ test('SC3 重签开拍卡后仍拒绝导演字段漂移', t => {
   write(path,{...read(path),director_session:'changed'});
   for (const gate of ['g0','egress']) assert.throws(()=>verify(gate),/FINGERPRINT_MISMATCH/);
 });
+
+test('SC3 新片 g3 合法换模仍可验开拍与外传，手改、退回和副本缺失不能冒充换模', t => {
+  const {file,ok,run,verify,request,sign,addition,signing} = setup(t,false);
+  const changeModel = (model, decision = 'pass') =>
+    sign(request('g3','--video-model',model),decision);
+  const path = file('film.json');
+  const original = verify('g0');
+  changeModel('seedance-2.5','change');
+  const before = readFileSync(path);
+  write(path,{...read(path),video:{...read(path).video,approved_model:'seedance-2.5'}});
+  assert.throws(()=>verify('g0'),/FINGERPRINT_MISMATCH/);
+  writeFileSync(path,before);
+  changeModel('seedance-2.5');
+  assert.equal(read(path).video.approved_model,'seedance-2.5');
+  assert.equal(verify('g0').payload_sha256,original.payload_sha256);
+  ok(...addition('one.png'));
+  sign(request('egress','--file','one.png'));
+  const approved = verify('egress');
+  changeModel('kling-3');
+  assert.equal(verify('g0').payload_sha256,original.payload_sha256);
+  assert.equal(verify('egress').payload_sha256,approved.payload_sha256);
+  const current = readFileSync(path);
+  for (const edit of [f=>f.video.approved_model='seedance-2.5',f=>f.video.approved_model='minimax-h3',
+    f=>f.director_session='changed',
+    f=>f.video.fallback_models=['kling-4.5-preview']]) {
+    const doc = JSON.parse(current);
+    edit(doc);
+    write(path,doc);
+    for (const gate of ['g0','egress']) assert.throws(()=>verify(gate),/FINGERPRINT_MISMATCH/);
+    assert.match(run('gate','request','--gate','egress','--file','one.png').stdout,/DRAFT_CHANGED/);
+  }
+  writeFileSync(path,current);
+  unlinkSync(join(signing.approvalsDir,verify('g3').replica_file));
+  for (const gate of ['g0','egress']) assert.throws(()=>verify(gate));
+});
