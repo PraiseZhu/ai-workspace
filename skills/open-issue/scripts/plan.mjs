@@ -30,10 +30,10 @@ const OVERRIDE_RE = /(?:不再(?:要求|适用|生效|有效|执行|约束|保�
 const PROHIBITED_ACTION_WORDS = new Set(['删除', '移除', '取消', '撤除', '撤销', '跳过', '忽略', '停用', '解除', '放弃', '剔除']);
 const PROHIBIT_BEFORE_ACTION_RE = /(?:禁止|不得|不能|严禁|绝不|不可|不应|不许|勿)[^，。；;！？!?\n]{0,8}$/;
 const DEONTIC_PROHIBIT_RE = /(?:不得|不能|禁止|严禁|绝不|不可以|不允许|不可|不应|不许|勿)/;
-const DIRECT_NEG_RE = /(?:不涉及|不包含|不含|不做|不纳入|排除|暂不|不自动|无需|不必|免于|不再|不|未)(?:同时|另外)?\s*$/;
+const DIRECT_NEG_RE = /(?:不涉及|不包含|不含|不做|不纳入|排除|暂不|不自动|无需|不必|免于|不再|不|未)(?:同时|另外|此外)?\s*$/;
 const CONTRAST_PIVOT_RE = /(?:[，。；;！？!?]|但是|但|不过|然而|反而|却|而是|同时|另外|此外|(?<!不|禁止|严禁|勿)(?:必须|务必|仍须|仍应|仍要))/g;
 const ADDITIVE_CONNECTOR_RE = /^(?:同时|另外|此外)$/;
-const MODAL_ONLY_PREFIX_RE = /^(?:不得|不能|禁止|严禁|绝不|不可以|不允许|不可|不应|不许|勿|无需|不必)(?:允许|可以|直接|擅自|再)?\s*$/;
+const PROHIBIT_CONNECTOR_PREFIX_RE = /(?:(?:不得|不能|禁止|严禁|绝不|不可以|不允许|不可|不应|不许|勿)(?:(?:允许|可以|直接|擅自|私自|自行|自动|随意|任意|再|继续|顺带|顺便)|(?:在|于|未|没有)[^，。；;！？!?\n]{1,40}?(?:之前|以前|前|期间|之时|时|之下|下|之内|内|情况下|情形下|条件下)|(?:未经|未取得|未获得|未获|未通过|未完成|未满足)[^，。；;！？!?\n]{0,20}?(?:审批|批准|授权|评审|审核|确认|同意|验收|许可|核准|签署|签字|检查|校验|验证)){0,4}|(?:不涉及|不包含|不含|不做|不纳入|排除|暂不|不自动|无需|不必|免于|不再))\s*$/;
 const LAYER_WORD_RE = /^(?:static|unit|contract|browser-fixture|github-live|cindy-mac|cindy-windows|cindy-linux|paid)$/i;
 const PATH_LIKE_RE = /^[A-Za-z0-9_.@*-]+(?:\/[A-Za-z0-9_.@*[\]-]+)+$|^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}$/;
 const STOP_CHARS = new Set([...'的了和与或及在对将把被给按从到以用为是有无不非未得能可应须必要需请只仅都均仍再也后前时中内改做']);
@@ -528,7 +528,7 @@ function containsPositivePhrase(text, phrase) {
       let clauseStart = 0;
       const pivotRe = new RegExp(CONTRAST_PIVOT_RE.source, 'g');
       for (const m of prefixAll.matchAll(pivotRe)) {
-        if (ADDITIVE_CONNECTOR_RE.test(m[0]) && MODAL_ONLY_PREFIX_RE.test(prefixAll.slice(clauseStart, m.index).trim())) {
+        if (ADDITIVE_CONNECTOR_RE.test(m[0]) && PROHIBIT_CONNECTOR_PREFIX_RE.test(prefixAll.slice(clauseStart, m.index).trim())) {
           continue;
         }
         clauseStart = m.index + m[0].length;
