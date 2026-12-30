@@ -127,7 +127,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
 
 ### 首轮运行和周报
 
-从已有部署结果和首轮回执提取字段，不新增查询或填表。收尾清单的 `deploy` 沿用目标、来源和查询时间，保留适用环境类别 `environment`（mac、linux、windows、service、github）、预期和实际版本 `expected_version/actual_version`、已加载 `loaded`、开关 `enabled`、可回退 `rollback`。同一目标的 `first_run` 引用原结果的环境、版本 `version`、执行角色 `actor`、在线状态 `online`、原记录的声明方式 `mode`、引用主体 `source_actor` 和依据 `record_ref`、真实输入和输出数 `input_count/output_count`、结果 `outcome`。只有原件注明 `direct_run`、`passed` 且主体和运行依据一致才算真实效果。公开交接只用可公开的来源和角色，不贴原件。BUILD 从已有合入记录生成 `runtime`，分别列出合入、加载、运行和效果。缺项留待核，按原流程保留 `check_at/check_how` 及演练办法。手测、演练、豁免和他人证据保持原归属。失败沿用原回退流程。
+从已有部署结果和首轮回执提取字段，不新增查询或填表。收尾清单的 `deploy` 沿用目标、来源和查询时间，保留适用环境类别 `environment`（mac、linux、windows、service、github）、预期和实际版本 `expected_version/actual_version`、已加载 `loaded`、开关 `enabled`、可回退 `rollback`。同一 PR 在多个环境生效时，首个环境记在 `first_run`，其余环境在 `first_run.additional` 数组中按相同字段各记一条，环境不得重复。同一目标的 `first_run` 引用原结果的环境、版本 `version`、执行角色 `actor`、在线状态 `online`、原记录的声明方式 `mode`、引用主体 `source_actor` 和依据 `record_ref`、真实输入和输出数 `input_count/output_count`、结果 `outcome`。只有原件注明 `direct_run`、`passed` 且主体和运行依据一致才算真实效果。公开交接只用可公开的来源和角色，不贴原件。BUILD 从已有合入记录生成 `runtime`，分别列出合入、加载、运行和效果。缺项留待核，按原流程保留 `check_at/check_how` 及演练办法。手测、演练、豁免和他人证据保持原归属。失败沿用原回退流程。
 
 周报沿用收口任务离线运行 `node skills/build-accept/scripts/weekly-scorecard.mjs`。只在原周数据中附已有记录的 `receipts`，制作、合入和验收路径不启动、不等待周报。接收失败或进程非零只报统计失败，不重派业务。旧输入和原基线不变。
 - 每项按 `kind`（PR 或视频）、`task`（含仓或影片的任务引用）、`round`（派发轮）、`version` 去重。取原件 `source`，按 `framework/model/taskType` 分组。只把有依据的首次裁决放入 `firstAction`。正确执行和正确暂停计入分子，另列干预后改正、无效请示、误停、越权。适用任务中可核实首次裁决的才进合规分母。结案覆盖率以全部适用任务为分母，缺证与未结可重叠。原首验率仍按有验收裁决的样本计算。

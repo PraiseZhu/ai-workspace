@@ -759,3 +759,35 @@ test('短提交必须属于合入版本，十六进制大小写不影响核对',
     assert.equal(runtimeEvidence({ deploy }, head).loaded, loaded, version);
   }
 });
+
+test('同一 PR 的真机项只认自己环境的首轮回执', () => {
+  function accept(change = {}, environments = ['mac', 'windows']) {
+    const f = github();
+    f.responses[pullPath].merge_commit_sha = head;
+    f.responses[rootPath].body = ['## 整体验收',
+      ...environments.map((env, i) => `- [ ] SC${i + 1} 核对运行结果。验证：cindy-${env}`),
+      '## 子 issue', '- [ ] xindong/example#11', ''].join('\n');
+    const deploy = { ...step('部署'), status: 'done', environment: 'mac', loaded: true, enabled: true, actual_version: head };
+    const first_run = { ...step('首轮'), status: 'done', environment: 'mac', version: head, mode: 'direct_run',
+      outcome: 'passed', actor: 'executor', online: true, input_count: 1, output_count: 0 };
+    if (change) first_run.additional = [{ ...first_run, environment: 'windows', ...change }];
+    const sc = environments.map((env, i) => ({ id: 'SC' + (i + 1), result: '通过', evidence: env + ' 运行回执',
+      evidence_kind: 'auto', evidence_source: '运行报告' }));
+    const reply = apply(f.gh, root, resultFor(f, { sc, closeout: fullCloseout({ deploy, first_run }) }), f.writer);
+    return { reply, body: f.calls.find(([method]) => method === 'POST')[2].body };
+  }
+  const { reply, body } = accept();
+  assert.equal(reply.result, '通过');
+  assert.deepEqual(reply.runtime.map(r => [r.environment, r.effect]), [['mac', true], ['windows', true]]);
+  assert.match(body, /mac.*效果已核实\n.*windows.*效果已核实/);
+  assert.equal(accept({ environment: 'linux' }, ['mac', 'linux']).reply.result, '通过');
+  assert.equal(accept({ online: false }, ['mac']).reply.runtime[1].effect, false);
+  assert.equal(accept(null, ['mac']).reply.runtime.length, 1);
+  for (const change of [null, { version: other }, { mode: 'cited', source_actor: 'lead' }, { online: false },
+    { input_count: 0 }, { source_actor: 'lead' }, { passed: false }, { environment: 'linux' }]) {
+    assert.throws(() => accept(change), /SC2 首轮运行效果待核/);
+  }
+  assert.throws(() => accept({ outcome: 'failed' }), /failed/);
+  assert.throws(() => accept({ environment: 'mac' }), /重复/);
+  assert.throws(() => accept({ source: '' }), /缺来源/);
+});
