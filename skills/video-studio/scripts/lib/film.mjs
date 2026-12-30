@@ -1,3 +1,4 @@
+import { resolveCharacterReferences } from './contract.mjs';
 import { checkStanding, STANDING_CATEGORIES } from './standing.mjs';
 import { createRequire } from 'node:module';
 import { readFilmSuite, channelAllowedByKit } from './standing.mjs';
@@ -835,7 +836,9 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
           `迁入标记第 ${i + 1} 条修订缺少有效时间（at）`,
         );
       }
-      if (rev.type === 'egress-allowlist') {
+      if (rev.type === 'character-refs') {
+        validateRefRevision(dir, rev, lastShots);
+      } else if (rev.type === 'egress-allowlist') {
         const only = (obj, key, value) => isPlainObject(obj) && Object.keys(obj).length === 1 && obj[key] === value;
         const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
         if (fromSha === toSha || !hash(rev.from_egress_sha256) || !hash(rev.to_egress_sha256) ||
@@ -877,6 +880,9 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
     }
   }
   const actualFilmSha = sha256File(filmPath);
+  if (revisions.at(-1)?.type === 'character-refs' && expectedFilmSha !== actualFilmSha) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_REVISION_CHAIN', '补登后的片子与修订不符');
+  }
   if (!expectedFilmSha || expectedFilmSha !== actualFilmSha) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
@@ -4811,6 +4817,105 @@ export function insertEgressRule(dir, film, rule, before) {
   const index = before === undefined ? list.length : list.findIndex(r => r.pattern === before);
   requireAddition(index >= 0, '找不到插入位置');
   return { ...film, egress_allowlist: [...list.slice(0, index), rule, ...list.slice(index)] };
+}
+
+function requireRef(value, message) {
+  if (!value) throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CHARACTER_REF', message);
+}
+
+// 用正式验片的解码器只检查本次追加的图，旧片的其他角色不参与。
+export function appendCharacterRef(dir, film, id, ref) {
+  const matches = film.characters?.filter(c => c.id === id);
+  requireRef(nonemptyText(id) && matches?.length === 1, '请指定已有角色的唯一 id');
+  const [character] = matches;
+  requireRef(isPlainObject(ref) && nonemptyText(ref.label) && exactPath(ref.file) &&
+    !/^refs\/photos\//i.test(ref.file) && /^[a-f0-9]{64}$/.test(ref.sha256) &&
+    (!Object.hasOwn(ref,'derivedFrom') || nonemptyText(ref.derivedFrom)) &&
+    Object.keys(ref).every(k => ['file','sha256','label','derivedFrom'].includes(k)), '参考图字段或路径不合法');
+  additionFile(dir, ref.file);
+  const candidate = { characters: [{ id, refs: [ref] }] };
+  const resolved = resolveCharacterReferences(dir, id, { film: candidate, bible: null });
+  requireRef(resolved.refs.length === 1, '参考图未通过验片校验');
+  const refs = character.refs === undefined ? [] : character.refs;
+  const registered = [...(Array.isArray(refs) ? refs : []), ...(character.approved_refs ?? [])];
+  requireRef(Array.isArray(refs) && registered.every(old =>
+    String(old?.sha256 ?? old?.ref_sha256 ?? old?.hash).trim().toLowerCase() !== ref.sha256),
+    '角色参考图列表无效或已登记相同图片');
+  return { ...film, characters: film.characters.map(c => c === character ? {...c, refs:[...refs,ref]} : c) };
+}
+
+const refFilmHash = film => sha256Buffer(Buffer.from(serializeFilm(film)));
+
+// 保留改前版本，后续即使换导演、升版，也可以独立重放每次补登。
+function validateRefRevision(dir, rev, lastShots) {
+  const { previous_files: before, updated_files: after, sources, previous_film: film } = rev;
+  try {
+    const validFiles = files => isPlainObject(files) && Object.keys(files).length === 3 &&
+      [files.bible_sha256, files.shots_sha256].every(h => typeof h === 'string' && SHA256_HEX_RE.test(h));
+    if (validFiles(before) && validFiles(after) && before.bible_sha256 === after.bible_sha256 &&
+        before.shots_sha256 === after.shots_sha256 && (!lastShots || before.shots_sha256 === lastShots) &&
+        before.film_sha256 === rev.from_film_sha256 && after.film_sha256 === rev.to_film_sha256 &&
+        isPlainObject(sources) && Object.keys(sources).length === 2 && sources.sha256 === rev.ref.sha256 &&
+        refFilmHash(film) === before.film_sha256 &&
+        refFilmHash(appendCharacterRef(dir, film, sources.character, rev.ref)) === after.film_sha256) return;
+  } catch (error) {
+    if (!(error instanceof VsError || error instanceof TypeError)) throw error;
+  }
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_REVISION_CHAIN', '角色补登修订无法重放或夹带其他变化');
+}
+
+export function addCharacterRef({ project, character, ref, label, derivedFrom, reason, dryRun, env, configPath, pubPath }) {
+  requireRef(nonemptyText(project) && nonemptyText(reason), '需要片子目录和补登原因');
+  const dir = resolve(project);
+  requireRef(lstatSync(dir,{throwIfNoEntry:false})?.isDirectory(), '片子目录无效');
+  const lock = join(dir,'.roll-ledger.lock');
+  if (!dryRun) {
+    try { mkdirSync(lock,{mode:0o700}); } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      requireRef(false,'片子正在修改');
+    }
+  }
+  try {
+    const path = additionFile(dir,'film.json');
+    const raw = readFileSync(path,'utf8');
+    const film = JSON.parse(raw);
+    const migration = readLegacyMigration(dir);
+    requireRef(hasProduction(dir,{env,configPath,pubPath}), '须先签发带 production 的开拍批准');
+    requireRef(raw === serializeFilm(film), 'film.json 非标准格式，不能保证其他字节不变');
+    const entry = {label,file:ref,sha256:sha256File(additionFile(dir,ref)),
+      ...(derivedFrom !== undefined ? {derivedFrom} : {})};
+    const updated = appendCharacterRef(dir,film,character,entry);
+    // 正式验片还会合并设定卡的登记图，异名副本也不能重复补登。
+    const known = resolveCharacterReferences(dir, character, {film, env, configPath});
+    requireRef(!known.refs.some(old => old.sha256 === entry.sha256), '该角色已登记相同图片');
+    const before = {film_sha256:refFilmHash(film)};
+    const after = {film_sha256:refFilmHash(updated)};
+    const writes = [{rel:'film.json',abs:path,before:raw,after:serializeFilm(updated)}];
+    if (migration) {
+      for (const name of ['bible','shots']) {
+        before[name+'_sha256'] = after[name+'_sha256'] = sha256File(additionFile(dir,name+'.json'));
+      }
+      const revision = {
+        type:'character-refs', from_film_sha256:before.film_sha256, to_film_sha256:after.film_sha256,
+        previous_files:before, updated_files:after, previous_film:film,
+        sources:{character,sha256:entry.sha256}, ref:entry, reason:reason.trim(), at:new Date().toISOString(),
+      };
+      const original = readFileSync(migration.path,'utf8');
+      const marker = JSON.parse(original);
+      (marker.revisions ??= []).push(revision);
+      writes.push({rel:LEGACY_MIGRATION_MARKER,abs:migration.path,before:original,after:serializeFilm(marker)});
+    }
+    const result = {ok:true,dry_run:!!dryRun,before,after,character,ref:entry};
+    if (dryRun) return result;
+    requireRef(writes.every(w => readFileSync(additionFile(dir,w.rel),'utf8') === w.before) &&
+      sha256File(additionFile(dir,ref)) === entry.sha256, '材料已变，请重试');
+    const {cleanup_errors} = commitRebaseWrites(writes, () => {
+      if (migration) readLegacyMigration(dir,{required:true});
+    });
+    return {...result,cleanup_errors};
+  } finally {
+    if (!dryRun) rmdirSync(lock);
+  }
 }
 
 export function addEgressAllowlistRule({ filmDir, pattern, services, requiresGate, insertBefore, request, reason, dryRun = false, env, configPath, pubPath }) {

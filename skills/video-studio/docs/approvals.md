@@ -14,6 +14,18 @@ BUILD 用 `gate request --gate g0 --video-model <首选> --fallback-models <备�
 - **签名不改 `film.json`**：`gate sign` 校验请求包含 `production.legacy_migrate`、覆盖 `film.json`、`legacy-migration.json` 及定稿材料且未漂移，仅在 `approvals/` 与外部副本目录写入新版本 `g0-v<N>.json`，绝不修改原 `film.json`。
 - **与旧批准的关系**：新版 `g0` 生效后，原有 `g1`、`budget`、`scope`、`egress` 签名与外部副本继续按原规则验签通过；旧升档名额凭证（`scope-v*.json` 覆盖的 `scope.json` `upgrade_slot_adjustments`）、外传限制与既有双路验片约定（`qc/policy.json`、`qc-vision` 双路要求，以及 `dispatch` 同时派发并接受 `video-qc` 与 `video-qc-b` 两路回执；不带迁入标记的新片照旧只派并只收 `video-qc-b`）均不被新版 `g0` 替代或放宽，超出旧名额的升档仍被拒绝。修改原 `film.json`、删改 `legacy-migration.json` 或改动定稿材料均会导致新版 `g0` 验签报 `FINGERPRINT_MISMATCH`。
 
+## 开拍后补登角色参考图
+
+已有带 `production` 的开拍批准时，导演按角色 id 选择本角色的定稿图或已签分镜图，避开像本人考卷的考题来源。先试跑核对前后指纹，再去掉 `--dry-run` 执行。每次只追加一张，不会改名、替换或删除原图。
+
+```sh
+node scripts/vs.mjs adopt character-refs --project "$FILM" --character E --ref cast/E/sheet.png --label 正面设定 --derived-from 定角色定稿 --reason 补齐特写对照图 --dry-run --json
+```
+
+图片须为片内可解码的静态图，不接受软链、`refs/photos/` 或本角色已有图的副本。新片只追加 `film.json` 中该角色的 `refs`。迁入片在同一把锁内追加 `character-refs` 修订，记录角色、图片指纹、原片内容和前后文件指纹，供逐条重放核对。
+
+补登后旧开拍批准不能放行。导演用上次的模型和定稿材料重发 `gate request --gate g0`。只有确认相对上次签批仅追加了参考图，且迁入标记只增加相应修订，申请才标记 `needs_user: false`。BUILD 核对来源、角色、指纹和考题独立性后签新 g0，无需发用户卡。其他变更仍走原审批，修订链异常先修复。签后复核原批准、下单检查和特写验片包，不能借此重签中间关卡。
+
 ## 旧版签字与存量片兼容说明
 
 模块文件：`scripts/lib/approvals.mjs`、`scripts/lib/budget.mjs`、`scripts/commands/gate.mjs`、`scripts/lib/orders.mjs`、`config/budget.default.json`。

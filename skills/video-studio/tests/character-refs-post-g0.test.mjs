@@ -1,0 +1,145 @@
+import { setupVisionEnv } from './fixtures/vision/make-vision.mjs';
+import test from 'node:test';
+import { createImage, writePng } from '../scripts/lib/qc-vision.mjs';
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { FIXTURES_DIR, createTempEnv, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
+import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
+import { snapshot } from './fixtures/legacy-v8/harness.mjs';
+import { verifyGate } from '../scripts/lib/approvals.mjs';
+import { sha256File, readLegacyMigration } from '../scripts/lib/film.mjs';
+
+
+const read = path => JSON.parse(readFileSync(path));
+const write = (path, doc) => writeFileSync(path, JSON.stringify(doc, null, 2) + '\n');
+const kit = {id:'studio', model:'synthetic', version:'9', channels:['mj-web-9','mivo-9']};
+
+function setup(t, legacy) {
+  const tmp = createTempEnv();
+  t.after(tmp.cleanup);
+  const fx = legacy ? buildLegacyV8Fixture(tmp.root) :
+    {filmDir:join(tmp.root, 'film'), signing:createTestSigningEnv(tmp.root, tmp.env)};
+  const {filmDir:dir, signing} = fx;
+  for (const name of ['defects.json','thresholds.default.json']) {
+    cpSync(join(FIXTURES_DIR,'../../config',name),join(signing.pubPath,'..',name));
+  }
+  const vision = setupVisionEnv();
+  t.after(vision.cleanup);
+  signing.envVerify.VIDEO_STUDIO_LIB_DIR = vision.libDir;
+  const file = rel => join(dir, rel);
+  const options = { env: signing.envVerify, pubPath: signing.pubPath };
+  const asset = legacy ? 'refs/approved/ref-01.png' : 'board.png';
+  if (!legacy) {
+    cpSync(join(FIXTURES_DIR,'film-sample'),dir,{recursive:true});
+    writeSyntheticPng(file(asset), 200, 200, 'board');
+    writeFileSync(file('orders.jsonl'), '');
+  }
+  const film = read(file('film.json'));
+  film.style = {...film.style, kit};
+  write(file('film.json'),film);
+  const marker = file('legacy-migration.json');
+  const run = (...args) => signing.runVs([...args,'--film',dir,'--json'],
+    args[1] === 'sign' ? signing.envSign : signing.envVerify);
+  function ok(...args) {
+    const res = run(...args);
+    assert.equal(res.status,0,args.join(' ') + (res.stdout+res.stderr).slice(0,1200));
+    return JSON.parse(res.stdout);
+  }
+  if (legacy) {
+    write(marker,{...read(marker),film_sha256:sha256File(file('film.json'))});
+    ok('adopt','rebase','--character-map',fx.characterMapPath,'--board',fx.boardDir,'--reason','定稿');
+  }
+  const request = (gate, ...args) => ok('gate','request','--gate',gate,'--file',asset,...args);
+  const sign = (req,decision='pass') => ok('gate','sign','--request',req.request_path,'--decision',decision,'--words','测试签批');
+  const open = () => sign(request('g0','--video-model','minimax-h3'));
+  const shots = read(file('shots.json'));
+  const shot = legacy ? shots.shots.find(s => s.face_closeup && s.characters?.length === 1) : shots.shots[0];
+  const id = legacy ? read(file("film.json")).characters.find(c => c.name === shot.characters[0]).id : film.characters[0].id;
+  if (!legacy) {
+    shot.characters = [id];
+    shot.face_closeup = true;
+    write(file('shots.json'), shots);
+    sign(request('g1','--video-model','minimax-h3'));
+    sign(request('scope'));
+    sign(request('egress'));
+  }
+  open();
+  if (legacy) ok('resume','--by','BUILD','--quote','恢复全片制作');
+  writePng(file('sheet.png'),createImage(90,80,122));
+  const add = (ref='sheet.png', character=id, ...args) => signing.runVs(
+    ['adopt','character-refs','--project',dir,'--character',character,'--ref',ref,
+      '--label','定稿','--derived-from','定角色','--reason','补登记',...args,'--json'],signing.envVerify);
+  return {dir,file,options,ok,run,request,sign,marker,id,add,shot};
+}
+
+for (const legacy of [true,false]) {
+  test('SC1 补登、重签与验片 '+legacy,t=>{
+    const {dir,file,options,ok,request,sign,marker,id,add,shot} = setup(t,legacy);
+    const before = snapshot(dir);
+    const film = read(file('film.json'));
+    const preview = add(undefined,id,'--dry-run');
+    assert.equal(preview.status,0,preview.stdout+preview.stderr);
+    assert.deepEqual(snapshot(dir),before);
+    const result = add();
+    assert.equal(result.status,0,result.stdout+result.stderr);
+    assert.equal(JSON.parse(preview.stdout).after.film_sha256,sha256File(file('film.json')));
+    const sha256 = sha256File(file('sheet.png'));
+    (film.characters.find(c=>c.id === id).refs ??= []).push({label:'定稿',file:'sheet.png',sha256,derivedFrom:'定角色'});
+    assert.equal(readFileSync(file('film.json'),'utf8'),JSON.stringify(film,null,2)+'\n');
+    if (legacy) {
+      const rev = read(marker).revisions.at(-1);
+      assert.equal(rev.type,'character-refs');
+      assert.deepEqual(rev.sources,{character:id,sha256});
+      assert.equal(rev.from_film_sha256,JSON.parse(preview.stdout).before.film_sha256);
+      assert.equal(rev.to_film_sha256,sha256File(file('film.json')));
+      for (const name of ['bible','shots']) {
+        assert.equal(rev.previous_files[name+'_sha256'],sha256File(file(name+'.json')));
+        assert.equal(rev.updated_files[name+'_sha256'],rev.previous_files[name+'_sha256']);
+      }
+    }
+    assert.throws(()=>verifyGate(dir,'g0',options));
+    const req = request('g0','--video-model','minimax-h3');
+    assert.equal(req.needs_user,false);
+    assert.match(req.needs_user_reasons.join(''),/参考图/);
+    sign(req);
+    for (const gate of ['g0','g1','egress','scope']) assert.equal(verifyGate(dir,gate,options).decision,'pass');
+    ok('order','check','--est-videos','1');
+    writePng(file('frame.png'),createImage(160,90,187));
+    const pack = ok('qc','pack','--shot',shot.id,'--attempt','1','--kind','keyframe','--endpoint','first','--image',file('frame.png'),'--no-program','夹具');
+    assert.equal(sha256File(join(pack.pack_dir,'ref-'+id+'-01.png')),sha256);
+  });
+  test('SC2 非法输入、重复图和夹带变化 '+legacy,t=>{
+    const {dir,file,request,marker,id,add} = setup(t,legacy);
+    symlinkSync(file('sheet.png'),file('link.png'));
+    mkdirSync(file('refs/photos'),{recursive:true});
+    cpSync(file('sheet.png'),file('refs/photos/a.png'));
+    for (const args of [['link.png'],['../sheet.png'],['absent'],['film.json'],['refs/photos/a.png'],['sheet.png','missing']]) {
+      const before = snapshot(dir);
+      assert.equal(add(...args).status,3,args.join(' '));
+      assert.deepEqual(snapshot(dir),before);
+    }
+    assert.equal(add().status,0);
+    cpSync(file('sheet.png'),file('duplicate.png'));
+    const registered = snapshot(dir);
+    assert.equal(add('duplicate.png').status,3);
+    assert.deepEqual(snapshot(dir),registered);
+    const path = file('film.json');
+    if (legacy) {
+      const markerDoc = read(marker);
+      for (const key of ['bible_sha256','shots_sha256']) {
+        const changed = structuredClone(markerDoc);
+        changed.revisions.at(-1).updated_files[key] = 'a'.repeat(64);
+        write(marker,changed);
+        assert.throws(()=>readLegacyMigration(dir),{ruleCode:'INVALID_REVISION_CHAIN'});
+      }
+      write(marker,markerDoc);
+      write(path,{...read(path),title:'夹带修改'});
+      assert.throws(()=>readLegacyMigration(dir),{ruleCode:'INVALID_REVISION_CHAIN'});
+    } else {
+      write(path,{...read(path),title:'夹带修改'});
+      assert.equal(request('g0','--video-model','minimax-h3').needs_user,true);
+    }
+  });
+}
