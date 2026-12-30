@@ -1,5 +1,5 @@
 import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
-import { checkStanding, STANDING_CATEGORIES } from './standing.mjs';
+import { checkStanding, mjWebEditVersion, STANDING_CATEGORIES } from './standing.mjs';
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
 import { probeMedia as inspectClip } from './frames.mjs';
 import { lstatSync, writeFileSync, appendFileSync, realpathSync, statSync, mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
@@ -280,6 +280,22 @@ function requireRunning(dir) {
     '用户已叫停，记录人 ' + current.by + '，时间 ' + current.at + '，恢复前不能下单或升档');
 }
 
+function mjOrderChannel(params) {
+  const channels = [params.capability, params.routeDeclared]
+    .map(value => String(value || '').trim().toLowerCase())
+    .filter(value => value.startsWith('mj-web-'));
+  const channel = channels[0] || 'mj-web';
+  if (channels.some(value => value !== channel))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MJ_CHANNEL_MISMATCH', '网页通道与声明路由不一致');
+  const version = mjWebEditVersion(channel);
+  if (!version) return { channel };
+  const table = new URL('../../config/mj-web-edit-engines.json', import.meta.url);
+  const engine = JSON.parse(readFileSync(table, 'utf8')).engines[version];
+  if (!engine)
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'UNKNOWN_MJ_EDIT_ENGINE', '网页编辑入口尚未登记实际模型');
+  return { channel, engine };
+}
+
 export function validateOrderGate(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
@@ -288,6 +304,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const step = String(params.step || '').trim();
   const service = String(params.service || 'mivo').trim().toLowerCase();
   const mj = service === 'mj-web';
+  const { channel, engine } = mj ? mjOrderChannel(params) : { channel: service };
   if (!mj && !['mivo', 'local', 'local-render'].includes(service))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止向新服务下单');
   if (params.slot !== undefined && (typeof params.slot !== 'string' || !/^[a-z0-9_-]+$/.test(params.slot)))
@@ -590,7 +607,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const dedupeKey = params.slot ? `${baseKey}|${params.slot}` : baseKey;
   if (mj) {
     const standing = checkStanding(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath,
-      channel: service, requestKey: dedupeKey });
+      channel, requestKey: dedupeKey });
     if (!standing.ok) {
       const unknown = standing.issues.find(issue => issue.category === STANDING_CATEGORIES.UNKNOWN_ORDER);
       throw new VsError(EXIT_CODES.RULE_REJECTED, unknown ? 'CHECK_ORDER_FIRST' : 'EGRESS_DENIED',
@@ -659,6 +676,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     version,
     durationSec: effectiveDurationSec,
     expectMin,
+    ...(engine && { engine }),
     scopeCoveredBy: scopeCoverage.by,
     ...(lastEvidence && { lastEvidence }),
   };
@@ -824,6 +842,7 @@ function addLocked(filmDir, params, opts) {
       order_id: orderId,
       service: String(params.service || 'mivo').trim().toLowerCase(),
       capability: params.capability ? String(params.capability).trim() : null,
+      ...(gate.engine && { engine: gate.engine }),
       route_declared: String(params.routeDeclared || params.capability || '').trim() || null,
       shot: String(params.shot).trim(),
       ...(gate.draft ? { phase:'draft', resolution:'480p', segment:String(params.segment || params.shot).trim() } : {}),

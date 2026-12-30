@@ -392,11 +392,17 @@ export function channelToService(channel) {
   return clean;
 }
 
+export function mjWebEditVersion(channel) {
+  return /^mj-web-([0-9]+(?:\.[0-9]+)*)-edit$/.exec(channel)?.[1] ?? null;
+}
+
 export function channelAllowedByKit(channel, kit) {
   const req = String(channel ?? '').trim().toLowerCase();
   if (!req || !kit || !Array.isArray(kit.channels)) return false;
   const allowed = kit.channels.map((c) => String(c).trim().toLowerCase());
   if (req === 'mivo-edit') return allowed.includes(req);
+  const editVersion = mjWebEditVersion(req);
+  if (editVersion) return editVersion === kit.version && allowed.includes('mj-web-' + editVersion);
   const match = /^(mivo|mj-web)(?:-([0-9]+(?:\.[0-9]+)*))?$/.exec(req);
   if (!match || (match[2] && match[2] !== kit.version)) return false;
   return allowed.includes(match[1] + '-' + kit.version);
