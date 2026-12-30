@@ -1459,7 +1459,12 @@ function hasSymlinkSegment(dir, relPath) {
   let cur = resolve(dir);
   for (const part of parts) {
     cur = join(cur, part);
-    const st = lstatSync(cur, { throwIfNoEntry: false });
+    let st;
+    try {
+      st = lstatSync(cur, { throwIfNoEntry: false });
+    } catch {
+      return true;
+    }
     if (!st || st.isSymbolicLink()) return true;
   }
   return false;
@@ -1478,11 +1483,11 @@ function hasCharacterRef(characters, path, sha) {
 function isCastFinalManifest(dir, path, fileSha) {
   if (hasSymlinkSegment(dir, path)) return false;
   const abs = resolve(dir, path);
-  const absStat = lstatSync(abs, { throwIfNoEntry: false });
-  if (!absStat || absStat.isSymbolicLink() || !absStat.isFile()) return false;
   let dirReal;
   let absReal;
   try {
+    const absStat = lstatSync(abs, { throwIfNoEntry: false });
+    if (!absStat || absStat.isSymbolicLink() || !absStat.isFile()) return false;
     dirReal = realpathSync(dir);
     absReal = realpathSync(abs);
   } catch {
@@ -1494,11 +1499,11 @@ function isCastFinalManifest(dir, path, fileSha) {
   const fileName = basename(abs);
   if (!FINAL_DIR_RE.test(finalDirName)) return false;
   const manifestPath = join(castDir, 'manifest.json');
-  const manifestStat = lstatSync(manifestPath, { throwIfNoEntry: false });
-  if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) return false;
   let manifestReal;
   let castDirReal;
   try {
+    const manifestStat = lstatSync(manifestPath, { throwIfNoEntry: false });
+    if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) return false;
     manifestReal = realpathSync(manifestPath);
     castDirReal = realpathSync(castDir);
   } catch {
@@ -1526,6 +1531,7 @@ function isCastFinalManifest(dir, path, fileSha) {
     if (
       typeof previewFile !== 'string' ||
       previewFile.trim() !== previewFile ||
+      /[\x00-\x1f/\\]/.test(previewFile) ||
       basename(previewFile) !== previewFile ||
       previewFile === '.' ||
       previewFile === '..' ||
@@ -1533,10 +1539,10 @@ function isCastFinalManifest(dir, path, fileSha) {
       !SHA256_RE.test(previewSha) ||
       previewSha.toLowerCase() !== acceptSha.toLowerCase()
     ) return false;
-    const previewPath = join(castDir, previewFile);
-    const previewStat = lstatSync(previewPath, { throwIfNoEntry: false });
-    if (!previewStat || previewStat.isSymbolicLink() || !previewStat.isFile()) return false;
     try {
+      const previewPath = join(castDir, previewFile);
+      const previewStat = lstatSync(previewPath, { throwIfNoEntry: false });
+      if (!previewStat || previewStat.isSymbolicLink() || !previewStat.isFile()) return false;
       if (!isInsideDir(castDirReal, realpathSync(previewPath))) return false;
       if (sha256File(previewPath) !== previewSha.toLowerCase()) return false;
     } catch {

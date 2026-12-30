@@ -287,9 +287,9 @@ test('SC1 反例：film.json 角色 refs 摘要不符时拒收 REVIEW_COPY_FORBI
   assertReviewCopyRejected('egress', 'check', '--asset', cast.imageRel, '--service', 'mj-web');
 });
 
-test('SC1 反例：manifest 缺本人确认、阶段非已定稿、摘要不符、final 目录名不符或预览总图被改均拒收 REVIEW_COPY_FORBIDDEN', t => {
+test('SC1 反例：manifest 缺本人确认、阶段非已定稿、摘要不符、final 目录名不符或预览总图无效/被改均拒收 REVIEW_COPY_FORBIDDEN', t => {
   const { cast, addExactRule, signEgress, assertReviewCopyRejected } = setupFilm(t, { legacy: false });
-  addExactRule(cast.imageRel, 'mj-web');
+  addExactRule(cast.imageRel, 'mj-web,mivo');
   signEgress();
 
   const originalRaw = readFileSync(cast.manifestPath, 'utf8');
@@ -302,6 +302,9 @@ test('SC1 反例：manifest 缺本人确认、阶段非已定稿、摘要不符�
     ['manifest images 文件名不符', m => { m.images[0].file = 'other.png'; }],
     ['manifest final 字段与目录名不符', m => { m.final = 'final-999'; }],
     ['manifest acceptance.sha 与 preview.sha 不符', m => { m.acceptance.sha = 'c'.repeat(64); }],
+    ['manifest preview.file 缺失', m => { m.preview.file = 'missing.svg'; }],
+    ['manifest preview.file 超长 ENAMETOOLONG', m => { m.preview.file = 'a'.repeat(1100) + '.svg'; }],
+    ['manifest preview.file 含 NUL 字节', m => { m.preview.file = 'bad\0.svg'; }],
   ];
 
   for (const [label, mutate] of mutations) {
@@ -309,6 +312,7 @@ test('SC1 反例：manifest 缺本人确认、阶段非已定稿、摘要不符�
     mutate(mutated);
     writeJson(cast.manifestPath, mutated);
     assertReviewCopyRejected('egress', 'check', '--asset', cast.imageRel, '--service', 'mj-web');
+    assertReviewCopyRejected('egress', 'check', '--asset', cast.imageRel, '--service', 'mivo');
     writeFileSync(cast.manifestPath, originalRaw, 'utf8');
     // 确认每次还原后再看下一个反例（避免前一次残留污染）
     assert.ok(label);
