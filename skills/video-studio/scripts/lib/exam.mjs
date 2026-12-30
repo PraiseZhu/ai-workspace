@@ -842,19 +842,19 @@ function assertExamTarget(destAbs, suiteDir, libDir) {
 }
 
 // 先逐层检查，不让 realpath 把片内或库内的软链悄悄折叠。
-function checkExamPath(root, path, target = false) {
+function checkExamPath(root, path, kind = 'source') {
   const rel = relative(root, path);
   if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
     throw new VsError(3, 'EXAM_SOURCE_OUTSIDE', '来源须在片子目录内');
   }
-  if (!target && /^qc(?:[\\/]|$)/i.test(rel)) {
+  if (kind === 'source' && /^qc(?:[\\/]|$)/i.test(rel)) {
     throw new VsError(3, 'EXAM_SOURCE_FORBIDDEN', '不能从验片包取证');
   }
   let part = root;
   for (const name of ['', ...rel.split(sep)]) {
     part = join(part, name);
     if (lstatOrNull(part)?.isSymbolicLink()) {
-      throw new VsError(3, target ? 'EXAM_TARGET_SYMLINK' : 'EXAM_SOURCE_SYMLINK', '考题路径不能经过软链');
+      throw new VsError(3, kind === 'target' ? 'EXAM_TARGET_SYMLINK' : 'EXAM_SOURCE_SYMLINK', '考题路径不能经过软链');
     }
   }
   return rel.split(sep).join('/');
@@ -930,7 +930,7 @@ function storeExamItem(libDir, suite, item, bytes) {
   const paths = libPaths(libDir);
   const dest = join(libDir, item.file);
   const suiteDir = join(paths.examAssets, suite);
-  for (const path of [paths.manifest, paths.trust, dest]) checkExamPath(libDir, path, true);
+  for (const path of [paths.manifest, paths.trust, dest]) checkExamPath(libDir, path, 'target');
   assertExamTarget(dest, suiteDir, libDir);
   const data = join(libDir, 'data');
   mkdirSync(data, { recursive: true });
@@ -958,7 +958,7 @@ function storeExamItem(libDir, suite, item, bytes) {
       writeJson(nextTrust, trust);
     }
     mkdirSync(suiteDir, { recursive: true });
-    checkExamPath(libDir, dest, true);
+    checkExamPath(libDir, dest, 'target');
     assertExamTarget(dest, suiteDir, libDir);
     writeExclusive(dest, bytes);
     // 先撤销旧成绩，最后发布清单。中断时不能让旧成绩覆盖新题。
@@ -1021,11 +1021,15 @@ export function addExamItem({ suite: raw, filmDir, file, id, hasDefect, basis, c
     }
     source.approval = gate.approval_file;
     source.approval_sha256 = sha256File(resolve(dir, gate.approval_file));
-  } else if (/[\\/]|^\.|\.\w+$/.test(basis) || lstatOrNull(join(dir, basis))) {
+  } else {
+    // 裁定编号也可能含斜杠或版本号。已有文件或明确的文件路径才按文件取证。
     const path = resolve(dir, basis);
-    checkExamPath(dir, path);
-    if (!lstatOrNull(path)?.isFile()) throw new VsError(2, 'INVALID_BASIS', '依据须为可读片内文件');
-    source.basis_sha256 = sha256File(path);
+    checkExamPath(dir, path, 'basis');
+    const stat = lstatOrNull(path);
+    if (stat || isAbsolute(basis) || /^\.{1,2}[\\/]|\.(?:md|txt|jsonl?|ya?ml|csv|pdf|html?)$/i.test(basis)) {
+      if (!stat?.isFile()) throw new VsError(2, 'INVALID_BASIS', '依据须为可读片内文件');
+      source.basis_sha256 = sha256File(path);
+    }
   }
   const ext = image.crop ? '.png' : safeExt(abs, '.png');
   const item = {

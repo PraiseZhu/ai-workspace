@@ -142,3 +142,26 @@ test('片内来源与资料库写入边界，拒收不改变目录', t => {
   add({}, 3, 'EXAM_TARGET_SYMLINK');
   assert.match(suite, /^likeness-[\w-]+$/);
 });
+
+test('负例依据区分裁定编号、文字和片内报告，验片图片仍拒收', t => {
+  const { add, sign, dir, lib } = fixture(t);
+  sign();
+  const drift = { 'has-defect': 'true', file: sample };
+  const rulings = ['PraiseZhu/ai-workspace#960', '2026/12/30', 'S01/v2', 'ruling-v1.2', '脸型/画风偏离'];
+  for (const [i, basis] of rulings.entries()) {
+    add({ ...drift, id: 'case-' + i, crop: '0,0,8,' + (i + 1), basis });
+  }
+  mkdirSync(join(dir, 'qc'), { recursive: true });
+  const report = 'qc/report.json';
+  writeFileSync(join(dir, report), JSON.stringify({ decision: '角色走样' }));
+  add({ ...drift, id: 'report', basis: report });
+  const { items } = read(join(lib, 'data/exam-manifest.json')).suites[suite];
+  assert.deepEqual(items.slice(0, -1).map(i => i.source.basis), rulings);
+  assert.ok(items.slice(0, -1).every(i => !Object.hasOwn(i.source, 'basis_sha256')));
+  assert.equal(items.at(-1).source.basis_sha256, sha256File(join(dir, report)));
+  add({ ...drift, basis: '../outside.md' }, 3, 'EXAM_SOURCE_OUTSIDE');
+  add({ ...drift, basis: 'qc/missing.json' }, 2, 'INVALID_BASIS');
+  symlinkSync(join(dir, report), join(dir, 'qc/link.json'));
+  add({ ...drift, basis: 'qc/link.json' }, 3, 'EXAM_SOURCE_SYMLINK');
+  add({ ...drift, file: 'qc/pack.png', basis: report }, 3, 'EXAM_SOURCE_FORBIDDEN');
+});
