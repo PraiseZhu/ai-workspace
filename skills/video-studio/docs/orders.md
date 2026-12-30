@@ -2,6 +2,10 @@
 
 ## MJ 网页静态图
 
+网页局部编辑沿用套装中的同版本出图入口。套装含 `mj-web-9` 时，用 `standing check --channel mj-web-9-edit --assets "$ref" --tasks 1` 预检，下单时用 `order add --service mj-web --capability mj-web-9-edit --refs "$ref"`，其余参数见下例。每张原图仍须通过已签外传白名单检查。
+
+`mj-web-<版本>-edit` 中的版本指网页入口。订单的 `engine` 由 `config/mj-web-edit-engines.json` 按入口版本填写，调用方不能覆盖。根据 MJ 网页编辑器说明，V9 编辑使用 `8.2`，不授予 `mj-web-8.2` 出图权限。未登记的编辑版本退出 3，不写订单。
+
 `mj-web` 只登记静态图，支持 `gen`、`keyframe`、`polish`、`polish_sunburst`、`upscale` 和 `upscale_4k`。视频仍只走 Mivo。以下命令只检查和记账，不向平台发请求。
 
 片子必须有有效的按片授权、允许该通道的画风套装和与当前白名单一致的外传签批。纯文字单也要满足这些条件并通过范围和预算检查。参考图还须在设定卡中登记。`--refs` 和 `--input` 使用片内文件路径，不能传裸指纹、软链或真人照片。逐个核对要外传的素材，确认白名单中要求的关卡已签批。
