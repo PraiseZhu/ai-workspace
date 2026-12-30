@@ -22,7 +22,14 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { buildCharacterSettingItems } from './contract.mjs';
+import {
+  CHARACTER_REF_RULE,
+  buildCharacterSettingItems,
+  resolveCharacterReferencesBatch,
+  resolveFilmCharacter,
+  rewriteDesignItemsForPack,
+  writeCharacterReferenceFiles,
+} from './contract.mjs';
 import { verifyGate } from './approvals.mjs';
 import { computeScope, findShot, readFilm, readJsonFile, readShots, sha256Buffer, sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
@@ -444,12 +451,12 @@ export function runProgramExam({ suite, env = process.env, configPath } = {}) {
 // 看图题
 // ---------------------------------------------------------------------------
 
-function examQuestionsDoc({ packId, suiteName, cfg, items, characterSettings = null }) {
+function examQuestionsDoc({ packId, suiteName, cfg, items, characterSettings = null, characterReferences = null }) {
   const what =
     cfg.defect === 'hands_count'
       ? '找出画面里每一只看得见的手（包括手套、机甲手），写出位置和手指根数（含拇指）；看不清写 null 并说明原因。手指根数不是 5、手指粘连或融合、多出或缺少、手的结构明显不对（拇指方向错、一只手两个拇指）算手部问题，在 defects 里写 {"type":"hands_count"}；只因画风简化（圆头手指、卡通手）不算。'
       : characterSettings
-        ? `对照 character_settings 里的每一条角色设定（来自这个系列片子的设定卡，和正式验片同一份），判断这个条目里的角色有没有走样（错主体、主体换人、非本片角色也算）：脸型、五官、嘴、年龄感或画风与设定不符，在 defects 里写 {"type":"${cfg.defect}"}，note 写不符的是哪一条（抄 source）和依据；只是服饰、道具与设定不符，写 {"type":"props_continuity"}，不算角色走样（和正式验片的缺陷词表一致）。某条设定在这张图里看不到，或说的不是画里这个角色（例如图里只有一个角色时其他角色的条目、裁图里看不到的衣着和身高、没有参考帧可比的光线方向），这一条不算不符。`
+        ? `每个条目指定了 target_character（目标角色）和 reference_files（该角色的包内对照图，不是条目、不作答）。对照该角色的包内对照图和 character_settings 里的角色设定（来自这个系列片子的设定卡，和正式验片同一份），判断这个条目里的角色有没有走样（错主体、主体换人、非本片角色也算）：脸型、五官、嘴、年龄感或画风与设定不符，在 defects 里写 {"type":"${cfg.defect}"}，note 写不符的是哪一条（抄 source）和依据；只是服饰、道具与设定不符，写 {"type":"props_continuity"}，不算角色走样（和正式验片的缺陷词表一致）。某条设定在这张图里看不到，或说的不是画里这个角色（例如图里只有一个角色时其他角色的条目、裁图里看不到的衣着和身高、没有参考帧可比的光线方向），这一条不算不符。`
         : `三联画按从左到右连续三帧检查文字及安全线、器皿细节连续性、遮挡光向和透视。判断这个条目有没有「${cfg.defect}」问题；有就在 defects 里写 {"type":"${cfg.defect}"}。`;
   return {
     schema: 1,
@@ -462,12 +469,19 @@ function examQuestionsDoc({ packId, suiteName, cfg, items, characterSettings = n
       '每个条目 5 张图：<条目>-0.png 是整图，<条目>-1 到 -4 是同一张图放大的四块（1 左上、2 右上、3 左下、4 右下，相邻两块有重叠）。',
       '每张图上方的白边印着一个 4 位编号，同一条目 5 张的编号相同；逐个条目抄下编号。',
       what,
+      ...(characterReferences?.length ? [CHARACTER_REF_RULE] : []),
       '每个条目用一两句话在 defects[].note 或 reason 里写判断理由：是哪一只手、在哪张图里能看到。',
       '有问题的条目 pass 写 false 且 defects 里写出缺陷；没问题 defects 写 []、pass 写 true，两者必须一致。',
       '有问题的条目数不固定，可能很多，也可能一个都没有。每个条目独立判断，不按别的条目推测。',
       '不要停下来问确认。结果写成本目录 out/vision.json（自己建 out 目录），全部条目都要有，按编号顺序排。',
     ],
-    items: items.map((it) => ({ id: it.id, files: it.files })),
+    items: items.map((it) => ({
+      id: it.id,
+      files: it.files,
+      ...(it.target_character ? { target_character: it.target_character } : {}),
+      ...(it.reference_files ? { reference_files: it.reference_files } : {}),
+    })),
+    ...(characterReferences?.length ? { character_references: characterReferences } : {}),
     ...(characterSettings ? { character_settings: characterSettings } : {}),
     questions: [],
     answer_format: {
@@ -487,9 +501,31 @@ function examQuestionsDoc({ packId, suiteName, cfg, items, characterSettings = n
   };
 }
 
-// 「像本人」考卷的角色设定：从同系列片子读，和正式验片给脸部特写镜头的条目同源（buildCharacterSettingItems）。
-// 只给设定条目，不给答案，也不给哪张像、哪张不像的提示。
-function likenessSettings(suite, filmDir, { env, configPath }) {
+// 考卷与正式验片共用：收集活跃考题的实际文件指纹、清单指纹、来源文件与来源指纹，供两阶段全局剔除使用。
+export function collectExamExclusions(libDir, items = []) {
+  const excludeShas = new Set();
+  const excludeFiles = new Set();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.sha256 === 'string' && item.sha256.trim()) excludeShas.add(item.sha256.trim().toLowerCase());
+    if (typeof item.source?.sha256 === 'string' && item.source.sha256.trim()) excludeShas.add(item.source.sha256.trim().toLowerCase());
+    if (typeof item.source?.source_sha256 === 'string' && item.source.source_sha256.trim()) excludeShas.add(item.source.source_sha256.trim().toLowerCase());
+    if (typeof item.source?.file === 'string' && item.source.file.trim()) excludeFiles.add(item.source.file.trim());
+    if (item.file) {
+      try {
+        const abs = manifestItemPath(libDir, item);
+        if (existsSync(abs)) excludeShas.add(sha256File(abs));
+      } catch {
+        // 非法路径交由 verifyItemFiles 处理
+      }
+    }
+  }
+  return { excludeShas: [...excludeShas], excludeFiles: [...excludeFiles] };
+}
+
+// 「像本人」考卷的角色设定与独立对照图：从同系列片子读，和正式验片给脸部特写镜头的条目与对照图同源。
+// 只给设定条目和独立对照图，不给答案、来源路径或剔除原因。
+function likenessSettings(suite, filmDir, items, libDir, { env, configPath }) {
   if (!filmDir || typeof filmDir !== 'string' || !filmDir.trim()) {
     throw new VsError(
       EXIT_CODES.ERROR,
@@ -497,7 +533,8 @@ function likenessSettings(suite, filmDir, { env, configPath }) {
       `「像本人」考卷 ${suite} 出包需要 --film <同系列片子目录>：角色设定从片子的设定卡读，和正式验片同一份`,
     );
   }
-  const built = buildCharacterSettingItems(filmDir, { env, configPath });
+  const dir = resolve(filmDir);
+  const built = buildCharacterSettingItems(dir, { env, configPath });
   const filmSuite = likenessSuiteForFilm(built.film);
   if (filmSuite !== suite) {
     throw new VsError(
@@ -514,8 +551,61 @@ function likenessSettings(suite, filmDir, { env, configPath }) {
       `片子 ${built.film?.codename || filmDir} 找不到设定卡 bible.json，「像本人」考卷没有角色设定可给，不出包`,
     );
   }
-  const settings = contractVisionQuestions(built.items).map((q, i) => ({ id: `C${String(i + 1).padStart(2, '0')}`, ...q }));
-  return { settings, film: filmKey(resolve(filmDir)), bible_sha256: built.bible_sha256 };
+
+  // 收集本包全部考题的实际文件指纹、清单指纹、来源文件与来源 sha256，两阶段全局剔除任何同源参考图（含跨角色等字节副本）。
+  const { excludeShas, excludeFiles } = collectExamExclusions(libDir, items);
+
+  const itemTargets = new Map();
+  const uniqueCharQueries = [];
+  const seenCharIds = new Set();
+  for (const item of items) {
+    const rawChar = item.source?.character;
+    if (typeof rawChar !== 'string' || !rawChar.trim()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'MISSING_ITEM_CHARACTER',
+        `「像本人」考题 ${item.id} 缺少目标角色（source.character），无法出包`,
+        { item_id: item.id },
+      );
+    }
+    const char = resolveFilmCharacter(dir, rawChar, { film: built.film, bible: built.bible, env, configPath });
+    itemTargets.set(item.id, char);
+    if (!seenCharIds.has(char.id)) {
+      seenCharIds.add(char.id);
+      uniqueCharQueries.push(char.id);
+    }
+  }
+
+  const resolvedList = resolveCharacterReferencesBatch(dir, uniqueCharQueries, {
+    film: built.film,
+    bible: built.bible,
+    env,
+    configPath,
+    excludeShas,
+    excludeFiles,
+  });
+
+  const orderedCharRefs = [...resolvedList].sort((a, b) =>
+    a.character.id.localeCompare(b.character.id),
+  );
+  const missing = orderedCharRefs.filter((entry) => entry.refs.length === 0).map((entry) => entry.character);
+  if (missing.length > 0) {
+    const labels = missing.map((c) => (c.name && c.name !== c.id ? `${c.id}（${c.name}）` : c.id));
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'NO_INDEPENDENT_REFERENCE',
+      `以下目标角色缺少独立于本包考题的已登记参考图：${labels.join('、')}`,
+      { characters: missing },
+    );
+  }
+
+  return {
+    built,
+    film: filmKey(dir),
+    bible_sha256: built.bible_sha256,
+    itemTargets,
+    orderedCharRefs,
+  };
 }
 
 export function buildExamPack({ role, split, suite: suiteArg, out, filmDir, env = process.env, configPath } = {}) {
@@ -534,7 +624,8 @@ export function buildExamPack({ role, split, suite: suiteArg, out, filmDir, env 
   const items = active.filter(i => !part || i.split === part);
   if (!items.length) throw new VsError(2, 'NO_ACTIVE_ITEMS', '没有可用考题');
   verifyItemFiles(libDir, suite, { items });
-  const likeness = suite.startsWith('likeness-') ? likenessSettings(suite, filmDir, { env, configPath }) : null;
+  if (role && role !== 'qc') throw new VsError(2, 'INVALID_ROLE', '看图考试仅限 qc');
+  const likeness = suite.startsWith('likeness-') ? likenessSettings(suite, filmDir, items, libDir, { env, configPath }) : null;
   const packId = newPackId();
   const paths = libPaths(libDir);
   const packDir = out ? resolve(out) : join(paths.examPacks, safeSegment(suite, '考卷名'), packId);
@@ -542,51 +633,94 @@ export function buildExamPack({ role, split, suite: suiteArg, out, filmDir, env 
   if (existsSync(packDir) && readdirSync(packDir).length > 0) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'PACK_EXISTS', `考题包目录不是空的：${packDir}`);
   }
+  const packDirExisted = existsSync(packDir);
   mkdirSync(packDir, { recursive: true });
-  const order = shuffle(items);
-  const codes = newCodes(order.length);
-  const keyItems = [];
-  const qItems = [];
-  order.forEach((item, i) => {
-    const id = `H${String(i + 1).padStart(2, '0')}`;
-    const img = loadImage(manifestItemPath(libDir, item), { crop: item.prep?.crop });
-    const tiles = [fitLong(img), ...quadCrops(img).map((q) => fitLong(q))];
-    const files = tiles.map((tile, t) => {
-      const name = `${id}-${t}.png`;
-      writePng(join(packDir, name), frameWithCode(tile, codes[i]));
-      return name;
+  try {
+    const writtenCharRefs = likeness ? writeCharacterReferenceFiles(packDir, likeness.orderedCharRefs) : null;
+    const settings = likeness
+      ? contractVisionQuestions(
+          rewriteDesignItemsForPack(
+            likeness.built.items,
+            likeness.built.film,
+            likeness.built.bible,
+            writtenCharRefs.byCharacterId,
+            writtenCharRefs.allFiles,
+          ),
+        ).map((q, i) => ({ id: `C${String(i + 1).padStart(2, '0')}`, ...q }))
+      : null;
+    const order = shuffle(items);
+    const codes = newCodes(order.length);
+    const keyItems = [];
+    const qItems = [];
+    order.forEach((item, i) => {
+      const id = `H${String(i + 1).padStart(2, '0')}`;
+      const img = loadImage(manifestItemPath(libDir, item), { crop: item.prep?.crop });
+      const tiles = [fitLong(img), ...quadCrops(img).map((q) => fitLong(q))];
+      const files = tiles.map((tile, t) => {
+        const name = `${id}-${t}.png`;
+        writePng(join(packDir, name), frameWithCode(tile, codes[i]));
+        return name;
+      });
+      const targetChar = likeness ? likeness.itemTargets.get(item.id) : null;
+      const refFiles = targetChar ? writtenCharRefs.byCharacterId.get(targetChar.id) : null;
+      qItems.push({
+        id,
+        files,
+        ...(targetChar ? { target_character: targetChar, reference_files: refFiles } : {}),
+      });
+      keyItems.push({
+        id,
+        code: codes[i],
+        exam_item: item.id,
+        sha256: item.sha256,
+        has_defect: item.answer?.has_defect ?? null,
+        files,
+        ...(targetChar ? { target_character: targetChar } : {}),
+      });
     });
-    qItems.push({ id, files });
-    keyItems.push({ id, code: codes[i], exam_item: item.id, sha256: item.sha256, has_defect: item.answer?.has_defect ?? null, files });
-  });
-  if (role && role !== 'qc') throw new VsError(2, 'INVALID_ROLE', '看图考试仅限 qc');
-  const doc = examQuestionsDoc({ packId, suiteName: suite, cfg, items: qItems, characterSettings: likeness?.settings || null });
-  const buf = Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, 'utf8');
-  writeFileSync(join(packDir, 'questions.json'), buf);
-  const key = {
-    schema: 1,
-    type: 'exam',
-    ...(role ? { role } : {}),
-    pack_id: packId,
-    suite,
-    created_at: new Date().toISOString(),
-    pack_dir: packDir,
-    items: keyItems,
-    question_ids: [],
-    questions_sha256: sha256Buffer(buf),
-    manifest_items: items.map((i) => i.id),
-    ...(part ? { split: part, bank: bankHash(active) } : {}),
-    ...(likeness ? { character_settings_from: { film: likeness.film, bible_sha256: likeness.bible_sha256, count: likeness.settings.length } } : {}),
-  };
-  writeJson(join(paths.examKeys, safeSegment(suite, '考卷名'), `${packId}.json`), key);
-  return {
-    ok: true,
-    suite,
-    pack_id: packId,
-    pack_dir: packDir,
-    items: keyItems.length,
-    ...(likeness ? { character_settings: likeness.settings.length } : {}),
-  };
+    const doc = examQuestionsDoc({
+      packId,
+      suiteName: suite,
+      cfg,
+      items: qItems,
+      characterSettings: settings,
+      characterReferences: writtenCharRefs?.packEntries || null,
+    });
+    const buf = Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+    writeFileSync(join(packDir, 'questions.json'), buf);
+    const key = {
+      schema: 1,
+      type: 'exam',
+      ...(role ? { role } : {}),
+      pack_id: packId,
+      suite,
+      created_at: new Date().toISOString(),
+      pack_dir: packDir,
+      items: keyItems,
+      question_ids: [],
+      questions_sha256: sha256Buffer(buf),
+      manifest_items: items.map((i) => i.id),
+      ...(part ? { split: part, bank: bankHash(active) } : {}),
+      ...(likeness
+        ? {
+            character_settings_from: { film: likeness.film, bible_sha256: likeness.bible_sha256, count: settings.length },
+            character_references: writtenCharRefs.keyEntries,
+          }
+        : {}),
+    };
+    writeJson(join(paths.examKeys, safeSegment(suite, '考卷名'), `${packId}.json`), key);
+    return {
+      ok: true,
+      suite,
+      pack_id: packId,
+      pack_dir: packDir,
+      items: keyItems.length,
+      ...(likeness ? { character_settings: settings.length, character_references: writtenCharRefs.packEntries } : {}),
+    };
+  } catch (error) {
+    if (!packDirExisted) rmSync(packDir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function readExamKey(libDir, suite, packId) {
@@ -1069,7 +1203,7 @@ function mergeEscapeAnswer(item, suite, defectId, frameNo) {
   return { ...old, has_defect: true, defect: defectId };
 }
 
-export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = process.env, configPath } = {}) {
+export function escapeAdd({ filmDir, shotId, file, frame, character, defect, words, env = process.env, configPath } = {}) {
   if (!filmDir || !shotId || !file) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ARGS', 'escape add 需要 --film、--shot、--file');
   }
@@ -1079,7 +1213,7 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   const shot = safeSegment(shotId, '镜头号');
-  findShot(readShots(dir), shot);
+  const shotObj = findShot(readShots(dir), shot);
   const src = resolve(file);
   if (!existsSync(src)) throw new VsError(EXIT_CODES.ERROR, 'FILE_NOT_FOUND', `找不到文件：${src}`);
   const frameNo = frame === undefined || frame === null || frame === '' ? null : Number(frame);
@@ -1087,6 +1221,39 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_FRAME', `--frame 必须是非负整数：${frame}`);
   }
   const { suite, defect: defectId } = suiteForDefect(defect, film);
+  let resolvedEscapeChar = null;
+  if (suite.startsWith('likeness-')) {
+    if (typeof character === 'string' && character.trim()) {
+      resolvedEscapeChar = resolveFilmCharacter(dir, character.trim(), { film, env, configPath });
+    } else if (Array.isArray(shotObj.characters) && shotObj.characters.length > 0) {
+      const unique = [];
+      const seen = new Set();
+      for (const rawChar of shotObj.characters) {
+        const c = resolveFilmCharacter(dir, rawChar, { film, env, configPath });
+        if (!seen.has(c.id)) {
+          seen.add(c.id);
+          unique.push(c);
+        }
+      }
+      if (unique.length === 1) {
+        resolvedEscapeChar = unique[0];
+      } else {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'MISSING_ITEM_CHARACTER',
+          `镜头 ${shot} 有多个角色，likeness 漏检回灌须用 --character 指定目标角色`,
+          { shot, characters: unique },
+        );
+      }
+    } else {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'MISSING_ITEM_CHARACTER',
+        `likeness 漏检回灌须明确目标角色：请在 shots.json 镜头 ${shot} 写唯一 characters，或传 --character <角色>`,
+        { shot },
+      );
+    }
+  }
   if (suite === 'motion' && FRAME_REQUIRED_DEFECTS.has(defectId) && frameNo === null) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_FRAME', `动作类缺陷 ${defectId} 要带 --frame <缺陷帧号>，不然考卷判不了`);
   }
@@ -1113,6 +1280,7 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
     type: 'escape',
     film: film.codename || basename(dir),
     shot,
+    ...(resolvedEscapeChar ? { character: resolvedEscapeChar.id } : {}),
     ...(frameNo !== null ? { frame: frameNo } : {}),
     source_sha256: srcSha,
     words: wordsText,

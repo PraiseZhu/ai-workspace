@@ -307,8 +307,36 @@ function hasStarted(progressLines) {
   });
 }
 
-// 原单被补单取代后晚到：列出每一张晚到的原单，以及它是否和补单结果撞了同一路径或同一指纹。
-// 撞了就是「原单覆盖补单结果」或「被当成同一张」，导演必须立即另存并恢复补单结果。
+const STRICT_ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+// 仅用于原单与直接补单的先后比较：拒绝缺时区、纯日期与不存在的日历日期（避免 Date.parse 把 2 月 30 日滚到 3 月 2 日而漏报晚到）。
+function parseStrictIsoTime(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = STRICT_ISO_TS_RE.exec(trimmed);
+  if (!match) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  const datePart = match[1];
+  const calendar = new Date(`${datePart}T00:00:00.000Z`);
+  if (!Number.isFinite(calendar.getTime()) || !calendar.toISOString().startsWith(datePart)) return null;
+  return ms;
+}
+
+function earliestDirectSupersedeTime(index, direct) {
+  if (!Array.isArray(direct) || direct.length === 0) return null;
+  let earliest = Infinity;
+  for (const id of direct) {
+    const ms = parseStrictIsoTime(index.orders.get(id)?.created_at);
+    if (ms === null) return null;
+    if (ms < earliest) earliest = ms;
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
+
+// 原单被补单取代且有收图记录：按原单收图时间与直接补单最早下单时间区分「收图后返修」和「晚到原单」，
+// 并检查它是否和补单链结果撞了同一路径或同一指纹。
+// 撞了就是「原单覆盖补单结果」或「被当成同一张」，不论先后导演都必须立即另存并恢复补单结果。
 export function classifyLateOriginals(index) {
   const out = [];
   for (const [origId, direct] of index.supersededBy) {
@@ -328,6 +356,11 @@ export function classifyLateOriginals(index) {
       if (f.path && supPaths.has(f.path)) clashes.push({ path: f.path, kind: 'same_path' });
       else if (f.sha256 && supShas.has(f.sha256)) clashes.push({ path: f.path || null, kind: 'same_sha256' });
     }
+    const origCollectedMs = parseStrictIsoTime(origCollect.collected_at);
+    const earliestSupersededMs = earliestDirectSupersedeTime(index, direct);
+    const classification = origCollectedMs !== null && earliestSupersededMs !== null && origCollectedMs < earliestSupersededMs
+      ? 'rework_after_collect'
+      : 'late';
     out.push({
       original: origId,
       superseded_by: direct[0],
@@ -336,6 +369,7 @@ export function classifyLateOriginals(index) {
       arrived_at: origCollect.collected_at ?? null,
       files: origFiles.map((f) => f?.path ?? null),
       clashes,
+      classification,
     });
   }
   out.sort((a, b) => (a.original < b.original ? -1 : a.original > b.original ? 1 : 0));
@@ -498,11 +532,13 @@ function evaluateOrders(ctx, index, push) {
     }
   }
 
-  // 原单晚到：撞路径或指纹时立即叫导演另存；没撞也提醒一次「另存、不当同一张」。
+  // 原单晚到：收图后返修且无撞车不提醒；撞路径或指纹时不论先后立即叫导演另存；真晚到（含时间缺失）没撞也提醒一次「另存、不当同一张」。
   const lateRule = ruleById('queue_timeout');
   for (const late of classifyLateOriginals(index)) {
-    const arrived = parseTime(late.arrived_at);
     const clash = late.clashes.length > 0;
+    if (late.classification === 'rework_after_collect' && !clash) continue;
+    const arrived = parseTime(late.arrived_at);
+    const { classification: _classification, ...lateDetail } = late;
     // 撞了：动作不是「只 1 次」，并带 20 分钟重敲间隔，导演不另存就一直提醒（升级照常走）。
     push(makeAction(ctx, { ...lateRule, deadline_sec: 0, once: !clash, repeat_sec: clash ? LATE_CLASH_REPEAT_SEC : undefined }, {
       subject: `${late.original}>late${clash ? '>clash' : ''}`,
@@ -511,7 +547,7 @@ function evaluateOrders(ctx, index, push) {
       reason: clash
         ? `原单 ${late.original} 晚到，和补单 ${late.superseded_by} 的结果撞了（${late.clashes.map((c) => `${c.kind}:${c.path}`).join('，')}）：立即另存原单，恢复补单结果`
         : `原单 ${late.original} 晚到：另存为原单结果，不覆盖补单 ${late.superseded_by}，也不当作它的同一张`,
-      details: { late_original: late, policy: 'store_separately' },
+      details: { late_original: lateDetail, policy: 'store_separately' },
     }));
   }
 }

@@ -5,6 +5,8 @@ import { cpSync, mkdirSync, readFileSync, rmdirSync, symlinkSync, writeFileSync 
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, writeSyntheticPng, makeSyntheticVideo } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
+import { checkEgress, sha256File } from '../scripts/lib/film.mjs';
 import { signGate } from './fixtures/accept/make-film.mjs';
 
 const DELIVERY = 'edit/delivery-v1.mp4';
@@ -207,7 +209,6 @@ test('#478 外传只认既定平台，真人照片还要唯一白名单', () => 
 });
 
 import { recordEgress } from '../scripts/lib/egress-log.mjs';
-import { checkEgress } from '../scripts/lib/film.mjs';
 
 test('#478 核心库拒绝新平台和照片软链，开拍退回仍可重画', () => {
   withTmp('vs-repaint-', tmp => {
@@ -370,5 +371,104 @@ test('SC2 自定义后期步骤收图后被审阅包收录，原文件仍可登�
     const check = run(['egress', 'check', '--asset', asset, '--service', 'mivo']);
     const imported = run(['import', '--shot', 'S06', '--file', asset, '--source', 'manual']);
     assert.deepEqual([check.status, imported.status], [0, 0], check.stdout + imported.stdout);
+  });
+});
+
+for (const migrated of [true, false]) test(
+  'SC4 开拍签批覆盖精确角色规则，不能转给新路径或镜头：' + (migrated ? '迁入片' : '新片'),
+  t => {
+    const tmp = createTempEnv('vs-cast-review-');
+    t.after(tmp.cleanup);
+    const fx = migrated ? buildLegacyV8Fixture(tmp.root) : setup(tmp.root, tmp.env);
+    const { filmDir, signing } = fx;
+    const file = path => join(filmDir, path);
+    const run = (...args) => signing.runVs([...args, '--film', filmDir, '--json'],
+      args[1] === 'sign' ? signing.envSign : signing.envVerify);
+    const ok = (...args) => {
+      const result = run(...args);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const original = 'review/film-roll/cast-v2/role.png';
+    const selected = 'characters/role-turnaround.png';
+    const renamed = 'characters/renamed.png';
+    const approved = 'characters/approved.png';
+    const shot = 'shots/P01/v2/first.png';
+    const film = JSON.parse(readFileSync(file('film.json')));
+    if (!migrated) {
+      film.status = 'draft';
+      film.video.approved_model = null;
+      writeFileSync(file('orders.jsonl'), '');
+    }
+    film.egress_allowlist.unshift(...[selected, shot, 'characters/**'].map(pattern => ({
+      pattern, services: ['mivo'],
+    })));
+    writeFileSync(file('film.json'), JSON.stringify(film, null, 2) + '\n');
+    if (migrated) {
+      const marker = file('legacy-migration.json');
+      const doc = JSON.parse(readFileSync(marker));
+      doc.film_sha256 = sha256File(file('film.json'));
+      writeFileSync(marker, JSON.stringify(doc, null, 2) + '\n');
+      ok('adopt', 'rebase', '--character-map', fx.characterMapPath, '--board', fx.boardDir, '--reason', '定稿');
+    }
+    writeSyntheticPng(file(original), 128, 128, 'selected-cast');
+    for (const path of [selected, renamed, shot]) cpSync(file(original), file(path));
+    // 逐文件签批用另一张同样被审阅包收录的图片，避免按内容查重干扰开拍例外。
+    cpSync(writeSyntheticPng(file('review/film-roll/cast-v2/other.png'), 128, 128, 'other-cast'), file(approved));
+    const send = path => ['egress', 'check', '--asset', path, '--service', 'mivo'];
+    const rejected = (...args) => {
+      const result = run(...args);
+      assert.equal(result.status, 3, result.stdout + result.stderr);
+      assert.equal(JSON.parse(result.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+    };
+    if (!migrated) rejected(...send(selected));
+    // 逐文件批准只覆盖清单中的目标，不授权字节相同的其他名字。
+    const request = ok('gate', 'request', '--gate', 'g0', '--file', migrated ? original : [original, approved].join(','),
+      '--video-model', 'minimax-h3');
+    ok('gate', 'sign', '--request', request.request_path, '--decision', 'pass', '--words', '同意开拍');
+    const { payload } = ok('gate', 'verify', '--gate', 'g0');
+    assert.ok(payload.production.film_sha256 || payload.opening_film_sha256);
+    assert.ok(!payload.files.some(f => f.path === selected));
+    assert.ok(!payload.files.some(f => f.path === renamed));
+    if (!migrated) assert.ok(payload.files.some(f => f.path === approved));
+    rejected(...send(shot));
+    rejected(...send(renamed));
+    rejected('import', '--file', selected, '--source', 'manual', '--shot', 'P01');
+    if (migrated) {
+      // 模拟开拍后的外传增补。重签覆盖原图和独立批准的目标，不能授权未签的别名。
+      writeFileSync(file('request.txt'), '单文件规则增补');
+      ok('egress', 'allowlist-add', '--pattern', renamed, '--services', 'mivo',
+        '--insert-before', 'characters/**', '--reason', '增补', '--request', 'request.txt');
+      signGate(signing, filmDir, 'egress', [original, approved]);
+      ok('gate', 'verify', '--gate', 'g0');
+      rejected(...send(renamed));
+    }
+    assert.equal(ok(...send(approved)).allowed, true);
+    assert.equal(ok(...send(selected)).allowed, true);
+  },
+);
+
+test('SC4 旧式开拍批准无片子指纹，通配白名单下仍认逐文件签批', () => {
+  withTmp('vs-cast-old-', tmp => {
+    const { filmDir, signing } = setup(tmp.root, tmp.env);
+    const asset = 'characters/role.png';
+    const original = 'review/pack/role.png';
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.egress_allowlist.push({ pattern: 'characters/**', services: ['mivo'] });
+    writeFileSync(path, JSON.stringify(film));
+    cpSync(writeSyntheticPng(join(filmDir, original), 128, 128, 'role'), join(filmDir, asset));
+    const run = args => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    signGate(signing, filmDir, 'g0', [original]);
+    const verified = run(['gate', 'verify', '--gate', 'g0']);
+    assert.equal(verified.status, 0, verified.stdout);
+    const { payload } = JSON.parse(verified.stdout);
+    assert.ok(!payload.opening_film_sha256 && !payload.production?.film_sha256);
+    const send = () => run(['egress', 'check', '--asset', asset, '--service', 'mivo']);
+    const denied = send();
+    assert.equal(denied.status, 3);
+    assert.equal(JSON.parse(denied.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+    signGate(signing, filmDir, 'g1', [asset]);
+    assert.equal(send().status, 0);
   });
 });
