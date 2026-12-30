@@ -555,6 +555,57 @@ test('回归：全套 lock 混传 purpose 不缩成单图、首次 add 绑定角
   }
   const retried = runCli(singleBadKindDir, 'start', { kit, kind: '角色', purpose: '验片对照·近景' })
   assert.equal(retried.phase, '收候选')
+
+  // 4. 迟绑定回归：先无 character 登记 A 底图后，后补冲突角色或不存在角色均零写入拒绝，且原 A 仍可确认定稿
+  const lateDir = join(base, 'late-char-bind')
+  runCli(lateDir, 'start', { kit, kind: '角色', purpose: '验片对照·迟绑定', film: filmDir })
+  const l1 = makePng('late-1.png', 75)
+  const l2 = makePng('late-2.png', 76)
+  const l3 = makePng('late-3.png', 77)
+  runCli(lateDir, 'add', {
+    path: l1.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: '先登记 victor 底图',
+    job: 'late-job-1',
+    recipeSha: recipeSha(75),
+    base: { path: 'refs/approved/victor-front.png', sha256: regRef.sha },
+  })
+  const conflictErr = runCli(lateDir, 'add', {
+    path: l2.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: '后补冲突角色 ally',
+    job: 'late-job-2',
+    recipeSha: recipeSha(76),
+    character: 'ally',
+    base: { path: 'refs/approved/other-front.png', sha256: altRef.sha },
+  }, 1)
+  assert.match(conflictErr, /角色编号与已登记编辑候选的角色不一致/)
+  const ghostErr = runCli(lateDir, 'add', {
+    path: l3.path,
+    model: 'midjourney',
+    version: '9',
+    channel: 'mj-web-9',
+    prompt: '普通通道带不存在角色',
+    job: 'late-job-3',
+    recipeSha: recipeSha(77),
+    character: 'ghost',
+  }, 1)
+  assert.match(ghostErr, /未找到指定角色/)
+  const stLate = runCli(lateDir, 'status')
+  assert.equal(stLate.candidates.length, 1)
+  assert.equal(stLate.character, undefined)
+  const lateDone = runCli(lateDir, 'confirm', {
+    approved: true,
+    sha: l1.sha,
+    reply: '确认原候选',
+    message: 'msg-late-ok',
+  })
+  assert.equal(lateDone.phase, '已定稿')
+  assert.equal(lateDone.images[0].sha, l1.sha)
 })
 
 

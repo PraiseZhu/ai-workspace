@@ -170,6 +170,7 @@ export function singleRefCandidate(state, input, bytes) {
   if (input.film !== undefined) {
     const nextFilm = resolve(requireText(input.film, '片子目录 film'))
     if (filmDir && nextFilm !== filmDir) throw Error('片子目录与分组不一致')
+    readFilmDoc(nextFilm)
     filmDir = nextFilm
   }
   let charId = state.character ?? null
@@ -177,6 +178,9 @@ export function singleRefCandidate(state, input, bytes) {
     const nextChar = requireText(input.character, '角色编号')
     if (charId && nextChar !== charId) throw Error('角色编号与分组不一致')
     if (!filmDir) throw Error('指定角色编号 character 时须同时提供片子目录 film')
+    assertFilmCharacter(filmDir, nextChar)
+    if (state.candidates.some(c => c.base && c.base.character !== nextChar))
+      throw Error('角色编号与已登记编辑候选的角色不一致')
     charId = nextChar
   }
 
