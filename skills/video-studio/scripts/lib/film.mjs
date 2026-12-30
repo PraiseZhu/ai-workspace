@@ -4796,11 +4796,16 @@ function exactPath(path) {
     !path.split('/').some(part => !part || part === '.' || part === '..');
 }
 
-export function hasExactMivoRule(film, path) {
+export function hasExactServiceRule(film, path, service) {
+  const svc = String(service ?? '').trim().toLowerCase();
   const rules = film?.egress_allowlist;
-  return exactPath(path) && Array.isArray(rules) && rules.some(rule =>
+  return Boolean(svc) && exactPath(path) && Array.isArray(rules) && rules.some(rule =>
     rule?.pattern === path && Array.isArray(rule.services) &&
-    rule.services.some(service => String(service).trim().toLowerCase() === 'mivo'));
+    rule.services.some(item => String(item).trim().toLowerCase() === svc));
+}
+
+export function hasExactMivoRule(film, path) {
+  return hasExactServiceRule(film, path, 'mivo');
 }
 
 function validAddition(rule) {
@@ -5118,8 +5123,6 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', err.message);
     }
   }
-  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath, pubPath });
-  hasProduction(filmDir, { env, configPath, pubPath, strict: true });
   // 路径上任一段是软链都不放行：软链能把白名单外的文件（含真人照片）伪装成交付文件。
   const symlinkHop = firstSymlinkComponent(filmDir, normAsset);
   if (symlinkHop) {
@@ -5133,7 +5136,13 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
 
   const exactMivoCharacter = svc === 'mivo' && /^characters\//i.test(normAsset) &&
     hasExactMivoRule(film, normAsset);
-  checkReviewCopy(filmDir, normAsset, { env, configPath, pubPath, exactMivoCharacter });
+  const exactEgressRule = hasExactServiceRule(film, normAsset, svc);
+  checkReviewCopy(filmDir, normAsset, {
+    env, configPath, pubPath, exactMivoCharacter, service: svc, exactEgressRule,
+  });
+
+  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath, pubPath });
+  hasProduction(filmDir, { env, configPath, pubPath, strict: true });
 
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
