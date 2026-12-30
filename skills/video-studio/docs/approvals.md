@@ -16,7 +16,7 @@ BUILD 用 `gate request --gate g0 --video-model <首选> --fallback-models <备�
 
 ## 开拍后补登角色参考图
 
-已有带 `production` 的开拍批准时，导演按角色 id 选择本角色的定稿图或已签分镜图，避开像本人考卷的考题来源。先试跑核对前后指纹，再去掉 `--dry-run` 执行。每次只追加一张，不会改名、替换或删除原图。
+已有带 `production` 的开拍批准时，导演按角色 id 选择本角色的定稿图或已签分镜图，避开像本人考卷的考题来源。现有图都是考题来源时，可用定角色单一用途分组出本人确认过的单图定稿，再按原入口补登。先试跑核对前后指纹，再去掉 `--dry-run` 执行。每次只追加一张，不会改名、替换或删除原图。
 
 ```sh
 node scripts/vs.mjs adopt character-refs --project "$FILM" --character E --ref cast/E/sheet.png --label 正面设定 --derived-from 定角色定稿 --reason 补齐特写对照图 --dry-run --json

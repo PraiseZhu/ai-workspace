@@ -1,8 +1,11 @@
-import { mkdirSync, renameSync, lstatSync, unlinkSync } from 'node:fs'
+import { mkdirSync, renameSync, lstatSync, unlinkSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { plan, missing, requireText } from './checklist.mjs'
-import { hash, save, read, png, modelCheck, verify, collect, webEvidence, legacyImage } from './trace.mjs'
+import {
+  hash, save, read, png, modelCheck, verify, collect, webEvidence, legacyImage,
+  assertFilmCharacter, effectiveSingleRefKit, singleRefModelCheck, singleRefCandidate, verifySingleRef,
+} from './trace.mjs'
 import { inherit, question } from './inherit.mjs'
 import { sheet } from './sheet.mjs'
 
@@ -29,7 +32,86 @@ function receipt(input) {
   return record
 }
 
+function startSingleRef(dir, input) {
+  const kit = styleKit(input.kit)
+  if (input.directions !== undefined || input.outfits !== undefined ||
+      input.details !== undefined || input.inherit !== undefined)
+    throw Error('单一用途分组不支持方向、服装、特写或沿用清单参数')
+  const labels = plan({ kind: input.kind, purpose: input.purpose ?? '' })
+  if (input.character !== undefined && input.film === undefined)
+    throw Error('指定角色编号 character 时须同时提供片子目录 film')
+  let filmDir = null
+  let character = null
+  if (input.film !== undefined) {
+    filmDir = resolve(requireText(input.film, '片子目录 film'))
+    effectiveSingleRefKit(kit, filmDir)
+    if (input.character !== undefined) {
+      const { entry } = assertFilmCharacter(filmDir, requireText(input.character, '角色编号'))
+      character = entry.id
+    }
+  }
+  mkdirSync(dir, { mode: 0o700 })
+  return {
+    mode: 'single-ref',
+    kind: input.kind,
+    purpose: labels[0],
+    kit,
+    ...(filmDir ? { film: filmDir } : {}),
+    ...(character ? { character } : {}),
+    labels,
+    candidates: [],
+    images: [],
+    phase: '收候选',
+  }
+}
+
+function addSingleRef(dir, state, input) {
+  if (state.phase !== '收候选') throw Error('当前步骤：' + state.phase)
+  const path = requireText(input.path, '图片路径')
+  const bytes = png(path)
+  const { candidate, filmDir, charId } = singleRefCandidate(state, input, bytes)
+  if (state.candidates.some(c => c.sha === candidate.sha)) throw Error('候选图重复')
+  const record = { ...candidate, file: randomUUID() + '.png', date: new Date().toISOString() }
+  save(join(dir, record.file), bytes)
+  if (filmDir && !state.film) state.film = filmDir
+  if (charId && !state.character) state.character = charId
+  state.candidates.push(record)
+}
+
+function confirmSingleRef(dir, state, input) {
+  if (state.phase !== '收候选') throw Error('当前步骤：' + state.phase)
+  if (!state.candidates.length) throw Error('尚无候选图可确认')
+  if (Array.isArray(input.sha) || input.shas !== undefined || input.picks !== undefined)
+    throw Error('单一用途确认一次只能锁定一张候选')
+  if (input.approved !== true) throw Error('需要本人明确确认')
+  const sha = requireText(input.sha, '选中候选指纹')
+  if (!/^[a-f0-9]{64}$/.test(sha)) throw Error('选中候选指纹须为单个 64 位小写 SHA-256')
+  const reply = requireText(input.reply, '本人确认原话')
+  const message = requireText(input.message, '本人确认消息号')
+  const selected = state.candidates.find(c => c.sha === sha)
+  if (!selected) throw Error('选中图指纹不在本组候选中')
+  const bytes = verifySingleRef(dir, state, selected)
+  const confirmation = { sha: selected.sha, reply, message }
+  state.confirmation = confirmation
+  state.acceptance = { ...confirmation }
+  state.lock = selected.sha
+  state.images = [selected]
+  state.phase = '已定稿'
+  state.final = 'final-' + randomUUID()
+  const staging = join(dir, '.' + state.final)
+  mkdirSync(staging, { mode: 0o700 })
+  try {
+    save(join(staging, selected.file), bytes)
+    save(join(staging, 'manifest.json'), JSON.stringify(state, null, 2))
+    renameSync(staging, join(dir, state.final))
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+}
+
 function start(dir, input) {
+  if (input.purpose !== undefined || input.mode === 'single-ref') return startSingleRef(dir, input)
   const kit = styleKit(input.kit)
   const inherited = inherit(input.film, input.inherit)
   const { kind, directions = [] } = input
@@ -119,6 +201,11 @@ function render(dir, state) {
 }
 
 function advance(dir, state, action, input) {
+  if (state.mode === 'single-ref') {
+    if (action === 'add') return addSingleRef(dir, state, input)
+    if (action === 'confirm') return confirmSingleRef(dir, state, input)
+    throw Error('当前步骤：' + state.phase)
+  }
   const { phase, images } = state
   // import 是独立的旧素材挑选流程，不把来源不全的素材当成新生成图。
   if (!state.candidates && ['add', 'lock'].includes(action) && !state.kit)
@@ -175,7 +262,7 @@ function advance(dir, state, action, input) {
     }
     collect(dir, { ...state, labels: state.labels.slice(0, 1) })
     if ('details' in input || 'outfits' in input)
-      state.labels = plan({ ...input, kind: state.kind })
+      state.labels = plan({ kind: state.kind, outfits: input.outfits, details: input.details })
     state.lock = images[0].sha
     state.phase = '补图'
   } else if (action === 'sheet' && phase === (state.candidates ? '待汇排' : '补图')) {
@@ -240,6 +327,15 @@ export function run(dir, action, input = {}, checkOnly = false) {
       const temp = join(dir, randomUUID())
       save(temp, id)
       renameSync(temp, head)
+    }
+    if (state.mode === 'single-ref') {
+      let checkKit = state.kit
+      if (state.film) {
+        try { checkKit = effectiveSingleRefKit(state.kit, state.film) } catch { checkKit = null }
+      }
+      const modelChecks = state.candidates.map(candidate => singleRefModelCheck(checkKit, candidate))
+      return { ...state, modelChecks, missing: state.phase === '已定稿' ? [] : [state.purpose],
+        wait: state.phase === '收候选' && state.candidates.length > 0 }
     }
     const modelChecks = Array.from(state.candidates ?? state.images,
       (image, index) => modelCheck(state.kit, image, index))

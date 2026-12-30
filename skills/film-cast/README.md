@@ -40,6 +40,28 @@
 
 每个快照以内容校验码命名，current 指向当前版本，previous 指向上一版。脚本核对提交的来路和用户确认对应的版本，操作者负责如实记录，不得代用户确认。只在可信私有目录使用。
 
+### 单一用途分组（单张对照定稿）
+
+开拍后需要按套装补一张单一用途的独立定稿（例如验片对照近景）时，使用单一用途分组，不必补齐正面全身、侧、背、表情和服装全套，也不会把新出图混进 `import` 旧素材流程。
+
+1. `start` 传 `kit`、`kind` 和单一用途标签 `purpose`（非空，且不能与全套固定标签及 `服装·` / `特写·` 前缀重名；不可同时传 `directions`、`outfits`、`details`、`inherit`）。若候选来自编辑通道，可同时指定片子目录 `film` 与角色编号 `character`（也可在首次登记编辑候选时提供）。
+   ```json
+   {"kit":{"id":"sample","channels":["mivo-9","mj-web-9"],"model":"midjourney","version":"9"},"kind":"角色","purpose":"验片对照·睁眼近景","film":"/path/to/film","character":"E"}
+   ```
+2. `add` 逐张登记同一用途的多张候选 PNG，必填实际 `model`、`version`、`channel`、`prompt`、网页受理号 `job` 与 64 位小写配方指纹 `recipeSha`；不接受 `override` 绕过套装通道或版本。
+   - 普通出图通道（`mivo-9` / `mj-web-9`）：须在 `kit.channels` 中，且 `model`、`version` 与套装一致。
+     ```json
+     {"path":"cand-1.png","model":"midjourney","version":"9","channel":"mj-web-9","prompt":"睁眼近景对照","job":"mj-job-001","recipeSha":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+     ```
+   - 套装编辑通道（套装含 `mj-web-9` 时支持 `mj-web-9-edit`，回执实际版本 `version` 按 `mj-web-edit-engines.json` 为 `"8.2"`；套装含 `mivo-edit` 时支持 `mivo-edit`，`model` 为 `"seedream"`、`version` 为 `"5.5"`）：必须另传 `base`（`{"path":"<film.json 已登记相对路径>","sha256":"<64位小写SHA-256>"}`），脚本核对底图在 `film.json` 已登记的角色参考图中且路径、摘要与片内文件一致，并把 `base` 与 `actualVersion` 记入候选与定稿 manifest。
+     ```json
+     {"path":"edit-1.png","model":"midjourney","version":"8.2","channel":"mj-web-9-edit","prompt":"局部调整视线角度","job":"mj-edit-001","recipeSha":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","base":{"path":"cast/E/front.png","sha256":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}}
+     ```
+3. 本人看图选中一张后执行 `confirm`，一次确认即锁定并生成仅含选中那张 PNG 与 `manifest.json` 的 `final` 目录（`manifest.json` 记录套装、全部候选记录、底图来源与实际版本、选中指纹、原话和消息号）。禁止跳过本人确认，也不允许一条确认锁多张。
+   ```json
+   {"approved":true,"sha":"选中候选的 64 位 SHA-256","reply":"就选第二张，睁眼角度对得上","message":"msg-001"}
+   ```
+
 在仓库根运行 `node --test skills/film-cast/tests/*.test.mjs`。
 
 ## 登记旧设定图

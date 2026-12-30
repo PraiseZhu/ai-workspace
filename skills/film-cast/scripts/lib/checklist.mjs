@@ -10,15 +10,28 @@ function list(values, label, min = 0) {
   return names.map(name => label + '·' + name)
 }
 
-export function plan({kind, outfits, details}) {
+const FULL_LABELS = {
+  角色: ['正面全身', '侧面', '背面', '表情·正面', '表情·斜侧'],
+  道具: ['主视图', '侧面', '背面', '结构'],
+  场景: ['全景', '反打', '侧视', '空间关系'],
+}
+const ALL_FIXED_LABELS = new Set(Object.values(FULL_LABELS).flat())
+
+export function plan({kind, outfits, details, purpose}) {
+  if (typeof kind !== 'string' || !Object.hasOwn(FULL_LABELS, kind))
+    throw Error('类型应为角色、道具或场景')
+  if (purpose !== undefined) {
+    const label = requireText(purpose, '用途标签')
+    if (ALL_FIXED_LABELS.has(label) || /^(?:服装|特写)·/.test(label))
+      throw Error('用途标签不能与全套标签重名：' + label)
+    return [label]
+  }
   const closeups = list(details, '特写')
   switch (kind) {
     case '角色':
-      return ['正面全身', '侧面', '背面', '表情·正面', '表情·斜侧',
-        ...list(outfits, '服装', 1), ...closeups]
-    case '道具': return ['主视图', '侧面', '背面', '结构', ...closeups]
-    case '场景': return ['全景', '反打', '侧视', '空间关系', ...closeups]
-    default: throw Error('类型应为角色、道具或场景')
+      return [...FULL_LABELS.角色, ...list(outfits, '服装', 1), ...closeups]
+    case '道具': return [...FULL_LABELS.道具, ...closeups]
+    case '场景': return [...FULL_LABELS.场景, ...closeups]
   }
 }
 
