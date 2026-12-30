@@ -4766,6 +4766,13 @@ function exactPath(path) {
     !path.split('/').some(part => !part || part === '.' || part === '..');
 }
 
+export function hasExactMivoRule(film, path) {
+  const rules = film?.egress_allowlist;
+  return exactPath(path) && Array.isArray(rules) && rules.some(rule =>
+    rule?.pattern === path && Array.isArray(rule.services) &&
+    rule.services.some(service => String(service).trim().toLowerCase() === 'mivo'));
+}
+
 function validAddition(rule) {
   const { pattern, services, requires_gate: gate } = rule ?? {};
   return isPlainObject(rule) && Object.keys(rule).every(k => ['pattern', 'services', 'requires_gate'].includes(k)) &&
@@ -4982,7 +4989,9 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     );
   }
 
-  checkReviewCopy(filmDir, normAsset, { env, configPath, pubPath });
+  const exactMivoCharacter = svc === 'mivo' && /^characters\//i.test(normAsset) &&
+    hasExactMivoRule(film, normAsset);
+  checkReviewCopy(filmDir, normAsset, { env, configPath, pubPath, exactMivoCharacter });
 
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
