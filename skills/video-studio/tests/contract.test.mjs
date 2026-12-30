@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
 import { buildCharacterSettingItems, buildShotContract } from '../scripts/lib/contract.mjs';
-import { setupVisionEnv, readJson } from './fixtures/vision/make-vision.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { writePng } from '../scripts/lib/qc-vision.mjs';
+import { setupVisionEnv, readJson, syntheticScene } from './fixtures/vision/make-vision.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { runStep, snapshot } from './fixtures/legacy-v8/harness.mjs';
 
@@ -163,12 +165,19 @@ test('外形描述按角色合并，考卷与脸部特写验片逐条保留同�
   t.after(e.cleanup);
   const film = join(e.filmDir, 'film.json');
   const bible = join(e.filmDir, 'bible.json');
-  const ref = { file: 'refs/hero.png', sha256: 'a'.repeat(64) };
+  const shots = join(e.filmDir, 'shots.json');
+  const heroRefAbs = join(e.filmDir, 'refs/hero.png');
+  mkdirSync(join(e.filmDir, 'refs'), { recursive: true });
+  writePng(heroRefAbs, syntheticScene(19));
+  const ref = { file: 'refs/hero.png', sha256: sha256File(heroRefAbs) };
   const hero = { id: 'hero', name: '主角', design: '方下巴' };
   writeFileSync(bible, JSON.stringify({ ...readJson(bible), characters: [hero, { id: 'b', name: '乙', design: '尖耳' }] }));
   writeFileSync(film, JSON.stringify({ ...readJson(film), characters: [
     { ...hero, refs: [ref, { file: 'unsigned.png' }] }, { id: 'c', name: '丙', design: '圆脸' },
   ] }));
+  const shotsDoc = readJson(shots);
+  shotsDoc.shots[0].characters = ['hero'];
+  writeFileSync(shots, JSON.stringify(shotsDoc));
   const designs = buildCharacterSettingItems(e.filmDir).items.filter(i => i.id.endsWith('.design'));
   assert.equal(designs.length, 3);
   for (const [i, expected] of [/主角.*方下巴/, /乙.*尖耳/, /丙.*圆脸/].entries()) {
@@ -176,10 +185,16 @@ test('外形描述按角色合并，考卷与脸部特写验片逐条保留同�
     assert.equal(designs[i].detector, 'vision');
     assert.match(designs[i].text, expected);
   }
+  assert.ok(designs[0].text.includes(ref.file) && designs[0].text.includes(ref.sha256));
+  assert.doesNotMatch(designs[0].text, /unsigned/);
   const manifest = join(e.libDir, 'data/exam-manifest.json');
   const bank = readJson(manifest);
   const suite = 'likeness-synth-series';
-  bank.suites[suite] = { ...bank.suites.hands, defect: 'character_drift' };
+  bank.suites[suite] = {
+    ...bank.suites.hands,
+    defect: 'character_drift',
+    items: bank.suites.hands.items.map(it => ({ ...it, source: { ...it.source, character: 'hero' } })),
+  };
   writeFileSync(manifest, JSON.stringify(bank));
   function pack(cmd, args) {
     const r = runVs([cmd, 'pack', '--film', e.filmDir, ...args, '--json'], e.env);
@@ -189,7 +204,7 @@ test('外形描述按角色合并，考卷与脸部特写验片逐条保留同�
   const exam = pack('exam', ['--suite', suite]).character_settings;
   const qc = pack('qc', ['--shot', 'S06', '--attempt', '1', '--kind', 'keyframe']).questions;
   const question = exam.find(q => q.source === designs[0].id).question;
-  assert.ok(question.includes(ref.file) && question.includes(ref.sha256));
+  assert.ok(question.includes('ref-hero-01.png'));
   assert.doesNotMatch(question, /unsigned/);
   const fields = ({ source, kind, question }) => ({ source, kind, question });
   assert.deepEqual(exam.map(fields), qc.filter(q => exam.some(i => i.source === q.source)).map(fields));

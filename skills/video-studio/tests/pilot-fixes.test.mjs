@@ -45,25 +45,33 @@ function addLikenessSuite(e, suite = 'likeness-synth-series') {
   ].forEach(([id, bg, bad]) => {
     const p = join(dir, `${id}.png`);
     writePng(p, syntheticHand(5, { bg }));
-    m.suites[suite].items.push({ id, file: `assets/exam/${suite}/${id}.png`, sha256: sha256File(p), answer: { has_defect: bad }, source: { type: 'synthetic' } });
+    m.suites[suite].items.push({ id, file: `assets/exam/${suite}/${id}.png`, sha256: sha256File(p), answer: { has_defect: bad }, source: { type: 'synthetic', character: 'char_a' } });
   });
   writeJsonFile(join(e.libDir, 'data', 'exam-manifest.json'), m);
 }
 
 // 设定卡里加角色条目（脸型、画风、铁律），正式验片和考卷都要读到它们
 function enrichBible(e) {
+  const refAbs = join(e.filmDir, 'refs', 'char-a-ref.png');
+  writePng(refAbs, syntheticHand(5, { bg: [12, 34, 56] }));
   const p = join(e.filmDir, 'bible.json');
   const bible = readJson(p);
   bible.characters = [
     {
       id: 'char_a',
+      name: '甲',
       traits: ['方下巴、红围巾'],
       iron_rules: ['左眉上有一道短疤'],
       never: ['戴眼镜'],
+      refs: [{ file: 'refs/char-a-ref.png', sha256: sha256File(refAbs) }],
     },
-    { id: 'char_b', traits: ['尖耳朵、蓝眼睛'] },
+    { id: 'char_b', name: '乙', traits: ['尖耳朵、蓝眼睛'] },
   ];
   writeJsonFile(p, bible);
+  const shotsPath = join(e.filmDir, 'shots.json');
+  const shots = readJson(shotsPath);
+  shots.shots[0].characters = ['char_a'];
+  writeJsonFile(shotsPath, shots);
 }
 
 function collectKeys(value, out = new Set()) {

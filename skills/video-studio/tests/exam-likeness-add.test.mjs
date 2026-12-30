@@ -57,6 +57,12 @@ function fixture(t) {
 
 test('迁入片签批后建卷、盲包、双路判卷与重考', t => {
   const { dir, lib, cli, add, sign, root } = fixture(t);
+  const biblePath = join(dir, 'bible.json');
+  const bible = read(biblePath);
+  const indRefFile = 'refs/approved/ref-02.png';
+  const ch01 = bible.characters.find(c => c.id === 'CH01');
+  ch01.refs = [...(ch01.refs || []), { file: indRefFile, sha256: sha256File(join(dir, indRefFile)) }];
+  writeFileSync(biblePath, JSON.stringify(bible));
   sign();
   const manifest = join(lib, 'data/exam-manifest.json');
   const other = { hands: { items: [] }, 'likeness-other': { items: [] } };
@@ -72,10 +78,10 @@ test('迁入片签批后建卷、盲包、双路判卷与重考', t => {
   assert.deepEqual(a.source.crop, [1, 2, 8, 9]);
   assert.equal(a.source.approval_sha256, sha256File(join(dir, a.source.approval)));
   const ref = read(join(dir, 'film.json')).characters.find(c => c.refs).refs[0];
-  const b = add({ file: ref.file, id: 'ref' });
+  const b = add({ file: ref.file, id: 'ref', character: 'CH01' });
   assert.equal(b.sha256, ref.sha256);
   writeFileSync(join(dir, 'decision.md'), '脸型走样');
-  const c = add({ file: sample, id: 'drift', 'has-defect': 'true', basis: 'decision.md' });
+  const c = add({ file: sample, id: 'drift', 'has-defect': 'true', basis: 'decision.md', character: 'CH01' });
   assert.equal(c.source.basis_sha256, sha256File(join(dir, 'decision.md')));
   const { [suite]: bank, ...rest } = read(manifest).suites;
   assert.deepEqual(rest, other);
