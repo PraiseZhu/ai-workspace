@@ -176,6 +176,7 @@ export function singleRefCandidate(state, input, bytes) {
   if (input.character !== undefined) {
     const nextChar = requireText(input.character, '角色编号')
     if (charId && nextChar !== charId) throw Error('角色编号与分组不一致')
+    if (!filmDir) throw Error('指定角色编号 character 时须同时提供片子目录 film')
     charId = nextChar
   }
 
@@ -199,7 +200,7 @@ export function singleRefCandidate(state, input, bytes) {
     recipeSha,
     ...(base ? { base } : {}),
   }
-  return { candidate, filmDir }
+  return { candidate, filmDir, charId }
 }
 
 export function verifySingleRef(dir, state, candidate) {

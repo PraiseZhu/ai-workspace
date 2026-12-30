@@ -76,6 +76,7 @@ function makeFilmFixture(base, makePng) {
         refs: [
           { file: 'refs/approved/victor-front.png', sha256: regRef.sha, label: '正面定稿' },
           { file: 'refs/approved/missing-on-disk.png', sha256: missingRefSha, label: '缺失图' },
+          { file: 'refs/approved/link.png', sha256: regRef.sha, label: '已登记软链' },
         ],
       },
       {
@@ -331,10 +332,9 @@ test('SC5 编辑通道夹具：已登记角色参考图作底图可登记并写�
     { ...validEdit(e1, 1), base: { path: 'refs/approved/unregistered.png', sha256: unregRef.sha } },
     // 底图登记在别的角色下（本组限定 character=victor）
     { ...validEdit(e1, 1), base: { path: 'refs/approved/other-front.png', sha256: altRef.sha } },
-    // 真人照片目录与路径穿越、软链
+    // 真人照片目录与路径穿越
     { ...validEdit(e1, 1), base: { path: 'refs/photos/real-photo.png', sha256: photoRef.sha } },
     { ...validEdit(e1, 1), base: { path: '../film/refs/approved/victor-front.png', sha256: regRef.sha } },
-    { ...validEdit(e1, 1), base: { path: 'refs/approved/link.png', sha256: regRef.sha } },
     // 缺实际版本或实际版本与编辑引擎不符
     { ...validEdit(e1, 1), version: undefined },
     { ...validEdit(e1, 1), version: ' ' },
@@ -348,6 +348,15 @@ test('SC5 编辑通道夹具：已登记角色参考图作底图可登记并写�
     assert.equal(runCli(dir, 'status').candidates.length, 0)
     assert.equal(readdirSync(dir).filter(f => f.endsWith('.png')).length, 0)
   }
+
+  // 已登记在 film.json 中的软链必须走到文件类型检查并被拒绝（不能靠未登记提前返回）
+  const linkErr = runCli(dir, 'add', {
+    ...validEdit(e1, 1),
+    base: { path: 'refs/approved/link.png', sha256: regRef.sha },
+  }, 1)
+  assert.match(linkErr, /底图文件缺失或无效/)
+  assert.equal(runCli(dir, 'status').candidates.length, 0)
+  assert.equal(readdirSync(dir).filter(f => f.endsWith('.png')).length, 0)
 
   // 套装不含 mj-web-9 时拒绝 mj-web-9-edit
   const mivoOnlyDir = join(base, 'group-sc5-mivo-only')
@@ -449,4 +458,103 @@ test('SC5 补充：mivo-edit 通道与 approved_refs 底图（按 add 传入 fil
     character: 'ally',
   })
 })
+
+test('回归：全套 lock 混传 purpose 不缩成单图、首次 add 绑定角色持久化、非法类型不残留坏目录', t => {
+  const { base, makePng, runCli } = setup(t)
+  const { filmDir, regRef, altRef } = makeFilmFixture(base, makePng)
+
+  // 1. 全套 lock 混传 purpose 仍保持完整全套标签，不能缩成单图通过 sheet
+  const fullDir = join(base, 'full-lock-purpose')
+  const front = makePng('full-front.png', 71)
+  runCli(fullDir, 'start', {
+    kit,
+    kind: '角色',
+    directions: ['纸', '布', '木'].map(name => ({ name, ref: name + '.png' })),
+    outfits: ['常服'],
+    details: [],
+  })
+  runCli(fullDir, 'choose', { picks: ['A'], reply: '选 A' })
+  const added = runCli(fullDir, 'add', {
+    index: 0,
+    path: front.path,
+    model: 'midjourney',
+    version: '9',
+    channel: 'mivo-9',
+    prompt: '正面全身',
+    checks: { 脸: true, 发型: true, 服装: true, 配饰: true, 左右方向: true, 体型: true, 画风: true },
+  })
+  const locked = runCli(fullDir, 'lock', {
+    approved: true,
+    sha: added.images[0].sha,
+    reply: '锁定正面',
+    outfits: ['常服'],
+    details: [],
+    purpose: '验片对照·近景',
+  })
+  assert.deepEqual(locked.labels, ['正面全身', '侧面', '背面', '表情·正面', '表情·斜侧', '服装·常服'])
+  assert.equal(locked.missing.length, 5)
+  runCli(fullDir, 'sheet', undefined, 1)
+
+  // 2. 首次 add 显式传 character 后，组状态持久化 character，后续省略 character 不可混入别的角色底图
+  const bindDir = join(base, 'first-add-bind-char')
+  runCli(bindDir, 'start', { kit, kind: '角色', purpose: '验片对照·角色绑定' })
+  const b1 = makePng('bind-1.png', 72)
+  const b2 = makePng('bind-2.png', 73)
+  const first = runCli(bindDir, 'add', {
+    path: b1.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: '局改 1',
+    job: 'bind-job-1',
+    recipeSha: recipeSha(72),
+    film: filmDir,
+    character: 'victor',
+    base: { path: 'refs/approved/victor-front.png', sha256: regRef.sha },
+  })
+  assert.equal(first.character, 'victor')
+  const crossErr = runCli(bindDir, 'add', {
+    path: b2.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: '混入别的角色',
+    job: 'bind-job-2',
+    recipeSha: recipeSha(73),
+    base: { path: 'refs/approved/other-front.png', sha256: altRef.sha },
+  }, 1)
+  assert.match(crossErr, /不是 film\.json 已登记的角色参考图/)
+  const switchErr = runCli(bindDir, 'add', {
+    path: b2.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: '切换角色',
+    job: 'bind-job-3',
+    recipeSha: recipeSha(74),
+    character: 'ally',
+    base: { path: 'refs/approved/other-front.png', sha256: altRef.sha },
+  }, 1)
+  assert.match(switchErr, /角色编号与分组不一致/)
+  assert.equal(runCli(bindDir, 'status').candidates.length, 1)
+
+  // 3. 非法非字符串/原型属性 kind 在建目录前拒绝，不残留坏目录且修正后可同目录重试
+  const fullBadKindDir = join(base, 'bad-kind-full')
+  const singleBadKindDir = join(base, 'bad-kind-single')
+  for (const badKind of [['角色'], 'toString', '__proto__']) {
+    runCli(fullBadKindDir, 'start', {
+      kit,
+      kind: badKind,
+      directions: ['纸', '布', '木'].map(name => ({ name, ref: name + '.png' })),
+      outfits: ['常服'],
+      details: [],
+    }, 1)
+    assert.equal(existsSync(fullBadKindDir), false)
+    runCli(singleBadKindDir, 'start', { kit, kind: badKind, purpose: '验片对照·近景' }, 1)
+    assert.equal(existsSync(singleBadKindDir), false)
+  }
+  const retried = runCli(singleBadKindDir, 'start', { kit, kind: '角色', purpose: '验片对照·近景' })
+  assert.equal(retried.phase, '收候选')
+})
+
 

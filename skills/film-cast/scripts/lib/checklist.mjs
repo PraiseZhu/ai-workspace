@@ -18,7 +18,8 @@ const FULL_LABELS = {
 const ALL_FIXED_LABELS = new Set(Object.values(FULL_LABELS).flat())
 
 export function plan({kind, outfits, details, purpose}) {
-  if (!FULL_LABELS[kind]) throw Error('类型应为角色、道具或场景')
+  if (typeof kind !== 'string' || !Object.hasOwn(FULL_LABELS, kind))
+    throw Error('类型应为角色、道具或场景')
   if (purpose !== undefined) {
     const label = requireText(purpose, '用途标签')
     if (ALL_FIXED_LABELS.has(label) || /^(?:服装|特写)·/.test(label))

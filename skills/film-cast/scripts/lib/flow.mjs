@@ -66,11 +66,12 @@ function addSingleRef(dir, state, input) {
   if (state.phase !== '收候选') throw Error('当前步骤：' + state.phase)
   const path = requireText(input.path, '图片路径')
   const bytes = png(path)
-  const { candidate, filmDir } = singleRefCandidate(state, input, bytes)
+  const { candidate, filmDir, charId } = singleRefCandidate(state, input, bytes)
   if (state.candidates.some(c => c.sha === candidate.sha)) throw Error('候选图重复')
   const record = { ...candidate, file: randomUUID() + '.png', date: new Date().toISOString() }
   save(join(dir, record.file), bytes)
   if (filmDir && !state.film) state.film = filmDir
+  if (charId && !state.character) state.character = charId
   state.candidates.push(record)
 }
 
@@ -258,7 +259,7 @@ function advance(dir, state, action, input) {
     }
     collect(dir, { ...state, labels: state.labels.slice(0, 1) })
     if ('details' in input || 'outfits' in input)
-      state.labels = plan({ ...input, kind: state.kind })
+      state.labels = plan({ kind: state.kind, outfits: input.outfits, details: input.details })
     state.lock = images[0].sha
     state.phase = '补图'
   } else if (action === 'sheet' && phase === (state.candidates ? '待汇排' : '补图')) {
