@@ -1006,17 +1006,22 @@ async function previewSegmentBody(dir, board, segment) {
         const fps = Number(filmCache?.fps);
         const dur = Number(contractShot?.duration_sec);
         const expectedFrames =
-          Number.isSafeInteger(contractShot?.expected_frames) && contractShot.expected_frames > 0
-            ? contractShot.expected_frames
-            : Number.isSafeInteger(contractShot?.contract_frames) && contractShot.contract_frames > 0
-              ? contractShot.contract_frames
-              : Number.isFinite(fps) && fps > 0 && Number.isFinite(dur) && dur > 0
-                ? Math.round(dur * fps)
-                : null;
+          Number.isFinite(fps) && fps > 0 && Number.isFinite(dur) && dur > 0
+            ? Math.round(dur * fps)
+            : null;
         requirePreview(
           Number.isSafeInteger(expectedFrames) && expectedFrames > 0,
           '镜头缺少契约时长或片子帧率，无法校验派生输出帧数 ' + shot,
         );
+        for (const key of ['expected_frames', 'contract_frames']) {
+          if (contractShot?.[key] !== undefined && contractShot?.[key] !== null) {
+            const declared = Number(contractShot[key]);
+            requirePreview(
+              Number.isSafeInteger(declared) && declared === expectedFrames,
+              `镜头 ${shot} 契约字段 ${key}（${contractShot[key]}）与时长×帧率（${expectedFrames}）矛盾`,
+            );
+          }
+        }
         path = derived.output_abs;
         const { frameCount, probe } = countPassthroughFrames(path);
         requirePreview(
