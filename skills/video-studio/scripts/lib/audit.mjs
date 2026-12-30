@@ -8,7 +8,7 @@ import {
   statSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { imageReceiptSteps, sha256File, toPosixRel } from './film.mjs';
+import { hasExactMivoRule, imageReceiptSteps, sha256File, toPosixRel } from './film.mjs';
 import { VALID_GATES, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
@@ -1389,6 +1389,15 @@ function findReviewCopy(root, size, digest) {
   }
 }
 
+// 只认开拍时已签的角色路径。后续增补可承接原签批，不能给新文件追加这个例外。
+function openingCoversCharacter(payload, path) {
+  const production = payload.production;
+  if (!production || !/\.(png|jpe?g|webp|gif)$/i.test(path)) return false;
+  const fingerprint = production.film_sha256 ?? payload.opening_film_sha256 ??
+    payload.files?.find(f => f.path === 'film.json')?.sha256;
+  return SHA256_RE.test(fingerprint) && hasExactMivoRule(production.egress, path);
+}
+
 export function checkReviewCopy(dir, path, options = {}, sha) {
   const abs = resolve(dir, path);
   const stat = statSync(abs, { throwIfNoEntry: false });
@@ -1407,6 +1416,7 @@ export function checkReviewCopy(dir, path, options = {}, sha) {
       try {
         const { payload } = verifyGate(dir, gate, options);
         if (payload.files?.some(f => f.path === path && f.sha256 === sha)) return;
+        if (gate === 'g0' && options.exactMivoCharacter && openingCoversCharacter(payload, path)) return;
       } catch (error) {
         if (!(error instanceof VsError)) throw error;
         // 缺少批准或验签失败均不构成例外。
