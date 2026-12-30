@@ -755,6 +755,8 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
     const signed = verifyApprovalFile(dir, file.path, { ...options, allowNonPass: true, checkCoveredFiles: false });
     if (!signed.payload.production) continue;
     state.modern = true;
+    // 从新到旧遍历，保留最初开拍时的参考图，补图重签不能改写旧镜头契约。
+    if (signed.decision === 'pass') state.firstCharacters = signed.payload.production.characters;
     // 保留更早的已签开拍记录，用于区分首次开拍和剪辑后重签。
     if (strict && !state.previousOpening && state.active && signed.decision === 'pass' && signed.payload.production.legacy_migrate &&
         signed.payload.production.marker_sha256 === state.active.payload.production.marker_sha256 &&
@@ -767,6 +769,11 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
   return state;
 }
 
+export function openingCharacters(dir, {env, configPath, pubPath} = {}) {
+  if (!listGateFilesInDir(join(dir, 'approvals'), 'g0').length) return undefined;
+  return openingHistory(dir, {env, configPath, pubPath}).firstCharacters;
+}
+
 const filmBytesHash = obj => sha256Buffer(Buffer.from(JSON.stringify(obj, null, 2) + '\n'));
 const changedOpening = () => notApproved('FINGERPRINT_MISMATCH', '外传增补与原开拍批准不一致', { gate: 'g0' });
 
@@ -775,7 +782,7 @@ function requireOpening(condition) {
 }
 
 // 从原签名锁定的标记前缀向后重放，不能只信修订里自报的首尾指纹。
-function additionsSinceOpening(dir, migration, production, type) {
+function additionsSinceOpening(dir, migration, production, ...types) {
   const marker = readJsonFile(join(dir, LEGACY_MIGRATION_MARKER), '迁入标记');
   requireOpening(filmBytesHash(marker) === migration.sha256);
   const revisions = marker.revisions ?? [];
@@ -788,48 +795,76 @@ function additionsSinceOpening(dir, migration, production, type) {
       requireOpening(filmBytesHash(prefix) === production.marker_sha256);
       break;
     }
-    requireOpening(revisions[--start].type === type);
+    requireOpening(types.includes(revisions[--start].type));
   }
-  return revisions.slice(start);
+  return { marker, additions: revisions.slice(start) };
 }
 
-function replayAdditions(dir, original, migration, production) {
+function replayEgressRules(dir, original, revisions) {
   let film = original;
-  for (const rev of additionsSinceOpening(dir, migration, production, 'egress-allowlist')) {
+  for (const rev of revisions) {
+    requireOpening(rev.type === 'egress-allowlist');
     requireOpening(rev.from_film_sha256 === filmBytesHash(film) &&
       rev.from_egress_sha256 === sha256Json(egressRules(film)));
     film = insertEgressRule(dir, film, rev.rule, rev.insert_before);
     requireOpening(rev.to_film_sha256 === filmBytesHash(film) &&
       rev.to_egress_sha256 === sha256Json(egressRules(film)));
   }
-  requireOpening(filmBytesHash(film) === migration.film_sha256);
+  return film;
+}
+
+function replayAdditions(dir, original, migration, production) {
+  const { additions } = additionsSinceOpening(dir, migration, production, 'egress-allowlist');
+  requireOpening(filmBytesHash(replayEgressRules(dir, original, additions)) === migration.film_sha256);
+}
+
+// 外传签批只覆盖补登前的修订前缀。按当时的片子和标记核对，不能用现有白名单代替签批。
+function refBaseline(dir, original, migration, opening, options) {
+  const prod = opening.payload.production;
+  const { marker, additions } = additionsSinceOpening(dir, migration, prod, 'egress-allowlist', 'character-refs');
+  const first = additions.findIndex(rev => rev.type === 'character-refs');
+  requireOpening(first >= 0);
+  const refs = additions.slice(first);
+  requireOpening(refs.every(rev => rev.type === 'character-refs'));
+  const prefix = marker.revisions.slice(0, -additions.length);
+  if (!first) return { film:original, refs, prefix };
+
+  const film = replayEgressRules(dir, original, additions.slice(0, first));
+  const markerHash = filmBytesHash({ ...marker, revisions:marker.revisions.slice(0, -refs.length) });
+  const binding = egressBinding(opening, film, filmBytesHash(film), markerHash);
+  const signed = latestEgress(dir, options);
+  requireOpening(signed.scope_sha256 === computeScope(dir, film).scope_sha256);
+  checkSignedAddition(dir, opening, binding, signed);
+  return { film, refs, prefix };
 }
 
 // 从上一张签过的开拍批准恢复原片，任何一处无法证明都保留用户确认。
 function onlyCharacterRefs(dir, film, request, options, requestPath = null) {
   try {
     const {active, priorPass} = openingHistory(dir, options);
-    let payload = active?.payload;
+    let opening = active;
+    let payload = opening?.payload;
     // 状态查询在签发后仍按同一申请的原基线重放。仅凭请求内自报的版本不能回退基线。
     if (requestPath && payload?.request_file === toPosixRel(dir, requestPath)) {
       if (payload.request_sha256 !== sha256File(requestPath)) return false;
-      payload = priorPass?.payload;
+      opening = priorPass;
+      payload = opening?.payload;
     }
     if (!payload || !request.production || request.video_model !== payload.video_model ||
         sha256Json(request.fallback_models ?? []) !== sha256Json(payload.fallback_models ?? []) ||
-        request.scope_sha256 !== payload.scope_sha256 || request.budget || request.animatic || request.samples) return false;
+        request.budget || request.animatic || request.samples) return false;
     const prod = payload.production;
     const migration = readLegacyMigration(dir);
-    const original = {...film, characters:prod.characters};
+    const original = {...film, ...(migration ? prod.egress : {}), characters:prod.characters};
     if (!!migration !== !!prod.legacy_migrate || filmBytesHash(original) !== openingFilmHash(payload) ||
         sha256Json(request.production) !== sha256Json(lockedDraft(film,migration)) ||
         filmBytesHash(film) !== sha256File(join(dir,'film.json'))) return false;
     let replay = original;
     if (migration) {
-      const additions = additionsSinceOpening(dir,migration,prod,'character-refs');
-      if (!additions.length) return false;
+      if (computeScope(dir, original).scope_sha256 !== payload.scope_sha256) return false;
+      const { film:base, refs:additions, prefix } = refBaseline(dir, original, migration, opening, options);
+      replay = base;
       // 只信开拍签名覆盖的材料或其锁定的修订前缀。不能让首条补登自证原始指纹。
-      const prefix = migration.revisions.slice(0, -additions.length);
       for (const name of ['bible', 'shots']) {
         const key = name + '_sha256';
         const signed = payload.files.find(item => item.path === name + '.json')?.sha256;
@@ -842,6 +877,7 @@ function onlyCharacterRefs(dir, film, request, options, requestPath = null) {
         replay = appendCharacterRef(dir,replay,rev.sources.character,rev.ref);
       }
     } else {
+      if (request.scope_sha256 !== payload.scope_sha256) return false;
       for (const [index,c] of prod.characters.entries()) {
         for (const ref of (film.characters[index].refs ?? []).slice(c.refs?.length ?? 0)) {
           replay = appendCharacterRef(dir,replay,c.id,ref);
@@ -849,6 +885,7 @@ function onlyCharacterRefs(dir, film, request, options, requestPath = null) {
       }
     }
     if (replay === original || filmBytesHash(replay) !== filmBytesHash(film)) return false;
+    if (migration && request.scope_sha256 !== computeScope(dir, replay).scope_sha256) return false;
     const materials = list => list.filter(f => !['film.json',LEGACY_MIGRATION_MARKER].includes(f.path));
     return sha256Json(materials(request.files)) === sha256Json(materials(payload.files)) &&
       verifyFilesMatchDisk(dir,request.files,request.pack_dir).ok;
@@ -912,7 +949,7 @@ function openingMatchesDisk(dir, film, payload, options) {
 }
 
 function revisionBinding(dir, opening, options) {
-  const { payload, approval_file } = opening;
+  const { payload } = opening;
   const prod = payload.production;
   const film = readFilm(dir);
   const migration = readLegacyMigration(dir, { required: !!prod.legacy_migrate });
@@ -950,9 +987,13 @@ function revisionBinding(dir, opening, options) {
     verifyFilesMatchDisk(dir, payload.files, payload.pack_dir, item =>
       (item.path === 'film.json' && item.sha256 === base) ||
       (item.path === LEGACY_MIGRATION_MARKER && item.sha256 === prod.marker_sha256)).ok);
+  return egressBinding(opening, film, filmHash, migration?.sha256);
+}
+
+function egressBinding({payload, approval_file}, film, filmHash, markerHash) {
   return { opening_file: approval_file, opening_payload_sha256: sha256Json(payload),
-    from_egress_sha256: sha256Json(prod.egress), to_egress_sha256: sha256Json(egressRules(film)),
-    film_sha256: filmHash, ...(migration ? {marker_sha256:migration.sha256} : {}) };
+    from_egress_sha256: sha256Json(payload.production.egress), to_egress_sha256: sha256Json(egressRules(film)),
+    film_sha256: filmHash, ...(markerHash ? {marker_sha256:markerHash} : {}) };
 }
 
 function requestBinding(dir, gate, options) {
@@ -963,22 +1004,28 @@ function requestBinding(dir, gate, options) {
   catch (err) { throw new VsError(EXIT_CODES.RULE_REJECTED, 'DRAFT_CHANGED', err.message); }
 }
 
+function latestEgress(dir, options) {
+  const latest = listGateFilesInDir(join(dir, 'approvals'), 'egress').at(-1);
+  requireOpening(latest);
+  return verifyApprovalFile(dir, latest.path, { ...options, gate:'egress', checkCoveredFiles:false, scopeCoverage:false }).payload;
+}
+
+function checkSignedAddition(dir, opening, binding, signed) {
+  requireOpening(signed.decision === 'pass' && Date.parse(signed.signed_at) > Date.parse(opening.payload.signed_at) &&
+    signed.egress_sha256 === binding.to_egress_sha256 && canonicalJson(signed.egress_revision) === canonicalJson(binding) &&
+    signed.manifest_sha256 === sha256Json(signed.files) && verifyFilesMatchDisk(dir, signed.files, signed.pack_dir).ok);
+}
+
 // 只检查签名、副本和磁盘，不从外传批准递归查找旧签批承接链。
 function verifyAddition(dir, opening, options, signed = null) {
   try {
     const binding = revisionBinding(dir, opening, options);
-    if (!signed) {
-      const latest = listGateFilesInDir(join(dir, 'approvals'), 'egress').at(-1);
-      requireOpening(latest);
-      signed = verifyApprovalFile(dir, latest.path, { ...options, gate:'egress', checkCoveredFiles:false, scopeCoverage:false }).payload;
-    }
+    signed ??= latestEgress(dir, options);
     if (signed.egress_revision?.film_sha256 !== binding.film_sha256 && opening.payload.opening_film_sha256) {
       const previous = filmAtApproval(dir, readFilm(dir), opening.payload, options, signed.signed_at);
       binding.film_sha256 = filmBytesHash(previous);
     }
-    requireOpening(signed.decision === 'pass' && Date.parse(signed.signed_at) > Date.parse(opening.payload.signed_at) &&
-      signed.egress_sha256 === binding.to_egress_sha256 && canonicalJson(signed.egress_revision) === canonicalJson(binding) &&
-      signed.manifest_sha256 === sha256Json(signed.files) && verifyFilesMatchDisk(dir, signed.files, signed.pack_dir).ok);
+    checkSignedAddition(dir, opening, binding, signed);
     return binding;
   } catch { throw changedOpening(); }
 }
