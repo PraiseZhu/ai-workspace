@@ -758,12 +758,12 @@ test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状�
   );
 
   // 异常输入（orders.jsonl 为目录）提前失败时，不得在可用 TMPDIR 残留空临时目录
-  // badOrdersFilm 放在 dir/films/ 下，使 dirname(badOrdersFilm)=dir/films 不包含 dir/isolated-tmp，确保 isolatedTmp 在禁止根之外
+  // isolatedTmp 单独建在 dir（VIDEO_STUDIO_FILMS_ROOT）之外，确保不在任何禁止根目录内，撤回提前快照修复必红
   const badOrdersFilm = join(dir, 'films', 'bad-orders-film');
   mkdirSync(join(badOrdersFilm, 'orders.jsonl'), { recursive: true });
   copyFileSync(join(fx.filmDir, 'film.json'), join(badOrdersFilm, 'film.json'));
-  const isolatedTmp = join(dir, 'isolated-tmp');
-  mkdirSync(isolatedTmp, { recursive: true });
+  const isolatedTmp = mkdtempSync(join(tmpdir(), 'vs-replica-bad-orders-tmp-'));
+  t.after(() => rmSync(isolatedTmp, { recursive: true, force: true }));
   const badOrdersRes = runCli(
     ['replica', 'run', '--film', badOrdersFilm, '--plan', safePlan, '--json'],
     { ...env, TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp },
