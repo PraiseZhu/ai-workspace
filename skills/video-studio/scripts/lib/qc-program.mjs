@@ -1001,14 +1001,16 @@ export function frameReference(dir, shot, endpoint, { optional = false } = {}) {
     const image = resolve(dir, source);
     const approved = join(dirname(dirname(image)), 'approved.json');
     const migration = join(dir, 'legacy-migration.json');
+    // 分镜修订允许只更新镜头说明，保留旧片独立的 refs/ 参考图。
+    const inBoard = basename(dirname(image)) === 'board';
     let pinned;
-    if (lstatSync(migration, { throwIfNoEntry:false })) {
+    if (inBoard && lstatSync(migration, { throwIfNoEntry:false })) {
       verify(migration);
       const marker = JSON.parse(readFileSync(migration, 'utf8'));
       const revision = marker.revisions?.findLast(r => r.sources?.board);
       pinned = (revision ?? marker).sources?.board?.approved_sha256;
     }
-    const signed = basename(dirname(image)) === 'board' && lstatSync(approved, { throwIfNoEntry:false });
+    const signed = inBoard && lstatSync(approved, { throwIfNoEntry:false });
     if (optional && !signed && !pinned && !lstatSync(image, { throwIfNoEntry:false })) return null;
     const ref = { endpoint, source, sha256:verify(image) };
     if (signed || pinned) {
@@ -1053,6 +1055,8 @@ export function runProgramQc({
     );
   }
 
+  if (videoPath) assertRawClipAllowed(resolve(videoPath), { filmDir, role });
+  if (imagePath) assertRawClipAllowed(resolve(imagePath), { filmDir, role });
   const loadedThr = loadThresholds({ thresholdsPath, env, configPath });
   const { thresholds, source: thresholdSource } = loadedThr;
 
@@ -1147,7 +1151,6 @@ export function runProgramQc({
 
   if (videoPath) {
     const absVideo = resolve(videoPath);
-    assertRawClipAllowed(absVideo, { filmDir, role });
 
     const decoded = decodeFramesRgb(absVideo, { width: thresholds?.decode?.width ?? 160 });
     const analysis = analyzeDecodedFrames(decoded, {
@@ -1397,7 +1400,6 @@ export function runProgramQc({
   // Image checks: grain + ref_stats (when --image is provided)
   if (imagePath) {
     const absImage = resolve(imagePath);
-    assertRawClipAllowed(absImage, { filmDir, role });
     const grainCfg = thresholds?.grain || {};
     const grainInfo = computeGrainScore(absImage, {
       targetWidth: grainCfg.target_width ?? 2048,

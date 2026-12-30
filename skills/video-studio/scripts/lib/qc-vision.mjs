@@ -1138,21 +1138,22 @@ function packBinding(dir, shot, kind, endpoint, inputs, program) {
   if (kind === 'keyframe') {
     const side = resolveFrameEndpoint({ orders:readOrders(dir), shotId:shot.id, endpoint, inputs, dual });
     const stats = program?.checks?.ref_stats;
-    if ((dual && !program?.endpoint) || [program, stats].some(r => r && 'endpoint' in r && r.endpoint !== side)) {
+    if ((dual && program && !program.endpoint) || [program, stats].some(r => r && 'endpoint' in r && r.endpoint !== side)) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '程序检查与盲包端点不一致');
     }
     if (program?.input && 'sha256' in program.input && inputs.some(i => i.sha256 !== program.input.sha256)) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'PROGRAM_INPUT_MISMATCH', '输入图与程序检查不一致');
     }
     const ref = frameReference(dir, shot, side, { optional:!dual });
-    if (dual || (program && 'reference' in program)) verifyReference(ref, program?.reference);
+    if (program && (dual || 'reference' in program)) verifyReference(ref, program.reference);
     if (stats && 'reference' in stats) verifyReference(ref, stats.reference);
     return { endpoint:side, ...(ref && { reference:{ endpoint:side, source:ref.source, source_sha256:ref.sha256 } }) };
   }
   if (kind === 'video' && dual && shot.targets.hero_image) {
     const references = ['first','last'].map(side => frameReference(dir, shot, side));
+    if (!program) return { references };
     references.forEach((ref, i) => {
-      verifyReference(ref, program?.checks?.ref_stats?.references?.[i]);
+      verifyReference(ref, program.checks?.ref_stats?.references?.[i]);
       if (program?.references) verifyReference(ref, program.references[i]);
     });
     return { references };
@@ -2515,6 +2516,8 @@ export function synthesizeReport({
     } else {
       needsHuman.push({ item: 'program', label: '待你看', reason: '这一镜还没有程序检查结果 program.json', crops: [] });
     }
+  } else if (k.no_program_reason && (k.references || hasLastReference(shot))) {
+    needsHuman.push({ item:'program', label:'待你看', reason:'双端镜头先出包后须用程序报告重新核对参考图', crops:[] });
   } else if ((k.program_bound || program.data.endpoint || program.data.reference) &&
     k.program_sha256 && sha256File(program.path) !== k.program_sha256) {
     needsHuman.push({ item:'program', label:'待你看', reason:'出包后程序检查报告发生变化', crops:[] });

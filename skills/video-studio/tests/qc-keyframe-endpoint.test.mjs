@@ -204,3 +204,56 @@ test('SC2/SC4 下单按槽位和最新报告核验，旧首图兼容，拒收不
   appendFileSync(join(f.dir,'v1/board/last.png'),'x');
   order(f.first,f.last,'REFERENCE_CHANGED');
 });
+
+test('SC1 迁入修订保留的非分镜参考图不套用其他目录的定稿摘要', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = fixture(t);
+  const ref = 'refs/keyframes/S06.png';
+  mkdirSync(join(f.dir, 'refs/keyframes'), { recursive:true });
+  copyFileSync(f.first, join(f.dir, ref));
+  f.shots.shots[0].targets.hero_image = ref;
+  save(join(f.dir, 'shots.json'), f.shots);
+  save(join(f.dir, 'legacy-migration.json'), {
+    revisions:[{ sources:{ board:{ approved_sha256:sha256File(f.approved) } } }],
+  });
+  check(f.qc(1, '--image', f.first));
+  check(f.pack(1, 'keyframe', '--image', f.first));
+  assert.equal(f.key(1).reference.source, ref);
+  assert.equal(f.key(1).reference.source_sha256, sha256File(f.first));
+  unlinkSync(f.approved);
+  check(f.qc(2, '--image', f.last), 3, 'REFERENCE_SHA_MISMATCH');
+});
+
+test('SC1 先拒绝母版输入，再解析静帧端点', t => {
+  const f = fixture(t);
+  const image = join(f.dir, 'edit', 'cand.png');
+  writePng(image, createImage(320, 180, 87));
+  check(f.qc(1, '--image', image), 3, 'RAW_CLIP_ONLY');
+  check(f.qc(1, '--image', f.first, '--role', 'master'), 3, 'RAW_CLIP_ONLY');
+});
+
+for (const kind of ['keyframe', 'video']) {
+  test('SC1/3 双端镜头先出包仍记录例外原因和参考指纹 ' + kind, t => {
+    if (skipIfCiMissingFfmpeg(t)) return;
+    const f = fixture(t);
+    const video = join(f.dir, 'raw.mp4');
+    if (kind === 'video') {
+      execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=white:s=320x180:d=1',video]);
+    }
+    const args = kind === 'video' ? ['--video',video] : ['--image', f.last];
+    check(f.pack(1, kind, ...args), 3, 'MISSING_PROGRAM');
+    check(f.pack(1, kind, ...args, '--no-program', '先出包'));
+    const key = f.key(1);
+    assert.equal(key.no_program_reason, '先出包');
+    assert.equal(key.program_sha256, null);
+    if (kind === 'video') {
+      assert.deepEqual(key.references.map(r => r.sha256), [sha256File(f.first), sha256File(f.last)]);
+    } else {
+      assert.equal(key.endpoint, 'last');
+      assert.equal(key.reference.source_sha256, sha256File(f.last));
+    }
+    save(f.path(1, 'program.json'), { kind, shot:'S06', attempt:1, pass:true, auto_pass:true });
+    check(f.pack(1, kind, ...args, '--no-program', '先出包', '--force'), 3,
+      kind === 'video' ? 'REFERENCE_MISMATCH' : 'ENDPOINT_MISMATCH');
+  });
+}

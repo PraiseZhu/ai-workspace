@@ -28,7 +28,7 @@
 
 ## 正式验片包（`qc pack`）
 
-`qc pack --kind keyframe --image last.png --endpoint last` 与 `qc-program` 共用静帧端点规则。双端静帧必须使用带端点和参考指纹的程序报告。出包时核对输入和参考原图，单端仍兼容旧的最小报告。`key.json` 和 `report.json` 保留 `endpoint` 与 `reference.source_sha256`，附图时另记 `pack_file` 和 `pack_sha256`。双端视频核对并保留 `references`。出包后程序报告有变化须人工核查。复验请使用新的尝试号，保留原报告。
+`qc pack --kind keyframe --image last.png --endpoint last` 与 `qc-program` 共用静帧端点规则。双端静帧的程序报告必须包含端点和参考指纹。缺报告时仍可按下文用 `--no-program <原因>` 先出包，双端镜头会先绑定磁盘参考，完成程序检查后须重新出包核对。出包时核对输入和参考原图，单端仍兼容旧的最小报告。`key.json` 和 `report.json` 保留 `endpoint` 与 `reference.source_sha256`，附图时另记 `pack_file` 和 `pack_sha256`。双端视频核对并保留 `references`。出包后程序报告有变化须人工核查。复验请使用新的尝试号，保留原报告。
 
 视频和关键帧出包前先运行 `qc-program`。缺少本镜本次的 `qc/<镜头>/v<次数>/program.json` 时，命令返回 `MISSING_PROGRAM`，不创建验片包。确需先出包时传 `--no-program <原因>`，原因记在私有 `key.json` 和命令结果的 `no_program_reason` 中。例外只允许出包，程序检查仍待完成。转场包沿用原流程。
 
