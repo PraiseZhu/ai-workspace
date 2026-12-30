@@ -42,7 +42,7 @@ function fixture(t) {
 test('SC1 坏签名、截断均整批拒收，四张解码成功才写入', t => {
   const {dir,order,old,good,reset,unchanged,collect,check} = fixture(t);
   reset(order);
-  for (const bad of [readFileSync(old[1]),good.subarray(0,48)]) {
+  for (const bad of [readFileSync(old[1]),good.subarray(0,48),good.subarray(0,-1)]) {
     writeFileSync(old[1],bad);
     const r = unchanged(collect);
     assert.match(r.stderr+r.stdout,/old1.png/);

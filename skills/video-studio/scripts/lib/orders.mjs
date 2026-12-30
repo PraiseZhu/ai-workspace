@@ -1,3 +1,5 @@
+import { crc32 } from 'node:zlib';
+import { decodePng, isPngBuffer } from './qc-vision.mjs';
 import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
 import { checkStanding, STANDING_CATEGORIES } from './standing.mjs';
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
@@ -901,15 +903,48 @@ function requireCorrection(ok, message) {
   if (!ok) throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CORRECTION', message);
 }
 
+// 验片解码器还原像素。收图还要核对每个区块的长度、校验和及文件尾。
+function decodeStill(file) {
+  const bytes = readFileSync(file);
+  if (isPngBuffer(bytes)) {
+    let offset = 8;
+    let ended = false;
+    while (offset + 12 <= bytes.length) {
+      const size = bytes.readUInt32BE(offset);
+      const type = bytes.toString('ascii', offset + 4, offset + 8);
+      const end = offset + 8 + size;
+      if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) {
+        throw new Error('PNG 区块截断或校验失败');
+      }
+      if (offset === 8 && (type !== 'IHDR' || size !== 13 || !bytes.readUInt32BE(16) || !bytes.readUInt32BE(20))) {
+        throw new Error('PNG 文件头无效');
+      }
+      offset = end + 4;
+      if (type === 'IEND') {
+        ended = size === 0 && offset === bytes.length;
+        break;
+      }
+    }
+    if (!ended) throw new Error('PNG 缺少完整结束块');
+    try {
+      decodePng(bytes);
+      return;
+    } catch (error) {
+      if (error.ruleCode !== 'UNSUPPORTED_PNG') throw error;
+    }
+  }
+  runFfmpegCommand('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
+    '-err_detect', 'explode', '-f', 'image2', '-pattern_type', 'none', '-i', file,
+    '-map', '0:v:0', '-f', 'null', '-']);
+}
+
 function verifyImages(dir, entries) {
   const errors = [];
   for (const { path, sha256 } of entries) {
     try {
       const file = resolve(dir, path);
       if (!path || !statSync(file).isFile()) throw new Error('需要本地图片');
-      runFfmpegCommand('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
-        '-err_detect', 'explode', '-f', 'image2', '-pattern_type', 'none', '-i', file,
-        '-map', '0:v:0', '-f', 'null', '-']);
+      decodeStill(file);
       if (sha256File(file) !== sha256) throw new Error('文件指纹与回执不符');
     } catch (error) {
       errors.push(path + '：' + error.message);
