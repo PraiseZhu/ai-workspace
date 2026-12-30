@@ -936,9 +936,14 @@ function decodeStill(file) {
   // 按内容探测。HEIF 和视频共用容器，只有静图品牌可走 mov 解复用器。
   const formats = ['gif', 'png_pipe', 'apng', 'jpeg_pipe', 'webp_pipe', 'bmp_pipe', 'tiff_pipe'];
   if (/^ftyp(heic|heix|mif1|avif)$/.test(bytes.toString('latin1', 4, 12))) formats.push('mov');
+  // 同一扩展名的 JPEG 会随探测结果落到 image2 或 jpeg_pipe。只解当前单张。
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+  if (jpeg && (bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9)) {
+    throw new Error('JPEG 缺少结束标记');
+  }
   const tiff = ['49492a00', '4d4d002a'].includes(bytes.toString('hex', 0, 4));
   runFfmpegCommand('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
-    '-format_whitelist', formats.join(','),
+    '-format_whitelist', formats.join(','), ...(jpeg ? ['-f', 'jpeg_pipe'] : []),
     // TIFF 的方向、分辨率单位等可选元数据不影响像素解码。
     ...(tiff ? [] : ['-err_detect', 'explode']), '-i', file, '-map', '0:v:0', '-f', 'null', '-']);
 }

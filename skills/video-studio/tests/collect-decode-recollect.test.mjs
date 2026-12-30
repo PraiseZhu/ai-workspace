@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { join, relative } from 'node:path';
 import { copyFileSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -124,4 +125,36 @@ test('SC2 新图仍走正常预算和参考图白名单，允许作为输入及�
     '--step','polish_sunburst','--maker-model','m','--input',fresh[0],'--ref',fresh[0],'--json']);
   check(result,0);
   assert.equal(readOrders(dir).at(-1).input_sha,sha256File(fresh[0]));
+});
+
+test('SC1/SC2 JPEG 缺少结束标记拒收，较大 JPG 与 JPEG 按单张图片解码', t => {
+  const {dir,order,reset,run,correct,unchanged,check} = fixture(t);
+  reset(order);
+  const jpg = join(dir,'shots/S06/v1/frame.jpg');
+  const jpeg = join(dir,'shots/S06/v1/again.jpeg');
+  const receive = () => run('order','collect','--order','sample','--platform-id','task','--file',jpg);
+  writeFileSync(jpg,Buffer.from([0xff,0xd8,0xff,0xe0]));
+  const bad = unchanged(receive);
+  assert.match(bad.stdout + bad.stderr,/JPEG.*结束/);
+
+  // 无 FFmpeg 的环境也要验证损坏图在调用解码器前被拒绝。
+  const probe = spawnSync('ffmpeg',['-version']);
+  if (probe.error?.code === 'ENOENT') {
+    writeFileSync(jpg,Buffer.from([0xff,0xd8,0xff,0xd9]));
+    const missing = unchanged(receive);
+    assert.match(missing.stdout + missing.stderr,/ffmpeg.*ENOENT/);
+    return;
+  }
+  check(probe,0);
+  for (const [file,pattern] of [[jpg,'testsrc'],[jpeg,'testsrc2']]) {
+    check(spawnSync('ffmpeg',['-y','-v','error','-f','lavfi','-i',pattern+'=size=640x480',
+      '-frames:v','1',file],{encoding:'utf8'}),0);
+    assert.ok(readFileSync(file).length > 4096);
+  }
+  check(receive(),0);
+  const data = readFileSync(jpeg);
+  writeFileSync(jpeg,data.subarray(0,-2));
+  unchanged(()=>correct([jpeg]));
+  writeFileSync(jpeg,data);
+  check(correct([jpeg]),0);
 });
