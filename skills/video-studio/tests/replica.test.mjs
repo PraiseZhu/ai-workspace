@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  statSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -337,6 +339,14 @@ test('SC2 隔离夹具：联网被拦计 1 且整体不通过；gh 走替身并�
   assert.equal(existsSync(ghRes.json.report.copy.path), false);
 
   // 2c. --test-key：复制品内批准用一次性钥重签后 gate verify 退出 0，跑完测试钥与复制品都不存在，真实批准不变，全程不调用 agent-secret
+  const { codename } = JSON.parse(readFileSync(join(fx.filmDir, 'film.json'), 'utf8'));
+  const readOnlyApprovals = [join(fx.filmDir, 'approvals'), join(fx.approvalsDir, codename)].map((root) => {
+    const name = readdirSync(root).find((entry) => entry.endsWith('.json'));
+    assert.ok(name, '夹具必须有批准文件');
+    const file = join(root, name);
+    chmodSync(file, 0o444);
+    return file;
+  });
   const beforeApprovals = snapshot(fx.approvalsDir);
   const beforeFilmApprovals = snapshot(join(fx.filmDir, 'approvals'));
   const g1PlanPath = join(dir, 'plan-test-key.json');
@@ -366,6 +376,9 @@ test('SC2 隔离夹具：联网被拦计 1 且整体不通过；gh 走替身并�
   const keyRes = runCli(['replica', 'run', '--film', fx.filmDir, '--plan', g1PlanPath, '--test-key', '--json'], env);
   assert.equal(keyRes.status, 0, `${keyRes.stderr}\n${keyRes.stdout}`);
   assert.equal(keyRes.json.ok, true);
+  for (const file of readOnlyApprovals) {
+    assert.equal(statSync(file).mode & 0o222, 0, '源批准文件必须保持只读');
+  }
   assert.equal(keyRes.json.report.passed, true);
   assert.equal(keyRes.json.report.test_key.enabled, true);
   assert.match(keyRes.json.report.test_key.key_fingerprint, SHA256_RE);
@@ -609,6 +622,16 @@ test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状�
   mkdirSync(dirname(rehearseLastPassed), { recursive: true });
   const sentinelContent = JSON.stringify({ sentinel: 'keep-me' }) + '\n';
   writeFileSync(rehearseLastPassed, sentinelContent, 'utf8');
+  const pathPlan = join(dir, 'plan-path-values.json');
+  for (const value of [`  ${rehearseLastPassed}  `, `-1, ${fx.filmDir}`, `name= ${fx.filmDir}`, `--film=name=${fx.filmDir}`]) {
+    writeFileSync(pathPlan, JSON.stringify({
+      steps: [{ id: 'path-value', argv: ['status', '--film', value], expect_exit: 0 }],
+    }));
+    const result = runCli(['replica', 'run', '--film', fx.filmDir, '--plan', pathPlan, '--json'], env);
+    assert.equal(result.json?.code, 'STEP_PATH_FORBIDDEN', value);
+    assert.equal(result.status, 3);
+    assert.equal(readFileSync(rehearseLastPassed, 'utf8'), sentinelContent);
+  }
   const safePlan = join(dir, 'plan-safe.json');
   writeFileSync(
     safePlan,

@@ -232,9 +232,10 @@ function snapshotOptionalDir(rootInfo) {
 function assertStepArgvSafe(steps, { copyRoot, copyFilmDir, forbiddenRoots, env }) {
   const hasParentTraversal = (val) => /(^|[\\/])\.\.([\\/]|$)/.test(val);
   const checkValue = (step, rawVal) => {
-    if (!rawVal || rawVal.startsWith('-')) return;
-    const parts = rawVal.includes(',') ? rawVal.split(',').map((s) => s.trim()).filter(Boolean) : [rawVal];
+    // 子命令可能将同一参数当作完整路径、逗号列表或键值对。
+    const parts = new Set([rawVal, ...rawVal.split(/[,=]/)].map((value) => value.trim()));
     for (const part of parts) {
+      if (!part) continue;
       const startsHome = part === '~' || part.startsWith('~/') || part.startsWith('~\\');
       const expanded = startsHome ? expandHome(part, env) : part;
       if (startsHome || isAbsolute(expanded)) {
@@ -267,16 +268,7 @@ function assertStepArgvSafe(steps, { copyRoot, copyFilmDir, forbiddenRoots, env 
   };
 
   for (const step of steps) {
-    for (const token of step.argv) {
-      if (token.startsWith('--')) {
-        const eqIdx = token.indexOf('=');
-        if (eqIdx !== -1) {
-          checkValue(step, token.slice(eqIdx + 1));
-        }
-      } else {
-        checkValue(step, token);
-      }
-    }
+    for (const token of step.argv) checkValue(step, token);
   }
 }
 
@@ -611,6 +603,8 @@ function resignApprovalsInDir(targetDir, privateKey, keyFingerprint, labelPrefix
         value: sigBytes.toString('base64'),
       },
     };
+    // 复制时保留了源文件的只读权限，重签仅修改隔离副本。
+    if (!(st.mode & 0o200)) chmodSync(full, 0o600);
     writeFileSync(full, serializeApprovalDoc(updated), 'utf8');
     resigned.push(`${labelPrefix}/${name}`);
   }
