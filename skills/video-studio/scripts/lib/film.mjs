@@ -5123,8 +5123,6 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', err.message);
     }
   }
-  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath, pubPath });
-  hasProduction(filmDir, { env, configPath, pubPath, strict: true });
   // 路径上任一段是软链都不放行：软链能把白名单外的文件（含真人照片）伪装成交付文件。
   const symlinkHop = firstSymlinkComponent(filmDir, normAsset);
   if (symlinkHop) {
@@ -5142,6 +5140,9 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   checkReviewCopy(filmDir, normAsset, {
     env, configPath, pubPath, exactMivoCharacter, service: svc, exactEgressRule,
   });
+
+  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath, pubPath });
+  hasProduction(filmDir, { env, configPath, pubPath, strict: true });
 
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {

@@ -252,25 +252,28 @@ test('SC1 反例：只有通配规则（review/**）或精确规则不含本次�
   wildcardOnly.assertReviewCopyRejected('egress', 'check', '--asset', wildcardOnly.cast.imageRel, '--service', 'mivo');
 });
 
-test('SC1 反例：外传未签时拒收 REVIEW_COPY_FORBIDDEN（mivo 走 CLI、mj-web 走 checkReviewCopy 与 CLI）且零写入', t => {
+test('SC1 反例：外传未签时 mj-web 与 mivo 走 CLI 均退出 3、报 REVIEW_COPY_FORBIDDEN 且零写入，普通素材仍报 EGRESS_DENIED', t => {
   const defaultCastRel = 'review/film-roll/prep/cast/character/final-001/hero-front.png';
-  const { dir, signing, cast, run, assertReviewCopyRejected } = setupFilm(t, {
+  const { dir, file, signing, cast, run, assertReviewCopyRejected } = setupFilm(t, {
     legacy: false,
     preG0Allowlist: [{ pattern: defaultCastRel, services: ['mivo', 'mj-web'], requires_gate: 'egress' }],
   });
-  // mivo 不经过 requireMjEgress，直接命中 checkReviewCopy 并因未签 egress 报 REVIEW_COPY_FORBIDDEN
+  assertReviewCopyRejected('egress', 'check', '--asset', cast.imageRel, '--service', 'mj-web');
   assertReviewCopyRejected('egress', 'check', '--asset', cast.imageRel, '--service', 'mivo');
-  // 直接核对 checkReviewCopy 对 mj-web 未签外传也报 REVIEW_COPY_FORBIDDEN
   assert.throws(
     () => checkReviewCopy(dir, cast.imageRel, {
       env: signing.envVerify, pubPath: signing.pubPath, service: 'mj-web', exactEgressRule: true,
     }),
     err => err?.ruleCode === 'REVIEW_COPY_FORBIDDEN',
   );
-  // CLI 对 mj-web 未签外传同样退出 3 且零写入
+  // 非审阅图普通素材未签外传仍由 requireMjEgress 拒收 EGRESS_DENIED，未放松任何门禁
+  const normalAsset = 'shots/P01/v1/normal.png';
+  mkdirSync(join(file(normalAsset), '..'), { recursive: true });
+  writeSyntheticPng(file(normalAsset), 64, 64, 'normal-non-review');
   const before = snapshot(dir);
-  const res = run('egress', 'check', '--asset', cast.imageRel, '--service', 'mj-web');
+  const res = run('egress', 'check', '--asset', normalAsset, '--service', 'mj-web');
   assert.equal(res.status, 3);
+  assert.equal(JSON.parse(res.stdout).code, 'EGRESS_DENIED');
   assert.deepEqual(snapshot(dir), before);
 });
 
