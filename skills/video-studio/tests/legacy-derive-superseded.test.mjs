@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { readOrders } from '../scripts/lib/audit.mjs';
 import { readShots, sha256File } from '../scripts/lib/film.mjs';
@@ -8,6 +8,43 @@ import { appendRenderRecord, sceneSourceSha256 } from '../scripts/lib/render-rec
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { buildLegacyV8Fixture, makeDecodableVideo } from './fixtures/legacy-v8/build.mjs';
 import { runStep } from './fixtures/legacy-v8/harness.mjs';
+
+// 无媒体工具时，legacy-v8 生成带标签的合成视频。只模拟媒体读写，
+// 仍由真实 CLI 校验分镜、账本及来路，并在编码边界检查选中的裁片。
+function installSyntheticMediaTools(v8, trimPath, oldPath) {
+  if (existsSync(join(v8.safeBinDir, 'ffmpeg'))) return;
+  const png = new URL('../scripts/lib/qc-vision.mjs', import.meta.url);
+  const prelude = `#!/usr/bin/env node
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+`;
+  const install = (name, script) => writeFileSync(join(v8.safeBinDir, name), prelude + script,
+    { mode: 0o755, flag: 'wx' });
+  install('ffprobe', `
+const bytes = fs.readFileSync(args.at(-1));
+assert.ok(bytes.includes('synthetic-video:'));
+assert.ok(args.includes('-show_entries'));
+console.log(JSON.stringify({ streams: [{ codec_type: 'video', width: 160, height: 90 },
+  { codec_type: 'audio' }] }));
+`);
+  install('ffmpeg', `
+if (args.includes('image2pipe')) {
+  assert.ok(args.includes('pipe:0'));
+  const bytes = fs.readFileSync(0);
+  import(${JSON.stringify(png.href)}).then(({ decodePng }) => {
+    const { width, height, data } = decodePng(bytes);
+    assert.ok(width > 0 && height > 0 && data.length === width * height * 3);
+  });
+} else {
+  assert.ok(args.includes('-filter_complex'));
+  const inputs = args.filter((_, i) => args[i - 1] === '-i');
+  assert.ok(inputs.includes(${JSON.stringify(trimPath)}));
+  assert.ok(!inputs.includes(${JSON.stringify(oldPath)}));
+  fs.copyFileSync(${JSON.stringify(trimPath)}, args.at(-1), fs.constants.COPYFILE_EXCL);
+}
+`);
+}
 
 function setup(t) {
   const tmp = createTempEnv('vs-superseded-');
@@ -107,6 +144,7 @@ function setup(t) {
   }
   const collect = receipt('collect', 48);
   const trim = receipt('trim', 24);
+  installSyntheticMediaTools(v8, join(dir, trim.files[0].path), join(dir, entry.cut_file));
   const save = (records) => writeFileSync(ledger, records.map(r => JSON.stringify(r)).join('\n') + '\n');
   const preview = () => runStep(v8, 'vs.mjs', ['assemble', '--film', dir, '--board', boardDir, '--segment', '1', '--min-free-bytes', '1', '--json']);
   return { base, entry, order, collect, trim, save, preview, dir, v8 };
