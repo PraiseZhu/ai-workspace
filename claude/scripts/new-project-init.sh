@@ -194,6 +194,11 @@ if command -v gh >/dev/null 2>&1; then
   if gh repo create "${GITHUB_OWNER}/${REPO_SLUG}" --private --description "${DESC:-Project ${CODENAME}}" 2>"$GH_ERR"; then
     GITHUB_REPO_CREATED=1
     GITHUB_REPO_FULL="${GITHUB_OWNER}/${REPO_SLUG}"
+    if ! gh repo edit "$GITHUB_REPO_FULL" --delete-branch-on-merge; then
+      echo "❌ 无法开启合并后自动删除分支: $GITHUB_REPO_FULL" >&2
+      rm -f "$GH_ERR"
+      exit 1
+    fi
     git remote add origin "https://github.com/${GITHUB_OWNER}/${REPO_SLUG}.git" 2>/dev/null || true
     # 确保 git 用 gh token 认证（幂等），并禁止交互提示卡住
     gh auth setup-git --hostname github.com 2>/dev/null || true

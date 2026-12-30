@@ -82,6 +82,10 @@ function withFakeEnv(options, fn) {
         '    mkdir -p "$(dirname "$bare_dir")"',
         '    git init --bare -q "$bare_dir"',
         '    ;;',
+        '  "repo edit")',
+        '    [[ "$4" == "--delete-branch-on-merge" ]]',
+        '    [[ "$3" != "TestOwner/project-failsetting" ]] || exit 9',
+        '    ;;',
         '  "repo delete")',
         '    repo_full="${3:?missing repo}"',
         '    rm -rf "${FAKE_REMOTES_DIR}/${repo_full}.git"',
@@ -155,6 +159,9 @@ test('SC1: creates missing .claude/history directory and writes registry.json', 
     assert.equal(heads.status, 0, 'fake remote should receive pushed main branch');
 
     const log = readFileSync(ghLog, 'utf8');
+    const edits = log.trim().split('\n').filter(line => line.startsWith('repo edit '));
+    assert.deepEqual(edits, ['repo edit TestOwner/project-alpha --delete-branch-on-merge']);
+    assert.ok(log.indexOf('repo create ') < log.indexOf('repo edit '));
     assert.match(log, /repo create TestOwner\/project-alpha/);
     assert.doesNotMatch(log, /repo delete/);
   });
@@ -213,5 +220,13 @@ test('rolls back local project and fake remote when mkdir -p for registry direct
     const log = readFileSync(ghLog, 'utf8');
     assert.match(log, /repo create TestOwner\/project-gamma/);
     assert.match(log, /repo delete TestOwner\/project-gamma --yes/);
+  });
+});
+
+test('建仓后设置失败时明确报错并非零退出', () => {
+  withFakeEnv({}, ({ runInit }) => {
+    const result = runInit({ codename: 'Failsetting' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /无法开启合并后自动删除分支/);
   });
 });
