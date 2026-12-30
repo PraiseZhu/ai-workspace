@@ -1,3 +1,5 @@
+import { crc32 } from 'node:zlib';
+import { decodePng, isPngBuffer } from './qc-vision.mjs';
 import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
 import { checkStanding, mjWebEditVersion, STANDING_CATEGORIES } from './standing.mjs';
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
@@ -16,7 +18,7 @@ import {
   normalizeDeriveRecord,
   normalizeSpliceRecord,
   readOrders,
-  readOrderHistory,
+  readOrderHistory, effectiveOrders, rejectVoidedImage,
   traceLineage,
 } from './audit.mjs';
 import { verifyGate, hasProduction, assertScopeCovered, SUPPORTED_APPROVAL_VIDEO_MODELS } from './approvals.mjs';
@@ -25,7 +27,7 @@ import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mj
 import {
   canonicalJson, checkEgress, requireMjEgress, checkFilmCopies, checkOrderMapping, requireMapping,
   parseAspectRatio,
-  STATIC_STEPS, REMOVED_STEPS,
+  STATIC_STEPS, REMOVED_STEPS, imageReceiptSteps,
   LEGACY_MIGRATION_MARKER,
   readFilm,
   readPauses, recordPause,
@@ -311,6 +313,11 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   if (params.slot !== undefined && (typeof params.slot !== 'string' || !/^[a-z0-9_-]+$/.test(params.slot)))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SLOT', '槽位仅支持小写字母、数字、短横线和下划线');
   const rawRefs = Array.isArray(params.refs) ? params.refs.filter(Boolean) : [];
+  if (orders.some(r => r.voided_files?.length)) {
+    for (const value of [...rawRefs, params.inputFile, params.inputSha, params.lastFile]) {
+      if (value) rejectVoidedImage(orders, resolveFileOrSha(dir, value).sha256);
+    }
+  }
   if (mj) {
     if (!STATIC_STEPS.includes(step) || params.videoModel != null || params.withAudio ||
         params.editVideo || params.lipSync || params.extendVideo || params.audioInput || params.lastFile)
@@ -912,6 +919,124 @@ export function collectOrder(filmDir, params, opts = {}) {
   return withOrderLock(filmDir, () => collectOrderLocked(filmDir, params, opts));
 }
 
+function requireCorrection(ok, message) {
+  if (!ok) throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CORRECTION', message);
+}
+
+// 验片解码器还原像素。收图还要核对每个区块的长度、校验和及文件尾。
+function decodeStill(file) {
+  const bytes = readFileSync(file);
+  if (isPngBuffer(bytes)) {
+    let offset = 8;
+    let ended = false;
+    while (offset + 12 <= bytes.length) {
+      const size = bytes.readUInt32BE(offset);
+      const type = bytes.toString('ascii', offset + 4, offset + 8);
+      const end = offset + 8 + size;
+      if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) {
+        throw new Error('PNG 区块截断或校验失败');
+      }
+      if (offset === 8 && (type !== 'IHDR' || size !== 13 || !bytes.readUInt32BE(16) || !bytes.readUInt32BE(20))) {
+        throw new Error('PNG 文件头无效');
+      }
+      offset = end + 4;
+      if (type === 'IEND') {
+        ended = size === 0 && offset === bytes.length;
+        break;
+      }
+    }
+    if (!ended) throw new Error('PNG 缺少完整结束块');
+    try {
+      decodePng(bytes);
+      return;
+    } catch (error) {
+      if (error.ruleCode !== 'UNSUPPORTED_PNG') throw error;
+    }
+  }
+  // 按内容探测。HEIF 和视频共用容器，只有静图品牌可走 mov 解复用器。
+  const formats = ['gif', 'png_pipe', 'apng', 'jpeg_pipe', 'webp_pipe', 'bmp_pipe', 'tiff_pipe'];
+  if (/^ftyp(heic|heix|mif1|avif)$/.test(bytes.toString('latin1', 4, 12))) formats.push('mov');
+  // 同一扩展名的 JPEG 会随探测结果落到 image2 或 jpeg_pipe。只解当前单张。
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+  if (jpeg && (bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9)) {
+    throw new Error('JPEG 缺少结束标记');
+  }
+  const tiff = ['49492a00', '4d4d002a'].includes(bytes.toString('hex', 0, 4));
+  runFfmpegCommand('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
+    '-format_whitelist', formats.join(','), ...(jpeg ? ['-f', 'jpeg_pipe'] : []),
+    // TIFF 的方向、分辨率单位等可选元数据不影响像素解码。
+    ...(tiff ? [] : ['-err_detect', 'explode']), '-i', file, '-map', '0:v:0', '-f', 'null', '-']);
+}
+
+function verifyImages(dir, entries) {
+  const errors = [];
+  for (const { path, sha256 } of entries) {
+    try {
+      const file = resolve(dir, path);
+      if (!path || !statSync(file).isFile()) throw new Error('需要本地图片');
+      decodeStill(file);
+      if (sha256File(file) !== sha256) throw new Error('文件指纹与回执不符');
+    } catch (error) {
+      errors.push(path + '：' + error.message);
+    }
+  }
+  if (errors.length) throw new VsError(EXIT_CODES.RULE_REJECTED, 'IMAGE_DECODE_FAILED',
+    '静图解码或指纹校验失败：' + errors.join('；'));
+}
+
+function correctionFile(dir, value) {
+  try {
+    const path = checkedFile(dir, isAbsolute(value) ? relative(dir, value) : value);
+    return { path: toPosixRel(dir, path), sha256: sha256File(path) };
+  } catch {
+    requireCorrection(false, '需要片内未链接的普通文件：' + value);
+  }
+}
+
+export function recollectOrder(filmDir, params) {
+  const dir = resolve(filmDir);
+  const run = () => {
+    const history = readOrderHistory(dir);
+    const orders = effectiveOrders(history);
+    const film = readFilm(dir);
+    const { orderId, platformId, reason, dryRun } = params;
+    const same = orders.filter(r => r.order_id === orderId);
+    const orig = same.find(r => r.type === 'order');
+    const current = same.find(r => r.type === 'collect');
+    requireCorrection(orderId && orig && current?.files?.length && imageReceiptSteps(dir).has(orig.step) &&
+      same.filter(r => r.type === 'order' || r.type === 'collect').length === 2, '需要唯一的静图原单和收取记录');
+    requireCorrection(platformId && platformId === current.platform_order_id &&
+      (!orig.platform_order_id || orig.platform_order_id === platformId) &&
+      ['shot','version','slot','step'].every(k => current[k] === orig[k]), '平台任务、镜头、版本或槽位与原单不一致');
+    requireLocalLedger(film, orders);
+    requireCorrection(reason?.trim() && params.files?.length === current.files.length, '需要更正原因且张数须与原收取一致');
+    const files = params.files.map(f => correctionFile(dir, f));
+    const evidence = params.evidence === undefined ? undefined : correctionFile(dir, params.evidence);
+    const previous = history.findLast(r => r.type === 'collect_correction' && r.order_id === orderId);
+    if (previous && canonicalJson(previous.files) === canonicalJson(files) &&
+        previous.reason === reason.trim() && previous.evidence?.sha256 === evidence?.sha256) {
+      return { ok:true, already_corrected:true, dry_run:!!dryRun, record:previous };
+    }
+    const used = new Set(history.flatMap(r => r.files ?? [r]).map(f => f.path && resolve(dir, f.path)));
+    const replaced = new Set([...(current.voided_files ?? []), ...current.files].map(f => f.sha256));
+    for (const file of files) {
+      const path = resolve(dir, file.path);
+      requireCorrection(!used.has(path) && !replaced.has(file.sha256), '路径已用或指纹与旧图相同：' + file.path);
+      used.add(path);
+    }
+    verifyImages(dir, files);
+    const record = {
+      type:'collect_correction', order_id:orderId, platform_order_id:platformId,
+      ...(film.codename ? {codename:film.codename} : {}),
+      shot:orig.shot, version:orig.version, step:orig.step, ...(orig.slot ? {slot:orig.slot} : {}),
+      replaced_files:current.files, files, reason:reason.trim(), evidence, corrected_at:new Date().toISOString(),
+    };
+    if (!dryRun) appendOrderRecord(dir, record);
+    return { ok:true, already_corrected:false, dry_run:!!dryRun, record };
+  };
+  return params.dryRun ? run() : withOrderLock(dir, run);
+}
+
 function collectOrderLocked(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
@@ -995,6 +1120,9 @@ function collectOrderLocked(filmDir, params, opts = {}) {
           sha256: sha256File(abs),
         };
       });
+
+      const staticStep = imageReceiptSteps(dir).has(orig.step);
+      verifyImages(dir, fileEntries.filter(f => staticStep || /\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic)$/i.test(f.path)));
 
       // 视频单：逐个解码交回的片段，登记实出帧数与时长（预算按「请求与实出取大」记，见 budget.mjs）。
       // 解码不了就不登记回执，不回退成按请求时长记。

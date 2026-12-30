@@ -1338,7 +1338,33 @@ function voidedImports(rows) {
 
 export function effectiveOrders(rows) {
   const voids = voidedImports(rows);
-  return rows.filter((r, i) => r?.type !== 'import_void' && !voids.has(i));
+  const active = [];
+  const positions = new Map();
+  for (const [i, row] of rows.entries()) {
+    if (row?.type === 'import_void' || voids.has(i)) continue;
+    if (row?.type === 'collect') positions.set(row.order_id, active.length);
+    if (row?.type !== 'collect_correction') {
+      active.push(row);
+      continue;
+    }
+    const index = positions.get(row.order_id);
+    const current = active[index];
+    if (!current || !row.platform_order_id || !row.files?.length ||
+        !['platform_order_id','shot','version','slot','step'].every(k => current[k] === row[k]) ||
+        row.files.length !== current.files?.length ||
+        JSON.stringify(row.replaced_files) !== JSON.stringify(current.files)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CORRECTION', '收图更正与原收取不一致');
+    }
+    active[index] = { ...current, files: row.files,
+      voided_files: [...(current.voided_files ?? []), ...current.files] };
+  }
+  return active;
+}
+
+export function rejectVoidedImage(orders, sha) {
+  if (sha && orders.some(r => r.voided_files?.some(f => f.sha256 === sha))) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'VOIDED_IMAGE', '该图片已被收图更正作废：' + sha);
+  }
 }
 
 export function readOrders(filmDir) {
@@ -1452,11 +1478,17 @@ export function readOrderHistory(filmDir, linesOut) {
 
 // Strict append-only write: never rewrites or deletes existing lines.
 export function appendOrderRecord(filmDir, record) {
+  if (record.type === 'preview' && record.images?.length) {
+    const orders = readOrders(filmDir);
+    for (const image of record.images) rejectVoidedImage(orders, image.sha256);
+  }
   const filePath = ordersFilePath(filmDir);
   appendFileSync(filePath, `${JSON.stringify(record)}\n`, 'utf8');
 }
 
 export function buildLineageIndex(orders) {
+  if (orders.some(r => r?.type === 'collect_correction')) orders = effectiveOrders(orders);
+  const revoked = new Set(orders.flatMap(r => r?.voided_files ?? []).map(f => f.sha256));
   const orderById = new Map();
   for (const rec of orders) {
     if (rec && rec.type === 'order' && rec.order_id) {
@@ -1482,6 +1514,7 @@ export function buildLineageIndex(orders) {
     for (const f of files) {
       if (!f || typeof f.sha256 !== 'string' || !f.sha256.trim()) continue;
       const sha = f.sha256.trim().toLowerCase();
+      if (revoked.has(sha)) continue;
       const entry = {
         sha256: sha,
         source: rec.source,
@@ -1837,6 +1870,7 @@ export function auditFilm(filmDir, { sha } = {}) {
       }
     }
     const normalizedSha = resolvedSha.toLowerCase();
+    rejectVoidedImage(orders, normalizedSha);
     const matchedError = splice.errors.find(
       (err) =>
         err.output_sha256 === normalizedSha ||
@@ -1902,6 +1936,8 @@ export function auditFilm(filmDir, { sha } = {}) {
     }
   }
 
+  const voided = orders.flatMap(r => (r.voided_files ?? []).map(f => ({ ...f, order_id:r.order_id })));
+  const revoked = new Set(voided.map(f => f.sha256));
   const shotFiles = collectShotFiles(join(dir, 'shots'));
   const traced = [];
   const reproducibleDerives = [];
@@ -1912,6 +1948,7 @@ export function auditFilm(filmDir, { sha } = {}) {
   for (const absPath of shotFiles) {
     const fileSha = sha256File(absPath);
     const relPath = toPosixRel(dir, absPath);
+    if (revoked.has(fileSha)) continue;
     if (index.has(fileSha)) {
       const node = index.get(fileSha);
       if (node.source === 'derive' && node.manual_no_script) {
@@ -1939,6 +1976,7 @@ export function auditFilm(filmDir, { sha } = {}) {
         });
       } else {
         const tracedEntry = {
+          ...(node.order_id ? { order_id:node.order_id } : {}),
           path: relPath,
           sha256: fileSha,
           source: node.source,
@@ -2002,6 +2040,7 @@ export function auditFilm(filmDir, { sha } = {}) {
   return {
     ok: untraced.length === 0,
     mode: 'scan',
+    voided,
     film_dir: dir,
     traced_count: traced.length,
     untraced_count: untraced.length,
