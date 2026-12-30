@@ -8,7 +8,7 @@ import {
   statSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { sha256File, toPosixRel } from './film.mjs';
+import { imageReceiptSteps, sha256File, toPosixRel } from './film.mjs';
 import { VALID_GATES, verifyGate } from './approvals.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
@@ -1395,10 +1395,10 @@ export function checkReviewCopy(dir, path, options = {}, sha) {
   if (!stat?.isFile()) return;
   const match = findReviewCopy(join(dir, 'review'), stat.size, () => sha ??= sha256File(abs));
   if (!match) return;
+  const imageSteps = imageReceiptSteps(dir);
   const receipt = readOrders(dir).some(row => {
     if (!row || row.source !== row.type || !Array.isArray(row.files)) return false;
-    const image = row.type === 'collect' && row.order_id &&
-      ['gen', 'keyframe', 'polish', 'polish_sunburst', 'upscale', 'upscale_4k'].includes(row.step);
+    const image = row.type === 'collect' && row.order_id && imageSteps.has(row.step);
     return (image || row.type === 'render') && row.files.some(f => f?.sha256 === sha);
   });
   if (receipt) return;

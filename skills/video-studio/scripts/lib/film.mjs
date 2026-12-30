@@ -85,6 +85,29 @@ export function writeJsonFile(filePath, data) {
   writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
 }
 
+export const STATIC_STEPS = Object.freeze([
+  'gen',
+  'keyframe',
+  'polish',
+  'polish_sunburst',
+  'upscale',
+  'upscale_4k',
+]);
+export const REMOVED_STEPS = Object.freeze(['tts', 'asr']);
+
+// 自定义后期沿用下单时的片级配置，视频、渲染与已移除步骤不能充当出图回执。
+export function imageReceiptSteps(filmDir) {
+  const steps = new Set(STATIC_STEPS);
+  if (!existsSync(join(filmDir, 'film.json'))) return steps;
+  const chain = readFilm(filmDir).required_chain;
+  if (!Array.isArray(chain)) return steps;
+  for (const step of chain) {
+    if (typeof step !== 'string' || !step.trim() || REMOVED_STEPS.includes(step)) continue;
+    if (!['video', 'render', 'render_preview'].includes(step)) steps.add(step);
+  }
+  return steps;
+}
+
 export function readFilm(filmDir) {
   const dir = resolve(filmDir);
   return readJsonFile(join(dir, 'film.json'), 'film.json');

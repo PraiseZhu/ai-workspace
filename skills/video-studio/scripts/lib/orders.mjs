@@ -23,6 +23,7 @@ import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mj
 import {
   canonicalJson, checkEgress, requireMjEgress, checkFilmCopies, checkOrderMapping, requireMapping,
   parseAspectRatio,
+  STATIC_STEPS, REMOVED_STEPS,
   readFilm,
   readPauses, recordPause,
   readImageDimensions,
@@ -42,21 +43,13 @@ import {
 
 export { VALID_LINEAGE_SOURCES, appendOrderRecord, readOrders };
 
-const STATIC_STEPS = Object.freeze([
-  'gen',
-  'keyframe',
-  'polish',
-  'polish_sunburst',
-  'upscale',
-  'upscale_4k',
-]);
 export const BASE_VALID_STEPS = Object.freeze([
   ...STATIC_STEPS,
   'video',
   'render',
 ]);
 
-export const REMOVED_STEPS = Object.freeze(['tts', 'asr']);
+export { REMOVED_STEPS };
 
 export const SUPPORTED_VIDEO_MODELS = SUPPORTED_APPROVAL_VIDEO_MODELS;
 

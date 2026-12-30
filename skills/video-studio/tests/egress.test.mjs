@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, writeSyntheticPng, makeSyntheticVideo } from './fixtures/helpers.mjs';
-import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { signGate } from './fixtures/accept/make-film.mjs';
 
 const DELIVERY = 'edit/delivery-v1.mp4';
@@ -309,6 +309,7 @@ test('SC2 审阅包批准不覆盖副本，精确批准或生产回执才可继�
     const review = 'review/pack/frame.png';
     const filmPath = join(filmDir, 'film.json');
     const film = JSON.parse(readFileSync(filmPath));
+    film.required_chain = ['video', 'render', 'render_preview', 'tts', 'asr'];
     film.egress_allowlist.push({ pattern: 'shots/*/*/first.png', services: ['mivo'] });
     writeFileSync(filmPath, JSON.stringify(film));
     cpSync(writeSyntheticPng(join(filmDir, review), 32, 32, 'review'), join(filmDir, asset));
@@ -329,6 +330,11 @@ test('SC2 审阅包批准不覆盖副本，精确批准或生产回执才可继�
       writeFileSync(ledger, JSON.stringify({ type, source: type, files, order_id: 'V1', step: 'video' }) + '\n');
       assert.equal(check().status, 3);
     }
+    for (const step of [...film.required_chain, 'undeclared']) {
+      writeFileSync(ledger, JSON.stringify({ type: 'collect', source: 'collect', files, order_id: 'K2', step }) + '\n');
+      assert.equal(check().status, 3);
+      assert.equal(register().status, 3);
+    }
     for (const type of ['render', 'collect']) {
       writeFileSync(ledger, JSON.stringify({ type, source: type, files, order_id: 'K1', step: 'keyframe' }) + '\n');
       for (const res of [check(), register()]) assert.equal(res.status, 0, res.stdout + res.stderr);
@@ -336,5 +342,30 @@ test('SC2 审阅包批准不覆盖副本，精确批准或生产回执才可继�
     writeFileSync(ledger, '');
     signGate(signing, filmDir, 'g1', [asset]);
     for (const res of [check(), register()]) assert.equal(res.status, 0, res.stdout + res.stderr);
+  });
+});
+
+test('SC2 自定义后期步骤收图后被审阅包收录，原文件仍可登记和外传', () => {
+  withTmp('vs-custom-receipt-', tmp => {
+    const { signing, filmDir } = setup(tmp.root, tmp.env);
+    const asset = 'shots/S06/v1/relight.png';
+    const filmPath = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(filmPath));
+    film.required_chain = ['relight_custom'];
+    film.egress_allowlist.push({ pattern: 'shots/*/*/relight.png', services: ['mivo'] });
+    writeFileSync(filmPath, JSON.stringify(film));
+    writeFileSync(join(filmDir, 'orders.jsonl'), '');
+    grantSignedBudget(filmDir, signing);
+    const run = args => signing.runVs([...args, '--film', filmDir, '--json'], signing.envVerify);
+    const order = ['--order', 'ord-relight'];
+    const added = run(['order', 'add', ...order, '--shot', 'S06', '--step', 'relight_custom', '--maker-model', 'gpt-test']);
+    assert.equal(added.status, 0, added.stdout + added.stderr);
+    const file = writeSyntheticPng(join(filmDir, asset), 1920, 1080, 'relight');
+    const collected = run(['order', 'collect', ...order, '--files', file]);
+    assert.equal(collected.status, 0, collected.stdout + collected.stderr);
+    cpSync(file, join(filmDir, 'review/pack/relight.png'));
+    const check = run(['egress', 'check', '--asset', asset, '--service', 'mivo']);
+    const imported = run(['import', '--shot', 'S06', '--file', asset, '--source', 'manual']);
+    assert.deepEqual([check.status, imported.status], [0, 0], check.stdout + imported.stdout);
   });
 });
