@@ -284,3 +284,19 @@ test('#707 同片并发等锁后重新查重，不同素材分别放行，相同
   assert.equal(entries.length, 6);
   assert.equal(new Set(entries.map(row => row.sha256)).size, 6);
 });
+
+test('mj-web 不沿用无签批模板豁免，即使画风套装和白名单都允许', () => {
+  withTmp('vs-egress-mj-', ({ root, env }) => {
+    const { signing, filmDir } = setup(root, env);
+    const path = join(filmDir, 'film.json');
+    const film = JSON.parse(readFileSync(path));
+    film.style.kit = { id: 'test-kit', model: 'midjourney', version: '9', channels: ['mj-web-9'] };
+    film.egress_allowlist = [{ pattern: 'characters/**', services: ['mj-web'] }];
+    writeFileSync(path, JSON.stringify(film));
+    const result = signing.runVs(['egress', 'check', '--film', filmDir, '--asset', 'characters/ref.png',
+      '--service', 'mj-web', '--json']);
+    assert.equal(result.status, 3);
+    assert.equal(JSON.parse(result.stdout).code, 'EGRESS_DENIED');
+    assert.match(JSON.parse(result.stdout).message, /外传签批/);
+  });
+});

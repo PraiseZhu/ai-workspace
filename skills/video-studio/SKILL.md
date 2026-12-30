@@ -48,6 +48,8 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `adopt --project <目录> --asset-list <清单> [--warmth-unit ratio\|diff]` | 接管已有项目为片子，只新增文件不改已有文件；`--warmth-unit` 声明资产清单冷暖值的单位 | 已实现（子 1；`--warmth-unit` 子 12） |
 | `contract --film <目录> --shot <镜头> [--json]` | 合并设定卡、片子铁律与镜头字段，输出镜头契约与 `contract_sha256` | 已实现（子 1） |
 | `order check --film <目录> --ledger mivo [--est <张>] [--est-videos <段>] [--est-sec <秒>]` | 输出已验签余额（和 `order add` 同一份计算，不读 `film.json` 未签名预算），预计用量超出余额时拒绝 | 已实现（子 1；子 9 改走验签） |
+| `order add --service mj-web --film <目录> --order <号> --shot <镜> --step keyframe --maker-model <模型> [--slot first或last] [--refs <片内路径>]` | 已绑套装、按片授权与外传签批核验后登记静态图占位。视频仍只走 Mivo | 已实现 |
+| `order list --film <目录> [--order <号>] [--shot <镜>] [--service <服务>] [--pending] [--json]` | 只读查询在途单、收取回执和失败记录 | 已实现 |
 | `order add --film <目录> --order <号> --shot <镜> --step <步> --maker-model <模型> …` | 经输入门禁与范围门（同 `scope --check`，含本地 render 单）校验后追加下单记录到 `orders.jsonl` | 已实现（子 1；范围门子 12） |
 | `order collect --film <目录> --order <号> --files <路径,…> [--route <实际通道>]` | 收取产物计算 sha256，实际通道与声明不同时写 `route_drift: true`；视频单逐个解码记实出帧数与 `actual_duration_sec`，预算已用秒数按请求与实出取大 | 已实现（子 1；实出记账子 14），见 [docs/orders.md](docs/orders.md) |
 | `order fail --film <目录> --order <号> --reason <原因>` | 外部服务明确失败时记录失败 | 已实现（子 1） |
