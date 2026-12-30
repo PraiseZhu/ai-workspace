@@ -804,6 +804,7 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
     }
     let director;
     let lastShots;
+    let lastBible;
     for (let i = 0; i < revisions.length; i += 1) {
       const rev = revisions[i];
       if (!isPlainObject(rev)) {
@@ -837,7 +838,7 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
         );
       }
       if (rev.type === 'character-refs') {
-        validateRefRevision(dir, rev, lastShots);
+        validateRefRevision(dir, rev, lastShots, lastBible);
       } else if (rev.type === 'egress-allowlist') {
         const only = (obj, key, value) => isPlainObject(obj) && Object.keys(obj).length === 1 && obj[key] === value;
         const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -873,6 +874,7 @@ export function readLegacyMigration(filmDir, { film = null, required = false } =
         validateRevisionSources(rev.sources, i);
       }
       lastShots = rev.updated_files?.shots_sha256 ?? lastShots;
+      lastBible = rev.updated_files?.bible_sha256 ?? lastBible;
       expectedFilmSha = toSha;
     }
     if (director !== undefined && director !== filmDoc.director_session) {
@@ -4847,12 +4849,13 @@ export function appendCharacterRef(dir, film, id, ref) {
 const refFilmHash = film => sha256Buffer(Buffer.from(serializeFilm(film)));
 
 // 保留改前版本，后续即使换导演、升版，也可以独立重放每次补登。
-function validateRefRevision(dir, rev, lastShots) {
+function validateRefRevision(dir, rev, lastShots, lastBible) {
   const { previous_files: before, updated_files: after, sources, previous_film: film } = rev;
   try {
     const validFiles = files => isPlainObject(files) && Object.keys(files).length === 3 &&
       [files.bible_sha256, files.shots_sha256].every(h => typeof h === 'string' && SHA256_HEX_RE.test(h));
     if (validFiles(before) && validFiles(after) && before.bible_sha256 === after.bible_sha256 &&
+        (!lastBible || before.bible_sha256 === lastBible) &&
         before.shots_sha256 === after.shots_sha256 && (!lastShots || before.shots_sha256 === lastShots) &&
         before.film_sha256 === rev.from_film_sha256 && after.film_sha256 === rev.to_film_sha256 &&
         isPlainObject(sources) && Object.keys(sources).length === 2 && sources.sha256 === rev.ref.sha256 &&
@@ -4893,7 +4896,10 @@ export function addCharacterRef({ project, character, ref, label, derivedFrom, r
     const writes = [{rel:'film.json',abs:path,before:raw,after:serializeFilm(updated)}];
     if (migration) {
       for (const name of ['bible','shots']) {
-        before[name+'_sha256'] = after[name+'_sha256'] = sha256File(additionFile(dir,name+'.json'));
+        const key = name + '_sha256';
+        const prior = migration.revisions?.findLast(rev => rev.updated_files?.[key]);
+        before[key] = after[key] = sha256File(additionFile(dir,name+'.json'));
+        requireRef(!prior || prior.updated_files[key] === before[key], name + '.json 与迁入修订不一致');
       }
       const revision = {
         type:'character-refs', from_film_sha256:before.film_sha256, to_film_sha256:after.film_sha256,

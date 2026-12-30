@@ -760,6 +760,7 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
         signed.payload.production.marker_sha256 === state.active.payload.production.marker_sha256 &&
         signed.version < state.active.version && Date.parse(signed.payload.signed_at) < Date.parse(state.active.payload.signed_at))
       state.previousOpening = signed;
+    if (state.active && !state.priorPass && signed.decision === 'pass') state.priorPass = signed;
     if (!state.active && signed.decision === 'pass')
       state.active = strict ? verifyApprovalFile(dir, file.path, options) : signed;
   }
@@ -805,9 +806,15 @@ function replayAdditions(dir, original, migration, production) {
 }
 
 // 从上一张签过的开拍批准恢复原片，任何一处无法证明都保留用户确认。
-function onlyCharacterRefs(dir, film, request, options) {
+function onlyCharacterRefs(dir, film, request, options, requestPath = null) {
   try {
-    const payload = openingHistory(dir,options).active?.payload;
+    const {active, priorPass} = openingHistory(dir, options);
+    let payload = active?.payload;
+    // 状态查询在签发后仍按同一申请的原基线重放。仅凭请求内自报的版本不能回退基线。
+    if (requestPath && payload?.request_file === toPosixRel(dir, requestPath)) {
+      if (payload.request_sha256 !== sha256File(requestPath)) return false;
+      payload = priorPass?.payload;
+    }
     if (!payload || !request.production || request.video_model !== payload.video_model ||
         sha256Json(request.fallback_models ?? []) !== sha256Json(payload.fallback_models ?? []) ||
         request.scope_sha256 !== payload.scope_sha256 || request.budget || request.animatic || request.samples) return false;
@@ -819,7 +826,17 @@ function onlyCharacterRefs(dir, film, request, options) {
         filmBytesHash(film) !== sha256File(join(dir,'film.json'))) return false;
     let replay = original;
     if (migration) {
-      for (const rev of additionsSinceOpening(dir,migration,prod,'character-refs')) {
+      const additions = additionsSinceOpening(dir,migration,prod,'character-refs');
+      if (!additions.length) return false;
+      // 只信开拍签名覆盖的材料或其锁定的修订前缀。不能让首条补登自证原始指纹。
+      const prefix = migration.revisions.slice(0, -additions.length);
+      for (const name of ['bible', 'shots']) {
+        const key = name + '_sha256';
+        const signed = payload.files.find(item => item.path === name + '.json')?.sha256;
+        const baseline = signed ?? prefix.findLast(rev => rev.updated_files?.[key])?.updated_files[key];
+        if (!baseline || baseline !== additions[0].previous_files[key]) return false;
+      }
+      for (const rev of additions) {
         if (rev.from_film_sha256 !== filmBytesHash(replay) ||
             ['bible','shots'].some(n => rev.updated_files[n+'_sha256'] !== sha256File(join(dir,n+'.json')))) return false;
         replay = appendCharacterRef(dir,replay,rev.sources.character,rev.ref);
@@ -2601,7 +2618,7 @@ export function computeGateStatus(
   let needsUser = null;
   let needsUserReasons = [];
   if (requestData) {
-    if (cleanGate === 'g0' && onlyCharacterRefs(dir,film,requestData,{env,configPath,pubPath})) {
+    if (cleanGate === 'g0' && onlyCharacterRefs(dir,film,requestData,{env,configPath,pubPath},latestReqEntry.path)) {
       needsUser = false;
       needsUserReasons = [refReason];
     } else if (USER_GATES.includes(cleanGate)) {

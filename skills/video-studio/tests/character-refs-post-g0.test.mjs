@@ -16,7 +16,7 @@ const read = path => JSON.parse(readFileSync(path));
 const write = (path, doc) => writeFileSync(path, JSON.stringify(doc, null, 2) + '\n');
 const kit = {id:'studio', model:'synthetic', version:'9', channels:['mj-web-9','mivo-9']};
 
-function setup(t, legacy) {
+function setup(t, legacy, noShotsBaseline = false) {
   const tmp = createTempEnv();
   t.after(tmp.cleanup);
   const fx = legacy ? buildLegacyV8Fixture(tmp.root) :
@@ -65,6 +65,12 @@ function setup(t, legacy) {
     sign(request('scope'));
     sign(request('egress'));
   }
+  if (noShotsBaseline) {
+    const doc = read(marker);
+    doc.revisions.at(-1).previous_files.shots_sha256 = null;
+    doc.revisions.at(-1).updated_files.shots_sha256 = null;
+    write(marker,doc);
+  }
   open();
   if (legacy) ok('resume','--by','BUILD','--quote','恢复全片制作');
   writePng(file('sheet.png'),createImage(90,80,122));
@@ -103,7 +109,11 @@ for (const legacy of [true,false]) {
     const req = request('g0','--video-model','minimax-h3');
     assert.equal(req.needs_user,false);
     assert.match(req.needs_user_reasons.join(''),/参考图/);
+    const status = () => ok('gate','status','--gate','g0').request;
+    assert.equal(status().needs_user,false);
     sign(req);
+    assert.equal(status().needs_user,false);
+    assert.deepEqual(status().needs_user_reasons,req.needs_user_reasons);
     for (const gate of ['g0','g1','egress','scope']) assert.equal(verifyGate(dir,gate,options).decision,'pass');
     ok('order','check','--est-videos','1');
     writePng(file('frame.png'),createImage(160,90,187));
@@ -133,6 +143,9 @@ for (const legacy of [true,false]) {
         changed.revisions.at(-1).updated_files[key] = 'a'.repeat(64);
         write(marker,changed);
         assert.throws(()=>readLegacyMigration(dir),{ruleCode:'INVALID_REVISION_CHAIN'});
+        changed.revisions.at(-1).previous_files[key] = 'a'.repeat(64);
+        write(marker,changed);
+        assert.throws(()=>readLegacyMigration(dir),{ruleCode:'INVALID_REVISION_CHAIN'});
       }
       write(marker,markerDoc);
       write(path,{...read(path),title:'夹带修改'});
@@ -143,3 +156,22 @@ for (const legacy of [true,false]) {
     }
   });
 }
+
+test('SC2 补登前改动设定卡不得成为新的指纹基线', t => {
+  const {file,dir,add} = setup(t,true);
+  const bible = file('bible.json');
+  write(bible,{...read(bible),title:'未经批准'});
+  const before = snapshot(dir);
+  assert.notEqual(add().status,0);
+  assert.deepEqual(snapshot(dir),before);
+});
+
+test('SC2 缺开拍镜头指纹时不能凭补登时的磁盘内容免用户确认', t => {
+  const {file,request,add} = setup(t,true,true);
+  const path = file('shots.json');
+  const doc = read(path);
+  doc.shots[0].face_closeup = !doc.shots[0].face_closeup;
+  write(path,doc);
+  assert.equal(add().status,0);
+  assert.equal(request('g0','--video-model','minimax-h3').needs_user,true);
+});
