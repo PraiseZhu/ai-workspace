@@ -1,15 +1,24 @@
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../approve-exec/scripts/lib/common.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const owner = 'PraiseZhu';
 const authors = new Set([owner, 'praise-qa[bot]']);
 const sha = /^[a-f0-9]{40}$/;
 const validRepo = /^(?![^/]+\/\.{1,2}$)[\w.-]+\/[\w.-]+$/;
 
-function run(command, args) {
+function run(command, args, cwd) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' };
+  if (cwd) {
+    for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) {
+      delete env[key];
+    }
+  }
   return execFileSync(command, args, {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 90000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' },
+    env, cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -35,6 +44,8 @@ function classify(repo, branch, pulls, inherited) {
   if (/^(main$|master$|release\/|integration\/)/.test(name)) return 'reserved';
   if (inherited.has(name)) return 'upstream';
   if (!sha.test(commit?.sha)) return 'unknown';
+  if (pulls.some(p => p.state === 'open' && p.base?.ref === name &&
+      p.base.repo?.full_name === repo.full_name)) return 'open';
   const matches = pulls.filter(p => p.head?.ref === name && p.head.repo?.full_name === repo.full_name);
   if (!matches.length) return 'noPR';
   if (matches.some(p => p.state === 'open')) return 'open';
@@ -75,11 +86,18 @@ function remove(repo, branch, bases) {
     const head = encodeURIComponent(full.split('/')[0] + ':' + branch.name);
     if (list('repos/' + base + '/pulls?state=open&head=' + head).length) return 'open';
   }
+  if (list('repos/' + full + '/pulls?state=open&base=' + encodeURIComponent(branch.name)).length) return 'open';
   const last = api('repos/' + full + '/branches/' + encodeURIComponent(branch.name));
   if (last.name !== branch.name || last.protected !== false || last.commit?.sha !== expected) return 'changed';
   // 由接收端比较旧值，覆盖最后一次读取与实际删除之间的竞态。
-  run('git', ['push', '--force-with-lease=' + ref + ':' + expected,
-    'https://github.com/' + full + '.git', ':' + ref]);
+  const dir = mkdtempSync(join(tmpdir(), 'remote-sweep-'));
+  try {
+    run('git', ['init', '--bare', '--quiet', '.'], dir);
+    run('git', ['push', '--force-with-lease=' + ref + ':' + expected,
+      'https://github.com/' + full + '.git', ':' + ref], dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   return 'deleted';
 }
 
@@ -140,7 +158,7 @@ export function sweep({ apply = false, daily = false } = {}) {
   return report;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const flags = process.argv.slice(2);
   if (flags.some(f => !['--apply', '--daily'].includes(f))) throw Error('未知参数');
   try {
