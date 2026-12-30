@@ -782,6 +782,17 @@ function shouldDropForPureBlackTransition(q, shotRuleIds = new Set()) {
   return true;
 }
 
+function isShotIntentQuestion(q, shotId = '') {
+  if (!q || q.kind !== 'must') return false;
+  const src = String(q.source || '').trim();
+  if (shotId) {
+    if (src === `shot.${shotId}.camera`) return true;
+    const prefix = `shot.${shotId}.intentional.`;
+    return src.startsWith(prefix) && /^\d+$/.test(src.slice(prefix.length));
+  }
+  return /^shot\.[^.]+\.(?:camera|intentional\.\d+)$/.test(src);
+}
+
 export function buildQuestions({
   packId,
   kind,
@@ -801,8 +812,14 @@ export function buildQuestions({
     n += 1;
     questions.push({ id: `Q${String(n).padStart(2, '0')}`, ...q });
   };
+  const shotId = String(shot?.id || '').trim();
   const shotRuleIds = pureBlackNoCharacter ? collectShotRuleIds(shot) : new Set();
+  const shotIntentQuestions = [];
   for (const q of contractVisionQuestions(contract?.items || [])) {
+    if (isShotIntentQuestion(q, shotId)) {
+      shotIntentQuestions.push(q);
+      continue;
+    }
     if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q, shotRuleIds)) continue;
     add(q);
   }
@@ -852,6 +869,10 @@ export function buildQuestions({
         question: '本镜纯黑过场与转场衔接是否平滑自然，没有转场破绽或画面跳变？',
       });
     }
+  }
+  // 本镜分镜意图（intentional、做法 C camera）独立加入，既不被纯黑过滤误删，也不顶替既有白闪/黑闪/转场检查
+  for (const q of shotIntentQuestions) {
+    add(q);
   }
   for (const { cut, file } of seamFiles) {
     add({

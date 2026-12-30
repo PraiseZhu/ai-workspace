@@ -242,36 +242,41 @@ function extractIntentionalText(raw) {
 }
 
 function addShotIntentItems(shot, itemMap) {
+  const added = [];
+  const pushIntentItem = (id, text) => {
+    if (itemMap.has(id)) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'CONTRACT_ID_CONFLICT',
+        `镜头 ${shot.id} 的分镜意图条目编号 ${id} 与已有契约规则冲突，请调整自定义规则 id`,
+        { shot: shot.id, id },
+      );
+    }
+    added.push({
+      id,
+      kind: 'must',
+      detector: 'vision',
+      text,
+      question: `画面是否满足以下要求：${text}？`,
+    });
+  };
   if (Array.isArray(shot.intentional)) {
     let seq = 0;
     for (const raw of shot.intentional) {
       const text = extractIntentionalText(raw);
       if (!text) continue;
       seq += 1;
-      const id = `shot.${shot.id}.intentional.${seq}`;
-      itemMap.set(id, {
-        id,
-        kind: 'must',
-        detector: 'vision',
-        text,
-        question: `画面是否满足以下要求：${text}？`,
-      });
+      pushIntentItem(`shot.${shot.id}.intentional.${seq}`, text);
     }
   }
   const mode = String(shot.mode || '').trim().toUpperCase();
   if (mode === 'C' && typeof shot.camera === 'string') {
     const cameraText = shot.camera.trim();
     if (cameraText) {
-      const id = `shot.${shot.id}.camera`;
-      itemMap.set(id, {
-        id,
-        kind: 'must',
-        detector: 'vision',
-        text: cameraText,
-        question: `画面是否满足以下要求：${cameraText}？`,
-      });
+      pushIntentItem(`shot.${shot.id}.camera`, cameraText);
     }
   }
+  return added;
 }
 
 export function buildShotContract(filmDir, shotId, opts = {}) {
@@ -360,8 +365,8 @@ export function buildShotContract(filmDir, shotId, opts = {}) {
   // 本单上线前已写入的验片记录、契约指纹与返修计次按既有条目集合核验；
   // 新增的分镜意图（intentional、做法 C camera）仅用于新出验片包出题，不使旧记录失效或重置返修计次。
   const fingerprintItems = Array.from(itemMap.values());
-  addShotIntentItems(shot, itemMap);
-  const items = Array.from(itemMap.values());
+  const intentItems = addShotIntentItems(shot, itemMap);
+  const items = [...fingerprintItems, ...intentItems];
   const durationSec = Number(shot.duration_sec || 0);
   const actionBySec =
     typeof shot.action_by_sec === 'number' && Number.isFinite(shot.action_by_sec)

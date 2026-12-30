@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildCharacterSettingItems, buildShotContract } from '../scripts/lib/contract.mjs';
 import { createImage, writePng } from '../scripts/lib/qc-vision.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
-import { runVs } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import {
   MAKER_MODEL,
   keyPath,
@@ -378,29 +379,194 @@ test('SC2 旧记录兼容：本单上线前按旧契约写入的验片记录、�
   assert.deepEqual(repairV6Err.counted_attempts, [4, 5]);
   assert.deepEqual([repairV6Err.defect_id, repairV6Err.occurrence, repairV6Err.max_attempts], ['typography', 3, 1]);
 
-  // 4. 上线前已通过关键帧验片的带 intentional 镜头（S06），在视频下单门禁不会误报 CONTRACT_CHANGED
-  writeFileSync(
-    join(e.filmDir, 'qc', 'S06', 'v1', 'report.json'),
-    JSON.stringify({
-      schema: 1,
-      shot: 'S06',
-      attempt: 1,
-      kind: 'keyframe',
-      stage: 'final',
-      contract_sha256: oldS06Sha,
-      result: 'pass',
-      valid: true,
-      inputs: [{ file: 'shots/S06/keyframes/S06_first.png', sha256: e.keyframeSha }],
-      defects: [],
-    }),
-    'utf8',
+  // 4. 上线前已通过关键帧验片的带 intentional 镜头（S06），在合规视频下单门禁中真实通过（exit 0 并落账），篡改指纹才报 CONTRACT_CHANGED（exit 3）
+  const orderTmp = createTempEnv('vs-intent-order-');
+  t.after(orderTmp.cleanup);
+  const signing = createTestSigningEnv(orderTmp.root, orderTmp.env);
+  const orderEnv = { ...orderTmp.env, ...signing.envVerify };
+  const orderFilmDir = join(orderTmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), orderFilmDir, { recursive: true });
+  writeFileSync(join(orderFilmDir, 'orders.jsonl'), '', 'utf8');
+
+  const approvedRefs = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const p = writeSyntheticPng(join(orderFilmDir, 'characters', `ref-${i}.png`), 1024, 1024, `intent-ref-${i}`);
+    approvedRefs.push({ path: p, sha256: sha256File(p) });
+  }
+  const orderBiblePath = join(orderFilmDir, 'bible.json');
+  const orderBible = readJson(orderBiblePath);
+  orderBible.approved_refs = approvedRefs.map((r) => ({ sha256: r.sha256 }));
+  writeFileSync(orderBiblePath, `${JSON.stringify(orderBible, null, 2)}\n`, 'utf8');
+
+  const preIntentSha = buildShotContract(orderFilmDir, 'S06').contract_sha256;
+  updateShots(orderFilmDir, (shots) => {
+    const s06 = shots.find((s) => s.id === 'S06');
+    s06.intentional = ['耳后安装细节', '反光保留'];
+  });
+  assert.equal(buildShotContract(orderFilmDir, 'S06').contract_sha256, preIntentSha);
+
+  grantSignedBudget(orderFilmDir, signing, {
+    gate: 'g1',
+    images: 40,
+    videos: 10,
+    videoSec: 50,
+    videoModel: 'minimax-h3',
+  });
+
+  const kfGen = writeSyntheticPng(join(orderFilmDir, 'shots', 'S06', 'v1', 'kf_gen.png'), 1920, 1080, 'intent-gen');
+  const kfPolish = writeSyntheticPng(join(orderFilmDir, 'shots', 'S06', 'v1', 'kf_polish.png'), 1920, 1080, 'intent-polish');
+  const kf4k = writeSyntheticPng(join(orderFilmDir, 'shots', 'S06', 'v1', 'kf_4k.png'), 3840, 2160, 'intent-4k');
+  assert.equal(
+    signing.runVs(['order', 'add', '--film', orderFilmDir, '--order', 'ord-gen', '--shot', 'S06', '--step', 'gen', '--maker-model', 'gpt-test', '--capability', 'mivo.image.gen'], orderEnv).status,
+    0,
   );
-  const orderCheck = runVs(
+  assert.equal(
+    signing.runVs(['order', 'collect', '--film', orderFilmDir, '--order', 'ord-gen', '--files', kfGen, '--route', 'mivo.image.gen'], orderEnv).status,
+    0,
+  );
+  assert.equal(
+    signing.runVs(['order', 'add', '--film', orderFilmDir, '--order', 'ord-polish', '--shot', 'S06', '--step', 'polish_sunburst', '--maker-model', 'gpt-test', '--input', kfGen], orderEnv).status,
+    0,
+  );
+  assert.equal(
+    signing.runVs(['order', 'collect', '--film', orderFilmDir, '--order', 'ord-polish', '--files', kfPolish], orderEnv).status,
+    0,
+  );
+  assert.equal(
+    signing.runVs(['order', 'add', '--film', orderFilmDir, '--order', 'ord-4k', '--shot', 'S06', '--step', 'upscale_4k', '--maker-model', 'gpt-test', '--input', kfPolish], orderEnv).status,
+    0,
+  );
+  assert.equal(
+    signing.runVs(['order', 'collect', '--film', orderFilmDir, '--order', 'ord-4k', '--files', kf4k], orderEnv).status,
+    0,
+  );
+
+  const orderQcPath = join(orderFilmDir, 'qc', 'S06', 'v1', 'report.json');
+  mkdirSync(join(orderFilmDir, 'qc', 'S06', 'v1'), { recursive: true });
+  const passReport = {
+    schema: 1,
+    shot: 'S06',
+    attempt: 1,
+    kind: 'keyframe',
+    stage: 'final',
+    contract_sha256: preIntentSha,
+    inputs: [{ sha256: sha256File(kf4k), lineage: ['gen', 'polish_sunburst', 'upscale_4k'] }],
+    result: 'pass',
+    defects: [],
+    needs_human: [],
+  };
+  writeFileSync(orderQcPath, `${JSON.stringify(passReport, null, 2)}\n`, 'utf8');
+
+  const refsArg = approvedRefs.map((r) => r.path).join(',');
+  const orderOk = signing.runVs(
     [
-      'order', 'add', '--film', e.filmDir, '--shot', 'S06', '--version', '1', '--step', 'video',
-      '--model', 'minimax-h3', '--input', e.keyframe, '--budget', '1', '--dry-run', '--json',
+      'order', 'add', '--film', orderFilmDir, '--order', 'ord-video-ok', '--shot', 'S06', '--step', 'video',
+      '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--capability', 'mivo.video.gen', '--input', kf4k, '--refs', refsArg, '--json',
     ],
-    e.env,
+    orderEnv,
   );
-  assert.doesNotMatch(orderCheck.stderr + orderCheck.stdout, /CONTRACT_CHANGED/, '上线前已过关键帧的带 intentional 镜头不得触发 CONTRACT_CHANGED');
+  assert.equal(orderOk.status, 0, `旧指纹带 intentional 镜头视频下单应通过：${orderOk.stdout} ${orderOk.stderr}`);
+  assert.match(readFileSync(join(orderFilmDir, 'orders.jsonl'), 'utf8'), /"order_id":"ord-video-ok"/);
+
+  // 反例：篡改报告里的 contract_sha256，同一命令必须退出码 3 并报 CONTRACT_CHANGED
+  writeFileSync(orderQcPath, `${JSON.stringify({ ...passReport, contract_sha256: 'a'.repeat(64) }, null, 2)}\n`, 'utf8');
+  const orderStale = signing.runVs(
+    [
+      'order', 'add', '--film', orderFilmDir, '--order', 'ord-video-stale', '--shot', 'S06', '--step', 'video',
+      '--maker-model', 'gpt-test', '--video-model', 'minimax-h3', '--capability', 'mivo.video.gen', '--input', kf4k, '--refs', refsArg, '--json',
+    ],
+    orderEnv,
+  );
+  assert.equal(orderStale.status, 3, `过期指纹必须触发 CONTRACT_CHANGED：${orderStale.stdout} ${orderStale.stderr}`);
+  assert.match(orderStale.stderr + orderStale.stdout, /CONTRACT_CHANGED/);
+});
+
+test('回归：自定义规则与分镜意图 id 冲突时拒绝覆盖；纯黑无角色做法 C 镜头保留闪帧、转场与 camera 题', (t) => {
+  // P2-1 回归：bible.items 与 shot.never 中自定义 id 撞上 shot.<镜>.intentional.1 或 shot.<镜>.camera 时报错拒绝，不得静默覆盖
+  const e1 = setupVisionEnv('vs-intent-collision-');
+  t.after(e1.cleanup);
+
+  const biblePath = join(e1.filmDir, 'bible.json');
+  const bibleDoc = readJson(biblePath);
+  bibleDoc.items.push({
+    id: 'shot.S06.intentional.1',
+    kind: 'never',
+    detector: 'vision',
+    text: '禁止额外角色',
+    question: '画面是否出现额外角色？',
+  });
+  writeFileSync(biblePath, `${JSON.stringify(bibleDoc, null, 2)}\n`, 'utf8');
+  updateShots(e1.filmDir, (shots) => {
+    const s06 = shots.find((s) => s.id === 'S06');
+    s06.intentional = ['耳后安装细节'];
+    const s07 = shots.find((s) => s.id === 'S07');
+    s07.mode = 'C';
+    s07.camera = '静止字卡，末尾收黑';
+    s07.never = [{ id: 'shot.S07.camera', text: '不得出现字幕' }];
+  });
+
+  const conflictS06 = runVs(['contract', '--film', e1.filmDir, '--shot', 'S06', '--json'], e1.env);
+  assert.equal(conflictS06.status, 2, `P2-1: bible.items 冲突不得静默覆盖：${conflictS06.stdout} ${conflictS06.stderr}`);
+  assert.equal(JSON.parse(conflictS06.stdout || conflictS06.stderr).code, 'CONTRACT_ID_CONFLICT');
+
+  const conflictS07 = runVs(['contract', '--film', e1.filmDir, '--shot', 'S07', '--json'], e1.env);
+  assert.equal(conflictS07.status, 2, `P2-1: shot.never 冲突不得静默覆盖：${conflictS07.stdout} ${conflictS07.stderr}`);
+  assert.equal(JSON.parse(conflictS07.stdout || conflictS07.stderr).code, 'CONTRACT_ID_CONFLICT');
+
+  // P2-2 回归：纯黑无角色做法 C 镜头，camera 含「过场」不得挤掉 motion_distortion，含「角色」也不得把 camera 题误删
+  const e2 = setupVisionEnv('vs-intent-pureblack-');
+  t.after(e2.cleanup);
+  const blackImg = join(e2.filmDir, 'shots', 'S07', 'keyframes', 'S07_black.png');
+  writePng(blackImg, createImage(320, 180, 0));
+  writeProgram(e2.filmDir, 'S07', 1, 'keyframe');
+  writeProgram(e2.filmDir, 'S07', 2, 'keyframe');
+
+  updateShots(e2.filmDir, (shots) => {
+    const s07 = shots.find((s) => s.id === 'S07');
+    s07.mode = 'C';
+    s07.characters = [];
+    s07.hands_visible = false;
+    s07.face_closeup = false;
+    s07.props = [];
+    s07.must_keep = [];
+    s07.never = [];
+    s07.intentional = [];
+    s07.camera = '纯黑过场，停留两秒';
+  });
+
+  const res1 = runVs(
+    ['qc', 'pack', '--film', e2.filmDir, '--shot', 'S07', '--attempt', '1', '--kind', 'keyframe', '--image', blackImg, '--json'],
+    e2.env,
+  );
+  assert.equal(res1.status, 0, res1.stderr || res1.stdout);
+  const qs1 = readJson(join(JSON.parse(res1.stdout).pack_dir, 'questions.json')).questions;
+  assert.ok(qs1.some((q) => q.source === 'flash'), `纯黑过场应保留 flash 检查：${JSON.stringify(qs1)}`);
+  assert.ok(qs1.some((q) => q.source === 'motion_distortion'), `camera 含「过场」不得挤掉 motion_distortion 检查：${JSON.stringify(qs1)}`);
+  assert.ok(
+    qs1.some((q) => q.source === 'shot.S07.camera' && q.question === '画面是否满足以下要求：纯黑过场，停留两秒？'),
+    `纯黑过场应保留 camera 题：${JSON.stringify(qs1)}`,
+  );
+
+  // camera 含「角色」字样也不得被纯黑过滤误删
+  updateShots(e2.filmDir, (shots) => {
+    const s07 = shots.find((s) => s.id === 'S07');
+    s07.camera = '纯黑无角色过场，停留两秒';
+    s07.intentional = ['全黑无人物留白两秒'];
+  });
+  const res2 = runVs(
+    ['qc', 'pack', '--film', e2.filmDir, '--shot', 'S07', '--attempt', '2', '--kind', 'keyframe', '--image', blackImg, '--json'],
+    e2.env,
+  );
+  assert.equal(res2.status, 0, res2.stderr || res2.stdout);
+  const qs2 = readJson(join(JSON.parse(res2.stdout).pack_dir, 'questions.json')).questions;
+  assert.ok(qs2.some((q) => q.source === 'flash'), JSON.stringify(qs2));
+  assert.ok(qs2.some((q) => q.source === 'motion_distortion'), JSON.stringify(qs2));
+  assert.ok(
+    qs2.some((q) => q.source === 'shot.S07.camera' && q.question.includes('纯黑无角色过场，停留两秒')),
+    `camera 含「角色」不得被纯黑过滤误删：${JSON.stringify(qs2)}`,
+  );
+  assert.ok(
+    qs2.some((q) => q.source === 'shot.S07.intentional.1' && q.question.includes('全黑无人物留白两秒')),
+    `intentional 含「人物」不得被纯黑过滤误删：${JSON.stringify(qs2)}`,
+  );
 });
