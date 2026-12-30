@@ -499,7 +499,10 @@ export function interruptibleExec(file, args, options) {
     let interrupted = null;
     const child = execFile(file, args, options, (error, stdout, stderr) => {
       for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop);
-      resolve({ stdout, stderr, error, status: error ? error.code : 0, signal: error?.signal, interrupted });
+      // 与 spawnSync 一致，正常退出的非零状态属于命令结果，不是启动错误。
+      const exited = Number.isInteger(error?.code) && !error.killed && !error.signal;
+      resolve({ stdout, stderr, error: exited ? null : error, status: error ? error.code : 0,
+        signal: error?.signal, interrupted });
     });
     function stop(signal) {
       interrupted ??= signal === 'SIGINT' ? 130 : 143;

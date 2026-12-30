@@ -514,9 +514,19 @@ export function inspectLocalRepo(repo, repoDir, {
     if (headRev.ok && SHA40_RE.test(headRev.stdout.trim())) mainHead = headRev.stdout.trim();
   }
 
+  const branchRes = runReadOnlyGit(repoDir, ['for-each-ref', '--format=%(refname:strip=2)\t%(objectname)', 'refs/heads'], { exec });
+  if (!branchRes.ok) {
+    errors.push(`读取 ${repo} 本地分支失败（${branchRes.stderr.trim() || `exit ${branchRes.status ?? 'null'}`}）`);
+  }
+
+  // 新克隆可能没有压缩合并前的提交。没有待分类的本地对象时无需读取其历史。
+  const hasCandidates = rawWorktrees.length > 1 || branchRes.stdout.split(/\r?\n/).some(line => {
+    const name = line.split('\t')[0];
+    return name && name !== 'main' && name !== 'master';
+  });
   // 压缩合并后，基线可达的历史不属于本次 PR。精确 head 兼容普通合并。
   const commits = new Set(headSet);
-  for (const head of headSet) {
+  for (const head of hasCandidates ? headSet : []) {
     const baseline = bases.get(head) ?? baseCommit ?? baseRef;
     if (!baseline || !SHA40_RE.test(head)) continue;
     const fork = runReadOnlyGit(repoDir, ['merge-base', baseline, head], { exec });
@@ -566,11 +576,6 @@ export function inspectLocalRepo(repo, repoDir, {
       matches_run_pr: commits.has(wt.head),
       ...(statusInfo.status_error ? { status_error: statusInfo.status_error } : {}),
     });
-  }
-
-  const branchRes = runReadOnlyGit(repoDir, ['for-each-ref', '--format=%(refname:strip=2)\t%(objectname)', 'refs/heads'], { exec });
-  if (!branchRes.ok) {
-    errors.push(`读取 ${repo} 本地分支失败（${branchRes.stderr.trim() || `exit ${branchRes.status ?? 'null'}`}）`);
   }
 
   const residualBranches = [];
@@ -642,7 +647,14 @@ export function inspectLocalRepos(repos, {
     const entry = repoDirMap.get(repo.toLowerCase()) ?? null;
     const prs = mergedPrs.filter(pr => pr.repo?.toLowerCase() === repo.toLowerCase() && pr.head);
     const heads = prs.map(pr => pr.head);
-    const bases = new Map(prs.filter(pr => SHA40_RE.test(pr.base_sha)).map(pr => [pr.head.toLowerCase(), pr.base_sha]));
+    const bases = new Map();
+    for (const pr of prs) {
+      // BUILD 的记录只有合入提交。普通合并和压缩合并的第一父提交都是合入前的目标分支。
+      if (SHA40_RE.test(pr.base_sha)) bases.set(pr.head.toLowerCase(), pr.base_sha);
+      else if (SHA40_RE.test(pr.merge_commit_sha) && pr.merge_commit_sha !== pr.head) {
+        bases.set(pr.head.toLowerCase(), pr.merge_commit_sha + '^1');
+      }
+    }
     const info = inspectLocalRepo(repo, entry?.dir ?? null, { mergedHeads: heads, bases, exec, homeDir });
     byRepo.push(info);
     if (!info.exists) {

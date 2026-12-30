@@ -1008,13 +1008,34 @@ test('预检使用各 PR 的真实基线，不受 main 落后或普通合并影�
   const head = commit('latest');
   git('switch', 'main');
   const repo = 'demo/app';
-  const inspect = () => inspectLocalRepos([repo], {
+  const inspect = (metadata = { base_sha: base }) => inspectLocalRepos([repo], {
     repoDirMap: new Map([[repo, { repo, dir: repoDir }]]),
-    mergedPrs: [{ repo, head, base_sha: base }],
+    mergedPrs: [{ repo, head, ...metadata }],
   }).repos[0];
   for (const merged of [false, true]) {
-    if (merged) git('merge', '--no-ff', 'topic', '-m', 'merged');
+    if (merged) {
+      git('switch', '--detach', base);
+      git('merge', '--no-ff', 'topic', '-m', 'merged');
+      const merge_commit_sha = git('rev-parse', 'HEAD');
+      assert.deepEqual(inspect({ merge_commit_sha }).residual_branches.map(b => b.name), ['helper', 'topic']);
+      git('switch', 'main');
+      git('merge', '--ff-only', merge_commit_sha);
+      assert.deepEqual(inspect({ merge_commit_sha }).residual_branches.map(b => b.name), ['helper', 'topic']);
+    }
     assert.deepEqual(inspect().residual_branches.map(b => b.name), ['helper', 'topic']);
     assert.deepEqual(inspect().other_branches.map(b => b.name), ['baseline']);
   }
+});
+
+test('无附加检出和分支时不要求本地保留压缩前的 PR head', async t => {
+  const { inspectLocalRepos } = await import('../scripts/closeout-preflight.mjs');
+  const { repoDir, head } = makeTempGitRepo(t);
+  const repo = 'demo/app';
+  const inspect = () => inspectLocalRepos([repo], {
+    repoDirMap: new Map([[repo, { repo, dir: repoDir }]]),
+    mergedPrs: [{ repo, head: 'a'.repeat(40), base_sha: head }],
+  }).repos[0];
+  assert.equal(inspect().ok, true);
+  gitNoSign(repoDir, ['branch', 'candidate']);
+  assert.equal(inspect().ok, false);
 });

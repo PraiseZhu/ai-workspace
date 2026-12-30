@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { classifyDiffForCounterexample, verifyPr } from '../scripts/verify-pr.mjs';
+import { classifyDiffForCounterexample, verifyPr, verifyPrAsync } from '../scripts/verify-pr.mjs';
 import { readRepoCard } from '../scripts/lib/repo-card.mjs';
 
 const REPO = 'acme/app';
@@ -607,7 +607,7 @@ test('#396 SC7：verify-pr.mjs 因撤回后测试仍通过而拒绝时，说明�
   }
 });
 
-test('目标证据只采信同一金额断言的撤修失败与恢复命中，沿用两次执行', () => {
+test('目标证据只采信同一金额断言的撤修失败与恢复命中，沿用两次执行', async () => {
   const target = { sc: 'SC1', input: 'two', assertion: 'amount', expected: 20 };
   const check = "assert.equal(price(2), 20, 'SC1.amount:two'); t.diagnostic('SC1.amount:two')";
   const base = 'export const price = n => 10;';
@@ -649,6 +649,12 @@ test('目标证据只采信同一金额断言的撤修失败与恢复命中，�
       const evidence = res.counterexample.evidence;
       assert.equal(evidence.phase, phase, name);
       assert.equal(evidence.status, name.endsWith('金额') ? 'proven' : 'pending', name);
+      if (name === '金额') {
+        const asyncResult = await verifyPrAsync({ repo: REPO, repoDir: fixture.dir, head: fixture.headSha,
+          base: fixture.baseSha, target, card: { ...BASE_CARD, targeted_test: 'node --test --test-reporter=spec {files}' } });
+        assert.equal(asyncResult.counterexample.evidence.status, 'proven');
+        assert.equal(asyncResult.counterexample.evidence.phase, 'assertion');
+      }
       if (name === '全跳过') assert.equal(evidence.before.skipped, 1);
       if (name.endsWith('金额')) {
         assert.deepEqual(evidence.target, target);

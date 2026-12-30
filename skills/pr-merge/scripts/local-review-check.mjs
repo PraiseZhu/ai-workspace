@@ -754,7 +754,7 @@ export async function runChecks({ head, repo, pr, tester, regression = false, ce
     try {
       const out = await interruptibleExec(process.execPath, [...launcher, script, ...args], { ...options, cwd })
       if (out.interrupted) throw Object.assign(new Error('验证中断'), { interrupted: out.interrupted })
-      if (out.error) throw out
+      if (out.error || out.status !== 0) throw out
       result = JSON.parse(out.stdout)
     } catch (error) {
       if (error.interrupted) throw error
