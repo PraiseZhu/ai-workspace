@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
+import { cpSync, linkSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv, FIXTURES_DIR, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 import { signGate } from './fixtures/accept/make-film.mjs';
 import { sha256File, sha256Buffer } from '../scripts/lib/film.mjs';
+
+import { addOrder } from '../scripts/lib/orders.mjs';
 
 const ref = 'characters/ai/sheet.png';
 const photo = 'refs/photos/portrait.png';
@@ -58,7 +60,7 @@ function fixture(t, { bind = true, signed = true, production = true } = {}) {
   const add = (status, id, step, ...flags) => run(status, 'order', 'add', '--service', 'mj-web',
     '--shot', 'S06', '--maker-model', 'mj-9', '--order', id, '--step', step, ...flags);
   const check = (status, asset, service = 'mj-web') => run(status, 'egress', 'check', '--asset', asset, '--service', service);
-  return { dir, run, add, check, ledger, sha, film, filmPath };
+  return { dir, run, add, check, ledger, sha, film, filmPath, signing };
 }
 
 test('SC1 签批匹配才放行，白名单、真人照片和链接限制独立生效', t => {
@@ -148,3 +150,51 @@ test('SC3 非生产态沿用旧预算，允许合规输入，拒绝视频与重�
   assert.equal(add(3, 'bad', 'video').code, 'EGRESS_DENIED');
   assert.equal(ledger(), saved);
 });
+
+test('SC1 不放行多重链接、目录和缺失文件，也不追加放行记录', t => {
+  const { dir, check } = fixture(t);
+  const audit = join(dir, 'audit/egress-checks.jsonl');
+  check(0, ref);
+  const before = readFileSync(audit);
+  const alias = 'characters/ai/alias.png';
+  linkSync(join(dir, privateArt), join(dir, alias));
+  mkdirSync(join(dir, 'characters/ai/folder'));
+  for (const asset of [alias, 'characters/ai/folder', 'characters/ai/absent.png'])
+    assert.equal(check(3, asset).code, 'EGRESS_DENIED');
+  assert.deepEqual(readFileSync(audit), before);
+});
+
+test('SC2 回读匹配规范化后的服务名，包括旧账本服务字段', t => {
+  const { dir, run, add, ledger } = fixture(t);
+  add(0, 'new', 'gen');
+  const list = service => run(0, 'order', 'list', '--service', service, '--pending').orders;
+  assert.deepEqual(list(' MJ-WEB ').map(r => r.order_id), ['new']);
+  const legacy = { ...JSON.parse(ledger()), order_id: 'old', service: ' MJ-Web ' };
+  writeFileSync(join(dir, 'orders.jsonl'), JSON.stringify(legacy) + '\n', { flag: 'a' });
+  assert.deepEqual(list('mj-web').map(r => r.service), ['mj-web', 'mj-web']);
+});
+
+test('SC2 已收取的回执不会被后到的失败记录遮盖', t => {
+  const { dir, run, add } = fixture(t);
+  add(0, 'receipt', 'keyframe');
+  const file = writeSyntheticPng(join(dir, 'result.png'), 320, 180, 'result');
+  run(0, 'order', 'collect', '--order', 'receipt', '--file', file, '--platform-id', 'collected-id');
+  const list = () => run(0, 'order', 'list', '--order', 'receipt').orders[0];
+  const before = list();
+  assert.equal(before.state, 'collected');
+  assert.equal(before.platform_order_id, 'collected-id');
+  run(0, 'order', 'fail', '--order', 'receipt', '--reason', '迟到的错误状态');
+  assert.deepEqual(list(), before);
+  assert.equal(add(3, 'dup', 'keyframe').code, 'DUPLICATE_ORDER');
+});
+
+for (const refs of [[], [ref]]) {
+  test('SC2 编程下单沿用调用者提供的验签公钥，参考图数量 ' + refs.length, t => {
+    const { dir, signing } = fixture(t);
+    const result = addOrder(dir, {
+      service: 'mj-web', orderId: 'api', makerModel: 'mj-9', step: 'gen', shot: 'S06', refs,
+    }, { env: signing.envVerify, pubPath: signing.pubPath });
+    assert.equal(result.order.service, 'mj-web');
+    assert.equal(result.order.order_id, 'api');
+  });
+}
