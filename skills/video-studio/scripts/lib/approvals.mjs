@@ -823,7 +823,10 @@ function revisionBinding(dir, opening) {
   requireOpening(!!migration === !!prod.legacy_migrate && filmHash === filmBytesHash(film) &&
     sha256Json(lockedDraft(original)) === sha256Json({style:prod.style, characters:prod.characters, egress:prod.egress}));
   const photos = film.egress_allowlist.filter(r => r.pattern === 'refs/photos/**');
-  requireOpening(photos.length === 1 && canonicalJson(photos[0].services) === '["mivo"]');
+  // 部分迁入旧片从未允许真人照片外传。保持零授权，不能补造授权或删除原有规则。
+  const noPhotoGrant = migration && photos.length === 0 &&
+    !prod.egress.egress_allowlist.some(r => r.pattern === 'refs/photos/**');
+  requireOpening(noPhotoGrant || (photos.length === 1 && canonicalJson(photos[0].services) === '["mivo"]'));
   const base = openingFilmHash(payload);
   requireOpening(base && filmBytesHash(original) === base);
   if (payload.scope_sha256) requireOpening(computeScope(dir, original).scope_sha256 === payload.scope_sha256);

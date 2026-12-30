@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { sign as signFixture } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync, writeFileSync, symlinkSync, unlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
@@ -31,8 +31,7 @@ function setup(t, legacy, authorized = true) {
   }
   const film = read(file('film.json'));
   if (authorized) film.style = {...film.style, kit};
-  if (legacy) film.egress_allowlist.push({pattern:'refs/photos/**',services:['mivo']});
-  else {
+  if (!legacy) {
     film.status = 'draft';
     film.video.approved_model = null;
   }
@@ -74,6 +73,11 @@ for (const legacy of [true,false]) test(legacy ? 'SC1 迁入片连续增补与�
     assert.match(result.stdout,/LEAD_DECISION/);
   }
   const materials = [];
+  if (legacy) {
+    assert.equal(read(file('film.json')).egress_allowlist.some(r => r.pattern === 'refs/photos/**'), false);
+    mkdirSync(file('refs/photos'), { recursive:true });
+    cpSync(file(asset), file('refs/photos/test.png'));
+  }
   for (const path of legacy ? ['one.png','two.png'] : ['one.png']) {
     materials.push(path);
     const before = snapshot(dir);
@@ -86,7 +90,7 @@ for (const legacy of [true,false]) test(legacy ? 'SC1 迁入片连续增补与�
       egress_sha256:sha256Json(egressRules(read(file('film.json')))),scope_sha256:computeScope(dir).scope_sha256});
     const standing = ['standing','check','--channel','mj-web','--request-key',path,'--assets',...materials];
     const order = ['order','check','--est-videos','1'];
-    const send = ['egress','check','--asset',path,'--service','mivo'];
+    const send = ['egress','check','--asset',path,'--service','mj-web'];
     for (const gate of ['g0','egress']) assert.throws(()=>verify(gate));
     for (const args of [standing,send,order]) assert.notEqual(run(...args).status,0,args.join(' '));
     const req = request('egress',...materials.flatMap(p=>['--file',p]));
@@ -97,6 +101,11 @@ for (const legacy of [true,false]) test(legacy ? 'SC1 迁入片连续增补与�
     ok(...standing);
     ok(...order);
     if (legacy) {
+      for (const service of ['mivo','mj-web']) {
+        const denied = run('egress','check','--asset','refs/photos/test.png','--service',service);
+        assert.equal(denied.status,3);
+        assert.match(denied.stdout,/EGRESS_DENIED/);
+      }
       assert.equal(hasLegacyDualQc(dir,options),true);
       assert.deepEqual(loadQcPolicy(dir,options).dual_qc_shots,['S01','S02']);
     }
