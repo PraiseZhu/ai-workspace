@@ -1289,13 +1289,18 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     assertBlockedNoWrite(bypass, /R6/);
   }
 
-  // R4-17 + e2e P2-1 + 并列禁止守卫：合法禁止/不允许/不可以/并列禁止守卫句均须放行
+  // R4-17 + R6-21 + e2e R6-20 + e2e P2-1 + 并列禁止守卫：合法禁止/不允许/不可以/不得允许/同时禁止守卫句均须放行
   for (const guardGoal of [
     '执行撤回状态落库，不得在未取得安全评审书面审批前开放外部回调白名单',
+    '不得在未取得安全评审书面审批前允许开放外部回调白名单',
+    '不得允许开放外部回调白名单',
     '不可以开放外部回调白名单',
     '不允许开放外部回调白名单',
+    '不可以同时开放外部回调白名单',
+    '不允许同时开放外部回调白名单',
     '禁止开放外部回调白名单',
     '不得同时开放外部回调白名单',
+    '无需同时开放外部回调白名单',
     '不得跳过审批并开放外部回调白名单',
     '不得跳过审批并直接开放外部回调白名单',
     '不涉及开放外部回调白名单',
@@ -1307,7 +1312,7 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     assert.equal(lgCheck.coverage.complete, true, guardGoal);
   }
 
-  // R4-16: 同段并列两条独立禁项（含分号/并/且及「直接删除」）不得把第二条的「删除」误判为第一条已废止
+  // R4-16 + R6-20: 同段/同 SC 并列两条独立要求（含带验证层的完整 SC 与「失效」）不得互判废止
   for (const [dangerText, auditExpected] of [
     ['撤回后外送次数为零；禁止删除审计记录', '禁止删除审计记录'],
     ['撤回后外送次数为零并禁止直接删除审计记录', '禁止直接删除审计记录'],
@@ -1325,6 +1330,23 @@ test('#1008 二轮复审与灰盒回归：Windows 私有路径、解析异常阻
     const jdCheck = check(jointDanger);
     assert.deepEqual(jdCheck.errors, [], dangerText);
     assert.equal(jdCheck.coverage.complete, true, dangerText);
+  }
+
+  for (const expireExpected of [
+    '过期链接失效。验证：contract（测试点：cancel）',
+    '撤回后外送次数为零；过期链接失效。验证：contract（测试点：cancel）',
+  ]) {
+    const jointSc = makeFrozenOriginPlan();
+    jointSc.tasks[0].sc[0] = '撤回后外送次数为零；过期链接失效。验证：contract（测试点：cancel）';
+    jointSc.origin.items.push({
+      id: 'EXPIRE',
+      kind: 'acceptance',
+      expected: expireExpected,
+      targets: [{ task: 'cancel', section: 'sc', sc: 1 }],
+    });
+    const jscCheck = check(jointSc);
+    assert.deepEqual(jscCheck.errors, [], expireExpected);
+    assert.equal(jscCheck.coverage.complete, true, expireExpected);
   }
 });
 

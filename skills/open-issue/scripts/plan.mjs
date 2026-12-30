@@ -30,28 +30,44 @@ const OVERRIDE_RE = /(?:不再(?:要求|适用|生效|有效|执行|约束|保�
 const PROHIBITED_ACTION_WORDS = new Set(['删除', '移除', '取消', '撤除', '撤销', '跳过', '忽略', '停用', '解除', '放弃', '剔除']);
 const PROHIBIT_BEFORE_ACTION_RE = /(?:禁止|不得|不能|严禁|绝不|不可|不应|不许|勿)[^，。；;！？!?\n]{0,8}$/;
 const DEONTIC_PROHIBIT_RE = /(?:不得|不能|禁止|严禁|绝不|不可以|不允许|不可|不应|不许|勿)/;
-const DIRECT_NEG_RE = /(?:不涉及|不包含|不含|不做|不纳入|排除|暂不|不自动|无需|不必|免于|不再|不|未)\s*$/;
-const CONTRAST_PIVOT_RE = /(?:[，。；;！？!?]|但是|但|不过|然而|反而|却|而是|(?<!不得|不能|禁止|严禁|绝不|不可|不应|不许|勿)(?:同时|另外|此外)|(?<!不|禁止|严禁|勿)(?:必须|务必|仍须|仍应|仍要|允许|可以|需要|支持))/g;
+const DIRECT_NEG_RE = /(?:不涉及|不包含|不含|不做|不纳入|排除|暂不|不自动|无需|不必|免于|不再|不|未)(?:同时)?\s*$/;
+const CONTRAST_PIVOT_RE = /(?:[，。；;！？!?]|但是|但|不过|然而|反而|却|而是|(?<!不得|不能|禁止|严禁|绝不|不可以|不允许|不可|不应|不许|勿|无需|不必)(?:同时|另外|此外)|(?<!不|禁止|严禁|勿)(?:必须|务必|仍须|仍应|仍要))/g;
 const LAYER_WORD_RE = /^(?:static|unit|contract|browser-fixture|github-live|cindy-mac|cindy-windows|cindy-linux|paid)$/i;
 const PATH_LIKE_RE = /^[A-Za-z0-9_.@*-]+(?:\/[A-Za-z0-9_.@*[\]-]+)+$|^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}$/;
 const STOP_CHARS = new Set([...'的了和与或及在对将把被给按从到以用为是有无不非未得能可应须必要需请只仅都均仍再也后前时中内改做']);
 
-function stripSiblingExpecteds(targetText, expText, siblingExpecteds) {
+function stripSiblingExpecteds(targetText, expText, siblingExpecteds, sectionName) {
   let out = String(targetText ?? '');
-  const sorted = [...list(siblingExpecteds)]
-    .map(s => normText(s))
-    .filter(s => s && s !== expText && !expText.includes(s))
-    .sort((a, b) => b.length - a.length);
-  for (const sib of sorted) {
+  const parts = [];
+  for (const raw of list(siblingExpecteds)) {
+    const candidates = [normText(raw)];
+    if (sectionName === 'sc') {
+      const body = parseScParts(raw).body;
+      if (body) candidates.push(body);
+    }
+    for (const sib of candidates) {
+      if (!sib || sib === expText || expText.includes(sib)) continue;
+      if (sib.includes(expText)) {
+        for (const seg of sib.split(expText)) {
+          const trimmed = seg.replace(/^[，。；;、\s]+|[，。；;、\s]+$/g, '');
+          if (trimmed.length >= 2 && !expText.includes(trimmed)) parts.push(trimmed);
+        }
+      } else {
+        parts.push(sib);
+      }
+    }
+  }
+  const unique = [...new Set(parts)].sort((a, b) => b.length - a.length);
+  for (const sib of unique) {
     out = out.replaceAll(sib, ' ');
   }
   return out;
 }
 
-function hasNewOverride(targetText, expText, siblingExpecteds = []) {
+function hasNewOverride(targetText, expText, siblingExpecteds = [], sectionName = '') {
   const re = new RegExp(OVERRIDE_RE.source, 'g');
   const expMatches = new Set([...String(expText ?? '').matchAll(re)].map(m => m[0]));
-  const cleaned = stripSiblingExpecteds(targetText, expText, siblingExpecteds);
+  const cleaned = stripSiblingExpecteds(targetText, expText, siblingExpecteds, sectionName);
   for (const m of cleaned.matchAll(re)) {
     if (expMatches.has(m[0])) continue;
     if (PROHIBITED_ACTION_WORDS.has(m[0])) {
@@ -199,7 +215,7 @@ function classifyTextMatch(expected, actual, kind, sectionName, siblingExpecteds
   const hasHard = HARD_CONSTRAINT_RE.test(expText);
   const actHasHard = HARD_CONSTRAINT_RE.test(targetText);
   const actHasSoft = SOFT_PROMPT_RE.test(targetText);
-  const hasOverride = hasNewOverride(targetText, expText, siblingExpecteds);
+  const hasOverride = hasNewOverride(targetText, expText, siblingExpecteds, sectionName);
   if (exactHit && !hasOverride) {
     if (pendingRestReview) return pendingRestReview;
     return { status: 'matched', reason: '原文命中' };
