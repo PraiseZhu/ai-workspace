@@ -288,6 +288,10 @@ export function createImage(width, height, fill = 255) {
   return { width, height, data };
 }
 
+export function cropReferencePng(bytes, {x,y,w,h}) {
+  return encodePng(cropImage(decodePng(bytes),x,y,w,h));
+}
+
 export function cropImage(img, x, y, w, h) {
   const x0 = Math.max(0, Math.min(img.width, Math.round(x)));
   const y0 = Math.max(0, Math.min(img.height, Math.round(y)));
@@ -1492,7 +1496,7 @@ export function buildQcPack({
             '带 <条目>-1 到 -4 的条目另有 2×2 放大图，编号与该格相同。',
           ];
     const writtenCharRefs = resolvedFaceRefs.length
-      ? writeCharacterReferenceFiles(stageDir, resolvedFaceRefs)
+      ? writeCharacterReferenceFiles(stageDir, resolvedFaceRefs, cropReferencePng)
       : null;
     const endpointFiles = kind === 'video'
       ? writeEndpointImages(stageDir, dir, contract, decodedVideo, programReport?.data, inputs[0]) : [];

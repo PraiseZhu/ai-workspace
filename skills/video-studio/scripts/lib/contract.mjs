@@ -556,13 +556,19 @@ function validateRefImageBytes(bytes, rawFile, relPosix, excludedFileSet) {
   decodeStaticImageWithFfmpeg(bytes, ext, rawFile);
 }
 
-// ffmpeg 的 crop 会自动挪动越界起点，越界时将输出尺寸置零，让解码器拒绝该框。
-function cropCharacterRef(bytes, region) {
+function prepareCharacterRef(ref) {
+  const {bytes,region} = ref;
   const invalid = () => new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CHARACTER_REGION',
     '人物框须为图内整数像素区域，宽高大于零');
   if (!region || Array.isArray(region) || Object.keys(region).length !== 4) throw invalid();
   const {x,y,w,h} = region;
   if (![x,y,w,h].every(Number.isSafeInteger) || x < 0 || y < 0 || w <= 0 || h <= 0) throw invalid();
+  // 普通 PNG 从已校验的 IHDR 判断边界，出包时由验片模块直接裁已验指纹的字节。
+  if (bytes.subarray(0,8).equals(PNG_SIG)) {
+    if (x + w > bytes.readUInt32BE(16) || y + h > bytes.readUInt32BE(20)) throw invalid();
+    if (bytes[28] === 0 && (bytes[24] >= 8 || bytes[25] === 3)) return ref;
+  }
+  // ffmpeg 会自动挪动越界起点，越界时将输出尺寸置零，让解码器拒绝该框。
   const filter = `format=rgba,crop='if(gte(iw,${x+w}),${w},0)':'if(gte(ih,${y+h}),${h},0)':${x}:${y}:exact=1`;
   const result = spawnSync('ffmpeg', [
     '-nostdin','-v','error','-xerror','-noautorotate','-i','pipe:0','-frames:v','1',
@@ -571,7 +577,7 @@ function cropCharacterRef(bytes, region) {
   const png = result.stdout;
   if (result.status !== 0 || !png || png.length < 24 ||
       png.readUInt32BE(16) !== w || png.readUInt32BE(20) !== h) throw invalid();
-  return png;
+  return {...ref, cropped:png};
 }
 
 function readVerifiedFilmRef(filmDir, rawFile, rawSha, excludedFileSet = new Set()) {
@@ -805,7 +811,7 @@ export function resolveCharacterReferencesBatch(
       if (seenShas.has(ref.sha256)) continue;
       seenShas.add(ref.sha256);
       const target = framed.get(ref.sha256);
-      kept.push(target ? {...target, bytes:cropCharacterRef(target.bytes,target.region)} : ref);
+      kept.push(target ? prepareCharacterRef(target) : ref);
     }
     return {
       character: { id: entry.id, name: entry.name },
@@ -830,7 +836,7 @@ export function characterRefPackFilename(charId, index) {
 }
 
 // 考卷与正式验片共用同一套对照图复制函数：只有答案键记录原图和裁图的对应关系。
-export function writeCharacterReferenceFiles(packDir, resolvedEntries = []) {
+export function writeCharacterReferenceFiles(packDir, resolvedEntries = [], cropPng) {
   const packEntries = [];
   const keyEntries = [];
   const byCharacterId = new Map();
@@ -842,11 +848,12 @@ export function writeCharacterReferenceFiles(packDir, resolvedEntries = []) {
     const keyFiles = [];
     for (const [idx, ref] of (refs || []).entries()) {
       const packFile = characterRefPackFilename(character.id, idx + 1);
+      const bytes = ref.region ? (ref.cropped ?? cropPng(ref.bytes,ref.region)) : ref.bytes;
       const dest = join(packDir, packFile);
       const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
       const fd = openSync(dest, flags, 0o644);
       try {
-        writeFileSync(fd, ref.bytes);
+        writeFileSync(fd, bytes);
       } catch (error) {
         rmSync(dest, { force: true });
         throw error;
@@ -855,7 +862,7 @@ export function writeCharacterReferenceFiles(packDir, resolvedEntries = []) {
       }
       files.push(packFile);
       keyFiles.push({ file: packFile, source: ref.file, sha256: ref.sha256,
-        ...(ref.region ? {region:ref.region, crop_sha256:sha256Buffer(ref.bytes)} : {}) });
+        ...(ref.region ? {region:ref.region, crop_sha256:sha256Buffer(bytes)} : {}) });
     }
     packEntries.push({ character: { id: character.id, name: character.name }, files });
     keyEntries.push({ character: { id: character.id, name: character.name }, files: keyFiles });

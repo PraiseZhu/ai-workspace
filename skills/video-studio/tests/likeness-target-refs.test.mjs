@@ -15,7 +15,7 @@ import {
   resolveCharacterReferences,
 } from '../scripts/lib/contract.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
-import { writePng } from '../scripts/lib/qc-vision.mjs';
+import { decodePng, writePng } from '../scripts/lib/qc-vision.mjs';
 import { runVs } from './fixtures/helpers.mjs';
 import {
   keyPath,
@@ -683,11 +683,18 @@ test('人物框在考卷与正式包独立裁图，原图隔离，裁图信息�
     assert.doesNotMatch(JSON.stringify(doc),/私有方位|e-sheet\.png|region|crop_sha256/);
     const entries = readJson(key).character_references;
     assert.equal(entries.length,2);
+    const original = decodePng(readFileSync(join(fx.filmDir,file)));
     const hashes = entries.map(({files},i) => {
       assert.equal(files.length,1);
       const dest = join(pack.pack_dir,files[0].file);
       const bytes = readFileSync(dest);
       assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],[regions[i].w,regions[i].h]);
+      const {x,y,w,h} = regions[i];
+      const crop = decodePng(bytes);
+      for (let row=0; row<h; row++) {
+        const start = ((row+y)*original.width+x)*3;
+        assert.deepEqual(crop.data.subarray(row*w*3,(row+1)*w*3),original.data.subarray(start,start+w*3));
+      }
       assert.deepEqual(files[0],{file:files[0].file,source:file,sha256,region:regions[i],crop_sha256:sha256File(dest)});
       return sha256File(dest);
     });
