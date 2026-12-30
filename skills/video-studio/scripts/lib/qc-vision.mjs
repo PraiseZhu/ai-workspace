@@ -1455,6 +1455,8 @@ export function buildQcPack({
       answer_items: true,
       // 程序检查的看图确认题：题号 → program.json 的 vision_questions[].id；合成结论时据此判断这些题是否都已进包作答
       ...exception,
+      ...(programReport?.data?.endpoint || programReport?.data?.reference || binding.references
+        ? { program_bound:true } : {}),
       program_sha256: programReport ? sha256File(programReport.path) : null,
       program_questions: questions.questions
         .filter((q) => String(q.source || '').startsWith(PROGRAM_VISION_SOURCE_PREFIX))
@@ -2513,7 +2515,8 @@ export function synthesizeReport({
     } else {
       needsHuman.push({ item: 'program', label: '待你看', reason: '这一镜还没有程序检查结果 program.json', crops: [] });
     }
-  } else if (k.program_sha256 && sha256File(program.path) !== k.program_sha256) {
+  } else if ((k.program_bound || program.data.endpoint || program.data.reference) &&
+    k.program_sha256 && sha256File(program.path) !== k.program_sha256) {
     needsHuman.push({ item:'program', label:'待你看', reason:'出包后程序检查报告发生变化', crops:[] });
   } else if (
     program.data.auto_pass !== true &&

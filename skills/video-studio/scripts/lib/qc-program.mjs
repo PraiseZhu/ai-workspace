@@ -967,7 +967,8 @@ export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, o
         if (!input.sha256 || file?.sha256?.toLowerCase() !== input.sha256) continue;
         const order = row.order_id && byId.get(row.order_id);
         for (const entry of [order, row, file]) {
-          if (entry?.shot && entry.shot !== shotId) mismatch();
+          // 旧首端下单允许多镜共用已分别验过的同一素材，仍核对所有槽位。
+          if (entry?.shot && entry.shot !== shotId && (!ordering || endpoint === 'last')) mismatch();
           signal(entry?.slot);
         }
         filename(file.path);
