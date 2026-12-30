@@ -224,9 +224,11 @@ test('rolls back local project and fake remote when mkdir -p for registry direct
 });
 
 test('建仓后设置失败时明确报错并非零退出', () => {
-  withFakeEnv({}, ({ runInit }) => {
+  withFakeEnv({}, ({ runInit, fakeHome, fakeRemotes }) => {
     const result = runInit({ codename: 'Failsetting' });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /无法开启合并后自动删除分支/);
+    assert.equal(existsSync(join(fakeHome, 'AI-Agent', 'Claude', 'projects', 'Project Failsetting')), false);
+    assert.equal(existsSync(join(fakeRemotes, 'TestOwner', 'project-failsetting.git')), false);
   });
 });
