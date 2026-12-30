@@ -2287,6 +2287,30 @@ test('selfcheck (#145 SC7): a Mac whose codex doctor cannot read the macOS secur
   assert.ok(failed.alerts.some((a) => a.includes('m3max') && a.includes('desktop.security.enforcement')), failed.alerts.join('\n'));
 });
 
+test('selfcheck (#971): unavailable desktop assessment is noted for warning and alerts for fail', async () => {
+  const id = 'desktop.security.enforcement';
+  const summary = 'the desktop security assessment was unavailable';
+  const run = (status) => runSelfcheckOnly({
+    selfId: 'fixture',
+    execFile: fakeFleetSelfcheckExec({
+      m3max: { codex: codexDoctorJson({ [id]: { id, status, summary, details: {} } }) },
+    }),
+    sleep: async () => {},
+  });
+
+  const report = await run('warning');
+  assert.equal(report.status, 'OK');
+  assert.deepEqual(report.alerts, []);
+  const codex = report.selfcheck.m3max.tools.codex;
+  assert.equal(codex.status, 'pass');
+  assert.ok(codex.notes.includes(`${id}: warning (${summary})`));
+
+  const failed = await run('fail');
+  assert.equal(failed.status, 'ATTENTION');
+  assert.equal(failed.selfcheck.m3max.tools.codex.status, 'fail');
+  assert.ok(failed.alerts.some((alert) => alert.includes('m3max') && alert.includes(id)));
+});
+
 test('selfcheck-only entry: 5 healthy devices are OK with PC codex skipped for a reason, and never touch harness', async () => {
   const seen = [];
   const report = await runSelfcheckOnly({ selfId: 'fixture', execFile: fakeFleetSelfcheckExec({}, seen), sleep: async () => {} });
