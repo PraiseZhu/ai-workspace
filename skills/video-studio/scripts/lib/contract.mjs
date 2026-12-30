@@ -469,11 +469,19 @@ function validatePngRefBytes(bytes, rawFile, relPosix, excludedFileSet) {
   }
 }
 
-function decodeStaticImageWithFfmpeg(bytes, ext, rawFile) {
+function withReferenceFile(bytes, ext, run) {
   const dir = mkdtempSync(join(tmpdir(), 'vs-ref-decode-'));
   try {
     const tmpFile = join(dir, `ref${ext}`);
     writeFileSync(tmpFile, bytes);
+    return run(tmpFile);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function decodeStaticImageWithFfmpeg(bytes, ext, rawFile) {
+  withReferenceFile(bytes, ext, tmpFile => {
     const res = spawnSync(
       'ffmpeg',
       ['-nostdin', '-v', 'error', '-xerror', '-i', tmpFile, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
@@ -487,9 +495,7 @@ function decodeStaticImageWithFfmpeg(bytes, ext, rawFile) {
         { file: rawFile },
       );
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }
 
 function validateRefImageBytes(bytes, rawFile, relPosix, excludedFileSet) {
@@ -570,10 +576,11 @@ function prepareCharacterRef(ref) {
   }
   // ffmpeg 会自动挪动越界起点，越界时将输出尺寸置零，让解码器拒绝该框。
   const filter = `format=rgba,crop='if(gte(iw,${x+w}),${w},0)':'if(gte(ih,${y+h}),${h},0)':${x}:${y}:exact=1`;
-  const result = spawnSync('ffmpeg', [
-    '-nostdin','-v','error','-xerror','-noautorotate','-i','pipe:0','-frames:v','1',
+  // TIFF 解码需要可定位的输入。使用刚刚核验过的字节，不重新打开原文件。
+  const result = withReferenceFile(bytes, '.img', tmpFile => spawnSync('ffmpeg', [
+    '-nostdin','-v','error','-xerror','-noautorotate','-i',tmpFile,'-frames:v','1',
     '-map_metadata','-1','-vf',filter,'-c:v','png','-f','image2pipe','pipe:1',
-  ], {input:bytes, maxBuffer:256*1024*1024});
+  ], {maxBuffer:256*1024*1024}));
   const png = result.stdout;
   if (result.status !== 0 || !png || png.length < 24 ||
       png.readUInt32BE(16) !== w || png.readUInt32BE(20) !== h) throw invalid();
