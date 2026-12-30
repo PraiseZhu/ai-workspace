@@ -444,3 +444,156 @@ test('SC2 参考图安全校验：软链、片外路径、指纹不符在函数�
     assert.equal(existsSync(join(fx.filmDir, 'qc', 'S06', `v${attempt}`, 'pack')), false);
   }
 });
+
+function injectPngTextChunk(pngBuf, keyword, text) {
+  const payload = Buffer.concat([Buffer.from(keyword, 'latin1'), Buffer.from([0]), Buffer.from(text, 'utf8')]);
+  const type = Buffer.from('tEXt', 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(payload.length, 0);
+  const crc = Buffer.alloc(4);
+  const iendPos = pngBuf.length - 12;
+  return Buffer.concat([pngBuf.subarray(0, iendPos), len, type, payload, crc, pngBuf.subarray(iendPos)]);
+}
+
+test('复审回归：跨角色同源副本、缺 item.sha256、PNG 元数据泄露、首图被剔除两边一致、无 id 合并、损坏图与漏检回灌重考', (t) => {
+  const fx = setupLikenessFilm(t);
+  const { refEIndep, refESameSha } = fx.refs;
+
+  // 1) 跨角色异名等字节副本（仅提供 source.file、缺 source.sha256）与缺 item.sha256 均被全局剔除
+  const dupPath = join(fx.filmDir, 'refs', 'f-dup-of-e.png');
+  copyFileSync(refESameSha.abs, dupPath);
+  const dupSha = sha256File(dupPath);
+  const biblePath = join(fx.filmDir, 'bible.json');
+  const filmPath = join(fx.filmDir, 'film.json');
+  const shotsPath = join(fx.filmDir, 'shots.json');
+
+  const bible1 = readJson(biblePath);
+  bible1.characters.find((c) => c.id === 'F').approved_refs = [{ path: 'refs/f-dup-of-e.png', sha256: dupSha }];
+  writeJson(biblePath, bible1);
+
+  const cropE = writeExamAsset(fx.libDir, 'crop-e.png', 91);
+  const driftF = writeExamAsset(fx.libDir, 'drift-f.png', 92);
+  writeLikenessManifest(fx.libDir, [
+    {
+      id: 'crop-e',
+      file: cropE.file,
+      sha256: cropE.sha256,
+      answer: { has_defect: false },
+      source: { type: 'g0_reference', file: refESameSha.file, character: 'E' },
+    },
+    {
+      id: 'drift-f',
+      file: driftF.file,
+      sha256: driftF.sha256,
+      answer: { has_defect: true },
+      source: { type: 'ruling_drift', file: 'refs/f-bad.png', character: 'F' },
+    },
+  ]);
+  const rCross = runVs(['exam', 'pack', '--suite', SUITE, '--film', fx.filmDir, '--json'], fx.env);
+  assert.equal(rCross.status, 3, rCross.stdout + rCross.stderr);
+  assert.equal(JSON.parse(rCross.stdout).code, 'NO_INDEPENDENT_REFERENCE');
+  assert.match(JSON.parse(rCross.stdout).message, /F（大明）/);
+
+  // 缺 item.sha256 时按实际题图文件指纹剔除
+  const identicalItem = writeExamAsset(fx.libDir, 'no-sha-item.png', refEIndep.abs);
+  const filmNoSha = readJson(filmPath);
+  filmNoSha.characters.find((c) => c.id === 'E').refs = [];
+  filmNoSha.characters.find((c) => c.id === 'E').approved_refs = [];
+  writeJson(filmPath, filmNoSha);
+  const bibleNoSha = readJson(biblePath);
+  bibleNoSha.characters.find((c) => c.id === 'E').refs = [{ file: refEIndep.file, sha256: refEIndep.sha256 }];
+  writeJson(biblePath, bibleNoSha);
+  writeLikenessManifest(fx.libDir, [
+    {
+      id: 'no-sha-item',
+      file: identicalItem.file,
+      answer: { has_defect: false },
+      source: { type: 'g0_reference', character: 'E' },
+    },
+  ]);
+  const rNoSha = runVs(['exam', 'pack', '--suite', SUITE, '--film', fx.filmDir, '--json'], fx.env);
+  assert.equal(rNoSha.status, 3, rNoSha.stdout + rNoSha.stderr);
+  assert.equal(JSON.parse(rNoSha.stdout).code, 'NO_INDEPENDENT_REFERENCE');
+
+  // 2) 首图被剔除时，考卷与正式验片绑定同一组独立对照图（ref-E-01.png 同名同图、face.closeup 题面完全相同）
+  const biblePair = readJson(biblePath);
+  biblePair.characters.find((c) => c.id === 'E').refs = [
+    { file: refESameSha.file, sha256: refESameSha.sha256 },
+    { file: refEIndep.file, sha256: refEIndep.sha256 },
+  ];
+  writeJson(biblePath, biblePair);
+  writeLikenessManifest(fx.libDir, [
+    {
+      id: 'crop-e-first',
+      file: cropE.file,
+      sha256: cropE.sha256,
+      answer: { has_defect: false },
+      source: { type: 'g0_reference', file: refESameSha.file, sha256: refESameSha.sha256, character: 'E' },
+    },
+  ]);
+  const examPair = JSON.parse(runVs(['exam', 'pack', '--suite', SUITE, '--film', fx.filmDir, '--json'], fx.env).stdout);
+  const qcPair = JSON.parse(runVs(['qc', 'pack', '--film', fx.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], fx.env).stdout);
+  assert.equal(sha256File(join(examPair.pack_dir, 'ref-E-01.png')), refEIndep.sha256);
+  assert.equal(sha256File(join(qcPair.pack_dir, 'ref-E-01.png')), refEIndep.sha256);
+  assert.equal(existsSync(join(qcPair.pack_dir, 'ref-E-02.png')), false);
+  const examPairDoc = readJson(join(examPair.pack_dir, 'questions.json'));
+  const qcPairDoc = readJson(join(qcPair.pack_dir, 'questions.json'));
+  assert.deepEqual(examPairDoc.character_references, qcPairDoc.character_references);
+  assert.equal(
+    examPairDoc.character_settings.find((q) => q.source === 'face.closeup').question,
+    qcPairDoc.questions.find((q) => q.source === 'face.closeup').question,
+  );
+
+  // 3) 设定卡只有 name、film.json 有 id+name+refs：按名与按 id 解析一致
+  const bibleNameOnly = readJson(biblePath);
+  bibleNameOnly.characters = [{ name: '小艾', design: '圆眼睛' }];
+  writeJson(biblePath, bibleNameOnly);
+  const filmWithId = readJson(filmPath);
+  filmWithId.characters = [{ id: 'E', name: '小艾', refs: [{ file: refEIndep.file, sha256: refEIndep.sha256 }] }];
+  writeJson(filmPath, filmWithId);
+  assert.equal(resolveCharacterReferences(fx.filmDir, '小艾').character.id, 'E');
+  assert.equal(resolveCharacterReferences(fx.filmDir, '小艾').refs[0].sha256, refEIndep.sha256);
+  assert.equal(resolveCharacterReferences(fx.filmDir, 'E').refs[0].sha256, refEIndep.sha256);
+
+  // 4) PNG tEXt 含来源路径与纯文本损坏图均退出 3 拒出
+  const leakyPath = join(fx.filmDir, 'refs', 'leaky.png');
+  writeFileSync(leakyPath, injectPngTextChunk(readFileSync(refEIndep.abs), 'Source', 'refs/leaky.png'));
+  const leakyFilm = readJson(filmPath);
+  leakyFilm.characters = [{ id: 'E', name: '小艾', refs: [{ file: 'refs/leaky.png', sha256: sha256File(leakyPath) }] }];
+  writeJson(filmPath, leakyFilm);
+  assert.throws(
+    () => resolveCharacterReferences(fx.filmDir, 'E'),
+    (err) => err?.exitCode === 3 && err?.ruleCode === 'CHARACTER_REF_METADATA_LEAK',
+  );
+
+  const corruptPath = join(fx.filmDir, 'refs', 'corrupt.png');
+  writeFileSync(corruptPath, 'plain text pretending to be png', 'utf8');
+  leakyFilm.characters = [{ id: 'E', name: '小艾', refs: [{ file: 'refs/corrupt.png', sha256: sha256File(corruptPath) }] }];
+  writeJson(filmPath, leakyFilm);
+  assert.throws(
+    () => resolveCharacterReferences(fx.filmDir, 'E'),
+    (err) => err?.exitCode === 3 && err?.ruleCode === 'CHARACTER_REF_INVALID_IMAGE',
+  );
+
+  // 5) 漏检回灌真实链路：单角色镜头自动记 source.character，可直接 exam pack；多角色缺 --character 写入前拒收
+  leakyFilm.characters = [
+    { id: 'E', name: '小艾', refs: [{ file: refEIndep.file, sha256: refEIndep.sha256 }] },
+    { id: 'F', name: '大明' },
+  ];
+  writeJson(filmPath, leakyFilm);
+  const escSrc = join(fx.root, 'esc-face.png');
+  writePng(escSrc, syntheticScene(95, { width: 64, height: 64 }));
+  const rEscOk = runVs(['escape', 'add', '--film', fx.filmDir, '--shot', 'S06', '--file', escSrc, '--defect', 'likeness', '--words', '脸不像', '--json'], fx.env);
+  assert.equal(rEscOk.status, 0, rEscOk.stdout + rEscOk.stderr);
+  const rPackAfterEsc = runVs(['exam', 'pack', '--suite', SUITE, '--film', fx.filmDir, '--json'], fx.env);
+  assert.equal(rPackAfterEsc.status, 0, rPackAfterEsc.stdout + rPackAfterEsc.stderr);
+
+  const shotsMulti = readJson(shotsPath);
+  shotsMulti.shots[0].characters = ['E', 'F'];
+  writeJson(shotsPath, shotsMulti);
+  const escSrc2 = join(fx.root, 'esc-face-2.png');
+  writePng(escSrc2, syntheticScene(96, { width: 64, height: 64 }));
+  const rEscMulti = runVs(['escape', 'add', '--film', fx.filmDir, '--shot', 'S06', '--file', escSrc2, '--defect', 'likeness', '--words', '脸不像', '--json'], fx.env);
+  assert.equal(rEscMulti.status, 3, rEscMulti.stdout + rEscMulti.stderr);
+  assert.equal(JSON.parse(rEscMulti.stdout).code, 'MISSING_ITEM_CHARACTER');
+});

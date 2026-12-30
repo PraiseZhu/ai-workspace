@@ -25,7 +25,8 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import {
   CHARACTER_REF_RULE,
   buildCharacterSettingItems,
-  resolveCharacterReferences,
+  resolveCharacterReferencesBatch,
+  resolveFilmCharacter,
   rewriteDesignItemsForPack,
   writeCharacterReferenceFiles,
 } from './contract.mjs';
@@ -500,9 +501,31 @@ function examQuestionsDoc({ packId, suiteName, cfg, items, characterSettings = n
   };
 }
 
+// 考卷与正式验片共用：收集活跃考题的实际文件指纹、清单指纹、来源文件与来源指纹，供两阶段全局剔除使用。
+export function collectExamExclusions(libDir, items = []) {
+  const excludeShas = new Set();
+  const excludeFiles = new Set();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.sha256 === 'string' && item.sha256.trim()) excludeShas.add(item.sha256.trim().toLowerCase());
+    if (typeof item.source?.sha256 === 'string' && item.source.sha256.trim()) excludeShas.add(item.source.sha256.trim().toLowerCase());
+    if (typeof item.source?.source_sha256 === 'string' && item.source.source_sha256.trim()) excludeShas.add(item.source.source_sha256.trim().toLowerCase());
+    if (typeof item.source?.file === 'string' && item.source.file.trim()) excludeFiles.add(item.source.file.trim());
+    if (item.file) {
+      try {
+        const abs = manifestItemPath(libDir, item);
+        if (existsSync(abs)) excludeShas.add(sha256File(abs));
+      } catch {
+        // 非法路径交由 verifyItemFiles 处理
+      }
+    }
+  }
+  return { excludeShas: [...excludeShas], excludeFiles: [...excludeFiles] };
+}
+
 // 「像本人」考卷的角色设定与独立对照图：从同系列片子读，和正式验片给脸部特写镜头的条目与对照图同源。
 // 只给设定条目和独立对照图，不给答案、来源路径或剔除原因。
-function likenessSettings(suite, filmDir, items, { env, configPath }) {
+function likenessSettings(suite, filmDir, items, libDir, { env, configPath }) {
   if (!filmDir || typeof filmDir !== 'string' || !filmDir.trim()) {
     throw new VsError(
       EXIT_CODES.ERROR,
@@ -529,18 +552,12 @@ function likenessSettings(suite, filmDir, items, { env, configPath }) {
     );
   }
 
-  // 收集本包全部考题的 sha256、来源文件与来源 sha256，剔除任何同源参考图，避免正样本一眼可判。
-  const excludeShas = [];
-  const excludeFiles = [];
-  for (const item of items) {
-    if (typeof item.sha256 === 'string' && item.sha256.trim()) excludeShas.push(item.sha256.trim());
-    if (typeof item.source?.sha256 === 'string' && item.source.sha256.trim()) excludeShas.push(item.source.sha256.trim());
-    if (typeof item.source?.source_sha256 === 'string' && item.source.source_sha256.trim()) excludeShas.push(item.source.source_sha256.trim());
-    if (typeof item.source?.file === 'string' && item.source.file.trim()) excludeFiles.push(item.source.file.trim());
-  }
+  // 收集本包全部考题的实际文件指纹、清单指纹、来源文件与来源 sha256，两阶段全局剔除任何同源参考图（含跨角色等字节副本）。
+  const { excludeShas, excludeFiles } = collectExamExclusions(libDir, items);
 
-  const resolvedByCharId = new Map();
   const itemTargets = new Map();
+  const uniqueCharQueries = [];
+  const seenCharIds = new Set();
   for (const item of items) {
     const rawChar = item.source?.character;
     if (typeof rawChar !== 'string' || !rawChar.trim()) {
@@ -551,21 +568,24 @@ function likenessSettings(suite, filmDir, items, { env, configPath }) {
         { item_id: item.id },
       );
     }
-    const resolved = resolveCharacterReferences(dir, rawChar, {
-      film: built.film,
-      bible: built.bible,
-      env,
-      configPath,
-      excludeShas,
-      excludeFiles,
-    });
-    if (!resolvedByCharId.has(resolved.character.id)) {
-      resolvedByCharId.set(resolved.character.id, resolved);
+    const char = resolveFilmCharacter(dir, rawChar, { film: built.film, bible: built.bible, env, configPath });
+    itemTargets.set(item.id, char);
+    if (!seenCharIds.has(char.id)) {
+      seenCharIds.add(char.id);
+      uniqueCharQueries.push(char.id);
     }
-    itemTargets.set(item.id, resolved.character);
   }
 
-  const orderedCharRefs = [...resolvedByCharId.values()].sort((a, b) =>
+  const resolvedList = resolveCharacterReferencesBatch(dir, uniqueCharQueries, {
+    film: built.film,
+    bible: built.bible,
+    env,
+    configPath,
+    excludeShas,
+    excludeFiles,
+  });
+
+  const orderedCharRefs = [...resolvedList].sort((a, b) =>
     a.character.id.localeCompare(b.character.id),
   );
   const missing = orderedCharRefs.filter((entry) => entry.refs.length === 0).map((entry) => entry.character);
@@ -605,7 +625,7 @@ export function buildExamPack({ role, split, suite: suiteArg, out, filmDir, env 
   if (!items.length) throw new VsError(2, 'NO_ACTIVE_ITEMS', '没有可用考题');
   verifyItemFiles(libDir, suite, { items });
   if (role && role !== 'qc') throw new VsError(2, 'INVALID_ROLE', '看图考试仅限 qc');
-  const likeness = suite.startsWith('likeness-') ? likenessSettings(suite, filmDir, items, { env, configPath }) : null;
+  const likeness = suite.startsWith('likeness-') ? likenessSettings(suite, filmDir, items, libDir, { env, configPath }) : null;
   const packId = newPackId();
   const paths = libPaths(libDir);
   const packDir = out ? resolve(out) : join(paths.examPacks, safeSegment(suite, '考卷名'), packId);
@@ -1183,7 +1203,7 @@ function mergeEscapeAnswer(item, suite, defectId, frameNo) {
   return { ...old, has_defect: true, defect: defectId };
 }
 
-export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = process.env, configPath } = {}) {
+export function escapeAdd({ filmDir, shotId, file, frame, character, defect, words, env = process.env, configPath } = {}) {
   if (!filmDir || !shotId || !file) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ARGS', 'escape add 需要 --film、--shot、--file');
   }
@@ -1193,7 +1213,7 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   const shot = safeSegment(shotId, '镜头号');
-  findShot(readShots(dir), shot);
+  const shotObj = findShot(readShots(dir), shot);
   const src = resolve(file);
   if (!existsSync(src)) throw new VsError(EXIT_CODES.ERROR, 'FILE_NOT_FOUND', `找不到文件：${src}`);
   const frameNo = frame === undefined || frame === null || frame === '' ? null : Number(frame);
@@ -1201,6 +1221,39 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_FRAME', `--frame 必须是非负整数：${frame}`);
   }
   const { suite, defect: defectId } = suiteForDefect(defect, film);
+  let resolvedEscapeChar = null;
+  if (suite.startsWith('likeness-')) {
+    if (typeof character === 'string' && character.trim()) {
+      resolvedEscapeChar = resolveFilmCharacter(dir, character.trim(), { film, env, configPath });
+    } else if (Array.isArray(shotObj.characters) && shotObj.characters.length > 0) {
+      const unique = [];
+      const seen = new Set();
+      for (const rawChar of shotObj.characters) {
+        const c = resolveFilmCharacter(dir, rawChar, { film, env, configPath });
+        if (!seen.has(c.id)) {
+          seen.add(c.id);
+          unique.push(c);
+        }
+      }
+      if (unique.length === 1) {
+        resolvedEscapeChar = unique[0];
+      } else {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'MISSING_ITEM_CHARACTER',
+          `镜头 ${shot} 有多个角色，likeness 漏检回灌须用 --character 指定目标角色`,
+          { shot, characters: unique },
+        );
+      }
+    } else {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'MISSING_ITEM_CHARACTER',
+        `likeness 漏检回灌须明确目标角色：请在 shots.json 镜头 ${shot} 写唯一 characters，或传 --character <角色>`,
+        { shot },
+      );
+    }
+  }
   if (suite === 'motion' && FRAME_REQUIRED_DEFECTS.has(defectId) && frameNo === null) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_FRAME', `动作类缺陷 ${defectId} 要带 --frame <缺陷帧号>，不然考卷判不了`);
   }
@@ -1227,6 +1280,7 @@ export function escapeAdd({ filmDir, shotId, file, frame, defect, words, env = p
     type: 'escape',
     film: film.codename || basename(dir),
     shot,
+    ...(resolvedEscapeChar ? { character: resolvedEscapeChar.id } : {}),
     ...(frameNo !== null ? { frame: frameNo } : {}),
     source_sha256: srcSha,
     words: wordsText,

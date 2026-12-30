@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import {
   findShot,
   readFilm,
@@ -193,52 +194,80 @@ function buildCharacterCatalog(film, bible) {
     byName.set(name, list);
   };
 
-  for (const rawChars of [bible?.characters, film?.characters]) {
-    for (const { mapKey, char } of iterateCharacterEntries(rawChars)) {
-      const rawId = typeof char.id === 'string' && char.id.trim()
-        ? char.id.trim()
-        : (typeof mapKey === 'string' && mapKey.trim() ? mapKey.trim() : '');
-      const rawName = typeof char.name === 'string' && char.name.trim() ? char.name.trim() : '';
-      if (!rawId && !rawName) continue;
-
-      let entry = rawId ? byId.get(rawId) : null;
-      if (!entry && !rawId && rawName) {
-        const matches = byName.get(rawName) || [];
-        if (matches.length === 1) entry = matches[0];
-      }
-      if (!entry) {
-        entry = {
-          id: rawId || rawName,
-          name: rawName || rawId,
-          explicitName: Boolean(rawName),
-          rawRefs: [],
-        };
-        entries.push(entry);
-      } else {
-        if (rawId && entry.id !== rawId && !byId.has(rawId)) {
-          entry.id = rawId;
-        }
-        if (rawName && !entry.explicitName) {
-          entry.name = rawName;
-          entry.explicitName = true;
-        }
-      }
-      if (rawId) byId.set(rawId, entry);
-      if (entry.id) byId.set(entry.id, entry);
-      if (rawName) registerName(rawName, entry);
-
-      for (const refs of [char.refs, char.approved_refs]) {
-        if (!Array.isArray(refs)) continue;
-        for (const ref of refs) {
-          if (!ref || typeof ref !== 'object') continue;
-          const file = ref.file ?? ref.path;
-          if (typeof file !== 'string' || !file.trim()) continue;
-          const rawSha = ref.sha256 ?? ref.ref_sha256 ?? ref.hash;
-          if (rawSha === undefined || rawSha === null) continue;
-          entry.rawRefs.push({ file: file.trim(), sha256: String(rawSha).trim() });
-        }
+  const appendRawRefs = (entry, char) => {
+    for (const refs of [char.refs, char.approved_refs]) {
+      if (!Array.isArray(refs)) continue;
+      for (const ref of refs) {
+        if (!ref || typeof ref !== 'object') continue;
+        const file = ref.file ?? ref.path;
+        if (typeof file !== 'string' || !file.trim()) continue;
+        const rawSha = ref.sha256 ?? ref.ref_sha256 ?? ref.hash;
+        if (rawSha === undefined || rawSha === null) continue;
+        entry.rawRefs.push({ file: file.trim(), sha256: String(rawSha).trim() });
       }
     }
+  };
+
+  const allRaw = [];
+  for (const rawChars of [bible?.characters, film?.characters]) {
+    for (const item of iterateCharacterEntries(rawChars)) {
+      allRaw.push(item);
+    }
+  }
+
+  // 两阶段合并：先建所有带显式 id 的角色，再把无 id 的同名条目合并到唯一同名角色，避免先读设定卡时把名字占成独立 id。
+  const nameOnly = [];
+  for (const { mapKey, char } of allRaw) {
+    const rawId = typeof char.id === 'string' && char.id.trim()
+      ? char.id.trim()
+      : (typeof mapKey === 'string' && mapKey.trim() ? mapKey.trim() : '');
+    const rawName = typeof char.name === 'string' && char.name.trim() ? char.name.trim() : '';
+    if (!rawId && !rawName) continue;
+    if (!rawId) {
+      nameOnly.push({ rawName, char });
+      continue;
+    }
+    let entry = byId.get(rawId);
+    if (!entry) {
+      entry = {
+        id: rawId,
+        name: rawName || rawId,
+        explicitName: Boolean(rawName),
+        rawRefs: [],
+      };
+      entries.push(entry);
+      byId.set(rawId, entry);
+    } else if (rawName && !entry.explicitName) {
+      entry.name = rawName;
+      entry.explicitName = true;
+    }
+    if (rawName) registerName(rawName, entry);
+    appendRawRefs(entry, char);
+  }
+
+  for (const { rawName, char } of nameOnly) {
+    const matches = byName.get(rawName) || [];
+    if (matches.length === 1) {
+      appendRawRefs(matches[0], char);
+      continue;
+    }
+    if (matches.length > 1) {
+      // 多个显式 id 共用同一角色名，保留歧义，不擅自归并。
+      continue;
+    }
+    let entry = byId.get(rawName);
+    if (!entry) {
+      entry = {
+        id: rawName,
+        name: rawName,
+        explicitName: true,
+        rawRefs: [],
+      };
+      entries.push(entry);
+      byId.set(rawName, entry);
+      registerName(rawName, entry);
+    }
+    appendRawRefs(entry, char);
   }
 
   return { entries, byId, byName };
@@ -271,7 +300,202 @@ function lookupCharacterInCatalog(catalog, query) {
   );
 }
 
-function readVerifiedFilmRef(filmDir, rawFile, rawSha) {
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_COLOR_CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+const LEAK_KEYWORD_RE = /^(?:source|file|filename|filepath|path|origin|src|exam[_-]?item|has[_-]?defect)$/i;
+const LEAK_TEXT_RE = /\b(?:has_defect|exam_item|g0_reference|ruling_drift|character_drift)\b|(?:^|[\s"'=:])(?:refs|g0-pack|shots|characters|board|qc|cast|review|assets\/exam)\/[^\s"'<>]+|(?:\/Users\/|\/home\/|\/private\/|\/tmp\/|[A-Za-z]:\\)/i;
+
+function checkMetadataLeak(chunkType, keyword, text, rawFile, relPosix, excludedFileSet) {
+  const combined = `${keyword}\n${text}`;
+  const lowerRel = relPosix.toLowerCase();
+  const lowerCombined = combined.toLowerCase();
+  if (
+    LEAK_KEYWORD_RE.test(keyword) ||
+    (lowerRel && lowerCombined.includes(lowerRel)) ||
+    LEAK_TEXT_RE.test(text) ||
+    [...excludedFileSet].some((f) => f && lowerCombined.includes(f.toLowerCase()))
+  ) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'CHARACTER_REF_METADATA_LEAK',
+      `角色参考图包含可能泄露来源路径或考题信息的元数据（${chunkType}${keyword ? `:${keyword}` : ''}），请先清理图片元数据并重新登记：${rawFile}`,
+      { file: rawFile, chunk: chunkType, keyword },
+    );
+  }
+}
+
+function validatePngRefBytes(bytes, rawFile, relPosix, excludedFileSet) {
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  let interlace = 0;
+  let seenIhdr = false;
+  let seenIend = false;
+  const idats = [];
+
+  while (pos + 12 <= bytes.length) {
+    const len = bytes.readUInt32BE(pos);
+    const type = bytes.toString('ascii', pos + 4, pos + 8);
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > bytes.length) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 块截断损坏：${rawFile}`, { file: rawFile });
+    }
+    const data = bytes.subarray(dataStart, dataEnd);
+    if (!seenIhdr) {
+      if (type !== 'IHDR' || len !== 13) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 缺少有效 IHDR：${rawFile}`, { file: rawFile });
+      }
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+      const compression = data[10];
+      const filter = data[11];
+      interlace = data[12];
+      if (
+        width <= 0 ||
+        height <= 0 ||
+        !(colorType in PNG_COLOR_CHANNELS) ||
+        ![1, 2, 4, 8, 16].includes(bitDepth) ||
+        compression !== 0 ||
+        filter !== 0 ||
+        (interlace !== 0 && interlace !== 1)
+      ) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 参数无效：${rawFile}`, { file: rawFile });
+      }
+      seenIhdr = true;
+    } else if (type === 'IDAT') {
+      idats.push(data);
+    } else if (type === 'tEXt') {
+      const nul = data.indexOf(0);
+      const keyword = nul >= 0 ? data.toString('latin1', 0, nul) : '';
+      const text = nul >= 0 ? data.toString('utf8', nul + 1) : data.toString('utf8');
+      checkMetadataLeak(type, keyword, text, rawFile, relPosix, excludedFileSet);
+    } else if (type === 'zTXt') {
+      const nul = data.indexOf(0);
+      if (nul < 0 || nul + 2 > data.length) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG zTXt 块损坏：${rawFile}`, { file: rawFile });
+      }
+      const keyword = data.toString('latin1', 0, nul);
+      let text;
+      try {
+        text = inflateSync(data.subarray(nul + 2)).toString('utf8');
+      } catch {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG zTXt 解压失败：${rawFile}`, { file: rawFile });
+      }
+      checkMetadataLeak(type, keyword, text, rawFile, relPosix, excludedFileSet);
+    } else if (type === 'iTXt') {
+      const nul1 = data.indexOf(0);
+      if (nul1 < 0 || nul1 + 3 > data.length) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG iTXt 块损坏：${rawFile}`, { file: rawFile });
+      }
+      const keyword = data.toString('latin1', 0, nul1);
+      const compFlag = data[nul1 + 1];
+      const nul2 = data.indexOf(0, nul1 + 3);
+      const nul3 = nul2 >= 0 ? data.indexOf(0, nul2 + 1) : -1;
+      if (nul3 < 0) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG iTXt 块损坏：${rawFile}`, { file: rawFile });
+      }
+      const payload = data.subarray(nul3 + 1);
+      let text;
+      try {
+        text = (compFlag === 1 ? inflateSync(payload) : payload).toString('utf8');
+      } catch {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG iTXt 解压失败：${rawFile}`, { file: rawFile });
+      }
+      checkMetadataLeak(type, keyword, text, rawFile, relPosix, excludedFileSet);
+    } else if (type === 'IEND') {
+      seenIend = true;
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+
+  if (!seenIhdr || !seenIend || idats.length === 0) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 结构不完整：${rawFile}`, { file: rawFile });
+  }
+  let rawPixels;
+  try {
+    rawPixels = inflateSync(Buffer.concat(idats));
+  } catch {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 像素数据解码失败：${rawFile}`, { file: rawFile });
+  }
+  if (interlace === 0) {
+    const channels = PNG_COLOR_CHANNELS[colorType];
+    const rowBytes = Math.ceil((width * channels * bitDepth) / 8);
+    const expectedLen = height * (1 + rowBytes);
+    if (rawPixels.length !== expectedLen) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 像素尺寸不符：${rawFile}`, { file: rawFile });
+    }
+  } else if (rawPixels.length === 0) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 像素数据为空：${rawFile}`, { file: rawFile });
+  }
+}
+
+function validateRefImageBytes(bytes, rawFile, relPosix, excludedFileSet) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 12) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图不是有效的静态图片：${rawFile}`, { file: rawFile });
+  }
+  if (bytes.subarray(0, 8).equals(PNG_SIG)) {
+    validatePngRefBytes(bytes, rawFile, relPosix, excludedFileSet);
+    return;
+  }
+  const header = bytes.toString('latin1', 0, 12);
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    // JPEG：要求含有效 SOF 尺寸与 EOI，并检查 COM/APP1 注释段无泄露路径
+    let pos = 2;
+    let hasSof = false;
+    let hasEoi = false;
+    while (pos + 2 <= bytes.length) {
+      if (bytes[pos] !== 0xff) break;
+      while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
+      if (pos >= bytes.length) break;
+      const marker = bytes[pos++];
+      if (marker === 0xd9) { hasEoi = true; break; }
+      if (marker === 0xda) { hasEoi = bytes.indexOf(Buffer.from([0xff, 0xd9]), pos) >= 0; break; }
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (pos + 2 > bytes.length) break;
+      const segLen = bytes.readUInt16BE(pos);
+      if (segLen < 2 || pos + segLen > bytes.length) break;
+      const seg = bytes.subarray(pos + 2, pos + segLen);
+      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+        if (seg.length >= 5 && seg.readUInt16BE(1) > 0 && seg.readUInt16BE(3) > 0) hasSof = true;
+      } else if (marker === 0xfe || marker === 0xe1) {
+        checkMetadataLeak(marker === 0xfe ? 'JPEG_COM' : 'JPEG_APP1', '', seg.toString('utf8'), rawFile, relPosix, excludedFileSet);
+      }
+      pos += segLen;
+    }
+    if (!hasSof || !hasEoi) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 JPEG 结构损坏：${rawFile}`, { file: rawFile });
+    }
+    return;
+  }
+  if (/^RIFF[\s\S]{4}WEBP/.test(header)) {
+    const riffLen = bytes.readUInt32LE(4);
+    if (bytes.length < 20 || riffLen + 8 > bytes.length + 1) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 WebP 结构损坏：${rawFile}`, { file: rawFile });
+    }
+    return;
+  }
+  if (/^GIF8[79]a/.test(header)) {
+    if (bytes.length < 14 || bytes.readUInt16LE(6) <= 0 || bytes.readUInt16LE(8) <= 0) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 GIF 结构损坏：${rawFile}`, { file: rawFile });
+    }
+    return;
+  }
+  if (header.startsWith('BM')) {
+    if (bytes.length < 26 || bytes.readInt32LE(18) <= 0 || Math.abs(bytes.readInt32LE(22)) <= 0) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 BMP 结构损坏：${rawFile}`, { file: rawFile });
+    }
+    return;
+  }
+  throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图不是可解码的静态图片：${rawFile}`, { file: rawFile });
+}
+
+function readVerifiedFilmRef(filmDir, rawFile, rawSha, excludedFileSet = new Set()) {
   if (!SHA256_RE.test(rawSha)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
@@ -382,12 +606,41 @@ function readVerifiedFilmRef(filmDir, rawFile, rawSha) {
       { file: rawFile, expected_sha256: expectedSha, actual_sha256: actualSha },
     );
   }
+  const relPosix = normalizeRelPosix(rel);
+  validateRefImageBytes(bytes, rawFile, relPosix, excludedFileSet);
   return {
-    file: normalizeRelPosix(rel),
+    file: relPosix,
     abs,
     sha256: actualSha,
     bytes,
   };
+}
+
+function trySafeFilmFileSha(filmDir, relPosix) {
+  if (!relPosix || isAbsolute(relPosix)) return null;
+  const dir = resolve(filmDir);
+  const abs = resolve(dir, relPosix);
+  const rel = relative(dir, abs);
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  let cur = dir;
+  for (const segment of rel.split(sep)) {
+    cur = join(cur, segment);
+    try {
+      if (lstatSync(cur).isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+  }
+  let fd;
+  try {
+    fd = openSync(abs, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    if (!fstatSync(fd).isFile()) return null;
+    return sha256Buffer(readFileSync(fd));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export function resolveFilmCharacter(filmDir, characterQuery, opts = {}) {
@@ -399,10 +652,10 @@ export function resolveFilmCharacter(filmDir, characterQuery, opts = {}) {
   return { id: entry.id, name: entry.name };
 }
 
-// 按角色 id 或名字从设定卡与 film.json 的 refs、approved_refs 取片内普通文件，校验 sha256 并按需剔除指定 sha256 与来源文件。
-export function resolveCharacterReferences(
+// 两阶段批量解析角色对照图：先校验全部目标角色的登记图并汇总全局剔除指纹（含片内同源文件的等字节副本），再统一过滤每个角色。
+export function resolveCharacterReferencesBatch(
   filmDir,
-  characterQuery,
+  characterQueries,
   {
     film: filmOpt,
     bible: bibleOpt,
@@ -419,9 +672,6 @@ export function resolveCharacterReferences(
     ? bibleOpt
     : (loadBible(dir, film, { biblePath, env, configPath })?.data || null);
   const catalog = buildCharacterCatalog(film, bible);
-  const entry = lookupCharacterInCatalog(catalog, characterQuery);
-
-  const verified = entry.rawRefs.map((ref) => readVerifiedFilmRef(dir, ref.file, ref.sha256));
 
   const excludedShaSet = new Set(
     [...excludeShas]
@@ -433,29 +683,57 @@ export function resolveCharacterReferences(
       .filter((f) => typeof f === 'string' && f.trim())
       .map((f) => normalizeRelPosix(f)),
   );
-  // 若某张参考图与考题同来源文件，同字节副本（相同 sha256）一并剔除。
-  for (const ref of verified) {
-    if (excludedFileSet.has(ref.file)) {
-      excludedShaSet.add(ref.sha256);
+  // 若来源路径在片内指向普通文件，先将其真实字节指纹纳入全局剔除集，拦住跨角色异名等字节副本。
+  for (const relFile of excludedFileSet) {
+    const sha = trySafeFilmFileSha(dir, relFile);
+    if (sha) excludedShaSet.add(sha);
+  }
+
+  const orderedEntries = [];
+  const seenIds = new Set();
+  for (const query of characterQueries || []) {
+    const entry = lookupCharacterInCatalog(catalog, query);
+    if (seenIds.has(entry.id)) continue;
+    seenIds.add(entry.id);
+    orderedEntries.push(entry);
+  }
+
+  // 第一阶段：校验每个目标角色的全部登记图，若某图命中来源路径则将其 sha256 加入全局剔除集。
+  const verifiedByEntry = new Map();
+  for (const entry of orderedEntries) {
+    const verified = entry.rawRefs.map((ref) => readVerifiedFilmRef(dir, ref.file, ref.sha256, excludedFileSet));
+    for (const ref of verified) {
+      if (excludedFileSet.has(ref.file)) {
+        excludedShaSet.add(ref.sha256);
+      }
     }
+    verifiedByEntry.set(entry.id, verified);
   }
 
-  const uniqueAllShas = new Set(verified.map((r) => r.sha256));
-  const kept = [];
-  const seenShas = new Set();
-  for (const ref of verified) {
-    if (excludedShaSet.has(ref.sha256) || excludedFileSet.has(ref.file)) continue;
-    if (seenShas.has(ref.sha256)) continue;
-    seenShas.add(ref.sha256);
-    kept.push(ref);
-  }
+  // 第二阶段：使用全局剔除集统一过滤每个角色并按 sha256 去重。
+  return orderedEntries.map((entry) => {
+    const verified = verifiedByEntry.get(entry.id) || [];
+    const uniqueAllShas = new Set(verified.map((r) => r.sha256));
+    const kept = [];
+    const seenShas = new Set();
+    for (const ref of verified) {
+      if (excludedShaSet.has(ref.sha256) || excludedFileSet.has(ref.file)) continue;
+      if (seenShas.has(ref.sha256)) continue;
+      seenShas.add(ref.sha256);
+      kept.push(ref);
+    }
+    return {
+      character: { id: entry.id, name: entry.name },
+      refs: kept,
+      total_registered: uniqueAllShas.size,
+      excluded_count: uniqueAllShas.size - kept.length,
+    };
+  });
+}
 
-  return {
-    character: { id: entry.id, name: entry.name },
-    refs: kept,
-    total_registered: uniqueAllShas.size,
-    excluded_count: uniqueAllShas.size - kept.length,
-  };
+// 按角色 id 或名字从设定卡与 film.json 的 refs、approved_refs 取片内普通文件，校验 sha256 并按需剔除指定 sha256 与来源文件。
+export function resolveCharacterReferences(filmDir, characterQuery, opts = {}) {
+  return resolveCharacterReferencesBatch(filmDir, [characterQuery], opts)[0];
 }
 
 export function characterRefPackFilename(charId, index) {

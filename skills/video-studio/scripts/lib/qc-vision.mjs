@@ -31,7 +31,7 @@ import {
   CHARACTER_REF_RULE,
   buildShotContract,
   loadBible,
-  resolveCharacterReferences,
+  resolveCharacterReferencesBatch,
   resolveFilmCharacter,
   rewriteDesignItemsForPack,
   writeCharacterReferenceFiles,
@@ -56,6 +56,7 @@ import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { resolveDefect } from './repair.mjs';
 import {
   activeItems, qualifiedRoutes, normalizeSuiteName,
+  collectExamExclusions,
   manifestItemPath,
   likenessSuiteForFilm,
   readManifest,
@@ -1330,9 +1331,18 @@ export function buildQcPack({
         targetCharacters.push(resolvedChar);
       }
       if (shot.face_closeup) {
-        for (const char of targetCharacters) {
-          resolvedFaceRefs.push(resolveCharacterReferences(dir, char.id, { film, bible, env, configPath }));
-        }
+        // 与像本人考卷使用同一组独立对照图：按同系列考卷的活跃考题剔除同源图，确保同名对照图在考卷和正式验片指向同一张图。
+        const likenessSuite = likenessSuiteForFilm(film);
+        const manifestSuite = readManifest(libDir).suites?.[likenessSuite];
+        const { excludeShas, excludeFiles } = manifestSuite
+          ? collectExamExclusions(libDir, activeItems(manifestSuite))
+          : { excludeShas: [], excludeFiles: [] };
+        const batchResolved = resolveCharacterReferencesBatch(
+          dir,
+          targetCharacters.map((c) => c.id),
+          { film, bible, env, configPath, excludeShas, excludeFiles },
+        );
+        resolvedFaceRefs.push(...batchResolved);
         const missing = resolvedFaceRefs.filter((entry) => entry.refs.length === 0).map((entry) => entry.character);
         if (missing.length > 0) {
           const labels = missing.map((c) => (c.name && c.name !== c.id ? `${c.id}（${c.name}）` : c.id));
