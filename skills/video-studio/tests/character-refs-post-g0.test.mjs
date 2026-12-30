@@ -162,7 +162,11 @@ test('SC2 补登前改动设定卡不得成为新的指纹基线', t => {
   const bible = file('bible.json');
   write(bible,{...read(bible),title:'未经批准'});
   const before = snapshot(dir);
-  assert.notEqual(add().status,0);
+  const result = add();
+  assert.equal(result.status,3,result.stdout + result.stderr);
+  const error = JSON.parse(result.stdout);
+  assert.equal(error.code,'INVALID_CHARACTER_REF');
+  assert.match(error.message,/bible\.json 与迁入修订不一致/);
   assert.deepEqual(snapshot(dir),before);
 });
 
