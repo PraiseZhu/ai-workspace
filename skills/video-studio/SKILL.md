@@ -45,6 +45,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 | `validate --film <目录>` | 校验 `film.json` 与 `shots.json` 字段、重叠、总时长（±1 帧）、模式（`A`/`C`）与外传白名单 | 已实现（子 1） |
 | `status --film <目录> [--json]` | 从片子文件现算各镜头阶段与在途单数（只读，不写状态文件） | 已实现（子 1） |
 | `scope --film <目录> [--check] [--json]` | 计算批准范围指纹 `scope_sha256`；`--check` 核对当前指纹是否被最新一版带范围的已签批准覆盖，不覆盖退出码 `2`（`SCOPE_MISMATCH`） | 已实现（子 1；`--check` 子 12） |
+| `adopt character-refs --project <目录> --character <id> --ref <片内图> --label <说明> [--derived-from <来源>] --reason <原因> [--dry-run]` | 开拍后给已有角色补登一张参考图，重发 g0 后由 BUILD 核对签发，见 [批准说明](docs/approvals.md) | 已实现 |
 | `adopt --project <目录> --asset-list <清单> [--warmth-unit ratio\|diff]` | 接管已有项目为片子，只新增文件不改已有文件；`--warmth-unit` 声明资产清单冷暖值的单位 | 已实现（子 1；`--warmth-unit` 子 12） |
 | `contract --film <目录> --shot <镜头> [--json]` | 合并设定卡、片子铁律与镜头字段，输出镜头契约与 `contract_sha256` | 已实现（子 1） |
 | `order check --film <目录> --ledger mivo [--est <张>] [--est-videos <段>] [--est-sec <秒>]` | 输出已验签余额（和 `order add` 同一份计算，不读 `film.json` 未签名预算），预计用量超出余额时拒绝 | 已实现（子 1；子 9 改走验签） |

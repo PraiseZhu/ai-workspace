@@ -47,7 +47,7 @@ node skills/video-studio/scripts/vs.mjs rehearse verify --film <片子目录> [-
 | 2 | `import` | 导入 | 在复制品上调用 `vs.mjs import` 依次登记首帧（`--step gen`）、尾帧（`--step gen`）与视频片段（`--step video`）；全部退出码 `0`，来路积分记 `0`，产物与复制品 `orders.jsonl` 指纹入报告。 |
 | 3 | `endpoint_qc` | 首尾帧验片 | 在复制品 `shots.json` 绑定首尾帧参考，依次调用 `vs.mjs qc-program`、`vs.mjs qc pack --kind video` 与 `vs.mjs qc record`；要求退出码 `0`，`endpoints.first` 与 `endpoints.last` 均 `status === "measured"` 且 `within === true`，验片包产出 `reference-endpoint-first.png` 与 `reference-endpoint-last.png`，且记录有效、最终结论为 `pass`。沙盒用默认数值模拟校准，按镜头需要模拟验片员资格并记入 `simulated_prerequisites`，按镜头类别为第三、四步提供对照题和双路模拟资格，第五步开始前移除模拟成绩，`fail`、`needs_human` 和其他未通过状态均立即停止。 |
 | 4 | `repair` | 返修 | 对复制品关键帧走 `vs.mjs qc-program` → `qc pack --kind keyframe` → `qc record` 生成带已知缺陷的失败报告，调用 `vs.mjs repair plan --report <report.json>` 产出非空对症返修方案（退出码 `0`），再用假生成服务产出修补帧并经 `vs.mjs import --step polish` 导入。 |
-| 5 | `likeness_exam` | 像本人考试 | 在隔离资料库沙盒中加载同系列 `likeness-<系列>` 考卷（优先只读复制本机资料库已有同系列卷，逐题比对原始 SHA-256，清单损坏、缺题或指纹不符时停止，仅确无同系列卷时用合成图和可用的复制品参考图出题，不写本机资料库），调用 `vs.mjs exam pack --role qc --suite <卷名> --film <复制品>`、`vs.mjs exam grade`（双路）与 `vs.mjs exam status`；要求全部退出码 `0` 且考卷状态 `trusted`（`recall === 1`、`false_positive <= 1`）。`exam_source` 区分资料库卷与种子卷，`simulated_answers: true` 表示模拟答题，成绩只用于验证流程，不能证明正式验片员通过考试。 |
+| 5 | `likeness_exam` | 像本人考试 | 在隔离资料库沙盒中加载同系列 `likeness-<系列>` 考卷（优先只读复制本机资料库已有同系列卷，逐题比对原始 SHA-256，清单损坏、缺题或指纹不符时停止，仅确无同系列卷时在复制品中登记模拟角色，逐题指定该角色，并单独生成与三张题图不同的对照图，不写本机资料库），调用 `vs.mjs exam pack --role qc --suite <卷名> --film <复制品>`、`vs.mjs exam grade`（双路）与 `vs.mjs exam status`；要求全部退出码 `0` 且考卷状态 `trusted`（`recall === 1`、`false_positive <= 1`）。`exam_source` 区分资料库卷与种子卷，`simulated_answers: true` 表示模拟答题，成绩只用于验证流程，不能证明正式验片员通过考试。 |
 | 6 | `segment_preview` | 分段预览 | 在复制品中补齐本段本机渲染或草稿来路后调用 `vs.mjs assemble --film <复制品> --board <分镜> --segment <段号>`；退出码 `0`，产出 `preview-<card>.mp4` 且文件 SHA-256 与返回一致。 |
 | 7 | `assemble` | 合成 | 为本段生成演练剪辑表 `edl.json` 与合成配乐轨，调用 `vs.mjs assemble --film <复制品> --edl <edl.json> --master <母版.mov> --delivery <交付版.mp4>`；退出码 `0`，母版、交付版与 `assemble-check.json` 全部落盘且指纹入报告。 |
 
@@ -55,6 +55,7 @@ node skills/video-studio/scripts/vs.mjs rehearse verify --film <片子目录> [-
 
 - 复制品模拟签开拍前的状态。只从复制品移除既有开拍记录，数量记入 `selection.excluded_g0_count`。原片的批准文件、外部副本与签名验证规则保持不变。
 - 主镜优先选无对白的视频镜头。合成片段没有真人对白，若主镜有对白，只在复制品中清空该镜的 `lines`，第三步记录 `dialogue_excluded: true`。正式成片仍需逐句视听和口型复核。
+- 没有指定角色的合成特写在复制品内登记模拟角色及独立参考图，第三步记录 `simulated_character`。已有目标角色的镜头保留绑定，缺少参考图时仍然失败。
 - 第五步的 `bible_source` 记录设定卡来源。优先用片内设定卡（`film`），其次只读复制资料库里的同系列设定卡（`series`）。没有系列的空模板使用片内角色信息生成临时设定卡（`sandbox_seeded`）。模拟成绩只证明制作流程可执行。
 
 ## 复制品隔离与清理

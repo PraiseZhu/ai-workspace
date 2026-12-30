@@ -895,7 +895,22 @@ export function endpointRecordPassed(record) {
   return record.status === 0 && record.json?.ok === true && record.json.result === 'pass';
 }
 
-export function prepareLikenessSuiteInSandbox({ sandboxLibDir, realLibDir, copyFilmDir, suite, width, height }) {
+function registerSandboxCharacter(copyFilmDir, width, height) {
+  const character = 'rehearsal-' + randomBytes(8).toString('hex');
+  const file = `refs/${character}.png`;
+  const refPath = join(copyFilmDir, file);
+  mkdirSync(dirname(refPath), { recursive: true });
+  writePng(refPath, drawSyntheticScene(19, width, height, 0));
+  const film = readFilm(copyFilmDir);
+  const actor = { id: character, name: '演练合成角色', refs: [{ file, sha256: sha256File(refPath) }] };
+  film.characters = Array.isArray(film.characters)
+    ? [...film.characters, actor]
+    : { ...film.characters, [character]: actor };
+  writeJsonFile(join(copyFilmDir, 'film.json'), film);
+  return character;
+}
+
+export function prepareLikenessSuiteInSandbox({ sandboxLibDir, realLibDir, copyFilmDir, suite, width, height, simulatedCharacter }) {
   const sandboxManifest = readManifest(sandboxLibDir);
 
   if (realLibDir) {
@@ -929,33 +944,24 @@ export function prepareLikenessSuiteInSandbox({ sandboxLibDir, realLibDir, copyF
   const suiteDir = join(sandboxLibDir, 'assets', 'exam', suite);
   mkdirSync(suiteDir, { recursive: true });
 
-  // 如果片子复制品里有已签参考图，优先复用一张做正样本，其余画合成角色图。
-  let cleanSourcePath = null;
-  const refsDir = join(copyFilmDir, 'refs', 'approved');
-  if (existsSync(refsDir) && lstatSync(refsDir).isDirectory()) {
-    const pngs = readdirSync(refsDir).filter((f) => f.toLowerCase().endsWith('.png')).sort();
-    if (pngs[0]) cleanSourcePath = join(refsDir, pngs[0]);
-  }
+  // 题图不可复用对照图或真实人物素材。
+  const character = simulatedCharacter ?? registerSandboxCharacter(copyFilmDir, width, height);
 
   const defs = [
     { id: `${suite}-01`, name: 'drift-1.png', has_defect: true, seed: 31, variant: 1 },
     { id: `${suite}-02`, name: 'drift-2.png', has_defect: true, seed: 47, variant: 1 },
-    { id: `${suite}-03`, name: 'match-1.png', has_defect: false, seed: 11, variant: 0, useRef: true },
+    { id: `${suite}-03`, name: 'match-1.png', has_defect: false, seed: 11, variant: 0 },
   ];
 
   const items = defs.map((d) => {
     const abs = join(suiteDir, d.name);
-    if (d.useRef && cleanSourcePath && existsSync(cleanSourcePath)) {
-      copyFileSync(cleanSourcePath, abs);
-    } else {
-      writePng(abs, drawSyntheticScene(d.seed, width, height, d.variant));
-    }
+    writePng(abs, drawSyntheticScene(d.seed, width, height, d.variant));
     return {
       id: d.id,
       file: `assets/exam/${suite}/${d.name}`,
       sha256: sha256File(abs),
       answer: { has_defect: d.has_defect },
-      source: { type: 'synthetic-rehearse' },
+      source: { type: 'synthetic-rehearse', character },
     };
   });
 
@@ -1263,6 +1269,7 @@ export function runRehearsal(
     const primaryShot = selection.primaryShot;
     const primaryFrames = Math.max(4, Math.round((Number(primaryShot.duration_sec) || 2) * fps));
 
+    let simulatedCharacter;
     let genResult = null;
     let firstRel = null;
     let lastRel = null;
@@ -1441,6 +1448,11 @@ export function runRehearsal(
       // 合成视频不含对白。只对复制品执行画面验片，不替代成片视听复核。
       const dialogueExcluded = Boolean(target.lines?.length);
       if (dialogueExcluded) target.lines = [];
+      // 无角色的合成特写也走对照图检查。已有目标时保留原绑定，缺图仍按正式规则失败。
+      if (target.face_closeup && (target.characters == null || (Array.isArray(target.characters) && !target.characters.length))) {
+        simulatedCharacter = registerSandboxCharacter(copyFilmDir, size.width, size.height);
+        target.characters = [simulatedCharacter];
+      }
       target.frames = 'first_last';
       target.targets = {
         ...(target.targets || {}),
@@ -1581,6 +1593,7 @@ export function runRehearsal(
         details: {
           shot: primaryShot.id,
           simulated_prerequisites: prerequisites,
+          simulated_character: simulatedCharacter ?? null,
           dialogue_excluded: dialogueExcluded,
           first_ssim: first.ssim,
           last_ssim: last.ssim,
@@ -1766,6 +1779,7 @@ export function runRehearsal(
       rmSync(libPaths(sandboxLibDir).trust);
       const suite = likenessSuiteForFilm(copyFilm);
       const prepared = prepareLikenessSuiteInSandbox({
+        simulatedCharacter,
         sandboxLibDir,
         realLibDir,
         copyFilmDir,
