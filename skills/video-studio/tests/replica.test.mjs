@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,11 +69,18 @@ function withLegacyFixture(t, prefix) {
   return { dir, fx, stateDir, env };
 }
 
-function initTempGitRepo(rootDir) {
-  const repoDir = join(rootDir, 'mock-repo');
+function initTempGitRepo(rootDir, { copyRealScripts = true } = {}) {
+  const repoDir = join(rootDir, copyRealScripts ? 'mock-repo' : 'mismatch-repo');
   const scriptsDir = join(repoDir, 'skills', 'video-studio', 'scripts');
   mkdirSync(scriptsDir, { recursive: true });
-  writeFileSync(join(scriptsDir, 'vs.mjs'), '// replica verify v1\n', 'utf8');
+  if (copyRealScripts) {
+    cpSync(join(SKILL_ROOT, 'scripts'), scriptsDir, {
+      recursive: true,
+      filter: (src) => !src.includes('__pycache__') && !src.endsWith('.DS_Store'),
+    });
+  } else {
+    writeFileSync(join(scriptsDir, 'vs.mjs'), '// older version without replica\n', 'utf8');
+  }
   writeFileSync(join(repoDir, 'README.md'), '# mock\n', 'utf8');
   const gitEnv = {
     ...process.env,
@@ -555,4 +564,94 @@ test('SC4 文档与规则：docs/replica.md、build-accept SKILL.md 与 fleet-to
   assert.match(fleet, /片子复制品/);
   assert.match(fleet, /片子所在电脑/);
   assert.match(fleet, /2026-12-30/);
+});
+
+test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状态目录非 replica 文件、拒绝不匹配的 --repo-root、支持符号链接素材库并拒绝失效链接', (t) => {
+  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-review-');
+  const beforeFilm = snapshot(fx.filmDir);
+
+  // P1-1: 步骤带真实片子绝对路径或越界相对路径必须在启动前被拒绝，源片零改动（不生成 pauses.jsonl）
+  const absStepPlan = join(dir, 'plan-abs-film.json');
+  writeFileSync(
+    absStepPlan,
+    JSON.stringify({
+      steps: [{ id: 'pause-real', argv: ['pause', '--film', fx.filmDir, '--by', 'tester', '--quote', 'bad'], expect_exit: 0 }],
+    }),
+    'utf8',
+  );
+  const beforePauses = existsSync(join(fx.filmDir, 'pauses.jsonl'))
+    ? readFileSync(join(fx.filmDir, 'pauses.jsonl'), 'utf8')
+    : null;
+  const absRes = runCli(['replica', 'run', '--film', fx.filmDir, '--plan', absStepPlan, '--json'], env);
+  assert.equal(absRes.status, 3, `${absRes.stderr}\n${absRes.stdout}`);
+  assert.equal(absRes.json?.code, 'STEP_PATH_FORBIDDEN');
+  const afterPauses = existsSync(join(fx.filmDir, 'pauses.jsonl'))
+    ? readFileSync(join(fx.filmDir, 'pauses.jsonl'), 'utf8')
+    : null;
+  assert.equal(afterPauses, beforePauses, '源片 pauses.jsonl 绝不能被写入');
+  assert.equal(diffSnapshots(beforeFilm, snapshot(fx.filmDir)).identical, true);
+
+  const escapeStepPlan = join(dir, 'plan-escape.json');
+  writeFileSync(
+    escapeStepPlan,
+    JSON.stringify({
+      steps: [{ id: 'escape-rel', argv: ['pause', '--film', '../../../outside', '--by', 'tester', '--quote', 'bad'], expect_exit: 0 }],
+    }),
+    'utf8',
+  );
+  const escapeRes = runCli(['replica', 'run', '--film', fx.filmDir, '--plan', escapeStepPlan, '--json'], env);
+  assert.equal(escapeRes.status, 3);
+  assert.equal(escapeRes.json?.code, 'STEP_PATH_FORBIDDEN');
+
+  // P1-2: --report 指向状态目录内非 replica/ 文件（如 rehearse/last-passed.json）必须拒绝且原文件不变
+  const rehearseLastPassed = join(stateDir, 'rehearse', 'last-passed.json');
+  mkdirSync(dirname(rehearseLastPassed), { recursive: true });
+  const sentinelContent = JSON.stringify({ sentinel: 'keep-me' }) + '\n';
+  writeFileSync(rehearseLastPassed, sentinelContent, 'utf8');
+  const safePlan = join(dir, 'plan-safe.json');
+  writeFileSync(
+    safePlan,
+    JSON.stringify({
+      steps: [{ id: 'verify-g1', argv: ['gate', 'verify', '--film', '.', '--gate', 'g1', '--json'], expect_exit: 0 }],
+    }),
+    'utf8',
+  );
+  const overwriteRes = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--test-key', '--report', rehearseLastPassed, '--json'],
+    env,
+  );
+  assert.equal(overwriteRes.status, 2, `${overwriteRes.stderr}\n${overwriteRes.stdout}`);
+  assert.equal(overwriteRes.json?.code, 'UNSAFE_REPORT');
+  assert.equal(readFileSync(rehearseLastPassed, 'utf8'), sentinelContent, 'rehearse/last-passed.json 不得被覆盖');
+
+  // P2-3: --repo-root 指向脚本树与当前运行不一致的仓库时拒绝
+  const { repoDir: mismatchRepo } = initTempGitRepo(dir, { copyRealScripts: false });
+  const mismatchRes = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--test-key', '--repo-root', mismatchRepo, '--json'],
+    env,
+  );
+  assert.equal(mismatchRes.status, 2, `${mismatchRes.stderr}\n${mismatchRes.stdout}`);
+  assert.equal(mismatchRes.json?.code, 'SCRIPTS_TREE_MISMATCH');
+
+  // P2-4: 素材库本身是符号链接时照常解析真实目录做复制与前后快照；失效链接则明确报错
+  const libTarget = join(dir, 'real-lib-target');
+  mkdirSync(join(libTarget, 'data'), { recursive: true });
+  writeFileSync(join(libTarget, 'data', 'marker.txt'), 'lib-marker\n', 'utf8');
+  const libLink = join(dir, 'video-library-symlink');
+  symlinkSync(libTarget, libLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const symlinkEnv = { ...env, VIDEO_STUDIO_LIB_DIR: libLink };
+  const symRes = runCli(['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--test-key', '--json'], symlinkEnv);
+  assert.equal(symRes.status, 0, `${symRes.stderr}\n${symRes.stdout}`);
+  assert.equal(symRes.json.report.real_snapshots.library.exists_before, true);
+  assert.equal(symRes.json.report.real_snapshots.library.before_file_count, 1);
+  assert.equal(symRes.json.report.real_snapshots.library.identical, true);
+
+  const brokenLibLink = join(dir, 'broken-lib-link');
+  symlinkSync(join(dir, 'does-not-exist-lib'), brokenLibLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const brokenRes = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--test-key', '--json'],
+    { ...env, VIDEO_STUDIO_LIB_DIR: brokenLibLink },
+  );
+  assert.equal(brokenRes.status, 2, `${brokenRes.stderr}\n${brokenRes.stdout}`);
+  assert.equal(brokenRes.json?.code, 'BROKEN_ROOT_SYMLINK');
 });

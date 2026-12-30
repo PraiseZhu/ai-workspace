@@ -26,6 +26,7 @@ import {
   basename,
   delimiter as pathDelimiter,
   dirname,
+  isAbsolute,
   join,
   relative,
   resolve,
@@ -149,16 +150,41 @@ function copyDirectorySafe(srcDir, dstDir, { skipNames = new Set(), visited = ne
   }
 }
 
-function snapshotOptionalDir(dir) {
-  if (!dir) {
+function resolveRealRootDir(rawDir, label, { required = false } = {}) {
+  if (!rawDir) {
+    if (required) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILM_DIR_NOT_FOUND', `找不到${label}`);
+    }
+    return { rawPath: null, realPath: null, exists: false };
+  }
+  const abs = resolve(rawDir);
+  const lst = lstatSync(abs, { throwIfNoEntry: false });
+  if (!lst) {
+    if (required) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILM_DIR_NOT_FOUND', `找不到${label}：${rawDir}`);
+    }
+    return { rawPath: abs, realPath: abs, exists: false };
+  }
+  if (lst.isSymbolicLink() && !existsSync(abs)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'BROKEN_ROOT_SYMLINK', `${label} 是失效符号链接：${abs}`);
+  }
+  const st = statSync(abs);
+  if (!st.isDirectory()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_ROOT_DIR', `${label} 不是有效目录：${abs}`);
+  }
+  return { rawPath: abs, realPath: realpathSync(abs), exists: true };
+}
+
+function snapshotOptionalDir(rootInfo) {
+  if (!rootInfo || !rootInfo.realPath || !rootInfo.exists) {
     return {
-      path: null,
+      path: rootInfo?.realPath || rootInfo?.rawPath || null,
       exists: false,
       snapshot: { files: {}, file_count: 0, manifest_sha256: sha256Json({}) },
     };
   }
-  const abs = resolve(dir);
-  if (!existsSync(abs) || !lstatSync(abs).isDirectory()) {
+  const abs = rootInfo.realPath;
+  if (!existsSync(abs) || !statSync(abs).isDirectory()) {
     return {
       path: abs,
       exists: false,
@@ -170,6 +196,57 @@ function snapshotOptionalDir(dir) {
     exists: true,
     snapshot: snapshotDirectory(abs),
   };
+}
+
+function assertStepArgvSafe(steps, { copyRoot, copyFilmDir, forbiddenRoots, env }) {
+  const hasParentTraversal = (val) => /(^|[\\/])\.\.([\\/]|$)/.test(val);
+  const checkValue = (step, rawVal) => {
+    if (!rawVal || rawVal.startsWith('-')) return;
+    const parts = rawVal.includes(',') ? rawVal.split(',').map((s) => s.trim()).filter(Boolean) : [rawVal];
+    for (const part of parts) {
+      const startsHome = part === '~' || part.startsWith('~/') || part.startsWith('~\\');
+      const expanded = startsHome ? expandHome(part, env) : part;
+      if (startsHome || isAbsolute(expanded)) {
+        const candidate = canonicalOrResolve(expanded);
+        if (forbiddenRoots.some((root) => isSameOrInside(candidate, root)) || !isSameOrInside(candidate, copyRoot)) {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'STEP_PATH_FORBIDDEN',
+            `步骤 ${step.id} 包含指向复制品之外或真实目录的路径参数：${part}（请在步骤中使用相对路径，如 --film .）`,
+            { step_id: step.id, arg: part },
+          );
+        }
+        continue;
+      }
+      if (hasParentTraversal(part)) {
+        const resolvedRel = canonicalOrResolve(resolve(copyFilmDir, part));
+        if (
+          forbiddenRoots.some((root) => isSameOrInside(resolvedRel, root)) ||
+          !isSameOrInside(resolvedRel, copyRoot)
+        ) {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'STEP_PATH_FORBIDDEN',
+            `步骤 ${step.id} 包含越出复制品边界的相对路径参数：${part}`,
+            { step_id: step.id, arg: part },
+          );
+        }
+      }
+    }
+  };
+
+  for (const step of steps) {
+    for (const token of step.argv) {
+      if (token.startsWith('--')) {
+        const eqIdx = token.indexOf('=');
+        if (eqIdx !== -1) {
+          checkValue(step, token.slice(eqIdx + 1));
+        }
+      } else {
+        checkValue(step, token);
+      }
+    }
+  }
 }
 
 function countOrderLines(filmDir) {
@@ -608,7 +685,7 @@ function collectFlatDiffs(realSnapshots) {
   return flat;
 }
 
-function checkOutputPathSafe(outPath, protectedRoots) {
+function checkOutputPathSafe(outPath, protectedRoots, { realStateDir = null, allowedStateSubdir = null } = {}) {
   for (let part = outPath; ; part = dirname(part)) {
     const st = lstatSync(part, { throwIfNoEntry: false });
     if (st) {
@@ -627,6 +704,20 @@ function checkOutputPathSafe(outPath, protectedRoots) {
       'UNSAFE_REPORT',
       '报告不可写入真实片子目录、批准库、素材库或符号链接',
     );
+  }
+  if (realStateDir && (isSameOrInside(outPath, realStateDir) || isSameOrInside(parent, realStateDir))) {
+    const inAllowed =
+      allowedStateSubdir &&
+      isSameOrInside(outPath, allowedStateSubdir) &&
+      isSameOrInside(parent, allowedStateSubdir) &&
+      canonicalOrResolve(outPath) !== canonicalOrResolve(allowedStateSubdir);
+    if (!inAllowed) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'UNSAFE_REPORT',
+        '状态目录内只允许把报告写入 replica/ 专用目录，禁止覆盖其他状态文件',
+      );
+    }
   }
 }
 
@@ -656,24 +747,40 @@ export function runReplica(
     reportPath,
   } = {},
 ) {
-  const realFilmDir = resolve(expandHome(filmDir, env));
-  if (!existsSync(realFilmDir) || !lstatSync(realFilmDir).isDirectory()) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILM_DIR_NOT_FOUND', `找不到片子目录：${filmDir}`);
-  }
+  const filmRootInfo = resolveRealRootDir(expandHome(filmDir, env), '片子目录', { required: true });
+  const realFilmDir = filmRootInfo.realPath;
   const parsedPlan = parsePlan(plan, planPath, env);
   const film = readFilm(realFilmDir);
   const filmJsonSha = sha256File(join(realFilmDir, 'film.json'));
   const migration = detectLegacyMigration(realFilmDir, film);
+  const actualScriptsInfo = resolveScriptsState({ scriptsDir, env });
   const scriptsInfo = resolveScriptsState({ repoRoot, scriptsDir, env, scriptsCommit });
+  if (repoRoot && !scriptsCommit && scriptsInfo.tree_sha256 !== actualScriptsInfo.tree_sha256) {
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'SCRIPTS_TREE_MISMATCH',
+      `实际执行的 skills/video-studio/scripts（${actualScriptsInfo.tree_sha256.slice(0, 12)}）与 --repo-root 指向的脚本树（${scriptsInfo.tree_sha256.slice(0, 12)}）不一致`,
+      {
+        actual_tree_sha256: actualScriptsInfo.tree_sha256,
+        declared_tree_sha256: scriptsInfo.tree_sha256,
+      },
+    );
+  }
 
-  const realApprovalsDir = resolveOptionalApprovalsDir(env, configPath);
-  const realLibDir = resolveVideoLibraryDir({ env, configPath, optional: true });
-  const realStateDir = resolveStateDir({ env });
+  const approvalsRootInfo = resolveRealRootDir(resolveOptionalApprovalsDir(env, configPath), '批准库目录');
+  const libRootInfo = resolveRealRootDir(resolveVideoLibraryDir({ env, configPath, optional: true }), '素材库目录');
+  const stateRootInfo = resolveRealRootDir(resolveStateDir({ env }), '状态目录');
+  const realApprovalsDir = approvalsRootInfo.realPath;
+  const realLibDir = libRootInfo.realPath;
+  const realStateDir = stateRootInfo.realPath;
   const localPaths = loadLocalValues({ env, configPath, required: false })?.paths || {};
 
   const protectedDataRoots = [
+    filmRootInfo.rawPath,
     realFilmDir,
+    approvalsRootInfo.rawPath,
     realApprovalsDir,
+    libRootInfo.rawPath,
     realLibDir,
     env.VIDEO_STUDIO_APPROVALS_DIR,
     env.VIDEO_STUDIO_LIB_DIR,
@@ -691,14 +798,19 @@ export function runReplica(
   if (!reportPath) {
     outputTargets.push(archivePath, `${archivePath}.sha256`);
   }
+  const outputGuard = {
+    realStateDir,
+    allowedStateSubdir: statePaths.base,
+  };
   for (const out of outputTargets) {
-    checkOutputPathSafe(out, protectedDataRoots);
+    checkOutputPathSafe(out, protectedDataRoots, outputGuard);
   }
 
   const forbiddenRoots = [
     ...new Set([
       ...collectForbiddenRoots(realFilmDir, env, configPath),
       ...protectedDataRoots,
+      ...(stateRootInfo.rawPath ? [canonicalOrResolve(stateRootInfo.rawPath)] : []),
       canonicalOrResolve(realStateDir),
     ]),
   ].sort();
@@ -715,12 +827,22 @@ export function runReplica(
     );
   }
 
+  const copyFilmsRoot = join(copyRoot, 'films');
+  const filmDirName = safeSlug(basename(realFilmDir), safeSlug(film.codename, 'film'));
+  const copyFilmDir = join(copyFilmsRoot, filmDirName);
+  try {
+    assertStepArgvSafe(parsedPlan.steps, { copyRoot, copyFilmDir, forbiddenRoots, env });
+  } catch (error) {
+    rmSync(copyRoot, { recursive: true, force: true });
+    throw error;
+  }
+
   // 跑前对真实片子、批准库、素材库、状态目录逐文件做快照
   const beforeSnapshots = {
-    film: snapshotOptionalDir(realFilmDir),
-    approvals: snapshotOptionalDir(realApprovalsDir),
-    library: snapshotOptionalDir(realLibDir),
-    state: snapshotOptionalDir(realStateDir),
+    film: snapshotOptionalDir(filmRootInfo),
+    approvals: snapshotOptionalDir(approvalsRootInfo),
+    library: snapshotOptionalDir(libRootInfo),
+    state: snapshotOptionalDir(stateRootInfo),
   };
   const ordersBeforeLines = countOrderLines(realFilmDir);
 
@@ -746,9 +868,6 @@ export function runReplica(
 
   const restoreNetwork = blockRehearsalNetwork(networkCounterPath);
   try {
-    const copyFilmsRoot = join(copyRoot, 'films');
-    const filmDirName = safeSlug(basename(realFilmDir), safeSlug(film.codename, 'film'));
-    const copyFilmDir = join(copyFilmsRoot, filmDirName);
     const copyApprovalsDir = join(copyRoot, 'approvals');
     const copyLibDir = join(copyRoot, 'lib');
     const copyStateDir = join(copyRoot, 'state');
@@ -759,13 +878,13 @@ export function runReplica(
     mkdirSync(copyStateDir, { recursive: true });
 
     copyDirectorySafe(realFilmDir, copyFilmDir);
-    if (realApprovalsDir && existsSync(realApprovalsDir) && lstatSync(realApprovalsDir).isDirectory()) {
+    if (approvalsRootInfo.exists) {
       copyDirectorySafe(realApprovalsDir, copyApprovalsDir);
     }
-    if (realLibDir && existsSync(realLibDir) && lstatSync(realLibDir).isDirectory()) {
+    if (libRootInfo.exists) {
       copyDirectorySafe(realLibDir, copyLibDir);
     }
-    if (existsSync(realStateDir) && lstatSync(realStateDir).isDirectory()) {
+    if (stateRootInfo.exists) {
       copyDirectorySafe(realStateDir, copyStateDir, {
         skipNames: new Set(['.rehearse-scratch', '.replica-scratch']),
       });
@@ -899,10 +1018,10 @@ export function runReplica(
 
   // 在写报告前拍跑后快照，避免把本命令写出的报告文件算进状态目录差异
   const afterSnapshots = {
-    film: snapshotOptionalDir(realFilmDir),
-    approvals: snapshotOptionalDir(realApprovalsDir),
-    library: snapshotOptionalDir(realLibDir),
-    state: snapshotOptionalDir(realStateDir),
+    film: snapshotOptionalDir(resolveRealRootDir(filmRootInfo.rawPath, '片子目录')),
+    approvals: snapshotOptionalDir(resolveRealRootDir(approvalsRootInfo.rawPath, '批准库目录')),
+    library: snapshotOptionalDir(resolveRealRootDir(libRootInfo.rawPath, '素材库目录')),
+    state: snapshotOptionalDir(resolveRealRootDir(stateRootInfo.rawPath, '状态目录')),
   };
   const ordersAfterLines = countOrderLines(realFilmDir);
 
