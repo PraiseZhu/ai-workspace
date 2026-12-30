@@ -164,6 +164,7 @@ test('SC1 含本机渲染镜（Mode C，第 14 段 S35）的段也能完整跑�
   assert.equal(runRes.json?.report?.passed, true);
   assert.equal(runRes.json?.report?.selection?.segment, '14');
   assert.equal(runRes.json?.report?.selection?.has_mode_c, true);
+  assert.match(runRes.json.report.steps[2].details.simulated_character, /^rehearsal-/);
   assert.equal(runRes.json?.report?.steps?.length, 7);
   assert.equal(diffSnapshots(beforeReal, snapshot(fx.filmDir)).identical, true);
   assert.equal(existsSync(runRes.json.report.copy.path), false);
@@ -517,3 +518,30 @@ for (const withHistory of [false, true]) {
     assert.equal(runCli(['rehearse', 'verify', ...args, '--report', result.json.report_path], env).status, 0);
   });
 }
+
+test('SC2 合成卷逐题绑定模拟角色，对照图与所有考题独立，原有角色和参考图保留', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rehearse-refs-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const copyFilmDir = join(root, 'film');
+  const sandboxLibDir = join(root, 'library');
+  const filmPath = join(copyFilmDir, 'film.json');
+  mkdirSync(join(copyFilmDir, 'refs', 'approved'), { recursive: true });
+  const existing = { id: 'first', name: '原角色' };
+  writeFileSync(filmPath, JSON.stringify({ codename: 'sample', characters: [existing] }));
+  const original = join(copyFilmDir, 'refs', 'approved', 'first.png');
+  writeFileSync(original, 'existing');
+  const { suiteConfig } = prepareLikenessSuiteInSandbox({
+    sandboxLibDir, copyFilmDir, suite: 'likeness-sample', width: 128, height: 96,
+  });
+  const [first, actor] = JSON.parse(readFileSync(filmPath)).characters;
+  assert.deepEqual(first, existing);
+  assert.equal(readFileSync(original, 'utf8'), 'existing');
+  const ref = actor.refs[0];
+  assert.equal(sha256File(join(copyFilmDir, ref.file)), ref.sha256);
+  assert.equal(suiteConfig.items.length, 3);
+  for (const item of suiteConfig.items) {
+    assert.equal(item.source.character, actor.id);
+    assert.notEqual(item.sha256, ref.sha256);
+    assert.notEqual(item.sha256, sha256File(original));
+  }
+});
