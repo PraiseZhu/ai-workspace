@@ -22,6 +22,8 @@
 
 `resolveDefect` 先按完整 `id` / `name` / `aliases` 精确匹配，未命中再按 `rule_prefixes` 做最长前缀匹配（前缀后必须有非空子段，裸前缀如 `bible.`、`film.` 不匹配）：
 
+- `brightness_drift` → `style_drift`（亮度、冷暖、调色与参考不一致，和画风跑偏合并计次）
+- `typography`（字卡排印异常）、`spatial`（空间关系异常）分别按同名专项返修，各限一次。
 - `style.painterly_volume`、`style.flat_cel`、`style.*` → `style_drift`（画风跑偏）
 - `bible.*`（如 `bible.face_shape`）、`film.char.*` → `character_drift`（角色走样）
 - `film.*`（如 `film.warmth`、`film.iron_rule.*`，`film.char.*` 优先归 `character_drift`）→ `style_drift`（画风跑偏）

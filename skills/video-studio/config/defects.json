@@ -123,6 +123,7 @@
       "name": "画风跑偏",
       "aliases": [
         "画风跑偏（描边平涂 vs 厚涂）",
+        "brightness_drift",
         "style.flat_cel",
         "style.painterly_volume",
         "画风不一致",
