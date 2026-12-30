@@ -1133,3 +1133,146 @@ test('#926 SC2 暂停目录仅恢复开拍前后，现场对账与快照回放�
   assert.deepEqual(read('--replay', path), live);
   assert.deepEqual(hashes(), before);
 });
+
+// ---------------------------------------------------------------- #980：收图后返修不报原单晚到，撞车与时间缺失照旧
+test('#980 SC1 收图后返修不报晚到；同路径或同指纹撞车照旧 20 分钟重提；晚于/等于或时间缺失照旧报晚到；补单链各按直接补单判断', () => {
+  const mkOrder = (id, createdAt, extra = {}) => {
+    const row = { type: 'order', order_id: id, shot: 'P19', step: 'keyframe', ...extra };
+    if (createdAt !== undefined) row.created_at = createdAt;
+    return row;
+  };
+  const mkCollect = (id, collectedAt, path, sha256) => {
+    const row = {
+      type: 'collect',
+      source: 'collect',
+      order_id: id,
+      shot: 'P19',
+      step: 'keyframe',
+      files: [{ path, sha256 }],
+    };
+    if (collectedAt !== undefined) row.collected_at = collectedAt;
+    return row;
+  };
+  const lateActions = (orders) => computeDue({ films: [film({ orders })] }, OPTS).due.filter((a) => a.rule === 'queue_timeout');
+
+  // 1) 收图后返修且不撞车（对应 P19 v7 02:11:26Z 收图，v8 02:34:46Z 才下单返修）：标为 rework_after_collect，不生成晚到提醒
+  const reworkClean = [
+    mkOrder('ord-v7', '2026-12-16T02:05:00.000Z'),
+    mkCollect('ord-v7', '2026-12-16T02:11:26.000Z', 'shots/P19/v7/frame.png', 'sha-v7'),
+    mkOrder('ord-v8', '2026-12-16T02:34:46.000Z', { supersedes: 'ord-v7' }),
+    mkCollect('ord-v8', '2026-12-16T02:40:00.000Z', 'shots/P19/v8/frame.png', 'sha-v8'),
+  ];
+  const reworkClassified = classifyLateOriginals(indexOrders(reworkClean));
+  assert.equal(reworkClassified.length, 1);
+  assert.equal(reworkClassified[0].classification, 'rework_after_collect');
+  assert.deepEqual(reworkClassified[0].clashes, []);
+  assert.deepEqual(lateActions(reworkClean), []);
+
+  // 2) 同样先后（先收后补），但原单与补单链结果同路径或同指纹：照旧生成撞车告警并带 20 分钟重提
+  const reworkSamePath = [
+    mkOrder('ord-v7', '2026-12-16T02:05:00.000Z'),
+    mkCollect('ord-v7', '2026-12-16T02:11:26.000Z', 'shots/P19/frame.png', 'sha-v7'),
+    mkOrder('ord-v8', '2026-12-16T02:34:46.000Z', { supersedes: 'ord-v7' }),
+    mkOrder('ord-v9', '2026-12-16T02:50:00.000Z', { supersedes: 'ord-v8' }),
+    mkCollect('ord-v9', '2026-12-16T02:55:00.000Z', 'shots/P19/frame.png', 'sha-v9'),
+  ];
+  const clashPathDue = lateActions(reworkSamePath);
+  assert.deepEqual(clashPathDue.map((a) => a.key), ['unit|queue_timeout|ord-v7>late>clash']);
+  assert.equal(clashPathDue[0].once, false);
+  assert.equal(clashPathDue[0].repeat_sec, 20 * 60);
+  assert.equal(Object.hasOwn(clashPathDue[0].details.late_original, 'classification'), false);
+
+  const reworkSameSha = [
+    mkOrder('ord-v7', '2026-12-16T02:05:00.000Z'),
+    mkCollect('ord-v7', '2026-12-16T02:11:26.000Z', 'shots/P19/v7/frame.png', 'sha-dup'),
+    mkOrder('ord-v8', '2026-12-16T02:34:46.000Z', { supersedes: 'ord-v7' }),
+    mkOrder('ord-v9', '2026-12-16T02:50:00.000Z', { supersedes: 'ord-v8' }),
+    mkCollect('ord-v9', '2026-12-16T02:55:00.000Z', 'shots/P19/v9/frame.png', 'sha-dup'),
+  ];
+  const clashShaDue = lateActions(reworkSameSha);
+  assert.deepEqual(clashShaDue.map((a) => a.key), ['unit|queue_timeout|ord-v7>late>clash']);
+  assert.equal(clashShaDue[0].once, false);
+  assert.equal(clashShaDue[0].repeat_sec, 20 * 60);
+  assert.deepEqual(clashShaDue[0].details.late_original.clashes, [{ path: 'shots/P19/v7/frame.png', kind: 'same_sha256' }]);
+
+  // 3) 真晚到（晚于或等于直接补单下单时间；即使早于补单收图时间也按补单下单时间判晚到）：照旧生成一次晚到提醒
+  for (const collectedAt of ['2026-12-16T02:34:46.000Z', '2026-12-16T02:36:00.000Z', '2026-12-16T10:34:46+08:00']) {
+    const orders = [
+      mkOrder('ord-v7', '2026-12-16T02:05:00.000Z'),
+      mkOrder('ord-v8', '2026-12-16T02:34:46.000Z', { supersedes: 'ord-v7' }),
+      mkCollect('ord-v7', collectedAt, 'shots/P19/v7/frame.png', 'sha-v7'),
+      mkCollect('ord-v8', '2026-12-16T02:45:00.000Z', 'shots/P19/v8/frame.png', 'sha-v8'),
+    ];
+    const classified = classifyLateOriginals(indexOrders(orders));
+    assert.equal(classified[0].classification, 'late', `collected_at=${collectedAt} 应判晚到`);
+    const due = lateActions(orders);
+    assert.deepEqual(due.map((a) => a.key), ['unit|queue_timeout|ord-v7>late']);
+    assert.equal(due[0].once, true);
+    assert.equal(due[0].repeat_sec, null);
+  }
+
+  // 4) 同一原单被多次直接补单：取全部直接补单中最早的 created_at（不依赖 JSONL 顺序），任一补单缺时间按晚到处理
+  const multiDirectOutOfOrder = [
+    mkOrder('ord-a', '2026-12-16T02:00:00.000Z'),
+    mkOrder('ord-b', '2026-12-16T02:50:00.000Z', { supersedes: 'ord-a' }),
+    mkOrder('ord-c', '2026-12-16T02:30:00.000Z', { supersedes: 'ord-a' }),
+    mkCollect('ord-a', '2026-12-16T02:40:00.000Z', 'shots/P19/a.png', 'sha-a'),
+    mkCollect('ord-b', '2026-12-16T02:55:00.000Z', 'shots/P19/b.png', 'sha-b'),
+    mkCollect('ord-c', '2026-12-16T02:35:00.000Z', 'shots/P19/c.png', 'sha-c'),
+  ];
+  assert.equal(classifyLateOriginals(indexOrders(multiDirectOutOfOrder))[0].classification, 'late');
+  assert.deepEqual(lateActions(multiDirectOutOfOrder).map((a) => a.key), ['unit|queue_timeout|ord-a>late']);
+
+  const multiDirectOneMissing = [
+    mkOrder('ord-a', '2026-12-16T02:00:00.000Z'),
+    mkOrder('ord-b', undefined, { supersedes: 'ord-a' }),
+    mkOrder('ord-c', '2026-12-16T02:50:00.000Z', { supersedes: 'ord-a' }),
+    mkCollect('ord-a', '2026-12-16T02:10:00.000Z', 'shots/P19/a.png', 'sha-a'),
+    mkCollect('ord-c', '2026-12-16T02:55:00.000Z', 'shots/P19/c.png', 'sha-c'),
+  ];
+  assert.equal(classifyLateOriginals(indexOrders(multiDirectOneMissing))[0].classification, 'late');
+  assert.deepEqual(lateActions(multiDirectOneMissing).map((a) => a.key), ['unit|queue_timeout|ord-a>late']);
+
+  // 5) 任一方时间缺失或读不出：照旧生成晚到提醒
+  const missingTimeCases = [
+    [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', undefined, 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-12-16T02:30:00.000Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', 'not-a-date', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-12-16T02:30:00.000Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', '2026-12-16T02:10:00.000Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', undefined, { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
+    [mkOrder('ord-a', '2026-12-16T02:00:00.000Z'), mkCollect('ord-a', '2026-12-16T02:10:00.000Z', 'shots/P19/a.png', 'sha-a'), mkOrder('ord-b', '2026-99-99T00:00:00Z', { supersedes: 'ord-a' }), mkCollect('ord-b', '2026-12-16T02:35:00.000Z', 'shots/P19/b.png', 'sha-b')],
+  ];
+  for (const orders of missingTimeCases) {
+    assert.equal(classifyLateOriginals(indexOrders(orders))[0].classification, 'late');
+    assert.deepEqual(lateActions(orders).map((a) => a.key), ['unit|queue_timeout|ord-a>late']);
+  }
+
+  // 6) 补单链 A→B→C：A 先收后补、B 在 C 下单后才收 → 只对 B 提醒晚到
+  const chainAEarlyBLate = [
+    mkOrder('ord-a', '2026-12-16T02:00:00.000Z'),
+    mkCollect('ord-a', '2026-12-16T02:10:00.000Z', 'shots/P19/a.png', 'sha-a'),
+    mkOrder('ord-b', '2026-12-16T02:20:00.000Z', { supersedes: 'ord-a' }),
+    mkOrder('ord-c', '2026-12-16T02:50:00.000Z', { supersedes: 'ord-b' }),
+    mkCollect('ord-b', '2026-12-16T03:00:00.000Z', 'shots/P19/b.png', 'sha-b'),
+    mkCollect('ord-c', '2026-12-16T03:05:00.000Z', 'shots/P19/c.png', 'sha-c'),
+  ];
+  const chainClassified = classifyLateOriginals(indexOrders(chainAEarlyBLate));
+  assert.deepEqual(
+    chainClassified.map((item) => [item.original, item.classification]),
+    [['ord-a', 'rework_after_collect'], ['ord-b', 'late']],
+  );
+  assert.deepEqual(lateActions(chainAEarlyBLate).map((a) => a.key), ['unit|queue_timeout|ord-b>late']);
+
+  // 7) 补单链 A→B→C：A 晚于直接补单 B 下单但早于末端 C 下单，不能拿末端 C 下单时间把 A 误放过
+  const chainALateBeforeTail = [
+    mkOrder('ord-a', '2026-12-16T02:00:00.000Z'),
+    mkOrder('ord-b', '2026-12-16T02:20:00.000Z', { supersedes: 'ord-a' }),
+    mkCollect('ord-a', '2026-12-16T02:30:00.000Z', 'shots/P19/a.png', 'sha-a'),
+    mkCollect('ord-b', '2026-12-16T02:40:00.000Z', 'shots/P19/b.png', 'sha-b'),
+    mkOrder('ord-c', '2026-12-16T03:00:00.000Z', { supersedes: 'ord-b' }),
+    mkCollect('ord-c', '2026-12-16T03:05:00.000Z', 'shots/P19/c.png', 'sha-c'),
+  ];
+  assert.deepEqual(
+    classifyLateOriginals(indexOrders(chainALateBeforeTail)).map((item) => [item.original, item.classification]),
+    [['ord-a', 'late'], ['ord-b', 'rework_after_collect']],
+  );
+  assert.deepEqual(lateActions(chainALateBeforeTail).map((a) => a.key), ['unit|queue_timeout|ord-a>late']);
+});
