@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { plan, missing, requireText } from './checklist.mjs'
 import {
   hash, save, read, png, modelCheck, verify, collect, webEvidence, legacyImage,
-  assertFilmCharacter, singleRefModelCheck, singleRefCandidate, verifySingleRef,
+  assertFilmCharacter, effectiveSingleRefKit, singleRefModelCheck, singleRefCandidate, verifySingleRef,
 } from './trace.mjs'
 import { inherit, question } from './inherit.mjs'
 import { sheet } from './sheet.mjs'
@@ -44,8 +44,11 @@ function startSingleRef(dir, input) {
   let character = null
   if (input.film !== undefined) {
     filmDir = resolve(requireText(input.film, '片子目录 film'))
-    if (input.character !== undefined) character = requireText(input.character, '角色编号')
-    assertFilmCharacter(filmDir, character)
+    effectiveSingleRefKit(kit, filmDir)
+    if (input.character !== undefined) {
+      const { entry } = assertFilmCharacter(filmDir, requireText(input.character, '角色编号'))
+      character = entry.id
+    }
   }
   mkdirSync(dir, { mode: 0o700 })
   return {
@@ -326,7 +329,11 @@ export function run(dir, action, input = {}, checkOnly = false) {
       renameSync(temp, head)
     }
     if (state.mode === 'single-ref') {
-      const modelChecks = state.candidates.map(candidate => singleRefModelCheck(state.kit, candidate))
+      let checkKit = state.kit
+      if (state.film) {
+        try { checkKit = effectiveSingleRefKit(state.kit, state.film) } catch { checkKit = null }
+      }
+      const modelChecks = state.candidates.map(candidate => singleRefModelCheck(checkKit, candidate))
       return { ...state, modelChecks, missing: state.phase === '已定稿' ? [] : [state.purpose],
         wait: state.phase === '收候选' && state.candidates.length > 0 }
     }

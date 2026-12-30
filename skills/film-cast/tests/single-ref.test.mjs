@@ -608,4 +608,107 @@ test('回归：全套 lock 混传 purpose 不缩成单图、首次 add 绑定角
   assert.equal(lateDone.images[0].sha, l1.sha)
 })
 
+test('回归：片子套装限制取交集（含首次绑 film 复核）且仅具名角色可确认、无归属条目被拒', t => {
+  const { base, makePng, runCli } = setup(t)
+  const filmDir = join(base, 'film-kit-and-name')
+  mkdirSync(join(filmDir, 'refs', 'approved'), { recursive: true })
+  const aliceRef = makePng('film-kit-and-name/refs/approved/alice.png', 81)
+  const orphanRef = makePng('film-kit-and-name/refs/approved/orphan.png', 82)
+  const filmDoc = {
+    schema: 1,
+    codename: 'kit-limit-film',
+    style_kit: { id: kit.id, model: 'midjourney', version: '9', channels: ['mivo-9'] },
+    characters: [
+      { name: 'Alice', refs: [{ file: 'refs/approved/alice.png', sha256: aliceRef.sha, label: '正面' }] },
+      { refs: [{ file: 'refs/approved/orphan.png', sha256: orphanRef.sha, label: '无归属' }] },
+    ],
+  }
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify(filmDoc, null, 2) + '\n')
 
+  // 1. 片子只允许 mivo-9，分组传入更宽的 [mivo-9, mj-web-9] 时，mj-web-9 与 mj-web-9-edit 均拒绝
+  const narrowDir = join(base, 'group-narrow')
+  runCli(narrowDir, 'start', { kit, kind: '角色', purpose: '验片对照·通道交集', film: filmDir })
+  const c1 = makePng('narrow-1.png', 83)
+  runCli(narrowDir, 'add', {
+    path: c1.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: '越过片子套装编辑',
+    job: 'narrow-job-1',
+    recipeSha: recipeSha(83),
+    base: { path: 'refs/approved/alice.png', sha256: aliceRef.sha },
+  }, 1)
+  runCli(narrowDir, 'add', {
+    path: c1.path,
+    model: 'midjourney',
+    version: '9',
+    channel: 'mj-web-9',
+    prompt: '越过片子套装出图',
+    job: 'narrow-job-2',
+    recipeSha: recipeSha(84),
+  }, 1)
+  assert.equal(runCli(narrowDir, 'status').candidates.length, 0)
+
+  // 2. 首次不传 film 先用 mj-web-9 登记，后续 add 绑定只允许 mivo-9 的 film 时必须拒绝并零写入
+  const lateFilmDir = join(base, 'group-late-film')
+  runCli(lateFilmDir, 'start', { kit, kind: '角色', purpose: '验片对照·后绑片子' })
+  runCli(lateFilmDir, 'add', {
+    path: c1.path,
+    model: 'midjourney',
+    version: '9',
+    channel: 'mj-web-9',
+    prompt: '先按分组套装登记',
+    job: 'late-film-1',
+    recipeSha: recipeSha(85),
+  })
+  const c2 = makePng('narrow-2.png', 84)
+  const lateFilmErr = runCli(lateFilmDir, 'add', {
+    path: c2.path,
+    model: 'midjourney',
+    version: '9',
+    channel: 'mivo-9',
+    prompt: '后绑只允许 mivo-9 的片子',
+    job: 'late-film-2',
+    recipeSha: recipeSha(86),
+    film: filmDir,
+  }, 1)
+  assert.match(lateFilmErr, /不在片子套装允许范围内/)
+  assert.equal(runCli(lateFilmDir, 'status').candidates.length, 1)
+
+  // 3. 放开片子 mj-web-9 后：仅具名角色 Alice 的底图可登记且可确认，无 id 无 name 的无归属条目被拒
+  filmDoc.style_kit.channels = ['mivo-9', 'mj-web-9']
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify(filmDoc, null, 2) + '\n')
+  const nameDir = join(base, 'group-name-only')
+  runCli(nameDir, 'start', { kit, kind: '角色', purpose: '验片对照·具名角色', film: filmDir })
+  const c3 = makePng('name-only-1.png', 85)
+  const orphanErr = runCli(nameDir, 'add', {
+    path: c3.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: '无归属条目作底图',
+    job: 'orphan-job-1',
+    recipeSha: recipeSha(87),
+    base: { path: 'refs/approved/orphan.png', sha256: orphanRef.sha },
+  }, 1)
+  assert.match(orphanErr, /不是 film\.json 已登记的角色参考图/)
+  runCli(nameDir, 'add', {
+    path: c3.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: 'Alice 底图局改',
+    job: 'alice-job-1',
+    recipeSha: recipeSha(88),
+    base: { path: 'refs/approved/alice.png', sha256: aliceRef.sha },
+  })
+  const aliceDone = runCli(nameDir, 'confirm', {
+    approved: true,
+    sha: c3.sha,
+    reply: '确认 Alice 局改图',
+    message: 'msg-alice-ok',
+  })
+  assert.equal(aliceDone.phase, '已定稿')
+  assert.equal(aliceDone.images[0].base.character, 'Alice')
+})

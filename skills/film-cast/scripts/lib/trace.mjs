@@ -1,5 +1,5 @@
 import { VsError, checkedFile } from '../../../video-studio/scripts/lib/paths.mjs'
-import { mjWebEditVersion } from '../../../video-studio/scripts/lib/standing.mjs'
+import { channelAllowedByKit, mjWebEditVersion } from '../../../video-studio/scripts/lib/standing.mjs'
 import { createHash } from 'node:crypto'
 import { readFileSync, lstatSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -31,26 +31,85 @@ function normalizeFilmRelPath(raw, label = '底图路径') {
   return normalized
 }
 
-function iterFilmCharacters(rawChars) {
+function iterRawFilmCharacters(rawChars) {
   if (Array.isArray(rawChars)) {
     return rawChars
       .filter(c => c && typeof c === 'object')
-      .map(c => ({
-        id: typeof c.id === 'string' ? c.id.trim() : '',
-        name: typeof c.name === 'string' ? c.name.trim() : '',
-        char: c,
-      }))
+      .map(c => ({ mapKey: null, char: c }))
   }
   if (rawChars && typeof rawChars === 'object') {
     return Object.entries(rawChars)
       .filter(([, c]) => c && typeof c === 'object')
-      .map(([k, c]) => ({
-        id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : k.trim(),
-        name: typeof c.name === 'string' ? c.name.trim() : '',
-        char: c,
-      }))
+      .map(([mapKey, char]) => ({ mapKey, char }))
   }
   return []
+}
+
+// 与 video-studio/scripts/lib/contract.mjs 的 buildCharacterCatalog 保持同一角色身份口径：
+// 无 id 且无 name 的无归属条目一律忽略；仅具名条目按唯一同名并入或以 name 作为规范标识。
+function buildFilmCharacterCatalog(rawChars) {
+  const entries = []
+  const byId = new Map()
+  const byName = new Map()
+  const nameOnly = []
+
+  const registerName = (name, entry) => {
+    if (!name) return
+    const list = byName.get(name) || []
+    if (!list.includes(entry)) list.push(entry)
+    byName.set(name, list)
+  }
+
+  for (const { mapKey, char } of iterRawFilmCharacters(rawChars)) {
+    const rawId = typeof char.id === 'string' && char.id.trim()
+      ? char.id.trim()
+      : (typeof mapKey === 'string' && mapKey.trim() ? mapKey.trim() : '')
+    const rawName = typeof char.name === 'string' && char.name.trim() ? char.name.trim() : ''
+    if (!rawId && !rawName) continue
+    if (!rawId) {
+      nameOnly.push({ rawName, char })
+      continue
+    }
+    let entry = byId.get(rawId)
+    if (!entry) {
+      entry = { id: rawId, name: rawName || rawId, explicitName: Boolean(rawName), chars: [] }
+      entries.push(entry)
+      byId.set(rawId, entry)
+    } else if (rawName && !entry.explicitName) {
+      entry.name = rawName
+      entry.explicitName = true
+    }
+    if (rawName) registerName(rawName, entry)
+    entry.chars.push(char)
+  }
+
+  for (const { rawName, char } of nameOnly) {
+    const matches = byName.get(rawName) || []
+    if (matches.length === 1) {
+      matches[0].chars.push(char)
+      continue
+    }
+    if (matches.length > 1) continue
+    let entry = byId.get(rawName)
+    if (!entry) {
+      entry = { id: rawName, name: rawName, explicitName: true, chars: [] }
+      entries.push(entry)
+      byId.set(rawName, entry)
+      registerName(rawName, entry)
+    }
+    entry.chars.push(char)
+  }
+
+  return { entries, byId, byName }
+}
+
+function resolveFilmCharacter(catalog, character) {
+  const target = requireText(character, '角色编号')
+  if (catalog.byId.has(target)) return catalog.byId.get(target)
+  const byName = catalog.byName.get(target) || []
+  if (byName.length === 1) return byName[0]
+  if (byName.length > 1) throw Error('film.json 中角色名称不唯一：' + target)
+  throw Error('film.json 中未找到指定角色：' + target)
 }
 
 export function readFilmDoc(filmDir) {
@@ -66,13 +125,37 @@ export function readFilmDoc(filmDir) {
   return doc
 }
 
+export function effectiveSingleRefKit(groupKit, filmDir) {
+  if (!groupKit) throw Error('请先绑定画风套装')
+  if (!filmDir) return groupKit
+  const film = readFilmDoc(filmDir)
+  const rawKit = film.style?.kit ?? film.style_kit ?? film.kit ?? null
+  if (rawKit == null) return groupKit
+  if (typeof rawKit !== 'object' || Array.isArray(rawKit))
+    throw Error('film.json 中的画风套装格式无效')
+  const filled = v => typeof v === 'string' && v.trim()
+  if (!filled(rawKit.id) || !filled(rawKit.model) || !filled(rawKit.version) ||
+      !Array.isArray(rawKit.channels) || !rawKit.channels.length || !rawKit.channels.every(filled))
+    throw Error('film.json 中的画风套装格式无效')
+  const filmKit = {
+    id: rawKit.id.trim(),
+    model: rawKit.model.trim(),
+    version: rawKit.version.trim(),
+    channels: [...new Set(rawKit.channels.map(c => c.trim()))],
+  }
+  if (filmKit.id !== groupKit.id || filmKit.model !== groupKit.model || filmKit.version !== groupKit.version)
+    throw Error('分组套装与 film.json 画风套装不一致')
+  const channels = groupKit.channels.filter(c => channelAllowedByKit(c, filmKit))
+  if (!channels.length) throw Error('分组套装与 film.json 允许的通道无交集')
+  return { ...groupKit, channels }
+}
+
 export function assertFilmCharacter(filmDir, character) {
   const doc = readFilmDoc(filmDir)
-  if (character == null) return doc
-  const target = requireText(character, '角色编号')
-  const matched = iterFilmCharacters(doc.characters).filter(e => e.id === target)
-  if (!matched.length) throw Error('film.json 中未找到指定角色：' + target)
-  return doc
+  if (character == null) return { doc, entry: null }
+  const catalog = buildFilmCharacterCatalog(doc.characters)
+  const entry = resolveFilmCharacter(catalog, character)
+  return { doc, entry }
 }
 
 export function isEditChannel(channel) {
@@ -107,24 +190,25 @@ export function verifyEditBase(filmDir, base, character = null) {
   if (/^refs\/photos\//i.test(normPath))
     throw Error('真人照片目录不可作为编辑底图')
   const baseSha = requireSha256(base.sha256, '底图 sha256')
-  const film = assertFilmCharacter(filmDir, character)
-  const chars = character != null
-    ? iterFilmCharacters(film.characters).filter(e => e.id === character)
-    : iterFilmCharacters(film.characters)
+  const { doc: film, entry: targetEntry } = assertFilmCharacter(filmDir, character)
+  const catalog = buildFilmCharacterCatalog(film.characters)
+  const chars = targetEntry ? [targetEntry] : catalog.entries
   const registered = []
   for (const entry of chars) {
-    for (const list of [entry.char.refs, entry.char.approved_refs]) {
-      if (!Array.isArray(list)) continue
-      for (const ref of list) {
-        if (!ref || typeof ref !== 'object') continue
-        const rawFile = ref.file ?? ref.path
-        const rawSha = ref.sha256 ?? ref.ref_sha256 ?? ref.hash
-        if (typeof rawFile !== 'string' || !rawFile.trim() || rawSha == null) continue
-        let refPath
-        try { refPath = normalizeFilmRelPath(rawFile, '已登记参考图路径') } catch { continue }
-        const refSha = String(rawSha).trim().toLowerCase()
-        if (!SHA256_RE.test(refSha)) continue
-        registered.push({ path: refPath, sha256: refSha, character: entry.id || entry.name || null })
+    for (const char of entry.chars) {
+      for (const list of [char.refs, char.approved_refs]) {
+        if (!Array.isArray(list)) continue
+        for (const ref of list) {
+          if (!ref || typeof ref !== 'object') continue
+          const rawFile = ref.file ?? ref.path
+          const rawSha = ref.sha256 ?? ref.ref_sha256 ?? ref.hash
+          if (typeof rawFile !== 'string' || !rawFile.trim() || rawSha == null) continue
+          let refPath
+          try { refPath = normalizeFilmRelPath(rawFile, '已登记参考图路径') } catch { continue }
+          const refSha = String(rawSha).trim().toLowerCase()
+          if (!SHA256_RE.test(refSha)) continue
+          registered.push({ path: refPath, sha256: refSha, character: entry.id })
+        }
       }
     }
   }
@@ -162,9 +246,6 @@ export function singleRefCandidate(state, input, bytes) {
     const actualVersion = requireText(input.actualVersion, '回执实际版本')
     if (actualVersion !== version) throw Error('实际版本与回执实际版本不一致')
   }
-  if (singleRefModelCheck(state.kit, { model, version, channel }) !== '符合')
-    throw Error('模型不符：候选通道、实际模型或版本不在套装允许范围内')
-
   const edit = isEditChannel(channel)
   let filmDir = state.film ?? null
   if (input.film !== undefined) {
@@ -173,15 +254,22 @@ export function singleRefCandidate(state, input, bytes) {
     readFilmDoc(nextFilm)
     filmDir = nextFilm
   }
+  const effectiveKit = effectiveSingleRefKit(state.kit, filmDir)
+  if (singleRefModelCheck(effectiveKit, { model, version, channel }) !== '符合')
+    throw Error('模型不符：候选通道、实际模型或版本不在套装允许范围内')
+  if (!state.film && filmDir && state.candidates.some(c => singleRefModelCheck(effectiveKit, c) !== '符合'))
+    throw Error('已登记候选通道不在片子套装允许范围内')
+
   let charId = state.character ?? null
   if (input.character !== undefined) {
     const nextChar = requireText(input.character, '角色编号')
-    if (charId && nextChar !== charId) throw Error('角色编号与分组不一致')
     if (!filmDir) throw Error('指定角色编号 character 时须同时提供片子目录 film')
-    assertFilmCharacter(filmDir, nextChar)
-    if (state.candidates.some(c => c.base && c.base.character !== nextChar))
+    const { entry } = assertFilmCharacter(filmDir, nextChar)
+    const canonical = entry.id
+    if (charId && canonical !== charId) throw Error('角色编号与分组不一致')
+    if (state.candidates.some(c => c.base && c.base.character !== canonical))
       throw Error('角色编号与已登记编辑候选的角色不一致')
-    charId = nextChar
+    charId = canonical
   }
 
   let base
@@ -209,7 +297,8 @@ export function singleRefCandidate(state, input, bytes) {
 
 export function verifySingleRef(dir, state, candidate) {
   if (!state.kit) throw Error('请先绑定画风套装')
-  if (singleRefModelCheck(state.kit, candidate) !== '符合')
+  const effectiveKit = effectiveSingleRefKit(state.kit, state.film)
+  if (singleRefModelCheck(effectiveKit, candidate) !== '符合')
     throw Error('模型不符：候选通道、实际模型或版本不在套装允许范围内')
   requireText(candidate.prompt, '提示词')
   requireText(candidate.job, '受理号')
