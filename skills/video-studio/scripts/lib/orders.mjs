@@ -13,6 +13,7 @@ import {
   collectOrderOwnedShas,
   collectShotOwnedOrderBySha,
   loadSpliceLineage,
+  normalizeDeriveRecord,
   normalizeSpliceRecord,
   readOrders,
   readOrderHistory,
@@ -2014,6 +2015,256 @@ export function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
   }
 
   return { ok: true, node };
+}
+
+function normalizedDeriveSourcePath(dir, node, baseIndex) {
+  const normalizedDoc = normalizeDeriveRecord(node?.record);
+  const rawSrcPath = normalizedDoc?.source?.path || baseIndex?.get(node?.input_sha)?.path || '';
+  if (!rawSrcPath) return '';
+  try {
+    return toPosixRel(dir, resolve(dir, rawSrcPath));
+  } catch {
+    return String(rawSrcPath).replace(/\\/g, '/');
+  }
+}
+
+export function loadSingleDraftDeriveContext(dir, rows, ctx = {}) {
+  const resolvedDir = resolve(dir);
+  const baseLineageIndex = ctx.baseLineageIndex || buildLineageIndex(rows);
+  const spliceLineage = ctx.spliceLineage || loadSpliceLineage(resolvedDir, baseLineageIndex);
+  return { baseLineageIndex, spliceLineage };
+}
+
+// 读取并校验新制镜在 edit/ 下的单稿派生记录，复用 loadSpliceLineage 与 verifySingleDraftDeriveCut 规则。
+// 返回：{ found: false } | { found: true, ok: false, record, message } | { found: true, ok: true, ... }
+export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
+  const resolvedDir = resolve(dir);
+  const realDir = realpathSync(resolvedDir);
+  const editDir = join(resolvedDir, 'edit');
+  if (!existsSync(editDir)) return { found: false };
+
+  const canonicalLower = `${String(shot).toLowerCase()}-derive.json`;
+  const editLstat = lstatSync(editDir);
+  if (editLstat.isSymbolicLink() || !editLstat.isDirectory() || !isInsideDir(realDir, realpathSync(editDir))) {
+    const rawCanonical = join(editDir, `${shot}-derive.json`);
+    if (existsSync(rawCanonical)) {
+      return {
+        found: true,
+        ok: false,
+        record: `edit/${shot}-derive.json`,
+        message: `镜头 ${shot} 派生记录所在 edit/ 目录非法（非片子目录内普通目录）`,
+      };
+    }
+    return { found: false };
+  }
+
+  const entries = readdirSync(editDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const canonicalEntry = entries.find(e => e.name.toLowerCase() === canonicalLower) || null;
+  if (canonicalEntry) {
+    const canonicalRel = `edit/${canonicalEntry.name}`;
+    const st = lstatSync(join(editDir, canonicalEntry.name));
+    if (!st.isFile() || st.nlink !== 1) {
+      return {
+        found: true,
+        ok: false,
+        record: canonicalRel,
+        message: `镜头 ${shot} 派生记录（${canonicalRel}）不是片子目录内的普通文件`,
+      };
+    }
+  }
+
+  const { baseLineageIndex, spliceLineage } = loadSingleDraftDeriveContext(resolvedDir, rows, ctx);
+  const shotTokenRe = new RegExp(`(?<![a-z0-9])${escapeRegExp(String(shot).toLowerCase())}(?![a-z0-9])`);
+  const canonicalRelLower = `edit/${canonicalLower}`;
+
+  const matchingErrors = (spliceLineage.errors || []).filter((err) => {
+    const recLower = typeof err.record === 'string' ? err.record.toLowerCase() : '';
+    if (canonicalEntry && recLower === canonicalRelLower) return true;
+    if (err.kind !== 'derive') return false;
+    if (err.shot === shot) return true;
+    if (!err.shot && recLower && shotTokenRe.test(basename(recLower))) return true;
+    return false;
+  });
+
+  const matchingNodes = [];
+  let canonicalWrongKind = null;
+  for (const node of spliceLineage.nodes.values()) {
+    const recPath = node.derive_record || node.splice_record || '';
+    const isCanonical = Boolean(canonicalEntry && recPath.toLowerCase() === canonicalRelLower);
+    if (isCanonical && node.source !== 'derive') {
+      canonicalWrongKind = { record: recPath, source: node.source };
+      continue;
+    }
+    if (node.source === 'derive' && (node.shot === shot || isCanonical)) {
+      matchingNodes.push(node);
+    }
+  }
+
+  if (matchingErrors.length > 0) {
+    const err = matchingErrors[0];
+    return {
+      found: true,
+      ok: false,
+      record: err.record,
+      message: `镜头 ${shot} 派生记录（${err.record}）无效：${err.reason}`,
+    };
+  }
+  if (canonicalWrongKind) {
+    return {
+      found: true,
+      ok: false,
+      record: canonicalWrongKind.record,
+      message: `镜头 ${shot} 派生记录（${canonicalWrongKind.record}）为拼接记录而非单稿派生记录`,
+    };
+  }
+  if (canonicalEntry && !matchingNodes.some(n => String(n.derive_record || '').toLowerCase() === canonicalRelLower)) {
+    const canonicalRel = `edit/${canonicalEntry.name}`;
+    return {
+      found: true,
+      ok: false,
+      record: canonicalRel,
+      message: `镜头 ${shot} 派生记录（${canonicalRel}）格式无效或不是单稿派生记录`,
+    };
+  }
+  if (matchingNodes.length === 0) return { found: false };
+  if (matchingNodes.length > 1) {
+    const recs = matchingNodes.map(n => n.derive_record).join('、');
+    return {
+      found: true,
+      ok: false,
+      record: matchingNodes[0].derive_record,
+      message: `镜头 ${shot} 存在多份派生记录（${recs}），无法唯一确定预览输入`,
+    };
+  }
+
+  const node = matchingNodes[0];
+  if (!node.shot || node.shot !== shot) {
+    return {
+      found: true,
+      ok: false,
+      record: node.derive_record,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）记录的镜头（${node.shot || '缺省'}）与本镜不符`,
+    };
+  }
+
+  let outputAbs;
+  try {
+    outputAbs = checkedFile(resolvedDir, node.path);
+  } catch (err) {
+    return {
+      found: true,
+      ok: false,
+      record: node.derive_record,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）输出文件无效：${err.message}`,
+    };
+  }
+  const actualCutSha = sha256File(outputAbs);
+  const cutReal = realpathSync(outputAbs);
+
+  const segStr = String(segment);
+  const segmentDrafts = rows.filter(
+    r => r && r.type === 'order' && r.phase === 'draft' && r.shot === shot && String(r.segment) === segStr,
+  );
+  const matchedDraft = segmentDrafts.findLast(
+    d => d.order_id && collectOrderDirectReceiptShas(rows, d.order_id).has(node.input_sha),
+  );
+  if (!matchedDraft) {
+    const direct = findDirectLedgerReceiptBySha(rows, node.input_sha);
+    const directOrder = direct?.order_id
+      ? rows.find(r => r && r.type === 'order' && r.order_id === direct.order_id)
+      : null;
+    let detail;
+    if (directOrder && directOrder.shot && directOrder.shot !== shot) {
+      detail = `源稿属于其他镜头（${directOrder.shot}，单号 ${directOrder.order_id}），不属于本镜本段草稿`;
+    } else if (directOrder && directOrder.phase === 'draft' && String(directOrder.segment) !== segStr) {
+      detail = `源稿属于分段 ${directOrder.segment} 草稿单（${directOrder.order_id}），不属于当前分段 ${segStr}`;
+    } else if (directOrder && directOrder.phase !== 'draft') {
+      detail = `源稿属于非草稿单（${directOrder.order_id}，phase=${directOrder.phase || '未知'}），必须是本镜本段草稿单的收取或裁帧产物`;
+    } else {
+      detail = '源稿不属于本镜本段任何草稿单的收取或裁帧产物';
+    }
+    return {
+      found: true,
+      ok: false,
+      record: node.derive_record,
+      message: `镜头 ${shot} 派生记录（${node.derive_record}）无效：${detail}`,
+    };
+  }
+
+  const check = verifySingleDraftDeriveCut(
+    resolvedDir,
+    rows,
+    shot,
+    { order_id: matchedDraft.order_id, cut_file: node.path },
+    { cutReal, actualCutSha },
+    { baseLineageIndex, spliceLineage },
+  );
+  if (!check.ok) {
+    return { found: true, ok: false, record: node.derive_record, message: check.message };
+  }
+
+  return {
+    found: true,
+    ok: true,
+    node,
+    derive_record: node.derive_record,
+    output_path: node.path,
+    output_abs: outputAbs,
+    output_sha256: actualCutSha,
+    source_order_id: matchedDraft.order_id,
+    source_path: normalizedDeriveSourcePath(resolvedDir, node, baseLineageIndex),
+    source_sha256: node.input_sha,
+    manual_no_script: Boolean(node.manual_no_script),
+    reproducible: !node.manual_no_script,
+  };
+}
+
+// 供 qc-program 复用：当输入视频文件是片子 edit/ 下合法单稿派生记录的输出时返回 derived_from 来路。
+export function resolveDeriveProvenance(dir, rows, videoPath, { shot = null, baseLineageIndex, spliceLineage } = {}) {
+  const resolvedDir = resolve(dir);
+  const absVideo = resolve(videoPath);
+  if (!existsSync(absVideo)) return null;
+  const st = lstatSync(absVideo);
+  if (!st.isFile() || st.nlink !== 1) return null;
+  const realDir = realpathSync(resolvedDir);
+  const absReal = realpathSync(absVideo);
+  if (!isInsideDir(realDir, absReal)) return null;
+
+  const actualCutSha = sha256File(absVideo);
+  const ctx = loadSingleDraftDeriveContext(resolvedDir, rows, { baseLineageIndex, spliceLineage });
+  const node = ctx.spliceLineage.nodes.get(actualCutSha);
+  if (!node || node.source !== 'derive') return null;
+  if (!sameRealPath(resolvedDir, node.path, absReal)) return null;
+
+  const targetShot = shot || node.shot;
+  if (!targetShot || node.shot !== targetShot) return null;
+
+  const shotOrders = rows.filter(r => r && r.type === 'order' && r.shot === targetShot && r.order_id);
+  const matchedOrder =
+    shotOrders.findLast(r => r.phase === 'draft' && collectOrderDirectReceiptShas(rows, r.order_id).has(node.input_sha)) ??
+    shotOrders.findLast(r => collectOrderDirectReceiptShas(rows, r.order_id).has(node.input_sha));
+  if (!matchedOrder) return null;
+
+  const check = verifySingleDraftDeriveCut(
+    resolvedDir,
+    rows,
+    targetShot,
+    { order_id: matchedOrder.order_id, cut_file: node.path },
+    { cutReal: absReal, actualCutSha },
+    ctx,
+  );
+  if (!check.ok) return null;
+
+  const manual = Boolean(node.manual_no_script);
+  return {
+    derive_record: node.derive_record,
+    order_id: matchedOrder.order_id,
+    source_file: normalizedDeriveSourcePath(resolvedDir, node, ctx.baseLineageIndex),
+    source_sha256: node.input_sha,
+    manual_no_script: manual,
+    reproducible: !manual,
+    ...(manual ? { category: '手修、不可复现' } : {}),
+  };
 }
 
 // 统一核对单镜（单源 / 双源 / 本机镜）的当前入剪文件指纹与来路。

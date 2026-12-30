@@ -1,4 +1,4 @@
-import { legacySegmentDrafts } from './orders.mjs';
+import { legacySegmentDrafts, loadSingleDraftDeriveContext, readNewShotDerive } from './orders.mjs';
 import { sceneSourceSha256 } from './render-record.mjs';
 import { buildShotContract } from './contract.mjs';
 import { buildCandidate } from './candidate-cut.mjs';
@@ -921,8 +921,11 @@ async function previewSegmentBody(dir, board, segment) {
     ? legacySegmentDrafts(dir, rows, segment) : [];
   const drafts = [];
   const renders = [];
+  const derives = [];
   const inputs = [];
   const filters = [];
+  let deriveCtx = null;
+  let filmCache;
   let size;
   for (const shot of group.ids) {
     const contractShot = shotsById.get(shot);
@@ -992,14 +995,60 @@ async function previewSegmentBody(dir, board, segment) {
       requirePreview(sha256File(path) === cut.cut_sha256, '映射入剪片段已变更 ' + shot);
       drafts.push(...sources.map(e => e.order_id));
     } else {
-      const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
-      requirePreview(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
-      const receipt = rows.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim' && r.order_id === draft.order_id)
-        ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
-      const file = receipt?.files?.[0];
-      path = checkedFile(dir, file?.path);
-      requirePreview(sha256File(path) === file.sha256, '草稿未收取或已变更');
-      drafts.push(draft.order_id);
+      deriveCtx ??= loadSingleDraftDeriveContext(dir, rows);
+      const derived = readNewShotDerive(dir, rows, shot, segment, deriveCtx);
+      if (derived.found) {
+        requirePreview(derived.ok, derived.message);
+        if (filmCache === undefined) {
+          const filmPath = checkedFile(dir, 'film.json', { optional: true });
+          filmCache = existsSync(filmPath) ? readFilm(dir) : null;
+        }
+        const fps = Number(filmCache?.fps);
+        const dur = Number(contractShot?.duration_sec);
+        const expectedFrames =
+          Number.isSafeInteger(contractShot?.expected_frames) && contractShot.expected_frames > 0
+            ? contractShot.expected_frames
+            : Number.isSafeInteger(contractShot?.contract_frames) && contractShot.contract_frames > 0
+              ? contractShot.contract_frames
+              : Number.isFinite(fps) && fps > 0 && Number.isFinite(dur) && dur > 0
+                ? Math.round(dur * fps)
+                : null;
+        requirePreview(
+          Number.isSafeInteger(expectedFrames) && expectedFrames > 0,
+          '镜头缺少契约时长或片子帧率，无法校验派生输出帧数 ' + shot,
+        );
+        path = derived.output_abs;
+        const { frameCount, probe } = countPassthroughFrames(path);
+        requirePreview(
+          frameCount === expectedFrames,
+          `派生输出实测帧数与契约不符 ${shot}（实测 ${frameCount}，契约 ${expectedFrames}）`,
+        );
+        videoInfo = probe?.video;
+        requirePreview(videoInfo?.display_width && videoInfo.display_height, '派生输出缺视频轨 ' + shot);
+        drafts.push(derived.source_order_id);
+        derives.push({
+          shot,
+          derive_record: derived.derive_record,
+          source_order_id: derived.source_order_id,
+          source_path: derived.source_path,
+          source_sha256: derived.source_sha256,
+          output_path: derived.output_path,
+          output_sha256: derived.output_sha256,
+          frame_count: expectedFrames,
+          manual_no_script: derived.manual_no_script,
+          reproducible: derived.reproducible,
+          ...(derived.manual_no_script ? { category: '手修、不可复现' } : {}),
+        });
+      } else {
+        const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shot);
+        requirePreview(draft && draft.segment === segment, '缺少本段草稿 ' + shot);
+        const receipt = rows.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim' && r.order_id === draft.order_id)
+          ?? rows.find(r => r.type === 'collect' && r.order_id === draft.order_id);
+        const file = receipt?.files?.[0];
+        path = checkedFile(dir, file?.path);
+        requirePreview(sha256File(path) === file.sha256, '草稿未收取或已变更');
+        drafts.push(draft.order_id);
+      }
     }
     if (!size) {
       const video = videoInfo ?? probeMedia(path).video;
@@ -1031,6 +1080,7 @@ async function previewSegmentBody(dir, board, segment) {
     const preview = {type:'preview', card, segment, drafts,
       ...(mapped.length ? {legacy_map_sha256:map.map_sha256} : {}),
       ...(renders.length ? { renders } : {}),
+      ...(derives.length ? { derives } : {}),
       video:basename(video), sha256:sha256File(stagedVideo),
       images:images.map((image, index) => {
         const source = checkedFile(join(board, 'board'), image.file);
