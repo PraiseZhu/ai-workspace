@@ -650,7 +650,7 @@ export function defectVocabulary() {
   return [
     'hands_count：手指根数不是 5、手指粘连或融合、多指缺指、手的结构明显不对（只因画风简化不算）',
     'character_drift：角色走样（脸型、嘴、年龄感与设定不符），错主体、主体换人、非本片角色、单侧局部配饰异常也归此类',
-    'style_drift：画风跑偏',
+    'style_drift：画风跑偏，亮度、冷暖、调色与参考不一致也归此类',
     'grain：画面颗粒、噪点明显',
     'flash：白闪或黑闪',
     'jump：画面回跳、突然跳变',
