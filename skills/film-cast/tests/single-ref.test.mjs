@@ -1,0 +1,452 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { crc32, deflateSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { plan } from '../scripts/lib/checklist.mjs'
+import { hash } from '../scripts/lib/trace.mjs'
+
+const cliEntry = fileURLToPath(new URL('../scripts/cast.mjs', import.meta.url))
+const kit = { id: 'iris-kit-v9', channels: ['mivo-9', 'mj-web-9'], model: 'midjourney', version: '9' }
+const digest = data => createHash('sha256').update(data).digest('hex')
+const recipeSha = n => digest('recipe-' + n)
+
+function pixel(n) {
+  function chunk(name, bytes) {
+    const b = Buffer.concat([Buffer.from(name), bytes])
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(bytes.length)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(b))
+    return Buffer.concat([len, b, crc])
+  }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.from('00000001000000010802000000', 'hex')),
+    chunk('IDAT', deflateSync(Buffer.from([0, n & 255, (n >> 8) & 255, 0]))),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+function setup(t) {
+  const tmp = fileURLToPath(new URL('../../../_tmp/', import.meta.url))
+  mkdirSync(tmp, { recursive: true })
+  const base = mkdtempSync(join(tmp, 'single-ref-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  let seq = 1
+  const makePng = (name, seed = seq++) => {
+    const file = join(base, name)
+    mkdirSync(join(file, '..'), { recursive: true })
+    const bytes = pixel(seed)
+    writeFileSync(file, bytes)
+    return { path: file, bytes, sha: hash(bytes) }
+  }
+  const runCli = (dir, action, input, expectCode = 0) => {
+    const res = spawnSync(process.execPath, [cliEntry, dir, action], {
+      input: input === undefined ? '' : JSON.stringify(input),
+      encoding: 'utf8',
+    })
+    assert.equal(res.status, expectCode, `action=${action} stderr=${res.stderr} stdout=${res.stdout}`)
+    return expectCode === 0 ? JSON.parse(res.stdout) : res.stderr
+  }
+  return { base, makePng, runCli }
+}
+
+function makeFilmFixture(base, makePng) {
+  const filmDir = join(base, 'film')
+  mkdirSync(join(filmDir, 'refs', 'approved'), { recursive: true })
+  mkdirSync(join(filmDir, 'refs', 'photos'), { recursive: true })
+  const regRef = makePng('film/refs/approved/victor-front.png', 101)
+  const altRef = makePng('film/refs/approved/other-front.png', 102)
+  const unregRef = makePng('film/refs/approved/unregistered.png', 103)
+  const photoRef = makePng('film/refs/photos/real-photo.png', 104)
+  const missingRefSha = digest('missing-file-content')
+  const filmDoc = {
+    schema: 1,
+    codename: 'demo-film',
+    characters: [
+      {
+        id: 'victor',
+        name: 'Victor',
+        refs: [
+          { file: 'refs/approved/victor-front.png', sha256: regRef.sha, label: '正面定稿' },
+          { file: 'refs/approved/missing-on-disk.png', sha256: missingRefSha, label: '缺失图' },
+        ],
+      },
+      {
+        id: 'ally',
+        name: 'Ally',
+        approved_refs: [
+          { file: 'refs/approved/other-front.png', sha256: altRef.sha, label: '同伴正面' },
+        ],
+      },
+    ],
+  }
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify(filmDoc, null, 2) + '\n')
+  return { filmDir, regRef, altRef, unregRef, photoRef, missingRefSha }
+}
+
+test('SC1 单一用途夹具：3 张候选按套装登记，一次本人确认生成仅含选中图与 manifest 的 final', t => {
+  const { base, makePng, runCli } = setup(t)
+  const dir = join(base, 'group-sc1')
+  const purpose = '验片对照·睁眼近景'
+
+  const started = runCli(dir, 'start', { kit, kind: '角色', purpose })
+  assert.equal(started.mode, 'single-ref')
+  assert.equal(started.purpose, purpose)
+  assert.deepEqual(started.labels, [purpose])
+  assert.equal(started.phase, '收候选')
+  assert.equal(started.wait, false)
+  assert.deepEqual(started.missing, [purpose])
+
+  const inputs = [1, 2, 3].map(i => {
+    const img = makePng(`cand-${i}.png`, 10 + i)
+    return {
+      path: img.path,
+      bytes: img.bytes,
+      sha: img.sha,
+      model: 'midjourney',
+      version: '9',
+      channel: i === 2 ? 'mivo-9' : 'mj-web-9',
+      prompt: `Victor 睁眼近景候选 ${i}`,
+      job: `web-job-00${i}`,
+      recipeSha: recipeSha(i),
+    }
+  })
+
+  for (const [idx, item] of inputs.entries()) {
+    const st = runCli(dir, 'add', {
+      path: item.path,
+      model: item.model,
+      version: item.version,
+      channel: item.channel,
+      prompt: item.prompt,
+      job: item.job,
+      recipeSha: item.recipeSha,
+    })
+    assert.equal(st.candidates.length, idx + 1)
+    assert.equal(st.wait, true)
+    assert.deepEqual(st.modelChecks, Array(idx + 1).fill('符合'))
+    assert.equal(readdirSync(dir).some(f => f.startsWith('final-')), false)
+  }
+
+  const chosen = inputs[1]
+  const reply = '就选第 2 张，睁眼眼神和原设定对得上'
+  const message = 'msg-20261230-sc1'
+  const done = runCli(dir, 'confirm', { approved: true, sha: chosen.sha, reply, message })
+  assert.equal(done.phase, '已定稿')
+  assert.equal(done.wait, false)
+  assert.deepEqual(done.missing, [])
+  assert.ok(done.final?.startsWith('final-'))
+
+  const finalDir = join(dir, done.final)
+  const files = readdirSync(finalDir).sort()
+  assert.equal(files.length, 2)
+  assert.ok(files.includes('manifest.json'))
+  const imageFile = files.find(f => f !== 'manifest.json')
+  assert.equal(hash(readFileSync(join(finalDir, imageFile))), chosen.sha)
+  assert.deepEqual(readFileSync(join(finalDir, imageFile)), chosen.bytes)
+
+  const manifest = JSON.parse(readFileSync(join(finalDir, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.kit, kit)
+  assert.equal(manifest.purpose, purpose)
+  assert.deepEqual(manifest.labels, [purpose])
+  assert.equal(manifest.candidates.length, 3)
+  for (const [idx, item] of inputs.entries()) {
+    const rec = manifest.candidates[idx]
+    assert.equal(rec.sha, item.sha)
+    assert.equal(rec.model, item.model)
+    assert.equal(rec.version, item.version)
+    assert.equal(rec.channel, item.channel)
+    assert.equal(rec.prompt, item.prompt)
+    assert.equal(rec.job, item.job)
+    assert.equal(rec.recipeSha, item.recipeSha)
+    assert.equal(rec.label, purpose)
+  }
+  assert.equal(manifest.images.length, 1)
+  assert.equal(manifest.images[0].sha, chosen.sha)
+  assert.equal(manifest.images[0].file, imageFile)
+  assert.equal(manifest.lock, chosen.sha)
+  assert.deepEqual(manifest.confirmation, { sha: chosen.sha, reply, message })
+  assert.deepEqual(manifest.acceptance, { sha: chosen.sha, reply, message })
+})
+
+test('SC2 负例夹具：非法用途标签、套装外通道或版本、无效或多项确认全部非零退出且不写 final', t => {
+  const { base, makePng, runCli } = setup(t)
+
+  // 1. 空用途标签或与全套标签重名
+  const badPurposes = [
+    '', '   ', null,
+    '正面全身', '侧面', '背面', '表情·正面', '表情·斜侧',
+    '主视图', '结构', '全景', '反打', '侧视', '空间关系',
+    '服装·常服', '特写·左肩扣',
+  ]
+  for (const [i, bad] of badPurposes.entries()) {
+    const badDir = join(base, `bad-purpose-${i}`)
+    const stderr = runCli(badDir, 'start', { kit, kind: '角色', purpose: bad }, 1)
+    assert.match(stderr, /用途标签|缺少/)
+    assert.equal(existsSync(badDir), false)
+  }
+  assert.throws(() => plan({ kind: '角色', purpose: '正面全身' }), /重名/)
+  assert.throws(() => plan({ kind: '角色', purpose: ' ' }), /缺少用途标签/)
+
+  // 2. 禁止在单一用途分组混传全套参数
+  const mixDir = join(base, 'bad-mix')
+  runCli(mixDir, 'start', { kit, kind: '角色', purpose: '验片对照·近景', outfits: ['常服'] }, 1)
+  assert.equal(existsSync(mixDir), false)
+
+  // 3. 建一个只允许 mj-web-9 的单一用途分组，测试通道/版本/字段与确认负例
+  const strictKit = { id: 'web-only', channels: ['mj-web-9'], model: 'midjourney', version: '9' }
+  const dir = join(base, 'group-sc2')
+  runCli(dir, 'start', { kit: strictKit, kind: '角色', purpose: '验片对照·睁眼近景' })
+
+  // 空候选时不能确认
+  runCli(dir, 'confirm', { approved: true, sha: digest('x'), reply: '选', message: 'm0' }, 1)
+
+  const c1 = makePng('sc2-1.png', 21)
+  const c2 = makePng('sc2-2.png', 22)
+  const baseCand = {
+    path: c1.path,
+    model: 'midjourney',
+    version: '9',
+    channel: 'mj-web-9',
+    prompt: '睁眼近景',
+    job: 'job-1',
+    recipeSha: recipeSha(21),
+  }
+
+  // 通道或版本不在套装内（含试图用 override 绕过）以及缺受理号/配方指纹
+  const badAdds = [
+    { ...baseCand, channel: 'mivo-9' },
+    { ...baseCand, channel: 'mivo-edit', model: 'seedream', version: '5.5' },
+    { ...baseCand, channel: 'unknown-ch' },
+    { ...baseCand, version: '8.2' },
+    { ...baseCand, version: '7' },
+    { ...baseCand, model: 'seedream' },
+    { ...baseCand, version: '8.2', override: { quote: '改口', message: 'm-ov' } },
+    { ...baseCand, job: ' ' },
+    { ...baseCand, recipeSha: 'not-a-sha' },
+    { ...baseCand, prompt: '' },
+  ]
+  for (const bad of badAdds) {
+    runCli(dir, 'add', bad, 1)
+    assert.equal(runCli(dir, 'status').candidates.length, 0)
+    assert.equal(readdirSync(dir).filter(f => f.endsWith('.png')).length, 0)
+  }
+
+  // 正常登记两张候选
+  runCli(dir, 'add', baseCand)
+  runCli(dir, 'add', { ...baseCand, path: c2.path, job: 'job-2', recipeSha: recipeSha(22) })
+  // 重复图拒绝
+  runCli(dir, 'add', { ...baseCand, job: 'job-dup', recipeSha: recipeSha(23) }, 1)
+
+  // 禁止跳步调用全套动作或未知动作
+  for (const wrongAction of ['lock', 'sheet', 'approve', 'choose', 'redo']) {
+    runCli(dir, wrongAction, { approved: true, sha: c1.sha, reply: '跳步', message: 'm' }, 1)
+  }
+  runCli(dir, 'nonexistent', {}, 1)
+
+  // 确认负例：缺原话、缺消息号、未 approved、指纹不在候选中、一条确认指向多张
+  const badConfirms = [
+    { approved: true, sha: c1.sha, reply: ' ', message: 'm1' },
+    { approved: true, sha: c1.sha, message: 'm1' },
+    { approved: true, sha: c1.sha, reply: '选第一张', message: ' ' },
+    { approved: true, sha: c1.sha, reply: '选第一张' },
+    { approved: false, sha: c1.sha, reply: '选第一张', message: 'm1' },
+    { sha: c1.sha, reply: '选第一张', message: 'm1' },
+    { approved: true, sha: digest('not-registered'), reply: '选不在候选的', message: 'm1' },
+    { approved: true, sha: [c1.sha, c2.sha], reply: '两张都要', message: 'm1' },
+    { approved: true, sha: c1.sha, shas: [c1.sha, c2.sha], reply: '两张都要', message: 'm1' },
+    { approved: true, sha: c1.sha, picks: [c1.sha, c2.sha], reply: '两张都要', message: 'm1' },
+    { approved: true, sha: `${c1.sha},${c2.sha}`, reply: '两张都要', message: 'm1' },
+  ]
+  for (const bad of badConfirms) {
+    runCli(dir, 'confirm', bad, 1)
+    assert.equal(readdirSync(dir).some(f => f.startsWith('final-')), false)
+  }
+  assert.equal(runCli(dir, 'status').phase, '收候选')
+
+  // 篡改候选文件后不能定稿
+  const st = runCli(dir, 'status')
+  const origBytes = readFileSync(join(dir, st.candidates[0].file))
+  writeFileSync(join(dir, st.candidates[0].file), pixel(250))
+  runCli(dir, 'confirm', { approved: true, sha: c1.sha, reply: '篡改版', message: 'm-tamper' }, 1)
+  assert.equal(readdirSync(dir).some(f => f.startsWith('final-')), false)
+  writeFileSync(join(dir, st.candidates[0].file), origBytes)
+
+  // 正常确认一次后不可重复确认或继续加候选
+  runCli(dir, 'confirm', { approved: true, sha: c1.sha, reply: '就选第一张', message: 'm-ok' })
+  runCli(dir, 'confirm', { approved: true, sha: c2.sha, reply: '再锁一张', message: 'm-2' }, 1)
+  const c3 = makePng('sc2-3.png', 23)
+  runCli(dir, 'add', { ...baseCand, path: c3.path, job: 'job-3', recipeSha: recipeSha(24) }, 1)
+})
+
+test('SC5 编辑通道夹具：已登记角色参考图作底图可登记并写入 manifest，缺项或不符全部拒绝且不写记录', t => {
+  const { base, makePng, runCli } = setup(t)
+  const { filmDir, regRef, altRef, unregRef, photoRef, missingRefSha } = makeFilmFixture(base, makePng)
+  const dir = join(base, 'group-sc5')
+
+  runCli(dir, 'start', {
+    kit,
+    kind: '角色',
+    purpose: '验片对照·睁眼局改近景',
+    film: filmDir,
+    character: 'victor',
+  })
+
+  const e1 = makePng('edit-1.png', 51)
+  const e2 = makePng('edit-2.png', 52)
+  const validEdit = (img, n) => ({
+    path: img.path,
+    model: 'midjourney',
+    version: '8.2',
+    channel: 'mj-web-9-edit',
+    prompt: `局部调整视线角度 ${n}`,
+    job: `mj-edit-job-${n}`,
+    recipeSha: recipeSha(50 + n),
+    base: { path: 'refs/approved/victor-front.png', sha256: regRef.sha },
+  })
+
+  // 负例：底图缺失、摘要不符、非已登记参考图、跨角色参考图、真人照片、盘上缺文件、软链/穿越、缺实际版本或版本错
+  const linkPath = join(filmDir, 'refs', 'approved', 'link.png')
+  symlinkSync(regRef.path, linkPath)
+
+  const badEdits = [
+    // 底图缺失
+    { ...validEdit(e1, 1), base: undefined },
+    { ...validEdit(e1, 1), base: {} },
+    { ...validEdit(e1, 1), base: { path: '', sha256: regRef.sha } },
+    { ...validEdit(e1, 1), base: { path: 'refs/approved/victor-front.png' } },
+    // 底图在 film.json 有登记但文件缺失
+    { ...validEdit(e1, 1), base: { path: 'refs/approved/missing-on-disk.png', sha256: missingRefSha } },
+    // 底图摘要与 film.json 登记不符
+    { ...validEdit(e1, 1), base: { path: 'refs/approved/victor-front.png', sha256: digest('wrong-sha') } },
+    { ...validEdit(e1, 1), base: { path: 'refs/approved/victor-front.png', sha256: 'bad-sha' } },
+    // 底图不是 film.json 已登记参考图
+    { ...validEdit(e1, 1), base: { path: 'refs/approved/unregistered.png', sha256: unregRef.sha } },
+    // 底图登记在别的角色下（本组限定 character=victor）
+    { ...validEdit(e1, 1), base: { path: 'refs/approved/other-front.png', sha256: altRef.sha } },
+    // 真人照片目录与路径穿越、软链
+    { ...validEdit(e1, 1), base: { path: 'refs/photos/real-photo.png', sha256: photoRef.sha } },
+    { ...validEdit(e1, 1), base: { path: '../film/refs/approved/victor-front.png', sha256: regRef.sha } },
+    { ...validEdit(e1, 1), base: { path: 'refs/approved/link.png', sha256: regRef.sha } },
+    // 缺实际版本或实际版本与编辑引擎不符
+    { ...validEdit(e1, 1), version: undefined },
+    { ...validEdit(e1, 1), version: ' ' },
+    { ...validEdit(e1, 1), version: '9' },
+    { ...validEdit(e1, 1), actualVersion: '9' },
+    // 普通通道不允许夹带底图
+    { ...validEdit(e1, 1), channel: 'mj-web-9', version: '9' },
+  ]
+  for (const bad of badEdits) {
+    runCli(dir, 'add', bad, 1)
+    assert.equal(runCli(dir, 'status').candidates.length, 0)
+    assert.equal(readdirSync(dir).filter(f => f.endsWith('.png')).length, 0)
+  }
+
+  // 套装不含 mj-web-9 时拒绝 mj-web-9-edit
+  const mivoOnlyDir = join(base, 'group-sc5-mivo-only')
+  runCli(mivoOnlyDir, 'start', {
+    kit: { id: 'mivo-only', channels: ['mivo-9'], model: 'midjourney', version: '9' },
+    kind: '角色',
+    purpose: '验片对照·近景',
+    film: filmDir,
+    character: 'victor',
+  })
+  runCli(mivoOnlyDir, 'add', validEdit(e1, 1), 1)
+  assert.equal(runCli(mivoOnlyDir, 'status').candidates.length, 0)
+
+  // 正例：登记 2 张编辑通道候选
+  const s1 = runCli(dir, 'add', validEdit(e1, 1))
+  const s2 = runCli(dir, 'add', validEdit(e2, 2))
+  assert.equal(s1.candidates.length, 1)
+  assert.equal(s2.candidates.length, 2)
+  assert.deepEqual(s2.modelChecks, ['符合', '符合'])
+
+  // 确认前篡改底图文件 -> 拒绝生成 final
+  writeFileSync(regRef.path, pixel(244))
+  runCli(dir, 'confirm', { approved: true, sha: e2.sha, reply: '选第二张', message: 'msg-tamper' }, 1)
+  assert.equal(readdirSync(dir).some(f => f.startsWith('final-')), false)
+  writeFileSync(regRef.path, regRef.bytes)
+
+  // 本人选中第 2 张生成单图 final
+  const done = runCli(dir, 'confirm', {
+    approved: true,
+    sha: e2.sha,
+    reply: '第二张局改后视线对得上',
+    message: 'msg-20261230-sc5',
+  })
+  const finalDir = join(dir, done.final)
+  const files = readdirSync(finalDir).sort()
+  assert.equal(files.length, 2)
+  const manifest = JSON.parse(readFileSync(join(finalDir, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.candidates.length, 2)
+  assert.equal(manifest.images.length, 1)
+  const selected = manifest.images[0]
+  assert.equal(selected.sha, e2.sha)
+  assert.equal(selected.channel, 'mj-web-9-edit')
+  assert.equal(selected.version, '8.2')
+  assert.equal(selected.actualVersion, '8.2')
+  assert.equal(selected.job, 'mj-edit-job-2')
+  assert.equal(selected.recipeSha, recipeSha(52))
+  assert.deepEqual(selected.base, {
+    path: 'refs/approved/victor-front.png',
+    sha256: regRef.sha,
+    character: 'victor',
+  })
+  assert.deepEqual(manifest.confirmation, {
+    sha: e2.sha,
+    reply: '第二张局改后视线对得上',
+    message: 'msg-20261230-sc5',
+  })
+})
+
+test('SC5 补充：mivo-edit 通道与 approved_refs 底图（按 add 传入 film）同样受核验并写进 manifest', t => {
+  const { base, makePng, runCli } = setup(t)
+  const { filmDir, altRef } = makeFilmFixture(base, makePng)
+  const editKit = { id: 'iris-edit', channels: ['mivo-9', 'mivo-edit'], model: 'midjourney', version: '9' }
+  const dir = join(base, 'group-sc5-mivo-edit')
+
+  runCli(dir, 'start', { kit: editKit, kind: '角色', purpose: '验片对照·侧颜局改' })
+  const e1 = makePng('mivo-edit-1.png', 61)
+  const cand = {
+    path: e1.path,
+    model: 'seedream',
+    version: '5.5',
+    channel: 'mivo-edit',
+    prompt: '微调侧脸角度',
+    job: 'mivo-edit-job-1',
+    recipeSha: recipeSha(61),
+    film: filmDir,
+    base: { path: 'refs/approved/other-front.png', sha256: altRef.sha },
+  }
+
+  // 未传 film 或模型/版本不对拒绝
+  runCli(dir, 'add', { ...cand, film: undefined }, 1)
+  runCli(dir, 'add', { ...cand, model: 'midjourney' }, 1)
+  runCli(dir, 'add', { ...cand, version: '5.0' }, 1)
+  assert.equal(runCli(dir, 'status').candidates.length, 0)
+
+  // 正例：approved_refs 底图登记并通过确认
+  runCli(dir, 'add', cand)
+  const done = runCli(dir, 'confirm', {
+    approved: true,
+    sha: e1.sha,
+    reply: '这张侧颜局改可用',
+    message: 'msg-mivo-edit-1',
+  })
+  const manifest = JSON.parse(readFileSync(join(dir, done.final, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.images[0].version, '5.5')
+  assert.equal(manifest.images[0].actualVersion, '5.5')
+  assert.deepEqual(manifest.images[0].base, {
+    path: 'refs/approved/other-front.png',
+    sha256: altRef.sha,
+    character: 'ally',
+  })
+})
+

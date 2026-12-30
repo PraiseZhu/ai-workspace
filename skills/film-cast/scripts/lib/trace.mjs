@@ -1,9 +1,223 @@
-import { VsError } from '../../../video-studio/scripts/lib/paths.mjs'
+import { VsError, checkedFile } from '../../../video-studio/scripts/lib/paths.mjs'
+import { mjWebEditVersion } from '../../../video-studio/scripts/lib/standing.mjs'
 import { createHash } from 'node:crypto'
 import { readFileSync, lstatSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { crc32, inflateSync } from 'node:zlib'
 import { requireText, check } from './checklist.mjs'
+
+const SHA256_RE = /^[a-f0-9]{64}$/
+const MJ_WEB_EDIT_ENGINES_URL = new URL('../../../video-studio/config/mj-web-edit-engines.json', import.meta.url)
+
+function mjWebEditEngine(version) {
+  const table = JSON.parse(readFileSync(MJ_WEB_EDIT_ENGINES_URL, 'utf8'))
+  const engine = table?.engines?.[version]
+  return typeof engine === 'string' && engine.trim() ? engine.trim() : null
+}
+
+function requireSha256(value, label) {
+  const text = requireText(value, label)
+  if (!SHA256_RE.test(text)) throw Error(label + '须为 64 位小写 SHA-256')
+  return text
+}
+
+function normalizeFilmRelPath(raw, label = '底图路径') {
+  const text = requireText(raw, label)
+  if (isAbsolute(text) || text.includes('\\') || text.includes(':') || text.split('/').includes('..'))
+    throw Error(label + '须为片内相对路径')
+  const normalized = text.replace(/^(?:\.\/)+/, '').replace(/\/+/g, '/')
+  if (!normalized || normalized === '.' || normalized.startsWith('/'))
+    throw Error(label + '须为片内相对路径')
+  return normalized
+}
+
+function iterFilmCharacters(rawChars) {
+  if (Array.isArray(rawChars)) {
+    return rawChars
+      .filter(c => c && typeof c === 'object')
+      .map(c => ({
+        id: typeof c.id === 'string' ? c.id.trim() : '',
+        name: typeof c.name === 'string' ? c.name.trim() : '',
+        char: c,
+      }))
+  }
+  if (rawChars && typeof rawChars === 'object') {
+    return Object.entries(rawChars)
+      .filter(([, c]) => c && typeof c === 'object')
+      .map(([k, c]) => ({
+        id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : k.trim(),
+        name: typeof c.name === 'string' ? c.name.trim() : '',
+        char: c,
+      }))
+  }
+  return []
+}
+
+export function readFilmDoc(filmDir) {
+  const path = checkedFile(filmDir, 'film.json')
+  let doc
+  try {
+    doc = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    throw Error('film.json 无法解析')
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc))
+    throw Error('film.json 格式无效')
+  return doc
+}
+
+export function assertFilmCharacter(filmDir, character) {
+  const doc = readFilmDoc(filmDir)
+  if (character == null) return doc
+  const target = requireText(character, '角色编号')
+  const matched = iterFilmCharacters(doc.characters).filter(e => e.id === target)
+  if (!matched.length) throw Error('film.json 中未找到指定角色：' + target)
+  return doc
+}
+
+export function isEditChannel(channel) {
+  return typeof channel === 'string' && (channel === 'mivo-edit' || Boolean(mjWebEditVersion(channel)))
+}
+
+export function singleRefModelCheck(kit, candidate) {
+  if (!candidate) return '缺图'
+  if (!kit) return '未绑定'
+  if (candidate.override != null) return '模型不符'
+  const text = value => typeof value === 'string' && value.trim()
+  if (![candidate.model, candidate.version, candidate.channel].every(text)) return '模型不符'
+  if (candidate.channel === 'mivo-edit') {
+    return kit.channels.includes('mivo-edit') &&
+      candidate.model === 'seedream' && candidate.version === '5.5' ? '符合' : '模型不符'
+  }
+  const editVer = mjWebEditVersion(candidate.channel)
+  if (editVer) {
+    const engine = mjWebEditEngine(editVer)
+    return editVer === kit.version && kit.channels.includes('mj-web-' + editVer) &&
+      engine && candidate.model === kit.model && candidate.version === engine ? '符合' : '模型不符'
+  }
+  return kit.channels.includes(candidate.channel) &&
+    candidate.model === kit.model && candidate.version === kit.version ? '符合' : '模型不符'
+}
+
+export function verifyEditBase(filmDir, base, character = null) {
+  requireText(filmDir, '片子目录 film')
+  if (!base || typeof base !== 'object' || Array.isArray(base))
+    throw Error('编辑通道候选缺少底图信息 base')
+  const normPath = normalizeFilmRelPath(base.path, '底图路径')
+  if (/^refs\/photos\//i.test(normPath))
+    throw Error('真人照片目录不可作为编辑底图')
+  const baseSha = requireSha256(base.sha256, '底图 sha256')
+  const film = assertFilmCharacter(filmDir, character)
+  const chars = character != null
+    ? iterFilmCharacters(film.characters).filter(e => e.id === character)
+    : iterFilmCharacters(film.characters)
+  const registered = []
+  for (const entry of chars) {
+    for (const list of [entry.char.refs, entry.char.approved_refs]) {
+      if (!Array.isArray(list)) continue
+      for (const ref of list) {
+        if (!ref || typeof ref !== 'object') continue
+        const rawFile = ref.file ?? ref.path
+        const rawSha = ref.sha256 ?? ref.ref_sha256 ?? ref.hash
+        if (typeof rawFile !== 'string' || !rawFile.trim() || rawSha == null) continue
+        let refPath
+        try { refPath = normalizeFilmRelPath(rawFile, '已登记参考图路径') } catch { continue }
+        const refSha = String(rawSha).trim().toLowerCase()
+        if (!SHA256_RE.test(refSha)) continue
+        registered.push({ path: refPath, sha256: refSha, character: entry.id || entry.name || null })
+      }
+    }
+  }
+  const byPath = registered.filter(r => r.path === normPath)
+  if (!byPath.length)
+    throw Error('底图不是 film.json 已登记的角色参考图：' + normPath)
+  const matched = byPath.find(r => r.sha256 === baseSha)
+  if (!matched)
+    throw Error('底图摘要与 film.json 登记不符')
+  let absPath
+  try {
+    absPath = checkedFile(filmDir, normPath)
+  } catch {
+    throw Error('底图文件缺失或无效：' + normPath)
+  }
+  if (hash(read(absPath)) !== baseSha)
+    throw Error('底图文件实际摘要与登记不符')
+  return {
+    path: normPath,
+    sha256: baseSha,
+    ...(matched.character ? { character: matched.character } : {}),
+  }
+}
+
+export function singleRefCandidate(state, input, bytes) {
+  if (!state.kit) throw Error('请先绑定画风套装')
+  if (input.override != null) throw Error('单一用途分组不允许用改口绕过套装通道或版本')
+  const model = requireText(input.model, '实际模型')
+  const version = requireText(input.version, '实际版本')
+  const channel = requireText(input.channel, '实际通道')
+  const prompt = requireText(input.prompt, '提示词')
+  const job = requireText(input.job, '受理号')
+  const recipeSha = requireSha256(input.recipeSha, '配方指纹')
+  if (input.actualVersion !== undefined) {
+    const actualVersion = requireText(input.actualVersion, '回执实际版本')
+    if (actualVersion !== version) throw Error('实际版本与回执实际版本不一致')
+  }
+  if (singleRefModelCheck(state.kit, { model, version, channel }) !== '符合')
+    throw Error('模型不符：候选通道、实际模型或版本不在套装允许范围内')
+
+  const edit = isEditChannel(channel)
+  let filmDir = state.film ?? null
+  if (input.film !== undefined) {
+    const nextFilm = resolve(requireText(input.film, '片子目录 film'))
+    if (filmDir && nextFilm !== filmDir) throw Error('片子目录与分组不一致')
+    filmDir = nextFilm
+  }
+  let charId = state.character ?? null
+  if (input.character !== undefined) {
+    const nextChar = requireText(input.character, '角色编号')
+    if (charId && nextChar !== charId) throw Error('角色编号与分组不一致')
+    charId = nextChar
+  }
+
+  let base
+  if (edit) {
+    if (!filmDir) throw Error('编辑通道候选需要片子目录 film')
+    base = verifyEditBase(filmDir, input.base, charId)
+  } else if (input.base !== undefined) {
+    throw Error('带底图局改须使用编辑通道')
+  }
+
+  const candidate = {
+    label: state.purpose,
+    sha: hash(bytes),
+    model,
+    version,
+    ...(edit ? { actualVersion: version } : {}),
+    channel,
+    prompt,
+    job,
+    recipeSha,
+    ...(base ? { base } : {}),
+  }
+  return { candidate, filmDir }
+}
+
+export function verifySingleRef(dir, state, candidate) {
+  if (!state.kit) throw Error('请先绑定画风套装')
+  if (singleRefModelCheck(state.kit, candidate) !== '符合')
+    throw Error('模型不符：候选通道、实际模型或版本不在套装允许范围内')
+  requireText(candidate.prompt, '提示词')
+  requireText(candidate.job, '受理号')
+  requireSha256(candidate.recipeSha, '配方指纹')
+  if (isEditChannel(candidate.channel)) {
+    if (candidate.actualVersion !== candidate.version)
+      throw Error('编辑通道候选缺少回执实际版本')
+    verifyEditBase(state.film, candidate.base, state.character ?? candidate.base?.character ?? null)
+  }
+  const bytes = png(join(dir, candidate.file))
+  if (hash(bytes) !== candidate.sha) throw Error('图片校验失败：' + candidate.file)
+  return bytes
+}
 
 export const hash = data => createHash('sha256').update(data).digest('hex')
 export const save = (path, data) => writeFileSync(path, data, {flag: 'wx', mode: 0o600})
