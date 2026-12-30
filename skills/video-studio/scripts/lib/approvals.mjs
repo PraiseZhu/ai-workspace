@@ -838,6 +838,16 @@ function refBaseline(dir, original, migration, opening, options) {
   return { film, refs, prefix };
 }
 
+// 新片的范围指纹只含部分镜头字段。补框时另核对开拍签名锁定的完整材料。
+function regionMaterials(dir) {
+  return ['bible.json','shots.json'].map(name => {
+    const path = join(dir,name);
+    if (!lstatSync(path,{throwIfNoEntry:false})) return null;
+    assertSafeExistingRegularFile(path,name);
+    return sha256File(path);
+  });
+}
+
 // 从上一张签过的开拍批准恢复原片，任何一处无法证明都保留用户确认。
 function onlyCharacterRefs(dir, film, request, options, requestPath = null) {
   try {
@@ -878,10 +888,29 @@ function onlyCharacterRefs(dir, film, request, options, requestPath = null) {
       }
     } else {
       if (request.scope_sha256 !== payload.scope_sha256) return false;
+      let changedRegion = false;
+      let appended = false;
       for (const [index,c] of prod.characters.entries()) {
-        for (const ref of (film.characters[index].refs ?? []).slice(c.refs?.length ?? 0)) {
-          replay = appendCharacterRef(dir,replay,c.id,ref);
+        const current = film.characters[index].refs ?? [];
+        const signed = c.refs ?? [];
+        for (const [i,ref] of current.entries()) {
+          if (i < signed.length) {
+            if (sha256Json(ref) === sha256Json(signed[i])) continue;
+            if (changedRegion || !ref.region || ref.file !== signed[i].file || ref.sha256 !== signed[i].sha256) return false;
+            // 只从已签条目重建，末尾完整 film 指纹比较会拒绝说明、来源及其他角色的变化。
+            replay = appendCharacterRef(dir,replay,c.id,{...signed[i],region:ref.region});
+            changedRegion = true;
+          } else {
+            replay = appendCharacterRef(dir,replay,c.id,ref);
+            appended = true;
+          }
         }
+      }
+      if (changedRegion) {
+        if (appended) return false;
+        const baseline = payload.region_materials ?? ['bible.json','shots.json'].map(name =>
+          payload.files.find(f => f.path === name)?.sha256);
+        if (baseline.includes(undefined) || sha256Json(baseline) !== sha256Json(regionMaterials(dir))) return false;
       }
     }
     if (replay === original || filmBytesHash(replay) !== filmBytesHash(film)) return false;
@@ -1640,6 +1669,9 @@ export function signGateRequest(
       ? { ...film.video, approved_model: mergedVideoModel }
       : { approved_model: mergedVideoModel, default_model: 'minimax-h3', fallback_model: 'seedance-2.5' },
   } : null;
+  if (request.production && !migration && cleanDecision === 'pass') {
+    payload.region_materials = regionMaterials(dir);
+  }
   if (request.production && updatedFilm) payload.opening_film_sha256 = filmBytesHash(updatedFilm);
   const payloadSha = sha256Json(payload);
   const signatureBytes = cryptoSign(null, signingInput(payload), privateKey);

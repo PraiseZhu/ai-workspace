@@ -20,7 +20,7 @@ const read = path => JSON.parse(readFileSync(path));
 const write = (path, doc) => writeFileSync(path, JSON.stringify(doc, null, 2) + '\n');
 const kit = {id:'studio', model:'synthetic', version:'9', channels:['mj-web-9','mivo-9']};
 
-function setup(t, legacy, noShotsBaseline = false, openingRef = false) {
+function setup(t, legacy, noShotsBaseline = false, openingRef = false, secondCharacter = false) {
   const tmp = createTempEnv();
   t.after(tmp.cleanup);
   const fx = legacy ? buildLegacyV8Fixture(tmp.root) :
@@ -43,6 +43,7 @@ function setup(t, legacy, noShotsBaseline = false, openingRef = false) {
   const film = read(file('film.json'));
   film.style = {...film.style, kit};
   if (!legacy) film.characters[0].design = '藏青色外套';
+  if (secondCharacter) film.characters.push({id:'friend',name:'朋友',design:'蓝衣'});
   if (openingRef) {
     writePng(file('initial.png'),createImage(100,90,107));
     film.characters[0].refs = [{label:'开拍定稿',file:'initial.png',sha256:sha256File(file('initial.png'))}];
@@ -336,4 +337,48 @@ test('人物框补登只增加修订，重签保留原镜头契约', t => {
   for (const gate of ['g0','g1','egress','scope']) assert.equal(verifyGate(dir,gate,options).decision,'pass');
   assert.deepEqual(contracts(),original);
   assert.deepEqual(fixed(),hashes);
+});
+
+test('SC6 新片已签参考图只补或改人物框可重签，夹带修改仍需用户确认', t => {
+  const {file,add,id,request,sign,ok} = setup(t,false,false,true,true);
+  const ask = () => request('g0','--video-model','minimax-h3');
+  const update = box => {
+    const result = add('initial.png',id,'--region',box);
+    assert.equal(result.status,0,result.stdout+result.stderr);
+    const req = ask();
+    assert.equal(req.needs_user,false,req.needs_user_reasons.join(''));
+    return req;
+  };
+  sign(update('0,0,45,80'));
+  assert.equal(ok('gate','status','--gate','g0').request.needs_user,false);
+  update('3,4,42,79');
+  const path = file('film.json');
+  const framed = read(path);
+  cpSync(file('initial.png'),file('copy.png'));
+  for (const [field,value] of Object.entries({
+    label:'改了说明', file:'copy.png', sha256:'1'.repeat(64), derivedFrom:'新来源',
+    region:{x:1,y:0,w:100,h:90},
+  })) {
+    const altered = structuredClone(framed);
+    altered.characters[0].refs[0][field] = value;
+    write(path,altered);
+    assert.equal(ask().needs_user,true,field);
+  }
+  const duplicate = structuredClone(framed);
+  duplicate.characters[0].refs.push({...duplicate.characters[0].refs[0]});
+  write(path,duplicate);
+  assert.equal(ask().needs_user,true,'重复登记');
+  const other = structuredClone(framed);
+  other.characters[1].design = '红衣';
+  write(path,other);
+  assert.equal(ask().needs_user,true,'其他角色');
+  write(path,framed);
+  for (const name of ['bible.json','shots.json']) {
+    const material = file(name);
+    const original = readFileSync(material);
+    write(material,{...read(material),title:'夹带改动'});
+    assert.equal(ask().needs_user,true,name);
+    writeFileSync(material,original);
+  }
+  assert.equal(ask().needs_user,false);
 });
