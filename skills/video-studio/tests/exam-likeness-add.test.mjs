@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempEnv } from './fixtures/helpers.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
@@ -164,4 +164,34 @@ test('负例依据区分裁定编号、文字和片内报告，验片图片仍�
   symlinkSync(join(dir, report), join(dir, 'qc/link.json'));
   add({ ...drift, basis: 'qc/link.json' }, 3, 'EXAM_SOURCE_SYMLINK');
   add({ ...drift, file: 'qc/pack.png', basis: report }, 3, 'EXAM_SOURCE_FORBIDDEN');
+});
+
+test('迁入分镜只接受片内签批锁定的定稿原图', t => {
+  const { dir, root, add, sign } = fixture(t);
+  const base = 'review/film-roll/v8';
+  mkdirSync(join(dir, 'review/film-roll'), { recursive: true });
+  renameSync(join(dir, 'board/v8'), join(dir, base));
+  const approval = join(dir, base, 'approved.json');
+  const doc = read(approval);
+  doc.frames.data[0].images[0].final = false;
+  writeFileSync(approval, JSON.stringify(doc));
+  const marker = join(dir, 'legacy-migration.json');
+  const migration = read(marker);
+  migration.revisions.findLast(r => r.sources?.board).sources.board.approved_sha256 = sha256File(approval);
+  writeFileSync(marker, JSON.stringify(migration));
+  sign();
+  const file = base + '/board/image-13-0.png';
+  assert.equal(add({ file }).source.type, 'g0_reference');
+  const reject = path => add({ id: 'invalid', file: path }, 3, 'UNAPPROVED_POSITIVE_SOURCE');
+  reject(base + '/board/image-0-0.png');
+  const outside = join(root, 'board/image-13-0.png');
+  mkdirSync(join(root, 'board'), { recursive: true });
+  copyFileSync(join(dir, file), outside);
+  reject(outside);
+  copyFileSync(join(dir, sample), join(dir, file));
+  reject(file);
+  copyFileSync(outside, join(dir, file));
+  writeFileSync(approval, JSON.stringify(doc) + ' ');
+  reject(file);
+  writeFileSync(approval, JSON.stringify(doc));
 });

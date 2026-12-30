@@ -139,6 +139,38 @@ function expandSettingBans(itemMap, shotItems = new Map(), mustKeep = []) {
   }
 }
 
+// 迁入片常在两份文件中重复同一角色。设定卡优先，片子补足缺失的描述和参考图。
+function addCharacterDesigns(film, bible, itemMap) {
+  const characters = new Map();
+  for (const [source, list] of [['bible', bible?.characters], ['film.char', film?.characters]]) {
+    if (!Array.isArray(list)) continue;
+    for (const [index, char] of list.entries()) {
+      const key = char.id || char.name || source + index;
+      const entry = characters.get(key) ?? { refs: new Set() };
+      entry.name ||= char.name;
+      if (!entry.design && typeof char.design === 'string' && char.design.trim()) {
+        entry.design = char.design.trim();
+        entry.id = source + '.' + key + '.design';
+      }
+      for (const refs of [char.refs, char.approved_refs]) {
+        if (!Array.isArray(refs)) continue;
+        for (const ref of refs) {
+          const file = ref?.file ?? ref?.path;
+          if (typeof file === 'string' && file.trim() && /^[a-f0-9]{64}$/i.test(ref.sha256)) {
+            entry.refs.add(file + '（SHA-256 ' + ref.sha256 + '）');
+          }
+        }
+      }
+      characters.set(key, entry);
+    }
+  }
+  for (const [key, { name, id, design, refs }] of characters) {
+    if (!design) continue;
+    const text = (name || key) + '：' + design + (refs.size ? '。参考图：' + [...refs].join('、') : '');
+    itemMap.set(id, normalizeContractItem(text, id));
+  }
+}
+
 // 角色设定条目：来自设定卡（bible.json）和片子级画风、角色铁律，和具体镜头无关。
 // 正式验片（buildShotContract → qc pack）和「像本人」考卷（exam pack）都调这一个函数，两边条目逐条相同。
 function addCharacterSettingItems(film, bible, itemMap) {
@@ -170,6 +202,7 @@ function addCharacterSettingItems(film, bible, itemMap) {
       addItemsFromSource(char.iron_rules, prefix, 'must', 'vision', itemMap);
     });
   }
+  addCharacterDesigns(film, bible, itemMap);
   return ironRules;
 }
 

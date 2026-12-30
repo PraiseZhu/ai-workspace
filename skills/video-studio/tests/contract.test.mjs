@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURES_DIR, createTempEnv, runVs } from './fixtures/helpers.mjs';
-import { buildShotContract } from '../scripts/lib/contract.mjs';
+import { buildCharacterSettingItems, buildShotContract } from '../scripts/lib/contract.mjs';
+import { setupVisionEnv, readJson } from './fixtures/vision/make-vision.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { runStep, snapshot } from './fixtures/legacy-v8/harness.mjs';
 
@@ -155,4 +156,41 @@ test('本镜必保项无需特定称呼，镜头自定义编号不能覆盖拆�
   assert.match(rules[1].question, /小鹿只在左侧.*小鸟停在枝头.*之外.*额外伙伴/);
   assert.equal(items.find(item => item.id === 'bible.never.1.2').text, '字幕、标记');
   assert.equal(items.find(item => item.id === 'bible.never.1.1').text, '小鹿只在左侧');
+});
+
+test('外形描述按角色合并，考卷与脸部特写验片逐条保留同一份参考图信息', t => {
+  const e = setupVisionEnv();
+  t.after(e.cleanup);
+  const film = join(e.filmDir, 'film.json');
+  const bible = join(e.filmDir, 'bible.json');
+  const ref = { file: 'refs/hero.png', sha256: 'a'.repeat(64) };
+  const hero = { id: 'hero', name: '主角', design: '方下巴' };
+  writeFileSync(bible, JSON.stringify({ ...readJson(bible), characters: [hero, { id: 'b', name: '乙', design: '尖耳' }] }));
+  writeFileSync(film, JSON.stringify({ ...readJson(film), characters: [
+    { ...hero, refs: [ref, { file: 'unsigned.png' }] }, { id: 'c', name: '丙', design: '圆脸' },
+  ] }));
+  const designs = buildCharacterSettingItems(e.filmDir).items.filter(i => i.id.endsWith('.design'));
+  assert.equal(designs.length, 3);
+  for (const [i, expected] of [/主角.*方下巴/, /乙.*尖耳/, /丙.*圆脸/].entries()) {
+    assert.equal(designs[i].kind, 'must');
+    assert.equal(designs[i].detector, 'vision');
+    assert.match(designs[i].text, expected);
+  }
+  const manifest = join(e.libDir, 'data/exam-manifest.json');
+  const bank = readJson(manifest);
+  const suite = 'likeness-synth-series';
+  bank.suites[suite] = { ...bank.suites.hands, defect: 'character_drift' };
+  writeFileSync(manifest, JSON.stringify(bank));
+  function pack(cmd, args) {
+    const r = runVs([cmd, 'pack', '--film', e.filmDir, ...args, '--json'], e.env);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return readJson(join(JSON.parse(r.stdout).pack_dir, 'questions.json'));
+  }
+  const exam = pack('exam', ['--suite', suite]).character_settings;
+  const qc = pack('qc', ['--shot', 'S06', '--attempt', '1', '--kind', 'keyframe']).questions;
+  const question = exam.find(q => q.source === designs[0].id).question;
+  assert.ok(question.includes(ref.file) && question.includes(ref.sha256));
+  assert.doesNotMatch(question, /unsigned/);
+  const fields = ({ source, kind, question }) => ({ source, kind, question });
+  assert.deepEqual(exam.map(fields), qc.filter(q => exam.some(i => i.source === q.source)).map(fields));
 });
