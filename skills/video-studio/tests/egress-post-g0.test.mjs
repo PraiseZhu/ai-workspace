@@ -66,7 +66,7 @@ function setup(t, legacy, authorized = true) {
 }
 
 for (const legacy of [true,false]) test(legacy ? 'SC1 迁入片连续增补与重签' : 'SC2 新片开拍后增补', t => {
-  const {dir,file,options,ok,run,verify,request,sign,open,addition,asset} = setup(t,legacy);
+  const {dir,file,options,ok,run,verify,request,sign,addition,asset} = setup(t,legacy);
   for (const gate of ['g1','g2','scope','budget','shotmodel']) {
     const result = run('gate','request','--gate',gate,'--file',asset);
     assert.equal(result.status,2);
@@ -101,6 +101,7 @@ for (const legacy of [true,false]) test(legacy ? 'SC1 迁入片连续增补与�
     ok(...standing);
     ok(...order);
     if (legacy) {
+      ok('standing','check','--channel','mivo','--request-key','existing-'+path,'--assets',asset);
       for (const service of ['mivo','mj-web']) {
         const denied = run('egress','check','--asset','refs/photos/test.png','--service',service);
         assert.equal(denied.status,3);
@@ -110,9 +111,15 @@ for (const legacy of [true,false]) test(legacy ? 'SC1 迁入片连续增补与�
       assert.deepEqual(loadQcPolicy(dir,options).dual_qc_shots,['S01','S02']);
     }
   }
-  open();
-  verify('g0');
-  verify('egress');
+  const previous = verify('g0');
+  const egress = verify('egress');
+  writeSyntheticPng(file('new-board.png'), 256, 256, 'additional-board');
+  sign(request('g0','--video-model','minimax-h3','--file','new-board.png'));
+  const renewed = verify('g0');
+  assert.ok(renewed.version > previous.version);
+  assert.ok(renewed.payload.files.some(item => item.path === 'new-board.png' &&
+    item.sha256 === sha256File(file('new-board.png'))));
+  assert.equal(verify('egress').payload_sha256,egress.payload_sha256);
 });
 
 test('SC3 禁止路径、未授权服务和重复规则均零写入', t => {
