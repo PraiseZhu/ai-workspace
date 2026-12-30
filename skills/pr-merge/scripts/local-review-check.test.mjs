@@ -1509,3 +1509,32 @@ test('登记后按实际受测对象复核，换接口只列相关路径，缺�
   assert.equal((await read({ summary: 'review-evidence: {' })).conclusion, null)
   assert.equal((await read({ summary: 'legacy' })).evidence, undefined)
 })
+
+test('SC3 启动清理过期审查检出，保留新、脏及其他前缀检出，SIGTERM 清理本次检出', async t => {
+  const { existsSync, utimesSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'review-sweep-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture')
+  const head = git('rev-parse', 'HEAD')
+  const paths = ['local-review-old/head', 'local-review-new/head', 'local-review-dirty/head',
+    'approve-exec-verify-other/wt'].map(p => join(root, p))
+  for (const path of paths) git('worktree', 'add', '--detach', path, head)
+  writeFileSync(join(paths[2], 'keep'), 'dirty')
+  for (const path of paths.filter(p => p !== paths[1])) utimesSync(path, 1, 1)
+  const verifier = join(root, 'term.mjs')
+  writeFileSync(verifier, `import {writeFileSync} from 'node:fs'
+    writeFileSync(${JSON.stringify(join(root, 'sent'))}, process.cwd())
+    process.kill(process.ppid, 'SIGTERM')`)
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runChecks } from '${new URL('./local-review-check.mjs', import.meta.url)}'
+    try { runChecks({ head: '${head}', repo: 'demo/app', pr: '1' }, '${head}', process.cwd(), ${JSON.stringify(verifier)}) }
+    catch (e) { if (!e.message.includes('验证失败')) throw e }
+  `], { cwd: root, env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root }, encoding: 'utf8', timeout: 20000 })
+  assert.ok(child.status === 143 || child.signal === 'SIGTERM' || child.status === 0, child.stderr)
+  assert.deepEqual(paths.map(existsSync), [false, true, true, true])
+  const current = readFileSync(join(root, 'sent'), 'utf8')
+  assert.equal(existsSync(current), false)
+  assert.ok(!git('worktree', 'list').includes(current))
+})

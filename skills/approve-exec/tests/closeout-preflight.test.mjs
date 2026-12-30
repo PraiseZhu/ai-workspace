@@ -959,3 +959,35 @@ test('#724 关单前复核：closeout-preflight 输出交付主体并核对 --ev
     assert.equal(badResultRes.ready_for_closeout, false);
   }
 });
+
+test('SC1 压缩合并后只计算本 PR 的提交，其他检出不挡收尾', async t => {
+  const { inspectLocalRepo } = await import('../scripts/closeout-preflight.mjs');
+  const { repoDir, root, head: base } = makeTempGitRepo(t);
+  const git = (...args) => gitNoSign(repoDir, args);
+  git('branch', 'baseline');
+  git('switch', '-c', 'feature');
+  for (const name of ['early', 'old', 'final']) {
+    writeFileSync(join(repoDir, 'README.md'), name);
+    git('commit', '-am', name);
+  }
+  const head = git('rev-parse', 'HEAD');
+  git('switch', 'main');
+  git('merge', '--squash', 'feature');
+  git('commit', '-m', 'squashed');
+  git('branch', '-D', 'feature');
+  const helpers = ['helper-a', 'helper-b'];
+  const dirs = ['approve-exec-verify-a/wt', 'local-review-b/head'].map(p => join(root, p));
+  for (const name of helpers) git('branch', name, head + '~2');
+  for (const dir of dirs) git('worktree', 'add', '--detach', dir, head + '~');
+  git('worktree', 'add', '--detach', join(root, 'other'), base);
+  const inspect = () => inspectLocalRepo('demo/app', repoDir, { mergedHeads: [head] });
+  const result = inspect();
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.residual_branches.filter(b => b.this_run).map(b => b.name), helpers);
+  assert.equal(result.linked_worktrees.filter(w => w.this_run).length, 2);
+  assert.deepEqual(result.other_branches.map(b => b.name), ['baseline']);
+  assert.equal(result.other_worktrees.length, 1);
+  for (const dir of dirs) git('worktree', 'remove', dir);
+  git('branch', '-D', ...helpers);
+  assert.equal(inspect().ok, true);
+});

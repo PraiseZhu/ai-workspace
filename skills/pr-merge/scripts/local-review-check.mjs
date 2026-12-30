@@ -1,5 +1,6 @@
 import { hasCompletedReport, verifySource, workerAddress } from './local-review-check-source.mjs'
 import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
+import { onCheckoutSignal, sweepTemporary } from '../../approve-exec/scripts/verify-pr.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { execFileSync } from 'node:child_process'
@@ -737,12 +738,13 @@ async function readCeAck(get, issueRef, id, head, pr) {
   throw new Error(`未找到与当前 head ${head} 匹配的 --ce-ack 事件 ${id}`)
 }
 
-function runChecks({ head, repo, pr, tester, regression = false, ceAck = null }, base, repoDir, verifyScript) {
+export function runChecks({ head, repo, pr, tester, regression = false, ceAck = null }, base, repoDir, verifyScript) {
   // 子进程不继承写检查用的 App 凭据和调用方的 Git 工作树设置。
   const env = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'TMPDIR', 'TEMP', 'TMP']
     .filter(k => process.env[k]).map(k => [k, process.env[k]]))
   const options = { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000, maxBuffer: 8 << 20 }
   const git = (...args) => execFileSync('git', args, { ...options, cwd: repoDir }).trim()
+  sweepTemporary(repoDir, 'review', tmpdir(), env)
   const parent = mkdtempSync(join(tmpdir(), 'local-review-'))
   const cwd = join(parent, 'head')
   const commands = []
@@ -763,6 +765,11 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
     return result
   }
   let added = false
+  const cleanup = () => {
+    if (added) git('worktree', 'remove', '--force', cwd)
+    rmSync(parent, { recursive: true, force: true })
+  }
+  const unregister = onCheckoutSignal(cleanup)
   try {
     git('worktree', 'add', '--detach', cwd, head)
     added = true
@@ -792,8 +799,8 @@ function runChecks({ head, repo, pr, tester, regression = false, ceAck = null },
     }
     return commands
   } finally {
-    if (added) git('worktree', 'remove', '--force', cwd)
-    rmSync(parent, { recursive: true, force: true })
+    unregister()
+    cleanup()
   }
 }
 

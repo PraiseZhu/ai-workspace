@@ -160,7 +160,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 - **硬停（未对该对象明确授权或有新风险必须停下告知用户）**：`git push --force` 到 main/master（仍守分支真实门禁）；删除未合并的远程分支、默认或受保护分支、远程标签；删除/清空数据库表或生产数据；不可撤回外部消息（邮件/Slack/PR 评论）；修改 CI/CD 配置。
 - **已授权高影响动作通知**（须已有授权且门禁满足，输出一行后继续，不可替代批准）：功能分支破坏性 git（`reset --hard`/`branch -D`）→ `[NOTICE] 破坏性 git: <命令>`；工作区外读写（`~/.claude/` 外）→ `[NOTICE] 工作区外操作: <路径>`；删 10+ 文件 → `[NOTICE] 批量删除: <数量> 个文件`；全局安装依赖 → `[NOTICE] 全局安装: <包名>`。
-- PR 合并后按 cleanup-branch 自动删工作树及同仓本地、远端分支，须匹配已合 head SHA，排除默认、受保护及 main/master/release/*/integration/*。
+- PR 合并后按 cleanup-branch 自动删工作树及同仓本地、远端分支，本地分支末端是已合 PR 的提交（合并 head 或同一 PR 更早的提交）且未被工作树挂载才删，排除基线可达的早期提交。目标仓内先运行 `node ~/.agents/skills/approve-exec/scripts/closeout-clean.mjs --pr <号> --dry-run`，核对后把 `--dry-run` 换成 `--apply`。脏检出、会话检出与无法确认归属的检出保留。远端分支仍须匹配已合 head SHA，排除默认、受保护及 main/master/release/*/integration/*。
 
 授权单缺失、失效或收回后逐项问。
 

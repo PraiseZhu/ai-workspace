@@ -668,3 +668,34 @@ test('#867 Cindy 上游 PR 不增加仓库卡检查', () => {
   assert.equal(result.ok, true);
   assert.deepEqual(result.items, []);
 });
+
+test('SC3 启动只清理过期、空闲、干净的验证检出，SIGTERM 后移除本次检出', async t => {
+  const { utimesSync } = await import('node:fs');
+  const f = makeFixtureRepo({ baseFiles: { x: '1' }, prFiles: { x: '2' } });
+  t.after(f.cleanup);
+  const root = mkdtempSync(join(tmpdir(), 'verify-sweep-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const paths = ['approve-exec-verify-old/wt', 'approve-exec-verify-new/wt',
+    'approve-exec-verify-dirty/wt', 'local-review-other/head', 'approve-exec-verify-busy/wt'].map(p => join(root, p));
+  for (const path of paths) f.git(['worktree', 'add', '--detach', path, f.headSha]);
+  writeFileSync(join(paths[2], 'keep'), 'dirty');
+  for (const path of paths.filter(p => p !== paths[1])) utimesSync(path, 1, 1);
+  const args = { repo: REPO, repoDir: f.dir, head: f.headSha, base: f.baseSha, pr: 1, tmpBaseDir: root };
+  const { openSync, closeSync } = await import('node:fs');
+  const fd = openSync(join(paths[4], 'x'), 'r');
+  try {
+    verifyPr({ ...args, card: null });
+    assert.deepEqual(paths.map(existsSync), [false, true, true, true, true]);
+  } finally { closeSync(fd); }
+  utimesSync(paths[4], new Date(), new Date());
+  const before = f.git(['worktree', 'list', '--porcelain']);
+  const script = new URL('../scripts/verify-pr.mjs', import.meta.url);
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { verifyPr } from '${script}';
+    const result = verifyPr({ ...${JSON.stringify(args)}, card: { ...${JSON.stringify(BASE_CARD)},
+      verify: [{ name: 'term', command: 'kill -TERM ' + process.pid + ' && echo sent' }] } });
+    if (!result.items[0]?.ok) process.exit(5);
+  `], { encoding: 'utf8', timeout: 20000 });
+  assert.ok(child.status === 143 || child.signal === 'SIGTERM' || child.status === 0, child.stderr);
+  assert.equal(f.git(['worktree', 'list', '--porcelain']), before);
+});

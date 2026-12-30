@@ -10,9 +10,9 @@
 //     [--repo-dir <本机仓库目录>] [--cards-dir <目录>] [--gh-fixture <夹具>] [--timeout-sec <秒，默认 300>] [--regression] [--target <验收对照 JSON>]
 // 输出：一行 JSON；verify 硬检查全通过 exit 0，否则 exit 2。
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { realpathSync, statSync, rmdirSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { dirname, basename, extname, join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
 import { ghRunner } from './lib/github.mjs';
 import { DOC_GLOBS, TEST_GLOBS, ghChecksRunner, matchGlob } from './lib/pr-checks.mjs';
@@ -450,6 +450,54 @@ function restoreCodeFiles(worktreeDir, headSha, codeFiles) {
  * - `card` 可由调用方直接传入（或按 `repo` + `cardsDir` 读取）。
  * - `checks` 用于读 CI 检查结果（`ghChecksRunner`）。
  */
+// 只接管本仓登记、位于指定临时根下一层的专用 detached 检出。
+export function temporaryKind(path, root = tmpdir()) {
+  try {
+    const parent = dirname(path);
+    if (dirname(parent) !== realpathSync(root) || realpathSync(path) !== path) return null;
+    if (basename(parent).startsWith('approve-exec-verify-') && basename(path) === 'wt') return 'verify';
+    if (basename(parent).startsWith('local-review-') && basename(path) === 'head') return 'review';
+  } catch { /* 目录已消失或无法确认归属 */ }
+  return null;
+}
+
+export function idleCheckout(path) {
+  const probe = spawnSync('lsof', ['-Fp', '+D', path], { encoding: 'utf8', timeout: 10000 });
+  return probe.status === 1 && !probe.stderr && !probe.stdout && !probe.error;
+}
+
+export function sweepTemporary(repoDir, kind, root = tmpdir(), env = process.env) {
+  if (!repoDir) return;
+  const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], {
+    env, encoding: 'utf8', stdio: 'pipe', timeout: 15000,
+  });
+  let list;
+  try { list = git('worktree', 'list', '--porcelain', '-z'); } catch { return; }
+  for (const record of list.split('\0\0').slice(1)) {
+    const [entry, oid, ...flags] = record.split('\0');
+    const path = entry.slice('worktree '.length);
+    if (!flags.includes('detached') || flags.some(f => f.startsWith('locked'))) continue;
+    if (temporaryKind(path, root) !== kind) continue;
+    try {
+      if (Date.now() - statSync(path).mtimeMs <= 7200000 || !idleCheckout(path)) continue;
+      if (git('-C', path, 'status', '--porcelain', '--ignored') ||
+          git('-C', path, 'rev-parse', 'HEAD').trim() !== oid.slice(5) ||
+          git('-C', path, 'rev-parse', '--abbrev-ref', 'HEAD').trim() !== 'HEAD') continue;
+      git('worktree', 'remove', '--', path);
+      rmdirSync(dirname(path)); // 只移除空父目录
+    } catch { /* 锁、并发使用、读状态失败均保留 */ }
+  }
+}
+
+export function onCheckoutSignal(cleanup) {
+  function stop(signal) {
+    try { cleanup(); } finally { process.exit(signal === 'SIGINT' ? 130 : 143); }
+  }
+  const signals = ['SIGINT', 'SIGTERM'];
+  for (const signal of signals) process.once(signal, stop);
+  return () => { for (const signal of signals) process.off(signal, stop); };
+}
+
 export function verifyPr({
   repo,
   pr = null,
@@ -468,6 +516,7 @@ export function verifyPr({
   if (typeof repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
     throw new Error(`--repo 要是 owner/repo（当前：${repo}）`);
   }
+  sweepTemporary(repoDir, 'verify', tmpBaseDir);
   const resolvedCard = card === undefined ? readRepoCard(repo, cardsDir) : card;
   if (!resolvedCard) {
     return {
@@ -615,6 +664,11 @@ export function verifyPr({
     if (needWorktree) {
       const tmpParent = mkdtempSync(join(tmpBaseDir, 'approve-exec-verify-'));
       const worktreeDir = join(tmpParent, 'wt');
+      const cleanup = () => {
+        runGit(repoDir, ['worktree', 'remove', '--force', worktreeDir], { allowFail: true });
+        try { rmdirSync(tmpParent); } catch { /* 非空时保留 */ }
+      };
+      const unregister = onCheckoutSignal(cleanup);
       try {
         const wtRes = runGit(repoDir, ['worktree', 'add', '--detach', worktreeDir, headSha], { allowFail: true });
         if (!wtRes.ok) {
@@ -783,9 +837,8 @@ export function verifyPr({
           }
         }
       } finally {
-        runGit(repoDir, ['worktree', 'remove', '--force', worktreeDir], { allowFail: true });
-        rmSync(tmpParent, { recursive: true, force: true });
-        runGit(repoDir, ['worktree', 'prune'], { allowFail: true });
+        unregister();
+        cleanup();
       }
     }
   }
