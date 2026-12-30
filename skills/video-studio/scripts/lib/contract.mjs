@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -5,12 +6,14 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import {
@@ -302,8 +305,11 @@ function lookupCharacterInCatalog(catalog, query) {
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_COLOR_CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+const PNG_NON_TEXT_SAFE_CHUNKS = new Set([
+  'IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'cHRM', 'gAMA', 'iCCP', 'sBIT', 'sRGB', 'bKGD', 'hIST', 'pHYs', 'sPLT', 'tIME',
+]);
 const LEAK_KEYWORD_RE = /^(?:source|file|filename|filepath|path|origin|src|exam[_-]?item|has[_-]?defect)$/i;
-const LEAK_TEXT_RE = /\b(?:has_defect|exam_item|g0_reference|ruling_drift|character_drift)\b|(?:^|[\s"'=:])(?:refs|g0-pack|shots|characters|board|qc|cast|review|assets\/exam)\/[^\s"'<>]+|(?:\/Users\/|\/home\/|\/private\/|\/tmp\/|[A-Za-z]:\\)/i;
+const LEAK_TEXT_RE = /\b(?:has_defect|exam_item|g0_reference|ruling_drift|character_drift)\b|(?:^|[\s"'=:\0])(?:refs|g0-pack|shots|characters|board|qc|cast|review|assets\/exam)\/[^\s"'<>\0]+|(?:\/Users\/|\/home\/|\/private\/|\/tmp\/|[A-Za-z]:\\)|[^\s"'<>\\/]+\/[^\s"'<>]+\.(?:png|jpe?g|webp|gif|bmp|tiff?)\b/i;
 
 function checkMetadataLeak(chunkType, keyword, text, rawFile, relPosix, excludedFileSet) {
   const combined = `${keyword}\n${text}`;
@@ -321,6 +327,22 @@ function checkMetadataLeak(chunkType, keyword, text, rawFile, relPosix, excluded
       `角色参考图包含可能泄露来源路径或考题信息的元数据（${chunkType}${keyword ? `:${keyword}` : ''}），请先清理图片元数据并重新登记：${rawFile}`,
       { file: rawFile, chunk: chunkType, keyword },
     );
+  }
+}
+
+function checkBinaryMetadataLeak(chunkType, buf, rawFile, relPosix, excludedFileSet) {
+  if (!buf || buf.length === 0) return;
+  const candidates = [buf.toString('utf8'), buf.toString('latin1'), buf.toString('utf16le')];
+  if (buf.length >= 2) {
+    const swapped = Buffer.alloc(buf.length - (buf.length % 2));
+    for (let i = 0; i < swapped.length; i += 2) {
+      swapped[i] = buf[i + 1];
+      swapped[i + 1] = buf[i];
+    }
+    candidates.push(swapped.toString('utf16le'));
+  }
+  for (const text of candidates) {
+    checkMetadataLeak(chunkType, '', text, rawFile, relPosix, excludedFileSet);
   }
 }
 
@@ -410,6 +432,9 @@ function validatePngRefBytes(bytes, rawFile, relPosix, excludedFileSet) {
     } else if (type === 'IEND') {
       seenIend = true;
       break;
+    } else if (!PNG_NON_TEXT_SAFE_CHUNKS.has(type)) {
+      // eXIf 及任何非像素/非配色辅助块均做原始字节与 UTF-16 文本扫描，拦截隐藏来源路径或考题信息。
+      checkBinaryMetadataLeak(type, data, rawFile, relPosix, excludedFileSet);
     }
     pos = dataEnd + 4;
   }
@@ -426,12 +451,41 @@ function validatePngRefBytes(bytes, rawFile, relPosix, excludedFileSet) {
   if (interlace === 0) {
     const channels = PNG_COLOR_CHANNELS[colorType];
     const rowBytes = Math.ceil((width * channels * bitDepth) / 8);
-    const expectedLen = height * (1 + rowBytes);
+    const stride = 1 + rowBytes;
+    const expectedLen = height * stride;
     if (rawPixels.length !== expectedLen) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 像素尺寸不符：${rawFile}`, { file: rawFile });
     }
-  } else if (rawPixels.length === 0) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 像素数据为空：${rawFile}`, { file: rawFile });
+    for (let y = 0; y < height; y += 1) {
+      if (rawPixels[y * stride] > 4) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 PNG 滤镜类型无效：${rawFile}`, { file: rawFile });
+      }
+    }
+  } else {
+    decodeStaticImageWithFfmpeg(bytes, '.png', rawFile);
+  }
+}
+
+function decodeStaticImageWithFfmpeg(bytes, ext, rawFile) {
+  const dir = mkdtempSync(join(tmpdir(), 'vs-ref-decode-'));
+  try {
+    const tmpFile = join(dir, `ref${ext}`);
+    writeFileSync(tmpFile, bytes);
+    const res = spawnSync(
+      'ffmpeg',
+      ['-nostdin', '-v', 'error', '-xerror', '-i', tmpFile, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+      { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 },
+    );
+    if (res.error || res.signal || res.status !== 0 || !Buffer.isBuffer(res.stdout) || res.stdout.length === 0) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'CHARACTER_REF_INVALID_IMAGE',
+        `角色参考图像素解码失败或文件已截断：${rawFile}`,
+        { file: rawFile },
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -444,55 +498,59 @@ function validateRefImageBytes(bytes, rawFile, relPosix, excludedFileSet) {
     return;
   }
   const header = bytes.toString('latin1', 0, 12);
+  let ext = null;
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    // JPEG：要求含有效 SOF 尺寸与 EOI，并检查 COM/APP1 注释段无泄露路径
+    ext = '.jpg';
+    // 扫描 JPEG 的 COM 与 APP1–APP15 元数据段
     let pos = 2;
-    let hasSof = false;
-    let hasEoi = false;
     while (pos + 2 <= bytes.length) {
       if (bytes[pos] !== 0xff) break;
       while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
       if (pos >= bytes.length) break;
       const marker = bytes[pos++];
-      if (marker === 0xd9) { hasEoi = true; break; }
-      if (marker === 0xda) { hasEoi = bytes.indexOf(Buffer.from([0xff, 0xd9]), pos) >= 0; break; }
+      if (marker === 0xd9 || marker === 0xda) break;
       if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
       if (pos + 2 > bytes.length) break;
       const segLen = bytes.readUInt16BE(pos);
       if (segLen < 2 || pos + segLen > bytes.length) break;
       const seg = bytes.subarray(pos + 2, pos + segLen);
-      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
-        if (seg.length >= 5 && seg.readUInt16BE(1) > 0 && seg.readUInt16BE(3) > 0) hasSof = true;
-      } else if (marker === 0xfe || marker === 0xe1) {
-        checkMetadataLeak(marker === 0xfe ? 'JPEG_COM' : 'JPEG_APP1', '', seg.toString('utf8'), rawFile, relPosix, excludedFileSet);
+      if (marker === 0xfe || (marker >= 0xe1 && marker <= 0xef)) {
+        checkBinaryMetadataLeak(marker === 0xfe ? 'JPEG_COM' : `JPEG_APP${marker - 0xe0}`, seg, rawFile, relPosix, excludedFileSet);
       }
       pos += segLen;
     }
-    if (!hasSof || !hasEoi) {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 JPEG 结构损坏：${rawFile}`, { file: rawFile });
+  } else if (/^RIFF[\s\S]{4}WEBP/.test(header)) {
+    ext = '.webp';
+    let pos = 12;
+    while (pos + 8 <= bytes.length) {
+      const fourcc = bytes.toString('ascii', pos, pos + 4);
+      const len = bytes.readUInt32LE(pos + 4);
+      const end = pos + 8 + len;
+      if (end > bytes.length) break;
+      if (fourcc === 'EXIF' || fourcc === 'XMP ') {
+        checkBinaryMetadataLeak(`WEBP_${fourcc.trim()}`, bytes.subarray(pos + 8, end), rawFile, relPosix, excludedFileSet);
+      }
+      pos = end + (len % 2);
     }
-    return;
-  }
-  if (/^RIFF[\s\S]{4}WEBP/.test(header)) {
-    const riffLen = bytes.readUInt32LE(4);
-    if (bytes.length < 20 || riffLen + 8 > bytes.length + 1) {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 WebP 结构损坏：${rawFile}`, { file: rawFile });
+  } else if (/^GIF8[79]a/.test(header)) {
+    ext = '.gif';
+    checkBinaryMetadataLeak('GIF', bytes, rawFile, relPosix, excludedFileSet);
+  } else if (header.startsWith('BM')) {
+    ext = '.bmp';
+    const pixelOffset = bytes.length >= 14 ? Math.min(bytes.length, bytes.readUInt32LE(10)) : 0;
+    const headEnd = Math.min(bytes.length, Math.max(4096, pixelOffset));
+    checkBinaryMetadataLeak('BMP', bytes.subarray(0, headEnd), rawFile, relPosix, excludedFileSet);
+    if (bytes.length > headEnd) {
+      checkBinaryMetadataLeak('BMP_TAIL', bytes.subarray(Math.max(headEnd, bytes.length - 4096)), rawFile, relPosix, excludedFileSet);
     }
-    return;
+  } else if (/^(?:II\x2a\x00|MM\x00\x2a)/.test(header)) {
+    ext = '.tif';
+    checkBinaryMetadataLeak('TIFF', bytes, rawFile, relPosix, excludedFileSet);
+  } else {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图不是可解码的静态图片：${rawFile}`, { file: rawFile });
   }
-  if (/^GIF8[79]a/.test(header)) {
-    if (bytes.length < 14 || bytes.readUInt16LE(6) <= 0 || bytes.readUInt16LE(8) <= 0) {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 GIF 结构损坏：${rawFile}`, { file: rawFile });
-    }
-    return;
-  }
-  if (header.startsWith('BM')) {
-    if (bytes.length < 26 || bytes.readInt32LE(18) <= 0 || Math.abs(bytes.readInt32LE(22)) <= 0) {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图 BMP 结构损坏：${rawFile}`, { file: rawFile });
-    }
-    return;
-  }
-  throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHARACTER_REF_INVALID_IMAGE', `角色参考图不是可解码的静态图片：${rawFile}`, { file: rawFile });
+  // 非 PNG 静态图统一对已校验字节做完整像素解码，截断或损坏文件直接拒出。
+  decodeStaticImageWithFfmpeg(bytes, ext, rawFile);
 }
 
 function readVerifiedFilmRef(filmDir, rawFile, rawSha, excludedFileSet = new Set()) {

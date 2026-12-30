@@ -445,14 +445,18 @@ test('SC2 参考图安全校验：软链、片外路径、指纹不符在函数�
   }
 });
 
-function injectPngTextChunk(pngBuf, keyword, text) {
-  const payload = Buffer.concat([Buffer.from(keyword, 'latin1'), Buffer.from([0]), Buffer.from(text, 'utf8')]);
-  const type = Buffer.from('tEXt', 'ascii');
+function injectPngChunk(pngBuf, typeStr, payload) {
+  const type = Buffer.from(typeStr, 'ascii');
   const len = Buffer.alloc(4);
   len.writeUInt32BE(payload.length, 0);
   const crc = Buffer.alloc(4);
   const iendPos = pngBuf.length - 12;
   return Buffer.concat([pngBuf.subarray(0, iendPos), len, type, payload, crc, pngBuf.subarray(iendPos)]);
+}
+
+function injectPngTextChunk(pngBuf, keyword, text) {
+  const payload = Buffer.concat([Buffer.from(keyword, 'latin1'), Buffer.from([0]), Buffer.from(text, 'utf8')]);
+  return injectPngChunk(pngBuf, 'tEXt', payload);
 }
 
 test('复审回归：跨角色同源副本、缺 item.sha256、PNG 元数据泄露、首图被剔除两边一致、无 id 合并、损坏图与漏检回灌重考', (t) => {
@@ -555,7 +559,7 @@ test('复审回归：跨角色同源副本、缺 item.sha256、PNG 元数据泄�
   assert.equal(resolveCharacterReferences(fx.filmDir, '小艾').refs[0].sha256, refEIndep.sha256);
   assert.equal(resolveCharacterReferences(fx.filmDir, 'E').refs[0].sha256, refEIndep.sha256);
 
-  // 4) PNG tEXt 含来源路径与纯文本损坏图均退出 3 拒出
+  // 4) PNG tEXt/eXIf 含来源路径、纯文本损坏图与截断 BMP 文件头均退出 3 拒出
   const leakyPath = join(fx.filmDir, 'refs', 'leaky.png');
   writeFileSync(leakyPath, injectPngTextChunk(readFileSync(refEIndep.abs), 'Source', 'refs/leaky.png'));
   const leakyFilm = readJson(filmPath);
@@ -566,9 +570,38 @@ test('复审回归：跨角色同源副本、缺 item.sha256、PNG 元数据泄�
     (err) => err?.exitCode === 3 && err?.ruleCode === 'CHARACTER_REF_METADATA_LEAK',
   );
 
+  const exifPath = join(fx.filmDir, 'refs', 'leaky-exif.png');
+  const exifPayload = Buffer.from('II*\0\x08\0\0\0\x01\0\x0e\x01\x02\0\x14\0\0\0\x1a\0\0\0\0\0\0\0refs/leaky-exif.png\0', 'latin1');
+  writeFileSync(exifPath, injectPngChunk(readFileSync(refEIndep.abs), 'eXIf', exifPayload));
+  leakyFilm.characters = [{ id: 'E', name: '小艾', refs: [{ file: 'refs/leaky-exif.png', sha256: sha256File(exifPath) }] }];
+  writeJson(filmPath, leakyFilm);
+  assert.throws(
+    () => resolveCharacterReferences(fx.filmDir, 'E'),
+    (err) => err?.exitCode === 3 && err?.ruleCode === 'CHARACTER_REF_METADATA_LEAK',
+  );
+
   const corruptPath = join(fx.filmDir, 'refs', 'corrupt.png');
   writeFileSync(corruptPath, 'plain text pretending to be png', 'utf8');
   leakyFilm.characters = [{ id: 'E', name: '小艾', refs: [{ file: 'refs/corrupt.png', sha256: sha256File(corruptPath) }] }];
+  writeJson(filmPath, leakyFilm);
+  assert.throws(
+    () => resolveCharacterReferences(fx.filmDir, 'E'),
+    (err) => err?.exitCode === 3 && err?.ruleCode === 'CHARACTER_REF_INVALID_IMAGE',
+  );
+
+  // 仅含 54 字节文件头的截断 BMP 必须因像素解码失败被拒出
+  const truncBmpPath = join(fx.filmDir, 'refs', 'trunc.bmp');
+  const bmpHeader = Buffer.alloc(54);
+  bmpHeader.write('BM', 0, 'ascii');
+  bmpHeader.writeUInt32LE(248886, 2);
+  bmpHeader.writeUInt32LE(54, 10);
+  bmpHeader.writeUInt32LE(40, 14);
+  bmpHeader.writeInt32LE(384, 18);
+  bmpHeader.writeInt32LE(216, 22);
+  bmpHeader.writeUInt16LE(1, 26);
+  bmpHeader.writeUInt16LE(24, 28);
+  writeFileSync(truncBmpPath, bmpHeader);
+  leakyFilm.characters = [{ id: 'E', name: '小艾', refs: [{ file: 'refs/trunc.bmp', sha256: sha256File(truncBmpPath) }] }];
   writeJson(filmPath, leakyFilm);
   assert.throws(
     () => resolveCharacterReferences(fx.filmDir, 'E'),
