@@ -1,4 +1,5 @@
 import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
+import { checkStanding, STANDING_CATEGORIES } from './standing.mjs';
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
 import { probeMedia as inspectClip } from './frames.mjs';
 import { lstatSync, writeFileSync, appendFileSync, realpathSync, statSync, mkdirSync, rmdirSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
@@ -20,7 +21,7 @@ import { verifyGate, hasProduction, assertScopeCovered, SUPPORTED_APPROVAL_VIDEO
 import { assertOrderBudgetAndModel, computeBudgetBalance } from './budget.mjs';
 import { buildShotContract, extractBibleRefShas, loadBible } from './contract.mjs';
 import {
-  canonicalJson, checkFilmCopies, checkOrderMapping, requireMapping,
+  canonicalJson, checkEgress, requireMjEgress, checkFilmCopies, checkOrderMapping, requireMapping,
   parseAspectRatio,
   readFilm,
   readPauses, recordPause,
@@ -41,13 +42,16 @@ import {
 
 export { VALID_LINEAGE_SOURCES, appendOrderRecord, readOrders };
 
-export const BASE_VALID_STEPS = Object.freeze([
+const STATIC_STEPS = Object.freeze([
   'gen',
   'keyframe',
   'polish',
   'polish_sunburst',
   'upscale',
   'upscale_4k',
+]);
+export const BASE_VALID_STEPS = Object.freeze([
+  ...STATIC_STEPS,
   'video',
   'render',
 ]);
@@ -287,16 +291,38 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const orders = readOrders(dir);
 
   const step = String(params.step || '').trim();
+  const service = String(params.service || 'mivo').trim().toLowerCase();
+  const mj = service === 'mj-web';
+  if (!mj && !['mivo', 'local', 'local-render'].includes(service))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止向新服务下单');
+  if (params.slot !== undefined && (typeof params.slot !== 'string' || !/^[a-z0-9_-]+$/.test(params.slot)))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SLOT', '槽位仅支持小写字母、数字、短横线和下划线');
+  const rawRefs = Array.isArray(params.refs) ? params.refs.filter(Boolean) : [];
+  if (mj) {
+    if (!STATIC_STEPS.includes(step) || params.videoModel != null || params.withAudio ||
+        params.editVideo || params.lipSync || params.extendVideo || params.audioInput || params.lastFile)
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 仅允许静态图，视频请走 Mivo');
+    if (params.inputSha && !params.inputFile)
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 输入须提供片内路径');
+    const assets = params.inputFile ? [...rawRefs, params.inputFile] : rawRefs;
+    if (!assets.length) requireMjEgress(dir, film, opts);
+    for (const asset of assets) {
+      if (typeof asset !== 'string' || asset !== asset.trim() || /^[a-f0-9]{64}$/i.test(asset))
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', 'mj-web 素材须提供片内路径');
+      const checked = checkEgress(dir, { asset, service, env: opts.env, configPath: opts.configPath });
+      try {
+        checkedFile(dir, checked.asset);
+      } catch (err) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', err.message);
+      }
+    }
+  }
   requireRunning(dir);
   requireLocalLedger(film, orders);
   const modern = hasProduction(dir, opts);
   if (step === 'video' && (modern || params.segment || params.resolution)) {
     if (String(params.resolution ?? '480p').toLowerCase() !== '480p')
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'DRAFT_ONLY', '草稿只允许 480P');
-  }
-  if (modern) {
-    if (!['mivo', 'local', 'local-render'].includes(String(params.service || 'mivo').trim().toLowerCase()))
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止向新服务下单');
   }
   if (!step) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_STEP', 'order add 需要提供 --step');
@@ -385,7 +411,6 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   );
 
   // Reference image checks (REF_LIMIT & REF_NOT_IN_BIBLE)
-  const rawRefs = Array.isArray(params.refs) ? params.refs.filter(Boolean) : [];
   if (rawRefs.length > 4) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
@@ -571,7 +596,17 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   }
 
   // Dedupe check (when not superseding a timed-out order)
-  const dedupeKey = `${params.shot}|${version}|${step}|${inputSha || ''}`;
+  const baseKey = `${params.shot}|${version}|${step}|${inputSha || ''}`;
+  const dedupeKey = params.slot ? `${baseKey}|${params.slot}` : baseKey;
+  if (mj) {
+    const standing = checkStanding(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath,
+      channel: service, requestKey: dedupeKey });
+    if (!standing.ok) {
+      const unknown = standing.issues.find(issue => issue.category === STANDING_CATEGORIES.UNKNOWN_ORDER);
+      throw new VsError(EXIT_CODES.RULE_REJECTED, unknown ? 'CHECK_ORDER_FIRST' : 'EGRESS_DENIED',
+        (unknown || standing.issues[0]).message);
+    }
+  }
   assertRepairStrategy(orders, params);
   const replaced = String(params.supersedes ?? '').trim();
   if (modern && replaced) {
@@ -583,7 +618,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
     if (collected && !params.defect?.trim())
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_DEFECT', '已收取的订单返修须注明缺陷');
   }
-  if (!replaced) {
+  if (!replaced || mj) {
     const collectedIds = new Set(
       orders.filter((o) => o.type === 'collect' || o.source === 'collect').map((o) => o.order_id),
     );
@@ -705,6 +740,30 @@ function lastFrameEvidence(dir, { lastFile, lastSkipReason }, index) {
   }
 }
 
+export function listOrders(filmDir, { orderId, shot, service, pending } = {}) {
+  const rows = readOrders(filmDir);
+  const receipts = new Map();
+  for (const row of rows) {
+    if (row.type === 'collect' || row.source === 'collect' || row.type === 'fail')
+      receipts.set(row.order_id, row);
+  }
+  const orders = [];
+  for (const row of rows) {
+    if (row.type !== 'order' || (orderId && row.order_id !== orderId) ||
+        (shot && row.shot !== shot) || (service && (row.service || 'mivo') !== service)) continue;
+    const end = receipts.get(row.order_id);
+    if (pending && end) continue;
+    orders.push({
+      order_id: row.order_id, state: !end ? 'pending' : end.type === 'fail' ? 'failed' : 'collected',
+      service: row.service || 'mivo', shot: row.shot, version: row.version, step: row.step,
+      slot: row.slot ?? null, dedupe_key: row.dedupe_key ?? null,
+      platform_order_id: end?.platform_order_id ?? row.platform_order_id ?? null, files: end?.files ?? [],
+      created_at: row.created_at ?? null, collected_at: end?.collected_at ?? null, failed_at: end?.failed_at ?? null,
+    });
+  }
+  return { ok: true, orders };
+}
+
 export function addOrder(filmDir, params, opts = {}) {
   if (Object.hasOwn(params, 'remote'))
     return withOrderLock(filmDir, () => remoteLocked(filmDir, 'add', params, opts.now));
@@ -783,6 +842,7 @@ function addLocked(filmDir, params, opts) {
       expect_min: gate.expectMin,
       owner: params.owner ? String(params.owner).trim() : '',
       dedupe_key: gate.dedupeKey,
+      ...(params.slot ? { slot: params.slot } : {}),
       ...(params.defect ? { defect: params.defect.trim(), method: params.method?.trim() || params.step.trim() } : {}),
       supersedes: params.supersedes ? String(params.supersedes).trim() : null,
       created_at: new Date().toISOString(),
@@ -943,6 +1003,8 @@ function collectOrderLocked(filmDir, params, opts = {}) {
       const record = {
         type: 'collect',
         source: 'collect',
+        service: orig.service || 'mivo',
+        ...(orig.slot ? { slot: orig.slot } : {}),
         ...(filmObj.codename ? {codename:filmObj.codename} : {}),
         order_id: orderId,
         ...(platformId ? { platform_order_id: platformId } : {}),
