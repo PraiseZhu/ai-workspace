@@ -6,7 +6,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from extract import fingerprint, read, timeline, track_span, save
+from crosscheck import NOT_HEARD, crosscheck
+from reconcile import compare as compare, plain, similar
+from extract import fingerprint, read, timeline, track_span
 
 
 def require(ok, message):
@@ -35,6 +37,11 @@ def filled(value):
         "未看",
         "见视频",
         "参见原片",
+        "根据实际情况填写",
+        "待核实",
+        "按原片",
+        "请参照原片",
+        "略",
     }
 
 
@@ -47,29 +54,49 @@ SHOT_TEXT = "composition motion performance light edit sound intent continuity p
 
 
 def duplicates(shots):
-    # A fixed camera or continuous soundtrack can legitimately recur across shots.
+    """Test for copied directions, not recurring facts about a set or a soundtrack."""
     flagged = set()
+    prefixes = re.compile(r"S\d+|第\s*\d+\s*镜(?:头)?|镜(?:头)?\s*#?\d+|[0-9.]+秒")
+    for shot in shots:
+        values = Counter(plain(shot.get(k, "")) for k in SHOT_TEXT.split())
+        if any(v and n >= 4 for v, n in values.items()):
+            flagged.add(shot["id"])
     for field in SHOT_TEXT.split():
-        items = [
-            re.sub(
-                r"S\d+|第\s*\d+\s*镜(?:头)?|镜(?:头)?\s*#?\d+|[0-9.]+秒|[\W_]+",
-                "",
-                shot.get(field, ""),
-            )
-            for shot in shots
-        ]
-        counts = Counter(x for x in items if x)
-        for shot, text in zip(shots, items):
-            count = counts[text]
-            if count < 3:
+        raw = [shot.get(field, "") for shot in shots]
+        items = [plain(prefixes.sub("", s)) for s in raw]
+        counts = Counter(
+            x for x, shot in zip(items, shots) if x and not shot.get("repeat_of")
+        )
+        # For a genuine reprise, the shot must refer back to an earlier occurrence.
+        for i, (shot, x) in enumerate(zip(shots, items)):
+            if not x or shot.get("repeat_of"):
                 continue
-            widespread = count * 2 >= len(shots)
-            if field == "prompt":
-                repeated = len(text) > 10 or widespread
-            else:
-                repeated = len(text) > 40 or (len(text) > 10 and widespread)
-            if repeated:
+            if counts[x] >= 3 and (
+                (field == "prompt" and (len(x) > 10 or counts[x] * 2 >= len(shots)))
+                or (
+                    len(x) > 10
+                    and counts[x] * 2 >= len(shots)
+                    and (
+                        prefixes.match(raw[i])
+                        or field in ("performance", "intent", "continuity")
+                    )
+                )
+            ):
                 flagged.add(shot["id"])
+            if field == "prompt" and len(x) > 10 and counts[x] < 3:
+                near = 0
+                for j in range(max(0, i - 6), min(len(items), i + 7)):
+                    y = items[j]
+                    if (
+                        i != j
+                        and not shots[j].get("repeat_of")
+                        and len(y) > 10
+                        and abs(len(x) - len(y)) <= 2
+                        and similar(x, y) >= 0.9
+                    ):
+                        near += 1
+                if near >= 2:
+                    flagged.add(shot["id"])
     return [s["id"] for s in shots if s["id"] in flagged]
 
 
@@ -156,11 +183,22 @@ def check(m, r, draft, folder, partial=False):
             isinstance(s["assets"], list) and set(s["assets"]) <= assets,
             name + " 资产引用错误",
         )
+        if "repeat_of" in s:
+            require(
+                s["repeat_of"] in ids and filled(s["continuity"]),
+                name + " 重复画面须引用前镜并写明衔接依据",
+            )
         used.update(s["assets"])
         ids.add(name)
         last = b
     require(last == n and assets == used, "尾帧缺失或资产未使用")
-    require(not duplicates(r["shots"]), "多镜说明重复，请逐镜核对后改写或在部分版留空")
+    repeated = duplicates(r["shots"])
+    require(
+        not repeated,
+        "多镜说明重复或疑似占位："
+        + "、".join(repeated[:8])
+        + "。核对实景，重现镜头注明 repeat_of 和衔接依据",
+    )
     for asset in r["assets"]:
         refs = asset.get("refs", [])
         allowed = {
@@ -235,6 +273,23 @@ def check(m, r, draft, folder, partial=False):
                 )
             content(row, keys, group)
             prev = a
+    require(isinstance(r.get("exceptions", []), list), "exceptions 必须为数组")
+    for e in r.get("exceptions", []):
+        fields(e, "kind reason", "例外")
+        require(e["kind"] in ("asr", "caption", "text", "variant"), "例外类别错误")
+        require(
+            all(
+                type(e[t]) in (float, int) and math.isfinite(e[t])
+                for t in ("start", "end")
+            )
+            and 0 <= e["start"] < e["end"] <= duration + 1e-6,
+            "例外时间错误",
+        )
+        if e["kind"] in ("asr", "caption"):
+            require(
+                type(e.get("track")) is int and e["track"] in audio,
+                "例外须写明对应音轨",
+            )
     for group in ("speech", "captions", "sound", "echoes", "assets", "relations"):
         require(isinstance(r[group], list), group + " 应为列表")
         require(
@@ -268,11 +323,13 @@ def check(m, r, draft, folder, partial=False):
                 require(type(x) is int and type(y) is int, channel + " 必须用帧编号")
             else:
                 require(
-                    not re.search(
-                        r"(?:未|没|没有)听(?!到|见|出|清)|未核听|仅转写|无法听|仅看波形|未回听",
-                        w["method"] + " " + w["evidence"],
-                    ),
+                    not NOT_HEARD.search(plain(w["method"] + " " + w["evidence"])),
                     channel + " 不得把未听区间记入复核",
+                )
+                require(
+                    ("heard" not in w and partial) or w.get("heard") is True,
+                    channel
+                    + " 只有实际播放原声后才能填写 heard=true，未听区间留作缺口",
                 )
             require(
                 type(x) in (int, float)
@@ -285,33 +342,55 @@ def check(m, r, draft, folder, partial=False):
         require(
             partial or (windows and cursor >= end - 1e-6), channel + " 未复核到末尾"
         )
+        if channel.startswith("audio-"):
+            heard_notes = [
+                plain(w["evidence"]) for w in windows if w.get("heard") is True
+            ]
+            require(
+                len(set(heard_notes)) == len(heard_notes),
+                channel + " 重复使用同一条听音依据，请记录各段可核的声音",
+            )
     require(all(w["channel"] in expected for w in r["reviews"]), "未知复核通道")
+    findings = list(crosscheck(m, r, folder))
+    if not partial and findings:
+        raise ValueError(
+            f"有 {len(findings)} 处待核："
+            + "；".join(
+                f"{g['item']} {g['start']:.3f}–{g['end']:.3f} 秒 {g['reason']}"
+                for g in findings[:10]
+            )
+        )
     images = sum(len(s["keys"]) for s in r["shots"])
-    return f"{n} 帧 / {len(ids)} 段 / {images} 张图 / {len(audio)} 音轨，画面止于 {pts[-1]} 秒"
+    summary = f"{n} 帧 / {len(ids)} 段 / {images} 张图 / {len(audio)} 音轨，画面止于 {pts[-1]} 秒"
+    if findings:
+        first = findings[0]
+        summary += f"。另有 {len(findings)} 处待核，首项 {first['item']} {first['start']:.3f} 秒。详见导出缺口"
+    no_asr = [k for k in audio if not read(folder / f"audio-{k}-asr.json")["segments"]]
+    if no_asr:
+        summary += f"。音轨 {no_asr} 没有听写候选，无法用听写反查"
+    return summary
 
 
-def missing(m, r):
+def missing(m, r, folder=None):
     """Derive holes even if the author only documented some of them."""
     pts = m["pts"]
     gaps = list(r["gaps"])
+    if folder is not None:
+        gaps.extend(crosscheck(m, r, folder))
+
+    declared = {(x["item"], x["start"], x["end"]) for x in r["gaps"]}
 
     def add(item, a, b, reason="未填写", action="对照原件补核"):
+        if (item, a, b) in declared:
+            return
         gaps.append(dict(item=item, start=a, end=b, reason=reason, next=action))
 
     for name in ("story", "style", "packaging"):
         if not r[name].strip():
             add(name, 0, m["duration"])
-    for name in (
-        "beats",
-        "assets",
-        "relations",
-        "speech",
-        "sound",
-        "captions",
-        "echoes",
-    ):
+    for name in ("beats", "assets", "relations", "captions", "echoes"):
         if not r[name] and name not in r["absent"]:
-            add(name, 0, m["duration"])
+            add(name, pts[0], pts[-1])
     for group in (
         "shots",
         "assets",
@@ -337,7 +416,16 @@ def missing(m, r):
         if st["codec_type"] == "audio":
             channel = f"audio-{st['index']}"
             bounds[channel] = track_span(m, st)
-            if not any(x["track"] == st["index"] for x in r["sound"]):
+            if not r["speech"] and "speech" not in r["absent"]:
+                add(
+                    channel + " speech",
+                    *bounds[channel],
+                    "未核人声",
+                    "听原声核对人声或确认没有人声",
+                )
+            if folder is None and not any(
+                x["track"] == st["index"] for x in r["sound"]
+            ):
                 add(
                     channel + " 声场",
                     *bounds[channel],
@@ -371,61 +459,6 @@ def missing(m, r):
     return gaps
 
 
-def compare(left, right, out):
-    require(left["sha256"] == right["sha256"], "两份报告原件不同")
-    diffs = {}
-    for name in (
-        "shots",
-        "speech",
-        "captions",
-        "sound",
-        "assets",
-        "relations",
-        "beats",
-        "echoes",
-        "story",
-        "style",
-        "packaging",
-        "gaps",
-        "absent",
-        "limits",
-        "reviews",
-        "status",
-    ):
-        a, b = left[name], right[name]
-        if a == b:
-            continue
-        if (
-            isinstance(a, list)
-            and isinstance(b, list)
-            and name in ("shots", "speech", "captions", "sound", "beats")
-        ):
-
-            def group(rows):
-                index = {}
-                for row in rows:
-                    index.setdefault(row["start"], []).append(row)
-                return index
-
-            aa, bb = group(a), group(b)
-            diffs[name] = [
-                dict(start=t, left=aa.get(t, []), right=bb.get(t, []))
-                for t in sorted(set(aa) | set(bb))
-                if aa.get(t) != bb.get(t)
-            ]
-        else:
-            diffs[name] = dict(left=a, right=b)
-    save(
-        out,
-        dict(
-            sha256=left["sha256"],
-            differences=diffs,
-            notice="文本与时间差异，不自动判定对错",
-        ),
-    )
-    print("待复核类别", list(diffs))
-
-
 def audit(src, folder, partial=False):
     m = read(folder / "source.json")
     require(timeline(src) == m, "媒体或时基与取证版本不符")
@@ -453,10 +486,10 @@ if __name__ == "__main__":
     p.add_argument("--compare", nargs=2, type=Path, metavar=("OTHER_DIR", "DIFF_JSON"))
     args = p.parse_args()
     src = args.source.resolve(strict=True)
-    _, report = audit(src, args.dest, args.partial)
+    meta, report = audit(src, args.dest, args.partial)
     if args.compare:
         other, out = args.compare
         _, second = audit(
             src, other, read(other / "report.json")["status"] == "partial"
         )
-        compare(report, second, out)
+        compare(report, second, out, meta["pts"])
