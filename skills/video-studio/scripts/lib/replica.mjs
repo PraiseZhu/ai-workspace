@@ -33,6 +33,7 @@ import {
   sep,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { serializeApprovalDoc, signingInput } from './approvals.mjs';
 import {
   readFilm,
@@ -66,6 +67,30 @@ const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SCRIPTS_DIR = resolve(LIB_DIR, '..');
 const DEFAULT_VS_BIN = join(DEFAULT_SCRIPTS_DIR, 'vs.mjs');
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const GIT_OID_RE = /^[0-9a-f]{40}$/;
+const SAVEPOINT_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const SAVEPOINT_REF_PATH_RE = /^\.git\/refs\/cindy\/savepoints\/([A-Za-z0-9][A-Za-z0-9_-]*)$/;
+const SAVEPOINT_LOG_PATH_RE = /^\.git\/logs\/refs\/cindy\/savepoints\/([A-Za-z0-9][A-Za-z0-9_-]*)$/;
+const LOOSE_OBJECT_PATH_RE = /^\.git\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/;
+const VALID_GIT_OBJECT_TYPES = new Set(['commit', 'tree', 'blob', 'tag']);
+const CURRENT_SESSION_ENV_KEYS = Object.freeze([
+  'CINDY_SESSION_ID',
+  'XDT_SESSION_ID',
+  'VIDEO_STUDIO_SESSION_ID',
+  'CLAUDE_CODE_SESSION_ID',
+  'CLAUDE_SESSION_ID',
+  'CODEX_THREAD_ID',
+  'PI_SESSION_ID',
+  'AGY_SESSION_ID',
+]);
+const GIT_OVERRIDE_ENV_KEYS = Object.freeze([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+]);
 const REPLICA_TEST_KEY_ENV = 'VIDEO_STUDIO_REPLICA_TEST_KEY';
 
 export const REPLICA_REPORT_SCHEMA = 'video-studio/replica-report@1';
@@ -762,9 +787,10 @@ function formatDirSnapshotDiff(beforeInfo, afterInfo) {
   };
 }
 
-function collectFlatDiffs(realSnapshots) {
+function collectFlatDiffs(realSnapshots, { skipRoots = new Set() } = {}) {
   const flat = [];
   for (const [rootName, entry] of Object.entries(realSnapshots)) {
+    if (skipRoots.has(rootName)) continue;
     if (!entry || entry.identical) continue;
     for (const p of entry.diff.added) {
       flat.push({ root: rootName, kind: 'added', path: p });
@@ -783,6 +809,433 @@ function collectFlatDiffs(realSnapshots) {
     }
   }
   return flat;
+}
+
+function resolveRunnerSessionIds(sessionId, env = process.env) {
+  const raw = [];
+  if (typeof sessionId === 'string' && sessionId.trim()) {
+    raw.push(sessionId.trim());
+  } else if (Array.isArray(sessionId)) {
+    for (const item of sessionId) {
+      if (typeof item === 'string' && item.trim()) raw.push(item.trim());
+    }
+  }
+  if (env && typeof env === 'object') {
+    for (const key of CURRENT_SESSION_ENV_KEYS) {
+      const val = env[key];
+      if (typeof val === 'string' && val.trim()) {
+        raw.push(val.trim());
+      }
+    }
+  }
+  const ids = [...new Set(raw)].sort();
+  return {
+    ids,
+    lowerSet: new Set(ids.map((id) => id.toLowerCase())),
+  };
+}
+
+function runGitInGitDir(gitDir, args, { input } = {}) {
+  const cleanEnv = { ...process.env };
+  for (const key of GIT_OVERRIDE_ENV_KEYS) {
+    delete cleanEnv[key];
+  }
+  return spawnSync('git', ['--git-dir', gitDir, ...args], {
+    env: cleanEnv,
+    input,
+    encoding: 'utf8',
+    timeout: 30_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function collectFilmGitBaselineRefs(filmDir) {
+  const gitDir = join(filmDir, '.git');
+  const st = lstatSync(gitDir, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+    return { isGitRepo: false, ok: false, gitDir: null, oids: [], refs: [] };
+  }
+  const check = runGitInGitDir(gitDir, ['rev-parse', '--git-dir']);
+  if (check.error || check.status !== 0) {
+    return {
+      isGitRepo: true,
+      ok: false,
+      gitDir,
+      oids: [],
+      refs: [],
+      error: check.stderr?.trim() || check.error?.message || 'git rev-parse 失败',
+    };
+  }
+  const forEach = runGitInGitDir(gitDir, [
+    'for-each-ref',
+    '--format=%(objectname) %(refname)',
+    'refs/heads',
+    'refs/tags',
+    'refs/remotes',
+  ]);
+  if (forEach.error || forEach.status !== 0) {
+    return {
+      isGitRepo: true,
+      ok: false,
+      gitDir,
+      oids: [],
+      refs: [],
+      error: forEach.stderr?.trim() || forEach.error?.message || 'git for-each-ref 失败',
+    };
+  }
+
+  const oidSet = new Set();
+  const refs = [];
+  for (const line of String(forEach.stdout ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const spaceIdx = trimmed.indexOf(' ');
+    if (spaceIdx <= 0) {
+      return { isGitRepo: true, ok: false, gitDir, oids: [], refs: [], error: '无法解析 git for-each-ref 输出' };
+    }
+    const oid = trimmed.slice(0, spaceIdx).toLowerCase();
+    const refname = trimmed.slice(spaceIdx + 1).trim();
+    if (!GIT_OID_RE.test(oid) || !refname) {
+      return { isGitRepo: true, ok: false, gitDir, oids: [], refs: [], error: `无效的 git 引用目标：${trimmed}` };
+    }
+    oidSet.add(oid);
+    refs.push(refname);
+  }
+
+  const headRes = runGitInGitDir(gitDir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (!headRes.error && headRes.status === 0) {
+    const headOid = String(headRes.stdout ?? '').trim().toLowerCase();
+    if (!GIT_OID_RE.test(headOid)) {
+      return { isGitRepo: true, ok: false, gitDir, oids: [], refs: [], error: `无效的 HEAD 提交：${headOid}` };
+    }
+    oidSet.add(headOid);
+    refs.push('HEAD');
+  } else {
+    const symHead = runGitInGitDir(gitDir, ['symbolic-ref', '--quiet', 'HEAD']);
+    if (symHead.error || symHead.status !== 0) {
+      return {
+        isGitRepo: true,
+        ok: false,
+        gitDir,
+        oids: [],
+        refs: [],
+        error: headRes.stderr?.trim() || symHead.stderr?.trim() || 'HEAD 无法解析',
+      };
+    }
+  }
+
+  return {
+    isGitRepo: true,
+    ok: true,
+    gitDir,
+    oids: [...oidSet].sort(),
+    refs: [...new Set(refs)].sort(),
+  };
+}
+
+function listReachableObjects(gitDir, positiveOids, negativeOids = []) {
+  if (!Array.isArray(positiveOids) || positiveOids.length === 0) {
+    return { ok: true, oids: new Set() };
+  }
+  const lines = [...positiveOids];
+  if (Array.isArray(negativeOids) && negativeOids.length > 0) {
+    lines.push('--not', ...negativeOids);
+  }
+  const res = runGitInGitDir(gitDir, ['rev-list', '--objects', '--stdin'], {
+    input: `${lines.join('\n')}\n`,
+  });
+  if (res.error || res.status !== 0) {
+    return {
+      ok: false,
+      oids: new Set(),
+      error: res.stderr?.trim() || res.error?.message || 'git rev-list --objects 失败',
+    };
+  }
+  const oids = new Set();
+  for (const line of String(res.stdout ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const token = trimmed.split(/\s+/)[0]?.toLowerCase() || '';
+    if (!GIT_OID_RE.test(token)) {
+      return { ok: false, oids: new Set(), error: `git rev-list 返回无效对象号：${token}` };
+    }
+    oids.add(token);
+  }
+  return { ok: true, oids };
+}
+
+function inspectLooseGitObject(filmDir, relPath, expectedOid, expectedFileSha256) {
+  const fullPath = join(filmDir, relPath);
+  const st = lstatSync(fullPath, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isFile()) {
+    return { ok: false, error: '松散对象文件不存在或不是普通文件' };
+  }
+  let raw;
+  try {
+    raw = readFileSync(fullPath);
+  } catch (error) {
+    return { ok: false, error: `读取松散对象文件失败：${error.message}` };
+  }
+  if (sha256Buffer(raw) !== expectedFileSha256) {
+    return { ok: false, error: '松散对象文件内容在快照后发生变化' };
+  }
+  let inflated;
+  try {
+    const res = inflateSync(raw, { info: true });
+    if (!res || !Buffer.isBuffer(res.buffer) || res.engine?.bytesWritten !== raw.length) {
+      return { ok: false, error: '松散对象压缩流尾部存在多余字节或未完整消耗' };
+    }
+    inflated = res.buffer;
+  } catch (error) {
+    return { ok: false, error: `松散对象解压失败：${error.message}` };
+  }
+  const actualOid = createHash('sha1').update(inflated).digest('hex');
+  if (actualOid !== expectedOid) {
+    return { ok: false, error: `松散对象 SHA-1 不符（期望 ${expectedOid}，实际 ${actualOid}）` };
+  }
+  const nulIdx = inflated.indexOf(0);
+  if (nulIdx <= 0) {
+    return { ok: false, error: '松散对象缺少有效头部' };
+  }
+  const header = inflated.subarray(0, nulIdx).toString('utf8');
+  const parts = header.split(' ');
+  if (parts.length !== 2) {
+    return { ok: false, error: `松散对象头部格式无效：${header}` };
+  }
+  const [type, sizeStr] = parts;
+  if (!VALID_GIT_OBJECT_TYPES.has(type) || !/^\d+$/.test(sizeStr)) {
+    return { ok: false, error: `松散对象类型或长度无效：${header}` };
+  }
+  const bodyLen = inflated.length - (nulIdx + 1);
+  if (Number(sizeStr) !== bodyLen) {
+    return { ok: false, error: `松散对象长度不符（声明 ${sizeStr}，实际 ${bodyLen}）` };
+  }
+  return { ok: true, type, oid: expectedOid };
+}
+
+function toFlatFilmDiffItem(item) {
+  if (item.kind === 'changed') {
+    return {
+      root: 'film',
+      kind: 'changed',
+      path: item.path,
+      before: item.before,
+      after: item.after,
+    };
+  }
+  return {
+    root: 'film',
+    kind: item.kind,
+    path: item.path,
+  };
+}
+
+function classifyFilmHostSavepointDiffs({
+  filmDir,
+  beforeInfo,
+  afterInfo,
+  filmDiff,
+  beforeGitBaseline,
+  runnerSessionIds,
+}) {
+  const bFiles = beforeInfo?.snapshot?.files || {};
+  const aFiles = afterInfo?.snapshot?.files || {};
+  const allFilmDiffs = [];
+  for (const p of filmDiff.added) {
+    allFilmDiffs.push({ kind: 'added', path: p, before: null, after: aFiles[p] ?? null });
+  }
+  for (const p of filmDiff.removed) {
+    allFilmDiffs.push({ kind: 'removed', path: p, before: bFiles[p] ?? null, after: null });
+  }
+  for (const item of filmDiff.changed) {
+    allFilmDiffs.push({ kind: 'changed', path: item.path, before: item.before, after: item.after });
+  }
+  if (allFilmDiffs.length === 0) {
+    return { hostSavepointDiffs: [], remainingFilmDiffs: [] };
+  }
+
+  const fallbackAll = () => ({
+    hostSavepointDiffs: [],
+    remainingFilmDiffs: allFilmDiffs.map(toFlatFilmDiffItem),
+  });
+
+  if (!beforeInfo?.exists || !afterInfo?.exists) return fallbackAll();
+  if (!runnerSessionIds || !Array.isArray(runnerSessionIds.ids) || runnerSessionIds.ids.length === 0) {
+    return fallbackAll();
+  }
+  if (!beforeGitBaseline?.isGitRepo || !beforeGitBaseline?.ok || !beforeGitBaseline.gitDir) {
+    return fallbackAll();
+  }
+  const afterGitBaseline = collectFilmGitBaselineRefs(filmDir);
+  if (!afterGitBaseline.isGitRepo || !afterGitBaseline.ok || !afterGitBaseline.gitDir) {
+    return fallbackAll();
+  }
+
+  const gitDir = afterGitBaseline.gitDir;
+  const excludedRootOids = [...new Set([...beforeGitBaseline.oids, ...afterGitBaseline.oids])].sort();
+  const baselineReachable = listReachableObjects(gitDir, excludedRootOids);
+  if (!baselineReachable.ok) {
+    return fallbackAll();
+  }
+
+  const classifiedByKey = new Map();
+  const acceptedRefsBySession = new Map();
+  const keyOf = (item) => `${item.kind}:${item.path}`;
+
+  // 第 1 类：.git/refs/cindy/savepoints/<会话号> 的新增或更新，且非本次运行会话
+  for (const item of allFilmDiffs) {
+    if (item.kind !== 'added' && item.kind !== 'changed') continue;
+    const match = SAVEPOINT_REF_PATH_RE.exec(item.path);
+    if (!match) continue;
+    const sessionId = match[1];
+    if (!SHA256_RE.test(String(item.after || ''))) continue;
+    if (item.kind === 'changed' && !SHA256_RE.test(String(item.before || ''))) continue;
+    if (runnerSessionIds.lowerSet.has(sessionId.toLowerCase())) continue;
+
+    const fullRefPath = join(filmDir, item.path);
+    const refSt = lstatSync(fullRefPath, { throwIfNoEntry: false });
+    if (!refSt || refSt.isSymbolicLink() || !refSt.isFile()) continue;
+    let rawRef;
+    try {
+      rawRef = readFileSync(fullRefPath);
+    } catch {
+      continue;
+    }
+    if (sha256Buffer(rawRef) !== item.after) continue;
+    const refContentMatch = /^([0-9a-f]{40})\r?\n?$/.exec(rawRef.toString('utf8'));
+    if (!refContentMatch) continue;
+    const targetOid = refContentMatch[1];
+
+    const refName = `refs/cindy/savepoints/${sessionId}`;
+    const refResolveRes = runGitInGitDir(gitDir, ['rev-parse', '--verify', '--quiet', `${refName}^{commit}`]);
+    if (refResolveRes.error || refResolveRes.status !== 0) continue;
+    if (String(refResolveRes.stdout ?? '').trim().toLowerCase() !== targetOid) continue;
+
+    const typeRes = runGitInGitDir(gitDir, ['cat-file', '-t', targetOid]);
+    if (typeRes.error || typeRes.status !== 0 || String(typeRes.stdout ?? '').trim() !== 'commit') continue;
+    const bodyRes = runGitInGitDir(gitDir, ['cat-file', '-p', targetOid]);
+    if (bodyRes.error || bodyRes.status !== 0) continue;
+
+    const spReachable = listReachableObjects(gitDir, [targetOid], excludedRootOids);
+    if (!spReachable.ok) continue;
+
+    acceptedRefsBySession.set(sessionId, {
+      sessionId,
+      refName,
+      targetOid,
+      reachableOids: spReachable.oids,
+    });
+    classifiedByKey.set(keyOf(item), {
+      root: 'film',
+      category: 'savepoint_ref',
+      kind: item.kind,
+      path: item.path,
+      before: item.before,
+      after: item.after,
+      session_id: sessionId,
+      reason: `Cindy 保存点引用（${item.kind === 'added' ? '新增' : '更新'}），会话 ${sessionId} 非本次运行会话，指向有效提交 ${targetOid}`,
+      basis: {
+        ref_name: refName,
+        target_oid: targetOid,
+        object_type: 'commit',
+        matches_current_session: false,
+      },
+    });
+  }
+
+  // 第 2 类：对应的 .git/logs/refs/cindy/savepoints/<会话号>
+  if (acceptedRefsBySession.size > 0) {
+    for (const item of allFilmDiffs) {
+      if (item.kind !== 'added' && item.kind !== 'changed') continue;
+      const match = SAVEPOINT_LOG_PATH_RE.exec(item.path);
+      if (!match) continue;
+      const sessionId = match[1];
+      const paired = acceptedRefsBySession.get(sessionId);
+      if (!paired) continue;
+      if (!SHA256_RE.test(String(item.after || ''))) continue;
+      if (item.kind === 'changed' && !SHA256_RE.test(String(item.before || ''))) continue;
+
+      classifiedByKey.set(keyOf(item), {
+        root: 'film',
+        category: 'savepoint_log',
+        kind: item.kind,
+        path: item.path,
+        before: item.before,
+        after: item.after,
+        session_id: sessionId,
+        reason: `Cindy 保存点引用日志（${item.kind === 'added' ? '新增' : '更新'}），对应已确认保存点会话 ${sessionId}`,
+        basis: {
+          ref_name: paired.refName,
+          paired_ref_path: `.git/refs/cindy/savepoints/${sessionId}`,
+          matches_current_session: false,
+        },
+      });
+    }
+  }
+
+  // 第 3 类：新增的松散对象，可读且能从已确认保存点引用到达、不能从运行前已有 HEAD/分支/标签到达
+  if (acceptedRefsBySession.size > 0) {
+    const acceptedList = [...acceptedRefsBySession.values()].sort((a, b) =>
+      a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0,
+    );
+    for (const item of allFilmDiffs) {
+      if (item.kind !== 'added') continue;
+      const match = LOOSE_OBJECT_PATH_RE.exec(item.path);
+      if (!match) continue;
+      if (!SHA256_RE.test(String(item.after || ''))) continue;
+      const oid = `${match[1]}${match[2]}`;
+
+      const looseCheck = inspectLooseGitObject(filmDir, item.path, oid, item.after);
+      if (!looseCheck.ok) continue;
+      const gitTypeRes = runGitInGitDir(gitDir, ['cat-file', '-t', oid]);
+      if (gitTypeRes.error || gitTypeRes.status !== 0 || String(gitTypeRes.stdout ?? '').trim() !== looseCheck.type) {
+        continue;
+      }
+      if (baselineReachable.oids.has(oid)) continue;
+
+      const reaching = acceptedList.filter((sp) => sp.reachableOids.has(oid));
+      if (reaching.length === 0) continue;
+
+      const refsText = reaching.map((sp) => sp.refName).join('、');
+      classifiedByKey.set(keyOf(item), {
+        root: 'film',
+        category: 'savepoint_object',
+        kind: 'added',
+        path: item.path,
+        before: null,
+        after: item.after,
+        session_id: reaching[0].sessionId,
+        session_ids: reaching.map((sp) => sp.sessionId),
+        reason: `新增松散 ${looseCheck.type} 对象 ${oid}，可从保存点引用 ${refsText} 到达，且不可从运行前已有 HEAD、分支或标签到达`,
+        basis: {
+          oid,
+          object_type: looseCheck.type,
+          reachable_from_savepoints: reaching.map((sp) => ({
+            session_id: sp.sessionId,
+            ref_name: sp.refName,
+            target_oid: sp.targetOid,
+          })),
+          reachable_from_baseline_refs: false,
+          baseline_ref_count: excludedRootOids.length,
+        },
+      });
+    }
+  }
+
+  const hostSavepointDiffs = [];
+  const remainingFilmDiffs = [];
+  for (const item of allFilmDiffs) {
+    const classified = classifiedByKey.get(keyOf(item));
+    if (classified) {
+      hostSavepointDiffs.push(classified);
+    } else {
+      remainingFilmDiffs.push(toFlatFilmDiffItem(item));
+    }
+  }
+  hostSavepointDiffs.sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0,
+  );
+  return { hostSavepointDiffs, remainingFilmDiffs };
 }
 
 function checkOutputPathSafe(outPath, protectedRoots, { realStateDir = null, allowedStateSubdir = null } = {}) {
@@ -838,6 +1291,7 @@ export function runReplica(
     planPath,
     plan,
     testKey = false,
+    sessionId,
     env = process.env,
     configPath,
     vsBin,
@@ -847,6 +1301,7 @@ export function runReplica(
     reportPath,
   } = {},
 ) {
+  const runnerSessionIds = resolveRunnerSessionIds(sessionId, env);
   const filmRootInfo = resolveRealRootDir(expandHome(filmDir, env), '片子目录', { required: true });
   const realFilmDir = filmRootInfo.realPath;
   const parsedPlan = parsePlan(plan, planPath, env);
@@ -923,6 +1378,7 @@ export function runReplica(
     library: snapshotOptionalDir(libRootInfo),
     state: snapshotOptionalDir(stateRootInfo),
   };
+  const beforeGitBaseline = collectFilmGitBaselineRefs(realFilmDir);
   const ordersBeforeLines = countOrderLines(realFilmDir);
 
   const copyRoot = createIsolatedCopyRoot(forbiddenRoots, env);
@@ -1126,13 +1582,30 @@ export function runReplica(
   };
   const ordersAfterLines = countOrderLines(realFilmDir);
 
+  const filmSnapshotDiff = formatDirSnapshotDiff(beforeSnapshots.film, afterSnapshots.film);
+  const { hostSavepointDiffs, remainingFilmDiffs } = classifyFilmHostSavepointDiffs({
+    filmDir: realFilmDir,
+    beforeInfo: beforeSnapshots.film,
+    afterInfo: afterSnapshots.film,
+    filmDiff: filmSnapshotDiff.diff,
+    beforeGitBaseline,
+    runnerSessionIds,
+  });
   const realSnapshots = {
-    film: formatDirSnapshotDiff(beforeSnapshots.film, afterSnapshots.film),
+    film: {
+      ...filmSnapshotDiff,
+      host_savepoint_diff_count: hostSavepointDiffs.length,
+      identical_excluding_host_savepoints:
+        beforeSnapshots.film.exists === afterSnapshots.film.exists && remainingFilmDiffs.length === 0,
+    },
     approvals: formatDirSnapshotDiff(beforeSnapshots.approvals, afterSnapshots.approvals),
     library: formatDirSnapshotDiff(beforeSnapshots.library, afterSnapshots.library),
     state: formatDirSnapshotDiff(beforeSnapshots.state, afterSnapshots.state),
   };
-  const realDirDiffs = collectFlatDiffs(realSnapshots);
+  const realDirDiffs = [
+    ...remainingFilmDiffs,
+    ...collectFlatDiffs(realSnapshots, { skipRoots: new Set(['film']) }),
+  ];
 
   const failureReasons = [];
   for (const s of stepResults) {
@@ -1162,6 +1635,14 @@ export function runReplica(
     failureReasons.push('一次性测试钥未能清理');
   }
   for (const [rootName, entry] of Object.entries(realSnapshots)) {
+    if (rootName === 'film') {
+      if (!entry.identical_excluding_host_savepoints) {
+        failureReasons.push(
+          `真实目录 film 跑前跑后存在 ${remainingFilmDiffs.length} 处非保存点差异（可能为同时段外部/导演并发写入或越界写入，已在 real_dir_diffs 逐条列出）`,
+        );
+      }
+      continue;
+    }
     if (!entry.identical) {
       const count = entry.diff.added.length + entry.diff.removed.length + entry.diff.changed.length;
       failureReasons.push(
@@ -1185,6 +1666,7 @@ export function runReplica(
     completed_at: completedAt,
     passed,
     failure_reasons: failureReasons,
+    runner_session_ids: runnerSessionIds.ids,
     film: {
       codename: film.codename,
       film_dir: realFilmDir,
@@ -1223,6 +1705,7 @@ export function runReplica(
       agent_secret_calls: totalAgentSecretCalls,
     },
     real_snapshots: realSnapshots,
+    host_savepoint_diffs: hostSavepointDiffs,
     real_dir_diffs: realDirDiffs,
     steps: stepResults,
   };
@@ -1251,6 +1734,234 @@ export function runReplica(
     archive_path: reportPath ? null : archivePath,
     report,
   };
+}
+
+function validateHostSavepointDiffs(report, filmSnapshot) {
+  const issues = [];
+  const hasField = Object.prototype.hasOwnProperty.call(report, 'host_savepoint_diffs');
+  const savepointDiffs = report.host_savepoint_diffs;
+  const runnerLower = new Set(
+    Array.isArray(report.runner_session_ids)
+      ? report.runner_session_ids
+          .filter((id) => typeof id === 'string' && id.trim())
+          .map((id) => id.trim().toLowerCase())
+      : [],
+  );
+
+  if (filmSnapshot?.identical === true) {
+    if (hasField && (!Array.isArray(savepointDiffs) || savepointDiffs.length > 0)) {
+      issues.push('报告显示真实目录 film 无差异，但 host_savepoint_diffs 非空或格式无效');
+    }
+    return issues;
+  }
+
+  if (filmSnapshot?.exists_before !== true || filmSnapshot?.exists_after !== true) {
+    issues.push('报告显示真实目录 film 在跑前跑后存在差异');
+    return issues;
+  }
+  if (filmSnapshot?.identical_excluding_host_savepoints !== true) {
+    issues.push('报告显示真实目录 film 在跑前跑后存在非保存点差异');
+    return issues;
+  }
+  if (!Array.isArray(savepointDiffs) || savepointDiffs.length === 0) {
+    issues.push('报告显示真实目录 film 存在差异，但缺少有效的 host_savepoint_diffs 记录');
+    return issues;
+  }
+  if (runnerLower.size === 0) {
+    issues.push('报告包含 host_savepoint_diffs 豁免项，但缺少有效的运行会话号（runner_session_ids），无法确认保存点非本会话写入');
+    return issues;
+  }
+  if (filmSnapshot.host_savepoint_diff_count !== savepointDiffs.length) {
+    issues.push('报告中 film.host_savepoint_diff_count 与 host_savepoint_diffs 条数不一致');
+  }
+
+  const rawDiff = filmSnapshot.diff;
+  if (
+    !rawDiff ||
+    typeof rawDiff !== 'object' ||
+    !Array.isArray(rawDiff.added) ||
+    !Array.isArray(rawDiff.removed) ||
+    !Array.isArray(rawDiff.changed)
+  ) {
+    issues.push('报告缺少完整的 film.diff 明细');
+    return issues;
+  }
+  if (rawDiff.removed.length > 0) {
+    issues.push(`真实目录 film 存在删除文件（${rawDiff.removed.length} 项），不允许归入 host_savepoint_diffs`);
+  }
+
+  const expectedRawMap = new Map();
+  for (const p of rawDiff.added) {
+    if (typeof p !== 'string' || !p) {
+      issues.push('报告 film.diff.added 包含无效路径');
+      continue;
+    }
+    expectedRawMap.set(`added:${p}`, { kind: 'added', path: p, before: null, after: null });
+  }
+  for (const ch of rawDiff.changed) {
+    if (!ch || typeof ch !== 'object' || typeof ch.path !== 'string' || !ch.path) {
+      issues.push('报告 film.diff.changed 包含无效项');
+      continue;
+    }
+    expectedRawMap.set(`changed:${ch.path}`, {
+      kind: 'changed',
+      path: ch.path,
+      before: ch.before,
+      after: ch.after,
+    });
+  }
+
+  const seenKeys = new Set();
+  const refTargetBySession = new Map();
+  const deferredLogs = [];
+  const deferredObjects = [];
+
+  for (let i = 0; i < savepointDiffs.length; i += 1) {
+    const entry = savepointDiffs[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      issues.push(`host_savepoint_diffs 第 ${i + 1} 项格式无效`);
+      continue;
+    }
+    if (entry.root !== 'film') {
+      issues.push(`host_savepoint_diffs 第 ${i + 1} 项 root 必须为 film`);
+    }
+    if (typeof entry.path !== 'string' || !entry.path) {
+      issues.push(`host_savepoint_diffs 第 ${i + 1} 项缺少 path`);
+      continue;
+    }
+    if (entry.kind !== 'added' && entry.kind !== 'changed') {
+      issues.push(`host_savepoint_diffs 项 ${entry.path} 的 kind 无效（仅允许 added/changed）`);
+      continue;
+    }
+    const key = `${entry.kind}:${entry.path}`;
+    if (seenKeys.has(key)) {
+      issues.push(`host_savepoint_diffs 包含重复条目：${key}`);
+      continue;
+    }
+    seenKeys.add(key);
+
+    const rawEntry = expectedRawMap.get(key);
+    if (!rawEntry) {
+      issues.push(`host_savepoint_diffs 项 ${key} 在 film.diff 中不存在`);
+    } else if (entry.kind === 'changed') {
+      if (entry.before !== rawEntry.before || entry.after !== rawEntry.after) {
+        issues.push(`host_savepoint_diffs 项 ${entry.path} 的前后摘要与 film.diff 不一致`);
+      }
+    }
+
+    if (entry.kind === 'added') {
+      if (entry.before !== null) {
+        issues.push(`host_savepoint_diffs 新增项 ${entry.path} 的 before 必须为 null`);
+      }
+    } else if (!SHA256_RE.test(String(entry.before || ''))) {
+      issues.push(`host_savepoint_diffs 更新项 ${entry.path} 缺少有效的 before SHA-256 摘要`);
+    }
+    if (!SHA256_RE.test(String(entry.after || ''))) {
+      issues.push(`host_savepoint_diffs 项 ${entry.path} 缺少有效的 after SHA-256 摘要`);
+    }
+    if (typeof entry.session_id !== 'string' || !SAVEPOINT_SESSION_ID_RE.test(entry.session_id)) {
+      issues.push(`host_savepoint_diffs 项 ${entry.path} 缺少有效的 session_id`);
+    } else if (runnerLower.has(entry.session_id.toLowerCase())) {
+      issues.push(`host_savepoint_diffs 项 ${entry.path} 属于运行所在会话 ${entry.session_id}，不得豁免`);
+    }
+    if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
+      issues.push(`host_savepoint_diffs 项 ${entry.path} 缺少判定依据 reason`);
+    }
+    if (!entry.basis || typeof entry.basis !== 'object' || Array.isArray(entry.basis)) {
+      issues.push(`host_savepoint_diffs 项 ${entry.path} 缺少结构化判定依据 basis`);
+      continue;
+    }
+
+    if (entry.category === 'savepoint_ref') {
+      const m = SAVEPOINT_REF_PATH_RE.exec(entry.path);
+      if (!m || m[1] !== entry.session_id) {
+        issues.push(`host_savepoint_diffs 引用项路径与 session_id 不匹配：${entry.path}`);
+        continue;
+      }
+      const targetOid = String(entry.basis.target_oid || '').toLowerCase();
+      if (
+        entry.basis.ref_name !== `refs/cindy/savepoints/${entry.session_id}` ||
+        !GIT_OID_RE.test(targetOid) ||
+        entry.basis.object_type !== 'commit' ||
+        entry.basis.matches_current_session !== false
+      ) {
+        issues.push(`host_savepoint_diffs 引用项 ${entry.path} 判定依据不完整或无效`);
+        continue;
+      }
+      refTargetBySession.set(entry.session_id, targetOid);
+    } else if (entry.category === 'savepoint_log') {
+      const m = SAVEPOINT_LOG_PATH_RE.exec(entry.path);
+      if (!m || m[1] !== entry.session_id) {
+        issues.push(`host_savepoint_diffs 日志项路径与 session_id 不匹配：${entry.path}`);
+        continue;
+      }
+      if (
+        entry.basis.ref_name !== `refs/cindy/savepoints/${entry.session_id}` ||
+        entry.basis.paired_ref_path !== `.git/refs/cindy/savepoints/${entry.session_id}` ||
+        entry.basis.matches_current_session !== false
+      ) {
+        issues.push(`host_savepoint_diffs 日志项 ${entry.path} 判定依据不完整或无效`);
+        continue;
+      }
+      deferredLogs.push(entry);
+    } else if (entry.category === 'savepoint_object') {
+      const m = LOOSE_OBJECT_PATH_RE.exec(entry.path);
+      if (entry.kind !== 'added' || !m) {
+        issues.push(`host_savepoint_diffs 对象项 ${entry.path} 必须为新增松散对象`);
+        continue;
+      }
+      const expectedOid = `${m[1]}${m[2]}`;
+      if (
+        entry.basis.oid !== expectedOid ||
+        !VALID_GIT_OBJECT_TYPES.has(entry.basis.object_type) ||
+        entry.basis.reachable_from_baseline_refs !== false ||
+        !Array.isArray(entry.basis.reachable_from_savepoints) ||
+        entry.basis.reachable_from_savepoints.length === 0
+      ) {
+        issues.push(`host_savepoint_diffs 对象项 ${entry.path} 缺少有效可达性判定依据`);
+        continue;
+      }
+      deferredObjects.push(entry);
+    } else {
+      issues.push(`host_savepoint_diffs 项 ${entry.path} 的 category 无效：${String(entry.category)}`);
+    }
+  }
+
+  for (const logEntry of deferredLogs) {
+    if (!refTargetBySession.has(logEntry.session_id)) {
+      issues.push(`host_savepoint_diffs 日志项 ${logEntry.path} 缺少对应的已确认保存点引用`);
+    }
+  }
+
+  for (const objEntry of deferredObjects) {
+    const sources = objEntry.basis.reachable_from_savepoints;
+    let matchedPrimary = false;
+    for (const src of sources) {
+      if (
+        !src ||
+        typeof src !== 'object' ||
+        typeof src.session_id !== 'string' ||
+        refTargetBySession.get(src.session_id) !== String(src.target_oid || '').toLowerCase() ||
+        src.ref_name !== `refs/cindy/savepoints/${src.session_id}` ||
+        runnerLower.has(src.session_id.toLowerCase())
+      ) {
+        issues.push(`host_savepoint_diffs 对象项 ${objEntry.path} 引用的保存点来源无效`);
+        break;
+      }
+      if (src.session_id === objEntry.session_id) matchedPrimary = true;
+    }
+    if (!matchedPrimary) {
+      issues.push(`host_savepoint_diffs 对象项 ${objEntry.path} 的 session_id 未出现在可达保存点列表中`);
+    }
+  }
+
+  for (const key of expectedRawMap.keys()) {
+    if (!seenKeys.has(key)) {
+      issues.push(`真实目录 film 差异 ${key} 未归入 host_savepoint_diffs`);
+    }
+  }
+
+  return issues;
 }
 
 function validateReplicaReportStructure(report) {
@@ -1314,7 +2025,8 @@ function validateReplicaReportStructure(report) {
   if (!snapshots || typeof snapshots !== 'object') {
     issues.push('报告缺少真实目录前后快照比对记录');
   } else {
-    for (const rootName of ['film', 'approvals', 'library', 'state']) {
+    issues.push(...validateHostSavepointDiffs(report, snapshots.film));
+    for (const rootName of ['approvals', 'library', 'state']) {
       if (snapshots[rootName]?.identical !== true) {
         issues.push(`报告显示真实目录 ${rootName} 在跑前跑后存在差异`);
       }
@@ -1483,6 +2195,7 @@ export function verifyReplica({
     reasons,
     report_path: targetReportPath,
     report_sha256: reportSha,
+    host_savepoint_diff_count: Array.isArray(report.host_savepoint_diffs) ? report.host_savepoint_diffs.length : 0,
     film: report.film || null,
     scripts: {
       commit: scriptsInfo.commit,
@@ -1492,7 +2205,7 @@ export function verifyReplica({
 }
 
 export const replicaUsage = [
-  'vs.mjs replica run --film <片子目录> --plan <步骤文件> [--test-key] [--report <报告路径>] [--repo-root <仓库目录>] [--json]',
+  'vs.mjs replica run --film <片子目录> --plan <步骤文件> [--test-key] [--session-id <会话号>] [--report <报告路径>] [--repo-root <仓库目录>] [--json]',
   'vs.mjs replica verify [--film <片子目录>] [--report <报告路径>] [--sha256 <期望指纹>] [--repo-root <仓库目录>] [--json]',
 ].join('\n');
 
@@ -1524,6 +2237,10 @@ export function runReplicaCli(argv, { json = false, env = process.env } = {}) {
     typeof flags.report === 'string' && flags.report.trim()
       ? flags.report.trim()
       : undefined;
+  const sessionId =
+    typeof flags['session-id'] === 'string' && flags['session-id'].trim()
+      ? flags['session-id'].trim()
+      : undefined;
 
   if (sub === 'run') {
     if (!flags.film || typeof flags.film !== 'string' || !flags.film.trim()) {
@@ -1535,6 +2252,7 @@ export function runReplicaCli(argv, { json = false, env = process.env } = {}) {
     const res = runReplica(flags.film, {
       planPath: flags.plan,
       testKey: Boolean(flags['test-key']),
+      sessionId,
       reportPath,
       repoRoot,
       env,
@@ -1543,7 +2261,7 @@ export function runReplicaCli(argv, { json = false, env = process.env } = {}) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else if (res.ok) {
       process.stdout.write(
-        `REPLICA_OK codename=${res.report.film.codename} steps=${res.report.steps.length} net=${res.report.isolation.network_calls} gh=${res.report.isolation.gh_calls} report=${res.report_path} sha256=${res.report_sha256}\n`,
+        `REPLICA_OK codename=${res.report.film.codename} steps=${res.report.steps.length} net=${res.report.isolation.network_calls} gh=${res.report.isolation.gh_calls} savepoints=${res.report.host_savepoint_diffs.length} report=${res.report_path} sha256=${res.report_sha256}\n`,
       );
     } else {
       process.stderr.write(
