@@ -23,8 +23,20 @@ function run(command, args, cwd) {
   });
 }
 
+class ScanError extends Error {}
+
 function api(path, ...args) {
-  return JSON.parse(run('gh', ['api', '--hostname', 'github.com', path, ...args]));
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return JSON.parse(run('gh', ['api', '--hostname', 'github.com', path, ...args]));
+    } catch (error) {
+      const status = /\(HTTP ([45]\d\d)\)\s*$/.exec(error.stderr)?.[1];
+      const timeout = error.code === 'ETIMEDOUT' || /timed out|timeout|deadline exceeded/i.test(error.stderr);
+      const reason = status ? 'apiError:' + status : timeout ? 'timeout' : 'incomplete';
+      if (!args.length && !attempt && (reason === 'timeout' || status?.startsWith('5'))) continue;
+      throw new ScanError(reason);
+    }
+  }
 }
 
 function list(path) {
@@ -37,12 +49,16 @@ function list(path) {
   }
 }
 
-function classify(repo, branch, pulls, inherited) {
-  const { name, commit, protected: guarded } = branch;
+function exclusion(repo, branch, inherited) {
+  const { name, protected: guarded } = branch;
   if (name === repo.default_branch) return 'default';
   if (guarded !== false) return 'protected';
   if (/^(main$|master$|release\/|integration\/)/.test(name)) return 'reserved';
   if (inherited.has(name)) return 'upstream';
+}
+
+function classify(repo, branch, pulls) {
+  const { name, commit } = branch;
   if (!sha.test(commit?.sha)) return 'unknown';
   if (pulls.some(p => p.state === 'open' && p.base?.ref === name &&
       p.base.repo?.full_name === repo.full_name)) return 'open';
@@ -121,9 +137,24 @@ function scan(row, apply, daily) {
   if (!branches.length) return;
   const inherited = new Set(bases.slice(1).flatMap(base =>
     list('repos/' + base + '/branches').map(b => b.name)));
-  const pulls = bases.flatMap(base => list('repos/' + base + '/pulls?state=all'));
-  for (const branch of branches) {
-    let status = classify(repo, branch, pulls, inherited);
+  const excluded = branches.map(branch => exclusion(repo, branch, inherited));
+  const candidates = branches.filter((_, i) => !excluded[i]);
+  // 本仓还要查以候选分支为目标的在途 PR。所有上游查询完成前不执行删除。
+  const local = candidates.length ? list('repos/' + full + '/pulls?state=all') : [];
+  const upstream = new Map();
+  for (const branch of candidates) {
+    const head = encodeURIComponent(full.split('/')[0] + ':' + branch.name);
+    try {
+      upstream.set(branch.name, bases.slice(1).flatMap(base =>
+        list('repos/' + base + '/pulls?state=all&head=' + head)));
+    } catch (error) {
+      if (!(error instanceof ScanError && error.message === 'apiError:404')) throw error;
+      row.reason = 'upstreamPullsNotFound';
+      return row.status = 'upstreamUnreadable';
+    }
+  }
+  for (const [i, branch] of branches.entries()) {
+    let status = excluded[i] ?? classify(repo, branch, local.concat(upstream.get(branch.name)));
     if (apply && status === 'eligible') {
       try { status = remove(repo, branch, bases); }
       catch { status = 'deleteFailed'; }
@@ -148,10 +179,13 @@ export function sweep({ apply = false, daily = false } = {}) {
       const row = { repo: full, status: 'ok', counts: {}, branches: [] };
       report.repositories.push(row);
       try { scan(row, apply, daily); }
-      catch { row.status = 'scanFailed'; }
-      if (row.status === 'scanFailed' || row.counts.deleteFailed || row.setting === 'disabled'
+      catch (error) {
+        row.status = 'scanFailed';
+        row.reason = error instanceof ScanError ? error.message : 'incomplete';
+      }
+      if (row.reason || row.counts.deleteFailed || row.setting === 'disabled'
           || (org === owner && row.status === 'noWrite')) {
-        report.anomalies.push({ repo: full, status: row.status, setting: row.setting, failed: row.counts.deleteFailed });
+        report.anomalies.push({ repo: full, status: row.status, reason: row.reason, setting: row.setting, failed: row.counts.deleteFailed });
       }
     }
   }
