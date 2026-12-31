@@ -742,3 +742,32 @@ for (const action of ['local-gate', 'no-ci']) {
     assert.equal(result.entry, 1);
   });
 }
+
+test('视频总单可写 20 和 40，普通总单仍限 12', () => {
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  const root = fixture[`api repos/${REPO}/issues/10`];
+  const save = max_parallel => write({gh, rootRef: ROOT, raw: {...CHARTER, max_parallel}});
+  save(12);
+  assert.throws(() => save(20), /max_parallel/);
+  root.body = '> 总 issue · 执行类型 视频';
+  for (const limit of [20, 40]) {
+    save(limit);
+    assert.equal(read({gh, rootRef: ROOT}).charter.max_parallel, limit);
+    assert.equal(selectCharter(fixture[commentsKey(10)], LOGIN).max_parallel, limit);
+  }
+  assert.throws(() => save(41), /max_parallel/);
+  root.body = '> 总 issue · 普通任务';
+  assert.equal(read({gh, rootRef: ROOT}).charter.max_parallel, 12);
+});
+
+test('普通总单不采信后来的视频高并行章程交合并', () => {
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  const root = fixture[`api repos/${REPO}/issues/10`];
+  write({gh, rootRef: ROOT, raw: {...CHARTER, merge: {...CHARTER.merge, auto_request: false}}});
+  root.body = '> 总 issue · 执行类型 视频';
+  write({gh, rootRef: ROOT, raw: {...CHARTER, max_parallel: 20}});
+  root.body = '> 总 issue';
+  assert.throws(() => mergeRequest({gh, rootRef: ROOT, prRef: `${REPO}#7`, lead: 'lead-1'}), /没有授权自动交合并请求/);
+});
