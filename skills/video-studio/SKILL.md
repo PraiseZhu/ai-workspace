@@ -117,7 +117,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 - 新片由 `video-lead`（仅 GPT-6.3 Astra xhigh，禁用 Opus 5.6 与 Claude，不可用就等）主控，`video-make`（Neon medium）制作，`video-qc-b`（Muse xhigh）验片。制作或验片不可用就等。逐次核实真实回执与 allowed_readbacks，型号和运行框架都要独立。
 - 没有新流程定稿的旧片沿用非冲突原阵容（主控仅限 GPT-6.3 Astra 或与制作不同框架的 Neon，同样禁用 Opus 5.6 主控与验片）和双人验片；可在片子目录放经最新改范围批准签名覆盖的 `qc/policy.json`（声明必须两路镜头、同型号主控裁定镜头与手部更正镜头，详见 [docs/qc-vision.md](docs/qc-vision.md)），并支持 `vs.mjs dispatch record --role qc-b` 登记 `video-qc-b` 派工回执。
 - Opus 5.6 严禁担任新旧片导演、备用主控、调度、验片员或终验，且不得接触工作台代码或改写任何已有 Skill（详见 `rules/restricted-executor.md`）。
-- 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，兼做在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。第二位只用 Muse，不可用时暂停。
+- 旧账本中的 `video-director` 对应主控，`video-story`、`video-art`、`video-tweak` 并入制作。旧名称中只有 `video-qc-b` 仍可派工，兼做在制旧片脸部特写的定稿版和样片复核。`video-qc-b` 与 `video-qc` 均过才算过。默认第二位只用 Muse。旧片（含迁入双路片）可用 `dispatch qc --qwen` 或 `dispatch qc-b --qwen` 显式改派单席到 `video-qc-q`。先用 Qwen4 35B 独立通过 hands 两集，再按原席位登记。新片不变。
 
 ### 受限创作制作与独立交付流程
 

@@ -83,12 +83,16 @@ export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
         : role === 'qc' && modern && opts?.legacyDualQc && opts?.qcRoute === 'video-qc'
           ? routeCandidates('video-qc').filter((c) => c.harness !== actual.make.harness)
           : [crew[role]].flat();
+    if (role === 'qc' && (!modern || opts.legacyDualQc) && route.model === 'qwen4-35b-a3b') {
+      allowed.push(...routeCandidates('video-qc-q'));
+    }
     if (!allowed.some(c => c.model === route.model && c.harness === route.harness))
       throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
     actual[role] = { ...route, session_id: doc.session_id };
     if (expected[role] && (expected[role].model !== route.model || expected[role].harness !== route.harness))
       throw new VsError(2, 'ROUTE_CHANGED', '会话已换模型或执行端，请重新验片');
   }
+  if (actual.qc?.harness === 'pi' && actual.qc.model === 'qwen4-35b-a3b' && actual.lead) assertIndependent(actual.qc, actual.lead);
   return actual;
 }
 
@@ -282,7 +286,7 @@ export function shanghaiMmdd(date = new Date()) {
 }
 
 // 按片子目录出模板：代号与片名取 film.json，项目目录取片子目录，日期按 Asia/Shanghai。
-export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, shot, plan, unavailable = [] } = {}) {
+export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, shot, plan, qwen = false, unavailable = [] } = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
   if (Object.hasOwn(film, 'remote'))
@@ -291,15 +295,17 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   const approvalOpts = { env, configPath, ...(pubPath ? { pubPath } : {}) };
   const modern = hasProduction(dir, approvalOpts);
   const legacyDualQc = modern && hasLegacyDualQc(dir, approvalOpts);
+  const alternate = qwen && (!modern || legacyDualQc) && ['qc', 'qc-b'].includes(role);
+  if (qwen && !alternate) throw new VsError(2, 'INVALID_VIDEO_ROUTE', 'Qwen4 仅供旧片 qc 或 qc-b 改派');
   const isDualQcRole = legacyDualQc && (role === 'qc' || role === 'qc-b');
-  assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: isDualQcRole });
+  assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: isDualQcRole || alternate });
   const checkOpts = isDualQcRole
     ? { legacyDualQc: true, qcRoute: role === 'qc-b' ? 'video-qc-b' : 'video-qc' }
     : {};
   const actual = role === 'qc' || role === 'qc-b' || digests ? checkCrew(digests, {}, modern, checkOpts) : null;
   // 开拍前没有制作回执时，不用假设的制作席位排除主控。
   const preLead = !modern && role === 'lead' && preVersions(dir).length > 0;
-  const crew = preLead ? null : chooseCrew(
+  const crew = preLead || alternate ? null : chooseCrew(
     unavailable,
     modern,
     !modern && actual?.make?.model ? { makeModel: actual.make.model } : {},
@@ -326,6 +332,14 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
     return cands.map((c) => `${c.harness}/${c.model}`);
   };
   if (plan !== undefined && role !== 'make') throw new VsError(2, 'INVALID_PLAN_ROLE', '计划仅供 make');
+  if (alternate) {
+    const allowed = routeAllowed('video-qc-q');
+    const tpl = buildDispatchTemplate(role, baseParams, { shot, env, configPath, allowLegacyQcB: true });
+    return {
+      ...tpl, model_group: 'video-qc-q', route: tpl.model_group, allowed_readbacks: allowed,
+      create_worker: { ...tpl.create_worker, model_group: 'video-qc-q' },
+    };
+  }
   if (isDualQcRole && role === 'qc-b') {
     return {
       allowed_readbacks: routeAllowed('video-qc-b'),
@@ -798,7 +812,8 @@ export function recordDispatchReceipt(
       { role },
     );
   }
-  if (!modelGroup.startsWith('video-') || modelGroup !== spec.model_group) {
+  const alternate = modelGroup === 'video-qc-q' && (!modern || legacyDualQc) && ['qc', 'qc-b'].includes(role);
+  if (!alternate && modelGroup !== spec.model_group) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'ROUTE_MISMATCH',
@@ -814,6 +829,7 @@ export function recordDispatchReceipt(
     type: 'worker',
     role,
     model_group: modelGroup,
+    ...(alternate ? { route: spec.model_group } : {}),
     ...(modelGroupSource === 'local_bindings' ? { model_group_source: modelGroupSource } : {}),
     managed_by: fields.managed_by,
     ...fields.ids,

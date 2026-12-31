@@ -195,6 +195,21 @@ function readbackName(model) {
   return String(model ?? '').trim().toLowerCase().split('/').at(-1);
 }
 
+const QWEN = 'qwen4-35b-a3b';
+
+function qualifiedQwen(grade, suite) {
+  if (!suite?.pair_version || grade?.status !== 'trusted' || grade.stale_after_retire ||
+      readbackName(grade.model_readback) !== QWEN) return false;
+  const active = activeItems(suite);
+  return grade.bank === bankHash(active) && splits.every(split => {
+    const result = grade.splits?.[split];
+    const items = active.filter(i => i.split === split);
+    return result?.status === 'trusted' && result.valid && result.recall === 1 && result.false_positive <= 1 &&
+      readbackName(result.model_readback) === QWEN && items.length > 0 &&
+      items.every(i => result.covered_items?.includes(i.id));
+  });
+}
+
 export function resolveTrustForCheck(trust, check, { route, modelReadback, modern = false, manifestSuite } = {}) {
   const suite = trust?.suites?.[check];
   if (!suite) return { status: 'untrusted', reason: `检查项 ${check} 还没考过` };
@@ -208,6 +223,11 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback, moder
     return { status: 'untrusted', reason: `检查项 ${check} 考试状态是 ${suite.status}${suite.retest_reason ? `（${suite.retest_reason}）` : ''}` };
   }
   if (suite.kind !== 'vision') return { status: 'trusted', reason: null };
+  if (readbackName(modelReadback) === QWEN && (modern || check === 'hands' || suite.by_model?.[QWEN])) {
+    if (!modern && routes.includes(route) && qualifiedQwen(suite.by_model?.[QWEN], manifestSuite))
+      return { status: 'trusted', reason: null };
+    return { status: 'untrusted', reason: 'Qwen4 未通过当前两集考卷 ' + check };
+  }
   const slot = route === 'video-qc' && readbackName(modelReadback) === 'muse-ember-1.1' ? 'video-qc-b' : route;
   const byRoute = suite.by_route?.[slot];
   if (!byRoute || byRoute.status !== 'trusted' || byRoute.stale_after_retire) {
@@ -810,7 +830,10 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     throw new VsError(3, 'STALE_EXAM', '考题已隔离或发生变化，须重新出卷');
   if (key.split) verifyItemFiles(libDir, suite, { items: current });
   // 新片只用 Muse，旧片经 video-qc 读回的 Muse 仍记在同一栏。
-  if (key.role === 'qc' && (route === 'video-qc-b'
+  const qwen = readbackName(verifierModel) === QWEN;
+  if (qwen && (key.role !== 'qc' || !key.split || !s.pair_version))
+    throw new VsError(2, 'INVALID_VIDEO_ROUTE', 'Qwen4 须用 qc 分集考卷');
+  if (!qwen && key.role === 'qc' && (route === 'video-qc-b'
     ? readbackName(verifierModel) !== 'muse-ember-1.1'
     : !['gemini-helium', 'muse-ember-1.1'].includes(readbackName(verifierModel))))
     throw new VsError(2, 'INVALID_VIDEO_ROUTE', '需要验片岗位的实际模型');
@@ -858,18 +881,28 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   };
   const trust = readTrust(libDir);
   const prev = trust.suites[suite] || { kind: cfg.kind, by_route: {} };
-  const entry = { ...prev, kind: cfg.kind, by_route: { ...(prev.by_route || {}), [route]: routeEntry } };
+  // 备选模型的两集成绩跨席位共用，不参与原双路汇总。
+  const field = qwen ? 'by_model' : 'by_route';
+  const slot = qwen ? QWEN : route;
+  const entry = { ...prev, kind: cfg.kind, [field]: { ...prev[field], [slot]: routeEntry } };
   if (key.split) {
-    const old = prev.by_route?.[route];
+    const old = prev[field]?.[slot];
     const results = { ...(old?.bank === key.bank && readbackName(old.model_readback) === readbackName(verifierModel) ? old.splits : {}), [key.split]: routeEntry };
     const grades = Object.values(results);
-    entry.by_route[route] = {
+    entry[field][slot] = {
       ...routeEntry, splits: results, bank: key.bank,
       status: splits.every(p => results[p]?.status === 'trusted') ? 'trusted' : 'untrusted',
       covered_items: grades.flatMap(g => g.covered_items),
       recall: Math.min(...grades.map(g => g.recall ?? 0)),
       false_positive: Math.max(...grades.map(g => g.false_positive)),
     };
+  }
+  if (qwen) {
+    trust.suites[suite] = entry;
+    writeTrust(libDir, trust);
+    const qualified = qualifiedQwen(entry[field][slot], s);
+    return { suite, route, ...routeEntry, rows, suite_status: qualified ? 'trusted' : 'untrusted',
+      suite_reason: qualified ? null : 'Qwen4 须通过同一题库的两集考卷' };
   }
   const retired = summarizeRetiredItems(s);
   if (retired.length) entry.retired_items = retired;
@@ -924,6 +957,7 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
     ...(retiredItems.length ? { retired_items: retiredItems } : {}),
     ...(entry.threshold !== undefined ? { threshold: entry.threshold } : {}),
     ...(models ? { models, by_route: entry.by_route } : {}),
+    ...(entry.by_model ? { by_model: entry.by_model } : {}),
   };
 }
 
