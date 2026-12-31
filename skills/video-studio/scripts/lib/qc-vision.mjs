@@ -2371,7 +2371,7 @@ export function synthesizeReport({
   }
 
   const validByRoute = new Map();
-  for (const r of records) if (r.valid) validByRoute.set(r.route, r);
+  for (const r of voided?.kept ?? records) if (r.valid) validByRoute.set(r.route, r);
   const allowSameModel = !modern && Boolean(policy?.same_model_arbiter_shots.includes(shotId));
   const needsDual = required.length > 1 && required.includes('video-qc-b');
 
@@ -2407,7 +2407,6 @@ export function synthesizeReport({
     }
   }
 
-  if (voided && !dualSameRouteQcB) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '保留卷必须为同型号双验');
   const activeRecords = dualSameRouteQcB
     ? [recA, recB]
     : [...validByRoute.values()];
@@ -2419,6 +2418,7 @@ export function synthesizeReport({
     isReadbackKnown(selected.model_readback) &&
     normalizeModel(selected.model_readback) === normalizeModel(secondRec.model_readback);
   const sameModelPolicyActive = allowSameModel && sameVerifier;
+  if (voided && !sameModelPolicyActive) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '保留卷必须为同型号双验');
 
   if (modern) {
     if (selected) {
