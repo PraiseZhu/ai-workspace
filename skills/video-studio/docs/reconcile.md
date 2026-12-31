@@ -169,10 +169,10 @@ BUILD 开主控或接手旧片时，先跨设备查全会话和派工，核实�
 
 #### 段内自派自收规则
 
-1. **固定派单正文**：制作会话跑完 `vs.mjs qc-program` 和 `vs.mjs qc pack` 后，调用 `vs.mjs dispatch qc|qc-b --film <目录> --shot <镜头号> --attempt <N> --digests <回执>` 获取固定派单正文（含验片包路径、答卷输出路径与 `prompt_sha256`），照原文发给新建的验片 Worker。制作会话不得读取验片包内容、不得自己答卷、不得改派单正文一个字。
-2. **登记派单方与独立性**：派单后立即执行 `vs.mjs dispatch record --film <目录> --role qc|qc-b --receipt <回执> --dispatcher <制作会话> --shot <镜头号> --attempt <N> --prompt-sha256 <指纹> --digests <回执>`，把派单方会话、验片员会话与派单正文 SHA-256 写入 `workers.jsonl`，并核验验片员的模型和运行框架都与本镜制作会话不同。
-3. **收卷核对与首卷唯一**：验片员写出答卷后，由该段制作会话调用 `vs.mjs qc record --self-qc --film <目录> --shot <镜头号> --attempt <N> --vision <答卷> --verifier-model <读回模型> --route video-qc|video-qc-b --digests <回执>` 收卷合成报告。收卷核对：验片员已按本包登记、派单正文 SHA-256 等于模板输出、验片员与本镜制作会话不同模型且不同运行框架，并沿用现有越界、编号与对照图检查；任一不符本卷无效且已有报告不变。同一包同一路只认第一份有效答卷，重验须新出包（新尝试号），旧卷保留；作废只能由主控按现有作废裁定做。
-4. **结果分流**：结论为 `pass` 或 `fail` 时，全程无需主控登记，制作会话直接继续（`pass` 进下一步，`fail` 走 `vs.mjs repair plan`）；仅在 `needs_human`、收到作废请求（`--void-request`）、或双路验片结论相反（一路 pass、一路 fail）三种情形下，收卷结果写明交主控（`hand_to_lead: true`，不产出 `pass` 或 `fail`），停在本镜交主控处理。
+1. **固定派单正文**：制作会话跑完 `vs.mjs qc-program` 和 `vs.mjs qc pack` 后，调用 `vs.mjs dispatch qc|qc-b --film <目录> --shot <镜头号> --attempt <N> --digests <回执>` 获取固定派单正文（含验片包路径、按路由隔离的答卷输出路径 `out/vision-video-qc.json` / `out/vision-video-qc-b.json` 与 `prompt_sha256`），照原文发给新建的验片 Worker。制作会话不得读取验片包内容、不得自己答卷、不得改派单正文一个字。
+2. **登记派单方与独立性**：派单后立即执行 `vs.mjs dispatch record --film <目录> --role qc|qc-b --receipt <回执> --dispatcher <制作会话> --shot <镜头号> --attempt <N> --prompt-file <实际派单正文文件> --digests <回执>`，从实际派单正文或回执 `initial_task` 核算 SHA-256（禁止仅传裸指纹）并把派单方会话、验片员会话与正文指纹写入 `workers.jsonl`，核验验片员的模型和运行框架都与本镜制作会话不同。
+3. **收卷核对与首卷唯一**：验片员写出答卷后，由该段制作会话调用 `vs.mjs qc record --self-qc --film <目录> --shot <镜头号> --attempt <N> --vision <答卷> --verifier-model <读回模型> --route video-qc|video-qc-b --digests <回执>` 收卷合成报告。收卷核对：验片员已按本包登记、派单正文 SHA-256 等于模板输出且来源于实际正文、验片员与本镜制作会话不同模型且不同运行框架，并沿用现有越界、编号、对照图与连续两份无效升级检查；任一不符本卷无效且已有报告不变。同一包同一路只认第一份有效答卷，重验须新出包（新尝试号），旧卷保留；作废只能由主控按现有作废裁定做（主控裁定专用第三份复看卷不参与普通替换）。
+4. **结果分流**：结论为 `pass` 或 `fail` 时，全程无需主控登记，制作会话直接继续（`pass` 进下一步，`fail` 走 `vs.mjs repair plan`）；仅在 `needs_human`（含连续两份无效升级）、收到作废请求（`--void-request`，落盘持久化直至主控完成作废裁定）、或双路验片结论相反（一路 pass、一路 fail）三种情形下，收卷结果写明交主控（`hand_to_lead: true`，不产出 `pass` 或 `fail`），停在本镜交主控处理。
 
 #### 主控单镜画面收口办法与退回主控
 

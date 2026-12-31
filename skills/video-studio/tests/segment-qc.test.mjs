@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   FORBIDDEN_DISPATCH_FIELDS,
   WORKERS_FILE,
@@ -10,6 +11,7 @@ import {
 } from '../scripts/lib/dispatch.mjs';
 import { SKILL_ROOT, runVs } from './fixtures/helpers.mjs';
 import { keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
+import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
 
 const MAKE_LEGACY = { ok: true, session_id: 'sess-make-seg1', current_route: { harness: 'codex', model: 'gpt-6.3-astra' } };
 const QC_A = { ok: true, session_id: 'sess-qc-a-1', current_route: { harness: 'acp', model: 'gemini-helium' } };
@@ -139,6 +141,7 @@ function recordSelfQc(e, {
   shot = 'S06',
   attempt = 1,
   vision,
+  visionFilePath = null,
   route = 'video-qc',
   verifierModel = route === 'video-qc-b' ? 'meta/muse-ember-1.1' : 'gemini-helium',
   makeDigest = MAKE_LEGACY,
@@ -146,7 +149,13 @@ function recordSelfQc(e, {
   selfQc = true,
   extra = [],
 } = {}) {
-  const visionPath = writeJsonFile(e.root, `vision-${shot}-v${attempt}-${route}-${Math.random().toString(16).slice(2)}.json`, vision);
+  let visionPath = visionFilePath;
+  if (!visionPath) {
+    visionPath = writeJsonFile(e.root, `vision-${shot}-v${attempt}-${route}-${Math.random().toString(16).slice(2)}.json`, vision);
+  } else if (vision !== undefined) {
+    mkdirSync(dirname(visionPath), { recursive: true });
+    writeFileSync(visionPath, JSON.stringify(vision, null, 2), 'utf8');
+  }
   const digestsObj = route === 'video-qc-b'
     ? { make: makeDigest, qc_b: verifierDigest }
     : { make: makeDigest, qc: verifierDigest };
@@ -185,12 +194,12 @@ test('SC1 制作会话按固定模板派不同模型、不同运行框架的验�
   assert.equal(tpl.dispatcher_session, MAKE_LEGACY.session_id);
   assert.equal(tpl.fixed_prompt, true);
   assert.equal(tpl.pack_path, 'qc/S06/v1/pack');
-  assert.equal(tpl.vision_path, 'qc/S06/v1/pack/out/vision.json');
+  assert.equal(tpl.vision_path, 'qc/S06/v1/pack/out/vision-video-qc.json');
   assert.equal(tpl.pack_id, key.pack_id);
   assert.equal(tpl.prompt, tpl.create_worker.initial_task);
   assert.equal(tpl.prompt_sha256, sha256Text(tpl.prompt));
   assert.match(tpl.prompt, /qc\/S06\/v1\/pack/);
-  assert.match(tpl.prompt, /qc\/S06\/v1\/pack\/out\/vision\.json/);
+  assert.match(tpl.prompt, /qc\/S06\/v1\/pack\/out\/vision-video-qc\.json/);
   assert.match(tpl.prompt, /派单方：本段制作会话/);
   const keys = collectDeepKeys(tpl);
   for (const banned of FORBIDDEN_DISPATCH_FIELDS) {
@@ -337,7 +346,7 @@ test('SC2 五类反例各判本卷无效且已有报告逐字节不变', (t) => 
     type: 'worker', role: 'qc-b', model_group: 'video-qc-b', managed_by: 'model-group',
     session_id: sameModelQc.session_id, verifier_session: sameModelQc.session_id,
     dispatcher_session: MAKE_LEGACY.session_id, shot: 'S06', attempt: 1, pack_id: key1.pack_id,
-    prompt_sha256: tplB1.prompt_sha256, film: 'synth-film', recorded_at: new Date().toISOString(),
+    prompt_sha256: tplB1.prompt_sha256, prompt_source: 'text', film: 'synth-film', recorded_at: new Date().toISOString(),
   })}\n`, 'utf8');
   const recSameModel = recordSelfQc(e, { shot: 'S06', attempt: 1, vision: perfectVision(key1), route: 'video-qc-b', verifierModel: 'gpt-6.3-astra', verifierDigest: sameModelQc });
   assert.equal(recSameModel.res.status, 2);
@@ -357,7 +366,7 @@ test('SC2 五类反例各判本卷无效且已有报告逐字节不变', (t) => 
     type: 'worker', role: 'qc-b', model_group: 'video-qc-b', managed_by: 'model-group',
     session_id: sameHarnessQc.session_id, verifier_session: sameHarnessQc.session_id,
     dispatcher_session: MAKE_LEGACY.session_id, shot: 'S06', attempt: 1, pack_id: key1.pack_id,
-    prompt_sha256: tplB1.prompt_sha256, film: 'synth-film', recorded_at: new Date().toISOString(),
+    prompt_sha256: tplB1.prompt_sha256, prompt_source: 'text', film: 'synth-film', recorded_at: new Date().toISOString(),
   })}\n`, 'utf8');
   const recSameHarness = recordSelfQc(e, { shot: 'S06', attempt: 1, vision: perfectVision(key1), route: 'video-qc-b', verifierModel: 'meta/muse-ember-1.1', verifierDigest: sameHarnessQc });
   assert.equal(recSameHarness.res.status, 2);
@@ -458,21 +467,31 @@ test('SC3 needs_human、作废请求、两路结论相反三种情况均写明�
   assert.equal(rVoidReq.out.report.void_request.reason, '疑似手部误判申请主控作废');
   assert.equal(existsSync(join(e.filmDir, 'qc', 'S06', 'v2', 'vision-1.json')), true, '旧卷保留不被删除');
 
-  // 情况 3：两路结论相反（video-qc pass，video-qc-b fail）→ 写明交主控，不产出 pass 或 fail
+  // 情况 3：两路并派并分别写入各自模板答卷路径，结论相反（video-qc pass，video-qc-b fail）→ 不互相覆盖且写明交主控，不产出 pass 或 fail
   const { key: key3 } = packShot(e, { shot: 'S06', attempt: 3, stage: 'final' });
   const tplA3 = dispatchQcTemplate(e, { role: 'qc', shot: 'S06', attempt: 3 }).out;
   const tplB3 = dispatchQcTemplate(e, { role: 'qc-b', shot: 'S06', attempt: 3 }).out;
+  assert.equal(tplA3.vision_path, 'qc/S06/v3/pack/out/vision-video-qc.json');
+  assert.equal(tplB3.vision_path, 'qc/S06/v3/pack/out/vision-video-qc-b.json');
+  assert.notEqual(tplA3.vision_path, tplB3.vision_path);
   const qcA3 = { ok: true, session_id: 'sess-qc-a-disagree', current_route: { harness: 'acp', model: 'gemini-helium' } };
   const qcB3 = { ok: true, session_id: 'sess-qc-b-disagree', current_route: { harness: 'pi', model: 'meta/muse-ember-1.1' } };
   assert.equal(registerQcWorker(e, { role: 'qc', shot: 'S06', attempt: 3, prompt: tplA3.prompt, verifierDigest: qcA3 }).res.status, 0);
   assert.equal(registerQcWorker(e, { role: 'qc-b', shot: 'S06', attempt: 3, prompt: tplB3.prompt, verifierDigest: qcB3 }).res.status, 0);
 
-  const r3A = recordSelfQc(e, { shot: 'S06', attempt: 3, vision: perfectVision(key3), route: 'video-qc', verifierModel: 'gemini-helium', verifierDigest: qcA3 });
+  // 模拟两路并发写出到各自模板路径后再依次收卷
+  const outPathA3 = join(e.filmDir, tplA3.vision_path);
+  const outPathB3 = join(e.filmDir, tplB3.vision_path);
+  mkdirSync(dirname(outPathA3), { recursive: true });
+  writeFileSync(outPathA3, JSON.stringify(perfectVision(key3), null, 2), 'utf8');
+  const failVision3 = perfectVision(key3, { defectFor: () => [{ type: 'character_drift', where: 'P01-0', note: '脸型偏圆' }] });
+  writeFileSync(outPathB3, JSON.stringify(failVision3, null, 2), 'utf8');
+
+  const r3A = recordSelfQc(e, { shot: 'S06', attempt: 3, visionFilePath: outPathA3, route: 'video-qc', verifierModel: 'gemini-helium', verifierDigest: qcA3 });
   assert.equal(r3A.res.status, 0);
   assert.equal(r3A.out.result, 'pending');
 
-  const failVision3 = perfectVision(key3, { defectFor: () => [{ type: 'character_drift', where: 'P01-0', note: '脸型偏圆' }] });
-  const r3B = recordSelfQc(e, { shot: 'S06', attempt: 3, vision: failVision3, route: 'video-qc-b', verifierModel: 'meta/muse-ember-1.1', verifierDigest: qcB3 });
+  const r3B = recordSelfQc(e, { shot: 'S06', attempt: 3, visionFilePath: outPathB3, route: 'video-qc-b', verifierModel: 'meta/muse-ember-1.1', verifierDigest: qcB3 });
   assert.equal(r3B.res.status, 0, r3B.res.stderr || r3B.res.stdout);
   assert.notEqual(r3B.out.result, 'pass');
   assert.notEqual(r3B.out.result, 'fail');
@@ -509,7 +528,7 @@ test('文档与越界防线：reconcile.md 与既有越界检查在段内自验�
 
   // 固定正文生成是纯确定性的
   assert.equal(
-    buildFixedQcPrompt({ codename: 'synth-film', route: 'video-qc', shotId: 'S06', attempt: 1, packId: key.pack_id, packPath: 'qc/S06/v1/pack', visionPath: 'qc/S06/v1/pack/out/vision.json' }),
+    buildFixedQcPrompt({ codename: 'synth-film', route: 'video-qc', shotId: 'S06', attempt: 1, packId: key.pack_id, packPath: 'qc/S06/v1/pack', visionPath: 'qc/S06/v1/pack/out/vision-video-qc.json' }),
     tpl.prompt,
   );
 
@@ -540,23 +559,16 @@ test('审测防御补充：篡改正文后补登同会话仍拒、workers.jsonl 
   assert.equal(rSneaky.res.status, 2);
   assert.ok(rSneaky.out.reasons.includes('PROMPT_MISMATCH'));
 
-  // 正常新验片员通过后，对同一包提交 qc report --void-request → 写明交主控，不产出 pass 或 fail
+  // 正常新验片员通过后，事后篡改 workers.jsonl 的 prompt_sha256，再跑 qc report → 判 invalid，不再产出 pass
   const qcClean = { ok: true, session_id: 'sess-qc-clean-1', current_route: { harness: 'acp', model: 'gemini-helium' } };
   assert.equal(registerQcWorker(e, { role: 'qc', shot: 'S06', attempt: 1, verifierDigest: qcClean, prompt: tpl1.prompt }).res.status, 0);
   const rClean = recordSelfQc(e, { shot: 'S06', attempt: 1, vision: perfectVision(key1), route: 'video-qc', verifierModel: 'gemini-helium', verifierDigest: qcClean });
   assert.equal(rClean.res.status, 0);
   assert.equal(rClean.out.result, 'pass');
 
-  const voidRepRes = runVs(['qc', 'report', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--self-qc', '--void-request', '收卷后申请作废', '--json'], e.env);
-  assert.equal(voidRepRes.status, 0, voidRepRes.stderr || voidRepRes.stdout);
-  const voidRep = JSON.parse(voidRepRes.stdout);
-  assert.equal(voidRep.result, 'pending');
-  assert.equal(voidRep.hand_to_lead, true);
-  assert.equal(voidRep.handoff.reason, 'void_request');
-
-  // 事后篡改 workers.jsonl 的 prompt_sha256，再跑 qc report → 判 invalid，不再产出 pass
   const workersPath = join(e.filmDir, WORKERS_FILE);
-  const mutated = readFileSync(workersPath, 'utf8')
+  const origWorkersText = readFileSync(workersPath, 'utf8');
+  const mutated = origWorkersText
     .trim()
     .split('\n')
     .map((line) => {
@@ -570,6 +582,23 @@ test('审测防御补充：篡改正文后补登同会话仍拒、workers.jsonl 
   assert.equal(tamperedRepRes.status, 0);
   assert.equal(JSON.parse(tamperedRepRes.stdout).result, 'invalid');
   assert.equal(JSON.parse(tamperedRepRes.stdout).invalid_reason, 'PROMPT_MISMATCH');
+
+  // 恢复 workers.jsonl 后提交 qc report --void-request → 写明交主控，后续无参重算保持 pending/交主控，不会消失变 pass
+  writeFileSync(workersPath, origWorkersText, 'utf8');
+  const voidRepRes = runVs(['qc', 'report', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--self-qc', '--void-request', '收卷后申请作废', '--json'], e.env);
+  assert.equal(voidRepRes.status, 0, voidRepRes.stderr || voidRepRes.stdout);
+  const voidRep = JSON.parse(voidRepRes.stdout);
+  assert.equal(voidRep.result, 'pending');
+  assert.equal(voidRep.hand_to_lead, true);
+  assert.equal(voidRep.handoff.reason, 'void_request');
+
+  const recomputedRes = runVs(['qc', 'report', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--self-qc', '--json'], e.env);
+  assert.equal(recomputedRes.status, 0, recomputedRes.stderr || recomputedRes.stdout);
+  const recomputed = JSON.parse(recomputedRes.stdout);
+  assert.equal(recomputed.result, 'pending');
+  assert.equal(recomputed.hand_to_lead, true);
+  assert.equal(recomputed.handoff.reason, 'void_request');
+  assert.equal(recomputed.void_request.reason, '收卷后申请作废');
 
   // 2) 反方向两路结论相反（video-qc fail，video-qc-b pass）→ 同样交主控
   const { key: key2 } = packShot(e, { shot: 'S06', attempt: 2, stage: 'final' });
@@ -603,4 +632,247 @@ test('审测防御补充：篡改正文后补登同会话仍拒、workers.jsonl 
   assert.equal(rBothFail.out.result, 'fail');
   assert.equal(rBothFail.out.report.hand_to_lead, false);
   assert.equal(rBothFail.out.report.next_action, 'repair_plan');
+});
+
+test('预审回归：并派答卷隔离、作废请求持久化、实际正文绑定、连续无效升级与旧片主控三卷作废裁定', (t) => {
+  const e = setupVisionEnv('vs-seg-qc-review-', [1, 2, 3, 4]);
+  t.after(() => e.cleanup());
+  for (const att of [1, 2, 3, 4]) writeProgram(e, 'S06', att);
+  writeTrust(e, defaultTrustedSuites());
+
+  // 1) P1-1：按模板并派两路，分别写入各自 vision_path（A fail，B pass），顺序收卷后 SHA 不同且判 route_disagreement
+  const { key: key1 } = packShot(e, { shot: 'S06', attempt: 1, stage: 'final' });
+  const tplA1 = dispatchQcTemplate(e, { role: 'qc', shot: 'S06', attempt: 1 }).out;
+  const tplB1 = dispatchQcTemplate(e, { role: 'qc-b', shot: 'S06', attempt: 1 }).out;
+  assert.notEqual(tplA1.vision_path, tplB1.vision_path);
+  const qa1 = { ok: true, session_id: 'sess-r-qa1', current_route: { harness: 'acp', model: 'gemini-helium' } };
+  const qb1 = { ok: true, session_id: 'sess-r-qb1', current_route: { harness: 'pi', model: 'meta/muse-ember-1.1' } };
+  assert.equal(registerQcWorker(e, { role: 'qc', shot: 'S06', attempt: 1, verifierDigest: qa1, prompt: tplA1.prompt }).res.status, 0);
+  assert.equal(registerQcWorker(e, { role: 'qc-b', shot: 'S06', attempt: 1, verifierDigest: qb1, prompt: tplB1.prompt }).res.status, 0);
+  const pathA1 = join(e.filmDir, tplA1.vision_path);
+  const pathB1 = join(e.filmDir, tplB1.vision_path);
+  mkdirSync(dirname(pathA1), { recursive: true });
+  writeFileSync(pathA1, JSON.stringify(perfectVision(key1, { defectFor: () => [{ type: 'hands', where: 'P01-1', note: '手指缺一' }] })), 'utf8');
+  writeFileSync(pathB1, JSON.stringify(perfectVision(key1)), 'utf8');
+  const rA1 = recordSelfQc(e, { shot: 'S06', attempt: 1, visionFilePath: pathA1, route: 'video-qc', verifierModel: 'gemini-helium', verifierDigest: qa1 });
+  const rB1 = recordSelfQc(e, { shot: 'S06', attempt: 1, visionFilePath: pathB1, route: 'video-qc-b', verifierModel: 'meta/muse-ember-1.1', verifierDigest: qb1 });
+  assert.equal(rA1.res.status, 0);
+  assert.equal(rB1.res.status, 0);
+  assert.notEqual(rA1.out.record.sha256, rB1.out.record.sha256, '两路归档答卷 SHA 必须不同');
+  assert.equal(rB1.out.result, 'pending');
+  assert.equal(rB1.out.report.hand_to_lead, true);
+  assert.equal(rB1.out.report.handoff.reason, 'route_disagreement');
+
+  // 2) P1-2：qc record 带 --void-request 后，同包普通重算 qc report --self-qc 仍保持 pending/交主控，作废原因不消失
+  const { key: key2 } = packShot(e, { shot: 'S06', attempt: 2, stage: 'candidate' });
+  const tplA2 = dispatchQcTemplate(e, { role: 'qc', shot: 'S06', attempt: 2 }).out;
+  const qa2 = { ok: true, session_id: 'sess-r-qa2', current_route: { harness: 'acp', model: 'gemini-helium' } };
+  assert.equal(registerQcWorker(e, { role: 'qc', shot: 'S06', attempt: 2, verifierDigest: qa2, prompt: tplA2.prompt }).res.status, 0);
+  const rVoid2 = recordSelfQc(e, {
+    shot: 'S06', attempt: 2, vision: perfectVision(key2), route: 'video-qc', verifierModel: 'gemini-helium', verifierDigest: qa2,
+    extra: ['--void-request', '画面漏帧申请主控作废'],
+  });
+  assert.equal(rVoid2.res.status, 0);
+  assert.equal(rVoid2.out.result, 'pending');
+  assert.equal(rVoid2.out.report.hand_to_lead, true);
+  const repAfterVoid2 = runVs(['qc', 'report', '--film', e.filmDir, '--shot', 'S06', '--attempt', '2', '--self-qc', '--json'], e.env);
+  assert.equal(repAfterVoid2.status, 0);
+  const rep2Json = JSON.parse(repAfterVoid2.stdout);
+  assert.equal(rep2Json.result, 'pending');
+  assert.equal(rep2Json.hand_to_lead, true);
+  assert.equal(rep2Json.handoff.reason, 'void_request');
+  assert.equal(rep2Json.void_request.reason, '画面漏帧申请主控作废');
+
+  // 3) P2-3：实际正文绑定 — 回执 initial_task 改一字但传原模板指纹被拒；仅传裸 --prompt-sha256 被拒；收卷回执 initial_task 改一字判 PROMPT_MISMATCH
+  const { key: key3 } = packShot(e, { shot: 'S06', attempt: 3, stage: 'candidate' });
+  const tplA3 = dispatchQcTemplate(e, { role: 'qc', shot: 'S06', attempt: 3 }).out;
+  const qa3Bad = { ok: true, session_id: 'sess-r-qa3-bad', current_route: { harness: 'acp', model: 'gemini-helium' } };
+  const digestsPath3 = writeJsonFile(e.root, 'digests-r-qa3.json', { make: MAKE_LEGACY, qc: qa3Bad });
+  const receiptTamperedTask = writeJsonFile(e.root, 'receipt-r-qa3-tampered.json', {
+    model_group: 'video-qc',
+    managed_by: 'model-group',
+    session_id: qa3Bad.session_id,
+    initial_task: `${tplA3.prompt}！`,
+  });
+  const regTamperedReceipt = runVs([
+    'dispatch', 'record', '--film', e.filmDir, '--role', 'qc', '--receipt', receiptTamperedTask,
+    '--dispatcher', MAKE_LEGACY.session_id, '--shot', 'S06', '--attempt', '3',
+    '--prompt-sha256', tplA3.prompt_sha256, '--digests', digestsPath3, '--json',
+  ], e.env);
+  assert.equal(regTamperedReceipt.status, 2);
+  assert.equal(JSON.parse(regTamperedReceipt.stdout).code, 'PROMPT_SHA_CONFLICT');
+
+  const receiptNoTask = writeJsonFile(e.root, 'receipt-r-qa3-notask.json', {
+    model_group: 'video-qc',
+    managed_by: 'model-group',
+    session_id: qa3Bad.session_id,
+  });
+  const regShaOnly = runVs([
+    'dispatch', 'record', '--film', e.filmDir, '--role', 'qc', '--receipt', receiptNoTask,
+    '--dispatcher', MAKE_LEGACY.session_id, '--shot', 'S06', '--attempt', '3',
+    '--prompt-sha256', tplA3.prompt_sha256, '--digests', digestsPath3, '--json',
+  ], e.env);
+  assert.equal(regShaOnly.status, 2);
+  assert.equal(JSON.parse(regShaOnly.stdout).code, 'PROMPT_TEXT_REQUIRED');
+
+  // 即使合法登记后，若收卷时 verifierDigest.initial_task 被改一字，收卷仍判 PROMPT_MISMATCH
+  const qa3DigestTamper = {
+    ok: true, session_id: 'sess-r-qa3-dt',
+    current_route: { harness: 'acp', model: 'gemini-helium' },
+    initial_task: `${tplA3.prompt}！`,
+  };
+  assert.equal(registerQcWorker(e, {
+    role: 'qc', shot: 'S06', attempt: 3,
+    verifierDigest: { ok: true, session_id: qa3DigestTamper.session_id, current_route: qa3DigestTamper.current_route },
+    prompt: tplA3.prompt,
+  }).res.status, 0);
+  const recDigestTamper = recordSelfQc(e, {
+    shot: 'S06', attempt: 3, vision: perfectVision(key3), route: 'video-qc',
+    verifierModel: 'gemini-helium', verifierDigest: qa3DigestTamper,
+  });
+  assert.equal(recDigestTamper.res.status, 2);
+  assert.ok(recDigestTamper.out.reasons.includes('PROMPT_MISMATCH'));
+
+  // 4) P2-4：同一镜头连续两份无效卷（不同尝试均漏检对照图）在第二份尝试触发 needs_human 且交主控
+  const eStreak = setupVisionEnv('vs-seg-qc-streak-', [1, 2]);
+  t.after(() => eStreak.cleanup());
+  writeProgram(eStreak, 'S06', 1);
+  writeProgram(eStreak, 'S06', 2);
+  writeTrust(eStreak, defaultTrustedSuites());
+  for (const att of [1, 2]) {
+    const { key: sk } = packShot(eStreak, { shot: 'S06', attempt: att, stage: 'candidate' });
+    const stpl = dispatchQcTemplate(eStreak, { role: 'qc', shot: 'S06', attempt: att }).out;
+    const sqc = { ok: true, session_id: `sess-streak-${att}`, current_route: { harness: 'acp', model: 'gemini-helium' } };
+    assert.equal(registerQcWorker(eStreak, { role: 'qc', shot: 'S06', attempt: att, verifierDigest: sqc, prompt: stpl.prompt }).res.status, 0);
+    const badVis = perfectVision(sk);
+    const cItem = badVis.items.find((i) => i.id === sk.canary.item_id);
+    cItem.defects = [];
+    cItem.pass = true;
+    const rBad = recordSelfQc(eStreak, { shot: 'S06', attempt: att, vision: badVis, route: 'video-qc', verifierModel: 'gemini-helium', verifierDigest: sqc });
+    assert.equal(rBad.res.status, 2);
+    const rep = readJson(join(eStreak.filmDir, 'qc', 'S06', `v${att}`, 'report.json'));
+    if (att === 1) {
+      assert.equal(rep.result, 'invalid');
+    } else {
+      assert.equal(rep.result, 'needs_human');
+      assert.equal(rep.invalid_streak, 2);
+      assert.equal(rep.hand_to_lead, true);
+      assert.equal(rep.handoff.action, '交主控');
+      assert.equal(rep.handoff.reason, 'needs_human');
+    }
+  }
+
+  // 5) P2-5：已签名旧片按段自派两路后，主控仍可补录第三份 video-qc-b 复看卷并完成既有作废裁定，且未交 --void-ruling 前不参与普通替换
+  const eVoid = setupVisionEnv('vs-seg-qc-lead-void-', [1]);
+  t.after(() => eVoid.cleanup());
+  const signing = createTestSigningEnv(join(eVoid.root, 'skills'), eVoid.env);
+  cpSync(new URL('../config/defects.json', import.meta.url), join(signing.sandboxRoot, 'config/defects.json'));
+  for (const file of ['sync/video-routes.json', 'skills/approve-exec/scripts/lib/seat-check.mjs']) {
+    cpSync(new URL(`../../../${file}`, import.meta.url), join(eVoid.root, file));
+  }
+  writeProgram(eVoid, 'S06', 1);
+  writeTrust(eVoid, {
+    ...defaultTrustedSuites(),
+    hands: { status: 'trusted', recall: 1, false_positives: 0, routes: { 'video-qc': { status: 'trusted', model: 'gemini-helium' }, 'video-qc-b': { status: 'trusted', model: 'meta/muse-ember-1.1' } } },
+    likeness: { status: 'trusted', recall: 1, false_positives: 0, routes: { 'video-qc': { status: 'trusted', model: 'gemini-helium' }, 'video-qc-b': { status: 'trusted', model: 'meta/muse-ember-1.1' } } },
+    style: { status: 'trusted', recall: 1, false_positives: 0, routes: { 'video-qc': { status: 'trusted', model: 'gemini-helium' }, 'video-qc-b': { status: 'trusted', model: 'meta/muse-ember-1.1' } } },
+  });
+  const qcDir = join(eVoid.filmDir, 'qc');
+  mkdirSync(qcDir, { recursive: true });
+  writeFileSync(join(qcDir, 'policy.json'), JSON.stringify({
+    schema: 1,
+    dual_qc_shots: ['S06'],
+    same_model_arbiter_shots: ['S06'],
+    hand_correction_shots: [],
+  }, null, 2), 'utf8');
+  const runSigned = (args, env = signing.envVerify) => signing.runVs(args, env);
+  const reqPolicyRes = runSigned(['gate', 'request', '--film', eVoid.filmDir, '--gate', 'scope', '--file', 'qc/policy.json', '--json']);
+  assert.equal(reqPolicyRes.status, 0, reqPolicyRes.stderr || reqPolicyRes.stdout);
+  const reqPolicy = JSON.parse(reqPolicyRes.stdout);
+  const signPolicyRes = runSigned(
+    ['gate', 'sign', '--request', reqPolicy.request_path, '--decision', 'pass', '--words', '同意验片约定', '--json'],
+    signing.envSign,
+  );
+  assert.equal(signPolicyRes.status, 0, signPolicyRes.stderr || signPolicyRes.stdout);
+  const packVRes = runSigned(['qc', 'pack', '--film', eVoid.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--stage', 'final', '--json']);
+  assert.equal(packVRes.status, 0, packVRes.stdout + packVRes.stderr);
+  const keyV = readJson(keyPath(eVoid.libDir, 'synth-film', 'S06', 1));
+  const vQcA = { ok: true, session_id: 'sess-v-a', current_route: { harness: 'pi', model: 'meta/muse-ember-1.1' } };
+  const vQcB1 = { ok: true, session_id: 'sess-v-b1', current_route: { harness: 'pi', model: 'meta/muse-ember-1.1' } };
+  const vQcB2 = { ok: true, session_id: 'sess-v-b2', current_route: { harness: 'pi', model: 'meta/muse-ember-1.1' } };
+  const vLead = { ok: true, session_id: 'sess-v-lead', current_route: { harness: 'codex', model: 'gpt-6.3-astra' } };
+  const vMake = { ok: true, session_id: 'sess-make-seg1', current_route: { harness: 'acp', model: 'gemini-4-neon' } };
+  const vMakeDigPath = writeJsonFile(eVoid.root, 'dig-vmake.json', { make: vMake });
+  const tplVA = JSON.parse(runSigned(['dispatch', 'qc', '--film', eVoid.filmDir, '--shot', 'S06', '--attempt', '1', '--digests', vMakeDigPath, '--json']).stdout);
+  const tplVB = JSON.parse(runSigned(['dispatch', 'qc-b', '--film', eVoid.filmDir, '--shot', 'S06', '--attempt', '1', '--digests', vMakeDigPath, '--json']).stdout);
+  const recVAPath = writeJsonFile(eVoid.root, 'rec-va.json', { model_group: 'video-qc', managed_by: 'model-group', session_id: vQcA.session_id });
+  const digVAPath = writeJsonFile(eVoid.root, 'dig-va.json', { make: vMake, qc: vQcA });
+  assert.equal(runSigned(['dispatch', 'record', '--film', eVoid.filmDir, '--role', 'qc', '--receipt', recVAPath, '--dispatcher', vMake.session_id, '--shot', 'S06', '--attempt', '1', '--prompt', tplVA.prompt, '--digests', digVAPath, '--json']).status, 0);
+  const recVBPath = writeJsonFile(eVoid.root, 'rec-vb.json', { model_group: 'video-qc-b', managed_by: 'model-group', session_id: vQcB1.session_id });
+  const digVBPath = writeJsonFile(eVoid.root, 'dig-vb.json', { make: vMake, qc_b: vQcB1 });
+  assert.equal(runSigned(['dispatch', 'record', '--film', eVoid.filmDir, '--role', 'qc-b', '--receipt', recVBPath, '--dispatcher', vMake.session_id, '--shot', 'S06', '--attempt', '1', '--prompt', tplVB.prompt, '--digests', digVBPath, '--json']).status, 0);
+
+  const failVA = perfectVision(keyV, { defectFor: () => [{ type: 'hands', where: 'P01-1', note: '误报' }] });
+  const visVAPath = writeJsonFile(eVoid.root, 'vis-va.json', failVA);
+  const rVA = runSigned(['qc', 'record', '--film', eVoid.filmDir, '--shot', 'S06', '--attempt', '1', '--vision', visVAPath, '--verifier-model', 'meta/muse-ember-1.1', '--route', 'video-qc', '--digests', digVAPath, '--self-qc', '--json']);
+  assert.equal(rVA.status, 0, rVA.stderr || rVA.stdout);
+  const rVAOut = JSON.parse(rVA.stdout);
+  const visVB1Path = writeJsonFile(eVoid.root, 'vis-vb1.json', perfectVision(keyV));
+  const rVB1 = runSigned(['qc', 'record', '--film', eVoid.filmDir, '--shot', 'S06', '--attempt', '1', '--vision', visVB1Path, '--verifier-model', 'meta/muse-ember-1.1', '--route', 'video-qc-b', '--digests', digVBPath, '--self-qc', '--void-request', '第一路答卷疑似误判', '--json']);
+  assert.equal(rVB1.status, 0, rVB1.stderr || rVB1.stdout);
+  assert.equal(JSON.parse(rVB1.stdout).result, 'pending');
+
+  // 主控补录第三份 video-qc-b 复看卷（不传 --self-qc，带 lead 回执）→ 允许登记但未交 --void-ruling 前仍保持 pending
+  const v3Path = writeJsonFile(eVoid.root, 'vision-v3.json', perfectVision(keyV));
+  const leadDigests3 = writeJsonFile(eVoid.root, 'digests-lead-v3.json', { make: vMake, lead: vLead, qc_b: vQcB2 });
+  const rVB2 = runSigned([
+    'qc', 'record', '--film', eVoid.filmDir, '--shot', 'S06', '--attempt', '1',
+    '--vision', v3Path, '--verifier-model', 'meta/muse-ember-1.1', '--route', 'video-qc-b',
+    '--digests', leadDigests3, '--json',
+  ]);
+  assert.equal(rVB2.status, 0, rVB2.stderr || rVB2.stdout);
+  assert.equal(JSON.parse(rVB2.stdout).result, 'pending');
+
+  // 主控提交 --void-ruling + --arbiter 完成既有作废裁定
+  const evidenceRel = 'qc/S06/v1/void-evidence.txt';
+  writeFileSync(join(eVoid.filmDir, evidenceRel), '主控核实第一路误报依据\n', 'utf8');
+  const evidenceSha = createHash('sha256').update(readFileSync(join(eVoid.filmDir, evidenceRel))).digest('hex');
+  const rulingRel = 'qc/S06/v1/void-ruling.json';
+  writeFileSync(join(eVoid.filmDir, rulingRel), JSON.stringify({
+    schema: 1,
+    shot: 'S06',
+    attempt: 1,
+    pack_id: keyV.pack_id,
+    session_id: vQcA.session_id,
+    vision_sha256: rVAOut.record.sha256,
+    reason: '第一路误判，作废保留双 B 卷',
+    lead_session_id: vLead.session_id,
+    evidence_file: evidenceRel,
+    evidence_sha256: evidenceSha,
+  }, null, 2), 'utf8');
+  const rulingSha = createHash('sha256').update(readFileSync(join(eVoid.filmDir, rulingRel))).digest('hex');
+  const arbiterRel = 'qc/S06/v1/arbiter.json';
+  writeFileSync(join(eVoid.filmDir, arbiterRel), JSON.stringify({
+    schema: 1,
+    shot: 'S06',
+    attempt: 1,
+    pack_id: keyV.pack_id,
+    verdict: 'pass',
+    reason: '双 B 卷均通过',
+  }, null, 2), 'utf8');
+  const arbiterSha = createHash('sha256').update(readFileSync(join(eVoid.filmDir, arbiterRel))).digest('hex');
+  const leadReportDigests = writeJsonFile(eVoid.root, 'digests-lead-report.json', {
+    make: vMake, lead: vLead, qc: vQcB1, qc_b: vQcB2,
+  });
+  const rVoidFinal = runSigned([
+    'qc', 'report', '--film', eVoid.filmDir, '--shot', 'S06', '--attempt', '1',
+    '--digests', leadReportDigests,
+    '--void-ruling', rulingRel, '--void-ruling-sha256', rulingSha,
+    '--arbiter', arbiterRel, '--arbiter-sha256', arbiterSha,
+    '--json',
+  ]);
+  assert.equal(rVoidFinal.status, 0, rVoidFinal.stderr || rVoidFinal.stdout);
+  const voidFinalJson = JSON.parse(rVoidFinal.stdout);
+  assert.equal(voidFinalJson.result, 'pass');
+  assert.equal(voidFinalJson.voided.session_id, vQcA.session_id);
 });

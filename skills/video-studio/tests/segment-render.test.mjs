@@ -377,8 +377,13 @@ test('SC4 纯本机渲染段可登记本人确认、升档仅针对视频镜，f
   const tpl = readFileSync(join(SKILL_ROOT, 'templates', 'task', 'film-segment.md'), 'utf8');
   const goalSec = tpl.split('## 目标')[1]?.split('## 原因')[0] || '';
   assert.match(goalSec, /段内验片步骤/);
+  assert.match(goalSec, /vs\.mjs qc pack[^\n]*--kind keyframe --image/);
+  assert.match(goalSec, /--kind video --video/);
   assert.match(goalSec, /vs\.mjs dispatch qc/);
+  assert.match(goalSec, /out\/vision-video-qc\.json/);
+  assert.match(goalSec, /out\/vision-video-qc-b\.json/);
   assert.match(goalSec, /vs\.mjs dispatch record/);
+  assert.match(goalSec, /--prompt-file/);
   assert.match(goalSec, /prompt_sha256/);
   assert.match(goalSec, /vs\.mjs qc record --self-qc/);
   assert.match(goalSec, /模型和运行框架均与本段制作会话不同/);

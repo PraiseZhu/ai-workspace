@@ -265,7 +265,16 @@ export function readWorkers(filmDir) {
     });
 }
 
-export function readQcPackMeta(filmDir, shotId, attempt) {
+export function defaultVisionOutputPath(packPath, route) {
+  const cleanPackPath = typeof packPath === 'string' && packPath.trim() ? packPath.trim() : '';
+  const cleanRoute = typeof route === 'string' && route.trim()
+    ? route.trim().replace(/[^a-zA-Z0-9._-]+/g, '-')
+    : '';
+  if (!cleanRoute) return `${cleanPackPath}/out/vision.json`;
+  return `${cleanPackPath}/out/vision-${cleanRoute}.json`;
+}
+
+export function readQcPackMeta(filmDir, shotId, attempt, route = null) {
   const dir = resolve(filmDir);
   const cleanShot = typeof shotId === 'string' && shotId.trim() ? shotId.trim() : '';
   if (!cleanShot || /[\\/]/.test(cleanShot) || cleanShot === '.' || cleanShot === '..') {
@@ -277,7 +286,7 @@ export function readQcPackMeta(filmDir, shotId, attempt) {
   }
   const shot = findShot(readShots(dir), cleanShot);
   const packPath = `qc/${cleanShot}/v${att}/pack`;
-  const visionPath = `${packPath}/out/vision.json`;
+  const visionPath = defaultVisionOutputPath(packPath, route);
   const questionsAbs = join(dir, 'qc', cleanShot, `v${att}`, 'pack', 'questions.json');
   if (!existsSync(questionsAbs)) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'PACK_NOT_FOUND', `找不到验片包：${packPath}（请先运行 vs.mjs qc pack）`, {
@@ -316,7 +325,7 @@ export function buildFixedQcPrompt({ codename, route, shotId, attempt, packId, p
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_QC_PROMPT_ARGS', '生成固定验片派单正文需要 codename、route、shotId 与正整数 attempt');
   }
   const cleanPackPath = typeof packPath === 'string' && packPath.trim() ? packPath.trim() : `qc/${cleanShot}/v${att}/pack`;
-  const cleanVisionPath = typeof visionPath === 'string' && visionPath.trim() ? visionPath.trim() : `${cleanPackPath}/out/vision.json`;
+  const cleanVisionPath = typeof visionPath === 'string' && visionPath.trim() ? visionPath.trim() : defaultVisionOutputPath(cleanPackPath, cleanRoute);
   const cleanPackId = typeof packId === 'string' && packId.trim() ? packId.trim() : '';
   return [
     `按验片包内 questions.json 完成 ${cleanCode} 的独立看图验片并输出 vision.json`,
@@ -326,7 +335,7 @@ export function buildFixedQcPrompt({ codename, route, shotId, attempt, packId, p
     ...(cleanPackId ? [`验片包编号：${cleanPackId}`] : []),
     `验片包路径：${cleanPackPath}`,
     `答卷输出路径：${cleanVisionPath}`,
-    '仅读取上述验片包目录内的文件并按 questions.json 规则作答，将结果写入上述答卷输出路径；不读包外文件，不询问确认。',
+    '仅读取上述验片包目录内的文件并按 questions.json 规则作答，将结果写入上述答卷输出路径（以本路径为准）；不读包外文件，不询问确认。',
   ].join('\n');
 }
 
@@ -386,7 +395,7 @@ export function buildDispatchTemplate(role, params = {}, opts = {}) {
         throw new VsError(EXIT_CODES.ERROR, 'INVALID_QC_PROMPT_ARGS', '段内验片派单需要 shot 与正整数 attempt');
       }
       const packPath = nonEmptyString(params.pack_path) || `qc/${packShot}/v${att}/pack`;
-      const visionPath = nonEmptyString(params.vision_path) || `${packPath}/out/vision.json`;
+      const visionPath = nonEmptyString(params.vision_path) || defaultVisionOutputPath(packPath, spec.model_group);
       const packId = nonEmptyString(params.pack_id);
       const prompt = buildFixedQcPrompt({
         codename,
@@ -398,7 +407,7 @@ export function buildDispatchTemplate(role, params = {}, opts = {}) {
         visionPath,
       });
       const promptSha256 = sha256Text(prompt);
-      const fixedRecord = `派完把回执交给 vs.mjs dispatch record --film <片子目录> --role ${role} --receipt <回执 JSON> --dispatcher <制作会话> --shot ${packShot} --attempt ${att} --prompt-sha256 ${promptSha256} --digests <回执 JSON>，登记进 ${WORKERS_FILE}`;
+      const fixedRecord = `派完把回执与实际派单正文交给 vs.mjs dispatch record --film <片子目录> --role ${role} --receipt <回执 JSON> --dispatcher <制作会话> --shot ${packShot} --attempt ${att} --prompt-file <实际派单正文文件> --digests <回执 JSON>，登记进 ${WORKERS_FILE}`;
       return {
         role,
         kind: spec.kind,
@@ -492,7 +501,7 @@ export function buildFilmDispatchTemplate(
   const alternate = qwen && isLegacyFilm && ['qc', 'qc-b'].includes(role);
   if (qwen && !alternate) throw new VsError(2, 'INVALID_VIDEO_ROUTE', 'Qwen4 仅供旧片 qc 或 qc-b 改派');
   const isDualQcRole = legacyDualQc && (role === 'qc' || role === 'qc-b');
-  assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: (isLegacyFilm && role === 'qc-b') || alternate });
+  const roleSpec = assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: (isLegacyFilm && role === 'qc-b') || alternate });
   const checkOpts = isDualQcRole
     ? { legacyDualQc: true, qcRoute: role === 'qc-b' ? 'video-qc-b' : 'video-qc' }
     : !modern && role === 'qc-b'
@@ -519,7 +528,7 @@ export function buildFilmDispatchTemplate(
     if (!nonEmptyString(shotId) || attempt === undefined) {
       throw new VsError(EXIT_CODES.ERROR, 'MISSING_PACK_REF', '段内验片派单需要同时提供 --shot 与正整数 --attempt');
     }
-    packMeta = readQcPackMeta(dir, shotId, attempt);
+    packMeta = readQcPackMeta(dir, shotId, attempt, roleSpec.model_group);
     if (nonEmptyString(packId) && nonEmptyString(packId) !== packMeta.pack_id) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'PACK_ID_MISMATCH', `验片包编号不符（期望 ${packMeta.pack_id}，传入 ${packId}）`);
     }
@@ -965,28 +974,82 @@ function hasForbiddenReceiptModel(root, maxDepth = 12) {
   return false;
 }
 
-function resolvePromptSha256({ prompt, promptFile, promptSha256 }) {
-  const candidates = [];
+const RECEIPT_PROMPT_KEYS = new Set(['initial_task', 'prompt', 'message', 'task', 'first_message', 'last_user_ask']);
+
+export function collectReceiptPromptTexts(root, maxDepth = 8) {
+  const found = [];
+  if (!root || typeof root !== 'object') return found;
+  const queue = [{ node: root, depth: 0 }];
+  const seen = new Set();
+  while (queue.length > 0) {
+    const { node, depth } = queue.shift();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      if (depth < maxDepth) {
+        for (const item of node) {
+          if (item && typeof item === 'object') queue.push({ node: item, depth: depth + 1 });
+        }
+      }
+      continue;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (RECEIPT_PROMPT_KEYS.has(k) && typeof v === 'string' && v.trim()) {
+        found.push({ key: k, value: v });
+      } else if (depth < maxDepth && v && typeof v === 'object') {
+        queue.push({ node: v, depth: depth + 1 });
+      }
+    }
+  }
+  return found;
+}
+
+function resolvePromptEvidence({ prompt, promptFile, promptSha256, receiptPrompts = [] }) {
+  const fullHashes = [];
+  const prefixTexts = [];
+  const textSources = new Set();
+  for (const item of receiptPrompts) {
+    if (item.key === 'last_user_ask' && item.value.endsWith('…')) {
+      prefixTexts.push(item.value.slice(0, -1));
+      continue;
+    }
+    fullHashes.push(sha256Text(item.value));
+    textSources.add('receipt');
+  }
   if (prompt !== undefined && prompt !== true) {
-    candidates.push(sha256Text(String(prompt)));
+    fullHashes.push(sha256Text(String(prompt)));
+    textSources.add('text');
   }
   if (nonEmptyString(promptFile)) {
     const abs = resolve(promptFile);
     if (!existsSync(abs)) throw new VsError(EXIT_CODES.ERROR, 'PROMPT_FILE_NOT_FOUND', `派单正文文件不存在：${abs}`);
-    candidates.push(sha256Text(readFileSync(abs, 'utf8')));
+    fullHashes.push(sha256Text(readFileSync(abs, 'utf8')));
+    textSources.add('text');
   }
+  let explicitSha = null;
   if (nonEmptyString(promptSha256)) {
     const clean = promptSha256.trim().toLowerCase();
     if (!SHA256_HEX_RE.test(clean)) {
       throw new VsError(EXIT_CODES.CHECK_FAILED, 'BAD_PROMPT_SHA256', `派单正文指纹不是合法 64 位 SHA-256：${promptSha256}`);
     }
-    candidates.push(clean);
+    explicitSha = clean;
   }
-  if (candidates.length === 0) return null;
-  if (new Set(candidates).size > 1) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PROMPT_SHA_CONFLICT', '传入的派单正文与 --prompt-sha256 不一致');
+  const allHashes = [...fullHashes, ...(explicitSha ? [explicitSha] : [])];
+  if (allHashes.length === 0 && prefixTexts.length === 0) {
+    return { sha256: null, source: null, prefixTexts };
   }
-  return candidates[0];
+  if (new Set(allHashes).size > 1) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PROMPT_SHA_CONFLICT', '实际派单正文与传入的派单指纹不一致');
+  }
+  const source =
+    textSources.size === 0
+      ? 'sha_only'
+      : textSources.has('receipt') && textSources.has('text')
+        ? 'receipt+text'
+        : textSources.has('receipt')
+          ? 'receipt'
+          : 'text';
+  return { sha256: allHashes[0] || null, source, prefixTexts };
 }
 
 // 登记一条派工回执。路由不是该角色的 video-* 路由、或 managed_by 为空（模型或电脑被写死）一律拒收，退出码 2。
@@ -1090,9 +1153,18 @@ export function recordDispatchReceipt(
   const isQcRole = role === 'qc' || role === 'qc-b';
   const targetShot = nonEmptyString(shot ?? shotId);
   const hasPackRef = Boolean(targetShot || attempt !== undefined || nonEmptyString(packId));
-  const promptSha = resolvePromptSha256({ prompt, promptFile, promptSha256 });
   const explicitDispatcher = nonEmptyString(dispatcher);
   const parsedDigests = digests ? parseReceipt(digests) : null;
+  const verifierDigestForPrompt = parsedDigests
+    ? (role === 'qc-b' ? parsedDigests.qc_b || parsedDigests['qc-b'] || parsedDigests.qc : parsedDigests.qc) || null
+    : null;
+  const receiptPrompts = [
+    ...collectReceiptPromptTexts(doc),
+    ...(verifierDigestForPrompt ? collectReceiptPromptTexts(verifierDigestForPrompt) : []),
+  ];
+  const promptEvidence = resolvePromptEvidence({ prompt, promptFile, promptSha256, receiptPrompts });
+  const promptSha = promptEvidence.sha256;
+  const promptSource = promptEvidence.source;
   const hasSegmentQcFields = Boolean(hasPackRef || promptSha || explicitDispatcher || parsedDigests);
 
   let packMeta = null;
@@ -1100,6 +1172,7 @@ export function recordDispatchReceipt(
   let verifierSession = null;
   let makerRoute = null;
   let verifierRoute = null;
+  let expectedPromptText = null;
   let expectedPromptSha = null;
 
   if (hasSegmentQcFields) {
@@ -1110,12 +1183,19 @@ export function recordDispatchReceipt(
       if (!targetShot || attempt === undefined) {
         throw new VsError(EXIT_CODES.ERROR, 'MISSING_PACK_REF', '段内验片登记需要同时提供 --shot 与正整数 --attempt');
       }
-      packMeta = readQcPackMeta(dir, targetShot, attempt);
+      packMeta = readQcPackMeta(dir, targetShot, attempt, spec.model_group);
       if (nonEmptyString(packId) && nonEmptyString(packId) !== packMeta.pack_id) {
         throw new VsError(EXIT_CODES.CHECK_FAILED, 'PACK_ID_MISMATCH', `验片包编号不符（期望 ${packMeta.pack_id}，传入 ${packId}）`);
       }
       if (!promptSha) {
-        throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_PROMPT_SHA256', '段内验片登记必须提供派单正文或 --prompt-sha256');
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_PROMPT_SHA256', '段内验片登记必须提供实际派单正文（回执内 initial_task 或 --prompt / --prompt-file）');
+      }
+      if (promptSource === 'sha_only') {
+        throw new VsError(
+          EXIT_CODES.CHECK_FAILED,
+          'PROMPT_TEXT_REQUIRED',
+          '段内验片登记必须核对实际派单正文（回执内 initial_task 或 --prompt / --prompt-file），禁止仅传 --prompt-sha256',
+        );
       }
     }
 
@@ -1186,17 +1266,21 @@ export function recordDispatchReceipt(
     }
 
     if (packMeta) {
-      expectedPromptSha = sha256Text(
-        buildFixedQcPrompt({
-          codename: film.codename,
-          route: spec.model_group,
-          shotId: packMeta.shot,
-          attempt: packMeta.attempt,
-          packId: packMeta.pack_id,
-          packPath: packMeta.pack_path,
-          visionPath: packMeta.vision_path,
-        }),
-      );
+      expectedPromptText = buildFixedQcPrompt({
+        codename: film.codename,
+        route: spec.model_group,
+        shotId: packMeta.shot,
+        attempt: packMeta.attempt,
+        packId: packMeta.pack_id,
+        packPath: packMeta.pack_path,
+        visionPath: packMeta.vision_path,
+      });
+      expectedPromptSha = sha256Text(expectedPromptText);
+      for (const prefix of promptEvidence.prefixTexts) {
+        if (!expectedPromptText.startsWith(prefix)) {
+          throw new VsError(EXIT_CODES.CHECK_FAILED, 'PROMPT_SHA_CONFLICT', '回执摘要中的实际派单正文与固定模板不一致');
+        }
+      }
     }
   }
 
@@ -1207,7 +1291,6 @@ export function recordDispatchReceipt(
     type: 'worker',
     role,
     model_group: modelGroup,
-    ...(alternate ? { route: spec.model_group } : {}),
     ...(alternate ? { route: spec.model_group } : {}),
     ...(modelGroupSource === 'local_bindings' ? { model_group_source: modelGroupSource } : {}),
     managed_by: fields.managed_by,
@@ -1224,6 +1307,7 @@ export function recordDispatchReceipt(
       vision_path: packMeta.vision_path,
     } : {}),
     ...(promptSha ? { prompt_sha256: promptSha } : {}),
+    ...(promptSource ? { prompt_source: promptSource } : {}),
     ...(makerRoute ? { maker_route: makerRoute } : {}),
     ...(verifierRoute ? { verifier_route: verifierRoute } : {}),
     film: film.codename,
