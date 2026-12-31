@@ -10,7 +10,7 @@ from pathlib import Path
 
 from check import audit, missing
 import math
-from extract import alignment_options, save, ff, probe, track_span, fingerprint
+from extract import alignment_options, read, save, ff, probe, track_span, fingerprint
 
 
 def stamp(t, comma=False):
@@ -305,7 +305,7 @@ def write_package(m, r, root, out, src, evidence_only):
         r = dict(r, status="partial", gaps=[*r["gaps"], gap])
 
     partial = r["status"] == "partial"
-    gaps = missing(m, r) if partial else []
+    gaps = missing(m, r, root) if partial else []
     review = root / "recheck.md"
     review_text = review.read_text(encoding="utf-8").strip() if review.is_file() else ""
     if not partial and (
@@ -336,7 +336,20 @@ def write_package(m, r, root, out, src, evidence_only):
                 next="回原片复查",
             )
         )
-    save(out / "status.json", dict(status=r["status"], gaps=gaps))
+    no_asr = [
+        k
+        for k in r["audio_tracks"]
+        if not read(root / f"audio-{k}-asr.json")["segments"]
+    ]
+    save(
+        out / "status.json",
+        dict(
+            status=r["status"],
+            gaps=gaps,
+            no_asr=no_asr,
+            exceptions=r.get("exceptions", []),
+        ),
+    )
     table(
         out / "gaps.csv",
         gaps,
@@ -499,7 +512,7 @@ img{width:100%;display:block}figure{margin:0}figcaption{font-size:13px}
         "文件说明",
         "仅导出证据，按 shots.csv 和 media.json 的区间回查原片。"
         if evidence_only
-        else "视频片段为重新编码预览，完整音轨含独立尾音。媒体链接请解压资料包后打开。",
+        else "视频片段为重新编码预览。若有原声，整轨按实际起止时间另存。媒体链接请解压资料包后打开。",
     )
     for idx in r["audio_tracks"]:
         if evidence_only:
@@ -522,6 +535,13 @@ img{width:100%;display:block}figure{margin:0}figcaption{font-size:13px}
         line(k, v)
     for v in r["limits"]:
         line("边界", v)
+    if no_asr:
+        line("听写边界", f"音轨 {no_asr} 无听写候选，请以实际听音和复查记录为准。")
+    for e in r.get("exceptions", []):
+        line(
+            f"已复核的差异 · {e['kind']} · {stamp(e['start'])} — {stamp(e['end'])}",
+            e["reason"],
+        )
     for k, v in r["absent"].items():
         line(k, v)
     html.append('<h2 id="beats">叙事与情绪</h2>')
