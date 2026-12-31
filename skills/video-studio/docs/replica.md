@@ -20,7 +20,7 @@ node skills/video-studio/scripts/vs.mjs replica run \
 - **复制品隔离**：把片子、批准库、素材库、状态目录复制到 `collectForbiddenRoots` 与四个真实目录之外的临时根目录（不在片子根、默认视频根、真实批准库、素材库、状态目录下）；写临时 `local-values.json` 覆盖 `paths.video_approvals`、`paths.video_library` 与片子根目录，并把 `VIDEO_STUDIO_STATE_DIR`、`VIDEO_STUDIO_APPROVALS_DIR`、`VIDEO_STUDIO_LIB_DIR`、`VIDEO_STUDIO_FILMS_ROOT` 全部指向复制品。
 - **断网与外部命令替身**：通过 `rehearse-offline.mjs` 预加载拦截子进程联网并计数（`network_calls > 0` 整体不通过）；`PATH` 前置替身 `gh` 与 `agent-secret`，任何调用都被拦截并记进报告。
 - **`--test-key`（可选）**：仅在复制品内生成一次性 Ed25519 密钥对，用测试公钥替换复制品临时沙盒里的 `config/approval.pub`，重签复制品里的现有批准文件（片子侧与批准库副本侧同步重签），测试私钥仅注入复制品子进程环境、不调 `agent-secret`、不碰真实批准库；跑完 `finally` 删除整个复制品临时目录与测试钥。
-- **`--session-id`（可选）**：显式传入本次复制品运行所在会话号；未传时也会自动读取环境中的 `CINDY_SESSION_ID`、`XDT_SESSION_ID`、`VIDEO_STUDIO_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`CODEX_THREAD_ID`、`PI_SESSION_ID`、`AGY_SESSION_ID`，用于拒绝将本次运行所在会话自身的保存点归入 `host_savepoint_diffs`。
+- **`--session-id`（可选）**：显式传入本次复制品运行所在会话号；未传时也会自动读取环境中的 `CINDY_SESSION_ID`、`XDT_SESSION_ID`、`VIDEO_STUDIO_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`CODEX_THREAD_ID`、`PI_SESSION_ID`、`AGY_SESSION_ID`，用于拒绝将本次运行所在会话自身的保存点归入 `host_savepoint_diffs`。若未传 `--session-id` 且环境中无任何可识别会话号，无法证明保存点非本会话写入，将不启用保存点单列豁免（全部差异照旧计入 `real_dir_diffs` 并退出 `2`）。
 - **退出码**：`0` 全部步骤符合期望、无联网与 `agent-secret` 调用、复制品与测试钥已清理、四个真实目录前后清单无非保存点差异（真实片子目录内若仅有符合下述判据的 Cindy 宿主保存点变化，单列进 `host_savepoint_diffs`，`real_dir_diffs` 为空）；`2` 任一步与期望退出码不符、有联网调用或存在任何未归入 `host_savepoint_diffs` 的真实目录差异；`1` 参数或步骤文件错误；`3` 复制品路径落入禁止根目录。
 
 ### 2. 复核报告（BUILD 验收与自检）
@@ -40,20 +40,21 @@ node skills/video-studio/scripts/vs.mjs replica verify \
 
 ## Cindy 保存点单列判据（`host_savepoint_diffs`）
 
-仅针对真实片子目录（`film`）的 Git 仓（`.git` 为普通目录），在跑前记录已有 `HEAD`、本地分支（`refs/heads/*`）、远端跟踪分支（`refs/remotes/*`）与标签（`refs/tags/*`）基线；跑后仅把同时满足以下三类条件的差异单列进 `host_savepoint_diffs`，不计入 `real_dir_diffs`：
+仅针对真实片子目录（`film`）的 Git 仓（`.git` 为普通目录），且已明确识别本次运行所在会话号（`runner_session_ids` 非空）；在跑前记录已有 `HEAD`、本地分支（`refs/heads/*`）、远端跟踪分支（`refs/remotes/*`）与标签（`refs/tags/*`）基线，跑后仅把同时满足以下三类条件的差异单列进 `host_savepoint_diffs`，不计入 `real_dir_diffs`：
 
-1. **保存点引用**：`.git/refs/cindy/savepoints/<会话号>` 的新增（`added`）或更新（`changed`），非符号链接，`<会话号>` 不等于本次复制品运行所在会话，文件内容为有效的 40 位提交哈希且对应提交可读。
+1. **保存点引用**：`.git/refs/cindy/savepoints/<会话号>` 的新增（`added`）或更新（`changed`），非符号链接，`<会话号>` 不等于本次复制品运行所在会话，文件内容严格为 40 位小写十六进制提交哈希（不含前导/尾随空白）且 `git rev-parse --verify refs/cindy/savepoints/<会话号>^{commit}` 可直接解析到同一可读提交。
 2. **对应保存点日志**：`.git/logs/refs/cindy/savepoints/<会话号>` 的新增或更新，非符号链接，且 `<会话号>` 必须对应本轮已通过第 1 类核验的保存点引用。
-3. **保存点独占松散对象**：`.git/objects/<2位>/<38位>` 的新增（`added`）普通文件，解压后 SHA-1 与头部有效、Git 可读、能从上述已核验保存点引用到达，且不能从运行前（及运行后）已有的任何 `HEAD`、分支或标签到达。
+3. **保存点独占松散对象**：`.git/objects/<2位>/<38位>` 的新增（`added`）普通文件，zlib 完整消耗全文件字节无尾随垃圾、解压后 SHA-1 与头部有效、Git 可读、能从上述已核验保存点引用到达，且不能从运行前（及运行后）已有的任何 `HEAD`、分支或标签到达。
 
 每条 `host_savepoint_diffs` 记录包含：`root`（固定 `film`）、`category`（`savepoint_ref` / `savepoint_log` / `savepoint_object`）、`kind`（`added` / `changed`）、`path`、`before`（新增为 `null`，更新为跑前文件 SHA-256）、`after`（跑后文件 SHA-256）、`session_id`（对象若可从多个保存点到达，另附 `session_ids`）、`reason`（人类可读判定依据）和 `basis`（结构化引用目标与可达性依据）。
 
 **一律照旧计入 `real_dir_diffs` 且退出 2 的情况**（绝不放过）：
 - 片子工作区任意文件、`approvals`、`library`、`state` 任意变化；
+- 未提供且环境无法识别本次运行所在会话号（无法排除同会话保存点）；
 - 本次运行所在会话自己的保存点引用、日志及其对象；
 - 能从已有 `HEAD`、分支或标签到达的对象，或无法从已确认保存点引用到达的松散对象；
 - 保存点之外的任何 `.git` 变化（如 `HEAD`、分支、标签、索引 `index`、`packed-refs`、打包文件或删除保存点引用）；
-- 对象文件损坏、无法解压/读取、SHA-1 不符或 Git 校验失败（读不到对象或 Git 出错一律按差异计入 `real_dir_diffs`）。
+- 引用内容含异常空白/无法被 Git 解析、对象文件损坏/尾部含多余字节/无法解压读取、SHA-1 不符或 Git 校验失败（读不到对象或 Git 出错一律按差异计入 `real_dir_diffs`）。
 
 ## 步骤文件格式（`--plan`）
 

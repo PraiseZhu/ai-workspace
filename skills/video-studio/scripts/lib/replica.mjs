@@ -981,7 +981,11 @@ function inspectLooseGitObject(filmDir, relPath, expectedOid, expectedFileSha256
   }
   let inflated;
   try {
-    inflated = inflateSync(raw);
+    const res = inflateSync(raw, { info: true });
+    if (!res || !Buffer.isBuffer(res.buffer) || res.engine?.bytesWritten !== raw.length) {
+      return { ok: false, error: '松散对象压缩流尾部存在多余字节或未完整消耗' };
+    }
+    inflated = res.buffer;
   } catch (error) {
     return { ok: false, error: `松散对象解压失败：${error.message}` };
   }
@@ -1056,6 +1060,9 @@ function classifyFilmHostSavepointDiffs({
   });
 
   if (!beforeInfo?.exists || !afterInfo?.exists) return fallbackAll();
+  if (!runnerSessionIds || !Array.isArray(runnerSessionIds.ids) || runnerSessionIds.ids.length === 0) {
+    return fallbackAll();
+  }
   if (!beforeGitBaseline?.isGitRepo || !beforeGitBaseline?.ok || !beforeGitBaseline.gitDir) {
     return fallbackAll();
   }
@@ -1095,8 +1102,14 @@ function classifyFilmHostSavepointDiffs({
       continue;
     }
     if (sha256Buffer(rawRef) !== item.after) continue;
-    const targetOid = rawRef.toString('utf8').trim().toLowerCase();
-    if (!GIT_OID_RE.test(targetOid)) continue;
+    const refContentMatch = /^([0-9a-f]{40})\r?\n?$/.exec(rawRef.toString('utf8'));
+    if (!refContentMatch) continue;
+    const targetOid = refContentMatch[1];
+
+    const refName = `refs/cindy/savepoints/${sessionId}`;
+    const refResolveRes = runGitInGitDir(gitDir, ['rev-parse', '--verify', '--quiet', `${refName}^{commit}`]);
+    if (refResolveRes.error || refResolveRes.status !== 0) continue;
+    if (String(refResolveRes.stdout ?? '').trim().toLowerCase() !== targetOid) continue;
 
     const typeRes = runGitInGitDir(gitDir, ['cat-file', '-t', targetOid]);
     if (typeRes.error || typeRes.status !== 0 || String(typeRes.stdout ?? '').trim() !== 'commit') continue;
@@ -1106,7 +1119,6 @@ function classifyFilmHostSavepointDiffs({
     const spReachable = listReachableObjects(gitDir, [targetOid], excludedRootOids);
     if (!spReachable.ok) continue;
 
-    const refName = `refs/cindy/savepoints/${sessionId}`;
     acceptedRefsBySession.set(sessionId, {
       sessionId,
       refName,
@@ -1753,6 +1765,10 @@ function validateHostSavepointDiffs(report, filmSnapshot) {
   }
   if (!Array.isArray(savepointDiffs) || savepointDiffs.length === 0) {
     issues.push('报告显示真实目录 film 存在差异，但缺少有效的 host_savepoint_diffs 记录');
+    return issues;
+  }
+  if (runnerLower.size === 0) {
+    issues.push('报告包含 host_savepoint_diffs 豁免项，但缺少有效的运行会话号（runner_session_ids），无法确认保存点非本会话写入');
     return issues;
   }
   if (filmSnapshot.host_savepoint_diff_count !== savepointDiffs.length) {
