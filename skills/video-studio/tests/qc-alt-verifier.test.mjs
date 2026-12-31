@@ -232,3 +232,22 @@ test('单卷有一次漏检，追加及格卷也不能抵消，换题库后须�
   assert.equal(examStatus({ suite: 'hands', env: e.env }).by_model['qwen4-35b-a3b'].status, 'untrusted');
   assert.equal(status(), 'untrusted');
 });
+
+test('单卷切到分集再切回，两个方向都保留原成绩，不跨题库凑资格', t => {
+  const { e, manifestPath, trust, status } = singleExam(t);
+  const original = readJson(manifestPath);
+  const records = () => trust().suites.hands.by_model['qwen4-35b-a3b'];
+  const first = grade(e, undefined, qwen, a);
+  const packs = records().packs;
+  pairedHands(e);
+  assert.equal(grade(e, 'calibration', qwen, a).suite_status, 'untrusted');
+  assert.equal(grade(e, 'holdout', qwen, a).suite_status, 'trusted');
+  assert.deepEqual(records().packs, packs);
+  const { splits, bank } = records();
+  writeFileSync(manifestPath, JSON.stringify(original));
+  assert.equal(status(), 'untrusted');
+  assert.equal(grade(e, undefined, qwen, b).suite_status, 'trusted');
+  assert.deepEqual(records().splits, splits);
+  assert.equal(records().split_bank, bank);
+  assert.deepEqual(records().packs[first.pack_id], packs[first.pack_id]);
+});

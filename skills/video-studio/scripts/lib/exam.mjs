@@ -199,7 +199,7 @@ const QWEN = 'qwen4-35b-a3b';
 
 // 单卷题序可以变化，换序不能清掉该题库已有的失分。
 function fullBankHash(active) {
-  return bankHash([...active].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return 'full:' + bankHash([...active].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 function coversFullBank(ids, active) {
@@ -927,6 +927,7 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     const packs = { ...old?.packs, [pid]: { ...routeEntry, bank } };
     entry[field][slot] = {
       model_readback: routeEntry.model_readback, bank, packs,
+      ...(old?.splits ? { splits: old.splits, split_bank: old.split_bank ?? old.bank } : {}),
       status: qualifiedFullPacks(packs, active) ? 'trusted' : 'untrusted',
     };
   } else if (key.split) {
