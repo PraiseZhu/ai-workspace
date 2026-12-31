@@ -51,7 +51,11 @@ def duplicates(shots):
     flagged = set()
     for field in SHOT_TEXT.split():
         items = [
-            re.sub(r"S[0-9]+|[0-9.]+秒|[\W_]+", "", shot.get(field, ""))
+            re.sub(
+                r"S\d+|第\s*\d+\s*镜(?:头)?|镜(?:头)?\s*#?\d+|[0-9.]+秒|[\W_]+",
+                "",
+                shot.get(field, ""),
+            )
             for shot in shots
         ]
         counts = Counter(x for x in items if x)
@@ -248,6 +252,7 @@ def check(m, r, draft, folder, partial=False):
     for stream in m["streams"]:
         if stream["index"] in audio:
             expected[f"audio-{stream['index']}"] = track_span(m, stream)
+    require(not audio or "sound" not in r["absent"], "存在音轨，不能把声场记为不存在")
     if audio and not partial:
         require(
             {c["track"] for c in r["sound"]} == set(audio),
@@ -264,8 +269,8 @@ def check(m, r, draft, folder, partial=False):
             else:
                 require(
                     not re.search(
-                        r"未听(?!到|见|出)|没听(?!到|见|出)|没有听(?!到|见|出)|未核听|仅转写|无法听|仅看波形|未回听",
-                        w["method"] + w["evidence"],
+                        r"(?:未|没|没有)听(?!到|见|出|清)|未核听|仅转写|无法听|仅看波形|未回听",
+                        w["method"] + " " + w["evidence"],
                     ),
                     channel + " 不得把未听区间记入复核",
                 )

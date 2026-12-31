@@ -1,9 +1,12 @@
 """Run with python3 -B scripts/test_extract.py from the skill directory."""
 
+import array
+import subprocess
 import copy
 import csv
 import tempfile
 import unittest
+from unittest.mock import patch
 from shutil import which
 from pathlib import Path
 
@@ -64,13 +67,21 @@ class TestVideo(unittest.TestCase):
                 ]
                 self.assertEqual(duplicates(copied), [s["id"] for s in shots])
 
+        numbered = [
+            dict(shot, performance=f"第{i}镜：重复一段说明而没有任何逐镜动作依据")
+            for i, shot in enumerate(shots)
+        ]
+        self.assertEqual(duplicates(numbered), [s["id"] for s in shots])
+
     def test_candidate_unavailable(self):
-        from unittest.mock import patch
         from extract import listen_guide
         from io import BytesIO
 
         with (
-            patch("extract.ff"),
+            patch(
+                "extract.ff",
+                side_effect=lambda *args: args[-1].write_bytes(b"mock waveform"),
+            ),
             patch("extract.subprocess.Popen") as popen,
             patch.dict("sys.modules", {"faster_whisper": None}),
             patch.dict("os.environ"),
@@ -253,6 +264,123 @@ class TestVideo(unittest.TestCase):
         self.assertGreaterEqual(guide, track["end"] - track["start"] - 0.002)
 
     @needs_media
+    def test_dense_cuts(self):
+        src = self.work / "dense.mp4"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=64x48:rate=25:duration=8.16",
+            "-c:v",
+            "libx264",
+            src,
+        )
+        scan(src, self.dest, 0.18, False)
+        m = read(self.dest / "source.json")
+        shots = [
+            dict(id=f"S{i:04d}", start=a, end=a + 2)
+            for i, a in enumerate(range(0, 204, 2), 1)
+        ]
+        out = self.work / "dense"
+        out.mkdir()
+        media(src, m, dict(shots=shots), out)
+        self.assertEqual(
+            [s["frames"] for s in read(out / "media.json")["clips"]], [2] * 102
+        )
+
+    @needs_media
+    def test_short_tone_in_second_clip(self):
+        src = self.work / "tone.mp4"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=64x48:rate=25:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=1.5",
+            "-af",
+            "volume='if(between(t,1.1,1.4),1,0)':eval=frame",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            src,
+        )
+        scan(src, self.dest, 0.18, False)
+        m = read(self.dest / "source.json")
+        shots = [
+            dict(id=f"S{i + 1:04d}", start=i * 25, end=(i + 1) * 25) for i in range(3)
+        ]
+        out = self.work / "tone"
+        out.mkdir()
+        media(src, m, dict(shots=shots), out)
+        for i, shot in enumerate(shots):
+            raw = subprocess.check_output(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(out / "clips" / (shot["id"] + ".mp4")),
+                    "-map",
+                    "0:a:0",
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-f",
+                    "s16le",
+                    "-",
+                ]
+            )
+            samples = array.array("h", raw)
+            self.assertGreaterEqual(len(samples), 15900)
+            loud = [j for j, v in enumerate(samples) if abs(v) > 500]
+            if i == 1:
+                self.assertTrue(loud)
+                self.assertAlmostEqual(loud[0] / 16000, 0.1, delta=0.04)
+                self.assertAlmostEqual(loud[-1] / 16000, 0.4, delta=0.04)
+            else:
+                self.assertFalse(loud)
+
+    @needs_media
+    def test_short_waveform(self):
+        src = self.work / "short-audio.mkv"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=64x48:rate=25:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=16000:duration=0.04",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "flac",
+            src,
+        )
+        scan(src, self.dest, 0.18, False)
+        wave = self.dest / "audio-1-wave.png"
+        self.assertTrue(wave.is_file())
+        self.assertEqual(
+            probe(wave, "-show_streams")["streams"][0]["codec_name"], "png"
+        )
+        self.assertAlmostEqual(read(self.dest / "audio-1-asr.json")["end"], 0.04)
+
+    @needs_media
     def test_offset(self):
         src = self.work / "offset.mp4"
         run(
@@ -383,7 +511,26 @@ class TestVideo(unittest.TestCase):
         )
         part.update(story="   ", style="\t", packaging="\n")
         part["reviews"].pop()
+        silent = copy.deepcopy(part)
+        silent["sound"] = []
+        check(m, silent, draft, self.dest, True)
+        silent["absent"]["sound"] = "声称不存在音轨"
+        with self.subTest(case="existing_track"), self.assertRaises(ValueError):
+            check(m, silent, draft, self.dest, True)
         part["shots"][1]["sound"] = ""
+        part["speech"] = [
+            dict(
+                start=0,
+                end=0.5,
+                track=1,
+                speaker="",
+                mode="",
+                original="",
+                translation="",
+                delivery="",
+            )
+        ]
+        del part["absent"]["speech"]
         with self.assertRaises(ValueError):
             check(m, part, draft, self.dest)
         check(m, part, draft, self.dest, True)
@@ -391,6 +538,10 @@ class TestVideo(unittest.TestCase):
         save(self.dest / "report.json", part)
         export(m, part, self.dest, self.work / "partial", src)
         self.assertIn("部分完成", (self.work / "partial/index.html").read_text())
+        with self.subTest(case="blank_speech"):
+            self.assertNotIn(
+                ">None</p>", (self.work / "partial/index.html").read_text()
+            )
         self.assertIn(
             "audio-1",
             [g["item"] for g in read(self.work / "partial/status.json")["gaps"]],
@@ -417,6 +568,9 @@ class TestVideo(unittest.TestCase):
         bad = copy.deepcopy(r)
         bad["reviews"][-1]["evidence"] = "回听时未听到对白"
         check(m, bad, draft, self.dest)
+        with self.subTest(case="unclear"):
+            bad["reviews"][-1]["evidence"] = "已回听但未听清，音乐遮蔽，需复核对白"
+            check(m, bad, draft, self.dest)
         bad["reviews"][-1]["method"] = "未听，仅转写"
         with self.assertRaises(ValueError):
             check(m, bad, draft, self.dest)
@@ -437,6 +591,26 @@ class TestVideo(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(m, part, draft, self.dest, True)
         (self.dest / "recheck.md").write_text("测试复核", encoding="utf-8")
+        failed = self.work / "failed"
+        with patch("export.media", side_effect=RuntimeError("libx264 unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "libx264"):
+                export(m, r, self.dest, failed, src)
+            with self.subTest(case="no_partial_output"):
+                self.assertFalse(failed.exists())
+            with self.subTest(case="evidence_only"):
+                fallback = self.work / "tables"
+                export(m, r, self.dest, fallback, src, evidence_only=True)
+                self.assertEqual(read(fallback / "status.json")["status"], "partial")
+                self.assertEqual(read(fallback / "report.json")["status"], "partial")
+                self.assertEqual(read(self.dest / "report.json"), r)
+                self.assertEqual(len(read(fallback / "media.json")["intervals"]), 3)
+                self.assertTrue((fallback / "shots.csv").is_file())
+                self.assertTrue((fallback / "keys/0.jpg").is_file())
+                page = (fallback / "index.html").read_text()
+                self.assertIn("仅导出证据", page)
+                self.assertNotIn('href="clips/', page)
+                self.assertNotIn('href="original-', page)
+                audit(src, fallback, True)
         export(m, r, self.dest, out, src)
         self.assertEqual(read(out / "report.json"), r)
         manifest = read(out / "media.json")

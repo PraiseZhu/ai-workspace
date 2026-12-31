@@ -3,6 +3,7 @@
 import argparse
 import base64
 import csv
+import tempfile
 from shutil import copyfile
 from html import escape
 from pathlib import Path
@@ -39,9 +40,16 @@ def table(path, rows, labels):
             writer.writerow([cell(row[k]) for k in labels])
 
 
+def cut_expression(cuts):
+    # A flat chain of additions hits FFmpeg's expression depth limit.
+    if len(cuts) == 1:
+        return f"eq(n,{cuts[0]})"
+    middle = len(cuts) // 2
+    return f"({cut_expression(cuts[:middle])}+{cut_expression(cuts[middle:])})"
+
+
 def media(src, m, r, out):
     """Cut video by decoded frame number. Add each original track on its own clock."""
-    import tempfile
 
     tracks = []
     pts = m["pts"]
@@ -157,7 +165,7 @@ def media(src, m, r, out):
         # Force at known source ordinals. No timestamp rounding to the nearest nominal frame.
         opts = []
         if cuts:
-            opts = ["-force_key_frames", "expr:" + "+".join(f"eq(n,{x})" for x in cuts)]
+            opts = ["-force_key_frames", "expr:" + cut_expression(cuts)]
         segment = (
             ["-segment_frames", ",".join(map(str, cuts))]
             if cuts
@@ -211,12 +219,14 @@ def media(src, m, r, out):
                 if stop <= left or start >= right:
                     first = 0
                     delay = count
-                inputs.extend(["-ss", f"{first / rate:.9f}", "-i", f])
+                # A failed FLAC input seek can silently return EOF. Trim decoded samples instead.
+                inputs.extend(["-i", f])
                 maps.extend(
                     [
                         "-map",
                         f"{j + 1}:a",
                         f"-filter:a:{j}",
+                        f"atrim=start_sample={first}:end_sample={first + count},"
                         f"asetpts=PTS-STARTPTS,adelay={delay}S:all=1,apad,atrim=end_sample={count}",
                     ]
                 )
@@ -270,7 +280,30 @@ def media(src, m, r, out):
     save(out / "media.json", manifest)
 
 
-def export(m, r, root, out, src):
+def export(m, r, root, out, src, *, evidence_only=False):
+    if out.exists() or out.is_symlink():
+        raise FileExistsError(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # Publish only a fully written directory on the same filesystem.
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        stage = Path(tmp) / "package"
+        write_package(m, r, root, stage, src, evidence_only)
+        if out.exists() or out.is_symlink():
+            raise FileExistsError(out)
+        stage.rename(out)
+
+
+def write_package(m, r, root, out, src, evidence_only):
+    if evidence_only:
+        gap = dict(
+            item="仅导出证据",
+            start=0,
+            end=m["duration"],
+            reason="未生成逐镜视频和独立原声，试听文件仅供定位",
+            next="按原件区间索引复核，在编码器齐全的环境重新导出",
+        )
+        r = dict(r, status="partial", gaps=[*r["gaps"], gap])
+
     partial = r["status"] == "partial"
     gaps = missing(m, r) if partial else []
     review = root / "recheck.md"
@@ -281,8 +314,11 @@ def export(m, r, root, out, src):
     ):
         raise ValueError("需先回看并写入 recheck.md")
     out.mkdir(parents=True, exist_ok=False)
+    if evidence_only:
+        save(out / "report.json", r)
+    else:
+        copyfile(root / "report.json", out / "report.json")
     for name in (
-        "report.json",
         "source.json",
         "proof.json",
         "draft.json",
@@ -322,7 +358,29 @@ def export(m, r, root, out, src):
         for suffix in ("wave.png", "levels.csv", "asr.json"):
             f = f"audio-{idx}-{suffix}"
             copyfile(root / f, out / f)
-    media(src, m, r, out)
+    if evidence_only:
+        intervals = [
+            dict(
+                id=s["id"],
+                start=s["start"],
+                end=s["end"],
+                t0=m["pts"][s["start"]],
+                t1=m["pts"][s["end"]],
+            )
+            for s in r["shots"]
+        ]
+        save(
+            out / "media.json",
+            dict(
+                source=m["sha256"],
+                encoding="仅导出证据",
+                intervals=intervals,
+                clips=[],
+                audio=[],
+            ),
+        )
+    else:
+        media(src, m, r, out)
     cuts = [s["start"] for s in r["shots"][1:]]
     extra = [
         k
@@ -439,9 +497,16 @@ img{width:100%;display:block}figure{margin:0}figcaption{font-size:13px}
         line("复核范围", "结构和证据覆盖已核，内容判断见文末复检记录。")
     line(
         "文件说明",
-        "视频片段为重新编码预览，完整音轨含独立尾音。媒体链接请解压资料包后打开。",
+        "仅导出证据，按 shots.csv 和 media.json 的区间回查原片。"
+        if evidence_only
+        else "视频片段为重新编码预览，完整音轨含独立尾音。媒体链接请解压资料包后打开。",
     )
     for idx in r["audio_tracks"]:
+        if evidence_only:
+            html.append(
+                f'<p><a href="audio-{idx}.flac">试听 {idx}</a> · <a href="audio-{idx}-wave.png">波形</a> · <a href="audio-{idx}-levels.csv">音量变化</a> · <a href="audio-{idx}-asr.json">听写候选（未核听）</a></p>'
+            )
+            continue
         if (out / f"original-{idx}.m4a").exists():
             html.append(
                 f'<p><a href="original-{idx}.m4a">原声 {idx} · AAC 直接封装，已核对音频包</a></p>'
@@ -497,7 +562,8 @@ img{width:100%;display:block}figure{margin:0}figcaption{font-size:13px}
                 f'<figure id="f{k}"><img loading="lazy" alt="帧 {k}" src="data:image/jpeg;base64,{jpg}"><figcaption>F{k} · {stamp(pts[k])}</figcaption></figure>'
             )
         html.append("</section>")
-        html.append(f'<a href="clips/{s["id"]}.mp4">播放本镜片段</a>')
+        if not evidence_only:
+            html.append(f'<a href="clips/{s["id"]}.mp4">播放本镜片段</a>')
         line("资产", " · ".join(s["assets"]))
         for k, label in labels.items():
             line(label, s[k])
@@ -506,7 +572,10 @@ img{width:100%;display:block}figure{margin:0}figcaption{font-size:13px}
                 if c["start"] < s["t1"] and c["end"] > s["t0"]:
                     line(
                         stamp(c["start"]),
-                        c.get("original") or c.get("text") or c.get("event"),
+                        c.get("original")
+                        or c.get("text")
+                        or c.get("event")
+                        or "待补核",
                     )
         html.append("</details>")
     for key, (title, cols) in tracks.items():
@@ -538,6 +607,17 @@ if __name__ == "__main__":
     for name in ("source", "dest", "out"):
         p.add_argument(name, type=Path)
     p.add_argument("--partial", action="store_true")
+    p.add_argument(
+        "--evidence-only",
+        action="store_true",
+        help="仅导出取证资料和原件区间，标注部分完成",
+    )
     args = p.parse_args()
     src = args.source.resolve(strict=True)
-    export(*audit(src, args.dest, args.partial), args.dest, args.out, src)
+    export(
+        *audit(src, args.dest, args.partial),
+        args.dest,
+        args.out,
+        src,
+        evidence_only=args.evidence_only,
+    )

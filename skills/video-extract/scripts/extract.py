@@ -180,14 +180,6 @@ def listen_guide(path, start, stop, model=None):
     import sys
 
     stem = path.with_suffix("")
-    ff(
-        path,
-        "-filter_complex",
-        "showwavespic=s=1800x300:colors=teal:scale=sqrt",
-        "-frames:v",
-        1,
-        str(stem) + "-wave.png",
-    )
     cmd = [
         "ffmpeg",
         "-nostdin",
@@ -240,6 +232,18 @@ def listen_guide(path, start, stop, model=None):
         p.stdout.close()
         if p.wait() or k == 0:
             raise ValueError("声音测量失败")
+    # showwavespic may exit successfully without a file if width exceeds sample count.
+    wave = Path(str(stem) + "-wave.png")
+    ff(
+        path,
+        "-filter_complex",
+        f"showwavespic=s={min(1800, k)}x300:colors=teal:scale=sqrt",
+        "-frames:v",
+        1,
+        wave,
+    )
+    if not wave.is_file() or not wave.stat().st_size:
+        raise ValueError("未生成有效的音轨波形图")
     result = dict(start=start, end=stop, status="未启用离线听写", segments=[])
     if model:
         import os
