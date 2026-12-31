@@ -1770,15 +1770,20 @@ const visualSubjects = [
   ['桌子', '桌面', '桌上', '茶几'],
 ];
 
-// “亮着的吊灯”和“吊灯亮着”都指向吊灯。只消去出镜动作，保留未说明的修饰成分。
-const sceneAction = /^(?:出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动)$/u;
+// 同一个对象可以放在动作前后。“出现重影”没有方位补语，不能像“出现在画面里”一样删掉。
+const sceneAction = /出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动/u;
+const leadingAction = /^(?:出现|见到|看见|看到|观察到|检测到|发现|拍到|包含|包括|显示|呈现|画出|绘制|展示|描绘)(?:了|过)?/u;
+const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到).+$/u;
 
 function missingObject(phrase) {
-  const text = phrase.replace(/^(?:任何|明显|其他|新的|的|发现|看见|看到|观察到|检测到)+/u, '')
-    .replace(/[了的。！!]+$/u, '');
-  const before = text.indexOf('的');
-  if (before > 0 && sceneAction.test(text.slice(0, before))) return text.slice(before + 1);
-  return text.length > 2 && sceneAction.test(text.slice(-2)) ? text.slice(0, -2) : text;
+  const text = phrase.replace(/[了的。！!]+$/u, '').replace(leadingAction, '')
+    .replace(/^(?:任何|明显|其他|新的|的)+/u, '');
+  const modifier = text.match(sceneAction);
+  if (modifier?.index === 0 && text[modifier[0].length] === '的') return text.slice(modifier[0].length + 1);
+  const location = text.search(locationAction);
+  if (location > 0) return text.slice(0, location);
+  if (modifier?.index > 0 && modifier.index + modifier[0].length === text.length) return text.slice(0, modifier.index);
+  return text;
 }
 
 // 否定句需要指明缺少的对象。只和实际引用的原句比较，不把题面模板当证据。
