@@ -1895,13 +1895,17 @@ function namesMissingSubject(object, quoted) {
   const genericSubject = /^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u;
   const core = subject.replace(/^(?:特写|近景|中景|远景|全景|面部|脸部|手部)的?/u, '')
     .replace(/的?(?:面部|脸部|手部|特写|近景|中景|远景|全景)$/u, '');
-  // 核心词应落在名词短语末尾，不能从“哑光发束”中只截取前置属性。
-  if (core !== subject && /^\p{Script=Han}{2,}$/u.test(core) && !genericSubject.test(core)
-      && isSpatialComplement('', core)
-      && !/^(?:清晰|模糊|可见|入画|哑光|高光|反光|透明)$/u.test(core)) {
-    const phrases = quoted.split(sceneAction).flatMap(part =>
-      part.split(/[^\p{Script=Han}]|清晰可见|依稀可见|保持|呈现|以及|[与或]/u));
-    if (phrases.some(phrase => phrase.endsWith(core))) return true;
+  // 只接受引文中的对象名称或动作的主语，不从属性描述里截取任意子串。
+  if (core !== subject && /^\p{Script=Han}{2,}$/u.test(core) && !genericSubject.test(core)) {
+    const named = visualSubjects.some(group => group.some(name => core.endsWith(name)))
+      || /(?:[一二三四五六七八九十两]+席|发束|发丝|发辫|头发|衣袖|衣领|衣摆|服饰|眼睛|双手|手指|道具|铜壶|杯子|座椅|窗户|雪山)$/u.test(core);
+    for (const phrase of quoted.split(/[^\p{Script=Han}]|以及|[与或]/u)) {
+      const predicate = phrase.search(sceneAction);
+      const location = phrase.search(locationAction);
+      const end = [predicate, location].filter(index => index > 0);
+      if (end.length && phrase.slice(0, Math.min(...end)).endsWith(core)) return true;
+      if (named && phrase.includes(core)) return true;
+    }
   }
   // 对象与修饰语分别核对，不能仅因“模糊的人物”含“人物”就认定符合引文。
   for (const group of visualSubjects) {
@@ -1929,8 +1933,14 @@ function describesFrame(description, quoted) {
   const [, negative, object] = claim;
   if (negative) {
     if (!object) return negative.length > 1;
-    const subjects = object.replace(/(?:等等?|之类)(?:的?(?:对象|物件|元素|内容|事物|物体|道具|角色))?$/u, '');
-    return subjects.split(/以及|并且|[、与或]|(?<!违)和/u).every(part => namesMissingSubject(part, quoted));
+    const parts = object.split(/以及|并且|[、与或]|(?<!违)和/u);
+    // 列举结束后的类别说明不属于最后一个对象，仍逐项核对所有列出的对象。
+    return parts.every((part, i) => {
+      if (namesMissingSubject(part, quoted)) return true;
+      if (i !== parts.length - 1) return false;
+      const ending = part.match(/^(.+?)(?:等(?!待|级|号|于)|之类)/u);
+      return Boolean(ending && namesMissingSubject(ending[1], quoted));
+    });
   }
   if (!object || /属于|归属|对应|判断|适用|题目|要求|reference-storyboard/u.test(object)) return false;
   // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
