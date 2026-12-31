@@ -2,6 +2,7 @@ import { formatRepoCardForDispatch, readRepoCard } from '../scripts/lib/repo-car
 import { assertReceiptHelp, bindings, installBindings, source } from './lead-fixture.mjs';
 // batch.mjs：批准执行 2026-11-07 改版——按依赖一次列出能并行开工的子 issue、派发防重、开工消息。
 import { AGY_RULE_HINT } from '../scripts/lib/build-dispatch-footer.mjs';
+import { emit } from '../scripts/event.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -741,6 +742,7 @@ test('claim CLI 记录 ACP 回执的实际模型并拒绝未知引擎', () => {
 });
 
 function runMergeRequest({
+  verdicts,
   repo = 'PraiseZhu/app', order = '', hard = false, changes = {},
   issuePrMerged = null, orderPrMerged = null, task = ref(13), labels = [], charterOver = {},
   labelActor = 'praisebuild[bot]', pushedAt = '2026-11-13T11:00:00Z', removed = false,
@@ -748,12 +750,19 @@ function runMergeRequest({
   const fixture = parentFixture({ cBody: childBody({ deps: hard ? '等 #11 合进 main' : '无' }) });
   const mergedAt = '2026-11-13T12:00:00Z';
   fixture[commentsKey(10)] = [CHARTER_COMMENT({ merge: { auto_request: true, bases: ['main'] }, ...charterOver })];
-  fixture[commentsKey(13)] = [passEvent(13)];
+  fixture[commentsKey(13)] = verdicts ? [] : [passEvent(13)];
   fixture[`api repos/${REPO}/pulls/7`] = {
     state: 'open', draft: false, base: { ref: 'main' }, head: { sha: 'a'.repeat(40), ref: 'feature' },
     user: { login: 'PraiseZhu' },
     body: `任务 issue：${task}\n${order}`, labels, ...changes,
   };
+  if (verdicts) {
+    fixture[`pr checks 7 --repo ${REPO} --json name,bucket`] = [{ name: 'unit', bucket: 'pass' }];
+    const gh = ghFrom(fixture);
+    for (const type of verdicts) {
+      emit({ gh, type, itemRef: ref(13), pr: 7, head: 'a'.repeat(40), note: type });
+    }
+  }
   fixture[`api repos/${REPO}/issues/7/events?per_page=100&page=1`] = [
     { event: 'labeled', label: { name: 'mivo-review:merge-ready' }, actor: { login: labelActor }, created_at: mergedAt },
     ...(removed ? [{ event: 'unlabeled', label: { name: 'mivo-review:merge-ready' }, actor: { login: labelActor }, created_at: '2026-11-13T12:01:00Z' }] : []),
@@ -771,6 +780,15 @@ function runMergeRequest({
   const { ghPath } = writeFixture(JSON.parse(JSON.stringify(fixture).replaceAll(REPO, repo)));
   return spawnSync(process.execPath, [CLI, 'merge-request', '--pr', `${repo}#7`, '--root', `${repo}#10`, '--lead', 'lead-1', '--gh-fixture', ghPath], { encoding: 'utf8' });
 }
+
+test('#1063 merge-request：同一版本要改时拒绝，再通过后放行', () => {
+  const verdicts = ['verdict_pass', 'verdict_revise'];
+  const blocked = runMergeRequest({ verdicts });
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr, /最新的裁决不是通过/);
+  const passed = runMergeRequest({ verdicts: [...verdicts, 'verdict_pass'] });
+  assert.equal(passed.status, 0, passed.stderr);
+});
 
 test('merge-request：章程授权的 PraiseZhu 子 PR 不需放行标签，其他 owner 仍须用户授权', () => {
   const self = runMergeRequest({ hard: true, issuePrMerged: true });
