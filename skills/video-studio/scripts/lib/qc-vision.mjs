@@ -1765,15 +1765,24 @@ export function isReadbackKnown(value) {
 // 只看本端说明中的画面信息。时刻编号、另一端的描述和答题结论都不能作为依据。
 function hasMomentBasis(text, endpoint) {
   const otherEnd = endpoint === 'first' ? /末帧|尾帧|reference-storyboard-last\.png/u : /首帧|reference-storyboard-first\.png/u;
-  const anchor = /reference-storyboard-(?:first|last)\.png|本刻|此刻|该刻|这一刻|当前时刻|本帧|首帧|末帧|尾帧|分镜|参考图/u;
-  return text.split(/[，,。！？；;\n]/u).some((sentence) => {
-    const local = sentence.split(otherEnd, 1)[0];
-    const start = local.search(anchor);
-    if (start < 0) return false;
-    const description = local.slice(start).replace(/不适用|无需作答|免验|跳过/gu, '');
-    const absent = /没有|无(?!需)|未见|未画|未出现|未入画|不见|不含|不存在|看不到|缺少|缺失|空无/u;
-    const depicted = /只有|仅有|只画|仅画|只见|仅见|仅显示|只显示|(?:画面|分镜图?|参考图|本刻|本帧|首帧|末帧|尾帧)(?:里|中|上)?(?:是|为|呈现|显示|画着)[\p{L}]{2}/u;
-    return absent.test(description) || depicted.test(description);
+  const anchor = /reference-storyboard-(?:first|last)\.png|本刻|此刻|该刻|这一刻|当前时刻|本帧|首帧|末帧|尾帧|分镜|参考图|画面/u;
+  // 归属和本端说明可以在同一句。另一端之后须重新找到本端说明，不能借用另一端的画面。
+  return text.split(/[。！？；;\n]/u).some((sentence) => {
+    const clauses = sentence.split(/[，,]/u);
+    return clauses.some((clause, index) => {
+      const local = clause.split(otherEnd, 1)[0];
+      const start = local.search(anchor);
+      if (start < 0) return false;
+      let description = local.slice(start);
+      const next = clauses[index + 1];
+      if (local === clause && /(?:里|中|上|：)$/u.test(description.trim()) && next && !otherEnd.test(next) && !/属于|归属|对应/u.test(next)) {
+        description += next;
+      }
+      description = description.replace(/不适用|无需作答|免验|跳过/gu, '');
+      const absent = /没有|无(?!需)|未见|未画|未出现|未入画|不见|不含|不存在|看不到|缺少|缺失|空无/u;
+      const depicted = /(?:是|为|并非|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着)[\p{L}]{2}/u;
+      return absent.test(description) || depicted.test(description);
+    });
   });
 }
 

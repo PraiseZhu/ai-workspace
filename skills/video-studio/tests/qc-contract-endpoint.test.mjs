@@ -423,11 +423,20 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     Object.assign(bad.answers.find((a) => a.id === must1.id), naPayload, { note: badNote });
     assert.ok(validateVisionReport(bad, k).reasons.includes('BAD_SCHEMA'), badNote);
   }
-  const naturalValid = structuredClone(validBase);
-  Object.assign(naturalValid.answers.find((a) => a.id === must1.id), naPayload, {
-    note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于末帧 S57，本刻分镜只画了户外山林，厅堂与人物尚未入画',
-  });
-  assert.equal(validateVisionReport(naturalValid, key1).valid, true);
+  for (const basis of [
+    '本刻分镜只画了户外山林，厅堂与人物尚未入画',
+    '本刻分镜不是室内厅堂',
+    '本刻分镜并非室内厅堂',
+    '本刻分镜只是户外山林',
+    '画面中没有室内厅堂',
+    '本刻分镜里，远处是一片山林',
+  ]) {
+    const naturalValid = structuredClone(validBase);
+    Object.assign(naturalValid.answers.find((a) => a.id === must1.id), naPayload, {
+      note: `「室内厅堂三位人物围坐，主光源为暖色吊灯」属于末帧 S57，${basis}`,
+    });
+    assert.equal(validateVisionReport(naturalValid, key1).valid, true, basis);
+  }
 
   // 3c. 闪烁契约题与 text/question 写法分离的白闪题，出题与收卷一致禁豁免
   const flashCustom = setupMultiMomentFixture(t, { bindRefs: true });
