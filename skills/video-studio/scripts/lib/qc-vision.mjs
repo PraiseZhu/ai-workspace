@@ -1773,17 +1773,19 @@ const visualSubjects = [
 // 同一个对象可以放在动作前后。“出现重影”没有方位补语，不能像“出现在画面里”一样删掉。
 const sceneAction = /出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动/u;
 const leadingAction = /^(?:出现|见到|看见|看到|观察到|检测到|发现|拍到|包含|包括|显示|呈现|画出|绘制|展示|描绘)(?:了|过)?/u;
-const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到)(.+)$/u;
+const locationAction = /((?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到))(.+)$/u;
 
-// 动作本身引出处所，不限定地名。只排除状态补语，区分“闪烁中”和“森林中”。
-function isSpatialComplement(text) {
-  // 先去掉方位尾缀，再看它修饰的是状态、动作还是地点。
-  // “虚化的背景中”的中心词是“背景”，不能因为前面有“虚化”就拒收。
+// “出现/站/坐”本身有位置含义。“处于/处在”也能引出状态，不能只凭一个“中”字认定地点。
+function isSpatialComplement(action, text) {
   const core = text.replace(/(?:当中|之[中内上下]|[里内中上下])$/u, '');
-  const state = /状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件/u;
-  const quality = /(?:闪烁|频闪|偏暗|偏亮|过暗|过亮|过曝|欠曝|熄灭|关闭|开启|不足|模糊|重影|虚焦|变形|噪点|异常|虚化|畸变|失焦|偏色|拖影|卡顿|锯齿|破损|穿模)$/u;
-  const motion = /(?:抖动|运动|奔跑|行走|晃动|倾斜|旋转|震动|摇摆)$/u;
-  return !!core && !state.test(core) && !quality.test(core) && !motion.test(core);
+  if (!core || /状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件/u.test(core)) return false;
+  // 看中心词而非修饰语：“运动场”“虚化的背景”是空间，“运动”“虚化”不是。
+  const quality = /(?:闪烁|频闪|偏暗|偏亮|过暗|过亮|过曝|欠曝|熄灭|关闭|开启|不足|模糊|重影|虚焦|变形|噪点|异常|虚化|畸变|失焦|偏色|拖影|卡顿|锯齿|破损|穿模|运动|抖动|奔跑|行走|晃动|倾斜|旋转|震动|摇摆)$/u;
+  if (quality.test(core)) return false;
+  if (action !== '处于' && action !== '处在') return true;
+  if (/(?:阴影|树影|倒影|月色|夜色|暮色|景色|灯影|光影)$/u.test(core)) return true;
+  const predicateEnding = /[动走跑跳曲斜转摆震颤扭飘流晃化糊焦暗淡亮白灰黑色影尾差散纹止形歪胧]$/u;
+  return !predicateEnding.test(core);
 }
 
 function missingObject(phrase) {
@@ -1792,7 +1794,7 @@ function missingObject(phrase) {
   const modifier = text.match(sceneAction);
   if (modifier?.index === 0 && text[modifier[0].length] === '的') return text.slice(modifier[0].length + 1);
   const location = text.match(locationAction);
-  if (location?.index > 0 && isSpatialComplement(location[1])) return text.slice(0, location.index);
+  if (location?.index > 0 && isSpatialComplement(location[1], location[2])) return text.slice(0, location.index);
   if (modifier?.index > 0 && modifier.index + modifier[0].length === text.length) return text.slice(0, modifier.index);
   return text;
 }
