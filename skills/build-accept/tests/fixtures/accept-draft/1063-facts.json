@@ -1,0 +1,140 @@
+{
+  "root": "PraiseZhu/ai-workspace#1063",
+  "standalone": true,
+  "state": "closed",
+  "ready": false,
+  "revision": "99d8265527bb38191e501fe2f46e7b584483e5553ac34e2ba938eb642af0eeba",
+  "prs": [
+    {
+      "ref": "PraiseZhu/ai-workspace#1064",
+      "author": "PraiseZhu",
+      "state": "closed",
+      "merged": true,
+      "head": "9c585c4ffa177034a78641fdb713d0b7b65e215b",
+      "mergeCommit": "f222a284d4339a1e8e62ddcd49cdd0868f874b05",
+      "url": "https://github.com/PraiseZhu/ai-workspace/pull/1064"
+    }
+  ],
+  "children": [],
+  "unlinked_children": [],
+  "sc": [
+    {
+      "id": "SC1",
+      "text": "SC1 同一子 issue、同一 head 依次记 verdict_pass、verdict_revise、verdict_pass：第三次返回 duplicate 为 false 并发出新评论；没有夹着 verdict_revise 的连续两次 verdict_pass，第二次仍返回 duplicate 为 true、不发评论。撤掉 event.mjs 改动时第一条用例失败。验证：unit（测试点：skills/approve-exec/tests/event.test.mjs）",
+      "layer": "unit",
+      "manual": false,
+      "allow_auto_evidence": false
+    },
+    {
+      "id": "SC2",
+      "text": "SC2 上述序列之后 `batch.mjs merge-request` 对该 head 退出码 0；只有 verdict_pass、verdict_revise 两步时仍拒绝并报「最新裁决不是通过」。验证：unit（测试点：skills/approve-exec/tests/batch.test.mjs merge-request）",
+      "layer": "unit",
+      "manual": false,
+      "allow_auto_evidence": false
+    },
+    {
+      "id": "SC3",
+      "text": "SC3 `node --test skills/approve-exec/tests` 全部通过，没有新增 skip 或 todo，CI 文件未改。验证：unit（测试点：skills/approve-exec/tests）",
+      "layer": "unit",
+      "manual": false,
+      "allow_auto_evidence": false
+    },
+    {
+      "id": "SC4",
+      "text": "SC4 合入并五机同步后，M3 MAX、M4 PRO 两台工作台的 `skills/approve-exec/scripts/event.mjs` 与合并版本一致，并在两台各用 `--gh-fixture` 夹具跑一遍通过→要改→通过，第三步 duplicate 为 false。验证：cindy-mac，证据：自动（同步回执、文件摘要和命令退出码）",
+      "layer": "cindy-mac",
+      "manual": true,
+      "allow_auto_evidence": true
+    }
+  ],
+  "handoffs": [
+    {
+      "number": 1,
+      "url": "https://github.com/PraiseZhu/ai-workspace/issues/1063#issuecomment-8247697757",
+      "body": "[批准执行] 交接验收 · 第 1 次\n总 issue：PraiseZhu/ai-workspace#1063 · lead 验收：2026-12-31T15:32:20+08:00 · 台账 —\n\n## 结论\n\n同一版本要改后能重新记录通过，后续重复请求仍去重。四项验收均通过，五机同步报告含环境告警，详见上线后验证。\n\n## 子 PR\n\n| 子 issue | PR | lead 通过时的 head | 当前 head | 车道 | Ready 后还会有人推送吗 |\n|---|---|---|---|---|---|\n| PraiseZhu/ai-workspace#1063 | #1064（已合并） | 9c585c4ffa177034a78641fdb713d0b7b65e215b | 9c585c4ffa177034a78641fdb713d0b7b65e215b | personal | 否 |\n\n## 整体验收项\n\n| SC | lead 结果 | lead 证据 | 给验收机的提示 |\n|---|---|---|---|\n| SC1 | 通过 | 同一提交连续通过只发一次，其他版本要改无效，本版本要改后可再通过。独立对照旧版第三步 duplicate=true，修复后 false，评论数从 2 增至 3。 | — |\n| SC2 | 通过 | 真实 merge-request 在通过后要改时退出 2，报最新的裁决不是通过。重新通过后退出 0。撤修两条新增测试均失败。 | — |\n| SC3 | 通过 | node skills/approve-exec/scripts/run-tests.mjs 全部 47 个文件通过，退出 0。独立测试 749 通过、2 项既有跳过、0 todo。CI 7/7 通过，含超时重跑通过的 lethe-checks，CI 文件未改。 | — |\n| SC4 | 通过 | 两台工作台 live 脚本 SHA256 均为 7d76dc481d9f44da178d2450e2bd53e60f76bc8d9f212396e533e03c3e880fbd，与合入版一致。真机测试员分别用 --gh-fixture 执行通过、要改、通过、通过，退出码均为 0，duplicate 均为 false,false,false,true。 | — |\n\n## 请重点查\n\n1. 同步状态 ATTENTION，双机实际执行结果正常。\n\n## lead 没验到的\n\n- 无\n\n## 上线后验证\n\n- 2026-12-31 07:27 UTC 启动同步，5 台在线，离线 0 台，冲突 0。报告 ATTENTION，B1 自检 4 台通过、1 台失败。两台保留原有模型路由差异，其中一台的 Codex 后台服务套接字自检提示过期或不可达。未覆盖路由，未重启服务。\n- 双机脚本与合入版本一致，夹具调用全部通过。本单的裁决去重验收已完成，环境告警单列。\n\n## 范围核对\n\n- 涉及仓库：PraiseZhu/ai-workspace\n- 只改 event.mjs 和两份回归测试，未改合并条件和历史评论。\n\n## 收尾清单\n\n| 子 PR | 部署 | 首轮证据 | 删定时任务 | 清工作树 | 归档 |\n|---|---|---|---|---|---|\n| PraiseZhu/ai-workspace#1064 | 合入后工作台同步，双机核对脚本摘要一致（来源：同步管家和双机 SHA256 核验，2026-12-31T07:29:19Z） | 两台工作台各用夹具执行四次裁决，第三次写入，第四次去重。（来源：真机测试员独立复测 event.mjs emit --gh-fixture，2026-12-31T07:29:25Z） | 不需要；已核查两台执行工作台，本 run 无残留自动化（0 条）。（来源：schedule_list 按任务、成员和 PR 链接核查，2026-12-31T07:30:26Z） | PraiseZhu/ai-workspace 0 残留工作树、0 残留本地分支；远端分支 fix/1063-verdict-repass 平台已删；远端分支 fix/1063-verdict-repass：平台已删（脚本实查不存在）（来源：closeout-preflight (git worktree list / git branch)，2026-12-31T07:26:54.159Z） | 三名独立执行成员已归档，孤立成员 0 个。直派主会话保留至 BUILD 验收。（来源：end_team 和归档批次 orcaOrphans，2026-12-31T07:30:26Z） |\n\n- PraiseZhu/ai-workspace#1064（mac）效果已核实，版本 f222a284d4339a1e8e62ddcd49cdd0868f874b05 → f222a284d4339a1e8e62ddcd49cdd0868f874b05，开关 开，输入 8，输出 6，执行者 executor，来源见首轮证据栏\n\n本 run 残留定时任务：0 个\n\n自动化删除清单：已核查两台执行工作台，本 run 无残留自动化（0 条）。\n\n<!-- approve-exec:closeout v1 {\"closeout_schema\":1,\"closeout\":{\"residual_schedules\":0,\"prs\":{\"PraiseZhu/ai-workspace#1064\":{\"deploy\":{\"status\":\"done\",\"target\":\"合入后工作台同步，双机核对脚本摘要一致\",\"source\":\"同步管家和双机 SHA256 核验\",\"environment\":\"mac\",\"actual_version\":\"f222a284d4339a1e8e62ddcd49cdd0868f874b05\",\"expected_version\":\"f222a284d4339a1e8e62ddcd49cdd0868f874b05\",\"loaded\":true,\"enabled\":true,\"rollback\":false,\"checked_at\":\"2026-12-31T07:29:19Z\"},\"first_run\":{\"status\":\"done\",\"target\":\"两台工作台各用夹具执行四次裁决，第三次写入，第四次去重。\",\"source\":\"真机测试员独立复测 event.mjs emit --gh-fixture\",\"checked_at\":\"2026-12-31T07:29:25Z\",\"environment\":\"mac\",\"version\":\"f222a284d4339a1e8e62ddcd49cdd0868f874b05\",\"online\":true,\"actor\":\"executor\",\"mode\":\"direct_run\",\"outcome\":\"passed\",\"input_count\":8,\"output_count\":6,\"passed\":true},\"schedules_deleted\":{\"status\":\"not_needed\",\"target\":\"已核查两台执行工作台，本 run 无残留自动化（0 条）。\",\"source\":\"schedule_list 按任务、成员和 PR 链接核查\",\"checked_at\":\"2026-12-31T07:30:26Z\"},\"worktree_cleaned\":{\"status\":\"done\",\"target\":\"PraiseZhu/ai-workspace 0 残留工作树、0 残留本地分支；远端分支 fix/1063-verdict-repass 平台已删；远端分支 fix/1063-verdict-repass：平台已删（脚本实查不存在）\",\"source\":\"closeout-preflight (git worktree list / git branch)\",\"checked_at\":\"2026-12-31T07:26:54.159Z\",\"remote_branch\":{\"branch\":\"fix/1063-verdict-repass\",\"status\":\"already_deleted\",\"exists_before\":false,\"exists_after\":false,\"tip_sha\":null,\"deleted\":false,\"mismatch\":false,\"reason\":\"平台已删（远端不存在）\"}},\"archived\":{\"status\":\"done\",\"target\":\"三名独立执行成员已归档，孤立成员 0 个。直派主会话保留至 BUILD 验收。\",\"source\":\"end_team 和归档批次 orcaOrphans\",\"checked_at\":\"2026-12-31T07:30:26Z\"}}}}} -->\n",
+      "created_at": "2026-12-31T07:32:26Z"
+    }
+  ],
+  "acceptance_count": 1,
+  "failure_count": 0,
+  "latest_verdict": "通过",
+  "closeout": {
+    "schema": 1,
+    "closeout": {
+      "residual_schedules": 0,
+      "prs": {
+        "PraiseZhu/ai-workspace#1064": {
+          "deploy": {
+            "status": "done",
+            "target": "合入后工作台同步，双机核对脚本摘要一致",
+            "source": "同步管家和双机 SHA256 核验",
+            "environment": "mac",
+            "actual_version": "f222a284d4339a1e8e62ddcd49cdd0868f874b05",
+            "expected_version": "f222a284d4339a1e8e62ddcd49cdd0868f874b05",
+            "loaded": true,
+            "enabled": true,
+            "rollback": false,
+            "checked_at": "2026-12-31T07:29:19Z"
+          },
+          "first_run": {
+            "status": "done",
+            "target": "两台工作台各用夹具执行四次裁决，第三次写入，第四次去重。",
+            "source": "真机测试员独立复测 event.mjs emit --gh-fixture",
+            "checked_at": "2026-12-31T07:29:25Z",
+            "environment": "mac",
+            "version": "f222a284d4339a1e8e62ddcd49cdd0868f874b05",
+            "online": true,
+            "actor": "executor",
+            "mode": "direct_run",
+            "outcome": "passed",
+            "input_count": 8,
+            "output_count": 6,
+            "passed": true
+          },
+          "schedules_deleted": {
+            "status": "not_needed",
+            "target": "已核查两台执行工作台，本 run 无残留自动化（0 条）。",
+            "source": "schedule_list 按任务、成员和 PR 链接核查",
+            "checked_at": "2026-12-31T07:30:26Z"
+          },
+          "worktree_cleaned": {
+            "status": "done",
+            "target": "PraiseZhu/ai-workspace 0 残留工作树、0 残留本地分支；远端分支 fix/1063-verdict-repass 平台已删；远端分支 fix/1063-verdict-repass：平台已删（脚本实查不存在）",
+            "source": "closeout-preflight (git worktree list / git branch)",
+            "checked_at": "2026-12-31T07:26:54.159Z",
+            "remote_branch": {
+              "branch": "fix/1063-verdict-repass",
+              "status": "already_deleted",
+              "exists_before": false,
+              "exists_after": false,
+              "tip_sha": null,
+              "deleted": false,
+              "mismatch": false,
+              "reason": "平台已删（远端不存在）"
+            }
+          },
+          "archived": {
+            "status": "done",
+            "target": "三名独立执行成员已归档，孤立成员 0 个。直派主会话保留至 BUILD 验收。",
+            "source": "end_team 和归档批次 orcaOrphans",
+            "checked_at": "2026-12-31T07:30:26Z"
+          }
+        }
+      }
+    }
+  },
+  "lead": {
+    "lead_session": "local:redacted",
+    "user_words": "看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）"
+  },
+  "merged_pr_audit": [
+    {
+      "pr": "PraiseZhu/ai-workspace#1064",
+      "head": "9c585c4ffa177034a78641fdb713d0b7b65e215b",
+      "ok": true,
+      "detail": "依据合并 head 上的 local-review 检查 https://github.com/PraiseZhu/ai-workspace/runs/163839885926（tier=full，状态 completed/success，档位 审查:单审+e2e）",
+      "source": "local-review",
+      "evidence_actor": "local-review"
+    }
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "revision": "62155f3f104e00b60f510f57487cce7da9e6dcff059c1c37f2c0e7585abf4ef6",
+  "closeout_schema": 1,
+  "closeout": {
+    "residual_schedules": 0,
+    "prs": {
+      "PraiseZhu/ai-workspace#1041": {
+        "deploy": {
+          "status": "done",
+          "target": "五机同步已完成，非视频路由漂移交同步管家处理",
+          "source": "同步报告、主检出及生效版本核对",
+          "checked_at": "2026-12-31T05:25:00Z",
+          "environment": "mac",
+          "expected_version": "ae8c59b1194255b7db454c4aaff187dffcffba45",
+          "actual_version": "ae8c59b1194255b7db454c4aaff187dffcffba45",
+          "enabled": true,
+          "loaded": true
+        },
+        "first_run": {
+          "status": "done",
+          "target": "核对真实改派路由并启动新会话，原判卷拒收单卷，由 #1061 回补。",
+          "source": "https://github.com/PraiseZhu/ai-workspace/issues/1040#issuecomment-8245276283",
+          "checked_at": "2026-12-31T05:26:00Z",
+          "environment": "mac",
+          "version": "ae8c59b1194255b7db454c4aaff187dffcffba45",
+          "actor": "executor",
+          "mode": "direct_run",
+          "online": true,
+          "input_count": 1,
+          "output_count": 1,
+          "outcome": "passed",
+          "record_ref": "https://github.com/PraiseZhu/ai-workspace/issues/1040#issuecomment-8245276283"
+        },
+        "schedules_deleted": {
+          "status": "not_needed",
+          "target": "已核查两台调度机，本任务两张 PR 卡的跟进均已停止，无残留自动化（0 条）。",
+          "source": "schedule_list 与 PR 卡停止回执",
+          "checked_at": "2026-12-31T06:59:45Z"
+        },
+        "worktree_cleaned": {
+          "status": "done",
+          "target": "已清理，远端分支平台已删，备份 _tmp/worktree-backup/1040-qwen-qc（2881 个文件）；远端分支 feat/1040-qwen-qc：平台已删（脚本实查不存在）",
+          "source": "git worktree list、git branch、closeout-clean、git ls-remote",
+          "checked_at": "2026-12-31T05:26:55Z",
+          "remote_branch": {
+            "branch": "feat/1040-qwen-qc",
+            "status": "already_deleted",
+            "exists_before": false,
+            "exists_after": false,
+            "tip_sha": null,
+            "deleted": false,
+            "mismatch": false,
+            "reason": "平台已删（远端不存在）"
+          }
+        },
+        "archived": {
+          "status": "done",
+          "target": "该 PR 已完成的独立助手已归档，直派执行会话留待验收",
+          "source": "Orca 归档回执",
+          "checked_at": "2026-12-31T06:59:45Z"
+        }
+      },
+      "PraiseZhu/ai-workspace#1061": {
+        "deploy": {
+          "status": "done",
+          "target": "五机同步已完成，非视频路由漂移交同步管家处理",
+          "source": "同步报告、主检出及生效版本核对",
+          "checked_at": "2026-12-31T07:08:00Z",
+          "environment": "mac",
+          "expected_version": "e49e35aca21f7c40617db303ef8d23c8c7d050ef",
+          "actual_version": "e49e35aca21f7c40617db303ef8d23c8c7d050ef",
+          "enabled": true,
+          "loaded": true
+        },
+        "first_run": {
+          "status": "done",
+          "target": "两份原卷均已登记，未通过资格判定，工具正确返回 untrusted。",
+          "source": "https://github.com/PraiseZhu/ai-workspace/issues/1040#issuecomment-8247277993",
+          "checked_at": "2026-12-31T07:10:49Z",
+          "environment": "mac",
+          "version": "e49e35aca21f7c40617db303ef8d23c8c7d050ef",
+          "actor": "executor",
+          "mode": "direct_run",
+          "online": true,
+          "input_count": 2,
+          "output_count": 2,
+          "outcome": "passed",
+          "record_ref": "https://github.com/PraiseZhu/ai-workspace/issues/1040#issuecomment-8247277993"
+        },
+        "schedules_deleted": {
+          "status": "not_needed",
+          "target": "已核查两台调度机，本任务两张 PR 卡的跟进均已停止，无残留自动化（0 条）。",
+          "source": "schedule_list 与 PR 卡停止回执",
+          "checked_at": "2026-12-31T06:59:45Z"
+        },
+        "worktree_cleaned": {
+          "status": "done",
+          "target": "已清理，远端分支平台已删，备份 _tmp/worktree-backup/1040-single-exam（73 个文件）；远端分支 fix/1040-single-exam：平台已删（脚本实查不存在）",
+          "source": "git worktree list、git branch、closeout-clean、git ls-remote",
+          "checked_at": "2026-12-31T07:00:55Z",
+          "remote_branch": {
+            "branch": "fix/1040-single-exam",
+            "status": "already_deleted",
+            "exists_before": false,
+            "exists_after": false,
+            "tip_sha": null,
+            "deleted": false,
+            "mismatch": false,
+            "reason": "平台已删（远端不存在）"
+          }
+        },
+        "archived": {
+          "status": "done",
+          "target": "该 PR 已完成的独立助手已归档，直派执行会话留待验收",
+          "source": "Orca 归档回执",
+          "checked_at": "2026-12-31T06:59:45Z"
+        }
+      }
+    }
+  },
+  "sc": [
+    {
+      "id": "SC1",
+      "result": "通过",
+      "evidence": "回补 PR #1061 合并 head 7771e48d 上 local-review full（单审+e2e）completed/success、CI 7/7；e2e 用真实入口 vs.mjs 实测单卷两包及格才 trusted、任一份不及格仍 untrusted、重复包号 DUPLICATE_EXAM_PACK 且可信表不变、默认派单与 main 逐字一致、--qwen 模板与 WAIT_FOR_CREW，撤掉改动正例失败（引用执行会话与审查、e2e 报告）；BUILD 在 M4 PRO 合并版 e49e35ac 复跑 qc-alt-verifier.test.mjs → 11/11 pass、0 skip，exit 0"
+    },
+    {
+      "id": "SC2",
+      "result": "通过",
+      "evidence": "BUILD 在 M4 PRO 合并版 e49e35ac 复跑 sync/apply-model-groups.test.mjs → 66/66 pass，exit 0；video-studio 全套 919 项 0 fail、7 项既有 skip、0 todo，PR 只改范围内 4 个文件、CI 未改（引用 e2e 报告与 PR #1061 检查）"
+    },
+    {
+      "id": "SC3",
+      "result": "通过",
+      "evidence_kind": "auto",
+      "evidence_source": "执行会话在放片子的 M4 PRO 上的 exam grade 登记记录与指纹；BUILD 只读回查验片资料库答卷 SHA-256 与 vs.mjs exam status --suite hands",
+      "evidence": "两个全新会话读回 pi/xd/qwen/qwen4-35b-a3b/xhigh；两包按出包顺序登记：b1cbb0316552 召回 5/7（71.43%）误报 1、cfaaea8cb90d 召回 2/7（28.57%）误报 1，均 untrusted，Qwen4 无资格，如实登记。BUILD 回查：两份答卷 SHA-256 与原件评论一致（2539522162ae…、0578027e2435…），exam status 中 qwen4-35b-a3b 两包都在、状态 untrusted，video-qc=gemini-helium、video-qc-b=meta/muse-ember-1.1 仍 trusted；Helium、Muse 原成绩指纹前后一致；未碰片子原件、未出图未下单（引用 https://github.com/PraiseZhu/ai-workspace/issues/1040#issuecomment-8247277993）"
+    }
+  ]
+}
