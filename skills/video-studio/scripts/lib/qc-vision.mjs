@@ -1769,15 +1769,15 @@ function isOnlyVerdict(detail, original) {
   const checksText = /字|标语|文案|标题|招牌/u.test(original);
   const verdict = /^(?:异常|变化|缺陷|差异|错误|瑕疵|问题|不符|违规|异样|不妥|偏差|风险|疑问|意见|发现|改动|区别|违和感?|不?一致|矛盾|冲突|出入|穿帮|破绽|硬伤|毛病)(?:情况|之处|现象|点|项)?$/u;
   // 从词尾识别画质结论，避免“背景噪点”“边缘锯齿”等带位置的描述绕过检查。
-  const quality = /(?:闪烁|频闪|闪帧|白闪|黑闪|跳帧|丢帧|掉帧|回跳|跳变|跳切|卡顿|抖动|噪点|噪声|颗粒感?|虚焦|失焦|模糊|重影|拖影|伪影|黑边|畸变|变形|锯齿|色偏|偏色|色差|色散|紫边|过曝|欠曝|摩尔纹|果冻效应|穿模)(?:现象|问题|情况)?$/u;
+  const quality = /(色带|断层|拖尾|拉丝|残影|鬼影|杂讯|闪烁|频闪|闪帧|白闪|黑闪|跳帧|丢帧|掉帧|回跳|跳变|跳切|卡顿|抖动|噪点|噪声|颗粒感?|虚焦|失焦|模糊|重影|拖影|伪影|黑边|畸变|变形|锯齿|色偏|偏色|色差|色散|紫边|过曝|欠曝|摩尔纹|果冻效应|穿模)(?:现象|问题|情况)?$/u;
   // 这些也可能是分镜明确要求的视觉元素，例如淡入的字幕。
-  const effect = /(水印|字幕|漏光|暗角|灰雾|闪光)(?:效果|现象|问题|情况)?$/u;
+  const effect = /(马赛克|水印|字幕|漏光|暗角|灰雾|闪光)(?:效果|现象|问题|情况)?$/u;
   return negative[1].split(/以及|并且|[、与及或]|(?<!违)和/u).every((part) => {
     const subject = part.replace(/^(?:没有?|无|未|不存在|存在|出现|发现|看见|看到|看出|观察到|检测到|见|任何|明显|其他|新的|的)+/u, '')
       .replace(/[了的。！!]+$/u, '');
-    const element = subject.match(effect)?.[1];
+    const element = subject.match(effect)?.[1] ?? subject.match(quality)?.[1];
     if (element) return !original.includes(element);
-    return verdict.test(subject) || quality.test(subject) || (!checksText && /^文字(?:内容|信息)?$/u.test(subject));
+    return verdict.test(subject) || (!checksText && /^文字(?:内容|信息)?$/u.test(subject));
   });
 }
 
@@ -1787,7 +1787,7 @@ function describesFrame(description, original) {
   const detail = description.replace(/\s+/gu, '');
   if (/不适用|无需作答|免验|跳过/u.test(detail) || isOnlyVerdict(detail, original)) return false;
   // 明确的缺席动作可以承接前面的引文。“没画面”中的“画”是名词的一部分。
-  const absent = /[没未不](?:有|出现|入画|存在|包[含括]|涉及|含|能?见到?|能?看到|发现|拍到|画(?!面)出?|显示|呈现)|看不到|缺少|缺失/u;
+  const absent = /[没未不](?:有|出现|入画|存在|包[含括]|涉及|含|能?见到?|能?看到|发现|拍到|画(?!面)出?|显示|呈现)|[都也]不在|看不到|缺少|缺失/u;
   if (absent.test(detail)) return true;
   // “无/没 + 对象”和肯定描述共用内容检查，允许修饰词、并列对象和概括，不从题面模板取证。
   const omitted = detail.match(/[没无](.+)$/u)?.[1];
@@ -1815,9 +1815,14 @@ function hasMomentBasis(text, endpoint, original) {
   // 引文内的问号属于题面。先辨别说明的语气，再分句，避免丢掉句末的问号。
   const statement = text.replace(/\s+/gu, '');
   const question = /[?？]|(?:[吗么嘛呢吧否不]|不是|对不对|对吗)(?:$|[，,。！!；;])|还是|究竟|到底|抑或/u;
-  const interrogative = /什么|哪里|哪儿|哪个|哪些|哪一|何处|为何|何时|怎么|怎样|如何|多少|谁|啥|几(?:个|位|盏|张|只|人)/u;
+  // “谁都不在”“什么也没有”是全称否定；“几只飞鸟”里的“几”也可以是不定数量。
+  // 只在判断问句时消去这些结构，保留原句供后续检查对象及缺席动作。
+  const wording = statement
+    .replace(/(?:什么|谁|啥)(?=[^，,。！？；;]*?[都也](?:没|无|未|不))/gu, '')
+    .replace(/(?:是|为|只画了?|画着|只见|可见|出现了?)几(?=[个位盏张只名条座辆幅棵匹台])/gu, '');
+  const interrogative = /什么|哪|何处|为何|何时|怎么|怎样|如何|多少|谁|啥|几(?:个|位|盏|张|只|人)/u;
   const speculation = /说不准|保不齐|搞不好|估摸着|感觉|看上去|可能|也许|或许|兴许|好像|似乎|大概|像是|仿佛|疑似|估计|猜测|推测|说不定|不一定|没准|恐怕|看起来像|想来|多半|(?:大约|约莫|应该|应当|差不多|怕|貌似|推断|看似|猜想|估摸)(?=会|有|没有|无|是|为|不|在|出现)/u;
-  if (question.test(statement) || interrogative.test(statement) || speculation.test(statement)) return false;
+  if (question.test(statement) || interrogative.test(wording) || speculation.test(statement)) return false;
   // 在分句和查找“没有”之前排除疑问、看不清和无法判断，避免只截到疑问句中的否定词。
   const uncertain = /有没有|有无|是否|能否|是不是|在不在|见没见|[看分辨认]不[出清]|不知|不明|不确定|无法|无从|不能判断|[没未]有?(?:看清|看出)|(?:[没未]有?|无)(?:办法|法判断|法确定|把握|依据|内容|问题|证据|信息|结论)/u;
   if (uncertain.test(statement)) return false;
