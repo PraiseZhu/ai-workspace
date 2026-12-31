@@ -1,0 +1,474 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { buildShotContract } from '../scripts/lib/contract.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { buildQuestions, createImage, loadImage, validateVisionReport, writePng } from '../scripts/lib/qc-vision.mjs';
+import { runVs } from './fixtures/helpers.mjs';
+import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
+import { keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
+
+const save = (path, data) => writeFileSync(path, JSON.stringify(data));
+const NODES = ['S56', 'S57'];
+
+function check(res, status = 0, code) {
+  const output = res.stderr + res.stdout;
+  assert.equal(res.status, status, output.slice(0, 800));
+  if (code) assert.match(output, new RegExp(code));
+}
+
+function pngChunkTypes(buf) {
+  const types = [];
+  let pos = 8;
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    types.push(buf.toString('ascii', pos + 4, pos + 8));
+    pos += 12 + len;
+  }
+  return types;
+}
+
+function setupMultiMomentFixture(t, { nodes = NODES, intentional = [], bindRefs = true, mode = 'A' } = {}) {
+  const e = setupVisionEnv('vs-contract-endpoint-', []);
+  t.after(e.cleanup);
+  const dir = e.filmDir;
+  const shotsPath = join(dir, 'shots.json');
+  const shots = readJson(shotsPath);
+  const shot = shots.shots.find((s) => s.id === 'S06');
+  const ordersPath = join(dir, 'orders.jsonl');
+  writeFileSync(ordersPath, '');
+  const paths = {};
+  const boardImages = [];
+  const boardRefs = {};
+
+  for (const [slot, rgb] of [['first', [64, 48, 40]], ['last', [154, 180, 206]]]) {
+    const img = createImage(320, 180);
+    for (let i = 0; i < img.data.length; i += 3) img.data.set(rgb, i);
+    const file = `${slot}.png`;
+    paths[slot] = join(dir, file);
+    writePng(paths[slot], img);
+    const sha256 = sha256File(paths[slot]);
+    if (bindRefs) {
+      const ref = join(dir, 'v1', 'board', file);
+      writePng(ref, img);
+      boardRefs[slot] = ref;
+      boardImages.push({ file, sha256 });
+      shot.targets[slot === 'first' ? 'hero_image' : 'last_image'] = `v1/board/${file}`;
+    }
+    appendFileSync(
+      ordersPath,
+      `${JSON.stringify({
+        type: 'collect',
+        source: 'collect',
+        slot,
+        shot: 'S06',
+        step: slot === 'first' ? 'upscale_4k' : 'polish_sunburst',
+        path: file,
+        sha256,
+      })}\n`,
+    );
+  }
+
+  Object.assign(shot, {
+    mode,
+    frames: bindRefs ? 'first_last' : 'first',
+    source_nodes: nodes,
+    intentional,
+    camera: '做法A不公开运镜描述',
+    prompt: '不公开的制作提示词',
+    must_keep: ['室内厅堂三位人物围坐，主光源为暖色吊灯', '画面整体构图清晰稳定'],
+    never: ['室内厅堂桌上不得出现现代塑料瓶'],
+    props: [{ name: '铜壶', detail: '室内茶几上' }],
+  });
+  if (!bindRefs) {
+    shot.targets.hero_image = 'refs/keyframes/missing-S06.png';
+    delete shot.targets.last_image;
+  }
+  Object.assign(shot.targets, { avg_luma: 50, warmth_rb: 1.6 });
+  save(shotsPath, shots);
+  const biblePath = join(dir, 'bible.json');
+  const bibleDoc = readJson(biblePath);
+  bibleDoc.rules = ['室内厅堂保持木质窗棂与暖光吊灯'];
+  save(biblePath, bibleDoc);
+
+  if (bindRefs) {
+    const approved = join(dir, 'v1', 'approved.json');
+    save(approved, { frames: { data: [{ id: 'S06', images: boardImages }] } });
+    save(join(dir, 'legacy-migration.json'), {
+      sources: { board: { approved_sha256: sha256File(approved) } },
+    });
+  }
+
+  const contract = buildShotContract(dir, 'S06');
+  const run = (...args) => runVs([...args, '--film', dir, '--shot', 'S06', '--json'], e.env);
+  const qcProgram = (n, ...args) => run('qc-program', '--attempt', String(n), ...args);
+  const qcPack = (n, kind, ...args) => run('qc', 'pack', '--attempt', String(n), '--kind', kind, ...args);
+  const qcPath = (n, file) => join(dir, 'qc', 'S06', `v${n}`, file);
+  const key = (n) => readJson(keyPath(e.libDir, 'synth-film', 'S06', n));
+  return { ...e, ...paths, dir, shot, contract, boardRefs, run, qcProgram, qcPack, qcPath, key };
+}
+
+test('SC1 多时刻静帧包：契约非意图题写明首末时刻并附本刻已签分镜参考图，指纹与绑定一致且不泄露其他时刻或 camera', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupMultiMomentFixture(t);
+
+  for (const [att, slot, momentRe, otherRefName, expectedRgb] of [
+    [1, 'first', /本镜首帧，对应第 1 个时刻（S56），全部时刻：S56、S57/, 'reference-storyboard-last.png', 64],
+    [2, 'last', /本镜末帧，对应第 2 个时刻（S57），全部时刻：S56、S57/, 'reference-storyboard-first.png', 154],
+  ]) {
+    check(f.qcProgram(att, '--image', f[slot], '--endpoint', slot));
+    check(f.qcPack(att, 'keyframe', '--image', f[slot], '--endpoint', slot));
+
+    const packDir = f.qcPath(att, 'pack');
+    const doc = readJson(join(packDir, 'questions.json'));
+    const key = f.key(att);
+    const refName = `reference-storyboard-${slot}.png`;
+    const refPath = join(packDir, refName);
+
+    // 契约指纹不变，不泄露做法 A camera、制作提示词或另一端分镜参考图
+    assert.equal(key.contract_sha256, f.contract.contract_sha256);
+    assert.doesNotMatch(JSON.stringify(doc), /做法A不公开运镜描述|不公开的制作提示词/);
+    assert.equal(existsSync(refPath), true, `${slot} 包必须包含本刻已签分镜参考图`);
+    assert.equal(existsSync(join(packDir, otherRefName)), false, `${slot} 包不得包含另一端分镜参考图`);
+    assert.deepEqual(
+      pngChunkTypes(readFileSync(refPath)).filter((c) => !['IHDR', 'IDAT', 'IEND'].includes(c)),
+      [],
+      '分镜参考图不得带文字块',
+    );
+    assert.equal(loadImage(refPath).data[0], expectedRgb);
+
+    // 绑定记录与实际文件指纹一致
+    assert.equal(doc.moment_reference, refName);
+    assert.equal(key.reference.endpoint, slot);
+    assert.equal(key.reference.source, `v1/board/${slot}.png`);
+    assert.equal(key.reference.source_sha256, sha256File(f.boardRefs[slot]));
+    assert.equal(key.reference.pack_file, refName);
+    assert.equal(key.reference.pack_sha256, sha256File(refPath));
+
+    // 规则说明参考图用途与不适用判法
+    assert.ok(doc.rules.some((r) => r.includes(refName) && r.includes('不是待验图') && r.includes('不用作答')));
+    const scopeRules = doc.rules.filter((r) => r.includes('applicable: false'));
+    assert.equal(scopeRules.length, 1, '契约题不适用判法应合进同一行规则');
+    assert.match(scopeRules[0], momentRe);
+    assert.match(scopeRules[0], new RegExp(refName.replace('.', '\\.')));
+
+    // 契约非意图题均带时刻说明与 allow_not_applicable；手部计数题绝不带
+    const must1 = doc.questions.find((q) => q.source === 'shot.S06.must.1');
+    const must2 = doc.questions.find((q) => q.source === 'shot.S06.must.2');
+    const never1 = doc.questions.find((q) => q.source === 'shot.S06.never.1');
+    const propsQ = doc.questions.find((q) => q.source === 'props.continuity');
+    const bibleQ = doc.questions.find((q) => q.source.startsWith('bible.'));
+    const filmQ = doc.questions.find((q) => q.source.startsWith('film.'));
+    for (const q of [must1, must2, never1, propsQ, bibleQ, filmQ]) {
+      assert.ok(q, '应包含对应契约非意图题');
+      assert.equal(q.allow_not_applicable, true, `${q.source} 应允许不适用`);
+      assert.match(q.question, momentRe);
+      assert.match(q.question, new RegExp(refName.replace('.', '\\.')));
+      assert.ok(scopeRules[0].includes(q.id));
+    }
+    const handsQs = doc.questions.filter((q) => q.source === 'hands.count');
+    assert.equal(handsQs.length, 2, 'S06 应保留契约与追问两道手部计数题');
+    for (const hq of handsQs) {
+      assert.equal(hq.allow_not_applicable, undefined, '手部计数题不得允许不适用');
+      assert.doesNotMatch(hq.question, /不适用|S56、S57/);
+    }
+  }
+});
+
+test('SC1 契约题不适用答卷校验有效、与意图题同列 not_applicable_questions，两路一不适用一不满足按不满足计', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupMultiMomentFixture(t, { intentional: ['末帧桌角出现铜壶反光'] });
+  check(f.qcProgram(1, '--image', f.first, '--endpoint', 'first'));
+  check(f.qcPack(1, 'keyframe', '--image', f.first, '--endpoint', 'first'));
+
+  const doc = readJson(f.qcPath(1, 'pack/questions.json'));
+  const key = f.key(1);
+  const inputId = key.items.find((i) => i.source === 'input').id;
+  const must1 = doc.questions.find((q) => q.source === 'shot.S06.must.1');
+  const never1 = doc.questions.find((q) => q.source === 'shot.S06.never.1');
+  const propsQ = doc.questions.find((q) => q.source === 'props.continuity');
+  const intent1 = doc.questions.find((q) => q.source === 'shot.S06.intentional.1');
+
+  // 契约非意图题与分镜意图题合进同一行判法规则
+  const scopeRules = doc.rules.filter((r) => r.includes('applicable: false'));
+  assert.equal(scopeRules.length, 1);
+  for (const q of [must1, never1, propsQ, intent1]) assert.ok(scopeRules[0].includes(q.id));
+
+  const visionA = perfectVision(key);
+  const ansOf = (v, id) => v.answers.find((a) => a.id === id);
+  Object.assign(ansOf(visionA, must1.id), {
+    applicable: false,
+    pass: true,
+    items: [],
+    note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S57，本刻分镜参考图里是外景，没有室内厅堂与人物',
+  });
+  Object.assign(ansOf(visionA, never1.id), {
+    applicable: false,
+    pass: true,
+    items: [],
+    note: '「室内厅堂桌上不得出现现代塑料瓶」属于 S57，本刻分镜里没有室内桌子',
+  });
+  Object.assign(ansOf(visionA, propsQ.id), {
+    applicable: false,
+    pass: true,
+    items: [],
+    note: '「画面中的服饰与道具是否与契约列表一致（铜壶(室内茶几上)）」属于 S57，本刻分镜里没有室内茶几与铜壶',
+  });
+  Object.assign(ansOf(visionA, intent1.id), {
+    applicable: false,
+    pass: true,
+    items: [],
+    note: '「末帧桌角出现铜壶反光」属于 S57，本刻分镜无此道具',
+  });
+
+  assert.equal(validateVisionReport(visionA, key).valid, true);
+
+  // 两路都判不适用：全部单列在 not_applicable_questions 且不计为缺陷
+  const vPathA = join(f.root, 'vision-a.json');
+  const vPathB = join(f.root, 'vision-b.json');
+  save(vPathA, visionA);
+  check(f.run('qc', 'record', '--attempt', '1', '--vision', vPathA, '--route', 'video-qc', '--verifier-model', 'claude-opus-5-5'));
+
+  const visionBAllNa = structuredClone(visionA);
+  save(vPathB, visionBAllNa);
+  check(f.run('qc', 'record', '--attempt', '1', '--vision', vPathB, '--route', 'video-qc-b', '--verifier-model', 'gemini-4-neon'));
+  const reportAllNa = readJson(f.qcPath(1, 'report.json'));
+  assert.deepEqual(reportAllNa.not_applicable_questions, [must1.id, never1.id, propsQ.id, intent1.id]);
+  assert.deepEqual(reportAllNa.defects, []);
+  assert.deepEqual(reportAllNa.reference, key.reference);
+
+  // 两路一不适用、一不满足（never1 在 B 路答 pass: false）：按不满足计，never1 不得进入 not_applicable_questions
+  const visionBFail = structuredClone(visionA);
+  Object.assign(ansOf(visionBFail, never1.id), {
+    pass: false,
+    items: [inputId],
+    note: '画面右下出现现代塑料瓶',
+  });
+  delete ansOf(visionBFail, never1.id).applicable;
+  save(vPathB, visionBFail);
+  check(f.run('qc', 'record', '--attempt', '1', '--vision', vPathB, '--route', 'video-qc-b', '--verifier-model', 'gemini-4-neon'));
+  const reportMixed = readJson(f.qcPath(1, 'report.json'));
+  assert.equal(reportMixed.result, 'fail');
+  assert.ok(reportMixed.defects.some((d) => d.question === never1.id));
+  assert.deepEqual(reportMixed.not_applicable_questions, [must1.id, propsQ.id, intent1.id]);
+  assert.equal(reportMixed.not_applicable_questions.includes(never1.id), false);
+});
+
+test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考、视频/交接/单时刻、缺字段或错误引文）', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupMultiMomentFixture(t);
+
+  // 1. 触发程序看图确认题（暗输入触发 ref_stats）+ 手部计数题：两者均不允许 applicable
+  const dark = join(f.dir, 'dark-first.png');
+  writePng(dark, createImage(320, 180, 20));
+  check(f.qcProgram(1, '--image', dark, '--endpoint', 'first'));
+  check(f.qcPack(1, 'keyframe', '--image', dark, '--endpoint', 'first'));
+  const doc1 = readJson(f.qcPath(1, 'pack/questions.json'));
+  const key1 = f.key(1);
+  const inputId = key1.items.find((i) => i.source === 'input').id;
+  const must1 = doc1.questions.find((q) => q.source === 'shot.S06.must.1');
+  const handsQs = doc1.questions.filter((q) => q.source === 'hands.count');
+  const refStatsQ = doc1.questions.find((q) => q.source === 'program.vision.ref_stats');
+  assert.ok(refStatsQ, '暗输入应触发 program.vision.ref_stats 题');
+  assert.equal(existsSync(f.qcPath(1, 'pack/reference-storyboard-first.png')), true);
+  assert.equal(existsSync(f.qcPath(1, 'pack/reference-ref_stats.png')), true);
+
+  const validBase = perfectVision(key1);
+  const naPayload = {
+    applicable: false,
+    pass: true,
+    items: [],
+    note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S57，本刻分镜里没有',
+  };
+
+  // 手部计数题（两道）和程序看图确认题写 applicable -> BAD_SCHEMA
+  for (const forbiddenQ of [...handsQs, refStatsQ]) {
+    const bad = structuredClone(validBase);
+    Object.assign(bad.answers.find((a) => a.id === forbiddenQ.id), naPayload);
+    assert.ok(validateVisionReport(bad, key1).reasons.includes('BAD_SCHEMA'), `应拒收 ${forbiddenQ.source}`);
+  }
+
+  // 缺 note / 空 note / 缺原文引用 / 仅当前时刻 / 前缀误判 / pass:false / items 非空 / items 缺失 / applicable:true / 重复作答 -> BAD_SCHEMA
+  for (const mutation of [
+    { note: undefined },
+    { note: '' },
+    { note: '   ' },
+    { note: '属于 S57' },
+    { note: '「画面整体构图清晰稳定」属于 S57' },
+    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S56' },
+    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S570' },
+    { pass: false },
+    { items: [inputId] },
+    { items: undefined },
+    { applicable: true },
+  ]) {
+    const bad = structuredClone(validBase);
+    Object.assign(bad.answers.find((a) => a.id === must1.id), naPayload, mutation);
+    assert.ok(validateVisionReport(bad, key1).reasons.includes('BAD_SCHEMA'), JSON.stringify(mutation));
+  }
+  const dup = structuredClone(validBase);
+  Object.assign(dup.answers.find((a) => a.id === must1.id), naPayload);
+  dup.answers.push({ id: must1.id, pass: true, items: [], note: '重复' });
+  assert.ok(validateVisionReport(dup, key1).reasons.includes('BAD_SCHEMA'));
+
+  // 篡改 key 去掉已绑定 reference 时，契约题写 applicable -> BAD_SCHEMA
+  const validNa = structuredClone(validBase);
+  Object.assign(validNa.answers.find((a) => a.id === must1.id), naPayload);
+  assert.equal(validateVisionReport(validNa, key1).valid, true);
+  assert.ok(validateVisionReport(validNa, { ...key1, reference: undefined }).reasons.includes('BAD_SCHEMA'));
+  assert.ok(validateVisionReport(validNa, { ...key1, kind: 'video' }).reasons.includes('BAD_SCHEMA'));
+  assert.ok(validateVisionReport(validNa, { ...key1, kind: 'transition' }).reasons.includes('BAD_SCHEMA'));
+  assert.ok(validateVisionReport(validNa, { ...key1, endpoint: undefined }).reasons.includes('BAD_SCHEMA'));
+  assert.ok(
+    validateVisionReport(validNa, { ...key1, intent_scope: { ...key1.intent_scope, nodes: ['S56'] } }).reasons.includes('BAD_SCHEMA'),
+  );
+
+  // 2. 程序可疑帧题 / 接缝记录题 / 端点记录题写 applicable -> BAD_SCHEMA
+  for (const [label, mutatedKey, extraId] of [
+    ['program.suspicious', { ...key1, question_ids: [...key1.question_ids, 'Q99'], question_sources: { ...key1.question_sources, Q99: 'program.suspicious.F01' } }, 'Q99'],
+    ['seams', { ...key1, question_ids: [...key1.question_ids, 'Q99'], seam_questions: [{ id: 'Q99', cut: 1, file: 'reference-cut-1.png' }], question_sources: { ...key1.question_sources, Q99: 'seams' } }, 'Q99'],
+    ['endpoints', { ...key1, question_ids: [...key1.question_ids, 'Q99'], endpoint_question: 'Q99', question_sources: { ...key1.question_sources, Q99: 'endpoints' } }, 'Q99'],
+  ]) {
+    const bad = structuredClone(validBase);
+    bad.answers.push({ id: extraId, ...naPayload });
+    assert.ok(validateVisionReport(bad, mutatedKey).reasons.includes('BAD_SCHEMA'), `应拒收 ${label}`);
+  }
+
+  // 3. 纯黑无角色 mode C 的闪烁/转场题写 applicable -> BAD_SCHEMA
+  const black = join(f.dir, 'black-first.png');
+  writePng(black, createImage(320, 180, 0));
+  const shotsPath = join(f.dir, 'shots.json');
+  const shotsDoc = readJson(shotsPath);
+  Object.assign(shotsDoc.shots.find((s) => s.id === 'S06'), {
+    mode: 'C',
+    hands_visible: false,
+    face_closeup: false,
+    characters: [],
+    props: [],
+    must_keep: [],
+    never: [],
+    intentional: [],
+    camera: '',
+  });
+  save(shotsPath, shotsDoc);
+  check(f.qcProgram(2, '--image', black, '--endpoint', 'first'));
+  check(f.qcPack(2, 'keyframe', '--image', black, '--endpoint', 'first'));
+  const docBlack = readJson(f.qcPath(2, 'pack/questions.json'));
+  const keyBlack = f.key(2);
+  const flashQ = docBlack.questions.find((q) => q.source === 'flash');
+  const transQ = docBlack.questions.find((q) => q.source === 'motion_distortion');
+  assert.ok(flashQ && transQ);
+  assert.equal(flashQ.allow_not_applicable, undefined);
+  assert.equal(transQ.allow_not_applicable, undefined);
+  for (const q of [flashQ, transQ]) {
+    const bad = perfectVision(keyBlack);
+    Object.assign(bad.answers.find((a) => a.id === q.id), { applicable: false, pass: true, items: [], note: `「${q.question}」属于 S57` });
+    assert.ok(validateVisionReport(bad, keyBlack).reasons.includes('BAD_SCHEMA'), `应拒收 ${q.source}`);
+  }
+
+  // 4. 这一端没绑定已签分镜参考时：不放分镜参考图，契约题不允许写 applicable
+  const unbound = setupMultiMomentFixture(t, { bindRefs: false });
+  mkdirSync(unbound.qcPath(1, ''), { recursive: true });
+  save(unbound.qcPath(1, 'program.json'), {
+    schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', pass: true, auto_pass: true, defects: [], suspicious_frames: [],
+  });
+  check(unbound.qcPack(1, 'keyframe', '--image', unbound.first, '--endpoint', 'first'));
+  const unboundDoc = readJson(unbound.qcPath(1, 'pack/questions.json'));
+  const unboundKey = unbound.key(1);
+  assert.equal(unboundKey.reference, undefined);
+  assert.equal(unboundDoc.moment_reference, undefined);
+  assert.equal(existsSync(unbound.qcPath(1, 'pack/reference-storyboard-first.png')), false);
+  assert.equal(unboundDoc.questions.some((q) => q.allow_not_applicable), false);
+  const unboundMust1 = unboundDoc.questions.find((q) => q.source === 'shot.S06.must.1');
+  const badUnbound = perfectVision(unboundKey);
+  Object.assign(badUnbound.answers.find((a) => a.id === unboundMust1.id), naPayload);
+  assert.ok(validateVisionReport(badUnbound, unboundKey).reasons.includes('BAD_SCHEMA'));
+});
+
+test('SC2 兼容：视频包、交接窗口包、单时刻静帧包与未解析端点静帧包出题与包内文件清单不变', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupMultiMomentFixture(t);
+
+  // buildQuestions 直接调用：视频、交接窗口、单时刻、未解析端点、未传分镜参考均不产生 applicable 或 moment_reference
+  const build = (kind, endpoint, source_nodes = NODES, momentReference = 'reference-storyboard-first.png') =>
+    buildQuestions({ packId: 'P-FIXED', kind, endpoint, shot: { ...f.shot, source_nodes }, contract: f.contract, items: [], momentReference });
+  for (const [label, pack] of [
+    ['video', build('video', 'first')],
+    ['transition', build('transition', 'last')],
+    ['single-node', build('keyframe', 'first', ['S56'])],
+    ['no-endpoint', build('keyframe', undefined)],
+    ['no-ref', build('keyframe', 'first', NODES, null)],
+  ]) {
+    const baseline = buildQuestions({
+      packId: 'P-FIXED',
+      kind: pack.kind,
+      endpoint: label === 'no-endpoint' ? undefined : label === 'transition' ? 'last' : 'first',
+      shot: { ...f.shot, source_nodes: label === 'single-node' ? ['S56'] : NODES },
+      contract: f.contract,
+      items: [],
+    });
+    assert.deepEqual(pack, baseline, `${label} 的 questions.json 必须与无 momentReference 基线逐字相同`);
+    assert.equal(pack.moment_reference, undefined);
+    assert.doesNotMatch(JSON.stringify(pack), /allow_not_applicable|moment_reference|reference-storyboard-/);
+  }
+
+  // 视频包实出：无分镜参考图、无 moment_reference、无 intent_scope，契约指纹不变
+  const video = join(f.dir, 'clip.mp4');
+  execFileSync('ffmpeg', [
+    '-v', 'error',
+    '-loop', '1', '-t', '1', '-i', f.first,
+    '-loop', '1', '-t', '1', '-i', f.last,
+    '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0',
+    '-pix_fmt', 'yuv420p', video,
+  ]);
+  check(f.qcProgram(1, '--video', video, '--expected-frames', '50', '--cuts', '25'));
+  check(f.qcPack(1, 'video', '--video', video));
+  const videoPackDir = f.qcPath(1, 'pack');
+  const videoDoc = readJson(join(videoPackDir, 'questions.json'));
+  const videoKey = f.key(1);
+  assert.equal(videoKey.contract_sha256, f.contract.contract_sha256);
+  assert.equal(videoKey.intent_scope, undefined);
+  assert.equal(videoDoc.moment_reference, undefined);
+  assert.equal(readdirSync(videoPackDir).some((n) => n.startsWith('reference-storyboard-')), false);
+  assert.equal(videoDoc.questions.some((q) => q.allow_not_applicable), false);
+
+  // 交接窗口包实出：无分镜参考图、无 moment_reference、无 intent_scope
+  check(f.qcPack(2, 'transition', '--video', video, '--cuts', '25'));
+  const transPackDir = f.qcPath(2, 'pack');
+  const transDoc = readJson(join(transPackDir, 'questions.json'));
+  const transKey = f.key(2);
+  assert.equal(transKey.intent_scope, undefined);
+  assert.equal(transDoc.moment_reference, undefined);
+  assert.equal(readdirSync(transPackDir).some((n) => n.startsWith('reference-storyboard-')), false);
+  assert.equal(transDoc.questions.some((q) => q.allow_not_applicable), false);
+
+  // 单时刻镜头静帧包（即使已绑定分镜参考图）：无分镜参考图、无 moment_reference、无 intent_scope
+  const single = setupMultiMomentFixture(t, { nodes: ['S56'] });
+  check(single.qcProgram(1, '--image', single.first, '--endpoint', 'first'));
+  check(single.qcPack(1, 'keyframe', '--image', single.first, '--endpoint', 'first'));
+  const singlePackDir = single.qcPath(1, 'pack');
+  const singleDoc = readJson(join(singlePackDir, 'questions.json'));
+  const singleKey = single.key(1);
+  assert.equal(singleKey.intent_scope, undefined);
+  assert.equal(singleDoc.moment_reference, undefined);
+  assert.equal(readdirSync(singlePackDir).some((n) => n.startsWith('reference-storyboard-')), false);
+  assert.equal(singleDoc.questions.some((q) => q.allow_not_applicable), false);
+  const badSingle = perfectVision(singleKey);
+  const singleMust1 = singleDoc.questions.find((q) => q.source === 'shot.S06.must.1');
+  Object.assign(badSingle.answers.find((a) => a.id === singleMust1.id), {
+    applicable: false,
+    pass: true,
+    items: [],
+    note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S57',
+  });
+  assert.ok(validateVisionReport(badSingle, singleKey).reasons.includes('BAD_SCHEMA'));
+});

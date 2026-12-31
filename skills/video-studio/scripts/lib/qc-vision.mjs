@@ -797,6 +797,16 @@ function shouldDropForPureBlackTransition(q, shotRuleIds = new Set()) {
   return true;
 }
 
+const NON_SCOPABLE_QUESTION_SOURCES = new Set(['hands.count', 'flash', 'motion_distortion', 'seams', 'endpoints']);
+
+function isContractQuestionScopable(q) {
+  const src = String(q?.source || '').trim();
+  if (!src || NON_SCOPABLE_QUESTION_SOURCES.has(src)) return false;
+  if (src.startsWith('program.')) return false;
+  if (q.kind === 'record') return false;
+  return true;
+}
+
 export function buildQuestions({
   packId,
   kind,
@@ -814,6 +824,7 @@ export function buildQuestions({
   characterReferences = [],
   packRefFilesByCharId = null,
   allPackRefFiles = [],
+  momentReference = null,
   film = null,
   bible = null,
 }) {
@@ -825,6 +836,15 @@ export function buildQuestions({
     questions.push(entry);
     return entry;
   };
+  const nodes = shot?.source_nodes;
+  const scoped = kind === 'keyframe' && ['first', 'last'].includes(endpoint)
+    && Array.isArray(nodes) && nodes.length >= 2;
+  const index = scoped && endpoint === 'last' ? nodes.length - 1 : 0;
+  const moment = scoped
+    ? `本镜${index === 0 ? '首帧' : '末帧'}，对应第 ${index + 1} 个时刻（${nodes[index]}），全部时刻：${nodes.join('、')}`
+    : null;
+  const momentRef = typeof momentReference === 'string' && momentReference.trim() ? momentReference.trim() : null;
+  const scopeContract = Boolean(moment && momentRef);
   const shotRuleIds = pureBlackNoCharacter ? collectShotRuleIds(shot) : new Set();
   const baseContractItems = [];
   const intentContractItems = [];
@@ -838,9 +858,16 @@ export function buildQuestions({
   const contractItems = packRefFilesByCharId
     ? rewriteDesignItemsForPack(baseContractItems, film, bible, packRefFilesByCharId, allPackRefFiles)
     : baseContractItems;
+  const contractScopedIds = [];
   for (const q of contractVisionQuestions(contractItems)) {
     if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q, shotRuleIds)) continue;
-    add(q);
+    const allowMomentScope = scopeContract && isContractQuestionScopable(q);
+    if (allowMomentScope) {
+      q.question = `${moment}。只判原文中这一刻应出现的部分，若只写其他时刻且对照本刻已签分镜参考图（${momentRef}）这一刻不该出现，可答不适用。${q.question}`;
+      q.allow_not_applicable = true;
+    }
+    const added = add(q);
+    if (allowMomentScope) contractScopedIds.push(added.id);
   }
   if (shot?.hands_visible && !pureBlackNoCharacter) {
     add({
@@ -890,13 +917,6 @@ export function buildQuestions({
     }
   }
   // 本镜分镜意图（intentional、做法 C camera）独立加入，既不被纯黑过滤误删，也不顶替既有白闪/黑闪/转场检查
-  const nodes = shot?.source_nodes;
-  const scoped = kind === 'keyframe' && ['first', 'last'].includes(endpoint)
-    && Array.isArray(nodes) && nodes.length >= 2;
-  const index = scoped && endpoint === 'last' ? nodes.length - 1 : 0;
-  const moment = scoped
-    ? `本镜${index === 0 ? '首帧' : '末帧'}，对应第 ${index + 1} 个时刻（${nodes[index]}），全部时刻：${nodes.join('、')}`
-    : null;
   const shotIntentIds = [];
   for (const q of contractVisionQuestions(intentContractItems)) {
     if (moment) {
@@ -918,8 +938,15 @@ export function buildQuestions({
     });
   }
   const rules = [...BASE_RULES.slice(0, -1), formatShotIntentRule(shotIntentIds), BASE_RULES.at(-1), ...extraRules];
-  if (moment && shotIntentIds.length) {
-    rules.push(`仅 ${shotIntentIds.join('、')} 按${moment}判。原文只写其他时刻且此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号。这表示不适用，不计通过。其他情况省略 applicable，照常判断。`);
+  const scopedIds = [...contractScopedIds, ...(moment ? shotIntentIds : [])];
+  if (scopeContract) {
+    rules.push(`本刻已签分镜参考图（${momentRef}）只用来判这一刻该出现什么，不是待验图，不用抄编号、不用作答。`);
+  }
+  if (moment && scopedIds.length) {
+    const refBasis = scopeContract
+      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号和本刻分镜里没有它的依据`
+      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号`;
+    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。其他情况省略 applicable，照常判断。`);
   }
   return {
     schema: VISION_SCHEMA,
@@ -929,6 +956,7 @@ export function buildQuestions({
     defect_types: defectVocabulary(),
     ...(targetCharacters.length ? { target_characters: targetCharacters } : {}),
     ...(characterReferences.length ? { character_references: characterReferences } : {}),
+    ...(scopeContract ? { moment_reference: momentRef } : {}),
     items: items.map((it) => ({ id: it.id, files: it.files, ...(it.page ? { page: it.page } : {}) })),
     questions,
     answer_format: {
@@ -1515,6 +1543,19 @@ export function buildQcPack({
       : null;
     const endpointFiles = kind === 'video'
       ? writeEndpointImages(stageDir, dir, contract, decodedVideo, programReport?.data, inputs[0]) : [];
+    const momentRefName =
+      kind === 'keyframe' &&
+      ['first', 'last'].includes(binding.endpoint) &&
+      Array.isArray(shot?.source_nodes) &&
+      shot.source_nodes.length >= 2 &&
+      binding.reference &&
+      binding.reference.endpoint === binding.endpoint &&
+      binding.reference.source &&
+      binding.reference.source_sha256 &&
+      heroAbs &&
+      existsSync(heroAbs)
+        ? `reference-storyboard-${binding.endpoint}.png`
+        : null;
     const questions = buildQuestions({
       packId,
       kind,
@@ -1532,19 +1573,49 @@ export function buildQcPack({
       characterReferences: writtenCharRefs?.packEntries || [],
       packRefFilesByCharId: writtenCharRefs?.byCharacterId || null,
       allPackRefFiles: writtenCharRefs?.allFiles || [],
+      momentReference: momentRefName,
       film,
       bible,
     });
-    const scoped = questions.questions.filter(q => q.allow_not_applicable);
-    const intentText = new Map(contract.items.filter(item => item?.[SHOT_INTENT_ITEM])
-      .map(item => [item.id, item.text]));
+    const scoped = questions.questions.filter((q) => q.allow_not_applicable);
+    const effectiveBaseItems = writtenCharRefs?.byCharacterId
+      ? rewriteDesignItemsForPack(
+          contract.items.filter((item) => item && item[SHOT_INTENT_ITEM] !== true),
+          film,
+          bible,
+          writtenCharRefs.byCharacterId,
+          writtenCharRefs.allFiles,
+        )
+      : contract.items.filter((item) => item && item[SHOT_INTENT_ITEM] !== true);
+    const scopedItemById = new Map(effectiveBaseItems.map((item) => [item.id, item]));
+    for (const item of contract.items) {
+      if (item?.[SHOT_INTENT_ITEM]) scopedItemById.set(item.id, item);
+    }
+    const scopedTextOf = (source) => {
+      const item = scopedItemById.get(source);
+      if (!item) return undefined;
+      if (item[SHOT_INTENT_ITEM]) return item.text;
+      const parts = [item.text, item.question].filter((s) => typeof s === 'string' && s.trim());
+      return [...new Set(parts)].join('\n');
+    };
+    const contractScopedIds = scoped
+      .filter((q) => !scopedItemById.get(q.source)?.[SHOT_INTENT_ITEM])
+      .map((q) => q.id);
     const seamQuestions = questions.questions.filter(q => q.kind === 'record' && q.source === 'seams');
     let referenceSha = null;
+    if (momentRefName) {
+      const momentRefPath = join(stageDir, momentRefName);
+      writePng(momentRefPath, fitLong(loadImage(heroAbs)));
+      const momentRefSha = sha256File(momentRefPath);
+      Object.assign(binding.reference, { pack_file: momentRefName, pack_sha256: momentRefSha });
+    }
     if (referenceName) {
       const refPath = join(stageDir, referenceName);
       writePng(refPath, binding.references ? referencePair(dir, binding.references) : fitLong(loadImage(heroAbs)));
       referenceSha = sha256File(refPath);
-      if (binding.reference) Object.assign(binding.reference, { pack_file:referenceName, pack_sha256:referenceSha });
+      if (binding.reference && !momentRefName) {
+        Object.assign(binding.reference, { pack_file: referenceName, pack_sha256: referenceSha });
+      }
     }
     const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
     writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
@@ -1575,7 +1646,8 @@ export function buildQcPack({
       ...(scoped.length && { intent_scope: {
         ids: scoped.map(q => q.id),
         nodes: shot.source_nodes,
-        text: Object.fromEntries(scoped.map(q => [q.id, intentText.get(q.source)])),
+        text: Object.fromEntries(scoped.map(q => [q.id, scopedTextOf(q.source)])),
+        ...(contractScopedIds.length ? { contract_ids: contractScopedIds } : {}),
       } }),
       ...(seamQuestions.length && { seam_questions: seamQuestions.map(({ id, cut, file }) => ({ id, cut, file })) }),
       ...(endpointFiles.length && { endpoint_question: questions.questions.find(q => q.kind === 'record' && q.source === 'endpoints').id }),
@@ -1715,10 +1787,32 @@ function schemaErrors(report, key) {
   for (const id of want) if (!seen.has(id)) errors.push(`缺少条目：${id}`);
   const qids = key.question_ids || [];
   const scope = key.intent_scope;
+  const hasBoundRef = Boolean(
+    key.reference &&
+    key.reference.endpoint === key.endpoint &&
+    key.reference.source &&
+    key.reference.source_sha256 &&
+    key.reference.pack_file &&
+    key.reference.pack_sha256,
+  );
   for (const a of Array.isArray(report.answers) ? report.answers : []) {
     if (!a || !Object.hasOwn(a, 'applicable')) continue;
-    if (key.kind !== 'keyframe' || !['first', 'last'].includes(key.endpoint)
-      || !scope?.ids.includes(a.id) || scope.nodes.length < 2 || a.applicable !== false) {
+    const source = key.question_sources?.[a.id];
+    const isContractScoped = Array.isArray(scope?.contract_ids) && scope.contract_ids.includes(a.id);
+    const forbiddenSource = source && (NON_SCOPABLE_QUESTION_SOURCES.has(source) || String(source).startsWith('program.'));
+    const isRecordQ = a.id === key.endpoint_question || key.seam_questions?.some((item) => item.id === a.id);
+    if (
+      key.kind !== 'keyframe' ||
+      !['first', 'last'].includes(key.endpoint) ||
+      !Array.isArray(scope?.ids) ||
+      !scope.ids.includes(a.id) ||
+      !Array.isArray(scope?.nodes) ||
+      scope.nodes.length < 2 ||
+      forbiddenSource ||
+      isRecordQ ||
+      (isContractScoped && !hasBoundRef) ||
+      a.applicable !== false
+    ) {
       errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
       continue;
     }
