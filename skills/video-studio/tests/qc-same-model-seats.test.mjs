@@ -84,7 +84,7 @@ function fixture(t, listed = true, modern = false, independent = false) {
       '--digests', json({ make, qc_b: readers, lead: seat('lead', 'codex', 'gpt-6.3-astra') })]);
   }
   mkdirSync(join(e.filmDir, dir, 'pack/out'), { recursive: true });
-  return { dispatch, register, record, report, hash, save, answer: perfectVision(key) };
+  return { dir: e.filmDir, dispatch, register, record, report, hash, save, answer: perfectVision(key) };
 }
 
 test('SC1 签署镜头两席独立输出，已有文件拒派', t => {
@@ -139,6 +139,28 @@ test('SC2 不同会话不同文件可裁定，第三份拒收', t => {
   assert.ok(f.record(a.vision_path, readers[0], 2).reasons.includes('DUPLICATE_ROUTE_ANSWER'));
 });
 
+for (const changed of [false, true]) {
+  test('SC2 旧版首卷仅在登记和文件一致时补收新席位，文件变更=' + changed, t => {
+    const f = fixture(t);
+    const old = f.dispatch(0, 'qc-b');
+    const readers = [seat('old'), seat('next')];
+    f.register(old, readers[0]);
+    f.record(f.save(old.vision_path, f.answer), readers[0]);
+    const ledger = join(f.dir, 'qc/S06/v1/vision-records.jsonl');
+    const prior = readJson(ledger);
+    delete prior.vision_path;
+    writeFileSync(ledger, JSON.stringify(prior) + '\n');
+    if (changed) f.save(old.vision_path, { changed: true });
+    const before = f.hash(old.vision_path);
+    const next = f.dispatch().secondary;
+    f.register(next, readers[1]);
+    const r = f.record(f.save(next.vision_path, f.answer), readers[1], changed ? 2 : 0);
+    if (changed) assert.ok(r.reasons.includes('DUPLICATE_ROUTE_ANSWER'));
+    else assert.equal(f.report(readers).pass_mode, 'same_model_arbiter');
+    assert.equal(f.hash(old.vision_path), before);
+  });
+}
+
 for (const mode of ['同会话', '同文件', '清单外', '新片']) {
   test('SC2 拒收第二份 ' + mode, t => {
     const f = fixture(t, mode !== '清单外', mode === '新片');
@@ -154,7 +176,7 @@ for (const mode of ['同会话', '同文件', '清单外', '新片']) {
 }
 
 test('SC5 仅允许给整句引文里的对象补部位或景别', () => {
-  const original = '白厅三席入画，哑光发束清晰可见';
+  const original = '分镜要求白厅三席入画，哑光发束清晰可见';
   const key = {
     pack_id: 'test', kind: 'keyframe', endpoint: 'first', program_bound: true,
     reference: { endpoint: 'first', source: 'board', source_sha256: 'a', approved_file: 'board.png',
@@ -174,6 +196,7 @@ test('SC5 仅允许给整句引文里的对象补部位或景别', () => {
     assert.equal(result.valid, true, JSON.stringify(result));
   }
   for (const bad of [note.replace('三席面部与发束特写', '窗外雪山'), note.replace(/没有.*/, '不相关'),
+    note.replace('发束特写', '窗外雪山'), note.replace(/没有.*/, '没有分镜特写'), note.replace('三席面部与发束特写', '清晰特写'),
     note.replace('S02', ''), note.replace('，哑光发束清晰可见', '')]) {
     assert.ok(check(bad).reasons.includes('BAD_SCHEMA'), bad);
   }

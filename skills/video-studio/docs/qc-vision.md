@@ -141,7 +141,7 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 
 - **签名覆盖生效**：片子目录下放 `qc/policy.json`（普通文件，不允许软链），当前文件指纹必须被**最新一份验签通过的改范围批准**（`approvals/scope-v<N>.json`，与批准副本一致）的 `files` 覆盖；文件存在但未被签名覆盖、或签后被修改时，`qc pack` / `qc record` / `qc report` 直接报错退出（退出码 `2`）。
 - **`dual_qc_shots`（必须两路的镜头清单）**：列出必须两路（`video-qc` + `video-qc-b`）都过的镜头号（可列全片，不设数量上限）。定稿版与样片少任一路都返回 `pending` 并标明等待的路由，不管是否标了 `face_closeup`。同一镜头可同时列入 `same_model_arbiter_shots`：按规则 3 成立的两份同型号卷（含两份均按真实派工路由登记为 `video-qc-b` 的不同会话）即算两路齐。
-迁入片已签验片策略时，用 `vs.mjs dispatch qc --film <片子目录> --shot <镜号> --attempt <尝试号> --digests <制作回执文件>` 生成派单。如果托管首选与制作同框架，清单外镜头退出 2。清单内镜头使用返回的 `create_worker` 和 `secondary.create_worker` 分别开新会话，两席都按真实路由 `video-qc-b` 登记，保留各自的固定正文。两席分别独占创建包内的 `out/vision-video-qc-b-1.json` 和 `out/vision-video-qc-b-2.json`，已有文件就停，禁止覆盖。按各自的 `vision_path` 和回执执行 `qc record --self-qc`。主控终验时把两份回执放进 `qc_b` 数组，按规则 3 提交裁定。两份有效卷本身不能代替裁定。
+迁入片已签验片策略时，用 `vs.mjs dispatch qc --film <片子目录> --shot <镜号> --attempt <尝试号> --digests <制作回执文件>` 生成派单。如果托管首选与制作同框架，清单外镜头退出 2。清单内镜头使用返回的 `create_worker` 和 `secondary.create_worker` 分别开新会话，两席都按真实路由 `video-qc-b` 登记，保留各自的固定正文。两席分别独占创建包内的 `out/vision-video-qc-b-1.json` 和 `out/vision-video-qc-b-2.json`，已有文件就停，禁止覆盖。按各自的 `vision_path` 和回执执行 `qc record --self-qc`。主控终验时把两份回执放进 `qc_b` 数组，按规则 3 提交裁定。两份有效卷本身不能代替裁定。若已收一份旧版有效 B 卷，只补派一个新席位。保留旧文件，收卷时核对原会话、固定正文登记和文件哈希。
 
 - **`same_model_arbiter_shots`（同型号主控裁定清单）**：两位验片员读回同一型号时，同时满足以下条件才可得出 `pass`（报告写 `pass_mode: "same_model_arbiter"` 与 `same_model_arbiter` 依据），缺任一项照旧 `needs_human`：
   1. 镜头在该清单内且 `qc/policy.json` 已由最新改范围批准签名覆盖；

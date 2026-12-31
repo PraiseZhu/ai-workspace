@@ -1892,9 +1892,11 @@ function missingObject(phrase) {
 function namesMissingSubject(object, quoted) {
   const subject = missingObject(object);
   if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
+  const genericSubject = /^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u;
   const core = subject.replace(/^(?:特写|近景|中景|远景|全景|面部|脸部|手部)的?/u, '')
     .replace(/的?(?:面部|脸部|手部|特写|近景|中景|远景|全景)$/u, '');
-  if (core !== subject && /^\p{Script=Han}{2,}$/u.test(core) && quoted.includes(core)) return true;
+  if (core !== subject && /^\p{Script=Han}{2,}$/u.test(core) && quoted.includes(core)
+      && !genericSubject.test(core) && !/^(?:清晰|模糊|可见|入画)$/u.test(core)) return true;
   // 对象与修饰语分别核对，不能仅因“模糊的人物”含“人物”就认定符合引文。
   for (const group of visualSubjects) {
     const name = group.find((word) => subject.endsWith(word));
@@ -1906,7 +1908,7 @@ function namesMissingSubject(object, quoted) {
   if (/^(?:此|该|这些|上述)?(?:项|人影|人物|物件|物体|道具|角色|场景|元素|光源|主体|建筑|人群)$/u.test(subject)) return true;
   if (/^\p{Script=Han}$/u.test(subject)) return !/[的了着过在有是否与和而之为这那其此该吗呢吧]/u.test(subject);
   if (/^文字(?:内容|信息)?$/u.test(subject)) return /字|标语|文案|标题|招牌/u.test(quoted);
-  return !/^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u.test(subject)
+  return !genericSubject.test(subject)
     && quoted.includes(subject);
 }
 
@@ -1921,7 +1923,7 @@ function describesFrame(description, quoted) {
   const [, negative, object] = claim;
   if (negative) {
     if (!object) return negative.length > 1;
-    return object.split(/以及|并且|[、与或]|(?<!违)和/u).some((part) => namesMissingSubject(part, quoted));
+    return object.split(/以及|并且|[、与或]|(?<!违)和/u).every((part) => namesMissingSubject(part, quoted));
   }
   if (!object || /属于|归属|对应|判断|适用|题目|要求|reference-storyboard/u.test(object)) return false;
   // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
@@ -2536,17 +2538,33 @@ function verifySegmentQcSubmission({
   const expectedPromptSha = sha256Text(expectedPromptText);
   const valid = existingRecords.filter(r => r.pack_id === key.pack_id && r.valid);
   const prior = valid.find(r => r.route === route);
-  const seat = allowPair && [1, 2].find(n => output === defaultVisionOutputPath(key.pack_dir, route, n));
-  const matchesSeat = seat && resolve(dir, output) === resolve(visionPath)
-    && existsSync(visionPath) && join(realpathSync(dir), output) === realpathSync(visionPath)
-    && !lstatSync(visionPath).isSymbolicLink() && statSync(visionPath).nlink === 1;
+  const packPath = nonEmptyTrimmed(key.pack_dir) || `qc/${shotId}/v${attempt}/pack`;
+  const seat = allowPair && [1, 2].find(n => output === defaultVisionOutputPath(packPath, route, n));
+  const plainOutput = path => {
+    const file = join(dir, path);
+    return existsSync(file) && join(realpathSync(dir), path) === realpathSync(file)
+      && lstatSync(file).isFile() && statSync(file).nlink === 1;
+  };
+  const matchesSeat = seat && resolve(dir, output) === resolve(visionPath) && plainOutput(output);
   if (seat && !matchesSeat) {
     addReason('PROMPT_MISMATCH', { message: '答卷与登记席位的输出路径不符' });
   }
+  // 旧版有效卷未保存路径，只能从同包同会话的固定正文登记及原件哈希恢复。
+  const priorOutputMatches = () => {
+    const legacy = defaultVisionOutputPath(packPath, route);
+    const path = prior.vision_path ?? legacy;
+    if (path === defaultVisionOutputPath(packPath, route, 3 - seat)) return true;
+    if (path !== legacy || !plainOutput(path)) return false;
+    const registered = packWorkers.some(w => w.model_group === route && w.vision_path === path
+      && normalizeSessionRef(w.verifier_session) === normalizeSessionRef(prior.verifier_session)
+      && w.prompt_sha256 === prior.prompt_sha256);
+    return registered && prior.prompt_sha256 === sha256Text(expectedPackPromptText(film, key, route))
+      && sha256File(join(dir, path)) === prior.sha256;
+  };
   const secondSeat = matchesSeat && valid.length === 1 && prior?.self_qc
-    && prior.vision_path === defaultVisionOutputPath(key.pack_dir, route, 3 - seat)
     && prior.verifier_session && verifierSession
-    && normalizeSessionRef(prior.verifier_session) !== normalizeSessionRef(verifierSession);
+    && normalizeSessionRef(prior.verifier_session) !== normalizeSessionRef(verifierSession)
+    && priorOutputMatches();
   if (prior && !secondSeat) {
     addReason('DUPLICATE_ROUTE_ANSWER', {
       pack_id: key.pack_id, route, existing_seq: prior.seq, existing_file: prior.file,
@@ -3570,7 +3588,7 @@ export function synthesizeReport({
         // 混合包的回执已按保留卷会话排好，迁入片再逐份核对真实路由。
         const pair = dualSameRouteQcB && selfQcMode && !voided;
         const receipts = voided?.mixedDigests ?? (pair
-          ? activeRecords.map(r => [digests.qc, digests.qc_b].flat().find(d =>
+          ? activeRecords.map(r => [digests.qc, digests.qc_b ?? digests['qc-b']].flat().find(d =>
             d?.session_id && normalizeSessionRef(d.session_id) === normalizeSessionRef(r.verifier_session)))
           : [digests.qc || digests.qc_b]);
         for (const [i, qc] of receipts.entries()) {
