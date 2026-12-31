@@ -1,3 +1,4 @@
+import { sceneSourceSha256 } from './render-record.mjs';
 import { crc32 } from 'node:zlib';
 import { decodePng, isPngBuffer } from './qc-vision.mjs';
 import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
@@ -1708,6 +1709,18 @@ function isFullRenderRow(row, shot) {
     (row.step === undefined || row.step === 'render') &&
     (row.source === undefined || row.source === 'render'),
   );
+}
+
+export function checkFilmRenderSource(dir, record) {
+  const shot = record.shot;
+  const scene = join(dir, 'shots', shot, 'scene');
+  const info = lstatSync(scene, { throwIfNoEntry: false });
+  if (info || record.scene_present || existsSync(join(dir, LEGACY_MIGRATION_MARKER))) {
+    requireOrder(info?.isDirectory() && sceneSourceSha256(scene).sha256 === record.scene_sha256,
+      '本机渲染场景源已变化 ' + shot);
+  }
+  requireOrder(buildShotContract(dir, shot).contract_sha256 === record.contract_sha256,
+    '本机渲染镜头契约已变化 ' + shot);
 }
 
 function latestRender(dir, rows, shotsById, ref) {
@@ -4806,7 +4819,7 @@ export function registerFilmPreview(dir, spec, now = Date.now()) {
       }
 
       for (const ref of rawRenders) {
-        latestRender(dir, rows, shotsById, ref);
+        checkFilmRenderSource(dir, latestRender(dir, rows, shotsById, ref));
       }
 
       allDrafts.push(...segDrafts);
@@ -5006,10 +5019,10 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
             for (const id of segEntry.drafts ?? []) {
               latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id);
             }
-            for (const ref of segEntry.renders ?? []) {
-              latestRender(dir, rows, shotsById, ref);
-            }
           }
+        }
+        for (const ref of renderList) {
+          checkFilmRenderSource(dir, latestRender(dir, rows, shotsById, ref));
         }
 
         let approvedSegments = [];
@@ -5285,7 +5298,7 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
         if (!card.legacy_map_sha256) {
           for (const id of segEntry?.drafts ?? []) (latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id));
         }
-        for (const ref of segEntry?.renders ?? []) latestRender(dir, rows, shotsById, ref);
+        for (const ref of segEntry?.renders ?? []) checkFilmRenderSource(dir, latestRender(dir, rows, shotsById, ref));
       } else {
         if (!card.legacy_map_sha256) {
           for (const id of card.drafts ?? []) (latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id));

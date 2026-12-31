@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { checkedDirectory, checkedFile, VsError } from './paths.mjs';
 import {
+  checkFilmRenderSource,
   isFilmWidePreview,
   legacySegmentDrafts,
   loadSingleDraftDeriveContext,
@@ -535,6 +536,7 @@ export function buildRoughCut(dir, options = {}) {
           Number.isSafeInteger(expectedVersion) && Number(latestRenderRec.version) === expectedVersion,
           `本机渲染记录版本与镜头契约不一致：${shotId}`,
         );
+        checkFilmRenderSource(dir, latestRenderRec);
         const file = Array.isArray(latestRenderRec.files) && latestRenderRec.files.length === 1
           ? latestRenderRec.files[0]
           : null;
