@@ -41,7 +41,8 @@ test('升档按新时间落盘，不继承返修内容，失败后仅允许新�
   assert.throws(() => upgrade('third'), /重复/);
 });
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { run as board } from '../../film-board/scripts/lib/flow.mjs';
 import { previewSegment } from '../scripts/lib/assemble.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
@@ -312,4 +313,147 @@ test('尾图参数对仅首帧镜头无影响', t => {
     assert.deepEqual(Object.keys(result.order).filter(k => k.startsWith('last')), []);
     assert.equal(result.warnings, undefined);
   }
+});
+
+test('#1045 SC2 10 个进程同时给 10 个镜头登记升档，账本恰好新增 10 行、单号不重、每行可解析', { timeout: 30000 }, async t => {
+  const { root, env, cleanup } = createTempEnv('concurrent-upgrade-');
+  t.after(cleanup);
+  const signing = createTestSigningEnv(root, env);
+  const dir = join(root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  const filmPath = join(dir, 'film.json');
+  const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+  film.director_session = 'lead-concurrent';
+  writeFileSync(filmPath, JSON.stringify(film));
+  writeFileSync(join(dir, 'orders.jsonl'), '');
+
+  const shotsPath = join(dir, 'shots.json');
+  const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+  const total = 10;
+  const now = Date.now();
+  const workerRows = [
+    { type: 'worker', role: 'lead', session_id: 'lead-concurrent', model_group: 'video-lead', managed_by: 'model-group', film: film.codename, recorded_at: new Date(now).toISOString() },
+  ];
+  for (let i = 1; i <= total + 1; i += 1) {
+    const shot = `S${String(i).padStart(2, '0')}`;
+    const seg = String(i);
+    const owner = `sess-seg-${i}`;
+    shotsDoc.shots.push({ id: shot, duration_sec: 2, mode: 'A', owner });
+    workerRows.push({
+      type: 'worker', role: 'make', session_id: owner, segment: seg,
+      model_group: 'video-make', managed_by: 'model-group', film: film.codename,
+      recorded_at: new Date(now).toISOString(),
+    });
+  }
+  writeFileSync(shotsPath, JSON.stringify(shotsDoc));
+  writeFileSync(join(dir, 'workers.jsonl'), workerRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  grantSignedBudget(dir, signing, { gate: 'g1', images: 40, videos: 30, videoSec: 120, videoModel: 'minimax-h3' });
+
+  for (let i = 1; i <= total + 1; i += 1) {
+    const shot = `S${String(i).padStart(2, '0')}`;
+    const seg = String(i);
+    const draftId = `draft-${i}`;
+    const card = `card-${String(i).padStart(10, '0')}`;
+    appendOrderRecord(dir, {
+      type: 'order', phase: 'draft', step: 'video', service: 'mivo', video_model: 'minimax-h3',
+      shot, segment: seg, owner: `sess-seg-${i}`, order_id: draftId, duration_sec: 2,
+      created_at: new Date(now - 5000).toISOString(),
+    });
+    appendOrderRecord(dir, { type: 'collect', shot, order_id: draftId, platform_order_id: `plat-${i}` });
+    appendOrderRecord(dir, { type: 'preview', segment: seg, card, drafts: [draftId], created_at: new Date(now - 3000).toISOString() });
+    appendOrderRecord(dir, { type: 'reply', segment: seg, card, decision: '通过', message_id: `msg-${i}`, created_at: new Date(now - 1000).toISOString() });
+  }
+
+  const ledgerPath = join(dir, 'orders.jsonl');
+  const beforeLines = readFileSync(ledgerPath, 'utf8').trim().split('\n').length;
+  const ordersUrl = new URL('../scripts/lib/orders.mjs', import.meta.url).href;
+
+  const childScript = `
+    import { draftAction } from ${JSON.stringify(ordersUrl)};
+    const [dir, draft, order, owner, pubPath, nowStr] = process.argv.slice(1);
+    const now = Number(nowStr);
+    const lockBusy = /另一条下单命令正在运行|订单锁已变化|无法确认订单锁的持有者/;
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      try {
+        const res = draftAction(dir, 'upgrade', { draft, order, owner }, now, {
+          env: process.env,
+          pubPath,
+          storage: { minFreeBytes: 1 },
+        });
+        process.stdout.write(JSON.stringify({ ok: true, attempts: attempt + 1, order_id: res.order.order_id, owner: res.order.owner }));
+        process.exit(0);
+      } catch (err) {
+        if (lockBusy.test(String(err?.message || ''))) {
+          Atomics.wait(sleepBuf, 0, 0, 15 + (attempt % 7) * 5);
+          continue;
+        }
+        process.stderr.write(String(err?.message || err));
+        process.exit(2);
+      }
+    }
+    process.stderr.write('LOCK_RETRY_EXHAUSTED');
+    process.exit(3);
+  `;
+
+  const spawnUpgrade = (draft, order, owner) => new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(
+      process.execPath,
+      ['--input-type=module', '-e', childScript, dir, draft, order, owner, signing.pubPath, String(now)],
+      { env: signing.envVerify, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', rejectPromise);
+    child.on('exit', code => resolvePromise({ code, stdout, stderr }));
+  });
+
+  // 同时拉起 10 个子进程分别给 S01..S10 登记升档
+  const results = await Promise.all(
+    Array.from({ length: total }, (_, idx) => {
+      const i = idx + 1;
+      return spawnUpgrade(`draft-${i}`, `up-${i}`, `sess-seg-${i}`);
+    }),
+  );
+
+  for (const res of results) {
+    assert.equal(res.code, 0, `concurrent child failed: ${res.stdout} ${res.stderr}`);
+  }
+
+  const rawLines = readFileSync(ledgerPath, 'utf8').trim().split('\n');
+  assert.equal(rawLines.length, beforeLines + total);
+  const parsedAll = rawLines.map((line, idx) => {
+    try { return JSON.parse(line); }
+    catch (err) { assert.fail(`orders.jsonl 第 ${idx + 1} 行无法解析: ${err.message}`); }
+  });
+  const added = parsedAll.slice(beforeLines);
+  assert.equal(added.length, total);
+  const orderIds = new Set(added.map(r => r.order_id));
+  assert.equal(orderIds.size, total);
+  for (let i = 1; i <= total; i += 1) {
+    const row = added.find(r => r.order_id === `up-${i}`);
+    assert.ok(row, `missing up-${i}`);
+    assert.equal(row.type, 'order');
+    assert.equal(row.phase, 'upgrade');
+    assert.equal(row.resolution, '1080p');
+    assert.equal(row.shot, `S${String(i).padStart(2, '0')}`);
+    assert.equal(row.owner, `sess-seg-${i}`);
+  }
+  assert.equal(existsSync(join(dir, '.video-order-lock')), false);
+
+  // 同草稿并发竞争：2 个进程同时升档 draft-11，只允许 1 个成功、1 个被拒，账本只多 1 行
+  const race = await Promise.all([
+    spawnUpgrade('draft-11', 'up-11-a', 'sess-seg-11'),
+    spawnUpgrade('draft-11', 'up-11-b', 'sess-seg-11'),
+  ]);
+  const winners = race.filter(r => r.code === 0);
+  const losers = race.filter(r => r.code === 2);
+  assert.equal(winners.length, 1, JSON.stringify(race));
+  assert.equal(losers.length, 1, JSON.stringify(race));
+  assert.match(losers[0].stderr, /已升档/);
+  const afterRaceLines = readFileSync(ledgerPath, 'utf8').trim().split('\n');
+  assert.equal(afterRaceLines.length, beforeLines + total + 1);
+  assert.equal(existsSync(join(dir, '.video-order-lock')), false);
 });

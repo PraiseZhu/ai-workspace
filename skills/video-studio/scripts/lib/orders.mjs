@@ -4170,20 +4170,503 @@ function checkReply(rows, card, reply) {
     requireOrder(sent >= timestamp(card.created_at), '消息早于确认卡');
 }
 
-export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
-  const { draft, order, reply, manifest, 'manifest-sha':sha } = params;
+const INACTIVE_WORKER_STATUSES = new Set([
+  'archived', 'closed', 'replaced', 'inactive', 'released', 'finished', 'removed',
+]);
+const MAKER_WORKER_ROLES = new Set(['make', 'art', 'story', 'tweak']);
+const MAKER_MODEL_GROUPS = new Set(['video-make', 'video-art', 'video-story', 'video-tweak']);
+const DEFAULT_UPGRADE_REMIND_MIN = 20;
+
+function splitSessionAddress(address) {
+  const raw = typeof address === 'string' ? address.trim() : '';
+  if (!raw || raw.startsWith('::')) return { device: null, session: null };
+  const idx = raw.indexOf('::');
+  if (idx === -1) return { device: null, session: raw };
+  const device = raw.slice(0, idx).trim() || null;
+  const session = raw.slice(idx + 2).trim() || null;
+  if (!device || !session) return { device: null, session: null };
+  return { device, session };
+}
+
+function sameSessionAddress(leftRaw, rightRaw) {
+  const left = splitSessionAddress(leftRaw);
+  const right = splitSessionAddress(rightRaw);
+  if (!left.session || !right.session || left.session !== right.session) return false;
+  return !left.device || !right.device || left.device === right.device;
+}
+
+function workerCandidateAddresses(row) {
+  const out = [];
+  const rowDevice = typeof row?.device === 'string' && row.device.trim() ? row.device.trim() : null;
+  for (const key of ['session_id', 'worker_id']) {
+    const raw = typeof row?.[key] === 'string' ? row[key].trim() : '';
+    if (!raw) continue;
+    const parsed = splitSessionAddress(raw);
+    if (!parsed.session) continue;
+    out.push({ device: parsed.device || rowDevice, session: parsed.session, raw });
+  }
+  return out;
+}
+
+function workerMatchesAddress(address, row) {
+  const req = splitSessionAddress(address);
+  if (!req.session) return false;
+  return workerCandidateAddresses(row).some(
+    cand => cand.session === req.session && (!req.device || !cand.device || req.device === cand.device),
+  );
+}
+
+function isWorkerActive(row) {
+  if (!row || typeof row !== 'object') return false;
+  if (row.type !== undefined && row.type !== 'worker') return false;
+  if (row.archived === true) return false;
+  const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  return !INACTIVE_WORKER_STATUSES.has(status);
+}
+
+function isMakerWorkerRow(row) {
+  if (!isWorkerActive(row)) return false;
+  const role = typeof row.role === 'string' ? row.role.trim().toLowerCase() : '';
+  if (!MAKER_WORKER_ROLES.has(role)) return false;
+  if (row.model_group !== undefined && row.model_group !== null && String(row.model_group).trim() !== '') {
+    const group = String(row.model_group).trim().toLowerCase();
+    if (!MAKER_MODEL_GROUPS.has(group)) return false;
+  }
+  if (Object.hasOwn(row, 'managed_by') && String(row.managed_by ?? '').trim() !== 'model-group') {
+    return false;
+  }
+  return true;
+}
+
+function extractWorkerScope(row) {
+  const hasSegment = Object.hasOwn(row, 'segment');
+  const hasSegments = Object.hasOwn(row, 'segments');
+  const hasShots = Object.hasOwn(row, 'shots');
+  const hasExplicitScope = hasSegment || hasSegments || hasShots;
+  const segments = new Set();
+  if (hasSegment && (typeof row.segment === 'string' || typeof row.segment === 'number')) {
+    const value = String(row.segment).trim();
+    if (value) segments.add(value);
+  }
+  if (hasSegments && Array.isArray(row.segments)) {
+    for (const item of row.segments) {
+      if (typeof item === 'string' || typeof item === 'number') {
+        const value = String(item).trim();
+        if (value) segments.add(value);
+      }
+    }
+  }
+  const shots = new Set();
+  if (hasShots && Array.isArray(row.shots)) {
+    for (const item of row.shots) {
+      if (typeof item === 'string' && item.trim()) shots.add(item.trim());
+    }
+  }
+  return {
+    hasExplicitScope,
+    hasSegmentField: hasSegment || hasSegments,
+    hasShotsField: hasShots,
+    segments,
+    shots,
+  };
+}
+
+function readWorkersLedger(dir) {
+  const path = join(dir, 'workers.jsonl');
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return { exists: false, rows: [] };
+  requireOrder(stat.isFile() && stat.nlink === 1, 'workers.jsonl 必须是普通文件，不能是链接');
+  let raw;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (err) {
+    requireOrder(false, `读取 workers.jsonl 失败：${err.message}`);
+  }
+  const rows = [];
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch (err) {
+      requireOrder(false, `workers.jsonl 第 ${i + 1} 行不是合法 JSON：${err.message}`);
+    }
+    requireOrder(Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed)), `workers.jsonl 第 ${i + 1} 行必须是对象`);
+    rows.push(parsed);
+  }
+  return { exists: true, rows };
+}
+
+function addressesOverlap(leftCands, rightCands) {
+  return leftCands.some(left =>
+    rightCands.some(right =>
+      left.session === right.session && (!left.device || !right.device || left.device === right.device),
+    ),
+  );
+}
+
+function foldWorkersLedger(workerRows) {
+  const entries = [];
+  for (const row of workerRows) {
+    if (row.type !== undefined && row.type !== 'worker') continue;
+    const cands = workerCandidateAddresses(row);
+    if (!cands.length) continue;
+    let matched = false;
+    for (const entry of entries) {
+      if (addressesOverlap(cands, entry.addresses)) {
+        entry.row = row;
+        for (const cand of cands) {
+          if (!entry.addresses.some(a => a.session === cand.session && a.device === cand.device)) {
+            entry.addresses.push(cand);
+          }
+        }
+        matched = true;
+      }
+    }
+    if (!matched) entries.push({ row, addresses: [...cands] });
+  }
+  return entries;
+}
+
+function latestWorkerForAddress(workerRows, address) {
+  const req = splitSessionAddress(address);
+  if (!req.session) return null;
+  let latest = null;
+  for (const entry of foldWorkersLedger(workerRows)) {
+    if (entry.addresses.some(cand => cand.session === req.session && (!req.device || !cand.device || req.device === cand.device))) {
+      latest = entry.row;
+    }
+  }
+  return latest;
+}
+
+function activeWorkersList(workerRows) {
+  return foldWorkersLedger(workerRows)
+    .map(entry => entry.row)
+    .filter(isWorkerActive);
+}
+
+function formatSessionAddress(device, session) {
+  if (!session) return '';
+  return device ? `${device}::${session}` : session;
+}
+
+function canonicalCandidateAddress(cand) {
+  return formatSessionAddress(cand?.device || null, cand?.session || null);
+}
+
+function resolveCanonicalWorkerAddress(address, workerRow, { trustedFallbackAddress = '' } = {}) {
+  const req = splitSessionAddress(address);
+  if (!req.session || !workerRow) return null;
+  const fallback = splitSessionAddress(trustedFallbackAddress);
+  const fallbackDevice = fallback.session === req.session && fallback.device ? fallback.device : null;
+  const cands = workerCandidateAddresses(workerRow);
+  for (const cand of cands) {
+    if (cand.session !== req.session) continue;
+    const knownDevice = cand.device || fallbackDevice;
+    if (req.device && knownDevice && req.device !== knownDevice) continue;
+    // 禁止用未在 workers.jsonl 或已核实镜头/草稿归属中登记过的设备前缀覆写裸记录，防止错机叫醒。
+    if (req.device && !knownDevice) continue;
+    if (cand.device && fallbackDevice && cand.device !== fallbackDevice) continue;
+    return formatSessionAddress(knownDevice, cand.session);
+  }
+  return null;
+}
+
+function resolveCanonicalDirectorAddress(dir, requestedOwner, directorSession) {
+  if (!directorSession) return null;
+  const req = splitSessionAddress(requestedOwner);
+  const dirAddr = splitSessionAddress(directorSession);
+  if (!req.session || !dirAddr.session || req.session !== dirAddr.session) return null;
+  if (dirAddr.device) {
+    if (req.device && req.device !== dirAddr.device) return null;
+    return formatSessionAddress(dirAddr.device, dirAddr.session);
+  }
+  if (!req.device) {
+    return dirAddr.session;
+  }
+  // film.json 主控为裸号而入参带设备前缀时，仅当 workers.jsonl 在册主控明确登记了该设备才放行。
+  const { exists, rows } = readWorkersLedger(dir);
+  if (!exists) return null;
+  const latest = latestWorkerForAddress(rows, requestedOwner);
+  if (!isWorkerActive(latest)) return null;
+  const role = typeof latest.role === 'string' ? latest.role.trim().toLowerCase() : '';
+  if (role !== 'lead' && role !== 'director') return null;
+  return resolveCanonicalWorkerAddress(requestedOwner, latest);
+}
+
+function findExplicitScopeMakers(workerRows, ownerSegment, shotId) {
+  if (!workerRows.length) return [];
+  return activeWorkersList(workerRows).filter(row => {
+    if (!isMakerWorkerRow(row)) return false;
+    const scope = extractWorkerScope(row);
+    if (!scope.hasExplicitScope) return false;
+    if (scope.hasSegmentField && (!ownerSegment || !scope.segments.has(ownerSegment))) return false;
+    if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return false;
+    return scope.segments.size > 0 || scope.shots.size > 0;
+  });
+}
+
+function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam, shotId, ownerSegment, shotsById }) {
+  const directorSession = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
+  if (!hasOwnerParam || requestedOwner === undefined) {
+    return film?.director_session;
+  }
+  requireOrder(typeof requestedOwner === 'string' && requestedOwner.trim().length > 0, '升档发起会话 owner 不能为空');
+  const trimmed = requestedOwner.trim();
+  requireOrder(Boolean(splitSessionAddress(trimmed).session), '升档发起会话 owner 地址无效');
+
+  if (directorSession && splitSessionAddress(trimmed).session === splitSessionAddress(directorSession).session) {
+    const canonicalDirector = resolveCanonicalDirectorAddress(dir, trimmed, directorSession);
+    requireOrder(Boolean(canonicalDirector), `发起会话主控设备前缀与已登记主控不符：${trimmed}`);
+    return canonicalDirector;
+  }
+
+  const { exists, rows: workerRows } = readWorkersLedger(dir);
+  requireOrder(exists, `发起会话未在 workers.jsonl 登记：${trimmed}`);
+  const latest = latestWorkerForAddress(workerRows, trimmed);
+  requireOrder(Boolean(latest), `发起会话未在 workers.jsonl 登记：${trimmed}`);
+  requireOrder(isWorkerActive(latest), `发起会话已停用，不能发起升档：${trimmed}`);
+  requireOrder(isMakerWorkerRow(latest), `发起会话不是有效制作会话，不能发起升档：${trimmed}`);
+
+  const shotDoc = shotId ? shotsById.get(shotId) : null;
+  const shotOwner = typeof shotDoc?.owner === 'string' ? shotDoc.owner.trim() : '';
+  const draftOwner = typeof source?.owner === 'string' ? source.owner.trim() : '';
+  const explicitMakers = findExplicitScopeMakers(workerRows, ownerSegment, shotId);
+  const scope = extractWorkerScope(latest);
+  const segLabel = ownerSegment || '未知';
+  if (scope.hasExplicitScope) {
+    const trustedFallbackAddress = (shotOwner && splitSessionAddress(shotOwner).session === splitSessionAddress(trimmed).session)
+      ? shotOwner
+      : ((draftOwner && splitSessionAddress(draftOwner).session === splitSessionAddress(trimmed).session) ? draftOwner : '');
+    const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest, { trustedFallbackAddress });
+    requireOrder(Boolean(canonicalMaker), `发起会话设备前缀未在 workers.jsonl 核实：${trimmed}`);
+    requireOrder(
+      scope.segments.size > 0 || scope.shots.size > 0,
+      `发起会话 ${trimmed} 在 workers.jsonl 中的分段范围为空，不能为分段 ${segLabel} 的镜头 ${shotId} 发起升档`,
+    );
+    if (scope.hasSegmentField) {
+      requireOrder(
+        Boolean(ownerSegment) && scope.segments.has(ownerSegment),
+        `发起会话 ${trimmed} 属于分段 ${[...scope.segments].join(',') || '无'}，不能为分段 ${segLabel} 的镜头 ${shotId} 发起升档`,
+      );
+    }
+    if (scope.hasShotsField) {
+      requireOrder(
+        Boolean(shotId) && scope.shots.has(shotId),
+        `发起会话 ${trimmed} 负责镜头 ${[...scope.shots].join(',') || '无'}，不能为镜头 ${shotId} 发起升档`,
+      );
+    }
+    return canonicalMaker;
+  }
+
+  requireOrder(
+    explicitMakers.length === 0,
+    `分段 ${segLabel} 的镜头 ${shotId} 已在 workers.jsonl 显式指派制作会话，未声明范围的会话 ${trimmed} 不能发起升档`,
+  );
+
+  if (shotOwner) {
+    requireOrder(
+      sameSessionAddress(trimmed, shotOwner),
+      `发起会话 ${trimmed} 不是镜头 ${shotId}（分段 ${segLabel}）的归属制作会话`,
+    );
+    const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest, { trustedFallbackAddress: shotOwner });
+    requireOrder(Boolean(canonicalMaker), `发起会话设备前缀与已登记归属不符：${trimmed}`);
+    return canonicalMaker;
+  }
+
+  if (draftOwner && sameSessionAddress(trimmed, draftOwner)) {
+    const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest, { trustedFallbackAddress: draftOwner });
+    requireOrder(Boolean(canonicalMaker), `发起会话设备前缀与已登记归属不符：${trimmed}`);
+    return canonicalMaker;
+  }
+
+  requireOrder(
+    false,
+    `无法从片子目录核实发起会话 ${trimmed} 属于分段 ${segLabel} 的镜头 ${shotId}（请在 workers.jsonl 登记 segment 或在 shots.json 登记镜头 owner）`,
+  );
+}
+
+function upgradeRemindDueMs(upgradeOrder) {
+  const createdMs = timestamp(upgradeOrder.created_at);
+  const rawMin = Number(upgradeOrder.expect_min);
+  const expectMin = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : DEFAULT_UPGRADE_REMIND_MIN;
+  return createdMs + expectMin * 60000;
+}
+
+function resolveWakeRole(target, directorSession) {
+  if (!target) return 'director';
+  if (directorSession && sameSessionAddress(target, directorSession)) return 'director';
+  return 'owner';
+}
+
+function resolveUpgradeWakeTarget(upgradeOrder, film) {
+  const rawOwner = typeof upgradeOrder?.owner === 'string' ? upgradeOrder.owner.trim() : '';
+  const directorSession = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
+  const target = rawOwner || directorSession || null;
+  return {
+    owner: target,
+    target,
+    role: resolveWakeRole(target, directorSession),
+  };
+}
+
+function resolveDraftWakeTarget(dir, film, source, { shotId, ownerSegment, shotsById }) {
+  const directorSession = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
+  const draftOwner = typeof source?.owner === 'string' ? source.owner.trim() : '';
+  const shotOwner = shotId && typeof shotsById.get(shotId)?.owner === 'string' ? shotsById.get(shotId).owner.trim() : '';
+  let workerRows = [];
+  try {
+    const read = readWorkersLedger(dir);
+    workerRows = read.rows;
+  } catch {
+    workerRows = [];
+  }
+  const resolveEligibleTarget = (addr, { trustedFallbackAddress = '' } = {}) => {
+    if (!addr) return null;
+    if (directorSession && splitSessionAddress(addr).session === splitSessionAddress(directorSession).session) {
+      return resolveCanonicalDirectorAddress(dir, addr, directorSession);
+    }
+    if (!workerRows.length) return null;
+    const latest = latestWorkerForAddress(workerRows, addr);
+    if (!isMakerWorkerRow(latest)) return null;
+    const scope = extractWorkerScope(latest);
+    if (scope.hasExplicitScope) {
+      const canonical = resolveCanonicalWorkerAddress(addr, latest);
+      if (!canonical) return null;
+      if (scope.hasSegmentField && (!ownerSegment || !scope.segments.has(ownerSegment))) return null;
+      if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return null;
+      return (scope.segments.size > 0 || scope.shots.size > 0) ? canonical : null;
+    }
+    return resolveCanonicalWorkerAddress(addr, latest, { trustedFallbackAddress });
+  };
+
+  // 与 resolveUpgradeOwner 共用同一显式范围名单与归属优先级：
+  // 1) workers.jsonl 中显式声明本段/本镜范围的活跃制作会话（有显式指派时不再回落到旧 shots.owner/draftOwner）；
+  // 2) 无显式指派时，按 shots.json 当前镜头 owner（保留设备前缀）；
+  // 3) 仅当 shots.json 未写 owner 时，才回落到草稿原单 owner；
+  // 4) 最后回落到现任主控。
+  let target = null;
+  const segMakers = findExplicitScopeMakers(workerRows, ownerSegment, shotId);
+  if (segMakers.length > 0) {
+    if (segMakers.length === 1) {
+      const cands = workerCandidateAddresses(segMakers[0]);
+      if (cands.length) {
+        const fallbackAddr = (shotOwner && splitSessionAddress(shotOwner).session === cands[0].session)
+          ? shotOwner
+          : ((draftOwner && splitSessionAddress(draftOwner).session === cands[0].session) ? draftOwner : '');
+        target = resolveCanonicalWorkerAddress(cands[0].raw, segMakers[0], { trustedFallbackAddress: fallbackAddr }) || canonicalCandidateAddress(cands[0]);
+      }
+    } else if (shotOwner) {
+      const matched = segMakers.find(row => workerMatchesAddress(shotOwner, row));
+      if (matched) {
+        const cands = workerCandidateAddresses(matched);
+        if (cands.length) {
+          target = resolveCanonicalWorkerAddress(cands[0].raw, matched, { trustedFallbackAddress: shotOwner }) || canonicalCandidateAddress(cands[0]);
+        }
+      }
+    }
+  } else {
+    if (shotOwner) {
+      target = resolveEligibleTarget(shotOwner, { trustedFallbackAddress: shotOwner });
+    }
+    if (!target && !shotOwner && draftOwner) {
+      target = resolveEligibleTarget(draftOwner, { trustedFallbackAddress: draftOwner });
+    }
+  }
+  if (!target && directorSession) target = directorSession;
+  if (!target && !directorSession && segMakers.length === 0 && !shotOwner && draftOwner) target = draftOwner;
+  return {
+    owner: target,
+    target,
+    role: resolveWakeRole(target, directorSession),
+  };
+}
+
+function buildUpgradeReminderRecord(upgradeOrder, film, dueMs, { draftId } = {}) {
+  const { owner, target, role } = resolveUpgradeWakeTarget(upgradeOrder, film);
+  const shot = upgradeOrder.shot ?? null;
+  const segment = upgradeOrder.segment ?? null;
+  const resolvedDraft = draftId ?? upgradeOrder.draft_id ?? null;
+  return {
+    type: 'reminder',
+    kind: 'upgrade_collect',
+    order_id: upgradeOrder.order_id,
+    draft_id: resolvedDraft,
+    shot,
+    segment,
+    owner,
+    target,
+    role,
+    due_at: new Date(dueMs).toISOString(),
+    message: `升档单 ${upgradeOrder.order_id}（镜头 ${shot || '未知'}）已到预计收取时间，请由 ${target || '主控'} 收取 1080P 成片`,
+  };
+}
+
+export function draftAction(dir, action, params = {}, now = Date.now(), opts = {}) {
+  const { draft, order, owner, reply, manifest, 'manifest-sha':sha } = params;
   if (['upgrade','reply'].includes(action) && Object.hasOwn(params, 'remote'))
     return withOrderLock(dir, () => remoteLocked(dir, action, {orderId:order, remote:params.remote}, now));
   return withOrderLock(dir, () => {
     if (action === 'upgrade') requireRunning(dir);
     const rows = readOrders(dir);
-    requireLocalLedger(existsSync(join(dir, 'film.json')) ? readFilm(dir) : {}, rows);
+    const filmDoc = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
+    requireLocalLedger(filmDoc, rows);
     const save = row => {
       const saved = {...row, created_at:new Date(now).toISOString()};
       appendOrderRecord(dir, saved);
       return saved;
     };
     if (action === 'legacy-preview') return registerLegacy(dir, rows, manifest, sha, now);
+    if (action === 'remind') {
+      const hasDraftParam = Object.hasOwn(params, 'draft') && draft !== undefined;
+      const hasOrderParam = Object.hasOwn(params, 'order') && order !== undefined;
+      const failed = new Set(rows.filter(r => r.type === 'fail').map(r => r.order_id));
+      const collected = new Set(rows.filter(r => r.type === 'collect' || r.source === 'collect').map(r => r.order_id));
+      if (!hasDraftParam && !hasOrderParam) {
+        const pendingUpgrades = rows.filter(r => r.type === 'order' && r.phase === 'upgrade' &&
+          !failed.has(r.order_id) && !collected.has(r.order_id));
+        const reminders = [];
+        const byTarget = new Map();
+        for (const up of pendingUpgrades) {
+          const due = upgradeRemindDueMs(up);
+          if (now < due) continue;
+          const item = buildUpgradeReminderRecord(up, filmDoc, due);
+          delete item.type;
+          reminders.push(item);
+          const key = item.target ?? '';
+          if (!byTarget.has(key)) {
+            byTarget.set(key, {
+              owner: item.owner,
+              target: item.target,
+              role: item.role,
+              orders: [],
+              shots: [],
+            });
+          }
+          const group = byTarget.get(key);
+          group.orders.push(item.order_id);
+          if (item.shot && !group.shots.includes(item.shot)) group.shots.push(item.shot);
+        }
+        const targets = [...byTarget.entries()]
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([, group]) => group);
+        return { ok: true, reminders, targets };
+      }
+      if (!hasDraftParam && hasOrderParam) {
+        requireOrder(typeof order === 'string' && order.trim().length > 0, '升档单号不能为空');
+        const targetOrderId = order.trim();
+        const up = rows.findLast(r => r.type === 'order' && r.phase === 'upgrade' && r.order_id === targetOrderId);
+        requireOrder(Boolean(up), '找不到对应升档单：' + targetOrderId);
+        if (collected.has(up.order_id) || failed.has(up.order_id)) return null;
+        const due = upgradeRemindDueMs(up);
+        if (now < due || rows.some(r => r.type === 'reminder' && r.order_id === up.order_id)) return null;
+        return save(buildUpgradeReminderRecord(up, filmDoc, due));
+      }
+      requireOrder(typeof draft === 'string' && draft.trim().length > 0, '草稿单号不能为空');
+    }
     if (action === 'reply') {
       const legacyMap = getLatestLegacyMap(rows);
       const latestNewCard = rows.findLast(r => r.type === 'preview' && !r.legacy && r.segment === reply?.segment);
@@ -4278,6 +4761,22 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     if (!newPreview && !preview && existingLegacyMap && !mapped) {
       requireOrder(false, '草稿不在旧片迁入映射或确认卡中');
     }
+    const failed = new Set(rows.filter(r => r.type === 'fail').map(r => r.order_id));
+    // 超时记失败后仍可能收到迟到回执，已收取的升档不能重复付费。
+    const collected = new Set(rows.filter(r => r.type === 'collect' || r.source === 'collect').map(r => r.order_id));
+    const upgrades = rows.filter(r => r.type === 'order' && r.phase === 'upgrade' &&
+      (!failed.has(r.order_id) || collected.has(r.order_id)));
+    if (action === 'remind') {
+      const activeUpgrade = upgrades.findLast(
+        r => r.draft_id === draft || (binding && r.platform_draft_id === binding.platform),
+      );
+      if (activeUpgrade) {
+        if (collected.has(activeUpgrade.order_id)) return null;
+        const due = upgradeRemindDueMs(activeUpgrade);
+        if (now < due || rows.some(r => r.type === 'reminder' && r.order_id === activeUpgrade.order_id)) return null;
+        return save(buildUpgradeReminderRecord(activeUpgrade, filmDoc, due, { draftId: draft }));
+      }
+    }
     if (preview) {
       activeLegacyMap = requireLegacy(dir, rows);
       requireOrder(binding && (!binding.expires_utc || timestamp(binding.expires_utc) > now), '原稿已过期或缺少映射');
@@ -4295,12 +4794,6 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
     }
     const age = (now - Date.parse(source.created_at)) / 86400000;
     requireOrder(age >= 0 && age < 14, '草稿过期或时间异常，请重出');
-    const failed = new Set(rows.filter(r => r.type === 'fail').map(r => r.order_id));
-    // 超时记失败后仍可能收到迟到回执，已收取的升档不能重复付费。
-    const collected = new Set(rows.filter(r => r.type === 'collect' || r.source === 'collect').map(r => r.order_id));
-    const upgrades = rows.filter(r => r.type === 'order' && r.phase === 'upgrade' &&
-      (!failed.has(r.order_id) || collected.has(r.order_id)));
-    requireOrder(!upgrades.some(r => r.draft_id === draft || (binding && r.platform_draft_id === binding.platform)), '已升档，勿重复提交');
     if (action === 'remind') {
       const receipt = rows.find(r => r.type === 'collect' && r.order_id === draft);
       const deadlines = [source, receipt, binding, mappedEntry, mapped]
@@ -4309,13 +4802,31 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       requireOrder(now < expires, '草稿过期，请重出');
       const tenth = Date.parse(source.created_at) + 10 * 86400000;
       const due = expires <= tenth ? expires - 86400000 : tenth;
-      if (now < due || rows.some(r => r.type === 'reminder' && r.draft_id === draft)) return null;
+      if (now < due || rows.some(r => r.type === 'reminder' && r.draft_id === draft && r.kind !== 'upgrade_collect')) return null;
       const message = expires <= tenth ? '草稿即将过期，请在 ' + new Date(expires).toISOString() + ' 前确认'
         : '草稿即将过期，请在第 14 天前确认';
-      return save({type:'reminder',draft_id:draft, message});
+      const ownerSegment = String(
+        mappedEntry?.prod_segment ?? mapped?.prod_segment ?? (mapped ? newPreview?.segment : preview?.segment ?? source.segment) ?? '',
+      ).trim();
+      const wake = resolveDraftWakeTarget(dir, filmDoc, source, { shotId: source.shot, ownerSegment, shotsById });
+      return save({
+        type: 'reminder',
+        draft_id: draft,
+        ...(wake.target ? { owner: wake.owner, target: wake.target, role: wake.role } : {}),
+        message,
+      });
     }
+    requireOrder(!upgrades.some(r => r.draft_id === draft || (binding && r.platform_draft_id === binding.platform)), '已升档，勿重复提交');
     requireOrder(action === 'upgrade' && typeof order === 'string' && order.trim() && !rows.some(r => r.order_id === order.trim()), '升档单号缺失或重复');
     const segment = mapped ? newPreview.segment : preview?.segment ?? source.segment;
+    const ownerSegment = String(mappedEntry?.prod_segment ?? mapped?.prod_segment ?? segment ?? '').trim();
+    const upgradeOwner = resolveUpgradeOwner(dir, filmDoc, source, {
+      requestedOwner: owner,
+      hasOwnerParam: Object.hasOwn(params, 'owner'),
+      shotId: source.shot,
+      ownerSegment,
+      shotsById,
+    });
     const card = preview && activeLegacyMap
       ? rows.findLast(r => r.type === 'preview' && r.legacy && r.segment === segment)
       : newPreview
@@ -4365,7 +4876,7 @@ export function draftAction(dir, action, params, now = Date.now(), opts = {}) {
       const fields = ['service', 'capability', 'route_declared', 'shot', 'segment', 'version', 'step',
         'input_sha', 'ref_shas', 'maker_model', 'video_model', 'duration_sec', 'expect_min'];
       const inherited = Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
-      const record = save({type:'order', ...inherited, owner:filmForStorage.director_session, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
+      const record = save({type:'order', ...inherited, owner:upgradeOwner, order_id:upgradeOrderId, phase:'upgrade', resolution:'1080p',
         ...(filmForStorage.codename ? {codename:filmForStorage.codename} : {}),
         ...(binding ? {legacy:true, segment, platform_draft_id:binding.platform} : {}),
         draft_id:draft, dedupe_key:'upgrade|' + draft, supersedes:null, card:card.card});
