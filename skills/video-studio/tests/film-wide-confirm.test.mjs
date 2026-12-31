@@ -9,6 +9,8 @@ import { appendOrderRecord, readOrders } from '../scripts/lib/audit.mjs';
 import { draftAction, registerFilmPreview } from '../scripts/lib/orders.mjs';
 import { buildRoughCut } from '../scripts/lib/candidate-cut.mjs';
 import { filmConfirmation, prepare, verifyDelivery } from '../scripts/lib/deliver.mjs';
+import { buildShotContract } from '../scripts/lib/contract.mjs';
+import { sceneSourceSha256 } from '../scripts/lib/render-record.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { countPassthroughFrames, runFfmpegCommand } from '../scripts/lib/frames.mjs';
 
@@ -727,4 +729,34 @@ test('candidate-cut 识别全片确认卡的要改回复并拦截待改分段', 
   const res = f.signing.runVs(['assemble', '--film', f.dir, '--candidate', 'cand-plan.json', '--min-free-bytes', '1', '--json'], f.signing.envVerify);
   assert.notEqual(res.status, 0);
   assert.match(res.stderr + res.stdout, /该稿待改/);
+});
+
+test('做法 C 场景或同版本契约变化后，拒绝复用旧粗剪及登记旧卡', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const { dir, shots, drafts, ledger } = makeFourSegmentFilm(t);
+  const shot = shots[0];
+  shot.mode = 'C';
+  const saveShots = () => writeFileSync(join(dir, 'shots.json'), JSON.stringify({ schema: 1, shots }));
+  saveShots();
+  const scene = join(dir, 'shots', shot.id, 'scene');
+  mkdirSync(scene, { recursive: true });
+  const source = join(scene, 'scene.txt');
+  writeFileSync(source, 'original');
+  appendOrderRecord(dir, {
+    type: 'render', step: 'render', source: 'render', shot: shot.id, version: 1,
+    scene_present: true, scene_sha256: sceneSourceSha256(scene).sha256,
+    contract_sha256: buildShotContract(dir, shot.id).contract_sha256,
+    frame_count: 6, files: [{ path: drafts[0].rel, sha256: drafts[0].sha }],
+  });
+  const cut = buildRoughCut(dir);
+  const rejectStale = pattern => {
+    assertRejectUnchanged(ledger, () => buildRoughCut(dir), pattern);
+    assertRejectUnchanged(ledger, () => registerFilmPreview(dir, cut), pattern);
+  };
+  writeFileSync(source, 'revised');
+  rejectStale(/场景源已变化/);
+  writeFileSync(source, 'original');
+  shot.must_keep = ['保留远处的灯塔'];
+  saveShots();
+  rejectStale(/镜头契约已变化/);
 });
