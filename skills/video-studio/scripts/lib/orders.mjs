@@ -4459,16 +4459,20 @@ function canonicalCandidateAddress(cand) {
   return formatSessionAddress(cand?.device || null, cand?.session || null);
 }
 
-function resolveCanonicalWorkerAddress(address, workerRow) {
+function resolveCanonicalWorkerAddress(address, workerRow, { trustedFallbackAddress = '' } = {}) {
   const req = splitSessionAddress(address);
   if (!req.session || !workerRow) return null;
+  const fallback = splitSessionAddress(trustedFallbackAddress);
+  const fallbackDevice = fallback.session === req.session && fallback.device ? fallback.device : null;
   const cands = workerCandidateAddresses(workerRow);
   for (const cand of cands) {
     if (cand.session !== req.session) continue;
-    if (req.device && cand.device && req.device !== cand.device) continue;
-    // 禁止用未在 workers.jsonl 登记过的设备前缀覆写裸登记记录，防止错机叫醒。
-    if (req.device && !cand.device) continue;
-    return canonicalCandidateAddress(cand);
+    const knownDevice = cand.device || fallbackDevice;
+    if (req.device && knownDevice && req.device !== knownDevice) continue;
+    // 禁止用未在 workers.jsonl 或已核实镜头/草稿归属中登记过的设备前缀覆写裸记录，防止错机叫醒。
+    if (req.device && !knownDevice) continue;
+    if (cand.device && fallbackDevice && cand.device !== fallbackDevice) continue;
+    return formatSessionAddress(knownDevice, cand.session);
   }
   return null;
 }
@@ -4495,6 +4499,18 @@ function resolveCanonicalDirectorAddress(dir, requestedOwner, directorSession) {
   return resolveCanonicalWorkerAddress(requestedOwner, latest);
 }
 
+function findExplicitScopeMakers(workerRows, ownerSegment, shotId) {
+  if (!workerRows.length) return [];
+  return activeWorkersList(workerRows).filter(row => {
+    if (!isMakerWorkerRow(row)) return false;
+    const scope = extractWorkerScope(row);
+    if (!scope.hasExplicitScope) return false;
+    if (scope.hasSegmentField && (!ownerSegment || !scope.segments.has(ownerSegment))) return false;
+    if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return false;
+    return scope.segments.size > 0 || scope.shots.size > 0;
+  });
+}
+
 function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam, shotId, ownerSegment, shotsById }) {
   const directorSession = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
   if (!hasOwnerParam || requestedOwner === undefined) {
@@ -4516,12 +4532,19 @@ function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam,
   requireOrder(Boolean(latest), `发起会话未在 workers.jsonl 登记：${trimmed}`);
   requireOrder(isWorkerActive(latest), `发起会话已停用，不能发起升档：${trimmed}`);
   requireOrder(isMakerWorkerRow(latest), `发起会话不是有效制作会话，不能发起升档：${trimmed}`);
-  const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest);
-  requireOrder(Boolean(canonicalMaker), `发起会话设备前缀未在 workers.jsonl 核实：${trimmed}`);
 
+  const shotDoc = shotId ? shotsById.get(shotId) : null;
+  const shotOwner = typeof shotDoc?.owner === 'string' ? shotDoc.owner.trim() : '';
+  const draftOwner = typeof source?.owner === 'string' ? source.owner.trim() : '';
+  const explicitMakers = findExplicitScopeMakers(workerRows, ownerSegment, shotId);
   const scope = extractWorkerScope(latest);
   const segLabel = ownerSegment || '未知';
   if (scope.hasExplicitScope) {
+    const trustedFallbackAddress = (shotOwner && splitSessionAddress(shotOwner).session === splitSessionAddress(trimmed).session)
+      ? shotOwner
+      : ((draftOwner && splitSessionAddress(draftOwner).session === splitSessionAddress(trimmed).session) ? draftOwner : '');
+    const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest, { trustedFallbackAddress });
+    requireOrder(Boolean(canonicalMaker), `发起会话设备前缀未在 workers.jsonl 核实：${trimmed}`);
     requireOrder(
       scope.segments.size > 0 || scope.shots.size > 0,
       `发起会话 ${trimmed} 在 workers.jsonl 中的分段范围为空，不能为分段 ${segLabel} 的镜头 ${shotId} 发起升档`,
@@ -4541,18 +4564,24 @@ function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam,
     return canonicalMaker;
   }
 
-  const shotDoc = shotId ? shotsById.get(shotId) : null;
-  const shotOwner = typeof shotDoc?.owner === 'string' ? shotDoc.owner.trim() : '';
+  requireOrder(
+    explicitMakers.length === 0,
+    `分段 ${segLabel} 的镜头 ${shotId} 已在 workers.jsonl 显式指派制作会话，未声明范围的会话 ${trimmed} 不能发起升档`,
+  );
+
   if (shotOwner) {
     requireOrder(
-      sameSessionAddress(canonicalMaker, shotOwner),
+      sameSessionAddress(trimmed, shotOwner),
       `发起会话 ${trimmed} 不是镜头 ${shotId}（分段 ${segLabel}）的归属制作会话`,
     );
+    const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest, { trustedFallbackAddress: shotOwner });
+    requireOrder(Boolean(canonicalMaker), `发起会话设备前缀与已登记归属不符：${trimmed}`);
     return canonicalMaker;
   }
 
-  const draftOwner = typeof source?.owner === 'string' ? source.owner.trim() : '';
-  if (draftOwner && sameSessionAddress(canonicalMaker, draftOwner)) {
+  if (draftOwner && sameSessionAddress(trimmed, draftOwner)) {
+    const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest, { trustedFallbackAddress: draftOwner });
+    requireOrder(Boolean(canonicalMaker), `发起会话设备前缀与已登记归属不符：${trimmed}`);
     return canonicalMaker;
   }
 
@@ -4597,7 +4626,7 @@ function resolveDraftWakeTarget(dir, film, source, { shotId, ownerSegment, shots
   } catch {
     workerRows = [];
   }
-  const resolveEligibleTarget = (addr) => {
+  const resolveEligibleTarget = (addr, { trustedFallbackAddress = '' } = {}) => {
     if (!addr) return null;
     if (directorSession && splitSessionAddress(addr).session === splitSessionAddress(directorSession).session) {
       return resolveCanonicalDirectorAddress(dir, addr, directorSession);
@@ -4605,43 +4634,52 @@ function resolveDraftWakeTarget(dir, film, source, { shotId, ownerSegment, shots
     if (!workerRows.length) return null;
     const latest = latestWorkerForAddress(workerRows, addr);
     if (!isMakerWorkerRow(latest)) return null;
-    const canonical = resolveCanonicalWorkerAddress(addr, latest);
-    if (!canonical) return null;
     const scope = extractWorkerScope(latest);
-    if (!scope.hasExplicitScope) return canonical;
-    if (scope.hasSegmentField && (!ownerSegment || !scope.segments.has(ownerSegment))) return null;
-    if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return null;
-    return (scope.segments.size > 0 || scope.shots.size > 0) ? canonical : null;
+    if (scope.hasExplicitScope) {
+      const canonical = resolveCanonicalWorkerAddress(addr, latest);
+      if (!canonical) return null;
+      if (scope.hasSegmentField && (!ownerSegment || !scope.segments.has(ownerSegment))) return null;
+      if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return null;
+      return (scope.segments.size > 0 || scope.shots.size > 0) ? canonical : null;
+    }
+    return resolveCanonicalWorkerAddress(addr, latest, { trustedFallbackAddress });
   };
 
-  // 与 resolveUpgradeOwner 保持同一归属优先级：
-  // 1) workers.jsonl 中显式声明本段/本镜范围的唯一活跃制作会话（显式范围权威）；
-  // 2) shots.json 当前镜头 owner（换人后不再发给已无权升档的草稿原 owner）；
+  // 与 resolveUpgradeOwner 共用同一显式范围名单与归属优先级：
+  // 1) workers.jsonl 中显式声明本段/本镜范围的活跃制作会话（有显式指派时不再回落到旧 shots.owner/draftOwner）；
+  // 2) 无显式指派时，按 shots.json 当前镜头 owner（保留设备前缀）；
   // 3) 仅当 shots.json 未写 owner 时，才回落到草稿原单 owner；
   // 4) 最后回落到现任主控。
   let target = null;
-  if (shotOwner) {
-    target = resolveEligibleTarget(shotOwner);
-  }
-  if (!target && ownerSegment && workerRows.length) {
-    const segMakers = activeWorkersList(workerRows).filter(row => {
-      if (!isMakerWorkerRow(row)) return false;
-      const scope = extractWorkerScope(row);
-      if (!scope.hasExplicitScope) return false;
-      if (scope.hasSegmentField && !scope.segments.has(ownerSegment)) return false;
-      if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return false;
-      return scope.segments.size > 0 || scope.shots.size > 0;
-    });
+  const segMakers = findExplicitScopeMakers(workerRows, ownerSegment, shotId);
+  if (segMakers.length > 0) {
     if (segMakers.length === 1) {
       const cands = workerCandidateAddresses(segMakers[0]);
-      if (cands.length) target = canonicalCandidateAddress(cands[0]);
+      if (cands.length) {
+        const fallbackAddr = (shotOwner && splitSessionAddress(shotOwner).session === cands[0].session)
+          ? shotOwner
+          : ((draftOwner && splitSessionAddress(draftOwner).session === cands[0].session) ? draftOwner : '');
+        target = resolveCanonicalWorkerAddress(cands[0].raw, segMakers[0], { trustedFallbackAddress: fallbackAddr }) || canonicalCandidateAddress(cands[0]);
+      }
+    } else if (shotOwner) {
+      const matched = segMakers.find(row => workerMatchesAddress(shotOwner, row));
+      if (matched) {
+        const cands = workerCandidateAddresses(matched);
+        if (cands.length) {
+          target = resolveCanonicalWorkerAddress(cands[0].raw, matched, { trustedFallbackAddress: shotOwner }) || canonicalCandidateAddress(cands[0]);
+        }
+      }
+    }
+  } else {
+    if (shotOwner) {
+      target = resolveEligibleTarget(shotOwner, { trustedFallbackAddress: shotOwner });
+    }
+    if (!target && !shotOwner && draftOwner) {
+      target = resolveEligibleTarget(draftOwner, { trustedFallbackAddress: draftOwner });
     }
   }
-  if (!target && !shotOwner && draftOwner) {
-    target = resolveEligibleTarget(draftOwner);
-  }
   if (!target && directorSession) target = directorSession;
-  if (!target && !directorSession && !shotOwner && draftOwner) target = draftOwner;
+  if (!target && !directorSession && segMakers.length === 0 && !shotOwner && draftOwner) target = draftOwner;
   return {
     owner: target,
     target,
