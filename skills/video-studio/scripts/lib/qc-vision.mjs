@@ -1762,14 +1762,27 @@ export function isReadbackKnown(value) {
   return Boolean(v) && !['unknown', 'none', 'null', 'na', 'routeonly'].includes(v);
 }
 
-const MOMENT_REF_ANCHOR_RE = /(?:reference-storyboard-[\w.-]*|本刻|此刻|该刻|这一刻|当前时刻|本帧|首帧|末帧|分镜图|分镜|参考图)/gu;
-const MOMENT_BASIS_FILLER_RE = /(?:属于|归属|对应|对照|查看|看|见|按|据|依|位于|在|为|是|的|了|里|中|上|内|于|属|仅|只)/gu;
+// 只看本端说明中的画面信息。时刻编号、另一端的描述和答题结论都不能作为依据。
+function hasMomentBasis(text, endpoint) {
+  const otherEnd = endpoint === 'first' ? /末帧|尾帧|reference-storyboard-last\.png/u : /首帧|reference-storyboard-first\.png/u;
+  const anchor = /reference-storyboard-(?:first|last)\.png|本刻|此刻|该刻|这一刻|当前时刻|本帧|首帧|末帧|尾帧|分镜|参考图/u;
+  return text.split(/[，,。！？；;\n]/u).some((sentence) => {
+    const local = sentence.split(otherEnd, 1)[0];
+    const start = local.search(anchor);
+    if (start < 0) return false;
+    const description = local.slice(start).replace(/不适用|无需作答|免验|跳过/gu, '');
+    const absent = /没有|无(?!需)|未见|未画|未出现|未入画|不见|不含|不存在|看不到|缺少|缺失|空无/u;
+    const depicted = /只有|仅有|只画|仅画|只见|仅见|仅显示|只显示|(?:画面|分镜图?|参考图|本刻|本帧|首帧|末帧|尾帧)(?:里|中|上)?(?:是|为|呈现|显示|画着)[\p{L}]{2}/u;
+    return absent.test(description) || depicted.test(description);
+  });
+}
 
 // 只核对引用和编号，原句属于哪一刻由验片员判断。引文本身的编号和语句不能充当引文外的归属或本刻依据。
-function hasIntentEvidence(note, original, others, { requireMomentBasis = false } = {}) {
+function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
   if (typeof note !== 'string' || typeof original !== 'string') return false;
   const sentences = original.split(/[。！？；\n]+/u).map((s) => s.trim()).filter(Boolean);
-  if (!requireMomentBasis) {
+  const others = endpoint === 'first' ? nodes.slice(1) : nodes.slice(0, -1);
+  if (!isContract) {
     return sentences.some((sentence) => {
       if (!note.includes(sentence)) return false;
       const attribution = note.replace(sentence, ' ');
@@ -1793,16 +1806,12 @@ function hasIntentEvidence(note, original, others, { requireMomentBasis = false 
   });
   if (matchedOthers.length === 0) return false;
   let basis = attribution;
-  for (const id of matchedOthers) {
+  for (const id of nodes) {
+    if (typeof id !== 'string' || !id.trim()) continue;
     const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     basis = basis.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'g'), ' ');
   }
-  if (!new RegExp(MOMENT_REF_ANCHOR_RE.source, 'u').test(basis)) return false;
-  const detail = basis
-    .replace(MOMENT_REF_ANCHOR_RE, ' ')
-    .replace(MOMENT_BASIS_FILLER_RE, ' ')
-    .replace(/[^\p{L}\p{N}]+/gu, '');
-  return /(?:无|未|不|缺)/u.test(detail) || detail.length >= 2;
+  return hasMomentBasis(basis, endpoint);
 }
 
 function schemaErrors(report, key) {
@@ -1880,12 +1889,11 @@ function schemaErrors(report, key) {
       errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
       continue;
     }
-    const others = key.endpoint === 'first' ? scope.nodes.slice(1) : scope.nodes.slice(0, -1);
     if (
       a.pass !== true ||
       !Array.isArray(a.items) ||
       a.items.length !== 0 ||
-      !hasIntentEvidence(a.note, scope.text?.[a.id], others, { requireMomentBasis: isContractScoped }) ||
+      !hasIntentEvidence(a.note, scope.text?.[a.id], scope.nodes, key.endpoint, isContractScoped) ||
       report.answers.filter((item) => item?.id === a.id).length !== 1
     ) {
       errors.push(
