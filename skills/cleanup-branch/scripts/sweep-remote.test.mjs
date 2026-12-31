@@ -25,9 +25,13 @@ if cmd.endswith('/git'):
     sys.exit(int(args[-1].endswith('denied')))
 assert args[:3]==['api','--hostname','github.com']
 path=args[3]
+mode=os.getenv('CASE')
+if mode:
+    with open(os.environ['READS'],'a') as f: print(path,file=f)
 if path=='user': reply(dict(login='PraiseZhu'))
 if path.startswith('user/repos'):
     names=['PraiseZhu/broken','PraiseZhu/home','PraiseZhu/fork','PraiseZhu/old'] if 'affiliation=owner' in path else ['xindong/team','outside/team']
+    if mode: names=['PraiseZhu/fork'] if 'affiliation=owner' in path else []
     reply([dict(full_name=n) for n in names])
 _,org,slug,*rest=path.split('/')
 full=org+'/'+slug
@@ -49,12 +53,27 @@ if rest[0]=='branches':
 names=['ok','other']
 if slug=='home': names+=['stable','guard','main','master','release/a','integration/b','open','closed','advanced','missing','race','denied','late','stack','newbase']
 if fork: names+=['copied']
+if fork and mode:
+    names={'empty':['stable'],'late404':['ok','other'],'push':['denied']}.get(mode,['ok'])
 if slug=='base': names=['copied']
 if rest[0].startswith('branches?'): reply([branch(n) for n in names])
 assert rest[0].startswith('pulls?')
 if 'state=open' in path: reply([{}] if 'late' in path or 'base=newbase' in path else [])
 if fork: reply([])
-if slug=='base': names=['ok','other','copied']
+if slug=='base':
+    from urllib.parse import parse_qs
+    query=parse_qs(path.split('?')[1])
+    assert query['state']==['all']
+    name=query['head'][0].split(':',1)[1]
+    assert query['head']==['PraiseZhu:'+name]
+    names=[name]
+    if mode:
+        count=open(os.environ['READS']).read().splitlines().count(path)
+        if mode in ['404','502','empty'] or (mode=='late404' and name=='other') or (mode=='retry' and count==1):
+            code=502 if mode in ['502','retry'] else 404
+            print('gh: private-detail '+os.getcwd()+' (HTTP %d)'%code,file=sys.stderr)
+            sys.exit(1)
+        if mode=='invalid': reply({})
 head='PraiseZhu/fork' if slug=='base' else full
 reply([dict(head=dict(ref=n,repo=dict(full_name=head),sha='b'*40 if n=='advanced' else sha),
     user=dict(login='someone' if n=='other' else ('praise-qa[bot]' if slug=='team' else 'PraiseZhu')),
@@ -136,4 +155,60 @@ test('从非仓库目录运行真实 Git，租约只删除末端一致的本地�
   assert.equal(row.counts.deleted, 1);
   assert.equal(row.counts.deleteFailed, 1);
   assert.equal(bare('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'), 'refs/heads/denied ' + newer);
+});
+
+function forkScan(t, mode) {
+  const dir = mkdtempSync(join(tmpdir(), 'fork-sweep-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const tool of ['gh', 'git']) writeFileSync(join(dir, tool), fixture, { mode: 0o755 });
+  const reads = join(dir, 'reads');
+  const writes = join(dir, 'writes');
+  writeFileSync(writes, '');
+  const result = spawnSync(process.execPath, [script, '--apply', '--daily'], {
+    cwd: dir, encoding: 'utf8',
+    env: { HOME: dir, TMPDIR: dir, PATH: dir + ':' + process.env.PATH, CASE: mode, READS: reads, WRITES: writes },
+  });
+  const report = JSON.parse(result.stdout);
+  assert.ok(!result.stdout.includes(dir) && !result.stdout.includes('private-detail'));
+  const pulls = readFileSync(reads, 'utf8').trim().split('\n').filter(p => p.includes('/pulls?'));
+  return { row: report.repositories[0], anomalies: report.anomalies, pulls,
+    writes: readFileSync(writes, 'utf8').split('\n').filter(Boolean) };
+}
+
+test('仅默认分支时不查询任何 PR', t => {
+  const { row, anomalies, pulls } = forkScan(t, 'empty');
+  assert.equal(row.status, 'ok');
+  assert.deepEqual(anomalies, []);
+  assert.deepEqual(pulls, []);
+});
+
+for (const [mode, status, reason, count] of [
+  ['404', 'upstreamUnreadable', 'upstreamPullsNotFound', 1],
+  ['late404', 'upstreamUnreadable', 'upstreamPullsNotFound', 2],
+  ['502', 'scanFailed', 'apiError:502', 2],
+  ['invalid', 'scanFailed', 'incomplete', 1],
+]) {
+  test('上游读取异常整仓零写入 ' + mode, t => {
+    const { row, anomalies, pulls, writes } = forkScan(t, mode);
+    assert.equal(row.status, status);
+    assert.equal(row.reason, reason);
+    assert.equal(anomalies[0].reason, reason);
+    assert.equal(pulls.filter(p => p.startsWith('repos/up/')).length, count);
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('按候选 head 查询上游，502 只重试一次', t => {
+  const { row, pulls } = forkScan(t, 'retry');
+  assert.equal(row.status, 'ok');
+  const scans = pulls.filter(p => p.startsWith('repos/up/') && p.includes('state=all'));
+  assert.equal(scans.length, 2);
+  assert.ok(scans.every(p => new URLSearchParams(p.split('?')[1]).get('head') === 'PraiseZhu:ok'));
+  assert.equal(row.counts.deleted, 1);
+});
+
+test('租约推送失败不重试', t => {
+  const { row, writes } = forkScan(t, 'push');
+  assert.equal(row.counts.deleteFailed, 1);
+  assert.equal(writes.length, 1);
 });

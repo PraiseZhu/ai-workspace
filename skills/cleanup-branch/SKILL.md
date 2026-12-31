@@ -219,6 +219,8 @@ fi
 
 ## 远端分支定期清扫
 
+- 扫描失败时，报告行与异常项的 `reason` 只记录 `apiError:<HTTP 状态>`、`timeout`（超时）或 `incomplete`（读取不完整）。有候选分支且上游 PR 查询返回 404 时，整仓标为 `upstreamUnreadable`，原因是 `upstreamPullsNotFound`，不删分支并上报。
+
 从仓库根目录运行 `node skills/cleanup-branch/scripts/sweep-remote.mjs`。用本人 GitHub CLI 身份枚举名下和有权限的协作仓，默认只读。JSON 的 repositories 逐仓列出设置、分类数量、分支名和提交。报告含私有仓信息，仅在本机留存。
 
 - 首次核对只读报告后加 `--apply`，为未归档的自有非分叉仓开启合并后自动删分支，清理符合条件的远端分支。新项目建仓时也开启该设置。
