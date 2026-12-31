@@ -12,7 +12,7 @@ import { remind, remindDone } from '../scripts/note.mjs';
 import { containsSensitiveId } from '../scripts/lib/session-ref.mjs';
 import { toCharter } from '../scripts/charter.mjs';
 import { capture, toSlim } from '../scripts/replay-capture.mjs';
-import { parseReconcileDevices, readFacts, reconcileSearch, searchRoots, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
+import { parseReconcileDevices, readFacts, readUnresolvedReviewThreads, reconcileSearch, searchRoots, shouldReadRootOnThisDevice } from '../scripts/reconcile.mjs';
 import { DEFAULT_PERMISSIONS } from '../scripts/lib/app-token.mjs';
 import { commentsKey as fixtureCommentsKey, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
 
@@ -4379,4 +4379,468 @@ test('#997 答复后不再叫醒，新的卡住独立计满 30 分钟', () => {
   assert.equal(wakes('02:20').length, 1);
   send('ask_lead', '01:50', { resolves: next.id, note: '改用备用样本' });
   assert.deepEqual(wakes('02:30'), []);
+});
+
+test('#1066 SC1：分页读 makecindy/cindy 非草稿在途 PR 的未解决讨论数；失败或分页不全记为未知；草稿 PR 和其他仓不读', () => {
+  const upstreamRepo = 'makecindy/cindy';
+  const now = '2026-12-30T12:30:00Z';
+  const readyAt = '2026-12-29T07:32:17Z';
+  const passAt = '2026-12-30T05:26:33Z';
+
+  // 1) 同仓 makecindy/cindy 非草稿 PR：分页读全写进 PR 事实
+  const makeSameRepoFixture = ({ repo = upstreamRepo, draft = false, graphql }) => {
+    const graphqlCalls = [];
+    const rootIssue = {
+      number: 440,
+      repository_url: `https://api.github.com/repos/${repo}`,
+      title: 'root',
+      body: 'root',
+      state: 'open',
+      user: { login: 'owner' },
+      created_at: '2026-12-28T00:00:00Z',
+    };
+    const subIssue = {
+      number: 897,
+      repository_url: `https://api.github.com/repos/${repo}`,
+      title: 'child',
+      body: `> 子 issue · 总 issue ${repo}#440 · 并行组 A · 执行类型 逻辑 · 对应 1 个 PR（PR 指向 main）`,
+      state: 'open',
+      user: { login: 'owner' },
+      created_at: '2026-12-28T01:00:00Z',
+    };
+    const prObj = {
+      number: 28114,
+      state: 'open',
+      draft,
+      title: 'pr',
+      body: `任务 issue：${repo}#897`,
+      base: { ref: 'main' },
+      head: { sha: H1 },
+      created_at: '2026-12-28T15:00:00Z',
+      closed_at: null,
+      merged_at: null,
+      user: { login: 'owner' },
+      mergeable: true,
+    };
+    const gh = Object.assign((args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        graphqlCalls.push(args);
+        return graphql(args);
+      }
+      const path = args[1];
+      if (path === `repos/${repo}/issues/440`) return rootIssue;
+      if (path === `repos/${repo}/issues/440/sub_issues?per_page=100`) return [subIssue];
+      if (path.startsWith(`repos/${repo}/issues/440/comments`)) return [];
+      if (path.startsWith(`repos/${repo}/issues/897/comments`)) return [];
+      if (path.startsWith(`repos/${repo}/issues/897/timeline`)) {
+        return [{
+          event: 'cross-referenced',
+          source: {
+            issue: {
+              number: 28114,
+              repository_url: `https://api.github.com/repos/${repo}`,
+              state: 'open',
+              draft,
+              body: prObj.body,
+              pull_request: { merged_at: null },
+            },
+          },
+        }];
+      }
+      if (path === `repos/${repo}/pulls/28114`) return prObj;
+      if (path.startsWith(`repos/${repo}/issues/28114/timeline`)) {
+        return draft ? [] : [{ event: 'ready_for_review', created_at: readyAt }];
+      }
+      if (path.startsWith(`repos/${repo}/pulls/28114/commits`)) {
+        return [{ sha: H1, parents: [{ sha: '0'.repeat(40) }], commit: { committer: { date: passAt }, message: 'feat' } }];
+      }
+      if (path.startsWith(`repos/${repo}/pulls/28114/reviews`)) return [];
+      if (path === `repos/${repo}/commits/${H1}/check-runs?per_page=100`) {
+        return { total_count: 1, check_runs: [{ status: 'completed', conclusion: 'success', completed_at: passAt, head_sha: H1 }] };
+      }
+      if (path === 'user') return { login: 'owner' };
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    }, { owner: repo.split('/')[0], __login: 'owner' });
+    return { gh, graphqlCalls };
+  };
+
+  // 分页读全（2 页合计 2 条未解决）
+  {
+    const { gh, graphqlCalls } = makeSameRepoFixture({
+      graphql: (args) => {
+        const isPage2 = args.includes('cursor=c1');
+        return {
+          data: {
+            repository: {
+              pullRequest: {
+                state: 'OPEN',
+                isDraft: false,
+                headRefOid: H1,
+                reviewThreads: isPage2
+                  ? { pageInfo: { hasNextPage: false, endCursor: 'c2' }, nodes: [{ isResolved: false }, { isResolved: true }] }
+                  : { pageInfo: { hasNextPage: true, endCursor: 'c1' }, nodes: [{ isResolved: true }, { isResolved: false }] },
+              },
+            },
+          },
+        };
+      },
+    });
+    const out = readFacts({ gh, rootRef: `${upstreamRepo}#440`, now, online: { login: 'owner', openPull: () => null } });
+    assert.equal(graphqlCalls.length, 2);
+    assert.equal(out.children[0].pr.unresolved_review_threads, 2);
+  }
+
+  // 2) 读取失败与分页不完整记为未知（null，不当成 0），且在线模式不中断对账
+  for (const [label, graphql] of [
+    ['请求抛错', () => { throw new Error('network error'); }],
+    ['GraphQL errors', () => ({ errors: [{ message: 'rate limited' }] })],
+    ['分页缺 endCursor', () => ({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } } })],
+    ['分页 cursor 循环', () => ({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: true, endCursor: 'loop' }, nodes: [{ isResolved: true }] } } } } })],
+    ['线程缺少布尔 isResolved', () => ({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: 'e' }, nodes: [{ isResolved: null }] } } } } })],
+  ]) {
+    const { gh } = makeSameRepoFixture({ graphql });
+    const out = readFacts({ gh, rootRef: `${upstreamRepo}#440`, now, online: { login: 'owner', openPull: () => null } });
+    assert.equal(out.children[0].pr.unresolved_review_threads, null, `${label} 应记为未知 null，不得当成 0`);
+  }
+
+  // 超过页数上限仍 hasNextPage=true：记为未知
+  {
+    let page = 0;
+    const res = readUnresolvedReviewThreads(() => ({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: true, endCursor: `c${++page}` },
+              nodes: [{ isResolved: true }],
+            },
+          },
+        },
+      },
+    }), upstreamRepo, 28114);
+    assert.deepEqual(res, { ok: false, count: null });
+  }
+
+  // 3) makecindy/cindy 草稿 PR 与其他仓非草稿 PR：完全不读 GraphQL
+  for (const [label, opts] of [
+    ['makecindy/cindy 草稿 PR', { repo: upstreamRepo, draft: true }],
+    ['PraiseZhu/ai-workspace 正式 PR', { repo: 'PraiseZhu/ai-workspace', draft: false }],
+    ['xindong/cindy-mivo-plugin 正式 PR', { repo: partnerRepo, draft: false }],
+  ]) {
+    const { gh, graphqlCalls } = makeSameRepoFixture({ ...opts, graphql: () => { throw new Error('should not be called'); } });
+    const out = readFacts({ gh, rootRef: `${opts.repo}#440`, now });
+    assert.equal(graphqlCalls.length, 0, `${label} 不应发 GraphQL 读取`);
+    assert.equal(out.children[0].pr.unresolved_review_threads, undefined, `${label} 不应写入未解决讨论数`);
+  }
+
+  // 4) 跨仓跟踪单（PraiseZhu/ai-workspace 子单声明 PR 在 makecindy/cindy）：复用时间线仅对非草稿 PR 读讨论数，草稿不读
+  for (const [draft, expectCalls, expectCount] of [[false, 1, 1], [true, 0, undefined]]) {
+    const graphqlCalls = [];
+    const repo = 'PraiseZhu/ai-workspace';
+    const subBody = `> 子 issue · 总 issue ${repo}#440 · 并行组 A · 执行类型 逻辑 · 对应 1 个 PR（PR 在 makecindy/cindy，从 PraiseZhu/cindy-fork 提，指向 main，只开 Draft）`;
+    const evComment = (id, created_at, payload) => ({
+      id,
+      user: { login: 'owner' },
+      created_at,
+      body: `<!-- approve-exec:event v1 ${JSON.stringify({ ref: `${repo}#897`, ...payload })} -->`,
+    });
+    const subComments = [
+      evComment(1, '2026-12-28T15:03:55Z', { type: 'dispatch', session: 's897', at: '2026-12-28T15:03:55Z' }),
+      evComment(2, passAt, { type: 'verdict_pass', pr: 28114, head: H1, at: passAt }),
+      evComment(3, '2026-12-30T12:25:07Z', {
+        type: 'waiting',
+        what: '等上游维护者合并 makecindy/cindy#28114',
+        until: '2027-01-05T18:00:00+08:00',
+        evidence: 'https://github.com/makecindy/cindy/pull/28114',
+        at: '2026-12-30T12:25:07Z',
+      }),
+    ];
+    const gh = Object.assign((args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        graphqlCalls.push(args);
+        return {
+          data: {
+            repository: {
+              pullRequest: {
+                state: 'OPEN',
+                isDraft: false,
+                headRefOid: H1,
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: 'end' },
+                  nodes: [{ isResolved: true }, { isResolved: false }],
+                },
+              },
+            },
+          },
+        };
+      }
+      const path = args[1];
+      if (path === `repos/${repo}/issues/440`) return { number: 440, repository_url: `https://api.github.com/repos/${repo}`, title: 'root', body: 'root', state: 'open', user: { login: 'owner' } };
+      if (path === `repos/${repo}/issues/440/sub_issues?per_page=100`) return [{ number: 897, repository_url: `https://api.github.com/repos/${repo}`, title: 'child', body: subBody, state: 'open', user: { login: 'owner' } }];
+      if (path.startsWith(`repos/${repo}/issues/440/comments`)) return [];
+      if (path.startsWith(`repos/${repo}/issues/897/comments`)) return subComments;
+      if (path.startsWith(`repos/${repo}/issues/897/timeline`)) {
+        return [{
+          event: 'cross-referenced',
+          source: {
+            issue: {
+              number: 28114,
+              repository_url: 'https://api.github.com/repos/makecindy/cindy',
+              state: 'open',
+              draft,
+              body: `任务 issue：${repo}#897`,
+              pull_request: { merged_at: null },
+            },
+          },
+        }];
+      }
+      if (path === 'user') return { login: 'owner' };
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    }, { owner: 'PraiseZhu', __login: 'owner' });
+    const out = readFacts({ gh, rootRef: `${repo}#440`, now });
+    assert.equal(graphqlCalls.length, expectCalls, `cross-repo draft=${draft}`);
+    assert.equal(out.children[0].upstream_pr?.unresolved_review_threads, expectCount);
+    const rec = reconcile(out);
+    assert.equal(rec.children[0].unresolved_review_threads, expectCount);
+    if (!draft) {
+      assert.equal(rec.due.length, 1);
+      assert.equal(rec.due[0].action, 'wake_lead');
+      assert.match(rec.due[0].reason, /1 条讨论没标已解决/);
+      assert.match(rec.due[0].reason, /上游要求讨论全部解决才能合/);
+    } else {
+      assert.deepEqual(rec.due, []);
+    }
+  }
+});
+
+test('#1066 SC2 & SC3：makecindy/cindy#28114 登记等待后，未解决讨论 > 0 照样叫醒主控并单独去重，0 静默，未知与改前逐字相同', () => {
+  const readyAt = '2026-12-29T07:32:17Z';
+  const passAt = '2026-12-30T05:26:33Z';
+  const waitAt = '2026-12-30T12:25:07Z';
+  const waitEvent = {
+    type: 'waiting',
+    ref: 'PraiseZhu/ai-workspace#897',
+    at: waitAt,
+    what: '等上游维护者合并 makecindy/cindy#28114（已判通过，正式 PR，按章程不请求合并）',
+    until: '2027-01-05T18:00:00+08:00',
+    evidence: 'https://github.com/makecindy/cindy/pull/28114 OPEN 非 Draft',
+  };
+  const make28114 = ({ unresolved, at = '2026-12-30T12:30:00Z', crossRepo = false, withWaiting = true, pendingChecks = false } = {}) => {
+    const taskRepo = crossRepo ? 'PraiseZhu/ai-workspace' : 'makecindy/cindy';
+    const itemRef = `${taskRepo}#897`;
+    const rootRef = `${taskRepo}#440`;
+    const events = [
+      { type: 'dispatch', ref: itemRef, at: '2026-12-28T15:03:55Z', session: 's897' },
+      { type: 'ready', ref: itemRef, at: readyAt, pr: 28114, head: H1 },
+      { type: 'verdict_pass', ref: itemRef, at: passAt, pr: 28114, head: H1 },
+      ...(withWaiting ? [{ ...waitEvent, ref: itemRef }] : []),
+    ];
+    const basePr = {
+      repo: 'makecindy/cindy',
+      number: 28114,
+      base: 'main',
+      draft: false,
+      merged: false,
+      merged_at: null,
+      head: H1,
+      ready_at: readyAt,
+      label_at: null,
+      first_label_at: null,
+      commits: [{ sha: H1, at: '2026-12-30T05:10:00Z' }],
+      reviews: [{ at: '2026-12-29T08:00:00Z', user: 'reviewer' }],
+      pending_checks: pendingChecks,
+      failed_checks: false,
+      ...(unresolved !== undefined ? { unresolved_review_threads: unresolved } : {}),
+    };
+    const c = crossRepo
+      ? {
+        ref: itemRef,
+        closed: false,
+        closed_at: null,
+        events,
+        pr: null,
+        upstream_pr: {
+          repo: 'makecindy/cindy',
+          number: 28114,
+          draft: false,
+          head: H1,
+          ...(unresolved !== undefined ? { unresolved_review_threads: unresolved } : {}),
+        },
+      }
+      : { ref: itemRef, closed: false, closed_at: null, events, pr: basePr };
+    return facts([c], { root: rootRef, at, charter: CHARTER });
+  };
+
+  for (const crossRepo of [false, true]) {
+    // SC2：1 条未解决讨论 → 下一轮发 wake_lead，理由含 1 条讨论没标已解决 与 上游要求讨论全部解决才能合
+    const round1 = reconcile(make28114({ unresolved: 1, at: '2026-12-30T12:30:00Z', crossRepo }));
+    assert.equal(round1.due.length, 1, `crossRepo=${crossRepo}`);
+    assert.equal(round1.due[0].action, 'wake_lead');
+    assert.equal(round1.due[0].target, 'lead');
+    assert.match(round1.due[0].reason, /1 条讨论没标已解决/);
+    assert.match(round1.due[0].reason, /上游要求讨论全部解决才能合/);
+    assert.match(round1.due[0].key, /unresolved_threads/);
+    // 去重键与等待前普通 in_review 叫醒键不同
+    const normalWake = reconcile(make28114({ unresolved: 0, at: '2026-12-30T12:20:00Z', crossRepo, withWaiting: false }));
+    if (normalWake.due.length) assert.notEqual(round1.due[0].key, normalWake.due[0].key);
+
+    // 同一组讨论再跑一轮：去重键完全一致（门铃不重复叫醒）
+    const round2 = reconcile(make28114({ unresolved: 1, at: '2026-12-30T12:35:00Z', crossRepo }));
+    assert.equal(round2.due.length, 1);
+    assert.equal(round2.due[0].key, round1.due[0].key);
+
+    // 讨论数变化（1 → 2）：去重键变化，再叫一次
+    const round3 = reconcile(make28114({ unresolved: 2, at: '2026-12-30T12:40:00Z', crossRepo }));
+    assert.equal(round3.due.length, 1);
+    assert.notEqual(round3.due[0].key, round1.due[0].key);
+    assert.match(round3.due[0].reason, /2 条讨论没标已解决/);
+
+    // SC3：未解决讨论为 0 → 照旧按等待静默
+    const resolved = reconcile(make28114({ unresolved: 0, at: '2026-12-30T12:30:00Z', crossRepo }));
+    assert.deepEqual(resolved.due, []);
+    assert.equal(resolved.children[0].unresolved_review_threads, 0);
+
+    // SC3：读取未知（null）→ 输出与改前基线逐字相同（显式校验真实 origin/main 基线对象）
+    const unknown = reconcile(make28114({ unresolved: null, at: '2026-12-30T12:30:00Z', crossRepo }));
+    const baseline = reconcile(make28114({ unresolved: undefined, at: '2026-12-30T12:30:00Z', crossRepo }));
+    const expectedMainBaseline = {
+      ok: true,
+      root: crossRepo ? 'PraiseZhu/ai-workspace#440' : 'makecindy/cindy#440',
+      at: '2026-12-30T12:30:00Z',
+      children: [{
+        ref: crossRepo ? 'PraiseZhu/ai-workspace#897' : 'makecindy/cindy#897',
+        stage: crossRepo ? 'revising' : 'in_review',
+        waiting_on: crossRepo ? 'owner' : 'reviewer',
+        since: passAt,
+        waited_min: 423,
+        pr: crossRepo ? null : 28114,
+        session: 's897',
+      }],
+      due: [],
+    };
+    assert.equal(JSON.stringify(unknown), JSON.stringify(expectedMainBaseline));
+    assert.equal(JSON.stringify(unknown), JSON.stringify(baseline));
+  }
+
+  // 检查仍在跑时不提前叫醒；未登记等待时也不多发额外叫醒
+  assert.deepEqual(reconcile(make28114({ unresolved: 1, pendingChecks: true })).due, []);
+  assert.deepEqual(reconcile(make28114({ unresolved: 1, at: '2026-12-30T06:00:00Z', withWaiting: false })).due, []);
+});
+
+test('#1066 审查回归：非目标仓异常首行不中断对账，跨仓多候选按已记录 PR 号绑定', () => {
+  const repo = 'PraiseZhu/ai-workspace';
+  const now = '2026-12-30T12:30:00Z';
+  const passAt = '2026-12-30T05:26:33Z';
+  const evComment = (id, refStr, created_at, payload) => ({
+    id,
+    user: { login: 'owner' },
+    created_at,
+    body: `<!-- approve-exec:event v1 ${JSON.stringify({ ref: refStr, ...payload })} -->`,
+  });
+
+  // P2-3：非目标仓子单首行含未知执行类型「未分类」时不抛错、不跳过整根，不发 GraphQL
+  {
+    const graphqlCalls = [];
+    const subRef = `${repo}#901`;
+    const gh = Object.assign((args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        graphqlCalls.push(args);
+        throw new Error('should not query graphql');
+      }
+      const path = args[1];
+      if (path === `repos/${repo}/issues/440`) return { number: 440, repository_url: `https://api.github.com/repos/${repo}`, title: 'root', body: 'root', state: 'open', user: { login: 'owner' } };
+      if (path === `repos/${repo}/issues/440/sub_issues?per_page=100`) {
+        return [{ number: 901, repository_url: `https://api.github.com/repos/${repo}`, title: 'child', body: `> 子 issue · 总 issue ${repo}#440 · 执行类型 未分类 · 对应 1 个 PR（PR 指向 main）`, state: 'open', user: { login: 'owner' } }];
+      }
+      if (path.startsWith(`repos/${repo}/issues/440/comments`)) return [];
+      if (path.startsWith(`repos/${repo}/issues/901/comments`)) {
+        return [
+          evComment(1, subRef, '2026-12-28T15:03:55Z', { type: 'dispatch', session: 's901', at: '2026-12-28T15:03:55Z' }),
+          evComment(2, subRef, passAt, { type: 'verdict_pass', pr: 99, head: H1, at: passAt }),
+        ];
+      }
+      if (path.startsWith(`repos/${repo}/issues/901/timeline`)) return [];
+      if (path === 'user') return { login: 'owner' };
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    }, { owner: 'PraiseZhu', __login: 'owner' });
+    const out = readFacts({ gh, rootRef: `${repo}#440`, now });
+    assert.equal(graphqlCalls.length, 0);
+    assert.equal(reconcile(out).children[0].stage, 'revising');
+  }
+
+  // P2-4：时间线有多个跨仓开放 PR（#28114 与更大的 #28115，无论 #28115 是草稿还是正式），必须按已记录 PR 号绑定 #28114
+  for (const extraDraft of [false, true]) {
+    const queriedNumbers = [];
+    const subRef = `${repo}#897`;
+    const subBody = `> 子 issue · 总 issue ${repo}#440 · 并行组 A · 执行类型 逻辑 · 对应 1 个 PR（PR 在 makecindy/cindy，从 PraiseZhu/cindy-fork 提，指向 main，只开 Draft）`;
+    const gh = Object.assign((args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        const numArg = args.find((a) => a.startsWith('number='));
+        const num = Number(numArg.split('=')[1]);
+        queriedNumbers.push(num);
+        return {
+          data: {
+            repository: {
+              pullRequest: {
+                state: 'OPEN',
+                isDraft: false,
+                headRefOid: H1,
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: 'end' },
+                  nodes: num === 28114 ? [{ isResolved: false }] : [{ isResolved: false }, { isResolved: false }],
+                },
+              },
+            },
+          },
+        };
+      }
+      const path = args[1];
+      if (path === `repos/${repo}/issues/440`) return { number: 440, repository_url: `https://api.github.com/repos/${repo}`, title: 'root', body: 'root', state: 'open', user: { login: 'owner' } };
+      if (path === `repos/${repo}/issues/440/sub_issues?per_page=100`) {
+        return [{ number: 897, repository_url: `https://api.github.com/repos/${repo}`, title: 'child', body: subBody, state: 'open', user: { login: 'owner' } }];
+      }
+      if (path.startsWith(`repos/${repo}/issues/440/comments`)) return [];
+      if (path.startsWith(`repos/${repo}/issues/897/comments`)) {
+        return [
+          evComment(1, subRef, '2026-12-28T15:03:55Z', { type: 'dispatch', session: 's897', at: '2026-12-28T15:03:55Z' }),
+          evComment(2, subRef, passAt, { type: 'verdict_pass', pr: 28114, head: H1, at: passAt }),
+          evComment(3, subRef, '2026-12-30T12:25:07Z', { type: 'waiting', what: '等合并 #28114', until: '2027-01-05T18:00:00+08:00', evidence: 'pr-28114', at: '2026-12-30T12:25:07Z' }),
+        ];
+      }
+      if (path.startsWith(`repos/${repo}/issues/897/timeline`)) {
+        return [
+          { event: 'cross-referenced', source: { issue: { number: 28114, repository_url: 'https://api.github.com/repos/makecindy/cindy', state: 'open', draft: false, body: `任务 issue：${subRef}`, pull_request: { merged_at: null } } } },
+          { event: 'cross-referenced', source: { issue: { number: 28115, repository_url: 'https://api.github.com/repos/makecindy/cindy', state: 'open', draft: extraDraft, body: `任务 issue：${subRef}`, pull_request: { merged_at: null } } } },
+        ];
+      }
+      if (path === 'user') return { login: 'owner' };
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    }, { owner: 'PraiseZhu', __login: 'owner' });
+    const out = readFacts({ gh, rootRef: `${repo}#440`, now });
+    assert.deepEqual(queriedNumbers, [28114], `extraDraft=${extraDraft} 只应查询已记录的 #28114`);
+    assert.equal(out.children[0].upstream_pr.number, 28114);
+    const rec = reconcile(out);
+    assert.equal(rec.due.length, 1);
+    assert.match(rec.due[0].reason, /PR #28114 有 1 条讨论没标已解决/);
+  }
+});
+
+test('#1066 SC4：PraiseZhu 与 xindong 名下仓登记等待时输出不变，不因未解决讨论绕过等待', () => {
+  for (const repo of ['PraiseZhu/ai-workspace', partnerRepo]) {
+    const itemRef = `${repo}#11`;
+    const rootRef = `${repo}#10`;
+    const baseChild = (extraPr = {}) => child({
+      ref: itemRef,
+      events: [
+        ev('dispatch', T('00:00'), { ref: itemRef, session: 's11' }),
+        ev('verdict_pass', T('02:00'), { ref: itemRef, pr: 5, head: H1 }),
+        ev('waiting', T('05:00'), { ref: itemRef, what: '等合并窗口', until: T('18:00'), evidence: 'r-1' }),
+      ],
+      pr: pr({ repo, draft: false, ready_at: T('02:10'), head: H1, failed_checks: false, ...extraPr }),
+    });
+    const before = reconcile(facts([baseChild()], { root: rootRef, at: T('12:00'), charter: CHARTER }));
+    const after = reconcile(facts([baseChild({ unresolved_review_threads: 3 })], { root: rootRef, at: T('12:00'), charter: CHARTER }));
+    assert.deepEqual(after.due, []);
+    assert.equal(JSON.stringify(after), JSON.stringify(before), repo);
+  }
 });

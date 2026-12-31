@@ -15,14 +15,14 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isMain, nowIso, parseArgs, writeJsonAtomic } from './lib/common.mjs';
-import { declaredParent, evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
+import { declaredParent, evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, pullDeclaration, sectionText, splitSections } from './lib/issue.mjs';
 import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, isPullRead, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
 import { EVENT_MARK_RE } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress, isSafeChildSessionValue, lookupRemoteChildSession, parseChildSessionRef } from './lib/session-ref.mjs';
-import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
+import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, requiresReviewThreadResolution, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import * as batch from './batch.mjs';
 
 export class ReconcileError extends Error {}
@@ -33,6 +33,16 @@ const ROUND_BUDGET_MS = 520_000;
 const REQUEST_TIMEOUT_MS = 12_000;
 const PRAISEWATCH_APP_ID = 5356740;
 const TIMELINE_PAGES = 10;
+const REVIEW_THREADS_MAX_PAGES = 20;
+const REVIEW_THREADS_QUERY = `query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
+  repository(owner:$owner, name:$name) { pullRequest(number:$number) {
+    state isDraft headRefOid
+    reviewThreads(first:50, after:$cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { isResolved }
+    }
+  } }
+}`;
 const CLOSED_LOOKBACK_DAYS = 7;
 const CLOSED_LOOKBACK_MS = CLOSED_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
 
@@ -190,6 +200,52 @@ function readMergedDepAt(gh, depRef, data, depMergedAtCache, timelineCache) {
   return latestAt;
 }
 
+/** 分页读完 PR 的未解决审查讨论数；读取失败、字段缺失或分页不完整一律返回未知（count: null），不当成 0。 */
+export function readUnresolvedReviewThreads(gh, repo, number) {
+  const parts = String(repo ?? '').split('/');
+  if (typeof gh !== 'function' || parts.length !== 2 || !parts[0] || !parts[1] || !Number.isSafeInteger(number) || number < 1) {
+    return { ok: false, count: null };
+  }
+  const [owner, name] = parts;
+  let cursor;
+  const seenCursors = new Set();
+  let unresolved = 0;
+  let state = null;
+  let isDraft = null;
+  let head = null;
+  try {
+    for (let pageIndex = 0; pageIndex < REVIEW_THREADS_MAX_PAGES; pageIndex++) {
+      const args = ['api', 'graphql', '-f', `query=${REVIEW_THREADS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
+      if (cursor) args.push('-f', `cursor=${cursor}`);
+      const response = gh(args);
+      if (!response || typeof response !== 'object' || response.errors?.length) return { ok: false, count: null };
+      const pull = response.data?.repository?.pullRequest;
+      const page = pull?.reviewThreads;
+      if (!pull || !page || typeof page.pageInfo?.hasNextPage !== 'boolean' || !Array.isArray(page.nodes)) {
+        return { ok: false, count: null };
+      }
+      if (typeof pull.state === 'string') state = pull.state;
+      if (typeof pull.isDraft === 'boolean') isDraft = pull.isDraft;
+      if (typeof pull.headRefOid === 'string') head = pull.headRefOid;
+      for (const thread of page.nodes) {
+        if (thread?.isResolved === true) continue;
+        if (thread?.isResolved !== false) return { ok: false, count: null };
+        unresolved += 1;
+      }
+      if (!page.pageInfo.hasNextPage) {
+        return { ok: true, count: unresolved, state, isDraft, head };
+      }
+      const next = page.pageInfo.endCursor;
+      if (typeof next !== 'string' || !next || seenCursors.has(next)) return { ok: false, count: null };
+      seenCursors.add(next);
+      cursor = next;
+    }
+    return { ok: false, count: null };
+  } catch {
+    return { ok: false, count: null };
+  }
+}
+
 /** 现读一个总 issue（或独立 issue）→ 事实。 */
 export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   let onlineGhError = null;
@@ -230,11 +286,21 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     }
     return state;
   };
-  // 录制时已经逐个读取过详情的 PR，复用同一份快照。
+  // 录制时已经逐个读取过详情的 PR 与时间线，复用同一份快照。
   const details = new Map();
+  const timelines = new Map();
   const captureGh = Object.assign(args => {
     const result = activeGh(args);
     if (args[0] === 'api' && /\/pulls\/\d+$/.test(args[1])) details.set(args[1], result);
+    if (args[0] === 'api' && /\/issues\/\d+\/timeline\?/.test(args[1]) && Array.isArray(result)) {
+      const basePath = args[1].split('?')[0];
+      let pages = timelines.get(basePath);
+      if (!pages) {
+        pages = new Map();
+        timelines.set(basePath, pages);
+      }
+      if (!pages.has(args[1])) pages.set(args[1], result);
+    }
     return result;
   }, { owner: activeGh.owner, __login: activeGh.__login });
   const captured = capture({ gh: captureGh, rootRef, light: true, now, online });
@@ -421,6 +487,48 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         }
       }
       continue;
+    }
+    if (!child.closed && !child.pr?.merged) {
+      if (child.pr && !child.pr.closed_unmerged) {
+        const rawPr = data.prs.find((p) => p.task_ref === child.ref && p.number === child.pr.number);
+        const prRepo = child.pr.repo ?? rawPr?.repo ?? repo;
+        if (!child.pr.draft && requiresReviewThreadResolution(prRepo)) {
+          const res = readUnresolvedReviewThreads(gh, prRepo, child.pr.number);
+          child.pr.unresolved_review_threads = res.ok ? res.count : null;
+        }
+      } else if (!child.pr) {
+        const rawChild = data.children.find((entry) => entry.ref === child.ref);
+        const firstLine = typeof rawChild?.body === 'string' && rawChild.body !== '[REDACTED]'
+          ? rawChild.body.split(/\r?\n/, 1)[0]
+          : null;
+        const declaredRepo = firstLine ? pullDeclaration(firstLine).pr_repo : null;
+        if (declaredRepo && requiresReviewThreadResolution(declaredRepo)) {
+          const pages = timelines.get(`repos/${repo}/issues/${issueNumber}/timeline`);
+          const timeline = pages ? [...pages.values()].flat() : [];
+          const targetSuffix = `/${declaredRepo.toLowerCase()}`;
+          const candidates = new Map();
+          for (const event of timeline) {
+            const src = event?.source?.issue;
+            if (event?.event !== 'cross-referenced' || !src?.pull_request) continue;
+            if (src.state !== 'open') continue;
+            if (!String(src.repository_url ?? '').toLowerCase().endsWith(targetSuffix)) continue;
+            if (!taskRefsInBody(src.body).some((r) => r.toLowerCase() === child.ref.toLowerCase())) continue;
+            candidates.set(src.number, src);
+          }
+          const recordedPr = child.events?.findLast((e) => Number.isInteger(e.pr) && e.pr > 0)?.pr ?? null;
+          const targetPr = recordedPr !== null
+            ? candidates.get(recordedPr)
+            : [...candidates.values()].filter((src) => src.draft === false).sort((a, b) => a.number - b.number).at(-1);
+          if (targetPr && targetPr.draft === false) {
+            const res = readUnresolvedReviewThreads(gh, declaredRepo, targetPr.number);
+            if (!res.ok) {
+              child.upstream_pr = { repo: declaredRepo, number: targetPr.number, draft: false, head: null, unresolved_review_threads: null };
+            } else if (res.state !== 'CLOSED' && res.state !== 'MERGED' && res.isDraft !== true) {
+              child.upstream_pr = { repo: declaredRepo, number: targetPr.number, draft: false, head: res.head, unresolved_review_threads: res.count };
+            }
+          }
+        }
+      }
     }
     if (!child.pr || child.pr.draft || child.closed || child.pr.merged) continue;
     const { pr } = child;
