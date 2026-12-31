@@ -2632,7 +2632,10 @@ export function recordVision({
   const reportPath = join(aDir, 'report.json');
   if (selfQcMode && !record.valid && existsSync(reportPath)) {
     const existingReport = readJsonFile(reportPath, '已有验片报告 report.json');
-    return { record, report: existingReport, report_path: reportPath };
+    // 同包再次漏检仍须计算连续无效次数，已有报告保留原件。
+    if (existingReport.result !== 'invalid') {
+      return { record, report: existingReport, report_path: reportPath };
+    }
   }
   const synthesized = synthesizeReport({
     filmDir: dir,
@@ -2984,6 +2987,9 @@ export function synthesizeReport({
   const latest = records[records.length - 1];
   const reportPath = join(attemptDir(dir, shotId, att), 'report.json');
   const write = (data) => {
+    if (registering && selfQcMode && latest && !latest.valid && existsSync(reportPath)) {
+      return { path: reportPath, report: data };
+    }
     const json = JSON.stringify(data, null, 2) + '\n';
     if (!voided) {
       writeFileSync(reportPath, json, 'utf8');

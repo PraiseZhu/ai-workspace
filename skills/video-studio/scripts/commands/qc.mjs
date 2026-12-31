@@ -121,9 +121,10 @@ export async function run(argv, ctx = {}) {
         record: res.record,
         report_path: res.report_path,
         result: res.report.result,
+        ...(res.report.hand_to_lead ? { hand_to_lead: true, handoff: res.report.handoff } : {}),
       };
       if (flags.json || ctx.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
-      else process.stderr.write(`[REPORT_INVALID] ${res.record.reasons.join(', ')}：报告不算数，换下一位候选重验（结论 ${res.report.result}）\n`);
+      else process.stderr.write(`[REPORT_INVALID] ${res.record.reasons.join(', ')}：报告不算数，${res.report.hand_to_lead ? res.report.handoff?.detail || '交主控' : '换下一位候选重验'}（结论 ${res.report.result}）\n`);
       return EXIT_CODES.CHECK_FAILED;
     }
     out(

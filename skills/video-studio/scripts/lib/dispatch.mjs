@@ -548,7 +548,6 @@ export function buildFilmDispatchTemplate(
       attempt: packMeta.attempt,
       pack_id: packMeta.pack_id,
       pack_path: packMeta.pack_path,
-      vision_path: packMeta.vision_path,
     } : {}),
   };
   const routeAllowed = (routeId) => {
@@ -1158,10 +1157,10 @@ export function recordDispatchReceipt(
   const verifierDigestForPrompt = parsedDigests
     ? (role === 'qc-b' ? parsedDigests.qc_b || parsedDigests['qc-b'] || parsedDigests.qc : parsedDigests.qc) || null
     : null;
-  const receiptPrompts = [
+  const receiptPrompts = isQcRole && hasPackRef ? [
     ...collectReceiptPromptTexts(doc),
     ...(verifierDigestForPrompt ? collectReceiptPromptTexts(verifierDigestForPrompt) : []),
-  ];
+  ] : [];
   const promptEvidence = resolvePromptEvidence({ prompt, promptFile, promptSha256, receiptPrompts });
   const promptSha = promptEvidence.sha256;
   const promptSource = promptEvidence.source;

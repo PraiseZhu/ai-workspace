@@ -77,11 +77,11 @@ function collectDeepKeys(obj, out = new Set()) {
 }
 
 function packShot(e, { shot = 'S06', attempt = 1, stage = 'candidate' } = {}) {
-  const res = runVs(
+  const res = (e.runVs ?? runVs)(
     ['qc', 'pack', '--film', e.filmDir, '--shot', shot, '--attempt', String(attempt), '--kind', 'keyframe', '--stage', stage, '--json'],
     e.env,
   );
-  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
   const packOut = JSON.parse(res.stdout);
   const key = readJson(keyPath(e.libDir, 'synth-film', shot, attempt));
   return { packOut, key };
@@ -91,7 +91,7 @@ function dispatchQcTemplate(e, { role = 'qc', shot = 'S06', attempt = 1, makeDig
   const digestsPath = writeJsonFile(e.root, `digests-tpl-${role}-${shot}-${attempt}-${Math.random().toString(16).slice(2)}.json`, {
     make: makeDigest,
   });
-  const res = runVs(
+  const res = (e.runVs ?? runVs)(
     ['dispatch', role, '--film', e.filmDir, '--shot', shot, '--attempt', String(attempt), '--digests', digestsPath, '--json', ...extra],
     e.env,
   );
@@ -133,7 +133,7 @@ function registerQcWorker(e, {
   ];
   if (prompt !== undefined) args.push('--prompt', prompt);
   if (promptSha256 !== undefined) args.push('--prompt-sha256', promptSha256);
-  const res = runVs(args, e.env);
+  const res = (e.runVs ?? runVs)(args, e.env);
   return { res, out: res.stdout ? JSON.parse(res.stdout) : null, digestsPath };
 }
 
@@ -173,7 +173,7 @@ function recordSelfQc(e, {
     '--json',
     ...extra,
   ];
-  const res = runVs(args, e.env);
+  const res = (e.runVs ?? runVs)(args, e.env);
   return { res, out: res.stdout ? JSON.parse(res.stdout) : null, digestsPath };
 }
 
@@ -634,6 +634,15 @@ test('审测防御补充：篡改正文后补登同会话仍拒、workers.jsonl 
   assert.equal(rBothFail.out.report.next_action, 'repair_plan');
 });
 
+function setupSignedQc(e) {
+  const signing = createTestSigningEnv(join(e.root, 'skills'), e.env);
+  cpSync(new URL('../config/defects.json', import.meta.url), join(signing.sandboxRoot, 'config/defects.json'));
+  for (const file of ['sync/video-routes.json', 'skills/approve-exec/scripts/lib/seat-check.mjs']) {
+    cpSync(new URL(`../../../${file}`, import.meta.url), join(e.root, file));
+  }
+  return signing;
+}
+
 test('预审回归：并派答卷隔离、作废请求持久化、实际正文绑定、连续无效升级与旧片主控三卷作废裁定', (t) => {
   const e = setupVisionEnv('vs-seg-qc-review-', [1, 2, 3, 4]);
   t.after(() => e.cleanup());
@@ -765,11 +774,7 @@ test('预审回归：并派答卷隔离、作废请求持久化、实际正文�
   // 5) P2-5：已签名旧片按段自派两路后，主控仍可补录第三份 video-qc-b 复看卷并完成既有作废裁定，且未交 --void-ruling 前不参与普通替换
   const eVoid = setupVisionEnv('vs-seg-qc-lead-void-', [1]);
   t.after(() => eVoid.cleanup());
-  const signing = createTestSigningEnv(join(eVoid.root, 'skills'), eVoid.env);
-  cpSync(new URL('../config/defects.json', import.meta.url), join(signing.sandboxRoot, 'config/defects.json'));
-  for (const file of ['sync/video-routes.json', 'skills/approve-exec/scripts/lib/seat-check.mjs']) {
-    cpSync(new URL(`../../../${file}`, import.meta.url), join(eVoid.root, file));
-  }
+  const signing = setupSignedQc(eVoid);
   writeProgram(eVoid, 'S06', 1);
   writeTrust(eVoid, {
     ...defaultTrustedSuites(),
@@ -875,4 +880,87 @@ test('预审回归：并派答卷隔离、作废请求持久化、实际正文�
   const voidFinalJson = JSON.parse(rVoidFinal.stdout);
   assert.equal(voidFinalJson.result, 'pass');
   assert.equal(voidFinalJson.voided.session_id, vQcA.session_id);
+});
+
+test('二审：制作回执的状态消息不触发验片登记', (t) => {
+  const e = setupVisionEnv();
+  t.after(() => e.cleanup());
+  const receipt = writeJsonFile(e.root, 'make.json', {
+    managed_by: 'model-group', model_group: 'video-make', session_id: MAKE_LEGACY.session_id, message: '已派单',
+  });
+  const res = runVs(['dispatch', 'record', '--film', e.filmDir, '--role', 'make', '--receipt', receipt, '--json'], e.env);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.match(readFileSync(join(e.filmDir, WORKERS_FILE), 'utf8'), /sess-make-seg1/);
+});
+
+test('二审：关键帧从空尝试按模板执行程序检查再出包', (t) => {
+  const e = setupVisionEnv('vs-keyframe-', []);
+  t.after(() => e.cleanup());
+  const template = readFileSync(join(SKILL_ROOT, 'templates/task/film-segment.md'), 'utf8');
+  assert.match(template, /vs\.mjs qc-program --film <片子目录> --shot <镜头号> --attempt <N> --image <图>/);
+  const args = ['--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--image', e.keyframe, '--json'];
+  const check = runVs(['qc-program', ...args], e.env);
+  assert.equal(check.status, 0, check.stderr + check.stdout);
+  const pack = runVs(['qc', 'pack', ...args, '--kind', 'keyframe', '--stage', 'candidate'], e.env);
+  assert.equal(pack.status, 0, pack.stderr + pack.stdout);
+});
+
+test('二审：同包两人漏检时返回交主控提示并保留首份报告', (t) => {
+  const e = setupVisionEnv();
+  t.after(() => e.cleanup());
+  const { key } = packShot(e);
+  const vision = perfectVision(key);
+  Object.assign(vision.items.find(i => i.id === key.canary.item_id), { defects: [], pass: true });
+  const file = join(e.filmDir, 'qc/S06/v1/report.json');
+  const { prompt } = dispatchQcTemplate(e).out;
+  let first;
+  for (const session_id of ['qc-first', 'qc-second']) {
+    const verifierDigest = { ...QC_A, session_id };
+    assert.equal(registerQcWorker(e, { verifierDigest, prompt }).res.status, 0);
+    const { res, out } = recordSelfQc(e, { verifierDigest, vision });
+    assert.equal(res.status, 2);
+    assert.equal(out.reason, 'CANARY_MISSED');
+    if (!first) {
+      assert.equal(out.result, 'invalid');
+      first = readFileSync(file);
+    } else {
+      assert.deepEqual(readFileSync(file), first);
+      assert.equal(out.result, 'needs_human');
+      assert.equal(out.hand_to_lead, true);
+      assert.equal(out.handoff.reason, 'needs_human');
+    }
+  }
+});
+
+test('二审：迁入旧片组合派单的 B 路与单独派单一致且可收卷', async (t) => {
+  const { adoptProject } = await import('../scripts/lib/film.mjs');
+  const { createGateRequest, signGateRequest } = await import('../scripts/lib/approvals.mjs');
+  const e = setupVisionEnv();
+  t.after(() => e.cleanup());
+  const signing = setupSignedQc(e);
+  e.runVs = signing.runVs;
+  e.env = signing.envVerify;
+  const local = readJson(e.env.AI_WORKSPACE_LOCAL_VALUES);
+  local.paths.video_library = e.libDir;
+  writeFileSync(e.env.AI_WORKSPACE_LOCAL_VALUES, JSON.stringify(local));
+  const { filmDir } = e;
+  adoptProject({ projectDir: filmDir, legacyMigrate: true });
+  const packDir = join(filmDir, 'review', 'board');
+  mkdirSync(packDir, { recursive: true });
+  cpSync(e.keyframe, join(packDir, 'board.png'));
+  const opts = { env: signing.envVerify, pubPath: signing.pubPath };
+  const req = createGateRequest(filmDir, { ...opts, gate: 'g0', packDir, videoModel: 'minimax-h3' });
+  signGateRequest({ requestPath: req.request_path, decision: 'pass', words: '确认迁入' }, { ...opts, env: signing.envSign });
+  const makeDigest = { ok: true, session_id: 'make-migrated', current_route: { harness: 'acp', model: 'gemini-4-neon' } };
+  const { key } = packShot(e, { stage: 'final' });
+  const a = dispatchQcTemplate(e, { makeDigest });
+  assert.equal(a.res.status, 0, a.res.stderr + a.res.stdout);
+  const b = dispatchQcTemplate(e, { makeDigest, role: 'qc-b' }).out;
+  assert.ok(a.out.secondary);
+  assert.notEqual(a.out.vision_path, a.out.secondary.vision_path);
+  assert.equal(a.out.secondary.prompt, b.prompt);
+  const reg = registerQcWorker(e, { makeDigest, role: 'qc-b', prompt: a.out.secondary.prompt });
+  assert.equal(reg.res.status, 0, reg.res.stderr + reg.res.stdout);
+  const rec = recordSelfQc(e, { makeDigest, route: 'video-qc-b', vision: perfectVision(key) });
+  assert.equal(rec.res.status, 0, rec.res.stderr + rec.res.stdout);
 });
