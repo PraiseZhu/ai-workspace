@@ -529,6 +529,7 @@ function checkSameModelCrew(recA, recB, digests) {
 
   return {
     ok: true,
+    qcDigests: [qcDigest, qcBDigest],
     crew: {
       make: { ...makeRoute, session_id: makeSid },
       qc: { ...qcRoute, session_id: qcSid },
@@ -1033,7 +1034,11 @@ export function validateVoidRuling({ dir, spec, shotId, attempt, packId, records
   const sessions = valid.map(recordSessionId);
   const make = digests?.make?.session_id;
   const lead = digests?.lead?.session_id;
-  if (valid.length !== 3 || valid.some(r => r.route !== 'video-qc-b')) reject('需要恰好三份有效的第二路答卷');
+  const firstRoute = valid.filter(r => r.route === 'video-qc');
+  if (valid.length !== 3 || firstRoute.length > 1 ||
+      valid.some(r => r.route !== 'video-qc' && r.route !== 'video-qc-b')) {
+    reject('需要恰好三份有效答卷，仅接受三份第二路或一份第一路加两份第二路');
+  }
   if (
       [make, lead, ...sessions].some(id => typeof id !== 'string' || !id.trim() || id !== id.trim()) ||
       new Set([make, lead, ...sessions]).size !== 5 || doc.lead_session_id !== lead) reject('需要独立的制作、主控和三个验片会话');
@@ -1044,6 +1049,8 @@ export function validateVoidRuling({ dir, spec, shotId, attempt, packId, records
   const target = valid.find(r => recordSessionId(r) === doc.session_id && r.sha256 === doc.vision_sha256);
   if (!target) reject('作废答卷与登记不符');
   const kept = valid.filter(r => r !== target);
+  // 两路回执按路由核对，第一路可能后登记。两份 B 卷仍沿用登记顺序。
+  if (kept[1].route === 'video-qc') kept.reverse();
   const checked = checkSameModelCrew(kept[0], kept[1], digests);
   if (!checked.ok) reject(checked.reason);
   try {
@@ -1051,7 +1058,8 @@ export function validateVoidRuling({ dir, spec, shotId, attempt, packId, records
   } catch {
     reject('主控与作废卷验片员不独立');
   }
-  return { target, kept, audit: {
+  const mixedDigests = firstRoute.length ? checked.qcDigests : null;
+  return { target, kept, mixedDigests, audit: {
     file: target.file, session_id: doc.session_id, vision_sha256: target.sha256, reason: doc.reason,
     lead_session_id: lead, ruling_file: ruling.rel, ruling_sha256: spec.sha256,
     evidence_file: evidence.rel, evidence_sha256: doc.evidence_sha256,
