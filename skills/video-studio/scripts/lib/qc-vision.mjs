@@ -1763,19 +1763,21 @@ export function isReadbackKnown(value) {
 }
 
 // 只检查说明的形式，画面内容是否属实由验片员判断。
-function describesFrame(description) {
+function describesFrame(description, original) {
   const detail = description.replace(/\s+/gu, '');
-  if (/无法|不能判断|不确定|看不清|不适用|无需作答|免验|跳过/u.test(detail)) return false;
-  // 否定词与视觉动作可自由组合；“没 + 物件”也能直接表达缺席。
-  const absent = /[没未不](?:有|出现|入画|存在|包含|含|见到?|看到|拍到|画出?|显示|呈现)|看不到|缺少|缺失/u;
-  if (absent.test(detail) || /无(?!需|关|从|效|论|所谓)|没(?=\p{L})/u.test(detail)) return true;
+  if (/无法|无从|不能判断|不确定|看不清|[没未]有?(?:办法|法判断|法确定|看清|把握|依据|内容|问题|证据|信息|结论)|不适用|无需作答|免验|跳过/u.test(detail)) return false;
+  // 明确的缺席动作可承接引文。省略动词的“没/无 + 对象”须能指回本题，不能仅凭否定词放行。
+  const absent = /[没未不](?:有|出现|入画|存在|包[含括]|涉及|含|能?见到?|能?看到|拍到|画出?|显示|呈现)|看不到|缺少|缺失/u;
+  if (absent.test(detail)) return true;
+  const omitted = detail.match(/[没无](.+)$/u)?.[1];
+  if (omitted) return original.includes(omitted) || /^(?:此|该|这些)(?:物件|物体|道具|人物|角色|场景|元素|内容|画面|项)$/u.test(omitted);
   // 肯定句与否定句都需要具体对象，不能只复述时刻、帧位或参考图的角色。
   const object = detail.match(/(?:是|(?<!因)为|并非|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着)(.+)/u)?.[1];
   if (!object || /属于|归属|对应|判断|适用|题目|reference-storyboard/u.test(object)) return false;
   // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
   // 帧位和载体分开消耗，允许中间有“的”或指代词（如“开头的那张图”）。
   const position = /^(?:倒数第?|第|最后|最初|开头|结尾|开场|末尾|开始|起始|结束|初始|最终|当前|现在|[本此该当][刻时]|[首末尾本前后上下](?=端|帧|图|镜头|画面|场景)|[零〇一二三四五六七八九十百两\d]+(?=端|个|帧|张|幅|时刻|镜头|的))/u;
-  const medium = /^(?:时刻|端点?|帧位|帧|镜头|分镜图?|参考图?|画面|场景|图片|图像|照片|截图|影像|缩略图|相片|视频|素材|张图?|幅图?|个|图$)/u;
+  const medium = /^(?:时刻|端点?|帧位|帧|镜头|分镜图?|参考图?|画面|场景|图片|图像|照片|截图|影像|缩略图|相片|视频|素材|张图?|幅图?|个|原?图(?=[里中上下内外的]|$))/u;
   const pointer = /^(?:另外|另一|其他|其它|不同|别的|其余|这个|那个|这|那|另|的|了|而已|[「」“”（）()])/u;
   let content = object;
   while (content) {
@@ -1787,7 +1789,7 @@ function describesFrame(description) {
   return /[\p{L}]{2}/u.test(content);
 }
 
-function hasMomentBasis(text, endpoint) {
+function hasMomentBasis(text, endpoint, original) {
   const otherEnd = endpoint === 'first' ? /末帧|尾帧|reference-storyboard-last\.png/u : /首帧|reference-storyboard-first\.png/u;
   const current = endpoint === 'first' ? /首帧|reference-storyboard-first\.png/u : /末帧|尾帧|reference-storyboard-last\.png/u;
   const explicit = /本刻|此刻|该刻|这一刻|当前时刻|本帧/u;
@@ -1802,11 +1804,11 @@ function hasMomentBasis(text, endpoint) {
         const pos = anchor >= 0 ? anchor : i === 0 ? part.search(reference) : -1;
         if (pos < 0) return false;
         const local = part.slice(pos);
-        if (describesFrame(local)) return true;
+        if (describesFrame(local, original)) return true;
         const next = clauses[index + 1];
         if (i !== parts.length - 1 || !next || otherEnd.test(next) || /属于|归属|对应/u.test(next)) return false;
         // “对照本刻分镜，……”的画面依据可以在逗号后。
-        return /(?:分镜图?|参考图|画面|\.png|里|中|上)[）)】：:\s]*$/u.test(local) && describesFrame(next);
+        return /(?:分镜图?|参考图|画面|\.png|里|中|上)[）)】：:\s]*$/u.test(local) && describesFrame(next, original);
       });
     });
   });
@@ -1835,7 +1837,7 @@ function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
     // 引文原句不能自证。若在否定描述里再次提到同一对象，只保留宾语位置，不保留编号或原句。
     const [before, ...rest] = attribution.split(s);
     attribution = before + rest.map((part, index) => {
-      const repeatedObject = index > 0 && /(?:不是|并非)\s*$/u.test(rest[index - 1]);
+      const repeatedObject = index > 0 && /(?:不是|并非|没|无)\s*$/u.test(rest[index - 1]);
       return (repeatedObject ? '该项' : ' ') + part;
     }).join('');
   }
@@ -1851,7 +1853,7 @@ function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
     const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     basis = basis.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'g'), ' ');
   }
-  return hasMomentBasis(basis, endpoint);
+  return hasMomentBasis(basis, endpoint, original);
 }
 
 function schemaErrors(report, key) {
