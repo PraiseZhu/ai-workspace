@@ -1344,12 +1344,17 @@ function directorFilesMatch(files, filmSha) {
       field === 'film_sha256' ? sha === filmSha : sha === null);
 }
 
-function traceRevisions(proof, item, actualSha) {
+function traceRevisions(proof, item, actualSha, signedAt) {
   const key = revisionFields.get(item.path);
   if (!proof || !key) return null;
   let expected = item.sha256.toLowerCase();
   const revisions = [];
+  const signed = Date.parse(signedAt);
+  const opened = Date.parse(proof.active.payload.signed_at);
   for (const [index, revision] of proof.revisions.entries()) {
+    const at = Date.parse(revision.at);
+    if (at <= signed) continue;
+    if (!(opened > at)) return null;
     let before = revision.previous_files?.[key];
     let after = revision.updated_files?.[key];
     if (['director-replace', 'egress-allowlist'].includes(revision.type)) {
@@ -2100,14 +2105,14 @@ export function verifyApprovalFile(
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null, (item, actualSha) => {
       if (carried && ((item.path === 'film.json' && actualSha === carried.film_sha256) ||
           (item.path === LEGACY_MIGRATION_MARKER && actualSha === carried.marker_sha256))) return true;
-      if (payload.egress_revision) return false;
+      if (payload.egress_revision && !['shots.json', 'bible.json'].includes(item.path)) return false;
       const edit = item.path === 'edit/edl.json' && ['g1', 'scope'].includes(effectiveGate);
       if (!edit && !revisionFields.has(item.path)) return false;
       if (proof === undefined) proof = successionProof(dir, payload, { env, configPath, pubPath });
       // 与终验同样核对 g3 范围。查找范围批准的内层遍历不再递归。
       const source = edit
         ? editSuccession(dir, proof, payload, item, actualSha, { env, configPath, pubPath, checkScope: scopeCoverage })
-        : traceRevisions(proof, item, actualSha);
+        : traceRevisions(proof, item, actualSha, payload.signed_at);
       if (!source) return false;
       succession.push(source);
       return true;
