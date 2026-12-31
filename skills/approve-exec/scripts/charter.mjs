@@ -355,16 +355,20 @@ export function write({ gh, rootRef, raw, now = nowIso() }) {
   return { ok: true, root: ref, charter: resolveCharterSessions(wireCharter), comment_url: posted?.html_url ?? null };
 }
 
-export function read({ gh, rootRef }) {
+export function readRootCharter(gh, rootRef, authors, options = {}) {
   const { ref, repo, number } = parseIssueRef(rootRef);
   const comments = readComments(gh, commentsPath(ref));
-  const authors = ghAuthors(gh);
-  const charter = selectCharter(comments, authors, { resolveRemote: true });
+  const charter = selectCharter(comments, authors, options);
   if (charter?.max_parallel > 12) {
     const issue = gh(['api', 'repos/' + repo + '/issues/' + number]);
-    if (videoType(issue.body, repo) !== '总') return { ok: true, root: ref, charter: selectCharter(comments, authors, { resolveRemote: true, video: false }) };
+    if (videoType(issue.body, repo) !== '总') return selectCharter(comments, authors, { ...options, video: false });
   }
-  return { ok: true, root: ref, charter };
+  return charter;
+}
+
+export function read({ gh, rootRef }) {
+  const { ref } = parseIssueRef(rootRef);
+  return { ok: true, root: ref, charter: readRootCharter(gh, ref, ghAuthors(gh), { resolveRemote: true }) };
 }
 
 // cli

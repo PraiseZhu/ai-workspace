@@ -40,7 +40,7 @@ import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readR
 import { sessionTitle } from './lib/session-title.mjs';
 import { EVENT_MARK_RE, emit, parseEvents } from './event.mjs';
 import { pilotModel } from './lib/lead-pilot.mjs';
-import { baseAllowed, selectCharter, pilotContext } from './charter.mjs';
+import { baseAllowed, readRootCharter, selectCharter, pilotContext } from './charter.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
 import { isMivoAutoQueued, MIVO_NEW_REPO, MIVO_REPO, MIVO_REPOS, mergeReadyLabelForRepo, mergeRoute, selectChildEvents } from './lib/reconcile-rules.mjs';
 import { checkPr } from './check-pr.mjs';
@@ -566,7 +566,7 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false,
       .events.findLast(e => e.type === 'waiting' && e.ref.toLowerCase() === ref.toLowerCase());
     return {
       ...(waitingUser ? { waiting_user: true } : {}),
-      ...(wait && Date.parse(wait.until) > now ? { registered_waiting: true } : {}),
+      ...(wait && Date.parse(wait.until) > (typeof now === 'string' ? Date.parse(now) : now) ? { registered_waiting: true } : {}),
       ...base, state: 'in_progress', prs, session: dispatch?.session ?? null,
       reason: prs.length > 1 ? `有 ${prs.length} 个开着的 PR，一个子 issue 只能有一个` : '已派出',
     };
@@ -917,7 +917,7 @@ export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDiges
   const card = readRepoCard(pullDeclaration(issue.body).pr_repo ?? repo, cardsDir);
   let upstreams = null;
   const status = charter || early || (checkRoot.toLowerCase() !== ref.toLowerCase() && Date.parse(issue.created_at ?? issue.createdAt) >= SPLIT_FROM)
-    ? batchStatus({ gh, issueRef: checkRoot }) : null;
+    ? batchStatus({ gh, issueRef: checkRoot, now }) : null;
   assertValidForDispatch(status, ref);
   if (execKind === '视频' && (!status || !status.items.some(item => item.ref.toLowerCase() === ref.toLowerCase() &&
       (item.state === 'dispatchable' || (item.state === 'needs_owner' && item.prs.length === 1))) ||
@@ -1096,7 +1096,7 @@ export function claim({ readPilot, remoteRunner, requireReceipts = false, takeov
   const task = readIssue(gh, target.repo, target.number);
   const parent = declaredParent(task.body, target.repo);
   if (parent) {
-    const status = batchStatus({ gh, issueRef: parent });
+    const status = batchStatus({ gh, issueRef: parent, now });
     assertValidForDispatch(status, ref);
     const item = status.items.find(i => i.ref === ref);
     if (item?.state === 'waiting' && !status.early_dispatchable.includes(ref)) reject(item.reason);
@@ -1124,7 +1124,7 @@ export function claim({ readPilot, remoteRunner, requireReceipts = false, takeov
   }
   const declared = parseHeader(splitSections(task.body), target.repo).exec_kind;
   if (declared !== '视频') {
-    const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { resolveRemote: true, remoteRunner });
+    const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { video: false, resolveRemote: true, remoteRunner });
     // 兼容无章程且未标类型的旧事件导入。命令行登记始终传入 lead。
     if (charter || declared || requireReceipts || takeover || lead != null || leadDigest || authorDigest || route || logicFailed) {
       const expected = charter?.lead_session ?? lead;
@@ -1139,7 +1139,7 @@ export function claim({ readPilot, remoteRunner, requireReceipts = false, takeov
     }
   } else {
     if (route && isOpus56(route.model)) reject('Opus 5.6 禁止通过工作台派单路由登记');
-    const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { resolveRemote: false, remoteRunner });
+    const charter = parent && selectCharter(readComments(gh, commentsPath(parent)), login, { video: true, resolveRemote: false, remoteRunner });
     const expectedLead = lead ?? charter?.lead_session;
     if (requireReceipts || leadDigest !== undefined) {
       verifyVideoLead(leadDigest, expectedLead);
@@ -1322,7 +1322,7 @@ export function mergeRequest({ gh, prRef, rootRef, lead, title = null }) {
   const root = parseIssueRef(rootRef).ref;
   if (!SESSION_RE.test(String(lead ?? ''))) reject(`--lead 要填 lead 会话 id，当前：${lead}`);
   const login = ghAuthors(gh);
-  const charter = selectCharter(readComments(gh, commentsPath(root)), login);
+  const charter = readRootCharter(gh, root, login);
   if (!charter) reject(`${root} 没有运行章程：没有章程授权就不自动交合并请求，等用户说「合并」`);
   const buildPreMerge = Boolean(charter.acceptor_session || charter.mode === 'direct');
   const fallbackAction = '等用户说「合并」';
@@ -1438,7 +1438,7 @@ export function main(argv = process.argv.slice(2), { readPilot } = {}) {
     }
     if (args['gh-fixture'] && args['lead-digest'] && JSON.parse(args['lead-digest']).current_route?.model === pilotModel)
       reject('试点身份不能通过夹具启用');
-    if (cmd === 'status') out = batchStatus({ gh, issueRef: args.issue });
+    if (cmd === 'status') out = batchStatus({ gh, issueRef: args.issue, now });
     else if (cmd === 'classify') out = classify({ gh, repo: args.repo, repoDir: args['repo-dir'], itemRef: args.item, bodyFile: args['body-file'] });
     else if (cmd === 'brief') {
       let machineHeadroom;

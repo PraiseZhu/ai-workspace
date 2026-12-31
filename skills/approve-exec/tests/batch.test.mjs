@@ -3022,6 +3022,7 @@ test('视频名额区分本人确认与本轮有效登记，普通任务登记�
   }
   f[commentsKey(19)].push(wait(19, now + 60000, 1), wait(18), {...wait(19), user: {login: 'other'}});
   const first = status();
+  assert.equal(batchStatus({gh: ghFrom(f), issueRef: ref(10), now: new Date(now).toISOString()}).dispatch_budget, 4);
   assert.deepEqual(first.slots, {running: 12, waiting_user: 3, registered_waiting: 5});
   assert.equal(first.dispatch_budget, 4);
   f[commentsKey(14)].push(wait(14, now, 5));
