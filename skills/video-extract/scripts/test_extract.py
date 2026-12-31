@@ -1,0 +1,356 @@
+"""Run with python3 -B scripts/test_extract.py from the skill directory."""
+
+import copy
+import csv
+import tempfile
+import unittest
+from shutil import which
+from pathlib import Path
+
+from extract import board, intervals, read, run, save, scan
+from check import audit, check, compare, duplicates, missing
+from export import export, media
+
+missing_tools = [name for name in ("ffmpeg", "ffprobe") if not which(name)]
+needs_media = unittest.skipIf(
+    bool(missing_tools), "缺少 " + "、".join(missing_tools) + "，请在工具齐全环境补跑"
+)
+
+
+class TestVideo(unittest.TestCase):
+    def setUp(self):
+        tmp = Path("_tmp")
+        tmp.mkdir(exist_ok=True)
+        work = tempfile.TemporaryDirectory(dir=tmp)
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.dest = self.work / "evidence"
+
+    def test_bad_boundaries(self):
+        self.assertEqual(intervals(1, []), [(0, 1)])
+        self.assertEqual(intervals(3, [1, 2]), [(0, 1), (1, 2), (2, 3)])
+        for bad in ([0], [1, 1], [2, 1], [True], [0.5], [3]):
+            with self.assertRaises(ValueError):
+                intervals(3, bad)
+
+    def test_duplicates(self):
+        self.assertEqual(
+            duplicates(
+                [
+                    dict(id=str(i), prompt=f"S{i:04d}｜{i}.0秒 同一句话")
+                    for i in range(8)
+                ]
+            ),
+            list(map(str, range(8))),
+        )
+
+    def test_candidate_unavailable(self):
+        from unittest.mock import patch
+        from extract import listen_guide
+        from io import BytesIO
+
+        with (
+            patch("extract.ff"),
+            patch("extract.subprocess.Popen") as popen,
+            patch.dict("sys.modules", {"faster_whisper": None}),
+            patch.dict("os.environ"),
+        ):
+            proc = popen.return_value.__enter__.return_value
+            proc.stdout = BytesIO(bytes(640))
+            proc.wait.return_value = 0
+            listen_guide(self.work / "audio-2.flac", 0.5, 0.52, "medium")
+        result = read(self.work / "audio-2-asr.json")
+        self.assertIn("不可用", result["status"])
+        self.assertEqual(result["segments"], [])
+        with (self.work / "audio-2-levels.csv").open() as f:
+            self.assertEqual(next(csv.DictReader(f))["rms_dbfs"], "-120.0")
+
+    def test_compare(self):
+        x = dict.fromkeys(
+            "shots speech captions sound assets relations beats echoes story style packaging gaps absent limits reviews status".split(),
+            [],
+        )
+        x.update(sha256="a", shots=[dict(start=2, end=3)])
+        y = dict(x, shots=[dict(start=1, end=3)])
+        with self.assertRaises(ValueError):
+            compare(x, dict(y, sha256="b"), self.work / "bad.json")
+        compare(x, y, self.work / "diff.json")
+        self.assertEqual(
+            [v["start"] for v in read(self.work / "diff.json")["differences"]["shots"]],
+            [1, 2],
+        )
+
+    def test_unheard(self):
+        m = dict(
+            duration=3,
+            origin=1,
+            pts=[0, 1, 2],
+            streams=[dict(index=1, codec_type="audio", start_time=1.25, duration=2.75)],
+        )
+        r = dict.fromkeys(
+            "shots assets relations speech sound captions beats echoes".split(), []
+        )
+        r.update(
+            story="a",
+            style="b",
+            packaging="c",
+            absent={},
+            gaps=[],
+            reviews=[
+                dict(channel="audio-1", start=0.25, end=1),
+                dict(channel="audio-1", start=2, end=3),
+            ],
+        )
+        self.assertEqual(
+            [(g["start"], g["end"]) for g in missing(m, r) if g["item"] == "audio-1"],
+            [(1, 2)],
+        )
+
+    @needs_media
+    def test_vfr_silent(self):
+        src = self.work / "长镜头 vfr.mp4"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=100x80:rate=10:duration=1",
+            "-vf",
+            "select=not(eq(n\\,2))",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "mpeg4",
+            src,
+        )
+        scan(src, self.dest, 0.18, True)
+        m = read(self.dest / "source.json")
+        self.assertEqual(m["frames"], 9)
+        self.assertEqual(m["pts"][:4], [0.0, 0.1, 0.3, 0.4])
+        self.assertEqual(read(self.dest / "candidates.json"), [])
+        self.assertFalse(list(self.dest.glob("*.flac")))
+        spec = self.work / "positions.json"
+        save(spec, dict(cuts=[]))
+        board(src, self.dest, spec)
+        draft = read(self.dest / "draft.json")
+        self.assertEqual(draft["audio_tracks"], [])
+        self.assertEqual(draft["shots"][0]["keys"], [0, 4, 8])
+
+        out = self.work / "clips-vfr"
+        out.mkdir()
+        media(
+            src,
+            m,
+            dict(shots=[dict(id="A", start=0, end=2), dict(id="B", start=2, end=9)]),
+            out,
+        )
+        self.assertEqual(
+            [v["frames"] for v in read(out / "media.json")["clips"]], [2, 7]
+        )
+        self.assertEqual(read(out / "media.json")["audio"], [])
+
+    @needs_media
+    def test_offset(self):
+        src = self.work / "offset.mp4"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=80x60:rate=10:duration=2",
+            "-itsoffset",
+            "0.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=500:sample_rate=44100:duration=1",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            src,
+        )
+        scan(src, self.dest, 0.18, False)
+        m = read(self.dest / "source.json")
+        a = float(m["streams"][1]["start_time"])
+        self.assertGreater(a, 0)
+        self.assertAlmostEqual(read(self.dest / "audio-1-asr.json")["start"], a)
+        with open(self.dest / "audio-1-levels.csv") as f:
+            self.assertAlmostEqual(float(next(csv.DictReader(f))["start_s"]), a)
+        out = self.work / "offset"
+        out.mkdir()
+        media(
+            src,
+            m,
+            dict(shots=[dict(id="A", start=0, end=3), dict(id="B", start=3, end=20)]),
+            out,
+        )
+        self.assertAlmostEqual(read(out / "media.json")["audio"][0]["start"], a)
+
+    @needs_media
+    def test_full_path(self):
+        src = self.work / "black gap.mp4"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:size=80x60:rate=60:duration=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=sample_rate=16000:cl=mono:duration=4.2",
+            "-vf",
+            "drawbox=c=black:t=fill:enable='between(n,60,119)'",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            src,
+        )
+        scan(src, self.dest, 0.18, True)
+        m = read(self.dest / "source.json")
+        self.assertEqual(m["frames"], 240)
+        self.assertGreater(m["duration"], m["pts"][-1])
+        self.assertEqual(read(self.dest / "candidates.json"), [60, 120])
+        self.assertTrue((self.dest / "sheet-00002.jpg").exists())
+        spec = self.work / "edit.json"
+        save(spec, dict(cuts=[60, 120], extra=list(range(240))))
+        board(src, self.dest, spec)
+        draft = read(self.dest / "draft.json")
+        self.assertEqual(len(list((self.dest / "keys").glob("*.jpg"))), 240)
+        r = copy.deepcopy(draft)
+        r.update(
+            status="complete",
+            story="白黑白",
+            style="纯色",
+            packaging="无角标",
+            beats=[dict(start=0, end=240, event="底色变化", emotion="未出现人物")],
+            echoes=[dict(first="S0001", last="S0003", link="白色再现")],
+            captions=[dict(start=0, end=1, layer="测试字段", text="=测试<script>")],
+            absent=dict(
+                relations="纯色无人物", assets="纯色无主体", speech="只有静音轨"
+            ),
+            sound=[
+                dict(
+                    start=0,
+                    end=4.2,
+                    layer="环境",
+                    track=1,
+                    event="静默",
+                    mix="混音电平为零",
+                )
+            ],
+        )
+        for channel, end in [("picture", 240), ("caption", 240), ("audio-1", 4.2)]:
+            r["reviews"].append(
+                dict(
+                    channel=channel,
+                    start=0,
+                    end=end,
+                    method="合成测试",
+                    evidence="固定输入",
+                )
+            )
+        for s, color in zip(r["shots"], ["白", "黑", "白"]):
+            s.update(
+                composition="满画幅",
+                motion="固定",
+                performance="静止",
+                light=color,
+                edit="纯色交替",
+                sound="静默",
+                intent="测试底色",
+                continuity="尺寸不变",
+                prompt=color + "底",
+            )
+        save(self.dest / "report.json", r)
+        audit(src, self.dest)
+        out = self.work / "out"
+        with self.assertRaises(ValueError):
+            export(m, r, self.dest, out, src)
+        part = copy.deepcopy(r)
+        part.update(
+            status="partial",
+            gaps=[dict(start=0, end=4.2, item="原声", reason="无法监听", next="回听")],
+        )
+        part["reviews"].pop()
+        part["shots"][1]["sound"] = ""
+        with self.assertRaises(ValueError):
+            check(m, part, draft, self.dest)
+        check(m, part, draft, self.dest, True)
+        (self.dest / "report.json").unlink()
+        save(self.dest / "report.json", part)
+        export(m, part, self.dest, self.work / "partial", src)
+        self.assertIn("部分完成", (self.work / "partial/index.html").read_text())
+        self.assertIn(
+            "audio-1",
+            [g["item"] for g in read(self.work / "partial/status.json")["gaps"]],
+        )
+        (self.dest / "report.json").unlink()
+        save(self.dest / "report.json", r)
+        for key in ["见画面", "同一段非常具体的文字却出现了三次"]:
+            bad = copy.deepcopy(r)
+            for shot in bad["shots"]:
+                shot["prompt"] = key
+            with self.assertRaises(ValueError):
+                check(m, bad, draft, self.dest)
+        bad = copy.deepcopy(r)
+        bad["reviews"][-1]["evidence"] = "回听时未听到对白"
+        check(m, bad, draft, self.dest)
+        bad["reviews"][-1]["method"] = "未听，仅转写"
+        with self.assertRaises(ValueError):
+            check(m, bad, draft, self.dest)
+        broken = copy.deepcopy(part)
+        broken["shots"][0]["end"] = 59
+        with self.assertRaises(ValueError):
+            check(m, broken, draft, self.dest, True)
+        part["captions"][0]["end"] = 6
+        with self.assertRaises(ValueError):
+            check(m, part, draft, self.dest, True)
+        (self.dest / "recheck.md").write_text("测试复核", encoding="utf-8")
+        export(m, r, self.dest, out, src)
+        self.assertEqual(read(out / "report.json"), r)
+        manifest = read(out / "media.json")
+        self.assertEqual([c["frames"] for c in manifest["clips"]], [60, 60, 120])
+        self.assertEqual(manifest["audio"][0]["end"], 4.2)
+        self.assertTrue((out / manifest["audio"][0]["original"]).is_file())
+        self.assertEqual(read(out / "audio-1-asr.json")["status"], "未启用离线听写")
+        self.assertEqual(len(list((out / "keys").glob("*.jpg"))), 240)
+        self.assertIn(
+            "&lt;script&gt;", (out / "index.html").read_text(encoding="utf-8")
+        )
+        with (out / "captions.csv").open(encoding="utf-8-sig") as f:
+            self.assertTrue(list(csv.reader(f))[1][-1].startswith("'="))
+        self.assertIn("00:00:01,000", (out / "screen.srt").read_text())
+        for name, field, value in [
+            ("shots", "end", 59),
+            ("shots", "assets", ["bad"]),
+            ("shots", "performance", ""),
+            ("reviews", "end", 239),
+            ("sound", "track", 0),
+            ("captions", "end", 6),
+        ]:
+            bad = copy.deepcopy(r)
+            bad[name][0][field] = value
+            with self.assertRaises(ValueError):
+                check(m, bad, draft, self.dest)
+        bad = copy.deepcopy(r)
+        bad["reviews"].pop()
+        with self.assertRaises(ValueError):
+            check(m, bad, draft, self.dest)
+        (self.dest / "keys/0.jpg").write_bytes(b"broken")
+        with self.assertRaises(ValueError):
+            check(m, r, draft, self.dest)
+        with self.assertRaises(FileExistsError):
+            export(m, r, self.dest, out, src)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,4 @@
+interface:
+  display_name: "提取视频"
+  short_description: "逐镜拆解参考视频的画面、声音与叙事，交付可复核的时间线与替换清单"
+  default_prompt: "使用 $video-extract 提取视频，逐镜核对画面和声音，列出需保留的叙事关系及可替换素材。"
