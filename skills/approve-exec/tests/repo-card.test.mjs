@@ -328,3 +328,26 @@ test('#1065 SC2：工作台仓卡新增视频工具单片子位置且保留原�
   assert.equal(req.followup_message, formatRepoCardForDispatch(card));
   assert.match(req.followup_message, /skills\/video-studio\/.*执行会话所在电脑.*~\/\.config\/ai-workspace\/local-values\.json.*paths\.video_library.*不问 BUILD/);
 });
+
+test('#1085 SC1：Mivo 新仓仓库卡画布检查作业名更新为三片分片与 Canvas checks and build，不再含旧作业名', () => {
+  const card = readRepoCard('xindong/cindy-mivo-plugin');
+  const dispatchText = formatRepoCardForDispatch(card);
+  const canvasPitfall = card.pitfalls.find((p) => p.includes('画布和面板任务'));
+  assert.ok(canvasPitfall, 'Mivo 新仓仓库卡应包含画布和面板任务说明');
+  assert.doesNotMatch(canvasPitfall, /Canvas application tests and build/);
+  assert.doesNotMatch(dispatchText, /Canvas application tests and build/);
+  assert.match(canvasPitfall, /Canvas tests \(1\/3\).*Canvas tests \(3\/3\)/);
+  assert.match(canvasPitfall, /Canvas checks and build/);
+  assert.match(canvasPitfall, /mivo-verify/);
+  assert.match(canvasPitfall, /Ownership and import boundaries/);
+  assert.match(dispatchText, /Canvas tests \(1\/3\).*Canvas tests \(3\/3\)/);
+  assert.match(dispatchText, /Canvas checks and build/);
+  for (const preserved of [
+    'M3 MAX 没有新仓 @xindong GitHub Packages 私有包读取权限',
+    '在仓根用 mise run 调用仓内任务',
+    '不要把老仓的独立画布后端迁进来',
+    '默认每个子 PR 直接指向 main',
+  ]) {
+    assert.ok(card.pitfalls.some((p) => p.includes(preserved)), `原有坑缺失: ${preserved}`);
+  }
+});
