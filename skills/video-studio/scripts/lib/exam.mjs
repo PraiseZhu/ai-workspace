@@ -210,24 +210,27 @@ function qualifiedQwen(grade, suite) {
   });
 }
 
-export function resolveTrustForCheck(trust, check, { route, modelReadback, modern = false, manifestSuite } = {}) {
+export function resolveTrustForCheck(trust, check, { route, modelReadback, modern = false, withQwen = false, manifestSuite } = {}) {
   const suite = trust?.suites?.[check];
   if (!suite) return { status: 'untrusted', reason: `检查项 ${check} 还没考过` };
+  if (suite.kind === 'vision' && readbackName(modelReadback) === QWEN && (modern || check === 'hands' || suite.by_model?.[QWEN])) {
+    if (!modern && routes.includes(route) && qualifiedQwen(suite.by_model?.[QWEN], manifestSuite))
+      return { status: 'trusted', reason: null };
+    return { status: 'untrusted', reason: 'Qwen4 未通过当前两集考卷 ' + check };
+  }
   // 双路汇总留给旧片。新片重新核对 Muse 是否通过当前题库，不能只读单次判卷状态。
   if (modern && suite.kind === 'vision') {
     if (route !== 'video-qc-b' || !manifestSuite ||
         !qualifiedRoutes(suite, manifestSuite, activeItems(manifestSuite), { modern })) {
       return { status: 'untrusted', reason: 'Muse 未通过当前考卷 ' + check };
     }
+  } else if (withQwen && check === 'hands' && readbackName(modelReadback) === 'muse-ember-1.1') {
+    if (!manifestSuite || !qualifiedRoutes(suite, manifestSuite, activeItems(manifestSuite), { modern: true }))
+      return { status: 'untrusted', reason: 'Muse 未通过当前手部考卷' };
   } else if (suite.status !== 'trusted') {
     return { status: 'untrusted', reason: `检查项 ${check} 考试状态是 ${suite.status}${suite.retest_reason ? `（${suite.retest_reason}）` : ''}` };
   }
   if (suite.kind !== 'vision') return { status: 'trusted', reason: null };
-  if (readbackName(modelReadback) === QWEN && (modern || check === 'hands' || suite.by_model?.[QWEN])) {
-    if (!modern && routes.includes(route) && qualifiedQwen(suite.by_model?.[QWEN], manifestSuite))
-      return { status: 'trusted', reason: null };
-    return { status: 'untrusted', reason: 'Qwen4 未通过当前两集考卷 ' + check };
-  }
   const slot = route === 'video-qc' && readbackName(modelReadback) === 'muse-ember-1.1' ? 'video-qc-b' : route;
   const byRoute = suite.by_route?.[slot];
   if (!byRoute || byRoute.status !== 'trusted' || byRoute.stale_after_retire) {
@@ -898,6 +901,7 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     };
   }
   if (qwen) {
+    entry.status ??= 'untrusted';
     trust.suites[suite] = entry;
     writeTrust(libDir, trust);
     const qualified = qualifiedQwen(entry[field][slot], s);

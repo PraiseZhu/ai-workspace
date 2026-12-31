@@ -56,7 +56,7 @@ export function chooseCrew(unavailable = [], modern = false, opts = {}) {
   return { make, qc, lead };
 }
 
-export function routeCandidates(routeId) {
+function dispatchCandidates(routeId) {
   const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
   const { seat, isOpus56 } = seatChecks();
   const entry = routes.routes.find((r) => r.id === routeId);
@@ -65,6 +65,13 @@ export function routeCandidates(routeId) {
     .filter((c) => !isOpus56(c))
     .map((c) => seat({ model: c.model, harness: c.agentKind }))
     .filter((c) => !isOpus56(c));
+}
+
+// 旧片裁定核验的是登记席位允许的全部来源。模板只读所选派工路由。
+export function routeCandidates(routeId) {
+  const candidates = dispatchCandidates(routeId);
+  if (['video-qc', 'video-qc-b'].includes(routeId)) candidates.push(...dispatchCandidates('video-qc-q'));
+  return candidates;
 }
 
 export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
@@ -79,12 +86,12 @@ export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
     const crew = chooseCrew([], modern, makeModel ? { makeModel } : {});
     const allowed =
       role === 'qc' && !modern && opts?.qcRoute === 'video-qc-b'
-        ? routeCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
+        ? dispatchCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
         : role === 'qc' && modern && opts?.legacyDualQc && opts?.qcRoute === 'video-qc'
-          ? routeCandidates('video-qc').filter((c) => c.harness !== actual.make.harness)
+          ? dispatchCandidates('video-qc').filter((c) => c.harness !== actual.make.harness)
           : [crew[role]].flat();
     if (role === 'qc' && (!modern || opts.legacyDualQc) && route.model === 'qwen4-35b-a3b') {
-      allowed.push(...routeCandidates('video-qc-q'));
+      allowed.push(...dispatchCandidates('video-qc-q'));
     }
     if (!allowed.some(c => c.model === route.model && c.harness === route.harness))
       throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
@@ -325,7 +332,7 @@ export function buildFilmDispatchTemplate(filmDir, role, { now = new Date(), env
   };
   const routeAllowed = (routeId) => {
     const blockedModels = unavailable.map((m) => String(m).trim().toLowerCase().split('/').at(-1));
-    const cands = routeCandidates(routeId).filter(
+    const cands = dispatchCandidates(routeId).filter(
       (c) => (!actual?.make || (c.harness !== actual.make.harness && (!preLead || c.model !== actual.make.model))) && !blockedModels.includes(c.model),
     );
     if (!cands.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { cpSync, writeFileSync } from 'node:fs';
 import { buildFilmDispatchTemplate, recordDispatchReceipt, checkCrew } from '../scripts/lib/dispatch.mjs';
 import { buildExamPack, gradeExam, readTrust, resolveTrustForCheck } from '../scripts/lib/exam.mjs';
+import { filmWatch } from '../scripts/lib/reconcile-rules.mjs';
 import { writePng } from '../scripts/lib/qc-vision.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
@@ -32,7 +33,11 @@ test('旧片显式改派保留原席位，默认模板不受影响，新片拒�
     assert.equal(tpl.route, 'video-' + role);
     assert.deepEqual(tpl.allowed_readbacks, ['pi/qwen4-35b-a3b']);
     const receipt = { model_group: tpl.model_group, managed_by: 'model-group', session_id: role };
-    assert.equal(recordDispatchReceipt(e.filmDir, { role, receipt, env: e.env }).record.route, tpl.route);
+    const { record } = recordDispatchReceipt(e.filmDir, { role, receipt, env: e.env });
+    assert.equal(record.route, tpl.route);
+    const jobs = filmWatch({ status: 'active', workers: [record], shots: [{ id: 's' }],
+      qc: [{ shot: 's', kind: 'video', result: 'pending', awaiting_routes: [tpl.route] }] });
+    assert.ok(jobs.some(job => job.address === role && job.expected && job.route === 'video-qc-q'));
     assert.equal(checkCrew({ make, qc, lead }, {}, true, { legacyDualQc: true, qcRoute: tpl.route }).qc.model, 'qwen4-35b-a3b');
   }
   assert.equal(JSON.stringify(dispatch('qc')), before);
@@ -96,8 +101,18 @@ test('两集手部成绩按实际型号隔离，缺考、漏检和题库变化�
   assert.equal(status(a, qwen), 'untrusted');
 });
 
-for (const [first, second, signed] of [[qwen, muse, false], [muse, qwen, false], [qwen, qwen, false], [qwen, qwen, true]]) {
-  test(`合成手部验片 ${first} + ${second}，同型号裁定签批 ${signed}`, t => {
+test('新库先判 Qwen4，原双路汇总保持未通过，单独资格有效', t => {
+  const e = setupVisionEnv();
+  t.after(() => e.cleanup());
+  const manifestSuite = pairedHands(e);
+  for (const split of ['calibration', 'holdout']) grade(e, split, qwen, a);
+  const trust = readTrust(e.libDir);
+  assert.equal(trust.suites.hands.status, 'untrusted');
+  assert.equal(resolveTrustForCheck(trust, 'hands', { route: b, modelReadback: qwen, manifestSuite }).status, 'trusted');
+});
+
+for (const [first, second, signed, reverse] of [[qwen, muse, false], [muse, qwen, false], [qwen, qwen, false], [qwen, qwen, true], [qwen, qwen, true, true]]) {
+  test(`合成手部验片 ${first} + ${second}，同型号裁定签批 ${signed}，逆序 ${!!reverse}`, t => {
     const e = setupVisionEnv();
     t.after(() => e.cleanup());
     const signing = createTestSigningEnv(join(e.root, 'skills'), e.env);
@@ -125,7 +140,7 @@ for (const [first, second, signed] of [[qwen, muse, false], [muse, qwen, false],
     pairedHands(e);
     writeFileSync(join(e.libDir, 'data/trust.json'), JSON.stringify({ schema: 1, suites: { grain: { kind: 'program', status: 'trusted' } } }));
     for (const split of ['calibration', 'holdout']) {
-      grade(e, split, 'gemini-helium', a);
+      if (first !== muse) grade(e, split, 'gemini-helium', a);
       grade(e, split, muse, b);
     }
     const args = ['--shot', 'S06', '--attempt', '1'];
@@ -133,13 +148,13 @@ for (const [first, second, signed] of [[qwen, muse, false], [muse, qwen, false],
     const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
     const readers = { qc: seat('first', 'pi', first), qc_b: seat('second', 'pi', second) };
     for (const [role, reader] of Object.entries(readers)) {
-      run(['qc', 'record', ...args, '--route', role === 'qc' ? a : b,
+      run(['qc', 'record', ...args, '--route', !reverse && role === 'qc' ? a : b,
         '--vision', save('qc/input.json', perfectVision(key)), '--verifier-model', reader.current_route.model,
-        '--digests', save('qc/receipts.json', { make, [role]: reader })]);
+        '--digests', save('qc/receipts.json', { make, [reverse ? 'qc_b' : role]: reader })]);
     }
     const arb = 'qc/S06/v1/arbiter.json';
     const hash = sha256File(save(arb, { ...shot, pack_id: key.pack_id, verdict: 'pass', reason: '复核通过' }));
-    const report = () => run(['qc', 'report', ...args, '--digests', save('qc/final.json', { make, lead, ...readers }),
+    const report = () => run(['qc', 'report', ...args, '--digests', save('qc/final.json', reverse ? { make, lead, qc_b: [readers.qc_b, readers.qc] } : { make, lead, ...readers }),
       '--arbiter', arb, '--arbiter-sha256', hash]);
     assert.equal(report().trust.hands, 'untrusted');
     for (const split of ['calibration', 'holdout']) grade(e, split, qwen, a);

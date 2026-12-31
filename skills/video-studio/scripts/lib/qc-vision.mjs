@@ -2401,7 +2401,8 @@ export function synthesizeReport({
       const candB = distinctPairs[distinctPairs.length - 1];
       if (
         isReadbackKnown(candA.model_readback) &&
-        normalizeModel(candA.model_readback) === normalizeModel(candB.model_readback)
+        ((isQwen(candA.model_readback) && isQwen(candB.model_readback)) ||
+          normalizeModel(candA.model_readback) === normalizeModel(candB.model_readback))
       ) {
         recA = candA;
         recB = candB;
@@ -2644,16 +2645,14 @@ export function synthesizeReport({
   let sameModelArbiter = null;
   if (sameVerifier) {
     if (sameModelPolicyActive && !registering && defects.length === 0) {
-      // 裁定器核对实际候选。只在校验时传派工路由，登记和报告仍保留原席位。
-      const forArbiter = rec => qwenPair ? { ...rec, route: 'video-qc-q' } : rec;
       const arb = evaluateSameModelArbiter({
         filmDir: dir,
         policy,
         shotId,
         attempt: att,
         packId: k.pack_id,
-        recA: forArbiter(selected),
-        recB: forArbiter(secondRec),
+        recA: selected,
+        recB: secondRec,
         digests,
         arbiterPath,
         arbiterSha256,
@@ -2673,6 +2672,7 @@ export function synthesizeReport({
       needsHuman.push({ item: 'same_verifier', label: '待你看', reason: '两位验片员读回同一模型，需人工复核', crops: cropsFor(k, k.pack_dir) });
     }
   }
+  const withQwen = activeRecords.some(rec => isQwen(rec.model_readback));
   const manifestSuites = readManifest(lib).suites || {};
   for (const check of trustChecks) {
     // 本镜必须的路由 ∩ 该考卷要求的路由，每一位的读回模型都要和考试时一致
@@ -2686,7 +2686,7 @@ export function synthesizeReport({
       const both = required.filter((r) => examRoutes.includes(r));
       const routes = both.length > 0 ? both : [required[0]];
       states = routes.map((route) =>
-        resolveTrustForCheck(trustState, check, { modern, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
+        resolveTrustForCheck(trustState, check, { modern, withQwen, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
       );
     }
     const bad = states.find((s) => s.status !== 'trusted');
