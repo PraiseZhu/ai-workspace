@@ -973,7 +973,7 @@ function hasForbiddenReceiptModel(root, maxDepth = 12) {
   return false;
 }
 
-const RECEIPT_PROMPT_KEYS = new Set(['initial_task', 'prompt', 'message', 'task', 'first_message', 'last_user_ask']);
+const RECEIPT_PROMPT_KEYS = new Set(['initial_task', 'prompt', 'first_message', 'last_user_ask']);
 
 export function collectReceiptPromptTexts(root, maxDepth = 8) {
   const found = [];
@@ -1003,13 +1003,22 @@ export function collectReceiptPromptTexts(root, maxDepth = 8) {
   return found;
 }
 
+// 宿主摘要会折叠空白并可能截断，只校对展示内容，不代替原文指纹。
+export function matchesPromptSummary(prompt, summary) {
+  const expected = prompt.replace(/\s+/g, ' ').trim();
+  const actual = summary.replace(/\s+/g, ' ').trim();
+  if (!actual.endsWith('…')) return actual === expected;
+  const prefix = actual.slice(0, -1);
+  return prefix.length > 0 && expected.startsWith(prefix);
+}
+
 function resolvePromptEvidence({ prompt, promptFile, promptSha256, receiptPrompts = [] }) {
   const fullHashes = [];
-  const prefixTexts = [];
+  const summaries = [];
   const textSources = new Set();
   for (const item of receiptPrompts) {
-    if (item.key === 'last_user_ask' && item.value.endsWith('…')) {
-      prefixTexts.push(item.value.slice(0, -1));
+    if (item.key === 'last_user_ask') {
+      summaries.push(item.value);
       continue;
     }
     fullHashes.push(sha256Text(item.value));
@@ -1034,8 +1043,8 @@ function resolvePromptEvidence({ prompt, promptFile, promptSha256, receiptPrompt
     explicitSha = clean;
   }
   const allHashes = [...fullHashes, ...(explicitSha ? [explicitSha] : [])];
-  if (allHashes.length === 0 && prefixTexts.length === 0) {
-    return { sha256: null, source: null, prefixTexts };
+  if (allHashes.length === 0 && summaries.length === 0) {
+    return { sha256: null, source: null, summaries };
   }
   if (new Set(allHashes).size > 1) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'PROMPT_SHA_CONFLICT', '实际派单正文与传入的派单指纹不一致');
@@ -1048,7 +1057,7 @@ function resolvePromptEvidence({ prompt, promptFile, promptSha256, receiptPrompt
         : textSources.has('receipt')
           ? 'receipt'
           : 'text';
-  return { sha256: allHashes[0] || null, source, prefixTexts };
+  return { sha256: allHashes[0] || null, source, summaries };
 }
 
 // 登记一条派工回执。路由不是该角色的 video-* 路由、或 managed_by 为空（模型或电脑被写死）一律拒收，退出码 2。
@@ -1275,8 +1284,8 @@ export function recordDispatchReceipt(
         visionPath: packMeta.vision_path,
       });
       expectedPromptSha = sha256Text(expectedPromptText);
-      for (const prefix of promptEvidence.prefixTexts) {
-        if (!expectedPromptText.startsWith(prefix)) {
+      for (const summary of promptEvidence.summaries) {
+        if (!matchesPromptSummary(expectedPromptText, summary)) {
           throw new VsError(EXIT_CODES.CHECK_FAILED, 'PROMPT_SHA_CONFLICT', '回执摘要中的实际派单正文与固定模板不一致');
         }
       }

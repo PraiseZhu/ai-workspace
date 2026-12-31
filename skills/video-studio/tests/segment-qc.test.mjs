@@ -1,3 +1,4 @@
+import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -108,8 +109,10 @@ function registerQcWorker(e, {
   prompt,
   promptSha256,
   dispatcher = makeDigest.session_id,
+  receiptFields = {},
 } = {}) {
   const receiptObj = {
+    ...receiptFields,
     managed_by: 'model-group',
     model_group: route,
     session_id: verifierDigest.session_id,
@@ -893,12 +896,18 @@ test('二审：制作回执的状态消息不触发验片登记', (t) => {
   assert.match(readFileSync(join(e.filmDir, WORKERS_FILE), 'utf8'), /sess-make-seg1/);
 });
 
+test('关键帧模板明确同镜同尝试先做程序检查', () => {
+  const template = readFileSync(join(SKILL_ROOT, 'templates/task/film-segment.md'), 'utf8');
+  assert.match(template, /vs\.mjs qc-program --film <片子目录> --shot <镜头号> --attempt <N> --image <图>/);
+});
+
 test('二审：关键帧从空尝试按模板执行程序检查再出包', (t) => {
   const e = setupVisionEnv('vs-keyframe-', []);
   t.after(() => e.cleanup());
-  const template = readFileSync(join(SKILL_ROOT, 'templates/task/film-segment.md'), 'utf8');
-  assert.match(template, /vs\.mjs qc-program --film <片子目录> --shot <镜头号> --attempt <N> --image <图>/);
   const args = ['--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--image', e.keyframe, '--json'];
+  const missing = runVs(['qc', 'pack', ...args, '--kind', 'keyframe', '--stage', 'candidate'], e.env);
+  assert.equal(JSON.parse(missing.stdout).code, 'MISSING_PROGRAM');
+  if (skipIfCiMissingFfmpeg(t)) return;
   const check = runVs(['qc-program', ...args], e.env);
   assert.equal(check.status, 0, check.stderr + check.stdout);
   const pack = runVs(['qc', 'pack', ...args, '--kind', 'keyframe', '--stage', 'candidate'], e.env);
@@ -963,4 +972,62 @@ test('二审：迁入旧片组合派单的 B 路与单独派单一致且可收�
   assert.equal(reg.res.status, 0, reg.res.stderr + reg.res.stdout);
   const rec = recordSelfQc(e, { makeDigest, route: 'video-qc-b', vision: perfectVision(key) });
   assert.equal(rec.res.status, 0, rec.res.stderr + rec.res.stdout);
+});
+
+for (const mode of ['完整摘要', '截断摘要', '状态消息']) {
+  test(`三审：${mode}与真实正文分开核验，登记和收卷一致`, (t) => {
+    const e = setupVisionEnv();
+    t.after(() => e.cleanup());
+    writeProgram(e, 'S06', 1);
+    writeTrust(e, defaultTrustedSuites());
+    const { key } = packShot(e);
+    const { prompt } = dispatchQcTemplate(e).out;
+    const folded = prompt.replace(/\s+/g, ' ');
+    const summary = mode === '截断摘要' ? folded.slice(0, 160) + '…' : folded;
+    const status = { message: '已派单', task: '验片', error: { message: '无' } };
+    const verifierDigest = { ...QC_A, ...(mode === '状态消息' ? status : { last_user_ask: summary }) };
+    if (mode !== '状态消息') {
+      assert.equal(registerQcWorker(e, { verifierDigest }).out.code, 'MISSING_PROMPT_SHA256');
+    }
+    const reg = registerQcWorker(e, { prompt, verifierDigest, receiptFields: mode === '状态消息' ? status : {} });
+    assert.equal(reg.res.status, 0, reg.res.stderr + reg.res.stdout);
+    const vision = perfectVision(key);
+    const wrong = { ...verifierDigest, last_user_ask: '改' + summary.slice(1) };
+    assert.equal(registerQcWorker(e, { prompt, verifierDigest: wrong }).out.code, 'PROMPT_SHA_CONFLICT');
+    assert.ok(recordSelfQc(e, { vision, verifierDigest: wrong }).out.reasons.includes('PROMPT_MISMATCH'));
+    const rec = recordSelfQc(e, { vision, verifierDigest });
+    assert.equal(rec.res.status, 0, rec.res.stderr + rec.res.stdout);
+    assert.equal(rec.out.result, 'pass');
+  });
+}
+
+test('三审：双路已收 A 后 B 连续两人漏检，交主控且保留待收报告', (t) => {
+  const e = setupVisionEnv();
+  t.after(() => e.cleanup());
+  const { key } = packShot(e, { stage: 'final' });
+  const promptA = dispatchQcTemplate(e).out.prompt;
+  assert.equal(registerQcWorker(e, { prompt: promptA }).res.status, 0);
+  const first = recordSelfQc(e, { vision: perfectVision(key) });
+  assert.equal(first.out.result, 'pending');
+  const file = join(e.filmDir, 'qc/S06/v1/report.json');
+  const baseline = readFileSync(file);
+  const vision = perfectVision(key);
+  Object.assign(vision.items.find(i => i.id === key.canary.item_id), { defects: [], pass: true });
+  const { prompt } = dispatchQcTemplate(e, { role: 'qc-b' }).out;
+  for (const n of [1, 2]) {
+    const verifierDigest = { ...QC_B, session_id: 'qc-b-miss-' + n };
+    assert.equal(registerQcWorker(e, { role: 'qc-b', verifierDigest, prompt }).res.status, 0);
+    const { res, out } = recordSelfQc(e, { route: 'video-qc-b', verifierDigest, vision });
+    assert.equal(res.status, 2);
+    assert.equal(out.reason, 'CANARY_MISSED');
+    assert.deepEqual(readFileSync(file), baseline);
+    assert.equal(out.result, n === 1 ? 'pending' : 'needs_human');
+    if (n === 2) assert.equal(out.hand_to_lead, true);
+  }
+  const report = runVs(['qc', 'report', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--self-qc', '--json'], e.env);
+  assert.equal(report.status, 0, report.stderr + report.stdout);
+  const result = JSON.parse(report.stdout);
+  assert.equal(result.result, 'needs_human');
+  assert.equal(result.invalid_streak, 2);
+  assert.equal(result.hand_to_lead, true);
 });

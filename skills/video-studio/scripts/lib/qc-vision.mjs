@@ -5,6 +5,7 @@ import {
   buildFixedQcPrompt,
   checkCrew,
   collectReceiptPromptTexts,
+  matchesPromptSummary,
   defaultVisionOutputPath,
   normalizeSessionRef,
   readWorkers,
@@ -2332,8 +2333,8 @@ function verifySegmentQcSubmission({
       });
     }
     for (const item of collectReceiptPromptTexts(verifierDigest)) {
-      if (item.key === 'last_user_ask' && item.value.endsWith('…')) {
-        if (!expectedPromptText.startsWith(item.value.slice(0, -1))) {
+      if (item.key === 'last_user_ask') {
+        if (!matchesPromptSummary(expectedPromptText, item.value)) {
           addReason('PROMPT_MISMATCH', {
             expected: expectedPromptSha,
             source: `verifier_digest.${item.key}`,
@@ -2633,7 +2634,8 @@ export function recordVision({
   if (selfQcMode && !record.valid && existsSync(reportPath)) {
     const existingReport = readJsonFile(reportPath, '已有验片报告 report.json');
     // 同包再次漏检仍须计算连续无效次数，已有报告保留原件。
-    if (existingReport.result !== 'invalid') {
+    const awaitingRoute = existingReport.result === 'pending' && existingReport.awaiting_routes?.includes(route);
+    if (existingReport.result !== 'invalid' && !awaitingRoute) {
       return { record, report: existingReport, report_path: reportPath };
     }
   }
@@ -3083,7 +3085,8 @@ export function synthesizeReport({
   }
 
   const hasValidRecord = records.some((r) => r.valid);
-  if (latest && !latest.valid && (!selfQcMode || !hasValidRecord)) {
+  const missingLatestRoute = latest && required.includes(latest.route) && !records.some(r => r.valid && r.route === latest.route);
+  if (latest && !latest.valid && (!selfQcMode || !hasValidRecord || missingLatestRoute)) {
     const shotRecords = readAllShotRecords(dir, shotId);
     let streak = 0;
     for (let i = shotRecords.length - 1; i >= 0 && !shotRecords[i].valid; i -= 1) streak += 1;
@@ -3114,18 +3117,20 @@ export function synthesizeReport({
         trust: {},
       });
     }
-    return write({
-      ...base,
-      ...(selfQcMode ? { self_qc: true } : {}),
-      ...(selfQcMode && dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
-      result: 'invalid',
-      valid: false,
-      invalid_reason: latest.reasons[0],
-      invalid_reasons: latest.reasons,
-      defects: [],
-      needs_human: [],
-      trust: {},
-    });
+    if (!selfQcMode || !hasValidRecord) {
+      return write({
+        ...base,
+        ...(selfQcMode ? { self_qc: true } : {}),
+        ...(selfQcMode && dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+        result: 'invalid',
+        valid: false,
+        invalid_reason: latest.reasons[0],
+        invalid_reasons: latest.reasons,
+        defects: [],
+        needs_human: [],
+        trust: {},
+      });
+    }
   }
 
   const validByRoute = new Map();
