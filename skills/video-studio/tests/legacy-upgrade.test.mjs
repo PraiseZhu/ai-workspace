@@ -510,8 +510,12 @@ test('#1045 预审 R2 回归：workers 仅记裸号而 shots.owner 带设备时�
   assert.equal(due.find(a => a.action === 'collect' && a.subject === 'up-d3')?.target_device, 'dev-other');
   assert.equal(due.find(a => a.action === 'collect' && a.subject === 'up-d4')?.target_device, 'dev-other');
 
-  // 2. workers.jsonl 显式声明 segment=5 的活跃制作会话优先于残留的 shots.owner=maker-stale
+  // 2. workers.jsonl 显式声明 segment=5 的活跃制作会话优先于残留的 shots.owner=maker-stale：
+  // 提醒归显式负责人，残留旧 owner 不能抢先升档，显式负责人升档成功并记入 dev-seg5::maker-explicit-seg5
   const r5Pre = draftAction(f.dir, 'remind', { draft: 'd5' }, f.now + 10 * 86400000, f.opts);
   assert.equal(r5Pre.owner, 'dev-seg5::maker-explicit-seg5');
   assert.equal(r5Pre.target, 'dev-seg5::maker-explicit-seg5');
+  rejectUnchanged(f, () => draftAction(f.dir, 'upgrade', { draft: 'd5', order: 'up-stale', owner: 'maker-stale' }, f.now + 10 * 86400000, f.opts), /显式指派/);
+  const up5 = draftAction(f.dir, 'upgrade', { draft: 'd5', order: 'up-d5', owner: 'maker-explicit-seg5' }, f.now + 10 * 86400000, f.opts);
+  assert.equal(up5.order.owner, 'dev-seg5::maker-explicit-seg5');
 });
