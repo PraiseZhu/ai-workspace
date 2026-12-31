@@ -166,7 +166,7 @@ BUILD 不接收子 PR 合并请求，也不替 lead 做合并授权。收到四�
    - ② **`idle` 且有 `consuming=false` 的 Orca 报告超过 30 分钟**：用 `send_to_session` 发一条消息，点明是哪个 Worker 的报告、何时送达，再移到队首，然后 `retry`。
    - ③ **`phase=errored`**：`control_session` 的 `retry`。
    - ④ **队列暂停且有排队**（`queue_paused` 为 `true`，同时 `queued_count > 0`）：`control_session` 的 `resume`，再读一次 digest，确认 `queue_paused` 变回 `false`。
-   - ⑤ **一轮在跑超过 30 分钟且有排队**（`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`）：用 `steer_session` 插一句「先把当前这一步收尾，再处理排队消息」，不停这一轮。
+   - ⑤ **一轮在跑超过 30 分钟且有排队**（`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`）：先用 `list_session_queue` 看排队消息来源：排队里有消息里「上一层」地址发来的消息时，用 `steer_session` 插一句「排队里有上一层的答复，先在安全点结束本轮去读它；没跑完的检查记为未完成、不算通过」；没有时照旧用 `steer_session` 插一句「先把当前这一步收尾，再处理排队消息」，不停这一轮。
    - 五条都不满足：不发任何消息，只记录「无可疏通」。
 修复员在第 3、4 步发 `[批准执行] 事故或卡住` 给 BUILD 前，先运行 `node skills/approve-exec/scripts/to-build.mjs --kind incident --session <目标地址> --topic <ref及动作> --body <事故首行之后的正文>` 做本机 30 分钟去重。退出码 2 不发送，成功只发生成的 message。不要转发修复员指引。发给 lead 和视频对账的原流程不变。
 

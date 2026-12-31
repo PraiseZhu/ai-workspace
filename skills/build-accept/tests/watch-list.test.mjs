@@ -131,6 +131,8 @@ test('#189 SC1：SKILL.md「会话看护」改成按需单地址修复员', () =
     '`queue_paused` 为 `true`，同时 `queued_count > 0`',
     '`control_session` 的 `resume`',
     '`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`',
+    '`list_session_queue`',
+    '`steer_session` 插一句「排队里有上一层的答复，先在安全点结束本轮去读它；没跑完的检查记为未完成、不算通过」',
     '`steer_session` 插一句「先把当前这一步收尾，再处理排队消息」',
     '不发任何消息，只记录「无可疏通」',
     // 上报原样转发
@@ -209,6 +211,29 @@ test('#189：会话看护写明调用会话工具前去掉本机 deviceId 前缀
   assert.ok(section.includes('`session_id` 填按「地址换算」换算后的目标地址：本机传裸会话 id'), '第 1 步应引用地址换算');
   assert.ok(section.includes('对 `上一层` 地址（按「地址换算」换算后）用 `get_task_digest`'), '第 4 步读上一层应引用地址换算');
   assert.equal(section.includes('`session_id` 填目标地址，跨电脑就是'), false, '不能再让 session_id 直接填带本机前缀的目标地址');
+});
+
+test('#1079 SC2：疏通第 ⑤ 条按排队里有无「上一层」发来的消息分两种插话，且 ①–④ 条不变', () => {
+  const skill = readFileSync(fileURLToPath(new URL('../SKILL.md', import.meta.url)), 'utf8');
+  const start = skill.indexOf('## 会话看护');
+  const section = skill.slice(start, skill.indexOf('\n## ', start + 1));
+  const stepLines = section.split('\n');
+  const fifth = stepLines.find((line) => line.includes('- ⑤ **')) ?? '';
+  assert.ok(fifth, '「会话看护」缺疏通第 ⑤ 条');
+  for (const must of [
+    '`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`',
+    '`list_session_queue`',
+    '上一层',
+    '`steer_session` 插一句「排队里有上一层的答复，先在安全点结束本轮去读它；没跑完的检查记为未完成、不算通过」',
+    '`steer_session` 插一句「先把当前这一步收尾，再处理排队消息」',
+    '不停这一轮',
+  ]) assert.ok(fifth.includes(must), `疏通第 ⑤ 条应包含「${must}」`);
+  // ①–④ 条原文保持不变，未混入第 ⑤ 条插话文案
+  for (const marker of ['- ① **', '- ② **', '- ③ **', '- ④ **']) {
+    const line = stepLines.find((l) => l.includes(marker)) ?? '';
+    assert.ok(line, `缺 ${marker}`);
+    assert.equal(line.includes('排队里有上一层的答复'), false, `${marker} 不应被改动`);
+  }
 });
 
 test('#189：frontmatter description 写明修复员会话的触发消息', () => {
