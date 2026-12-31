@@ -220,19 +220,21 @@ test('#1079 SC2：疏通第 ⑤ 条按排队里有无「上一层」发来的消
   const stepLines = section.split('\n');
   const fifth = stepLines.find((line) => line.includes('- ⑤ **')) ?? '';
   assert.ok(fifth, '「会话看护」缺疏通第 ⑤ 条');
-  for (const must of [
-    '`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`',
-    '`list_session_queue`',
-    '上一层',
-    '`steer_session` 插一句「排队里有上一层的答复，先在安全点结束本轮去读它；没跑完的检查记为未完成、不算通过」',
-    '`steer_session` 插一句「先把当前这一步收尾，再处理排队消息」',
-    '不停这一轮',
-  ]) assert.ok(fifth.includes(must), `疏通第 ⑤ 条应包含「${must}」`);
-  // ①–④ 条原文保持不变，未混入第 ⑤ 条插话文案
-  for (const marker of ['- ① **', '- ② **', '- ③ **', '- ④ **']) {
-    const line = stepLines.find((l) => l.includes(marker)) ?? '';
-    assert.ok(line, `缺 ${marker}`);
-    assert.equal(line.includes('排队里有上一层的答复'), false, `${marker} 不应被改动`);
+  const prefix = '- ⑤ **一轮在跑超过 30 分钟且有排队**（`phase=running`、`elapsed_minutes > 30`，同时 `queued_count > 0`）：先用 `list_session_queue` 看排队消息来源：';
+  const withUpperBranch = '排队里有消息里「上一层」地址发来的消息时，用 `steer_session` 插一句「排队里有上一层的答复，先在安全点结束本轮去读它；没跑完的检查记为未完成、不算通过」';
+  const withoutUpperBranch = '没有时照旧用 `steer_session` 插一句「先把当前这一步收尾，再处理排队消息」，不停这一轮。';
+  assert.equal(fifth.trim(), `${prefix}${withUpperBranch}；${withoutUpperBranch}`);
+  // ①–④ 条逐字锁定原文，防止改动或丢失既有疏通动作
+  const expectedSteps = [
+    '- ① **被切到额度用尽的模型，且有排队**（`phase` 为 `usage-limit`，或 `last_route_change` 把会话切到了额度用尽的模型，同时 `queued_count > 0`）：先 `set_session_runtime`（`model_group: null`，`expected_generation` 取 digest 的 `runtime_generation`），再重新读 generation，用 `set_session_runtime` 把 `model_group` 设回派工路由。派工路由先取消息的 `派工路由` 行；为 `无` 时取 `last_route_change` 的旧路线，且必须是 `praise-` 开头的派工路由；两处都拿不到就不设、不猜模型，记录失败并上报。设回后用 `send_to_session` 发一条消息说明刚才的恢复，用 `move_session_queued_message` 把它移到队首（位置 0），再 `control_session` 的 `retry`。',
+    '- ② **`idle` 且有 `consuming=false` 的 Orca 报告超过 30 分钟**：用 `send_to_session` 发一条消息，点明是哪个 Worker 的报告、何时送达，再移到队首，然后 `retry`。',
+    '- ③ **`phase=errored`**：`control_session` 的 `retry`。',
+    '- ④ **队列暂停且有排队**（`queue_paused` 为 `true`，同时 `queued_count > 0`）：`control_session` 的 `resume`，再读一次 digest，确认 `queue_paused` 变回 `false`。',
+  ];
+  for (const [idx, expected] of expectedSteps.entries()) {
+    const marker = `- ${'①②③④'[idx]} **`;
+    const actual = stepLines.find((l) => l.includes(marker))?.trim() ?? '';
+    assert.equal(actual, expected, `${marker} 原文被改动`);
   }
 });
 
