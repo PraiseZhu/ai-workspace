@@ -423,6 +423,7 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     Object.assign(bad.answers.find((a) => a.id === must1.id), naPayload, { note: badNote });
     assert.ok(validateVisionReport(bad, k).reasons.includes('BAD_SCHEMA'), badNote);
   }
+  const ambientLight = ['灰暗', '暗黑', '阴暗', '幽暗', '昏黑', '暗沉', '昏暗', '暗淡', '漆黑', '黑暗', '光亮', '明亮'];
   // 编号、文件角色、归属和无法判断都不是画面依据。
   for (const detail of [
     '画面为其他时刻 S57',
@@ -499,6 +500,13 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
       ...['颤抖', '移动', '奔走', '摇晃', '歪斜']
         .map((state) => '属于 S57，本刻分镜没有人物' + verb + state + '之中'),
     ]),
+    ...ambientLight.flatMap((light) => ['灯光', '吊灯', '光源'].map((source) =>
+      '属于 S57，本刻分镜没有' + source + '处于' + light + '中')),
+    ...['人物', '灯光'].flatMap((subject) =>
+      ['红', '黄', '蓝', '绿', '紫', '青', '橙', '粉', '白', '灰', '黑', '暖', '冷'].flatMap((tone) =>
+        ['偏', '泛', '发', '转'].map((change) =>
+          '属于 S57，本刻分镜没有' + subject + '处于' + change + tone + '中'))),
+    '属于 S57，本刻分镜没有灯光处于偏蓝色调中',
     '属于 S57，该画面是另一时刻',
     '属于 S57，reference-storyboard-first.png 是参考图',
     '属于 S57，末帧画面没有室内厅堂',
@@ -591,6 +599,9 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     ...['处于', '处在', '位于', '出现在', '站在'].flatMap((verb) =>
       ['河流', '黑暗', '漆黑', '昏暗', '人流', '车流', '光亮', '明亮', '夜色', '树影', '月色', '溪流', '水流', '暗影', '倒影', '天色', '云影']
         .map((scene) => '本刻分镜没有人物' + verb + scene + '中')),
+    ...ambientLight.map((light) => '本刻分镜没有人物处于' + light + '中'),
+    '本刻分镜没有人物处于灰暗的室内中',
+    '本刻分镜没有人物站在偏黄的草地上',
     '本刻分镜没有人物处于黑暗里',
     '本刻分镜没有发现任何人物',
     ...['什么都没有', '里什么也没有', '里什么人物都没有', '什么东西都没有', '里谁都没有', '里谁都不在',
