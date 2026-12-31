@@ -829,7 +829,6 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     fixer_unarchive_attempted = False
     fixer_unarchive_error: str | None = None
     active_keys_by_root: dict[str, set[str]] = {}
-    children_by_root: dict[str, dict[str, dict[str, Any]]] = {}
     handled_keys: set[str] = set()
 
     def address(device: str | None, session: str | None, missing: str) -> tuple[str | None, str] | str:
@@ -1186,7 +1185,6 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         active_keys = active_keys_by_root.setdefault(root, set())
         is_direct = run.get("mode") == "direct"
         children_by_ref = {c["ref"]: c for c in run.get("children", [])}
-        children_by_root.setdefault(root, {}).update(children_by_ref)
         lead_device, lead_session = split_address(run.get("lead_session"))
         if lead_session == "skip-peer-reconcile" or (lead_session and lead_session.startswith("local:") and "@" in lead_session):
             lead_device, lead_session = None, None
@@ -1308,25 +1306,13 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
         send_upper(key, row, action, meta, first_at)
 
     # 只清理本轮成功对账过的总 issue 里不再到期的键；读失败或限流跳过的总 issue 保留原缓存继续算升级。
-    # 讨论数读取失败（缺失 unresolved_review_threads）时保留该子单未解决讨论键，避免接口恢复后重复叫醒（#1066）。
-    def _preserve_unknown_thread_key(cached_key: str, prefix: str, root_children: dict[str, dict[str, Any]]) -> bool:
-        parts = cached_key[len(prefix):].split("|", 2)
-        if len(parts) != 3 or not parts[2].startswith("unresolved_threads:"):
-            return False
-        child = root_children.get(parts[0])
-        if not child or child.get("stage") in ("closed", "merged"):
-            return False
-        return "unresolved_review_threads" not in child
-
     for root, active_keys in active_keys_by_root.items():
         prefix = f"{mode}|{root}|"
-        root_children = children_by_root.get(root, {})
         for cached_key in list(cache):
             if (
                 cached_key.startswith(prefix)
                 and cache[cached_key]["first_at"] != PERMANENT
                 and cached_key not in active_keys
-                and not _preserve_unknown_thread_key(cached_key, prefix, root_children)
             ):
                 del cache[cached_key]
     prune_inactive_build_alert_failures(directory, mode, active_keys_by_root)

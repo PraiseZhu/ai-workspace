@@ -1554,53 +1554,6 @@ class TickTest(unittest.TestCase):
         self.assertEqual(len(client_p.calls), 1)
         self.assertEqual(summary_p["lead_unreachable"][0]["error"], "NO_LEAD_SESSION")
 
-    def test_unresolved_threads_transient_read_failure_preserves_dedup(self):
-        """#1066 P2-1：连续 1、1、读取失败、1、0、1 六轮中，接口失败恢复时不重复叫醒，标解决为 0 后再新开才重叫。"""
-        class StubClient:
-            def __init__(self):
-                self.calls = []
-            def call(self, method, params):
-                self.calls.append((method, params))
-                return {"ok": True}
-
-        ref = "PraiseZhu/ai-workspace#897"
-        root = "PraiseZhu/ai-workspace#440"
-        action = {
-            "key": f"{ref}|wake_lead|unresolved_threads:28114:{'1' * 40}:1",
-            "ref": ref,
-            "action": "wake_lead",
-            "target": "lead",
-            "reason": "PR #28114 有 1 条讨论没标已解决，上游要求讨论全部解决才能合",
-        }
-
-        def make_run(unresolved):
-            child = {"ref": ref, "stage": "in_review", "session": "s897"}
-            if unresolved is not None:
-                child["unresolved_review_threads"] = unresolved
-            return {
-                "ok": True,
-                "runs": [{
-                    "root": root,
-                    "lead_session": LEAD,
-                    "children": [child],
-                    "due": [action] if (unresolved or 0) > 0 else [],
-                }],
-            }
-
-        dir_u = self.dir / "sc1066-p2-1"
-        counts = []
-        with patch.dict("os.environ", {"APPROVE_EXEC_SELF_DEVICE": SELF_DEVICE}, clear=True):
-            for idx, state in enumerate([1, 1, None, 1, 0, 1]):
-                client = StubClient()
-                tick.run_once(
-                    client=client,
-                    reconcile=lambda s=state: make_run(s),
-                    mode="ring",
-                    now=NOW + idx * 300,
-                    directory=dir_u,
-                )
-                counts.append(len(client.calls))
-        self.assertEqual(counts, [1, 0, 0, 0, 0, 1])
 
 
 if __name__ == "__main__":
