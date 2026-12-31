@@ -17,7 +17,7 @@ node skills/video-studio/scripts/vs.mjs ready --film <片子目录> --gate g0 [-
    - 目标角色没有已登记参考图（或特写镜 `characters` 为空数组）时记 `NO_CHARACTER_REFERENCE`；已登记参考图全部与活跃考题同源、剔完后无独立对照图时记 `NO_INDEPENDENT_REFERENCE`。
    - 逐项列出镜号、角色、错误码与原因。
 2. **所需考卷在本片验片路由上可信**（复用 `qc-vision.mjs` 考卷推导、`requiredQcRoutes` 与 `exam.mjs` 可信读取）：
-   - 按镜头标记推出所需看图考卷：`hands_visible` 需要 `hands`，`face_closeup` 需要 `likeness-<系列>`。
+   - 按镜头标记推出所需看图考卷：`hands_visible` 需要 `hands`，`face_closeup` 需要 `likeness-<系列>`。新片的脸部特写即使看不到手，也要检查 `hands`，与正式验片一致。
    - 按片子模式确定本片会派的验片路由：
      - **新片**：只核对 `video-qc-b`（Muse 通过当前题库即可，不因 `video-qc` 未考或未通过报错）。
      - **迁入片 / 旧片双路策略**：核对 `video-qc` 与 `video-qc-b`（若存在 `qc/policy.json`，按同一验签与覆盖规则读取）。

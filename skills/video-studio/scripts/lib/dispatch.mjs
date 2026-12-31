@@ -56,7 +56,7 @@ export function chooseCrew(unavailable = [], modern = false, opts = {}) {
   return { make, qc, lead };
 }
 
-export function routeCandidates(routeId) {
+function dispatchCandidates(routeId) {
   const routes = JSON.parse(readFileSync(new URL('../../../../sync/video-routes.json', import.meta.url)));
   const { seat, isOpus56 } = seatChecks();
   const entry = routes.routes.find((r) => r.id === routeId);
@@ -65,6 +65,13 @@ export function routeCandidates(routeId) {
     .filter((c) => !isOpus56(c))
     .map((c) => seat({ model: c.model, harness: c.agentKind }))
     .filter((c) => !isOpus56(c));
+}
+
+// 旧片裁定核验的是登记席位允许的全部来源。模板只读所选派工路由。
+export function routeCandidates(routeId) {
+  const candidates = dispatchCandidates(routeId);
+  if (['video-qc', 'video-qc-b'].includes(routeId)) candidates.push(...dispatchCandidates('video-qc-q'));
+  return candidates;
 }
 
 export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
@@ -79,16 +86,20 @@ export function checkCrew(digests, expected = {}, modern = false, opts = {}) {
     const crew = chooseCrew([], modern, makeModel ? { makeModel } : {});
     const allowed =
       role === 'qc' && !modern && opts?.qcRoute === 'video-qc-b'
-        ? routeCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
+        ? dispatchCandidates('video-qc-b').filter((c) => c.harness !== actual.make.harness)
         : role === 'qc' && modern && opts?.legacyDualQc && opts?.qcRoute === 'video-qc'
-          ? routeCandidates('video-qc').filter((c) => c.harness !== actual.make.harness)
+          ? dispatchCandidates('video-qc').filter((c) => c.harness !== actual.make.harness)
           : [crew[role]].flat();
+    if (role === 'qc' && (!modern || opts.legacyDualQc) && route.model === 'qwen4-35b-a3b') {
+      allowed.push(...dispatchCandidates('video-qc-q'));
+    }
     if (!allowed.some(c => c.model === route.model && c.harness === route.harness))
       throw new VsError(2, 'WAIT_FOR_CREW', '实际派工不在允许组合内，换人或等待');
     actual[role] = { ...route, session_id: doc.session_id };
     if (expected[role] && (expected[role].model !== route.model || expected[role].harness !== route.harness))
       throw new VsError(2, 'ROUTE_CHANGED', '会话已换模型或执行端，请重新验片');
   }
+  if (actual.qc?.harness === 'pi' && actual.qc.model === 'qwen4-35b-a3b' && actual.lead) assertIndependent(actual.qc, actual.lead);
   return actual;
 }
 
@@ -467,7 +478,7 @@ export function shanghaiMmdd(date = new Date()) {
 export function buildFilmDispatchTemplate(
   filmDir,
   role,
-  { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, shot, shotId, attempt, packId, dispatcher, plan, unavailable = [] } = {},
+  { now = new Date(), env = process.env, configPath, pubPath, prompt, message, digests, shot, shotId, attempt, packId, dispatcher, plan, qwen = false, unavailable = [] } = {},
 ) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
@@ -478,8 +489,10 @@ export function buildFilmDispatchTemplate(
   const modern = hasProduction(dir, approvalOpts);
   const legacyDualQc = modern && hasLegacyDualQc(dir, approvalOpts);
   const isLegacyFilm = !modern || legacyDualQc;
+  const alternate = qwen && isLegacyFilm && ['qc', 'qc-b'].includes(role);
+  if (qwen && !alternate) throw new VsError(2, 'INVALID_VIDEO_ROUTE', 'Qwen4 仅供旧片 qc 或 qc-b 改派');
   const isDualQcRole = legacyDualQc && (role === 'qc' || role === 'qc-b');
-  assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: isLegacyFilm && role === 'qc-b' });
+  assertRole(role, isDualQcRole ? false : modern, { allowLegacyQcB: (isLegacyFilm && role === 'qc-b') || alternate });
   const checkOpts = isDualQcRole
     ? { legacyDualQc: true, qcRoute: role === 'qc-b' ? 'video-qc-b' : 'video-qc' }
     : !modern && role === 'qc-b'
@@ -488,7 +501,7 @@ export function buildFilmDispatchTemplate(
   const actual = role === 'qc' || role === 'qc-b' || digests ? checkCrew(digests, {}, modern, checkOpts) : null;
   // 开拍前没有制作回执时，不用假设的制作席位排除主控。
   const preLead = !modern && role === 'lead' && preVersions(dir).length > 0;
-  const crew = preLead ? null : chooseCrew(
+  const crew = preLead || alternate ? null : chooseCrew(
     unavailable,
     modern,
     !modern && actual?.make?.model ? { makeModel: actual.make.model } : {},
@@ -531,13 +544,21 @@ export function buildFilmDispatchTemplate(
   };
   const routeAllowed = (routeId) => {
     const blockedModels = unavailable.map((m) => String(m).trim().toLowerCase().split('/').at(-1));
-    const cands = routeCandidates(routeId).filter(
+    const cands = dispatchCandidates(routeId).filter(
       (c) => (!actual?.make || (c.harness !== actual.make.harness && (!preLead || c.model !== actual.make.model))) && !blockedModels.includes(c.model),
     );
     if (!cands.length) throw new VsError(2, 'WAIT_FOR_CREW', '没有完整的独立组合，等待恢复');
     return cands.map((c) => `${c.harness}/${c.model}`);
   };
   if (plan !== undefined && role !== 'make') throw new VsError(2, 'INVALID_PLAN_ROLE', '计划仅供 make');
+  if (alternate) {
+    const allowed = routeAllowed('video-qc-q');
+    const tpl = buildDispatchTemplate(role, baseParams, { shot, env, configPath, allowLegacyQcB: true });
+    return {
+      ...tpl, model_group: 'video-qc-q', route: tpl.model_group, allowed_readbacks: allowed,
+      create_worker: { ...tpl.create_worker, model_group: 'video-qc-q' },
+    };
+  }
   if (isLegacyFilm && role === 'qc-b') {
     return {
       allowed_readbacks: routeAllowed('video-qc-b'),
@@ -1053,7 +1074,8 @@ export function recordDispatchReceipt(
       { role },
     );
   }
-  if (!modelGroup.startsWith('video-') || modelGroup !== spec.model_group) {
+  const alternate = modelGroup === 'video-qc-q' && (!modern || legacyDualQc) && ['qc', 'qc-b'].includes(role);
+  if (!alternate && modelGroup !== spec.model_group) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'ROUTE_MISMATCH',
@@ -1167,7 +1189,7 @@ export function recordDispatchReceipt(
       expectedPromptSha = sha256Text(
         buildFixedQcPrompt({
           codename: film.codename,
-          route: modelGroup,
+          route: spec.model_group,
           shotId: packMeta.shot,
           attempt: packMeta.attempt,
           packId: packMeta.pack_id,
@@ -1185,6 +1207,8 @@ export function recordDispatchReceipt(
     type: 'worker',
     role,
     model_group: modelGroup,
+    ...(alternate ? { route: spec.model_group } : {}),
+    ...(alternate ? { route: spec.model_group } : {}),
     ...(modelGroupSource === 'local_bindings' ? { model_group_source: modelGroupSource } : {}),
     managed_by: fields.managed_by,
     ...fields.ids,

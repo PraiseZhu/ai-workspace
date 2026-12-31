@@ -4,7 +4,7 @@
 // 3. 开拍前出图额度检查通过（复用 pre-budget）。
 import { lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { hasLegacyDualQc, hasProduction, listAllApprovalFiles } from './approvals.mjs';
+import { hasLegacyDualQc, listAllApprovalFiles, listGateFilesInDir, verifyApprovalFile } from './approvals.mjs';
 import { loadBible } from './contract.mjs';
 import {
   evaluateSuiteRouteTrust,
@@ -12,7 +12,7 @@ import {
   readTrust,
   suiteConfig,
 } from './exam.mjs';
-import { readFilm, readShots } from './film.mjs';
+import { readFilm, readJsonFile, readShots } from './film.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
 import { preBudget } from './pre-budget.mjs';
 import { loadQcPolicy } from './qc-policy.mjs';
@@ -59,7 +59,7 @@ function readRequiredFilmData(dir, { env, configPath }) {
   return { film, shots, bible };
 }
 
-function readRequiredLibraryData({ libDir, env, configPath }) {
+function readRequiredLibraryData({ libDir, env, configPath, required }) {
   let resolvedLibDir;
   try {
     resolvedLibDir = resolveVideoLibraryDir({ libDir, env, configPath });
@@ -72,13 +72,13 @@ function readRequiredLibraryData({ libDir, env, configPath }) {
   }
   let manifest;
   try {
-    manifest = readManifest(resolvedLibDir);
+    manifest = readManifest(resolvedLibDir, { required });
   } catch (error) {
     throw asReadError(error, 'MANIFEST_UNREADABLE', `无法读取考卷清单（${resolvedLibDir}）`);
   }
   let trust;
   try {
-    trust = readTrust(resolvedLibDir);
+    trust = readTrust(resolvedLibDir, { required });
   } catch (error) {
     throw asReadError(error, 'TRUST_UNREADABLE', `无法读取考卷可信表（${resolvedLibDir}）`);
   }
@@ -87,6 +87,7 @@ function readRequiredLibraryData({ libDir, env, configPath }) {
 
 function formatCharacterLabel(character) {
   if (!character) return '未指定角色';
+  if (typeof character === 'string') return character;
   return character.name && character.name !== character.id
     ? `${character.id}（${character.name}）`
     : character.id;
@@ -102,12 +103,17 @@ function resolveFilmQcMode(dir, film, approvalOpts) {
       mode: 'legacy_dual_qc',
     };
   }
-  const activeModern = hasProduction(dir, { ...approvalOpts, preserveLegacyDualQc: true });
+  // hasLegacyDualQc 同时校验本地签批与副本。首次退回尚无生效批准，仍以验签后的 production 历史判定新片。
   const legacyDualQc = hasLegacyDualQc(dir, approvalOpts);
-  // 与 approvals.mjs productionGate 保持一致：未迁入旧片且处于新片起稿态或已签新片开拍批准时，只走 video-qc-b。
+  const openings = listGateFilesInDir(join(dir, 'approvals'), 'g0');
   const modern = !legacyDualQc && (
-    activeModern ||
-    (film.status === 'draft' && film.video?.approved_model === null && !listAllApprovalFiles(dir).length)
+    (film.status === 'draft' && film.video?.approved_model === null && !listAllApprovalFiles(dir).length) ||
+    openings.some(({ path }) => {
+      if (!readJsonFile(path, '开拍批准').signature) return false;
+      return Boolean(verifyApprovalFile(dir, path, {
+        ...approvalOpts, gate: 'g0', allowOlderVersion: true, allowNonPass: true, checkCoveredFiles: false,
+      }).payload.production);
+    })
   );
   return {
     modern,
@@ -148,7 +154,9 @@ export function checkReadiness(
   const dir = resolve(filmDir);
   const approvalOpts = { env, configPath, ...(pubPath ? { pubPath } : {}) };
   const { film, shots, bible } = readRequiredFilmData(dir, { env, configPath });
-  const { libDir: resolvedLibDir, manifest, trust } = readRequiredLibraryData({ libDir, env, configPath });
+  const { libDir: resolvedLibDir, manifest, trust } = readRequiredLibraryData({
+    libDir, env, configPath, required: shots.some(shot => visionTrustChecksForShot(shot, film).length > 0),
+  });
 
   // 1. 判定新片 / 迁入双路策略
   let qcMode;
@@ -194,6 +202,12 @@ export function checkReadiness(
         bible,
         libDir: resolvedLibDir,
         manifest,
+        onCharacterError(error) {
+          faceIssues.push({
+            shot: shot.id, character: error.details?.character, code: error.ruleCode,
+            reason: `脸部特写镜头 ${shot.id} 对照图校验未通过：${error.message}`,
+          });
+        },
         env,
         configPath,
       });
@@ -239,7 +253,7 @@ export function checkReadiness(
   const filmRoutes = new Set(qcMode.modern ? ['video-qc-b'] : ['video-qc', 'video-qc-b']);
 
   for (const shot of shots) {
-    const neededSuites = visionTrustChecksForShot(shot, film);
+    const neededSuites = visionTrustChecksForShot(shot, film, qcMode.modern);
     if (!neededSuites.length) continue;
     const shotRoutes = qcMode.modern ? ['video-qc-b'] : requiredQcRoutes(shot, 'final', policy);
     for (const r of shotRoutes) filmRoutes.add(r);

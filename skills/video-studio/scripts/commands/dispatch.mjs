@@ -5,6 +5,7 @@ import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 export const summary = '派工模板与登记：dispatch <角色> 出 video-* 模板，dispatch record 登记回执进 workers.jsonl';
 export const usage = [
   `vs.mjs dispatch <${Object.keys(VIDEO_ROLES).join('|')}|qc-b> --film <目录> [--shot <镜头号> --attempt <N> [--dispatcher <制作会话>] [--pack-id <包号>]] [--digests <回执文件>] [--unavailable <模型列表>] [--prompt <任务正文>] [--message <任务正文>] [--json]`,
+  '  旧片 qc 或 qc-b 可加 --qwen 单独改派该席，验片仍按原路由登记。',
   '  make 可加 --plan <片内计划 JSON 文件>，按段输出 templates、blocked、completed、clips。',
   '  qc/qc-b 传 --shot 与 --attempt 时输出固定验片派单正文（含包路径、答卷路径与 prompt_sha256），禁止自定义 --prompt/--message。',
   '  --prompt 与 --message 兼容，任务附在角色职责后。同文只写一次，冲突由原派单方合并后重试。',
@@ -19,7 +20,7 @@ export async function run(argv, ctx = {}) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
   }
-  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help'] });
+  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'qwen'] });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
@@ -30,6 +31,7 @@ export async function run(argv, ctx = {}) {
   }
 
   if (flags.plan !== undefined && sub !== 'make') throw new VsError(2, 'INVALID_PLAN_ROLE', '计划仅供 make');
+  if (flags.qwen !== undefined && (flags.qwen !== true || !['qc', 'qc-b'].includes(sub))) throw new VsError(2, 'INVALID_VIDEO_ROUTE', '--qwen 仅供旧片验片');
   if (sub === 'record') {
     const res = recordDispatchReceipt(flags.film, {
       role: flags.role,
@@ -63,6 +65,7 @@ export async function run(argv, ctx = {}) {
     attempt: flags.attempt !== undefined && flags.attempt !== true ? flags.attempt : undefined,
     packId: typeof flags['pack-id'] === 'string' ? flags['pack-id'] : undefined,
     dispatcher: typeof flags.dispatcher === 'string' ? flags.dispatcher : undefined,
+    qwen: flags.qwen,
     unavailable: flags.unavailable?.split(','),
     prompt: typeof flags.prompt === 'string' ? flags.prompt : undefined,
     message: typeof flags.message === 'string' ? flags.message : undefined,

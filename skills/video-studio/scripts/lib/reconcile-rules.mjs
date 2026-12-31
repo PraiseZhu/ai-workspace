@@ -976,7 +976,8 @@ export function filmWatch(film, device, build) {
     const collecting = pending.some(o => owns(o.owner));
     const qc = w.role?.startsWith('qc');
     // 片段到达后由制作或主控出包，盲审只处理待审报告点名的路线。
-    const needsQc = qc && open.some(s => waitingFor(s).includes(w.model_group));
+    const seat = w.model_group === 'video-qc-q' ? w.route : w.model_group;
+    const needsQc = qc && open.some(s => waitingFor(s).includes(seat));
     if (work.length || collecting || (qc && open.length)) {
       const expected = qc ? needsQc : !collecting && work.some(s => !waitingFor(s).length);
       add(w.session_id || w.worker_id, w.role, expected, w.model_group,
