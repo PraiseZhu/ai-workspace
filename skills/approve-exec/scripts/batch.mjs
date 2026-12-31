@@ -38,7 +38,7 @@ import { checkSplit, splitRow, SPLIT_FROM } from './lib/split-check.mjs';
 import { CHOICE_HINT, hasChoiceScope, dependencyNotes, assertChildTemplate, assertRealEnv, evaluateUiConfirm, declaredParent, markScBody, parseDeps, parseHeader, pullDeclaration, parseIssueRef, pendingQuestions, sectionText, splitSections, toScList, toScope } from './lib/issue.mjs';
 import { authorAllowed, ghAuthors, ghRunner, readIssue, readIssueComments, readRoot, readComments } from './lib/github.mjs';
 import { sessionTitle } from './lib/session-title.mjs';
-import { EVENT_MARK_RE, emit } from './event.mjs';
+import { EVENT_MARK_RE, emit, parseEvents } from './event.mjs';
 import { pilotModel } from './lib/lead-pilot.mjs';
 import { baseAllowed, selectCharter, pilotContext } from './charter.mjs';
 import { formatRepoCardForDispatch, productSummary, readRepoCard } from './lib/repo-card.mjs';
@@ -508,7 +508,7 @@ export function selectDepStatus(gh, depRef, openPrsFor, completed) {
 export const STATES = ['done', 'in_progress', 'needs_owner', 'dispatchable', 'needs_ui_confirm', 'needs_decision', 'waiting', 'invalid'];
 
 /** 单个子 issue 的现状。state 只有八种，见 STATES。openPrsFor(repo) 返回那个仓「任务 issue」→ 开着的 PR。 */
-export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false, earlyAllowed = false }) {
+export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false, earlyAllowed = false, video = false, now = Date.now() }) {
   const base = { ref, title: issue.title, url: issue.html_url ?? null };
   const { repo, number } = parseIssueRef(ref);
   const { prs, declared, repo: pullRepo } = taskPulls(ref, issue, openPrsFor, login);
@@ -561,8 +561,12 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false,
     const marker = videoHeader(issue.body) && comments.filter(c => c.id > dispatch.comment_id &&
       authorAllowed(c.user, login) && ['视频等待确认', '视频恢复制作'].includes(String(c.body ?? '').trim()))
       .sort((a, b) => b.id - a.id)[0];
+    const waitingUser = marker?.body?.trim() === '视频等待确认';
+    const wait = video && !waitingUser && parseEvents(comments.filter(c => c.id > dispatch.comment_id), login)
+      .events.findLast(e => e.type === 'waiting' && e.ref.toLowerCase() === ref.toLowerCase());
     return {
-      ...(marker?.body?.trim() === '视频等待确认' ? { waiting_user: true } : {}),
+      ...(waitingUser ? { waiting_user: true } : {}),
+      ...(wait && Date.parse(wait.until) > now ? { registered_waiting: true } : {}),
       ...base, state: 'in_progress', prs, session: dispatch?.session ?? null,
       reason: prs.length > 1 ? `有 ${prs.length} 个开着的 PR，一个子 issue 只能有一个` : '已派出',
     };
@@ -605,10 +609,10 @@ export function childStatus({ gh, ref, issue, login, openPrsFor, serial = false,
   return { ...base, state: 'dispatchable', reason: '依赖都已合入，可以开工' };
 }
 
-export function batchStatus({ gh, issueRef, owner = undefined, allowPullRepo = null }) {
+export function batchStatus({ gh, issueRef, owner = undefined, allowPullRepo = null, now = Date.now() }) {
   const { root, children } = readRoot(gh, issueRef);
   if (!children.length && /^\[总\]/.test(root.issue.title ?? '')) reject(`${root.ref} 是总 issue 却没有挂子 issue：先「开 issue」把子 issue 挂上`);
-  videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo);
+  const video = videoBatch(root.issue.body, children.map(({issue}) => issue.body), root.repo);
   const parent = declaredParent(root.issue.body, root.repo);
   const sources = children.length ? children : [{ repo: root.repo, issue: root.issue }];
   if (allowPullRepo) {
@@ -624,9 +628,9 @@ export function batchStatus({ gh, issueRef, owner = undefined, allowPullRepo = n
     if (!openByRepo.has(key)) openByRepo.set(key, selectOpenTaskPrs(gh, repo, options));
     return openByRepo.get(key);
   };
-  const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login) : null;
+  const charter = children.length ? selectCharter(readComments(gh, commentsPath(root.ref)), login, { video }) : null;
   const serial = charter?.early_start && charter.conflict.same_file === 'serial';
-  const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor, serial, earlyAllowed: charter?.early_start }));
+  const items = sources.map(({ repo, issue }) => childStatus({ gh, ref: `${repo}#${issue.number}`, issue, login, openPrsFor, serial, video, now, earlyAllowed: charter?.early_start }));
   if (children.length) {
     const rows = [];
     const protectedStates = new Set(['in_progress', 'needs_owner', 'done']);
@@ -665,6 +669,10 @@ export function batchStatus({ gh, issueRef, owner = undefined, allowPullRepo = n
     item.early_upstreams = ups;
     early.push(item.ref);
   }
+  const active = items.filter(i => i.state === 'in_progress');
+  const waiting_user = active.filter(i => i.waiting_user).length;
+  const registered_waiting = active.filter(i => i.registered_waiting).length;
+  const running = active.length - waiting_user - registered_waiting;
   const count = (s) => items.filter((i) => i.state === s).length;
   return {
     ok: true,
@@ -678,7 +686,8 @@ export function batchStatus({ gh, issueRef, owner = undefined, allowPullRepo = n
     wait_hints: items.flatMap(i => (i.wait_hints ?? []).map(reason => ({ ref: i.ref, reason }))),
     // 章程的并行上限：还能再派几个会话。没有章程是 null（不限）。brief 在名额用完时拒绝。
     max_parallel: charter?.max_parallel ?? null,
-    dispatch_budget: charter ? Math.max(0, charter.max_parallel - items.filter((i) => i.state === 'in_progress' && !i.waiting_user).length) : null,
+    ...(video ? { slots: { running, waiting_user, registered_waiting } } : {}),
+    dispatch_budget: charter ? Math.max(0, charter.max_parallel - running) : null,
     needs_owner: items.filter((i) => i.state === 'needs_owner').map((i) => i.ref),
     needs_ui_confirm: items.filter((i) => i.state === 'needs_ui_confirm').map((i) => i.ref),
     to_archive: items.flatMap((i) => (i.sessions_to_archive ?? []).map((session) => ({ ref: i.ref, session }))),
@@ -902,7 +911,7 @@ export function brief({ readPilot, knowledge, specialty, remoteRunner, leadDiges
   const login = ghAuthors(gh);
   const checkRoot = parent && rootRef.toLowerCase() === ref.toLowerCase() ? parent : rootRef;
   const charter = checkRoot.toLowerCase() === ref.toLowerCase() ? undefined
-    : selectCharter(readComments(gh, commentsPath(checkRoot)), login, { resolveRemote: !video, remoteRunner });
+    : selectCharter(readComments(gh, commentsPath(checkRoot)), login, { video, resolveRemote: !video, remoteRunner });
   if (!video && charter && charter.lead_session.split('::').at(-1) !== lead)
     reject('主控回执与已登记章程不符，请先完成接手');
   const card = readRepoCard(pullDeclaration(issue.body).pr_repo ?? repo, cardsDir);
