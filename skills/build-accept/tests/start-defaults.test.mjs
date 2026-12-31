@@ -1106,12 +1106,13 @@ test('直派有卡无卡都只提示一次，保留尾注，替换主控和恢�
 
 test('#921 SC1/SC3：统一尾注追加自定与点名范围句，start/文档逐字一致且其余代码不硬编码', () => {
   const newSentence = '按章程、决策表和已有先例能定的事自己定并写进 issue，不发给 BUILD（例如换电脑重开会话、选测试账号或样本位置、照已定先例放行、作者被切换模型后新建与作者不同模型的审查和测试助手）；需要用户点名只用于 admin 合并、跳过门禁、改 CI、用户本人操作、用户看画面。';
+  const stopAndCapSentence = '不许用单子里没有的停止条件停下；要用户本人操作前先确认用户账号真能做。';
   const legacyParts = [
     '发给 BUILD 的消息约束：只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。',
     '发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。',
     '直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。',
   ];
-  assert.equal(BUILD_DISPATCH_FOOTER, legacyParts.join('') + newSentence);
+  assert.equal(BUILD_DISPATCH_FOOTER, legacyParts.join('') + newSentence + stopAndCapSentence);
 
   // SC1：start.mjs 为总 issue 和独立 issue 生成的开工消息末尾尾注逐字等于新版 BUILD_DISPATCH_FOOTER
   const parentReq = startRequest({
@@ -1168,5 +1169,98 @@ test('#921 SC1/SC3：统一尾注追加自定与点名范围句，start/文档�
     const src = readFileSync(file, 'utf8');
     assert.equal(src.includes('发给 BUILD 的消息约束：'), false, `${file} 不得硬编码尾注前缀`);
     assert.equal(src.includes(newSentence), false, `${file} 不得硬编码尾注正文`);
+    assert.equal(src.includes(stopAndCapSentence), false, `${file} 不得硬编码新增尾注正文`);
   }
+});
+
+test('#1065 SC4：总单根首行声明「PR 都在 <owner/repo>」时 lead 补充说明带该仓卡，未声明与独立单不变', () => {
+  const cindyCardText = formatRepoCardForDispatch(readRepoCard('makecindy/cindy'));
+  const workspaceCardText = formatRepoCardForDispatch(readRepoCard('PraiseZhu/ai-workspace'));
+
+  // 1) 总单根首行写「PR 都在 makecindy/cindy」（含带反引号写法）→ lead 补充说明含 Cindy 仓卡全文
+  for (const body of [
+    '> 总 issue · 子 issue 每个对应一个 PR · PR 都在 makecindy/cindy，从 PraiseZhu/cindy-fork 提，只开 Draft\n\n## 目标\n测试',
+    '> 总 issue · PR 都在 `makecindy/cindy` · 只开 Draft',
+  ]) {
+    const req = startRequest({
+      root: 'PraiseZhu/ai-workspace#10650',
+      device: DEVICE,
+      acceptor: ACCEPTOR,
+      userWords: STANDING_AUTH_VERBATIM,
+      gh: mockGhFor('PraiseZhu/ai-workspace', 10650, {
+        title: '[总] Cindy 上游功能',
+        body,
+        subIssues: makeSubIssues(2),
+      }).gh,
+      now: NOW,
+    });
+    assert.equal(req.followup_message, cindyCardText);
+    assert.doesNotMatch(req.message, /仓库卡（/);
+    assert.equal(parseBuildStart(req.message, LEAD).repair, null);
+  }
+
+  // 2) 总单根首行没写「PR 都在」（含仅在第二行写、无引用前缀、或目标仓无仓卡）→ 不输出 followup_message，与改前逐字相同
+  const baselineReq = startRequest({
+    root: 'PraiseZhu/ai-workspace#10651',
+    device: DEVICE,
+    acceptor: ACCEPTOR,
+    userWords: STANDING_AUTH_VERBATIM,
+    gh: mockGhFor('PraiseZhu/ai-workspace', 10651, {
+      title: '[总] 普通工作台总单',
+      body: '> 总 issue · 子 issue 每个对应一个 PR\n\n## 目标\n测试',
+      subIssues: makeSubIssues(2),
+    }).gh,
+    now: NOW,
+  });
+  assert.equal(Object.hasOwn(baselineReq, 'followup_message'), false);
+  for (const body of [
+    '> 总 issue · 子 issue 每个对应一个 PR\n> PR 都在 makecindy/cindy',
+    '普通段落 PR 都在 makecindy/cindy',
+    '> 总 issue · PR 都在 acme/no-such-card',
+  ]) {
+    const req = startRequest({
+      root: 'PraiseZhu/ai-workspace#10651',
+      device: DEVICE,
+      acceptor: ACCEPTOR,
+      userWords: STANDING_AUTH_VERBATIM,
+      gh: mockGhFor('PraiseZhu/ai-workspace', 10651, {
+        title: '[总] 普通工作台总单',
+        body,
+        subIssues: makeSubIssues(2),
+      }).gh,
+      now: NOW,
+    });
+    assert.deepEqual(req, baselineReq);
+  }
+
+  // 3) 独立单输出不变（未声明 PR 仓取工作台卡，声明 PR 在 makecindy/cindy 取 Cindy 卡）
+  const directWorkspace = startRequest({
+    root: 'PraiseZhu/ai-workspace#10652',
+    device: DEVICE,
+    acceptor: DIRECT,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '混合',
+    gh: mockGhFor('PraiseZhu/ai-workspace', 10652, {
+      title: '工作台独立单',
+      body: '> 独立 issue · 执行类型 混合 · 对应 1 个 PR（PR 指向 main）',
+      subIssues: [],
+    }).gh,
+    now: NOW,
+  });
+  assert.equal(directWorkspace.followup_message, workspaceCardText);
+
+  const directCindy = startRequest({
+    root: 'PraiseZhu/ai-workspace#10653',
+    device: DEVICE,
+    acceptor: DIRECT,
+    userWords: STANDING_AUTH_VERBATIM,
+    execKind: '逻辑',
+    gh: mockGhFor('PraiseZhu/ai-workspace', 10653, {
+      title: '上游独立单',
+      body: '> 独立 issue · 执行类型 逻辑 · PR 在 makecindy/cindy，从 PraiseZhu/cindy-fork 提',
+      subIssues: [],
+    }).gh,
+    now: NOW,
+  });
+  assert.equal(directCindy.followup_message, cindyCardText);
 });

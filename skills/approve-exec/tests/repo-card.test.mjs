@@ -272,3 +272,45 @@ test('#867 Cindy 仓库卡写明上游贡献要求和转正式分工', () => {
     '不自行改为以 CI 为准', '正文、提交说明和评论不写设备名、会话编号、账号和个人邮箱',
     '不退出、不重启 Cindy']) assert.ok(text.includes(rule), rule);
 });
+
+test('#1065 SC1：Cindy 仓库卡含 5 条上游规则事实且不含人名设备会话编号', () => {
+  const card = toRepoCard(JSON.parse(readFileSync(join(CARDS_DIR, 'makecindy__cindy.json'), 'utf8')));
+  const text = formatRepoCardForDispatch(card);
+  const lines = text.split('\n');
+  const factMatchers = [
+    /只读协作者.*「更新分支」.*最新 main 普通合入 PR/,
+    /不因推送新提交撤销已有批准.*dismiss_stale_reviews_on_push=false/,
+    /所有评审讨论全部标为已解决.*required_review_thread_resolution=true.*决定不改的那条/,
+    /请求评审后会自动获批.*合并由上游维护者执行/,
+    /已批准、必需检查全绿且未解决讨论为 0 仍显示被挡.*再请求一次评审、不加评论/,
+  ];
+  for (const re of factMatchers) {
+    assert.ok(lines.some((line) => re.test(line)), `缺少上游规则事实行: ${re}`);
+  }
+  assert.doesNotMatch(text, /[a-f0-9]{64}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|m3max|m4-pro|praise-playstation/i);
+});
+
+test('#1065 SC2：工作台仓卡新增视频工具单片子位置且保留原有条目，直派开工文本含该条', () => {
+  const card = toRepoCard(JSON.parse(readFileSync(join(CARDS_DIR, 'praisezhu__ai-workspace.json'), 'utf8')));
+  assert.ok(card.pitfalls.length >= 6);
+  for (const oldFragment of [
+    '5 台个人工作设备的权威配置总仓',
+    'skills/ 是各机 ~/.claude/skills 逐个技能链接的来源',
+    '已知失败测试列在 .github/ci/test-quarantine.txt',
+    '本仓公开，推上去即公开',
+    '检查脚本里子进程、解析、读文件任一步出错都判不通过',
+  ]) {
+    assert.ok(card.pitfalls.some((p) => p.includes(oldFragment)), `原有坑缺失: ${oldFragment}`);
+  }
+  const req = startRequest({
+    root: 'PraiseZhu/ai-workspace#1065',
+    device: 'local',
+    acceptor: 'local:build',
+    userWords: '直派预演',
+    rootTitle: '视频工具单片子位置预演',
+    childCount: 0,
+    execKind: '逻辑',
+  });
+  assert.equal(req.followup_message, formatRepoCardForDispatch(card));
+  assert.match(req.followup_message, /skills\/video-studio\/.*执行会话所在电脑.*~\/\.config\/ai-workspace\/local-values\.json.*paths\.video_library.*不问 BUILD/);
+});
