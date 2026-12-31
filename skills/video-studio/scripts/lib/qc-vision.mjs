@@ -965,8 +965,8 @@ export function buildQuestions({
   }
   if (moment && scopedIds.length) {
     const refBasis = scopeContract
-      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号和本刻分镜里没有它的依据`
-      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号`;
+      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
+      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
     rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。其他情况省略 applicable，照常判断。`);
   }
   return {
@@ -1849,9 +1849,9 @@ const visualSubjects = [
 ];
 
 // 同一个对象可以放在动作前后。“出现重影”没有方位补语，不能像“出现在画面里”一样删掉。
-const sceneAction = /出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动/u;
+const sceneAction = /出现|入画|出镜|入镜|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动/u;
 const leadingAction = /^(?:出现|见到|看见|看到|观察到|检测到|发现|拍到|包含|包括|显示|呈现|画出|绘制|展示|描绘)(?:了|过)?/u;
-const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到)(.+)$/u;
+const locationAction = /(?:出现|出镜|入镜|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到)(.+)$/u;
 
 // 相同地点不因“处于/位于/站在”等动词改变判法。按完整词区分环境和对象状态。
 function isSpatialComplement(subject, text) {
@@ -1892,7 +1892,7 @@ function missingObject(phrase) {
 function namesMissingSubject(object, quoted) {
   const subject = missingObject(object);
   if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
-  const genericSubject = /^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u;
+  const genericSubject = /^(?:画面|题目|要求|是否|以下|出现|入画|出镜|入镜|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u;
   const core = subject.replace(/^(?:特写|近景|中景|远景|全景|面部|脸部|手部)的?/u, '')
     .replace(/的?(?:面部|脸部|手部|特写|近景|中景|远景|全景)$/u, '');
   // 只接受引文中的对象名称或动作的主语，不从属性描述里截取任意子串。
@@ -1922,33 +1922,57 @@ function namesMissingSubject(object, quoted) {
     && quoted.includes(subject);
 }
 
+function matchesMissingSubjects(text, quoted) {
+  const parts = text.split(/以及|并且|[、与或]|(?<!违)和/u);
+  // 列举结束后的类别说明不属于最后一个对象，仍逐项核对所有列出的对象。
+  return parts.every((part, i) => {
+    if (namesMissingSubject(part, quoted)) return true;
+    if (i !== parts.length - 1) return false;
+    const ending = part.match(/^(.+?)(?:等(?!待|级|号|于)|之类)/u);
+    return Boolean(ending && namesMissingSubject(ending[1], quoted));
+  });
+}
+
+function extractBeforeNegative(before) {
+  let rest = before
+    .replace(/reference-storyboard-(?:first|last)\.png/gu, '参考图')
+    .replace(/[「」“”（）()：:]/gu, '');
+  const lead = /^(?:对照|查看|看|见|据|按|在|从|关于|对于|而且|且|并且|但|但是|而|另外|另一|其他|其它|这个|那个|这|那|当前|现在|[本此该当][刻时帧]|首帧|末帧|尾帧|(?:分镜图?|参考图?|画面|场景|图片|图像|原?图)(?:里|中(?!景|央|间)|内(?!景|容)|上(?!衣|半|身|方))?|的)+/u;
+  const tail = /(?:尚且?|并且?|并|还|也|都|均|仍旧?|仍然|确实|完全|根本|绝对|暂时?|目前|此时|此刻|当前|这里|此处|其中|其内)+$/u;
+  while (rest) {
+    const next = rest.replace(lead, '').replace(tail, '');
+    if (next === rest) break;
+    rest = next;
+  }
+  return rest;
+}
+
 // 只检查说明的形式，画面内容是否属实由验片员判断。
 function describesFrame(description, quoted) {
   const detail = description.replace(/\s+/gu, '');
   if (/不适用|无需作答|免验|跳过/u.test(detail)) return false;
-  if (/(?:什么|谁|啥)[^，,。！？；;]*?[都也](?:没有|不在|未出现|没出现)/u.test(detail)) return true;
+  if (/(?:什么|谁|啥)[^，,。！？；;]*?[都也](?:没有|不在|未出现|没出现|未入画|没入画|未出镜|没出镜|未入镜|没入镜)/u.test(detail)) return true;
   // 以最先出现的谓语分流。“是无人的街道”的“无”修饰街道，不是否定整句。
-  const claim = detail.match(/(?:([没未不](?:有|出现|入画|存在|包[含括]|涉及|含|能?见到?|能?看到|发现|拍到|画(?!面)出?|显示|呈现)|[都也]不在|看不到|缺少|缺失|没|无)|是|(?<!因)为|并非|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着|[着了有](?=几))(.*)$/u);
+  const claim = detail.match(/(?:([没未]有?(?:出现|入画|出镜|入镜)|不(?:出现|入画|出镜|入镜)|[没未不](?:有|存在|包[含括]|涉及|含|能?见到?|能?看到|发现|拍到|画(?!面)出?|显示|呈现)|[都也]不在|看不到|缺少|缺失|没|无)|是|(?<!因)为|并非|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着|[着了有](?=几))(.*)$/u);
   if (!claim) return false;
   const [, negative, object] = claim;
   if (negative) {
-    if (!object) return negative.length > 1;
-    const parts = object.split(/以及|并且|[、与或]|(?<!违)和/u);
-    // 列举结束后的类别说明不属于最后一个对象，仍逐项核对所有列出的对象。
-    return parts.every((part, i) => {
-      if (namesMissingSubject(part, quoted)) return true;
-      if (i !== parts.length - 1) return false;
-      const ending = part.match(/^(.+?)(?:等(?!待|级|号|于)|之类)/u);
-      return Boolean(ending && namesMissingSubject(ending[1], quoted));
-    });
+    if (!object) {
+      if (negative.length <= 1) return false;
+      const subjectBefore = extractBeforeNegative(detail.slice(0, claim.index));
+      if (subjectBefore) return matchesMissingSubjects(subjectBefore, quoted);
+      // “本刻分镜里没有”可以承接引文，出现类动词则须明确对象。
+      return !/(?:出现|入画|出镜|入镜)$/u.test(negative);
+    }
+    return matchesMissingSubjects(object, quoted);
   }
   if (!object || /属于|归属|对应|判断|适用|题目|要求|reference-storyboard/u.test(object)) return false;
   // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
   // 帧位和载体分开消耗，允许中间有“的”或指代词（如“开头的那张图”）。
   const position = /^(?:倒数第?|第|最后|最初|开头|结尾|开场|末尾|开始|起始|结束|初始|最终|当前|现在|[本此该当][刻时]|[首末尾本前后上下](?=端|帧|图|镜头|画面|场景)|[零〇一二三四五六七八九十百两\d]+(?=端|个|帧|张|幅|时刻|镜头|的))/u;
   const medium = /^(?:时刻|端点?|帧位|帧|镜头|分镜图?|参考图?|画面|场景|图片|图像|照片|截图|影像|缩略图|相片|视频|素材|张图?|幅图?|个|原?图(?=[里中上下内外的]|$))/u;
-  const pointer = /^(?:另外|另一|其他|其它|不同|别的|其余|这个|那个|这|那|另|的|了|而已|[「」“”（）()])/u;
-  let content = object.replace(/^任何/u, '').replace(/(?:出现|入画)$/u, '');
+  const pointer = /^(?:另外|另一|其他|其它|不同|别的|其余|这个|那个|这|那|该|另|的|了|而已|[「」“”（）()])/u;
+  let content = object.replace(/^任何/u, '').replace(/(?:出现|入画|出镜|入镜)$/u, '');
   while (content) {
     const rest = content.replace(pointer, '').replace(position, '').replace(medium, '')
       .replace(/^[里中上下内外](?=的|$)/u, '');
@@ -1967,7 +1991,7 @@ function hasMomentBasis(text, endpoint, original) {
   // 谁/什么 + 都/也 + 否定是陈述。“几”只在明确询问数量时拦截，不限定前面的陈述动词。
   const wording = statement.replace(/(?:什么|谁|啥)(?=[^，,。！？；;]*?[都也](?:没|无|未|不))/gu, '');
   const interrogative = /什么|哪|何处|为何|何时|怎么|怎样|如何|多少|谁|啥|(?<![只仅])有几(?:[个位盏张只名条座辆幅棵匹台扇艘枚]人?|人|盏灯|只鸟)$/u;
-  const speculation = /说不准|保不齐|搞不好|估摸着|感觉|看上去|可能|也许|或许|兴许|好像|似乎|大概|像是|仿佛|疑似|估计|猜测|推测|说不定|不一定|没准|恐怕|看起来像|想来|多半|(?:大约|约莫|应该|应当|差不多|怕|貌似|推断|看似|猜想|估摸)(?=会|有|没有|无|是|为|不|在|出现)/u;
+  const speculation = /说不准|保不齐|搞不好|估摸着|感觉|看上去|可能|也许|或许|兴许|好像|似乎|大概|像是|仿佛|疑似|估计|猜测|推测|说不定|不一定|没准|恐怕|看起来像|想来|多半|(?:大约|约莫|应该|应当|差不多|怕|貌似|推断|看似|猜想|估摸)(?=会|有|没有|无|是|为|不|在|出现|入画|出镜|入镜)/u;
   if (question.test(statement) || interrogative.test(wording) || speculation.test(statement)) return false;
   // 在分句和查找“没有”之前排除疑问、看不清和无法判断，避免只截到疑问句中的否定词。
   const uncertain = /有没有|有无|是否|能否|是不是|在不在|见没见|[看分辨认]不[出清]|不知|不明|不确定|无法|无从|不能判断|[没未]有?(?:看清|看出)|(?:[没未]有?|无)(?:办法|法判断|法确定|把握|依据|内容|问题|证据|信息|结论)/u;
@@ -2122,8 +2146,8 @@ function schemaErrors(report, key) {
     ) {
       errors.push(
         isContractScoped
-          ? `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句、其他时刻编号和本刻分镜里没有它的依据`
-          : `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句和其他时刻编号`,
+          ? `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明完整原句、本镜所列其他时刻编号和本刻分镜里没有它的依据`
+          : `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明完整原句和本镜所列其他时刻编号`,
       );
     }
   }
