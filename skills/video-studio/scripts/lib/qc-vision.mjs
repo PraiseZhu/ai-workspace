@@ -1,5 +1,16 @@
+import { createRequire } from 'node:module';
 import { checkEndpointOption, endpointReference, frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
-import { checkCrew } from './dispatch.mjs';
+import {
+  ROUTE_MANAGED_BY,
+  buildFixedQcPrompt,
+  checkCrew,
+  collectReceiptPromptTexts,
+  matchesPromptSummary,
+  defaultVisionOutputPath,
+  normalizeSessionRef,
+  readWorkers,
+  sha256Text,
+} from './dispatch.mjs';
 import { hasLegacyDualQc, hasProduction } from './approvals.mjs';
 import { validateVoidRuling, evaluateHandCorrection, evaluateSameModelArbiter, loadQcPolicy } from './qc-policy.mjs';
 // 看图验片包与验片报告：
@@ -84,7 +95,11 @@ export const INVALID_REASONS = Object.freeze([
   'CODE_MISMATCH',
   'CANARY_MISSED',
   'NOT_INDEPENDENT',
+  'VERIFIER_UNREGISTERED',
+  'PROMPT_MISMATCH',
+  'DUPLICATE_ROUTE_ANSWER',
 ]);
+const seatChecks = () => createRequire(import.meta.url)('../../../approve-exec/scripts/lib/seat-check.mjs');
 export const QC_ROUTES = Object.freeze(['video-qc', 'video-qc-b']);
 
 // 版式（与 2026-12-16 人工手部考卷一致）：长边 1200、顶部白带 80、四周白边 24、放大块各取 60% 宽高。
@@ -1960,6 +1975,472 @@ function readAllShotRecords(filmDir, shotId) {
   return all.sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
 }
 
+function nonEmptyTrimmed(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function workerMatchesSession(worker, sessionRef) {
+  const target = normalizeSessionRef(sessionRef);
+  if (!target || !worker || typeof worker !== 'object') return false;
+  return [worker.verifier_session, worker.session_id, worker.worker_id].some(
+    (candidate) => normalizeSessionRef(candidate) === target,
+  );
+}
+
+function expectedPackPromptText(film, key, route) {
+  const packPath = nonEmptyTrimmed(key?.pack_dir) || `qc/${key.shot}/v${key.attempt}/pack`;
+  const visionPath = defaultVisionOutputPath(packPath, route);
+  return buildFixedQcPrompt({
+    codename: film.codename,
+    route,
+    shotId: key.shot,
+    attempt: key.attempt,
+    packId: key.pack_id,
+    packPath,
+    visionPath,
+  });
+}
+
+function expectedPackPromptSha256(film, key, route) {
+  return sha256Text(expectedPackPromptText(film, key, route));
+}
+
+const VERIFIED_PROMPT_SOURCES = new Set(['receipt', 'text', 'receipt+text']);
+
+function voidRequestsFile(filmDir, shotId, attempt) {
+  return join(attemptDir(filmDir, shotId, attempt), 'void-requests.jsonl');
+}
+
+function assertSafeVoidRequestsFile(filmDir, filePath) {
+  if (!existsSync(filePath)) return;
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', 'void-requests.jsonl 必须是片子目录内的普通文件');
+  }
+  const rootReal = realpathSync(resolve(filmDir));
+  const rel = relative(rootReal, realpathSync(filePath));
+  if (!rel || rel.startsWith('..') || rel.startsWith(sep)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PATH_OUTSIDE_FILM', 'void-requests.jsonl 越出片子目录');
+  }
+}
+
+function readVoidRequests(filmDir, shotId, attempt) {
+  const filePath = voidRequestsFile(filmDir, shotId, attempt);
+  if (!existsSync(filePath)) return [];
+  assertSafeVoidRequestsFile(filmDir, filePath);
+  return readFileSync(filePath, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line, idx) => {
+      try {
+        return JSON.parse(line);
+      } catch (err) {
+        throw new VsError(EXIT_CODES.ERROR, 'CORRUPT_VOID_REQUESTS', `void-requests.jsonl 第 ${idx + 1} 行不是合法 JSON：${err.message}`);
+      }
+    });
+}
+
+function appendVoidRequest(filmDir, shotId, attempt, entry) {
+  const aDir = attemptDir(filmDir, shotId, attempt);
+  mkdirSync(aDir, { recursive: true });
+  const filePath = voidRequestsFile(filmDir, shotId, attempt);
+  assertSafeVoidRequestsFile(filmDir, filePath);
+  appendFileSync(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+}
+
+function findPendingVoidRequest(filmDir, shotId, attempt, packId, records = []) {
+  let latest = null;
+  for (const r of records) {
+    if (r?.pack_id === packId && r.void_request && nonEmptyTrimmed(r.void_request.reason)) {
+      latest = {
+        requested_by: r.void_request.requested_by || r.dispatcher_session || null,
+        reason: nonEmptyTrimmed(r.void_request.reason),
+        requested_at: r.void_request.requested_at || r.recorded_at || null,
+      };
+    }
+  }
+  for (const entry of readVoidRequests(filmDir, shotId, attempt)) {
+    if (entry?.pack_id === packId && nonEmptyTrimmed(entry.reason)) {
+      if (!latest || String(entry.requested_at || '') >= String(latest.requested_at || '')) {
+        latest = {
+          requested_by: entry.requested_by || null,
+          reason: nonEmptyTrimmed(entry.reason),
+          requested_at: entry.requested_at || null,
+        };
+      }
+    }
+  }
+  return latest;
+}
+
+function findPackSelfQcWorkers(filmDir, packId) {
+  return readWorkers(filmDir).filter(
+    (w) => w && w.type === 'worker' && w.pack_id === packId && Boolean(nonEmptyTrimmed(w.dispatcher_session)),
+  );
+}
+
+function isPackSelfQc(filmDir, key, records, { selfQc = false, dispatcher } = {}) {
+  if (selfQc || nonEmptyTrimmed(dispatcher)) return true;
+  if (records.some((r) => r.pack_id === key.pack_id && r.self_qc === true)) return true;
+  return findPackSelfQcWorkers(filmDir, key.pack_id).length > 0;
+}
+
+function extractRouteVerifierDigest(digests, route) {
+  if (!digests || typeof digests !== 'object') return null;
+  if (route === 'video-qc-b') return digests.qc_b || digests['qc-b'] || digests.qc || null;
+  return digests.qc || null;
+}
+
+function verifySegmentQcSubmission({
+  dir,
+  film,
+  shot,
+  shotId,
+  attempt,
+  key,
+  route,
+  digests,
+  verifierModel,
+  dispatcher,
+  prompt,
+  promptSha256,
+  existingRecords,
+  modern,
+  crewModern,
+  legacyDualQc,
+}) {
+  const reasons = [];
+  const details = {};
+  const addReason = (code, info) => {
+    if (!reasons.includes(code)) reasons.push(code);
+    if (info !== undefined) details[code] = info;
+  };
+
+  // 1. 同包同路只认第一份有效答卷
+  const priorValid = existingRecords.find((r) => r.pack_id === key.pack_id && r.route === route && r.valid === true);
+  if (priorValid) {
+    addReason('DUPLICATE_ROUTE_ANSWER', {
+      pack_id: key.pack_id,
+      route,
+      existing_seq: priorValid.seq,
+      existing_file: priorValid.file,
+      message: `同一验片包（${key.pack_id}）的 ${route} 已存在有效答卷（${priorValid.file}），重验须新出包（新尝试号）`,
+    });
+  }
+
+  // 2. 独立性校验：验片员模型与运行框架都必须与本镜制作会话不同，且符合路由与回执
+  let independence = 'unverified';
+  let makerRoute = null;
+  let verifierRoute = null;
+  let makerSession = nonEmptyTrimmed(digests?.make?.session_id);
+  const verifierDigest = extractRouteVerifierDigest(digests, route);
+  let verifierSession = nonEmptyTrimmed(verifierDigest?.session_id);
+  let crew = null;
+
+  const { digestRoute, assertIndependent } = seatChecks();
+  if (!digests?.make || !verifierDigest) {
+    addReason('NOT_INDEPENDENT', {
+      reason: 'missing_digests',
+      message: '段内自验收卷必须提供制作会话与验片员的实际运行回执（--digests）',
+    });
+  } else {
+    try {
+      makerRoute = digestRoute(JSON.stringify(digests.make), 'make', digests.make.session_id);
+      verifierRoute = digestRoute(
+        JSON.stringify(verifierDigest),
+        route === 'video-qc-b' ? 'qc-b' : 'qc',
+        verifierDigest.session_id,
+      );
+    } catch (err) {
+      addReason('NOT_INDEPENDENT', { reason: 'invalid_digest', message: err.message });
+    }
+  }
+
+  if (makerRoute && verifierRoute) {
+    const sameModel = makerRoute.model === verifierRoute.model;
+    const sameHarness = makerRoute.harness === verifierRoute.harness;
+    const sameSession =
+      Boolean(makerSession && verifierSession) &&
+      normalizeSessionRef(makerSession) === normalizeSessionRef(verifierSession);
+
+    if (sameModel || sameHarness || sameSession) {
+      independence = sameModel ? 'same_as_maker' : sameHarness ? 'same_harness' : 'same_session';
+      addReason('NOT_INDEPENDENT', {
+        reason: sameSession
+          ? 'same_session'
+          : sameModel && sameHarness
+            ? 'same_model_and_harness'
+            : sameModel
+              ? 'same_model'
+              : 'same_harness',
+        maker: makerRoute,
+        verifier: verifierRoute,
+        message: sameSession
+          ? '验片员会话不能与制作会话相同'
+          : `验片员与制作会话不独立（${[sameModel ? '同模型' : null, sameHarness ? '同运行框架' : null].filter(Boolean).join('、')}）`,
+      });
+    } else {
+      try {
+        assertIndependent(makerRoute, verifierRoute);
+      } catch (err) {
+        independence = 'same_as_maker';
+        addReason('NOT_INDEPENDENT', { reason: 'not_independent', maker: makerRoute, verifier: verifierRoute, message: err.message });
+      }
+      const readbackModel = String(verifierModel ?? '').trim().toLowerCase().split('/').at(-1);
+      if (!isReadbackKnown(verifierModel) || readbackModel !== verifierRoute.model) {
+        addReason('NOT_INDEPENDENT', {
+          reason: 'readback_mismatch',
+          verifier_model: verifierModel ?? null,
+          digest_model: verifierRoute.model,
+          message: '验片员读回模型与实际运行回执不一致',
+        });
+      } else {
+        try {
+          if (modern) {
+            const checked = checkCrew({ make: digests.make, qc: verifierDigest }, {}, true);
+            if (!checked.qc || route !== 'video-qc-b' || checked.qc.model !== readbackModel) {
+              throw new Error('验片员与真实回执不符');
+            }
+            crew = checked;
+          } else if (route === 'video-qc') {
+            const checked = checkCrew(
+              { make: digests.make, qc: verifierDigest },
+              {},
+              crewModern,
+              legacyDualQc ? { legacyDualQc: true, qcRoute: 'video-qc' } : {},
+            );
+            if (!checked.qc || checked.qc.model !== readbackModel) throw new Error('验片员与真实回执不符');
+            crew = checked;
+          } else {
+            const checked = checkCrew(
+              { make: digests.make, qc: verifierDigest },
+              {},
+              crewModern,
+              { ...(legacyDualQc ? { legacyDualQc: true } : {}), qcRoute: 'video-qc-b' },
+            );
+            if (!checked.qc || checked.qc.model !== readbackModel) throw new Error('验片员与真实回执不符');
+            crew = { make: checked.make, qc_b: checked.qc };
+          }
+          independence = 'readback';
+        } catch (err) {
+          addReason('NOT_INDEPENDENT', { reason: 'crew_check_failed', message: err.message });
+        }
+      }
+    }
+  }
+
+  // 3. 核对验片员已按本包登记在 workers.jsonl，且派单方一致
+  const expectedPromptSha = expectedPackPromptSha256(film, key, route);
+  const packWorkers = findPackSelfQcWorkers(dir, key.pack_id).filter(
+    (w) =>
+      w.shot === shotId &&
+      Number(w.attempt) === Number(attempt) &&
+      (w.route || w.model_group) === route &&
+      w.managed_by === ROUTE_MANAGED_BY,
+  );
+  const matched = verifierSession
+    ? packWorkers.filter((w) => workerMatchesSession(w, verifierSession))
+    : [];
+
+  let reg = null;
+  let dispatcherSession = nonEmptyTrimmed(dispatcher) || makerSession || null;
+  if (matched.length === 0) {
+    addReason('VERIFIER_UNREGISTERED', {
+      pack_id: key.pack_id,
+      shot: shotId,
+      attempt,
+      route,
+      verifier_session: verifierSession,
+      message: `验片员 ${verifierSession || '未知'} 未按本包（${key.pack_id} / ${route}）在 workers.jsonl 登记`,
+    });
+  } else {
+    reg = matched[0];
+    dispatcherSession = reg.dispatcher_session;
+    const conflicting = matched.slice(1).find(
+      (w) =>
+        w.prompt_sha256 !== reg.prompt_sha256 ||
+        normalizeSessionRef(w.dispatcher_session) !== normalizeSessionRef(reg.dispatcher_session),
+    );
+    if (conflicting) {
+      addReason('PROMPT_MISMATCH', {
+        reason: 'conflicting_registration',
+        expected: expectedPromptSha,
+        first_prompt_sha256: reg.prompt_sha256 || null,
+        conflicting_prompt_sha256: conflicting.prompt_sha256 || null,
+        message: '同一验片员在同一验片包存在冲突的派单登记',
+      });
+    }
+    if (nonEmptyTrimmed(dispatcher) && normalizeSessionRef(dispatcher) !== normalizeSessionRef(reg.dispatcher_session)) {
+      addReason('VERIFIER_UNREGISTERED', {
+        reason: 'dispatcher_mismatch',
+        expected_dispatcher: reg.dispatcher_session,
+        actual_dispatcher: dispatcher,
+        message: '派单方制作会话与登记记录不一致',
+      });
+    }
+    if (makerSession && normalizeSessionRef(makerSession) !== normalizeSessionRef(reg.dispatcher_session)) {
+      addReason('VERIFIER_UNREGISTERED', {
+        reason: 'maker_dispatcher_mismatch',
+        expected_dispatcher: reg.dispatcher_session,
+        maker_session: makerSession,
+        message: '当前制作会话与该验片员的登记派单方不一致',
+      });
+    }
+    if (nonEmptyTrimmed(shot?.owner) && normalizeSessionRef(shot.owner) !== normalizeSessionRef(reg.dispatcher_session)) {
+      addReason('VERIFIER_UNREGISTERED', {
+        reason: 'dispatcher_not_shot_owner',
+        shot_owner: shot.owner,
+        dispatcher_session: reg.dispatcher_session,
+        message: `登记派单方 ${reg.dispatcher_session} 不是镜头 ${shotId} 的归属制作会话（${shot.owner}）`,
+      });
+    }
+    if (reg.verifier_route && verifierRoute) {
+      if (reg.verifier_route.model !== verifierRoute.model || reg.verifier_route.harness !== verifierRoute.harness) {
+        addReason('NOT_INDEPENDENT', {
+          reason: 'verifier_route_changed',
+          registered: reg.verifier_route,
+          actual: verifierRoute,
+          message: '验片员实际模型或运行框架与派单登记时不一致',
+        });
+      }
+    }
+    if (reg.maker_route && makerRoute) {
+      if (reg.maker_route.model !== makerRoute.model || reg.maker_route.harness !== makerRoute.harness) {
+        addReason('NOT_INDEPENDENT', {
+          reason: 'maker_route_changed',
+          registered: reg.maker_route,
+          actual: makerRoute,
+          message: '制作会话实际模型或运行框架与派单登记时不一致',
+        });
+      }
+    }
+
+    // 4. 核对正文 SHA-256 等于固定模板输出，且来源于实际派单正文而非裸指纹
+    const expectedPromptText = expectedPackPromptText(film, key, route);
+    const regSha = nonEmptyTrimmed(reg.prompt_sha256)?.toLowerCase() || null;
+    if (!regSha || regSha !== expectedPromptSha) {
+      addReason('PROMPT_MISMATCH', {
+        expected: expectedPromptSha,
+        actual: regSha,
+        message: '派单正文 SHA-256 与模板输出不一致（派单正文被改动或缺失）',
+      });
+    }
+    if (!VERIFIED_PROMPT_SOURCES.has(reg.prompt_source)) {
+      addReason('PROMPT_MISMATCH', {
+        expected: expectedPromptSha,
+        prompt_source: reg.prompt_source || null,
+        message: '派单登记缺少实际派单正文来源（禁止仅凭裸指纹放行）',
+      });
+    }
+    for (const item of collectReceiptPromptTexts(verifierDigest)) {
+      if (item.key === 'last_user_ask') {
+        if (!matchesPromptSummary(expectedPromptText, item.value)) {
+          addReason('PROMPT_MISMATCH', {
+            expected: expectedPromptSha,
+            source: `verifier_digest.${item.key}`,
+            message: '验片员回执摘要中的实际派单正文与固定模板不一致',
+          });
+        }
+      } else if (sha256Text(item.value) !== expectedPromptSha) {
+        addReason('PROMPT_MISMATCH', {
+          expected: expectedPromptSha,
+          actual: sha256Text(item.value),
+          source: `verifier_digest.${item.key}`,
+          message: '验片员回执中的实际派单正文与固定模板不一致',
+        });
+      }
+    }
+    const suppliedSha =
+      prompt !== undefined && prompt !== true
+        ? sha256Text(String(prompt))
+        : nonEmptyTrimmed(promptSha256)?.toLowerCase() || null;
+    if (suppliedSha && (suppliedSha !== expectedPromptSha || suppliedSha !== regSha)) {
+      addReason('PROMPT_MISMATCH', {
+        expected: expectedPromptSha,
+        registered: regSha,
+        supplied: suppliedSha,
+        message: '本次传入的派单正文指纹与模板或登记记录不一致',
+      });
+    }
+  }
+
+  return {
+    ok: reasons.length === 0,
+    reasons,
+    details,
+    independence,
+    crew,
+    registration: reg,
+    verifier_session: verifierSession,
+    dispatcher_session: dispatcherSession,
+    prompt_sha256: reg?.prompt_sha256 || null,
+    expected_prompt_sha256: expectedPromptSha,
+  };
+}
+
+function verifyRecordedSelfQcWorker(dir, film, shot, shotId, attempt, key, rec, { digests } = {}) {
+  const verifierSession =
+    nonEmptyTrimmed(rec.verifier_session) ||
+    nonEmptyTrimmed(rec.crew?.qc_b?.session_id) ||
+    nonEmptyTrimmed(rec.crew?.qc?.session_id);
+  const expectedPromptText = expectedPackPromptText(film, key, rec.route);
+  const expectedPromptSha = sha256Text(expectedPromptText);
+  const packWorkers = findPackSelfQcWorkers(dir, key.pack_id).filter(
+    (w) =>
+      w.shot === shotId &&
+      Number(w.attempt) === Number(attempt) &&
+      (w.route || w.model_group) === rec.route &&
+      w.managed_by === ROUTE_MANAGED_BY,
+  );
+  const matched = verifierSession ? packWorkers.filter((w) => workerMatchesSession(w, verifierSession)) : [];
+  if (matched.length === 0) {
+    return { ok: false, reason: 'VERIFIER_UNREGISTERED', message: `验片员 ${verifierSession || '未知'} 未按本包登记` };
+  }
+  const reg = matched[0];
+  const conflicting = matched.slice(1).find(
+    (w) =>
+      w.prompt_sha256 !== reg.prompt_sha256 ||
+      normalizeSessionRef(w.dispatcher_session) !== normalizeSessionRef(reg.dispatcher_session),
+  );
+  if (conflicting || nonEmptyTrimmed(reg.prompt_sha256)?.toLowerCase() !== expectedPromptSha || !VERIFIED_PROMPT_SOURCES.has(reg.prompt_source)) {
+    return { ok: false, reason: 'PROMPT_MISMATCH', message: '派单正文 SHA-256 与模板输出不一致或缺少正文来源' };
+  }
+  if (nonEmptyTrimmed(shot?.owner) && normalizeSessionRef(shot.owner) !== normalizeSessionRef(reg.dispatcher_session)) {
+    return { ok: false, reason: 'VERIFIER_UNREGISTERED', message: '派单方不是本镜归属制作会话' };
+  }
+  const makeSeat = rec.crew?.make || reg.maker_route;
+  const qcSeat = rec.crew?.qc_b || rec.crew?.qc || reg.verifier_route;
+  if (!makeSeat || !qcSeat) {
+    return { ok: false, reason: 'NOT_INDEPENDENT', message: '缺少制作或验片员实际路由记录' };
+  }
+  const { digestRoute, assertIndependent } = seatChecks();
+  try {
+    assertIndependent(makeSeat, qcSeat);
+    if (digests?.make) {
+      const liveMake = digestRoute(JSON.stringify(digests.make), 'make', digests.make.session_id);
+      if (liveMake.model !== makeSeat.model || liveMake.harness !== makeSeat.harness) {
+        return { ok: false, reason: 'NOT_INDEPENDENT', message: '制作会话回执与登记时不一致' };
+      }
+      assertIndependent(liveMake, qcSeat);
+    }
+    const liveVerifierDigest = extractRouteVerifierDigest(digests, rec.route);
+    if (liveVerifierDigest && (!liveVerifierDigest.session_id || normalizeSessionRef(liveVerifierDigest.session_id) === normalizeSessionRef(verifierSession))) {
+      const liveQc = digestRoute(
+        JSON.stringify(liveVerifierDigest),
+        rec.route === 'video-qc-b' ? 'qc-b' : 'qc',
+        liveVerifierDigest.session_id,
+      );
+      if (liveQc.model !== qcSeat.model || liveQc.harness !== qcSeat.harness) {
+        return { ok: false, reason: 'NOT_INDEPENDENT', message: '验片员回执与登记时不一致' };
+      }
+      assertIndependent(makeSeat, liveQc);
+    }
+  } catch (err) {
+    return { ok: false, reason: 'NOT_INDEPENDENT', message: err.message };
+  }
+  return { ok: true, registration: reg };
+}
+
 export function recordVision({
   filmDir,
   shotId,
@@ -1969,6 +2450,11 @@ export function recordVision({
   digests,
   handCorrection,
   route = 'video-qc',
+  selfQc = false,
+  dispatcher,
+  prompt,
+  promptSha256,
+  voidRequest,
   env = process.env,
   configPath,
 } = {}) {
@@ -1988,8 +2474,47 @@ export function recordVision({
   const crewModern = modernProduction;
   const policy = modern ? null : loadQcPolicy(dir, { env, configPath });
   const key = readQcKey(libDir, dir, shotId, att);
+  const film = readFilm(dir);
+  const shot = findShot(readShots(dir), shotId);
+  const existing = readRecords(dir, shotId, att);
+  const packSelfQc = isPackSelfQc(dir, key, existing, { selfQc, dispatcher });
+  const priorPackValid = existing.filter((r) => r.pack_id === key.pack_id && r.valid === true);
+  // 已签名旧片走主控既有三卷作废裁定时，允许主控（非 --self-qc、带有效 lead 回执、且同包已有两份有效卷）登记第三份 video-qc-b 裁定专用复看卷；
+  // 该卷标记 lead_ruling_review，不参与普通替换，仅在主控提交 --void-ruling 时由 validateVoidRuling 核验生效。
+  const isLeadVoidReplacement =
+    packSelfQc &&
+    !selfQc &&
+    !nonEmptyTrimmed(dispatcher) &&
+    !modern &&
+    Boolean(digests?.lead?.session_id) &&
+    Boolean(policy?.same_model_arbiter_shots.includes(shotId)) &&
+    route === 'video-qc-b' &&
+    priorPackValid.length === 2;
+  const selfQcMode = packSelfQc && !isLeadVoidReplacement;
+
   let crew;
-  if (crewModern || digests || isQwen(verifierModel)) {
+  let segCheck = null;
+  if (selfQcMode) {
+    segCheck = verifySegmentQcSubmission({
+      dir,
+      film,
+      shot,
+      shotId,
+      attempt: att,
+      key,
+      route,
+      digests,
+      verifierModel,
+      dispatcher,
+      prompt,
+      promptSha256,
+      existingRecords: existing,
+      modern,
+      crewModern,
+      legacyDualQc,
+    });
+    crew = segCheck.crew || undefined;
+  } else if (crewModern || digests || isQwen(verifierModel)) {
     const readbackModel = verifierModel?.trim().toLowerCase().split('/').at(-1);
     if (modern) {
       crew = checkCrew(digests, {}, true);
@@ -2009,6 +2534,14 @@ export function recordVision({
       );
       if (!checked.qc || checked.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
+      if (isLeadVoidReplacement) {
+        const usedSessions = new Set(
+          priorPackValid.map((r) => normalizeSessionRef(r.verifier_session || r.crew?.qc_b?.session_id || r.crew?.qc?.session_id)).filter(Boolean),
+        );
+        if (usedSessions.has(normalizeSessionRef(checked.qc.session_id))) {
+          throw new VsError(2, 'NOT_INDEPENDENT', '主控作废裁定复看卷须由独立的新验片会话出具');
+        }
+      }
       crew = { make: checked.make, qc_b: checked.qc, ...(checked.lead ? { lead: checked.lead } : {}) };
     } else {
       throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
@@ -2035,18 +2568,54 @@ export function recordVision({
       check.independence = 'same_as_maker';
     }
   }
+  if (segCheck) {
+    const mergedReasons = [...segCheck.reasons];
+    for (const r of check.reasons) {
+      if (!mergedReasons.includes(r)) mergedReasons.push(r);
+    }
+    check.reasons = mergedReasons;
+    check.reason = mergedReasons[0] || null;
+    check.details = { ...check.details, ...segCheck.details };
+    check.valid = mergedReasons.length === 0;
+    if (segCheck.reasons.includes('NOT_INDEPENDENT') || check.independence === 'route_only') {
+      check.independence = segCheck.independence;
+    }
+  }
 
   const aDir = attemptDir(dir, shotId, att);
   mkdirSync(aDir, { recursive: true });
-  const existing = readRecords(dir, shotId, att);
   const seq = existing.length + 1;
   const fileName = `vision-${seq}.json`;
   copyFileSync(visionAbs, join(aDir, fileName));
   const recordedAt = new Date().toISOString();
+  const cleanVoidRequestText =
+    typeof voidRequest === 'string' && voidRequest.trim()
+      ? voidRequest.trim()
+      : voidRequest && typeof voidRequest === 'object' && nonEmptyTrimmed(voidRequest.reason)
+        ? nonEmptyTrimmed(voidRequest.reason)
+        : null;
+  const recordVoidRequest =
+    check.valid && cleanVoidRequestText
+      ? {
+          requested_by: segCheck?.dispatcher_session || nonEmptyTrimmed(dispatcher) || nonEmptyTrimmed(digests?.make?.session_id) || null,
+          reason: cleanVoidRequestText,
+          requested_at: recordedAt,
+        }
+      : null;
   const record = {
     seq,
     ...(crew ? { crew } : {}),
     ...(handCorrection ? { hand_correction: handCorrection } : {}),
+    ...(isLeadVoidReplacement ? { lead_ruling_review: true } : {}),
+    ...(selfQcMode
+      ? {
+          self_qc: true,
+          ...(segCheck?.dispatcher_session ? { dispatcher_session: segCheck.dispatcher_session } : {}),
+          ...(segCheck?.verifier_session ? { verifier_session: segCheck.verifier_session } : {}),
+          ...(segCheck?.prompt_sha256 ? { prompt_sha256: segCheck.prompt_sha256 } : {}),
+        }
+      : {}),
+    ...(recordVoidRequest ? { void_request: recordVoidRequest } : {}),
     route,
     model_readback: isReadbackKnown(verifierModel) ? String(verifierModel).trim() : null,
     independence: check.independence,
@@ -2061,7 +2630,31 @@ export function recordVision({
     recorded_at: recordedAt,
   };
   appendFileSync(join(aDir, 'vision-records.jsonl'), `${JSON.stringify(record)}\n`, 'utf8');
-  const synthesized = synthesizeReport({ filmDir: dir, shotId, attempt: att, env, configPath, libDir, key, digests, policy, handCorrection, registering: true });
+  const reportPath = join(aDir, 'report.json');
+  if (selfQcMode && !record.valid && existsSync(reportPath)) {
+    const existingReport = readJsonFile(reportPath, '已有验片报告 report.json');
+    // 同包再次漏检仍须计算连续无效次数，已有报告保留原件。
+    const awaitingRoute = existingReport.result === 'pending' && existingReport.awaiting_routes?.includes(route);
+    if (existingReport.result !== 'invalid' && !awaitingRoute) {
+      return { record, report: existingReport, report_path: reportPath };
+    }
+  }
+  const synthesized = synthesizeReport({
+    filmDir: dir,
+    shotId,
+    attempt: att,
+    env,
+    configPath,
+    libDir,
+    key,
+    digests,
+    policy,
+    handCorrection,
+    registering: true,
+    selfQc: selfQcMode,
+    dispatcher: segCheck?.dispatcher_session || dispatcher,
+    ...(record.valid ? { voidRequest } : {}),
+  });
   return { record, report: synthesized.report, report_path: synthesized.path };
 }
 
@@ -2290,6 +2883,9 @@ export function synthesizeReport({
   arbiterSha256,
   handCorrection,
   voidRuling,
+  selfQc = false,
+  dispatcher,
+  voidRequest,
 } = {}) {
   const dir = resolve(filmDir);
   const att = Number(attempt);
@@ -2304,6 +2900,15 @@ export function synthesizeReport({
   const shot = findShot(readShots(dir), shotId);
   // 重出包（--force）后旧包的报告作废，只认当前包号的记录
   const records = readRecords(dir, shotId, att).filter((r) => r.pack_id === k.pack_id);
+  const selfQcMode = isPackSelfQc(dir, k, records, { selfQc, dispatcher });
+  const hasLeadDigest = Boolean(digests?.lead);
+  const selfQcAutonomy = selfQcMode && !hasLeadDigest;
+  const dispatcherSession =
+    nonEmptyTrimmed(dispatcher) ||
+    nonEmptyTrimmed(records.find((r) => r.dispatcher_session)?.dispatcher_session) ||
+    nonEmptyTrimmed(findPackSelfQcWorkers(dir, k.pack_id)[0]?.dispatcher_session) ||
+    nonEmptyTrimmed(digests?.make?.session_id) ||
+    null;
   let voided;
   if (voidRuling) {
     if (modern || registering || !policy?.same_model_arbiter_shots.includes(shotId) || !records.at(-1)?.valid) {
@@ -2384,6 +2989,9 @@ export function synthesizeReport({
   const latest = records[records.length - 1];
   const reportPath = join(attemptDir(dir, shotId, att), 'report.json');
   const write = (data) => {
+    if (registering && selfQcMode && latest && !latest.valid && existsSync(reportPath)) {
+      return { path: reportPath, report: data };
+    }
     const json = JSON.stringify(data, null, 2) + '\n';
     if (!voided) {
       writeFileSync(reportPath, json, 'utf8');
@@ -2414,28 +3022,128 @@ export function synthesizeReport({
   const programVisionResolved = program ? programVisionAnswered(program, k) : false;
   const hasRouteDrift = routeDriftForInputs(dir, k.inputs.map((i) => i.sha256));
 
-  if (latest && !latest.valid) {
+  const incomingVoidRequestText =
+    typeof voidRequest === 'string' && voidRequest.trim()
+      ? voidRequest.trim()
+      : voidRequest && typeof voidRequest === 'object' && nonEmptyTrimmed(voidRequest.reason)
+        ? nonEmptyTrimmed(voidRequest.reason)
+        : null;
+  let persistedVoidRequest = findPendingVoidRequest(dir, shotId, att, k.pack_id, records);
+  if (incomingVoidRequestText && !voided) {
+    const reqObj = {
+      type: 'void_request',
+      pack_id: k.pack_id,
+      shot: shotId,
+      attempt: att,
+      requested_by: dispatcherSession,
+      reason: incomingVoidRequestText,
+      requested_at: recordedAt,
+    };
+    if (!persistedVoidRequest || persistedVoidRequest.reason !== incomingVoidRequestText) {
+      appendVoidRequest(dir, shotId, att, reqObj);
+    }
+    persistedVoidRequest = {
+      requested_by: reqObj.requested_by,
+      reason: reqObj.reason,
+      requested_at: reqObj.requested_at,
+    };
+  }
+  if (!voided && persistedVoidRequest) {
+    return write({
+      ...base,
+      ...(selfQcMode ? { self_qc: true } : {}),
+      ...(dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+      result: 'pending',
+      awaiting_routes: ['video-lead'],
+      hand_to_lead: true,
+      void_request: persistedVoidRequest,
+      handoff: {
+        target: 'lead',
+        action: '交主控',
+        reason: 'void_request',
+        request: persistedVoidRequest,
+        detail: `收到作废请求（${persistedVoidRequest.reason}），作废只能由主控按现有作废裁定执行，停在本镜交主控`,
+      },
+      defects: [],
+      needs_human: [],
+      trust: {},
+    });
+  }
+
+  if (!voided && registering && latest?.lead_ruling_review === true) {
+    return write({
+      ...base,
+      ...(selfQcMode ? { self_qc: true } : {}),
+      ...(dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+      result: 'pending',
+      awaiting_routes: ['video-lead'],
+      hand_to_lead: true,
+      defects: [],
+      needs_human: [],
+      trust: {},
+    });
+  }
+
+  const hasValidRecord = records.some((r) => r.valid);
+  const missingLatestRoute = latest && required.includes(latest.route) && !records.some(r => r.valid && r.route === latest.route);
+  if (latest && !latest.valid && (!selfQcMode || !hasValidRecord || missingLatestRoute)) {
     const shotRecords = readAllShotRecords(dir, shotId);
     let streak = 0;
     for (let i = shotRecords.length - 1; i >= 0 && !shotRecords[i].valid; i -= 1) streak += 1;
     if (streak >= 2) {
       return write({
         ...base,
+        ...(selfQcMode ? { self_qc: true } : {}),
+        ...(selfQcMode && dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
         result: 'needs_human',
         valid: false,
         invalid_reason: latest.reasons[0],
         invalid_streak: streak,
+        ...(selfQcMode
+          ? {
+              hand_to_lead: true,
+              handoff: {
+                target: 'lead',
+                action: '交主控',
+                reason: 'needs_human',
+                items: ['vision_report'],
+                detail: `连续 ${streak} 份验片报告无效（${latest.reasons.join(', ')}），停在本镜交主控处理`,
+              },
+            }
+          : {}),
         defects: [],
         needs_human: ['vision_report'],
         needs_human_detail: [{ item: 'vision_report', label: '待你看', reason: `连续 ${streak} 份验片报告无效（${latest.reasons.join(', ')}）`, crops: cropsFor(k, k.pack_dir) }],
         trust: {},
       });
     }
-    return write({ ...base, result: 'invalid', valid: false, invalid_reason: latest.reasons[0], invalid_reasons: latest.reasons, defects: [], needs_human: [], trust: {} });
+    if (!selfQcMode || !hasValidRecord) {
+      return write({
+        ...base,
+        ...(selfQcMode ? { self_qc: true } : {}),
+        ...(selfQcMode && dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+        result: 'invalid',
+        valid: false,
+        invalid_reason: latest.reasons[0],
+        invalid_reasons: latest.reasons,
+        defects: [],
+        needs_human: [],
+        trust: {},
+      });
+    }
   }
 
   const validByRoute = new Map();
-  for (const r of voided?.kept ?? records) if (r.valid) validByRoute.set(r.route, r);
+  for (const r of voided?.kept ?? records) {
+    if (!r.valid) continue;
+    if (!voided && r.lead_ruling_review === true) continue;
+    if (selfQcMode) {
+      // 同包同路只认第一份有效答卷，重验须新出包（新尝试号），旧卷保留
+      if (!validByRoute.has(r.route)) validByRoute.set(r.route, r);
+    } else {
+      validByRoute.set(r.route, r);
+    }
+  }
   const allowSameModel = !modern && Boolean(policy?.same_model_arbiter_shots.includes(shotId));
   const needsDual = required.length > 1 && required.includes('video-qc-b');
 
@@ -2448,7 +3156,7 @@ export function synthesizeReport({
   let missing = required.filter((r) => !validByRoute.has(r));
 
   if (allowSameModel && !validByRoute.has('video-qc') && validByRoute.has('video-qc-b')) {
-    const qcbValid = voided?.kept ?? records.filter((r) => r.valid && r.route === 'video-qc-b');
+    const qcbValid = voided?.kept ?? records.filter((r) => r.valid && r.route === 'video-qc-b' && r.lead_ruling_review !== true);
     const recSid = (r) => r.crew?.qc_b?.session_id || r.crew?.qc?.session_id || null;
     const bySession = new Map();
     for (const r of qcbValid) {
@@ -2486,7 +3194,42 @@ export function synthesizeReport({
   const sameModelPolicyActive = allowSameModel && sameVerifier;
   if (voided && !sameModelPolicyActive) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '保留卷必须为同型号双验');
 
-  if (modern) {
+  if (selfQcMode && activeRecords.length > 0) {
+    for (const r of activeRecords) {
+      if (voided && r.lead_ruling_review === true) continue;
+      const recheck = verifyRecordedSelfQcWorker(dir, film, shot, shotId, att, k, r, { digests });
+      if (!recheck.ok) {
+        return write({
+          ...base,
+          self_qc: true,
+          ...(dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+          result: 'invalid',
+          valid: false,
+          invalid_reason: recheck.reason,
+          reason: recheck.message,
+          defects: [],
+          needs_human: [],
+          trust: {},
+        });
+      }
+    }
+    if (selected?.crew) base.crew = selected.crew;
+  }
+
+  if (selfQcAutonomy) {
+    if (missing.length > 0) {
+      return write({
+        ...base,
+        self_qc: true,
+        ...(dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+        result: 'pending',
+        awaiting_routes: missing,
+        defects: [],
+        needs_human: [],
+        trust: {},
+      });
+    }
+  } else if (modern) {
     if (selected) {
       try {
         if (!selected.crew || !digests?.qc || (!registering && !digests.lead)) throw new Error('缺少验收回执');
@@ -2548,7 +3291,7 @@ export function synthesizeReport({
     }
     if (registering) return write({ ...base, result: 'pending', awaiting_routes: ['video-lead'], defects: [], needs_human: [], trust: {} });
   }
-  if (!registering && !sameVerifier && isQwen(secondRec?.model_readback)) {
+  if (!selfQcAutonomy && !registering && !sameVerifier && isQwen(secondRec?.model_readback)) {
     try {
       if (!secondRec.crew?.qc_b || !digests?.lead) throw new Error('缺少第二位验片员或主控回执');
       checkCrew({ make: digests.make, qc: digests.qc_b ?? digests['qc-b'], lead: digests.lead },
@@ -2644,6 +3387,7 @@ export function synthesizeReport({
     if (!routeDefects.length) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '不能作废通过卷');
     base.voided = { ...voided.audit, original_result: 'fail', original_defects: routeDefects };
   }
+  const routeOutcomes = [];
   for (const r of activeRecords) {
     const { visionAbs, routeDefects } = collectDefects(r);
     // 规则 4 & 5：旧片手部更正（仅手部缺陷、满足全部条件时按通过计，原卷不改、报告保留原判与依据）
@@ -2672,9 +3416,16 @@ export function synthesizeReport({
         appliedHandCorrections.push(hc.record);
         originalDefects.push(...routeDefects);
         correctedFiles.add(r.file);
+        routeOutcomes.push({ route: r.route, file: r.file, verdict: 'pass', defect_count: 0 });
         continue;
       }
     }
+    routeOutcomes.push({
+      route: r.route,
+      file: r.file,
+      verdict: routeDefects.length > 0 ? 'fail' : 'pass',
+      defect_count: routeDefects.length,
+    });
     for (const d of routeDefects) pushDefect(d);
   }
 
@@ -2783,6 +3534,33 @@ export function synthesizeReport({
     needsHuman.push({ item: 'route_drift', label: '待你看', reason: '实际出图通道与下单声明不同（ROUTE_DRIFT），结论最高 needs_human', crops: [] });
   }
 
+  const hasRoutePass = routeOutcomes.some((o) => o.verdict === 'pass');
+  const hasRouteFail = routeOutcomes.some((o) => o.verdict === 'fail');
+  const routeDisagreement = selfQcAutonomy && routeOutcomes.length >= 2 && hasRoutePass && hasRouteFail;
+  if (routeDisagreement) {
+    const routeVerdicts = Object.fromEntries(routeOutcomes.map((o) => [o.route, o.verdict]));
+    return write({
+      ...base,
+      self_qc: true,
+      ...(dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+      result: 'pending',
+      awaiting_routes: ['video-lead'],
+      hand_to_lead: true,
+      handoff: {
+        target: 'lead',
+        action: '交主控',
+        reason: 'route_disagreement',
+        route_verdicts: routeVerdicts,
+        detail: `两路验片结论相反（${routeOutcomes.map((o) => `${o.route}: ${o.verdict}`).join('，')}），停在本镜交主控裁定`,
+      },
+      trust,
+      defects,
+      needs_human: needsHuman.map((n) => n.item),
+      needs_human_detail: needsHuman,
+      ...(programVisionResolved ? { program_vision_resolved: true } : {}),
+    });
+  }
+
   let result;
   if (defects.length > 0) result = 'fail';
   else if (needsHuman.length > 0) result = 'needs_human';
@@ -2797,8 +3575,27 @@ export function synthesizeReport({
             ? 'hand_correction'
             : null
       : null;
+  const selfQcMeta = selfQcMode
+    ? {
+        self_qc: true,
+        ...(dispatcherSession ? { dispatcher_session: dispatcherSession } : {}),
+        hand_to_lead: result === 'needs_human',
+        ...(result === 'needs_human'
+          ? {
+              handoff: {
+                target: 'lead',
+                action: '交主控',
+                reason: 'needs_human',
+                items: needsHuman.map((n) => n.item),
+                detail: `验片结果为 needs_human（${needsHuman.map((n) => n.item).join('、')}），停在本镜交主控处理`,
+              },
+            }
+          : { next_action: result === 'pass' ? 'continue' : 'repair_plan' }),
+      }
+    : {};
   return write({
     ...base,
+    ...selfQcMeta,
     result,
     ...(passMode ? { pass_mode: passMode } : {}),
     trust,
