@@ -446,6 +446,9 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
       '属于 S57，本刻分镜' + prefix + '有没有室内厅堂'),
     ...['没满足以下要求', '无画面', '没画面', '无要求', '没要求', '无题目', '无信息']
       .map((remark) => '属于 S57，本刻分镜' + remark),
+    ...['是室内厅堂吗', '是室内厅堂吗？', '是室内厅堂？', '是室内厅堂还是户外山林',
+      '可能是室内厅堂', '也许为室内厅堂', '好像是室内厅堂', '似乎是室内厅堂', '大概是室内厅堂', '像是室内厅堂',
+      '无异常', '无变化', '无缺陷', '无文字', '没有明显异常', '没问题'].map((remark) => '属于 S57，本刻分镜' + remark),
     '属于 S57，该画面是另一时刻',
     '属于 S57，reference-storyboard-first.png 是参考图',
     '属于 S57，末帧画面没有室内厅堂',
@@ -465,6 +468,14 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
   });
   assert.equal(validateVisionReport(repeated, shortKey).valid, true);
 
+  const textKey = structuredClone(key1);
+  textKey.intent_scope.text[must1.id] = '招牌上是否有文字？';
+  const textAnswer = structuredClone(validBase);
+  Object.assign(textAnswer.answers.find((a) => a.id === must1.id), naPayload, {
+    note: '「招牌上是否有文字？」属于 S57，本刻分镜无文字',
+  });
+  assert.equal(validateVisionReport(textAnswer, textKey).valid, true);
+
   for (const basis of [
     '本刻分镜只画了户外山林，厅堂与人物尚未入画',
     '本刻分镜不是室内厅堂',
@@ -478,7 +489,7 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     ...['没出现', '没画', '没拍到', '未包含', '不包含', '没包含', '没见到', '没看到', '没', '不包括', '未包括', '没包括', '不涉及', '未涉及', '不能看到']
       .map((predicate) => `本刻分镜里${predicate}室内厅堂`),
     ...['无', '没'].flatMap((negative) =>
-      ['任何人物', '人物出现', '人物入画', '室内厅堂与人物', '室内厅堂和人物', '人影']
+      ['人', '灯', '光', '山', '任何人', '任何人物', '人物出现', '人物入画', '室内厅堂与人物', '室内厅堂和人物', '人影']
         .map((object) => '本刻分镜' + negative + object),
     ),
     '画面中没有室内厅堂',

@@ -1763,9 +1763,12 @@ export function isReadbackKnown(value) {
 }
 
 // 只检查说明的形式，画面内容是否属实由验片员判断。
-function describesFrame(description) {
+function describesFrame(description, original) {
   const detail = description.replace(/\s+/gu, '');
   if (/不适用|无需作答|免验|跳过/u.test(detail)) return false;
+  // 验片结论不描述画面。文字本身是题目要求时，文字缺席才可作为该题的依据。
+  if (/(?:没(?:有)?|无|未见|不存在)(?:任何|明显|其他)*(?:异常|变化|缺陷|差异|错误|瑕疵|问题|不符|违规|异样|不妥|偏差|风险|疑问|意见|发现)[了的]*$/u.test(detail)) return false;
+  if (/(?:没(?:有)?|无|未见)(?:任何)?文字$/u.test(detail) && !/字|标语|文案|标题|招牌/u.test(original)) return false;
   // 明确的缺席动作可以承接前面的引文。“没画面”中的“画”是名词的一部分。
   const absent = /[没未不](?:有|出现|入画|存在|包[含括]|涉及|含|能?见到?|能?看到|拍到|画(?!面)出?|显示|呈现)|看不到|缺少|缺失/u;
   if (absent.test(detail)) return true;
@@ -1786,13 +1789,20 @@ function describesFrame(description) {
     if (rest === content) break;
     content = rest;
   }
+  // “无人”“无灯”等可以省略量词，单字不能因长度被拒，也不能是残留的助词。
+  if (omitted && /^\p{Script=Han}$/u.test(content)) return !/^[吗呢吧呀啊了的地得个些种着过在有是否与和而之为这那其此该]+$/u.test(content);
   return /[\p{L}]{2}/u.test(content);
 }
 
-function hasMomentBasis(text, endpoint) {
+function hasMomentBasis(text, endpoint, original) {
+  // 引文内的问号属于题面。先辨别说明的语气，再分句，避免丢掉句末的问号。
+  const statement = text.replace(/\s+/gu, '');
+  const question = /[?？]|[吗呢吧](?:$|[，,。！；;])|还是|究竟|到底|抑或/u;
+  const speculation = /可能|也许|或许|好像|似乎|大概|像是|仿佛|疑似|估计|猜测|推测|说不定|不一定|没准|恐怕|看起来像/u;
+  if (question.test(statement) || speculation.test(statement)) return false;
   // 在分句和查找“没有”之前排除疑问、看不清和无法判断，避免只截到疑问句中的否定词。
   const uncertain = /有没有|有无|是否|能否|是不是|在不在|见没见|[看分辨认]不[出清]|不知|不明|不确定|无法|无从|不能判断|[没未]有?(?:看清|看出)|(?:[没未]有?|无)(?:办法|法判断|法确定|把握|依据|内容|问题|证据|信息|结论)/u;
-  if (uncertain.test(text.replace(/\s+/gu, ''))) return false;
+  if (uncertain.test(statement)) return false;
   const otherEnd = endpoint === 'first' ? /末帧|尾帧|reference-storyboard-last\.png/u : /首帧|reference-storyboard-first\.png/u;
   const current = endpoint === 'first' ? /首帧|reference-storyboard-first\.png/u : /末帧|尾帧|reference-storyboard-last\.png/u;
   const explicit = /本刻|此刻|该刻|这一刻|当前时刻|本帧/u;
@@ -1807,11 +1817,11 @@ function hasMomentBasis(text, endpoint) {
         const pos = anchor >= 0 ? anchor : i === 0 ? part.search(reference) : -1;
         if (pos < 0) return false;
         const local = part.slice(pos);
-        if (describesFrame(local)) return true;
+        if (describesFrame(local, original)) return true;
         const next = clauses[index + 1];
         if (i !== parts.length - 1 || !next || otherEnd.test(next) || /属于|归属|对应/u.test(next)) return false;
         // “对照本刻分镜，……”的画面依据可以在逗号后。
-        return /(?:分镜图?|参考图|画面|\.png|里|中|上)[）)】：:\s]*$/u.test(local) && describesFrame(next);
+        return /(?:分镜图?|参考图|画面|\.png|里|中|上)[）)】：:\s]*$/u.test(local) && describesFrame(next, original);
       });
     });
   });
@@ -1841,7 +1851,7 @@ function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
     const [before, ...rest] = attribution.split(s);
     attribution = before + rest.map((part, index) => {
       const repeatedObject = index > 0 && /(?:不是|并非|没|无)\s*$/u.test(rest[index - 1]);
-      return (repeatedObject ? '该项' : ' ') + part;
+      return (repeatedObject ? '该项' : ' ') + part.replace(/^[?？]+/u, '');
     }).join('');
   }
   const matchedOthers = others.filter((id) => {
@@ -1856,7 +1866,7 @@ function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
     const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     basis = basis.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'g'), ' ');
   }
-  return hasMomentBasis(basis, endpoint);
+  return hasMomentBasis(basis, endpoint, original);
 }
 
 function schemaErrors(report, key) {
