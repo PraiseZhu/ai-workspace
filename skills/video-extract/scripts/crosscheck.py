@@ -179,8 +179,16 @@ def text_gaps(r, folder):
     captions = [
         c for c in r["captions"] if c["text"].strip() and not excused("text", c)
     ]
-    visible = neighbours(captions)
+    variant_captions = []
+    regular_captions = []
+    for c in captions:
+        if excused("variant", c):
+            variant_captions.append(c)
+        else:
+            regular_captions.append(c)
+    visible = neighbours(regular_captions)
     voices = neighbours(speech)
+    unmatched_speech = []
     for k in r["audio_tracks"]:
         lines = [x for x in speech if x["track"] == k]
         spoken = neighbours(lines)
@@ -202,26 +210,58 @@ def text_gaps(r, folder):
                     "听写与台词文字不符或漏记：" + c["text"][:48],
                     "回听原声，核对分句和原文。误识别用 asr 说明",
                 )
-        if captions:
-            for x in lines:
-                if excused("caption", x, k):
-                    continue
-                shown = visible(x)
-                # Some captions lead or lag the sound, especially one-word replies.
-                if covered(x, shown) < 0.6 and not any(
-                    plain(x["original"]) in plain(c["text"]) for c in shown
-                ):
-                    yield note(
-                        f"字幕对照 audio-{k}",
-                        x["start"],
-                        x["end"],
-                        "台词缺对应字幕或时间错位",
-                        "逐帧看画面，确无字幕用 caption 说明",
-                    )
-    if speech:
-        for c in captions:
-            if excused("variant", c):
+        for x in lines:
+            if excused("caption", x, k):
                 continue
+            if not captions:
+                continue
+            shown = visible(x)
+            # Some captions lead or lag the sound, especially one-word replies.
+            if covered(x, shown) < 0.6 and not any(
+                plain(x["original"]) in plain(c["text"]) for c in shown
+            ):
+                unmatched_speech.append((k, x))
+    if unmatched_speech and variant_captions:
+        # Pair each variant-excused caption to at most one unmatched speech line per track.
+        pairs = []
+        for si, (k, x) in enumerate(unmatched_speech):
+            for vi, vc in enumerate(variant_captions):
+                ov = overlap(x, vc)
+                gap = max(0.0, max(x["start"] - vc["end"], vc["start"] - x["end"]))
+                text_ok = any(
+                    matches(line, [x["original"], x["translation"]])
+                    for line in [*vc["text"].splitlines(), vc["text"]]
+                ) or plain(x["original"]) in plain(vc["text"])
+                if ov > 0 or (text_ok and gap <= 5.0) or gap <= 2.0:
+                    pairs.append(
+                        (
+                            0 if text_ok else 1,
+                            0 if ov > 0 else 1,
+                            abs(vc["start"] - x["start"]),
+                            si,
+                            vi,
+                            k,
+                        )
+                    )
+        used_speech = set()
+        used_variants = set()
+        for _, _, _, si, vi, k in sorted(pairs):
+            if si not in used_speech and (k, vi) not in used_variants:
+                used_speech.add(si)
+                used_variants.add((k, vi))
+        unmatched_speech = [
+            item for si, item in enumerate(unmatched_speech) if si not in used_speech
+        ]
+    for k, x in unmatched_speech:
+        yield note(
+            f"字幕对照 audio-{k}",
+            x["start"],
+            x["end"],
+            "台词缺对应字幕或时间错位",
+            "逐帧看画面，确无字幕用 caption 说明",
+        )
+    if speech:
+        for c in regular_captions:
             pool = voices(c)
             if covered(c, pool) < 0.4 and not any(
                 plain(x["original"]) in plain(c["text"]) for x in pool

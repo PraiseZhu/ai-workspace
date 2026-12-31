@@ -12,6 +12,15 @@ def plain(text):
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(text))).lower()
 
 
+def exact_plain(text):
+    """Normalize text while keeping value-bearing numeric and currency symbols."""
+    s = unicodedata.normalize("NFKC", str(text)).lower()
+    s = re.sub(r"(?<=\d)([.:/])(?=\d)", lambda m: f"\x00{ord(m.group(1))}\x00", s)
+    s = re.sub(r"([+\-$¥€£])(?=\d)", lambda m: f"\x00{ord(m.group(1))}\x00", s)
+    s = re.sub(r"(?<=\d)([%‰])", lambda m: f"\x00{ord(m.group(1))}\x00", s)
+    return re.sub(r"[^\w\x00]+|_", "", s)
+
+
 def similar(a, b):
     return SequenceMatcher(None, a, b, autojunk=False).ratio() if a and b else 0.0
 
@@ -115,10 +124,13 @@ def split_groups(a, b, pairs, key):
             whole = plain(y[key])
             if similar(joined, whole) < 0.6:
                 continue
+            same_exact = exact_plain("".join(mine[k][key] for k in parts)) == exact_plain(
+                y[key]
+            )
             mark.update(parts)
             other.add(j)
             yield (
-                ([j], parts, joined == whole) if flip else (parts, [j], joined == whole)
+                ([j], parts, same_exact) if flip else (parts, [j], same_exact)
             )
 
 
@@ -148,16 +160,22 @@ def compare_rows(a, b, name, key, tol, close):
                 )
             used_a.update(ii)
             used_b.update(jj)
-    # If neighbouring non-overlapping entries crossed, flag both, even within tolerance.
-    last = {}
+    # Flag order inversions whenever two cues have distinct starts on both drafts; preserve simultaneous onsets.
+    seen = {}
     swapped = set()
     for i, j in sorted(pairs.items()):
+        if i in used_a or j in used_b:
+            continue
         track = a[i].get("track")
-        if track in last:
-            p, q = last[track]
-            if j < q and overlap(a[p], a[i]) <= 0 and overlap(b[j], b[q]) <= 0:
+        prev = seen.setdefault(track, [])
+        for p, q in prev:
+            if (
+                j < q
+                and a[p]["start"] < a[i]["start"] - 1e-6
+                and b[j]["start"] < b[q]["start"] - 1e-6
+            ):
                 swapped.update((p, i))
-        last[track] = i, j
+        prev.append((i, j))
     for i, j in sorted(pairs.items()):
         if i in used_a or j in used_b:
             continue
@@ -170,7 +188,7 @@ def compare_rows(a, b, name, key, tol, close):
             fields.append("order")
         if fields:
             out["critical"].append(dict(entry, fields=fields))
-        text = exact and plain(x[key]) != plain(y[key])
+        text = exact and exact_plain(x[key]) != exact_plain(y[key])
         if text:
             out["text"].append(entry)
         shift = [round(y[k] - x[k], 6) for k in ("start", "end")]
@@ -231,9 +249,18 @@ def compare_shots(a, b, pts):
     for (i, j), (end, stop) in zip(anchors, anchors[1:]):
         first, second = a[i:end], b[j:stop]
         fields = changes(first, second, "shots")
+        first_keys = sorted({k for s in first for k in s.get("keys", [])})
+        second_keys = sorted({k for s in second for k in s.get("keys", [])})
+        if first_keys != second_keys:
+            fields.append("keys")
         if len(first) != 1 or len(second) != 1:
             fields.append("cuts")
         entry = dict(first=first, second=second)
+        if first_keys != second_keys:
+            entry["keys_diff"] = dict(
+                only_first=[k for k in first_keys if k not in second_keys],
+                only_second=[k for k in second_keys if k not in first_keys],
+            )
         if fields:
             out["critical"].append(dict(entry, fields=fields))
         other = [

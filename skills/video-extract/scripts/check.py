@@ -74,12 +74,19 @@ def duplicates(shots):
             if counts[x] >= 3 and (
                 (field == "prompt" and (len(x) > 10 or counts[x] * 2 >= len(shots)))
                 or (
-                    len(x) > 10
-                    and counts[x] * 2 >= len(shots)
+                    field in ("motion", "sound")
                     and (
-                        prefixes.match(raw[i])
-                        or field in ("performance", "intent", "continuity")
+                        len(x) > 40
+                        or (
+                            len(x) > 10
+                            and counts[x] * 2 >= len(shots)
+                            and prefixes.match(raw[i])
+                        )
                     )
+                )
+                or (
+                    field not in ("prompt", "motion", "sound")
+                    and (len(x) > 40 or (len(x) > 10 and counts[x] * 2 >= len(shots)))
                 )
             ):
                 flagged.add(shot["id"])

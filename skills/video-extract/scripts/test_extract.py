@@ -1141,6 +1141,114 @@ class TestRecheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "听写"):
             self.verify(r)
 
+    def test_overlap_swap_and_simultaneous_starts(self):
+        a = [
+            dict(x, start=1.0 + i * 0.2, end=1.25 + i * 0.2)
+            for i, x in enumerate(self.r["speech"])
+        ]
+        b = [dict(x, start=y["start"], end=y["end"]) for x, y in zip(a[::-1], a)]
+        d = self.diff("speech", a, b)
+        self.assertEqual(d["same"], 0)
+        self.assertEqual(len(d["critical"]), 2)
+        self.assertTrue(all("order" in c["fields"] for c in d["critical"]))
+        sim_a = [dict(x, start=1.0, end=1.8) for x in self.r["speech"]]
+        sim_b = list(reversed(sim_a))
+        sim_d = self.diff("speech", sim_a, sim_b)
+        self.assertEqual(sim_d["same"], 2)
+        self.assertEqual(sim_d["critical"], [])
+
+    def test_numeric_symbols_and_shot_keys_diff(self):
+        a = [dict(self.r["captions"][0], text="1.5万元")]
+        b = [dict(self.r["captions"][0], text="15万元")]
+        d = self.diff("captions", a, b)
+        self.assertEqual(d["same"], 0)
+        self.assertEqual(len(d["text"]), 1)
+        punct_a = [dict(self.r["captions"][0], text="雨停了吗！")]
+        punct_b = [dict(self.r["captions"][0], text="雨停了吗")]
+        self.assertEqual(self.diff("captions", punct_a, punct_b)["same"], 1)
+        shot = self.r["shots"][0]
+        sd = self.diff("shots", [shot], [dict(shot, keys=[0, 1, 2, 3])])
+        self.assertEqual(sd["same"], 0)
+        self.assertEqual(len(sd["critical"]), 1)
+        self.assertIn("keys", sd["critical"][0]["fields"])
+        self.assertEqual(
+            sd["critical"][0]["keys_diff"], {"only_first": [], "only_second": [1]}
+        )
+
+    def test_copied_long_and_unprefixed_descriptions(self):
+        shot = self.r["shots"][0]
+        long_perf = (
+            "男孩从门后探头，右手扶着门框，左脚试探性迈入，猫受惊跑远，男孩扭头看走廊尽头的窗户，随后回头伸手去拿桌上的书包"
+        )
+        shots = [
+            dict(
+                shot,
+                id=f"S{i:04d}",
+                prompt=f"不同场景{i}",
+                performance=long_perf if i <= 3 else f"动作{i}",
+            )
+            for i in range(1, 8)
+        ]
+        self.assertEqual(duplicates(shots), ["S0001", "S0002", "S0003"])
+        comp_shots = [
+            dict(
+                shot,
+                id=f"S{i:04d}",
+                prompt=f"不同场景{i}",
+                composition="男孩从门后探头占据左侧三分之一，右侧前景为黑色猫咪",
+            )
+            for i in range(1, 5)
+        ]
+        self.assertEqual(duplicates(comp_shots), ["S0001", "S0002", "S0003", "S0004"])
+
+    def test_empty_captions_and_shifted_variant_exceptions(self):
+        r = copy.deepcopy(self.r)
+        r["captions"] = []
+        r["absent"]["captions"] = "逐帧看完，无屏幕字"
+        r["reviews"][1]["starts"]["captions"] = []
+        r["exceptions"] = [
+            dict(
+                kind="caption",
+                track=1,
+                start=x["start"],
+                end=x["end"],
+                reason="逐帧看完，本句无字幕",
+            )
+            for x in r["speech"]
+        ]
+        self.verify(r)
+
+        shifted = copy.deepcopy(self.r)
+        shifted["captions"][1].update(start=3, end=3.8)
+        shifted["reviews"][1]["starts"]["captions"] = [1, 3]
+        shifted["exceptions"] = [
+            dict(
+                kind="variant",
+                start=3,
+                end=3.8,
+                reason="第二句画面字幕延迟一秒出现，已回看核实",
+            )
+        ]
+        self.verify(shifted)
+
+        # One variant exception must not excuse a second unrelated missing caption.
+        extra = copy.deepcopy(shifted)
+        extra["speech"].append(
+            dict(
+                start=3.1,
+                end=3.6,
+                track=1,
+                speaker="甲",
+                mode="对白",
+                original="走吧",
+                translation="走吧",
+                delivery="轻声",
+            )
+        )
+        extra["reviews"][-1]["starts"]["speech"].append(3.1)
+        with self.assertRaisesRegex(ValueError, "台词缺对应字幕"):
+            self.verify(extra)
+
 
 if __name__ == "__main__":
     unittest.main()
