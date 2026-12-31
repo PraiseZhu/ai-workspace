@@ -1781,17 +1781,18 @@ function isSpatialComplement(subject, text) {
   const core = text.replace(/(?:当中|之[中内上下]|[里内中上下])$/u, '');
   if (!core || /状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件/u.test(core)) return false;
   // “人物处于昏暗中”写的是环境，“灯光处于昏暗中”只评价光源亮度。
-  const ambientLight = /^(?:昏暗|暗淡|漆黑|黑暗|光亮|明亮|灰暗|暗黑|阴暗|幽暗|昏黑|暗沉)$/u;
-  if (ambientLight.test(core)) {
+  const tone = core.replace(/(?:色调|色光|色|调|光)$/u, '');
+  const ambientLight = /^(?:昏暗|暗淡|漆黑|黑暗|光亮|明亮|灰暗|暗黑|阴暗|幽暗|昏黑|暗沉|晦暗|昏蒙蒙)$/u;
+  if (ambientLight.test(tone)) {
     return !lightSources.some((name) => subject.endsWith(name));
   }
   // “流/色/影”也常是环境名词的一部分，只匹配完整的画质词。
   const quality = /(?:闪烁|频闪|过曝|欠曝|熄灭|关闭|开启|不足|重影|变形|噪点|异常|虚化|畸变|偏色|拖影|卡顿|锯齿|破损|穿模|拖尾|残影|色差|朦胧)$/u;
   // 色偏和亮度变化是对对象的评价；“偏黄的草地”则以地点名词结尾。
-  const lighting = /(?:[忽时]明[忽时]暗|[偏过发泛惨变转渐太很][暗亮白灰黑红黄蓝绿紫青橙粉褐棕金银彩冷暖](?:色调?|调)?)$/u;
+  const lighting = /^(?:[忽时]明[忽时]暗|[偏过发泛惨变转渐太很较更]?[明暗亮白灰黑红黄蓝绿紫青橙粉褐棕金银彩冷暖]+)$/u;
   // 动作可以换主语、换动词前缀；“移动中”与“运动场中”应走不同分支。
   const motion = /(?:动|走|跑|跳|斜|转|摆|震|颤|抖|扭|飘|晃|扭曲|弯曲|模糊|失焦|虚焦)$/u;
-  return !quality.test(core) && !lighting.test(core) && !motion.test(core);
+  return !quality.test(core) && !lighting.test(tone) && !motion.test(core);
 }
 
 function missingObject(phrase) {
