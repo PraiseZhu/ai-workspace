@@ -110,6 +110,20 @@ test('SC1 原有「入画」「出现」用例不受影响', () => {
   }
 });
 
+test('SC2 出现类动词须说明谁或什么没有出现', () => {
+  const key = makeUniversalFixture();
+  const prefix = `「${ORIGINAL}」属于 S02，本刻分镜（${REF_FILE}）`;
+  for (const verb of ['出现', '入画', '出镜', '入镜']) {
+    for (const negation of ['没有', '未', '没', '不']) {
+      const predicate = negation + verb;
+      const missing = validateVisionReport(makeVision(key, prefix + predicate), key);
+      assert.ok(missing.reasons.includes('BAD_SCHEMA'), predicate);
+      const named = validateVisionReport(makeVision(key, prefix + '书童' + predicate), key);
+      assert.equal(named.valid, true, '书童' + predicate);
+    }
+  }
+});
+
 test('SC2 拒收半句引用、缺编号、未列时刻、引文外对象、含糊依据、未扩动词与对照漏检', () => {
   const key = makeUniversalFixture();
   const badSchemaNotes = [

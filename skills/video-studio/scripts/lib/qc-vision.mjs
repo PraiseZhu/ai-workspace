@@ -1960,7 +1960,9 @@ function describesFrame(description, quoted) {
     if (!object) {
       if (negative.length <= 1) return false;
       const subjectBefore = extractBeforeNegative(detail.slice(0, claim.index));
-      return subjectBefore ? matchesMissingSubjects(subjectBefore, quoted) : true;
+      if (subjectBefore) return matchesMissingSubjects(subjectBefore, quoted);
+      // “本刻分镜里没有”可以承接引文，出现类动词则须明确对象。
+      return !/(?:出现|入画|出镜|入镜)$/u.test(negative);
     }
     return matchesMissingSubjects(object, quoted);
   }
