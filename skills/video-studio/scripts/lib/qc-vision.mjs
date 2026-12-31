@@ -1647,6 +1647,10 @@ export function listPackFiles(packDir) {
 // 收报告：校验
 // ---------------------------------------------------------------------------
 
+function isQwen(value) {
+  return String(value ?? '').trim().toLowerCase().split('/').at(-1) === 'qwen4-35b-a3b';
+}
+
 export function normalizeModel(value) {
   return String(value ?? '')
     .toLowerCase()
@@ -1924,7 +1928,7 @@ export function recordVision({
   const policy = modern ? null : loadQcPolicy(dir, { env, configPath });
   const key = readQcKey(libDir, dir, shotId, att);
   let crew;
-  if (crewModern || digests) {
+  if (crewModern || digests || isQwen(verifierModel)) {
     const readbackModel = verifierModel?.trim().toLowerCase().split('/').at(-1);
     if (modern) {
       crew = checkCrew(digests, {}, true);
@@ -1935,7 +1939,7 @@ export function recordVision({
       if (!crew.qc || crew.qc.model !== readbackModel)
         throw new VsError(2, 'NOT_INDEPENDENT', '验片员与真实回执不符');
     } else if (route === 'video-qc-b') {
-      const qcBDigest = digests.qc_b || digests['qc-b'] || digests.qc;
+      const qcBDigest = digests?.qc_b || digests?.['qc-b'] || digests?.qc;
       const checked = checkCrew(
         { ...digests, qc: qcBDigest },
         {},
@@ -2397,7 +2401,8 @@ export function synthesizeReport({
       const candB = distinctPairs[distinctPairs.length - 1];
       if (
         isReadbackKnown(candA.model_readback) &&
-        normalizeModel(candA.model_readback) === normalizeModel(candB.model_readback)
+        ((isQwen(candA.model_readback) && isQwen(candB.model_readback)) ||
+          normalizeModel(candA.model_readback) === normalizeModel(candB.model_readback))
       ) {
         recA = candA;
         recB = candB;
@@ -2412,11 +2417,12 @@ export function synthesizeReport({
     : [...validByRoute.values()];
   const selected = recA;
   const secondRec = recB;
+  const qwenPair = isQwen(selected?.model_readback) && isQwen(secondRec?.model_readback);
   const sameVerifier =
     (needsDual || dualSameRouteQcB) &&
     Boolean(selected && secondRec) &&
     isReadbackKnown(selected.model_readback) &&
-    normalizeModel(selected.model_readback) === normalizeModel(secondRec.model_readback);
+    (qwenPair || normalizeModel(selected.model_readback) === normalizeModel(secondRec.model_readback));
   const sameModelPolicyActive = allowSameModel && sameVerifier;
   if (voided && !sameModelPolicyActive) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', '保留卷必须为同型号双验');
 
@@ -2481,6 +2487,16 @@ export function synthesizeReport({
       return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
     }
     if (registering) return write({ ...base, result: 'pending', awaiting_routes: ['video-lead'], defects: [], needs_human: [], trust: {} });
+  }
+  if (!registering && !sameVerifier && isQwen(secondRec?.model_readback)) {
+    try {
+      if (!secondRec.crew?.qc_b || !digests?.lead) throw new Error('缺少第二位验片员或主控回执');
+      checkCrew({ make: digests.make, qc: digests.qc_b ?? digests['qc-b'], lead: digests.lead },
+        { make: secondRec.crew.make, qc: secondRec.crew.qc_b }, crewModern,
+        { legacyDualQc, qcRoute: 'video-qc-b' });
+    } catch (err) {
+      return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
+    }
   }
   if (missing.length > 0) {
     return write({ ...base, result: 'pending', awaiting_routes: missing, defects: [], needs_human: [], trust: {} });
@@ -2656,6 +2672,7 @@ export function synthesizeReport({
       needsHuman.push({ item: 'same_verifier', label: '待你看', reason: '两位验片员读回同一模型，需人工复核', crops: cropsFor(k, k.pack_dir) });
     }
   }
+  const withQwen = activeRecords.some(rec => isQwen(rec.model_readback));
   const manifestSuites = readManifest(lib).suites || {};
   for (const check of trustChecks) {
     // 本镜必须的路由 ∩ 该考卷要求的路由，每一位的读回模型都要和考试时一致
@@ -2669,7 +2686,7 @@ export function synthesizeReport({
       const both = required.filter((r) => examRoutes.includes(r));
       const routes = both.length > 0 ? both : [required[0]];
       states = routes.map((route) =>
-        resolveTrustForCheck(trustState, check, { modern, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
+        resolveTrustForCheck(trustState, check, { modern, withQwen, manifestSuite: manifestSuites[check], route, modelReadback: validByRoute.get(route)?.model_readback }),
       );
     }
     const bad = states.find((s) => s.status !== 'trusted');

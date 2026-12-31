@@ -14,6 +14,14 @@
 
 资料库目录取自环境变量 `VIDEO_STUDIO_LIB_DIR` 或本机配置 `paths.video_library`，缺了直接报错。下文 `$LIB` 指资料库目录。
 
+## 旧片单席改派 Qwen4
+
+旧片和保留双路约定的迁入片可用 `vs.mjs dispatch qc --film <目录> --digests <回执文件> --qwen`，第二席把 `qc` 换成 `qc-b`。每次只出所选席位的模板。按模板的 `video-qc-q` 派工，核对 Pi 的 Qwen4 35B 真实回执。用原角色登记派工，`qc record --route` 仍填 `video-qc` 或 `video-qc-b`。不加选项时沿用原阵容。
+
+先用 `exam pack --role qc --suite hands --split calibration` 和 `--split holdout` 分别出卷，两个新会话独立答题。每集用 `exam grade --suite hands --vision <答卷> --route video-qc --verifier-model qwen/qwen4-35b-a3b` 登记真实读回。两集各自召回率 100%、误报至多 1 才能使用。成绩按实际型号保存在 `by_model`，两个席位查同一份资格。缺考、未过或题库变动均按未通过处理。原 Helium 和 Muse 的成绩与双路汇总不变。
+
+Qwen4 和 Muse 各自通过时算异型号两路。两个 Qwen4 会话须为不同会话，只有已签 `same_model_arbiter_shots` 内的镜头才可按原规则由主控裁定。终验提供制作、两位验片员和主控的最新回执。
+
 ## 资料库里的文件
 
 | 文件 | 内容 | 进不进 git |
