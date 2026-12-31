@@ -1777,9 +1777,13 @@ const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|�
 
 // 动作本身引出处所，不限定地名。只排除状态补语，区分“闪烁中”和“森林中”。
 function isSpatialComplement(text) {
-  const state = /(?:状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件)中?$/u;
-  const quality = /(?:闪烁|频闪|偏暗|偏亮|过曝|欠曝|熄灭|关闭|开启|不足|模糊|重影|虚焦|变形|噪点|异常)中?$/u;
-  return !state.test(text) && !quality.test(text);
+  // 先去掉方位尾缀，再看它修饰的是状态、动作还是地点。
+  // “虚化的背景中”的中心词是“背景”，不能因为前面有“虚化”就拒收。
+  const core = text.replace(/(?:当中|之[中内上下]|[里内中上下])$/u, '');
+  const state = /状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件/u;
+  const quality = /(?:闪烁|频闪|偏暗|偏亮|过暗|过亮|过曝|欠曝|熄灭|关闭|开启|不足|模糊|重影|虚焦|变形|噪点|异常|虚化|畸变|失焦|偏色|拖影|卡顿|锯齿|破损|穿模)$/u;
+  const motion = /(?:抖动|运动|奔跑|行走|晃动|倾斜|旋转|震动|摇摆)$/u;
+  return !!core && !state.test(core) && !quality.test(core) && !motion.test(core);
 }
 
 function missingObject(phrase) {
