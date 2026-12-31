@@ -162,7 +162,7 @@ node scripts/vs.mjs adopt character-refs --project "$FILM" --character E --ref c
 
 ## 开拍后按镜头契约指纹核对
 
-新签的开拍批准（带 `production` 的 `g0`）与开拍后外传增补（带 `egress_revision` 的 `egress`）在 `gate request` 时会一并记录每镜契约指纹 `shot_fingerprints`（含每个镜头完整契约对象的规范化 SHA-256、`shots.json` 顶层元信息指纹 `meta_sha256`、镜头顺序 `order` 及全片范围指纹 `film_scope_sha256`），并在 `gate sign` 时核对未漂移后纳入签名载荷。签名算法与既有已签字段保持不变。
+新签的开拍批准（带 `production` 的 `g0`）与开拍后外传增补（带 `egress_revision` 的 `egress`）在 `gate request` 时会一并记录每镜契约指纹 `shot_fingerprints`（含每个镜头完整契约对象的规范化 SHA-256、`shots.json` 顶层元信息指纹 `meta_sha256`、`bible.json` 存在性与字节指纹 `bible_sha256`、镜头顺序 `order` 及全片范围指纹 `film_scope_sha256`），并在 `gate sign` 时核对未漂移后纳入签名载荷。签名算法与既有已签字段保持不变。
 
 - **按镜头核对覆盖**：验签核对 `shots.json` 时按镜头逐个比对并返回变更镜头清单 `changed_shots`。仅某个镜头升版（`adopt shot-version`）或改契约时：
   - 被改镜头（及未出现在签名指纹中的新增镜头）判未覆盖，须重新签批：`order check --shot <被改镜头>` 与 `egress check --shot <被改镜头>`（或 `--asset shots/<被改镜头>/…`）退出码 `3` 并写明须重签，`standing check --shot <被改镜头>` 退出码 `2`。

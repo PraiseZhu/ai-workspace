@@ -162,3 +162,59 @@ test('SC2 非迁入片改 shots.json 顶层元信息或镜头顺序，未改镜�
     });
   }
 });
+
+test('SC2 未把 bible.json 列入 --file 时，改 bible.json 同时改单镜仍全片失效（含开拍与外传增补）', t => {
+  for (const mode of ['g0-only', 'post-opening-egress']) {
+    const { root, env, cleanup } = createTempEnv('vs-bible-combined-');
+    t.after(cleanup);
+    const signing = createTestSigningEnv(root, env);
+    const dir = join(root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+    writeFileSync(join(dir, 'orders.jsonl'), '');
+    const pack = join(dir, 'review', 'pack');
+    mkdirSync(pack, { recursive: true });
+    writeSyntheticPng(join(pack, 'board.png'), 1920, 1080, 'board');
+    const photoRel = 'refs/photos/p.png';
+    mkdirSync(join(dir, 'refs', 'photos'), { recursive: true });
+    writeSyntheticPng(join(dir, photoRel), 512, 512, 'photo');
+    const run = (...args) => signing.runVs([...args, '--film', dir, '--json'], args[1] === 'sign' ? signing.envSign : signing.envVerify);
+    const ok = (...args) => {
+      const res = run(...args);
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      return JSON.parse(res.stdout);
+    };
+
+    const g0Req = ok('gate', 'request', '--gate', 'g0', '--pack', pack, '--file', 'shots.json', '--video-model', 'minimax-h3');
+    ok('gate', 'sign', '--request', g0Req.request_path, '--decision', 'pass', '--words', '同意开拍');
+
+    if (mode === 'post-opening-egress') {
+      const extraRel = 'shots/S06/v1/extra.png';
+      mkdirSync(join(dir, 'shots', 'S06', 'v1'), { recursive: true });
+      writeSyntheticPng(join(dir, extraRel), 512, 512, 'extra');
+      ok('egress', 'allowlist-add', '--pattern', extraRel, '--services', 'mivo', '--reason', '局部编辑');
+      const egReq = ok('gate', 'request', '--gate', 'egress', '--file', extraRel, '--file', 'shots.json');
+      ok('gate', 'sign', '--request', egReq.request_path, '--decision', 'pass', '--words', '同意增补外传');
+    }
+
+    // 组合变更：给未列入 --file 的 bible.json 加一空格，同时改 S07.must_keep
+    const biblePath = join(dir, 'bible.json');
+    writeFileSync(biblePath, readFileSync(biblePath, 'utf8') + ' ');
+    const shotsPath = join(dir, 'shots.json');
+    const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+    shotsDoc.shots.find(s => s.id === 'S07').must_keep.push('组合改动约束');
+    writeFileSync(shotsPath, JSON.stringify(shotsDoc, null, 2) + '\n');
+
+    assert.throws(() => verifyGate(dir, 'g0', { env: signing.envVerify, pubPath: signing.pubPath, shot: 'S06' }), {
+      ruleCode: 'NOT_APPROVED',
+    });
+    if (mode === 'post-opening-egress') {
+      assert.throws(() => verifyGate(dir, 'egress', { env: signing.envVerify, pubPath: signing.pubPath, shot: 'S06' }), {
+        ruleCode: 'NOT_APPROVED',
+      });
+    }
+    const orderRes = run('order', 'check', '--shot', 'S06', '--est', '1');
+    assert.equal(orderRes.status, 3, `${mode}: ${orderRes.stdout}${orderRes.stderr}`);
+    const egressRes = run('egress', 'check', '--asset', photoRel, '--service', 'mivo', '--again', 'repeat', '--shot', 'S06');
+    assert.ok([2, 3].includes(egressRes.status), `${mode}: expected 2 or 3, got ${egressRes.status}: ${egressRes.stdout}${egressRes.stderr}`);
+  }
+});

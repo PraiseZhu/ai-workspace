@@ -1060,3 +1060,45 @@ test('SC1 非迁入片新签开拍批准后单镜改契约：被改镜 order che
   assert.equal(unchanged.ok, true);
   assert.equal(unchanged.unlimited, true);
 });
+
+test('scope 最新版为 change 且预算漂移时，无论是否传 --shot 均拒绝且余额归零', t => {
+  const tmp = createTempEnv('vs-scope-change-budget-drift-');
+  t.after(tmp.cleanup);
+  const signing = createTestSigningEnv(tmp.root, tmp.env);
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  writeFileSync(join(dir, 'orders.jsonl'), '');
+  grantSignedBudget(dir, signing, {
+    gate: 'g1',
+    images: 4,
+    videos: 2,
+    videoSec: 10,
+    videoModel: 'minimax-h3',
+  });
+
+  const run = (...args) => signing.runVs([...args, '--film', dir, '--json'], args[1] === 'sign' ? signing.envSign : signing.envVerify);
+  const ok = (...args) => {
+    const res = run(...args);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    return JSON.parse(res.stdout);
+  };
+
+  // scope-v1 pass, scope-v2 change
+  const s1 = ok('gate', 'request', '--gate', 'scope', '--file', 'film.json', '--file', 'shots.json');
+  ok('gate', 'sign', '--request', s1.request_path, '--decision', 'pass', '--words', '同意首版范围');
+  const s2 = ok('gate', 'request', '--gate', 'scope', '--file', 'film.json', '--file', 'shots.json');
+  ok('gate', 'sign', '--request', s2.request_path, '--decision', 'change', '--words', '范围先退回修改');
+
+  // 预算漂移：把 film.json.budget.mivo.images 增 1
+  const filmPath = join(dir, 'film.json');
+  const filmDoc = JSON.parse(readFileSync(filmPath, 'utf8'));
+  filmDoc.budget.mivo.images += 1;
+  writeFileSync(filmPath, JSON.stringify(filmDoc, null, 2) + '\n');
+
+  for (const extraArgs of [[], ['--shot', 'S06']]) {
+    const res = run('order', 'check', ...extraArgs, '--est', '1');
+    assert.equal(res.status, 3, `args=${extraArgs.join(' ')}: ${res.stdout}${res.stderr}`);
+    const body = JSON.parse(res.stdout);
+    assert.equal(body.approved?.images ?? 0, 0, `approved.images should be 0: ${res.stdout}`);
+  }
+});

@@ -159,9 +159,16 @@ export function computeShotFingerprints(filmDir, { film = null } = {}) {
   const filmScopeSha = filmDoc
     ? sha256Json({ aspect: filmDoc.aspect, budget: filmDoc.budget || {}, ...egressRules(filmDoc) })
     : null;
+  const biblePath = join(dir, 'bible.json');
+  let bibleSha = null;
+  if (safeLstat(biblePath)) {
+    assertSafeExistingRegularFile(biblePath, 'bible.json');
+    bibleSha = sha256File(biblePath);
+  }
   return {
     schema: SHOT_FINGERPRINTS_SCHEMA,
     meta_sha256: sha256Json(metaPayload),
+    bible_sha256: bibleSha,
     order,
     shots: Object.fromEntries(entries),
     ...(filmScopeSha ? { film_scope_sha256: filmScopeSha } : {}),
@@ -173,6 +180,9 @@ export function hasShotFingerprints(payload) {
   if (!fp || typeof fp !== 'object' || Array.isArray(fp)) return false;
   if (fp.schema !== SHOT_FINGERPRINTS_SCHEMA) return false;
   if (typeof fp.meta_sha256 !== 'string' || !SHA256_HEX_RE.test(fp.meta_sha256)) return false;
+  if (fp.bible_sha256 !== null && (typeof fp.bible_sha256 !== 'string' || !SHA256_HEX_RE.test(fp.bible_sha256))) {
+    return false;
+  }
   if (fp.film_scope_sha256 !== undefined && (typeof fp.film_scope_sha256 !== 'string' || !SHA256_HEX_RE.test(fp.film_scope_sha256))) {
     return false;
   }
@@ -198,6 +208,17 @@ export function diffShotFingerprints(signedFp, currentFp) {
       modified_shots: [],
       added_shots: [],
       removed_shots: signedIds,
+    };
+  }
+  if (signedFp.bible_sha256 !== currentFp.bible_sha256) {
+    return {
+      ok: false,
+      film_wide: true,
+      reason: 'bible.json 已变更',
+      changed_shots: signedIds,
+      modified_shots: [],
+      added_shots: [],
+      removed_shots: [],
     };
   }
   if (signedFp.meta_sha256 !== currentFp.meta_sha256) {
@@ -2568,7 +2589,7 @@ export function verifyApprovalFile(
         const cov = checkShotCoverage(dir, payload, { shot: cleanShot, film });
         changedShots = cov.changed_shots;
         if (cov.film_wide) {
-          throw notApproved('FINGERPRINT_MISMATCH', `shots.json 校验失败：${cov.reason}`, {
+          throw notApproved('FINGERPRINT_MISMATCH', `签批契约指纹校验失败：${cov.reason}`, {
             ...localArchive,
             gate: effectiveGate,
             approval_file: relApproval,
@@ -2577,9 +2598,10 @@ export function verifyApprovalFile(
         }
         if (cleanShot && !cov.covered) {
           const shotsLockedInFiles = Array.isArray(payload.files) && payload.files.some((f) => f?.path === 'shots.json');
+          const currentScopeSha = existsSync(join(dir, 'shots.json')) ? computeScope(dir, film).scope_sha256 : null;
           const hasLeadScopeCover = !shotsLockedInFiles && !payload.production?.legacy_migrate &&
-            payload.production && existsSync(join(dir, 'shots.json')) &&
-            coversScope(dir, sha256Json(payload), computeScope(dir, film).scope_sha256);
+            payload.production && currentScopeSha && currentScopeSha !== payload.scope_sha256 &&
+            coversScope(dir, sha256Json(payload), currentScopeSha);
           if (!hasLeadScopeCover) {
             throw shotMismatchError(effectiveGate, relApproval, cleanShot, cov.changed_shots, localArchive);
           }

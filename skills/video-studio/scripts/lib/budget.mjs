@@ -272,7 +272,6 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
         configPath,
         pubPath,
         checkScope: false,
-        scopeCoverage: false,
         allowOlderVersion: true,
         allowNonPass: true,
         checkCoveredFiles: false,
@@ -284,6 +283,10 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
         file: item.name,
         reason: err instanceof VsError ? err.details?.reason || err.ruleCode : 'INTERNAL_ERROR',
         message: err instanceof Error ? err.message : String(err),
+        ...(err instanceof VsError && Array.isArray(err.details?.changed_shots)
+          ? { changed_shots: err.details.changed_shots }
+          : {}),
+        ...(err instanceof VsError && err.details?.requires_resign ? { requires_resign: true } : {}),
       };
       rejected.push(rec);
       reconciliationErrors.push(rec);
