@@ -812,6 +812,20 @@ function shouldDropForPureBlackTransition(q, shotRuleIds = new Set()) {
   return true;
 }
 
+const NON_SCOPABLE_QUESTION_SOURCES = new Set(['hands.count', 'flash', 'motion_distortion', 'seams', 'endpoints']);
+const NON_SCOPABLE_FLASH_OR_TRANSITION_RE =
+  /闪烁|白闪|黑闪|闪帧|flash|black_flash|white_flash|转场|过场|跳变|回跳|穿插|transition|jump|motion_distortion/i;
+
+function isContractQuestionScopable(q, itemText = '') {
+  const src = String(q?.source || '').trim();
+  if (!src || NON_SCOPABLE_QUESTION_SOURCES.has(src)) return false;
+  if (src.startsWith('program.')) return false;
+  if (q.kind === 'record') return false;
+  const fullText = `${src} ${itemText || ''} ${q?.question || ''}`;
+  if (NON_SCOPABLE_FLASH_OR_TRANSITION_RE.test(fullText)) return false;
+  return true;
+}
+
 export function buildQuestions({
   packId,
   kind,
@@ -829,6 +843,7 @@ export function buildQuestions({
   characterReferences = [],
   packRefFilesByCharId = null,
   allPackRefFiles = [],
+  momentReference = null,
   film = null,
   bible = null,
 }) {
@@ -840,6 +855,15 @@ export function buildQuestions({
     questions.push(entry);
     return entry;
   };
+  const nodes = shot?.source_nodes;
+  const scoped = kind === 'keyframe' && ['first', 'last'].includes(endpoint)
+    && Array.isArray(nodes) && nodes.length >= 2;
+  const index = scoped && endpoint === 'last' ? nodes.length - 1 : 0;
+  const moment = scoped
+    ? `本镜${index === 0 ? '首帧' : '末帧'}，对应第 ${index + 1} 个时刻（${nodes[index]}），全部时刻：${nodes.join('、')}`
+    : null;
+  const momentRef = typeof momentReference === 'string' && momentReference.trim() ? momentReference.trim() : null;
+  const scopeContract = Boolean(moment && momentRef);
   const shotRuleIds = pureBlackNoCharacter ? collectShotRuleIds(shot) : new Set();
   const baseContractItems = [];
   const intentContractItems = [];
@@ -853,9 +877,17 @@ export function buildQuestions({
   const contractItems = packRefFilesByCharId
     ? rewriteDesignItemsForPack(baseContractItems, film, bible, packRefFilesByCharId, allPackRefFiles)
     : baseContractItems;
+  const contractItemById = new Map(contractItems.filter(Boolean).map((item) => [item.id, item]));
+  const contractScopedIds = [];
   for (const q of contractVisionQuestions(contractItems)) {
     if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q, shotRuleIds)) continue;
-    add(q);
+    const allowMomentScope = scopeContract && isContractQuestionScopable(q, contractItemById.get(q.source)?.text);
+    if (allowMomentScope) {
+      q.question = `${moment}。只判原文中这一刻应出现的部分，若只写其他时刻且对照本刻已签分镜参考图（${momentRef}）这一刻不该出现，可答不适用。${q.question}`;
+      q.allow_not_applicable = true;
+    }
+    const added = add(q);
+    if (allowMomentScope) contractScopedIds.push(added.id);
   }
   if (shot?.hands_visible && !pureBlackNoCharacter) {
     add({
@@ -905,13 +937,6 @@ export function buildQuestions({
     }
   }
   // 本镜分镜意图（intentional、做法 C camera）独立加入，既不被纯黑过滤误删，也不顶替既有白闪/黑闪/转场检查
-  const nodes = shot?.source_nodes;
-  const scoped = kind === 'keyframe' && ['first', 'last'].includes(endpoint)
-    && Array.isArray(nodes) && nodes.length >= 2;
-  const index = scoped && endpoint === 'last' ? nodes.length - 1 : 0;
-  const moment = scoped
-    ? `本镜${index === 0 ? '首帧' : '末帧'}，对应第 ${index + 1} 个时刻（${nodes[index]}），全部时刻：${nodes.join('、')}`
-    : null;
   const shotIntentIds = [];
   for (const q of contractVisionQuestions(intentContractItems)) {
     if (moment) {
@@ -933,8 +958,15 @@ export function buildQuestions({
     });
   }
   const rules = [...BASE_RULES.slice(0, -1), formatShotIntentRule(shotIntentIds), BASE_RULES.at(-1), ...extraRules];
-  if (moment && shotIntentIds.length) {
-    rules.push(`仅 ${shotIntentIds.join('、')} 按${moment}判。原文只写其他时刻且此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号。这表示不适用，不计通过。其他情况省略 applicable，照常判断。`);
+  const scopedIds = [...contractScopedIds, ...(moment ? shotIntentIds : [])];
+  if (scopeContract) {
+    rules.push(`本刻已签分镜参考图（${momentRef}）只用来判这一刻该出现什么，不是待验图，不用抄编号、不用作答。`);
+  }
+  if (moment && scopedIds.length) {
+    const refBasis = scopeContract
+      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号和本刻分镜里没有它的依据`
+      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号`;
+    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。其他情况省略 applicable，照常判断。`);
   }
   return {
     schema: VISION_SCHEMA,
@@ -944,6 +976,7 @@ export function buildQuestions({
     defect_types: defectVocabulary(),
     ...(targetCharacters.length ? { target_characters: targetCharacters } : {}),
     ...(characterReferences.length ? { character_references: characterReferences } : {}),
+    ...(scopeContract ? { moment_reference: momentRef } : {}),
     items: items.map((it) => ({ id: it.id, files: it.files, ...(it.page ? { page: it.page } : {}) })),
     questions,
     answer_format: {
@@ -1210,6 +1243,20 @@ function verifyReference(expected, recorded) {
   }
 }
 
+const SIGNED_MOMENT_REF = Symbol('video-studio.signed-moment-ref');
+
+function isSignedProgramReference(ref, side, program) {
+  if (!ref || !program) return false;
+  if (ref.endpoint !== side || !ref.source || !ref.sha256) return false;
+  if (!ref.approved_file || !ref.approved_sha256) return false;
+  if (program.endpoint !== side) return false;
+  const rec = program.reference;
+  if (!rec || typeof rec !== 'object') return false;
+  return ['endpoint', 'source', 'sha256', 'approved_file', 'approved_sha256'].every(
+    (field) => rec[field] === ref[field],
+  );
+}
+
 function packBinding(dir, shot, kind, endpoint, inputs, program) {
   const dual = hasLastReference(shot);
   if (kind === 'keyframe') {
@@ -1224,7 +1271,11 @@ function packBinding(dir, shot, kind, endpoint, inputs, program) {
     const ref = frameReference(dir, shot, side, { optional:!dual });
     if (program && (dual || 'reference' in program)) verifyReference(ref, program.reference);
     if (stats && 'reference' in stats) verifyReference(ref, stats.reference);
-    return { endpoint:side, ...(ref && { reference:{ endpoint:side, source:ref.source, source_sha256:ref.sha256 } }) };
+    const out = { endpoint:side, ...(ref && { reference:{ endpoint:side, source:ref.source, source_sha256:ref.sha256 } }) };
+    if (isSignedProgramReference(ref, side, program)) {
+      Object.defineProperty(out, SIGNED_MOMENT_REF, { value: ref });
+    }
+    return out;
   }
   if (kind === 'video' && dual && shot.targets.hero_image) {
     const references = ['first','last'].map(side => frameReference(dir, shot, side));
@@ -1591,6 +1642,19 @@ export function buildQcPack({
       : null;
     const endpointFiles = kind === 'video'
       ? writeEndpointImages(stageDir, dir, contract, decodedVideo, programReport?.data, inputs[0]) : [];
+    const signedMomentRef = binding[SIGNED_MOMENT_REF] || null;
+    const momentRefName =
+      kind === 'keyframe' &&
+      ['first', 'last'].includes(binding.endpoint) &&
+      Array.isArray(shot?.source_nodes) &&
+      shot.source_nodes.length >= 2 &&
+      signedMomentRef &&
+      binding.reference &&
+      binding.reference.endpoint === binding.endpoint &&
+      heroAbs &&
+      existsSync(heroAbs)
+        ? `reference-storyboard-${binding.endpoint}.png`
+        : null;
     const questions = buildQuestions({
       packId,
       kind,
@@ -1608,19 +1672,54 @@ export function buildQcPack({
       characterReferences: writtenCharRefs?.packEntries || [],
       packRefFilesByCharId: writtenCharRefs?.byCharacterId || null,
       allPackRefFiles: writtenCharRefs?.allFiles || [],
+      momentReference: momentRefName,
       film,
       bible,
     });
-    const scoped = questions.questions.filter(q => q.allow_not_applicable);
-    const intentText = new Map(contract.items.filter(item => item?.[SHOT_INTENT_ITEM])
-      .map(item => [item.id, item.text]));
+    const scoped = questions.questions.filter((q) => q.allow_not_applicable);
+    const effectiveBaseItems = writtenCharRefs?.byCharacterId
+      ? rewriteDesignItemsForPack(
+          contract.items.filter((item) => item && item[SHOT_INTENT_ITEM] !== true),
+          film,
+          bible,
+          writtenCharRefs.byCharacterId,
+          writtenCharRefs.allFiles,
+        )
+      : contract.items.filter((item) => item && item[SHOT_INTENT_ITEM] !== true);
+    const scopedItemById = new Map(effectiveBaseItems.map((item) => [item.id, item]));
+    for (const item of contract.items) {
+      if (item?.[SHOT_INTENT_ITEM]) scopedItemById.set(item.id, item);
+    }
+    const scopedTextOf = (source) => {
+      const item = scopedItemById.get(source);
+      if (!item) return undefined;
+      if (item[SHOT_INTENT_ITEM]) return item.text;
+      const parts = [item.text, item.question].filter((s) => typeof s === 'string' && s.trim());
+      return [...new Set(parts)].join('\n');
+    };
+    const contractScopedIds = scoped
+      .filter((q) => !scopedItemById.get(q.source)?.[SHOT_INTENT_ITEM])
+      .map((q) => q.id);
     const seamQuestions = questions.questions.filter(q => q.kind === 'record' && q.source === 'seams');
     let referenceSha = null;
+    if (momentRefName) {
+      const momentRefPath = join(stageDir, momentRefName);
+      writePng(momentRefPath, fitLong(loadImage(heroAbs)));
+      const momentRefSha = sha256File(momentRefPath);
+      Object.assign(binding.reference, {
+        approved_file: signedMomentRef.approved_file,
+        approved_sha256: signedMomentRef.approved_sha256,
+        pack_file: momentRefName,
+        pack_sha256: momentRefSha,
+      });
+    }
     if (referenceName) {
       const refPath = join(stageDir, referenceName);
       writePng(refPath, binding.references ? referencePair(dir, binding.references) : fitLong(loadImage(heroAbs)));
       referenceSha = sha256File(refPath);
-      if (binding.reference) Object.assign(binding.reference, { pack_file:referenceName, pack_sha256:referenceSha });
+      if (binding.reference && !momentRefName) {
+        Object.assign(binding.reference, { pack_file: referenceName, pack_sha256: referenceSha });
+      }
     }
     const questionsBuf = Buffer.from(`${JSON.stringify(questions, null, 2)}\n`, 'utf8');
     writeFileSync(join(stageDir, 'questions.json'), questionsBuf);
@@ -1651,7 +1750,8 @@ export function buildQcPack({
       ...(scoped.length && { intent_scope: {
         ids: scoped.map(q => q.id),
         nodes: shot.source_nodes,
-        text: Object.fromEntries(scoped.map(q => [q.id, intentText.get(q.source)])),
+        text: Object.fromEntries(scoped.map(q => [q.id, scopedTextOf(q.source)])),
+        ...(contractScopedIds.length ? { contract_ids: contractScopedIds } : {}),
       } }),
       ...(seamQuestions.length && { seam_questions: seamQuestions.map(({ id, cut, file }) => ({ id, cut, file })) }),
       ...(endpointFiles.length && { endpoint_question: questions.questions.find(q => q.kind === 'record' && q.source === 'endpoints').id }),
@@ -1738,19 +1838,181 @@ export function isReadbackKnown(value) {
   return Boolean(v) && !['unknown', 'none', 'null', 'na', 'routeonly'].includes(v);
 }
 
-// 只核对引用和编号，原句属于哪一刻由验片员判断。引文本身的编号不能充当归属说明。
-function hasIntentEvidence(note, original, others) {
-  if (typeof note !== 'string' || typeof original !== 'string') return false;
-  const sentences = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
-  return sentences.some(sentence => {
-    if (!note.includes(sentence)) return false;
-    const attribution = note.replace(sentence, ' ');
-    return others.some(id => {
-      if (typeof id !== 'string' || !id.trim()) return false;
-      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
+// 同一类视觉对象可换说法。灯光与反光不能仅凭一个“光”字关联。
+const lightSources = ['灯具', '吊灯', '灯光', '照明', '光线', '光源', '灯饰', '灯泡'];
+const visualSubjects = [
+  ['人物', '人影', '角色', '演员', '主角', '配角', '人群', '行人', '人像'],
+  lightSources,
+  ['厅堂', '大厅', '室内', '屋内', '房间', '内景'],
+  ['桌子', '桌面', '桌上', '茶几'],
+];
+
+// 同一个对象可以放在动作前后。“出现重影”没有方位补语，不能像“出现在画面里”一样删掉。
+const sceneAction = /出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动/u;
+const leadingAction = /^(?:出现|见到|看见|看到|观察到|检测到|发现|拍到|包含|包括|显示|呈现|画出|绘制|展示|描绘)(?:了|过)?/u;
+const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到)(.+)$/u;
+
+// 相同地点不因“处于/位于/站在”等动词改变判法。按完整词区分环境和对象状态。
+function isSpatialComplement(subject, text) {
+  const core = text.replace(/(?:当中|之[中内上下]|[里内中上下])$/u, '');
+  if (!core || /状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件/u.test(core)) return false;
+  // “人物处于红光中”描述环境，“灯光处于红光中”只描述光源颜色。
+  const source = lightSources.some((name) => subject.endsWith(name));
+  const tone = core.replace(/(?:色调|色光|色|调|光)$/u, '');
+  const ambientLight = /^(?:昏暗|暗淡|漆黑|黑暗|光亮|明亮|灰暗|暗黑|阴暗|幽暗|昏黑|暗沉|晦暗|昏蒙蒙)$/u;
+  const color = /[明暗亮白灰黑红黄蓝绿紫青橙粉褐棕金银彩冷暖]$/u;
+  if (ambientLight.test(tone) || (core.endsWith('光') && color.test(tone))) return !source;
+  // 光源的亮度与颜色不因前置程度词而变成地点。房间、草地等仍按最终的地点名词判。
+  if (source && color.test(tone)) return false;
+  // “流/色/影”也常是环境名词的一部分，只匹配完整的画质词。
+  const quality = /(?:闪烁|频闪|过曝|欠曝|熄灭|关闭|开启|不足|重影|变形|噪点|异常|虚化|畸变|偏色|拖影|卡顿|锯齿|破损|穿模|拖尾|残影|色差|朦胧)$/u;
+  // 色偏和亮度变化是对对象的评价；“偏黄的草地”则以地点名词结尾。
+  const lighting = /^(?:[忽时]明[忽时]暗|[偏过发泛惨变转渐太很较更]?[明暗亮白灰黑红黄蓝绿紫青橙粉褐棕金银彩冷暖]+)$/u;
+  // 动作可以换主语、换动词前缀；“移动中”与“运动场中”应走不同分支。
+  const motion = /(?:动|走|跑|跳|斜|转|摆|震|颤|抖|扭|飘|晃|扭曲|弯曲|模糊|失焦|虚焦)$/u;
+  return !quality.test(core) && !lighting.test(tone) && !motion.test(core);
+}
+
+function missingObject(phrase) {
+  const text = phrase.replace(/[了的。！!]+$/u, '').replace(leadingAction, '')
+    .replace(/^(?:任何|明显|其他|新的|的)+/u, '');
+  const modifier = text.match(sceneAction);
+  if (modifier?.index === 0 && text[modifier[0].length] === '的') return text.slice(modifier[0].length + 1);
+  const location = text.match(locationAction);
+  if (location?.index > 0) {
+    const subject = text.slice(0, location.index);
+    if (isSpatialComplement(subject, location[1])) return subject;
+  }
+  if (modifier?.index > 0 && modifier.index + modifier[0].length === text.length) return text.slice(0, modifier.index);
+  return text;
+}
+
+// 否定句需要指明缺少的对象。只和实际引用的原句比较，不把题面模板当证据。
+function namesMissingSubject(object, quoted) {
+  const subject = missingObject(object);
+  if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
+  // 对象与修饰语分别核对，不能仅因“模糊的人物”含“人物”就认定符合引文。
+  for (const group of visualSubjects) {
+    const name = group.find((word) => subject.endsWith(word));
+    if (!name || !group.some((word) => quoted.includes(word))) continue;
+    const modifier = subject.slice(0, -name.length).replace(/的$/u, '');
+    return !modifier || /^(?:此|该|这些|上述)$/u.test(modifier) || quoted.includes(modifier);
+  }
+  // 可以概括为场景对象，也可以使用代词承接引文。
+  if (/^(?:此|该|这些|上述)?(?:项|人影|人物|物件|物体|道具|角色|场景|元素|光源|主体|建筑|人群)$/u.test(subject)) return true;
+  if (/^\p{Script=Han}$/u.test(subject)) return !/[的了着过在有是否与和而之为这那其此该吗呢吧]/u.test(subject);
+  if (/^文字(?:内容|信息)?$/u.test(subject)) return /字|标语|文案|标题|招牌/u.test(quoted);
+  return !/^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u.test(subject)
+    && quoted.includes(subject);
+}
+
+// 只检查说明的形式，画面内容是否属实由验片员判断。
+function describesFrame(description, quoted) {
+  const detail = description.replace(/\s+/gu, '');
+  if (/不适用|无需作答|免验|跳过/u.test(detail)) return false;
+  if (/(?:什么|谁|啥)[^，,。！？；;]*?[都也](?:没有|不在|未出现|没出现)/u.test(detail)) return true;
+  // 以最先出现的谓语分流。“是无人的街道”的“无”修饰街道，不是否定整句。
+  const claim = detail.match(/(?:([没未不](?:有|出现|入画|存在|包[含括]|涉及|含|能?见到?|能?看到|发现|拍到|画(?!面)出?|显示|呈现)|[都也]不在|看不到|缺少|缺失|没|无)|是|(?<!因)为|并非|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着|[着了有](?=几))(.*)$/u);
+  if (!claim) return false;
+  const [, negative, object] = claim;
+  if (negative) {
+    if (!object) return negative.length > 1;
+    return object.split(/以及|并且|[、与或]|(?<!违)和/u).some((part) => namesMissingSubject(part, quoted));
+  }
+  if (!object || /属于|归属|对应|判断|适用|题目|要求|reference-storyboard/u.test(object)) return false;
+  // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
+  // 帧位和载体分开消耗，允许中间有“的”或指代词（如“开头的那张图”）。
+  const position = /^(?:倒数第?|第|最后|最初|开头|结尾|开场|末尾|开始|起始|结束|初始|最终|当前|现在|[本此该当][刻时]|[首末尾本前后上下](?=端|帧|图|镜头|画面|场景)|[零〇一二三四五六七八九十百两\d]+(?=端|个|帧|张|幅|时刻|镜头|的))/u;
+  const medium = /^(?:时刻|端点?|帧位|帧|镜头|分镜图?|参考图?|画面|场景|图片|图像|照片|截图|影像|缩略图|相片|视频|素材|张图?|幅图?|个|原?图(?=[里中上下内外的]|$))/u;
+  const pointer = /^(?:另外|另一|其他|其它|不同|别的|其余|这个|那个|这|那|另|的|了|而已|[「」“”（）()])/u;
+  let content = object.replace(/^任何/u, '').replace(/(?:出现|入画)$/u, '');
+  while (content) {
+    const rest = content.replace(pointer, '').replace(position, '').replace(medium, '')
+      .replace(/^[里中上下内外](?=的|$)/u, '');
+    if (rest === content) break;
+    content = rest;
+  }
+  // “是门”和“无人”都能明确描述画面，去掉帧位与载体后再排除单独的虚词。
+  if (/^\p{Script=Han}$/u.test(content)) return !/^[吗呢吧呀啊了的地得个些种着过在有是否与和而之为这那其此该]+$/u.test(content);
+  return /[\p{L}]{2}/u.test(content);
+}
+
+function hasMomentBasis(text, endpoint, original) {
+  // 引文内的问号属于题面。先辨别说明的语气，再分句，避免丢掉句末的问号。
+  const statement = text.replace(/\s+/gu, '');
+  const question = /[?？]|(?:[吗么嘛呢吧否不]|不是|对不对|对吗)(?:$|[，,。！!；;])|还是|究竟|到底|抑或/u;
+  // 谁/什么 + 都/也 + 否定是陈述。“几”只在明确询问数量时拦截，不限定前面的陈述动词。
+  const wording = statement.replace(/(?:什么|谁|啥)(?=[^，,。！？；;]*?[都也](?:没|无|未|不))/gu, '');
+  const interrogative = /什么|哪|何处|为何|何时|怎么|怎样|如何|多少|谁|啥|(?<![只仅])有几(?:[个位盏张只名条座辆幅棵匹台扇艘枚]人?|人|盏灯|只鸟)$/u;
+  const speculation = /说不准|保不齐|搞不好|估摸着|感觉|看上去|可能|也许|或许|兴许|好像|似乎|大概|像是|仿佛|疑似|估计|猜测|推测|说不定|不一定|没准|恐怕|看起来像|想来|多半|(?:大约|约莫|应该|应当|差不多|怕|貌似|推断|看似|猜想|估摸)(?=会|有|没有|无|是|为|不|在|出现)/u;
+  if (question.test(statement) || interrogative.test(wording) || speculation.test(statement)) return false;
+  // 在分句和查找“没有”之前排除疑问、看不清和无法判断，避免只截到疑问句中的否定词。
+  const uncertain = /有没有|有无|是否|能否|是不是|在不在|见没见|[看分辨认]不[出清]|不知|不明|不确定|无法|无从|不能判断|[没未]有?(?:看清|看出)|(?:[没未]有?|无)(?:办法|法判断|法确定|把握|依据|内容|问题|证据|信息|结论)/u;
+  if (uncertain.test(statement)) return false;
+  const otherEnd = endpoint === 'first' ? /末帧|尾帧|reference-storyboard-last\.png/u : /首帧|reference-storyboard-first\.png/u;
+  const current = endpoint === 'first' ? /首帧|reference-storyboard-first\.png/u : /末帧|尾帧|reference-storyboard-last\.png/u;
+  const explicit = /本刻|此刻|该刻|这一刻|当前时刻|本帧/u;
+  const reference = /分镜|参考图|画面/u;
+  return text.split(/[。！？；;\n]/u).some((sentence) => {
+    const clauses = sentence.split(/[，,]/u);
+    return clauses.some((clause, index) => {
+      // “末帧的物件在本刻分镜里没有”要从本刻重新起算，不能借用末帧自己的描述。
+      return clause.split(otherEnd).some((part, i, parts) => {
+        const start = part.search(explicit);
+        const anchor = start >= 0 ? start : part.search(current);
+        const pos = anchor >= 0 ? anchor : i === 0 ? part.search(reference) : -1;
+        if (pos < 0) return false;
+        const local = part.slice(pos);
+        if (describesFrame(local, original)) return true;
+        const next = clauses[index + 1];
+        if (i !== parts.length - 1 || !next || otherEnd.test(next) || /属于|归属|对应/u.test(next)) return false;
+        // “对照本刻分镜，……”的画面依据可以在逗号后。
+        return /(?:分镜图?|参考图|画面|\.png|里|中|上)[）)】：:\s]*$/u.test(local) && describesFrame(next, original);
+      });
     });
   });
+}
+
+// 只核对引用和编号，原句属于哪一刻由验片员判断。引文本身的编号和语句不能充当引文外的归属或本刻依据。
+function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
+  if (typeof note !== 'string' || typeof original !== 'string') return false;
+  const sentences = original.split(/[。！？；\n]+/u).map((s) => s.trim()).filter(Boolean);
+  const others = endpoint === 'first' ? nodes.slice(1) : nodes.slice(0, -1);
+  if (!isContract) {
+    return sentences.some((sentence) => {
+      if (!note.includes(sentence)) return false;
+      const attribution = note.replace(sentence, ' ');
+      return others.some((id) => {
+        if (typeof id !== 'string' || !id.trim()) return false;
+        const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
+      });
+    });
+  }
+  const matchedSentences = sentences.filter((s) => note.includes(s));
+  if (matchedSentences.length === 0) return false;
+  let attribution = note;
+  for (const s of [...matchedSentences].sort((a, b) => b.length - a.length)) {
+    // 引文原句不能自证。若在否定描述里再次提到同一对象，只保留宾语位置，不保留编号或原句。
+    const [before, ...rest] = attribution.split(s);
+    attribution = before + rest.map((part, index) => {
+      const repeatedObject = index > 0 && /(?:不是|并非|没|无)\s*$/u.test(rest[index - 1]);
+      return (repeatedObject ? '该项' : ' ') + part.replace(/^[?？]+/u, '');
+    }).join('');
+  }
+  const matchedOthers = others.filter((id) => {
+    if (typeof id !== 'string' || !id.trim()) return false;
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
+  });
+  if (matchedOthers.length === 0) return false;
+  let basis = attribution;
+  for (const id of nodes) {
+    if (typeof id !== 'string' || !id.trim()) continue;
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    basis = basis.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'g'), ' ');
+  }
+  return hasMomentBasis(basis, endpoint, matchedSentences.join('\n'));
 }
 
 function schemaErrors(report, key) {
@@ -1791,18 +2053,55 @@ function schemaErrors(report, key) {
   for (const id of want) if (!seen.has(id)) errors.push(`缺少条目：${id}`);
   const qids = key.question_ids || [];
   const scope = key.intent_scope;
+  const hasSignedBoundRef = Boolean(
+    key.program_bound === true &&
+    !key.no_program_reason &&
+    key.reference &&
+    key.reference.endpoint === key.endpoint &&
+    key.reference.source &&
+    key.reference.source_sha256 &&
+    key.reference.approved_file &&
+    key.reference.approved_sha256 &&
+    key.reference.pack_file &&
+    key.reference.pack_sha256,
+  );
   for (const a of Array.isArray(report.answers) ? report.answers : []) {
     if (!a || !Object.hasOwn(a, 'applicable')) continue;
-    if (key.kind !== 'keyframe' || !['first', 'last'].includes(key.endpoint)
-      || !scope?.ids.includes(a.id) || scope.nodes.length < 2 || a.applicable !== false) {
+    const source = key.question_sources?.[a.id];
+    const isContractScoped = Array.isArray(scope?.contract_ids) && scope.contract_ids.includes(a.id);
+    const forbiddenSource = source && (NON_SCOPABLE_QUESTION_SOURCES.has(source) || String(source).startsWith('program.'));
+    const scopeText = scope?.text?.[a.id] || '';
+    const forbiddenText =
+      isContractScoped && NON_SCOPABLE_FLASH_OR_TRANSITION_RE.test(`${source || ''} ${scopeText}`);
+    const isRecordQ = a.id === key.endpoint_question || key.seam_questions?.some((item) => item.id === a.id);
+    if (
+      key.kind !== 'keyframe' ||
+      !['first', 'last'].includes(key.endpoint) ||
+      !Array.isArray(scope?.ids) ||
+      !scope.ids.includes(a.id) ||
+      !Array.isArray(scope?.nodes) ||
+      scope.nodes.length < 2 ||
+      forbiddenSource ||
+      forbiddenText ||
+      isRecordQ ||
+      (isContractScoped && !hasSignedBoundRef) ||
+      a.applicable !== false
+    ) {
       errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
       continue;
     }
-    const others = key.endpoint === 'first' ? scope.nodes.slice(1) : scope.nodes.slice(0, -1);
-    if (a.pass !== true || !Array.isArray(a.items) || a.items.length !== 0
-      || !hasIntentEvidence(a.note, scope.text?.[a.id], others)
-      || report.answers.filter(item => item?.id === a.id).length !== 1) {
-      errors.push(`题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句和其他时刻编号`);
+    if (
+      a.pass !== true ||
+      !Array.isArray(a.items) ||
+      a.items.length !== 0 ||
+      !hasIntentEvidence(a.note, scope.text?.[a.id], scope.nodes, key.endpoint, isContractScoped) ||
+      report.answers.filter((item) => item?.id === a.id).length !== 1
+    ) {
+      errors.push(
+        isContractScoped
+          ? `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句、其他时刻编号和本刻分镜里没有它的依据`
+          : `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句和其他时刻编号`,
+      );
     }
   }
   if (qids.length > 0) {
