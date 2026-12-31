@@ -3,7 +3,7 @@ import { addEgressAllowlistRule, checkEgress } from '../lib/film.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '按片子外传白名单与关卡批准状态检查素材是否允许发往目标服务';
-export const usage = 'vs.mjs egress allowlist-add --film <目录> --pattern <文件> --services <服务列表> --reason <原因> [--requires-gate <关卡>] [--insert-before <规则>] [--request <申请>] [--dry-run] [--json]\nvs.mjs egress check --film <目录> --asset <素材路径> --service <服务名> [--again <原因>] [--json]';
+export const usage = 'vs.mjs egress allowlist-add --film <目录> --pattern <文件> --services <服务列表> --reason <原因> [--requires-gate <关卡>] [--insert-before <规则>] [--request <申请>] [--dry-run] [--json]\nvs.mjs egress check --film <目录> --asset <素材路径> --service <服务名> [--shot <镜号>] [--again <原因>] [--json]';
 
 export async function run(argv, ctx = {}) {
   const [sub, ...rest] = argv;
@@ -34,6 +34,7 @@ export async function run(argv, ctx = {}) {
   const res = checkEgress(flags.film, {
     asset: flags.asset,
     service: flags.service,
+    shot: flags.shot ?? null,
     env: ctx.env || process.env,
   });
   await recordEgress(flags.film, res, flags.again);

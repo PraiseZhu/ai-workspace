@@ -13,7 +13,7 @@ export const usage = [
   '  （g0 定画风、g2 看样、g3 交片、budget 加预算要发给用户：必须带图片或视频，否则退出码 2 NO_MEDIA）',
   '  （g1 输出 needs_user：在 config/budget.default.json 默认上限内为 false，由 BUILD 直接签；超上限为 true 并写原因）',
   'vs.mjs gate sign --request <请求文件> --decision <pass|change> --words "<用户原话>" [--film <目录>] [--archive <cloud|local>] [--pre-tasks <次数>] [--images <N>] [--videos <N>] [--video-sec <N>] [--video-model <模型>] [--json]',
-  'vs.mjs gate verify --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope|shotmodel> [--file <批准文件>] [--check-scope] [--json]',
+  'vs.mjs gate verify --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope|shotmodel> [--file <批准文件>] [--shot <镜号>] [--check-scope] [--json]',
   '  （--check-scope：各关卡最新一版里按签名时间最新的那份带范围批准，要验签通过且签的就是当前指纹）',
   'vs.mjs gate status --film <目录> --gate <g0|g1|g2|g3|budget|egress|scope|shotmodel> [--json]',
 ].join('\n');
@@ -150,6 +150,7 @@ export async function run(argv, ctx = {}) {
       file: Array.isArray(flags.file) ? flags.file[0] : flags.file || null,
       env,
       checkScope: Boolean(flags['check-scope']),
+      shot: flags.shot ?? null,
     });
     if (asJson) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

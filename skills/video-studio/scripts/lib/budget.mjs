@@ -134,7 +134,7 @@ export function isVideoStep(step) {
 // Reconcile approvals authoritatively from the replica directory <video_approvals>/<codename>/.
 // Any version present in the replica that is missing on the film side, tampered, or fails verification
 // produces a reconciliation error and blocks paid ordering (no silent fallback to older approvals).
-export function collectVerifiedApprovals(filmDir, { env = process.env, configPath, pubPath } = {}) {
+export function collectVerifiedApprovals(filmDir, { env = process.env, configPath, pubPath, shot = null } = {}) {
   const dir = resolve(filmDir);
   const verified = [];
   const rejected = [];
@@ -272,9 +272,11 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
         configPath,
         pubPath,
         checkScope: false,
+        scopeCoverage: false,
         allowOlderVersion: true,
         allowNonPass: true,
         checkCoveredFiles: false,
+        shot,
       });
     } catch (err) {
       const rec = {
@@ -319,6 +321,7 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
         allowOlderVersion: true,
         allowNonPass: false,
         checkCoveredFiles: true,
+        shot,
       });
     } catch (err) {
       const rec = {
@@ -326,6 +329,10 @@ export function collectVerifiedApprovals(filmDir, { env = process.env, configPat
         file: item.name,
         reason: err instanceof VsError ? err.details?.reason || err.ruleCode : 'INTERNAL_ERROR',
         message: err instanceof Error ? err.message : String(err),
+        ...(err instanceof VsError && Array.isArray(err.details?.changed_shots)
+          ? { changed_shots: err.details.changed_shots }
+          : {}),
+        ...(err instanceof VsError && err.details?.requires_resign ? { requires_resign: true } : {}),
       };
       rejected.push(rec);
       reconciliationErrors.push(rec);
@@ -420,7 +427,7 @@ export function sumApprovedBudget(verifiedApprovals) {
   return approved;
 }
 
-export function computeBudgetBalance(filmDir, { env = process.env, configPath, pubPath } = {}) {
+export function computeBudgetBalance(filmDir, { env = process.env, configPath, pubPath, shot = null } = {}) {
   const dir = resolve(filmDir);
   const orders = readOrders(dir);
   const shotsById = loadShotsMap(dir);
@@ -428,6 +435,7 @@ export function computeBudgetBalance(filmDir, { env = process.env, configPath, p
     env,
     configPath,
     pubPath,
+    shot,
   });
 
   const approved =
@@ -517,7 +525,7 @@ export function assertOrderBudgetAndModel(
   }
 
   const filmDoc = film || readFilm(dir);
-  const balance = computeBudgetBalance(dir, { env, configPath, pubPath });
+  const balance = computeBudgetBalance(dir, { env, configPath, pubPath, shot });
   const summary = {
     approved: balance.approved,
     used: balance.used,
