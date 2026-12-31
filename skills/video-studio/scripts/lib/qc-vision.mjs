@@ -1769,8 +1769,17 @@ function describesFrame(description) {
   if (/没有|无(?!需|关|从|效|论|所谓)|未见|未画|未出现|未入画|不见|不含|不存在|看不到|缺少|缺失/u.test(detail)) return true;
   // 肯定句与否定句都需要具体对象，不能只复述时刻、帧位或参考图的角色。
   const object = detail.match(/(?:是|(?<!因)为|并非|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着)(.+)/u)?.[1];
-  return !!object && !/时刻|首帧|末帧|尾帧|本帧|端点|分镜|参考图|属于|归属|对应|判断|适用|题目|reference-storyboard/u.test(object)
-    && /[\p{L}]{2}/u.test(object);
+  if (!object || /属于|归属|对应|判断|适用|题目|reference-storyboard/u.test(object)) return false;
+  // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
+  const position = /^(?:第|倒数第?|最后|最初|开头|结尾|开始|起始|结束|初始|最终|首|末|尾|本|当前|前|后|上|下)?[零〇一二三四五六七八九十百两\d]*个?(?:时刻|端点|帧位|帧|镜头|分镜图?|参考图|画面|场景|图片|图像|张图?|幅图?|个|图$)/u;
+  const pointer = /^(?:另外|另一|其他|其它|不同|别的|其余|这个|那个|这|那|另|的|了|而已|[「」“”（）()])/u;
+  let content = object;
+  while (content) {
+    const rest = content.replace(pointer, '').replace(position, '');
+    if (rest === content) break;
+    content = rest;
+  }
+  return /[\p{L}]{2}/u.test(content);
 }
 
 function hasMomentBasis(text, endpoint) {
