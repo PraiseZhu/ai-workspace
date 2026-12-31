@@ -72,8 +72,8 @@ function parseEstimate(raw, flagName) {
 // 只认 BUILD 签名、验签通过的批准，不读 film.json 里手写的未签名预算。
 export function checkBudgetLedger(
   filmDir,
-  { ledger = 'mivo', est = 0, estVideos = 0, estVideoSec = 0 } = {},
-  { env = process.env, configPath } = {},
+  { ledger = 'mivo', est = 0, estVideos = 0, estVideoSec = 0, shot = null } = {},
+  { env = process.env, configPath, pubPath } = {},
 ) {
   const name = String(ledger || '').trim();
   if (name !== 'mivo') {
@@ -83,27 +83,43 @@ export function checkBudgetLedger(
       `仅支持 mivo 账本，不支持：${name}`,
     );
   }
+  let cleanShot = null;
+  if (shot !== undefined && shot !== null) {
+    if (typeof shot !== 'string' || !shot.trim()) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SHOT', '--shot 必须是非空镜头号');
+    }
+    cleanShot = shot.trim();
+  }
   const estimate = {
     images: parseEstimate(est, '--est'),
     videos: parseEstimate(estVideos, '--est-videos'),
     video_sec: parseEstimate(estVideoSec, '--est-sec'),
   };
   if (Object.values(estimate).some(value => value > 0)) requireRunning(filmDir);
-  const balance = computeBudgetBalance(filmDir, { env, configPath });
+  const balance = computeBudgetBalance(filmDir, { env, configPath, pubPath, shot: cleanShot });
   const summary = {
     ledger: name,
+    ...(cleanShot ? { shot: cleanShot } : {}),
     approved: balance.approved,
     used: balance.used,
     remaining: balance.remaining,
     est: estimate,
   };
   if (balance.reconciliation_errors.length > 0) {
-    const first = balance.reconciliation_errors[0];
+    const first =
+      balance.reconciliation_errors.find((e) => e.requires_resign && e.gate !== 'scope') ||
+      balance.reconciliation_errors.find((e) => e.requires_resign) ||
+      balance.reconciliation_errors[0];
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'REPLICA_MISMATCH',
       `批准副本对账失败（${first.file || 'approvals'}：${first.reason}），余额按 0 计：${first.message}`,
-      { ...summary, reconciliation_errors: balance.reconciliation_errors },
+      {
+        ...summary,
+        reconciliation_errors: balance.reconciliation_errors,
+        ...(Array.isArray(first.changed_shots) ? { changed_shots: first.changed_shots } : {}),
+        ...(first.requires_resign ? { requires_resign: true } : {}),
+      },
     );
   }
   if (balance.unlimited) return { ok: true, unlimited: true, ...summary };
@@ -675,7 +691,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
 
   // 范围门：当前范围指纹（镜头、时长、做法、画幅、预算、外传白名单）必须被有效批准覆盖（最新的带范围的批准覆盖；
   // 签后改了 shots.json 又没重签就不许下单（SCOPE_MISMATCH）。
-  const scopeCoverage = assertScopeCovered(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath });
+  const scopeCoverage = assertScopeCovered(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath, shot: params.shot });
 
   return {
     draft: step === 'video' && Boolean(modern || params.segment || params.resolution),
@@ -5306,7 +5322,7 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
         for (const ref of card.renders ?? []) latestRender(dir, rows, shotsById, ref);
       }
     }
-    assertScopeCovered(dir, opts);
+    assertScopeCovered(dir, { ...opts, shot: source.shot });
     assertOrderBudgetAndModel(dir, {
       step:'video', shot:source.shot, service:source.service, capability:source.capability,
       routeDeclared:source.route_declared, videoModel:source.video_model, durationSec:source.duration_sec,

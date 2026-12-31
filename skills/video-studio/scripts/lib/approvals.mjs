@@ -110,6 +110,198 @@ const STRICT_APPROVAL_FILENAME_RE = /^([a-z0-9]+)-v([1-9]\d*)\.json$/;
 const LOOSE_APPROVAL_FILENAME_RE = /^([a-z0-9]+)(?:-v(\d+))?\.json$/i;
 const SAFE_CODENAME_RE = /^[A-Za-z0-9._-]+$/;
 const SAFE_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const SHOT_FINGERPRINTS_SCHEMA = 1;
+
+function normalizeShotId(shot) {
+  if (typeof shot !== 'string') return null;
+  const trimmed = shot.trim();
+  return trimmed || null;
+}
+
+export function computeShotFingerprints(filmDir, { film = null } = {}) {
+  const dir = resolve(filmDir);
+  const shotsPath = join(dir, 'shots.json');
+  const st = safeLstat(shotsPath);
+  if (!st) return null;
+  assertSafeExistingRegularFile(shotsPath, 'shots.json');
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+  } catch (err) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', `shots.json 解析失败：${err.message}`);
+  }
+  const list = Array.isArray(doc) ? doc : doc?.shots;
+  if (!Array.isArray(list)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', 'shots.json 缺少合法 shots 数组');
+  }
+  const metaPayload = Array.isArray(doc)
+    ? { __array: true }
+    : Object.fromEntries(Object.entries(doc).filter(([key]) => key !== 'shots'));
+  const order = [];
+  const seen = new Set();
+  const entries = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    const id = typeof item?.id === 'string' ? item.id.trim() : '';
+    if (!id) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', `shots.json 第 ${i + 1} 镜缺少合法 id`);
+    }
+    if (seen.has(id)) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'DUPLICATE_SHOT', `shots.json 镜号重复：${id}`);
+    }
+    seen.add(id);
+    order.push(id);
+    entries.push([id, sha256Json(item)]);
+  }
+  entries.sort((a, b) => comparePosixPath(a[0], b[0]));
+  const filmDoc = film || (safeLstat(join(dir, 'film.json'))?.isFile() ? readFilm(dir) : null);
+  const filmScopeSha = filmDoc
+    ? sha256Json({ aspect: filmDoc.aspect, budget: filmDoc.budget || {}, ...egressRules(filmDoc) })
+    : null;
+  const biblePath = join(dir, 'bible.json');
+  let bibleSha = null;
+  if (safeLstat(biblePath)) {
+    assertSafeExistingRegularFile(biblePath, 'bible.json');
+    bibleSha = sha256File(biblePath);
+  }
+  return {
+    schema: SHOT_FINGERPRINTS_SCHEMA,
+    meta_sha256: sha256Json(metaPayload),
+    bible_sha256: bibleSha,
+    order,
+    shots: Object.fromEntries(entries),
+    ...(filmScopeSha ? { film_scope_sha256: filmScopeSha } : {}),
+  };
+}
+
+export function hasShotFingerprints(payload) {
+  const fp = payload?.shot_fingerprints;
+  if (!fp || typeof fp !== 'object' || Array.isArray(fp)) return false;
+  if (fp.schema !== SHOT_FINGERPRINTS_SCHEMA) return false;
+  if (typeof fp.meta_sha256 !== 'string' || !SHA256_HEX_RE.test(fp.meta_sha256)) return false;
+  if (fp.bible_sha256 !== null && (typeof fp.bible_sha256 !== 'string' || !SHA256_HEX_RE.test(fp.bible_sha256))) {
+    return false;
+  }
+  if (fp.film_scope_sha256 !== undefined && (typeof fp.film_scope_sha256 !== 'string' || !SHA256_HEX_RE.test(fp.film_scope_sha256))) {
+    return false;
+  }
+  if (!Array.isArray(fp.order) || !fp.shots || typeof fp.shots !== 'object' || Array.isArray(fp.shots)) return false;
+  const keys = Object.keys(fp.shots);
+  if (fp.order.length !== keys.length) return false;
+  const seenOrder = new Set();
+  for (const id of fp.order) {
+    if (typeof id !== 'string' || !id.trim() || seenOrder.has(id) || !Object.hasOwn(fp.shots, id)) return false;
+    seenOrder.add(id);
+  }
+  return keys.every((key) => typeof fp.shots[key] === 'string' && SHA256_HEX_RE.test(fp.shots[key]));
+}
+
+export function diffShotFingerprints(signedFp, currentFp) {
+  const signedIds = Object.keys(signedFp.shots).sort(comparePosixPath);
+  if (!currentFp) {
+    return {
+      ok: false,
+      film_wide: true,
+      reason: '找不到 shots.json',
+      changed_shots: signedIds,
+      modified_shots: [],
+      added_shots: [],
+      removed_shots: signedIds,
+    };
+  }
+  if (signedFp.bible_sha256 !== currentFp.bible_sha256) {
+    return {
+      ok: false,
+      film_wide: true,
+      reason: 'bible.json 已变更',
+      changed_shots: signedIds,
+      modified_shots: [],
+      added_shots: [],
+      removed_shots: [],
+    };
+  }
+  if (signedFp.meta_sha256 !== currentFp.meta_sha256) {
+    return {
+      ok: false,
+      film_wide: true,
+      reason: 'shots.json 顶层元信息已变更',
+      changed_shots: signedIds,
+      modified_shots: [],
+      added_shots: [],
+      removed_shots: [],
+    };
+  }
+  const commonSigned = signedFp.order.filter((id) => Object.hasOwn(currentFp.shots, id));
+  const commonCurrent = currentFp.order.filter((id) => Object.hasOwn(signedFp.shots, id));
+  if (commonSigned.length !== commonCurrent.length || commonSigned.some((id, i) => id !== commonCurrent[i])) {
+    return {
+      ok: false,
+      film_wide: true,
+      reason: 'shots.json 镜头顺序已变更',
+      changed_shots: signedIds,
+      modified_shots: [],
+      added_shots: [],
+      removed_shots: [],
+    };
+  }
+  const modified = [];
+  const added = [];
+  const removed = [];
+  for (const id of Object.keys(currentFp.shots)) {
+    if (!Object.hasOwn(signedFp.shots, id)) added.push(id);
+    else if (signedFp.shots[id] !== currentFp.shots[id]) modified.push(id);
+  }
+  for (const id of signedIds) {
+    if (!Object.hasOwn(currentFp.shots, id)) removed.push(id);
+  }
+  modified.sort(comparePosixPath);
+  added.sort(comparePosixPath);
+  removed.sort(comparePosixPath);
+  const changed = [...new Set([...modified, ...added, ...removed])].sort(comparePosixPath);
+  return {
+    ok: changed.length === 0,
+    film_wide: false,
+    reason: changed.length ? `shots.json 变更镜头：${changed.join('、')}` : null,
+    changed_shots: changed,
+    modified_shots: modified,
+    added_shots: added,
+    removed_shots: removed,
+  };
+}
+
+export function checkShotCoverage(filmDir, payload, { shot = null, film = null } = {}) {
+  const cleanShot = normalizeShotId(shot);
+  if (!hasShotFingerprints(payload)) {
+    return { per_shot: false, ok: false, film_wide: false, covered: false, shot: cleanShot, changed_shots: [] };
+  }
+  let currentFp = null;
+  try {
+    currentFp = computeShotFingerprints(filmDir, { film });
+  } catch (err) {
+    return {
+      per_shot: true,
+      ok: false,
+      film_wide: true,
+      covered: false,
+      shot: cleanShot,
+      reason: err instanceof Error ? err.message : String(err),
+      changed_shots: Object.keys(payload.shot_fingerprints.shots).sort(comparePosixPath),
+    };
+  }
+  const diff = diffShotFingerprints(payload.shot_fingerprints, currentFp);
+  if (diff.film_wide) {
+    return { per_shot: true, ...diff, covered: false, shot: cleanShot };
+  }
+  if (!cleanShot) {
+    return { per_shot: true, ...diff, covered: diff.changed_shots.length === 0, shot: null };
+  }
+  const covered =
+    Object.hasOwn(payload.shot_fingerprints.shots, cleanShot) &&
+    Object.hasOwn(currentFp.shots, cleanShot) &&
+    !diff.changed_shots.includes(cleanShot);
+  return { per_shot: true, ...diff, covered, shot: cleanShot };
+}
 
 export function safeLstat(targetPath) {
   try {
@@ -731,7 +923,7 @@ function lockedDraft(film, migration = null) {
 }
 
 // 以外部签名副本为准。退回不会取消新片模式，也不撤销之前已经通过的开拍批准。
-function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) {
+function openingHistory(dir, { env, configPath, pubPath, strict = false, shot = null } = {}) {
   const state = { modern: false, active: null };
   const local = listGateFilesInDir(join(dir, 'approvals'), 'g0', { includeLoose: true });
   let root;
@@ -751,7 +943,7 @@ function openingHistory(dir, { env, configPath, pubPath, strict = false } = {}) 
   if (files.length !== local.length || files.some((f, i) => !f.strict || f.isSymlink || f.name !== local[i].name))
     throw new VsError(2, 'REPLICA_MISMATCH', '开拍批准与外部副本版本不一致');
   for (const file of local.reverse()) {
-    const options = { gate: 'g0', env, configPath, pubPath, allowOlderVersion: true };
+    const options = { gate: 'g0', env, configPath, pubPath, allowOlderVersion: true, shot };
     const signed = verifyApprovalFile(dir, file.path, { ...options, allowNonPass: true, checkCoveredFiles: false });
     if (!signed.payload.production) continue;
     state.modern = true;
@@ -781,23 +973,55 @@ function requireOpening(condition) {
   if (!condition) throw changedOpening();
 }
 
-// 从原签名锁定的标记前缀向后重放，不能只信修订里自报的首尾指纹。
-function additionsSinceOpening(dir, migration, production, ...types) {
+function shotMismatchError(gate, approvalFile, shot, changedShots, extra = {}) {
+  const list = Array.isArray(changedShots) ? changedShots : [];
+  const cleanShot = normalizeShotId(shot);
+  if (cleanShot) {
+    const message = list.includes(cleanShot)
+      ? `镜头 ${cleanShot} 契约已变更，须重签（shots.json 变更镜头：${list.join('、')}）`
+      : `镜头 ${cleanShot} 未被签名批准覆盖，须重签${list.length ? `（shots.json 变更镜头：${list.join('、')}）` : ''}`;
+    return notApproved('FINGERPRINT_MISMATCH', message, {
+      gate,
+      approval_file: approvalFile,
+      shot: cleanShot,
+      changed_shots: list,
+      requires_resign: true,
+      ...extra,
+    });
+  }
+  const suffix = list.length ? `（变更镜头：${list.join('、')}，须重签）` : '';
+  return notApproved('FINGERPRINT_MISMATCH', `签名覆盖的文件指纹不一致：shots.json${suffix}`, {
+    gate,
+    approval_file: approvalFile,
+    changed_shots: list,
+    requires_resign: true,
+    ...extra,
+  });
+}
+
+// 从指定标记指纹前缀向后回溯，只允许给定类型的修订。
+function revisionsAfterMarkerHash(dir, migration, targetMarkerSha, types) {
   const marker = readJsonFile(join(dir, LEGACY_MIGRATION_MARKER), '迁入标记');
   requireOpening(filmBytesHash(marker) === migration.sha256);
   const revisions = marker.revisions ?? [];
   let start = revisions.length;
   while (start >= 0) {
     const prefix = { ...marker, revisions: revisions.slice(0, start) };
-    if (filmBytesHash(prefix) === production.marker_sha256) break;
+    if (filmBytesHash(prefix) === targetMarkerSha) break;
     if (!start) {
       delete prefix.revisions;
-      requireOpening(filmBytesHash(prefix) === production.marker_sha256);
+      requireOpening(filmBytesHash(prefix) === targetMarkerSha);
       break;
     }
     requireOpening(types.includes(revisions[--start].type));
   }
-  return { marker, additions: revisions.slice(start) };
+  return { marker, prefix: revisions.slice(0, start), additions: revisions.slice(start) };
+}
+
+// 从原签名锁定的标记前缀向后重放，不能只信修订里自报的首尾指纹。
+function additionsSinceOpening(dir, migration, production, ...types) {
+  const { marker, additions } = revisionsAfterMarkerHash(dir, migration, production.marker_sha256, types);
+  return { marker, additions };
 }
 
 function replayEgressRules(dir, original, revisions) {
@@ -1039,10 +1263,10 @@ function latestEgress(dir, options) {
   return verifyApprovalFile(dir, latest.path, { ...options, gate:'egress', checkCoveredFiles:false, scopeCoverage:false }).payload;
 }
 
-function checkSignedAddition(dir, opening, binding, signed) {
+function checkSignedAddition(dir, opening, binding, signed, acceptRevision = null) {
   requireOpening(signed.decision === 'pass' && Date.parse(signed.signed_at) > Date.parse(opening.payload.signed_at) &&
     signed.egress_sha256 === binding.to_egress_sha256 && canonicalJson(signed.egress_revision) === canonicalJson(binding) &&
-    signed.manifest_sha256 === sha256Json(signed.files) && verifyFilesMatchDisk(dir, signed.files, signed.pack_dir).ok);
+    signed.manifest_sha256 === sha256Json(signed.files) && verifyFilesMatchDisk(dir, signed.files, signed.pack_dir, acceptRevision).ok);
 }
 
 // 只检查签名、副本和磁盘，不从外传批准递归查找旧签批承接链。
@@ -1059,6 +1283,185 @@ function verifyAddition(dir, opening, options, signed = null) {
   } catch { throw changedOpening(); }
 }
 
+function verifyMigrationShotChain(dir, migration) {
+  for (const name of ['shots', 'bible']) {
+    const key = name + '_sha256';
+    const last = migration.revisions?.findLast(rev => rev.updated_files?.[key]);
+    if (last) requireOpening(sha256File(join(dir, name + '.json')) === last.updated_files[key]);
+  }
+}
+
+function verifyPostOpeningEgress(dir, opening, signed, options = {}, signedApprovalFile = null) {
+  if (!hasShotFingerprints(signed) || !hasShotFingerprints(opening.payload)) {
+    return verifyAddition(dir, opening, options, signed);
+  }
+  const cleanShot = normalizeShotId(options.shot);
+  let allChangedShots = [];
+  let openingCov;
+  let signedCov;
+  let filmHash;
+  let migration;
+  try {
+    const { payload: openingPayload } = opening;
+    const prod = openingPayload.production;
+    const film = readFilm(dir);
+    migration = readLegacyMigration(dir, { film, required: !!prod.legacy_migrate });
+    const original = { ...film, ...prod.egress };
+    filmHash = sha256File(join(dir, 'film.json'));
+    requireOpening(!!migration === !!prod.legacy_migrate && filmHash === filmBytesHash(film) &&
+      sha256Json(lockedDraft(original)) === sha256Json({ style: prod.style, characters: prod.characters, egress: prod.egress }));
+    const photos = film.egress_allowlist.filter(r => r.pattern === 'refs/photos/**');
+    const noPhotoGrant = migration && photos.length === 0 &&
+      !prod.egress.egress_allowlist.some(r => r.pattern === 'refs/photos/**');
+    requireOpening(noPhotoGrant || (photos.length === 1 && canonicalJson(photos[0].services) === '["mivo"]'));
+    const base = openingFilmHash(openingPayload);
+    requireOpening(base && filmBytesHash(filmAtApproval(dir, original, openingPayload, options)) === base);
+    requireOpening(signed.decision === 'pass' && Date.parse(signed.signed_at) > Date.parse(openingPayload.signed_at) &&
+      signed.egress_sha256 === sha256Json(egressRules(film)) &&
+      signed.manifest_sha256 === sha256Json(signed.files) &&
+      openingPayload.manifest_sha256 === sha256Json(openingPayload.files));
+    if (signed.shot_fingerprints.film_scope_sha256) {
+      const currentFilmScope = sha256Json({ aspect: film.aspect, budget: film.budget || {}, ...egressRules(film) });
+      requireOpening(currentFilmScope === signed.shot_fingerprints.film_scope_sha256);
+    }
+    let expectedFilmSha = filmHash;
+    if (signed.egress_revision?.film_sha256 !== filmHash && openingPayload.opening_film_sha256) {
+      expectedFilmSha = filmBytesHash(filmAtApproval(dir, film, openingPayload, options, signed.signed_at));
+    }
+    const rev = signed.egress_revision;
+    requireOpening(rev &&
+      rev.opening_file === opening.approval_file &&
+      rev.opening_payload_sha256 === sha256Json(openingPayload) &&
+      rev.from_egress_sha256 === sha256Json(prod.egress) &&
+      rev.to_egress_sha256 === sha256Json(egressRules(film)) &&
+      rev.film_sha256 === expectedFilmSha);
+
+    openingCov = checkShotCoverage(dir, openingPayload, { shot: cleanShot, film });
+    signedCov = checkShotCoverage(dir, signed, { shot: cleanShot, film });
+    requireOpening(!openingCov.film_wide && !signedCov.film_wide);
+
+    if (migration) {
+      requireOpening(typeof rev.marker_sha256 === 'string' && SHA256_HEX_RE.test(rev.marker_sha256));
+      const afterEgress = revisionsAfterMarkerHash(dir, migration, rev.marker_sha256, ['shot-version']);
+      const afterOpening = revisionsAfterMarkerHash(dir, migration, prod.marker_sha256, ['egress-allowlist', 'shot-version']);
+      const egressRevs = afterOpening.additions.filter(r => r.type === 'egress-allowlist');
+      requireOpening(filmBytesHash(replayEgressRules(dir, original, egressRevs)) === migration.film_sha256);
+      verifyMigrationShotChain(dir, migration);
+      const bumpedAfterOpening = new Set(afterOpening.additions.filter(r => r.type === 'shot-version').map(r => r.shot));
+      const bumpedAfterEgress = new Set(afterEgress.additions.map(r => r.shot));
+      requireOpening(openingCov.changed_shots.every(id => bumpedAfterOpening.has(id)));
+      requireOpening(signedCov.changed_shots.every(id => bumpedAfterEgress.has(id)));
+      allChangedShots = [...new Set([
+        ...openingCov.changed_shots,
+        ...signedCov.changed_shots,
+        ...bumpedAfterOpening,
+        ...bumpedAfterEgress,
+      ])].sort(comparePosixPath);
+    } else {
+      requireOpening(!rev.marker_sha256);
+      let cursor = 0;
+      let replay = original;
+      for (const rule of film.egress_allowlist) {
+        const next = original.egress_allowlist[cursor];
+        if (next && canonicalJson(rule) === canonicalJson(next)) cursor++;
+        else replay = insertEgressRule(dir, replay, rule, next?.pattern);
+      }
+      requireOpening(cursor === original.egress_allowlist.length && filmBytesHash(replay) === filmHash);
+      allChangedShots = [...new Set([...openingCov.changed_shots, ...signedCov.changed_shots])].sort(comparePosixPath);
+    }
+
+    const allowShotFile = allChangedShots.length > 0;
+    requireOpening(verifyFilesMatchDisk(dir, openingPayload.files, openingPayload.pack_dir, item =>
+      (item.path === 'film.json' && item.sha256 === base) ||
+      (item.path === LEGACY_MIGRATION_MARKER && item.sha256 === prod.marker_sha256) ||
+      (allowShotFile && item.path === 'shots.json')).ok);
+    requireOpening(verifyFilesMatchDisk(dir, signed.files, signed.pack_dir, item =>
+      allowShotFile && item.path === 'shots.json').ok);
+  } catch (err) {
+    if (err instanceof VsError && err.details?.requires_resign) throw err;
+    throw changedOpening();
+  }
+
+  if (allChangedShots.length > 0) {
+    if (!cleanShot || !openingCov.covered || !signedCov.covered || allChangedShots.includes(cleanShot)) {
+      throw shotMismatchError('egress', signedApprovalFile, cleanShot, allChangedShots);
+    }
+  }
+  return {
+    film_sha256: filmHash,
+    marker_sha256: migration?.sha256 ?? null,
+    shots_sha256: existsSync(join(dir, 'shots.json')) ? sha256File(join(dir, 'shots.json')) : null,
+    changed_shots: allChangedShots,
+  };
+}
+
+function verifyOpeningMigrationDrift(dir, active, migration, options = {}) {
+  const { payload } = active;
+  const prod = payload.production;
+  // 先判断迁入标记自开拍起是否只有外传增补；若是则沿用原路径（兼容旧格式无每镜指纹的批准）。
+  let egressOnly = false;
+  try {
+    additionsSinceOpening(dir, migration, prod, 'egress-allowlist');
+    egressOnly = true;
+  } catch {
+    egressOnly = false;
+  }
+  if (egressOnly) {
+    return verifyAddition(dir, active, options);
+  }
+  if (!hasShotFingerprints(payload)) {
+    throw changedOpening();
+  }
+
+  const cleanShot = normalizeShotId(options.shot);
+  let allChangedShots = [];
+  let shotCov;
+  let film;
+  let filmHash;
+  let egressRevs = [];
+  try {
+    film = readFilm(dir);
+    filmHash = sha256File(join(dir, 'film.json'));
+    requireOpening(filmHash === filmBytesHash(film));
+    const { additions } = revisionsAfterMarkerHash(dir, migration, prod.marker_sha256, ['egress-allowlist', 'shot-version']);
+    const shotVersionRevs = additions.filter(r => r.type === 'shot-version');
+    egressRevs = additions.filter(r => r.type === 'egress-allowlist');
+    requireOpening(shotVersionRevs.length > 0 && shotVersionRevs.every(r => r.from_film_sha256 === r.to_film_sha256));
+    verifyMigrationShotChain(dir, migration);
+    shotCov = checkShotCoverage(dir, payload, { shot: cleanShot, film });
+    requireOpening(!shotCov.film_wide);
+    const bumpedShots = new Set(shotVersionRevs.map(r => r.shot));
+    requireOpening(shotCov.changed_shots.every(id => bumpedShots.has(id)));
+    allChangedShots = [...new Set([...shotCov.changed_shots, ...bumpedShots])].sort(comparePosixPath);
+    if (egressRevs.length === 0) {
+      requireOpening(migration.film_sha256 === prod.film_sha256 &&
+        filmHash === prod.film_sha256 &&
+        sha256Json(lockedDraft(film)) === sha256Json({ style: prod.style, characters: prod.characters, egress: prod.egress }));
+    }
+  } catch (err) {
+    if (err instanceof VsError && err.details?.requires_resign) throw err;
+    throw changedOpening();
+  }
+
+  if (egressRevs.length > 0) {
+    const signed = latestEgress(dir, options);
+    const egressRes = verifyPostOpeningEgress(dir, active, signed, options, null);
+    if (Array.isArray(egressRes.changed_shots)) {
+      allChangedShots = [...new Set([...allChangedShots, ...egressRes.changed_shots])].sort(comparePosixPath);
+    }
+  }
+
+  if (!cleanShot || !shotCov.covered || allChangedShots.includes(cleanShot)) {
+    throw shotMismatchError('g0', active.approval_file, cleanShot, allChangedShots);
+  }
+  return {
+    film_sha256: migration.film_sha256,
+    marker_sha256: migration.sha256,
+    shots_sha256: sha256File(join(dir, 'shots.json')),
+    changed_shots: allChangedShots,
+  };
+}
+
 function legacyDualQcFromActive(dir, active, options) {
   if (!active?.payload?.production?.legacy_migrate) return false;
   let migration;
@@ -1068,7 +1471,7 @@ function legacyDualQcFromActive(dir, active, options) {
     throw notApproved('FINGERPRINT_MISMATCH', `迁入标记校验失败：${err.message}`, { gate: 'g0' });
   }
   if (active.payload.production.marker_sha256 && migration.sha256 !== active.payload.production.marker_sha256) {
-    verifyAddition(dir, active, options);
+    verifyOpeningMigrationDrift(dir, active, migration, options);
   }
   return true;
 }
@@ -1233,6 +1636,10 @@ export function createGateRequest(
   if (cleanGate !== 'shotmodel' && existsSync(join(dir, 'shots.json'))) {
     scopeSha = computeScope(dir).scope_sha256;
   }
+  let shotFingerprints = null;
+  if ((opening || (cleanGate === 'egress' && binding)) && existsSync(join(dir, 'shots.json'))) {
+    shotFingerprints = computeShotFingerprints(dir, { film });
+  }
 
   const cleanSamples = Array.isArray(samples)
     ? samples
@@ -1247,6 +1654,7 @@ export function createGateRequest(
     version,
     film_codename: codename,
     scope_sha256: scopeSha,
+    ...(shotFingerprints ? { shot_fingerprints: shotFingerprints } : {}),
     ...models,
     ...(opening ? { production: lockedDraft(film, isLegacyOpening ? migration : null) } : {}),
     ...(binding ? { egress_revision: binding } : {}),
@@ -1513,6 +1921,15 @@ export function signGateRequest(
   if (cleanGate === 'egress' && request.egress_sha256 !== sha256Json(egressRules(film))) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'STALE_REQUEST', '外传规则已变或请求缺少外传指纹，请重新申请');
   }
+  if (request.shot_fingerprints !== undefined) {
+    if (!hasShotFingerprints(request)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'STALE_REQUEST', '请求的每镜契约指纹格式无效，请重新申请');
+    }
+    const currentShotFp = computeShotFingerprints(dir, { film });
+    if (!currentShotFp || canonicalJson(request.shot_fingerprints) !== canonicalJson(currentShotFp)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'STALE_REQUEST', 'shots.json 每镜契约指纹已变化，请重新申请');
+    }
+  }
   const freshness = verifyFilesMatchDisk(dir, requestFiles, request.pack_dir || null);
   if (!freshness.ok) {
     throw new VsError(
@@ -1654,6 +2071,7 @@ export function signGateRequest(
     ...(cleanGate === 'g3' ? { archive: archive ?? 'cloud' } : {}),
     words: cleanWords,
     scope_sha256: cleanGate === 'shotmodel' ? null : request.scope_sha256 ?? null,
+    ...(request.shot_fingerprints ? { shot_fingerprints: request.shot_fingerprints } : {}),
     ...models,
     ...(request.production ? { production: request.production } : {}),
     ...(binding ? { egress_revision: binding } : {}),
@@ -1752,6 +2170,7 @@ export function verifyApprovalFile(
     // 只给 findScopeCoverage 内部用：逐份验各关卡批准时不再做范围核对（含 scope 关卡），
     // 否则验 scope 关卡 → 范围核对 → 再验 scope 关卡，无限递归。范围由 findScopeCoverage 自己比。
     scopeCoverage = true,
+    shot = null,
   } = {},
 ) {
   const dir = resolve(filmDir);
@@ -2047,7 +2466,9 @@ export function verifyApprovalFile(
     : {};
 
   // 10. Covered file fingerprints and preview pack check.
+  const cleanShot = normalizeShotId(shot);
   const succession = [];
+  let changedShots = null;
   if (checkCoveredFiles) {
     if (payload.manifest_sha256 && sha256Json(Array.isArray(payload.files) ? payload.files : []) !== payload.manifest_sha256) {
       throw notApproved('FINGERPRINT_MISMATCH', '批准文件 manifest_sha256 与 files 列表不匹配', {
@@ -2057,6 +2478,7 @@ export function verifyApprovalFile(
       });
     }
     let carried = null;
+    let supersededEgressByNewerOpening = false;
     if (payload.production) {
       let expectedMigration = null;
       if (payload.production.legacy_migrate) {
@@ -2074,27 +2496,51 @@ export function verifyApprovalFile(
         }
       }
       if (sha256Json(payload.production) !== sha256Json(lockedDraft(film, expectedMigration))) {
-        const {active} = openingHistory(dir, {env, configPath, pubPath});
+        const { active } = openingHistory(dir, { env, configPath, pubPath });
         requireOpening(active?.payload_sha256 === doc.payload_sha256);
-        carried = verifyAddition(dir, active, {env, configPath, pubPath});
+        if (expectedMigration) {
+          carried = verifyOpeningMigrationDrift(dir, active, expectedMigration, { env, configPath, pubPath, shot: cleanShot });
+        } else if (hasShotFingerprints(payload)) {
+          const signed = latestEgress(dir, { env, configPath, pubPath });
+          carried = hasShotFingerprints(signed)
+            ? verifyPostOpeningEgress(dir, active, signed, { env, configPath, pubPath, shot: cleanShot })
+            : verifyAddition(dir, active, { env, configPath, pubPath });
+        } else {
+          carried = verifyAddition(dir, active, { env, configPath, pubPath });
+        }
+        if (Array.isArray(carried?.changed_shots)) changedShots = carried.changed_shots;
       } else if (payload.opening_film_sha256) {
-        requireOpening(openingMatchesDisk(dir, film, payload, {env, configPath, pubPath}));
+        requireOpening(openingMatchesDisk(dir, film, payload, { env, configPath, pubPath }));
       }
     }
     if (effectiveGate === 'egress' && payload.egress_revision) {
-      const {active} = openingHistory(dir, {env, configPath, pubPath});
+      const { active } = openingHistory(dir, { env, configPath, pubPath });
       requireOpening(active);
       if (active.payload_sha256 === payload.egress_revision.opening_payload_sha256) {
-        verifyAddition(dir, active, {env, configPath, pubPath}, payload);
+        carried = verifyPostOpeningEgress(dir, active, payload, { env, configPath, pubPath, shot: cleanShot }, relApproval);
+        if (Array.isArray(carried?.changed_shots)) changedShots = carried.changed_shots;
       } else {
-        requireOpening(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at) &&
-          openingMatchesDisk(dir, film, active.payload, {env, configPath, pubPath}) &&
-          sha256Json(active.payload.production) === sha256Json(lockedDraft(film, readLegacyMigration(dir))) &&
-          verifyFilesMatchDisk(dir, active.payload.files, active.payload.pack_dir).ok);
+        supersededEgressByNewerOpening = true;
+        let activeStrict;
+        try {
+          activeStrict = verifyApprovalFile(dir, join(dir, active.approval_file), {
+            gate: 'g0',
+            env,
+            configPath,
+            pubPath,
+            allowOlderVersion: true,
+            shot: cleanShot,
+          });
+        } catch (err) {
+          if (err instanceof VsError && err.details?.requires_resign) throw err;
+          throw changedOpening();
+        }
+        requireOpening(Date.parse(activeStrict.payload.signed_at) > Date.parse(payload.signed_at));
+        if (Array.isArray(activeStrict.changed_shots)) changedShots = activeStrict.changed_shots;
       }
     }
     if (effectiveGate === 'egress' && payload.egress_sha256 === undefined) {
-      const {active} = openingHistory(dir, {env, configPath, pubPath});
+      const { active } = openingHistory(dir, { env, configPath, pubPath });
       if (active) requireOpening(sha256Json(active.payload.production.egress) === sha256Json(egressRules(film)));
     }
     if (effectiveGate === 'egress' && payload.egress_sha256 !== undefined &&
@@ -2104,11 +2550,25 @@ export function verifyApprovalFile(
     let proof;
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null, (item, actualSha) => {
       if (carried && ((item.path === 'film.json' && actualSha === carried.film_sha256) ||
-          (item.path === LEGACY_MIGRATION_MARKER && actualSha === carried.marker_sha256))) return true;
+          (item.path === LEGACY_MIGRATION_MARKER && actualSha === carried.marker_sha256) ||
+          (item.path === 'shots.json' && carried.shots_sha256 && actualSha === carried.shots_sha256))) return true;
+      if (!carried && !supersededEgressByNewerOpening && item.path === 'shots.json' &&
+          hasShotFingerprints(payload) && (payload.production || payload.egress_revision)) {
+        // 迁入片仍须走迁入修订链，禁止手改 shots.json 绕过。
+        if (!readLegacyMigration(dir, { film })) {
+          const cov = checkShotCoverage(dir, payload, { shot: cleanShot, film });
+          if (cov.film_wide || cov.changed_shots.length === 0) return false;
+          if (!cleanShot || !cov.covered) {
+            throw shotMismatchError(effectiveGate, relApproval, cleanShot, cov.changed_shots, localArchive);
+          }
+          changedShots = cov.changed_shots;
+          return true;
+        }
+      }
       if (payload.egress_revision && !['shots.json', 'bible.json'].includes(item.path)) return false;
       const edit = item.path === 'edit/edl.json' && ['g1', 'scope'].includes(effectiveGate);
       if (!edit && !revisionFields.has(item.path)) return false;
-      if (proof === undefined) proof = successionProof(dir, payload, { env, configPath, pubPath });
+      if (proof === undefined) proof = successionProof(dir, payload, { env, configPath, pubPath, shot: cleanShot });
       // 与终验同样核对 g3 范围。查找范围批准的内层遍历不再递归。
       const source = edit
         ? editSuccession(dir, proof, payload, item, actualSha, { env, configPath, pubPath, checkScope: scopeCoverage })
@@ -2124,6 +2584,32 @@ export function verifyApprovalFile(
         approval_file: relApproval,
       });
     }
+    if (hasShotFingerprints(payload) && (payload.production || payload.egress_revision)) {
+      if (changedShots === null && !supersededEgressByNewerOpening) {
+        const cov = checkShotCoverage(dir, payload, { shot: cleanShot, film });
+        changedShots = cov.changed_shots;
+        if (cov.film_wide) {
+          throw notApproved('FINGERPRINT_MISMATCH', `签批契约指纹校验失败：${cov.reason}`, {
+            ...localArchive,
+            gate: effectiveGate,
+            approval_file: relApproval,
+            changed_shots: cov.changed_shots,
+          });
+        }
+        if (cleanShot && !cov.covered) {
+          const shotsLockedInFiles = Array.isArray(payload.files) && payload.files.some((f) => f?.path === 'shots.json');
+          const currentScopeSha = existsSync(join(dir, 'shots.json')) ? computeScope(dir, film).scope_sha256 : null;
+          const hasLeadScopeCover = !shotsLockedInFiles && !payload.production?.legacy_migrate &&
+            payload.production && currentScopeSha && currentScopeSha !== payload.scope_sha256 &&
+            coversScope(dir, sha256Json(payload), currentScopeSha);
+          if (!hasLeadScopeCover) {
+            throw shotMismatchError(effectiveGate, relApproval, cleanShot, cov.changed_shots, localArchive);
+          }
+        }
+      } else if (changedShots === null) {
+        changedShots = [];
+      }
+    }
   }
 
   // 11. Scope fingerprint check when requested or for scope gate.
@@ -2133,12 +2619,20 @@ export function verifyApprovalFile(
   const scopeRequested = scopeCoverage && (checkScope || effectiveGate === 'scope');
   if (scopeRequested && (payload.scope_sha256 || existsSync(join(dir, 'shots.json')))) {
     const currentScope = computeScope(dir).scope_sha256;
-    const coverage = findScopeCoverage(dir, { env, configPath, pubPath, currentScope });
+    const coverage = findScopeCoverage(dir, { env, configPath, pubPath, currentScope, shot: effectiveGate === 'g3' ? null : cleanShot });
     if (!coverage.covered) {
       throw notApproved(
         'SCOPE_MISMATCH',
         `片子范围指纹已变化（本批准 ${payload.scope_sha256 || '无'}，当前 ${currentScope}）：${coverage.why}`,
-        { ...localArchive, gate: effectiveGate, approval_file: relApproval, current_scope_sha256: currentScope, checked: coverage.checked },
+        {
+          ...localArchive,
+          gate: effectiveGate,
+          approval_file: relApproval,
+          current_scope_sha256: currentScope,
+          checked: coverage.checked,
+          ...(Array.isArray(coverage.changed_shots) ? { changed_shots: coverage.changed_shots } : {}),
+          ...(coverage.requires_resign ? { requires_resign: true } : {}),
+        },
       );
     }
     scopeCoveredBy = coverage.by;
@@ -2154,6 +2648,7 @@ export function verifyApprovalFile(
     manifest_sha256: payload.manifest_sha256,
     key_fingerprint: keyFingerprint,
     decision: payload.decision,
+    ...(changedShots !== null ? { changed_shots: changedShots } : {}),
     ...(succession.length ? { succession } : {}),
     ...(scopeCoveredBy ? { scope_covered_by: scopeCoveredBy } : {}),
     payload,
@@ -2168,8 +2663,9 @@ export function verifyApprovalFile(
 // 而把 shots.json 或外传白名单退回到更早批准签过的样子（被后来的批准取代了）→ 不覆盖。
 // 「要改」不算覆盖也不挡：后来签了「要改」，这一关仍按上一份 pass 和它的签名时间算，更早关卡的旧范围不会因此顶上来。
 // 片子侧缺了副本里有的版本（删掉新批准想让旧批准顶上）、任一版签名或副本对不上、读不出签名时间，一律按不覆盖处理。
-export function findScopeCoverage(filmDir, { env = process.env, configPath, pubPath, currentScope = null } = {}) {
+export function findScopeCoverage(filmDir, { env = process.env, configPath, pubPath, currentScope = null, shot = null } = {}) {
   const dir = resolve(filmDir);
+  const cleanShot = normalizeShotId(shot);
   const scope = currentScope || computeScope(dir).scope_sha256;
   const checked = [];
   let replicaFilmDir = null;
@@ -2238,10 +2734,20 @@ export function findScopeCoverage(filmDir, { env = process.env, configPath, pubP
       }
       let res = null;
       let reason = null;
+      let failMessage = null;
+      let failChangedShots = null;
+      let failRequiresResign = false;
       try {
-        res = verifyApprovalFile(dir, file.path, { ...common, allowNonPass: false, checkCoveredFiles: true });
+        res = verifyApprovalFile(dir, file.path, { ...common, allowNonPass: false, checkCoveredFiles: true, shot: cleanShot });
       } catch (err) {
         reason = reasonOf(err);
+        failMessage = err instanceof Error ? err.message : String(err);
+        if (err instanceof VsError && Array.isArray(err.details?.changed_shots)) {
+          failChangedShots = err.details.changed_shots;
+        }
+        if (err instanceof VsError && err.details?.requires_resign) {
+          failRequiresResign = true;
+        }
       }
       const approvedScope = base.payload.scope_sha256 || null;
       const signedAt = Date.parse(base.payload.signed_at || '');
@@ -2260,11 +2766,21 @@ export function findScopeCoverage(filmDir, { env = process.env, configPath, pubP
         blockers.push(entry);
         break;
       }
-      if (approvedScope) candidates.push({ ...entry, start: base.payload.production && sha256Json(base.payload), signedAtMs: signedAt });
+      if (approvedScope) {
+        candidates.push({
+          ...entry,
+          start: base.payload.production && sha256Json(base.payload),
+          shot_fingerprints: base.payload.shot_fingerprints || null,
+          failMessage,
+          failChangedShots,
+          failRequiresResign,
+          signedAtMs: signedAt,
+        });
+      }
       break;
     }
   }
-  const notCovered = (why) => ({ covered: false, scope_sha256: scope, by: null, why, checked });
+  const notCovered = (why, extra = {}) => ({ covered: false, scope_sha256: scope, by: null, why, checked, ...extra });
   if (blockers.length > 0) {
     return notCovered(`有批准记录读不出或副本里有片子侧缺的版本（${blockers.map((b) => `${b.gate}-v${b.version}`).join('、')}）`);
   }
@@ -2272,9 +2788,23 @@ export function findScopeCoverage(filmDir, { env = process.env, configPath, pubP
   candidates.sort((a, b) => b.signedAtMs - a.signedAtMs);
   const newest = candidates[0];
   if (!newest.valid) {
-    return notCovered(`最新的带范围批准 ${newest.gate}-v${newest.version} 验签不通过（${newest.reason}）`);
+    const extra = {
+      ...(Array.isArray(newest.failChangedShots) ? { changed_shots: newest.failChangedShots } : {}),
+      ...(newest.failRequiresResign ? { requires_resign: true } : {}),
+    };
+    const detail = newest.failRequiresResign && newest.failMessage ? `：${newest.failMessage}` : '';
+    return notCovered(`最新的带范围批准 ${newest.gate}-v${newest.version} 验签不通过（${newest.reason}）${detail}`, extra);
   }
-  if (newest.scope_sha256 !== scope && !(newest.start && coversScope(dir, newest.start, scope))) {
+  let perShotScopeCovered = false;
+  if (cleanShot && newest.shot_fingerprints && hasShotFingerprints({ shot_fingerprints: newest.shot_fingerprints })) {
+    const film = readFilm(dir);
+    const filmScopeSha = sha256Json({ aspect: film.aspect, budget: film.budget || {}, ...egressRules(film) });
+    if (newest.shot_fingerprints.film_scope_sha256 === filmScopeSha) {
+      const cov = checkShotCoverage(dir, { shot_fingerprints: newest.shot_fingerprints }, { shot: cleanShot, film });
+      perShotScopeCovered = cov.covered;
+    }
+  }
+  if (newest.scope_sha256 !== scope && !perShotScopeCovered && !(newest.start && coversScope(dir, newest.start, scope))) {
     return notCovered(`最新的带范围批准 ${newest.gate}-v${newest.version} 签的范围是 ${newest.scope_sha256}`);
   }
   return {
@@ -2286,10 +2816,10 @@ export function findScopeCoverage(filmDir, { env = process.env, configPath, pubP
 }
 
 // 下单和 scope --check 用：当前范围指纹必须被有效批准覆盖（规则见 findScopeCoverage），否则 SCOPE_MISMATCH（exit 2）。
-export function assertScopeCovered(filmDir, { env = process.env, configPath, pubPath } = {}) {
+export function assertScopeCovered(filmDir, { env = process.env, configPath, pubPath, shot = null } = {}) {
   const dir = resolve(filmDir);
   loadVerificationPublicKey({ env, pubPath });
-  const coverage = findScopeCoverage(dir, { env, configPath, pubPath });
+  const coverage = findScopeCoverage(dir, { env, configPath, pubPath, shot });
   if (!coverage.covered) {
     throw notApproved(
       'SCOPE_MISMATCH',
@@ -2303,7 +2833,7 @@ export function assertScopeCovered(filmDir, { env = process.env, configPath, pub
 export function verifyGate(
   filmDir,
   gate,
-  { file = null, env = process.env, configPath, pubPath, checkScope = false } = {},
+  { file = null, env = process.env, configPath, pubPath, checkScope = false, shot = null } = {},
 ) {
   const dir = resolve(filmDir);
   const cleanGate = assertValidGate(gate);
@@ -2353,6 +2883,7 @@ export function verifyGate(
     configPath,
     pubPath,
     checkScope,
+    shot,
   });
 }
 

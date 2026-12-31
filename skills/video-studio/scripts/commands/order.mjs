@@ -16,7 +16,7 @@ export const summary = '管理付费下单：check / list / add / collect / reco
 export const usage = [
   'vs.mjs order add|collect|reply|upgrade --film <隔离目录> --order <订单号> --remote <模拟回执.json> [--json]',
   'vs.mjs order list --film <目录> [--order <号>] [--shot <镜>] [--service <服务>] [--pending] [--json]',
-  'vs.mjs order check --film <目录> --ledger mivo [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
+  'vs.mjs order check --film <目录> --ledger mivo [--shot <镜号>] [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
   'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--segment <段号>] [--resolution 480p] [--defect <问题>] [--method <方法>] [--service <服务>] [--slot <帧位>] [--input-size <尺寸>] [--lip-sync] [--extend-video] [--audio-input] [--source-video <视频>] [--video-model <视频模型>] [--input <图>] [--last <图>] [--last-skip-reason <原因>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
   'vs.mjs order collect --film <目录> --order <任务号> [--last <图>] [--last-skip-reason <原因>] [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--platform-id <平台单号>] [--receipt <回执.json>] [--cost <数>] [--json]',
   'vs.mjs order recollect --film <目录> --order <原单号> --platform-order <平台任务号> --file <新图> ... --reason <原因> [--evidence <证据>] [--dry-run] [--json]',
@@ -149,6 +149,7 @@ export async function run(argv, ctx = {}) {
         est: flags.est,
         estVideos: flags['est-videos'],
         estVideoSec: flags['est-sec'],
+        shot: flags.shot ?? null,
       },
       { env: ctx.env },
     );

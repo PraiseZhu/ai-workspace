@@ -159,3 +159,14 @@ node scripts/vs.mjs adopt character-refs --project "$FILM" --character E --ref c
 迁入片的原开拍卡若从未授权真人照片外传，普通素材增补后仍禁止把真人照片发往任何服务。已有的 `refs/photos/**` 规则须唯一且仅允许 `mivo`，增补不能新增、删除或改写该规则。
 
 新片的 `g3` 通过签批若合法更新主模型，核对开拍卡与已有外传批准时，会先验签、核对副本和换模所依据的文件，再仅将 `video.approved_model` 还原到对应签批时的值比对。退回、手改模型、改动备用模型或其他片子字段都不能作为换模依据。
+
+## 开拍后按镜头契约指纹核对
+
+新签的开拍批准（带 `production` 的 `g0`）与开拍后外传增补（带 `egress_revision` 的 `egress`）在 `gate request` 时会一并记录每镜契约指纹 `shot_fingerprints`（含每个镜头完整契约对象的规范化 SHA-256、`shots.json` 顶层元信息指纹 `meta_sha256`、`bible.json` 存在性与字节指纹 `bible_sha256`、镜头顺序 `order` 及全片范围指纹 `film_scope_sha256`），并在 `gate sign` 时核对未漂移后纳入签名载荷。签名算法与既有已签字段保持不变。
+
+- **按镜头核对覆盖**：验签核对 `shots.json` 时按镜头逐个比对并返回变更镜头清单 `changed_shots`。仅某个镜头升版（`adopt shot-version`）或改契约时：
+  - 被改镜头（及未出现在签名指纹中的新增镜头）判未覆盖，须重新签批：`order check --shot <被改镜头>` 与 `egress check --shot <被改镜头>`（或 `--asset shots/<被改镜头>/…`）退出码 `3` 并写明须重签，`standing check --shot <被改镜头>` 退出码 `2`。
+  - 未改镜头继续视为已覆盖：`order check --shot <未改镜头>`、`order add --shot <未改镜头>`、`egress check --shot <未改镜头>`（或 `--asset shots/<未改镜头>/…`）与 `standing check --shot <未改镜头>`（或全部素材均属于该未改镜头）照常放行，余额不变。禁止传未改镜头的 `--shot` 冒充被改镜头目录内的素材。
+  - 未传 `--shot` 且素材不在单镜目录下的整片检查照旧在任一镜头变更时拒绝。
+- **全片共用条件不放宽**：改动 `bible.json` 任一字节、改动 `film.json`、改动外传白名单任一条、改动预算或改动 `shots.json` 顶层元信息/镜头顺序时，全片（含未改镜头）照旧失效。
+- **旧格式批准与迁入修订链兼容**：没有 `shot_fingerprints` 的旧格式批准照旧按整份文件核对，一镜升版全片失效；迁入片修订链规则不变，未经 `adopt shot-version` 手改 `shots.json` 仍直接拒绝。

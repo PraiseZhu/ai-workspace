@@ -5036,12 +5036,27 @@ export function computeScope(filmDir, film = readFilm(filmDir)) {
   };
 }
 
+export function inferAssetShot(relPath) {
+  const clean = String(relPath ?? '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  const match = /^shots\/([^/]+)\//i.exec(clean);
+  if (!match) return null;
+  const id = match[1].trim();
+  if (!id || id === '.' || id === '..') return null;
+  return id;
+}
+
 // 外传要求的关卡只认 BUILD 签名、验签通过的批准（和 gate verify 同一套）；
 // 文件缺失、未签名、签名不对、副本不一致或指纹变了，都按「没有批准」处理。
 // 关卡 3 另核批准范围指纹（签后改 shots.json、外传白名单等都算没批）。
-function verifyRequiredGate(filmDir, gate, { env, configPath, pubPath }) {
+function verifyRequiredGate(filmDir, gate, { env, configPath, pubPath, shot = null }) {
   try {
-    const res = verifyGate(filmDir, gate, { env, configPath, pubPath, checkScope: gate === 'g3' });
+    const res = verifyGate(filmDir, gate, {
+      env,
+      configPath,
+      pubPath,
+      checkScope: gate === 'g3',
+      shot: gate === 'g3' ? null : shot,
+    });
     if (gate === 'g3' && res.payload.archive === 'local') {
       return { ok: false, reason: 'LOCAL_ONLY', message: '关卡 3 只批准本机归档，未批准外传' };
     }
@@ -5095,15 +5110,32 @@ export function requireMjEgress(dir, film, opts) {
   return approval;
 }
 
-export function checkEgress(filmDir, { asset, service, env = process.env, configPath, pubPath } = {}) {
+export function checkEgress(filmDir, { asset, service, shot = null, env = process.env, configPath, pubPath } = {}) {
   if (!asset || !String(asset).trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_ASSET', 'egress check 需要提供 --asset');
   }
   if (!service || !String(service).trim()) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_SERVICE', 'egress check 需要提供 --service');
   }
+  let explicitShot = null;
+  if (shot !== undefined && shot !== null) {
+    if (typeof shot !== 'string' || !shot.trim()) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SHOT', '--shot 必须是非空镜头号');
+    }
+    explicitShot = shot.trim();
+  }
   const film = readFilm(filmDir);
   const normAsset = toPosixRel(filmDir, asset);
+  const assetShot = inferAssetShot(normAsset);
+  if (explicitShot && assetShot && explicitShot !== assetShot) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'EGRESS_DENIED',
+      `素材 ${normAsset} 属于镜头 ${assetShot}，与指定的 --shot ${explicitShot} 不一致`,
+      { asset: normAsset, service: String(service).trim().toLowerCase(), shot: explicitShot, asset_shot: assetShot },
+    );
+  }
+  const effectiveShot = explicitShot || assetShot || null;
   // 服务名不分大小写（Google-Drive 和 google-drive 是同一个服务）。
   const svc = String(service).trim().toLowerCase();
   // macOS 默认磁盘不分大小写：EDIT/Delivery.mp4 就是 edit/delivery.mp4。
@@ -5138,11 +5170,29 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     hasExactMivoRule(film, normAsset);
   const exactEgressRule = hasExactServiceRule(film, normAsset, svc);
   checkReviewCopy(filmDir, normAsset, {
-    env, configPath, pubPath, exactMivoCharacter, service: svc, exactEgressRule,
+    env, configPath, pubPath, exactMivoCharacter, service: svc, exactEgressRule, shot: effectiveShot,
   });
 
-  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath, pubPath });
-  hasProduction(filmDir, { env, configPath, pubPath, strict: true });
+  const mjApproval = mj && requireMjEgress(filmDir, film, { env, configPath, pubPath, shot: effectiveShot });
+  try {
+    hasProduction(filmDir, { env, configPath, pubPath, strict: true, shot: effectiveShot });
+  } catch (err) {
+    if (err instanceof VsError && ['NOT_APPROVED', 'REPLICA_MISMATCH'].includes(err.ruleCode)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'EGRESS_DENIED',
+        `开拍批准失效：${err.message}`,
+        {
+          asset: normAsset,
+          service: svc,
+          ...(effectiveShot ? { shot: effectiveShot } : {}),
+          reason: err.details?.reason || err.ruleCode,
+          ...(Array.isArray(err.details?.changed_shots) ? { changed_shots: err.details.changed_shots } : {}),
+        },
+      );
+    }
+    throw err;
+  }
 
   // Hard privacy rule: real photos may ONLY go to mivo.
   if (globMatch('refs/photos/**', lowerAsset) || /(^|\/)refs\/photos\//.test(lowerAsset)) {
@@ -5155,7 +5205,14 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
         { asset: normAsset, service: svc },
       );
     }
-    return { ok: true, allowed: true, asset: normAsset, service: svc, matched_rule: 'refs/photos/**' };
+    return {
+      ok: true,
+      allowed: true,
+      asset: normAsset,
+      service: svc,
+      ...(effectiveShot ? { shot: effectiveShot } : {}),
+      matched_rule: 'refs/photos/**',
+    };
   }
 
   const allowlist = Array.isArray(film.egress_allowlist) ? film.egress_allowlist : [];
@@ -5178,7 +5235,7 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
   const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;
 
   // 模板允许未发起外传批准的片子使用内置规则。已有批准时，即使规则没写 requires_gate 也要验。
-  const egress = mjApproval || verifyRequiredGate(filmDir, 'egress', { env, configPath, pubPath });
+  const egress = mjApproval || verifyRequiredGate(filmDir, 'egress', { env, configPath, pubPath, shot: effectiveShot });
   if (!egress.ok && egress.reason !== 'APPROVAL_FILE_MISSING') {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED',
       `外传批准失效：${egress.message}`, { asset: normAsset, service: svc, reason: egress.reason });
@@ -5186,7 +5243,7 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
 
   let gateApproval = null;
   if (requiredGate) {
-    const verdict = verifyRequiredGate(filmDir, requiredGate, { env, configPath, pubPath });
+    const verdict = verifyRequiredGate(filmDir, requiredGate, { env, configPath, pubPath, shot: effectiveShot });
     if (!verdict.ok) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
@@ -5212,6 +5269,7 @@ export function checkEgress(filmDir, { asset, service, env = process.env, config
     allowed: true,
     asset: normAsset,
     service: svc,
+    ...(effectiveShot ? { shot: effectiveShot } : {}),
     matched_rule: matched.pattern,
     required_gate: requiredGate || null,
     gate_approval: gateApproval,
