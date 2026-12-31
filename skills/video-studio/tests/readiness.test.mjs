@@ -349,6 +349,19 @@ test('SC2 单路 untrusted、另一路 trusted：迁入片退出 2 并列出考�
   );
 });
 
+test('SC2 只有脸部特写时，新片仍查 hands，迁入片只查像本人考卷', (t) => {
+  for (const mode of ['modern', 'migrated']) {
+    const fx = buildReadyFixture(t, { mode, handsVisible: false, faceCloseup: true });
+    fx.writeTrustRoutes({ handsQc: 'trusted', handsQcB: 'untrusted', likeQc: 'trusted', likeQcB: 'trusted' });
+    const result = runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--json'], fx.env);
+    assert.equal(result.status, mode === 'modern' ? 2 : 0, result.stdout + result.stderr);
+    assert.deepEqual(
+      JSON.parse(result.stdout).checks.exams.issues.map(({ suite, route }) => ({ suite, route })),
+      mode === 'modern' ? [{ suite: 'hands', route: 'video-qc-b' }] : [],
+    );
+  }
+});
+
 test('SC3 开拍前出图额度超限退出 2；加额后通过；任一结果下片子目录与资料库逐文件 SHA-256 不变', (t) => {
   const fx = buildReadyFixture(t, { mode: 'migrated', handsVisible: true, faceCloseup: true, charRefs: true });
   const signing = createTestSigningEnv(fx.root, fx.env);
@@ -431,8 +444,11 @@ test('读不到资料或参数非法退出 1，命令自动注册且人读输出
 
   // 6) trust.json 损坏退出 1
   writeFileSync(fx.trustPath, '{not valid json', 'utf8');
+  const before = [snapshotTree(fx.filmDir), snapshotTree(fx.libDir)];
   const rBadTrust = runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--json'], fx.env);
   assert.equal(rBadTrust.status, 1, rBadTrust.stdout + rBadTrust.stderr);
+
+  assert.deepEqual([snapshotTree(fx.filmDir), snapshotTree(fx.libDir)], before);
 
   // 7) shots.json 缺失退出 1
   writeJson(fx.trustPath, { schema: 1, suites: {} });
@@ -454,7 +470,7 @@ test('人读输出在不通过时逐项列出镜号、角色、考卷、路由�
   assert.match(r.stdout, new RegExp(`考卷=${LIKENESS_SUITE} 路由=video-qc`));
 });
 
-test('真实 exam pack + exam grade 单路判卷：新片仅过 video-qc-b 退出 0，迁入片缺 video-qc 退出 2；漏覆盖新题与撤题均退出 2', (t) => {
+test('真实 exam pack + exam grade 单路判卷：新片仅过 video-qc-b 退出 0，迁入片缺 video-qc 退出 2；漏覆盖新题退出 2', (t) => {
   const fx = buildReadyFixture(t, { mode: 'modern', handsVisible: true, faceCloseup: true, charRefs: true });
   // 给考题涉及的角色 F 补一张独立参考图，使 likeness 考卷能真实出包与判卷
   const refFIndep = writeRefImage(fx.filmDir, 'refs/f-indep.png', 22);
@@ -541,7 +557,7 @@ test('真实 exam pack + exam grade 单路判卷：新片仅过 video-qc-b 退�
   );
 });
 
-test('损坏参考图与未知角色作为检查失败（退出 2）上报，不阻断其余检查项汇总', (t) => {
+test('未知角色作为检查失败（退出 2）上报，不阻断其余检查项汇总', (t) => {
   const fx = buildReadyFixture(t, { mode: 'modern', handsVisible: true, faceCloseup: true, charRefs: true });
   const shotsDoc = readJson(fx.shotsPath);
   shotsDoc.shots[0].characters = ['NO_SUCH_CHAR'];
@@ -558,3 +574,73 @@ test('损坏参考图与未知角色作为检查失败（退出 2）上报，不
   assert.equal(out.checks.pre_budget.ok, true);
 });
 
+function runReady(fx, status) {
+  const result = runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--json'], fx.env);
+  assert.equal(result.status, status, result.stdout + result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+for (const field of ['manifestPath', 'trustPath']) {
+  test(`需要考卷时缺少 ${field} 退出 1，不接受遗留成绩`, (t) => {
+    const fx = buildReadyFixture(t, { mode: 'migrated' });
+    runReady(fx, 0);
+    rmSync(fx[field]);
+    runReady(fx, 1);
+  });
+}
+
+test('迁入片成绩缺覆盖记录时精确指出失败路由，缺清单条目也不能放行', (t) => {
+  const fx = buildReadyFixture(t, { mode: 'migrated' });
+  const trust = readJson(fx.trustPath);
+  delete trust.suites.hands.by_route['video-qc'].covered_items;
+  writeJson(fx.trustPath, trust);
+  assert.deepEqual(runReady(fx, 2).checks.exams.issues.map(i => i.route), ['video-qc']);
+  fx.writeTrustRoutes();
+  const manifest = readJson(fx.manifestPath);
+  delete manifest.suites.hands;
+  writeJson(fx.manifestPath, manifest);
+  assert.deepEqual(runReady(fx, 2).checks.exams.issues.map(i => i.suite), ['hands', 'hands']);
+});
+
+test('首次签 change 后重签仍按新片只查 video-qc-b', (t) => {
+  const fx = buildReadyFixture(t, { faceCloseup: false });
+  fx.writeTrustRoutes({ handsQc: null });
+  const s = createTestSigningEnv(fx.root, fx.env);
+  const request = () => {
+    const r = s.runVs(['gate', 'request', '--gate', 'g0', '--film', fx.filmDir,
+      '--file', writeFixturePreview(fx.filmDir), '--json'], s.envVerify);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const req = JSON.parse(r.stdout);
+    assert.ok(req.request.production);
+    return req.request_path;
+  };
+  const sign = s.runVs(['gate', 'sign', '--request', request(), '--decision', 'change',
+    '--words', 'change', '--json'], s.envSign);
+  assert.equal(sign.status, 0, sign.stdout + sign.stderr);
+  request();
+  const ready = s.runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--json'], s.envVerify);
+  assert.equal(ready.status, 0, ready.stdout + ready.stderr);
+  assert.deepEqual(JSON.parse(ready.stdout).film.qc_routes, ['video-qc-b']);
+});
+
+test('同镜未知角色不遮掉其他角色缺图和同源图', (t) => {
+  const fx = buildReadyFixture(t, { charRefs: false });
+  const shots = readJson(fx.shotsPath);
+  shots.shots[0].characters = ['E', 'Z', 'F'];
+  writeJson(fx.shotsPath, shots);
+  const issues = runReady(fx, 2).checks.face_references.issues;
+  assert.deepEqual(issues.map(i => [i.character?.id ?? i.character, i.code]).sort(), [
+    ['E', 'NO_CHARACTER_REFERENCE'], ['F', 'NO_INDEPENDENT_REFERENCE'], ['Z', 'UNKNOWN_CHARACTER'],
+  ]);
+});
+
+test('损坏参考图和撤题未重考同时列出', (t) => {
+  const fx = buildReadyFixture(t);
+  writeFileSync(fx.refs.refE.abs, 'broken');
+  const manifest = readJson(fx.manifestPath);
+  manifest.suites.hands.items[0].status = 'retired';
+  writeJson(fx.manifestPath, manifest);
+  const { checks } = runReady(fx, 2);
+  assert.match(checks.face_references.issues[0].code, /^CHARACTER_REF_(INVALID_IMAGE|SHA_MISMATCH)$/);
+  assert.deepEqual(checks.exams.issues.map(i => i.suite), ['hands']);
+});

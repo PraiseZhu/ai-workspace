@@ -101,9 +101,9 @@ export function suiteConfig(name, suite = {}) {
   return { ...base, ...Object.fromEntries(Object.entries(suite).filter(([k]) => k !== 'items')) };
 }
 
-export function readManifest(libDir) {
+export function readManifest(libDir, { required = false } = {}) {
   const p = libPaths(libDir).manifest;
-  if (!existsSync(p)) return { schema: 1, suites: {} };
+  if (!required && !existsSync(p)) return { schema: 1, suites: {} };
   const m = readJsonFile(p, '考卷清单 exam-manifest.json');
   if (!m || typeof m !== 'object' || typeof m.suites !== 'object' || m.suites === null) {
     throw new VsError(EXIT_CODES.ERROR, 'BAD_MANIFEST', `考卷清单格式不对（缺 suites）：${p}`);
@@ -175,9 +175,9 @@ function verifyItemFiles(libDir, suiteName, suite) {
   }
 }
 
-export function readTrust(libDir) {
+export function readTrust(libDir, { required = false } = {}) {
   const p = libPaths(libDir).trust;
-  if (!existsSync(p)) return { schema: 1, suites: {} };
+  if (!required && !existsSync(p)) return { schema: 1, suites: {} };
   const t = readJsonFile(p, '可信表 trust.json');
   if (!t || typeof t !== 'object' || typeof t.suites !== 'object' || t.suites === null) {
     throw new VsError(EXIT_CODES.ERROR, 'BAD_TRUST', `可信表格式不对（缺 suites）：${p}`);
@@ -1806,6 +1806,12 @@ export function evaluateSuiteRouteTrust(
         reason: `路由 ${route} 的 ${suite} 成绩未达标（recall=${byRoute.recall}，false_positive=${byRoute.false_positive}）`,
       };
     }
+    if (!manifestSuite || !Array.isArray(byRoute.covered_items)) {
+      return {
+        route, status: 'untrusted', model_readback: readback, code: 'EXAM_UNTRUSTED',
+        reason: !manifestSuite ? `考卷清单缺少 ${suite}` : `路由 ${route} 的 ${suite} 缺少考题覆盖记录`,
+      };
+    }
     if (modern) {
       const checked = resolveTrustForCheck(normalizedTrust, suite, {
         route,
@@ -1827,7 +1833,7 @@ export function evaluateSuiteRouteTrust(
           reason: `考卷 ${suite} 没有可用考题`,
         };
       }
-      if (Array.isArray(byRoute.covered_items) && active.some((i) => !byRoute.covered_items.includes(i.id))) {
+      if (active.some((i) => !byRoute.covered_items.includes(i.id))) {
         return {
           route,
           status: 'pending_retest',
@@ -1836,7 +1842,7 @@ export function evaluateSuiteRouteTrust(
           reason: `路由 ${route} 的 ${suite} 考卷未覆盖全部当前考题，需重考`,
         };
       }
-      if (Array.isArray(byRoute.covered_items) && byRoute.covered_items.some((id) => retiredIds.has(id))) {
+      if (byRoute.covered_items.some((id) => retiredIds.has(id))) {
         return {
           route,
           status: 'pending_retest',
@@ -1878,9 +1884,6 @@ export function evaluateSuiteRouteTrust(
     }
     if (
       !aggregateFailure &&
-      manifestSuite &&
-      active.length > 0 &&
-      targetRoutes.every((r) => Array.isArray(normalizedEntry.by_route?.[r]?.covered_items)) &&
       !qualifiedRoutes(normalizedEntry, manifestSuite, active, { modern: false })
     ) {
       aggregateFailure = '双路模型必须独立且通过同一版本的所有分集';

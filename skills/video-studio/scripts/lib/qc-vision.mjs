@@ -1235,7 +1235,7 @@ function referencePair(dir, references) {
 export function checkShotFaceReferences(
   filmDir,
   shot,
-  { film: filmOpt, bible: bibleOpt, libDir, manifest, env = process.env, configPath } = {},
+  { film: filmOpt, bible: bibleOpt, libDir, manifest, onCharacterError, env = process.env, configPath } = {},
 ) {
   const dir = resolve(filmDir);
   const film = filmOpt ?? readFilm(dir);
@@ -1245,7 +1245,14 @@ export function checkShotFaceReferences(
   if (rawShotChars && rawShotChars.length > 0) {
     const seenCharIds = new Set();
     for (const rawChar of rawShotChars) {
-      const resolvedChar = resolveFilmCharacter(dir, rawChar, { film, bible, env, configPath });
+      let resolvedChar;
+      try {
+        resolvedChar = resolveFilmCharacter(dir, rawChar, { film, bible, env, configPath });
+      } catch (error) {
+        if (!onCharacterError || !(error instanceof VsError) || error.exitCode === EXIT_CODES.ERROR) throw error;
+        onCharacterError(error);
+        continue;
+      }
       if (seenCharIds.has(resolvedChar.id)) continue;
       seenCharIds.add(resolvedChar.id);
       targetCharacters.push(resolvedChar);
@@ -2084,15 +2091,16 @@ function programDefectId(d) {
   return defectIdOf(t);
 }
 
-export function visionTrustChecksForShot(shot, film) {
+export function visionTrustChecksForShot(shot, film, modern) {
   const checks = [];
   if (shot?.hands_visible) checks.push('hands');
   if (shot?.face_closeup) checks.push(likenessSuiteForFilm(film));
+  if (modern && shot?.face_closeup && !shot.hands_visible) checks.push('hands');
   return checks;
 }
 
-function trustChecksForShot(kind, shot, film) {
-  return [kind === 'keyframe' ? 'grain' : 'motion', ...visionTrustChecksForShot(shot, film)];
+function trustChecksForShot(kind, shot, film, modern) {
+  return [kind === 'keyframe' ? 'grain' : 'motion', ...visionTrustChecksForShot(shot, film, modern)];
 }
 
 function cropsFor(key, packDirRel) {
@@ -2548,8 +2556,7 @@ export function synthesizeReport({
     defects.push(d);
   };
   const trust = {};
-  const trustChecks = trustChecksForShot(k.kind, shot, film);
-  if (modern && (shot.face_closeup || shot.hands_visible) && !trustChecks.includes('hands')) trustChecks.push('hands');
+  const trustChecks = trustChecksForShot(k.kind, shot, film, modern);
   if (k.canary_version === 1 && !trustChecks.includes(k.canary.suite)) trustChecks.push(k.canary.suite);
   const trustState = readTrust(lib);
 
