@@ -13,7 +13,7 @@
 - Mivo（`xindong/cindy-mivo-plugin`）PR/服务器/打包验版及对话/画布图像视频操作：`rules-lib/mivo.md`；文件与五机同步：`rules-lib/distribution.md`。
 - 工具/Git/SSH/GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读）。
 - 视觉创作（含转派）：`rules-lib/visual-creative.md`。
-- 代码风格：`rules-lib/code-style.md`；技能冲突：`rules-lib/skill-trigger-detail.md`；其余见 `rules-lib/_index.md`（`rules-lib/` 在 `~/.claude/`，`global-rules/` 在 `~/AI-Agent/Claude/capabilities/source/`）。
+- 代码风格：`rules-lib/code-style.md`；技能冲突：`rules-lib/skill-trigger-detail.md`；其余见 `rules-lib/_index.md`（路径分属 `~/.claude/` 与 `~/AI-Agent/Claude/capabilities/source/`）。
 
 ## 沟通与输出
 
@@ -23,17 +23,17 @@
 
 ## 核实与诚实
 
-- FV：说明/推荐功能、命令、skill、插件前核实本地与工具并标来源。
-- SH：据本地事实写痛点、价值和边界，否则删。未测不承诺收益。
+- FV：说明/推荐能力前核实本地与工具并标来源。
+- SH：据本地事实写痛点/价值/边界，否则删；未测不承诺收益。
 - 完成附命令与结果，分清静态/实测/未验证，明报错误。
 
 ## 编码行为
 
-1. 明确交付/范围/验收条件即做。咨询或「先评估」不授权写，「能不能修」可指修复。
+1. 明确交付/范围/验收条件即做。只读咨询/评估与明确暂停优先不授权写，评估与既有执行范围分开，视觉见 `rules-lib/visual-creative.md`；「能不能修」可指修复。
 2. 「修复并提交」含修复、验证和本地提交，推送另授权。沿用批准门，不扩范围或副作用。
-3. 先读规则和邻近代码，保留用户改动，最小充分修改。工具核实路径、hash、diff。
-4. 当前会话查因/改/验；交接跑 `node ~/.claude/scripts/handoff.mjs new <slug>` 写 `<AI_AGENT_ROOT>/Codex/history/handoffs/`（`rules-lib/context-checkpoint.md`）。
-5. 实测验收（修 bug 验撤修会红），失败查因复测，不换交付或降标。缺权限/依赖报缺口，只停受影响项。
+3. 先读规则与邻近代码，保用户改动、最小充分修改，工具核路径/hash/diff。
+4. 当前会话查因/改/验；交接跑 `node ~/.claude/scripts/handoff.mjs new <slug>` 写 `Codex/history/handoffs/`（`rules-lib/context-checkpoint.md`）。
+5. 实测验收（修 bug 验撤修会红），失败查因复测，不降标换交付；缺权限/依赖报缺口、只停受影响项。
 
 ## 授权与执行
 
@@ -55,7 +55,7 @@
 
 ## 自动化上线的完成证据
 
-定时/伙伴/巡检/盯梢凭首轮运行证据（状态/记录/送达）报上线，未跑报「已部署、待首轮验证」和观察项。
+定时/伙伴/巡检凭首轮证据（状态/记录/送达）报上线，未跑报「已部署、待首轮验证」与观察项。
 
 ## 创建对象前先查重
 
@@ -63,7 +63,7 @@
 
 ## 统一审查分级与修复范围
 
-按实际影响定级。Mivo 仅依 `PraiseZhu/Review-PR` 的 `mivo/config/severity.md`，其余见下表（`rules-lib/common/code-review.md`）。
+按影响定级。Mivo 依 `PraiseZhu/Review-PR` `mivo/config/severity.md`，其余见下表（`rules-lib/common/code-review.md`）。
 
 | 等级 | 定义 | 处理 |
 |---|---|---|
@@ -72,7 +72,7 @@
 | P2 一般缺陷 | 本 PR 已证实局部缺陷；含误导性测试、验收未达、声称验证未做 | 本轮修复验证（Mivo 挡合并） |
 | P3：改进建议 | 无功能/安全影响的风格、顺手补测、措辞或无收益优化 | 不报、不修 |
 
-只修确认成立的 P0/P1/P2（附触发条件/错误行为/影响/证据）；未证实列「待核实」，不报不修不降不升；P3 挡外部门禁报冲突不私修；不修低级反馈不等于外发/合并授权。
+只修已证实 P0–P2（附触发/错因/影响/证据）；未证实列「待核实」，不报不修不降不升；P3 挡外部门禁报冲突不私修；不修低级反馈不等于外发/合并授权。
 
 ## Claude 专属
 
