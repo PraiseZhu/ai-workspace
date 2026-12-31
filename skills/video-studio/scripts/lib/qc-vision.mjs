@@ -21,6 +21,7 @@ import { validateVoidRuling, evaluateHandCorrection, evaluateSameModelArbiter, l
 import { randomBytes, randomInt } from 'node:crypto';
 import {
   appendFileSync,
+  constants,
   copyFileSync,
   existsSync,
   linkSync,
@@ -1891,6 +1892,9 @@ function missingObject(phrase) {
 function namesMissingSubject(object, quoted) {
   const subject = missingObject(object);
   if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
+  const core = subject.replace(/^(?:特写|近景|中景|远景|全景|面部|脸部|手部)的?/u, '')
+    .replace(/的?(?:面部|脸部|手部|特写|近景|中景|远景|全景)$/u, '');
+  if (core !== subject && /^\p{Script=Han}{2,}$/u.test(core) && quoted.includes(core)) return true;
   // 对象与修饰语分别核对，不能仅因“模糊的人物”含“人物”就认定符合引文。
   for (const group of visualSubjects) {
     const name = group.find((word) => subject.endsWith(word));
@@ -2286,9 +2290,10 @@ function workerMatchesSession(worker, sessionRef) {
   );
 }
 
-function expectedPackPromptText(film, key, route) {
+function expectedPackPromptText(film, key, route, output) {
   const packPath = nonEmptyTrimmed(key?.pack_dir) || `qc/${key.shot}/v${key.attempt}/pack`;
-  const visionPath = defaultVisionOutputPath(packPath, route);
+  const seat = route === 'video-qc-b' && [1, 2].find(n => output === defaultVisionOutputPath(packPath, route, n));
+  const visionPath = defaultVisionOutputPath(packPath, route, seat);
   return buildFixedQcPrompt({
     codename: film.codename,
     route,
@@ -2298,10 +2303,6 @@ function expectedPackPromptText(film, key, route) {
     packPath,
     visionPath,
   });
-}
-
-function expectedPackPromptSha256(film, key, route) {
-  return sha256Text(expectedPackPromptText(film, key, route));
 }
 
 const VERIFIED_PROMPT_SOURCES = new Set(['receipt', 'text', 'receipt+text']);
@@ -2404,6 +2405,8 @@ function verifySegmentQcSubmission({
   prompt,
   promptSha256,
   existingRecords,
+  allowPair,
+  visionPath,
   modern,
   crewModern,
   legacyDualQc,
@@ -2414,18 +2417,6 @@ function verifySegmentQcSubmission({
     if (!reasons.includes(code)) reasons.push(code);
     if (info !== undefined) details[code] = info;
   };
-
-  // 1. 同包同路只认第一份有效答卷
-  const priorValid = existingRecords.find((r) => r.pack_id === key.pack_id && r.route === route && r.valid === true);
-  if (priorValid) {
-    addReason('DUPLICATE_ROUTE_ANSWER', {
-      pack_id: key.pack_id,
-      route,
-      existing_seq: priorValid.seq,
-      existing_file: priorValid.file,
-      message: `同一验片包（${key.pack_id}）的 ${route} 已存在有效答卷（${priorValid.file}），重验须新出包（新尝试号）`,
-    });
-  }
 
   // 2. 独立性校验：验片员模型与运行框架都必须与本镜制作会话不同，且符合路由与回执
   let independence = 'unverified';
@@ -2529,7 +2520,6 @@ function verifySegmentQcSubmission({
   }
 
   // 3. 核对验片员已按本包登记在 workers.jsonl，且派单方一致
-  const expectedPromptSha = expectedPackPromptSha256(film, key, route);
   const packWorkers = findPackSelfQcWorkers(dir, key.pack_id).filter(
     (w) =>
       w.shot === shotId &&
@@ -2540,6 +2530,29 @@ function verifySegmentQcSubmission({
   const matched = verifierSession
     ? packWorkers.filter((w) => workerMatchesSession(w, verifierSession))
     : [];
+
+  const output = matched[0]?.vision_path;
+  const expectedPromptText = expectedPackPromptText(film, key, route, output);
+  const expectedPromptSha = sha256Text(expectedPromptText);
+  const valid = existingRecords.filter(r => r.pack_id === key.pack_id && r.valid);
+  const prior = valid.find(r => r.route === route);
+  const seat = allowPair && [1, 2].find(n => output === defaultVisionOutputPath(key.pack_dir, route, n));
+  const matchesSeat = seat && resolve(dir, output) === resolve(visionPath)
+    && existsSync(visionPath) && join(realpathSync(dir), output) === realpathSync(visionPath)
+    && !lstatSync(visionPath).isSymbolicLink() && statSync(visionPath).nlink === 1;
+  if (seat && !matchesSeat) {
+    addReason('PROMPT_MISMATCH', { message: '答卷与登记席位的输出路径不符' });
+  }
+  const secondSeat = matchesSeat && valid.length === 1 && prior?.self_qc
+    && prior.vision_path === defaultVisionOutputPath(key.pack_dir, route, 3 - seat)
+    && prior.verifier_session && verifierSession
+    && normalizeSessionRef(prior.verifier_session) !== normalizeSessionRef(verifierSession);
+  if (prior && !secondSeat) {
+    addReason('DUPLICATE_ROUTE_ANSWER', {
+      pack_id: key.pack_id, route, existing_seq: prior.seq, existing_file: prior.file,
+      message: '同包同路已有有效答卷，重验须新出包（新尝试号）',
+    });
+  }
 
   let reg = null;
   let dispatcherSession = nonEmptyTrimmed(dispatcher) || makerSession || null;
@@ -2615,7 +2628,6 @@ function verifySegmentQcSubmission({
     }
 
     // 4. 核对正文 SHA-256 等于固定模板输出，且来源于实际派单正文而非裸指纹
-    const expectedPromptText = expectedPackPromptText(film, key, route);
     const regSha = nonEmptyTrimmed(reg.prompt_sha256)?.toLowerCase() || null;
     if (!regSha || regSha !== expectedPromptSha) {
       addReason('PROMPT_MISMATCH', {
@@ -2682,7 +2694,7 @@ function verifyRecordedSelfQcWorker(dir, film, shot, shotId, attempt, key, rec, 
     nonEmptyTrimmed(rec.verifier_session) ||
     nonEmptyTrimmed(rec.crew?.qc_b?.session_id) ||
     nonEmptyTrimmed(rec.crew?.qc?.session_id);
-  const expectedPromptText = expectedPackPromptText(film, key, rec.route);
+  const expectedPromptText = expectedPackPromptText(film, key, rec.route, rec.vision_path);
   const expectedPromptSha = sha256Text(expectedPromptText);
   const packWorkers = findPackSelfQcWorkers(dir, key.pack_id).filter(
     (w) =>
@@ -2722,7 +2734,10 @@ function verifyRecordedSelfQcWorker(dir, film, shot, shotId, attempt, key, rec, 
       }
       assertIndependent(liveMake, qcSeat);
     }
-    const liveVerifierDigest = extractRouteVerifierDigest(digests, rec.route);
+    const readers = extractRouteVerifierDigest(digests, rec.route);
+    const liveVerifierDigest = Array.isArray(readers)
+      ? readers.find(r => normalizeSessionRef(r?.session_id) === normalizeSessionRef(verifierSession))
+      : readers;
     if (liveVerifierDigest && (!liveVerifierDigest.session_id || normalizeSessionRef(liveVerifierDigest.session_id) === normalizeSessionRef(verifierSession))) {
       const liveQc = digestRoute(
         JSON.stringify(liveVerifierDigest),
@@ -2808,6 +2823,8 @@ export function recordVision({
       prompt,
       promptSha256,
       existingRecords: existing,
+      visionPath,
+      allowPair: legacyDualQc && route === 'video-qc-b' && policy?.same_model_arbiter_shots.includes(shotId),
       modern,
       crewModern,
       legacyDualQc,
@@ -2885,7 +2902,12 @@ export function recordVision({
   mkdirSync(aDir, { recursive: true });
   const seq = existing.length + 1;
   const fileName = `vision-${seq}.json`;
-  copyFileSync(visionAbs, join(aDir, fileName));
+  try {
+    copyFileSync(visionAbs, join(aDir, fileName), constants.COPYFILE_EXCL);
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    throw new VsError(2, 'VISION_OUTPUT_EXISTS', '已有答卷，禁止覆盖：' + fileName);
+  }
   const recordedAt = new Date().toISOString();
   const cleanVoidRequestText =
     typeof voidRequest === 'string' && voidRequest.trim()
@@ -2909,6 +2931,7 @@ export function recordVision({
     ...(selfQcMode
       ? {
           self_qc: true,
+          ...(segCheck?.registration?.vision_path ? { vision_path: segCheck.registration.vision_path } : {}),
           ...(segCheck?.dispatcher_session ? { dispatcher_session: segCheck.dispatcher_session } : {}),
           ...(segCheck?.verifier_session ? { verifier_session: segCheck.verifier_session } : {}),
           ...(segCheck?.prompt_sha256 ? { prompt_sha256: segCheck.prompt_sha256 } : {}),
@@ -3545,12 +3568,16 @@ export function synthesizeReport({
     if (!registering && legacyDualQc && digests?.lead && selected?.crew) {
       try {
         // 混合包的回执已按保留卷会话排好，迁入片再逐份核对真实路由。
-        const receipts = voided?.mixedDigests ?? [digests.qc || digests.qc_b];
+        const pair = dualSameRouteQcB && selfQcMode && !voided;
+        const receipts = voided?.mixedDigests ?? (pair
+          ? activeRecords.map(r => [digests.qc, digests.qc_b].flat().find(d =>
+            d?.session_id && normalizeSessionRef(d.session_id) === normalizeSessionRef(r.verifier_session)))
+          : [digests.qc || digests.qc_b]);
         for (const [i, qc] of receipts.entries()) {
-          const rec = voided?.mixedDigests ? voided.kept[i] : selected;
+          const rec = voided?.mixedDigests ? voided.kept[i] : pair ? activeRecords[i] : selected;
           checkCrew(
             { make: digests.make, qc, lead: digests.lead },
-            voided?.mixedDigests ? { ...rec.crew, qc: rec.crew.qc || rec.crew.qc_b } : rec.crew,
+            voided?.mixedDigests || pair ? { ...rec.crew, qc: rec.crew.qc || rec.crew.qc_b } : rec.crew,
             crewModern,
             { legacyDualQc: true, qcRoute: rec.route },
           );
