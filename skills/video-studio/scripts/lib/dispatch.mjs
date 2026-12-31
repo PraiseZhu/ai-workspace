@@ -1,3 +1,4 @@
+import { loadQcPolicy } from './qc-policy.mjs';
 import { hasLegacyDualQc, hasProduction } from './approvals.mjs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -265,13 +266,13 @@ export function readWorkers(filmDir) {
     });
 }
 
-export function defaultVisionOutputPath(packPath, route) {
+export function defaultVisionOutputPath(packPath, route, seat) {
   const cleanPackPath = typeof packPath === 'string' && packPath.trim() ? packPath.trim() : '';
   const cleanRoute = typeof route === 'string' && route.trim()
     ? route.trim().replace(/[^a-zA-Z0-9._-]+/g, '-')
     : '';
   if (!cleanRoute) return `${cleanPackPath}/out/vision.json`;
-  return `${cleanPackPath}/out/vision-${cleanRoute}.json`;
+  return `${cleanPackPath}/out/vision-${cleanRoute}${seat ? '-' + seat : ""}.json`;
 }
 
 export function readQcPackMeta(filmDir, shotId, attempt, route = null) {
@@ -335,6 +336,8 @@ export function buildFixedQcPrompt({ codename, route, shotId, attempt, packId, p
     ...(cleanPackId ? [`验片包编号：${cleanPackId}`] : []),
     `验片包路径：${cleanPackPath}`,
     `答卷输出路径：${cleanVisionPath}`,
+    ...(/vision-video-qc-b-[12]\.json$/.test(cleanVisionPath)
+      ? ['使用新会话，独占创建答卷文件（wx），已存在则报错退出，禁止覆盖。'] : []),
     '仅读取上述验片包目录内的文件并按 questions.json 规则作答，将结果写入上述答卷输出路径（以本路径为准）；不读包外文件，不询问确认。',
   ].join('\n');
 }
@@ -567,7 +570,12 @@ export function buildFilmDispatchTemplate(
       create_worker: { ...tpl.create_worker, model_group: 'video-qc-q' },
     };
   }
+  const assertVacant = path => {
+    if (lstatSync(join(dir, path), { throwIfNoEntry: false }))
+      throw new VsError(2, 'VISION_OUTPUT_EXISTS', '答卷已存在，禁止覆盖：' + path);
+  };
   if (isLegacyFilm && role === 'qc-b') {
+    if (packMeta) assertVacant(packMeta.vision_path);
     return {
       allowed_readbacks: routeAllowed('video-qc-b'),
       ...buildDispatchTemplate('qc-b', baseParams, { shot, env, configPath, modern: false, allowLegacyQcB: true }),
@@ -593,6 +601,39 @@ export function buildFilmDispatchTemplate(
           title:'make-' + film.codename + '-' + segment + '丨' + baseParams.mmdd }, { modern }) };
     });
     return { ...progress, templates };
+  }
+  if (isDualQcRole && role === 'qc' && packMeta) {
+    const first = dispatchCandidates('video-qc')[0];
+    const allowed = routeAllowed('video-qc');
+    // 无签署策略的旧迁入包保留原组合模板。
+    if (!allowed.includes(first.harness + '/' + first.model)) {
+      const policy = loadQcPolicy(dir, approvalOpts);
+      if (policy) {
+        if (!policy.same_model_arbiter_shots.includes(packMeta.shot)) {
+          throw new VsError(2, 'WAIT_FOR_CREW', 'video-qc 首选候选与制作同框架，托管派发排除不了');
+        }
+        const route = 'video-qc-b';
+        const readers = routeAllowed(route);
+        const head = dispatchCandidates(route)[0];
+        if (!readers.includes(head.harness + '/' + head.model) || head.model === actual.make.model)
+          throw new VsError(2, 'WAIT_FOR_CREW', 'video-qc-b 首选候选不可用');
+        const buildSeat = seat => {
+          const vision_path = defaultVisionOutputPath(packMeta.pack_path, route, seat);
+          assertVacant(vision_path);
+          const label = workerLabel('qc-b-' + seat, film.codename);
+          return {
+            allowed_readbacks: readers,
+            ...buildDispatchTemplate('qc-b', { ...baseParams, label, vision_path },
+              { shot, env, configPath, modern: false, allowLegacyQcB: true }),
+          };
+        };
+        return { ...buildSeat(1), dual_qc: true, required_routes: [route, route], secondary: buildSeat(2) };
+      }
+    }
+  }
+  if (isDualQcRole && packMeta) {
+    assertVacant(packMeta.vision_path);
+    assertVacant(defaultVisionOutputPath(packMeta.pack_path, 'video-qc-b'));
   }
   const primary = {
     allowed_readbacks: preLead ? routeAllowed('video-lead') : isDualQcRole
@@ -1274,15 +1315,23 @@ export function recordDispatchReceipt(
     }
 
     if (packMeta) {
-      expectedPromptText = buildFixedQcPrompt({
+      const seatPrompt = visionPath => buildFixedQcPrompt({
         codename: film.codename,
         route: spec.model_group,
         shotId: packMeta.shot,
         attempt: packMeta.attempt,
         packId: packMeta.pack_id,
         packPath: packMeta.pack_path,
-        visionPath: packMeta.vision_path,
+        visionPath,
       });
+      if (legacyDualQc && role === 'qc-b' && !alternate &&
+          loadQcPolicy(dir, approvalOpts)?.same_model_arbiter_shots.includes(packMeta.shot)) {
+        for (const seat of [1, 2]) {
+          const path = defaultVisionOutputPath(packMeta.pack_path, spec.model_group, seat);
+          if (sha256Text(seatPrompt(path)) === promptSha) packMeta.vision_path = path;
+        }
+      }
+      expectedPromptText = seatPrompt(packMeta.vision_path);
       expectedPromptSha = sha256Text(expectedPromptText);
       for (const summary of promptEvidence.summaries) {
         if (!matchesPromptSummary(expectedPromptText, summary)) {
