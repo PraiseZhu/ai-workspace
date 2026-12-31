@@ -139,14 +139,19 @@ export function startRequest({ knowledge, specialty, root, device, buildDigest, 
     pin_new_lead: false,
     reason: '独立 issue 执行会话不置顶，后台归档按 BUILD 验收结论保留',
   };
-  const card = standalone ? readRepoCard(pullDeclaration(issue?.body).pr_repo ?? repo, cardsDir) : null;
+  const parentPrRepo = (() => {
+    const line = String(issue?.body ?? '').trimStart().split(/\r?\n/, 1)[0];
+    return /^>\s*.*?\bPR\s+都在\s+(\x60?)([\w.-]+\/[\w.-]+)\1(?=$|[\s，,。；;）)·])/i.exec(line)?.[2] ?? null;
+  })();
+  const cardRepo = standalone ? (pullDeclaration(issue?.body).pr_repo ?? repo) : parentPrRepo;
+  const card = cardRepo ? readRepoCard(cardRepo, cardsDir) : null;
   let followupMessage = formatRepoCardForDispatch(card);
   const newDirect = standalone && !offline && !replaceLead && !logicFailed && !video;
   const fresh = newDirect && followupMessage;
   const packet = fresh ? delivery({ knowledge, repo, ref, role: 'executor',
     author: issue.user?.login, setting: specialty, body: issue.body }) : null;
   if (packet) followupMessage += '\n\n' + packet.text;
-  else if (card?.product_rules && project) {
+  else if (standalone && card?.product_rules && project) {
     const summary = productSummary(card, project.trim(), loadIssue(), ref);
     if (summary) followupMessage += '\n\n' + summary;
   }
