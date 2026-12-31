@@ -2,9 +2,10 @@
 // 1. 每个 face_closeup 镜头的目标角色都已登记独立于考题的对照图（复用 qc-vision 特写判据）；
 // 2. 按镜头标记推出所需看图考卷，在本片会派的每条验片路由上均为 trusted（复用 exam 可信读取与路由推导）；
 // 3. 开拍前出图额度检查通过（复用 pre-budget）。
-import { lstatSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { hasLegacyDualQc, listAllApprovalFiles, listGateFilesInDir, verifyApprovalFile } from './approvals.mjs';
+import { WORKERS_FILE } from './dispatch.mjs';
 import { loadBible } from './contract.mjs';
 import {
   evaluateSuiteRouteTrust,
@@ -121,6 +122,34 @@ function resolveFilmQcMode(dir, film, approvalOpts) {
     legacy_dual_qc: legacyDualQc,
     mode: modern ? 'modern' : 'legacy_dual_qc',
   };
+}
+
+// dispatch record 按时间追加，改派只替换原席位。不能从共享题库里有没有备用成绩反推派工。
+function readQwenSeats(dir) {
+  const path = join(dir, WORKERS_FILE);
+  const seats = new Map();
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return seats;
+  if (!stat.isFile()) throw new VsError(EXIT_CODES.ERROR, 'WORKERS_UNREADABLE', '派工登记不是普通文件');
+  const inactive = new Set(['archived', 'closed', 'replaced', 'inactive', 'released', 'finished', 'removed']);
+  try {
+    for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const record = JSON.parse(line);
+      const id = record.worker_id || record.session_id;
+      if (record.archived || inactive.has(record.status)) {
+        for (const [route, worker] of seats) if (worker === id) seats.delete(route);
+        continue;
+      }
+      if (!['qc', 'qc-b'].includes(record.role) || !record.managed_by || !id) continue;
+      const route = 'video-' + record.role;
+      if (record.model_group === route) seats.delete(route);
+      if (record.model_group === 'video-qc-q' && record.route === route) seats.set(route, id);
+    }
+  } catch {
+    throw new VsError(EXIT_CODES.ERROR, 'WORKERS_UNREADABLE', '无法读取派工登记 workers.jsonl');
+  }
+  return seats;
 }
 
 function sortRoutes(routes) {
@@ -265,6 +294,7 @@ export function checkReadiness(
     }
   }
 
+  const qwenSeats = !qcMode.modern && suiteShots.size ? readQwenSeats(dir) : new Map();
   const requiredSuites = [];
   const examIssues = [];
   if (policyIssue) {
@@ -292,6 +322,8 @@ export function checkReadiness(
 
     const evalRes = evaluateSuiteRouteTrust(resolvedLibDir, suite, {
       requiredRoutes: routesToCheck,
+      qwenSeats,
+      allowSameModel: shotIds.every(id => policy?.same_model_arbiter_shots?.includes(id)),
       modern: qcMode.modern,
       trust,
       manifest,
