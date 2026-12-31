@@ -1305,6 +1305,9 @@ function successionProof(dir, payload, options) {
     if (!active?.payload.production.legacy_migrate ||
         !legacyDualQcFromActive(dir, active, options) ||
         !(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at))) return null;
+    // 只有开拍后签的增补需要新开拍覆盖后续全部修订。旧签批仍可承接已核准的外传规则增补。
+    if (payload.egress_revision && migration.revisions.some(rev =>
+      Date.parse(rev.at) >= Date.parse(active.payload.signed_at))) return null;
     return { revisions: migration.revisions, opening: active.approval_file, active, previousOpening };
   } catch {
     // 无法证明承接时，调用方仍报告原覆盖文件错误。
@@ -1344,12 +1347,14 @@ function directorFilesMatch(files, filmSha) {
       field === 'film_sha256' ? sha === filmSha : sha === null);
 }
 
-function traceRevisions(proof, item, actualSha) {
+function traceRevisions(proof, item, actualSha, signedAt) {
   const key = revisionFields.get(item.path);
   if (!proof || !key) return null;
   let expected = item.sha256.toLowerCase();
   const revisions = [];
+  const signed = Date.parse(signedAt);
   for (const [index, revision] of proof.revisions.entries()) {
+    if (Date.parse(revision.at) <= signed) continue;
     let before = revision.previous_files?.[key];
     let after = revision.updated_files?.[key];
     if (['director-replace', 'egress-allowlist'].includes(revision.type)) {
@@ -2100,14 +2105,14 @@ export function verifyApprovalFile(
     const filesCheck = verifyFilesMatchDisk(dir, payload.files || [], payload.pack_dir || null, (item, actualSha) => {
       if (carried && ((item.path === 'film.json' && actualSha === carried.film_sha256) ||
           (item.path === LEGACY_MIGRATION_MARKER && actualSha === carried.marker_sha256))) return true;
-      if (payload.egress_revision) return false;
+      if (payload.egress_revision && !['shots.json', 'bible.json'].includes(item.path)) return false;
       const edit = item.path === 'edit/edl.json' && ['g1', 'scope'].includes(effectiveGate);
       if (!edit && !revisionFields.has(item.path)) return false;
       if (proof === undefined) proof = successionProof(dir, payload, { env, configPath, pubPath });
       // 与终验同样核对 g3 范围。查找范围批准的内层遍历不再递归。
       const source = edit
         ? editSuccession(dir, proof, payload, item, actualSha, { env, configPath, pubPath, checkScope: scopeCoverage })
-        : traceRevisions(proof, item, actualSha);
+        : traceRevisions(proof, item, actualSha, payload.signed_at);
       if (!source) return false;
       succession.push(source);
       return true;
