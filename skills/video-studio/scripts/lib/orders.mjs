@@ -4348,6 +4348,51 @@ function activeWorkersList(workerRows) {
     .filter(isWorkerActive);
 }
 
+function formatSessionAddress(device, session) {
+  if (!session) return '';
+  return device ? `${device}::${session}` : session;
+}
+
+function canonicalCandidateAddress(cand) {
+  return formatSessionAddress(cand?.device || null, cand?.session || null);
+}
+
+function resolveCanonicalWorkerAddress(address, workerRow) {
+  const req = splitSessionAddress(address);
+  if (!req.session || !workerRow) return null;
+  const cands = workerCandidateAddresses(workerRow);
+  for (const cand of cands) {
+    if (cand.session !== req.session) continue;
+    if (req.device && cand.device && req.device !== cand.device) continue;
+    // 禁止用未在 workers.jsonl 登记过的设备前缀覆写裸登记记录，防止错机叫醒。
+    if (req.device && !cand.device) continue;
+    return canonicalCandidateAddress(cand);
+  }
+  return null;
+}
+
+function resolveCanonicalDirectorAddress(dir, requestedOwner, directorSession) {
+  if (!directorSession) return null;
+  const req = splitSessionAddress(requestedOwner);
+  const dirAddr = splitSessionAddress(directorSession);
+  if (!req.session || !dirAddr.session || req.session !== dirAddr.session) return null;
+  if (dirAddr.device) {
+    if (req.device && req.device !== dirAddr.device) return null;
+    return formatSessionAddress(dirAddr.device, dirAddr.session);
+  }
+  if (!req.device) {
+    return dirAddr.session;
+  }
+  // film.json 主控为裸号而入参带设备前缀时，仅当 workers.jsonl 在册主控明确登记了该设备才放行。
+  const { exists, rows } = readWorkersLedger(dir);
+  if (!exists) return null;
+  const latest = latestWorkerForAddress(rows, requestedOwner);
+  if (!isWorkerActive(latest)) return null;
+  const role = typeof latest.role === 'string' ? latest.role.trim().toLowerCase() : '';
+  if (role !== 'lead' && role !== 'director') return null;
+  return resolveCanonicalWorkerAddress(requestedOwner, latest);
+}
+
 function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam, shotId, ownerSegment, shotsById }) {
   const directorSession = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
   if (!hasOwnerParam || requestedOwner === undefined) {
@@ -4357,8 +4402,10 @@ function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam,
   const trimmed = requestedOwner.trim();
   requireOrder(Boolean(splitSessionAddress(trimmed).session), '升档发起会话 owner 地址无效');
 
-  if (directorSession && sameSessionAddress(trimmed, directorSession)) {
-    return trimmed;
+  if (directorSession && splitSessionAddress(trimmed).session === splitSessionAddress(directorSession).session) {
+    const canonicalDirector = resolveCanonicalDirectorAddress(dir, trimmed, directorSession);
+    requireOrder(Boolean(canonicalDirector), `发起会话主控设备前缀与已登记主控不符：${trimmed}`);
+    return canonicalDirector;
   }
 
   const { exists, rows: workerRows } = readWorkersLedger(dir);
@@ -4367,6 +4414,8 @@ function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam,
   requireOrder(Boolean(latest), `发起会话未在 workers.jsonl 登记：${trimmed}`);
   requireOrder(isWorkerActive(latest), `发起会话已停用，不能发起升档：${trimmed}`);
   requireOrder(isMakerWorkerRow(latest), `发起会话不是有效制作会话，不能发起升档：${trimmed}`);
+  const canonicalMaker = resolveCanonicalWorkerAddress(trimmed, latest);
+  requireOrder(Boolean(canonicalMaker), `发起会话设备前缀未在 workers.jsonl 核实：${trimmed}`);
 
   const scope = extractWorkerScope(latest);
   const segLabel = ownerSegment || '未知';
@@ -4387,22 +4436,22 @@ function resolveUpgradeOwner(dir, film, source, { requestedOwner, hasOwnerParam,
         `发起会话 ${trimmed} 负责镜头 ${[...scope.shots].join(',') || '无'}，不能为镜头 ${shotId} 发起升档`,
       );
     }
-    return trimmed;
+    return canonicalMaker;
   }
 
   const shotDoc = shotId ? shotsById.get(shotId) : null;
   const shotOwner = typeof shotDoc?.owner === 'string' ? shotDoc.owner.trim() : '';
   if (shotOwner) {
     requireOrder(
-      sameSessionAddress(trimmed, shotOwner),
+      sameSessionAddress(canonicalMaker, shotOwner),
       `发起会话 ${trimmed} 不是镜头 ${shotId}（分段 ${segLabel}）的归属制作会话`,
     );
-    return trimmed;
+    return canonicalMaker;
   }
 
   const draftOwner = typeof source?.owner === 'string' ? source.owner.trim() : '';
-  if (draftOwner && sameSessionAddress(trimmed, draftOwner)) {
-    return trimmed;
+  if (draftOwner && sameSessionAddress(canonicalMaker, draftOwner)) {
+    return canonicalMaker;
   }
 
   requireOrder(
@@ -4438,6 +4487,7 @@ function resolveUpgradeWakeTarget(upgradeOrder, film) {
 function resolveDraftWakeTarget(dir, film, source, { shotId, ownerSegment, shotsById }) {
   const directorSession = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
   const draftOwner = typeof source?.owner === 'string' ? source.owner.trim() : '';
+  const shotOwner = shotId && typeof shotsById.get(shotId)?.owner === 'string' ? shotsById.get(shotId).owner.trim() : '';
   let workerRows = [];
   try {
     const read = readWorkersLedger(dir);
@@ -4445,26 +4495,31 @@ function resolveDraftWakeTarget(dir, film, source, { shotId, ownerSegment, shots
   } catch {
     workerRows = [];
   }
-  const isRegisteredActiveMaker = (addr) => {
-    if (!addr || !workerRows.length) return false;
+  const resolveEligibleTarget = (addr) => {
+    if (!addr) return null;
+    if (directorSession && splitSessionAddress(addr).session === splitSessionAddress(directorSession).session) {
+      return resolveCanonicalDirectorAddress(dir, addr, directorSession);
+    }
+    if (!workerRows.length) return null;
     const latest = latestWorkerForAddress(workerRows, addr);
-    if (!isMakerWorkerRow(latest)) return false;
+    if (!isMakerWorkerRow(latest)) return null;
+    const canonical = resolveCanonicalWorkerAddress(addr, latest);
+    if (!canonical) return null;
     const scope = extractWorkerScope(latest);
-    if (!scope.hasExplicitScope) return true;
-    if (scope.hasSegmentField && (!ownerSegment || !scope.segments.has(ownerSegment))) return false;
-    if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return false;
-    return scope.segments.size > 0 || scope.shots.size > 0;
+    if (!scope.hasExplicitScope) return canonical;
+    if (scope.hasSegmentField && (!ownerSegment || !scope.segments.has(ownerSegment))) return null;
+    if (scope.hasShotsField && (!shotId || !scope.shots.has(shotId))) return null;
+    return (scope.segments.size > 0 || scope.shots.size > 0) ? canonical : null;
   };
 
+  // 与 resolveUpgradeOwner 保持同一归属优先级：
+  // 1) workers.jsonl 中显式声明本段/本镜范围的唯一活跃制作会话（显式范围权威）；
+  // 2) shots.json 当前镜头 owner（换人后不再发给已无权升档的草稿原 owner）；
+  // 3) 仅当 shots.json 未写 owner 时，才回落到草稿原单 owner；
+  // 4) 最后回落到现任主控。
   let target = null;
-  if (draftOwner && ((directorSession && sameSessionAddress(draftOwner, directorSession)) || isRegisteredActiveMaker(draftOwner))) {
-    target = draftOwner;
-  }
-  if (!target && shotId) {
-    const shotOwner = typeof shotsById.get(shotId)?.owner === 'string' ? shotsById.get(shotId).owner.trim() : '';
-    if (shotOwner && ((directorSession && sameSessionAddress(shotOwner, directorSession)) || isRegisteredActiveMaker(shotOwner))) {
-      target = shotOwner;
-    }
+  if (shotOwner) {
+    target = resolveEligibleTarget(shotOwner);
   }
   if (!target && ownerSegment && workerRows.length) {
     const segMakers = activeWorkersList(workerRows).filter(row => {
@@ -4477,11 +4532,14 @@ function resolveDraftWakeTarget(dir, film, source, { shotId, ownerSegment, shots
     });
     if (segMakers.length === 1) {
       const cands = workerCandidateAddresses(segMakers[0]);
-      if (cands.length) target = cands[0].raw;
+      if (cands.length) target = canonicalCandidateAddress(cands[0]);
     }
   }
+  if (!target && !shotOwner && draftOwner) {
+    target = resolveEligibleTarget(draftOwner);
+  }
   if (!target && directorSession) target = directorSession;
-  if (!target && !directorSession && draftOwner) target = draftOwner;
+  if (!target && !directorSession && !shotOwner && draftOwner) target = draftOwner;
   return {
     owner: target,
     target,

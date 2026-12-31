@@ -264,13 +264,15 @@ test('#1045 SC1 本段已登记制作会话可发起升档并记为 owner，别�
     assert.deepEqual(readFileSync(f.ledger), before);
   };
 
-  // 别段制作会话、未登记会话、已停用会话、非制作角色、旧导演、错设备前缀、空 owner 全部拒收
+  // 别段制作会话、未登记会话、已停用会话、非制作角色、旧导演、错设备前缀、伪造主控/制作设备前缀、空 owner 全部拒收
   expectDenied('p1', 'bad-cross-seg', 'dev-b::sess-seg-2', /属于分段 2/);
   expectDenied('p1', 'bad-unreg', 'sess-unregistered', /未在 workers\.jsonl 登记/);
   expectDenied('p1', 'bad-archived', 'sess-seg-1-old', /已停用/);
   expectDenied('p1', 'bad-qc', 'sess-qc-1', /不是有效制作会话/);
   expectDenied('p1', 'bad-former', 'former-director', /未在 workers\.jsonl 登记/);
   expectDenied('d2', 'bad-device', 'dev-wrong::sess-seg-2', /未在 workers\.jsonl 登记/);
+  expectDenied('p1', 'bad-fake-maker-dev', 'other-device::sess-seg-1', /设备前缀/);
+  expectDenied('d4', 'bad-fake-lead-dev', 'other-device::current-director', /设备前缀/);
   expectDenied('d4', 'bad-no-scope', 'sess-seg-3', /无法从片子目录核实/);
   expectDenied('p1', 'bad-empty', '   ', /不能为空/);
 
@@ -281,8 +283,8 @@ test('#1045 SC1 本段已登记制作会话可发起升档并记为 owner，别�
   assert.equal(up1.owner, 'sess-seg-1');
   assert.equal(up1.phase, 'upgrade');
 
-  // 2. 带设备前缀的本段已登记制作会话发起成功
-  const r2 = cliUpgrade('d2', 'up-d2', 'dev-b::sess-seg-2');
+  // 2. workers.jsonl 已记 device=dev-b 时，传裸号 sess-seg-2 仍规范化补回 dev-b::sess-seg-2，防止对账叫醒错电脑
+  const r2 = cliUpgrade('d2', 'up-d2', 'sess-seg-2');
   assert.equal(r2.status, 0, r2.stdout + r2.stderr);
   assert.equal(JSON.parse(r2.stdout).order.owner, 'dev-b::sess-seg-2');
 
@@ -417,4 +419,38 @@ test('#1045 SC3 order remind 按升档单 owner 列出叫醒对象，不再一�
   const cliBoth = f.signing.runVs(['order', 'remind', '--film', f.dir, '--draft', 'p1', '--order', 'up-p1']);
   assert.equal(cliBoth.status, 2);
   assert.match(cliBoth.stdout + cliBoth.stderr, /不能同时传/);
+});
+
+test('#1045 预审回归：镜头换人后草稿到期提醒发给新归属制作会话而非前任，并保留登记设备前缀', t => {
+  const f = fixture(t, false, 'maker-old');
+  const filmPath = join(f.dir, 'film.json');
+  const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+  film.director_session = 'current-director';
+  writeFileSync(filmPath, JSON.stringify(film));
+
+  const shotsPath = join(f.dir, 'shots.json');
+  const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+  shotsDoc.shots.push({ id: 'S05', duration_sec: 1, mode: 'A', owner: 'maker-new' });
+  writeFileSync(shotsPath, JSON.stringify(shotsDoc));
+
+  const recordedAt = new Date(f.now).toISOString();
+  writeFileSync(join(f.dir, 'workers.jsonl'), [
+    { type: 'worker', role: 'lead', session_id: 'current-director', model_group: 'video-lead', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+    { type: 'worker', role: 'make', session_id: 'maker-old', model_group: 'video-make', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+    { type: 'worker', role: 'make', session_id: 'maker-new', device: 'dev-make', model_group: 'video-make', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n');
+
+  f.budget();
+  f.register();
+  f.reply(4);
+
+  // 前任 maker-old 无权升档，新归属 maker-new 可升档
+  rejectUnchanged(f, () => draftAction(f.dir, 'upgrade', { draft: 'd5', order: 'up-old', owner: 'maker-old' }, f.now, f.opts), /不是镜头 S05/);
+  const rPre = draftAction(f.dir, 'remind', { draft: 'd5' }, f.now + 10 * 86400000, f.opts);
+  assert.equal(rPre.draft_id, 'd5');
+  assert.equal(rPre.owner, 'dev-make::maker-new');
+  assert.equal(rPre.target, 'dev-make::maker-new');
+  assert.equal(rPre.role, 'owner');
+  const upNew = draftAction(f.dir, 'upgrade', { draft: 'd5', order: 'up-new', owner: 'maker-new' }, f.now + 10 * 86400000, f.opts);
+  assert.equal(upNew.order.owner, 'dev-make::maker-new');
 });
