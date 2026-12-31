@@ -423,6 +423,7 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     Object.assign(bad.answers.find((a) => a.id === must1.id), naPayload, { note: badNote });
     assert.ok(validateVisionReport(bad, k).reasons.includes('BAD_SCHEMA'), badNote);
   }
+  const coloredLight = ['红光', '蓝光', '暖光', '暗光', '亮光', '彩光', '金光', '白光', '冷光', '紫色光'];
   const ambientLight = ['晦暗', '昏蒙蒙', '灰暗', '暗黑', '阴暗', '幽暗', '昏黑', '暗沉', '昏暗', '暗淡', '漆黑', '黑暗', '光亮', '明亮'];
   // 编号、文件角色、归属和无法判断都不是画面依据。
   for (const detail of [
@@ -510,6 +511,9 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
       .flatMap((tone) => ['', '色', '色调', '光'].map((suffix) =>
         '属于 S57，本刻分镜没有灯光处于' + tone + suffix + '中')),
     ...ambientLight.map((tone) => '属于 S57，本刻分镜没有灯光处于' + tone + '色调中'),
+    ...coloredLight.map((light) => '属于 S57，本刻分镜没有灯光处于' + light + '中'),
+    ...['极', '非常', '十分', '特别', '格外', '略微偏', '挺', '超', '相当', '有点'].flatMap((degree) =>
+      ['暗', '亮', '黄', '白', '红'].map((tone) => '属于 S57，本刻分镜没有灯光处于' + degree + tone + '中')),
     '属于 S57，该画面是另一时刻',
     '属于 S57，reference-storyboard-first.png 是参考图',
     '属于 S57，末帧画面没有室内厅堂',
@@ -605,6 +609,8 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     ...ambientLight.map((light) => '本刻分镜没有人物处于' + light + '中'),
     ...ambientLight.map((tone) => '本刻分镜没有人物处于' + tone + '色调中'),
     '本刻分镜没有人物处于蓝色的房间里',
+    ...coloredLight.map((light) => '本刻分镜没有人物处于' + light + '中'),
+    '本刻分镜没有人物处于红光的房间里',
     '本刻分镜没有人物处于灰暗的室内中',
     '本刻分镜没有人物站在偏黄的草地上',
     '本刻分镜没有人物处于黑暗里',

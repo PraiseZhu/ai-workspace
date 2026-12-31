@@ -1780,12 +1780,14 @@ const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|�
 function isSpatialComplement(subject, text) {
   const core = text.replace(/(?:当中|之[中内上下]|[里内中上下])$/u, '');
   if (!core || /状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件/u.test(core)) return false;
-  // “人物处于昏暗中”写的是环境，“灯光处于昏暗中”只评价光源亮度。
+  // “人物处于红光中”描述环境，“灯光处于红光中”只描述光源颜色。
+  const source = lightSources.some((name) => subject.endsWith(name));
   const tone = core.replace(/(?:色调|色光|色|调|光)$/u, '');
   const ambientLight = /^(?:昏暗|暗淡|漆黑|黑暗|光亮|明亮|灰暗|暗黑|阴暗|幽暗|昏黑|暗沉|晦暗|昏蒙蒙)$/u;
-  if (ambientLight.test(tone)) {
-    return !lightSources.some((name) => subject.endsWith(name));
-  }
+  const color = /[明暗亮白灰黑红黄蓝绿紫青橙粉褐棕金银彩冷暖]$/u;
+  if (ambientLight.test(tone) || (core.endsWith('光') && color.test(tone))) return !source;
+  // 光源的亮度与颜色不因前置程度词而变成地点。房间、草地等仍按最终的地点名词判。
+  if (source && color.test(tone)) return false;
   // “流/色/影”也常是环境名词的一部分，只匹配完整的画质词。
   const quality = /(?:闪烁|频闪|过曝|欠曝|熄灭|关闭|开启|不足|重影|变形|噪点|异常|虚化|畸变|偏色|拖影|卡顿|锯齿|破损|穿模|拖尾|残影|色差|朦胧)$/u;
   // 色偏和亮度变化是对对象的评价；“偏黄的草地”则以地点名词结尾。
