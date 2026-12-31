@@ -150,7 +150,7 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 ### 执行会话
 
 1. 下单前必须通过 `vs.mjs order check` 与 `vs.mjs egress check`（开拍后单镜升版只影响被改镜头，未改镜头带 `--shot <镜号>` 照常放行）；调用 `vs.mjs order add` 通过门禁并登记后立即结束本轮，不挂轮询。
-2. 收到「收取」叫醒后再执行 `vs.mjs order collect`；全片 480P 粗剪确认通过（或未被点名要改）后，由所属分段的已登记制作会话用 `vs.mjs order upgrade --owner <本会话>` 经文件锁自登记升档，到期由 `vs.mjs order remind` 按升档单 `owner` 直接叫醒收取（`import` 与 `import-void` 仍只归主控）；若同一去重键存在状态不明的在途单，先查单不重发。
+2. 收到「收取」叫醒后再执行 `vs.mjs order collect`；全片 480P 粗剪确认通过（或未被点名要改）后，由所属分段的已登记制作会话用 `vs.mjs order upgrade --owner <本会话>` 经文件锁自登记升档，到期由 `vs.mjs order remind` 按升档单 `owner` 列出提醒对象、并由视频对账（`vs-reconcile.mjs` / `vs-tick.py`）叫醒对应制作会话收取（`import` 与 `import-void` 仍只归主控）；若同一去重键存在状态不明的在途单，先查单不重发。
 3. 段内验片由本段制作会话按 `vs.mjs qc-program`、`vs.mjs qc pack`、`vs.mjs dispatch qc` / `dispatch qc-b`、`vs.mjs dispatch record` 与 `vs.mjs qc record --self-qc` 自派自收；仅双路分歧、作废请求和待人工交主控裁定。
 4. 同一镜头同一种缺陷自动返修最多 2 次，再改必须换做法或模型。
 5. 场次完成后回复最后一行写 `【已收尾】`。

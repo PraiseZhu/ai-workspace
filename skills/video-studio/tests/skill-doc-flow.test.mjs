@@ -64,6 +64,7 @@ test('SC1 三份说明不再出现旧口径（四段上限、每段草稿卡不�
     { label: '用户只需确认分段草稿和成片', re: /用户只需确认分段草稿和成片/ },
     { label: '由主控串行登记和去重', re: /由主控串行登记和去重/ },
     { label: '已撤回的 gate verify --shot', re: /gate\s+verify[^\n`]*--shot/ },
+    { label: '误把 order remind 写成直接叫醒', re: /order remind[^。\n]*直接叫醒|到期提醒（`vs\.mjs order remind`）按升档单 `owner` 叫醒/ },
   ];
 
   const hits = [];
@@ -191,6 +192,8 @@ test('SC2 film-roll/SKILL.md 第 4 步写明各段自登记下单/收片/升档�
     'vs.mjs order upgrade --owner',
     '自登记',
     'vs.mjs order remind',
+    '列出到期应收取的提醒对象',
+    '视频对账',
     'import-void',
     '只归主控',
     '480P 草稿',
@@ -199,9 +202,11 @@ test('SC2 film-roll/SKILL.md 第 4 步写明各段自登记下单/收片/升档�
     '全片粗剪',
     '一次确认',
     'vs.mjs order reply',
+    '收到「通过」或「要改」任一有效回复后',
+    '视频恢复制作',
     '全片同时升 1080P',
-    '未被点名的段直接升 1080P',
-    '单独再确认',
+    '未被点名的段恢复后直接升 1080P',
+    '单独发再确认卡',
   ]) {
     assert.ok(step4.includes(must), `film-roll/SKILL.md 第 4 步缺少「${must}」`);
   }
