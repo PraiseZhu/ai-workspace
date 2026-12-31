@@ -1842,7 +1842,7 @@ export function evaluateSuiteRouteTrust(
       return {
         route, model_readback: QWEN, status: trusted ? 'trusted' : 'untrusted',
         code: trusted ? null : 'EXAM_UNTRUSTED',
-        reason: trusted ? null : checked.reason || `Qwen4 缺少 ${suite} 的两集成绩`,
+        reason: trusted ? null : checked.reason || qwenRequirement(manifestSuite),
       };
     }
     if (!normalizedEntry) {
