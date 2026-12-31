@@ -451,23 +451,135 @@ test('SC4 草稿里仍有「待判」时 --apply 拒绝写入并列出所有未�
   });
 });
 
-test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或会话编号、closeout 逐字相同、证据含审查结论与 lead 证据、差异仅在 result 与 BUILD 复跑段', () => {
+test('SC1/SC3 多 PR 与多子单同前缀编号（#12 vs #123）精确匹配仓库与编号边界，不误带上未同步 PR', () => {
+  withTempDir((dir) => {
+    const { mergedSha } = initTempGitRepo(dir);
+    const unsyncedSha = 'f'.repeat(40);
+    const pr12 = 'org/demo#12';
+    const pr123 = 'org/demo#123';
+    const facts = {
+      root: 'org/demo#100',
+      revision: 'rev-prefix',
+      prs: [],
+      children: [
+        {
+          ref: 'org/demo#12',
+          prs: [{ ref: pr12, head: '1'.repeat(40), mergeCommit: unsyncedSha, merged: true }],
+        },
+        {
+          ref: 'org/demo#123',
+          prs: [{ ref: pr123, head: '2'.repeat(40), mergeCommit: mergedSha, merged: true }],
+        },
+      ],
+      sc: [
+        {
+          id: 'SC1',
+          text: 'SC1 完整引用 org/demo#123 单测。验证：unit（测试点：tests/pass-skip.test.mjs）',
+          layer: 'unit',
+        },
+        {
+          id: 'SC2',
+          text: 'SC2 URL 引用 https://github.com/org/demo/pull/123 单测。验证：unit（测试点：tests/pass-skip.test.mjs）',
+          layer: 'unit',
+        },
+      ],
+      handoffs: [{
+        number: 1,
+        body: makeHandoffBody({
+          scRows: [
+            { id: 'SC1', evidence: '见 org/demo#123 实测通过' },
+            { id: 'SC2', evidence: '见 https://github.com/org/demo/pull/123 通过' },
+          ],
+          closeout: makeCloseout(pr123),
+        }),
+      }],
+      closeout: { schema: 1, closeout: makeCloseout(pr123) },
+      merged_pr_audit: [
+        { pr: pr12, head: '1'.repeat(40), ok: true, detail: 'PR12 审查结论' },
+        { pr: pr123, head: '2'.repeat(40), ok: true, detail: 'PR123 审查结论' },
+      ],
+    };
+
+    const draft = buildDraft(facts, { rerun: true, repoDir: dir });
+    for (const row of draft.sc) {
+      assert.ok(row.evidence.includes(`${pr123} 合并 head 22222222`), `应命中 #123: ${row.evidence}`);
+      assert.ok(row.evidence.includes('PR123 审查结论'), `应含 #123 审查结论: ${row.evidence}`);
+      assert.equal(row.evidence.includes('PR12 审查结论'), false, `不得误命中前缀 #12: ${row.evidence}`);
+      assert.match(row.evidence, /复跑 tests\/pass-skip\.test\.mjs：pass 2、fail 0、skip 1，exit 0$/);
+    }
+  });
+});
+
+test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或会话编号、closeout 逐字相同、独立对照审查结论与 lead 证据及真机字段', () => {
+  // 独立对照表：每条 SC 列出当时结果文件与草稿必须共同保留的审查结论/lead 事实锚点，以及只存在于当时结果文件的 BUILD 复跑/复核标记。
+  // 不调用被测 parseHandoffScEvidence，也不整段覆写 evidence；改坏夹具历史证据或草稿任一关键事实均立即失败。
   const cases = [
     {
       num: 1063,
       expectedPrAuditTokens: ['PraiseZhu/ai-workspace#1064 合并 head 9c585c4f', 'tier=full', 'completed/success', '审查:单审+e2e'],
+      scChecks: {
+        SC1: {
+          sharedAnchors: ['duplicate=true', 'false'],
+          origBuildOnly: ['BUILD 在 M4 PRO 合并版 f222a284 复跑'],
+        },
+        SC2: {
+          sharedAnchors: ['merge-request', '退出 2', '退出 0', '撤修两条新增测试均失败'],
+          origBuildOnly: ['BUILD 复跑同两文件 162/162 通过'],
+        },
+        SC3: {
+          sharedAnchors: ['run-tests.mjs', '47 个文件', '749 通过', '2 项既有跳过', '0 todo', 'CI 7/7', 'CI 文件未改'],
+          origBuildOnly: ['BUILD 抽跑 event/batch 两文件通过'],
+        },
+        SC4: {
+          autoDevice: true,
+          sharedAnchors: ['7d76dc48', 'false,false,false,true'],
+          origBuildOnly: ['BUILD 回读 M4 PRO、M3 MAX'],
+        },
+      },
     },
     {
       num: 1050,
       expectedPrAuditTokens: ['PraiseZhu/ai-workspace#1058 合并 head 9f4732e8', 'tier=full', 'completed/success', '审查:单审+e2e'],
+      scChecks: {
+        SC1: {
+          sharedAnchors: ['合成片仓', '退出 0'],
+          origBuildOnly: ['BUILD 在 M4 PRO 合并后版本复跑 skills/video-studio/tests/replica.test.mjs'],
+        },
+        SC2: {
+          sharedAnchors: ['工作区', '分支可达对象', '7/7', '撤修失败、恢复通过'],
+          origBuildOnly: ['BUILD 复跑同文件 7/7 通过'],
+        },
+        SC3: {
+          autoDevice: true,
+          sharedAnchors: ['289 条', '1 条更新', 'issuecomment-8247417108'],
+          origBuildOnly: ['BUILD 复核：replica verify 报告指纹'],
+        },
+      },
     },
     {
       num: 1040,
       expectedPrAuditTokens: ['PraiseZhu/ai-workspace#1061 合并 head 7771e48d', 'tier=full', 'completed/success', '审查:单审+e2e'],
+      scChecks: {
+        SC1: {
+          sharedAnchors: ['默认派单', '重复包号', '正例失败'],
+          origBuildOnly: ['BUILD 在 M4 PRO 合并版 e49e35ac 复跑 qc-alt-verifier.test.mjs'],
+        },
+        SC2: {
+          sharedAnchors: ['CI'],
+          origAnchors: ['CI 未改', 'PR #1061'],
+          draftLeadAnchors: ['985 项全通过', 'CI 7/7', '未改 CI', 'issuecomment-8247089061'],
+          origBuildOnly: ['BUILD 在 M4 PRO 合并版 e49e35ac 复跑 sync/apply-model-groups.test.mjs'],
+        },
+        SC3: {
+          autoDevice: true,
+          sharedAnchors: ['b1cbb0316552', '71.43%', 'cfaaea8cb90d', '28.57%', 'issuecomment-8247277993'],
+          origBuildOnly: ['BUILD 回查：两份答卷 SHA-256 与原件评论一致'],
+        },
+      },
     },
   ];
 
-  for (const { num, expectedPrAuditTokens } of cases) {
+  for (const { num, expectedPrAuditTokens, scChecks } of cases) {
     const factsRaw = readFileSync(join(FIXTURE_DIR, `${num}-facts.json`), 'utf8');
     const resultRaw = readFileSync(join(FIXTURE_DIR, `${num}-result.json`), 'utf8');
 
@@ -489,51 +601,83 @@ test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或�
     assert.equal(draft.closeout_schema, origResult.closeout_schema);
     assert.deepEqual(draft.closeout, origResult.closeout, `#${num} closeout 深度一致`);
     assert.equal(JSON.stringify(draft.closeout), JSON.stringify(origResult.closeout), `#${num} closeout 逐字一致`);
-
-    // 每条 SC 核对
-    const handoffMap = parseHandoffScEvidence(facts.handoffs.at(-1).body);
     assert.equal(draft.sc.length, origResult.sc.length, `#${num} SC 条数一致`);
 
     for (let i = 0; i < draft.sc.length; i += 1) {
       const dRow = draft.sc[i];
       const oRow = origResult.sc[i];
+      const spec = scChecks[dRow.id];
+      assert.ok(spec, `#${num} 缺少 ${dRow.id} 对照定义`);
       assert.equal(dRow.id, oRow.id);
       assert.equal(dRow.result, '待判');
       assert.notEqual(dRow.result, oRow.result, `#${num} ${dRow.id} result 差异在待判 vs 当时判断`);
 
-      // 草稿每条证据包含审查结论段（合并 head 短号 + merged_pr_audit 结论）与交接表 lead 证据段
+      // 字段集合与当时结果文件完全对齐（含真机自动证据项的 evidence_kind / evidence_source）
+      assert.deepEqual(Object.keys(dRow).sort(), Object.keys(oRow).sort(), `#${num} ${dRow.id} 字段集合一致`);
+      if (spec.autoDevice) {
+        assert.equal(dRow.evidence_kind, 'auto', `#${num} ${dRow.id} 应预填 evidence_kind=auto`);
+        assert.equal(oRow.evidence_kind, 'auto');
+        assert.ok(typeof dRow.evidence_source === 'string' && dRow.evidence_source.trim().length > 0, `#${num} ${dRow.id} 应预填非空 evidence_source`);
+      }
+
+      // 草稿证据依次包含审查结论段与 lead 证据段
       for (const token of expectedPrAuditTokens) {
         assert.ok(dRow.evidence.includes(token), `#${num} ${dRow.id} 草稿缺少审查结论片段 ${token}: ${dRow.evidence}`);
       }
-      const leadEv = handoffMap.get(dRow.id);
-      assert.ok(leadEv, `#${num} ${dRow.id} 交接表应有 lead 证据`);
-      assert.ok(dRow.evidence.includes(leadEv), `#${num} ${dRow.id} 草稿缺少交接表 lead 证据`);
+      const leadIdx = dRow.evidence.indexOf('lead 证据：');
+      assert.ok(leadIdx > dRow.evidence.indexOf('tier=full'), `#${num} ${dRow.id} lead 证据须在审查结论之后`);
 
-      // 顺序：审查结论在前，lead 证据在后
-      const auditPos = dRow.evidence.indexOf('tier=full');
-      const leadPos = dRow.evidence.indexOf(leadEv);
-      assert.ok(auditPos >= 0 && leadPos > auditPos, `#${num} ${dRow.id} 证据段顺序错误`);
+      // 独立对照：每个事实锚点在当时结果与草稿的 lead 证据段中均存在
+      const draftLeadPart = dRow.evidence.slice(leadIdx);
+      for (const anchor of spec.sharedAnchors) {
+        assert.ok(oRow.evidence.includes(anchor), `#${num} ${dRow.id} 当时结果缺少锚点 ${anchor}`);
+        assert.ok(draftLeadPart.includes(anchor), `#${num} ${dRow.id} 草稿 lead 证据缺少锚点 ${anchor}: ${draftLeadPart}`);
+      }
+      for (const anchor of spec.origAnchors ?? []) {
+        assert.ok(oRow.evidence.includes(anchor), `#${num} ${dRow.id} 当时结果缺少专属锚点 ${anchor}`);
+      }
+      for (const anchor of spec.draftLeadAnchors ?? []) {
+        assert.ok(draftLeadPart.includes(anchor), `#${num} ${dRow.id} 草稿 lead 证据缺少专属锚点 ${anchor}: ${draftLeadPart}`);
+      }
 
-      // 除 result（及真机自动判断字段）与 BUILD 复跑/核对证据外，无其他结构差异
-      assert.deepEqual(Object.keys(dRow).sort(), ['evidence', 'id', 'result']);
+      // 当时结果中的 BUILD 复跑/复核段不应被草稿伪造
+      for (const buildMarker of spec.origBuildOnly) {
+        assert.ok(oRow.evidence.includes(buildMarker), `#${num} ${dRow.id} 当时结果应含 BUILD 复跑/复核段 ${buildMarker}`);
+        assert.equal(dRow.evidence.includes(buildMarker), false, `#${num} ${dRow.id} 草稿不应预填 BUILD 复跑/复核段 ${buildMarker}`);
+      }
     }
-
-    // 只替换每条 SC 的判断（result / evidence_kind / evidence_source）与 BUILD 复跑段后，与原结果文件完全相等
-    const applied = {
-      ...draft,
-      sc: draft.sc.map((row, idx) => {
-        const orig = origResult.sc[idx];
-        return {
-          ...row,
-          result: orig.result,
-          ...(orig.evidence_kind ? { evidence_kind: orig.evidence_kind } : {}),
-          ...(orig.evidence_source ? { evidence_source: orig.evidence_source } : {}),
-          evidence: orig.evidence,
-        };
-      }),
-    };
-    assert.deepEqual(applied, origResult);
   }
+});
+
+test('SC1/SC4 真机层 allow_auto_evidence 草稿预填 evidence_kind/evidence_source，只改 result 为通过即可过 apply；看画面项不预填', () => {
+  const f = makeFixtureGraph({
+    scLines: [
+      '- [ ] SC1 单测。验证：unit（测试点：tests/a.test.mjs）',
+      '- [ ] SC2 真机自动项。验证：cindy-mac，证据：自动（同步回执与退出码）',
+      '- [ ] SC3 真机看画面项。验证：cindy-mac，证据：看画面',
+    ],
+    handoffScRows: [
+      { id: 'SC1', evidence: 'SC1 通过' },
+      { id: 'SC2', evidence: 'SC2 真机自动通过，执行退出码 0' },
+      { id: 'SC3', evidence: 'SC3 画面已截' },
+    ],
+  });
+  const facts = inspect(f.gh, root);
+  const draft = buildDraft(facts);
+
+  assert.equal('evidence_kind' in draft.sc[0], false);
+  assert.equal(draft.sc[1].evidence_kind, 'auto');
+  assert.match(draft.sc[1].evidence_source, /同步回执与退出码/);
+  assert.equal('evidence_kind' in draft.sc[2], false);
+  assert.equal('evidence_source' in draft.sc[2], false);
+
+  // BUILD 仅把待判改为判断（SC1/SC2 通过，SC3 人工手测），无需手动补 evidence_kind/evidence_source 即可通过 apply
+  const judged = structuredClone(draft);
+  judged.sc[0].result = '通过';
+  judged.sc[1].result = '通过';
+  judged.sc[2].result = '人工手测';
+  const applied = apply(f.gh, root, judged, f.writer);
+  assert.equal(applied.result, '待人工手测');
 });
 
 test('辅助解析器：extractTestPointFiles 与 parseNodeTestCounts 边界覆盖', () => {
@@ -562,4 +706,12 @@ test('辅助解析器：extractTestPointFiles 与 parseNodeTestCounts 边界覆�
   assert.deepEqual(tap, { pass: 3, fail: 1, skip: 1, parsed: true });
   const spec = parseNodeTestCounts('ℹ tests 4\nℹ pass 4\nℹ fail 0\nℹ skipped 0\n');
   assert.deepEqual(spec, { pass: 4, fail: 0, skip: 0, parsed: true });
+
+  const table = parseHandoffScEvidence([
+    '## 整体验收项',
+    '| SC | lead 结果 | lead 证据 | 给验收机的提示 |',
+    '|---|---|---|---|',
+    '| SC1 | 通过 | 含转义管道 A \\| B | — |',
+  ].join('\n'));
+  assert.equal(table.get('SC1'), '含转义管道 A | B');
 });

@@ -2074,10 +2074,10 @@ function collectFactsMergedPrs(facts) {
 function selectPrsForSc(item, leadEvidence, mergedPrs, facts) {
   if (mergedPrs.length <= 1) return mergedPrs;
   const haystack = `${item?.text ?? ''}\n${leadEvidence ?? ''}`;
-  const haystackLower = haystack.toLowerCase();
-  const rootNumber = (() => {
-    try { return parseIssueRef(facts?.root ?? '').number; } catch { return null; }
-  })();
+  let rootParsed = null;
+  try { rootParsed = parseIssueRef(facts?.root ?? ''); } catch { rootParsed = null; }
+  const rootNumber = rootParsed?.number ?? null;
+  const rootRepoLower = rootParsed?.repo?.toLowerCase() ?? null;
   const matchedKeys = new Set();
 
   for (const pr of mergedPrs) {
@@ -2085,15 +2085,16 @@ function selectPrsForSc(item, leadEvidence, mergedPrs, facts) {
     let parsed;
     try { parsed = parseIssueRef(pr.ref); } catch { continue; }
     const num = parsed.number;
+    const sameRepo = rootRepoLower && parsed.repo.toLowerCase() === rootRepoLower;
     const escapedRepo = parsed.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const patterns = [
-      new RegExp(`${escapedRepo}#${num}(?!\\d)`, 'i'),
-      new RegExp(`/pull/${num}(?!\\d)`, 'i'),
+      new RegExp(`(?<![A-Za-z0-9_/-])${escapedRepo}#${num}(?!\\d)`, 'i'),
+      new RegExp(`github\\.com/${escapedRepo}/pull/${num}(?!\\d)`, 'i'),
     ];
-    if (num !== rootNumber) {
+    if (sameRepo && num !== rootNumber) {
       patterns.push(new RegExp(`(?<![A-Za-z0-9_/-])#${num}(?!\\d)`));
     }
-    if (haystackLower.includes(refLower) || patterns.some((re) => re.test(haystack))) {
+    if (patterns.some((re) => re.test(haystack))) {
       matchedKeys.add(refLower);
     }
   }
@@ -2103,10 +2104,11 @@ function selectPrsForSc(item, leadEvidence, mergedPrs, facts) {
     let parsed;
     try { parsed = parseIssueRef(child.ref); } catch { continue; }
     const num = parsed.number;
+    const sameRepo = rootRepoLower && parsed.repo.toLowerCase() === rootRepoLower;
     const escapedRepo = parsed.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const childMatch = haystackLower.includes(child.ref.toLowerCase())
-      || new RegExp(`${escapedRepo}#${num}(?!\\d)`, 'i').test(haystack)
-      || (num !== rootNumber && new RegExp(`(?<![A-Za-z0-9_/-])#${num}(?!\\d)`).test(haystack));
+    const childMatch = new RegExp(`(?<![A-Za-z0-9_/-])${escapedRepo}#${num}(?!\\d)`, 'i').test(haystack)
+      || new RegExp(`github\\.com/${escapedRepo}/issues/${num}(?!\\d)`, 'i').test(haystack)
+      || (sameRepo && num !== rootNumber && new RegExp(`(?<![A-Za-z0-9_/-])#${num}(?!\\d)`).test(haystack));
     if (childMatch) {
       for (const pr of child.prs ?? []) {
         if (pr?.merged && pr?.ref) matchedKeys.add(pr.ref.toLowerCase());
@@ -2116,6 +2118,25 @@ function selectPrsForSc(item, leadEvidence, mergedPrs, facts) {
 
   if (!matchedKeys.size) return mergedPrs;
   return mergedPrs.filter((pr) => matchedKeys.has(pr.ref.toLowerCase()));
+}
+
+function extractAutoEvidenceSource(item, selectedPrs, facts, latestHandoff) {
+  const parts = [];
+  const scMatch = /证据[：:]\s*自动\s*[（(]([^）)]+)[）)]/.exec(String(item?.text ?? ''));
+  if (scMatch?.[1]?.trim()) parts.push(oneLine(scMatch[1]));
+  const closeoutPrs = facts?.closeout?.closeout?.prs ?? {};
+  const prMap = new Map(Object.entries(closeoutPrs).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const pr of selectedPrs) {
+    const src = prMap.get(String(pr?.ref ?? '').toLowerCase())?.first_run?.source;
+    if (typeof src === 'string' && src.trim()) {
+      const normalized = oneLine(src);
+      if (!parts.includes(normalized)) parts.push(normalized);
+    }
+  }
+  if (!parts.length && typeof latestHandoff?.url === 'string' && latestHandoff.url.trim()) {
+    parts.push(latestHandoff.url.trim());
+  }
+  return parts.join('；') || '交接自动化证据';
 }
 
 function formatPrAuditSegment(pr, auditEntry) {
@@ -2329,9 +2350,14 @@ export function buildDraft(facts, {
       }
     }
 
+    const autoDevice = DEVICE_LAYERS.has(item.layer) && item.allow_auto_evidence === true;
     return {
       id: item.id,
       result: DRAFT_PENDING_RESULT,
+      ...(autoDevice ? {
+        evidence_kind: 'auto',
+        evidence_source: extractAutoEvidenceSource(item, selectedPrs, facts, latestHandoff),
+      } : {}),
       evidence: segments.join('；'),
     };
   });

@@ -36,7 +36,7 @@ node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --pr 'owner/repo#45
 运行 `node skills/build-accept/scripts/accept.mjs 'owner/repo#123'` 读取 GitHub 状态、同 owner 下正文声明归属但未挂载的开着子 issue（`unlinked_children`）、交接评论、验收层次和先前验收次数。总 issue 验收前先核对运行报告是否附有自动化删除清单，并按报告中的会话 ID 和 PR 链接在 M3 MAX / M4 PRO 两台电脑回查无残留（残留或缺清单退回 lead 删除，不计入不通过次数；退回时原样带上重交说明：「补证写进 issue 评论，再只发一条 `[批准执行] 交接验收 · 第 N 次 <ref>` 重交；不发没带 4 种前缀的消息，每次退回后只发这一条」）。保留输出中的 `revision`，给每个 SC 填一条结论和证据。
 
 需要预填结果草稿时，可运行 `node skills/build-accept/scripts/accept.mjs 'owner/repo#123' --draft <草稿.json> [--rerun]`：
-- `--draft <草稿.json>`：按最新事实写出结果草稿，包含相同的 `revision`、`closeout_schema: 1`、与事实逐字一致的 `closeout`，以及每条验收项一行（`result` 固定为「待判」，`evidence` 依次预填合并 PR 的 `<PR> 合并 head <短号>`、`merged_pr_audit` 审查结论与交接表里的 lead 证据；交接表未列该条时写「交接未列」）。目标文件已存在时退出码 2 且不覆盖原文件；不带 `--draft` 时现有输出不变。
+- `--draft <草稿.json>`：按最新事实写出结果草稿，包含相同的 `revision`、`closeout_schema: 1`、与事实逐字一致的 `closeout`，以及每条验收项一行（`result` 固定为「待判」，`evidence` 依次预填合并 PR 的 `<PR> 合并 head <短号>`、`merged_pr_audit` 审查结论与交接表里的 lead 证据，交接表未列该条时写「交接未列」；允许自动证据的真机层项同时预填 `evidence_kind: "auto"` 与 `evidence_source`）。目标文件已存在时退出码 2 且不覆盖原文件；不带 `--draft` 时现有输出不变。
 - `--rerun`（仅与 `--draft` 同用）：当本机工作台 `HEAD` 包含对应 PR 的合并提交时，对验证层为 `unit` 或 `contract` 且测试点为 `.test.mjs` 文件的验收项运行 `node --test`，把 pass、fail、skip 数与退出码追加到该条 `evidence`；`HEAD` 未包含合并提交时不跑并写「未复跑：本机未同步到 `<短号>`」，测试点不是 `.test.mjs` 文件时写「未复跑：测试点不是文件」。
 - BUILD 只需把草稿中每条「待判」改为最终判断并按需补证；若草稿里仍有「待判」，`--apply` 会按现有校验拒绝并列出对应 SC 编号。
 
