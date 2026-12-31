@@ -87,6 +87,7 @@ function readRequiredLibraryData({ libDir, env, configPath, required }) {
 
 function formatCharacterLabel(character) {
   if (!character) return '未指定角色';
+  if (typeof character === 'string') return character;
   return character.name && character.name !== character.id
     ? `${character.id}（${character.name}）`
     : character.id;

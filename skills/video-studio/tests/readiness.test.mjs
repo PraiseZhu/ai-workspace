@@ -569,6 +569,9 @@ test('未知角色作为检查失败（退出 2）上报，不阻断其余检查
   const out = JSON.parse(r.stdout);
   assert.equal(out.checks.face_references.issues[0].shot, 'S06');
   assert.equal(out.checks.face_references.issues[0].code, 'UNKNOWN_CHARACTER');
+  const human = runVs(['ready', '--film', fx.filmDir, '--gate', 'g0'], fx.env);
+  assert.equal(human.status, 2, human.stdout + human.stderr);
+  assert.match(human.stdout, /镜号=S06 角色=NO_SUCH_CHAR 错误码=UNKNOWN_CHARACTER/);
   assert.equal(out.checks.exams.issues.length, 1);
   assert.equal(out.checks.exams.issues[0].suite, 'hands');
   assert.equal(out.checks.pre_budget.ok, true);
