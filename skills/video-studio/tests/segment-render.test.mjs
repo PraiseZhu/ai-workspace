@@ -373,8 +373,23 @@ test('SC4 纯本机渲染段可登记本人确认、升档仅针对视频镜，f
   const upgradeRows = readOrders(filmDir).filter((r) => r.type === 'order' && r.phase === 'upgrade');
   assert.deepEqual(upgradeRows.map((r) => r.shot), ['A1', 'A2']);
 
-  // 检查 film-segment.md 模板验收条目区分含视频镜段与只含本机渲染镜段
+  // 检查 film-segment.md 模板包含段内验片步骤且验收条目区分含视频镜段与只含本机渲染镜段
   const tpl = readFileSync(join(SKILL_ROOT, 'templates', 'task', 'film-segment.md'), 'utf8');
+  const goalSec = tpl.split('## 目标')[1]?.split('## 原因')[0] || '';
+  assert.match(goalSec, /段内验片步骤/);
+  assert.match(goalSec, /vs\.mjs dispatch qc/);
+  assert.match(goalSec, /vs\.mjs dispatch record/);
+  assert.match(goalSec, /prompt_sha256/);
+  assert.match(goalSec, /vs\.mjs qc record --self-qc/);
+  assert.match(goalSec, /模型和运行框架均与本段制作会话不同/);
+  assert.match(goalSec, /needs_human/);
+  assert.match(goalSec, /作废请求/);
+  assert.match(goalSec, /双路结论相反/);
+  assert.match(goalSec, /停在本镜交主控/);
+  const neverSec = tpl.split('## 绝不能发生的事')[1]?.split('## 真实环境')[0] || '';
+  assert.match(neverSec, /不得读验片包内容/);
+  assert.match(neverSec, /不得自己答卷/);
+  assert.match(neverSec, /不得改动验片派单正文/);
   const acceptSec = tpl.split('## 验收标准')[1]?.split('## 待定问题')[0] || '';
   const idxVideo = acceptSec.indexOf('含视频镜段');
   const idxRenderOnly = acceptSec.indexOf('只含本机渲染镜段');

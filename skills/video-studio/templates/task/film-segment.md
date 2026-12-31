@@ -4,6 +4,14 @@
 
 按 {{revision}} 制作 {{segment}} 段，时间范围 {{interval}}。制作和验收运行 vs.mjs 时一律用 --film 指向片子工作目录。共享订单账本和素材清单只经 vs.mjs 追加写入，由主控串行汇入。
 
+### 段内验片步骤
+
+1. 每镜产出关键帧或视频片段后，先跑 `vs.mjs qc-program` 再跑 `vs.mjs qc pack --film <片子目录> --shot <镜头号> --attempt <N>` 出验片包；本段制作会话不得读取验片包内容，也不得自己答卷。
+2. 调用 `vs.mjs dispatch qc`（双路镜头同时调用 `vs.mjs dispatch qc-b`）并传 `--film <片子目录> --shot <镜头号> --attempt <N> --digests <回执>`，取得固定派单正文（含验片包路径、答卷路径与 `prompt_sha256`），照原文派给新建验片 Worker，严禁改动派单正文。
+3. 新建验片 Worker 后立即跑 `vs.mjs dispatch record --film <片子目录> --role qc|qc-b --receipt <回执> --dispatcher <本段制作会话> --shot <镜头号> --attempt <N> --prompt-sha256 <指纹> --digests <回执>`，登记派单方、验片员与正文指纹，确保验片员的模型和运行框架均与本段制作会话不同。
+4. 收到答卷后跑 `vs.mjs qc record --self-qc --film <片子目录> --shot <镜头号> --attempt <N> --vision <答卷路径> --verifier-model <读回模型> --route video-qc|video-qc-b --digests <回执>` 收卷合成报告。同一包同一路只认第一份有效答卷，重验须新出包（新尝试号），旧卷保留；作废只能由主控按现有作废裁定执行。
+5. 结果为 `pass` 直接进入下一步；为 `fail` 直接跑 `vs.mjs repair plan` 返修；仅出现 `needs_human`、需提交作废请求（`--void-request`）或双路结论相反（收卷结果写明交主控）时，停在本镜交主控裁定。
+
 ## 原因
 
 定稿依据见 {{references}}。
@@ -30,7 +38,7 @@
 
 ## 绝不能发生的事
 
-不得跳过确认、覆盖原件或重复下单。
+不得跳过确认、覆盖原件或重复下单；制作会话不得读验片包内容、不得自己答卷、不得改动验片派单正文。
 
 ## 真实环境
 
