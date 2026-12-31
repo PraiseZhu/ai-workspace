@@ -1305,6 +1305,9 @@ function successionProof(dir, payload, options) {
     if (!active?.payload.production.legacy_migrate ||
         !legacyDualQcFromActive(dir, active, options) ||
         !(Date.parse(active.payload.signed_at) > Date.parse(payload.signed_at))) return null;
+    // 只有开拍后签的增补需要新开拍覆盖后续全部修订。旧签批仍可承接已核准的外传规则增补。
+    if (payload.egress_revision && migration.revisions.some(rev =>
+      Date.parse(rev.at) >= Date.parse(active.payload.signed_at))) return null;
     return { revisions: migration.revisions, opening: active.approval_file, active, previousOpening };
   } catch {
     // 无法证明承接时，调用方仍报告原覆盖文件错误。
@@ -1350,11 +1353,8 @@ function traceRevisions(proof, item, actualSha, signedAt) {
   let expected = item.sha256.toLowerCase();
   const revisions = [];
   const signed = Date.parse(signedAt);
-  const opened = Date.parse(proof.active.payload.signed_at);
   for (const [index, revision] of proof.revisions.entries()) {
-    const at = Date.parse(revision.at);
-    if (at <= signed) continue;
-    if (!(opened > at)) return null;
+    if (Date.parse(revision.at) <= signed) continue;
     let before = revision.previous_files?.[key];
     let after = revision.updated_files?.[key];
     if (['director-replace', 'egress-allowlist'].includes(revision.type)) {
