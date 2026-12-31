@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sha256File } from '../scripts/lib/film.mjs';
+import { adoptProject, sha256File } from '../scripts/lib/film.mjs';
 import { writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
 import { keyPath, perfectVision, readJson, setupVisionEnv } from './fixtures/vision/make-vision.mjs';
@@ -12,7 +12,7 @@ const B = 'video-qc-b';
 const model = 'meta/muse-ember-1.1';
 const seat = (session_id, harness = 'pi', name = model) => ({ ok: true, session_id, current_route: { harness, model: name } });
 
-function fixture(t, { routes = [A, B, B], target = 0, other, duplicate, different } = {}) {
+function fixture(t, { routes = [A, B, B], target = 0, other, duplicate, different, migrated, wrongLead } = {}) {
   const e = setupVisionEnv('vs-mixed-');
   t.after(() => e.cleanup());
   const signing = createTestSigningEnv(join(e.root, 'skills'), e.env);
@@ -58,11 +58,15 @@ function fixture(t, { routes = [A, B, B], target = 0, other, duplicate, differen
   sign('scope', '--file', save('qc/policy.json', {
     schema: 1, dual_qc_shots: ['S06'], same_model_arbiter_shots: ['S06'], hand_correction_shots: [],
   }));
+  if (migrated) {
+    adoptProject({ projectDir: e.filmDir, legacyMigrate: true });
+    signProduction();
+  }
   const args = ['--shot', 'S06', '--attempt', '1'];
   run(['qc', 'pack', ...args, '--kind', 'keyframe']);
   const key = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
   const make = seat('maker', 'acp', 'gemini-4-neon');
-  const lead = seat('leader', 'codex', 'gpt-6.3-astra');
+  const lead = seat('leader', 'codex', wrongLead ? 'gpt-5' : 'gpt-6.3-astra');
   const readers = routes.map((route, i) => {
     const id = 'reader-' + (duplicate && i === 2 ? 1 : i);
     const reader = different && route === A ? seat(id, 'pi', 'qwen/qwen4-35b-a3b') : seat(id);
@@ -79,7 +83,7 @@ function fixture(t, { routes = [A, B, B], target = 0, other, duplicate, differen
   });
   const kept = readers.filter((_, i) => i !== target);
   const a = readers.find((_, i) => i !== target && routes[i] === A);
-  const receipts = a ? { qc: a, qc_b: kept.find(x => x !== a) } : { qc_b: kept };
+  const receipts = a ? { qc: a, qc_b: kept.find(x => x !== a) } : { qc_b: migrated ? [...kept].reverse() : kept };
   const pack = { ...shot, pack_id: key.pack_id };
   const evidence = save('qc/check.json', { side: 'left', grain: false });
   const doc = { ...pack, session_id: readers[target].session_id, vision_sha256: hash(dir + '/vision-' + (target + 1) + '.json'),
@@ -99,13 +103,17 @@ function fixture(t, { routes = [A, B, B], target = 0, other, duplicate, differen
     assert.equal(hash(dir + '/report.json'), before);
     return err.message;
   }
+  function signProduction() {
+    const board = join(e.filmDir, 'review/pack');
+    mkdirSync(board, { recursive: true });
+    writeSyntheticPng(join(board, 'board.png'), 320, 180, 'board');
+    sign('g0', '--pack', board, '--video-model', 'minimax-h3');
+  }
   function makeModern() {
     const orders = join(e.filmDir, 'orders.jsonl');
     const saved = readFileSync(orders);
     writeFileSync(orders, '');
-    const board = join(e.filmDir, 'review/pack');
-    writeSyntheticPng(join(board, 'board.png'), 1920, 1080, 'board');
-    sign('g0', '--pack', board, '--video-model', 'minimax-h3');
+    signProduction();
     writeFileSync(orders, saved);
   }
   return { report, reject, doc, makeModern };
@@ -156,3 +164,18 @@ for (const [name, options, reason] of [
 ]) {
   test('SC1 拒绝' + name + '，保留报告', t => assert.match(fixture(t, options).reject(), reason));
 }
+
+for (const target of [0, 2]) {
+  test('SC1 迁入片作废第 ' + (target + 1) + ' 份，按会话匹配保留卷回执', t => {
+    const { report } = fixture(t, { migrated: true, target });
+    const r = report();
+    assert.equal(r.result, 'pass');
+    assert.ok(r.same_model_arbiter);
+    assert.deepEqual(r.vision.filter(v => v.selected).map(v => v.route), [target === 0 ? B : A, B]);
+  });
+}
+
+test('SC1 迁入片主控回执不在允许组合内，拒绝且不覆盖已有报告', t => {
+  const { reject } = fixture(t, { migrated: true, wrongLead: true });
+  assert.match(reject(), /允许组合/);
+});

@@ -2436,13 +2436,19 @@ export function synthesizeReport({
     }
     if (!registering && legacyDualQc && digests?.lead && selected?.crew) {
       try {
-        checkCrew(
-          { make: digests.make, qc: digests.qc || digests.qc_b, lead: digests.lead },
-          selected.crew,
-          crewModern,
-          { legacyDualQc: true, qcRoute: selected.route },
-        );
+        // 混合包的回执已按保留卷会话排好，迁入片再逐份核对真实路由。
+        const receipts = voided?.mixedDigests ?? [digests.qc || digests.qc_b];
+        for (const [i, qc] of receipts.entries()) {
+          const rec = voided?.mixedDigests ? voided.kept[i] : selected;
+          checkCrew(
+            { make: digests.make, qc, lead: digests.lead },
+            voided?.mixedDigests ? { ...rec.crew, qc: rec.crew.qc || rec.crew.qc_b } : rec.crew,
+            crewModern,
+            { legacyDualQc: true, qcRoute: rec.route },
+          );
+        }
       } catch (err) {
+        if (voided?.mixedDigests) throw new VsError(EXIT_CODES.CHECK_FAILED, 'VOID_RULING_INVALID', err.message);
         return write({ ...base, result: 'invalid', valid: false, invalid_reason: 'NOT_INDEPENDENT', reason: err.message, defects: [], needs_human: [], trust: {} });
       }
     }

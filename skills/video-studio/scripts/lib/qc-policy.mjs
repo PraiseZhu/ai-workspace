@@ -529,6 +529,7 @@ function checkSameModelCrew(recA, recB, digests) {
 
   return {
     ok: true,
+    qcDigests: [qcDigest, qcBDigest],
     crew: {
       make: { ...makeRoute, session_id: makeSid },
       qc: { ...qcRoute, session_id: qcSid },
@@ -1057,7 +1058,8 @@ export function validateVoidRuling({ dir, spec, shotId, attempt, packId, records
   } catch {
     reject('主控与作废卷验片员不独立');
   }
-  return { target, kept, audit: {
+  const mixedDigests = firstRoute.length ? checked.qcDigests : null;
+  return { target, kept, mixedDigests, audit: {
     file: target.file, session_id: doc.session_id, vision_sha256: target.sha256, reason: doc.reason,
     lead_session_id: lead, ruling_file: ruling.rel, ruling_sha256: spec.sha256,
     evidence_file: evidence.rel, evidence_sha256: doc.evidence_sha256,
