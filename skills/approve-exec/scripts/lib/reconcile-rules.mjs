@@ -71,6 +71,9 @@ export const mergeReadyLabelForRepo = (repo) => String(repo ?? '').toLowerCase()
   ? 'mivo-review:merge-ready' : MERGE_READY_LABEL;
 // 这些仓不在运行章程自动合并范围内，仍须用户当次明确授权。
 export const MERGE_EXCLUDED_REPOS = new Set(['makecindy/cindy', 'xindong/mivo-canvas', 'xindong/xdmaker']);
+// 上游主干强制要求审查讨论全部标为已解决才能合入的仓库（#1066）。
+export const UPSTREAM_THREAD_RESOLUTION_REPOS = new Set(['makecindy/cindy']);
+export const requiresReviewThreadResolution = (repo) => UPSTREAM_THREAD_RESOLUTION_REPOS.has(String(repo ?? '').toLowerCase());
 // 兼容 build-accept 的只读验收报告；新的对账与阀门不再调用这条 BUILD 路径。
 export const BUILD_PREMERGE_EXCLUDED_REPOS = MERGE_EXCLUDED_REPOS;
 export const mergeRoute = (repo) => {
@@ -369,6 +372,7 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
   }
   const merged = Boolean(pr.merged_at) && ms(pr.merged_at) <= ms(at);
   return {
+    ...(pr.repo ? { repo: pr.repo } : {}),
     number: pr.number,
     base: pr.base ?? null,
     draft: merged ? false : draft,
@@ -388,6 +392,9 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
     pending_checks: pr.pending_checks === true,
     failed_checks: pr.failed_checks === true && (!pr.last_check_completed_at || ms(pr.last_check_completed_at) <= ms(at)),
     last_check_completed_at: pr.last_check_completed_at && ms(pr.last_check_completed_at) <= ms(at) ? pr.last_check_completed_at : null,
+    ...(pr.unresolved_review_threads === null
+      || (Number.isInteger(pr.unresolved_review_threads) && pr.unresolved_review_threads >= 0)
+      ? { unresolved_review_threads: pr.unresolved_review_threads } : {}),
   };
 }
 
@@ -508,7 +515,7 @@ export function selectStage(child, root = null, charter = null) {
   if (child.closed) return { ...base, stage: 'closed', since: child.closed_at };
   if (pr?.merged) return { ...base, stage: 'merged', since: pr.merged_at };
   if (pr && !pr.draft) {
-    const repo = child.ref.split('#')[0];
+    const repo = pr.repo ?? child.ref.split('#')[0];
     const route = mergeRoute(repo);
     const isSubIssue = Boolean(root && root.toLowerCase() !== child.ref.toLowerCase());
     const direct = charter?.mode === 'direct' && !isSubIssue;
@@ -651,9 +658,16 @@ export function reconcile(facts) {
     const s = selectStage(child, facts.root, charter);
     const direct = charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
     const repo = child.ref.split('#')[0];
-    const route = mergeRoute(repo);
-    const rule = DEADLINES[s.stage] ?? null;
     const pr = child.pr?.closed_unmerged ? null : (child.pr ?? null);
+    const upstreamPr = !pr && child.upstream_pr && !child.upstream_pr.draft && !child.upstream_pr.merged ? child.upstream_pr : null;
+    const trackedPr = pr ?? upstreamPr;
+    const prRepo = trackedPr?.repo ?? repo;
+    const route = mergeRoute(prRepo);
+    const rule = DEADLINES[s.stage] ?? null;
+    const rawUnresolved = trackedPr && !trackedPr.draft && !trackedPr.merged && !child.closed && requiresReviewThreadResolution(prRepo)
+      ? trackedPr.unresolved_review_threads
+      : undefined;
+    const unresolvedThreads = Number.isInteger(rawUnresolved) && rawUnresolved >= 0 ? rawUnresolved : null;
     let stageSince = s.since;
     if (s.stage === 'not_started' && !direct && !child.ui_confirm && child.deps?.ready === true) {
       if (parallelFull) {
@@ -672,6 +686,7 @@ export function reconcile(facts) {
       ...(child.ui_confirm ? { ui_confirm: child.ui_confirm } : {}),
       ...(pr?.merge_blockers?.length ? { merge_blockers: pr.merge_blockers } : {}),
       ...(pr?.merge_ready_label_reason ? { merge_ready_label_reason: pr.merge_ready_label_reason } : {}),
+      ...(unresolvedThreads !== null ? { unresolved_review_threads: unresolvedThreads } : {}),
     });
     if (facts.root_closed || videoWaiting(child)) continue;
     const requests = (child.events ?? []).filter((event) => event.type === 'ask_lead');
@@ -741,9 +756,10 @@ export function reconcile(facts) {
     if (!rule || !stageSince) continue;
 
     const wait = child.events?.findLast(e => e.type === 'waiting');
+    const relevantWait = Boolean(wait && !pr?.failed_checks && lastProgressAt({ since: stageSince }, child) <= ms(wait.at));
+    const activeWait = relevantWait && ms(at) < ms(wait.until);
     const deadline = (ref, action, target, since, reason) => {
-      const relevant = wait && !pr?.failed_checks && lastProgressAt({ since: stageSince }, child) <= ms(wait.at);
-      onDeadline(relevant && wait, { key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason });
+      onDeadline(relevantWait && wait, { key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason });
     };
 
     if (s.stage === 'not_started') {
@@ -792,6 +808,20 @@ export function reconcile(facts) {
     }
     // 等上游复判时仍检查卡住、冲突和审查排队，其余推进动作继续等签收。
     if (waitingForReview) continue;
+    // 上游仓（如 makecindy/cindy）要求讨论全部解决才能合入：登记等待后仍有未解决讨论时，等待不再挡叫醒，单独去重（#1066）。
+    if (activeWait && unresolvedThreads !== null && unresolvedThreads > 0 && !trackedPr?.pending_checks) {
+      const action = direct ? 'wake_owner' : 'wake_lead';
+      const target = direct ? 'owner' : 'lead';
+      const threadHead = trackedPr.head ?? s.pass?.head ?? child.events?.findLast((e) => e.pr === trackedPr.number && e.head)?.head ?? '';
+      add(
+        child.ref,
+        action,
+        target,
+        `unresolved_threads:${trackedPr.number}:${threadHead}:${unresolvedThreads}`,
+        `PR #${trackedPr.number} 有 ${unresolvedThreads} 条讨论没标已解决，上游要求讨论全部解决才能合。此前等待：${wait.what}，截至 ${wait.until}，凭据：${wait.evidence}`,
+      );
+      continue;
+    }
     const mergeReq = route === 'partner' ? currentMergeRequest(child, pr) : null;
     const autoQueued = !direct && route === 'partner' && s.stage === 'merge_ready' && pr?.auto_queued === true && !pr?.closed_unmerged;
     const mergeQueuedSince = mergeReq && autoQueued
