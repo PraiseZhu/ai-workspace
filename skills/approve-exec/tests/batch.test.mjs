@@ -2997,3 +2997,41 @@ test('新子单只加一次定句，接手、恢复不加，原指令和角色�
   assert.equal(run().open_pr, 7);
   assert.doesNotMatch(run().request.message, hint);
 });
+
+test('视频名额区分本人确认与本轮有效登记，普通任务登记仍占名额', () => {
+  const f = parentFixture();
+  const base = `api repos/${REPO}/issues/`;
+  const children = f[base + '10/sub_issues?per_page=100'];
+  const now = Date.parse('2026-11-15T00:00:00Z');
+  const status = () => batchStatus({gh: ghFrom(f), issueRef: ref(10), now});
+  const wait = (n, until = now + 60000, id = 3) => ({
+    id, user: {login: LOGIN}, body: '<!-- approve-exec:event v1 ' + JSON.stringify({
+      type: 'waiting', ref: ref(n), what: '等待素材', evidence: '制作记录',
+      at: new Date(now - 3600000).toISOString(), until: new Date(until).toISOString(),
+    }) + ' -->',
+  });
+  f[base + '10'].body = '> 总 issue · 执行类型 视频';
+  f[commentsKey(10)] = [CHARTER_COMMENT({max_parallel: 16})];
+  for (let n = 11; n <= 30; n++) {
+    const child = {...children[0], number: n, body: segmentBody(n)};
+    children[n - 11] = f[base + n] = child;
+    const comments = f[commentsKey(n)] = [{id: 2, user: {login: LOGIN},
+      body: `批准执行派发：2026-11-07 ${ref(n)} → 会话 s${n}（t丨1107）`}];
+    if (n < 14) comments.push({id: 4, user: {login: LOGIN}, body: '视频等待确认'});
+    if (n >= 13 && n < 19) comments.push(wait(n));
+  }
+  f[commentsKey(19)].push(wait(19, now + 60000, 1), wait(18), {...wait(19), user: {login: 'other'}});
+  const first = status();
+  assert.equal(batchStatus({gh: ghFrom(f), issueRef: ref(10), now: new Date(now).toISOString()}).dispatch_budget, 4);
+  assert.deepEqual(first.slots, {running: 12, waiting_user: 3, registered_waiting: 5});
+  assert.equal(first.dispatch_budget, 4);
+  f[commentsKey(14)].push(wait(14, now, 5));
+  assert.equal(status().dispatch_budget, 3);
+  f[commentsKey(14)].push(wait(14, now - 1, 6));
+  assert.equal(status().dispatch_budget, 3);
+  f[base + '10'].body = '> 总 issue';
+  f[commentsKey(10)] = [CHARTER_COMMENT({max_parallel: 12})];
+  children.splice(5);
+  for (const child of children) child.body = childBody();
+  assert.equal(status().dispatch_budget, 7);
+});

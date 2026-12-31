@@ -38,7 +38,7 @@ const reject = (msg) => { throw new CharterError(msg); };
 
 export const CHARTER_SCHEMA = 'approve-exec/charter@1';
 export const CHARTER_MARK_RE = /<!-- approve-exec:charter v1 (\{.*?\}) -->/s;
-const TOP_KEYS = ['authorization', 'schema', 'mode', 'merge', 'conflict', 'prereview', 'early_start', 'max_parallel', 'manual_test', 'user_words', 'lead_session', 'acceptor_session'];
+const TOP_KEYS = ['exec_kind', 'authorization', 'schema', 'mode', 'merge', 'conflict', 'prereview', 'early_start', 'max_parallel', 'manual_test', 'user_words', 'lead_session', 'acceptor_session'];
 const BASES = ['main', 'integration/*'];
 const INTEGRATION_BASE_RE = /^integration\/[A-Za-z0-9._-]+$/;
 const isAllowedBaseSpec = (b) => typeof b === 'string'
@@ -109,7 +109,7 @@ export function verifyCharterAuthorization(charter, request, readOriginal) {
 }
 
 /** 校验章程；返回规范化后的对象。字段缺失、类型不对、出现清单外的字段都拒绝，消息里写字段名。 */
-export function toCharter(raw) {
+export function toCharter(raw, { video = raw?.exec_kind === '视频' } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) reject('章程要是一个 JSON 对象');
   const unknown = Object.keys(raw).filter((k) => !TOP_KEYS.includes(k));
   if (unknown.length) reject(`章程里有清单外的字段：${unknown.join('、')}（允许：${TOP_KEYS.join('、')}）`);
@@ -127,7 +127,9 @@ export function toCharter(raw) {
   if (Object.keys(conflict).some((k) => k !== 'same_file')) reject('conflict 里只能有 same_file');
   if (!['feature', 'all', 'off'].includes(raw.prereview)) reject(`prereview 只能是 feature / all / off（当前：${raw.prereview}）`);
   if (typeof raw.early_start !== 'boolean') reject(`early_start 要是 true 或 false（当前：${raw.early_start}）`);
-  if (!Number.isInteger(raw.max_parallel) || raw.max_parallel < 1 || raw.max_parallel > 12) reject(`max_parallel 要是 1–12 的整数（当前：${raw.max_parallel}）`);
+  if (raw.exec_kind !== undefined && raw.exec_kind !== '视频') reject('exec_kind 只能是视频');
+  const limit = video && mode === 'lead' ? 40 : 12;
+  if (!Number.isInteger(raw.max_parallel) || raw.max_parallel < 1 || raw.max_parallel > limit) reject(`max_parallel 要是 1–${limit} 的整数（当前：${raw.max_parallel}）`);
   if (typeof raw.manual_test !== 'string' || !raw.manual_test.trim()) reject('manual_test 要写一句话：谁做实机手测');
   if (typeof raw.user_words !== 'string' || !raw.user_words.trim()) reject('user_words 要原样写用户授权的原话');
   const leadValue = String(raw.lead_session ?? '');
@@ -140,6 +142,7 @@ export function toCharter(raw) {
   for (const k of ['manual_test', 'user_words']) if (raw[k].includes('-->')) reject(`${k} 里不能有「-->」`);
   const result = {
     schema: CHARTER_SCHEMA,
+    ...(raw.max_parallel > 12 ? { exec_kind: '视频' } : {}),
     merge: { auto_request: merge.auto_request, bases: [...merge.bases] },
     conflict: { same_file: conflict.same_file },
     prereview: raw.prereview,
@@ -176,7 +179,7 @@ export function parseBuildStart(message, leadSession) {
   const words = userLine?.startsWith('用户原话：') ? userLine.slice('用户原话：'.length) : '';
   if (!words.trim() || words.includes('-->')) malformed(3, '需要一行「用户原话：」，内容非空且不含 HTML 注释结束符');
   let charter;
-  try { charter = toCharter({ ...raw, lead_session: leadSession, user_words: words }); }
+  try { charter = toCharter({ ...raw, lead_session: leadSession, user_words: words }, { video: tail[0] === VIDEO_START_NOTE }); }
   catch (error) { malformed(2, error.message); }
   if (tail[0] === VIDEO_START_NOTE) tail.shift();
   const repairText = stripBuildDispatchFooterLines(tail).join('\n').trim();
@@ -197,7 +200,10 @@ export function selectCharter(comments, login, options = {}) {
     if (/^收回授权$/m.test(String(c.body ?? '').trim())) continue;
     const m = CHARTER_MARK_RE.exec(String(c.body ?? ''));
     if (!m) continue;
-    try { latest = toCharter(JSON.parse(m[1])); } catch { /* 坏掉的章程评论不采信，继续找更早或更晚的合法章程 */ }
+    try {
+      // 对账只能看到评论。派发和读取有总单正文时，以正文复核视频声明。
+      latest = toCharter(JSON.parse(m[1]), { video: options.video });
+    } catch { /* 坏掉的章程评论不采信，继续找更早或更晚的合法章程 */ }
   }
   return latest ? resolveCharterSessions(latest, options) : null;
 }
@@ -334,11 +340,11 @@ export function verifyStart(charter, root, issue, receipts, gh) {
 // write / read
 
 export function write({ gh, rootRef, raw, now = nowIso() }) {
-  const { repo, ref } = parseIssueRef(rootRef);
-  const charter = toCharter(raw);
+  const { repo, ref, number } = parseIssueRef(rootRef);
+  const issue = raw?.authorization || raw?.max_parallel > 12 ? gh(['api', 'repos/' + repo + '/issues/' + number]) : null;
+  const charter = toCharter(raw, { video: issue && videoType(issue.body, repo) === '总' });
   if (charter.mode === 'direct') directAcceptor(charter.acceptor_session);
   if (charter.authorization) {
-    const issue = gh(['api', 'repos/' + repo + '/issues/' + parseIssueRef(ref).number]);
     const approved = authorizationFromBody(issue.body);
     if (!isDeepStrictEqual(approved, charter.authorization)) reject('授权单与任务正文不一致');
   }
@@ -349,9 +355,20 @@ export function write({ gh, rootRef, raw, now = nowIso() }) {
   return { ok: true, root: ref, charter: resolveCharterSessions(wireCharter), comment_url: posted?.html_url ?? null };
 }
 
+export function readRootCharter(gh, rootRef, authors, options = {}) {
+  const { ref, repo, number } = parseIssueRef(rootRef);
+  const comments = readComments(gh, commentsPath(ref));
+  const charter = selectCharter(comments, authors, options);
+  if (charter?.max_parallel > 12) {
+    const issue = gh(['api', 'repos/' + repo + '/issues/' + number]);
+    if (videoType(issue.body, repo) !== '总') return selectCharter(comments, authors, { ...options, video: false });
+  }
+  return charter;
+}
+
 export function read({ gh, rootRef }) {
   const { ref } = parseIssueRef(rootRef);
-  return { ok: true, root: ref, charter: selectCharter(readComments(gh, commentsPath(ref)), ghAuthors(gh), { resolveRemote: true }) };
+  return { ok: true, root: ref, charter: readRootCharter(gh, ref, ghAuthors(gh), { resolveRemote: true }) };
 }
 
 // cli
@@ -374,7 +391,7 @@ export function main(argv = process.argv.slice(2)) {
       const issue = gh(['api', 'repos/' + repo + '/issues/' + number]);
       const sheet = authorizationFromBody(issue.body);
       if (sheet && !raw.authorization) reject('开工章程缺少已确认的 authorization，请从授权单原样复制');
-      verifyStart(toCharter(raw), args.root, issue, {
+      verifyStart(toCharter(raw, { video: videoType(issue.body, repo) === '总' }), args.root, issue, {
         buildSession: args['build-session'], buildDigest: args['build-digest'],
         leadDigest: args['lead-digest'], kind: args.kind, logicFailed: args['logic-failed'] === 'yes',
         failure: args['logic-failure'], takeover: args.takeover === 'yes',

@@ -101,14 +101,14 @@ class TestVideo(unittest.TestCase):
             "shots speech captions sound assets relations beats echoes story style packaging gaps absent limits reviews status".split(),
             [],
         )
-        x.update(sha256="a", shots=[dict(start=2, end=3)])
-        y = dict(x, shots=[dict(start=1, end=3)])
+        x.update(sha256="a", shots=[dict(start=0, end=2), dict(start=2, end=3)])
+        y = dict(x, shots=[dict(start=0, end=1), dict(start=1, end=3)])
         with self.assertRaises(ValueError):
             compare(x, dict(y, sha256="b"), self.work / "bad.json")
-        compare(x, y, self.work / "diff.json")
+        compare(x, y, self.work / "diff.json", [0, 0.1, 0.2, 0.3])
         self.assertEqual(
-            [v["start"] for v in read(self.work / "diff.json")["differences"]["shots"]],
-            [1, 2],
+            read(self.work / "diff.json")["differences"]["shots"]["time"],
+            [dict(first=2, second=1, time=0.2)],
         )
 
     def test_unheard(self):
@@ -487,6 +487,8 @@ class TestVideo(unittest.TestCase):
                     evidence="固定输入",
                 )
             )
+        r["reviews"][1]["starts"] = {"captions": [0]}
+        r["reviews"][2].update(heard=True, starts={"speech": [], "sound": [0]})
         for s, color in zip(r["shots"], ["白", "黑", "白"]):
             s.update(
                 composition="满画幅",
@@ -710,6 +712,565 @@ class TestVideo(unittest.TestCase):
             check(m, r, draft, self.dest)
         with self.assertRaises(FileExistsError):
             export(m, r, self.dest, out, src)
+
+
+class TestRecheck(unittest.TestCase):
+    """A short film with simultaneous rain, a bell and two separate voices."""
+
+    def setUp(self):
+        Path("_tmp").mkdir(exist_ok=True)
+        work = tempfile.TemporaryDirectory(dir=Path("_tmp"))
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.m = dict(
+            sha256="same",
+            pts=[0, 1, 2, 3, 4],
+            duration=4.5,
+            frames=4,
+            origin=0,
+            streams=[dict(index=1, codec_type="audio", start_time=0.5, duration=4)],
+        )
+        self.draft = dict(
+            sha256="same", shots=[dict(id="S0001", start=0, end=4, keys=[0, 2, 3])]
+        )
+        shot = dict(
+            self.draft["shots"][0],
+            assets=[],
+            composition="教室",
+            motion="固定",
+            performance="门外脚步",
+            light="窗光",
+            edit="直入",
+            sound="雨夹铃声",
+            intent="等待",
+            continuity="室内",
+            prompt="空教室里传来下课铃",
+        )
+        self.r = dict(
+            sha256="same",
+            status="complete",
+            gaps=[],
+            limits=[],
+            story="等雨停",
+            style="暗调",
+            packaging="底部单行",
+            shots=[shot],
+            assets=[],
+            relations=[],
+            echoes=[],
+            audio_tracks=[1],
+            absent=dict(assets="合成画面", relations="无人出镜", echoes="单镜"),
+            beats=[dict(start=0, end=4, event="下课", emotion="松弛")],
+            reviews=[
+                dict(
+                    channel="picture",
+                    start=0,
+                    end=4,
+                    method="逐帧核对",
+                    evidence="全片一镜",
+                ),
+                dict(
+                    channel="caption",
+                    start=0,
+                    end=4,
+                    method="逐帧读字",
+                    evidence="下方两行依次出现",
+                    starts={"captions": [1, 2]},
+                ),
+                dict(
+                    channel="audio-1",
+                    start=0.5,
+                    end=4.5,
+                    method="播放原声",
+                    heard=True,
+                    evidence="先听雨后听铃，有两人问答",
+                    starts={"speech": [1, 2], "sound": [0.5, 1.2]},
+                ),
+            ],
+            sound=[
+                dict(
+                    start=0.5, end=4.5, track=1, layer="环境", event="雨声", mix="底层"
+                ),
+                dict(
+                    start=1.2,
+                    end=1.4,
+                    track=1,
+                    layer="拟音",
+                    event="下课铃",
+                    mix="近处",
+                ),
+            ],
+            speech=[
+                dict(
+                    start=t,
+                    end=t + 0.8,
+                    track=1,
+                    speaker=who,
+                    mode="对白",
+                    original=line,
+                    translation=line,
+                    delivery="轻声",
+                )
+                for t, who, line in [(1, "甲", "雨停了吗"), (2, "乙", "还早呢")]
+            ],
+        )
+        self.r["captions"] = [
+            dict(start=x["start"], end=x["end"], text=x["original"], layer="底部")
+            for x in self.r["speech"]
+        ]
+        (self.root / "keys").mkdir()
+        proof = {}
+        from extract import fingerprint
+
+        for name in [
+            "keys/0.jpg",
+            "keys/2.jpg",
+            "keys/3.jpg",
+            "audio-1.flac",
+            "audio-1-wave.png",
+            "audio-1-levels.csv",
+            "audio-1-asr.json",
+        ]:
+            p = self.root / name
+            if name.endswith(".json"):
+                save(
+                    p,
+                    dict(
+                        status="自动候选，未核听",
+                        segments=[
+                            dict(start=1, end=1.8, text="雨停了吗？"),
+                            dict(start=2, end=2.8, text="还早呢"),
+                        ],
+                    ),
+                )
+            elif name.endswith(".csv"):
+                p.write_text(
+                    "start_s,end_s,rms_dbfs,change_db\n0.5,0.52,-12,\n",
+                    encoding="utf-8",
+                )
+            else:
+                p.write_bytes(b"synthetic")
+            proof[name] = fingerprint(p)
+        save(self.root / "proof.json", proof)
+        self.verify(self.r)
+
+    def verify(self, r, partial=False):
+        return check(self.m, r, self.draft, self.root, partial)
+
+    def test_sound_tail_and_overlay(self):
+        r = copy.deepcopy(self.r)
+        r["sound"][0]["end"] = 4
+        with self.assertRaisesRegex(ValueError, "声场"):
+            self.verify(r)
+        for key in ("speech", "sound", "captions"):
+            r = copy.deepcopy(self.r)
+            r[key].pop()
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "起点"):
+                self.verify(r)
+        r = copy.deepcopy(self.r)
+        r["captions"] = []
+        r["absent"]["captions"] = "误写没有字幕"
+        with self.assertRaisesRegex(ValueError, "起点"):
+            self.verify(r)
+
+    def test_truthful_review(self):
+        for method in (
+            "只读了字幕，没有播放原声",
+            "依据听写稿整理",
+            "仅看波形",
+            "尚未试听",
+            "未听，仅转写",
+        ):
+            r = copy.deepcopy(self.r)
+            r["reviews"][-1]["method"] = method
+            with (
+                self.subTest(method=method),
+                self.assertRaisesRegex(ValueError, "听|播放"),
+            ):
+                self.verify(r)
+        for value in (False, 1, None, "true"):
+            r = copy.deepcopy(self.r)
+            r["reviews"][-1]["heard"] = value
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "heard|听"),
+            ):
+                self.verify(r)
+        r = copy.deepcopy(self.r)
+        r["reviews"][-1].pop("heard")
+        with self.assertRaisesRegex(ValueError, "heard"):
+            self.verify(r)
+        r.update(
+            status="partial",
+            gaps=[
+                dict(start=0.5, end=4.5, item="音轨", reason="旧稿未确认", next="回听")
+            ],
+        )
+        self.verify(r, True)
+        self.assertTrue(
+            any(g["item"] == "audio-1" for g in missing(self.m, r, self.root))
+        )
+        self.r["reviews"][-1]["evidence"] = "已听完，未听清窗外人声，未听到脚步"
+        self.verify(self.r)
+
+    def test_unrelated_text(self):
+        for key, field in [("speech", "original"), ("captions", "text")]:
+            r = copy.deepcopy(self.r)
+            r[key][0][field] = "窗外阳光"
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "文字|听写"):
+                self.verify(r)
+        r = copy.deepcopy(self.r)
+        r["speech"][0].update(original="门口有人", translation="门口有人")
+        r["captions"][0].update(text="门口有人")
+        with self.assertRaisesRegex(ValueError, "听写"):
+            self.verify(r)
+        r["exceptions"] = [
+            dict(kind="asr", track=1, start=1, end=1.8, reason="逐字回听确认听写误识别")
+        ]
+        self.verify(r)
+        r["exceptions"][0].update(start=0.5, end=4.5)
+        with self.assertRaisesRegex(ValueError, "例外|听写"):
+            self.verify(r)
+
+    def test_repeat_or_filler(self):
+        shots = [
+            dict(
+                self.r["shots"][0],
+                id=f"S{i:04d}",
+                motion="摄影机在走廊尽头保持静止，直至下个镜头",
+                sound="远处风声与同一段连续的雨声一直延续到下一镜",
+                prompt=word,
+            )
+            for i, word in enumerate(
+                ["教室空镜", "走廊中景", "窗户近景", "楼梯远景"], 1
+            )
+        ]
+        self.assertEqual(duplicates(shots), [])
+        for i, s in enumerate(shots):
+            s["prompt"] = "按原片画面完整复刻这个镜头" + chr(0x4E00 + i)
+        self.assertTrue(duplicates(shots))
+        self.r["shots"][0]["light"] = "根据实际情况填写"
+        with self.assertRaisesRegex(ValueError, "light"):
+            self.verify(self.r)
+
+    def diff(self, group, a, b):
+        path = self.root / (
+            "diff-" + str(len(list(self.root.glob("diff-*.json")))) + ".json"
+        )
+        compare(dict(self.r, **{group: a}), dict(self.r, **{group: b}), path)
+        return read(path)["differences"][group]
+
+    def test_change_not_same(self):
+        for group, field, value in [
+            ("speech", "speaker", "丙"),
+            ("sound", "event", "静默"),
+            ("shots", "performance", "人物转身"),
+        ]:
+            a = self.r[group]
+            b = copy.deepcopy(a)
+            b[0][field] = value
+            with self.subTest(field=field):
+                diff = self.diff(group, a, b)
+                self.assertIn(field, diff["critical"][0]["fields"])
+                self.assertEqual(diff["same"], len(a) - 1)
+        a = self.r["speech"]
+        b = [dict(x, start=x["start"] + 0.1, end=x["end"] + 0.1) for x in a]
+        self.assertEqual(self.diff("speech", a, b)["same"], 2)
+
+    def test_order_split_and_cut(self):
+        a = [
+            dict(x, start=i * 0.2, end=(i + 1) * 0.2)
+            for i, x in enumerate(self.r["speech"])
+        ]
+        b = [dict(x, start=y["start"], end=y["end"]) for x, y in zip(a[::-1], a)]
+        d = self.diff("speech", a, b)
+        self.assertEqual(d["same"], 0)
+        self.assertTrue(d["critical"] or d["text"])
+        whole = [dict(a[0], end=0.4, original="雨停了吗还早呢")]
+        d = self.diff("speech", whole, a)
+        self.assertTrue(d["split"][0]["same_text"])
+        self.assertIn("speaker", d["critical"][0]["fields"])
+        shots = self.r["shots"]
+        d = self.diff(
+            "shots",
+            shots,
+            [
+                dict(shots[0], end=2),
+                dict(shots[0], id="S0002", start=2, performance="门被关上"),
+            ],
+        )
+        self.assertEqual(d["only_second"][0]["frame"], 2)
+        self.assertIn("performance", d["critical"][0]["fields"])
+
+    def test_short_audio_gap_bounds(self):
+        m = dict(self.m, streams=[dict(self.m["streams"][0], duration=2.5)])
+        r = copy.deepcopy(self.r)
+        r["speech"] = []
+        r["sound"] = []
+        r["reviews"].pop()
+        r["gaps"] = [
+            dict(item="audio-1", start=0.5, end=3.0, reason="无法听音", next="原声复听")
+        ]
+        r["status"] = "partial"
+        check(m, r, self.draft, self.root, True)
+        gaps = missing(m, r, self.root)
+        self.assertEqual(
+            [(x["start"], x["end"]) for x in gaps if x["item"] == "audio-1"],
+            [(0.5, 3.0)],
+        )
+        self.assertEqual(
+            [(x["start"], x["end"]) for x in gaps if "speech" in x["item"]],
+            [(0.5, 3.0)],
+        )
+        self.assertTrue(all(0.5 <= x["start"] < x["end"] <= 3.0 for x in gaps))
+
+    def test_simultaneous_starts_and_late_track(self):
+        r = copy.deepcopy(self.r)
+        r["sound"].append(dict(r["sound"][1], event="脚步声"))
+        with self.assertRaisesRegex(ValueError, "起点"):
+            self.verify(r)
+        r["reviews"][-1]["starts"]["sound"].append(1.2)
+        self.verify(r)
+        r["reviews"][-1]["starts"]["sound"][0] = 0
+        with self.assertRaisesRegex(ValueError, "起点"):
+            self.verify(r)
+        r["reviews"][-1]["starts"]["sound"][0] = float("nan")
+        with self.assertRaisesRegex(ValueError, "起点"):
+            self.verify(r)
+
+    def test_close_onsets_do_not_hide_a_drop(self):
+        r = copy.deepcopy(self.r)
+        r["reviews"][-1]["starts"]["sound"].insert(1, 1.15)
+        r["status"] = "partial"
+        r["gaps"] = [
+            dict(item="铃声", start=1, end=1.4, reason="位置待核", next="再听")
+        ]
+        self.verify(r, True)
+        findings = missing(self.m, r, self.root)
+        self.assertEqual([g["start"] for g in findings if "起点" in g["item"]], [1.15])
+
+    def test_known_reprise(self):
+        shots = [dict(self.r["shots"][0], id=f"S{i:04d}") for i in range(1, 5)]
+        self.assertTrue(duplicates(shots))
+        for i, s in enumerate(shots[1:], 1):
+            s.update(repeat_of="S0001", continuity=f"重复开场，衔接到第{i}次倒叙")
+        self.assertFalse(duplicates(shots))
+        self.r["shots"][0]["repeat_of"] = "S0001"
+        with self.assertRaisesRegex(ValueError, "前镜"):
+            self.verify(self.r)
+
+    def test_recognition_and_subtitle_variants(self):
+        r = copy.deepcopy(self.r)
+        r["speech"][0]["mode"] = "对白或非语词"
+        self.verify(r)
+        r["captions"][0]["text"] = "天空放晴"
+        r["exceptions"] = [
+            dict(kind="variant", start=1, end=1.8, reason="字幕改写，与原声分开保留")
+        ]
+        self.verify(r)
+        r["captions"][1]["text"] = "截然不同"
+        with self.assertRaisesRegex(ValueError, "文字"):
+            self.verify(r)
+        r = copy.deepcopy(self.r)
+        r["speech"][1]["original"] = "还晚吧"
+        with self.assertRaisesRegex(ValueError, "听写"):
+            self.verify(r)
+
+    def test_short_negative(self):
+        r = copy.deepcopy(self.r)
+        r["speech"][0]["original"] = "雨停了吧"
+        r["speech"][1]["original"] = "还早吗"
+        with self.assertRaisesRegex(ValueError, "听写"):
+            self.verify(r)
+
+    def test_different_tracks(self):
+        x, y = self.r["speech"]
+        a = [x, dict(y, start=1, end=1.8, track=2)]
+        b = [dict(x, track=2), dict(y, start=1, end=1.8, track=1)]
+        d = self.diff("speech", a, b)
+        self.assertEqual(d["same"], 0)
+        self.assertEqual(len(d["text"]), 2)
+        self.assertTrue(
+            all(v["first"]["track"] == v["second"]["track"] for v in d["text"])
+        )
+
+    def test_unreviewed_not_an_omission(self):
+        path = self.root / "unreviewed.json"
+        compare(self.r, dict(self.r, status="partial", speech=[], sound=[]), path)
+        d = read(path)["differences"]
+        for k in ("speech", "sound"):
+            self.assertEqual(d[k]["unreviewed"], "second")
+            self.assertNotIn("only_first", d[k])
+
+    def test_split_unrelated_new_line(self):
+        a = self.r["speech"]
+        b = [
+            dict(a[0], end=1.35, original="雨停"),
+            dict(a[0], start=1.35, original="了吗"),
+            dict(a[1], start=3, end=3.5, original="回家"),
+        ]
+        d = self.diff("speech", a, b)
+        self.assertTrue(d["split"][0]["same_text"])
+        self.assertEqual(d["only_first"], [a[1]])
+        self.assertEqual(d["only_second"], [b[2]])
+
+    def test_silence_contradicts_measured_signal(self):
+        r = copy.deepcopy(self.r)
+        r["sound"] = [dict(r["sound"][0], event="全程静音", mix="无信号")]
+        r["reviews"][-1]["starts"]["sound"] = [0.5]
+        with self.assertRaisesRegex(ValueError, "电平"):
+            self.verify(r)
+
+    def test_only_one_field_copied(self):
+        shots = [
+            dict(
+                self.r["shots"][0],
+                id=f"S{i:04d}",
+                prompt=word,
+                performance="胳膊上举，眼睛盯着对面，走到门边停下",
+            )
+            for i, word in enumerate(
+                ["教室空镜", "走廊中景", "窗户近景", "楼梯远景"], 1
+            )
+        ]
+        self.assertEqual(len(duplicates(shots)), 4)
+
+    def test_short_text_contradiction(self):
+        r = copy.deepcopy(self.r)
+        r["speech"][1]["original"] = "还早呢不可能"
+        with self.assertRaisesRegex(ValueError, "听写"):
+            self.verify(r)
+
+    def test_overlap_swap_and_simultaneous_starts(self):
+        a = [
+            dict(x, start=1.0 + i * 0.2, end=1.25 + i * 0.2)
+            for i, x in enumerate(self.r["speech"])
+        ]
+        b = [dict(x, start=y["start"], end=y["end"]) for x, y in zip(a[::-1], a)]
+        d = self.diff("speech", a, b)
+        self.assertEqual(d["same"], 0)
+        self.assertEqual(len(d["critical"]), 2)
+        self.assertTrue(all("order" in c["fields"] for c in d["critical"]))
+        sim_a = [dict(x, start=1.0, end=1.8) for x in self.r["speech"]]
+        sim_b = list(reversed(sim_a))
+        sim_d = self.diff("speech", sim_a, sim_b)
+        self.assertEqual(sim_d["same"], 2)
+        self.assertEqual(sim_d["critical"], [])
+
+    def test_numeric_symbols_and_shot_keys_diff(self):
+        a = [dict(self.r["captions"][0], text="1.5万元")]
+        b = [dict(self.r["captions"][0], text="15万元")]
+        d = self.diff("captions", a, b)
+        self.assertEqual(d["same"], 0)
+        self.assertEqual(len(d["text"]), 1)
+        punct_a = [dict(self.r["captions"][0], text="雨停了吗！")]
+        punct_b = [dict(self.r["captions"][0], text="雨停了吗")]
+        self.assertEqual(self.diff("captions", punct_a, punct_b)["same"], 1)
+        minus_a = [dict(self.r["captions"][0], text="−5°C")]
+        minus_b = [dict(self.r["captions"][0], text="5°C")]
+        minus_d = self.diff("captions", minus_a, minus_b)
+        self.assertEqual(minus_d["same"], 0)
+        self.assertEqual(len(minus_d["text"]), 1)
+        ascii_minus = [dict(self.r["captions"][0], text="-5°C")]
+        self.assertEqual(self.diff("captions", minus_a, ascii_minus)["same"], 1)
+        shot = self.r["shots"][0]
+        sd = self.diff("shots", [shot], [dict(shot, keys=[0, 1, 2, 3])])
+        self.assertEqual(sd["same"], 0)
+        self.assertEqual(len(sd["critical"]), 1)
+        self.assertIn("keys", sd["critical"][0]["fields"])
+        self.assertEqual(
+            sd["critical"][0]["keys_diff"], {"only_first": [], "only_second": [1]}
+        )
+
+    def test_copied_long_and_unprefixed_descriptions(self):
+        shot = self.r["shots"][0]
+        long_perf = (
+            "男孩从门后探头，右手扶着门框，左脚试探性迈入，猫受惊跑远，男孩扭头看走廊尽头的窗户，随后回头伸手去拿桌上的书包"
+        )
+        shots = [
+            dict(
+                shot,
+                id=f"S{i:04d}",
+                prompt=f"不同场景{i}",
+                performance=long_perf if i <= 3 else f"动作{i}",
+            )
+            for i in range(1, 8)
+        ]
+        self.assertEqual(duplicates(shots), ["S0001", "S0002", "S0003"])
+        comp_shots = [
+            dict(
+                shot,
+                id=f"S{i:04d}",
+                prompt=f"不同场景{i}",
+                composition="男孩从门后探头占据左侧三分之一，右侧前景为黑色猫咪",
+            )
+            for i in range(1, 5)
+        ]
+        self.assertEqual(duplicates(comp_shots), ["S0001", "S0002", "S0003", "S0004"])
+
+    def test_empty_captions_and_shifted_variant_exceptions(self):
+        r = copy.deepcopy(self.r)
+        r["captions"] = []
+        r["absent"]["captions"] = "逐帧看完，无屏幕字"
+        r["reviews"][1]["starts"]["captions"] = []
+        r["exceptions"] = [
+            dict(
+                kind="caption",
+                track=1,
+                start=x["start"],
+                end=x["end"],
+                reason="逐帧看完，本句无字幕",
+            )
+            for x in r["speech"]
+        ]
+        self.verify(r)
+
+        shifted = copy.deepcopy(self.r)
+        shifted["captions"][1].update(start=3, end=3.8)
+        shifted["reviews"][1]["starts"]["captions"] = [1, 3]
+        shifted["exceptions"] = [
+            dict(
+                kind="variant",
+                start=3,
+                end=3.8,
+                reason="第二句画面字幕延迟一秒出现，已回看核实",
+            )
+        ]
+        self.verify(shifted)
+
+        # One variant exception must not excuse a second unrelated missing caption.
+        extra = copy.deepcopy(shifted)
+        extra["speech"].append(
+            dict(
+                start=3.1,
+                end=3.6,
+                track=1,
+                speaker="甲",
+                mode="对白",
+                original="走吧",
+                translation="走吧",
+                delivery="轻声",
+            )
+        )
+        extra["reviews"][-1]["starts"]["speech"].append(3.1)
+        with self.assertRaisesRegex(ValueError, "台词缺对应字幕"):
+            self.verify(extra)
+
+        # A single merged paraphrased variant caption covering two lines must pass.
+        merged = copy.deepcopy(self.r)
+        merged["captions"] = [
+            dict(start=1, end=2.8, text="两人聊起还没停的雨", layer="底部")
+        ]
+        merged["reviews"][1]["starts"]["captions"] = [1]
+        merged["exceptions"] = [
+            dict(
+                kind="variant",
+                start=1,
+                end=2.8,
+                reason="画面将两句问答合并成一条意译字幕",
+            )
+        ]
+        self.verify(merged)
 
 
 if __name__ == "__main__":
