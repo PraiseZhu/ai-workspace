@@ -21,8 +21,11 @@ cleanup_syntax_tmp() {
 trap cleanup_syntax_tmp EXIT
 
 ensure_syntax_tmp() {
-  if [[ -z "$SYNTAX_TMP" ]]; then
-    SYNTAX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/pre-commit-syntax.XXXXXX")
+  if [[ -z "$SYNTAX_TMP" || ! -d "$SYNTAX_TMP" ]]; then
+    SYNTAX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/pre-commit-syntax.XXXXXX" 2>/dev/null) || {
+      SYNTAX_TMP=""
+      return 1
+    }
   fi
 }
 
@@ -192,8 +195,7 @@ if [[ -n "$STAGED" ]]; then
   done < <(git diff --cached --raw --no-renames --no-abbrev -z --diff-filter=ACM 2>/dev/null || true)
 
   MERGE_MASK_OK=0
-  if [[ $MERGE_PUBLISHED -eq 1 && ${#STAGED_RELS[@]} -gt 0 ]]; then
-    ensure_syntax_tmp
+  if [[ $MERGE_PUBLISHED -eq 1 && ${#STAGED_RELS[@]} -gt 0 ]] && ensure_syntax_tmp && [[ -n "$SYNTAX_TMP" && -d "$SYNTAX_TMP" ]]; then
     MH_DIFF_TMP="$SYNTAX_TMP/mh-diff.txt"
     HEAD_DIFF_TMP="$SYNTAX_TMP/head-diff.txt"
     EXEMPT_CONTENT_LIST=()

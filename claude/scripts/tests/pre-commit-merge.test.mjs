@@ -10,7 +10,6 @@ const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 const HOOK = join(REPO_ROOT, 'claude/scripts/pre-commit-generic.sh');
 const PREVIOUS_HOOK_COMMIT = 'f3f74c4e';
 const PREVIOUS_HOOK_HASH = 'ce9d0fae6d76de5e373709242f654deedf5d8542fdc879fbffc221af55566a35';
-const PUBLISHED_HOOK_FIXTURE = join(import.meta.dirname, 'fixtures', 'pre-commit-generic-v1.sh');
 const EXPECTED_EMAIL = '290989140+PraiseZhu@users.noreply.github.com';
 const ONE_MB = 1048576;
 
@@ -33,11 +32,18 @@ function loadPreviousHookBytes() {
   const show = spawnSync('git', ['-C', REPO_ROOT, 'show', `${PREVIOUS_HOOK_COMMIT}:claude/scripts/pre-commit-generic.sh`], {
     encoding: null,
   });
-  if (show.status === 0 && createHash('sha256').update(show.stdout).digest('hex') === PREVIOUS_HOOK_HASH) {
-    return show.stdout;
-  }
-  const currentShebang = readFileSync(HOOK, 'utf8').split('\n', 1)[0];
-  return Buffer.from(readFileSync(PUBLISHED_HOOK_FIXTURE, 'utf8').replace(/^#![^\n]+/, currentShebang), 'utf8');
+  assert.equal(
+    show.status,
+    0,
+    `无法从 git 历史读取改前钩子 ${PREVIOUS_HOOK_COMMIT}:claude/scripts/pre-commit-generic.sh（禁止静默回退到其他版本）: ${show.stderr?.toString('utf8') ?? ''}`,
+  );
+  const actualHash = createHash('sha256').update(show.stdout).digest('hex');
+  assert.equal(
+    actualHash,
+    PREVIOUS_HOOK_HASH,
+    `改前钩子 ${PREVIOUS_HOOK_COMMIT} 哈希不符：预期 ${PREVIOUS_HOOK_HASH}，实得 ${actualHash}`,
+  );
+  return show.stdout;
 }
 
 function installHook(repoDir, hookBytes) {
