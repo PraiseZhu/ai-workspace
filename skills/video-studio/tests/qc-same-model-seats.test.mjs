@@ -191,6 +191,18 @@ test('SC5 仅允许给整句引文里的对象补部位或景别', () => {
     return validateVisionReport(vision, key);
   };
   const note = '「' + original + '」属于 S02，本刻 reference-storyboard-first.png 没有三席面部与发束特写';
+  const cases = [
+    ['白厅三席、发束特写等对象', true],
+    ['白厅三席、窗外雪山等对象', false],
+    ['哑光特写', false],
+    ['哑光面部', false],
+    ['白厅特写', false],
+  ];
+  const mismatches = cases.filter(([phrase, valid]) => {
+    const r = check(note.replace('三席面部与发束特写', phrase));
+    return valid ? !r.valid : !r.reasons.includes('BAD_SCHEMA');
+  });
+  assert.deepEqual(mismatches, []);
   for (const object of ['三席面部', '发束特写', '三席面部与发束特写']) {
     const result = check(note.replace('三席面部与发束特写', object));
     assert.equal(result.valid, true, JSON.stringify(result));
