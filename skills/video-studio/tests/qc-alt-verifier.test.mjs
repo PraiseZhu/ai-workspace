@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { cpSync, writeFileSync } from 'node:fs';
 import { buildFilmDispatchTemplate, recordDispatchReceipt, checkCrew } from '../scripts/lib/dispatch.mjs';
-import { buildExamPack, gradeExam, readTrust, resolveTrustForCheck } from '../scripts/lib/exam.mjs';
+import { buildExamPack, examStatus, gradeExam, readTrust, resolveTrustForCheck } from '../scripts/lib/exam.mjs';
 import { filmWatch } from '../scripts/lib/reconcile-rules.mjs';
 import { writePng } from '../scripts/lib/qc-vision.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
@@ -164,3 +164,71 @@ for (const [first, second, signed, reverse] of [[qwen, muse, false], [muse, qwen
     assert.equal(Boolean(result.same_model_arbiter), signed);
   });
 }
+
+function singleExam(t) {
+  const e = setupVisionEnv();
+  t.after(() => e.cleanup());
+  const manifestPath = join(e.libDir, 'data/exam-manifest.json');
+  const trust = () => readTrust(e.libDir);
+  const status = (records = trust()) => resolveTrustForCheck(records, 'hands', {
+    route: b, modelReadback: qwen, manifestSuite: readJson(manifestPath).suites.hands,
+  }).status;
+  return { e, manifestPath, trust, status };
+}
+
+test('单卷按包号累计，跨席位重复登记被拒且文件不变，原双路记录和汇总保持不变', t => {
+  const { e, trust, status } = singleExam(t);
+  grade(e, undefined, 'gemini-helium', a);
+  grade(e, undefined, muse, b);
+  const original = JSON.stringify(trust().suites.hands);
+  const first = grade(e, undefined, qwen, a);
+  assert.equal(first.status, 'trusted');
+  assert.equal(first.suite_status, 'untrusted');
+  assert.equal(status(), 'untrusted');
+  const file = join(e.libDir, 'data/trust.json');
+  const before = sha256File(file);
+  assert.throws(() => gradeExam({ suite: 'hands', env: e.env, visionPath: join(e.root, 'answers.json'),
+    verifierModel: 'qwen4-35b-a3b', route: b }), { ruleCode: 'DUPLICATE_EXAM_PACK' });
+  assert.equal(sha256File(file), before);
+  assert.equal(status(), 'untrusted');
+  const second = grade(e, undefined, qwen, b);
+  assert.notEqual(first.pack_id, second.pack_id);
+  assert.equal(second.suite_status, 'trusted');
+  assert.equal(status(), 'trusted');
+  const { by_model, ...unchanged } = trust().suites.hands;
+  assert.equal(JSON.stringify(unchanged), original);
+  const packs = by_model['qwen4-35b-a3b'].packs;
+  assert.deepEqual(Object.keys(packs).sort(), [first.pack_id, second.pack_id].sort());
+  assert.equal(packs[first.pack_id].vision_sha256, first.vision_sha256);
+  for (const bad of [{ valid: false }, { recall: 0.5 }, { false_positive: 2 }, { model_readback: muse },
+    { covered_items: [] }, { pack_id: second.pack_id }]) {
+    const records = trust();
+    Object.assign(records.suites.hands.by_model['qwen4-35b-a3b'].packs[first.pack_id], bad);
+    assert.equal(status(records), 'untrusted');
+  }
+});
+
+test('单卷有一次漏检，追加及格卷也不能抵消，换题库后须重新累计且保留历史', t => {
+  const { e, manifestPath, trust, status } = singleExam(t);
+  grade(e, undefined, qwen, a);
+  const failed = grade(e, undefined, qwen, a, true);
+  assert.equal(failed.recall, 0);
+  assert.equal(failed.suite_status, 'untrusted');
+  assert.equal(grade(e, undefined, qwen, a).suite_status, 'untrusted');
+  assert.equal(status(), 'untrusted');
+  const manifest = readJson(manifestPath);
+  manifest.suites.hands.items.reverse();
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.equal(grade(e, undefined, qwen, a).suite_status, 'untrusted');
+  manifest.suites.hands.items[0].status = 'quarantined';
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.equal(grade(e, undefined, qwen, a).suite_status, 'untrusted');
+  assert.equal(grade(e, undefined, qwen, a).suite_status, 'trusted');
+  assert.equal(status(), 'trusted');
+  assert.equal(trust().suites.hands.by_model['qwen4-35b-a3b'].packs[failed.pack_id].recall, 0);
+  assert.equal(examStatus({ suite: 'hands', env: e.env }).by_model['qwen4-35b-a3b'].status, 'trusted');
+  delete manifest.suites.hands.items[0].status;
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.equal(examStatus({ suite: 'hands', env: e.env }).by_model['qwen4-35b-a3b'].status, 'untrusted');
+  assert.equal(status(), 'untrusted');
+});
