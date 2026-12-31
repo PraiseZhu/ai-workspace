@@ -48,7 +48,7 @@
 - reviews 每行含 channel、start、end、method、evidence。picture 和 caption 用帧，audio-源流索引用秒。写实际看听范围和方法，列证据及采样间隔，完整模式要求连续窗口无空洞。解码全片不等于人工看过每一帧。limits 是字符串数组，记录不确定、推断和精度。每个数组按开始时间排序。
 - 第一遍核原片散列、帧显示时间戳、首尾、相邻边界、角色道具引用、关键帧文件、声轨与字幕覆盖，逐一核对 12 项。检查器无法识别主观误判、漏句、错误填充或切点语义。
 - 第二遍先关掉解读，静音检查动作，再单听音轨、逐段核对字幕差异，最后音画合看。由片尾倒查开头，检查每个黑场和过渡、每章中部及全部不确定点。至少从原片随机取每章一个动作或声音锚点反查报告，再从报告抽一行回原片。记录时间、证据、结论、修正项和重跑结果。局部模糊保留不确定，关键镜或整轨缺失不判通过。
-- 交付 index.html、shots.csv、assets.csv、speech.csv、sound.csv、captions.csv、可用时 screen.srt，以及 report.json、source.json、edit.json、draft.json、proof.json、分镜参考图和复检记录。另交付 relations.csv、status.json、gaps.csv、媒体清单 media.json、逐镜 clips/ 和声音证据。原声 original-N.flac 由源音轨解码，保留声道和采样率。AAC 另附音频包校验过的 original-N.m4a。MP4 片段是 H.264/AAC 预览，按核定帧号切分，音频对齐画面，轨道外补静音。整轨另保留画面前后的声音。不能把预览声轨当成独立原声。仅交付给获准接收原片的用户，交付包应解压后使用。导出失败不要交出半成品。缺编码器时如实注明，交付已取证的表、图和原件区间索引。
+- 交付 index.html、shots.csv、assets.csv、speech.csv、sound.csv、captions.csv、可用时 screen.srt，以及 report.json、source.json、edit.json、draft.json、proof.json、分镜参考图和复检记录。另交付 relations.csv、status.json、gaps.csv、媒体清单 media.json、逐镜 clips/ 和声音证据。原声 original-N.flac 由源音轨解码，保留声道和采样率。若音频帧时间戳有空隙，原声保留解码样本，另存按时间戳补静音的 aligned-N.flac，用于分镜预览；试听和电平图按同一时间轴对齐。media.json 列出补入的样本数和文件摘要。AAC 另附音频包校验过的 original-N.m4a。MP4 片段是 H.264/AAC 预览，按核定帧号切分，音频对齐画面，轨道外补静音。整轨另保留画面前后的声音。不能把预览声轨当成独立原声。仅交付给获准接收原片的用户，交付包应解压后使用。导出失败不要交出半成品。缺编码器时如实注明，交付已取证的表、图和原件区间索引。
 
 ## 可复现实测
 

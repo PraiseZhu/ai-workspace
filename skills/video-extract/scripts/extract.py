@@ -62,6 +62,15 @@ def fingerprint(src):
     return h.hexdigest()
 
 
+def alignment_options(stream):
+    if not stream.get("gap_samples"):
+        return []
+    return [
+        "-af",
+        "asetpts=PTS-STARTPTS,aresample=async=1:min_hard_comp=0.002:first_pts=0",
+    ]
+
+
 def timeline(src):
     meta = probe(
         src,
@@ -110,7 +119,10 @@ def timeline(src):
         if stream["codec_type"] != "audio":
             continue
         # Matroska may omit stream duration. MPEG-TS reports a packet estimate.
-        if "duration" in stream and meta["format"].get("format_name") != "mpegts":
+        # MP4 without an edit list can have a gap after the AAC priming frame.
+        formats = meta["format"].get("format_name", "").split(",")
+        estimated = "duration" not in stream or "mpegts" in formats
+        if not estimated and "mov" not in formats:
             continue
         frames = probe(
             src,
@@ -124,17 +136,22 @@ def timeline(src):
             raise ValueError("音轨无可解码帧")
         rate = int(stream["sample_rate"])
         start = float(frames[0]["best_effort_timestamp_time"])
-        samples = 0
+        samples = gaps = 0
         for frame in frames:
-            if (
-                abs(float(frame["best_effort_timestamp_time"]) - start - samples / rate)
-                > 0.002
-            ):
-                raise ValueError("音轨时间戳不连续，需按原始时间戳复核")
+            timestamp = float(frame["best_effort_timestamp_time"])
+            delta = round((timestamp - start) * rate) - samples - gaps
+            if delta < -0.002 * rate:
+                raise ValueError("音轨时间戳重叠，需按原始时间戳复核")
+            if delta > 0.002 * rate:
+                gaps += delta
             samples += int(frame["nb_samples"])
+        if gaps:
+            stream.update(gap_samples=gaps, decoded_samples=samples)
+        if not estimated:
+            continue
         stream["start_time"] = str(start)
-        stream["duration"] = str(samples / rate)
-        duration = max(duration, start - origin + samples / rate)
+        stream["duration"] = str((samples + gaps) / rate)
+        duration = max(duration, start - origin + (samples + gaps) / rate)
     return dict(
         sha256=fingerprint(src),
         streams=meta["streams"],
@@ -288,6 +305,7 @@ def scan(src, dest, threshold, sheets, model=None):
                 "-map",
                 f"0:{idx}",
                 "-vn",
+                *alignment_options(s),
                 "-ac",
                 1,
                 "-ar",

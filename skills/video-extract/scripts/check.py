@@ -192,7 +192,9 @@ def check(m, r, draft, folder, partial=False):
     for row in r["beats"]:
         content(row, "event emotion", "情节")
         require(
-            type(row["end"]) is int and last == row["start"] < row["end"] <= n,
+            type(row["start"]) is int
+            and type(row["end"]) is int
+            and last == row["start"] < row["end"] <= n,
             "情节覆盖错误",
         )
         last = row["end"]

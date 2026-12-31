@@ -7,7 +7,7 @@ import unittest
 from shutil import which
 from pathlib import Path
 
-from extract import board, intervals, read, run, save, scan
+from extract import board, intervals, probe, read, run, save, scan
 from check import audit, check, compare, duplicates, missing
 from export import export, media
 
@@ -211,6 +211,48 @@ class TestVideo(unittest.TestCase):
                 self.assertEqual(guide["end"], track["end"])
 
     @needs_media
+    def test_mp4_without_edit_list(self):
+        src = self.work / "no-edit.mp4"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x120:rate=24:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=2",
+            "-c:v",
+            "libx264",
+            "-bf",
+            2,
+            "-c:a",
+            "aac",
+            "-use_editlist",
+            0,
+            src,
+        )
+        scan(src, self.dest, 0.18, False)
+        m = read(self.dest / "source.json")
+        out = self.work / "media"
+        out.mkdir()
+        media(src, m, dict(shots=[dict(id="S0001", start=0, end=48)]), out)
+        track = read(out / "media.json")["audio"][0]
+
+        def duration(path):
+            return float(probe(path, "-show_streams")["streams"][0]["duration"])
+
+        raw = duration(out / track["file"])
+        guide = duration(self.dest / "audio-1.flac")
+        self.assertGreater(guide - raw, 0.05)
+        self.assertAlmostEqual(guide - raw, 2 / 24 - 1024 / 44100, delta=0.002)
+        self.assertAlmostEqual(guide, duration(out / track["aligned"]), delta=0.002)
+        self.assertGreaterEqual(guide, track["end"] - track["start"] - 0.002)
+
+    @needs_media
     def test_offset(self):
         src = self.work / "offset.mp4"
         run(
@@ -378,6 +420,15 @@ class TestVideo(unittest.TestCase):
         bad["reviews"][-1]["method"] = "未听，仅转写"
         with self.assertRaises(ValueError):
             check(m, bad, draft, self.dest)
+        for start in (0.0, False):
+            for original, partial in [(r, False), (part, True)]:
+                bad = copy.deepcopy(original)
+                bad["beats"][0]["start"] = start
+                with (
+                    self.subTest(start=start, partial=partial),
+                    self.assertRaises(ValueError),
+                ):
+                    check(m, bad, draft, self.dest, partial)
         broken = copy.deepcopy(part)
         broken["shots"][0]["end"] = 59
         with self.assertRaises(ValueError):
@@ -400,6 +451,70 @@ class TestVideo(unittest.TestCase):
         with (out / "captions.csv").open(encoding="utf-8-sig") as f:
             self.assertTrue(list(csv.reader(f))[1][-1].startswith("'="))
         self.assertIn("00:00:01,000", (out / "screen.srt").read_text())
+        # Exercise references independently of the empty-asset case above.
+        linked = copy.deepcopy(r)
+        linked["absent"] = {"speech": "只有静音轨"}
+        linked["assets"] = [
+            dict(
+                id=k,
+                kind=kind,
+                look="合成色块",
+                keep="色序",
+                replace="色值",
+                adapt="明暗",
+                refs=[frame],
+            )
+            for k, kind, frame in [
+                ("A", "人物", 12),
+                ("B", "人物", 31),
+                ("C", "场景", 70),
+            ]
+        ]
+        linked["shots"][0]["assets"] = ["A", "B"]
+        linked["shots"][1]["assets"] = ["C"]
+        linked["relations"] = [
+            dict(
+                left="A",
+                right="B",
+                shot="S0001",
+                change="合成同场",
+                evidence="测试引用",
+            )
+        ]
+        (self.dest / "report.json").unlink()
+        save(self.dest / "report.json", linked)
+        package = self.work / "linked"
+        export(*audit(src, self.dest), self.dest, package, src)
+        with (package / "relations.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual(
+                list(csv.reader(f))[1], ["A", "B", "S0001", "合成同场", "测试引用"]
+            )
+        page = (package / "index.html").read_text(encoding="utf-8")
+        self.assertIn("A ↔ B · S0001", page)
+        with (package / "assets.csv").open(encoding="utf-8-sig") as f:
+            paths = [row["参考图"] for row in csv.DictReader(f)]
+        self.assertEqual(paths, ["keys/12.jpg", "keys/31.jpg", "keys/70.jpg"])
+        for path in paths:
+            self.assertIn(f'href="{path}"', page)
+            self.assertEqual(
+                (package / path).read_bytes(), (self.dest / path).read_bytes()
+            )
+            self.assertEqual(
+                probe(package / path, "-show_streams")["streams"][0]["codec_name"],
+                "mjpeg",
+            )
+        for group, field, value in [
+            ("assets", "refs", [70]),
+            ("assets", "refs", []),
+            ("relations", "right", "A"),
+            ("relations", "shot", "S9999"),
+        ]:
+            bad = copy.deepcopy(linked)
+            bad[group][0][field] = value
+            with self.assertRaises(ValueError):
+                check(m, bad, draft, self.dest)
+        (self.dest / "report.json").unlink()
+        save(self.dest / "report.json", r)
         for name, field, value in [
             ("shots", "end", 59),
             ("shots", "assets", ["bad"]),

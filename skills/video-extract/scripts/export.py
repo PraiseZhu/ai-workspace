@@ -9,7 +9,7 @@ from pathlib import Path
 
 from check import audit, missing
 import math
-from extract import save, ff, probe, track_span, fingerprint
+from extract import alignment_options, save, ff, probe, track_span, fingerprint
 
 
 def stamp(t, comma=False):
@@ -72,9 +72,40 @@ def media(src, m, r, out):
             f,
         )
         info = probe(f, "-show_streams")["streams"][0]
+        preview = f
+        rate = int(st["sample_rate"])
+        if st.get("gap_samples"):
+            if int(info["duration_ts"]) != st["decoded_samples"]:
+                raise ValueError("原声音轨解码样本数不符")
+            preview = out / f"aligned-{idx}.flac"
+            ff(
+                src,
+                "-map",
+                f"0:{idx}",
+                "-map_metadata",
+                "-1",
+                *alignment_options(st),
+                "-c:a",
+                "flac",
+                "-sample_fmt",
+                "s32",
+                preview,
+            )
+            aligned = probe(preview, "-show_streams")["streams"][0]
+            if (
+                abs(
+                    int(aligned["duration_ts"])
+                    - st["decoded_samples"]
+                    - st["gap_samples"]
+                )
+                > 1
+            ):
+                raise ValueError("音轨时间戳补齐后样本数不符")
+        else:
+            aligned = info
         if (
             any(info[k] != st[k] for k in ("sample_rate", "channels"))
-            or float(info["duration"]) + 0.002 < b - a
+            or float(aligned["duration"]) + 0.002 < b - a
         ):
             raise ValueError("原声轨格式或时长不符")
         manifest["audio"].append(
@@ -113,7 +144,13 @@ def media(src, m, r, out):
             if not digest or packet_hash(original, "0:a:0") != digest:
                 raise ValueError("AAC 原声包校验不一致")
             manifest["audio"][-1].update(original=original.name, packet_hash=digest)
-        tracks.append((f, a, b, int(st["sample_rate"])))
+        if preview != f:
+            manifest["audio"][-1].update(
+                aligned=preview.name,
+                gap_samples=st["gap_samples"],
+                aligned_sha256=fingerprint(preview),
+            )
+        tracks.append((preview, a, b, rate))
     with tempfile.TemporaryDirectory(dir=out) as temp:
         temp = Path(temp)
         cuts = [s["start"] for s in r["shots"][1:]]
