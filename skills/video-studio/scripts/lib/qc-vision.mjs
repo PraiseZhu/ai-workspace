@@ -1764,9 +1764,10 @@ export function isReadbackKnown(value) {
 
 // 同一类视觉对象可换说法。灯光与反光不能仅凭一个“光”字关联。
 const visualSubjects = [
-  /人物|人影|角色|演员|主角|配角|人群|行人|人像/u,
-  /灯具|吊灯|灯光|照明|光线|光源|灯饰|灯泡/u,
-  /厅堂|大厅|室内|屋内|房间|内景/u,
+  ['人物', '人影', '角色', '演员', '主角', '配角', '人群', '行人', '人像'],
+  ['灯具', '吊灯', '灯光', '照明', '光线', '光源', '灯饰', '灯泡'],
+  ['厅堂', '大厅', '室内', '屋内', '房间', '内景'],
+  ['桌子', '桌面', '桌上', '茶几'],
 ];
 
 // 否定句需要指明缺少的对象。只和实际引用的原句比较，不把题面模板当证据。
@@ -1774,21 +1775,19 @@ function namesMissingSubject(object, quoted) {
   const subject = object.replace(/^(?:任何|明显|其他|新的|的|发现|看见|看到|观察到|检测到)+/u, '')
     .replace(/(?:出现|入画|在场|存在|了|的|。|！|!)+$/u, '');
   if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
-  if (visualSubjects.some((group) => group.test(subject) && group.test(quoted))) return true;
+  // 只匹配宾语末端的对象。“灯光闪烁”缺的是闪烁，不能用开头的“灯光”给整句作证。
+  if (visualSubjects.some((group) =>
+    group.some((name) => subject.endsWith(name)) && group.some((name) => quoted.includes(name)),
+  )) return true;
   // 可以概括为场景对象，也可以使用代词承接引文。
   if (/^(?:此|该|这些|上述)?(?:项|人影|人物|物件|物体|道具|角色|场景|元素|光源|主体|建筑|人群)$/u.test(subject)) return true;
   if (/^\p{Script=Han}$/u.test(subject)) return !/[的了着过在有是否与和而之为这那其此该吗呢吧]/u.test(subject);
   if (/^文字(?:内容|信息)?$/u.test(subject)) return /字|标语|文案|标题|招牌/u.test(quoted);
-  // 允许“室内厅堂与人物”等缩写和并列形式；不能只因“反光”与“光源”共享一个字就认定相关。
-  const terms = subject.match(/[\p{L}\p{N}]+/gu) ?? [];
-  return terms.some((term) => {
-    if (term.length < 2) return false;
-    for (let i = 0; i < term.length - 1; i++) {
-      const pair = term.slice(i, i + 2);
-      if (!/^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u.test(pair) && quoted.includes(pair)) return true;
-    }
-    return false;
-  });
+  // 允许带修饰语的原题对象，但不接受只在短语中间碰巧重合的两个字。
+  const head = subject.slice(-2);
+  return /^\p{L}{2}$/u.test(head)
+    && !/^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u.test(head)
+    && quoted.includes(head);
 }
 
 // 只检查说明的形式，画面内容是否属实由验片员判断。
@@ -1828,7 +1827,7 @@ function hasMomentBasis(text, endpoint, original) {
   const question = /[?？]|(?:[吗么嘛呢吧否不]|不是|对不对|对吗)(?:$|[，,。！!；;])|还是|究竟|到底|抑或/u;
   // 谁/什么 + 都/也 + 否定是陈述。“几”只在明确询问数量时拦截，不限定前面的陈述动词。
   const wording = statement.replace(/(?:什么|谁|啥)(?=[^，,。！？；;]*?[都也](?:没|无|未|不))/gu, '');
-  const interrogative = /什么|哪|何处|为何|何时|怎么|怎样|如何|多少|谁|啥|(?<![只仅])有几(?:[个位盏张只名条座辆幅棵匹台扇艘枚]人?|人|盏灯|只鸟)(?=$|[，,。！；;])/u;
+  const interrogative = /什么|哪|何处|为何|何时|怎么|怎样|如何|多少|谁|啥|(?<![只仅])有几(?:[个位盏张只名条座辆幅棵匹台扇艘枚]人?|人|盏灯|只鸟)$/u;
   const speculation = /说不准|保不齐|搞不好|估摸着|感觉|看上去|可能|也许|或许|兴许|好像|似乎|大概|像是|仿佛|疑似|估计|猜测|推测|说不定|不一定|没准|恐怕|看起来像|想来|多半|(?:大约|约莫|应该|应当|差不多|怕|貌似|推断|看似|猜想|估摸)(?=会|有|没有|无|是|为|不|在|出现)/u;
   if (question.test(statement) || interrogative.test(wording) || speculation.test(statement)) return false;
   // 在分句和查找“没有”之前排除疑问、看不清和无法判断，避免只截到疑问句中的否定词。
