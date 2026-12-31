@@ -800,6 +800,7 @@ function shouldDropForPureBlackTransition(q, shotRuleIds = new Set()) {
 export function buildQuestions({
   packId,
   kind,
+  endpoint,
   items,
   contract,
   shot,
@@ -889,8 +890,19 @@ export function buildQuestions({
     }
   }
   // 本镜分镜意图（intentional、做法 C camera）独立加入，既不被纯黑过滤误删，也不顶替既有白闪/黑闪/转场检查
+  const nodes = shot?.source_nodes;
+  const scoped = kind === 'keyframe' && ['first', 'last'].includes(endpoint)
+    && Array.isArray(nodes) && nodes.length >= 2;
+  const index = scoped && endpoint === 'last' ? nodes.length - 1 : 0;
+  const moment = scoped
+    ? `本镜${index === 0 ? '首帧' : '末帧'}，对应第 ${index + 1} 个时刻（${nodes[index]}），全部时刻：${nodes.join('、')}`
+    : null;
   const shotIntentIds = [];
   for (const q of contractVisionQuestions(intentContractItems)) {
+    if (moment) {
+      q.question = `${moment}。只判原文中这一刻应出现的部分，若只写其他时刻可答不适用。${q.question}`;
+      q.allow_not_applicable = true;
+    }
     shotIntentIds.push(add(q).id);
   }
   for (const { cut, file } of seamFiles) {
@@ -906,6 +918,9 @@ export function buildQuestions({
     });
   }
   const rules = [...BASE_RULES.slice(0, -1), formatShotIntentRule(shotIntentIds), BASE_RULES.at(-1), ...extraRules];
+  if (moment && shotIntentIds.length) {
+    rules.push(`仅 ${shotIntentIds.join('、')} 按${moment}判。原文只写其他时刻且此刻不该出现时，填 applicable: false、pass: true、items: []，note 引用本题至少一句原文，并在引文外写明所属的其他时刻编号。这表示不适用，不计通过。其他情况省略 applicable，照常判断。`);
+  }
   return {
     schema: VISION_SCHEMA,
     pack_id: packId,
@@ -1503,6 +1518,7 @@ export function buildQcPack({
     const questions = buildQuestions({
       packId,
       kind,
+      endpoint: binding.endpoint,
       items: questionItems,
       contract,
       shot,
@@ -1519,6 +1535,9 @@ export function buildQcPack({
       film,
       bible,
     });
+    const scoped = questions.questions.filter(q => q.allow_not_applicable);
+    const intentText = new Map(contract.items.filter(item => item?.[SHOT_INTENT_ITEM])
+      .map(item => [item.id, item.text]));
     const seamQuestions = questions.questions.filter(q => q.kind === 'record' && q.source === 'seams');
     let referenceSha = null;
     if (referenceName) {
@@ -1553,6 +1572,11 @@ export function buildQcPack({
       canary: { item_id: keyItems.find((k) => k.source === 'canary').id, ...keyItems.find((k) => k.source === 'canary').canary },
       items: keyItems,
       question_ids: questions.questions.map((q) => q.id),
+      ...(scoped.length && { intent_scope: {
+        ids: scoped.map(q => q.id),
+        nodes: shot.source_nodes,
+        text: Object.fromEntries(scoped.map(q => [q.id, intentText.get(q.source)])),
+      } }),
       ...(seamQuestions.length && { seam_questions: seamQuestions.map(({ id, cut, file }) => ({ id, cut, file })) }),
       ...(endpointFiles.length && { endpoint_question: questions.questions.find(q => q.kind === 'record' && q.source === 'endpoints').id }),
       question_sources: Object.fromEntries(questions.questions.map((q) => [q.id, q.source])),
@@ -1634,6 +1658,21 @@ export function isReadbackKnown(value) {
   return Boolean(v) && !['unknown', 'none', 'null', 'na', 'routeonly'].includes(v);
 }
 
+// 只核对引用和编号，原句属于哪一刻由验片员判断。引文本身的编号不能充当归属说明。
+function hasIntentEvidence(note, original, others) {
+  if (typeof note !== 'string' || typeof original !== 'string') return false;
+  const sentences = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
+  return sentences.some(sentence => {
+    if (!note.includes(sentence)) return false;
+    const attribution = note.replace(sentence, ' ');
+    return others.some(id => {
+      if (typeof id !== 'string' || !id.trim()) return false;
+      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
+    });
+  });
+}
+
 function schemaErrors(report, key) {
   const errors = [];
   if (!report || typeof report !== 'object' || Array.isArray(report)) return ['报告顶层必须是 JSON 对象'];
@@ -1671,6 +1710,21 @@ function schemaErrors(report, key) {
   }
   for (const id of want) if (!seen.has(id)) errors.push(`缺少条目：${id}`);
   const qids = key.question_ids || [];
+  const scope = key.intent_scope;
+  for (const a of Array.isArray(report.answers) ? report.answers : []) {
+    if (!a || !Object.hasOwn(a, 'applicable')) continue;
+    if (key.kind !== 'keyframe' || !['first', 'last'].includes(key.endpoint)
+      || !scope?.ids.includes(a.id) || scope.nodes.length < 2 || a.applicable !== false) {
+      errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
+      continue;
+    }
+    const others = key.endpoint === 'first' ? scope.nodes.slice(1) : scope.nodes.slice(0, -1);
+    if (a.pass !== true || !Array.isArray(a.items) || a.items.length !== 0
+      || !hasIntentEvidence(a.note, scope.text?.[a.id], others)
+      || report.answers.filter(item => item?.id === a.id).length !== 1) {
+      errors.push(`题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句和其他时刻编号`);
+    }
+  }
   if (qids.length > 0) {
     if (!Array.isArray(report.answers)) errors.push('answers 必须是数组');
     else {
@@ -2445,6 +2499,8 @@ export function synthesizeReport({
   const originalDefects = [];
   const correctedFiles = new Set();
 
+  const notApplicable = new Set();
+  const applicable = new Set();
   function collectDefects(r) {
     const visionAbs = join(attemptDir(dir, shotId, att), r.file);
     const vision = readJsonFile(visionAbs, '验片报告');
@@ -2464,6 +2520,9 @@ export function synthesizeReport({
       }
     }
     for (const a of vision.answers || []) {
+      if (r !== voided?.target && k.intent_scope?.ids.includes(a?.id)) {
+        (a.applicable === false ? notApplicable : applicable).add(a.id);
+      }
       const seam = k.seam_questions?.find(q => q.id === a?.id);
       if (seam) {
         if (r !== voided?.target && typeof a.pass === 'boolean') {
@@ -2538,6 +2597,10 @@ export function synthesizeReport({
     for (const d of routeDefects) pushDefect(d);
   }
 
+  // 仅所有有效判卷都认为不适用时单列。任何一路的适用题仍走原缺陷判定。
+  if (notApplicable.size) {
+    base.not_applicable_questions = k.intent_scope.ids.filter(id => notApplicable.has(id) && !applicable.has(id));
+  }
   if (correctedFiles.size > 0) {
     base.vision = base.vision.map((v) =>
       correctedFiles.has(v.file) ? { ...v, original_verdict: 'fail', hand_corrected: true } : v,
