@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkedDirectory, checkedFile } from './paths.mjs';
-import { legacySegmentDrafts } from './orders.mjs';
-import { LEGACY_MIGRATION_MARKER, readFilm, readShots, sha256Buffer, readJsonFile, sha256File, sha256Json } from './film.mjs';
+import { checkedDirectory, checkedFile, VsError } from './paths.mjs';
+import {
+  isFilmWidePreview,
+  legacySegmentDrafts,
+  loadSingleDraftDeriveContext,
+  previewCoversSegment,
+  readNewShotDerive,
+} from './orders.mjs';
+import { LEGACY_MIGRATION_MARKER, readFilm, readShots, sha256Buffer, readJsonFile, sha256File, sha256Json, toPosixRel } from './film.mjs';
 import { readOrders } from './audit.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { checkShotFields, mapPerformanceCuts } from './performance-plan.mjs';
-import { runFfmpegCommand, countPassthroughFrames } from './frames.mjs';
+import { runFfmpegCommand, countPassthroughFrames, probeMedia } from './frames.mjs';
 import { withStorageLock } from './storage-preflight.mjs';
 import { decodeMix } from './accept.mjs';
 import { recheck } from './studio-review.mjs';
@@ -102,13 +108,16 @@ function collect(dir, plan, board, rows) {
       );
       const expectedFrames = Number(renderRec.frame_count);
       assert(Number.isSafeInteger(expectedFrames) && expectedFrames > 0, '本机渲染记录缺少有效帧数 ' + s.id);
-      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment);
+      const card = rows.findLast(o => o.type === 'preview' && (!legacyMap || !o.legacy) && previewCoversSegment(o, s.segment));
       if (r.card != null) {
+        const cardRenders = isFilmWidePreview(card)
+          ? (card.segments?.find(seg => String(seg?.segment) === String(s.segment))?.renders ?? [])
+          : (card?.renders ?? []);
         assert(
           card &&
           card.card === r.card &&
-          Array.isArray(card.renders) &&
-          card.renders.some(item => item?.shot === s.id && String(item.sha256 || '').toLowerCase() === file.sha256.toLowerCase()) &&
+          Array.isArray(cardRenders) &&
+          cardRenders.some(item => item?.shot === s.id && String(item.sha256 || '').toLowerCase() === file.sha256.toLowerCase()) &&
           rows.indexOf(card) > rows.indexOf(renderRec) &&
           source(dir, { path: card.video, sha256: card.sha256 }),
           '段卡已过期',
@@ -116,12 +125,19 @@ function collect(dir, plan, board, rows) {
       }
       const reply = rows.findLast(o =>
         o.type === 'reply' &&
-        o.segment === s.segment &&
+        !legacyCards.has(o.card) &&
+        (o.segment === s.segment || (o.scope === 'film' && Array.isArray(o.segments) && o.segments.includes(String(s.segment)))) &&
         (Array.isArray(o.renders)
           ? o.renders.some(item => item?.shot === s.id && String(item.sha256 || '').toLowerCase() === file.sha256.toLowerCase())
           : Boolean(card && o.card === card.card && rows.indexOf(card) > rows.indexOf(renderRec))),
       );
-      assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
+      const isRedo = reply?.decision === '要改' && (
+        reply.scope === 'film'
+          ? ((Array.isArray(reply.redo_segments) && reply.redo_segments.includes(String(s.segment))) ||
+            (Array.isArray(reply.redo) && reply.redo.includes(s.id)))
+          : (Array.isArray(reply.redo) && reply.redo.includes(s.id))
+      );
+      assert(!isRedo, '该稿待改');
       path = source(dir, file);
       const expectedRenderRef = `render:${s.id}:v${s.version}`;
       assert(
@@ -170,14 +186,21 @@ function collect(dir, plan, board, rows) {
         assert(records.some(o => o.type === 'collect'), '缺收取记录');
         assert(file && file.sha256 === r.sha256 && !records.some(o => o.type === 'fail'), '缺实收来源或订单失败');
       }
-      const card = rows.findLast(o => o.type === 'preview' && o.segment === s.segment && (!legacyMap || !o.legacy));
+      const card = rows.findLast(o => o.type === 'preview' && (!legacyMap || !o.legacy) && previewCoversSegment(o, s.segment));
       if (r.card != null) assert(card && card.card === r.card && card.drafts.includes(r.orderId) &&
         (!mapped.length || (card.legacy_map_sha256 === legacyMap.map_sha256 &&
           mapped.every(e => card.drafts.includes(e.order_id)))) &&
         rows.indexOf(card) > rows.indexOf(received) && source(dir,{path:card.video,sha256:card.sha256}), '段卡已过期');
-      const reply = rows.findLast(o => o.type === 'reply' && o.segment === s.segment &&
+      const reply = rows.findLast(o => o.type === 'reply' &&
+        (o.segment === s.segment || (o.scope === 'film' && Array.isArray(o.segments) && o.segments.includes(String(s.segment)))) &&
         !legacyCards.has(o.card) && o.drafts?.includes(r.orderId));
-      assert(!(reply?.decision === '要改' && reply.redo.includes(s.id)), '该稿待改');
+      const isRedo = reply?.decision === '要改' && (
+        reply.scope === 'film'
+          ? ((Array.isArray(reply.redo_segments) && reply.redo_segments.includes(String(s.segment))) ||
+            (Array.isArray(reply.redo) && reply.redo.includes(s.id)))
+          : (Array.isArray(reply.redo) && reply.redo.includes(s.id))
+      );
+      assert(!isRedo, '该稿待改');
       path = source(dir,file);
       cuts = mapPerformanceCuts(s,r);
       const { frameCount, probe } = countPassthroughFrames(path);
@@ -387,4 +410,341 @@ export function buildCandidate(dir, input, plan, rollingCut) {
       rmSync(stage,{recursive:true,force:true});
     }
   });
+}
+
+function requireRoughCut(ok, message) {
+  if (!ok) throw new VsError(2, 'INVALID_ROUGHCUT', message);
+}
+
+// 按剪辑顺序收集全部分段（或指定再确认分段）的 480P 草稿，优先复用已完成的候选粗剪，否则拼成连续可播粗剪。
+export function buildRoughCut(dir, options = {}) {
+  checkedFile(dir, 'orders.jsonl');
+  const rows = readOrders(dir);
+  const legacyMap = existsSync(join(dir, LEGACY_MIGRATION_MARKER))
+    ? (rows.findLast(o => o.type === 'legacy_map') ?? null)
+    : null;
+  const hasShots = existsSync(join(dir, 'shots.json'));
+  const board = hasShots ? readShots(dir) : [];
+
+  const shotToSegment = new Map();
+  if (legacyMap && Array.isArray(legacyMap.entries)) {
+    for (const entry of legacyMap.entries) {
+      if (entry?.shot && entry.prod_segment != null && !shotToSegment.has(entry.shot)) {
+        shotToSegment.set(entry.shot, String(entry.prod_segment).trim());
+      }
+    }
+  }
+  for (const row of rows) {
+    if (row?.type === 'order' && row.phase === 'draft' && (!row.step || row.step === 'video') && row.shot && row.segment != null) {
+      const seg = String(row.segment).trim();
+      if (seg) shotToSegment.set(row.shot, seg);
+    }
+  }
+
+  const requestedSegments = options.segments !== undefined ? options.segments : null;
+  let requestedSet = null;
+  if (requestedSegments !== null) {
+    requireRoughCut(Array.isArray(requestedSegments) && requestedSegments.length > 0, '指定分段列表不能为空');
+    requestedSet = new Set();
+    for (const rawSeg of requestedSegments) {
+      const seg = typeof rawSeg === 'string' ? rawSeg.trim() : '';
+      requireRoughCut(seg.length > 0 && seg !== 'all' && !requestedSet.has(seg), `指定段号无效或重复：${rawSeg}`);
+      requestedSet.add(seg);
+    }
+  }
+
+  const segmentsMap = new Map();
+  if (board.length > 0) {
+    for (const shot of board) {
+      const seg = shot?.segment != null && String(shot.segment).trim() !== ''
+        ? String(shot.segment).trim()
+        : (shotToSegment.get(shot?.id) ?? '');
+      if (!seg) {
+        requireRoughCut(requestedSet !== null, `镜头 ${shot?.id ?? '未知'} 缺少分段归属`);
+        continue;
+      }
+      if (!segmentsMap.has(seg)) segmentsMap.set(seg, []);
+      segmentsMap.get(seg).push(shot);
+    }
+  } else {
+    const seenShots = new Set();
+    const orderShots = [];
+    for (const row of rows) {
+      if (row?.type === 'order' && row.phase === 'draft' && (!row.step || row.step === 'video') && row.shot && row.segment != null) {
+        const seg = String(row.segment).trim();
+        if (!seg || seenShots.has(row.shot)) continue;
+        seenShots.add(row.shot);
+        orderShots.push({ id: row.shot, segment: seg, mode: 'A', version: row.version ?? 1 });
+      }
+    }
+    orderShots.sort((a, b) => {
+      const na = Number(a.segment);
+      const nb = Number(b.segment);
+      if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+      return a.segment.localeCompare(b.segment);
+    });
+    for (const shot of orderShots) {
+      if (!segmentsMap.has(shot.segment)) segmentsMap.set(shot.segment, []);
+      segmentsMap.get(shot.segment).push(shot);
+    }
+  }
+
+  const targetSegmentIds = requestedSet
+    ? [...segmentsMap.keys()].filter(seg => requestedSet.has(seg))
+    : [...segmentsMap.keys()];
+  if (requestedSet) {
+    for (const seg of requestedSet) {
+      requireRoughCut(segmentsMap.has(seg), `找不到指定分段：${seg}`);
+    }
+  }
+  requireRoughCut(targetSegmentIds.length > 0, '找不到可拼接的分段草稿');
+
+  let usedLegacyMap = false;
+  let deriveCtx = null;
+  let filmCache;
+  const resolvedSegments = [];
+  const allClips = [];
+  const allDrafts = [];
+  const allRenders = [];
+  const allDerives = [];
+
+  for (const segId of targetSegmentIds) {
+    const segShots = segmentsMap.get(segId);
+    const hasLegacySeg = Boolean(
+      legacyMap && (
+        (Array.isArray(legacyMap.production_segments) && legacyMap.production_segments.some(s => String(s?.segment) === segId)) ||
+        (Array.isArray(legacyMap.entries) && legacyMap.entries.some(e => String(e?.prod_segment) === segId))
+      ),
+    );
+    const mapped = hasLegacySeg ? legacySegmentDrafts(dir, rows, segId, null) : [];
+    const segShotIds = [];
+    const segDrafts = [];
+    const segRenders = [];
+    const segDerives = [];
+    const segClips = [];
+
+    for (const shotDoc of segShots) {
+      const shotId = shotDoc.id;
+      segShotIds.push(shotId);
+      const isModeC = String(shotDoc.mode || '').trim().toUpperCase() === 'C';
+      if (isModeC) {
+        const latestRenderRec = rows.findLast(o => isFullRenderRow(o, shotId));
+        requireRoughCut(Boolean(latestRenderRec), `缺少本机渲染记录：${shotId}`);
+        const expectedVersion = shotDoc.version == null ? 1 : Number(shotDoc.version);
+        requireRoughCut(
+          Number.isSafeInteger(expectedVersion) && Number(latestRenderRec.version) === expectedVersion,
+          `本机渲染记录版本与镜头契约不一致：${shotId}`,
+        );
+        const file = Array.isArray(latestRenderRec.files) && latestRenderRec.files.length === 1
+          ? latestRenderRec.files[0]
+          : null;
+        requireRoughCut(
+          Boolean(file && typeof file.path === 'string' && file.path.trim() && /^[0-9a-f]{64}$/i.test(file.sha256 || '')),
+          `本机渲染记录缺少有效产物：${shotId}`,
+        );
+        const abs = checkedFile(dir, file.path);
+        const expectedSha = file.sha256.toLowerCase();
+        requireRoughCut(sha256File(abs) === expectedSha, `本机渲染产物指纹不符：${shotId}`);
+        const expectedFrames = Number(latestRenderRec.frame_count);
+        requireRoughCut(Number.isSafeInteger(expectedFrames) && expectedFrames > 0, `本机渲染记录缺少有效帧数：${shotId}`);
+        const { frameCount } = countPassthroughFrames(abs);
+        requireRoughCut(frameCount === expectedFrames, `本机渲染实测帧数与记录不符：${shotId}`);
+        const ref = {
+          shot: shotId,
+          version: expectedVersion,
+          path: file.path,
+          sha256: expectedSha,
+          frame_count: expectedFrames,
+          ...(typeof latestRenderRec.rendered_at === 'string' ? { rendered_at: latestRenderRec.rendered_at } : {}),
+        };
+        segRenders.push(ref);
+        segClips.push({ shot: shotId, segment: segId, order_id: null, path: abs, sha256: expectedSha });
+      } else if (mapped.some(e => e.shot === shotId)) {
+        const sources = mapped.filter(e => e.shot === shotId);
+        const cut = sources[0];
+        requireRoughCut(sources.every(e => e.cut_sha256 === cut.cut_sha256), `映射入剪片段不唯一：${shotId}`);
+        const abs = checkedFile(dir, cut.cut_file);
+        const actualSha = sha256File(abs);
+        requireRoughCut(actualSha === cut.cut_sha256.toLowerCase(), `映射入剪片段已变更：${shotId}`);
+        usedLegacyMap = true;
+        segDrafts.push(...sources.map(e => e.order_id));
+        segClips.push({ shot: shotId, segment: segId, order_id: cut.order_id, path: abs, sha256: actualSha });
+      } else {
+        deriveCtx ??= loadSingleDraftDeriveContext(dir, rows);
+        const derived = readNewShotDerive(dir, rows, shotId, segId, deriveCtx);
+        if (derived.found) {
+          requireRoughCut(derived.ok, derived.message);
+          if (filmCache === undefined) {
+            const filmPath = checkedFile(dir, 'film.json', { optional: true });
+            filmCache = existsSync(filmPath) ? readFilm(dir) : null;
+          }
+          const fps = Number(filmCache?.fps);
+          const dur = Number(shotDoc.duration_sec);
+          const expectedFrames = Number.isFinite(fps) && fps > 0 && Number.isFinite(dur) && dur > 0
+            ? Math.round(dur * fps)
+            : null;
+          if (Number.isSafeInteger(expectedFrames) && expectedFrames > 0) {
+            const { frameCount } = countPassthroughFrames(derived.output_abs);
+            requireRoughCut(frameCount === expectedFrames, `派生输出实测帧数与契约不符：${shotId}`);
+          }
+          segDrafts.push(derived.source_order_id);
+          segDerives.push({
+            shot: shotId,
+            derive_record: derived.derive_record,
+            derive_record_sha256: derived.derive_record_sha256,
+            ...(derived.supersedes ? { supersedes: derived.supersedes } : {}),
+            source_order_id: derived.source_order_id,
+            source_path: derived.source_path,
+            source_sha256: derived.source_sha256,
+            output_path: derived.output_path,
+            output_sha256: derived.output_sha256,
+            ...(Number.isSafeInteger(expectedFrames) && expectedFrames > 0 ? { frame_count: expectedFrames } : {}),
+            manual_no_script: derived.manual_no_script,
+            reproducible: derived.reproducible,
+            ...(derived.manual_no_script ? { category: '手修、不可复现' } : {}),
+          });
+          segClips.push({ shot: shotId, segment: segId, order_id: derived.source_order_id, path: derived.output_abs, sha256: derived.output_sha256 });
+        } else {
+          const draft = rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === shotId && (!r.step || r.step === 'video'));
+          requireRoughCut(Boolean(draft && String(draft.segment) === segId), `缺少第 ${segId} 段镜头 ${shotId} 的 480P 草稿`);
+          const draftIdx = rows.lastIndexOf(draft);
+          const afterDraft = rows.slice(draftIdx + 1).filter(r => r.order_id === draft.order_id);
+          requireRoughCut(!afterDraft.some(r => r.type === 'fail'), `草稿订单已失败：${draft.order_id}`);
+          const receipt = afterDraft.findLast(r => ['collect', 'trim'].includes(r.type) && r.source === 'trim')
+            ?? afterDraft.find(r => r.type === 'collect');
+          const file = receipt?.files?.[0];
+          requireRoughCut(Boolean(file && typeof file.path === 'string' && typeof file.sha256 === 'string'), `草稿未收取：${draft.order_id}`);
+          const abs = checkedFile(dir, file.path);
+          const actualSha = sha256File(abs);
+          requireRoughCut(actualSha === file.sha256.toLowerCase(), `草稿视频指纹不符：${draft.order_id}`);
+          segDrafts.push(draft.order_id);
+          segClips.push({ shot: shotId, segment: segId, order_id: draft.order_id, path: abs, sha256: actualSha });
+        }
+      }
+    }
+
+    requireRoughCut(segClips.length > 0, `第 ${segId} 段缺少镜头`);
+    const segSha256 = sha256Json({
+      segment: segId,
+      shots: segShotIds,
+      clips: segClips.map(c => ({ shot: c.shot, order_id: c.order_id ?? null, sha256: c.sha256 })),
+    });
+    resolvedSegments.push({
+      segment: segId,
+      shots: segShotIds,
+      drafts: segDrafts,
+      ...(segRenders.length ? { renders: segRenders } : {}),
+      ...(segDerives.length ? { derives: segDerives } : {}),
+      sha256: segSha256,
+    });
+    allClips.push(...segClips);
+    allDrafts.push(...segDrafts);
+    allRenders.push(...segRenders);
+    allDerives.push(...segDerives);
+  }
+
+  // 优先复用覆盖相同镜头、分段与源片指纹的已完成候选粗剪。
+  let videoRel = null;
+  let videoSha256 = null;
+  let reusedCandidate = false;
+  let candidateKey = null;
+
+  const explicitCandidate = typeof options.candidate === 'string' && options.candidate.trim()
+    ? options.candidate.trim()
+    : null;
+  const candidateRel = explicitCandidate || 'candidates/current.json';
+  const candidateJsonPath = explicitCandidate || existsSync(join(dir, 'candidates'))
+    ? checkedFile(dir, candidateRel, { optional: true })
+    : null;
+  if (candidateJsonPath && existsSync(candidateJsonPath)) {
+    try {
+      const cand = readJsonFile(candidateJsonPath);
+      if (
+        cand?.complete === true &&
+        typeof cand.file === 'string' &&
+        typeof cand.review?.sha256 === 'string' &&
+        Array.isArray(cand.parts) &&
+        cand.parts.length === allClips.length &&
+        cand.parts.every((part, idx) =>
+          part &&
+          part.id === allClips[idx].shot &&
+          String(part.segment) === allClips[idx].segment &&
+          String(part.source || '').toLowerCase() === allClips[idx].sha256.toLowerCase(),
+        )
+      ) {
+        const candAbs = checkedFile(dir, cand.file);
+        const actualCandSha = sha256File(candAbs);
+        if (actualCandSha === cand.review.sha256.toLowerCase()) {
+          videoRel = toPosixRel(dir, candAbs);
+          videoSha256 = actualCandSha;
+          reusedCandidate = true;
+          candidateKey = typeof cand.key === 'string' ? cand.key : null;
+        }
+      }
+    } catch {
+      // 候选粗剪未完整或已变更时回退到按草稿现拼
+    }
+  }
+
+  if (!videoRel) {
+    const root = checkedDirectory(join(dir, 'candidates'), true);
+    const roughKey = sha256Json({
+      segments: resolvedSegments.map(s => ({ segment: s.segment, sha256: s.sha256 })),
+    }).slice(0, 16);
+    const outName = `roughcut-${roughKey}.mp4`;
+    withStorageLock(join(root, '.lock'), () => {
+      const outPath = checkedFile(root, outName, { optional: true });
+      let reuseExisting = false;
+      if (existsSync(outPath)) {
+        try {
+          reuseExisting = countPassthroughFrames(outPath).frameCount > 0;
+        } catch {
+          reuseExisting = false;
+        }
+      }
+      if (!reuseExisting) {
+        const firstVideo = probeMedia(allClips[0].path).video;
+        requireRoughCut(Boolean(firstVideo?.display_width && firstVideo.display_height), '草稿缺视频轨');
+        const [w, h] = [firstVideo.display_width, firstVideo.display_height].map(n => Math.ceil(n / 2) * 2);
+        const inputs = [];
+        const filters = [];
+        for (const [idx, clip] of allClips.entries()) {
+          inputs.push('-i', clip.path);
+          const width = `max(2,round(min(${w},${h}*dar)/2)*2)`;
+          const height = `max(2,round(min(${h},${w}/dar)/2)*2)`;
+          filters.push(
+            `[${idx}:v:0]setpts=PTS-STARTPTS,scale='${width}':'${height}',setsar=1,` +
+            `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p[v${idx}]`,
+          );
+        }
+        const concat = filters.map((_, i) => `[v${i}]`).join('') + `concat=n=${filters.length}:v=1:a=0[out]`;
+        const stage = mkdtempSync(join(root, '.roughcut-'));
+        try {
+          const stagedVideo = join(stage, outName);
+          ff(...inputs, '-filter_complex', [...filters, concat].join(';'),
+            '-map', '[out]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', stagedVideo);
+          const { frameCount } = countPassthroughFrames(stagedVideo);
+          requireRoughCut(frameCount > 0, '粗剪视频无有效画面帧');
+          renameSync(stagedVideo, outPath);
+        } finally {
+          rmSync(stage, { recursive: true, force: true });
+        }
+      }
+      videoRel = toPosixRel(dir, outPath);
+      videoSha256 = sha256File(outPath);
+    });
+  }
+
+  return {
+    scope: 'film',
+    video: videoRel,
+    sha256: videoSha256,
+    reused_candidate: reusedCandidate,
+    ...(candidateKey ? { candidate_key: candidateKey } : {}),
+    segments: resolvedSegments,
+    drafts: allDrafts,
+    ...(allRenders.length ? { renders: allRenders } : {}),
+    ...(allDerives.length ? { derives: allDerives } : {}),
+    ...(usedLegacyMap && legacyMap?.map_sha256 ? { legacy_map_sha256: legacyMap.map_sha256 } : {}),
+  };
 }

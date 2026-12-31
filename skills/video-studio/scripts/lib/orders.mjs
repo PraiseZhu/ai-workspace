@@ -1609,6 +1609,42 @@ export function assertRepairStrategy(orders, params) {
     throw new VsError(2, 'CHANGE_METHOD', '同一问题已返修两次，请换做法或模型');
 }
 
+export function isFilmWidePreview(row) {
+  return Boolean(row && row.type === 'preview' && !row.legacy && row.scope === 'film');
+}
+
+export function previewCoversSegment(card, seg) {
+  const key = String(seg ?? '').trim();
+  if (!key || !card || card.type !== 'preview') return false;
+  if (isFilmWidePreview(card)) {
+    return Array.isArray(card.segments) && card.segments.some(s => String(s?.segment ?? '').trim() === key);
+  }
+  return String(card.segment ?? '').trim() === key;
+}
+
+export function previewSegmentEntry(card, seg) {
+  const key = String(seg ?? '').trim();
+  if (!key || !card || card.type !== 'preview') return null;
+  if (isFilmWidePreview(card)) {
+    return Array.isArray(card.segments)
+      ? card.segments.find(s => String(s?.segment ?? '').trim() === key) ?? null
+      : null;
+  }
+  return String(card.segment ?? '').trim() === key ? card : null;
+}
+
+export function findLatestNonLegacyPreviewForSegment(rows, seg) {
+  return rows.findLast(r => r && r.type === 'preview' && !r.legacy && previewCoversSegment(r, seg));
+}
+
+export function findLatestPreviewForSegment(rows, seg) {
+  return rows.findLast(r => r && r.type === 'preview' && previewCoversSegment(r, seg));
+}
+
+function findLatestFilmWidePreview(rows) {
+  return rows.findLast(r => isFilmWidePreview(r));
+}
+
 function latestDraft(rows, id) {
   const draft = rows.find(r => r.type === 'order' && r.order_id === id && r.phase === 'draft');
   requireOrder(draft && rows.findLast(r => r.type === 'order' && r.phase === 'draft' && r.shot === draft.shot) === draft, '草稿不存在或已替换');
@@ -1623,13 +1659,19 @@ function latestDerivedDraft(dir, rows, card, id) {
     ? card.derives.find(d => d && d.source_order_id === id)
     : null;
   if (!deriveRef) return null;
+  const filmWide = isFilmWidePreview(card);
+  const segEntry = filmWide
+    ? (card.segments || []).find(s => Array.isArray(s?.drafts) && s.drafts.includes(id))
+    : card;
+  const cardSegment = String(segEntry?.segment ?? '').trim();
+  requireOrder(Boolean(cardSegment), '派生源稿缺少对应分段');
   requireOrder(
-    rows.findLast(r => r && r.type === 'preview' && !r.legacy && String(r.segment) === String(card.segment)) === card,
+    findLatestNonLegacyPreviewForSegment(rows, cardSegment) === card,
     '预览卡已替换',
   );
   const draft = rows.find(r => r && r.type === 'order' && r.order_id === id && r.phase === 'draft');
   requireOrder(
-    draft && draft.shot === deriveRef.shot && String(draft.segment) === String(card.segment),
+    draft && draft.shot === deriveRef.shot && String(draft.segment) === cardSegment,
     '派生源稿草稿单无效或与分段不符',
   );
   requireOrder(rows.some(r => r && r.type === 'collect' && r.order_id === id), '草稿未收取');
@@ -1638,7 +1680,7 @@ function latestDerivedDraft(dir, rows, card, id) {
     cardIdx >= 0 && !rows.slice(cardIdx + 1).some(r => r && r.type === 'order' && r.phase === 'draft' && r.shot === draft.shot),
     '出卡后该镜已有新草稿，预览卡已失效',
   );
-  const current = readNewShotDerive(dir, rows, deriveRef.shot, card.segment);
+  const current = readNewShotDerive(dir, rows, deriveRef.shot, cardSegment);
   requireOrder(
     current.found &&
       current.ok &&
@@ -3757,7 +3799,7 @@ function buildLegacyMapPlan(dir, rows, params = {}, now = Date.now()) {
   const draftEntries = entries.filter(e => e.kind === 'draft');
   // 纯本机段也会有 local 映射行，但不承接旧草稿确认卡。
   const draftSegments = new Set(draftEntries.map(e => String(e.prod_segment)));
-  if (rows.some(r => r.type === 'preview' && !r.legacy && draftSegments.has(String(r.segment)))) {
+  if (rows.some(r => r.type === 'preview' && !r.legacy && [...draftSegments].some(seg => previewCoversSegment(r, seg)))) {
     addIssue('NON_LEGACY_PREVIEW', '映射视频段已有新流程预览卡，不可登记旧片迁入映射');
   }
   const localEntries = entries.filter(e => e.kind === 'local');
@@ -3901,7 +3943,7 @@ function evaluateLegacyProductionSegment(dir, rows, legacyMap, prodSegment) {
   }
 
   // 若该制作段已开出新流程确认卡，旧卡不再有效（防止旧卡通过冒充新卡）。
-  const newFlowCard = rows.findLast(r => r.type === 'preview' && !r.legacy && String(r.segment) === segKey);
+  const newFlowCard = findLatestNonLegacyPreviewForSegment(rows, segKey);
   if (newFlowCard) {
     const reason = `制作段 ${seg.segment} 已进入新流程确认卡（${newFlowCard.card}），旧卡已替换`;
     return {
@@ -4021,7 +4063,32 @@ export function legacySegmentDrafts(dir, rows, segment, now = Date.now(), target
 
 function mappedCardEntries(dir, rows, card, now, target = null) {
   if (!card?.legacy_map_sha256) return null;
-  requireOrder(getLatestLegacyMap(rows)?.map_sha256 === card.legacy_map_sha256, '预览卡旧稿映射已变化');
+  const legacyMap = getLatestLegacyMap(rows);
+  requireOrder(legacyMap?.map_sha256 === card.legacy_map_sha256, '预览卡旧稿映射已变化');
+  if (isFilmWidePreview(card)) {
+    const segList = Array.isArray(card.segments) ? card.segments : [];
+    const selected = target !== null
+      ? segList.filter(s => Array.isArray(s?.drafts) && s.drafts.includes(target))
+      : segList;
+    requireOrder(selected.length > 0, '预览卡草稿与分段映射不符');
+    const allEntries = [];
+    for (const segEntry of selected) {
+      const segId = String(segEntry.segment);
+      const segDrafts = Array.isArray(segEntry.drafts) ? segEntry.drafts : [];
+      const entries = legacyProductionGroup(legacyMap, segId)
+        ? legacySegmentDrafts(dir, rows, segId, now, target)
+        : [];
+      const byId = new Map(entries.map(e => [e.order_id, e]));
+      requireOrder(entries.every(e => segDrafts.includes(e.order_id)), '预览卡草稿与本段映射不符');
+      for (const id of segDrafts) {
+        if (byId.has(id)) continue;
+        const current = latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id);
+        requireOrder(String(current.segment) === segId, '返工草稿与本段不符');
+      }
+      allEntries.push(...entries);
+    }
+    return allEntries;
+  }
   const entries = legacySegmentDrafts(dir, rows, card.segment, now, target);
   const byId = new Map(entries.map(e => [e.order_id, e]));
   requireOrder(entries.every(e => card.drafts.includes(e.order_id)), '预览卡草稿与本段映射不符');
@@ -4150,11 +4217,46 @@ function checkLegacySlots(dir, upgrades, source, platform, opts) {
     '第二次升档须签批本镜次数和两条平台草稿号');
 }
 
-function checkReply(rows, card, reply) {
+function checkReply(rows, card, reply, now = Date.now()) {
   const replies = rows.filter(r => r.type === 'reply');
   const sameMessage = replies.filter(r => r.message_id === reply.message_id);
-  requireOrder(!replies.some(r => r.card === card.card) &&
-    !sameMessage.some(r => r.segment === card.segment), '重复回复');
+  const filmWide = isFilmWidePreview(card);
+  const cardSegSet = filmWide
+    ? new Set((card.segments || []).map(s => String(s?.segment ?? '').trim()).filter(Boolean))
+    : null;
+  const overlapsSameMessage = sameMessage.some(r => {
+    if (r.segment === card.segment) return true;
+    if (filmWide) {
+      if (r.scope === 'film' && Array.isArray(r.segments)) {
+        return r.segments.some(seg => cardSegSet.has(String(seg)));
+      }
+      return cardSegSet.has(String(r.segment));
+    }
+    if (r.scope === 'film' && Array.isArray(r.segments)) {
+      return r.segments.includes(String(card.segment));
+    }
+    return false;
+  });
+  requireOrder(!replies.some(r => r.card === card.card) && !overlapsSameMessage, '重复回复');
+
+  if (filmWide) {
+    requireOrder(card.created_at !== undefined, '确认卡缺少制卡时间');
+    const cardCreatedMs = timestamp(card.created_at);
+    if (!sameMessage.length && reply.sent_at === undefined) {
+      requireOrder(now >= cardCreatedMs, '消息早于确认卡');
+      return;
+    }
+    const sent = timestamp(reply.sent_at);
+    for (const prior of sameMessage) {
+      requireOrder(prior.sent_at === undefined || timestamp(prior.sent_at) === sent, '同一消息发送时间不一致');
+      const priorCard = rows.findLast(r => r.type === 'preview' && r.card === prior.card);
+      requireOrder(priorCard && priorCard.segment === prior.segment, '历史回复缺少对应确认卡');
+      if (!priorCard.legacy || priorCard.created_at !== undefined)
+        requireOrder(sent >= timestamp(priorCard.created_at), '消息早于历史确认卡');
+    }
+    requireOrder(sent >= cardCreatedMs, '消息早于确认卡');
+    return;
+  }
 
   if (!sameMessage.length && reply.sent_at === undefined) return;
   const sent = timestamp(reply.sent_at);
@@ -4567,6 +4669,188 @@ function buildUpgradeReminderRecord(upgradeOrder, film, dueMs, { draftId } = {})
   };
 }
 
+export function registerFilmPreview(dir, spec, now = Date.now()) {
+  return withOrderLock(dir, () => {
+    const rows = readOrders(dir);
+    const filmDoc = existsSync(join(dir, 'film.json')) ? readFilm(dir) : {};
+    requireLocalLedger(filmDoc, rows);
+    requireOrder(spec && typeof spec === 'object' && !Array.isArray(spec), '全片确认卡参数无效');
+    requireOrder(typeof spec.video === 'string' && spec.video.trim().length > 0, '全片确认卡缺少整片视频路径');
+    requireOrder(typeof spec.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(spec.sha256.trim()), '全片确认卡缺少有效整片视频指纹');
+    const videoRel = spec.video.trim();
+    const videoSha = spec.sha256.trim().toLowerCase();
+    const absVideo = checkedFile(dir, videoRel);
+    requireOrder(sha256File(absVideo) === videoSha, '全片确认卡视频指纹不符');
+    requireOrder(Array.isArray(spec.segments) && spec.segments.length > 0, '全片确认卡至少需要一个分段');
+
+    const shotsById = loadShotsMapIfPresent(dir);
+    const legacyMapSha = typeof spec.legacy_map_sha256 === 'string' && spec.legacy_map_sha256.trim()
+      ? spec.legacy_map_sha256.trim().toLowerCase()
+      : null;
+    if (legacyMapSha) {
+      requireOrder(getLatestLegacyMap(rows)?.map_sha256 === legacyMapSha, '全片确认卡旧稿映射已变化');
+    }
+
+    const seenSegments = new Set();
+    const seenShots = new Set();
+    const seenDrafts = new Set();
+    const normalizedSegments = [];
+    const allDrafts = [];
+    const allRenders = [];
+    const allDerives = [];
+
+    for (const rawSeg of spec.segments) {
+      requireOrder(rawSeg && typeof rawSeg === 'object' && !Array.isArray(rawSeg), '全片确认卡分段格式无效');
+      const segId = typeof rawSeg.segment === 'string' ? rawSeg.segment.trim() : '';
+      requireOrder(segId.length > 0 && segId !== 'all' && !seenSegments.has(segId), '全片确认卡段号缺失、非法或重复：' + segId);
+      seenSegments.add(segId);
+      requireOrder(typeof rawSeg.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(rawSeg.sha256.trim()), `第 ${segId} 段缺少有效指纹`);
+      const segSha = rawSeg.sha256.trim().toLowerCase();
+
+      requireOrder(Array.isArray(rawSeg.shots) && rawSeg.shots.length > 0, `第 ${segId} 段缺少镜头清单`);
+      const segShots = [];
+      for (const shot of rawSeg.shots) {
+        const shotId = typeof shot === 'string' ? shot.trim() : '';
+        requireOrder(shotId.length > 0 && !seenShots.has(shotId), `第 ${segId} 段镜头号缺失或重复：${shotId}`);
+        seenShots.add(shotId);
+        segShots.push(shotId);
+      }
+
+      const rawDrafts = Array.isArray(rawSeg.drafts) ? rawSeg.drafts : [];
+      const rawRenders = Array.isArray(rawSeg.renders) ? rawSeg.renders : [];
+      const rawDerives = Array.isArray(rawSeg.derives) ? rawSeg.derives : [];
+      requireOrder(rawDrafts.length > 0 || rawRenders.length > 0, `第 ${segId} 段既无草稿也无本机渲染记录`);
+
+      const latestLegacyMap = legacyMapSha ? getLatestLegacyMap(rows) : null;
+      const mappedEntries = legacyMapSha && latestLegacyMap && legacyProductionGroup(latestLegacyMap, segId)
+        ? legacySegmentDrafts(dir, rows, segId, null)
+        : [];
+      const mappedById = new Map(mappedEntries.map(e => [e.order_id, e]));
+      const segShotSet = new Set(segShots);
+      const segDrafts = [];
+      for (const id of rawDrafts) {
+        const draftId = typeof id === 'string' ? id.trim() : '';
+        requireOrder(draftId.length > 0 && !seenDrafts.has(draftId), `第 ${segId} 段草稿单号缺失或重复：${draftId}`);
+        seenDrafts.add(draftId);
+        if (mappedById.has(draftId)) {
+          requireOrder(segShotSet.has(mappedById.get(draftId).shot), `草稿 ${draftId} 不属于第 ${segId} 段镜头清单`);
+          segDrafts.push(draftId);
+          continue;
+        }
+        const deriveRef = rawDerives.find(d => d && d.source_order_id === draftId);
+        if (deriveRef) {
+          const draftRow = rows.find(r => r && r.type === 'order' && r.order_id === draftId && r.phase === 'draft');
+          requireOrder(draftRow && draftRow.shot === deriveRef.shot && segShotSet.has(draftRow.shot) && String(draftRow.segment) === segId, `第 ${segId} 段派生源稿无效：${draftId}`);
+          requireOrder(rows.some(r => r && r.type === 'collect' && r.order_id === draftId), `第 ${segId} 段派生源稿未收取：${draftId}`);
+          const current = readNewShotDerive(dir, rows, deriveRef.shot, segId);
+          requireOrder(
+            current.found &&
+              current.ok &&
+              current.derive_record === deriveRef.derive_record &&
+              current.derive_record_sha256 === deriveRef.derive_record_sha256 &&
+              current.source_order_id === draftId &&
+              current.output_sha256 === deriveRef.output_sha256,
+            `第 ${segId} 段派生记录已变更：${deriveRef.shot}`,
+          );
+        } else {
+          const draftRow = latestDraft(rows, draftId);
+          requireOrder(
+            (!draftRow.step || draftRow.step === 'video') &&
+              segShotSet.has(draftRow.shot) &&
+              String(draftRow.segment) === segId,
+            `草稿 ${draftId} 不属于第 ${segId} 段或镜头清单不符`,
+          );
+        }
+        segDrafts.push(draftId);
+      }
+      if (mappedEntries.length > 0) {
+        requireOrder(mappedEntries.every(e => segDrafts.includes(e.order_id)), `第 ${segId} 段草稿与旧片映射不符`);
+      }
+
+      for (const ref of rawRenders) {
+        latestRender(dir, rows, shotsById, ref);
+      }
+
+      allDrafts.push(...segDrafts);
+      allRenders.push(...rawRenders);
+      allDerives.push(...rawDerives);
+      normalizedSegments.push({
+        segment: segId,
+        shots: segShots,
+        drafts: segDrafts,
+        ...(rawRenders.length ? { renders: rawRenders } : {}),
+        ...(rawDerives.length ? { derives: rawDerives } : {}),
+        sha256: segSha,
+      });
+    }
+
+    const rawImages = Array.isArray(spec.images) ? spec.images : [];
+    const normalizedImages = rawImages.map(img => {
+      requireOrder(img && typeof img.file === 'string' && img.file.trim() && typeof img.sha256 === 'string', '确认卡参考图格式无效');
+      const file = img.file.trim();
+      const sha = img.sha256.trim().toLowerCase();
+      requireOrder(sha256File(checkedFile(dir, file)) === sha, '确认卡参考图指纹不符：' + file);
+      return { file, sha256: sha };
+    });
+
+    const candidateKey = typeof spec.candidate_key === 'string' && spec.candidate_key.trim()
+      ? spec.candidate_key.trim()
+      : null;
+
+    const payloadShape = {
+      video: videoRel,
+      sha256: videoSha,
+      segments: normalizedSegments,
+      drafts: allDrafts,
+      ...(allRenders.length ? { renders: allRenders } : {}),
+      ...(allDerives.length ? { derives: allDerives } : {}),
+      ...(legacyMapSha ? { legacy_map_sha256: legacyMapSha } : {}),
+      ...(candidateKey ? { candidate_key: candidateKey } : {}),
+      images: normalizedImages,
+    };
+
+    if (!spec.force) {
+      const prev = findLatestFilmWidePreview(rows);
+      if (
+        prev &&
+        !rows.some(r => r.type === 'reply' && r.card === prev.card) &&
+        Array.isArray(prev.segments) &&
+        prev.segments.every(s => findLatestNonLegacyPreviewForSegment(rows, s.segment) === prev)
+      ) {
+        const prevShape = {
+          video: prev.video,
+          sha256: prev.sha256,
+          segments: prev.segments,
+          drafts: prev.drafts,
+          ...(Array.isArray(prev.renders) && prev.renders.length ? { renders: prev.renders } : {}),
+          ...(Array.isArray(prev.derives) && prev.derives.length ? { derives: prev.derives } : {}),
+          ...(prev.legacy_map_sha256 ? { legacy_map_sha256: prev.legacy_map_sha256 } : {}),
+          ...(prev.candidate_key ? { candidate_key: prev.candidate_key } : {}),
+          images: Array.isArray(prev.images) ? prev.images : [],
+        };
+        if (canonicalJson(prevShape) === canonicalJson(payloadShape)) {
+          return { preview: prev, reused: true };
+        }
+      }
+    }
+
+    const existingCards = new Set(rows.filter(r => r.type === 'preview').map(r => r.card));
+    let card = randomBytes(16).toString('hex');
+    while (existingCards.has(card)) card = randomBytes(16).toString('hex');
+
+    const preview = {
+      type: 'preview',
+      scope: 'film',
+      card,
+      segment: 'all',
+      ...payloadShape,
+      created_at: new Date(now).toISOString(),
+    };
+    appendOrderRecord(dir, preview);
+    return { preview, reused: false };
+  });
+}
+
 export function draftAction(dir, action, params = {}, now = Date.now(), opts = {}) {
   const { draft, order, owner, reply, manifest, 'manifest-sha':sha } = params;
   if (['upgrade','reply'].includes(action) && Object.hasOwn(params, 'remote'))
@@ -4630,8 +4914,134 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
       requireOrder(typeof draft === 'string' && draft.trim().length > 0, '草稿单号不能为空');
     }
     if (action === 'reply') {
+      const requestedCardId = typeof reply?.card === 'string' ? reply.card.trim() : '';
+      const matchedFilmCard = requestedCardId
+        ? rows.findLast(r => isFilmWidePreview(r) && r.card === requestedCardId)
+        : null;
+      const wantsFilmReply = Boolean(
+        matchedFilmCard || reply?.scope === 'film' || reply?.segment === 'all',
+      );
+      if (wantsFilmReply) {
+        const card = matchedFilmCard ?? findLatestFilmWidePreview(rows);
+        requireOrder(
+          card &&
+            reply?.role === 'user' &&
+            typeof reply.message_id === 'string' &&
+            reply.message_id.trim().length > 0 &&
+            requestedCardId.length > 0 &&
+            requestedCardId === card.card,
+          '无对应确认卡',
+        );
+        requireOrder(reply.scope === undefined || reply.scope === 'film', '全片确认回复 scope 无效');
+        requireOrder(
+          reply.segment === undefined || reply.segment === 'all',
+          `回复指向卡上没有的段：${reply.segment}`,
+        );
+        requireOrder(Array.isArray(card.segments) && card.segments.length > 0, '全片确认卡缺少分段清单');
+        const cardSegIds = card.segments.map(s => String(s?.segment ?? '').trim());
+        requireOrder(cardSegIds.every(Boolean), '全片确认卡段号无效');
+        const cardSegSet = new Set(cardSegIds);
+        requireOrder(
+          cardSegIds.every(segId => findLatestNonLegacyPreviewForSegment(rows, segId) === card),
+          '预览卡已换版，旧卡回复失效',
+        );
+        checkReply(rows, card, reply, now);
+
+        if (reply.segments !== undefined) {
+          requireOrder(Array.isArray(reply.segments) && reply.segments.length > 0, '回复分段列表无效');
+          const seenReplySegs = new Set();
+          for (const rawSeg of reply.segments) {
+            const seg = typeof rawSeg === 'string' ? rawSeg.trim() : '';
+            requireOrder(seg.length > 0 && !seenReplySegs.has(seg), `回复分段号无效或重复：${rawSeg}`);
+            requireOrder(cardSegSet.has(seg), `回复指向卡上没有的段：${seg}`);
+            seenReplySegs.add(seg);
+          }
+        }
+
+        const draftList = Array.isArray(card.drafts) ? card.drafts : [];
+        const renderList = Array.isArray(card.renders) ? card.renders : [];
+        const shotsById = renderList.length ? loadShotsMapIfPresent(dir) : new Map();
+        if (card.legacy_map_sha256) {
+          mappedCardEntries(dir, rows, card, reply.decision === '通过' ? now : null);
+        } else {
+          for (const segEntry of card.segments) {
+            for (const id of segEntry.drafts ?? []) {
+              latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id);
+            }
+            for (const ref of segEntry.renders ?? []) {
+              latestRender(dir, rows, shotsById, ref);
+            }
+          }
+        }
+
+        let approvedSegments = [];
+        let redoSegments = [];
+        let redoShots = [];
+        if (reply.decision === '通过') {
+          const hasRedoSegs = Array.isArray(reply.redo_segments) ? reply.redo_segments.length > 0 : reply.redo_segments !== undefined;
+          const hasRedo = Array.isArray(reply.redo) ? reply.redo.length > 0 : reply.redo !== undefined;
+          requireOrder(!hasRedoSegs && !hasRedo, '通过回复不能同时点名要改的分段或镜头');
+          if (reply.segments !== undefined) {
+            requireOrder(
+              reply.segments.length === cardSegIds.length,
+              '全片通过回复必须覆盖卡上全部分段，部分要改请使用「要改」并点名段号',
+            );
+          }
+          approvedSegments = [...cardSegIds];
+        } else if (reply.decision === '要改') {
+          const rawRedoList = reply.redo_segments !== undefined ? reply.redo_segments : reply.redo;
+          requireOrder(Array.isArray(rawRedoList) && rawRedoList.length > 0, '要改回复必须点名卡上的分段号');
+          const seenRedo = new Set();
+          for (const rawSeg of rawRedoList) {
+            const seg = typeof rawSeg === 'string' ? rawSeg.trim() : '';
+            requireOrder(seg.length > 0 && !seenRedo.has(seg), `点名要改的段号无效或重复：${rawSeg}`);
+            requireOrder(cardSegSet.has(seg), `回复指向卡上没有的段：${seg}`);
+            seenRedo.add(seg);
+            redoSegments.push(seg);
+          }
+          const redoSegSet = new Set(redoSegments);
+          const redoShotSet = new Set();
+          for (const segEntry of card.segments) {
+            if (!redoSegSet.has(String(segEntry.segment))) continue;
+            for (const shotId of segEntry.shots ?? []) {
+              if (!redoShotSet.has(shotId)) {
+                redoShotSet.add(shotId);
+                redoShots.push(shotId);
+              }
+            }
+          }
+          if (reply.redo_segments !== undefined && reply.redo !== undefined) {
+            requireOrder(
+              Array.isArray(reply.redo) &&
+                reply.redo.every(item => typeof item === 'string' && (redoSegSet.has(item.trim()) || redoShotSet.has(item.trim()))),
+              '要改回复的 redo 与 redo_segments 不一致',
+            );
+          }
+          approvedSegments = cardSegIds.filter(seg => !redoSegSet.has(seg));
+        } else {
+          requireOrder(false, '需明确通过或点名要改的段号');
+        }
+
+        return save({
+          type: 'reply',
+          scope: 'film',
+          card: card.card,
+          segment: 'all',
+          segments: cardSegIds,
+          approved_segments: approvedSegments,
+          redo_segments: redoSegments,
+          drafts: draftList,
+          ...(renderList.length ? { renders: renderList } : {}),
+          ...(typeof reply.text === 'string' ? { text: reply.text } : {}),
+          decision: reply.decision,
+          message_id: reply.message_id,
+          redo: redoShots,
+          ...(reply.sent_at !== undefined ? { sent_at: reply.sent_at } : {}),
+        });
+      }
+
       const legacyMap = getLatestLegacyMap(rows);
-      const latestNewCard = rows.findLast(r => r.type === 'preview' && !r.legacy && r.segment === reply?.segment);
+      const latestNewCard = rows.findLast(r => r.type === 'preview' && !r.legacy && r.scope !== 'film' && r.segment === reply?.segment);
       const latestLegacyCard = rows.findLast(r => r.type === 'preview' && r.legacy && r.segment === reply?.segment);
       // 区分旧卡与新流程确认卡：旧卡身份按 legacy 标志 + 映射卡号单独匹配，不与同名数字新制作段碰撞。
       let card;
@@ -4644,7 +5054,7 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
           card = latestNewCard ?? latestLegacyCard;
         }
       } else {
-        card = rows.findLast(r => r.type === 'preview' && r.segment === reply?.segment);
+        card = rows.findLast(r => r.type === 'preview' && r.scope !== 'film' && r.segment === reply?.segment);
       }
 
       if (legacyMap && (!card || card.legacy)) {
@@ -4767,8 +5177,12 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
       if (now < due || rows.some(r => r.type === 'reminder' && r.draft_id === draft && r.kind !== 'upgrade_collect')) return null;
       const message = expires <= tenth ? '草稿即将过期，请在 ' + new Date(expires).toISOString() + ' 前确认'
         : '草稿即将过期，请在第 14 天前确认';
+      const newPreviewSegEntry = isFilmWidePreview(newPreview)
+        ? (newPreview.segments || []).find(s => Array.isArray(s?.drafts) && s.drafts.includes(draft))
+        : null;
+      const newPreviewSegment = isFilmWidePreview(newPreview) ? newPreviewSegEntry?.segment : newPreview?.segment;
       const ownerSegment = String(
-        mappedEntry?.prod_segment ?? mapped?.prod_segment ?? (mapped ? newPreview?.segment : preview?.segment ?? source.segment) ?? '',
+        mappedEntry?.prod_segment ?? mapped?.prod_segment ?? (mapped ? newPreviewSegment : preview?.segment ?? newPreviewSegment ?? source.segment) ?? '',
       ).trim();
       const wake = resolveDraftWakeTarget(dir, filmDoc, source, { shotId: source.shot, ownerSegment, shotsById });
       return save({
@@ -4780,7 +5194,13 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
     }
     requireOrder(!upgrades.some(r => r.draft_id === draft || (binding && r.platform_draft_id === binding.platform)), '已升档，勿重复提交');
     requireOrder(action === 'upgrade' && typeof order === 'string' && order.trim() && !rows.some(r => r.order_id === order.trim()), '升档单号缺失或重复');
-    const segment = mapped ? newPreview.segment : preview?.segment ?? source.segment;
+    const newPreviewSegEntry = isFilmWidePreview(newPreview)
+      ? (newPreview.segments || []).find(s => Array.isArray(s?.drafts) && s.drafts.includes(draft))
+      : null;
+    const newPreviewSegment = isFilmWidePreview(newPreview) ? newPreviewSegEntry?.segment : newPreview?.segment;
+    const segment = mapped
+      ? (newPreviewSegment ?? mapped.prod_segment)
+      : (preview?.segment ?? newPreviewSegment ?? source.segment);
     const ownerSegment = String(mappedEntry?.prod_segment ?? mapped?.prod_segment ?? segment ?? '').trim();
     const upgradeOwner = resolveUpgradeOwner(dir, filmDoc, source, {
       requestedOwner: owner,
@@ -4792,22 +5212,48 @@ export function draftAction(dir, action, params = {}, now = Date.now(), opts = {
     const card = preview && activeLegacyMap
       ? rows.findLast(r => r.type === 'preview' && r.legacy && r.segment === segment)
       : newPreview
-        ? rows.findLast(r => r.type === 'preview' && !r.legacy && r.segment === segment)
-        : rows.findLast(r => r.type === 'preview' && r.segment === segment);
+        ? findLatestNonLegacyPreviewForSegment(rows, segment)
+        : findLatestPreviewForSegment(rows, segment);
     requireOrder(!preview || preview === card, '旧片确认卡已替换');
     if (preview && activeLegacyMap && mappedEntry) {
       const segStatus = evaluateLegacyProductionSegment(dir, rows, activeLegacyMap, mappedEntry.prod_segment);
       requireOrder(segStatus.passed, segStatus.reason || '跨卡制作段尚有覆盖卡未通过');
+    } else if (isFilmWidePreview(card)) {
+      const segEntry = previewSegmentEntry(card, segment);
+      requireOrder(
+        Boolean(segEntry && Array.isArray(segEntry.drafts) && segEntry.drafts.includes(draft)),
+        '当前草稿不在最新全片确认卡中',
+      );
+      const filmReply = rows.findLast(r => r.type === 'reply' && r.card === card.card && r.scope === 'film');
+      requireOrder(Boolean(filmReply), '当前草稿尚无用户通过记录');
+      requireOrder(
+        !(Array.isArray(filmReply.redo_segments) && filmReply.redo_segments.includes(String(segment))),
+        `第 ${segment} 段已被本人点名要改，改好并重新确认后才能升档`,
+      );
+      requireOrder(
+        Array.isArray(filmReply.approved_segments) &&
+          filmReply.approved_segments.includes(String(segment)) &&
+          (filmReply.decision === '通过' || filmReply.decision === '要改'),
+        '当前草稿尚无用户通过记录',
+      );
     } else {
       requireOrder(card?.drafts.includes(draft) && rows.some(r => r.type === 'reply' && r.card === card.card &&
         r.segment === segment && r.decision === '通过'), '当前草稿尚无用户通过记录');
     }
     if (binding) checkLegacySlots(dir, upgrades, source, binding.platform, opts);
     if (!preview) {
-      if (!card.legacy_map_sha256) {
-        for (const id of card.drafts ?? []) (latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id));
+      if (isFilmWidePreview(card)) {
+        const segEntry = previewSegmentEntry(card, segment);
+        if (!card.legacy_map_sha256) {
+          for (const id of segEntry?.drafts ?? []) (latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id));
+        }
+        for (const ref of segEntry?.renders ?? []) latestRender(dir, rows, shotsById, ref);
+      } else {
+        if (!card.legacy_map_sha256) {
+          for (const id of card.drafts ?? []) (latestDerivedDraft(dir, rows, card, id) ?? latestDraft(rows, id));
+        }
+        for (const ref of card.renders ?? []) latestRender(dir, rows, shotsById, ref);
       }
-      for (const ref of card.renders ?? []) latestRender(dir, rows, shotsById, ref);
     }
     assertScopeCovered(dir, opts);
     assertOrderBudgetAndModel(dir, {
