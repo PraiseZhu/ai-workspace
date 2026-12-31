@@ -228,3 +228,237 @@ test('SC3 契约题不适用固定题面写明整句引用、本镜时刻范围�
   assert.match(intentRules[0], /其他时刻编号（仅限本镜所列的另一时刻/);
   assert.match(intentRules[0], /不得虚构全片角色归属/);
 });
+
+function makeFixtureWithText(text) {
+  const key = makeUniversalFixture();
+  key.intent_scope.text.q = text;
+  return key;
+}
+
+test('#1089 SC1 带空格人名按整词匹配有效，不同名字与前缀子串拒收', () => {
+  const adaParkOriginal = 'Ada Park 出镜时穿蓝色外套，佩戴银色耳饰。';
+  const adaParkKey = makeFixtureWithText(adaParkOriginal);
+  const validSpaced = [
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Park`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现  Ada   Park`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）无 Ada Park 出镜`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）Ada Park 未出镜`,
+    `「${adaParkOriginal}」属于 S02，对照 ${REF_FILE}，Ada Park 未出现`,
+  ];
+  for (const note of validSpaced) {
+    const res = validateVisionReport(makeVision(adaParkKey, note), adaParkKey);
+    assert.equal(res.valid, true, `应有效：${note} -> ${JSON.stringify(res)}`);
+    assert.equal(res.canary, 'caught');
+  }
+
+  // 两边都写 AdaPark 仍有效
+  const compactOriginal = 'AdaPark 出镜时穿蓝色外套，佩戴银色耳饰。';
+  const compactKey = makeFixtureWithText(compactOriginal);
+  const compactRes = validateVisionReport(
+    makeVision(compactKey, `「${compactOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 AdaPark`),
+    compactKey,
+  );
+  assert.equal(compactRes.valid, true, `两边无空格仍应有效：${JSON.stringify(compactRes)}`);
+  assert.equal(compactRes.canary, 'caught');
+
+  // 引文是 Ada Park，说明写不同名字、超长名字、前缀子串或去掉空格均报 BAD_SCHEMA
+  const badForAdaPark = [
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Lee`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）Ada Lee 未出镜`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Parker`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Par`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 da Park`,
+    `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 AdaPark`,
+  ];
+  for (const note of badForAdaPark) {
+    const res = validateVisionReport(makeVision(adaParkKey, note), adaParkKey);
+    assert.equal(res.valid, false, `应拒收：${note}`);
+    assert.ok(res.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${note} -> ${JSON.stringify(res)}`);
+  }
+
+  // 引文是 Ada Parker，说明写 Ada Park 必须按整词边界拒收，不得混同
+  const adaParkerOriginal = 'Ada Parker 出镜时穿蓝色外套，佩戴银色耳饰。';
+  const adaParkerKey = makeFixtureWithText(adaParkerOriginal);
+  const badForAdaParker = [
+    `「${adaParkerOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Park`,
+    `「${adaParkerOriginal}」属于 S02，本刻分镜（${REF_FILE}）Ada Park 未出镜`,
+    `「${adaParkerOriginal}」属于 S02，本刻分镜（${REF_FILE}）无 Ada Park 出镜`,
+  ];
+  for (const note of badForAdaParker) {
+    const res = validateVisionReport(makeVision(adaParkerKey, note), adaParkerKey);
+    assert.equal(res.valid, false, `应拒收：${note}`);
+    assert.ok(res.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${note} -> ${JSON.stringify(res)}`);
+  }
+
+  // 多词姓名与连字符姓名（含 U+2010/U+2011）：前后缀片段不得代替完整姓名，完整姓名本身仍有效
+  const multiWordCases = [
+    ['Ada Park Lee 出镜时穿蓝色外套。', 'Ada Park Lee', 'Ada Park'],
+    ['Ada Park-Lee 出镜时穿蓝色外套。', 'Ada Park-Lee', 'Ada Park'],
+    ['Ada Park\u2010Lee 出镜时穿蓝色外套。', 'Ada Park\u2010Lee', 'Ada Park'],
+    ['Ada Park\u2011Lee 出镜时穿蓝色外套。', 'Ada Park\u2011Lee', 'Ada Park'],
+    ['Anna Ada Park 出镜时穿蓝色外套。', 'Anna Ada Park', 'Ada Park'],
+    ['Anna\u2010Ada Park 出镜时穿蓝色外套。', 'Anna\u2010Ada Park', 'Ada Park'],
+  ];
+  for (const [text, fullName, partialName] of multiWordCases) {
+    const multiKey = makeFixtureWithText(text);
+    const fullRes = validateVisionReport(
+      makeVision(multiKey, `「${text}」属于 S02，本刻分镜（${REF_FILE}）未出现 ${fullName}`),
+      multiKey,
+    );
+    assert.equal(fullRes.valid, true, `完整姓名应有效：${fullName} -> ${JSON.stringify(fullRes)}`);
+    const partialRes = validateVisionReport(
+      makeVision(multiKey, `「${text}」属于 S02，本刻分镜（${REF_FILE}）未出现 ${partialName}`),
+      multiKey,
+    );
+    assert.equal(partialRes.valid, false, `多词/连字符姓名片段应拒收：${text} vs ${partialName}`);
+    assert.ok(partialRes.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${JSON.stringify(partialRes)}`);
+  }
+});
+
+test('#1089 SC2 「及」连接多个引文对象有效，引文外对象与含「及」固定词维持严格判法', () => {
+  const propOriginal = '书童穿蓝衣，手持折扇。';
+  const propKey = makeFixtureWithText(propOriginal);
+  const validJi = [
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）书童及折扇未出镜`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童、蓝衣及折扇`,
+  ];
+  for (const note of validJi) {
+    const res = validateVisionReport(makeVision(propKey, note), propKey);
+    assert.equal(res.valid, true, `应有效：${note} -> ${JSON.stringify(res)}`);
+    assert.equal(res.canary, 'caught');
+  }
+
+  // 带空格人名与「及」组合同样有效
+  const mixedOriginal = 'Ada Park 穿蓝衣，手持折扇。';
+  const mixedKey = makeFixtureWithText(mixedOriginal);
+  const mixedRes = validateVisionReport(
+    makeVision(mixedKey, `「${mixedOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Park 及折扇`),
+    mixedKey,
+  );
+  assert.equal(mixedRes.valid, true, `混合用例应有效：${JSON.stringify(mixedRes)}`);
+
+  // 引文外对象（含单字对象及混合列举前后侧）与残缺「及」均报 BAD_SCHEMA
+  const badJi = [
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及铜壶`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）书童及铜壶未出镜`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及猫`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现猫及狗`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童、蓝衣及猫`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现猫、书童及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及折扇、猫`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现猫和书童及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及折扇与狗`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现及`,
+  ];
+  for (const note of badJi) {
+    const res = validateVisionReport(makeVision(propKey, note), propKey);
+    assert.equal(res.valid, false, `应拒收：${note}`);
+    assert.ok(res.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${note} -> ${JSON.stringify(res)}`);
+  }
+
+  // 含「及」的固定词（以及、涉及、提及、波及、及时、及格、埃及）照改动前判法不变
+  const validFixed = [
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童以及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未涉及书童`,
+  ];
+  for (const note of validFixed) {
+    const res = validateVisionReport(makeVision(propKey, note), propKey);
+    assert.equal(res.valid, true, `固定词原有有效写法不变：${note} -> ${JSON.stringify(res)}`);
+  }
+
+  const badFixed = [
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童以及铜壶`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现以及书童`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童以及`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现涉及书童`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现涉及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童涉及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现提及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现波及书童`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现殃及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现祸及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现企及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现延及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现遍及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现兼及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现侵及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现染及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现咎及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现抢及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现罪及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及时`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及格`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现埃及折扇`,
+  ];
+  for (const note of badFixed) {
+    const res = validateVisionReport(makeVision(propKey, note), propKey);
+    assert.equal(res.valid, false, `固定词不得拆成两个对象放行：${note}`);
+    assert.ok(res.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${note} -> ${JSON.stringify(res)}`);
+  }
+});
+
+test('#1089 SC3 契约题不适用固定题面写明全片角色题不强归另一时刻并保留原有三点', () => {
+  const shot = { id: 'S06', source_nodes: ['S01', 'S02'] };
+  const scoped = buildQuestions({
+    packId: 'P-CONTRACT-1089',
+    kind: 'keyframe',
+    endpoint: 'first',
+    shot,
+    contract: {
+      items: [{ id: 'shot.S06.must.1', kind: 'must', detector: 'vision', text: ORIGINAL }],
+    },
+    items: [{ id: 'image', files: ['image-0.png'] }],
+    momentReference: REF_FILE,
+  });
+  const intentOnly = buildQuestions({
+    packId: 'P-INTENT-1089',
+    kind: 'keyframe',
+    endpoint: 'first',
+    shot,
+    contract: {
+      items: [{ id: 'shot.S06.intentional.1', kind: 'must', detector: 'vision', text: ORIGINAL, [SHOT_INTENT_ITEM]: true }],
+    },
+    items: [{ id: 'image', files: ['image-0.png'] }],
+  });
+
+  for (const doc of [scoped, intentOnly]) {
+    const rules = doc.rules.filter((r) => r.includes('applicable: false'));
+    assert.equal(rules.length, 1);
+    const rule = rules[0];
+    assert.match(rule, /全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断/);
+    assert.match(rule, /完整引用本题至少一句原文（含逗号前的限定）/);
+    assert.match(rule, /其他时刻编号（仅限本镜所列的另一时刻/);
+    assert.match(rule, /不得虚构全片角色归属/);
+  }
+});
+
+test('#1089 SC4 新正例漏检对照只报 CANARY_MISSED，格式同时错时两项都报', () => {
+  const adaParkOriginal = 'Ada Park 出镜时穿蓝色外套，佩戴银色耳饰。';
+  const adaParkKey = makeFixtureWithText(adaParkOriginal);
+
+  const missedOnly = validateVisionReport(
+    makeVision(
+      adaParkKey,
+      `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Park`,
+      { catchCanary: false },
+    ),
+    adaParkKey,
+  );
+  assert.equal(missedOnly.valid, false);
+  assert.deepEqual(missedOnly.reasons, ['CANARY_MISSED']);
+
+  const bothBad = validateVisionReport(
+    makeVision(
+      adaParkKey,
+      `「${adaParkOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现 Ada Lee`,
+      { catchCanary: false },
+    ),
+    adaParkKey,
+  );
+  assert.equal(bothBad.valid, false);
+  assert.ok(bothBad.reasons.includes('BAD_SCHEMA'));
+  assert.ok(bothBad.reasons.includes('CANARY_MISSED'));
+});
