@@ -198,7 +198,20 @@ vs.mjs qc-program --film <片> --shot S02 --video shots/S02/v1/clip.trim-f0-f49.
    - 从原消息读取 `sent_at`，使用带时区的 ISO 8601 时间戳（如 `2026-12-23T11:00:55.089Z`）。首次登记可省略，提供时校验并保存原文。有制卡时间 `created_at` 时，发送时间不得早于制卡时间。
    - 同一消息从第二段起必须提供 `sent_at`，与该消息已记录的发送时间必须是同一时刻。按卡号逐一核对当前卡和该消息此前确认的所有卡，包括首次登记省略发送时间的卡。每张卡都必须有有效的 `created_at`，且 `sent_at >= created_at`。缺卡、缺时间、时间非法或消息早于任一卡均拒收，不得用登记时刻补填。
 
-3. 对账用 `order remind --draft <草稿号>`，非空时发送一次提醒。到期重出。确认后 `order upgrade --draft <草稿号> --order <新单号>`，按下表转换平台参数。升档收取后再独立验片。
+3. 对账用 `order remind --draft <草稿号>`（草稿到期前提醒）或 `order remind --film <目录> [--order <升档单号>]`（按升档单 `owner` 列出到期应收取的叫醒对象，不再一律给主控），非空时发送一次提醒。到期重出。确认后由主控或该镜所属分段的已登记制作会话执行 `order upgrade --draft <草稿号> --order <新单号> [--owner <会话>]`，按下表转换平台参数。升档收取后再独立验片。
+
+### 升档归属与到期叫醒
+
+- **发起权限与 `owner` 记账**：
+  - 主控（`film.json` 的 `director_session`）照旧可发起升档：省略 `--owner` 或显式传 `--owner <主控会话>` 均可，升档单 `owner` 记该主控会话。
+  - 该镜所属分段的已登记制作会话（`workers.jsonl` 中在册且未停用的 `make` 类角色，且从片子目录可离线核实归属本镜/本制作段：优先核对 `workers.jsonl` 的 `segment`/`segments`/`shots`，未显式写范围时核对 `shots.json` 的镜头 `owner`，再其次核对本草稿原单 `owner`）可传 `--owner <本会话>` 自行发起升档，升档单 `owner` 记该发起会话。
+  - 别段制作会话、未在 `workers.jsonl` 登记的会话、已停用/归档会话、非制作角色（如 `qc`）或无归属依据的会话均以退出码 `2` 拒绝，不改账本。
+  - `import` 与 `import-void` 仍只归主控。
+  - 多分段同时升档共用现有 `.video-order-lock`（`withOrderLock`）；遇瞬时持锁提示“请稍后重试”时等待短暂间隔后原单号重试，不改锁实现、不丢行不重号。
+- **到期提醒与收取叫醒**：
+  - `order remind --film <目录> --json`（不传 `--draft` / `--order`）只读汇总全部已到预计收取时间（默认 `expect_min` 或 20 分钟）的在途升档单，按每张升档单的 `owner` 在 `reminders[]` 与 `targets[]` 中列出叫醒对象（仅旧单缺 `owner` 时回退到 `director_session`）；已收取或已记失败的升档单不再提醒。
+  - `order remind --film <目录> --draft <草稿号>` 或 `--order <升档单号>`：若该草稿已有在途升档单，按升档单 `owner` 记录并返回一次 `kind: "upgrade_collect"` 的收取提醒（`owner`、`target`、`role` 指向该发起会话）；若尚未升档，仍按草稿第 10 天或截止前 24 小时记录到期提醒，并在 `owner`/`target` 优先写本段已登记制作会话、缺省回退主控。
+  - 视频对账（`vs-reconcile.mjs`）同样按升档单的 `owner` 叫醒对应制作会话收取 1080P 成片，主控不再逐单转手。
 
 ### 收取与判档
 
