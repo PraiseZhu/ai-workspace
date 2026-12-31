@@ -423,6 +423,32 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     Object.assign(bad.answers.find((a) => a.id === must1.id), naPayload, { note: badNote });
     assert.ok(validateVisionReport(bad, k).reasons.includes('BAD_SCHEMA'), badNote);
   }
+  // 编号、文件角色、归属和无法判断都不是画面依据。
+  for (const detail of [
+    '画面为其他时刻 S57',
+    '属于 S57，本刻是首帧',
+    '属于 S57，本刻分镜为第一时刻',
+    '属于 S57，本刻分镜因为属于其他时刻所以不适用',
+    '属于 S57，本刻分镜无法判断',
+    '属于 S57，该画面是另一时刻',
+    '属于 S57，reference-storyboard-first.png 是参考图',
+    '属于 S57，末帧画面没有室内厅堂',
+    '属于 S57，本刻分镜，末帧没有室内厅堂',
+  ]) {
+    const invalid = structuredClone(validBase);
+    Object.assign(invalid.answers.find((a) => a.id === must1.id), naPayload, {
+      note: `「室内厅堂三位人物围坐，主光源为暖色吊灯」${detail}`,
+    });
+    assert.ok(validateVisionReport(invalid, key1).reasons.includes('BAD_SCHEMA'), detail);
+  }
+  const shortKey = structuredClone(key1);
+  shortKey.intent_scope.text[must1.id] = '室内厅堂';
+  const repeated = structuredClone(validBase);
+  Object.assign(repeated.answers.find((a) => a.id === must1.id), naPayload, {
+    note: '「室内厅堂」属于末帧 S57 且本刻分镜不是室内厅堂',
+  });
+  assert.equal(validateVisionReport(repeated, shortKey).valid, true);
+
   for (const basis of [
     '本刻分镜只画了户外山林，厅堂与人物尚未入画',
     '本刻分镜不是室内厅堂',
@@ -430,6 +456,9 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     '本刻分镜只是户外山林',
     '画面中没有室内厅堂',
     '本刻分镜里，远处是一片山林',
+    '末帧的室内厅堂在本刻分镜里没有',
+    '对照本刻分镜，室内厅堂与人物未出现',
+    '对照 reference-storyboard-first.png，没有室内厅堂与人物',
   ]) {
     const naturalValid = structuredClone(validBase);
     Object.assign(naturalValid.answers.find((a) => a.id === must1.id), naPayload, {
