@@ -516,9 +516,11 @@ test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或�
   const cases = [
     {
       num: 1063,
-      expectedPrAuditTokens: ['PraiseZhu/ai-workspace#1064 合并 head 9c585c4f', 'tier=full', 'completed/success', '审查:单审+e2e'],
+      expectedPrAuditPrefix: 'PraiseZhu/ai-workspace#1064 合并 head 9c585c4f：审查通过（',
+      expectedPrAuditTokens: ['tier=full', '状态 completed/success', '档位 审查:单审+e2e'],
       scChecks: {
         SC1: {
+          origAuditAnchors: ['PR #1064 合并 head 9c585c4f', 'local-review full（单审+e2e）completed/success'],
           sharedAnchors: ['duplicate=true', 'false'],
           origBuildOnly: ['BUILD 在 M4 PRO 合并版 f222a284 复跑'],
         },
@@ -539,9 +541,11 @@ test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或�
     },
     {
       num: 1050,
-      expectedPrAuditTokens: ['PraiseZhu/ai-workspace#1058 合并 head 9f4732e8', 'tier=full', 'completed/success', '审查:单审+e2e'],
+      expectedPrAuditPrefix: 'PraiseZhu/ai-workspace#1058 合并 head 9f4732e8：审查通过（',
+      expectedPrAuditTokens: ['tier=full', '状态 completed/success', '档位 审查:单审+e2e'],
       scChecks: {
         SC1: {
+          origAuditAnchors: ['PR #1058 合并 head 9f4732e8', 'local-review full（单审+e2e）completed/success'],
           sharedAnchors: ['合成片仓', '退出 0'],
           origBuildOnly: ['BUILD 在 M4 PRO 合并后版本复跑 skills/video-studio/tests/replica.test.mjs'],
         },
@@ -558,9 +562,11 @@ test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或�
     },
     {
       num: 1040,
-      expectedPrAuditTokens: ['PraiseZhu/ai-workspace#1061 合并 head 7771e48d', 'tier=full', 'completed/success', '审查:单审+e2e'],
+      expectedPrAuditPrefix: 'PraiseZhu/ai-workspace#1061 合并 head 7771e48d：审查通过（',
+      expectedPrAuditTokens: ['tier=full', '状态 completed/success', '档位 审查:单审+e2e'],
       scChecks: {
         SC1: {
+          origAuditAnchors: ['PR #1061 合并 head 7771e48d', 'local-review full（单审+e2e）completed/success'],
           sharedAnchors: ['默认派单', '重复包号', '正例失败'],
           origBuildOnly: ['BUILD 在 M4 PRO 合并版 e49e35ac 复跑 qc-alt-verifier.test.mjs'],
         },
@@ -579,7 +585,7 @@ test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或�
     },
   ];
 
-  for (const { num, expectedPrAuditTokens, scChecks } of cases) {
+  for (const { num, expectedPrAuditPrefix, expectedPrAuditTokens, scChecks } of cases) {
     const factsRaw = readFileSync(join(FIXTURE_DIR, `${num}-facts.json`), 'utf8');
     const resultRaw = readFileSync(join(FIXTURE_DIR, `${num}-result.json`), 'utf8');
 
@@ -620,12 +626,19 @@ test('SC5 契约重放 #1063、#1050、#1040 三份脱敏夹具：无设备或�
         assert.ok(typeof dRow.evidence_source === 'string' && dRow.evidence_source.trim().length > 0, `#${num} ${dRow.id} 应预填非空 evidence_source`);
       }
 
-      // 草稿证据依次包含审查结论段与 lead 证据段
+      // 草稿证据依次包含审查结论段（明确核对通过状态文字与详情，防止反写审查未通过）与 lead 证据段
+      const auditPrefixIdx = dRow.evidence.indexOf(expectedPrAuditPrefix);
+      assert.ok(auditPrefixIdx >= 0, `#${num} ${dRow.id} 草稿缺少审查通过头 ${expectedPrAuditPrefix}: ${dRow.evidence}`);
+      assert.equal(dRow.evidence.includes('审查未通过'), false, `#${num} ${dRow.id} 事实 ok=true 时草稿不得写审查未通过`);
       for (const token of expectedPrAuditTokens) {
-        assert.ok(dRow.evidence.includes(token), `#${num} ${dRow.id} 草稿缺少审查结论片段 ${token}: ${dRow.evidence}`);
+        const tokenIdx = dRow.evidence.indexOf(token, auditPrefixIdx);
+        assert.ok(tokenIdx > auditPrefixIdx, `#${num} ${dRow.id} 草稿缺少审查结论片段 ${token}: ${dRow.evidence}`);
+      }
+      for (const auditAnchor of spec.origAuditAnchors ?? []) {
+        assert.ok(oRow.evidence.includes(auditAnchor), `#${num} ${dRow.id} 当时结果缺少审查结论锚点 ${auditAnchor}`);
       }
       const leadIdx = dRow.evidence.indexOf('lead 证据：');
-      assert.ok(leadIdx > dRow.evidence.indexOf('tier=full'), `#${num} ${dRow.id} lead 证据须在审查结论之后`);
+      assert.ok(leadIdx > dRow.evidence.indexOf('tier=full', auditPrefixIdx), `#${num} ${dRow.id} lead 证据须在审查结论之后`);
 
       // 独立对照：每个事实锚点在当时结果与草稿的 lead 证据段中均存在
       const draftLeadPart = dRow.evidence.slice(leadIdx);
