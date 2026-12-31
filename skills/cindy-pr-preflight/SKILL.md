@@ -17,9 +17,13 @@ CodeQL 无需本地对应（实测从不拦人）；Codex bot 不阻断。
 ## Phase 1 — 跑脚本（verify 等价物）
 
 ```bash
-bash ~/AI-Agent/Claude/capabilities/source/skills/claude-active/cindy-pr-preflight/preflight.sh        # 全量，push 前必须
+bash ~/AI-Agent/Claude/capabilities/source/skills/claude-active/cindy-pr-preflight/preflight.sh        # 默认全量
 bash ~/AI-Agent/Claude/capabilities/source/skills/claude-active/cindy-pr-preflight/preflight.sh --fast # 开发中快检（跳过 test:unit）
 ```
+
+默认全量，push 前必须通过。仅当比上次全量通过的 head 只多一次普通 `origin/main` 合并，且 `git diff origin/main...HEAD | git patch-id --stable` 的结果与上次记录的 patch-id 相同，才只跑快检 `preflight.sh --fast`。全量以该 head 的 PR CI 为准，在 PR 正文「怎么验证的」写明两次 patch-id 和上次全量通过的 head。
+
+全量通过时保存 `git rev-parse HEAD` 和上面命令输出的第一列。推送前更新 `origin/main`，用 `git show -s --format=%P HEAD` 核对恰有两个父提交，依次为上次全量通过的 head 和当前 `git rev-parse origin/main`。用 `git show --remerge-diff HEAD` 核对合并时有无手工改动。新增我方提交、解决冲突改了我方文件、补丁变化、命令失败、结果为空或无法核实，均跑全量。
 
 脚本自理：仓库识别、worktree 的 submodule 补齐、每次按 pnpm-lock.yaml 对齐依赖（本地 node_modules 过期会缺包报假失败）、按 diff 判断是否需要 db:validate + migration-replay、run-all 汇总。**有 FAIL 就地修复后重跑，全绿才进 Phase 2。**
 
@@ -38,7 +42,8 @@ bash ~/AI-Agent/Claude/capabilities/source/skills/claude-active/cindy-pr-preflig
 
 ## Phase 3 — push 与收尾
 
-- push 前确认：Phase 1 全量（非 --fast）绿 + Phase 2 无未修 P0/P1/P2。
+- 按待推送的 HEAD 复核 Phase 1。默认全量，push 前必须通过。仅当比上次全量通过的 head 只多一次普通 `origin/main` 合并，且 `git diff origin/main...HEAD | git patch-id --stable` 的结果与上次记录的 patch-id 相同，才只跑快检 `preflight.sh --fast`。全量以该 head 的 PR CI 为准，在 PR 正文「怎么验证的」写明两次 patch-id 和上次全量通过的 head。
+- 所选检查必须全绿，Phase 2 无未修 P0/P1/P2。修复产生新提交后重新跑全量。
 - 攒 commit 一起推（云端 `cancel-in-progress` 会作废在跑的 verify）。
 - push 后若 Greptile 仍 fail：读其 summary 的 "Prompt To Fix All" 逐条消掉——不改代码 re-run 基本同分。
 
