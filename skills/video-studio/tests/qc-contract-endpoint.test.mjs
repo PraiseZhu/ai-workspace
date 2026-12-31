@@ -404,6 +404,57 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
   });
   assert.ok(validateVisionReport(badCustomFlash, keyBlackCustom).reasons.includes('BAD_SCHEMA'));
 
+  // 多句引文防绕过：引文内的其他时刻编号或「末帧/内景」不得充当引文外的归属或本刻依据；自然表述的本刻依据应放行
+  const multiKey = structuredClone(key1);
+  multiKey.intent_scope.text[must1.id] = '末帧为内景。桌上摆铜壶\n画面是否满足以下要求：末帧为内景。桌上摆铜壶？';
+  for (const badNote of [
+    '「末帧为内景。桌上摆铜壶」属于 S57',
+    '「S57 厅堂亮灯。桌上摆银壶」本刻分镜里没有银壶',
+  ]) {
+    const k = structuredClone(multiKey);
+    if (badNote.includes('银壶')) {
+      k.intent_scope.text[must1.id] = 'S57 厅堂亮灯。桌上摆银壶\n画面是否满足以下要求：S57 厅堂亮灯。桌上摆银壶？';
+    }
+    const bad = structuredClone(validBase);
+    Object.assign(bad.answers.find((a) => a.id === must1.id), naPayload, { note: badNote });
+    assert.ok(validateVisionReport(bad, k).reasons.includes('BAD_SCHEMA'), badNote);
+  }
+  const naturalValid = structuredClone(validBase);
+  Object.assign(naturalValid.answers.find((a) => a.id === must1.id), naPayload, {
+    note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S57，本刻分镜只画了户外山林，厅堂与人物尚未入画',
+  });
+  assert.equal(validateVisionReport(naturalValid, key1).valid, true);
+
+  // 3c. 闪烁契约题与 text/question 写法分离的白闪题，出题与收卷一致禁豁免
+  const flashCustom = setupMultiMomentFixture(t, { bindRefs: true });
+  const fcShotsPath = join(flashCustom.dir, 'shots.json');
+  const fcShots = readJson(fcShotsPath);
+  Object.assign(fcShots.shots.find((s) => s.id === 'S06'), {
+    must_keep: [
+      { id: 'shot.S06.must.flicker', kind: 'never', text: '全程不得出现画面闪烁', question: '画面是否出现闪烁？' },
+      { id: 'shot.S06.must.whiteflash', kind: 'never', text: '不得白闪', question: '画面有突然变白的单帧吗？' },
+      '室内厅堂三位人物围坐',
+    ],
+  });
+  save(fcShotsPath, fcShots);
+  check(flashCustom.qcProgram(1, '--image', flashCustom.first, '--endpoint', 'first'));
+  check(flashCustom.qcPack(1, 'keyframe', '--image', flashCustom.first, '--endpoint', 'first'));
+  const fcDoc = readJson(flashCustom.qcPath(1, 'pack/questions.json'));
+  const fcKey = flashCustom.key(1);
+  for (const src of ['shot.S06.must.flicker', 'shot.S06.must.whiteflash']) {
+    const q = fcDoc.questions.find((item) => item.source === src);
+    assert.ok(q, `应包含 ${src}`);
+    assert.equal(q.allow_not_applicable, undefined, `${src} 不得允许不适用`);
+    const bad = perfectVision(fcKey);
+    Object.assign(bad.answers.find((a) => a.id === q.id), {
+      applicable: false,
+      pass: true,
+      items: [],
+      note: `「${q.question}」属于 S57，本刻分镜里没有`,
+    });
+    assert.ok(validateVisionReport(bad, fcKey).reasons.includes('BAD_SCHEMA'), `${src} 应拒收 applicable`);
+  }
+
   // 4. 未签普通图片 / 缺程序绑定 / --no-program / 无参考图：一律不放分镜参考图且契约题不允许写 applicable
   // 4a. 缺失参考文件
   const unbound = setupMultiMomentFixture(t, { bindRefs: false });

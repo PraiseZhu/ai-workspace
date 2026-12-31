@@ -798,14 +798,16 @@ function shouldDropForPureBlackTransition(q, shotRuleIds = new Set()) {
 }
 
 const NON_SCOPABLE_QUESTION_SOURCES = new Set(['hands.count', 'flash', 'motion_distortion', 'seams', 'endpoints']);
+const NON_SCOPABLE_FLASH_OR_TRANSITION_RE =
+  /闪烁|白闪|黑闪|闪帧|flash|black_flash|white_flash|转场|过场|跳变|回跳|穿插|transition|jump|motion_distortion/i;
 
-function isContractQuestionScopable(q) {
+function isContractQuestionScopable(q, itemText = '') {
   const src = String(q?.source || '').trim();
   if (!src || NON_SCOPABLE_QUESTION_SOURCES.has(src)) return false;
   if (src.startsWith('program.')) return false;
   if (q.kind === 'record') return false;
-  const fullText = `${src} ${q?.question || ''}`;
-  if (FLASH_QUESTION_RE.test(fullText) || TRANSITION_QUESTION_RE.test(fullText)) return false;
+  const fullText = `${src} ${itemText || ''} ${q?.question || ''}`;
+  if (NON_SCOPABLE_FLASH_OR_TRANSITION_RE.test(fullText)) return false;
   return true;
 }
 
@@ -860,10 +862,11 @@ export function buildQuestions({
   const contractItems = packRefFilesByCharId
     ? rewriteDesignItemsForPack(baseContractItems, film, bible, packRefFilesByCharId, allPackRefFiles)
     : baseContractItems;
+  const contractItemById = new Map(contractItems.filter(Boolean).map((item) => [item.id, item]));
   const contractScopedIds = [];
   for (const q of contractVisionQuestions(contractItems)) {
     if (pureBlackNoCharacter && shouldDropForPureBlackTransition(q, shotRuleIds)) continue;
-    const allowMomentScope = scopeContract && isContractQuestionScopable(q);
+    const allowMomentScope = scopeContract && isContractQuestionScopable(q, contractItemById.get(q.source)?.text);
     if (allowMomentScope) {
       q.question = `${moment}。只判原文中这一刻应出现的部分，若只写其他时刻且对照本刻已签分镜参考图（${momentRef}）这一刻不该出现，可答不适用。${q.question}`;
       q.allow_not_applicable = true;
@@ -1759,30 +1762,47 @@ export function isReadbackKnown(value) {
   return Boolean(v) && !['unknown', 'none', 'null', 'na', 'routeonly'].includes(v);
 }
 
-const MOMENT_REF_ANCHOR_RE = /(?:本刻|此刻|该刻|这一刻|首帧|末帧|当前时刻|本帧|分镜|参考图|reference-storyboard-)/u;
-const MOMENT_ABSENCE_BASIS_RE = /(?:没有|无|未见|未出现|不见|不含|不出现|并非|不是|仅为|只有|只见|外景|内景|空景|缺少|不存在|未包含)/u;
+const MOMENT_REF_ANCHOR_RE = /(?:reference-storyboard-[\w.-]*|本刻|此刻|该刻|这一刻|当前时刻|本帧|首帧|末帧|分镜图|分镜|参考图)/gu;
+const MOMENT_BASIS_FILLER_RE = /(?:属于|归属|对应|对照|查看|看|见|按|据|依|位于|在|为|是|的|了|里|中|上|内|于|属|仅|只)/gu;
 
-// 只核对引用和编号，原句属于哪一刻由验片员判断。引文本身的编号不能充当归属说明。
+// 只核对引用和编号，原句属于哪一刻由验片员判断。引文本身的编号和语句不能充当引文外的归属或本刻依据。
 function hasIntentEvidence(note, original, others, { requireMomentBasis = false } = {}) {
   if (typeof note !== 'string' || typeof original !== 'string') return false;
   const sentences = original.split(/[。！？；\n]+/u).map((s) => s.trim()).filter(Boolean);
-  return sentences.some((sentence) => {
-    if (!note.includes(sentence)) return false;
-    const attribution = note.replace(sentence, ' ');
-    const matchedOthers = others.filter((id) => {
-      if (typeof id !== 'string' || !id.trim()) return false;
-      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
+  if (!requireMomentBasis) {
+    return sentences.some((sentence) => {
+      if (!note.includes(sentence)) return false;
+      const attribution = note.replace(sentence, ' ');
+      return others.some((id) => {
+        if (typeof id !== 'string' || !id.trim()) return false;
+        const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
+      });
     });
-    if (matchedOthers.length === 0) return false;
-    if (!requireMomentBasis) return true;
-    let basis = attribution;
-    for (const id of matchedOthers) {
-      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      basis = basis.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'g'), ' ');
-    }
-    return MOMENT_REF_ANCHOR_RE.test(basis) && MOMENT_ABSENCE_BASIS_RE.test(basis);
+  }
+  const matchedSentences = sentences.filter((s) => note.includes(s));
+  if (matchedSentences.length === 0) return false;
+  let attribution = note;
+  for (const s of [...matchedSentences].sort((a, b) => b.length - a.length)) {
+    attribution = attribution.split(s).join(' ');
+  }
+  const matchedOthers = others.filter((id) => {
+    if (typeof id !== 'string' || !id.trim()) return false;
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
   });
+  if (matchedOthers.length === 0) return false;
+  let basis = attribution;
+  for (const id of matchedOthers) {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    basis = basis.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'g'), ' ');
+  }
+  if (!new RegExp(MOMENT_REF_ANCHOR_RE.source, 'u').test(basis)) return false;
+  const detail = basis
+    .replace(MOMENT_REF_ANCHOR_RE, ' ')
+    .replace(MOMENT_BASIS_FILLER_RE, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+  return /(?:无|未|不|缺)/u.test(detail) || detail.length >= 2;
 }
 
 function schemaErrors(report, key) {
@@ -1842,9 +1862,7 @@ function schemaErrors(report, key) {
     const forbiddenSource = source && (NON_SCOPABLE_QUESTION_SOURCES.has(source) || String(source).startsWith('program.'));
     const scopeText = scope?.text?.[a.id] || '';
     const forbiddenText =
-      isContractScoped &&
-      (FLASH_QUESTION_RE.test(`${source || ''} ${scopeText}`) ||
-        TRANSITION_QUESTION_RE.test(`${source || ''} ${scopeText}`));
+      isContractScoped && NON_SCOPABLE_FLASH_OR_TRANSITION_RE.test(`${source || ''} ${scopeText}`);
     const isRecordQ = a.id === key.endpoint_question || key.seam_questions?.some((item) => item.id === a.id);
     if (
       key.kind !== 'keyframe' ||
