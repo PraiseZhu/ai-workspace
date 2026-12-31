@@ -304,9 +304,14 @@ export function emit({ gh, pullReader = gh, checks = gh, type, itemRef, blocker,
   if (target?.type === 'blocked' && events.some(e => e.ref === ref && e.type === 'ask_lead' && e.resolves === resolves)) {
     reject(`${ref} 卡住 ${resolves} 已答复`);
   }
-  // 派发可以在撤回后对同一会话重发（极少见），其余类型同 id 一律视为重复。
-  const dup = events.find((e) => e.id === id);
-  if (dup && !(type === 'dispatch' && events.some((e) => e.type === 'withdraw' && (e.comment_id ?? 0) > (dup.comment_id ?? 0)))) {
+  // 通过可在同一版本被要求修改后重发。只看最近一次通过，避免一次要改放行多次重试。
+  const dup = type === 'verdict_pass' ? events.findLast(e => e.id === id) : events.find(e => e.id === id);
+  const withdrawn = dup && type === 'dispatch' && events.some(e =>
+    e.type === 'withdraw' && (e.comment_id ?? 0) > (dup.comment_id ?? 0));
+  const revised = dup && type === 'verdict_pass' && events.some(e =>
+    e.type === 'verdict_revise' && sameRef(e.ref, ref) && e.head === head &&
+    (e.comment_id ?? 0) > (dup.comment_id ?? 0));
+  if (dup && !withdrawn && !revised) {
     return { ok: true, duplicate: true, ref, type, id, comment_url: dup.url ?? null };
   }
   const classified = type === 'blocked' && ['tech', 'need-user'].includes(blocker);
