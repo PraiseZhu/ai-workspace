@@ -289,6 +289,27 @@ test('#1089 SC1 带空格人名按整词匹配有效，不同名字与前缀子�
     assert.equal(res.valid, false, `应拒收：${note}`);
     assert.ok(res.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${note} -> ${JSON.stringify(res)}`);
   }
+
+  // 多词姓名与连字符姓名：前后缀片段不得代替完整姓名，完整姓名本身仍有效
+  const multiWordCases = [
+    ['Ada Park Lee 出镜时穿蓝色外套。', 'Ada Park Lee', 'Ada Park'],
+    ['Ada Park-Lee 出镜时穿蓝色外套。', 'Ada Park-Lee', 'Ada Park'],
+    ['Anna Ada Park 出镜时穿蓝色外套。', 'Anna Ada Park', 'Ada Park'],
+  ];
+  for (const [text, fullName, partialName] of multiWordCases) {
+    const multiKey = makeFixtureWithText(text);
+    const fullRes = validateVisionReport(
+      makeVision(multiKey, `「${text}」属于 S02，本刻分镜（${REF_FILE}）未出现 ${fullName}`),
+      multiKey,
+    );
+    assert.equal(fullRes.valid, true, `完整姓名应有效：${fullName} -> ${JSON.stringify(fullRes)}`);
+    const partialRes = validateVisionReport(
+      makeVision(multiKey, `「${text}」属于 S02，本刻分镜（${REF_FILE}）未出现 ${partialName}`),
+      multiKey,
+    );
+    assert.equal(partialRes.valid, false, `多词/连字符姓名片段应拒收：${text} vs ${partialName}`);
+    assert.ok(partialRes.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${JSON.stringify(partialRes)}`);
+  }
 });
 
 test('#1089 SC2 「及」连接多个引文对象有效，引文外对象与含「及」固定词维持严格判法', () => {
@@ -314,10 +335,13 @@ test('#1089 SC2 「及」连接多个引文对象有效，引文外对象与含�
   );
   assert.equal(mixedRes.valid, true, `混合用例应有效：${JSON.stringify(mixedRes)}`);
 
-  // 引文外对象与残缺「及」均报 BAD_SCHEMA
+  // 引文外对象（含单字对象）与残缺「及」均报 BAD_SCHEMA
   const badJi = [
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及铜壶`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）书童及铜壶未出镜`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及猫`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现猫及狗`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童、蓝衣及猫`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现及折扇`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现及`,
@@ -347,6 +371,17 @@ test('#1089 SC2 「及」连接多个引文对象有效，引文外对象与含�
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童涉及折扇`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现提及折扇`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现波及书童`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现殃及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现祸及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现企及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现延及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现遍及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现兼及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现侵及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现染及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现咎及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现抢及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现罪及折扇`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及时`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及格`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现埃及折扇`,

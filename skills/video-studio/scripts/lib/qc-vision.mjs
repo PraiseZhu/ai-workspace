@@ -1887,20 +1887,26 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// 含拉丁字母/数字的对象按整词边界比对，避免把 Ada Park 混同为 Ada Parker。
+// 含拉丁字母/数字的对象按完整拉丁词段边界比对，避免把 Ada Park 混同为
+// Ada Parker、Ada Park Lee、Ada Park-Lee 或 Anna Ada Park。
 function matchesQuotedTerm(quoted, term) {
   const normalizedQuoted = normalizeTextWhitespace(quoted);
   const normalizedTerm = normalizeTextWhitespace(term);
   if (!normalizedTerm) return false;
-  const leftBoundary = /^[\p{Script=Latin}\d]/u.test(normalizedTerm) ? '(?<![\\p{Script=Latin}\\d])' : '';
-  const rightBoundary = /[\p{Script=Latin}\d]$/u.test(normalizedTerm) ? '(?![\\p{Script=Latin}\\d])' : '';
+  const leftBoundary = /^[\p{Script=Latin}\d]/u.test(normalizedTerm)
+    ? '(?<![\\p{Script=Latin}\\d])(?<![\\p{Script=Latin}\\d][\\-\'\u2019])(?<![\\p{Script=Latin}] )'
+    : '';
+  const rightBoundary = /[\p{Script=Latin}\d]$/u.test(normalizedTerm)
+    ? '(?![\\p{Script=Latin}\\d])(?![\\-\'\u2019][\\p{Script=Latin}\\d])(?! [\\p{Script=Latin}])'
+    : '';
   if (!leftBoundary && !rightBoundary) return normalizedQuoted.includes(normalizedTerm);
   return new RegExp(`${leftBoundary}${escapeRegExp(normalizedTerm)}${rightBoundary}`, 'u').test(normalizedQuoted);
 }
 
-// “及”在固定词（如“以及”“涉及”“提及”“波及”“及时”“及格”“埃及”等）里不拆；
-// “以及”由前面的完整连接词分支先拆，避免拆成“以”+“及”。
-const SUBJECT_CONJUNCTION_RE = /以及|并且|[、与或]|(?<!违)和|(?<=.+)(?<![以涉普波触提危累顾谈问论言追赶得不无莫埃]|(?:^|[之力目眼无手])所)及(?![时早格至第冠笄物龄其])(?=.+)/u;
+// “及”在固定词（如“以及”“涉及”“提及”“波及”“殃及”“遍及”“及时”“及格”“埃及”等）里不拆；
+// “以及”由基础连接词分支先拆，避免拆成“以”+“及”。
+const BASE_SUBJECT_CONJUNCTION_RE = /以及|并且|[、与或]|(?<!违)和/u;
+const JI_CONJUNCTION_RE = /(?<=.+)(?<![以涉普波触提危累顾谈问论言追赶得不无莫埃殃祸企延遍兼侵染咎抢罪连牵惠伤]|(?:^|[之力目眼无手])所)及(?![时早格至第冠笄物龄其])(?=.+)/u;
 
 function missingObject(phrase) {
   const text = phrase.trim().replace(/[了的。！!]+$/u, '').replace(leadingAction, '')
@@ -1917,7 +1923,7 @@ function missingObject(phrase) {
 }
 
 // 否定句需要指明缺少的对象。只和实际引用的原句比较，不把题面模板当证据。
-function namesMissingSubject(object, quoted) {
+function namesMissingSubject(object, quoted, { requireQuotedSingleHan = false } = {}) {
   const normalizedQuoted = normalizeTextWhitespace(quoted);
   const subject = missingObject(object);
   if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
@@ -1945,20 +1951,30 @@ function namesMissingSubject(object, quoted) {
   }
   // 可以概括为场景对象，也可以使用代词承接引文。
   if (/^(?:此|该|这些|上述)?(?:项|人影|人物|物件|物体|道具|角色|场景|元素|光源|主体|建筑|人群)$/u.test(subject)) return true;
-  if (/^\p{Script=Han}$/u.test(subject)) return !/[的了着过在有是否与和及而之为这那其此该吗呢吧]/u.test(subject);
+  if (/^\p{Script=Han}$/u.test(subject)) {
+    if (/[的了着过在有是否与和及而之为这那其此该吗呢吧]/u.test(subject)) return false;
+    return !requireQuotedSingleHan || normalizedQuoted.includes(subject);
+  }
   if (/^文字(?:内容|信息)?$/u.test(subject)) return /字|标语|文案|标题|招牌/u.test(normalizedQuoted);
   return !genericSubject.test(subject)
     && matchesQuotedTerm(normalizedQuoted, subject);
 }
 
 function matchesMissingSubjects(text, quoted) {
-  const parts = text.split(SUBJECT_CONJUNCTION_RE);
-  // 列举结束后的类别说明不属于最后一个对象，仍逐项核对所有列出的对象。
-  return parts.every((part, i) => {
-    if (namesMissingSubject(part, quoted)) return true;
-    if (i !== parts.length - 1) return false;
+  const baseParts = text.split(BASE_SUBJECT_CONJUNCTION_RE);
+  const checkPart = (part, isLast, options) => {
+    if (namesMissingSubject(part, quoted, options)) return true;
+    if (!isLast) return false;
     const ending = part.match(/^(.+?)(?:等(?!待|级|号|于)|之类)/u);
-    return Boolean(ending && namesMissingSubject(ending[1], quoted));
+    return Boolean(ending && namesMissingSubject(ending[1], quoted, options));
+  };
+  // 列举结束后的类别说明不属于最后一个对象，仍逐项核对所有列出的对象。
+  // 经「及」拆出的单字对象必须确实出现在引文里，防止引文外单字对象被放过。
+  return baseParts.every((part, i) => {
+    const isLastBase = i === baseParts.length - 1;
+    if (!JI_CONJUNCTION_RE.test(part)) return checkPart(part, isLastBase);
+    const jiParts = part.split(JI_CONJUNCTION_RE);
+    return jiParts.every((subPart, j) => checkPart(subPart, isLastBase && j === jiParts.length - 1, { requireQuotedSingleHan: true }));
   });
 }
 
