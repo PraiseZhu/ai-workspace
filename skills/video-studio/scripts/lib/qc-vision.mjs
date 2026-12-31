@@ -1766,18 +1766,21 @@ export function isReadbackKnown(value) {
 function describesFrame(description) {
   const detail = description.replace(/\s+/gu, '');
   if (/无法|不能判断|不确定|看不清|不适用|无需作答|免验|跳过/u.test(detail)) return false;
-  if (/没有|无(?!需|关|从|效|论|所谓)|未见|未画|未出现|未入画|不见|不含|不存在|看不到|缺少|缺失/u.test(detail)) return true;
+  // 否定词与视觉动作可自由组合；“没 + 物件”也能直接表达缺席。
+  const absent = /[没未不](?:有|出现|入画|存在|包含|含|见到?|看到|拍到|画出?|显示|呈现)|看不到|缺少|缺失/u;
+  if (absent.test(detail) || /无(?!需|关|从|效|论|所谓)|没(?=\p{L})/u.test(detail)) return true;
   // 肯定句与否定句都需要具体对象，不能只复述时刻、帧位或参考图的角色。
   const object = detail.match(/(?:是|(?<!因)为|并非|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着)(.+)/u)?.[1];
   if (!object || /属于|归属|对应|判断|适用|题目|reference-storyboard/u.test(object)) return false;
   // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
   // 帧位和载体分开消耗，允许中间有“的”或指代词（如“开头的那张图”）。
-  const position = /^(?:倒数第?|第|最后|最初|开头|结尾|开始|起始|结束|初始|最终|当前|[首末尾本前后上下](?=帧|图|镜头|画面|场景)|[零〇一二三四五六七八九十百两\d]+(?=个|帧|张|幅|时刻|镜头|的))/u;
-  const medium = /^(?:时刻|端点|帧位|帧|镜头|分镜图?|参考图|画面|场景|图片|图像|张图?|幅图?|个|图$)/u;
+  const position = /^(?:倒数第?|第|最后|最初|开头|结尾|开场|末尾|开始|起始|结束|初始|最终|当前|现在|[本此该当][刻时]|[首末尾本前后上下](?=端|帧|图|镜头|画面|场景)|[零〇一二三四五六七八九十百两\d]+(?=端|个|帧|张|幅|时刻|镜头|的))/u;
+  const medium = /^(?:时刻|端点?|帧位|帧|镜头|分镜图?|参考图?|画面|场景|图片|图像|照片|截图|影像|缩略图|相片|视频|素材|张图?|幅图?|个|图$)/u;
   const pointer = /^(?:另外|另一|其他|其它|不同|别的|其余|这个|那个|这|那|另|的|了|而已|[「」“”（）()])/u;
   let content = object;
   while (content) {
-    const rest = content.replace(pointer, '').replace(position, '').replace(medium, '');
+    const rest = content.replace(pointer, '').replace(position, '').replace(medium, '')
+      .replace(/^[里中上下内外](?=的|$)/u, '');
     if (rest === content) break;
     content = rest;
   }
