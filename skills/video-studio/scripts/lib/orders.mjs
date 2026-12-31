@@ -2528,17 +2528,65 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
   const matchingNodes = allNodes.filter(node =>
     !isSupersededLegacyDerive(resolvedDir, rows, shot, segment, node, { baseLineageIndex, spliceLineage }));
   if (matchingNodes.length === 0) return { found: false };
-  if (matchingNodes.length > 1) {
-    const recs = matchingNodes.map((n) => n.derive_record).join('、');
-    return {
-      found: true,
-      ok: false,
-      record: matchingNodes[0].derive_record,
-      message: `镜头 ${shot} 存在多份派生记录（${recs}），无法唯一确定预览输入`,
-    };
+  const records = new Map();
+  const successors = new Map();
+  const invalid = (record, reason) => ({
+    found: true, ok: false, record, message: `镜头 ${shot} 派生记录（${record}）无效：${reason}`,
+  });
+  for (const node of matchingNodes) {
+    const result = verifyNewShotRecord(resolvedDir, rows, shot, segment, node, baseLineageIndex, spliceLineage);
+    if (!result.ok) return result;
+    const path = result.derive_record;
+    if (records.has(path)) return invalid(path, '多份派生记录路径冲突');
+    records.set(path, result);
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(checkedFile(resolvedDir, path), 'utf8'));
+    } catch (err) {
+      return invalid(path, err.message);
+    }
+    if (Object.hasOwn(doc, 'segment') && String(doc.segment) !== String(segment)) {
+      return invalid(path, '记录的分段与本段不符');
+    }
+    if (!Object.hasOwn(doc, 'supersedes')) continue;
+    const prev = doc.supersedes;
+    if (typeof prev?.path !== 'string' || typeof prev.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(prev.sha256)) {
+      return invalid(path, 'supersedes 前件路径或摘要格式无效');
+    }
+    if (successors.has(prev.path)) return invalid(path, `换版分叉，前件 ${prev.path} 已有继任记录`);
+    successors.set(prev.path, path);
+    result.supersedes = { path: prev.path, sha256: prev.sha256 };
   }
 
-  const node = matchingNodes[0];
+  // 只在已核验的本镜 edit/ 记录中匹配，绝不按声明路径另读文件。
+  for (const path of successors.keys()) {
+    if (!records.has(path)) return invalid(successors.get(path), `前件 ${path} 缺失或不是本镜本段合法派生记录`);
+  }
+  // 先检查拓扑，互指时必然有摘要失配，不能因此掩盖环。
+  const roots = [...records.values()].filter(record => !record.supersedes);
+  let visited = 0;
+  let tail;
+  for (const root of roots) {
+    for (let item = root; item; item = records.get(successors.get(item.derive_record))) {
+      visited++;
+      tail = item;
+    }
+  }
+  if (visited !== records.size) return invalid(matchingNodes[0].derive_record, '换版链成环');
+  if (roots.length !== 1) return invalid(roots[0].derive_record, '存在多份派生记录，无法唯一确定预览输入');
+  for (const [path, next] of successors) {
+    const prev = records.get(path);
+    const current = records.get(next);
+    if (current.supersedes.sha256 !== prev.derive_record_sha256) return invalid(next, `前件 ${path} 摘要不符`);
+    if (prev.source_path !== current.source_path || prev.source_sha256 !== current.source_sha256) {
+      return invalid(next, '存在多份派生记录，换版主源稿不同');
+    }
+    if (prev.output_path === current.output_path) return invalid(next, '换版输出路径与前件相同');
+  }
+  return tail;
+}
+
+function verifyNewShotRecord(resolvedDir, rows, shot, segment, node, baseLineageIndex, spliceLineage) {
   if (!node.shot || node.shot !== shot) {
     return {
       found: true,
