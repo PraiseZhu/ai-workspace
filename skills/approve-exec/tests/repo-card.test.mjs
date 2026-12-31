@@ -273,6 +273,20 @@ test('#867 Cindy 仓库卡写明上游贡献要求和转正式分工', () => {
     '不退出、不重启 Cindy']) assert.ok(text.includes(rule), rule);
 });
 
+test('#1080 只在普通 main 合并且我方补丁不变时允许快检', () => {
+  const card = readRepoCard('makecindy/cindy');
+  const guard = card.guards.find(({ name }) => name === '推送前检查');
+  const skill = readFileSync(join(CARDS_DIR, '../../cindy-pr-preflight/SKILL.md'), 'utf8');
+  const phases = skill.split(/^## Phase \d/m);
+  for (const [source, text] of [['推送前检查', guard.rule], ['Phase 1', phases[1]], ['Phase 3', phases[3]]]) {
+    for (const rule of ['全量，push 前必须', '只多一次普通', 'origin/main', 'git diff origin/main...HEAD | git patch-id --stable',
+      'patch-id 相同', '只跑快检', 'preflight.sh --fast', '全量以该 head 的 PR CI 为准',
+      '怎么验证的', '两次 patch-id', '上次全量通过的 head']) {
+      assert.ok(text.includes(rule), `${source} 缺少「${rule}」`);
+    }
+  }
+});
+
 test('#1065 SC1：Cindy 仓库卡含 5 条上游规则事实且不含人名设备会话编号', () => {
   const card = toRepoCard(JSON.parse(readFileSync(join(CARDS_DIR, 'makecindy__cindy.json'), 'utf8')));
   const text = formatRepoCardForDispatch(card);
