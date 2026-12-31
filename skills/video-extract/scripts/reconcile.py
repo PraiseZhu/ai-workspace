@@ -15,8 +15,9 @@ def plain(text):
 def exact_plain(text):
     """Normalize text while keeping value-bearing numeric and currency symbols."""
     s = unicodedata.normalize("NFKC", str(text)).lower()
+    s = re.sub(r"[\u2212\u2010-\u2015](?=\d)", "-", s)
     s = re.sub(r"(?<=\d)([.:/])(?=\d)", lambda m: f"\x00{ord(m.group(1))}\x00", s)
-    s = re.sub(r"([+\-$¥€£])(?=\d)", lambda m: f"\x00{ord(m.group(1))}\x00", s)
+    s = re.sub(r"([+\-±$¥€£])(?=\d)", lambda m: f"\x00{ord(m.group(1))}\x00", s)
     s = re.sub(r"(?<=\d)([%‰])", lambda m: f"\x00{ord(m.group(1))}\x00", s)
     return re.sub(r"[^\w\x00]+|_", "", s)
 

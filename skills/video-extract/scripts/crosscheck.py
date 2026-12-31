@@ -222,8 +222,9 @@ def text_gaps(r, folder):
             ):
                 unmatched_speech.append((k, x))
     if unmatched_speech and variant_captions:
-        # Pair each variant-excused caption to at most one unmatched speech line per track.
-        pairs = []
+        # 1. Pair text-matching shifted variant captions 1:1 per track so a delayed caption
+        #    cannot also silently mask an unrelated speech line at its shifted position.
+        shifted_pairs = []
         for si, (k, x) in enumerate(unmatched_speech):
             for vi, vc in enumerate(variant_captions):
                 ov = overlap(x, vc)
@@ -232,23 +233,55 @@ def text_gaps(r, folder):
                     matches(line, [x["original"], x["translation"]])
                     for line in [*vc["text"].splitlines(), vc["text"]]
                 ) or plain(x["original"]) in plain(vc["text"])
-                if ov > 0 or (text_ok and gap <= 5.0) or gap <= 2.0:
-                    pairs.append(
-                        (
-                            0 if text_ok else 1,
-                            0 if ov > 0 else 1,
-                            abs(vc["start"] - x["start"]),
-                            si,
-                            vi,
-                            k,
-                        )
-                    )
+                if ov <= 0 and text_ok and gap <= 5.0:
+                    shifted_pairs.append((abs(vc["start"] - x["start"]), si, vi, k))
         used_speech = set()
-        used_variants = set()
-        for _, _, _, si, vi, k in sorted(pairs):
-            if si not in used_speech and (k, vi) not in used_variants:
+        shifted_variants = set()
+        for _, si, vi, k in sorted(shifted_pairs):
+            if si not in used_speech and (k, vi) not in shifted_variants:
                 used_speech.add(si)
-                used_variants.add((k, vi))
+                shifted_variants.add((k, vi))
+
+        # 2. In-place variant captions (e.g., one merged paraphrase covering multiple lines)
+        #    contribute to normal coverage for every speech line they genuinely overlap.
+        inplace_variants_used = set()
+        for si, (k, x) in enumerate(unmatched_speech):
+            if si in used_speech:
+                continue
+            avail = [
+                (vi, vc)
+                for vi, vc in enumerate(variant_captions)
+                if (k, vi) not in shifted_variants and overlap(x, vc) > 0
+            ]
+            if not avail:
+                continue
+            combined = sorted(
+                [*visible(x), *(vc for _, vc in avail)], key=lambda row: row["start"]
+            )
+            if covered(x, combined) >= 0.6 or any(
+                plain(x["original"]) in plain(vc["text"]) for _, vc in avail
+            ):
+                used_speech.add(si)
+                for vi, _ in avail:
+                    inplace_variants_used.add((k, vi))
+
+        # 3. Remaining unconsumed variant captions may excuse at most one nearby shifted line.
+        fallback_pairs = []
+        for si, (k, x) in enumerate(unmatched_speech):
+            if si in used_speech:
+                continue
+            for vi, vc in enumerate(variant_captions):
+                if (k, vi) in shifted_variants or (k, vi) in inplace_variants_used:
+                    continue
+                gap = max(0.0, max(x["start"] - vc["end"], vc["start"] - x["end"]))
+                if gap <= 2.0:
+                    fallback_pairs.append((abs(vc["start"] - x["start"]), si, vi, k))
+        used_fallback = set()
+        for _, si, vi, k in sorted(fallback_pairs):
+            if si not in used_speech and (k, vi) not in used_fallback:
+                used_speech.add(si)
+                used_fallback.add((k, vi))
+
         unmatched_speech = [
             item for si, item in enumerate(unmatched_speech) if si not in used_speech
         ]

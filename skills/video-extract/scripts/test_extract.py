@@ -1166,6 +1166,13 @@ class TestRecheck(unittest.TestCase):
         punct_a = [dict(self.r["captions"][0], text="雨停了吗！")]
         punct_b = [dict(self.r["captions"][0], text="雨停了吗")]
         self.assertEqual(self.diff("captions", punct_a, punct_b)["same"], 1)
+        minus_a = [dict(self.r["captions"][0], text="−5°C")]
+        minus_b = [dict(self.r["captions"][0], text="5°C")]
+        minus_d = self.diff("captions", minus_a, minus_b)
+        self.assertEqual(minus_d["same"], 0)
+        self.assertEqual(len(minus_d["text"]), 1)
+        ascii_minus = [dict(self.r["captions"][0], text="-5°C")]
+        self.assertEqual(self.diff("captions", minus_a, ascii_minus)["same"], 1)
         shot = self.r["shots"][0]
         sd = self.diff("shots", [shot], [dict(shot, keys=[0, 1, 2, 3])])
         self.assertEqual(sd["same"], 0)
@@ -1248,6 +1255,22 @@ class TestRecheck(unittest.TestCase):
         extra["reviews"][-1]["starts"]["speech"].append(3.1)
         with self.assertRaisesRegex(ValueError, "台词缺对应字幕"):
             self.verify(extra)
+
+        # A single merged paraphrased variant caption covering two lines must pass.
+        merged = copy.deepcopy(self.r)
+        merged["captions"] = [
+            dict(start=1, end=2.8, text="两人聊起还没停的雨", layer="底部")
+        ]
+        merged["reviews"][1]["starts"]["captions"] = [1]
+        merged["exceptions"] = [
+            dict(
+                kind="variant",
+                start=1,
+                end=2.8,
+                reason="画面将两句问答合并成一条意译字幕",
+            )
+        ]
+        self.verify(merged)
 
 
 if __name__ == "__main__":
