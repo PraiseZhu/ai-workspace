@@ -462,7 +462,11 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     ...['估摸着', '保不齐', '搞不好', '说不准', '感觉', '看上去'].flatMap((modal) =>
       ['是户外山林', '没有室内厅堂'].map((claim) => '属于 S57，本刻分镜' + modal + claim),
     ),
-    ...['闪烁', '跳帧', '噪点', '虚焦', '重影', '伪影', '黑边', '畸变'].flatMap((defect) =>
+    ...['是什么画面', '是什么', '是哪里', '是哪儿', '是啥', '为何是户外山林', '是谁', '有几个人', '有多少灯']
+      .map((question) => '属于 S57，本刻分镜' + question),
+    ...['闪烁', '跳帧', '噪点', '虚焦', '重影', '伪影', '黑边', '畸变',
+      '运动模糊', '背景噪点', '边缘锯齿', '色差', '摩尔纹', '频闪', '漏光', '暗角', '色散',
+      '紫边', '灰雾', '果冻效应', '闪光', '跳切', '穿模', '水印', '字幕'].flatMap((defect) =>
       ['没有', '未发现', '无明显'].map((negative) => '属于 S57，本刻分镜' + negative + defect),
     ),
     '属于 S57，该画面是另一时刻',
@@ -493,6 +497,16 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
   assert.equal(validateVisionReport(textAnswer, textKey).valid, true);
   textAnswer.answers.find((a) => a.id === must1.id).note = '「招牌上是否有文字？」属于 S57，本刻分镜没有任何文字内容';
   assert.equal(validateVisionReport(textAnswer, textKey).valid, true);
+
+  for (const subject of ['字幕', '水印', '灰雾']) {
+    const scopedKey = structuredClone(key1);
+    scopedKey.intent_scope.text[must1.id] = '画面出现' + subject;
+    const answer = structuredClone(validBase);
+    Object.assign(answer.answers.find((a) => a.id === must1.id), naPayload, {
+      note: '「画面出现' + subject + '」属于 S57，本刻分镜没有' + subject,
+    });
+    assert.equal(validateVisionReport(answer, scopedKey).valid, true, subject);
+  }
 
   for (const basis of [
     '本刻分镜只画了户外山林，厅堂与人物尚未入画',
