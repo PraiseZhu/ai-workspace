@@ -1770,24 +1770,34 @@ const visualSubjects = [
   ['桌子', '桌面', '桌上', '茶几'],
 ];
 
+// “亮着的吊灯”和“吊灯亮着”都指向吊灯。只消去出镜动作，保留未说明的修饰成分。
+const sceneAction = /^(?:出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动)$/u;
+
+function missingObject(phrase) {
+  const text = phrase.replace(/^(?:任何|明显|其他|新的|的|发现|看见|看到|观察到|检测到)+/u, '')
+    .replace(/[了的。！!]+$/u, '');
+  const before = text.indexOf('的');
+  if (before > 0 && sceneAction.test(text.slice(0, before))) return text.slice(before + 1);
+  return text.length > 2 && sceneAction.test(text.slice(-2)) ? text.slice(0, -2) : text;
+}
+
 // 否定句需要指明缺少的对象。只和实际引用的原句比较，不把题面模板当证据。
 function namesMissingSubject(object, quoted) {
-  const subject = object.replace(/^(?:任何|明显|其他|新的|的|发现|看见|看到|观察到|检测到)+/u, '')
-    .replace(/(?:出现|入画|在场|存在|了|的|。|！|!)+$/u, '');
+  const subject = missingObject(object);
   if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
-  // 只匹配宾语末端的对象。“灯光闪烁”缺的是闪烁，不能用开头的“灯光”给整句作证。
-  if (visualSubjects.some((group) =>
-    group.some((name) => subject.endsWith(name)) && group.some((name) => quoted.includes(name)),
-  )) return true;
+  // 对象与修饰语分别核对，不能仅因“模糊的人物”含“人物”就认定符合引文。
+  for (const group of visualSubjects) {
+    const name = group.find((word) => subject.endsWith(word));
+    if (!name || !group.some((word) => quoted.includes(word))) continue;
+    const modifier = subject.slice(0, -name.length).replace(/的$/u, '');
+    return !modifier || /^(?:此|该|这些|上述)$/u.test(modifier) || quoted.includes(modifier);
+  }
   // 可以概括为场景对象，也可以使用代词承接引文。
   if (/^(?:此|该|这些|上述)?(?:项|人影|人物|物件|物体|道具|角色|场景|元素|光源|主体|建筑|人群)$/u.test(subject)) return true;
   if (/^\p{Script=Han}$/u.test(subject)) return !/[的了着过在有是否与和而之为这那其此该吗呢吧]/u.test(subject);
   if (/^文字(?:内容|信息)?$/u.test(subject)) return /字|标语|文案|标题|招牌/u.test(quoted);
-  // 允许带修饰语的原题对象，但不接受只在短语中间碰巧重合的两个字。
-  const head = subject.slice(-2);
-  return /^\p{L}{2}$/u.test(head)
-    && !/^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u.test(head)
-    && quoted.includes(head);
+  return !/^(?:画面|题目|要求|是否|以下|出现|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u.test(subject)
+    && quoted.includes(subject);
 }
 
 // 只检查说明的形式，画面内容是否属实由验片员判断。
