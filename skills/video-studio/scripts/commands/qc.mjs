@@ -7,8 +7,8 @@ export const usage = [
   'vs.mjs qc pack|record|report --film <目录> --cross <片内复核计划> [--vision <观察或对照>] --json',
   'vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|video|transition [--endpoint first|last] [--image <图>]... [--video <片段>] [--cuts <帧号,…>] [--canary-suite <考卷>] [--stage candidate|final|sample] [--no-program <原因>] [--force] [--json]',
   '  （--stage：candidate 候选版只要 video-qc；final 定稿版、sample 样片的主角脸部特写另要 video-qc-b 双人复核；不写按 final）',
-  'vs.mjs qc record --digests <回执> --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
-  'vs.mjs qc report --digests <回执> --film <目录> --shot <镜头号> --attempt <N> [--void-ruling <作废裁定> --void-ruling-sha256 <指纹>] [--arbiter <裁定文件> --arbiter-sha256 <指纹>] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
+  'vs.mjs qc record --digests <回执> --film <目录> --shot <镜头号> --attempt <N> --vision <vision.json> --verifier-model <读回值|unknown> [--route video-qc|video-qc-b] [--self-qc] [--dispatcher <制作会话>] [--prompt <派单正文>|--prompt-sha256 <指纹>] [--void-request <作废原因>] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
+  'vs.mjs qc report --digests <回执> --film <目录> --shot <镜头号> --attempt <N> [--self-qc] [--dispatcher <制作会话>] [--void-request <作废原因>] [--void-ruling <作废裁定> --void-ruling-sha256 <指纹>] [--arbiter <裁定文件> --arbiter-sha256 <指纹>] [--hand-correction <裁定文件> --hand-correction-sha256 <指纹> --hand-record <手部记录> --hand-record-sha256 <指纹>] [--json]',
 ].join('\n');
 
 function need(flags, names, sub) {
@@ -44,7 +44,7 @@ export async function run(argv, ctx = {}) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
   }
-  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'force'], arrayFlags: ['image'] });
+  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'force', 'self-qc'], arrayFlags: ['image'] });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
@@ -91,6 +91,7 @@ export async function run(argv, ctx = {}) {
       : undefined;
 
   const digests = flags.digests && JSON.parse(readFileSync(flags.digests, 'utf8'));
+  if ('void-request' in flags) need(flags, ['void-request'], sub);
   if (sub === 'record') {
     need(flags, ['film', 'shot', 'attempt', 'vision', 'verifier-model'], sub);
     const res = recordVision({
@@ -102,6 +103,11 @@ export async function run(argv, ctx = {}) {
       handCorrection,
       verifierModel: flags['verifier-model'],
       route: typeof flags.route === 'string' && flags.route.trim() ? flags.route.trim() : 'video-qc',
+      selfQc: Boolean(flags['self-qc']),
+      dispatcher: typeof flags.dispatcher === 'string' && flags.dispatcher.trim() ? flags.dispatcher.trim() : undefined,
+      prompt: typeof flags.prompt === 'string' ? flags.prompt : undefined,
+      promptSha256: typeof flags['prompt-sha256'] === 'string' && flags['prompt-sha256'].trim() ? flags['prompt-sha256'].trim() : undefined,
+      voidRequest: typeof flags['void-request'] === 'string' && flags['void-request'].trim() ? flags['void-request'].trim() : undefined,
       env,
     });
     if (!res.record.valid) {
@@ -115,9 +121,10 @@ export async function run(argv, ctx = {}) {
         record: res.record,
         report_path: res.report_path,
         result: res.report.result,
+        ...(res.report.hand_to_lead ? { hand_to_lead: true, handoff: res.report.handoff } : {}),
       };
       if (flags.json || ctx.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
-      else process.stderr.write(`[REPORT_INVALID] ${res.record.reasons.join(', ')}：报告不算数，换下一位候选重验（结论 ${res.report.result}）\n`);
+      else process.stderr.write(`[REPORT_INVALID] ${res.record.reasons.join(', ')}：报告不算数，${res.report.hand_to_lead ? res.report.handoff?.detail || '交主控' : '换下一位候选重验'}（结论 ${res.report.result}）\n`);
       return EXIT_CODES.CHECK_FAILED;
     }
     out(
@@ -141,6 +148,9 @@ export async function run(argv, ctx = {}) {
       arbiterPath: typeof flags.arbiter === 'string' && flags.arbiter.trim() ? flags.arbiter.trim() : undefined,
       arbiterSha256: typeof flags['arbiter-sha256'] === 'string' && flags['arbiter-sha256'].trim() ? flags['arbiter-sha256'].trim() : undefined,
       handCorrection,
+      selfQc: Boolean(flags['self-qc']),
+      dispatcher: typeof flags.dispatcher === 'string' && flags.dispatcher.trim() ? flags.dispatcher.trim() : undefined,
+      voidRequest: typeof flags['void-request'] === 'string' && flags['void-request'].trim() ? flags['void-request'].trim() : undefined,
       env,
     });
     out(ctx, flags, { ok: true, report_path: res.path, ...res.report }, `QC_REPORT result=${res.report.result} -> ${res.path}`);

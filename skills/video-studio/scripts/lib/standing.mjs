@@ -4,7 +4,7 @@ import { verifyGate } from './approvals.mjs';
 import { checkedDirectory, checkedFile } from './assets.mjs';
 import { readOrders } from './audit.mjs';
 import { computeBudgetBalance } from './budget.mjs';
-import { egressRules, globMatch, readFilm, readPauses, sha256Buffer, sha256Json, toPosixRel } from './film.mjs';
+import { egressRules, globMatch, inferAssetShot, readFilm, readPauses, sha256Buffer, sha256Json, toPosixRel } from './film.mjs';
 import { listIntents } from './intent.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import { preBudget, preVersions } from './pre-budget.mjs';
@@ -408,7 +408,7 @@ export function channelAllowedByKit(channel, kit) {
   return allowed.includes(match[1] + '-' + kit.version);
 }
 
-function checkStandingEgress(dir, assets, service, { env, configPath, pubPath }) {
+function checkStandingEgress(dir, assets, service, { env, configPath, pubPath, shot = null }) {
   if (!assets.length) return { ok: true, assets: [], issues: [] };
   const issues = [];
   const normAssets = [];
@@ -431,7 +431,7 @@ function checkStandingEgress(dir, assets, service, { env, configPath, pubPath })
   const film = readFilm(dir);
   let egressVerdict;
   try {
-    egressVerdict = verifyGate(dir, 'egress', { env, configPath, pubPath });
+    egressVerdict = verifyGate(dir, 'egress', { env, configPath, pubPath, shot });
   } catch (err) {
     return {
       ok: false,
@@ -522,12 +522,14 @@ function checkStandingEgress(dir, assets, service, { env, configPath, pubPath })
     ].some(pattern => globMatch(pattern, lowerAsset));
     const requiredGate = deliveryToCloud ? 'g3' : matched.requires_gate || null;
     if (requiredGate) {
+      const assetShot = inferAssetShot(normAsset);
       try {
         const gateRes = verifyGate(dir, requiredGate, {
           env,
           configPath,
           pubPath,
           checkScope: requiredGate === 'g3',
+          shot: requiredGate === 'g3' ? null : (assetShot || shot),
         });
         if (requiredGate === 'g3') {
           if (gateRes.payload.archive === 'local') {
@@ -563,10 +565,10 @@ function checkStandingEgress(dir, assets, service, { env, configPath, pubPath })
   return { ok: issues.length === 0, assets: normAssets, issues };
 }
 
-function checkStandingBudget(dir, tasks, { env, configPath, pubPath, preOnly }) {
+function checkStandingBudget(dir, tasks, { env, configPath, pubPath, preOnly, shot = null }) {
   const hasFilm = Boolean(lstatSync(join(dir, 'film.json'), { throwIfNoEntry: false }));
   if (hasFilm && !preOnly) {
-    const balance = computeBudgetBalance(dir, { env, configPath, pubPath });
+    const balance = computeBudgetBalance(dir, { env, configPath, pubPath, shot });
     if (balance.reconciliation_errors.length > 0) {
       const first = balance.reconciliation_errors[0];
       return {
@@ -791,10 +793,13 @@ function checkUnknownOrderState(dir, requestKey) {
 
 export function checkStanding(
   filmDir,
-  { channel, assets = [], tasks = 1, requestKey = null, castDir = null, env = process.env, configPath, pubPath } = {},
+  { channel, assets = [], tasks = 1, requestKey = null, castDir = null, shot = null, env = process.env, configPath, pubPath } = {},
 ) {
   if (!filled(channel)) {
     throw new VsError(EXIT_CODES.ERROR, 'BAD_STANDING_ARGS', 'standing check 需要 --channel <mivo|mj-web>');
+  }
+  if (shot !== undefined && shot !== null && !filled(shot)) {
+    throw new VsError(EXIT_CODES.ERROR, 'BAD_STANDING_ARGS', '--shot 必须是非空镜头号');
   }
   const taskCount = Number(tasks);
   if (
@@ -810,6 +815,28 @@ export function checkStanding(
   const cleanChannel = channel.trim().toLowerCase();
   const service = channelToService(cleanChannel);
   const issues = [];
+  const explicitShot = filled(shot) ? shot.trim() : null;
+  const inferredAssetShots = [];
+  for (const rawAsset of assets) {
+    const trimmed = String(rawAsset ?? '').trim();
+    const normAsset = trimmed ? toPosixRel(dir, trimmed) : '';
+    const assetShot = normAsset ? inferAssetShot(normAsset) : null;
+    inferredAssetShots.push(assetShot);
+    if (explicitShot && assetShot && assetShot !== explicitShot) {
+      issues.push({
+        category: STANDING_CATEGORIES.NEW_EGRESS_ASSET,
+        code: 'ASSET_SHOT_MISMATCH',
+        missing: normAsset,
+        message: `素材 ${normAsset} 属于镜头 ${assetShot}，与指定的 --shot ${explicitShot} 不一致`,
+      });
+    }
+  }
+  const uniqueAssetShots = [...new Set(inferredAssetShots.filter(Boolean))];
+  const effectiveShot =
+    explicitShot ||
+    (assets.length > 0 && inferredAssetShots.every(Boolean) && uniqueAssetShots.length === 1
+      ? uniqueAssetShots[0]
+      : null);
 
   // 1. 暂停检查
   let preOnly = false;
@@ -976,13 +1003,13 @@ export function checkStanding(
   }
 
   // 5. 已签外传白名单
-  const egressCheck = checkStandingEgress(dir, assets, service, { env, configPath, pubPath });
+  const egressCheck = checkStandingEgress(dir, assets, service, { env, configPath, pubPath, shot: effectiveShot });
   if (!egressCheck.ok) {
     issues.push(...egressCheck.issues);
   }
 
   // 6. 开拍前出图额度或已签预算余量
-  const budgetCheck = checkStandingBudget(dir, taskCount, { env, configPath, pubPath, preOnly });
+  const budgetCheck = checkStandingBudget(dir, taskCount, { env, configPath, pubPath, preOnly, shot: effectiveShot });
   if (!budgetCheck.ok && budgetCheck.issue) {
     issues.push(budgetCheck.issue);
   }
@@ -996,6 +1023,7 @@ export function checkStanding(
     issues,
     channel: cleanChannel,
     service,
+    ...(effectiveShot ? { shot: effectiveShot } : {}),
     tasks: taskCount,
     assets: egressCheck.assets,
     kit: suite.kit,

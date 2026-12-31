@@ -742,3 +742,71 @@ for (const action of ['local-gate', 'no-ci']) {
     assert.equal(result.entry, 1);
   });
 }
+
+test('视频总单可写 20 和 40，普通总单仍限 12', () => {
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  const root = fixture[`api repos/${REPO}/issues/10`];
+  const save = max_parallel => write({gh, rootRef: ROOT, raw: {...CHARTER, max_parallel}});
+  save(12);
+  assert.throws(() => save(20), /max_parallel/);
+  root.body = '> 总 issue · 执行类型 视频';
+  for (const limit of [20, 40]) {
+    save(limit);
+    assert.equal(read({gh, rootRef: ROOT}).charter.max_parallel, limit);
+    assert.equal(selectCharter(fixture[commentsKey(10)], LOGIN).max_parallel, limit);
+  }
+  assert.throws(() => save(41), /max_parallel/);
+  root.body = '> 总 issue · 普通任务';
+  assert.equal(read({gh, rootRef: ROOT}).charter.max_parallel, 12);
+});
+
+test('普通总单不采信后来的视频高并行章程交合并', () => {
+  const fixture = parentFixture();
+  const gh = ghFrom(fixture);
+  const root = fixture[`api repos/${REPO}/issues/10`];
+  write({gh, rootRef: ROOT, raw: {...CHARTER, merge: {...CHARTER.merge, auto_request: false}}});
+  root.body = '> 总 issue · 执行类型 视频';
+  write({gh, rootRef: ROOT, raw: {...CHARTER, max_parallel: 20}});
+  root.body = '> 总 issue';
+  assert.throws(() => mergeRequest({gh, rootRef: ROOT, prRef: `${REPO}#7`, lead: 'lead-1'}), /没有授权自动交合并请求/);
+});
+
+test('#1065 SC3：派单尾注含新增两句，stripBuildDispatchFooterLines 仍能剥离改前(#921)和更早各版尾注', async () => {
+  const {
+    AGY_RULE_HINT,
+    BUILD_DISPATCH_FOOTER,
+    BUILD_DISPATCH_FOOTER_PREFIX,
+    stripBuildDispatchFooterLines,
+  } = await import('../scripts/lib/build-dispatch-footer.mjs');
+  const legacy = `${BUILD_DISPATCH_FOOTER_PREFIX}只向 BUILD 发 4 种消息（[批准执行] 交接验收、[批准执行] 需要用户点名、[批准执行] 改总 issue 范围、[批准执行] 事故或卡住），其余自己拍板；完成、进展、合并结果写在 GitHub，不发给 BUILD。`;
+  const previous = legacy + '发送前过 to-build.mjs 本机 30 分钟去重，direct 禁发改总 issue 范围，退出码 2 不发送。';
+  const split = previous + '直派遇到新增独立交付时，用「事故或卡住」报告「需要拆分」，不要自行开第二个 PR。';
+  const decide = split + '按章程、决策表和已有先例能定的事自己定并写进 issue，不发给 BUILD（例如换电脑重开会话、选测试账号或样本位置、照已定先例放行、作者被切换模型后新建与作者不同模型的审查和测试助手）；需要用户点名只用于 admin 合并、跳过门禁、改 CI、用户本人操作、用户看画面。';
+  const retired = split + '独立单例外：交接、点名和事故一律发给生成器返回的独立单主控，由主控验收。';
+
+  assert.ok(BUILD_DISPATCH_FOOTER.includes('不许用单子里没有的停止条件停下'));
+  assert.ok(BUILD_DISPATCH_FOOTER.includes('要用户本人操作前先确认用户账号真能做'));
+  assert.equal(BUILD_DISPATCH_FOOTER, decide + '不许用单子里没有的停止条件停下；要用户本人操作前先确认用户账号真能做。');
+
+  const [header, charterLine, userLine] = START.split('\n');
+  const baseThree = [header, charterLine, userLine].join('\n');
+  const expected = parseBuildStart(START, LEAD);
+
+  for (const footer of [BUILD_DISPATCH_FOOTER, decide, retired, split, previous, legacy]) {
+    assert.deepEqual(stripBuildDispatchFooterLines([REPAIR, AGY_RULE_HINT, footer]), [REPAIR]);
+    assert.deepEqual(parseBuildStart(`${baseThree}\n${AGY_RULE_HINT}\n${footer}`, LEAD), expected);
+    const withRepair = parseBuildStart(`${baseThree}\n${REPAIR}\n${AGY_RULE_HINT}\n${footer}`, LEAD);
+    assert.deepEqual(withRepair.charter, expected.charter);
+    assert.deepEqual(withRepair.repair, parseRepairRequest(REPAIR));
+  }
+
+  for (const mutated of [
+    BUILD_DISPATCH_FOOTER.replace('停下；', '停下，'),
+    BUILD_DISPATCH_FOOTER.replace('真能做。', '真能做！'),
+    decide + '额外后缀',
+  ]) {
+    assert.deepEqual(stripBuildDispatchFooterLines([mutated]), [mutated]);
+    assert.throws(() => parseBuildStart(`${baseThree}\n${AGY_RULE_HINT}\n${mutated}`, LEAD), /修复要求/);
+  }
+});

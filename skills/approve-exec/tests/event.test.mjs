@@ -67,6 +67,20 @@ test('每种类型各发一次，parse 全部读回，字段与写入一致', ()
   assert.equal(events.find((e) => e.type === 'dispatch').session, 's11');
 });
 
+test('#1063 同一版本要改后可再通过，每轮连续通过只发一次', () => {
+  const gh = ghFrom(eventFixture());
+  const send = (type, head = HEAD) => emit({ gh, type, itemRef: A, now: NOW, ...ARGS[type], head });
+  assert.equal(send('verdict_pass').duplicate, false);
+  assert.equal(send('verdict_pass').duplicate, true);
+  send('verdict_revise', 'b'.repeat(40));
+  assert.equal(send('verdict_pass').duplicate, true);
+  assert.equal(send('verdict_revise').duplicate, false);
+  assert.equal(send('verdict_pass').duplicate, false);
+  assert.equal(send('verdict_pass').duplicate, true);
+  assert.deepEqual(list({ gh, itemRef: A }).events.map(e => e.type),
+    ['verdict_pass', 'verdict_revise', 'verdict_revise', 'verdict_pass']);
+});
+
 test('请示与答复往返，答复必须对应同一 issue 的请示', () => {
   const gh = ghFrom(parentFixture());
   const request = emit({ gh, itemRef: A, type: 'ask_lead', note: '选哪个方案？', now: NOW });

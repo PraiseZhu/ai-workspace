@@ -198,7 +198,38 @@ vs.mjs qc-program --film <片> --shot S02 --video shots/S02/v1/clip.trim-f0-f49.
    - 从原消息读取 `sent_at`，使用带时区的 ISO 8601 时间戳（如 `2026-12-23T11:00:55.089Z`）。首次登记可省略，提供时校验并保存原文。有制卡时间 `created_at` 时，发送时间不得早于制卡时间。
    - 同一消息从第二段起必须提供 `sent_at`，与该消息已记录的发送时间必须是同一时刻。按卡号逐一核对当前卡和该消息此前确认的所有卡，包括首次登记省略发送时间的卡。每张卡都必须有有效的 `created_at`，且 `sent_at >= created_at`。缺卡、缺时间、时间非法或消息早于任一卡均拒收，不得用登记时刻补填。
 
-3. 对账用 `order remind --draft <草稿号>`，非空时发送一次提醒。到期重出。确认后 `order upgrade --draft <草稿号> --order <新单号>`，按下表转换平台参数。升档收取后再独立验片。
+3. 对账用 `order remind --draft <草稿号>`（草稿到期前提醒）或 `order remind --film <目录> [--order <升档单号>]`（按升档单 `owner` 列出到期应收取的叫醒对象，不再一律给主控），非空时发送一次提醒。到期重出。确认后由主控或该镜所属分段的已登记制作会话执行 `order upgrade --draft <草稿号> --order <新单号> [--owner <会话>]`，按下表转换平台参数。升档收取后再独立验片。
+
+### 全片 480P 粗剪一次确认
+
+默认不再按段逐张找本人看画面，改为全部分段 480P 草稿收齐后拼成一条可从头播放的全片粗剪，只发一张全片确认卡，本人一次回复覆盖全部分段；已登记的旧每段确认卡与回复继续可读、不作废。
+
+1. **拼粗剪并准备全片确认卡（`vs.mjs deliver prepare`）**：
+   - 输入来源 JSON 传 `film_wide: true`（或 `scope: "film"`；局部再确认时可加 `segments: ["2"]`）。程序调用 `candidate-cut.mjs` 的 `buildRoughCut` 按剪辑顺序收集全部分段 480P 草稿（含做法 C 本机渲染镜、单稿派生镜与旧片映射草稿）：若已有覆盖相同镜头、分段与源片指纹的完整候选粗剪（`candidates/current.json`）则直接复用，否则按顺序拼接生成连续可播的整片粗剪，并计算每段 64 位 SHA-256 指纹。
+   - 在订单锁（`withOrderLock`）下向 `orders.jsonl` 追加 `type: "preview"`、`scope: "film"`、`segment: "all"`、`segments: [{ segment, shots, drafts, sha256 }]` 的全片确认卡（同内容未回复时幂等复用原卡号，不重复写账本）。
+   - 转码压缩版视频并生成带整片视频、每段指纹和点名要改按钮的确认卡及 `cindy-ui`；`vs.mjs deliver verify` 同步核对收件人、设备、整片校验码，以及回执中的卡号和每段指纹（如有）。
+2. **登记本人回复（`vs.mjs order reply --film <目录> --reply <回复.json>`）**：
+   - 本人回复通过：`{ role: "user", card: "<卡号>", segment: "all", message_id: "<消息号>", sent_at: "<ISO 时间>", decision: "通过" }`，覆盖卡上全部分段（`approved_segments` 为卡上全部段号）。
+   - 本人回复要改并点名段号：`{ role: "user", card: "<卡号>", segment: "all", message_id: "<消息号>", sent_at: "<ISO 时间>", decision: "要改", redo_segments: ["2"] }`（未传 `redo_segments` 时兼容 `redo: ["2"]`）。卡上其余分段记入 `approved_segments`，被点名分段记入 `redo_segments`。
+   - 拒收条件：回复早于确认卡 `created_at`、回复指向卡上没有的段（`redo_segments` / `segments` / `segment` 越界）、同一卡重复回复、非本人角色、`通过` 同时带要改段号或 `要改` 未点名段号，均退出 2 且不改账本。
+3. **升档门与点名段再确认（`vs.mjs order upgrade`）**：
+   - 没有本人回复时，任一段调用 `order upgrade` 均被拒。
+   - 本人回复「通过」后，卡上全部分段均可直接 `order upgrade`（并由各段已登记制作会话或主控并发登记，不放宽升档次数、额度、签批与有效期校验）。
+   - 本人回复「要改」并点名某些段（如第 2 段）后：未被点名的段（如第 1、3、4 段）可直接 `order upgrade`（即使被点名段已开始返工出新草稿也不受阻断）；被点名段在返工前与返工后未再确认前均被拒。改好后只对被点名段单独出卡（单段预览卡或 `segments: ["2"]` 全片再确认卡）并登记本人「通过」，该段才可 `order upgrade`。
+   - 兼容旧记录：已登记的每段旧卡（`legacy: true`）与普通每段新卡及其回复继续有效，仍支撑对应分段原有升档。
+
+### 升档归属与到期叫醒
+
+- **发起权限与 `owner` 记账**：
+  - 主控（`film.json` 的 `director_session`）照旧可发起升档：省略 `--owner` 或显式传 `--owner <主控会话>` 均可，升档单 `owner` 记该主控会话。
+  - 该镜所属分段的已登记制作会话（`workers.jsonl` 中在册且未停用的 `make` 类角色，且从片子目录可离线核实归属本镜/本制作段：优先核对 `workers.jsonl` 的 `segment`/`segments`/`shots`，未显式写范围时核对 `shots.json` 的镜头 `owner`，再其次核对本草稿原单 `owner`）可传 `--owner <本会话>` 自行发起升档，升档单 `owner` 记该发起会话。
+  - 别段制作会话、未在 `workers.jsonl` 登记的会话、已停用/归档会话、非制作角色（如 `qc`）或无归属依据的会话均以退出码 `2` 拒绝，不改账本。
+  - `import` 与 `import-void` 仍只归主控。
+  - 多分段同时升档共用现有 `.video-order-lock`（`withOrderLock`）；遇瞬时持锁提示“请稍后重试”时等待短暂间隔后原单号重试，不改锁实现、不丢行不重号。
+- **到期提醒与收取叫醒**：
+  - `order remind --film <目录> --json`（不传 `--draft` / `--order`）只读汇总全部已到预计收取时间（默认 `expect_min` 或 20 分钟）的在途升档单，按每张升档单的 `owner` 在 `reminders[]` 与 `targets[]` 中列出叫醒对象（仅旧单缺 `owner` 时回退到 `director_session`）；已收取或已记失败的升档单不再提醒。
+  - `order remind --film <目录> --draft <草稿号>` 或 `--order <升档单号>`：若该草稿已有在途升档单，按升档单 `owner` 记录并返回一次 `kind: "upgrade_collect"` 的收取提醒（`owner`、`target`、`role` 指向该发起会话）；若尚未升档，仍按草稿第 10 天或截止前 24 小时记录到期提醒，并在 `owner`/`target` 优先写本段已登记制作会话、缺省回退主控。
+  - 视频对账（`vs-reconcile.mjs`）同样按升档单的 `owner` 叫醒对应制作会话收取 1080P 成片，主控不再逐单转手。
 
 ### 收取与判档
 

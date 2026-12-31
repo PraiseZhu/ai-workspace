@@ -6,7 +6,7 @@ export const summary =
 
 export const usage = [
   '用法：',
-  '  vs.mjs standing check --film <目录> --channel <mivo|mj-web> [--assets <文件…>] [--tasks <次数>] [--request-key <单据键>] [--cast <定角色子目录>] [--json]',
+  '  vs.mjs standing check --film <目录> --channel <mivo|mj-web> [--shot <镜号>] [--assets <文件…>] [--tasks <次数>] [--request-key <单据键>] [--cast <定角色子目录>] [--json]',
   '  vs.mjs standing record --film <目录> --intent <意图编号> [--at <ISO时间>] [--json]',
   '  vs.mjs standing revoke --film <目录> --by <记录人> --quote <用户原话> [--message <消息号>] [--at <ISO时间>] [--json]',
 ].join('\n');
@@ -67,6 +67,7 @@ export function run(argv, ctx = {}) {
       tasks: flags.tasks === undefined ? 1 : flags.tasks,
       requestKey: flags['request-key'] ?? flags['dedupe-key'] ?? null,
       castDir: flags.cast ?? null,
+      shot: flags.shot ?? null,
       env: ctx.env || process.env,
     });
     const wantJson = Boolean(flags.json || ctx.json);

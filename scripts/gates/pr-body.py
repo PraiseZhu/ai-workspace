@@ -187,7 +187,7 @@ def resolve_upstream(ref):
     active = []
     for number in numbers:
         pr = f"{target}#{number}"
-        info = task_pull(pr, "number,state,body,baseRefName,headRefOid,mergeCommit", inputs)
+        info = task_pull(pr, "number,state,body,baseRefName,headRefOid,mergeCommit,mergedAt", inputs)
         if info["state"] == "CLOSED":
             continue
         if info["number"] != number or task_refs(info["body"]) != [ref.lower()] or info["baseRefName"] != base:
@@ -196,12 +196,15 @@ def resolve_upstream(ref):
         version = (info.get("mergeCommit") or {}).get("oid") if merged else info["headRefOid"]
         if info["state"] not in ("OPEN", "MERGED") or not re.fullmatch("[0-9a-f]{40}", version or ""):
             fail(f"{pr} 缺少有效版本")
-        active.append((pr, base, "合入" if merged else "预跑", version))
-    if len(active) > 1:
+        merged_at = github_timestamp(info.get("mergedAt")) if merged else None
+        record = (pr, base, "合入" if merged else "预跑", version)
+        active.append((merged_at, number, record))
+    if len(active) > 1 and any(at is None for at, _, _ in active):
         fail(f"{ref} 存在多个有效 PR，请先核对替换关系")
     if not active and numbers:
         fail(f"{ref} 的 PR 已关闭或撤回")
-    return active[0] if active else None
+    # GitHub 的合入时间精确到秒，同秒时以 PR 编号稳定排序。
+    return max(active)[2] if active else None
 
 
 def order_block(ref, issue, offline, stage="open", inputs=None):

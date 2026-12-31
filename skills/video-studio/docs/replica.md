@@ -11,6 +11,7 @@ node skills/video-studio/scripts/vs.mjs replica run \
   --film <真实片子目录> \
   --plan <步骤文件.json> \
   [--test-key] \
+  [--session-id <当前会话号>] \
   [--report <报告路径>] \
   [--repo-root <仓库目录>] \
   [--json]
@@ -19,7 +20,8 @@ node skills/video-studio/scripts/vs.mjs replica run \
 - **复制品隔离**：把片子、批准库、素材库、状态目录复制到 `collectForbiddenRoots` 与四个真实目录之外的临时根目录（不在片子根、默认视频根、真实批准库、素材库、状态目录下）；写临时 `local-values.json` 覆盖 `paths.video_approvals`、`paths.video_library` 与片子根目录，并把 `VIDEO_STUDIO_STATE_DIR`、`VIDEO_STUDIO_APPROVALS_DIR`、`VIDEO_STUDIO_LIB_DIR`、`VIDEO_STUDIO_FILMS_ROOT` 全部指向复制品。
 - **断网与外部命令替身**：通过 `rehearse-offline.mjs` 预加载拦截子进程联网并计数（`network_calls > 0` 整体不通过）；`PATH` 前置替身 `gh` 与 `agent-secret`，任何调用都被拦截并记进报告。
 - **`--test-key`（可选）**：仅在复制品内生成一次性 Ed25519 密钥对，用测试公钥替换复制品临时沙盒里的 `config/approval.pub`，重签复制品里的现有批准文件（片子侧与批准库副本侧同步重签），测试私钥仅注入复制品子进程环境、不调 `agent-secret`、不碰真实批准库；跑完 `finally` 删除整个复制品临时目录与测试钥。
-- **退出码**：`0` 全部步骤符合期望、无联网与 `agent-secret` 调用、复制品与测试钥已清理、四个真实目录前后清单一致；`2` 任一步与期望退出码不符、有联网调用或真实目录前后存在差异；`1` 参数或步骤文件错误；`3` 复制品路径落入禁止根目录。
+- **`--session-id`（可选）**：显式传入本次复制品运行所在会话号；未传时也会自动读取环境中的 `CINDY_SESSION_ID`、`XDT_SESSION_ID`、`VIDEO_STUDIO_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`CODEX_THREAD_ID`、`PI_SESSION_ID`、`AGY_SESSION_ID`，用于拒绝将本次运行所在会话自身的保存点归入 `host_savepoint_diffs`。若未传 `--session-id` 且环境中无任何可识别会话号，无法证明保存点非本会话写入，将不启用保存点单列豁免（全部差异照旧计入 `real_dir_diffs` 并退出 `2`）。
+- **退出码**：`0` 全部步骤符合期望、无联网与 `agent-secret` 调用、复制品与测试钥已清理、四个真实目录前后清单无非保存点差异（真实片子目录内若仅有符合下述判据的 Cindy 宿主保存点变化，单列进 `host_savepoint_diffs`，`real_dir_diffs` 为空）；`2` 任一步与期望退出码不符、有联网调用或存在任何未归入 `host_savepoint_diffs` 的真实目录差异；`1` 参数或步骤文件错误；`3` 复制品路径落入禁止根目录。
 
 ### 2. 复核报告（BUILD 验收与自检）
 
@@ -33,8 +35,26 @@ node skills/video-studio/scripts/vs.mjs replica verify \
 ```
 
 - `--film` 和 `--report` 至少传一个；只传 `--film` 时默认校验 `<VIDEO_STUDIO_STATE_DIR>/replica/films/<代号>/latest.json`。
-- **退出码 `0`**：报告通过、原始字节与 `content_sha256` 及 `.sha256` 校验文件一致（指定 `--sha256` 时亦一致）、复制品与测试钥已清理、网络调用和 `agent-secret` 调用为 `0`、四个真实目录前后一致，且 `skills/video-studio/scripts` 自报告提交以来无新提交也无工作树改动。
-- **退出码 `2`**：报告缺失、未通过、改动哪怕一个字节，或 `skills/video-studio/scripts` 在报告记录的提交之后有改动，均退出 `2` 并写明全部原因。
+- **退出码 `0`**：报告通过、原始字节与 `content_sha256` 及 `.sha256` 校验文件一致（指定 `--sha256` 时亦一致）、复制品与测试钥已清理、网络调用和 `agent-secret` 调用为 `0`、`approvals`/`library`/`state` 三个目录前后一致、真实片子目录前后一致或所有差异均按判据完整归入 `host_savepoint_diffs`（`real_dir_diffs` 为空），且 `skills/video-studio/scripts` 自报告提交以来无新提交也无工作树改动。
+- **退出码 `2`**：报告缺失、未通过、改动哪怕一个字节、存在非保存点真实目录差异或 `host_savepoint_diffs` 校验不通过，或 `skills/video-studio/scripts` 在报告记录的提交之后有改动，均退出 `2` 并写明全部原因。
+
+## Cindy 保存点单列判据（`host_savepoint_diffs`）
+
+仅针对真实片子目录（`film`）的 Git 仓（`.git` 为普通目录），且已明确识别本次运行所在会话号（`runner_session_ids` 非空）；在跑前记录已有 `HEAD`、本地分支（`refs/heads/*`）、远端跟踪分支（`refs/remotes/*`）与标签（`refs/tags/*`）基线，跑后仅把同时满足以下三类条件的差异单列进 `host_savepoint_diffs`，不计入 `real_dir_diffs`：
+
+1. **保存点引用**：`.git/refs/cindy/savepoints/<会话号>` 的新增（`added`）或更新（`changed`），非符号链接，`<会话号>` 不等于本次复制品运行所在会话，文件内容严格为 40 位小写十六进制提交哈希（不含前导/尾随空白）且 `git rev-parse --verify refs/cindy/savepoints/<会话号>^{commit}` 可直接解析到同一可读提交。
+2. **对应保存点日志**：`.git/logs/refs/cindy/savepoints/<会话号>` 的新增或更新，非符号链接，且 `<会话号>` 必须对应本轮已通过第 1 类核验的保存点引用。
+3. **保存点独占松散对象**：`.git/objects/<2位>/<38位>` 的新增（`added`）普通文件，zlib 完整消耗全文件字节无尾随垃圾、解压后 SHA-1 与头部有效、Git 可读、能从上述已核验保存点引用到达，且不能从运行前（及运行后）已有的任何 `HEAD`、分支或标签到达。
+
+每条 `host_savepoint_diffs` 记录包含：`root`（固定 `film`）、`category`（`savepoint_ref` / `savepoint_log` / `savepoint_object`）、`kind`（`added` / `changed`）、`path`、`before`（新增为 `null`，更新为跑前文件 SHA-256）、`after`（跑后文件 SHA-256）、`session_id`（对象若可从多个保存点到达，另附 `session_ids`）、`reason`（人类可读判定依据）和 `basis`（结构化引用目标与可达性依据）。
+
+**一律照旧计入 `real_dir_diffs` 且退出 2 的情况**（绝不放过）：
+- 片子工作区任意文件、`approvals`、`library`、`state` 任意变化；
+- 未提供且环境无法识别本次运行所在会话号（无法排除同会话保存点）；
+- 本次运行所在会话自己的保存点引用、日志及其对象；
+- 能从已有 `HEAD`、分支或标签到达的对象，或无法从已确认保存点引用到达的松散对象；
+- 保存点之外的任何 `.git` 变化（如 `HEAD`、分支、标签、索引 `index`、`packed-refs`、打包文件或删除保存点引用）；
+- 引用内容含异常空白/无法被 Git 解析、对象文件损坏/尾部含多余字节/无法解压读取、SHA-1 不符或 Git 校验失败（读不到对象或 Git 出错一律按差异计入 `real_dir_diffs`）。
 
 ## 步骤文件格式（`--plan`）
 
@@ -92,15 +112,16 @@ JSON 对象（包含 `steps` 数组）或直接为步骤数组：
 
 - **默认存放路径**：`<VIDEO_STUDIO_STATE_DIR>/replica/films/<片子代号>/latest.json`（默认 `~/.local/state/video-studio/replica/films/<代号>/latest.json`），同目录保存历史副本 `run-<run_id>.json` 与校验文件 `*.sha256`；禁止写入真实片子目录、批准库或素材库。
 - **核心字段**：
-  - `schema`（`video-studio/replica-report@1`）、`run_id`、`created_at`、`completed_at`、`passed`、`failure_reasons`
+  - `schema`（`video-studio/replica-report@1`）、`run_id`、`created_at`、`completed_at`、`passed`、`failure_reasons`、`runner_session_ids`
   - `film`：`codename`、`film_dir`、`film_json_sha256`、`legacy_migrated`、`orders_before_lines`、`orders_after_lines`、`orders_added_lines`
   - `scripts`：`path`（`skills/video-studio/scripts`）、`commit`（40 位提交哈希）、`tree_sha256`、`file_count`
   - `plan`：`name`、`path`、`sha256`、`step_count`
   - `copy`：`path`、`outside_forbidden_roots`、`forbidden_roots_checked`、`cleaned_up`
   - `test_key`：`enabled`、`key_fingerprint`、`pub_path`、`resigned_count`、`resigned_files`、`cleaned_up`
   - `isolation`：`network_calls`、`blocked_network_attempts`、`gh_calls`、`gh_invocations`、`agent_secret_calls`
-  - `real_snapshots`：`film`、`approvals`、`library`、`state` 四个真实目录跑前跑后的文件数、清单 SHA-256、`identical` 与逐文件 `diff`（`added`、`removed`、`changed`）
-  - `real_dir_diffs`：四个真实目录差异的扁平逐条清单（不吞同时段外部或导演的并发写入，也不把外部并发写入直接算成复制品写入）
+  - `real_snapshots`：`film`、`approvals`、`library`、`state` 四个真实目录跑前跑后的文件数、清单 SHA-256、`identical` 与逐文件 `diff`（`added`、`removed`、`changed`）；其中 `film` 另记录 `host_savepoint_diff_count` 与 `identical_excluding_host_savepoints`
+  - `host_savepoint_diffs`：真实片子目录内经上述判据核验通过的 Cindy 宿主保存点差异逐条清单（含 `root`、`category`、`kind`、`path`、`before`、`after`、`session_id`、`reason`、`basis`）
+  - `real_dir_diffs`：扣除 `host_savepoint_diffs` 后四个真实目录其余差异的扁平逐条清单（不吞同时段外部或导演的并发写入，也不把外部并发写入直接算成复制品写入）
   - `steps[]`：每步含 `index`、`id`、`name`、`argv`、`cwd`、`expected_exit_code`、`exit_code`、`passed`、`duration_ms`、`stdout_bytes`、`stdout_sha256`、`stderr_bytes`、`stderr_sha256`、`json_summary`、`network_calls`、`gh_calls`、`agent_secret_calls`
   - `content_sha256`：报告正文规范 JSON 的 SHA-256，与原始文件字节格式校验配合，检出任何 1 字节改动
 

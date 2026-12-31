@@ -107,6 +107,7 @@
     "skills/ 是各机 ~/.claude/skills 逐个技能链接的来源，主检出就是 live，改动须在工作树内进行，不直接改主检出（CLAUDE.md；PraiseZhu/ai-workspace#242）",
     "已知失败测试列在 .github/ci/test-quarantine.txt，不为让 PR 变绿新增条目（.github/ci/run-skill-tests.py）",
     "本仓公开，推上去即公开：真实设备编号、内网地址、会话编号、同事账号、工作邮箱、飞书编号、内部域名和密钥键名不进仓，运行时读本机配置 ~/.config/ai-workspace/local-values.json（PraiseZhu/ai-workspace#240）",
-    "检查脚本里子进程、解析、读文件任一步出错都判不通过，不从包装层的退出码推断结果（原技能仓 #120：PR #115 修复轮把读不到的退出码当成 0）"
+    "检查脚本里子进程、解析、读文件任一步出错都判不通过，不从包装层的退出码推断结果（原技能仓 #120：PR #115 修复轮把读不到的退出码当成 0）",
+    "范围含 skills/video-studio/ 的工具单，片子在执行会话所在电脑，位置读本机 ~/.config/ai-workspace/local-values.json 的 paths.video_library，不问 BUILD（PraiseZhu/ai-workspace#1065）"
   ]
 }
