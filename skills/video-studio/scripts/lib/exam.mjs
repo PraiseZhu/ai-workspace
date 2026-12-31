@@ -931,7 +931,10 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
       status: qualifiedFullPacks(packs, active) ? 'trusted' : 'untrusted',
     };
   } else if (key.split) {
-    const results = { ...(old?.bank === key.bank && readbackName(old.model_readback) === readbackName(verifierModel) ? old.splits : {}), [key.split]: routeEntry };
+    // 单卷登记后 bank 指向单卷，保留的分集只按其原题库指纹复用。
+    const splitBank = qwen ? old?.split_bank ?? old?.bank : old?.bank;
+    const reuse = splitBank === key.bank && readbackName(old.model_readback) === readbackName(verifierModel);
+    const results = { ...(reuse ? old.splits : {}), [key.split]: routeEntry };
     const grades = Object.values(results);
     entry[field][slot] = {
       ...routeEntry, splits: results, bank: key.bank,

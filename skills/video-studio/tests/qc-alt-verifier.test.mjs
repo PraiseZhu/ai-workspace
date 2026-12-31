@@ -240,6 +240,7 @@ test('单卷切到分集再切回，两个方向都保留原成绩，不跨题�
   const first = grade(e, undefined, qwen, a);
   const packs = records().packs;
   pairedHands(e);
+  const paired = readJson(manifestPath);
   assert.equal(grade(e, 'calibration', qwen, a).suite_status, 'untrusted');
   assert.equal(grade(e, 'holdout', qwen, a).suite_status, 'trusted');
   assert.deepEqual(records().packs, packs);
@@ -250,4 +251,22 @@ test('单卷切到分集再切回，两个方向都保留原成绩，不跨题�
   assert.deepEqual(records().splits, splits);
   assert.equal(records().split_bank, bank);
   assert.deepEqual(records().packs[first.pack_id], packs[first.pack_id]);
+
+  // 切回同一成对题库，重判其中一集仍应保留另一集原件。
+  writeFileSync(manifestPath, JSON.stringify(paired));
+  const renewed = grade(e, 'calibration', qwen, a);
+  assert.deepEqual(records().splits.holdout, splits.holdout);
+  assert.equal(renewed.suite_status, 'trusted');
+  assert.equal(status(), 'trusted');
+  assert.equal(records().split_bank, undefined);
+
+  // 已更换题库则不得沿用旧分集，即使题目编号相同。
+  writeFileSync(manifestPath, JSON.stringify(original));
+  grade(e, undefined, qwen, a);
+  const items = paired.suites.hands.items;
+  [items[0].answer, items[2].answer] = [items[2].answer, items[0].answer];
+  writeFileSync(manifestPath, JSON.stringify(paired));
+  assert.equal(grade(e, 'calibration', qwen, a).suite_status, 'untrusted');
+  assert.equal(records().splits.holdout, undefined);
+  assert.equal(status(), 'untrusted');
 });
