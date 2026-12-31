@@ -15,7 +15,9 @@ import { LEGACY_MIGRATION_MARKER, sha256File } from '../scripts/lib/film.mjs';
 import { writePng } from '../scripts/lib/qc-vision.mjs';
 import { FIXTURES_DIR, runVs, writeFixturePreview } from './fixtures/helpers.mjs';
 import { createTestSigningEnv } from './fixtures/approvals/signing-helpers.mjs';
-import { readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
+import { recordDispatchReceipt } from '../scripts/lib/dispatch.mjs';
+import { buildExamPack, gradeExam } from '../scripts/lib/exam.mjs';
+import { perfectVision, readJson, setupVisionEnv, syntheticScene } from './fixtures/vision/make-vision.mjs';
 
 const LIKENESS_SUITE = 'likeness-synth-series';
 const MODEL_QC = 'gemini-helium';
@@ -646,4 +648,70 @@ test('损坏参考图和撤题未重考同时列出', (t) => {
   const { checks } = runReady(fx, 2);
   assert.match(checks.face_references.issues[0].code, /^CHARACTER_REF_(INVALID_IMAGE|SHA_MISMATCH)$/);
   assert.deepEqual(checks.exams.issues.map(i => i.suite), ['hands']);
+});
+
+function pairedReady(t) {
+  const fx = buildReadyFixture(t, { mode: 'migrated', faceCloseup: false });
+  const manifest = readJson(fx.manifestPath);
+  const hands = manifest.suites.hands;
+  hands.pair_version = 1;
+  hands.items.forEach(item => { item.pair = item.split = 'calibration'; item.source = { type: 'synthetic' }; });
+  for (const [index, original] of hands.items.slice().entries()) {
+    const asset = writeExamAsset(fx.libDir, 'hands', 'hold-' + index + '.png', 72 + index);
+    hands.items.push({ ...original, id: 'hold-' + index, file: asset.file, sha256: asset.sha256,
+      pair: 'holdout', split: 'holdout' });
+  }
+  writeJson(fx.manifestPath, manifest);
+  writeJson(fx.trustPath, { schema: 1, suites: {} });
+  fx.grade = (verifierModel, route, split) => {
+    const { pack_id } = buildExamPack({ role: 'qc', split, suite: 'hands', env: fx.env });
+    const key = readJson(join(fx.libDir, 'data/qc-keys/exam/hands', pack_id + '.json'));
+    const visionPath = join(fx.root, 'answers.json');
+    writeJson(visionPath, perfectVision(key, {
+      defectFor: k => k.has_defect ? [{ type: 'hands_count', note: '' }] : [],
+    }));
+    gradeExam({ suite: 'hands', visionPath, verifierModel, route, env: fx.env });
+  };
+  fx.assign = (role, model_group) => recordDispatchReceipt(fx.filmDir, {
+    role, env: fx.env, receipt: { model_group, managed_by: 'model-group', session_id: role + model_group },
+  });
+  return fx;
+}
+
+test('旧片已登记 Qwen4 与 Muse 时核对两集资格，不能靠成绩自动改派', t => {
+  const fx = pairedReady(t);
+  for (const split of ['calibration', 'holdout']) {
+    fx.grade('qwen/qwen4-35b-a3b', 'video-qc', split);
+    fx.grade(MODEL_QC_B, 'video-qc-b', split);
+  }
+  runReady(fx, 2);
+  fx.assign('qc', 'video-qc-q');
+  runReady(fx, 0);
+  fx.assign('qc-b', 'video-qc-q');
+  assert.match(runReady(fx, 2).checks.exams.issues[0].reason, /同模型裁定/);
+  fx.assign('qc-b', 'video-qc-b');
+  runReady(fx, 0);
+  fx.assign('qc', 'video-qc');
+  runReady(fx, 2);
+});
+
+test('旧片改派后不能借用原双路成绩，Qwen4 少考一集仍须拦截', t => {
+  const fx = pairedReady(t);
+  for (const split of ['calibration', 'holdout']) {
+    fx.grade(MODEL_QC, 'video-qc', split);
+    fx.grade(MODEL_QC_B, 'video-qc-b', split);
+  }
+  runReady(fx, 0);
+  fx.assign('qc-b', 'video-qc-q');
+  const missing = () => assert.deepEqual(runReady(fx, 2).checks.exams.issues.map(i => i.route), ['video-qc-b']);
+  missing();
+  fx.grade('qwen/qwen4-35b-a3b', 'video-qc-b', 'calibration');
+  missing();
+  fx.grade('qwen/qwen4-35b-a3b', 'video-qc-b', 'holdout');
+  runReady(fx, 0);
+  const manifest = readJson(fx.manifestPath);
+  manifest.suites.hands.items[0].answer.has_defect = false;
+  manifest.suites.hands.items[1].answer.has_defect = true;
+  writeJson(fx.manifestPath, manifest);
+  assert.ok(runReady(fx, 2).checks.exams.issues.some(i => i.route === 'video-qc-b' && /Qwen4/.test(i.reason)));
 });

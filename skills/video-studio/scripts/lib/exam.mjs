@@ -1738,7 +1738,7 @@ export function qualifiedRoutes(entry, s, active, { modern = false } = {}) {
 export function evaluateSuiteRouteTrust(
   libDir,
   suiteArg,
-  { requiredRoutes, modern = false, trust, manifest } = {},
+  { requiredRoutes, modern = false, trust, manifest, qwenSeats = new Map(), allowSameModel = false } = {},
 ) {
   const suite = normalizeSuiteName(suiteArg);
   const trustState = trust ?? readTrust(libDir);
@@ -1784,7 +1784,19 @@ export function evaluateSuiteRouteTrust(
     ? { ...trustState, suites: { ...(trustState?.suites || {}), [suite]: normalizedEntry } }
     : trustState;
 
+  const withQwen = !modern && targetRoutes.some(route => qwenSeats.has(route));
   const routeResults = targetRoutes.map((route) => {
+    if (withQwen && qwenSeats.has(route)) {
+      const checked = resolveTrustForCheck(normalizedTrust, suite, {
+        route, modelReadback: QWEN, withQwen, manifestSuite,
+      });
+      const trusted = Boolean(manifestSuite && normalizedEntry?.by_model?.[QWEN] && checked.status === 'trusted');
+      return {
+        route, model_readback: QWEN, status: trusted ? 'trusted' : 'untrusted',
+        code: trusted ? null : 'EXAM_UNTRUSTED',
+        reason: trusted ? null : checked.reason || `Qwen4 缺少 ${suite} 的两集成绩`,
+      };
+    }
     if (!normalizedEntry) {
       return {
         route,
@@ -1833,8 +1845,7 @@ export function evaluateSuiteRouteTrust(
       };
     }
     if (
-      (byRoute.recall !== undefined && byRoute.recall !== 1) ||
-      (byRoute.false_positive !== undefined && byRoute.false_positive > 1)
+      byRoute.recall !== 1 || !(byRoute.false_positive <= 1)
     ) {
       return {
         route,
@@ -1913,17 +1924,24 @@ export function evaluateSuiteRouteTrust(
         route: r.route,
         modelReadback: r.model_readback,
         modern: false,
+        withQwen,
         manifestSuite,
       });
       if (checked.status !== 'trusted') {
+        if (withQwen) {
+          Object.assign(r, { status: 'untrusted', code: 'EXAM_UNTRUSTED', reason: checked.reason });
+          continue;
+        }
         aggregateFailure = checked.reason;
         break;
       }
     }
-    if (
-      !aggregateFailure &&
-      !qualifiedRoutes(normalizedEntry, manifestSuite, active, { modern: false })
-    ) {
+    // 备用成绩不参与原 by_route 双路汇总。正式验片也按每席读回分别判卷。
+    if (withQwen && qwenSeats.size > 1 &&
+        (!allowSameModel || new Set(qwenSeats.values()).size !== qwenSeats.size)) {
+      aggregateFailure = '两席 Qwen4 须由不同会话验片，且镜头须有已签同模型裁定约定';
+    }
+    if (!withQwen && !aggregateFailure && !qualifiedRoutes(normalizedEntry, manifestSuite, active)) {
       aggregateFailure = '双路模型必须独立且通过同一版本的所有分集';
     }
     if (aggregateFailure) {
