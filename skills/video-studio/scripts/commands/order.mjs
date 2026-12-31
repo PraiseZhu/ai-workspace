@@ -21,8 +21,8 @@ export const usage = [
   'vs.mjs order collect --film <目录> --order <任务号> [--last <图>] [--last-skip-reason <原因>] [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--platform-id <平台单号>] [--receipt <回执.json>] [--cost <数>] [--json]',
   'vs.mjs order recollect --film <目录> --order <原单号> --platform-order <平台任务号> --file <新图> ... --reason <原因> [--evidence <证据>] [--dry-run] [--json]',
   'vs.mjs order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜头号>] [--start <起始帧，默认 0>] [--end <结束帧，含>] [--out <shots/ 下输出路径>] [--json]',
-  'vs.mjs order upgrade --film <目录> --draft <草稿单号> --order <升档单号> [--json]',
-  'vs.mjs order remind --film <目录> --draft <草稿单号> [--json]',
+  'vs.mjs order upgrade --film <目录> --draft <草稿单号> --order <升档单号> [--owner <会话>] [--json]',
+  'vs.mjs order remind --film <目录> [--draft <草稿单号> | --order <升档单号>] [--json]',
   'vs.mjs order legacy-preview --film <目录> --manifest <清单.json> --manifest-sha <SHA-256> [--json]',
   'vs.mjs order legacy-map --film <目录> [--map <映射CSV或JSON>] [--manifest <原卡清单.json>] [--manifest-sha <SHA-256>] [--board-version <分镜版本>] [--check] [--json]',
   'vs.mjs order reply --film <目录> --reply <回复.json> [--json]',
@@ -121,9 +121,17 @@ export async function run(argv, ctx = {}) {
   }
 
   if (['upgrade','remind','reply','legacy-preview'].includes(sub)) {
-    const allowed = { 'legacy-preview':['manifest','manifest-sha'], upgrade:['draft','order','storage-policy','est-gb','est-bytes','min-free-gb','min-free-bytes'], remind:['draft'], reply:['reply'] }[sub];
+    const allowed = {
+      'legacy-preview':['manifest','manifest-sha'],
+      upgrade:['draft','order','owner','storage-policy','est-gb','est-bytes','min-free-gb','min-free-bytes'],
+      remind:['draft','order'],
+      reply:['reply'],
+    }[sub];
     for (const key of Object.keys(flags)) {
       if (!['film','json',...allowed].includes(key)) throw new VsError(2, 'INVALID_ORDER', '不允许覆盖草稿参数 ' + key);
+    }
+    if (sub === 'remind' && Object.hasOwn(flags, 'draft') && Object.hasOwn(flags, 'order')) {
+      throw new VsError(2, 'INVALID_ORDER', 'order remind 不能同时传 --draft 和 --order');
     }
     if (sub === 'reply') {
       try { flags.reply = JSON.parse(readFileSync(expandHome(flags.reply, ctx.env), 'utf8')); }
