@@ -43,14 +43,30 @@ def fields(row, names, where):
         require(filled(row.get(key)), f"{where} 缺 {key}")
 
 
+SHOT_TEXT = "composition motion performance light edit sound intent continuity prompt"
+
+
 def duplicates(shots):
-    # Ignore shot numbers and time prefixes when comparing boilerplate.
-    items = [re.sub(r"S[0-9]+|[0-9.]+秒|[\W_]+", "", shot["prompt"]) for shot in shots]
-    counts = Counter(x for x in items if x)
-    repeated = {
-        x for x, n in counts.items() if n >= 3 and (len(x) > 10 or n * 2 >= len(shots))
-    }
-    return [s["id"] for s, x in zip(shots, items) if x in repeated]
+    # A fixed camera or continuous soundtrack can legitimately recur across shots.
+    flagged = set()
+    for field in SHOT_TEXT.split():
+        items = [
+            re.sub(r"S[0-9]+|[0-9.]+秒|[\W_]+", "", shot.get(field, ""))
+            for shot in shots
+        ]
+        counts = Counter(x for x in items if x)
+        for shot, text in zip(shots, items):
+            count = counts[text]
+            if count < 3:
+                continue
+            widespread = count * 2 >= len(shots)
+            if field == "prompt":
+                repeated = len(text) > 10 or widespread
+            else:
+                repeated = len(text) > 40 or (len(text) > 10 and widespread)
+            if repeated:
+                flagged.add(shot["id"])
+    return [s["id"] for s in shots if s["id"] in flagged]
 
 
 def check(m, r, draft, folder, partial=False):
@@ -64,6 +80,7 @@ def check(m, r, draft, folder, partial=False):
         isinstance(r.get("gaps"), list) and bool(r["gaps"]) == partial,
         "部分版须列明缺口，完整模式不得带缺口",
     )
+    require(isinstance(r["absent"], dict), "absent 必须为类别到依据的映射")
     require(
         set(r["absent"])
         <= {"assets", "relations", "captions", "speech", "echoes", "sound"},
@@ -130,11 +147,7 @@ def check(m, r, draft, folder, partial=False):
             name + " 关键帧错误",
         )
         files.update(f"keys/{k}.jpg" for k in s["keys"])
-        content(
-            s,
-            "composition motion performance light edit sound intent continuity prompt",
-            name,
-        )
+        content(s, SHOT_TEXT, name)
         require(
             isinstance(s["assets"], list) and set(s["assets"]) <= assets,
             name + " 资产引用错误",
@@ -143,7 +156,7 @@ def check(m, r, draft, folder, partial=False):
         ids.add(name)
         last = b
     require(last == n and assets == used, "尾帧缺失或资产未使用")
-    require(not duplicates(r["shots"]), "多镜提示重复，请逐镜核对后改写或在部分版留空")
+    require(not duplicates(r["shots"]), "多镜说明重复，请逐镜核对后改写或在部分版留空")
     for asset in r["assets"]:
         refs = asset.get("refs", [])
         allowed = {
@@ -278,10 +291,10 @@ def missing(m, r):
     def add(item, a, b, reason="未填写", action="对照原件补核"):
         gaps.append(dict(item=item, start=a, end=b, reason=reason, next=action))
 
+    for name in ("story", "style", "packaging"):
+        if not r[name].strip():
+            add(name, 0, m["duration"])
     for name in (
-        "story",
-        "style",
-        "packaging",
         "beats",
         "assets",
         "relations",

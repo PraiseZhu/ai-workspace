@@ -68,7 +68,7 @@ def timeline(src):
         "-show_entries",
         "stream=index,codec_type,codec_name,start_time,duration,width,height,"
         "time_base,avg_frame_rate,r_frame_rate,channels,sample_rate:"
-        "stream_tags=language:stream_side_data=rotation:format=duration,start_time",
+        "stream_tags=language:stream_side_data=rotation:format=duration,start_time,format_name",
     )
     video = probe(
         src,
@@ -105,6 +105,36 @@ def timeline(src):
     if not math.isfinite(end) or end <= ts[-1]:
         raise ValueError("尾帧无可靠时长")
     pts = [round(t - origin, 6) for t in ts + [end]]
+    duration = max(pts[-1], float(meta["format"].get("duration", 0)))
+    for stream in meta["streams"]:
+        if stream["codec_type"] != "audio":
+            continue
+        # Matroska may omit stream duration. MPEG-TS reports a packet estimate.
+        if "duration" in stream and meta["format"].get("format_name") != "mpegts":
+            continue
+        frames = probe(
+            src,
+            "-select_streams",
+            str(stream["index"]),
+            "-show_frames",
+            "-show_entries",
+            "frame=nb_samples,best_effort_timestamp_time",
+        )["frames"]
+        if not frames:
+            raise ValueError("音轨无可解码帧")
+        rate = int(stream["sample_rate"])
+        start = float(frames[0]["best_effort_timestamp_time"])
+        samples = 0
+        for frame in frames:
+            if (
+                abs(float(frame["best_effort_timestamp_time"]) - start - samples / rate)
+                > 0.002
+            ):
+                raise ValueError("音轨时间戳不连续，需按原始时间戳复核")
+            samples += int(frame["nb_samples"])
+        stream["start_time"] = str(start)
+        stream["duration"] = str(samples / rate)
+        duration = max(duration, start - origin + samples / rate)
     return dict(
         sha256=fingerprint(src),
         streams=meta["streams"],
@@ -112,7 +142,7 @@ def timeline(src):
         origin=origin,
         pts=pts,
         frames=len(ts),
-        duration=max(pts[-1], float(meta["format"].get("duration", 0))),
+        duration=duration,
     )
 
 

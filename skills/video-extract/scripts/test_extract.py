@@ -44,6 +44,26 @@ class TestVideo(unittest.TestCase):
             list(map(str, range(8))),
         )
 
+        shots = [
+            dict(
+                id=str(i), prompt=f"不同画面{i}", motion="固定", sound="持续的背景雨声"
+            )
+            for i in range(6)
+        ]
+        self.assertEqual(duplicates(shots), [])
+        for field in (
+            "composition motion performance light edit sound intent continuity".split()
+        ):
+            with self.subTest(field=field):
+                copied = [
+                    dict(
+                        shot,
+                        **{field: f"S{i:04}｜{i}.0秒 原样复制同一段说明代替逐镜记录"},
+                    )
+                    for i, shot in enumerate(shots)
+                ]
+                self.assertEqual(duplicates(copied), [s["id"] for s in shots])
+
     def test_candidate_unavailable(self):
         from unittest.mock import patch
         from extract import listen_guide
@@ -150,6 +170,45 @@ class TestVideo(unittest.TestCase):
             [v["frames"] for v in read(out / "media.json")["clips"]], [2, 7]
         )
         self.assertEqual(read(out / "media.json")["audio"], [])
+
+    @needs_media
+    def test_track_length_and_aac_framing(self):
+        for ext in ("mkv", "ts"):
+            with self.subTest(ext=ext):
+                src = self.work / ("short." + ext)
+                run(
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=blue:size=80x60:rate=25:duration=3",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=sample_rate=48000:duration=1.5",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    src,
+                )
+                evidence = self.work / ("evidence-" + ext)
+                scan(src, evidence, 0.18, False)
+                m = read(evidence / "source.json")
+                out = self.work / ext
+                out.mkdir()
+                shots = [
+                    dict(id="S0001", start=0, end=50),
+                    dict(id="S0002", start=50, end=m["frames"]),
+                ]
+                media(src, m, dict(shots=shots), out)
+                track = read(out / "media.json")["audio"][0]
+                self.assertTrue(track["packet_hash"].startswith("SHA256="))
+                self.assertAlmostEqual(track["end"] - track["start"], 1.5, delta=0.05)
+                guide = read(evidence / "audio-1-asr.json")
+                self.assertEqual(guide["end"], track["end"])
 
     @needs_media
     def test_offset(self):
@@ -280,6 +339,7 @@ class TestVideo(unittest.TestCase):
             status="partial",
             gaps=[dict(start=0, end=4.2, item="原声", reason="无法监听", next="回听")],
         )
+        part.update(story="   ", style="\t", packaging="\n")
         part["reviews"].pop()
         part["shots"][1]["sound"] = ""
         with self.assertRaises(ValueError):
@@ -293,6 +353,13 @@ class TestVideo(unittest.TestCase):
             "audio-1",
             [g["item"] for g in read(self.work / "partial/status.json")["gaps"]],
         )
+        gaps = read(self.work / "partial/status.json")["gaps"]
+        for field in ("story", "style", "packaging"):
+            with self.subTest(field=field):
+                self.assertIn(
+                    (field, 0, m["duration"]),
+                    [(g["item"], g["start"], g["end"]) for g in gaps],
+                )
         (self.dest / "report.json").unlink()
         save(self.dest / "report.json", r)
         for key in ["见画面", "同一段非常具体的文字却出现了三次"]:
@@ -301,6 +368,10 @@ class TestVideo(unittest.TestCase):
                 shot["prompt"] = key
             with self.assertRaises(ValueError):
                 check(m, bad, draft, self.dest)
+        bad = copy.deepcopy(r)
+        bad["absent"] = []
+        with self.assertRaisesRegex(ValueError, "absent"):
+            check(m, bad, draft, self.dest)
         bad = copy.deepcopy(r)
         bad["reviews"][-1]["evidence"] = "回听时未听到对白"
         check(m, bad, draft, self.dest)

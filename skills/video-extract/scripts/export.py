@@ -99,6 +99,9 @@ def media(src, m, r, out):
                     mapping,
                     "-c:a",
                     "copy",
+                    # Compare AAC payloads without transport-specific ADTS headers.
+                    "-bsf:a",
+                    "aac_adtstoasc",
                     "-f",
                     "hash",
                     "-hash",
