@@ -470,6 +470,8 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
       '色带', '断层', '马赛克', '拖尾', '拉丝', '残影', '鬼影', '杂讯'].flatMap((defect) =>
       ['没有', '未发现', '无明显'].map((negative) => '属于 S57，本刻分镜' + negative + defect),
     ),
+    ...['光晕', '眩光', '反光', '死黑', '死白', '噪波', '白平衡问题', '曝光问题', '偏暗', '偏亮', '未知成像指标']
+      .flatMap((term) => ['没有', '无任何', '未发现'].map((negative) => '属于 S57，本刻分镜' + negative + term)),
     '属于 S57，该画面是另一时刻',
     '属于 S57，reference-storyboard-first.png 是参考图',
     '属于 S57，末帧画面没有室内厅堂',
@@ -499,7 +501,7 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
   textAnswer.answers.find((a) => a.id === must1.id).note = '「招牌上是否有文字？」属于 S57，本刻分镜没有任何文字内容';
   assert.equal(validateVisionReport(textAnswer, textKey).valid, true);
 
-  for (const subject of ['字幕', '水印', '灰雾', '马赛克']) {
+  for (const subject of ['字幕', '水印', '灰雾', '马赛克', '光晕', '反光', '未知成像指标']) {
     const scopedKey = structuredClone(key1);
     scopedKey.intent_scope.text[must1.id] = '画面出现' + subject;
     const answer = structuredClone(validBase);
@@ -525,6 +527,9 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
       ['人', '灯', '光', '山', '任何人', '任何人物', '人物出现', '人物入画', '室内厅堂与人物', '室内厅堂和人物', '人影']
         .map((object) => '本刻分镜' + negative + object),
     ),
+    ...['画了几只飞鸟', '中飞着几只飞鸟', '中站着几位人物', '摆着几张桌子', '挂着几盏吊灯',
+      '里散落着几枚铜钱', '中停泊了几艘小船', '是几个人', '是什么都没有的户外山林', '里谁也没有']
+      .map((statement) => '本刻分镜' + statement),
     '本刻分镜没有发现任何人物',
     ...['什么都没有', '里什么也没有', '里什么人物都没有', '什么东西都没有', '里谁都没有', '里谁都不在',
       '是几只飞鸟', '只画了几只飞鸟', '是几位人物围坐', '是几张桌子', '是几盏吊灯'].map((claim) => '本刻分镜' + claim),
