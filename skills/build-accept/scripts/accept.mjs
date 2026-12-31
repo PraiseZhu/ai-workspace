@@ -6,9 +6,9 @@ import { resolveRepoDirs } from '../../approve-exec/scripts/closeout-preflight.m
 import { readRepoCard, productAuthor, runProductCheck, withProductTree } from '../../approve-exec/scripts/lib/repo-card.mjs';
 import { createHash } from 'node:crypto';
 import { videoType } from '../../approve-exec/scripts/lib/exec-kind.mjs';
-import { join, resolve, basename } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve, basename, dirname, sep } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { mergeDependencyBlockers, readNewMivoMergeReady } from '../../approve-exec/scripts/batch.mjs';
 import { judge } from './visual-judge.mjs';
@@ -731,6 +731,12 @@ function checkResult(input, report, now, authorizationHost) {
     throw new Error('结果文件需覆盖每条 SC');
   }
   const rows = new Map(input.sc.map((row) => [row?.id, row]));
+  const pendingIds = report.scope.items
+    .filter((item) => rows.get(item.id)?.result === DRAFT_PENDING_RESULT)
+    .map((item) => item.id);
+  if (pendingIds.length) {
+    throw new Error(`${pendingIds.join('、')} 结论无效（仍为「${DRAFT_PENDING_RESULT}」），只能填通过、不通过、人工手测或上线后核`);
+  }
   const filled = report.scope.items.map((item) => {
     const row = rows.get(item.id);
     if (!row || typeof row.evidence !== 'string' || !row.evidence.trim()) throw new Error(`${item.id} 缺结论或证据`);
@@ -1976,7 +1982,404 @@ export function inspectPr(gh, rootRef, prRef) {
   };
 }
 
-const ACCEPT_USAGE = '用法：accept.mjs owner/repo#号 [--decision-preview | --apply <结果.json> | --apply --waive-manual [--decision <说明>] | --manual-confirmed | --pr <owner/repo#PR号>]';
+export const DRAFT_PENDING_RESULT = '待判';
+const RERUN_LAYERS = new Set(['unit', 'contract']);
+const TEST_POINT_PARENS_RE = /[（(]\s*测试点[：:]\s*([^）)]+?)\s*[）)]/;
+const TEST_POINT_FALLBACK_RE = /测试点[：:]\s*([^\n）)]+)/;
+const TEST_MJS_PATH_RE = /[A-Za-z0-9_./-]+\.test\.mjs\b/g;
+
+function shortSha(sha) {
+  return typeof sha === 'string' && sha.trim() ? sha.trim().slice(0, 8) : '未知';
+}
+
+function splitMarkdownTableRow(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed.startsWith('|')) return null;
+  const cells = [];
+  let cur = '';
+  for (let i = 1; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      cur += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) cells.push(cur.trim());
+  return cells;
+}
+
+export function parseHandoffScEvidence(body) {
+  const out = new Map();
+  const text = String(body ?? '').replace(/\r\n/g, '\n');
+  const section = splitSections(text).find((s) => s.heading.trim() === '整体验收项');
+  if (!section) return out;
+  const lines = section.lines;
+  let headerSeen = false;
+  let separatorSeen = false;
+  for (const line of lines) {
+    const cells = splitMarkdownTableRow(line);
+    if (!cells || cells.length < 3) continue;
+    const first = cells[0].replace(/[*`]/g, '').trim();
+    if (!headerSeen) {
+      if (first.toUpperCase() === 'SC') headerSeen = true;
+      continue;
+    }
+    if (!separatorSeen) {
+      if (cells.every((c) => /^:?-+:?$/.test(c))) {
+        separatorSeen = true;
+        continue;
+      }
+    }
+    if (!/^SC\d+$/i.test(first)) continue;
+    const scId = first.toUpperCase();
+    const evidence = cells[2].trim();
+    if (evidence) out.set(scId, evidence);
+  }
+  return out;
+}
+
+function collectFactsMergedPrs(facts) {
+  const seen = new Set();
+  const prs = [];
+  const add = (pr) => {
+    if (!pr?.ref || pr.merged === false) return;
+    const key = String(pr.ref).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    prs.push(pr);
+  };
+  for (const pr of facts?.prs ?? []) {
+    if (pr?.merged) add(pr);
+  }
+  for (const child of facts?.children ?? []) {
+    for (const pr of child?.prs ?? []) {
+      if (pr?.merged) add(pr);
+    }
+  }
+  if (!prs.length && Array.isArray(facts?.merged_pr_audit)) {
+    for (const entry of facts.merged_pr_audit) {
+      if (entry?.pr) add({ ref: entry.pr, head: entry.head ?? null, mergeCommit: null, merged: true });
+    }
+  }
+  return prs;
+}
+
+function selectPrsForSc(item, leadEvidence, mergedPrs, facts) {
+  if (mergedPrs.length <= 1) return mergedPrs;
+  const haystack = `${item?.text ?? ''}\n${leadEvidence ?? ''}`;
+  const haystackLower = haystack.toLowerCase();
+  const rootNumber = (() => {
+    try { return parseIssueRef(facts?.root ?? '').number; } catch { return null; }
+  })();
+  const matchedKeys = new Set();
+
+  for (const pr of mergedPrs) {
+    const refLower = pr.ref.toLowerCase();
+    let parsed;
+    try { parsed = parseIssueRef(pr.ref); } catch { continue; }
+    const num = parsed.number;
+    const escapedRepo = parsed.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [
+      new RegExp(`${escapedRepo}#${num}(?!\\d)`, 'i'),
+      new RegExp(`/pull/${num}(?!\\d)`, 'i'),
+    ];
+    if (num !== rootNumber) {
+      patterns.push(new RegExp(`(?<![A-Za-z0-9_/-])#${num}(?!\\d)`));
+    }
+    if (haystackLower.includes(refLower) || patterns.some((re) => re.test(haystack))) {
+      matchedKeys.add(refLower);
+    }
+  }
+
+  for (const child of facts?.children ?? []) {
+    if (!child?.ref) continue;
+    let parsed;
+    try { parsed = parseIssueRef(child.ref); } catch { continue; }
+    const num = parsed.number;
+    const escapedRepo = parsed.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const childMatch = haystackLower.includes(child.ref.toLowerCase())
+      || new RegExp(`${escapedRepo}#${num}(?!\\d)`, 'i').test(haystack)
+      || (num !== rootNumber && new RegExp(`(?<![A-Za-z0-9_/-])#${num}(?!\\d)`).test(haystack));
+    if (childMatch) {
+      for (const pr of child.prs ?? []) {
+        if (pr?.merged && pr?.ref) matchedKeys.add(pr.ref.toLowerCase());
+      }
+    }
+  }
+
+  if (!matchedKeys.size) return mergedPrs;
+  return mergedPrs.filter((pr) => matchedKeys.has(pr.ref.toLowerCase()));
+}
+
+function formatPrAuditSegment(pr, auditEntry) {
+  const ref = pr?.ref ?? auditEntry?.pr ?? '未知 PR';
+  const sha = shortSha(pr?.head ?? auditEntry?.head);
+  const header = `${ref} 合并 head ${sha}`;
+  if (!auditEntry) return `${header}：无审查结论`;
+  const status = auditEntry.ok ? '审查通过' : '审查未通过';
+  const detail = typeof auditEntry.detail === 'string' && auditEntry.detail.trim()
+    ? `（${oneLine(auditEntry.detail)}）`
+    : '';
+  return `${header}：${status}${detail}`;
+}
+
+export function extractTestPointFiles(text) {
+  const raw = String(text ?? '');
+  const match = TEST_POINT_PARENS_RE.exec(raw) ?? TEST_POINT_FALLBACK_RE.exec(raw);
+  if (!match) return [];
+  const clause = match[1].replace(/`/g, '');
+  const found = clause.match(TEST_MJS_PATH_RE) ?? [];
+  const seen = new Set();
+  const out = [];
+  for (const token of found) {
+    if (token.startsWith('/') || token.includes('..') || /^[A-Za-z]:/.test(token)) continue;
+    if (seen.has(token)) continue;
+    seen.add(token);
+    out.push(token);
+  }
+  return out;
+}
+
+export function parseNodeTestCounts(output) {
+  const text = String(output ?? '');
+  const lastMatch = (re) => {
+    let last = null;
+    for (const m of text.matchAll(re)) last = Number(m[1]);
+    return last;
+  };
+  const pass = lastMatch(/^[#ℹ]\s+pass\s+(\d+)\s*$/gm);
+  const fail = lastMatch(/^[#ℹ]\s+fail\s+(\d+)\s*$/gm);
+  const skip = lastMatch(/^[#ℹ]\s+skipped\s+(\d+)\s*$/gm);
+  return {
+    pass: pass ?? 0,
+    fail: fail ?? 0,
+    skip: skip ?? 0,
+    parsed: pass !== null || fail !== null || skip !== null,
+  };
+}
+
+function repoFromRemoteUrl(remoteUrl) {
+  const m = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\s*$/i.exec(String(remoteUrl ?? '').trim());
+  return m ? m[1].toLowerCase() : null;
+}
+
+function resolveLocalRepoDir(repo, { repoDir = null, resolveDirs = resolveRepoDirs, exec = spawnSync, cwd = process.cwd() } = {}) {
+  if (repoDir) return repoDir;
+  const key = String(repo ?? '').toLowerCase();
+  try {
+    const dir = resolveDirs([repo]).get(key)?.dir;
+    if (dir && existsSync(dir)) return dir;
+  } catch { /* fall through to cwd check */ }
+  try {
+    const top = exec('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 5_000 });
+    if (top.status === 0 && top.stdout?.trim()) {
+      const topDir = top.stdout.trim();
+      const remote = exec('git', ['-C', topDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5_000 });
+      if (remote.status === 0 && repoFromRemoteUrl(remote.stdout) === key) {
+        return topDir;
+      }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function isCommitAncestorOfHead(repoDir, sha, exec = spawnSync) {
+  if (!repoDir || !SHA_RE.test(String(sha ?? ''))) return false;
+  const res = exec('git', ['-C', repoDir, 'merge-base', '--is-ancestor', sha, 'HEAD'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  return res?.status === 0;
+}
+
+function isExistingRepoFile(repoDir, relFile) {
+  if (!repoDir || !relFile) return false;
+  const root = resolve(repoDir);
+  const full = resolve(root, relFile);
+  if (full !== root && !full.startsWith(root + sep)) return false;
+  try {
+    return statSync(full).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function runNodeTestFile(repoDir, relFile, exec = spawnSync) {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const res = exec(process.execPath, ['--test', '--test-reporter=tap', relFile], {
+    cwd: repoDir,
+    env,
+    encoding: 'utf8',
+    timeout: 120_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const combined = `${res?.stdout ?? ''}\n${res?.stderr ?? ''}`;
+  const counts = parseNodeTestCounts(combined);
+  const exitCode = typeof res?.status === 'number' ? res.status : 1;
+  return {
+    file: relFile,
+    pass: counts.pass,
+    fail: exitCode !== 0 && !counts.parsed ? Math.max(counts.fail, 1) : counts.fail,
+    skip: counts.skip,
+    exitCode,
+  };
+}
+
+export function buildDraft(facts, {
+  rerun = false,
+  repoDir = null,
+  resolveDirs = resolveRepoDirs,
+  exec = spawnSync,
+  isAncestor = null,
+  runTest = null,
+  cwd = process.cwd(),
+} = {}) {
+  const latestHandoff = Array.isArray(facts?.handoffs) ? facts.handoffs.at(-1) : null;
+  const leadEvidenceMap = parseHandoffScEvidence(latestHandoff?.body);
+  const mergedPrs = collectFactsMergedPrs(facts);
+  const auditByPr = new Map(
+    (Array.isArray(facts?.merged_pr_audit) ? facts.merged_pr_audit : [])
+      .filter((entry) => entry?.pr)
+      .map((entry) => [entry.pr.toLowerCase(), entry]),
+  );
+
+  const repoDirCache = new Map();
+  const getRepoDir = (repo) => {
+    const key = String(repo ?? '').toLowerCase();
+    if (!repoDirCache.has(key)) {
+      repoDirCache.set(key, resolveLocalRepoDir(repo, { repoDir, resolveDirs, exec, cwd }));
+    }
+    return repoDirCache.get(key);
+  };
+  const ancestorCache = new Map();
+  const checkAncestor = (dir, sha) => {
+    const key = `${dir ?? ''}\0${sha ?? ''}`;
+    if (!ancestorCache.has(key)) {
+      const ok = isAncestor
+        ? Boolean(isAncestor(dir, sha))
+        : isCommitAncestorOfHead(dir, sha, exec);
+      ancestorCache.set(key, ok);
+    }
+    return ancestorCache.get(key);
+  };
+  const testRunCache = new Map();
+  const executeTest = (dir, relFile) => {
+    const key = `${dir}\0${relFile}`;
+    if (!testRunCache.has(key)) {
+      const result = runTest
+        ? runTest(dir, relFile)
+        : runNodeTestFile(dir, relFile, exec);
+      testRunCache.set(key, result);
+    }
+    return testRunCache.get(key);
+  };
+
+  const sc = (Array.isArray(facts?.sc) ? facts.sc : []).map((item) => {
+    const leadEvidence = leadEvidenceMap.get(String(item.id ?? '').toUpperCase()) ?? null;
+    const selectedPrs = selectPrsForSc(item, leadEvidence, mergedPrs, facts);
+    const prSegments = selectedPrs.length
+      ? selectedPrs.map((pr) => formatPrAuditSegment(pr, auditByPr.get(pr.ref.toLowerCase())))
+      : ['无已合并 PR'];
+    const leadSegment = leadEvidence ? `lead 证据：${oneLine(leadEvidence)}` : '交接未列';
+    const segments = [...prSegments, leadSegment];
+
+    if (rerun && RERUN_LAYERS.has(item.layer)) {
+      if (!selectedPrs.length) {
+        segments.push('未复跑：本机未同步到 未知');
+      } else {
+        const missingShas = [];
+        const syncedRepoDirs = [];
+        for (const pr of selectedPrs) {
+          let prRepo = null;
+          try { prRepo = parseIssueRef(pr.ref).repo; } catch { prRepo = null; }
+          const dir = prRepo ? getRepoDir(prRepo) : repoDir;
+          const commitSha = pr.mergeCommit ?? null;
+          if (!commitSha || !checkAncestor(dir, commitSha)) {
+            missingShas.push(shortSha(commitSha ?? pr.head));
+          } else if (dir && !syncedRepoDirs.includes(dir)) {
+            syncedRepoDirs.push(dir);
+          }
+        }
+        if (missingShas.length) {
+          segments.push(`未复跑：本机未同步到 ${missingShas.join('、')}`);
+        } else {
+          const candidates = extractTestPointFiles(item.text);
+          const runnable = [];
+          for (const relFile of candidates) {
+            const targetDir = syncedRepoDirs.find((dir) => isExistingRepoFile(dir, relFile));
+            if (targetDir) runnable.push({ dir: targetDir, file: relFile });
+          }
+          if (!runnable.length) {
+            segments.push('未复跑：测试点不是文件');
+          } else {
+            for (const { dir, file } of runnable) {
+              const r = executeTest(dir, file);
+              segments.push(`复跑 ${file}：pass ${r.pass}、fail ${r.fail}、skip ${r.skip}，exit ${r.exitCode}`);
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      id: item.id,
+      result: DRAFT_PENDING_RESULT,
+      evidence: segments.join('；'),
+    };
+  });
+
+  const rawCloseout = facts?.closeout?.closeout;
+  return {
+    revision: facts?.revision ?? null,
+    closeout_schema: 1,
+    closeout: rawCloseout !== undefined ? structuredClone(rawCloseout) : null,
+    sc,
+  };
+}
+
+export function writeDraftFile(draftPath, draft) {
+  const target = resolve(draftPath);
+  if (existsSync(target)) {
+    throw new Error(`目标文件已存在，拒绝覆盖：${draftPath}`);
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  try {
+    writeFileSync(target, `${JSON.stringify(draft, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+  } catch (error) {
+    if (error?.code === 'EEXIST') {
+      throw new Error(`目标文件已存在，拒绝覆盖：${draftPath}`, { cause: error });
+    }
+    throw error;
+  }
+  return target;
+}
+
+export function draftAccept(gh, ref, draftPath, options = {}) {
+  const target = resolve(draftPath);
+  if (existsSync(target)) {
+    throw new Error(`目标文件已存在，拒绝覆盖：${draftPath}`);
+  }
+  const facts = inspect(gh, ref);
+  const draft = buildDraft(facts, options);
+  writeDraftFile(draftPath, draft);
+  return {
+    root: facts.root,
+    revision: draft.revision,
+    draft: target,
+    sc_count: draft.sc.length,
+    rerun: Boolean(options.rerun),
+  };
+}
+
+const ACCEPT_USAGE = '用法：accept.mjs owner/repo#号 [--decision-preview | --draft <草稿.json> [--rerun] | --apply <结果.json> | --apply --waive-manual [--decision <说明>] | --manual-confirmed | --pr <owner/repo#PR号>]';
 
 export function parseAcceptCliArgs(argv) {
   const sepIndex = argv.indexOf('--');
@@ -1991,6 +2394,8 @@ export function parseAcceptCliArgs(argv) {
       allowPositionals: true,
       options: {
         apply: { type: 'boolean' },
+        draft: { type: 'string' },
+        rerun: { type: 'boolean' },
         'knowledge-refresh': { type: 'string' },
         'waive-manual': { type: 'boolean' },
         decision: { type: 'string' },
@@ -2001,7 +2406,7 @@ export function parseAcceptCliArgs(argv) {
         now: { type: 'string' },
       },
     });
-    if (values['manual-confirmed'] || values.pr !== undefined) {
+    if (values['manual-confirmed'] || values.pr !== undefined || values.draft !== undefined || values.rerun) {
       throw new Error(ACCEPT_USAGE);
     }
     if (!values.apply) {
@@ -2038,6 +2443,8 @@ export function parseAcceptCliArgs(argv) {
     allowPositionals: true,
     options: {
       'decision-preview': { type: 'boolean' },
+      draft: { type: 'string' },
+      rerun: { type: 'boolean' },
       apply: { type: 'string' },
       originals: { type: 'string' },
       'manual-evidence': { type: 'string' },
@@ -2063,12 +2470,18 @@ export function parseAcceptCliArgs(argv) {
   if (values.originals !== undefined && !values.originals.trim()) {
     throw new Error('--originals 需要非空的原件文件路径');
   }
+  const draftRequested = values.draft !== undefined;
   const applyRequested = values.apply !== undefined;
   const prRequested = values.pr !== undefined;
-  const modeCount = Number(applyRequested) + Number(Boolean(values['manual-confirmed'])) + Number(prRequested);
+  if (values.rerun && !draftRequested) {
+    throw new Error('--rerun 只能和 --draft 一起用');
+  }
+  const modeCount = Number(draftRequested) + Number(applyRequested) + Number(Boolean(values['manual-confirmed'])) + Number(prRequested);
   if (positionals.length !== 1 || modeCount + Number(Boolean(values['decision-preview'])) > 1) {
     throw new Error(ACCEPT_USAGE);
   }
+  if (draftRequested && !values.draft.trim()) throw new Error('--draft 需要非空的草稿文件路径');
+  if (draftRequested && values['knowledge-refresh'] !== undefined) throw new Error(ACCEPT_USAGE);
   if (applyRequested && !values.apply.trim()) throw new Error('--apply 需要非空的结果文件路径');
   if (values['manual-evidence'] !== undefined && (!values['manual-confirmed'] || !values['manual-evidence'].trim()))
     throw new Error('--manual-evidence 仅供手测确认回读原结果文件');
@@ -2078,8 +2491,9 @@ export function parseAcceptCliArgs(argv) {
   if (prRequested && !values.pr.trim()) throw new Error('--pr 需要非空的 PR 引用 owner/repo#号');
   return {
     ...(values['decision-preview'] ? { decisionPreview: true } : {}),
-    mode: applyRequested ? 'apply' : values['manual-confirmed'] ? 'manual-confirmed' : prRequested ? 'pr' : 'inspect',
+    mode: draftRequested ? 'draft' : applyRequested ? 'apply' : values['manual-confirmed'] ? 'manual-confirmed' : prRequested ? 'pr' : 'inspect',
     target: positionals[0],
+    ...(draftRequested ? { draftPath: values.draft.trim(), rerun: Boolean(values.rerun) } : {}),
     applyPath: values.apply,
     originalsPath: values.originals?.trim(),
     manualPath: values['manual-evidence'],
@@ -2140,7 +2554,10 @@ if (isMain(import.meta.url)) {
       : ghRunner(null, { owner: repo.split('/')[0], timeout: () => 30_000 });
     const writer = cli.ghFixture ? fixtureWriter(cli.ghFixture) : appWriter;
     let result;
-    if (cli.mode === 'apply') {
+    if (cli.mode === 'draft') {
+      result = draftAccept(gh, ref, cli.draftPath, { rerun: cli.rerun });
+    }
+    else if (cli.mode === 'apply') {
       const originals = cli.originalsPath ? JSON.parse(readFileSync(cli.originalsPath, 'utf8')) : null;
       result = apply(gh, ref, JSON.parse(readFileSync(cli.applyPath, 'utf8')), writer,
         cli.ghFixture ? gh : args => execFileSync('gh', args, {

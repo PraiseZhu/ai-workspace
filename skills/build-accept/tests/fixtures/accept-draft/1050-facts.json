@@ -1,0 +1,118 @@
+{
+  "root": "PraiseZhu/ai-workspace#1050",
+  "standalone": true,
+  "state": "closed",
+  "ready": false,
+  "revision": "181f180c8f3aa879f7eb27324e20182a4ae81d729deaa23f4986563e52f2f90d",
+  "prs": [
+    {
+      "ref": "PraiseZhu/ai-workspace#1058",
+      "author": "PraiseZhu",
+      "state": "closed",
+      "merged": true,
+      "head": "9f4732e8358bd9396ab846c63d4e0bbbbac51f08",
+      "mergeCommit": "f67e01ff6f8307f738d153a849397e5fa7a628b5",
+      "url": "https://github.com/PraiseZhu/ai-workspace/pull/1058"
+    }
+  ],
+  "children": [],
+  "unlinked_children": [],
+  "sc": [
+    {
+      "id": "SC1",
+      "text": "SC1 合成片仓里，复制品运行期间另一会话写了保存点引用和它的对象：run 和 verify 退出 0，报告的 host_savepoint_diffs 列出引用、日志和对象，并写明会话号与可达依据，real_dir_diffs 为空。验证：contract（测试点：skills/video-studio/tests/replica.test.mjs）",
+      "layer": "contract",
+      "manual": false,
+      "allow_auto_evidence": false
+    },
+    {
+      "id": "SC2",
+      "text": "SC2 以下反例照旧计入 real_dir_diffs，verify 退出 2：同时改了片子工作区一个文件；保存点会话号等于运行所在会话；新对象能从分支到达；保存点之外的 .git 文件变化（如 HEAD、分支或索引）；对象读不出来。验证：contract（测试点：skills/video-studio/tests/replica.test.mjs）",
+      "layer": "contract",
+      "manual": false,
+      "allow_auto_evidence": false
+    },
+    {
+      "id": "SC3",
+      "text": "SC3 合入同步后，在片子所在的电脑对在制旧片复制品跑一次 replica run 与 verify：同时段另一会话结束一轮写下保存点，verify 退出 0，host_savepoint_diffs 与片子仓 refs/cindy/savepoints 的实际变化一致，其余真实目录前后无差异。证据：自动（replica 报告与 git for-each-ref 前后输出）。验证：cindy-mac（测试点：在制旧片复制品）",
+      "layer": "cindy-mac",
+      "manual": true,
+      "allow_auto_evidence": true
+    }
+  ],
+  "handoffs": [
+    {
+      "number": 1,
+      "url": "https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247426817",
+      "body": "[批准执行] 交接验收 · 第 1 次\n总 issue：PraiseZhu/ai-workspace#1050 · lead 验收：2026-12-31T15:18:32+08:00 · 台账 —\n\n## 结论\n\n三条验收均通过。真实宿主保存点被单列，素材库的独立变更仍触发失败。\n\n## 子 PR\n\n| 子 issue | PR | lead 通过时的 head | 当前 head | 车道 | Ready 后还会有人推送吗 |\n|---|---|---|---|---|---|\n| PraiseZhu/ai-workspace#1050 | #1058（已合并） | 9f4732e8358bd9396ab846c63d4e0bbbbac51f08 | 9f4732e8358bd9396ab846c63d4e0bbbbac51f08 | direct | 否 |\n\n## 整体验收项\n\n| SC | lead 结果 | lead 证据 | 给验收机的提示 |\n|---|---|---|---|\n| SC1 | 通过 | 合成片仓中另一会话连续更新保存点，运行与验证均退出 0，真实差异为空。 https://github.com/PraiseZhu/ai-workspace/pull/1058 | — |\n| SC2 | 通过 | 工作区改动、同会话、分支可达对象、其他 Git 变化及损坏对象均被拒绝。契约测试 7/7，真实入口 10/10，撤修失败、恢复通过。 https://github.com/PraiseZhu/ai-workspace/pull/1058 | — |\n| SC3 | 通过 | 部署版 replica run 与 verify 均退出 0，289 条引用中 1 条更新，报告对应 1 引用和 3 对象，真实差异 0。 https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247417108 | — |\n\n## 请重点查\n\n1. 核对 SC3 引用与新增对象、素材库并发写入反例。\n\n## lead 没验到的\n\n- 无\n\n## 上线后验证\n\n- https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247417108\n- 同步报告 ATTENTION，五台在线，自检 5/5 通过。两台有路由配置差异，原样保留，已告知同步负责人所属的验收方。\n\n## 范围核对\n\n- 改动限复制品命令、契约测试与说明文档，未改演练、工作流或真实片子。\n\n## 收尾清单\n\n| 子 PR | 部署 | 首轮证据 | 删定时任务 | 清工作树 | 归档 |\n|---|---|---|---|---|---|\n| PraiseZhu/ai-workspace#1058 | 复制品命令（来源：合入 f67e01ff，实际部署 e49e35ac，复制品模块与合入版一致。，2026-12-31T07:18:13Z） | 真实片子隔离副本（来源：https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247417108，2026-12-31T07:18:13Z） | 不需要；本次执行的定时任务（来源：两台执行机按会话及 PR 链接查询均为 0，2026-12-31T07:18:13Z） | 本次分支及工作树；远端分支 fix/1050-replica-savepoint：平台已删（脚本实查不存在）（来源：清理脚本执行后 git worktree list 和 git branch 无本次残留，远端分支已删除。，2026-12-31T07:18:13Z） | 独立审查与测试助手（来源：两轮助手均已归档。直派执行会话交验后由验收方归档。，2026-12-31T07:18:13Z） |\n\n- PraiseZhu/ai-workspace#1058（环境待核）加载待核，版本 未知 → 未知，开关 未知，输入 未知，输出 未知，执行者 未知，来源见首轮证据栏\n\n本 run 残留定时任务：0 个\n\n自动化删除清单：已核查两台执行机，本 run 无残留自动化（0 条）\n\n<!-- approve-exec:closeout v1 {\"closeout_schema\":1,\"closeout\":{\"residual_schedules\":0,\"prs\":{\"PraiseZhu/ai-workspace#1058\":{\"deploy\":{\"status\":\"done\",\"target\":\"复制品命令\",\"source\":\"合入 f67e01ff，实际部署 e49e35ac，复制品模块与合入版一致。\",\"checked_at\":\"2026-12-31T07:18:13Z\"},\"first_run\":{\"status\":\"done\",\"target\":\"真实片子隔离副本\",\"source\":\"https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247417108\",\"checked_at\":\"2026-12-31T07:18:13Z\"},\"schedules_deleted\":{\"status\":\"not_needed\",\"target\":\"本次执行的定时任务\",\"source\":\"两台执行机按会话及 PR 链接查询均为 0\",\"checked_at\":\"2026-12-31T07:18:13Z\"},\"worktree_cleaned\":{\"status\":\"done\",\"target\":\"本次分支及工作树；远端分支 fix/1050-replica-savepoint：平台已删（脚本实查不存在）\",\"source\":\"清理脚本执行后 git worktree list 和 git branch 无本次残留，远端分支已删除。\",\"checked_at\":\"2026-12-31T07:18:13Z\",\"remote_branch\":{\"branch\":\"fix/1050-replica-savepoint\",\"status\":\"already_deleted\",\"exists_before\":false,\"exists_after\":false,\"tip_sha\":null,\"deleted\":false,\"mismatch\":false,\"reason\":\"平台已删（远端不存在）\"}},\"archived\":{\"status\":\"done\",\"target\":\"独立审查与测试助手\",\"source\":\"两轮助手均已归档。直派执行会话交验后由验收方归档。\",\"checked_at\":\"2026-12-31T07:18:13Z\"}}}}} -->\n",
+      "created_at": "2026-12-31T07:18:37Z"
+    }
+  ],
+  "acceptance_count": 1,
+  "failure_count": 0,
+  "latest_verdict": "通过",
+  "closeout": {
+    "schema": 1,
+    "closeout": {
+      "residual_schedules": 0,
+      "prs": {
+        "PraiseZhu/ai-workspace#1058": {
+          "deploy": {
+            "status": "done",
+            "target": "复制品命令",
+            "source": "合入 f67e01ff，实际部署 e49e35ac，复制品模块与合入版一致。",
+            "checked_at": "2026-12-31T07:18:13Z"
+          },
+          "first_run": {
+            "status": "done",
+            "target": "真实片子隔离副本",
+            "source": "https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247417108",
+            "checked_at": "2026-12-31T07:18:13Z"
+          },
+          "schedules_deleted": {
+            "status": "not_needed",
+            "target": "本次执行的定时任务",
+            "source": "两台执行机按会话及 PR 链接查询均为 0",
+            "checked_at": "2026-12-31T07:18:13Z"
+          },
+          "worktree_cleaned": {
+            "status": "done",
+            "target": "本次分支及工作树；远端分支 fix/1050-replica-savepoint：平台已删（脚本实查不存在）",
+            "source": "清理脚本执行后 git worktree list 和 git branch 无本次残留，远端分支已删除。",
+            "checked_at": "2026-12-31T07:18:13Z",
+            "remote_branch": {
+              "branch": "fix/1050-replica-savepoint",
+              "status": "already_deleted",
+              "exists_before": false,
+              "exists_after": false,
+              "tip_sha": null,
+              "deleted": false,
+              "mismatch": false,
+              "reason": "平台已删（远端不存在）"
+            }
+          },
+          "archived": {
+            "status": "done",
+            "target": "独立审查与测试助手",
+            "source": "两轮助手均已归档。直派执行会话交验后由验收方归档。",
+            "checked_at": "2026-12-31T07:18:13Z"
+          }
+        }
+      }
+    }
+  },
+  "lead": {
+    "lead_session": "local:redacted",
+    "user_words": "看板上我本人建的、开着的、优先级 P0–P2、没挂 hold、没指派给别人的总 issue 和独立 issue，BUILD 不用再逐个问我，直接按批准执行开工，推进到总 issue 验收通过。同时推进几个不设上限，由阀门按机器、模型额度、合并口、代码重叠和验收排队的实际情况决定开不开新的。只限 PraiseZhu 和 xindong 名下的仓，不含 Mivo 旧仓和 makecindy/cindy。合并、部署照现有规则；跳过门禁、admin 合并、改 CI 仍要我当次点名。（2026-12-15 用户追加：P3 以后也自动开工）"
+  },
+  "merged_pr_audit": [
+    {
+      "pr": "PraiseZhu/ai-workspace#1058",
+      "head": "9f4732e8358bd9396ab846c63d4e0bbbbac51f08",
+      "ok": true,
+      "detail": "依据合并 head 上的 local-review 检查 https://github.com/PraiseZhu/ai-workspace/runs/163815394318（tier=full，状态 completed/success，档位 审查:单审+e2e）",
+      "source": "local-review",
+      "evidence_actor": "local-review"
+    }
+  ]
+}

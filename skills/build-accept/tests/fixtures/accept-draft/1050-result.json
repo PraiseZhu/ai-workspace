@@ -1,0 +1,70 @@
+{
+  "revision": "181f180c8f3aa879f7eb27324e20182a4ae81d729deaa23f4986563e52f2f90d",
+  "closeout_schema": 1,
+  "closeout": {
+    "residual_schedules": 0,
+    "prs": {
+      "PraiseZhu/ai-workspace#1058": {
+        "deploy": {
+          "status": "done",
+          "target": "复制品命令",
+          "source": "合入 f67e01ff，实际部署 e49e35ac，复制品模块与合入版一致。",
+          "checked_at": "2026-12-31T07:18:13Z"
+        },
+        "first_run": {
+          "status": "done",
+          "target": "真实片子隔离副本",
+          "source": "https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247417108",
+          "checked_at": "2026-12-31T07:18:13Z"
+        },
+        "schedules_deleted": {
+          "status": "not_needed",
+          "target": "本次执行的定时任务",
+          "source": "两台执行机按会话及 PR 链接查询均为 0",
+          "checked_at": "2026-12-31T07:18:13Z"
+        },
+        "worktree_cleaned": {
+          "status": "done",
+          "target": "本次分支及工作树；远端分支 fix/1050-replica-savepoint：平台已删（脚本实查不存在）",
+          "source": "清理脚本执行后 git worktree list 和 git branch 无本次残留，远端分支已删除。",
+          "checked_at": "2026-12-31T07:18:13Z",
+          "remote_branch": {
+            "branch": "fix/1050-replica-savepoint",
+            "status": "already_deleted",
+            "exists_before": false,
+            "exists_after": false,
+            "tip_sha": null,
+            "deleted": false,
+            "mismatch": false,
+            "reason": "平台已删（远端不存在）"
+          }
+        },
+        "archived": {
+          "status": "done",
+          "target": "独立审查与测试助手",
+          "source": "两轮助手均已归档。直派执行会话交验后由验收方归档。",
+          "checked_at": "2026-12-31T07:18:13Z"
+        }
+      }
+    }
+  },
+  "sc": [
+    {
+      "id": "SC1",
+      "result": "通过",
+      "evidence": "PR #1058 合并 head 9f4732e8 上 local-review full（单审+e2e）completed/success；合成片仓另一会话写保存点时 run/verify 退出 0、host_savepoint_diffs 列引用日志对象及会话号与可达依据、real_dir_diffs 为空（引用 PR 与 e2e）；BUILD 在 M4 PRO 合并后版本复跑 skills/video-studio/tests/replica.test.mjs → 7/7 pass、0 skip，exit 0"
+    },
+    {
+      "id": "SC2",
+      "result": "通过",
+      "evidence": "同一契约测试 7/7 覆盖工作区改文件、同会话保存点、分支可达对象、保存点外 .git 变化、对象读不出五类反例均计入 real_dir_diffs 且 verify 退出 2；执行会话撤修失败、恢复通过（引用 PR #1058 与 e2e），BUILD 复跑同文件 7/7 通过"
+    },
+    {
+      "id": "SC3",
+      "result": "通过",
+      "evidence_kind": "auto",
+      "evidence_source": "执行会话在片子电脑 M4 PRO 的 replica run/verify 报告（第二次停写窗口）；BUILD 用 vs.mjs replica verify --report --sha256 复核",
+      "evidence": "部署版 e49e35ac（含合并 f67e01ff）对在制旧片复制品跑 run 与 verify 均退出 0：前后 for-each-ref 各 289 条、1 条更新；报告 host_savepoint_diffs 4 项（1 条非运行会话的 refs/cindy/savepoints 更新 + 3 个仅从该保存点可达的新对象），real_dir_diffs 为空，批准库、素材库、状态目录前后一致；首次采样无引用变化未计通过，第二次并发素材库变更时按要求退出 2。BUILD 复核：replica verify 报告指纹 aeba2901… 与脚本提交一致，status verified、exit 0（引用 https://github.com/PraiseZhu/ai-workspace/issues/1050#issuecomment-8247417108）"
+    }
+  ]
+}
