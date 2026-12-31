@@ -967,7 +967,7 @@ export function buildQuestions({
     const refBasis = scopeContract
       ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
       : `且此刻不该出现时，填 applicable: false、pass: true、items: []，note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
-    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。其他情况省略 applicable，照常判断。`);
+    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断。其他情况省略 applicable，照常判断。`);
   }
   return {
     schema: VISION_SCHEMA,
@@ -1874,22 +1874,51 @@ function isSpatialComplement(subject, text) {
   return !quality.test(core) && !lighting.test(tone) && !motion.test(core);
 }
 
+// 引文与说明共用同一套空白处理：保留拉丁字母/数字词之间的单个空格，去掉其余空白，
+// 既避免带空格的人名在去空白后失配，也保留英文名字内部的词边界。
+function normalizeTextWhitespace(text) {
+  return String(text ?? '')
+    .trim()
+    .replace(/\s+/gu, ' ')
+    .replace(/(?<![\p{Script=Latin}\d])\s+|\s+(?![\p{Script=Latin}\d])/gu, '');
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// 含拉丁字母/数字的对象按整词边界比对，避免把 Ada Park 混同为 Ada Parker。
+function matchesQuotedTerm(quoted, term) {
+  const normalizedQuoted = normalizeTextWhitespace(quoted);
+  const normalizedTerm = normalizeTextWhitespace(term);
+  if (!normalizedTerm) return false;
+  const leftBoundary = /^[\p{Script=Latin}\d]/u.test(normalizedTerm) ? '(?<![\\p{Script=Latin}\\d])' : '';
+  const rightBoundary = /[\p{Script=Latin}\d]$/u.test(normalizedTerm) ? '(?![\\p{Script=Latin}\\d])' : '';
+  if (!leftBoundary && !rightBoundary) return normalizedQuoted.includes(normalizedTerm);
+  return new RegExp(`${leftBoundary}${escapeRegExp(normalizedTerm)}${rightBoundary}`, 'u').test(normalizedQuoted);
+}
+
+// “及”在固定词（如“以及”“涉及”“提及”“波及”“及时”“及格”“埃及”等）里不拆；
+// “以及”由前面的完整连接词分支先拆，避免拆成“以”+“及”。
+const SUBJECT_CONJUNCTION_RE = /以及|并且|[、与或]|(?<!违)和|(?<=.+)(?<![以涉普波触提危累顾谈问论言追赶得不无莫埃]|(?:^|[之力目眼无手])所)及(?![时早格至第冠笄物龄其])(?=.+)/u;
+
 function missingObject(phrase) {
-  const text = phrase.replace(/[了的。！!]+$/u, '').replace(leadingAction, '')
-    .replace(/^(?:任何|明显|其他|新的|的)+/u, '');
+  const text = phrase.trim().replace(/[了的。！!]+$/u, '').replace(leadingAction, '')
+    .replace(/^(?:任何|明显|其他|新的|的)+/u, '').trim();
   const modifier = text.match(sceneAction);
-  if (modifier?.index === 0 && text[modifier[0].length] === '的') return text.slice(modifier[0].length + 1);
+  if (modifier?.index === 0 && text[modifier[0].length] === '的') return text.slice(modifier[0].length + 1).trim();
   const location = text.match(locationAction);
   if (location?.index > 0) {
-    const subject = text.slice(0, location.index);
+    const subject = text.slice(0, location.index).trim();
     if (isSpatialComplement(subject, location[1])) return subject;
   }
-  if (modifier?.index > 0 && modifier.index + modifier[0].length === text.length) return text.slice(0, modifier.index);
+  if (modifier?.index > 0 && modifier.index + modifier[0].length === text.length) return text.slice(0, modifier.index).trim();
   return text;
 }
 
 // 否定句需要指明缺少的对象。只和实际引用的原句比较，不把题面模板当证据。
 function namesMissingSubject(object, quoted) {
+  const normalizedQuoted = normalizeTextWhitespace(quoted);
   const subject = missingObject(object);
   if (!subject || /(?:问题|异常|缺陷|瑕疵|错误|故障|偏差)$/u.test(subject)) return false;
   const genericSubject = /^(?:画面|题目|要求|是否|以下|出现|入画|出镜|入镜|任何|没有|内容|分镜|参考|本刻|符合|满足)$/u;
@@ -1899,7 +1928,7 @@ function namesMissingSubject(object, quoted) {
   if (core !== subject && /^\p{Script=Han}{2,}$/u.test(core) && !genericSubject.test(core)) {
     const named = visualSubjects.some(group => group.some(name => core.endsWith(name)))
       || /(?:[一二三四五六七八九十两]+席|发束|发丝|发辫|头发|衣袖|衣领|衣摆|服饰|眼睛|双手|手指|道具|铜壶|杯子|座椅|窗户|雪山)$/u.test(core);
-    for (const phrase of quoted.split(/[^\p{Script=Han}]|以及|[与或]/u)) {
+    for (const phrase of normalizedQuoted.split(/[^\p{Script=Han}]|以及|[与或]/u)) {
       const predicate = phrase.search(sceneAction);
       const location = phrase.search(locationAction);
       const end = [predicate, location].filter(index => index > 0);
@@ -1910,20 +1939,20 @@ function namesMissingSubject(object, quoted) {
   // 对象与修饰语分别核对，不能仅因“模糊的人物”含“人物”就认定符合引文。
   for (const group of visualSubjects) {
     const name = group.find((word) => subject.endsWith(word));
-    if (!name || !group.some((word) => quoted.includes(word))) continue;
-    const modifier = subject.slice(0, -name.length).replace(/的$/u, '');
-    return !modifier || /^(?:此|该|这些|上述)$/u.test(modifier) || quoted.includes(modifier);
+    if (!name || !group.some((word) => normalizedQuoted.includes(word))) continue;
+    const modifier = subject.slice(0, -name.length).replace(/的$/u, '').trim();
+    return !modifier || /^(?:此|该|这些|上述)$/u.test(modifier) || matchesQuotedTerm(normalizedQuoted, modifier);
   }
   // 可以概括为场景对象，也可以使用代词承接引文。
   if (/^(?:此|该|这些|上述)?(?:项|人影|人物|物件|物体|道具|角色|场景|元素|光源|主体|建筑|人群)$/u.test(subject)) return true;
-  if (/^\p{Script=Han}$/u.test(subject)) return !/[的了着过在有是否与和而之为这那其此该吗呢吧]/u.test(subject);
-  if (/^文字(?:内容|信息)?$/u.test(subject)) return /字|标语|文案|标题|招牌/u.test(quoted);
+  if (/^\p{Script=Han}$/u.test(subject)) return !/[的了着过在有是否与和及而之为这那其此该吗呢吧]/u.test(subject);
+  if (/^文字(?:内容|信息)?$/u.test(subject)) return /字|标语|文案|标题|招牌/u.test(normalizedQuoted);
   return !genericSubject.test(subject)
-    && quoted.includes(subject);
+    && matchesQuotedTerm(normalizedQuoted, subject);
 }
 
 function matchesMissingSubjects(text, quoted) {
-  const parts = text.split(/以及|并且|[、与或]|(?<!违)和/u);
+  const parts = text.split(SUBJECT_CONJUNCTION_RE);
   // 列举结束后的类别说明不属于最后一个对象，仍逐项核对所有列出的对象。
   return parts.every((part, i) => {
     if (namesMissingSubject(part, quoted)) return true;
@@ -1934,13 +1963,15 @@ function matchesMissingSubjects(text, quoted) {
 }
 
 function extractBeforeNegative(before) {
-  let rest = before
-    .replace(/reference-storyboard-(?:first|last)\.png/gu, '参考图')
-    .replace(/[「」“”（）()：:]/gu, '');
+  let rest = normalizeTextWhitespace(
+    before
+      .replace(/reference-storyboard-(?:first|last)\.png/gu, '参考图')
+      .replace(/[「」“”（）()：:]/gu, ''),
+  );
   const lead = /^(?:对照|查看|看|见|据|按|在|从|关于|对于|而且|且|并且|但|但是|而|另外|另一|其他|其它|这个|那个|这|那|当前|现在|[本此该当][刻时帧]|首帧|末帧|尾帧|(?:分镜图?|参考图?|画面|场景|图片|图像|原?图)(?:里|中(?!景|央|间)|内(?!景|容)|上(?!衣|半|身|方))?|的)+/u;
   const tail = /(?:尚且?|并且?|并|还|也|都|均|仍旧?|仍然|确实|完全|根本|绝对|暂时?|目前|此时|此刻|当前|这里|此处|其中|其内)+$/u;
   while (rest) {
-    const next = rest.replace(lead, '').replace(tail, '');
+    const next = rest.replace(lead, '').replace(tail, '').trim();
     if (next === rest) break;
     rest = next;
   }
@@ -1949,7 +1980,7 @@ function extractBeforeNegative(before) {
 
 // 只检查说明的形式，画面内容是否属实由验片员判断。
 function describesFrame(description, quoted) {
-  const detail = description.replace(/\s+/gu, '');
+  const detail = normalizeTextWhitespace(description);
   if (/不适用|无需作答|免验|跳过/u.test(detail)) return false;
   if (/(?:什么|谁|啥)[^，,。！？；;]*?[都也](?:没有|不在|未出现|没出现|未入画|没入画|未出镜|没出镜|未入镜|没入镜)/u.test(detail)) return true;
   // 以最先出现的谓语分流。“是无人的街道”的“无”修饰街道，不是否定整句。
@@ -1980,7 +2011,7 @@ function describesFrame(description, quoted) {
     content = rest;
   }
   // “是门”和“无人”都能明确描述画面，去掉帧位与载体后再排除单独的虚词。
-  if (/^\p{Script=Han}$/u.test(content)) return !/^[吗呢吧呀啊了的地得个些种着过在有是否与和而之为这那其此该]+$/u.test(content);
+  if (/^\p{Script=Han}$/u.test(content)) return !/^[吗呢吧呀啊了的地得个些种着过在有是否与和及而之为这那其此该]+$/u.test(content);
   return /[\p{L}]{2}/u.test(content);
 }
 
