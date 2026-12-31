@@ -1768,31 +1768,19 @@ function isOnlyVerdict(detail, original) {
   if (!negative) return false;
   const checksText = /字|标语|文案|标题|招牌/u.test(original);
   const verdict = /^(?:异常|变化|缺陷|差异|错误|瑕疵|问题|不符|违规|异样|不妥|偏差|风险|疑问|意见|发现|改动|区别|违和感?|不?一致|矛盾|冲突|出入|穿帮|破绽|硬伤|毛病)(?:情况|之处|现象|点|项)?$/u;
+  // 仅评价成像质量不能证明场景中缺少特定对象。
+  const quality = /^(?:画面|图像|镜头)?(?:闪烁|闪帧|白闪|黑闪|跳帧|丢帧|掉帧|回跳|跳变|卡顿|抖动|噪点|噪声|颗粒感?|虚焦|失焦|模糊|重影|拖影|伪影|黑边|畸变|变形|锯齿|色偏|偏色|过曝|欠曝)(?:现象|问题|情况)?$/u;
   return negative[1].split(/以及|并且|[、与及或]|(?<!违)和/u).every((part) => {
     const subject = part.replace(/^(?:没有?|无|未|不存在|存在|出现|发现|看见|看到|看出|观察到|检测到|见|任何|明显|其他|新的|的)+/u, '')
       .replace(/[了的。！!]+$/u, '');
-    return verdict.test(subject) || (!checksText && /^文字(?:内容|信息)?$/u.test(subject));
+    return verdict.test(subject) || quality.test(subject) || (!checksText && /^文字(?:内容|信息)?$/u.test(subject));
   });
-}
-
-// 从本刻定位词后读直接陈述，不能越过不明修饰语去截取后面的“是”或“没有”。
-function frameStatement(detail) {
-  const subject = /^(?:reference-storyboard-(?:first|last)\.png|本刻|此刻|该刻|这一刻|当前时刻|本帧|首帧|末帧|尾帧|已签|分镜图?|参考图|画面|中(?!央)|[里上内的：:（）()])+/u;
-  const predicate = /(?:不是|并非|只是|只有|仅有|只画|仅画|只见|仅见|呈现|显示|画着|是|为|没|无|未|不|看不到|缺少|缺失)/u;
-  const claim = detail.replace(subject, '');
-  const start = claim.search(predicate);
-  if (start <= 0) return claim;
-  const prefix = claim.slice(0, start);
-  const context = /^(?:背景|前景|远处|近处|远景|近景|主体|构图|场景|环境|人物|光源|镜头|景物|所见|画的|显示的|可见的|呈现的|出现的|清楚|清晰|明确|确实|完全|显然|明显|仍然|依然|仍|仅|只|也|并|都|尚|还|均|[的中里上下])+$/u;
-  // “桌上没有灯”和“人物未出现”可以把位置、对象放在动作前。
-  const location = /(?:[上下左右前后里外侧边旁内中处]|顶端|底部|角落|中央|中心|两侧|附近|之间|背后|远方|对面)$/u;
-  if (context.test(prefix) || location.test(prefix) || /^(?:未出现|未入画|不存在|看不到)$/u.test(claim.slice(start))) return claim;
-  return '';
 }
 
 // 只检查说明的形式，画面内容是否属实由验片员判断。
 function describesFrame(description, original) {
-  const detail = frameStatement(description.replace(/\s+/gu, ''));
+  // 本端定位和语气已由 hasMomentBasis 核验，方位词不限定为固定列表。
+  const detail = description.replace(/\s+/gu, '');
   if (/不适用|无需作答|免验|跳过/u.test(detail) || isOnlyVerdict(detail, original)) return false;
   // 明确的缺席动作可以承接前面的引文。“没画面”中的“画”是名词的一部分。
   const absent = /[没未不](?:有|出现|入画|存在|包[含括]|涉及|含|能?见到?|能?看到|发现|拍到|画(?!面)出?|显示|呈现)|看不到|缺少|缺失/u;
@@ -1814,8 +1802,8 @@ function describesFrame(description, original) {
     if (rest === content) break;
     content = rest;
   }
-  // “无人”“无灯”等可以省略量词，单字不能因长度被拒，也不能是残留的助词。
-  if (omitted && /^\p{Script=Han}$/u.test(content)) return !/^[吗呢吧呀啊了的地得个些种着过在有是否与和而之为这那其此该]+$/u.test(content);
+  // “是门”和“无人”都能明确描述画面，去掉帧位与载体后再排除单独的虚词。
+  if (/^\p{Script=Han}$/u.test(content)) return !/^[吗呢吧呀啊了的地得个些种着过在有是否与和而之为这那其此该]+$/u.test(content);
   return /[\p{L}]{2}/u.test(content);
 }
 
