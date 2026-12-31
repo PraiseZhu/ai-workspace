@@ -454,3 +454,64 @@ test('#1045 预审回归：镜头换人后草稿到期提醒发给新归属制�
   const upNew = draftAction(f.dir, 'upgrade', { draft: 'd5', order: 'up-new', owner: 'maker-new' }, f.now + 10 * 86400000, f.opts);
   assert.equal(upNew.order.owner, 'dev-make::maker-new');
 });
+
+test('#1045 预审 R2 回归：workers 仅记裸号而 shots.owner 带设备时保留该设备，且显式 segment 优先于残留 shots.owner', t => {
+  const f = fixture(t, false, 'former-director');
+  const filmPath = join(f.dir, 'film.json');
+  const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+  film.director_session = 'current-director';
+  writeFileSync(filmPath, JSON.stringify(film));
+
+  const shotsPath = join(f.dir, 'shots.json');
+  const shotsDoc = JSON.parse(readFileSync(shotsPath, 'utf8'));
+  shotsDoc.shots.push(
+    { id: 'S03', duration_sec: 1, mode: 'A', owner: 'dev-other::maker-bare' },
+    { id: 'S04', duration_sec: 1, mode: 'A', owner: 'dev-other::maker-bare-2' },
+    { id: 'S05', duration_sec: 1, mode: 'A', owner: 'maker-stale' },
+  );
+  writeFileSync(shotsPath, JSON.stringify(shotsDoc));
+
+  const recordedAt = new Date(f.now).toISOString();
+  writeFileSync(join(f.dir, 'workers.jsonl'), [
+    { type: 'worker', role: 'lead', session_id: 'current-director', model_group: 'video-lead', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+    { type: 'worker', role: 'make', session_id: 'maker-bare', model_group: 'video-make', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+    { type: 'worker', role: 'make', session_id: 'maker-bare-2', model_group: 'video-make', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+    { type: 'worker', role: 'make', session_id: 'maker-stale', model_group: 'video-make', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+    { type: 'worker', role: 'make', session_id: 'maker-explicit-seg5', device: 'dev-seg5', segment: '5', model_group: 'video-make', managed_by: 'model-group', film: film.codename, recorded_at: recordedAt },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n');
+
+  f.budget();
+  f.register();
+  f.reply(2);
+  f.reply(3);
+  f.reply(4);
+
+  // 1. workers.jsonl 无 device 而 shots.owner 带 dev-other::：错设备拒收，完整地址与裸号均保留 dev-other::
+  rejectUnchanged(f, () => draftAction(f.dir, 'upgrade', { draft: 'd3', order: 'up-bad-dev', owner: 'dev-wrong::maker-bare' }, f.now, f.opts), /不是镜头 S03/);
+  const r3Pre = draftAction(f.dir, 'remind', { draft: 'd3' }, f.now + 10 * 86400000, f.opts);
+  assert.equal(r3Pre.owner, 'dev-other::maker-bare');
+  assert.equal(r3Pre.target, 'dev-other::maker-bare');
+  const up3 = draftAction(f.dir, 'upgrade', { draft: 'd3', order: 'up-d3', owner: 'dev-other::maker-bare' }, f.now + 10 * 86400000, f.opts);
+  assert.equal(up3.order.owner, 'dev-other::maker-bare');
+  const up4 = draftAction(f.dir, 'upgrade', { draft: 'd4', order: 'up-d4', owner: 'maker-bare-2' }, f.now + 10 * 86400000, f.opts);
+  assert.equal(up4.order.owner, 'dev-other::maker-bare-2');
+
+  // 对账叫醒 dev-other 而非主控电脑 dev-lead
+  const snapshot = collectFilmSnapshot(f.dir);
+  const replay = join(f.dir, 'replay-r2.json');
+  writeFileSync(replay, JSON.stringify({ films: [snapshot] }));
+  const at = new Date(Date.parse(up3.order.created_at) + 3600000).toISOString();
+  const rec = spawnSync(process.execPath, [
+    join(SKILL_ROOT, 'scripts', 'vs-reconcile.mjs'),
+    '--replay', replay, '--at', at, '--director-device', 'dev-lead',
+  ], { encoding: 'utf8', env: f.opts.env });
+  assert.equal(rec.status, 0, rec.stderr);
+  const { due } = JSON.parse(rec.stdout);
+  assert.equal(due.find(a => a.action === 'collect' && a.subject === 'up-d3')?.target_device, 'dev-other');
+  assert.equal(due.find(a => a.action === 'collect' && a.subject === 'up-d4')?.target_device, 'dev-other');
+
+  // 2. workers.jsonl 显式声明 segment=5 的活跃制作会话优先于残留的 shots.owner=maker-stale
+  const r5Pre = draftAction(f.dir, 'remind', { draft: 'd5' }, f.now + 10 * 86400000, f.opts);
+  assert.equal(r5Pre.owner, 'dev-seg5::maker-explicit-seg5');
+  assert.equal(r5Pre.target, 'dev-seg5::maker-explicit-seg5');
+});
