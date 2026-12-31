@@ -1773,15 +1773,23 @@ const visualSubjects = [
 // 同一个对象可以放在动作前后。“出现重影”没有方位补语，不能像“出现在画面里”一样删掉。
 const sceneAction = /出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动/u;
 const leadingAction = /^(?:出现|见到|看见|看到|观察到|检测到|发现|拍到|包含|包括|显示|呈现|画出|绘制|展示|描绘)(?:了|过)?/u;
-const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到).+$/u;
+const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到)(.+)$/u;
+
+// “处于”既可引出处所，也可引出状态。只省略明确的空间位置，保留其余补语供原句核对。
+function isSpatialComplement(text) {
+  if (/(?:状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件)/u.test(text)) return false;
+  const direction = /(?:[上下前后左右内外里旁侧边角处顶底]|[上下前后左右四周][方侧面端部角边]|中央|中心|中间|附近|周围|之间|四周|对面|背面|角落)$/u;
+  const place = /(?:画面|镜头|前景|背景|远景|近景|地面|墙面|水面|路面|桌面|天花板|门口|窗口|房间|厅堂|大厅|街道|街头|山林|天空|人群|场景|分镜|室内|户外|房内|屋内|空地|树林|室外|房屋|房子|街上|庭院|走廊|广场|框|图)中?$/u;
+  return direction.test(text) || place.test(text);
+}
 
 function missingObject(phrase) {
   const text = phrase.replace(/[了的。！!]+$/u, '').replace(leadingAction, '')
     .replace(/^(?:任何|明显|其他|新的|的)+/u, '');
   const modifier = text.match(sceneAction);
   if (modifier?.index === 0 && text[modifier[0].length] === '的') return text.slice(modifier[0].length + 1);
-  const location = text.search(locationAction);
-  if (location > 0) return text.slice(0, location);
+  const location = text.match(locationAction);
+  if (location?.index > 0 && isSpatialComplement(location[1])) return text.slice(0, location.index);
   if (modifier?.index > 0 && modifier.index + modifier[0].length === text.length) return text.slice(0, modifier.index);
   return text;
 }
