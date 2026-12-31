@@ -1231,6 +1231,80 @@ function referencePair(dir, references) {
   return pair;
 }
 
+// 导出给就绪检查复用的特写对照图判据，与 buildQcPack 内部保持完全一致。
+export function checkShotFaceReferences(
+  filmDir,
+  shot,
+  { film: filmOpt, bible: bibleOpt, libDir, manifest, env = process.env, configPath } = {},
+) {
+  const dir = resolve(filmDir);
+  const film = filmOpt ?? readFilm(dir);
+  const bible = bibleOpt !== undefined ? bibleOpt : (loadBible(dir, film, { env, configPath })?.data || null);
+  const rawShotChars = Array.isArray(shot?.characters) ? shot.characters : null;
+  const targetCharacters = [];
+  if (rawShotChars && rawShotChars.length > 0) {
+    const seenCharIds = new Set();
+    for (const rawChar of rawShotChars) {
+      const resolvedChar = resolveFilmCharacter(dir, rawChar, { film, bible, env, configPath });
+      if (seenCharIds.has(resolvedChar.id)) continue;
+      seenCharIds.add(resolvedChar.id);
+      targetCharacters.push(resolvedChar);
+    }
+    if (shot.face_closeup) {
+      // 与像本人考卷使用同一组独立对照图：按同系列考卷的活跃考题剔除同源图，确保同名对照图在考卷和正式验片指向同一张图。
+      const lib = resolveVideoLibraryDir({ libDir, env, configPath });
+      const likenessSuite = likenessSuiteForFilm(film);
+      const manifestSuite = (manifest ?? readManifest(lib)).suites?.[likenessSuite];
+      const { excludeShas, excludeFiles } = manifestSuite
+        ? collectExamExclusions(lib, activeItems(manifestSuite))
+        : { excludeShas: [], excludeFiles: [] };
+      const batchResolved = resolveCharacterReferencesBatch(
+        dir,
+        targetCharacters.map((c) => c.id),
+        { film, bible, env, configPath, excludeShas, excludeFiles },
+      );
+      const missing = batchResolved
+        .filter((entry) => entry.refs.length === 0)
+        .map((entry) => ({
+          character: entry.character,
+          code: entry.total_registered > 0 ? 'NO_INDEPENDENT_REFERENCE' : 'NO_CHARACTER_REFERENCE',
+          total_registered: entry.total_registered,
+          excluded_count: entry.excluded_count,
+        }));
+      return {
+        ok: missing.length === 0,
+        targetCharacters,
+        resolvedFaceRefs: batchResolved,
+        missing,
+        unspecifiedCharacters: false,
+      };
+    }
+    return {
+      ok: true,
+      targetCharacters,
+      resolvedFaceRefs: [],
+      missing: [],
+      unspecifiedCharacters: false,
+    };
+  }
+  if (shot?.face_closeup && rawShotChars && rawShotChars.length === 0) {
+    return {
+      ok: false,
+      targetCharacters: [],
+      resolvedFaceRefs: [],
+      missing: [],
+      unspecifiedCharacters: true,
+    };
+  }
+  return {
+    ok: true,
+    targetCharacters: [],
+    resolvedFaceRefs: [],
+    missing: [],
+    unspecifiedCharacters: false,
+  };
+}
+
 export function buildQcPack({
   filmDir,
   shotId,
@@ -1360,48 +1434,28 @@ export function buildQcPack({
   // 对照图：从考卷「有问题」的看图题里抽 1 张，插在随机位置，包里不标是哪张。
   const film = readFilm(dir);
   const bible = loadBible(dir, film, { env, configPath })?.data || null;
-  const targetCharacters = [];
-  const resolvedFaceRefs = [];
+  let targetCharacters = [];
+  let resolvedFaceRefs = [];
   if (!pureBlackNoChar && kind !== 'transition') {
-    const rawShotChars = Array.isArray(shot.characters) ? shot.characters : null;
-    if (rawShotChars && rawShotChars.length > 0) {
-      const seenCharIds = new Set();
-      for (const rawChar of rawShotChars) {
-        const resolvedChar = resolveFilmCharacter(dir, rawChar, { film, bible, env, configPath });
-        if (seenCharIds.has(resolvedChar.id)) continue;
-        seenCharIds.add(resolvedChar.id);
-        targetCharacters.push(resolvedChar);
-      }
-      if (shot.face_closeup) {
-        // 与像本人考卷使用同一组独立对照图：按同系列考卷的活跃考题剔除同源图，确保同名对照图在考卷和正式验片指向同一张图。
-        const likenessSuite = likenessSuiteForFilm(film);
-        const manifestSuite = readManifest(libDir).suites?.[likenessSuite];
-        const { excludeShas, excludeFiles } = manifestSuite
-          ? collectExamExclusions(libDir, activeItems(manifestSuite))
-          : { excludeShas: [], excludeFiles: [] };
-        const batchResolved = resolveCharacterReferencesBatch(
-          dir,
-          targetCharacters.map((c) => c.id),
-          { film, bible, env, configPath, excludeShas, excludeFiles },
-        );
-        resolvedFaceRefs.push(...batchResolved);
-        const missing = resolvedFaceRefs.filter((entry) => entry.refs.length === 0).map((entry) => entry.character);
-        if (missing.length > 0) {
-          const labels = missing.map((c) => (c.name && c.name !== c.id ? `${c.id}（${c.name}）` : c.id));
-          throw new VsError(
-            EXIT_CODES.RULE_REJECTED,
-            'NO_CHARACTER_REFERENCE',
-            `脸部特写镜头 ${shot.id} 的目标角色缺少已登记参考图：${labels.join('、')}`,
-            { shot: shot.id, characters: missing },
-          );
-        }
-      }
-    } else if (shot.face_closeup && rawShotChars && rawShotChars.length === 0) {
+    const faceCheck = checkShotFaceReferences(dir, shot, { film, bible, libDir, env, configPath });
+    targetCharacters = faceCheck.targetCharacters;
+    resolvedFaceRefs = faceCheck.resolvedFaceRefs;
+    if (faceCheck.unspecifiedCharacters) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'NO_CHARACTER_REFERENCE',
         `脸部特写镜头 ${shot.id} 未指定目标角色，缺少角色对照图`,
         { shot: shot.id, characters: [] },
+      );
+    }
+    if (faceCheck.missing.length > 0) {
+      const missingChars = faceCheck.missing.map((item) => item.character);
+      const labels = missingChars.map((c) => (c.name && c.name !== c.id ? `${c.id}（${c.name}）` : c.id));
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'NO_CHARACTER_REFERENCE',
+        `脸部特写镜头 ${shot.id} 的目标角色缺少已登记参考图：${labels.join('、')}`,
+        { shot: shot.id, characters: missingChars },
       );
     }
   }
@@ -2030,17 +2084,15 @@ function programDefectId(d) {
   return defectIdOf(t);
 }
 
-function trustChecksForShot(kind, shot, film) {
+export function visionTrustChecksForShot(shot, film) {
   const checks = [];
-  if (kind === 'keyframe') {
-    checks.push('grain');
-    if (shot.hands_visible) checks.push('hands');
-  } else {
-    checks.push('motion');
-    if (shot.hands_visible) checks.push('hands');
-  }
-  if (shot.face_closeup) checks.push(likenessSuiteForFilm(film));
+  if (shot?.hands_visible) checks.push('hands');
+  if (shot?.face_closeup) checks.push(likenessSuiteForFilm(film));
   return checks;
+}
+
+function trustChecksForShot(kind, shot, film) {
+  return [kind === 'keyframe' ? 'grain' : 'motion', ...visionTrustChecksForShot(shot, film)];
 }
 
 function cropsFor(key, packDirRel) {

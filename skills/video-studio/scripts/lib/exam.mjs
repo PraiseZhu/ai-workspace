@@ -1695,3 +1695,214 @@ export function qualifiedRoutes(entry, s, active, { modern = false } = {}) {
     (modern ? active.length > 0 && readbackName(grades[0].model_readback) === 'muse-ember-1.1'
       : independent(...grades.map(g => g.model_readback)));
 }
+
+// 只读按路由核对考卷可信状态，复用 resolveTrustForCheck / qualifiedRoutes 现有判据。
+export function evaluateSuiteRouteTrust(
+  libDir,
+  suiteArg,
+  { requiredRoutes, modern = false, trust, manifest } = {},
+) {
+  const suite = normalizeSuiteName(suiteArg);
+  const trustState = trust ?? readTrust(libDir);
+  const manifestState = manifest ?? readManifest(libDir);
+  const rawEntry = trustState?.suites?.[suite] || null;
+  const manifestSuite = manifestState?.suites?.[suite] || null;
+  const cfg = suiteConfig(suite, manifestSuite || {});
+  const targetRoutes =
+    Array.isArray(requiredRoutes) && requiredRoutes.length > 0
+      ? [...new Set(requiredRoutes)]
+      : modern
+        ? ['video-qc-b']
+        : cfg.required_routes || ['video-qc'];
+
+  let active = [];
+  let retiredIds = new Set();
+  if (manifestSuite) {
+    try {
+      active = activeItems(manifestSuite);
+      retiredIds = new Set((manifestSuite.items || []).filter(isItemRetired).map((i) => i.id));
+    } catch (error) {
+      const code = error instanceof VsError ? error.ruleCode : 'BAD_PAIR';
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        suite,
+        modern,
+        required_routes: targetRoutes,
+        suite_status: rawEntry?.status ?? 'untrusted',
+        routes: targetRoutes.map((route) => ({
+          route,
+          status: 'untrusted',
+          model_readback: rawEntry?.by_route?.[route]?.model_readback ?? null,
+          code,
+          reason,
+        })),
+      };
+    }
+  }
+
+  const normalizedEntry = rawEntry && !rawEntry.kind ? { ...rawEntry, kind: cfg.kind } : rawEntry;
+  const normalizedTrust = normalizedEntry
+    ? { ...trustState, suites: { ...(trustState?.suites || {}), [suite]: normalizedEntry } }
+    : trustState;
+
+  const routeResults = targetRoutes.map((route) => {
+    if (!normalizedEntry) {
+      return {
+        route,
+        status: 'untrusted',
+        model_readback: null,
+        code: 'NO_EXAM_RESULT',
+        reason: `考卷 ${suite} 还没考过`,
+      };
+    }
+    const byRoute = normalizedEntry.by_route?.[route];
+    if (!byRoute) {
+      return {
+        route,
+        status: 'untrusted',
+        model_readback: null,
+        code: 'EXAM_ROUTE_MISSING',
+        reason: `路由 ${route} 还没有 ${suite} 的考试记录`,
+      };
+    }
+    const readback = isReadbackKnown(byRoute.model_readback) ? String(byRoute.model_readback).trim() : null;
+    if (byRoute.stale_after_retire) {
+      return {
+        route,
+        status: 'pending_retest',
+        model_readback: readback,
+        code: 'EXAM_STALE',
+        reason: `路由 ${route} 的 ${suite} 考卷已撤题，需重考`,
+      };
+    }
+    if (byRoute.status !== 'trusted') {
+      return {
+        route,
+        status: byRoute.status || 'untrusted',
+        model_readback: readback,
+        code: 'EXAM_UNTRUSTED',
+        reason: `路由 ${route} 的 ${suite} 考试状态是 ${byRoute.status || 'untrusted'}`,
+      };
+    }
+    if (!readback) {
+      return {
+        route,
+        status: 'untrusted',
+        model_readback: null,
+        code: 'EXAM_UNKNOWN_MODEL',
+        reason: `路由 ${route} 缺少 ${suite} 的考试读回模型`,
+      };
+    }
+    if (
+      (byRoute.recall !== undefined && byRoute.recall !== 1) ||
+      (byRoute.false_positive !== undefined && byRoute.false_positive > 1)
+    ) {
+      return {
+        route,
+        status: 'untrusted',
+        model_readback: readback,
+        code: 'EXAM_UNTRUSTED',
+        reason: `路由 ${route} 的 ${suite} 成绩未达标（recall=${byRoute.recall}，false_positive=${byRoute.false_positive}）`,
+      };
+    }
+    if (modern) {
+      const checked = resolveTrustForCheck(normalizedTrust, suite, {
+        route,
+        modelReadback: readback,
+        modern: true,
+        manifestSuite,
+      });
+      return checked.status === 'trusted'
+        ? { route, status: 'trusted', model_readback: readback, code: null, reason: null }
+        : { route, status: 'untrusted', model_readback: readback, code: 'EXAM_UNTRUSTED', reason: checked.reason };
+    }
+    if (manifestSuite) {
+      if (active.length === 0) {
+        return {
+          route,
+          status: 'untrusted',
+          model_readback: readback,
+          code: 'NO_ACTIVE_ITEMS',
+          reason: `考卷 ${suite} 没有可用考题`,
+        };
+      }
+      if (Array.isArray(byRoute.covered_items) && active.some((i) => !byRoute.covered_items.includes(i.id))) {
+        return {
+          route,
+          status: 'pending_retest',
+          model_readback: readback,
+          code: 'EXAM_STALE',
+          reason: `路由 ${route} 的 ${suite} 考卷未覆盖全部当前考题，需重考`,
+        };
+      }
+      if (Array.isArray(byRoute.covered_items) && byRoute.covered_items.some((id) => retiredIds.has(id))) {
+        return {
+          route,
+          status: 'pending_retest',
+          model_readback: readback,
+          code: 'EXAM_STALE',
+          reason: `路由 ${route} 的 ${suite} 考卷包含已撤下题目，需重考`,
+        };
+      }
+      if (
+        manifestSuite.pair_version &&
+        (byRoute.bank !== bankHash(active) || !splits.every((p) => byRoute.splits?.[p]?.status === 'trusted'))
+      ) {
+        return {
+          route,
+          status: 'untrusted',
+          model_readback: readback,
+          code: 'EXAM_UNTRUSTED',
+          reason: `路由 ${route} 的 ${suite} 成对考卷未通过当前版本全部分集`,
+        };
+      }
+    }
+    return { route, status: 'trusted', model_readback: readback, code: null, reason: null };
+  });
+
+  // 迁入/旧片在各单路自查通过后，再复核双路整体判据（如双路模型独立性、整卷 pending_retest 等）。
+  if (!modern && normalizedEntry && routeResults.every((r) => r.status === 'trusted')) {
+    let aggregateFailure = null;
+    for (const r of routeResults) {
+      const checked = resolveTrustForCheck(normalizedTrust, suite, {
+        route: r.route,
+        modelReadback: r.model_readback,
+        modern: false,
+        manifestSuite,
+      });
+      if (checked.status !== 'trusted') {
+        aggregateFailure = checked.reason;
+        break;
+      }
+    }
+    if (
+      !aggregateFailure &&
+      manifestSuite &&
+      active.length > 0 &&
+      targetRoutes.every((r) => Array.isArray(normalizedEntry.by_route?.[r]?.covered_items)) &&
+      !qualifiedRoutes(normalizedEntry, manifestSuite, active, { modern: false })
+    ) {
+      aggregateFailure = '双路模型必须独立且通过同一版本的所有分集';
+    }
+    if (aggregateFailure) {
+      const fallbackStatus = normalizedEntry.status && normalizedEntry.status !== 'trusted'
+        ? normalizedEntry.status
+        : 'untrusted';
+      for (const r of routeResults) {
+        r.status = fallbackStatus;
+        r.code = 'EXAM_UNTRUSTED';
+        r.reason = aggregateFailure;
+      }
+    }
+  }
+
+  return {
+    ok: routeResults.every((r) => r.status === 'trusted'),
+    suite,
+    modern,
+    required_routes: targetRoutes,
+    suite_status: normalizedEntry?.status ?? 'untrusted',
+    routes: routeResults,
+  };
+}
