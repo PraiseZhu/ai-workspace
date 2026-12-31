@@ -447,6 +447,7 @@ def board(src, dest, edit):
             sound=[],
             echoes=[],
             reviews=[],
+            exceptions=[],
             audio_tracks=aud,
             limits=[],
             absent={},
