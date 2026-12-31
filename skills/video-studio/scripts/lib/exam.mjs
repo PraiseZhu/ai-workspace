@@ -197,10 +197,36 @@ function readbackName(model) {
 
 const QWEN = 'qwen4-35b-a3b';
 
+// 单卷题序可以变化，换序不能清掉该题库已有的失分。
+function fullBankHash(active) {
+  return 'full:' + bankHash([...active].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function coversFullBank(ids, active) {
+  if (!active.length || !Array.isArray(ids) || ids.length !== active.length) return false;
+  const seen = new Set(ids);
+  return seen.size === ids.length && active.every(item => seen.has(item.id));
+}
+
+function qualifiedFullPacks(packs, active) {
+  const bank = fullBankHash(active);
+  const current = Object.entries(packs ?? {}).filter(([, g]) => g?.bank === bank);
+  return current.length >= 2 && current.every(([id, g]) =>
+    id === g.pack_id && g.status === 'trusted' && g.valid === true && !g.stale_after_retire &&
+    readbackName(g.model_readback) === QWEN && g.recall === 1 && [0, 1].includes(g.false_positive) &&
+    coversFullBank(g.covered_items, active));
+}
+
+function qwenRequirement(suite) {
+  return suite?.pair_version ? 'Qwen4 须通过同一题库的两集考卷' :
+    'Qwen4 须在当前题库完成至少两个不同包号的全卷，且每份都及格';
+}
+
 function qualifiedQwen(grade, suite) {
-  if (!suite?.pair_version || grade?.status !== 'trusted' || grade.stale_after_retire ||
+  if (!suite || grade?.status !== 'trusted' || grade.stale_after_retire ||
       readbackName(grade.model_readback) !== QWEN) return false;
   const active = activeItems(suite);
+  if (!suite.pair_version) return grade.bank === fullBankHash(active) && qualifiedFullPacks(grade.packs, active);
   return grade.bank === bankHash(active) && splits.every(split => {
     const result = grade.splits?.[split];
     const items = active.filter(i => i.split === split);
@@ -216,7 +242,7 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback, moder
   if (suite.kind === 'vision' && readbackName(modelReadback) === QWEN && (modern || check === 'hands' || suite.by_model?.[QWEN])) {
     if (!modern && routes.includes(route) && qualifiedQwen(suite.by_model?.[QWEN], manifestSuite))
       return { status: 'trusted', reason: null };
-    return { status: 'untrusted', reason: 'Qwen4 未通过当前两集考卷 ' + check };
+    return { status: 'untrusted', reason: qwenRequirement(manifestSuite) + ' ' + check };
   }
   // 双路汇总留给旧片。新片重新核对 Muse 是否通过当前题库，不能只读单次判卷状态。
   if (modern && suite.kind === 'vision') {
@@ -834,8 +860,13 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   if (key.split) verifyItemFiles(libDir, suite, { items: current });
   // 新片只用 Muse，旧片经 video-qc 读回的 Muse 仍记在同一栏。
   const qwen = readbackName(verifierModel) === QWEN;
-  if (qwen && (key.role !== 'qc' || !key.split || !s.pair_version))
-    throw new VsError(2, 'INVALID_VIDEO_ROUTE', 'Qwen4 须用 qc 分集考卷');
+  if (qwen && (key.role !== 'qc' || Boolean(key.split) !== Boolean(s.pair_version)))
+    throw new VsError(2, 'INVALID_VIDEO_ROUTE', 'Qwen4 须用符合当前题库的 qc 考卷');
+  if (qwen && !key.split) {
+    if (key.pack_id !== pid || !coversFullBank(key.items.map(i => i.exam_item), active))
+      throw new VsError(3, 'STALE_EXAM', '答卷未覆盖当前全部在用题');
+    verifyItemFiles(libDir, suite, { items: active });
+  }
   if (!qwen && key.role === 'qc' && (route === 'video-qc-b'
     ? readbackName(verifierModel) !== 'muse-ember-1.1'
     : !['gemini-helium', 'muse-ember-1.1'].includes(readbackName(verifierModel))))
@@ -884,16 +915,30 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   };
   const trust = readTrust(libDir);
   const prev = trust.suites[suite] || { kind: cfg.kind, by_route: {} };
-  // 备选模型的两集成绩跨席位共用，不参与原双路汇总。
+  // 备选模型的成绩跨席位共用，不参与原双路汇总。
   const field = qwen ? 'by_model' : 'by_route';
   const slot = qwen ? QWEN : route;
   const entry = { ...prev, kind: cfg.kind, [field]: { ...prev[field], [slot]: routeEntry } };
-  if (key.split) {
-    const old = prev[field]?.[slot];
-    const results = { ...(old?.bank === key.bank && readbackName(old.model_readback) === readbackName(verifierModel) ? old.splits : {}), [key.split]: routeEntry };
+  const old = prev[field]?.[slot];
+  if (qwen && !key.split) {
+    if (Object.hasOwn(old?.packs ?? {}, pid))
+      throw new VsError(2, 'DUPLICATE_EXAM_PACK', '该包号已登记，不能重复判卷');
+    const bank = fullBankHash(active);
+    const packs = { ...old?.packs, [pid]: { ...routeEntry, bank } };
+    entry[field][slot] = {
+      model_readback: routeEntry.model_readback, bank, packs,
+      ...(old?.splits ? { splits: old.splits, split_bank: old.split_bank ?? old.bank } : {}),
+      status: qualifiedFullPacks(packs, active) ? 'trusted' : 'untrusted',
+    };
+  } else if (key.split) {
+    // 单卷登记后 bank 指向单卷，保留的分集只按其原题库指纹复用。
+    const splitBank = qwen ? old?.split_bank ?? old?.bank : old?.bank;
+    const reuse = splitBank === key.bank && readbackName(old.model_readback) === readbackName(verifierModel);
+    const results = { ...(reuse ? old.splits : {}), [key.split]: routeEntry };
     const grades = Object.values(results);
     entry[field][slot] = {
       ...routeEntry, splits: results, bank: key.bank,
+      ...(qwen && old?.packs ? { packs: old.packs } : {}),
       status: splits.every(p => results[p]?.status === 'trusted') ? 'trusted' : 'untrusted',
       covered_items: grades.flatMap(g => g.covered_items),
       recall: Math.min(...grades.map(g => g.recall ?? 0)),
@@ -906,7 +951,7 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     writeTrust(libDir, trust);
     const qualified = qualifiedQwen(entry[field][slot], s);
     return { suite, route, ...routeEntry, rows, suite_status: qualified ? 'trusted' : 'untrusted',
-      suite_reason: qualified ? null : 'Qwen4 须通过同一题库的两集考卷' };
+      suite_reason: qualified ? null : qwenRequirement(s) };
   }
   const retired = summarizeRetiredItems(s);
   if (retired.length) entry.retired_items = retired;
@@ -941,6 +986,9 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
   }
   const manifest = readManifest(libDir);
   const manifestRetired = summarizeRetiredItems(manifest.suites?.[suite]);
+  const byModel = entry.by_model;
+  if (byModel?.[QWEN]?.packs && !qualifiedQwen(byModel[QWEN], manifest.suites?.[suite]))
+    byModel[QWEN].status = 'untrusted';
   const retiredItems = manifestRetired.length
     ? manifestRetired
     : (Array.isArray(entry.retired_items) ? entry.retired_items : []);
@@ -1794,7 +1842,7 @@ export function evaluateSuiteRouteTrust(
       return {
         route, model_readback: QWEN, status: trusted ? 'trusted' : 'untrusted',
         code: trusted ? null : 'EXAM_UNTRUSTED',
-        reason: trusted ? null : checked.reason || `Qwen4 缺少 ${suite} 的两集成绩`,
+        reason: trusted ? null : checked.reason || qwenRequirement(manifestSuite),
       };
     }
     if (!normalizedEntry) {
