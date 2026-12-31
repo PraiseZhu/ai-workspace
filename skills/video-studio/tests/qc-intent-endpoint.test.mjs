@@ -67,11 +67,19 @@ test('SC1 正式出包与双路登记，不适用单列且不能抵消另一路�
   Object.assign(answer(ids[2]), other);
   const validate = (k, v) => validateVisionReport(v, k);
   assert.equal(validate(key, vision).valid, true);
-  for (const change of [{ note: undefined }, { note: ' ' }, { note: 'S49' }, { note: '桶底属于 S47' }, { pass: false }, { items: ['P01'] },
+  const multi = structuredClone(key);
+  multi.intent_scope.text[ids[2]] = '镜头推近。桶底。';
+  assert.equal(validate(multi, vision).valid, true);
+  const duplicate = structuredClone(vision);
+  duplicate.answers.push({ id: ids[2], pass: true });
+  assert.ok(validate(key, duplicate).reasons.includes('BAD_SCHEMA'));
+  for (const change of [{ note: undefined }, { note: ' ' }, { note: 'S49' }, { note: '桶底属于 S47' },
+    { note: '属于S48' }, { note: '「空掌」属于 S48' }, { note: '桶底属于 S490' },
+    { pass: false }, { items: ['P01'] },
     { items: undefined }, { applicable: true }]) {
     const bad = structuredClone(vision);
     Object.assign(bad.answers.find(a => a.id === ids[2]), change);
-    assert.ok(validate(key, bad).reasons.includes('BAD_SCHEMA'));
+    assert.ok(validate(key, bad).reasons.includes('BAD_SCHEMA'), JSON.stringify(change));
   }
   const ordinary = structuredClone(vision);
   Object.assign(ordinary.answers.find(a => !ids.includes(a.id)), other);
