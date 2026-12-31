@@ -32,7 +32,11 @@ else if(kind==='pr' && num==='77') {
   const fields=process.argv.at(-1).split(',');
   console.log(JSON.stringify(Object.fromEntries(fields.map(field=>[field,current[field]]))));
 }
-else if(kind==='pr') console.log(JSON.stringify(Number(num)===pr.number?pr:extra));
+else if(kind==='pr') {
+  const pull=Number(num)===pr.number?pr:extra;
+  const fields=process.argv.at(-1).split(',');
+  console.log(JSON.stringify(Object.fromEntries(fields.map(field=>[field,pull[field]]))));
+}
 else process.exit(2);
 `);
 import {chmodSync} from 'node:fs';
@@ -80,6 +84,28 @@ test('跨仓实际归属、分支、版本和替换撤回，预跑不作最终�
   const final=passed(run(make,merged));
   check(final,merged,null,'ready');
   check(final.replace('exit 0','预跑 exit 0'),merged,/预跑/,'ready');
+});
+
+const mainTask={...upstream,body:'> 独立 issue（PR 指向 main）'};
+const latest={...pr,baseRefName:'main',state:'MERGED',mergedAt:'2030-01-02T00:00:00Z',mergeCommit:{oid:'c'.repeat(40)}};
+const earlier={...latest,number:24,mergedAt:'2030-01-01T00:00:00Z',mergeCommit:{oid:'d'.repeat(40)}};
+
+test('上游全部合入时按时间选版本，较小的 PR 号也可以最后合入',()=>{
+  const options={upstream:mainTask,pr:latest,extra:earlier};
+  const body=passed(run(make,{...options,extra:null}));
+  assert.ok(body.includes('上游版本：'+dep+' → example-org/lib#23 → main 合入 '+'c'.repeat(40)));
+  check(body,options,null,'ready');
+  assert.equal(passed(run(make,options)),body);
+  const newer={...earlier,mergedAt:'2030-01-03T00:00:00Z'};
+  assert.match(run(make,{...options,extra:newer}),/lib#24 → main 合入 d{40}/);
+});
+
+test('一开一合仍拒绝，单个 PR 的正文不受合入时间字段影响',()=>{
+  const single={upstream:mainTask,pr:latest};
+  const body=run(make,single);
+  assert.equal(run(make,{...single,pr:{...latest,mergedAt:null}}),body);
+  const extra={...pr,baseRefName:'main',number:24};
+  check(passed(body),{...single,extra},/存在多个有效 PR，请先核对替换关系/,'ready');
 });
 
 test('待绑定只用于允许的草稿，旧单刷新保留表外补充',()=>{
