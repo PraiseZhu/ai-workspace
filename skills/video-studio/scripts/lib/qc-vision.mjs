@@ -1888,16 +1888,17 @@ function escapeRegExp(text) {
 }
 
 // 含拉丁字母/数字的对象按完整拉丁词段边界比对，避免把 Ada Park 混同为
-// Ada Parker、Ada Park Lee、Ada Park-Lee 或 Anna Ada Park。
+// Ada Parker、Ada Park Lee、Ada Park-Lee（含 U+2010/U+2011 连字符）或 Anna Ada Park。
+const LATIN_NAME_JOINER = '[\\-\\u2010-\\u2013\\u2212\\uFE63\\uFF0D\'\\u2018\\u2019\\u02bc\\u00b7]';
 function matchesQuotedTerm(quoted, term) {
   const normalizedQuoted = normalizeTextWhitespace(quoted);
   const normalizedTerm = normalizeTextWhitespace(term);
   if (!normalizedTerm) return false;
   const leftBoundary = /^[\p{Script=Latin}\d]/u.test(normalizedTerm)
-    ? '(?<![\\p{Script=Latin}\\d])(?<![\\p{Script=Latin}\\d][\\-\'\u2019])(?<![\\p{Script=Latin}] )'
+    ? `(?<![\\p{Script=Latin}\\d])(?<![\\p{Script=Latin}\\d]${LATIN_NAME_JOINER})(?<![\\p{Script=Latin}] )`
     : '';
   const rightBoundary = /[\p{Script=Latin}\d]$/u.test(normalizedTerm)
-    ? '(?![\\p{Script=Latin}\\d])(?![\\-\'\u2019][\\p{Script=Latin}\\d])(?! [\\p{Script=Latin}])'
+    ? `(?![\\p{Script=Latin}\\d])(?!${LATIN_NAME_JOINER}[\\p{Script=Latin}\\d])(?! [\\p{Script=Latin}])`
     : '';
   if (!leftBoundary && !rightBoundary) return normalizedQuoted.includes(normalizedTerm);
   return new RegExp(`${leftBoundary}${escapeRegExp(normalizedTerm)}${rightBoundary}`, 'u').test(normalizedQuoted);
@@ -1962,19 +1963,21 @@ function namesMissingSubject(object, quoted, { requireQuotedSingleHan = false } 
 
 function matchesMissingSubjects(text, quoted) {
   const baseParts = text.split(BASE_SUBJECT_CONJUNCTION_RE);
-  const checkPart = (part, isLast, options) => {
+  const hasJiConjunction = baseParts.some((part) => JI_CONJUNCTION_RE.test(part));
+  const options = hasJiConjunction ? { requireQuotedSingleHan: true } : undefined;
+  const checkPart = (part, isLast) => {
     if (namesMissingSubject(part, quoted, options)) return true;
     if (!isLast) return false;
     const ending = part.match(/^(.+?)(?:等(?!待|级|号|于)|之类)/u);
     return Boolean(ending && namesMissingSubject(ending[1], quoted, options));
   };
   // 列举结束后的类别说明不属于最后一个对象，仍逐项核对所有列出的对象。
-  // 经「及」拆出的单字对象必须确实出现在引文里，防止引文外单字对象被放过。
+  // 同一列举包含「及」时，对全部段统一核对单字引文，防止混合列举把引文外单字挪到「及」外侧放过。
   return baseParts.every((part, i) => {
     const isLastBase = i === baseParts.length - 1;
     if (!JI_CONJUNCTION_RE.test(part)) return checkPart(part, isLastBase);
     const jiParts = part.split(JI_CONJUNCTION_RE);
-    return jiParts.every((subPart, j) => checkPart(subPart, isLastBase && j === jiParts.length - 1, { requireQuotedSingleHan: true }));
+    return jiParts.every((subPart, j) => checkPart(subPart, isLastBase && j === jiParts.length - 1));
   });
 }
 

@@ -290,11 +290,14 @@ test('#1089 SC1 带空格人名按整词匹配有效，不同名字与前缀子�
     assert.ok(res.reasons.includes('BAD_SCHEMA'), `应报 BAD_SCHEMA：${note} -> ${JSON.stringify(res)}`);
   }
 
-  // 多词姓名与连字符姓名：前后缀片段不得代替完整姓名，完整姓名本身仍有效
+  // 多词姓名与连字符姓名（含 U+2010/U+2011）：前后缀片段不得代替完整姓名，完整姓名本身仍有效
   const multiWordCases = [
     ['Ada Park Lee 出镜时穿蓝色外套。', 'Ada Park Lee', 'Ada Park'],
     ['Ada Park-Lee 出镜时穿蓝色外套。', 'Ada Park-Lee', 'Ada Park'],
+    ['Ada Park\u2010Lee 出镜时穿蓝色外套。', 'Ada Park\u2010Lee', 'Ada Park'],
+    ['Ada Park\u2011Lee 出镜时穿蓝色外套。', 'Ada Park\u2011Lee', 'Ada Park'],
     ['Anna Ada Park 出镜时穿蓝色外套。', 'Anna Ada Park', 'Ada Park'],
+    ['Anna\u2010Ada Park 出镜时穿蓝色外套。', 'Anna\u2010Ada Park', 'Ada Park'],
   ];
   for (const [text, fullName, partialName] of multiWordCases) {
     const multiKey = makeFixtureWithText(text);
@@ -335,13 +338,17 @@ test('#1089 SC2 「及」连接多个引文对象有效，引文外对象与含�
   );
   assert.equal(mixedRes.valid, true, `混合用例应有效：${JSON.stringify(mixedRes)}`);
 
-  // 引文外对象（含单字对象）与残缺「及」均报 BAD_SCHEMA
+  // 引文外对象（含单字对象及混合列举前后侧）与残缺「及」均报 BAD_SCHEMA
   const badJi = [
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及铜壶`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）书童及铜壶未出镜`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及猫`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现猫及狗`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童、蓝衣及猫`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现猫、书童及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及折扇、猫`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现猫和书童及折扇`,
+    `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及折扇与狗`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现书童及`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现及折扇`,
     `「${propOriginal}」属于 S02，本刻分镜（${REF_FILE}）未出现及`,
