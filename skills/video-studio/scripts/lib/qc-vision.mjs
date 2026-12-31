@@ -1763,9 +1763,10 @@ export function isReadbackKnown(value) {
 }
 
 // 同一类视觉对象可换说法。灯光与反光不能仅凭一个“光”字关联。
+const lightSources = ['灯具', '吊灯', '灯光', '照明', '光线', '光源', '灯饰', '灯泡'];
 const visualSubjects = [
   ['人物', '人影', '角色', '演员', '主角', '配角', '人群', '行人', '人像'],
-  ['灯具', '吊灯', '灯光', '照明', '光线', '光源', '灯饰', '灯泡'],
+  lightSources,
   ['厅堂', '大厅', '室内', '屋内', '房间', '内景'],
   ['桌子', '桌面', '桌上', '茶几'],
 ];
@@ -1773,19 +1774,19 @@ const visualSubjects = [
 // 同一个对象可以放在动作前后。“出现重影”没有方位补语，不能像“出现在画面里”一样删掉。
 const sceneAction = /出现|入画|在场|存在|亮着|亮起|点亮|发光|照射|开启|站立|站着|坐着|围坐|走动/u;
 const leadingAction = /^(?:出现|见到|看见|看到|观察到|检测到|发现|拍到|包含|包括|显示|呈现|画出|绘制|展示|描绘)(?:了|过)?/u;
-const locationAction = /((?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到))(.+)$/u;
+const locationAction = /(?:出现|站|坐|挂|悬挂|位|处|停留|照射|落|摆放|放置|分布|聚集|行走|走动)(?:在|于|到)(.+)$/u;
 
-// “出现/站/坐”本身有位置含义。“处于/处在”也能引出状态，不能只凭一个“中”字认定地点。
-function isSpatialComplement(action, text) {
+// 相同地点不因“处于/位于/站在”等动词改变判法。按完整词区分环境和对象状态。
+function isSpatialComplement(subject, text) {
   const core = text.replace(/(?:当中|之[中内上下]|[里内中上下])$/u, '');
   if (!core || /状态|过程|情况|效果|现象|模式|问题|阶段|程度|条件/u.test(core)) return false;
-  // 看中心词而非修饰语：“运动场”“虚化的背景”是空间，“运动”“虚化”不是。
-  const quality = /(?:闪烁|频闪|偏暗|偏亮|过暗|过亮|过曝|欠曝|熄灭|关闭|开启|不足|模糊|重影|虚焦|变形|噪点|异常|虚化|畸变|失焦|偏色|拖影|卡顿|锯齿|破损|穿模|运动|抖动|奔跑|行走|晃动|倾斜|旋转|震动|摇摆)$/u;
-  if (quality.test(core)) return false;
-  if (action !== '处于' && action !== '处在') return true;
-  if (/(?:阴影|树影|倒影|月色|夜色|暮色|景色|灯影|光影)$/u.test(core)) return true;
-  const predicateEnding = /[动走跑跳曲斜转摆震颤扭飘流晃化糊焦暗淡亮白灰黑色影尾差散纹止形歪胧]$/u;
-  return !predicateEnding.test(core);
+  // “人物处于昏暗中”写的是环境，“灯光处于昏暗中”只评价光源亮度。
+  if (/^(?:昏暗|暗淡|漆黑|黑暗|光亮)$/u.test(core)) {
+    return !lightSources.some((name) => subject.endsWith(name));
+  }
+  const quality = /(?:闪烁|频闪|偏暗|偏亮|过暗|过亮|过曝|欠曝|熄灭|关闭|开启|不足|模糊|重影|虚焦|变形|噪点|异常|虚化|畸变|失焦|偏色|拖影|卡顿|锯齿|破损|穿模|偏白|拖尾|残影|色差|朦胧)$/u;
+  const motion = /(?:[运抖晃震闪跳颤摆扭飘走]动|奔跑|行走|倾斜|旋转|摇摆|扭曲)$/u;
+  return !quality.test(core) && !motion.test(core);
 }
 
 function missingObject(phrase) {
@@ -1794,7 +1795,10 @@ function missingObject(phrase) {
   const modifier = text.match(sceneAction);
   if (modifier?.index === 0 && text[modifier[0].length] === '的') return text.slice(modifier[0].length + 1);
   const location = text.match(locationAction);
-  if (location?.index > 0 && isSpatialComplement(location[1], location[2])) return text.slice(0, location.index);
+  if (location?.index > 0) {
+    const subject = text.slice(0, location.index);
+    if (isSpatialComplement(subject, location[1])) return subject;
+  }
   if (modifier?.index > 0 && modifier.index + modifier[0].length === text.length) return text.slice(0, modifier.index);
   return text;
 }
