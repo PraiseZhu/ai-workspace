@@ -1,14 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { run as board } from '../../film-board/scripts/lib/flow.mjs';
 import { appendOrderRecord } from '../scripts/lib/audit.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 import { draftAction } from '../scripts/lib/orders.mjs';
 import { createTempEnv, FIXTURES_DIR, runVs } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+import { makeSyntheticVideoBytes, makeValidPng, makeValidWav } from './fixtures/legacy-v8/build.mjs';
+
+// 与迁入片夹具一样，缺媒体工具时仅替代编解码，CLI 仍实际选稿、验链和落盘。
+const synthetic = ['ffmpeg', 'ffprobe'].some(tool => spawnSync(tool, ['-version']).error?.code === 'ENOENT');
+
+function installMediaFixture(root, env) {
+  const bin = join(root, 'media-bin');
+  mkdirSync(bin);
+  env.PATH = bin + delimiter + env.PATH;
+  const install = (name, code) => writeFileSync(join(bin, name), `#!/usr/bin/env node
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const args = process.argv.slice(2);
+${code}`, { mode: 0o755 });
+  install('ffprobe', `
+const file = args.at(-1);
+const bytes = fs.readFileSync(file);
+const audio = { codec_type: 'audio', duration: 10 };
+const video = { codec_type: 'video', width: 160, height: 90, duration: 10 };
+if (file.endsWith('.wav')) assert.ok(bytes.includes('WAVE'));
+else assert.ok(bytes.includes('synthetic-video:'));
+console.log(JSON.stringify({ streams: file.endsWith('.wav') ? [audio] : [video, audio] }));
+`);
+  install('ffmpeg', `
+const inputs = args.filter((_, i) => args[i - 1] === '-i');
+if (args.includes('[a]')) {
+  assert.equal(inputs.length, 3);
+  fs.writeFileSync(args.at(-1), 'synthetic-video:board', { flag: 'wx' });
+  process.exit(0);
+}
+assert.equal(inputs.length, 1);
+const bytes = fs.readFileSync(inputs[0]);
+assert.ok(bytes.includes('synthetic-video:'));
+if (args.includes('passthrough')) {
+  assert.ok(args.includes('scale=16:16'));
+  process.stdout.write(Buffer.alloc(24 * 16 * 16));
+} else {
+  assert.ok(args.includes('-filter_complex'));
+  fs.writeFileSync(args.at(-1), bytes, { flag: 'wx' });
+}
+`);
+}
 
 function fixture(t) {
   const { root, env, cleanup } = createTempEnv('vs-revision-');
@@ -30,19 +72,27 @@ function fixture(t) {
   const bd = join(root, 'v1');
   board('start', bd, ['甲', '乙', '丙']);
   board('pick', bd, { choice: 1, record: '模拟选择' });
-  const media = (input, file, ...args) => execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', input, ...args, file]);
+  if (synthetic) installMediaFixture(root, env);
   const audio = join(bd, 'tone.wav');
-  media('sine=duration=1', audio);
+  writeFileSync(audio, makeValidWav('board'));
   const images = ['red', 'blue'].map(color => {
     const file = join(bd, color + '.png');
-    media('color=c=' + color + ':s=64x64', file, '-frames:v', '1');
+    writeFileSync(file, makeValidPng(64, 64, color));
     return { file, final: true };
   });
-  board('preview', bd, { shots: [{ id: shot, scene: 'S1', action: '测试', seconds: 10, lines: [], images, audio }] });
-  board('approve', bd, { approved: true, record: '模拟确认', version: 1 });
+  const originalPath = process.env.PATH;
+  try {
+    if (synthetic) process.env.PATH = env.PATH;
+    board('preview', bd, { shots: [{ id: shot, scene: 'S1', action: '测试', seconds: 10, lines: [], images, audio }] });
+    board('approve', bd, { approved: true, record: '模拟确认', version: 1 });
+  } finally {
+    process.env.PATH = originalPath;
+  }
   const clip = color => {
     const path = 'edit/' + color + '.mp4';
-    media('color=c=' + color + ':s=160x90:r=24', at(path), '-frames:v', '24', '-c:v', 'libx264');
+    if (synthetic) writeFileSync(at(path), makeSyntheticVideoBytes(color));
+    else execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=' + color + ':s=160x90:r=24',
+      '-frames:v', '24', '-c:v', 'libx264', at(path)]);
     return ref(path);
   };
   const [other, source] = ['yellow', 'red'].map((color, i) => {
@@ -73,6 +123,10 @@ test('同源换版只采用唯一链尾，旧卡失效，旧稿保留', t => {
     assert.equal(item.derive_record, path);
     assert.deepEqual(item.supersedes, doc.supersedes);
     assert.equal(item.output_sha256, doc.output.sha256);
+    if (synthetic) {
+      assert.equal(sha256File(at(card.video)), doc.output.sha256);
+      return card.card;
+    }
     const rgb = execFileSync('ffmpeg', ['-v', 'error', '-i', at(card.video), '-frames:v', '1',
       '-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']);
     assert.ok(rgb[channel] > 200, String([...rgb]));
