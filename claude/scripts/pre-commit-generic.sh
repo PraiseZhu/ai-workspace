@@ -37,6 +37,40 @@ if [[ "$AUTHOR_EMAIL" != "$EXPECTED_AUTHOR_EMAIL" ]]; then
   FAIL=1
 fi
 
+# === 合并提交豁免上下文（仅当 MERGE_HEAD 为单父提交且已被至少一个远端跟踪分支包含） ===
+MERGE_PUBLISHED=0
+MERGE_HEAD_OID=""
+MERGE_HEAD_PATH=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null || true)
+if [[ -n "$MERGE_HEAD_PATH" && -f "$MERGE_HEAD_PATH" ]]; then
+  MERGE_HEAD_LINES=$(awk 'NF { count++ } END { print count + 0 }' "$MERGE_HEAD_PATH" 2>/dev/null || echo 0)
+  if [[ "$MERGE_HEAD_LINES" -eq 1 ]]; then
+    MERGE_HEAD_OID=$(git rev-parse --verify -q 'MERGE_HEAD^{commit}' 2>/dev/null || true)
+    if [[ -n "$MERGE_HEAD_OID" ]]; then
+      PUBLISHED_REFS=""
+      if PUBLISHED_REFS=$(git for-each-ref --contains "$MERGE_HEAD_OID" --format='%(symref)|%(refname)' refs/remotes/ 2>/dev/null); then
+        if awk -F'|' '$1 == "" && $2 ~ /^refs\/remotes\// { found=1; exit } END { exit(found ? 0 : 1) }' <<< "$PUBLISHED_REFS"; then
+          MERGE_PUBLISHED=1
+        fi
+      fi
+    fi
+  fi
+fi
+
+is_merge_head_verbatim() {
+  local rel="$1" idx_mode="$2" idx_blob="$3"
+  [[ $MERGE_PUBLISHED -eq 1 ]] || return 1
+  [[ "$idx_mode" == "100644" || "$idx_mode" == "100755" ]] || return 1
+  [[ "$idx_blob" =~ ^[0-9a-f]{40,64}$ && ! "$idx_blob" =~ ^0+$ ]] || return 1
+  local entry="" mh_mode="" mh_type="" mh_blob=""
+  entry=$(git --literal-pathspecs ls-tree --full-tree "$MERGE_HEAD_OID" -- "$rel" 2>/dev/null) || return 1
+  [[ -n "$entry" ]] || return 1
+  if [[ "$entry" == *$'\n'* ]]; then
+    return 1
+  fi
+  IFS=$' \t' read -r mh_mode mh_type mh_blob _ <<< "$entry"
+  [[ "$mh_type" == "blob" && ( "$mh_mode" == "100644" || "$mh_mode" == "100755" ) && "$mh_blob" == "$idx_blob" ]]
+}
+
 # === 1. 大文件检查（>1MB，仅拦新带进来的大文件） ===
 LARGE_LIMIT=1048576
 HAS_HEAD=0
@@ -58,6 +92,7 @@ read_blob_size() {
 LARGE_RELS=()
 LARGE_STATUSES=()
 LARGE_OLD_MODES=()
+LARGE_NEW_MODES=()
 LARGE_OLD_BLOBS=()
 LARGE_NEW_BLOBS=()
 while IFS= read -r -d '' RAW_META && IFS= read -r -d '' f; do
@@ -73,6 +108,7 @@ while IFS= read -r -d '' RAW_META && IFS= read -r -d '' f; do
   LARGE_RELS+=("$f")
   LARGE_STATUSES+=("$STATUS")
   LARGE_OLD_MODES+=("${OLD_MODE_RAW#:}")
+  LARGE_NEW_MODES+=("$INDEX_MODE")
   LARGE_OLD_BLOBS+=("$OLD_BLOB")
   LARGE_NEW_BLOBS+=("$INDEX_BLOB")
 done < <(git -c diff.renames=true diff --cached --raw -M --no-abbrev -z --diff-filter=ACMTR 2>/dev/null || true)
@@ -88,6 +124,7 @@ if [[ ${#LARGE_RELS[@]} -gt 0 ]]; then
     f="${LARGE_RELS[$i]}"
     STATUS="${LARGE_STATUSES[$i]}"
     OLD_MODE="${LARGE_OLD_MODES[$i]}"
+    INDEX_MODE="${LARGE_NEW_MODES[$i]}"
     OLD_BLOB="${LARGE_OLD_BLOBS[$i]}"
     INDEX_BLOB="${LARGE_NEW_BLOBS[$i]}"
     SZ=""
@@ -113,6 +150,11 @@ if [[ ${#LARGE_RELS[@]} -gt 0 ]]; then
           ALLOW_EXISTING_LARGE=1
         fi
       fi
+      if [[ $ALLOW_EXISTING_LARGE -eq 0 && $MERGE_PUBLISHED -eq 1 ]]; then
+        if is_merge_head_verbatim "$f" "$INDEX_MODE" "$INDEX_BLOB"; then
+          ALLOW_EXISTING_LARGE=1
+        fi
+      fi
       if [[ $ALLOW_EXISTING_LARGE -eq 0 ]]; then
         HUMAN=$(awk "BEGIN{printf \"%.1fM\", $SZ/1048576}")
         printf '%b %s\n' "${RED}[拦截]${NC}" "大文件 ($HUMAN): $f"
@@ -125,7 +167,10 @@ if [[ ${#LARGE_RELS[@]} -gt 0 ]]; then
 fi
 
 if [[ -n "$STAGED" ]]; then
+  STAGED_RELS=()
   STAGED_ABS=()
+  SECRET_SCAN_ABS=()
+  SECRET_NAME_CANDIDATES=()
   JS_FILES=()
   SH_FILES=()
   PY_FILES=()
@@ -133,6 +178,7 @@ if [[ -n "$STAGED" ]]; then
     [[ -n "$f" ]] || continue
     INDEX_MODE=""
     IFS=' ' read -r _ INDEX_MODE _ _ _ <<< "$RAW_META"
+    STAGED_RELS+=("$f")
     if [[ -f "$ROOT/$f" ]]; then
       STAGED_ABS+=("$ROOT/$f")
     fi
@@ -145,6 +191,75 @@ if [[ -n "$STAGED" ]]; then
     fi
   done < <(git diff --cached --raw --no-renames --no-abbrev -z --diff-filter=ACM 2>/dev/null || true)
 
+  MERGE_MASK_OK=0
+  if [[ $MERGE_PUBLISHED -eq 1 && ${#STAGED_RELS[@]} -gt 0 ]]; then
+    ensure_syntax_tmp
+    MH_DIFF_TMP="$SYNTAX_TMP/mh-diff.txt"
+    HEAD_DIFF_TMP="$SYNTAX_TMP/head-diff.txt"
+    EXEMPT_CONTENT_LIST=()
+    EXEMPT_NAME_LIST=()
+    if git -c core.quotePath=true -c diff.renames=false diff-index --cached --raw --no-abbrev --diff-filter=ACMTUXB "$MERGE_HEAD_OID" > "$MH_DIFF_TMP" 2>/dev/null \
+      && git -c core.quotePath=true -c diff.renames=false diff --cached --no-ext-diff --no-textconv --raw --no-renames --no-abbrev --diff-filter=ACM > "$HEAD_DIFF_TMP" 2>/dev/null; then
+      while IFS=' ' read -r ex_content ex_name; do
+        EXEMPT_CONTENT_LIST+=("$ex_content")
+        EXEMPT_NAME_LIST+=("$ex_name")
+      done < <(awk '
+        pass == 1 {
+          tab = index($0, "\t")
+          if (tab <= 1) next
+          meta = substr($0, 1, tab - 1)
+          path = substr($0, tab + 1)
+          n = split(meta, m, " ")
+          if (n < 5) { diff_any[path] = 1; next }
+          old_mode = m[1]; sub(/^:/, "", old_mode)
+          new_mode = m[2]
+          old_oid  = m[3]
+          new_oid  = m[4]
+          status   = m[5]
+          is_reg_same_blob = (status != "U" && old_oid == new_oid && old_oid ~ /^[0-9a-f]+$/ && old_oid !~ /^0+$/ && (old_mode == "100644" || old_mode == "100755") && (new_mode == "100644" || new_mode == "100755"))
+          if (!is_reg_same_blob) {
+            diff_any[path] = 1
+          }
+          next
+        }
+        pass == 2 {
+          tab = index($0, "\t")
+          if (tab <= 1) { print "0 0"; next }
+          meta = substr($0, 1, tab - 1)
+          path = substr($0, tab + 1)
+          n = split(meta, m, " ")
+          if (n < 5) { print "0 0"; next }
+          new_mode = m[2]
+          new_oid  = m[4]
+          status   = m[5]
+          valid_oid = (new_oid ~ /^[0-9a-f]+$/ && new_oid !~ /^0+$/)
+          is_reg = (new_mode == "100644" || new_mode == "100755")
+          is_link = (new_mode == "120000")
+          ex_c = (valid_oid && status != "U" && is_reg && !(path in diff_any)) ? 1 : 0
+          ex_n = (valid_oid && status != "U" && (is_reg || is_link) && !(path in diff_any)) ? 1 : 0
+          print ex_c " " ex_n
+        }
+      ' pass=1 "$MH_DIFF_TMP" pass=2 "$HEAD_DIFF_TMP" 2>/dev/null || true)
+      if [[ ${#EXEMPT_CONTENT_LIST[@]} -eq ${#STAGED_RELS[@]} ]]; then
+        MERGE_MASK_OK=1
+        i=0
+        while [[ $i -lt ${#STAGED_RELS[@]} ]]; do
+          f="${STAGED_RELS[$i]}"
+          if [[ "${EXEMPT_NAME_LIST[$i]}" != "1" ]]; then
+            SECRET_NAME_CANDIDATES+=("$f")
+          fi
+          if [[ "${EXEMPT_CONTENT_LIST[$i]}" != "1" && -f "$ROOT/$f" ]]; then
+            SECRET_SCAN_ABS+=("$ROOT/$f")
+          fi
+          i=$((i + 1))
+        done
+      fi
+    fi
+  fi
+  if [[ $MERGE_MASK_OK -eq 0 && ${#STAGED_ABS[@]} -gt 0 ]]; then
+    SECRET_SCAN_ABS=("${STAGED_ABS[@]}")
+  fi
+
   # === 2. iCloud 占位文件检查 ===
   ICLOUD=$(echo "$STAGED" | grep -E '\.icloud$' || true)
   if [[ -n "$ICLOUD" ]]; then
@@ -155,7 +270,15 @@ if [[ -n "$STAGED" ]]; then
   fi
 
   # === 3. 文件名级 secret 排除 ===
-  SECRET_FILES=$(echo "$STAGED" | grep -E '(^|/)(\.env$|\.env\.[a-z]+$|.*\.key$|.*\.pem$|credentials.*|.*-cookies\.txt$|.*\.token\.json$|\.auth\.json$)' | grep -vE '\.env\.example$' || true)
+  if [[ $MERGE_MASK_OK -eq 1 ]]; then
+    if [[ ${#SECRET_NAME_CANDIDATES[@]} -gt 0 ]]; then
+      SECRET_FILES=$(printf '%s\n' "${SECRET_NAME_CANDIDATES[@]}" | grep -E '(^|/)(\.env$|\.env\.[a-z]+$|.*\.key$|.*\.pem$|credentials.*|.*-cookies\.txt$|.*\.token\.json$|\.auth\.json$)' | grep -vE '\.env\.example$' || true)
+    else
+      SECRET_FILES=""
+    fi
+  else
+    SECRET_FILES=$(echo "$STAGED" | grep -E '(^|/)(\.env$|\.env\.[a-z]+$|.*\.key$|.*\.pem$|credentials.*|.*-cookies\.txt$|.*\.token\.json$|\.auth\.json$)' | grep -vE '\.env\.example$' || true)
+  fi
   if [[ -n "$SECRET_FILES" ]]; then
     echo -e "${RED}[拦截]${NC} 敏感文件名："
     echo "$SECRET_FILES" | sed 's/^/       /'
@@ -166,8 +289,8 @@ if [[ -n "$STAGED" ]]; then
   # === 4. 内容 secret 模式扫描 ===
   # sk- 收紧:要求 sk- 后存在 ≥20 位连续字母数字(真 key 的密钥段;排除 sk-foo-bar 式连字符 CSS 类名误报)
   PATTERNS='(sk-[a-zA-Z0-9_-]*[A-Za-z0-9]{20,}|ghp_[a-zA-Z0-9]{30,}|gho_[a-zA-Z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}\.)'
-  if [[ ${#STAGED_ABS[@]} -gt 0 ]]; then
-    SECRET_HITS=$(grep -I -l -E "$PATTERNS" -- "${STAGED_ABS[@]}" 2>/dev/null || true)
+  if [[ ${#SECRET_SCAN_ABS[@]} -gt 0 ]]; then
+    SECRET_HITS=$(grep -I -l -E "$PATTERNS" -- "${SECRET_SCAN_ABS[@]}" 2>/dev/null || true)
     if [[ -n "$SECRET_HITS" ]]; then
       while IFS= read -r hit_path; do
         [[ -n "$hit_path" ]] || continue
