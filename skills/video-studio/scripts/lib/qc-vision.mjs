@@ -1897,6 +1897,7 @@ function namesMissingSubject(object, quoted) {
     .replace(/的?(?:面部|脸部|手部|特写|近景|中景|远景|全景)$/u, '');
   // 核心词应落在名词短语末尾，不能从“哑光发束”中只截取前置属性。
   if (core !== subject && /^\p{Script=Han}{2,}$/u.test(core) && !genericSubject.test(core)
+      && isSpatialComplement('', core)
       && !/^(?:清晰|模糊|可见|入画|哑光|高光|反光|透明)$/u.test(core)) {
     const phrases = quoted.split(sceneAction).flatMap(part =>
       part.split(/[^\p{Script=Han}]|清晰可见|依稀可见|保持|呈现|以及|[与或]/u));
@@ -1928,7 +1929,8 @@ function describesFrame(description, quoted) {
   const [, negative, object] = claim;
   if (negative) {
     if (!object) return negative.length > 1;
-    return object.replace(/等(?:对象|物件|元素)$/u, '').split(/以及|并且|[、与或]|(?<!违)和/u).every((part) => namesMissingSubject(part, quoted));
+    const subjects = object.replace(/(?:等等?|之类)(?:的?(?:对象|物件|元素|内容|事物|物体|道具|角色))?$/u, '');
+    return subjects.split(/以及|并且|[、与或]|(?<!违)和/u).every(part => namesMissingSubject(part, quoted));
   }
   if (!object || /属于|归属|对应|判断|适用|题目|要求|reference-storyboard/u.test(object)) return false;
   // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。

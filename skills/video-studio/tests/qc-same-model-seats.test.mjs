@@ -176,7 +176,7 @@ for (const mode of ['同会话', '同文件', '清单外', '新片']) {
 }
 
 test('SC5 仅允许给整句引文里的对象补部位或景别', () => {
-  const original = '分镜要求白厅三席入画，哑光发束清晰可见';
+  const original = '分镜要求白厅三席入画，哑光发束清晰可见，画面整体偏暗';
   const key = {
     pack_id: 'test', kind: 'keyframe', endpoint: 'first', program_bound: true,
     reference: { endpoint: 'first', source: 'board', source_sha256: 'a', approved_file: 'board.png',
@@ -192,7 +192,8 @@ test('SC5 仅允许给整句引文里的对象补部位或景别', () => {
   };
   const note = '「' + original + '」属于 S02，本刻 reference-storyboard-first.png 没有三席面部与发束特写';
   const cases = [
-    ['白厅三席、发束特写等对象', true],
+    ...['等对象', '等', '之类', '等内容'].map(end => ['白厅三席、发束特写' + end, true]),
+    ['偏暗特写', false],
     ['白厅三席、窗外雪山等对象', false],
     ['哑光特写', false],
     ['哑光面部', false],
