@@ -63,6 +63,7 @@
     "meta/muse-ember": ["low", "medium", "high", "xhigh", "max"],
     "deepseek/deepseek-flash:discount": ["medium", "high", "max"],
     "xiaomi/mimo-v2.6-pro": ["medium", "high"],
+    "qwen/qwen4-35b-a3b": ["low", "high", "xhigh"],
     "qwen/qwen4-max": ["low", "medium", "high", "xhigh"],
     "gemini-helium": ["low", "medium", "high", "xhigh"],
     "meta/muse-ember-1.1": ["low", "medium", "high", "xhigh", "max"]

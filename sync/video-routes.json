@@ -87,6 +87,23 @@
           "at": "M4 PRO"
         }
       ]
+    },
+    {
+      "id": "video-qc-q",
+      "name": "🎬 Film · QC Q",
+      "note": "仅供旧片显式改派，按实际型号单独核对考卷成绩。",
+      "strategy": "order",
+      "effort": "xhigh",
+      "independentOf": "video-make",
+      "candidates": [
+        {
+          "agentKind": "pi",
+          "providerId": "xd",
+          "model": "qwen/qwen4-35b-a3b",
+          "at": "M4 PRO",
+          "effort": "xhigh"
+        }
+      ]
     }
   ]
 }
