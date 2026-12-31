@@ -297,15 +297,18 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     assert.ok(validateVisionReport(bad, key1).reasons.includes('BAD_SCHEMA'), `应拒收 ${forbiddenQ.source}`);
   }
 
-  // 缺 note / 空 note / 缺原文引用 / 仅当前时刻 / 前缀误判 / pass:false / items 非空 / items 缺失 / applicable:true / 重复作答 -> BAD_SCHEMA
+  // 缺 note / 空 note / 缺原文引用 / 仅当前时刻 / 前缀误判 / 缺本刻分镜依据 / pass:false / items 非空 / items 缺失 / applicable:true / 重复作答 -> BAD_SCHEMA
   for (const mutation of [
     { note: undefined },
     { note: '' },
     { note: '   ' },
     { note: '属于 S57' },
-    { note: '「画面整体构图清晰稳定」属于 S57' },
-    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S56' },
-    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S570' },
+    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S57' },
+    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S57，仅在其他时刻出现' },
+    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S57，看本刻分镜' },
+    { note: '「画面整体构图清晰稳定」属于 S57，本刻分镜里没有' },
+    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S56，本刻分镜里没有' },
+    { note: '「室内厅堂三位人物围坐，主光源为暖色吊灯」属于 S570，本刻分镜里没有' },
     { pass: false },
     { items: [inputId] },
     { items: undefined },
@@ -320,11 +323,16 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
   dup.answers.push({ id: must1.id, pass: true, items: [], note: '重复' });
   assert.ok(validateVisionReport(dup, key1).reasons.includes('BAD_SCHEMA'));
 
-  // 篡改 key 去掉已绑定 reference 时，契约题写 applicable -> BAD_SCHEMA
+  // 篡改 key 去掉已签/程序绑定 reference 时，契约题写 applicable -> BAD_SCHEMA
   const validNa = structuredClone(validBase);
   Object.assign(validNa.answers.find((a) => a.id === must1.id), naPayload);
   assert.equal(validateVisionReport(validNa, key1).valid, true);
   assert.ok(validateVisionReport(validNa, { ...key1, reference: undefined }).reasons.includes('BAD_SCHEMA'));
+  assert.ok(
+    validateVisionReport(validNa, { ...key1, reference: { ...key1.reference, approved_file: undefined, approved_sha256: undefined } }).reasons.includes('BAD_SCHEMA'),
+  );
+  assert.ok(validateVisionReport(validNa, { ...key1, program_bound: false }).reasons.includes('BAD_SCHEMA'));
+  assert.ok(validateVisionReport(validNa, { ...key1, no_program_reason: '跳过程序检查' }).reasons.includes('BAD_SCHEMA'));
   assert.ok(validateVisionReport(validNa, { ...key1, kind: 'video' }).reasons.includes('BAD_SCHEMA'));
   assert.ok(validateVisionReport(validNa, { ...key1, kind: 'transition' }).reasons.includes('BAD_SCHEMA'));
   assert.ok(validateVisionReport(validNa, { ...key1, endpoint: undefined }).reasons.includes('BAD_SCHEMA'));
@@ -375,7 +383,29 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
     assert.ok(validateVisionReport(bad, keyBlack).reasons.includes('BAD_SCHEMA'), `应拒收 ${q.source}`);
   }
 
-  // 4. 这一端没绑定已签分镜参考时：不放分镜参考图，契约题不允许写 applicable
+  // 3b. 纯黑无角色 mode C 若由镜头 must_keep 承担唯一闪烁/转场检查，该题也不得允许 applicable
+  Object.assign(shotsDoc.shots.find((s) => s.id === 'S06'), {
+    must_keep: ['全程不得白闪、黑闪或转场跳变'],
+  });
+  save(shotsPath, shotsDoc);
+  check(f.qcProgram(3, '--image', black, '--endpoint', 'first'));
+  check(f.qcPack(3, 'keyframe', '--image', black, '--endpoint', 'first'));
+  const docBlackCustom = readJson(f.qcPath(3, 'pack/questions.json'));
+  const keyBlackCustom = f.key(3);
+  const customFlashQ = docBlackCustom.questions.find((q) => q.source === 'shot.S06.must.1');
+  assert.ok(customFlashQ);
+  assert.equal(customFlashQ.allow_not_applicable, undefined, '承担闪烁/转场检查的契约题不得允许不适用');
+  const badCustomFlash = perfectVision(keyBlackCustom);
+  Object.assign(badCustomFlash.answers.find((a) => a.id === customFlashQ.id), {
+    applicable: false,
+    pass: true,
+    items: [],
+    note: '「全程不得白闪、黑闪或转场跳变」属于 S57，本刻分镜里没有',
+  });
+  assert.ok(validateVisionReport(badCustomFlash, keyBlackCustom).reasons.includes('BAD_SCHEMA'));
+
+  // 4. 未签普通图片 / 缺程序绑定 / --no-program / 无参考图：一律不放分镜参考图且契约题不允许写 applicable
+  // 4a. 缺失参考文件
   const unbound = setupMultiMomentFixture(t, { bindRefs: false });
   mkdirSync(unbound.qcPath(1, ''), { recursive: true });
   save(unbound.qcPath(1, 'program.json'), {
@@ -392,6 +422,53 @@ test('SC1 拒收全部非法 applicable 答卷（非契约题、无绑定参考�
   const badUnbound = perfectVision(unboundKey);
   Object.assign(badUnbound.answers.find((a) => a.id === unboundMust1.id), naPayload);
   assert.ok(validateVisionReport(badUnbound, unboundKey).reasons.includes('BAD_SCHEMA'));
+
+  // 4b. 单端普通未签图片（refs/ordinary.png，无 approved.json）：即使跑过 qc-program 也不放图、不放宽契约
+  const ordinaryRef = join(unbound.dir, 'refs', 'ordinary.png');
+  writePng(ordinaryRef, createImage(320, 180, 90));
+  const unboundShotsPath = join(unbound.dir, 'shots.json');
+  const unboundShots = readJson(unboundShotsPath);
+  unboundShots.shots.find((s) => s.id === 'S06').targets.hero_image = 'refs/ordinary.png';
+  save(unboundShotsPath, unboundShots);
+  check(unbound.qcProgram(2, '--image', unbound.first, '--endpoint', 'first'));
+  check(unbound.qcPack(2, 'keyframe', '--image', unbound.first, '--endpoint', 'first'));
+  const ordDoc = readJson(unbound.qcPath(2, 'pack/questions.json'));
+  const ordKey = unbound.key(2);
+  assert.equal(ordDoc.moment_reference, undefined);
+  assert.equal(existsSync(unbound.qcPath(2, 'pack/reference-storyboard-first.png')), false);
+  assert.equal(ordDoc.questions.some((q) => q.allow_not_applicable), false);
+  const ordMust1 = ordDoc.questions.find((q) => q.source === 'shot.S06.must.1');
+  const badOrd = perfectVision(ordKey);
+  Object.assign(badOrd.answers.find((a) => a.id === ordMust1.id), naPayload);
+  assert.ok(validateVisionReport(badOrd, ordKey).reasons.includes('BAD_SCHEMA'));
+
+  // 4c. 已签分镜图但程序报告缺少 reference 绑定（单端旧 program.json）或 --no-program：不放图、不放宽契约
+  const signedSingle = setupMultiMomentFixture(t, { bindRefs: true });
+  const ssShotsPath = join(signedSingle.dir, 'shots.json');
+  const ssShots = readJson(ssShotsPath);
+  const ssShot = ssShots.shots.find((s) => s.id === 'S06');
+  ssShot.frames = 'first';
+  delete ssShot.targets.last_image;
+  save(ssShotsPath, ssShots);
+  mkdirSync(signedSingle.qcPath(1, ''), { recursive: true });
+  save(signedSingle.qcPath(1, 'program.json'), {
+    schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', pass: true, auto_pass: true, defects: [], suspicious_frames: [],
+  });
+  check(signedSingle.qcPack(1, 'keyframe', '--image', signedSingle.first, '--endpoint', 'first'));
+  assert.equal(readJson(signedSingle.qcPath(1, 'pack/questions.json')).moment_reference, undefined);
+  assert.equal(existsSync(signedSingle.qcPath(1, 'pack/reference-storyboard-first.png')), false);
+  assert.equal(readJson(signedSingle.qcPath(1, 'pack/questions.json')).questions.some((q) => q.allow_not_applicable), false);
+
+  check(signedSingle.qcPack(2, 'keyframe', '--image', signedSingle.first, '--endpoint', 'first', '--no-program', '先出包测试'));
+  const noProgDoc = readJson(signedSingle.qcPath(2, 'pack/questions.json'));
+  const noProgKey = signedSingle.key(2);
+  assert.equal(noProgDoc.moment_reference, undefined);
+  assert.equal(existsSync(signedSingle.qcPath(2, 'pack/reference-storyboard-first.png')), false);
+  assert.equal(noProgDoc.questions.some((q) => q.allow_not_applicable), false);
+  const noProgMust1 = noProgDoc.questions.find((q) => q.source === 'shot.S06.must.1');
+  const badNoProg = perfectVision(noProgKey);
+  Object.assign(badNoProg.answers.find((a) => a.id === noProgMust1.id), naPayload);
+  assert.ok(validateVisionReport(badNoProg, noProgKey).reasons.includes('BAD_SCHEMA'));
 });
 
 test('SC2 兼容：视频包、交接窗口包、单时刻静帧包与未解析端点静帧包出题与包内文件清单不变', (t) => {

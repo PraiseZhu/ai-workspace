@@ -804,6 +804,8 @@ function isContractQuestionScopable(q) {
   if (!src || NON_SCOPABLE_QUESTION_SOURCES.has(src)) return false;
   if (src.startsWith('program.')) return false;
   if (q.kind === 'record') return false;
+  const fullText = `${src} ${q?.question || ''}`;
+  if (FLASH_QUESTION_RE.test(fullText) || TRANSITION_QUESTION_RE.test(fullText)) return false;
   return true;
 }
 
@@ -1223,6 +1225,20 @@ function verifyReference(expected, recorded) {
   }
 }
 
+const SIGNED_MOMENT_REF = Symbol('video-studio.signed-moment-ref');
+
+function isSignedProgramReference(ref, side, program) {
+  if (!ref || !program) return false;
+  if (ref.endpoint !== side || !ref.source || !ref.sha256) return false;
+  if (!ref.approved_file || !ref.approved_sha256) return false;
+  if (program.endpoint !== side) return false;
+  const rec = program.reference;
+  if (!rec || typeof rec !== 'object') return false;
+  return ['endpoint', 'source', 'sha256', 'approved_file', 'approved_sha256'].every(
+    (field) => rec[field] === ref[field],
+  );
+}
+
 function packBinding(dir, shot, kind, endpoint, inputs, program) {
   const dual = hasLastReference(shot);
   if (kind === 'keyframe') {
@@ -1237,7 +1253,11 @@ function packBinding(dir, shot, kind, endpoint, inputs, program) {
     const ref = frameReference(dir, shot, side, { optional:!dual });
     if (program && (dual || 'reference' in program)) verifyReference(ref, program.reference);
     if (stats && 'reference' in stats) verifyReference(ref, stats.reference);
-    return { endpoint:side, ...(ref && { reference:{ endpoint:side, source:ref.source, source_sha256:ref.sha256 } }) };
+    const out = { endpoint:side, ...(ref && { reference:{ endpoint:side, source:ref.source, source_sha256:ref.sha256 } }) };
+    if (isSignedProgramReference(ref, side, program)) {
+      Object.defineProperty(out, SIGNED_MOMENT_REF, { value: ref });
+    }
+    return out;
   }
   if (kind === 'video' && dual && shot.targets.hero_image) {
     const references = ['first','last'].map(side => frameReference(dir, shot, side));
@@ -1543,15 +1563,15 @@ export function buildQcPack({
       : null;
     const endpointFiles = kind === 'video'
       ? writeEndpointImages(stageDir, dir, contract, decodedVideo, programReport?.data, inputs[0]) : [];
+    const signedMomentRef = binding[SIGNED_MOMENT_REF] || null;
     const momentRefName =
       kind === 'keyframe' &&
       ['first', 'last'].includes(binding.endpoint) &&
       Array.isArray(shot?.source_nodes) &&
       shot.source_nodes.length >= 2 &&
+      signedMomentRef &&
       binding.reference &&
       binding.reference.endpoint === binding.endpoint &&
-      binding.reference.source &&
-      binding.reference.source_sha256 &&
       heroAbs &&
       existsSync(heroAbs)
         ? `reference-storyboard-${binding.endpoint}.png`
@@ -1607,7 +1627,12 @@ export function buildQcPack({
       const momentRefPath = join(stageDir, momentRefName);
       writePng(momentRefPath, fitLong(loadImage(heroAbs)));
       const momentRefSha = sha256File(momentRefPath);
-      Object.assign(binding.reference, { pack_file: momentRefName, pack_sha256: momentRefSha });
+      Object.assign(binding.reference, {
+        approved_file: signedMomentRef.approved_file,
+        approved_sha256: signedMomentRef.approved_sha256,
+        pack_file: momentRefName,
+        pack_sha256: momentRefSha,
+      });
     }
     if (referenceName) {
       const refPath = join(stageDir, referenceName);
@@ -1734,18 +1759,29 @@ export function isReadbackKnown(value) {
   return Boolean(v) && !['unknown', 'none', 'null', 'na', 'routeonly'].includes(v);
 }
 
+const MOMENT_REF_ANCHOR_RE = /(?:本刻|此刻|该刻|这一刻|首帧|末帧|当前时刻|本帧|分镜|参考图|reference-storyboard-)/u;
+const MOMENT_ABSENCE_BASIS_RE = /(?:没有|无|未见|未出现|不见|不含|不出现|并非|不是|仅为|只有|只见|外景|内景|空景|缺少|不存在|未包含)/u;
+
 // 只核对引用和编号，原句属于哪一刻由验片员判断。引文本身的编号不能充当归属说明。
-function hasIntentEvidence(note, original, others) {
+function hasIntentEvidence(note, original, others, { requireMomentBasis = false } = {}) {
   if (typeof note !== 'string' || typeof original !== 'string') return false;
-  const sentences = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
-  return sentences.some(sentence => {
+  const sentences = original.split(/[。！？；\n]+/u).map((s) => s.trim()).filter(Boolean);
+  return sentences.some((sentence) => {
     if (!note.includes(sentence)) return false;
     const attribution = note.replace(sentence, ' ');
-    return others.some(id => {
+    const matchedOthers = others.filter((id) => {
       if (typeof id !== 'string' || !id.trim()) return false;
       const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])').test(attribution);
     });
+    if (matchedOthers.length === 0) return false;
+    if (!requireMomentBasis) return true;
+    let basis = attribution;
+    for (const id of matchedOthers) {
+      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      basis = basis.replace(new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'g'), ' ');
+    }
+    return MOMENT_REF_ANCHOR_RE.test(basis) && MOMENT_ABSENCE_BASIS_RE.test(basis);
   });
 }
 
@@ -1787,11 +1823,15 @@ function schemaErrors(report, key) {
   for (const id of want) if (!seen.has(id)) errors.push(`缺少条目：${id}`);
   const qids = key.question_ids || [];
   const scope = key.intent_scope;
-  const hasBoundRef = Boolean(
+  const hasSignedBoundRef = Boolean(
+    key.program_bound === true &&
+    !key.no_program_reason &&
     key.reference &&
     key.reference.endpoint === key.endpoint &&
     key.reference.source &&
     key.reference.source_sha256 &&
+    key.reference.approved_file &&
+    key.reference.approved_sha256 &&
     key.reference.pack_file &&
     key.reference.pack_sha256,
   );
@@ -1800,6 +1840,11 @@ function schemaErrors(report, key) {
     const source = key.question_sources?.[a.id];
     const isContractScoped = Array.isArray(scope?.contract_ids) && scope.contract_ids.includes(a.id);
     const forbiddenSource = source && (NON_SCOPABLE_QUESTION_SOURCES.has(source) || String(source).startsWith('program.'));
+    const scopeText = scope?.text?.[a.id] || '';
+    const forbiddenText =
+      isContractScoped &&
+      (FLASH_QUESTION_RE.test(`${source || ''} ${scopeText}`) ||
+        TRANSITION_QUESTION_RE.test(`${source || ''} ${scopeText}`));
     const isRecordQ = a.id === key.endpoint_question || key.seam_questions?.some((item) => item.id === a.id);
     if (
       key.kind !== 'keyframe' ||
@@ -1809,18 +1854,27 @@ function schemaErrors(report, key) {
       !Array.isArray(scope?.nodes) ||
       scope.nodes.length < 2 ||
       forbiddenSource ||
+      forbiddenText ||
       isRecordQ ||
-      (isContractScoped && !hasBoundRef) ||
+      (isContractScoped && !hasSignedBoundRef) ||
       a.applicable !== false
     ) {
       errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
       continue;
     }
     const others = key.endpoint === 'first' ? scope.nodes.slice(1) : scope.nodes.slice(0, -1);
-    if (a.pass !== true || !Array.isArray(a.items) || a.items.length !== 0
-      || !hasIntentEvidence(a.note, scope.text?.[a.id], others)
-      || report.answers.filter(item => item?.id === a.id).length !== 1) {
-      errors.push(`题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句和其他时刻编号`);
+    if (
+      a.pass !== true ||
+      !Array.isArray(a.items) ||
+      a.items.length !== 0 ||
+      !hasIntentEvidence(a.note, scope.text?.[a.id], others, { requireMomentBasis: isContractScoped }) ||
+      report.answers.filter((item) => item?.id === a.id).length !== 1
+    ) {
+      errors.push(
+        isContractScoped
+          ? `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句、其他时刻编号和本刻分镜里没有它的依据`
+          : `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明原句和其他时刻编号`,
+      );
     }
   }
   if (qids.length > 0) {
