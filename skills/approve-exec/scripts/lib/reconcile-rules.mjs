@@ -515,7 +515,7 @@ export function selectStage(child, root = null, charter = null) {
   if (child.closed) return { ...base, stage: 'closed', since: child.closed_at };
   if (pr?.merged) return { ...base, stage: 'merged', since: pr.merged_at };
   if (pr && !pr.draft) {
-    const repo = pr.repo ?? child.ref.split('#')[0];
+    const repo = child.ref.split('#')[0];
     const route = mergeRoute(repo);
     const isSubIssue = Boolean(root && root.toLowerCase() !== child.ref.toLowerCase());
     const direct = charter?.mode === 'direct' && !isSubIssue;
@@ -662,7 +662,7 @@ export function reconcile(facts) {
     const upstreamPr = !pr && child.upstream_pr && !child.upstream_pr.draft && !child.upstream_pr.merged ? child.upstream_pr : null;
     const trackedPr = pr ?? upstreamPr;
     const prRepo = trackedPr?.repo ?? repo;
-    const route = mergeRoute(prRepo);
+    const route = mergeRoute(repo);
     const rule = DEADLINES[s.stage] ?? null;
     const rawUnresolved = trackedPr && !trackedPr.draft && !trackedPr.merged && !child.closed && requiresReviewThreadResolution(prRepo)
       ? trackedPr.unresolved_review_threads

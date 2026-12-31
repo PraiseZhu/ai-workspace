@@ -15,7 +15,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isMain, nowIso, parseArgs, writeJsonAtomic } from './lib/common.mjs';
-import { declaredParent, evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, sectionText, splitSections } from './lib/issue.mjs';
+import { declaredParent, evaluateUiConfirm, findUiConfirmComment, isUiConfirmOwner, parseDeps, parseHeader, parseIssueRef, parseUiMockup, parseUiTier, PlanError, pullDeclaration, sectionText, splitSections } from './lib/issue.mjs';
 import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner, isPullRead, readComments, readIssue, readIssueComments } from './lib/github.mjs';
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
@@ -501,7 +501,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         const firstLine = typeof rawChild?.body === 'string' && rawChild.body !== '[REDACTED]'
           ? rawChild.body.split(/\r?\n/, 1)[0]
           : null;
-        const declaredRepo = firstLine ? parseHeader(splitSections(firstLine), repo).pr_repo : null;
+        const declaredRepo = firstLine ? pullDeclaration(firstLine).pr_repo : null;
         if (declaredRepo && requiresReviewThreadResolution(declaredRepo)) {
           const pages = timelines.get(`repos/${repo}/issues/${issueNumber}/timeline`);
           const timeline = pages ? [...pages.values()].flat() : [];
@@ -515,13 +515,16 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
             if (!taskRefsInBody(src.body).some((r) => r.toLowerCase() === child.ref.toLowerCase())) continue;
             candidates.set(src.number, src);
           }
-          const latestOpen = [...candidates.values()].sort((a, b) => a.number - b.number).at(-1);
-          if (latestOpen && latestOpen.draft === false) {
-            const res = readUnresolvedReviewThreads(gh, declaredRepo, latestOpen.number);
+          const recordedPr = child.events?.findLast((e) => Number.isInteger(e.pr) && e.pr > 0)?.pr ?? null;
+          const targetPr = recordedPr !== null
+            ? candidates.get(recordedPr)
+            : [...candidates.values()].filter((src) => src.draft === false).sort((a, b) => a.number - b.number).at(-1);
+          if (targetPr && targetPr.draft === false) {
+            const res = readUnresolvedReviewThreads(gh, declaredRepo, targetPr.number);
             if (!res.ok) {
-              child.upstream_pr = { repo: declaredRepo, number: latestOpen.number, draft: false, head: null, unresolved_review_threads: null };
+              child.upstream_pr = { repo: declaredRepo, number: targetPr.number, draft: false, head: null, unresolved_review_threads: null };
             } else if (res.state !== 'CLOSED' && res.state !== 'MERGED' && res.isDraft !== true) {
-              child.upstream_pr = { repo: declaredRepo, number: latestOpen.number, draft: false, head: res.head, unresolved_review_threads: res.count };
+              child.upstream_pr = { repo: declaredRepo, number: targetPr.number, draft: false, head: res.head, unresolved_review_threads: res.count };
             }
           }
         }
@@ -531,7 +534,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     const { pr } = child;
     // 现读以 GitHub 的 PR head 为准，提交时间线可能含时间晚于本轮的提交。
     pr.head = data.prs.find((p) => p.task_ref === child.ref && p.number === pr.number)?.head_sha ?? null;
-    const route = mergeRoute(pr.repo ?? repo);
+    const route = mergeRoute(repo);
     const hasMergeRequest = route === 'partner' && Boolean(currentMergeRequest(child, pr));
     if (stage.stage !== 'merge_ready' && !hasMergeRequest) continue;
     try {
