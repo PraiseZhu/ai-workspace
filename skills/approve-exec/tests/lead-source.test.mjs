@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import { controller, dispatchGroup, verifyAuthor } from '../scripts/lib/lead-route.mjs';
-import { verifyStart } from '../scripts/charter.mjs';
+import { parseBuildStart, verifyStart } from '../scripts/charter.mjs';
 import { claim } from '../scripts/batch.mjs';
 import { assertIndependent } from '../scripts/lib/seat-check.mjs';
-import { REPO, ghFrom, parentFixture } from './fixtures/issues/build.mjs';
-import { installBindings } from './lead-fixture.mjs';
+import { REPO, ghFrom, parentFixture, standaloneFixture } from './fixtures/issues/build.mjs';
+import { installBindings, source } from './lead-fixture.mjs';
 
 // 在独立测试进程中替换路由定义，覆盖迁移前后两种布局，不改仓库配置。
 function fixture(t) {
@@ -38,13 +40,34 @@ function fixture(t) {
   return { build, lead, primary, secondary, spec };
 }
 
-function run(role, device) {
-  const digest = JSON.stringify({ ok: true, session_id: 'test', current_route: {
+function run(role, device, overrides = {}, session_id = 'test') {
+  const digest = JSON.stringify({ ok: true, session_id, current_route: {
     harness: 'claude-code', provider_id: 'anthropic', model: 'claude-opus-5-5',
-    effort: role === 'BUILD' ? 'xhigh' : 'high', provider_device_id: device, source_kind: 'device',
+    effort: role === 'BUILD' ? 'xhigh' : 'high', provider_device_id: device, source_kind: 'device', ...overrides,
   } });
   return controller(digest, 'test', role);
 }
+
+test('#1104 仅原生 BUILD 可手选 max，仍核对回执身份与来源', t => {
+  const { build, lead, spec } = fixture(t);
+  const max = { effort: 'max' };
+  assert.equal(run('BUILD', build, max).effort, 'max');
+  for (const effort of ['low', 'medium', 'high', 'unknown'])
+    assert.throws(() => run('BUILD', build, { effort }), /强度/);
+  for (const change of [
+    { harness: 'codex' }, { provider_id: 'xd' }, { model: 'claude-opus-5-6' },
+    { provider_device_id: lead }, { source_kind: 'other' }, { model_group: 'praise-decide' },
+  ]) assert.throws(() => run('BUILD', build, { ...max, ...change }), /BUILD/);
+  assert.throws(() => run('BUILD', build, max, 'other'), /会话/);
+  for (const effort of ['medium', 'xhigh', 'max'])
+    assert.throws(() => run('主控', lead, { effort }), /强度/);
+
+  const neon = { harness: 'acp', provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy', model: 'gemini-4-neon' };
+  spec.routes[0].candidates.push({ at: 'first', agentKind: neon.harness, providerId: neon.provider_id });
+  assert.equal(run('BUILD', build, neon).effort, 'xhigh');
+  for (const effort of ['high', 'max'])
+    assert.throws(() => run('BUILD', build, { ...neon, effort }), /强度/);
+});
 
 test('BUILD 只认自身来源，主控专属设备不能反向借用，非 Opus 5.5 的 lead 仍被拒', t => {
   const { build, lead } = fixture(t);
@@ -209,4 +232,34 @@ test('手填单号、试点标记和合成回执不能开通主控或 BUILD', t 
       } });
     assert.throws(() => controller(raw, 'test', role), /实际引擎、来源、型号和强度/);
   }
+});
+
+test('#1104 原生 BUILD 用 max 和 xhigh 直派并写章程得到同一请求与章程', t => {
+  const dir = dirname(installBindings(t, { build: 'coordinator' }));
+  const file = join(dir, 'issues.json');
+  const raw = join(dir, 'charter.json');
+  const root = `${REPO}#20`;
+  const digest = (session_id, current_route) => JSON.stringify({ ok: true, session_id, current_route });
+  const { routes } = JSON.parse(fs.readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'));
+  const candidate = routes.find(r => r.id === 'praise-write-logic').candidates.find(c => c.agentKind === 'codex');
+  const author = digest('author', { ...source('codex'), harness: 'codex', provider_id: candidate.providerId,
+    model: candidate.model, effort: candidate.effort });
+  function dispatch(effort) {
+    fs.writeFileSync(file, JSON.stringify(standaloneFixture('> 独立 issue · 执行类型 逻辑')));
+    const build = digest('coordinator', { ...source('cc', 'praise-build'), harness: 'claude-code',
+      provider_id: 'anthropic', model: 'claude-opus-5-5', effort });
+    const run = (script, ...args) => JSON.parse(execFileSync(process.execPath, [
+      join(import.meta.dirname, script), ...args, '--build-session', 'coordinator', '--build-digest', build,
+      '--kind', '逻辑', '--gh-fixture', file,
+    ], { encoding: 'utf8' }));
+    const request = run('../../build-accept/scripts/start.mjs', root, '--device', 'local',
+      '--acceptor-session', 'local:build', '--user-words', '批准执行', '--now', '2027-01-01T00:00:00Z');
+    assert.equal(request.model_group, 'praise-write-logic');
+    const { charter } = parseBuildStart(request.message, 'a'.repeat(64) + '::author');
+    assert.equal(charter.mode, 'direct');
+    fs.writeFileSync(raw, JSON.stringify(charter));
+    const result = run('../scripts/charter.mjs', 'write', '--root', root, '--json', raw, '--lead-digest', author);
+    return { request, charter, result };
+  }
+  assert.deepEqual(dispatch('max'), dispatch('xhigh'));
 });
