@@ -1334,7 +1334,10 @@ function isSignedProgramReference(ref, side, program) {
 function packBinding(dir, shot, kind, endpoint, inputs, program) {
   const dual = hasLastReference(shot);
   if (kind === 'keyframe') {
-    const side = resolveFrameEndpoint({ orders:readOrders(dir), shotId:shot.id, endpoint, inputs, dual });
+    const side = resolveFrameEndpoint({
+      orders:readOrders(dir), shotId:shot.id, endpoint, inputs, dual,
+      reuseCheck: { dir, shot, program },
+    });
     const stats = program?.checks?.ref_stats;
     if ((dual && program && !program.endpoint) || [program, stats].some(r => r && 'endpoint' in r && r.endpoint !== side)) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '程序检查与盲包端点不一致');
