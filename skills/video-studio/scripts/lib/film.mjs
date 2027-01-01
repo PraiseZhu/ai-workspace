@@ -5116,7 +5116,7 @@ export function requireMjEgress(dir, film, opts) {
   return { ...approval, standing:verdict.standing };
 }
 
-// 只为原白名单没有命中的图片查补传证据，不能覆盖已有规则或降低关卡。
+// 补传只补足目标服务缺口，不能覆盖已匹配的同服务规则或降低关卡。
 function checkSupplement(dir, film, asset, service, shot, opts, registration, mjApproval) {
   const deny = message => { throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', message); };
   if (!validAddition({pattern:asset, services:[service], requires_gate:'egress'}) ||
@@ -5131,7 +5131,12 @@ function checkSupplement(dir, film, asset, service, shot, opts, registration, mj
       !(directorAddress(caller) && !caller.includes('::') && bareSession(session) === caller))) {
     deny('只有片子登记的主控会话可登记补传');
   }
-  const path = checkedFile(dir, asset);
+  let path;
+  try {
+    path = checkedFile(dir, asset);
+  } catch (err) {
+    deny(err.message);
+  }
   const bytes = readFileSync(path);
   const header = bytes.toString('latin1', 0, 12);
   if (!header.startsWith('\x89PNG\r\n\x1a\n') && !header.startsWith('\xff\xd8\xff') &&
@@ -5139,11 +5144,12 @@ function checkSupplement(dir, film, asset, service, shot, opts, registration, mj
   const sha256 = sha256Buffer(bytes);
   const orders = readOrders(dir);
   rejectVoidedImage(orders, sha256);
+  const originShot = inferAssetShot(asset);
   const receipt = orders.find(row => row.type === 'collect' && row.source === 'collect' &&
-    nonemptyText(row.order_id) && nonemptyText(row.platform_order_id) && STATIC_STEPS.includes(row.step) && (!shot || row.shot === shot) &&
-    row.service === service && Array.isArray(row.files) &&
+    nonemptyText(row.order_id) && nonemptyText(row.platform_order_id) && STATIC_STEPS.includes(row.step) && (!originShot || row.shot === originShot) &&
+    ['mivo','mj-web'].includes(String(row.service).trim().toLowerCase()) && Array.isArray(row.files) &&
     row.files.some(f => f.path === asset && f.sha256 === sha256));
-  if (!receipt) deny('缺少同服务的片内 AI 收图回执');
+  if (!receipt) deny('缺少片内 AI 收图回执');
   const approval = mjApproval || verifyRequiredGate(dir, 'egress', opts);
   if (!approval.ok || approval.payload.egress_sha256 !== sha256Json(egressRules(film))) deny('外传白名单未签或已变化');
   const verdict = mjApproval ? {standing:mjApproval.standing, issues:[]} : checkStanding(dir, {...opts, channel:service});
@@ -5232,8 +5238,13 @@ function evaluateEgress(filmDir, { asset, service, shot = null, env = process.en
 
   const allowlist = Array.isArray(film.egress_allowlist) ? film.egress_allowlist : [];
   const matched = allowlist.find((rule) => rule && globMatch(rule.pattern, normAsset));
+  const ruleServices = Array.isArray(matched?.services)
+    ? matched.services.map((x) => String(x).trim().toLowerCase())
+    : [];
+  const maySupplement = !matched || (matched.pattern.includes('*') && !matched.requires_gate &&
+    !ruleServices.includes(svc) && !exactEgressRule);
   if (registration) {
-    requireAddition(!matched, '已有匹配规则，沿用原签批流程');
+    requireAddition(maySupplement, '已有匹配规则，沿用原签批流程');
     requireAddition(validAddition({pattern:normAsset, services:[svc], requires_gate:'egress'}),
       '此类素材不能登记补传');
   }
@@ -5279,13 +5290,10 @@ function evaluateEgress(filmDir, { asset, service, shot = null, env = process.en
     };
   }
 
-  if (!matched && (registration || existsSync(join(filmDir,'standing','egress.jsonl')))) {
+  if (maySupplement && (registration || existsSync(join(filmDir,'standing','egress.jsonl')))) {
     return checkSupplement(filmDir, film, normAsset, svc, effectiveShot,
       {env, configPath, pubPath, shot:effectiveShot}, registration, mjApproval);
   }
-  const ruleServices = Array.isArray(matched?.services)
-    ? matched.services.map((x) => String(x).trim().toLowerCase())
-    : [];
   if (!matched || !ruleServices.includes(svc)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,

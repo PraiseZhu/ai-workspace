@@ -8,7 +8,7 @@ import { sha256File } from '../scripts/lib/film.mjs';
 
 const image = 'shots/S06/v1/frame.png';
 const intent = 'film-grant';
-function setup(t) {
+function setup(t, { imagePath = image, template = false } = {}) {
   const tmp = createTempEnv();
   t.after(tmp.cleanup);
   const dir = join(tmp.root, 'film');
@@ -16,16 +16,18 @@ function setup(t) {
   cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
   const signing = createTestSigningEnv(tmp.root, tmp.env);
   const film = JSON.parse(readFileSync(file('film.json')));
+  if (template) film.egress_allowlist = JSON.parse(readFileSync(
+    new URL('../templates/film/film.json', import.meta.url))).egress_allowlist;
   film.director_session = 'studio::director';
   film.status = 'draft';
   film.video.approved_model = null;
   film.style.kit = { id: 'studio', model: 'synthetic', version: '9', channels: ['mivo-9','mj-web-9'] };
   writeFileSync(file('film.json'), JSON.stringify(film,null,2) + '\n');
   writeSyntheticPng(file('board.png'), 256, 256, 'board');
-  writeSyntheticPng(file(image), 256, 256, 'generated');
-  const sha256 = sha256File(file(image));
-  const receipt = { type:'collect', source:'collect', step:'keyframe', service:'mivo', shot:'S06',
-    order_id:'frame-order', platform_order_id:'frame-task', files:[{path:image,sha256}] };
+  writeSyntheticPng(file(imagePath), 256, 256, 'generated');
+  const sha256 = sha256File(file(imagePath));
+  const receipt = { type:'collect', source:'collect', step:'keyframe', service:'mivo', shot:imagePath === image ? 'S06' : 'CAST',
+    order_id:'frame-order', platform_order_id:'frame-task', files:[{path:imagePath,sha256}] };
   writeFileSync(file('orders.jsonl'), JSON.stringify(receipt) + '\n');
   const run = (args, status = 0, session = 'studio::director') => {
     const env = args[1] === 'sign' ? signing.envSign : signing.envVerify;
@@ -36,7 +38,7 @@ function setup(t) {
   for (const gate of ['g0','egress']) {
     if (gate === 'egress') {
       writeSyntheticPng(file('signed.png'),256,256,'signed');
-      run(['egress','allowlist-add','--pattern','signed.png','--services','mivo','--insert-before','refs/photos/**','--reason','首次签批']);
+      run(['egress','allowlist-add','--pattern','signed.png','--services',template ? 'mj-web' : 'mivo','--insert-before','refs/photos/**','--reason','首次签批']);
     }
     const req = run(['gate','request','--gate',gate,'--file','board.png',...(gate === 'egress' ? ['--file','signed.png'] : []),
       ...(gate === 'g0' ? ['--video-model','minimax-h3'] : [])]);
@@ -103,4 +105,21 @@ test('SC3 暂停和授权撤回均使已登记证据失效', t => {
   run(['standing','revoke','--by','user','--quote','撤回']);
   run(check(),3);
   run(add(),3);
+});
+
+test('SC1 默认模板只授权 Mivo 的通配路径可逐图补传给已签的 mj-web', t => {
+  const { run, add, check } = setup(t,{template:true});
+  run(check(image,'mj-web'),3);
+  run(add(image,'mj-web'));
+  assert.equal(run(check(image,'mj-web')).service,'mj-web');
+  run(add(image,'mivo'),3);
+  assert.equal(run(check()).matched_rule,'shots/**');
+});
+
+test('SC1 角色图的来源镜号不限制使用镜号，缺失素材按外传拒绝处理', t => {
+  const asset = 'characters/hero/frame.png';
+  const { run, add, check } = setup(t,{imagePath:asset});
+  run(add(asset));
+  assert.equal(run([...check(asset),'--shot','S06']).shot,'S06');
+  assert.equal(run(check('shots/S99/missing.png'),3).code,'EGRESS_DENIED');
 });
