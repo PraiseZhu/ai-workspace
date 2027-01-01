@@ -226,6 +226,13 @@ export function closeoutProblems(closeout, merged, whitelist) {
   return problems;
 }
 
+function checkMergedPass(events, { repo, number, head, gh, pull, pullData }) {
+  const reviewMachine = isNewMivoRepo(repo)
+    ? readNewMivoReviewMachine(gh, { repo, pr: number, head, prData: pull, atMerge: true })
+    : null;
+  return checkPassRecord(events, { pr: number, head, repo, reviewMachine, gh, pull: pullData, atMerge: true });
+}
+
 /** 已合并子 PR 事后/交接前审测核查：合并 head 等于 lead 最新判定（direct 为 prereview）的 head，且该 head 有审查与 e2e 通过的记录。 */
 export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = null }) {
   const kind = direct ? 'prereview' : 'verdict_pass';
@@ -251,10 +258,7 @@ export function auditMergedPrEntries({ merged, direct = false, eventsFor, gh = n
       continue;
     }
     const newMivo = isNewMivoRepo(repo);
-    const reviewMachine = newMivo
-      ? readNewMivoReviewMachine(gh, { repo, pr: number, head, prData: pull, atMerge: true })
-      : null;
-    const pass = checkPassRecord(events, { pr: number, head, repo, reviewMachine, gh, pull: pullData, atMerge: true });
+    const pass = checkMergedPass(events, { repo, number, head, gh, pull, pullData });
     if (!pass.ok) {
       problems.push({
         pr: prRef,
@@ -281,7 +285,7 @@ export function mergedPrPassEvidence({ merged, gh = null, eventsFor = () => [] }
     }
     let events = [];
     try { events = eventsFor(item); } catch { events = []; }
-    const pass = checkPassRecord(events, { pr: number, head, repo, gh, pull: pullData, atMerge: true });
+    const pass = checkMergedPass(events, { repo, number, head, gh, pull, pullData });
     const hasLeadVerdict = events.some((ev) => ev?.type === 'verdict_pass' && ev.pr === number && ev.head === head);
     const hasDirectPrereview = events.some((ev) => ev?.type === 'prereview' && ev.pr === number && ev.head === head);
     const evidenceActor = pass.review_source === 'local-review'
