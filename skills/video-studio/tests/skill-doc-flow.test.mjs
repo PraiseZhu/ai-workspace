@@ -476,15 +476,34 @@ test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.
   const collab = vsDoc.split('\n## 三方协作规矩\n')[1]?.split('\n## 状态目录与本机配置\n')[0] ?? '';
   assert.ok(collab.includes('docs/standards.md'), 'video-studio/SKILL.md「三方协作规矩」应指向 docs/standards.md');
   for (const keep of [
+    '按用户原话登记意图清单',
     '付费、范围与素材硬停',
+    '超上限或余量为零时在下一次出图前停下',
     '按片授权仅限出图与网页图片编辑，视频生成仍须用户当次授权',
     '真人照片、原片、原声',
     '伙伴和定时任务永不出图',
     '手部 `hands` 仍暂停',
     'g3 不并入 480P 粗剪确认',
+    '退出码 0 才签',
   ]) {
     assert.ok(collab.includes(keep), `video-studio/SKILL.md「三方协作规矩」缺少保留硬停「${keep}」`);
   }
+
+  const standardsDoc = readFileSync(STANDARDS_PATH, 'utf8');
+  assert.ok(standardsDoc.includes('超上限或余量为零时在下一次出图前'), 'standards.md 环节 2 应写明零余量停点');
+  assert.ok(
+    standardsDoc.includes('先由本人确认成片并签发 `g3`') && standardsDoc.includes('完成首次交付包归档登记'),
+    'standards.md 环节 14 应写明先签 g3 并完成首次归档登记再重跑 accept，避免与环节 15 形成循环',
+  );
+  assert.ok(
+    standardsDoc.includes('`vs.mjs rehearse verify` 照旧退出码 `0` 才签 `g0`'),
+    'standards.md 应明确保留 rehearse verify 硬停',
+  );
+  assert.equal(
+    /同服务[^。\n]*standing record/.test(standardsDoc),
+    false,
+    'standards.md 不得把同服务补传证据写成走 vs.mjs standing record 入口',
+  );
 
   const baDoc = readDoc('buildAccept');
   const videoSec = baDoc.split('\n## 视频\n')[1]?.split('\n## 归属、接管和交付验收\n')[0] ?? '';
