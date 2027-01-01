@@ -135,7 +135,23 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 
 `contract_sha256` 记出包时的契约指纹（验片员看的是那一版题目）；之后改了契约，下单门禁按 `CONTRACT_CHANGED` 拦，要重出包重验。
 
-`trust` 列出这一镜涉及的检查项：关键帧查 `grain`，视频查 `motion`，`hands_visible` 加 `hands`，`face_closeup` 加 `likeness-<系列>`。每一项核对「这一镜必须的验片路由」和「该考卷要求的路由」都有的那几条：例如脸部特写镜头的 `hands` 要核对 `video-qc` 和 `video-qc-b` 两位。某项没考过（`trust.json` 里不是 `trusted`）、读不回模型，或任一位读回的模型和考试时记的不同（例如路由换了候选），这一项按 `untrusted` 处理：写进 `needs_human`，`needs_human_detail` 里标「待你看」并附这一镜的放大裁图路径（对照图的不算）。
+`trust` 列出这一镜涉及的检查项：关键帧查 `grain`，视频查 `motion`，`hands_visible` 加 `hands`，`face_closeup` 加 `likeness-<系列>`。每一项核对「这一镜必须的验片路由」和「该考卷要求的路由」都有的那几条：例如脸部特写镜头的 `hands` 要核对 `video-qc` 和 `video-qc-b` 两位。某项没考过（`trust.json` 里不是 `trusted`，包括不可信与样本不足）、读不回模型，或任一位读回的模型和考试时记的不同（例如路由换了候选），这一项按非可信处理：写进 `needs_human`，`needs_human_detail` 里标「待你看」并附这一镜的放大裁图路径（对照图的不算）。
+
+## 特写人物观察项（`vs.mjs qc observe`）
+
+当 `likeness-<系列>` 考卷不是 `trusted`（包括不可信和样本不足）时，镜头 `report.json` 仍记 `result: "needs_human"`（原验片报告不改，不把观察项记成已通过）。主控可通过 `vs.mjs qc observe` 登记这一项的观察项处置，写进只追加账本 `qc/observations.jsonl`：
+
+```sh
+node scripts/vs.mjs qc observe \
+  --film <片子目录> --shot <镜头号> --attempt <N> \
+  --session <主控会话> --reason <依据> \
+  [--crop <片内放大裁图>]... [--item <likeness检查项>] [--json]
+```
+
+- **只限 `likeness` 检查项**：允许登记的检查项仅限 `likeness` / `likeness-<系列>` 且该项在 `report.json` 的 `needs_human` 中、考卷状态不是 `trusted`、`report.result === "needs_human"` 且无缺陷。`hands`、同型号（`same_verifier`）、程序（`program`）、通道漂移（`route_drift`）等其他待你看项和 `fail` 结论均禁止登记或放行，手部仍停。
+- **只认片子登记的主控会话**：调用会话（依次取 `CINDY_SESSION_ID`、`XDT_SESSION_ID`、`VIDEO_STUDIO_SESSION_ID`，缺失时拒绝）与 `--session` 都必须匹配 `film.json` 里的 `director_session`（且不能是 `workers.jsonl` 中的非主控角色）；制作会话或其他会话一律拒绝，不写账本。
+- **放大裁图与可追溯**：至少附一张片内普通放大裁图（未传 `--crop` 时默认取 `report.json` 该项 `needs_human_detail[].crops`），账本记录 `report_path`、`report_sha256`、输入图指纹、每张裁图的相对路径与 SHA-256、依据与登记人；原 `report.json` 一个字不改。
+- **全片 480P 确认卡附图**：`deliver prepare` 准备全片 480P 确认卡（`film_wide: true`）时，自动汇总卡片覆盖镜头上的全部有效观察项（同一镜头、类型和端点按最新报告取用，待终审候选和混合待确认观察记录不能覆盖已生效项），校对每张裁图指纹，检查裁图和来源图的隔离状态并附进卡片的 `images` 与 `observations` 清单（含镜号、检查项、裁图路径与 SHA-256）；卡片版式与按钮不变；没有观察项时卡片内容与改前一致。
 
 ## 旧片验片约定（`qc/policy.json`，#530）
 

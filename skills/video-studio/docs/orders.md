@@ -117,7 +117,7 @@ node scripts/vs.mjs resume --film "$film" --scope preproduction --by "$recorder"
 
 | 规则码 | 拦截条件 |
 |---|---|
-| `INPUT_NOT_PASSED` | 输入图最新关键帧验片 `report.json` 缺失或 `result !== "pass"` |
+| `INPUT_NOT_PASSED` | 输入图最新关键帧验片 `report.json` 缺失，或既非 `result === "pass"` 也不满足「仅因 `likeness` 待你看且已由片子主控登记有效观察项」（含 `final_review_required: true`、`hands`/`same_verifier`/`program`/`route_drift` 等非 `likeness` 待你看项、`fail` 结论，或观察项报告/裁图指纹不符） |
 | `CHAIN_INCOMPLETE` | 输入图来路链缺少 `film.json.required_chain` 中任一步骤 |
 | `CONTRACT_CHANGED` | 验片报告记录的 `contract_sha256` 与当前 `vs.mjs contract` 不一致 |
 | `NO_LINEAGE` | 输入图在 `orders.jsonl` 中查不到合法来路 |

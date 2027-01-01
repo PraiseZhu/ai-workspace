@@ -1,7 +1,7 @@
 import { checkActualRefs, quarantineRecord, rejectQuarantinedSource } from './quarantine.mjs';
 import { sceneSourceSha256 } from './render-record.mjs';
 import { crc32 } from 'node:zlib';
-import { decodePng, isPngBuffer } from './qc-vision.mjs';
+import { decodePng, isPngBuffer, resolveLikenessObservationPass } from './qc-vision.mjs';
 import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
 import { checkStanding, mjWebEditVersion, STANDING_CATEGORIES } from './standing.mjs';
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
@@ -646,8 +646,9 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       );
     }
 
-    // 5. Latest QC must be pass (INPUT_NOT_PASSED); candidate-stage face_closeup pass requires final double-QC first.
-    if (!latestQc || latestQc.data?.result !== 'pass' || latestQc.data?.final_review_required === true) {
+    // 5. Latest QC must be pass (INPUT_NOT_PASSED), or only likeness needs_human with a valid director observation;
+    // candidate-stage face_closeup pass still requires final double-QC first.
+    if (!latestQc || latestQc.data?.final_review_required === true) {
       const reason =
         latestQc?.data?.final_review_required === true
           ? `镜头 ${params.shot} 输入图只有候选版单路验片（只过 video-qc），须按 --stage final --force 补齐双人复核后再下视频单`
@@ -657,6 +658,26 @@ export function validateOrderGate(filmDir, params, opts = {}) {
         latest_result: latestQc?.data?.result ?? null,
         ...(latestQc?.data?.final_review_required === true ? { final_review_required: true } : {}),
       });
+    }
+    if (latestQc.data?.result !== 'pass') {
+      const obsPass = resolveLikenessObservationPass(dir, {
+        film,
+        reportPath: latestQc.path,
+        report: latestQc.data,
+        inputSha,
+      });
+      if (!obsPass.ok) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'INPUT_NOT_PASSED',
+          `镜头 ${params.shot} 输入图最新验片结论不是 pass（当前：${latestQc.data?.result ?? '无验片记录'}；${obsPass.reason}）`,
+          {
+            shot: params.shot,
+            latest_result: latestQc.data?.result ?? null,
+            observation_rejected: obsPass.reason,
+          },
+        );
+      }
     }
 
     // 6. Contract sha256 must match current contract (CONTRACT_CHANGED)
@@ -681,7 +702,8 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       lastEvidence = lastFrameEvidence(dir, params, lineageIndex) ?? { last_reason_missing: true };
       if (params.lastFile) {
         const sha = lastEvidence.last_sha;
-        const tail = checkOrderSlot(dir, orders, params.shot, params.lastFile, sha, 'last')?.data;
+        const tailQc = checkOrderSlot(dir, orders, params.shot, params.lastFile, sha, 'last');
+        const tail = tailQc?.data;
         if (hasLastReference(currentContract)) {
           if (!sha || !lastEvidence.last_lineage) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'NO_LINEAGE', '尾帧不可读或缺少合法来路');
@@ -689,8 +711,19 @@ export function validateOrderGate(filmDir, params, opts = {}) {
           if (sha === inputSha || (tail && tail.endpoint !== 'last')) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '尾帧须有独立的尾端验片记录');
           }
-          if (tail?.result !== 'pass' || tail.final_review_required) {
+          if (!tail || tail.final_review_required) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'INPUT_NOT_PASSED', '尾帧最新验片未通过');
+          }
+          if (tail.result !== 'pass') {
+            const tailObs = resolveLikenessObservationPass(dir, {
+              film,
+              reportPath: tailQc.path,
+              report: tail,
+              inputSha: sha,
+            });
+            if (!tailObs.ok) {
+              throw new VsError(EXIT_CODES.RULE_REJECTED, 'INPUT_NOT_PASSED', `尾帧最新验片未通过（${tailObs.reason}）`);
+            }
           }
           if (tail.contract_sha256 !== currentContract.contract_sha256) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'CONTRACT_CHANGED', '尾帧契约发生变化');
