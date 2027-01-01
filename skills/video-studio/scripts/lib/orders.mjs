@@ -319,6 +319,71 @@ function mjOrderChannel(params) {
   return { channel, engine };
 }
 
+function mivoOrderChannel(params) {
+  const raw = [params.capability, params.routeDeclared]
+    .map(value => String(value || '').trim().toLowerCase())
+    .filter(Boolean);
+  const channels = raw.filter(value => value.startsWith('mivo-'));
+  if (!channels.length) return { channel: 'mivo' };
+  const channel = channels[0];
+  if (raw.some(value => value !== channel))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MIVO_CHANNEL_MISMATCH', 'Mivo 通道与声明路由不一致');
+  return { channel };
+}
+
+function assertExternalOrderStanding(dir, { channel, step, dedupeKey, opts }) {
+  const standing = checkStanding(dir, {
+    env: opts.env,
+    configPath: opts.configPath,
+    pubPath: opts.pubPath,
+    channel,
+    requestKey: dedupeKey,
+  });
+  if (standing.ok) return;
+
+  let hasStandingLedger = false;
+  try {
+    hasStandingLedger = Boolean(lstatSync(join(dir, 'standing', 'ledger.jsonl'), { throwIfNoEntry: false }));
+  } catch {
+    hasStandingLedger = true;
+  }
+  const isVideo = step === 'video';
+  const issues = standing.issues.filter((issue) => {
+    // 预算由 assertOrderBudgetAndModel 统一把关，去重与 --supersedes 由 orders.mjs 下方原逻辑把关，
+    // 不让开拍前 v*/receipts.jsonl 的无 request_key 回执（UNKNOWN_RECEIPT_STATE）误拦新单。
+    if (issue.category === STANDING_CATEGORIES.OVER_BUDGET) return false;
+    if (issue.category === STANDING_CATEGORIES.UNKNOWN_ORDER) return false;
+    if (issue.code === 'MISSING_STANDING_RECORD' && !hasStandingLedger) {
+      return false;
+    }
+    if (issue.category === STANDING_CATEGORIES.NEW_PLATFORM) {
+      if (isVideo) return false;
+      if (issue.code === 'MISSING_KIT' && !hasStandingLedger) return false;
+    }
+    return true;
+  });
+  if (issues.length === 0) return;
+
+  const kitNotAllowed = issues.find((issue) => issue.code === 'CHANNEL_NOT_IN_KIT');
+  if (kitNotAllowed) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHANNEL_NOT_IN_KIT', kitNotAllowed.message);
+  }
+  const kitError = issues.find((issue) => issue.category === STANDING_CATEGORIES.NEW_PLATFORM);
+  if (kitError) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, kitError.code || 'INVALID_KIT', kitError.message);
+  }
+  const revoked = issues.find((issue) => issue.category === STANDING_CATEGORIES.REVOKED);
+  if (revoked) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, revoked.code || 'STANDING_REVOKED', revoked.message);
+  }
+  const standingBasis = issues.find((issue) => issue.category === STANDING_CATEGORIES.MISSING_BASIS);
+  if (standingBasis) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, standingBasis.code || 'INVALID_STANDING', standingBasis.message);
+  }
+  const first = issues[0];
+  throw new VsError(EXIT_CODES.RULE_REJECTED, first.code || 'EGRESS_DENIED', first.message);
+}
+
 export function validateOrderGate(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
@@ -327,7 +392,11 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const step = String(params.step || '').trim();
   const service = String(params.service || 'mivo').trim().toLowerCase();
   const mj = service === 'mj-web';
-  const { channel, engine } = mj ? mjOrderChannel(params) : { channel: service };
+  const { channel, engine } = mj
+    ? mjOrderChannel(params)
+    : service === 'mivo'
+      ? mivoOrderChannel(params)
+      : { channel: service };
   if (!mj && !['mivo', 'local', 'local-render'].includes(service))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止向新服务下单');
   if (params.slot !== undefined && (typeof params.slot !== 'string' || !/^[a-z0-9_-]+$/.test(params.slot)))
@@ -420,7 +489,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   }
 
   // Signed budget balance (NO_BUDGET) and approved video model (MODEL_NOT_APPROVED) gate (issue #284)
-  assertOrderBudgetAndModel(
+  const budgetGate = assertOrderBudgetAndModel(
     dir,
     {
       film,
@@ -633,6 +702,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   // Dedupe check (when not superseding a timed-out order)
   const baseKey = `${params.shot}|${version}|${step}|${inputSha || ''}`;
   const dedupeKey = params.slot ? `${baseKey}|${params.slot}` : baseKey;
+  const replaced = String(params.supersedes ?? '').trim();
   if (mj) {
     const standing = checkStanding(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath,
       channel, requestKey: dedupeKey });
@@ -641,9 +711,10 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, unknown ? 'CHECK_ORDER_FIRST' : 'EGRESS_DENIED',
         (unknown || standing.issues[0]).message);
     }
+  } else if (budgetGate.billing.paid) {
+    assertExternalOrderStanding(dir, { channel, step, dedupeKey, opts });
   }
   assertRepairStrategy(orders, params);
-  const replaced = String(params.supersedes ?? '').trim();
   if (modern && replaced) {
     const original = orders.find(o => o.type === 'order' && o.order_id === replaced);
     if (!original || original.shot !== params.shot || original.step !== step ||

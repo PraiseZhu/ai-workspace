@@ -29,6 +29,14 @@ node scripts/vs.mjs order list --film "$film" --service mj-web --pending --json
 
 标为 `unknown_acceptance` 后**只查不重下**：不会自动重下或自动催收，也不放宽重复下单和付费额度检查；同去重键再次下单仍报 `CHECK_ORDER_FIRST`，复用单号仍报 `DUPLICATE_ORDER_ID`。核实平台历史与素材库后，有结果则执行 `order collect`，确认未受理或失败则执行 `order fail`。
 
+## 外部出图通道画风套装门禁
+
+`vs.mjs order add` 对所有会付费或外传的外部**出图**通道（包括 `mj-web`、`mivo` 等）在下单前都会按对应通道核对片子的画风套装与按片授权（`standing`），不只核 `mj-web`；**视频单（`--step video`）照旧由已签视频模型、预算和范围门禁把关**，不按静态图画风套装拦下。
+
+- **套装外通道拒收**：片子已绑定画风套装但本次外部出图通道不在套装允许列表内（例如套装只有 `mj-web-9` 时执行 `order add --service mivo` 静图单），以退出码 `3`、`CHANNEL_NOT_IN_KIT` 拒收，不向 `orders.jsonl` 写任何行（即使尚未建 `standing/ledger.jsonl` 也不被缺依据错误掩盖，传入 `--supersedes` 也不能绕过）。
+- **套装与授权异常拒收**：套装冲突或损坏（`KIT_CONFLICT` / `INVALID_KIT`）时外部出图下单拒收；已建 `standing/ledger.jsonl` 但授权已撤回、意图改口或账本损坏时，外部出图单与视频单均拒收不写账。
+- **不误拦范围**：套装包含对应通道（如含 `mivo-9` / `mivo-edit`）时照常下单；本机做法 C 渲染（`--step render --service local|local-render`）不走外部通道套装门禁；未绑定画风套装且未建 `standing/ledger.jsonl` 的旧片子与测试夹具照原样放行；带 `--supersedes` 的合法补单不被 `standing` 的在途单未知状态（`UNKNOWN_ORDER`）误拦；`mj-web` 原有外传门禁与错误码（`EGRESS_DENIED` / `CHECK_ORDER_FIRST`）保持不变。
+
 ## 用户暂停期间
 
 付费下单前用 `order check` 提交本次预计用量，遇到 `FILM_PAUSED` 立即停下，核对错误中的记录人和叫停时间。暂停期间禁止付费下单和升档，可继续查单、收取已有结果。只有用户明确恢复并登记 `resume` 后才能继续下单。
