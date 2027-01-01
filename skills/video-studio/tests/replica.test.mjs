@@ -878,7 +878,7 @@ function runReplicaWithExternalFilmAction(
     extScript,
     [
       "import { execFileSync } from 'node:child_process';",
-      "import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';",
+      "import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';",
       "import { join } from 'node:path';",
       "import { deflateSync } from 'node:zlib';",
       `const TRIGGER = ${JSON.stringify(triggerFile)};`,
@@ -1110,6 +1110,46 @@ test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保
   });
   assert.equal(verify2.exitCode, 0, JSON.stringify(verify2.reasons));
   assert.equal(verify2.ok, true);
+
+  // 子场景 1c：另一会话在保存点中复用已有松散 blob 且刷新其 mtime，内容 SHA-256 不变时不得误判失败
+  const { res: run3, meta: sp3 } = runReplicaWithExternalFilmAction(t, {
+    filmDir: fx.filmDir,
+    plan,
+    sessionId: 'runner-session-self',
+    env: { ...env, CINDY_SESSION_ID: 'runner-session-self' },
+    scriptsDir,
+    repoRoot: repoDir,
+    name: 'sc1-reuse-blob-mtime',
+    externalCode: `
+      const reusedBlob = git(['hash-object', '-w', '--stdin'], 'concurrent savepoint payload 1\\n');
+      const reusedObjPath = join(FILM_DIR, '.git', 'objects', reusedBlob.slice(0, 2), reusedBlob.slice(2));
+      const futureTime = new Date(Date.now() + 5_000);
+      utimesSync(reusedObjPath, futureTime, futureTime);
+      const t4 = git(['mktree'], '100644 blob ' + reusedBlob + '\\tsavepoint-reused.txt\\n');
+      const c4 = git(['commit-tree', t4, '-p', ${JSON.stringify(sp2.oids[5])}, '-m', 'savepoint turn 4 reuse blob']);
+      git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-session-alpha', c4]);
+      writeFileSync(OUT, JSON.stringify({ reusedBlob, oids: [t4, c4] }), 'utf8');
+    `,
+  });
+  assert.equal(run3.exitCode, 0, JSON.stringify(run3.report.failure_reasons));
+  assert.deepEqual(run3.report.real_dir_diffs, []);
+  assert.equal(run3.report.host_savepoint_diffs.length, 4, '仅新增的 tree/commit 对象与更新的 ref/log 应入列，未改内容的复用 blob 不得误报');
+  const objOids3 = new Set(
+    run3.report.host_savepoint_diffs.filter((d) => d.category === 'savepoint_object').map((d) => d.basis.oid),
+  );
+  assert.equal(objOids3.has(sp3.reusedBlob), false, '内容未变的复用松散 blob 不应出现在差异中');
+  for (const oid of sp3.oids) {
+    assert.ok(objOids3.has(oid), `新增保存点对象 ${oid} 应归入 host_savepoint_diffs`);
+  }
+  const verify3 = verifyReplica({
+    filmDir: fx.filmDir,
+    reportPath: run3.report_path,
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(verify3.exitCode, 0, JSON.stringify(verify3.reasons));
+  assert.equal(verify3.ok, true);
 });
 
 test('SC2 保存点反例：工作区改动、同会话保存点、分支可达对象、非保存点 .git 变化、读不出对象与伪造报告均退出 2', (t) => {
@@ -1299,6 +1339,7 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
         const excludePath = join(FILM_DIR, '.git', 'info', 'exclude');
         mkdirSync(join(FILM_DIR, '.git', 'info'), { recursive: true });
         writeFileSync(excludePath, '# mutated exclude\\n*.tmp\\n', 'utf8');
+        symlinkSync('config', join(FILM_DIR, '.git', 'config-alias'));
       `,
     });
     assert.equal(res.exitCode, 2);
@@ -1306,6 +1347,7 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
     const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
     assert.ok(diffPaths.has('.git/refs/heads/extra-branch'), '伴随保存点的新建普通分支必须计入 real_dir_diffs');
     assert.ok(diffPaths.has('.git/info/exclude'), '伴随保存点的 .git/info/exclude 变更必须计入 real_dir_diffs');
+    assert.ok(diffPaths.has('.git/config-alias'), '伴随保存点的 .git 符号链接新增必须计入 real_dir_diffs');
     const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
@@ -1329,6 +1371,31 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
     assert.equal(res.report.host_savepoint_diffs.length, 0);
     const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
     assert.ok(diffPaths.has('.git/HEAD'), `新建 .git 必须列出 .git/HEAD，实际：${JSON.stringify(res.report.real_dir_diffs)}`);
+    const v = verifyReplica({ reportPath: res.report_path, repoRoot: sharedRepoDir, scriptsDir: sharedScriptsDir, env });
+    assert.equal(v.exitCode, 2);
+  }
+
+  // 反例 3E：跑前无 .git 的片子在运行期间通过 --separate-git-dir 生成普通 .git 文件（gitfile），必须退出 2 并列出 .git
+  {
+    const { fx, env } = withLegacyFixture(t, 'vs-replica-sc2-gitfile-midrun-');
+    const separateGitDir = mkdtempSync(join(tmpdir(), 'vs-replica-separate-git-'));
+    t.after(() => rmSync(separateGitDir, { recursive: true, force: true }));
+    const { res } = runReplicaWithExternalFilmAction(t, {
+      filmDir: fx.filmDir,
+      plan,
+      sessionId: 'self-sess',
+      env,
+      scriptsDir: sharedScriptsDir,
+      repoRoot: sharedRepoDir,
+      name: 'neg-gitfile-midrun',
+      externalCode: `
+        git(['init', '-b', 'main', '--separate-git-dir', ${JSON.stringify(separateGitDir)}]);
+      `,
+    });
+    assert.equal(res.exitCode, 2, '运行期间新建 .git 文件（gitfile）必须退出 2');
+    assert.equal(res.report.host_savepoint_diffs.length, 0);
+    const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
+    assert.ok(diffPaths.has('.git'), `新建 .git 文件必须列出 .git，实际：${JSON.stringify(res.report.real_dir_diffs)}`);
     const v = verifyReplica({ reportPath: res.report_path, repoRoot: sharedRepoDir, scriptsDir: sharedScriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
@@ -2088,6 +2155,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     const shellCmdSubVarTarget = join(fx.filmDir, 'miswrite-cmdsub-var.txt');
     const shellCmdSubSplitTarget = join(fx.filmDir, 'miswrite-cmdsub-split.txt');
     const ffprobeOutTarget = join(fx.filmDir, 'probe.json');
+    const pyFfprobeOutTarget = join(fx.filmDir, 'py-probe.json');
     const filmParent = dirname(fx.filmDir);
     const filmLeaf = fx.filmDir.slice(filmParent.length + 1);
     const writeFilterCases = [
@@ -2115,6 +2183,11 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         label: 'ffprobe-output',
         rel: 'probe.json',
         line: `spawnSync('ffprobe', ['-v', 'quiet', '-of', 'json', '-show_program_version', '-o', ${JSON.stringify(ffprobeOutTarget)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'py-ffprobe-output',
+        rel: 'py-probe.json',
+        line: `spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; subprocess.run(["ffprobe", "-v", "quiet", "-of", "json", "-show_program_version", "-o", sys.argv[1]])', ${JSON.stringify(pyFfprobeOutTarget)}], { encoding: 'utf8' });`,
       },
       {
         label: 'shell-local-var-swallow',
@@ -2171,6 +2244,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     assert.equal(existsSync(shellCmdSubVarTarget), false);
     assert.equal(existsSync(shellCmdSubSplitTarget), false);
     assert.equal(existsSync(ffprobeOutTarget), false);
+    assert.equal(existsSync(pyFfprobeOutTarget), false);
 
     // 异步 spawn git diff --output=<真实片子>/changes.patch 即使吞错退出 0 也必须退出 2 并列出目标文件
     const gitOutTarget1 = join(fx.filmDir, 'changes.patch');

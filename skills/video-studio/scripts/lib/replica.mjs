@@ -17,6 +17,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -562,10 +563,30 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        _write_flags = 0',
     '        for _attr in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"):',
     '            _write_flags |= getattr(os, _attr, 0)',
-    '        _ro_cmds = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "rg", "ffprobe", "readlink", "realpath", "shasum", "sha256sum", "md5", "md5sum"}',
+    '        _ro_cmds = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "rg", "readlink", "realpath", "shasum", "sha256sum", "md5", "md5sum"}',
     '        _in_guard = False',
     '',
-    '        def _canonical(raw):',
+    '        def _decode(raw):',
+    '            if raw is None:',
+    '                return ""',
+    '            if isinstance(raw, bytes):',
+    '                try:',
+    '                    return os.fsdecode(raw)',
+    '                except Exception:',
+    '                    return ""',
+    '            if hasattr(raw, "__fspath__"):',
+    '                try:',
+    '                    raw = os.fspath(raw)',
+    '                except Exception:',
+    '                    return ""',
+    '                if isinstance(raw, bytes):',
+    '                    try:',
+    '                        return os.fsdecode(raw)',
+    '                    except Exception:',
+    '                        return ""',
+    '            return raw if isinstance(raw, str) else str(raw)',
+    '',
+    '        def _canonical(raw, base_dir=None):',
     '            if isinstance(raw, bytes):',
     '                try:',
     '                    raw = os.fsdecode(raw)',
@@ -577,7 +598,10 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '                    raw = os.fsdecode(raw)',
     '            if not isinstance(raw, str) or not raw:',
     '                return None',
-    '            abs_p = os.path.abspath(raw)',
+    '            if base_dir and not os.path.isabs(raw):',
+    '                abs_p = os.path.abspath(os.path.join(base_dir, raw))',
+    '            else:',
+    '                abs_p = os.path.abspath(raw)',
     '            parts = []',
     '            cur = abs_p',
     '            while True:',
@@ -593,8 +617,8 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '                parts.append(os.path.basename(cur))',
     '                cur = parent',
     '',
-    '        def _match(raw):',
-    '            target = _canonical(raw)',
+    '        def _match(raw, base_dir=None):',
+    '            target = _canonical(raw, base_dir)',
     '            if not target:',
     '                return None',
     '            for entry in _roots:',
@@ -647,6 +671,118 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '                    _in_guard = False',
     '            raise PermissionError(13, f"replica write-guard blocked {op} on {hit[\'root\']}/{hit[\'path\']}", hit["path"])',
     '',
+    '        def _normalize_env(env_map):',
+    '            if env_map is None:',
+    '                return None',
+    '            if isinstance(env_map, dict):',
+    '                return {_decode(k): _decode(v) for k, v in env_map.items()}',
+    '            return {}',
+    '',
+    '        def _env_preserves_guard(env_map, kind):',
+    '            norm = _normalize_env(env_map)',
+    '            if norm is None:',
+    '                return True',
+    '            if not norm.get("VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG"):',
+    '                return False',
+    '            if kind == "node":',
+    '                preload = _cfg.get("preloadUrl") or "_write-guard.mjs"',
+    '                return preload in (norm.get("NODE_OPTIONS") or "")',
+    '            if kind == "python":',
+    '                py_dir = _cfg.get("pyGuardDir") or "_py-guard"',
+    '                return py_dir in (norm.get("PYTHONPATH") or "")',
+    '            return False',
+    '',
+    '        def _has_py_isolated_flag(args_list):',
+    '            for a in args_list:',
+    '                if a == "--" or a in ("-c", "-m") or not a.startswith("-") or a == "-":',
+    '                    break',
+    '                if not a.startswith("--"):',
+    '                    body = a[1:]',
+    '                    if any(ch in body for ch in "IES"):',
+    '                        return True',
+    '                    if "c" in body or "m" in body:',
+    '                        break',
+    '            return False',
+    '',
+    '        def _check_ffprobe(items, base_cwd, env_map, op_name):',
+    '            eff_env = _normalize_env(env_map)',
+    '            ffreport = (eff_env if eff_env is not None else os.environ).get("FFREPORT") or ""',
+    '            if ffreport:',
+    '                has_file_spec = False',
+    '                for part in ffreport.split(":"):',
+    '                    if part.startswith("file="):',
+    '                        has_file_spec = True',
+    '                        hit = _match(part[5:], base_cwd)',
+    '                        if hit:',
+    '                            _record_and_deny(hit, f"{op_name}:env:FFREPORT")',
+    '                hit = _match_in_text(ffreport)',
+    '                if hit:',
+    '                    _record_and_deny(hit, f"{op_name}:env:FFREPORT")',
+    '                if not has_file_spec:',
+    '                    chit = _match(base_cwd)',
+    '                    if chit:',
+    '                        _record_and_deny(chit, f"{op_name}:env:FFREPORT")',
+    '            args_list = items[1:]',
+    '            end_opts = False',
+    '            i = 0',
+    '            while i < len(args_list):',
+    '                a = args_list[i]',
+    '                if not end_opts and a == "--":',
+    '                    end_opts = True',
+    '                    i += 1',
+    '                    continue',
+    '                if end_opts:',
+    '                    i += 1',
+    '                    continue',
+    '                out_target = None',
+    '                if a in ("-o", "-output", "--output"):',
+    '                    out_target = args_list[i + 1] if i + 1 < len(args_list) else None',
+    '                    i += 1',
+    '                elif a.startswith("--output="):',
+    '                    out_target = a[9:]',
+    '                elif a.startswith("-output="):',
+    '                    out_target = a[8:]',
+    '                elif a.startswith("-o="):',
+    '                    out_target = a[3:]',
+    '                elif a.startswith("-o") and len(a) > 2 and not a.startswith("-of"):',
+    '                    out_target = a[2:]',
+    '                elif a == "-report":',
+    '                    chit = _match(base_cwd)',
+    '                    if chit:',
+    '                        _record_and_deny(chit, f"{op_name}:report")',
+    '                if out_target:',
+    '                    hit = _match(out_target, base_cwd)',
+    '                    if hit:',
+    '                        _record_and_deny(hit, op_name)',
+    '                i += 1',
+    '',
+    '        def _check_subproc(exe, raw_argv, cwd, env_map, op_name):',
+    '            cwd_str = _decode(cwd)',
+    '            base_cwd = cwd_str or os.getcwd()',
+    '            items = [_decode(raw_argv)] if isinstance(raw_argv, (str, bytes)) else ([_decode(x) for x in raw_argv] if isinstance(raw_argv, (list, tuple)) else [])',
+    '            cmd_raw = _decode(exe) or (items[0] if items else "")',
+    '            cmd_name = os.path.basename(cmd_raw).lower()',
+    '            if cmd_name.endswith(".exe"):',
+    '                cmd_name = cmd_name[:-4]',
+    '            if cmd_name == "ffprobe":',
+    '                _check_ffprobe(items, base_cwd, env_map, op_name)',
+    '                return',
+    '            is_python = cmd_name in ("python", "python3") or cmd_name.startswith("python3.")',
+    '            is_node = cmd_name == "node"',
+    '            is_guarded_child = (is_node and _env_preserves_guard(env_map, "node")) or (',
+    '                is_python and _env_preserves_guard(env_map, "python") and not _has_py_isolated_flag(items[1:])',
+    '            )',
+    '            if cwd_str and not is_guarded_child and cmd_name not in _ro_cmds:',
+    '                chit = _match(cwd_str)',
+    '                if chit:',
+    '                    _record_and_deny(chit, f"{op_name}:cwd")',
+    '            if cmd_name in _ro_cmds or is_guarded_child:',
+    '                return',
+    '            for s in items:',
+    '                hit = _match(s, base_cwd) or _match_in_text(s)',
+    '                if hit:',
+    '                    _record_and_deny(hit, op_name)',
+    '',
     '        def _audit_hook(event, args):',
     '            if _in_guard:',
     '                return',
@@ -681,24 +817,18 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '                if hit:',
     '                    _record_and_deny(hit, f"python.{event}")',
     '            elif event == "os.system" and args:',
-    '                cmd = os.fsdecode(args[0]) if isinstance(args[0], bytes) else str(args[0])',
+    '                cmd = _decode(args[0])',
     '                hit = _match_in_text(cmd)',
     '                if hit:',
     '                    _record_and_deny(hit, "python.os.system")',
     '            elif event == "subprocess.Popen" and len(args) >= 3:',
     '                exe, argv, cwd = args[0], args[1], args[2]',
-    '                if cwd:',
-    '                    chit = _match(cwd)',
-    '                    if chit:',
-    '                        _record_and_deny(chit, "python.subprocess.Popen:cwd")',
-    '                cmd_name = os.path.basename(str(exe or (argv[0] if isinstance(argv, (list, tuple)) and argv else ""))).lower()',
-    '                if cmd_name not in _ro_cmds and cmd_name not in ("node", "python", "python3"):',
-    '                    items = [argv] if isinstance(argv, (str, bytes)) else (list(argv) if isinstance(argv, (list, tuple)) else [])',
-    '                    for item in items:',
-    '                        s = os.fsdecode(item) if isinstance(item, bytes) else str(item)',
-    '                        hit = _match_in_text(s)',
-    '                        if hit:',
-    '                            _record_and_deny(hit, "python.subprocess.Popen")',
+    '                env_map = args[3] if len(args) >= 4 else None',
+    '                _check_subproc(exe, argv, cwd, env_map, "python.subprocess.Popen")',
+    '            elif event in ("os.posix_spawn", "os.exec") and len(args) >= 3:',
+    '                _check_subproc(args[0], args[1], None, args[2], f"python.{event}")',
+    '            elif event == "os.spawn" and len(args) >= 4:',
+    '                _check_subproc(args[1], args[2], None, args[3], "python.os.spawn")',
     '',
     '        sys.addaudithook(_audit_hook)',
     '',
@@ -1495,8 +1625,17 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '      const envMap = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
     '      const ffreport = envMap && typeof envMap.FFREPORT === "string" ? envMap.FFREPORT : "";',
     '      if (ffreport) {',
+    '        let hasFileSpec = false;',
+    '        for (const part of ffreport.split(":")) {',
+    '          if (part.startsWith("file=")) {',
+    '            hasFileSpec = true;',
+    '            const fp = matchProtected(part.slice(5), baseCwd);',
+    '            if (fp) return recordViolation(fp, `child_process.${fnName}:env:FFREPORT`);',
+    '          }',
+    '        }',
     '        const fm = extractProtectedMatchFromText(ffreport, baseCwd);',
     '        if (fm) return recordViolation(fm, `child_process.${fnName}:env:FFREPORT`);',
+    '        if (!hasFileSpec && cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:env:FFREPORT`);',
     '      }',
     '      let endOpts = false;',
     '      for (let i = 0; i < strArgs.length; i += 1) {',
@@ -1507,6 +1646,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        if (a === "-o" || a === "-output" || a === "--output") { outTarget = strArgs[++i] ?? null; }',
     '        else if (a.startsWith("--output=")) { outTarget = a.slice("--output=".length); }',
     '        else if (a.startsWith("-output=")) { outTarget = a.slice("-output=".length); }',
+    '        else if (a.startsWith("-o=")) { outTarget = a.slice(3); }',
     '        else if (a.startsWith("-o") && a.length > 2 && !a.startsWith("-of")) { outTarget = a.slice(2); }',
     '        else if (a === "-report" && cwdMatch) { return recordViolation(cwdMatch, `child_process.${fnName}:report`); }',
     '        if (outTarget) {',
@@ -3060,11 +3200,30 @@ function classifyFilmHostSavepointDiffs({
 function snapshotFilmSavepointArea(filmDir) {
   const gitDir = join(filmDir, '.git');
   const gitSt = lstatSync(gitDir, { throwIfNoEntry: false });
-  if (!gitSt || gitSt.isSymbolicLink() || !gitSt.isDirectory()) {
-    return { isGitRepo: false, files: {}, looseObjects: new Map() };
+  if (!gitSt) {
+    return { exists: false, isGitRepo: false, files: {} };
   }
   const files = {};
-  const looseObjects = new Map();
+  if (gitSt.isSymbolicLink()) {
+    try {
+      files['.git'] = `symlink:${readlinkSync(gitDir)}`;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    return { exists: true, isGitRepo: false, files };
+  }
+  if (gitSt.isFile()) {
+    try {
+      files['.git'] = sha256File(gitDir);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    return { exists: true, isGitRepo: false, files };
+  }
+  if (!gitSt.isDirectory()) {
+    return { exists: false, isGitRepo: false, files: {} };
+  }
+
   const walkGitTree = (relBase) => {
     const absBase = join(filmDir, relBase);
     const st = lstatSync(absBase, { throwIfNoEntry: false });
@@ -3075,39 +3234,18 @@ function snapshotFilmSavepointArea(filmDir) {
     } catch {
       return;
     }
-    const isObjectsRoot = relBase === '.git/objects';
     for (const name of names) {
       const rel = `${relBase}/${name}`;
       const full = join(filmDir, rel);
       const entrySt = lstatSync(full, { throwIfNoEntry: false });
-      if (!entrySt || entrySt.isSymbolicLink()) continue;
-      if (isObjectsRoot && entrySt.isDirectory() && /^[0-9a-f]{2}$/.test(name)) {
-        let objs = [];
+      if (!entrySt) continue;
+      if (entrySt.isSymbolicLink()) {
         try {
-          objs = readdirSync(full);
-        } catch {
-          continue;
+          files[rel] = `symlink:${readlinkSync(full)}`;
+        } catch (error) {
+          if (error?.code !== 'ENOENT') throw error;
         }
-        for (const objName of objs) {
-          const objRel = `${rel}/${objName}`;
-          const objFull = join(filmDir, objRel);
-          const objSt = lstatSync(objFull, { throwIfNoEntry: false });
-          if (!objSt || objSt.isSymbolicLink()) continue;
-          if (objSt.isFile() && /^[0-9a-f]{38}$/.test(objName)) {
-            looseObjects.set(objRel, `${objSt.size}:${objSt.mtimeMs}`);
-          } else if (objSt.isDirectory()) {
-            walkGitTree(objRel);
-          } else if (objSt.isFile()) {
-            try {
-              files[objRel] = sha256File(objFull);
-            } catch (error) {
-              if (error?.code !== 'ENOENT') throw error;
-            }
-          }
-        }
-        continue;
-      }
-      if (entrySt.isDirectory()) {
+      } else if (entrySt.isDirectory()) {
         walkGitTree(rel);
       } else if (entrySt.isFile()) {
         try {
@@ -3119,99 +3257,21 @@ function snapshotFilmSavepointArea(filmDir) {
     }
   };
   walkGitTree('.git');
-  return { isGitRepo: true, files, looseObjects };
+  return { exists: true, isGitRepo: true, files };
 }
 
-function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
-  if (!beforeArea?.isGitRepo && !afterArea?.isGitRepo) {
-    return {
-      hasChanges: false,
-      beforeFiles: {},
-      afterFiles: {},
-      diff: { identical: true, added: [], removed: [], changed: [], unchanged_count: 0 },
-    };
-  }
-  const beforeMap = beforeArea?.isGitRepo ? beforeArea.files : {};
-  const afterMap = afterArea?.isGitRepo ? afterArea.files : {};
-  const beforeLoose = beforeArea?.isGitRepo ? beforeArea.looseObjects : new Map();
-  const afterLoose = afterArea?.isGitRepo ? afterArea.looseObjects : new Map();
-  const baseDiff = diffDirectorySnapshots(
-    { files: beforeMap },
-    { files: afterMap },
+function diffFilmSavepointArea(_filmDir, beforeArea, afterArea) {
+  const beforeFiles = beforeArea?.files || {};
+  const afterFiles = afterArea?.files || {};
+  const diff = diffDirectorySnapshots(
+    { files: beforeFiles },
+    { files: afterFiles },
   );
-  const addedLoose = [];
-  const removedLoose = [];
-  const changedLoose = [];
-  for (const [rel, afterSig] of afterLoose.entries()) {
-    if (!beforeLoose.has(rel)) {
-      addedLoose.push(rel);
-    } else if (beforeLoose.get(rel) !== afterSig) {
-      changedLoose.push(rel);
-    }
-  }
-  for (const rel of beforeLoose.keys()) {
-    if (!afterLoose.has(rel)) removedLoose.push(rel);
-  }
-  addedLoose.sort();
-  removedLoose.sort();
-  changedLoose.sort();
-
-  if (baseDiff.identical && addedLoose.length === 0 && removedLoose.length === 0 && changedLoose.length === 0) {
-    return {
-      hasChanges: false,
-      beforeFiles: { ...beforeMap },
-      afterFiles: { ...afterMap },
-      diff: baseDiff,
-    };
-  }
-
-  const beforeFiles = { ...beforeMap };
-  const afterFiles = { ...afterMap };
-  const added = [...baseDiff.added];
-  const removed = [...baseDiff.removed];
-  const changed = [...baseDiff.changed];
-  for (const rel of addedLoose) {
-    const full = join(filmDir, rel);
-    const st = lstatSync(full, { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
-    try {
-      afterFiles[rel] = sha256File(full);
-      added.push(rel);
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-  }
-  for (const rel of removedLoose) {
-    beforeFiles[rel] = beforeLoose.get(rel);
-    removed.push(rel);
-  }
-  for (const rel of changedLoose) {
-    const full = join(filmDir, rel);
-    const st = lstatSync(full, { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
-    try {
-      const afterSha = sha256File(full);
-      afterFiles[rel] = afterSha;
-      changed.push({ path: rel, before: beforeLoose.get(rel), after: afterSha });
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-  }
-  added.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  removed.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  changed.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const identical = added.length === 0 && removed.length === 0 && changed.length === 0;
   return {
-    hasChanges: !identical,
+    hasChanges: !diff.identical,
     beforeFiles,
     afterFiles,
-    diff: {
-      identical,
-      added,
-      removed,
-      changed,
-      unchanged_count: baseDiff.unchanged_count,
-    },
+    diff,
   };
 }
 
