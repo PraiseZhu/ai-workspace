@@ -154,6 +154,19 @@ function buildReadyFixture(t, { mode = 'modern', handsVisible = true, faceCloseu
   const likePos = writeExamAsset(fx.libDir, LIKENESS_SUITE, 'l-pos.png', 41);
   const likeNeg = writeExamAsset(fx.libDir, LIKENESS_SUITE, 'l-neg.png', refExamOnly.abs);
 
+  const likePosExtra = Array.from({ length: 9 }, (_, idx) => {
+    const id = `L${idx + 3}`;
+    const asset = writeExamAsset(fx.libDir, LIKENESS_SUITE, `l-pos-${idx + 2}.png`, 50 + idx);
+    return {
+      id,
+      file: asset.file,
+      sha256: asset.sha256,
+      answer: { has_defect: true },
+      source: { type: 'ruling_drift', character: 'E' },
+    };
+  });
+  const likeItemIds = ['L1', 'L2', ...likePosExtra.map((it) => it.id)];
+
   const manifestPath = join(fx.libDir, 'data', 'exam-manifest.json');
   writeJson(manifestPath, {
     schema: 1,
@@ -186,6 +199,7 @@ function buildReadyFixture(t, { mode = 'modern', handsVisible = true, faceCloseu
             answer: { has_defect: false },
             source: { type: 'g0_reference', file: refExamOnly.file, sha256: refExamOnly.sha256, character: 'F' },
           },
+          ...likePosExtra,
         ],
       },
     },
@@ -209,8 +223,8 @@ function buildReadyFixture(t, { mode = 'modern', handsVisible = true, faceCloseu
           kind: 'vision',
           status: suiteStatus(likeQc, likeQcB),
           by_route: {
-            ...(likeQc ? { 'video-qc': makeRouteGrade({ status: likeQc, model: MODEL_QC, items: ['L1', 'L2'] }) } : {}),
-            ...(likeQcB ? { 'video-qc-b': makeRouteGrade({ status: likeQcB, model: MODEL_QC_B, items: ['L1', 'L2'] }) } : {}),
+            ...(likeQc ? { 'video-qc': makeRouteGrade({ status: likeQc, model: MODEL_QC, items: likeItemIds }) } : {}),
+            ...(likeQcB ? { 'video-qc-b': makeRouteGrade({ status: likeQcB, model: MODEL_QC_B, items: likeItemIds }) } : {}),
           },
         },
       },

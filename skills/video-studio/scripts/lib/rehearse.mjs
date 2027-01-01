@@ -872,14 +872,16 @@ function seedQcPrerequisites(lib, shot, film) {
   if (shot.face_closeup) names.add(likenessSuiteForFilm(film));
   for (const name of names) {
     if (!manifest.suites[name]) {
-      const file = `assets/exam/rehearse/${name}.png`;
-      const image = join(lib, file);
-      mkdirSync(dirname(image), { recursive: true });
-      writePng(image, drawSyntheticScene(73, 240, 180, 1));
-      manifest.suites[name] = {
-        ...suiteConfig(name),
-        items: [{ id: 'rehearse-' + name, file, sha256: sha256File(image), answer: { has_defect: true } }],
-      };
+      const count = name.startsWith('likeness-') ? 10 : 1;
+      const items = Array.from({ length: count }, (_, idx) => {
+        const suffix = count === 1 ? '' : `-${idx + 1}`;
+        const file = `assets/exam/rehearse/${name}${suffix}.png`;
+        const image = join(lib, file);
+        mkdirSync(dirname(image), { recursive: true });
+        writePng(image, drawSyntheticScene(73 + idx * 5, 240, 180, 1));
+        return { id: `rehearse-${name}${suffix}`, file, sha256: sha256File(image), answer: { has_defect: true } };
+      });
+      manifest.suites[name] = { ...suiteConfig(name), items };
     }
     const covered = manifest.suites[name].items.map(item => item.id);
     const grade = model => ({
@@ -975,9 +977,14 @@ export function prepareLikenessSuiteInSandbox({ sandboxLibDir, realLibDir, copyF
   const character = simulatedCharacter ?? registerSandboxCharacter(copyFilmDir, width, height);
 
   const defs = [
-    { id: `${suite}-01`, name: 'drift-1.png', has_defect: true, seed: 31, variant: 1 },
-    { id: `${suite}-02`, name: 'drift-2.png', has_defect: true, seed: 47, variant: 1 },
-    { id: `${suite}-03`, name: 'match-1.png', has_defect: false, seed: 11, variant: 0 },
+    ...Array.from({ length: 10 }, (_, idx) => ({
+      id: `${suite}-${String(idx + 1).padStart(2, '0')}`,
+      name: `drift-${idx + 1}.png`,
+      has_defect: true,
+      seed: 31 + idx * 7,
+      variant: 1,
+    })),
+    { id: `${suite}-11`, name: 'match-1.png', has_defect: false, seed: 11, variant: 0 },
   ];
 
   const items = defs.map((d) => {

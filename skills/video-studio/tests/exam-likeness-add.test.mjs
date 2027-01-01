@@ -86,6 +86,9 @@ test('迁入片签批后建卷、盲包、双路判卷与重考', t => {
   const { [suite]: bank, ...rest } = read(manifest).suites;
   assert.deepEqual(rest, other);
   assert.equal(bank.items.length, 3);
+  for (let i = 2; i <= 10; i += 1) {
+    add({ file: sample, id: `drift-${i}`, 'has-defect': 'true', basis: 'decision.md', crop: `0,0,${10 + i},10`, character: 'CH01' });
+  }
   const status = ['exam', 'status', '--suite', suite];
   cli(status, 2, 'NO_EXAM_RESULT');
   for (const [route, model] of [['video-qc', 'model-a'], ['video-qc-b', 'model-b']]) {

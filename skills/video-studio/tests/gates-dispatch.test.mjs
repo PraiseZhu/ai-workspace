@@ -1011,9 +1011,25 @@ test('#521 签完开拍定稿，Neon 制作只交 Muse 验片，由 Astra 复核
   writeFileSync(filmJsonPath, JSON.stringify(filmObj));
   const manifestPath = join(e.libDir, 'data/exam-manifest.json');
   const manifest = readJson(manifestPath);
+  const extraLikeItems = Array.from({ length: 8 }, (_, idx) => {
+    const id = `like-drift-${idx + 3}`;
+    const rel = `assets/exam/likeness-synth-series/${id}.png`;
+    const abs = join(e.libDir, rel);
+    writePng(abs, syntheticScene(120 + idx, { width: 64, height: 64 }));
+    return {
+      id,
+      file: rel,
+      sha256: sha256(abs),
+      answer: { has_defect: true },
+      source: { type: 'synthetic', character: 'hero' },
+    };
+  });
   manifest.suites['likeness-synth-series'] = {
     defect: 'character_drift',
-    items: manifest.suites.hands.items.map((it) => ({ ...it, source: { ...it.source, character: 'hero' } })),
+    items: [
+      ...manifest.suites.hands.items.map((it) => ({ ...it, source: { ...it.source, character: 'hero' } })),
+      ...extraLikeItems,
+    ],
   };
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const trustPath = join(e.libDir, 'data/trust.json');
