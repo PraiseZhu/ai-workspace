@@ -170,6 +170,17 @@ export function clopperPearsonCi(tp, total, { level = 0.95 } = {}) {
 
 function routeRecallCi(routeEntry) {
   if (!routeEntry || routeEntry.valid === false) return null;
+  if (routeEntry.splits && typeof routeEntry.splits === 'object') {
+    const splitVals = Object.values(routeEntry.splits);
+    if (
+      splitVals.length > 0 &&
+      splitVals.every((g) => g && g.valid !== false && Number.isInteger(g.tp) && Number.isInteger(g.fn))
+    ) {
+      const tp = splitVals.reduce((acc, g) => acc + g.tp, 0);
+      const fn = splitVals.reduce((acc, g) => acc + g.fn, 0);
+      if (tp + fn > 0) return clopperPearsonCi(tp, tp + fn);
+    }
+  }
   if (Number.isInteger(routeEntry.tp) && Number.isInteger(routeEntry.fn) && routeEntry.tp + routeEntry.fn > 0) {
     return clopperPearsonCi(routeEntry.tp, routeEntry.tp + routeEntry.fn);
   }
@@ -182,6 +193,41 @@ function routeRecallCi(routeEntry) {
     return routeEntry.recall_ci;
   }
   return null;
+}
+
+function qwenCurrentGrades(qwenEntry, manifestSuite) {
+  if (!qwenEntry || typeof qwenEntry !== 'object') return [];
+  if (qwenEntry.stale_after_retire || readbackName(qwenEntry.model_readback) !== QWEN) return [];
+  const active = manifestSuite ? activeItems(manifestSuite) : null;
+  if (manifestSuite?.pair_version || (!qwenEntry.packs && qwenEntry.splits)) {
+    const targetBank = active ? bankHash(active) : qwenEntry.bank;
+    if (targetBank && qwenEntry.bank && qwenEntry.bank !== targetBank) return [];
+    return Object.values(qwenEntry.splits || {}).filter((g) => g && typeof g === 'object');
+  }
+  if (qwenEntry.packs && typeof qwenEntry.packs === 'object') {
+    const targetBank = active ? fullBankHash(active) : qwenEntry.bank;
+    return Object.values(qwenEntry.packs).filter(
+      (g) => g && typeof g === 'object' && (!targetBank || !g.bank || g.bank === targetBank),
+    );
+  }
+  return [qwenEntry];
+}
+
+function qwenHasValidCurrentGrade(qwenEntry, manifestSuite) {
+  const current = qwenCurrentGrades(qwenEntry, manifestSuite);
+  return current.length > 0 && current.some((g) => g.valid === true) && current.every((g) => g.valid !== false);
+}
+
+function qwenRecallCi(qwenEntry, manifestSuite) {
+  if (!qwenHasValidCurrentGrade(qwenEntry, manifestSuite)) return null;
+  const current = qwenCurrentGrades(qwenEntry, manifestSuite);
+  if (manifestSuite?.pair_version || (!qwenEntry.packs && qwenEntry.splits)) {
+    const tp = current.reduce((acc, g) => acc + (Number.isInteger(g.tp) ? g.tp : 0), 0);
+    const fn = current.reduce((acc, g) => acc + (Number.isInteger(g.fn) ? g.fn : 0), 0);
+    return tp + fn > 0 ? clopperPearsonCi(tp, tp + fn) : null;
+  }
+  const byIdx = Object.fromEntries(current.map((g, i) => [String(i), g]));
+  return pickSuiteRecallCi(byIdx);
 }
 
 function pickSuiteRecallCi(byRoute) {
@@ -353,22 +399,47 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback, moder
   const suite = trust?.suites?.[check];
   if (!suite) return { status: 'untrusted', reason: `检查项 ${check} 还没考过` };
   const likeness = isLikenessSuite(check);
+  const activeDefectCount = likeness && manifestSuite ? countActiveDefectItems(manifestSuite) : null;
+  if (suite.kind === 'vision' && readbackName(modelReadback) === QWEN && (modern || check === 'hands' || suite.by_model?.[QWEN])) {
+    if (!modern && routes.includes(route)) {
+      const qwenEntry = suite.by_model?.[QWEN];
+      if (
+        likeness &&
+        suite.status !== 'pending_retest' &&
+        qwenHasValidCurrentGrade(qwenEntry, manifestSuite) &&
+        ((activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
+          (activeDefectCount === null && qwenEntry?.status === STATUS_INSUFFICIENT_SAMPLE))
+      ) {
+        const ci = qwenRecallCi(qwenEntry, manifestSuite);
+        const defectCount = activeDefectCount ?? ci?.total ?? 0;
+        return {
+          status: STATUS_INSUFFICIENT_SAMPLE,
+          reason: insufficientSampleReason(defectCount, ci),
+          recall_ci: ci,
+          defect_items: defectCount,
+          min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+        };
+      }
+      if (qualifiedQwen(qwenEntry, manifestSuite, check)) {
+        return { status: 'trusted', reason: null };
+      }
+    }
+    return { status: 'untrusted', reason: qwenRequirement(manifestSuite) + ' ' + check };
+  }
   const slot = route === 'video-qc' && readbackName(modelReadback) === 'muse-ember-1.1' ? 'video-qc-b' : route;
   const byRoute = suite.by_route?.[slot];
   if (likeness && suite.status !== 'pending_retest' && !byRoute?.stale_after_retire) {
-    const activeDefectCount = manifestSuite ? countActiveDefectItems(manifestSuite) : null;
-    const routeDefects =
-      byRoute && Number.isInteger(byRoute.tp) && Number.isInteger(byRoute.fn)
-        ? byRoute.tp + byRoute.fn
-        : null;
-    const ci = routeRecallCi(byRoute) ?? pickSuiteRecallCi(suite.by_route);
+    const ci = routeRecallCi(byRoute) ?? (byRoute ? null : pickSuiteRecallCi(suite.by_route));
+    const routeDefects = ci?.total ?? null;
+    const hasValidRoute = Boolean(byRoute && byRoute.valid !== false && isReadbackKnown(byRoute.model_readback));
     const underSample =
-      (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
-      (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS) ||
-      suite.status === STATUS_INSUFFICIENT_SAMPLE ||
-      byRoute?.status === STATUS_INSUFFICIENT_SAMPLE;
-    if (underSample && byRoute?.valid !== false) {
-      const defectCount = activeDefectCount ?? routeDefects ?? ci?.total ?? 0;
+      activeDefectCount !== null
+        ? activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
+        : (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS) ||
+          suite.status === STATUS_INSUFFICIENT_SAMPLE ||
+          byRoute?.status === STATUS_INSUFFICIENT_SAMPLE;
+    if (underSample && (hasValidRoute || (!byRoute && suite.status === STATUS_INSUFFICIENT_SAMPLE))) {
+      const defectCount = activeDefectCount ?? routeDefects ?? 0;
       return {
         status: STATUS_INSUFFICIENT_SAMPLE,
         reason: insufficientSampleReason(defectCount, ci),
@@ -377,11 +448,6 @@ export function resolveTrustForCheck(trust, check, { route, modelReadback, moder
         min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
       };
     }
-  }
-  if (suite.kind === 'vision' && readbackName(modelReadback) === QWEN && (modern || check === 'hands' || suite.by_model?.[QWEN])) {
-    if (!modern && routes.includes(route) && qualifiedQwen(suite.by_model?.[QWEN], manifestSuite, check))
-      return { status: 'trusted', reason: null };
-    return { status: 'untrusted', reason: qwenRequirement(manifestSuite) + ' ' + check };
   }
   // 双路汇总留给旧片。新片重新核对 Muse 是否通过当前题库，不能只读单次判卷状态。
   if (modern && suite.kind === 'vision') {
@@ -1049,9 +1115,8 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   const activeDefectCount = likeness ? active.filter((i) => i.answer?.has_defect === true).length : null;
   const gradedDefectCount = tp + fn;
   const recallCi = likeness && check.valid ? clopperPearsonCi(tp, gradedDefectCount) : null;
-  const sampleInsufficient =
-    likeness &&
-    (activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS || gradedDefectCount < LIKENESS_MIN_DEFECT_ITEMS);
+  // 按全卷在用走样题数判 10 题门槛，避免 pair_version=1 分集（如 5+5=10）被单集题数误判样本不足。
+  const sampleInsufficient = likeness && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS;
   const routeOk = check.valid && recall === 1 && fp <= Math.min(1, cfg.max_false_positive ?? 1) && isReadbackKnown(verifierModel);
   let routeStatus;
   if (!check.valid || !isReadbackKnown(verifierModel)) {
@@ -1078,14 +1143,14 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     ...(likeness
       ? {
           recall_ci: recallCi,
-          defect_items: gradedDefectCount,
+          defect_items: activeDefectCount,
           min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
         }
       : {}),
     ...(!isReadbackKnown(verifierModel)
       ? { note: '读不回实际模型，不能作为可信依据' }
       : routeStatus === STATUS_INSUFFICIENT_SAMPLE
-        ? { note: insufficientSampleReason(Math.min(activeDefectCount, gradedDefectCount), recallCi) }
+        ? { note: insufficientSampleReason(activeDefectCount, recallCi) }
         : {}),
   };
   const trust = readTrust(libDir);
@@ -1100,13 +1165,18 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
       throw new VsError(2, 'DUPLICATE_EXAM_PACK', '该包号已登记，不能重复判卷');
     const bank = fullBankHash(active);
     const packs = { ...old?.packs, [pid]: { ...routeEntry, bank } };
-    entry[field][slot] = {
+    const nextQwen = {
       model_readback: routeEntry.model_readback, bank, packs,
       ...(old?.splits ? { splits: old.splits, split_bank: old.split_bank ?? old.bank } : {}),
-      ...(likeness ? { recall_ci: recallCi, defect_items: gradedDefectCount, min_defect_items: LIKENESS_MIN_DEFECT_ITEMS } : {}),
-      status: sampleInsufficient && check.valid
+    };
+    const qwenValid = qwenHasValidCurrentGrade(nextQwen, s);
+    const qwenCi = likeness ? qwenRecallCi(nextQwen, s) : null;
+    entry[field][slot] = {
+      ...nextQwen,
+      ...(likeness ? { recall_ci: qwenCi, defect_items: activeDefectCount, min_defect_items: LIKENESS_MIN_DEFECT_ITEMS } : {}),
+      status: sampleInsufficient && qwenValid
         ? STATUS_INSUFFICIENT_SAMPLE
-        : qualifiedFullPacks(packs, active)
+        : qualifiedFullPacks(packs, active) && !sampleInsufficient
           ? 'trusted'
           : 'untrusted',
     };
@@ -1116,10 +1186,25 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     const reuse = splitBank === key.bank && readbackName(old.model_readback) === readbackName(verifierModel);
     const results = { ...(reuse ? old.splits : {}), [key.split]: routeEntry };
     const grades = Object.values(results);
+    const totalTp = grades.reduce((acc, g) => acc + (Number.isInteger(g.tp) ? g.tp : 0), 0);
+    const totalFn = grades.reduce((acc, g) => acc + (Number.isInteger(g.fn) ? g.fn : 0), 0);
+    const totalTn = grades.reduce((acc, g) => acc + (Number.isInteger(g.tn) ? g.tn : 0), 0);
+    const allSplitsValid = grades.every((g) => g.valid !== false);
+    const splitRecallCi = likeness && allSplitsValid ? clopperPearsonCi(totalTp, totalTp + totalFn) : null;
     entry[field][slot] = {
       ...routeEntry, splits: results, bank: key.bank,
       ...(qwen && old?.packs ? { packs: old.packs } : {}),
-      status: sampleInsufficient && check.valid && isReadbackKnown(verifierModel)
+      ...(likeness
+        ? {
+            tp: totalTp,
+            fn: totalFn,
+            tn: totalTn,
+            recall_ci: splitRecallCi,
+            defect_items: activeDefectCount,
+            min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+          }
+        : {}),
+      status: sampleInsufficient && allSplitsValid && isReadbackKnown(verifierModel)
         ? STATUS_INSUFFICIENT_SAMPLE
         : splits.every(p => results[p]?.status === 'trusted')
           ? 'trusted'
@@ -1130,17 +1215,18 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     };
   }
   if (qwen) {
-    entry.status ??= sampleInsufficient && check.valid ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted';
+    const qwenValid = qwenHasValidCurrentGrade(entry[field][slot], s);
+    entry.status ??= sampleInsufficient && qwenValid ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted';
     trust.suites[suite] = entry;
     writeTrust(libDir, trust);
-    if (sampleInsufficient && check.valid) {
+    if (sampleInsufficient && qwenValid) {
       return {
         suite,
         route,
         ...routeEntry,
         rows,
         suite_status: STATUS_INSUFFICIENT_SAMPLE,
-        suite_reason: insufficientSampleReason(activeDefectCount, recallCi),
+        suite_reason: insufficientSampleReason(activeDefectCount, qwenRecallCi(entry[field][slot], s)),
       };
     }
     const qualified = qualifiedQwen(entry[field][slot], s, suite);
@@ -1190,11 +1276,22 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
   const likeness = isLikenessSuite(suite);
   const activeDefectCount = likeness && manifestSuite ? countActiveDefectItems(manifestSuite) : null;
   const byModel = entry.by_model ? structuredClone(entry.by_model) : undefined;
-  if (byModel?.[QWEN]?.packs && !qualifiedQwen(byModel[QWEN], manifestSuite, suite)) {
-    byModel[QWEN].status =
-      likeness && activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
-        ? STATUS_INSUFFICIENT_SAMPLE
-        : 'untrusted';
+  if (byModel?.[QWEN]) {
+    if (likeness) {
+      const qValid = qwenHasValidCurrentGrade(byModel[QWEN], manifestSuite);
+      const qCi = qwenRecallCi(byModel[QWEN], manifestSuite);
+      byModel[QWEN].recall_ci = qCi;
+      byModel[QWEN].defect_items = activeDefectCount ?? qCi?.total ?? null;
+      byModel[QWEN].min_defect_items = LIKENESS_MIN_DEFECT_ITEMS;
+      if (!qualifiedQwen(byModel[QWEN], manifestSuite, suite)) {
+        byModel[QWEN].status =
+          activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS && qValid
+            ? STATUS_INSUFFICIENT_SAMPLE
+            : 'untrusted';
+      }
+    } else if (byModel[QWEN].packs && !qualifiedQwen(byModel[QWEN], manifestSuite, suite)) {
+      byModel[QWEN].status = 'untrusted';
+    }
   }
   const retiredItems = manifestRetired.length
     ? manifestRetired
@@ -1209,11 +1306,11 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
       byRoute = Object.fromEntries(
         Object.entries(entry.by_route).map(([r, v]) => {
           const ci = routeRecallCi(v);
-          const routeDefects =
-            Number.isInteger(v?.tp) && Number.isInteger(v?.fn) ? v.tp + v.fn : activeDefectCount;
+          const routeDefects = activeDefectCount ?? ci?.total ?? null;
           const underSample =
-            (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
-            (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS);
+            activeDefectCount !== null
+              ? activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
+              : routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS;
           const nextStatus =
             underSample && v?.valid !== false && isReadbackKnown(v?.model_readback) && !v?.stale_after_retire
               ? STATUS_INSUFFICIENT_SAMPLE
@@ -1226,7 +1323,7 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
             min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
           };
           if (nextStatus === STATUS_INSUFFICIENT_SAMPLE && !next.note) {
-            next.note = insufficientSampleReason(activeDefectCount ?? routeDefects ?? 0, ci);
+            next.note = insufficientSampleReason(routeDefects ?? 0, ci);
           }
           return [r, next];
         }),
@@ -1237,10 +1334,13 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
     const gradedRoutes = byRoute ? Object.values(byRoute) : [];
     const hasValidKnown = gradedRoutes.some((g) => g.valid !== false && isReadbackKnown(g.model_readback));
     const suiteUnderSample =
-      (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
-      (activeDefectCount === null &&
-        gradedRoutes.length > 0 &&
-        gradedRoutes.some((g) => Number.isInteger(g.tp) && Number.isInteger(g.fn) && g.tp + g.fn < LIKENESS_MIN_DEFECT_ITEMS));
+      activeDefectCount !== null
+        ? activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
+        : gradedRoutes.length > 0 &&
+          gradedRoutes.some((g) => {
+            const ci = routeRecallCi(g);
+            return ci !== null && ci.total < LIKENESS_MIN_DEFECT_ITEMS;
+          });
     if (status !== 'pending_retest' && suiteUnderSample && hasValidKnown) {
       status = STATUS_INSUFFICIENT_SAMPLE;
       reason = insufficientSampleReason(defectItems ?? 0, suiteRecallCi);
@@ -2096,17 +2196,14 @@ export function evaluateSuiteRouteTrust(
     : trustState;
   const likeness = isLikenessSuite(suite);
   const activeDefectCount = likeness && manifestSuite ? active.filter((i) => i.answer?.has_defect === true).length : null;
-  const withLikenessMeta = (obj, byRouteObj) => {
+  const withLikenessMeta = (obj, byRouteObj, explicitCi = undefined) => {
     if (!likeness) return obj;
-    const ci = routeRecallCi(byRouteObj);
-    const routeDefects =
-      byRouteObj && Number.isInteger(byRouteObj.tp) && Number.isInteger(byRouteObj.fn)
-        ? byRouteObj.tp + byRouteObj.fn
-        : activeDefectCount;
+    const ci = explicitCi !== undefined ? explicitCi : routeRecallCi(byRouteObj);
+    const routeDefects = activeDefectCount ?? ci?.total ?? null;
     return {
       ...obj,
       recall_ci: ci,
-      defect_items: activeDefectCount ?? routeDefects ?? null,
+      defect_items: routeDefects,
       min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
     };
   };
@@ -2114,6 +2211,8 @@ export function evaluateSuiteRouteTrust(
   const withQwen = !modern && targetRoutes.some(route => qwenSeats.has(route));
   const routeResults = targetRoutes.map((route) => {
     if (withQwen && qwenSeats.has(route)) {
+      const qwenEntry = normalizedEntry?.by_model?.[QWEN];
+      const qCi = likeness ? qwenRecallCi(qwenEntry, manifestSuite) : null;
       const checked = resolveTrustForCheck(normalizedTrust, suite, {
         route, modelReadback: QWEN, withQwen, manifestSuite,
       });
@@ -2126,17 +2225,19 @@ export function evaluateSuiteRouteTrust(
             code: 'EXAM_INSUFFICIENT_SAMPLE',
             reason: checked.reason,
           },
-          normalizedEntry?.by_model?.[QWEN],
+          null,
+          qCi,
         );
       }
-      const trusted = Boolean(manifestSuite && normalizedEntry?.by_model?.[QWEN] && checked.status === 'trusted');
+      const trusted = Boolean(manifestSuite && qwenEntry && checked.status === 'trusted');
       return withLikenessMeta(
         {
           route, model_readback: QWEN, status: trusted ? 'trusted' : 'untrusted',
           code: trusted ? null : 'EXAM_UNTRUSTED',
           reason: trusted ? null : checked.reason || qwenRequirement(manifestSuite),
         },
-        normalizedEntry?.by_model?.[QWEN],
+        null,
+        qCi,
       );
     }
     if (!normalizedEntry) {
@@ -2204,17 +2305,15 @@ export function evaluateSuiteRouteTrust(
           );
         }
       }
-      const routeDefects =
-        Number.isInteger(byRoute.tp) && Number.isInteger(byRoute.fn)
-          ? byRoute.tp + byRoute.fn
-          : activeDefectCount;
+      const ci = routeRecallCi(byRoute);
+      const routeDefects = activeDefectCount ?? ci?.total ?? null;
       const underSample =
-        (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
-        (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS) ||
-        byRoute.status === STATUS_INSUFFICIENT_SAMPLE;
+        activeDefectCount !== null
+          ? activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
+          : (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS) ||
+            byRoute.status === STATUS_INSUFFICIENT_SAMPLE;
       if (underSample) {
-        const ci = routeRecallCi(byRoute);
-        const count = activeDefectCount ?? routeDefects ?? ci?.total ?? 0;
+        const count = routeDefects ?? 0;
         return withLikenessMeta(
           {
             route,
