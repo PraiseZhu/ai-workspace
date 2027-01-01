@@ -283,3 +283,224 @@ test('video-studio/SKILL.md 命令总表含 ready、角色与路由约定写明�
     assert.ok(segment.includes(must), `video-studio/SKILL.md「开拍分段」缺少「${must}」`);
   }
 });
+
+const STANDARDS_PATH = join(REPO_ROOT, 'skills', 'video-studio', 'docs', 'standards.md');
+const REQUIRED_STAGE_FIELDS = [
+  '目的',
+  '输入',
+  '交付物',
+  '交付标准',
+  '验收',
+  '负责人与自主范围',
+  '异常与止损',
+  '度量',
+];
+const REQUIRED_EVIDENCE_FIELDS = [
+  'stage',
+  'object',
+  'inputs[]',
+  'outputs[]',
+  'checks[]',
+  'decided_by',
+  'decisions[]',
+  'at',
+];
+
+function validateStandardsDoc(text) {
+  const errors = [];
+
+  // 1. 校验 15 个环节与逐环节八项
+  const stageSection = text.split('\n## 15 个环节逐环节标准\n')[1]?.split('\n## ')[0] ?? '';
+  if (!stageSection) {
+    errors.push('缺少「## 15 个环节逐环节标准」章节');
+  } else {
+    const matches = [...stageSection.matchAll(/^### 环节\s+(\d+)：([^\n]+)$/gm)];
+    const nums = matches.map((m) => Number(m[1]));
+    if (matches.length !== 15) {
+      errors.push(`环节数应为 15，实际为 ${matches.length}`);
+    }
+    for (let expected = 1; expected <= 15; expected += 1) {
+      if (!nums.includes(expected)) {
+        errors.push(`缺少环节 ${expected}`);
+      }
+    }
+    if (new Set(nums).size !== nums.length) {
+      errors.push(`环节编号存在重复：${nums.join(',')}`);
+    }
+    for (let i = 0; i < matches.length; i += 1) {
+      const m = matches[i];
+      const stageNum = Number(m[1]);
+      const start = m.index + m[0].length;
+      const end = i + 1 < matches.length ? matches[i + 1].index : stageSection.length;
+      const body = stageSection.slice(start, end);
+      for (const field of REQUIRED_STAGE_FIELDS) {
+        const re = new RegExp(`^- \\*\\*${field}\\*\\*：(.+)$`, 'm');
+        const hit = body.match(re);
+        if (!hit || hit[1].trim().length === 0) {
+          errors.push(`环节 ${stageNum} 缺少「${field}」项或内容为空`);
+        }
+      }
+    }
+  }
+
+  // 2. 校验通用止损阶梯
+  const ladder = text.split('\n### 通用止损阶梯\n')[1]?.split(/\n##+ /)[0] ?? '';
+  if (!ladder) {
+    errors.push('缺少「### 通用止损阶梯」章节');
+  } else {
+    for (const marker of ['1. **第 1 次不过**', '2. **第 2 次同一缺陷不过**', '3. **第 3 次仍不过**', '4. **升级条件**']) {
+      if (!ladder.includes(marker)) errors.push(`通用止损阶梯缺少「${marker}」`);
+    }
+  }
+
+  // 3. 校验主控自主清单
+  const autonomy = text.split('\n### 主控自主清单\n')[1]?.split(/\n##+ /)[0] ?? '';
+  if (!autonomy) {
+    errors.push('缺少「### 主控自主清单」章节');
+  } else {
+    const bullets = autonomy.match(/^- .+/gm) ?? [];
+    if (bullets.length < 5) errors.push(`主控自主清单条目不足（当前 ${bullets.length} 条）`);
+    if (!autonomy.includes('主控不得自决的硬停边界')) {
+      errors.push('主控自主清单缺少「主控不得自决的硬停边界」');
+    }
+  }
+
+  // 4. 校验证据单字段表
+  const evidence = text.split('\n### 证据单字段表\n')[1]?.split(/\n##+ /)[0] ?? '';
+  if (!evidence) {
+    errors.push('缺少「### 证据单字段表」章节');
+  } else {
+    for (const field of REQUIRED_EVIDENCE_FIELDS) {
+      const escaped = field.replace(/[[\]]/g, '\\$&');
+      if (!new RegExp(`^\\|\\s*\`${escaped}\`\\s*\\|`, 'm').test(evidence)) {
+        errors.push(`证据单字段表缺少字段「${field}」`);
+      }
+    }
+  }
+
+  // 5. 校验关键口径与保留硬停
+  for (const must of [
+    '特写观察项',
+    '手部仍暂停',
+    '程序提示 24 小时处置',
+    '同服务补传主控登记',
+    '生产期冻结规矩',
+    '成片终验 g3 不并入 480P 粗剪确认',
+    '保留为硬停',
+    '真人照片',
+    '原片',
+    '原声',
+    '按片授权仅限出图与网页图片编辑不含视频',
+  ]) {
+    if (!text.includes(must)) {
+      errors.push(`标准文档缺少关键口径「${must}」`);
+    }
+  }
+
+  return errors;
+}
+
+function validateCitedVsCommands(text, helpCommands, discovered) {
+  const cited = extractVsCommands(text);
+  const errors = [];
+  if (cited.length === 0) {
+    errors.push('未引用任何 vs.mjs 命令');
+    return { cited, errors };
+  }
+  for (const cmd of cited) {
+    if (!helpCommands.has(cmd)) {
+      errors.push(`引用了 vs.mjs 不存在的命令：${cmd}`);
+    } else if (!BUILTIN_COMMANDS.has(cmd)) {
+      if (!discovered.has(cmd) || !existsSync(join(COMMANDS_DIR, `${cmd}.mjs`))) {
+        errors.push(`引用的命令 ${cmd} 在 commands/ 下不存在对应 .mjs 文件`);
+      }
+    }
+  }
+  return { cited, errors };
+}
+
+test('SC1 docs/standards.md 含 15 个环节且逐环节八项齐全，另有止损阶梯、主控自主清单与证据单字段表；缺任一项即失败', () => {
+  assert.ok(existsSync(STANDARDS_PATH), '缺少 skills/video-studio/docs/standards.md');
+  const doc = readFileSync(STANDARDS_PATH, 'utf8');
+  assert.deepEqual(validateStandardsDoc(doc), [], 'docs/standards.md 校验未通过');
+
+  // 负例 1：删掉任一环节（第 1、第 7、第 15）必须变红
+  for (const n of [1, 7, 15]) {
+    const mutated = doc.replace(new RegExp(`### 环节 ${n}：[^\\n]+\\n[\\s\\S]*?(?=\\n### 环节 |\\n## )`), '');
+    const errs = validateStandardsDoc(mutated);
+    assert.ok(errs.length > 0, `删掉环节 ${n} 时校验应失败`);
+  }
+
+  // 负例 2：删掉任一八项中的任意一项必须变红
+  for (const field of REQUIRED_STAGE_FIELDS) {
+    const mutated = doc.replace(new RegExp(`^- \\*\\*${field}\\*\\*：[^\\n]+\\n`, 'm'), '');
+    const errs = validateStandardsDoc(mutated);
+    assert.ok(errs.length > 0, `删掉环节「${field}」项时校验应失败`);
+  }
+
+  // 负例 3：删掉通用止损阶梯、主控自主清单或任一证据单字段必须变红
+  assert.ok(
+    validateStandardsDoc(doc.replace(/### 通用止损阶梯\n[\s\S]*?(?=\n### |\n## )/, '')).length > 0,
+    '删掉通用止损阶梯时校验应失败',
+  );
+  assert.ok(
+    validateStandardsDoc(doc.replace(/### 主控自主清单\n[\s\S]*?(?=\n### |\n## )/, '')).length > 0,
+    '删掉主控自主清单时校验应失败',
+  );
+  for (const field of REQUIRED_EVIDENCE_FIELDS) {
+    const escaped = field.replace(/[[\]]/g, '\\$&');
+    const mutated = doc.replace(new RegExp(`^\\|\\s*\`${escaped}\`\\s*\\|[^\\n]+\\n`, 'm'), '');
+    const errs = validateStandardsDoc(mutated);
+    assert.ok(errs.length > 0, `删掉证据单字段「${field}」时校验应失败`);
+  }
+});
+
+test('SC2 docs/standards.md 中写到的每个 vs.mjs 命令名都能在 vs.mjs 实际命令表里找到', () => {
+  const discovered = discoverCommands(COMMANDS_DIR);
+  const helpRes = runVs(['--help', '--json']);
+  assert.equal(helpRes.status, 0, `vs.mjs --help --json 失败：${helpRes.stderr}`);
+  const helpCommands = new Set(JSON.parse(helpRes.stdout).commands.map((c) => c.name));
+
+  const doc = readFileSync(STANDARDS_PATH, 'utf8');
+  const { cited, errors } = validateCitedVsCommands(doc, helpCommands, discovered);
+  assert.ok(cited.length >= 15, `standards.md 应覆盖主要 vs.mjs 命令，当前仅 ${cited.length} 个`);
+  assert.deepEqual(errors, [], `standards.md 命令核对失败：${errors.join('；')}`);
+
+  // 负例：写入不存在命令时校验必须变红
+  const bogus = validateCitedVsCommands(`${doc}\n\`vs.mjs nonexistent-cmd --film .\`\n`, helpCommands, discovered);
+  assert.ok(bogus.errors.some((e) => e.includes('nonexistent-cmd')), '虚构 vs.mjs 命令应被检出');
+});
+
+test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.md 且保留既有硬停', () => {
+  const vsDoc = readDoc('videoStudio');
+  const collab = vsDoc.split('\n## 三方协作规矩\n')[1]?.split('\n## 状态目录与本机配置\n')[0] ?? '';
+  assert.ok(collab.includes('docs/standards.md'), 'video-studio/SKILL.md「三方协作规矩」应指向 docs/standards.md');
+  for (const keep of [
+    '付费、范围与素材硬停',
+    '按片授权仅限出图与网页图片编辑，视频生成仍须用户当次授权',
+    '真人照片、原片、原声',
+    '伙伴和定时任务永不出图',
+    '手部 `hands` 仍暂停',
+    'g3 不并入 480P 粗剪确认',
+  ]) {
+    assert.ok(collab.includes(keep), `video-studio/SKILL.md「三方协作规矩」缺少保留硬停「${keep}」`);
+  }
+
+  const baDoc = readDoc('buildAccept');
+  const videoSec = baDoc.split('\n## 视频\n')[1]?.split('\n## 归属、接管和交付验收\n')[0] ?? '';
+  assert.ok(
+    videoSec.includes('skills/video-studio/docs/standards.md'),
+    'build-accept/SKILL.md「视频」一节应指向 skills/video-studio/docs/standards.md',
+  );
+  assert.ok(
+    baDoc.includes('15 环节标准与主控自主清单见 `skills/video-studio/docs/standards.md`'),
+    'build-accept/SKILL.md「收件先分类」视频段应指向 skills/video-studio/docs/standards.md',
+  );
+  for (const keep of [
+    '成片终验 g3 不并入第 12 步全片 480P 粗剪确认',
+    '手部 `hands` 考不过照旧暂停',
+    '新服务、真人照片、原片、原声与付费授权硬停不变',
+  ]) {
+    assert.ok(videoSec.includes(keep), `build-accept/SKILL.md「视频」一节缺少保留口径「${keep}」`);
+  }
+});

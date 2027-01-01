@@ -60,7 +60,7 @@ return（退回主控）**不看图、不判**。取宿主原消息号，查 `$H
 
 BUILD 开主控或接手旧片必须按 video-studio/docs/reconcile.md 的登记步骤用 `node skills/build-accept/scripts/inbox.mjs --register` 登记主控和全部制作方（含外机）。未登记先查全会话，不按标题猜。开拍前换主控时，在 `--register` 的标准输入 JSON 中传新主控 `lead`、旧主控会话 ID `replace`、`makers: []`，并在 `endedMakers` 数组逐个附上旧制作方的 `get_task_digest` 成功回执（`archived: true`，或 `phase: "finished"` 且 `queued_count: 0`，同时没有运行中、工具执行中、队列阻塞或暂停标记）。
 
-视频线主控只向 BUILD 发 4 种消息：`[视频] 改范围签字 <片子代号>`（含加预算、外传）、`[视频] 开拍交定稿 <片子代号>`、`[视频] 成片终验 <片子代号>`、`[视频] 事故或卡住 <片子代号>`；其余由收件箱退回主控并附四种格式。旧片「需要你确认」「交片验收」及正文带 approvals/requests/ 申请文件或 acceptance/requests/ 请求文件的消息由 BUILD 保留办理，不确定的签字请求不转走。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
+视频线主控只向 BUILD 发 4 种消息：`[视频] 改范围签字 <片子代号>`（含加预算、外传）、`[视频] 开拍交定稿 <片子代号>`、`[视频] 成片终验 <片子代号>`、`[视频] 事故或卡住 <片子代号>`；其余由收件箱退回主控并附四种格式（15 环节标准与主控自主清单见 `skills/video-studio/docs/standards.md`）。旧片「需要你确认」「交片验收」及正文带 approvals/requests/ 申请文件或 acceptance/requests/ 请求文件的消息由 BUILD 保留办理，不确定的签字请求不转走。下文旧版关卡仅供执行已签规则，禁止据此要求 BUILD 判单镜。
 
 ## BUILD 直派会话统一尾注
 
@@ -220,7 +220,7 @@ M4 PRO 每 15 分钟运行的脚本定时任务（命令须带 `--cindy-script`�
 
 ## 视频
 
-视频流程按三层分工推进：
+视频流程按三层分工推进，15 个环节的交付与验收标准、通用止损阶梯、主控自主清单、证据单格式、生产期工具冻结规矩与守卫归类统一见 [skills/video-studio/docs/standards.md](../video-studio/docs/standards.md)（其中成片终验 g3 不并入第 12 步全片 480P 粗剪确认，手部 `hands` 考不过照旧暂停，片内 AI 生成图同服务补传由主控登记证据，新服务、真人照片、原片、原声与付费授权硬停不变）：
 
 1. **开工即开视频主控（只开主控、置顶、登记）**：用户说「视频开工」「定角色」「定分镜」任一句时，BUILD 只在视频路由所在机器为该片开 `video-lead`（仅 GPT-6.3 Astra xhigh，禁用 Opus 5.6 与 Claude，不可用就等），回读真实路由、置顶确认 `pinned === true`，并用 `node skills/build-accept/scripts/inbox.mjs --register` 登记（开拍前尚无制作方传 `makers: []`、主控 `producing: false`）。定角色（`film-cast`）、定分镜（`film-board`）及开拍后的制作都由该片视频主控推进；确认卡由主控在用户本人私聊直接送出并按用户原话记意图清单，执行问题由主控自己定。BUILD 不亲手推进开拍前工作，也不转发分段卡或逐项验收。
 2. **只接主控 4 种消息**：BUILD 只接收视频主控发来的 4 种固定格式消息：`[视频] 改范围签字 <片子代号>`（含加预算、外传）、`[视频] 开拍交定稿 <片子代号>`、`[视频] 成片终验 <片子代号>`、`[视频] 事故或卡住 <片子代号>`；其余消息由收件箱退回主控并附四种格式。开拍前出图由主控在每次出图前跑 `node skills/video-studio/scripts/vs.mjs budget pre --film <目录>`（默认每片上限 60 次生成任务，超上限退出码 2），超上限由主控在用户本人私聊发带画面的加预算卡，用户批准后通过 `[视频] 改范围签字 <片子代号>` 请 BUILD 用 `gate sign --pre-tasks <次数>` 签名加额。

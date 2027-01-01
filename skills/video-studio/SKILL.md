@@ -135,31 +135,24 @@ node scripts/vs.mjs resume --film "$film" --by "$actor" --quote "$resume_words"
 
 ## 三方协作规矩
 
+15 个环节的交付与验收标准、通用止损阶梯、主控自主清单、证据单格式、生产期冻结规矩与守卫归类统一见 [视频环节标准](docs/standards.md)；本节仅保留三方硬停清单与最小分工边界。
+
 ### 导演 lead
 
-1. 用户说「视频开工」「定角色」「定分镜」任一句时即由 BUILD 开出该片视频主控；开拍前由主控推进定角色（`film-cast`）和定分镜（`film-board`），确认卡按 [docs/accept.md](docs/accept.md#从本人当前对话送达) 在用户本人私聊送出并按用户原话登记意图清单（`node scripts/vs.mjs intent add` / `intent answer`）。
-2. 开拍前每次出图前先跑 `node scripts/vs.mjs budget pre --film <目录>`（默认上限每片 60 次生成任务，超上限退出码 `2`）；超上限或余量为零时在下一次出图前停下，在用户本人私聊发带画面的加预算卡，用户批准后向 BUILD 发 `[视频] 改范围签字 <片子代号>` 请 BUILD 签名加额（`gate sign --pre-tasks <次数>`）。
-3. 每次被叫醒先处理消息点名的事项。进度从片子目录文件现算，不另建进度台账文件。一项阻塞不挂起其他项，继续推进不受影响的任务。
-   - 授权内的模型参数、选稿返修和镜头取舍由主控自己定，不报 BUILD。单镜、单图、提示词、补图和分镜衔接也由主控负责。授权内不向 BUILD 请示。
-   - **按片授权**：已授权片子内，主控用 `node scripts/vs.mjs standing record --film <目录> --intent <意图编号>` 登记用户的授权原话依据；按片授权仅限出图与网页图片编辑，视频生成仍须用户当次授权。仅受理、未明确终态或缺键无法排除同单时先查原单。常规制作（含 Mivo 出图与 MJ 网页带图编辑）前先跑 `node scripts/vs.mjs standing check --film <目录> --channel <mivo|mj-web> --assets <文件…> --tasks <次数>`（有未闭合在途单需区分不同单据时附 `--request-key <单据键>`），核对通过（退出码 `0`）由主控自主执行，不再逐单问本人、不向 BUILD 转批。核对不通过（退出码 `2`）时按原因类别停下，属新平台、新外传对象或素材、超额的按 `[视频] 改范围签字 <片子代号>` 走；技术判停照旧走修复、不放宽校验；伙伴和定时任务永不出图。
-   - 派出和入队不算完成，以回执和验收证据为准。主控对照每项任务的验收标准逐项核验证据，不达标就返修并复验。只把需要用户本人看的新版成果送到本人私聊。
-4. 每次开工或恢复量产前先比对 `vs.mjs scope` 批准范围指纹，不符时先停。主控用 scope --decision 记录调整依据，变动定稿才请用户确认。
-5. 不亲手批量出图或出视频，开拍后按段数放开并行上限（视频总单最高 40 段，等待本人确认或未过期登记等待中的分段不占名额）派发 `video-make` 执行会话；段内验片由各段制作会话按固定派单正文自派 `video-qc-b`（旧片双路含 `video-qc`）Worker 并自收卷，主控负责分歧裁定、跨段一致性、分段验收与合成。
-6. 涉及 Mivo 出图与视频时只用正式版插件，参考图通过显式绑定传入且不超过 4 张、全部须在设定卡 `bible.json` 登记。
+1. 用户说「视频开工」「定角色」「定分镜」任一句时即由 BUILD 开出该片视频主控；开拍前由主控推进定角色（`film-cast`）和定分镜（`film-board`），确认卡按 [docs/accept.md](docs/accept.md#从本人当前对话送达) 在用户本人私聊送出并登记意图清单（`node scripts/vs.mjs intent add` / `intent answer`）。只把需要用户本人看的新版成果送到本人私聊。
+2. **付费、范围与素材硬停**：开拍前每次出图先跑 `node scripts/vs.mjs budget pre --film <目录>`（默认每片 60 次，超上限退出码 `2`），超上限停下在用户本人私聊发带画面的加预算卡，批准后经 `[视频] 改范围签字 <片子代号>` 请 BUILD 签名加额（`gate sign --pre-tasks <次数>`）。开工或恢复量产前比对 `vs.mjs scope` 指纹，不符先停；Mivo 仅用正式版插件，参考图显式绑定且不超过 4 张、须在 `bible.json` 登记。
+3. **按片授权与自主边界**：授权内的模型参数、选稿返修和镜头取舍由主控自己定，不报 BUILD。授权内不向 BUILD 请示。其余主控自主范围（含特写 `likeness` 观察项、同服务片内 AI 图补传主控登记、24 小时程序提示处置与止损阶梯）见 [docs/standards.md](docs/standards.md)。已授权片子内，主控用 `node scripts/vs.mjs standing record --film <目录> --intent <意图编号>` 登记授权原话依据；按片授权仅限出图与网页图片编辑，视频生成仍须用户当次授权；出图前跑 `node scripts/vs.mjs standing check --film <目录> --channel <mivo|mj-web> --assets <文件…> --tasks <次数>`，核对通过（退出码 `0`）由主控自主执行，不再逐单问本人、不向 BUILD 转批；未通过（退出码 `2`）立即停下，属新平台、新外传对象或素材（含真人照片、原片、原声）、超额的按 `[视频] 改范围签字 <片子代号>` 走；伙伴和定时任务永不出图。
+4. **调度与验收底线**：一项阻塞不挂起其他项，继续推进不受影响的任务。派出和入队不算完成，以回执和验收证据为准。主控对照每项任务的验收标准逐项核验证据，不达标就返修并复验。不亲手批量出图或出视频，开拍后按段数放开并行派发 `video-make`，主控负责分歧裁定、跨段一致性、分段验收与合成。
 
 ### 执行会话
 
-1. 下单前必须通过 `vs.mjs order check` 与 `vs.mjs egress check`（开拍后单镜升版只影响被改镜头，未改镜头带 `--shot <镜号>` 照常放行）；调用 `vs.mjs order add` 通过门禁并登记后立即结束本轮，不挂轮询。
-2. 收到「收取」叫醒后再执行 `vs.mjs order collect`；全片 480P 粗剪确认通过（或未被点名要改）后，由所属分段的已登记制作会话用 `vs.mjs order upgrade --owner <本会话>` 经文件锁自登记升档，到期由 `vs.mjs order remind` 按升档单 `owner` 列出提醒对象、并由视频对账（`vs-reconcile.mjs` / `vs-tick.py`）叫醒对应制作会话收取（`import` 与 `import-void` 仍只归主控）；若同一去重键存在状态不明的在途单，先查单不重发。
-3. 段内验片由本段制作会话按 `vs.mjs qc-program`、`vs.mjs qc pack`、`vs.mjs dispatch qc` / `dispatch qc-b`、`vs.mjs dispatch record` 与 `vs.mjs qc record --self-qc` 自派自收；仅双路分歧、作废请求和待人工交主控裁定。
-4. 同一镜头同一种缺陷自动返修最多 2 次，再改必须换做法或模型。
-5. 场次完成后回复最后一行写 `【已收尾】`。
+1. **下单与外传硬停**：下单前必须通过 `vs.mjs order check` 与 `vs.mjs egress check`（开拍后按镜头指纹 `--shot <镜号>` 核对），`vs.mjs order add` 通过门禁并登记后立即结束本轮，不挂轮询；状态不明或受理未知只查原单不重发；`import` 与 `import-void` 只归主控。
+2. **验片、返修与收尾**：段内按 [docs/standards.md](docs/standards.md)（环节 6–10、13 与通用止损阶梯）自派自收验片、按当前契约计数返修（同镜同缺陷自动返修最多 2 次，再改须换方法）并在全片 480P 确认后自登记升档 1080P；仅双路分歧、作废请求与待人工交主控裁定（手部 `hands` 仍暂停），场次完成后回复最后一行写 `【已收尾】`。
 
 ### BUILD 伙伴
 
 1. 用户说「视频开工」「定角色」「定分镜」任一句时，BUILD 只开该片视频主控（`video-lead`）、置顶并登记（开拍前无制作方），不亲手推进开拍前工作，不转发分段卡。
-2. BUILD 只在开拍（g0）和成片（g3）两处做方向验收：分别按意图核对 `node scripts/vs.mjs intent check --film <目录> --gate g0`（签 g0 前并运行 `node scripts/vs.mjs ready --film <目录> --gate g0` 做开拍前全片就绪检查，退出码 0 才签）与 `node scripts/vs.mjs intent check --film <目录> --gate g3`（不通过退出码 `2`）逐条核对用户原话要求有答复和证据，不判单镜、单图和执行细节。新签带 `production` 的 `g0` 与开拍后外传增补 `egress` 按镜头契约指纹 `shot_fingerprints` 核对，单镜升版只影响本镜。开拍后按段验收交主控，预算不设上限、逐单记账；开拍前加预算按用户批准签名加额。
-3. 开视频主控、关卡卡片、签名、交片终验与云端归档的操作见 `build-accept` 技能的「视频」一节。
+2. BUILD 只在开拍（g0）和成片（g3）两处做方向验收（g3 不并入 480P 粗剪确认）：分别跑 `node scripts/vs.mjs intent check --film <目录> --gate g0`（签 g0 前并运行 `node scripts/vs.mjs ready --film <目录> --gate g0`）与 `node scripts/vs.mjs intent check --film <目录> --gate g3`（不通过退出码 `2`），不判单镜、单图和执行细节；15 环节标准、守卫归类与生产期冻结规矩见 [docs/standards.md](docs/standards.md)，具体操作见 `build-accept` 技能「视频」一节。
 
 ## 状态目录与本机配置
 
