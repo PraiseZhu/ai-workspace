@@ -511,8 +511,11 @@ function validateStandardsFlowConsistency(standardsDoc) {
   if (/无结果[^。\n）)不]*(?:vs\.mjs\s+)?order\s+fail/.test(standardsDoc)) {
     errors.push('标准文档不得指示受理未知查无结果时调用 order fail（会提前解除在途去重拦截）');
   }
-  if (!stage6Stop.includes('仅平台明确确认失败时') || !stage6Stop.includes('保持受理未知状态不调用 `order fail`')) {
-    errors.push('环节 6 异常与止损须明确仅平台明确确认失败才记 order fail，查无结果保持受理未知');
+  if (/已接单(?:直接)?用\s*`?vs\.mjs\s+order\s+collect`?/.test(standardsDoc)) {
+    errors.push('标准文档不得把平台仅已接单（暂无产物）写成直接执行 vs.mjs order collect');
+  }
+  if (!stage6Stop.includes('仅平台明确确认失败时') || !stage6Stop.includes('保持受理未知状态不调用 `order fail`') || !stage6Stop.includes('待取得产物后再 `collect`')) {
+    errors.push('环节 6 异常与止损须明确仅平台明确确认失败才记 order fail、查无结果保持受理未知、仅已接单须待取得产物后再 collect');
   }
 
   // 4. 环节 14 严格顺序：先 intent check --gate g3 与本人确认/补免检并覆盖 g3 请求 → 签发 g3 → 完成首次交付包归档登记 → 运行 vs.mjs accept --sessions-closed
@@ -590,13 +593,21 @@ test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.
 
   // 负例 4：受理未知查无结果误记 order fail 必须变红
   const badUnknownFail = standardsDoc.replace(
-    '查到平台成片/已接单用 `vs.mjs order collect`，**仅平台明确确认失败时**才记 `vs.mjs order fail`；查无结果时仍可能处于在途，保持受理未知状态不调用 `order fail`、不解除查单拦截、禁止重下，附核查记录报 BUILD/本人确认后再处置',
+    '查到平台已出成品用 `vs.mjs order collect`；若仅已接单仍在生成则继续按在途等待、待取得产物后再 `collect`；**仅平台明确确认失败时**才记 `vs.mjs order fail`；查无结果时仍可能处于在途，保持受理未知状态不调用 `order fail`、不解除查单拦截、禁止重下，附核查记录报 BUILD/本人确认后再处置',
     '有结果 `vs.mjs order collect`，无结果 `vs.mjs order fail`，禁止重下',
   );
   assert.notEqual(badUnknownFail, standardsDoc, 'badUnknownFail 变异未命中目标文本');
   assert.ok(validateStandardsFlowConsistency(badUnknownFail).length > 0, '受理未知查无结果误记 order fail 时校验必须失败');
 
-  // 负例 5：把 intent check / accept waive 放到签发 g3 与归档之后必须变红
+  // 负例 5：仅已接单暂无产物误要求直接 order collect 必须变红
+  const badAcceptedCollect = standardsDoc.replace(
+    '查到平台已出成品用 `vs.mjs order collect`；若仅已接单仍在生成则继续按在途等待、待取得产物后再 `collect`',
+    '查到平台成片/已接单用 `vs.mjs order collect`',
+  );
+  assert.notEqual(badAcceptedCollect, standardsDoc, 'badAcceptedCollect 变异未命中目标文本');
+  assert.ok(validateStandardsFlowConsistency(badAcceptedCollect).length > 0, '仅已接单暂无产物误要求直接 order collect 时校验必须失败');
+
+  // 负例 6：把 intent check / accept waive 放到签发 g3 与归档之后必须变红
   const badStage14Precheck = standardsDoc.replace(
     /^- \*\*交付标准\*\*：\*\*成片终验 g3 不并入环节 12 的 480P 粗剪确认\*\*[^\n]+$/m,
     '- **交付标准**：**成片终验 g3 不并入环节 12 的 480P 粗剪确认**，执行顺序先签发 `g3`，再完成首次交付包归档登记，随后运行 `vs.mjs intent check --gate g3`、`vs.mjs accept --sessions-closed` 与 `vs.mjs accept waive`。',
