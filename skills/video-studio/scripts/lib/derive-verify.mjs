@@ -16,9 +16,9 @@ import fs, {
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { inflateSync } from 'node:zlib';
+import pathModule, { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import urlModule, { fileURLToPath, pathToFileURL } from 'node:url';
+import { crc32, inflateSync } from 'node:zlib';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
 const SHA256_RE = /^[0-9a-f]{64}$/i;
@@ -50,6 +50,8 @@ function readPngDimensions(buf) {
     const dataEnd = dataStart + len;
     const nextOffset = dataEnd + 4;
     if (nextOffset > buf.length) return null;
+    if (crc32(buf.subarray(offset + 4, dataEnd)) !== buf.readUInt32BE(dataEnd)) return null;
+    if (type === 'acTL' || (sawIhdr && type === 'IHDR')) return null;
     if (!sawIhdr) {
       if (type !== 'IHDR' || len !== 13) return null;
       width = buf.readUInt32BE(dataStart);
@@ -57,7 +59,8 @@ function readPngDimensions(buf) {
       const bitDepth = buf[dataStart + 8];
       const colorType = buf[dataStart + 9];
       if (width <= 0 || height <= 0) return null;
-      if (![1, 2, 4, 8, 16].includes(bitDepth) || ![0, 2, 3, 4, 6].includes(colorType)) return null;
+      const depths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+      if (!depths[colorType]?.includes(bitDepth) || buf[26] || buf[27] || buf[28] > 1) return null;
       sawIhdr = true;
     } else if (type === 'IDAT') {
       if (len > 0) idatChunks.push(buf.subarray(dataStart, dataEnd));
@@ -71,80 +74,45 @@ function readPngDimensions(buf) {
   }
   if (!sawIhdr || !sawIend || offset !== buf.length || idatChunks.length === 0) return null;
   try {
-    const raw = inflateSync(Buffer.concat(idatChunks));
-    if (!raw || raw.length === 0) return null;
+    if (buf[28]) return decodeFrame(buf, 'png_pipe') ? { width, height } : null;
+    const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[buf[25]];
+    const stride = 1 + Math.ceil(width * channels * buf[24] / 8);
+    const size = height * stride;
+    if (size > 512 * 1024 * 1024) return null;
+    const raw = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: size });
+    if (raw.length !== size) return null;
+    for (let i = 0; i < size; i += stride) if (raw[i] > 4) return null;
   } catch {
     return null;
   }
   return { width, height };
 }
 
-function readJpegDimensions(buf) {
-  if (buf.length < 12 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
-  let offset = 2;
-  let dims = null;
-  let sawSos = false;
-  while (offset + 4 <= buf.length) {
-    while (offset < buf.length && buf[offset] === 0xff) offset += 1;
-    if (offset >= buf.length) break;
-    const marker = buf[offset++];
-    if (marker === 0xd9) break;
-    if (marker === 0xda) {
-      sawSos = true;
-      break;
-    }
-    if (offset + 2 > buf.length) return null;
-    const segLen = buf.readUInt16BE(offset);
-    if (segLen < 2 || offset + segLen > buf.length) return null;
-    if (
-      !dims &&
-      ((marker >= 0xc0 && marker <= 0xc3) ||
-        (marker >= 0xc5 && marker <= 0xc7) ||
-        (marker >= 0xc9 && marker <= 0xcb) ||
-        (marker >= 0xcd && marker <= 0xcf))
-    ) {
-      if (offset + 7 > buf.length) return null;
-      const height = buf.readUInt16BE(offset + 3);
-      const width = buf.readUInt16BE(offset + 5);
-      if (width > 0 && height > 0) dims = { width, height };
-    }
-    offset += segLen;
-  }
-  if (!dims || !sawSos) return null;
-  // Require EOI (FF D9) after SOS so truncated JPEGs are rejected
-  let hasEoi = false;
-  for (let i = buf.length - 2; i >= offset; i -= 1) {
-    if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
-      hasEoi = true;
-      break;
-    }
-  }
-  return hasEoi ? dims : null;
+// 只解码内存中已读的这一张图，不让解码器按文件名探测相邻文件。
+function decodeFrame(buf, format) {
+  const result = spawnSync('ffmpeg', [
+    '-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output',
+    '-protocol_whitelist', 'pipe', '-f', format, '-err_detect', 'explode',
+    '-i', 'pipe:0', '-map', '0:v:0', '-f', 'null', '-',
+  ], { input: buf, timeout: 15000 });
+  return !result.error && result.status === 0 && !result.stderr.length;
 }
 
-function readWebpDimensions(buf) {
-  if (buf.length < 30) return null;
-  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null;
-  const riffSize = buf.readUInt32LE(4);
-  if (riffSize + 8 > buf.length || riffSize < 22) return null;
-  const chunk = buf.toString('ascii', 12, 16);
-  if (chunk === 'VP8X') {
-    const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
-    const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
-    return width > 0 && height > 0 ? { width, height } : null;
+function isStillWebp(buf) {
+  if (buf.length < 20 || buf.toString('latin1', 0, 4) !== 'RIFF' ||
+      buf.toString('latin1', 8, 12) !== 'WEBP' || buf.readUInt32LE(4) + 8 !== buf.length) return false;
+  let frames = 0;
+  for (let offset = 12; offset < buf.length;) {
+    if (offset + 8 > buf.length) return false;
+    const type = buf.toString('latin1', offset, offset + 4);
+    const size = buf.readUInt32LE(offset + 4);
+    if (type === 'ANIM' || type === 'ANMF') return false;
+    if (type === 'VP8X' && (offset !== 12 || size !== 10 || (buf[offset + 8] & 2))) return false;
+    if (type === 'VP8 ' || type === 'VP8L') frames += 1;
+    offset += 8 + size + (size & 1);
+    if (offset > buf.length) return false;
   }
-  if (chunk === 'VP8 ' && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
-    const width = buf.readUInt16LE(26) & 0x3fff;
-    const height = buf.readUInt16LE(28) & 0x3fff;
-    return width > 0 && height > 0 ? { width, height } : null;
-  }
-  if (chunk === 'VP8L' && buf[20] === 0x2f) {
-    const bits = buf.readUInt32LE(21);
-    const width = (bits & 0x3fff) + 1;
-    const height = ((bits >> 14) & 0x3fff) + 1;
-    return width > 0 && height > 0 ? { width, height } : null;
-  }
-  return null;
+  return frames === 1 && decodeFrame(buf, 'webp_pipe');
 }
 
 function assertStaticStillImage(absPath, relPath, label) {
@@ -157,13 +125,11 @@ function assertStaticStillImage(absPath, relPath, label) {
     );
   }
   const buf = readFileSync(absPath);
-  const dims =
-    ext === '.png'
-      ? readPngDimensions(buf)
-      : ext === '.webp'
-        ? readWebpDimensions(buf)
-        : readJpegDimensions(buf);
-  if (!dims) {
+  const valid = ext === '.png' ? readPngDimensions(buf)
+    : ext === '.webp' ? isStillWebp(buf)
+    : buf[0] === 0xff && buf[1] === 0xd8 && buf.at(-2) === 0xff && buf.at(-1) === 0xd9 &&
+      decodeFrame(buf, 'jpeg_pipe');
+  if (!valid) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'DERIVE_NOT_STILL_IMAGE',
@@ -310,13 +276,23 @@ function seatbeltQuote(str) {
   return `"${String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-function buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter }) {
+function buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter, readAllows }) {
+  // 只开放运行时、动态库和明确传入的文件。路径遍历仍需要读取上级目录的元数据。
+  const runtime = ['/System', '/usr/lib', '/usr/share', '/usr/bin', '/opt/homebrew/Cellar', '/opt/homebrew/etc', '/usr/local/etc',
+    '/opt/homebrew/opt', '/usr/local/Cellar', '/usr/local/opt', '/usr/local/lib', '/dev'];
+  const allowReads = [
+    ...runtime.map(p => `(subpath ${seatbeltQuote(p)})`),
+    `(subpath ${seatbeltQuote(sandboxRoot)})`,
+    '(literal "/")',
+    ...[process.execPath, ...readAllows.slice(1)].map(p => `(literal ${seatbeltQuote(p)})`),
+  ];
   const denyReads = [`(subpath ${seatbeltQuote(realDir)})`];
   if (realSpec && !isSameOrInsideDir(realDir, realSpec)) {
     denyReads.push(`(literal ${seatbeltQuote(realSpec)})`);
   }
   const allowWrites = [
     `(subpath ${seatbeltQuote(sandboxRoot)})`,
+    '(literal "/")',
     '(literal "/dev/null")',
   ];
   if (netCounter) {
@@ -326,6 +302,8 @@ function buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter
     '(version 1)',
     '(allow default)',
     '(deny network*)',
+    '(deny file-read-data)',
+    `(allow file-read-data ${allowReads.join(' ')})`,
     `(deny file-read* ${denyReads.join(' ')})`,
     '(deny file-write*)',
     `(allow file-write* ${allowWrites.join(' ')})`,
@@ -355,10 +333,13 @@ function runSandboxScript({ ext, sandboxRoot, sandboxScriptAbs, sandboxWork, rea
   }
 
   const nodeArgs = [
+    // 冻结内建原型，脚本不能改写守卫依赖的字符串、正则、集合等方法。
+    '--frozen-intrinsics',
+    '--disable-warning=ExperimentalWarning',
     '--permission',
     ...readAllows.map((p) => `--allow-fs-read=${p}`),
     ...writeAllows.map((p) => `--allow-fs-write=${p}`),
-    '--allow-child-process',
+    ...(process.platform === 'darwin' ? ['--allow-child-process'] : []),
     '--import',
     `${pathToFileURL(selfFile).href}?sandbox-guard`,
     sandboxScriptAbs,
@@ -368,9 +349,11 @@ function runSandboxScript({ ext, sandboxRoot, sandboxScriptAbs, sandboxWork, rea
   let cmd = process.execPath;
   let args = nodeArgs;
   if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
-    const profile = buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter });
+    const profile = buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter, readAllows });
     cmd = '/usr/bin/sandbox-exec';
     args = ['-p', profile, process.execPath, ...nodeArgs];
+  } else if (process.platform !== 'linux') {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'DERIVE_REPRO_FAILED', '缺少可用的派生隔离环境');
   }
 
   const res = spawnSync(cmd, args, {
@@ -390,7 +373,8 @@ function runSandboxScript({ ext, sandboxRoot, sandboxScriptAbs, sandboxWork, rea
     );
   }
   if (res.status !== 0) {
-    const stderrSnippet = String(res.stderr || res.stdout || '').trim().slice(0, 600);
+    const diagnostic = String(res.stderr || res.stdout || '').trim();
+    const stderrSnippet = diagnostic.slice(Math.max(0, diagnostic.indexOf('DERIVE_SANDBOX_FORBIDDEN:'))).slice(0, 600);
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'DERIVE_REPRO_FAILED',
@@ -879,6 +863,18 @@ function installSandboxGuard() {
   const sandboxRoot = process.env.VS_DERIVE_SANDBOX_ROOT;
   delete process.env.VS_DERIVE_SANDBOX_ROOT;
   if (!sandboxRoot) return;
+  // 守卫函数在调用时按名字查全局对象和 path/url 导出。先锁住，脚本换掉它们也改不了判定。
+  for (const name of ['Object', 'Array', 'String', 'Number', 'Boolean', 'Error', 'TypeError', 'Set',
+    'RegExp', 'Reflect', 'Symbol', 'Function', 'JSON', 'Buffer', 'URL']) {
+    Object.defineProperty(globalThis, name, { value: globalThis[name], writable: false, configurable: false });
+  }
+  Object.defineProperty(globalThis, 'process', { value: process, writable: false, configurable: false });
+  for (const mod of [pathModule, pathModule.posix, pathModule.win32, urlModule]) Object.freeze(mod);
+  lockMethod(process, 'execve', function deniedExecve() {
+    throw Object.assign(new Error('DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止调用 process.execve'), { code: 'ERR_DERIVE_SANDBOX' });
+  });
+  lockMethod(process, 'cwd', process.cwd.bind(process));
+  const isArray = Array.isArray;
   const rawExistsSync = fs.existsSync.bind(fs);
   const rawRealpathSync = fs.realpathSync.bind(fs);
   const realSandboxRoot = rawRealpathSync(resolve(sandboxRoot));
@@ -896,11 +892,24 @@ function installSandboxGuard() {
     ? resolve(process.env.VIDEO_STUDIO_NETWORK_COUNTER)
     : null;
 
+  // 只放行字符串、文件描述符和真正的 file: URL。URL 只读一次并改传字符串；
+  // 仿冒对象的 getter 可以在检查后换值，一律拒绝。
+  const urlHref = Object.getOwnPropertyDescriptor(URL.prototype, 'href').get;
+  const reflectApply = Reflect.apply;
   function toPathString(input) {
     if (typeof input === 'string') return input;
-    if (Buffer.isBuffer(input)) return input.toString('utf8');
-    if (input instanceof URL && input.protocol === 'file:') return fileURLToPath(input);
-    return null;
+    if (input === undefined || input === null || typeof input === 'number') return null;
+    let href = null;
+    try {
+      href = reflectApply(urlHref, input, []);
+    } catch {
+      href = null;
+    }
+    if (typeof href === 'string' && href.startsWith('file:')) return fileURLToPath(href);
+    throw Object.assign(
+      new Error('DERIVE_SANDBOX_FORBIDDEN: 沙盒脚本的路径参数只能是字符串或 file: URL'),
+      { code: 'ERR_DERIVE_SANDBOX' },
+    );
   }
 
   function resolveWithNearestReal(rawPath) {
@@ -922,19 +931,21 @@ function installSandboxGuard() {
     }
   }
 
+  // 返回检查过的值，调用方只把它传给原函数。
   function assertAllowedPath(rawInput, op) {
     const str = toPathString(rawInput);
-    if (str === null) return; // fd or non-path
-    if (str === '/dev/null') return;
+    if (str === null) return rawInput; // fd or non-path
+    if (str === '/dev/null') return str;
     const abs = resolve(str);
-    if (netCounter && abs === netCounter) return;
-    const real = resolveWithNearestReal(str);
-    if (!isSameOrInsideDir(realSandboxRoot, real) && !isSameOrInsideDir(realSandboxRoot, abs)) {
+    if (netCounter && abs === netCounter) return str;
+    if (!isSameOrInsideDir(realSandboxRoot, abs) ||
+        !isSameOrInsideDir(realSandboxRoot, resolveWithNearestReal(str))) {
       throw Object.assign(
         new Error(`DERIVE_SANDBOX_FORBIDDEN: 沙盒脚本禁止通过 ${op} 访问空目录以外路径（${str}）`),
         { code: 'ERR_DERIVE_SANDBOX' },
       );
     }
+    return str;
   }
 
   function assertAllowedChildBin(file, op) {
@@ -956,7 +967,7 @@ function installSandboxGuard() {
   function assertAllowedChildArgs(args, cwd, op) {
     let expectPathNext = false;
     for (let i = 0; i < args.length; i += 1) {
-      const arg = String(args[i] ?? '');
+      const arg = args[i];
       if (!arg) continue;
       if (FORBIDDEN_CHILD_FLAGS.has(arg.toLowerCase())) {
         throw Object.assign(
@@ -1001,8 +1012,10 @@ function installSandboxGuard() {
     'readdir', 'readdirSync', 'readFile', 'readFileSync', 'readlink', 'readlinkSync',
     'realpath', 'realpathSync', 'rm', 'rmSync', 'rmdir', 'rmdirSync', 'stat', 'statSync',
     'truncate', 'truncateSync', 'unlink', 'unlinkSync', 'utimes', 'utimesSync',
-    'writeFile', 'writeFileSync',
+    'writeFile', 'writeFileSync', 'exists', 'lchmod', 'lchmodSync', 'lchown', 'lchownSync',
+    'lutimes', 'lutimesSync', 'mkdtemp', 'mkdtempSync', 'openAsBlob', 'statfs', 'statfsSync',
   ];
+  const deniedFsMethods = ['glob', 'globSync', 'watch', 'watchFile', 'unwatchFile'];
   const dualPathMethods = [
     'copyFile', 'copyFileSync', 'cp', 'cpSync', 'link', 'linkSync', 'rename', 'renameSync',
     'symlink', 'symlinkSync',
@@ -1022,17 +1035,25 @@ function installSandboxGuard() {
       if (typeof target[m] !== 'function') continue;
       const orig = target[m];
       lockMethod(target, m, function guardedFsSingle(p, ...rest) {
-        assertAllowedPath(p, `${prefix}.${m}`);
-        return orig.call(this, p, ...rest);
+        return orig.call(this, assertAllowedPath(p, `${prefix}.${m}`), ...rest);
       });
     }
     for (const m of dualPathMethods) {
       if (typeof target[m] !== 'function') continue;
       const orig = target[m];
       lockMethod(target, m, function guardedFsDual(p1, p2, ...rest) {
-        assertAllowedPath(p1, `${prefix}.${m}`);
-        assertAllowedPath(p2, `${prefix}.${m}`);
-        return orig.call(this, p1, p2, ...rest);
+        const a = assertAllowedPath(p1, `${prefix}.${m}`);
+        const b = assertAllowedPath(p2, `${prefix}.${m}`);
+        return orig.call(this, a, b, ...rest);
+      });
+    }
+    for (const m of deniedFsMethods) {
+      if (typeof target[m] !== 'function') continue;
+      lockMethod(target, m, function deniedFs() {
+        throw Object.assign(
+          new Error(`DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止调用 ${prefix}.${m}`),
+          { code: 'ERR_DERIVE_SANDBOX' },
+        );
       });
     }
   }
@@ -1044,8 +1065,15 @@ function installSandboxGuard() {
     if (typeof childProcess[m] !== 'function') continue;
     const orig = childProcess[m];
     lockMethod(childProcess, m, function guardedExecFile(file, args, options, ...rest) {
-      const hasArgsArray = Array.isArray(args);
-      const actualArgs = hasArgsArray ? args : [];
+      const hasArgsArray = isArray(args);
+      const actualArgs = [];
+      if (hasArgsArray) {
+        for (let i = 0; i < args.length; i += 1) {
+          const value = args[i];
+          if (typeof value !== 'string') throw new Error('DERIVE_SANDBOX_FORBIDDEN: 图像工具只接受字符串参数');
+          actualArgs[i] = value;
+        }
+      }
       const actualOpts = hasArgsArray ? options : args;
       if (actualOpts && typeof actualOpts === 'object' && actualOpts.shell) {
         throw Object.assign(
@@ -1053,9 +1081,8 @@ function installSandboxGuard() {
           { code: 'ERR_DERIVE_SANDBOX' },
         );
       }
-      const cwd = actualOpts && typeof actualOpts === 'object' && actualOpts.cwd
-        ? resolve(toPathString(actualOpts.cwd) || process.cwd())
-        : process.cwd();
+      const rawCwd = actualOpts && typeof actualOpts === 'object' ? toPathString(actualOpts.cwd) : null;
+      const cwd = rawCwd ? resolve(rawCwd) : process.cwd();
       assertAllowedPath(cwd, `child_process.${m}(cwd)`);
       assertAllowedChildBin(file, `child_process.${m}`);
       assertAllowedChildArgs(actualArgs, cwd, `child_process.${m}`);

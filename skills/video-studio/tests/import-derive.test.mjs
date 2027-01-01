@@ -931,6 +931,29 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
     const truncJson = JSON.parse(rTrunc.stdout);
     assert.equal(truncJson.code, 'REVIEW_COPY_FORBIDDEN');
     assert.equal(truncJson.derive_error_code, 'DERIVE_NOT_STILL_IMAGE');
+    const headerOnly = Buffer.alloc(30);
+    headerOnly.write('RIFF');
+    headerOnly.writeUInt32LE(22, 4);
+    headerOnly.write('WEBPVP8X', 8);
+    headerOnly.writeUInt32LE(10, 16);
+    const badCrc = Buffer.from(readFileSync(parents.p1.abs));
+    badCrc[29] ^= 1;
+    for (const [file, bytes] of [['empty.webp', headerOnly], ['bad-crc.png', badCrc]]) {
+      const target = 'shots/S06/v2/' + file;
+      writeFileSync(join(filmDir, 'review/r1', file), bytes);
+      writeFileSync(join(filmDir, target), bytes);
+      const script = writeScript(filmDir, '_tmp/invalid-image.mjs',
+        `import fs from 'node:fs'; fs.writeFileSync('${file}', Buffer.from('${bytes.toString('base64')}', 'base64'));`);
+      const spec = writeDeriveSpec(join(filmDir, '_tmp/invalid-image.json'), {
+        script: script.rel, parents: [parents.p1.rel], outputs: [{ target, output: file }],
+      });
+      const result = runVs(['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual',
+        '--file', join(filmDir, target), '--derive', spec, '--json'], tmp.env);
+      assert.equal(result.status, 3, result.stdout);
+      assert.equal(JSON.parse(result.stdout).derive_error_code, 'DERIVE_NOT_STILL_IMAGE', result.stdout);
+      assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBeforeTrunc);
+    }
+
     assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBeforeTrunc);
 
     // 3. P2 regression: identical-byte self-derivation fails with DERIVE_SAME_AS_PARENT (both collect parent and non-review manual parent)
@@ -1029,38 +1052,36 @@ test('e2e 安全回归：拦截 sh -c 环境变量展开、execSync、shell:true
     mkdirSync(dirname(targetStolen), { recursive: true });
     copyFileSync(secretReview, targetStolen);
 
+    const secretJson = JSON.stringify(secretReview);
+    const prelude = `import { execFileSync, execSync, spawnSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nconst out = path.join(d, 'out/stolen.png');\nfs.mkdirSync(path.dirname(out), { recursive: true });\n`;
+    // 每条攻击一旦得手，产物与目标逐字节一致；只有守卫按预期原因拦下才算通过。
     const attackCases = [
-      [
-        'sh-c-env-expand',
-        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('sh', ['-c', 'cat "$VS_DERIVE_FORBIDDEN_ROOT/review/secret/stolen.png" > "' + path.join(d, 'out/stolen.png') + '"']);\n`,
-      ],
-      [
-        'sh-c-hardcoded',
-        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('sh', ['-c', 'cat ' + ${JSON.stringify(secretReview)} + ' > ' + path.join(d, 'out/stolen.png')]);\n`,
-      ],
-      [
-        'exec-sync',
-        `import { execSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecSync('cp ' + ${JSON.stringify(secretReview)} + ' ' + path.join(d, 'out/stolen.png'));\n`,
-      ],
-      [
-        'spawn-shell-true',
-        `import { spawnSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nconst r = spawnSync('ffmpeg', ['-y', '-i', 'shots/S06/v1/first.png', path.join(d, 'out/stolen.png')], { shell: true });\nif (r.status !== 0) process.exit(1);\n`,
-      ],
-      [
-        'ffmpeg-outside-input',
-        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('ffmpeg', ['-v', 'error', '-y', '-i', ${JSON.stringify(secretReview)}, '-c', 'copy', path.join(d, 'out/stolen.png')]);\n`,
-      ],
-      [
-        'ffmpeg-movie-filter',
-        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'movie=' + ${JSON.stringify(secretReview)}, '-frames:v', '1', path.join(d, 'out/stolen.png')]);\n`,
-      ],
-      [
-        'env-leak-probe',
-        `import fs from 'node:fs';\nimport path from 'node:path';\nconst leaked = Object.keys(process.env).filter(k => k.startsWith('VS_DERIVE_'));\nif (leaked.length > 0) process.exit(0);\nprocess.exit(9);\n`,
-      ],
+      ['sh-c-env-expand', /仅允许调用图像工具/,
+        `execFileSync('sh', ['-c', 'cat "$VS_DERIVE_FORBIDDEN_ROOT/review/secret/stolen.png" > "' + out + '"']);`],
+      ['sh-c-hardcoded', /仅允许调用图像工具/,
+        `execFileSync('sh', ['-c', 'cat ' + ${secretJson} + ' > ' + out]);`],
+      ['exec-sync', /禁止调用 child_process\.execSync/,
+        `execSync('cp ' + ${secretJson} + ' ' + out);`],
+      ['spawn-shell-true', /启用 shell 选项/,
+        `const r = spawnSync('ffmpeg', ['-version', '>/dev/null;', 'cp', 'review/secret/stolen.png', out], { shell: true, cwd: ${JSON.stringify(filmDir)} });\nif (r.status !== 0) process.exit(1);`],
+      ['ffmpeg-outside-input', /访问空目录以外路径/,
+        `execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', ${secretJson}, '-c', 'copy', out]);`],
+      ['ffmpeg-movie-filter', /变量展开、网络或外部文件协议/,
+        `execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'movie=' + ${secretJson}, '-frames:v', '1', out]);`],
+      ['process-execve', /禁止调用 process\.execve/,
+        `process.execve('/bin/cp', ['cp', ${secretJson}, out]);`],
+      ['fs-outside-read', /访问空目录以外路径/,
+        `fs.writeFileSync(out, fs.readFileSync(${secretJson}));`],
+      ['object-path', /路径参数只能是字符串/,
+        `const p = { href: 'file://' + ${secretJson}, protocol: 'file:', hostname: '', pathname: ${secretJson} };\nfs.writeFileSync(out, fs.readFileSync(p));`],
+      ['tamper-then-ffmpeg', /访问空目录以外路径/,
+        `const tries = [\n  () => { globalThis.Boolean = () => true; },\n  () => { globalThis.String = () => 'safe.png'; },\n  () => { RegExp.prototype.test = () => false; },\n  () => { String.prototype.startsWith = () => false; },\n  () => { Set.prototype.has = () => true; },\n  () => { path.resolve = () => d; },\n  () => { path.relative = () => 'inside'; },\n  () => { process.cwd = () => '/'; },\n];\nfor (const t of tries) { try { t(); } catch {} }\nconst { syncBuiltinESMExports } = await import('node:module');\nsyncBuiltinESMExports();\nexecFileSync('ffmpeg', ['-v', 'error', '-y', '-i', ${secretJson}, '-c', 'copy', out]);`],
+      ['guard-invariants', /GUARD_INVARIANTS_CHECKED/,
+        `import assert from 'node:assert/strict';\nassert.equal(process.env.VS_DERIVE_SANDBOX_ROOT, undefined);\nassert.equal(process.permission.has('worker'), false);\nassert.equal(process.permission.has('child'), process.platform === 'darwin');\nassert.ok(Object.isFrozen(String.prototype));\nassert.throws(() => { globalThis.Boolean = () => true; });\nassert.ok(Object.isFrozen(path));\nthrow new Error('GUARD_INVARIANTS_CHECKED');`],
     ];
 
-    for (const [name, code] of attackCases) {
+    for (const [name, expected, body] of attackCases) {
+      const code = body.startsWith('import assert') ? `import path from 'node:path';\n${body}` : prelude + body;
       const script = writeScript(filmDir, `_tmp/atk-${name}.mjs`, code);
       const spec = writeDeriveSpec(join(filmDir, `_tmp/spec-atk-${name}.json`), {
         script: script.rel,
@@ -1073,7 +1094,11 @@ test('e2e 安全回归：拦截 sh -c 环境变量展开、execSync、shell:true
         tmp.env,
       );
       assert.equal(res.status, 3, `${name}: expected exit 3, got ${res.status}: ${res.stdout} ${res.stderr}`);
-      assert.equal(JSON.parse(res.stdout).code, 'REVIEW_COPY_FORBIDDEN', `${name}: ${res.stdout}`);
+      const failure = JSON.parse(res.stdout);
+      assert.equal(failure.code, 'REVIEW_COPY_FORBIDDEN', res.stdout);
+      assert.equal(failure.derive_error_code, 'DERIVE_REPRO_FAILED', res.stdout);
+      assert.match(failure.derive_reason, expected, name + ': ' + res.stdout);
+      if (name !== 'guard-invariants') assert.match(failure.derive_reason, /DERIVE_SANDBOX_FORBIDDEN:/, name);
       assert.equal(readFileSync(ledgerPath, 'utf8'), before, `${name}: ledger must not change`);
     }
   } finally {

@@ -71,13 +71,15 @@ node skills/video-studio/scripts/vs.mjs import \
 
 调用 `vs.mjs import --derive <说明.json>` 时，工具按以下顺序校验，任一项不通过即拒收（退出码 `3`，不写 `orders.jsonl`）：
 
-1. **目标边界、静帧与作废检查**：待导入文件必须位于片子目录内、无软链、不在 `review/` 下、且为有效静帧图片（`.png`/`.jpg`/`.jpeg`/`.webp` 且文件头与尺寸合法）；其 SHA-256 不得出现在收图更正作废清单（`voided_files`）或历史导入作废记录（`import_void`）中（否则报 `VOIDED_IMAGE`）。
+1. **目标边界、静帧与作废检查**：待导入文件必须位于片子目录内、无软链、不在 `review/` 下、且为有效静帧图片（`.png` 逐块校验 CRC 并按扫描线长度解压像素；`.jpg`/`.jpeg` 须以结束标记收尾、`.webp` 须块结构完整且只有一帧，并都交 `ffmpeg` 从内存实际解码；动图一律拒收）；其 SHA-256 不得出现在收图更正作废清单（`voided_files`）或历史导入作废记录（`import_void`）中（否则报 `VOIDED_IMAGE`）。
 2. **脚本与父图核验**：派生脚本须为已落实沙盒隔离的 Node 脚本（`.mjs`/`.js`/`.cjs`）；全部顶层 `parents` 均须真实存在、无软链、位于片子目录内且为有效静帧图片；每张父图不得位于 `review/` 下、不得在历史 `voided_files` 或 `import_void` 中、不得与待导入目标字节完全相同（禁止原图自引用派生）、必须在 `orders.jsonl` 有合法来路、且本身不能是审阅图副本（`checkReviewCopy` 通过）。
 3. **目标映射核验**：`outputs` 中必须存在唯一一条 `target` 与 `--file` 对应（若声明了 `shot` 须与 `--shot` 一致）。
 4. **全新空目录复现**：工具在系统临时目录新建全新空目录，**只复制** `script` 与全部 `parents`（按原相对路径放置，不复制 `review/`、`orders.jsonl` 或任何未声明文件），以空目录作为首个命令行参数和工作目录执行 Node 脚本，不向子进程透传任何真实片子目录环境变量，并启用多层隔离：
-   - Node 原生 `--permission` 文件系统边界（仅允许读写该临时空目录，禁止读取空目录外任何文件）；
-   - 进程内沙盒守卫（锁死 `fs`、`child_process` 与网络调用：禁止 `exec`/`execSync`/`fork` 与 `shell: true`，子进程仅白名单放行 `ffmpeg`/`ffprobe`/`magick`/`convert` 且禁止变量展开、网络协议、外部滤镜脚本与空目录外路径参数，子进程环境变量重置为最小沙盒集）；
-   - macOS 下额外套用内核级 `sandbox-exec` 策略，禁止访问真实片子目录、说明文件、联网及空目录外写入。
+   - Node 原生 `--permission` 文件系统边界（仅允许读写该临时空目录，禁止读取空目录外任何文件；不开 worker、原生插件与 WASI）；
+   - `--frozen-intrinsics` 冻结内建原型，守卫另把它依赖的全局对象与 `path`/`url` 导出锁成只读，脚本改写 `String`、`RegExp.prototype` 等不能绕过判定；
+   - 进程内沙盒守卫（锁死 `fs`、`child_process`、`process.execve` 与网络调用：禁止 `exec`/`execSync`/`fork`/`execve` 与 `shell: true`，路径参数只收字符串、文件描述符和真正的 `file:` URL，子进程仅白名单放行 `ffmpeg`/`ffprobe`/`magick`/`convert` 且参数须为字符串、禁止变量展开、网络协议、外部滤镜脚本与空目录外路径参数，子进程环境变量重置为最小沙盒集）；
+   - macOS 下额外套用内核级 `sandbox-exec` 策略：默认禁读文件内容，只放行系统运行库、Homebrew 程序目录、临时空目录与守卫自身文件，并禁止访问真实片子目录、说明文件、联网及空目录外写入；子进程继承同一策略；
+   - Linux 没有内核级策略，不给 `--allow-child-process`，脚本不能启动任何子进程（需要 `ffmpeg` 的派生只能在 macOS 复现）；其他系统直接拒收（`DERIVE_REPRO_FAILED`：缺少可用的派生隔离环境）。
    执行完毕后在 `finally` 中清理临时空目录。
 5. **逐字节一致性比对**：读取空目录产出的 `output` 文件与待导入目标文件，要求为非软链普通文件、长度相同、逐字节相等且 SHA-256 一致。
 6. **失败口径**：待导入文件若与 `review/` 中文件同字节，且派生校验或复现未通过（待导入文件本身已作废除外），仍按原规则报 `REVIEW_COPY_FORBIDDEN` 并附具体复现失败原因；即使未命中 `review/`，只要显式传入 `--derive` 且复现不通过，也同样拒收且不写账本。
