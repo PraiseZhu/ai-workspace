@@ -114,13 +114,28 @@ test('SC2 格式错误不能由合法 note 或另一个字段补救', () => {
 });
 
 test('SC2 shows 去掉帧位和判断词后仍须有正面画面内容', () => {
-  for (const shows of ['本刻分镜没有书房', '本刻没有', '就是', '本刻画面是', '书房未出现', '分镜中无书房', '只是首帧']) {
+  for (const shows of [
+    '本刻分镜没有书房', '本刻没有', '就是', '本刻画面是', '书房未出现', '分镜中无书房', '只是首帧',
+    '本刻分镜看不到书房', '本刻分镜看不见书房', '本刻分镜没书房', '画面中看不到书房', '本刻分镜未看到书房',
+    '不相关', '画面内没有铜壶', '此处没有铜壶', '铜壶不在', 'S01 画面', 'first.png 画面',
+    '这里并没有书房', '书房不在画面中', '本刻分镜里见不到书房', '未能看到书房', '本刻看 不 到书房',
+  ]) {
     const result = check({ ...basis, shows }, { note: legacy });
     assert.ok(result.reasons.includes('BAD_SCHEMA'), shows);
   }
   for (const shows of ['本刻分镜是室外街道', '空无一人的街道', '无人街道']) {
     assert.equal(check({ ...basis, shows }).valid, true, shows);
   }
+});
+
+test('SC2 absent 拒收原句中的标点、虚词、动作和题面模板词', () => {
+  const key = makeUniversalFixture();
+  const quote = '画面是否满足以下要求：在涉及书房时，画师和书童出镜';
+  key.intent_scope.text.q = quote;
+  for (const term of ['，', '在', '和', '及', '出镜', '画面', '要求', '以下', '满足']) {
+    assert.ok(check({ ...basis, quote, absent: [term] }, { key }).reasons.includes('BAD_SCHEMA'), term);
+  }
+  assert.equal(check({ ...basis, quote, absent: ['画师', '书童'] }, { key }).valid, true);
 });
 
 test('SC2 漏检与格式错独立', () => {

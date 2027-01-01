@@ -2056,11 +2056,18 @@ function isDefiniteStatement(text) {
 // shows 本身就是画面描述。去掉定位和判断用语后再检查内容，不让前缀充当证据。
 function hasPositiveFrameDescription(shows, nodes) {
   if (typeof shows !== 'string' || !isDefiniteStatement(shows)) return false;
-  const detail = shows.replace(/\s+/gu, '').replace(/[。！!]+$/u, '');
-  if (/不适用|无需作答|免验|跳过|\.[a-z0-9]+$/iu.test(detail)) return false;
-  const content = detail.replace(/^(?:(?:本刻|此刻|本帧|首帧|末帧|尾帧|分镜图?|参考图|画面)[里中上]?|就是|只是|本身|即|是|为|显示|呈现|[：:])+/u, '');
-  if (/^(?:没有|没见|未见|不见|并非|不是|缺少|缺失|无(?!人|云|边))|[未没不](?:出现|出镜|入镜|入画|在场)/u.test(content)) return false;
-  return /\p{L}.*\p{L}/u.test(content) && !nodes.includes(content) && hasFrameContent(content);
+  let description = shows;
+  for (const id of nodes) {
+    if (typeof id !== 'string' || !id.trim()) continue;
+    description = description.replace(new RegExp('(?<![\\w-])' + escapeRegExp(id) + '(?![\\w-])', 'gu'), ' ');
+  }
+  const detail = description.replace(/\s+/gu, '').replace(/[。！!]+$/u, '');
+  if (/不适用|不相关|无关|无需作答|免验|跳过|\.[a-z0-9]+\b/iu.test(detail)) return false;
+  const content = detail.replace(/^(?:(?:本刻|此刻|本帧|首帧|末帧|尾帧|分镜图?|参考图|画面|此处|这里)[里中上内]?|就是|只是|本身|即|是|为|显示|呈现|[：:])+/u, '');
+  // 否定谓语可能在主语之后。对象缺席应填 absent，不能借 shows 绕过原句比对。
+  const negative = /并非|缺少|缺失|看不到|见不到|找不到|[没未不](?:能|可|曾|再|有)?(?:看|见|找到|发现|辨|认|出现|出镜|入镜|入画|在|存在|显示|呈现|拍到|画出|含|包括|是|有)/u;
+  if (negative.test(content) || /^(?:没|未(?!来)|无(?!人|云|边))/u.test(content)) return false;
+  return /\p{L}.*\p{L}/u.test(content) && hasFrameContent(content);
 }
 
 function hasStructuredBasis(answer, original, nodes, endpoint, reference) {
@@ -2078,7 +2085,8 @@ function hasStructuredBasis(answer, original, nodes, endpoint, reference) {
   if (ref !== reference.pack_file) return false;
   if (Object.hasOwn(basis, 'absent')) {
     if (!Array.isArray(absent) || !absent.length || !absent.every(term =>
-      typeof term === 'string' && isDefiniteStatement(term) && matchesQuotedTerm(sentence, term))) return false;
+      typeof term === 'string' && /\p{L}/u.test(term) && isDefiniteStatement(term)
+      && matchesQuotedTerm(sentence, term) && namesMissingSubject(term, sentence, { requireQuotedSingleHan: true }))) return false;
   }
   if (Object.hasOwn(basis, 'shows') && !hasPositiveFrameDescription(shows, nodes)) return false;
   return Object.hasOwn(basis, 'absent') || Object.hasOwn(basis, 'shows');
