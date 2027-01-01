@@ -25,7 +25,7 @@
         { "type": "progress", "order_id": "ord-vid-2", "state": "running", "progress": 35, "at": "2026-12-16T09:40:00.000Z" },
         { "type": "import", "source": "import", "import_source": "manual", "shot": "S02", "step": "video", "files": [{ "path": "shots/S02/v1/manual.mp4", "sha256": "2222" }], "imported_at": "2026-12-16T11:00:00.000Z" },
         { "type": "collect", "source": "collect", "order_id": "ord-vid-3", "shot": "S03", "step": "video", "files": [{ "path": "shots/S03/v1/clip.mp4", "sha256": "3333" }], "collected_at": "2026-12-16T11:00:00.000Z" },
-        { "type": "order", "order_id": "ord-vid-1", "shot": "S01", "step": "video", "video_model": "seedance-2.5", "duration_sec": 5, "owner": "sess-exec-a", "created_at": "2026-12-16T11:15:00.000Z" },
+        { "type": "order", "order_id": "ord-vid-1", "platform_order_id": "mock-vid-1", "shot": "S01", "step": "video", "video_model": "seedance-2.5", "duration_sec": 5, "owner": "sess-exec-a", "created_at": "2026-12-16T11:15:00.000Z" },
         { "type": "render", "source": "render", "shot": "S01", "step": "render", "files": [{ "path": "renders/S01/out.mp4", "sha256": "4444" }], "rendered_at": "2026-12-16T11:30:00.000Z" },
         { "type": "order", "order_id": "ord-img-1", "shot": "S01", "step": "keyframe", "owner": "sess-exec-a", "created_at": "2026-12-16T11:45:00.000Z" }
       ],

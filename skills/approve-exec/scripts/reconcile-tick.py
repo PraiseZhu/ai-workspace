@@ -90,6 +90,8 @@ def _parse_cache_entry(value: Any) -> dict[str, Any] | None:
             and isinstance(first_at, (int, float)) and not isinstance(first_at, bool)
         ):
             entry: dict[str, Any] = {"level": level, "first_at": float(first_at)}
+            if value.get("delivery") in ("pending", "unknown", "queued", "busy", "received"):
+                entry["delivery"] = value["delivery"]
             if value.get("waiting_fixer") is True:
                 entry["waiting_fixer"] = True
             if value.get("fallback_to_lead") is True:
@@ -103,6 +105,8 @@ def _parse_cache_entry(value: Any) -> dict[str, Any] | None:
 
 def _make_cache_entry(level: int, first_at: float, meta: dict[str, Any] | None = None) -> dict[str, Any]:
     entry: dict[str, Any] = {"level": level, "first_at": first_at}
+    if meta and meta.get("delivery"):
+        entry["delivery"] = meta["delivery"]
     if meta and meta.get("fallback_to_lead"):
         entry["fallback_to_lead"] = True
         fallback_error = meta.get("fallback_error")
@@ -326,7 +330,7 @@ def _extract_error_code(exc: Exception) -> str:
     return code if code != "BAD_RECEIPT" else "UNKNOWN"
 
 
-def dispatch(client: Any, session: str, message: str) -> str | None:
+def dispatch(client: Any, session: str, message: str, delivery: dict | None = None) -> str | None:
     """叫醒一个会话。送到了返回 None，送不到返回错误码。"""
     try:
         receipt = client.call("sessions.dispatch", {"message": message, "target_session_id": session})
@@ -344,6 +348,9 @@ def dispatch(client: Any, session: str, message: str) -> str | None:
             "ok" not in receipt and receipt.get("target_session_id") == session
             and receipt.get("wake_kind") in ("queued", "resumed", "already-active")):
         return "BAD_RECEIPT"
+    if delivery is not None:
+        delivery["delivery"] = {"queued": "queued", "already-active": "busy", "resumed": "received"}.get(
+            receipt.get("wake_kind"), "unknown")
     return None
 
 
@@ -780,7 +787,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     cache = {
         key: entry
         for key, entry in read_cache(cache_path).items()
-        if entry.get("waiting_fixer") or entry["first_at"] == PERMANENT or now - entry["first_at"] < DEDUPE_SEC
+        if "|wake_owner|recovery:" in key or entry.get("waiting_fixer") or entry["first_at"] == PERMANENT or now - entry["first_at"] < DEDUPE_SEC
     }
     summary: dict[str, Any] = {
         "mode": mode, "roots": 0, "due": 0, "fresh": 0, "rung": 0, "skipped": 0,
@@ -855,7 +862,7 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
                 early_delivered = outcome == "rung" and ("|wake_lead|early:" in key or "|wake_owner|draft:" in key)
                 if early_delivered or (owner_note and outcome in {"recorded", "rung"}):
                     cache[key] = {"level": 0, "first_at": float(PERMANENT)}
-                elif outcome == "rung" and not _is_fallback_note(row, meta):
+                elif outcome in ("rung", "delivery_unknown") and not _is_fallback_note(row, meta):
                     cache[key] = _make_cache_entry(0, now, meta)
                 else:
                     # recorded / skipped / device_unreachable / lead_unreachable / note_owner_unreachable 不再逐级升级
@@ -1160,7 +1167,25 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             if previous_error is not None:
                 error = previous_error
             else:
-                error = attempted[target] = dispatch(client, session, message)
+                recovery = [item for item in items if "|wake_owner|recovery:" in item[0]]
+                if recovery:
+                    # 先占用原缓存键。派发期间退出时无法确认是否已入队，下一轮只核实，不补发。
+                    for key, _, _, _, meta in recovery:
+                        cache[key] = _make_cache_entry(0, now, {**meta, "delivery": "pending"})
+                    write_atomic(cache_path, cache)
+                    receipt = {"delivery": "unknown"}
+                    error = attempted[target] = dispatch(client, session, message, receipt)
+                    for _, row, _, _, meta in recovery:
+                        meta.update(receipt)
+                        row.update(receipt)
+                    if error and error not in UNDELIVERABLE:
+                        # 未知送达不能当作失败重发。保留首轮时间，沿原 20/40 分钟链路核实。
+                        finish(recovery, target, message, "delivery_unknown", error=error)
+                        items = [item for item in items if item not in recovery]
+                        if not items:
+                            return
+                else:
+                    error = attempted[target] = dispatch(client, session, message)
 
         if error is None:
             finish(items, target, message, "rung")
@@ -1252,6 +1277,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             if cached is not None:
                 if mode != "ring" or cached["first_at"] == PERMANENT:
                     continue
+                if cached.get("delivery"):
+                    meta["delivery"] = row["delivery"] = cached["delivery"]
                 elapsed = now - cached["first_at"]
                 if cached.get("fallback_to_lead"):
                     fallback_error = cached.get("fallback_error")
@@ -1311,6 +1338,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
     # 讨论数读取失败（缺失 unresolved_review_threads）时保留该子单未解决讨论键，避免接口恢复后重复叫醒（#1066）。
     def _preserve_unknown_thread_key(cached_key: str, prefix: str, root_children: dict[str, dict[str, Any]]) -> bool:
         parts = cached_key[len(prefix):].split("|", 2)
+        if len(parts) == 3 and parts[2].startswith("recovery:"):
+            return bool(root_children.get(parts[0], {}).get("recovery_unknown"))
         if len(parts) != 3 or not parts[2].startswith("unresolved_threads:"):
             return False
         child = root_children.get(parts[0])

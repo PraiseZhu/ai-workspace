@@ -21,7 +21,13 @@ node scripts/vs.mjs order list --film "$film" --service mj-web --pending --json
 
 成功后执行 `order collect --film "$film" --order frame-a --platform-id "$platformId" --file "$output"`，用 `audit --film "$film" --sha "$sha"` 追溯来路。关键帧验片通过后才可作为视频输入。只有确认失败才执行 `order fail --film "$film" --order frame-a --reason "$reason"`，随后可换新单号重试。
 
-`order list` 只读原账本，可按 `--order`、`--shot`、`--service` 组合筛选。JSON 的 `orders` 列表显示 `pending`、`collected` 或 `failed`，保留帧位、平台单号、文件指纹与时间。旧单缺服务名时按 `mivo` 读取。
+`order list` 只读原账本，可按 `--order`、`--shot`、`--service` 组合筛选。JSON 的 `orders` 列表显示 `pending`、`unknown_acceptance`、`collected` 或 `failed`，保留帧位、平台单号、文件指纹与时间。旧单缺服务名时按 `mivo` 读取。
+
+### 受理未知（`unknown_acceptance`）
+
+外部订单（非本机 `render`）未收取也未失败，且没有开始生成（`progress` 未进入 `running`/`started`/`generating`/`done` 且进度不为正），若下单满 2 小时（扣除 `pauses.jsonl` 中已登记的暂停区间）仍没有非空平台单号（原单行和 `progress` 行均无 `platform_order_id`），`order list` 读回状态为 `unknown_acceptance`；该状态仅在只读回查时计算，不改写 `orders.jsonl`，且仍包含在 `--pending` 列表中。已有非空平台单号、已开始生成、已收取或已失败的单状态不变。
+
+标为 `unknown_acceptance` 后**只查不重下**：不会自动重下或自动催收，也不放宽重复下单和付费额度检查；同去重键再次下单仍报 `CHECK_ORDER_FIRST`，复用单号仍报 `DUPLICATE_ORDER_ID`。核实平台历史与素材库后，有结果则执行 `order collect`，确认未受理或失败则执行 `order fail`。
 
 ## 用户暂停期间
 

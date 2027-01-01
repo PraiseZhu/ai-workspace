@@ -593,6 +593,13 @@ test('#879 等待必须有事由、凭据和未来七天内的带时区时间，
   }
   assert.deepEqual(read().map(({ what, until, evidence }) => ({ what, until, evidence })),
     [ARGS.waiting, { ...ARGS.waiting, until: '2026-11-16T10:00Z' }]);
+  const external = {repo:REPO,base:'main',fix:8,replacement:9,checks:['unit'],owner:'dispatch'};
+  const fields = {...ARGS.waiting,pr:'5',head:HEAD,external:JSON.stringify(external)};
+  for (const bad of [{head:null},{pr:null},{external:'{}'},{external:JSON.stringify({...external,checks:[]})}]) {
+    assert.notEqual(register({...fields,...bad}).status,0);
+  }
+  for (let i=0;i<2;i++) assert.equal(register(fields).status,0);
+  assert.deepEqual(read().map(e=>e.external).filter(Boolean),[external]);
 });
 
 test('#997 只答复同单未答的卡住，重复、跨单和未知 id 不写评论', t => {
