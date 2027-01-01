@@ -2021,7 +2021,7 @@ export function collectShotOwnedOrderBySha(filmDir, rows, shot) {
   return ownedBySha;
 }
 
-export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestors } = {}) {
+export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestors, expanded = new Set(), shallow = false } = {}) {
   const sha = String(targetSha ?? '').trim().toLowerCase();
   const index = prebuiltIndex || buildLineageIndex(orders);
   // 多父图递归时带上当前路径，账本被手改出环也只会判成没有来路，不会无限递归。
@@ -2052,18 +2052,18 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestor
   const leaf = chain[chain.length - 1];
   const path = new Set([...(ancestors ?? []), sha]);
   const spliceInputs =
-    leaf?.source === 'splice' && Array.isArray(leaf.input_shas)
-      ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
+    !shallow && leaf?.source === 'splice' && Array.isArray(leaf.input_shas)
+      ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path, expanded }))
       : undefined;
   const isMultiSourceDerive =
     leaf?.source === 'derive' &&
     Array.isArray(leaf.auxiliary_input_shas) &&
     leaf.auxiliary_input_shas.length > 0;
-  const primaryInput = isMultiSourceDerive
-    ? traceLineage(orders, leaf.input_sha, { index, ancestors: path })
+  const primaryInput = isMultiSourceDerive && !shallow
+    ? traceLineage(orders, leaf.input_sha, { index, ancestors: path, expanded })
     : undefined;
-  const auxiliaryInputs = isMultiSourceDerive
-    ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
+  const auxiliaryInputs = isMultiSourceDerive && !shallow
+    ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path, expanded }))
     : undefined;
   const isManualDerive = leaf?.source === 'derive' && Boolean(leaf.manual_no_script);
   const isImportDerive =
@@ -2071,8 +2071,16 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestor
     Boolean(leaf.derive) &&
     Array.isArray(leaf.input_shas) &&
     leaf.input_shas.length > 0;
-  const importDeriveInputs = isImportDerive
-    ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
+  // 多代派生反复引用同一组父图时，每个父图只完整展开一次；再次出现只给指纹、步骤和有无来路，标 repeated。
+  const importDeriveInputs = isImportDerive && !shallow
+    ? leaf.input_shas.map((inputSha) => {
+        if (expanded.has(inputSha)) {
+          const { found, steps: refSteps, chain_display } = traceLineage(orders, inputSha, { index, ancestors: path, shallow: true });
+          return { found, sha256: inputSha, steps: refSteps, chain_display, chain: [], repeated: true };
+        }
+        expanded.add(inputSha);
+        return traceLineage(orders, inputSha, { index, ancestors: path, expanded });
+      })
     : undefined;
   return {
     found: true,

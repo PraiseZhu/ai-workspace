@@ -1,4 +1,5 @@
 import { importAsset } from '../lib/audit.mjs';
+import { withOrderLock } from '../lib/orders.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '登记手工片段或外部产物（来路记 import，积分记 0；本机派生可附 --derive 由工具空目录复现放行）';
@@ -13,7 +14,7 @@ export async function run(argv, ctx = {}) {
   if (!flags.film) {
     throw new VsError(EXIT_CODES.ERROR, 'MISSING_FILM', 'import 需要提供 --film <目录>');
   }
-  const res = importAsset(flags.film, {
+  const params = {
     shot: flags.shot,
     file: flags.file,
     source: flags.source,
@@ -21,7 +22,11 @@ export async function run(argv, ctx = {}) {
     step: flags.step || 'import',
     version: flags.version !== undefined ? Number(flags.version) : 1,
     ...(Object.hasOwn(flags, 'derive') ? { derive: flags.derive } : {}),
-  });
+  };
+  // 派生导入从读账本、复现到追加记录全程持订单锁，期间 import-void、收图更正不能插进来作废父图。
+  const res = Object.hasOwn(flags, 'derive')
+    ? withOrderLock(flags.film, () => importAsset(flags.film, params))
+    : importAsset(flags.film, params);
   if (flags.json || ctx.json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else {

@@ -4,16 +4,18 @@ import {
   appendFileSync,
   copyFileSync,
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { checkReviewCopy, readOrders } from '../scripts/lib/audit.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
-import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { FIXTURES_DIR, SKILL_ROOT, VS_BIN, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
 
 function setupFilmWithCollectedParents(tmp, parentDefs) {
@@ -1299,6 +1301,82 @@ test('R5 回归：macOS 上调 ffmpeg 做居中裁切、补边（带括号表达
         '--file', join(filmDir, target), '--derive', spec, '--json'], tmp.env);
       assert.equal(res.status, 0, name + ': ' + res.stderr + res.stdout);
     }
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('R6 回归：派生导入复现期间持订单锁，import-void 插不进来；多代派生反复引用同组父图时 audit 输出不膨胀', async () => {
+  const tmp = createTempEnv('vs-import-derive-r6-');
+  try {
+    const { filmDir, parents } = setupFilmWithCollectedParents(tmp, [
+      { name: 'p1', shot: 'S06', rel: 'shots/S06/v1/first.png', tag: 'r6-p1' },
+      { name: 'p2', shot: 'S06', rel: 'shots/S06/v1/last.png', tag: 'r6-p2' },
+    ]);
+    const ledgerPath = join(filmDir, 'orders.jsonl');
+    const target = join(filmDir, 'shots/S06/v2/slow.png');
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, insertPngText(readFileSync(parents.p1.abs), 'SLOW'));
+    const script = writeScript(filmDir, '_tmp/slow.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\n${PNG_TEXT_HELPER_SRC}\nAtomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/slow.png'), insertPngText(fs.readFileSync(path.join(d, 'shots/S06/v1/first.png')), 'SLOW'));\n`);
+    const spec = writeDeriveSpec(join(filmDir, '_tmp/spec-slow.json'), {
+      script: script.rel, parents: [parents.p1.rel], outputs: [{ target: 'shots/S06/v2/slow.png', output: 'out/slow.png' }],
+    });
+    const child = spawn(process.execPath, [VS_BIN, 'import', '--film', filmDir, '--shot', 'S06', '--version', '2', '--step', 'polish',
+      '--source', 'manual', '--file', target, '--derive', spec, '--json'], { cwd: SKILL_ROOT, env: tmp.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (b) => { out += b; });
+    const done = new Promise((r) => child.on('exit', r));
+    const lockDir = join(filmDir, '.video-order-lock');
+    const deadline = Date.now() + 10000;
+    while (!existsSync(lockDir) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(existsSync(lockDir), '派生导入应在复现期间持订单锁');
+    const voidRes = runVs(['import-void', '--film', filmDir, '--shot', 'S06', '--sha256', parents.p1.sha256, '--reason', '并发作废', '--json'], tmp.env);
+    assert.notEqual(voidRes.status, 0, voidRes.stdout);
+    assert.match(voidRes.stdout + voidRes.stderr, /另一条下单命令正在运行/);
+    assert.equal(await done, 0, out);
+    const traced = runVs(['audit', '--film', filmDir, '--sha', target, '--json'], tmp.env);
+    assert.equal(traced.status, 0, traced.stderr + traced.stdout);
+    assert.equal(JSON.parse(traced.stdout).found, true);
+
+    // 伪造 5 代、每代 4 张、都用上一代全部父图的派生导入。
+    const template = readOrders(filmDir).find((r) => r.derive && r.files?.[0]?.path === 'shots/S06/v2/slow.png');
+    assert.ok(template);
+    let prev = [parents.p1.sha256, parents.p2.sha256];
+    const all = [...prev];
+    for (let gen = 1; gen <= 5; gen += 1) {
+      const cur = [];
+      for (let k = 0; k < 4; k += 1) {
+        const sha = createHash('sha256').update(`r6-${gen}-${k}`).digest('hex');
+        const rec = JSON.parse(JSON.stringify(template));
+        rec.files = [{ path: `shots/S06/g${gen}/${k}.png`, sha256: sha }];
+        rec.input_sha = prev[0];
+        rec.input_shas = [...prev];
+        rec.derive.parents = prev.map((p, i) => ({ path: `shots/S06/g${gen - 1}/${i}.png`, sha256: p }));
+        rec.derive.target = rec.files[0].path;
+        rec.derive.reproduction.output_sha256 = sha;
+        appendFileSync(ledgerPath, JSON.stringify(rec) + '\n');
+        cur.push(sha);
+      }
+      all.push(...cur);
+      prev = cur;
+    }
+    const deep = runVs(['audit', '--film', filmDir, '--sha', prev[0], '--json'], tmp.env);
+    assert.equal(deep.status, 0, String(deep.error) + deep.stderr);
+    assert.ok(deep.stdout.length < 200000, `输出 ${deep.stdout.length} 字符`);
+    const seen = new Set();
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (typeof node.sha256 === 'string') seen.add(node.sha256);
+      for (const v of Object.values(node)) {
+        if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === 'object') walk(v);
+      }
+    };
+    const trace = JSON.parse(deep.stdout);
+    walk(trace);
+    assert.equal(trace.found, true);
+    for (const sha of all.slice(0, all.length - 4)) assert.ok(seen.has(sha), `来路里应能查到 ${sha}`);
   } finally {
     tmp.cleanup();
   }

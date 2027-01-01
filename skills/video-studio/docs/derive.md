@@ -69,7 +69,7 @@ node skills/video-studio/scripts/vs.mjs import \
 
 ## 复现与校验规则
 
-调用 `vs.mjs import --derive <说明.json>` 时，工具按以下顺序校验，任一项不通过即拒收（退出码 `3`，不写 `orders.jsonl`）：
+调用 `vs.mjs import --derive <说明.json>` 时，工具从读账本、复现到追加记录全程持订单锁（与 `import-void`、收图更正共用），期间作废父图的命令会报「另一条下单命令正在运行」，等导入结束再作废；工具按以下顺序校验，任一项不通过即拒收（退出码 `3`，不写 `orders.jsonl`）：
 
 1. **目标边界、静帧与作废检查**：待导入文件必须位于片子目录内、无软链、不在 `review/` 下、且为有效静帧图片（`.png` 逐块校验 CRC 并按扫描线长度解压像素；`.jpg`/`.jpeg` 须以结束标记收尾、`.webp` 须块结构完整且只有一帧，并都交 `ffmpeg` 从内存实际解码；动图一律拒收）；其 SHA-256 不得出现在收图更正作废清单（`voided_files`）或历史导入作废记录（`import_void`）中（否则报 `VOIDED_IMAGE`）。
 2. **脚本与父图核验**：派生脚本须为已落实沙盒隔离的 Node 脚本（`.mjs`/`.js`/`.cjs`）；全部顶层 `parents` 均须真实存在、无软链、位于片子目录内且为有效静帧图片；每张父图不得位于 `review/` 下、不得在历史 `voided_files` 或 `import_void` 中、不得与待导入目标字节完全相同（禁止原图自引用派生）、必须在 `orders.jsonl` 有合法来路、来路里不能已经包含待导入目标（禁止 A 派生 B 后再从 B 派生回 A，报 `DERIVE_LINEAGE_CYCLE`）、且本身不能是审阅图副本（`checkReviewCopy` 通过）。
@@ -92,4 +92,4 @@ node skills/video-studio/scripts/vs.mjs import \
 - `input_shas`：全部父图 SHA-256 数组
 - `derive`：包含 `spec_path`、`spec_sha256`、`script`（`path`、`sha256`）、`parents`（每项 `path`、`sha256`）、`target`、`output`、`reproduction`（`ok: true`、`sandbox_isolated: true`、`byte_exact: true`、`output_sha256`、`verified_at`）。
 
-`vs.mjs audit` 将这类导入认作合法来路，把其全部父图计入来路链（`traceLineage` 返回 `chain`、`input_shas`、`derive`、`derive_inputs`）；若任一父图后续被作废或缺失来路，审计不再承认该派生记录的来路。同一指纹已有收图或普通导入来路时，以原来路为准，后来的派生记录不改判；同一指纹有多条派生记录时，取最先能落到有效父图的那条，来路不会成环。
+`vs.mjs audit` 将这类导入认作合法来路，把其全部父图计入来路链（`traceLineage` 返回 `chain`、`input_shas`、`derive`、`derive_inputs`）；若任一父图后续被作废或缺失来路，审计不再承认该派生记录的来路。同一指纹已有收图或普通导入来路时，以原来路为准，后来的派生记录不改判；同一指纹有多条派生记录时，取最先能落到有效父图的那条，来路不会成环。多代派生反复引用同一组父图时，`audit --sha` 每个父图只完整展开一次，再次出现只给指纹、步骤和有无来路（标 `repeated: true`）。
