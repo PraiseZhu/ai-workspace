@@ -396,3 +396,133 @@ test('SC3 hands、grain、motion 口径不变；下游读到样本不足按非�
   assert.equal(detail.label, '待你看');
   assert.match(detail.reason, /样本不足/);
 });
+
+test('预审 P2-1：pair_version=1 分集 likeness 考卷（两集各 5 对，共 10 道走样题）按全卷走样题数判门槛，全对后整卷 trusted', (t) => {
+  const e = setupLikenessEnv(t, { defectCount: 0, normalCount: 0 });
+  const manifest = readJson(e.manifestPath);
+  const items = [];
+  let seed = 400;
+  for (const [sIdx, split] of ['calibration', 'holdout'].entries()) {
+    for (let p = 1; p <= 5; p += 1) {
+      const pair = `p-${sIdx + 1}-${p}`;
+      for (const hasDefect of [true, false]) {
+        const id = `${split[0]}${p}-${hasDefect ? 'd' : 'n'}`;
+        const rel = `assets/exam/${SUITE}/${id}.png`;
+        const abs = join(e.libDir, rel);
+        mkdirSync(join(abs, '..'), { recursive: true });
+        writePng(abs, syntheticScene(seed++, { width: 64, height: 64 }));
+        items.push({
+          id,
+          file: rel,
+          sha256: sha256File(abs),
+          pair,
+          split,
+          answer: { has_defect: hasDefect, defect: 'character_drift' },
+          source: { type: 'synthetic', character: 'hero' },
+        });
+      }
+    }
+  }
+  manifest.suites[SUITE] = {
+    kind: 'vision',
+    defect: 'character_drift',
+    pair_version: 1,
+    required_routes: ['video-qc', 'video-qc-b'],
+    items,
+  };
+  writeJson(e.manifestPath, manifest);
+
+  for (const split of ['calibration', 'holdout']) {
+    for (const [route, model] of [['video-qc', MODEL_QC], ['video-qc-b', MODEL_QC_B]]) {
+      const packRes = runVs(['exam', 'pack', '--role', 'qc', '--suite', SUITE, '--split', split, '--film', e.filmDir, '--json'], e.env);
+      assert.equal(packRes.status, 0, packRes.stderr || packRes.stdout);
+      const pack = JSON.parse(packRes.stdout);
+      const key = examKey(e.libDir, SUITE, pack.pack_id);
+      const sheetPath = join(e.root, `split-${split}-${route}.json`);
+      writeJson(sheetPath, {
+        schema: 1,
+        pack_id: key.pack_id,
+        items: key.items.map((k) => ({
+          id: k.id,
+          code: k.code,
+          hands: [],
+          defects: k.has_defect ? [{ type: 'character_drift', note: 'drift' }] : [],
+          pass: !k.has_defect,
+        })),
+      });
+      const gRes = runVs(['exam', 'grade', '--suite', SUITE, '--vision', sheetPath, '--verifier-model', model, '--route', route, '--json'], e.env);
+      assert.equal(gRes.status, 0, gRes.stderr || gRes.stdout);
+      const out = JSON.parse(gRes.stdout);
+      assert.equal(out.status, 'trusted', `${split}/${route} 应按全卷 10 题门槛判 trusted`);
+    }
+  }
+
+  const st = examStatus({ suite: SUITE, env: e.env });
+  assert.equal(st.status, 'trusted');
+  assert.equal(st.defect_items, 10);
+  assert.equal(st.recall_ci.total, 10);
+  assert.ok(Math.abs(st.recall_ci.lower - 0.6915) < 0.001);
+
+  const ev = evaluateSuiteRouteTrust(e.libDir, SUITE, { modern: false });
+  assert.equal(ev.ok, true);
+  assert.equal(ev.suite_status, 'trusted');
+  assert.equal(ev.routes.every((r) => r.status === 'trusted'), true);
+});
+
+test('预审 P2-2 与 P2-3：Qwen 区间与原因只取 by_model 不混 by_route；Qwen 无效答卷保持 untrusted 不被改判样本不足', (t) => {
+  // P2-2：同席 Helium 3/3 后换 Qwen 2/3，evaluateSuiteRouteTrust 与 resolveTrustForCheck 均展示 Qwen 的 9.4%–99.2%
+  const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+  const gHelium = packAndGrade(e, { route: 'video-qc', model: MODEL_QC });
+  assert.equal(gHelium.out.status, STATUS_INSUFFICIENT_SAMPLE);
+  const gQwen = packAndGrade(e, { route: 'video-qc', model: 'qwen4-35b-a3b', flip: ['D01'] });
+  assert.equal(gQwen.res.status, 0);
+  assert.equal(gQwen.out.status, STATUS_INSUFFICIENT_SAMPLE);
+
+  const evQwen = evaluateSuiteRouteTrust(e.libDir, SUITE, {
+    requiredRoutes: ['video-qc'],
+    qwenSeats: new Map([['video-qc', 's-qwen']]),
+    modern: false,
+  });
+  const rQwen = evQwen.routes[0];
+  assert.equal(rQwen.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.ok(Math.abs(rQwen.recall_ci.lower - 0.0943) < 0.001);
+  assert.ok(Math.abs(rQwen.recall_ci.upper - 0.9916) < 0.001);
+  assert.match(rQwen.reason, /9\.4%–99\.2%/, 'reason 必须展示 Qwen 自己的区间，不得借用 Helium 的 29.2%–100.0%');
+  assert.doesNotMatch(rQwen.reason, /29\.2%/);
+
+  // P2-3：仅 Qwen 提交无效答卷（items 为字符串）→ grade / exam status / resolveTrustForCheck / evaluateSuiteRouteTrust 全保持 untrusted
+  const eBad = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+  const badQwen = packAndGrade(eBad, {
+    route: 'video-qc',
+    model: 'qwen4-35b-a3b',
+    mutateSheet: (s) => { s.items = 'not-an-array'; },
+  });
+  assert.equal(badQwen.res.status, 2);
+  assert.equal(badQwen.out.valid, false);
+  assert.equal(badQwen.out.status, 'untrusted');
+  assert.equal(badQwen.out.suite_status, 'untrusted');
+
+  const stBad = examStatus({ suite: SUITE, env: eBad.env });
+  assert.equal(stBad.status, 'untrusted');
+  assert.equal(stBad.by_model['qwen4-35b-a3b'].status, 'untrusted');
+  assert.equal(stBad.by_model['qwen4-35b-a3b'].recall_ci, null);
+
+  const evBad = evaluateSuiteRouteTrust(eBad.libDir, SUITE, {
+    requiredRoutes: ['video-qc'],
+    qwenSeats: new Map([['video-qc', 's-qwen']]),
+    modern: false,
+  });
+  assert.equal(evBad.ok, false);
+  assert.equal(evBad.routes[0].status, 'untrusted');
+  assert.equal(evBad.routes[0].code, 'EXAM_UNTRUSTED');
+  assert.equal(evBad.routes[0].recall_ci, null);
+
+  const trustBad = readJson(join(eBad.libDir, 'data', 'trust.json'));
+  const manifestBad = readJson(eBad.manifestPath);
+  const resBad = resolveTrustForCheck(trustBad, SUITE, {
+    route: 'video-qc',
+    modelReadback: 'qwen4-35b-a3b',
+    manifestSuite: manifestBad.suites[SUITE],
+  });
+  assert.equal(resBad.status, 'untrusted');
+});
