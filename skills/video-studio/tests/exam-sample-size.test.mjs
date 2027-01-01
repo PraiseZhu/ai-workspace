@@ -791,6 +791,21 @@ for (const unknown of [false, true]) {
       assert.equal(ev.suite_status, 'untrusted');
       assert.equal(ev.recall_ci, null);
       assert.deepEqual(ev.routes.map(r => r.status), [STATUS_INSUFFICIENT_SAMPLE, 'untrusted']);
+
+      entry.status = 'pending_retest';
+      entry.retest_reason = '考卷有新题，需重考';
+      writeJson(path, trust);
+      const pending = examStatus({ suite: SUITE, env: e.env });
+      const checked = evaluateSuiteRouteTrust(e.libDir, SUITE, { requiredRoutes: [good.route, bad.route] });
+      assert.equal(pending.status, 'pending_retest');
+      assert.equal(pending.reason, entry.retest_reason);
+      assert.equal(checked.suite_status, 'pending_retest');
+      assert.equal(checked.ok, false);
+      assert.equal(checked.recall_ci, null);
+      assert.equal(pending.recall_ci, null);
+      assert.deepEqual(pending.by_route[good.route].recall_ci, entry.by_route[good.route].recall_ci);
+      assert.equal(pending.by_route[bad.route].recall_ci, null);
+      assert.deepEqual(readJson(path), trust);
     });
   }
 }
