@@ -546,6 +546,53 @@ function validateStandardsFlowConsistency(standardsDoc) {
   return errors;
 }
 
+const PRESERVED_COLLAB_RULES = [
+  {
+    id: 'post_g0_per_order_accounting',
+    label: '开拍后按段验收交主控、预算不设上限逐单记账',
+    pattern: /开拍后按段验收交主控，预算不设上限、逐单记账/,
+  },
+  {
+    id: 'lead_wake_and_no_ledger',
+    label: '每次被叫醒先处理消息点名的事项且进度从片子目录文件现算不另建台账',
+    pattern: /每次被叫醒先处理消息点名的事项[。；]进度从片子目录文件现算，不另建进度台账文件/,
+  },
+  {
+    id: 'scope_decision_record',
+    label: '主控用 scope --decision 记录调整依据，变动定稿才请用户确认',
+    pattern: /scope --decision`?\s*记录调整依据，变动定稿才请用户确认/,
+  },
+  {
+    id: 'standing_check_tech_stop',
+    label: 'standing check 技术判停照旧走修复、不放宽校验',
+    pattern: /技术判停照旧走修复、不放宽校验/,
+  },
+  {
+    id: 'unchanged_shot_passthrough',
+    label: '开拍后单镜升版只影响被改镜头，未改镜头带 --shot 照常放行',
+    pattern: /开拍后单镜升版只影响被改镜头，未改镜头带 `--shot <镜号>` 照常放行/,
+  },
+  {
+    id: 'lead_owns_single_shot_prompt_handoff',
+    label: '单镜、单图、提示词、补图和分镜衔接由主控负责',
+    pattern: /单镜、单图、提示词、补图和分镜衔接[也均]由主控负责/,
+  },
+];
+
+function validatePreservedCollabRules(collabText, standardsDoc) {
+  const errors = [];
+  const combined = `${collabText}\n${standardsDoc}`;
+  for (const rule of PRESERVED_COLLAB_RULES) {
+    if (!rule.pattern.test(combined)) {
+      errors.push(`缺失既有协作规则（${rule.id}）：${rule.label}`);
+    }
+    if (!rule.pattern.test(standardsDoc)) {
+      errors.push(`docs/standards.md 缺失迁移规则（${rule.id}）：${rule.label}`);
+    }
+  }
+  return errors;
+}
+
 test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.md 且保留既有硬停与无循环流程', () => {
   const vsDoc = readDoc('videoStudio');
   const collab = vsDoc.split('\n## 三方协作规矩\n')[1]?.split('\n## 状态目录与本机配置\n')[0] ?? '';
@@ -560,12 +607,33 @@ test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.
     '手部 `hands` 仍暂停',
     'g3 不并入 480P 粗剪确认',
     '退出码 0 才签',
+    '开拍后按段验收交主控，预算不设上限、逐单记账',
+    'scope --decision` 记录调整依据，变动定稿才请用户确认',
+    '技术判停照旧走修复、不放宽校验',
+    '开拍后单镜升版只影响被改镜头，未改镜头带 `--shot <镜号>` 照常放行',
   ]) {
-    assert.ok(collab.includes(keep), `video-studio/SKILL.md「三方协作规矩」缺少保留硬停「${keep}」`);
+    assert.ok(collab.includes(keep), `video-studio/SKILL.md「三方协作规矩」缺少保留硬停或规则「${keep}」`);
   }
 
   const standardsDoc = readFileSync(STANDARDS_PATH, 'utf8');
   assert.deepEqual(validateStandardsFlowConsistency(standardsDoc), [], 'standards.md 流程一致性校验未通过');
+  assert.deepEqual(validatePreservedCollabRules(collab, standardsDoc), [], '既有协作规则保留与迁移校验未通过');
+
+  // 负例 A–C：分别删掉第 1、3、4 条规则时用例必须变红
+  for (const [id, regex] of [
+    ['post_g0_per_order_accounting', /开拍后按段验收交主控，预算不设上限、逐单记账/g],
+    ['scope_decision_record', /`?vs\.mjs scope --decision`?\s*记录调整依据，变动定稿才请用户确认/g],
+    ['standing_check_tech_stop', /技术判停照旧走修复、不放宽校验/g],
+  ]) {
+    const strippedCollab = collab.replace(regex, '');
+    const strippedStandards = standardsDoc.replace(regex, '');
+    assert.notEqual(strippedCollab, collab, `变异 ${id} 未命中 SKILL.md 文本`);
+    assert.notEqual(strippedStandards, standardsDoc, `变异 ${id} 未命中 standards.md 文本`);
+    assert.ok(
+      validatePreservedCollabRules(strippedCollab, strippedStandards).some((e) => e.includes(id)),
+      `删掉规则 ${id} 时校验必须变红`,
+    );
+  }
 
   // 负例 1：单独撤回环节 6 同服务补传为 standing record 必须变红
   const badEgress = standardsDoc.replace(
