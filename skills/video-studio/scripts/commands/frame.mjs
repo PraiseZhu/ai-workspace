@@ -5,12 +5,14 @@ export const summary = '同镜静帧端点复用登记（只追加记录，不�
 export const usage =
   'vs.mjs frame reuse --film <目录> --shot <镜号> --image <片内原图> --endpoint first|last --reason <依据> [--json]';
 
-function assertNoEmptyValueFlags(flags, valueFlags) {
+function assertSingleNonEmptyFlags(flags, valueFlags) {
   for (const name of valueFlags) {
     if (!Object.prototype.hasOwnProperty.call(flags, name)) continue;
     const raw = flags[name];
-    const items = Array.isArray(raw) ? raw : [raw];
-    if (items.some((v) => typeof v !== 'string' || !v.trim())) {
+    if (Array.isArray(raw)) {
+      throw new VsError(EXIT_CODES.ERROR, 'DUPLICATE_FLAG', `参数 --${name} 不能重复传入`);
+    }
+    if (typeof raw !== 'string' || !raw.trim()) {
       throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `参数 --${name} 缺少有效值`);
     }
   }
@@ -32,7 +34,7 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  assertNoEmptyValueFlags(flags, ['film', 'shot', 'image', 'endpoint', 'reason']);
+  assertSingleNonEmptyFlags(flags, ['film', 'shot', 'image', 'endpoint', 'reason']);
 
   const result = registerFrameReuse(
     flags.film,

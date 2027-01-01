@@ -118,7 +118,7 @@ function hasImportVoidForSha(history, shotId, sha256) {
 
 export function verifyFrameReuseContract(
   reuse,
-  { filmDir, film, shot, shotId, contract, endpoint, ref = null, env = process.env, configPath, pubPath } = {},
+  { filmDir, film, shot, shotId, contract, endpoint, ref, env = process.env, configPath, pubPath } = {},
 ) {
   if (!reuse || !isValidFrameReuseRecord(reuse)) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'REUSE_CONTRACT_CHANGED', '静帧复用登记缺少有效契约指纹');
@@ -155,7 +155,7 @@ export function verifyFrameReuseContract(
   }
 
   const coverage = assertScopeCovered(dir, { env, configPath, pubPath, shot: shotId });
-  if (reuse.reference_sha256 && ref && normalizeSha(reuse.reference_sha256) !== normalizeSha(ref.sha256)) {
+  if (reuse.reference_sha256 && ref !== undefined && (!ref || normalizeSha(reuse.reference_sha256) !== normalizeSha(ref.sha256))) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'REUSE_CONTRACT_CHANGED',
@@ -165,7 +165,7 @@ export function verifyFrameReuseContract(
         endpoint: endpoint || reuse.endpoint,
         sha256: normalizeSha(reuse.sha256),
         reuse_reference_sha256: normalizeSha(reuse.reference_sha256),
-        current_reference_sha256: normalizeSha(ref.sha256),
+        current_reference_sha256: ref ? normalizeSha(ref.sha256) : null,
       },
     );
   }
@@ -195,29 +195,33 @@ export function registerFrameReuse(
   }
 
   const dir = resolve(filmDir);
-  const film = readFilm(dir);
-  const shots = readShots(dir);
-  const shotObj = findShot(shots, cleanShot);
-
-  const dual = hasLastReference(shotObj);
-  if (cleanEndpoint === 'last' && !dual) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'NO_LAST_REFERENCE', '镜头未配置尾帧参考', {
-      shot: cleanShot,
-      endpoint: cleanEndpoint,
-    });
-  }
-  const ref = frameReference(dir, shotObj, cleanEndpoint, { optional: !dual });
-  const { relPath, sha256 } = resolveFilmImagePath(dir, image);
-
-  const coverage = assertScopeCovered(dir, { env, configPath, pubPath, shot: cleanShot });
-  const contract = buildShotContract(dir, cleanShot, { env, configPath });
-  const shotFps = computeShotFingerprints(dir, { film });
-  const shotFingerprint = shotFps?.shots?.[cleanShot];
-  if (!shotFingerprint) {
-    throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', `无法计算镜头 ${cleanShot} 的指纹`);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'FILE_NOT_FOUND', `找不到片子目录：${filmDir}`);
   }
 
   return withOrderLock(dir, () => {
+    const film = readFilm(dir);
+    const shots = readShots(dir);
+    const shotObj = findShot(shots, cleanShot);
+
+    const dual = hasLastReference(shotObj);
+    if (cleanEndpoint === 'last' && !dual) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'NO_LAST_REFERENCE', '镜头未配置尾帧参考', {
+        shot: cleanShot,
+        endpoint: cleanEndpoint,
+      });
+    }
+    const ref = frameReference(dir, shotObj, cleanEndpoint, { optional: !dual });
+    const { relPath, sha256 } = resolveFilmImagePath(dir, image);
+
+    const coverage = assertScopeCovered(dir, { env, configPath, pubPath, shot: cleanShot });
+    const contract = buildShotContract(dir, cleanShot, { env, configPath });
+    const shotFps = computeShotFingerprints(dir, { film });
+    const shotFingerprint = shotFps?.shots?.[cleanShot];
+    if (!shotFingerprint) {
+      throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_SHOTS', `无法计算镜头 ${cleanShot} 的指纹`);
+    }
+
     const history = readOrderHistory(dir);
     const orders = effectiveOrders(history);
     rejectVoidedImage(orders, sha256);

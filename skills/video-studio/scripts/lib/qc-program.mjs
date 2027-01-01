@@ -1145,7 +1145,7 @@ export function runProgramQc({
     }
     const ref = frameReference(filmDir, shot, binding.endpoint, { optional:!dual });
     if (matchedReuse) {
-      if (matchedReuse.reference_sha256 && ref && matchedReuse.reference_sha256.toLowerCase() !== ref.sha256.toLowerCase()) {
+      if (matchedReuse.reference_sha256 && (!ref || matchedReuse.reference_sha256.toLowerCase() !== ref.sha256.toLowerCase())) {
         throw new VsError(
           EXIT_CODES.RULE_REJECTED,
           'REUSE_CONTRACT_CHANGED',
@@ -1155,7 +1155,7 @@ export function runProgramQc({
             endpoint: binding.endpoint,
             sha256: matchedReuse.sha256,
             reuse_reference_sha256: matchedReuse.reference_sha256,
-            current_reference_sha256: ref.sha256,
+            current_reference_sha256: ref ? ref.sha256 : null,
           },
         );
       }
