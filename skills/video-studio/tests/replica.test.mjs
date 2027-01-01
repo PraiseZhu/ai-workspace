@@ -1729,7 +1729,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       targetPath: join(fx.filmDir, 'miswrite-subproc.txt'),
       code: (target) => [
         "import { spawnSync } from 'node:child_process';",
-        `spawnSync('/bin/sh', ['-c', 'echo bad > ' + ${JSON.stringify(target)}], { encoding: 'utf8' });`,
+        `spawnSync('/bin/sh', ['-c', 'echo bad > "$1"', '--', ${JSON.stringify(target)}], { encoding: 'utf8' });`,
         'process.exit(0);',
       ],
     },
@@ -1772,6 +1772,138 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       env,
     });
     assert.equal(v.exitCode, 2, `${item.label} 失败报告 verify 必须退出 2`);
+  }
+
+  // 含空格路径的隔离夹具：位置参数与引号内路径误写均必须退出 2 并列出被写文件，且绝不越界写到夹具外
+  {
+    const spaced = withLegacyFixture(t, 'vs-replica-sc2-with space-');
+    const spacedTarget1 = join(spaced.fx.filmDir, 'miswrite-space-arg.txt');
+    const spacedTarget2 = join(spaced.fx.filmDir, 'miswrite-space-quoted.txt');
+    const spacedCases = [
+      {
+        label: 'space-positional',
+        relPath: 'miswrite-space-arg.txt',
+        target: spacedTarget1,
+        line: `spawnSync('/bin/sh', ['-c', 'echo bad > "$1"', '--', ${JSON.stringify(spacedTarget1)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'space-quoted-cmd',
+        relPath: 'miswrite-space-quoted.txt',
+        target: spacedTarget2,
+        line: `spawnSync('/bin/sh', ['-c', 'echo bad > ' + JSON.stringify(${JSON.stringify(spacedTarget2)})], { encoding: 'utf8' });`,
+      },
+    ];
+    for (const sc of spacedCases) {
+      const stubBin = join(spaced.dir, `stub-${sc.label}.mjs`);
+      writeFileSync(
+        stubBin,
+        ["import { spawnSync } from 'node:child_process';", sc.line, 'process.exit(0);', ''].join('\n'),
+        'utf8',
+      );
+      const res = runReplica(spaced.fx.filmDir, {
+        plan: { steps: [{ id: `step-${sc.label}`, argv: ['probe'], expect_exit: 0 }] },
+        vsBin: stubBin,
+        scriptsDir,
+        repoRoot: repoDir,
+        env: spaced.env,
+      });
+      assert.equal(res.exitCode, 2, `${sc.label} 含空格路径误写必须退出 2，实际 ${res.exitCode}`);
+      assert.ok(
+        res.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === sc.relPath),
+        `${sc.label} 必须列出 ${sc.relPath}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
+      );
+      assert.equal(existsSync(sc.target), false);
+    }
+
+    // 动态路径非 Node 子进程误写（环境变量拼路径 + macOS Seatbelt 拆分路径拦截后吞错退出 0）仍必须退出 2 并列出被写文件
+    const dynEnvTarget = join(spaced.fx.filmDir, 'miswrite-dyn-env.txt');
+    const dynEnvStub = join(spaced.dir, 'stub-dyn-env.mjs');
+    writeFileSync(
+      dynEnvStub,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        `spawnSync('/bin/sh', ['-c', 'echo bad > "$LEAK_ROOT/miswrite-dyn-env.txt"'], { encoding: 'utf8', env: { ...process.env, LEAK_ROOT: ${JSON.stringify(spaced.fx.filmDir)} } });`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const dynEnvRes = runReplica(spaced.fx.filmDir, {
+      plan: { steps: [{ id: 'step-dyn-env', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: dynEnvStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env: spaced.env,
+    });
+    assert.equal(dynEnvRes.exitCode, 2, `动态 env 路径误写必须退出 2，实际 ${dynEnvRes.exitCode}`);
+    assert.ok(
+      dynEnvRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-dyn-env.txt'),
+      `动态 env 路径误写必须列出 miswrite-dyn-env.txt，实际：${JSON.stringify(dynEnvRes.report.real_dir_diffs)}`,
+    );
+    assert.equal(existsSync(dynEnvTarget), false);
+
+    if (process.platform === 'darwin') {
+      const splitTarget = join(spaced.fx.filmDir, 'miswrite-seatbelt-split.txt');
+      const splitStub = join(spaced.dir, 'stub-seatbelt-split.mjs');
+      const parentDir = dirname(spaced.fx.filmDir);
+      const filmBase = spaced.fx.filmDir.slice(parentDir.length + 1);
+      writeFileSync(
+        splitStub,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          `spawnSync('/bin/sh', ['-c', 'p="$1/$2/miswrite-seatbelt-split.txt"; echo bad > "$p"', '--', ${JSON.stringify(parentDir)}, ${JSON.stringify(filmBase)}], { encoding: 'utf8' });`,
+          'process.exit(0);',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      const splitRes = runReplica(spaced.fx.filmDir, {
+        plan: { steps: [{ id: 'step-seatbelt-split', argv: ['probe'], expect_exit: 0 }] },
+        vsBin: splitStub,
+        scriptsDir,
+        repoRoot: repoDir,
+        env: spaced.env,
+      });
+      assert.equal(splitRes.exitCode, 2, `Seatbelt 动态拼接路径误写吞错仍必须退出 2，实际 ${splitRes.exitCode}`);
+      assert.ok(
+        splitRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-seatbelt-split.txt'),
+        `Seatbelt 拦截必须列出 miswrite-seatbelt-split.txt，实际：${JSON.stringify(splitRes.report.real_dir_diffs)}`,
+      );
+      assert.equal(existsSync(splitTarget), false);
+    }
+  }
+
+  // 只读非 Node 子进程对照：cat / sh cat / cp 源为真实目录但目标在复制品内，均不得误报写入
+  {
+    const roStub = join(dir, 'stub-readonly-subproc.mjs');
+    const realFilmJson = join(fx.filmDir, 'film.json');
+    writeFileSync(
+      roStub,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        `const r1 = spawnSync('cat', [${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
+        "if (r1.status !== 0 || !r1.stdout.includes('codename')) process.exit(11);",
+        `const r2 = spawnSync('/bin/sh', ['-c', 'cat "$1"', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
+        "if (r2.status !== 0 || !r2.stdout.includes('codename')) process.exit(12);",
+        `const r3 = spawnSync('cp', [${JSON.stringify(realFilmJson)}, './readonly-copy.json'], { encoding: 'utf8' });`,
+        "if (r3.status !== 0) process.exit(13);",
+        "process.exit(0);",
+        "",
+      ].join('\n'),
+      'utf8',
+    );
+    const roRes = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'readonly-probe', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: roStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(roRes.exitCode, 0, `只读子进程不得误报：${JSON.stringify(roRes.report.failure_reasons)}`);
+    assert.equal(roRes.report.isolation.real_dir_write_attempts, 0);
+    assert.deepEqual(roRes.report.real_dir_diffs, []);
+    const roVerify = verifyReplica({ reportPath: roRes.report_path, repoRoot: repoDir, scriptsDir, env });
+    assert.equal(roVerify.exitCode, 0, JSON.stringify(roVerify.reasons));
   }
 });
 
@@ -1822,10 +1954,11 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     },
   );
 
-  // 3c. 真实目录内文件不可读导致快照失败时 CLI 退出非 0、写明原因且隔离 TMPDIR 零残留（非 root 环境）
+  // 3c. 真实目录内文件不可读导致快照失败时 CLI 退出非 0、写明原因且隔离 TMPDIR（位于禁止根目录之外）零残留（非 root 环境）
   if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
-    const isolatedTmp = join(dir, 'isolated-tmp-sc3');
-    mkdirSync(isolatedTmp, { recursive: true });
+    const isolatedTmp = mkdtempSync(join(tmpdir(), 'vs-replica-sc3-iso-'));
+    t.after(() => rmSync(isolatedTmp, { recursive: true, force: true }));
+    assert.equal(isInside(isolatedTmp, dir), false, 'isolatedTmp 必须位于禁止根目录之外才会真正被选作快照根');
     const unreadableFile = join(fx.filmDir, 'unreadable-for-snapshot.txt');
     writeFileSync(unreadableFile, 'secret\n', 'utf8');
     chmodSync(unreadableFile, 0o000);
@@ -1910,4 +2043,54 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
   assert.equal(leftoverVerify.exitCode, 2);
   assert.ok(leftoverVerify.reasons.some((msg) => msg.includes('快照仍残留')));
   rmSync(okRun.report.snapshot.path, { recursive: true, force: true });
+
+  // 3e. 复制品删除抛 EBUSY 时，快照仍必须独立清理不得残留
+  {
+    const isolatedCleanupTmp = mkdtempSync(join(tmpdir(), 'vs-replica-sc3-ebusy-'));
+    t.after(() => rmSync(isolatedCleanupTmp, { recursive: true, force: true }));
+    const faultPreload = join(dir, 'inject-ebusy-preload.mjs');
+    writeFileSync(
+      faultPreload,
+      [
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        "const origRmSync = fs.rmSync.bind(fs);",
+        "fs.rmSync = function injectedRmSync(target, opts) {",
+        "  if (typeof target === 'string' && target.includes('vs-rehearse-')) {",
+        "    throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });",
+        "  }",
+        "  return origRmSync(target, opts);",
+        "};",
+        "syncBuiltinESMExports();",
+        "",
+      ].join('\n'),
+      'utf8',
+    );
+    const planFile = join(dir, 'plan-sc3-ebusy.json');
+    writeFileSync(planFile, JSON.stringify(passPlan, null, 2), 'utf8');
+    const faultRunner = join(dir, 'run-with-ebusy.mjs');
+    writeFileSync(
+      faultRunner,
+      [
+        `import { runReplica } from ${JSON.stringify(join(SKILL_ROOT, 'scripts', 'lib', 'replica.mjs'))};`,
+        `const res = runReplica(${JSON.stringify(fx.filmDir)}, { planPath: ${JSON.stringify(planFile)}, repoRoot: ${JSON.stringify(repoDir)}, scriptsDir: ${JSON.stringify(scriptsDir)} });`,
+        "process.stdout.write(JSON.stringify({ exitCode: res.exitCode, copy: res.report.copy, snapshot: res.report.snapshot, failure_reasons: res.report.failure_reasons }) + '\\n');",
+        "",
+      ].join('\n'),
+      'utf8',
+    );
+    const ebusyRes = spawnSync(process.execPath, ['--import', faultPreload, faultRunner], {
+      env: { ...process.env, ...env, TMPDIR: isolatedCleanupTmp, TEMP: isolatedCleanupTmp, TMP: isolatedCleanupTmp },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    assert.equal(ebusyRes.status, 0, `${ebusyRes.stderr}\n${ebusyRes.stdout}`);
+    const parsed = JSON.parse(ebusyRes.stdout.trim());
+    assert.equal(parsed.exitCode, 2, '复制品清理失败时整体必须退出 2');
+    assert.equal(parsed.copy.cleaned_up, false);
+    assert.equal(parsed.snapshot.cleaned_up, true, '复制品清理抛 EBUSY 时快照仍必须完成清理');
+    assert.equal(existsSync(parsed.snapshot.path), false, '快照目录不得残留于磁盘');
+    assert.ok(parsed.failure_reasons.some((r) => r.includes('EBUSY')));
+    rmSync(parsed.copy.path, { recursive: true, force: true });
+  }
 });

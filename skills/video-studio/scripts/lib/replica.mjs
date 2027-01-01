@@ -291,6 +291,19 @@ function removeTreeSafe(targetDir) {
   rmSync(targetDir, { recursive: true, force: true });
 }
 
+function cleanupTargetsSafely(targets, { removeFn = removeTreeSafe } = {}) {
+  const errors = [];
+  for (const item of targets) {
+    if (!item?.dir) continue;
+    try {
+      removeFn(item.dir);
+    } catch (error) {
+      errors.push({ label: item.label || 'unknown', dir: item.dir, error });
+    }
+  }
+  return errors;
+}
+
 function createIsolatedSnapshotRoot(forbiddenRoots, env = process.env, { snapshotBaseDir } = {}) {
   const candidates = [];
   const errors = [];
@@ -401,7 +414,11 @@ function createReplicaSnapshots({
       };
     }
   } catch (error) {
-    removeTreeSafe(snapshotRoot);
+    try {
+      removeTreeSafe(snapshotRoot);
+    } catch {
+      // 保留原始快照创建失败原因
+    }
     if (error instanceof VsError && error.ruleCode === 'SNAPSHOT_FAILED') {
       throw error;
     }
@@ -558,10 +575,20 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    return null;',
     '  };',
     '',
+    '  const expandTilde = (p) => {',
+    '    if (typeof p !== "string") return p;',
+    '    const home = process.env.HOME || process.env.USERPROFILE || "";',
+    '    if (!home) return p;',
+    '    if (p === "~") return home;',
+    '    if (p.startsWith("~/") || p.startsWith("~\\\\")) return join(home, p.slice(2));',
+    '    return p;',
+    '  };',
+    '',
     '  const matchProtected = (rawPath, baseCwd = process.cwd()) => {',
     '    const normalized = normalizePathArg(rawPath);',
     '    if (!normalized || !normalized.trim()) return null;',
-    '    const resolvedRaw = isAbsolute(normalized) ? resolve(normalized) : resolve(baseCwd, normalized);',
+    '    const expanded = expandTilde(normalized.trim());',
+    '    const resolvedRaw = isAbsolute(expanded) ? resolve(expanded) : resolve(baseCwd, expanded);',
     '    const canonical = canonicalize(resolvedRaw);',
     '    if (copyRoot && isInsidePath(canonical, copyRoot)) return null;',
     '    for (const entry of protectedRoots) {',
@@ -687,39 +714,140 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '  }',
     '',
     '  const isNodeCommand = (cmd) => {',
-    '    const base = basename(String(cmd || "")).toLowerCase();',
-    '    return cmd === process.execPath || base === "node" || base === "node.exe";',
+    '    const base = basename(String(cmd || "")).toLowerCase().replace(/\\.exe$/, "");',
+    '    return cmd === process.execPath || base === "node";',
     '  };',
+    '',
+    '  const STRICT_READONLY_CMDS = new Set([',
+    '    "cat", "head", "tail", "less", "more", "ls", "stat", "file", "wc",',
+    '    "md5", "md5sum", "shasum", "sha256sum", "cksum", "readlink", "realpath",',
+    '    "dirname", "basename", "diff", "cmp", "grep", "egrep", "fgrep", "rg",',
+    '    "ffprobe", "df", "du", "lsof", "ps", "test", "[", "true", "false",',
+    '    "pwd", "which", "env", "uname", "id", "date", "echo", "printf",',
+    '  ]);',
+    '  const GIT_READONLY_SUBCMDS = new Set([',
+    '    "status", "rev-parse", "log", "show", "diff", "ls-files", "ls-tree",',
+    '    "cat-file", "for-each-ref", "rev-list", "describe", "symbolic-ref",',
+    '    "check-ignore", "merge-base", "diff-index", "diff-files", "diff-tree",',
+    '    "show-ref", "name-rev", "version",',
+    '  ]);',
+    '  const SHELL_CMDS = new Set(["sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"]);',
     '',
     '  const extractProtectedMatchFromText = (text, baseCwd) => {',
     '    if (typeof text !== "string" || !text.trim()) return null;',
-    '    const direct = matchProtected(text.trim(), baseCwd);',
+    '    const trimmed = text.trim();',
+    '    const direct = matchProtected(trimmed, baseCwd);',
     '    if (direct) return direct;',
+    '    const eqIdx = trimmed.indexOf("=");',
+    '    if (eqIdx > 0 && eqIdx < trimmed.length - 1) {',
+    '      const rhs = trimmed.slice(eqIdx + 1).trim().replace(/^["\']|["\']$/g, "");',
+    '      const eqMatch = matchProtected(rhs, baseCwd);',
+    '      if (eqMatch) return eqMatch;',
+    '    }',
     '    for (const entry of protectedRoots) {',
     '      for (const prefix of [entry.canonical, entry.raw]) {',
     '        if (!prefix) continue;',
-    '        const idx = text.indexOf(prefix);',
-    '        if (idx === -1) continue;',
-    '        const after = text.slice(idx);',
-    '        const tokenMatch = /^([^\\s"\'`;|&<>()]+)/.exec(after);',
-    '        const candidate = tokenMatch ? tokenMatch[1] : prefix;',
-    '        const m = matchProtected(candidate, baseCwd);',
-    '        if (m) return m;',
+    '        let from = 0;',
+    '        while (from < text.length) {',
+    '          const idx = text.indexOf(prefix, from);',
+    '          if (idx === -1) break;',
+    '          from = idx + prefix.length;',
+    '          const prevCh = idx > 0 ? text[idx - 1] : "";',
+    '          const afterPrefix = text.slice(idx + prefix.length);',
+    '          let candidate = prefix;',
+    '          if (prevCh === "\\"" || prevCh === "\'") {',
+    '            const closeIdx = afterPrefix.indexOf(prevCh);',
+    '            const tail = closeIdx >= 0 ? afterPrefix.slice(0, closeIdx) : afterPrefix;',
+    '            candidate = prefix + tail;',
+    '          } else {',
+    '            const tailMatch = /^(?:\\\\.|[^\\s"\'`;|&<>()])*/.exec(afterPrefix);',
+    '            const tail = tailMatch ? tailMatch[0].replace(/\\\\(.)/g, "$1") : "";',
+    '            candidate = prefix + tail;',
+    '          }',
+    '          const m = matchProtected(candidate, baseCwd);',
+    '          if (m) return m;',
+    '        }',
     '      }',
+    '    }',
+    '  const quotedRe = /"([^"]+)"|\'([^\']+)\'/g;',
+    '    let qm;',
+    '    while ((qm = quotedRe.exec(text)) !== null) {',
+    '      const val = qm[1] ?? qm[2] ?? "";',
+    '      if (!val || (!isAbsolute(val) && !val.startsWith("~") && !val.includes(".."))) continue;',
+    '      const m = matchProtected(val, baseCwd);',
+    '      if (m) return m;',
     '    }',
     '    const tokens = text.split(/[\\s"\'`;|&<>(),=]+/);',
     '    for (const tok of tokens) {',
-    '      if (!tok || (!isAbsolute(tok) && !tok.includes(".."))) continue;',
+    '      if (!tok || (!isAbsolute(tok) && !tok.startsWith("~") && !tok.includes(".."))) continue;',
     '      const m = matchProtected(tok, baseCwd);',
     '      if (m) return m;',
     '    }',
     '    return null;',
     '  };',
     '',
+    '  const expandShellVars = (script, envMap) => {',
+    '    if (typeof script !== "string" || !script.includes("$")) return script;',
+    '    const map = envMap && typeof envMap === "object" ? envMap : process.env;',
+    '    return script.replace(/\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}|\\$([A-Za-z_][A-Za-z0-9_]*)/g, (full, braced, bare) => {',
+    '      const key = braced || bare;',
+    '      const val = map[key];',
+    '      return typeof val === "string" ? val : full;',
+    '    });',
+    '  };',
+    '',
+    '  const hasShellWriteRedirection = (script) => {',
+    '    const stripped = String(script || "").replace(/2>&1|1>&2|>&-|<&-|[0-9]*>\\s*\\/dev\\/null\\b/g, "");',
+    '    return /(^|[^0-9])([0-9]*>>?\\|?|&>|<>)/.test(stripped);',
+    '  };',
+    '',
+    '  const isStrictlyReadOnlyShellScript = (script) => {',
+    '    const text = String(script || "").trim();',
+    '    if (!text) return true;',
+    '    if (hasShellWriteRedirection(text)) return false;',
+    '    const segments = text.split(/(?:&&|\\|\\||;|\\||\\n)+/).map((s) => s.trim()).filter(Boolean);',
+    '    if (segments.length === 0) return true;',
+    '    for (const seg of segments) {',
+    '      const parts = seg.split(/\\s+/).filter(Boolean);',
+    '      let idx = 0;',
+    '      while (idx < parts.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[idx])) idx += 1;',
+    '      if (idx >= parts.length) continue;',
+    '      const cmdWord = basename(parts[idx].replace(/^["\']|["\']$/g, "")).toLowerCase();',
+    '      if (!STRICT_READONLY_CMDS.has(cmdWord)) return false;',
+    '    }',
+    '    return true;',
+    '  };',
+    '',
+    '  const parseGitSubcommand = (argsList) => {',
+    '    const args = Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [];',
+    '    const takesValue = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);',
+    '    for (let i = 0; i < args.length; i += 1) {',
+    '      const a = args[i];',
+    '      if (takesValue.has(a)) { i += 1; continue; }',
+    '      if (a.startsWith("-")) continue;',
+    '      return { subcmd: a, rest: args.slice(i + 1) };',
+    '    }',
+    '    return { subcmd: "", rest: [] };',
+    '  };',
+    '',
+    '  const extractRedirectTargets = (script, baseCwd) => {',
+    '    const matches = [];',
+    '    const re = /(?:>>?\\|?|&>|<>)[ \\t]*(?:"([^"]+)"|\'([^\']+)\'|((?:\\\\.|[^\\s"\'`;|&<>()])+))/g;',
+    '    let m;',
+    '    while ((m = re.exec(String(script || ""))) !== null) {',
+    '      const rawTarget = m[1] ?? m[2] ?? (m[3] ? m[3].replace(/\\\\(.)/g, "$1") : "");',
+    '      if (!rawTarget || rawTarget === "/dev/null" || rawTarget.startsWith("&") || rawTarget.startsWith("$")) continue;',
+    '      const hit = matchProtected(rawTarget, baseCwd);',
+    '      if (hit) matches.push(hit);',
+    '    }',
+    '    return matches;',
+    '  };',
+    '',
     '  const hardenChildEnv = (rawEnv) => {',
     '    const merged = rawEnv ? { ...rawEnv } : { ...process.env };',
     '    merged.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG = configPath;',
     '    if (process.env.VIDEO_STUDIO_REPLICA_STEP_ID) merged.VIDEO_STUDIO_REPLICA_STEP_ID = process.env.VIDEO_STUDIO_REPLICA_STEP_ID;',
+    '    if (process.env.VIDEO_STUDIO_REPLICA_OS_SANDBOX) merged.VIDEO_STUDIO_REPLICA_OS_SANDBOX = process.env.VIDEO_STUDIO_REPLICA_OS_SANDBOX;',
     '    if (process.env.VIDEO_STUDIO_REHEARSE_OFFLINE) merged.VIDEO_STUDIO_REHEARSE_OFFLINE = process.env.VIDEO_STUDIO_REHEARSE_OFFLINE;',
     '    if (process.env.VIDEO_STUDIO_NETWORK_COUNTER) merged.VIDEO_STUDIO_NETWORK_COUNTER = process.env.VIDEO_STUDIO_NETWORK_COUNTER;',
     '    if (process.env.VIDEO_STUDIO_REPLICA_SHIM_LOG) merged.VIDEO_STUDIO_REPLICA_SHIM_LOG = process.env.VIDEO_STUDIO_REPLICA_SHIM_LOG;',
@@ -737,21 +865,138 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    return merged;',
     '  };',
     '',
-    '  const inspectChildCall = (fnName, cmd, argsList, opts) => {',
+    '  const inspectMutatingEnvValues = (fnName, opts, baseCwd) => {',
+    '    if (!opts || typeof opts !== "object" || !opts.env || typeof opts.env !== "object") return null;',
+    '    for (const [k, v] of Object.entries(opts.env)) {',
+    '      if (typeof v !== "string" || !v.trim()) continue;',
+    '      if (k === "PATH" || k === "Path" || k === "NODE_OPTIONS" || k.startsWith("VIDEO_STUDIO_REPLICA_")) continue;',
+    '      const m = matchProtected(v, baseCwd);',
+    '      if (m) return recordViolation(m, `child_process.${fnName}:env:${k}`);',
+    '    }',
+    '    return null;',
+    '  };',
+    '',
+    '  const inspectChildCall = (fnName, cmd, argsList, opts, isExecString) => {',
     '    const cwdVal = opts && typeof opts === "object" && opts.cwd ? normalizePathArg(opts.cwd) : null;',
     '    const baseCwd = cwdVal || process.cwd();',
-    '    if (cwdVal) {',
-    '      const cwdMatch = matchProtected(cwdVal, process.cwd());',
+    '    const cwdMatch = cwdVal ? matchProtected(cwdVal, process.cwd()) : null;',
+    '    const strArgs = Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [];',
+    '    const effectiveEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
+    '',
+    '    if (fnName === "fork" || isNodeCommand(cmd)) {',
     '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
+    '      return null;',
     '    }',
-    '    if (fnName !== "fork" && !isNodeCommand(cmd)) {',
-    '      const allTexts = [String(cmd || ""), ...(Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [])];',
-    '      for (const text of allTexts) {',
+    '',
+    '    const baseCmd = basename(String(cmd || "")).toLowerCase().replace(/\\.exe$/, "");',
+    '    const isShellMode = Boolean(isExecString || opts?.shell || SHELL_CMDS.has(baseCmd));',
+    '',
+    '    if (isShellMode) {',
+    '      let shellScript = "";',
+    '      let posArgs = [];',
+    '      if (isExecString) {',
+    '        shellScript = String(cmd || "");',
+    '      } else if (opts?.shell) {',
+    '        shellScript = [String(cmd || ""), ...strArgs].join(" ");',
+    '      } else {',
+    '        const cIdx = strArgs.findIndex((a) => /^-[a-zA-Z]*c$/.test(a));',
+    '        if (cIdx >= 0 && cIdx + 1 < strArgs.length) {',
+    '          shellScript = strArgs[cIdx + 1];',
+    '          posArgs = strArgs.slice(cIdx + 3);',
+    '        } else {',
+    '          shellScript = strArgs.join(" ");',
+    '        }',
+    '      }',
+    '      if (isStrictlyReadOnlyShellScript(shellScript)) return null;',
+    '      const expandedScript = expandShellVars(shellScript, effectiveEnv);',
+    '      for (const hit of extractRedirectTargets(expandedScript, baseCwd)) {',
+    '        return recordViolation(hit, `child_process.${fnName}`);',
+    '      }',
+    '      for (const arg of posArgs) {',
+    '        const hit = matchProtected(arg, baseCwd);',
+    '        if (hit) return recordViolation(hit, `child_process.${fnName}`);',
+    '      }',
+    '      const textHit = extractProtectedMatchFromText(expandedScript, baseCwd);',
+    '      if (textHit) return recordViolation(textHit, `child_process.${fnName}`);',
+    '      const envHit = inspectMutatingEnvValues(fnName, opts, baseCwd);',
+    '      if (envHit) return envHit;',
+    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
+    '      return null;',
+    '    }',
+    '',
+    '    if (STRICT_READONLY_CMDS.has(baseCmd)) return null;',
+    '',
+    '    if (baseCmd === "git") {',
+    '      const { subcmd, rest } = parseGitSubcommand(strArgs);',
+    '      if (GIT_READONLY_SUBCMDS.has(subcmd)) return null;',
+    '      if (subcmd === "hash-object" && !rest.includes("-w")) return null;',
+    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
+    '      for (const text of strArgs) {',
     '        const m = extractProtectedMatchFromText(text, baseCwd);',
     '        if (m) return recordViolation(m, `child_process.${fnName}`);',
     '      }',
+    '      return null;',
+    '    }',
+    '',
+    '    if (baseCmd === "find") {',
+    '      const mutatingFindFlags = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf"]);',
+    '      if (!strArgs.some((a) => mutatingFindFlags.has(a))) return null;',
+    '    }',
+    '',
+    '    if (baseCmd === "cp" || baseCmd === "install" || baseCmd === "ln") {',
+    '      let explicitTargetDir = null;',
+    '      const positionals = [];',
+    '      let stopFlags = false;',
+    '      for (let i = 0; i < strArgs.length; i += 1) {',
+    '        const a = strArgs[i];',
+    '        if (!stopFlags && a === "--") { stopFlags = true; continue; }',
+    '        if (!stopFlags && (a === "-t" || a === "--target-directory")) { explicitTargetDir = strArgs[i + 1] || null; i += 1; continue; }',
+    '        if (!stopFlags && a.startsWith("--target-directory=")) { explicitTargetDir = a.slice("--target-directory=".length); continue; }',
+    '        if (!stopFlags && a.startsWith("-")) continue;',
+    '        positionals.push(a);',
+    '      }',
+    '      const destCandidates = explicitTargetDir ? [explicitTargetDir] : (positionals.length >= 2 ? [positionals[positionals.length - 1]] : positionals);',
+    '      for (const dest of destCandidates) {',
+    '        const m = matchProtected(dest, baseCwd);',
+    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
+    '      }',
+    '      return null;',
+    '    }',
+    '',
+    '    if (baseCmd === "ffmpeg") {',
+    '      for (let i = 0; i < strArgs.length; i += 1) {',
+    '        const a = strArgs[i];',
+    '        if (a === "-i") { i += 1; continue; }',
+    '        if (a.startsWith("-")) continue;',
+    '        const m = extractProtectedMatchFromText(a, baseCwd);',
+    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
+    '      }',
+    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
+    '      return null;',
+    '    }',
+    '',
+    '    if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
+    '    const envHit = inspectMutatingEnvValues(fnName, opts, baseCwd);',
+    '    if (envHit) return envHit;',
+    '    const allTexts = [String(cmd || ""), ...strArgs];',
+    '    for (const text of allTexts) {',
+    '      const m = extractProtectedMatchFromText(text, baseCwd);',
+    '      if (m) return recordViolation(m, `child_process.${fnName}`);',
     '    }',
     '    return null;',
+    '  };',
+    '',
+    '  const recordSeatbeltDenialFromStderr = (fnName, stderrVal, baseCwd) => {',
+    '    if (process.env.VIDEO_STUDIO_REPLICA_OS_SANDBOX !== "seatbelt") return;',
+    '    const text = Buffer.isBuffer(stderrVal) ? stderrVal.toString("utf8") : String(stderrVal || "");',
+    '    if (!text || !/Operation not permitted|EPERM/i.test(text)) return;',
+    '    const hit = extractProtectedMatchFromText(text, baseCwd);',
+    '    if (hit) {',
+    '      const cleanedPath = hit.path.replace(/:+$/, "") || ".";',
+    '      recordViolation({ ...hit, path: cleanedPath }, `seatbelt.${fnName}`);',
+    '    } else {',
+    '      recordViolation({ root: "film", path: "(seatbelt-blocked)" }, `seatbelt.${fnName}`);',
+    '    }',
     '  };',
     '',
     '  const patchSpawnLike = (fnName, isSync, isExecString) => {',
@@ -772,7 +1017,9 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        }',
     '      }',
     '      const opts = optsIdx >= 0 ? callArgs[optsIdx] : {};',
-    '      const violation = inspectChildCall(fnName, cmd, argsList, opts);',
+    '      const cwdVal = opts && typeof opts === "object" && opts.cwd ? normalizePathArg(opts.cwd) : null;',
+    '      const baseCwd = cwdVal || process.cwd();',
+    '      const violation = inspectChildCall(fnName, cmd, argsList, opts, isExecString);',
     '      if (violation) {',
     '        if (fnName === "spawnSync") {',
     '          const enc = opts && opts.encoding && opts.encoding !== "buffer";',
@@ -805,6 +1052,22 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        nextCallArgs.splice(2, 0, nextOpts);',
     '      } else {',
     '        nextCallArgs.splice(1, 0, [], nextOpts);',
+    '      }',
+    '      const nonNode = fnName !== "fork" && !isNodeCommand(cmd);',
+    '      if (fnName === "spawnSync") {',
+    '        const res = orig.apply(this, nextCallArgs);',
+    '        if (nonNode && res && (res.status !== 0 || res.error)) {',
+    '          recordSeatbeltDenialFromStderr(fnName, res.stderr || res.error?.message, baseCwd);',
+    '        }',
+    '        return res;',
+    '      }',
+    '      if (isSync) {',
+    '        try {',
+    '          return orig.apply(this, nextCallArgs);',
+    '        } catch (err) {',
+    '          if (nonNode) recordSeatbeltDenialFromStderr(fnName, err?.stderr || err?.message, baseCwd);',
+    '          throw err;',
+    '        }',
     '      }',
     '      return orig.apply(this, nextCallArgs);',
     '    };',
@@ -2135,8 +2398,15 @@ export function runReplica(
     copyFilmDir = join(copyFilmsRoot, filmDirName);
     assertStepArgvSafe(parsedPlan.steps, { copyRoot, copyFilmDir, forbiddenRoots: forbiddenWithSnapshot, env });
   } catch (error) {
-    removeTreeSafe(copyRoot);
-    removeTreeSafe(snapshotRoot);
+    const cleanupErrors = cleanupTargetsSafely([
+      { label: 'copy', dir: copyRoot },
+      { label: 'snapshot', dir: snapshotRoot },
+    ]);
+    if (cleanupErrors.length > 0 && error && typeof error === 'object') {
+      error.cleanupErrors = cleanupErrors.map(
+        (item) => `${item.label}(${item.dir}): ${item.error?.message || String(item.error)}`,
+      );
+    }
     throw error;
   }
 
@@ -2210,6 +2480,7 @@ export function runReplica(
     },
   ];
 
+  let cleanupErrors = [];
   const restoreNetwork = blockRehearsalNetwork(networkCounterPath);
   try {
     const copyApprovalsDir = join(copyRoot, 'approvals');
@@ -2310,7 +2581,11 @@ export function runReplica(
       const secretBefore = shimBefore.filter((e) => e.tool === 'agent-secret').length;
       const writeBeforeCount = readWriteGuardLog(writeGuardLogPath).entries.length;
 
-      const stepEnv = { ...childEnv, VIDEO_STUDIO_REPLICA_STEP_ID: step.id };
+      const stepEnv = {
+        ...childEnv,
+        VIDEO_STUDIO_REPLICA_STEP_ID: step.id,
+        VIDEO_STUDIO_REPLICA_OS_SANDBOX: osSandboxMode,
+      };
       const t0 = Date.now();
       const res = seatbeltProfile
         ? spawnSync(SEATBELT_BIN, ['-p', seatbeltProfile, process.execPath, effectiveVsBin, ...step.argv], {
@@ -2432,9 +2707,17 @@ export function runReplica(
       },
     });
   } finally {
-    restoreNetwork();
-    removeTreeSafe(copyRoot);
-    removeTreeSafe(snapshotRoot);
+    try {
+      restoreNetwork();
+    } catch (error) {
+      cleanupErrors.push({ label: 'network', dir: null, error });
+    }
+    cleanupErrors.push(
+      ...cleanupTargetsSafely([
+        { label: 'copy', dir: copyRoot },
+        { label: 'snapshot', dir: snapshotRoot },
+      ]),
+    );
   }
 
   const copyCleanedUp = !existsSync(copyRoot);
@@ -2504,6 +2787,11 @@ export function runReplica(
         `步骤 ${g.stepId} 尝试写入真实目录 ${g.root}，已拦截并列出文件：${[...g.paths].sort().join('、')}`,
       );
     }
+  }
+  for (const ce of cleanupErrors) {
+    failureReasons.push(
+      `清理 ${ce.label}${ce.dir ? `（${ce.dir}）` : ''} 失败：${ce.error?.message || String(ce.error)}`,
+    );
   }
   if (!snapshotCleanedUp) {
     failureReasons.push(`真实目录快照未能清理：${snapshotRoot}`);
