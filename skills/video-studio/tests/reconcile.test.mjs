@@ -159,7 +159,7 @@ test('SC3 已接单但排队超过 30 分钟 → 导演查同一单和素材库�
   assert.equal(rule.action, 'check_same_order_and_library');
   assert.equal(rule.action_zh, '导演查同一单和素材库');
 
-  const order = { type: 'order', order_id: 'ord-a', shot: 'S01', step: 'video', duration_sec: 5, owner: 'sess-exec', created_at: '2026-12-16T11:30:00.000Z' };
+  const order = { type: 'order', order_id: 'ord-a', platform_order_id: 'mock-ord-a', shot: 'S01', step: 'video', duration_sec: 5, owner: 'sess-exec', created_at: '2026-12-16T11:30:00.000Z' };
   const due = computeDue({ films: [film({ orders: [order] })] }, OPTS);
   const q = due.due.find((a) => a.rule === 'queue_timeout');
   assert.ok(q, '30 分钟整到期');
@@ -598,7 +598,7 @@ test('缺明确派单时只允许续跑，切换与换人改为上报一次', ()
 
 test('暂停排除到期动作和巡检，恢复时扣除两小时，保留暂停前的排队时间', () => {
   const at = Date.parse(AT);
-  const f = film({ orders: [{ type: 'order', order_id: 'o', step: 'video', owner: 'maker',
+  const f = film({ orders: [{ type: 'order', order_id: 'o', platform_order_id: 'mock-o', step: 'video', owner: 'maker',
     created_at: new Date(at - 130 * 60000).toISOString() }] });
   const due = () => computeDue({ films: [f] }, OPTS).due;
   assert.ok(due().some(a => a.rule === 'queue_timeout'));

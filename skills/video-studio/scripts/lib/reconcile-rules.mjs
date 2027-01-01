@@ -13,6 +13,7 @@ export const MINUTE = 60;
 export const HOUR = 60 * MINUTE;
 
 export const DEFAULT_QUEUE_TIMEOUT_SEC = 30 * MINUTE;
+export const UNKNOWN_ACCEPTANCE_SEC = 2 * HOUR;
 export const DISK_LOW_GB = 50;
 export const BUDGET_WARN_RATIO = 0.8;
 export const LATE_CLASH_REPEAT_SEC = 20 * MINUTE;
@@ -437,7 +438,7 @@ function makeAction(ctx, rule, fields) {
     : upperRole === 'director'
       ? resolveAddress(film.director_session, directorDevice)
       : null;
-  const keyParts = [film.codename, rule.id, fields.subject];
+  const keyParts = [film.codename, fields.keyRule || rule.id, fields.subject];
   const action = {
     key: keyParts.join('|'),
     film: film.codename,
@@ -479,6 +480,16 @@ function ruleOrderAge(ctx, rule, since) {
   return since != null && elapsedSec(ctx, since) >= rule.deadline_sec;
 }
 
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasPlatformOrderId(order, progressLines) {
+  if (nonEmptyString(order?.platform_order_id)) return true;
+  if (!Array.isArray(progressLines)) return false;
+  return progressLines.some((p) => nonEmptyString(p?.platform_order_id));
+}
+
 function evaluateOrders(ctx, index, push) {
   const { film } = ctx;
   for (const order of index.orders.values()) {
@@ -492,6 +503,7 @@ function evaluateOrders(ctx, index, push) {
     }
     const step = typeof order.step === 'string' ? order.step : '';
     const base = { subject: id, shot: order.shot ?? null, since, owner: order.owner };
+    const progressLines = index.progress.get(id);
 
     if (IMAGE_STEP_RE.test(step)) {
       const rule = ruleById('image_uncollected');
@@ -516,19 +528,47 @@ function evaluateOrders(ctx, index, push) {
       }));
     }
 
-    const queue = { ...ruleById('queue_timeout'), deadline_sec: ctx.queueTimeoutSec };
-    if (!hasStarted(index.progress.get(id)) && ruleOrderAge(ctx, queue, since)) {
-      push(makeAction(ctx, queue, {
-        ...base,
-        owner: undefined,
-        reason: `单 ${id}（${step}）已接单、排队 ${fmtAge(ctx, since)} 仍未开始：查同一单和素材库，补单须动用已批件数并记 supersedes，原单晚到另存`,
-        details: {
-          order_id: id,
-          step,
-          queue_timeout_sec: ctx.queueTimeoutSec,
-          supersede: SUPERSEDE_POLICY,
-        },
-      }));
+    const hasId = hasPlatformOrderId(order, progressLines);
+    const queue = {
+      ...ruleById('queue_timeout'),
+      deadline_sec: hasId ? ctx.queueTimeoutSec : Math.max(UNKNOWN_ACCEPTANCE_SEC, ctx.queueTimeoutSec),
+    };
+    if (!hasStarted(progressLines) && ruleOrderAge(ctx, queue, since)) {
+      if (!hasId) {
+        const unknownRule = {
+          ...queue,
+          once: true,
+          repeat_sec: null,
+          action: 'check_order',
+          action_zh: '核对受理未知订单（只查不重下）',
+        };
+        push(makeAction(ctx, unknownRule, {
+          ...base,
+          owner: undefined,
+          keyRule: 'unknown_acceptance',
+          subject: id,
+          reason: `单 ${id}（${step}）下单 ${fmtAge(ctx, since)} 仍无平台单号，受理未知：只查平台历史和素材库核对，不重下、不自动催收`,
+          details: {
+            order_id: id,
+            step,
+            state: 'unknown_acceptance',
+            unknown_acceptance_sec: UNKNOWN_ACCEPTANCE_SEC,
+            no_reorder: true,
+          },
+        }));
+      } else {
+        push(makeAction(ctx, queue, {
+          ...base,
+          owner: undefined,
+          reason: `单 ${id}（${step}）已接单、排队 ${fmtAge(ctx, since)} 仍未开始：查同一单和素材库，补单须动用已批件数并记 supersedes，原单晚到另存`,
+          details: {
+            order_id: id,
+            step,
+            queue_timeout_sec: ctx.queueTimeoutSec,
+            supersede: SUPERSEDE_POLICY,
+          },
+        }));
+      }
     }
   }
 
