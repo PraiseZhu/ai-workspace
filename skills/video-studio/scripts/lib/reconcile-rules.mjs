@@ -513,33 +513,6 @@ function evaluateOrders(ctx, index, push) {
     const base = { subject: id, shot: order.shot ?? null, since, owner: order.owner };
     const progressLines = index.progress.get(id);
 
-    // 下单满 2 小时仍无平台单号且未开始生成：标为受理未知，只出一条一次性提醒，不再写「已接单、排队」也不重复催收。
-    if (isUnknownAcceptance(ctx, order, progressLines, since)) {
-      const unknownRule = {
-        ...ruleById('queue_timeout'),
-        deadline_sec: UNKNOWN_ACCEPTANCE_SEC,
-        once: true,
-        repeat_sec: null,
-        action: 'check_order',
-        action_zh: '核对受理未知订单（只查不重下）',
-      };
-      push(makeAction(ctx, unknownRule, {
-        ...base,
-        owner: undefined,
-        keyRule: 'unknown_acceptance',
-        subject: id,
-        reason: `单 ${id}（${step}）下单 ${fmtAge(ctx, since)} 仍无平台单号，受理未知：只查平台历史和素材库核对，不重下、不自动催收`,
-        details: {
-          order_id: id,
-          step,
-          state: 'unknown_acceptance',
-          unknown_acceptance_sec: UNKNOWN_ACCEPTANCE_SEC,
-          no_reorder: true,
-        },
-      }));
-      continue;
-    }
-
     if (IMAGE_STEP_RE.test(step)) {
       const rule = ruleById('image_uncollected');
       if (ruleOrderAge(ctx, rule, since)) {
@@ -565,17 +538,44 @@ function evaluateOrders(ctx, index, push) {
 
     const queue = { ...ruleById('queue_timeout'), deadline_sec: ctx.queueTimeoutSec };
     if (!hasStarted(progressLines) && ruleOrderAge(ctx, queue, since)) {
-      push(makeAction(ctx, queue, {
-        ...base,
-        owner: undefined,
-        reason: `单 ${id}（${step}）已接单、排队 ${fmtAge(ctx, since)} 仍未开始：查同一单和素材库，补单须动用已批件数并记 supersedes，原单晚到另存`,
-        details: {
-          order_id: id,
-          step,
-          queue_timeout_sec: ctx.queueTimeoutSec,
-          supersede: SUPERSEDE_POLICY,
-        },
-      }));
+      // 下单满 2 小时仍无平台单号且未开始生成：只把原「已接单、排队」提醒改为一条一次性「受理未知」提醒，
+      // 不压掉 image_uncollected / media_uncollected / external_stale。
+      if (isUnknownAcceptance(ctx, order, progressLines, since)) {
+        const unknownRule = {
+          ...ruleById('queue_timeout'),
+          deadline_sec: Math.max(UNKNOWN_ACCEPTANCE_SEC, ctx.queueTimeoutSec),
+          once: true,
+          repeat_sec: null,
+          action: 'check_order',
+          action_zh: '核对受理未知订单（只查不重下）',
+        };
+        push(makeAction(ctx, unknownRule, {
+          ...base,
+          owner: undefined,
+          keyRule: 'unknown_acceptance',
+          subject: id,
+          reason: `单 ${id}（${step}）下单 ${fmtAge(ctx, since)} 仍无平台单号，受理未知：只查平台历史和素材库核对，不重下、不自动催收`,
+          details: {
+            order_id: id,
+            step,
+            state: 'unknown_acceptance',
+            unknown_acceptance_sec: UNKNOWN_ACCEPTANCE_SEC,
+            no_reorder: true,
+          },
+        }));
+      } else {
+        push(makeAction(ctx, queue, {
+          ...base,
+          owner: undefined,
+          reason: `单 ${id}（${step}）已接单、排队 ${fmtAge(ctx, since)} 仍未开始：查同一单和素材库，补单须动用已批件数并记 supersedes，原单晚到另存`,
+          details: {
+            order_id: id,
+            step,
+            queue_timeout_sec: ctx.queueTimeoutSec,
+            supersede: SUPERSEDE_POLICY,
+          },
+        }));
+      }
     }
   }
 

@@ -233,10 +233,11 @@ test('SC2 对账计算：受理未知单只出一条一次性提醒（含「受�
 
   const forOrder = (oid) => due.filter((a) => a.subject === oid || a.details?.order_id === oid);
 
-  // 1) 无平台单号历史图单：只出一条提醒，once: true，含「受理未知」，不含「已接单」或「排队」，不含补单策略
+  // 1) 无平台单号历史图单：原 queue_timeout 改为 1 条一次性受理未知提醒（含「受理未知」、不含「已接单」或「排队」），不压掉收取与外部无结果提醒
   const imgActions = forOrder('ord-hist-img');
-  assert.equal(imgActions.length, 1, `应只出 1 条提醒，实际：${imgActions.map((a) => a.key).join(', ')}`);
-  const [imgA] = imgActions;
+  const imgQueues = imgActions.filter((a) => a.rule === 'queue_timeout');
+  assert.equal(imgQueues.length, 1, `queue_timeout 应只出 1 条受理未知提醒，实际：${imgQueues.map((a) => a.key).join(', ')}`);
+  const [imgA] = imgQueues;
   assert.equal(imgA.rule, 'queue_timeout');
   assert.equal(imgA.key, 'unit-ua|unknown_acceptance|ord-hist-img');
   assert.equal(imgA.subject, 'ord-hist-img');
@@ -251,13 +252,17 @@ test('SC2 对账计算：受理未知单只出一条一次性提醒（含「受�
   assert.equal(imgA.details.state, 'unknown_acceptance');
   assert.equal(imgA.details.no_reorder, true);
   assert.equal(imgA.details.supersede, undefined);
+  assert.ok(imgActions.every((a) => !/已接单/.test(a.reason)), '无平台单号图单的任何提醒都不应写「已接单」');
 
-  // 2) 纯空白 platform_order_id 满 2 小时视频单：同样只出一条一次性受理未知提醒
+  // 2) 纯空白 platform_order_id 满 2 小时视频单：同样只把排队提醒改为一次性受理未知提醒
   const vidActions = forOrder('ord-hist-vid');
-  assert.equal(vidActions.length, 1, `应只出 1 条提醒，实际：${vidActions.map((a) => a.key).join(', ')}`);
-  assert.equal(vidActions[0].once, true);
-  assert.match(vidActions[0].reason, /受理未知/);
-  assert.doesNotMatch(vidActions[0].reason, /已接单/);
+  const vidQueues = vidActions.filter((a) => a.rule === 'queue_timeout');
+  assert.equal(vidQueues.length, 1, `queue_timeout 应只出 1 条受理未知提醒，实际：${vidQueues.map((a) => a.key).join(', ')}`);
+  assert.equal(vidQueues[0].once, true);
+  assert.equal(vidQueues[0].key, 'unit-ua|unknown_acceptance|ord-hist-vid');
+  assert.match(vidQueues[0].reason, /受理未知/);
+  assert.doesNotMatch(vidQueues[0].reason, /已接单/);
+  assert.ok(vidActions.every((a) => !/已接单/.test(a.reason)), '无平台单号视频单的任何提醒都不应写「已接单」');
 
   // 3) 有平台单号且排队超时：保持原有 queue_timeout 措辞（含「已接单、排队」）、非一次性、带补单约束
   const accActions = forOrder('ord-accepted-vid');
@@ -288,7 +293,59 @@ test('SC2 对账计算：受理未知单只出一条一次性提醒（含「受�
   assert.ok(!pausedDue.some((a) => a.details?.state === 'unknown_acceptance'), '扣除暂停后仅 1 小时，不应标受理未知');
 });
 
-test('SC2 真实 vs-tick.py 连续 25 轮（首轮 + 之后 24 轮，跨越 48 小时）对账不重复、不升级', (t) => {
+test('SC2 收取提醒反例：超过 2 小时未收取的无平台单号单仍出收取提醒与外部无结果提醒（图、视频各一例），排队提醒改为受理未知且不含已接单', () => {
+  const at = '2027-01-01T12:06:00.000Z';
+  const orders = [
+    // 图单：下单超 2 小时未收取、无平台单号
+    {
+      type: 'order', order_id: 'ord-uncollected-img-3h', service: 'mj-web', shot: 'S01', step: 'keyframe',
+      slot: 'first', owner: 'sess-exec', created_at: '2027-01-01T09:06:00.000Z',
+    },
+    // 视频单：下单超 2 小时未收取、无平台单号
+    {
+      type: 'order', order_id: 'ord-uncollected-vid-3h', service: 'mivo', shot: 'S02', step: 'video',
+      duration_sec: 5, owner: 'sess-exec', created_at: '2027-01-01T09:06:00.000Z',
+    },
+  ];
+  const due = computeDue({ films: [makeFilmSnapshot({ orders })] }, { ...OPTS, at }).due;
+  const forOrder = (oid) => due.filter((a) => a.subject === oid || a.details?.order_id === oid);
+
+  // 图单：image_uncollected + external_stale 照旧发；queue_timeout 改为一次性受理未知（不含「已接单」）
+  const imgActions = forOrder('ord-uncollected-img-3h');
+  const imgCollect = imgActions.find((a) => a.rule === 'image_uncollected');
+  const imgStale = imgActions.find((a) => a.rule === 'external_stale');
+  const imgQueues = imgActions.filter((a) => a.rule === 'queue_timeout');
+  assert.ok(imgCollect, '超过 2 小时未收取的图单仍必须触发 image_uncollected 收取提醒');
+  assert.equal(imgCollect.target, 'sess-exec');
+  assert.equal(imgCollect.once, false);
+  assert.ok(imgStale, '超过 2 小时未收取的图单仍必须触发 external_stale 外部无结果提醒');
+  assert.equal(imgStale.target, 'sess-director');
+  assert.equal(imgQueues.length, 1);
+  assert.equal(imgQueues[0].key, 'unit-ua|unknown_acceptance|ord-uncollected-img-3h');
+  assert.equal(imgQueues[0].once, true);
+  assert.match(imgQueues[0].reason, /受理未知/);
+  assert.doesNotMatch(imgQueues[0].reason, /已接单/);
+  assert.ok(imgActions.every((a) => !/已接单/.test(a.reason)));
+
+  // 视频单：media_uncollected + external_stale 照旧发；queue_timeout 改为一次性受理未知（不含「已接单」）
+  const vidActions = forOrder('ord-uncollected-vid-3h');
+  const vidCollect = vidActions.find((a) => a.rule === 'media_uncollected');
+  const vidStale = vidActions.find((a) => a.rule === 'external_stale');
+  const vidQueues = vidActions.filter((a) => a.rule === 'queue_timeout');
+  assert.ok(vidCollect, '超过 2 小时未收取的视频单仍必须触发 media_uncollected 收取提醒');
+  assert.equal(vidCollect.target, 'sess-exec');
+  assert.equal(vidCollect.once, false);
+  assert.ok(vidStale, '超过 2 小时未收取的视频单仍必须触发 external_stale 外部无结果提醒');
+  assert.equal(vidStale.target, 'sess-director');
+  assert.equal(vidQueues.length, 1);
+  assert.equal(vidQueues[0].key, 'unit-ua|unknown_acceptance|ord-uncollected-vid-3h');
+  assert.equal(vidQueues[0].once, true);
+  assert.match(vidQueues[0].reason, /受理未知/);
+  assert.doesNotMatch(vidQueues[0].reason, /已接单/);
+  assert.ok(vidActions.every((a) => !/已接单/.test(a.reason)));
+});
+
+test('SC2 真实 vs-tick.py 连续 25 轮（首轮 + 之后 24 轮，跨越 48 小时）对账：受理未知只发 1 次不重复不升级，且无已接单文案', (t) => {
   const tmp = createTempEnv('vs-ua-tick-');
   t.after(tmp.cleanup);
 
@@ -364,6 +421,8 @@ for i in range(25):
         d for d in client.dispatches[before:]
         if "ord-ua-hist" in d.get("message", "") and d.get("title") != "对账会话状态检查"
     ]
+    ua_dispatches = [d for d in order_dispatches if "受理未知" in d.get("message", "")]
+    accepted_dispatches = [d for d in order_dispatches if "已接单" in d.get("message", "")]
     rounds.append({
         "round": i + 1,
         "due": summary["due"],
@@ -371,15 +430,23 @@ for i in range(25):
         "rung": summary["rung"],
         "unstuck": summary["unstuck"],
         "reported": summary["reported"],
-        "order_dispatches": order_dispatches,
+        "ua_dispatches": ua_dispatches,
+        "accepted_dispatches": accepted_dispatches,
     })
 
 log_path = Path(sys.argv[3]) / "due-log.jsonl"
 log_rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-order_log_rows = [r for r in log_rows if "ord-ua-hist" in r.get("key", "")]
+ua_log_rows = [r for r in log_rows if r.get("key") == "demo-ua|unknown_acceptance|ord-ua-hist"]
+queue_log_rows = [r for r in log_rows if r.get("key") == "demo-ua|queue_timeout|ord-ua-hist"]
+collect_log_rows = [r for r in log_rows if r.get("key") == "demo-ua|image_uncollected|ord-ua-hist"]
+stale_log_rows = [r for r in log_rows if r.get("key") == "demo-ua|external_stale|ord-ua-hist"]
 print(json.dumps({
-    "total_order_dispatches": sum(len(r["order_dispatches"]) for r in rounds),
-    "order_log_rows": order_log_rows,
+    "total_ua_dispatches": sum(len(r["ua_dispatches"]) for r in rounds),
+    "total_accepted_dispatches": sum(len(r["accepted_dispatches"]) for r in rounds),
+    "ua_log_rows": ua_log_rows,
+    "queue_log_rows": queue_log_rows,
+    "collect_log_count": len(collect_log_rows),
+    "stale_log_count": len(stale_log_rows),
     "rounds": rounds,
 }, ensure_ascii=False))
 `;
@@ -391,20 +458,24 @@ print(json.dumps({
   assert.equal(py.status, 0, `python3 失败：${py.stderr}`);
   const out = JSON.parse(py.stdout);
 
-  assert.equal(out.total_order_dispatches, 1, `25 轮（跨 48 小时）内该单应只发 1 次提醒，实际：${out.total_order_dispatches}`);
-  assert.equal(out.order_log_rows.length, 1, `due-log.jsonl 中该单应只有 1 条记录，实际：${out.order_log_rows.length}`);
-  assert.equal(out.order_log_rows[0].key, 'demo-ua|unknown_acceptance|ord-ua-hist');
-  assert.equal(out.order_log_rows[0].level, 0);
-  assert.equal(out.order_log_rows[0].outcome, 'rung');
+  assert.equal(out.total_ua_dispatches, 1, `25 轮（跨 48 小时）内受理未知提醒应只发 1 次，实际：${out.total_ua_dispatches}`);
+  assert.equal(out.total_accepted_dispatches, 0, `25 轮内不应出现含「已接单」的提醒，实际：${out.total_accepted_dispatches}`);
+  assert.equal(out.ua_log_rows.length, 1, `due-log.jsonl 中受理未知键应只有 1 条记录，实际：${out.ua_log_rows.length}`);
+  assert.equal(out.ua_log_rows[0].key, 'demo-ua|unknown_acceptance|ord-ua-hist');
+  assert.equal(out.ua_log_rows[0].level, 0);
+  assert.equal(out.ua_log_rows[0].outcome, 'rung');
+  assert.equal(out.queue_log_rows.length, 0, '满 2 小时后不应再触发普通 queue_timeout');
+  assert.ok(out.collect_log_count >= 1, 'image_uncollected 收取提醒应照旧触发');
+  assert.ok(out.stale_log_count >= 1, 'external_stale 外部无结果提醒应照旧触发');
 
-  assert.equal(out.rounds[0].order_dispatches.length, 1);
-  const msg = out.rounds[0].order_dispatches[0].message;
+  assert.equal(out.rounds[0].ua_dispatches.length, 1);
+  const msg = out.rounds[0].ua_dispatches[0].message;
   assert.match(msg, /受理未知/);
   assert.doesNotMatch(msg, /已接单/);
 
   for (let i = 1; i < out.rounds.length; i += 1) {
     const r = out.rounds[i];
-    assert.equal(r.order_dispatches.length, 0, `第 ${r.round} 轮不应重复发该单提醒`);
+    assert.equal(r.ua_dispatches.length, 0, `第 ${r.round} 轮不应重复发受理未知提醒`);
   }
 });
 
@@ -473,14 +544,23 @@ vs_tick.run_once(client=client, mode="ring", now=t0 + 45 * 60, directory=Path(sy
 after_pre = len(client.dispatches)
 
 ua_msgs = []
+accepted_msgs = []
 for i in range(25):
     before = len(client.dispatches)
     vs_tick.run_once(client=client, mode="ring", now=t0 + (2 + i * 2) * 3600, directory=Path(sys.argv[3]), env=env)
     for d in client.dispatches[before:]:
-        if "ord-cross-1" in d.get("message", "") and d.get("title") != "对账会话状态检查":
-            ua_msgs.append({"round": i + 1, "message": d["message"]})
+        msg = d.get("message", "")
+        if "ord-cross-1" in msg and d.get("title") != "对账会话状态检查":
+            if "受理未知" in msg:
+                ua_msgs.append({"round": i + 1, "message": msg})
+            if "已接单" in msg:
+                accepted_msgs.append({"round": i + 1, "message": msg})
 
-print(json.dumps({"pre_dispatches": after_pre, "post_2h_dispatches": ua_msgs}, ensure_ascii=False))
+print(json.dumps({
+    "pre_dispatches": after_pre,
+    "post_2h_ua_dispatches": ua_msgs,
+    "post_2h_accepted_dispatches": accepted_msgs,
+}, ensure_ascii=False))
 `;
 
   const py = spawnSync('python3', ['-c', pyCode, TICK_SCRIPT, filmsRoot, stateDir, process.env.PATH || ''], {
@@ -490,10 +570,11 @@ print(json.dumps({"pre_dispatches": after_pre, "post_2h_dispatches": ua_msgs}, e
   assert.equal(py.status, 0, `python3 失败：${py.stderr}`);
   const out = JSON.parse(py.stdout);
 
-  assert.equal(out.post_2h_dispatches.length, 1, `满 2 小时后 25 轮内该单应只发 1 次受理未知提醒，实际：${out.post_2h_dispatches.length}`);
-  assert.equal(out.post_2h_dispatches[0].round, 1);
-  assert.match(out.post_2h_dispatches[0].message, /受理未知/);
-  assert.doesNotMatch(out.post_2h_dispatches[0].message, /已接单/);
+  assert.equal(out.post_2h_ua_dispatches.length, 1, `满 2 小时后 25 轮内受理未知提醒应只发 1 次，实际：${out.post_2h_ua_dispatches.length}`);
+  assert.equal(out.post_2h_accepted_dispatches.length, 0, `满 2 小时后不应再发含「已接单」的提醒，实际：${out.post_2h_accepted_dispatches.length}`);
+  assert.equal(out.post_2h_ua_dispatches[0].round, 1);
+  assert.match(out.post_2h_ua_dispatches[0].message, /受理未知/);
+  assert.doesNotMatch(out.post_2h_ua_dispatches[0].message, /已接单/);
 });
 
 test('预审回归 P2-1：已开工（progress started）与暂停恢复（pauses.jsonl）下账本读回与对账状态完全一致', (t) => {
@@ -534,11 +615,14 @@ test('预审回归 P2-1：已开工（progress started）与暂停恢复（pause
 
   const due13 = computeDue({ films: [makeFilmSnapshot({ orders, intervals })] }, { ...OPTS, at: at13 }).due;
   const gapActions = due13.filter((a) => a.subject === 'ord-paused-gap' || a.details?.order_id === 'ord-paused-gap');
-  assert.equal(gapActions.length, 1);
-  assert.equal(gapActions[0].key, 'unit-ua|unknown_acceptance|ord-paused-gap');
-  assert.equal(gapActions[0].once, true);
-  assert.match(gapActions[0].reason, /受理未知/);
-  assert.doesNotMatch(gapActions[0].reason, /已接单/);
+  const gapQueues = gapActions.filter((a) => a.rule === 'queue_timeout');
+  assert.equal(gapQueues.length, 1);
+  assert.equal(gapQueues[0].key, 'unit-ua|unknown_acceptance|ord-paused-gap');
+  assert.equal(gapQueues[0].once, true);
+  assert.match(gapQueues[0].reason, /受理未知/);
+  assert.doesNotMatch(gapQueues[0].reason, /已接单/);
+  assert.ok(gapActions.some((a) => a.rule === 'image_uncollected'), '收取提醒照旧保留');
+  assert.ok(gapActions.some((a) => a.rule === 'external_stale'), '外部无结果提醒照旧保留');
 });
 
 test('预审回归 P2-2：合法单号 a 与 a>unknown_acceptance 正反序均不撞键、各自保留提醒', () => {
