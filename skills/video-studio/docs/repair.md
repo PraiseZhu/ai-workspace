@@ -42,7 +42,7 @@
 
 `valid: false` 或 `result: "invalid"` 的报告不计入。每份入选报告中，同一缺陷 ID 最多计一次。中途通过（`pass`）不会清零。规划只读历史报告和订单账本，所有 `max_attempts` 上限保持不变。
 
-`counting_scope.counted_attempts` 列出范围内的历史报告号，包括无缺陷的通过报告。`excluded_attempts` 逐条说明排除原因。输出另附 `contract_counts` 数组，按契约指纹（`contract_sha256`，缺失时为 `null`）逐契约列出 `is_current`、`report_count`、`valid_report_count`、`invalid_report_count`、`repair_count`、`attempts` 与 `defect_counts`，保留全部跨契约历史供追溯且不删不改旧报告。超限时仍以退出码 `3` 报 `REPAIR_EXHAUSTED`，错误详情同时包含 `contract_sha256`、`counted_attempts`、`contract_counts` 与 4 个换方法选项 `method_options`（`change_approach` 换做法、`change_model` 换模型、`split_shot` 拆镜、`change_composition` 改构图）。
+`counting_scope.counted_attempts` 列出范围内的历史报告号，包括无缺陷的通过报告。`excluded_attempts` 逐条说明排除原因。输出另附 `contract_counts` 数组，按契约指纹（`contract_sha256`，缺失时为 `null`）逐契约列出 `is_current`、`report_count`、`valid_report_count`、`invalid_report_count`、`repair_count`、`attempts` 与 `defect_counts`，保留全部跨契约历史供追溯且不删不改旧报告；其中 `repair_count` 仅统计至少包含一项计入返修（`counts_as_repair: true`）缺陷的有效报告，不限次且不计返修的 `av_sync` 只记入 `defect_counts` 而不增加 `repair_count`。超限时仍以退出码 `3` 报 `REPAIR_EXHAUSTED`，错误详情同时包含 `contract_sha256`、`counted_attempts`、`contract_counts` 与 4 个换方法选项 `method_options`（`change_approach` 换做法、`change_model` 换模型、`split_shot` 拆镜、`change_composition` 改构图）。
 
 ### 视频类缺陷固定顺序
 

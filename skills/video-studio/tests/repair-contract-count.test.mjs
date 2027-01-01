@@ -255,6 +255,75 @@ test('SC2 跨契约历史报告只读可读，正常、无缺陷、超限与指�
   });
 });
 
+test('SC1 回归保护（不依赖新增字段）：旧契约已返修 3 次、换契约后第 1 次不报 REPAIR_EXHAUSTED，同契约到上限仍报', (t) => {
+  const { writeReport, runPlan } = createRepairFixture(t, 'S06');
+
+  writeReport(1, { contract_sha256: CONTRACT_OLD, defects: ['hands_count'] });
+  writeReport(2, { contract_sha256: CONTRACT_OLD, defects: ['hands_count'] });
+  writeReport(3, { contract_sha256: CONTRACT_OLD, defects: ['hands_count'] });
+  writeReport(4, { contract_sha256: CONTRACT_NEW, defects: ['hands_count'] });
+
+  const first = runPlan({ status: 0 });
+  assert.equal(first.ok, true);
+  assert.equal(first.primary_action.defect_id, 'hands_count');
+  assert.equal(first.primary_action.occurrence, 1);
+
+  writeReport(5, { contract_sha256: CONTRACT_NEW, defects: ['hands_count'] });
+  const second = runPlan({ status: 0 });
+  assert.equal(second.primary_action.occurrence, 2);
+
+  writeReport(6, { contract_sha256: CONTRACT_NEW, defects: ['hands_count'] });
+  const exhausted = runPlan({ status: 3 });
+  assert.equal(exhausted.ok, false);
+  assert.equal(exhausted.code, 'REPAIR_EXHAUSTED');
+  assert.equal(exhausted.occurrence, 3);
+  assert.equal(exhausted.max_attempts, 2);
+});
+
+test('SC2 仅含不计返修的 av_sync 不增加 repair_count，混合缺陷报告仍计入 1 次返修', (t) => {
+  const { writeReport, runPlan } = createRepairFixture(t, 'S06');
+
+  // 旧契约 v1 仅有不计返修的音画差 av_sync
+  writeReport(1, { contract_sha256: CONTRACT_OLD, kind: 'video', endpoint: undefined, defects: ['av_sync'] });
+  const onlyAvSync = runPlan({ status: 0 });
+  assert.equal(onlyAvSync.primary_action.defect_id, 'av_sync');
+  assert.equal(onlyAvSync.primary_action.counts_as_repair, false);
+  assert.deepEqual(onlyAvSync.contract_counts, [
+    {
+      contract_sha256: CONTRACT_OLD,
+      is_current: true,
+      report_count: 1,
+      valid_report_count: 1,
+      invalid_report_count: 0,
+      repair_count: 0,
+      attempts: [1],
+      defect_counts: { av_sync: 1 },
+    },
+  ]);
+
+  // 换新契约 v2 仅含计返修缺陷 hands_count：旧契约仍为 0 次返修、新契约 1 次
+  writeReport(2, { contract_sha256: CONTRACT_NEW, defects: ['hands_count'] });
+  const afterSwitch = runPlan({ status: 0 });
+  assert.deepEqual(
+    afterSwitch.contract_counts.map((c) => [c.contract_sha256, c.repair_count, c.defect_counts]),
+    [
+      [CONTRACT_OLD, 0, { av_sync: 1 }],
+      [CONTRACT_NEW, 1, { hands_count: 1 }],
+    ],
+  );
+
+  // 新契约 v3 同时含 av_sync 与 character_drift（混合缺陷）：仍计 1 次返修且两种缺陷均记录
+  writeReport(3, { contract_sha256: CONTRACT_NEW, defects: ['av_sync', 'character_drift'] });
+  const mixed = runPlan({ status: 0 });
+  assert.deepEqual(
+    mixed.contract_counts.map((c) => [c.contract_sha256, c.repair_count, c.defect_counts]),
+    [
+      [CONTRACT_OLD, 0, { av_sync: 1 }],
+      [CONTRACT_NEW, 2, { hands_count: 1, av_sync: 1, character_drift: 1 }],
+    ],
+  );
+});
+
 test('SC3 视频阶梯与关键帧超上限均退出码 3，并在 JSON 与文本输出中带 4 个换方法选项', (t) => {
   const { writeReport, runPlan } = createRepairFixture(t, 'S06');
 

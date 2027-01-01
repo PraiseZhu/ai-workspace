@@ -474,6 +474,10 @@ function isInvalidReport(data) {
   return data?.valid === false || data?.result === 'invalid';
 }
 
+function defectCountsAsRepair(defect) {
+  return Boolean(defect) && (Boolean(defect.video_ladder) || defect.max_attempts !== null);
+}
+
 function exclusionReason(target, data) {
   if (isInvalidReport(data)) return 'invalid_report';
   const prior = reportScope(data);
@@ -521,14 +525,18 @@ export function summarizeContractCounts(reports, currentContractSha256, lookup =
     entry.valid_report_count += 1;
     const repDefects = Array.isArray(rep?.data?.defects) ? rep.data.defects : [];
     const seenInThisReport = new Set();
+    let hasRepairDefect = false;
     for (const raw of repDefects) {
       const def = resolveDefect(raw, lookup);
       if (def && !seenInThisReport.has(def.id)) {
         seenInThisReport.add(def.id);
         entry.defect_counts[def.id] = (entry.defect_counts[def.id] || 0) + 1;
+        if (defectCountsAsRepair(def)) {
+          hasRepairDefect = true;
+        }
       }
     }
-    if (seenInThisReport.size > 0) {
+    if (hasRepairDefect) {
       entry.repair_count += 1;
     }
   }
