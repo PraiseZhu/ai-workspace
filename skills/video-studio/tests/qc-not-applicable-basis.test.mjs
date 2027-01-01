@@ -184,7 +184,70 @@ test('SC3 未填 basis 仍按原句式判', () => {
   assert.ok(check(undefined, { note: legacy.replace('是室外', '本身即室外') }).reasons.includes('BAD_SCHEMA'));
 });
 
-test('SC4 两份题面相同，包含填法与中性正反例', () => {
+test('SC1 absent 放过带动作修饰且以名词收尾的连续短语', () => {
+  const cases = [
+    ['展柜里陈列了发光部件和金属部件。', ['发光部件', '金属部件', '部件']],
+    ['发光部件与铜铃均装在木箱内。', ['发光部件', '铜铃']],
+    ['蓝色发光部件、发光外壳和出镜人物都在室内。', ['蓝色发光部件', '发光外壳', '发光部件', '出镜人物']],
+    ['展柜里陈列了发光部件，墙角有发光的部件。', ['发光的部件']],
+  ];
+  for (const [quote, terms] of cases) {
+    const key = makeUniversalFixture();
+    key.intent_scope.text.q = quote;
+    for (const term of terms) {
+      const value = { quote, moment: 'S02', ref: REF_FILE, absent: [term], shows: '雨中的石桥' };
+      assert.equal(check(value, { key }).valid, true, `${quote} -> ${term}`);
+      const absentOnly = { quote, moment: 'S02', ref: REF_FILE, absent: [term] };
+      assert.equal(check(absentOnly, { key }).valid, true, `${quote} -> ${term} (absent only)`);
+    }
+  }
+  const key = makeUniversalFixture();
+  key.intent_scope.text.q = '展柜里陈列了发光部件和金属部件。';
+  const missed = check(
+    { quote: '展柜里陈列了发光部件和金属部件。', moment: 'S02', ref: REF_FILE, absent: ['发光部件'], shows: '雨中的石桥' },
+    { key, catchCanary: false },
+  );
+  assert.equal(missed.valid, false);
+  assert.deepEqual(missed.reasons, ['CANARY_MISSED']);
+});
+
+test('SC2 单独动作、动作收尾、谓语写法、句外对象与多句 quote 照旧拒收', () => {
+  const badAbsentCases = [
+    ['展柜里陈列了发光部件和金属部件。', ['发光', '陈列了发光部件', '展柜里陈列了发光部件', '铜壶']],
+    ['发光部件与铜铃均装在木箱内。', ['发光', '装在木箱内', '发光部件与铜铃均装在木箱内', '铜壶']],
+    ['吊灯亮着，金属部件发光，发光部件亮着，发光部件出镜，发光部件发光。', ['亮着', '金属部件发光', '发光部件亮着', '发光部件出镜', '发光部件发光']],
+    ['展柜里出现发光部件，木箱开启，灯具亮起，点亮灯笼，照射桌面，墙角亮着灯。', ['出现', '开启', '亮起', '点亮', '照射', '出现发光部件', '木箱开启', '开启木箱', '灯具亮起', '点亮灯笼', '照射桌面', '亮着灯']],
+    ['画室的墙上挂着油画，桌上放着花瓶。', ['挂着油画', '放着花瓶']],
+    ['发光时、发光中、发光后、发光状态、发光效果、发光闪烁、发光起来、发光和金属部件、发光与铜铃、出镜时、站立不动、发光部件时、围坐桌边均无异常。', [
+      '发光时', '发光中', '发光后', '发光状态', '发光效果', '发光闪烁', '发光起来',
+      '发光和金属部件', '发光与铜铃', '出镜时', '站立不动', '发光部件时', '围坐桌边',
+    ]],
+  ];
+  for (const [quote, terms] of badAbsentCases) {
+    const key = makeUniversalFixture();
+    key.intent_scope.text.q = quote;
+    for (const term of terms) {
+      const value = { quote, moment: 'S02', ref: REF_FILE, absent: [term], shows: '雨中的石桥' };
+      assert.ok(check(value, { key }).reasons.includes('BAD_SCHEMA'), `${quote} -> ${term}`);
+    }
+  }
+
+  const key = makeUniversalFixture();
+  const multi = '画室的墙上挂着油画，桌上放着花瓶。墙边是一把木椅。';
+  key.intent_scope.text.q = multi;
+  assert.equal(check({ quote: '画室的墙上挂着油画，桌上放着花瓶。', moment: 'S02', ref: REF_FILE, absent: ['花瓶'], shows: '雨中的石桥' }, { key }).valid, true);
+  assert.equal(check({ quote: '墙边是一把木椅。', moment: 'S02', ref: REF_FILE, absent: ['木椅'], shows: '雨中的石桥' }, { key }).valid, true);
+  for (const bad of [
+    { quote: multi, moment: 'S02', ref: REF_FILE, absent: ['花瓶'], shows: '雨中的石桥' },
+    { quote: multi, moment: 'S02', ref: REF_FILE, shows: '雨中的石桥' },
+    { quote: '桌上放着花瓶。', moment: 'S02', ref: REF_FILE, absent: ['花瓶'], shows: '雨中的石桥' },
+    { quote: '画室的墙上挂着油画，桌上放着花瓶。', moment: 'S02', ref: REF_FILE, absent: ['木椅'], shows: '雨中的石桥' },
+  ]) {
+    assert.ok(check(bad, { key }).reasons.includes('BAD_SCHEMA'), JSON.stringify(bad));
+  }
+});
+
+test('SC4 两份题面相同，包含填法、多句选一句规则与中性正反例', () => {
   const build = () => buildQuestions({
     packId: 'P', kind: 'keyframe', endpoint: 'first',
     shot: { id: 'S06', source_nodes: ['S01', 'S02'] },
@@ -193,9 +256,15 @@ test('SC4 两份题面相同，包含填法与中性正反例', () => {
   }).rules;
   const rules = build();
   assert.deepEqual(build(), rules);
+  const scopeRule = rules.find(line => line.includes('applicable: false'));
+  assert.match(scopeRule, /全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻/);
   const rule = rules.find(line => line.includes('basis 对象'));
+  assert.match(rule, /quote.*只取.*完整句子/);
+  assert.match(rule, /不能把多句一起填/);
+  assert.match(rule, /absent.*只列这一句里的对象/);
   assert.match(rule, /quote.*moment.*ref.*absent.*shows.*至少填一项/);
   assert.match(rule, /只按字段/);
   assert.match(rule, /正例一.*正例二.*反例一.*反例二.*反例三/);
-  assert.doesNotMatch(rule, /对照题|应判|Ada Park/);
+  assert.match(rule, /多句原文选一句/);
+  assert.doesNotMatch(rule, /对照题|应判|通过|不通过|Ada Park|发光部件|展柜|木箱|画室|石桥/);
 });

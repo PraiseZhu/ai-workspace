@@ -968,7 +968,7 @@ export function buildQuestions({
       ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
       : `且此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
     rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断。其他情况省略 applicable，照常判断。`);
-    rules.push('可在答案中加 basis 对象。填了就只按字段核对依据，note 仍须非空。quote 抄本题整句原文，保留逗号前的限定，moment 填本镜所列的另一时刻编号。意图题只填这两项。契约题另填 ref（本刻已签参考图文件名），absent（本刻未出现的对象数组，每项为原句中的连续文字，拉丁人名写全）和 shows（本刻画面的明确正面描述）至少填一项。只用上述字段，每项都要符合要求。示例假设另一个时刻为 T02，原句为「灯亮时，纸船靠岸」。正例一，意图题填 {"quote":"灯亮时，纸船靠岸","moment":"T02"}。正例二，契约题在此基础上加本刻 ref 和 "absent":["纸船"]，也可改用 "shows":"空旷河滩"。反例一，quote 只写「纸船靠岸」。反例二，absent 写 ["木船"]。反例三，shows 写「可能是河滩」。');
+    rules.push('可在答案中加 basis 对象。填了就只按字段核对依据，note 仍须非空。quote 只取本题其中一个完整句子，不能把多句一起填，保留逗号前的限定，moment 填本镜所列的另一时刻编号。意图题只填这两项。契约题另填 ref（本刻已签参考图文件名），absent（本刻未出现的对象数组，只列这一句里的对象，每项为这一句里的连续名词短语，拉丁人名写全，不能填单独动作词或谓语）和 shows（本刻画面的明确正面描述）至少填一项。只用上述字段，每项都要符合要求。示例假设另一个时刻为 T02，原句为「灯亮时，纸船靠岸」。正例一，意图题填 {"quote":"灯亮时，纸船靠岸","moment":"T02"}。正例二，契约题在此基础上加本刻 ref 和 "absent":["纸船"]，也可改用 "shows":"空旷河滩"。多句原文选一句正例：原文为「灯亮时，纸船靠岸。岸边摆着竹篮。」时，只取其中一句填 "quote":"灯亮时，纸船靠岸"，"absent":["纸船"]（只列这一句里的对象，不列另一句的「竹篮」）。反例一，quote 只写「纸船靠岸」。反例二，absent 写 ["木船"]。反例三，shows 写「可能是河滩」。反例四，把两句一起填进 quote（如「灯亮时，纸船靠岸。岸边摆着竹篮。」）。');
   }
   return {
     schema: VISION_SCHEMA,
@@ -2075,16 +2075,32 @@ function hasPositiveFrameDescription(shows, nodes) {
   return /\p{L}.*\p{L}/u.test(content) && hasFrameContent(content);
 }
 
+const nonModifierAction = /出现|存在|亮着|亮起|点亮|照射|开启|站着|坐着|围坐/u;
+const attributiveAction = /发光|站立|走动|出镜|入镜|入画|在场/gu;
+const nonNounTailWhole = /^(?:[之时前后中内外处度率性感]|之后|之前|期间|之际|状态|过程|情况|效果|现象|模式|阶段|程度|条件|动作|瞬间|时刻)$/u;
+const nonNounTailStart = /^(?:[^\p{L}]|[和与及或并而均都也已仍才就在从把被为是有没着了过地得]|以及|并且|一起|同时|起来|出来|下去|上来|进去|不停|不断|不止|不动|不稳|之间|之后|之前|期间|之际|状态|过程|情况|效果|现象|模式|阶段|程度|条件|动作|瞬间|时刻|闪烁|频闪|摇晃|晃动|移动|滑动|转动|旋转|漂浮|飘动|飘落|掉落|落下|升起|降落|关闭|熄灭|燃烧|冒烟|流淌|流动|奔跑|行走|说话|微笑|抬头|低头|点头|摇头|转身|挥手|举手|伸手)/u;
+const nonNounTailEnd = /(?:[^\p{L}\d]|[和与及或并而均都也已仍正才就在从为是有无没不时前后中了着过地得]|之后|之前|期间|之际|状态|过程|情况|效果|现象|动作|不停|不断|不止|不动|不稳|起来|出来|下去|上来|进去|闪烁|频闪|摇晃|晃动|移动|滑动|转动|旋转|漂浮|飘动|飘落|掉落|落下|升起|降落|关闭|熄灭|燃烧|冒烟|流淌|流动|奔跑|行走|说话|微笑|抬头|低头|点头|摇头|转身|挥手|举手|伸手)$/u;
+
+function hasActionPredicate(core) {
+  if (nonModifierAction.test(core)) return true;
+  if (!sceneAction.test(core)) return false;
+  for (const match of core.matchAll(attributiveAction)) {
+    const tail = core.slice(match.index + match[0].length);
+    if (!tail || nonNounTailWhole.test(tail) || nonNounTailStart.test(tail) || nonNounTailEnd.test(tail)) return true;
+  }
+  return false;
+}
+
 function isQuotedObject(term, sentence) {
   if (typeof term !== 'string' || !/\p{L}/u.test(term) || !isDefiniteStatement(term)) return false;
   const name = normalizeTextWhitespace(term);
   if (!matchesQuotedTerm(sentence, name)) return false;
   if (/^(?:[把于被从对将给向由以到与或并且而]|以及|并且|因为|所以|通过|关于|对于|由于)$/u.test(name)) return false;
   if (/^(?:[涉普波触提危累顾谈问论言追赶得不无莫殃祸企延遍兼侵染咎抢罪连牵惠伤]及|及[时早格至第冠笄物龄])$/u.test(name)) return false;
-  // 定语可以带动作（站在窗边的书童）。只在中心词部分排除谓语和完整陈述。
+  // 定语可以带动作（站在窗边的书童、发光部件）。只在中心词部分排除单独动作、以动作收尾、谓语和完整陈述。
   const core = name.slice(name.lastIndexOf('的') + 1);
-  const predicate = /[站坐躺靠挂放摆停走蹲趴跪立悬留位处]在|[看抱拿举捧握穿带拉扶提背骑跟望扛]着|[递拿取走伸]出|手持|身穿|佩戴|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|把.+给/u;
-  if (!core || sceneAction.test(core) || predicate.test(core)) return false;
+  const predicate = /[站坐躺靠挂放摆停走蹲趴跪立悬留位处装]在|[看抱拿举捧握穿带拉扶提背骑跟望扛挂放摆亮站坐]着|[递拿取走伸]出|手持|身穿|佩戴|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|把.+给|(?<!知)了/u;
+  if (!core || hasActionPredicate(core) || predicate.test(core)) return false;
   return namesMissingSubject(name, sentence, { requireQuotedSingleHan: true });
 }
 
