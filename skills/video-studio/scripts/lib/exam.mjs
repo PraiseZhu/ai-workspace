@@ -1393,14 +1393,15 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
             const ci = routeRecallCi(g);
             return ci !== null && ci.total < LIKENESS_MIN_DEFECT_ITEMS;
           });
+    const invalidGrade = suiteUnderSample && hasInvalidGrade(byRoute);
+    if (invalidGrade) suiteRecallCi = null;
     if (summary) {
       status = summary.status;
       reason = status === STATUS_INSUFFICIENT_SAMPLE ? insufficientSampleReason(defectItems, suiteRecallCi) : null;
     } else if (status !== 'pending_retest' && suiteUnderSample && gradedRoutes.length) {
-      if (hasInvalidGrade(byRoute)) {
+      if (invalidGrade) {
         status = 'untrusted';
         reason = INVALID_GRADE_REASON;
-        suiteRecallCi = null;
       } else {
         status = STATUS_INSUFFICIENT_SAMPLE;
         reason = insufficientSampleReason(defectItems ?? 0, suiteRecallCi);
