@@ -2053,6 +2053,16 @@ function isDefiniteStatement(text) {
   return !uncertain.test(statement);
 }
 
+// shows 本身就是画面描述。去掉定位和判断用语后再检查内容，不让前缀充当证据。
+function hasPositiveFrameDescription(shows, nodes) {
+  if (typeof shows !== 'string' || !isDefiniteStatement(shows)) return false;
+  const detail = shows.replace(/\s+/gu, '').replace(/[。！!]+$/u, '');
+  if (/不适用|无需作答|免验|跳过|\.[a-z0-9]+$/iu.test(detail)) return false;
+  const content = detail.replace(/^(?:(?:本刻|此刻|本帧|首帧|末帧|尾帧|分镜图?|参考图|画面)[里中上]?|就是|只是|本身|即|是|为|显示|呈现|[：:])+/u, '');
+  if (/^(?:没有|没见|未见|不见|并非|不是|缺少|缺失|无(?!人|云|边))|[未没不](?:出现|出镜|入镜|入画|在场)/u.test(content)) return false;
+  return /\p{L}.*\p{L}/u.test(content) && !nodes.includes(content) && hasFrameContent(content);
+}
+
 function hasStructuredBasis(answer, original, nodes, endpoint, reference) {
   const { basis, note } = answer;
   if (typeof note !== 'string' || !note.trim() || !basis || typeof basis !== 'object' || Array.isArray(basis)) return false;
@@ -2070,12 +2080,7 @@ function hasStructuredBasis(answer, original, nodes, endpoint, reference) {
     if (!Array.isArray(absent) || !absent.length || !absent.every(term =>
       typeof term === 'string' && isDefiniteStatement(term) && matchesQuotedTerm(sentence, term))) return false;
   }
-  if (Object.hasOwn(basis, 'shows')) {
-    if (typeof shows !== 'string' || !isDefiniteStatement(shows)) return false;
-    const detail = shows.trim();
-    if (!/\p{L}.*\p{L}/u.test(detail) || /\.[a-z0-9]+$|^(?:没有|未出现|并非|不是|不见|缺少)/iu.test(detail)) return false;
-    if (/不适用|无需作答|免验|跳过/u.test(detail) || nodes.includes(detail) || !hasFrameContent(detail)) return false;
-  }
+  if (Object.hasOwn(basis, 'shows') && !hasPositiveFrameDescription(shows, nodes)) return false;
   return Object.hasOwn(basis, 'absent') || Object.hasOwn(basis, 'shows');
 }
 

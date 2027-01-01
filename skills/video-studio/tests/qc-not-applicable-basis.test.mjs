@@ -113,6 +113,16 @@ test('SC2 格式错误不能由合法 note 或另一个字段补救', () => {
   assert.ok(check(basis, { note: ' ' }).reasons.includes('BAD_SCHEMA'));
 });
 
+test('SC2 shows 去掉帧位和判断词后仍须有正面画面内容', () => {
+  for (const shows of ['本刻分镜没有书房', '本刻没有', '就是', '本刻画面是', '书房未出现', '分镜中无书房', '只是首帧']) {
+    const result = check({ ...basis, shows }, { note: legacy });
+    assert.ok(result.reasons.includes('BAD_SCHEMA'), shows);
+  }
+  for (const shows of ['本刻分镜是室外街道', '空无一人的街道', '无人街道']) {
+    assert.equal(check({ ...basis, shows }).valid, true, shows);
+  }
+});
+
 test('SC2 漏检与格式错独立', () => {
   for (const value of [basis, {}]) {
     const result = check(value, { catchCanary: false });
