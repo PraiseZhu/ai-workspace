@@ -6071,7 +6071,7 @@ export function collectFilmProgramPromptObservations(filmDir, { shots } = {}) {
     if (report.pack_id !== row.pack_id) continue;
     if (report.result !== 'pass' && report.result !== 'needs_human') continue;
     if (Array.isArray(report.needs_human) && report.needs_human.includes('program')) continue;
-    if (highestPassingAttemptForSlot(dir, row.shot, kind, endpoint) > att) continue;
+    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint) > att) continue;
 
     const slotKey = `${row.shot}|${kind}|${endpoint || ''}|${row.prompt_id}`;
     const prev = bySlotPrompt.get(slotKey);

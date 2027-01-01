@@ -408,6 +408,14 @@ test('SC2: 程序提示登记为观察项后解除 program 无限期待人工，
     assert.deepEqual(obs.crops, [{ path: evidenceRel, sha256: evidenceSha }]);
     assert.ok(cardPlan.card.images.some((p) => p.endsWith('page-01.png')));
     assert.match(cardPlan.cindy_ui, /"id":"references"/);
+
+    // 同位置的新报告即使仍待人工，确认卡也不能再展示旧裁图。
+    const nextDir = join(ctx.e.filmDir, 'qc', 'S07', 'v2');
+    mkdirSync(nextDir, { recursive: true });
+    writeFileSync(join(nextDir, 'report.json'), JSON.stringify({ kind: 'video', result: 'needs_human' }));
+    const updated = prepare(ctx.e.filmDir, { user: 'praise', messages, film_wide: true }, ctx.e.env);
+    assert.equal(Object.hasOwn(updated, 'observations'), false);
+    assert.ok(!updated.card.images?.some((p) => p.endsWith('page-01.png')));
   } finally {
     ctx.e.cleanup();
   }
