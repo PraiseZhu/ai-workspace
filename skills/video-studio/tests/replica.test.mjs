@@ -2046,6 +2046,10 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       roStub,
       [
         "import { spawnSync } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        `writeFileSync('read.pl', ${JSON.stringify(`open(F, "<", ${JSON.stringify(realFilmJson)}) or die; print <F>; close(F);`)});`,
+        "const readPerl = spawnSync('/usr/bin/perl', ['./read.pl'], { encoding: 'utf8' });",
+        "if (readPerl.status !== 0 || !readPerl.stdout.includes('codename')) process.exit(37);",
         `const r1 = spawnSync('cat', [${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
         "if (r1.status !== 0 || !r1.stdout.includes('codename')) process.exit(11);",
         `const r2 = spawnSync('/bin/sh', ['-c', 'cat "$1"', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
@@ -2095,6 +2099,8 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r22.status !== 0) process.exit(34);",
         ...(hasFfmpeg
           ? [
+              `const relativeInput = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', 'clip-ro.wav', '-f', 'null', '-'], { cwd: ${JSON.stringify(fx.filmDir)} });`,
+              "if (relativeInput.status !== 0) process.exit(38);",
               `const r23 = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', ${JSON.stringify(realClipWav)}, '-f', 'null', '-'], { encoding: 'utf8' });`,
               "if (r23.status !== 0) process.exit(35);",
               `const r24 = spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", sys.argv[1], "-f", "null", "-"], capture_output=True, text=True); assert r.returncode == 0', ${JSON.stringify(realClipWav)}], { encoding: 'utf8' });`,
@@ -2112,7 +2118,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       vsBin: roStub,
       scriptsDir,
       repoRoot: repoDir,
-      env: { ...env, PWD: fx.filmDir },
+      env: { ...env, PATH: process.env.PATH, PWD: fx.filmDir },
     });
     assert.equal(roRes.exitCode, 0, `只读子进程与继承 PWD 不得误报：${JSON.stringify(roRes.report.failure_reasons)}`);
     assert.equal(roRes.report.isolation.real_dir_write_attempts, 0);
@@ -2527,6 +2533,27 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         ],
       },
     ];
+    // 路径来自复制品内的配置、环境、工作目录或位置参数时也要列出最终文件。
+    for (const [label, tool, source, args = []] of [
+      ['config-sh', 'sh', 'dir=$(cat ./root.txt)\necho value > "$dir/config-sh.txt"'],
+      ['config-perl', 'perl', 'open(P, "<", "./root.txt"); my $dir = <P>; close(P); open(F, ">", $dir."/config-perl.txt"); close(F);'],
+      ['env-perl', 'perl', 'open(F, ">", $ENV{OUTPUT_ROOT}."/env-perl.txt"); close(F);'],
+      ['cd-sh', 'sh', `cd ${JSON.stringify(fx.filmDir)}; echo value > cd-sh.txt`],
+      ['dirname-sh', 'sh', 'd=$(dirname "$1"); echo value > "$d/dirname-sh.txt"', [join(fx.filmDir, 'film.json')]],
+    ]) {
+      const rel = `${label}.txt`;
+      const childEnv = label === 'env-perl' ? { OUTPUT_ROOT: fx.filmDir } : {};
+      scriptBypassCases.push({
+        label, rel, target: join(fx.filmDir, rel),
+        body: [
+          "import { writeFileSync } from 'node:fs';",
+          "import { spawnSync } from 'node:child_process';",
+          `writeFileSync('root.txt', ${JSON.stringify(fx.filmDir)});`,
+          `writeFileSync('step', ${JSON.stringify(source)});`,
+          `spawnSync('${tool}', ${JSON.stringify(['./step', ...args])}, { stdio: 'ignore', env: { ...process.env, ...${JSON.stringify(childEnv)} } });`,
+        ],
+      });
+    }
     for (const sc of scriptBypassCases) {
       const stubPath = join(dir, `stub-${sc.label}.mjs`);
       writeFileSync(stubPath, `${sc.body.join('\n')}\n`, 'utf8');
