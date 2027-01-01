@@ -376,6 +376,7 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
     number: pr.number,
     base: pr.base ?? null,
     draft: merged ? false : atCapture ? pr.draft === true : draft,
+    ...(pr.change ? {change:pr.change,changed_at:pr.changed_at} : {}),
     ...(pr.merge_sha ? {merge_sha:pr.merge_sha} : {}),
     ...(pr.draft_green !== undefined ? {draft_green:pr.draft_green} : {}),
     merged,
@@ -769,7 +770,7 @@ export function reconcile(facts) {
       const wait = child.events.findLast(e => e.type === 'waiting');
       const recovery = child.recovery;
       const key = 'recovery:' + wait.id + ':' + pr.head;
-      const advanced = recovery.state === 'resolved' && (ms(pr.last_check_completed_at) > ms(recovery.at) ||
+      const advanced = recovery.state === 'resolved' && (recovery.progress === true ||
         child.events.some(e => ['prereview','ready_for_verdict','ready','self_check'].includes(e.type) &&
           e.head === pr.head && e.pr === pr.number && ms(e.at) > ms(recovery.at)));
       if (!advanced) {
@@ -786,7 +787,7 @@ export function reconcile(facts) {
     if (!rule || !stageSince) continue;
 
     const wait = child.events?.findLast(e => e.type === 'waiting');
-    const relevantWait = Boolean(wait && !pr?.failed_checks && lastProgressAt({ since: stageSince }, child) <= ms(wait.at));
+    const relevantWait = Boolean(wait && !wait.external && !pr?.failed_checks && lastProgressAt({ since: stageSince }, child) <= ms(wait.at));
     const activeWait = relevantWait && ms(at) < ms(wait.until);
     const deadline = (ref, action, target, since, reason) => {
       onDeadline(relevantWait && wait, { key: `${ref}|${action}|${since ?? ''}`, ref, action, target, reason });
@@ -864,6 +865,12 @@ export function reconcile(facts) {
       );
       continue;
     }
+    if (developing && pr?.change && !watchDraft && !activeWait && !pr.pending_checks && !pr.conflict_since &&
+        lastProgressAt({since:stageSince}, child) < ms(pr.changed_at)) {
+      add(child.ref, 'wake_owner', 'owner', 'changed:' + pr.change + ':' + pr.head + ':' + pr.changed_at,
+        (pr.change === 'conflict' ? '冲突已解除' : '检查已结束') + '，按当前提交核实检查结果，复测后重新送验');
+      continue;
+    }
     const mergeReq = route === 'partner' ? currentMergeRequest(child, pr) : null;
     const autoQueued = !direct && route === 'partner' && s.stage === 'merge_ready' && pr?.auto_queued === true && !pr?.closed_unmerged;
     const mergeQueuedSince = mergeReq && autoQueued
@@ -908,7 +915,7 @@ export function reconcile(facts) {
       else if (!charter.merge.auto_request) lacks.push('章程没有授权自动交合并请求');
       else if (!baseAllowed(charter, pr.base)) lacks.push(`章程的 merge.bases 不含目标分支 ${pr.base}`);
       if (stale) lacks.push('判通过后的改动还没复核');
-      if (!route && !direct) lacks.push('等用户说「合并」');
+      if (!route && (!direct || repo.toLowerCase() !== child.ref.split('#')[0].toLowerCase())) lacks.push('等用户说「合并」');
       if (route === 'partner' && pr.auto_queued === false) {
         if (repo.toLowerCase() === MIVO_NEW_REPO) {
           lacks.push('未满足新仓自动接单条件，等用户说「合并」');

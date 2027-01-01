@@ -123,6 +123,7 @@ function toPr(gh, repo, source, taskRef, { light, online, child, now, target }) 
         pr.base?.repo?.full_name?.toLowerCase() !== repo.toLowerCase() || !target.base || pr.base.ref !== target.base ||
         !pr.head?.ref || !/^[a-f0-9]{40}$/i.test(pr.head.sha) || !Number.isFinite(Date.parse(pr.created_at)) ||
         !['open','closed'].includes(pr.state) || typeof pr.draft !== 'boolean') reject('来源、作者、目标分支或版本待核');
+    if (pr.state === 'open' && (pr.closed_at || pr.merged_at || pr.merged === true)) reject('状态变化，重查 PR');
     if (pr.state === 'closed' && (!closedBy(pr, now) || !Object.hasOwn(pr, 'merged_at') ||
         (pr.merged_at !== null && (!Number.isFinite(Date.parse(pr.merged_at)) || !/^[a-f0-9]{40}$/i.test(pr.merge_commit_sha))))) reject('关闭或合入提交待核');
   }
@@ -176,7 +177,7 @@ export function capture({ gh, rootRef, light = false, now = nowIso(), online = n
     const child = toIssue(gh, repo, issue, !children.length ? online?.comments : undefined);
     const declaration = pullDeclaration(issue.body);
     const header = String(issue.body ?? '').trimStart().split(/\r?\n/,1)[0];
-    const target = declaration.pr_repo && declaration.pr_repo.toLowerCase() !== repo.toLowerCase()
+    const target = /^>\s*(?:独立|子)\s*issue\b/i.test(header) && declaration.pr_repo && declaration.pr_repo.toLowerCase() !== repo.toLowerCase()
       ? { ...declaration, base: /指向\s*\x60?([\w./-]+)/.exec(header)?.[1] } : null;
     try {
       const found = [];
@@ -189,6 +190,7 @@ export function capture({ gh, rootRef, light = false, now = nowIso(), online = n
       prs.push(...found);
     } catch (error) {
       if (!target) throw error;
+      online?.onExternalFailure?.(error);
       child.pr_problem = target.pr_repo + '：' + (error instanceof CaptureError ? error.message : '跨仓读取失败');
     }
     return child;

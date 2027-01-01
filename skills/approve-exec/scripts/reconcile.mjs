@@ -276,31 +276,34 @@ export function externalRecovery(gh, wait, pr, readRuns) {
   if (matched.some(rows => rows.length !== 1)) return unknown;
   const verified = matched.flat();
   if (verified.some(r => r.status !== 'completed' || r.conclusion !== 'success')) return {state:'waiting'};
+  if (verified.some(r => !Number.isFinite(Date.parse(r.completed_at)))) return unknown;
   const time = Math.max(...[item.merged_at,wait.at,...verified.map(r=>r.completed_at)].map(Date.parse));
   return Number.isFinite(time) ? { state:'resolved', sha, at:new Date(time).toISOString() } : unknown;
 }
 
 export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
-  let onlineGhError = null;
+  const onlineErrors = new Set();
   const activeGh = online
     ? Object.assign((args) => {
       try {
         return gh(args);
       } catch (error) {
-        if (!onlineGhError) onlineGhError = error;
+        onlineErrors.add(error);
         throw error;
       }
     }, { owner: gh.owner, __login: gh.__login })
     : gh;
   const checksByHead = new Map();
   const readCheckRuns = online?.checkRuns ?? ((endpoint) => {
-    if (!checksByHead.has(endpoint)) checksByHead.set(endpoint, activeGh(['api', endpoint]));
+    if (!checksByHead.has(endpoint)) checksByHead.set(endpoint, gh(['api', endpoint]));
     return checksByHead.get(endpoint);
   });
+  const checkedRuns = new Map();
   const readCheckState = (endpoint, pr) => {
     const runs = readCheckRuns(endpoint);
     const state = checkRunsState(runs, pr.head_sha);
     const key = `${pr.repo}#${pr.number}@${pr.head_sha}`;
+    checkedRuns.set(key, runs);
     const previous = online?.previous?.[key];
     const review = state.review;
     if (review) {
@@ -311,6 +314,9 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     // 列表接口不保证返回 mergeable，详情接口可能暂时为 null。
     const path = `repos/${pr.repo}/pulls/${pr.number}`;
     const detail = details.get(path) ?? activeGh(['api', path]);
+    if (pr.repo.toLowerCase() !== parseIssueRef(pr.task_ref).repo.toLowerCase() &&
+        (!Array.isArray(runs?.check_runs) || runs.total_count !== runs.check_runs.length ||
+         runs.check_runs.some(run => run.head_sha !== pr.head_sha))) throw new Error('当前提交检查不完整');
     if (pr.draft) {
       pr.draft_green = detail?.head?.sha === pr.head_sha && detail.base?.ref === pr.base &&
         detail.mergeable === true && !state.pending && !state.failed && Array.isArray(runs?.check_runs)
@@ -321,8 +327,25 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         (detail.mergeable === false || detail.mergeable === 'CONFLICTING' || detail.mergeable_state === 'dirty')) {
       pr.conflict_since = previous?.conflict_since ?? now;
     }
-    if (online?.observations && (review || pr.conflict_since)) {
+    if (online?.observations && (pr.draft || review || pr.conflict_since)) {
       online.observations[key] = { review_id: review?.id ?? null, review_since: pr.review_since, conflict_since: pr.conflict_since };
+    }
+    if (pr.draft && online?.observations) {
+      // 同一 PR 可能通过新提交解冲突。只沿用该 PR 上一轮的观察，不跨仓或跨替换单。
+      const prefix = pr.repo + '#' + pr.number + '@';
+      const last = previous ?? Object.entries(online.previous ?? {}).find(([id]) => id.startsWith(prefix))?.[1];
+      const current = online.observations[key];
+      current.pending = state.pending;
+      if (!pr.conflict_since && !state.pending && detail?.mergeable === true && detail.head?.sha === pr.head_sha) {
+        if (last?.conflict_since || last?.pending) {
+          current.change = last.conflict_since ? 'conflict' : 'ci';
+          current.changed_at = now;
+        } else if (previous?.change) {
+          current.change = previous.change;
+          current.changed_at = previous.changed_at;
+        }
+        if (current.change) Object.assign(pr, { change: current.change, changed_at: current.changed_at });
+      }
     }
     return state;
   };
@@ -334,9 +357,10 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     if (args[0] === 'api' && /\/pulls\/\d+$/.test(args[1])) details.set(args[1], result);
     return result;
   }, { owner: activeGh.owner, __login: activeGh.__login });
-  const captured = capture({ gh: captureGh, rootRef, light: true, now, online });
-  if (onlineGhError && !captured.children.some(c => c.pr_problem)) throw onlineGhError;
-  onlineGhError = null;
+  const captured = capture({ gh: captureGh, rootRef, light: true, now,
+    online: online && { ...online, onExternalFailure: error => onlineErrors.delete(error) },
+  });
+  if (onlineErrors.size) throw onlineErrors.values().next().value;
   const data = withPendingChecks(captured, readCheckState, Boolean(online));
   // 独立 issue 无 sub_issues 时 capture() 把评论放在 children[0].comments、root.comments 留空；
   // 复用同一份评论供 toFacts 解析章程与笔记，不新增 API 调用。
@@ -376,10 +400,22 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   for (const child of facts.children) {
     const { repo, number: issueNumber } = parseIssueRef(child.ref);
     if (child.pr_problem || child.terminated) continue;
+    if (!child.pr && child.events.some(e => e.pr) && pullDeclaration(data.children.find(c=>c.ref === child.ref)?.body).pr_repo) {
+      child.pr_problem = '已登记 PR 但时间线缺少关联';
+      continue;
+    }
     const wait = child.events?.findLast(e => e.type === 'waiting');
     if (wait?.external && !child.closed && !child.pr?.merged && child.pr?.head === wait.head) {
       try {
-        child.recovery = externalRecovery(gh, wait, child.pr, readCheckRuns);
+        const assigned = child.events.findLast(e => ['dispatch','withdraw'].includes(e.type));
+        child.recovery = !assigned || assigned.type === 'withdraw' || Date.parse(assigned.at) > Date.parse(wait.at)
+          ? { state: 'unknown' } : externalRecovery(gh, wait, child.pr, readCheckRuns);
+        if (child.recovery.state === 'resolved') {
+          const pr = child.pr;
+          const list = checkedRuns.get(pr.repo + '#' + pr.number + '@' + pr.head)?.check_runs ?? [];
+          child.recovery.progress = list.some(run => run.head_sha === pr.head && wait.external.checks.includes(run.name)
+            && Date.parse(run.started_at ?? run.completed_at) > Date.parse(child.recovery.at));
+        }
       } catch {
         child.recovery = { state: 'unknown' };
       }
@@ -536,6 +572,11 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         if (!child.pr.draft && requiresReviewThreadResolution(prRepo)) {
           const res = readUnresolvedReviewThreads(gh, prRepo, child.pr.number);
           child.pr.unresolved_review_threads = res.ok ? res.count : null;
+          if (prRepo.toLowerCase() !== repo.toLowerCase() && (!res.ok || res.head !== child.pr.head ||
+              res.state !== 'OPEN' || res.isDraft !== false)) {
+            child.pr_problem = '跨仓评审或版本待核';
+            continue;
+          }
         }
       }
     }
@@ -545,6 +586,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     pr.head = data.prs.find((p) => p.task_ref === child.ref && p.number === pr.number)?.head_sha ?? null;
     const pullRepo = pr.repo ?? repo;
     const route = mergeRoute(pullRepo);
+    if (!route && pullRepo.toLowerCase() !== repo.toLowerCase()) continue;
     const hasMergeRequest = route === 'partner' && Boolean(currentMergeRequest(child, pr));
     if (stage.stage !== 'merge_ready' && !hasMergeRequest) continue;
     try {
@@ -575,11 +617,16 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
       }
     } catch (error) {
       const syntaxError = error instanceof PlanError || (error instanceof batch.BatchError && /合并顺序/.test(error.message));
+      if (pullRepo.toLowerCase() !== repo.toLowerCase()) {
+        child.pr_problem = '跨仓合入条件读取失败';
+        onlineErrors.delete(error);
+        continue;
+      }
       if (online && !syntaxError) throw error;
       pr.merge_blockers = [`无法确认合并条件：${error.message}`];
     }
   }
-  if (onlineGhError) throw onlineGhError;
+  if (onlineErrors.size) throw onlineErrors.values().next().value;
   return facts;
 }
 

@@ -98,6 +98,19 @@ class TickTest(unittest.TestCase):
                 self.run_once([], "ring", client, NOW + 40 * 60)
                 self.assertEqual(call.call_count, 1)
 
+    def test_recovery_interrupted_after_dispatch_never_requeues(self):
+        action = due("acme/app#11", "wake_owner", "owner", "recovery:wait:head")
+        client = FakeClient()
+        with patch.object(client, "call", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_once([action], "ring", client)
+        with patch.dict("os.environ", {"APPROVE_EXEC_FIXER_SESSION": "fixer-m3"}):
+            for minute, count in [(5,0),(20,1),(25,0),(40,1),(45,0)]:
+                _, runner = self.run_once([action], "ring", now=NOW + minute * 60)
+                self.assertEqual(len(runner.calls),count)
+                self.assertTrue(all(c["target_session_id"] != "s11" for c in runner.calls))
+            self.assertEqual([r["outcome"] for r in self.log_rows()],["escalated_fixer","escalated_upper"])
+
     def test_852_build_and_lead(self):
         actions = []
         for index, (kind, label) in enumerate([("need-user", "要用户点名"), ("tech", "技术卡住"), (None, "未注明")]):

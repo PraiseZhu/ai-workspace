@@ -90,7 +90,7 @@ def _parse_cache_entry(value: Any) -> dict[str, Any] | None:
             and isinstance(first_at, (int, float)) and not isinstance(first_at, bool)
         ):
             entry: dict[str, Any] = {"level": level, "first_at": float(first_at)}
-            if value.get("delivery") in ("unknown", "queued", "busy", "received"):
+            if value.get("delivery") in ("pending", "unknown", "queued", "busy", "received"):
                 entry["delivery"] = value["delivery"]
             if value.get("waiting_fixer") is True:
                 entry["waiting_fixer"] = True
@@ -1169,6 +1169,10 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             else:
                 recovery = [item for item in items if "|wake_owner|recovery:" in item[0]]
                 if recovery:
+                    # 先占用原缓存键。派发期间退出时无法确认是否已入队，下一轮只核实，不补发。
+                    for key, _, _, _, meta in recovery:
+                        cache[key] = _make_cache_entry(0, now, {**meta, "delivery": "pending"})
+                    write_atomic(cache_path, cache)
                     receipt = {"delivery": "unknown"}
                     error = attempted[target] = dispatch(client, session, message, receipt)
                     for _, row, _, _, meta in recovery:
@@ -1273,6 +1277,8 @@ def run_once(*, client: Any, reconcile: Callable[[], dict[str, Any]] = run_recon
             if cached is not None:
                 if mode != "ring" or cached["first_at"] == PERMANENT:
                     continue
+                if cached.get("delivery"):
+                    meta["delivery"] = row["delivery"] = cached["delivery"]
                 elapsed = now - cached["first_at"]
                 if cached.get("fallback_to_lead"):
                     fallback_error = cached.get("fallback_error")

@@ -4929,3 +4929,57 @@ test('分页时间线到真实判定：两条草稿同轮恢复，旧检查、�
   assert.ok(due.every(d=>d.key.includes('|wake_owner|recovery:')));
   assert.deepEqual(run().due,due);
 });
+
+test('外仓直派不得借任务仓授权请求合并，旧通过遇到冲突不得复用', () => {
+  const task = 'PraiseZhu/example#8';
+  const charter = toCharter({...CHARTER,mode:'direct',lead_session:'a'.repeat(64)+'::owner-1'});
+  const c = child({ref:task,pr:pr({repo:'makecindy/cindy',draft:false,checks_green:true,ready_at:T('01:20')}),
+    events:[ev('prereview',T('01:30'),{note:'审查：通过；e2e：通过'})]});
+  const f = facts([c],{root:task,charter});
+  assert.equal(reconcile(f).due.some(d=>d.action==='request_merge'),false);
+  c.pr.draft=true;
+  c.pr.conflict_since=T('02:00');
+  c.events.push(ev('verdict_pass',T('01:30')));
+  assert.equal(reconcile(f).children[0].stage,'revising');
+  assert.ok(reconcile(f).due.every(d=>!d.reason.includes('还是 Draft')));
+});
+
+test('冲突解除或检查完成后按最新观察叫醒，重复巡检保持键不变', () => {
+  for (const change of ['conflict','ci']) {
+    const c = child({events:[ev('verdict_revise',T('11:58'))],pr:pr({change,changed_at:T('11:59')})});
+    const due = reconcile(facts([c])).due;
+    assert.equal(due.length,1);
+    assert.equal(due[0].target,'owner');
+    assert.deepEqual(reconcile(facts([c],{at:T('12:05')})).due,due);
+    c.events.push(ev('ready_for_verdict',T('12:00')));
+    assert.deepEqual(reconcile(facts([c],{at:T('12:05')})).due,[]);
+  }
+});
+
+test('连续观察两轮，真实检查从运行中到完成只生成同一条恢复提醒', () => {
+  const fixture = liveFixture();
+  fixture['api repos/acme/app/issues/11/comments?per_page=100&page=1'].pop();
+  const pull = fixture['api repos/acme/app/pulls/5'];
+  pull.mergeable=true;
+  const checks = {total_count:1,check_runs:[{status:'in_progress',head_sha:H1}]};
+  fixture['api repos/acme/app/commits/'+H1+'/check-runs?per_page=100']=checks;
+  fixture['api repos/acme/app/commits/'+H1+'/status']={total_count:0};
+  let previous={};
+  const poll = now => {
+    const observations={};
+    const gh = args => {
+      const key=args.join(' ');
+      assert.ok(Object.hasOwn(fixture,key),key);
+      return fixture[key];
+    };
+    const f = readFacts({gh,rootRef:ref(10),now,online:{login:'lead-account',observations,previous,openPull:()=>pull}});
+    previous=observations;
+    return reconcile(f).due;
+  };
+  assert.deepEqual(poll(T('01:05')),[]);
+  Object.assign(checks.check_runs[0],{status:'completed',conclusion:'success',completed_at:T('01:07')});
+  const actions=poll(T('01:10'));
+  assert.equal(actions.length,1);
+  assert.match(actions[0].key,/changed:ci/);
+  assert.deepEqual(poll(T('01:15')),actions);
+});
