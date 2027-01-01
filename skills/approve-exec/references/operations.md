@@ -106,3 +106,15 @@ M3 MAX 和 M4 PRO 各保留一条「PR 推进」任务，独立运行，不绑�
 第 0 分钟叫醒目标在另一台电脑上时，未设 `APPROVE_EXEC_FIXER_SESSION` 时目标在对账集合的另一台电脑上记为 `OTHER_DEVICE`，不在 `APPROVE_EXEC_RECONCILE_DEVICES` 集合中时由集合里排序第一的设备记 `device_unreachable`（错误码 `UNRECONCILED_DEVICE`，同时计入本轮摘要计数与 `unreachable_targets`），其余对账设备仍记 `OTHER_DEVICE`；未设 `APPROVE_EXEC_RECONCILE_DEVICES` 时所有异机目标均记 `OTHER_DEVICE`。第 40 分钟上一层在另一台电脑上时，未设 `APPROVE_EXEC_FIXER_SESSION` 同样按需新建一次性静默修复员发送 `批准执行对账：上报 <上一层地址>` 转发（过渡期设了 `APPROVE_EXEC_FIXER_SESSION` 时，异机目标与异机上一层照旧交给该会话转发）。日志用 `deliver_to` 保留完整会话地址，用 `deliver_message` 保留原样正文。默认只记录到期动作，核对无误后切到敲门模式。建任务、切模式和停止的步骤见 README「对账任务」。没有章程的 run 不归它管。
 
 独立单由 BUILD 直派一个执行会话。BUILD 在 direct 章程中把 `lead_session` 填为执行会话地址，`acceptor_session` 填为 BUILD 地址。执行会话自检、合并、按需部署并取证后交 BUILD 验收。总单仍由各自的 lead 推进，BUILD 验收总单。
+
+### 登记可复核的外部等待
+
+沿用 waiting。把例中的变量换成任务、当前提交和未来七天内带时区的复核时间。检查名取自原失败记录。只有在核实等效修复并给出依据后才填 replacement，否则省略该字段。
+
+```sh
+node scripts/event.mjs emit --type waiting --item "$ITEM" --pr 15 --head "$HEAD_SHA" \
+  --what '等待主干设备列表修复' --until "$UNTIL" --evidence "$EVIDENCE_URL" \
+  --external '{"repo":"team/code","base":"main","fix":21,"replacement":22,"checks":["devices","summary"],"owner":"dispatch"}'
+```
+
+每轮核对合入提交是否仍在目标分支及其同名检查。失败继续等待，到期复判。缺反链、候选不唯一、读取不全或检查缺失时查原始时间线和对应提交，不凭关闭或评论恢复。原草稿残留的旧失败需要同步和复验。分别记录解除证据可见、识别、唤醒和实际推进时间。没有自然样本的环节保留待核。
