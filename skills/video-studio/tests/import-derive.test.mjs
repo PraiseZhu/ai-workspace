@@ -733,3 +733,158 @@ test('SC3 边界：输出不在 review/ 时 --derive 仍执行复现并写入来
     tmp.cleanup();
   }
 });
+
+test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件及伪装 .png、拒绝同字节自引用派生且不破坏既有手工导入来路', () => {
+  const tmp = createTempEnv('vs-import-derive-review-r1-');
+  try {
+    const { filmDir, parents } = setupFilmWithCollectedParents(tmp, [
+      { name: 'p1', shot: 'S06', rel: 'shots/S06/v1/first.png', tag: 'r1-p1' },
+    ]);
+
+    const ledgerPath = join(filmDir, 'orders.jsonl');
+
+    // 1. P1 regression: reject .py and .sh scripts (no in-process sandbox guard), and enforce sandbox guard on .cjs
+    const outBytes = Buffer.concat([readFileSync(parents.p1.abs), Buffer.from('R1-PNG')]);
+    const revOut = join(filmDir, 'review/r1/out.png');
+    mkdirSync(dirname(revOut), { recursive: true });
+    writeFileSync(revOut, outBytes);
+    const targetOut = join(filmDir, 'shots/S06/v2/out.png');
+    mkdirSync(dirname(targetOut), { recursive: true });
+    copyFileSync(revOut, targetOut);
+
+    for (const [ext, body] of [
+      ['.py', 'import sys\n'],
+      ['.sh', '#!/bin/sh\nexit 0\n'],
+    ]) {
+      const badScript = writeScript(filmDir, `_tmp/repro${ext}`, body);
+      const spec = writeDeriveSpec(join(filmDir, `_tmp/spec${ext}.json`), {
+        script: badScript.rel,
+        parents: [parents.p1.rel],
+        outputs: [{ target: 'shots/S06/v2/out.png', output: 'out/out.png' }],
+      });
+      const before = readFileSync(ledgerPath, 'utf8');
+      const res = runVs(
+        ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetOut, '--derive', spec, '--json'],
+        tmp.env,
+      );
+      assert.equal(res.status, 3, `${ext}: ${res.stdout}`);
+      assert.equal(JSON.parse(res.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+      assert.equal(readFileSync(ledgerPath, 'utf8'), before);
+    }
+
+    const cjsEscape = writeScript(
+      filmDir,
+      '_tmp/escape.cjs',
+      `const fs = require('node:fs');\nconst path = require('node:path');\nconst d = process.argv[2];\nconst b = fs.readFileSync(${JSON.stringify(revOut)});\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/out.png'), b);\n`,
+    );
+    const specCjsEscape = writeDeriveSpec(join(filmDir, '_tmp/spec-cjs-escape.json'), {
+      script: cjsEscape.rel,
+      parents: [parents.p1.rel],
+      outputs: [{ target: 'shots/S06/v2/out.png', output: 'out/out.png' }],
+    });
+    const rCjsEscape = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetOut, '--derive', specCjsEscape, '--json'],
+      tmp.env,
+    );
+    assert.equal(rCjsEscape.status, 3, rCjsEscape.stdout);
+    assert.equal(JSON.parse(rCjsEscape.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+
+    // 2. P2 regression: non-still text file (dimensions.txt) and text disguised as fake.png are rejected even with --derive
+    const txtScript = writeScript(
+      filmDir,
+      '_tmp/make-txt.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/dimensions.txt'), '64x64');\nfs.writeFileSync(path.join(d, 'out/fake.png'), 'not-a-png');\n`,
+    );
+    const revTxt = join(filmDir, 'review/r1/dimensions.txt');
+    writeFileSync(revTxt, '64x64', 'utf8');
+    const targetTxt = join(filmDir, 'shots/S06/v2/dimensions.txt');
+    copyFileSync(revTxt, targetTxt);
+    const specTxt = writeDeriveSpec(join(filmDir, '_tmp/spec-txt.json'), {
+      script: txtScript.rel,
+      parents: [parents.p1.rel],
+      outputs: [{ target: 'shots/S06/v2/dimensions.txt', output: 'out/dimensions.txt' }],
+    });
+    const rTxt = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetTxt, '--derive', specTxt, '--json'],
+      tmp.env,
+    );
+    assert.equal(rTxt.status, 3, rTxt.stdout);
+    assert.equal(JSON.parse(rTxt.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+
+    const revFakePng = join(filmDir, 'review/r1/fake.png');
+    writeFileSync(revFakePng, 'not-a-png', 'utf8');
+    const targetFakePng = join(filmDir, 'shots/S06/v2/fake.png');
+    copyFileSync(revFakePng, targetFakePng);
+    const specFakePng = writeDeriveSpec(join(filmDir, '_tmp/spec-fake-png.json'), {
+      script: txtScript.rel,
+      parents: [parents.p1.rel],
+      outputs: [{ target: 'shots/S06/v2/fake.png', output: 'out/fake.png' }],
+    });
+    const rFakePng = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetFakePng, '--derive', specFakePng, '--json'],
+      tmp.env,
+    );
+    assert.equal(rFakePng.status, 3, rFakePng.stdout);
+    assert.equal(JSON.parse(rFakePng.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+
+    // 3. P2 regression: identical-byte copy of a manually imported PNG cannot self-derive, and prior valid import lineage is never lost
+    const manualOrig = writeSyntheticPng(join(filmDir, 'shots/S06/v1/manual-orig.png'), 64, 64, 'manual-orig');
+    const rManual = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', manualOrig, '--json'],
+      tmp.env,
+    );
+    assert.equal(rManual.status, 0, rManual.stderr + rManual.stdout);
+    const manualSha = sha256File(manualOrig);
+
+    const revSame = join(filmDir, 'review/r1/same.png');
+    copyFileSync(manualOrig, revSame);
+    const targetSame = join(filmDir, 'shots/S06/v2/same.png');
+    copyFileSync(manualOrig, targetSame);
+    const copyScript = writeScript(
+      filmDir,
+      '_tmp/copy-parent.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.copyFileSync(path.join(d, 'shots/S06/v1/manual-orig.png'), path.join(d, 'out/same.png'));\n`,
+    );
+    const specSame = writeDeriveSpec(join(filmDir, '_tmp/spec-same.json'), {
+      script: copyScript.rel,
+      parents: ['shots/S06/v1/manual-orig.png'],
+      outputs: [{ target: 'shots/S06/v2/same.png', output: 'out/same.png' }],
+    });
+    const ledgerBeforeSame = readFileSync(ledgerPath, 'utf8');
+    const rSame = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetSame, '--derive', specSame, '--json'],
+      tmp.env,
+    );
+    assert.equal(rSame.status, 3, rSame.stdout);
+    assert.equal(JSON.parse(rSame.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+    assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBeforeSame);
+
+    // Even if orders.jsonl somehow contains a corrupted self-referencing derive row for manualSha,
+    // audit MUST preserve the earlier valid manual import lineage instead of wiping it out.
+    appendFileSync(
+      ledgerPath,
+      `${JSON.stringify({
+        type: 'import',
+        source: 'import',
+        import_source: 'manual',
+        shot: 'S06',
+        version: 2,
+        step: 'import',
+        credits: 0,
+        files: [{ path: 'shots/S06/v2/same.png', sha256: manualSha }],
+        input_sha: manualSha,
+        input_shas: [manualSha],
+        derive: {
+          script: { path: copyScript.rel, sha256: copyScript.sha256 },
+          parents: [{ path: 'shots/S06/v1/manual-orig.png', sha256: manualSha }],
+          reproduction: { ok: true, output_sha256: manualSha },
+        },
+      })}\n`,
+    );
+    const traceOrig = runVs(['audit', '--film', filmDir, '--sha', manualOrig, '--json'], tmp.env);
+    assert.equal(traceOrig.status, 0, traceOrig.stderr + traceOrig.stdout);
+    assert.equal(JSON.parse(traceOrig.stdout).found, true);
+  } finally {
+    tmp.cleanup();
+  }
+});

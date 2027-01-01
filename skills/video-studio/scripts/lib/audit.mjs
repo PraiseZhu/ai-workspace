@@ -1739,6 +1739,7 @@ export function buildLineageIndex(orders) {
 
   const bySha = new Map();
   const directReceipts = new Map();
+  const priorNonDerive = new Map();
   let hasAnyImportDerive = false;
   for (const rec of orders) {
     if (!rec || typeof rec !== 'object') continue;
@@ -1763,7 +1764,7 @@ export function buildLineageIndex(orders) {
       if (!f || typeof f.sha256 !== 'string' || !f.sha256.trim()) continue;
       const sha = f.sha256.trim().toLowerCase();
       if (revoked.has(sha)) continue;
-      if (deriveMeta && !deriveMeta.valid && directReceipts.has(sha)) continue;
+      if (deriveMeta && !deriveMeta.valid && priorNonDerive.has(sha)) continue;
       const entry = {
         sha256: sha,
         source: rec.source,
@@ -1784,7 +1785,11 @@ export function buildLineageIndex(orders) {
         credits: rec.credits ?? null,
         record: rec,
       };
-      if (deriveMeta) hasAnyImportDerive = true;
+      if (deriveMeta) {
+        hasAnyImportDerive = true;
+      } else {
+        priorNonDerive.set(sha, entry);
+      }
       bySha.set(sha, entry);
       if (rec.source !== 'import') {
         directReceipts.set(sha, entry);
@@ -1813,8 +1818,8 @@ export function buildLineageIndex(orders) {
     }
     for (const [sha, entry] of [...bySha.entries()]) {
       if (entry._hasImportDerive && !grounded.has(sha)) {
-        const direct = directReceipts.get(sha);
-        if (direct) bySha.set(sha, direct);
+        const prior = priorNonDerive.get(sha) || directReceipts.get(sha);
+        if (prior) bySha.set(sha, prior);
         else bySha.delete(sha);
       }
     }

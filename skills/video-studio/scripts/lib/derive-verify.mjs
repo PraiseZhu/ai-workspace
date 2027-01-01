@@ -22,10 +22,100 @@ import { EXIT_CODES, VsError } from './paths.mjs';
 
 const SHA256_RE = /^[0-9a-f]{64}$/i;
 const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
-const ALLOWED_SCRIPT_EXTS = new Set(['.mjs', '.js', '.cjs', '.py', '.sh']);
+const ALLOWED_SCRIPT_EXTS = new Set(['.mjs', '.js', '.cjs']);
+const ALLOWED_STILL_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const DEFAULT_TIMEOUT_MS = 120_000;
 
 const VERIFIED_PROOFS = new WeakSet();
+
+function readPngDimensions(buf) {
+  if (buf.length < 24) return null;
+  if (
+    buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47 ||
+    buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a
+  ) {
+    return null;
+  }
+  if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+function readJpegDimensions(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 4 <= buf.length) {
+    while (offset < buf.length && buf[offset] === 0xff) offset += 1;
+    if (offset >= buf.length) break;
+    const marker = buf[offset++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (offset + 2 > buf.length) break;
+    const segLen = buf.readUInt16BE(offset);
+    if (segLen < 2 || offset + segLen > buf.length) break;
+    if (
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    ) {
+      if (offset + 7 > buf.length) break;
+      const height = buf.readUInt16BE(offset + 3);
+      const width = buf.readUInt16BE(offset + 5);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    offset += segLen;
+  }
+  return null;
+}
+
+function readWebpDimensions(buf) {
+  if (buf.length < 30) return null;
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null;
+  const chunk = buf.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') {
+    const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+    const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (chunk === 'VP8 ' && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+    const width = buf.readUInt16LE(26) & 0x3fff;
+    const height = buf.readUInt16LE(28) & 0x3fff;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (chunk === 'VP8L' && buf[20] === 0x2f) {
+    const bits = buf.readUInt32LE(21);
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >> 14) & 0x3fff) + 1;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  return null;
+}
+
+function assertStaticStillImage(absPath, relPath, label) {
+  const ext = extname(relPath).toLowerCase();
+  if (!ALLOWED_STILL_EXTS.has(ext)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'DERIVE_NOT_STILL_IMAGE',
+      `${label} 必须为静帧图片（${[...ALLOWED_STILL_EXTS].join('/')}）：${relPath}`,
+    );
+  }
+  const buf = readFileSync(absPath);
+  const dims =
+    ext === '.png'
+      ? readPngDimensions(buf)
+      : ext === '.webp'
+        ? readWebpDimensions(buf)
+        : readJpegDimensions(buf);
+  if (!dims) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'DERIVE_NOT_STILL_IMAGE',
+      `${label} 不是合法的静帧图片内容（与扩展名 ${ext} 不符）：${relPath}`,
+    );
+  }
+}
 
 function sha256Buffer(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -168,28 +258,19 @@ function buildSandboxEnv(sandboxRoot, sandboxWork, sandboxHome, sandboxTmp, real
 }
 
 function runSandboxScript({ ext, sandboxScriptAbs, sandboxWork, env, timeoutMs }) {
+  if (!ALLOWED_SCRIPT_EXTS.has(ext)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'BAD_DERIVE_SPEC',
+      `派生脚本仅支持已落实沙盒隔离的 Node 脚本（${[...ALLOWED_SCRIPT_EXTS].join('/')}），当前：${ext}`,
+    );
+  }
   const selfUrl = pathToFileURL(fileURLToPath(import.meta.url)).href;
   const guardOpt = `--import ${selfUrl}?sandbox-guard`;
   const runEnv = { ...env };
-  if (ext === '.mjs' || ext === '.js' || ext === '.cjs') {
-    runEnv.NODE_OPTIONS = runEnv.NODE_OPTIONS ? `${runEnv.NODE_OPTIONS} ${guardOpt}` : guardOpt;
-  }
-  let cmd;
-  let args;
-  if (ext === '.mjs' || ext === '.js' || ext === '.cjs') {
-    cmd = process.execPath;
-    args = [sandboxScriptAbs, sandboxWork];
-  } else if (ext === '.py') {
-    cmd = 'python3';
-    args = [sandboxScriptAbs, sandboxWork];
-  } else if (ext === '.sh') {
-    cmd = 'sh';
-    args = [sandboxScriptAbs, sandboxWork];
-  } else {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', `不支持的派生脚本类型：${ext}`);
-  }
+  runEnv.NODE_OPTIONS = runEnv.NODE_OPTIONS ? `${runEnv.NODE_OPTIONS} ${guardOpt}` : guardOpt;
 
-  const res = spawnSync(cmd, args, {
+  const res = spawnSync(process.execPath, [sandboxScriptAbs, sandboxWork], {
     cwd: sandboxWork,
     env: runEnv,
     encoding: 'utf8',
@@ -339,6 +420,7 @@ export function verifyDerivedImport(
   if (!isInsideDir(realDir, realTarget)) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_TARGET', `待导入目标超出片子目录范围：${normTarget}`);
   }
+  assertStaticStillImage(targetAbs, normTarget, '待导入目标');
 
   // 2. Reject if target fingerprint is voided (either collect_correction voided_files or import_void)
   const { voidedByCorrection, voidedByImportVoid } = collectVoidedShas(rawOrders, orders);
@@ -415,11 +497,19 @@ export function verifyDerivedImport(
       );
     }
     const parentFile = resolveRegularFileInFilm(dir, realDir, parentDecl.path, `父图 #${i + 1}`);
+    assertStaticStillImage(parentFile.abs, parentFile.rel, `父图 #${i + 1}`);
     if (parentFile.real === scriptFile.real) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', `父图 #${i + 1} 不能与派生脚本相同：${parentDecl.path}`);
     }
     if (parentFile.real === realTarget) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', `父图 #${i + 1} 不能与待导入目标相同：${parentDecl.path}`);
+    }
+    if (parentFile.sha256 === normTargetSha) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'DERIVE_SAME_AS_PARENT',
+        `待导入目标与父图 #${i + 1}（${parentFile.rel}）字节完全相同，不能将原图直接当作派生自引用入账`,
+      );
     }
     if (parentByPath.has(parentFile.rel) || seenParentReals.has(parentFile.real)) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', `派生说明包含重复父图：${parentDecl.path}`);
