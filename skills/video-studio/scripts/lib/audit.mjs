@@ -2050,19 +2050,24 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestor
   chain.reverse();
   const steps = chain.map((node) => node.step);
   const leaf = chain[chain.length - 1];
+  if (shallow) {
+    // 重复引用只要这张图自己的链摘要，不展开任何多输入，也不拼完整结果。
+    const manual = leaf?.source === 'derive' && Boolean(leaf.manual_no_script);
+    return { found: true, sha256: sha, steps, chain_display: manual ? `${steps.join(' → ')}（手修、不可复现）` : steps.join(' → '), chain: [] };
+  }
   const path = new Set([...(ancestors ?? []), sha]);
   const spliceInputs =
-    !shallow && leaf?.source === 'splice' && Array.isArray(leaf.input_shas)
+    leaf?.source === 'splice' && Array.isArray(leaf.input_shas)
       ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path, expanded }))
       : undefined;
   const isMultiSourceDerive =
     leaf?.source === 'derive' &&
     Array.isArray(leaf.auxiliary_input_shas) &&
     leaf.auxiliary_input_shas.length > 0;
-  const primaryInput = isMultiSourceDerive && !shallow
+  const primaryInput = isMultiSourceDerive
     ? traceLineage(orders, leaf.input_sha, { index, ancestors: path, expanded })
     : undefined;
-  const auxiliaryInputs = isMultiSourceDerive && !shallow
+  const auxiliaryInputs = isMultiSourceDerive
     ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path, expanded }))
     : undefined;
   const isManualDerive = leaf?.source === 'derive' && Boolean(leaf.manual_no_script);
@@ -2072,13 +2077,13 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestor
     Array.isArray(leaf.input_shas) &&
     leaf.input_shas.length > 0;
   // 多代派生反复引用同一组父图时，每个父图只完整展开一次；再次出现只给指纹、步骤和有无来路，标 repeated。
-  const importDeriveInputs = isImportDerive && !shallow
+  const importDeriveInputs = isImportDerive
     ? leaf.input_shas.map((inputSha) => {
-        if (expanded.has(inputSha)) {
+        if (index.has(inputSha) && !path.has(inputSha) && expanded.has(inputSha)) {
           const { found, steps: refSteps, chain_display } = traceLineage(orders, inputSha, { index, ancestors: path, shallow: true });
           return { found, sha256: inputSha, steps: refSteps, chain_display, chain: [], repeated: true };
         }
-        expanded.add(inputSha);
+        if (index.has(inputSha) && !path.has(inputSha)) expanded.add(inputSha);
         return traceLineage(orders, inputSha, { index, ancestors: path, expanded });
       })
     : undefined;

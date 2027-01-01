@@ -1381,3 +1381,48 @@ test('R6 回归：派生导入复现期间持订单锁，import-void 插不进�
     tmp.cleanup();
   }
 });
+
+test('R7 回归：三源合成的静帧被两条派生支路复用后汇合，audit --sha 首次保留三源、再次引用标 repeated，整体不报错', async (t) => {
+  const { createLegacyDeriveMultiManualFixture } = await import('./fixtures/legacy-migrate-derive/multi-manual/make-fixture.mjs');
+  const f = createLegacyDeriveMultiManualFixture(t, { withApproved: true, withDeriveRecords: true });
+  const { dir } = f;
+  const p = 'shots/S01/p.png';
+  const abs = writeSyntheticPng(join(dir, p), 64, 64, 'P');
+  const doc = JSON.parse(readFileSync(f.shots.S01.recordAbs, 'utf8'));
+  doc.output = { path: p, sha256: sha256File(abs) };
+  writeFileSync(f.shots.S01.recordAbs, JSON.stringify(doc));
+  const flags = ['--film', dir, '--shot', 'S01', '--source', 'manual', '--json'];
+  const cli = (args) => {
+    const r = runVs(args);
+    assert.equal(r.status, 0, args.join(' ') + '\n' + r.stdout + r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  cli(['import', ...flags, '--file', p]);
+  assert.equal(cli(['audit', '--film', dir, '--json', '--sha', p]).derive_inputs.length, 3);
+  for (const [tag, parentsOf] of [['A', [p]], ['B', [p]], ['C', ['shots/S01/A.png', 'shots/S01/B.png']]]) {
+    const target = `shots/S01/${tag}.png`;
+    const inputs = parentsOf.map((x) => readFileSync(join(dir, x)));
+    writeFileSync(join(dir, target), insertPngText(inputs[0], tag + inputs.map((x) => x.length).join('-')));
+    const script = writeScript(dir, `_tmp/r7-${tag}.mjs`,
+      `import fs from 'node:fs';\nimport path from 'node:path';\n${PNG_TEXT_HELPER_SRC}\nconst d = process.argv[2];\nconst inputs = ${JSON.stringify(parentsOf)}.map((x) => fs.readFileSync(path.join(d, x)));\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/r.png'), insertPngText(inputs[0], '${tag}' + inputs.map((x) => x.length).join('-')));\n`);
+    const spec = writeDeriveSpec(join(dir, `_tmp/r7-${tag}.json`), {
+      script: script.rel, parents: parentsOf, outputs: [{ target, output: 'out/r.png' }],
+    });
+    cli(['import', ...flags, '--file', target, '--derive', spec]);
+  }
+  const trace = cli(['audit', '--film', dir, '--json', '--sha', 'shots/S01/C.png']);
+  assert.equal(trace.found, true);
+  const refs = [];
+  const full = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.sha256 === doc.output.sha256 && 'found' in node) (node.repeated ? refs : full).push(node);
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(trace);
+  assert.ok(full.some((n) => Array.isArray(n.derive_inputs) && n.derive_inputs.length === 3), JSON.stringify(full).slice(0, 400));
+  assert.ok(refs.length >= 1 && refs.every((n) => n.found === true), JSON.stringify(refs));
+});
