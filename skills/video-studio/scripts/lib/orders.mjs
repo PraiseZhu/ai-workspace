@@ -320,16 +320,18 @@ function mjOrderChannel(params) {
 }
 
 function mivoOrderChannel(params) {
-  const channels = [params.capability, params.routeDeclared]
+  const raw = [params.capability, params.routeDeclared]
     .map(value => String(value || '').trim().toLowerCase())
-    .filter(value => value.startsWith('mivo-'));
-  const channel = channels[0] || 'mivo';
-  if (channels.some(value => value !== channel))
+    .filter(Boolean);
+  const channels = raw.filter(value => value.startsWith('mivo-'));
+  if (!channels.length) return { channel: 'mivo' };
+  const channel = channels[0];
+  if (raw.some(value => value !== channel))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'MIVO_CHANNEL_MISMATCH', 'Mivo 通道与声明路由不一致');
   return { channel };
 }
 
-function assertExternalOrderStanding(dir, { channel, step, dedupeKey, replaced, opts }) {
+function assertExternalOrderStanding(dir, { channel, step, dedupeKey, opts }) {
   const standing = checkStanding(dir, {
     env: opts.env,
     configPath: opts.configPath,
@@ -347,10 +349,10 @@ function assertExternalOrderStanding(dir, { channel, step, dedupeKey, replaced, 
   }
   const isVideo = step === 'video';
   const issues = standing.issues.filter((issue) => {
+    // 预算由 assertOrderBudgetAndModel 统一把关，去重与 --supersedes 由 orders.mjs 下方原逻辑把关，
+    // 不让开拍前 v*/receipts.jsonl 的无 request_key 回执（UNKNOWN_RECEIPT_STATE）误拦新单。
     if (issue.category === STANDING_CATEGORIES.OVER_BUDGET) return false;
-    if (replaced && (issue.code === 'PENDING_ORDER_EXISTS' || issue.code === 'UNKNOWN_ORDER_STATE')) {
-      return false;
-    }
+    if (issue.category === STANDING_CATEGORIES.UNKNOWN_ORDER) return false;
     if (issue.code === 'MISSING_STANDING_RECORD' && !hasStandingLedger) {
       return false;
     }
@@ -377,14 +379,6 @@ function assertExternalOrderStanding(dir, { channel, step, dedupeKey, replaced, 
   const standingBasis = issues.find((issue) => issue.category === STANDING_CATEGORIES.MISSING_BASIS);
   if (standingBasis) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, standingBasis.code || 'INVALID_STANDING', standingBasis.message);
-  }
-  const unknown = issues.find((issue) => issue.category === STANDING_CATEGORIES.UNKNOWN_ORDER);
-  if (unknown) {
-    const code =
-      unknown.code === 'PENDING_ORDER_EXISTS' || unknown.code === 'UNKNOWN_ORDER_STATE'
-        ? 'CHECK_ORDER_FIRST'
-        : unknown.code || 'CHECK_ORDER_FIRST';
-    throw new VsError(EXIT_CODES.RULE_REJECTED, code, unknown.message);
   }
   const first = issues[0];
   throw new VsError(EXIT_CODES.RULE_REJECTED, first.code || 'EGRESS_DENIED', first.message);
@@ -718,7 +712,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
         (unknown || standing.issues[0]).message);
     }
   } else if (budgetGate.billing.paid) {
-    assertExternalOrderStanding(dir, { channel, step, dedupeKey, replaced, opts });
+    assertExternalOrderStanding(dir, { channel, step, dedupeKey, opts });
   }
   assertRepairStrategy(orders, params);
   if (modern && replaced) {

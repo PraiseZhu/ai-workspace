@@ -1397,7 +1397,7 @@ test('#1121 SC2 套装含 mivo 时照常下单；视频单、本机做法 C 渲�
     assert.equal(sup.order.supersedes, 'mivo-ok-1');
   }
 
-  // 2. 套装含 mivo-edit 时 --capability mivo-edit 照常下单
+  // 2. 套装含 mivo-edit 时 --capability mivo-edit 照常下单；仅含 mj-web-9/mivo-edit 时不能用 --route mivo-edit 混过 mivo.image.gen
   {
     const { run } = setupKitStandingFixture(t, { channels: ['mivo-9', 'mivo-edit'], recordStanding: true });
     const editOk = run(
@@ -1418,6 +1418,33 @@ test('#1121 SC2 套装含 mivo 时照常下单；视频单、本机做法 C 渲�
       'mivo-edit-ok',
     );
     assert.equal(editOk.ok, true);
+  }
+  {
+    const { run, ledger } = setupKitStandingFixture(t, { channels: ['mj-web-9', 'mivo-edit'], recordStanding: true });
+    const before = ledger();
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'gen',
+        '--maker-model',
+        'mivo-gen',
+        '--capability',
+        'mivo.image.gen',
+        '--route',
+        'mivo-edit',
+        '--order',
+        'mivo-edit-spoof',
+      ).code,
+      'MIVO_CHANNEL_MISMATCH',
+    );
+    assert.equal(ledger(), before);
   }
 
   // 3. 套装只有 mj-web-9 时：mj-web 单、本机做法 C 渲染单、已签视频单照常通过
@@ -1483,11 +1510,40 @@ test('#1121 SC2 套装含 mivo 时照常下单；视频单、本机做法 C 渲�
 });
 
 test('#1121 D18 边界：无套装旧夹具放行，已建账本缺套装/套装冲突损坏/撤权改口账本损坏一律拒收（含视频单）', t => {
-  // 1. 无套装且无 standing/ledger.jsonl：照原样放行
+  // 1. 无套装且无 standing/ledger.jsonl：照原样放行（含开拍前 v1/receipts.jsonl 无 request_key 回执，不误报 UNKNOWN_RECEIPT_STATE）
   {
-    const { run } = setupKitStandingFixture(t, { channels: null, bindCast: false, recordStanding: false });
+    const { dir, run, videoInput } = setupKitStandingFixture(t, {
+      channels: null,
+      bindCast: false,
+      recordStanding: false,
+      withVideoInput: true,
+    });
+    mkdirSync(join(dir, 'v1'), { recursive: true });
+    writeFileSync(join(dir, 'v1', 'receipts.jsonl'), `${JSON.stringify({ task_id: 'pre-img-01', accepted: true })}\n`, 'utf8');
     assert.equal(
       run(0, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', 'legacy-ok').ok,
+      true,
+    );
+    assert.equal(
+      run(
+        0,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'video',
+        '--input',
+        videoInput,
+        '--maker-model',
+        'minimax-h3',
+        '--video-model',
+        'minimax-h3',
+        '--order',
+        'legacy-vid-ok',
+      ).ok,
       true,
     );
   }
