@@ -723,7 +723,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    "md5", "md5sum", "shasum", "sha256sum", "cksum", "readlink", "realpath",',
     '    "dirname", "basename", "diff", "cmp", "grep", "egrep", "fgrep", "rg",',
     '    "ffprobe", "df", "du", "lsof", "ps", "test", "[", "true", "false",',
-    '    "pwd", "which", "env", "uname", "id", "date", "echo", "printf",',
+    '    "pwd", "which", "uname", "id", "date", "echo", "printf",',
     '  ]);',
     '  const GIT_READONLY_SUBCMDS = new Set([',
     '    "status", "rev-parse", "log", "show", "diff", "ls-files", "ls-tree",',
@@ -804,6 +804,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '  const isStrictlyReadOnlyShellScript = (script) => {',
     '    const text = String(script || "").trim();',
     '    if (!text) return true;',
+    '    if (text.includes("$(") || text.includes("`")) return false;',
     '    if (hasShellWriteRedirection(text)) return false;',
     '    const segments = text.split(/(?:&&|\\|\\||;|\\||\\n)+/).map((s) => s.trim()).filter(Boolean);',
     '    if (segments.length === 0) return true;',
@@ -865,66 +866,91 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    return merged;',
     '  };',
     '',
-    '  const inspectMutatingEnvValues = (fnName, opts, baseCwd) => {',
+    '  const expandShellPositionalArgs = (script, posArgs) => {',
+    '    if (typeof script !== "string" || !script.includes("$") || !Array.isArray(posArgs) || posArgs.length === 0) return script;',
+    '    return script.replace(/\\$\\{([1-9]\\d*)\\}|\\$([1-9])/g, (full, braced, bare) => {',
+    '      const idx = Number(braced || bare) - 1;',
+    '      return idx >= 0 && idx < posArgs.length ? String(posArgs[idx] ?? "") : full;',
+    '    });',
+    '  };',
+    '',
+    '  const stripShellRedirections = (script) =>',
+    '    String(script || "").replace(/[0-9]*(?:>>?\\|?|&>|<>)[ \\t]*(?:"[^"]*"|\'[^\']*\'|(?:\\\\.|[^\\s"\'`;|&<>()])+)/g, " ");',
+    '',
+    '  const splitShellWords = (seg) => {',
+    '    const out = [];',
+    '    const re = /"([^"]*)"|\'([^\']*)\'|((?:\\\\.|[^\\s"\']+)+)/g;',
+    '    let m;',
+    '    while ((m = re.exec(String(seg || ""))) !== null) {',
+    '      if (m[1] !== undefined) out.push(m[1]);',
+    '      else if (m[2] !== undefined) out.push(m[2]);',
+    '      else if (m[3] !== undefined) out.push(m[3].replace(/\\\\(.)/g, "$1"));',
+    '    }',
+    '    return out;',
+    '  };',
+    '',
+    '  const ENV_INTERPRETER_CMDS = new Set(["python", "python3", "ruby", "perl", "php", "lua"]);',
+    '  const IGNORED_ENV_KEYS = new Set(["PATH", "Path", "NODE_OPTIONS", "PWD", "OLDPWD", "INIT_CWD", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"]);',
+    '',
+    '  const inspectReferencedEnvValues = (fnName, opts, argTexts, baseCwd) => {',
     '    if (!opts || typeof opts !== "object" || !opts.env || typeof opts.env !== "object") return null;',
+    '    const joinedArgs = argTexts.join(" ");',
+    '    if (!joinedArgs) return null;',
     '    for (const [k, v] of Object.entries(opts.env)) {',
     '      if (typeof v !== "string" || !v.trim()) continue;',
-    '      if (k === "PATH" || k === "Path" || k === "NODE_OPTIONS" || k.startsWith("VIDEO_STUDIO_REPLICA_")) continue;',
+    '      if (IGNORED_ENV_KEYS.has(k) || k.startsWith("VIDEO_STUDIO_REPLICA_")) continue;',
+    '      if (!joinedArgs.includes(k)) continue;',
     '      const m = matchProtected(v, baseCwd);',
     '      if (m) return recordViolation(m, `child_process.${fnName}:env:${k}`);',
     '    }',
     '    return null;',
     '  };',
     '',
-    '  const inspectChildCall = (fnName, cmd, argsList, opts, isExecString) => {',
-    '    const cwdVal = opts && typeof opts === "object" && opts.cwd ? normalizePathArg(opts.cwd) : null;',
-    '    const baseCwd = cwdVal || process.cwd();',
-    '    const cwdMatch = cwdVal ? matchProtected(cwdVal, process.cwd()) : null;',
-    '    const strArgs = Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [];',
-    '    const effectiveEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
-    '',
-    '    if (fnName === "fork" || isNodeCommand(cmd)) {',
-    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
-    '      return null;',
-    '    }',
-    '',
-    '    const baseCmd = basename(String(cmd || "")).toLowerCase().replace(/\\.exe$/, "");',
-    '    const isShellMode = Boolean(isExecString || opts?.shell || SHELL_CMDS.has(baseCmd));',
-    '',
-    '    if (isShellMode) {',
-    '      let shellScript = "";',
-    '      let posArgs = [];',
-    '      if (isExecString) {',
-    '        shellScript = String(cmd || "");',
-    '      } else if (opts?.shell) {',
-    '        shellScript = [String(cmd || ""), ...strArgs].join(" ");',
-    '      } else {',
-    '        const cIdx = strArgs.findIndex((a) => /^-[a-zA-Z]*c$/.test(a));',
-    '        if (cIdx >= 0 && cIdx + 1 < strArgs.length) {',
-    '          shellScript = strArgs[cIdx + 1];',
-    '          posArgs = strArgs.slice(cIdx + 3);',
-    '        } else {',
-    '          shellScript = strArgs.join(" ");',
-    '        }',
-    '      }',
-    '      if (isStrictlyReadOnlyShellScript(shellScript)) return null;',
-    '      const expandedScript = expandShellVars(shellScript, effectiveEnv);',
-    '      for (const hit of extractRedirectTargets(expandedScript, baseCwd)) {',
-    '        return recordViolation(hit, `child_process.${fnName}`);',
-    '      }',
-    '      for (const arg of posArgs) {',
-    '        const hit = matchProtected(arg, baseCwd);',
-    '        if (hit) return recordViolation(hit, `child_process.${fnName}`);',
-    '      }',
-    '      const textHit = extractProtectedMatchFromText(expandedScript, baseCwd);',
-    '      if (textHit) return recordViolation(textHit, `child_process.${fnName}`);',
-    '      const envHit = inspectMutatingEnvValues(fnName, opts, baseCwd);',
-    '      if (envHit) return envHit;',
-    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
-    '      return null;',
-    '    }',
-    '',
+    '  const inspectDirectCommandArgs = (fnName, baseCmd, cmdRaw, strArgs, baseCwd, cwdMatch, opts, depth = 0) => {',
     '    if (STRICT_READONLY_CMDS.has(baseCmd)) return null;',
+    '',
+    '    if (baseCmd === "env") {',
+    '      const extraEnv = {};',
+    '      let stripRisk = false;',
+    '      let chdirTarget = null;',
+    '      let idx = 0;',
+    '      while (idx < strArgs.length) {',
+    '        const a = strArgs[idx];',
+    '        if (a === "--") { idx += 1; break; }',
+    '        if (a === "-i" || a === "-" || a === "--ignore-environment") { stripRisk = true; idx += 1; continue; }',
+    '        if (a === "-0" || a === "--null" || a === "-v" || a === "--debug") { idx += 1; continue; }',
+    '        if (a === "-u" || a === "--unset") { stripRisk = true; idx += 2; continue; }',
+    '        if (a.startsWith("--unset=")) { stripRisk = true; idx += 1; continue; }',
+    '        if (a === "-S" || a === "--split-string" || a.startsWith("-S") || a.startsWith("--split-string=")) { stripRisk = true; break; }',
+    '        if (a === "-P") { idx += 2; continue; }',
+    '        if (a === "-C" || a === "--chdir") { chdirTarget = strArgs[idx + 1] ?? null; idx += 2; continue; }',
+    '        if (a.startsWith("--chdir=")) { chdirTarget = a.slice("--chdir=".length); idx += 1; continue; }',
+    '        if (a.startsWith("-")) { stripRisk = true; idx += 1; continue; }',
+    '        const eq = a.indexOf("=");',
+    '        if (eq > 0) {',
+    '          const k = a.slice(0, eq);',
+    '          const v = a.slice(eq + 1);',
+    '          if (k === "NODE_OPTIONS") stripRisk = true;',
+    '          extraEnv[k] = v;',
+    '          idx += 1;',
+    '          continue;',
+    '        }',
+    '        break;',
+    '      }',
+    '      if (chdirTarget) {',
+    '        const chMatch = matchProtected(chdirTarget, baseCwd);',
+    '        if (chMatch) return recordViolation(chMatch, `child_process.${fnName}:chdir`);',
+    '      }',
+    '      if (idx >= strArgs.length) return null;',
+    '      if (!stripRisk && depth < 4) {',
+    '        const subCmd = strArgs[idx];',
+    '        const subArgs = strArgs.slice(idx + 1);',
+    '        const baseEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
+    '        const nextOpts = { ...(opts && typeof opts === "object" ? opts : {}), env: { ...baseEnv, ...extraEnv } };',
+    '        if (chdirTarget) nextOpts.cwd = isAbsolute(chdirTarget) ? chdirTarget : resolve(baseCwd, chdirTarget);',
+    '        return inspectChildCall(fnName, subCmd, subArgs, nextOpts, false, depth + 1);',
+    '      }',
+    '    }',
     '',
     '    if (baseCmd === "git") {',
     '      const { subcmd, rest } = parseGitSubcommand(strArgs);',
@@ -976,14 +1002,75 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    }',
     '',
     '    if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
-    '    const envHit = inspectMutatingEnvValues(fnName, opts, baseCwd);',
-    '    if (envHit) return envHit;',
-    '    const allTexts = [String(cmd || ""), ...strArgs];',
+    '    if (ENV_INTERPRETER_CMDS.has(baseCmd)) {',
+    '      const envHit = inspectReferencedEnvValues(fnName, opts, strArgs, baseCwd);',
+    '      if (envHit) return envHit;',
+    '    }',
+    '    const allTexts = [String(cmdRaw || ""), ...strArgs];',
     '    for (const text of allTexts) {',
     '      const m = extractProtectedMatchFromText(text, baseCwd);',
     '      if (m) return recordViolation(m, `child_process.${fnName}`);',
     '    }',
     '    return null;',
+    '  };',
+    '',
+    '  const inspectChildCall = (fnName, cmd, argsList, opts, isExecString, depth = 0) => {',
+    '    const cwdVal = opts && typeof opts === "object" && opts.cwd ? normalizePathArg(opts.cwd) : null;',
+    '    const baseCwd = cwdVal || process.cwd();',
+    '    const cwdMatch = cwdVal ? matchProtected(cwdVal, process.cwd()) : null;',
+    '    const strArgs = Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [];',
+    '    const effectiveEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
+    '',
+    '    if (fnName === "fork" || isNodeCommand(cmd)) {',
+    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
+    '      return null;',
+    '    }',
+    '',
+    '    const baseCmd = basename(String(cmd || "")).toLowerCase().replace(/\\.exe$/, "");',
+    '    const isShellMode = Boolean(isExecString || opts?.shell || SHELL_CMDS.has(baseCmd));',
+    '',
+    '    if (isShellMode) {',
+    '      let shellScript = "";',
+    '      let posArgs = [];',
+    '      if (isExecString) {',
+    '        shellScript = String(cmd || "");',
+    '      } else if (opts?.shell) {',
+    '        shellScript = [String(cmd || ""), ...strArgs].join(" ");',
+    '      } else {',
+    '        const cIdx = strArgs.findIndex((a) => /^-[a-zA-Z]*c$/.test(a));',
+    '        if (cIdx >= 0 && cIdx + 1 < strArgs.length) {',
+    '          shellScript = strArgs[cIdx + 1];',
+    '          posArgs = strArgs.slice(cIdx + 3);',
+    '        } else {',
+    '          shellScript = strArgs.join(" ");',
+    '        }',
+    '      }',
+    '      if (isStrictlyReadOnlyShellScript(shellScript)) return null;',
+    '      const expandedScript = expandShellPositionalArgs(expandShellVars(shellScript, effectiveEnv), posArgs);',
+    '      if (expandedScript.includes("$(") || expandedScript.includes("`")) {',
+    '        const subHit = extractProtectedMatchFromText(expandedScript, baseCwd);',
+    '        if (subHit) return recordViolation(subHit, `child_process.${fnName}`);',
+    '      }',
+    '      for (const hit of extractRedirectTargets(expandedScript, baseCwd)) {',
+    '        return recordViolation(hit, `child_process.${fnName}`);',
+    '      }',
+    '      const cmdOnlyScript = stripShellRedirections(expandedScript);',
+    '      const segments = cmdOnlyScript.split(/(?:&&|\\|\\||;|\\||\\n)+/).map((s) => s.trim()).filter(Boolean);',
+    '      for (const seg of segments) {',
+    '        const words = splitShellWords(seg);',
+    '        let wIdx = 0;',
+    '        while (wIdx < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[wIdx])) wIdx += 1;',
+    '        if (wIdx >= words.length) continue;',
+    '        const segCmd = words[wIdx];',
+    '        const segBase = basename(segCmd).toLowerCase().replace(/\\.exe$/, "");',
+    '        const segArgs = words.slice(wIdx + 1);',
+    '        const segHit = inspectDirectCommandArgs(fnName, segBase, segCmd, segArgs, baseCwd, cwdMatch, opts, depth);',
+    '        if (segHit) return segHit;',
+    '      }',
+    '      return null;',
+    '    }',
+    '',
+    '    return inspectDirectCommandArgs(fnName, baseCmd, cmd, strArgs, baseCwd, cwdMatch, opts, depth);',
     '  };',
     '',
     '  const recordSeatbeltDenialFromStderr = (fnName, stderrVal, baseCwd) => {',
@@ -1621,6 +1708,7 @@ function summarizeJsonOutput(stdout) {
 function buildReplicaEnv({
   copyRoot,
   copyFilmsRoot,
+  copyFilmDir = null,
   copyLibDir,
   copyStateDir,
   copyApprovalsDir,
@@ -1684,6 +1772,11 @@ function buildReplicaEnv({
   env.VIDEO_STUDIO_REHEARSE_OFFLINE = '1';
   env.VIDEO_STUDIO_NETWORK_COUNTER = networkCounterPath;
   env.VIDEO_STUDIO_REPLICA_SHIM_LOG = shimLogPath;
+  if (copyFilmDir) {
+    env.PWD = copyFilmDir;
+  }
+  delete env.OLDPWD;
+  delete env.INIT_CWD;
   if (writeGuardConfigPath) {
     env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG = writeGuardConfigPath;
   }
@@ -1797,7 +1890,7 @@ function runGitInGitDir(gitDir, args, { input } = {}) {
   });
 }
 
-export function collectFilmGitBaselineRefs(filmDir) {
+function collectFilmGitBaselineRefs(filmDir) {
   const gitDir = join(filmDir, '.git');
   const st = lstatSync(gitDir, { throwIfNoEntry: false });
   if (!st || st.isSymbolicLink() || !st.isDirectory()) {
@@ -1978,7 +2071,7 @@ function toFlatFilmDiffItem(item) {
   };
 }
 
-export function classifyFilmHostSavepointDiffs({
+function classifyFilmHostSavepointDiffs({
   filmDir,
   beforeInfo,
   afterInfo,
@@ -2186,6 +2279,141 @@ export function classifyFilmHostSavepointDiffs({
   return { hostSavepointDiffs, remainingFilmDiffs };
 }
 
+function snapshotFilmSavepointArea(filmDir) {
+  const gitDir = join(filmDir, '.git');
+  const gitSt = lstatSync(gitDir, { throwIfNoEntry: false });
+  if (!gitSt || gitSt.isSymbolicLink() || !gitSt.isDirectory()) {
+    return { isGitRepo: false, files: {}, looseObjects: new Set() };
+  }
+  const files = {};
+  const walkSavepointTree = (relBase) => {
+    const absBase = join(filmDir, relBase);
+    const st = lstatSync(absBase, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
+    let names;
+    try {
+      names = readdirSync(absBase).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const rel = `${relBase}/${name}`;
+      const full = join(filmDir, rel);
+      const entrySt = lstatSync(full, { throwIfNoEntry: false });
+      if (!entrySt || entrySt.isSymbolicLink()) continue;
+      if (entrySt.isDirectory()) {
+        walkSavepointTree(rel);
+      } else if (entrySt.isFile()) {
+        try {
+          files[rel] = sha256File(full);
+        } catch (error) {
+          if (error?.code !== 'ENOENT') throw error;
+        }
+      }
+    }
+  };
+  walkSavepointTree('.git/refs/cindy/savepoints');
+  walkSavepointTree('.git/logs/refs/cindy/savepoints');
+
+  const looseObjects = new Set();
+  const objectsDir = join(gitDir, 'objects');
+  const objSt = lstatSync(objectsDir, { throwIfNoEntry: false });
+  if (objSt && !objSt.isSymbolicLink() && objSt.isDirectory()) {
+    let fanoutDirs = [];
+    try {
+      fanoutDirs = readdirSync(objectsDir);
+    } catch {
+      fanoutDirs = [];
+    }
+    for (const sub of fanoutDirs) {
+      if (!/^[0-9a-f]{2}$/.test(sub)) continue;
+      const subDir = join(objectsDir, sub);
+      const subSt = lstatSync(subDir, { throwIfNoEntry: false });
+      if (!subSt || subSt.isSymbolicLink() || !subSt.isDirectory()) continue;
+      let objs = [];
+      try {
+        objs = readdirSync(subDir);
+      } catch {
+        continue;
+      }
+      for (const objName of objs) {
+        if (!/^[0-9a-f]{38}$/.test(objName)) continue;
+        looseObjects.add(`.git/objects/${sub}/${objName}`);
+      }
+    }
+  }
+  return { isGitRepo: true, files, looseObjects };
+}
+
+function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
+  if (!beforeArea?.isGitRepo || !afterArea?.isGitRepo) {
+    return {
+      hasChanges: false,
+      beforeFiles: {},
+      afterFiles: {},
+      diff: { identical: true, added: [], removed: [], changed: [], unchanged_count: 0 },
+    };
+  }
+  const baseDiff = diffDirectorySnapshots(
+    { files: beforeArea.files },
+    { files: afterArea.files },
+  );
+  if (baseDiff.identical) {
+    return {
+      hasChanges: false,
+      beforeFiles: { ...beforeArea.files },
+      afterFiles: { ...afterArea.files },
+      diff: baseDiff,
+    };
+  }
+
+  const beforeFiles = { ...beforeArea.files };
+  const afterFiles = { ...afterArea.files };
+  const added = [...baseDiff.added];
+  for (const rel of [...afterArea.looseObjects].sort()) {
+    if (beforeArea.looseObjects.has(rel)) continue;
+    const full = join(filmDir, rel);
+    const st = lstatSync(full, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    try {
+      afterFiles[rel] = sha256File(full);
+      added.push(rel);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
+  added.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    hasChanges: true,
+    beforeFiles,
+    afterFiles,
+    diff: {
+      identical: false,
+      added,
+      removed: baseDiff.removed,
+      changed: baseDiff.changed,
+      unchanged_count: baseDiff.unchanged_count,
+    },
+  };
+}
+
+function mergeDirDiffs(primaryDiff, extraDiff) {
+  if (!extraDiff || extraDiff.identical) return primaryDiff;
+  const added = [...new Set([...primaryDiff.added, ...extraDiff.added])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const removed = [...new Set([...primaryDiff.removed, ...extraDiff.removed])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const changedByPath = new Map();
+  for (const item of primaryDiff.changed) changedByPath.set(item.path, item);
+  for (const item of extraDiff.changed) changedByPath.set(item.path, item);
+  const changed = [...changedByPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return {
+    identical: added.length === 0 && removed.length === 0 && changed.length === 0,
+    added,
+    removed,
+    changed,
+    unchanged_count: primaryDiff.unchanged_count,
+  };
+}
+
 function checkOutputPathSafe(outPath, protectedRoots, { realStateDir = null, allowedStateSubdir = null } = {}) {
   for (let part = outPath; ; part = dirname(part)) {
     const st = lstatSync(part, { throwIfNoEntry: false });
@@ -2343,6 +2571,8 @@ export function runReplica(
   let outsideForbiddenRoots = false;
   let beforeSnapshots;
   let beforeGitBaseline;
+  let beforeRealGitBaseline;
+  let beforeRealSavepointArea;
   let filmJsonSha;
   let ordersBeforeLines;
   let snapshotBeforeManifestSha;
@@ -2358,6 +2588,8 @@ export function runReplica(
       state: snapshotOptionalDir(snapshotBundle.rootInfos.state),
     };
     beforeGitBaseline = collectFilmGitBaselineRefs(snapshotFilmDir);
+    beforeRealGitBaseline = collectFilmGitBaselineRefs(realFilmDir);
+    beforeRealSavepointArea = snapshotFilmSavepointArea(realFilmDir);
     filmJsonSha = sha256File(join(snapshotFilmDir, 'film.json'));
     ordersBeforeLines = countOrderLines(snapshotFilmDir);
     snapshotBeforeManifestSha = computeCombinedSnapshotManifestSha({
@@ -2556,6 +2788,7 @@ export function runReplica(
     const { env: childEnv } = buildReplicaEnv({
       copyRoot,
       copyFilmsRoot,
+      copyFilmDir,
       copyLibDir,
       copyStateDir,
       copyApprovalsDir,
@@ -2665,7 +2898,7 @@ export function runReplica(
     realWriteEntries = writeGuardFinal.entries;
     writeGuardMalformedCount = writeGuardFinal.malformed;
 
-    // 跑后仅对快照做清单复核，再在 finally 中统一删除快照和复制品
+    // 跑后对快照做清单复核，同时独立核查真实片子 .git 保存点区域以保留 Cindy 保存点单列判据
     afterSnapshots = {
       film: snapshotOptionalDir(snapshotBundle.rootInfos.film),
       approvals: snapshotOptionalDir(snapshotBundle.rootInfos.approvals),
@@ -2674,7 +2907,7 @@ export function runReplica(
     };
     ordersAfterLines = countOrderLines(snapshotFilmDir);
     filmSnapshotDiff = formatDirSnapshotDiff(beforeSnapshots.film, afterSnapshots.film);
-    const savepointClassification = classifyFilmHostSavepointDiffs({
+    const snapshotSavepointClass = classifyFilmHostSavepointDiffs({
       filmDir: snapshotFilmDir,
       beforeInfo: beforeSnapshots.film,
       afterInfo: afterSnapshots.film,
@@ -2682,8 +2915,32 @@ export function runReplica(
       beforeGitBaseline,
       runnerSessionIds,
     });
-    hostSavepointDiffs = savepointClassification.hostSavepointDiffs;
-    remainingFilmDiffs = savepointClassification.remainingFilmDiffs;
+    const afterRealSavepointArea = snapshotFilmSavepointArea(realFilmDir);
+    const realSavepointDiff = diffFilmSavepointArea(realFilmDir, beforeRealSavepointArea, afterRealSavepointArea);
+    let realHostSavepointDiffs = [];
+    let realRemainingSavepointDiffs = [];
+    if (realSavepointDiff.hasChanges) {
+      const realSavepointClass = classifyFilmHostSavepointDiffs({
+        filmDir: realFilmDir,
+        beforeInfo: { path: realFilmDir, exists: true, snapshot: { files: realSavepointDiff.beforeFiles } },
+        afterInfo: { path: realFilmDir, exists: true, snapshot: { files: realSavepointDiff.afterFiles } },
+        filmDiff: realSavepointDiff.diff,
+        beforeGitBaseline: beforeRealGitBaseline,
+        runnerSessionIds,
+      });
+      realHostSavepointDiffs = realSavepointClass.hostSavepointDiffs;
+      realRemainingSavepointDiffs = realSavepointClass.remainingFilmDiffs;
+      const mergedDiff = mergeDirDiffs(filmSnapshotDiff.diff, realSavepointDiff.diff);
+      filmSnapshotDiff = {
+        ...filmSnapshotDiff,
+        identical: beforeSnapshots.film.exists === afterSnapshots.film.exists && mergedDiff.identical,
+        diff: mergedDiff,
+      };
+    }
+    hostSavepointDiffs = [...snapshotSavepointClass.hostSavepointDiffs, ...realHostSavepointDiffs].sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0,
+    );
+    remainingFilmDiffs = [...snapshotSavepointClass.remainingFilmDiffs, ...realRemainingSavepointDiffs];
     snapshotAfterManifestSha = computeCombinedSnapshotManifestSha({
       film: {
         exists: afterSnapshots.film.exists,
