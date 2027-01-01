@@ -95,7 +95,7 @@ test('SC2 双帧占位、只读回查、收取、审计、验片接视频及失�
   assert.equal(ledger(), before);
   const first = writeSyntheticPng(join(dir, 'first.png'), 320, 180, 'first');
   const sha = sha256File(first);
-  const collect = run(0, 'order', 'collect', '--order', 'a', '--file', first, '--platform-id', 'platform-a').record;
+  const collect = run(0, 'order', 'collect', '--order', 'a', '--file', first, '--actual-refs', ref, '--platform-id', 'platform-a').record;
   assert.equal(collect.service, 'mj-web');
   assert.equal(collect.slot, 'first');
   assert.equal(collect.files[0].sha256, sha);
@@ -178,7 +178,7 @@ test('SC2 已收取的回执不会被后到的失败记录遮盖', t => {
   const { dir, run, add } = fixture(t);
   add(0, 'receipt', 'keyframe');
   const file = writeSyntheticPng(join(dir, 'result.png'), 320, 180, 'result');
-  run(0, 'order', 'collect', '--order', 'receipt', '--file', file, '--platform-id', 'collected-id');
+  run(0, 'order', 'collect', '--order', 'receipt', '--file', file, '--actual-refs', 'none', '--platform-id', 'collected-id');
   const list = () => run(0, 'order', 'list', '--order', 'receipt').orders[0];
   const before = list();
   assert.equal(before.state, 'collected');

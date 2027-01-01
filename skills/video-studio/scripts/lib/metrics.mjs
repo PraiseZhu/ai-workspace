@@ -1,3 +1,4 @@
+import { quarantinedOrders } from './quarantine.mjs';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { readOrders } from './audit.mjs';
@@ -185,6 +186,7 @@ export function computeMetrics(
   const result = {
     ok: true,
     film_dir: dir,
+    quarantined: quarantinedOrders(orders),
     codename: film.codename || '',
     series: film.series || '',
     shot_count: shotCount,

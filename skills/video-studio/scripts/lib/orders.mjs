@@ -1,3 +1,4 @@
+import { checkActualRefs, quarantineRecord } from './quarantine.mjs';
 import { sceneSourceSha256 } from './render-record.mjs';
 import { crc32 } from 'node:zlib';
 import { decodePng, isPngBuffer } from './qc-vision.mjs';
@@ -402,7 +403,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   if (params.slot !== undefined && (typeof params.slot !== 'string' || !/^[a-z0-9_-]+$/.test(params.slot)))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SLOT', '槽位仅支持小写字母、数字、短横线和下划线');
   const rawRefs = Array.isArray(params.refs) ? params.refs.filter(Boolean) : [];
-  if (orders.some(r => r.voided_files?.length)) {
+  if (orders.some(r => r.voided_files?.length || r.quarantine || r.type === 'quarantine')) {
     for (const value of [...rawRefs, params.inputFile, params.inputSha, params.lastFile]) {
       if (value) rejectVoidedImage(orders, resolveFileOrSha(dir, value).sha256);
     }
@@ -1208,6 +1209,17 @@ export function recollectOrder(filmDir, params) {
   return params.dryRun ? run() : withOrderLock(dir, run);
 }
 
+export function quarantineOrder(dir, flags, env = process.env) {
+  return withOrderLock(dir, () => {
+    const film = readFilm(dir);
+    const rows = readOrders(dir);
+    requireLocalLedger(film, rows);
+    const record = quarantineRecord(dir, film, rows, flags, env);
+    if (record) appendOrderRecord(dir, record);
+    return { ok: true, already_quarantined: !record, record };
+  });
+}
+
 function collectOrderLocked(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
@@ -1223,6 +1235,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
   }
 
+  const referenceCheck = checkActualRefs(dir, orig, params.actualRefs);
   let receipt = null;
   if (params.receiptPath) {
     receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
@@ -1331,6 +1344,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
           ? lastFrameEvidence(dir, params, buildLineageIndex(orders))
           : undefined),
         files: fileEntries,
+        ...referenceCheck,
         route_declared: routeDeclared,
         route_actual: routeActual,
         credits,
