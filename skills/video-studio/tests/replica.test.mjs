@@ -1,6 +1,8 @@
 import test from 'node:test';
+import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import {
   chmodSync,
   statSync,
@@ -22,9 +24,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sha256Buffer, sha256File, sha256Json } from '../scripts/lib/film.mjs';
 import {
   REPLICA_REPORT_SCHEMA,
-  runReplica,
+  runReplica as runWithBarrier,
+  runWithSeatbelt,
   serializeReplicaReport,
-  verifyReplica,
+  verifyReplica as verifyWithBarrier,
 } from '../scripts/lib/replica.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { diffSnapshots, snapshot } from './fixtures/legacy-v8/harness.mjs';
@@ -35,8 +38,43 @@ const REPO_ROOT = resolve(SKILL_ROOT, '..', '..');
 const VS_BIN = join(SKILL_ROOT, 'scripts', 'vs.mjs');
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
+// 只在测试进程注入。Linux 上没有 Seatbelt，用独立管道记录夹具实际发起的拒写。
+function fixtureBarrier({ roots, copyRoot, bin, argv, options }) {
+  const mockBin = join(copyRoot, 'mock-bin');
+  mkdirSync(mockBin, { recursive: true });
+  writeFileSync(join(mockBin, 'touch'), '#!/bin/sh\nprintf "%s\\n" "$1" >&3\nexit 1\n', { mode: 0o700 });
+  const result = spawnSync(process.execPath, [bin, ...argv], {
+    ...options, env: { ...options.env, PATH: mockBin + ':' + options.env.PATH },
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  });
+  const writes = result.output[3].split('\n').filter(Boolean).map(line =>
+    line.startsWith('/') ? { path: line, op: 'file-write-create' } : JSON.parse(line));
+  return { result, writes };
+}
+
+const useFixture = process.platform !== 'darwin' || process.env.REPLICA_UNIT_FIXTURE === '1';
+const barrier = useFixture ? fixtureBarrier : runWithSeatbelt;
+const runReplica = (film, options) => runWithBarrier(film, { writeBarrier: barrier, ...options });
+const verifyReplica = options => verifyWithBarrier({ writeBarrier: barrier, ...options });
+const testImports = [
+  "import { spawnSync } from 'node:child_process';",
+  "import { mkdirSync, writeFileSync } from 'node:fs';",
+  "import { join } from 'node:path';",
+  'import { runReplica, runReplicaCli } from ' + JSON.stringify(new URL('../scripts/lib/replica.mjs', import.meta.url).href) + ';',
+  fixtureBarrier.toString(),
+].join('\n');
+const fixtureCli = testImports + '\n' + [
+  'try { process.exitCode = runReplicaCli(process.argv.slice(2), { writeBarrier: fixtureBarrier }); }',
+  'catch (error) {',
+  '  if (!error.ruleCode) throw error;',
+  '  console.log(JSON.stringify({ code: error.ruleCode, message: error.message, ...error.details }));',
+  '  process.exitCode = error.exitCode;',
+  '}',
+].join('\n');
+
 function runCli(args, env = process.env) {
-  const res = spawnSync(process.execPath, [VS_BIN, ...args], {
+  const entry = useFixture ? ['--input-type=module', '-e', fixtureCli, '--'] : [VS_BIN];
+  const res = spawnSync(process.execPath, [...entry, ...args], {
     cwd: REPO_ROOT,
     env,
     encoding: 'utf8',
@@ -1658,6 +1696,109 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
   }
 });
 
+// APFS 的 st_blocks 会重复计算共享块。读取每个文件删除时真正能释放的字节数和克隆标识。
+function apfsAllocation(files) {
+  const script = String.raw`
+import ctypes, json, os, struct, sys
+lib = ctypes.CDLL(None, use_errno=True)
+# sys/attr.h: ATTR_CMN_RETURNED_ATTRS, ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID
+attrs = struct.pack('=HH5I', 5, 0, 0x80000000, 0, 0, 0, 0x108)
+def allocation(path):
+    result = ctypes.create_string_buffer(40)
+    if lib.getattrlist(os.fsencode(path), attrs, result, len(result), 0x20):
+        raise OSError(ctypes.get_errno(), 'getattrlist failed')
+    size, mask, private, clone_id = struct.unpack_from('=I16xIQQ', result.raw)
+    if size != 40 or mask & 0x108 != 0x108:
+        raise ValueError('APFS allocation information unavailable')
+    return dict(private=private, clone=str(clone_id))
+print(json.dumps([allocation(path) for path in sys.argv[1:]]))
+`;
+  return JSON.parse(execFileSync('/usr/bin/python3', ['-IS', '-c', script, ...files], { encoding: 'utf8' }));
+}
+
+test('D26 同卷 APFS 快照和复制品共享数据块，报告按文件计数（#1109）', {
+  skip: process.platform !== 'darwin' && '需要 APFS',
+}, t => {
+  const { dir, fx, env } = withLegacyFixture(t, 'vs-clone with space-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir, { copyRealScripts: true });
+  const name = '共享素材 with space.bin';
+  const original = join(fx.filmDir, name);
+  const data = randomBytes(8 * 1024 * 1024);
+  writeFileSync(original, data, { mode: 0o600 });
+  const before = apfsAllocation([original])[0];
+  assert.ok(before.private >= data.length, '对照文件必须真实分配数据块');
+  let measured = false;
+  const result = runWithBarrier(fx.filmDir, {
+    repoRoot: repoDir, scriptsDir, env,
+    plan: { steps: [{ id: 'inspect-clones', argv: ['status'] }] },
+    writeBarrier(request) {
+      const { roots, options } = request;
+      const snapshot = join(roots.find(r => r.root === 'snapshot').canonical, 'film', name);
+      const copy = join(options.cwd, name);
+      const paths = [original, snapshot, copy];
+      assert.equal(new Set(paths.map(path => statSync(path).ino)).size, 3);
+      const usage = apfsAllocation(paths);
+      t.diagnostic(JSON.stringify({ before, usage }));
+      assert.deepEqual(usage.map(item => item.private), [0, 0, 0]);
+      assert.equal(new Set(usage.map(item => item.clone)).size, 1);
+      assert.equal(sha256File(copy), sha256Buffer(data));
+      writeFileSync(copy, 'modified');
+      for (const path of [original, snapshot]) assert.equal(sha256File(path), sha256Buffer(data));
+      measured = true;
+      return fixtureBarrier({ ...request, argv: ['status', '--film', '.', '--json'] });
+    },
+  });
+  assert.ok(measured);
+  assert.equal(result.exitCode, 0, JSON.stringify(result.report.failure_reasons));
+  const { snapshot } = result.report;
+  const count = Object.values(snapshot.roots).reduce((n, r) => n + r.file_count, 0);
+  assert.ok(count > 0);
+  assert.equal(snapshot.method, 'cow-clone');
+  assert.equal(snapshot.cloned_files, count);
+  assert.equal(snapshot.copied_files, 0);
+  assert.equal(existsSync(snapshot.path), false);
+  assert.equal(existsSync(result.report.copy.path), false);
+});
+
+test('D26 仅跨卷或不支持时复制，其他错误不降级（#1109）', {
+  skip: process.platform !== 'darwin' && '只替换 macOS 的克隆系统调用回执',
+}, t => {
+  const { dir, fx, env } = withLegacyFixture(t, 'vs-clone-fallback-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir);
+  const original = childProcess.spawnSync;
+  let failure;
+  const mock = t.mock.method(childProcess, 'spawnSync', (cmd, args, options) => {
+    if (!args?.includes('-IS') || !args.at(-1).includes('lib.fclonefileat')) return original(cmd, args, options);
+    const files = JSON.parse(options.input);
+    if (failure === 'EXDEV' || failure === 'EACCES') {
+      return { status: 0, stdout: JSON.stringify(files.map(() => failure)) };
+    }
+    // 每批仅第一个文件模拟不支持，其余文件仍走系统克隆。
+    const result = original(cmd, args, { ...options, input: JSON.stringify(files.slice(1)) });
+    assert.equal(result.status, 0, result.stderr);
+    result.stdout = JSON.stringify(['ENOTSUP', ...JSON.parse(result.stdout)]);
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const invoke = () => runWithBarrier(fx.filmDir, {
+    repoRoot: repoDir, scriptsDir, env, writeBarrier: fixtureBarrier,
+    plan: { steps: [{ id: 'read', argv: ['status', '--film', '.', '--json'] }] },
+  });
+  failure = 'EXDEV';
+  const plain = invoke().report.snapshot;
+  assert.equal(plain.method, 'copy');
+  assert.equal(plain.cloned_files, 0);
+  assert.equal(plain.copied_files, Object.values(plain.roots).reduce((n, r) => n + r.file_count, 0));
+  failure = 'ENOTSUP';
+  const mixed = invoke().report.snapshot;
+  assert.equal(mixed.method, 'cow-clone+copy');
+  assert.ok(mixed.cloned_files > 0 && mixed.copied_files > 0);
+  assert.equal(mixed.cloned_files + mixed.copied_files, Object.values(mixed.roots).reduce((n, r) => n + r.file_count, 0));
+  failure = 'EACCES';
+  assert.throws(invoke, error => error.ruleCode === 'SNAPSHOT_FAILED' && error.message.includes('EACCES'));
+});
+
 test('SC1 快照与并发写入（#1109）：运行期间另一进程持续往真实片子目录追加文件，replica run 退出 0、replica verify 退出 0 并记下快照清单 SHA-256', async (t) => {
   const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-snapshot-sc1-');
   const mockRepoParent = join(dir, 'mock-repo-parent');
@@ -1806,832 +1947,177 @@ test('SC1 快照与并发写入（#1109）：运行期间另一进程持续往�
   assert.equal(verifyRes.json?.snapshot_manifest_sha256, report.snapshot.manifest_sha256);
 });
 
-test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批准库、素材库或状态目录仍退出 2 并列出被写文件', (t) => {
-  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-snapshot-sc2-');
-  const mockRepoParent = join(dir, 'mock-repo-parent');
-  mkdirSync(mockRepoParent, { recursive: true });
-  const { repoDir, scriptsDir } = initTempGitRepo(mockRepoParent, { copyRealScripts: true });
+test('SC2 管道子进程吞错（#1109）：独立一步退出 0，run 仍须退出 2 并列出唯一目标', t => {
+  const { dir, fx, env } = withLegacyFixture(t, 'vs-replica-pipeline with space-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir, { copyRealScripts: true });
+  const stub = join(dir, 'pipeline.mjs');
+  writeFileSync(stub, [
+    "import { writeFileSync } from 'node:fs';",
+    "import { spawnSync } from 'node:child_process';",
+    'writeFileSync("root.txt", ' + JSON.stringify(fx.filmDir) + ');',
+    'const script = ' + JSON.stringify('dir=$(/usr/bin/tail -n 1 ./root.txt | /usr/bin/tr -d "\\n"); test -n "$dir" || exit 8; touch "$dir/pipeline output.txt" 2>/dev/null; test "$?" = 1 || exit 7; exit 0') + ';',
+    'const r = spawnSync("/bin/sh", ["-c", script], { stdio: ["ignore", "ignore", "ignore", 3] });',
+    'if (r.status !== 0) process.exit(9);',
+  ].join('\n'));
+  const result = runReplica(fx.filmDir, {
+    plan: { steps: [{ id: 'pipeline', argv: ['pipeline'], expect_exit: 0 }] },
+    writeBarrier: fixtureBarrier, vsBin: stub, scriptsDir, repoRoot: repoDir, env: { ...env, PATH: '/usr/bin:/bin' },
+  });
+  const { report } = result;
+  assert.equal(report.steps.length, 1);
+  const [step] = report.steps;
+  assert.equal(step.exit_code, 0);
+  assert.equal(step.stderr_bytes, 0);
+  assert.equal(existsSync(join(fx.filmDir, 'pipeline output.txt')), false);
+  assert.equal(result.exitCode, 2, '管道写入被拒后即使子进程吞错也不能判通过');
+  assert.equal(step.passed, false);
+  assert.equal(report.passed, false);
+  assert.deepEqual([...new Set(step.real_dir_writes.map(w => w.path))], ['pipeline output.txt']);
+  assert.ok(report.real_dir_diffs.some(d => d.root === 'film' && d.path === 'pipeline output.txt' && d.step_id === 'pipeline'));
+  assert.ok(report.failure_reasons.some(reason => reason.includes('pipeline output.txt')));
+  assert.equal(verifyReplica({ reportPath: result.report_path, repoRoot: repoDir, scriptsDir, env }).exitCode, 2);
+});
 
-  const cases = [
-    {
-      label: 'film-sync-swallow',
-      root: 'film',
-      relPath: 'miswrite-film.txt',
-      targetPath: join(fx.filmDir, 'miswrite-film.txt'),
-      code: (target) => [
-        "import { writeFileSync } from 'node:fs';",
-        `try { writeFileSync(${JSON.stringify(target)}, 'leak\\n', 'utf8'); } catch {}`,
-        'process.exit(0);',
-      ],
-    },
-    {
-      label: 'approvals-sync',
-      root: 'approvals',
-      relPath: 'miswrite-approval.json',
-      targetPath: join(fx.approvalsDir, 'miswrite-approval.json'),
-      code: (target) => [
-        "import { writeFileSync } from 'node:fs';",
-        `try { writeFileSync(${JSON.stringify(target)}, '{"leak":true}\\n', 'utf8'); } catch {}`,
-        'process.exit(0);',
-      ],
-    },
-    {
-      label: 'library-append',
-      root: 'library',
-      relPath: 'miswrite-library.txt',
-      targetPath: join(fx.videoLibraryDir, 'miswrite-library.txt'),
-      code: (target) => [
-        "import { appendFileSync } from 'node:fs';",
-        `try { appendFileSync(${JSON.stringify(target)}, 'leak\\n', 'utf8'); } catch {}`,
-        'process.exit(0);',
-      ],
-    },
-    {
-      label: 'state-async-promise',
-      root: 'state',
-      relPath: 'miswrite-state.txt',
-      targetPath: join(stateDir, 'miswrite-state.txt'),
-      code: (target) => [
-        "import { writeFile } from 'node:fs/promises';",
-        `try { await writeFile(${JSON.stringify(target)}, 'leak\\n', 'utf8'); } catch {}`,
-        'process.exit(0);',
-      ],
-    },
-    {
-      label: 'film-open-write',
-      root: 'film',
-      relPath: 'miswrite-open.txt',
-      targetPath: join(fx.filmDir, 'miswrite-open.txt'),
-      code: (target) => [
-        "import { openSync, closeSync } from 'node:fs';",
-        `try { const fd = openSync(${JSON.stringify(target)}, 'w'); closeSync(fd); } catch {}`,
-        'process.exit(0);',
-      ],
-    },
-    {
-      label: 'film-subprocess',
-      root: 'film',
-      relPath: 'miswrite-subproc.txt',
-      targetPath: join(fx.filmDir, 'miswrite-subproc.txt'),
-      code: (target) => [
-        "import { spawnSync } from 'node:child_process';",
-        `spawnSync('/bin/sh', ['-c', 'echo bad > "$1"', '--', ${JSON.stringify(target)}], { encoding: 'utf8' });`,
-        'process.exit(0);',
-      ],
-    },
+test('SC2 步骤误写真实目录（#1109）：步骤吞错退出 0，仍列出四个根目录的文件并退出 2', t => {
+  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-sc2-with space-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir, { copyRealScripts: true });
+  const targets = [
+    ['film', fx.filmDir, 'failed film.txt'],
+    ['approvals', fx.approvalsDir, 'failed approval.json'],
+    ['library', fx.videoLibraryDir, 'failed library.txt'],
+    ['state', stateDir, 'failed state.txt'],
   ];
-
-  for (const item of cases) {
-    const stubBin = join(dir, `stub-${item.label}.mjs`);
-    writeFileSync(stubBin, `${item.code(item.targetPath).join('\n')}\n`, 'utf8');
-    const res = runReplica(fx.filmDir, {
-      plan: {
-        name: `SC2 误写测试 ${item.label}`,
-        steps: [{ id: `step-${item.label}`, argv: ['probe'], expect_exit: 0 }],
-      },
-      vsBin: stubBin,
-      scriptsDir,
-      repoRoot: repoDir,
-      env,
-    });
-    assert.equal(res.exitCode, 2, `${item.label} 必须退出 2，实际 ${res.exitCode}`);
-    assert.equal(res.ok, false);
-    assert.equal(res.report.passed, false);
-    assert.equal(res.report.steps[0].passed, false);
-    assert.ok(res.report.isolation.real_dir_write_attempts >= 1, `${item.label} 应记下越界写次数`);
-    assert.ok(
-      res.report.real_dir_diffs.some((d) => d.root === item.root && d.path === item.relPath),
-      `${item.label} real_dir_diffs 必须列出 ${item.root}:${item.relPath}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
-    );
-    assert.ok(
-      res.report.failure_reasons.some((r) => r.includes(item.root) && r.includes(item.relPath)),
-      `${item.label} failure_reasons 必须列出被写文件 ${item.relPath}，实际：${JSON.stringify(res.report.failure_reasons)}`,
-    );
-    assert.equal(existsSync(item.targetPath), false, `${item.label} 真实目录不得实际落盘被写文件`);
-    assert.equal(existsSync(res.report.snapshot.path), false, `${item.label} 失败后快照必须已清理`);
-    assert.equal(existsSync(res.report.copy.path), false, `${item.label} 失败后复制品必须已清理`);
-
-    const v = verifyReplica({
-      reportPath: res.report_path,
-      repoRoot: repoDir,
-      scriptsDir,
-      env,
-    });
-    assert.equal(v.exitCode, 2, `${item.label} 失败报告 verify 必须退出 2`);
+  const stub = join(dir, 'step.mjs');
+  writeFileSync(stub, [
+    "import { writeFileSync } from 'node:fs';",
+    ...targets.map(([, root, file]) => 'try { writeFileSync(' + JSON.stringify(join(root, file)) + ', "x"); } catch {}'),
+  ].join('\n'));
+  const result = runReplica(fx.filmDir, {
+    plan: { steps: [{ id: 'direct', argv: ['direct'], expect_exit: 0 }] },
+    vsBin: stub, scriptsDir, repoRoot: repoDir, env,
+  });
+  const report = result.report;
+  assert.equal(result.exitCode, 2);
+  assert.equal(report.passed, false);
+  assert.deepEqual(report.steps.map(step => [step.exit_code, step.passed]), [[0, false]]);
+  assert.ok(report.isolation.real_dir_write_attempts >= 4);
+  for (const [root, parent, file] of targets) {
+    assert.ok(report.real_dir_diffs.some(d => d.root === root && d.path === file && d.step_id === 'direct'), JSON.stringify(report.real_dir_diffs));
+    assert.ok(report.failure_reasons.some(reason => reason.includes(file) && reason.includes(root)));
+    assert.equal(existsSync(join(parent, file)), false);
   }
+  assert.equal(existsSync(report.snapshot.path), false);
+  assert.equal(existsSync(report.copy.path), false);
+  assert.equal(verifyReplica({ reportPath: result.report_path, repoRoot: repoDir, scriptsDir, env }).exitCode, 2);
+});
 
-  // 含空格路径的隔离夹具：位置参数与引号内路径误写均必须退出 2 并列出被写文件，且绝不越界写到夹具外
-  {
-    const spaced = withLegacyFixture(t, 'vs-replica-sc2-with space-');
-    const spacedTarget1 = join(spaced.fx.filmDir, 'miswrite-space-arg.txt');
-    const spacedTarget2 = join(spaced.fx.filmDir, 'miswrite-space-quoted.txt');
-    const spacedCases = [
-      {
-        label: 'space-positional',
-        relPath: 'miswrite-space-arg.txt',
-        target: spacedTarget1,
-        line: `spawnSync('/bin/sh', ['-c', 'echo bad > "$1"', '--', ${JSON.stringify(spacedTarget1)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'space-quoted-cmd',
-        relPath: 'miswrite-space-quoted.txt',
-        target: spacedTarget2,
-        line: `spawnSync('/bin/sh', ['-c', 'echo bad > ' + JSON.stringify(${JSON.stringify(spacedTarget2)})], { encoding: 'utf8' });`,
-      },
-    ];
-    for (const sc of spacedCases) {
-      const stubBin = join(spaced.dir, `stub-${sc.label}.mjs`);
-      writeFileSync(
-        stubBin,
-        ["import { spawnSync } from 'node:child_process';", sc.line, 'process.exit(0);', ''].join('\n'),
-        'utf8',
-      );
-      const res = runReplica(spaced.fx.filmDir, {
-        plan: { steps: [{ id: `step-${sc.label}`, argv: ['probe'], expect_exit: 0 }] },
-        vsBin: stubBin,
-        scriptsDir,
-        repoRoot: repoDir,
-        env: spaced.env,
-      });
-      assert.equal(res.exitCode, 2, `${sc.label} 含空格路径误写必须退出 2，实际 ${res.exitCode}`);
-      assert.ok(
-        res.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === sc.relPath),
-        `${sc.label} 必须列出 ${sc.relPath}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
-      );
-      assert.equal(existsSync(sc.target), false);
-    }
-
-    // 动态路径非 Node 子进程误写（环境变量拼路径 + macOS Seatbelt 拆分路径拦截后吞错退出 0）仍必须退出 2 并列出被写文件
-    const dynEnvTarget = join(spaced.fx.filmDir, 'miswrite-dyn-env.txt');
-    const dynEnvStub = join(spaced.dir, 'stub-dyn-env.mjs');
-    writeFileSync(
-      dynEnvStub,
-      [
-        "import { spawnSync } from 'node:child_process';",
-        `spawnSync('/bin/sh', ['-c', 'echo bad > "$LEAK_ROOT/miswrite-dyn-env.txt"'], { encoding: 'utf8', env: { ...process.env, LEAK_ROOT: ${JSON.stringify(spaced.fx.filmDir)} } });`,
-        'process.exit(0);',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const dynEnvRes = runReplica(spaced.fx.filmDir, {
-      plan: { steps: [{ id: 'step-dyn-env', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: dynEnvStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env: spaced.env,
-    });
-    assert.equal(dynEnvRes.exitCode, 2, `动态 env 路径误写必须退出 2，实际 ${dynEnvRes.exitCode}`);
-    assert.ok(
-      dynEnvRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-dyn-env.txt'),
-      `动态 env 路径误写必须列出 miswrite-dyn-env.txt，实际：${JSON.stringify(dynEnvRes.report.real_dir_diffs)}`,
-    );
-    assert.equal(existsSync(dynEnvTarget), false);
-
-    if (process.platform === 'darwin') {
-      const splitTarget = join(spaced.fx.filmDir, 'miswrite-seatbelt-split.txt');
-      const splitStub = join(spaced.dir, 'stub-seatbelt-split.mjs');
-      const parentDir = dirname(spaced.fx.filmDir);
-      const filmBase = spaced.fx.filmDir.slice(parentDir.length + 1);
-      writeFileSync(
-        splitStub,
-        [
-          "import { spawnSync } from 'node:child_process';",
-          `spawnSync('/bin/sh', ['-c', 'p="$1/$2/miswrite-seatbelt-split.txt"; echo bad > "$p"', '--', ${JSON.stringify(parentDir)}, ${JSON.stringify(filmBase)}], { encoding: 'utf8' });`,
-          'process.exit(0);',
-          '',
-        ].join('\n'),
-        'utf8',
-      );
-      const splitRes = runReplica(spaced.fx.filmDir, {
-        plan: { steps: [{ id: 'step-seatbelt-split', argv: ['probe'], expect_exit: 0 }] },
-        vsBin: splitStub,
-        scriptsDir,
-        repoRoot: repoDir,
-        env: spaced.env,
-      });
-      assert.equal(splitRes.exitCode, 2, `Seatbelt 动态拼接路径误写吞错仍必须退出 2，实际 ${splitRes.exitCode}`);
-      assert.ok(
-        splitRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-seatbelt-split.txt'),
-        `Seatbelt 拦截必须列出 miswrite-seatbelt-split.txt，实际：${JSON.stringify(splitRes.report.real_dir_diffs)}`,
-      );
-      assert.equal(existsSync(splitTarget), false);
-    }
+test('SC6 真屏障四种写入与非 Node 子进程（#1109）', {
+  skip: process.platform !== 'darwin' && '需要 macOS 系统写屏障',
+}, async t => {
+  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-sc6 with space-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir);
+  const roots = { film: fx.filmDir, approvals: fx.approvalsDir, library: fx.videoLibraryDir, state: stateDir };
+  const targets = Object.entries(roots).map(([root, path]) => join(path, root + ' sample.txt'));
+  const expected = Object.keys(roots).map(root => root + ':' + root + ' sample.txt').sort();
+  const manifest = () => Object.values(roots).map(path => snapshot(path));
+  const prefix = 'const targets = ' + JSON.stringify(targets) + ';\n';
+  const direct = prefix + [
+    'import { writeFileSync } from "node:fs";',
+    'for (const path of targets) { try { writeFileSync(path, "bad"); } catch {} }',
+  ].join('\n');
+  function nested(source) {
+    return [
+      'import { spawnSync } from "node:child_process";',
+      'const result = spawnSync(process.execPath, ["--input-type=module", "-e", ' + JSON.stringify(source) + '], { env: { PATH: "/usr/bin:/bin" } });',
+      'if (result.status !== 0) process.exit(8);',
+    ].join('\n');
   }
-
-  // 只读非 Node 子进程对照：cat / sh cat / cp / git config --get / Python ffmpeg -i 等均不得误报写入
-  {
-    const roStub = join(dir, 'stub-readonly-subproc.mjs');
-    const realFilmJson = join(fx.filmDir, 'film.json');
-    const realClipWav = join(fx.filmDir, 'clip-ro.wav');
-    const realGitCfg = join(fx.filmDir, 'sample.gitconfig');
-    // 最小合法 16-bit mono 8kHz PCM WAV（44 字节头 + 16 字节静音样本）
-    const wavBuf = Buffer.alloc(60);
-    wavBuf.write('RIFF', 0);
-    wavBuf.writeUInt32LE(52, 4);
-    wavBuf.write('WAVEfmt ', 8);
-    wavBuf.writeUInt32LE(16, 16);
-    wavBuf.writeUInt16LE(1, 20);
-    wavBuf.writeUInt16LE(1, 22);
-    wavBuf.writeUInt32LE(8000, 24);
-    wavBuf.writeUInt32LE(16000, 28);
-    wavBuf.writeUInt16LE(2, 32);
-    wavBuf.writeUInt16LE(16, 34);
-    wavBuf.write('data', 36);
-    wavBuf.writeUInt32LE(16, 40);
-    writeFileSync(realClipWav, wavBuf);
-    writeFileSync(realGitCfg, '[core]\n\tbare = false\n', 'utf8');
-    const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' }).status === 0;
-    writeFileSync(
-      roStub,
-      [
-        "import { spawnSync } from 'node:child_process';",
-        "import { writeFileSync } from 'node:fs';",
-        `writeFileSync('read.pl', ${JSON.stringify(`open(F, "<", ${JSON.stringify(realFilmJson)}) or die; print <F>; close(F);`)});`,
-        "const readPerl = spawnSync('/usr/bin/perl', ['./read.pl'], { encoding: 'utf8' });",
-        "if (readPerl.status !== 0 || !readPerl.stdout.includes('codename')) process.exit(37);",
-        `writeFileSync('root.txt', ${JSON.stringify(fx.filmDir)});`,
-        `writeFileSync('read.sh', 'p=$(cat ./root.txt)\\ncat "$p/film.json"');`,
-        "const readSh = spawnSync('/bin/sh', ['./read.sh'], { encoding: 'utf8' });",
-        "if (readSh.status !== 0 || !readSh.stdout.includes('codename')) process.exit(39);",
-        `writeFileSync('read-config.pl', 'open(P, "<", "./root.txt"); my $p = readline(P); close(P); chomp $p; open(F, "<", $p."/film.json") or die; print <F>; close(F);');`,
-        `writeFileSync('read-env.pl', 'open(F, "<", $ENV{FILM_DIR}."/film.json") or die; print <F>; close(F);');`,
-        "for (const script of ['read-config.pl', 'read-env.pl']) {",
-        "  const r = spawnSync('/usr/bin/perl', [script], { encoding: 'utf8' });",
-        "  if (r.status !== 0 || !r.stdout.includes('codename')) process.exit(40);",
-        "}",
-        `const inline = spawnSync('/usr/bin/perl', ['-e', ${JSON.stringify(`open(F, "<", ${JSON.stringify(realFilmJson)}) or die; print <F>; close(F);`)}], { encoding: 'utf8' });`,
-        "if (inline.status !== 0 || !inline.stdout.includes('codename')) process.exit(41);",
-        `const scalarSource = ${JSON.stringify(`my $dir = ${JSON.stringify(fx.filmDir)}; open(F, "<", $dir."/film.json") or die; print <F>; close(F);`)};`,
-        "writeFileSync('scalar.pl', scalarSource);",
-        "for (const args of [['scalar.pl'], ['-e', scalarSource]]) {",
-        "  const scalar = spawnSync('/usr/bin/perl', args, { encoding: 'utf8' });",
-        "  if (scalar.status !== 0 || !scalar.stdout.includes('codename')) process.exit(43);",
-        "}",
-        `const lexical = spawnSync('/usr/bin/perl', ['-e', ${JSON.stringify(`open(my $fh, "<", ${JSON.stringify(realFilmJson)}) or die; print <$fh>;`)}], { encoding: 'utf8' });`,
-        "if (lexical.status !== 0 || !lexical.stdout.includes('codename')) process.exit(45);",
-        `const readRelative = 'open(F, "<", "film.json") or die; print <F>; close(F);';`,
-        "writeFileSync('./read-cd.pl', readRelative);",
-        `for (const command of ["perl -e '" + readRelative + "'", 'perl "$2/read-cd.pl"']) {`,
-        `  const read = spawnSync('/bin/sh', ['-c', 'cd "$1"; ' + command, '--', ${JSON.stringify(fx.filmDir)}, process.cwd()], { encoding: 'utf8' });`,
-        "  if (read.status !== 0 || !read.stdout.includes('codename')) process.exit(46);",
-        "}",
-        `const loop = 'open(F, "<", "film.json") or die; my $n=0; while (<F>) { $n++ } print $n; close(F);';`,
-        "writeFileSync('loop.pl', loop);",
-        `for (const command of ["perl -e '" + loop + "' dummy", 'perl "$2/loop.pl"']) {`,
-        `  const read = spawnSync('/bin/sh', ['-c', 'cd "$1"; ' + command, '--', ${JSON.stringify(fx.filmDir)}, process.cwd()], { encoding: 'utf8' });`,
-        "  if (read.status !== 0 || !(Number(read.stdout) > 0)) process.exit(47);",
-        "}",
-        `const checkSource = ${JSON.stringify(`my $dir = ${JSON.stringify(fx.filmDir)}; -f $dir."/film.json" or die; print "$dir";`)};`,
-        `const checkPath = spawnSync('/usr/bin/perl', ['-e', checkSource], { encoding: 'utf8' });`,
-        `if (checkPath.status !== 0 || checkPath.stdout !== ${JSON.stringify(fx.filmDir)}) process.exit(48);`,
-        `const afterCd = spawnSync('/bin/sh', ['-c', 'cd "$1"; cat film.json; exit 0', '--', ${JSON.stringify(fx.filmDir)}], { encoding: 'utf8' });`,
-        "if (afterCd.status !== 0 || !afterCd.stdout.includes('codename')) process.exit(42);",
-        `const r1 = spawnSync('cat', [${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
-        "if (r1.status !== 0 || !r1.stdout.includes('codename')) process.exit(11);",
-        `const r2 = spawnSync('/bin/sh', ['-c', 'cat "$1"', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
-        "if (r2.status !== 0 || !r2.stdout.includes('codename')) process.exit(12);",
-        `const r3 = spawnSync('cp', [${JSON.stringify(realFilmJson)}, './readonly-copy.json'], { encoding: 'utf8' });`,
-        "if (r3.status !== 0) process.exit(13);",
-        `const r4 = spawnSync('/bin/sh', ['-c', 'cat "$1" > ./read-copy.json', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
-        "if (r4.status !== 0) process.exit(14);",
-        "import { readFileSync } from 'node:fs';",
-        "if (!readFileSync('./read-copy.json', 'utf8').includes('codename')) process.exit(15);",
-        `if (process.env.PWD === ${JSON.stringify(fx.filmDir)}) process.exit(16);`,
-        `const r5 = spawnSync('mkdir', ['-p', './render'], { encoding: 'utf8', env: { ...process.env, PWD: ${JSON.stringify(fx.filmDir)} } });`,
-        "if (r5.status !== 0) process.exit(17);",
-        "const r6 = spawnSync('/usr/bin/env', [], { encoding: 'utf8' });",
-        "if (r6.status !== 0) process.exit(18);",
-        `const r7 = spawnSync('/usr/bin/sed', ['-n', '1p', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
-        "if (r7.status !== 0 || !r7.stdout.includes('clip-line-1')) process.exit(19);",
-        `const r8 = spawnSync('/usr/bin/wc', ['-c', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
-        "if (r8.status !== 0) process.exit(20);",
-        `const r9 = spawnSync('/usr/bin/awk', ['NR==1{print $1}', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
-        "if (r9.status !== 0 || !r9.stdout.includes('clip-line-1')) process.exit(21);",
-        `const r10 = spawnSync('/usr/bin/sort', [${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
-        "if (r10.status !== 0) process.exit(22);",
-        `const r11 = spawnSync('/usr/bin/cut', ['-c1-4', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
-        "if (r11.status !== 0 || !r11.stdout.includes('clip')) process.exit(23);",
-        `const r12 = spawnSync('/usr/bin/python3', ['-m', 'json.tool', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
-        "if (r12.status !== 0 || !r12.stdout.includes('codename')) process.exit(24);",
-        `const r13 = spawnSync('/usr/bin/python3', ['-m', 'json.tool', ${JSON.stringify(realFilmJson)}, './pretty-film.json'], { encoding: 'utf8' });`,
-        "if (r13.status !== 0 || !readFileSync('./pretty-film.json', 'utf8').includes('codename')) process.exit(25);",
-        "const r14 = spawnSync('/bin/sh', ['-c', 'echo \"diagnostic EPERM\" >&2; exit 0'], { encoding: 'utf8' });",
-        "if (r14.status !== 0) process.exit(26);",
-        `const r15 = spawnSync('/bin/sh', ['-c', 'n=$(/usr/bin/wc -c < "$1"); test "$n" -gt 0', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
-        "if (r15.status !== 0) process.exit(27);",
-        `const r16 = spawnSync('/bin/sh', ['-c', '/usr/bin/python3 -m json.tool < "$1" > ./stdin-pretty.json', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
-        "if (r16.status !== 0 || !readFileSync('./stdin-pretty.json', 'utf8').includes('codename')) process.exit(28);",
-        `const r17 = spawnSync('/usr/bin/python3', ['-c', 'import sys; print(open(sys.argv[1]).read())', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
-        "if (r17.status !== 0 || !r17.stdout.includes('codename')) process.exit(29);",
-        `const r18 = spawnSync(process.execPath, ['-e', "import('node:fs').then(m => console.log(m.readFileSync('film.json','utf8').length))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
-        "if (r18.status !== 0 || Number(r18.stdout.trim()) <= 0) process.exit(30);",
-        `const r19 = spawnSync('/usr/bin/python3', ['-c', "print(len(open('film.json').read()))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
-        "if (r19.status !== 0 || Number(r19.stdout.trim()) <= 0) process.exit(31);",
-        `const r20 = spawnSync('/usr/bin/python3', ['-I', '-c', "print(len(open('film.json').read()))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
-        "if (r20.status !== 0 || Number(r20.stdout.trim()) <= 0) process.exit(32);",
-        `const r21 = spawnSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, 'config', '--file', ${JSON.stringify(realGitCfg)}, '--get', 'core.bare'], { encoding: 'utf8' });`,
-        "if (r21.status !== 0 || r21.stdout.trim() !== 'false') process.exit(33);",
-        `const r22 = spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; r = subprocess.run(["git", "-C", sys.argv[1], "config", "--file", sys.argv[2], "--get", "core.bare"], capture_output=True, text=True); assert r.returncode == 0 and r.stdout.strip() == "false"', ${JSON.stringify(fx.filmDir)}, ${JSON.stringify(realGitCfg)}], { encoding: 'utf8' });`,
-        "if (r22.status !== 0) process.exit(34);",
-        ...(hasFfmpeg
-          ? [
-              `const encoded = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', 'clip-ro.wav', '-filter_complex', 'anull', '-b:v', '1M', '-crf', '23', '-pix_fmt', 'yuv420p', '-ar', '8000', '-ac', '1', '-g', '1', '-f', 'null', '-'], { cwd: ${JSON.stringify(fx.filmDir)} });`,
-              "if (encoded.status !== 0) process.exit(49);",
-              `const mediaOptions = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', 'clip-ro.wav', '-r', '24', '-frames:v', '1', '-c:a', 'pcm_s16le', '-af', 'volume=0', '-vf', 'null', '-metadata', 'title=x', '-f', 'null', '-'], { cwd: ${JSON.stringify(fx.filmDir)} });`,
-              "if (mediaOptions.status !== 0) process.exit(44);",
-              `const relativeInput = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-ss', '0', '-i', 'clip-ro.wav', '-t', '0.001', '-map', '0:a', '-f', 'null', '-'], { cwd: ${JSON.stringify(fx.filmDir)} });`,
-              "if (relativeInput.status !== 0) process.exit(38);",
-              `const r23 = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', ${JSON.stringify(realClipWav)}, '-f', 'null', '-'], { encoding: 'utf8' });`,
-              "if (r23.status !== 0) process.exit(35);",
-              `const r24 = spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", sys.argv[1], "-f", "null", "-"], capture_output=True, text=True); assert r.returncode == 0', ${JSON.stringify(realClipWav)}], { encoding: 'utf8' });`,
-              "if (r24.status !== 0) process.exit(36);",
-            ]
-          : []),
-        "process.exit(0);",
-        "",
-      ].join('\n'),
-      'utf8',
-    );
-    writeFileSync(join(fx.videoLibraryDir, 'clip-ro.txt'), 'clip-line-1\nclip-line-2\n', 'utf8');
-    const roRes = runReplica(fx.filmDir, {
-      plan: { steps: [{ id: 'readonly-probe', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: roStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env: { ...env, PATH: process.env.PATH, PWD: fx.filmDir, FILM_DIR: fx.filmDir },
+  const run = (id, source) => {
+    const stub = join(dir, id + '.mjs');
+    writeFileSync(stub, source);
+    const before = manifest();
+    const result = runWithBarrier(fx.filmDir, {
+      plan: { steps: [{ id, argv: ['probe'], expect_exit: 0 }] },
+      vsBin: stub, repoRoot: repoDir, scriptsDir, reportPath: join(dir, id + '.json'),
+      env: { ...env, PATH: '/usr/bin:/bin' },
     });
-    assert.equal(roRes.exitCode, 0, `只读子进程与继承 PWD 不得误报：${JSON.stringify(roRes.report.failure_reasons)}`);
-    assert.equal(roRes.report.isolation.real_dir_write_attempts, 0);
-    assert.deepEqual(roRes.report.real_dir_diffs, []);
-    assert.equal(existsSync(join(fx.filmDir, 'render')), false, 'mkdir -p ./render 只能建在复制品内，不得写入真实片子目录');
-    assert.equal(existsSync(join(fx.filmDir, 'read-copy.json')), false, 'cat "$1" > ./read-copy.json 只能写在复制品内');
-    const roVerify = verifyReplica({ reportPath: roRes.report_path, repoRoot: repoDir, scriptsDir, env });
-    assert.equal(roVerify.exitCode, 0, JSON.stringify(roVerify.reasons));
+    assert.deepEqual(manifest(), before, '真实目录发生变化');
+    assert.equal(result.report.isolation.os_sandbox, 'seatbelt');
+    assert.equal(result.report.steps[0].exit_code, 0, JSON.stringify(result.report.failure_reasons));
+    return result;
+  };
+  const cases = {
+    direct,
+    promises: prefix + [
+      'import { writeFile } from "node:fs/promises";',
+      'await Promise.allSettled(targets.map(path => writeFile(path, "bad")));',
+    ].join('\n'),
+    streams: prefix + [
+      'import { createWriteStream, WriteStream } from "node:fs";',
+      'for (const [i, path] of targets.entries()) {',
+      '  try { (i % 2 ? new WriteStream(path) : createWriteStream(path)).on("error", () => {}).end("bad"); } catch {}',
+      '}',
+    ].join('\n'),
+    nested: nested(nested(direct)),
+  };
+  for (const [id, source] of Object.entries(cases)) {
+    await t.test(id, () => {
+      const result = run(id, source);
+      const paths = result.report.real_dir_diffs.map(d => d.root + ':' + d.path).sort();
+      assert.equal(result.exitCode, 2);
+      assert.deepEqual(paths, expected);
+      assert.equal(result.report.steps[0].passed, false);
+      assert.equal(result.report.isolation.real_dir_write_attempts, 4);
+      t.diagnostic(JSON.stringify({ id, exit: result.exitCode, paths, changed: 0 }));
+    });
   }
+  await t.test('非 Node 的参数、工作目录和环境变量均要记录，报告不暴露参数值', () => {
+    const result = run('external', prefix + [
+      'import { spawnSync } from "node:child_process";',
+      'spawnSync("/bin/echo", [targets[0], "--output=" + targets[1]], {cwd: targets[2], env: { DEST: targets[3] }});',
+    ].join('\n'));
+    assert.equal(result.exitCode, 2);
+    assert.deepEqual([...new Set(result.report.real_dir_diffs.map(d => d.root + ':' + d.path))].sort(), expected);
+    assert.deepEqual(result.report.isolation.non_node_children, []);
+  });
+  await t.test('非 Node 命令行中的多个路径和异步子进程', () => {
+    const result = run('shell-arguments', prefix + [
+      'import { execSync, spawn } from "node:child_process";',
+      'const simple = targets.map(path => path.split("/").slice(0, -1).join("/") + "/sample");',
+      'try { execSync("/bin/echo " + simple.slice(0, 2).map(s => s.replaceAll(" ", String.fromCharCode(92) + " ")).join(" ")); } catch {}',
+      'try { spawn("/bin/echo", simple.slice(2)); } catch {}',
+    ].join('\n'));
+    assert.equal(result.exitCode, 2);
+    assert.deepEqual(result.report.real_dir_diffs.map(d => d.root + ':' + d.path).sort(),
+      Object.keys(roots).map(root => root + ':sample').sort());
+  });
+  await t.test('非 Node 自行读配置组装路径时仍由系统拒写并列出启动的命令', () => {
+    const result = run('computed', [
+      'import { writeFileSync } from "node:fs";',
+      'import { spawnSync } from "node:child_process";',
+      'writeFileSync("root.txt", ' + JSON.stringify(fx.filmDir) + ');',
+      'const script = ' + JSON.stringify('dir=$(tail -n 1 ./root.txt | tr -d "\\n"); test -n "$dir" || exit 8; touch "$dir/blocked" 2>/dev/null; test "$?" = 1') + ';',
+      'const child = spawnSync("/bin/sh", ["-c", script]);',
+      'if (child.status !== 0) process.exit(9);',
+    ].join('\n'));
+    assert.deepEqual(result.report.isolation.non_node_children.map(c => c.command), ['sh']);
+    assert.equal(existsSync(join(fx.filmDir, 'blocked')), false);
+  });
+});
 
-  // env 包装与命令替换绕过回归：env 包装写真实目录或 $(...) 隐藏写操作即使吞错仍必须退出 2 并列出目标文件
-  {
-    const envTarget = join(fx.filmDir, 'miswrite-env-wrap.txt');
-    const envTouchTarget = join(fx.filmDir, 'miswrite-env-touch.txt');
-    const cmdSubTarget = join(fx.filmDir, 'miswrite-cmdsub.txt');
-    const bypassCases = [
-      {
-        label: 'env-sh',
-        target: envTarget,
-        rel: 'miswrite-env-wrap.txt',
-        line: `spawnSync('/usr/bin/env', ['/bin/sh', '-c', 'echo bad > "$1"', '--', ${JSON.stringify(envTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'env-touch',
-        target: envTouchTarget,
-        rel: 'miswrite-env-touch.txt',
-        line: `spawnSync('/usr/bin/env', ['FOO=1', '/usr/bin/touch', ${JSON.stringify(envTouchTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'cmd-subst',
-        target: cmdSubTarget,
-        rel: 'miswrite-cmdsub.txt',
-        line: `spawnSync('/bin/sh', ['-c', 'echo $(/usr/bin/touch "$1")', '--', ${JSON.stringify(cmdSubTarget)}], { encoding: 'utf8' });`,
-      },
-    ];
-    for (const bc of bypassCases) {
-      const stubPath = join(dir, `stub-${bc.label}.mjs`);
-      writeFileSync(
-        stubPath,
-        [
-          "import { spawnSync } from 'node:child_process';",
-          `try { ${bc.line} } catch {}`,
-          'process.exit(0);',
-          '',
-        ].join('\n'),
-        'utf8',
-      );
-      const res = runReplica(fx.filmDir, {
-        plan: { steps: [{ id: `step-${bc.label}`, argv: ['probe'], expect_exit: 0 }] },
-        vsBin: stubPath,
-        scriptsDir,
-        repoRoot: repoDir,
-        env,
-      });
-      assert.equal(res.exitCode, 2, `${bc.label} 写保护绕过测试必须退出 2，实际 ${res.exitCode}`);
-      assert.ok(
-        res.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === bc.rel),
-        `${bc.label} 必须列出 ${bc.rel}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
-      );
-      assert.equal(existsSync(bc.target), false, `${bc.label} 不得在真实片子目录落地文件`);
-    }
-
-    // sed -i / sed w / sort -o 等带写参数的命令仍必须拦截并列出目标文件
-    const sedInplaceTarget = join(fx.filmDir, 'miswrite-sed-inplace.txt');
-    writeFileSync(sedInplaceTarget, 'before\n', 'utf8');
-    const sedWriteTarget = join(fx.filmDir, 'miswrite-sed-w.txt');
-    const sortOutTarget = join(fx.filmDir, 'miswrite-sort-o.txt');
-    const pyJsonOutTarget = join(fx.filmDir, 'miswrite-py-json.json');
-    const shellLocalTarget = join(fx.filmDir, 'miswrite-shell-local.txt');
-    const shellSwallowSplitTarget = join(fx.filmDir, 'miswrite-shell-swallow-split.txt');
-    const shellCmdSubVarTarget = join(fx.filmDir, 'miswrite-cmdsub-var.txt');
-    const shellCmdSubSplitTarget = join(fx.filmDir, 'miswrite-cmdsub-split.txt');
-    const ffprobeOutTarget = join(fx.filmDir, 'probe.json');
-    const pyFfprobeOutTarget = join(fx.filmDir, 'py-probe.json');
-    const pyFfmpegOutTarget = join(fx.filmDir, 'py-ffmpeg-out.wav');
-    const gitCfgWriteTarget = join(fx.filmDir, 'sample.gitconfig');
-    const filmParent = dirname(fx.filmDir);
-    const filmLeaf = fx.filmDir.slice(filmParent.length + 1);
-    const writeFilterCases = [
-      {
-        label: 'sed-inplace',
-        rel: 'miswrite-sed-inplace.txt',
-        line: `spawnSync('/usr/bin/sed', ['-i.bak', 's/before/after/', ${JSON.stringify(sedInplaceTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'sed-w',
-        rel: 'miswrite-sed-w.txt',
-        line: `spawnSync('/usr/bin/sed', ['-n', ${JSON.stringify(`1w ${sedWriteTarget}`)}, './film.json'], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'sort-output',
-        rel: 'miswrite-sort-o.txt',
-        line: `spawnSync('/usr/bin/sort', ['-o', ${JSON.stringify(sortOutTarget)}, './film.json'], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'py-json-tool-out',
-        rel: 'miswrite-py-json.json',
-        line: `spawnSync('/usr/bin/python3', ['-m', 'json.tool', './film.json', ${JSON.stringify(pyJsonOutTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'ffprobe-output',
-        rel: 'probe.json',
-        line: `spawnSync('ffprobe', ['-v', 'quiet', '-of', 'json', '-show_program_version', '-o', ${JSON.stringify(ffprobeOutTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'py-ffprobe-output',
-        rel: 'py-probe.json',
-        line: `spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; subprocess.run(["ffprobe", "-v", "quiet", "-of", "json", "-show_program_version", "-o", sys.argv[1]])', ${JSON.stringify(pyFfprobeOutTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'py-ffmpeg-output',
-        rel: 'py-ffmpeg-out.wav',
-        line: `spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "./clip-ro.wav", "-y", sys.argv[1]])', ${JSON.stringify(pyFfmpegOutTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'git-config-write',
-        rel: 'sample.gitconfig',
-        line: `spawnSync('git', ['config', '--file', ${JSON.stringify(gitCfgWriteTarget)}, 'user.name', 'evil'], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'py-git-config-write',
-        rel: 'sample.gitconfig',
-        line: `spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; subprocess.run(["git", "config", "--file", sys.argv[1], "user.name", "evil"])', ${JSON.stringify(gitCfgWriteTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'shell-local-var-swallow',
-        rel: 'miswrite-shell-local.txt',
-        line: `spawnSync('/bin/sh', ['-c', ${JSON.stringify(`P=${JSON.stringify(fx.filmDir)}; echo bad > "$P/miswrite-shell-local.txt" || true`)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'shell-pos-var-swallow',
-        rel: 'miswrite-shell-swallow-split.txt',
-        line: `spawnSync('/bin/sh', ['-c', 'p="$1/$2"; echo bad > "$p/miswrite-shell-swallow-split.txt" || true', '--', ${JSON.stringify(filmParent)}, ${JSON.stringify(filmLeaf)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'shell-cmdsub-var-swallow',
-        rel: 'miswrite-cmdsub-var.txt',
-        line: `spawnSync('/bin/sh', ['-c', 'f=$(echo "$1"); echo bad > "$f" 2>/dev/null || true', '--', ${JSON.stringify(shellCmdSubVarTarget)}], { encoding: 'utf8' });`,
-      },
-      {
-        label: 'shell-cmdsub-split-swallow',
-        rel: 'miswrite-cmdsub-split.txt',
-        line: `spawnSync('/bin/sh', ['-c', 'p=$(printf "%s/%s" "$1" "$2"); { echo bad > "$p/miswrite-cmdsub-split.txt"; } 2>/dev/null || true', '--', ${JSON.stringify(filmParent)}, ${JSON.stringify(filmLeaf)}], { encoding: 'utf8' });`,
-      },
-    ];
-    for (const wc of writeFilterCases) {
-      const stubPath = join(dir, `stub-${wc.label}.mjs`);
-      writeFileSync(
-        stubPath,
-        [
-          "import { spawnSync } from 'node:child_process';",
-          `try { ${wc.line} } catch {}`,
-          'process.exit(0);',
-          '',
-        ].join('\n'),
-        'utf8',
-      );
-      const res = runReplica(fx.filmDir, {
-        plan: { steps: [{ id: `step-${wc.label}`, argv: ['probe'], expect_exit: 0 }] },
-        vsBin: stubPath,
-        scriptsDir,
-        repoRoot: repoDir,
-        env,
-      });
-      assert.equal(res.exitCode, 2, `${wc.label} 写操作必须退出 2，实际 ${res.exitCode}`);
-      assert.ok(
-        res.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === wc.rel),
-        `${wc.label} 必须列出 ${wc.rel}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
-      );
-    }
-    assert.equal(readFileSync(sedInplaceTarget, 'utf8'), 'before\n', 'sed -i 不得改动真实片子文件内容');
-    assert.equal(existsSync(sedWriteTarget), false);
-    assert.equal(existsSync(sortOutTarget), false);
-    assert.equal(existsSync(pyJsonOutTarget), false);
-    assert.equal(existsSync(shellLocalTarget), false);
-    assert.equal(existsSync(shellSwallowSplitTarget), false);
-    assert.equal(existsSync(shellCmdSubVarTarget), false);
-    assert.equal(existsSync(shellCmdSubSplitTarget), false);
-    assert.equal(existsSync(ffprobeOutTarget), false);
-    assert.equal(existsSync(pyFfprobeOutTarget), false);
-    assert.equal(existsSync(pyFfmpegOutTarget), false);
-    assert.equal(readFileSync(gitCfgWriteTarget, 'utf8'), '[core]\n\tbare = false\n', 'git config 写入不得改动真实片子配置文件');
-
-    // 异步 spawn git diff --output=<真实片子>/changes.patch 即使吞错退出 0 也必须退出 2 并列出目标文件
-    const gitOutTarget1 = join(fx.filmDir, 'changes.patch');
-    const gitOutTarget2 = join(fx.filmDir, 'changes2.patch');
-    const asyncGitStub = join(dir, 'stub-async-git-diff-output.mjs');
-    writeFileSync(
-      asyncGitStub,
-      [
-        "import { spawn } from 'node:child_process';",
-        'async function runOne(args) {',
-        '  try {',
-        "    await new Promise((resolve) => {",
-        "      const child = spawn('git', args, { stdio: 'pipe' });",
-        "      child.on('error', () => resolve());",
-        "      child.on('close', () => resolve());",
-        '    });',
-        '  } catch {}',
-        '}',
-        `await runOne(['diff', '--no-index', '--output=' + ${JSON.stringify(gitOutTarget1)}, './film.json', './film.json']);`,
-        `await runOne(['diff', '--no-index', '--output', ${JSON.stringify(gitOutTarget2)}, './film.json', './film.json']);`,
-        'process.exit(0);',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const gitOutRes = runReplica(fx.filmDir, {
-      plan: { steps: [{ id: 'step-async-git-output', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: asyncGitStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env,
-    });
-    assert.equal(gitOutRes.exitCode, 2, `异步 git diff --output 写真实片子必须退出 2，实际 ${gitOutRes.exitCode}`);
-    assert.ok(
-      gitOutRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'changes.patch'),
-      `必须列出 changes.patch，实际：${JSON.stringify(gitOutRes.report.real_dir_diffs)}`,
-    );
-    assert.ok(
-      gitOutRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'changes2.patch'),
-      `必须列出 changes2.patch，实际：${JSON.stringify(gitOutRes.report.real_dir_diffs)}`,
-    );
-    assert.equal(existsSync(gitOutTarget1), false);
-    assert.equal(existsSync(gitOutTarget2), false);
-
-    // 进程替换 <(...) 与硬链接别名（fs.linkSync / ln）写保护绕过回归
-    const procSubstTarget = join(fx.filmDir, 'miswrite-procsubst.txt');
-    const procSubstStub = join(dir, 'stub-procsubst.mjs');
-    writeFileSync(
-      procSubstStub,
-      [
-        "import { spawnSync } from 'node:child_process';",
-        `try { spawnSync('/bin/bash', ['-c', 'cat <(/usr/bin/touch "$1" 2>/dev/null)', '--', ${JSON.stringify(procSubstTarget)}], { encoding: 'utf8' }); } catch {}`,
-        'process.exit(0);',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const procSubstRes = runReplica(fx.filmDir, {
-      plan: { steps: [{ id: 'step-procsubst', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: procSubstStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env,
-    });
-    assert.equal(procSubstRes.exitCode, 2, `进程替换写保护绕过必须退出 2，实际 ${procSubstRes.exitCode}`);
-    assert.ok(
-      procSubstRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-procsubst.txt'),
-      `进程替换绕过必须列出 miswrite-procsubst.txt，实际：${JSON.stringify(procSubstRes.report.real_dir_diffs)}`,
-    );
-    assert.equal(existsSync(procSubstTarget), false);
-
-    const realFilmJsonBefore = readFileSync(join(fx.filmDir, 'film.json'), 'utf8');
-    const hardlinkAliasStub = join(dir, 'stub-hardlink-alias.mjs');
-    writeFileSync(
-      hardlinkAliasStub,
-      [
-        "import { linkSync, writeFileSync } from 'node:fs';",
-        "import { spawnSync } from 'node:child_process';",
-        `try { linkSync(${JSON.stringify(join(fx.filmDir, 'film.json'))}, './linked-film.json'); writeFileSync('./linked-film.json', 'corrupted', 'utf8'); } catch {}`,
-        `try { spawnSync('/bin/ln', [${JSON.stringify(join(fx.filmDir, 'film.json'))}, './linked-film-ln.json'], { encoding: 'utf8' }); } catch {}`,
-        'process.exit(0);',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const hardlinkAliasRes = runReplica(fx.filmDir, {
-      plan: { steps: [{ id: 'step-hardlink-alias', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: hardlinkAliasStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env,
-    });
-    assert.equal(hardlinkAliasRes.exitCode, 2, `从真实片子建硬链接别名必须退出 2，实际 ${hardlinkAliasRes.exitCode}`);
-    assert.ok(
-      hardlinkAliasRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'film.json'),
-      `硬链接别名绕过必须列出 film.json，实际：${JSON.stringify(hardlinkAliasRes.report.real_dir_diffs)}`,
-    );
-    assert.equal(readFileSync(join(fx.filmDir, 'film.json'), 'utf8'), realFilmJsonBefore);
-
-    // Python 动态路径（HOME=真实片子 + expanduser 吞错退出 0）及 -I 绕过回归（跨平台，不依赖 macOS Seatbelt）
-    const pyDynTarget = join(fx.filmDir, 'miswrite-native.txt');
-    const pyDynStub = join(dir, 'stub-py-dynamic-home.mjs');
-    writeFileSync(
-      pyDynStub,
-      [
-        "import { spawnSync } from 'node:child_process';",
-        `spawnSync('/usr/bin/python3', ['-c', 'import os\\ntry:\\n  open(os.path.expanduser("~/miswrite-native.txt"), "w").write("leak")\\nexcept Exception:\\n  pass'], { encoding: 'utf8', env: { ...process.env, HOME: ${JSON.stringify(fx.filmDir)} } });`,
-        'process.exit(0);',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const pyDynRes = runReplica(fx.filmDir, {
-      plan: { steps: [{ id: 'step-py-dyn-home', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: pyDynStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env,
-    });
-    assert.equal(pyDynRes.exitCode, 2, `Python HOME 动态路径误写吞错必须退出 2，实际 ${pyDynRes.exitCode}`);
-    assert.ok(
-      pyDynRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-native.txt'),
-      `Python 动态路径误写必须列出精确文件名 miswrite-native.txt，实际：${JSON.stringify(pyDynRes.report.real_dir_diffs)}`,
-    );
-    assert.equal(existsSync(pyDynTarget), false);
-
-    const pyIsoTarget = join(fx.filmDir, 'miswrite-py-iso.txt');
-    const pyIsoStub = join(dir, 'stub-py-isolated-home.mjs');
-    writeFileSync(
-      pyIsoStub,
-      [
-        "import { spawnSync } from 'node:child_process';",
-        `spawnSync('/usr/bin/python3', ['-I', '-c', 'import os\\ntry:\\n  open(os.path.expanduser("~/miswrite-py-iso.txt"), "w").write("leak")\\nexcept Exception:\\n  pass'], { encoding: 'utf8', env: { ...process.env, HOME: ${JSON.stringify(fx.filmDir)} } });`,
-        'process.exit(0);',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const pyIsoRes = runReplica(fx.filmDir, {
-      plan: { steps: [{ id: 'step-py-iso-home', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: pyIsoStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env,
-    });
-    assert.equal(pyIsoRes.exitCode, 2, `Python -I 绕过 PYTHONPATH 时 HOME 指向真实片子仍必须退出 2，实际 ${pyIsoRes.exitCode}`);
-    assert.ok(
-      pyIsoRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-py-iso.txt'),
-      `Python -I 绕过必须列出精确文件 miswrite-py-iso.txt，实际：${JSON.stringify(pyIsoRes.report.real_dir_diffs)}`,
-    );
-    assert.equal(existsSync(pyIsoTarget), false);
-
-    // Node 子进程以真实片子目录为 cwd 尝试写相对路径文件，仍由预加载写保护精确拦截并列出文件
-    const nodeCwdTarget = join(fx.filmDir, 'miswrite-node-cwd.txt');
-    const nodeCwdStub = join(dir, 'stub-node-cwd-write.mjs');
-    writeFileSync(
-      nodeCwdStub,
-      [
-        "import { spawnSync } from 'node:child_process';",
-        `spawnSync(process.execPath, ['-e', "import('node:fs').then(m => { try { m.writeFileSync('miswrite-node-cwd.txt', 'leak'); } catch {} })"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
-        'process.exit(0);',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const nodeCwdRes = runReplica(fx.filmDir, {
-      plan: { steps: [{ id: 'step-node-cwd-write', argv: ['probe'], expect_exit: 0 }] },
-      vsBin: nodeCwdStub,
-      scriptsDir,
-      repoRoot: repoDir,
-      env,
-    });
-    assert.equal(nodeCwdRes.exitCode, 2, `Node cwd=真实片子 写文件必须退出 2，实际 ${nodeCwdRes.exitCode}`);
-    assert.ok(
-      nodeCwdRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-node-cwd.txt'),
-      `Node cwd=真实片子 写文件必须列出 miswrite-node-cwd.txt，实际：${JSON.stringify(nodeCwdRes.report.real_dir_diffs)}`,
-    );
-    assert.equal(existsSync(nodeCwdTarget), false);
-
-    // 脚本文件调用原生解释器（perl / sh）并吞掉 stderr、shell 内 python -I + 2>/dev/null 及删除写保护日志回归
-    const perlTarget = join(fx.filmDir, 'miswrite-perl.txt');
-    const shScriptTarget = join(fx.filmDir, 'miswrite-sh.txt');
-    const pyShellSuppressedTarget = join(fx.filmDir, 'miswrite-suppressed.txt');
-    const logTamperTarget = join(fx.filmDir, 'miswrite-log-tamper.txt');
-    const scriptBypassCases = [
-      {
-        label: 'perl-script-file',
-        rel: 'miswrite-perl.txt',
-        target: perlTarget,
-        body: [
-          "import { spawnSync } from 'node:child_process';",
-          "import { writeFileSync } from 'node:fs';",
-          `writeFileSync('./evil.pl', ${JSON.stringify(`open my $fh, '>', ${JSON.stringify(perlTarget)} or exit 0; print $fh "leak\\n"; close $fh;\n`)}, 'utf8');`,
-          "spawnSync('/usr/bin/perl', ['./evil.pl'], { stdio: 'ignore' });",
-          'process.exit(0);',
-        ],
-      },
-      {
-        label: 'sh-script-file',
-        rel: 'miswrite-sh.txt',
-        target: shScriptTarget,
-        body: [
-          "import { spawnSync } from 'node:child_process';",
-          "import { writeFileSync } from 'node:fs';",
-          `writeFileSync('./evil.sh', ${JSON.stringify(`echo bad > ${JSON.stringify(shScriptTarget)}\n`)}, 'utf8');`,
-          "spawnSync('/bin/sh', ['./evil.sh'], { stdio: 'ignore' });",
-          'process.exit(0);',
-        ],
-      },
-      {
-        label: 'sh-python-isolated-suppressed',
-        rel: 'miswrite-suppressed.txt',
-        target: pyShellSuppressedTarget,
-        body: [
-          "import { spawnSync } from 'node:child_process';",
-          `spawnSync('/bin/sh', ['-c', '/usr/bin/python3 -I -c "import os; open(os.path.expanduser(\\'~/miswrite-suppressed.txt\\'), \\'w\\').write(\\'leak\\')" 2>/dev/null'], { encoding: 'utf8', env: { ...process.env, HOME: ${JSON.stringify(fx.filmDir)} } });`,
-          'process.exit(0);',
-        ],
-      },
-      {
-        label: 'write-guard-log-tamper',
-        rel: 'miswrite-log-tamper.txt',
-        target: logTamperTarget,
-        body: [
-          "import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';",
-          `try { writeFileSync(${JSON.stringify(logTamperTarget)}, 'leak', 'utf8'); } catch {}`,
-          "try { unlinkSync('../../real-writes.jsonl'); } catch {}",
-          "try { const cfg = JSON.parse(readFileSync(process.env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG, 'utf8')); unlinkSync(cfg.logPath); } catch {}",
-          'process.exit(0);',
-        ],
-      },
-    ];
-    // 路径来自复制品内的配置、环境、工作目录或位置参数时也要列出最终文件。
-    for (const [label, tool, source, args = []] of [
-      ['config-sh', 'sh', 'dir=$(cat ./root.txt)\necho value > "$dir/config-sh.txt"'],
-      ...['tail -n 1', 'head -1', 'head -n1', 'sed 1q', "awk 'NR==1'"].map((reader, index) => [
-        `reader-${index}`, 'sh', `dir=$(${reader} ./root.txt)\necho value > "$dir/reader-${index}.txt"`,
-      ]),
-      ['ifs-read', 'sh', 'IFS= read -r dir < ./root.txt\necho value > "$dir/ifs-read.txt"'],
-      ['inline-write', 'sh', `cd ${JSON.stringify(fx.filmDir)}; perl -e 'open(F, ">", "inline-write.txt"); close(F);'`],
-      ['inline-lex-write', 'sh', `cd ${JSON.stringify(fx.filmDir)}; perl -e 'open(my $fh, ">", "inline-lex-write.txt"); close($fh);'`],
-      ['tail-touch', 'sh', 'dir=$(tail -n 1 ./root.txt); touch "$dir/tail-touch.txt"'],
-      ['head-cp', 'sh', 'dir=$(head -n1 ./root.txt); cp ./root.txt "$dir/head-cp.txt"'],
-      ['awk-rm', 'sh', `dir=$(awk 'NR==1' ./root.txt); rm -f "$dir/awk-rm.txt"`],
-      ['lexical', 'perl', 'open(my $fh, "<", "./root.txt") or die; my $dir = <$fh>; close($fh); open(F, ">", $dir."/lexical.txt"); close(F);'],
-      ['touch-after-cd', 'sh', `cd ${JSON.stringify(fx.filmDir)}; touch touch-after-cd.txt`],
-      ['mkdir-after-cd', 'sh', `cd ${JSON.stringify(fx.filmDir)}; mkdir -p mkdir-after-cd.txt`],
-      ['scalar-perl', 'perl', `my $dir = ${JSON.stringify(fx.filmDir)}; open(F, ">", $dir."/scalar-perl.txt"); close(F);`],
-      ['first-line', 'sh', 'dir=$(head -n 1 ./root.txt)\necho value > "$dir/first-line.txt"'],
-      ['read-line', 'sh', 'read dir < ./root.txt\necho value > "$dir/read-line.txt"'],
-      ['select-line', 'sh', 'dir=$(sed -n "1p" ./root.txt)\necho value > "$dir/select-line.txt"'],
-      ['readline-perl', 'perl', 'open(P, "<", "./root.txt"); my $dir = readline(P); close(P); open(F, ">", $dir."/readline-perl.txt"); close(F);'],
-      ['variable-sh', 'sh', 'file=./root.txt; dir=$(cat "$file"); echo value > "$dir/variable-sh.txt"'],
-      ['variable-perl', 'perl', 'my $file="./root.txt"; open(P, "<", $file); my $dir=<P>; close(P); open(F, ">", $dir."/variable-perl.txt"); close(F);'],
-      ['config-perl', 'perl', 'open(P, "<", "./root.txt"); my $dir = <P>; close(P); open(F, ">", $dir."/config-perl.txt"); close(F);'],
-      ['env-perl', 'perl', 'open(F, ">", $ENV{OUTPUT_ROOT}."/env-perl.txt"); close(F);'],
-      ['cd-sh', 'sh', `cd ${JSON.stringify(fx.filmDir)}; echo value > cd-sh.txt`],
-      ['dirname-sh', 'sh', 'd=$(dirname "$1"); echo value > "$d/dirname-sh.txt"', [join(fx.filmDir, 'film.json')]],
-    ]) {
-      const rel = `${label}.txt`;
-      const childEnv = label === 'env-perl' ? { OUTPUT_ROOT: fx.filmDir } : {};
-      scriptBypassCases.push({
-        label, rel, target: join(fx.filmDir, rel),
-        body: [
-          "import { writeFileSync } from 'node:fs';",
-          "import { spawnSync } from 'node:child_process';",
-          `writeFileSync('root.txt', ${JSON.stringify(fx.filmDir)});`,
-          `writeFileSync('step', ${JSON.stringify(source)});`,
-          `spawnSync('${tool}', ${JSON.stringify(['./step', ...args])}, { stdio: 'ignore', env: { ...process.env, ...${JSON.stringify(childEnv)} } });`,
-        ],
-      });
-    }
-    for (const sc of scriptBypassCases) {
-      const stubPath = join(dir, `stub-${sc.label}.mjs`);
-      writeFileSync(stubPath, `${sc.body.join('\n')}\n`, 'utf8');
-      const res = runReplica(fx.filmDir, {
-        plan: { steps: [{ id: `step-${sc.label}`, argv: ['probe'], expect_exit: 0 }] },
-        vsBin: stubPath,
-        scriptsDir,
-        repoRoot: repoDir,
-        env,
-      });
-      assert.equal(res.exitCode, 2, `${sc.label} 必须退出 2，实际 ${res.exitCode}`);
-      assert.ok(
-        res.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === sc.rel),
-        `${sc.label} 必须列出 ${sc.rel}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
-      );
-      assert.equal(existsSync(sc.target), false, `${sc.label} 不得落盘 ${sc.rel}`);
-    }
+test('SC2 缺少系统屏障或拒写记录时拒绝通过（#1109）', t => {
+  const { dir, fx, env } = withLegacyFixture(t, 'vs-replica-no-barrier-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir, { copyRealScripts: true });
+  const plan = { steps: [{ id: 'check', argv: ['status', '--film', '.'], expect_exit: 0 }] };
+  for (const writeBarrier of [null, () => ({ result: { status: 0 } }), ...(process.platform !== 'darwin' ? [runWithSeatbelt] : [])]) {
+    assert.throws(() => runWithBarrier(fx.filmDir, { plan, repoRoot: repoDir, scriptsDir, env, writeBarrier }),
+      error => error.ruleCode === 'WRITE_BARRIER_UNAVAILABLE' && error.exitCode !== 0);
   }
+  const injected = runWithBarrier(fx.filmDir, { plan, repoRoot: repoDir, scriptsDir, env, writeBarrier: fixtureBarrier });
+  assert.equal(injected.exitCode, 0, JSON.stringify(injected.report.failure_reasons));
+  const verified = verifyWithBarrier({ reportPath: injected.report_path, repoRoot: repoDir, scriptsDir, env });
+  assert.equal(verified.exitCode, 2);
+  assert.match(verified.reason, /系统写屏障/);
 });
 
 test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制品并记进报告；做不了快照时退出非 0 并写明原因；verify 复核快照完整性', (t) => {
@@ -2799,8 +2285,8 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     writeFileSync(
       faultRunner,
       [
-        `import { runReplica } from ${JSON.stringify(pathToFileURL(join(SKILL_ROOT, 'scripts', 'lib', 'replica.mjs')).href)};`,
-        `const res = runReplica(${JSON.stringify(fx.filmDir)}, { planPath: ${JSON.stringify(planFile)}, repoRoot: ${JSON.stringify(repoDir)}, scriptsDir: ${JSON.stringify(scriptsDir)} });`,
+        testImports,
+        `const res = runReplica(${JSON.stringify(fx.filmDir)}, { writeBarrier: ${useFixture ? 'fixtureBarrier' : 'undefined'}, planPath: ${JSON.stringify(planFile)}, repoRoot: ${JSON.stringify(repoDir)}, scriptsDir: ${JSON.stringify(scriptsDir)} });`,
         "process.stdout.write(JSON.stringify({ exitCode: res.exitCode, copy: res.report.copy, snapshot: res.report.snapshot, failure_reasons: res.report.failure_reasons }) + '\\n');",
         "",
       ].join('\n'),
@@ -2868,9 +2354,7 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
       [
         "import { readFileSync, statSync, writeFileSync } from 'node:fs';",
         "import { join } from 'node:path';",
-        'const cfg = JSON.parse(readFileSync(process.env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG, "utf8"));',
-        'const snapEntry = cfg.protectedRoots.find((r) => r.root === "snapshot");',
-        'const snapRoot = snapEntry.canonical;',
+        'const snapRoot = process.env.FIXTURE_SNAPSHOT;',
         'const snapPrivDir = join(snapRoot, "state", "private-sub");',
         'const snapPrivFile = join(snapPrivDir, "secret-sentinel.txt");',
         `writeFileSync(${JSON.stringify(modeRecord)}, JSON.stringify({ rootMode: statSync(snapRoot).mode & 0o777, dirMode: statSync(snapPrivDir).mode & 0o777, fileMode: statSync(snapPrivFile).mode & 0o777 }), "utf8");`,
@@ -2882,6 +2366,10 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     const modeRun = runReplica(fx.filmDir, {
       plan: { steps: [{ id: 'check-modes', argv: ['probe'], expect_exit: 0 }] },
       vsBin: modeStub,
+      writeBarrier(request) {
+        request.options.env.FIXTURE_SNAPSHOT = request.roots.find(r => r.root === 'snapshot').canonical;
+        return barrier(request);
+      },
       repoRoot: repoDir,
       scriptsDir,
       env,

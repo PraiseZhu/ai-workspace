@@ -17,8 +17,11 @@ node skills/video-studio/scripts/vs.mjs replica run \
   [--json]
 ```
 
-- **快照与免停写**：运行前先在 `collectForbiddenRoots` 与四个真实目录之外的临时目录为真实片子、批准库、素材库、状态目录建立只读快照（同卷优先 `COPYFILE_FICLONE` 写时复制克隆，跨卷或不支持克隆时回退普通复制；不留指向原目录的符号链接）。复制品一律从快照复制，跑前跑后逐文件清单比对只对快照执行，因此**真实片子及其他真实目录同时在写时不再需要申请整片停写窗口**，复制品自测照样通过。若因权限、空间或目录异常无法创建快照，命令立即清理残余并退出非 `0`（错误码 `SNAPSHOT_FAILED`）且写明原因，不静默回退为要求停写。
-- **复制品隔离与真实目录写保护**：复制品创建在 `collectForbiddenRoots` 与快照目录之外的临时根目录；写临时 `local-values.json` 覆盖 `paths.video_approvals`、`paths.video_library` 与片子根目录，并把 `VIDEO_STUDIO_STATE_DIR`、`VIDEO_STUDIO_APPROVALS_DIR`、`VIDEO_STUDIO_LIB_DIR`、`VIDEO_STUDIO_FILMS_ROOT` 全部指向复制品。步骤执行期间启用两道写保护：Node 预加载拦截所有 `fs` / `fs.promises` 与 `child_process` 针对四个真实目录及快照目录的写入尝试并记入报告，macOS 上同时叠加 `sandbox-exec` 内核级只读屏障。只要步骤尝试写入真实片子、批准库、素材库、状态目录或快照，立即拦截、列出被写文件并退出 `2`（不放宽误写真实目录的判定）。
+- **快照与免停写**：运行前先在 `collectForbiddenRoots` 与四个真实目录之外的临时目录为真实片子、批准库、素材库、状态目录建立只读快照（macOS 同卷优先用系统 APFS 克隆，跨卷或不支持克隆时回退普通复制；不留指向原目录的符号链接）。复制品一律从快照复制，跑前跑后逐文件清单比对只对快照执行，因此**真实片子及其他真实目录同时在写时不再需要申请整片停写窗口**，复制品自测照样通过。若因权限、空间或目录异常无法创建快照，命令立即清理残余并退出非 `0`（错误码 `SNAPSHOT_FAILED`）且写明原因，不静默回退为要求停写。
+- **复制与计数**：macOS 通过系统 Python 3 标准库批量调用 `fclonefileat`，快照和复制品都使用这个入口。只有跨卷或文件系统明确不支持克隆才普通复制。调用失败、权限不足或空间耗尽时报错。`snapshot.method` 和 `cloned_files`、`copied_files` 只统计从源目录创建快照的文件，排除第二次从快照创建复制品的文件。
+- **物理写保护**：复制品位于四个真实目录与快照之外。步骤中的片子、批准库、素材库和状态目录均指向复制品。macOS 的 `sandbox-exec` 拒绝本步进程及其子进程写入四个真实目录和快照。系统屏障不可用时，`replica run` 报 `WRITE_BARRIER_UNAVAILABLE` 并退出非零。Linux 单元测试可注入替身，替身报告不能通过正式 `replica verify`。
+- **越界记录**：每步及其派生的 Node 进程都在加载业务代码前安装记录器。同步、回调、Promise 和写入流操作命中受保护路径时，先同步追加到复制品里的本步记录，再拒绝写入。主进程读取记录，遇到越界时列出全部相对路径，即使子进程吞错返回 `0`，整体也退出 `2`。记录缺失、损坏或未确认记录器加载时同样拒绝通过。判定不依赖可能丢失的系统日志。
+- **非 Node 子进程**：只要启动参数、工作目录或环境变量里出现受保护路径，即使是只读命令也拒绝启动并记为越界。报告列出 Node 实际启动的非 Node 程序和所属步骤，不记录环境值或命令正文。若非 Node 程序在内部才拼出目标路径，系统屏障仍拒写，但运行器可能拿不到文件名，也无法仅凭该程序返回 `0` 判断是否发生过这种尝试。
 - **断网与外部命令替身**：通过 `rehearse-offline.mjs` 预加载拦截子进程联网并计数（`network_calls > 0` 整体不通过）；`PATH` 前置替身 `gh` 与 `agent-secret`，任何调用都被拦截并记进报告。
 - **`--test-key`（可选）**：仅在复制品内生成一次性 Ed25519 密钥对，用测试公钥替换复制品临时沙盒里的 `config/approval.pub`，重签复制品里的现有批准文件（片子侧与批准库副本侧同步重签），测试私钥仅注入复制品子进程环境、不调 `agent-secret`、不碰真实批准库；跑完 `finally` 删除整个复制品临时目录、快照目录与测试钥。
 - **`--session-id`（可选）**：显式传入本次复制品运行所在会话号；未传时也会自动读取环境中的 `CINDY_SESSION_ID`、`XDT_SESSION_ID`、`VIDEO_STUDIO_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`CODEX_THREAD_ID`、`PI_SESSION_ID`、`AGY_SESSION_ID`，用于拒绝将本次运行所在会话自身的保存点归入 `host_savepoint_diffs`。若未传 `--session-id` 且环境中无任何可识别会话号，无法证明保存点非本会话写入，将不启用保存点单列豁免（全部差异照旧计入 `real_dir_diffs` 并退出 `2`）。
@@ -120,7 +123,7 @@ JSON 对象（包含 `steps` 数组）或直接为步骤数组：
   - `snapshot`：`path`、`method`（`cow-clone` / `cow-clone+copy` / `copy` / `empty`）、`outside_forbidden_roots`、`cleaned_up`、`manifest_sha256`、`after_manifest_sha256`、`cloned_files`、`copied_files`、`roots`（`film`、`approvals`、`library`、`state` 各快照目录的源路径、快照路径、存在性、文件数与清单 SHA-256）
   - `copy`：`path`、`source`（`snapshot`）、`outside_forbidden_roots`、`forbidden_roots_checked`、`cleaned_up`
   - `test_key`：`enabled`、`key_fingerprint`、`pub_path`、`resigned_count`、`resigned_files`、`cleaned_up`
-  - `isolation`：`network_calls`、`blocked_network_attempts`、`gh_calls`、`gh_invocations`、`agent_secret_calls`、`real_dir_write_attempts`、`write_guard_malformed`、`os_sandbox`
+  - `isolation`：`network_calls`、`blocked_network_attempts`、`gh_calls`、`gh_invocations`、`agent_secret_calls`、`real_dir_write_attempts`、`denial_audit`（`node-write-guard-v1`）、`os_sandbox`（正式报告为 `seatbelt`）、`non_node_children`
   - `real_snapshots`：`film`、`approvals`、`library`、`state` 四个快照目录跑前跑后的文件数、清单 SHA-256、`compared_target`（`snapshot`）、`identical` 与逐文件 `diff`（`added`、`removed`、`changed`）；其中 `film` 另记录 `host_savepoint_diff_count` 与 `identical_excluding_host_savepoints`
   - `host_savepoint_diffs`：经上述判据核验通过的 Cindy 宿主保存点差异逐条清单（含 `root`、`category`、`kind`、`path`、`before`、`after`、`session_id`、`reason`、`basis`）
   - `real_dir_diffs`：扣除 `host_savepoint_diffs` 后快照目录其余差异与步骤尝试越界写真实目录记录（`kind: "step_write"`）的扁平逐条清单

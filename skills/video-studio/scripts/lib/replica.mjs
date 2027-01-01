@@ -6,7 +6,6 @@ import {
   sign as cryptoSign,
 } from 'node:crypto';
 import {
-  appendFileSync,
   chmodSync,
   constants as fsConstants,
   copyFileSync,
@@ -36,7 +35,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { serializeApprovalDoc, signingInput } from './approvals.mjs';
 import {
@@ -143,27 +142,92 @@ function isSameOrInside(candidate, root) {
   return c === r || c.startsWith(r.endsWith(sep) ? r : `${r}${sep}`);
 }
 
-const FICLONE_FALLBACK_CODES = new Set(['ENOTSUP', 'EXDEV', 'EINVAL', 'ENOSYS', 'EOPNOTSUPP', 'ERR_FS_CP_NON_DIR_TO_DIR']);
 const SNAPSHOT_ROOT_NAMES = Object.freeze(['film', 'approvals', 'library', 'state']);
-let seatbeltAvailableCache = null;
 
-function copyFileFast(src, dst, stats = null) {
-  try {
-    copyFileSync(src, dst, fsConstants.COPYFILE_FICLONE);
-    if (stats) stats.clonedFiles += 1;
-  } catch (error) {
-    if (!FICLONE_FALLBACK_CODES.has(error?.code)) {
+// macOS 上 Node 的 FICLONE 可以静默复制，FORCE 返回 ENOSYS 也不能代表卷不支持。
+// 批量调用系统 clonefile 的文件描述符版本，防止源路径改变时误克隆整棵目录。
+const DARWIN_CLONE_BATCH = String.raw`
+import ctypes, errno, json, os, stat, sys
+
+lib = ctypes.CDLL(None, use_errno=True)
+clone = lib.fclonefileat
+clone.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+clone.restype = ctypes.c_int
+AT_FDCWD, CLONE_NOOWNERCOPY = -2, 2
+
+def clone_one(src, dst):
+    fd = os.open(src, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'expected regular file')
+        if clone(fd, AT_FDCWD, os.fsencode(dst), CLONE_NOOWNERCOPY) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+    finally:
+        os.close(fd)
+
+results = []
+for src, dst in json.load(sys.stdin):
+    try:
+        clone_one(src, dst)
+        results.append(None)
+    except OSError as exc:
+        results.append(errno.errorcode.get(exc.errno, 'UNKNOWN'))
+json.dump(results, sys.stdout)
+`;
+
+function cloneBatchDarwin(files) {
+  const child = spawnSync('/usr/bin/python3', ['-IS', '-c', DARWIN_CLONE_BATCH], {
+    encoding: 'utf8',
+    input: JSON.stringify(files),
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+  });
+  if (child.error) throw child.error;
+  if (child.status !== 0) {
+    throw new Error('无法调用系统 fclonefileat：' + (child.stderr.trim().split('\n').at(-1) || child.signal || child.status));
+  }
+  const codes = JSON.parse(child.stdout);
+  if (!Array.isArray(codes) || codes.length !== files.length) throw new Error('系统克隆结果数量不符');
+  return codes;
+}
+
+const UNSUPPORTED_CLONE = new Set(['EXDEV', 'ENOTSUP', 'EOPNOTSUPP']);
+
+function copyFileFast(files, stats, tolerateVanishedEntries) {
+  if (!files.length) return;
+  const codes = process.platform === 'darwin' ? cloneBatchDarwin(files) : null;
+  for (const [i, [src, dst]] of files.entries()) {
+    try {
+      let code = codes?.[i];
+      if (!codes) {
+        try {
+          copyFileSync(src, dst, fsConstants.COPYFILE_FICLONE_FORCE | fsConstants.COPYFILE_EXCL);
+          code = null;
+        } catch (error) {
+          if (error.code !== 'ENOSYS' && !UNSUPPORTED_CLONE.has(error.code)) throw error;
+          code = error.code;
+        }
+      }
+      if (code === null) {
+        stats.clonedFiles++;
+      } else if (UNSUPPORTED_CLONE.has(code) || (!codes && code === 'ENOSYS')) {
+        copyFileSync(src, dst, fsConstants.COPYFILE_EXCL);
+        stats.copiedFiles++;
+      } else {
+        throw Object.assign(new Error('系统克隆失败 ' + code + '：' + src), { code });
+      }
+    } catch (error) {
+      if (tolerateVanishedEntries && error.code === 'ENOENT' && !existsSync(src)) continue;
       throw error;
     }
-    copyFileSync(src, dst);
-    if (stats) stats.copiedFiles += 1;
   }
+  files.length = 0;
 }
 
 function copyDirectorySafe(
   srcDir,
   dstDir,
-  { skipNames = new Set(), ancestors = new Set(), stats = null, tolerateVanishedEntries = false, rootDir = srcDir } = {},
+  { skipNames = new Set(), ancestors = new Set(), files = [], stats = { clonedFiles: 0, copiedFiles: 0 }, tolerateVanishedEntries = false, rootDir = srcDir } = {},
 ) {
   const realSrc = canonicalOrResolve(srcDir);
   if (ancestors.has(realSrc)) return;
@@ -202,35 +266,22 @@ function copyDirectorySafe(
         throw error;
       }
       if (st.isSymbolicLink()) {
-        // 复制品与快照里不留回指原目录的符号链接；目标存在则按普通文件/目录复制。
-        let targetSt;
+        // 复制链接指向的内容，不在快照中保留回指。
         try {
-          targetSt = statSync(src);
+          st = statSync(src);
         } catch (error) {
-          if (error?.code === 'ENOENT') continue;
-          throw error;
-        }
-        if (targetSt.isDirectory()) {
-          copyDirectorySafe(src, dst, { skipNames, ancestors, stats, tolerateVanishedEntries, rootDir });
-        } else if (targetSt.isFile()) {
-          try {
-            copyFileFast(src, dst, stats);
-          } catch (error) {
-            if (tolerateVanishedEntries && error?.code === 'ENOENT') continue;
-            throw error;
-          }
-        }
-      } else if (st.isDirectory()) {
-        copyDirectorySafe(src, dst, { skipNames, ancestors, stats, tolerateVanishedEntries, rootDir });
-      } else if (st.isFile()) {
-        try {
-          copyFileFast(src, dst, stats);
-        } catch (error) {
-          if (tolerateVanishedEntries && error?.code === 'ENOENT') continue;
+          if (error.code === 'ENOENT') continue;
           throw error;
         }
       }
+      if (st.isDirectory()) {
+        copyDirectorySafe(src, dst, { skipNames, ancestors, files, stats, tolerateVanishedEntries, rootDir });
+      } else if (st.isFile()) {
+        files.push([src, dst]);
+        if (files.length >= 512) copyFileFast(files, stats, tolerateVanishedEntries);
+      }
     }
+    if (srcDir === rootDir) copyFileFast(files, stats, tolerateVanishedEntries);
   } finally {
     ancestors.delete(realSrc);
   }
@@ -484,2181 +535,102 @@ function escapeSeatbeltString(value) {
 }
 
 const SEATBELT_BIN = '/usr/bin/sandbox-exec';
+const GUARD_URL = new URL('./replica-write-guard.mjs', import.meta.url);
 
-function probeSeatbeltAvailable() {
-  if (process.platform !== 'darwin') return false;
-  if (seatbeltAvailableCache !== null) return seatbeltAvailableCache;
-  if (!existsSync(SEATBELT_BIN)) {
-    seatbeltAvailableCache = false;
-    return false;
+function barrierFailure(reason) {
+  throw new VsError(EXIT_CODES.RULE_REJECTED, 'WRITE_BARRIER_UNAVAILABLE', '无法确认系统写保护：' + reason);
+}
+
+// 系统负责物理拒写。内核日志可能静默丢失，步骤结论取自独立的同步记录。
+export function runWithSeatbelt({ roots, copyRoot, bin, argv, options, recorder }) {
+  if (process.platform !== 'darwin' || !existsSync(SEATBELT_BIN)) barrierFailure('需要 macOS sandbox-exec');
+  const paths = [...new Set(roots.flatMap(r => [r.canonical, r.raw]).filter(Boolean))];
+  if (!paths.length || paths.some(path => !isAbsolute(path) || /[\r\n]/.test(path) || isSameOrInside(copyRoot, path))) {
+    barrierFailure('受保护目录无效或与复制品重叠');
   }
-  const res = spawnSync(SEATBELT_BIN, ['-p', '(version 1)\n(allow default)\n', '/usr/bin/true'], {
-    encoding: 'utf8',
-    timeout: 5000,
+  const probe = join(realpathSync(copyRoot), '.probe-' + randomBytes(12).toString('hex'));
+  const literal = path => '(literal "' + escapeSeatbeltString(path) + '")';
+  const profile = [
+    '(version 1)(allow default)',
+    '(deny file-write*',
+    ...paths.map(path => '(subpath "' + escapeSeatbeltString(path) + '")'),
+    literal(probe), literal(recorder.configPath), literal(fileURLToPath(GUARD_URL)), ')',
+    '(deny file-write-unlink file-write-mode ' + literal(recorder.logPath) + ')',
+  ].join('\n');
+  const check = spawnSync(SEATBELT_BIN, ['-p', profile, '/usr/bin/touch', probe], {
+    timeout: 5000, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8',
   });
-  seatbeltAvailableCache = !res.error && res.status === 0;
-  return seatbeltAvailableCache;
-}
-
-function buildSeatbeltProfile(protectedRoots, copyRoot, guardArtifacts = null) {
-  const paths = new Set();
-  for (const entry of protectedRoots) {
-    for (const candidate of [entry.canonical, entry.raw]) {
-      if (!candidate || typeof candidate !== 'string') continue;
-      if (isSameOrInside(copyRoot, candidate)) continue;
-      paths.add(candidate);
-    }
+  if (check.error || check.signal || check.status !== 1 || existsSync(probe) || !check.stderr.includes('Operation not permitted')) {
+    barrierFailure('沙盒拒写探测失败');
   }
-  if (paths.size === 0) return null;
-  const rules = [...paths]
-    .sort()
-    .map((p) => `  (subpath "${escapeSeatbeltString(p)}")`)
-    .join('\n');
-  const extraRules = [];
-  if (guardArtifacts && typeof guardArtifacts === 'object') {
-    const logLiterals = new Set();
-    for (const p of [guardArtifacts.logPath, guardArtifacts.logPath ? canonicalOrResolve(guardArtifacts.logPath) : null]) {
-      if (p) logLiterals.add(p);
-    }
-    if (logLiterals.size > 0) {
-      const litBlock = [...logLiterals]
-        .sort()
-        .map((p) => `  (literal "${escapeSeatbeltString(p)}")`)
-        .join('\n');
-      extraRules.push(`(deny file-write-unlink\n${litBlock}\n)`);
-      extraRules.push(`(deny file-write-mode\n${litBlock}\n)`);
-    }
-    const roGuardRules = [];
-    for (const f of [guardArtifacts.configPath, guardArtifacts.guardJsPath]) {
-      for (const p of new Set([f, f ? canonicalOrResolve(f) : null].filter(Boolean))) {
-        roGuardRules.push(`  (literal "${escapeSeatbeltString(p)}")`);
-      }
-    }
-    if (guardArtifacts.pyGuardDir) {
-      for (const p of new Set([guardArtifacts.pyGuardDir, canonicalOrResolve(guardArtifacts.pyGuardDir)].filter(Boolean))) {
-        roGuardRules.push(`  (subpath "${escapeSeatbeltString(p)}")`);
-      }
-    }
-    if (roGuardRules.length > 0) {
-      extraRules.push(`(deny file-write*\n${roGuardRules.sort().join('\n')}\n)`);
-    }
-  }
-  return `(version 1)\n(allow default)\n(deny file-write*\n${rules}\n)\n${extraRules.join('\n')}${extraRules.length > 0 ? '\n' : ''}`;
-}
-
-function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, offlinePreloadUrl, binDir }) {
-  const configPath = join(copyRoot, '_write-guard-config.json');
-  const guardJsPath = join(copyRoot, '_write-guard.mjs');
-  const pyGuardDir = join(copyRoot, '_py-guard');
-  const pySiteCustomizePath = join(pyGuardDir, 'sitecustomize.py');
-  const preloadUrl = pathToFileURL(guardJsPath).href;
-
-  mkdirSync(pyGuardDir, { recursive: true });
-  const sortedRoots = [...protectedRoots].sort(
-    (a, b) => Math.max(b.canonical.length, (b.raw || '').length) - Math.max(a.canonical.length, (a.raw || '').length),
-  );
-  const guardArtifactFiles = [...new Set([
-    writeGuardLogPath,
-    canonicalOrResolve(writeGuardLogPath),
-    configPath,
-    canonicalOrResolve(configPath),
-    guardJsPath,
-    canonicalOrResolve(guardJsPath),
-  ].filter(Boolean))];
-  const guardArtifactDirs = [...new Set([pyGuardDir, canonicalOrResolve(pyGuardDir)].filter(Boolean))];
-  writeFileSync(
-    configPath,
-    `${JSON.stringify(
-      {
-        logPath: writeGuardLogPath,
-        protectedRoots: sortedRoots,
-        guardArtifactFiles,
-        guardArtifactDirs,
-        copyRoot: canonicalOrResolve(copyRoot),
-        preloadUrl,
-        offlinePreloadUrl,
-        binDir,
-        pyGuardDir,
-      },
-      null,
-      2,
-    )}\n`,
-    'utf8',
-  );
-
-  // 两种预加载器共用参数表。流选择符如 :a:0 不改变选项占用的参数数目。
-  const mediaValueOptions = [
-    '-i', '-loglevel', '-v', '-f', '-ss', '-t', '-to', '-map', '-r', '-frames',
-    '-c', '-codec', '-af', '-vf', '-filter', '-metadata', '-filter_complex',
-    '-b', '-crf', '-pix_fmt', '-ar', '-ac', '-g',
-  ];
-  const pyGuardSource = [
-    'import json, os, sys',
-    '',
-    '_cfg_path = os.environ.get("VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG")',
-    'if _cfg_path and os.path.isfile(_cfg_path):',
-    '    try:',
-    '        with open(_cfg_path, "r", encoding="utf-8") as _f:',
-    '            _cfg = json.load(_f)',
-    '    except Exception:',
-    '        _cfg = None',
-    '    if isinstance(_cfg, dict):',
-    '        _log_path = _cfg.get("logPath")',
-    '        _roots = _cfg.get("protectedRoots") or []',
-    '        _guard_files = set(_cfg.get("guardArtifactFiles") or [])',
-    '        _guard_dirs = list(_cfg.get("guardArtifactDirs") or [])',
-    '        _sep = os.sep',
-    '        _write_flags = 0',
-    '        for _attr in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"):',
-    '            _write_flags |= getattr(os, _attr, 0)',
-    '        _ro_cmds = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "rg", "readlink", "realpath", "shasum", "sha256sum", "md5", "md5sum"}',
-    '        _git_ro_subcmds = {',
-    '            "status", "rev-parse", "log", "show", "diff", "ls-files", "ls-tree",',
-    '            "cat-file", "for-each-ref", "rev-list", "describe", "symbolic-ref",',
-    '            "check-ignore", "merge-base", "diff-index", "diff-files", "diff-tree",',
-    '            "show-ref", "name-rev", "version",',
-    '        }',
-    '        _in_guard = False',
-    '',
-    '        def _decode(raw):',
-    '            if raw is None:',
-    '                return ""',
-    '            if isinstance(raw, bytes):',
-    '                try:',
-    '                    return os.fsdecode(raw)',
-    '                except Exception:',
-    '                    return ""',
-    '            if hasattr(raw, "__fspath__"):',
-    '                try:',
-    '                    raw = os.fspath(raw)',
-    '                except Exception:',
-    '                    return ""',
-    '                if isinstance(raw, bytes):',
-    '                    try:',
-    '                        return os.fsdecode(raw)',
-    '                    except Exception:',
-    '                        return ""',
-    '            return raw if isinstance(raw, str) else str(raw)',
-    '',
-    '        def _canonical(raw, base_dir=None):',
-    '            if isinstance(raw, bytes):',
-    '                try:',
-    '                    raw = os.fsdecode(raw)',
-    '                except Exception:',
-    '                    return None',
-    '            elif hasattr(raw, "__fspath__"):',
-    '                raw = os.fspath(raw)',
-    '                if isinstance(raw, bytes):',
-    '                    raw = os.fsdecode(raw)',
-    '            if not isinstance(raw, str) or not raw:',
-    '                return None',
-    '            if base_dir and not os.path.isabs(raw):',
-    '                abs_p = os.path.abspath(os.path.join(base_dir, raw))',
-    '            else:',
-    '                abs_p = os.path.abspath(raw)',
-    '            parts = []',
-    '            cur = abs_p',
-    '            while True:',
-    '                if os.path.exists(cur) or os.path.islink(cur):',
-    '                    try:',
-    '                        base = os.path.realpath(cur)',
-    '                    except Exception:',
-    '                        base = cur',
-    '                    return os.path.join(base, *reversed(parts)) if parts else base',
-    '                parent = os.path.dirname(cur)',
-    '                if parent == cur:',
-    '                    return abs_p',
-    '                parts.append(os.path.basename(cur))',
-    '                cur = parent',
-    '',
-    '        def _match(raw, base_dir=None):',
-    '            target = _canonical(raw, base_dir)',
-    '            if not target:',
-    '                return None',
-    '            if target in _guard_files:',
-    '                return {"root": "guard", "path": os.path.basename(target) or target}',
-    '            for gd in _guard_dirs:',
-    '                if gd and (target == gd or target.startswith(gd + _sep)):',
-    '                    return {"root": "guard", "path": os.path.basename(target) or "."}',
-    '            for entry in _roots:',
-    '                for prefix in (entry.get("canonical"), entry.get("raw")):',
-    '                    if not prefix:',
-    '                        continue',
-    '                    if target == prefix or target.startswith(prefix + _sep):',
-    '                        rel = "." if target == prefix else target[len(prefix) + 1:].replace(_sep, "/")',
-    '                        return {"root": entry.get("root", "film"), "path": rel or "."}',
-    '            return None',
-    '',
-    '        def _match_in_text(text):',
-    '            if not isinstance(text, str) or not text:',
-    '                return None',
-    '            direct = _match(text)',
-    '            if direct:',
-    '                return direct',
-    '            for entry in _roots:',
-    '                for prefix in (entry.get("canonical"), entry.get("raw")):',
-    '                    if not prefix:',
-    '                        continue',
-    '                    idx = text.find(prefix)',
-    '                    if idx >= 0:',
-    '                        tail = text[idx + len(prefix):]',
-    '                        end = len(tail)',
-    '                        for i, ch in enumerate(tail):',
-    '                            if ch in " \\t\\r\\n\\"\'`;|&<>()":',
-    '                                end = i',
-    '                                break',
-    '                        hit = _match(prefix + tail[:end])',
-    '                        if hit:',
-    '                            return hit',
-    '            return None',
-    '',
-    '        def _record_and_deny(hit, op):',
-    '            global _in_guard',
-    '            if _log_path:',
-    '                _in_guard = True',
-    '                try:',
-    '                    rec = {',
-    '                        "root": hit["root"],',
-    '                        "kind": "step_write",',
-    '                        "path": hit["path"],',
-    '                        "op": op,',
-    '                        "step_id": os.environ.get("VIDEO_STUDIO_REPLICA_STEP_ID") or None,',
-    '                    }',
-    '                    with open(_log_path, "a", encoding="utf-8") as _lf:',
-    '                        _lf.write(json.dumps(rec, ensure_ascii=False) + "\\n")',
-    '                finally:',
-    '                    _in_guard = False',
-    '            raise PermissionError(13, f"replica write-guard blocked {op} on {hit[\'root\']}/{hit[\'path\']}", hit["path"])',
-    '',
-    '        def _normalize_env(env_map):',
-    '            if env_map is None:',
-    '                return None',
-    '            if isinstance(env_map, dict):',
-    '                return {_decode(k): _decode(v) for k, v in env_map.items()}',
-    '            return {}',
-    '',
-    '        def _env_preserves_guard(env_map, kind):',
-    '            norm = _normalize_env(env_map)',
-    '            if norm is None:',
-    '                return True',
-    '            if not norm.get("VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG"):',
-    '                return False',
-    '            if kind == "node":',
-    '                preload = _cfg.get("preloadUrl") or "_write-guard.mjs"',
-    '                return preload in (norm.get("NODE_OPTIONS") or "")',
-    '            if kind == "python":',
-    '                py_dir = _cfg.get("pyGuardDir") or "_py-guard"',
-    '                return py_dir in (norm.get("PYTHONPATH") or "")',
-    '            return False',
-    '',
-    '        def _has_py_isolated_flag(args_list):',
-    '            for a in args_list:',
-    '                if a == "--" or a in ("-c", "-m") or not a.startswith("-") or a == "-":',
-    '                    break',
-    '                if not a.startswith("--"):',
-    '                    body = a[1:]',
-    '                    if any(ch in body for ch in "IES"):',
-    '                        return True',
-    '                    if "c" in body or "m" in body:',
-    '                        break',
-    '            return False',
-    '',
-    '        def _check_ffprobe(items, base_cwd, env_map, op_name):',
-    '            eff_env = _normalize_env(env_map)',
-    '            ffreport = (eff_env if eff_env is not None else os.environ).get("FFREPORT") or ""',
-    '            if ffreport:',
-    '                has_file_spec = False',
-    '                for part in ffreport.split(":"):',
-    '                    if part.startswith("file="):',
-    '                        has_file_spec = True',
-    '                        hit = _match(part[5:], base_cwd)',
-    '                        if hit:',
-    '                            _record_and_deny(hit, f"{op_name}:env:FFREPORT")',
-    '                hit = _match_in_text(ffreport)',
-    '                if hit:',
-    '                    _record_and_deny(hit, f"{op_name}:env:FFREPORT")',
-    '                if not has_file_spec:',
-    '                    chit = _match(base_cwd)',
-    '                    if chit:',
-    '                        _record_and_deny(chit, f"{op_name}:env:FFREPORT")',
-    '            args_list = items[1:]',
-    '            end_opts = False',
-    '            i = 0',
-    '            while i < len(args_list):',
-    '                a = args_list[i]',
-    '                if not end_opts and a == "--":',
-    '                    end_opts = True',
-    '                    i += 1',
-    '                    continue',
-    '                if end_opts:',
-    '                    i += 1',
-    '                    continue',
-    '                out_target = None',
-    '                if a in ("-o", "-output", "--output"):',
-    '                    out_target = args_list[i + 1] if i + 1 < len(args_list) else None',
-    '                    i += 1',
-    '                elif a.startswith("--output="):',
-    '                    out_target = a[9:]',
-    '                elif a.startswith("-output="):',
-    '                    out_target = a[8:]',
-    '                elif a.startswith("-o="):',
-    '                    out_target = a[3:]',
-    '                elif a.startswith("-o") and len(a) > 2 and not a.startswith("-of"):',
-    '                    out_target = a[2:]',
-    '                elif a == "-report":',
-    '                    chit = _match(base_cwd)',
-    '                    if chit:',
-    '                        _record_and_deny(chit, f"{op_name}:report")',
-    '                if out_target:',
-    '                    hit = _match(out_target, base_cwd)',
-    '                    if hit:',
-    '                        _record_and_deny(hit, op_name)',
-    '                i += 1',
-    '',
-    '        def _check_ffmpeg(items, cwd_str, base_cwd, env_map, op_name):',
-    '            eff_env = _normalize_env(env_map)',
-    '            ffreport = (eff_env if eff_env is not None else os.environ).get("FFREPORT") or ""',
-    '            if ffreport:',
-    '                has_file_spec = False',
-    '                for part in ffreport.split(":"):',
-    '                    if part.startswith("file="):',
-    '                        has_file_spec = True',
-    '                        hit = _match(part[5:], base_cwd)',
-    '                        if hit:',
-    '                            _record_and_deny(hit, f"{op_name}:env:FFREPORT")',
-    '                hit = _match_in_text(ffreport)',
-    '                if hit:',
-    '                    _record_and_deny(hit, f"{op_name}:env:FFREPORT")',
-    '                if not has_file_spec:',
-    '                    chit = _match(base_cwd)',
-    '                    if chit:',
-    '                        _record_and_deny(chit, f"{op_name}:env:FFREPORT")',
-    '            args_list = items[1:]',
-    '            i = 0',
-    '            while i < len(args_list):',
-    '                a = args_list[i]',
-    `                if a.split(":", 1)[0] in ${JSON.stringify(mediaValueOptions)}:`,
-    '                    i += 2',
-    '                    continue',
-    '                if a == "-report":',
-    '                    chit = _match(base_cwd)',
-    '                    if chit:',
-    '                        _record_and_deny(chit, f"{op_name}:report")',
-    '                    i += 1',
-    '                    continue',
-    '                if a.startswith("-"):',
-    '                    i += 1',
-    '                    continue',
-    '                hit = _match(a, base_cwd) or _match_in_text(a)',
-    '                if hit:',
-    '                    _record_and_deny(hit, op_name)',
-    '                i += 1',
-    '',
-    '        def _parse_git_subcmd(args_list):',
-    '            takes_val = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}',
-    '            i = 0',
-    '            while i < len(args_list):',
-    '                a = args_list[i]',
-    '                if a in takes_val:',
-    '                    i += 2',
-    '                    continue',
-    '                if a.startswith("-"):',
-    '                    i += 1',
-    '                    continue',
-    '                return a, args_list[i + 1:]',
-    '            return "", []',
-    '',
-    '        def _is_ro_git_config(rest):',
-    '            write_flags = {"--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e", "--set", "--set-all", "--comment"}',
-    '            write_subcmds = {"set", "unset", "rename-section", "remove-section", "edit"}',
-    '            query_flags = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--get-color", "--get-colorbool"}',
-    '            value_flags = {"-f", "--file", "--blob", "--type", "--default", "--value", "--expiry-date", "--comment"}',
-    '            has_query = False',
-    '            end_opts = False',
-    '            positionals = []',
-    '            i = 0',
-    '            while i < len(rest):',
-    '                a = rest[i]',
-    '                if not end_opts and a == "--":',
-    '                    end_opts = True',
-    '                    i += 1',
-    '                    continue',
-    '                if not end_opts and a.startswith("-"):',
-    '                    if a in write_flags or a.startswith("--comment=") or (len(a) > 1 and not a.startswith("--") and "e" in a[1:] and a[1:].isalpha()):',
-    '                        return False',
-    '                    if a in query_flags or (len(a) > 1 and not a.startswith("--") and "l" in a[1:] and a[1:].isalpha()):',
-    '                        has_query = True',
-    '                        i += 1',
-    '                        continue',
-    '                    if a in value_flags:',
-    '                        i += 2',
-    '                        continue',
-    '                    i += 1',
-    '                    continue',
-    '                positionals.append(a)',
-    '                i += 1',
-    '            if positionals and positionals[0] in write_subcmds and not has_query:',
-    '                return False',
-    '            if has_query:',
-    '                return True',
-    '            if positionals and positionals[0] in ("get", "list"):',
-    '                return True',
-    '            return len(positionals) == 1',
-    '',
-    '        def _check_git(items, cwd_str, base_cwd, env_map, op_name):',
-    '            args_list = items[1:]',
-    '            subcmd, rest = _parse_git_subcmd(args_list)',
-    '            is_ro = (subcmd in _git_ro_subcmds) or (subcmd == "hash-object" and "-w" not in rest) or (subcmd == "config" and _is_ro_git_config(rest))',
-    '            if is_ro:',
-    '                eff_env = _normalize_env(env_map)',
-    '                src_env = eff_env if eff_env is not None else os.environ',
-    '                for tk in ("GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_PACKET", "GIT_TRACE_SETUP"):',
-    '                    tv = src_env.get(tk) or ""',
-    '                    if tv and (os.path.isabs(tv) or tv.startswith("~") or "/" in tv):',
-    '                        hit = _match(os.path.expanduser(tv), base_cwd)',
-    '                        if hit:',
-    '                            _record_and_deny(hit, f"{op_name}:env:{tk}")',
-    '                end_opts = False',
-    '                i = 0',
-    '                while i < len(args_list):',
-    '                    a = args_list[i]',
-    '                    if not end_opts and a == "--":',
-    '                        end_opts = True',
-    '                        i += 1',
-    '                        continue',
-    '                    if end_opts:',
-    '                        i += 1',
-    '                        continue',
-    '                    out_target = None',
-    '                    if a in ("--output", "--output-directory", "-o"):',
-    '                        out_target = args_list[i + 1] if i + 1 < len(args_list) else None',
-    '                        i += 1',
-    '                    elif a.startswith("--output="):',
-    '                        out_target = a[9:]',
-    '                    elif a.startswith("--output-directory="):',
-    '                        out_target = a[19:]',
-    '                    elif a.startswith("-o") and len(a) > 2:',
-    '                        out_target = a[2:]',
-    '                    elif a == "-c" and i + 1 < len(args_list):',
-    '                        cfg_hit = _match_in_text(args_list[i + 1])',
-    '                        i += 1',
-    '                        if cfg_hit:',
-    '                            _record_and_deny(cfg_hit, op_name)',
-    '                    if out_target:',
-    '                        hit = _match(out_target, base_cwd)',
-    '                        if hit:',
-    '                            _record_and_deny(hit, op_name)',
-    '                    i += 1',
-    '                return',
-    '            if cwd_str:',
-    '                chit = _match(cwd_str)',
-    '                if chit:',
-    '                    _record_and_deny(chit, f"{op_name}:cwd")',
-    '            for s in items:',
-    '                hit = _match(s, base_cwd) or _match_in_text(s)',
-    '                if hit:',
-    '                    _record_and_deny(hit, op_name)',
-    '',
-    '        def _read_script_file_safe(raw, base_cwd):',
-    '            global _in_guard',
-    '            if not raw or raw.startswith("-"):',
-    '                return None',
-    '            target = _canonical(raw, base_cwd)',
-    '            if not target:',
-    '                return None',
-    '            _in_guard = True',
-    '            try:',
-    '                if not os.path.isfile(target):',
-    '                    return None',
-    '                if os.path.getsize(target) > 262144:',
-    '                    return None',
-    '                with open(target, "rb") as _sf:',
-    '                    data = _sf.read(262144)',
-    '                if b"\\x00" in data:',
-    '                    return None',
-    '                return data.decode("utf-8", errors="ignore")',
-    '            except Exception:',
-    '                return None',
-    '            finally:',
-    '                _in_guard = False',
-    '',
-    '        def _check_subproc(exe, raw_argv, cwd, env_map, op_name):',
-    '            cwd_str = _decode(cwd)',
-    '            base_cwd = cwd_str or os.getcwd()',
-    '            items = [_decode(raw_argv)] if isinstance(raw_argv, (str, bytes)) else ([_decode(x) for x in raw_argv] if isinstance(raw_argv, (list, tuple)) else [])',
-    '            cmd_raw = _decode(exe) or (items[0] if items else "")',
-    '            cmd_name = os.path.basename(cmd_raw).lower()',
-    '            if cmd_name.endswith(".exe"):',
-    '                cmd_name = cmd_name[:-4]',
-    '            if cmd_name == "ffprobe":',
-    '                _check_ffprobe(items, base_cwd, env_map, op_name)',
-    '                return',
-    '            if cmd_name == "ffmpeg":',
-    '                _check_ffmpeg(items, cwd_str, base_cwd, env_map, op_name)',
-    '                return',
-    '            if cmd_name == "git":',
-    '                _check_git(items, cwd_str, base_cwd, env_map, op_name)',
-    '                return',
-    '            is_python = cmd_name in ("python", "python3") or cmd_name.startswith("python3.")',
-    '            is_node = cmd_name == "node"',
-    '            is_guarded_child = (is_node and _env_preserves_guard(env_map, "node")) or (',
-    '                is_python and _env_preserves_guard(env_map, "python") and not _has_py_isolated_flag(items[1:])',
-    '            )',
-    '            if cwd_str and not is_guarded_child and cmd_name not in _ro_cmds:',
-    '                chit = _match(cwd_str)',
-    '                if chit:',
-    '                    _record_and_deny(chit, f"{op_name}:cwd")',
-    '            if cmd_name in _ro_cmds or is_guarded_child:',
-    '                return',
-    '            for idx, s in enumerate(items):',
-    '                hit = _match(s, base_cwd) or _match_in_text(s)',
-    '                if hit:',
-    '                    _record_and_deny(hit, op_name)',
-    '                if idx > 0 or ("/" in s or "\\\\" in s):',
-    '                    script_text = _read_script_file_safe(s, base_cwd)',
-    '                    if script_text:',
-    '                        shit = _match_in_text(script_text)',
-    '                        if shit:',
-    '                            _record_and_deny(shit, f"{op_name}:script")',
-    '',
-    '        def _audit_hook(event, args):',
-    '            if _in_guard:',
-    '                return',
-    '            if event == "open" and len(args) >= 3:',
-    '                path, mode, flags = args[0], args[1], args[2]',
-    '                is_write = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (',
-    '                    isinstance(flags, int) and (flags & _write_flags) != 0',
-    '                )',
-    '                if is_write:',
-    '                    hit = _match(path)',
-    '                    if hit:',
-    '                        _record_and_deny(hit, "python.open")',
-    '            elif event in ("os.remove", "os.unlink", "os.mkdir", "os.rmdir", "os.chmod", "os.chown", "os.truncate", "os.utime", "os.chflags") and args:',
-    '                hit = _match(args[0])',
-    '                if hit:',
-    '                    _record_and_deny(hit, f"python.{event}")',
-    '            elif event in ("os.rename", "os.replace", "os.link") and len(args) >= 2:',
-    '                for p in (args[0], args[1]):',
-    '                    hit = _match(p)',
-    '                    if hit:',
-    '                        _record_and_deny(hit, f"python.{event}")',
-    '            elif event == "os.symlink" and len(args) >= 2:',
-    '                hit = _match(args[1])',
-    '                if hit:',
-    '                    _record_and_deny(hit, "python.os.symlink")',
-    '            elif event == "shutil.copyfile" and len(args) >= 2:',
-    '                hit = _match(args[1])',
-    '                if hit:',
-    '                    _record_and_deny(hit, "python.shutil.copyfile")',
-    '            elif event in ("shutil.rmtree", "shutil.chown") and args:',
-    '                hit = _match(args[0])',
-    '                if hit:',
-    '                    _record_and_deny(hit, f"python.{event}")',
-    '            elif event == "os.system" and args:',
-    '                cmd = _decode(args[0])',
-    '                hit = _match_in_text(cmd)',
-    '                if hit:',
-    '                    _record_and_deny(hit, "python.os.system")',
-    '            elif event == "subprocess.Popen" and len(args) >= 3:',
-    '                exe, argv, cwd = args[0], args[1], args[2]',
-    '                env_map = args[3] if len(args) >= 4 else None',
-    '                _check_subproc(exe, argv, cwd, env_map, "python.subprocess.Popen")',
-    '            elif event in ("os.posix_spawn", "os.exec") and len(args) >= 3:',
-    '                _check_subproc(args[0], args[1], None, args[2], f"python.{event}")',
-    '            elif event == "os.spawn" and len(args) >= 4:',
-    '                _check_subproc(args[1], args[2], None, args[3], "python.os.spawn")',
-    '',
-    '        sys.addaudithook(_audit_hook)',
-    '',
-  ].join('\n');
-  writeFileSync(pySiteCustomizePath, pyGuardSource, 'utf8');
-
-  const guardSource = [
-    "import childProcess from 'node:child_process';",
-    "import fs from 'node:fs';",
-    "import fsp from 'node:fs/promises';",
-    "import { syncBuiltinESMExports } from 'node:module';",
-    "import { basename, delimiter as pathDelimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';",
-    "import { fileURLToPath } from 'node:url';",
-    '',
-    'const configPath = process.env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG;',
-    'if (configPath) {',
-    '  const origAppendFileSync = fs.appendFileSync.bind(fs);',
-    '  const origReadFileSync = fs.readFileSync.bind(fs);',
-    '  const origRealpathSync = fs.realpathSync.bind(fs);',
-    '  const origStatSync = fs.statSync.bind(fs);',
-    '  const fsConstants = fs.constants || {};',
-    '  const cfg = JSON.parse(origReadFileSync(configPath, "utf8"));',
-    '  const protectedRoots = Array.isArray(cfg.protectedRoots) ? cfg.protectedRoots : [];',
-    '  const guardArtifactFiles = new Set(Array.isArray(cfg.guardArtifactFiles) ? cfg.guardArtifactFiles : []);',
-    '  const guardArtifactDirs = Array.isArray(cfg.guardArtifactDirs) ? cfg.guardArtifactDirs : [];',
-    '  const logPath = cfg.logPath;',
-    '  const copyRoot = cfg.copyRoot;',
-    '  const preloadUrl = cfg.preloadUrl;',
-    '  const offlinePreloadUrl = cfg.offlinePreloadUrl;',
-    '  const binDir = cfg.binDir;',
-    '  const pyGuardDir = cfg.pyGuardDir;',
-    '',
-    '  const canonicalize = (targetPath) => {',
-    '    const abs = resolve(targetPath);',
-    '    try {',
-    '      return origRealpathSync(abs);',
-    '    } catch {',
-    '      const parent = dirname(abs);',
-    '      if (parent !== abs) {',
-    '        return join(canonicalize(parent), basename(abs));',
-    '      }',
-    '      return abs;',
-    '    }',
-    '  };',
-    '',
-    '  const isInsidePath = (candidate, root) => {',
-    '    if (!candidate || !root) return false;',
-    '    return candidate === root || candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);',
-    '  };',
-    '',
-    '  const normalizePathArg = (raw) => {',
-    '    if (typeof raw === "string") return raw;',
-    '    if (Buffer.isBuffer(raw)) return raw.toString("utf8");',
-    '    if (raw instanceof URL && raw.protocol === "file:") return fileURLToPath(raw);',
-    '    return null;',
-    '  };',
-    '',
-    '  const expandTilde = (p) => {',
-    '    if (typeof p !== "string") return p;',
-    '    const home = process.env.HOME || process.env.USERPROFILE || "";',
-    '    if (!home) return p;',
-    '    if (p === "~") return home;',
-    '    if (p.startsWith("~/") || p.startsWith("~\\\\")) return join(home, p.slice(2));',
-    '    return p;',
-    '  };',
-    '',
-    '  let inGuardLogWrite = false;',
-    '  const matchProtected = (rawPath, baseCwd = process.cwd()) => {',
-    '    if (inGuardLogWrite) return null;',
-    '    const normalized = normalizePathArg(rawPath);',
-    '    if (!normalized || !normalized.trim()) return null;',
-    '    const expanded = expandTilde(normalized.trim());',
-    '    const resolvedRaw = isAbsolute(expanded) ? resolve(expanded) : resolve(baseCwd, expanded);',
-    '    const canonical = canonicalize(resolvedRaw);',
-    '    if (guardArtifactFiles.has(canonical) || guardArtifactFiles.has(resolvedRaw)) {',
-    '      return { root: "guard", path: basename(canonical) || canonical, absPath: canonical };',
-    '    }',
-    '    for (const gd of guardArtifactDirs) {',
-    '      if (gd && (isInsidePath(canonical, gd) || isInsidePath(resolvedRaw, gd))) {',
-    '        return { root: "guard", path: basename(canonical) || ".", absPath: canonical };',
-    '      }',
-    '    }',
-    '    if (copyRoot && isInsidePath(canonical, copyRoot)) return null;',
-    '    for (const entry of protectedRoots) {',
-    '      if (entry.canonical && isInsidePath(canonical, entry.canonical)) {',
-    '        const rel = relative(entry.canonical, canonical).split("\\\\").join("/") || ".";',
-    '        return { root: entry.root, path: rel, absPath: canonical };',
-    '      }',
-    '      if (entry.raw && isInsidePath(resolvedRaw, entry.raw)) {',
-    '        const rel = relative(entry.raw, resolvedRaw).split("\\\\").join("/") || ".";',
-    '        return { root: entry.root, path: rel, absPath: resolvedRaw };',
-    '      }',
-    '    }',
-    '    return null;',
-    '  };',
-    '',
-    '  const recordViolation = (match, op) => {',
-    '    const entry = {',
-    '      root: match.root,',
-    '      kind: "step_write",',
-    '      path: match.path,',
-    '      op,',
-    '      step_id: process.env.VIDEO_STUDIO_REPLICA_STEP_ID || null,',
-    '      pid: process.pid,',
-    '      at: new Date().toISOString(),',
-    '    };',
-    '    inGuardLogWrite = true;',
-    '    try {',
-    '      origAppendFileSync(logPath, `${JSON.stringify(entry)}\\n`, "utf8");',
-    '    } catch {',
-    '      // ignore log error',
-    '    } finally {',
-    '      inGuardLogWrite = false;',
-    '    }',
-    '    const err = new Error(`[REPLICA_REAL_DIR_WRITE] 禁止复制品步骤写入真实目录 ${match.root}: ${match.path} (${op})`);',
-    '    err.code = "EACCES";',
-    '    err.replicaRealDirWrite = true;',
-    '    return err;',
-    '  };',
-    '',
-    '  const isWriteFlags = (flags) => {',
-    '    if (flags === undefined || flags === null) return false;',
-    '    if (typeof flags === "number") {',
-    '      const mask =',
-    '        (fsConstants.O_WRONLY || 0) |',
-    '        (fsConstants.O_RDWR || 0) |',
-    '        (fsConstants.O_CREAT || 0) |',
-    '        (fsConstants.O_TRUNC || 0) |',
-    '        (fsConstants.O_APPEND || 0);',
-    '      return (flags & mask) !== 0;',
-    '    }',
-    '    return /[wax+c]/i.test(String(flags));',
-    '  };',
-    '',
-    '  const patchSync = (name, indices, predicate = null) => {',
-    '    const orig = fs[name];',
-    '    if (typeof orig !== "function") return;',
-    '    fs[name] = function guardedFsSync(...args) {',
-    '      if (!predicate || predicate(args)) {',
-    '        for (const idx of indices) {',
-    '          const m = matchProtected(args[idx]);',
-    '          if (m) throw recordViolation(m, `fs.${name}`);',
-    '        }',
-    '      }',
-    '      return orig.apply(this, args);',
-    '    };',
-    '  };',
-    '',
-    '  const patchAsyncCb = (name, indices, predicate = null) => {',
-    '    const orig = fs[name];',
-    '    if (typeof orig !== "function") return;',
-    '    fs[name] = function guardedFsAsync(...args) {',
-    '      if (!predicate || predicate(args)) {',
-    '        for (const idx of indices) {',
-    '          const m = matchProtected(args[idx]);',
-    '          if (m) {',
-    '            const err = recordViolation(m, `fs.${name}`);',
-    '            const cb = args.length > 0 && typeof args[args.length - 1] === "function" ? args[args.length - 1] : null;',
-    '            if (cb) {',
-    '              process.nextTick(() => cb(err));',
-    '              return;',
-    '            }',
-    '            throw err;',
-    '          }',
-    '        }',
-    '      }',
-    '      return orig.apply(this, args);',
-    '    };',
-    '  };',
-    '',
-    '  const patchPromise = (name, indices, predicate = null) => {',
-    '    const orig = fsp[name];',
-    '    if (typeof orig !== "function") return;',
-    '    const wrapped = function guardedFsPromise(...args) {',
-    '      if (!predicate || predicate(args)) {',
-    '        for (const idx of indices) {',
-    '          const m = matchProtected(args[idx]);',
-    '          if (m) return Promise.reject(recordViolation(m, `fs.promises.${name}`));',
-    '        }',
-    '      }',
-    '      return orig.apply(this, args);',
-    '    };',
-    '    fsp[name] = wrapped;',
-    '    if (fs.promises && fs.promises !== fsp) fs.promises[name] = wrapped;',
-    '  };',
-    '',
-    '  const singleTargetOps = [',
-    '    "writeFile", "appendFile", "mkdir", "mkdtemp", "rm", "rmdir", "unlink",',
-    '    "truncate", "chmod", "lchmod", "chown", "lchown", "utimes", "lutimes",',
-    '  ];',
-    '  for (const op of singleTargetOps) {',
-    '    patchSync(`${op}Sync`, [0]);',
-    '    patchAsyncCb(op, [0]);',
-    '    patchPromise(op, [0]);',
-    '  }',
-    '  patchSync("createWriteStream", [0]);',
-    '  patchSync("openSync", [0], (args) => isWriteFlags(args[1]));',
-    '  patchAsyncCb("open", [0], (args) => isWriteFlags(typeof args[1] === "function" ? undefined : args[1]));',
-    '  patchPromise("open", [0], (args) => isWriteFlags(args[1]));',
-    '  patchSync("renameSync", [0, 1]);',
-    '  patchAsyncCb("rename", [0, 1]);',
-    '  patchPromise("rename", [0, 1]);',
-    '  for (const op of ["copyFile", "cp", "symlink"]) {',
-    '    patchSync(`${op}Sync`, [1]);',
-    '    patchAsyncCb(op, [1]);',
-    '    patchPromise(op, [1]);',
-    '  }',
-    '  patchSync("linkSync", [0, 1]);',
-    '  patchAsyncCb("link", [0, 1]);',
-    '  patchPromise("link", [0, 1]);',
-    '',
-    '  const isNodeCommand = (cmd) => {',
-    '    const base = basename(String(cmd || "")).toLowerCase().replace(/\\.exe$/, "");',
-    '    return cmd === process.execPath || base === "node";',
-    '  };',
-    '',
-    '  const STRICT_READONLY_CMDS = new Set([',
-    '    "cat", "head", "tail", "ls", "stat", "file", "wc",',
-    '    "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "sha512sum", "b2sum",',
-    '    "cksum", "sum", "readlink", "realpath", "dirname", "basename",',
-    '    "diff", "cmp", "comm", "join", "paste", "nl", "cut", "tr", "fold", "fmt",',
-    '    "od", "hexdump", "strings", "jq", "column", "rev", "tac", "expand", "unexpand",',
-    '    "grep", "egrep", "fgrep", "rg", "zipinfo", "zcat", "gzcat", "bzcat", "xzcat",',
-    '    "df", "du", "lsof", "ps", "test", "[", "true", "false",',
-    '    "pwd", "which", "uname", "id", "date", "echo", "printf",',
-    '  ]);',
-    '  const GIT_READONLY_SUBCMDS = new Set([',
-    '    "status", "rev-parse", "log", "show", "diff", "ls-files", "ls-tree",',
-    '    "cat-file", "for-each-ref", "rev-list", "describe", "symbolic-ref",',
-    '    "check-ignore", "merge-base", "diff-index", "diff-files", "diff-tree",',
-    '    "show-ref", "name-rev", "version",',
-    '  ]);',
-    '  const SHELL_CMDS = new Set(["sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"]);',
-    '',
-    '  const extractProtectedMatchFromText = (text, baseCwd) => {',
-    '    if (typeof text !== "string" || !text.trim()) return null;',
-    '    const trimmed = text.trim();',
-    '    const direct = matchProtected(trimmed, baseCwd);',
-    '    if (direct) return direct;',
-    '    const eqIdx = trimmed.indexOf("=");',
-    '    if (eqIdx > 0 && eqIdx < trimmed.length - 1) {',
-    '      const rhs = trimmed.slice(eqIdx + 1).trim().replace(/^["\']|["\']$/g, "");',
-    '      const eqMatch = matchProtected(rhs, baseCwd);',
-    '      if (eqMatch) return eqMatch;',
-    '    }',
-    '    for (const entry of protectedRoots) {',
-    '      for (const prefix of [entry.canonical, entry.raw]) {',
-    '        if (!prefix) continue;',
-    '        let from = 0;',
-    '        while (from < text.length) {',
-    '          const idx = text.indexOf(prefix, from);',
-    '          if (idx === -1) break;',
-    '          from = idx + prefix.length;',
-    '          const prevCh = idx > 0 ? text[idx - 1] : "";',
-    '          const afterPrefix = text.slice(idx + prefix.length);',
-    '          let candidate = prefix;',
-    '          if (prevCh === "\\"" || prevCh === "\'") {',
-    '            const closeIdx = afterPrefix.indexOf(prevCh);',
-    '            const tail = closeIdx >= 0 ? afterPrefix.slice(0, closeIdx) : afterPrefix;',
-    '            candidate = prefix + tail;',
-    '          } else {',
-    '            const tailMatch = /^(?:\\\\.|[^\\s"\'`;|&<>()])*/.exec(afterPrefix);',
-    '            const tail = tailMatch ? tailMatch[0].replace(/\\\\(.)/g, "$1") : "";',
-    '            candidate = prefix + tail;',
-    '          }',
-    '          const m = matchProtected(candidate, baseCwd);',
-    '          if (m) return m;',
-    '        }',
-    '      }',
-    '    }',
-    '  const quotedRe = /"([^"]+)"|\'([^\']+)\'/g;',
-    '    let qm;',
-    '    while ((qm = quotedRe.exec(text)) !== null) {',
-    '      const val = qm[1] ?? qm[2] ?? "";',
-    '      if (!val || (!isAbsolute(val) && !val.startsWith("~") && !val.includes(".."))) continue;',
-    '      const m = matchProtected(val, baseCwd);',
-    '      if (m) return m;',
-    '    }',
-    '    const tokens = text.split(/[\\s"\'`;|&<>(),=]+/);',
-    '    for (const tok of tokens) {',
-    '      if (!tok || (!isAbsolute(tok) && !tok.startsWith("~") && !tok.includes(".."))) continue;',
-    '      const m = matchProtected(tok, baseCwd);',
-    '      if (m) return m;',
-    '    }',
-    '    return null;',
-    '  };',
-    '',
-    '  const expandShellVars = (script, envMap) => {',
-    '    if (typeof script !== "string" || !script.includes("$")) return script;',
-    '    const map = envMap && typeof envMap === "object" ? envMap : process.env;',
-    '    return script.replace(/\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}|\\$([A-Za-z_][A-Za-z0-9_]*)/g, (full, braced, bare) => {',
-    '      const key = braced || bare;',
-    '      const val = map[key];',
-    '      return typeof val === "string" ? val : full;',
-    '    });',
-    '  };',
-    '',
-    '  const hasShellWriteRedirection = (script) => {',
-    '    const stripped = String(script || "").replace(/2>&1|1>&2|>&-|<&-|[0-9]*>\\s*\\/dev\\/null\\b/g, "");',
-    '    return /(^|[^0-9])([0-9]*>>?\\|?|&>|<>)/.test(stripped);',
-    '  };',
-    '',
-    '  const isStrictlyReadOnlyShellScript = (script) => {',
-    '    const text = String(script || "").trim();',
-    '    if (!text) return true;',
-    '    if (text.includes("$(") || text.includes("`") || text.includes("<(") || text.includes(">(")) return false;',
-    '    if (hasShellWriteRedirection(text)) return false;',
-    '    const segments = text.split(/(?:&&|\\|\\||;|\\||\\n)+/).map((s) => s.trim()).filter(Boolean);',
-    '    if (segments.length === 0) return true;',
-    '    for (const seg of segments) {',
-    '      const parts = seg.split(/\\s+/).filter(Boolean);',
-    '      let idx = 0;',
-    '      while (idx < parts.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[idx])) idx += 1;',
-    '      if (idx >= parts.length) continue;',
-    '      const cmdWord = basename(parts[idx].replace(/^["\']|["\']$/g, "")).toLowerCase();',
-    '      if (!STRICT_READONLY_CMDS.has(cmdWord)) return false;',
-    '    }',
-    '    return true;',
-    '  };',
-    '',
-    '  const isReadOnlyGitConfig = (rest) => {',
-    '    const args = Array.isArray(rest) ? rest.map((a) => String(a ?? "")) : [];',
-    '    const writeFlags = new Set([',
-    '      "--add", "--replace-all", "--unset", "--unset-all",',
-    '      "--rename-section", "--remove-section", "--edit", "-e",',
-    '      "--set", "--set-all", "--comment",',
-    '    ]);',
-    '    const writeSubcmds = new Set(["set", "unset", "rename-section", "remove-section", "edit"]);',
-    '    const queryFlags = new Set([',
-    '      "--get", "--get-all", "--get-regexp", "--get-urlmatch",',
-    '      "--list", "-l", "--get-color", "--get-colorbool",',
-    '    ]);',
-    '    const valueFlags = new Set([',
-    '      "-f", "--file", "--blob", "--type", "--default", "--value", "--expiry-date", "--comment",',
-    '    ]);',
-    '    let hasQueryFlag = false;',
-    '    let endOpts = false;',
-    '    const positionals = [];',
-    '    for (let i = 0; i < args.length; i += 1) {',
-    '      const a = args[i];',
-    '      if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '      if (!endOpts && a.startsWith("-")) {',
-    '        if (writeFlags.has(a) || a.startsWith("--comment=") || /^-[a-zA-Z]*e[a-zA-Z]*$/.test(a)) return false;',
-    '        if (queryFlags.has(a) || /^-[a-zA-Z]*l[a-zA-Z]*$/.test(a)) { hasQueryFlag = true; continue; }',
-    '        if (valueFlags.has(a)) { i += 1; continue; }',
-    '        continue;',
-    '      }',
-    '      positionals.push(a);',
-    '    }',
-    '    if (positionals.length > 0 && writeSubcmds.has(positionals[0]) && !hasQueryFlag) return false;',
-    '    if (hasQueryFlag) return true;',
-    '    if (positionals.length > 0 && (positionals[0] === "get" || positionals[0] === "list")) return true;',
-    '    return positionals.length === 1;',
-    '  };',
-    '',
-    '  const parseGitSubcommand = (argsList) => {',
-    '    const args = Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [];',
-    '    const takesValue = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);',
-    '    for (let i = 0; i < args.length; i += 1) {',
-    '      const a = args[i];',
-    '      if (takesValue.has(a)) { i += 1; continue; }',
-    '      if (a.startsWith("-")) continue;',
-    '      return { subcmd: a, rest: args.slice(i + 1) };',
-    '    }',
-    '    return { subcmd: "", rest: [] };',
-    '  };',
-    '',
-    "  // 两次检测共用同一组重定向，跳过外层引号包围的脚本内容。",
-    "  const shellOutputTargets = script => {",
-    "    const pattern = /\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|(?:>>?\\|?|&>|<>)[ \\t]*(?:\"([^\"]+)\"|'([^']+)'|((?:\\\\.|[^\\s\"'`;|&<>()])+))/g;",
-    "    const targets = [];",
-    "    for (const m of String(script || \"\").matchAll(pattern)) {",
-    "      const value = m[1] ?? m[2] ?? m[3]?.replace(/\\\\(.)/g, \"$1\");",
-    "      if (value) targets.push(value);",
-    "    }",
-    "    return targets;",
-    "  };",
-    "  const extractRedirectTargets = (script, baseCwd) => {",
-    "    const matches = [];",
-    "    for (const rawTarget of shellOutputTargets(script)) {",
-    '      if (!rawTarget || rawTarget === "/dev/null" || rawTarget.startsWith("&") || rawTarget.startsWith("$")) continue;',
-    '      const hit = matchProtected(rawTarget, baseCwd);',
-    '      if (hit) matches.push(hit);',
-    '    }',
-    '    return matches;',
-    '  };',
-    '',
-    '  const hardenChildEnv = (rawEnv) => {',
-    '    const merged = rawEnv ? { ...rawEnv } : { ...process.env };',
-    '    merged.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG = configPath;',
-    '    if (process.env.VIDEO_STUDIO_REPLICA_STEP_ID) merged.VIDEO_STUDIO_REPLICA_STEP_ID = process.env.VIDEO_STUDIO_REPLICA_STEP_ID;',
-    '    if (process.env.VIDEO_STUDIO_REPLICA_OS_SANDBOX) merged.VIDEO_STUDIO_REPLICA_OS_SANDBOX = process.env.VIDEO_STUDIO_REPLICA_OS_SANDBOX;',
-    '    if (process.env.VIDEO_STUDIO_REHEARSE_OFFLINE) merged.VIDEO_STUDIO_REHEARSE_OFFLINE = process.env.VIDEO_STUDIO_REHEARSE_OFFLINE;',
-    '    if (process.env.VIDEO_STUDIO_NETWORK_COUNTER) merged.VIDEO_STUDIO_NETWORK_COUNTER = process.env.VIDEO_STUDIO_NETWORK_COUNTER;',
-    '    if (process.env.VIDEO_STUDIO_REPLICA_SHIM_LOG) merged.VIDEO_STUDIO_REPLICA_SHIM_LOG = process.env.VIDEO_STUDIO_REPLICA_SHIM_LOG;',
-    '    let nodeOpts = String(merged.NODE_OPTIONS || "").trim();',
-    '    for (const u of [offlinePreloadUrl, preloadUrl]) {',
-    '      if (u && !nodeOpts.includes(u)) nodeOpts = `${nodeOpts} --import=${u}`.trim();',
-    '    }',
-    '    merged.NODE_OPTIONS = nodeOpts;',
-    '    if (binDir) {',
-    '      const curPath = merged.PATH || merged.Path || "";',
-    '      if (!curPath.split(pathDelimiter).includes(binDir)) {',
-    '        merged.PATH = curPath ? `${binDir}${pathDelimiter}${curPath}` : binDir;',
-    '      }',
-    '    }',
-    '    if (pyGuardDir) {',
-    '      const curPyPath = merged.PYTHONPATH || "";',
-    '      if (!curPyPath.split(pathDelimiter).includes(pyGuardDir)) {',
-    '        merged.PYTHONPATH = curPyPath ? `${pyGuardDir}${pathDelimiter}${curPyPath}` : pyGuardDir;',
-    '      }',
-    '    }',
-    '    return merged;',
-    '  };',
-    '',
-    '  const expandShellPositionalArgs = (script, posArgs) => {',
-    '    if (typeof script !== "string" || !script.includes("$") || !Array.isArray(posArgs) || posArgs.length === 0) return script;',
-    '    return script.replace(/\\$\\{([1-9]\\d*)\\}|\\$([1-9])/g, (full, braced, bare) => {',
-    '      const idx = Number(braced || bare) - 1;',
-    '      return idx >= 0 && idx < posArgs.length ? String(posArgs[idx] ?? "") : full;',
-    '    });',
-    '  };',
-    '',
-    '  const expandShellLocalAssignments = (script, envMap) => {',
-    '    if (typeof script !== "string" || !script.includes("=")) return script;',
-    '    const merged = { ...(envMap && typeof envMap === "object" ? envMap : process.env) };',
-    '    const assignRe = /(?:^|[;\\n&|{])\\s*(?:(?:export|local|readonly)\\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?!\\$\\(|`)(?:"([^"]*)"|\'([^\']*)\'|((?:\\\\.|[^\\s"\'`;|&<>()])*))/g;',
-    '    let changed = false;',
-    '    let m;',
-    '    while ((m = assignRe.exec(script)) !== null) {',
-    '      const key = m[1];',
-    '      const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] || "").replace(/\\\\(.)/g, "$1"));',
-    '      if (m[3] === undefined && (rawVal.includes("$(") || rawVal.includes("`"))) continue;',
-    '      merged[key] = m[3] !== undefined ? rawVal : expandShellVars(rawVal, merged);',
-    '      changed = true;',
-    '    }',
-    '    return changed ? expandShellVars(script, merged) : script;',
-    '  };',
-    '',
-    "  // 引号内的 <F> 等属于内层语言，不能作为 shell 重定向删除。",
-    "  const stripShellRedirections = script => String(script || \"\").replace(",
-    "    /\"([^\"\\\\]|\\\\.)*\"|'[^']*'|[0-9]*(?:>>?\\|?|&>|<>|<<<?|<<-?|<)[ \\t]*(?:\"[^\"]*\"|'[^']*'|(?:\\\\.|[^\\s\"'`;|&<>()])+)/g,",
-    "    token => token.startsWith(\"'\") || token.startsWith('\"') ? token : \" \",",
-    "  );",
-    '  const matchSplitProtectedRoot = (text, tail = "") => {',
-    '    if (typeof text !== "string" || !text.trim()) return null;',
-    '    const cleanedTail = String(tail || "").replace(/^\\/+/, "").replace(/\\/+$/, "");',
-    '    for (const entry of protectedRoots) {',
-    '      for (const prefix of [entry.canonical, entry.raw]) {',
-    '        if (!prefix) continue;',
-    '        const parent = dirname(prefix);',
-    '        const leaf = basename(prefix);',
-    '        if (parent && leaf && parent !== prefix && text.includes(parent) && text.includes(leaf)) {',
-    '          return { root: entry.root, path: cleanedTail || "." };',
-    '        }',
-    '      }',
-    '    }',
-    '    return null;',
-    '  };',
-    '',
-    '  const inspectUnresolvedWriteRedirects = (expandedScript, outerScript, baseCwd) => {',
-    "    const unresolved = [];",
-    "    for (const rawTarget of shellOutputTargets(outerScript)) {",
-    '      if (!rawTarget.includes("$")) continue;',
-    '      const varRe = /\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}|\\$([A-Za-z_][A-Za-z0-9_]*)/g;',
-    '      const vars = [];',
-    '      let vm;',
-    '      while ((vm = varRe.exec(rawTarget)) !== null) vars.push(vm[1] || vm[2]);',
-    '      const tail = rawTarget.replace(/^(?:\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|\\$[A-Za-z_][A-Za-z0-9_]*)+\\/?/, "");',
-    '      unresolved.push({ rawTarget, vars, tail });',
-    '    }',
-    '    if (unresolved.length === 0) return null;',
-    '',
-    '    // 提取脚本中所有变量赋值（含 p=$(...)、p=`...`、p="$a/$b"）用于追踪未解析写重定向目标来源',
-    '    const assigns = new Map();',
-    '    const assignHeadRe = /(?:^|[;\\n&|{])\\s*(?:(?:export|local|readonly)\\s+)?([A-Za-z_][A-Za-z0-9_]*)=/g;',
-    '    let am;',
-    '    const src = String(expandedScript || "");',
-    '    while ((am = assignHeadRe.exec(src)) !== null) {',
-    '      const key = am[1];',
-    '      let j = am.index + am[0].length;',
-    '      let depth = 0;',
-    '      let inS = false;',
-    '      let inD = false;',
-    '      const start = j;',
-    '      while (j < src.length) {',
-    '        const c = src[j];',
-    '        if (!inS && c === "\\\\" && j + 1 < src.length) { j += 2; continue; }',
-    '        if (!inD && c === "\'") { inS = !inS; j += 1; continue; }',
-    '        if (!inS && c === "\\"") { inD = !inD; j += 1; continue; }',
-    '        if (!inS && !inD) {',
-    '          if (c === "(") depth += 1;',
-    '          else if (c === ")" && depth > 0) depth -= 1;',
-    '          else if (depth === 0 && (c === ";" || c === "\\n" || c === "&" || c === "|" || c === "}")) break;',
-    '        }',
-    '        j += 1;',
-    '      }',
-    '      assigns.set(key, src.slice(start, j).trim());',
-    '    }',
-    '',
-    '    const collectVarRhs = (names) => {',
-    '      const visited = new Set();',
-    '      const queue = [...names];',
-    '      const parts = [];',
-    '      while (queue.length > 0) {',
-    '        const k = queue.shift();',
-    '        if (!k || visited.has(k)) continue;',
-    '        visited.add(k);',
-    '        const rhs = assigns.get(k);',
-    '        if (!rhs) continue;',
-    '        parts.push(rhs);',
-    '        const refRe = /\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}|\\$([A-Za-z_][A-Za-z0-9_]*)/g;',
-    '        let refm;',
-    '        while ((refm = refRe.exec(rhs)) !== null) queue.push(refm[1] || refm[2]);',
-    '      }',
-    '      return parts.join(" ");',
-    '    };',
-    '',
-    '    for (const item of unresolved) {',
-    '      const rhsText = collectVarRhs(item.vars);',
-    '      const searchText = rhsText || src;',
-    '      const directHit = extractProtectedMatchFromText(searchText, baseCwd);',
-    '      if (directHit) {',
-    '        const cleanedTail = item.tail && !item.tail.includes("$") ? item.tail.replace(/^\\/+/, "") : "";',
-    '        const finalPath = directHit.path === "." && cleanedTail ? cleanedTail : directHit.path;',
-    '        return { root: directHit.root, path: finalPath };',
-    '      }',
-    '      const splitHit = matchSplitProtectedRoot(searchText, item.tail && !item.tail.includes("$") ? item.tail : "");',
-    '      if (splitHit) return splitHit;',
-    '    }',
-    '    return null;',
-    '  };',
-    '',
-    '  const extractShellSubstitutions = (script) => {',
-    '    const s = String(script || "");',
-    '    const bodies = [];',
-    '    let outer = "";',
-    '    let i = 0;',
-    '    let inSingle = false;',
-    '    let inDouble = false;',
-    '    while (i < s.length) {',
-    '      const ch = s[i];',
-    '      if (!inSingle && ch === "\\\\" && i + 1 < s.length) {',
-    '        outer += ch + s[i + 1];',
-    '        i += 2;',
-    '        continue;',
-    '      }',
-    '      if (!inDouble && ch === "\'") {',
-    '        inSingle = !inSingle;',
-    '        outer += ch;',
-    '        i += 1;',
-    '        continue;',
-    '      }',
-    '      if (!inSingle && ch === "\\"") {',
-    '        inDouble = !inDouble;',
-    '        outer += ch;',
-    '        i += 1;',
-    '        continue;',
-    '      }',
-    '      if (!inSingle) {',
-    '        const isCmdSub = ch === "$" && s[i + 1] === "(" && s[i + 2] !== "(";',
-    '        const isProcSub = !inDouble && (ch === "<" || ch === ">") && s[i + 1] === "(";',
-    '        if (isCmdSub || isProcSub) {',
-    '          let j = i + 2;',
-    '          let parenDepth = 1;',
-    '          let subSingle = false;',
-    '          let subDouble = false;',
-    '          while (j < s.length && parenDepth > 0) {',
-    '            const c = s[j];',
-    '            if (!subSingle && c === "\\\\" && j + 1 < s.length) { j += 2; continue; }',
-    '            if (!subDouble && c === "\'") { subSingle = !subSingle; j += 1; continue; }',
-    '            if (!subSingle && c === "\\"") { subDouble = !subDouble; j += 1; continue; }',
-    '            if (!subSingle && !subDouble) {',
-    '              if (c === "(") parenDepth += 1;',
-    '              else if (c === ")") parenDepth -= 1;',
-    '            }',
-    '            if (parenDepth > 0) j += 1;',
-    '          }',
-    '          if (parenDepth !== 0) return { ok: false, bodies, outer: s };',
-    '          bodies.push(s.slice(i + 2, j));',
-    '          outer += " ";',
-    '          i = j + 1;',
-    '          continue;',
-    '        }',
-    '        if (ch === "`") {',
-    '          let j = i + 1;',
-    '          while (j < s.length) {',
-    '            if (s[j] === "\\\\" && j + 1 < s.length) { j += 2; continue; }',
-    '            if (s[j] === "`") break;',
-    '            j += 1;',
-    '          }',
-    '          if (j >= s.length) return { ok: false, bodies, outer: s };',
-    '          bodies.push(s.slice(i + 1, j));',
-    '          outer += " ";',
-    '          i = j + 1;',
-    '          continue;',
-    '        }',
-    '      }',
-    '      outer += ch;',
-    '      i += 1;',
-    '    }',
-    '    return { ok: true, bodies, outer };',
-    '  };',
-    '',
-    '  const splitShellWords = (seg) => {',
-    '    const out = [];',
-    '    const re = /"([^"]*)"|\'([^\']*)\'|((?:\\\\.|[^\\s"\']+)+)/g;',
-    '    let m;',
-    '    while ((m = re.exec(String(seg || ""))) !== null) {',
-    '      if (m[1] !== undefined) out.push(m[1]);',
-    '      else if (m[2] !== undefined) out.push(m[2]);',
-    '      else if (m[3] !== undefined) out.push(m[3].replace(/\\\\(.)/g, "$1"));',
-    '    }',
-    '    return out;',
-    '  };',
-    '',
-    '  const ENV_INTERPRETER_CMDS = new Set(["python", "python3", "ruby", "perl", "php", "lua"]);',
-    '  const IGNORED_ENV_KEYS = new Set(["PATH", "Path", "NODE_OPTIONS", "PYTHONPATH", "PWD", "OLDPWD", "INIT_CWD", "TMPDIR", "TEMP", "TMP"]);',
-    '',
-    '  const inspectReferencedEnvValues = (fnName, opts, argTexts, baseCwd) => {',
-    '    const envMap = opts && typeof opts === "object" && opts.env && typeof opts.env === "object" ? opts.env : process.env;',
-    '    const hasExplicitEnv = Boolean(opts && typeof opts === "object" && opts.env && typeof opts.env === "object");',
-    '    const joinedArgs = argTexts.join(" ");',
-    '    for (const [k, v] of Object.entries(envMap)) {',
-    '      if (typeof v !== "string" || !v.trim()) continue;',
-    '      if (IGNORED_ENV_KEYS.has(k) || k.startsWith("VIDEO_STUDIO_REPLICA_")) continue;',
-    '      const isHomeOrChanged = k === "HOME" || k === "USERPROFILE" || (hasExplicitEnv && envMap[k] !== process.env[k]);',
-    '      if (!isHomeOrChanged && (!joinedArgs || !joinedArgs.includes(k))) continue;',
-    '      if ((k === "HOME" || k === "USERPROFILE") && joinedArgs) {',
-    '        const tildeRe = /~\\/([^\\s"\'`;|&<>()\\\\]+)/g;',
-    '        let tm;',
-    '        while ((tm = tildeRe.exec(joinedArgs)) !== null) {',
-    '          const mExact = matchProtected(join(v, tm[1]), baseCwd);',
-    '          if (mExact) return recordViolation(mExact, `child_process.${fnName}:env:${k}`);',
-    '        }',
-    '      }',
-    '      const m = matchProtected(v, baseCwd);',
-    '      if (m) return recordViolation(m, `child_process.${fnName}:env:${k}`);',
-    '    }',
-    '    return null;',
-    '  };',
-    '',
-    '  const readInspectableScriptText = (rawCandidate, baseCwd) => {',
-    '    if (typeof rawCandidate !== "string" || !rawCandidate.trim() || rawCandidate.startsWith("-")) return null;',
-    '    const expanded = expandTilde(rawCandidate.trim());',
-    '    const absPath = isAbsolute(expanded) ? resolve(expanded) : resolve(baseCwd, expanded);',
-    '    try {',
-    '      const st = origStatSync(absPath);',
-    '      if (!st.isFile() || st.size <= 0 || st.size > 262144) return null;',
-    '      const buf = origReadFileSync(absPath);',
-    '      if (buf.includes(0)) return null;',
-    '      return buf.toString("utf8");',
-    '    } catch {',
-    '      return null;',
-    '    }',
-    '  };',
-    '',
-    "  // 只读复制品里的短路径值，不执行脚本的命令替换，也不把文件正文写入报告。",
-    "  const readCopyPath = (file, cwd) => {",
-    "    if (!file || !copyRoot) return null;",
-    "    const path = canonicalize(resolve(cwd, file));",
-    "    if (!isInsidePath(path, copyRoot)) return null;",
-    "    const value = readInspectableScriptText(path, cwd)?.trimEnd();",
-    "    return value && value.length <= 4096 && isAbsolute(value) && !/[\\r\\n]/.test(value)",
-    "      && matchProtected(value, cwd) ? value : null;",
-    "  };",
-    "",
-    "  const resolveShellPaths = (script, cwd) => {",
-    "    // 仅解析单行路径文件的读取。保留其他命令供原有子命令检查，不执行脚本。",
-    "    const quoted = value => value && !/[\"$\\\\\\x60]/.test(value) ? JSON.stringify(value) : null;",
-    "    // 原命令仍由 inspectShellScriptText 检查。只把复制品里的路径值传给引用它的命令。",
-    "    const bindings = Object.create(null);",
-    "    const assignments = /(?:^|[;\\n&|])\\s*(?:export\\s+|local\\s+)?(\\w+)=[\"']?\\$\\(([^()\\n;&|<>]+)\\)/g;",
-    "    for (const [, key, body] of script.matchAll(assignments)) {",
-    "      const words = splitShellWords(body);",
-    "      const command = basename(words.shift() || \"\");",
-    "      const file = words.at(-1);",
-    "      if (!file || file.startsWith(\"-\")) continue;",
-    "      const value = command === \"dirname\" ? dirname(file) : readCopyPath(file, cwd);",
-    "      if (quoted(value)) bindings[key] = value;",
-    "    }",
-    "    return expandShellVars(script, bindings).replace(/(^|[;\\n])\\s*(?:IFS=(?:\"\"|'')?\\s+)?read\\s+(?:-r\\s+)?(\\w+)\\s*<\\s*(\"[^\"]+\"|'[^']+'|[^\\s;<>|&]+)/g,",
-    "      (full, prefix, name, arg) => {",
-    "        const value = quoted(readCopyPath(splitShellWords(arg)[0], cwd));",
-    "        return value ? prefix + name + \"=\" + value : full;",
-    "      });",
-    "  };",
-    "",
-    "  const resolvePerlPaths = (script, cwd, env) => {",
-    "    const handles = new Map();",
-    "    const values = new Map();",
-    "    // 按语句顺序关联文件句柄、读出的路径和最终 open 的模式。",
-    "    return script.split(\";\").map(statement => {",
-    "      if (/^\\s*chomp\\s+\\$\\w+\\s*$/.test(statement)) return statement;",
-    "      const literal = statement.match(/^\\s*(?:my\\s+)?\\$(\\w+)\\s*=\\s*([\"'])([^\"'\\n]+)\\2\\s*$/);",
-    "      if (literal) {",
-    "        values.set(literal[1], literal[3]);",
-    "        return \"\";",
-    "      }",
-    "      const read = statement.match(/\\$(\\w+)\\s*=\\s*(?:<\\$?(\\w+)>|readline\\s*\\(\\s*\\$?(\\w+)\\s*\\))/);",
-    "      if (read) {",
-    "        values.set(read[1], readCopyPath(handles.get(read[2] || read[3]), cwd));",
-    "        return statement;",
-    "      }",
-    "      // 文件属性测试和输出普通标量不以该路径为写入目标。",
-    "      if (/^\\s*-[efdrs]\\s+\\$\\w+(?:\\s*\\.\\s*[\"'][^\"'$@\\\\\\x60]*[\"'])?(?:\\s+or\\s+die)?\\s*$/.test(statement)) return \"\";",
-    "      if (/^\\s*print\\s+(?:\\$\\w+|\"\\$\\w+(?:\\\\n)?\")\\s*$/.test(statement)) return \"\";",
-    "      const resolved = statement.replace(/\\$(?:ENV\\{(\\w+)\\}|(\\w+))(?:\\s*\\.\\s*([\"'])(\\/[^\"'\\n]*)\\3)?/g,",
-    "        (full, key, name, delim, suffix) => {",
-    "          const root = key ? env[key] : values.get(name);",
-    "          return root && matchProtected(root, cwd) ? JSON.stringify(root + (suffix ?? \"\")) : full;",
-    "        });",
-    "      return resolved.replace(/\\bopen\\s*\\(\\s*(?:my\\s+)?\\$?(\\w+)\\s*,\\s*[\"']<[\"']\\s*,\\s*(?:([\"'])([^\"'\\n]+)\\2|\\$(\\w+))\\s*\\)/g,",
-    "        (full, handle, quote, file, name) => {",
-    "          handles.set(handle, file ?? values.get(name));",
-    "          return \"open()\";",
-    "        });",
-    "    }).join(\";\");",
-    "  };",
-    "  const isReadOnlyPerlProbe = checked => {",
-    "    // 只读 open 在解析后变为占位符。逐项消去局部计数、句柄读取和控制流，残余操作继续拒绝。",
-    "    if (!checked.includes(\"open()\")) return false;",
-    "    const remaining = checked",
-    "      .replace(/\\bopen\\(\\)(?:\\s+or\\s+die)?/g, \"\")",
-    "      .replace(/\\bclose\\(\\$?\\w+\\)/g, \"\")",
-    "      .replace(/\\b(?:print\\s*<\\$?\\w+>|while\\s*\\(\\s*<\\$?\\w+>\\s*\\))/g, \"\")",
-    "      .replace(/\\bmy\\s+\\$\\w+\\s*=\\s*\\d+|\\$\\w+\\+\\+|\\bexit\\s+\\d+/g, \"\")",
-    "      .replace(/\\bprint\\s+\\$\\w+/g, \"\");",
-    "    return /^[\\s;{}]*$/.test(remaining);",
-    "  };",
-    '  const splitShellSegments = (script) => {',
-    '    const s = String(script || "");',
-    '    const segments = [];',
-    '    let cur = "";',
-    '    let inSingle = false;',
-    '    let inDouble = false;',
-    '    let escaped = false;',
-    '    const flush = () => {',
-    '      const trimmed = cur.trim().replace(/^[{(]+\\s*/, "").replace(/\\s*[})]+$/, "").trim();',
-    '      if (trimmed) segments.push(trimmed);',
-    '      cur = "";',
-    '    };',
-    '    for (let i = 0; i < s.length; i += 1) {',
-    '      const ch = s[i];',
-    '      if (escaped) { cur += ch; escaped = false; continue; }',
-    '      if (inSingle) { cur += ch; if (ch === "\'") inSingle = false; continue; }',
-    '      if (ch === "\\\\") { cur += ch; escaped = true; continue; }',
-    '      if (inDouble) { cur += ch; if (ch === "\\"") inDouble = false; continue; }',
-    '      if (ch === "\'") { cur += ch; inSingle = true; continue; }',
-    '      if (ch === "\\"") { cur += ch; inDouble = true; continue; }',
-    '      if (ch === ";" || ch === "\\n" || ch === "\\r") { flush(); continue; }',
-    '      if (ch === "&" && s[i + 1] === "&") { flush(); i += 1; continue; }',
-    '      if (ch === "|" && s[i + 1] === "|") { flush(); i += 1; continue; }',
-    '      if (ch === "|") { flush(); continue; }',
-    '      cur += ch;',
-    '    }',
-    '    flush();',
-    '    return segments;',
-    '  };',
-    '',
-    '  const pySiteCustomizeFile = pyGuardDir ? join(pyGuardDir, "sitecustomize.py") : null;',
-    '  const rewriteIsolatedPythonArgs = (cmdRaw, argsList) => {',
-    '    if (!pySiteCustomizeFile || !Array.isArray(argsList)) return null;',
-    '    const baseCmd = basename(String(cmdRaw || "")).toLowerCase().replace(/\\.exe$/, "");',
-    '    if (!/^python(\\d+(\\.\\d+)*)?$/.test(baseCmd)) return null;',
-    '    const strArgs = argsList.map((a) => String(a ?? ""));',
-    '    let disablesSite = false;',
-    '    let mode = null;',
-    '    let targetIdx = -1;',
-    '    for (let i = 0; i < strArgs.length; i += 1) {',
-    '      const a = strArgs[i];',
-    '      if (a === "-V" || a === "--version" || a === "-h" || a === "--help") return null;',
-    '      if (a === "-c") { mode = "c"; targetIdx = i + 1; break; }',
-    '      if (a === "-m") { mode = "m"; targetIdx = i + 1; break; }',
-    '      if (a === "-") return null;',
-    '      if (a === "--") { if (i + 1 < strArgs.length) { mode = "script"; targetIdx = i + 1; } break; }',
-    '      if (!a.startsWith("-")) { mode = "script"; targetIdx = i; break; }',
-    '      if (a === "-I" || a === "-E" || a === "-S" || /^-[a-zA-Z]*[IES][a-zA-Z]*$/.test(a)) { disablesSite = true; continue; }',
-    '      if (a === "-W" || a === "-X") { i += 1; continue; }',
-    '    }',
-    '    if (!disablesSite || !mode || targetIdx < 0 || targetIdx >= strArgs.length) return null;',
-    '    const loader = `import importlib.util as _vu; _vs=_vu.spec_from_file_location("_vs_py_guard", ${JSON.stringify(pySiteCustomizeFile)}); _vm=_vu.module_from_spec(_vs); _vs.loader.exec_module(_vm); `;',
-    '    if (mode === "c") {',
-    '      const wrapped = `${loader}exec(compile(${JSON.stringify(strArgs[targetIdx])}, "<string>", "exec"), {"__name__": "__main__"})`;',
-    '      const out = [...strArgs];',
-    '      out[targetIdx] = wrapped;',
-    '      return out;',
-    '    }',
-    '    if (mode === "m") {',
-    '      const modName = strArgs[targetIdx];',
-    '      const wrapped = `${loader}import runpy as _vr, sys as _vsys; _vsys.argv=[${JSON.stringify(modName)}, *_vsys.argv[1:]]; _vr.run_module(${JSON.stringify(modName)}, run_name="__main__", alter_sys=True)`;',
-    '      return [...strArgs.slice(0, targetIdx - 1), "-c", wrapped, ...strArgs.slice(targetIdx + 1)];',
-    '    }',
-    '    const scriptPath = strArgs[targetIdx];',
-    '    const wrapped = `${loader}import runpy as _vr, sys as _vsys; _vsys.argv=[${JSON.stringify(scriptPath)}, *_vsys.argv[1:]]; _vr.run_path(${JSON.stringify(scriptPath)}, run_name="__main__")`;',
-    '    return [...strArgs.slice(0, targetIdx), "-c", wrapped, ...strArgs.slice(targetIdx + 1)];',
-    '  };',
-    '',
-    '  const inspectDirectCommandArgs = (fnName, baseCmd, cmdRaw, strArgs, baseCwd, cwdMatch, opts, depth = 0, canRewriteArgs = false) => {',
-    '    if (STRICT_READONLY_CMDS.has(baseCmd)) return null;',
-    '',
-    '    if (baseCmd === "env") {',
-    '      const extraEnv = {};',
-    '      let stripRisk = false;',
-    '      let chdirTarget = null;',
-    '      let idx = 0;',
-    '      while (idx < strArgs.length) {',
-    '        const a = strArgs[idx];',
-    '        if (a === "--") { idx += 1; break; }',
-    '        if (a === "-i" || a === "-" || a === "--ignore-environment") { stripRisk = true; idx += 1; continue; }',
-    '        if (a === "-0" || a === "--null" || a === "-v" || a === "--debug") { idx += 1; continue; }',
-    '        if (a === "-u" || a === "--unset") { stripRisk = true; idx += 2; continue; }',
-    '        if (a.startsWith("--unset=")) { stripRisk = true; idx += 1; continue; }',
-    '        if (a === "-S" || a === "--split-string" || a.startsWith("-S") || a.startsWith("--split-string=")) { stripRisk = true; break; }',
-    '        if (a === "-P") { idx += 2; continue; }',
-    '        if (a === "-C" || a === "--chdir") { chdirTarget = strArgs[idx + 1] ?? null; idx += 2; continue; }',
-    '        if (a.startsWith("--chdir=")) { chdirTarget = a.slice("--chdir=".length); idx += 1; continue; }',
-    '        if (a.startsWith("-")) { stripRisk = true; idx += 1; continue; }',
-    '        const eq = a.indexOf("=");',
-    '        if (eq > 0) {',
-    '          const k = a.slice(0, eq);',
-    '          const v = a.slice(eq + 1);',
-    '          if (k === "NODE_OPTIONS" || k === "PYTHONPATH") stripRisk = true;',
-    '          extraEnv[k] = v;',
-    '          idx += 1;',
-    '          continue;',
-    '        }',
-    '        break;',
-    '      }',
-    '      if (chdirTarget) {',
-    '        const chMatch = matchProtected(chdirTarget, baseCwd);',
-    '        if (chMatch) return recordViolation(chMatch, `child_process.${fnName}:chdir`);',
-    '      }',
-    '      if (idx >= strArgs.length) return null;',
-    '      if (!stripRisk && depth < 4) {',
-    '        const subCmd = strArgs[idx];',
-    '        const subArgs = strArgs.slice(idx + 1);',
-    '        const baseEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
-    '        const nextOpts = { ...(opts && typeof opts === "object" ? opts : {}), env: { ...baseEnv, ...extraEnv } };',
-    '        if (chdirTarget) nextOpts.cwd = isAbsolute(chdirTarget) ? chdirTarget : resolve(baseCwd, chdirTarget);',
-    '        return inspectChildCall(fnName, subCmd, subArgs, nextOpts, false, depth + 1);',
-    '      }',
-    '    }',
-    '',
-    '    if (baseCmd === "git") {',
-    '      const { subcmd, rest } = parseGitSubcommand(strArgs);',
-    '      const isReadOnlyGit = GIT_READONLY_SUBCMDS.has(subcmd) || (subcmd === "hash-object" && !rest.includes("-w")) || (subcmd === "config" && isReadOnlyGitConfig(rest));',
-    '      if (isReadOnlyGit) {',
-    '        const envMap = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
-    '        for (const traceKey of ["GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_PACKET", "GIT_TRACE_SETUP"]) {',
-    '          const tv = envMap && typeof envMap[traceKey] === "string" ? envMap[traceKey] : "";',
-    '          if (tv && (isAbsolute(tv) || tv.startsWith("~") || tv.includes("/"))) {',
-    '            const tm = matchProtected(tv, baseCwd);',
-    '            if (tm) return recordViolation(tm, `child_process.${fnName}:env:${traceKey}`);',
-    '          }',
-    '        }',
-    '        let endOpts = false;',
-    '        for (let i = 0; i < strArgs.length; i += 1) {',
-    '          const a = strArgs[i];',
-    '          if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '          if (endOpts) continue;',
-    '          let outTarget = null;',
-    '          if (a === "--output" || a === "--output-directory" || a === "-o") {',
-    '            outTarget = strArgs[++i] ?? null;',
-    '          } else if (a.startsWith("--output=")) {',
-    '            outTarget = a.slice("--output=".length);',
-    '          } else if (a.startsWith("--output-directory=")) {',
-    '            outTarget = a.slice("--output-directory=".length);',
-    '          } else if (a.startsWith("-o") && a.length > 2) {',
-    '            outTarget = a.slice(2);',
-    '          } else if (a === "-c" && i + 1 < strArgs.length) {',
-    '            const cfgHit = extractProtectedMatchFromText(strArgs[++i], baseCwd);',
-    '            if (cfgHit) return recordViolation(cfgHit, `child_process.${fnName}`);',
-    '          }',
-    '          if (outTarget) {',
-    '            const m = matchProtected(outTarget, baseCwd);',
-    '            if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '          }',
-    '        }',
-    '        return null;',
-    '      }',
-    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
-    '      for (const text of strArgs) {',
-    '        const m = extractProtectedMatchFromText(text, baseCwd);',
-    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "cp" || baseCmd === "install" || baseCmd === "ln") {',
-    '      let explicitTargetDir = null;',
-    '      let isSymbolicLink = false;',
-    '      const positionals = [];',
-    '      let stopFlags = false;',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!stopFlags && a === "--") { stopFlags = true; continue; }',
-    '        if (!stopFlags && (a === "-t" || a === "--target-directory")) { explicitTargetDir = strArgs[i + 1] || null; i += 1; continue; }',
-    '        if (!stopFlags && a.startsWith("--target-directory=")) { explicitTargetDir = a.slice("--target-directory=".length); continue; }',
-    '        if (!stopFlags && baseCmd === "ln" && (a === "-s" || a === "--symbolic" || /^-[a-zA-Z]*s[a-zA-Z]*$/.test(a))) { isSymbolicLink = true; continue; }',
-    '        if (!stopFlags && a.startsWith("-")) continue;',
-    '        positionals.push(a);',
-    '      }',
-    '      const isHardLink = baseCmd === "ln" && !isSymbolicLink;',
-    '      const candidates = isHardLink',
-    '        ? [...positionals, ...(explicitTargetDir ? [explicitTargetDir] : [])]',
-    '        : (explicitTargetDir ? [explicitTargetDir] : (positionals.length >= 2 ? [positionals[positionals.length - 1]] : positionals));',
-    '      for (const target of candidates) {',
-    '        const m = matchProtected(target, baseCwd);',
-    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "ffmpeg") {',
-    '      const envMap = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
-    '      const ffreport = envMap && typeof envMap.FFREPORT === "string" ? envMap.FFREPORT : "";',
-    '      if (ffreport) {',
-    '        let hasFileSpec = false;',
-    '        for (const part of ffreport.split(":")) {',
-    '          if (part.startsWith("file=")) {',
-    '            hasFileSpec = true;',
-    '            const fp = matchProtected(part.slice(5), baseCwd);',
-    '            if (fp) return recordViolation(fp, `child_process.${fnName}:env:FFREPORT`);',
-    '          }',
-    '        }',
-    '        const fm = extractProtectedMatchFromText(ffreport, baseCwd);',
-    '        if (fm) return recordViolation(fm, `child_process.${fnName}:env:FFREPORT`);',
-    '        if (!hasFileSpec && cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:env:FFREPORT`);',
-    '      }',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    `        if (${JSON.stringify(mediaValueOptions)}.includes(a.split(":", 1)[0])) { i += 1; continue; }`,
-    '        if (a === "-report" && cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:report`);',
-    '        if (a.startsWith("-")) continue;',
-    '        const m = matchProtected(a, baseCwd) || extractProtectedMatchFromText(a, baseCwd);',
-    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "sed") {',
-    '      let inPlace = false;',
-    '      let hasScriptFile = false;',
-    '      let endOpts = false;',
-    '      const scripts = [];',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '        if (!endOpts && a.startsWith("-") && a.length > 1) {',
-    '          if (a === "-i" || a === "--in-place" || a.startsWith("--in-place=") || /^-[a-zA-Z]*i/.test(a)) { inPlace = true; continue; }',
-    '          if (a === "-e" || a === "--expression") { if (i + 1 < strArgs.length) scripts.push(strArgs[++i]); continue; }',
-    '          if (a.startsWith("--expression=")) { scripts.push(a.slice("--expression=".length)); continue; }',
-    '          if (a === "-f" || a === "--file") { hasScriptFile = true; i += 1; continue; }',
-    '          if (a.startsWith("--file=") || /^-[a-zA-Z]*f/.test(a)) { hasScriptFile = true; continue; }',
-    '          continue;',
-    '        }',
-    '        if (!hasScriptFile && scripts.length === 0) {',
-    '          scripts.push(a);',
-    '        }',
-    '      }',
-    '      const hasSedWrite = (s) =>',
-    '        /(?:^|[;{}\\n\\r])\\s*(?:[0-9$,!]|\\/[^/\\n]*\\/)*\\s*[wW]\\s*\\S/.test(s) ||',
-    '        /s([^\\s\\n\\r])[^\\n\\r]*\\1[^\\n\\r]*\\1[0-9gIpPi]*[wW]/.test(s);',
-    '      if (!inPlace && !hasScriptFile && scripts.length > 0 && scripts.every((s) => !hasSedWrite(s))) {',
-    '        return null;',
-    '      }',
-    '    }',
-    '',
-    '    if (baseCmd === "awk" || baseCmd === "gawk" || baseCmd === "mawk" || baseCmd === "nawk") {',
-    '      let hasUnsafeFlag = false;',
-    '      let endOpts = false;',
-    '      let program = null;',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '        if (!endOpts && a.startsWith("-") && a.length > 1) {',
-    '          if (a === "-f" || a === "--file" || a === "-i" || a === "--include" || a === "-E" || a === "--exec") { hasUnsafeFlag = true; i += 1; continue; }',
-    '          if (a.startsWith("--file=") || a.startsWith("--include=") || a.startsWith("--exec=") || a.startsWith("-f") || a.startsWith("-i")) { hasUnsafeFlag = true; continue; }',
-    '          if (a === "-F" || a === "-v" || a === "--field-separator" || a === "--assign") { i += 1; continue; }',
-    '          continue;',
-    '        }',
-    '        if (program === null) program = a;',
-    '      }',
-    '      const hasAwkWrite = (p) =>',
-    '        /\\bsystem\\s*\\(/.test(p) || />>/.test(p) || /\\|/.test(p) || /(?:print|printf)\\b[^;\\n]*>/.test(p);',
-    '      if (!hasUnsafeFlag && typeof program === "string" && !hasAwkWrite(program)) {',
-    '        return null;',
-    '      }',
-    '    }',
-    '',
-    '    if (baseCmd === "ffprobe") {',
-    '      const envMap = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
-    '      const ffreport = envMap && typeof envMap.FFREPORT === "string" ? envMap.FFREPORT : "";',
-    '      if (ffreport) {',
-    '        let hasFileSpec = false;',
-    '        for (const part of ffreport.split(":")) {',
-    '          if (part.startsWith("file=")) {',
-    '            hasFileSpec = true;',
-    '            const fp = matchProtected(part.slice(5), baseCwd);',
-    '            if (fp) return recordViolation(fp, `child_process.${fnName}:env:FFREPORT`);',
-    '          }',
-    '        }',
-    '        const fm = extractProtectedMatchFromText(ffreport, baseCwd);',
-    '        if (fm) return recordViolation(fm, `child_process.${fnName}:env:FFREPORT`);',
-    '        if (!hasFileSpec && cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:env:FFREPORT`);',
-    '      }',
-    '      let endOpts = false;',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '        if (endOpts) continue;',
-    '        let outTarget = null;',
-    '        if (a === "-o" || a === "-output" || a === "--output") { outTarget = strArgs[++i] ?? null; }',
-    '        else if (a.startsWith("--output=")) { outTarget = a.slice("--output=".length); }',
-    '        else if (a.startsWith("-output=")) { outTarget = a.slice("-output=".length); }',
-    '        else if (a.startsWith("-o=")) { outTarget = a.slice(3); }',
-    '        else if (a.startsWith("-o") && a.length > 2 && !a.startsWith("-of")) { outTarget = a.slice(2); }',
-    '        else if (a === "-report" && cwdMatch) { return recordViolation(cwdMatch, `child_process.${fnName}:report`); }',
-    '        if (outTarget) {',
-    '          const m = matchProtected(outTarget, baseCwd);',
-    '          if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '        }',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "sort" || baseCmd === "base64" || baseCmd === "tree") {',
-    '      let endOpts = false;',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '        if (endOpts) continue;',
-    '        let outTarget = null;',
-    '        if (a === "-o" || a === "--output") { outTarget = strArgs[++i] ?? null; }',
-    '        else if (a.startsWith("--output=")) { outTarget = a.slice("--output=".length); }',
-    '        else if (/^-[a-zA-Z]*o$/.test(a)) { outTarget = strArgs[++i] ?? null; }',
-    '        else if (a.startsWith("-o") && a.length > 2) { outTarget = a.slice(2); }',
-    '        if (outTarget) {',
-    '          const m = matchProtected(outTarget, baseCwd);',
-    '          if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '        }',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "uniq") {',
-    '      let endOpts = false;',
-    '      const positionals = [];',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '        if (!endOpts && a.startsWith("-") && a.length > 1) {',
-    '          if (a === "-f" || a === "-s" || a === "-w" || a === "--skip-fields" || a === "--skip-chars" || a === "--check-chars") { i += 1; }',
-    '          continue;',
-    '        }',
-    '        positionals.push(a);',
-    '      }',
-    '      if (positionals.length >= 2) {',
-    '        const m = matchProtected(positionals[1], baseCwd);',
-    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "find") {',
-    '      const mutatingFindFlags = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]);',
-    '      if (!strArgs.some((a) => mutatingFindFlags.has(a))) return null;',
-    '    }',
-    '',
-    '    if (/^python(\\d+(\\.\\d+)*)?$/.test(baseCmd)) {',
-    '      // 正常启用 sitecustomize.py（PYTHONPATH 审计钩子）时，按精确运行期路径拦截所有写操作并放行只读；',
-    '      // 若传入 -I/-E/-S 禁用 PYTHONPATH/site，则仅按输入/输出放行 -m json.tool，其余走静态参数与环境变量全检',
-    '      let modIdx = -1;',
-    '      let hasUnsafePyFlag = false;',
-    '      let disablesSiteGuard = false;',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (a === "-m") { modIdx = i; break; }',
-    '        if (a === "-c" || a === "--" || !a.startsWith("-")) { hasUnsafePyFlag = true; break; }',
-    '        if (a === "-I" || a === "-E" || a === "-S" || /^-[a-zA-Z]*[IES][a-zA-Z]*$/.test(a)) {',
-    '          disablesSiteGuard = true;',
-    '          continue;',
-    '        }',
-    '        if (a === "-W" || a === "-X") { i += 1; continue; }',
-    '      }',
-    '      if (pyGuardDir && (!disablesSiteGuard || (canRewriteArgs && rewriteIsolatedPythonArgs(cmdRaw, strArgs)))) {',
-    '        return null;',
-    '      }',
-    '      if (!hasUnsafePyFlag && modIdx >= 0 && strArgs[modIdx + 1] === "json.tool") {',
-    '        const modArgs = strArgs.slice(modIdx + 2);',
-    '        let endOpts = false;',
-    '        const positionals = [];',
-    '        for (let i = 0; i < modArgs.length; i += 1) {',
-    '          const a = modArgs[i];',
-    '          if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '          if (!endOpts && a.startsWith("-") && a.length > 1) {',
-    '            if (a === "--indent") { i += 1; }',
-    '            continue;',
-    '          }',
-    '          positionals.push(a);',
-    '        }',
-    '        if (positionals.length >= 2) {',
-    '          const m = matchProtected(positionals[1], baseCwd);',
-    '          if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '        }',
-    '        return null;',
-    '      }',
-    '    }',
-    '',
-    '    if (baseCmd === "gzip" || baseCmd === "gunzip" || baseCmd === "bzip2" || baseCmd === "bunzip2" || baseCmd === "xz" || baseCmd === "unxz") {',
-    '      const isReadOnlyArchiveFlag = (a) =>',
-    '        a === "-c" || a === "--stdout" || a === "--to-stdout" || a === "-t" || a === "--test" || a === "-l" || a === "--list" || /^-[a-zA-Z]*[ctl][a-zA-Z]*$/.test(a);',
-    '      let roArchive = false;',
-    '      for (const a of strArgs) {',
-    '        if (a === "--") break;',
-    '        if (isReadOnlyArchiveFlag(a)) { roArchive = true; break; }',
-    '      }',
-    '      if (roArchive) return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "tar") {',
-    '      let isList = false;',
-    '      let isMutating = false;',
-    '      for (const a of strArgs) {',
-    '        if (a === "--") break;',
-    '        if (a === "--list" || a === "-t") isList = true;',
-    '        else if (a === "--create" || a === "--extract" || a === "--get" || a === "--append" || a === "--update" || a === "--delete") isMutating = true;',
-    '        else if (a.startsWith("-") && !a.startsWith("--")) {',
-    '          if (a.includes("t")) isList = true;',
-    '          if (/[cxru]/.test(a)) isMutating = true;',
-    '        }',
-    '      }',
-    '      if (isList && !isMutating) return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "unzip") {',
-    '      let roUnzip = false;',
-    '      for (const a of strArgs) {',
-    '        if (a === "--") break;',
-    '        if (a === "-l" || a === "-Z" || a === "-t" || a === "-p" || /^-[a-zA-Z]*[ltpZ][a-zA-Z]*$/.test(a)) { roUnzip = true; break; }',
-    '      }',
-    '      if (roUnzip) return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "iconv") {',
-    '      let endOpts = false;',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '        if (endOpts) continue;',
-    '        let outTarget = null;',
-    '        if (a === "-o" || a === "--output") { outTarget = strArgs[++i] ?? null; }',
-    '        else if (a.startsWith("--output=")) { outTarget = a.slice("--output=".length); }',
-    '        else if (a.startsWith("-o") && a.length > 2) { outTarget = a.slice(2); }',
-    '        if (outTarget) {',
-    '          const m = matchProtected(outTarget, baseCwd);',
-    '          if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '        }',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "xxd") {',
-    '      let endOpts = false;',
-    '      const positionals = [];',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
-    '        if (!endOpts && a.startsWith("-") && a.length > 1) {',
-    '          if (a === "-c" || a === "-g" || a === "-l" || a === "-o" || a === "-s" || a === "-n") { i += 1; }',
-    '          continue;',
-    '        }',
-    '        positionals.push(a);',
-    '      }',
-    '      if (positionals.length >= 2) {',
-    '        const m = matchProtected(positionals[1], baseCwd);',
-    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '      }',
-    '      return null;',
-    '    }',
-    '',
-    '    if (baseCmd === "openssl") {',
-    '      const roSub = new Set(["dgst", "sha256", "sha1", "md5", "asn1parse", "x509", "verify", "version"]);',
-    '      const sub = strArgs[0] || "";',
-    '      if (roSub.has(sub)) {',
-    '        for (let i = 1; i < strArgs.length; i += 1) {',
-    '          if (strArgs[i] === "-out" && i + 1 < strArgs.length) {',
-    '            const m = matchProtected(strArgs[i + 1], baseCwd);',
-    '            if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '            i += 1;',
-    '          }',
-    '        }',
-    '        return null;',
-    '      }',
-    '    }',
-    '',
-    "    if ([\"touch\", \"mkdir\", \"rmdir\", \"rm\", \"unlink\"].includes(baseCmd)) {",
-    "      let options = true;",
-    "      for (let i = 0; i < strArgs.length; i++) {",
-    "        const arg = strArgs[i];",
-    "        if (options && arg === \"--\") { options = false; continue; }",
-    "        if (options && arg.startsWith(\"-\")) {",
-    "          if (baseCmd === \"touch\" && [\"-r\", \"-t\", \"-d\", \"-A\"].includes(arg)) i++;",
-    "          if (baseCmd === \"mkdir\" && arg === \"-m\") i++;",
-    "          continue;",
-    "        }",
-    "        const hit = matchProtected(arg, baseCwd);",
-    "        if (hit) return recordViolation(hit, \"child_process.\" + fnName);",
-    "      }",
-    "    }",
-    "    if (cwdMatch && baseCmd === \"perl\") {",
-    "      const inline = [\"-e\", \"-E\"].includes(strArgs[0]);",
-    "      const source = inline ? strArgs[1] : readInspectableScriptText(strArgs[0], baseCwd);",
-    "      if (source && strArgs.slice(inline ? 2 : 1).every(arg => !arg.startsWith('-'))) {",
-    "        const checked = resolvePerlPaths(source, baseCwd, opts?.env ?? process.env);",
-    "        const output = checked.match(/\\bopen\\s*\\(\\s*(?:my\\s+)?\\$?\\w+\\s*,\\s*[\"'][+>]+[\"']\\s*,\\s*[\"']([^\"']+)[\"']/);",
-    "        const hit = output && matchProtected(output[1], baseCwd);",
-    "        if (hit) return recordViolation(hit, \"child_process.\" + fnName + \":perl\");",
-    "        if (isReadOnlyPerlProbe(checked)) return null;",
-    "      }",
-    "    }",
-    '    if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
-    '    const isInterpreter = ENV_INTERPRETER_CMDS.has(baseCmd) || /^python(\\d+(\\.\\d+)*)?$/.test(baseCmd);',
-    "    // 内联 Perl 只转换用于检测的副本，不改实际传给子进程的参数。",
-    "    if (baseCmd === \"perl\") {",
-    "      strArgs = strArgs.map((arg, i) => [\"-e\", \"-E\"].includes(strArgs[i - 1])",
-    "        ? resolvePerlPaths(arg, baseCwd, opts?.env ?? process.env) : arg);",
-    "    }",
-    '    const allTexts = [String(cmdRaw || ""), ...strArgs];',
-    '    for (const text of allTexts) {',
-    '      const m = extractProtectedMatchFromText(text, baseCwd);',
-    '      if (m) return recordViolation(m, `child_process.${fnName}`);',
-    '    }',
-    '    const cmdStr = String(cmdRaw || "");',
-    '    if ((cmdStr.includes("/") || cmdStr.includes("\\\\")) && !isNodeCommand(cmdStr)) {',
-    '      const shebangText = readInspectableScriptText(cmdStr, baseCwd);',
-    '      if (shebangText && shebangText.startsWith("#!")) {',
-    '        const firstLine = shebangText.split(/\\r?\\n/, 1)[0] || "";',
-    '        const effectiveEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
-    '        if (/\\b(?:sh|bash|zsh|dash|ksh)\\b/.test(firstLine)) {',
-    '          const expandedShebang = expandShellLocalAssignments(',
-    '            expandShellPositionalArgs(expandShellVars(shebangText, effectiveEnv), strArgs),',
-    '            effectiveEnv,',
-    '          );',
-    '          const shHit = inspectShellScriptText(fnName, expandedShebang, baseCwd, cwdMatch, opts, depth + 1);',
-    '          if (shHit) return shHit;',
-    '        } else {',
-    '          const sHit = extractProtectedMatchFromText(shebangText, baseCwd);',
-    '          if (sHit) return recordViolation(sHit, `child_process.${fnName}:script`);',
-    '          const sEnvHit = inspectReferencedEnvValues(fnName, opts, [shebangText, ...strArgs], baseCwd);',
-    '          if (sEnvHit) return sEnvHit;',
-    '        }',
-    '      }',
-    '    }',
-    '    if (isInterpreter || baseCmd === "sed" || baseCmd === "awk" || baseCmd === "gawk" || baseCmd === "mawk") {',
-    '      for (let i = 0; i < strArgs.length; i += 1) {',
-    '        const a = strArgs[i];',
-    '        let candidate = null;',
-    '        if ((baseCmd === "sed" || baseCmd === "awk" || baseCmd === "gawk" || baseCmd === "mawk") && (a === "-f" || a === "--file")) {',
-    '          candidate = strArgs[i + 1] ?? null;',
-    '          i += 1;',
-    '        } else if (a.startsWith("--file=")) {',
-    '          candidate = a.slice("--file=".length);',
-    '        } else if (isInterpreter && !a.startsWith("-")) {',
-    '          candidate = a;',
-    '        }',
-    '        if (!candidate) continue;',
-    '        const fileText = readInspectableScriptText(candidate, baseCwd);',
-    '        if (!fileText) continue;',
-    '        const inspected = baseCmd === "perl" ? resolvePerlPaths(fileText, baseCwd, opts?.env ?? process.env) : fileText;',
-    '        const fm = extractProtectedMatchFromText(inspected, baseCwd);',
-    '        if (fm) return recordViolation(fm, `child_process.${fnName}:script`);',
-    '        const fe = inspectReferencedEnvValues(fnName, opts, [inspected, ...strArgs], baseCwd);',
-    '        if (fe) return fe;',
-    '      }',
-    '    }',
-    '    if (isInterpreter) {',
-    '      const envHit = inspectReferencedEnvValues(fnName, opts, strArgs, baseCwd);',
-    '      if (envHit) return envHit;',
-    '    }',
-    '    return null;',
-    '  };',
-    '',
-    '  const inspectShellScriptText = (fnName, expandedScript, baseCwd, cwdMatch, opts, depth = 0) => {',
-    '    if (depth > 4) {',
-    '      const fallbackHit = extractProtectedMatchFromText(expandedScript, baseCwd);',
-    '      return fallbackHit ? recordViolation(fallbackHit, `child_process.${fnName}`) : null;',
-    '    }',
-    '    const sub = extractShellSubstitutions(expandedScript);',
-    '    if (!sub.ok) {',
-    '      const fallbackHit = extractProtectedMatchFromText(expandedScript, baseCwd);',
-    '      return fallbackHit ? recordViolation(fallbackHit, `child_process.${fnName}`) : null;',
-    '    }',
-    '    for (const inner of sub.bodies) {',
-    '      const innerHit = inspectShellScriptText(fnName, inner, baseCwd, cwdMatch, opts, depth + 1);',
-    '      if (innerHit) return innerHit;',
-    '    }',
-    "    let redirectCwd = baseCwd;",
-    "    for (const segment of splitShellSegments(sub.outer)) {",
-    "      const [hit] = extractRedirectTargets(segment, redirectCwd);",
-    "      if (hit) return recordViolation(hit, \"child_process.\" + fnName);",
-    "      const words = splitShellWords(segment);",
-    "      if (words[0] === \"cd\" && words[1]) redirectCwd = resolve(redirectCwd, words.at(-1));",
-    '    }',
-    '    const unresolvedHit = inspectUnresolvedWriteRedirects(expandedScript, sub.outer, baseCwd);',
-    '    if (unresolvedHit) {',
-    '      return recordViolation(unresolvedHit, `child_process.${fnName}`);',
-    '    }',
-    '    const cmdOnlyScript = stripShellRedirections(sub.outer);',
-    '    const segments = splitShellSegments(cmdOnlyScript);',
-    '    let commandCwd = baseCwd;',
-    '    for (const seg of segments) {',
-    '      if (/^[A-Za-z_][A-Za-z0-9_]*="[^"]*"$/.test(seg)) continue;',
-    '      const words = splitShellWords(seg);',
-    '      let wIdx = 0;',
-    '      while (wIdx < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[wIdx])) wIdx += 1;',
-    '      if (wIdx >= words.length) continue;',
-    '      const segCmd = words[wIdx];',
-    '      const segBase = basename(segCmd).toLowerCase().replace(/\\.exe$/, "");',
-    '      const segArgs = words.slice(wIdx + 1);',
-    "      if (segCmd === \"cd\" && segArgs.length) {",
-    "        commandCwd = resolve(commandCwd, segArgs.at(-1));",
-    "        continue;",
-    "      }",
-    "      if (segCmd === \"exit\") continue;",
-    "      const segmentMatch = commandCwd === baseCwd ? cwdMatch : matchProtected(commandCwd, baseCwd);",
-    "      const segHit = inspectDirectCommandArgs(fnName, segBase, segCmd, segArgs, commandCwd, segmentMatch, opts, depth);",
-    '      if (segHit) return segHit;',
-    '    }',
-    '    return null;',
-    '  };',
-    '',
-    '  const inspectChildCall = (fnName, cmd, argsList, opts, isExecString, depth = 0) => {',
-    '    const cwdVal = opts && typeof opts === "object" && opts.cwd ? normalizePathArg(opts.cwd) : null;',
-    '    const baseCwd = cwdVal || process.cwd();',
-    '    const cwdMatch = cwdVal ? matchProtected(cwdVal, process.cwd()) : null;',
-    '    const strArgs = Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [];',
-    '    const effectiveEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
-    '',
-    '    if (fnName === "fork" || isNodeCommand(cmd)) {',
-    '      return null;',
-    '    }',
-    '',
-    '    const baseCmd = basename(String(cmd || "")).toLowerCase().replace(/\\.exe$/, "");',
-    '    const isShellMode = Boolean(isExecString || opts?.shell || SHELL_CMDS.has(baseCmd));',
-    '',
-    '    if (isShellMode) {',
-    '      let shellScript = "";',
-    '      let posArgs = [];',
-    '      if (isExecString) {',
-    '        shellScript = String(cmd || "");',
-    '      } else if (opts?.shell) {',
-    '        shellScript = [String(cmd || ""), ...strArgs].join(" ");',
-    '      } else {',
-    '        const cIdx = strArgs.findIndex((a) => /^-[a-zA-Z]*c$/.test(a));',
-    '        if (cIdx >= 0 && cIdx + 1 < strArgs.length) {',
-    '          shellScript = strArgs[cIdx + 1];',
-    '          posArgs = strArgs.slice(cIdx + 3);',
-    '        } else {',
-    '          let scriptFileIdx = -1;',
-    '          for (let i = 0; i < strArgs.length; i += 1) {',
-    '            const a = strArgs[i];',
-    '            if (a === "--") { if (i + 1 < strArgs.length) scriptFileIdx = i + 1; break; }',
-    '            if (a === "-o" || a === "+o") { i += 1; continue; }',
-    '            if (a.startsWith("-") || a.startsWith("+")) continue;',
-    '            scriptFileIdx = i;',
-    '            break;',
-    '          }',
-    '          const scriptFileText = scriptFileIdx >= 0 ? readInspectableScriptText(strArgs[scriptFileIdx], baseCwd) : null;',
-    '          if (scriptFileText !== null) {',
-    '            shellScript = scriptFileText;',
-    '            posArgs = strArgs.slice(scriptFileIdx + 1);',
-    '          } else {',
-    '            shellScript = strArgs.join(" ");',
-    '          }',
-    '        }',
-    '      }',
-    '      if (isStrictlyReadOnlyShellScript(shellScript)) return null;',
-    '      const positional = expandShellPositionalArgs(expandShellVars(shellScript, effectiveEnv), posArgs);',
-    '      const locals = expandShellLocalAssignments(positional, effectiveEnv);',
-    '      const expandedScript = expandShellLocalAssignments(resolveShellPaths(locals, baseCwd), effectiveEnv);',
-    '      return inspectShellScriptText(fnName, expandedScript, baseCwd, cwdMatch, opts, depth);',
-    '    }',
-    '',
-    '    return inspectDirectCommandArgs(fnName, baseCmd, cmd, strArgs, baseCwd, cwdMatch, opts, depth, depth === 0 && !isShellMode);',
-    '  };',
-    '',
-    '  const recordSeatbeltDenialFromStderr = (fnName, stderrVal, baseCwd) => {',
-    '    if (process.env.VIDEO_STUDIO_REPLICA_OS_SANDBOX !== "seatbelt") return;',
-    '    const text = Buffer.isBuffer(stderrVal) ? stderrVal.toString("utf8") : String(stderrVal || "");',
-    '    if (!text || !/Operation not permitted|EPERM/i.test(text)) return;',
-    '    const lines = text.split(/\\r?\\n/);',
-    '    const seen = new Set();',
-    '    for (let i = 0; i < lines.length; i += 1) {',
-    '      const line = lines[i];',
-    '      if (!/Operation not permitted|EPERM/i.test(line)) continue;',
-    '      let hit = extractProtectedMatchFromText(line, baseCwd);',
-    '      if (!hit && i > 0) hit = extractProtectedMatchFromText(lines[i - 1], baseCwd);',
-    '      if (!hit) continue;',
-    '      const cleanedPath = hit.path.replace(/:+$/, "") || ".";',
-    '      const dedupeKey = `${hit.root}:${cleanedPath}`;',
-    '      if (seen.has(dedupeKey)) continue;',
-    '      seen.add(dedupeKey);',
-    '      recordViolation({ ...hit, path: cleanedPath }, `seatbelt.${fnName}`);',
-    '    }',
-    '  };',
-    '',
-    '  const patchSpawnLike = (fnName, isSync, isExecString) => {',
-    '    const orig = childProcess[fnName];',
-    '    if (typeof orig !== "function") return;',
-    '    childProcess[fnName] = function guardedChild(...callArgs) {',
-    '      const cmd = callArgs[0];',
-    '      let argsList = [];',
-    '      let optsIdx = -1;',
-    '      if (isExecString) {',
-    '        if (callArgs[1] && typeof callArgs[1] === "object" && !Array.isArray(callArgs[1])) optsIdx = 1;',
-    '      } else {',
-    '        if (Array.isArray(callArgs[1])) {',
-    '          argsList = callArgs[1];',
-    '          if (callArgs[2] && typeof callArgs[2] === "object") optsIdx = 2;',
-    '        } else if (callArgs[1] && typeof callArgs[1] === "object") {',
-    '          optsIdx = 1;',
-    '        }',
-    '      }',
-    '      const opts = optsIdx >= 0 ? callArgs[optsIdx] : {};',
-    '      const cwdVal = opts && typeof opts === "object" && opts.cwd ? normalizePathArg(opts.cwd) : null;',
-    '      const baseCwd = cwdVal || process.cwd();',
-    '      const violation = inspectChildCall(fnName, cmd, argsList, opts, isExecString);',
-    '      if (violation) {',
-    '        if (fnName === "spawnSync") {',
-    '          const enc = opts && opts.encoding && opts.encoding !== "buffer";',
-    '          return {',
-    '            pid: 0,',
-    '            output: [null, enc ? "" : Buffer.alloc(0), enc ? violation.message : Buffer.from(violation.message)],',
-    '            stdout: enc ? "" : Buffer.alloc(0),',
-    '            stderr: enc ? violation.message : Buffer.from(violation.message),',
-    '            status: null,',
-    '            signal: null,',
-    '            error: violation,',
-    '          };',
-    '        }',
-    '        if (!isSync) {',
-    '          const last = callArgs[callArgs.length - 1];',
-    '          if (typeof last === "function") {',
-    '            process.nextTick(() => last(violation, "", violation.message));',
-    '            return;',
-    '          }',
-    '        }',
-    '        throw violation;',
-    '      }',
-    '      const nextCallArgs = [...callArgs];',
-    '      const rewrittenPyArgs = !isExecString && !(opts && opts.shell) ? rewriteIsolatedPythonArgs(cmd, argsList) : null;',
-    '      const nextOpts = { ...(opts && typeof opts === "object" ? opts : {}), env: hardenChildEnv(opts?.env) };',
-    '      if (rewrittenPyArgs && Array.isArray(nextCallArgs[1])) {',
-    '        nextCallArgs[1] = rewrittenPyArgs;',
-    '      }',
-    '      if (optsIdx >= 0) {',
-    '        nextCallArgs[optsIdx] = nextOpts;',
-    '      } else if (isExecString) {',
-    '        nextCallArgs.splice(1, 0, nextOpts);',
-    '      } else if (Array.isArray(callArgs[1])) {',
-    '        nextCallArgs.splice(2, 0, nextOpts);',
-    '      } else {',
-    '        nextCallArgs.splice(1, 0, [], nextOpts);',
-    '      }',
-    '      const nonNode = fnName !== "fork" && !isNodeCommand(cmd);',
-    '      if (fnName === "spawnSync") {',
-    '        const res = orig.apply(this, nextCallArgs);',
-    '        if (nonNode && res) {',
-    '          recordSeatbeltDenialFromStderr(fnName, res.stderr || res.error?.message, baseCwd);',
-    '        }',
-    '        return res;',
-    '      }',
-    '      if (isSync) {',
-    '        try {',
-    '          return orig.apply(this, nextCallArgs);',
-    '        } catch (err) {',
-    '          if (nonNode) recordSeatbeltDenialFromStderr(fnName, err?.stderr || err?.message, baseCwd);',
-    '          throw err;',
-    '        }',
-    '      }',
-    '      if (nonNode && (fnName === "exec" || fnName === "execFile")) {',
-    '        const lastIdx = nextCallArgs.length - 1;',
-    '        if (typeof nextCallArgs[lastIdx] === "function") {',
-    '          const userCb = nextCallArgs[lastIdx];',
-    '          nextCallArgs[lastIdx] = function wrappedChildCb(err, stdout, stderr) {',
-    '            recordSeatbeltDenialFromStderr(fnName, stderr || err?.message, baseCwd);',
-    '            return userCb.apply(this, arguments);',
-    '          };',
-    '        }',
-    '      }',
-    '      const child = orig.apply(this, nextCallArgs);',
-    '      if (nonNode && fnName === "spawn" && child && child.stderr && typeof child.stderr.push === "function") {',
-    '        let stderrCollected = "";',
-    '        const origPush = child.stderr.push.bind(child.stderr);',
-    '        child.stderr.push = function observedStderrPush(chunk, enc) {',
-    '          if (chunk !== null && chunk !== undefined && stderrCollected.length < 65536) {',
-    '            stderrCollected += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);',
-    '          }',
-    '          return origPush(chunk, enc);',
-    '        };',
-    '        child.once("close", () => {',
-    '          if (stderrCollected) recordSeatbeltDenialFromStderr(fnName, stderrCollected, baseCwd);',
-    '        });',
-    '      }',
-    '      return child;',
-    '    };',
-    '  };',
-    '',
-    '  patchSpawnLike("spawnSync", true, false);',
-    '  patchSpawnLike("execFileSync", true, false);',
-    '  patchSpawnLike("execSync", true, true);',
-    '  patchSpawnLike("spawn", false, false);',
-    '  patchSpawnLike("execFile", false, false);',
-    '  patchSpawnLike("exec", false, true);',
-    '  patchSpawnLike("fork", false, false);',
-    '  syncBuiltinESMExports();',
-    '}',
-    '',
-  ].join('\n');
-
-  writeFileSync(guardJsPath, guardSource, 'utf8');
-  return { configPath, guardJsPath, preloadUrl, pyGuardDir };
-}
-
-function matchProtectedPathInText(text, protectedRoots) {
-  if (typeof text !== 'string' || !text.trim()) return null;
-  for (const entry of protectedRoots) {
-    for (const prefix of [entry.canonical, entry.raw]) {
-      if (!prefix) continue;
-      let from = 0;
-      while (from < text.length) {
-        const idx = text.indexOf(prefix, from);
-        if (idx === -1) break;
-        from = idx + prefix.length;
-        const prevCh = idx > 0 ? text[idx - 1] : '';
-        const afterPrefix = text.slice(idx + prefix.length);
-        let candidate = prefix;
-        if (prevCh === '"' || prevCh === "'") {
-          const closeIdx = afterPrefix.indexOf(prevCh);
-          candidate = prefix + (closeIdx >= 0 ? afterPrefix.slice(0, closeIdx) : afterPrefix);
-        } else {
-          const tailMatch = /^(?:\\.|[^\s"'`;|&<>()])*/.exec(afterPrefix);
-          candidate = prefix + (tailMatch ? tailMatch[0].replace(/\\(.)/g, '$1') : '');
-        }
-        const cleaned = candidate.replace(/:+$/, '');
-        if (cleaned === prefix || cleaned.startsWith(`${prefix}${sep}`)) {
-          const rel = cleaned === prefix ? '.' : cleaned.slice(prefix.length + 1).split(sep).join('/');
-          return { root: entry.root, path: rel || '.' };
-        }
-      }
-    }
-  }
-  return null;
-}
-
-function readWriteGuardLog(logPath, expectedNonce = null) {
-  if (!existsSync(logPath)) {
-    return { entries: [], malformed: 0, tampered: Boolean(expectedNonce) };
-  }
-  const text = readFileSync(logPath, 'utf8');
-  const entries = [];
-  let malformed = 0;
-  let sawFirstLine = false;
-  let tampered = Boolean(expectedNonce);
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  const result = spawnSync(SEATBELT_BIN, ['-p', profile, process.execPath, bin, ...argv], {
+    ...options, detached: true,
+  });
+  if (result.pid) {
     try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        if (!sawFirstLine && expectedNonce) {
-          sawFirstLine = true;
-          if (parsed.sentinel === 'vs-replica-write-guard' && parsed.nonce === expectedNonce) {
-            tampered = false;
-            continue;
-          }
-        }
-        sawFirstLine = true;
-        if (parsed.sentinel === 'vs-replica-write-guard') continue;
-        entries.push(parsed);
-      } else {
-        sawFirstLine = true;
-        malformed += 1;
-      }
-    } catch {
-      sawFirstLine = true;
-      malformed += 1;
+      process.kill(-result.pid, 0);
+      process.kill(-result.pid, 'SIGKILL');
+      barrierFailure('步骤结束后仍有子进程运行');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
     }
   }
-  return { entries, malformed, tampered };
+  return { result, writes: [] };
+}
+
+function startStepRecorder(copyRoot, roots, childEnv) {
+  const nonce = randomBytes(16).toString('hex');
+  const prefix = join(realpathSync(copyRoot), '.writes-' + nonce);
+  const configPath = prefix + '.json';
+  const logPath = prefix + '.jsonl';
+  const preload = GUARD_URL.href;
+  const offline = new URL('./rehearse-offline.mjs?preload', import.meta.url).href;
+  writeFileSync(configPath, JSON.stringify({ roots, nonce, logPath, preload, offline }), { mode: 0o400, flag: 'wx' });
+  writeFileSync(logPath, nonce + '\n', { mode: 0o600, flag: 'wx' });
+  const env = {
+    ...childEnv,
+    VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG: configPath,
+    NODE_OPTIONS: '--import=' + preload + ' ' + childEnv.NODE_OPTIONS,
+  };
+  return { configPath, logPath, nonce, env };
+}
+
+function readStepRecorder({ logPath, nonce }, pid, roots) {
+  const writes = [];
+  const children = [];
+  let ready = false;
+  try {
+    const lines = readFileSync(logPath, 'utf8').split('\n');
+    if (lines.shift() !== nonce || lines.pop() !== '') throw new Error('记录不完整');
+    for (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.nonce !== nonce || !Number.isInteger(event.pid)) throw new Error('步骤标记不符');
+      if (event.type === 'ready') {
+        if (event.pid === pid && event.main) ready = true;
+      } else if (event.type === 'child' && typeof event.command === 'string') {
+        children.push({ command: event.command, pid: event.child_pid ?? null, parent_pid: event.pid });
+      } else if (event.type === 'write' && typeof event.op === 'string' && typeof event.path === 'string'
+        && (event.root === 'guard' || roots.some(entry => entry.root === event.root))) {
+        writes.push({ root: event.root, path: event.path, op: event.op, kind: 'step_write' });
+      } else throw new Error('记录格式不符');
+    }
+    if (!ready) throw new Error('未确认步骤主进程加载记录器');
+    return { writes, children, error: null };
+  } catch (error) {
+    return { writes, children, error: '写入记录不可用：' + error.message };
+  }
+}
+
+function collectDeniedWrites(writes, roots) {
+  if (!Array.isArray(writes)) barrierFailure('缺少拒写记录');
+  const candidates = roots.flatMap(({ root, canonical, raw }) =>
+    [canonical, raw].filter(Boolean).map(path => ({ root, path })),
+  ).sort((a, b) => b.path.length - a.path.length);
+  return writes.map(({ path, op }) => {
+    const target = candidates.find(entry => path === entry.path || path.startsWith(entry.path + sep));
+    if (!target) barrierFailure('拒写路径不属于已登记的目录');
+    return { root: target.root, path: relative(target.path, path) || '.', kind: 'step_write', op };
+  });
 }
 
 function resolveValidatedRepoRoot(repoRoot, env = process.env) {
@@ -3178,9 +1150,6 @@ function buildReplicaEnv({
   binDir,
   shimLogPath,
   networkCounterPath,
-  writeGuardConfigPath = null,
-  writeGuardPreloadUrl = null,
-  pyGuardDir = null,
   baseEnv = process.env,
   configPath,
   testKeyPrivPem = null,
@@ -3241,25 +1210,11 @@ function buildReplicaEnv({
   }
   delete env.OLDPWD;
   delete env.INIT_CWD;
-  if (writeGuardConfigPath) {
-    env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG = writeGuardConfigPath;
-  }
-  if (pyGuardDir) {
-    const existingPyPath = env.PYTHONPATH || '';
-    if (!existingPyPath.split(pathDelimiter).includes(pyGuardDir)) {
-      env.PYTHONPATH = existingPyPath ? `${pyGuardDir}${pathDelimiter}${existingPyPath}` : pyGuardDir;
-    }
-  }
   env.NO_PROXY = '*';
 
   const preload = new URL('./rehearse-offline.mjs?preload', import.meta.url).href;
-  let nextNodeOptions = String(env.NODE_OPTIONS || '').trim();
-  for (const preloadUrl of [preload, writeGuardPreloadUrl]) {
-    if (preloadUrl && !nextNodeOptions.includes(preloadUrl)) {
-      nextNodeOptions = `${nextNodeOptions} --import=${preloadUrl}`.trim();
-    }
-  }
-  env.NODE_OPTIONS = nextNodeOptions;
+  const currentOptions = env.NODE_OPTIONS || '';
+  if (!currentOptions.includes(preload)) env.NODE_OPTIONS = (currentOptions + ' --import=' + preload).trim();
 
   const currentPath = env.PATH || env.Path || '';
   const nextPath = currentPath ? `${binDir}${pathDelimiter}${currentPath}` : binDir;
@@ -3906,6 +1861,7 @@ export function runReplica(
     scriptsCommit,
     reportPath,
     snapshotBaseDir,
+    writeBarrier = runWithSeatbelt,
   } = {},
 ) {
   const runnerSessionIds = resolveRunnerSessionIds(sessionId, env);
@@ -4075,9 +2031,6 @@ export function runReplica(
   const createdAt = new Date().toISOString();
   const networkCounterPath = join(copyRoot, 'blocked-network');
   const shimLogPath = join(copyRoot, 'shim-calls.jsonl');
-  const writeGuardLogPath = join(copyRoot, 'real-writes.jsonl');
-  const writeGuardNonce = randomBytes(16).toString('hex');
-  let writeGuardTampered = false;
   const readNetAttempts = () => (existsSync(networkCounterPath) ? statSync(networkCounterPath).size : 0);
 
   const stepResults = [];
@@ -4094,9 +2047,7 @@ export function runReplica(
   let totalAgentSecretCalls = 0;
   let shimCalls = [];
   let shimMalformedCount = 0;
-  let realWriteEntries = [];
-  let writeGuardMalformedCount = 0;
-  let osSandboxMode = 'none';
+  const osSandboxMode = writeBarrier === runWithSeatbelt ? 'seatbelt' : 'injected';
   let afterSnapshots;
   let ordersAfterLines = ordersBeforeLines;
   let filmSnapshotDiff;
@@ -4210,18 +2161,6 @@ export function runReplica(
     }
 
     const { binDir } = createShimBinDir(copyRoot, shimLogPath);
-    const offlinePreloadUrl = new URL('./rehearse-offline.mjs?preload', import.meta.url).href;
-    writeFileSync(
-      writeGuardLogPath,
-      `${JSON.stringify({ sentinel: 'vs-replica-write-guard', nonce: writeGuardNonce })}\n`,
-      { mode: 0o600 },
-    );
-    const writeGuard = createWriteGuardPreload(copyRoot, {
-      writeGuardLogPath,
-      protectedRoots: protectedWriteRoots,
-      offlinePreloadUrl,
-      binDir,
-    });
     const { env: childEnv } = buildReplicaEnv({
       copyRoot,
       copyFilmsRoot,
@@ -4232,54 +2171,36 @@ export function runReplica(
       binDir,
       shimLogPath,
       networkCounterPath,
-      writeGuardConfigPath: writeGuard.configPath,
-      writeGuardPreloadUrl: writeGuard.preloadUrl,
-      pyGuardDir: writeGuard.pyGuardDir,
       baseEnv: env,
       configPath,
       testKeyPrivPem,
     });
 
-    const seatbeltProfile = probeSeatbeltAvailable()
-      ? buildSeatbeltProfile(protectedWriteRoots, copyRoot, {
-          logPath: writeGuardLogPath,
-          configPath: writeGuard.configPath,
-          guardJsPath: writeGuard.guardJsPath,
-          pyGuardDir: writeGuard.pyGuardDir,
-        })
-      : null;
-    if (seatbeltProfile) {
-      osSandboxMode = 'seatbelt';
-    }
-
+    if (typeof writeBarrier !== 'function') barrierFailure('未提供系统写屏障');
     for (const step of parsedPlan.steps) {
       const netBefore = readNetAttempts();
       const shimBefore = readShimLog(shimLogPath).entries;
       const ghBefore = shimBefore.filter((e) => e.tool === 'gh').length;
       const secretBefore = shimBefore.filter((e) => e.tool === 'agent-secret').length;
-      const writeBeforeCount = readWriteGuardLog(writeGuardLogPath, writeGuardNonce).entries.length;
-
-      const stepEnv = {
-        ...childEnv,
-        VIDEO_STUDIO_REPLICA_STEP_ID: step.id,
-        VIDEO_STUDIO_REPLICA_OS_SANDBOX: osSandboxMode,
-      };
       const t0 = Date.now();
-      const res = seatbeltProfile
-        ? spawnSync(SEATBELT_BIN, ['-p', seatbeltProfile, process.execPath, effectiveVsBin, ...step.argv], {
-            cwd: copyFilmDir,
-            env: stepEnv,
-            encoding: 'utf8',
-            timeout: step.timeout_ms,
-            maxBuffer: 32 * 1024 * 1024,
-          })
-        : spawnSync(process.execPath, [effectiveVsBin, ...step.argv], {
-            cwd: copyFilmDir,
-            env: stepEnv,
-            encoding: 'utf8',
-            timeout: step.timeout_ms,
-            maxBuffer: 32 * 1024 * 1024,
-          });
+      const recorder = startStepRecorder(copyRoot, protectedWriteRoots, childEnv);
+      const { result: res, writes } = writeBarrier({
+        recorder,
+        roots: protectedWriteRoots,
+        copyRoot,
+        bin: effectiveVsBin,
+        argv: step.argv,
+        options: {
+          cwd: copyFilmDir,
+          env: { ...recorder.env, VIDEO_STUDIO_REPLICA_STEP_ID: step.id },
+          encoding: 'utf8',
+          timeout: step.timeout_ms,
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      });
+      const supplemental = collectDeniedWrites(writes, protectedWriteRoots);
+      const recorded = readStepRecorder(recorder, res.pid, protectedWriteRoots);
+      const stepRealWrites = [...recorded.writes, ...supplemental];
       const durationMs = Date.now() - t0;
 
       const netAfter = readNetAttempts();
@@ -4288,56 +2209,17 @@ export function runReplica(
       const secretAfter = shimAfter.filter((e) => e.tool === 'agent-secret').length;
       const stdout = String(res.stdout ?? '');
       const stderr = String(res.stderr ?? '');
-      if (osSandboxMode === 'seatbelt' && /Operation not permitted|EPERM/i.test(stderr)) {
-        const preEntries = readWriteGuardLog(writeGuardLogPath, writeGuardNonce).entries.slice(writeBeforeCount);
-        const existingKeys = new Set(preEntries.map((e) => `${e.root}:${e.path}`));
-        const lines = stderr.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i += 1) {
-          const line = lines[i];
-          if (!/Operation not permitted|EPERM/i.test(line)) continue;
-          const hit =
-            matchProtectedPathInText(line, protectedWriteRoots) ||
-            (i > 0 ? matchProtectedPathInText(lines[i - 1], protectedWriteRoots) : null);
-          if (!hit) continue;
-          const dedupeKey = `${hit.root}:${hit.path}`;
-          if (existingKeys.has(dedupeKey)) continue;
-          existingKeys.add(dedupeKey);
-          appendFileSync(
-            writeGuardLogPath,
-            `${JSON.stringify({
-              root: hit.root,
-              kind: 'step_write',
-              path: hit.path,
-              op: 'seatbelt.step_stderr',
-              step_id: step.id,
-            })}\n`,
-            'utf8',
-          );
-        }
-      }
-      const writeAfterLog = readWriteGuardLog(writeGuardLogPath, writeGuardNonce);
-      if (writeAfterLog.tampered) {
-        writeGuardTampered = true;
-      }
-      const writeAfterEntries = writeAfterLog.entries;
-      const stepRealWrites = writeAfterEntries.slice(writeBeforeCount).map((e) => ({
-        root: e.root,
-        kind: e.kind || 'step_write',
-        path: e.path,
-        op: e.op || null,
-      }));
       const exitCode = res.status === null ? EXIT_CODES.ERROR : res.status;
       const stepNetCalls = Math.max(0, netAfter - netBefore);
       const stepGhCalls = Math.max(0, ghAfter - ghBefore);
       const stepSecretCalls = Math.max(0, secretAfter - secretBefore);
       const stepPassed =
-        !res.error &&
+        !recorded.error && !res.error &&
         res.signal === null &&
         exitCode === step.expected_exit_code &&
         stepNetCalls === 0 &&
         stepSecretCalls === 0 &&
-        stepRealWrites.length === 0 &&
-        !writeAfterLog.tampered;
+        stepRealWrites.length === 0;
 
       stepResults.push({
         index: step.index,
@@ -4359,7 +2241,8 @@ export function runReplica(
         agent_secret_calls: stepSecretCalls,
         real_dir_writes: stepRealWrites,
         signal: res.signal ?? null,
-        error: res.error ? res.error.message : null,
+        error: recorded.error || res.error?.message || null,
+        non_node_children: recorded.children,
       });
     }
 
@@ -4369,11 +2252,6 @@ export function runReplica(
     shimMalformedCount = shimFinal.malformed;
     totalGhCalls = shimCalls.filter((e) => e.tool === 'gh').length;
     totalAgentSecretCalls = shimCalls.filter((e) => e.tool === 'agent-secret').length;
-
-    const writeGuardFinal = readWriteGuardLog(writeGuardLogPath, writeGuardNonce);
-    realWriteEntries = writeGuardFinal.entries;
-    writeGuardMalformedCount = writeGuardFinal.malformed;
-    if (writeGuardFinal.tampered) writeGuardTampered = true;
 
     // 跑后对快照做清单复核，同时独立核查真实片子 .git 保存点区域以保留 Cindy 保存点单列判据
     afterSnapshots = {
@@ -4472,13 +2350,9 @@ export function runReplica(
     state: formatDirSnapshotDiff(beforeSnapshots.state, afterSnapshots.state),
   };
 
-  const stepWriteDiffs = realWriteEntries.map((entry) => ({
-    root: entry.root,
-    kind: entry.kind || 'step_write',
-    path: entry.path,
-    op: entry.op || null,
-    step_id: entry.step_id || null,
-  }));
+  const stepWriteDiffs = stepResults.flatMap(step =>
+    step.real_dir_writes.map(entry => ({ ...entry, step_id: step.id })),
+  );
   const realDirDiffs = [
     ...remainingFilmDiffs,
     ...collectFlatDiffs(realSnapshots, { skipRoots: new Set(['film']) }),
@@ -4499,12 +2373,6 @@ export function runReplica(
   }
   if (shimMalformedCount > 0) {
     failureReasons.push(`外部命令替身日志存在 ${shimMalformedCount} 条无法解析记录`);
-  }
-  if (writeGuardMalformedCount > 0) {
-    failureReasons.push(`真实目录写保护日志存在 ${writeGuardMalformedCount} 条无法解析记录`);
-  }
-  if (writeGuardTampered) {
-    failureReasons.push('真实目录写保护日志 real-writes.jsonl 被删除或篡改');
   }
   if (totalNetAttempts > 0) {
     failureReasons.push(`步骤尝试联网被拦截（network_calls=${totalNetAttempts}）`);
@@ -4634,7 +2502,8 @@ export function runReplica(
       gh_invocations: shimCalls.filter((e) => e.tool === 'gh').map((e) => ({ argv: e.argv, at: e.at })),
       agent_secret_calls: totalAgentSecretCalls,
       real_dir_write_attempts: stepWriteDiffs.length,
-      write_guard_malformed: writeGuardMalformedCount,
+      denial_audit: 'node-write-guard-v1',
+      non_node_children: stepResults.flatMap(step => step.non_node_children.map(child => ({ ...child, step_id: step.id }))),
       os_sandbox: osSandboxMode,
     },
     real_snapshots: realSnapshots,
@@ -4897,7 +2766,7 @@ function validateHostSavepointDiffs(report, filmSnapshot) {
   return issues;
 }
 
-function validateReplicaReportStructure(report) {
+function validateReplicaReportStructure(report, expectedBarrier) {
   const issues = [];
   if (!report || typeof report !== 'object' || Array.isArray(report)) {
     return ['复制品自测报告格式无效'];
@@ -4931,7 +2800,9 @@ function validateReplicaReportStructure(report) {
       if (!SHA256_RE.test(String(step.stdout_sha256 || '')) || !SHA256_RE.test(String(step.stderr_sha256 || ''))) {
         issues.push(`步骤 ${step.id || i + 1} 缺少有效的 stdout/stderr 指纹`);
       }
-      if (Array.isArray(step.real_dir_writes) && step.real_dir_writes.length > 0) {
+      if (!Array.isArray(step.real_dir_writes)) {
+        issues.push('步骤缺少系统拒写记录');
+      } else if (step.real_dir_writes.length > 0) {
         issues.push(
           `步骤 ${step.id || i + 1} 存在越界写真实目录记录（${step.real_dir_writes.length} 项）`,
         );
@@ -4978,22 +2849,10 @@ function validateReplicaReportStructure(report) {
   if (report.isolation?.agent_secret_calls !== 0) {
     issues.push(`报告记录了非零 agent-secret 调用（agent_secret_calls=${String(report.isolation?.agent_secret_calls)}）`);
   }
-  if (
-    Object.prototype.hasOwnProperty.call(report.isolation || {}, 'real_dir_write_attempts') &&
-    report.isolation.real_dir_write_attempts !== 0
-  ) {
-    issues.push(
-      `报告记录了步骤越界写真实目录行为（real_dir_write_attempts=${String(report.isolation.real_dir_write_attempts)}）`,
-    );
+  if (report.isolation?.os_sandbox !== expectedBarrier || report.isolation?.denial_audit !== 'node-write-guard-v1' || !Array.isArray(report.isolation?.non_node_children)) {
+    issues.push('缺少本次系统写屏障与分步拒写记录的证据');
   }
-  if (
-    Object.prototype.hasOwnProperty.call(report.isolation || {}, 'write_guard_malformed') &&
-    report.isolation.write_guard_malformed !== 0
-  ) {
-    issues.push(
-      `报告记录了写保护日志异常（write_guard_malformed=${String(report.isolation.write_guard_malformed)}）`,
-    );
-  }
+  if (report.isolation?.real_dir_write_attempts !== 0) issues.push('步骤越界写入次数非零或缺失');
   const snapshots = report.real_snapshots;
   if (!snapshots || typeof snapshots !== 'object') {
     issues.push('报告缺少快照前后比对记录');
@@ -5069,6 +2928,7 @@ function validateReplicaReportStructure(report) {
 }
 
 export function verifyReplica({
+  writeBarrier = runWithSeatbelt,
   filmDir,
   reportPath,
   expectedSha256,
@@ -5174,7 +3034,7 @@ export function verifyReplica({
   }
 
   // 2. 报告结构与通过判据
-  reasons.push(...validateReplicaReportStructure(report));
+  reasons.push(...validateReplicaReportStructure(report, writeBarrier === runWithSeatbelt ? 'seatbelt' : 'injected'));
 
   // 3. 若显式传入 --film，核对片子代号一致
   if (film && report.film?.codename !== film.codename) {
@@ -5240,7 +3100,7 @@ export const replicaUsage = [
   'vs.mjs replica verify [--film <片子目录>] [--report <报告路径>] [--sha256 <期望指纹>] [--repo-root <仓库目录>] [--json]',
 ].join('\n');
 
-export function runReplicaCli(argv, { json = false, env = process.env } = {}) {
+export function runReplicaCli(argv, { json = false, env = process.env, writeBarrier } = {}) {
   const [sub, ...rest] = argv;
   if (!sub || sub === '--help' || sub === '-h') {
     process.stdout.write(`${replicaUsage}\n`);
@@ -5281,6 +3141,7 @@ export function runReplicaCli(argv, { json = false, env = process.env } = {}) {
       throw new VsError(EXIT_CODES.ERROR, 'MISSING_PLAN', 'replica run 需要提供 --plan <步骤文件>');
     }
     const res = runReplica(flags.film, {
+      writeBarrier,
       planPath: flags.plan,
       testKey: Boolean(flags['test-key']),
       sessionId,
@@ -5303,6 +3164,7 @@ export function runReplicaCli(argv, { json = false, env = process.env } = {}) {
   }
 
   const res = verifyReplica({
+    writeBarrier,
     filmDir: typeof flags.film === 'string' && flags.film.trim() ? flags.film.trim() : undefined,
     reportPath,
     expectedSha256: typeof flags.sha256 === 'string' && flags.sha256.trim() ? flags.sha256.trim() : undefined,
