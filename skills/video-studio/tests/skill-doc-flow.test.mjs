@@ -498,24 +498,33 @@ function validateStandardsFlowConsistency(standardsDoc) {
     errors.push('标准文档未明确保留 rehearse verify 退出码 0 才签 g0 的硬停');
   }
 
-  // 3. 环节 6 同服务补传必须走 vs.mjs egress 入口，禁止写为经 standing record 登记补传证据
+  // 3. 环节 6 同服务补传必须走 vs.mjs egress 入口，禁止写为经 standing record 登记补传证据；受理未知查无结果不得记 order fail
   const stage6 = extractStageBody(standardsDoc, 6);
   const stage6Std = stage6.match(/^- \*\*交付标准\*\*：(.+)$/m)?.[1] ?? '';
+  const stage6Stop = stage6.match(/^- \*\*异常与止损\*\*：(.+)$/m)?.[1] ?? '';
   if (!/(?:同|同一)服务时，经 `vs\.mjs egress` 入口由主控登记证据/.test(stage6Std)) {
     errors.push('环节 6 交付标准未明确同服务补传经 vs.mjs egress 入口由主控登记证据');
   }
   if (/(?:同|同一)服务[^。\n（(]*(?:经|用)\s*`?vs\.mjs\s+standing\s+record`?/.test(standardsDoc)) {
     errors.push('标准文档不得把同服务补传证据写成走 vs.mjs standing record 入口');
   }
+  if (/无结果[^。\n）)不]*(?:vs\.mjs\s+)?order\s+fail/.test(standardsDoc)) {
+    errors.push('标准文档不得指示受理未知查无结果时调用 order fail（会提前解除在途去重拦截）');
+  }
+  if (!stage6Stop.includes('仅平台明确确认失败时') || !stage6Stop.includes('保持受理未知状态不调用 `order fail`')) {
+    errors.push('环节 6 异常与止损须明确仅平台明确确认失败才记 order fail，查无结果保持受理未知');
+  }
 
-  // 4. 环节 14 严格顺序：先签 g3 → 完成首次交付包归档登记 → 运行 vs.mjs accept
+  // 4. 环节 14 严格顺序：先 intent check --gate g3 与本人确认/补免检并覆盖 g3 请求 → 签发 g3 → 完成首次交付包归档登记 → 运行 vs.mjs accept --sessions-closed
   const stage14 = extractStageBody(standardsDoc, 14);
   const stage14Std = stage14.match(/^- \*\*交付标准\*\*：(.+)$/m)?.[1] ?? '';
+  const intentIdx = stage14Std.indexOf('vs.mjs intent check --gate g3');
+  const waiveIdx = stage14Std.indexOf('vs.mjs accept waive');
   const signIdx = stage14Std.indexOf('签发 `g3`');
   const archiveIdx = stage14Std.indexOf('完成首次交付包归档登记');
-  const acceptIdx = stage14Std.indexOf('vs.mjs accept');
-  if (!(signIdx >= 0 && archiveIdx > signIdx && acceptIdx > archiveIdx)) {
-    errors.push('环节 14 交付标准必须满足顺序：先签发 g3 → 完成首次交付包归档登记 → 运行 vs.mjs accept');
+  const acceptIdx = stage14Std.indexOf('vs.mjs accept --sessions-closed');
+  if (!(intentIdx >= 0 && waiveIdx > intentIdx && signIdx > waiveIdx && archiveIdx > signIdx && acceptIdx > archiveIdx)) {
+    errors.push('环节 14 交付标准必须满足顺序：先 intent check --gate g3 与 accept waive → 签发 g3 → 完成首次交付包归档登记 → 运行 vs.mjs accept --sessions-closed');
   }
   if (/运行[^；。\n]*终验[^；。\n]*(?:后|再)[^；。\n]*归档登记/.test(stage14Std)) {
     errors.push('环节 14 不得将终验通过置于首次交付包归档登记之前');
@@ -565,8 +574,8 @@ test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.
 
   // 负例 2：单独倒置环节 14 终验与归档登记顺序必须变红
   const badOrder = standardsDoc.replace(
-    '执行顺序严格先由本人确认成片并签发 `g3`（上云必须在 `g3` 之后，硬停），再按 `g3` 签名完成首次交付包归档登记（`vs.mjs cloud local` 或云端上传回读 `vs.mjs cloud record`，保证终验第 10 项就绪），随后运行现行 11 项终验（`vs.mjs intent check --gate g3`、`vs.mjs accept --sessions-closed` 与 `vs.mjs gate verify`）',
-    '执行顺序严格先由本人确认成片并签发 `g3`（上云必须在 `g3` 之后，硬停），先运行现行 11 项终验（`vs.mjs intent check --gate g3`、`vs.mjs accept --sessions-closed` 与 `vs.mjs gate verify`）通过后再完成首次交付包归档登记',
+    '再按该版 `g3` 签名完成首次交付包归档登记（`vs.mjs cloud local` 或云端上传回读 `vs.mjs cloud record`，保证终验第 10 项与归档版本绑定）；最后运行现行 11 项终验 `vs.mjs accept --sessions-closed`（退出码 `0`）',
+    '先运行现行 11 项终验 `vs.mjs accept --sessions-closed`（退出码 `0`）后再按该版 `g3` 签名完成首次交付包归档登记',
   );
   assert.notEqual(badOrder, standardsDoc, 'badOrder 变异未命中目标文本');
   assert.ok(validateStandardsFlowConsistency(badOrder).length > 0, '倒置环节 14 终验与归档登记顺序时校验必须失败');
@@ -578,6 +587,22 @@ test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.
   );
   assert.notEqual(badLocalArchive, standardsDoc, 'badLocalArchive 变异未命中目标文本');
   assert.ok(validateStandardsFlowConsistency(badLocalArchive).length > 0, '环节 15 未区分 --archive local 时校验必须失败');
+
+  // 负例 4：受理未知查无结果误记 order fail 必须变红
+  const badUnknownFail = standardsDoc.replace(
+    '查到平台成片/已接单用 `vs.mjs order collect`，**仅平台明确确认失败时**才记 `vs.mjs order fail`；查无结果时仍可能处于在途，保持受理未知状态不调用 `order fail`、不解除查单拦截、禁止重下，附核查记录报 BUILD/本人确认后再处置',
+    '有结果 `vs.mjs order collect`，无结果 `vs.mjs order fail`，禁止重下',
+  );
+  assert.notEqual(badUnknownFail, standardsDoc, 'badUnknownFail 变异未命中目标文本');
+  assert.ok(validateStandardsFlowConsistency(badUnknownFail).length > 0, '受理未知查无结果误记 order fail 时校验必须失败');
+
+  // 负例 5：把 intent check / accept waive 放到签发 g3 与归档之后必须变红
+  const badStage14Precheck = standardsDoc.replace(
+    /^- \*\*交付标准\*\*：\*\*成片终验 g3 不并入环节 12 的 480P 粗剪确认\*\*[^\n]+$/m,
+    '- **交付标准**：**成片终验 g3 不并入环节 12 的 480P 粗剪确认**，执行顺序先签发 `g3`，再完成首次交付包归档登记，随后运行 `vs.mjs intent check --gate g3`、`vs.mjs accept --sessions-closed` 与 `vs.mjs accept waive`。',
+  );
+  assert.notEqual(badStage14Precheck, standardsDoc, 'badStage14Precheck 变异未命中目标文本');
+  assert.ok(validateStandardsFlowConsistency(badStage14Precheck).length > 0, '将 intent check / accept waive 置于签发 g3 之后时校验必须失败');
 
   const baDoc = readDoc('buildAccept');
   const videoSec = baDoc.split('\n## 视频\n')[1]?.split('\n## 归属、接管和交付验收\n')[0] ?? '';

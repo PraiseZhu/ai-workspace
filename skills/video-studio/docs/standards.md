@@ -52,7 +52,7 @@
 - 对照题因多会话反复漏检自动停抽后的 24 小时复核（决定继续抽用或封存，不改标准答案）。
 - 跨段借用片内已收原图（不外传、不新增付费）。
 - 向已在外传白名单里的同一服务补传片内 AI 生成图时，经 `vs.mjs egress` 入口由主控登记证据（会话、时间、图 SHA-256、服务、依据的整片授权条款；落地前照旧按现行 `vs.mjs egress check` 执行），不找 BUILD 续签外传。
-- 下单 2 小时无平台单号的「受理未知」订单人工核查与收口（有结果 `vs.mjs order collect`，无结果 `vs.mjs order fail`，只查不重下）。
+- 下单 2 小时无平台单号的「受理未知」订单人工核查与收口（查到平台成片/已接单用 `vs.mjs order collect` 收取，**仅平台明确确认失败时**才可运行 `vs.mjs order fail`；查无结果时保持受理未知状态不调用 `order fail`、不解除去重拦截、禁止重下）。
 
 **主控不得自决的硬停边界**：付费超额与加预算、新平台或新外传服务、真人照片/原片/原声外传、绕过按片授权直接发起视频生成、放宽 `hands` 手部暂停、取消或改写已签批准与暂停状态、交付包未过 `g3` 上云，一律停下走对应硬停审批。
 
@@ -147,7 +147,7 @@ flowchart TD
 - **交付标准**：下单前必须通过 `vs.mjs standing check`、`vs.mjs egress check` 与 `vs.mjs order check`（硬停）；静图经 `vs.mjs order collect` 全量解码入账，坏图不入账，需重取时用 `vs.mjs order recollect`；契约必有项与连续性表条目逐条可见，画幅误差 ≤ 1%；片内 AI 生成图补传给已在白名单的同一服务时，经 `vs.mjs egress` 入口由主控登记证据即可放行（对应登记参数落地前仍按现行 `vs.mjs egress check` 与外传签批执行，`vs.mjs standing record` 仅用于登记按片授权原话依据），新服务、真人照片、原片、原声仍硬停。
 - **验收**：静图入账并写入证据单 `review/evidence/06-shot-<镜号>-v<N>.json` 后进入环节 7 静帧验片；付费、外传与重复下单检查照旧硬停。
 - **负责人与自主范围**：分段制作会话负责出图与收图，参数调整、重出与套装内换模型自主决定；同服务片内 AI 图补传证据由主控登记，不找 BUILD 续签。
-- **异常与止损**：提交结果不明时只查原单不重下；下单 2 小时仍无平台单号的订单标为「受理未知」并只提醒一次，由主控在 **24 小时内** 人工核查平台历史与素材库（有结果 `vs.mjs order collect`，无结果 `vs.mjs order fail`，禁止重下）。
+- **异常与止损**：提交结果不明时只查原单不重下；下单 2 小时仍无平台单号的订单标为「受理未知」并只提醒一次，由主控在 **24 小时内** 人工核查平台历史与素材库（查到平台成片/已接单用 `vs.mjs order collect`，**仅平台明确确认失败时**才记 `vs.mjs order fail`；查无结果时仍可能处于在途，保持受理未知状态不调用 `order fail`、不解除查单拦截、禁止重下，附核查记录报 BUILD/本人确认后再处置）。
 - **度量**：每张通过验收的首尾帧平均生成次数；错单与误登记数（目标为 0）。
 
 ### 环节 7：静帧验片
@@ -232,8 +232,8 @@ flowchart TD
 - **目的**：以独立方向验收确认最终精修母版与交付版完整兑现本人意图，由本人看成片拍板后签发 `g3`，并完成交付包归档登记与 11 项终验通过。
 - **输入**：全片 1080P 精修母版（ProRes 422 HQ）与交付版（H.264）（经 `vs.mjs assemble` 生成）；剪辑表；全部 `report.json` 与观察项处置记录；意图清单。
 - **交付物**：`acceptance/requests/<名>.json` 与 `acceptance/accept-<N>.json`（经 `vs.mjs accept` 输出）；`vs.mjs gate request` / `vs.mjs gate sign` 签发的 `g3` 批准；本人成片确认回复（经 `vs.mjs deliver prepare` / `vs.mjs deliver verify`）；按 `g3` 签名完成的首次交付包归档记录（只留本机时 `vs.mjs cloud local`，上云时 `vs.mjs cloud plan` / 上传 / 回读 md5 / `vs.mjs cloud record`）；证据单 `review/evidence/14-accept-g3-v<N>.json`。
-- **交付标准**：**成片终验 g3 不并入环节 12 的 480P 粗剪确认**，成片照旧送本人原速带声看一眼并明确回复通过；执行顺序严格先由本人确认成片并签发 `g3`（上云必须在 `g3` 之后，硬停），再按 `g3` 签名完成首次交付包归档登记（`vs.mjs cloud local` 或云端上传回读 `vs.mjs cloud record`，保证终验第 10 项就绪），随后运行现行 11 项终验（`vs.mjs intent check --gate g3`、`vs.mjs accept --sessions-closed` 与 `vs.mjs gate verify`）；仍有「待你看」项经本人看过放大图同意后，由 BUILD 经 `vs.mjs accept waive` 写入免检记录并纳入新版 `g3` 签名覆盖。
-- **验收**：全部执行会话已写 `【已收尾】` 并归档、本人明确通过成片、`g3` 签批验签通过、首次交付包归档回读退出码 `0` 且重跑 `vs.mjs accept --sessions-closed` 退出码 `0`（落盘 `acceptance/accept-<N>.json`）；证据交 `review/evidence/14-accept-g3-v<N>.json`（附全部观察项最终处置结果）。
+- **交付标准**：**成片终验 g3 不并入环节 12 的 480P 粗剪确认**，成片照旧送本人原速带声看一眼并明确回复通过；执行顺序严格先跑 `vs.mjs intent check --gate g3`（核对用户原话要求与证据，退出码 `2` 退回主控补齐）并送本人确认成片及全部剩余「待你看」项，本人同意免检项后由 BUILD 经 `vs.mjs accept waive` 写入免检记录并用 `vs.mjs gate request --gate g3` 覆盖 `vs.mjs accept files` 列出的全部文件（母版、交付版、剪辑表、全部 `report.json` 与免检记录）；随后仅对覆盖全部文件的最新 `g3` 请求签发 `g3`（`vs.mjs gate sign`、`vs.mjs gate verify` 退出码 `0`；上云必须在 `g3` 之后，硬停）；再按该版 `g3` 签名完成首次交付包归档登记（`vs.mjs cloud local` 或云端上传回读 `vs.mjs cloud record`，保证终验第 10 项与归档版本绑定）；最后运行现行 11 项终验 `vs.mjs accept --sessions-closed`（退出码 `0`）。
+- **验收**：全部执行会话已写 `【已收尾】` 并归档、`vs.mjs intent check --gate g3` 退出码 `0`、本人明确通过成片（含剩余免检项写入 `vs.mjs accept waive` 并纳入 `g3` 请求）、`g3` 签批验签通过、首次交付包归档回读退出码 `0` 且重跑 `vs.mjs accept --sessions-closed` 退出码 `0`（落盘 `acceptance/accept-<N>.json`）；证据交 `review/evidence/14-accept-g3-v<N>.json`（附全部观察项最终处置结果）。
 - **负责人与自主范围**：主控负责拼成片、核对收尾并向 BUILD 发 `[视频] 成片终验 <片子代号>`；BUILD 负责送本人确认成片、签发 `g3`、按 `g3` 执行交付包归档登记与独立终验。
 - **异常与止损**：第 10 项缺归档记录时 `vs.mjs accept` 退出码 `3` 为未就绪（不算不通过），按 `g3` 补齐本机或云端归档登记后重跑终验；上传结果不明时先查目录确认是否已在再回读 `md5`，校验不一致（`CLOUD_MISMATCH`）删掉损坏副本重传；终验退出码 `2` 不通过时 BUILD 原样退回不通过项给主控返修，连续第 3 次不通过停下报本人裁决；本人未回复前严禁签 `g3` 或上云。
 - **度量**：终验一次通过率；从全片升档完成到 `accept` 通过的耗时。
