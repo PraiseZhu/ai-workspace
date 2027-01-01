@@ -7,6 +7,7 @@ import {
 } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   constants as fsConstants,
   copyFileSync,
   cpSync,
@@ -14,6 +15,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -22,6 +24,8 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
+  writeSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -177,11 +181,29 @@ json.dump(results, sys.stdout)
 `;
 
 function cloneBatchDarwin(files) {
-  const child = spawnSync('/usr/bin/python3', ['-IS', '-c', DARWIN_CLONE_BATCH], {
-    encoding: 'utf8',
-    input: JSON.stringify(files),
-    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
-  });
+  // 大清单经 spawnSync 的输入管道偶发停在等待 EOF。改用已解除链接的文件，
+  // 定位写入不移动描述符的读取位置，子进程可从头读到确定的文件末尾。
+  const path = join(dirname(files[0][1]), '.clone-' + randomBytes(12).toString('hex'));
+  const fd = openSync(path, 'wx+', 0o600);
+  let child;
+  try {
+    unlinkSync(path);
+    const data = Buffer.from(JSON.stringify(files));
+    for (let offset = 0; offset < data.length;) {
+      const size = writeSync(fd, data, offset, data.length - offset, offset);
+      if (!size) throw new Error('克隆清单写入不完整');
+      offset += size;
+    }
+    child = spawnSync('/usr/bin/python3', ['-IS', '-c', DARWIN_CLONE_BATCH], {
+      encoding: 'utf8',
+      stdio: [fd, 'pipe', 'pipe'],
+      timeout: 30_000,
+      killSignal: 'SIGKILL',
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+    });
+  } finally {
+    closeSync(fd);
+  }
   if (child.error) throw child.error;
   if (child.status !== 0) {
     throw new Error('无法调用系统 fclonefileat：' + (child.stderr.trim().split('\n').at(-1) || child.signal || child.status));

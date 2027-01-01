@@ -5,6 +5,8 @@ import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process
 import { syncBuiltinESMExports } from 'node:module';
 import {
   chmodSync,
+  fstatSync,
+  readSync,
   statSync,
   copyFileSync,
   cpSync,
@@ -1751,23 +1753,44 @@ test('D26 同卷 APFS 快照和复制品共享数据块，报告按文件计数�
   assert.equal(existsSync(result.report.copy.path), false);
 });
 
-test('D26 仅跨卷或不支持时复制，其他错误不降级（#1109）', {
+test('D26 仅跨卷或不支持时复制，批次超时清理已克隆文件（#1109）', {
   skip: process.platform !== 'darwin' && '只替换 macOS 的克隆系统调用回执',
 }, t => {
   const { dir, fx, env } = withLegacyFixture(t, 'vs-clone-fallback-');
   const { repoDir, scriptsDir } = initTempGitRepo(dir);
   const original = childProcess.spawnSync;
-  let failure;
+  let failure, firstTarget, lastFd;
+  let batch = 0;
   const mock = t.mock.method(childProcess, 'spawnSync', (cmd, args, options) => {
     if (!args?.includes('-IS') || !args.at(-1).includes('lib.fclonefileat')) return original(cmd, args, options);
-    const files = JSON.parse(options.input);
+    const fd = options.stdio?.[0];
+    assert.ok(Number.isInteger(fd), '大批次不能经同步 stdin 管道传输');
+    const st = fstatSync(fd);
+    assert.equal(st.nlink, 0, '清单只通过已打开的描述符传递');
+    assert.ok(options.timeout > 0 && options.timeout <= 30000);
+    const data = Buffer.alloc(st.size);
+    assert.equal(readSync(fd, data, 0, data.length, 0), data.length);
+    const files = JSON.parse(data);
+    if (failure === 'timeout' && ++batch === 2) {
+      lastFd = fd;
+      assert.ok(existsSync(firstTarget));
+      return original(cmd, ['-IS', '-c', 'import time; time.sleep(5)'], { ...options, timeout: 100 });
+    }
     if (failure === 'EXDEV' || failure === 'EACCES') {
       return { status: 0, stdout: JSON.stringify(files.map(() => failure)) };
     }
-    // 每批仅第一个文件模拟不支持，其余文件仍走系统克隆。
-    const result = original(cmd, args, { ...options, input: JSON.stringify(files.slice(1)) });
+    const result = original(cmd, args, options);
     assert.equal(result.status, 0, result.stderr);
-    result.stdout = JSON.stringify(['ENOTSUP', ...JSON.parse(result.stdout)]);
+    if (failure === 'timeout') {
+      assert.equal(files.length, 512);
+      firstTarget = files[0][1];
+    } else {
+      // 每批仅第一个文件模拟不支持，其他文件保留实际克隆结果。
+      rmSync(files[0][1]);
+      const codes = JSON.parse(result.stdout);
+      codes[0] = 'ENOTSUP';
+      result.stdout = JSON.stringify(codes);
+    }
     return result;
   });
   syncBuiltinESMExports();
@@ -1788,6 +1811,11 @@ test('D26 仅跨卷或不支持时复制，其他错误不降级（#1109）', {
   assert.equal(mixed.cloned_files + mixed.copied_files, Object.values(mixed.roots).reduce((n, r) => n + r.file_count, 0));
   failure = 'EACCES';
   assert.throws(invoke, error => error.ruleCode === 'SNAPSHOT_FAILED' && error.message.includes('EACCES'));
+  failure = 'timeout';
+  assert.throws(invoke, error => error.ruleCode === 'SNAPSHOT_FAILED' && error.message.includes('ETIMEDOUT'));
+  assert.equal(batch, 2);
+  assert.equal(existsSync(firstTarget), false, '第二批超时后须清理第一批文件');
+  assert.throws(() => fstatSync(lastFd), { code: 'EBADF' });
 });
 
 test('SC1 快照与并发写入（#1109）：运行期间另一进程持续往真实片子目录追加文件，replica run 退出 0、replica verify 退出 0 并记下快照清单 SHA-256', async (t) => {
