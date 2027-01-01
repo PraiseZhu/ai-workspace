@@ -2077,16 +2077,21 @@ function hasPositiveFrameDescription(shows, nodes) {
 
 const nonModifierAction = /出现|存在|亮着|亮起|点亮|照射|开启|站着|坐着|围坐/u;
 const attributiveAction = /发光|站立|走动|出镜|入镜|入画|在场/gu;
+const safeActionPrefix = /^(?:(?:[这那该此各多双单整全半]|[零〇一二三四五六七八九十百两\d]+)(?:[个枚块只把根条片颗座盏件套对排组张幅面扇台架辆棵匹位名])?|(?:[红橙黄绿青蓝紫白黑灰金银粉棕褐彩暖冷暗亮柔微强弱淡深浅](?:色|光)?|彩色|金属|木质|石质|玻璃|水晶|陶瓷|塑料|橡胶|纸质|布质|铁制|铜制|银制|金制|半透明|透明|磨砂|哑光|复古|机械|电子|精密|[大小中巨微长短粗细厚薄高矮宽窄圆方扁尖斜直曲](?:型|号|幅|款)?|顶部|底部|左侧|右侧|正面|背面|表面|内部|外部|中央|中间|边缘|角落|墙角|桌上|桌面|柜内|柜中|箱内|箱中|前景|中景|远景|近景|后景))+$/u;
+const actionTailVerb = '消失|消散|隐去|显现|浮现|退去|离开|靠近|远离|熄灭|关闭|打开|合上|启动|停止|运转|展开|收起|掉落|落下|飘落|脱落|断开|断裂|碎裂|破裂|损坏|破损|变形|融化|燃烧|爆炸|冒烟|流淌|流动|闪烁|频闪|摇晃|晃动|抖动|震动|颤动|移动|滑动|转动|旋转|漂浮|飘动|浮起|沉下|升起|降落|飞起|变暗|变亮|变色|褪色|发亮|发光|反光|透光|遮挡|挡住|露出|显露|藏起|隐藏|倾倒|倒下|歪斜|倾斜|弯曲|扭曲|膨胀|收缩|扩大|缩小|增长|减少|增加|出现|存在|出镜|入镜|入画|在场|奔跑|行走|说话|微笑|抬头|低头|点头|摇头|转身|挥手|举手|伸手|停下|停住|静止';
 const nonNounTailWhole = /^(?:[之时前后中内外处度率性感]|之后|之前|期间|之际|状态|过程|情况|效果|现象|模式|阶段|程度|条件|动作|瞬间|时刻)$/u;
-const nonNounTailStart = /^(?:[^\p{L}]|[和与及或并而均都也已仍才就在从把被为是有没着了过地得]|以及|并且|一起|同时|起来|出来|下去|上来|进去|不停|不断|不止|不动|不稳|之间|之后|之前|期间|之际|状态|过程|情况|效果|现象|模式|阶段|程度|条件|动作|瞬间|时刻|闪烁|频闪|摇晃|晃动|移动|滑动|转动|旋转|漂浮|飘动|飘落|掉落|落下|升起|降落|关闭|熄灭|燃烧|冒烟|流淌|流动|奔跑|行走|说话|微笑|抬头|低头|点头|摇头|转身|挥手|举手|伸手)/u;
-const nonNounTailEnd = /(?:[^\p{L}\d]|[和与及或并而均都也已仍正才就在从为是有无没不时前后中了着过地得]|之后|之前|期间|之际|状态|过程|情况|效果|现象|动作|不停|不断|不止|不动|不稳|起来|出来|下去|上来|进去|闪烁|频闪|摇晃|晃动|移动|滑动|转动|旋转|漂浮|飘动|飘落|掉落|落下|升起|降落|关闭|熄灭|燃烧|冒烟|流淌|流动|奔跑|行走|说话|微笑|抬头|低头|点头|摇头|转身|挥手|举手|伸手)$/u;
+const nonNounTailStart = new RegExp(`^(?:[^\\p{L}]|[和与及或并而均都也已仍才就在从把被为是有没着了过地得]|以及|并且|一起|同时|起来|出来|下去|上来|进去|不停|不断|不止|不动|不稳|之间|之后|之前|期间|之际|状态|过程|情况|效果|现象|模式|阶段|程度|条件|动作|瞬间|时刻|${actionTailVerb})`, 'u');
+const nonNounTailInner = /[，,、；;：:在有是为呈被均都也已仍才就将没不了着过地得]|正在|把(?!手)(?=\p{Script=Han})/u;
+const nonNounTailEnd = new RegExp(`(?:[^\\p{L}\\d]|[和与及或并而均都也已仍正才就在从为是有无没不时前后中了着过地得熄灭掉碎断裂倒飞跑走跳转晃闪亮暗]|之后|之前|期间|之际|状态|过程|情况|效果|现象|动作|不停|不断|不止|不动|不稳|起来|出来|下去|上来|进去|${actionTailVerb})$`, 'u');
 
 function hasActionPredicate(core) {
   if (nonModifierAction.test(core)) return true;
   if (!sceneAction.test(core)) return false;
   for (const match of core.matchAll(attributiveAction)) {
+    const prefix = core.slice(0, match.index);
     const tail = core.slice(match.index + match[0].length);
-    if (!tail || nonNounTailWhole.test(tail) || nonNounTailStart.test(tail) || nonNounTailEnd.test(tail)) return true;
+    if (prefix && !safeActionPrefix.test(prefix)) return true;
+    if (!tail || nonNounTailWhole.test(tail) || nonNounTailStart.test(tail) || nonNounTailInner.test(tail) || nonNounTailEnd.test(tail)) return true;
   }
   return false;
 }
@@ -2099,7 +2104,7 @@ function isQuotedObject(term, sentence) {
   if (/^(?:[涉普波触提危累顾谈问论言追赶得不无莫殃祸企延遍兼侵染咎抢罪连牵惠伤]及|及[时早格至第冠笄物龄])$/u.test(name)) return false;
   // 定语可以带动作（站在窗边的书童、发光部件）。只在中心词部分排除单独动作、以动作收尾、谓语和完整陈述。
   const core = name.slice(name.lastIndexOf('的') + 1);
-  const predicate = /[站坐躺靠挂放摆停走蹲趴跪立悬留位处装]在|[看抱拿举捧握穿带拉扶提背骑跟望扛挂放摆亮站坐]着|[递拿取走伸]出|手持|身穿|佩戴|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|把.+给|(?<!知)了/u;
+  const predicate = /[站坐躺靠挂放摆停走蹲趴跪立悬留位处装]在|[看抱拿举捧握穿带拉扶提背骑跟望扛挂放摆亮站坐]着|[递拿取走伸]出|(?:陈列|摆放|放置|展示|挂|放|摆|装|亮|开|关|拿|举|递|抱|戴|穿|画|写|印|贴|落|掉|碎|断|灭|烧)了|手持|身穿|佩戴|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|把.+给/u;
   if (!core || hasActionPredicate(core) || predicate.test(core)) return false;
   return namesMissingSubject(name, sentence, { requireQuotedSingleHan: true });
 }
