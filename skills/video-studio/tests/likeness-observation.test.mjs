@@ -23,7 +23,7 @@ function setupObservationFilm(t, { extraShots = [] } = {}) {
   const tmp = createTempEnv('likeness-obs-');
   t.after(() => tmp.cleanup());
   const signing = createTestSigningEnv(tmp.root, tmp.env);
-  const env = { ...tmp.env, ...signing.envVerify };
+  const env = { ...tmp.env, ...signing.envVerify, CINDY_SESSION_ID: DIRECTOR_SESSION };
   const dir = join(tmp.root, 'film');
   cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
 
@@ -287,6 +287,7 @@ test('SC1: likeness 考卷不可信或样本不足时，主控登记观察项前
     filmDir: f.dir,
     shotId: 'S07',
     attempt: 1,
+    env: f.env,
     session: DIRECTOR_SESSION,
     reason: '人物考卷样本不足，先登记观察项进 480P 卡复核',
   });
@@ -333,6 +334,7 @@ test('SC2: hands、同型号、程序、通道漂移等其他待你看项和 fai
         filmDir: f.dir,
         shotId: 'S07',
         attempt: 1,
+        env: f.env,
         session: DIRECTOR_SESSION,
         item: 'hands',
         reason: '试图放行手部',
@@ -343,6 +345,7 @@ test('SC2: hands、同型号、程序、通道漂移等其他待你看项和 fai
     filmDir: f.dir,
     shotId: 'S07',
     attempt: 1,
+    env: f.env,
     session: DIRECTOR_SESSION,
     reason: '仅登记 likeness，但 hands 仍未解决',
   });
@@ -389,6 +392,7 @@ test('SC2: hands、同型号、程序、通道漂移等其他待你看项和 fai
           filmDir: f.dir,
           shotId,
           attempt: 1,
+          env: f.env,
           session: DIRECTOR_SESSION,
           item: extraItem,
           reason: `试图登记 ${extraItem}`,
@@ -399,6 +403,7 @@ test('SC2: hands、同型号、程序、通道漂移等其他待你看项和 fai
       filmDir: f.dir,
       shotId,
       attempt: 1,
+      env: f.env,
       session: DIRECTOR_SESSION,
       reason: '登记 likeness 项，但仍有其它待你看项',
     });
@@ -441,6 +446,7 @@ test('SC2: hands、同型号、程序、通道漂移等其他待你看项和 fai
         filmDir: f.dir,
         shotId: 'S11',
         attempt: 1,
+        env: f.env,
         session: DIRECTOR_SESSION,
         reason: '试图对 fail 结论登记观察项',
       }),
@@ -506,6 +512,7 @@ test('SC2: hands、同型号、程序、通道漂移等其他待你看项和 fai
     filmDir: f.dir,
     shotId: 'S12',
     attempt: 1,
+    env: f.env,
     session: DIRECTOR_SESSION,
     reason: '候选版单路验片',
   });
@@ -543,6 +550,7 @@ test('SC2: hands、同型号、程序、通道漂移等其他待你看项和 fai
     filmDir: f.dir,
     shotId: 'S06',
     attempt: 1,
+    env: f.env,
     session: DIRECTOR_SESSION,
     reason: '主控核对特写',
   });
@@ -645,6 +653,7 @@ test('SC3: 全片 480P 确认卡准备结果列出全部观察项的镜号、检
     filmDir: f.dir,
     shotId: 'S06',
     attempt: 1,
+    env: f.env,
     session: DIRECTOR_SESSION,
     reason: 'S06 特写观察项',
   });
@@ -652,6 +661,7 @@ test('SC3: 全片 480P 确认卡准备结果列出全部观察项的镜号、检
     filmDir: f.dir,
     shotId: 'S07',
     attempt: 1,
+    env: f.env,
     session: DIRECTOR_SESSION,
     reason: 'S07 特写观察项',
   });
@@ -676,6 +686,15 @@ test('SC3: 全片 480P 确认卡准备结果列出全部观察项的镜号、检
   assert.match(planWith.cindy_ui, /"id":"image-2"/);
   assert.match(planWith.cindy_ui, /"id":"actions"/);
   assert.match(planWith.cindy_ui, /"id":"redo-segments"/);
+
+  // 同一位置重验为 hands 待确认时，旧版人物裁图不再属于当前确认卡。
+  writeSyntheticQcReport(f, {
+    shotId: 'S06', attempt: 2, inputFile: 'shots/S06/v1/kf.png',
+    inputSha: sha256File(kf06), needsHuman: ['hands'],
+  });
+  const refreshed = prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env);
+  assert.deepEqual(refreshed.observations.map(o => o.shot), ['S07']);
+  assert.equal(refreshed.card.images.length, 1);
 
   // 3. 篡改其中一张观察项放大裁图，deliver prepare 必须拒绝
   writeFileSync(qc07.crops[0].abs, Buffer.from('tampered-crop-bytes'));
@@ -710,6 +729,16 @@ test('SC4: 观察项只认片子登记的主控会话，制作会话登记被拒
   assert.match(makerCli.stdout + makerCli.stderr, /OBSERVATION_DIRECTOR_ONLY/);
   assert.equal(existsSync(join(f.dir, OBSERVATIONS_REL_PATH)), false);
 
+  for (const caller of [MAKER_SESSION, '']) {
+    const forged = f.signing.runVs([
+      'qc', 'observe', '--film', f.dir, '--shot', 'S06', '--attempt', '1',
+      '--session', DIRECTOR_SESSION, '--reason', '调用者与声明不符', '--json',
+    ], { ...f.env, CINDY_SESSION_ID: caller, XDT_SESSION_ID: '', VIDEO_STUDIO_SESSION_ID: '' });
+    assert.equal(forged.status, 3);
+    assert.match(forged.stdout + forged.stderr, /OBSERVATION_DIRECTOR_ONLY/);
+    assert.equal(existsSync(join(f.dir, OBSERVATIONS_REL_PATH)), false);
+  }
+
   // 错误设备前缀也被拒
   assert.throws(
     () =>
@@ -717,6 +746,7 @@ test('SC4: 观察项只认片子登记的主控会话，制作会话登记被拒
         filmDir: f.dir,
         shotId: 'S06',
         attempt: 1,
+        env: f.env,
         session: 'other-mac::director-main',
         reason: '错误设备前缀',
       }),
@@ -729,6 +759,7 @@ test('SC4: 观察项只认片子登记的主控会话，制作会话登记被拒
     filmDir: f.dir,
     shotId: 'S06',
     attempt: 1,
+    env: f.env,
     session: DIRECTOR_SESSION,
     reason: '主控复核放大裁图，登记观察项',
   });

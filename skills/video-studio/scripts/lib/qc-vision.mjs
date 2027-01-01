@@ -4687,6 +4687,7 @@ export function recordLikenessObservation({
   shotId,
   attempt,
   session,
+  env = process.env,
   reason,
   crops = [],
   item,
@@ -4711,9 +4712,14 @@ export function recordLikenessObservation({
     throw new VsError(EXIT_CODES.ERROR, 'SHOT_NOT_FOUND', `shots.json 中找不到镜头 ${cleanShot}`);
   }
 
-  const actorCheck = verifyDirectorSession(dir, film, session);
+  const caller = env.CINDY_SESSION_ID || env.XDT_SESSION_ID || env.VIDEO_STUDIO_SESSION_ID;
+  const actorCheck = verifyDirectorSession(dir, film, caller);
   if (!actorCheck.ok) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, actorCheck.code, actorCheck.message);
+  }
+  const declared = verifyDirectorSession(dir, film, session);
+  if (!declared.ok) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, declared.code, declared.message);
   }
 
   const requestedItem = typeof item === 'string' && item.trim() ? item.trim() : null;
@@ -4959,10 +4965,10 @@ export function resolveLikenessObservationPass(filmDir, { film, reportPath, repo
   return { ok: true, observations: matched, observation: matched[0] };
 }
 
-function highestPassingAttemptForSlot(filmDir, shotId, kind, endpoint) {
+function latestReportAttemptForSlot(filmDir, shotId, kind, endpoint) {
   const shotDir = join(resolve(filmDir), 'qc', shotId);
   if (!existsSync(shotDir)) return 0;
-  let maxPass = 0;
+  let latestAttempt = 0;
   for (const ent of readdirSync(shotDir, { withFileTypes: true })) {
     if (!ent.isDirectory() || !/^v\d+$/.test(ent.name)) continue;
     const num = Number(ent.name.slice(1));
@@ -4974,14 +4980,14 @@ function highestPassingAttemptForSlot(filmDir, shotId, kind, endpoint) {
       const rep = JSON.parse(readFileSync(rp, 'utf8'));
       const repKind = rep.kind || 'keyframe';
       const repEndpoint = rep.endpoint || null;
-      if (repKind === kind && repEndpoint === (endpoint || null) && rep.result === 'pass' && num > maxPass) {
-        maxPass = num;
+      if (repKind === kind && repEndpoint === (endpoint || null) && num > latestAttempt) {
+        latestAttempt = num;
       }
     } catch {
       // 忽略损坏的其它尝试目录
     }
   }
-  return maxPass;
+  return latestAttempt;
 }
 
 export function collectFilmLikenessObservations(filmDir, { shots } = {}) {
@@ -5002,7 +5008,7 @@ export function collectFilmLikenessObservations(filmDir, { shots } = {}) {
     byAttemptItem.set(key, row);
   }
 
-  // 同 (shot, kind, endpoint, item) 只保留最高尝试号的有效观察项，且未被更高尝试号 pass 取代
+  // 同 (shot, kind, endpoint, item) 只保留最高尝试号的有效观察项，且未被同一位置的新报告取代
   const bySlotItem = new Map();
   for (const row of byAttemptItem.values()) {
     const kind = row.kind || 'keyframe';
@@ -5027,7 +5033,7 @@ export function collectFilmLikenessObservations(filmDir, { shots } = {}) {
     if (report.result !== 'needs_human' || !Array.isArray(report.needs_human) || !report.needs_human.includes(row.item)) {
       continue;
     }
-    if (highestPassingAttemptForSlot(dir, row.shot, kind, endpoint) > att) {
+    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint) > att) {
       continue;
     }
     const slotKey = `${row.shot}|${kind}|${endpoint || ''}|${row.item}`;
