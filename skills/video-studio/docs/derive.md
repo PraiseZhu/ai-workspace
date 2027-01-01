@@ -77,7 +77,7 @@ node skills/video-studio/scripts/vs.mjs import \
 4. **全新空目录复现**：工具在系统临时目录新建全新空目录，**只复制** `script` 与全部 `parents`（按原相对路径放置，不复制 `review/`、`orders.jsonl` 或任何未声明文件），以空目录作为首个命令行参数和工作目录执行 Node 脚本，不向子进程透传任何真实片子目录环境变量，并启用多层隔离：
    - Node 原生 `--permission` 文件系统边界（仅允许读写该临时空目录，禁止读取空目录外任何文件；不开 worker、原生插件与 WASI）；
    - `--frozen-intrinsics` 冻结内建原型，守卫另把它依赖的全局对象与 `path`/`url` 导出锁成只读，脚本改写 `String`、`RegExp.prototype` 等不能绕过判定；
-   - 进程内沙盒守卫（锁死 `fs`、`child_process`、`process.execve` 与网络调用：禁止 `exec`/`execSync`/`fork`/`execve` 与 `shell: true`，路径参数只收字符串、文件描述符和真正的 `file:` URL，子进程仅白名单放行 `ffmpeg`/`ffprobe`/`magick`/`convert`，只能用命令名调用（不能写路径，防止执行沙盒里自写的同名程序），`ChildProcess.prototype.spawn` 只在这些包装函数内部放行；参数须为字符串，禁止变量展开、网络或外部文件协议（含 `async:`、`cache:` 等前缀与 `movie@名称=` 写法）、外部滤镜脚本，参数按 `:`、`=`、`,` 等拆开后每段路径都须落在空目录内；子进程选项只保留基本类型字段，环境变量重置为最小沙盒集）；
+   - 进程内沙盒守卫（锁死 `fs`、`child_process`、`process.execve` 与网络调用：禁止 `exec`/`execSync`/`fork`/`execve` 与 `shell: true`，路径参数只收字符串、文件描述符和真正的 `file:` URL，子进程仅白名单放行 `ffmpeg`/`ffprobe`/`magick`/`convert`，只能用命令名调用（不能写路径，防止执行沙盒里自写的同名程序），`ChildProcess.prototype.spawn` 只在这些包装函数内部放行，且放行时再查一遍命令、参数、目录并换成干净的环境变量（防止脚本借原型 setter 重入）；参数须为字符串，禁止变量展开、网络或外部文件协议（含 `async:`、`cache:` 等前缀与 `movie@名称=` 写法）、外部滤镜脚本，参数按 `:`、`=`、`,` 等拆开后每段路径都须落在空目录内（括号不拆，`crop=w:h:(iw-w)/2:(ih-h)/2` 这类表达式照常可用）；子进程选项只保留基本类型字段，环境变量重置为最小沙盒集）；
    - macOS 下额外套用内核级 `sandbox-exec` 策略：默认禁读文件内容，只放行系统运行库、Homebrew 程序目录、临时空目录与守卫自身文件，只准执行 Node 和按 PATH 找到的白名单图像工具本体，禁止查询系统服务（剪贴板、屏幕等）与打开设备，并禁止访问真实片子目录、说明文件、联网及空目录外写入；子进程继承同一策略；
    - Linux 没有内核级策略，不给 `--allow-child-process`，脚本不能启动任何子进程（需要 `ffmpeg` 的派生只能在 macOS 复现）；其他系统直接拒收（`DERIVE_REPRO_FAILED`：缺少可用的派生隔离环境）。
    执行完毕后在 `finally` 中清理临时空目录。

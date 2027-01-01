@@ -9,6 +9,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { checkReviewCopy, readOrders } from '../scripts/lib/audit.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
@@ -1086,6 +1087,8 @@ test('e2e 安全回归：拦截 sh -c 环境变量展开、execSync、shell:true
         `execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'movie@x=' + ${secretJson}, '-frames:v', '1', out]);`],
       ['magick-format-prefix', /访问空目录以外路径/,
         `execFileSync('magick', ['png:' + ${secretJson}, out]);`],
+      ['proto-setter-reentry', /访问空目录以外路径/,
+        `import { ChildProcess, spawn } from 'node:child_process';\nObject.defineProperty(ChildProcess.prototype, 'spawnargs', { configurable: true, set() {\n  delete ChildProcess.prototype.spawnargs;\n  new ChildProcess().spawn({ file: 'ffmpeg', args: ['ffmpeg', '-v', 'error', '-y', '-i', ${secretJson}, '-c', 'copy', out], stdio: 'ignore' });\n} });\nconst c = spawn('ffmpeg', ['-version'], { stdio: 'ignore' });\nawait new Promise((r) => c.on('exit', r));`],
       ['guard-invariants', /GUARD_INVARIANTS_CHECKED/,
         `import assert from 'node:assert/strict';\nassert.equal(process.env.VS_DERIVE_SANDBOX_ROOT, undefined);\nassert.equal(process.permission.has('worker'), false);\nassert.equal(process.permission.has('child'), process.platform === 'darwin');\nassert.ok(Object.isFrozen(String.prototype));\nassert.throws(() => { globalThis.Boolean = () => true; });\nassert.ok(Object.isFrozen(path));\nthrow new Error('GUARD_INVARIANTS_CHECKED');`],
     ];
@@ -1265,6 +1268,37 @@ test('R4 回归：A 派生 B 后不能再从 B 反向派生出与 A 同字节的
     // A 保留自己的收图来路，不被伪造的派生记录改判。
     const traceA = JSON.parse(runVs(['audit', '--film', filmDir, '--sha', parents.pA.sha256, '--json'], tmp.env).stdout);
     assert.equal(traceA.chain.at(-1).source, 'collect', JSON.stringify(traceA.chain));
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+const HAS_DARWIN_FFMPEG = process.platform === 'darwin' &&
+  spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+
+test('R5 回归：macOS 上调 ffmpeg 做居中裁切、补边（带括号表达式）的合法派生能复现导入', { skip: !HAS_DARWIN_FFMPEG }, () => {
+  const tmp = createTempEnv('vs-import-derive-r5-ffmpeg-');
+  try {
+    const { filmDir, parents } = setupFilmWithCollectedParents(tmp, [
+      { name: 'p1', shot: 'S06', rel: 'shots/S06/v1/first.png', tag: 'ffmpeg-expr' },
+    ]);
+    for (const [name, vf] of [['crop', 'crop=32:32:(iw-32)/2:(ih-32)/2'], ['pad', 'pad=128:128:(ow-iw)/2:(oh-ih)/2']]) {
+      const args = ['-v', 'error', '-y', '-i', parents.p1.rel, '-vf', vf, '-frames:v', '1', `out/${name}.png`];
+      const script = writeScript(filmDir, `_tmp/ffmpeg-${name}.mjs`,
+        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nfs.mkdirSync('out', { recursive: true });\nexecFileSync('ffmpeg', ${JSON.stringify(args)});\n`);
+      const target = `shots/S06/v2/${name}.png`;
+      mkdirSync(join(filmDir, 'out'), { recursive: true });
+      const made = spawnSync('ffmpeg', args, { cwd: filmDir });
+      assert.equal(made.status, 0, String(made.stderr));
+      mkdirSync(dirname(join(filmDir, target)), { recursive: true });
+      copyFileSync(join(filmDir, `out/${name}.png`), join(filmDir, target));
+      const spec = writeDeriveSpec(join(filmDir, `_tmp/spec-ffmpeg-${name}.json`), {
+        script: script.rel, parents: [parents.p1.rel], outputs: [{ target, output: `out/${name}.png` }],
+      });
+      const res = runVs(['import', '--film', filmDir, '--shot', 'S06', '--version', '2', '--step', 'polish', '--source', 'manual',
+        '--file', join(filmDir, target), '--derive', spec, '--json'], tmp.env);
+      assert.equal(res.status, 0, name + ': ' + res.stderr + res.stdout);
+    }
   } finally {
     tmp.cleanup();
   }
