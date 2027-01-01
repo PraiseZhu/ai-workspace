@@ -47,13 +47,7 @@ export function isValidFrameReuseRecord(row) {
   if (typeof row.reason !== 'string' || !row.reason.trim()) return false;
   if (!SHA256_RE.test(normalizeSha(row.contract_sha256))) return false;
   if (!SHA256_RE.test(normalizeSha(row.shot_fingerprint))) return false;
-  if (
-    row.reference_sha256 !== undefined &&
-    row.reference_sha256 !== null &&
-    !SHA256_RE.test(normalizeSha(row.reference_sha256))
-  ) {
-    return false;
-  }
+  if (!SHA256_RE.test(normalizeSha(row.reference_sha256))) return false;
   return true;
 }
 
@@ -224,7 +218,7 @@ export function registerFrameReuse(
         endpoint: cleanEndpoint,
       });
     }
-    const ref = frameReference(dir, shotObj, cleanEndpoint, { optional: !dual });
+    const ref = frameReference(dir, shotObj, cleanEndpoint);
     const { absImage, relPath, sha256 } = resolveFilmImagePath(dir, image);
 
     const coverage = assertScopeCovered(dir, { env, configPath, pubPath, shot: cleanShot });
@@ -304,13 +298,12 @@ export function registerFrameReuse(
     }
 
     const latest = findLatestFrameReuse(orders, cleanShot, sha256);
-    const refSha = ref?.sha256 ?? null;
     if (
       latest &&
       latest.endpoint === cleanEndpoint &&
       normalizeSha(latest.contract_sha256) === contract.contract_sha256 &&
       normalizeSha(latest.shot_fingerprint) === shotFingerprint &&
-      (normalizeSha(latest.reference_sha256) || null) === refSha
+      normalizeSha(latest.reference_sha256) === ref.sha256
     ) {
       return { ok: true, already_registered: true, record: latest };
     }
@@ -325,19 +318,8 @@ export function registerFrameReuse(
       reason: cleanReason,
       contract_sha256: contract.contract_sha256,
       shot_fingerprint: shotFingerprint,
-      ...(ref
-        ? {
-            reference: {
-              endpoint: ref.endpoint,
-              source: ref.source,
-              sha256: ref.sha256,
-              ...(ref.approved_file
-                ? { approved_file: ref.approved_file, approved_sha256: ref.approved_sha256 }
-                : {}),
-            },
-            reference_sha256: ref.sha256,
-          }
-        : {}),
+      reference: ref,
+      reference_sha256: ref.sha256,
       approval: {
         gate: coverage.by.gate,
         version: coverage.by.version,

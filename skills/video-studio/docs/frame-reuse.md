@@ -10,7 +10,7 @@
 
 1. **同一镜头且有合法来路**：原图位于片子目录内（非 `edit/`、`delivery/`，非越界软链），在 `orders.jsonl` 中存在该镜头的有效静帧来路记录（`collect` / `import` / `render`），且不存在其他镜头的账本记录（禁止跨镜头复用）。
 2. **未作废**：原图未被 `collect_correction` 或 `import-void` 作废。
-3. **现行契约已签且配有目标端参考**：当前镜头被有效签名批准覆盖；登记 `--endpoint last` 时，镜头须为 `first_last` 且配置并可核验 `targets.last_image`。
+3. **现行契约已签且配有目标端参考**：当前镜头被有效签名批准覆盖；即使镜头只有首端，登记 `--endpoint first` 也须能核验 `targets.hero_image`，缺少参考图时拒收且不写账。登记 `--endpoint last` 时，镜头须为 `first_last` 且配置并可核验 `targets.last_image`。
 4. **写明依据**：主控提供非空 `--reason <依据>`。复用登记仅说明「这张原图在现行已签契约下按哪个端点送检」，不代替验片与下单门禁，不需要找 BUILD 另签。
 
 登记时用 `ffprobe` 检查文件内容，只接受单帧 PNG、JPEG、WebP 或 GIF。视频即使改名为图片也会被拒收。

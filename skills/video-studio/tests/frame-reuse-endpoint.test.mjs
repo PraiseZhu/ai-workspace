@@ -813,6 +813,7 @@ test('SC2 resolveFrameEndpoint 多输入时仅对已登记原图忽略冲突信�
       reason: '同镜改尾端',
       contract_sha256: contractSha,
       shot_fingerprint: shotFp,
+      reference_sha256: '3'.repeat(64),
     },
     // 伪造的跨镜复用登记也必须被拒
     {
@@ -824,6 +825,7 @@ test('SC2 resolveFrameEndpoint 多输入时仅对已登记原图忽略冲突信�
       reason: '伪造跨镜复用',
       contract_sha256: contractSha,
       shot_fingerprint: shotFp,
+      reference_sha256: '3'.repeat(64),
     },
   ];
 
@@ -969,4 +971,23 @@ test('SC5 未复用的普通首图仍兼容没有端点和参考的旧通过报�
   check(run('order', 'add', '--order', 'vid-legacy', '--step', 'video', '--input', f.newFirstAbs,
     '--last', f.histFirstAbs, '--version', '1', '--maker-model', 'gpt-test',
     '--video-model', 'minimax-h3', '--capability', 'mivo.video.minimax-h3'));
+});
+
+test('SC2 单端镜头缺首端参考时拒绝复用且不写账，普通首图仍可出包', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupSignedReuseFixture(t, { withLastRef: false });
+  const doc = readJson(f.shotsPath);
+  delete doc.shots.find(s => s.id === 'S06').targets.hero_image;
+  save(f.shotsPath, doc);
+  grantSignedBudget(f.dir, f.signing, {
+    gate: 'g1', images: 40, videos: 10, videoSec: 50, videoModel: 'minimax-h3',
+  });
+  const run = (...args) => f.runShot('S06', ...args);
+  const first = ['--attempt', '1', '--image', f.newFirstAbs, '--endpoint', 'first'];
+  check(run('qc-program', ...first));
+  check(run('qc', 'pack', '--kind', 'keyframe', ...first));
+  const before = readFileSync(f.ordersPath, 'utf8');
+  check(run('frame', 'reuse', '--image', f.histLastAbs, '--endpoint', 'first', '--reason', '改作首端'),
+    3, 'REFERENCE_SHA_MISMATCH');
+  assert.equal(readFileSync(f.ordersPath, 'utf8'), before);
 });
