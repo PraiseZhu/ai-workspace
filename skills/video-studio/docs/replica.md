@@ -22,7 +22,7 @@ node skills/video-studio/scripts/vs.mjs replica run \
 - **断网与外部命令替身**：通过 `rehearse-offline.mjs` 预加载拦截子进程联网并计数（`network_calls > 0` 整体不通过）；`PATH` 前置替身 `gh` 与 `agent-secret`，任何调用都被拦截并记进报告。
 - **`--test-key`（可选）**：仅在复制品内生成一次性 Ed25519 密钥对，用测试公钥替换复制品临时沙盒里的 `config/approval.pub`，重签复制品里的现有批准文件（片子侧与批准库副本侧同步重签），测试私钥仅注入复制品子进程环境、不调 `agent-secret`、不碰真实批准库；跑完 `finally` 删除整个复制品临时目录、快照目录与测试钥。
 - **`--session-id`（可选）**：显式传入本次复制品运行所在会话号；未传时也会自动读取环境中的 `CINDY_SESSION_ID`、`XDT_SESSION_ID`、`VIDEO_STUDIO_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`CODEX_THREAD_ID`、`PI_SESSION_ID`、`AGY_SESSION_ID`，用于拒绝将本次运行所在会话自身的保存点归入 `host_savepoint_diffs`。若未传 `--session-id` 且环境中无任何可识别会话号，无法证明保存点非本会话写入，将不启用保存点单列豁免（全部差异照旧计入 `real_dir_diffs` 并退出 `2`）。
-- **退出码**：`0` 全部步骤符合期望、无联网与 `agent-secret` 调用、无步骤越界写真实目录、快照与复制品及测试钥均已清理、快照前后清单无非保存点差异（若快照内仅有符合下述判据的 Cindy 宿主保存点变化，单列进 `host_savepoint_diffs`，`real_dir_diffs` 为空）；`2` 无法创建快照、任一步与期望退出码不符、有联网或 `agent-secret` 调用、步骤尝试写入任一真实目录或快照、或存在未归入 `host_savepoint_diffs` 的快照差异；`1` 参数或步骤文件错误；`3` 复制品路径或步骤参数越界落入禁止根目录。
+- **退出码**：`0` 全部步骤符合期望、无联网与 `agent-secret` 调用、无步骤越界写真实目录、快照与复制品及测试钥均已清理、快照前后清单一致且真实片子 `.git` 无非保存点差异（若真实片子 `.git` 仅有符合下述判据的 Cindy 宿主保存点变化，单列进 `host_savepoint_diffs`，`real_dir_diffs` 为空）；`2` 无法创建快照、任一步与期望退出码不符、有联网或 `agent-secret` 调用、步骤尝试写入任一真实目录或快照、或存在未归入 `host_savepoint_diffs` 的快照或 `.git` 差异；`1` 参数或步骤文件错误；`3` 复制品路径或步骤参数越界落入禁止根目录。
 
 ### 2. 复核报告（BUILD 验收与自检）
 
@@ -50,7 +50,7 @@ node skills/video-studio/scripts/vs.mjs replica verify \
 每条 `host_savepoint_diffs` 记录包含：`root`（固定 `film`）、`category`（`savepoint_ref` / `savepoint_log` / `savepoint_object`）、`kind`（`added` / `changed`）、`path`、`before`（新增为 `null`，更新为跑前文件 SHA-256）、`after`（跑后文件 SHA-256）、`session_id`（对象若可从多个保存点到达，另附 `session_ids`）、`reason`（人类可读判定依据）和 `basis`（结构化引用目标与可达性依据）。
 
 **一律照旧计入 `real_dir_diffs` 且退出 2 的情况**（绝不放过）：
-- 片子工作区任意文件、`approvals`、`library`、`state` 任意变化；
+- 快照内四个目录的任意变化，或步骤对真实片子工作区、`approvals`、`library`、`state` 的任意越界写入（外部并发制作写入真实目录普通文件已被快照隔离，不计入差异）；
 - 未提供且环境无法识别本次运行所在会话号（无法排除同会话保存点）；
 - 本次运行所在会话自己的保存点引用、日志及其对象；
 - 能从已有 `HEAD`、分支或标签到达的对象，或无法从已确认保存点引用到达的松散对象；

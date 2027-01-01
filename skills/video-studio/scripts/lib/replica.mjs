@@ -1049,12 +1049,13 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '  const expandShellLocalAssignments = (script, envMap) => {',
     '    if (typeof script !== "string" || !script.includes("=")) return script;',
     '    const merged = { ...(envMap && typeof envMap === "object" ? envMap : process.env) };',
-    '    const assignRe = /(?:^|[;\\n&|])\\s*(?:(?:export|local|readonly)\\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|\'([^\']*)\'|((?:\\\\.|[^\\s"\'`;|&<>()])*))/g;',
+    '    const assignRe = /(?:^|[;\\n&|{])\\s*(?:(?:export|local|readonly)\\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?!\\$\\(|`)(?:"([^"]*)"|\'([^\']*)\'|((?:\\\\.|[^\\s"\'`;|&<>()])*))/g;',
     '    let changed = false;',
     '    let m;',
     '    while ((m = assignRe.exec(script)) !== null) {',
     '      const key = m[1];',
     '      const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] || "").replace(/\\\\(.)/g, "$1"));',
+    '      if (m[3] === undefined && (rawVal.includes("$(") || rawVal.includes("`"))) continue;',
     '      merged[key] = m[3] !== undefined ? rawVal : expandShellVars(rawVal, merged);',
     '      changed = true;',
     '    }',
@@ -1064,14 +1065,96 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '  const stripShellRedirections = (script) =>',
     '    String(script || "").replace(/[0-9]*(?:>>?\\|?|&>|<>|<<<?|<<-?|<)[ \\t]*(?:"[^"]*"|\'[^\']*\'|(?:\\\\.|[^\\s"\'`;|&<>()])+)/g, " ");',
     '',
-    '  const hasUnresolvedWriteRedirectTarget = (script) => {',
-    '    const re = /(?:>>?\\|?|&>|<>)[ \\t]*(?:"([^"]+)"|\'([^\']+)\'|((?:\\\\.|[^\\s"\'`;|&<>()])+))/g;',
-    '    let m;',
-    '    while ((m = re.exec(String(script || ""))) !== null) {',
-    '      const rawTarget = m[1] ?? m[2] ?? m[3] ?? "";',
-    '      if (rawTarget.includes("$")) return true;',
+    '  const matchSplitProtectedRoot = (text, tail = "") => {',
+    '    if (typeof text !== "string" || !text.trim()) return null;',
+    '    const cleanedTail = String(tail || "").replace(/^\\/+/, "").replace(/\\/+$/, "");',
+    '    for (const entry of protectedRoots) {',
+    '      for (const prefix of [entry.canonical, entry.raw]) {',
+    '        if (!prefix) continue;',
+    '        const parent = dirname(prefix);',
+    '        const leaf = basename(prefix);',
+    '        if (parent && leaf && parent !== prefix && text.includes(parent) && text.includes(leaf)) {',
+    '          return { root: entry.root, path: cleanedTail || "." };',
+    '        }',
+    '      }',
     '    }',
-    '    return false;',
+    '    return null;',
+    '  };',
+    '',
+    '  const inspectUnresolvedWriteRedirects = (expandedScript, outerScript, baseCwd) => {',
+    '    const redirRe = /(?:>>?\\|?|&>|<>)[ \\t]*(?:"([^"]+)"|\'([^\']+)\'|((?:\\\\.|[^\\s"\'`;|&<>()])+))/g;',
+    '    const unresolved = [];',
+    '    let rm;',
+    '    while ((rm = redirRe.exec(String(outerScript || ""))) !== null) {',
+    '      const rawTarget = rm[1] ?? rm[2] ?? rm[3] ?? "";',
+    '      if (!rawTarget.includes("$")) continue;',
+    '      const varRe = /\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}|\\$([A-Za-z_][A-Za-z0-9_]*)/g;',
+    '      const vars = [];',
+    '      let vm;',
+    '      while ((vm = varRe.exec(rawTarget)) !== null) vars.push(vm[1] || vm[2]);',
+    '      const tail = rawTarget.replace(/^(?:\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|\\$[A-Za-z_][A-Za-z0-9_]*)+\\/?/, "");',
+    '      unresolved.push({ rawTarget, vars, tail });',
+    '    }',
+    '    if (unresolved.length === 0) return null;',
+    '',
+    '    // 提取脚本中所有变量赋值（含 p=$(...)、p=`...`、p="$a/$b"）用于追踪未解析写重定向目标来源',
+    '    const assigns = new Map();',
+    '    const assignHeadRe = /(?:^|[;\\n&|{])\\s*(?:(?:export|local|readonly)\\s+)?([A-Za-z_][A-Za-z0-9_]*)=/g;',
+    '    let am;',
+    '    const src = String(expandedScript || "");',
+    '    while ((am = assignHeadRe.exec(src)) !== null) {',
+    '      const key = am[1];',
+    '      let j = am.index + am[0].length;',
+    '      let depth = 0;',
+    '      let inS = false;',
+    '      let inD = false;',
+    '      const start = j;',
+    '      while (j < src.length) {',
+    '        const c = src[j];',
+    '        if (!inS && c === "\\\\" && j + 1 < src.length) { j += 2; continue; }',
+    '        if (!inD && c === "\'") { inS = !inS; j += 1; continue; }',
+    '        if (!inS && c === "\\"") { inD = !inD; j += 1; continue; }',
+    '        if (!inS && !inD) {',
+    '          if (c === "(") depth += 1;',
+    '          else if (c === ")" && depth > 0) depth -= 1;',
+    '          else if (depth === 0 && (c === ";" || c === "\\n" || c === "&" || c === "|" || c === "}")) break;',
+    '        }',
+    '        j += 1;',
+    '      }',
+    '      assigns.set(key, src.slice(start, j).trim());',
+    '    }',
+    '',
+    '    const collectVarRhs = (names) => {',
+    '      const visited = new Set();',
+    '      const queue = [...names];',
+    '      const parts = [];',
+    '      while (queue.length > 0) {',
+    '        const k = queue.shift();',
+    '        if (!k || visited.has(k)) continue;',
+    '        visited.add(k);',
+    '        const rhs = assigns.get(k);',
+    '        if (!rhs) continue;',
+    '        parts.push(rhs);',
+    '        const refRe = /\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}|\\$([A-Za-z_][A-Za-z0-9_]*)/g;',
+    '        let refm;',
+    '        while ((refm = refRe.exec(rhs)) !== null) queue.push(refm[1] || refm[2]);',
+    '      }',
+    '      return parts.join(" ");',
+    '    };',
+    '',
+    '    for (const item of unresolved) {',
+    '      const rhsText = collectVarRhs(item.vars);',
+    '      const searchText = rhsText || src;',
+    '      const directHit = extractProtectedMatchFromText(searchText, baseCwd);',
+    '      if (directHit) {',
+    '        const cleanedTail = item.tail && !item.tail.includes("$") ? item.tail.replace(/^\\/+/, "") : "";',
+    '        const finalPath = directHit.path === "." && cleanedTail ? cleanedTail : directHit.path;',
+    '        return { root: directHit.root, path: finalPath };',
+    '      }',
+    '      const splitHit = matchSplitProtectedRoot(searchText, item.tail && !item.tail.includes("$") ? item.tail : "");',
+    '      if (splitHit) return splitHit;',
+    '    }',
+    '    return null;',
     '  };',
     '',
     '  const extractShellSubstitutions = (script) => {',
@@ -1412,7 +1495,6 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        if (a === "-W" || a === "-X") { i += 1; continue; }',
     '      }',
     '      if (pyGuardDir && !disablesSiteGuard) {',
-    '        if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
     '        return null;',
     '      }',
     '      if (!hasUnsafePyFlag && modIdx >= 0 && strArgs[modIdx + 1] === "json.tool") {',
@@ -1553,9 +1635,9 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    for (const hit of extractRedirectTargets(sub.outer, baseCwd)) {',
     '      return recordViolation(hit, `child_process.${fnName}`);',
     '    }',
-    '    if (hasUnresolvedWriteRedirectTarget(sub.outer)) {',
-    '      const fallbackHit = extractProtectedMatchFromText(expandedScript, baseCwd);',
-    '      if (fallbackHit) return recordViolation(fallbackHit, `child_process.${fnName}`);',
+    '    const unresolvedHit = inspectUnresolvedWriteRedirects(expandedScript, sub.outer, baseCwd);',
+    '    if (unresolvedHit) {',
+    '      return recordViolation(unresolvedHit, `child_process.${fnName}`);',
     '    }',
     '    const cmdOnlyScript = stripShellRedirections(sub.outer);',
     '    const segments = cmdOnlyScript.split(/(?:&&|\\|\\||;|\\||\\n)+/).map((s) => s.trim()).filter(Boolean);',
@@ -1581,7 +1663,6 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    const effectiveEnv = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
     '',
     '    if (fnName === "fork" || isNodeCommand(cmd)) {',
-    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
     '      return null;',
     '    }',
     '',
@@ -2923,8 +3004,26 @@ function snapshotFilmSavepointArea(filmDir) {
       }
     }
   };
-  walkSavepointTree('.git/refs/cindy/savepoints');
-  walkSavepointTree('.git/logs/refs/cindy/savepoints');
+  let topNames = [];
+  try {
+    topNames = readdirSync(gitDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  } catch {
+    topNames = [];
+  }
+  for (const name of topNames) {
+    const rel = `.git/${name}`;
+    const full = join(filmDir, rel);
+    const entrySt = lstatSync(full, { throwIfNoEntry: false });
+    if (!entrySt || entrySt.isSymbolicLink() || !entrySt.isFile()) continue;
+    try {
+      files[rel] = sha256File(full);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
+  walkSavepointTree('.git/refs');
+  walkSavepointTree('.git/logs');
+  walkSavepointTree('.git/objects/pack');
 
   const looseObjects = new Set();
   const objectsDir = join(gitDir, 'objects');
@@ -2969,7 +3068,8 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
     { files: beforeArea.files },
     { files: afterArea.files },
   );
-  if (baseDiff.identical) {
+  const newLooseRels = [...afterArea.looseObjects].filter((rel) => !beforeArea.looseObjects.has(rel)).sort();
+  if (baseDiff.identical && newLooseRels.length === 0) {
     return {
       hasChanges: false,
       beforeFiles: { ...beforeArea.files },
@@ -2981,8 +3081,7 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
   const beforeFiles = { ...beforeArea.files };
   const afterFiles = { ...afterArea.files };
   const added = [...baseDiff.added];
-  for (const rel of [...afterArea.looseObjects].sort()) {
-    if (beforeArea.looseObjects.has(rel)) continue;
+  for (const rel of newLooseRels) {
     const full = join(filmDir, rel);
     const st = lstatSync(full, { throwIfNoEntry: false });
     if (!st || st.isSymbolicLink() || !st.isFile()) continue;
@@ -2994,12 +3093,13 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
     }
   }
   added.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const identical = added.length === 0 && baseDiff.removed.length === 0 && baseDiff.changed.length === 0;
   return {
-    hasChanges: true,
+    hasChanges: !identical,
     beforeFiles,
     afterFiles,
     diff: {
-      identical: false,
+      identical,
       added,
       removed: baseDiff.removed,
       changed: baseDiff.changed,

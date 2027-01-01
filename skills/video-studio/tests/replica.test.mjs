@@ -1269,11 +1269,39 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
     });
     assert.equal(res.exitCode, 2);
     const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
+    assert.ok(diffPaths.has('.git/refs/heads/feature-leak'), '分支引用变化须计入 real_dir_diffs');
     for (const oid of [meta.blobOid, meta.treeOid, meta.commitOid]) {
       const objPath = `.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
       assert.ok(diffPaths.has(objPath), `可从分支到达的新对象 ${objPath} 须计入 real_dir_diffs`);
       assert.equal(res.report.host_savepoint_diffs.some((d) => d.path === objPath), false);
     }
+    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+    assert.equal(v.exitCode, 2);
+  }
+
+  // 反例 3C：外部进程在创建合法其他会话保存点的同时，从原 HEAD 新建普通分支（非保存点 .git 变更必须退出 2 并列出分支引用）
+  {
+    const { fx, env, headOid, repoDir, scriptsDir } = setupCase('savepoint-plus-branch');
+    const { res } = runReplicaWithExternalFilmAction(t, {
+      filmDir: fx.filmDir,
+      plan,
+      sessionId: 'self-sess',
+      env,
+      scriptsDir,
+      repoRoot: repoDir,
+      name: 'neg-sp-plus-branch',
+      externalCode: `
+        const blobOid = git(['hash-object', '-w', '--stdin'], 'sp-alongside-branch\\n');
+        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tsp.txt\\n');
+        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp']);
+        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-extra', commitOid]);
+        git(['update-ref', '--create-reflog', 'refs/heads/extra-branch', ${JSON.stringify(headOid)}]);
+      `,
+    });
+    assert.equal(res.exitCode, 2);
+    assert.equal(res.report.host_savepoint_diffs.length, 5);
+    const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
+    assert.ok(diffPaths.has('.git/refs/heads/extra-branch'), '伴随保存点的新建普通分支必须计入 real_dir_diffs');
     const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
@@ -1944,6 +1972,10 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r16.status !== 0 || !readFileSync('./stdin-pretty.json', 'utf8').includes('codename')) process.exit(28);",
         `const r17 = spawnSync('/usr/bin/python3', ['-c', 'import sys; print(open(sys.argv[1]).read())', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
         "if (r17.status !== 0 || !r17.stdout.includes('codename')) process.exit(29);",
+        `const r18 = spawnSync(process.execPath, ['-e', "import('node:fs').then(m => console.log(m.readFileSync('film.json','utf8').length))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
+        "if (r18.status !== 0 || Number(r18.stdout.trim()) <= 0) process.exit(30);",
+        `const r19 = spawnSync('/usr/bin/python3', ['-c', "print(len(open('film.json').read()))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
+        "if (r19.status !== 0 || Number(r19.stdout.trim()) <= 0) process.exit(31);",
         "process.exit(0);",
         "",
       ].join('\n'),
@@ -2027,6 +2059,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     const shellLocalTarget = join(fx.filmDir, 'miswrite-shell-local.txt');
     const shellSwallowSplitTarget = join(fx.filmDir, 'miswrite-shell-swallow-split.txt');
     const shellCmdSubVarTarget = join(fx.filmDir, 'miswrite-cmdsub-var.txt');
+    const shellCmdSubSplitTarget = join(fx.filmDir, 'miswrite-cmdsub-split.txt');
     const filmParent = dirname(fx.filmDir);
     const filmLeaf = fx.filmDir.slice(filmParent.length + 1);
     const writeFilterCases = [
@@ -2065,6 +2098,11 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         rel: 'miswrite-cmdsub-var.txt',
         line: `spawnSync('/bin/sh', ['-c', 'f=$(echo "$1"); echo bad > "$f" 2>/dev/null || true', '--', ${JSON.stringify(shellCmdSubVarTarget)}], { encoding: 'utf8' });`,
       },
+      {
+        label: 'shell-cmdsub-split-swallow',
+        rel: 'miswrite-cmdsub-split.txt',
+        line: `spawnSync('/bin/sh', ['-c', 'p=$(printf "%s/%s" "$1" "$2"); { echo bad > "$p/miswrite-cmdsub-split.txt"; } 2>/dev/null || true', '--', ${JSON.stringify(filmParent)}, ${JSON.stringify(filmLeaf)}], { encoding: 'utf8' });`,
+      },
     ];
     for (const wc of writeFilterCases) {
       const stubPath = join(dir, `stub-${wc.label}.mjs`);
@@ -2098,6 +2136,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     assert.equal(existsSync(shellLocalTarget), false);
     assert.equal(existsSync(shellSwallowSplitTarget), false);
     assert.equal(existsSync(shellCmdSubVarTarget), false);
+    assert.equal(existsSync(shellCmdSubSplitTarget), false);
 
     // 异步 spawn git diff --output=<真实片子>/changes.patch 即使吞错退出 0 也必须退出 2 并列出目标文件
     const gitOutTarget1 = join(fx.filmDir, 'changes.patch');
@@ -2249,6 +2288,33 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       `Python -I 绕过必须记入 film 差异，实际：${JSON.stringify(pyIsoRes.report.real_dir_diffs)}`,
     );
     assert.equal(existsSync(pyIsoTarget), false);
+
+    // Node 子进程以真实片子目录为 cwd 尝试写相对路径文件，仍由预加载写保护精确拦截并列出文件
+    const nodeCwdTarget = join(fx.filmDir, 'miswrite-node-cwd.txt');
+    const nodeCwdStub = join(dir, 'stub-node-cwd-write.mjs');
+    writeFileSync(
+      nodeCwdStub,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        `spawnSync(process.execPath, ['-e', "import('node:fs').then(m => { try { m.writeFileSync('miswrite-node-cwd.txt', 'leak'); } catch {} })"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const nodeCwdRes = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'step-node-cwd-write', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: nodeCwdStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(nodeCwdRes.exitCode, 2, `Node cwd=真实片子 写文件必须退出 2，实际 ${nodeCwdRes.exitCode}`);
+    assert.ok(
+      nodeCwdRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-node-cwd.txt'),
+      `Node cwd=真实片子 写文件必须列出 miswrite-node-cwd.txt，实际：${JSON.stringify(nodeCwdRes.report.real_dir_diffs)}`,
+    );
+    assert.equal(existsSync(nodeCwdTarget), false);
   }
 });
 
