@@ -490,14 +490,6 @@ function hasPlatformOrderId(order, progressLines) {
   return progressLines.some((p) => nonEmptyString(p?.platform_order_id));
 }
 
-function isUnknownAcceptance(ctx, order, progressLines, since) {
-  const step = typeof order?.step === 'string' ? order.step : '';
-  if (!isPaidStep(step)) return false;
-  if (hasPlatformOrderId(order, progressLines)) return false;
-  if (hasStarted(progressLines)) return false;
-  return since != null && elapsedSec(ctx, since) >= UNKNOWN_ACCEPTANCE_SEC;
-}
-
 function evaluateOrders(ctx, index, push) {
   const { film } = ctx;
   for (const order of index.orders.values()) {
@@ -536,14 +528,15 @@ function evaluateOrders(ctx, index, push) {
       }));
     }
 
-    const queue = { ...ruleById('queue_timeout'), deadline_sec: ctx.queueTimeoutSec };
+    const hasId = hasPlatformOrderId(order, progressLines);
+    const queue = {
+      ...ruleById('queue_timeout'),
+      deadline_sec: hasId ? ctx.queueTimeoutSec : Math.max(UNKNOWN_ACCEPTANCE_SEC, ctx.queueTimeoutSec),
+    };
     if (!hasStarted(progressLines) && ruleOrderAge(ctx, queue, since)) {
-      // 下单满 2 小时仍无平台单号且未开始生成：只把原「已接单、排队」提醒改为一条一次性「受理未知」提醒，
-      // 不压掉 image_uncollected / media_uncollected / external_stale。
-      if (isUnknownAcceptance(ctx, order, progressLines, since)) {
+      if (!hasId) {
         const unknownRule = {
-          ...ruleById('queue_timeout'),
-          deadline_sec: Math.max(UNKNOWN_ACCEPTANCE_SEC, ctx.queueTimeoutSec),
+          ...queue,
           once: true,
           repeat_sec: null,
           action: 'check_order',

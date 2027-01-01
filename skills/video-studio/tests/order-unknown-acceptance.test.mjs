@@ -479,7 +479,46 @@ print(json.dumps({
   }
 });
 
-test('SC2 跨越 2 小时边界：2 小时前曾触发过普通排队提醒，满 2 小时后受理未知只发 1 次且后续 24 轮不重复', (t) => {
+test('SC2 同一批 30、45、60 分钟夹具去掉平台单号后不再提示已接单', () => {
+  const root = join(FIXTURES_DIR, 'reconcile');
+  const replay = JSON.parse(readFileSync(join(root, 'snapshot-replay.json'), 'utf8'));
+  const disk = readFileSync(join(root, 'films/fixture-disk/orders.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const orders = [...disk, replay.films[0].orders.find(o => o.order_id === 'ord-vid-1')];
+  const due = rows => computeDue({ films: [makeFilmSnapshot({ orders: rows })] },
+    { ...OPTS, at: '2026-12-16T12:00:00.000Z' }).due;
+  const withId = due(orders);
+  const withoutId = due(orders.map(({ platform_order_id, ...row }) => row));
+  for (const { order_id } of orders) {
+    assert.ok(withId.some(a => a.subject === order_id && /已接单/.test(a.reason)));
+    const actions = withoutId.filter(a => a.subject === order_id);
+    assert.ok(actions.some(a => a.rule.endsWith('_uncollected')));
+    assert.ok(actions.every(a => a.rule !== 'queue_timeout' && !/已接单/.test(a.reason)));
+  }
+});
+
+test('SC2 无平台单号满 45 分钟仍提醒收取，不报已接单，排队期限长于两小时时继续等', () => {
+  const order = {
+    type: 'order', order_id: 'ord-wait', shot: 'S01', step: 'keyframe',
+    owner: 'sess-exec', created_at: '2026-12-31T04:00:00.000Z',
+  };
+  const dueAt = (minutes, queueTimeoutSec = 1800) => computeDue({
+    films: [makeFilmSnapshot({ orders: [order] })],
+  }, { ...OPTS, at: new Date(Date.parse(order.created_at) + minutes * 60000).toISOString(), queueTimeoutSec })
+    .due.filter(a => a.subject === order.order_id);
+  const early = dueAt(45);
+  assert.ok(early.some(a => a.rule === 'image_uncollected'));
+  for (const action of early) assert.doesNotMatch(action.reason, /已接单/);
+  assert.ok(!early.some(a => a.rule === 'queue_timeout'));
+  const waiting = dueAt(120, 10800);
+  assert.ok(waiting.some(a => a.rule === 'external_stale'));
+  assert.ok(!waiting.some(a => a.rule === 'queue_timeout'));
+  const queue = dueAt(180, 10800).filter(a => a.rule === 'queue_timeout');
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].details.state, 'unknown_acceptance');
+  assert.equal(queue[0].once, true);
+});
+
+test('SC2 跨越 2 小时边界：从 45 分钟起全程不报已接单，满 2 小时后受理未知只发 1 次且后续 24 轮不重复', (t) => {
   const tmp = createTempEnv('vs-ua-cross-');
   t.after(tmp.cleanup);
 
@@ -539,27 +578,22 @@ env = {
 }
 # 2026-12-31T04:00:00Z 的 Unix 时间戳
 t0 = 1798689600.0
-# 先在 45 分钟时跑 1 轮（普通排队超时），再在满 2 小时及之后 24 轮（每 2 小时一轮）跑
-vs_tick.run_once(client=client, mode="ring", now=t0 + 45 * 60, directory=Path(sys.argv[3]), env=env)
-after_pre = len(client.dispatches)
-
 ua_msgs = []
 accepted_msgs = []
-for i in range(25):
+for i, minutes in enumerate([45] + [120 + n * 120 for n in range(25)]):
     before = len(client.dispatches)
-    vs_tick.run_once(client=client, mode="ring", now=t0 + (2 + i * 2) * 3600, directory=Path(sys.argv[3]), env=env)
+    vs_tick.run_once(client=client, mode="ring", now=t0 + minutes * 60, directory=Path(sys.argv[3]), env=env)
     for d in client.dispatches[before:]:
         msg = d.get("message", "")
         if "ord-cross-1" in msg and d.get("title") != "对账会话状态检查":
             if "受理未知" in msg:
-                ua_msgs.append({"round": i + 1, "message": msg})
+                ua_msgs.append({"minutes": minutes, "message": msg})
             if "已接单" in msg:
-                accepted_msgs.append({"round": i + 1, "message": msg})
+                accepted_msgs.append({"minutes": minutes, "message": msg})
 
 print(json.dumps({
-    "pre_dispatches": after_pre,
-    "post_2h_ua_dispatches": ua_msgs,
-    "post_2h_accepted_dispatches": accepted_msgs,
+    "all_ua_dispatches": ua_msgs,
+    "all_accepted_dispatches": accepted_msgs,
 }, ensure_ascii=False))
 `;
 
@@ -570,11 +604,11 @@ print(json.dumps({
   assert.equal(py.status, 0, `python3 失败：${py.stderr}`);
   const out = JSON.parse(py.stdout);
 
-  assert.equal(out.post_2h_ua_dispatches.length, 1, `满 2 小时后 25 轮内受理未知提醒应只发 1 次，实际：${out.post_2h_ua_dispatches.length}`);
-  assert.equal(out.post_2h_accepted_dispatches.length, 0, `满 2 小时后不应再发含「已接单」的提醒，实际：${out.post_2h_accepted_dispatches.length}`);
-  assert.equal(out.post_2h_ua_dispatches[0].round, 1);
-  assert.match(out.post_2h_ua_dispatches[0].message, /受理未知/);
-  assert.doesNotMatch(out.post_2h_ua_dispatches[0].message, /已接单/);
+  assert.equal(out.all_ua_dispatches.length, 1, `满 2 小时后 25 轮内受理未知提醒应只发 1 次，实际：${out.all_ua_dispatches.length}`);
+  assert.equal(out.all_accepted_dispatches.length, 0, `含 45 分钟在内全程不应发含「已接单」的提醒，实际：${out.all_accepted_dispatches.length}`);
+  assert.equal(out.all_ua_dispatches[0].minutes, 120);
+  assert.match(out.all_ua_dispatches[0].message, /受理未知/);
+  assert.doesNotMatch(out.all_ua_dispatches[0].message, /已接单/);
 });
 
 test('预审回归 P2-1：已开工（progress started）与暂停恢复（pauses.jsonl）下账本读回与对账状态完全一致', (t) => {
