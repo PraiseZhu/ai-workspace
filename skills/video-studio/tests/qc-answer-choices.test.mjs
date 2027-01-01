@@ -7,11 +7,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildQuestions, validateVisionReport } from '../scripts/lib/qc-vision.mjs';
 
-function pack(packId = 'pack-a', endpoint = 'first', kind = 'keyframe') {
+function pack(packId = 'pack-a', endpoint = 'first', kind = 'keyframe', text = '纸船靠岸。岸边摆着竹篮。') {
   return buildQuestions({
     packId, kind, endpoint, items: [{ id: 'F01', files: ['image.png'] }, { id: 'F02', files: ['other.png'] }],
     shot: { id: 'S06', source_nodes: ['T01', 'T02'], hands_visible: true },
-    contract: { items: [{ id: 'shot.S06.must.1', kind: 'must', detector: 'vision', text: '纸船靠岸。岸边摆着竹篮。' }] },
+    contract: { items: [{ id: 'shot.S06.must.1', kind: 'must', detector: 'vision', text }] },
     momentReference: kind === 'keyframe' ? `reference-storyboard-${endpoint}.png` : null,
     endpointFiles: kind === 'video' ? ['reference-endpoint-first.png'] : [],
   });
@@ -37,8 +37,20 @@ test('SC1 首尾帧和视频逐题给出四类选项，编号包内唯一且不�
   assert.deepEqual(pack('b', 'last').questions[0].choices.moments.map(m => m.node), ['T01']);
 });
 
-function fixture() {
-  const doc = pack();
+test('SC1 对象按完整短语列出，不能跨动作拼接或把判断词当对象', () => {
+  for (const [text, expected] of [
+    ['画师和书童出镜', ['画师', '书童']],
+    ['展柜里陈列了发光部件和金属部件。', ['展柜', '发光部件', '金属部件']],
+    ['发光部件与铜铃均装在木箱内。', ['发光部件', '铜铃', '木箱']],
+    ['主角的头身比与轮廓是否与设定图一致？', ['主角', '头身比', '轮廓', '设定图']],
+  ]) {
+    const { choices } = pack('pack-j', 'first', 'keyframe', text).questions[0];
+    assert.deepEqual(choices.objects.map(o => o.text), expected, text);
+  }
+});
+
+function fixture(text) {
+  const doc = pack('pack-a', 'first', 'keyframe', text);
   const [q] = doc.questions;
   const c = q.choices;
   const key = {
@@ -55,10 +67,20 @@ function fixture() {
   report.items = key.items.map(({ id, code }, i) => ({ id, code, pass: !i,
     defects: i ? [{ type: 'hands_count', where: '左手', note: '多指' }] : [] }));
   const basis = { sentence_id: c.sentences[0].id, moment_id: c.moments[0].id,
-    object_ids: [c.objects.find(o => o.text === '纸船').id], reference_id: c.references[0].id };
+    object_ids: [c.objects[0].id], reference_id: c.references[0].id };
   Object.assign(report.answers[0], { applicable: false, note: '这会儿还没到岸', basis });
   return { report, key, basis, c };
 }
+
+test('SC2 书童出镜只列画师和书童，原先跨词拼出的第三个对象编号拒收', () => {
+  const { report, key, basis, c } = fixture('画师和书童出镜');
+  basis.object_ids = [c.objects.find(o => o.text === '书童').id];
+  assert.deepEqual(validateVisionReport(report, key).reasons, []);
+  basis.object_ids = ['pack-a:Q01:S1O3'];
+  const result = validateVisionReport(report, key);
+  assert.deepEqual(result.reasons, ['BAD_SCHEMA']);
+  assert.match(result.details.BAD_SCHEMA.join(), /错对象/);
+});
 
 test('SC2 正确编号不解析引文，漏检仍作废', () => {
   const { report, key } = fixture();

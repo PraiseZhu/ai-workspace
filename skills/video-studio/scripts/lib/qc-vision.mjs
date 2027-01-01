@@ -829,22 +829,28 @@ function isContractQuestionScopable(q, itemText = '') {
 
 const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 
-// 分词只在出包时进行。保留连续的短词组合（如“竹”“篮”）和完整外文名。
+// 先按分句、并列关系和谓语划出完整短语。分词器会把名词拆成单字，
+// 所以长片段只取独立词，不把“书童出镜”中间的“童出”拼成对象。
+const phraseBoundary = /[，,、：:；;。！？?!（）()「」“”]|以及|是否|有没有|不得|必须|一致|保持|位于|属于|出现|仅在|核对|分明|均是|都是|是|沿用|按|陈列了?|摆放在?|摆着|放着|(?:均|都)?(?:装|摆|放|挂|站|坐)在|(?:出镜|入镜|入画|靠岸)(?=$|[，,、。！？时])|[与或的]|(?<![柔暖温平饱])和|受|[里内](?=$|陈列|[，,、。！？])/u;
+
 function objectCandidates(sentence) {
-  const terms = new Set(sentence.match(/[A-Za-z]+(?:[ '-][A-Za-z]+)*/gu) || []);
-  let tail = [];
-  for (const { segment, isWordLike } of wordSegmenter.segment(sentence)) {
-    if (!isWordLike || /^(?:仅|在|和|与|及|或|的|里|着|了|摆|放|穿|戴|靠岸|出现|不得|必须|保持|位于|属于)$/u.test(segment)) {
-      tail = [];
+  const terms = new Set();
+  const add = term => {
+    if (term && isQuotedObject(term, sentence)) terms.add(term);
+  };
+  for (const part of sentence.split(phraseBoundary)) {
+    const phrase = part.trim();
+    if (!phrase) continue;
+    if (/^[A-Za-z]+(?:[ '-][A-Za-z]+)*$/u.test(phrase) || /^\p{Script=Han}{1,6}$/u.test(phrase)) {
+      add(phrase);
       continue;
     }
-    tail = [...tail.slice(-2), segment];
-    terms.add(segment);
-    // 只合并拆开的单字词，避免把相邻的完整词任意拼成对象。
-    if (segment.length === 1 && tail.at(-2)?.length === 1) terms.add(tail.slice(-2).join(''));
-    if (segment.length === 1 && tail.at(-2)?.length === 1 && tail[0]?.length === 2) terms.add(tail.join(''));
+    for (const name of phrase.match(/[A-Za-z]+(?:[ '-][A-Za-z]+)*/gu) || []) add(name);
+    for (const { segment, isWordLike } of wordSegmenter.segment(phrase)) {
+      if (isWordLike && segment.length > 1 && /^\p{Script=Han}+$/u.test(segment)) add(segment);
+    }
   }
-  return [...terms].filter(term => (term.length > 1 || /[「“『]/u.test(sentence)) && isQuotedObject(term, sentence));
+  return [...terms];
 }
 
 function questionChoices(prefix, original, nodes, current, files) {
