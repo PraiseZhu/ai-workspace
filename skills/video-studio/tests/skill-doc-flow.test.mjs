@@ -471,7 +471,70 @@ test('SC2 docs/standards.md 中写到的每个 vs.mjs 命令名都能在 vs.mjs 
   assert.ok(bogus.errors.some((e) => e.includes('nonexistent-cmd')), '虚构 vs.mjs 命令应被检出');
 });
 
-test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.md 且保留既有硬停', () => {
+function extractStageBody(standardsDoc, stageNum) {
+  const stageSection = standardsDoc.split('\n## 15 个环节逐环节标准\n')[1]?.split('\n## ')[0] ?? '';
+  const matches = [...stageSection.matchAll(/^### 环节\s+(\d+)：([^\n]+)$/gm)];
+  const idx = matches.findIndex((m) => Number(m[1]) === stageNum);
+  if (idx < 0) return '';
+  const start = matches[idx].index + matches[idx][0].length;
+  const end = idx + 1 < matches.length ? matches[idx + 1].index : stageSection.length;
+  return stageSection.slice(start, end);
+}
+
+function validateStandardsFlowConsistency(standardsDoc) {
+  const errors = [];
+
+  // 1. 环节 2 零余量停点与新片无 g0 循环前提
+  const stage2 = extractStageBody(standardsDoc, 2);
+  if (!stage2.includes('超上限或余量为零时在下一次出图前')) {
+    errors.push('环节 2 缺少「超上限或余量为零时在下一次出图前」停点');
+  }
+  if (!stage2.includes('新片为本人开工或定角色原话')) {
+    errors.push('环节 2 应区分新片与旧片输入，避免要求新片先持有 g0');
+  }
+
+  // 2. 环节 4 与守卫归类保留 rehearse verify 硬停
+  if (!standardsDoc.includes('`vs.mjs rehearse verify` 照旧退出码 `0` 才签 `g0`')) {
+    errors.push('标准文档未明确保留 rehearse verify 退出码 0 才签 g0 的硬停');
+  }
+
+  // 3. 环节 6 同服务补传必须走 vs.mjs egress 入口，禁止写为经 standing record 登记补传证据
+  const stage6 = extractStageBody(standardsDoc, 6);
+  const stage6Std = stage6.match(/^- \*\*交付标准\*\*：(.+)$/m)?.[1] ?? '';
+  if (!/(?:同|同一)服务时，经 `vs\.mjs egress` 入口由主控登记证据/.test(stage6Std)) {
+    errors.push('环节 6 交付标准未明确同服务补传经 vs.mjs egress 入口由主控登记证据');
+  }
+  if (/(?:同|同一)服务[^。\n（(]*(?:经|用)\s*`?vs\.mjs\s+standing\s+record`?/.test(standardsDoc)) {
+    errors.push('标准文档不得把同服务补传证据写成走 vs.mjs standing record 入口');
+  }
+
+  // 4. 环节 14 严格顺序：先签 g3 → 完成首次交付包归档登记 → 运行 vs.mjs accept
+  const stage14 = extractStageBody(standardsDoc, 14);
+  const stage14Std = stage14.match(/^- \*\*交付标准\*\*：(.+)$/m)?.[1] ?? '';
+  const signIdx = stage14Std.indexOf('签发 `g3`');
+  const archiveIdx = stage14Std.indexOf('完成首次交付包归档登记');
+  const acceptIdx = stage14Std.indexOf('vs.mjs accept');
+  if (!(signIdx >= 0 && archiveIdx > signIdx && acceptIdx > archiveIdx)) {
+    errors.push('环节 14 交付标准必须满足顺序：先签发 g3 → 完成首次交付包归档登记 → 运行 vs.mjs accept');
+  }
+  if (/运行[^；。\n]*终验[^；。\n]*(?:后|再)[^；。\n]*归档登记/.test(stage14Std)) {
+    errors.push('环节 14 不得将终验通过置于首次交付包归档登记之前');
+  }
+
+  // 5. 环节 15 验收必须区分 --archive local 与上云回收，避免本机留存片子无法关片
+  const stage15 = extractStageBody(standardsDoc, 15);
+  const stage15Accept = stage15.match(/^- \*\*验收\*\*：(.+)$/m)?.[1] ?? '';
+  if (!stage15Accept.includes('--archive local') || !stage15Accept.includes('跳过云端恢复索引')) {
+    errors.push('环节 15 验收须明确 --archive local 只留本机时跳过云端恢复索引并按 accept 通过关片');
+  }
+  if (!stage15Accept.includes('上云且需回收本地工作副本时')) {
+    errors.push('环节 15 验收须限定 vs.mjs storage 独立回读与恢复索引仅适用于上云且需回收本地工作副本');
+  }
+
+  return errors;
+}
+
+test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.md 且保留既有硬停与无循环流程', () => {
   const vsDoc = readDoc('videoStudio');
   const collab = vsDoc.split('\n## 三方协作规矩\n')[1]?.split('\n## 状态目录与本机配置\n')[0] ?? '';
   assert.ok(collab.includes('docs/standards.md'), 'video-studio/SKILL.md「三方协作规矩」应指向 docs/standards.md');
@@ -490,20 +553,31 @@ test('SC4 video-studio/SKILL.md 与 build-accept/SKILL.md 指向 docs/standards.
   }
 
   const standardsDoc = readFileSync(STANDARDS_PATH, 'utf8');
-  assert.ok(standardsDoc.includes('超上限或余量为零时在下一次出图前'), 'standards.md 环节 2 应写明零余量停点');
-  assert.ok(
-    standardsDoc.includes('先由本人确认成片并签发 `g3`') && standardsDoc.includes('完成首次交付包归档登记'),
-    'standards.md 环节 14 应写明先签 g3 并完成首次归档登记再重跑 accept，避免与环节 15 形成循环',
+  assert.deepEqual(validateStandardsFlowConsistency(standardsDoc), [], 'standards.md 流程一致性校验未通过');
+
+  // 负例 1：单独撤回环节 6 同服务补传为 standing record 必须变红
+  const badEgress = standardsDoc.replace(
+    '片内 AI 生成图补传给已在白名单的同一服务时，经 `vs.mjs egress` 入口由主控登记证据即可放行（对应登记参数落地前仍按现行 `vs.mjs egress check` 与外传签批执行，`vs.mjs standing record` 仅用于登记按片授权原话依据）',
+    '片内 AI 生成图补传给已在白名单的同一服务时，由主控经 `vs.mjs standing record` 登记证据即可放行',
   );
-  assert.ok(
-    standardsDoc.includes('`vs.mjs rehearse verify` 照旧退出码 `0` 才签 `g0`'),
-    'standards.md 应明确保留 rehearse verify 硬停',
+  assert.notEqual(badEgress, standardsDoc, 'badEgress 变异未命中目标文本');
+  assert.ok(validateStandardsFlowConsistency(badEgress).length > 0, '撤回同服务补传入口为 standing record 时校验必须失败');
+
+  // 负例 2：单独倒置环节 14 终验与归档登记顺序必须变红
+  const badOrder = standardsDoc.replace(
+    '执行顺序严格先由本人确认成片并签发 `g3`（上云必须在 `g3` 之后，硬停），再按 `g3` 签名完成首次交付包归档登记（`vs.mjs cloud local` 或云端上传回读 `vs.mjs cloud record`，保证终验第 10 项就绪），随后运行现行 11 项终验（`vs.mjs intent check --gate g3`、`vs.mjs accept --sessions-closed` 与 `vs.mjs gate verify`）',
+    '执行顺序严格先由本人确认成片并签发 `g3`（上云必须在 `g3` 之后，硬停），先运行现行 11 项终验（`vs.mjs intent check --gate g3`、`vs.mjs accept --sessions-closed` 与 `vs.mjs gate verify`）通过后再完成首次交付包归档登记',
   );
-  assert.equal(
-    /同服务[^。\n]*standing record/.test(standardsDoc),
-    false,
-    'standards.md 不得把同服务补传证据写成走 vs.mjs standing record 入口',
+  assert.notEqual(badOrder, standardsDoc, 'badOrder 变异未命中目标文本');
+  assert.ok(validateStandardsFlowConsistency(badOrder).length > 0, '倒置环节 14 终验与归档登记顺序时校验必须失败');
+
+  // 负例 3：环节 15 无条件要求 storage 恢复索引、未豁免 --archive local 时必须变红
+  const badLocalArchive = standardsDoc.replace(
+    /^- \*\*验收\*\*：用户指定只留本机（`--archive local`）[^\n]+$/m,
+    '- **验收**：`vs.mjs storage` 独立回读与恢复索引验证通过、`vs.mjs audit` 来路零未知、`film.json` 状态更新为 `closed` 且主控会话取消置顶并归档；证据交 `review/evidence/15-archive-v<N>.json`。',
   );
+  assert.notEqual(badLocalArchive, standardsDoc, 'badLocalArchive 变异未命中目标文本');
+  assert.ok(validateStandardsFlowConsistency(badLocalArchive).length > 0, '环节 15 未区分 --archive local 时校验必须失败');
 
   const baDoc = readDoc('buildAccept');
   const videoSec = baDoc.split('\n## 视频\n')[1]?.split('\n## 归属、接管和交付验收\n')[0] ?? '';

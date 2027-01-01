@@ -242,9 +242,9 @@ flowchart TD
 
 - **目的**：在环节 14 取得 `g3` 签批、首次交付包归档记录与通过的 `acceptance/accept-<N>.json` 后，完成系列库沉淀、独立恢复校验、安全回收本地工作副本与关片收尾。
 - **输入**：已验签生效的 `g3` 批准；环节 14 通过的 `acceptance/accept-<N>.json` 与首次交付包归档记录；本人决定收入系列库的定稿设定卡与考卷新题。
-- **交付物**：系列库归档记录（`vs.mjs cloud`）；脱离工作目录的独立恢复索引与验收后空间回收清单（`vs.mjs storage`）；全片来路审计（`vs.mjs audit`）与指标快照（`vs.mjs metrics`）；证据单 `review/evidence/15-archive-v<N>.json`。
-- **交付标准**：任何云端上传均在 `g3` 签批通过之后执行（硬停），只传交付包与本人确认进系列库的定稿设定卡/考卷新题，不传过程文件；用户指定只留本机（`g3` 带 `--archive local`）时跳过云端上传并永久保留本地唯一副本；本地工作副本回收前必须确认 `acceptance/accept-<N>.json` 为 `pass`、非 `archive: local`，且已完成 `vs.mjs storage` 独立回读验证并生成工作目录外恢复索引。
-- **验收**：`vs.mjs storage` 独立回读与恢复索引验证通过、`vs.mjs audit` 来路零未知、`film.json` 状态更新为 `closed` 且主控会话取消置顶并归档；证据交 `review/evidence/15-archive-v<N>.json`。
+- **交付物**：系列库归档记录（`vs.mjs cloud`，上云且有入选素材时）；脱离工作目录的独立恢复索引与验收后空间回收清单（`vs.mjs storage`，仅上云且需回收本地工作副本时）；全片来路审计（`vs.mjs audit`）与指标快照（`vs.mjs metrics`）；证据单 `review/evidence/15-archive-v<N>.json`。
+- **交付标准**：任何云端上传均在 `g3` 签批通过之后执行（硬停），只传交付包与本人确认进系列库的定稿设定卡/考卷新题，不传过程文件；用户指定只留本机（`g3` 带 `--archive local`）时跳过云端上传与云端恢复索引并永久保留本地唯一副本；仅上云且需要回收本地工作副本时，回收前必须确认 `acceptance/accept-<N>.json` 为 `pass`、非 `archive: local`，且已完成 `vs.mjs storage` 独立回读验证并生成工作目录外恢复索引。
+- **验收**：用户指定只留本机（`--archive local`）时，以环节 14 的本机归档登记与 `vs.mjs accept` 退出码 `0` 为准、跳过云端恢复索引并保留本地唯一副本；上云且需回收本地工作副本时，须通过 `vs.mjs storage` 独立回读与恢复索引验证；两种模式均须满足 `vs.mjs audit` 来路零未知、`film.json` 状态更新为 `closed` 且主控会话取消置顶并归档；证据交 `review/evidence/15-archive-v<N>.json`。
 - **负责人与自主范围**：BUILD 负责复核恢复索引、获准后执行空间回收与关单归档主控；主控负责更新 `film.json` 关闭状态并配合收尾。
 - **异常与止损**：未通过终验、独立回读与恢复索引未证实或 `archive: local` 时一律保留本地工作副本，禁止回收；空间回收中断重跑自动幂等续接；系列库上传结果不明时先查目录回读 `md5`，绝不盲目重传。
 - **度量**：独立回读一次一致率；验收后本地工作副本安全回收率。
