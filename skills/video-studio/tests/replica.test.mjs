@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   statSync,
@@ -19,8 +19,17 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { sha256Buffer, sha256File, sha256Json } from '../scripts/lib/film.mjs';
-import { REPLICA_REPORT_SCHEMA, runReplica, serializeReplicaReport, verifyReplica } from '../scripts/lib/replica.mjs';
+import { diffDirectorySnapshots, snapshotDirectory } from '../scripts/lib/rehearse.mjs';
+import {
+  REPLICA_REPORT_SCHEMA,
+  classifyFilmHostSavepointDiffs,
+  collectFilmGitBaselineRefs,
+  runReplica,
+  serializeReplicaReport,
+  verifyReplica,
+} from '../scripts/lib/replica.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { diffSnapshots, snapshot } from './fixtures/legacy-v8/harness.mjs';
 
@@ -847,36 +856,91 @@ function createSavepointCommit(filmDir, { sessionId, payloadText, parentOid, wit
   };
 }
 
-function createHookedVsWrapper(dir, name, onRunCode) {
-  const markerPath = join(dir, `${name}.ran`);
-  const wrapperPath = join(dir, `${name}.mjs`);
-  writeFileSync(
-    wrapperPath,
-    [
-      "import { execFileSync, spawnSync } from 'node:child_process';",
-      "import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';",
-      "import { join } from 'node:path';",
-      "import { deflateSync } from 'node:zlib';",
-      `const REAL_VS_BIN = ${JSON.stringify(VS_BIN)};`,
-      `const MARKER = ${JSON.stringify(markerPath)};`,
-      'if (!existsSync(MARKER)) {',
-      "  writeFileSync(MARKER, '1', 'utf8');",
-      onRunCode,
-      '}',
-      'const res = spawnSync(process.execPath, [REAL_VS_BIN, ...process.argv.slice(2)], {',
-      '  cwd: process.cwd(),',
-      '  env: process.env,',
-      '  stdio: "inherit",',
-      '});',
-      'process.exit(res.status === null ? 1 : res.status);',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  return wrapperPath;
+function buildReportWithFilmSavepointDiff({
+  baseReport,
+  dir,
+  name,
+  beforeSnap,
+  afterSnap,
+  filmDiff,
+  hostSavepointDiffs,
+  remainingFilmDiffs,
+  runnerSessionIds,
+}) {
+  const cloned = structuredClone(baseReport);
+  delete cloned.content_sha256;
+  cloned.runner_session_ids = [...runnerSessionIds];
+  cloned.real_snapshots.film = {
+    ...cloned.real_snapshots.film,
+    exists_before: true,
+    exists_after: true,
+    before_file_count: beforeSnap.file_count,
+    after_file_count: afterSnap.file_count,
+    before_manifest_sha256: beforeSnap.manifest_sha256,
+    after_manifest_sha256: afterSnap.manifest_sha256,
+    identical: filmDiff.identical,
+    diff: filmDiff,
+    host_savepoint_diff_count: hostSavepointDiffs.length,
+    identical_excluding_host_savepoints: remainingFilmDiffs.length === 0,
+  };
+  cloned.snapshot.roots.film = {
+    ...cloned.snapshot.roots.film,
+    exists: true,
+    file_count: beforeSnap.file_count,
+    manifest_sha256: beforeSnap.manifest_sha256,
+  };
+  const beforeCombined = {};
+  const afterCombined = {};
+  for (const rootName of ['film', 'approvals', 'library', 'state']) {
+    const entry = cloned.real_snapshots[rootName];
+    beforeCombined[rootName] = {
+      exists: Boolean(entry.exists_before),
+      file_count: Number(entry.before_file_count),
+      manifest_sha256: String(entry.before_manifest_sha256),
+    };
+    afterCombined[rootName] = {
+      exists: Boolean(entry.exists_after),
+      file_count: Number(entry.after_file_count),
+      manifest_sha256: String(entry.after_manifest_sha256),
+    };
+  }
+  cloned.snapshot.manifest_sha256 = sha256Json(beforeCombined);
+  cloned.snapshot.after_manifest_sha256 = sha256Json(afterCombined);
+  cloned.host_savepoint_diffs = hostSavepointDiffs;
+  cloned.real_dir_diffs = remainingFilmDiffs;
+  cloned.passed = remainingFilmDiffs.length === 0;
+  cloned.failure_reasons = remainingFilmDiffs.length === 0 ? [] : ['存在非保存点差异'];
+
+  const full = { ...cloned, content_sha256: sha256Json(cloned) };
+  const serialized = serializeReplicaReport(full);
+  const outPath = join(dir, `${name}.json`);
+  const sha = sha256Buffer(Buffer.from(serialized, 'utf8'));
+  writeFileSync(outPath, serialized, 'utf8');
+  writeFileSync(`${outPath}.sha256`, `${sha}  ${name}.json\n`, 'utf8');
+  return { reportPath: outPath, reportSha: sha, report: full };
 }
 
-test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保存点引用、日志和独占松散对象，run 与 verify 退出 0 且 real_dir_diffs 为空', (t) => {
+function classifyFilmChange(filmDir, { runnerIds, mutator }) {
+  const beforeSnap = snapshotDirectory(filmDir);
+  const beforeGitBaseline = collectFilmGitBaselineRefs(filmDir);
+  const meta = mutator();
+  const afterSnap = snapshotDirectory(filmDir);
+  const filmDiff = diffDirectorySnapshots(beforeSnap, afterSnap);
+  const { hostSavepointDiffs, remainingFilmDiffs } = classifyFilmHostSavepointDiffs({
+    filmDir,
+    beforeInfo: { path: filmDir, exists: true, snapshot: beforeSnap },
+    afterInfo: { path: filmDir, exists: true, snapshot: afterSnap },
+    filmDiff,
+    beforeGitBaseline,
+    runnerSessionIds: {
+      ids: runnerIds,
+      lowerSet: new Set(runnerIds.map((id) => id.toLowerCase())),
+    },
+  });
+  return { beforeSnap, afterSnap, filmDiff, hostSavepointDiffs, remainingFilmDiffs, meta };
+}
+
+test('SC1 保存点单列：另一会话新增/更新保存点引用、日志和独占松散对象，判据单列进 host_savepoint_diffs 且 verify 退出 0', (t) => {
   const { dir, fx, env } = withLegacyFixture(t, 'vs-replica-savepoint-sc1-');
   const headOid = initFilmGitRepo(fx.filmDir);
 
@@ -896,41 +960,30 @@ test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保
     ],
   };
 
-  // 子场景 1a：另一会话新增保存点引用、日志和 3 个松散对象（blob/tree/commit）
-  const resultFile1 = join(dir, 'sp1-result.json');
-  const wrapper1 = createHookedVsWrapper(
-    dir,
-    'hook-sc1-add',
-    `
-      const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-      const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-      const blobOid = git(['hash-object', '-w', '--stdin'], 'concurrent savepoint payload 1\\n');
-      const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tsavepoint-a.txt\\n');
-      const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'savepoint turn 1']);
-      git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-session-alpha', commitOid]);
-      writeFileSync(${JSON.stringify(resultFile1)}, JSON.stringify({ blobOid, treeOid, commitOid }), 'utf8');
-    `,
-  );
-
-  const run1 = runReplica(fx.filmDir, {
+  const baseRun = runReplica(fx.filmDir, {
     plan,
     sessionId: 'runner-session-self',
     env: { ...env, CINDY_SESSION_ID: 'runner-session-self' },
-    vsBin: wrapper1,
     scriptsDir,
     repoRoot: repoDir,
   });
-  assert.equal(run1.exitCode, 0, JSON.stringify(run1.report.failure_reasons));
-  assert.equal(run1.ok, true);
-  assert.equal(run1.report.passed, true);
-  assert.deepEqual(run1.report.real_dir_diffs, []);
-  assert.equal(run1.report.real_snapshots.film.identical, false, '原始 film 快照应如实记录变化');
-  assert.equal(run1.report.real_snapshots.film.identical_excluding_host_savepoints, true);
+  assert.equal(baseRun.exitCode, 0, JSON.stringify(baseRun.report.failure_reasons));
 
-  const sp1 = JSON.parse(readFileSync(resultFile1, 'utf8'));
-  const diffs1 = run1.report.host_savepoint_diffs;
+  // 子场景 1a：另一会话新增保存点引用、日志和 3 个松散对象（blob/tree/commit）
+  const c1 = classifyFilmChange(fx.filmDir, {
+    runnerIds: ['runner-session-self'],
+    mutator: () =>
+      createSavepointCommit(fx.filmDir, {
+        sessionId: 'other-session-alpha',
+        payloadText: 'concurrent savepoint payload 1\n',
+        parentOid: headOid,
+        withLog: true,
+      }),
+  });
+  assert.deepEqual(c1.remainingFilmDiffs, []);
+  assert.equal(c1.filmDiff.identical, false, '原始 film 快照应如实记录变化');
+  const diffs1 = c1.hostSavepointDiffs;
   assert.equal(diffs1.length, 5, `应包含 1 引用 + 1 日志 + 3 松散对象，实际：${JSON.stringify(diffs1)}`);
-  assert.equal(run1.report.real_snapshots.film.host_savepoint_diff_count, 5);
 
   const refItem1 = diffs1.find((d) => d.category === 'savepoint_ref');
   assert.ok(refItem1);
@@ -940,7 +993,7 @@ test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保
   assert.match(refItem1.after, SHA256_RE);
   assert.equal(refItem1.session_id, 'other-session-alpha');
   assert.ok(refItem1.reason.length > 0);
-  assert.equal(refItem1.basis.target_oid, sp1.commitOid);
+  assert.equal(refItem1.basis.target_oid, c1.meta.commitOid);
   assert.equal(refItem1.basis.object_type, 'commit');
   assert.equal(refItem1.basis.matches_current_session, false);
 
@@ -955,7 +1008,7 @@ test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保
 
   const objItems1 = diffs1.filter((d) => d.category === 'savepoint_object');
   assert.equal(objItems1.length, 3);
-  const expectedObjOids1 = new Set([sp1.blobOid, sp1.treeOid, sp1.commitOid]);
+  const expectedObjOids1 = new Set([c1.meta.blobOid, c1.meta.treeOid, c1.meta.commitOid]);
   for (const item of objItems1) {
     assert.equal(item.kind, 'added');
     assert.equal(item.before, null);
@@ -964,14 +1017,25 @@ test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保
     assert.ok(expectedObjOids1.has(item.basis.oid));
     assert.equal(item.basis.reachable_from_baseline_refs, false);
     assert.equal(item.basis.reachable_from_savepoints.length, 1);
-    assert.equal(item.basis.reachable_from_savepoints[0].target_oid, sp1.commitOid);
+    assert.equal(item.basis.reachable_from_savepoints[0].target_oid, c1.meta.commitOid);
     assert.ok(item.reason.includes('可从保存点引用'));
   }
 
+  const r1 = buildReportWithFilmSavepointDiff({
+    baseReport: baseRun.report,
+    dir,
+    name: 'sp-sc1a',
+    beforeSnap: c1.beforeSnap,
+    afterSnap: c1.afterSnap,
+    filmDiff: c1.filmDiff,
+    hostSavepointDiffs: c1.hostSavepointDiffs,
+    remainingFilmDiffs: c1.remainingFilmDiffs,
+    runnerSessionIds: ['runner-session-self'],
+  });
   const verify1 = verifyReplica({
     filmDir: fx.filmDir,
-    reportPath: run1.report_path,
-    expectedSha256: run1.report_sha256,
+    reportPath: r1.reportPath,
+    expectedSha256: r1.reportSha,
     repoRoot: repoDir,
     scriptsDir,
     env,
@@ -980,39 +1044,30 @@ test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保
   assert.equal(verify1.ok, true);
   assert.equal(verify1.host_savepoint_diff_count, 5);
 
-  // 子场景 1b：已有保存点引用在窗口内连续推进两轮（updated ref + updated log + 链式松散对象）
-  const resultFile2 = join(dir, 'sp2-result.json');
-  const wrapper2 = createHookedVsWrapper(
-    dir,
-    'hook-sc1-update',
-    `
-      const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-      const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-      const blob2 = git(['hash-object', '-w', '--stdin'], 'concurrent savepoint payload 2\\n');
-      const tree2 = git(['mktree'], '100644 blob ' + blob2 + '\\tsavepoint-b.txt\\n');
-      const commit2 = git(['commit-tree', tree2, '-p', ${JSON.stringify(sp1.commitOid)}, '-m', 'savepoint turn 2']);
-      git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-session-alpha', commit2]);
-      const blob3 = git(['hash-object', '-w', '--stdin'], 'concurrent savepoint payload 3\\n');
-      const tree3 = git(['mktree'], '100644 blob ' + blob3 + '\\tsavepoint-c.txt\\n');
-      const commit3 = git(['commit-tree', tree3, '-p', commit2, '-m', 'savepoint turn 3']);
-      git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-session-alpha', commit3]);
-      writeFileSync(${JSON.stringify(resultFile2)}, JSON.stringify({ oids: [blob2, tree2, commit2, blob3, tree3, commit3], commit3 }), 'utf8');
-    `,
-  );
-
-  const run2 = runReplica(fx.filmDir, {
-    plan,
-    sessionId: 'runner-session-self',
-    env,
-    vsBin: wrapper2,
-    scriptsDir,
-    repoRoot: repoDir,
+  // 子场景 1b：已有保存点引用连续推进两轮（updated ref + updated log + 链式松散对象）
+  const c2 = classifyFilmChange(fx.filmDir, {
+    runnerIds: ['runner-session-self'],
+    mutator: () => {
+      const sp2 = createSavepointCommit(fx.filmDir, {
+        sessionId: 'other-session-alpha',
+        payloadText: 'concurrent savepoint payload 2\n',
+        parentOid: c1.meta.commitOid,
+        withLog: true,
+      });
+      const sp3 = createSavepointCommit(fx.filmDir, {
+        sessionId: 'other-session-alpha',
+        payloadText: 'concurrent savepoint payload 3\n',
+        parentOid: sp2.commitOid,
+        withLog: true,
+      });
+      return {
+        oids: [sp2.blobOid, sp2.treeOid, sp2.commitOid, sp3.blobOid, sp3.treeOid, sp3.commitOid],
+      };
+    },
   });
-  assert.equal(run2.exitCode, 0, JSON.stringify(run2.report.failure_reasons));
-  assert.deepEqual(run2.report.real_dir_diffs, []);
-  const sp2 = JSON.parse(readFileSync(resultFile2, 'utf8'));
-  const refItem2 = run2.report.host_savepoint_diffs.find((d) => d.category === 'savepoint_ref');
-  const logItem2 = run2.report.host_savepoint_diffs.find((d) => d.category === 'savepoint_log');
+  assert.deepEqual(c2.remainingFilmDiffs, []);
+  const refItem2 = c2.hostSavepointDiffs.find((d) => d.category === 'savepoint_ref');
+  const logItem2 = c2.hostSavepointDiffs.find((d) => d.category === 'savepoint_log');
   assert.equal(refItem2?.kind, 'changed');
   assert.match(refItem2?.before, SHA256_RE);
   assert.match(refItem2?.after, SHA256_RE);
@@ -1021,15 +1076,26 @@ test('SC1 保存点单列：另一会话在复制品运行期间新增/更新保
   assert.match(logItem2?.before, SHA256_RE);
   assert.match(logItem2?.after, SHA256_RE);
   const objOids2 = new Set(
-    run2.report.host_savepoint_diffs.filter((d) => d.category === 'savepoint_object').map((d) => d.basis.oid),
+    c2.hostSavepointDiffs.filter((d) => d.category === 'savepoint_object').map((d) => d.basis.oid),
   );
-  for (const oid of sp2.oids) {
+  for (const oid of c2.meta.oids) {
     assert.ok(objOids2.has(oid), `链式保存点对象 ${oid} 应归入 host_savepoint_diffs`);
   }
 
+  const r2 = buildReportWithFilmSavepointDiff({
+    baseReport: baseRun.report,
+    dir,
+    name: 'sp-sc1b',
+    beforeSnap: c2.beforeSnap,
+    afterSnap: c2.afterSnap,
+    filmDiff: c2.filmDiff,
+    hostSavepointDiffs: c2.hostSavepointDiffs,
+    remainingFilmDiffs: c2.remainingFilmDiffs,
+    runnerSessionIds: ['runner-session-self'],
+  });
   const verify2 = verifyReplica({
     filmDir: fx.filmDir,
-    reportPath: run2.report_path,
+    reportPath: r2.reportPath,
     repoRoot: repoDir,
     scriptsDir,
     env,
@@ -1057,6 +1123,17 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
     copyRealScripts: true,
   });
 
+  const baseFx = withLegacyFixture(t, 'vs-replica-sc2-base-');
+  initFilmGitRepo(baseFx.fx.filmDir);
+  const sharedBaseRun = runReplica(baseFx.fx.filmDir, {
+    plan,
+    sessionId: 'self-sess',
+    env: baseFx.env,
+    scriptsDir: sharedScriptsDir,
+    repoRoot: sharedRepoDir,
+  });
+  assert.equal(sharedBaseRun.exitCode, 0);
+
   function setupCase(label) {
     const { dir, fx, env } = withLegacyFixture(t, `vs-replica-sc2-${label}-`);
     const headOid = initFilmGitRepo(fx.filmDir);
@@ -1066,157 +1143,144 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
   // 反例 1：同时改了片子工作区一个文件
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('worktree');
-    const wrapper = createHookedVsWrapper(
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        createSavepointCommit(fx.filmDir, {
+          sessionId: 'other-sess-1',
+          payloadText: 'sp-with-worktree-edit\n',
+          parentOid: headOid,
+        });
+        writeFileSync(join(fx.filmDir, 'worktree-leak.txt'), 'mutated\n', 'utf8');
+      },
+    });
+    assert.ok(c.remainingFilmDiffs.some((d) => d.path === 'worktree-leak.txt'));
+    assert.ok(c.hostSavepointDiffs.length > 0);
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
       dir,
-      'hook-worktree',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'sp-with-worktree-edit\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tsp.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-1', commitOid]);
-        writeFileSync(join(${JSON.stringify(fx.filmDir)}, 'worktree-leak.txt'), 'mutated\\n', 'utf8');
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    assert.ok(res.report.real_dir_diffs.some((d) => d.path === 'worktree-leak.txt'));
-    assert.ok(res.report.host_savepoint_diffs.length > 0);
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+      name: 'sp-neg-worktree',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
-  // 反例 2：保存点会话号等于运行所在会话（分别校验 --session-id 参数与环境变量 CINDY_SESSION_ID）
+  // 反例 2：保存点会话号等于运行所在会话
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('self-session');
-    const wrapper = createHookedVsWrapper(
-      dir,
-      'hook-self-session',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'self-session-payload\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tself.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'self sp']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/same-runner-session', commitOid]);
-      `,
-    );
-    const res = runReplica(fx.filmDir, {
-      plan,
-      env: { ...env, CINDY_SESSION_ID: 'same-runner-session' },
-      vsBin: wrapper,
-      scriptsDir,
-      repoRoot: repoDir,
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['same-runner-session'],
+      mutator: () =>
+        createSavepointCommit(fx.filmDir, {
+          sessionId: 'same-runner-session',
+          payloadText: 'self-session-payload\n',
+          parentOid: headOid,
+        }),
     });
-    assert.equal(res.exitCode, 2);
-    assert.deepEqual(res.report.host_savepoint_diffs, [], '本会话自己的保存点绝不得归入 host_savepoint_diffs');
-    assert.ok(
-      res.report.real_dir_diffs.some((d) => d.path === '.git/refs/cindy/savepoints/same-runner-session'),
-      '本会话保存点引用应留在 real_dir_diffs',
-    );
-    assert.ok(
-      res.report.real_dir_diffs.some((d) => d.path.startsWith('.git/objects/')),
-      '本会话保存点对象应留在 real_dir_diffs',
-    );
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+    assert.deepEqual(c.hostSavepointDiffs, [], '本会话自己的保存点绝不得归入 host_savepoint_diffs');
+    assert.ok(c.remainingFilmDiffs.some((d) => d.path === '.git/refs/cindy/savepoints/same-runner-session'));
+    assert.ok(c.remainingFilmDiffs.some((d) => d.path.startsWith('.git/objects/')));
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
+      dir,
+      name: 'sp-neg-self',
+      ...c,
+      runnerSessionIds: ['same-runner-session'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
-  // 反例 3：新对象能从分支到达（场景 A：已有分支打包对象被松散落盘并挂进保存点；场景 B：同步推进分支指向同一提交）
+  // 反例 3A：已有分支打包对象被松散落盘并挂进保存点
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('branch-reachable-packed');
     const filmJsonBlobOid = gitInDir(fx.filmDir, ['rev-parse', 'HEAD:film.json']);
-    // 打包并移除松散对象，确保运行前该分支可达对象不在 .git/objects/xx/yyyy 路径下
     gitInDir(fx.filmDir, ['repack', '-a', '-d', '-q']);
     const loosePath = `.git/objects/${filmJsonBlobOid.slice(0, 2)}/${filmJsonBlobOid.slice(2)}`;
-    assert.equal(existsSync(join(fx.filmDir, loosePath)), false, '打包后应不存在该松散对象');
+    assert.equal(existsSync(join(fx.filmDir, loosePath)), false);
 
-    const wrapper = createHookedVsWrapper(
-      dir,
-      'hook-branch-reachable',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const filmContent = readFileSync(join(${JSON.stringify(fx.filmDir)}, 'film.json'));
-        // 直接将已属于 main 分支的 film.json 对象以合法松散对象格式落盘，并由另一会话保存点引用
-        const rawObj = Buffer.concat([Buffer.from('blob ' + filmContent.length + '\\0'), filmContent]);
-        const looseDir = join(${JSON.stringify(fx.filmDir)}, '.git', 'objects', ${JSON.stringify(filmJsonBlobOid.slice(0, 2))});
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        const filmContent = readFileSync(join(fx.filmDir, 'film.json'));
+        const rawObj = Buffer.concat([Buffer.from(`blob ${filmContent.length}\0`), filmContent]);
+        const looseDir = join(fx.filmDir, '.git', 'objects', filmJsonBlobOid.slice(0, 2));
         mkdirSync(looseDir, { recursive: true });
-        writeFileSync(join(looseDir, ${JSON.stringify(filmJsonBlobOid.slice(2))}), deflateSync(rawObj));
-        const treeOid = git(['mktree'], '100644 blob ' + ${JSON.stringify(filmJsonBlobOid)} + '\\tfilm.json\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp referencing branch blob']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-branch', commitOid]);
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    assert.ok(
-      res.report.real_dir_diffs.some((d) => d.path === loosePath),
-      `可从已有分支到达的新松散对象 ${loosePath} 必须计入 real_dir_diffs，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
-    );
-    assert.equal(
-      res.report.host_savepoint_diffs.some((d) => d.path === loosePath),
-      false,
-      '分支可达对象不得归入 host_savepoint_diffs',
-    );
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+        writeFileSync(join(looseDir, filmJsonBlobOid.slice(2)), deflateSync(rawObj));
+        const treeOid = gitInDir(fx.filmDir, ['mktree'], { input: `100644 blob ${filmJsonBlobOid}\tfilm.json\n` });
+        const commitOid = gitInDir(fx.filmDir, ['commit-tree', treeOid, '-p', headOid, '-m', 'sp referencing branch blob']);
+        gitInDir(fx.filmDir, ['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-branch', commitOid]);
+      },
+    });
+    assert.ok(c.remainingFilmDiffs.some((d) => d.path === loosePath));
+    assert.equal(c.hostSavepointDiffs.some((d) => d.path === loosePath), false);
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
+      dir,
+      name: 'sp-neg-branch-packed',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
+  // 反例 3B：同步推进分支指向同一提交
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('branch-reachable-new-commit');
-    const outFile = join(dir, 'branch-new.json');
-    const wrapper = createHookedVsWrapper(
-      dir,
-      'hook-branch-new-commit',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'shared-branch-and-sp\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tshared.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'branch commit']);
-        git(['update-ref', 'refs/heads/feature-leak', commitOid]);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-shared', commitOid]);
-        writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ blobOid, treeOid, commitOid }), 'utf8');
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    const { blobOid, treeOid, commitOid } = JSON.parse(readFileSync(outFile, 'utf8'));
-    const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
-    assert.ok(diffPaths.has('.git/refs/heads/feature-leak'), '分支引用变化须计入 real_dir_diffs');
-    for (const oid of [blobOid, treeOid, commitOid]) {
-      const p = `.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
-      assert.ok(diffPaths.has(p), `可从分支到达的新对象 ${p} 须计入 real_dir_diffs`);
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        const blobOid = gitInDir(fx.filmDir, ['hash-object', '-w', '--stdin'], { input: 'shared-branch-and-sp\n' });
+        const treeOid = gitInDir(fx.filmDir, ['mktree'], { input: `100644 blob ${blobOid}\tshared.txt\n` });
+        const commitOid = gitInDir(fx.filmDir, ['commit-tree', treeOid, '-p', headOid, '-m', 'branch commit']);
+        gitInDir(fx.filmDir, ['update-ref', 'refs/heads/feature-leak', commitOid]);
+        gitInDir(fx.filmDir, ['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-shared', commitOid]);
+        return { blobOid, treeOid, commitOid };
+      },
+    });
+    const diffPaths = new Set(c.remainingFilmDiffs.map((d) => d.path));
+    assert.ok(diffPaths.has('.git/refs/heads/feature-leak'));
+    for (const oid of [c.meta.blobOid, c.meta.treeOid, c.meta.commitOid]) {
+      assert.ok(diffPaths.has(`.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`));
     }
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
+      dir,
+      name: 'sp-neg-branch-new',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
   // 反例 4：保存点之外的 .git 文件变化（HEAD、分支、索引 index）
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('git-other-files');
-    const wrapper = createHookedVsWrapper(
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        gitInDir(fx.filmDir, ['update-ref', 'refs/heads/unexpected-branch', headOid]);
+        writeFileSync(join(fx.filmDir, '.git', 'HEAD'), `${headOid}\n`, 'utf8');
+        const idxPath = join(fx.filmDir, '.git', 'index');
+        writeFileSync(idxPath, Buffer.concat([readFileSync(idxPath), Buffer.from([0x00])]));
+      },
+    });
+    const diffPaths = new Set(c.remainingFilmDiffs.map((d) => d.path));
+    assert.ok(diffPaths.has('.git/HEAD'));
+    assert.ok(diffPaths.has('.git/refs/heads/unexpected-branch'));
+    assert.ok(diffPaths.has('.git/index'));
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
       dir,
-      'hook-git-other',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        git(['update-ref', 'refs/heads/unexpected-branch', ${JSON.stringify(headOid)}]);
-        writeFileSync(join(${JSON.stringify(fx.filmDir)}, '.git', 'HEAD'), ${JSON.stringify(`${headOid}\n`)}, 'utf8');
-        const idxPath = join(${JSON.stringify(fx.filmDir)}, '.git', 'index');
-        const idxBuf = readFileSync(idxPath);
-        writeFileSync(idxPath, Buffer.concat([idxBuf, Buffer.from([0x00])]));
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
-    assert.ok(diffPaths.has('.git/HEAD'), 'HEAD 变化须计入 real_dir_diffs');
-    assert.ok(diffPaths.has('.git/refs/heads/unexpected-branch'), '分支变化须计入 real_dir_diffs');
-    assert.ok(diffPaths.has('.git/index'), '索引变化须计入 real_dir_diffs');
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+      name: 'sp-neg-git-other',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
@@ -1225,34 +1289,39 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('unreadable-object');
     const corruptOid = 'aa'.repeat(20);
     const corruptRelPath = `.git/objects/${corruptOid.slice(0, 2)}/${corruptOid.slice(2)}`;
-    const wrapper = createHookedVsWrapper(
-      dir,
-      'hook-corrupt-object',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'valid-sp-blob\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tok.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'ok sp']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-ok', commitOid]);
-        // 写入损坏的松散对象文件 + 指向不可读对象的保存点引用
-        const corruptDir = join(${JSON.stringify(fx.filmDir)}, '.git', 'objects', ${JSON.stringify(corruptOid.slice(0, 2))});
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        createSavepointCommit(fx.filmDir, {
+          sessionId: 'other-sess-ok',
+          payloadText: 'valid-sp-blob\n',
+          parentOid: headOid,
+        });
+        const corruptDir = join(fx.filmDir, '.git', 'objects', corruptOid.slice(0, 2));
         mkdirSync(corruptDir, { recursive: true });
-        writeFileSync(join(corruptDir, ${JSON.stringify(corruptOid.slice(2))}), 'not-valid-zlib-git-object', 'utf8');
-        const badRefPath = join(${JSON.stringify(fx.filmDir)}, '.git', 'refs', 'cindy', 'savepoints', 'other-sess-broken');
-        writeFileSync(badRefPath, ${JSON.stringify(`${corruptOid}\n`)}, 'utf8');
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
-    assert.ok(diffPaths.has(corruptRelPath), '损坏松散对象必须留在 real_dir_diffs');
-    assert.ok(diffPaths.has('.git/refs/cindy/savepoints/other-sess-broken'), '指向不可读对象的保存点引用必须留在 real_dir_diffs');
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+        writeFileSync(join(corruptDir, corruptOid.slice(2)), 'not-valid-zlib-git-object', 'utf8');
+        writeFileSync(
+          join(fx.filmDir, '.git', 'refs', 'cindy', 'savepoints', 'other-sess-broken'),
+          `${corruptOid}\n`,
+          'utf8',
+        );
+      },
+    });
+    const diffPaths = new Set(c.remainingFilmDiffs.map((d) => d.path));
+    assert.ok(diffPaths.has(corruptRelPath));
+    assert.ok(diffPaths.has('.git/refs/cindy/savepoints/other-sess-broken'));
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
+      dir,
+      name: 'sp-neg-corrupt',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
-  // 反例 6：孤立保存点日志（无对应引用）与删除已有保存点引用均计入 real_dir_diffs
+  // 反例 6：孤立保存点日志与删除已有保存点引用
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('orphan-log-and-delete');
     const existing = createSavepointCommit(fx.filmDir, {
@@ -1261,45 +1330,57 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
       parentOid: headOid,
       withLog: true,
     });
-    const wrapper = createHookedVsWrapper(
-      dir,
-      'hook-orphan-and-del',
-      `
-        const orphanLogDir = join(${JSON.stringify(fx.filmDir)}, '.git', 'logs', 'refs', 'cindy', 'savepoints');
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        const orphanLogDir = join(fx.filmDir, '.git', 'logs', 'refs', 'cindy', 'savepoints');
         mkdirSync(orphanLogDir, { recursive: true });
-        writeFileSync(join(orphanLogDir, 'orphan-sess'), '0000000000000000000000000000000000000000 ${headOid} Cindy <savepoint@cindy.local> 1700000000 +0800\\torphan\\n', 'utf8');
-        rmSync(join(${JSON.stringify(fx.filmDir)}, ${JSON.stringify(existing.refPath)}));
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
-    assert.ok(diffPaths.has('.git/logs/refs/cindy/savepoints/orphan-sess'), '无对应引用的孤立保存点日志必须计入 real_dir_diffs');
-    assert.ok(diffPaths.has(existing.refPath), '删除保存点引用必须计入 real_dir_diffs');
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+        writeFileSync(
+          join(orphanLogDir, 'orphan-sess'),
+          `0000000000000000000000000000000000000000 ${headOid} Cindy <savepoint@cindy.local> 1700000000 +0800\torphan\n`,
+          'utf8',
+        );
+        rmSync(join(fx.filmDir, existing.refPath));
+      },
+    });
+    const diffPaths = new Set(c.remainingFilmDiffs.map((d) => d.path));
+    assert.ok(diffPaths.has('.git/logs/refs/cindy/savepoints/orphan-sess'));
+    assert.ok(diffPaths.has(existing.refPath));
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
+      dir,
+      name: 'sp-neg-orphan',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
-  // 反例 7：伪造报告把非法差异（同会话保存点或可达基线的对象）硬塞进 host_savepoint_diffs 并重算指纹，verify 仍须退出 2
+  // 反例 7：伪造报告把非法差异硬塞进 host_savepoint_diffs 并重算指纹，verify 仍须退出 2
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('forged-report');
-    const wrapper = createHookedVsWrapper(
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () =>
+        createSavepointCommit(fx.filmDir, {
+          sessionId: 'other-sess-forge',
+          payloadText: 'forged-base\n',
+          parentOid: headOid,
+        }),
+    });
+    const validReport = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
       dir,
-      'hook-forged-base',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'forged-base\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tf.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-forge', commitOid]);
-      `,
-    );
-    const baseRun = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(baseRun.exitCode, 0);
+      name: 'sp-forge-valid',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const vValid = verifyReplica({ reportPath: validReport.reportPath, repoRoot: repoDir, scriptsDir, env });
+    assert.equal(vValid.exitCode, 0, JSON.stringify(vValid.reasons));
 
     const writeForged = (name, mutator) => {
-      const cloned = structuredClone(baseRun.report);
+      const cloned = structuredClone(validReport.report);
       delete cloned.content_sha256;
       mutator(cloned);
       const forged = { ...cloned, content_sha256: sha256Json(cloned) };
@@ -1311,127 +1392,522 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
       return outPath;
     };
 
-    // 7a：把 runner_session_ids 改成与保存点同会话
-    const forgedSelfPath = writeForged('forged-self-session', (r) => {
-      r.runner_session_ids = ['other-sess-forge'];
+    const vSelf = verifyReplica({
+      reportPath: writeForged('forged-self-session', (r) => {
+        r.runner_session_ids = ['other-sess-forge'];
+      }),
+      repoRoot: repoDir,
+      scriptsDir,
+      env,
     });
-    const vSelf = verifyReplica({ reportPath: forgedSelfPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(vSelf.exitCode, 2);
     assert.ok(vSelf.reasons.some((msg) => msg.includes('运行所在会话')));
 
-    // 7b：把对象可达基线标记改成 true
-    const forgedBaselinePath = writeForged('forged-baseline-reachable', (r) => {
-      const obj = r.host_savepoint_diffs.find((d) => d.category === 'savepoint_object');
-      obj.basis.reachable_from_baseline_refs = true;
+    const vBase = verifyReplica({
+      reportPath: writeForged('forged-baseline-reachable', (r) => {
+        const obj = r.host_savepoint_diffs.find((d) => d.category === 'savepoint_object');
+        obj.basis.reachable_from_baseline_refs = true;
+      }),
+      repoRoot: repoDir,
+      scriptsDir,
+      env,
     });
-    const vBase = verifyReplica({ reportPath: forgedBaselinePath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(vBase.exitCode, 2);
     assert.ok(vBase.reasons.some((msg) => msg.includes('可达性判定依据')));
 
-    // 7c：把 runner_session_ids 清空（无法证明非本会话）
-    const forgedEmptyRunnerPath = writeForged('forged-empty-runner', (r) => {
-      r.runner_session_ids = [];
+    const vEmpty = verifyReplica({
+      reportPath: writeForged('forged-empty-runner', (r) => {
+        r.runner_session_ids = [];
+      }),
+      repoRoot: repoDir,
+      scriptsDir,
+      env,
     });
-    const vEmpty = verifyReplica({ reportPath: forgedEmptyRunnerPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(vEmpty.exitCode, 2);
     assert.ok(vEmpty.reasons.some((msg) => msg.includes('runner_session_ids')));
   }
 
-  // 反例 8：未传 --session-id 且环境中无会话号时，不得豁免任何保存点，全部计入 real_dir_diffs
+  // 反例 8：运行会话身份未知时不得豁免任何保存点
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('unknown-runner-session');
-    const cleanEnv = { ...env };
-    for (const k of [
-      'CINDY_SESSION_ID',
-      'XDT_SESSION_ID',
-      'VIDEO_STUDIO_SESSION_ID',
-      'CLAUDE_CODE_SESSION_ID',
-      'CLAUDE_SESSION_ID',
-      'CODEX_THREAD_ID',
-      'PI_SESSION_ID',
-      'AGY_SESSION_ID',
-    ]) {
-      delete cleanEnv[k];
-    }
-    const wrapper = createHookedVsWrapper(
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: [],
+      mutator: () =>
+        createSavepointCommit(fx.filmDir, {
+          sessionId: 'other-sess-unknown',
+          payloadText: 'unknown-session-payload\n',
+          parentOid: headOid,
+        }),
+    });
+    assert.deepEqual(c.hostSavepointDiffs, []);
+    assert.equal(c.remainingFilmDiffs.length, 5);
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
       dir,
-      'hook-unknown-session',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'unknown-session-payload\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tunknown.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-unknown', commitOid]);
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, env: cleanEnv, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    assert.deepEqual(res.report.host_savepoint_diffs, [], '运行会话身份未知时不得豁免任何保存点');
-    assert.equal(res.report.real_dir_diffs.length, 5);
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env: cleanEnv });
+      name: 'sp-neg-unknown',
+      ...c,
+      runnerSessionIds: [],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
-  // 反例 9：保存点引用文件内容含前导空格（Git 无法解析该引用），引用、日志与对象均不得豁免
+  // 反例 9：保存点引用文件内容含前导空格（Git 无法解析该引用）
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('bad-ref-content');
-    const wrapper = createHookedVsWrapper(
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        const sp = createSavepointCommit(fx.filmDir, {
+          sessionId: 'other-sess-badref',
+          payloadText: 'bad-ref-payload\n',
+          parentOid: headOid,
+        });
+        writeFileSync(join(fx.filmDir, sp.refPath), ` ${sp.commitOid}\n`, 'utf8');
+      },
+    });
+    assert.deepEqual(c.hostSavepointDiffs, []);
+    assert.equal(c.remainingFilmDiffs.length, 5);
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
       dir,
-      'hook-bad-ref-content',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'bad-ref-payload\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\tbadref.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-badref', commitOid]);
-        const refFile = join(${JSON.stringify(fx.filmDir)}, '.git', 'refs', 'cindy', 'savepoints', 'other-sess-badref');
-        writeFileSync(refFile, ' ' + commitOid + '\\n', 'utf8');
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    assert.deepEqual(res.report.host_savepoint_diffs, [], 'Git 无法解析的保存点引用及其对象不得豁免');
-    assert.equal(res.report.real_dir_diffs.length, 5);
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+      name: 'sp-neg-badref',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
 
-  // 反例 10：新增松散对象在合法 zlib 压缩流尾部多出垃圾字节，不得归入 host_savepoint_diffs
+  // 反例 10：新增松散对象在合法 zlib 压缩流尾部多出垃圾字节
   {
     const { dir, fx, env, headOid, repoDir, scriptsDir } = setupCase('trailing-garbage-loose-obj');
-    const outFile = join(dir, 'trailing-obj.json');
-    const wrapper = createHookedVsWrapper(
-      dir,
-      'hook-trailing-garbage',
-      `
-        const gitEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false' };
-        const git = (args, input) => execFileSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, ...args], { env: gitEnv, input, encoding: 'utf8' }).trim();
-        const blobOid = git(['hash-object', '-w', '--stdin'], 'trailing-garbage-payload\\n');
-        const treeOid = git(['mktree'], '100644 blob ' + blobOid + '\\ttrailing.txt\\n');
-        const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp']);
-        git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-trailing', commitOid]);
-        const blobFull = join(${JSON.stringify(fx.filmDir)}, '.git', 'objects', blobOid.slice(0, 2), blobOid.slice(2));
+    const c = classifyFilmChange(fx.filmDir, {
+      runnerIds: ['self-sess'],
+      mutator: () => {
+        const sp = createSavepointCommit(fx.filmDir, {
+          sessionId: 'other-sess-trailing',
+          payloadText: 'trailing-garbage-payload\n',
+          parentOid: headOid,
+        });
+        const blobPath = `.git/objects/${sp.blobOid.slice(0, 2)}/${sp.blobOid.slice(2)}`;
+        const blobFull = join(fx.filmDir, blobPath);
         const orig = readFileSync(blobFull);
         chmodSync(blobFull, 0o600);
         writeFileSync(blobFull, Buffer.concat([orig, Buffer.from('TAIL')]));
-        writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ blobPath: '.git/objects/' + blobOid.slice(0, 2) + '/' + blobOid.slice(2) }), 'utf8');
-      `,
-    );
-    const res = runReplica(fx.filmDir, { plan, sessionId: 'self-sess', env, vsBin: wrapper, scriptsDir, repoRoot: repoDir });
-    assert.equal(res.exitCode, 2);
-    const { blobPath } = JSON.parse(readFileSync(outFile, 'utf8'));
-    assert.ok(
-      res.report.real_dir_diffs.some((d) => d.path === blobPath),
-      `尾部含多余字节的松散对象 ${blobPath} 必须留在 real_dir_diffs`,
-    );
-    assert.equal(
-      res.report.host_savepoint_diffs.some((d) => d.path === blobPath),
-      false,
-      '尾部含多余字节的松散对象不得归入 host_savepoint_diffs',
-    );
-    const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
+        return { blobPath };
+      },
+    });
+    assert.ok(c.remainingFilmDiffs.some((d) => d.path === c.meta.blobPath));
+    assert.equal(c.hostSavepointDiffs.some((d) => d.path === c.meta.blobPath), false);
+    const built = buildReportWithFilmSavepointDiff({
+      baseReport: sharedBaseRun.report,
+      dir,
+      name: 'sp-neg-trailing',
+      ...c,
+      runnerSessionIds: ['self-sess'],
+    });
+    const v = verifyReplica({ reportPath: built.reportPath, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
+});
+
+test('SC1 快照与并发写入（#1109）：运行期间另一进程持续往真实片子目录追加文件，replica run 退出 0、replica verify 退出 0 并记下快照清单 SHA-256', async (t) => {
+  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-snapshot-sc1-');
+  const mockRepoParent = join(dir, 'mock-repo-parent');
+  mkdirSync(mockRepoParent, { recursive: true });
+  const { repoDir, scriptsDir } = initTempGitRepo(mockRepoParent, { copyRealScripts: true });
+
+  const beforeFilm = snapshot(fx.filmDir);
+  const planPath = join(dir, 'plan-concurrent.json');
+  writeFileSync(
+    planPath,
+    JSON.stringify(
+      {
+        name: 'SC1 并发写入快照自测',
+        steps: [
+          {
+            id: 'status-1',
+            argv: ['status', '--film', '.', '--json'],
+            expect_exit: 0,
+          },
+          {
+            id: 'gate-g1',
+            argv: ['gate', 'verify', '--film', '.', '--gate', 'g1', '--json'],
+            expect_exit: 0,
+          },
+          {
+            id: 'status-2',
+            argv: ['status', '--film', '.', '--json'],
+            expect_exit: 0,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  // 启动独立子进程在 replica run 全程持续向真实片子、素材库、状态目录追加文件
+  const writerScript = join(dir, 'concurrent-writer.mjs');
+  const counterFile = join(dir, 'writer-count.txt');
+  writeFileSync(
+    writerScript,
+    [
+      "import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      `const filmDir = ${JSON.stringify(fx.filmDir)};`,
+      `const libDir = ${JSON.stringify(fx.videoLibraryDir)};`,
+      `const stateDir = ${JSON.stringify(stateDir)};`,
+      `const counterFile = ${JSON.stringify(counterFile)};`,
+      'mkdirSync(join(filmDir, "live-writes"), { recursive: true });',
+      'let n = 0;',
+      'const tick = () => {',
+      '  n += 1;',
+      '  writeFileSync(join(filmDir, "live-writes", `append-${n}.txt`), `tick ${n}\\n`, "utf8");',
+      '  appendFileSync(join(filmDir, "live-stream.log"), `line-${n}\\n`, "utf8");',
+      '  appendFileSync(join(libDir, "live-lib.log"), `lib-${n}\\n`, "utf8");',
+      '  appendFileSync(join(stateDir, "live-state.log"), `state-${n}\\n`, "utf8");',
+      '  writeFileSync(counterFile, String(n), "utf8");',
+      '  if (n === 1) process.stdout.write("READY\\n");',
+      '};',
+      'tick();',
+      'const timer = setInterval(tick, 15);',
+      'process.on("SIGTERM", () => { clearInterval(timer); process.exit(0); });',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const writer = spawn(process.execPath, [writerScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => {
+    try {
+      writer.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  });
+
+  await new Promise((resolveReady, rejectReady) => {
+    let buf = '';
+    const timer = setTimeout(() => rejectReady(new Error('并发写入进程未按时就绪')), 5000);
+    writer.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      if (buf.includes('READY')) {
+        clearTimeout(timer);
+        resolveReady();
+      }
+    });
+    writer.once('exit', (code) => {
+      clearTimeout(timer);
+      rejectReady(new Error(`并发写入进程提前退出：${code}`));
+    });
+  });
+
+  const countBeforeRun = Number(readFileSync(counterFile, 'utf8').trim());
+  const runRes = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', planPath, '--test-key', '--repo-root', repoDir, '--json'],
+    env,
+  );
+  const countAfterRun = Number(readFileSync(counterFile, 'utf8').trim());
+  writer.kill('SIGTERM');
+
+  assert.ok(
+    countAfterRun > countBeforeRun,
+    `并发写入进程须在 replica run 期间持续追加文件（跑前 ${countBeforeRun}，跑后 ${countAfterRun}）`,
+  );
+  assert.equal(diffSnapshots(beforeFilm, snapshot(fx.filmDir)).identical, false, '真实片子目录在运行期间确实发生了并发写入');
+
+  assert.equal(runRes.status, 0, `${runRes.stderr}\n${runRes.stdout}`);
+  assert.equal(runRes.json?.ok, true);
+  const report = runRes.json.report;
+  assert.equal(report.passed, true);
+  assert.deepEqual(report.failure_reasons, []);
+  assert.deepEqual(report.real_dir_diffs, []);
+  assert.equal(report.copy.source, 'snapshot');
+  assert.equal(report.snapshot.outside_forbidden_roots, true);
+  assert.equal(report.snapshot.cleaned_up, true);
+  assert.equal(report.copy.cleaned_up, true);
+  assert.equal(existsSync(report.snapshot.path), false, '快照跑完必须已删除');
+  assert.equal(existsSync(report.copy.path), false, '复制品跑完必须已删除');
+  assert.match(report.snapshot.manifest_sha256, SHA256_RE, '报告必须记下快照清单 SHA-256');
+  assert.equal(report.snapshot.after_manifest_sha256, report.snapshot.manifest_sha256);
+  for (const rootName of ['film', 'approvals', 'library', 'state']) {
+    assert.equal(report.real_snapshots[rootName].compared_target, 'snapshot');
+    assert.equal(report.real_snapshots[rootName].identical, true);
+    assert.match(report.snapshot.roots[rootName].manifest_sha256, SHA256_RE);
+  }
+
+  const verifyRes = runCli(
+    [
+      'replica',
+      'verify',
+      '--film',
+      fx.filmDir,
+      '--report',
+      runRes.json.report_path,
+      '--sha256',
+      runRes.json.report_sha256,
+      '--repo-root',
+      repoDir,
+      '--json',
+    ],
+    env,
+  );
+  assert.equal(verifyRes.status, 0, `${verifyRes.stderr}\n${verifyRes.stdout}`);
+  assert.equal(verifyRes.json?.ok, true);
+  assert.equal(verifyRes.json?.snapshot_manifest_sha256, report.snapshot.manifest_sha256);
+});
+
+test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批准库、素材库或状态目录仍退出 2 并列出被写文件', (t) => {
+  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-snapshot-sc2-');
+  const mockRepoParent = join(dir, 'mock-repo-parent');
+  mkdirSync(mockRepoParent, { recursive: true });
+  const { repoDir, scriptsDir } = initTempGitRepo(mockRepoParent, { copyRealScripts: true });
+
+  const cases = [
+    {
+      label: 'film-sync-swallow',
+      root: 'film',
+      relPath: 'miswrite-film.txt',
+      targetPath: join(fx.filmDir, 'miswrite-film.txt'),
+      code: (target) => [
+        "import { writeFileSync } from 'node:fs';",
+        `try { writeFileSync(${JSON.stringify(target)}, 'leak\\n', 'utf8'); } catch {}`,
+        'process.exit(0);',
+      ],
+    },
+    {
+      label: 'approvals-sync',
+      root: 'approvals',
+      relPath: 'miswrite-approval.json',
+      targetPath: join(fx.approvalsDir, 'miswrite-approval.json'),
+      code: (target) => [
+        "import { writeFileSync } from 'node:fs';",
+        `try { writeFileSync(${JSON.stringify(target)}, '{"leak":true}\\n', 'utf8'); } catch {}`,
+        'process.exit(0);',
+      ],
+    },
+    {
+      label: 'library-append',
+      root: 'library',
+      relPath: 'miswrite-library.txt',
+      targetPath: join(fx.videoLibraryDir, 'miswrite-library.txt'),
+      code: (target) => [
+        "import { appendFileSync } from 'node:fs';",
+        `try { appendFileSync(${JSON.stringify(target)}, 'leak\\n', 'utf8'); } catch {}`,
+        'process.exit(0);',
+      ],
+    },
+    {
+      label: 'state-async-promise',
+      root: 'state',
+      relPath: 'miswrite-state.txt',
+      targetPath: join(stateDir, 'miswrite-state.txt'),
+      code: (target) => [
+        "import { writeFile } from 'node:fs/promises';",
+        `try { await writeFile(${JSON.stringify(target)}, 'leak\\n', 'utf8'); } catch {}`,
+        'process.exit(0);',
+      ],
+    },
+    {
+      label: 'film-open-write',
+      root: 'film',
+      relPath: 'miswrite-open.txt',
+      targetPath: join(fx.filmDir, 'miswrite-open.txt'),
+      code: (target) => [
+        "import { openSync, closeSync } from 'node:fs';",
+        `try { const fd = openSync(${JSON.stringify(target)}, 'w'); closeSync(fd); } catch {}`,
+        'process.exit(0);',
+      ],
+    },
+    {
+      label: 'film-subprocess',
+      root: 'film',
+      relPath: 'miswrite-subproc.txt',
+      targetPath: join(fx.filmDir, 'miswrite-subproc.txt'),
+      code: (target) => [
+        "import { spawnSync } from 'node:child_process';",
+        `spawnSync('/bin/sh', ['-c', 'echo bad > ' + ${JSON.stringify(target)}], { encoding: 'utf8' });`,
+        'process.exit(0);',
+      ],
+    },
+  ];
+
+  for (const item of cases) {
+    const stubBin = join(dir, `stub-${item.label}.mjs`);
+    writeFileSync(stubBin, `${item.code(item.targetPath).join('\n')}\n`, 'utf8');
+    const res = runReplica(fx.filmDir, {
+      plan: {
+        name: `SC2 误写测试 ${item.label}`,
+        steps: [{ id: `step-${item.label}`, argv: ['probe'], expect_exit: 0 }],
+      },
+      vsBin: stubBin,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(res.exitCode, 2, `${item.label} 必须退出 2，实际 ${res.exitCode}`);
+    assert.equal(res.ok, false);
+    assert.equal(res.report.passed, false);
+    assert.equal(res.report.steps[0].passed, false);
+    assert.ok(res.report.isolation.real_dir_write_attempts >= 1, `${item.label} 应记下越界写次数`);
+    assert.ok(
+      res.report.real_dir_diffs.some((d) => d.root === item.root && d.path === item.relPath),
+      `${item.label} real_dir_diffs 必须列出 ${item.root}:${item.relPath}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
+    );
+    assert.ok(
+      res.report.failure_reasons.some((r) => r.includes(item.root) && r.includes(item.relPath)),
+      `${item.label} failure_reasons 必须列出被写文件 ${item.relPath}，实际：${JSON.stringify(res.report.failure_reasons)}`,
+    );
+    assert.equal(existsSync(item.targetPath), false, `${item.label} 真实目录不得实际落盘被写文件`);
+    assert.equal(existsSync(res.report.snapshot.path), false, `${item.label} 失败后快照必须已清理`);
+    assert.equal(existsSync(res.report.copy.path), false, `${item.label} 失败后复制品必须已清理`);
+
+    const v = verifyReplica({
+      reportPath: res.report_path,
+      repoRoot: repoDir,
+      scriptsDir,
+      env,
+    });
+    assert.equal(v.exitCode, 2, `${item.label} 失败报告 verify 必须退出 2`);
+  }
+});
+
+test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制品并记进报告；做不了快照时退出非 0 并写明原因；verify 复核快照完整性', (t) => {
+  const { dir, fx, env } = withLegacyFixture(t, 'vs-replica-snapshot-sc3-');
+  const mockRepoParent = join(dir, 'mock-repo-parent');
+  mkdirSync(mockRepoParent, { recursive: true });
+  const { repoDir, scriptsDir } = initTempGitRepo(mockRepoParent, { copyRealScripts: true });
+
+  const passPlan = {
+    name: 'SC3 清理核验',
+    steps: [{ id: 'status', argv: ['status', '--film', '.', '--json'], expect_exit: 0 }],
+  };
+
+  // 3a. 正常跑完后快照和复制品都已删除并记进报告
+  const okRun = runReplica(fx.filmDir, {
+    plan: passPlan,
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(okRun.exitCode, 0, JSON.stringify(okRun.report.failure_reasons));
+  assert.equal(okRun.report.snapshot.cleaned_up, true);
+  assert.equal(okRun.report.copy.cleaned_up, true);
+  assert.equal(existsSync(okRun.report.snapshot.path), false);
+  assert.equal(existsSync(okRun.report.copy.path), false);
+
+  // 3b. 做不了快照（快照根目录无法创建：目标为普通文件）时退出非 0、写明原因且不静默回退为停写
+  const outsideDir = mkdtempSync(join(tmpdir(), 'vs-replica-sc3-block-'));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
+  const blockingFile = join(outsideDir, 'not-a-directory');
+  writeFileSync(blockingFile, 'block\n', 'utf8');
+  assert.throws(
+    () =>
+      runReplica(fx.filmDir, {
+        plan: passPlan,
+        repoRoot: repoDir,
+        scriptsDir,
+        snapshotBaseDir: blockingFile,
+        env,
+      }),
+    (err) => {
+      assert.equal(err?.ruleCode, 'SNAPSHOT_FAILED');
+      assert.equal(err?.exitCode, 2);
+      assert.match(err?.message || '', /快照/);
+      assert.match(err?.message || '', /不回退为要求停写/);
+      return true;
+    },
+  );
+
+  // 3c. 真实目录内文件不可读导致快照失败时 CLI 退出非 0、写明原因且隔离 TMPDIR 零残留（非 root 环境）
+  if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+    const isolatedTmp = join(dir, 'isolated-tmp-sc3');
+    mkdirSync(isolatedTmp, { recursive: true });
+    const unreadableFile = join(fx.filmDir, 'unreadable-for-snapshot.txt');
+    writeFileSync(unreadableFile, 'secret\n', 'utf8');
+    chmodSync(unreadableFile, 0o000);
+    t.after(() => {
+      try {
+        chmodSync(unreadableFile, 0o600);
+        rmSync(unreadableFile, { force: true });
+      } catch {
+        // ignore
+      }
+    });
+    const planFile = join(dir, 'plan-sc3-fail-snap.json');
+    writeFileSync(planFile, JSON.stringify(passPlan, null, 2), 'utf8');
+    const snapFailRes = runCli(
+      ['replica', 'run', '--film', fx.filmDir, '--plan', planFile, '--json'],
+      { ...env, TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp },
+    );
+    assert.equal(snapFailRes.status, 2, `${snapFailRes.stderr}\n${snapFailRes.stdout}`);
+    assert.equal(snapFailRes.json?.code, 'SNAPSHOT_FAILED');
+    assert.match(String(snapFailRes.json?.message || snapFailRes.stderr), /快照/);
+    assert.deepEqual(readdirSync(isolatedTmp), [], '快照创建失败后不得在 TMPDIR 残留半成品快照目录');
+    chmodSync(unreadableFile, 0o600);
+    rmSync(unreadableFile, { force: true });
+  }
+
+  // 3d. verifyReplica 必须拦截缺少快照、篡改快照清单 SHA-256、未清理标记与磁盘残留快照目录
+  const writeMutatedReport = (name, mutator) => {
+    const cloned = structuredClone(okRun.report);
+    delete cloned.content_sha256;
+    mutator(cloned);
+    const full = { ...cloned, content_sha256: sha256Json(cloned) };
+    const serialized = serializeReplicaReport(full);
+    const outPath = join(dir, `${name}.json`);
+    const sha = sha256Buffer(Buffer.from(serialized, 'utf8'));
+    writeFileSync(outPath, serialized, 'utf8');
+    writeFileSync(`${outPath}.sha256`, `${sha}  ${name}.json\n`, 'utf8');
+    return outPath;
+  };
+
+  const missingSnapVerify = verifyReplica({
+    reportPath: writeMutatedReport('missing-snapshot', (r) => {
+      delete r.snapshot;
+    }),
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(missingSnapVerify.exitCode, 2);
+  assert.ok(missingSnapVerify.reasons.some((msg) => msg.includes('快照记录')));
+
+  const badManifestVerify = verifyReplica({
+    reportPath: writeMutatedReport('bad-snapshot-manifest', (r) => {
+      r.snapshot.manifest_sha256 = '0'.repeat(64);
+    }),
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(badManifestVerify.exitCode, 2);
+  assert.ok(badManifestVerify.reasons.some((msg) => msg.includes('snapshot.manifest_sha256')));
+
+  const uncleanedFlagVerify = verifyReplica({
+    reportPath: writeMutatedReport('uncleaned-snapshot-flag', (r) => {
+      r.snapshot.cleaned_up = false;
+    }),
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(uncleanedFlagVerify.exitCode, 2);
+  assert.ok(uncleanedFlagVerify.reasons.some((msg) => msg.includes('快照未清理')));
+
+  // 磁盘残留快照目录时 verify 必须检出
+  mkdirSync(okRun.report.snapshot.path, { recursive: true });
+  t.after(() => rmSync(okRun.report.snapshot.path, { recursive: true, force: true }));
+  const leftoverVerify = verifyReplica({
+    reportPath: okRun.report_path,
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(leftoverVerify.exitCode, 2);
+  assert.ok(leftoverVerify.reasons.some((msg) => msg.includes('快照仍残留')));
+  rmSync(okRun.report.snapshot.path, { recursive: true, force: true });
 });

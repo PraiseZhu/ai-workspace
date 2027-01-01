@@ -13,6 +13,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -22,6 +23,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import {
   basename,
   delimiter as pathDelimiter,
@@ -32,7 +34,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { serializeApprovalDoc, signingInput } from './approvals.mjs';
 import {
@@ -139,44 +141,711 @@ function isSameOrInside(candidate, root) {
   return c === r || c.startsWith(r.endsWith(sep) ? r : `${r}${sep}`);
 }
 
-function copyFileFast(src, dst) {
+const FICLONE_FALLBACK_CODES = new Set(['ENOTSUP', 'EXDEV', 'EINVAL', 'ENOSYS', 'EOPNOTSUPP', 'ERR_FS_CP_NON_DIR_TO_DIR']);
+const SNAPSHOT_ROOT_NAMES = Object.freeze(['film', 'approvals', 'library', 'state']);
+let seatbeltAvailableCache = null;
+
+function copyFileFast(src, dst, stats = null) {
   try {
     copyFileSync(src, dst, fsConstants.COPYFILE_FICLONE);
-  } catch {
+    if (stats) stats.clonedFiles += 1;
+  } catch (error) {
+    if (!FICLONE_FALLBACK_CODES.has(error?.code)) {
+      throw error;
+    }
     copyFileSync(src, dst);
+    if (stats) stats.copiedFiles += 1;
   }
 }
 
-function copyDirectorySafe(srcDir, dstDir, { skipNames = new Set(), ancestors = new Set() } = {}) {
+function copyDirectorySafe(
+  srcDir,
+  dstDir,
+  { skipNames = new Set(), ancestors = new Set(), stats = null, tolerateVanishedEntries = false, rootDir = srcDir } = {},
+) {
   const realSrc = canonicalOrResolve(srcDir);
   if (ancestors.has(realSrc)) return;
   ancestors.add(realSrc);
   try {
     mkdirSync(dstDir, { recursive: true });
-    const entries = readdirSync(srcDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    let entries;
+    try {
+      entries = readdirSync(srcDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    } catch (error) {
+      if (tolerateVanishedEntries && srcDir !== rootDir && error?.code === 'ENOENT') return;
+      throw error;
+    }
     for (const name of entries) {
       if (skipNames.has(name)) continue;
       const src = join(srcDir, name);
       const dst = join(dstDir, name);
-      const st = lstatSync(src);
+      let st;
+      try {
+        st = lstatSync(src);
+      } catch (error) {
+        if (tolerateVanishedEntries && error?.code === 'ENOENT') continue;
+        throw error;
+      }
       if (st.isSymbolicLink()) {
-        // 复制品里不留回指原目录的符号链接；目标存在则按普通文件/目录复制。
-        if (!existsSync(src)) continue;
-        const targetSt = statSync(src);
+        // 复制品与快照里不留回指原目录的符号链接；目标存在则按普通文件/目录复制。
+        let targetSt;
+        try {
+          targetSt = statSync(src);
+        } catch (error) {
+          if (error?.code === 'ENOENT') continue;
+          throw error;
+        }
         if (targetSt.isDirectory()) {
-          copyDirectorySafe(src, dst, { skipNames, ancestors });
+          copyDirectorySafe(src, dst, { skipNames, ancestors, stats, tolerateVanishedEntries, rootDir });
         } else if (targetSt.isFile()) {
-          copyFileFast(src, dst);
+          try {
+            copyFileFast(src, dst, stats);
+          } catch (error) {
+            if (tolerateVanishedEntries && error?.code === 'ENOENT') continue;
+            throw error;
+          }
         }
       } else if (st.isDirectory()) {
-        copyDirectorySafe(src, dst, { skipNames, ancestors });
+        copyDirectorySafe(src, dst, { skipNames, ancestors, stats, tolerateVanishedEntries, rootDir });
       } else if (st.isFile()) {
-        copyFileFast(src, dst);
+        try {
+          copyFileFast(src, dst, stats);
+        } catch (error) {
+          if (tolerateVanishedEntries && error?.code === 'ENOENT') continue;
+          throw error;
+        }
       }
     }
   } finally {
     ancestors.delete(realSrc);
   }
+}
+
+function setTreeReadOnly(rootDir) {
+  if (process.platform === 'win32' || !existsSync(rootDir)) return;
+  const walk = (dir) => {
+    const entries = readdirSync(dir);
+    for (const name of entries) {
+      const full = join(dir, name);
+      const st = lstatSync(full, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        walk(full);
+        try {
+          chmodSync(full, 0o555);
+        } catch {
+          // 忽略平台权限限制
+        }
+      } else if (st.isFile()) {
+        try {
+          chmodSync(full, st.mode & 0o111 ? 0o555 : 0o444);
+        } catch {
+          // 忽略平台权限限制
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  try {
+    chmodSync(rootDir, 0o555);
+  } catch {
+    // 忽略平台权限限制
+  }
+}
+
+function makeTreeWritable(rootDir) {
+  if (process.platform === 'win32' || !existsSync(rootDir)) return;
+  const walk = (dir) => {
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // 忽略权限错误，交由后续 rmSync 暴露
+    }
+    let entries = [];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      const full = join(dir, name);
+      const st = lstatSync(full, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (st.isFile()) {
+        try {
+          chmodSync(full, 0o600);
+        } catch {
+          // 忽略
+        }
+      }
+    }
+  };
+  walk(rootDir);
+}
+
+function removeTreeSafe(targetDir) {
+  if (!targetDir || !existsSync(targetDir)) return;
+  makeTreeWritable(targetDir);
+  rmSync(targetDir, { recursive: true, force: true });
+}
+
+function createIsolatedSnapshotRoot(forbiddenRoots, env = process.env, { snapshotBaseDir } = {}) {
+  const candidates = [];
+  const errors = [];
+  if (snapshotBaseDir !== undefined && snapshotBaseDir !== null && String(snapshotBaseDir).trim()) {
+    candidates.push(resolve(expandHome(String(snapshotBaseDir).trim(), env)));
+  } else {
+    const pushCandidate = (dir) => {
+      if (!dir) return;
+      const resolved = resolve(dir);
+      if (!candidates.includes(resolved)) candidates.push(resolved);
+    };
+    pushCandidate(tmpdir());
+    if (process.platform !== 'win32') pushCandidate('/tmp');
+  }
+
+  for (const base of candidates) {
+    if (forbiddenRoots.some((root) => isSameOrInside(base, root))) {
+      errors.push(`${base} 位于禁止根目录内`);
+      continue;
+    }
+    try {
+      mkdirSync(base, { recursive: true });
+      const created = mkdtempSync(join(base, 'vs-replica-snapshot-'));
+      if (!forbiddenRoots.some((root) => isSameOrInside(created, root))) {
+        return canonicalOrResolve(created);
+      }
+      removeTreeSafe(created);
+      errors.push(`${created} 落入禁止根目录内`);
+    } catch (error) {
+      errors.push(`${base}: ${error.message}`);
+    }
+  }
+
+  throw new VsError(
+    EXIT_CODES.CHECK_FAILED,
+    'SNAPSHOT_FAILED',
+    `无法创建真实目录快照根目录（${errors.join('；') || '无可用临时目录'}）；已中止自测，不回退为要求停写`,
+    { forbidden_roots: forbiddenRoots, errors },
+  );
+}
+
+function createReplicaSnapshots({
+  filmRootInfo,
+  approvalsRootInfo,
+  libRootInfo,
+  stateRootInfo,
+  forbiddenRoots,
+  env,
+  snapshotBaseDir,
+}) {
+  const snapshotRoot = createIsolatedSnapshotRoot(forbiddenRoots, env, { snapshotBaseDir });
+  const outsideForbiddenRoots = !forbiddenRoots.some((root) => isSameOrInside(snapshotRoot, root));
+  if (!outsideForbiddenRoots) {
+    removeTreeSafe(snapshotRoot);
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'SNAPSHOT_FAILED',
+      '真实目录快照路径落入禁止根目录内；已中止自测，不回退为要求停写',
+      { snapshot_root: snapshotRoot, forbidden_roots: forbiddenRoots },
+    );
+  }
+
+  const stats = { clonedFiles: 0, copiedFiles: 0 };
+  const specs = [
+    { name: 'film', info: filmRootInfo, skipNames: new Set(), required: true },
+    { name: 'approvals', info: approvalsRootInfo, skipNames: new Set(), required: false },
+    { name: 'library', info: libRootInfo, skipNames: new Set(), required: false },
+    {
+      name: 'state',
+      info: stateRootInfo,
+      skipNames: new Set(['.rehearse-scratch', '.replica-scratch']),
+      required: false,
+    },
+  ];
+
+  const rootInfos = {};
+  try {
+    for (const spec of specs) {
+      if (!spec.info.exists) {
+        if (spec.required) {
+          throw new Error(`真实目录 ${spec.name} 不存在`);
+        }
+        rootInfos[spec.name] = {
+          rawPath: spec.info.rawPath,
+          realPath: null,
+          sourcePath: spec.info.realPath || spec.info.rawPath || null,
+          snapshotPath: null,
+          exists: false,
+        };
+        continue;
+      }
+      const dst = join(snapshotRoot, spec.name);
+      copyDirectorySafe(spec.info.realPath, dst, {
+        skipNames: spec.skipNames,
+        stats,
+        tolerateVanishedEntries: true,
+        rootDir: spec.info.realPath,
+      });
+      if (spec.name === 'film' && !existsSync(join(dst, 'film.json'))) {
+        throw new Error('片子快照缺少 film.json');
+      }
+      rootInfos[spec.name] = {
+        rawPath: spec.info.rawPath,
+        realPath: canonicalOrResolve(dst),
+        sourcePath: spec.info.realPath,
+        snapshotPath: canonicalOrResolve(dst),
+        exists: true,
+      };
+    }
+  } catch (error) {
+    removeTreeSafe(snapshotRoot);
+    if (error instanceof VsError && error.ruleCode === 'SNAPSHOT_FAILED') {
+      throw error;
+    }
+    throw new VsError(
+      EXIT_CODES.CHECK_FAILED,
+      'SNAPSHOT_FAILED',
+      `无法创建真实目录快照：${error.message}；已中止自测，不回退为要求停写`,
+      {
+        cause: error.message,
+        snapshot_cleaned_up: !existsSync(snapshotRoot),
+      },
+    );
+  }
+
+  let method = 'empty';
+  if (stats.clonedFiles > 0 && stats.copiedFiles === 0) {
+    method = 'cow-clone';
+  } else if (stats.clonedFiles > 0 && stats.copiedFiles > 0) {
+    method = 'cow-clone+copy';
+  } else if (stats.copiedFiles > 0) {
+    method = 'copy';
+  }
+
+  return {
+    snapshotRoot,
+    outsideForbiddenRoots,
+    method,
+    clonedFiles: stats.clonedFiles,
+    copiedFiles: stats.copiedFiles,
+    rootInfos,
+  };
+}
+
+function computeCombinedSnapshotManifestSha(entriesByRoot) {
+  const normalized = {};
+  for (const rootName of SNAPSHOT_ROOT_NAMES) {
+    const entry = entriesByRoot[rootName];
+    normalized[rootName] = {
+      exists: Boolean(entry?.exists),
+      file_count: Number(entry?.file_count ?? 0),
+      manifest_sha256: String(entry?.manifest_sha256 || ''),
+    };
+  }
+  return sha256Json(normalized);
+}
+
+function escapeSeatbeltString(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+const SEATBELT_BIN = '/usr/bin/sandbox-exec';
+
+function probeSeatbeltAvailable() {
+  if (process.platform !== 'darwin') return false;
+  if (seatbeltAvailableCache !== null) return seatbeltAvailableCache;
+  if (!existsSync(SEATBELT_BIN)) {
+    seatbeltAvailableCache = false;
+    return false;
+  }
+  const res = spawnSync(SEATBELT_BIN, ['-p', '(version 1)\n(allow default)\n', '/usr/bin/true'], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  seatbeltAvailableCache = !res.error && res.status === 0;
+  return seatbeltAvailableCache;
+}
+
+function buildSeatbeltProfile(protectedRoots, copyRoot) {
+  const paths = new Set();
+  for (const entry of protectedRoots) {
+    for (const candidate of [entry.canonical, entry.raw]) {
+      if (!candidate || typeof candidate !== 'string') continue;
+      if (isSameOrInside(copyRoot, candidate)) continue;
+      paths.add(candidate);
+    }
+  }
+  if (paths.size === 0) return null;
+  const rules = [...paths]
+    .sort()
+    .map((p) => `  (subpath "${escapeSeatbeltString(p)}")`)
+    .join('\n');
+  return `(version 1)\n(allow default)\n(deny file-write*\n${rules}\n)\n`;
+}
+
+function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, offlinePreloadUrl, binDir }) {
+  const configPath = join(copyRoot, '_write-guard-config.json');
+  const guardJsPath = join(copyRoot, '_write-guard.mjs');
+  const preloadUrl = pathToFileURL(guardJsPath).href;
+
+  const sortedRoots = [...protectedRoots].sort(
+    (a, b) => Math.max(b.canonical.length, (b.raw || '').length) - Math.max(a.canonical.length, (a.raw || '').length),
+  );
+  writeFileSync(
+    configPath,
+    `${JSON.stringify(
+      {
+        logPath: writeGuardLogPath,
+        protectedRoots: sortedRoots,
+        copyRoot: canonicalOrResolve(copyRoot),
+        preloadUrl,
+        offlinePreloadUrl,
+        binDir,
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+
+  const guardSource = [
+    "import childProcess from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "import fsp from 'node:fs/promises';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    "import { basename, delimiter as pathDelimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';",
+    "import { fileURLToPath } from 'node:url';",
+    '',
+    'const configPath = process.env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG;',
+    'if (configPath) {',
+    '  const origAppendFileSync = fs.appendFileSync.bind(fs);',
+    '  const origReadFileSync = fs.readFileSync.bind(fs);',
+    '  const origRealpathSync = fs.realpathSync.bind(fs);',
+    '  const fsConstants = fs.constants || {};',
+    '  const cfg = JSON.parse(origReadFileSync(configPath, "utf8"));',
+    '  const protectedRoots = Array.isArray(cfg.protectedRoots) ? cfg.protectedRoots : [];',
+    '  const logPath = cfg.logPath;',
+    '  const copyRoot = cfg.copyRoot;',
+    '  const preloadUrl = cfg.preloadUrl;',
+    '  const offlinePreloadUrl = cfg.offlinePreloadUrl;',
+    '  const binDir = cfg.binDir;',
+    '',
+    '  const canonicalize = (targetPath) => {',
+    '    const abs = resolve(targetPath);',
+    '    try {',
+    '      return origRealpathSync(abs);',
+    '    } catch {',
+    '      const parent = dirname(abs);',
+    '      if (parent !== abs) {',
+    '        return join(canonicalize(parent), basename(abs));',
+    '      }',
+    '      return abs;',
+    '    }',
+    '  };',
+    '',
+    '  const isInsidePath = (candidate, root) => {',
+    '    if (!candidate || !root) return false;',
+    '    return candidate === root || candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);',
+    '  };',
+    '',
+    '  const normalizePathArg = (raw) => {',
+    '    if (typeof raw === "string") return raw;',
+    '    if (Buffer.isBuffer(raw)) return raw.toString("utf8");',
+    '    if (raw instanceof URL && raw.protocol === "file:") return fileURLToPath(raw);',
+    '    return null;',
+    '  };',
+    '',
+    '  const matchProtected = (rawPath, baseCwd = process.cwd()) => {',
+    '    const normalized = normalizePathArg(rawPath);',
+    '    if (!normalized || !normalized.trim()) return null;',
+    '    const resolvedRaw = isAbsolute(normalized) ? resolve(normalized) : resolve(baseCwd, normalized);',
+    '    const canonical = canonicalize(resolvedRaw);',
+    '    if (copyRoot && isInsidePath(canonical, copyRoot)) return null;',
+    '    for (const entry of protectedRoots) {',
+    '      if (entry.canonical && isInsidePath(canonical, entry.canonical)) {',
+    '        const rel = relative(entry.canonical, canonical).split("\\\\").join("/") || ".";',
+    '        return { root: entry.root, path: rel, absPath: canonical };',
+    '      }',
+    '      if (entry.raw && isInsidePath(resolvedRaw, entry.raw)) {',
+    '        const rel = relative(entry.raw, resolvedRaw).split("\\\\").join("/") || ".";',
+    '        return { root: entry.root, path: rel, absPath: resolvedRaw };',
+    '      }',
+    '    }',
+    '    return null;',
+    '  };',
+    '',
+    '  const recordViolation = (match, op) => {',
+    '    const entry = {',
+    '      root: match.root,',
+    '      kind: "step_write",',
+    '      path: match.path,',
+    '      op,',
+    '      step_id: process.env.VIDEO_STUDIO_REPLICA_STEP_ID || null,',
+    '      pid: process.pid,',
+    '      at: new Date().toISOString(),',
+    '    };',
+    '    try {',
+    '      origAppendFileSync(logPath, `${JSON.stringify(entry)}\\n`, "utf8");',
+    '    } catch {',
+    '      // ignore log error',
+    '    }',
+    '    const err = new Error(`[REPLICA_REAL_DIR_WRITE] 禁止复制品步骤写入真实目录 ${match.root}: ${match.path} (${op})`);',
+    '    err.code = "EACCES";',
+    '    err.replicaRealDirWrite = true;',
+    '    return err;',
+    '  };',
+    '',
+    '  const isWriteFlags = (flags) => {',
+    '    if (flags === undefined || flags === null) return false;',
+    '    if (typeof flags === "number") {',
+    '      const mask =',
+    '        (fsConstants.O_WRONLY || 0) |',
+    '        (fsConstants.O_RDWR || 0) |',
+    '        (fsConstants.O_CREAT || 0) |',
+    '        (fsConstants.O_TRUNC || 0) |',
+    '        (fsConstants.O_APPEND || 0);',
+    '      return (flags & mask) !== 0;',
+    '    }',
+    '    return /[wax+c]/i.test(String(flags));',
+    '  };',
+    '',
+    '  const patchSync = (name, indices, predicate = null) => {',
+    '    const orig = fs[name];',
+    '    if (typeof orig !== "function") return;',
+    '    fs[name] = function guardedFsSync(...args) {',
+    '      if (!predicate || predicate(args)) {',
+    '        for (const idx of indices) {',
+    '          const m = matchProtected(args[idx]);',
+    '          if (m) throw recordViolation(m, `fs.${name}`);',
+    '        }',
+    '      }',
+    '      return orig.apply(this, args);',
+    '    };',
+    '  };',
+    '',
+    '  const patchAsyncCb = (name, indices, predicate = null) => {',
+    '    const orig = fs[name];',
+    '    if (typeof orig !== "function") return;',
+    '    fs[name] = function guardedFsAsync(...args) {',
+    '      if (!predicate || predicate(args)) {',
+    '        for (const idx of indices) {',
+    '          const m = matchProtected(args[idx]);',
+    '          if (m) {',
+    '            const err = recordViolation(m, `fs.${name}`);',
+    '            const cb = args.length > 0 && typeof args[args.length - 1] === "function" ? args[args.length - 1] : null;',
+    '            if (cb) {',
+    '              process.nextTick(() => cb(err));',
+    '              return;',
+    '            }',
+    '            throw err;',
+    '          }',
+    '        }',
+    '      }',
+    '      return orig.apply(this, args);',
+    '    };',
+    '  };',
+    '',
+    '  const patchPromise = (name, indices, predicate = null) => {',
+    '    const orig = fsp[name];',
+    '    if (typeof orig !== "function") return;',
+    '    const wrapped = function guardedFsPromise(...args) {',
+    '      if (!predicate || predicate(args)) {',
+    '        for (const idx of indices) {',
+    '          const m = matchProtected(args[idx]);',
+    '          if (m) return Promise.reject(recordViolation(m, `fs.promises.${name}`));',
+    '        }',
+    '      }',
+    '      return orig.apply(this, args);',
+    '    };',
+    '    fsp[name] = wrapped;',
+    '    if (fs.promises && fs.promises !== fsp) fs.promises[name] = wrapped;',
+    '  };',
+    '',
+    '  const singleTargetOps = [',
+    '    "writeFile", "appendFile", "mkdir", "mkdtemp", "rm", "rmdir", "unlink",',
+    '    "truncate", "chmod", "lchmod", "chown", "lchown", "utimes", "lutimes",',
+    '  ];',
+    '  for (const op of singleTargetOps) {',
+    '    patchSync(`${op}Sync`, [0]);',
+    '    patchAsyncCb(op, [0]);',
+    '    patchPromise(op, [0]);',
+    '  }',
+    '  patchSync("createWriteStream", [0]);',
+    '  patchSync("openSync", [0], (args) => isWriteFlags(args[1]));',
+    '  patchAsyncCb("open", [0], (args) => isWriteFlags(typeof args[1] === "function" ? undefined : args[1]));',
+    '  patchPromise("open", [0], (args) => isWriteFlags(args[1]));',
+    '  patchSync("renameSync", [0, 1]);',
+    '  patchAsyncCb("rename", [0, 1]);',
+    '  patchPromise("rename", [0, 1]);',
+    '  for (const op of ["copyFile", "cp", "link", "symlink"]) {',
+    '    patchSync(`${op}Sync`, [1]);',
+    '    patchAsyncCb(op, [1]);',
+    '    patchPromise(op, [1]);',
+    '  }',
+    '',
+    '  const isNodeCommand = (cmd) => {',
+    '    const base = basename(String(cmd || "")).toLowerCase();',
+    '    return cmd === process.execPath || base === "node" || base === "node.exe";',
+    '  };',
+    '',
+    '  const extractProtectedMatchFromText = (text, baseCwd) => {',
+    '    if (typeof text !== "string" || !text.trim()) return null;',
+    '    const direct = matchProtected(text.trim(), baseCwd);',
+    '    if (direct) return direct;',
+    '    for (const entry of protectedRoots) {',
+    '      for (const prefix of [entry.canonical, entry.raw]) {',
+    '        if (!prefix) continue;',
+    '        const idx = text.indexOf(prefix);',
+    '        if (idx === -1) continue;',
+    '        const after = text.slice(idx);',
+    '        const tokenMatch = /^([^\\s"\'`;|&<>()]+)/.exec(after);',
+    '        const candidate = tokenMatch ? tokenMatch[1] : prefix;',
+    '        const m = matchProtected(candidate, baseCwd);',
+    '        if (m) return m;',
+    '      }',
+    '    }',
+    '    const tokens = text.split(/[\\s"\'`;|&<>(),=]+/);',
+    '    for (const tok of tokens) {',
+    '      if (!tok || (!isAbsolute(tok) && !tok.includes(".."))) continue;',
+    '      const m = matchProtected(tok, baseCwd);',
+    '      if (m) return m;',
+    '    }',
+    '    return null;',
+    '  };',
+    '',
+    '  const hardenChildEnv = (rawEnv) => {',
+    '    const merged = rawEnv ? { ...rawEnv } : { ...process.env };',
+    '    merged.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG = configPath;',
+    '    if (process.env.VIDEO_STUDIO_REPLICA_STEP_ID) merged.VIDEO_STUDIO_REPLICA_STEP_ID = process.env.VIDEO_STUDIO_REPLICA_STEP_ID;',
+    '    if (process.env.VIDEO_STUDIO_REHEARSE_OFFLINE) merged.VIDEO_STUDIO_REHEARSE_OFFLINE = process.env.VIDEO_STUDIO_REHEARSE_OFFLINE;',
+    '    if (process.env.VIDEO_STUDIO_NETWORK_COUNTER) merged.VIDEO_STUDIO_NETWORK_COUNTER = process.env.VIDEO_STUDIO_NETWORK_COUNTER;',
+    '    if (process.env.VIDEO_STUDIO_REPLICA_SHIM_LOG) merged.VIDEO_STUDIO_REPLICA_SHIM_LOG = process.env.VIDEO_STUDIO_REPLICA_SHIM_LOG;',
+    '    let nodeOpts = String(merged.NODE_OPTIONS || "").trim();',
+    '    for (const u of [offlinePreloadUrl, preloadUrl]) {',
+    '      if (u && !nodeOpts.includes(u)) nodeOpts = `${nodeOpts} --import=${u}`.trim();',
+    '    }',
+    '    merged.NODE_OPTIONS = nodeOpts;',
+    '    if (binDir) {',
+    '      const curPath = merged.PATH || merged.Path || "";',
+    '      if (!curPath.split(pathDelimiter).includes(binDir)) {',
+    '        merged.PATH = curPath ? `${binDir}${pathDelimiter}${curPath}` : binDir;',
+    '      }',
+    '    }',
+    '    return merged;',
+    '  };',
+    '',
+    '  const inspectChildCall = (fnName, cmd, argsList, opts) => {',
+    '    const cwdVal = opts && typeof opts === "object" && opts.cwd ? normalizePathArg(opts.cwd) : null;',
+    '    const baseCwd = cwdVal || process.cwd();',
+    '    if (cwdVal) {',
+    '      const cwdMatch = matchProtected(cwdVal, process.cwd());',
+    '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
+    '    }',
+    '    if (fnName !== "fork" && !isNodeCommand(cmd)) {',
+    '      const allTexts = [String(cmd || ""), ...(Array.isArray(argsList) ? argsList.map((a) => String(a ?? "")) : [])];',
+    '      for (const text of allTexts) {',
+    '        const m = extractProtectedMatchFromText(text, baseCwd);',
+    '        if (m) return recordViolation(m, `child_process.${fnName}`);',
+    '      }',
+    '    }',
+    '    return null;',
+    '  };',
+    '',
+    '  const patchSpawnLike = (fnName, isSync, isExecString) => {',
+    '    const orig = childProcess[fnName];',
+    '    if (typeof orig !== "function") return;',
+    '    childProcess[fnName] = function guardedChild(...callArgs) {',
+    '      const cmd = callArgs[0];',
+    '      let argsList = [];',
+    '      let optsIdx = -1;',
+    '      if (isExecString) {',
+    '        if (callArgs[1] && typeof callArgs[1] === "object" && !Array.isArray(callArgs[1])) optsIdx = 1;',
+    '      } else {',
+    '        if (Array.isArray(callArgs[1])) {',
+    '          argsList = callArgs[1];',
+    '          if (callArgs[2] && typeof callArgs[2] === "object") optsIdx = 2;',
+    '        } else if (callArgs[1] && typeof callArgs[1] === "object") {',
+    '          optsIdx = 1;',
+    '        }',
+    '      }',
+    '      const opts = optsIdx >= 0 ? callArgs[optsIdx] : {};',
+    '      const violation = inspectChildCall(fnName, cmd, argsList, opts);',
+    '      if (violation) {',
+    '        if (fnName === "spawnSync") {',
+    '          const enc = opts && opts.encoding && opts.encoding !== "buffer";',
+    '          return {',
+    '            pid: 0,',
+    '            output: [null, enc ? "" : Buffer.alloc(0), enc ? violation.message : Buffer.from(violation.message)],',
+    '            stdout: enc ? "" : Buffer.alloc(0),',
+    '            stderr: enc ? violation.message : Buffer.from(violation.message),',
+    '            status: null,',
+    '            signal: null,',
+    '            error: violation,',
+    '          };',
+    '        }',
+    '        if (!isSync) {',
+    '          const last = callArgs[callArgs.length - 1];',
+    '          if (typeof last === "function") {',
+    '            process.nextTick(() => last(violation, "", violation.message));',
+    '            return;',
+    '          }',
+    '        }',
+    '        throw violation;',
+    '      }',
+    '      const nextCallArgs = [...callArgs];',
+    '      const nextOpts = { ...(opts && typeof opts === "object" ? opts : {}), env: hardenChildEnv(opts?.env) };',
+    '      if (optsIdx >= 0) {',
+    '        nextCallArgs[optsIdx] = nextOpts;',
+    '      } else if (isExecString) {',
+    '        nextCallArgs.splice(1, 0, nextOpts);',
+    '      } else if (Array.isArray(callArgs[1])) {',
+    '        nextCallArgs.splice(2, 0, nextOpts);',
+    '      } else {',
+    '        nextCallArgs.splice(1, 0, [], nextOpts);',
+    '      }',
+    '      return orig.apply(this, nextCallArgs);',
+    '    };',
+    '  };',
+    '',
+    '  patchSpawnLike("spawnSync", true, false);',
+    '  patchSpawnLike("execFileSync", true, false);',
+    '  patchSpawnLike("execSync", true, true);',
+    '  patchSpawnLike("spawn", false, false);',
+    '  patchSpawnLike("execFile", false, false);',
+    '  patchSpawnLike("exec", false, true);',
+    '  patchSpawnLike("fork", false, false);',
+    '  syncBuiltinESMExports();',
+    '}',
+    '',
+  ].join('\n');
+
+  writeFileSync(guardJsPath, guardSource, 'utf8');
+  return { configPath, guardJsPath, preloadUrl };
+}
+
+function readWriteGuardLog(logPath) {
+  if (!existsSync(logPath)) return { entries: [], malformed: 0 };
+  const text = readFileSync(logPath, 'utf8');
+  const entries = [];
+  let malformed = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        entries.push(parsed);
+      } else {
+        malformed += 1;
+      }
+    } catch {
+      malformed += 1;
+    }
+  }
+  return { entries, malformed };
 }
 
 function resolveValidatedRepoRoot(repoRoot, env = process.env) {
@@ -232,25 +901,29 @@ function resolveRealRootDir(rawDir, label, { required = false } = {}) {
 }
 
 function snapshotOptionalDir(rootInfo) {
-  if (!rootInfo || !rootInfo.realPath || !rootInfo.exists) {
+  const targetDir = rootInfo?.snapshotPath ?? rootInfo?.realPath ?? null;
+  const displayPath = rootInfo?.sourcePath ?? rootInfo?.realPath ?? rootInfo?.rawPath ?? null;
+  if (!rootInfo || !targetDir || !rootInfo.exists) {
     return {
-      path: rootInfo?.realPath || rootInfo?.rawPath || null,
+      path: displayPath,
+      snapshot_path: rootInfo?.snapshotPath ?? null,
       exists: false,
       snapshot: { files: {}, file_count: 0, manifest_sha256: sha256Json({}) },
     };
   }
-  const abs = rootInfo.realPath;
-  if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+  if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
     return {
-      path: abs,
+      path: displayPath,
+      snapshot_path: rootInfo?.snapshotPath ?? null,
       exists: false,
       snapshot: { files: {}, file_count: 0, manifest_sha256: sha256Json({}) },
     };
   }
   return {
-    path: abs,
+    path: displayPath,
+    snapshot_path: targetDir,
     exists: true,
-    snapshot: snapshotDirectory(abs),
+    snapshot: snapshotDirectory(targetDir),
   };
 }
 
@@ -691,6 +1364,8 @@ function buildReplicaEnv({
   binDir,
   shimLogPath,
   networkCounterPath,
+  writeGuardConfigPath = null,
+  writeGuardPreloadUrl = null,
   baseEnv = process.env,
   configPath,
   testKeyPrivPem = null,
@@ -709,6 +1384,8 @@ function buildReplicaEnv({
   delete env.VIDEO_STUDIO_APPROVAL_PUB;
   delete env.VIDEO_STUDIO_LIBRARY_MIGRATION;
   delete env.VIDEO_STUDIO_REHEARSE_FAIL_STEP;
+  delete env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG;
+  delete env.VIDEO_STUDIO_REPLICA_STEP_ID;
 
   const copyLocalValues = {
     ...existingLocal,
@@ -744,13 +1421,19 @@ function buildReplicaEnv({
   env.VIDEO_STUDIO_REHEARSE_OFFLINE = '1';
   env.VIDEO_STUDIO_NETWORK_COUNTER = networkCounterPath;
   env.VIDEO_STUDIO_REPLICA_SHIM_LOG = shimLogPath;
+  if (writeGuardConfigPath) {
+    env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG = writeGuardConfigPath;
+  }
   env.NO_PROXY = '*';
 
   const preload = new URL('./rehearse-offline.mjs?preload', import.meta.url).href;
-  const existingNodeOptions = String(env.NODE_OPTIONS || '').trim();
-  env.NODE_OPTIONS = existingNodeOptions.includes(preload)
-    ? existingNodeOptions
-    : `${existingNodeOptions} --import=${preload}`.trim();
+  let nextNodeOptions = String(env.NODE_OPTIONS || '').trim();
+  for (const preloadUrl of [preload, writeGuardPreloadUrl]) {
+    if (preloadUrl && !nextNodeOptions.includes(preloadUrl)) {
+      nextNodeOptions = `${nextNodeOptions} --import=${preloadUrl}`.trim();
+    }
+  }
+  env.NODE_OPTIONS = nextNodeOptions;
 
   const currentPath = env.PATH || env.Path || '';
   const nextPath = currentPath ? `${binDir}${pathDelimiter}${currentPath}` : binDir;
@@ -759,7 +1442,7 @@ function buildReplicaEnv({
     env.Path = nextPath;
   }
 
-  return { env, localValuesPath };
+  return { env, localValuesPath, offlinePreloadUrl: preload };
 }
 
 function stripContentSha(report) {
@@ -776,6 +1459,8 @@ function formatDirSnapshotDiff(beforeInfo, afterInfo) {
   const diff = diffDirectorySnapshots(beforeInfo.snapshot, afterInfo.snapshot);
   return {
     path: beforeInfo.path,
+    snapshot_path: beforeInfo.snapshot_path ?? null,
+    compared_target: 'snapshot',
     exists_before: beforeInfo.exists,
     exists_after: afterInfo.exists,
     before_file_count: beforeInfo.snapshot.file_count,
@@ -849,7 +1534,7 @@ function runGitInGitDir(gitDir, args, { input } = {}) {
   });
 }
 
-function collectFilmGitBaselineRefs(filmDir) {
+export function collectFilmGitBaselineRefs(filmDir) {
   const gitDir = join(filmDir, '.git');
   const st = lstatSync(gitDir, { throwIfNoEntry: false });
   if (!st || st.isSymbolicLink() || !st.isDirectory()) {
@@ -1030,7 +1715,7 @@ function toFlatFilmDiffItem(item) {
   };
 }
 
-function classifyFilmHostSavepointDiffs({
+export function classifyFilmHostSavepointDiffs({
   filmDir,
   beforeInfo,
   afterInfo,
@@ -1299,6 +1984,7 @@ export function runReplica(
     repoRoot,
     scriptsCommit,
     reportPath,
+    snapshotBaseDir,
   } = {},
 ) {
   const runnerSessionIds = resolveRunnerSessionIds(sessionId, env);
@@ -1306,7 +1992,6 @@ export function runReplica(
   const realFilmDir = filmRootInfo.realPath;
   const parsedPlan = parsePlan(plan, planPath, env);
   const film = readFilm(realFilmDir);
-  const filmJsonSha = sha256File(join(realFilmDir, 'film.json'));
   const migration = detectLegacyMigration(realFilmDir, film);
   const validatedRepoRoot = resolveValidatedRepoRoot(repoRoot, env);
   const actualScriptsInfo = resolveScriptsState({ scriptsDir, env });
@@ -1371,41 +2056,94 @@ export function runReplica(
     ]),
   ].sort();
 
-  // 跑前先对真实片子、批准库、素材库、状态目录逐文件做快照（先于创建临时目录，避免异常输入提前抛错残留空目录）
-  const beforeSnapshots = {
-    film: snapshotOptionalDir(filmRootInfo),
-    approvals: snapshotOptionalDir(approvalsRootInfo),
-    library: snapshotOptionalDir(libRootInfo),
-    state: snapshotOptionalDir(stateRootInfo),
-  };
-  const beforeGitBaseline = collectFilmGitBaselineRefs(realFilmDir);
-  const ordersBeforeLines = countOrderLines(realFilmDir);
-
-  const copyRoot = createIsolatedCopyRoot(forbiddenRoots, env);
-  const outsideForbiddenRoots = !forbiddenRoots.some((root) => isSameOrInside(copyRoot, root));
-  if (!outsideForbiddenRoots) {
-    rmSync(copyRoot, { recursive: true, force: true });
-    throw new VsError(
-      EXIT_CODES.RULE_REJECTED,
-      'COPY_ROOT_FORBIDDEN',
-      '复制品路径落入禁止根目录内',
-      { copy_root: copyRoot, forbidden_roots: forbiddenRoots },
-    );
+  // 提前检查 orders.jsonl 类型，避免异常输入在创建临时快照前才失败
+  const realOrdersStat = lstatSync(join(realFilmDir, 'orders.jsonl'), { throwIfNoEntry: false });
+  if (realOrdersStat?.isDirectory()) {
+    countOrderLines(realFilmDir);
   }
 
-  const copyFilmsRoot = join(copyRoot, 'films');
+  // 先对四个真实目录创建只读隔离快照，复制品从快照复制，前后清单比对只对快照做
+  const snapshotBundle = createReplicaSnapshots({
+    filmRootInfo,
+    approvalsRootInfo,
+    libRootInfo,
+    stateRootInfo,
+    forbiddenRoots,
+    env,
+    snapshotBaseDir,
+  });
+  const snapshotRoot = snapshotBundle.snapshotRoot;
+  const snapshotFilmDir = snapshotBundle.rootInfos.film.snapshotPath;
+  const forbiddenWithSnapshot = [...new Set([...forbiddenRoots, snapshotRoot])].sort();
+
+  let copyRoot = null;
+  let outsideForbiddenRoots = false;
+  let beforeSnapshots;
+  let beforeGitBaseline;
+  let filmJsonSha;
+  let ordersBeforeLines;
+  let snapshotBeforeManifestSha;
+  let copyFilmDir;
+  let copyFilmsRoot;
   const filmDirName = safeSlug(basename(realFilmDir), safeSlug(film.codename, 'film'));
-  const copyFilmDir = join(copyFilmsRoot, filmDirName);
+
   try {
-    assertStepArgvSafe(parsedPlan.steps, { copyRoot, copyFilmDir, forbiddenRoots, env });
+    beforeSnapshots = {
+      film: snapshotOptionalDir(snapshotBundle.rootInfos.film),
+      approvals: snapshotOptionalDir(snapshotBundle.rootInfos.approvals),
+      library: snapshotOptionalDir(snapshotBundle.rootInfos.library),
+      state: snapshotOptionalDir(snapshotBundle.rootInfos.state),
+    };
+    beforeGitBaseline = collectFilmGitBaselineRefs(snapshotFilmDir);
+    filmJsonSha = sha256File(join(snapshotFilmDir, 'film.json'));
+    ordersBeforeLines = countOrderLines(snapshotFilmDir);
+    snapshotBeforeManifestSha = computeCombinedSnapshotManifestSha({
+      film: {
+        exists: beforeSnapshots.film.exists,
+        file_count: beforeSnapshots.film.snapshot.file_count,
+        manifest_sha256: beforeSnapshots.film.snapshot.manifest_sha256,
+      },
+      approvals: {
+        exists: beforeSnapshots.approvals.exists,
+        file_count: beforeSnapshots.approvals.snapshot.file_count,
+        manifest_sha256: beforeSnapshots.approvals.snapshot.manifest_sha256,
+      },
+      library: {
+        exists: beforeSnapshots.library.exists,
+        file_count: beforeSnapshots.library.snapshot.file_count,
+        manifest_sha256: beforeSnapshots.library.snapshot.manifest_sha256,
+      },
+      state: {
+        exists: beforeSnapshots.state.exists,
+        file_count: beforeSnapshots.state.snapshot.file_count,
+        manifest_sha256: beforeSnapshots.state.snapshot.manifest_sha256,
+      },
+    });
+
+    copyRoot = createIsolatedCopyRoot(forbiddenWithSnapshot, env);
+    outsideForbiddenRoots = !forbiddenWithSnapshot.some((root) => isSameOrInside(copyRoot, root));
+    if (!outsideForbiddenRoots) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'COPY_ROOT_FORBIDDEN',
+        '复制品路径落入禁止根目录内',
+        { copy_root: copyRoot, forbidden_roots: forbiddenWithSnapshot },
+      );
+    }
+
+    copyFilmsRoot = join(copyRoot, 'films');
+    copyFilmDir = join(copyFilmsRoot, filmDirName);
+    assertStepArgvSafe(parsedPlan.steps, { copyRoot, copyFilmDir, forbiddenRoots: forbiddenWithSnapshot, env });
   } catch (error) {
-    rmSync(copyRoot, { recursive: true, force: true });
+    removeTreeSafe(copyRoot);
+    removeTreeSafe(snapshotRoot);
     throw error;
   }
 
   const createdAt = new Date().toISOString();
   const networkCounterPath = join(copyRoot, 'blocked-network');
   const shimLogPath = join(copyRoot, 'shim-calls.jsonl');
+  const writeGuardLogPath = join(copyRoot, 'real-writes.jsonl');
   const readNetAttempts = () => (existsSync(networkCounterPath) ? statSync(networkCounterPath).size : 0);
 
   const stepResults = [];
@@ -1422,6 +2160,55 @@ export function runReplica(
   let totalAgentSecretCalls = 0;
   let shimCalls = [];
   let shimMalformedCount = 0;
+  let realWriteEntries = [];
+  let writeGuardMalformedCount = 0;
+  let osSandboxMode = 'none';
+  let afterSnapshots;
+  let ordersAfterLines = ordersBeforeLines;
+  let filmSnapshotDiff;
+  let hostSavepointDiffs = [];
+  let remainingFilmDiffs = [];
+  let snapshotAfterManifestSha;
+
+  const protectedWriteRoots = [
+    {
+      root: 'film',
+      canonical: realFilmDir,
+      raw: filmRootInfo.rawPath ? resolve(filmRootInfo.rawPath) : null,
+    },
+    ...(approvalsRootInfo.realPath || approvalsRootInfo.rawPath
+      ? [
+          {
+            root: 'approvals',
+            canonical: approvalsRootInfo.realPath || canonicalOrResolve(approvalsRootInfo.rawPath),
+            raw: approvalsRootInfo.rawPath ? resolve(approvalsRootInfo.rawPath) : null,
+          },
+        ]
+      : []),
+    ...(libRootInfo.realPath || libRootInfo.rawPath
+      ? [
+          {
+            root: 'library',
+            canonical: libRootInfo.realPath || canonicalOrResolve(libRootInfo.rawPath),
+            raw: libRootInfo.rawPath ? resolve(libRootInfo.rawPath) : null,
+          },
+        ]
+      : []),
+    ...(stateRootInfo.realPath || stateRootInfo.rawPath
+      ? [
+          {
+            root: 'state',
+            canonical: stateRootInfo.realPath || canonicalOrResolve(stateRootInfo.rawPath),
+            raw: stateRootInfo.rawPath ? resolve(stateRootInfo.rawPath) : null,
+          },
+        ]
+      : []),
+    {
+      root: 'snapshot',
+      canonical: snapshotRoot,
+      raw: snapshotRoot,
+    },
+  ];
 
   const restoreNetwork = blockRehearsalNetwork(networkCounterPath);
   try {
@@ -1434,18 +2221,20 @@ export function runReplica(
     mkdirSync(copyLibDir, { recursive: true });
     mkdirSync(copyStateDir, { recursive: true });
 
-    copyDirectorySafe(realFilmDir, copyFilmDir);
-    if (approvalsRootInfo.exists) {
-      copyDirectorySafe(realApprovalsDir, copyApprovalsDir);
+    // 复制品一律从快照复制，不再直接读取可能并发写入中的真实目录
+    copyDirectorySafe(snapshotFilmDir, copyFilmDir);
+    if (snapshotBundle.rootInfos.approvals.exists) {
+      copyDirectorySafe(snapshotBundle.rootInfos.approvals.snapshotPath, copyApprovalsDir);
     }
-    if (libRootInfo.exists) {
-      copyDirectorySafe(realLibDir, copyLibDir);
+    if (snapshotBundle.rootInfos.library.exists) {
+      copyDirectorySafe(snapshotBundle.rootInfos.library.snapshotPath, copyLibDir);
     }
-    if (stateRootInfo.exists) {
-      copyDirectorySafe(realStateDir, copyStateDir, {
-        skipNames: new Set(['.rehearse-scratch', '.replica-scratch']),
-      });
+    if (snapshotBundle.rootInfos.state.exists) {
+      copyDirectorySafe(snapshotBundle.rootInfos.state.snapshotPath, copyStateDir);
     }
+
+    // 冻结快照目录权限为只读，防止步骤或其子进程误改快照
+    setTreeReadOnly(snapshotRoot);
 
     let effectiveVsBin = vsBin ? resolve(expandHome(vsBin, env)) : DEFAULT_VS_BIN;
     let testKeyPrivPem = null;
@@ -1486,6 +2275,13 @@ export function runReplica(
     }
 
     const { binDir } = createShimBinDir(copyRoot, shimLogPath);
+    const offlinePreloadUrl = new URL('./rehearse-offline.mjs?preload', import.meta.url).href;
+    const writeGuard = createWriteGuardPreload(copyRoot, {
+      writeGuardLogPath,
+      protectedRoots: protectedWriteRoots,
+      offlinePreloadUrl,
+      binDir,
+    });
     const { env: childEnv } = buildReplicaEnv({
       copyRoot,
       copyFilmsRoot,
@@ -1495,31 +2291,55 @@ export function runReplica(
       binDir,
       shimLogPath,
       networkCounterPath,
+      writeGuardConfigPath: writeGuard.configPath,
+      writeGuardPreloadUrl: writeGuard.preloadUrl,
       baseEnv: env,
       configPath,
       testKeyPrivPem,
     });
+
+    const seatbeltProfile = probeSeatbeltAvailable() ? buildSeatbeltProfile(protectedWriteRoots, copyRoot) : null;
+    if (seatbeltProfile) {
+      osSandboxMode = 'seatbelt';
+    }
 
     for (const step of parsedPlan.steps) {
       const netBefore = readNetAttempts();
       const shimBefore = readShimLog(shimLogPath).entries;
       const ghBefore = shimBefore.filter((e) => e.tool === 'gh').length;
       const secretBefore = shimBefore.filter((e) => e.tool === 'agent-secret').length;
+      const writeBeforeCount = readWriteGuardLog(writeGuardLogPath).entries.length;
 
+      const stepEnv = { ...childEnv, VIDEO_STUDIO_REPLICA_STEP_ID: step.id };
       const t0 = Date.now();
-      const res = spawnSync(process.execPath, [effectiveVsBin, ...step.argv], {
-        cwd: copyFilmDir,
-        env: childEnv,
-        encoding: 'utf8',
-        timeout: step.timeout_ms,
-        maxBuffer: 32 * 1024 * 1024,
-      });
+      const res = seatbeltProfile
+        ? spawnSync(SEATBELT_BIN, ['-p', seatbeltProfile, process.execPath, effectiveVsBin, ...step.argv], {
+            cwd: copyFilmDir,
+            env: stepEnv,
+            encoding: 'utf8',
+            timeout: step.timeout_ms,
+            maxBuffer: 32 * 1024 * 1024,
+          })
+        : spawnSync(process.execPath, [effectiveVsBin, ...step.argv], {
+            cwd: copyFilmDir,
+            env: stepEnv,
+            encoding: 'utf8',
+            timeout: step.timeout_ms,
+            maxBuffer: 32 * 1024 * 1024,
+          });
       const durationMs = Date.now() - t0;
 
       const netAfter = readNetAttempts();
       const shimAfter = readShimLog(shimLogPath).entries;
       const ghAfter = shimAfter.filter((e) => e.tool === 'gh').length;
       const secretAfter = shimAfter.filter((e) => e.tool === 'agent-secret').length;
+      const writeAfterEntries = readWriteGuardLog(writeGuardLogPath).entries;
+      const stepRealWrites = writeAfterEntries.slice(writeBeforeCount).map((e) => ({
+        root: e.root,
+        kind: e.kind || 'step_write',
+        path: e.path,
+        op: e.op || null,
+      }));
 
       const stdout = String(res.stdout ?? '');
       const stderr = String(res.stderr ?? '');
@@ -1532,7 +2352,8 @@ export function runReplica(
         res.signal === null &&
         exitCode === step.expected_exit_code &&
         stepNetCalls === 0 &&
-        stepSecretCalls === 0;
+        stepSecretCalls === 0 &&
+        stepRealWrites.length === 0;
 
       stepResults.push({
         index: step.index,
@@ -1552,6 +2373,7 @@ export function runReplica(
         network_calls: stepNetCalls,
         gh_calls: stepGhCalls,
         agent_secret_calls: stepSecretCalls,
+        real_dir_writes: stepRealWrites,
         signal: res.signal ?? null,
         error: res.error ? res.error.message : null,
       });
@@ -1563,34 +2385,64 @@ export function runReplica(
     shimMalformedCount = shimFinal.malformed;
     totalGhCalls = shimCalls.filter((e) => e.tool === 'gh').length;
     totalAgentSecretCalls = shimCalls.filter((e) => e.tool === 'agent-secret').length;
+
+    const writeGuardFinal = readWriteGuardLog(writeGuardLogPath);
+    realWriteEntries = writeGuardFinal.entries;
+    writeGuardMalformedCount = writeGuardFinal.malformed;
+
+    // 跑后仅对快照做清单复核，再在 finally 中统一删除快照和复制品
+    afterSnapshots = {
+      film: snapshotOptionalDir(snapshotBundle.rootInfos.film),
+      approvals: snapshotOptionalDir(snapshotBundle.rootInfos.approvals),
+      library: snapshotOptionalDir(snapshotBundle.rootInfos.library),
+      state: snapshotOptionalDir(snapshotBundle.rootInfos.state),
+    };
+    ordersAfterLines = countOrderLines(snapshotFilmDir);
+    filmSnapshotDiff = formatDirSnapshotDiff(beforeSnapshots.film, afterSnapshots.film);
+    const savepointClassification = classifyFilmHostSavepointDiffs({
+      filmDir: snapshotFilmDir,
+      beforeInfo: beforeSnapshots.film,
+      afterInfo: afterSnapshots.film,
+      filmDiff: filmSnapshotDiff.diff,
+      beforeGitBaseline,
+      runnerSessionIds,
+    });
+    hostSavepointDiffs = savepointClassification.hostSavepointDiffs;
+    remainingFilmDiffs = savepointClassification.remainingFilmDiffs;
+    snapshotAfterManifestSha = computeCombinedSnapshotManifestSha({
+      film: {
+        exists: afterSnapshots.film.exists,
+        file_count: afterSnapshots.film.snapshot.file_count,
+        manifest_sha256: afterSnapshots.film.snapshot.manifest_sha256,
+      },
+      approvals: {
+        exists: afterSnapshots.approvals.exists,
+        file_count: afterSnapshots.approvals.snapshot.file_count,
+        manifest_sha256: afterSnapshots.approvals.snapshot.manifest_sha256,
+      },
+      library: {
+        exists: afterSnapshots.library.exists,
+        file_count: afterSnapshots.library.snapshot.file_count,
+        manifest_sha256: afterSnapshots.library.snapshot.manifest_sha256,
+      },
+      state: {
+        exists: afterSnapshots.state.exists,
+        file_count: afterSnapshots.state.snapshot.file_count,
+        manifest_sha256: afterSnapshots.state.snapshot.manifest_sha256,
+      },
+    });
   } finally {
     restoreNetwork();
-    rmSync(copyRoot, { recursive: true, force: true });
+    removeTreeSafe(copyRoot);
+    removeTreeSafe(snapshotRoot);
   }
 
   const copyCleanedUp = !existsSync(copyRoot);
+  const snapshotCleanedUp = !existsSync(snapshotRoot);
   if (testKeyInfo.enabled) {
     testKeyInfo.cleaned_up = copyCleanedUp && (!testKeyInfo.pub_path || !existsSync(testKeyInfo.pub_path));
   }
 
-  // 在写报告前拍跑后快照，避免把本命令写出的报告文件算进状态目录差异
-  const afterSnapshots = {
-    film: snapshotOptionalDir(resolveRealRootDir(filmRootInfo.rawPath, '片子目录')),
-    approvals: snapshotOptionalDir(resolveRealRootDir(approvalsRootInfo.rawPath, '批准库目录')),
-    library: snapshotOptionalDir(resolveRealRootDir(libRootInfo.rawPath, '素材库目录')),
-    state: snapshotOptionalDir(resolveRealRootDir(stateRootInfo.rawPath, '状态目录')),
-  };
-  const ordersAfterLines = countOrderLines(realFilmDir);
-
-  const filmSnapshotDiff = formatDirSnapshotDiff(beforeSnapshots.film, afterSnapshots.film);
-  const { hostSavepointDiffs, remainingFilmDiffs } = classifyFilmHostSavepointDiffs({
-    filmDir: realFilmDir,
-    beforeInfo: beforeSnapshots.film,
-    afterInfo: afterSnapshots.film,
-    filmDiff: filmSnapshotDiff.diff,
-    beforeGitBaseline,
-    runnerSessionIds,
-  });
   const realSnapshots = {
     film: {
       ...filmSnapshotDiff,
@@ -1602,9 +2454,18 @@ export function runReplica(
     library: formatDirSnapshotDiff(beforeSnapshots.library, afterSnapshots.library),
     state: formatDirSnapshotDiff(beforeSnapshots.state, afterSnapshots.state),
   };
+
+  const stepWriteDiffs = realWriteEntries.map((entry) => ({
+    root: entry.root,
+    kind: entry.kind || 'step_write',
+    path: entry.path,
+    op: entry.op || null,
+    step_id: entry.step_id || null,
+  }));
   const realDirDiffs = [
     ...remainingFilmDiffs,
     ...collectFlatDiffs(realSnapshots, { skipRoots: new Set(['film']) }),
+    ...stepWriteDiffs,
   ];
 
   const failureReasons = [];
@@ -1622,11 +2483,30 @@ export function runReplica(
   if (shimMalformedCount > 0) {
     failureReasons.push(`外部命令替身日志存在 ${shimMalformedCount} 条无法解析记录`);
   }
+  if (writeGuardMalformedCount > 0) {
+    failureReasons.push(`真实目录写保护日志存在 ${writeGuardMalformedCount} 条无法解析记录`);
+  }
   if (totalNetAttempts > 0) {
     failureReasons.push(`步骤尝试联网被拦截（network_calls=${totalNetAttempts}）`);
   }
   if (totalAgentSecretCalls > 0) {
     failureReasons.push(`步骤尝试调用 agent-secret 被拦截（agent_secret_calls=${totalAgentSecretCalls}）`);
+  }
+  if (stepWriteDiffs.length > 0) {
+    const grouped = new Map();
+    for (const item of stepWriteDiffs) {
+      const key = `${item.step_id || 'unknown'}|${item.root}`;
+      if (!grouped.has(key)) grouped.set(key, { stepId: item.step_id || 'unknown', root: item.root, paths: new Set() });
+      grouped.get(key).paths.add(item.path);
+    }
+    for (const g of grouped.values()) {
+      failureReasons.push(
+        `步骤 ${g.stepId} 尝试写入真实目录 ${g.root}，已拦截并列出文件：${[...g.paths].sort().join('、')}`,
+      );
+    }
+  }
+  if (!snapshotCleanedUp) {
+    failureReasons.push(`真实目录快照未能清理：${snapshotRoot}`);
   }
   if (!copyCleanedUp) {
     failureReasons.push(`复制品临时目录未能清理：${copyRoot}`);
@@ -1638,7 +2518,7 @@ export function runReplica(
     if (rootName === 'film') {
       if (!entry.identical_excluding_host_savepoints) {
         failureReasons.push(
-          `真实目录 film 跑前跑后存在 ${remainingFilmDiffs.length} 处非保存点差异（可能为同时段外部/导演并发写入或越界写入，已在 real_dir_diffs 逐条列出）`,
+          `快照目录 film 跑前跑后存在 ${remainingFilmDiffs.length} 处非保存点差异（已在 real_dir_diffs 逐条列出）`,
         );
       }
       continue;
@@ -1646,7 +2526,7 @@ export function runReplica(
     if (!entry.identical) {
       const count = entry.diff.added.length + entry.diff.removed.length + entry.diff.changed.length;
       failureReasons.push(
-        `真实目录 ${rootName} 跑前跑后存在 ${count} 处差异（可能为同时段外部/导演并发写入或越界写入，已在 real_dir_diffs 逐条列出）`,
+        `快照目录 ${rootName} 跑前跑后存在 ${count} 处差异（已在 real_dir_diffs 逐条列出）`,
       );
     }
   }
@@ -1658,6 +2538,19 @@ export function runReplica(
     scriptsInfo.repo_root && /^[0-9a-f]{40}$/i.test(String(scriptsInfo.commit || ''))
       ? hashCommittedScriptsTree(scriptsInfo.repo_root, scriptsInfo.commit, scriptsInfo.path)
       : null;
+
+  const snapshotRootsReport = {};
+  for (const rootName of SNAPSHOT_ROOT_NAMES) {
+    const info = snapshotBundle.rootInfos[rootName];
+    const snap = beforeSnapshots[rootName];
+    snapshotRootsReport[rootName] = {
+      source_path: info.sourcePath,
+      snapshot_path: info.snapshotPath,
+      exists: snap.exists,
+      file_count: snap.snapshot.file_count,
+      manifest_sha256: snap.snapshot.manifest_sha256,
+    };
+  }
 
   const reportBody = {
     schema: REPLICA_REPORT_SCHEMA,
@@ -1690,8 +2583,20 @@ export function runReplica(
       sha256: parsedPlan.sha256,
       step_count: parsedPlan.steps.length,
     },
+    snapshot: {
+      path: snapshotRoot,
+      method: snapshotBundle.method,
+      outside_forbidden_roots: snapshotBundle.outsideForbiddenRoots,
+      cleaned_up: snapshotCleanedUp,
+      manifest_sha256: snapshotBeforeManifestSha,
+      after_manifest_sha256: snapshotAfterManifestSha,
+      cloned_files: snapshotBundle.clonedFiles,
+      copied_files: snapshotBundle.copiedFiles,
+      roots: snapshotRootsReport,
+    },
     copy: {
       path: copyRoot,
+      source: 'snapshot',
       outside_forbidden_roots: outsideForbiddenRoots,
       forbidden_roots_checked: forbiddenRoots,
       cleaned_up: copyCleanedUp,
@@ -1703,6 +2608,9 @@ export function runReplica(
       gh_calls: totalGhCalls,
       gh_invocations: shimCalls.filter((e) => e.tool === 'gh').map((e) => ({ argv: e.argv, at: e.at })),
       agent_secret_calls: totalAgentSecretCalls,
+      real_dir_write_attempts: stepWriteDiffs.length,
+      write_guard_malformed: writeGuardMalformedCount,
+      os_sandbox: osSandboxMode,
     },
     real_snapshots: realSnapshots,
     host_savepoint_diffs: hostSavepointDiffs,
@@ -1998,6 +2906,30 @@ function validateReplicaReportStructure(report) {
       if (!SHA256_RE.test(String(step.stdout_sha256 || '')) || !SHA256_RE.test(String(step.stderr_sha256 || ''))) {
         issues.push(`步骤 ${step.id || i + 1} 缺少有效的 stdout/stderr 指纹`);
       }
+      if (Array.isArray(step.real_dir_writes) && step.real_dir_writes.length > 0) {
+        issues.push(
+          `步骤 ${step.id || i + 1} 存在越界写真实目录记录（${step.real_dir_writes.length} 项）`,
+        );
+      }
+    }
+  }
+  const snapshotMeta = report.snapshot;
+  if (!snapshotMeta || typeof snapshotMeta !== 'object' || Array.isArray(snapshotMeta)) {
+    issues.push('报告缺少快照记录（snapshot）');
+  } else {
+    if (snapshotMeta.outside_forbidden_roots !== true) {
+      issues.push('真实目录快照未隔离在禁止根目录之外');
+    }
+    if (snapshotMeta.cleaned_up !== true) {
+      issues.push('报告记录真实目录快照未清理');
+    } else if (typeof snapshotMeta.path === 'string' && snapshotMeta.path && existsSync(snapshotMeta.path)) {
+      issues.push(`真实目录快照仍残留在磁盘：${snapshotMeta.path}`);
+    }
+    if (!SHA256_RE.test(String(snapshotMeta.manifest_sha256 || ''))) {
+      issues.push('报告缺少有效的快照清单 SHA-256（snapshot.manifest_sha256）');
+    }
+    if (!SHA256_RE.test(String(snapshotMeta.after_manifest_sha256 || ''))) {
+      issues.push('报告缺少有效的跑后快照清单 SHA-256（snapshot.after_manifest_sha256）');
     }
   }
   if (report.copy?.outside_forbidden_roots !== true) {
@@ -2021,14 +2953,87 @@ function validateReplicaReportStructure(report) {
   if (report.isolation?.agent_secret_calls !== 0) {
     issues.push(`报告记录了非零 agent-secret 调用（agent_secret_calls=${String(report.isolation?.agent_secret_calls)}）`);
   }
+  if (
+    Object.prototype.hasOwnProperty.call(report.isolation || {}, 'real_dir_write_attempts') &&
+    report.isolation.real_dir_write_attempts !== 0
+  ) {
+    issues.push(
+      `报告记录了步骤越界写真实目录行为（real_dir_write_attempts=${String(report.isolation.real_dir_write_attempts)}）`,
+    );
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(report.isolation || {}, 'write_guard_malformed') &&
+    report.isolation.write_guard_malformed !== 0
+  ) {
+    issues.push(
+      `报告记录了写保护日志异常（write_guard_malformed=${String(report.isolation.write_guard_malformed)}）`,
+    );
+  }
   const snapshots = report.real_snapshots;
   if (!snapshots || typeof snapshots !== 'object') {
-    issues.push('报告缺少真实目录前后快照比对记录');
+    issues.push('报告缺少快照前后比对记录');
   } else {
     issues.push(...validateHostSavepointDiffs(report, snapshots.film));
     for (const rootName of ['approvals', 'library', 'state']) {
       if (snapshots[rootName]?.identical !== true) {
-        issues.push(`报告显示真实目录 ${rootName} 在跑前跑后存在差异`);
+        issues.push(`报告显示快照目录 ${rootName} 在跑前跑后存在差异`);
+      }
+    }
+    if (snapshotMeta && typeof snapshotMeta === 'object' && !Array.isArray(snapshotMeta)) {
+      const rootsObj = snapshotMeta.roots;
+      if (!rootsObj || typeof rootsObj !== 'object' || Array.isArray(rootsObj)) {
+        issues.push('报告缺少 snapshot.roots 逐目录快照清单');
+      } else {
+        const beforeCheck = {};
+        const afterCheck = {};
+        let rootsValid = true;
+        for (const rootName of SNAPSHOT_ROOT_NAMES) {
+          const rootMeta = rootsObj[rootName];
+          const snapEntry = snapshots[rootName];
+          if (!rootMeta || typeof rootMeta !== 'object' || !snapEntry || typeof snapEntry !== 'object') {
+            issues.push(`报告缺少快照目录 ${rootName} 的清单记录`);
+            rootsValid = false;
+            continue;
+          }
+          if (!SHA256_RE.test(String(rootMeta.manifest_sha256 || ''))) {
+            issues.push(`快照目录 ${rootName} 缺少有效的 manifest_sha256`);
+            rootsValid = false;
+            continue;
+          }
+          if (
+            rootMeta.manifest_sha256 !== snapEntry.before_manifest_sha256 ||
+            Boolean(rootMeta.exists) !== Boolean(snapEntry.exists_before) ||
+            Number(rootMeta.file_count) !== Number(snapEntry.before_file_count)
+          ) {
+            issues.push(`快照目录 ${rootName} 清单记录与 real_snapshots.${rootName} 跑前信息不一致`);
+            rootsValid = false;
+            continue;
+          }
+          beforeCheck[rootName] = {
+            exists: Boolean(snapEntry.exists_before),
+            file_count: Number(snapEntry.before_file_count),
+            manifest_sha256: String(snapEntry.before_manifest_sha256 || ''),
+          };
+          afterCheck[rootName] = {
+            exists: Boolean(snapEntry.exists_after),
+            file_count: Number(snapEntry.after_file_count),
+            manifest_sha256: String(snapEntry.after_manifest_sha256 || ''),
+          };
+        }
+        if (rootsValid) {
+          const expectedBeforeSha = computeCombinedSnapshotManifestSha(beforeCheck);
+          const expectedAfterSha = computeCombinedSnapshotManifestSha(afterCheck);
+          if (snapshotMeta.manifest_sha256 !== expectedBeforeSha) {
+            issues.push('snapshot.manifest_sha256 与各快照目录跑前清单摘要不一致');
+          }
+          if (snapshotMeta.after_manifest_sha256 !== expectedAfterSha) {
+            issues.push('snapshot.after_manifest_sha256 与各快照目录跑后清单摘要不一致');
+          }
+          const savepointCount = Array.isArray(report.host_savepoint_diffs) ? report.host_savepoint_diffs.length : 0;
+          if (savepointCount === 0 && snapshotMeta.manifest_sha256 !== snapshotMeta.after_manifest_sha256) {
+            issues.push('无保存点差异时，跑前与跑后快照清单 SHA-256 必须一致');
+          }
+        }
       }
     }
   }
@@ -2191,10 +3196,11 @@ export function verifyReplica({
     ok,
     exitCode: ok ? EXIT_CODES.OK : EXIT_CODES.CHECK_FAILED,
     status: ok ? 'verified' : 'failed',
-    reason: ok ? '复制品自测报告通过，报告指纹与脚本提交均一致' : reasons.join('；'),
+    reason: ok ? '复制品自测报告通过，报告指纹、快照清单与脚本提交均一致' : reasons.join('；'),
     reasons,
     report_path: targetReportPath,
     report_sha256: reportSha,
+    snapshot_manifest_sha256: report.snapshot?.manifest_sha256 || null,
     host_savepoint_diff_count: Array.isArray(report.host_savepoint_diffs) ? report.host_savepoint_diffs.length : 0,
     film: report.film || null,
     scripts: {
