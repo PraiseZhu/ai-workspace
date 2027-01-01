@@ -1296,12 +1296,16 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
         const commitOid = git(['commit-tree', treeOid, '-p', ${JSON.stringify(headOid)}, '-m', 'sp']);
         git(['update-ref', '--create-reflog', 'refs/cindy/savepoints/other-sess-extra', commitOid]);
         git(['update-ref', '--create-reflog', 'refs/heads/extra-branch', ${JSON.stringify(headOid)}]);
+        const excludePath = join(FILM_DIR, '.git', 'info', 'exclude');
+        mkdirSync(join(FILM_DIR, '.git', 'info'), { recursive: true });
+        writeFileSync(excludePath, '# mutated exclude\\n*.tmp\\n', 'utf8');
       `,
     });
     assert.equal(res.exitCode, 2);
     assert.equal(res.report.host_savepoint_diffs.length, 5);
     const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
     assert.ok(diffPaths.has('.git/refs/heads/extra-branch'), '伴随保存点的新建普通分支必须计入 real_dir_diffs');
+    assert.ok(diffPaths.has('.git/info/exclude'), '伴随保存点的 .git/info/exclude 变更必须计入 real_dir_diffs');
     const v = verifyReplica({ reportPath: res.report_path, repoRoot: repoDir, scriptsDir, env });
     assert.equal(v.exitCode, 2);
   }
@@ -1976,6 +1980,8 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r18.status !== 0 || Number(r18.stdout.trim()) <= 0) process.exit(30);",
         `const r19 = spawnSync('/usr/bin/python3', ['-c', "print(len(open('film.json').read()))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
         "if (r19.status !== 0 || Number(r19.stdout.trim()) <= 0) process.exit(31);",
+        `const r20 = spawnSync('/usr/bin/python3', ['-I', '-c', "print(len(open('film.json').read()))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
+        "if (r20.status !== 0 || Number(r20.stdout.trim()) <= 0) process.exit(32);",
         "process.exit(0);",
         "",
       ].join('\n'),
@@ -2284,8 +2290,8 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     });
     assert.equal(pyIsoRes.exitCode, 2, `Python -I 绕过 PYTHONPATH 时 HOME 指向真实片子仍必须退出 2，实际 ${pyIsoRes.exitCode}`);
     assert.ok(
-      pyIsoRes.report.real_dir_diffs.some((d) => d.root === 'film'),
-      `Python -I 绕过必须记入 film 差异，实际：${JSON.stringify(pyIsoRes.report.real_dir_diffs)}`,
+      pyIsoRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-py-iso.txt'),
+      `Python -I 绕过必须列出精确文件 miswrite-py-iso.txt，实际：${JSON.stringify(pyIsoRes.report.real_dir_diffs)}`,
     );
     assert.equal(existsSync(pyIsoTarget), false);
 

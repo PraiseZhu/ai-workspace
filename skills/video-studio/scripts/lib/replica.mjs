@@ -1257,7 +1257,45 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    return null;',
     '  };',
     '',
-    '  const inspectDirectCommandArgs = (fnName, baseCmd, cmdRaw, strArgs, baseCwd, cwdMatch, opts, depth = 0) => {',
+    '  const pySiteCustomizeFile = pyGuardDir ? join(pyGuardDir, "sitecustomize.py") : null;',
+    '  const rewriteIsolatedPythonArgs = (cmdRaw, argsList) => {',
+    '    if (!pySiteCustomizeFile || !Array.isArray(argsList)) return null;',
+    '    const baseCmd = basename(String(cmdRaw || "")).toLowerCase().replace(/\\.exe$/, "");',
+    '    if (!/^python(\\d+(\\.\\d+)*)?$/.test(baseCmd)) return null;',
+    '    const strArgs = argsList.map((a) => String(a ?? ""));',
+    '    let disablesSite = false;',
+    '    let mode = null;',
+    '    let targetIdx = -1;',
+    '    for (let i = 0; i < strArgs.length; i += 1) {',
+    '      const a = strArgs[i];',
+    '      if (a === "-V" || a === "--version" || a === "-h" || a === "--help") return null;',
+    '      if (a === "-c") { mode = "c"; targetIdx = i + 1; break; }',
+    '      if (a === "-m") { mode = "m"; targetIdx = i + 1; break; }',
+    '      if (a === "-") return null;',
+    '      if (a === "--") { if (i + 1 < strArgs.length) { mode = "script"; targetIdx = i + 1; } break; }',
+    '      if (!a.startsWith("-")) { mode = "script"; targetIdx = i; break; }',
+    '      if (a === "-I" || a === "-E" || a === "-S" || /^-[a-zA-Z]*[IES][a-zA-Z]*$/.test(a)) { disablesSite = true; continue; }',
+    '      if (a === "-W" || a === "-X") { i += 1; continue; }',
+    '    }',
+    '    if (!disablesSite || !mode || targetIdx < 0 || targetIdx >= strArgs.length) return null;',
+    '    const loader = `import importlib.util as _vu; _vs=_vu.spec_from_file_location("_vs_py_guard", ${JSON.stringify(pySiteCustomizeFile)}); _vm=_vu.module_from_spec(_vs); _vs.loader.exec_module(_vm); `;',
+    '    if (mode === "c") {',
+    '      const wrapped = `${loader}exec(compile(${JSON.stringify(strArgs[targetIdx])}, "<string>", "exec"), {"__name__": "__main__"})`;',
+    '      const out = [...strArgs];',
+    '      out[targetIdx] = wrapped;',
+    '      return out;',
+    '    }',
+    '    if (mode === "m") {',
+    '      const modName = strArgs[targetIdx];',
+    '      const wrapped = `${loader}import runpy as _vr, sys as _vsys; _vsys.argv=[${JSON.stringify(modName)}, *_vsys.argv[1:]]; _vr.run_module(${JSON.stringify(modName)}, run_name="__main__", alter_sys=True)`;',
+    '      return [...strArgs.slice(0, targetIdx - 1), "-c", wrapped, ...strArgs.slice(targetIdx + 1)];',
+    '    }',
+    '    const scriptPath = strArgs[targetIdx];',
+    '    const wrapped = `${loader}import runpy as _vr, sys as _vsys; _vsys.argv=[${JSON.stringify(scriptPath)}, *_vsys.argv[1:]]; _vr.run_path(${JSON.stringify(scriptPath)}, run_name="__main__")`;',
+    '    return [...strArgs.slice(0, targetIdx), "-c", wrapped, ...strArgs.slice(targetIdx + 1)];',
+    '  };',
+    '',
+    '  const inspectDirectCommandArgs = (fnName, baseCmd, cmdRaw, strArgs, baseCwd, cwdMatch, opts, depth = 0, canRewriteArgs = false) => {',
     '    if (STRICT_READONLY_CMDS.has(baseCmd)) return null;',
     '',
     '    if (baseCmd === "env") {',
@@ -1494,7 +1532,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        }',
     '        if (a === "-W" || a === "-X") { i += 1; continue; }',
     '      }',
-    '      if (pyGuardDir && !disablesSiteGuard) {',
+    '      if (pyGuardDir && (!disablesSiteGuard || (canRewriteArgs && rewriteIsolatedPythonArgs(cmdRaw, strArgs)))) {',
     '        return null;',
     '      }',
     '      if (!hasUnsafePyFlag && modIdx >= 0 && strArgs[modIdx + 1] === "json.tool") {',
@@ -1693,7 +1731,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '      return inspectShellScriptText(fnName, expandedScript, baseCwd, cwdMatch, opts, depth);',
     '    }',
     '',
-    '    return inspectDirectCommandArgs(fnName, baseCmd, cmd, strArgs, baseCwd, cwdMatch, opts, depth);',
+    '    return inspectDirectCommandArgs(fnName, baseCmd, cmd, strArgs, baseCwd, cwdMatch, opts, depth, depth === 0 && !isShellMode);',
     '  };',
     '',
     '  const recordSeatbeltDenialFromStderr = (fnName, stderrVal, baseCwd) => {',
@@ -1760,7 +1798,11 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        throw violation;',
     '      }',
     '      const nextCallArgs = [...callArgs];',
+    '      const rewrittenPyArgs = !isExecString && !(opts && opts.shell) ? rewriteIsolatedPythonArgs(cmd, argsList) : null;',
     '      const nextOpts = { ...(opts && typeof opts === "object" ? opts : {}), env: hardenChildEnv(opts?.env) };',
+    '      if (rewrittenPyArgs && Array.isArray(nextCallArgs[1])) {',
+    '        nextCallArgs[1] = rewrittenPyArgs;',
+    '      }',
     '      if (optsIdx >= 0) {',
     '        nextCallArgs[optsIdx] = nextOpts;',
     '      } else if (isExecString) {',
@@ -2975,10 +3017,11 @@ function snapshotFilmSavepointArea(filmDir) {
   const gitDir = join(filmDir, '.git');
   const gitSt = lstatSync(gitDir, { throwIfNoEntry: false });
   if (!gitSt || gitSt.isSymbolicLink() || !gitSt.isDirectory()) {
-    return { isGitRepo: false, files: {}, looseObjects: new Set() };
+    return { isGitRepo: false, files: {}, looseObjects: new Map() };
   }
   const files = {};
-  const walkSavepointTree = (relBase) => {
+  const looseObjects = new Map();
+  const walkGitTree = (relBase) => {
     const absBase = join(filmDir, relBase);
     const st = lstatSync(absBase, { throwIfNoEntry: false });
     if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
@@ -2988,13 +3031,40 @@ function snapshotFilmSavepointArea(filmDir) {
     } catch {
       return;
     }
+    const isObjectsRoot = relBase === '.git/objects';
     for (const name of names) {
       const rel = `${relBase}/${name}`;
       const full = join(filmDir, rel);
       const entrySt = lstatSync(full, { throwIfNoEntry: false });
       if (!entrySt || entrySt.isSymbolicLink()) continue;
+      if (isObjectsRoot && entrySt.isDirectory() && /^[0-9a-f]{2}$/.test(name)) {
+        let objs = [];
+        try {
+          objs = readdirSync(full);
+        } catch {
+          continue;
+        }
+        for (const objName of objs) {
+          const objRel = `${rel}/${objName}`;
+          const objFull = join(filmDir, objRel);
+          const objSt = lstatSync(objFull, { throwIfNoEntry: false });
+          if (!objSt || objSt.isSymbolicLink()) continue;
+          if (objSt.isFile() && /^[0-9a-f]{38}$/.test(objName)) {
+            looseObjects.set(objRel, `${objSt.size}:${objSt.mtimeMs}`);
+          } else if (objSt.isDirectory()) {
+            walkGitTree(objRel);
+          } else if (objSt.isFile()) {
+            try {
+              files[objRel] = sha256File(objFull);
+            } catch (error) {
+              if (error?.code !== 'ENOENT') throw error;
+            }
+          }
+        }
+        continue;
+      }
       if (entrySt.isDirectory()) {
-        walkSavepointTree(rel);
+        walkGitTree(rel);
       } else if (entrySt.isFile()) {
         try {
           files[rel] = sha256File(full);
@@ -3004,54 +3074,7 @@ function snapshotFilmSavepointArea(filmDir) {
       }
     }
   };
-  let topNames = [];
-  try {
-    topNames = readdirSync(gitDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  } catch {
-    topNames = [];
-  }
-  for (const name of topNames) {
-    const rel = `.git/${name}`;
-    const full = join(filmDir, rel);
-    const entrySt = lstatSync(full, { throwIfNoEntry: false });
-    if (!entrySt || entrySt.isSymbolicLink() || !entrySt.isFile()) continue;
-    try {
-      files[rel] = sha256File(full);
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-  }
-  walkSavepointTree('.git/refs');
-  walkSavepointTree('.git/logs');
-  walkSavepointTree('.git/objects/pack');
-
-  const looseObjects = new Set();
-  const objectsDir = join(gitDir, 'objects');
-  const objSt = lstatSync(objectsDir, { throwIfNoEntry: false });
-  if (objSt && !objSt.isSymbolicLink() && objSt.isDirectory()) {
-    let fanoutDirs = [];
-    try {
-      fanoutDirs = readdirSync(objectsDir);
-    } catch {
-      fanoutDirs = [];
-    }
-    for (const sub of fanoutDirs) {
-      if (!/^[0-9a-f]{2}$/.test(sub)) continue;
-      const subDir = join(objectsDir, sub);
-      const subSt = lstatSync(subDir, { throwIfNoEntry: false });
-      if (!subSt || subSt.isSymbolicLink() || !subSt.isDirectory()) continue;
-      let objs = [];
-      try {
-        objs = readdirSync(subDir);
-      } catch {
-        continue;
-      }
-      for (const objName of objs) {
-        if (!/^[0-9a-f]{38}$/.test(objName)) continue;
-        looseObjects.add(`.git/objects/${sub}/${objName}`);
-      }
-    }
-  }
+  walkGitTree('.git');
   return { isGitRepo: true, files, looseObjects };
 }
 
@@ -3068,8 +3091,24 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
     { files: beforeArea.files },
     { files: afterArea.files },
   );
-  const newLooseRels = [...afterArea.looseObjects].filter((rel) => !beforeArea.looseObjects.has(rel)).sort();
-  if (baseDiff.identical && newLooseRels.length === 0) {
+  const addedLoose = [];
+  const removedLoose = [];
+  const changedLoose = [];
+  for (const [rel, afterSig] of afterArea.looseObjects.entries()) {
+    if (!beforeArea.looseObjects.has(rel)) {
+      addedLoose.push(rel);
+    } else if (beforeArea.looseObjects.get(rel) !== afterSig) {
+      changedLoose.push(rel);
+    }
+  }
+  for (const rel of beforeArea.looseObjects.keys()) {
+    if (!afterArea.looseObjects.has(rel)) removedLoose.push(rel);
+  }
+  addedLoose.sort();
+  removedLoose.sort();
+  changedLoose.sort();
+
+  if (baseDiff.identical && addedLoose.length === 0 && removedLoose.length === 0 && changedLoose.length === 0) {
     return {
       hasChanges: false,
       beforeFiles: { ...beforeArea.files },
@@ -3081,7 +3120,9 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
   const beforeFiles = { ...beforeArea.files };
   const afterFiles = { ...afterArea.files };
   const added = [...baseDiff.added];
-  for (const rel of newLooseRels) {
+  const removed = [...baseDiff.removed];
+  const changed = [...baseDiff.changed];
+  for (const rel of addedLoose) {
     const full = join(filmDir, rel);
     const st = lstatSync(full, { throwIfNoEntry: false });
     if (!st || st.isSymbolicLink() || !st.isFile()) continue;
@@ -3092,8 +3133,26 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
       if (error?.code !== 'ENOENT') throw error;
     }
   }
+  for (const rel of removedLoose) {
+    beforeFiles[rel] = beforeArea.looseObjects.get(rel);
+    removed.push(rel);
+  }
+  for (const rel of changedLoose) {
+    const full = join(filmDir, rel);
+    const st = lstatSync(full, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    try {
+      const afterSha = sha256File(full);
+      afterFiles[rel] = afterSha;
+      changed.push({ path: rel, before: beforeArea.looseObjects.get(rel), after: afterSha });
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
   added.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const identical = added.length === 0 && baseDiff.removed.length === 0 && baseDiff.changed.length === 0;
+  removed.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  changed.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const identical = added.length === 0 && removed.length === 0 && changed.length === 0;
   return {
     hasChanges: !identical,
     beforeFiles,
@@ -3101,8 +3160,8 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
     diff: {
       identical,
       added,
-      removed: baseDiff.removed,
-      changed: baseDiff.changed,
+      removed,
+      changed,
       unchanged_count: baseDiff.unchanged_count,
     },
   };
