@@ -968,7 +968,7 @@ export function buildQuestions({
       ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
       : `且此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
     rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断。其他情况省略 applicable，照常判断。`);
-    rules.push('可在答案中加 basis 对象。填了就只按字段核对依据，note 仍须非空。quote 抄本题整句原文，保留逗号前的限定，moment 填本镜所列的另一时刻编号。意图题只填这两项。契约题另填 ref（本刻已签参考图文件名），absent（本刻未出现的对象数组，每项为原句中的连续文字，拉丁人名写全）和 shows（本刻画面的明确正面描述）至少填一项。只用上述字段，每项都要符合要求。示例假设另一个时刻为 T02，原句为「灯亮时，纸船靠岸」。正例一，意图题填 {"quote":"灯亮时，纸船靠岸","moment":"T02"}。正例二，契约题在此基础上加本刻 ref 和 "absent":["纸船"]，也可改用 "shows":"空旷河滩"。反例一，quote 只写「纸船靠岸」。反例二，absent 写 ["木船"]。反例三，shows 写「可能是河滩」。');
+    rules.push('可在答案中加 basis 对象。填了就只按字段核对依据，note 仍须非空。quote 只取本题其中一个完整句子，不能把多句一起填，保留逗号前的限定，moment 填本镜所列的另一时刻编号。意图题只填这两项。契约题另填 ref（本刻已签参考图文件名），absent（本刻未出现的对象数组，只列这一句里的对象，每项为这一句里的连续名词短语，拉丁人名写全，不能填单独动作词或谓语）和 shows（本刻画面的明确正面描述）至少填一项。只用上述字段，每项都要符合要求。示例假设另一个时刻为 T02，原句为「灯亮时，纸船靠岸」。正例一，意图题填 {"quote":"灯亮时，纸船靠岸","moment":"T02"}。正例二，契约题在此基础上加本刻 ref 和 "absent":["纸船"]，也可改用 "shows":"空旷河滩"。多句原文选一句正例：原文为「灯亮时，纸船靠岸。岸边摆着竹篮。」时，只取其中一句填 "quote":"灯亮时，纸船靠岸"，"absent":["纸船"]（只列这一句里的对象，不列另一句的「竹篮」）。反例一，quote 只写「纸船靠岸」。反例二，absent 写 ["木船"]。反例三，shows 写「可能是河滩」。反例四，把两句一起填进 quote（如「灯亮时，纸船靠岸。岸边摆着竹篮。」）。');
   }
   return {
     schema: VISION_SCHEMA,
@@ -2075,16 +2075,41 @@ function hasPositiveFrameDescription(shows, nodes) {
   return /\p{L}.*\p{L}/u.test(content) && hasFrameContent(content);
 }
 
+const nonModifierAction = /出现|存在|亮着|亮起|点亮|照射|开启|站着|坐着|围坐/u;
+const attributiveAction = /发光|站立|走动|出镜|入镜|入画|在场/gu;
+const safeModifierToken = '(?:[这那该此各多双单整全半]|[零〇一二三四五六七八九十百两\\d]+)(?:[个枚块只把根条片颗座盏件套对排组张幅面扇台架辆棵匹位名])?|彩色|金属|木质|石质|玻璃|水晶|陶瓷|塑料|橡胶|纸质|布质|铁制|铜制|银制|金制|半透明|透明|磨砂|哑光|复古|机械|电子|精密|顶部|底部|左侧|右侧|正面|背面|表面|内部|外部|中央|中间|边缘|角落|墙角|桌上|桌面|柜内|柜中|箱内|箱中|前景|中景|远景|近景|后景|[红橙黄绿青蓝紫白黑灰金银粉棕褐彩暖冷暗亮柔微强弱淡深浅](?:色|光)?|[大小中巨微长短粗细厚薄高矮宽窄圆方扁尖斜直曲](?:型|号|幅|款)?';
+const safeActionPrefix = new RegExp(`^(?:${safeModifierToken})+$`, 'u');
+const leadingTailModifier = new RegExp(`^(?:${safeModifierToken})+`, 'u');
+const nominalHeadForbidden = /[，,、；;：:在有是为呈被均都也已仍才就将没不了着过地得]|(?:[零〇一二三四五六七八九十百两半几\d]+(?:[毫微]?秒钟?|分钟?|小时|帧|次|遍|回|步|米|厘米|毫米|寸|尺|度|倍|ms|min|fps|px|cm|mm|[sm])(?![a-z]))|秒钟|分钟|小时|^(?:开(?!关)|[关点灭熄掉拿举放拆取打拉推摇挥持抬搬砸碰敲摔摸抓握捏拍和与及或并而])/iu;
+const nominalHeadWord = '装置|设备|仪器|器具|器物|部件|元件|零件|器件|组件|配件|构件|装饰件|金属件|结构件|物体|物品|物件|道具|主体|实体|模块|单元|核心|开关|按钮|按键|接口|底座|支架|框架|外壳|外框|边框|内壁|外壁|前灯|后盖|灯具|吊灯|灯光|照明|光线|光源|灯饰|灯泡|灯管|灯带|灯珠|灯罩|灯笼|路灯|壁灯|台灯|射灯|指示灯|信号灯|霓虹灯|荧光棒|光带|灯线|光柱|光球|光环|光斑|光点|光束|光晕|光幕|光影|光剑|光刃|屏幕|显示屏|面板|控制板|电路板|标牌|标识|标志|铭牌|招牌|徽章|牌匾|时钟|挂钟|座钟|闹钟|怀表|手表|火把|把手|铜铃|风铃|木箱|灯箱|展柜|木柜|木盒|晶体|宝石|矿石|棱镜|圆环|方块|球体|柱体|正方体|多面体|圆柱体|文字|字样|字符|符文|符号|图案|花纹|纹理|纹路|线条|边线|边缘|轮廓|界面|图标|刻度|指针|金属|玻璃|水晶|陶瓷|木材|人物|人影|角色|演员|主角|配角|人群|行人|人像|人员|身影|画师|书童|老人|孩童|孩子|男子|女子|少年|少女|侍者|路人|观众|宾客|雕像|塑像|木偶|玩偶|人偶|展台|柜台|灯台|烛台|大门|木门|光门|车窗|木窗|石墙|铜壶|茶杯|木椅|木桌|折扇|铜镜';
+const nominalHeadSingle = '[灯屏板件棒体器柜箱盒罩框环珠管球柱架牌符壳窗壁墙石剑刃偶钟铃壶杯椅桌扇镜]';
+const nominalHead = new RegExp(`^(?:${nominalHeadWord}|${nominalHeadSingle}|(?:LED|OLED|LCD|RGB|UV)(?:${nominalHeadWord}|${nominalHeadSingle})?|[A-Z]{2,}(?:-\\d+)?(?:${nominalHeadWord}|${nominalHeadSingle}))$`, 'u');
+
+function hasActionPredicate(core) {
+  if (nonModifierAction.test(core)) return true;
+  if (!sceneAction.test(core)) return false;
+  for (const match of core.matchAll(attributiveAction)) {
+    const prefix = core.slice(0, match.index);
+    const tail = core.slice(match.index + match[0].length);
+    if (prefix && !safeActionPrefix.test(prefix)) return true;
+    if (!tail || nominalHeadForbidden.test(tail)) return true;
+    if (nominalHead.test(tail)) continue;
+    const stripped = tail.replace(leadingTailModifier, '');
+    if (!stripped || !nominalHead.test(stripped)) return true;
+  }
+  return false;
+}
+
 function isQuotedObject(term, sentence) {
   if (typeof term !== 'string' || !/\p{L}/u.test(term) || !isDefiniteStatement(term)) return false;
   const name = normalizeTextWhitespace(term);
   if (!matchesQuotedTerm(sentence, name)) return false;
   if (/^(?:[把于被从对将给向由以到与或并且而]|以及|并且|因为|所以|通过|关于|对于|由于)$/u.test(name)) return false;
   if (/^(?:[涉普波触提危累顾谈问论言追赶得不无莫殃祸企延遍兼侵染咎抢罪连牵惠伤]及|及[时早格至第冠笄物龄])$/u.test(name)) return false;
-  // 定语可以带动作（站在窗边的书童）。只在中心词部分排除谓语和完整陈述。
+  // 定语可以带动作（站在窗边的书童、发光部件）。只在中心词部分排除单独动作、以动作收尾、谓语和完整陈述。
   const core = name.slice(name.lastIndexOf('的') + 1);
-  const predicate = /[站坐躺靠挂放摆停走蹲趴跪立悬留位处]在|[看抱拿举捧握穿带拉扶提背骑跟望扛]着|[递拿取走伸]出|手持|身穿|佩戴|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|把.+给/u;
-  if (!core || sceneAction.test(core) || predicate.test(core)) return false;
+  const predicate = /[站坐躺靠挂放摆停走蹲趴跪立悬留位处装]在|[看抱拿举捧握穿带拉扶提背骑跟望扛挂放摆亮站坐]着|[递拿取走伸]出|(?:陈列|摆放|放置|展示|挂|放|摆|装|亮|开|关|拿|举|递|抱|戴|穿|画|写|印|贴|落|掉|碎|断|灭|烧)了|手持|身穿|佩戴|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|把.+给/u;
+  if (!core || hasActionPredicate(core) || predicate.test(core)) return false;
   return namesMissingSubject(name, sentence, { requireQuotedSingleHan: true });
 }
 
