@@ -422,9 +422,25 @@ test('#487 双路复标封存、独立分集核验与五类真实出包', t => {
   writePng(heroRefAbs, syntheticScene(42));
   const filmDoc = readJson(film);
   filmDoc.characters[0].refs = [{ file: 'refs/hero-ref.png', sha256: sha256File(heroRefAbs) }];
+  const extraLikenessItems = Array.from({ length: 9 }, (_, idx) => {
+    const id = `like-drift-${idx + 2}`;
+    const rel = `assets/exam/${likeness}/${id}.png`;
+    const abs = join(e.libDir, rel);
+    writePng(abs, syntheticScene(100 + idx, { width: 64, height: 64 }));
+    return {
+      id,
+      file: rel,
+      sha256: sha256File(abs),
+      answer: { has_defect: true },
+      source: { type: 'synthetic', character: 'hero' },
+    };
+  });
   m.suites[likeness] = {
     defect: 'character_drift',
-    items: m.suites.hands.items.slice(1).map((it) => ({ ...it, source: { ...it.source, character: 'hero' } })),
+    items: [
+      ...m.suites.hands.items.slice(1).map((it) => ({ ...it, source: { ...it.source, character: 'hero' } })),
+      ...extraLikenessItems,
+    ],
   };
   writeFileSync(manifest, JSON.stringify(m));
   writeFileSync(film, JSON.stringify({ ...filmDoc, canary_version: 1 }));
