@@ -1922,11 +1922,22 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r5.status !== 0) process.exit(17);",
         "const r6 = spawnSync('/usr/bin/env', [], { encoding: 'utf8' });",
         "if (r6.status !== 0) process.exit(18);",
+        `const r7 = spawnSync('/usr/bin/sed', ['-n', '1p', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
+        "if (r7.status !== 0 || !r7.stdout.includes('clip-line-1')) process.exit(19);",
+        `const r8 = spawnSync('/usr/bin/wc', ['-c', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
+        "if (r8.status !== 0) process.exit(20);",
+        `const r9 = spawnSync('/usr/bin/awk', ['NR==1{print $1}', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
+        "if (r9.status !== 0 || !r9.stdout.includes('clip-line-1')) process.exit(21);",
+        `const r10 = spawnSync('/usr/bin/sort', [${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
+        "if (r10.status !== 0) process.exit(22);",
+        `const r11 = spawnSync('/usr/bin/cut', ['-c1-4', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
+        "if (r11.status !== 0 || !r11.stdout.includes('clip')) process.exit(23);",
         "process.exit(0);",
         "",
       ].join('\n'),
       'utf8',
     );
+    writeFileSync(join(fx.videoLibraryDir, 'clip-ro.txt'), 'clip-line-1\nclip-line-2\n', 'utf8');
     const roRes = runReplica(fx.filmDir, {
       plan: { steps: [{ id: 'readonly-probe', argv: ['probe'], expect_exit: 0 }] },
       vsBin: roStub,
@@ -1994,6 +2005,57 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       );
       assert.equal(existsSync(bc.target), false, `${bc.label} 不得在真实片子目录落地文件`);
     }
+
+    // sed -i / sed w / sort -o 等带写参数的命令仍必须拦截并列出目标文件
+    const sedInplaceTarget = join(fx.filmDir, 'miswrite-sed-inplace.txt');
+    writeFileSync(sedInplaceTarget, 'before\n', 'utf8');
+    const sedWriteTarget = join(fx.filmDir, 'miswrite-sed-w.txt');
+    const sortOutTarget = join(fx.filmDir, 'miswrite-sort-o.txt');
+    const writeFilterCases = [
+      {
+        label: 'sed-inplace',
+        rel: 'miswrite-sed-inplace.txt',
+        line: `spawnSync('/usr/bin/sed', ['-i.bak', 's/before/after/', ${JSON.stringify(sedInplaceTarget)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'sed-w',
+        rel: 'miswrite-sed-w.txt',
+        line: `spawnSync('/usr/bin/sed', ['-n', ${JSON.stringify(`1w ${sedWriteTarget}`)}, './film.json'], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'sort-output',
+        rel: 'miswrite-sort-o.txt',
+        line: `spawnSync('/usr/bin/sort', ['-o', ${JSON.stringify(sortOutTarget)}, './film.json'], { encoding: 'utf8' });`,
+      },
+    ];
+    for (const wc of writeFilterCases) {
+      const stubPath = join(dir, `stub-${wc.label}.mjs`);
+      writeFileSync(
+        stubPath,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          `try { ${wc.line} } catch {}`,
+          'process.exit(0);',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      const res = runReplica(fx.filmDir, {
+        plan: { steps: [{ id: `step-${wc.label}`, argv: ['probe'], expect_exit: 0 }] },
+        vsBin: stubPath,
+        scriptsDir,
+        repoRoot: repoDir,
+        env,
+      });
+      assert.equal(res.exitCode, 2, `${wc.label} 写操作必须退出 2，实际 ${res.exitCode}`);
+      assert.ok(
+        res.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === wc.rel),
+        `${wc.label} 必须列出 ${wc.rel}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
+      );
+    }
+    assert.equal(readFileSync(sedInplaceTarget, 'utf8'), 'before\n', 'sed -i 不得改动真实片子文件内容');
+    assert.equal(existsSync(sedWriteTarget), false);
+    assert.equal(existsSync(sortOutTarget), false);
   }
 });
 
@@ -2182,5 +2244,39 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     assert.equal(existsSync(parsed.snapshot.path), false, '快照目录不得残留于磁盘');
     assert.ok(parsed.failure_reasons.some((r) => r.includes('EBUSY')));
     rmSync(parsed.copy.path, { recursive: true, force: true });
+  }
+
+  // 3f. 步骤将四目录外同卷只读素材（0444）硬链接进复制品，清理复制品不得改动外部源文件权限
+  if (process.platform !== 'win32') {
+    const extDir = mkdtempSync(join(tmpdir(), 'vs-replica-sc3-hardlink-'));
+    t.after(() => rmSync(extDir, { recursive: true, force: true }));
+    const extAsset = join(extDir, 'readonly-source.txt');
+    writeFileSync(extAsset, 'immutable-asset\n', 'utf8');
+    chmodSync(extAsset, 0o444);
+    assert.equal(statSync(extAsset).mode & 0o777, 0o444);
+
+    const hlStub = join(dir, 'stub-hardlink-cleanup.mjs');
+    writeFileSync(
+      hlStub,
+      [
+        "import { linkSync } from 'node:fs';",
+        `linkSync(${JSON.stringify(extAsset)}, './linked-readonly.txt');`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const hlRun = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'hardlink-step', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: hlStub,
+      repoRoot: repoDir,
+      scriptsDir,
+      env,
+    });
+    assert.equal(hlRun.exitCode, 0, JSON.stringify(hlRun.report.failure_reasons));
+    assert.equal(hlRun.report.copy.cleaned_up, true);
+    assert.equal(existsSync(hlRun.report.copy.path), false);
+    assert.equal(existsSync(extAsset), true);
+    assert.equal(statSync(extAsset).mode & 0o777, 0o444, '清理复制品不得改动外部硬链接源文件权限');
   }
 });
