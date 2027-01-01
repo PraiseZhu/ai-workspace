@@ -276,7 +276,7 @@ test('SC2 单独动作、动作收尾、谓语写法、句外对象与多句 quo
   }
 });
 
-test('SC4 两份题面相同，包含填法、多句选一句规则与中性正反例', () => {
+test('SC4 两份题面相同，包含编号填法且没有答案提示', () => {
   const build = () => buildQuestions({
     packId: 'P', kind: 'keyframe', endpoint: 'first',
     shot: { id: 'S06', source_nodes: ['S01', 'S02'] },
@@ -288,12 +288,8 @@ test('SC4 两份题面相同，包含填法、多句选一句规则与中性正�
   const scopeRule = rules.find(line => line.includes('applicable: false'));
   assert.match(scopeRule, /全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻/);
   const rule = rules.find(line => line.includes('basis 对象'));
-  assert.match(rule, /quote.*只取.*完整句子/);
-  assert.match(rule, /不能把多句一起填/);
-  assert.match(rule, /absent.*只列这一句里的对象/);
-  assert.match(rule, /quote.*moment.*ref.*absent.*shows.*至少填一项/);
-  assert.match(rule, /只按字段/);
-  assert.match(rule, /正例一.*正例二.*反例一.*反例二.*反例三/);
-  assert.match(rule, /多句原文选一句/);
+  assert.match(rule, /choices.*sentence_id.*moment_id.*reference_id.*object_ids/);
+  assert.match(rule, /至少选一个属于该句的缺席对象/);
+  assert.doesNotMatch(rule, /quote|shows|absent/);
   assert.doesNotMatch(rule, /对照题|应判|通过|不通过|Ada Park|发光部件|展柜|木箱|画室|石桥/);
 });

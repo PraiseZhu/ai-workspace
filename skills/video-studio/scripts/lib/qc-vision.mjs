@@ -827,6 +827,37 @@ function isContractQuestionScopable(q, itemText = '') {
   return true;
 }
 
+const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+
+// 分词只在出包时进行。保留连续的短词组合（如“竹”“篮”）和完整外文名。
+function objectCandidates(sentence) {
+  const terms = new Set(sentence.match(/[A-Za-z]+(?:[ '-][A-Za-z]+)*/gu) || []);
+  let tail = [];
+  for (const { segment, isWordLike } of wordSegmenter.segment(sentence)) {
+    if (!isWordLike || /^(?:仅|在|和|与|及|或|的|里|着|了|摆|放|穿|戴|靠岸|出现|不得|必须|保持|位于|属于)$/u.test(segment)) {
+      tail = [];
+      continue;
+    }
+    tail = [...tail.slice(-2), segment];
+    terms.add(segment);
+    // 只合并拆开的单字词，避免把相邻的完整词任意拼成对象。
+    if (segment.length === 1 && tail.at(-2)?.length === 1) terms.add(tail.slice(-2).join(''));
+    if (segment.length === 1 && tail.at(-2)?.length === 1 && tail[0]?.length === 2) terms.add(tail.join(''));
+  }
+  return [...terms].filter(term => (term.length > 1 || /[「“『]/u.test(sentence)) && isQuotedObject(term, sentence));
+}
+
+function questionChoices(prefix, original, nodes, current, files) {
+  const texts = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
+  const sentences = [...new Set(texts)].map((text, i) => ({ id: `${prefix}S${i + 1}`, text }));
+  const moments = [...new Set(nodes)].filter(node => node !== current)
+    .map((node, i) => ({ id: `${prefix}M${i + 1}`, node }));
+  const objects = sentences.flatMap(sentence => objectCandidates(sentence.text)
+    .map((text, i) => ({ id: `${sentence.id}O${i + 1}`, sentence_id: sentence.id, text })));
+  const references = files.map((file, i) => ({ id: `${prefix}R${i + 1}`, file }));
+  return { sentences, moments, objects, references };
+}
+
 export function buildQuestions({
   packId,
   kind,
@@ -964,11 +995,18 @@ export function buildQuestions({
     rules.push(`本刻已签分镜参考图（${momentRef}）只用来判这一刻该出现什么，不是待验图，不用抄编号、不用作答。`);
   }
   if (moment && scopedIds.length) {
-    const refBasis = scopeContract
-      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
-      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
-    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断。其他情况省略 applicable，照常判断。`);
-    rules.push('可在答案中加 basis 对象。填了就只按字段核对依据，note 仍须非空。quote 只取本题其中一个完整句子，不能把多句一起填，保留逗号前的限定，moment 填本镜所列的另一时刻编号。意图题只填这两项。契约题另填 ref（本刻已签参考图文件名），absent（本刻未出现的对象数组，只列这一句里的对象，每项为这一句里的连续名词短语，拉丁人名写全，不能填单独动作词或谓语）和 shows（本刻画面的明确正面描述）至少填一项。只用上述字段，每项都要符合要求。示例假设另一个时刻为 T02，原句为「灯亮时，纸船靠岸」。正例一，意图题填 {"quote":"灯亮时，纸船靠岸","moment":"T02"}。正例二，契约题在此基础上加本刻 ref 和 "absent":["纸船"]，也可改用 "shows":"空旷河滩"。多句原文选一句正例：原文为「灯亮时，纸船靠岸。岸边摆着竹篮。」时，只取其中一句填 "quote":"灯亮时，纸船靠岸"，"absent":["纸船"]（只列这一句里的对象，不列另一句的「竹篮」）。反例一，quote 只写「纸船靠岸」。反例二，absent 写 ["木船"]。反例三，shows 写「可能是河滩」。反例四，把两句一起填进 quote（如「灯亮时，纸船靠岸。岸边摆着竹篮。」）。');
+    const refBasis = scopeContract ? `且已对照本刻已签分镜参考图（${momentRef}）` : '';
+    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}且此刻不该出现时，填 applicable: false、pass: true、items: []。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断，不得虚构全片角色归属。其他情况省略 applicable，照常判断。`);
+    rules.push('保留 choice_version: 1。不适用时填 basis 对象，只从本题 choices 选编号：sentence_id 选一个句子，moment_id 选其他时刻编号（仅限本镜所列的另一时刻）。意图题只填这两项。契约题另填 reference_id 选本刻参考图，object_ids 数组至少选一个属于该句的缺席对象。note 不用引用原文。');
+  }
+  const originals = new Map([...contractItems, ...intentContractItems].filter(Boolean).map(item => [item.id, item]));
+  for (const q of questions) {
+    const item = originals.get(q.source);
+    const original = item?.[SHOT_INTENT_ITEM] ? item.text
+      : [item?.text, item?.question].filter(Boolean).join('\n') || q.question;
+    const files = contractScopedIds.includes(q.id) ? [momentRef]
+      : q.source === 'endpoints' ? endpointFiles : programQuestions.filter(p => p.source === q.source && p.reference).map(p => p.reference);
+    q.choices = questionChoices(`${packId}:${q.id}:`, original, Array.isArray(nodes) ? nodes : [], scoped ? nodes[index] : null, files);
   }
   return {
     schema: VISION_SCHEMA,
@@ -982,6 +1020,7 @@ export function buildQuestions({
     items: items.map((it) => ({ id: it.id, files: it.files, ...(it.page ? { page: it.page } : {}) })),
     questions,
     answer_format: {
+      choice_version: 1,
       schema: VISION_SCHEMA,
       pack_id: packId,
       items: [
@@ -1751,6 +1790,7 @@ export function buildQcPack({
       question_ids: questions.questions.map((q) => q.id),
       ...(scoped.length && { intent_scope: {
         ids: scoped.map(q => q.id),
+        choices: Object.fromEntries(scoped.map(q => [q.id, q.choices])),
         nodes: shot.source_nodes,
         text: Object.fromEntries(scoped.map(q => [q.id, scopedTextOf(q.source)])),
         ...(contractScopedIds.length ? { contract_ids: contractScopedIds } : {}),
@@ -2201,6 +2241,25 @@ function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
   return hasMomentBasis(basis, endpoint, matchedSentences.join('\n'));
 }
 
+// 只信出包时保存在 key 的选项。答卷不得自行提供选项或用旧引文补缺。
+function choiceError(basis, choices, key, contract) {
+  if (!choices || !basis || typeof basis !== 'object' || Array.isArray(basis)) return '缺编号';
+  const fields = ['sentence_id', 'moment_id'];
+  if (contract) fields.push('reference_id', 'object_ids');
+  if (Object.keys(basis).some(field => !fields.includes(field))) return '依据含非编号字段';
+  const { sentence_id, moment_id, reference_id, object_ids } = basis;
+  if (contract && (!Array.isArray(object_ids) || !object_ids.length)) return '缺编号';
+  const ids = contract ? [sentence_id, moment_id, reference_id, ...object_ids] : [sentence_id, moment_id];
+  if (ids.some(id => typeof id !== 'string' || !id.trim())) return '缺编号';
+  if (ids.some(id => id.includes(':') && !id.startsWith(`${key.pack_id}:`))) return '其他镜头或包的编号';
+  if (!choices.sentences.some(s => s.id === sentence_id)) return '错句子';
+  if (!choices.moments.some(m => m.id === moment_id)) return '错时刻';
+  if (!contract) return null;
+  if (!choices.references.some(r => r.id === reference_id && r.file === key.reference.pack_file)) return '错参考图';
+  if (!object_ids.every(id => choices.objects.some(o => o.id === id && o.sentence_id === sentence_id))) return '错对象';
+  return null;
+}
+
 function schemaErrors(report, key) {
   const errors = [];
   if (!report || typeof report !== 'object' || Array.isArray(report)) return ['报告顶层必须是 JSON 对象'];
@@ -2238,6 +2297,7 @@ function schemaErrors(report, key) {
   }
   for (const id of want) if (!seen.has(id)) errors.push(`缺少条目：${id}`);
   const qids = key.question_ids || [];
+  if (Object.hasOwn(report, 'choice_version') && report.choice_version !== 1) errors.push('不支持的 choice_version');
   const scope = key.intent_scope;
   const hasSignedBoundRef = Boolean(
     key.program_bound === true &&
@@ -2252,7 +2312,12 @@ function schemaErrors(report, key) {
     key.reference.pack_sha256,
   );
   for (const a of Array.isArray(report.answers) ? report.answers : []) {
-    if (!a || !Object.hasOwn(a, 'applicable')) continue;
+    if (!a) continue;
+    const numbered = report.choice_version === 1 || Object.keys(a.basis ?? {}).some(k => /_ids?$/.test(k));
+    if (!Object.hasOwn(a, 'applicable')) {
+      if (numbered && Object.hasOwn(a, 'basis')) errors.push(`题目 ${a.id} 仅不适用时可填编号依据`);
+      continue;
+    }
     const source = key.question_sources?.[a.id];
     const isContractScoped = Array.isArray(scope?.contract_ids) && scope.contract_ids.includes(a.id);
     const forbiddenSource = source && (NON_SCOPABLE_QUESTION_SOURCES.has(source) || String(source).startsWith('program.'));
@@ -2274,6 +2339,15 @@ function schemaErrors(report, key) {
       a.applicable !== false
     ) {
       errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
+      continue;
+    }
+    if (numbered) {
+      const error = choiceError(a.basis, scope.choices?.[a.id], key, isContractScoped);
+      if (error) errors.push(`题目 ${a.id}：${error}`);
+      if (a.pass !== true || !Array.isArray(a.items) || a.items.length ||
+          report.answers.filter(item => item?.id === a.id).length !== 1) {
+        errors.push(`题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组`);
+      }
       continue;
     }
     const structured = Object.hasOwn(a, 'basis');
