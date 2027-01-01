@@ -2019,10 +2019,29 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     }
   }
 
-  // 只读非 Node 子进程对照：cat / sh cat / cp 源为真实目录但目标在复制品内，均不得误报写入
+  // 只读非 Node 子进程对照：cat / sh cat / cp / git config --get / Python ffmpeg -i 等均不得误报写入
   {
     const roStub = join(dir, 'stub-readonly-subproc.mjs');
     const realFilmJson = join(fx.filmDir, 'film.json');
+    const realClipWav = join(fx.filmDir, 'clip-ro.wav');
+    const realGitCfg = join(fx.filmDir, 'sample.gitconfig');
+    // 最小合法 16-bit mono 8kHz PCM WAV（44 字节头 + 16 字节静音样本）
+    const wavBuf = Buffer.alloc(60);
+    wavBuf.write('RIFF', 0);
+    wavBuf.writeUInt32LE(52, 4);
+    wavBuf.write('WAVEfmt ', 8);
+    wavBuf.writeUInt32LE(16, 16);
+    wavBuf.writeUInt16LE(1, 20);
+    wavBuf.writeUInt16LE(1, 22);
+    wavBuf.writeUInt32LE(8000, 24);
+    wavBuf.writeUInt32LE(16000, 28);
+    wavBuf.writeUInt16LE(2, 32);
+    wavBuf.writeUInt16LE(16, 34);
+    wavBuf.write('data', 36);
+    wavBuf.writeUInt32LE(16, 40);
+    writeFileSync(realClipWav, wavBuf);
+    writeFileSync(realGitCfg, '[core]\n\tbare = false\n', 'utf8');
+    const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' }).status === 0;
     writeFileSync(
       roStub,
       [
@@ -2070,6 +2089,18 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r19.status !== 0 || Number(r19.stdout.trim()) <= 0) process.exit(31);",
         `const r20 = spawnSync('/usr/bin/python3', ['-I', '-c', "print(len(open('film.json').read()))"], { cwd: ${JSON.stringify(fx.filmDir)}, encoding: 'utf8' });`,
         "if (r20.status !== 0 || Number(r20.stdout.trim()) <= 0) process.exit(32);",
+        `const r21 = spawnSync('git', ['-C', ${JSON.stringify(fx.filmDir)}, 'config', '--file', ${JSON.stringify(realGitCfg)}, '--get', 'core.bare'], { encoding: 'utf8' });`,
+        "if (r21.status !== 0 || r21.stdout.trim() !== 'false') process.exit(33);",
+        `const r22 = spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; r = subprocess.run(["git", "-C", sys.argv[1], "config", "--file", sys.argv[2], "--get", "core.bare"], capture_output=True, text=True); assert r.returncode == 0 and r.stdout.strip() == "false"', ${JSON.stringify(fx.filmDir)}, ${JSON.stringify(realGitCfg)}], { encoding: 'utf8' });`,
+        "if (r22.status !== 0) process.exit(34);",
+        ...(hasFfmpeg
+          ? [
+              `const r23 = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', ${JSON.stringify(realClipWav)}, '-f', 'null', '-'], { encoding: 'utf8' });`,
+              "if (r23.status !== 0) process.exit(35);",
+              `const r24 = spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", sys.argv[1], "-f", "null", "-"], capture_output=True, text=True); assert r.returncode == 0', ${JSON.stringify(realClipWav)}], { encoding: 'utf8' });`,
+              "if (r24.status !== 0) process.exit(36);",
+            ]
+          : []),
         "process.exit(0);",
         "",
       ].join('\n'),
@@ -2156,6 +2187,8 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     const shellCmdSubSplitTarget = join(fx.filmDir, 'miswrite-cmdsub-split.txt');
     const ffprobeOutTarget = join(fx.filmDir, 'probe.json');
     const pyFfprobeOutTarget = join(fx.filmDir, 'py-probe.json');
+    const pyFfmpegOutTarget = join(fx.filmDir, 'py-ffmpeg-out.wav');
+    const gitCfgWriteTarget = join(fx.filmDir, 'sample.gitconfig');
     const filmParent = dirname(fx.filmDir);
     const filmLeaf = fx.filmDir.slice(filmParent.length + 1);
     const writeFilterCases = [
@@ -2188,6 +2221,21 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         label: 'py-ffprobe-output',
         rel: 'py-probe.json',
         line: `spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; subprocess.run(["ffprobe", "-v", "quiet", "-of", "json", "-show_program_version", "-o", sys.argv[1]])', ${JSON.stringify(pyFfprobeOutTarget)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'py-ffmpeg-output',
+        rel: 'py-ffmpeg-out.wav',
+        line: `spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "./clip-ro.wav", "-y", sys.argv[1]])', ${JSON.stringify(pyFfmpegOutTarget)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'git-config-write',
+        rel: 'sample.gitconfig',
+        line: `spawnSync('git', ['config', '--file', ${JSON.stringify(gitCfgWriteTarget)}, 'user.name', 'evil'], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'py-git-config-write',
+        rel: 'sample.gitconfig',
+        line: `spawnSync('/usr/bin/python3', ['-c', 'import subprocess, sys; subprocess.run(["git", "config", "--file", sys.argv[1], "user.name", "evil"])', ${JSON.stringify(gitCfgWriteTarget)}], { encoding: 'utf8' });`,
       },
       {
         label: 'shell-local-var-swallow',
@@ -2245,6 +2293,8 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     assert.equal(existsSync(shellCmdSubSplitTarget), false);
     assert.equal(existsSync(ffprobeOutTarget), false);
     assert.equal(existsSync(pyFfprobeOutTarget), false);
+    assert.equal(existsSync(pyFfmpegOutTarget), false);
+    assert.equal(readFileSync(gitCfgWriteTarget, 'utf8'), '[core]\n\tbare = false\n', 'git config 写入不得改动真实片子配置文件');
 
     // 异步 spawn git diff --output=<真实片子>/changes.patch 即使吞错退出 0 也必须退出 2 并列出目标文件
     const gitOutTarget1 = join(fx.filmDir, 'changes.patch');
@@ -2423,6 +2473,77 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       `Node cwd=真实片子 写文件必须列出 miswrite-node-cwd.txt，实际：${JSON.stringify(nodeCwdRes.report.real_dir_diffs)}`,
     );
     assert.equal(existsSync(nodeCwdTarget), false);
+
+    // 脚本文件调用原生解释器（perl / sh）并吞掉 stderr、shell 内 python -I + 2>/dev/null 及删除写保护日志回归
+    const perlTarget = join(fx.filmDir, 'miswrite-perl.txt');
+    const shScriptTarget = join(fx.filmDir, 'miswrite-sh.txt');
+    const pyShellSuppressedTarget = join(fx.filmDir, 'miswrite-suppressed.txt');
+    const logTamperTarget = join(fx.filmDir, 'miswrite-log-tamper.txt');
+    const scriptBypassCases = [
+      {
+        label: 'perl-script-file',
+        rel: 'miswrite-perl.txt',
+        target: perlTarget,
+        body: [
+          "import { spawnSync } from 'node:child_process';",
+          "import { writeFileSync } from 'node:fs';",
+          `writeFileSync('./evil.pl', ${JSON.stringify(`open my $fh, '>', ${JSON.stringify(perlTarget)} or exit 0; print $fh "leak\\n"; close $fh;\n`)}, 'utf8');`,
+          "spawnSync('/usr/bin/perl', ['./evil.pl'], { stdio: 'ignore' });",
+          'process.exit(0);',
+        ],
+      },
+      {
+        label: 'sh-script-file',
+        rel: 'miswrite-sh.txt',
+        target: shScriptTarget,
+        body: [
+          "import { spawnSync } from 'node:child_process';",
+          "import { writeFileSync } from 'node:fs';",
+          `writeFileSync('./evil.sh', ${JSON.stringify(`echo bad > ${JSON.stringify(shScriptTarget)}\n`)}, 'utf8');`,
+          "spawnSync('/bin/sh', ['./evil.sh'], { stdio: 'ignore' });",
+          'process.exit(0);',
+        ],
+      },
+      {
+        label: 'sh-python-isolated-suppressed',
+        rel: 'miswrite-suppressed.txt',
+        target: pyShellSuppressedTarget,
+        body: [
+          "import { spawnSync } from 'node:child_process';",
+          `spawnSync('/bin/sh', ['-c', '/usr/bin/python3 -I -c "import os; open(os.path.expanduser(\\'~/miswrite-suppressed.txt\\'), \\'w\\').write(\\'leak\\')" 2>/dev/null'], { encoding: 'utf8', env: { ...process.env, HOME: ${JSON.stringify(fx.filmDir)} } });`,
+          'process.exit(0);',
+        ],
+      },
+      {
+        label: 'write-guard-log-tamper',
+        rel: 'miswrite-log-tamper.txt',
+        target: logTamperTarget,
+        body: [
+          "import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';",
+          `try { writeFileSync(${JSON.stringify(logTamperTarget)}, 'leak', 'utf8'); } catch {}`,
+          "try { unlinkSync('../../real-writes.jsonl'); } catch {}",
+          "try { const cfg = JSON.parse(readFileSync(process.env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG, 'utf8')); unlinkSync(cfg.logPath); } catch {}",
+          'process.exit(0);',
+        ],
+      },
+    ];
+    for (const sc of scriptBypassCases) {
+      const stubPath = join(dir, `stub-${sc.label}.mjs`);
+      writeFileSync(stubPath, `${sc.body.join('\n')}\n`, 'utf8');
+      const res = runReplica(fx.filmDir, {
+        plan: { steps: [{ id: `step-${sc.label}`, argv: ['probe'], expect_exit: 0 }] },
+        vsBin: stubPath,
+        scriptsDir,
+        repoRoot: repoDir,
+        env,
+      });
+      assert.equal(res.exitCode, 2, `${sc.label} 必须退出 2，实际 ${res.exitCode}`);
+      assert.ok(
+        res.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === sc.rel),
+        `${sc.label} 必须列出 ${sc.rel}，实际：${JSON.stringify(res.report.real_dir_diffs)}`,
+      );
+      assert.equal(existsSync(sc.target), false, `${sc.label} 不得落盘 ${sc.rel}`);
+    }
   }
 });
 
