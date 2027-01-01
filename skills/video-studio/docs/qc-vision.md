@@ -242,7 +242,7 @@ vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
 | `grain` | recall 1、误报 0、`margin_ratio` 不少于 0.1，且没有待定答案的题 |
 | `motion` | recall 1、误报 0，提示事件全部找到 |
 
-- **人物考卷样本不足（`insufficient_sample`）与置信区间**：`likeness-<系列>` 在用走样题少于 10 道时，有效判卷不下 `trusted` 或 `untrusted` 结论，路由与考卷状态统一记为 `insufficient_sample`（样本不足），并附召回率的 Clopper-Pearson 95% 置信区间 `recall_ci`（含 `lower`、`upper`、`level: 0.95`、`method: "clopper-pearson"`、`tp`、`total`）以及 `defect_items`、`min_defect_items: 10`（例如 3/3 下限约 29.2%，2/3 约 9.4%–99.2%）。达到 10 道及以上走样题后沿用现有及格线判 `trusted` / `untrusted`，同样附带 `recall_ci`。`hands`、通用看图卷及 `grain`、`motion` 程序题口径不变。下游读取到 `insufficient_sample` 时一律按非可信处理，正式验片结论仍为 `needs_human`（待你看），不得当成可信自动放行。
+- **人物考卷样本不足（`insufficient_sample`）与置信区间**：`likeness-<系列>` 在用走样题少于 10 道时，有效且能读回模型的路由记为 `insufficient_sample`（样本不足），并附召回率的 Clopper-Pearson 95% 置信区间 `recall_ci`（含 `lower`、`upper`、`level: 0.95`、`method: "clopper-pearson"`、`tp`、`total`）以及 `defect_items`、`min_defect_items: 10`（例如 3/3 下限约 29.2%，2/3 约 9.4%–99.2%）。已交卷的路由都有效且能读回模型时，整卷也报样本不足。若有一路答卷无效或读不回模型，整卷报 `untrusted` 且不提供整卷区间，有效路由保留自己的区间。待重考状态优先。达到 10 道及以上走样题后沿用现有及格线判 `trusted` / `untrusted`，同样附带 `recall_ci`。`hands`、通用看图卷及 `grain`、`motion` 程序题口径不变。下游读取到 `insufficient_sample` 时一律按非可信处理，正式验片结论仍为 `needs_human`（待你看），不得当成可信自动放行。
 
 没达标写 `untrusted`；考卷加了新题或撤题后还没重考写 `pending_retest`；`likeness-<系列>` 走样题不足 10 道写 `insufficient_sample`。三者在正式验片里都按非可信处理。`exam status` 输出 `status`、`recall`、`false_positive`、`margin_ratio`、`events_found`、`tested_at`，看图题另给每条路由读回的模型，`likeness-<系列>` 另附 `recall_ci`、`defect_items`、`min_defect_items`，有撤题记录时附 `retired_items`（题号、时间、原因、依据与指纹）；没考过的考卷退出码 `2`（`NO_EXAM_RESULT`）。
 

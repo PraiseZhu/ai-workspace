@@ -188,6 +188,13 @@ function isRouteEntryKnownAndValid(routeEntry) {
   return true;
 }
 
+// 只检查已交卷的路由。缺考与已交无效卷不同，后者不能用另一路的区间代替。
+function hasInvalidGrade(byRoute) {
+  return Object.values(byRoute ?? {}).some(g => !isRouteEntryKnownAndValid(g));
+}
+
+const INVALID_GRADE_REASON = '有路由答卷无效或读不回模型，请核对后重新交卷';
+
 function routeRecallCi(routeEntry) {
   if (!isRouteEntryKnownAndValid(routeEntry)) return null;
   if (routeEntry.splits && typeof routeEntry.splits === 'object') {
@@ -1067,13 +1074,12 @@ function recomputeVisionSuiteStatus(entry, cfg, manifestIds, retiredIds = [], { 
     status = 'pending_retest';
     reason = stale.some(isRouteRetiredStale) ? '考卷有变动（撤下题目），要重考' : '考卷有新题（漏检回灌），要重考';
   } else if (isLikenessSuite(suite) && activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) {
-    const hasValidKnown = graded.some((g) => isRouteEntryKnownAndValid(g));
-    if (hasValidKnown) {
+    if (!hasInvalidGrade(byRoute)) {
       status = STATUS_INSUFFICIENT_SAMPLE;
       reason = insufficientSampleReason(activeDefectCount, pickSuiteRecallCi(byRoute));
     } else {
       status = 'untrusted';
-      reason = '有路由没考过';
+      reason = INVALID_GRADE_REASON;
     }
   } else if (graded.some((g) => g.status !== 'trusted')) {
     status = 'untrusted';
@@ -1299,7 +1305,7 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   entry.false_positive = agg.false_positive;
   entry.tested_at = gradedAt;
   if (likeness) {
-    entry.recall_ci = pickSuiteRecallCi(entry.by_route);
+    entry.recall_ci = sampleInsufficient && hasInvalidGrade(entry.by_route) ? null : pickSuiteRecallCi(entry.by_route);
     entry.defect_items = activeDefectCount;
     entry.min_defect_items = LIKENESS_MIN_DEFECT_ITEMS;
   }
@@ -1379,7 +1385,6 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
     suiteRecallCi = summary ? summary.recall_ci : pickSuiteRecallCi(byRoute);
     defectItems = activeDefectCount ?? suiteRecallCi?.total ?? null;
     const gradedRoutes = byRoute ? Object.values(byRoute) : [];
-    const hasValidKnown = gradedRoutes.some((g) => isRouteEntryKnownAndValid(g));
     const suiteUnderSample =
       activeDefectCount !== null
         ? activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
@@ -1391,9 +1396,15 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
     if (summary) {
       status = summary.status;
       reason = status === STATUS_INSUFFICIENT_SAMPLE ? insufficientSampleReason(defectItems, suiteRecallCi) : null;
-    } else if (status !== 'pending_retest' && suiteUnderSample && hasValidKnown) {
-      status = STATUS_INSUFFICIENT_SAMPLE;
-      reason = insufficientSampleReason(defectItems ?? 0, suiteRecallCi);
+    } else if (status !== 'pending_retest' && suiteUnderSample && gradedRoutes.length) {
+      if (hasInvalidGrade(byRoute)) {
+        status = 'untrusted';
+        reason = INVALID_GRADE_REASON;
+        suiteRecallCi = null;
+      } else {
+        status = STATUS_INSUFFICIENT_SAMPLE;
+        reason = insufficientSampleReason(defectItems ?? 0, suiteRecallCi);
+      }
     }
   }
   const models = byRoute
@@ -2541,12 +2552,18 @@ export function evaluateSuiteRouteTrust(
 
   const summary = likeness ? qwenOnlySummary(normalizedEntry, manifestSuite, activeDefectCount) : null;
   let suiteStatus = summary?.status ?? normalizedEntry?.status ?? 'untrusted';
-  if (
-    likeness &&
-    suiteStatus !== 'pending_retest' &&
-    routeResults.some((r) => r.status === STATUS_INSUFFICIENT_SAMPLE)
-  ) {
-    suiteStatus = STATUS_INSUFFICIENT_SAMPLE;
+  const underSample = likeness && (activeDefectCount !== null
+    ? activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
+    : routeResults.some(r => r.status === STATUS_INSUFFICIENT_SAMPLE));
+  const invalidGrade = underSample && hasInvalidGrade(normalizedEntry?.by_route);
+  if (underSample && suiteStatus !== 'pending_retest') {
+    if (routeResults.some(r => r.status === 'pending_retest')) {
+      suiteStatus = 'pending_retest';
+    } else if (invalidGrade || routeResults.some(r => r.status === 'untrusted' && r.code !== 'EXAM_ROUTE_MISSING')) {
+      suiteStatus = 'untrusted';
+    } else if (routeResults.some(r => r.status === STATUS_INSUFFICIENT_SAMPLE)) {
+      suiteStatus = STATUS_INSUFFICIENT_SAMPLE;
+    }
   }
 
   return {
@@ -2557,7 +2574,7 @@ export function evaluateSuiteRouteTrust(
     suite_status: suiteStatus,
     ...(likeness
       ? {
-          recall_ci: summary ? summary.recall_ci : pickSuiteRecallCi(normalizedEntry?.by_route),
+          recall_ci: invalidGrade ? null : summary ? summary.recall_ci : pickSuiteRecallCi(normalizedEntry?.by_route),
           defect_items: activeDefectCount,
           min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
         }
