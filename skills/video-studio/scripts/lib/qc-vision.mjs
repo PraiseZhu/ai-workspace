@@ -2056,7 +2056,8 @@ function isDefiniteStatement(text) {
 // shows 本身就是画面描述。去掉定位和判断用语后再检查内容，不让前缀充当证据。
 function hasPositiveFrameDescription(shows, nodes) {
   if (typeof shows !== 'string' || !isDefiniteStatement(shows)) return false;
-  let description = shows;
+  // 时刻和载体标签本身不描述画面，即使其编号未列在本镜中。
+  let description = shows.replace(/\b(?:[a-z]+[-_]?\d+|first|last|frame|image|storyboard)\b/giu, ' ');
   for (const id of nodes) {
     if (typeof id !== 'string' || !id.trim()) continue;
     description = description.replace(new RegExp('(?<![\\w-])' + escapeRegExp(id) + '(?![\\w-])', 'gu'), ' ');
@@ -2068,6 +2069,17 @@ function hasPositiveFrameDescription(shows, nodes) {
   const negative = /并非|缺少|缺失|看不到|见不到|找不到|[没未不](?:能|可|曾|再|有)?(?:看|见|找到|发现|辨|认|出现|出镜|入镜|入画|在|存在|显示|呈现|拍到|画出|含|包括|是|有)/u;
   if (negative.test(content) || /^(?:没|未(?!来)|无(?!人|云|边))/u.test(content)) return false;
   return /\p{L}.*\p{L}/u.test(content) && hasFrameContent(content);
+}
+
+function isQuotedObject(term, sentence) {
+  if (typeof term !== 'string' || !/\p{L}/u.test(term) || !isDefiniteStatement(term)) return false;
+  const name = normalizeTextWhitespace(term);
+  if (!matchesQuotedTerm(sentence, name)) return false;
+  // 保留完整专名和带动作的定语（如「站着的画师」），排除单独的虚词和谓语。
+  if (/^(?:[把于被从对将给向由以到与或并且而]|以及|涉及|及时|并且)$/u.test(name)) return false;
+  const action = name.match(sceneAction);
+  if (!name.includes('的') && (action?.index === 0 || /^(?:手持|穿着|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|身穿|佩戴|拿着).+/u.test(name))) return false;
+  return namesMissingSubject(name, sentence, { requireQuotedSingleHan: true });
 }
 
 function hasStructuredBasis(answer, original, nodes, endpoint, reference) {
@@ -2084,9 +2096,7 @@ function hasStructuredBasis(answer, original, nodes, endpoint, reference) {
   if (!reference) return true;
   if (ref !== reference.pack_file) return false;
   if (Object.hasOwn(basis, 'absent')) {
-    if (!Array.isArray(absent) || !absent.length || !absent.every(term =>
-      typeof term === 'string' && /\p{L}/u.test(term) && isDefiniteStatement(term)
-      && matchesQuotedTerm(sentence, term) && namesMissingSubject(term, sentence, { requireQuotedSingleHan: true }))) return false;
+    if (!Array.isArray(absent) || !absent.length || !absent.every(term => isQuotedObject(term, sentence))) return false;
   }
   if (Object.hasOwn(basis, 'shows') && !hasPositiveFrameDescription(shows, nodes)) return false;
   return Object.hasOwn(basis, 'absent') || Object.hasOwn(basis, 'shows');

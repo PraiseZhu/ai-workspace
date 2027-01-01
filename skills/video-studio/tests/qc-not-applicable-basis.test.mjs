@@ -118,6 +118,7 @@ test('SC2 shows 去掉帧位和判断词后仍须有正面画面内容', () => {
     '本刻分镜没有书房', '本刻没有', '就是', '本刻画面是', '书房未出现', '分镜中无书房', '只是首帧',
     '本刻分镜看不到书房', '本刻分镜看不见书房', '本刻分镜没书房', '画面中看不到书房', '本刻分镜未看到书房',
     '不相关', '画面内没有铜壶', '此处没有铜壶', '铜壶不在', 'S01 画面', 'first.png 画面',
+    'S03 画面', 'S99 画面', 's01 画面', 'image-0 画面', 'first 画面',
     '这里并没有书房', '书房不在画面中', '本刻分镜里见不到书房', '未能看到书房', '本刻看 不 到书房',
   ]) {
     const result = check({ ...basis, shows }, { note: legacy });
@@ -136,6 +137,24 @@ test('SC2 absent 拒收原句中的标点、虚词、动作和题面模板词', 
     assert.ok(check({ ...basis, quote, absent: [term] }, { key }).reasons.includes('BAD_SCHEMA'), term);
   }
   assert.equal(check({ ...basis, quote, absent: ['画师', '书童'] }, { key }).valid, true);
+});
+
+test('SC2 absent 区分对象、连接词与动作', () => {
+  const key = makeUniversalFixture();
+  for (const [quote, terms] of [
+    ['书童把折扇给画师，画师向窗边走动', ['把', '给', '向', '走动']],
+    ['从门口出镜时穿蓝衣，手持折扇', ['从', '出镜时穿蓝衣', '穿蓝衣', '手持折扇']],
+    ['画师站着，书童坐着，两人都在场', ['站着', '坐着', '在场']],
+    ['涉及画师以及书童时及时切换', ['涉及', '以及', '及时']],
+  ]) {
+    key.intent_scope.text.q = quote;
+    for (const term of terms) {
+      assert.ok(check({ ...basis, quote, absent: [term] }, { key }).reasons.includes('BAD_SCHEMA'), term);
+    }
+  }
+  const quote = '地图上标注埃及';
+  key.intent_scope.text.q = quote;
+  assert.equal(check({ ...basis, quote, absent: ['埃及'] }, { key }).valid, true);
 });
 
 test('SC2 漏检与格式错独立', () => {
