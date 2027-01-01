@@ -1,3 +1,4 @@
+import { checkActualRefs, quarantineRecord, rejectQuarantinedSource } from './quarantine.mjs';
 import { sceneSourceSha256 } from './render-record.mjs';
 import { crc32 } from 'node:zlib';
 import { decodePng, isPngBuffer } from './qc-vision.mjs';
@@ -193,7 +194,8 @@ function checkOrderReference(dir, contract, report, endpoint) {
   let current;
   try {
     current = frameReference(dir, contract, endpoint);
-  } catch {
+  } catch (error) {
+    if (error?.ruleCode === 'QUARANTINED_IMAGE') throw error;
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'REFERENCE_CHANGED', '验片参考图无法核验');
   }
   if (ref?.endpoint !== endpoint || ref.source !== current.source || ref.source_sha256 !== current.sha256) {
@@ -402,7 +404,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   if (params.slot !== undefined && (typeof params.slot !== 'string' || !/^[a-z0-9_-]+$/.test(params.slot)))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SLOT', '槽位仅支持小写字母、数字、短横线和下划线');
   const rawRefs = Array.isArray(params.refs) ? params.refs.filter(Boolean) : [];
-  if (orders.some(r => r.voided_files?.length)) {
+  if (orders.some(r => r.voided_files?.length || r.quarantine || r.type === 'quarantine')) {
     for (const value of [...rawRefs, params.inputFile, params.inputSha, params.lastFile]) {
       if (value) rejectVoidedImage(orders, resolveFileOrSha(dir, value).sha256);
     }
@@ -1208,6 +1210,17 @@ export function recollectOrder(filmDir, params) {
   return params.dryRun ? run() : withOrderLock(dir, run);
 }
 
+export function quarantineOrder(dir, flags, env = process.env) {
+  return withOrderLock(dir, () => {
+    const film = readFilm(dir);
+    const rows = readOrders(dir);
+    requireLocalLedger(film, rows);
+    const record = quarantineRecord(dir, film, rows, flags, env);
+    if (record) appendOrderRecord(dir, record);
+    return { ok: true, already_quarantined: !record, record };
+  });
+}
+
 function collectOrderLocked(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
@@ -1223,6 +1236,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
   }
 
+  const referenceCheck = checkActualRefs(dir, orig, params.actualRefs);
   let receipt = null;
   if (params.receiptPath) {
     receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
@@ -1331,6 +1345,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
           ? lastFrameEvidence(dir, params, buildLineageIndex(orders))
           : undefined),
         files: fileEntries,
+        ...referenceCheck,
         route_declared: routeDeclared,
         route_actual: routeActual,
         credits,
@@ -2334,6 +2349,7 @@ export function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
       (err.output_path && sameRealPath(dir, err.output_path, info.cutReal)),
   );
   if (matchedOutErr) {
+    rejectQuarantinedSource(matchedOutErr);
     const label = matchedOutErr.kind === 'splice' ? '拼接记录' : '派生记录';
     return {
       ok: false,
@@ -2700,6 +2716,7 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
       err.kind === 'derive' &&
       (err.shot === shot || (!err.shot && recLower && shotTokenRe.test(basename(recLower))));
     if (directCandidate || conflictCandidate || shotDeriveErr) {
+      rejectQuarantinedSource(err);
       const recLabel = conflictCandidate ? conflictCandidate.rel : err.record || candidates[0]?.rel || `edit/${shot}-derive.json`;
       return {
         found: true,
@@ -2922,6 +2939,8 @@ export function resolveDeriveProvenance(dir, rows, videoPath, { shot = null, bas
 
   const actualCutSha = sha256File(absVideo);
   const ctx = loadSingleDraftDeriveContext(resolvedDir, rows, { baseLineageIndex, spliceLineage });
+  rejectQuarantinedSource(ctx.spliceLineage.errors?.find(err =>
+    err.code === 'QUARANTINED_IMAGE' && err.actual_output_sha256 === actualCutSha));
   const node = ctx.spliceLineage.nodes.get(actualCutSha);
   if (!node || node.source !== 'derive') return null;
   if (!sameRealPath(resolvedDir, node.path, absReal)) return null;
@@ -3028,6 +3047,7 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
                 (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
           );
           if (matchedDeriveErr) {
+            rejectQuarantinedSource(matchedDeriveErr);
             pushIssue(
               'CUT_ORDER_MISMATCH',
               `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路（派生记录 ${matchedDeriveErr.record} 无效：${matchedDeriveErr.reason}）`,
@@ -3071,6 +3091,7 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
           (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
     );
     if (blockingErr) {
+      rejectQuarantinedSource(blockingErr);
       pushIssue(
         'CUT_ORDER_MISMATCH',
         `双源镜 ${shot} 入剪片段 ${e.cut_file} 存在冲突或无效的剪辑记录（${blockingErr.record}：${blockingErr.reason}）`,

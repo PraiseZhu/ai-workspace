@@ -1,3 +1,4 @@
+import { rejectQuarantined } from './quarantine.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, sep, dirname, join, relative, resolve } from 'node:path';
@@ -1069,8 +1070,10 @@ export function frameReference(dir, shot, endpoint, { optional = false } = {}) {
       const entry = images?.find(img => resolve(dirname(image), img.file) === image);
       if (!entry || (entry.sha256 ?? entry.sha) !== ref.sha256) reject();
     }
+    rejectQuarantined(readOrders(dir), ref.sha256);
     return ref;
-  } catch {
+  } catch (error) {
+    if (error.ruleCode === 'QUARANTINED_IMAGE') throw error;
     reject();
   }
 }

@@ -36,5 +36,8 @@ export async function run(argv, ctx = {}) {
     ];
     process.stdout.write(`${lines.join('\n')}\n`);
   }
+  if (!asJson) {
+    for (const row of res.quarantined) process.stdout.write('  QUARANTINED ' + row.order_id + '\n');
+  }
   return res.ok ? EXIT_CODES.OK : EXIT_CODES.CHECK_FAILED;
 }
