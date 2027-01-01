@@ -2050,6 +2050,20 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         `writeFileSync('read.pl', ${JSON.stringify(`open(F, "<", ${JSON.stringify(realFilmJson)}) or die; print <F>; close(F);`)});`,
         "const readPerl = spawnSync('/usr/bin/perl', ['./read.pl'], { encoding: 'utf8' });",
         "if (readPerl.status !== 0 || !readPerl.stdout.includes('codename')) process.exit(37);",
+        `writeFileSync('root.txt', ${JSON.stringify(fx.filmDir)});`,
+        `writeFileSync('read.sh', 'p=$(cat ./root.txt)\\ncat "$p/film.json"');`,
+        "const readSh = spawnSync('/bin/sh', ['./read.sh'], { encoding: 'utf8' });",
+        "if (readSh.status !== 0 || !readSh.stdout.includes('codename')) process.exit(39);",
+        `writeFileSync('read-config.pl', 'open(P, "<", "./root.txt"); my $p = readline(P); close(P); open(F, "<", $p."/film.json") or die; print <F>; close(F);');`,
+        `writeFileSync('read-env.pl', 'open(F, "<", $ENV{FILM_DIR}."/film.json") or die; print <F>; close(F);');`,
+        "for (const script of ['read-config.pl', 'read-env.pl']) {",
+        "  const r = spawnSync('/usr/bin/perl', [script], { encoding: 'utf8' });",
+        "  if (r.status !== 0 || !r.stdout.includes('codename')) process.exit(40);",
+        "}",
+        `const inline = spawnSync('/usr/bin/perl', ['-e', ${JSON.stringify(`open(F, "<", ${JSON.stringify(realFilmJson)}) or die; print <F>; close(F);`)}], { encoding: 'utf8' });`,
+        "if (inline.status !== 0 || !inline.stdout.includes('codename')) process.exit(41);",
+        `const afterCd = spawnSync('/bin/sh', ['-c', 'cd "$1"; cat film.json; exit 0', '--', ${JSON.stringify(fx.filmDir)}], { encoding: 'utf8' });`,
+        "if (afterCd.status !== 0 || !afterCd.stdout.includes('codename')) process.exit(42);",
         `const r1 = spawnSync('cat', [${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
         "if (r1.status !== 0 || !r1.stdout.includes('codename')) process.exit(11);",
         `const r2 = spawnSync('/bin/sh', ['-c', 'cat "$1"', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
@@ -2099,7 +2113,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r22.status !== 0) process.exit(34);",
         ...(hasFfmpeg
           ? [
-              `const relativeInput = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', 'clip-ro.wav', '-f', 'null', '-'], { cwd: ${JSON.stringify(fx.filmDir)} });`,
+              `const relativeInput = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-ss', '0', '-i', 'clip-ro.wav', '-t', '0.001', '-map', '0:a', '-f', 'null', '-'], { cwd: ${JSON.stringify(fx.filmDir)} });`,
               "if (relativeInput.status !== 0) process.exit(38);",
               `const r23 = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', ${JSON.stringify(realClipWav)}, '-f', 'null', '-'], { encoding: 'utf8' });`,
               "if (r23.status !== 0) process.exit(35);",
@@ -2118,7 +2132,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       vsBin: roStub,
       scriptsDir,
       repoRoot: repoDir,
-      env: { ...env, PATH: process.env.PATH, PWD: fx.filmDir },
+      env: { ...env, PATH: process.env.PATH, PWD: fx.filmDir, FILM_DIR: fx.filmDir },
     });
     assert.equal(roRes.exitCode, 0, `只读子进程与继承 PWD 不得误报：${JSON.stringify(roRes.report.failure_reasons)}`);
     assert.equal(roRes.report.isolation.real_dir_write_attempts, 0);
@@ -2536,6 +2550,12 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     // 路径来自复制品内的配置、环境、工作目录或位置参数时也要列出最终文件。
     for (const [label, tool, source, args = []] of [
       ['config-sh', 'sh', 'dir=$(cat ./root.txt)\necho value > "$dir/config-sh.txt"'],
+      ['first-line', 'sh', 'dir=$(head -n 1 ./root.txt)\necho value > "$dir/first-line.txt"'],
+      ['read-line', 'sh', 'read dir < ./root.txt\necho value > "$dir/read-line.txt"'],
+      ['select-line', 'sh', 'dir=$(sed -n "1p" ./root.txt)\necho value > "$dir/select-line.txt"'],
+      ['readline-perl', 'perl', 'open(P, "<", "./root.txt"); my $dir = readline(P); close(P); open(F, ">", $dir."/readline-perl.txt"); close(F);'],
+      ['variable-sh', 'sh', 'file=./root.txt; dir=$(cat "$file"); echo value > "$dir/variable-sh.txt"'],
+      ['variable-perl', 'perl', 'my $file="./root.txt"; open(P, "<", $file); my $dir=<P>; close(P); open(F, ">", $dir."/variable-perl.txt"); close(F);'],
       ['config-perl', 'perl', 'open(P, "<", "./root.txt"); my $dir = <P>; close(P); open(F, ">", $dir."/config-perl.txt"); close(F);'],
       ['env-perl', 'perl', 'open(F, ">", $ENV{OUTPUT_ROOT}."/env-perl.txt"); close(F);'],
       ['cd-sh', 'sh', `cd ${JSON.stringify(fx.filmDir)}; echo value > cd-sh.txt`],
