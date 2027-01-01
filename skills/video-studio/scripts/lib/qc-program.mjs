@@ -3,6 +3,7 @@ import { existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, 
 import { basename, extname, isAbsolute, sep, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rejectVoidedImage, VALID_LINEAGE_SOURCES, buildLineageIndex, readOrders } from './audit.mjs';
+import { findLatestFrameReuse, verifyFrameReuseContract } from './frame-reuse.mjs';
 import { resolveDeriveProvenance } from './orders.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readJsonFile, readShots, warmthUnitOf } from './film.mjs';
@@ -947,7 +948,7 @@ export function hasLastReference(shot) {
 }
 
 // 同一指纹的收取、导入记录都要核对。后来的改名不能抹掉原槽位。
-export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, ordering = false }) {
+export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, ordering = false, onReuse = null }) {
   const byId = new Map(orders.filter(r => r?.type === 'order').map(r => [r.order_id, r]));
   const signals = new Set();
   const mismatch = () => {
@@ -961,20 +962,32 @@ export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, o
   }
   signal(endpoint);
   for (const input of inputs) {
-    rejectVoidedImage(orders, input.sha256);
-    filename(input.file);
+    const sha = typeof input.sha256 === 'string' ? input.sha256.trim().toLowerCase() : '';
+    rejectVoidedImage(orders, sha);
+    const reuse = endpoint && sha ? findLatestFrameReuse(orders, shotId, sha) : null;
+    const reuseMatched = Boolean(reuse && reuse.endpoint === endpoint);
+    if (!reuseMatched) filename(input.file);
+    let hasSameShotLineage = false;
     for (const row of orders) {
       if (!VALID_LINEAGE_SOURCES.includes(row?.source)) continue;
       for (const file of row.files ?? [row]) {
-        if (!input.sha256 || file?.sha256?.toLowerCase() !== input.sha256) continue;
+        if (!sha || file?.sha256?.toLowerCase() !== sha) continue;
         const order = row.order_id && byId.get(row.order_id);
+        let rowHasSameShot = false;
         for (const entry of [order, row, file]) {
-          // 旧首端下单允许多镜共用已分别验过的同一素材，仍核对所有槽位。
-          if (entry?.shot && entry.shot !== shotId && (!ordering || endpoint === 'last')) mismatch();
-          signal(entry?.slot);
+          // 旧首端下单允许多镜共用已分别验过的同一素材，仍核对所有槽位；复用登记严禁跨镜头。
+          if (entry?.shot && entry.shot !== shotId && (reuseMatched || !ordering || endpoint === 'last')) mismatch();
+          if (entry?.shot === shotId) rowHasSameShot = true;
+          if (!reuseMatched) signal(entry?.slot);
         }
-        filename(file.path);
+        if (rowHasSameShot) hasSameShotLineage = true;
+        if (!reuseMatched) filename(file.path);
       }
+    }
+    if (reuseMatched) {
+      if (!hasSameShotLineage) mismatch();
+      signal(reuse.endpoint);
+      onReuse?.(reuse, input);
     }
   }
   if (!ordering && !dual && signals.has('last')) {
@@ -1057,8 +1070,13 @@ export function runProgramQc({
     );
   }
 
+  const resolvedImagePath = imagePath
+    ? (!isAbsolute(imagePath) && filmDir && !existsSync(imagePath) && existsSync(resolve(filmDir, imagePath))
+      ? resolve(filmDir, imagePath)
+      : resolve(imagePath))
+    : null;
   if (videoPath) assertRawClipAllowed(resolve(videoPath), { filmDir, role });
-  if (imagePath) assertRawClipAllowed(resolve(imagePath), { filmDir, role });
+  if (resolvedImagePath) assertRawClipAllowed(resolvedImagePath, { filmDir, role });
   const loadedThr = loadThresholds({ thresholdsPath, env, configPath });
   const { thresholds, source: thresholdSource } = loadedThr;
 
@@ -1101,12 +1119,55 @@ export function runProgramQc({
     return computeRgbStatsFromBuffer(decoded.buffer, 1);
   };
   let range;
+  let matchedReuse = null;
+  let frameReuseBinding = null;
   if (!videoPath) {
+    const orders = filmDir ? readOrders(filmDir) : [];
+    const imageSha = resolvedImagePath && existsSync(resolvedImagePath) ? sha256File(resolvedImagePath) : null;
     binding.endpoint = resolveFrameEndpoint({
-      orders: filmDir ? readOrders(filmDir) : [], shotId, endpoint, dual,
-      inputs: [{ file:imagePath, sha256:existsSync(imagePath) ? sha256File(imagePath) : null }],
+      orders, shotId, endpoint, dual,
+      inputs: [{ file: imagePath, sha256: imageSha }],
+      onReuse: (reuse) => {
+        matchedReuse = reuse;
+      },
     });
+    if (matchedReuse) {
+      verifyFrameReuseContract(matchedReuse, {
+        filmDir,
+        film,
+        shot,
+        shotId,
+        contract,
+        endpoint: binding.endpoint,
+        env,
+        configPath,
+      });
+    }
     const ref = frameReference(filmDir, shot, binding.endpoint, { optional:!dual });
+    if (matchedReuse) {
+      if (matchedReuse.reference_sha256 && ref && matchedReuse.reference_sha256.toLowerCase() !== ref.sha256.toLowerCase()) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'REUSE_CONTRACT_CHANGED',
+          '静帧复用登记绑定的目标端点参考图已变化（请按现行已签契约重新登记复用）',
+          {
+            shot: shotId,
+            endpoint: binding.endpoint,
+            sha256: matchedReuse.sha256,
+            reuse_reference_sha256: matchedReuse.reference_sha256,
+            current_reference_sha256: ref.sha256,
+          },
+        );
+      }
+      frameReuseBinding = {
+        shot: matchedReuse.shot,
+        sha256: matchedReuse.sha256,
+        endpoint: matchedReuse.endpoint,
+        contract_sha256: matchedReuse.contract_sha256,
+        shot_fingerprint: matchedReuse.shot_fingerprint,
+        registered_at: matchedReuse.registered_at || null,
+      };
+    }
     if (ref) binding.reference = ref;
     if (ref && (binding.endpoint === 'last' || refLuma === null || refWarmth === null)) {
       const stats = measure(ref);
@@ -1410,8 +1471,8 @@ export function runProgramQc({
   }
 
   // Image checks: grain + ref_stats (when --image is provided)
-  if (imagePath) {
-    const absImage = resolve(imagePath);
+  if (resolvedImagePath) {
+    const absImage = resolvedImagePath;
     const grainCfg = thresholds?.grain || {};
     const grainInfo = computeGrainScore(absImage, {
       targetWidth: grainCfg.target_width ?? 2048,
@@ -1525,6 +1586,7 @@ export function runProgramQc({
     contract_sha256: contract?.contract_sha256 || null,
     input: inputInfo,
     ...binding,
+    ...(frameReuseBinding ? { frame_reuse: frameReuseBinding } : {}),
     ...(endpoints && { endpoints }),
     calibration: anyUncalibrated ? 'uncalibrated' : 'calibrated',
     uncalibrated: anyUncalibrated,
