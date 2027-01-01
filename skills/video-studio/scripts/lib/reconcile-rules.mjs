@@ -13,6 +13,7 @@ export const MINUTE = 60;
 export const HOUR = 60 * MINUTE;
 
 export const DEFAULT_QUEUE_TIMEOUT_SEC = 30 * MINUTE;
+export const UNKNOWN_ACCEPTANCE_SEC = 2 * HOUR;
 export const DISK_LOW_GB = 50;
 export const BUDGET_WARN_RATIO = 0.8;
 export const LATE_CLASH_REPEAT_SEC = 20 * MINUTE;
@@ -479,6 +480,24 @@ function ruleOrderAge(ctx, rule, since) {
   return since != null && elapsedSec(ctx, since) >= rule.deadline_sec;
 }
 
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasPlatformOrderId(order, progressLines) {
+  if (nonEmptyString(order?.platform_order_id)) return true;
+  if (!Array.isArray(progressLines)) return false;
+  return progressLines.some((p) => nonEmptyString(p?.platform_order_id));
+}
+
+function isUnknownAcceptance(ctx, order, progressLines, since) {
+  const step = typeof order?.step === 'string' ? order.step : '';
+  if (!isPaidStep(step)) return false;
+  if (hasPlatformOrderId(order, progressLines)) return false;
+  if (hasStarted(progressLines)) return false;
+  return since != null && elapsedSec(ctx, since) >= UNKNOWN_ACCEPTANCE_SEC;
+}
+
 function evaluateOrders(ctx, index, push) {
   const { film } = ctx;
   for (const order of index.orders.values()) {
@@ -492,6 +511,33 @@ function evaluateOrders(ctx, index, push) {
     }
     const step = typeof order.step === 'string' ? order.step : '';
     const base = { subject: id, shot: order.shot ?? null, since, owner: order.owner };
+    const progressLines = index.progress.get(id);
+
+    // 下单满 2 小时仍无平台单号且未开始生成：标为受理未知，只出一条一次性提醒，不再写「已接单、排队」也不重复催收。
+    if (isUnknownAcceptance(ctx, order, progressLines, since)) {
+      const unknownRule = {
+        ...ruleById('queue_timeout'),
+        deadline_sec: UNKNOWN_ACCEPTANCE_SEC,
+        once: true,
+        repeat_sec: null,
+        action: 'check_order',
+        action_zh: '核对受理未知订单（只查不重下）',
+      };
+      push(makeAction(ctx, unknownRule, {
+        ...base,
+        owner: undefined,
+        subject: `${id}>unknown_acceptance`,
+        reason: `单 ${id}（${step}）下单 ${fmtAge(ctx, since)} 仍无平台单号，受理未知：只查平台历史和素材库核对，不重下、不自动催收`,
+        details: {
+          order_id: id,
+          step,
+          state: 'unknown_acceptance',
+          unknown_acceptance_sec: UNKNOWN_ACCEPTANCE_SEC,
+          no_reorder: true,
+        },
+      }));
+      continue;
+    }
 
     if (IMAGE_STEP_RE.test(step)) {
       const rule = ruleById('image_uncollected');
@@ -517,7 +563,7 @@ function evaluateOrders(ctx, index, push) {
     }
 
     const queue = { ...ruleById('queue_timeout'), deadline_sec: ctx.queueTimeoutSec };
-    if (!hasStarted(index.progress.get(id)) && ruleOrderAge(ctx, queue, since)) {
+    if (!hasStarted(progressLines) && ruleOrderAge(ctx, queue, since)) {
       push(makeAction(ctx, queue, {
         ...base,
         owner: undefined,

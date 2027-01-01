@@ -1,0 +1,496 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createTempEnv, FIXTURES_DIR, writeSyntheticPng } from './fixtures/helpers.mjs';
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+import { signGate } from './fixtures/accept/make-film.mjs';
+import { sha256Buffer, sha256File } from '../scripts/lib/film.mjs';
+import {
+  listOrders,
+  appendOrderRecord,
+} from '../scripts/lib/orders.mjs';
+import {
+  computeDue,
+  SUPERSEDE_POLICY,
+} from '../scripts/lib/reconcile-rules.mjs';
+
+const SKILL_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const VS_BIN = join(SKILL_ROOT, 'scripts', 'vs.mjs');
+const TICK_SCRIPT = join(SKILL_ROOT, 'scripts', 'vs-tick.py');
+
+const OPTS = {
+  at: '2026-12-31T06:11:56.042Z',
+  directorDevice: 'dev-local',
+  buildSession: 'sess-build',
+};
+
+function makeFilmSnapshot(overrides = {}) {
+  return {
+    codename: 'unit-ua',
+    status: 'active',
+    director_session: 'sess-director',
+    workers: [
+      { role: 'art', model_group: 'video-art', managed_by: 'model-group', session_id: 'sess-exec', worker_id: null },
+    ],
+    shots: [{ id: 'S01', owner: 'sess-exec' }],
+    orders: [],
+    qc: [],
+    approvals: { requests: [], decisions: [] },
+    master: null,
+    acceptance: { requests: [], results: [] },
+    disk_free_gb: 200,
+    ...overrides,
+  };
+}
+
+function makeSignedFilmFixture(t) {
+  const tmp = createTempEnv('vs-ua-');
+  t.after(tmp.cleanup);
+  const signing = createTestSigningEnv(tmp.root, tmp.env);
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  writeFileSync(join(dir, 'orders.jsonl'), '');
+
+  const ref = 'characters/ai/sheet.png';
+  const filmPath = join(dir, 'film.json');
+  const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+  film.required_chain = ['keyframe'];
+  film.egress_allowlist = [
+    { pattern: 'characters/ai/**', services: ['mivo', 'mj-web'], requires_gate: 'g0' },
+  ];
+  writeFileSync(filmPath, JSON.stringify(film));
+  mkdirSync(join(dir, ref, '..'), { recursive: true });
+  writeSyntheticPng(join(dir, ref), 320, 180, ref);
+  const refSha = sha256File(join(dir, ref));
+  const biblePath = join(dir, 'bible.json');
+  writeFileSync(biblePath, JSON.stringify({ ...JSON.parse(readFileSync(biblePath, 'utf8')), approved_refs: [refSha] }));
+
+  const cast = join(dir, 'cast/v8-production');
+  mkdirSync(cast, { recursive: true });
+  const snapshot = Buffer.from(JSON.stringify({
+    kit: { id: 'test-kit', model: 'midjourney', version: '9', channels: ['mj-web-9'] },
+  }));
+  const id = sha256Buffer(snapshot);
+  writeFileSync(join(cast, 'current'), id);
+  writeFileSync(join(cast, `${id}.json`), snapshot);
+
+  signGate(signing, dir, 'egress', ['film.json']);
+  grantSignedBudget(dir, signing, { gate: 'g0', videoModel: 'minimax-h3' });
+
+  const run = (expectedStatus, ...args) => {
+    const res = signing.runVs([...args, '--film', dir, '--json']);
+    assert.equal(res.status, expectedStatus, `${args.join(' ')}\nstdout=${res.stdout}\nstderr=${res.stderr}`);
+    return JSON.parse(res.stdout);
+  };
+
+  run(0, 'intent', 'add', '--id', 'auth', '--quote', '本片按签批准许主控推进', '--message', 'test-1',
+    '--at', '2026-12-26T00:00:00.000Z');
+  run(0, 'standing', 'record', '--intent', 'auth', '--at', '2026-12-26T00:01:00.000Z');
+  return { dir, ref, run, signing };
+}
+
+test('SC1 账本读回：下单满 2 小时无平台单号读回 unknown_acceptance，有平台单号或未满 2 小时保持 pending', (t) => {
+  const tmp = createTempEnv('vs-ua-list-');
+  t.after(tmp.cleanup);
+  const dir = join(tmp.root, 'film');
+  mkdirSync(dir, { recursive: true });
+
+  const nowIso = '2026-12-31T06:11:56.042Z';
+  const rows = [
+    { type: 'order', order_id: 'ord-no-pid-2h', service: 'mj-web', shot: 'S01', version: 1, step: 'keyframe', slot: 'last', dedupe_key: 'S01|1|keyframe||last', created_at: '2026-12-31T04:11:56.042Z' },
+    { type: 'order', order_id: 'ord-blank-pid-3h', service: 'mivo', shot: 'S02', version: 1, step: 'video', dedupe_key: 'S02|1|video|', platform_order_id: '   ', created_at: '2026-12-31T03:11:56.042Z' },
+    { type: 'order', order_id: 'ord-under-2h', service: 'mj-web', shot: 'S03', version: 1, step: 'keyframe', dedupe_key: 'S03|1|keyframe|', created_at: '2026-12-31T04:11:57.042Z' },
+    { type: 'order', order_id: 'ord-with-pid-4h', service: 'mivo', shot: 'S04', version: 1, step: 'video', dedupe_key: 'S04|1|video|', platform_order_id: 'plat-ok-1', created_at: '2026-12-31T02:11:56.042Z' },
+    { type: 'order', order_id: 'ord-prog-pid-4h', service: 'mivo', shot: 'S05', version: 1, step: 'video', dedupe_key: 'S05|1|video|', created_at: '2026-12-31T02:11:56.042Z' },
+    { type: 'progress', order_id: 'ord-prog-pid-4h', state: 'queued', platform_order_id: 'plat-prog-2', at: '2026-12-31T02:12:00.000Z' },
+    { type: 'order', order_id: 'ord-collected-5h', service: 'mj-web', shot: 'S06', version: 1, step: 'keyframe', dedupe_key: 'S06|1|keyframe|', created_at: '2026-12-31T01:11:56.042Z' },
+    { type: 'collect', source: 'collect', order_id: 'ord-collected-5h', shot: 'S06', step: 'keyframe', files: [{ path: 'shots/S06/v1/first.png', sha256: '1111' }], collected_at: '2026-12-31T01:30:00.000Z' },
+    { type: 'order', order_id: 'ord-failed-5h', service: 'mj-web', shot: 'S07', version: 1, step: 'keyframe', dedupe_key: 'S07|1|keyframe|', created_at: '2026-12-31T01:11:56.042Z' },
+    { type: 'fail', order_id: 'ord-failed-5h', reason: 'cancelled', failed_at: '2026-12-31T01:40:00.000Z' },
+    { type: 'order', order_id: 'ord-bad-ts', service: 'mj-web', shot: 'S08', version: 1, step: 'keyframe', dedupe_key: 'S08|1|keyframe|', created_at: 'not-a-timestamp' },
+    { type: 'order', order_id: 'ord-render-5h', service: 'mivo', shot: 'S09', version: 1, step: 'render', dedupe_key: 'S09|1|render|', created_at: '2026-12-31T01:11:56.042Z' },
+  ];
+  for (const row of rows) appendOrderRecord(dir, row);
+  const ledgerBefore = readFileSync(join(dir, 'orders.jsonl'), 'utf8');
+
+  const all = listOrders(dir, { now: nowIso }).orders;
+  const byId = new Map(all.map((o) => [o.order_id, o]));
+
+  assert.equal(byId.get('ord-no-pid-2h').state, 'unknown_acceptance');
+  assert.equal(byId.get('ord-no-pid-2h').platform_order_id, null);
+  assert.equal(byId.get('ord-blank-pid-3h').state, 'unknown_acceptance');
+  assert.equal(byId.get('ord-blank-pid-3h').platform_order_id, null);
+  assert.equal(byId.get('ord-under-2h').state, 'pending');
+  assert.equal(byId.get('ord-with-pid-4h').state, 'pending');
+  assert.equal(byId.get('ord-with-pid-4h').platform_order_id, 'plat-ok-1');
+  assert.equal(byId.get('ord-prog-pid-4h').state, 'pending');
+  assert.equal(byId.get('ord-prog-pid-4h').platform_order_id, 'plat-prog-2');
+  assert.equal(byId.get('ord-collected-5h').state, 'collected');
+  assert.equal(byId.get('ord-failed-5h').state, 'failed');
+  assert.equal(byId.get('ord-bad-ts').state, 'pending');
+  assert.equal(byId.get('ord-render-5h').state, 'pending');
+
+  // --pending 仍包含 unknown_acceptance，且 listOrders 不改写原账本
+  const pendingOnly = listOrders(dir, { pending: true, now: nowIso }).orders;
+  const pendingIds = new Set(pendingOnly.map((o) => o.order_id));
+  assert.ok(pendingIds.has('ord-no-pid-2h'));
+  assert.ok(pendingIds.has('ord-blank-pid-3h'));
+  assert.ok(pendingIds.has('ord-with-pid-4h'));
+  assert.ok(!pendingIds.has('ord-collected-5h'));
+  assert.ok(!pendingIds.has('ord-failed-5h'));
+  assert.equal(readFileSync(join(dir, 'orders.jsonl'), 'utf8'), ledgerBefore);
+
+  // 非法时间参数明确报错
+  assert.throws(() => listOrders(dir, { now: 'invalid-date' }), /INVALID_TIME|无效的时间参数/);
+
+  // 真实 CLI 路径（vs.mjs order list --pending --json）按系统当前时间读回 unknown_acceptance
+  const cliDir = join(tmp.root, 'film-cli');
+  mkdirSync(cliDir, { recursive: true });
+  const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+  appendOrderRecord(cliDir, {
+    type: 'order', order_id: 'cli-ua-1', service: 'mj-web', shot: 'S01', version: 1,
+    step: 'keyframe', dedupe_key: 'S01|1|keyframe|', created_at: threeHoursAgo,
+  });
+  appendOrderRecord(cliDir, {
+    type: 'order', order_id: 'cli-ok-1', service: 'mj-web', shot: 'S02', version: 1,
+    step: 'keyframe', dedupe_key: 'S02|1|keyframe|', platform_order_id: 'plat-cli-1', created_at: threeHoursAgo,
+  });
+  const cli = spawnSync(process.execPath, [VS_BIN, 'order', 'list', '--film', cliDir, '--pending', '--json'], {
+    encoding: 'utf8',
+    env: { ...process.env },
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+  const cliOrders = new Map(JSON.parse(cli.stdout).orders.map((o) => [o.order_id, o]));
+  assert.equal(cliOrders.get('cli-ua-1').state, 'unknown_acceptance');
+  assert.equal(cliOrders.get('cli-ok-1').state, 'pending');
+});
+
+test('SC1 受理未知状态不放宽重复下单检查：同去重键报 CHECK_ORDER_FIRST，复用单号报 DUPLICATE_ORDER_ID', (t) => {
+  const { dir, ref, run } = makeSignedFilmFixture(t);
+  const added = run(0, 'order', 'add', '--service', 'mj-web', '--shot', 'S06',
+    '--maker-model', 'mj-9', '--order', 'ord-ua-dup', '--step', 'keyframe', '--slot', 'last', '--refs', ref);
+  assert.equal(added.ok, true);
+
+  // 把原单时间回拨到 3 小时前，模拟真实落盘后 2 小时仍无平台单号
+  const ledgerPath = join(dir, 'orders.jsonl');
+  const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+  const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  rows[0].created_at = threeHoursAgo;
+  writeFileSync(ledgerPath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+
+  const listed = run(0, 'order', 'list', '--service', 'mj-web', '--pending').orders;
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].order_id, 'ord-ua-dup');
+  assert.equal(listed[0].state, 'unknown_acceptance');
+
+  // 同一去重键换新单号再下：仍被 CHECK_ORDER_FIRST 拒绝（exit 3）
+  const dupKey = run(3, 'order', 'add', '--service', 'mj-web', '--shot', 'S06',
+    '--maker-model', 'mj-9', '--order', 'ord-ua-dup-2', '--step', 'keyframe', '--slot', 'last', '--refs', ref);
+  assert.equal(dupKey.code, 'CHECK_ORDER_FIRST');
+
+  // 复用同一单号（换槽位避开去重键）：仍被 standing/重复检查拒绝（exit 3），不写新行
+  const beforeLines = readFileSync(ledgerPath, 'utf8').trim().split('\n').length;
+  const dupId = run(3, 'order', 'add', '--service', 'mj-web', '--shot', 'S06',
+    '--maker-model', 'mj-9', '--order', 'ord-ua-dup', '--step', 'keyframe', '--slot', 'first', '--refs', ref);
+  assert.ok(['CHECK_ORDER_FIRST', 'DUPLICATE_ORDER_ID'].includes(dupId.code), dupId.code);
+  assert.equal(readFileSync(ledgerPath, 'utf8').trim().split('\n').length, beforeLines);
+});
+
+test('SC2 对账计算：受理未知单只出一条一次性提醒（含「受理未知」、不含「已接单」），有平台单号排队超时仍按原措辞', () => {
+  const at = '2027-01-01T12:06:00.000Z';
+  const orders = [
+    // 31 小时 54 分钟无平台单号（贴近真实历史样本形态）
+    {
+      type: 'order', order_id: 'ord-hist-img', service: 'mj-web', shot: 'S01', step: 'keyframe',
+      slot: 'last', owner: 'sess-exec', created_at: '2026-12-31T04:11:56.042Z',
+    },
+    // 恰好满 2 小时且 platform_order_id 为纯空白的视频单
+    {
+      type: 'order', order_id: 'ord-hist-vid', service: 'mivo', shot: 'S02', step: 'video',
+      duration_sec: 5, owner: 'sess-exec', platform_order_id: '  ', created_at: '2027-01-01T10:06:00.000Z',
+    },
+    // 有平台单号且排队超时 3 小时（未开始生成）
+    {
+      type: 'order', order_id: 'ord-accepted-vid', service: 'mivo', shot: 'S03', step: 'video',
+      duration_sec: 5, owner: 'sess-exec', platform_order_id: 'plat-accepted-1', created_at: '2027-01-01T09:06:00.000Z',
+    },
+    // 通过 progress 带平台单号但仍排队 3 小时
+    {
+      type: 'order', order_id: 'ord-prog-accepted', service: 'mivo', shot: 'S04', step: 'video',
+      duration_sec: 5, owner: 'sess-exec', created_at: '2027-01-01T09:06:00.000Z',
+    },
+    {
+      type: 'progress', order_id: 'ord-prog-accepted', state: 'queued', platform_order_id: 'plat-prog-queued',
+      at: '2027-01-01T09:07:00.000Z',
+    },
+  ];
+
+  const due = computeDue({ films: [makeFilmSnapshot({ orders })] }, { ...OPTS, at }).due;
+
+  const forOrder = (oid) => due.filter((a) => a.subject === oid || a.subject.startsWith(`${oid}>`) || a.details?.order_id === oid);
+
+  // 1) 无平台单号历史图单：只出一条提醒，once: true，含「受理未知」，不含「已接单」或「排队」，不含补单策略
+  const imgActions = forOrder('ord-hist-img');
+  assert.equal(imgActions.length, 1, `应只出 1 条提醒，实际：${imgActions.map((a) => a.key).join(', ')}`);
+  const [imgA] = imgActions;
+  assert.equal(imgA.rule, 'queue_timeout');
+  assert.equal(imgA.key, 'unit-ua|queue_timeout|ord-hist-img>unknown_acceptance');
+  assert.equal(imgA.role, 'director');
+  assert.equal(imgA.target, 'sess-director');
+  assert.equal(imgA.once, true);
+  assert.equal(imgA.repeat_sec, null);
+  assert.equal(imgA.action, 'check_order');
+  assert.match(imgA.reason, /受理未知/);
+  assert.doesNotMatch(imgA.reason, /已接单/);
+  assert.doesNotMatch(imgA.reason, /排队/);
+  assert.equal(imgA.details.state, 'unknown_acceptance');
+  assert.equal(imgA.details.no_reorder, true);
+  assert.equal(imgA.details.supersede, undefined);
+
+  // 2) 纯空白 platform_order_id 满 2 小时视频单：同样只出一条一次性受理未知提醒
+  const vidActions = forOrder('ord-hist-vid');
+  assert.equal(vidActions.length, 1, `应只出 1 条提醒，实际：${vidActions.map((a) => a.key).join(', ')}`);
+  assert.equal(vidActions[0].once, true);
+  assert.match(vidActions[0].reason, /受理未知/);
+  assert.doesNotMatch(vidActions[0].reason, /已接单/);
+
+  // 3) 有平台单号且排队超时：保持原有 queue_timeout 措辞（含「已接单、排队」）、非一次性、带补单约束
+  const accActions = forOrder('ord-accepted-vid');
+  const accQueue = accActions.find((a) => a.rule === 'queue_timeout');
+  assert.ok(accQueue, '有平台单号排队超时应保留 queue_timeout');
+  assert.equal(accQueue.key, 'unit-ua|queue_timeout|ord-accepted-vid');
+  assert.equal(accQueue.once, false);
+  assert.match(accQueue.reason, /已接单、排队/);
+  assert.deepEqual(accQueue.details.supersede, SUPERSEDE_POLICY);
+  assert.ok(accActions.some((a) => a.rule === 'media_uncollected'));
+  assert.ok(accActions.some((a) => a.rule === 'external_stale'));
+
+  // 4) progress 带平台单号但未开始：同样保留原排队超时提醒，不误判受理未知
+  const progQueue = forOrder('ord-prog-accepted').find((a) => a.rule === 'queue_timeout');
+  assert.ok(progQueue);
+  assert.equal(progQueue.once, false);
+  assert.match(progQueue.reason, /已接单、排队/);
+
+  // 5) 暂停区间扣除后有效耗时不足 2 小时：不标受理未知
+  const pausedFilm = makeFilmSnapshot({
+    orders: [{
+      type: 'order', order_id: 'ord-paused', service: 'mj-web', shot: 'S01', step: 'keyframe',
+      owner: 'sess-exec', created_at: '2027-01-01T09:06:00.000Z',
+    }],
+    intervals: [[Date.parse('2027-01-01T09:30:00.000Z'), Date.parse('2027-01-01T11:30:00.000Z')]],
+  });
+  const pausedDue = computeDue({ films: [pausedFilm] }, { ...OPTS, at }).due;
+  assert.ok(!pausedDue.some((a) => a.details?.state === 'unknown_acceptance'), '扣除暂停后仅 1 小时，不应标受理未知');
+});
+
+test('SC2 真实 vs-tick.py 连续 25 轮（首轮 + 之后 24 轮，跨越 48 小时）对账不重复、不升级', (t) => {
+  const tmp = createTempEnv('vs-ua-tick-');
+  t.after(tmp.cleanup);
+
+  const filmsRoot = join(tmp.root, 'films');
+  const filmDir = join(filmsRoot, 'demo-ua');
+  const stateDir = join(tmp.root, 'state');
+  mkdirSync(filmDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify({
+    codename: 'demo-ua',
+    status: 'active',
+    director_session: 'sess-director',
+  }));
+  writeFileSync(join(filmDir, 'shots.json'), JSON.stringify({
+    shots: [{ id: 'S01', owner: 'sess-exec' }],
+  }));
+  writeFileSync(join(filmDir, 'workers.jsonl'), `${JSON.stringify({
+    role: 'art', model_group: 'video-art', managed_by: 'model-group', session_id: 'sess-exec', worker_id: null,
+  })}\n`);
+  // 一张下单于 2026-12-31T04:11:56.042Z、没有平台单号的历史订单
+  writeFileSync(join(filmDir, 'orders.jsonl'), `${JSON.stringify({
+    type: 'order',
+    order_id: 'ord-ua-hist',
+    service: 'mj-web',
+    shot: 'S01',
+    version: 1,
+    step: 'keyframe',
+    slot: 'last',
+    owner: 'sess-exec',
+    created_at: '2026-12-31T04:11:56.042Z',
+  })}\n`);
+
+  const pyCode = `
+import importlib.util, json, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("vs_tick", sys.argv[1])
+vs_tick = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vs_tick)
+
+class FakeClient:
+    def __init__(self):
+        self.dispatches = []
+    def call(self, method, params):
+        if method == "sessions.dispatch":
+            self.dispatches.append(params)
+            return {"ok": True, "session_id": params.get("target_session_id", "fixer-1")}
+        return {"ok": True}
+
+client = FakeClient()
+env = {
+    "PATH": sys.argv[4],
+    "VIDEO_STUDIO_TICK_MODE": "ring",
+    "VIDEO_STUDIO_SELF_DEVICE": "dev-local",
+    "VIDEO_STUDIO_DIRECTOR_DEVICE": "dev-local",
+    "VIDEO_STUDIO_FILMS_ROOT": sys.argv[2],
+    "VIDEO_STUDIO_STATE_DIR": sys.argv[3],
+}
+# 起始时间：下单后 3 小时（2026-12-31T07:11:56Z），之后跑 24 轮（每轮间隔 2 小时，总跨度 48 小时 > 24h 去重窗）
+base_ts = 1798701116.0
+rounds = []
+for i in range(25):
+    before = len(client.dispatches)
+    summary = vs_tick.run_once(
+        client=client,
+        mode="ring",
+        now=base_ts + i * 7200.0,
+        directory=Path(sys.argv[3]),
+        env=env,
+    )
+    order_dispatches = [
+        d for d in client.dispatches[before:]
+        if "ord-ua-hist" in d.get("message", "") and d.get("title") != "对账会话状态检查"
+    ]
+    rounds.append({
+        "round": i + 1,
+        "due": summary["due"],
+        "fresh": summary["fresh"],
+        "rung": summary["rung"],
+        "unstuck": summary["unstuck"],
+        "reported": summary["reported"],
+        "order_dispatches": order_dispatches,
+    })
+
+log_path = Path(sys.argv[3]) / "due-log.jsonl"
+log_rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+order_log_rows = [r for r in log_rows if "ord-ua-hist" in r.get("key", "")]
+print(json.dumps({
+    "total_order_dispatches": sum(len(r["order_dispatches"]) for r in rounds),
+    "order_log_rows": order_log_rows,
+    "rounds": rounds,
+}, ensure_ascii=False))
+`;
+
+  const py = spawnSync('python3', ['-c', pyCode, TICK_SCRIPT, filmsRoot, stateDir, process.env.PATH || ''], {
+    encoding: 'utf8',
+    env: { ...process.env },
+  });
+  assert.equal(py.status, 0, `python3 失败：${py.stderr}`);
+  const out = JSON.parse(py.stdout);
+
+  assert.equal(out.total_order_dispatches, 1, `25 轮（跨 48 小时）内该单应只发 1 次提醒，实际：${out.total_order_dispatches}`);
+  assert.equal(out.order_log_rows.length, 1, `due-log.jsonl 中该单应只有 1 条记录，实际：${out.order_log_rows.length}`);
+  assert.equal(out.order_log_rows[0].key, 'demo-ua|queue_timeout|ord-ua-hist>unknown_acceptance');
+  assert.equal(out.order_log_rows[0].level, 0);
+  assert.equal(out.order_log_rows[0].outcome, 'rung');
+
+  assert.equal(out.rounds[0].order_dispatches.length, 1);
+  const msg = out.rounds[0].order_dispatches[0].message;
+  assert.match(msg, /受理未知/);
+  assert.doesNotMatch(msg, /已接单/);
+
+  for (let i = 1; i < out.rounds.length; i += 1) {
+    const r = out.rounds[i];
+    assert.equal(r.order_dispatches.length, 0, `第 ${r.round} 轮不应重复发该单提醒`);
+  }
+});
+
+test('SC2 跨越 2 小时边界：2 小时前曾触发过普通排队提醒，满 2 小时后受理未知只发 1 次且后续 24 轮不重复', (t) => {
+  const tmp = createTempEnv('vs-ua-cross-');
+  t.after(tmp.cleanup);
+
+  const filmsRoot = join(tmp.root, 'films');
+  const filmDir = join(filmsRoot, 'demo-cross');
+  const stateDir = join(tmp.root, 'state');
+  mkdirSync(filmDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  writeFileSync(join(filmDir, 'film.json'), JSON.stringify({
+    codename: 'demo-cross',
+    status: 'active',
+    director_session: 'sess-director',
+  }));
+  writeFileSync(join(filmDir, 'shots.json'), JSON.stringify({
+    shots: [{ id: 'S01', owner: 'sess-exec' }],
+  }));
+  writeFileSync(join(filmDir, 'workers.jsonl'), `${JSON.stringify({
+    role: 'art', model_group: 'video-art', managed_by: 'model-group', session_id: 'sess-exec', worker_id: null,
+  })}\n`);
+  writeFileSync(join(filmDir, 'orders.jsonl'), `${JSON.stringify({
+    type: 'order',
+    order_id: 'ord-cross-1',
+    service: 'mj-web',
+    shot: 'S01',
+    version: 1,
+    step: 'keyframe',
+    owner: 'sess-exec',
+    created_at: '2026-12-31T04:00:00.000Z',
+  })}\n`);
+
+  const pyCode = `
+import importlib.util, json, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("vs_tick", sys.argv[1])
+vs_tick = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vs_tick)
+
+class FakeClient:
+    def __init__(self):
+        self.dispatches = []
+    def call(self, method, params):
+        if method == "sessions.dispatch":
+            self.dispatches.append(params)
+            return {"ok": True, "session_id": params.get("target_session_id", "fixer-1")}
+        return {"ok": True}
+
+client = FakeClient()
+env = {
+    "PATH": sys.argv[4],
+    "VIDEO_STUDIO_TICK_MODE": "ring",
+    "VIDEO_STUDIO_SELF_DEVICE": "dev-local",
+    "VIDEO_STUDIO_DIRECTOR_DEVICE": "dev-local",
+    "VIDEO_STUDIO_FILMS_ROOT": sys.argv[2],
+    "VIDEO_STUDIO_STATE_DIR": sys.argv[3],
+}
+# 2026-12-31T04:00:00Z 的 Unix 时间戳
+t0 = 1798689600.0
+# 先在 45 分钟时跑 1 轮（普通排队超时），再在满 2 小时及之后 24 轮（每 2 小时一轮）跑
+vs_tick.run_once(client=client, mode="ring", now=t0 + 45 * 60, directory=Path(sys.argv[3]), env=env)
+after_pre = len(client.dispatches)
+
+ua_msgs = []
+for i in range(25):
+    before = len(client.dispatches)
+    vs_tick.run_once(client=client, mode="ring", now=t0 + (2 + i * 2) * 3600, directory=Path(sys.argv[3]), env=env)
+    for d in client.dispatches[before:]:
+        if "ord-cross-1" in d.get("message", "") and d.get("title") != "对账会话状态检查":
+            ua_msgs.append({"round": i + 1, "message": d["message"]})
+
+print(json.dumps({"pre_dispatches": after_pre, "post_2h_dispatches": ua_msgs}, ensure_ascii=False))
+`;
+
+  const py = spawnSync('python3', ['-c', pyCode, TICK_SCRIPT, filmsRoot, stateDir, process.env.PATH || ''], {
+    encoding: 'utf8',
+    env: { ...process.env },
+  });
+  assert.equal(py.status, 0, `python3 失败：${py.stderr}`);
+  const out = JSON.parse(py.stdout);
+
+  assert.equal(out.post_2h_dispatches.length, 1, `满 2 小时后 25 轮内该单应只发 1 次受理未知提醒，实际：${out.post_2h_dispatches.length}`);
+  assert.equal(out.post_2h_dispatches[0].round, 1);
+  assert.match(out.post_2h_dispatches[0].message, /受理未知/);
+  assert.doesNotMatch(out.post_2h_dispatches[0].message, /已接单/);
+});
