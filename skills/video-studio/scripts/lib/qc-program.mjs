@@ -947,8 +947,38 @@ export function hasLastReference(shot) {
   return shot?.frames === 'first_last' && Boolean(shot.targets?.last_image?.trim());
 }
 
+// 只对复用图核验本次登记与同一次尝试的程序报告，普通旧首图沿用原有规则。
+function verifyReuseEvidence(reuse, { dir, shot, program, qc }, ordering) {
+  const { shot: shotId, endpoint, sha256 } = reuse;
+  const current = shot ?? findShot(readShots(dir), shotId);
+  const ref = frameReference(dir, current, endpoint);
+  const contract = buildShotContract(dir, shotId);
+  verifyFrameReuseContract(reuse, { filmDir: dir, shotId, contract, endpoint, ref });
+  const reject = () => {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '复用图须按本次登记的端点和契约独立重验');
+  };
+  if (ordering) {
+    const report = qc?.data;
+    if (report?.endpoint !== endpoint || report.reference?.endpoint !== endpoint ||
+        report.reference.source_sha256 !== ref.sha256 || report.reference.source !== ref.source ||
+        report.shot !== shotId || report.attempt !== qc.attempt ||
+        report.contract_sha256 !== contract.contract_sha256 || report.program?.file !== 'program.json') reject();
+    const path = join(dirname(qc.path), 'program.json');
+    if (!existsSync(path)) reject();
+    program = readJsonFile(path, '复用图程序报告');
+    if (program?.attempt !== qc.attempt) reject();
+  }
+  const binding = program?.frame_reuse;
+  if (program?.kind !== 'keyframe' || program.shot !== shotId || program.endpoint !== endpoint ||
+      program.input?.sha256 !== sha256 || program.contract_sha256 !== contract.contract_sha256 ||
+      program.reference?.endpoint !== endpoint || program.reference.sha256 !== ref.sha256 ||
+      program.reference.source !== ref.source || !binding ||
+      ['shot', 'sha256', 'endpoint', 'contract_sha256', 'shot_fingerprint', 'registered_at']
+        .some(key => binding[key] !== reuse[key])) reject();
+}
+
 // 同一指纹的收取、导入记录都要核对。后来的改名不能抹掉原槽位。
-export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, ordering = false, onReuse = null }) {
+export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, ordering = false, onReuse = null, reuseCheck = null }) {
   const byId = new Map(orders.filter(r => r?.type === 'order').map(r => [r.order_id, r]));
   const signals = new Set();
   const mismatch = () => {
@@ -986,6 +1016,7 @@ export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, o
     }
     if (reuseMatched) {
       if (!hasSameShotLineage) mismatch();
+      if (reuseCheck) verifyReuseEvidence(reuse, reuseCheck, ordering);
       signal(reuse.endpoint);
       onReuse?.(reuse, input);
     }

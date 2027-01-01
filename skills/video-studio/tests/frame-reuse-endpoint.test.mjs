@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -866,4 +867,106 @@ test('SC2 resolveFrameEndpoint 多输入时仅对已登记原图忽略冲突信�
       }),
     (err) => err?.ruleCode === 'ENDPOINT_MISMATCH',
   );
+});
+
+test('SC2 默认导入的视频即使改名为 PNG 也不能登记为静帧', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupSignedReuseFixture(t);
+  const run = (...args) => f.runShot('S06', ...args);
+  const clip = join(f.dir, 'shots/S06/v3/first.mp4');
+  check(spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:size=320x180:duration=1',
+    '-c:v', 'mpeg4', clip], { encoding: 'utf8' }));
+  check(run('import', '--source', 'manual', '--file', clip, '--note', '视频素材'));
+  const before = readFileSync(f.ordersPath, 'utf8');
+  const renamed = join(f.dir, 'shots/S06/v3/renamed.png');
+  copyFileSync(clip, renamed);
+  for (const image of [clip, renamed]) {
+    check(run('frame', 'reuse', '--image', image, '--endpoint', 'last', '--reason', '视频反例'), 3, 'NOT_KEYFRAME');
+    assert.equal(readFileSync(f.ordersPath, 'utf8'), before);
+  }
+});
+
+test('SC5 重签后旧程序报告不能出包，重新登记也不能代替重验', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupSignedReuseFixture(t);
+  const run = (...args) => f.runShot('S06', ...args);
+  const image = ['--image', f.histFirstAbs, '--endpoint', 'last'];
+  const register = () => check(run('frame', 'reuse', ...image, '--reason', '改作尾端'));
+  const pack = attempt => run('qc', 'pack', '--kind', 'keyframe', '--attempt', attempt, ...image);
+  register();
+  check(run('qc-program', '--attempt', '1', ...image));
+  check(run('qc-program', '--attempt', '2', ...image));
+  const old = readJson(f.qcPath('S06', 1, 'program.json'));
+  const doc = readJson(f.shotsPath);
+  const shot = doc.shots.find(s => s.id === 'S06');
+  shot.must_keep = [...(shot.must_keep ?? []), '新增契约约束'];
+  save(f.shotsPath, doc);
+  grantSignedBudget(f.dir, f.signing, {
+    gate: 'g1', images: 40, videos: 10, videoSec: 50, videoModel: 'minimax-h3',
+  });
+  const current = run('contract');
+  check(current);
+  assert.notEqual(JSON.parse(current.stdout).contract_sha256, old.contract_sha256);
+  const staleRegistration = pack('1');
+  // 旧版本可把旧程序报告打进新契约的包。用这种已落盘的报告单独验证下单入口。
+  const contractSha = JSON.parse(current.stdout).contract_sha256;
+  save(f.qcPath('S06', 1, 'report.json'), {
+    schema: 1, shot: 'S06', kind: 'keyframe', attempt: 1, result: 'pass',
+    inputs: [{ file: f.histFirstRel, sha256: f.histFirstSha }],
+    endpoint: 'last', reference: { endpoint: 'last', source: old.reference.source, source_sha256: f.lastRefSha },
+    program: { file: 'program.json', pass: true }, contract_sha256: contractSha,
+  });
+  assert.equal(f.passKeyframeQc('S06', 3, f.newFirstAbs, 'first').result, 'pass');
+  const before = readFileSync(f.ordersPath, 'utf8');
+  const order = run('order', 'add', '--order', 'vid-stale', '--step', 'video', '--input', f.newFirstAbs,
+    '--last', f.histFirstAbs, '--version', '1', '--maker-model', 'gpt-test',
+    '--video-model', 'minimax-h3', '--capability', 'mivo.video.minimax-h3');
+  const after = readFileSync(f.ordersPath, 'utf8');
+  register();
+  const staleProgram = pack('2');
+  check(staleRegistration, 3, 'REUSE_CONTRACT_CHANGED');
+  check(order, 3, 'REUSE_CONTRACT_CHANGED');
+  assert.equal(after, before);
+  check(staleProgram, 3, 'ENDPOINT_MISMATCH');
+});
+
+test('SC5 历史尾图改首端不得沿用无端点、无参考图的旧通过报告', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupSignedReuseFixture(t);
+  const run = (...args) => f.runShot('S06', ...args);
+  const current = run('contract');
+  check(current);
+  mkdirSync(f.qcPath('S06', 1, ''), { recursive: true });
+  save(f.qcPath('S06', 1, 'report.json'), {
+    schema: 1, shot: 'S06', kind: 'keyframe', attempt: 1, result: 'pass',
+    inputs: [{ file: f.histLastRel, sha256: f.histLastSha }],
+    contract_sha256: JSON.parse(current.stdout).contract_sha256,
+  });
+  check(run('frame', 'reuse', '--image', f.histLastAbs, '--endpoint', 'first', '--reason', '改作首端'));
+  check(run('frame', 'reuse', '--image', f.histFirstAbs, '--endpoint', 'last', '--reason', '改作尾端'));
+  assert.equal(f.passKeyframeQc('S06', 2, f.histFirstAbs, 'last').result, 'pass');
+  const before = readFileSync(f.ordersPath, 'utf8');
+  check(run('order', 'add', '--order', 'vid-reverse', '--step', 'video', '--input', f.histLastAbs,
+    '--last', f.histFirstAbs, '--version', '1', '--maker-model', 'gpt-test',
+    '--video-model', 'minimax-h3', '--capability', 'mivo.video.minimax-h3'), 3, 'ENDPOINT_MISMATCH');
+  assert.equal(readFileSync(f.ordersPath, 'utf8'), before);
+});
+
+test('SC5 未复用的普通首图仍兼容没有端点和参考的旧通过报告', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupSignedReuseFixture(t);
+  const run = (...args) => f.runShot('S06', ...args);
+  const current = run('contract');
+  check(current);
+  mkdirSync(f.qcPath('S06', 1, ''), { recursive: true });
+  save(f.qcPath('S06', 1, 'report.json'), {
+    schema: 1, shot: 'S06', kind: 'keyframe', attempt: 1, result: 'pass',
+    inputs: [{ file: f.newFirstRel, sha256: f.newFirstSha }],
+    contract_sha256: JSON.parse(current.stdout).contract_sha256,
+  });
+  check(run('frame', 'reuse', '--image', f.histFirstAbs, '--endpoint', 'last', '--reason', '改作尾端'));
+  assert.equal(f.passKeyframeQc('S06', 2, f.histFirstAbs, 'last').result, 'pass');
+  check(run('order', 'add', '--order', 'vid-legacy', '--step', 'video', '--input', f.newFirstAbs,
+    '--last', f.histFirstAbs, '--version', '1', '--maker-model', 'gpt-test',
+    '--video-model', 'minimax-h3', '--capability', 'mivo.video.minimax-h3'));
 });

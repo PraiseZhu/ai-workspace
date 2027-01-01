@@ -202,8 +202,11 @@ function checkOrderReference(dir, contract, report, endpoint) {
 }
 
 function checkOrderSlot(dir, orders, shotId, file, sha256, endpoint) {
-  resolveFrameEndpoint({ orders, shotId, inputs:[{ file, sha256 }], endpoint, ordering:true });
   const qc = findLatestKeyframeQcReport(dir, shotId, sha256);
+  resolveFrameEndpoint({
+    orders, shotId, inputs:[{ file, sha256 }], endpoint, ordering:true,
+    reuseCheck: { dir, qc },
+  });
   if (qc?.data.endpoint && qc.data.endpoint !== endpoint) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '验片报告与视频输入槽位不一致');
   }

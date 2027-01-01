@@ -10,6 +10,7 @@ import {
 } from './audit.mjs';
 import { buildShotContract } from './contract.mjs';
 import { findShot, readFilm, readShots, sha256File } from './film.mjs';
+import { runFfmpegCommand } from './frames.mjs';
 import { withOrderLock } from './orders.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 import { frameReference, hasLastReference } from './qc-program.mjs';
@@ -20,6 +21,18 @@ export const FRAME_REUSE_SCHEMA = 1;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const VALID_ENDPOINTS = new Set(['first', 'last']);
 const VIDEO_ONLY_STEPS = new Set(['video', 'trim']);
+
+// 手工导入的 step 可以只是 import，扩展名也不能证明文件是静帧。
+function isStillImage(file) {
+  const { stdout } = runFfmpegCommand('ffprobe', [
+    '-v', 'error', '-read_intervals', '%+#2', '-count_frames',
+    '-show_entries', 'format=format_name:stream=codec_name,nb_read_frames', '-of', 'json', file,
+  ]);
+  const { format, streams } = JSON.parse(stdout);
+  return /^(png_pipe|jpeg_pipe|webp_pipe|gif|image2)$/.test(format?.format_name)
+    && streams?.length === 1 && ['png', 'mjpeg', 'webp', 'gif'].includes(streams[0].codec_name)
+    && Number(streams[0].nb_read_frames) === 1;
+}
 
 function normalizeSha(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -212,7 +225,7 @@ export function registerFrameReuse(
       });
     }
     const ref = frameReference(dir, shotObj, cleanEndpoint, { optional: !dual });
-    const { relPath, sha256 } = resolveFilmImagePath(dir, image);
+    const { absImage, relPath, sha256 } = resolveFilmImagePath(dir, image);
 
     const coverage = assertScopeCovered(dir, { env, configPath, pubPath, shot: cleanShot });
     const contract = buildShotContract(dir, cleanShot, { env, configPath });
@@ -229,14 +242,12 @@ export function registerFrameReuse(
     const byId = new Map(orders.filter((r) => r?.type === 'order').map((r) => [r.order_id, r]));
     const sameShotRows = [];
     const otherShots = new Set();
-    let hasAnyMatch = false;
     let hasNonVideoSource = false;
 
     for (const row of orders) {
       if (!VALID_LINEAGE_SOURCES.includes(row?.source)) continue;
       for (const file of row.files ?? [row]) {
         if (normalizeSha(file?.sha256) !== sha256) continue;
-        hasAnyMatch = true;
         const order = row.order_id && byId.get(row.order_id);
         const step = String(row.step || order?.step || row.source || '').trim();
         if (!VIDEO_ONLY_STEPS.has(step)) hasNonVideoSource = true;
@@ -285,7 +296,7 @@ export function registerFrameReuse(
       );
     }
 
-    if (hasAnyMatch && !hasNonVideoSource) {
+    if (!hasNonVideoSource || !isStillImage(absImage)) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'NOT_KEYFRAME', '只有静帧原图可以登记端点复用，视频片段不可登记', {
         shot: cleanShot,
         sha256,
