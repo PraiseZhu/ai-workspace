@@ -2077,11 +2077,13 @@ function hasPositiveFrameDescription(shows, nodes) {
 
 const nonModifierAction = /出现|存在|亮着|亮起|点亮|照射|开启|站着|坐着|围坐/u;
 const attributiveAction = /发光|站立|走动|出镜|入镜|入画|在场/gu;
-const safeModifierToken = '(?:[这那该此各多双单整全半]|[零〇一二三四五六七八九十百两\\d]+)(?:[个枚块只把根条片颗座盏件套对排组张幅面扇台架辆棵匹位名])?|[红橙黄绿青蓝紫白黑灰金银粉棕褐彩暖冷暗亮柔微强弱淡深浅](?:色|光)?|彩色|金属|木质|石质|玻璃|水晶|陶瓷|塑料|橡胶|纸质|布质|铁制|铜制|银制|金制|半透明|透明|磨砂|哑光|复古|机械|电子|精密|[大小中巨微长短粗细厚薄高矮宽窄圆方扁尖斜直曲](?:型|号|幅|款)?|顶部|底部|左侧|右侧|正面|背面|表面|内部|外部|中央|中间|边缘|角落|墙角|桌上|桌面|柜内|柜中|箱内|箱中|前景|中景|远景|近景|后景';
+const safeModifierToken = '(?:[这那该此各多双单整全半]|[零〇一二三四五六七八九十百两\\d]+)(?:[个枚块只把根条片颗座盏件套对排组张幅面扇台架辆棵匹位名])?|彩色|金属|木质|石质|玻璃|水晶|陶瓷|塑料|橡胶|纸质|布质|铁制|铜制|银制|金制|半透明|透明|磨砂|哑光|复古|机械|电子|精密|顶部|底部|左侧|右侧|正面|背面|表面|内部|外部|中央|中间|边缘|角落|墙角|桌上|桌面|柜内|柜中|箱内|箱中|前景|中景|远景|近景|后景|[红橙黄绿青蓝紫白黑灰金银粉棕褐彩暖冷暗亮柔微强弱淡深浅](?:色|光)?|[大小中巨微长短粗细厚薄高矮宽窄圆方扁尖斜直曲](?:型|号|幅|款)?';
 const safeActionPrefix = new RegExp(`^(?:${safeModifierToken})+$`, 'u');
 const leadingTailModifier = new RegExp(`^(?:${safeModifierToken})+`, 'u');
-const nominalHeadForbidden = /[，,、；;：:在有是为呈被均都也已仍才就将没不了着过地得]|^(?:开(?!关)|[关点灭熄掉拿举放拆取打拉推摇挥持抬搬砸碰敲摔摸抓握捏和与及或并而])/u;
-const nominalHead = /^(?:(?:装置|设备|物[体品件]|道具|模块|单元|核心|开关|按钮|按键|接口|底座|灯光|光线|光源|灯饰|灯泡|灯带|光带|灯线|线条|边线|文字|字样|符文|符号|图案|花纹|纹理|纹路|边缘|轮廓|光斑|光点|光束|光晕|光幕|界面|图标|刻度|指针|标识|标志|徽章|牌匾|火把|把手|方块|棱镜|金属|玻璃|水晶|陶瓷|木材|人物|人影|角色|演员|主角|配角|人群|行人|人像|人员|身影|画师|书童|老人|孩童|孩子|男子|女子|少年|少女|侍者|路人|观众|宾客|雕像|塑像|展台|柜台|灯台|烛台|大门|木门|光门)|[\p{Script=Han}]{0,2}[灯屏板件棒体器柜箱盒罩框环珠管球柱架牌符壳窗壁墙石剑刃偶钟铃壶杯椅桌扇镜]|[A-Za-z0-9]+(?:[- ][A-Za-z0-9]+)?(?:[灯屏板件棒体器柜箱盒罩框环珠管球]|面板|屏幕|部件|元件|装置)?)$/u;
+const nominalHeadForbidden = /[，,、；;：:在有是为呈被均都也已仍才就将没不了着过地得]|(?:[零〇一二三四五六七八九十百两半几\d]+(?:[毫微]?秒钟?|分钟?|小时|帧|次|遍|回|步|米|厘米|毫米|寸|尺|度|倍|ms|min|fps|px|cm|mm|[sm])(?![a-z]))|秒钟|分钟|小时|^(?:开(?!关)|[关点灭熄掉拿举放拆取打拉推摇挥持抬搬砸碰敲摔摸抓握捏拍和与及或并而])/iu;
+const nominalHeadWord = '装置|设备|仪器|器具|器物|部件|元件|零件|器件|组件|配件|构件|装饰件|金属件|结构件|物体|物品|物件|道具|主体|实体|模块|单元|核心|开关|按钮|按键|接口|底座|支架|框架|外壳|外框|边框|内壁|外壁|前灯|后盖|灯具|吊灯|灯光|照明|光线|光源|灯饰|灯泡|灯管|灯带|灯珠|灯罩|灯笼|路灯|壁灯|台灯|射灯|指示灯|信号灯|霓虹灯|荧光棒|光带|灯线|光柱|光球|光环|光斑|光点|光束|光晕|光幕|光影|光剑|光刃|屏幕|显示屏|面板|控制板|电路板|标牌|标识|标志|铭牌|招牌|徽章|牌匾|时钟|挂钟|座钟|闹钟|怀表|手表|火把|把手|铜铃|风铃|木箱|灯箱|展柜|木柜|木盒|晶体|宝石|矿石|棱镜|圆环|方块|球体|柱体|正方体|多面体|圆柱体|文字|字样|字符|符文|符号|图案|花纹|纹理|纹路|线条|边线|边缘|轮廓|界面|图标|刻度|指针|金属|玻璃|水晶|陶瓷|木材|人物|人影|角色|演员|主角|配角|人群|行人|人像|人员|身影|画师|书童|老人|孩童|孩子|男子|女子|少年|少女|侍者|路人|观众|宾客|雕像|塑像|木偶|玩偶|人偶|展台|柜台|灯台|烛台|大门|木门|光门|车窗|木窗|石墙|铜壶|茶杯|木椅|木桌|折扇|铜镜';
+const nominalHeadSingle = '[灯屏板件棒体器柜箱盒罩框环珠管球柱架牌符壳窗壁墙石剑刃偶钟铃壶杯椅桌扇镜]';
+const nominalHead = new RegExp(`^(?:${nominalHeadWord}|${nominalHeadSingle}|(?:LED|OLED|LCD|RGB|UV)(?:${nominalHeadWord}|${nominalHeadSingle})?|[A-Z]{2,}(?:-\\d+)?(?:${nominalHeadWord}|${nominalHeadSingle}))$`, 'u');
 
 function hasActionPredicate(core) {
   if (nonModifierAction.test(core)) return true;
@@ -2091,12 +2093,9 @@ function hasActionPredicate(core) {
     const tail = core.slice(match.index + match[0].length);
     if (prefix && !safeActionPrefix.test(prefix)) return true;
     if (!tail || nominalHeadForbidden.test(tail)) return true;
-    let head = tail;
-    if (head.length > 2) {
-      const stripped = head.replace(leadingTailModifier, '');
-      if (stripped) head = stripped;
-    }
-    if (!nominalHead.test(head)) return true;
+    if (nominalHead.test(tail)) continue;
+    const stripped = tail.replace(leadingTailModifier, '');
+    if (!stripped || !nominalHead.test(stripped)) return true;
   }
   return false;
 }
