@@ -49,6 +49,19 @@ test('SC1 对象按完整短语列出，不能跨动作拼接或把判断词当�
   }
 });
 
+test('SC1 本镜角色与道具保留完整名称，只在提到它的句子里列出', () => {
+  const doc = buildQuestions({
+    packId: 'names', kind: 'video', items: [],
+    shot: { props: [{ name: '铜铃手链' }, '木箱模型', '未提到的道具'] },
+    targetCharacters: [{ id: 'A', name: '小满' }],
+    contract: { items: [{ id: 'props', detector: 'vision', text: '小满提起铜铃手链。木箱模型。' }] },
+  });
+  const { sentences, objects } = doc.questions[0].choices;
+  assert.deepEqual(objects.map(o => [o.text, o.sentence_id]), [
+    ['小满', sentences[0].id], ['铜铃手链', sentences[0].id], ['木箱模型', sentences[1].id],
+  ]);
+});
+
 function fixture(text) {
   const doc = pack('pack-a', 'first', 'keyframe', text);
   const [q] = doc.questions;
@@ -67,7 +80,7 @@ function fixture(text) {
   report.items = key.items.map(({ id, code }, i) => ({ id, code, pass: !i,
     defects: i ? [{ type: 'hands_count', where: '左手', note: '多指' }] : [] }));
   const basis = { sentence_id: c.sentences[0].id, moment_id: c.moments[0].id,
-    object_ids: [c.objects[0].id], reference_id: c.references[0].id };
+    object_ids: [c.objects[0]?.id], reference_id: c.references[0].id };
   Object.assign(report.answers[0], { applicable: false, note: '这会儿还没到岸', basis });
   return { report, key, basis, c };
 }
@@ -80,6 +93,45 @@ test('SC2 书童出镜只列画师和书童，原先跨词拼出的第三个对�
   const result = validateVisionReport(report, key);
   assert.deepEqual(result.reasons, ['BAD_SCHEMA']);
   assert.match(result.details.BAD_SCHEMA.join(), /错对象/);
+});
+
+test('SC2 动作句中的对象能选，动作、连词和名词残片不能选', () => {
+  for (const [text, required, forbidden = []] of [
+    ['旅客手持雨伞', ['旅客', '雨伞']],
+    ['画师穿长衫', ['画师', '长衫']],
+    ['书童手持折扇', ['书童', '折扇']],
+    ['纸船停在岸边', ['纸船']],
+    ['发光部件亮起', ['发光部件']],
+    ['角色身穿长袍', ['角色', '长袍']],
+    ['桌角亮着灯笼', ['灯笼']],
+    ['书童拿着折扇', ['折扇']],
+    ['老人坐着木椅', ['老人', '木椅']],
+    ['少年握着火把', ['火把']],
+    ['灯笼挂着红穗', ['灯笼']],
+    ['书童抱着木箱', ['木箱']],
+    ['老人佩戴玉佩', ['玉佩']],
+    ['路灯点亮', ['路灯']],
+    ['穿着和服的女子站在门前', ['和服', '女子'], ['服']],
+    ['按下红色按钮', ['按钮'], ['下红色', '钮']],
+    ['但是木箱未开', ['木箱'], ['但', '木箱未开']],
+    ['或者摆着折扇', ['折扇'], ['者']],
+    ['人物参与演出', ['人物'], ['人物参']],
+    ['金属按钮发光', ['按钮'], ['钮']],
+    ['室内，铜壶放在桌上', ['室内', '铜壶'], ['室']],
+    ['画师和书童正在出镜', ['书童'], ['书童正在']],
+    ['书童与折扇均出现在画面里', ['折扇'], ['折扇均', '在画面']],
+    ['木箱里装着金属部件', ['木箱', '金属部件'], ['装着']],
+    ['主角穿红色外套，手持铜铃', ['主角', '铜铃'], ['红色']],
+  ]) {
+    const { key, report, basis, c } = fixture(text);
+    for (const name of required) {
+      const option = c.objects.find(o => o.text === name);
+      assert.ok(option, `${text} 缺少 ${name}`);
+      basis.object_ids = [option.id];
+      assert.deepEqual(validateVisionReport(report, key).reasons, [], text);
+    }
+    for (const name of forbidden) assert.ok(!c.objects.some(o => o.text === name), `${text} 多出 ${name}`);
+  }
 });
 
 test('SC2 正确编号不解析引文，漏检仍作废', () => {

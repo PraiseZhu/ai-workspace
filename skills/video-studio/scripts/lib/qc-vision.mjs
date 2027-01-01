@@ -827,38 +827,58 @@ function isContractQuestionScopable(q, itemText = '') {
   return true;
 }
 
-const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+// 出包只列有名称依据的对象，不按任意相邻汉字猜词。长名称优先，避免把
+// “发光部件”拆成动作和材料。名单只用于生成选项，旧卷的判据保持不变。
+function objectVocabulary(shot, characters) {
+  const names = [...characters, ...(Array.isArray(shot?.props) ? shot.props : [])]
+    .map(item => typeof item === 'string' ? item : item?.name)
+    .filter(name => typeof name === 'string' && name.trim()).map(name => name.trim());
+  const nouns = [
+    ...visualSubjects.flat(), ...nominalHeadWord.split('|'),
+    '评审', '主持人', '观众', '客人', '头身比', '设定图', '发型', '头发', '发丝', '发束', '双手', '人手', '手部', '手指', '眼睛', '耳朵',
+    '服饰', '衣袖', '衣领', '衣摆', '外套', '正装', '长袍', '长衫', '和服', '玉佩', '红穗',
+    '纸船', '竹篮', '纸页', '杯子', '花瓶', '座椅', '窗户', '天井', '圆窗', '长桌', '电缆',
+  ];
+  const heads = [...new Set(nouns)].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  const patterns = [
+    ...names.sort((a, b) => b.length - a.length).map(escapeRegExp),
+    '(?:发光|金属|木质|玻璃|陶瓷|塑料)部件',
+    '[一二三四五六七八九十两]+席',
+    '[红橙黄绿青蓝紫白黑灰](?:色)?(?:后墙|杯子|杯|厅|墙|灯带|灯影|箱|门|窗|桌|椅)',
+    "[A-Za-z]+(?:[ '-][A-Za-z]+)*",
+    ...heads,
+  ];
+  return new RegExp(patterns.join('|'), 'gu');
+}
 
-// 先按分句、并列关系和谓语划出完整短语。分词器会把名词拆成单字，
-// 所以长片段只取独立词，不把“书童出镜”中间的“童出”拼成对象。
-const phraseBoundary = /[，,、：:；;。！？?!（）()「」“”]|以及|是否|有没有|不得|必须|一致|保持|位于|属于|出现|仅在|核对|分明|均是|都是|是|沿用|按|陈列了?|摆放在?|摆着|放着|(?:均|都)?(?:装|摆|放|挂|站|坐)在|(?:出镜|入镜|入画|靠岸)(?=$|[，,、。！？时])|[与或的]|(?<![柔暖温平饱])和|受|[里内](?=$|陈列|[，,、。！？])/u;
-
-function objectCandidates(sentence) {
+function objectCandidates(sentence, vocabulary) {
   const terms = new Set();
-  const add = term => {
-    if (term && isQuotedObject(term, sentence)) terms.add(term);
-  };
-  for (const part of sentence.split(phraseBoundary)) {
-    const phrase = part.trim();
-    if (!phrase) continue;
-    if (/^[A-Za-z]+(?:[ '-][A-Za-z]+)*$/u.test(phrase) || /^\p{Script=Han}{1,6}$/u.test(phrase)) {
-      add(phrase);
-      continue;
-    }
-    for (const name of phrase.match(/[A-Za-z]+(?:[ '-][A-Za-z]+)*/gu) || []) add(name);
-    for (const { segment, isWordLike } of wordSegmenter.segment(phrase)) {
-      if (isWordLike && segment.length > 1 && /^\p{Script=Han}+$/u.test(segment)) add(segment);
+  for (const match of sentence.matchAll(vocabulary)) {
+    const term = match[0];
+    if (isQuotedObject(term, sentence)) terms.add(term);
+  }
+  // 未登记的道具也可能是动作的宾语。只取有明确谓语边界的整段，
+  // 不从中间截取字串，也不把副词、方位补语当作名称。
+  for (const clause of sentence.split(/[，,、：:；;。！？?!]/u)) {
+    const slots = clause.trim().match(/^(.*?)(?:正在|均|都)?(手持|拿着|握着|抱着|佩戴|身穿|背着|放着|摆着|挂着|装着|出镜|入镜|出现|停在|站在|坐在)(.*)$/u);
+    if (!slots) continue;
+    const [, subject, verb, object] = slots;
+    const location = /^(?:停在|站在|坐在|出镜|入镜)$/u.test(verb) || /^[在于]/u.test(object);
+    for (const term of [subject, location ? null : object]) {
+      if (!term || !/^\p{Script=Han}{2,8}$/u.test(term) || nominalHeadForbidden.test(term)) continue;
+      if (/[与和或的里内上下]|(?:正在|仍然|已经|突然|只有|开始|继续|仅|未|不|均|都)$/u.test(term)) continue;
+      if (![...terms].some(name => term.includes(name) || name.includes(term)) && isQuotedObject(term, sentence)) terms.add(term);
     }
   }
   return [...terms];
 }
 
-function questionChoices(prefix, original, nodes, current, files) {
+function questionChoices(prefix, original, nodes, current, files, vocabulary) {
   const texts = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
   const sentences = [...new Set(texts)].map((text, i) => ({ id: `${prefix}S${i + 1}`, text }));
   const moments = [...new Set(nodes)].filter(node => node !== current)
     .map((node, i) => ({ id: `${prefix}M${i + 1}`, node }));
-  const objects = sentences.flatMap(sentence => objectCandidates(sentence.text)
+  const objects = sentences.flatMap(sentence => objectCandidates(sentence.text, vocabulary)
     .map((text, i) => ({ id: `${sentence.id}O${i + 1}`, sentence_id: sentence.id, text })));
   const references = files.map((file, i) => ({ id: `${prefix}R${i + 1}`, file }));
   return { sentences, moments, objects, references };
@@ -1005,6 +1025,7 @@ export function buildQuestions({
     rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}且此刻不该出现时，填 applicable: false、pass: true、items: []。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断，不得虚构全片角色归属。其他情况省略 applicable，照常判断。`);
     rules.push('保留 choice_version: 1。不适用时填 basis 对象，只从本题 choices 选编号：sentence_id 选一个句子，moment_id 选其他时刻编号（仅限本镜所列的另一时刻）。意图题只填这两项。契约题另填 reference_id 选本刻参考图，object_ids 数组至少选一个属于该句的缺席对象。note 不用引用原文。');
   }
+  const vocabulary = objectVocabulary(shot, targetCharacters);
   const originals = new Map([...contractItems, ...intentContractItems].filter(Boolean).map(item => [item.id, item]));
   for (const q of questions) {
     const item = originals.get(q.source);
@@ -1012,7 +1033,7 @@ export function buildQuestions({
       : [item?.text, item?.question].filter(Boolean).join('\n') || q.question;
     const files = contractScopedIds.includes(q.id) ? [momentRef]
       : q.source === 'endpoints' ? endpointFiles : programQuestions.filter(p => p.source === q.source && p.reference).map(p => p.reference);
-    q.choices = questionChoices(`${packId}:${q.id}:`, original, Array.isArray(nodes) ? nodes : [], scoped ? nodes[index] : null, files);
+    q.choices = questionChoices(`${packId}:${q.id}:`, original, Array.isArray(nodes) ? nodes : [], scoped ? nodes[index] : null, files, vocabulary);
   }
   return {
     schema: VISION_SCHEMA,
