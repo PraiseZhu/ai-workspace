@@ -19,6 +19,7 @@ import {
   toPosixRel,
 } from './film.mjs';
 import { VALID_GATES, verifyGate } from './approvals.mjs';
+import { isVerifiedDeriveProof, verifyDerivedImport } from './derive-verify.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
 // trim：视频单交回的片段按契约帧数裁出的派生片段（order trim），记在原视频单下，input_sha 指向原片段。
@@ -1603,18 +1604,25 @@ export function checkReviewCopy(dir, path, options = {}, sha) {
   if (!stat?.isFile()) return;
   const match = findReviewCopy(join(dir, 'review'), stat.size, () => sha ??= sha256File(abs));
   if (!match) return;
+  const resolvedSha = sha ?? sha256File(abs);
+  if (
+    options.verifiedDerive &&
+    isVerifiedDeriveProof(options.verifiedDerive, { dir, targetPath: path, targetSha: resolvedSha })
+  ) {
+    return;
+  }
   const imageSteps = imageReceiptSteps(dir);
   const receipt = readOrders(dir).some(row => {
     if (!row || row.source !== row.type || !Array.isArray(row.files)) return false;
     const image = row.type === 'collect' && row.order_id && imageSteps.has(row.step);
-    return (image || row.type === 'render') && row.files.some(f => f?.sha256 === sha);
+    return (image || row.type === 'render') && row.files.some(f => f?.sha256 === resolvedSha);
   });
   if (receipt) return;
   if (!/^review\//i.test(path)) {
     for (const gate of VALID_GATES) {
       try {
         const { payload } = verifyGate(dir, gate, options);
-        if (payload.files?.some(f => f.path === path && f.sha256 === sha)) return;
+        if (payload.files?.some(f => f.path === path && f.sha256 === resolvedSha)) return;
         if (gate === 'g0' && options.exactMivoCharacter && openingCoversCharacter(payload, path)) return;
       } catch (error) {
         if (!(error instanceof VsError)) throw error;
@@ -1622,9 +1630,23 @@ export function checkReviewCopy(dir, path, options = {}, sha) {
       }
     }
   }
-  if (isApprovedCastFinalRef(dir, path, sha, options)) return;
+  if (isApprovedCastFinalRef(dir, path, resolvedSha, options)) return;
+  const matchRel = toPosixRel(dir, match);
+  if (options.deriveFailure) {
+    const err = options.deriveFailure;
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'REVIEW_COPY_FORBIDDEN',
+      `素材与审阅文件内容相同：${matchRel}；派生复现未通过：${err.message}`,
+      {
+        review_match: matchRel,
+        derive_error_code: err instanceof VsError ? err.ruleCode : 'DERIVE_VERIFY_FAILED',
+        derive_reason: err.message,
+      },
+    );
+  }
   throw new VsError(EXIT_CODES.RULE_REJECTED, 'REVIEW_COPY_FORBIDDEN',
-    '素材与审阅文件内容相同：' + toPosixRel(dir, match));
+    '素材与审阅文件内容相同：' + matchRel);
 }
 
 export function readOrderHistory(filmDir, linesOut) {
@@ -1660,8 +1682,53 @@ export function appendOrderRecord(filmDir, record) {
   appendFileSync(filePath, `${JSON.stringify(record)}\n`, 'utf8');
 }
 
+function parseImportDeriveMeta(rec) {
+  if (!rec || rec.source !== 'import' || !Object.hasOwn(rec, 'derive')) return null;
+  const d = rec.derive;
+  if (!isPlainObject(d)) return { valid: false, parentShas: [], derive: null };
+  const reproOk = isPlainObject(d.reproduction) && d.reproduction.ok === true;
+  const scriptOk =
+    isPlainObject(d.script) &&
+    typeof d.script.path === 'string' &&
+    Boolean(d.script.path.trim()) &&
+    typeof d.script.sha256 === 'string' &&
+    SHA256_RE.test(d.script.sha256.trim());
+  const rawParents = Array.isArray(d.parents) ? d.parents : [];
+  const parentShas = [];
+  let parentsOk = rawParents.length > 0;
+  for (const p of rawParents) {
+    if (
+      !isPlainObject(p) ||
+      typeof p.path !== 'string' ||
+      !p.path.trim() ||
+      typeof p.sha256 !== 'string' ||
+      !SHA256_RE.test(p.sha256.trim())
+    ) {
+      parentsOk = false;
+      break;
+    }
+    const sha = p.sha256.trim().toLowerCase();
+    if (!parentShas.includes(sha)) parentShas.push(sha);
+  }
+  const declaredInputSha =
+    typeof rec.input_sha === 'string' && SHA256_RE.test(rec.input_sha.trim())
+      ? rec.input_sha.trim().toLowerCase()
+      : null;
+  const orderedShas =
+    declaredInputSha && parentShas.includes(declaredInputSha)
+      ? [declaredInputSha, ...parentShas.filter((s) => s !== declaredInputSha)]
+      : parentShas;
+  return {
+    valid: reproOk && scriptOk && parentsOk && orderedShas.length > 0,
+    parentShas: orderedShas,
+    derive: d,
+  };
+}
+
 export function buildLineageIndex(orders) {
-  if (orders.some(r => r?.type === 'collect_correction')) orders = effectiveOrders(orders);
+  if (orders.some(r => r?.type === 'collect_correction' || r?.type === 'import_void')) {
+    orders = effectiveOrders(orders);
+  }
   const revoked = new Set(orders.flatMap(r => r?.voided_files ?? []).map(f => f.sha256));
   const orderById = new Map();
   for (const rec of orders) {
@@ -1672,13 +1739,22 @@ export function buildLineageIndex(orders) {
 
   const bySha = new Map();
   const directReceipts = new Map();
+  const priorNonDerive = new Map();
+  const deriveCandidatesBySha = new Map();
+  let hasAnyImportDerive = false;
   for (const rec of orders) {
     if (!rec || typeof rec !== 'object') continue;
     if (!VALID_LINEAGE_SOURCES.includes(rec.source)) continue;
 
     const orig = rec.order_id ? orderById.get(rec.order_id) : null;
     const step = rec.step || orig?.step || rec.source;
-    const inputSha = rec.input_sha ?? rec.parent_sha ?? orig?.input_sha ?? null;
+    const deriveMeta = parseImportDeriveMeta(rec);
+    const inputSha =
+      deriveMeta?.parentShas[0] ??
+      rec.input_sha ??
+      rec.parent_sha ??
+      orig?.input_sha ??
+      null;
     const files = Array.isArray(rec.files)
       ? rec.files
       : rec.sha256
@@ -1689,11 +1765,20 @@ export function buildLineageIndex(orders) {
       if (!f || typeof f.sha256 !== 'string' || !f.sha256.trim()) continue;
       const sha = f.sha256.trim().toLowerCase();
       if (revoked.has(sha)) continue;
+      if (deriveMeta && !deriveMeta.valid && priorNonDerive.has(sha)) continue;
       const entry = {
         sha256: sha,
         source: rec.source,
         step,
         input_sha: typeof inputSha === 'string' && inputSha.trim() ? inputSha.trim().toLowerCase() : null,
+        ...(deriveMeta
+          ? {
+              input_shas: deriveMeta.parentShas,
+              derive: deriveMeta.derive,
+              _hasImportDerive: true,
+              _deriveValid: deriveMeta.valid,
+            }
+          : {}),
         order_id: rec.order_id || null,
         shot: rec.shot || orig?.shot || null,
         version: rec.version ?? orig?.version ?? null,
@@ -1701,9 +1786,60 @@ export function buildLineageIndex(orders) {
         credits: rec.credits ?? null,
         record: rec,
       };
+      if (deriveMeta) {
+        hasAnyImportDerive = true;
+        if (!deriveCandidatesBySha.has(sha)) deriveCandidatesBySha.set(sha, []);
+        deriveCandidatesBySha.get(sha).push(entry);
+      } else {
+        priorNonDerive.set(sha, entry);
+      }
       bySha.set(sha, entry);
       if (rec.source !== 'import') {
         directReceipts.set(sha, entry);
+      }
+    }
+  }
+  if (hasAnyImportDerive) {
+    const grounded = new Set();
+    const groundedDeriveWinner = new Map();
+    for (const [sha, entry] of bySha.entries()) {
+      if (!entry._hasImportDerive) grounded.add(sha);
+    }
+    for (const sha of priorNonDerive.keys()) {
+      grounded.add(sha);
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [sha, candidates] of deriveCandidatesBySha.entries()) {
+        // 已有非派生来路或已定下派生来路的指纹不再改判。后来的派生只能依赖更早落地的父图，来路不会成环。
+        if (priorNonDerive.has(sha) || groundedDeriveWinner.has(sha)) continue;
+        let winner = null;
+        for (const cand of candidates) {
+          if (!cand._deriveValid) continue;
+          const allParentsGrounded =
+            Array.isArray(cand.input_shas) &&
+            cand.input_shas.length > 0 &&
+            cand.input_shas.every((pSha) => pSha !== sha && !revoked.has(pSha) && grounded.has(pSha));
+          if (allParentsGrounded) winner = cand;
+        }
+        if (winner) {
+          groundedDeriveWinner.set(sha, winner);
+          grounded.add(sha);
+          changed = true;
+        }
+      }
+    }
+    for (const [sha, entry] of [...bySha.entries()]) {
+      if (!entry._hasImportDerive) continue;
+      const winner = groundedDeriveWinner.get(sha);
+      const prior = priorNonDerive.get(sha) || directReceipts.get(sha);
+      if (prior) {
+        bySha.set(sha, prior);
+      } else if (winner) {
+        bySha.set(sha, winner);
+      } else {
+        bySha.delete(sha);
       }
     }
   }
@@ -1885,10 +2021,11 @@ export function collectShotOwnedOrderBySha(filmDir, rows, shot) {
   return ownedBySha;
 }
 
-export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
+export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestors } = {}) {
   const sha = String(targetSha ?? '').trim().toLowerCase();
   const index = prebuiltIndex || buildLineageIndex(orders);
-  if (!index.has(sha)) {
+  // 多父图递归时带上当前路径，账本被手改出环也只会判成没有来路，不会无限递归。
+  if (!index.has(sha) || ancestors?.has(sha)) {
     return {
       found: false,
       sha256: sha,
@@ -1913,21 +2050,30 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
   chain.reverse();
   const steps = chain.map((node) => node.step);
   const leaf = chain[chain.length - 1];
+  const path = new Set([...(ancestors ?? []), sha]);
   const spliceInputs =
     leaf?.source === 'splice' && Array.isArray(leaf.input_shas)
-      ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index }))
+      ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
       : undefined;
   const isMultiSourceDerive =
     leaf?.source === 'derive' &&
     Array.isArray(leaf.auxiliary_input_shas) &&
     leaf.auxiliary_input_shas.length > 0;
   const primaryInput = isMultiSourceDerive
-    ? traceLineage(orders, leaf.input_sha, { index })
+    ? traceLineage(orders, leaf.input_sha, { index, ancestors: path })
     : undefined;
   const auxiliaryInputs = isMultiSourceDerive
-    ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index }))
+    ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
     : undefined;
   const isManualDerive = leaf?.source === 'derive' && Boolean(leaf.manual_no_script);
+  const isImportDerive =
+    leaf?.source === 'import' &&
+    Boolean(leaf.derive) &&
+    Array.isArray(leaf.input_shas) &&
+    leaf.input_shas.length > 0;
+  const importDeriveInputs = isImportDerive
+    ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
+    : undefined;
   return {
     found: true,
     sha256: sha,
@@ -1942,6 +2088,13 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
       ...(node.source === 'trim' && node.record?.trim ? { trim: node.record.trim } : {}),
       ...(node.source === 'splice'
         ? { splice_record: node.splice_record, input_shas: node.input_shas }
+        : {}),
+      ...(node.source === 'import' && node.derive
+        ? {
+            input_sha: node.input_sha,
+            input_shas: node.input_shas,
+            derive: node.derive,
+          }
         : {}),
       ...(node.source === 'derive'
         ? {
@@ -1970,6 +2123,13 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
     })),
     ...(leaf?.source === 'splice'
       ? { splice_record: leaf.splice_record, splice_inputs: spliceInputs }
+      : {}),
+    ...(isImportDerive
+      ? {
+          derive: leaf.derive,
+          input_shas: leaf.input_shas,
+          derive_inputs: importDeriveInputs,
+        }
       : {}),
     ...(leaf?.source === 'derive'
       ? {
@@ -2157,6 +2317,13 @@ export function auditFilm(filmDir, { sha } = {}) {
           step: node.step,
           ...(node.splice_record ? { splice_record: node.splice_record } : {}),
           ...(node.derive_record ? { derive_record: node.derive_record } : {}),
+          ...(node.source === 'import' && node.derive
+            ? {
+                input_sha: node.input_sha,
+                input_shas: node.input_shas,
+                derive: node.derive,
+              }
+            : {}),
           ...(node.multi_source
             ? {
                 multi_source: true,
@@ -2229,7 +2396,7 @@ export function auditFilm(filmDir, { sha } = {}) {
 
 export function importAsset(
   filmDir,
-  { shot, file, source, note = '', step = 'import', version = 1 },
+  { shot, file, source, note = '', step = 'import', version = 1, derive = undefined },
 ) {
   const dir = resolve(filmDir);
   if (!shot || !String(shot).trim()) {
@@ -2257,7 +2424,40 @@ export function importAsset(
 
   const fileSha = sha256File(absFile);
   const relPath = toPosixRel(dir, absFile);
-  checkReviewCopy(dir, relPath, {}, fileSha);
+  const rawOrders = readOrderHistory(dir);
+  const orders = effectiveOrders(rawOrders);
+  rejectVoidedImage(orders, fileSha);
+
+  let verifiedDerive = null;
+  if (derive !== undefined && derive !== null) {
+    if (typeof derive !== 'string' || !derive.trim()) {
+      throw new VsError(EXIT_CODES.ERROR, 'BAD_DERIVE_SPEC', 'import 的 --derive 需要提供派生说明 JSON 文件路径');
+    }
+    try {
+      verifiedDerive = verifyDerivedImport(dir, {
+        deriveSpecPath: derive,
+        targetPath: relPath,
+        targetAbs: absFile,
+        targetSha: fileSha,
+        shot: String(shot).trim(),
+        rawOrders,
+        orders,
+        baseIndex: buildLineageIndex(orders),
+        checkParentReviewCopy: (parentDir, parentRel, parentSha) =>
+          checkReviewCopy(parentDir, parentRel, {}, parentSha),
+      });
+    } catch (deriveErr) {
+      if (deriveErr instanceof VsError && deriveErr.ruleCode === 'VOIDED_IMAGE') {
+        throw deriveErr;
+      }
+      checkReviewCopy(dir, relPath, { deriveFailure: deriveErr }, fileSha);
+      throw deriveErr;
+    }
+    checkReviewCopy(dir, relPath, { verifiedDerive }, fileSha);
+  } else {
+    checkReviewCopy(dir, relPath, {}, fileSha);
+  }
+
   const record = {
     type: 'import',
     source: 'import',
@@ -2269,6 +2469,33 @@ export function importAsset(
     files: [{ path: relPath, sha256: fileSha }],
     note: String(note || '').trim(),
     imported_at: new Date().toISOString(),
+    ...(verifiedDerive
+      ? {
+          input_sha: verifiedDerive.parents[0].sha256,
+          input_shas: verifiedDerive.parents.map((p) => p.sha256),
+          derive: {
+            spec_path: verifiedDerive.spec_path,
+            spec_sha256: verifiedDerive.spec_sha256,
+            script: {
+              path: verifiedDerive.script.path,
+              sha256: verifiedDerive.script.sha256,
+            },
+            parents: verifiedDerive.parents.map((p) => ({
+              path: p.path,
+              sha256: p.sha256,
+            })),
+            target: verifiedDerive.target,
+            output: verifiedDerive.output,
+            reproduction: {
+              ok: true,
+              sandbox_isolated: true,
+              byte_exact: true,
+              output_sha256: verifiedDerive.output_sha256,
+              verified_at: verifiedDerive.verified_at,
+            },
+          },
+        }
+      : {}),
   };
   appendOrderRecord(dir, record);
   return { ok: true, record };
