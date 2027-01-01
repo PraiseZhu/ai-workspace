@@ -7,6 +7,36 @@ import { EXIT_CODES, SKILL_ROOT, VsError } from './paths.mjs';
 export const DEFECTS_CONFIG_PATH = join(SKILL_ROOT, 'config', 'defects.json');
 export const DEFAULT_APPROVED_VIDEO_MODEL = 'minimax-h3';
 export const DEFAULT_FALLBACK_VIDEO_MODEL = 'seedance-2.5';
+export const EXHAUSTION_METHOD_OPTIONS = Object.freeze([
+  Object.freeze({
+    id: 'change_approach',
+    label: '换做法',
+    description: '切换制作路线（如做法 A 与做法 C 互换，或调整局部修补方式）',
+  }),
+  Object.freeze({
+    id: 'change_model',
+    label: '换模型',
+    description: '在片子已批准的套装或备选视频模型内切换生成模型',
+  }),
+  Object.freeze({
+    id: 'split_shot',
+    label: '拆镜',
+    description: '将复杂动作、长时长或高风险镜头拆分为多个更可控的子镜头',
+  }),
+  Object.freeze({
+    id: 'change_composition',
+    label: '改构图',
+    description: '调整机位、景别、主体朝向或遮挡构图，避开反复触发缺陷的画面形态',
+  }),
+]);
+
+function cloneMethodOptions() {
+  return EXHAUSTION_METHOD_OPTIONS.map((option) => ({ ...option }));
+}
+
+function formatMethodOptionLabels() {
+  return EXHAUSTION_METHOD_OPTIONS.map((option) => option.label).join('、');
+}
 
 export function loadDefectsConfig(configPath = DEFECTS_CONFIG_PATH) {
   const data = readJsonFile(configPath, '缺陷表 defects.json');
@@ -357,7 +387,7 @@ export function selectRepairAction({
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'REPAIR_EXHAUSTED',
-      `镜头 ${shotId} 的视频缺陷「${defect.name}」已用满返修上限（付费重出 ${maxPaid} 次），停止返修并找人处理`,
+      `镜头 ${shotId} 的视频缺陷「${defect.name}」已用满返修上限（付费重出 ${maxPaid} 次），停止返修，可改选换方法选项（${formatMethodOptionLabels()}）或找人处理`,
       {
         shot: shotId,
         defect_id: defect.id,
@@ -366,6 +396,7 @@ export function selectRepairAction({
         max_attempts: maxPaid,
         step_code: 'escalate_to_human',
         ...exhaustionDetails,
+        method_options: cloneMethodOptions(),
       },
     );
   }
@@ -395,7 +426,7 @@ export function selectRepairAction({
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
       'REPAIR_EXHAUSTED',
-      `镜头 ${shotId} 的缺陷「${defect.name}」已用满上限（${defect.max_attempts} 次），停止返修并找人处理`,
+      `镜头 ${shotId} 的缺陷「${defect.name}」已用满上限（${defect.max_attempts} 次），停止返修，可改选换方法选项（${formatMethodOptionLabels()}）或找人处理`,
       {
         shot: shotId,
         defect_id: defect.id,
@@ -404,6 +435,7 @@ export function selectRepairAction({
         max_attempts: defect.max_attempts,
         step_code: 'escalate_to_human',
         ...exhaustionDetails,
+        method_options: cloneMethodOptions(),
       },
     );
   }
@@ -438,8 +470,12 @@ function reportScope(data) {
   return { contract_sha256: normalize(data?.contract_sha256), kind, endpoint };
 }
 
+function isInvalidReport(data) {
+  return data?.valid === false || data?.result === 'invalid';
+}
+
 function exclusionReason(target, data) {
-  if (data?.valid === false || data?.result === 'invalid') return 'invalid_report';
+  if (isInvalidReport(data)) return 'invalid_report';
   const prior = reportScope(data);
   if (target.contract_sha256 !== prior.contract_sha256) {
     return prior.contract_sha256 ? 'different_contract' : 'missing_contract';
@@ -450,6 +486,54 @@ function exclusionReason(target, data) {
     return 'different_endpoint';
   }
   return null;
+}
+
+export function summarizeContractCounts(reports, currentContractSha256, lookup = buildDefectLookup()) {
+  const byContract = new Map();
+  const normalizedCurrent =
+    typeof currentContractSha256 === 'string' ? currentContractSha256.trim() || null : null;
+
+  for (const rep of reports) {
+    const scope = reportScope(rep?.data);
+    const key = scope.contract_sha256;
+    let entry = byContract.get(key);
+    if (!entry) {
+      entry = {
+        contract_sha256: key,
+        is_current: key === normalizedCurrent,
+        report_count: 0,
+        valid_report_count: 0,
+        invalid_report_count: 0,
+        repair_count: 0,
+        attempts: [],
+        defect_counts: {},
+      };
+      byContract.set(key, entry);
+    }
+    entry.report_count += 1;
+    if (Number.isInteger(rep?.attempt)) {
+      entry.attempts.push(rep.attempt);
+    }
+    if (isInvalidReport(rep?.data)) {
+      entry.invalid_report_count += 1;
+      continue;
+    }
+    entry.valid_report_count += 1;
+    const repDefects = Array.isArray(rep?.data?.defects) ? rep.data.defects : [];
+    const seenInThisReport = new Set();
+    for (const raw of repDefects) {
+      const def = resolveDefect(raw, lookup);
+      if (def && !seenInThisReport.has(def.id)) {
+        seenInThisReport.add(def.id);
+        entry.defect_counts[def.id] = (entry.defect_counts[def.id] || 0) + 1;
+      }
+    }
+    if (seenInThisReport.size > 0) {
+      entry.repair_count += 1;
+    }
+  }
+
+  return [...byContract.values()];
 }
 
 export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
@@ -537,11 +621,17 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
     }
   }
 
+  const contractCounts = summarizeContractCounts(
+    [...historicalReports, targetReport],
+    scope.contract_sha256,
+    lookup,
+  );
   const metadata = {
     contract_sha256: scope.contract_sha256,
     kind: scope.kind,
     ...(scope.endpoint && { endpoint: scope.endpoint }),
     counting_scope: countingScope,
+    contract_counts: contractCounts,
   };
   const rawDefects = Array.isArray(targetReport.data?.defects) ? targetReport.data.defects : [];
   if (rawDefects.length === 0) {
@@ -590,6 +680,7 @@ export function planRepair(filmDir, shotId, { reportPath, configPath } = {}) {
       exhaustionDetails: {
         contract_sha256: scope.contract_sha256,
         counted_attempts: countingScope.counted_attempts,
+        contract_counts: contractCounts,
       },
       shotId,
       shot,

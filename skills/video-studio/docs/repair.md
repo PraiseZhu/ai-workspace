@@ -33,7 +33,7 @@
 ### 核心纪律
 
 1. **每次返修只改一样**：每次只动一个提示词片段、一张参考图、一个模型或一个构图参数，并记录改动内容，避免整张重出把原来对的地方改坏。
-2. **用满上限停下找人**：同一缺陷超过 `max_attempts` 时，`vs.mjs repair plan` 返回退出码 `3` 与规则码 `REPAIR_EXHAUSTED`，交由导演上报用户决定，不再盲目重出。
+2. **用满上限停下给换方法选项**：同一契约下同一缺陷超过 `max_attempts` 时，`vs.mjs repair plan` 返回退出码 `3` 与规则码 `REPAIR_EXHAUSTED`，在错误消息与 `method_options` 中给出 4 个换方法选项（`换做法`、`换模型`、`拆镜`、`改构图`），同时附带 `contract_counts` 供追溯，不再盲目重出。
 3. **遇到未知缺陷停下确认**：验片报告里出现缺陷表之外的类型时，`vs.mjs repair plan` 返回退出码 `3` 与规则码 `NEW_DEFECT_TYPE`，由导演请用户确认并提议后续经 PR 新增到 `config/defects.json`。
 
 ### 返修次数怎么算
@@ -42,7 +42,7 @@
 
 `valid: false` 或 `result: "invalid"` 的报告不计入。每份入选报告中，同一缺陷 ID 最多计一次。中途通过（`pass`）不会清零。规划只读历史报告和订单账本，所有 `max_attempts` 上限保持不变。
 
-`counting_scope.counted_attempts` 列出范围内的历史报告号，包括无缺陷的通过报告。`excluded_attempts` 逐条说明排除原因。超限时可从错误中的 `contract_sha256` 和 `counted_attempts` 核对历史范围。
+`counting_scope.counted_attempts` 列出范围内的历史报告号，包括无缺陷的通过报告。`excluded_attempts` 逐条说明排除原因。输出另附 `contract_counts` 数组，按契约指纹（`contract_sha256`，缺失时为 `null`）逐契约列出 `is_current`、`report_count`、`valid_report_count`、`invalid_report_count`、`repair_count`、`attempts` 与 `defect_counts`，保留全部跨契约历史供追溯且不删不改旧报告。超限时仍以退出码 `3` 报 `REPAIR_EXHAUSTED`，错误详情同时包含 `contract_sha256`、`counted_attempts`、`contract_counts` 与 4 个换方法选项 `method_options`（`change_approach` 换做法、`change_model` 换模型、`split_shot` 拆镜、`change_composition` 改构图）。
 
 ### 视频类缺陷固定顺序
 
