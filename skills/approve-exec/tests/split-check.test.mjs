@@ -66,3 +66,17 @@ test('交叉通配不依赖已存在文件，区分目录层数和互斥后缀',
       assert.equal(checkSplit([row(1,'无',x),row(2,'无',y)]).length,Number(hit),x+' / '+y);
   }
 });
+
+test('关闭的子单跳过范围比对，仍传递依赖并参与成环检查', () => {
+  const closed = { ...row(2), closed: true };
+  assert.deepEqual(checkSplit([closed, row(1)]), []);
+  assert.deepEqual(checkSplit([row(1), closed]), []);
+  assert.equal(checkSplit([row(1), row(2)])[0].reason,
+    'box/app#1 和 box/app#2 范围重叠 a.js，合成一张，或在 box/app#2 依赖写「box/app#1 先合」');
+
+  const chain = [row(1, '#2 先合'), { ...row(2, '#3 先合'), closed: true }];
+  assert.deepEqual(checkSplit([...chain, row(3)]), []);
+  const cycle = checkSplit([...chain, row(3, '#1 先合')]);
+  assert.deepEqual(cycle.map(f => f.refs[0]), ['box/app#1', 'box/app#2', 'box/app#3']);
+  for (const finding of cycle) assert.match(finding.reason, /依赖成环/);
+});
