@@ -693,3 +693,62 @@ test('预审 R2 回归：Qwen 无成绩不借用 Helium、成对卷含无效分�
   assert.equal(st3.recall_ci.upper, 1);
   assert.match(st3.reason, /29\.2%–100\.0%/);
 });
+
+for (const invalidAt of [1, 0, -1]) {
+  test(`仅 Qwen 连交两包，按当前题库全部成绩汇总（无效包索引 ${invalidAt}）`, (t) => {
+    const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+    const model = 'qwen4-35b-a3b';
+    const expected = invalidAt < 0 ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted';
+    for (let i = 0; i < 2; i++) {
+      const g = packAndGrade(e, {
+        route: 'video-qc', model,
+        mutateSheet: i === invalidAt ? sheet => { sheet.items = 'bad'; } : undefined,
+      });
+      assert.equal(g.res.status, i === invalidAt ? 2 : 0);
+      if (i === 1) assert.equal(g.out.suite_status, expected);
+    }
+    const path = join(e.libDir, 'data', 'trust.json');
+    const trust = readJson(path);
+    const entry = trust.suites[SUITE];
+    assert.equal(Object.keys(entry.by_model[model].packs).length, 2);
+    assert.equal(entry.status, expected);
+    const ci = invalidAt < 0 ? entry.by_model[model].recall_ci : null;
+    if (invalidAt < 0) assert.equal(ci.total, 3);
+    assert.deepEqual(entry.recall_ci, ci);
+    // 模拟旧版缓存保留首包结论，读回仍应按全部包重算。
+    entry.status = invalidAt === 0 ? 'untrusted' : STATUS_INSUFFICIENT_SAMPLE;
+    delete entry.recall_ci;
+    writeJson(path, trust);
+    const st = examStatus({ suite: SUITE, env: e.env });
+    assert.equal(st.status, expected);
+    assert.deepEqual(st.recall_ci, ci);
+    const ev = evaluateSuiteRouteTrust(e.libDir, SUITE, {
+      requiredRoutes: ['video-qc'], qwenSeats: new Map([['video-qc', 's-qwen']]),
+    });
+    assert.equal(ev.suite_status, expected);
+    assert.deepEqual(ev.recall_ci, ci);
+    assert.equal(ev.ok, false);
+  });
+}
+
+test('Qwen 无效包不覆盖原双路汇总，交卷也不能解除待重考', (t) => {
+  const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+  const path = join(e.libDir, 'data', 'trust.json');
+  const qwen = { route: 'video-qc', model: 'qwen4-35b-a3b' };
+  assert.equal(packAndGrade(e, qwen).res.status, 0);
+  const trust = readJson(path);
+  trust.suites[SUITE].status = 'pending_retest';
+  writeJson(path, trust);
+  assert.equal(packAndGrade(e, qwen).res.status, 0);
+  assert.equal(examStatus({ suite: SUITE, env: e.env }).status, 'pending_retest');
+  assert.equal(packAndGrade(e, { route: 'video-qc', model: MODEL_QC }).res.status, 0);
+  assert.equal(packAndGrade(e, { route: 'video-qc-b', model: MODEL_QC_B, flip: ['D01'] }).res.status, 0);
+  const before = examStatus({ suite: SUITE, env: e.env });
+  assert.equal(before.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(before.recall_ci.tp, 2);
+  assert.equal(packAndGrade(e, { ...qwen, mutateSheet: s => { s.items = 'bad'; } }).res.status, 2);
+  const after = examStatus({ suite: SUITE, env: e.env });
+  assert.equal(after.status, before.status);
+  assert.deepEqual(after.recall_ci, before.recall_ci);
+  assert.deepEqual(after.by_route, before.by_route);
+});

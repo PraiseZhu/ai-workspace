@@ -253,6 +253,17 @@ function qwenRecallCi(qwenEntry, manifestSuite) {
   return pickSuiteRecallCi(byIdx);
 }
 
+// Qwen 单独考核不能替代双路资格。仅在没有原双路成绩时展示当前题库的样本情况。
+function qwenOnlySummary(entry, manifestSuite, defectCount) {
+  const grade = entry?.by_model?.[QWEN];
+  if (!grade || !manifestSuite || entry.status === 'pending_retest' || Object.keys(entry.by_route ?? {}).length) return null;
+  const insufficient = defectCount < LIKENESS_MIN_DEFECT_ITEMS && qwenHasValidCurrentGrade(grade, manifestSuite);
+  return {
+    status: insufficient ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted',
+    recall_ci: qwenRecallCi(grade, manifestSuite),
+  };
+}
+
 function pickSuiteRecallCi(byRoute) {
   if (!byRoute || typeof byRoute !== 'object') return null;
   const candidates = Object.values(byRoute)
@@ -1249,7 +1260,9 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   }
   if (qwen) {
     const qwenValid = qwenHasValidCurrentGrade(entry[field][slot], s);
-    entry.status ??= sampleInsufficient && qwenValid ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted';
+    const summary = likeness && qwenOnlySummary(entry, s, activeDefectCount);
+    if (summary) Object.assign(entry, summary);
+    else entry.status ??= 'untrusted';
     trust.suites[suite] = entry;
     writeTrust(libDir, trust);
     if (sampleInsufficient && qwenValid) {
@@ -1362,7 +1375,8 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
         }),
       );
     }
-    suiteRecallCi = pickSuiteRecallCi(byRoute);
+    const summary = qwenOnlySummary(entry, manifestSuite, activeDefectCount);
+    suiteRecallCi = summary ? summary.recall_ci : pickSuiteRecallCi(byRoute);
     defectItems = activeDefectCount ?? suiteRecallCi?.total ?? null;
     const gradedRoutes = byRoute ? Object.values(byRoute) : [];
     const hasValidKnown = gradedRoutes.some((g) => isRouteEntryKnownAndValid(g));
@@ -1374,7 +1388,10 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
             const ci = routeRecallCi(g);
             return ci !== null && ci.total < LIKENESS_MIN_DEFECT_ITEMS;
           });
-    if (status !== 'pending_retest' && suiteUnderSample && hasValidKnown) {
+    if (summary) {
+      status = summary.status;
+      reason = status === STATUS_INSUFFICIENT_SAMPLE ? insufficientSampleReason(defectItems, suiteRecallCi) : null;
+    } else if (status !== 'pending_retest' && suiteUnderSample && hasValidKnown) {
       status = STATUS_INSUFFICIENT_SAMPLE;
       reason = insufficientSampleReason(defectItems ?? 0, suiteRecallCi);
     }
@@ -2522,7 +2539,8 @@ export function evaluateSuiteRouteTrust(
     }
   }
 
-  let suiteStatus = normalizedEntry?.status ?? 'untrusted';
+  const summary = likeness ? qwenOnlySummary(normalizedEntry, manifestSuite, activeDefectCount) : null;
+  let suiteStatus = summary?.status ?? normalizedEntry?.status ?? 'untrusted';
   if (
     likeness &&
     suiteStatus !== 'pending_retest' &&
@@ -2539,7 +2557,7 @@ export function evaluateSuiteRouteTrust(
     suite_status: suiteStatus,
     ...(likeness
       ? {
-          recall_ci: pickSuiteRecallCi(normalizedEntry?.by_route),
+          recall_ci: summary ? summary.recall_ci : pickSuiteRecallCi(normalizedEntry?.by_route),
           defect_items: activeDefectCount,
           min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
         }
