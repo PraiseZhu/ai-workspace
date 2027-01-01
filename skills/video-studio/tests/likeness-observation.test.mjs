@@ -730,6 +730,16 @@ test('SC3: 全片 480P 确认卡准备结果列出全部观察项的镜号、检
     () => prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env),
     err => err.ruleCode === 'QUARANTINED_IMAGE' || err.code === 'QUARANTINED_IMAGE',
   );
+  const replacement = writeSyntheticPng(join(f.dir, 'shots', 'S07', 'v2', 'kf.png'), 1920, 1080, 'clean-s07');
+  writeSyntheticQcReport(f, {
+    shotId: 'S07', attempt: 2, inputFile: 'shots/S07/v2/kf.png', inputSha: sha256File(replacement),
+  });
+  recordLikenessObservation({
+    filmDir: f.dir, shotId: 'S07', attempt: 2, env: f.env, session: DIRECTOR_SESSION,
+    reason: '替换已隔离的旧图',
+  });
+  const replaced = prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env);
+  assert.deepEqual(replaced.observations.map(o => [o.shot, o.attempt]), [['S07', 2]]);
 });
 
 test('SC4: 观察项只认片子登记的主控会话，制作会话登记被拒；登记写进账本可追溯，原验片报告不改', (t) => {

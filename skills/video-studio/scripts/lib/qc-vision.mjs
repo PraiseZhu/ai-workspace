@@ -5048,14 +5048,16 @@ export function collectFilmLikenessObservations(filmDir, { shots, checkSource } 
     if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint, report.inputs) > att) {
       continue;
     }
-    for (const input of report.inputs ?? []) checkSource?.(input.sha256);
     const slotKey = `${row.shot}|${kind}|${endpoint || ''}|${row.item}`;
     const prev = bySlotItem.get(slotKey);
     if (!prev || att > Number(prev.attempt)) {
-      bySlotItem.set(slotKey, row);
+      bySlotItem.set(slotKey, { ...row, inputs: report.inputs ?? [] });
     }
   }
 
+  for (const row of bySlotItem.values()) {
+    for (const input of row.inputs) checkSource?.(input.sha256);
+  }
   const active = [...bySlotItem.values()].map((row) => ({
     observation_id: row.observation_id,
     shot: row.shot,
