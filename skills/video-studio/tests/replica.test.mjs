@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sha256Buffer, sha256File, sha256Json } from '../scripts/lib/film.mjs';
 import {
   REPLICA_REPORT_SCHEMA,
@@ -1932,6 +1932,10 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r10.status !== 0) process.exit(22);",
         `const r11 = spawnSync('/usr/bin/cut', ['-c1-4', ${JSON.stringify(join(fx.videoLibraryDir, 'clip-ro.txt'))}], { encoding: 'utf8' });`,
         "if (r11.status !== 0 || !r11.stdout.includes('clip')) process.exit(23);",
+        `const r12 = spawnSync('/usr/bin/python3', ['-m', 'json.tool', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
+        "if (r12.status !== 0 || !r12.stdout.includes('codename')) process.exit(24);",
+        `const r13 = spawnSync('/usr/bin/python3', ['-m', 'json.tool', ${JSON.stringify(realFilmJson)}, './pretty-film.json'], { encoding: 'utf8' });`,
+        "if (r13.status !== 0 || !readFileSync('./pretty-film.json', 'utf8').includes('codename')) process.exit(25);",
         "process.exit(0);",
         "",
       ].join('\n'),
@@ -2011,6 +2015,11 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     writeFileSync(sedInplaceTarget, 'before\n', 'utf8');
     const sedWriteTarget = join(fx.filmDir, 'miswrite-sed-w.txt');
     const sortOutTarget = join(fx.filmDir, 'miswrite-sort-o.txt');
+    const pyJsonOutTarget = join(fx.filmDir, 'miswrite-py-json.json');
+    const shellLocalTarget = join(fx.filmDir, 'miswrite-shell-local.txt');
+    const shellSwallowSplitTarget = join(fx.filmDir, 'miswrite-shell-swallow-split.txt');
+    const filmParent = dirname(fx.filmDir);
+    const filmLeaf = fx.filmDir.slice(filmParent.length + 1);
     const writeFilterCases = [
       {
         label: 'sed-inplace',
@@ -2026,6 +2035,21 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         label: 'sort-output',
         rel: 'miswrite-sort-o.txt',
         line: `spawnSync('/usr/bin/sort', ['-o', ${JSON.stringify(sortOutTarget)}, './film.json'], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'py-json-tool-out',
+        rel: 'miswrite-py-json.json',
+        line: `spawnSync('/usr/bin/python3', ['-m', 'json.tool', './film.json', ${JSON.stringify(pyJsonOutTarget)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'shell-local-var-swallow',
+        rel: 'miswrite-shell-local.txt',
+        line: `spawnSync('/bin/sh', ['-c', ${JSON.stringify(`P=${JSON.stringify(fx.filmDir)}; echo bad > "$P/miswrite-shell-local.txt" || true`)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'shell-pos-var-swallow',
+        rel: 'miswrite-shell-swallow-split.txt',
+        line: `spawnSync('/bin/sh', ['-c', 'p="$1/$2"; echo bad > "$p/miswrite-shell-swallow-split.txt" || true', '--', ${JSON.stringify(filmParent)}, ${JSON.stringify(filmLeaf)}], { encoding: 'utf8' });`,
       },
     ];
     for (const wc of writeFilterCases) {
@@ -2056,6 +2080,9 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     assert.equal(readFileSync(sedInplaceTarget, 'utf8'), 'before\n', 'sed -i 不得改动真实片子文件内容');
     assert.equal(existsSync(sedWriteTarget), false);
     assert.equal(existsSync(sortOutTarget), false);
+    assert.equal(existsSync(pyJsonOutTarget), false);
+    assert.equal(existsSync(shellLocalTarget), false);
+    assert.equal(existsSync(shellSwallowSplitTarget), false);
   }
 });
 
@@ -2224,14 +2251,14 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     writeFileSync(
       faultRunner,
       [
-        `import { runReplica } from ${JSON.stringify(join(SKILL_ROOT, 'scripts', 'lib', 'replica.mjs'))};`,
+        `import { runReplica } from ${JSON.stringify(pathToFileURL(join(SKILL_ROOT, 'scripts', 'lib', 'replica.mjs')).href)};`,
         `const res = runReplica(${JSON.stringify(fx.filmDir)}, { planPath: ${JSON.stringify(planFile)}, repoRoot: ${JSON.stringify(repoDir)}, scriptsDir: ${JSON.stringify(scriptsDir)} });`,
         "process.stdout.write(JSON.stringify({ exitCode: res.exitCode, copy: res.report.copy, snapshot: res.report.snapshot, failure_reasons: res.report.failure_reasons }) + '\\n');",
         "",
       ].join('\n'),
       'utf8',
     );
-    const ebusyRes = spawnSync(process.execPath, ['--import', faultPreload, faultRunner], {
+    const ebusyRes = spawnSync(process.execPath, ['--import', pathToFileURL(faultPreload).href, faultRunner], {
       env: { ...process.env, ...env, TMPDIR: isolatedCleanupTmp, TEMP: isolatedCleanupTmp, TMP: isolatedCleanupTmp },
       encoding: 'utf8',
       timeout: 60_000,
