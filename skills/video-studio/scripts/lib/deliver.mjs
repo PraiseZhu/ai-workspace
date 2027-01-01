@@ -156,14 +156,15 @@ export function prepare(dir, input, env = process.env) {
   }
   const original = checkedFile(dir, preview.video);
   requireDelivery(sha256File(original) === preview.sha256, '视频校验失败');
-  const filmShots = (preview.segments ?? []).flatMap(s => (Array.isArray(s?.shots) ? s.shots : []));
-  const observations = isFilmWide
-    ? [
-        ...collectFilmLikenessObservations(dir, { shots: filmShots }),
-        ...collectFilmProgramPromptObservations(dir, { shots: filmShots }),
-      ]
-    : [];
-  const orders = (preview.images?.length || observations.length) ? readOrders(dir) : [];
+  const orders = (preview.images?.length || isFilmWide) ? readOrders(dir) : [];
+  const observations = [];
+  if (isFilmWide) {
+    const options = {
+      checkSource: sha => rejectQuarantined(orders, sha),
+      shots: (preview.segments ?? []).flatMap(s => (Array.isArray(s?.shots) ? s.shots : [])),
+    };
+    observations.push(...collectFilmLikenessObservations(dir, options), ...collectFilmProgramPromptObservations(dir, options));
+  }
   const images = (preview.images ?? []).map(i => {
     const path = checkedFile(dir, i?.file);
     requireDelivery(sha256File(path) === i.sha256, '图片校验失败');

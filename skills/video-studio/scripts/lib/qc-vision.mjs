@@ -4965,7 +4965,15 @@ export function resolveLikenessObservationPass(filmDir, { film, reportPath, repo
   return { ok: true, observations: matched, observation: matched[0] };
 }
 
-function latestReportAttemptForSlot(filmDir, shotId, kind, endpoint) {
+function isPendingLikenessOnly(report) {
+  return report.result === 'needs_human' && !report.final_review_required &&
+    !report.defects?.length && Array.isArray(report.needs_human) &&
+    report.needs_human.length > 0 && report.needs_human.every(isLikenessCheckItem) &&
+    !(report.needs_human_detail ?? []).some(detail => !isLikenessCheckItem(detail?.item));
+}
+
+function latestReportAttemptForSlot(filmDir, shotId, kind, endpoint, inputs) {
+  const sources = new Set((inputs ?? []).map(i => i.sha256?.toLowerCase()).filter(Boolean));
   const shotDir = join(resolve(filmDir), 'qc', shotId);
   if (!existsSync(shotDir)) return 0;
   let latestAttempt = 0;
@@ -4978,6 +4986,10 @@ function latestReportAttemptForSlot(filmDir, shotId, kind, endpoint) {
       const st = lstatSync(rp);
       if (st.isSymbolicLink() || !st.isFile()) continue;
       const rep = JSON.parse(readFileSync(rp, 'utf8'));
+      if (rep.final_review_required || !['pass', 'needs_human'].includes(rep.result)) continue;
+      if (rep.result === 'needs_human' && !rep.inputs?.some(i => sources.has(i.sha256?.toLowerCase()))) continue;
+      // 混合待确认记录只记账，不能覆盖实际用于下单的观察项。
+      if (rep.result === 'needs_human' && rep.needs_human?.some(isLikenessCheckItem) && !isPendingLikenessOnly(rep)) continue;
       const repKind = rep.kind || 'keyframe';
       const repEndpoint = rep.endpoint || null;
       if (repKind === kind && repEndpoint === (endpoint || null) && num > latestAttempt) {
@@ -4990,7 +5002,7 @@ function latestReportAttemptForSlot(filmDir, shotId, kind, endpoint) {
   return latestAttempt;
 }
 
-export function collectFilmLikenessObservations(filmDir, { shots } = {}) {
+export function collectFilmLikenessObservations(filmDir, { shots, checkSource } = {}) {
   const dir = resolve(filmDir);
   const rows = readLikenessObservations(dir);
   if (rows.length === 0) return [];
@@ -5030,12 +5042,13 @@ export function collectFilmLikenessObservations(filmDir, { shots } = {}) {
     } catch {
       continue;
     }
-    if (report.result !== 'needs_human' || !Array.isArray(report.needs_human) || !report.needs_human.includes(row.item)) {
+    if (!isPendingLikenessOnly(report) || !report.needs_human.includes(row.item)) {
       continue;
     }
-    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint) > att) {
+    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint, report.inputs) > att) {
       continue;
     }
+    for (const input of report.inputs ?? []) checkSource?.(input.sha256);
     const slotKey = `${row.shot}|${kind}|${endpoint || ''}|${row.item}`;
     const prev = bySlotItem.get(slotKey);
     if (!prev || att > Number(prev.attempt)) {
@@ -6019,7 +6032,7 @@ export function listPendingProgramPrompts(
   };
 }
 
-export function collectFilmProgramPromptObservations(filmDir, { shots } = {}) {
+export function collectFilmProgramPromptObservations(filmDir, { shots, checkSource } = {}) {
   const dir = resolve(filmDir);
   const rows = readProgramPromptDispositions(dir);
   if (rows.length === 0) return [];
@@ -6071,7 +6084,8 @@ export function collectFilmProgramPromptObservations(filmDir, { shots } = {}) {
     if (report.pack_id !== row.pack_id) continue;
     if (report.result !== 'pass' && report.result !== 'needs_human') continue;
     if (Array.isArray(report.needs_human) && report.needs_human.includes('program')) continue;
-    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint) > att) continue;
+    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint, report.inputs) > att) continue;
+    for (const input of report.inputs ?? []) checkSource?.(input.sha256);
 
     const slotKey = `${row.shot}|${kind}|${endpoint || ''}|${row.prompt_id}`;
     const prev = bySlotPrompt.get(slotKey);

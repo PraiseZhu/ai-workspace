@@ -409,13 +409,27 @@ test('SC2: 程序提示登记为观察项后解除 program 无限期待人工，
     assert.ok(cardPlan.card.images.some((p) => p.endsWith('page-01.png')));
     assert.match(cardPlan.cindy_ui, /"id":"references"/);
 
-    // 同位置的新报告即使仍待人工，确认卡也不能再展示旧裁图。
+    // 同一来源的待人工报告才取代旧裁图，其他来源不影响原观察项。
+    assert.ok(rep.inputs?.[0]?.sha256);
     const nextDir = join(ctx.e.filmDir, 'qc', 'S07', 'v2');
     mkdirSync(nextDir, { recursive: true });
-    writeFileSync(join(nextDir, 'report.json'), JSON.stringify({ kind: 'video', result: 'needs_human' }));
+    const nextReport = { kind: 'video', result: 'needs_human', needs_human: ['hands'] };
+    writeFileSync(join(nextDir, 'report.json'), JSON.stringify({ ...nextReport, inputs: [{ sha256: 'a'.repeat(64) }] }));
+    const other = prepare(ctx.e.filmDir, { user: 'praise', messages, film_wide: true }, ctx.e.env);
+    assert.deepEqual(other.observations, cardPlan.observations);
+    writeFileSync(join(nextDir, 'report.json'), JSON.stringify({ ...nextReport, inputs: rep.inputs }));
     const updated = prepare(ctx.e.filmDir, { user: 'praise', messages, film_wide: true }, ctx.e.env);
     assert.equal(Object.hasOwn(updated, 'observations'), false);
     assert.ok(!updated.card.images?.some((p) => p.endsWith('page-01.png')));
+
+    appendOrderRecord(ctx.e.filmDir, {
+      type: 'quarantine', order_id: 'source-s07', variant_shas: [rep.inputs[0].sha256], reason: '来源已隔离',
+    });
+    writeFileSync(join(nextDir, 'report.json'), JSON.stringify({ ...nextReport, final_review_required: true }));
+    assert.throws(
+      () => prepare(ctx.e.filmDir, { user: 'praise', messages, film_wide: true }, ctx.e.env),
+      err => err.ruleCode === 'QUARANTINED_IMAGE' || err.code === 'QUARANTINED_IMAGE',
+    );
   } finally {
     ctx.e.cleanup();
   }
