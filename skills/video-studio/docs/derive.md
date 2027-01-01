@@ -63,6 +63,10 @@ node skills/video-studio/scripts/vs.mjs import \
 
 > 即使说明里填写了 `sha256`，工具也只认自己实测和当场复现的结果，不认自填证明；若自填指纹与实测不符直接拒收。
 
+### 兼容格式：多候选清单（`reproduce_script` + `candidates`）
+
+若已有派生脚本产出过候选清单（顶层含 `reproduce_script` 与非空 `candidates` 数组，每项含 `target_import_path`、`file`、`source`，可选 `source_sha256`、`shot`、`sha256`），可直接将该清单传给 `--derive`。工具会将其规范化为同一 `script`/`parents`/`outputs` 结构并执行完全相同的空目录复现与父图来路校验（不信任清单中任何自填指纹，也不允许与标准字段混写）。
+
 ## 复现与校验规则
 
 调用 `vs.mjs import --derive <说明.json>` 时，工具按以下顺序校验，任一项不通过即拒收（退出码 `3`，不写 `orders.jsonl`）：

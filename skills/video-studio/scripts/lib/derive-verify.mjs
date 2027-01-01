@@ -232,6 +232,75 @@ export function isVerifiedDeriveProof(proof, { dir, targetPath, targetSha } = {}
   );
 }
 
+function normalizeDeriveSpec(raw) {
+  if (!isPlainObject(raw)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', '派生说明顶层必须为 JSON 对象');
+  }
+  const hasCanonical =
+    Object.hasOwn(raw, 'script') || Object.hasOwn(raw, 'parents') || Object.hasOwn(raw, 'outputs');
+  const hasManifest = Object.hasOwn(raw, 'reproduce_script') || Object.hasOwn(raw, 'candidates');
+  if (hasCanonical && hasManifest) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'BAD_DERIVE_SPEC',
+      '派生说明不得混用 script/parents/outputs 与 reproduce_script/candidates 两种格式',
+    );
+  }
+  if (!hasCanonical && hasManifest) {
+    if (!Array.isArray(raw.candidates) || raw.candidates.length === 0) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', '派生清单的 candidates 必须为非空数组');
+    }
+    const parentMap = new Map();
+    const parents = [];
+    const outputs = [];
+    for (let i = 0; i < raw.candidates.length; i += 1) {
+      const c = raw.candidates[i];
+      if (!isPlainObject(c)) {
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', `candidates[${i}] 必须为对象`);
+      }
+      const srcPath = normalizeRelPath(c.source, `candidates[${i}].source`);
+      let srcSha = null;
+      if (c.source_sha256 !== undefined && c.source_sha256 !== null) {
+        if (typeof c.source_sha256 !== 'string' || !SHA256_RE.test(c.source_sha256.trim())) {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'BAD_DERIVE_SPEC',
+            `candidates[${i}].source_sha256 必须为 64 位十六进制`,
+          );
+        }
+        srcSha = c.source_sha256.trim().toLowerCase();
+      }
+      if (!parentMap.has(srcPath)) {
+        const entry = srcSha ? { path: srcPath, sha256: srcSha } : srcPath;
+        parentMap.set(srcPath, { sha256: srcSha, index: parents.length });
+        parents.push(entry);
+      } else {
+        const existing = parentMap.get(srcPath);
+        if (srcSha && existing.sha256 && srcSha !== existing.sha256) {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'BAD_DERIVE_SPEC',
+            `candidates 中同一父图 ${srcPath} 的 source_sha256 不一致`,
+          );
+        }
+        if (srcSha && !existing.sha256) {
+          existing.sha256 = srcSha;
+          parents[existing.index] = { path: srcPath, sha256: srcSha };
+        }
+      }
+      outputs.push({
+        target: c.target_import_path,
+        output: c.file,
+        parents: [srcPath],
+        ...(c.shot !== undefined ? { shot: c.shot } : {}),
+        ...(c.sha256 !== undefined ? { sha256: c.sha256 } : {}),
+      });
+    }
+    return { script: raw.reproduce_script, parents, outputs };
+  }
+  return raw;
+}
+
 export function verifyDerivedImport(
   filmDir,
   {
@@ -302,15 +371,13 @@ export function verifyDerivedImport(
   const specSha = sha256FileLocal(absSpec);
   const specRecordPath = specInsideFilm ? toPosixRel(realDir, realSpec) : basename(absSpec);
 
-  let spec;
+  let rawSpec;
   try {
-    spec = JSON.parse(readFileSync(absSpec, 'utf8'));
+    rawSpec = JSON.parse(readFileSync(absSpec, 'utf8'));
   } catch (err) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', `派生说明不是合法 JSON：${err.message}`);
   }
-  if (!isPlainObject(spec)) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_DERIVE_SPEC', '派生说明顶层必须为 JSON 对象');
-  }
+  const spec = normalizeDeriveSpec(rawSpec);
 
   // 4. Validate script
   const scriptDecl = parsePathAndOptionalSha(spec.script, '派生说明 script');

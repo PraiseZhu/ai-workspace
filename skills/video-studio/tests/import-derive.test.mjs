@@ -200,6 +200,55 @@ test('SC1+SC3: 带合法收图父图与派生说明时工具空目录复现逐�
     // review/ file untouched
     assert.equal(sha256File(reviewCand1), reviewShaBefore);
 
+    // 2b. Candidate manifest format (reproduce_script + candidates) works identically for second output
+    const target2 = join(filmDir, 'shots/S06/v2/last.png');
+    copyFileSync(reviewCand2, target2);
+    const manifestPath = writeDeriveSpec(join(filmDir, '_tmp/manifest.json'), {
+      schema: 1,
+      reproduce_script: script.rel,
+      candidates: [
+        {
+          shot: 'S06',
+          target_import_path: 'shots/S06/v2/first.png',
+          file: 'review/g04-derive/candidates/S06-v2-first.png',
+          source: parents.p1.rel,
+          source_sha256: parents.p1.sha256,
+        },
+        {
+          shot: 'S06',
+          target_import_path: 'shots/S06/v2/last.png',
+          file: 'review/g04-derive/candidates/S06-v2-last.png',
+          source: parents.p2.rel,
+          source_sha256: parents.p2.sha256,
+        },
+      ],
+    });
+    const okRes2 = runVs(
+      [
+        'import',
+        '--film',
+        filmDir,
+        '--shot',
+        'S06',
+        '--version',
+        '2',
+        '--step',
+        'keyframe',
+        '--source',
+        'manual',
+        '--file',
+        target2,
+        '--derive',
+        manifestPath,
+        '--json',
+      ],
+      tmp.env,
+    );
+    assert.equal(okRes2.status, 0, okRes2.stderr + okRes2.stdout);
+    const rec2 = JSON.parse(okRes2.stdout).record;
+    assert.equal(rec2.input_sha, parents.p2.sha256);
+    assert.deepEqual(rec2.input_shas, [parents.p2.sha256, parents.p1.sha256]);
+
     // 3. Even AFTER derived import, importing the SAME file WITHOUT --derive is STILL rejected!
     const ledgerAfterImport = readFileSync(ledgerPath, 'utf8');
     const deniedAgain = runVs(
