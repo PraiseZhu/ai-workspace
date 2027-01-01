@@ -74,7 +74,7 @@
 外部付费单（非本机 `render`）未收取、未失败、未被补单取代，且没有开始生成（`progress` 未进入 `running`/`started`/`generating`/`done` 且进度不为正）：
 
 - 若下单满 2 小时（扣除已登记暂停区间）仍没有非空 `platform_order_id`（订单行与 `progress` 行均缺失），对账不再对该单触发 `image_uncollected`、`media_uncollected`、`external_stale` 或「已接单、排队」文案的排队超时提醒。
-- 改为只生成一条 `once: true` 的一次性导演提醒（`rule: queue_timeout`，`subject: <单号>>unknown_acceptance`，`action: check_order`，`details.state: "unknown_acceptance"`），措辞写明「受理未知：只查平台历史和素材库核对，不重下、不自动催收」，不写「已接单」。
+- 改为只生成一条 `once: true` 的一次性导演提醒（`rule: queue_timeout`，独立去重命名空间 `key: <代号>|unknown_acceptance|<单号>`，`subject: <单号>`，`action: check_order`，`details.state: "unknown_acceptance"`），措辞写明「受理未知：只查平台历史和素材库核对，不重下、不自动催收」，不写「已接单」。
 - `vs-tick.py` 永久记住 `once: true` 动作，同一单后续轮次（含超过 24 小时）不再重复提醒、也不自动升级或催收。
 - 已有非空 `platform_order_id` 且排队超时的单保持原有 `queue_timeout` 措辞与补单约束不变。
 

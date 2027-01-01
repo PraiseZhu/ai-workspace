@@ -438,7 +438,7 @@ function makeAction(ctx, rule, fields) {
     : upperRole === 'director'
       ? resolveAddress(film.director_session, directorDevice)
       : null;
-  const keyParts = [film.codename, rule.id, fields.subject];
+  const keyParts = [film.codename, fields.keyRule || rule.id, fields.subject];
   const action = {
     key: keyParts.join('|'),
     film: film.codename,
@@ -526,7 +526,8 @@ function evaluateOrders(ctx, index, push) {
       push(makeAction(ctx, unknownRule, {
         ...base,
         owner: undefined,
-        subject: `${id}>unknown_acceptance`,
+        keyRule: 'unknown_acceptance',
+        subject: id,
         reason: `单 ${id}（${step}）下单 ${fmtAge(ctx, since)} 仍无平台单号，受理未知：只查平台历史和素材库核对，不重下、不自动催收`,
         details: {
           order_id: id,

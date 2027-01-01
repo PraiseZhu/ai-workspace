@@ -231,14 +231,15 @@ test('SC2 对账计算：受理未知单只出一条一次性提醒（含「受�
 
   const due = computeDue({ films: [makeFilmSnapshot({ orders })] }, { ...OPTS, at }).due;
 
-  const forOrder = (oid) => due.filter((a) => a.subject === oid || a.subject.startsWith(`${oid}>`) || a.details?.order_id === oid);
+  const forOrder = (oid) => due.filter((a) => a.subject === oid || a.details?.order_id === oid);
 
   // 1) 无平台单号历史图单：只出一条提醒，once: true，含「受理未知」，不含「已接单」或「排队」，不含补单策略
   const imgActions = forOrder('ord-hist-img');
   assert.equal(imgActions.length, 1, `应只出 1 条提醒，实际：${imgActions.map((a) => a.key).join(', ')}`);
   const [imgA] = imgActions;
   assert.equal(imgA.rule, 'queue_timeout');
-  assert.equal(imgA.key, 'unit-ua|queue_timeout|ord-hist-img>unknown_acceptance');
+  assert.equal(imgA.key, 'unit-ua|unknown_acceptance|ord-hist-img');
+  assert.equal(imgA.subject, 'ord-hist-img');
   assert.equal(imgA.role, 'director');
   assert.equal(imgA.target, 'sess-director');
   assert.equal(imgA.once, true);
@@ -392,7 +393,7 @@ print(json.dumps({
 
   assert.equal(out.total_order_dispatches, 1, `25 轮（跨 48 小时）内该单应只发 1 次提醒，实际：${out.total_order_dispatches}`);
   assert.equal(out.order_log_rows.length, 1, `due-log.jsonl 中该单应只有 1 条记录，实际：${out.order_log_rows.length}`);
-  assert.equal(out.order_log_rows[0].key, 'demo-ua|queue_timeout|ord-ua-hist>unknown_acceptance');
+  assert.equal(out.order_log_rows[0].key, 'demo-ua|unknown_acceptance|ord-ua-hist');
   assert.equal(out.order_log_rows[0].level, 0);
   assert.equal(out.order_log_rows[0].outcome, 'rung');
 
@@ -493,4 +494,73 @@ print(json.dumps({"pre_dispatches": after_pre, "post_2h_dispatches": ua_msgs}, e
   assert.equal(out.post_2h_dispatches[0].round, 1);
   assert.match(out.post_2h_dispatches[0].message, /受理未知/);
   assert.doesNotMatch(out.post_2h_dispatches[0].message, /已接单/);
+});
+
+test('预审回归 P2-1：已开工（progress started）与暂停恢复（pauses.jsonl）下账本读回与对账状态完全一致', (t) => {
+  const tmp = createTempEnv('vs-ua-align-');
+  t.after(tmp.cleanup);
+  const dir = join(tmp.root, 'film');
+  mkdirSync(dir, { recursive: true });
+
+  const orders = [
+    // 下单 3 小时无平台单号，但已进入 running
+    { type: 'order', order_id: 'ord-running', service: 'mj-web', shot: 'S01', version: 1, step: 'keyframe', owner: 'sess-exec', created_at: '2027-01-01T09:00:00.000Z' },
+    { type: 'progress', order_id: 'ord-running', state: 'running', progress: 20, at: '2027-01-01T09:05:00.000Z' },
+    // 下单 3 小时无平台单号，无 progress，但片子暂停了 2 小时（有效耗时仅 1 小时）
+    { type: 'order', order_id: 'ord-paused-gap', service: 'mj-web', shot: 'S02', version: 1, step: 'keyframe', owner: 'sess-exec', created_at: '2027-01-01T09:00:00.000Z' },
+  ];
+  for (const row of orders) appendOrderRecord(dir, row);
+  writeFileSync(join(dir, 'pauses.jsonl'), [
+    JSON.stringify({ action: 'pause', at: '2027-01-01T09:30:00.000Z', by: 'user', quote: '暂停两小时' }),
+    JSON.stringify({ action: 'resume', at: '2027-01-01T11:30:00.000Z', by: 'user', quote: '恢复制作' }),
+  ].join('\n') + '\n');
+
+  const intervals = [[Date.parse('2027-01-01T09:30:00.000Z'), Date.parse('2027-01-01T11:30:00.000Z')]];
+
+  // T = 12:00Z（墙钟 3 小时，扣暂停后有效耗时 1 小时）：两单均非 unknown_acceptance
+  const at12 = '2027-01-01T12:00:00.000Z';
+  const listed12 = new Map(listOrders(dir, { now: at12 }).orders.map((o) => [o.order_id, o]));
+  assert.equal(listed12.get('ord-running').state, 'pending', '已开工订单在账本中不标 unknown_acceptance');
+  assert.equal(listed12.get('ord-paused-gap').state, 'pending', '扣除暂停后不足 2 小时，账本中不标 unknown_acceptance');
+
+  const due12 = computeDue({ films: [makeFilmSnapshot({ orders, intervals })] }, { ...OPTS, at: at12 }).due;
+  assert.ok(!due12.some((a) => a.details?.state === 'unknown_acceptance'), '12:00Z 时对账同样不产生 unknown_acceptance');
+
+  // T = 13:00Z（墙钟 4 小时，扣暂停后有效耗时 2 小时）：ord-running 仍 pending，ord-paused-gap 同步进入 unknown_acceptance
+  const at13 = '2027-01-01T13:00:00.000Z';
+  const listed13 = new Map(listOrders(dir, { now: at13 }).orders.map((o) => [o.order_id, o]));
+  assert.equal(listed13.get('ord-running').state, 'pending');
+  assert.equal(listed13.get('ord-paused-gap').state, 'unknown_acceptance');
+
+  const due13 = computeDue({ films: [makeFilmSnapshot({ orders, intervals })] }, { ...OPTS, at: at13 }).due;
+  const gapActions = due13.filter((a) => a.subject === 'ord-paused-gap' || a.details?.order_id === 'ord-paused-gap');
+  assert.equal(gapActions.length, 1);
+  assert.equal(gapActions[0].key, 'unit-ua|unknown_acceptance|ord-paused-gap');
+  assert.equal(gapActions[0].once, true);
+  assert.match(gapActions[0].reason, /受理未知/);
+  assert.doesNotMatch(gapActions[0].reason, /已接单/);
+});
+
+test('预审回归 P2-2：合法单号 a 与 a>unknown_acceptance 正反序均不撞键、各自保留提醒', () => {
+  const at = '2027-01-01T12:00:00.000Z';
+  const ordA = {
+    type: 'order', order_id: 'a', service: 'mj-web', shot: 'S01', step: 'keyframe',
+    owner: 'sess-exec', created_at: '2027-01-01T09:00:00.000Z',
+  };
+  const ordSuffix = {
+    type: 'order', order_id: 'a>unknown_acceptance', service: 'mivo', shot: 'S02', step: 'video',
+    duration_sec: 5, owner: 'sess-exec', platform_order_id: 'plat-suffix-1', created_at: '2027-01-01T09:00:00.000Z',
+  };
+
+  for (const pair of [[ordA, ordSuffix], [ordSuffix, ordA]]) {
+    const due = computeDue({ films: [makeFilmSnapshot({ orders: pair })] }, { ...OPTS, at }).due;
+    const ua = due.find((a) => a.key === 'unit-ua|unknown_acceptance|a');
+    const q = due.find((a) => a.key === 'unit-ua|queue_timeout|a>unknown_acceptance');
+    assert.ok(ua, '无平台单号单 a 的受理未知提醒不能被吞掉');
+    assert.equal(ua.once, true);
+    assert.match(ua.reason, /受理未知/);
+    assert.ok(q, '有平台单号单 a>unknown_acceptance 的排队超时提醒不能被吞掉');
+    assert.equal(q.once, false);
+    assert.match(q.reason, /已接单、排队/);
+  }
 });

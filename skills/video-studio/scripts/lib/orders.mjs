@@ -774,9 +774,31 @@ function lastFrameEvidence(dir, { lastFile, lastSkipReason }, index) {
 }
 
 export const UNKNOWN_ACCEPTANCE_MS = 2 * 60 * 60 * 1000;
+const STARTED_PROGRESS_STATES = new Set(['running', 'started', 'generating', 'done']);
 
 function normalizePlatformOrderId(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function isStartedProgressRow(row) {
+  const state = typeof row?.state === 'string' ? row.state.trim().toLowerCase() : '';
+  const pct = Number(row?.progress);
+  return STARTED_PROGRESS_STATES.has(state) || (Number.isFinite(pct) && pct > 0);
+}
+
+function activeElapsedMs(createdMs, nowMs, intervals = [], currentPause = null) {
+  let elapsed = nowMs - createdMs;
+  for (const [start, end] of intervals) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    elapsed -= Math.max(0, Math.min(nowMs, end) - Math.max(createdMs, start));
+  }
+  if (currentPause) {
+    const pauseStart = Date.parse(currentPause.at);
+    if (Number.isFinite(pauseStart) && nowMs > pauseStart) {
+      elapsed -= Math.max(0, nowMs - Math.max(createdMs, pauseStart));
+    }
+  }
+  return elapsed;
 }
 
 function resolveOrderNowMs(now) {
@@ -790,13 +812,16 @@ function resolveOrderNowMs(now) {
   throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `无效的时间参数：${String(now)}`);
 }
 
-function resolveOrderReadState(row, { end, platformOrderId, nowMs }) {
+function resolveOrderReadState(row, { end, platformOrderId, started, nowMs, pauseIntervals, currentPause }) {
   if (end) return end.type === 'fail' ? 'failed' : 'collected';
-  if (!platformOrderId && row.step !== 'render') {
+  if (!platformOrderId && !started && row.step !== 'render') {
     const createdMs = typeof row.created_at === 'string' && row.created_at.trim()
       ? Date.parse(row.created_at)
       : NaN;
-    if (Number.isFinite(createdMs) && nowMs - createdMs >= UNKNOWN_ACCEPTANCE_MS) {
+    if (
+      Number.isFinite(createdMs) &&
+      activeElapsedMs(createdMs, nowMs, pauseIntervals, currentPause) >= UNKNOWN_ACCEPTANCE_MS
+    ) {
       return 'unknown_acceptance';
     }
   }
@@ -806,9 +831,11 @@ function resolveOrderReadState(row, { end, platformOrderId, nowMs }) {
 export function listOrders(filmDir, { orderId, shot, service, pending, now } = {}) {
   const rows = readOrders(filmDir);
   const nowMs = resolveOrderNowMs(now);
+  const { current: currentPause, intervals: pauseIntervals } = readPauses(filmDir);
   const filterService = String(service ?? '').trim().toLowerCase();
   const receipts = new Map();
   const progressPlatformIds = new Map();
+  const startedOrderIds = new Set();
   for (const row of rows) {
     // 与去重和预算一致，收取凭据优先于失败记录。
     if (row.type === 'collect' || row.source === 'collect' ||
@@ -818,6 +845,9 @@ export function listOrders(filmDir, { orderId, shot, service, pending, now } = {
       const pid = normalizePlatformOrderId(row.platform_order_id);
       if (pid && !progressPlatformIds.has(row.order_id)) {
         progressPlatformIds.set(row.order_id, pid);
+      }
+      if (isStartedProgressRow(row)) {
+        startedOrderIds.add(row.order_id);
       }
     }
   }
@@ -834,7 +864,14 @@ export function listOrders(filmDir, { orderId, shot, service, pending, now } = {
       normalizePlatformOrderId(row.platform_order_id) ??
       progressPlatformIds.get(row.order_id) ??
       null;
-    const state = resolveOrderReadState(row, { end, platformOrderId, nowMs });
+    const state = resolveOrderReadState(row, {
+      end,
+      platformOrderId,
+      started: startedOrderIds.has(row.order_id),
+      nowMs,
+      pauseIntervals,
+      currentPause,
+    });
     orders.push({
       order_id: row.order_id, state,
       service: rowService, shot: row.shot, version: row.version, step: row.step,

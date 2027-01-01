@@ -25,7 +25,7 @@ node scripts/vs.mjs order list --film "$film" --service mj-web --pending --json
 
 ### 受理未知（`unknown_acceptance`）
 
-外部订单（非本机 `render`）未收取也未失败，若下单满 2 小时仍没有非空平台单号（原单行和 `progress` 行均无 `platform_order_id`），`order list` 读回状态为 `unknown_acceptance`；该状态仅在只读回查时计算，不改写 `orders.jsonl`，且仍包含在 `--pending` 列表中。已有非空平台单号、已收取或已失败的单状态不变。
+外部订单（非本机 `render`）未收取也未失败，且没有开始生成（`progress` 未进入 `running`/`started`/`generating`/`done` 且进度不为正），若下单满 2 小时（扣除 `pauses.jsonl` 中已登记的暂停区间）仍没有非空平台单号（原单行和 `progress` 行均无 `platform_order_id`），`order list` 读回状态为 `unknown_acceptance`；该状态仅在只读回查时计算，不改写 `orders.jsonl`，且仍包含在 `--pending` 列表中。已有非空平台单号、已开始生成、已收取或已失败的单状态不变。
 
 标为 `unknown_acceptance` 后**只查不重下**：不会自动重下或自动催收，也不放宽重复下单和付费额度检查；同去重键再次下单仍报 `CHECK_ORDER_FIRST`，复用单号仍报 `DUPLICATE_ORDER_ID`。核实平台历史与素材库后，有结果则执行 `order collect`，确认未受理或失败则执行 `order fail`。
 
