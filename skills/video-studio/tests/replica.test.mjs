@@ -56,14 +56,14 @@ const useFixture = process.platform !== 'darwin' || process.env.REPLICA_UNIT_FIX
 const barrier = useFixture ? fixtureBarrier : runWithSeatbelt;
 const runReplica = (film, options) => runWithBarrier(film, { writeBarrier: barrier, ...options });
 const verifyReplica = options => verifyWithBarrier({ writeBarrier: barrier, ...options });
-const testImports = [
+const testImports = vsBin => [
   "import { spawnSync } from 'node:child_process';",
   "import { mkdirSync, writeFileSync } from 'node:fs';",
   "import { join } from 'node:path';",
-  'import { runReplica, runReplicaCli } from ' + JSON.stringify(new URL('../scripts/lib/replica.mjs', import.meta.url).href) + ';',
+  'import { runReplica, runReplicaCli } from ' + JSON.stringify(new URL('./lib/replica.mjs', pathToFileURL(vsBin)).href) + ';',
   fixtureBarrier.toString(),
 ].join('\n');
-const fixtureCli = testImports + '\n' + [
+const fixtureCli = vsBin => testImports(vsBin) + '\n' + [
   'try { process.exitCode = runReplicaCli(process.argv.slice(2), { writeBarrier: fixtureBarrier }); }',
   'catch (error) {',
   '  if (!error.ruleCode) throw error;',
@@ -72,8 +72,8 @@ const fixtureCli = testImports + '\n' + [
   '}',
 ].join('\n');
 
-function runCli(args, env = process.env) {
-  const entry = useFixture ? ['--input-type=module', '-e', fixtureCli, '--'] : [VS_BIN];
+function runCli(args, env = process.env, vsBin = VS_BIN) {
+  const entry = useFixture ? ['--input-type=module', '-e', fixtureCli(vsBin), '--'] : [vsBin];
   const res = spawnSync(process.execPath, [...entry, ...args], {
     cwd: REPO_ROOT,
     env,
@@ -771,30 +771,21 @@ test('审查回归：拒绝步骤绝对/越界路径写源片、拒绝覆盖状�
     JSON.stringify({ steps: [{ id: 'extra', argv: ['extra-status', '--help'], expect_exit: 0 }] }, null, 2),
     'utf8',
   );
-  const dirtyRunRaw = spawnSync(
-    process.execPath,
-    [dirtyVsBin, 'replica', 'run', '--film', fx.filmDir, '--plan', extraPlan, '--repo-root', dirtyRepo, '--json'],
-    { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120_000 },
+  const dirtyEnv = { ...process.env, ...env };
+  const dirtyRunRaw = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', extraPlan, '--repo-root', dirtyRepo, '--json'],
+    dirtyEnv, dirtyVsBin,
   );
   assert.equal(dirtyRunRaw.status, 0, `${dirtyRunRaw.stderr}\n${dirtyRunRaw.stdout}`);
-  const dirtyRunJson = JSON.parse(dirtyRunRaw.stdout);
+  const dirtyRunJson = dirtyRunRaw.json;
+  assert.equal(dirtyRunJson.report.isolation.os_sandbox, useFixture ? 'injected' : 'seatbelt');
   assert.equal(dirtyRunJson.report.scripts.matches_commit, false, '存在未跟踪脚本时应标记 matches_commit=false');
-  const dirtyVerifyRaw = spawnSync(
-    process.execPath,
-    [
-      dirtyVsBin,
-      'replica',
-      'verify',
-      '--report',
-      dirtyRunJson.report_path,
-      '--repo-root',
-      dirtyRepo,
-      '--json',
-    ],
-    { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120_000 },
+  const dirtyVerifyRaw = runCli(
+    ['replica', 'verify', '--report', dirtyRunJson.report_path, '--repo-root', dirtyRepo, '--json'],
+    dirtyEnv, dirtyVsBin,
   );
   assert.equal(dirtyVerifyRaw.status, 2, `${dirtyVerifyRaw.stderr}\n${dirtyVerifyRaw.stdout}`);
-  const dirtyVerifyJson = JSON.parse(dirtyVerifyRaw.stdout);
+  const dirtyVerifyJson = dirtyVerifyRaw.json;
   assert.ok(
     dirtyVerifyJson.reasons.some((r) => r.includes('未提交或未跟踪改动')),
     `应说明未提交或未跟踪改动，实际：${JSON.stringify(dirtyVerifyJson.reasons)}`,
@@ -2285,7 +2276,7 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     writeFileSync(
       faultRunner,
       [
-        testImports,
+        testImports(VS_BIN),
         `const res = runReplica(${JSON.stringify(fx.filmDir)}, { writeBarrier: ${useFixture ? 'fixtureBarrier' : 'undefined'}, planPath: ${JSON.stringify(planFile)}, repoRoot: ${JSON.stringify(repoDir)}, scriptsDir: ${JSON.stringify(scriptsDir)} });`,
         "process.stdout.write(JSON.stringify({ exitCode: res.exitCode, copy: res.report.copy, snapshot: res.report.snapshot, failure_reasons: res.report.failure_reasons }) + '\\n');",
         "",
