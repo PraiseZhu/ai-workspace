@@ -538,7 +538,7 @@ test('SC2 合成卷逐题绑定模拟角色，对照图与所有考题独立，�
   assert.equal(readFileSync(original, 'utf8'), 'existing');
   const ref = actor.refs[0];
   assert.equal(sha256File(join(copyFilmDir, ref.file)), ref.sha256);
-  assert.equal(suiteConfig.items.length, 3);
+  assert.equal(suiteConfig.items.length, 11);
   for (const item of suiteConfig.items) {
     assert.equal(item.source.character, actor.id);
     assert.notEqual(item.sha256, ref.sha256);
