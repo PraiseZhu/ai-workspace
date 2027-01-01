@@ -260,7 +260,7 @@ test('SC1: likeness 考卷不可信或样本不足时，主控登记观察项前
   assert.equal(afterCli.status, 0, afterCli.stdout + afterCli.stderr);
   assert.equal(JSON.parse(afterCli.stdout).order.order_id, 'vid-s06-after');
 
-  // Case B: likeness 考卷状态为样本不足（insufficient_samples）同样放行
+  // Case B: likeness 考卷状态为样本不足（insufficient_sample）同样放行
   const s07 = seedKeyframeLineage(f, 'S07', 'v1');
   writeSyntheticQcReport(f, {
     shotId: 'S07',
@@ -269,7 +269,7 @@ test('SC1: likeness 考卷不可信或样本不足时，主控登记观察项前
     inputSha: s07.kf4kSha,
     result: 'needs_human',
     needsHuman: ['likeness-synth-series'],
-    trust: { grain: 'trusted', 'likeness-synth-series': 'insufficient_samples' },
+    trust: { grain: 'trusted', 'likeness-synth-series': 'insufficient_sample' },
   });
 
   const beforeS07 = f.signing.runVs(

@@ -4147,7 +4147,7 @@ export function synthesizeReport({
       );
     }
     const bad = states.find((s) => s.status !== 'trusted');
-    trust[check] = bad ? (typeof bad.status === 'string' && bad.status.trim() && bad.status !== 'trusted' ? bad.status.trim() : 'untrusted') : 'trusted';
+    trust[check] = bad ? 'untrusted' : 'trusted';
     if (bad) {
       needsHuman.push({ item: check, label: '待你看', reason: bad.reason, crops: cropsFor(k, k.pack_dir) });
     }
