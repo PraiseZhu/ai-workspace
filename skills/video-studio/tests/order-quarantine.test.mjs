@@ -1,15 +1,16 @@
-import { prepare } from "../scripts/lib/deliver.mjs";
-import { frameReference } from "../scripts/lib/qc-program.mjs";
+import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+import { prepare } from '../scripts/lib/deliver.mjs';
+import { frameReference } from '../scripts/lib/qc-program.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { setupVisionEnv } from './fixtures/vision/make-vision.mjs';
 import { sha256File } from '../scripts/lib/film.mjs';
 
 function fixture(t, declared = {}) {
-  const { filmDir: dir, env, cleanup, keyframe: image } = setupVisionEnv();
+  const { root, filmDir: dir, env, cleanup, keyframe: image } = setupVisionEnv();
   t.after(cleanup);
   const film = join(dir, 'film.json');
   writeFileSync(film, JSON.stringify({ ...JSON.parse(readFileSync(film)), director_session: 'device::director' }));
@@ -31,7 +32,7 @@ function fixture(t, declared = {}) {
     '--file', image, '--file', second, ...args);
   const pack = (status, file) => run(status, 'qc', 'pack', '--shot', 'S06', '--attempt', '1',
     '--kind', 'keyframe', '--image', file);
-  return { dir, env, image, second, evidence, run, collect, pack, bytes };
+  return { root, dir, env, image, second, evidence, run, collect, pack, bytes };
 }
 
 test('SC1 实际编辑参考不符仍收全批，送验、下单、同内容导入均拒绝', t => {
@@ -136,4 +137,59 @@ test('已隔离的父图不能进入派生复现', t => {
     outputs: [{ target: 'out.png', output: 'derived.png', parents: ['second.png'] }] }));
   assert.equal(run(3, 'import', '--file', target, '--shot', 'S06', '--source', 'manual',
     '--derive', spec).code, 'QUARANTINED_IMAGE');
+});
+
+test('历史派生和拼接只拒绝命中的输出，其他镜头仍可查来路', t => {
+  const { dir, run, collect, evidence } = fixture(t);
+  const { record } = collect(0, '--actual-refs', 'none');
+  const clean = writeSyntheticPng(join(dir, 'clean.png'), 320, 180, 'clean');
+  run(0, 'import', '--file', clean, '--shot', 'S07', '--source', 'manual');
+  mkdirSync(join(dir, 'edit'), { recursive: true });
+  const outputs = [];
+  for (const kind of ['derive', 'splice']) {
+    const path = 'edit/' + kind + '.png';
+    const sha256 = sha256File(writeSyntheticPng(join(dir, path), 64, 48, kind));
+    const sources = kind === 'derive' ? { source: record.files[0], command: 'convert first.png out.png' }
+      : { part_a: record.files[0], part_b: record.files[1] };
+    writeFileSync(join(dir, 'edit', 'S06-' + kind + '.json'),
+      JSON.stringify({ shot: 'S06', output: { path, sha256 }, ...sources }));
+    outputs.push(path);
+  }
+  run(0, 'order', 'quarantine', '--order', 'sample', '--reason', '编辑参考不符', '--evidence', evidence);
+  run(0, 'audit', '--sha', clean);
+  for (const path of outputs) assert.equal(run(3, 'audit', '--sha', path).code, 'QUARANTINED_IMAGE');
+});
+
+test('视频下单核对已隔离的契约参考时保留隔离规则码', t => {
+  const { root, dir, env, run, collect, second, evidence } = fixture(t);
+  const ref = join(dir, 'refs/keyframes/S06.png');
+  mkdirSync(join(dir, 'refs/keyframes'), { recursive: true });
+  copyFileSync(second, ref);
+  collect(0, '--actual-refs', 'none');
+  const clean = writeSyntheticPng(join(dir, 'clean.png'), 320, 180, 'clean');
+  run(0, 'import', '--file', clean, '--shot', 'S06', '--source', 'manual', '--step', 'keyframe');
+  const film = join(dir, 'film.json');
+  writeFileSync(film, JSON.stringify({ ...JSON.parse(readFileSync(film)), required_chain: ['keyframe'] }));
+  const signing = createTestSigningEnv(root, env);
+  grantSignedBudget(dir, signing, { videoModel: 'minimax-h3' });
+  const report = { schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', result: 'pass',
+    inputs: [{ sha256: sha256File(clean) }], contract_sha256: run(0, 'contract', '--shot', 'S06').contract_sha256,
+    reference: { endpoint: 'first', source: 'refs/keyframes/S06.png', source_sha256: sha256File(ref) } };
+  writeFileSync(join(dir, 'qc/S06/v1/report.json'), JSON.stringify(report));
+  run(0, 'order', 'quarantine', '--order', 'sample', '--reason', '编辑参考不符', '--evidence', evidence);
+  const result = signing.runVs(['order', 'add', '--film', dir, '--order', 'video', '--shot', 'S06',
+    '--step', 'video', '--input', clean, '--maker-model', 'm', '--video-model', 'minimax-h3',
+    '--capability', 'mivo.video.minimax-h3', '--json']);
+  assert.equal(result.status, 3, result.stdout + result.stderr);
+  assert.equal(JSON.parse(result.stdout).code, 'QUARANTINED_IMAGE');
+});
+
+test('固定目录别名只在 macOS 统一，不能误认相似路径', async () => {
+  const { canonicalFilmPath } = await import('../scripts/lib/quarantine.mjs');
+  for (const name of ['tmp', 'var']) {
+    const alias = '/' + name + '/film/ref.png';
+    const full = '/private' + alias;
+    assert.equal(canonicalFilmPath(alias) === canonicalFilmPath(full), process.platform === 'darwin');
+    assert.notEqual(canonicalFilmPath('/' + name + '-other/film/ref.png'), canonicalFilmPath(full));
+  }
 });

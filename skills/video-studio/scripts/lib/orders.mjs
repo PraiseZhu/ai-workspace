@@ -1,4 +1,4 @@
-import { checkActualRefs, quarantineRecord } from './quarantine.mjs';
+import { checkActualRefs, quarantineRecord, rejectQuarantinedSource } from './quarantine.mjs';
 import { sceneSourceSha256 } from './render-record.mjs';
 import { crc32 } from 'node:zlib';
 import { decodePng, isPngBuffer } from './qc-vision.mjs';
@@ -194,7 +194,8 @@ function checkOrderReference(dir, contract, report, endpoint) {
   let current;
   try {
     current = frameReference(dir, contract, endpoint);
-  } catch {
+  } catch (error) {
+    if (error?.ruleCode === 'QUARANTINED_IMAGE') throw error;
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'REFERENCE_CHANGED', '验片参考图无法核验');
   }
   if (ref?.endpoint !== endpoint || ref.source !== current.source || ref.source_sha256 !== current.sha256) {
@@ -2348,6 +2349,7 @@ export function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
       (err.output_path && sameRealPath(dir, err.output_path, info.cutReal)),
   );
   if (matchedOutErr) {
+    rejectQuarantinedSource(matchedOutErr);
     const label = matchedOutErr.kind === 'splice' ? '拼接记录' : '派生记录';
     return {
       ok: false,
@@ -2714,6 +2716,7 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
       err.kind === 'derive' &&
       (err.shot === shot || (!err.shot && recLower && shotTokenRe.test(basename(recLower))));
     if (directCandidate || conflictCandidate || shotDeriveErr) {
+      rejectQuarantinedSource(err);
       const recLabel = conflictCandidate ? conflictCandidate.rel : err.record || candidates[0]?.rel || `edit/${shot}-derive.json`;
       return {
         found: true,
@@ -2936,6 +2939,8 @@ export function resolveDeriveProvenance(dir, rows, videoPath, { shot = null, bas
 
   const actualCutSha = sha256File(absVideo);
   const ctx = loadSingleDraftDeriveContext(resolvedDir, rows, { baseLineageIndex, spliceLineage });
+  rejectQuarantinedSource(ctx.spliceLineage.errors?.find(err =>
+    err.code === 'QUARANTINED_IMAGE' && err.actual_output_sha256 === actualCutSha));
   const node = ctx.spliceLineage.nodes.get(actualCutSha);
   if (!node || node.source !== 'derive') return null;
   if (!sameRealPath(resolvedDir, node.path, absReal)) return null;
@@ -3042,6 +3047,7 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
                 (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
           );
           if (matchedDeriveErr) {
+            rejectQuarantinedSource(matchedDeriveErr);
             pushIssue(
               'CUT_ORDER_MISMATCH',
               `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路（派生记录 ${matchedDeriveErr.record} 无效：${matchedDeriveErr.reason}）`,
@@ -3085,6 +3091,7 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
           (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
     );
     if (blockingErr) {
+      rejectQuarantinedSource(blockingErr);
       pushIssue(
         'CUT_ORDER_MISMATCH',
         `双源镜 ${shot} 入剪片段 ${e.cut_file} 存在冲突或无效的剪辑记录（${blockingErr.record}：${blockingErr.reason}）`,

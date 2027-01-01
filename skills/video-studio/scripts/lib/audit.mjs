@@ -1,4 +1,4 @@
-import { quarantinedOrders, rejectQuarantined } from './quarantine.mjs';
+import { quarantinedOrders, rejectQuarantined, rejectQuarantinedSource } from './quarantine.mjs';
 import {
   appendFileSync,
   existsSync,
@@ -876,7 +876,9 @@ export function loadSpliceLineage(filmDir, baseIndex) {
     nodes.set(outFile.sha256, node);
   };
 
-  for (const entry of entries) {
+  // 扫描整片时只标记命中的输出，等待调用方选中该输出后再拒收。
+  const isolated = new Set(quarantinedOrders(ledgerRows).flatMap(group => group.shas));
+  records: for (const entry of entries) {
     const absRecord = join(editDir, entry.name);
     const relRecord = toPosixRel(dir, absRecord);
     const lowerName = entry.name.toLowerCase();
@@ -1024,7 +1026,10 @@ export function loadSpliceLineage(filmDir, baseIndex) {
         fail('源稿路径不能与输出文件相同');
         continue;
       }
-      rejectQuarantined(ledgerRows, srcFile.sha256);
+      if (isolated.has(srcFile.sha256)) {
+        fail('源图已隔离：' + srcFile.sha256, { code: 'QUARANTINED_IMAGE', actual_output_sha256: outFile.sha256 });
+        continue records;
+      }
       if (!baseIndex.has(srcFile.sha256)) {
         fail(`源稿在 orders.jsonl 中没有合法来路：${srcFile.sha256}`);
         continue;
@@ -1068,7 +1073,10 @@ export function loadSpliceLineage(filmDir, baseIndex) {
           auxErr = `多源派生记录包含重复源稿（辅助源稿 #${i + 1}：${aux.path}）`;
           break;
         }
-        rejectQuarantined(ledgerRows, auxFile.sha256);
+        if (isolated.has(auxFile.sha256)) {
+          fail('源图已隔离：' + auxFile.sha256, { code: 'QUARANTINED_IMAGE', actual_output_sha256: outFile.sha256 });
+          continue records;
+        }
         if (!baseIndex.has(auxFile.sha256)) {
           auxErr = `辅助源稿 #${i + 1} 在 orders.jsonl 中没有合法来路：${auxFile.sha256}`;
           break;
@@ -1294,7 +1302,10 @@ export function loadSpliceLineage(filmDir, baseIndex) {
         partErr = `${label} 哈希不符（记录 ${declaredPartSha}，实测 ${resolvedPart.sha256}）`;
         break;
       }
-      rejectQuarantined(ledgerRows, resolvedPart.sha256);
+      if (isolated.has(resolvedPart.sha256)) {
+        fail('源图已隔离：' + resolvedPart.sha256, { code: 'QUARANTINED_IMAGE', actual_output_sha256: outFile.sha256 });
+        continue records;
+      }
       if (!baseIndex.has(resolvedPart.sha256)) {
         partErr = `${label} 原稿在 orders.jsonl 中没有合法来路：${resolvedPart.sha256}`;
         break;
@@ -2222,6 +2233,7 @@ export function auditFilm(filmDir, { sha } = {}) {
         (requestedRel && err.output_path === requestedRel),
     );
     if (matchedError) {
+      rejectQuarantinedSource(matchedError);
       if (matchedError.kind === 'derive') {
         throw new VsError(
           EXIT_CODES.CHECK_FAILED,
@@ -2254,6 +2266,7 @@ export function auditFilm(filmDir, { sha } = {}) {
   }
 
   if (splice.errors.length > 0) {
+    rejectQuarantinedSource(splice.errors.find(err => err.code === 'QUARANTINED_IMAGE'));
     const detail = splice.errors.map((err) => `${err.record}: ${err.reason}`).join('；');
     if (splice.errors.every((err) => err.kind === 'derive')) {
       throw new VsError(

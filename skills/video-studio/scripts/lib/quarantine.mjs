@@ -1,4 +1,4 @@
-import { isAbsolute, relative } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { statSync } from 'node:fs';
 import { sha256File } from './film.mjs';
 import { checkedFile, EXIT_CODES, VsError } from './paths.mjs';
@@ -9,8 +9,14 @@ function reject(code, message) {
   throw new VsError(EXIT_CODES.RULE_REJECTED, code, message);
 }
 
+// 只统一 macOS 固定目录别名。片内软链仍须交给 checkedFile 逐层拒绝。
+export function canonicalFilmPath(path) {
+  const absolute = resolve(path);
+  return process.platform === 'darwin' ? absolute.replace(/^\/(var|tmp)(?=\/|$)/, '/private/$1') : absolute;
+}
+
 function localFile(dir, path) {
-  return checkedFile(dir, isAbsolute(path) ? relative(dir, path) : path);
+  return checkedFile(dir, isAbsolute(path) ? relative(canonicalFilmPath(dir), canonicalFilmPath(path)) : path);
 }
 
 export function checkActualRefs(dir, order, value) {
@@ -81,4 +87,8 @@ export function quarantineRecord(dir, film, rows, flags, env) {
     reason: flags.reason.trim(), evidence: relative(dir, evidence), evidence_sha256: sha256File(evidence),
     variant_shas: [...variants], created_at: new Date().toISOString(),
   };
+}
+
+export function rejectQuarantinedSource(error) {
+  if (error?.code === 'QUARANTINED_IMAGE') reject(error.code, error.reason);
 }
