@@ -1,0 +1,398 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  LIKENESS_MIN_DEFECT_ITEMS,
+  STATUS_INSUFFICIENT_SAMPLE,
+  clopperPearsonCi,
+  evaluateSuiteRouteTrust,
+  examStatus,
+  gradeGrain,
+  gradeMotionItem,
+  resolveTrustForCheck,
+} from '../scripts/lib/exam.mjs';
+import { sha256File } from '../scripts/lib/film.mjs';
+import { writePng } from '../scripts/lib/qc-vision.mjs';
+import { runVs } from './fixtures/helpers.mjs';
+import {
+  keyPath,
+  perfectVision,
+  readJson,
+  setupVisionEnv,
+  syntheticScene,
+} from './fixtures/vision/make-vision.mjs';
+
+const SUITE = 'likeness-synth-series';
+const MODEL_QC = 'google/gemini-helium';
+const MODEL_QC_B = 'xd/muse-ember-1.1';
+
+function writeJson(p, data) {
+  writeFileSync(p, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+function examKey(libDir, suite, packId) {
+  return readJson(join(libDir, 'data', 'qc-keys', 'exam', suite, `${packId}.json`));
+}
+
+function setupLikenessEnv(t, { defectCount, normalCount = 2, retiredDefects = 0, quarantinedDefects = 0 }) {
+  const e = setupVisionEnv('vs-exam-sample-');
+  t.after(e.cleanup);
+
+  const refRel = 'refs/hero-indep-ref.png';
+  const refAbs = join(e.filmDir, refRel);
+  mkdirSync(join(refAbs, '..'), { recursive: true });
+  writePng(refAbs, syntheticScene(901, { width: 64, height: 64 }));
+  const refSha = sha256File(refAbs);
+
+  const filmPath = join(e.filmDir, 'film.json');
+  const film = readJson(filmPath);
+  film.characters = [
+    {
+      id: 'hero',
+      name: '主角',
+      design: '黑发短发，深蓝外套',
+      refs: [{ file: refRel, sha256: refSha }],
+    },
+  ];
+  writeJson(filmPath, film);
+
+  const shotsPath = join(e.filmDir, 'shots.json');
+  const shots = readJson(shotsPath);
+  shots.shots[0].face_closeup = true;
+  shots.shots[0].hands_visible = true;
+  shots.shots[0].characters = ['hero'];
+  writeJson(shotsPath, shots);
+
+  const items = [];
+  let seed = 10;
+  const addItem = (id, hasDefect, extra = {}) => {
+    const rel = `assets/exam/${SUITE}/${id}.png`;
+    const abs = join(e.libDir, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writePng(abs, syntheticScene(seed++, { width: 64, height: 64 }));
+    items.push({
+      id,
+      file: rel,
+      sha256: sha256File(abs),
+      answer: { has_defect: hasDefect, defect: 'character_drift' },
+      source: { type: hasDefect ? 'ruling_drift' : 'g0_reference', character: 'hero' },
+      ...extra,
+    });
+  };
+
+  for (let i = 1; i <= defectCount; i += 1) addItem(`D${String(i).padStart(2, '0')}`, true);
+  for (let i = 1; i <= normalCount; i += 1) addItem(`N${String(i).padStart(2, '0')}`, false);
+  for (let i = 1; i <= retiredDefects; i += 1) {
+    addItem(`RD${i}`, true, {
+      status: 'retired',
+      retired: { at: '2027-01-01T00:00:00.000Z', reason: 'test', basis: 'ruling.md', basis_sha256: '0'.repeat(64) },
+    });
+  }
+  for (let i = 1; i <= quarantinedDefects; i += 1) {
+    addItem(`QD${i}`, true, { status: 'quarantined' });
+  }
+
+  const manifestPath = join(e.libDir, 'data', 'exam-manifest.json');
+  const manifest = readJson(manifestPath);
+  manifest.suites[SUITE] = {
+    kind: 'vision',
+    defect: 'character_drift',
+    required_routes: ['video-qc', 'video-qc-b'],
+    items,
+  };
+  writeJson(manifestPath, manifest);
+  return { ...e, manifestPath };
+}
+
+function packAndGrade(e, { suite = SUITE, route, model, flip = [], mutateSheet } = {}) {
+  const packArgs = ['exam', 'pack', '--role', 'qc', '--suite', suite, '--json'];
+  if (suite.startsWith('likeness-')) packArgs.push('--film', e.filmDir);
+  const packRes = runVs(packArgs, e.env);
+  assert.equal(packRes.status, 0, packRes.stderr || packRes.stdout);
+  const pack = JSON.parse(packRes.stdout);
+  const key = examKey(e.libDir, suite, pack.pack_id);
+  const defectType = suite === 'hands' ? 'hands_count' : 'character_drift';
+  const sheet = {
+    schema: 1,
+    pack_id: key.pack_id,
+    items: key.items.map((k) => {
+      const said = flip.includes(k.exam_item) ? !k.has_defect : k.has_defect;
+      return {
+        id: k.id,
+        code: k.code,
+        hands: [],
+        defects: said ? [{ type: defectType, note: 'test' }] : [],
+        pass: !said,
+      };
+    }),
+  };
+  if (mutateSheet) mutateSheet(sheet, key);
+  const sheetPath = join(e.root, `sheet-${suite}-${route}-${pack.pack_id}.json`);
+  writeJson(sheetPath, sheet);
+  const gradeRes = runVs(
+    [
+      'exam', 'grade',
+      '--suite', suite,
+      '--vision', sheetPath,
+      '--verifier-model', model,
+      '--route', route,
+      '--json',
+    ],
+    e.env,
+  );
+  return {
+    pack,
+    key,
+    res: gradeRes,
+    out: gradeRes.stdout ? JSON.parse(gradeRes.stdout) : null,
+  };
+}
+
+test('SC1 Clopper-Pearson 95% 置信区间数值精度与边界输入', () => {
+  const ci33 = clopperPearsonCi(3, 3);
+  assert.equal(ci33.method, 'clopper-pearson');
+  assert.equal(ci33.level, 0.95);
+  assert.equal(ci33.tp, 3);
+  assert.equal(ci33.total, 3);
+  assert.ok(Math.abs(ci33.lower - 0.2924) < 0.001, `3/3 lower=${ci33.lower}`);
+  assert.equal(ci33.upper, 1);
+
+  const ci23 = clopperPearsonCi(2, 3);
+  assert.ok(Math.abs(ci23.lower - 0.0943) < 0.001, `2/3 lower=${ci23.lower}`);
+  assert.ok(Math.abs(ci23.upper - 0.9916) < 0.001, `2/3 upper=${ci23.upper}`);
+
+  const ci03 = clopperPearsonCi(0, 3);
+  assert.equal(ci03.lower, 0);
+  assert.ok(Math.abs(ci03.upper - 0.7076) < 0.001, `0/3 upper=${ci03.upper}`);
+
+  const ci1010 = clopperPearsonCi(10, 10);
+  assert.ok(Math.abs(ci1010.lower - 0.6915) < 0.001, `10/10 lower=${ci1010.lower}`);
+  assert.equal(ci1010.upper, 1);
+
+  const ci910 = clopperPearsonCi(9, 10);
+  assert.ok(Math.abs(ci910.lower - 0.555) < 0.001, `9/10 lower=${ci910.lower}`);
+  assert.ok(Math.abs(ci910.upper - 0.9975) < 0.001, `9/10 upper=${ci910.upper}`);
+
+  assert.equal(clopperPearsonCi(0, 0), null);
+  assert.equal(clopperPearsonCi(-1, 3), null);
+  assert.equal(clopperPearsonCi(4, 3), null);
+  assert.equal(clopperPearsonCi(1, 3, { level: 1 }), null);
+});
+
+test('SC1 likeness 考卷 3 道走样题：3/3 与 2/3 均报 insufficient_sample，不报 trusted 或 untrusted，附 95% Clopper-Pearson 区间', (t) => {
+  const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 6 });
+
+  // 3/3 全中：路由和考卷状态均为 insufficient_sample，不得为 trusted
+  const g1 = packAndGrade(e, { route: 'video-qc', model: MODEL_QC });
+  assert.equal(g1.res.status, 0, g1.res.stderr || g1.res.stdout);
+  assert.equal(g1.out.recall, 1);
+  assert.equal(g1.out.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(g1.out.suite_status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(g1.out.defect_items, 3);
+  assert.equal(g1.out.min_defect_items, LIKENESS_MIN_DEFECT_ITEMS);
+  assert.equal(g1.out.recall_ci.method, 'clopper-pearson');
+  assert.equal(g1.out.recall_ci.level, 0.95);
+  assert.ok(Math.abs(g1.out.recall_ci.lower - 0.2924) < 0.001);
+  assert.equal(g1.out.recall_ci.upper, 1);
+
+  // 2/3 漏 1 题：路由和考卷状态仍为 insufficient_sample，不得为 untrusted
+  const g2 = packAndGrade(e, { route: 'video-qc-b', model: MODEL_QC_B, flip: ['D01'] });
+  assert.equal(g2.res.status, 0, g2.res.stderr || g2.res.stdout);
+  assert.equal(g2.out.tp, 2);
+  assert.equal(g2.out.fn, 1);
+  assert.equal(g2.out.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(g2.out.suite_status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.ok(Math.abs(g2.out.recall_ci.lower - 0.0943) < 0.001);
+  assert.ok(Math.abs(g2.out.recall_ci.upper - 0.9916) < 0.001);
+
+  // exam status 返回样本不足与两路各自及汇总置信区间
+  const stRes = runVs(['exam', 'status', '--suite', SUITE, '--json'], e.env);
+  assert.equal(stRes.status, 0, stRes.stderr || stRes.stdout);
+  const st = JSON.parse(stRes.stdout);
+  assert.equal(st.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(st.defect_items, 3);
+  assert.equal(st.min_defect_items, 10);
+  assert.ok(Math.abs(st.recall_ci.lower - 0.0943) < 0.001);
+  assert.ok(Math.abs(st.recall_ci.upper - 0.9916) < 0.001);
+  assert.equal(st.by_route['video-qc'].status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.ok(Math.abs(st.by_route['video-qc'].recall_ci.lower - 0.2924) < 0.001);
+  assert.equal(st.by_route['video-qc-b'].status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.ok(Math.abs(st.by_route['video-qc-b'].recall_ci.lower - 0.0943) < 0.001);
+
+  // 9 道在用走样题 + 1 道已撤下 + 1 道已封存：在用走样题仍 < 10，同样报 insufficient_sample
+  const e9 = setupLikenessEnv(t, { defectCount: 9, normalCount: 2, retiredDefects: 1, quarantinedDefects: 1 });
+  const g9 = packAndGrade(e9, { route: 'video-qc', model: MODEL_QC });
+  assert.equal(g9.res.status, 0);
+  assert.equal(g9.out.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(g9.out.suite_status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(g9.out.defect_items, 9);
+
+  // 历史旧 trust.json（改前记成 trusted / untrusted）只读 exam status 时也动态改报 insufficient_sample 并附区间
+  const legacyTrustPath = join(e.libDir, 'data', 'trust.json');
+  const legacyTrust = readJson(legacyTrustPath);
+  legacyTrust.suites[SUITE].status = 'trusted';
+  legacyTrust.suites[SUITE].by_route['video-qc'].status = 'trusted';
+  delete legacyTrust.suites[SUITE].by_route['video-qc'].recall_ci;
+  legacyTrust.suites[SUITE].by_route['video-qc-b'].status = 'untrusted';
+  delete legacyTrust.suites[SUITE].by_route['video-qc-b'].recall_ci;
+  delete legacyTrust.suites[SUITE].recall_ci;
+  writeJson(legacyTrustPath, legacyTrust);
+
+  const stLegacy = examStatus({ suite: SUITE, env: e.env });
+  assert.equal(stLegacy.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(stLegacy.by_route['video-qc'].status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(stLegacy.by_route['video-qc-b'].status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.ok(Math.abs(stLegacy.by_route['video-qc'].recall_ci.lower - 0.2924) < 0.001);
+  assert.ok(Math.abs(stLegacy.by_route['video-qc-b'].recall_ci.lower - 0.0943) < 0.001);
+
+  // 无效答卷（格式错）仍退出码 2 且记 untrusted，不伪装成样本不足
+  const bad = packAndGrade(e, {
+    route: 'video-qc',
+    model: MODEL_QC,
+    mutateSheet: (s) => { s.items = 'broken'; },
+  });
+  assert.equal(bad.res.status, 2);
+  assert.equal(bad.out.valid, false);
+  assert.equal(bad.out.status, 'untrusted');
+});
+
+test('SC2 10 道在用走样题时沿用现有及格线（recall=1 且 fp<=1 才可信，9/10 或 fp=2 不可信）', (t) => {
+  const e = setupLikenessEnv(t, { defectCount: 10, normalCount: 3 });
+
+  // 10/10 且 fp=0 → 第一路 trusted；单路未齐时双路总状态 untrusted
+  const g1 = packAndGrade(e, { route: 'video-qc', model: MODEL_QC });
+  assert.equal(g1.res.status, 0, g1.res.stderr || g1.res.stdout);
+  assert.equal(g1.out.status, 'trusted');
+  assert.equal(g1.out.suite_status, 'untrusted');
+  assert.equal(g1.out.defect_items, 10);
+  assert.ok(Math.abs(g1.out.recall_ci.lower - 0.6915) < 0.001);
+  assert.equal(g1.out.recall_ci.upper, 1);
+
+  // 9/10（漏 1 题）→ untrusted（不是 insufficient_sample）
+  const g2Miss = packAndGrade(e, { route: 'video-qc-b', model: MODEL_QC_B, flip: ['D01'] });
+  assert.equal(g2Miss.res.status, 0);
+  assert.equal(g2Miss.out.recall, 0.9);
+  assert.equal(g2Miss.out.status, 'untrusted');
+  assert.equal(g2Miss.out.suite_status, 'untrusted');
+  assert.ok(Math.abs(g2Miss.out.recall_ci.lower - 0.555) < 0.001);
+  assert.ok(Math.abs(g2Miss.out.recall_ci.upper - 0.9975) < 0.001);
+
+  // 10/10 但 fp=2 → untrusted
+  const g2Fp2 = packAndGrade(e, { route: 'video-qc-b', model: MODEL_QC_B, flip: ['N01', 'N02'] });
+  assert.equal(g2Fp2.res.status, 0);
+  assert.equal(g2Fp2.out.recall, 1);
+  assert.equal(g2Fp2.out.false_positive, 2);
+  assert.equal(g2Fp2.out.status, 'untrusted');
+  assert.equal(g2Fp2.out.suite_status, 'untrusted');
+
+  // 10/10 且 fp=1 → trusted，双路齐后整卷 trusted
+  const g2Pass = packAndGrade(e, { route: 'video-qc-b', model: MODEL_QC_B, flip: ['N01'] });
+  assert.equal(g2Pass.res.status, 0);
+  assert.equal(g2Pass.out.recall, 1);
+  assert.equal(g2Pass.out.false_positive, 1);
+  assert.equal(g2Pass.out.status, 'trusted');
+  assert.equal(g2Pass.out.suite_status, 'trusted');
+
+  const st = examStatus({ suite: SUITE, env: e.env });
+  assert.equal(st.status, 'trusted');
+  assert.equal(st.defect_items, 10);
+  assert.ok(Math.abs(st.recall_ci.lower - 0.6915) < 0.001);
+
+  const evalModern = evaluateSuiteRouteTrust(e.libDir, SUITE, { modern: true });
+  assert.equal(evalModern.ok, true);
+  assert.equal(evalModern.routes[0].status, 'trusted');
+});
+
+test('SC3 hands、grain、motion 口径不变；下游读到样本不足按非可信处理，正式验片结论仍为待你看', (t) => {
+  const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+
+  // 1) hands 只有 2 道缺陷题，仍按原口径判 trusted / untrusted，不附 likeness 样本不足字段
+  const h1 = packAndGrade(e, { suite: 'hands', route: 'video-qc', model: MODEL_QC });
+  assert.equal(h1.res.status, 0);
+  assert.equal(h1.out.status, 'trusted');
+  assert.equal(Object.hasOwn(h1.out, 'recall_ci'), false);
+
+  const h2Fail = packAndGrade(e, { suite: 'hands', route: 'video-qc-b', model: MODEL_QC_B, flip: ['hands-01'] });
+  assert.equal(h2Fail.res.status, 0);
+  assert.equal(h2Fail.out.status, 'untrusted');
+  assert.equal(h2Fail.out.suite_status, 'untrusted');
+
+  const h2Pass = packAndGrade(e, { suite: 'hands', route: 'video-qc-b', model: MODEL_QC_B });
+  assert.equal(h2Pass.res.status, 0);
+  assert.equal(h2Pass.out.status, 'trusted');
+  assert.equal(h2Pass.out.suite_status, 'trusted');
+
+  const handsStatus = examStatus({ suite: 'hands', env: e.env });
+  assert.equal(handsStatus.status, 'trusted');
+  assert.equal(Object.hasOwn(handsStatus, 'recall_ci'), false);
+  assert.equal(Object.hasOwn(handsStatus, 'min_defect_items'), false);
+
+  // 2) grain 与 motion 程序题状态与改前一致
+  const grainOk = gradeGrain([
+    { id: 'a', score: 0.6, has_defect: true },
+    { id: 'b', score: 0.8, has_defect: true },
+    { id: 'c', score: 0.4, has_defect: false },
+  ]);
+  assert.equal(grainOk.status, 'trusted');
+  const motionOk = gradeMotionItem(
+    { defects: [{ type: 'flash', frame: 10 }] },
+    { defects: [{ type: 'flash', frame: 10 }], events: [] },
+  );
+  assert.equal(motionOk.found, 1);
+  assert.equal(motionOk.expected, 1);
+  assert.deepEqual(motionOk.false_positives, []);
+
+  // 3) likeness 3 道走样题两路全中（3/3）→ 下游按非可信处理，正式验片结论为 needs_human（待你看）
+  const l1 = packAndGrade(e, { suite: SUITE, route: 'video-qc', model: MODEL_QC });
+  const l2 = packAndGrade(e, { suite: SUITE, route: 'video-qc-b', model: MODEL_QC_B });
+  assert.equal(l1.out.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(l2.out.status, STATUS_INSUFFICIENT_SAMPLE);
+
+  const trust = readJson(join(e.libDir, 'data', 'trust.json'));
+  const manifest = readJson(e.manifestPath);
+  const resolved = resolveTrustForCheck(trust, SUITE, {
+    route: 'video-qc',
+    modelReadback: MODEL_QC,
+    modern: false,
+    manifestSuite: manifest.suites[SUITE],
+  });
+  assert.equal(resolved.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.ok(Math.abs(resolved.recall_ci.lower - 0.2924) < 0.001);
+
+  const evalLegacy = evaluateSuiteRouteTrust(e.libDir, SUITE, { modern: false });
+  assert.equal(evalLegacy.ok, false);
+  assert.equal(evalLegacy.suite_status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(evalLegacy.routes.every((r) => r.status === STATUS_INSUFFICIENT_SAMPLE && r.code === 'EXAM_INSUFFICIENT_SAMPLE'), true);
+  assert.equal(evalLegacy.routes.every((r) => Math.abs(r.recall_ci.lower - 0.2924) < 0.001), true);
+
+  // 补齐 grain=trusted 和 program.json auto_pass=true，走真实 qc pack / record / report
+  trust.suites.grain = { kind: 'program', status: 'trusted' };
+  writeJson(join(e.libDir, 'data', 'trust.json'), trust);
+  writeJson(join(e.filmDir, 'qc', 'S06', 'v1', 'program.json'), {
+    schema: 1, shot: 'S06', attempt: 1, kind: 'keyframe', pass: true, auto_pass: true, defects: [], suspicious_frames: [],
+  });
+
+  const qcPack = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+  assert.equal(qcPack.status, 0, qcPack.stderr || qcPack.stdout);
+  const qcKey = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+  const vPath = join(e.root, 'qc-vision.json');
+  writeJson(vPath, perfectVision(qcKey));
+
+  for (const [route, model] of [['video-qc', MODEL_QC], ['video-qc-b', MODEL_QC_B]]) {
+    const rec = runVs([
+      'qc', 'record', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1',
+      '--vision', vPath, '--verifier-model', model, '--route', route, '--json',
+    ], e.env);
+    assert.equal(rec.status, 0, rec.stderr || rec.stdout);
+  }
+  const rep = readJson(join(e.filmDir, 'qc', 'S06', 'v1', 'report.json'));
+  assert.equal(rep.trust.grain, 'trusted');
+  assert.equal(rep.trust.hands, 'trusted');
+  assert.equal(rep.trust[SUITE], 'untrusted', '样本不足在正式验片里按非可信处理');
+  assert.equal(rep.result, 'needs_human', '样本不足不得自动放行，结论仍为待你看');
+  assert.ok(rep.needs_human.includes(SUITE));
+  const detail = rep.needs_human_detail.find((d) => d.item === SUITE);
+  assert.equal(detail.label, '待你看');
+  assert.match(detail.reason, /样本不足/);
+});
