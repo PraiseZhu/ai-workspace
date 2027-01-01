@@ -687,9 +687,28 @@ test('SC3: 全片 480P 确认卡准备结果列出全部观察项的镜号、检
   assert.match(planWith.cindy_ui, /"id":"actions"/);
   assert.match(planWith.cindy_ui, /"id":"redo-segments"/);
 
+  const next = { shotId: 'S06', inputFile: 'shots/S06/v1/kf.png', inputSha: sha256File(kf06) };
+  writeSyntheticQcReport(f, { ...next, attempt: 2, stage: 'candidate', finalReviewRequired: true, result: 'pass', needsHuman: [] });
+  const candidate = prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env);
+  assert.deepEqual(candidate.observations, planWith.observations);
+  writeSyntheticQcReport(f, { ...next, attempt: 3, needsHuman: ['likeness-synth-series', 'hands'] });
+  recordLikenessObservation({
+    filmDir: f.dir, shotId: 'S06', attempt: 3, env: f.env, session: DIRECTOR_SESSION,
+    reason: '混合待确认记录不得取代已生效观察项',
+  });
+  const mixed = prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env);
+  assert.deepEqual(mixed.observations, planWith.observations);
+
+  for (const [index, result] of ['fail', 'pending', 'invalid', 'needs_human'].entries()) {
+    writeSyntheticQcReport(f, { ...next, attempt: 4 + index, result, needsHuman: ['hands'],
+      inputFile: 'shots/S07/v1/kf.png', inputSha: sha256File(kf07) });
+    const other = prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env);
+    assert.deepEqual(other.observations, planWith.observations, result);
+  }
+
   // 同一位置重验为 hands 待确认时，旧版人物裁图不再属于当前确认卡。
   writeSyntheticQcReport(f, {
-    shotId: 'S06', attempt: 2, inputFile: 'shots/S06/v1/kf.png',
+    shotId: 'S06', attempt: 8, inputFile: 'shots/S06/v1/kf.png',
     inputSha: sha256File(kf06), needsHuman: ['hands'],
   });
   const refreshed = prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env);
@@ -697,10 +716,19 @@ test('SC3: 全片 480P 确认卡准备结果列出全部观察项的镜号、检
   assert.equal(refreshed.card.images.length, 1);
 
   // 3. 篡改其中一张观察项放大裁图，deliver prepare 必须拒绝
+  const originalCrop = readFileSync(qc07.crops[0].abs);
   writeFileSync(qc07.crops[0].abs, Buffer.from('tampered-crop-bytes'));
   assert.throws(
     () => prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env),
     (err) => err.ruleCode === 'INVALID_DELIVERY' && /观察项放大裁图校验失败/.test(err.message),
+  );
+  writeFileSync(qc07.crops[0].abs, originalCrop);
+  appendOrderRecord(f.dir, {
+    type: 'quarantine', order_id: 'source-s07', variant_shas: [sha256File(kf07)], reason: '来源已隔离',
+  });
+  assert.throws(
+    () => prepare(f.dir, { user: 'praise', messages, film_wide: true }, f.env),
+    err => err.ruleCode === 'QUARANTINED_IMAGE' || err.code === 'QUARANTINED_IMAGE',
   );
 });
 

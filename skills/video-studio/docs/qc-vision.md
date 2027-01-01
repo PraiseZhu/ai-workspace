@@ -151,7 +151,7 @@ node scripts/vs.mjs qc observe \
 - **只限 `likeness` 检查项**：允许登记的检查项仅限 `likeness` / `likeness-<系列>` 且该项在 `report.json` 的 `needs_human` 中、考卷状态不是 `trusted`、`report.result === "needs_human"` 且无缺陷。`hands`、同型号（`same_verifier`）、程序（`program`）、通道漂移（`route_drift`）等其他待你看项和 `fail` 结论均禁止登记或放行，手部仍停。
 - **只认片子登记的主控会话**：调用会话（依次取 `CINDY_SESSION_ID`、`XDT_SESSION_ID`、`VIDEO_STUDIO_SESSION_ID`，缺失时拒绝）与 `--session` 都必须匹配 `film.json` 里的 `director_session`（且不能是 `workers.jsonl` 中的非主控角色）；制作会话或其他会话一律拒绝，不写账本。
 - **放大裁图与可追溯**：至少附一张片内普通放大裁图（未传 `--crop` 时默认取 `report.json` 该项 `needs_human_detail[].crops`），账本记录 `report_path`、`report_sha256`、输入图指纹、每张裁图的相对路径与 SHA-256、依据与登记人；原 `report.json` 一个字不改。
-- **全片 480P 确认卡附图**：`deliver prepare` 准备全片 480P 确认卡（`film_wide: true`）时，自动汇总卡片覆盖镜头上的全部有效观察项（同一镜头、类型和端点已有更新验片报告时排除旧项），校对每张裁图指纹与隔离状态并附进卡片的 `images` 与 `observations` 清单（含镜号、检查项、裁图路径与 SHA-256）；卡片版式与按钮不变；没有观察项时卡片内容与改前一致。
+- **全片 480P 确认卡附图**：`deliver prepare` 准备全片 480P 确认卡（`film_wide: true`）时，自动汇总卡片覆盖镜头上的全部有效观察项（同一镜头、类型和端点按最新报告取用，待终审候选和混合待确认观察记录不能覆盖已生效项），校对每张裁图指纹，检查裁图和来源图的隔离状态并附进卡片的 `images` 与 `observations` 清单（含镜号、检查项、裁图路径与 SHA-256）；卡片版式与按钮不变；没有观察项时卡片内容与改前一致。
 
 ## 旧片验片约定（`qc/policy.json`，#530）
 
