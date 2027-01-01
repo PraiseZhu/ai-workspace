@@ -7,10 +7,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildQuestions, validateVisionReport } from '../scripts/lib/qc-vision.mjs';
 
-function pack(packId = 'pack-a', endpoint = 'first', kind = 'keyframe', text = '纸船靠岸。岸边摆着竹篮。') {
+function pack(packId = 'pack-a', endpoint = 'first', kind = 'keyframe', text = '纸船靠岸。岸边摆着竹篮。', nodes = ['T01', 'T02'], reverse = false) {
+  const items = [{ id: 'F01', files: ['image.png'] }, { id: 'F02', files: ['other.png'] }];
   return buildQuestions({
-    packId, kind, endpoint, items: [{ id: 'F01', files: ['image.png'] }, { id: 'F02', files: ['other.png'] }],
-    shot: { id: 'S06', source_nodes: ['T01', 'T02'], hands_visible: true },
+    packId, kind, endpoint, items: reverse ? items.reverse() : items,
+    shot: { id: 'S06', source_nodes: nodes, hands_visible: true },
     contract: { items: [{ id: 'shot.S06.must.1', kind: 'must', detector: 'vision', text }] },
     momentReference: kind === 'keyframe' ? `reference-storyboard-${endpoint}.png` : null,
     endpointFiles: kind === 'video' ? ['reference-endpoint-first.png'] : [],
@@ -62,8 +63,8 @@ test('SC1 本镜角色与道具保留完整名称，只在提到它的句子里�
   ]);
 });
 
-function fixture(text) {
-  const doc = pack('pack-a', 'first', 'keyframe', text);
+function fixture(text, nodes = ['T01', 'T02']) {
+  const doc = pack('pack-a', 'first', 'keyframe', text, nodes);
   const [q] = doc.questions;
   const c = q.choices;
   const key = {
@@ -73,7 +74,7 @@ function fixture(text) {
     items: [{ id: 'F01', code: '1234', source: 'input' }, { id: 'F02', code: '5678', source: 'canary' }],
     canary: { item_id: 'F02', defect: 'hands_count' },
     question_ids: doc.questions.map(x => x.id), question_sources: { [q.id]: q.source },
-    intent_scope: { ids: [q.id], contract_ids: [q.id], nodes: ['T01', 'T02'], choices: { [q.id]: c } },
+    intent_scope: { ids: [q.id], contract_ids: [q.id], nodes, choices: { [q.id]: c } },
     answer_items: true,
   };
   const report = doc.answer_format;
@@ -89,7 +90,7 @@ test('SC2 书童出镜只列画师和书童，原先跨词拼出的第三个对�
   const { report, key, basis, c } = fixture('画师和书童出镜');
   basis.object_ids = [c.objects.find(o => o.text === '书童').id];
   assert.deepEqual(validateVisionReport(report, key).reasons, []);
-  basis.object_ids = ['pack-a:Q01:S1O3'];
+  basis.object_ids = ['pack-a:Q01:S1M1O3'];
   const result = validateVisionReport(report, key);
   assert.deepEqual(result.reasons, ['BAD_SCHEMA']);
   assert.match(result.details.BAD_SCHEMA.join(), /错对象/);
@@ -131,6 +132,63 @@ test('SC2 动作句中的对象能选，动作、连词和名词残片不能选'
       assert.deepEqual(validateVisionReport(report, key).reasons, [], text);
     }
     for (const name of forbidden) assert.ok(!c.objects.some(o => o.text === name), `${text} 多出 ${name}`);
+  }
+});
+
+test('SC1 不从方位、时间、属性或谓语猜对象，也不截断有颜色的名称', () => {
+  for (const [text, expected] of [
+    ['红色箱子放在地上', ['红色箱子']], ['红色桌子', ['红色桌子']],
+    ['白色门窗', ['白色门窗']], ['黑色门框', ['黑色门框']], ['黑色椅子', ['黑色椅子']],
+    ['红色木箱', ['红色木箱']], ['青铜灯笼', ['青铜灯笼']], ['铜铃手链', ['铜铃手链']],
+    ['主角手持长剑望向远方', ['主角', '长剑']],
+    ['不得出现多余、缺失或畸形手指', ['手指']],
+    ...['画面中', '镜头中', '首帧', '尾帧', '门前', '岸边', '画面中必须', '镜头中必须', '首帧必须']
+      .map(prefix => [prefix + '出现纸船', ['纸船']]),
+  ]) {
+    const { c } = fixture(text);
+    assert.deepEqual(c.objects.map(o => o.text), expected, text);
+  }
+});
+
+test('SC2 只有无对象句能选已签画面，逐句、逐时刻核对，不能自动补号', () => {
+  const text = '窗外飘雪。纸船靠岸。天色渐暗。';
+  const { report, key, basis, c } = fixture(text, ['T01', 'T02', 'T03']);
+  const [first, second, third] = c.sentences;
+  const options = c.objects.filter(o => o.sentence_id === first.id);
+  assert.equal(options.length, 2);
+  assert.ok(options.every(o => o.kind === 'signed_frame' && o.text === '本刻已签参考图画面'));
+  assert.deepEqual(c.objects.filter(o => o.sentence_id === second.id).map(o => o.text), ['纸船', '纸船']);
+  assert.deepEqual(validateVisionReport(report, key).reasons, []);
+  const otherPack = pack('another', 'first', 'keyframe', text).questions[0].choices;
+  for (const [patch, reason] of [
+    [{ sentence_id: second.id }, /错对象/],
+    [{ sentence_id: third.id }, /错对象/],
+    [{ sentence_id: second.id, object_ids: [second.id + 'M1F'] }, /错对象/],
+    [{ reference_id: undefined }, /缺编号/],
+    [{ moment_id: undefined }, /缺编号/],
+    [{ moment_id: c.moments[1].id }, /错时刻/],
+    [{ reference_id: first.id }, /错参考图/],
+    [{ object_ids: [otherPack.objects[0].id] }, /其他镜头/],
+    [{ object_ids: [] }, /缺编号/],
+    [{ object_ids: [options[0].id, options[1].id] }, /错时刻/],
+    [{ sentence_id: second.id, object_ids: [c.objects.find(o => o.text === '纸船').id, options[0].id] }, /错对象/],
+    [{ sentence_id: second.id, moment_id: c.moments[1].id, object_ids: [c.objects.find(o => o.text === '纸船').id] }, /错时刻/],
+  ]) {
+    report.answers[0].basis = { ...basis, ...patch };
+    const result = validateVisionReport(report, key);
+    assert.deepEqual(result.reasons, ['BAD_SCHEMA']);
+    assert.match(result.details.BAD_SCHEMA.join(), reason);
+  }
+});
+
+test('SC1/SC2 有签图的短句可选编号，条目顺序不影响选项，无签图不声称有签图', () => {
+  for (const text of ['人站在门前', '灯挂在墙上', '猫躺在沙发上', '窗外飘雪', '画面里不得出现字幕和水印']) {
+    const { report, key, c } = fixture(text);
+    assert.ok(c.objects.length, text);
+    assert.deepEqual(validateVisionReport(report, key).reasons, [], text);
+    assert.deepEqual(pack('pack-a', 'first', 'keyframe', text, undefined, true).questions[0].choices, c);
+    const video = pack('v', null, 'video', text);
+    assert.ok(video.questions.every(q => !q.choices.objects.some(o => o.kind === 'signed_frame')));
   }
 });
 

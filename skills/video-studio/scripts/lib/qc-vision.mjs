@@ -837,6 +837,7 @@ function objectVocabulary(shot, characters) {
     ...visualSubjects.flat(), ...nominalHeadWord.split('|'),
     '评审', '主持人', '观众', '客人', '头身比', '设定图', '发型', '头发', '发丝', '发束', '双手', '人手', '手部', '手指', '眼睛', '耳朵',
     '服饰', '衣袖', '衣领', '衣摆', '外套', '正装', '长袍', '长衫', '和服', '玉佩', '红穗',
+    '旅客', '雨伞', '长剑', '箱子', '椅子', '门窗', '门框', '沙发', '字幕', '水印', '手链',
     '纸船', '竹篮', '纸页', '杯子', '花瓶', '座椅', '窗户', '天井', '圆窗', '长桌', '电缆',
   ];
   const heads = [...new Set(nouns)].sort((a, b) => b.length - a.length).map(escapeRegExp);
@@ -844,8 +845,9 @@ function objectVocabulary(shot, characters) {
     ...names.sort((a, b) => b.length - a.length).map(escapeRegExp),
     '(?:发光|金属|木质|玻璃|陶瓷|塑料)部件',
     '[一二三四五六七八九十两]+席',
-    '[红橙黄绿青蓝紫白黑灰](?:色)?(?:后墙|杯子|杯|厅|墙|灯带|灯影|箱|门|窗|桌|椅)',
-    "[A-Za-z]+(?:[ '-][A-Za-z]+)*",
+    '(?:青铜|黄铜|陶瓷|木质|[红橙黄绿青蓝紫白黑灰]色?)(?:后墙|灯带|灯影|箱子|椅子|桌子|杯子|门窗|门框|木箱|灯笼|茶杯|木门|木桌|木椅|杯垫|厅堂|杯(?=$|[，、与和或是的])|厅(?=$|[，、与和或的]|沿用|不得))',
+    '(?:铜铃|水晶|宝石)手链',
+    "[A-Z][a-z]+(?:[ '-][A-Z][a-z]+)+",
     ...heads,
   ];
   return new RegExp(patterns.join('|'), 'gu');
@@ -857,30 +859,33 @@ function objectCandidates(sentence, vocabulary) {
     const term = match[0];
     if (isQuotedObject(term, sentence)) terms.add(term);
   }
-  // 未登记的道具也可能是动作的宾语。只取有明确谓语边界的整段，
-  // 不从中间截取字串，也不把副词、方位补语当作名称。
-  for (const clause of sentence.split(/[，,、：:；;。！？?!]/u)) {
-    const slots = clause.trim().match(/^(.*?)(?:正在|均|都)?(手持|拿着|握着|抱着|佩戴|身穿|背着|放着|摆着|挂着|装着|出镜|入镜|出现|停在|站在|坐在)(.*)$/u);
-    if (!slots) continue;
-    const [, subject, verb, object] = slots;
-    const location = /^(?:停在|站在|坐在|出镜|入镜)$/u.test(verb) || /^[在于]/u.test(object);
-    for (const term of [subject, location ? null : object]) {
-      if (!term || !/^\p{Script=Han}{2,8}$/u.test(term) || nominalHeadForbidden.test(term)) continue;
-      if (/[与和或的里内上下]|(?:正在|仍然|已经|突然|只有|开始|继续|仅|未|不|均|都)$/u.test(term)) continue;
-      if (![...terms].some(name => term.includes(name) || name.includes(term)) && isQuotedObject(term, sentence)) terms.add(term);
-    }
-  }
   return [...terms];
 }
 
-function questionChoices(prefix, original, nodes, current, files, vocabulary) {
+function questionChoices(prefix, original, nodes, current, files, vocabulary, signed) {
   const texts = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
   const sentences = [...new Set(texts)].map((text, i) => ({ id: `${prefix}S${i + 1}`, text }));
   const moments = [...new Set(nodes)].filter(node => node !== current)
     .map((node, i) => ({ id: `${prefix}M${i + 1}`, node }));
-  const objects = sentences.flatMap(sentence => objectCandidates(sentence.text, vocabulary)
-    .map((text, i) => ({ id: `${sentence.id}O${i + 1}`, sentence_id: sentence.id, text })));
   const references = files.map((file, i) => ({ id: `${prefix}R${i + 1}`, file }));
+  const objects = [];
+  for (const sentence of sentences) {
+    const names = objectCandidates(sentence.text, vocabulary);
+    if (!signed) {
+      names.forEach((text, i) => objects.push({ id: `${sentence.id}O${i + 1}`, sentence_id: sentence.id, text }));
+      continue;
+    }
+    // 只在已绑定本刻签图的契约题上生成依据。无名称时显式选画面，不用猜词补足清单。
+    for (const [index, moment] of moments.entries()) {
+      const binding = { sentence_id: sentence.id, moment_id: moment.id, reference_id: references[0].id };
+      const id = `${sentence.id}M${index + 1}`;
+      if (!names.length) {
+        objects.push({ ...binding, id: `${id}F`, kind: 'signed_frame', text: '本刻已签参考图画面' });
+      } else {
+        names.forEach((text, i) => objects.push({ ...binding, id: `${id}O${i + 1}`, text }));
+      }
+    }
+  }
   return { sentences, moments, objects, references };
 }
 
@@ -1023,7 +1028,7 @@ export function buildQuestions({
   if (moment && scopedIds.length) {
     const refBasis = scopeContract ? `且已对照本刻已签分镜参考图（${momentRef}）` : '';
     rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}且此刻不该出现时，填 applicable: false、pass: true、items: []。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断，不得虚构全片角色归属。其他情况省略 applicable，照常判断。`);
-    rules.push('保留 choice_version: 1。不适用时填 basis 对象，只从本题 choices 选编号：sentence_id 选一个句子，moment_id 选其他时刻编号（仅限本镜所列的另一时刻）。意图题只填这两项。契约题另填 reference_id 选本刻参考图，object_ids 数组至少选一个属于该句的缺席对象。note 不用引用原文。');
+    rules.push('保留 choice_version: 1。不适用时填 basis 对象，只从本题 choices 选编号：sentence_id 选一个句子，moment_id 选其他时刻编号（仅限本镜所列的另一时刻）。意图题只填这两项。契约题另填 reference_id 选本刻参考图，object_ids 数组至少选一个属于该句的缺席对象。只选与所选句子、另一时刻和本刻参考图编号相符的选项。没有对象名称的句子须明确选择“本刻已签参考图画面”编号。note 不用引用原文。');
   }
   const vocabulary = objectVocabulary(shot, targetCharacters);
   const originals = new Map([...contractItems, ...intentContractItems].filter(Boolean).map(item => [item.id, item]));
@@ -1031,9 +1036,10 @@ export function buildQuestions({
     const item = originals.get(q.source);
     const original = item?.[SHOT_INTENT_ITEM] ? item.text
       : [item?.text, item?.question].filter(Boolean).join('\n') || q.question;
-    const files = contractScopedIds.includes(q.id) ? [momentRef]
+    const signed = contractScopedIds.includes(q.id);
+    const files = signed ? [momentRef]
       : q.source === 'endpoints' ? endpointFiles : programQuestions.filter(p => p.source === q.source && p.reference).map(p => p.reference);
-    q.choices = questionChoices(`${packId}:${q.id}:`, original, Array.isArray(nodes) ? nodes : [], scoped ? nodes[index] : null, files, vocabulary);
+    q.choices = questionChoices(`${packId}:${q.id}:`, original, Array.isArray(nodes) ? nodes : [], scoped ? nodes[index] : null, files, vocabulary, signed);
   }
   return {
     schema: VISION_SCHEMA,
@@ -2283,7 +2289,14 @@ function choiceError(basis, choices, key, contract) {
   if (!choices.moments.some(m => m.id === moment_id)) return '错时刻';
   if (!contract) return null;
   if (!choices.references.some(r => r.id === reference_id && r.file === key.reference.pack_file)) return '错参考图';
-  if (!object_ids.every(id => choices.objects.some(o => o.id === id && o.sentence_id === sentence_id))) return '错对象';
+  const options = choices.objects.filter(o => o.sentence_id === sentence_id);
+  const hasNames = options.some(o => o.kind !== 'signed_frame');
+  for (const id of object_ids) {
+    const option = options.find(o => o.id === id);
+    if (!option || (option.kind === 'signed_frame' && hasNames)) return '错对象';
+    if (option.moment_id !== moment_id) return '错时刻';
+    if (option.reference_id !== reference_id) return '错参考图';
+  }
   return null;
 }
 
