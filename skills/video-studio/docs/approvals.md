@@ -140,7 +140,22 @@ node scripts/vs.mjs adopt character-refs --project "$FILM" --character E --ref c
 
 ## 开拍后增补外传白名单
 
-已签带 `production` 的 `g0` 后，单文件增补由 BUILD 单独签署 `egress`。原开拍卡仍锁定画风、角色、模型和定稿材料。其他中间关卡（`g1`、`g2`、`budget`、`scope`、`shotmodel`）仍由主控记录决定。
+### 同服务补传片内 AI 图
+
+片子主控在自己的会话中执行以下命令。将 `$intent` 换成当前整片授权的意图编号，`$image` 换成片内收图回执中的相对路径。
+
+```sh
+node scripts/vs.mjs egress allowlist-add --film "$film" --pattern "$image" --services mivo --standing-intent "$intent" --reason "补传首帧"
+node scripts/vs.mjs egress check --film "$film" --asset "$image" --service mivo
+```
+
+只补传已签白名单中同一服务的 AI 生成图。工具核对收图回执、图像指纹、主控会话和授权条款，登记时间、服务与依据，保留原批准版本。暂停、撤回、换图或授权变化后重新检查。审阅图副本照旧拦截。
+
+新服务、真人照片、原片和原声仍须找 BUILD 签批，原有禁传限制继续生效。
+
+### 需要修改白名单时
+
+已签带 `production` 的 `g0` 后，修改白名单仍由 BUILD 单独签署 `egress`。原开拍卡仍锁定画风、角色、模型和定稿材料。其他中间关卡（`g1`、`g2`、`budget`、`scope`、`shotmodel`）仍由主控记录决定。
 
 1. 准备片内申请，注明文件、服务和原因。先试算，核对返回的 `before`、`after` 三项指纹及插入位置。以下路径和已有规则按片子实际情况替换。
 
@@ -151,7 +166,7 @@ node scripts/vs.mjs adopt character-refs --project "$FILM" --character E --ref c
    ```
 
 2. 核对后去掉 `--dry-run` 执行。只允许片内已有普通文件，禁止通配、链接、真人照片、交付包和批准目录。服务仅限 `mivo`、`mj-web`。后者要求画风套装已授权或已有对应服务规则，并强制使用 `egress`。首条匹配规则生效。迁入片必须提供申请，工具同步追加含申请指纹的 `egress-allowlist` 修订。
-3. 暂停相关下单和外传。用 `gate request --film "$film" --gate egress --file shots/S01/v1/frame.png` 申请，重复传入 `--file` 列全需延续的材料。BUILD 核对申请、原开拍批准与当前指纹后，用 `gate sign --request "$request" --decision pass --words "$approval"` 签署。每次增补都须重新申请。签前材料漂移应重新核对，禁止手改迁入标记。
+3. 暂停相关下单和外传。用 `gate request --film "$film" --gate egress --file shots/S01/v1/frame.png` 申请，重复传入 `--file` 列全需延续的材料。BUILD 核对申请、原开拍批准与当前指纹后，用 `gate sign --request "$request" --decision pass --words "$approval"` 签署。每次修改白名单都须重新申请。签前材料漂移应重新核对，禁止手改迁入标记。
 4. 分别运行 `gate verify --film "$film" --gate g0` 和 `gate verify --film "$film" --gate egress`，再核对按片授权、外传和下单检查。只有晚于开拍批准的有效签名、外部副本、覆盖材料与修订链都匹配才承接。退回、缺失批准或定稿漂移时保持暂停。旧片的双路验片要求继续有效。
 
 旧格式新片的开拍批准如果既没有片子指纹，也没有在覆盖清单中签入 `film.json`，原批准仍按原规则验签。因无法证明仅变更了白名单，增补命令在写入前拒绝，手工修改后也不能申请或签发外传。此时须先由用户确认完整材料并签发带片子指纹的开拍批准。已有片子指纹的开拍批准无需重签。
