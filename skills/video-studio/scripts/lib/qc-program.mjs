@@ -994,9 +994,10 @@ export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, o
   for (const input of inputs) {
     const sha = typeof input.sha256 === 'string' ? input.sha256.trim().toLowerCase() : '';
     rejectVoidedImage(orders, sha);
-    const reuse = endpoint && sha ? findLatestFrameReuse(orders, shotId, sha) : null;
-    const reuseMatched = Boolean(reuse && reuse.endpoint === endpoint);
-    if (!reuseMatched) filename(input.file);
+    const reuse = sha ? findLatestFrameReuse(orders, shotId, sha) : null;
+    // 登记已指定当前用途，省略端点也不能退回旧文件名或历史槽位。
+    if (reuse && reuse.endpoint !== endpoint) mismatch();
+    if (!reuse) filename(input.file);
     let hasSameShotLineage = false;
     for (const row of orders) {
       if (!VALID_LINEAGE_SOURCES.includes(row?.source)) continue;
@@ -1006,15 +1007,15 @@ export function resolveFrameEndpoint({ orders, shotId, inputs, endpoint, dual, o
         let rowHasSameShot = false;
         for (const entry of [order, row, file]) {
           // 旧首端下单允许多镜共用已分别验过的同一素材，仍核对所有槽位；复用登记严禁跨镜头。
-          if (entry?.shot && entry.shot !== shotId && (reuseMatched || !ordering || endpoint === 'last')) mismatch();
+          if (entry?.shot && entry.shot !== shotId && (reuse || !ordering || endpoint === 'last')) mismatch();
           if (entry?.shot === shotId) rowHasSameShot = true;
-          if (!reuseMatched) signal(entry?.slot);
+          if (!reuse) signal(entry?.slot);
         }
         if (rowHasSameShot) hasSameShotLineage = true;
-        if (!reuseMatched) filename(file.path);
+        if (!reuse) filename(file.path);
       }
     }
-    if (reuseMatched) {
+    if (reuse) {
       if (!hasSameShotLineage) mismatch();
       if (reuseCheck) verifyReuseEvidence(reuse, reuseCheck, ordering);
       signal(reuse.endpoint);

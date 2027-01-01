@@ -991,3 +991,37 @@ test('SC2 单端镜头缺首端参考时拒绝复用且不写账，普通首图�
     3, 'REFERENCE_SHA_MISMATCH');
   assert.equal(readFileSync(f.ordersPath, 'utf8'), before);
 });
+
+test('SC2 最新复用登记排除历史槽位，省略端点也不能按旧文件名回退', t => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const f = setupSignedReuseFixture(t);
+  const run = (...args) => f.runShot('S06', ...args);
+  const contract = run('contract');
+  check(contract);
+  mkdirSync(f.qcPath('S06', 1, ''), { recursive: true });
+  save(f.qcPath('S06', 1, 'report.json'), {
+    schema: 1, shot: 'S06', kind: 'keyframe', attempt: 1, result: 'pass', endpoint: 'first',
+    inputs: [{ file: f.histFirstRel, sha256: f.histFirstSha }],
+    reference: { endpoint: 'first', source: 'v1/board/first.png', source_sha256: f.firstRefSha },
+    contract_sha256: JSON.parse(contract.stdout).contract_sha256,
+  });
+  const cases = [[f.histFirstAbs, 'first', 'last'], [f.histLastAbs, 'last', 'first']];
+  for (const [image, , to] of cases) {
+    check(run('frame', 'reuse', '--image', image, '--endpoint', to, '--reason', '改作另一端'));
+  }
+  const before = readFileSync(f.ordersPath, 'utf8');
+  const results = [run('order', 'add', '--order', 'vid-old-slot', '--step', 'video', '--input', f.histFirstAbs,
+    '--version', '1', '--maker-model', 'gpt-test', '--video-model', 'minimax-h3',
+    '--capability', 'mivo.video.minimax-h3')];
+  let attempt = 1;
+  for (const [image, from] of cases) {
+    for (const flags of [['--endpoint', from], []]) {
+      const args = ['--attempt', String(++attempt), '--image', image, ...flags];
+      results.push(run('qc-program', ...args));
+      results.push(run('qc', 'pack', '--kind', 'keyframe', '--no-program', '独立核对端点', ...args));
+    }
+  }
+  assert.deepEqual(results.map(r => r.status), Array(9).fill(3));
+  for (const result of results) check(result, 3, 'ENDPOINT_MISMATCH');
+  assert.equal(readFileSync(f.ordersPath, 'utf8'), before);
+});
