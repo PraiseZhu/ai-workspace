@@ -320,7 +320,7 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     if (pr.draft) {
       pr.draft_green = detail?.head?.sha === pr.head_sha && detail.base?.ref === pr.base &&
         detail.mergeable === true && !state.pending && !state.failed && Array.isArray(runs?.check_runs)
-        && runs.check_runs.every(r => r.head_sha === pr.head_sha && r.status === 'completed')
+        && runs.check_runs.every(r => r.head_sha === pr.head_sha)
         && checksGreen(gh, pr.repo, pr.head_sha, () => runs);
     }
     if (detail?.head?.sha === pr.head_sha && detail.base?.ref === pr.base &&
@@ -336,15 +336,23 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
       const last = previous ?? Object.entries(online.previous ?? {}).find(([id]) => id.startsWith(prefix))?.[1];
       const current = online.observations[key];
       current.pending = state.pending;
+      // GitHub 计算可合并性期间保留待核变化；未知不等于失败或解除。
+      const deferred = last?.conflict_since ? 'conflict' : last?.deferred ?? (last?.pending ? 'ci' : null);
       if (!pr.conflict_since && !state.pending && detail?.mergeable === true && detail.head?.sha === pr.head_sha) {
-        if (last?.conflict_since || last?.pending) {
-          current.change = last.conflict_since ? 'conflict' : 'ci';
+        if (deferred) {
+          current.change = deferred;
           current.changed_at = now;
         } else if (previous?.change) {
           current.change = previous.change;
           current.changed_at = previous.changed_at;
         }
         if (current.change) Object.assign(pr, { change: current.change, changed_at: current.changed_at });
+      } else if (!pr.conflict_since) {
+        current.deferred = deferred;
+        if (previous?.change && !state.pending) {
+          current.change = previous.change;
+          current.changed_at = previous.changed_at;
+        }
       }
     }
     return state;
@@ -399,8 +407,8 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   let earlyStatus;
   for (const child of facts.children) {
     const { repo, number: issueNumber } = parseIssueRef(child.ref);
-    if (child.pr_problem || child.terminated) continue;
-    if (!child.pr && child.events.some(e => e.pr) && pullDeclaration(data.children.find(c=>c.ref === child.ref)?.body).pr_repo) {
+    if (child.pr_problem) continue;
+    if (!child.pr && !data.prs.some(p => p.task_ref === child.ref) && child.events.some(e => e.pr) && pullDeclaration(data.children.find(c=>c.ref === child.ref)?.body).pr_repo) {
       child.pr_problem = '已登记 PR 但时间线缺少关联';
       continue;
     }
@@ -1113,7 +1121,7 @@ export function prWatch(run, facts) {
   const expected = c => {
     const child = facts.children.find(f => f.ref === c.ref);
     if (child?.deps?.ready === false && child.pr && (!waitingDraft(child, c.stage) || child.events?.some(e => e.type === 'verdict_pass'))) return false;
-    if (!child || child.pr_problem || child.terminated || child.recovery || handedOff(c, child) || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
+    if (!child || child.pr_problem || child.recovery || handedOff(c, child) || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
         c.merge_blockers?.length || child.pr?.merge_blockers?.length) return false;
     const route = mergeRoute(child.pr?.repo ?? c.ref.split('#')[0]);
     // 合作仓直派的正文可能仍指向旧提交，以当前版本的交接事件为准。

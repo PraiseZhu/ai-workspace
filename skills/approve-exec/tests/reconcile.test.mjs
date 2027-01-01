@@ -4978,8 +4978,33 @@ test('连续观察两轮，真实检查从运行中到完成只生成同一条�
   };
   assert.deepEqual(poll(T('01:05')),[]);
   Object.assign(checks.check_runs[0],{status:'completed',conclusion:'success',completed_at:T('01:07')});
+  pull.mergeable=null;
+  assert.deepEqual(poll(T('01:09')),[]);
+  pull.mergeable=true;
   const actions=poll(T('01:10'));
   assert.equal(actions.length,1);
   assert.match(actions[0].key,/changed:ci/);
   assert.deepEqual(poll(T('01:15')),actions);
+});
+
+test('排队的本仓审查不误催，换版交复核，短暂未知不打断暂缓', () => {
+  const fixture = liveFixture();
+  const pull = fixture['api repos/acme/app/pulls/5'];
+  const rows = fixture['api repos/acme/app/issues/11/comments?per_page=100&page=1'];
+  const gh = Object.assign(args=>fixture[args.join(' ')],{__login:'lead-account'});
+  const poll = now=>reconcile(readFacts({gh,rootRef:ref(10),now})).due;
+  pull.mergeable=true;
+  fixture['api repos/acme/app/commits/'+H1+'/check-runs?per_page=100']={total_count:2,check_runs:[
+    {head_sha:H1,name:'test',status:'completed',conclusion:'success'},
+    {head_sha:H1,name:'local-review',status:'queued',conclusion:null,external_id:'tier=full',app:{id:5356740}}
+  ]};
+  fixture['api repos/acme/app/commits/'+H1+'/status']={total_count:0};
+  assert.deepEqual(poll(T('01:01')),[]);
+  assert.match(poll(T('01:31'))[0].reason,/还是 Draft/);
+  const original=rows[1].body;
+  rows[1].body=original.replace(H1,H2);
+  assert.deepEqual(poll(T('01:01')).map(d=>d.action),['recheck']);
+  rows[1].body=original.replace('"id":"v"','"id":"v","note":"暂缓转正式：等前置"');
+  pull.mergeable=null;
+  assert.deepEqual(poll(T('01:40')),[]);
 });

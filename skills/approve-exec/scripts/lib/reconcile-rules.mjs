@@ -446,7 +446,6 @@ export function toFacts(data, at, { charter, childOptions } = {}) {
       closed,
       closed_at: closed ? child.closed_at : null,
       ...(child.pr_problem ? {pr_problem:child.pr_problem} : {}),
-      ...(child.terminated ? {terminated:true} : {}),
       ...(child.state_reason !== undefined ? { state_reason: child.state_reason } : {}),
       events,
       pr,
@@ -695,7 +694,6 @@ export function reconcile(facts) {
       ...(unresolvedThreads !== null ? { unresolved_review_threads: unresolvedThreads } : {}),
     });
     if (facts.root_closed || videoWaiting(child)) continue;
-    if (child.terminated) continue;
     if (!child.closed && child.pr_problem) {
       add(child.ref, s.session ? 'wake_owner' : 'wake_lead', s.session ? 'owner' : 'lead',
         'verify-pr:' + child.pr_problem, 'PR 待核：' + child.pr_problem + '，查原反链，勿重复派发');
@@ -809,7 +807,8 @@ export function reconcile(facts) {
     const stale = Boolean(s.pass && !s.pass.legacy && s.pass.head && pr && !pr.merged && pr.head && pr.head !== s.pass.head);
     if (pr?.draft && s.pass && !s.pass.legacy && !waitingForReview && !watchDraft && !pr.conflict_since) {
       if (pr.pending_checks) continue;
-      if (pr.failed_checks || pr.draft_green === false) {
+      if (activeWait || (charter?.conflict?.same_file !== 'parallel' && String(s.pass.note ?? '').startsWith(HOLD_PREFIX))) continue;
+      if (pr.failed_checks) {
         add(child.ref, 'wake_owner', 'owner', 'verify-ci:' + pr.head, '核对当前提交的检查和可合并状态，保持草稿');
         continue;
       }

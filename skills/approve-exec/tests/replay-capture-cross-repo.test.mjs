@@ -86,7 +86,7 @@ test('分页、关闭替换、重开及归属不明', () => {
   const data = record({sources:[...Array(100).fill(previous),open],override:{draft:true}});
   assert.equal(data.prs.length,2);
   assert.equal(toFacts(data,now,{charter}).children[0].pr.number,42);
-  assert.equal(record({sources:[previous]}).children[0].terminated,true);
+  assert.equal(toFacts(record({sources:[previous]}),now,{charter}).children[0].pr,null);
   assert.equal(record({sources:[previous],override:{state:'open',closed_at:null}}).prs[0].state,'open');
   for (const override of [{body:''},{user:null},{base:{ref:'wrong'}},{head:null},{merge_commit_sha:null}]) {
     assert.ok(record({override}).children[0].pr_problem);
@@ -126,4 +126,21 @@ test('草稿跟进只绑定实际仓，任务仓同号不混入', () => {
   assert.deepEqual(skipped, []);
   assert.equal(runs[0].children[0].pr,42);
   assert.deepEqual(runs[0].watch.flatMap(job => job.pulls), [{repo:'upstream/code',number:42}]);
+});
+
+test('省略分支默认 main，历史时点不提前关单，旧草稿关闭后保留开放任务的阻塞提醒', () => {
+  const noBase = header.replace('，指向 main','');
+  assert.equal(record({body:noBase}).prs.length,1);
+  const closed = {...source,pull_request:{merged_at:null},closed_at:'2026-12-01T10:45:00Z'};
+  const historical = record({sources:[closed]});
+  assert.equal(toFacts(historical,now,{charter}).children[0].pr?.number,42);
+  const comments = ['dispatch','blocked'].map((type,i)=>{
+    const at='2026-12-01T09:0'+i+':00Z';
+    return {id:i+1,user:{login:'tester'},created_at:at,body:'<!-- approve-exec:event v1 '+JSON.stringify({
+      type,ref:rootRef,id:'e'+i,session:'owner-1',at,pr:42,blocker:'tech'})+' -->'};
+  });
+  const data = record({sources:[{...closed,closed_at:mergedAt}],comments});
+  const f=toFacts(data,now,{charter});
+  assert.equal(f.children[0].pr,null);
+  assert.equal(reconcile(f).due[0]?.target,'build');
 });
