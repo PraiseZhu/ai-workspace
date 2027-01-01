@@ -100,7 +100,7 @@ export function controller(raw, expected, role, pilot = undefined) {
   const actual = receipt(raw, expected, role, build ? 'praise-build' : 'praise-decide');
   const { harness, provider, model, effort } = actual;
   const native = harness === 'cc' && provider === 'anthropic' && model === opus &&
-    effort === (build ? 'xhigh' : 'high');
+    (build ? effort === 'xhigh' || effort === 'max' : effort === 'high');
   const google = harness === 'acp' && provider === agy &&
     ((model === neon && effort === 'xhigh') || (!build && model === opus && effort === 'high'));
   if (role === '主控' && harness === 'cc' && provider === 'anthropic' &&
