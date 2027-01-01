@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { checkEndpointOption, endpointReference, frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
+import { doneNextStep, listNextSteps, setNextStep } from './next-step.mjs';
 import {
   ROUTE_MANAGED_BY,
   buildFixedQcPrompt,
@@ -3529,6 +3530,7 @@ export function synthesizeReport({
   selfQc = false,
   dispatcher,
   voidRequest,
+  at,
 } = {}) {
   const dir = resolve(filmDir);
   const att = Number(attempt);
@@ -3559,7 +3561,19 @@ export function synthesizeReport({
     }
     voided = validateVoidRuling({ dir, spec: voidRuling, shotId, attempt: att, packId: k.pack_id, records, digests });
   }
-  const recordedAt = new Date().toISOString();
+  const recordedAt = normalizeOptionalIso(at, 'at') || new Date().toISOString();
+  const prevReportPath = join(attemptDir(dir, shotId, att), 'report.json');
+  let prevReport = null;
+  if (existsSync(prevReportPath)) {
+    try {
+      const st = lstatSync(prevReportPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        prevReport = JSON.parse(readFileSync(prevReportPath, 'utf8'));
+      }
+    } catch {
+      prevReport = null;
+    }
+  }
   const orders = readOrders(dir);
   const inputs = k.inputs.map((i) => {
     const lineage = traceLineage(orders, i.sha256);
@@ -3956,7 +3970,7 @@ export function synthesizeReport({
   const defects = [];
   const seen = new Set();
   const pushDefect = (d) => {
-    const sig = `${d.type}|${d.source}|${d.item ?? ''}|${d.frame ?? ''}|${d.question ?? ''}`;
+    const sig = `${d.type}|${d.source}|${d.item ?? ''}|${d.frame ?? ''}|${d.question ?? ''}|${d.prompt_id ?? ''}`;
     if (seen.has(sig)) return;
     seen.add(sig);
     defects.push(d);
@@ -4152,6 +4166,7 @@ export function synthesizeReport({
       needsHuman.push({ item: check, label: '待你看', reason: bad.reason, crops: cropsFor(k, k.pack_dir) });
     }
   }
+  let programPromptEval = null;
   if (!program) {
     if (k.kind === 'transition') {
       if (!assembleCheck?.valid) {
@@ -4173,9 +4188,42 @@ export function synthesizeReport({
   } else if (
     program.data.auto_pass !== true &&
     !defects.some((d) => d.source === 'program') &&
+    !hasNonEventProgramDefect(program.data) &&
     !programVisionResolved
   ) {
-    needsHuman.push({ item: 'program', label: '待你看', reason: '程序检查未校准或有待看图确认的题目，不自动放行', crops: cropsFor(k, k.pack_dir) });
+    if (k.program_sha256 && sha256File(program.path) !== k.program_sha256) {
+      needsHuman.push({ item: 'program', label: '待你看', reason: '出包后程序检查报告发生变化', crops: cropsFor(k, k.pack_dir) });
+    } else {
+      programPromptEval = evaluateProgramPromptsForReport({
+        filmDir: dir,
+        film,
+        shotId,
+        attempt: att,
+        key: k,
+        program,
+        recordedAt,
+        prevReport,
+      });
+      for (const d of programPromptEval.defects) {
+        pushDefect(d);
+      }
+      if (programPromptEval.pending.length > 0) {
+        needsHuman.push({
+          item: 'program',
+          label: '待你看',
+          reason: '程序检查未校准或有待看图确认的题目，不自动放行',
+          crops: cropsFor(k, k.pack_dir),
+          pending_prompts: programPromptEval.pending.map((p) => p.prompt_id),
+          due_at: programPromptEval.summary.due_at,
+        });
+      }
+    }
+  } else if (
+    program.data.auto_pass !== true &&
+    !defects.some((d) => d.source === 'program') &&
+    !programVisionResolved
+  ) {
+    needsHuman.push({ item: 'program', label: '待你看', reason: '程序检查存在非 event 缺陷或未通过检查项，不自动放行', crops: cropsFor(k, k.pack_dir) });
   }
   if (hasRouteDrift) {
     needsHuman.push({ item: 'route_drift', label: '待你看', reason: '实际出图通道与下单声明不同（ROUTE_DRIFT），结论最高 needs_human', crops: [] });
@@ -4240,6 +4288,14 @@ export function synthesizeReport({
           : { next_action: result === 'pass' ? 'continue' : 'repair_plan' }),
       }
     : {};
+  const programPromptMeta = programPromptEval
+    ? {
+        program_prompts: programPromptEval.summary,
+        ...(programPromptEval.dispositions.length > 0 ? { program_prompt_dispositions: programPromptEval.dispositions } : {}),
+        ...(programPromptEval.observations.length > 0 ? { program_prompt_observations: programPromptEval.observations } : {}),
+        ...(programPromptEval.summary.resolved ? { program_prompts_resolved: true } : {}),
+      }
+    : {};
   return write({
     ...base,
     ...selfQcMeta,
@@ -4252,6 +4308,7 @@ export function synthesizeReport({
     needs_human: needsHuman.map((n) => n.item),
     needs_human_detail: needsHuman,
     ...(programVisionResolved ? { program_vision_resolved: true } : {}),
+    ...programPromptMeta,
     ...(sameModelArbiter && result === 'pass' ? { same_model_arbiter: sameModelArbiter } : {}),
   });
 }
@@ -5027,6 +5084,1052 @@ export function collectFilmLikenessObservations(filmDir, { shots, checkSource } 
     if (a.shot !== b.shot) return a.shot.localeCompare(b.shot);
     if (a.attempt !== b.attempt) return a.attempt - b.attempt;
     return a.item.localeCompare(b.item);
+  });
+
+  return active;
+}
+
+// ---------------------------------------------------------------------------
+// 程序提示 24 小时主控处置（真缺陷 / 设计动作 / 观察项）
+// 账本只追加 qc/program-dispositions.jsonl，不改原 program.json 与 vision 答卷
+// ---------------------------------------------------------------------------
+
+export const PROGRAM_DISPOSITION_SCHEMA = 1;
+export const PROGRAM_DISPOSITIONS_REL_PATH = 'qc/program-dispositions.jsonl';
+export const PROGRAM_PROMPT_DEADLINE_HOURS = 24;
+export const PROGRAM_PROMPT_DEADLINE_MS = PROGRAM_PROMPT_DEADLINE_HOURS * 3600 * 1000;
+export const PROGRAM_PROMPT_NEXT_STEP_NAME = '处置程序提示';
+
+export const PROGRAM_DISPOSITION_CHOICES = Object.freeze({
+  true_defect: '真缺陷',
+  intentional_motion: '设计动作',
+  observation: '观察项',
+});
+
+const PROGRAM_DISPOSITION_ALIASES = new Map([
+  ['true_defect', 'true_defect'],
+  ['真缺陷', 'true_defect'],
+  ['intentional_motion', 'intentional_motion'],
+  ['设计动作', 'intentional_motion'],
+  ['observation', 'observation'],
+  ['观察项', 'observation'],
+]);
+
+const NON_EVENT_PROGRAM_CHECK_KEYS = ['flash', 'jump', 'cut', 'spike', 'av', 'spec', 'grain'];
+
+function normalizeOptionalIso(raw, label = '时间') {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_TIMESTAMP', `${label}必须是 ISO 时间字符串`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_TIMESTAMP', `${label}不是合法 ISO 时间：${raw}`);
+  }
+  return new Date(ms).toISOString();
+}
+
+export function normalizeProgramDisposition(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'INVALID_DISPOSITION',
+      '处置不能为空，只能选真缺陷（true_defect）、设计动作（intentional_motion）或观察项（observation）',
+    );
+  }
+  const key = raw.trim();
+  const normalized = PROGRAM_DISPOSITION_ALIASES.get(key) || PROGRAM_DISPOSITION_ALIASES.get(key.toLowerCase());
+  if (!normalized) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'INVALID_DISPOSITION',
+      `不支持的处置值「${key}」，只能选真缺陷（true_defect）、设计动作（intentional_motion）或观察项（observation）`,
+    );
+  }
+  return normalized;
+}
+
+export function hasNonEventProgramDefect(programData) {
+  if (!programData || typeof programData !== 'object') return false;
+  if (Array.isArray(programData.defects)) {
+    for (const d of programData.defects) {
+      const t = String(d?.type || '').trim();
+      if (t && t !== 'event') return true;
+    }
+  }
+  if (programData.checks && typeof programData.checks === 'object') {
+    for (const key of NON_EVENT_PROGRAM_CHECK_KEYS) {
+      if (programData.checks[key]?.pass === false) return true;
+    }
+  }
+  return false;
+}
+
+function programFrameUpperBound(kind, programData, key) {
+  if (kind === 'keyframe') {
+    const inputCount = Array.isArray(key?.inputs) && key.inputs.length > 0 ? key.inputs.length : 1;
+    return inputCount;
+  }
+  const candidates = [
+    programData?.input?.decoded_frames,
+    programData?.frame_count,
+    programData?.video?.frame_count,
+  ];
+  for (const c of candidates) {
+    if (Number.isInteger(c) && c > 0) return c;
+  }
+  return null;
+}
+
+function parseEvidenceFrames(raw, { kind, programData, key } = {}) {
+  let parts;
+  if (Array.isArray(raw)) {
+    parts = raw.flatMap((v) => (typeof v === 'string' ? v.split(',') : [v]));
+  } else if (typeof raw === 'string') {
+    parts = raw.split(',');
+  } else if (typeof raw === 'number') {
+    parts = [raw];
+  } else {
+    parts = [];
+  }
+  const cleaned = parts.map((v) => (typeof v === 'string' ? v.trim() : v)).filter((v) => v !== '' && v !== null && v !== undefined);
+  if (cleaned.length === 0) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EVIDENCE_FRAMES', '必须填写合法的依据帧号（--frames）');
+  }
+  const upperBound = programFrameUpperBound(kind, programData, key);
+  const parsed = [];
+  const seen = new Set();
+  for (const item of cleaned) {
+    if (typeof item === 'boolean') {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EVIDENCE_FRAMES', `依据帧号必须是整数：${String(item)}`);
+    }
+    const n = typeof item === 'number' ? item : (/^-?\d+$/.test(String(item)) ? Number(item) : NaN);
+    if (!Number.isInteger(n) || n < 0) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EVIDENCE_FRAMES', `依据帧号无效（必须是非负整数）：${String(item)}`);
+    }
+    if (upperBound !== null && n >= upperBound) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'INVALID_EVIDENCE_FRAMES',
+        `依据帧号 ${n} 超出当前素材有效帧范围 [0, ${upperBound - 1}]`,
+      );
+    }
+    if (!seen.has(n)) {
+      seen.add(n);
+      parsed.push(n);
+    }
+  }
+  parsed.sort((a, b) => a - b);
+  return parsed;
+}
+
+function isValidStoredEvidenceFrames(frames, { kind, programData, key } = {}) {
+  if (!Array.isArray(frames) || frames.length === 0) return false;
+  const upperBound = programFrameUpperBound(kind, programData, key);
+  return frames.every((n) => Number.isInteger(n) && n >= 0 && (upperBound === null || n < upperBound));
+}
+
+function formatFrameSpan(start, end) {
+  return start === end ? `${start}` : `${start}-${end}`;
+}
+
+export function extractProgramPrompts(programData, key = null) {
+  if (!programData || typeof programData !== 'object') return [];
+  const prompts = [];
+  const usedIds = new Map();
+  const pushPrompt = (baseId, prompt) => {
+    const count = (usedIds.get(baseId) || 0) + 1;
+    usedIds.set(baseId, count);
+    const prompt_id = count === 1 ? baseId : `${baseId}#${count}`;
+    prompts.push({ prompt_id, ...prompt });
+  };
+
+  const coveredFrames = new Set();
+  const seenEventSpans = new Set();
+  if (Array.isArray(programData.defects)) {
+    for (const d of programData.defects) {
+      if (!d || String(d.type || '').trim() !== 'event') continue;
+      let start = null;
+      let end = null;
+      if (Array.isArray(d.frames) && d.frames.length >= 2 && Number.isInteger(d.frames[0]) && Number.isInteger(d.frames[1])) {
+        start = Math.min(d.frames[0], d.frames[1]);
+        end = Math.max(d.frames[0], d.frames[1]);
+      } else if (Array.isArray(d.frames) && d.frames.length === 1 && Number.isInteger(d.frames[0])) {
+        start = d.frames[0];
+        end = d.frames[0];
+      } else if (Number.isInteger(d.frame)) {
+        start = d.frame;
+        end = d.frame;
+      }
+      if (start !== null && end !== null && start >= 0) {
+        const spanKey = `${start}-${end}`;
+        if (seenEventSpans.has(spanKey)) continue;
+        seenEventSpans.add(spanKey);
+        const frames = [];
+        for (let fr = start; fr <= end; fr += 1) {
+          frames.push(fr);
+          coveredFrames.add(fr);
+        }
+        pushPrompt(`event:${formatFrameSpan(start, end)}`, {
+          kind: 'event',
+          frames,
+          frame_range: [start, end],
+          ...(Number.isFinite(d.peak_frac) ? { peak_frac: d.peak_frac } : {}),
+          summary: `短时事件帧 ${formatFrameSpan(start, end)}`,
+        });
+      } else {
+        pushPrompt('event:unknown', {
+          kind: 'event',
+          frames: [],
+          summary: '短时事件',
+        });
+      }
+    }
+  }
+
+  const extraSuspicious = [...new Set((Array.isArray(programData.suspicious_frames) ? programData.suspicious_frames : [])
+    .filter((f) => Number.isInteger(f) && f >= 0 && !coveredFrames.has(f)))]
+    .sort((a, b) => a - b);
+  if (extraSuspicious.length > 0) {
+    let runStart = extraSuspicious[0];
+    let runEnd = extraSuspicious[0];
+    const emitRun = (s, e) => {
+      const frames = [];
+      for (let fr = s; fr <= e; fr += 1) frames.push(fr);
+      pushPrompt(`suspicious:${formatFrameSpan(s, e)}`, {
+        kind: 'suspicious_frames',
+        frames,
+        frame_range: [s, e],
+        summary: `程序可疑帧 ${formatFrameSpan(s, e)}`,
+      });
+    };
+    for (let i = 1; i < extraSuspicious.length; i += 1) {
+      const fr = extraSuspicious[i];
+      if (fr === runEnd + 1) {
+        runEnd = fr;
+      } else {
+        emitRun(runStart, runEnd);
+        runStart = fr;
+        runEnd = fr;
+      }
+    }
+    emitRun(runStart, runEnd);
+  }
+
+  const uncalSet = new Set();
+  if (Array.isArray(programData.uncalibrated_items)) {
+    for (const item of programData.uncalibrated_items) {
+      if (typeof item === 'string' && item.trim()) uncalSet.add(item.trim());
+    }
+  }
+  if (programData.checks && typeof programData.checks === 'object') {
+    for (const [checkKey, checkVal] of Object.entries(programData.checks)) {
+      if (checkVal && typeof checkVal === 'object' && checkVal.uncalibrated === true) {
+        uncalSet.add(checkKey);
+      }
+    }
+  }
+  if (uncalSet.size === 0 && (programData.uncalibrated === true || programData.calibration === 'uncalibrated')) {
+    uncalSet.add('program');
+  }
+  for (const item of [...uncalSet].sort()) {
+    pushPrompt(`uncalibrated:${item}`, {
+      kind: 'uncalibrated',
+      item,
+      frames: [],
+      summary: `未校准检查项 ${item}`,
+    });
+  }
+
+  const allVqs = Array.isArray(programData.vision_questions) ? programData.vision_questions : [];
+  const relevantVqs = key?.pure_black_transition
+    ? allVqs.filter((v) => String(v?.id || '').trim() !== 'ref_stats')
+    : allVqs;
+  const keyQids = new Set(Array.isArray(key?.question_ids) ? key.question_ids : []);
+  const mappedPqIds = new Set(
+    (Array.isArray(key?.program_questions) ? key.program_questions : [])
+      .filter((q) => keyQids.has(q.question_id))
+      .map((q) => String(q.program_question_id || '').trim()),
+  );
+  const seenVq = new Set();
+  for (const v of relevantVqs) {
+    const vqId = String(v?.id || '').trim();
+    if (!vqId || seenVq.has(vqId)) continue;
+    seenVq.add(vqId);
+    const coveredByPack = Boolean(key?.program_sha256) && mappedPqIds.has(vqId);
+    if (!coveredByPack) {
+      pushPrompt(`vision_question:${vqId}`, {
+        kind: 'vision_question',
+        question_id: vqId,
+        frames: [],
+        summary: typeof v?.question === 'string' && v.question.trim() ? v.question.trim() : `未解看图题 ${vqId}`,
+      });
+    }
+  }
+
+  if (prompts.length === 0 && programData.auto_pass !== true) {
+    pushPrompt('program:auto_pass', {
+      kind: 'program',
+      frames: [],
+      summary: '程序检查未自动放行',
+    });
+  }
+  return prompts;
+}
+
+function programPromptDefectType(prompt) {
+  if (!prompt) return 'motion_distortion';
+  if (prompt.kind === 'event' || prompt.kind === 'suspicious_frames') return 'motion_distortion';
+  if (prompt.kind === 'vision_question') {
+    return questionDefectType(`${PROGRAM_VISION_SOURCE_PREFIX}${prompt.question_id || ''}`);
+  }
+  if (prompt.kind === 'uncalibrated') {
+    if (prompt.item === 'ref_stats') return 'style_drift';
+    if (prompt.item === 'event' || prompt.item === 'program') return 'motion_distortion';
+    return programDefectId({ type: prompt.item });
+  }
+  return 'motion_distortion';
+}
+
+function evaluateProgramPromptEligibility({ program, key, shot }) {
+  if (key?.kind === 'transition') {
+    return { eligible: false, code: 'PROGRAM_PROMPT_UNSUPPORTED', reason: '整片母版交接包不适用单镜头程序提示处置' };
+  }
+  if (!program) {
+    return { eligible: false, code: 'PROGRAM_MISSING', reason: '这一镜还没有程序检查结果 program.json，禁止通过程序提示处置放行' };
+  }
+  if (key?.no_program_reason && (key.references || hasLastReference(shot))) {
+    return { eligible: false, code: 'PROGRAM_DUAL_END_UNVERIFIED', reason: '双端镜头先出包后须用程序报告重新核对参考图，禁止通过程序提示处置放行' };
+  }
+  const currentProgramSha = sha256File(program.path).toLowerCase();
+  if (key?.program_sha256 && currentProgramSha !== String(key.program_sha256).toLowerCase()) {
+    return { eligible: false, code: 'PROGRAM_CHANGED', reason: '出包后 program.json 指纹已变化，须重新出包核对，禁止通过程序提示处置放行' };
+  }
+  if (hasNonEventProgramDefect(program.data)) {
+    return {
+      eligible: false,
+      code: 'PROGRAM_DEFECT_NON_EVENT',
+      reason: '程序检查存在非 event 类缺陷（flash/jump/cut/spike/av/spec/grain 等），不可通过程序提示处置放行',
+    };
+  }
+  if (program.data.auto_pass === true) {
+    return { eligible: false, code: 'NO_PENDING_PROGRAM_PROMPTS', reason: '程序检查已自动放行，没有待处置程序提示' };
+  }
+  if (key && programVisionAnswered(program, key)) {
+    return { eligible: false, code: 'NO_PENDING_PROGRAM_PROMPTS', reason: '程序检查看图确认题已由验片员解决，没有待处置程序提示' };
+  }
+  return { eligible: true, program_sha256: currentProgramSha };
+}
+
+function programDispositionsLedgerPath(filmDir) {
+  return join(resolve(filmDir), 'qc', 'program-dispositions.jsonl');
+}
+
+function assertSafeProgramDispositionsLedger(filmDir, filePath) {
+  const dir = resolve(filmDir);
+  assertNoSymlinkAncestors(dir, filePath, 'program-dispositions.jsonl');
+  if (!existsSync(filePath)) return;
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', 'qc/program-dispositions.jsonl 必须是片子目录内的普通文件');
+  }
+  const rootReal = realpathSync(dir);
+  const rel = relative(rootReal, realpathSync(filePath));
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PATH_OUTSIDE_FILM', 'qc/program-dispositions.jsonl 越出片子目录');
+  }
+}
+
+export function readProgramPromptDispositions(filmDir, { requireTrailingNewline = false } = {}) {
+  const dir = resolve(filmDir);
+  const filePath = programDispositionsLedgerPath(dir);
+  if (!existsSync(filePath)) return [];
+  assertSafeProgramDispositionsLedger(dir, filePath);
+  const raw = readFileSync(filePath, 'utf8');
+  if (!raw.trim()) return [];
+  if (requireTrailingNewline && !raw.endsWith('\n')) {
+    throw new VsError(EXIT_CODES.ERROR, 'CORRUPT_PROGRAM_DISPOSITIONS', 'qc/program-dispositions.jsonl 末行不完整，拒绝追加');
+  }
+  return raw
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line, idx) => {
+      try {
+        return JSON.parse(line);
+      } catch (err) {
+        throw new VsError(
+          EXIT_CODES.ERROR,
+          'CORRUPT_PROGRAM_DISPOSITIONS',
+          `qc/program-dispositions.jsonl 第 ${idx + 1} 行不是合法 JSON：${err.message}`,
+        );
+      }
+    });
+}
+
+function programPromptNextStepVersion(shotId, attempt, packId) {
+  return `qc-${shotId}-v${Number(attempt)}-${packId}`;
+}
+
+function syncProgramPromptNextStep(filmDir, film, { shotId, attempt, packId, dueAt, detectedAt, resolved, closedAt, receipts = [] }) {
+  const director = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
+  if (!director) return false;
+  const version = programPromptNextStepVersion(shotId, attempt, packId);
+  const step = PROGRAM_PROMPT_NEXT_STEP_NAME;
+  if (!resolved) {
+    try {
+      setNextStep(filmDir, {
+        version,
+        step,
+        owner: director,
+        due_at: dueAt,
+        receipts: receipts.length > 0 ? receipts : [`qc/${shotId}/v${Number(attempt)}/report.json`],
+        at: detectedAt,
+      });
+    } catch (err) {
+      if (err?.ruleCode !== 'NEXT_STEP_ALREADY_DONE') throw err;
+    }
+    return false;
+  }
+  const openItems = listNextSteps(filmDir);
+  const match = openItems.find((item) => item.version === version && item.step === step);
+  if (!match) return false;
+  doneNextStep(filmDir, {
+    version,
+    step,
+    receipts,
+    at: closedAt || new Date().toISOString(),
+  });
+  return true;
+}
+
+function foldValidProgramPromptDispositions(filmDir, film, { shotId, attempt, packId, programSha, kind, programData, key }) {
+  const rows = readProgramPromptDispositions(filmDir);
+  const byPrompt = new Map();
+  for (const row of rows) {
+    if (!row || row.type !== 'program_prompt_disposition') continue;
+    if (row.shot !== shotId || Number(row.attempt) !== Number(attempt)) continue;
+    if (row.pack_id !== packId) continue;
+    if (String(row.program_sha256 || '').toLowerCase() !== String(programSha).toLowerCase()) continue;
+    if (typeof row.prompt_id !== 'string' || !row.prompt_id.trim()) continue;
+    if (!PROGRAM_DISPOSITION_CHOICES[row.disposition]) continue;
+    if (typeof row.reason !== 'string' || !row.reason.trim()) continue;
+    if (!isValidStoredEvidenceFrames(row.evidence_frames, { kind, programData, key })) continue;
+    if (!verifyDirectorSession(filmDir, film, row.recorded_by).ok) continue;
+    if (row.disposition === 'observation') {
+      const cropCheck = verifyStoredCropsOnDisk(filmDir, row.crops);
+      if (!cropCheck.ok) continue;
+    }
+    byPrompt.set(row.prompt_id.trim(), row);
+  }
+  return byPrompt;
+}
+
+function evaluateProgramPromptsForReport({ filmDir, film, shotId, attempt, key, program, recordedAt, prevReport }) {
+  const currentProgramSha = sha256File(program.path).toLowerCase();
+  const prompts = extractProgramPrompts(program.data, key);
+  let detectedAt = recordedAt;
+  if (prevReport && prevReport.pack_id === key.pack_id) {
+    const prevDetected = prevReport.program_prompts?.detected_at;
+    if (typeof prevDetected === 'string' && Number.isFinite(Date.parse(prevDetected))) {
+      detectedAt = new Date(Date.parse(prevDetected)).toISOString();
+    } else if (
+      Array.isArray(prevReport.needs_human) &&
+      prevReport.needs_human.includes('program') &&
+      typeof prevReport.recorded_at === 'string' &&
+      Number.isFinite(Date.parse(prevReport.recorded_at))
+    ) {
+      detectedAt = new Date(Date.parse(prevReport.recorded_at)).toISOString();
+    }
+  }
+  const dueAt = new Date(Date.parse(detectedAt) + PROGRAM_PROMPT_DEADLINE_MS).toISOString();
+  const disposedById = foldValidProgramPromptDispositions(filmDir, film, {
+    shotId,
+    attempt,
+    packId: key.pack_id,
+    programSha: currentProgramSha,
+    kind: key.kind,
+    programData: program.data,
+    key,
+  });
+
+  const defects = [];
+  const dispositions = [];
+  const observations = [];
+  const pending = [];
+  const promptSummaries = [];
+
+  for (const prompt of prompts) {
+    const disp = disposedById.get(prompt.prompt_id);
+    if (!disp) {
+      pending.push(prompt);
+      promptSummaries.push({
+        ...prompt,
+        detected_at: detectedAt,
+        due_at: dueAt,
+        status: 'pending',
+      });
+      continue;
+    }
+    const crops = Array.isArray(disp.crops)
+      ? disp.crops.map((c) => ({ path: c.path, sha256: String(c.sha256 || '').toLowerCase() }))
+      : [];
+    const dispSummary = {
+      disposition_id: disp.disposition_id,
+      prompt_id: prompt.prompt_id,
+      prompt_kind: prompt.kind,
+      disposition: disp.disposition,
+      disposition_label: PROGRAM_DISPOSITION_CHOICES[disp.disposition],
+      evidence_frames: [...disp.evidence_frames],
+      reason: disp.reason,
+      recorded_by: disp.recorded_by,
+      recorded_at: disp.recorded_at,
+      ...(crops.length > 0 ? { crops } : {}),
+    };
+    dispositions.push(dispSummary);
+    promptSummaries.push({
+      ...prompt,
+      detected_at: detectedAt,
+      due_at: dueAt,
+      status: 'disposed',
+      ...dispSummary,
+    });
+    if (disp.disposition === 'true_defect') {
+      defects.push({
+        type: programPromptDefectType(prompt),
+        source: 'program_disposition',
+        prompt_id: prompt.prompt_id,
+        frame: disp.evidence_frames[0],
+        frames: [...disp.evidence_frames],
+        note: disp.reason,
+        recorded_by: disp.recorded_by,
+      });
+    } else if (disp.disposition === 'observation') {
+      observations.push({
+        source: 'program_prompt',
+        disposition_id: disp.disposition_id,
+        shot: shotId,
+        attempt: Number(attempt),
+        kind: key.kind || 'video',
+        ...(key.endpoint ? { endpoint: key.endpoint } : {}),
+        item: `program:${prompt.prompt_id}`,
+        prompt_id: prompt.prompt_id,
+        prompt_kind: prompt.kind,
+        evidence_frames: [...disp.evidence_frames],
+        reason: disp.reason,
+        recorded_by: disp.recorded_by,
+        recorded_at: disp.recorded_at,
+        pack_id: key.pack_id,
+        program_sha256: currentProgramSha,
+        crops,
+      });
+    }
+  }
+
+  const resolved = pending.length === 0;
+  syncProgramPromptNextStep(filmDir, film, {
+    shotId,
+    attempt,
+    packId: key.pack_id,
+    dueAt,
+    detectedAt,
+    resolved,
+    closedAt: recordedAt,
+    receipts: resolved
+      ? dispositions.map((d) => d.disposition_id)
+      : [`qc/${shotId}/v${Number(attempt)}/report.json`],
+  });
+
+  return {
+    defects,
+    dispositions,
+    observations,
+    pending,
+    summary: {
+      pack_id: key.pack_id,
+      program_sha256: currentProgramSha,
+      detected_at: detectedAt,
+      due_at: dueAt,
+      deadline_hours: PROGRAM_PROMPT_DEADLINE_HOURS,
+      resolved,
+      prompts: promptSummaries,
+    },
+  };
+}
+
+function resolveProgramPromptEvidenceCrops(filmDir, { disposition, explicitCrops = [], evidenceFrames = [], key }) {
+  const manual = Array.isArray(explicitCrops) ? explicitCrops.filter((v) => typeof v === 'string' && v.trim()) : [];
+  if (manual.length > 0) {
+    return normalizeObservedCrops(filmDir, manual);
+  }
+  if (disposition !== 'observation') {
+    return [];
+  }
+  const candidates = [];
+  const packDirRel = key?.pack_dir;
+  if (packDirRel && Array.isArray(key?.items)) {
+    const frameSet = new Set(evidenceFrames);
+    const matchingItems = key.items.filter((it) => it && it.source === 'input' && (
+      (Number.isInteger(it.frame) && frameSet.has(it.frame)) ||
+      (key.kind === 'keyframe' && Number.isInteger(it.input_index) && frameSet.has(it.input_index))
+    ));
+    for (const it of matchingItems) {
+      const zoomFiles = (it.files || []).filter((f) => !/-0\.png$/.test(f));
+      if (zoomFiles.length > 0) {
+        for (const f of zoomFiles) candidates.push(`${packDirRel}/${f}`);
+      } else if (Array.isArray(it.files) && it.files.length > 0) {
+        for (const f of it.files) candidates.push(`${packDirRel}/${f}`);
+      } else if (typeof it.page === 'string' && it.page.trim()) {
+        candidates.push(`${packDirRel}/${it.page.trim()}`);
+      }
+    }
+    if (candidates.length === 0) {
+      candidates.push(...cropsFor(key, packDirRel));
+    }
+    if (candidates.length === 0) {
+      for (const it of key.items) {
+        if (!it || it.source !== 'input') continue;
+        if (Array.isArray(it.files) && it.files.length > 0) {
+          for (const f of it.files) candidates.push(`${packDirRel}/${f}`);
+        } else if (typeof it.page === 'string' && it.page.trim()) {
+          candidates.push(`${packDirRel}/${it.page.trim()}`);
+        }
+      }
+    }
+  }
+  const existing = candidates.filter((rel) => {
+    try {
+      resolvePlainFilmFile(filmDir, rel, '观察项证据图');
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (existing.length === 0) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OBSERVATION_IMAGE_REQUIRED',
+      '程序提示登记为观察项时必须至少附一张片内证据帧或放大裁图（--crop）',
+    );
+  }
+  return normalizeObservedCrops(filmDir, existing);
+}
+
+function sameCrops(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((c, idx) => c.path === b[idx]?.path && String(c.sha256 || '').toLowerCase() === String(b[idx]?.sha256 || '').toLowerCase());
+}
+
+export function recordProgramPromptDisposition({
+  filmDir,
+  shotId,
+  attempt,
+  promptId,
+  disposition,
+  frames,
+  session,
+  reason,
+  crops = [],
+  at,
+  libDir,
+  env = process.env,
+  configPath,
+} = {}) {
+  const dir = resolve(filmDir);
+  const att = Number(attempt);
+  if (!Number.isInteger(att) || att < 1) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_ATTEMPT', `attempt 必须是正整数：${attempt}`);
+  }
+  const reasonText = typeof reason === 'string' ? reason.trim() : '';
+  if (!reasonText) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'REASON_REQUIRED', '登记程序提示处置必须写明依据说明（--reason）');
+  }
+  const normDisposition = normalizeProgramDisposition(disposition);
+  const film = readFilm(dir);
+  const shot = findShot(readShots(dir), shotId);
+  const dirCheck = verifyDirectorSession(dir, film, session);
+  if (!dirCheck.ok) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      dirCheck.code === 'DIRECTOR_SESSION_MISSING' ? 'DIRECTOR_SESSION_MISSING' : 'DISPOSITION_DIRECTOR_ONLY',
+      dirCheck.message.replace(/观察项/g, '程序提示处置'),
+    );
+  }
+
+  const lib = resolveVideoLibraryDir({ libDir, env, configPath });
+  const k = readQcKey(lib, dir, shotId, att);
+  const program = k.kind === 'transition' ? null : readProgramReport(dir, shotId, att);
+  const elig = evaluateProgramPromptEligibility({ program, key: k, shot });
+  if (!elig.eligible) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, elig.code, elig.reason);
+  }
+  const currentProgramSha = elig.program_sha256;
+  const prompts = extractProgramPrompts(program.data, k);
+
+  let targetPrompt;
+  const reqPromptId = typeof promptId === 'string' ? promptId.trim() : '';
+  if (reqPromptId) {
+    targetPrompt = prompts.find((p) => p.prompt_id === reqPromptId);
+    if (!targetPrompt) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'PROGRAM_PROMPT_NOT_FOUND',
+        `找不到程序提示「${reqPromptId}」（当前可处置提示：${prompts.map((p) => p.prompt_id).join('、')}）`,
+      );
+    }
+  } else if (prompts.length === 1) {
+    targetPrompt = prompts[0];
+  } else {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'PROGRAM_PROMPT_REQUIRED',
+      `本镜有 ${prompts.length} 条待处置程序提示，请用 --prompt 指定其中一条（${prompts.map((p) => p.prompt_id).join('、')}）`,
+    );
+  }
+
+  const evidenceFrames = parseEvidenceFrames(frames, { kind: k.kind, programData: program.data, key: k });
+  const resolvedCrops = resolveProgramPromptEvidenceCrops(dir, {
+    disposition: normDisposition,
+    explicitCrops: crops,
+    evidenceFrames,
+    key: k,
+  });
+
+  const recordedAt = normalizeOptionalIso(at, 'at') || new Date().toISOString();
+  const ledgerPath = programDispositionsLedgerPath(dir);
+  assertSafeProgramDispositionsLedger(dir, ledgerPath);
+  const existingRows = readProgramPromptDispositions(dir, { requireTrailingNewline: true });
+  const prevByPrompt = foldValidProgramPromptDispositions(dir, film, {
+    shotId,
+    attempt: att,
+    packId: k.pack_id,
+    programSha: currentProgramSha,
+    kind: k.kind,
+    programData: program.data,
+    key: k,
+  });
+  const prev = prevByPrompt.get(targetPrompt.prompt_id);
+  let entry;
+  let alreadyRecorded = false;
+  if (
+    prev &&
+    prev.disposition === normDisposition &&
+    prev.reason === reasonText &&
+    prev.recorded_by === dirCheck.canonicalSession &&
+    Array.isArray(prev.evidence_frames) &&
+    prev.evidence_frames.length === evidenceFrames.length &&
+    prev.evidence_frames.every((f, idx) => f === evidenceFrames[idx]) &&
+    sameCrops(prev.crops || [], resolvedCrops)
+  ) {
+    entry = prev;
+    alreadyRecorded = true;
+  } else {
+    const digestInput = `${k.pack_id}|${currentProgramSha}|${targetPrompt.prompt_id}|${normDisposition}|${evidenceFrames.join(',')}|${recordedAt}|${existingRows.length}`;
+    entry = {
+      schema: PROGRAM_DISPOSITION_SCHEMA,
+      type: 'program_prompt_disposition',
+      disposition_id: `ppd-${shotId}-v${att}-${sha256Text(digestInput).slice(0, 12)}`,
+      shot: shotId,
+      attempt: att,
+      kind: k.kind || 'video',
+      ...(k.endpoint ? { endpoint: k.endpoint } : {}),
+      pack_id: k.pack_id,
+      program_path: `qc/${shotId}/v${att}/program.json`,
+      program_sha256: currentProgramSha,
+      prompt_id: targetPrompt.prompt_id,
+      prompt_kind: targetPrompt.kind,
+      disposition: normDisposition,
+      disposition_label: PROGRAM_DISPOSITION_CHOICES[normDisposition],
+      evidence_frames: evidenceFrames,
+      reason: reasonText,
+      crops: resolvedCrops,
+      recorded_by: dirCheck.canonicalSession,
+      recorded_at: recordedAt,
+    };
+    mkdirSync(dirname(ledgerPath), { recursive: true });
+    appendFileSync(ledgerPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    prevByPrompt.set(targetPrompt.prompt_id, entry);
+  }
+
+  const remainingPrompts = prompts.filter((p) => !prevByPrompt.has(p.prompt_id)).map((p) => p.prompt_id);
+  const allDisposed = remainingPrompts.length === 0;
+  let nextStepClosed = false;
+  if (allDisposed) {
+    nextStepClosed = syncProgramPromptNextStep(dir, film, {
+      shotId,
+      attempt: att,
+      packId: k.pack_id,
+      dueAt: recordedAt,
+      detectedAt: recordedAt,
+      resolved: true,
+      closedAt: recordedAt,
+      receipts: prompts.map((p) => prevByPrompt.get(p.prompt_id)?.disposition_id).filter(Boolean),
+    });
+  }
+
+  return {
+    ok: true,
+    already_recorded: alreadyRecorded,
+    disposition: entry,
+    ledger_path: PROGRAM_DISPOSITIONS_REL_PATH,
+    total_prompts: prompts.length,
+    disposed_prompts: prompts.length - remainingPrompts.length,
+    remaining_prompts: remainingPrompts,
+    all_disposed: allDisposed,
+    next_step_closed: nextStepClosed,
+  };
+}
+
+export function listPendingProgramPrompts(
+  filmDir,
+  { shotId, attempt, at, overdueOnly = false, libDir, env = process.env, configPath } = {},
+) {
+  const dir = resolve(filmDir);
+  const film = readFilm(dir);
+  const shotsList = readShots(dir);
+  const shotById = new Map(shotsList.map((s) => [s.id, s]));
+  const asOf = normalizeOptionalIso(at, 'at') || new Date().toISOString();
+  const nowMs = Date.parse(asOf);
+  const lib = resolveVideoLibraryDir({ libDir, env, configPath, optional: true });
+  const qcRoot = join(dir, 'qc');
+  if (!existsSync(qcRoot)) {
+    return { ok: true, as_of: asOf, deadline_hours: PROGRAM_PROMPT_DEADLINE_HOURS, pending_count: 0, overdue_count: 0, items: [] };
+  }
+
+  const candidates = [];
+  const shotEntries = shotId
+    ? [shotId]
+    : readdirSync(qcRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+
+  for (const sid of shotEntries) {
+    const shotQcDir = join(qcRoot, sid);
+    if (!existsSync(shotQcDir)) continue;
+    const stDir = lstatSync(shotQcDir);
+    if (stDir.isSymbolicLink() || !stDir.isDirectory()) continue;
+
+    const attemptNums = [];
+    if (attempt !== undefined && attempt !== null && attempt !== '') {
+      const n = Number(attempt);
+      if (Number.isInteger(n) && n >= 1) attemptNums.push(n);
+    } else {
+      for (const ent of readdirSync(shotQcDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || !/^v\d+$/.test(ent.name)) continue;
+        attemptNums.push(Number(ent.name.slice(1)));
+      }
+      attemptNums.sort((a, b) => a - b);
+    }
+
+    const latestBySlot = new Map();
+    for (const att of attemptNums) {
+      const rp = join(shotQcDir, `v${att}`, 'report.json');
+      if (!existsSync(rp)) continue;
+      let rep;
+      try {
+        const st = lstatSync(rp);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        rep = JSON.parse(readFileSync(rp, 'utf8'));
+      } catch {
+        continue;
+      }
+      const slotKey = `${rep.kind || 'keyframe'}|${rep.endpoint || ''}`;
+      if (attempt !== undefined && attempt !== null && attempt !== '') {
+        latestBySlot.set(`${slotKey}|${att}`, { sid, att, rep, rp });
+      } else {
+        latestBySlot.set(slotKey, { sid, att, rep, rp });
+      }
+    }
+    for (const entry of latestBySlot.values()) {
+      if (entry.rep?.result !== 'needs_human') continue;
+      if (!Array.isArray(entry.rep.needs_human) || !entry.rep.needs_human.includes('program')) continue;
+      candidates.push(entry);
+    }
+  }
+
+  const allPending = [];
+  for (const { sid, att, rep } of candidates) {
+    let key = null;
+    if (lib) {
+      try {
+        key = readQcKey(lib, dir, sid, att);
+      } catch {
+        key = null;
+      }
+    }
+    const effectiveKey = key || {
+      pack_id: rep.pack_id,
+      kind: rep.kind || 'video',
+      endpoint: rep.endpoint || null,
+      program_sha256: null,
+      program_questions: [],
+      question_ids: [],
+      items: [],
+    };
+    const program = effectiveKey.kind === 'transition' ? null : readProgramReport(dir, sid, att);
+    const shot = shotById.get(sid) || null;
+    const elig = evaluateProgramPromptEligibility({ program, key: effectiveKey, shot });
+    if (!elig.eligible) continue;
+
+    const prompts = extractProgramPrompts(program.data, effectiveKey);
+    const disposedById = foldValidProgramPromptDispositions(dir, film, {
+      shotId: sid,
+      attempt: att,
+      packId: effectiveKey.pack_id,
+      programSha: elig.program_sha256,
+      kind: effectiveKey.kind,
+      programData: program.data,
+      key: effectiveKey,
+    });
+
+    const detectedRaw = rep.program_prompts?.detected_at || rep.recorded_at || asOf;
+    const detectedMs = Number.isFinite(Date.parse(detectedRaw)) ? Date.parse(detectedRaw) : nowMs;
+    const detectedAt = new Date(detectedMs).toISOString();
+    const dueRaw = rep.program_prompts?.due_at;
+    const dueMs = (typeof dueRaw === 'string' && Number.isFinite(Date.parse(dueRaw)))
+      ? Date.parse(dueRaw)
+      : detectedMs + PROGRAM_PROMPT_DEADLINE_MS;
+    const dueAt = new Date(dueMs).toISOString();
+    const overdue = nowMs >= dueMs;
+    const ageHours = Number(((nowMs - detectedMs) / 3600000).toFixed(2));
+    const overdueHours = overdue ? Number(((nowMs - dueMs) / 3600000).toFixed(2)) : 0;
+
+    for (const p of prompts) {
+      if (disposedById.has(p.prompt_id)) continue;
+      allPending.push({
+        shot: sid,
+        attempt: att,
+        kind: effectiveKey.kind || 'video',
+        ...(effectiveKey.endpoint ? { endpoint: effectiveKey.endpoint } : {}),
+        pack_id: effectiveKey.pack_id,
+        program_sha256: elig.program_sha256,
+        prompt_id: p.prompt_id,
+        prompt_kind: p.kind,
+        frames: p.frames,
+        summary: p.summary,
+        detected_at: detectedAt,
+        due_at: dueAt,
+        overdue,
+        age_hours: ageHours,
+        overdue_hours: overdueHours,
+        report_path: `qc/${sid}/v${att}/report.json`,
+      });
+    }
+  }
+
+  allPending.sort((a, b) => {
+    if (a.shot !== b.shot) return a.shot.localeCompare(b.shot, undefined, { numeric: true });
+    if (a.attempt !== b.attempt) return a.attempt - b.attempt;
+    return a.prompt_id.localeCompare(b.prompt_id, undefined, { numeric: true });
+  });
+
+  const overdueCount = allPending.filter((x) => x.overdue).length;
+  const items = overdueOnly ? allPending.filter((x) => x.overdue) : allPending;
+  return {
+    ok: true,
+    as_of: asOf,
+    deadline_hours: PROGRAM_PROMPT_DEADLINE_HOURS,
+    pending_count: allPending.length,
+    overdue_count: overdueCount,
+    items,
+  };
+}
+
+export function collectFilmProgramPromptObservations(filmDir, { shots, checkSource } = {}) {
+  const dir = resolve(filmDir);
+  const rows = readProgramPromptDispositions(dir);
+  if (rows.length === 0) return [];
+  const film = readFilm(dir);
+  const shotOrder = Array.isArray(shots) ? new Map(shots.map((s, idx) => [String(s), idx])) : null;
+
+  // 同 (shot, attempt, pack_id, program_sha256, prompt_id) 取账本最新一行
+  const latestByKey = new Map();
+  for (const row of rows) {
+    if (!row || row.type !== 'program_prompt_disposition') continue;
+    if (shotOrder && !shotOrder.has(row.shot)) continue;
+    if (!verifyDirectorSession(dir, film, row.recorded_by).ok) continue;
+    const key = `${row.shot}|${Number(row.attempt)}|${row.pack_id || ''}|${String(row.program_sha256 || '').toLowerCase()}|${row.prompt_id || ''}`;
+    latestByKey.set(key, row);
+  }
+
+  const bySlotPrompt = new Map();
+  for (const row of latestByKey.values()) {
+    if (row.disposition !== 'observation') continue;
+    const att = Number(row.attempt);
+    const kind = row.kind || 'video';
+    const endpoint = row.endpoint || null;
+    if (!Array.isArray(row.evidence_frames) || row.evidence_frames.length === 0 || !row.evidence_frames.every((n) => Number.isInteger(n) && n >= 0)) {
+      continue;
+    }
+    const programRel = row.program_path || `qc/${row.shot}/v${att}/program.json`;
+    let programFile;
+    try {
+      programFile = resolvePlainFilmFile(dir, programRel, '程序检查报告 program.json');
+    } catch {
+      continue;
+    }
+    if (sha256File(programFile.abs).toLowerCase() !== String(row.program_sha256 || '').toLowerCase()) {
+      continue;
+    }
+    const reportRel = `qc/${row.shot}/v${att}/report.json`;
+    let reportFile;
+    try {
+      reportFile = resolvePlainFilmFile(dir, reportRel, '验片报告 report.json');
+    } catch {
+      continue;
+    }
+    let report;
+    try {
+      report = readJsonFile(reportFile.abs, '验片报告 report.json');
+    } catch {
+      continue;
+    }
+    if (report.pack_id !== row.pack_id) continue;
+    if (report.result !== 'pass' && report.result !== 'needs_human') continue;
+    if (Array.isArray(report.needs_human) && report.needs_human.includes('program')) continue;
+    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint, report.inputs) > att) continue;
+    for (const input of report.inputs ?? []) checkSource?.(input.sha256);
+
+    const slotKey = `${row.shot}|${kind}|${endpoint || ''}|${row.prompt_id}`;
+    const prev = bySlotPrompt.get(slotKey);
+    if (!prev || att > Number(prev.row.attempt)) {
+      bySlotPrompt.set(slotKey, { row, reportRel, reportSha: sha256File(reportFile.abs).toLowerCase() });
+    }
+  }
+
+  const active = [...bySlotPrompt.values()].map(({ row, reportRel, reportSha }) => ({
+    source: 'program_prompt',
+    disposition_id: row.disposition_id,
+    observation_id: row.disposition_id,
+    shot: row.shot,
+    attempt: Number(row.attempt),
+    kind: row.kind || 'video',
+    ...(row.endpoint ? { endpoint: row.endpoint } : {}),
+    item: `program:${row.prompt_id}`,
+    prompt_id: row.prompt_id,
+    prompt_kind: row.prompt_kind,
+    evidence_frames: [...row.evidence_frames],
+    reason: row.reason,
+    recorded_by: row.recorded_by,
+    recorded_at: row.recorded_at,
+    pack_id: row.pack_id,
+    program_path: row.program_path || `qc/${row.shot}/v${Number(row.attempt)}/program.json`,
+    program_sha256: String(row.program_sha256 || '').toLowerCase(),
+    report_path: reportRel,
+    report_sha256: reportSha,
+    crops: Array.isArray(row.crops)
+      ? row.crops.map((c) => ({ path: c.path, sha256: String(c.sha256 || '').toLowerCase() }))
+      : [],
+  }));
+
+  active.sort((a, b) => {
+    if (shotOrder) {
+      const ia = shotOrder.get(a.shot) ?? Number.MAX_SAFE_INTEGER;
+      const ib = shotOrder.get(b.shot) ?? Number.MAX_SAFE_INTEGER;
+      if (ia !== ib) return ia - ib;
+    }
+    if (a.shot !== b.shot) return a.shot.localeCompare(b.shot);
+    if (a.attempt !== b.attempt) return a.attempt - b.attempt;
+    return a.prompt_id.localeCompare(b.prompt_id);
   });
 
   return active;
