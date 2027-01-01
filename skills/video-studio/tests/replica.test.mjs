@@ -1310,7 +1310,28 @@ test('SC2 保存点反例：工作区改动、同会话保存点、分支可达�
     assert.equal(v.exitCode, 2);
   }
 
-  // 反例 4：步骤篡改保存点之外的真实 .git 文件（HEAD、分支、索引 index）
+  // 反例 3D：跑前无 .git 的片子在运行期间被外部进程 git init，必须退出 2 并列出 .git/HEAD 等新建文件
+  {
+    const { fx, env } = withLegacyFixture(t, 'vs-replica-sc2-git-init-midrun-');
+    const { res } = runReplicaWithExternalFilmAction(t, {
+      filmDir: fx.filmDir,
+      plan,
+      sessionId: 'self-sess',
+      env,
+      scriptsDir: sharedScriptsDir,
+      repoRoot: sharedRepoDir,
+      name: 'neg-git-init-midrun',
+      externalCode: `
+        git(['init', '-b', 'main']);
+      `,
+    });
+    assert.equal(res.exitCode, 2, '运行期间新建 .git 目录必须退出 2');
+    assert.equal(res.report.host_savepoint_diffs.length, 0);
+    const diffPaths = new Set(res.report.real_dir_diffs.map((d) => d.path));
+    assert.ok(diffPaths.has('.git/HEAD'), `新建 .git 必须列出 .git/HEAD，实际：${JSON.stringify(res.report.real_dir_diffs)}`);
+    const v = verifyReplica({ reportPath: res.report_path, repoRoot: sharedRepoDir, scriptsDir: sharedScriptsDir, env });
+    assert.equal(v.exitCode, 2);
+  }
   {
     const { fx, env, headOid, repoDir, scriptsDir } = setupCase('git-other-files');
     const { res } = runReplicaWithExternalFilmAction(t, {
@@ -2066,6 +2087,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     const shellSwallowSplitTarget = join(fx.filmDir, 'miswrite-shell-swallow-split.txt');
     const shellCmdSubVarTarget = join(fx.filmDir, 'miswrite-cmdsub-var.txt');
     const shellCmdSubSplitTarget = join(fx.filmDir, 'miswrite-cmdsub-split.txt');
+    const ffprobeOutTarget = join(fx.filmDir, 'probe.json');
     const filmParent = dirname(fx.filmDir);
     const filmLeaf = fx.filmDir.slice(filmParent.length + 1);
     const writeFilterCases = [
@@ -2088,6 +2110,11 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         label: 'py-json-tool-out',
         rel: 'miswrite-py-json.json',
         line: `spawnSync('/usr/bin/python3', ['-m', 'json.tool', './film.json', ${JSON.stringify(pyJsonOutTarget)}], { encoding: 'utf8' });`,
+      },
+      {
+        label: 'ffprobe-output',
+        rel: 'probe.json',
+        line: `spawnSync('ffprobe', ['-v', 'quiet', '-of', 'json', '-show_program_version', '-o', ${JSON.stringify(ffprobeOutTarget)}], { encoding: 'utf8' });`,
       },
       {
         label: 'shell-local-var-swallow',
@@ -2143,6 +2170,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     assert.equal(existsSync(shellSwallowSplitTarget), false);
     assert.equal(existsSync(shellCmdSubVarTarget), false);
     assert.equal(existsSync(shellCmdSubSplitTarget), false);
+    assert.equal(existsSync(ffprobeOutTarget), false);
 
     // 异步 spawn git diff --output=<真实片子>/changes.patch 即使吞错退出 0 也必须退出 2 并列出目标文件
     const gitOutTarget1 = join(fx.filmDir, 'changes.patch');
@@ -2543,5 +2571,43 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     assert.equal(existsSync(hlRun.report.copy.path), false);
     assert.equal(existsSync(extAsset), true);
     assert.equal(statSync(extAsset).mode & 0o777, 0o444, '清理复制品不得改动外部硬链接源文件权限');
+
+    // 3g. 冻结快照时只去写位、不扩大私有目录（0700）与私有文件（0600）权限，快照根目录仅所有者可读执行（0500）
+    const privDir = join(dir, 'real-state', 'private-sub');
+    mkdirSync(privDir, { recursive: true, mode: 0o700 });
+    chmodSync(privDir, 0o700);
+    const privFile = join(privDir, 'secret-sentinel.txt');
+    writeFileSync(privFile, 'owner-only\n', { encoding: 'utf8', mode: 0o600 });
+    chmodSync(privFile, 0o600);
+    const modeRecord = join(dir, 'snapshot-modes.json');
+    const modeStub = join(dir, 'stub-check-snapshot-modes.mjs');
+    writeFileSync(
+      modeStub,
+      [
+        "import { readFileSync, statSync, writeFileSync } from 'node:fs';",
+        "import { join } from 'node:path';",
+        'const cfg = JSON.parse(readFileSync(process.env.VIDEO_STUDIO_REPLICA_WRITE_GUARD_CONFIG, "utf8"));',
+        'const snapEntry = cfg.protectedRoots.find((r) => r.root === "snapshot");',
+        'const snapRoot = snapEntry.canonical;',
+        'const snapPrivDir = join(snapRoot, "state", "private-sub");',
+        'const snapPrivFile = join(snapPrivDir, "secret-sentinel.txt");',
+        `writeFileSync(${JSON.stringify(modeRecord)}, JSON.stringify({ rootMode: statSync(snapRoot).mode & 0o777, dirMode: statSync(snapPrivDir).mode & 0o777, fileMode: statSync(snapPrivFile).mode & 0o777 }), "utf8");`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const modeRun = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'check-modes', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: modeStub,
+      repoRoot: repoDir,
+      scriptsDir,
+      env,
+    });
+    assert.equal(modeRun.exitCode, 0, JSON.stringify(modeRun.report.failure_reasons));
+    const observed = JSON.parse(readFileSync(modeRecord, 'utf8'));
+    assert.equal(observed.rootMode, 0o500, `快照根目录必须保持仅所有者只读执行 0500，实际 0${observed.rootMode.toString(8)}`);
+    assert.equal(observed.dirMode, 0o500, `私有子目录冻结后必须为 0500，实际 0${observed.dirMode.toString(8)}`);
+    assert.equal(observed.fileMode, 0o400, `私有 0600 文件冻结后必须为 0400，实际 0${observed.fileMode.toString(8)}`);
   }
 });

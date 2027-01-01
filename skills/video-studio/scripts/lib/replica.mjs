@@ -168,7 +168,20 @@ function copyDirectorySafe(
   if (ancestors.has(realSrc)) return;
   ancestors.add(realSrc);
   try {
-    mkdirSync(dstDir, { recursive: true });
+    let dirMode = 0o700;
+    try {
+      dirMode = (statSync(srcDir).mode & 0o777) | 0o700;
+    } catch {
+      dirMode = 0o700;
+    }
+    mkdirSync(dstDir, { recursive: true, mode: dirMode });
+    if (process.platform !== 'win32') {
+      try {
+        chmodSync(dstDir, dirMode);
+      } catch {
+        // 忽略平台权限限制
+      }
+    }
     let entries;
     try {
       entries = readdirSync(srcDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -224,6 +237,10 @@ function copyDirectorySafe(
 
 function setTreeReadOnly(rootDir) {
   if (process.platform === 'win32' || !existsSync(rootDir)) return;
+  const stripWriteBits = (mode, ownerOnly = false) => {
+    const mask = ownerOnly ? 0o500 : 0o555;
+    return (mode & 0o777) & mask;
+  };
   const walk = (dir) => {
     const entries = readdirSync(dir);
     for (const name of entries) {
@@ -233,13 +250,13 @@ function setTreeReadOnly(rootDir) {
       if (st.isDirectory()) {
         walk(full);
         try {
-          chmodSync(full, 0o555);
+          chmodSync(full, stripWriteBits(st.mode));
         } catch {
           // 忽略平台权限限制
         }
       } else if (st.isFile()) {
         try {
-          chmodSync(full, st.mode & 0o111 ? 0o555 : 0o444);
+          chmodSync(full, stripWriteBits(st.mode));
         } catch {
           // 忽略平台权限限制
         }
@@ -248,7 +265,8 @@ function setTreeReadOnly(rootDir) {
   };
   walk(rootDir);
   try {
-    chmodSync(rootDir, 0o555);
+    const rootSt = lstatSync(rootDir, { throwIfNoEntry: false });
+    chmodSync(rootDir, rootSt ? stripWriteBits(rootSt.mode, true) : 0o500);
   } catch {
     // 忽略平台权限限制
   }
@@ -882,13 +900,13 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '  };',
     '',
     '  const STRICT_READONLY_CMDS = new Set([',
-    '    "cat", "head", "tail", "less", "more", "ls", "stat", "file", "wc",',
+    '    "cat", "head", "tail", "ls", "stat", "file", "wc",',
     '    "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "sha512sum", "b2sum",',
     '    "cksum", "sum", "readlink", "realpath", "dirname", "basename",',
     '    "diff", "cmp", "comm", "join", "paste", "nl", "cut", "tr", "fold", "fmt",',
     '    "od", "hexdump", "strings", "jq", "column", "rev", "tac", "expand", "unexpand",',
     '    "grep", "egrep", "fgrep", "rg", "zipinfo", "zcat", "gzcat", "bzcat", "xzcat",',
-    '    "ffprobe", "df", "du", "lsof", "ps", "test", "[", "true", "false",',
+    '    "df", "du", "lsof", "ps", "test", "[", "true", "false",',
     '    "pwd", "which", "uname", "id", "date", "echo", "printf",',
     '  ]);',
     '  const GIT_READONLY_SUBCMDS = new Set([',
@@ -1471,6 +1489,32 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '      if (!hasUnsafeFlag && typeof program === "string" && !hasAwkWrite(program)) {',
     '        return null;',
     '      }',
+    '    }',
+    '',
+    '    if (baseCmd === "ffprobe") {',
+    '      const envMap = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
+    '      const ffreport = envMap && typeof envMap.FFREPORT === "string" ? envMap.FFREPORT : "";',
+    '      if (ffreport) {',
+    '        const fm = extractProtectedMatchFromText(ffreport, baseCwd);',
+    '        if (fm) return recordViolation(fm, `child_process.${fnName}:env:FFREPORT`);',
+    '      }',
+    '      let endOpts = false;',
+    '      for (let i = 0; i < strArgs.length; i += 1) {',
+    '        const a = strArgs[i];',
+    '        if (!endOpts && a === "--") { endOpts = true; continue; }',
+    '        if (endOpts) continue;',
+    '        let outTarget = null;',
+    '        if (a === "-o" || a === "-output" || a === "--output") { outTarget = strArgs[++i] ?? null; }',
+    '        else if (a.startsWith("--output=")) { outTarget = a.slice("--output=".length); }',
+    '        else if (a.startsWith("-output=")) { outTarget = a.slice("-output=".length); }',
+    '        else if (a.startsWith("-o") && a.length > 2 && !a.startsWith("-of")) { outTarget = a.slice(2); }',
+    '        else if (a === "-report" && cwdMatch) { return recordViolation(cwdMatch, `child_process.${fnName}:report`); }',
+    '        if (outTarget) {',
+    '          const m = matchProtected(outTarget, baseCwd);',
+    '          if (m) return recordViolation(m, `child_process.${fnName}`);',
+    '        }',
+    '      }',
+    '      return null;',
     '    }',
     '',
     '    if (baseCmd === "sort" || baseCmd === "base64" || baseCmd === "tree") {',
@@ -3079,7 +3123,7 @@ function snapshotFilmSavepointArea(filmDir) {
 }
 
 function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
-  if (!beforeArea?.isGitRepo || !afterArea?.isGitRepo) {
+  if (!beforeArea?.isGitRepo && !afterArea?.isGitRepo) {
     return {
       hasChanges: false,
       beforeFiles: {},
@@ -3087,22 +3131,26 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
       diff: { identical: true, added: [], removed: [], changed: [], unchanged_count: 0 },
     };
   }
+  const beforeMap = beforeArea?.isGitRepo ? beforeArea.files : {};
+  const afterMap = afterArea?.isGitRepo ? afterArea.files : {};
+  const beforeLoose = beforeArea?.isGitRepo ? beforeArea.looseObjects : new Map();
+  const afterLoose = afterArea?.isGitRepo ? afterArea.looseObjects : new Map();
   const baseDiff = diffDirectorySnapshots(
-    { files: beforeArea.files },
-    { files: afterArea.files },
+    { files: beforeMap },
+    { files: afterMap },
   );
   const addedLoose = [];
   const removedLoose = [];
   const changedLoose = [];
-  for (const [rel, afterSig] of afterArea.looseObjects.entries()) {
-    if (!beforeArea.looseObjects.has(rel)) {
+  for (const [rel, afterSig] of afterLoose.entries()) {
+    if (!beforeLoose.has(rel)) {
       addedLoose.push(rel);
-    } else if (beforeArea.looseObjects.get(rel) !== afterSig) {
+    } else if (beforeLoose.get(rel) !== afterSig) {
       changedLoose.push(rel);
     }
   }
-  for (const rel of beforeArea.looseObjects.keys()) {
-    if (!afterArea.looseObjects.has(rel)) removedLoose.push(rel);
+  for (const rel of beforeLoose.keys()) {
+    if (!afterLoose.has(rel)) removedLoose.push(rel);
   }
   addedLoose.sort();
   removedLoose.sort();
@@ -3111,14 +3159,14 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
   if (baseDiff.identical && addedLoose.length === 0 && removedLoose.length === 0 && changedLoose.length === 0) {
     return {
       hasChanges: false,
-      beforeFiles: { ...beforeArea.files },
-      afterFiles: { ...afterArea.files },
+      beforeFiles: { ...beforeMap },
+      afterFiles: { ...afterMap },
       diff: baseDiff,
     };
   }
 
-  const beforeFiles = { ...beforeArea.files };
-  const afterFiles = { ...afterArea.files };
+  const beforeFiles = { ...beforeMap };
+  const afterFiles = { ...afterMap };
   const added = [...baseDiff.added];
   const removed = [...baseDiff.removed];
   const changed = [...baseDiff.changed];
@@ -3134,7 +3182,7 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
     }
   }
   for (const rel of removedLoose) {
-    beforeFiles[rel] = beforeArea.looseObjects.get(rel);
+    beforeFiles[rel] = beforeLoose.get(rel);
     removed.push(rel);
   }
   for (const rel of changedLoose) {
@@ -3144,7 +3192,7 @@ function diffFilmSavepointArea(filmDir, beforeArea, afterArea) {
     try {
       const afterSha = sha256File(full);
       afterFiles[rel] = afterSha;
-      changed.push({ path: rel, before: beforeArea.looseObjects.get(rel), after: afterSha });
+      changed.push({ path: rel, before: beforeLoose.get(rel), after: afterSha });
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
     }
