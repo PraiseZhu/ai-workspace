@@ -1057,7 +1057,7 @@ function installSandboxGuard() {
         assertAllowedPath(candidate, op);
       }
       // 协议前缀（async:、png: 等）和滤镜参数里也可能夹着路径，拆开逐段检查。
-      for (const token of arg.split(/[:=,;@'"`\s[\]|<>()]+/)) {
+      for (const token of arg.split(/[:=,;@'"`\s[\]|<>]+/)) {
         if (!token || token === '-' || token === '/dev/null') continue;
         if (token.startsWith('~')) {
           throw Object.assign(
@@ -1158,14 +1158,46 @@ function installSandboxGuard() {
   let spawnDepth = 0;
   const ChildProcessProto = childProcess.ChildProcess.prototype;
   const origProtoSpawn = ChildProcessProto.spawn;
-  lockMethod(ChildProcessProto, 'spawn', function guardedProtoSpawn(...args) {
+  const cleanEnvPairs = Object.freeze(Object.entries(cleanChildEnv).map(([k, v]) => `${k}=${v}`));
+  // 包装函数调用期间，Node 内部赋值可能触发脚本挂在原型链上的 setter 重入这里。
+  // 所以这里不信任调用方，自己再查一遍命令、参数和目录，并换成干净的环境变量。
+  lockMethod(ChildProcessProto, 'spawn', function guardedProtoSpawn(options) {
     if (spawnDepth <= 0) {
       throw Object.assign(
         new Error('DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止直接调用 ChildProcess.prototype.spawn'),
         { code: 'ERR_DERIVE_SANDBOX' },
       );
     }
-    return reflectApply(origProtoSpawn, this, args);
+    if (!options || typeof options !== 'object') throw new TypeError('spawn 缺少选项');
+    const file = options.file;
+    const rawArgs = options.args;
+    const rawCwd = options.cwd;
+    const rawStdio = options.stdio;
+    const detached = options.detached === true;
+    const windowsHide = options.windowsHide === true;
+    const argv = [];
+    if (isArray(rawArgs)) {
+      for (let i = 0; i < rawArgs.length; i += 1) {
+        const value = rawArgs[i];
+        if (typeof value !== 'string') throw new Error('DERIVE_SANDBOX_FORBIDDEN: 图像工具只接受字符串参数');
+        argv[i] = value;
+      }
+    }
+    const cwdStr = toPathString(rawCwd);
+    const cwd = cwdStr ? resolve(cwdStr) : process.cwd();
+    assertAllowedPath(cwd, 'ChildProcess.spawn(cwd)');
+    assertAllowedChildBin(file, 'ChildProcess.spawn');
+    assertAllowedChildArgs(argv.slice(1), cwd, 'ChildProcess.spawn');
+    const safe = pickSafeChildOptions({ stdio: rawStdio });
+    return reflectApply(origProtoSpawn, this, [{
+      file,
+      args: argv,
+      cwd,
+      envPairs: [...cleanEnvPairs],
+      stdio: safe.stdio ?? 'pipe',
+      detached,
+      windowsHide,
+    }]);
   });
   lockMethod(childProcess, 'ChildProcess', childProcess.ChildProcess);
 
