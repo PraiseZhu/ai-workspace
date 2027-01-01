@@ -106,7 +106,8 @@ function setupLikenessEnv(t, { defectCount, normalCount = 2, retiredDefects = 0,
 }
 
 function packAndGrade(e, { suite = SUITE, route, model, flip = [], mutateSheet } = {}) {
-  const packArgs = ['exam', 'pack', '--role', 'qc', '--suite', suite, '--json'];
+  const packArgs = ['exam', 'pack', '--suite', suite, '--json'];
+  if (model !== 'unknown') packArgs.push('--role', 'qc');
   if (suite.startsWith('likeness-')) packArgs.push('--film', e.filmDir);
   const packRes = runVs(packArgs, e.env);
   assert.equal(packRes.status, 0, packRes.stderr || packRes.stdout);
@@ -643,7 +644,7 @@ test('预审 R2 回归：Qwen 无成绩不借用 Helium、成对卷含无效分�
   assert.equal(ev2.routes[0].status, 'untrusted');
   assert.equal(ev2.routes[0].recall_ci, null);
 
-  // 3) 不带 --role 出卷：一路已知 Helium 3/3，另一路 --verifier-model unknown 1/3 → unknown 路由 recall_ci 为 null，整卷仍用 Helium 的 29.2%–100.0%
+  // 3) 不带 --role 出卷：一路已知 Helium 3/3，另一路 --verifier-model unknown 1/3 → unknown 路由 recall_ci 为 null，仅 Helium 保留 29.2%–100.0%
   const e3 = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
   const p3a = JSON.parse(runVs(['exam', 'pack', '--suite', SUITE, '--film', e3.filmDir, '--json'], e3.env).stdout);
   const k3a = examKey(e3.libDir, SUITE, p3a.pack_id);
@@ -688,10 +689,12 @@ test('预审 R2 回归：Qwen 无成绩不借用 Helium、成对卷含无效分�
   const st3 = examStatus({ suite: SUITE, env: e3.env });
   assert.equal(st3.by_route['video-qc-b'].status, 'untrusted');
   assert.equal(st3.by_route['video-qc-b'].recall_ci, null);
-  assert.equal(st3.status, STATUS_INSUFFICIENT_SAMPLE);
-  assert.ok(Math.abs(st3.recall_ci.lower - 0.2924) < 0.001, `整卷下界应保持 Helium 的 0.2924，实际 ${st3.recall_ci?.lower}`);
-  assert.equal(st3.recall_ci.upper, 1);
-  assert.match(st3.reason, /29\.2%–100\.0%/);
+  assert.equal(st3.status, 'untrusted');
+  assert.equal(st3.recall_ci, null);
+  const helium = st3.by_route['video-qc'];
+  assert.ok(Math.abs(helium.recall_ci.lower - 0.2924) < 0.001);
+  assert.equal(helium.recall_ci.upper, 1);
+  assert.doesNotMatch(st3.reason, /样本不足/);
 });
 
 for (const invalidAt of [1, 0, -1]) {
@@ -752,3 +755,42 @@ test('Qwen 无效包不覆盖原双路汇总，交卷也不能解除待重考', 
   assert.deepEqual(after.recall_ci, before.recall_ci);
   assert.deepEqual(after.by_route, before.by_route);
 });
+
+for (const unknown of [false, true]) {
+  for (const badFirst of [false, true]) {
+    test(`双路小样本：${unknown ? '模型未知' : '答卷无效'}，异常卷${badFirst ? '先' : '后'}交`, (t) => {
+      const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+      const good = { route: 'video-qc', model: MODEL_QC };
+      const bad = {
+        route: 'video-qc-b', model: unknown ? 'unknown' : MODEL_QC_B,
+        mutateSheet: unknown ? undefined : sheet => { sheet.items = 'broken'; },
+      };
+      const results = (badFirst ? [bad, good] : [good, bad]).map(opts => packAndGrade(e, opts));
+      assert.equal(results[badFirst ? 0 : 1].res.status, unknown ? 0 : 2);
+      assert.equal(results[badFirst ? 1 : 0].res.status, 0);
+      assert.equal(results[1].out.suite_status, 'untrusted');
+      const path = join(e.libDir, 'data', 'trust.json');
+      const trust = readJson(path);
+      const entry = trust.suites[SUITE];
+      assert.equal(entry.status, 'untrusted');
+      assert.equal(entry.recall_ci, null);
+      // 旧缓存曾把一路有效当成整卷只缺样本。
+      entry.status = STATUS_INSUFFICIENT_SAMPLE;
+      entry.retest_reason = '样本不足';
+      entry.recall_ci = entry.by_route[good.route].recall_ci;
+      writeJson(path, trust);
+      const st = examStatus({ suite: SUITE, env: e.env });
+      assert.equal(st.status, 'untrusted');
+      assert.equal(st.recall_ci, null);
+      assert.doesNotMatch(st.reason, /样本不足/);
+      assert.equal(st.by_route[good.route].status, STATUS_INSUFFICIENT_SAMPLE);
+      assert.equal(st.by_route[good.route].recall_ci.tp, 3);
+      assert.equal(st.by_route[bad.route].recall_ci, null);
+      const ev = evaluateSuiteRouteTrust(e.libDir, SUITE, { requiredRoutes: [good.route, bad.route] });
+      assert.equal(ev.ok, false);
+      assert.equal(ev.suite_status, 'untrusted');
+      assert.equal(ev.recall_ci, null);
+      assert.deepEqual(ev.routes.map(r => r.status), [STATUS_INSUFFICIENT_SAMPLE, 'untrusted']);
+    });
+  }
+}
