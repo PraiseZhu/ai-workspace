@@ -128,7 +128,7 @@ vs.mjs qc record --film <目录> --shot <镜头号> --attempt <N> --vision <visi
 | `result` | 条件 |
 |---|---|
 | `invalid` | 最近一份报告无效；写 `valid: false`、`invalid_reason`、`recorded_at`，视频对账据此 30 分钟后提醒导演换候选重验 |
-| `needs_human` | 同一镜连续 2 份无效（`needs_human: ["vision_report"]`）；或者没有缺陷、但有检查项没考过、单镜头缺 `program.json` 或程序检查不自动放行（只因看图确认题、且题都进包答「过」的除外，见上文「程序检查的看图确认题」；整片母版 `kind: transition` 改认与母版指纹匹配的 `edit/assemble-check.json`）、来路有 `ROUTE_DRIFT` |
+| `needs_human` | 同一镜连续 2 份无效（`needs_human: ["vision_report"]`）；或者没有缺陷、但有检查项没考过、单镜头缺 `program.json` 或程序检查不自动放行（只因看图确认题、且题都进包答「过」的除外，见上文「程序检查的看图确认题」；只因程序提示触发且全部提示已由主控登记非真缺陷处置的除外，见下文「程序提示 24 小时主控处置」；整片母版 `kind: transition` 改认与母版指纹匹配的 `edit/assemble-check.json`）、来路有 `ROUTE_DRIFT` |
 | `pending` | 还缺必须的验片员（`required_routes`）：`video-qc` 必须有；`face_closeup` 的定稿版和样片还要 `video-qc-b`，两位都过才算过；候选版只要 `video-qc` |
 | `fail` | 验片员在本镜条目上报了缺陷、题目答「不过」且 `items` 里有本镜条目，或程序检查有缺陷（对照图条目的缺陷、只因对照图答「不过」的题都不进本镜 `defects`，也就不进 `repair plan`；题目缺陷的 `items` 只留本镜条目；旧包没要求 `items` 的「不过」照旧整题计入）；`defects[].type` 按缺陷表 id 归一（题目按出题来源归：`hands.count` → `hands_count`、`style.flat_cel` → `style_drift`、可疑帧题 → `motion_distortion`、程序检查的亮度冷暖题 `program.vision.ref_stats` → `style_drift`，归不上的原样保留，`repair plan` 会按新缺陷找用户），交 `repair plan` |
 | `pass` | 以上都没有 |
@@ -152,6 +152,36 @@ node scripts/vs.mjs qc observe \
 - **只认片子登记的主控会话**：`--session` 必须匹配 `film.json` 里的 `director_session`（且不能是 `workers.jsonl` 中的非主控角色）；制作会话或其他会话一律拒绝，不写账本。
 - **放大裁图与可追溯**：至少附一张片内普通放大裁图（未传 `--crop` 时默认取 `report.json` 该项 `needs_human_detail[].crops`），账本记录 `report_path`、`report_sha256`、输入图指纹、每张裁图的相对路径与 SHA-256、依据与登记人；原 `report.json` 一个字不改。
 - **全片 480P 确认卡附图**：`deliver prepare` 准备全片 480P 确认卡（`film_wide: true`）时，自动汇总卡片覆盖镜头上的全部有效观察项，校对每张裁图指纹与隔离状态并附进卡片的 `images` 与 `observations` 清单（含镜号、检查项、裁图路径与 SHA-256）；卡片版式与按钮不变；没有观察项时卡片内容与改前一致。
+
+## 程序提示 24 小时主控处置（`vs.mjs qc dispose` / `qc prompts`）
+
+程序检查未自动放行（`program.data.auto_pass !== true` 且无非 `event` 程序缺陷、未由看图确认题自动解决）触发 `needs_human: ["program"]` 时，涉及的程序提示（短时事件 `event`、可疑帧 `suspicious_frames`、未校准项 `uncalibrated_items`、未解看图题 `vision_questions`）不能无限期挂起。每条程序提示须由片子主控在 **24 小时**内逐条登记三选一处置，写入只追加账本 `qc/program-dispositions.jsonl`（不改原 `program.json` 与 `vision-*.json` 答卷文件）：
+
+```sh
+# 查当前待处置或已超 24 小时的程序提示
+node scripts/vs.mjs qc prompts --film <片子目录> [--shot <镜头号>] [--attempt <N>] [--overdue] [--at <ISO时间>] [--json]
+
+# 主控登记单条程序提示处置（绑定当前 pack_id 与 program.json 指纹）
+node scripts/vs.mjs qc dispose \
+  --film <片子目录> --shot <镜头号> --attempt <N> \
+  [--prompt <提示ID>] --disposition <true_defect|intentional_motion|observation|真缺陷|设计动作|观察项> \
+  --frames <依据帧号,…> --session <主控会话> --reason <说明> \
+  [--crop <片内证据帧或放大裁图>]... [--at <ISO时间>] [--json]
+```
+
+- **三选一结论与重算效果（`qc report`）**：
+  - `true_defect`（真缺陷）：必须写明合法依据帧号与说明；重算 `report.json` 时记入 `defects`（`source: "program_disposition"`），结论变为 `fail` 进返修。
+  - `intentional_motion`（设计动作）：必须写明合法依据帧号与说明；全部程序提示处置完成且无真缺陷时，重算 `report.json` 解除 `program` 待人工（无其他待人工与缺陷时变为 `pass`）。
+  - `observation`（观察项）：必须写明合法依据帧号、说明，并附至少一张片内证据帧或放大裁图（未传 `--crop` 时默认从当前验片包按依据帧号或包内裁图取）；全部程序提示处置完成且无真缺陷时，重算 `report.json` 解除 `program` 无限期待人工并在报告中留存处置与观察项记录，`deliver prepare` 准备全片 480P 确认卡时自动并入该观察项的镜号、依据帧号、图路径与 SHA-256（卡片版式和按钮不变）。
+  - 只处置部分提示时，`report.json` 仍保持 `needs_human: ["program"]`。
+- **只认主控与不放行红线**：
+  - 只认 `film.json` 登记的 `director_session`（且在 `workers.jsonl` 中不是制作/验片等非主控角色）；制作会话或其他会话一律拒绝。
+  - 选值不在「真缺陷 / 设计动作 / 观察项」内、缺少合法依据帧号（含负数、非整数或越出素材帧数范围）或缺少说明一律拒绝。
+  - 以下红线场景一律拒登且重算后仍不放行：缺 `program.json`、双端先出包未重核参考图、出包后 `program.json` 指纹变化，以及 `flash`、`jump`、`cut`、`spike`、`av`、`spec`、`grain` 等非 `event` 程序缺陷。
+  - 同时存在的 `hands`、`dialogue`、`same_verifier`、`route_drift`、`vision_report`、`canary`、`likeness-*` 等其他待人工项不会被程序提示处置连带解除。
+- **24 小时超期查询与对账叫醒**：
+  - 每条待处置程序提示记录 `detected_at` 与 24 小时后的 `due_at`（同包重算不重置计时）；未满 24 小时不报超期，满 24 小时未处置由 `qc prompts --overdue` 查出。
+  - 片子登记了 `director_session` 时，合成 `needs_human: ["program"]` 报告自动通过 `next.jsonl` 写一条 24 小时主控到期提醒（`vs-reconcile` 在 24 小时后按 `next_step_due` 命中主控叫醒）；该包全部程序提示处置完成后自动将对应 `next.jsonl` 条目标记 `done` 结项，不再触发。
 
 ## 旧片验片约定（`qc/policy.json`，#530）
 

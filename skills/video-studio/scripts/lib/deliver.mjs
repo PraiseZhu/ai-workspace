@@ -7,7 +7,7 @@ import { sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
 import { readOrders } from './audit.mjs';
 import { isFilmWidePreview, registerFilmPreview } from './orders.mjs';
-import { collectFilmLikenessObservations } from './qc-vision.mjs';
+import { collectFilmLikenessObservations, collectFilmProgramPromptObservations } from './qc-vision.mjs';
 import { buildRoughCut } from './candidate-cut.mjs';
 
 const present = value => typeof value === 'string' && value.trim().length > 0;
@@ -156,10 +156,12 @@ export function prepare(dir, input, env = process.env) {
   }
   const original = checkedFile(dir, preview.video);
   requireDelivery(sha256File(original) === preview.sha256, '视频校验失败');
+  const filmShots = (preview.segments ?? []).flatMap(s => (Array.isArray(s?.shots) ? s.shots : []));
   const observations = isFilmWide
-    ? collectFilmLikenessObservations(dir, {
-        shots: (preview.segments ?? []).flatMap(s => (Array.isArray(s?.shots) ? s.shots : [])),
-      })
+    ? [
+        ...collectFilmLikenessObservations(dir, { shots: filmShots }),
+        ...collectFilmProgramPromptObservations(dir, { shots: filmShots }),
+      ]
     : [];
   const orders = (preview.images?.length || observations.length) ? readOrders(dir) : [];
   const images = (preview.images ?? []).map(i => {
