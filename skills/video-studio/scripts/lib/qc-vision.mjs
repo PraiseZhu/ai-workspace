@@ -965,9 +965,10 @@ export function buildQuestions({
   }
   if (moment && scopedIds.length) {
     const refBasis = scopeContract
-      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
-      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
+      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
+      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
     rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断。其他情况省略 applicable，照常判断。`);
+    rules.push('可在答案中加 basis 对象。填了就只按字段核对依据，note 仍须非空。quote 抄本题整句原文，保留逗号前的限定，moment 填本镜所列的另一时刻编号。意图题只填这两项。契约题另填 ref（本刻已签参考图文件名），absent（本刻未出现的对象数组，每项为原句中的连续文字，拉丁人名写全）和 shows（本刻画面的明确正面描述）至少填一项。只用上述字段，每项都要符合要求。示例假设另一个时刻为 T02，原句为「灯亮时，纸船靠岸」。正例一，意图题填 {"quote":"灯亮时，纸船靠岸","moment":"T02"}。正例二，契约题在此基础上加本刻 ref 和 "absent":["纸船"]，也可改用 "shows":"空旷河滩"。反例一，quote 只写「纸船靠岸」。反例二，absent 写 ["木船"]。反例三，shows 写「可能是河滩」。');
   }
   return {
     schema: VISION_SCHEMA,
@@ -2016,6 +2017,10 @@ function describesFrame(description, quoted) {
     }
     return matchesMissingSubjects(object, quoted);
   }
+  return hasFrameContent(object);
+}
+
+function hasFrameContent(object) {
   if (!object || /属于|归属|对应|判断|适用|题目|要求|reference-storyboard/u.test(object)) return false;
   // 去掉序号、帧位、泛指和载体名称后仍须有内容。如“另一张雪山远景”保留“雪山远景”。
   // 帧位和载体分开消耗，允许中间有“的”或指代词（如“开头的那张图”）。
@@ -2034,7 +2039,7 @@ function describesFrame(description, quoted) {
   return /[\p{L}]{2}/u.test(content);
 }
 
-function hasMomentBasis(text, endpoint, original) {
+function isDefiniteStatement(text) {
   // 引文内的问号属于题面。先辨别说明的语气，再分句，避免丢掉句末的问号。
   const statement = text.replace(/\s+/gu, '');
   const question = /[?？]|(?:[吗么嘛呢吧否不]|不是|对不对|对吗)(?:$|[，,。！!；;])|还是|究竟|到底|抑或/u;
@@ -2045,7 +2050,37 @@ function hasMomentBasis(text, endpoint, original) {
   if (question.test(statement) || interrogative.test(wording) || speculation.test(statement)) return false;
   // 在分句和查找“没有”之前排除疑问、看不清和无法判断，避免只截到疑问句中的否定词。
   const uncertain = /有没有|有无|是否|能否|是不是|在不在|见没见|[看分辨认]不[出清]|不知|不明|不确定|无法|无从|不能判断|[没未]有?(?:看清|看出)|(?:[没未]有?|无)(?:办法|法判断|法确定|把握|依据|内容|问题|证据|信息|结论)/u;
-  if (uncertain.test(statement)) return false;
+  return !uncertain.test(statement);
+}
+
+function hasStructuredBasis(answer, original, nodes, endpoint, reference) {
+  const { basis, note } = answer;
+  if (typeof note !== 'string' || !note.trim() || !basis || typeof basis !== 'object' || Array.isArray(basis)) return false;
+  const fields = reference ? ['quote', 'moment', 'ref', 'absent', 'shows'] : ['quote', 'moment'];
+  if (Object.keys(basis).some(field => !fields.includes(field))) return false;
+  const { quote, moment, ref, absent, shows } = basis;
+  if (typeof original !== 'string' || typeof quote !== 'string' || !quote.trim()) return false;
+  const sentence = quote.trim().replace(/[。！？；]$/u, '');
+  if (!sentence || !original.split(/[。！？；\n]+/u).some(part => part.trim() === sentence)) return false;
+  const current = endpoint === 'first' ? nodes[0] : nodes.at(-1);
+  if (typeof moment !== 'string' || !moment.trim() || moment === current || !nodes.includes(moment)) return false;
+  if (!reference) return true;
+  if (ref !== reference.pack_file) return false;
+  if (Object.hasOwn(basis, 'absent')) {
+    if (!Array.isArray(absent) || !absent.length || !absent.every(term =>
+      typeof term === 'string' && isDefiniteStatement(term) && matchesQuotedTerm(sentence, term))) return false;
+  }
+  if (Object.hasOwn(basis, 'shows')) {
+    if (typeof shows !== 'string' || !isDefiniteStatement(shows)) return false;
+    const detail = shows.trim();
+    if (!/\p{L}.*\p{L}/u.test(detail) || /\.[a-z0-9]+$|^(?:没有|未出现|并非|不是|不见|缺少)/iu.test(detail)) return false;
+    if (/不适用|无需作答|免验|跳过/u.test(detail) || nodes.includes(detail) || !hasFrameContent(detail)) return false;
+  }
+  return Object.hasOwn(basis, 'absent') || Object.hasOwn(basis, 'shows');
+}
+
+function hasMomentBasis(text, endpoint, original) {
+  if (!isDefiniteStatement(text)) return false;
   const otherEnd = endpoint === 'first' ? /末帧|尾帧|reference-storyboard-last\.png/u : /首帧|reference-storyboard-first\.png/u;
   const current = endpoint === 'first' ? /首帧|reference-storyboard-first\.png/u : /末帧|尾帧|reference-storyboard-last\.png/u;
   const explicit = /本刻|此刻|该刻|这一刻|当前时刻|本帧/u;
@@ -2187,17 +2222,23 @@ function schemaErrors(report, key) {
       errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
       continue;
     }
+    const structured = Object.hasOwn(a, 'basis');
+    const evidence = structured
+      ? hasStructuredBasis(a, scopeText, scope.nodes, key.endpoint, isContractScoped ? key.reference : null)
+      : hasIntentEvidence(a.note, scope.text?.[a.id], scope.nodes, key.endpoint, isContractScoped);
     if (
       a.pass !== true ||
       !Array.isArray(a.items) ||
       a.items.length !== 0 ||
-      !hasIntentEvidence(a.note, scope.text?.[a.id], scope.nodes, key.endpoint, isContractScoped) ||
+      !evidence ||
       report.answers.filter((item) => item?.id === a.id).length !== 1
     ) {
       errors.push(
-        isContractScoped
-          ? `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明完整原句、本镜所列其他时刻编号和本刻分镜里没有它的依据`
-          : `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明完整原句和本镜所列其他时刻编号`,
+        structured
+          ? `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 非空，basis 须符合本题时刻与参考图要求`
+          : isContractScoped
+            ? `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明完整原句、本镜所列其他时刻编号和本刻分镜里没有它的依据`
+            : `题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组、note 写明完整原句和本镜所列其他时刻编号`,
       );
     }
   }
