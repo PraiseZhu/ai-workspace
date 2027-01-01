@@ -91,6 +91,7 @@ export function checkSplit(rows) {
       findings.push({ refs: [a.ref], reason: loop.map(x => x.ref).join('、') + ' 依赖成环，请删除反向依赖或合成一张' });
     }
     for (const b of rows.slice(i+1)) {
+      if (a.closed || b.closed) continue;
       if (a.repo.toLowerCase() !== b.repo.toLowerCase() || a.base !== b.base || before(a,b) || before(b,a)) continue;
       for (const x of a.files) for (const y of b.files) {
         const hint = isPattern(x) || isPattern(y);

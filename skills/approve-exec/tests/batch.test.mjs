@@ -2510,7 +2510,30 @@ test('兄弟单范围冲突只拦启用后新单，读取失败不放行', () =>
   assert.throws(()=>batchStatus({gh:()=>{throw Error('读取失败')},issueRef:ref(10)}),/读取失败/);
 });
 
-test('撞文件不允许直接 claim，已有 PR、已派和已关闭的兄弟单只提示', () => {
+test('同文件的已完成和不做子单不挡派发，开放子单仍报冲突', () => {
+  const fixture = closedA('completed');
+  const key = `api repos/${REPO}/issues/10/sub_issues?per_page=100`;
+  const body = childBody({ scope: ['- `src/shared.ts`：共享文件'] }) + "\n## 真实环境\n不涉及：仅本地单测\n## 界面稿\n不涉及\n";
+  const children = fixture[key].slice(0, 3).map(child => ({
+    ...child, body, created_at: '2026-12-28T00:00:00Z',
+  }));
+  fixture[key] = children;
+  for (const child of children) fixture[`api repos/${REPO}/issues/${child.number}`] = child;
+  Object.assign(children[1], { state: 'closed', state_reason: 'not_planned' });
+  const status = () => batchStatus({ gh: ghFrom(fixture), issueRef: ref(10) });
+  const open = stateOf(status(), 13);
+  assert.equal(open.state, 'dispatchable', open.reason);
+
+  Object.assign(children[1], { state: 'open', state_reason: null });
+  const result = status();
+  for (const n of [12, 13]) {
+    assert.equal(stateOf(result, n).state, 'invalid');
+    assert.equal(stateOf(result, n).reason,
+      `${ref(12)} 和 ${ref(13)} 范围重叠 src/shared.ts，合成一张，或在 ${ref(13)} 依赖写「${ref(12)} 先合」`);
+  }
+});
+
+test('撞文件不允许直接 claim，已有 PR 和已派的兄弟单只提示，已关闭的不提示', () => {
   const f = parentFixture();
   const rows = f[`api repos/${REPO}/issues/10/sub_issues?per_page=100`];
   for (const row of rows) {
@@ -2522,7 +2545,8 @@ test('撞文件不允许直接 claim，已有 PR、已派和已关闭的兄弟�
   f[openPullsKey()] = [{number:7,draft:true,body:`任务 issue：${ref(13)}`}];
   const res = batchStatus({gh:ghFrom(f),issueRef:ref(10)});
   assert.deepEqual(res.items.map(i=>i.state),['invalid','in_progress','needs_owner','done']);
-  for (const item of res.items.slice(1)) assert.ok(item.wait_hints.some(h=>h.includes('pair.js')));
+  for (const item of res.items.slice(1, 3)) assert.ok(item.wait_hints.some(h=>h.includes('pair.js')));
+  assert.equal((res.items[3].wait_hints ?? []).some(h => h.includes('pair.js')), false);
   assert.throws(()=>claim({gh:ghFrom(f),itemRef:ref(11),session:'sess-a',title:'任务丨1107',now:NOW}),/pair.js/);
 });
 
