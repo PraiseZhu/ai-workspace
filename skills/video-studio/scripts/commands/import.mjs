@@ -1,8 +1,8 @@
 import { importAsset } from '../lib/audit.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
-export const summary = '登记手工片段或外部产物（来路记 import，积分记 0）';
-export const usage = 'vs.mjs import --film <目录> --shot <镜头号> --file <文件路径> --source flow|manual [--note <说明>] [--step <步骤>] [--version <N>] [--json]';
+export const summary = '登记手工片段或外部产物（来路记 import，积分记 0；本机派生可附 --derive 由工具空目录复现放行）';
+export const usage = 'vs.mjs import --film <目录> --shot <镜头号> --file <文件路径> --source flow|manual [--derive <派生说明.json>] [--note <说明>] [--step <步骤>] [--version <N>] [--json]';
 
 export async function run(argv, ctx = {}) {
   const { flags } = parseCliArgs(argv, { booleanFlags: ['json', 'help'] });
@@ -20,6 +20,7 @@ export async function run(argv, ctx = {}) {
     note: flags.note,
     step: flags.step || 'import',
     version: flags.version !== undefined ? Number(flags.version) : 1,
+    ...(Object.hasOwn(flags, 'derive') ? { derive: flags.derive } : {}),
   });
   if (flags.json || ctx.json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
