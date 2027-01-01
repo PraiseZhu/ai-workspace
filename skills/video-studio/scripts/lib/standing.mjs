@@ -29,12 +29,14 @@ function requireStanding(ok, message) {
   if (!ok) throw new VsError(EXIT_CODES.CHECK_FAILED, 'INVALID_STANDING', message);
 }
 
-function readStandingLedger(dir) {
+const EGRESS_LEDGER = 'egress.jsonl';
+
+function readStandingLedger(dir, name = 'ledger.jsonl') {
   const folder = join(checkedDirectory(dir), 'standing');
   if (!lstatSync(folder, { throwIfNoEntry: false })) {
     return { entries: [], latest: null, prev: null };
   }
-  const path = checkedFile(folder, 'ledger.jsonl', { optional: true });
+  const path = checkedFile(folder, name, { optional: true });
   if (!lstatSync(path, { throwIfNoEntry: false })) {
     return { entries: [], latest: null, prev: null };
   }
@@ -56,7 +58,10 @@ function readStandingLedger(dir) {
       problem,
     );
     requireStanding(filled(payload.at) && Number.isFinite(Date.parse(payload.at)), problem);
-    if (payload.type === 'record') {
+    if (name === EGRESS_LEDGER) {
+      requireStanding(payload.type === 'egress' && SHA256_RE.test(payload.sha256) &&
+        [payload.asset, payload.session, payload.service, payload.intent_id].every(filled), problem);
+    } else if (payload.type === 'record') {
       requireStanding(filled(payload.intent_id) && filled(payload.quote) && filled(payload.message), problem);
     } else if (payload.type === 'revoke') {
       requireStanding(filled(payload.by) && filled(payload.quote), problem);
@@ -70,20 +75,36 @@ function readStandingLedger(dir) {
   return { entries, latest: entries.length ? entries[entries.length - 1] : null, prev };
 }
 
-function appendStandingRow(dir, buildRow) {
+function appendStandingRow(dir, buildRow, name = 'ledger.jsonl') {
   const folder = join(checkedDirectory(dir), 'standing');
   checkedDirectory(folder, true);
   const lock = join(folder, '.write-lock');
   mkdirSync(lock);
   try {
-    const ledger = readStandingLedger(dir);
+    const ledger = readStandingLedger(dir, name);
     const payload = buildRow(ledger);
     const line = JSON.stringify({ ...payload, hash: digest(payload) });
-    appendFileSync(join(folder, 'ledger.jsonl'), line + '\n', { mode: 0o600 });
+    appendFileSync(join(folder, name), line + '\n', { mode: 0o600 });
     return payload;
   } finally {
     rmdirSync(lock);
   }
+}
+
+// 独立证据链与整片授权共用写锁，补传不会成为新的整片授权。
+export function sameServiceEvidence(dir, evidence, registration) {
+  if (!registration) {
+    return readStandingLedger(dir, EGRESS_LEDGER).entries.findLast(row =>
+      Object.entries(evidence).every(([key, value]) => row[key] === value));
+  }
+  const build = ({ prev }) => {
+    const grant = readStandingLedger(dir).latest;
+    requireStanding(grant?.type === 'record' && digest(grant) === evidence.grant_sha256 &&
+      !readPauses(dir).current, '授权或暂停状态已变化');
+    return { type:'egress', ...evidence, reason:registration.reason, at:new Date().toISOString(), prev };
+  };
+  return registration.dryRun ? build(readStandingLedger(dir, EGRESS_LEDGER)) :
+    appendStandingRow(dir, build, EGRESS_LEDGER);
 }
 
 function findLatestRevokeIndex(entries, beforeIndex = entries.length) {
@@ -961,6 +982,7 @@ export function checkStanding(
               quote: intentItem.quote,
               message: intentItem.message,
               at: ledger.latest.at,
+              grant_sha256: digest(ledger.latest),
             };
           }
         }
